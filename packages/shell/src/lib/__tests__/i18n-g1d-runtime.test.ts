@@ -35,13 +35,6 @@ function collectLabels(): string[] {
 	return [...edgeVoices, ...dragonVoices].map((voice) => voice.label);
 }
 
-function collectAppTexts(items: StoreProductSummary[], locale: string): string[] {
-	return items.flatMap((item) => {
-		const { title, description } = localizeStoreProduct(item, locale);
-		return [title, description];
-	});
-}
-
 describe("g1d 런타임: TTS 목소리 표시 이름", () => {
 	beforeAll(async () => {
 		await setLocale("en");
