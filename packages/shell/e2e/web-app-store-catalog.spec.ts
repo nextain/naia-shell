@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { prepareStoreWorkspace, webAppInstallUrl } from "./helpers/web-store";
 
@@ -38,6 +39,16 @@ async function prepareWebStore(
 	const purchasePosts: string[] = [];
 	const entitlementPaths: string[] = [];
 	const context = page.context();
+	const config = {
+		provider: "webllm",
+		model: "Qwen3-4B-q4f32_1-MLC",
+		ttsEnabled: false,
+		locale: "ko",
+		...(!charcardInstalled ? {
+			installedWebApps: BUILTIN.filter((id) => id !== CHARCARD),
+			deletedApps: [CHARCARD],
+		} : {}),
+	};
 	await context.route("**/*", async (route) => {
 		const request = route.request();
 		const url = new URL(request.url());
@@ -159,30 +170,34 @@ async function prepareWebStore(
 			(file: { path: string }) => file.path === "AGENTS.md",
 		);
 		if (!agents) throw new Error("workspace bundle lacks AGENTS.md");
-		await route.fulfill({ json: { ...bundle, files: [agents], dirs: [] } });
+		const files = [agents];
+		if (!charcardInstalled) {
+			const content = Buffer.from(JSON.stringify(config));
+			files.push({
+				path: "naia-settings/config.json",
+				size: content.length,
+				sha1: createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex"),
+				base64: content.toString("base64"),
+			});
+		}
+		await route.fulfill({ json: { ...bundle, files, dirs: [] } });
 	});
 	await context.addInitScript(
-		({ origin, authenticated, installedWebApps }) => {
+		({ origin, authenticated, config }) => {
 			if (window.top !== window || location.origin !== origin) return;
 			if (authenticated)
 				localStorage.setItem("naia-remote-key", "fixture-storefront-test-key");
 			if (!localStorage.getItem("naia-config")) {
 				localStorage.setItem(
 					"naia-config",
-					JSON.stringify({
-						provider: "webllm",
-						model: "Qwen3-4B-q4f32_1-MLC",
-						ttsEnabled: false,
-						locale: "ko",
-						...(installedWebApps ? { installedWebApps } : {}),
-					}),
+					JSON.stringify(config),
 				);
 			}
 		},
 		{
 			origin: shell.origin,
 			authenticated: account !== "guest",
-			installedWebApps: charcardInstalled ? undefined : BUILTIN.filter((id) => id !== CHARCARD),
+			config,
 		},
 	);
 	return { purchasePosts, entitlementPaths };
@@ -257,6 +272,12 @@ for (const installed of [true, false]) {
 		await expect(storefront.getByTestId("active-app-titlebar")).toContainText("캐릭터 카드");
 		await expect(storefront).not.toHaveURL(/installApp=/);
 		await expect(launcher(storefront, CHARCARD)).toBeAttached();
+		if (!installed) {
+			const savedIds = await storefront.evaluate(() =>
+				JSON.parse(localStorage.getItem("naia-config") ?? "{}").installedWebApps,
+			);
+			expect(savedIds).toContain(CHARCARD);
+		}
 		expect(entitlementPaths).toContain(`/v1/apps/entitlements/${CHARCARD}`);
 		expect(purchasePosts).toEqual([]);
 	});
