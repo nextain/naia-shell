@@ -353,12 +353,19 @@ export function AiControlBar({
 								: undefined
 					}
 				/>
-				{t("broadcast.btnLabel")}
-				{broadcastBridge.state === "live"
-					? ` ${formatElapsedShort(broadcastBridge.elapsedSeconds)}`
-					: broadcastBridge.state === "disconnected"
-						? ` · ${t("broadcast.disconnectedLabel")}`
-						: ""}
+				<svg
+					className="bgm-ai-toggle__icon"
+					viewBox="0 0 24 24"
+					aria-hidden="true"
+				>
+					<circle cx="12" cy="12" r="2" />
+					<path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2" />
+				</svg>
+				{broadcastBridge.state === "live" && (
+					<span className="bgm-ai-toggle__elapsed">
+						{formatElapsedShort(broadcastBridge.elapsedSeconds)}
+					</span>
+				)}
 				</button>
 			)}
 
