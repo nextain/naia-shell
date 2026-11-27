@@ -13162,6 +13162,12 @@ body.resizing-col * {
 	flex-shrink: 0;
 }
 
+/* The app bar's backdrop filter starts a stacking context. Keep the balance
+   panel above the sibling content area while the panel is displayed. */
+.app-bar:has(.web-credit__panel) {
+	z-index: 1;
+}
+
 .web-credit__chip {
 	display: flex;
 	align-items: center;
