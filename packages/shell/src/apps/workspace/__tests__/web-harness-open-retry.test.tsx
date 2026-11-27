@@ -79,23 +79,24 @@ import {
 
 const AGENTS_PATH = "opfs://naia-adk/AGENTS.md";
 const SEEDED_BODY = "# Harness Retry Probe\n\nhello harness open retry\n";
+const missingFile = new DOMException(
+	"A requested file or directory could not be found at the time an operation was processed.",
+	"NotFoundError",
+);
 
 function mockSeededReads() {
 	mockInvoke.mockImplementation((cmd: string) => {
-		if (cmd === "workspace_file_size") return Promise.resolve(64);
+		if (cmd === "workspace_file_size")
+			return Promise.resolve(SEEDED_BODY.length);
 		if (cmd === "workspace_read_file") return Promise.resolve(SEEDED_BODY);
 		return Promise.resolve("");
 	});
 }
 
 function mockMissingReads() {
-	const error = new DOMException(
-		"A requested file or directory could not be found at the time an operation was processed.",
-		"NotFoundError",
-	);
 	mockInvoke.mockImplementation((cmd: string) => {
-		if (cmd === "workspace_file_size") return Promise.resolve(64);
-		if (cmd === "workspace_read_file") return Promise.reject(error);
+		if (cmd === "workspace_file_size" || cmd === "workspace_read_file")
+			return Promise.reject(missingFile);
 		return Promise.resolve("");
 	});
 }
@@ -155,10 +156,99 @@ describe("web harness open retry (install finishes after open)", () => {
 		await waitFor(() =>
 			expect(screen.getByText(/파일을 열 수 없습니다/)).toBeInTheDocument(),
 		);
-		const reads = mockInvoke.mock.calls.filter(
-			([cmd]) => cmd === "workspace_read_file",
+		const sizeChecks = mockInvoke.mock.calls.filter(
+			([cmd]) => cmd === "workspace_file_size",
 		);
-		expect(reads).toHaveLength(2);
+		expect(sizeChecks).toHaveLength(2);
+		expect(mockInvoke).not.toHaveBeenCalledWith("workspace_read_file", {
+			path: AGENTS_PATH,
+		});
+	});
+
+	it("does not retry a file first opened after the workspace is ready", async () => {
+		setWebAdkStatus({ phase: "ready" });
+		mockMissingReads();
+		render(<Editor filePath={AGENTS_PATH} />);
+
+		await act(async () => {});
+		expect(screen.getByText(/NotFoundError/)).toBeInTheDocument();
+		expect(mockInvoke.mock.calls).toEqual([
+			["workspace_file_size", { path: AGENTS_PATH }],
+		]);
+	});
+
+	it("checks the Markdown size limit when the initially missing file arrives", async () => {
+		setWebAdkStatus({ phase: "installing" });
+		mockMissingReads();
+		render(<Editor filePath={AGENTS_PATH} />);
+		expect(await screen.findByText(/NotFoundError/)).toBeInTheDocument();
+
+		mockInvoke.mockImplementation((cmd: string) =>
+			Promise.resolve(cmd === "workspace_file_size" ? 5 * 1024 * 1024 + 1 : SEEDED_BODY),
+		);
+		await act(async () => {
+			setWebAdkStatus({ phase: "ready" });
+		});
+
+		expect(screen.getByText(/5 MiB/)).toBeInTheDocument();
+		expect(mockInvoke).not.toHaveBeenCalledWith("workspace_read_file", {
+			path: AGENTS_PATH,
+		});
+	});
+
+	it("recovers when a pre-ready size check rejects after the phase changes", async () => {
+		setWebAdkStatus({ phase: "installing" });
+		let rejectSizeCheck!: (error: DOMException) => void;
+		mockInvoke.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					rejectSizeCheck = reject;
+				}),
+		);
+		render(<Editor filePath={AGENTS_PATH} />);
+
+		mockSeededReads();
+		await act(async () => {
+			setWebAdkStatus({ phase: "ready" });
+			rejectSizeCheck(missingFile);
+		});
+
+		expect(await screen.findByText("hello harness open retry")).toBeInTheDocument();
+		expect(mockInvoke).toHaveBeenCalledWith("workspace_read_file", {
+			path: AGENTS_PATH,
+		});
+	});
+
+	it("keeps the current file when the formerly missing file finishes retrying", async () => {
+		setWebAdkStatus({ phase: "installing" });
+		mockMissingReads();
+		const { rerender } = render(<Editor filePath={AGENTS_PATH} />);
+		expect(await screen.findByText(/NotFoundError/)).toBeInTheDocument();
+
+		let finishRetry!: (text: string) => void;
+		const retryRead = new Promise<string>((resolve) => {
+			finishRetry = resolve;
+		});
+		const nextBody = "# A different file";
+		mockInvoke.mockImplementation((cmd: string, { path }: { path: string }) => {
+			if (cmd === "workspace_file_size") return Promise.resolve(64);
+			return path === AGENTS_PATH ? retryRead : Promise.resolve(nextBody);
+		});
+		await act(async () => {
+			setWebAdkStatus({ phase: "ready" });
+		});
+		expect(mockInvoke).toHaveBeenCalledWith("workspace_read_file", {
+			path: AGENTS_PATH,
+		});
+
+		rerender(<Editor filePath="opfs://naia-adk/README.md" />);
+		expect(await screen.findByText("A different file")).toBeInTheDocument();
+		await act(async () => {
+			finishRetry(SEEDED_BODY);
+		});
+
+		expect(screen.getByText("A different file")).toBeInTheDocument();
+		expect(screen.queryByText("hello harness open retry")).not.toBeInTheDocument();
 	});
 
 	it("does not auto-retry outside web mode (native regression guard)", async () => {
@@ -173,12 +263,9 @@ describe("web harness open retry (install finishes after open)", () => {
 		await act(async () => {
 			setWebAdkStatus({ phase: "ready" });
 		});
-		await new Promise((resolve) => setTimeout(resolve, 50));
-
-		const reads = mockInvoke.mock.calls.filter(
-			([cmd]) => cmd === "workspace_read_file",
-		);
-		expect(reads).toHaveLength(1);
+		expect(mockInvoke.mock.calls).toEqual([
+			["workspace_file_size", { path: AGENTS_PATH }],
+		]);
 		expect(screen.getByText(/파일을 열 수 없습니다/)).toBeInTheDocument();
 	});
 });
