@@ -3316,10 +3316,10 @@ Verification: `packages/shell/e2e/web-runtime-boot.spec.ts` exercises a clean we
 
 | 상태 | 판정 | 시험 |
 |---|---|---|
-| 기본(웹)·키보드 | 상태 표시 → 크레딧 → 음악 → 설정 DOM 순서와 화면 x 좌표 | `AppBar.test.tsx` R8, `e2e/web-gpu-a-ui.spec.ts` R8 (1280·390) |
+| 기본(웹)·키보드 | 1280×720에서 상태 표시 → 크레딧 → 음악 → 설정 순서. 플레이어의 볼륨에서 Tab으로 설정에 이동해 Enter로 열거나 설정을 클릭해 열 수 있음 | `AppBar.test.tsx` R8, `e2e/web-gpu-a-ui.spec.ts` R8 (1280) |
 | 빈 곡·진행·성공·오류 | 곡 선택 전, 재생 중, 재생·실패 알림 때 플레이어 진입 위치 유지 | `UC-WEB-BGM-TOPBAR-PLAY` |
 | 데스크톱 | 웹 전용 요소가 없을 때 음악 → 설정 순서 유지 | `AppBar.test.tsx` 기존 시험 |
-| 좁은 세로 화면 | 390×844에서는 기존 배치대로 상단 막대를 숨기고 ☰ 메뉴를 쓰며, 문서 순서는 같음 | `e2e/web-gpu-a-ui.spec.ts` R8 (390) |
+| 좁은 세로 화면 | 390×844에서는 ☰ 메뉴의 음악 다음에 설정이 표시됨. Tab으로 음악에서 설정으로 이동해 Enter로 열거나 설정을 클릭해 열 수 있음 | `e2e/web-gpu-a-ui.spec.ts` R8 (390) |
 
 ## UC-WEB-A-R1. 웹판 두뇌 공급자 목록에 브라우저에서 되는 것만 보이기
 
@@ -3706,7 +3706,8 @@ Terra가 보낸 본문을 채팅창에 표시합니다. 생각 필드가 함께 
 | 진행·오류 | 설정 잔액 조회와 조회 실패·재시도는 기존 안내와 단추를 사용 | `e2e/web-credits-r42.spec.ts` R42 |
 | 성공 | 상단·설정·모델 선택·사용량에서 같은 단위를 사용하며, 소액과 USD 환산은 기존 값 유지 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts` R42 |
 | 좁은 폭·키보드 | 1280×720 및 390×844에서 잔액 또는 모델 요금을 읽고 설정 단추를 조작할 수 있음 | `e2e/web-credits-r42.spec.ts`, `shots/r40-card/R42-1280.png`·`R42-390.png` |
-| 칩 클릭·키보드 | 상단 크레딧 칩을 누르면 사용량 화면이 새 탭으로 열리고, 팝업이 막히면 상세 창의 사용량 링크를 키보드로 눌러 열 수 있음 | `WebCreditChip.test.tsx`, `e2e/web-credit-chip-usage.spec.ts` (1280) |
+| 칩 클릭·키보드 | 상단 크레딧 칩을 클릭하면 사용량 화면이 새 탭으로 열림. 팝업이 막히면 칩에서 Tab으로 상세 창의 사용량 링크에 도달하고 Enter로 새 탭을 열 수 있음 | `WebCreditChip.test.tsx`, `e2e/web-credit-chip-usage.spec.ts` (1280) |
+| 팝업 차단·0 Cr | 소진 안내와 사용량 링크를 함께 표시함. 기본 midnight 테마에서 링크 글자와 키보드 초점을 읽을 수 있으며 링크와 안내의 닫기 단추에 포인터가 닿음 | `WebCreditChip.test.tsx`, `e2e/web-credit-chip-usage.spec.ts` (1280) |
 
 ## UC-WEB-VRM-LIP-SYNC. 웹판에서 말하는 VRM 아바타의 입이 움직인다 (R43)
 

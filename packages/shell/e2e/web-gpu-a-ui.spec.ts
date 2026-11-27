@@ -114,6 +114,7 @@ for (const viewport of [
 			const harness = bar.getByTestId("web-runtime-harness-bar");
 			const bgm = bar.locator(".bgm-player").first();
 			const settings = bar.locator(".app-bar-settings");
+			const close = isPortrait(page) ? page.locator(".web-mobile-workspace-close") : settings;
 			await expect(harness).toHaveCount(1);
 			await expect(bgm).toHaveCount(1);
 			await expect(settings).toHaveCount(1);
@@ -131,7 +132,23 @@ for (const viewport of [
 			expect(order).toEqual({ harnessBeforeBgm: true, creditBeforeBgm: true, bgmBeforeSettings: true });
 			if (isPortrait(page)) {
 				await expect(bgm).toBeHidden();
-				await expect(page.locator(".web-mobile-menu-trigger")).toBeVisible();
+				const menu = page.getByRole("button", { name: "Menu", exact: true });
+				const menuList = page.locator(".web-mobile-menu-list");
+				const music = menuList.getByTestId("web-mobile-bgm-btn");
+				const menuSettings = menuList.getByRole("button", { name: /설정/ });
+				await menu.click();
+				await expect(music).toBeVisible();
+				await expect(menuSettings).toBeVisible();
+				const menuButtons = await menuList.getByRole("button").count();
+				for (let i = 0; i < menuButtons; i++) {
+					await page.keyboard.press("Tab");
+					if (await music.evaluate((button) => button === document.activeElement)) break;
+				}
+				await expect(music).toBeFocused();
+				await page.keyboard.press("Tab");
+				await expect(menuSettings).toBeFocused();
+				await page.keyboard.press("Enter");
+				await expect(menu).toHaveAttribute("aria-expanded", "false");
 			} else {
 				const h = await harness.boundingBox();
 				const b = await bgm.boundingBox();
@@ -140,8 +157,20 @@ for (const viewport of [
 				expect(b.x).toBeGreaterThanOrEqual(h.x + h.width - 1);
 				expect(s.x).toBeGreaterThanOrEqual(b.x + b.width - 1);
 				expect(s.x + s.width).toBeLessThanOrEqual(viewport.width);
+				const volume = bgm.getByRole("slider");
+				await volume.click();
+				await expect(volume).toBeFocused();
+				await page.keyboard.press("Tab");
+				await expect(settings).toBeFocused();
+				await page.keyboard.press("Enter");
 			}
+			await expect(page.locator(".settings-tab-bar")).toBeVisible();
+			await close.click();
+			await expect(page.locator(".settings-tab-bar")).toBeHidden();
 			await shot(page, "R8", viewport.width);
+			await openSettings(page);
+			await close.click();
+			await expect(page.locator(".settings-tab-bar")).toBeHidden();
 		});
 
 		test(`R6: web app bar uses the same package icon as the desktop app (${viewport.width})`, async () => {
