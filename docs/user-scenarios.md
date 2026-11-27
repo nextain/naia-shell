@@ -3706,6 +3706,7 @@ Terra가 보낸 본문을 채팅창에 표시합니다. 생각 필드가 함께 
 | 진행·오류 | 설정 잔액 조회와 조회 실패·재시도는 기존 안내와 단추를 사용 | `e2e/web-credits-r42.spec.ts` R42 |
 | 성공 | 상단·설정·모델 선택·사용량에서 같은 단위를 사용하며, 소액과 USD 환산은 기존 값 유지 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts` R42 |
 | 좁은 폭·키보드 | 1280×720 및 390×844에서 잔액 또는 모델 요금을 읽고 설정 단추를 조작할 수 있음 | `e2e/web-credits-r42.spec.ts`, `shots/r40-card/R42-1280.png`·`R42-390.png` |
+| 칩 클릭·키보드 | 상단 크레딧 칩을 누르면 사용량 화면이 새 탭으로 열리고, 팝업이 막히면 상세 창의 사용량 링크를 키보드로 눌러 열 수 있음 | `WebCreditChip.test.tsx`, `e2e/web-credit-chip-usage.spec.ts` (1280) |
 
 ## UC-WEB-VRM-LIP-SYNC. 웹판에서 말하는 VRM 아바타의 입이 움직인다 (R43)
 
@@ -4093,7 +4094,7 @@ Test Coverage Map (P02)
 | UC-WEB-CHAT-MODEL-SUMMARY | 기기 모델 상태 짧게 보기 | `WebModelStatusBar.test.tsx`, `SettingsTab.test.tsx`, `ChatArea.test.tsx` |
 | UC-WEB-CHAT-START | 첫 메시지 보내기 소개 단추 | `ChatArea.test.tsx`, `i18n-user-facing.test.ts`, `NvaGestureActions.test.tsx` |
 | UC-WEB-CREDIT-CONTEXT | 무료 크레딧 차감 확인 | `web-stage1-features.test.tsx`, `ChatArea.test.tsx`, `credits.test.ts` |
-| UC-WEB-CREDIT-FORMAT | 잔액 요금 짧게 읽기 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts` |
+| UC-WEB-CREDIT-FORMAT | 잔액 요금 짧게 읽기 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts`, `e2e/web-credit-chip-usage.spec.ts` |
 | UC-WEB-HOSTED-APPS | 내장 미니앱 4개 실행 | `e2e/web-hosted-apps-r35.spec.ts`, `e2e/web-app-store-catalog.spec.ts`, `scripts/__tests__/web-hosted-apps.test.ts` |
 | UC-WEB-KIOSK-ADK-LOCAL | 시연판 투명성 내 PC 답변 | `kiosk-demo.test.ts`, `web-workspace-path.test.tsx`, `ChatArea.test.tsx` |
 | UC-WEB-KIOSK-APP-STORE | 시연판 앱스토어 안내 개폐 | `AppMainContent.kiosk-store.test.tsx` |
