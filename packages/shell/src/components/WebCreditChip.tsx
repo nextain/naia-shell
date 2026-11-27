@@ -162,6 +162,16 @@ export function WebCreditChip() {
 
 	if (!enabled || balance === null) return null;
 	const level = webCreditLevel(balance);
+	const showEmptyNotice = level === "empty" && !emptyDismissed;
+	const chargeButton = !paymentLinksHidden && (
+		<button
+			type="button"
+			className={showEmptyNotice ? "web-credit__primary" : undefined}
+			onClick={() => openNaiaWeb("billing")}
+		>
+			{t("cost.labCharge")}
+		</button>
+	);
 	const continueLocal = () => {
 		setOpen(false);
 		setEmptyDismissed(true);
@@ -217,59 +227,51 @@ export function WebCreditChip() {
 				<span aria-hidden="true">⚡</span>
 				{formatWebCredits(balance)}
 			</button>
-			{open && (
+			{(open || showEmptyNotice) && (
 				<section
-					className="web-credit__popover"
+					className={`web-credit__panel${showEmptyNotice ? " web-credit__panel--empty" : ""}`}
 					aria-label={t("webCredit.title")}
 				>
-					<div className="web-credit__row">
-						<span>{t("webCredit.title")}</span>
-						<strong className={`web-credit__value--${level}`}>
-							{formatWebCredits(balance, 2)}
-						</strong>
-					</div>
-					<div className="web-credit__actions">
-						{!paymentLinksHidden && (
-							<button type="button" onClick={() => openNaiaWeb("billing")}>
-								{t("cost.labCharge")}
-							</button>
-						)}
-						<a
-							href={naiaWebHref("usage")}
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							{t("webCredit.usage")}
-						</a>
-					</div>
+					{open && (
+						<div className="web-credit__popover">
+							<div className="web-credit__row">
+								<span>{t("webCredit.title")}</span>
+								<strong className={`web-credit__value--${level}`}>
+									{formatWebCredits(balance, 2)}
+								</strong>
+							</div>
+							<div className="web-credit__actions">
+								{chargeButton}
+								<a
+									href={naiaWebHref("usage")}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									{t("webCredit.usage")}
+								</a>
+							</div>
+						</div>
+					)}
+					{showEmptyNotice && (
+						<div className="web-credit__empty" role="alert">
+							<p>
+								<strong>{t("webCredit.emptyTitle")}</strong>{" "}
+								{t("webCredit.emptyBody")}
+							</p>
+							<div className="web-credit__actions">
+								{hasWebGpu() && (
+									<button type="button" onClick={continueLocal}>
+										{t("webCredit.continueLocal")}
+									</button>
+								)}
+								{!open && chargeButton}
+								<button type="button" onClick={() => setEmptyDismissed(true)}>
+									{t("webCredit.dismiss")}
+								</button>
+							</div>
+						</div>
+					)}
 				</section>
-			)}
-			{level === "empty" && !emptyDismissed && (
-				<div className="web-credit__empty" role="alert">
-					<p>
-						<strong>{t("webCredit.emptyTitle")}</strong>{" "}
-						{t("webCredit.emptyBody")}
-					</p>
-					<div className="web-credit__actions">
-						{hasWebGpu() && (
-							<button type="button" onClick={continueLocal}>
-								{t("webCredit.continueLocal")}
-							</button>
-						)}
-						{!paymentLinksHidden && (
-							<button
-								type="button"
-								className="web-credit__primary"
-								onClick={() => openNaiaWeb("billing")}
-							>
-								{t("cost.labCharge")}
-							</button>
-						)}
-						<button type="button" onClick={() => setEmptyDismissed(true)}>
-							{t("webCredit.dismiss")}
-						</button>
-					</div>
-				</div>
 			)}
 		</div>
 	);
