@@ -2316,6 +2316,12 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | FR-WEB-CHARCARD-STORAGE-COPY.1 | 캐릭터 카드 앱(`CharCardApp`)과 패키지 설명은 `IndexedDB` 등 개발 용어를 노출하지 않고, 정상 보관(`indexeddb`·`host`) 상태에서는 브라우저에 저장되며 브라우저 기록을 지우면 사라진다는 문구를 한국어·영어로 안내합니다. (UC-WEB-CHARCARD-STORAGE-COPY) | Done (local) |
 | FR-WEB-CHARCARD-STORAGE-COPY.2 | 캐릭터 카드 보관함을 쓸 수 없는 임시 보관(`memory`) 상태에서는 상단의 브라우저 영구 저장 문구를 표시하지 않고, 작업 단추 아래 상태 배너(`role="status"`)에서 새로 고침하거나 창을 닫으면 사라진다는 점을 분명히 알립니다. (UC-WEB-CHARCARD-STORAGE-COPY) | Done (local) |
 
+## 웹 로그인 안내 카드의 테마 적용
+
+| ID | 요구사항 | 상태 |
+|---|---|---|
+| FR-WEB-LOGIN-PROMPT-THEME.1 | 웹 로그인 안내 카드가 셸의 공통 카드·테마를 따르며 진입 조건, 로그인, WebGPU 로컬 계속, 닫기, 키보드 접근과 인증 뒤 닫힘을 유지한다. (UC-WEB-LOGIN-PROMPT-THEME) | Pending |
+
 ## Mac Safari 웹판 Chrome 안내
 
 | 요구 | 내용 | 상태 |
