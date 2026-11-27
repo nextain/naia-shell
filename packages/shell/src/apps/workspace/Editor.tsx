@@ -23,6 +23,7 @@ import {
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { Document, Page as PdfPage, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
@@ -37,6 +38,10 @@ import {
 	useUiPreference,
 } from "../../lib/ui-preferences";
 import { isNarrowPortraitScreen } from "../../lib/web-runtime/web-assets";
+import {
+	getWebAdkStatus,
+	subscribeWebAdkStatus,
+} from "../../lib/web-runtime/web-adk-status";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { AUTOSAVE_DEBOUNCE_MS } from "./constants";
 import {
@@ -515,6 +520,19 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 			setReloading(false);
 		}
 	}, [filePath]);
+
+	const webAdkPhase =
+		useSyncExternalStore(subscribeWebAdkStatus, getWebAdkStatus).phase;
+
+	// ── Web harness: 설치가 끝나기 전에 연 파일은 NotFoundError 로 남는다.
+	// 준비(ready)가 되면 실패 상태일 때만 한 번 다시 읽는다. 성공한 본문이나
+	// 편집 중인 글은 건드리지 않고, 설치 뒤에도 없는 파일은 오류 화면을 유지한다.
+	useEffect(() => {
+		if (import.meta.env.MODE !== "web") return;
+		if (!filePath || !loadError) return;
+		if (webAdkPhase !== "ready") return;
+		void reloadFile();
+	}, [filePath, loadError, webAdkPhase, reloadFile]);
 
 	const revealLocation = useCallback(
 		(line: number, column?: number, targetFilePath?: string) => {
