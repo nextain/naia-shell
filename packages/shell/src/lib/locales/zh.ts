@@ -1,4 +1,3 @@
-import g1dApps from "./g1d-apps-zh";
 // 이 파일이 이 언어의 정본이다. 생성물이 아니다.
 //
 // 예전에는 `scripts/i18n-translations.source.ts` 에서 생성한다고 적혀 있었는데,
@@ -2113,5 +2112,4 @@ export default {
 	"g1d.chinese": "中文",
 	"g1d.langNameKo": "한국어",
 	"g1d.hostVoiceDescription": "在您选择的主机上使用 GPU 合成语音，可选本机引擎或远程 Voice Host URL。支持声音克隆（参考音频 / 创建自己的声音）。",
-	...g1dApps,
 } as const;

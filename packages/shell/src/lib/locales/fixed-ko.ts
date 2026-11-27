@@ -1,5 +1,5 @@
 // Fixed Korean strings for speech and kiosk data. The full ko locale reuses this table.
-export default {
+const fixedKorean = {
 	"kiosk.legacyPair.webFrom": "이번 IR 키오스크는 웹판에서",
 	"kiosk.legacyPair.webTo": "이번 IR 시연은 웹판에서",
 	"kiosk.legacyPair.scopeFrom": "시연 화면의 기능은 이 키오스크 범위와 연결된 것부터 안내합니다.",
@@ -51,3 +51,14 @@ export default {
 	"speech.reading.letter.y": "와이",
 	"speech.reading.letter.z": "지",
 } as const;
+
+export default fixedKorean;
+export type KoTranslationKey = keyof typeof fixedKorean;
+
+/** Fixed lookup for speech and saved kiosk content, also used by the web worker. */
+export function tKo(key: KoTranslationKey): string {
+	if (!Object.prototype.hasOwnProperty.call(fixedKorean, key)) {
+		throw new Error(`missing_ko_translation:${key}`);
+	}
+	return fixedKorean[key];
+}

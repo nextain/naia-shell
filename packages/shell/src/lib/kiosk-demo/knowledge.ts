@@ -1,5 +1,5 @@
 /** UC-KIOSK-KNOWLEDGE-S1: portable local compiler and desktop-compatible serving. */
-import { tKo } from "../i18n";
+import { tKo } from "../locales/fixed-ko";
 import { Logger } from "../logger";
 import {
 	parseKnowledgeConfig,

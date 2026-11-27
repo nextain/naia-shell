@@ -156,21 +156,13 @@ function webCspPlugin(): Plugin {
 
 function webServiceWorkerPlugin(revision: string): Plugin {
 	let outputDirectory = "";
-	let buildFailed = false;
 	return {
 		name: "web-service-worker",
 		apply: "build",
 		configResolved(config) {
 			outputDirectory = path.resolve(config.root, config.build.outDir);
 		},
-		buildEnd(error) {
-			if (error) buildFailed = true;
-		},
-		renderError() {
-			buildFailed = true;
-		},
-		closeBundle(error) {
-			if (buildFailed || error) return;
+		writeBundle() {
 			stampBuiltServiceWorker({
 				outDir: outputDirectory,
 				revision,

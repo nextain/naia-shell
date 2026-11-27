@@ -1,4 +1,3 @@
-import g1dApps from "./g1d-apps-bn";
 // 이 파일이 이 언어의 정본이다. 생성물이 아니다.
 //
 // 예전에는 `scripts/i18n-translations.source.ts` 에서 생성한다고 적혀 있었는데,
@@ -2113,5 +2112,4 @@ export default {
 	"g1d.chinese": "চীনা",
 	"g1d.langNameKo": "한국어",
 	"g1d.hostVoiceDescription": "আপনার পছন্দের GPU হোস্টে কণ্ঠস্বর তৈরি করুন: এই পিসির ইঞ্জিন বা দূরবর্তী Voice Host-এর URL। কণ্ঠস্বর ক্লোন করা যায় (রেফারেন্স কণ্ঠ / নিজের কণ্ঠ তৈরি করুন)।",
-	...g1dApps,
 } as const;

@@ -72,12 +72,9 @@ export type Local8gFocus = "llm" | "avatar" | "both";
 
 /** capability → VRAM footprint(GB). windows-manager capabilities.py 실측과 동형(SoT는 wm). */
 const CAPABILITY_VRAM_COST_GB: Partial<Record<ModelCapability, number>> = {
-	// Naia Host int8 weight-only(8G 호스트 음성 정본, RTX 5060 실측 2026-07-04). wm tts_voxcpm2_int8 와 동형.
-	tts: 3.47,
-	// retired server-side avatar TRT 립싱크(실측).
-	avatar: 2.6,
-	// 로컬 compact LLM 4B-class Q4(DNA3.0-4B ~3.4G · gemma-e4b-q4 5.0G 중간값). 상위티어 대형모델은 더 큼(측정 게이트).
-	llm: 4.0,
+	tts: 3.47, // Naia Host int8 weight-only(8G 호스트 음성 정본, RTX 5060 실측 2026-07-04). wm tts_voxcpm2_int8 와 동형.
+	avatar: 2.6, // retired server-side avatar TRT 립싱크(실측).
+	llm: 4.0, // 로컬 compact LLM 4B-class Q4(DNA3.0-4B ~3.4G · gemma-e4b-q4 5.0G 중간값). 상위티어 대형모델은 더 큼(측정 게이트).
 	embedding: 0.5,
 	stt: 2.5,
 };
@@ -129,16 +126,15 @@ export const VRAM_TIERS: readonly VramTier[] = [
 	{
 		id: "avatar-6g",
 		// 라벨 원칙: "로컬로 도는 것"을 앞에 명시 (2026-07-15 루크: 구 라벨이 무엇이 로컬인지 모호했음)
-		label: "6GB - local video avatar only (LLM and voice = cloud)",
+		label: "6GB — 로컬은 비디오 아바타만 (LLM·음성 = 클라우드)",
 		minVramGb: 6,
 		llm: "external",
 		// 6GB: 로컬 LLM(≥5G)+아바타(2.6G)=7.6G > 6G → 로컬 LLM 불가. 아바타만 로컬, 브레인·음성 클라우드.
 		localCapabilities: ["avatar"],
 		approxLocalVramGb: 2.6,
-		// 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
-		hidden: true,
+		hidden: true, // 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
 		realtime: "measurement-gated",
-		note: "6GB: local avatar only (retired server-side avatar 2.6G). LLM, STT and TTS = cloud. Local LLM starts at 8GB.",
+		note: "6GB: 로컬 아바타(retired server-side avatar 2.6G)만. LLM·STT·TTS = 클라우드. 로컬 LLM은 8GB부터.",
 	},
 	{
 		id: "windows-voice-6g",
@@ -154,40 +150,37 @@ export const VRAM_TIERS: readonly VramTier[] = [
 	},
 	{
 		id: "local-llm-avatar-8g",
-		label: "8GB - local LLM, avatar, or both (pick one; voice = cloud)",
+		label: "8GB — 로컬 LLM · 아바타 · 둘 다 (택1, 음성 클라우드)",
 		minVramGb: 8,
 		llm: "own",
 		// 8GB(4060/5060) 배타 티어 — 로컬 LLM(compact, DNA3.0-4B Q4 ~3.4G 검증)+아바타(2.6G)≈6G 는
 		// 둘 다 올릴 수 있으나 디스플레이 reserve 감안 tight → focus 로 택1: llm / avatar / both.
 		// 음성 3.47G 는 동시상주 불가 → STT/TTS = 항상 클라우드. 프라이버시 = 추론·기억 로컬(브레인 스코프).
 		localCapabilities: ["llm", "avatar"],
-		// focus = llm | avatar | both (음성 없음).
-		exclusiveLocal: true,
+		exclusiveLocal: true, // focus = llm | avatar | both (음성 없음).
 		approxLocalVramGb: 6.0, // both = compact LLM(DNA3.0-4B Q4 ~3.4G) + avatar 2.6G.
-		// 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
-		hidden: true,
+		hidden: true, // 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
 		realtime: "measurement-gated",
 		// ⚠️ both 는 tight — 런타임 프리플라이트(fitLocalCapabilitiesToVram)가 free VRAM 부족 시 llm 을
 		// 클라우드로 강등(아바타 보존). compact 모델 강제(DNA3.0-4B Q4 등) + context cap 필요.
-		note: "8GB pick one: local LLM (compact, e.g. DNA3.0-4B Q4) / avatar / both. Voice = cloud. When VRAM is short, both falls back to a cloud LLM.",
+		note: "8GB 택1: 로컬 LLM(DNA3.0-4B Q4 등 compact) / 아바타 / 둘 다. 음성=클라우드. both 는 VRAM 부족 시 LLM 클라우드 폴백.",
 	},
 	{
 		id: "local-voice-12g",
-		label: "12GB (4070+) - local LLM + avatar + voice",
+		label: "12GB (4070+) — 로컬 LLM + 아바타 + 음성",
 		minVramGb: 12,
 		llm: "own",
 		// 12GB(4070+): LLM(5)+아바타(2.6)+음성 int8(3.47)=11.1G ≤ 12G → 오디오까지 로컬.
 		// 음성은 batch(Naia Host RTF>1). 실시간 아님 — 실시간은 24G/ggml 게이트.
 		localCapabilities: ["llm", "avatar", "tts"],
 		approxLocalVramGb: 11.1,
-		// 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
-		hidden: true,
+		hidden: true, // 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
 		realtime: "measurement-gated",
-		note: "12GB (4070+): LLM + avatar + voice all local. Voice is batch (composed, RTF>1). The realtime badge comes after 24G/ggml measurement.",
+		note: "12GB(4070+): LLM+아바타+음성 전부 로컬. 음성 batch(composed, RTF>1). 실시간 배지는 24G/ggml 측정 후.",
 	},
 	{
 		id: "local-llm-voice-16g",
-		label: "16GB - local LLM + voice",
+		label: "16GB — 로컬 LLM + 음성",
 		minVramGb: 16,
 		llm: "own",
 		// LLM+음성 로컬, retired server-side avatar 아바타 제외(아바타 = 셸 VRM 렌더 or 클라우드) — 2026-07-15 루크 지시
@@ -197,24 +190,21 @@ export const VRAM_TIERS: readonly VramTier[] = [
 		// auto: 검증된 티어는 이것뿐이므로 16GB+ auto = 이 티어 (hidden 티어는 auto 제외 —
 		// 2026-07-15 루크 실증: auto 가 숨긴 12g 를 골라 NVA 를 심었음). 3080 Ti 16G 시연 정본.
 		localCapabilities: ["llm", "tts"],
-		// fp16 음성 6.1 + compact LLM ~3.9 (int8 검증 전 정직 산술)
-		approxLocalVramGb: 10.0,
+		approxLocalVramGb: 10.0, // fp16 음성 6.1 + compact LLM ~3.9 (int8 검증 전 정직 산술)
 		hidden: true,
 		realtime: "measurement-gated",
-		note: "Local LLM (compact) + host voice (Naia Host fp16). No retired server-side avatar: the avatar is the VRM (shell render, negligible GPU) or cloud. Voice surface = local cascade facade /v1/audio/speech. Hardware-verified: 3080 Ti 16G (2026-07-15).",
+		note: "로컬 LLM(compact) + 호스트 음성(Naia Host fp16). retired server-side avatar 아바타 없음 — 아바타는 VRM(셸 렌더, GPU 미미) 또는 클라우드. 음성 표면 = 로컬 cascade façade /v1/audio/speech. 실기 검증: 3080 Ti 16G (2026-07-15).",
 	},
 	{
 		id: "full-realtime-24g",
-		label: "24/32GB+ - fully local + realtime (ggml gate)",
+		label: "24/32GB+ — 완전 로컬 + 실시간(ggml 게이트)",
 		minVramGb: 24,
 		llm: "own",
 		localCapabilities: ["llm", "avatar", "tts"],
-		// fp16 여유. + 로컬 LLM(모델 의존, 미합산).
-		approxLocalVramGb: 12,
-		// 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
-		hidden: true,
+		approxLocalVramGb: 12, // fp16 여유. + 로컬 LLM(모델 의존, 미합산).
+		hidden: true, // 실기 미검증(2026-07-15) — 피커 비노출, 검증 후 해제
 		realtime: "measurement-gated",
-		note: "24G+: fully local. Realtime (RTF<1) is the ggml/VoxCPM.cpp track; the realtime badge only after measurement passes (F1).",
+		note: "24G+: 완전 로컬. 실시간(RTF<1) = ggml/VoxCPM.cpp 트랙, 측정 통과 시에만 realtime 배지(F1).",
 	},
 ];
 

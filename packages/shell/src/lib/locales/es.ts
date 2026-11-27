@@ -1,4 +1,3 @@
-import g1dApps from "./g1d-apps-es";
 // 이 파일이 이 언어의 정본이다. 생성물이 아니다.
 //
 // 예전에는 `scripts/i18n-translations.source.ts` 에서 생성한다고 적혀 있었는데,
@@ -2113,5 +2112,4 @@ export default {
 	"g1d.chinese": "Chino",
 	"g1d.langNameKo": "한국어",
 	"g1d.hostVoiceDescription": "Sintetiza voz en el equipo con GPU que elijas: el motor de este PC o una URL remota de Voice Host. Admite la clonación de voz (voz de referencia / crear tu propia voz).",
-	...g1dApps,
 } as const;

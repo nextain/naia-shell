@@ -1,6 +1,7 @@
 import englishTranslations from "./locales/en";
-import fixedKorean from "./locales/fixed-ko";
 import type { TranslationKey } from "./locales/keys";
+
+export { tKo, type KoTranslationKey } from "./locales/fixed-ko";
 
 export type Locale =
 	| "ko"
@@ -119,20 +120,4 @@ export function t(
 			? String(params[name])
 			: whole,
 	);
-}
-
-/**
- * 한국어 고정값이 필요한 내부 읽기표·마이그레이션 비교용 결정적
- * 한국어 조회. UI 로케일(`t()`)을 따르지 않고 고정 한국어 표에서만 읽는다.
- * 발음 읽기, 옛 OPFS 원고 판별, 저장 출처 라벨처럼 화면 언어가 바뀌어도
- * 같은 값이어야 하는 자리에 쓴다. 번역이 바뀌거나 키가 빠져도
- * 과거 원고 판별이 조용히 빗나가지 않는다.
- */
-export type KoTranslationKey = keyof typeof fixedKorean;
-
-export function tKo(key: KoTranslationKey): string {
-	if (!Object.prototype.hasOwnProperty.call(fixedKorean, key)) {
-		throw new Error(`missing_ko_translation:${key}`);
-	}
-	return fixedKorean[key];
 }
