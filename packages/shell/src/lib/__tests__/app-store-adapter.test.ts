@@ -29,6 +29,21 @@ function jsonResponse(status: number, body: unknown): Response {
 	} as unknown as Response;
 }
 
+const CHARCARD_ID = "land.naia.charcard";
+const charcardGrant = {
+	app_id: CHARCARD_ID,
+	status: "GRANTED",
+	version: "0.1.0",
+	artifact: {
+		sha256: "a".repeat(64),
+		signature: `ed25519:${"A".repeat(86)}==`,
+		size: 1_045_438,
+		manifest: { id: CHARCARD_ID, version: "0.1.0" },
+	},
+	download_path: `/v1/apps/entitlements/${CHARCARD_ID}/artifact`,
+	verified_at: "2026-11-27T22:30:00.000Z",
+};
+
 describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 	beforeEach(() => {
 		localStorage.clear();
@@ -330,7 +345,7 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 				getGatewayUrl: () => "https://gateway.example",
 				getAuthKey: () => "gw-test-entitlement-key",
 			});
-			await expect(adapter.checkEntitlement(appId)).resolves.toBe(true);
+			await expect(adapter.checkEntitlement(appId)).resolves.toBe(false);
 			fetchImpl.mockClear();
 			await expect(adapter.installApp(appId, { purchaseIfNeeded: false })).rejects.toMatchObject({
 				code: "not_entitled",
@@ -338,6 +353,98 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 			expect(fetchImpl).toHaveBeenCalledOnce();
 			expect(String(fetchImpl.mock.calls[0][0])).toContain("/v1/apps/entitlements/");
 			expect(loadConfig()).toBeNull();
+		},
+	);
+
+	it.each([charcardGrant, { data: charcardGrant }])(
+		"installs Character Cards with the gateway GRANTED contract without purchasing (%#)",
+		async (grant) => {
+			const fetchImpl = vi.fn(async () => jsonResponse(200, grant));
+			const adapter = new WebHttpAppStoreAdapter({
+				fetchImpl,
+				getGatewayUrl: () => "https://gateway.example",
+				getAuthKey: () => "gw-fixture-store-key",
+			});
+
+			await adapter.installApp(CHARCARD_ID, { purchaseIfNeeded: false });
+			expect(loadConfig()?.installedWebApps).toEqual([CHARCARD_ID]);
+			expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+				`https://gateway.example/v1/apps/entitlements/${CHARCARD_ID}`,
+				{ headers: { "X-AnyLLM-Key": "Bearer gw-fixture-store-key" } },
+			);
+		},
+	);
+
+	it.each([
+		["empty body", {}],
+		["null body", null],
+		["unverified grant", { app_id: CHARCARD_ID, status: "GRANTED" }],
+		["other app", { ...charcardGrant, app_id: "land.naia.slides", entitled: true }],
+		["other artifact", {
+			...charcardGrant,
+			artifact: { ...charcardGrant.artifact, manifest: { id: "land.naia.slides", version: "0.1.0" } },
+		}],
+		["mismatched snapshot version", { ...charcardGrant, version: "0.2.0" }],
+		["mismatched artifact path", { ...charcardGrant, download_path: "/artifact" }],
+		["invalid artifact digest", { ...charcardGrant, artifact: { ...charcardGrant.artifact, sha256: "invalid" } }],
+		["unverified artifact signature metadata", { ...charcardGrant, artifact: { ...charcardGrant.artifact, signature: "" } }],
+		["invalid artifact size", { ...charcardGrant, artifact: { ...charcardGrant.artifact, size: 0 } }],
+		["missing verification time", { ...charcardGrant, verified_at: undefined }],
+		["expired", { ...charcardGrant, status: "EXPIRED", active: true }],
+		["revoked", { ...charcardGrant, status: "REVOKED" }],
+		["refunded", { ...charcardGrant, status: "REFUNDED", entitled: true }],
+		["legacy permission for another app", { app_id: "land.naia.slides", entitled: true }],
+	])("rejects %s in both entitlement checks", async (_label, payload) => {
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: async () => jsonResponse(200, payload),
+			getGatewayUrl: () => "https://gateway.example",
+			getAuthKey: () => "gw-fixture-store-key",
+		});
+		await expect(adapter.checkEntitlement(CHARCARD_ID)).resolves.toBe(false);
+		await expect(adapter.installApp(CHARCARD_ID, { purchaseIfNeeded: false }))
+			.rejects.toMatchObject({ code: "not_entitled" });
+		expect(loadConfig()).toBeNull();
+	});
+
+	it.each([403, 404])(
+		"keeps the direct bundled app available but rejects a signed-in store link on HTTP %s",
+		async (status) => {
+			const adapter = new WebHttpAppStoreAdapter({
+				stage1HostedCatalog: true,
+				fetchImpl: async () => jsonResponse(status, { detail: "Entitlement not found" }),
+				getAuthKey: () => "gw-fixture-store-key",
+			});
+			await expect(adapter.checkEntitlement(CHARCARD_ID)).resolves.toBe(true);
+			await expect(adapter.installApp(CHARCARD_ID, { purchaseIfNeeded: false }))
+				.rejects.toMatchObject({ code: "not_entitled" });
+			expect(loadConfig()).toBeNull();
+		},
+	);
+
+	it("rejects an expired account session from a store link and preserves the direct bundled app", async () => {
+		const onUnauthorized = vi.fn();
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: async () => jsonResponse(401, { detail: "Token expired" }),
+			getAuthKey: () => "gw-fixture-store-key",
+			onUnauthorized,
+		});
+		await expect(adapter.checkEntitlement(CHARCARD_ID)).resolves.toBe(true);
+		await expect(adapter.installApp(CHARCARD_ID, { purchaseIfNeeded: false }))
+			.rejects.toMatchObject({ code: "unauthorized", status: 401 });
+		expect(onUnauthorized).toHaveBeenCalledTimes(2);
+		expect(loadConfig()).toBeNull();
+	});
+
+	it.each([{ entitled: true }, { active: true }, { data: { active: true } }])(
+		"keeps the legacy entitlement response working (%#)",
+		async (payload) => {
+			const adapter = new WebHttpAppStoreAdapter({
+				fetchImpl: async () => jsonResponse(200, payload),
+				getAuthKey: () => "gw-fixture-store-key",
+			});
+			await expect(adapter.checkEntitlement(CHARCARD_ID, { requireExplicit: true })).resolves.toBe(true);
 		},
 	);
 

@@ -3545,12 +3545,15 @@ R21-4에서 마이크 권한이 거부되면 채팅 입력란 위에 사이트�
 
 유료 앱을 보유하지 않았다면 상점으로 돌아갈 수 있고, 로그인이 필요한 경우 기존 로그인 안내를 씁니다. 등록 앱의 호스팅 경로는 셸 기본 경로에 맞춰 검사합니다. 계약은 `docs/app-store-protocol.md`에 있습니다.
 
+D5 7·13행에서는 로그인한 사용자가 이미 보유한 무료 캐릭터 카드의 상점 상세에서 웹 셸 설치·열기를 확인합니다. 새로 설치하는 경우와 이미 설치된 앱을 여는 경우 모두 상점에서 선택한 앱의 보유 응답을 확인합니다.
+
 ### Test Coverage Map — UC-WEB-APP-CATALOG
 
 | 상태 | 판정 | 시험 |
 |---|---|---|
 | 상점 진입·설치 | 공식 상점이 새 창에 열리고, 설치 주소에서 선택한 앱을 확인하고 실행합니다. | `e2e/web-app-store-catalog.spec.ts` |
 | 권한·오류 | 숨김·미등록·준비 중인 앱을 거절합니다. 유료 앱은 보유 권한을 확인하며 설치 링크에서 구매 요청을 보내지 않습니다. | `app-catalog.test.ts`, `app-store-adapter.test.ts`, `e2e/web-app-store-catalog.spec.ts` |
+| D5 7·13 권한과 실행 | 정식 GRANTED 응답으로 상점 목록 → 상세 → 설치·열기 → 캐릭터 카드 화면까지 도달합니다. 미보유·만료·회수·다른 앱·불완전한 응답은 거절하고 기존 boolean 응답과 비로그인 내장 앱을 지원합니다. | `app-store-adapter.test.ts`, `e2e/web-app-store-catalog.spec.ts`, `e2e/web-hosted-apps-r35.spec.ts` |
 | 앱 바 | 새 앱을 설치한 뒤 기존 앱이 유지됩니다. | `app-catalog.test.ts`, `e2e/web-app-store-catalog.spec.ts` |
 | 모바일 | 390×844에서 상점 진입과 설치 확인을 조작할 수 있습니다. | `e2e/web-app-store-catalog.spec.ts` |
 

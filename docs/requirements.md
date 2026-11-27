@@ -2138,6 +2138,7 @@ Web startup must select the web runtime using the build mode, even after the web
 | FR-WEB-APP-CATALOG.4 | 포털은 공개 API와 같은 상품 자료를 목록·상세에서 씁니다. 설치 가능한 상품 상세에서 `/app/?installApp=<공개 앱 ID>`로 이어집니다. | 포털 로컬 후보 |
 | FR-WEB-APP-CATALOG.5 | 셸은 선택한 앱 하나의 이름과 확인을 표시합니다. 확인하면 앱 바에 추가하고 실행합니다. 설치 링크를 열거나 확인해도 추가 구매 요청은 발생하지 않습니다. | 로컬 후보 |
 | FR-WEB-APP-CATALOG.6 | 첫 설치에서 기본 앱을 유지하고 같은 앱을 중복 추가하지 않습니다. 첫 제거에서는 고른 앱만 빼며 이전 삭제와 명시적으로 비운 목록을 존중합니다. | 로컬 후보 |
+| FR-WEB-APP-CATALOG.7 | 상점 설치·열기는 인증된 게이트웨이의 정식 GRANTED 응답에서 요청한 앱 ID와 구매 스냅샷의 메타데이터를 확인합니다. 기존 boolean 응답과 비로그인 내장 앱을 지원합니다. 빈 응답과 미보유·만료·회수·다른 앱 권리로는 설치 링크를 승인하지 않습니다. | Pending |
 
 검수 경로는 `UC-WEB-APP-CATALOG`에 있습니다. 개발판의 실제 관리자 등록·유료 구매·실행은 승인된 계정으로 대조합니다.
 
