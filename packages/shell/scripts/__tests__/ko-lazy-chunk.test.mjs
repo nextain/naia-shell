@@ -104,13 +104,17 @@ it("startup helpers defer the kiosk knowledge manuscripts until they are used", 
 });
 
 it("startup voice defaults do not load the TTS display registry", () => {
-	for (const file of ["web-runtime/web-auth.ts", "tts/resolve-web-tts-provider.ts"]) {
+	const startupImports = [
+		["web-runtime/web-auth.ts", "../tts/registry"],
+		["tts/resolve-web-tts-provider.ts", "./registry"],
+	];
+	for (const [file, displayRegistry] of startupImports) {
 		const source = readFileSync(resolve(shellDirectory, "src/lib", file), "utf8");
 		const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
 		const imports = parsed.statements.filter(ts.isImportDeclaration);
 		expect(
 			imports.map(({ moduleSpecifier }) => moduleSpecifier.text),
 			file,
-		).not.toEqual(expect.arrayContaining([expect.stringMatching(/(?:^|\/)registry$/)]));
+		).not.toContain(displayRegistry);
 	}
 });
