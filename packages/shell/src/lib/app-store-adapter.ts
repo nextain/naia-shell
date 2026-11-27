@@ -180,6 +180,41 @@ function isLoopbackHostname(hostname: string): boolean {
 	);
 }
 
+function entitlementRecord(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function isGatewayAppGrant(
+	record: Record<string, unknown>,
+	appId: string,
+): boolean {
+	const artifact = entitlementRecord(record.artifact);
+	const manifest = entitlementRecord(artifact?.manifest);
+	// The gateway returns the purchased snapshot. The hosted catalog can have
+	// a newer version. Its existing frame-origin checks govern the web entry.
+	return (
+		record.status === "GRANTED" &&
+		record.app_id === appId &&
+		typeof record.version === "string" &&
+		record.version.trim().length > 0 &&
+		record.download_path === `/v1/apps/entitlements/${appId}/artifact` &&
+		typeof record.verified_at === "string" &&
+		Number.isFinite(Date.parse(record.verified_at)) &&
+		manifest?.id === appId &&
+		manifest.version === record.version &&
+		typeof artifact?.sha256 === "string" &&
+		/^[0-9a-f]{64}$/i.test(artifact.sha256) &&
+		typeof artifact.signature === "string" &&
+		/^ed25519:[A-Za-z0-9+/]{86}==$/.test(artifact.signature) &&
+		typeof artifact.size === "number" &&
+		Number.isSafeInteger(artifact.size) &&
+		artifact.size > 0 &&
+		artifact.size <= 50 * 1024 * 1024
+	);
+}
+
 function defaultReadWebAuthKey(): string | undefined {
 	const stored =
 		typeof localStorage !== "undefined"
@@ -480,6 +515,10 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		const stage1Spec = this.stage1HostedCatalog
 			? STAGE1_HOSTED_BY_ID.get(validId)
 			: undefined;
+		// A direct launch of the built-in bundle can run without a receipt.
+		// A signed-in store handoff must honor the gateway's answer.
+		const allowBundledFallback =
+			options?.requireExplicit !== true && Boolean(stage1Spec?.freeWithoutLogin);
 		const key = this.getAuthKey().trim();
 		if (stage1Spec && (!key || !isValidWebAuthKey(key))) {
 			return stage1Spec.freeWithoutLogin;
@@ -492,7 +531,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		);
 		if (res.status === 401) {
 			this.onUnauthorized();
-			if (stage1Spec?.freeWithoutLogin) return true;
+			if (allowBundledFallback) return true;
 			throw new AppStoreHttpError(
 				"unauthorized",
 				`Entitlement check unauthorized for ${validId} (HTTP 401)`,
@@ -500,31 +539,33 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 			);
 		}
 		if (res.status === 403 || res.status === 404) {
-			// Stage-1 bundled hosted mini-apps (`charcard`, `slides`, `ieumoffice`, `cafelua-tarot`)
-			// may not yet have a purchase receipt row in `api-dev` DB (e.g. `charcard` or `coming_soon` `ieumoffice`).
-			return stage1Spec ? stage1Spec.freeWithoutLogin : false;
+			return allowBundledFallback;
 		}
 		if (!res.ok) {
-			if (stage1Spec?.freeWithoutLogin) return true;
+			if (allowBundledFallback) return true;
 			throw new AppStoreHttpError(
 				"http_error",
 				`Entitlement check failed for ${validId} with HTTP ${res.status}`,
 				res.status,
 			);
 		}
-		const payload = (await res.json()) as {
-			entitled?: boolean;
-			active?: boolean;
-			data?: { entitled?: boolean; active?: boolean };
-		};
-		const record = payload.data ?? payload;
+		const payload = entitlementRecord(await res.json());
+		const record = entitlementRecord(payload?.data ?? payload);
+		if (
+			!record ||
+			(record.app_id !== undefined && record.app_id !== validId) ||
+			(record.appId !== undefined && record.appId !== validId)
+		) {
+			return false;
+		}
+		if (record.status !== undefined) return isGatewayAppGrant(record, validId);
 		if (typeof record.entitled === "boolean") {
-			return record.entitled || Boolean(stage1Spec?.freeWithoutLogin);
+			return record.entitled || allowBundledFallback;
 		}
 		if (typeof record.active === "boolean") {
-			return record.active || Boolean(stage1Spec?.freeWithoutLogin);
+			return record.active || allowBundledFallback;
 		}
-		return options?.requireExplicit !== true;
+		return false;
 	}
 
 	async verifyAppTrust(appId: string): Promise<boolean> {
