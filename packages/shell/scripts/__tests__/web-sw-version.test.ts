@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "vite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import shellConfig from "../../vite.config";
 import {
 	computeWebSwVersion,
 	injectServiceWorkerVersion,
@@ -21,6 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -187,6 +190,50 @@ function makeBasicResponse(
 }
 
 describe("web-sw-version & sw.js", () => {
+	it("preserves the original web build error and stamps successful output", async () => {
+		const agentEntry = path.join(root, "src/main/composition/browser-agent.ts");
+		fs.mkdirSync(path.dirname(agentEntry), { recursive: true });
+		fs.writeFileSync(agentEntry, "");
+		fs.writeFileSync(
+			path.join(root, "index.html"),
+			'<script type="module" src="./main.js"></script>',
+		);
+		fs.writeFileSync(path.join(root, "main.js"), "document.title = 'web shell';");
+		fs.mkdirSync(path.join(root, "public"));
+		fs.copyFileSync(SW_TEMPLATE_PATH, path.join(root, "public/sw.js"));
+		vi.stubEnv("NAIA_WEB_AGENT_DIR", root);
+		vi.stubEnv("VITE_NAIA_WEB_LLM", "webllm");
+		vi.stubEnv("NAIA_SW_VERSION", "build-lifecycle");
+		const { plugins } = await shellConfig({
+			command: "build",
+			mode: "web",
+		});
+		const serviceWorker = plugins?.find(
+			(plugin) => plugin && "name" in plugin && plugin.name === "web-service-worker",
+		);
+		expect(serviceWorker).toBeDefined();
+		const config = { configFile: false as const, root, logLevel: "silent" as const };
+
+		await expect(
+			build({
+				...config,
+				plugins: [
+					serviceWorker,
+					{
+						name: "test-failing-bundle",
+						generateBundle() {
+							this.error("original bundle generation error");
+						},
+					},
+				],
+			}),
+		).rejects.toThrow("original bundle generation error");
+		await build({ ...config, plugins: [serviceWorker] });
+		expect(fs.readFileSync(path.join(root, "dist/sw.js"), "utf8")).toContain(
+			'const SW_BUILD_VERSION = "build-lifecycle";',
+		);
+	});
+
 	it("R39 leaves public visual-agent links to the portal even under a root worker scope", async () => {
 		const template = fs.readFileSync(SW_TEMPLATE_PATH, "utf8");
 		const env = createFakeSwEnv(template, async (url) => makeBasicResponse(url, "<html>shell</html>"));

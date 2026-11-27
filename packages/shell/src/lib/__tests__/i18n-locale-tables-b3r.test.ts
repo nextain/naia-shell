@@ -252,7 +252,7 @@ function usageOf(call: ts.CallExpression): string {
 }
 
 /**
- * `tKo` 가 i18n 에서 별명 없이 들어왔는지. `import { t as tKo }` 로
+ * `tKo` 가 지정한 모듈에서 별명 없이 들어왔는지. `import { t as tKo }` 로
  * UI 로케일 조회를 도로 끼우면 호출 모양은 그대로라 callee 단정만으로 못
  * 잡는다.
  */
@@ -427,7 +427,7 @@ describe("b3r 이관 키가 열네 로케일에 own property 로 있다", () => 
 	});
 
 	it("AST 실제 호출이 각 위치와 키를 결정적 조회로 연결한다", () => {
-		expectTKoImportBinding("../kiosk-demo/knowledge.ts", "../i18n");
+		expectTKoImportBinding("../kiosk-demo/knowledge.ts", "../locales/fixed-ko");
 		expectTKoImportBinding(
 			"../avatar/nva-speech/browser-speech-plan.ts",
 			"../../i18n",

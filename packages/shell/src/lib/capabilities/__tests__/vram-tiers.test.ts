@@ -45,6 +45,14 @@ describe("selectVramTier (2026-07-08 monotonic tiers)", () => {
 		expect(normalizeTierId("local-llm-voice-16g")).toBe("windows-voice-6g");
 	});
 
+	it("preserves legacy tier labels and notes for direct readers", () => {
+		const tier = VRAM_TIERS.find(({ id }) => id === "avatar-6g");
+		expect(tier).toMatchObject({
+			label: "6GB — 로컬은 비디오 아바타만 (LLM·음성 = 클라우드)",
+			note: "6GB: 로컬 아바타(retired server-side avatar 2.6G)만. LLM·STT·TTS = 클라우드. 로컬 LLM은 8GB부터.",
+		});
+	});
+
 	it("migrates the retired 8GB Ditto profile to voice-only", () => {
 		expect(normalizeTierId("laptop-4060-8g")).toBe("windows-voice-6g");
 	});
