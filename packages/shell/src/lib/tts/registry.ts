@@ -1,4 +1,4 @@
-import type { Locale } from "../i18n";
+import { type Locale, t } from "../i18n";
 import type { TtsProviderMeta, TtsVoiceMeta } from "./types";
 
 const providers = new Map<string, TtsProviderMeta>();
@@ -50,23 +50,23 @@ registerTtsProviderMeta({
 	isFree: true,
 	pricing: "Free",
 	voices: [
-		{ id: "ko-KR-SunHiNeural", label: "SunHi (여성)", gender: "female" },
-		{ id: "ko-KR-InJoonNeural", label: "InJoon (남성)", gender: "male" },
+		{ id: "ko-KR-SunHiNeural", get label() { return `SunHi (${t("g1d.female")})`; }, gender: "female" },
+		{ id: "ko-KR-InJoonNeural", get label() { return `InJoon (${t("g1d.male")})`; }, gender: "male" },
 		{
 			id: "ko-KR-HyunsuMultilingualNeural",
-			label: "Hyunsu (남성, 다국어)",
+			get label() { return `Hyunsu (${t("g1d.male")}, ${t("g1d.multilingual")})`; },
 			gender: "male",
 		},
-		{ id: "en-US-AriaNeural", label: "Aria (영어, 여성)", gender: "female" },
-		{ id: "en-US-GuyNeural", label: "Guy (영어, 남성)", gender: "male" },
+		{ id: "en-US-AriaNeural", get label() { return `Aria (${t("g1d.english")}, ${t("g1d.female")})`; }, gender: "female" },
+		{ id: "en-US-GuyNeural", get label() { return `Guy (${t("g1d.english")}, ${t("g1d.male")})`; }, gender: "male" },
 		{
 			id: "ja-JP-NanamiNeural",
-			label: "Nanami (일본어, 여성)",
+			get label() { return `Nanami (${t("g1d.japanese")}, ${t("g1d.female")})`; },
 			gender: "female",
 		},
 		{
 			id: "zh-CN-XiaoxiaoNeural",
-			label: "Xiaoxiao (중국어, 여성)",
+			get label() { return `Xiaoxiao (${t("g1d.chinese")}, ${t("g1d.female")})`; },
 			gender: "female",
 		},
 	],
@@ -91,159 +91,159 @@ const MULTILINGUAL_SECONDARY_LOCALES: readonly Locale[] = [
 export const DRAGON_CLOUD_VOICES: readonly TtsVoiceMeta[] = [
 	{
 		id: "ko-KR-SunHi:DragonHDLatestNeural",
-		label: "SunHi HD (한국어 · 여성)",
+		get label() { return `SunHi HD (${t("g1d.langNameKo")} · ${t("g1d.female")})`; },
 		language: "ko",
 		gender: "female",
 	},
 	{
 		id: "ko-KR-Hyunsu:DragonHDLatestNeural",
-		label: "Hyunsu HD (한국어 · 남성)",
+		get label() { return `Hyunsu HD (${t("g1d.langNameKo")} · ${t("g1d.male")})`; },
 		language: "ko",
 		gender: "male",
 	},
 	{
 		id: "en-US-Ava:DragonHDLatestNeural",
-		label: "Ava HD (English / 다국어 · 여성)",
+		get label() { return `Ava HD (English / ${t("g1d.multilingual")} · ${t("g1d.female")})`; },
 		language: "en",
 		gender: "female",
 		secondaryLocales: MULTILINGUAL_SECONDARY_LOCALES,
 	},
 	{
 		id: "en-US-Andrew:DragonHDLatestNeural",
-		label: "Andrew HD (English / 다국어 · 남성)",
+		get label() { return `Andrew HD (English / ${t("g1d.multilingual")} · ${t("g1d.male")})`; },
 		language: "en",
 		gender: "male",
 		secondaryLocales: MULTILINGUAL_SECONDARY_LOCALES,
 	},
 	{
 		id: "ja-JP-Nanami:DragonHDLatestNeural",
-		label: "Nanami HD (日本語 · 여성)",
+		get label() { return `Nanami HD (日本語 · ${t("g1d.female")})`; },
 		language: "ja",
 		gender: "female",
 	},
 	{
 		id: "ja-JP-Masaru:DragonHDLatestNeural",
-		label: "Masaru HD (日本語 · 남성)",
+		get label() { return `Masaru HD (日本語 · ${t("g1d.male")})`; },
 		language: "ja",
 		gender: "male",
 	},
 	{
 		id: "zh-CN-Xiaochen:DragonHDLatestNeural",
-		label: "Xiaochen HD (中文 · 여성)",
+		get label() { return `Xiaochen HD (中文 · ${t("g1d.female")})`; },
 		language: "zh",
 		gender: "female",
 	},
 	{
 		id: "zh-CN-Xiaoxiao:DragonHDFlashLatestNeural",
-		label: "Xiaoxiao HD Flash (中文 · 여성)",
+		get label() { return `Xiaoxiao HD Flash (中文 · ${t("g1d.female")})`; },
 		language: "zh",
 		gender: "female",
 	},
 	{
 		id: "zh-TW-HsiaoChen:DragonLatestNeural",
-		label: "HsiaoChen Dragon (繁體中文 · 여성)",
+		get label() { return `HsiaoChen Dragon (繁體中文 · ${t("g1d.female")})`; },
 		language: "zh",
 		gender: "female",
 	},
 	{
 		id: "es-ES-Ximena:DragonHDLatestNeural",
-		label: "Ximena HD (Español · 여성)",
+		get label() { return `Ximena HD (Español · ${t("g1d.female")})`; },
 		language: "es",
 		gender: "female",
 	},
 	{
 		id: "es-ES-Tristan:DragonHDLatestNeural",
-		label: "Tristan HD (Español · 남성)",
+		get label() { return `Tristan HD (Español · ${t("g1d.male")})`; },
 		language: "es",
 		gender: "male",
 	},
 	{
 		id: "fr-FR-Vivienne:DragonHDLatestNeural",
-		label: "Vivienne HD (Français · 여성)",
+		get label() { return `Vivienne HD (Français · ${t("g1d.female")})`; },
 		language: "fr",
 		gender: "female",
 	},
 	{
 		id: "fr-FR-Remy:DragonHDLatestNeural",
-		label: "Remy HD (Français · 남성)",
+		get label() { return `Remy HD (Français · ${t("g1d.male")})`; },
 		language: "fr",
 		gender: "male",
 	},
 	{
 		id: "de-DE-Seraphina:DragonHDLatestNeural",
-		label: "Seraphina HD (Deutsch · 여성)",
+		get label() { return `Seraphina HD (Deutsch · ${t("g1d.female")})`; },
 		language: "de",
 		gender: "female",
 	},
 	{
 		id: "de-DE-Florian:DragonHDLatestNeural",
-		label: "Florian HD (Deutsch · 남성)",
+		get label() { return `Florian HD (Deutsch · ${t("g1d.male")})`; },
 		language: "de",
 		gender: "male",
 	},
 	{
 		id: "pt-BR-Thalita:DragonHDLatestNeural",
-		label: "Thalita HD (Português · 여성)",
+		get label() { return `Thalita HD (Português · ${t("g1d.female")})`; },
 		language: "pt",
 		gender: "female",
 	},
 	{
 		id: "pt-BR-Macerio:DragonHDLatestNeural",
-		label: "Macerio HD (Português · 남성)",
+		get label() { return `Macerio HD (Português · ${t("g1d.male")})`; },
 		language: "pt",
 		gender: "male",
 	},
 	{
 		id: "id-ID-Gadis:DragonHDLatestNeural",
-		label: "Gadis HD (Bahasa Indonesia · 여성)",
+		get label() { return `Gadis HD (Bahasa Indonesia · ${t("g1d.female")})`; },
 		language: "id",
 		gender: "female",
 	},
 	{
 		id: "id-ID-Ardi:DragonHDLatestNeural",
-		label: "Ardi HD (Bahasa Indonesia · 남성)",
+		get label() { return `Ardi HD (Bahasa Indonesia · ${t("g1d.male")})`; },
 		language: "id",
 		gender: "male",
 	},
 	{
 		id: "vi-VN-HoaiMy:DragonLatestNeural",
-		label: "HoaiMy Dragon (Tiếng Việt · 여성)",
+		get label() { return `HoaiMy Dragon (Tiếng Việt · ${t("g1d.female")})`; },
 		language: "vi",
 		gender: "female",
 	},
 	{
 		id: "ar-EG-Hoda:DragonLatestNeural",
-		label: "Hoda Dragon (العربية · 여성)",
+		get label() { return `Hoda Dragon (العربية · ${t("g1d.female")})`; },
 		language: "ar",
 		gender: "female",
 	},
 	{
 		id: "ar-SA-Hamed:DragonLatestNeural",
-		label: "Hamed Dragon (العربية · 남성)",
+		get label() { return `Hamed Dragon (العربية · ${t("g1d.male")})`; },
 		language: "ar",
 		gender: "male",
 	},
 	{
 		id: "it-IT-Isabella:DragonHDLatestNeural",
-		label: "Isabella HD (Italiano · 여성)",
+		get label() { return `Isabella HD (Italiano · ${t("g1d.female")})`; },
 		language: "it",
 		gender: "female",
 	},
 	{
 		id: "it-IT-Alessio:DragonHDLatestNeural",
-		label: "Alessio HD (Italiano · 남성)",
+		get label() { return `Alessio HD (Italiano · ${t("g1d.male")})`; },
 		language: "it",
 		gender: "male",
 	},
 	{
 		id: "th-TH-Premwadee:DragonLatestNeural",
-		label: "Premwadee Dragon (ไทย · 여성)",
+		get label() { return `Premwadee Dragon (ไทย · ${t("g1d.female")})`; },
 		language: "th",
 		gender: "female",
 	},
 	{
 		id: "th-TH-Pattara:DragonLatestNeural",
-		label: "Pattara Dragon (ไทย · 남성)",
+		get label() { return `Pattara Dragon (ไทย · ${t("g1d.male")})`; },
 		language: "th",
 		gender: "male",
 	},
@@ -360,8 +360,12 @@ const VOICE_LANGUAGE_ORDER: readonly string[] = [
 	"ko", "en", "ja", "zh", "fr", "de", "ru", "es", "ar", "hi", "bn", "pt", "id", "vi",
 ];
 
+function labelFor(language: string): string {
+	if (language === "ko") return t("g1d.langNameKo");
+	return VOICE_LANGUAGE_LABELS[language] ?? (language || "—");
+}
+
 const VOICE_LANGUAGE_LABELS: Readonly<Record<string, string>> = {
-	ko: "한국어",
 	en: "English",
 	ja: "日本語",
 	zh: "中文",
@@ -433,7 +437,7 @@ export function groupTtsVoicesForLocale(
 	if (current.length > 0) {
 		groups.push({
 			language: locale,
-			label: VOICE_LANGUAGE_LABELS[locale] ?? locale,
+			label: labelFor(locale),
 			current: true,
 			voices: current,
 		});
@@ -441,7 +445,7 @@ export function groupTtsVoicesForLocale(
 	for (const lang of [...rest.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
 		groups.push({
 			language: lang,
-			label: VOICE_LANGUAGE_LABELS[lang] ?? (lang || "—"),
+			label: labelFor(lang),
 			current: false,
 			voices: rest.get(lang) ?? [],
 		});
@@ -478,8 +482,9 @@ registerTtsProviderMeta({
 registerTtsProviderMeta({
 	id: "naia-local-voice",
 	name: "Naia Host Voice (GPU)",
-	description:
-		"GPU voice synthesis on a host you choose — this PC's engine or a remote Voice Host URL. Supports voice cloning (음성 참조 / 내 목소리 만들기).",
+	get description() {
+		return t("g1d.hostVoiceDescription");
+	},
 	requiresApiKey: false,
 	requiresNaiaKey: true,
 	isFree: true,

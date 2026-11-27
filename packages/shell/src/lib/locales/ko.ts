@@ -1,3 +1,4 @@
+import g1dApps from "./g1d-apps-ko";
 import fixedKorean from "./fixed-ko";
 
 // 이 파일이 이 언어의 정본이다. 생성물이 아니다.
@@ -2107,4 +2108,13 @@ export default {
 	"g1b.hostNotBrowserHost": "브라우저 호스트 도구가 아니다: {tool}",
 	"g1b.hostArgNeeded": "{arg} 이 필요하다",
 	"g1b.hostNotEvidenceRpc": "증거 RPC 가 아니다: {tool}",
+	"g1d.female": "여성",
+	"g1d.male": "남성",
+	"g1d.multilingual": "다국어",
+	"g1d.english": "영어",
+	"g1d.japanese": "일본어",
+	"g1d.chinese": "중국어",
+	"g1d.langNameKo": "한국어",
+	"g1d.hostVoiceDescription": "원하는 호스트(이 PC의 엔진 또는 원격 Voice Host URL)에서 GPU로 음성을 합성합니다. 음성 복제를 지원합니다(음성 참조 / 내 목소리 만들기).",
+	...g1dApps,
 } as const;

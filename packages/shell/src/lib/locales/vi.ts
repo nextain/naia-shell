@@ -1,3 +1,4 @@
+import g1dApps from "./g1d-apps-vi";
 // 이 파일이 이 언어의 정본이다. 생성물이 아니다.
 //
 // 예전에는 `scripts/i18n-translations.source.ts` 에서 생성한다고 적혀 있었는데,
@@ -2104,4 +2105,13 @@ export default {
 	"g1b.hostNotBrowserHost": "Not a browser-host tool: {tool}",
 	"g1b.hostArgNeeded": "{arg} is required",
 	"g1b.hostNotEvidenceRpc": "Not an evidence RPC: {tool}",
+	"g1d.female": "Nữ",
+	"g1d.male": "Nam",
+	"g1d.multilingual": "Đa ngôn ngữ",
+	"g1d.english": "Tiếng Anh",
+	"g1d.japanese": "Tiếng Nhật",
+	"g1d.chinese": "Tiếng Trung",
+	"g1d.langNameKo": "한국어",
+	"g1d.hostVoiceDescription": "Tổng hợp giọng nói trên máy chủ GPU bạn chọn: bộ máy trên PC này hoặc URL Voice Host từ xa. Hỗ trợ nhân bản giọng nói (giọng tham chiếu / tạo giọng của riêng bạn).",
+	...g1dApps,
 } as const;

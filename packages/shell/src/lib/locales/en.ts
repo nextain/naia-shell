@@ -1880,6 +1880,13 @@ const englishCore = {
 	"g1b.hostNotBrowserHost": "Not a browser-host tool: {tool}",
 	"g1b.hostArgNeeded": "{arg} is required",
 	"g1b.hostNotEvidenceRpc": "Not an evidence RPC: {tool}",
+	"g1d.female": "Female",
+	"g1d.male": "Male",
+	"g1d.multilingual": "Multilingual",
+	"g1d.english": "English",
+	"g1d.japanese": "Japanese",
+	"g1d.chinese": "Chinese",
+	"g1d.langNameKo": "한국어",
 } as const;
 
 type EnglishTable = Readonly<Record<keyof typeof englishCore, string>> &

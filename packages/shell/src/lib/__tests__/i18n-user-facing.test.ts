@@ -134,6 +134,7 @@ describe("사용자에게 보이는 문구는 i18n 을 지난다 (UC-QUALITY-I18
 						? {
 								...mod.default,
 								...(await import("../locales/ollama-en")).default,
+								...(await import("../locales/g1d-en")).default,
 							}
 						: mod.default;
 				return [locale, Object.keys(translations).sort()] as const;

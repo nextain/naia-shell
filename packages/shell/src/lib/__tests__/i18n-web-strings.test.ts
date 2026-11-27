@@ -24,7 +24,8 @@ describe("i18n web strings", () => {
 		const enMod = await import("../locales/en");
 		const koMod = await import("../locales/ko");
 		const ollamaEn = await import("../locales/ollama-en");
-		expect(Object.keys({ ...enMod.default, ...ollamaEn.default }).sort()).toEqual(
+		const g1dEn = await import("../locales/g1d-en");
+		expect(Object.keys({ ...enMod.default, ...ollamaEn.default, ...g1dEn.default }).sort()).toEqual(
 			Object.keys(koMod.default).sort(),
 		);
 	});

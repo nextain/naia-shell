@@ -26,11 +26,16 @@ type LocaleModule = { default: TranslationTable };
 const localeLoaders: Record<Locale, () => Promise<LocaleModule>> = {
 	ko: () => import("./locales/ko"),
 	en: async () => {
-		const { default: ollamaTranslations } = await import("./locales/ollama-en");
+		const [{ default: ollamaTranslations }, { default: g1dTranslations }] =
+			await Promise.all([
+				import("./locales/ollama-en"),
+				import("./locales/g1d-en"),
+			]);
 		return {
 			default: {
 				...englishTranslations,
 				...ollamaTranslations,
+				...g1dTranslations,
 			} as TranslationTable,
 		};
 	},

@@ -1,3 +1,4 @@
+import g1dApps from "./g1d-apps-hi";
 // 이 파일이 이 언어의 정본이다. 생성물이 아니다.
 //
 // 예전에는 `scripts/i18n-translations.source.ts` 에서 생성한다고 적혀 있었는데,
@@ -2104,4 +2105,13 @@ export default {
 	"g1b.hostNotBrowserHost": "Not a browser-host tool: {tool}",
 	"g1b.hostArgNeeded": "{arg} is required",
 	"g1b.hostNotEvidenceRpc": "Not an evidence RPC: {tool}",
+	"g1d.female": "महिला",
+	"g1d.male": "पुरुष",
+	"g1d.multilingual": "बहुभाषी",
+	"g1d.english": "अंग्रेज़ी",
+	"g1d.japanese": "जापानी",
+	"g1d.chinese": "चीनी",
+	"g1d.langNameKo": "한국어",
+	"g1d.hostVoiceDescription": "अपनी पसंद के GPU होस्ट पर आवाज़ संश्लेषित करें: इस पीसी का इंजन या किसी दूरस्थ Voice Host का URL। वॉइस क्लोनिंग समर्थित है (संदर्भ आवाज़ / अपनी आवाज़ बनाएँ)।",
+	...g1dApps,
 } as const;

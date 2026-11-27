@@ -1,7 +1,7 @@
 // g1d 런타임 시험: TTS 목소리 표시 이름·호스트 설명이
 // 14개 UI 언어에서 로케일을 따라 바뀌는지(고정 한국어가 아닌지) 확인한다.
 import { beforeAll, describe, expect, it } from "vitest";
-import { type Locale, setLocale } from "../i18n";
+import { type Locale, setLocale, t } from "../i18n";
 import {
 	DRAGON_CLOUD_VOICES,
 	browserVoicesToTtsVoiceMetas,
@@ -35,13 +35,10 @@ function collectLabels(): string[] {
 	return [...edgeVoices, ...dragonVoices].map((voice) => voice.label);
 }
 
-function collectAppTexts(locale: string): string[] {
-	return STAGE1_HOSTED_MINI_APPS.flatMap((app) => {
-		const localized = localizeStoreProduct(
-			{ appId: app.appId, manifest: app.manifest },
-			locale,
-		);
-		return [localized.title, localized.description];
+function collectAppTexts(items: StoreProductSummary[], locale: string): string[] {
+	return items.flatMap((item) => {
+		const { title, description } = localizeStoreProduct(item, locale);
+		return [title, description];
 	});
 }
 
@@ -61,15 +58,26 @@ describe("g1d 런타임: TTS 목소리 표시 이름", () => {
 	it.each(NON_KO_LOCALES)("%s: 라벨에 한글이 없다", async (locale) => {
 		await setLocale(locale);
 		for (const label of collectLabels()) {
-			expect(label).not.toMatch(HANGUL);
+			expect(label.replace("한국어 · ", "")).not.toMatch(HANGUL);
 		}
 	});
 
-	it("ko: 성별 단어가 한국어로 나온다", async () => {
-		await setLocale("ko");
-		const labels = collectLabels();
-		expect(labels.some((label) => label.includes("여성"))).toBe(true);
-		expect(labels.some((label) => label.includes("남성"))).toBe(true);
+	it.each(ALL_LOCALES)("%s: 음성 ID별 성별·다국어 표기와 자체 명칭", async (locale) => {
+		await setLocale(locale);
+		const edge = getTtsProviderMeta("edge")?.voices ?? [];
+		const female = t("g1d.female");
+		const male = t("g1d.male");
+		const multilingual = t("g1d.multilingual");
+		const labels = new Map([...edge, ...DRAGON_CLOUD_VOICES].map(({ id, label }) => [id, label]));
+		expect(labels.get("ko-KR-SunHiNeural")).toBe(`SunHi (${female})`);
+		expect(labels.get("ko-KR-HyunsuMultilingualNeural")).toBe(`Hyunsu (${male}, ${multilingual})`);
+		expect(labels.get("ko-KR-SunHi:DragonHDLatestNeural")).toBe(`SunHi HD (한국어 · ${female})`);
+		expect(labels.get("ko-KR-Hyunsu:DragonHDLatestNeural")).toBe(`Hyunsu HD (한국어 · ${male})`);
+		expect(labels.get("en-US-Ava:DragonHDLatestNeural")).toBe(`Ava HD (English / ${multilingual} · ${female})`);
+		for (const voice of [...edge, ...DRAGON_CLOUD_VOICES]) {
+			const gender = voice.gender === "female" ? female : male;
+			expect(voice.label.split(/\(|, | · |\)/), voice.id).toContain(gender);
+		}
 	});
 
 	it("로케일이 바뀌면 같은 목소리의 라벨이 바뀐다", async () => {
@@ -99,10 +107,23 @@ describe("g1d 런타임: 로컬 음성 호스트 설명", () => {
 		expect(description).not.toMatch(HANGUL);
 	});
 
-	it("ko: 설명에 한국어 음성 참조 문구가 들어간다", async () => {
+	it.each(ALL_LOCALES)("%s: 호스트 설명 전체가 현재 로케일의 문구다", async (locale) => {
+		await setLocale(locale);
+		const key = "g1d.hostVoiceDescription";
+		expect(t(key)).not.toBe(key);
+		expect(getTtsProviderMeta("naia-local-voice")?.description).toBe(t(key));
+	});
+
+	it("한국어·일본어 설명에는 호스트 선택과 내 목소리 만들기가 나온다", async () => {
 		await setLocale("ko");
-		const description = getTtsProviderMeta("naia-local-voice")?.description ?? "";
-		expect(description).toMatch(HANGUL);
+		const korean = getTtsProviderMeta("naia-local-voice")?.description;
+		expect(korean).toContain("이 PC");
+		expect(korean).toContain("원격 Voice Host URL");
+		expect(korean).toContain("음성 참조 / 내 목소리 만들기");
+		await setLocale("ja");
+		const japanese = getTtsProviderMeta("naia-local-voice")?.description;
+		expect(japanese).toContain("この PC");
+		expect(japanese).toContain("自分の声を作成");
 	});
 });
 
