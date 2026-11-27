@@ -2320,7 +2320,7 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 
 | ID | 요구사항 | 상태 |
 |---|---|---|
-| FR-WEB-LOGIN-PROMPT-THEME.1 | 웹 로그인 안내 카드가 셸의 공통 카드·테마를 따르며 진입 조건, 로그인, WebGPU 로컬 계속, 닫기, 키보드 접근과 인증 뒤 닫힘을 유지한다. (UC-WEB-LOGIN-PROMPT-THEME) | Pending |
+| FR-WEB-LOGIN-PROMPT-THEME.1 | 웹 로그인 안내 카드가 셸의 공통 카드·테마를 따르며 진입 조건, 로그인, WebGPU 로컬 계속, 닫기, 키보드 접근과 인증 뒤 닫힘을 유지한다. (UC-WEB-LOGIN-PROMPT-THEME) | Done (local) |
 
 ## Mac Safari 웹판 Chrome 안내
 
