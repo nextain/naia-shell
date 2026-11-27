@@ -9,10 +9,15 @@ const cors = {
 	"access-control-allow-methods": "GET,POST,OPTIONS",
 };
 
-function receivesPointer(link: Locator) {
-	return link.evaluate((element) => {
+function pointerInterceptor(control: Locator) {
+	return control.evaluate((element) => {
 		const { x, y, width, height } = element.getBoundingClientRect();
-		return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+		const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+		return element.contains(hit)
+			? null
+			: hit
+				? { tag: hit.tagName, id: hit.id, className: hit.getAttribute("class") }
+				: "outside viewport";
 	});
 }
 
@@ -23,7 +28,10 @@ test.describe("credit chip opens usage (1280)", () => {
 		{ credits: 1234, locale: "en", usageName: "Usage history" },
 		{ credits: 0, locale: "ko", usageName: "쓴 내역" },
 	]) {
-		test(`${credits} Cr (${locale}): click opens usage and blocked popup keeps a readable keyboard link`, async ({ page, context }) => {
+		test(`${credits} Cr (${locale}): click opens usage and blocked popup keeps a readable keyboard link`, async ({
+			page,
+			context,
+		}) => {
 			await page.setViewportSize({ width: 1280, height: 720 });
 			await context.route(/^https?:\/\//, async (route) => {
 				const url = new URL(route.request().url());
@@ -91,26 +99,43 @@ test.describe("credit chip opens usage (1280)", () => {
 			await expect(popover).toBeVisible();
 			expect(await blockedAttempts.jsonValue()).toEqual({ count: 1 });
 			expect(context.pages()).toEqual([page]);
-			const charge = popover.getByRole("button", { name: /Charge Credits|크레딧 충전/ });
-			const usageLink = popover.getByRole("link", { name: usageName, exact: true });
+			const charge = popover.getByRole("button", {
+				name: /Charge Credits|크레딧 충전/,
+			});
+			const usageLink = popover.getByRole("link", {
+				name: usageName,
+				exact: true,
+			});
 			await expect(usageLink).toHaveAttribute("target", "_blank");
 			await expect(usageLink).toHaveAttribute("rel", /noopener/);
-			await expect(usageLink).toHaveAttribute("href", new RegExp(`${usagePath}$`));
+			await expect(usageLink).toHaveAttribute(
+				"href",
+				new RegExp(`${usagePath}$`),
+			);
 			await page.keyboard.press("Tab");
 			await expect(charge).toBeFocused();
 			await page.keyboard.press("Tab");
 			await expect(usageLink).toBeFocused();
-			await expect(page.locator("html")).toHaveAttribute("data-theme", "midnight");
+			await expect(page.locator("html")).toHaveAttribute(
+				"data-theme",
+				"midnight",
+			);
 			const appearance = await usageLink.evaluate((link) => {
 				const style = getComputedStyle(link);
 				const luminance = (rgb: string) => {
-					const [r, g, b] = (rgb.match(/[\d.]+/g) ?? []).slice(0, 3).map((part) => {
-						const value = Number(part) / 255;
-						return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-					});
+					const [r, g, b] = (rgb.match(/[\d.]+/g) ?? [])
+						.slice(0, 3)
+						.map((part) => {
+							const value = Number(part) / 255;
+							return value <= 0.04045
+								? value / 12.92
+								: ((value + 0.055) / 1.055) ** 2.4;
+						});
 					return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 				};
-				const bg = luminance(getComputedStyle(link.closest("section")!).backgroundColor);
+				const bg = luminance(
+					getComputedStyle(link.closest("section")!).backgroundColor,
+				);
 				const contrast = (color: string) => {
 					const fg = luminance(color);
 					return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
@@ -119,19 +144,43 @@ test.describe("credit chip opens usage (1280)", () => {
 					textContrast: contrast(style.color),
 					outlineContrast: contrast(style.outlineColor),
 					outlineWidth: Number.parseFloat(style.outlineWidth),
-					focusVisible: link.matches(":focus-visible") && style.outlineStyle !== "none",
+					focusVisible:
+						link.matches(":focus-visible") && style.outlineStyle !== "none",
 				};
 			});
-			expect.soft(appearance.textContrast, "usage link text contrast").toBeGreaterThanOrEqual(4.5);
-			expect.soft(appearance.outlineContrast, "usage link focus contrast").toBeGreaterThanOrEqual(3);
-			expect.soft(appearance.outlineWidth, "usage link focus outline width").toBeGreaterThanOrEqual(2);
-			expect.soft(appearance.focusVisible, "usage link focus indicator").toBe(true);
-			await expect.soft.poll(() => receivesPointer(usageLink), { message: "usage link is unobscured", timeout: 2_000 }).toBe(true);
+			expect
+				.soft(appearance.textContrast, "usage link text contrast")
+				.toBeGreaterThanOrEqual(4.5);
+			expect
+				.soft(appearance.outlineContrast, "usage link focus contrast")
+				.toBeGreaterThanOrEqual(3);
+			expect
+				.soft(appearance.outlineWidth, "usage link focus outline width")
+				.toBeGreaterThanOrEqual(2);
+			expect
+				.soft(appearance.focusVisible, "usage link focus indicator")
+				.toBe(true);
+			await expect.soft
+				.poll(() => pointerInterceptor(usageLink), {
+					message: "usage link is unobscured",
+					timeout: 2_000,
+				})
+				.toBeNull();
 			if (credits === 0) {
-				const alert = page.getByRole("alert").filter({ hasText: "무료 크레딧을 다 썼어요." });
+				const alert = page
+					.getByRole("alert")
+					.filter({ hasText: "무료 크레딧을 다 썼어요." });
 				await expect(alert).toBeVisible();
-				const dismiss = alert.getByRole("button", { name: "닫기", exact: true });
-				await expect.soft.poll(() => receivesPointer(dismiss), { message: "zero-credit notice is unobscured", timeout: 2_000 }).toBe(true);
+				const dismiss = alert.getByRole("button", {
+					name: "닫기",
+					exact: true,
+				});
+				await expect.soft
+					.poll(() => pointerInterceptor(dismiss), {
+						message: "zero-credit notice is unobscured",
+						timeout: 2_000,
+					})
+					.toBeNull();
 			}
 			const fallbackPromise = context.waitForEvent("page", { timeout: 10_000 });
 			await page.keyboard.press("Enter");
