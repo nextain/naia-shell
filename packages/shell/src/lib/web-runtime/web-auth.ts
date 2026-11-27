@@ -19,7 +19,7 @@ import { fetchNaiaChatModels } from "../llm/small-model";
 import { Logger } from "../logger";
 import { makeOnboardingSession } from "../onboarding-core";
 import { applyNaiaCloudModelDefaults, effectiveMainRole } from "../slots/model";
-import { getDefaultDragonVoiceForLocale } from "../tts/registry";
+import { getDefaultDragonVoiceForLocale } from "../tts/dragon-voice-defaults";
 import { emitWebEvent } from "./event-bus";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { readWebAppInstallId, WEB_APP_INSTALL_PARAM } from "./web-app-install-link";

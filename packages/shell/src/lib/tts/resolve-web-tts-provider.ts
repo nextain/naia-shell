@@ -4,7 +4,7 @@ import { isKioskDemo } from "../kiosk-demo/flag";
 import { readCachedLabCredits } from "../lab-balance";
 import { isWebMode } from "../web-runtime/web-assets";
 import { isValidWebAuthKey } from "../web-runtime/web-auth";
-import { getDefaultDragonVoiceForLocale } from "./registry";
+import { getDefaultDragonVoiceForLocale } from "./dragon-voice-defaults";
 
 const MALE_VOICE_HINTS = new Set([
 	"puck",
