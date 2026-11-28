@@ -100,6 +100,20 @@ describe("ax-hwp hwp5/hwpx reading path", () => {
 		}
 	});
 
+	it("keeps Korean merged labels, dates and amounts in their source cells across a nested table", () => {
+		const doc = extractAxHwpDocument(fixture("merged-schedule.hwp"));
+		expect(doc.tables).toEqual([
+			[
+				["지원 구분", "마감과 금액", "", "비고"],
+				["", "2031-05-09", "72,500원", "접수"],
+				["별도 일정", "", "", "18,200원"],
+			],
+			[["내부 검토", "2031-05-07"]],
+		]);
+		expect(doc.markdown).toContain("|  | 2031-05-09 | 72,500원 | 접수 |");
+		expect(doc.markdown).toContain("| 내부 검토 | 2031-05-07 |");
+	});
+
 	it("extracts HWPX body and table into the approved markdown", () => {
 		for (const [name, day] of [
 			["career-notice-original.hwpx", "07"],
