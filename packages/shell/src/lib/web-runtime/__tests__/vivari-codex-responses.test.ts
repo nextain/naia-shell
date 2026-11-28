@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { createVivariCodexResponsesRelay } from "../vivari-codex-responses";
+import {
+	createVivariCodexResponsesRelay,
+	dispatchVivariCodexResponses,
+} from "../vivari-codex-responses";
 
 const gateway = "https://gateway.example.test/";
 const token = "sample-student-credential";
@@ -76,4 +79,57 @@ it("rejects a gateway receipt that names a different request", async () => {
 	const relay = createVivariCodexResponsesRelay({ token, gateway, fetchGateway, onRequest });
 	await expect(relay.post({ stream: true })).rejects.toThrow("vivari_codex_gateway_request_mismatch");
 	expect(onRequest).not.toHaveBeenCalled();
+});
+
+it("streams a UTF-8 gateway response over the private guest's correlated stdout RPC", async () => {
+	const frames: unknown[] = [];
+	const payload = 'data: {"text":"안내"}\n\n';
+	const bytes = new TextEncoder().encode(payload);
+	const response = new Response(new ReadableStream({
+		start(controller) {
+			controller.enqueue(bytes.slice(0, 12));
+			controller.enqueue(bytes.slice(12));
+			controller.close();
+		},
+	}), { status: 200, headers: { "content-type": "text/event-stream" } });
+	const relay = { post: vi.fn(async () => response) };
+	const dispatch = dispatchVivariCodexResponses({
+		post: relay.post,
+		send: async (frame) => { frames.push(frame); },
+	});
+	expect(await dispatch({ method: "item/completed" })).toBe(false);
+	expect(await dispatch({
+		method: "guest/responses",
+		params: { id: "responses-1", body: { stream: true } },
+	})).toBe(true);
+	expect(relay.post).toHaveBeenCalledTimes(1);
+	expect(frames[0]).toEqual({
+		method: "guest/responsesStart",
+		params: { id: "responses-1", status: 200, contentType: "text/event-stream" },
+	});
+	const chunks = frames.slice(1, -1) as { method: string; params: { id: string; text: string } }[];
+	expect(chunks.every(({ method, params }) =>
+		method === "guest/responsesChunk" && params.id === "responses-1")).toBe(true);
+	expect(chunks.map(({ params }) => params.text).join("")).toBe(payload);
+	expect(frames.at(-1)).toEqual({
+		method: "guest/responsesEnd", params: { id: "responses-1" },
+	});
+});
+
+it("rejects Responses RPC frames with invalid or duplicate guest IDs", async () => {
+	const post = vi.fn((_body: unknown, signal: AbortSignal) => new Promise<Response>((_resolve, reject) =>
+		signal.addEventListener("abort", () => reject(signal.reason)),
+	));
+	const send = vi.fn(async () => {});
+	const dispatch = dispatchVivariCodexResponses({ post, send });
+	expect(await dispatch({
+		method: "guest/responses", params: { id: "sample-student-credential", body: {} },
+	})).toBe(true);
+	const params = { id: "responses-1", body: {} };
+	const active = dispatch({ method: "guest/responses", params });
+	expect(await dispatch({ method: "guest/responses", params })).toBe(true);
+	expect(await dispatch({ method: "guest/responsesAbort", params: { id: params.id } })).toBe(true);
+	expect(await active).toBe(true);
+	expect(post).toHaveBeenCalledTimes(1);
+	expect(send).not.toHaveBeenCalled();
 });
