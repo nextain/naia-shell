@@ -36,7 +36,7 @@ describe("PermissionModal", () => {
 	it("shows tier 1 badge as notice", () => {
 		render(
 			<PermissionModal
-		pending={{ ...basePending, tier: 1, toolName: "memo_save" }}
+				pending={{ ...basePending, tier: 1, toolName: "memo_save" }}
 				onDecision={vi.fn()}
 			/>,
 		);
@@ -57,6 +57,23 @@ describe("PermissionModal", () => {
 		const btn = screen.getByText(/항상 허용|Always Allow/);
 		fireEvent.click(btn);
 		expect(onDecision).toHaveBeenCalledWith("always");
+	});
+
+	it("requires an individual decision for each Vivari workspace write", () => {
+		const onDecision = vi.fn();
+		render(
+			<PermissionModal
+				pending={{ ...basePending, toolName: "vivari_workspace_write" }}
+				onDecision={onDecision}
+			/>,
+		);
+		expect(
+			screen.queryByRole("button", { name: /항상 허용|Always Allow/ }),
+		).toBeNull();
+		fireEvent.keyDown(window, { key: "a", altKey: true });
+		expect(onDecision).not.toHaveBeenCalled();
+		fireEvent.keyDown(window, { key: "y", altKey: true });
+		expect(onDecision).toHaveBeenCalledExactlyOnceWith("once");
 	});
 
 	it("calls onDecision with 'reject' when reject clicked", () => {

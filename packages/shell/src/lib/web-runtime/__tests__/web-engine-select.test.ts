@@ -112,6 +112,41 @@ describe("web chat engine selection", () => {
 		expect(direct.lines).toEqual([]);
 	});
 
+	it("returns approval decisions to the engine that owns the chat request", () => {
+		const direct = makeBridge();
+		const vivari = makeBridge();
+		let engine: "direct" | "vivari-codex" = "vivari-codex";
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => vivari,
+			getEngine: () => engine,
+			emit: () => {},
+		});
+		const approval = (requestId: string) =>
+			JSON.stringify({
+				type: "approval_response",
+				requestId,
+				toolCallId: "call-1",
+				decision: "approve",
+			});
+
+		router.sendLine(chatLine("vivari-turn"));
+		engine = "direct";
+		router.sendLine(approval("vivari-turn"));
+		router.sendLine(chatLine("direct-turn"));
+		engine = "vivari-codex";
+		router.sendLine(approval("direct-turn"));
+
+		expect(vivari.lines).toEqual([
+			chatLine("vivari-turn"),
+			approval("vivari-turn"),
+		]);
+		expect(direct.lines).toEqual([
+			chatLine("direct-turn"),
+			approval("direct-turn"),
+		]);
+	});
+
 	it("keeps non-chat control lines on the direct bridge", () => {
 		const direct = makeBridge();
 		const vivari = makeBridge();

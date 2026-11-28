@@ -7,6 +7,10 @@ import {
 	createVivariCodexEngine,
 	createVivariGuestExecutor,
 } from "../vivari-codex-engine";
+import {
+	type VivariWorkspaceWriteApproval,
+	createVivariWorkspaceHandler,
+} from "../vivari-workspace-rpc";
 import { createMemoryWebFs } from "../web-fs";
 import { createVivariMountHost } from "../vivari-mount";
 
@@ -18,7 +22,13 @@ function makeAppServer() {
 	let disposed = false;
 	let sessionOptions: unknown = null;
 	let executor: ((json: string) => Promise<string>) | null = null;
-	const server: CodexAppServerLike = {
+	let approval: VivariWorkspaceWriteApproval | undefined;
+	const server: CodexAppServerLike & {
+		setWorkspaceWriteApproval(next: VivariWorkspaceWriteApproval): void;
+	} = {
+		setWorkspaceWriteApproval(next) {
+			approval = next;
+		},
 		async request(req) {
 			requests.push(req);
 			if (req.method === "thread/start") return { thread: { id: "th1" } };
@@ -42,6 +52,8 @@ function makeAppServer() {
 		server,
 		requests,
 		emit: (event: Event) => handler?.(event),
+		authorizeWrite: (...args: Parameters<VivariWorkspaceWriteApproval>) =>
+			approval?.(...args) ?? Promise.resolve(false),
 		get disposed() {
 			return disposed;
 		},
@@ -65,12 +77,16 @@ function chatLine(requestId: string, text = "hello"): string {
 	});
 }
 
-function setup(opts: { session?: { token: string; expiresAt?: number } | null } = {}) {
+function setup(
+	opts: { session?: { token: string; expiresAt?: number } | null } = {},
+) {
 	const app = makeAppServer();
 	const emitted: Record<string, unknown>[] = [];
 	const tokens: string[] = [];
 	let session: { token: string; expiresAt?: number } | null =
-		opts.session === undefined ? { token: "tok-1", expiresAt: 10_000 } : opts.session;
+		opts.session === undefined
+			? { token: "tok-1", expiresAt: 10_000 }
+			: opts.session;
 	const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
 	let nowMs = 1_000;
 	const engine = createVivariCodexEngine({
@@ -142,6 +158,120 @@ describe("vivari codex engine adapter", () => {
 		]);
 	});
 
+	const request = {
+		operation: "write",
+		path: "/workspace/docs/approval.md",
+		text: "한글 본문",
+	};
+	const hostPath = "naia-adk/work/docs/approval.md";
+	const decision = (
+		requestId: string,
+		toolCallId: unknown,
+		value = "approve",
+	) =>
+		JSON.stringify({
+			type: "approval_response",
+			requestId,
+			toolCallId,
+			decision: value,
+		});
+
+	it("binds each workspace write to an explicit decision on the owning turn", async () => {
+		const ctx = setup();
+		const fs = createMemoryWebFs();
+		const write = createVivariWorkspaceHandler({
+			fs,
+			authorizeWrite: ctx.app.authorizeWrite,
+		});
+		ctx.engine.sendLine(chatLine("student-turn"));
+		await flush();
+
+		const approved = write(request);
+		void approved.catch(() => undefined);
+		await flush();
+		const first = ctx.emitted.find(
+			(event) => event.type === "approval_request",
+		);
+		expect(first).toMatchObject({
+			requestId: "student-turn",
+			toolCallId: expect.any(String),
+			toolName: "vivari_workspace_write",
+			args: { path: "work/docs/approval.md", content: request.text },
+		});
+		ctx.engine.sendLine(decision("outside-turn", first?.toolCallId));
+		ctx.engine.sendLine(decision("student-turn", "outside-tool"));
+		await flush();
+		expect(await fs.readText(hostPath)).toBeNull();
+		ctx.engine.sendLine(decision("student-turn", first?.toolCallId));
+		await expect(approved).resolves.toEqual({ bytes: 13 });
+		expect(await fs.readText(hostPath)).toBe(request.text);
+
+		const rejected = write({ ...request, text: "never saved" });
+		void rejected.catch(() => undefined);
+		await flush();
+		const second = ctx.emitted
+			.filter((event) => event.type === "approval_request")
+			.at(-1);
+		expect(second?.toolCallId).not.toBe(first?.toolCallId);
+		ctx.engine.sendLine(decision("student-turn", first?.toolCallId));
+		expect(await fs.readText(hostPath)).toBe(request.text);
+		ctx.engine.sendLine(decision("student-turn", second?.toolCallId, "reject"));
+		await expect(rejected).rejects.toThrow("vivari_workspace_write_denied");
+		expect(await fs.readText(hostPath)).toBe(request.text);
+	});
+
+	it("rejects pending workspace approval on logout and a late decision cannot write", async () => {
+		const ctx = setup();
+		const fs = createMemoryWebFs();
+		const write = createVivariWorkspaceHandler({
+			fs,
+			authorizeWrite: ctx.app.authorizeWrite,
+		});
+		ctx.engine.sendLine(chatLine("student-turn"));
+		await flush();
+		const pending = expect(write(request)).rejects.toThrow(
+			"vivari_workspace_write_denied",
+		);
+		await flush();
+		const approval = ctx.emitted.find(
+			(event) => event.type === "approval_request",
+		);
+		expect(approval).toBeDefined();
+		ctx.setSession(null);
+		ctx.engine.handleAuthChanged();
+		ctx.engine.sendLine(decision("student-turn", approval?.toolCallId));
+		await pending;
+		expect(await fs.readText(hostPath)).toBeNull();
+	});
+
+	it("blocks an approved workspace write when its turn ends before the lock is acquired", async () => {
+		const ctx = setup();
+		const fs = createMemoryWebFs();
+		const write = createVivariWorkspaceHandler({
+			fs,
+			authorizeWrite: ctx.app.authorizeWrite,
+			withLock: async (_name, job) => {
+				ctx.engine.sendLine(
+					JSON.stringify({ type: "cancel_stream", requestId: "student-turn" }),
+				);
+				return job();
+			},
+		});
+		ctx.engine.sendLine(chatLine("student-turn"));
+		await flush();
+		const pending = expect(write(request)).rejects.toThrow(
+			"vivari_workspace_write_denied",
+		);
+		await flush();
+		const approval = ctx.emitted.find(
+			(event) => event.type === "approval_request",
+		);
+		expect(approval).toBeDefined();
+		ctx.engine.sendLine(decision("student-turn", approval?.toolCallId));
+		await pending;
+		expect(await fs.readText(hostPath)).toBeNull();
+	});
+
 	it("labels the evidence origin so a mock turn is never reported as real", async () => {
 		const ctx = setup();
 		ctx.engine.sendLine(chatLine("r1"));
@@ -199,7 +329,9 @@ describe("vivari codex engine adapter", () => {
 		const ctx = setup();
 		ctx.engine.sendLine(chatLine("r5"));
 		await flush();
-		ctx.engine.sendLine(JSON.stringify({ type: "cancel_stream", requestId: "r5" }));
+		ctx.engine.sendLine(
+			JSON.stringify({ type: "cancel_stream", requestId: "r5" }),
+		);
 		await flush();
 		expect(ctx.app.requests.at(-1)).toMatchObject({
 			method: "turn/interrupt",
@@ -344,7 +476,13 @@ describe("vivari guest code executor", () => {
 		const { guest, spawned } = makeGuest();
 		const executor = createVivariGuestExecutor({ guest });
 		const out = JSON.parse(
-			await executor(JSON.stringify({ source: "console.log(42)", stored_values: {}, enabled_tools: [] })),
+			await executor(
+				JSON.stringify({
+					source: "console.log(42)",
+					stored_values: {},
+					enabled_tools: [],
+				}),
+			),
 		);
 		expect(out.output).toBe("42\n");
 		expect(spawned).toHaveLength(1);
@@ -357,7 +495,9 @@ describe("vivari guest code executor", () => {
 		guest.spawnNode = async () => ({ exitCode: 1, stdout: "", stderr: "bad" });
 		const executor = createVivariGuestExecutor({ guest });
 		const out = JSON.parse(
-			await executor(JSON.stringify({ source: "x", stored_values: {}, enabled_tools: [] })),
+			await executor(
+				JSON.stringify({ source: "x", stored_values: {}, enabled_tools: [] }),
+			),
 		);
 		expect(out.error_text).toContain("bad");
 	});
@@ -365,7 +505,9 @@ describe("vivari guest code executor", () => {
 	it("rejects malformed executor input instead of running it", async () => {
 		const { guest, spawned } = makeGuest();
 		const executor = createVivariGuestExecutor({ guest });
-		await expect(executor("not json")).rejects.toThrow(/vivari_executor_invalid/);
+		await expect(executor("not json")).rejects.toThrow(
+			/vivari_executor_invalid/,
+		);
 		await expect(executor(JSON.stringify({ source: 5 }))).rejects.toThrow(
 			/vivari_executor_invalid/,
 		);
