@@ -278,14 +278,24 @@ export function createVivariGuestAppServer(
 					? {
 							cwd: "/workspace",
 							developerInstructions: [
-								"For student files, use the exec tool to call text(await workspace({...})).",
-								"The workspace argument must be one JSON object with operation and path.",
-								"Use list on /workspace/docs or /workspace/vibe, read with encoding utf8 for text, and write with a text field. A write requires shell approval.",
+								"For student files, use only the exec tool with text(await workspace({...})) (never tools.shell_command or apply_patch).",
+								'The workspace argument must be one strict JSON object with double-quoted keys, e.g. text(await workspace({"operation":"write","path":"/workspace/docs/memo.md","text":"..."})).',
+								"Use list on /workspace/docs or /workspace/vibe, read with encoding utf8 for text, and write with a text field.",
+								"Calling workspace with operation write automatically opens the shell approval modal for the user.",
 							].join(" "),
 							...(req.params ?? {}),
 							ephemeral: true,
 						}
-					: (req.params ?? {});
+					: req.method === "turn/start"
+						? {
+								sandboxPolicy: {
+									type: "externalSandbox",
+									networkAccess: "restricted",
+								},
+								approvalPolicy: "on-request",
+								...(req.params ?? {}),
+							}
+						: (req.params ?? {});
 			return send(req.method, params);
 		},
 		setEventHandler(next) {
