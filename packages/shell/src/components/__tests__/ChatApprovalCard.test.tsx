@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { PendingChatApproval } from "../../lib/web-runtime/chat-code-approval";
+import { ChatApprovalCard } from "../ChatApprovalCard";
+
+const samplePending: PendingChatApproval = {
+	id: "appr-1",
+	sessionId: "sess-1",
+	requestId: "req-1",
+	toolCallId: "tc-1",
+	toolName: "vivari_workspace_write",
+	target: "work/docs/memo.md",
+	args: { path: "work/docs/memo.md", content: "금요일 초안 검토" },
+	byteLength: 24,
+	summary: "work/docs/memo.md (24 bytes)",
+	nonceHex: "0123456789abcdef0123456789abcdef",
+	code: "APPROVE-7F3A9C12",
+	payloadHash: "a".repeat(64),
+	createdAt: 1_700_000_000_000,
+	expiresAt: 1_700_000_300_000,
+	consumed: false,
+};
+
+describe("ChatApprovalCard (Fail-Closed #5: no click-to-approve path)", () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it("renders toolName, target, byte size, expiration, standalone code, and rejection instructions with zero approve buttons", () => {
+		const { container } = render(<ChatApprovalCard pending={samplePending} />);
+
+		expect(screen.getByText(/vivari_workspace_write/)).toBeDefined();
+		expect(screen.getByText(/work\/docs\/memo\.md/)).toBeDefined();
+		expect(screen.getByText(/24/)).toBeDefined();
+		expect(screen.getByTestId("chat-approval-code").textContent?.trim()).toBe(
+			"APPROVE-7F3A9C12",
+		);
+		expect(container.textContent).toContain("거부 APPROVE-7F3A9C12");
+		expect(container.textContent).toContain("취소");
+
+		// Fail-Closed #5: no PermissionModal and no click-to-approve buttons
+		expect(container.querySelector(".permission-modal")).toBeNull();
+		expect(container.querySelector(".permission-btn-once")).toBeNull();
+		expect(container.querySelector(".permission-btn-always")).toBeNull();
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i);
+		}
+	});
+});

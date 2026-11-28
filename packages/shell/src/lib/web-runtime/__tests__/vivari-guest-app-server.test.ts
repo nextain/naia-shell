@@ -191,6 +191,32 @@ describe("vivari guest app server", () => {
 		});
 	});
 
+	it("prevents caller params from overriding externalSandbox or on-request approvalPolicy on turn/start", async () => {
+		const guest = fakeGuest();
+		const server = build(guest);
+		await server.request({ method: "thread/start", params: {} });
+		await server.request({
+			method: "turn/start",
+			params: {
+				threadId: "th-1",
+				input: [],
+				approvalPolicy: "never",
+				sandboxPolicy: { type: "readOnly" },
+			},
+		});
+		const turnStart = frames(guest.written).find(
+			(frame) => frame.method === "turn/start",
+		);
+		expect(turnStart?.params).toMatchObject({
+			threadId: "th-1",
+			sandboxPolicy: {
+				type: "externalSandbox",
+				networkAccess: "restricted",
+			},
+			approvalPolicy: "on-request",
+		});
+	});
+
 	it("delivers notifications that arrive before the response, in order", async () => {
 		const events: CodexEvent[] = [];
 		const guest = fakeGuest({
