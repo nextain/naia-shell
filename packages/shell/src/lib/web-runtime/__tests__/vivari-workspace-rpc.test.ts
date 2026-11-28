@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createMemoryWebFs } from "../web-fs";
-import { createVivariWorkspaceHandler } from "../vivari-workspace-rpc";
+import {
+	createVivariWorkspaceDispatcher,
+	createVivariWorkspaceHandler,
+} from "../vivari-workspace-rpc";
 
 describe("Vivari workspace requests", () => {
 	it("writes exact bytes to the shell and reads shell edits without a guest copy", async () => {
@@ -108,5 +111,58 @@ describe("Vivari workspace requests", () => {
 			path: "work/docs/a.md",
 		});
 		await expect(notify.mock.results[0]?.value).resolves.toBe("saved");
+	});
+});
+
+describe("Vivari workspace stdout dispatch", () => {
+	it("correlates workspace replies without consuming Codex results or events", async () => {
+		const fs = createMemoryWebFs();
+		const authorizeWrite = vi.fn(async () => true);
+		const dispatch = createVivariWorkspaceDispatcher({ fs, authorizeWrite });
+		const path = "/workspace/docs/a.md";
+		const request = { operation: "write", path, text: "saved" };
+		await expect(
+			dispatch({ method: "turn/completed" }),
+		).resolves.toBeUndefined();
+		await expect(
+			dispatch({
+				id: 1,
+				method: "guest/workspace",
+				params: { id: "workspace-1", request },
+			}),
+		).resolves.toBeUndefined();
+		await expect(
+			dispatch({
+				method: "guest/workspace",
+				params: { id: "workspace-1", request },
+			}),
+		).resolves.toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-1", result: { bytes: 5 } },
+		});
+		expect(authorizeWrite).toHaveBeenCalledExactlyOnceWith({
+			scope: "work/docs",
+			path: "work/docs/a.md",
+		});
+		expect(await fs.readText("naia-adk/work/docs/a.md")).toBe("saved");
+	});
+
+	it("keeps the file unchanged when the host does not approve a write", async () => {
+		const fs = createMemoryWebFs();
+		const path = "/workspace/docs/a.md";
+		const dispatch = createVivariWorkspaceDispatcher({ fs });
+		await expect(
+			dispatch({
+				method: "guest/workspace",
+				params: {
+					id: "workspace-1",
+					request: { operation: "write", path, text: "x" },
+				},
+			}),
+		).resolves.toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-1", error: "vivari_workspace_write_denied" },
+		});
+		expect(fs.snapshot()).toEqual({});
 	});
 });
