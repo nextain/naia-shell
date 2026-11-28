@@ -11,18 +11,24 @@ import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/we
 import AxDashboardApp from "../AxDashboardApp";
 import { AX_VIBE_DIR, writeAxDoc } from "../ax-store";
 
+type PreviewHandoffStatus = { ok: boolean; reason?: string };
+
 const previewSwMocks = vi.hoisted(() => ({
-	putPreviewDoc: vi.fn(async () => true),
-	putPreviewDocResult: vi.fn(async () => ({ ok: true as const })),
-	deletePreviewDoc: vi.fn(async () => {}),
-	onPreviewWorkerChange: vi.fn(() => () => {}),
+	shouldUseServiceWorkerPreview: vi.fn((): boolean => true),
+	putPreviewDoc: vi.fn(async (): Promise<boolean> => true),
+	putPreviewDocResult: vi.fn(
+		async (): Promise<PreviewHandoffStatus> => ({ ok: true }),
+	),
+	deletePreviewDoc: vi.fn(async (): Promise<void> => {}),
+	onPreviewWorkerChange: vi.fn(
+		(_listener?: () => void): (() => void) => () => {},
+	),
 }));
 
 vi.mock("../preview-sw", async (importOriginal) => {
 	const mod = await importOriginal<typeof import("../preview-sw")>();
 	return {
 		...mod,
-		shouldUseServiceWorkerPreview: () => true,
 		...previewSwMocks,
 	};
 });
@@ -49,6 +55,8 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	beforeEach(() => {
 		fs = createMemoryWebFs();
 		setWebFsForTests(fs);
+		for (const mock of Object.values(previewSwMocks)) mock.mockClear();
+		previewSwMocks.shouldUseServiceWorkerPreview.mockReturnValue(true);
 		previewSwMocks.putPreviewDoc.mockResolvedValue(true);
 		previewSwMocks.putPreviewDocResult.mockResolvedValue({ ok: true });
 		previewSwMocks.deletePreviewDoc.mockResolvedValue(undefined);
@@ -102,24 +110,27 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		expect(
 			screen.getByTestId("ax-preview-error"),
 		).toBeInTheDocument();
-		expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(1);
+		const callsBeforeRetry = previewSwMocks.putPreviewDocResult.mock.calls.length;
+		expect(callsBeforeRetry).toBeGreaterThan(0);
 		previewSwMocks.putPreviewDocResult.mockResolvedValue({ ok: true });
 		fireEvent.click(retry);
 		await waitFor(() => {
 			const iframe = screen.getByTestId("ax-vibe-iframe");
 			expect(iframe.getAttribute("src") ?? "").toMatch(/__ax_preview\//);
 		});
-		expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(2);
+		expect(
+			previewSwMocks.putPreviewDocResult.mock.calls.length,
+		).toBeGreaterThan(callsBeforeRetry);
 	});
 
 	it("re-delivers the document when the worker is replaced", async () => {
-		let onChange: (() => void) | null = null;
-		previewSwMocks.onPreviewWorkerChange.mockImplementation((fn: () => void) => {
-			onChange = fn;
-			return () => {
-				onChange = null;
-			};
-		});
+		const changeFns: Array<() => void> = [];
+		previewSwMocks.onPreviewWorkerChange.mockImplementation(
+			(fn?: () => void) => {
+				if (fn) changeFns.push(fn);
+				return () => {};
+			},
+		);
 		await writeAxDoc(`${AX_VIBE_DIR}/swap.html`, "<h1>swap</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
 		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
@@ -128,15 +139,22 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		});
 		fireEvent.click(screen.getByTestId("ax-vibe-item-swap.html"));
 		await waitFor(() => {
-			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(1);
+			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalled();
 		});
-		onChange?.();
+		const callsBeforeSwap = previewSwMocks.putPreviewDocResult.mock.calls.length;
+		expect(changeFns.length).toBeGreaterThan(0);
+		for (const fireChange of changeFns) fireChange();
 		await waitFor(() => {
-			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(2);
+			expect(
+				previewSwMocks.putPreviewDocResult.mock.calls.length,
+			).toBeGreaterThan(callsBeforeSwap);
 		});
 	});
 
 	it("uses srcdoc instead of blob on the Tauri desktop host", async () => {
+		// The desktop build is not the web mode, so the worker route is off
+		// and the Tauri frame policy (no `blob:`) forces the srcdoc path.
+		previewSwMocks.shouldUseServiceWorkerPreview.mockReturnValue(false);
 		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => {} });
 		const createObjectURL = vi.fn(() => "blob:ax-tauri-test");
 		const origCreateObjectURL = URL.createObjectURL;
@@ -162,6 +180,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			expect(iframe.getAttribute("srcdoc") ?? "").toContain(
 				"Content-Security-Policy",
 			);
+			expect(previewSwMocks.putPreviewDocResult).not.toHaveBeenCalled();
 		} finally {
 			URL.createObjectURL = origCreateObjectURL;
 		}

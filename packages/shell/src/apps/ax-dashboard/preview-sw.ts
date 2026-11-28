@@ -11,6 +11,24 @@ const AX_PREVIEW_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 const CONTROLLER_WAIT_MS = 10_000;
 const WORKER_ROUNDTRIP_MS = 10_000;
 
+export interface PreviewHandoffOptions {
+	readyTimeoutMs?: number;
+	roundtripMs?: number;
+}
+
+export type PreviewHandoffReason =
+	| "unsupported"
+	| "bad-token"
+	| "register-timeout"
+	| "no-controller"
+	| "ack-timeout"
+	| "ack-rejected"
+	| "error";
+
+export type PreviewHandoffResult =
+	| { ok: true }
+	| { ok: false; reason: PreviewHandoffReason };
+
 function defaultMode(): string {
 	try {
 		return import.meta.env.MODE ?? "";
@@ -27,6 +45,42 @@ export function shouldUseServiceWorkerPreview(mode: string = defaultMode()): boo
 		);
 	} catch {
 		return false;
+	}
+}
+
+/** Desktop (Tauri) host: its frame policy never allowed `blob:`, so the
+ * desktop path must stay on `srcdoc` instead of object URLs. */
+export function isTauriPreviewHost(): boolean {
+	try {
+		if (typeof window === "undefined") return false;
+		return (
+			"__TAURI_INTERNALS__" in window || "__TAURI__" in window
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Subscribe to service-worker replacement; the returned function unsubscribes. */
+export function onPreviewWorkerChange(listener: () => void): () => void {
+	const noop = () => {};
+	try {
+		if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+			return noop;
+		}
+		navigator.serviceWorker.addEventListener("controllerchange", listener);
+		return () => {
+			try {
+				navigator.serviceWorker.removeEventListener(
+					"controllerchange",
+					listener,
+				);
+			} catch {
+				// Unsubscribe is best effort.
+			}
+		};
+	} catch {
+		return noop;
 	}
 }
 
@@ -52,13 +106,40 @@ function waitForController(timeoutMs: number): Promise<ServiceWorker | null> {
 	});
 }
 
-async function postToWorker(message: unknown): Promise<unknown> {
-	await navigator.serviceWorker.ready;
-	const controller = await waitForController(CONTROLLER_WAIT_MS);
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => resolve(null), ms);
+		promise.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			() => {
+				clearTimeout(timer);
+				resolve(null);
+			},
+		);
+	});
+}
+
+async function postToWorker(
+	message: unknown,
+	options: PreviewHandoffOptions = {},
+): Promise<unknown> {
+	const readyTimeoutMs = options.readyTimeoutMs ?? CONTROLLER_WAIT_MS;
+	const roundtripMs = options.roundtripMs ?? WORKER_ROUNDTRIP_MS;
+	// Bound the registration wait: `serviceWorker.ready` never settles when
+	// registration itself failed, and awaiting it directly would hang the panel.
+	const ready = await withTimeout(
+		Promise.resolve().then(() => navigator.serviceWorker.ready),
+		readyTimeoutMs,
+	);
+	if (ready === null) return null;
+	const controller = await waitForController(roundtripMs);
 	if (!controller) return null;
 	return new Promise((resolve) => {
 		const channel = new MessageChannel();
-		const timer = setTimeout(() => resolve(null), WORKER_ROUNDTRIP_MS);
+		const timer = setTimeout(() => resolve(null), roundtripMs);
 		channel.port1.onmessage = (event) => {
 			clearTimeout(timer);
 			resolve(event.data);
@@ -72,20 +153,49 @@ async function postToWorker(message: unknown): Promise<unknown> {
 	});
 }
 
+export async function putPreviewDocResult(
+	token: string,
+	html: string,
+	mode?: string,
+	options: PreviewHandoffOptions = {},
+): Promise<PreviewHandoffResult> {
+	try {
+		if (!shouldUseServiceWorkerPreview(mode ?? defaultMode())) {
+			return { ok: false, reason: "unsupported" };
+		}
+		if (!AX_PREVIEW_TOKEN_PATTERN.test(token)) {
+			return { ok: false, reason: "bad-token" };
+		}
+		const ready = await withTimeout(
+			Promise.resolve().then(() => navigator.serviceWorker.ready),
+			options.readyTimeoutMs ?? CONTROLLER_WAIT_MS,
+		);
+		if (ready === null) return { ok: false, reason: "register-timeout" };
+		const ack = (await postToWorker(
+			{
+				type: "AX_PREVIEW_PUT",
+				token,
+				html,
+			},
+			options,
+		)) as { ok?: unknown } | null;
+		if (ack === null) return { ok: false, reason: "ack-timeout" };
+		if (ack?.ok !== true) return { ok: false, reason: "ack-rejected" };
+		return { ok: true };
+	} catch {
+		return { ok: false, reason: "error" };
+	}
+}
+
 export async function putPreviewDoc(
 	token: string,
 	html: string,
 	mode?: string,
+	options: PreviewHandoffOptions = {},
 ): Promise<boolean> {
 	try {
-		if (!shouldUseServiceWorkerPreview(mode ?? defaultMode())) return false;
-		if (!AX_PREVIEW_TOKEN_PATTERN.test(token)) return false;
-		const ack = (await postToWorker({
-			type: "AX_PREVIEW_PUT",
-			token,
-			html,
-		})) as { ok?: unknown } | null;
-		return ack?.ok === true;
+		const result = await putPreviewDocResult(token, html, mode, options);
+		return result.ok;
 	} catch {
 		return false;
 	}

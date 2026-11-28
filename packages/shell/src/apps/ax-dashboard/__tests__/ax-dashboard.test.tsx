@@ -221,18 +221,48 @@ describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
 		const origRevokeObjectURL = URL.revokeObjectURL;
 		URL.createObjectURL = createObjectURL;
 		URL.revokeObjectURL = vi.fn();
-		const realReadBytes = fs.readBytes.bind(fs);
+		const realReadText = fs.readText.bind(fs);
+		// Resolve with the exact full paths the app requests: the store
+		// prefixes the OPFS workspace root, so a bare relative path reads
+		// back null and would mask the race.
+		const gatedPaths = new Map<string, string>();
 		let releaseA!: () => void;
-		const gateA = new Promise<Uint8Array>((resolve) => {
-			releaseA = () => resolve(realReadBytes(`${AX_VIBE_DIR}/a.html`));
+		const gateA = new Promise<string | null>((resolve) => {
+			releaseA = () =>
+				resolve(
+					gatedPaths.get("a") ? realReadText(gatedPaths.get("a")!) : null,
+				);
 		});
-		const readSpy = vi
-			.spyOn(fs, "readBytes")
-			.mockImplementationOnce((path, ...rest) =>
-				String(path).endsWith("/a.html")
-					? gateA
-					: realReadBytes(path, ...rest),
-			);
+		let releaseB!: () => void;
+		const gateB = new Promise<string | null>((resolve) => {
+			releaseB = () =>
+				resolve(
+					gatedPaths.get("b") ? realReadText(gatedPaths.get("b")!) : null,
+				);
+		});
+		// Arm the gates only after the file list has loaded: the listing
+		// itself reads file contents, which must not hang. Only the two
+		// click reads are ever released; any later refresh-wave re-read of
+		// the same files hangs, so it cannot heal the overwrite on unfixed
+		// code and mask the race.
+		let gateSelectReads = false;
+		const gatedCounts = new Map<string, number>();
+		const readSpy = vi.spyOn(fs, "readText").mockImplementation(
+			(path: string) => {
+				if (!gateSelectReads) return realReadText(path);
+				const key = String(path).endsWith("/a.html")
+					? "a"
+					: String(path).endsWith("/b.html")
+						? "b"
+						: null;
+				if (key === null) return realReadText(path);
+				const seen = (gatedCounts.get(key) ?? 0) + 1;
+				gatedCounts.set(key, seen);
+				if (seen > 1) return new Promise<string | null>(() => {});
+				if (!gatedPaths.has(key)) gatedPaths.set(key, path);
+				return key === "a" ? gateA : gateB;
+			},
+		);
 		try {
 			render(<AxDashboardApp naia={bridge} />);
 			fireEvent.click(screen.getByTestId("ax-tab-vibe"));
@@ -241,17 +271,47 @@ describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
 					screen.getByTestId("ax-vibe-item-a.html"),
 				).toBeInTheDocument();
 			});
-			fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
 			await waitFor(() => {
-				expect(readSpy).toHaveBeenCalledTimes(1);
+				expect(
+					screen.getByTestId("ax-vibe-item-b.html"),
+				).toBeInTheDocument();
 			});
-			fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
-			const editor = await waitForEditorValue("<h1>B</h1>");
-			releaseA();
+			// Drain seed/notification refresh waves: a concurrent refreshAll
+			// re-reads the current selection and would mask the late read.
+			let lastCount = readSpy.mock.calls.length;
+			let quietSince = Date.now();
+			const quietStart = Date.now();
+			for (;;) {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				const nowCount = readSpy.mock.calls.length;
+				if (nowCount !== lastCount) {
+					lastCount = nowCount;
+					quietSince = Date.now();
+				}
+				if (Date.now() - quietSince > 400) break;
+				if (Date.now() - quietStart > 10000) break;
+			}
+			gateSelectReads = true;
+			fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
 			await waitFor(() => {
 				expect(readSpy).toHaveBeenCalled();
 			});
-			await new Promise((resolve) => setTimeout(resolve, 50));
+			fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
+			releaseB();
+			const editor = await waitForEditorValue("<h1>B</h1>");
+			releaseA();
+			// Poll briefly: on unfixed code the late read overwrites the
+			// editor within milliseconds. Refresh waves stay gated, so no
+			// later re-read can mask the flip.
+			let flipped = false;
+			for (let i = 0; i < 10; i += 1) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				if ((editor as HTMLTextAreaElement).value !== "<h1>B</h1>") {
+					flipped = true;
+					break;
+				}
+			}
+			expect(flipped).toBe(false);
 			expect(editor).toHaveValue("<h1>B</h1>");
 		} finally {
 			URL.createObjectURL = origCreateObjectURL;
@@ -261,12 +321,20 @@ describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
 
 	it("keeps text typed while the selected file is still loading", async () => {
 		await writeAxDoc(`${AX_VIBE_DIR}/slow.html`, "<h1>slow</h1>", fs);
-		const realReadBytes = fs.readBytes.bind(fs);
+		const realReadText = fs.readText.bind(fs);
+		let gatedPath: string | null = null;
 		let releaseRead!: () => void;
-		const gate = new Promise<Uint8Array>((resolve) => {
-			releaseRead = () => resolve(realReadBytes(`${AX_VIBE_DIR}/slow.html`));
+		const gate = new Promise<string | null>((resolve) => {
+			releaseRead = () => resolve(gatedPath ? realReadText(gatedPath) : null);
 		});
-		vi.spyOn(fs, "readBytes").mockImplementationOnce(() => gate);
+		let gateSelectReads = false;
+		vi.spyOn(fs, "readText").mockImplementation((path: string) => {
+			if (gateSelectReads && String(path).endsWith("/slow.html")) {
+				gatedPath ??= path;
+				return gate;
+			}
+			return realReadText(path);
+		});
 		render(<AxDashboardApp naia={bridge} />);
 		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
 		await waitFor(() => {
@@ -274,6 +342,7 @@ describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
 				screen.getByTestId("ax-vibe-item-slow.html"),
 			).toBeInTheDocument();
 		});
+		gateSelectReads = true;
 		fireEvent.click(screen.getByTestId("ax-vibe-item-slow.html"));
 		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
 		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");

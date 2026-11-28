@@ -4,8 +4,11 @@ import { injectPreviewCsp } from "./preview-csp";
 import {
 	buildPreviewUrl,
 	deletePreviewDoc,
-	putPreviewDoc,
+	isTauriPreviewHost,
+	onPreviewWorkerChange,
+	putPreviewDocResult,
 	shouldUseServiceWorkerPreview,
+	type PreviewHandoffReason,
 } from "./preview-sw";
 
 interface AxVibePreviewPanelProps {
@@ -29,12 +32,14 @@ function PreviewFrame({
 	fallbackDoc,
 	frameKey,
 	sandbox,
+	onLoad,
 }: {
 	title: string;
 	src: string | null;
 	fallbackDoc: string;
 	frameKey?: string;
 	sandbox: string;
+	onLoad?: (event: React.SyntheticEvent<HTMLIFrameElement>) => void;
 }) {
 	if (src) {
 		return (
@@ -43,6 +48,7 @@ function PreviewFrame({
 				title={title}
 				src={src}
 				sandbox={sandbox}
+				onLoad={onLoad}
 				className="ax-vibe-iframe"
 				data-testid="ax-vibe-iframe"
 			/>
@@ -57,6 +63,21 @@ function PreviewFrame({
 			data-testid="ax-vibe-iframe"
 		/>
 	);
+}
+
+function handoffErrorMessage(reason: PreviewHandoffReason | null): string {
+	switch (reason) {
+		case "register-timeout":
+			return "서비스 워커 등록을 확인하지 못했습니다";
+		case "ack-timeout":
+		case "ack-rejected":
+		case "no-controller":
+			return "서비스 워커에 문서를 전달하지 못했습니다";
+		case "bad-token":
+			return "미리보기 주소를 만들지 못했습니다";
+		default:
+			return "미리보기를 준비하지 못했습니다";
+	}
 }
 
 export function AxVibePreviewPanel({
@@ -116,10 +137,17 @@ export function AxVibePreviewPanel({
 				: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`,
 		[isHtml, content],
 	);
+	const fallbackDoc = useMemo(() => injectPreviewCsp(previewDoc), [previewDoc]);
 	const useSwPreview =
 		shouldUseServiceWorkerPreview() &&
 		typeof crypto !== "undefined" &&
 		typeof crypto.randomUUID === "function";
+	// Desktop (Tauri) frame policy never allowed `blob:`, so it stays on the
+	// `srcdoc` path with the injected document-local policy.
+	const useBlobPreview =
+		!isTauriPreviewHost() &&
+		typeof URL !== "undefined" &&
+		typeof URL.createObjectURL === "function";
 	const previewToken = useMemo(
 		() => (useSwPreview ? crypto.randomUUID() : "blob-fallback"),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,46 +155,109 @@ export function AxVibePreviewPanel({
 	);
 	const [swPreviewUrl, setSwPreviewUrl] = useState<string | null>(null);
 	const [swPreviewSeq, setSwPreviewSeq] = useState(0);
+	const [swState, setSwState] = useState<"idle" | "preparing" | "ready" | "failed">(
+		"idle",
+	);
+	const [swFailure, setSwFailure] = useState<PreviewHandoffReason | null>(null);
+	const [swAttempt, setSwAttempt] = useState(0);
+	const swStateRef = useRef(swState);
+	swStateRef.current = swState;
+	const showSwError = useSwPreview && swState === "failed";
+	const reopenPreview = () => {
+		setSwFailure(null);
+		setSwState("preparing");
+		setSwAttempt((n) => n + 1);
+	};
 	useEffect(() => {
 		if (!useSwPreview || previewToken === "blob-fallback" || !selectedPath) {
 			setSwPreviewUrl(null);
+			setSwState("idle");
 			return;
 		}
 		let cancelled = false;
+		setSwState("preparing");
 		void (async () => {
-			const ok = await putPreviewDoc(previewToken, injectPreviewCsp(previewDoc));
+			const result = await putPreviewDocResult(
+				previewToken,
+				injectPreviewCsp(previewDoc),
+			);
 			if (cancelled) return;
-			if (ok) {
+			if (result.ok) {
 				setSwPreviewUrl(
 					buildPreviewUrl(import.meta.env.BASE_URL, previewToken),
 				);
 				setSwPreviewSeq((n) => n + 1);
+				setSwState("ready");
 			} else {
 				setSwPreviewUrl(null);
+				setSwFailure(result.reason);
+				setSwState("failed");
 			}
 		})();
 		return () => {
 			cancelled = true;
 		};
-	}, [useSwPreview, previewToken, previewDoc, selectedPath]);
+	}, [useSwPreview, previewToken, previewDoc, selectedPath, swAttempt]);
+	useEffect(() => {
+		if (!useSwPreview) return;
+		// The worker keeps documents in memory only: when it is replaced, the
+		// new instance no longer serves the token, so hand the current document
+		// over again instead of leaving the frame on a 404.
+		return onPreviewWorkerChange(() => {
+			setSwAttempt((n) => n + 1);
+		});
+	}, [useSwPreview]);
+	const lastModeRef = useRef(mode);
+	useEffect(() => {
+		const returning = lastModeRef.current === "code" && mode !== "code";
+		lastModeRef.current = mode;
+		// Returning from the code editor mounts the frame URL again. The worker
+		// may have been replaced while editing, so hand the current document
+		// over again instead of navigating the possibly orphaned token URL.
+		if (returning && useSwPreview && swStateRef.current !== "idle") {
+			setSwAttempt((n) => n + 1);
+		}
+	}, [mode, useSwPreview]);
 	useEffect(() => {
 		if (previewToken === "blob-fallback") return;
 		return () => {
 			void deletePreviewDoc(previewToken);
 		};
 	}, [previewToken]);
+	const swLoadRetriesRef = useRef(0);
+	useEffect(() => {
+		swLoadRetriesRef.current = 0;
+	}, [previewToken, selectedPath]);
+	const handleSwFrameLoad = (
+		event: React.SyntheticEvent<HTMLIFrameElement>,
+	) => {
+		if (!useSwPreview || swStateRef.current !== "ready") return;
+		try {
+			const frameDoc = event.currentTarget.contentDocument;
+			// A replaced worker answers the orphaned token with 404, which has
+			// no lesson frame. Re-hand the document a bounded number of times.
+			if (frameDoc && !frameDoc.getElementById("lesson")) {
+				if (swLoadRetriesRef.current < 2) {
+					swLoadRetriesRef.current += 1;
+					setSwAttempt((n) => n + 1);
+				} else {
+					setSwFailure("ack-timeout");
+					setSwState("failed");
+				}
+			}
+		} catch {
+			// Cross-origin load: nothing observable, keep the frame.
+		}
+	};
 	const previewUrl = useMemo(() => {
-		if (
-			typeof URL === "undefined" ||
-			typeof URL.createObjectURL !== "function"
-		) {
+		if (!useBlobPreview) {
 			return null;
 		}
 		const blob = new Blob([injectPreviewCsp(previewDoc)], {
 			type: "text/html",
 		});
 		return URL.createObjectURL(blob);
-	}, [previewDoc]);
+	}, [previewDoc, useBlobPreview]);
 	useEffect(
 		() => () => {
 			if (previewUrl && typeof URL.revokeObjectURL === "function") {
@@ -314,6 +405,17 @@ export function AxVibePreviewPanel({
 									value={content}
 									onChange={(e) => onContentChange(e.target.value)}
 								/>
+							) : showSwError ? (
+								<div className="ax-empty" data-testid="ax-preview-error">
+									미리보기를 열 수 없습니다: {handoffErrorMessage(swFailure)}.
+									<button
+										type="button"
+										className="ax-btn ax-btn--primary"
+										onClick={reopenPreview}
+									>
+										다시 열기
+									</button>
+								</div>
 							) : mode === "split" ? (
 								<div className="ax-vibe-split">
 									<textarea
@@ -325,7 +427,7 @@ export function AxVibePreviewPanel({
 									<PreviewFrame
 										title={`미리보기: ${selectedName}`}
 										src={swPreviewUrl ?? previewUrl}
-										fallbackDoc={previewDoc}
+										fallbackDoc={fallbackDoc}
 										frameKey={
 											swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
 										}
@@ -334,13 +436,16 @@ export function AxVibePreviewPanel({
 												? "allow-scripts allow-same-origin"
 												: "allow-scripts"
 										}
+										onLoad={
+											swPreviewUrl ? handleSwFrameLoad : undefined
+										}
 									/>
 								</div>
 							) : (
 								<PreviewFrame
 									title={`미리보기: ${selectedName}`}
 									src={swPreviewUrl ?? previewUrl}
-									fallbackDoc={previewDoc}
+									fallbackDoc={fallbackDoc}
 									frameKey={
 										swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
 									}
@@ -349,6 +454,7 @@ export function AxVibePreviewPanel({
 											? "allow-scripts allow-same-origin"
 											: "allow-scripts"
 									}
+									onLoad={swPreviewUrl ? handleSwFrameLoad : undefined}
 								/>
 							)}
 						</div>

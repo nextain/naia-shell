@@ -116,6 +116,11 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const selectedVibePathRef = useRef(selectedVibePath);
 	selectedDocPathRef.current = selectedDocPath;
 	selectedVibePathRef.current = selectedVibePath;
+	// Read generation counters: only the latest selection (or auto-select) read
+	// may apply its result, so a late response for file A never overwrites the
+	// editor showing file B or text typed while the read was in flight.
+	const docReadSeqRef = useRef(0);
+	const vibeReadSeqRef = useRef(0);
 	const isEditSnapshotCurrent = (
 		kind: "doc" | "vibe",
 		path: string,
@@ -197,16 +202,26 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			}
 		} else if (docList.length > 0) {
 			const first = docList[0].path;
+			const readSeq = ++docReadSeqRef.current;
+			const revBefore = docEditRevRef.current;
 			setSelectedDocPath(first);
 			if (isBinaryAxFileName(first)) {
 				setDocContent(
 					`(바이너리 파일: ${docList[0].name}, ${docList[0].size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`,
 				);
+				setDocDirty(false);
 			} else {
 				const text = await readAxDoc(first);
-				setDocContent(text ?? "");
+				if (
+					text !== null &&
+					readSeq === docReadSeqRef.current &&
+					selectedDocPathRef.current === first &&
+					docEditRevRef.current === revBefore
+				) {
+					setDocContent(text);
+					setDocDirty(false);
+				}
 			}
-			setDocDirty(false);
 		}
 
 		if (selectedVibePath) {
@@ -224,10 +239,19 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			}
 		} else if (vibeList.length > 0) {
 			const first = vibeList[0].path;
+			const readSeq = ++vibeReadSeqRef.current;
+			const revBefore = vibeEditRevRef.current;
 			setSelectedVibePath(first);
 			const text = await readAxDoc(first);
-			setVibeContent(text ?? "");
-			setVibeDirty(false);
+			if (
+				text !== null &&
+				readSeq === vibeReadSeqRef.current &&
+				selectedVibePathRef.current === first &&
+				vibeEditRevRef.current === revBefore
+			) {
+				setVibeContent(text);
+				setVibeDirty(false);
+			}
 		}
 	}, [
 		scheduleScope,
@@ -381,20 +405,35 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleSelectDoc = async (path: string) => {
+		const readSeq = ++docReadSeqRef.current;
+		const revAtSelect = docEditRevRef.current;
 		setSelectedDocPath(path);
 		if (isBinaryAxFileName(path)) {
 			const file = await readAxFileBytes(path);
-			setDocContent(
-				file
-					? `(바이너리 파일: ${file.fileName}, ${file.bytes.byteLength} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
-					: "",
-			);
-			setDocDirty(false);
+			if (
+				readSeq === docReadSeqRef.current &&
+				selectedDocPathRef.current === path &&
+				docEditRevRef.current === revAtSelect
+			) {
+				setDocContent(
+					file
+						? `(바이너리 파일: ${file.fileName}, ${file.bytes.byteLength} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
+						: "",
+				);
+				setDocDirty(false);
+			}
 			return;
 		}
 		const text = await readAxDoc(path);
-		setDocContent(text ?? "");
-		setDocDirty(false);
+		if (
+			text !== null &&
+			readSeq === docReadSeqRef.current &&
+			selectedDocPathRef.current === path &&
+			docEditRevRef.current === revAtSelect
+		) {
+			setDocContent(text);
+			setDocDirty(false);
+		}
 	};
 
 	const handleSaveDoc = async () => {
@@ -502,10 +541,19 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleSelectVibe = async (path: string) => {
+		const readSeq = ++vibeReadSeqRef.current;
+		const revAtSelect = vibeEditRevRef.current;
 		setSelectedVibePath(path);
 		const text = await readAxDoc(path);
-		setVibeContent(text ?? "");
-		setVibeDirty(false);
+		if (
+			text !== null &&
+			readSeq === vibeReadSeqRef.current &&
+			selectedVibePathRef.current === path &&
+			vibeEditRevRef.current === revAtSelect
+		) {
+			setVibeContent(text);
+			setVibeDirty(false);
+		}
 	};
 
 	const handleSaveVibe = async () => {
