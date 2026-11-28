@@ -103,7 +103,6 @@ export function AppBar({ onAddApp }: AppBarProps) {
 	const [removeError, setRemoveError] = useState("");
 	// WO-03 / 지시서 #3: 웹판은 브라우저 탭·바로가기·설치 앱이 꺼져 있어 해당 메뉴와 진입점을 완전히 막는다.
 	const isWeb = isWebMode();
-	const musicAtEnd = isWeb && !isKioskDemo();
 	const musicPlayer = (
 		<Suspense fallback={null}>
 			<BgmPlayer naia={bgmBridge} />
@@ -879,7 +878,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 				)}
 			<WebRuntimeHarnessBar />
 			<WebCreditChip />
-			{!musicAtEnd && musicPlayer}
+			{musicPlayer}
 			<button
 				type="button"
 				className={`app-bar-settings${activeApp === "settings" ? " app-bar-settings--active" : ""}`}
@@ -905,7 +904,6 @@ export function AppBar({ onAddApp }: AppBarProps) {
 					/>
 				</svg>
 			</button>
-			{musicAtEnd && musicPlayer}
 		</div>
 	);
 }

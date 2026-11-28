@@ -3308,18 +3308,18 @@ Verification: `packages/shell/e2e/web-runtime-boot.spec.ts` exercises a clean we
 | NVA 아바타 연동 | `naia-settings/nva-files`에 올린 `.nva`가 `listNaiaAssets("nva-files")`와 설정 목록에 나타나고 `VideoAvatarCanvas`가 네트워크 요청 없이 OPFS ZIP에서 재생 | `web-nva-archive.test.ts`, `VideoAvatarCanvas.test.tsx` R17 |
 | 오류·충돌·브라우저 호환 | 기존 파일 보존, `move()` 미지원 브라우저 쓰기 폴백 및 용량 부족 시 반쪽 파일 제거, 깨진 `.nva` 오류 표시 | `web-workspace-path.test.tsx`, `web-nva-archive.test.ts`, `VideoAvatarCanvas.test.tsx` R17 |
 
-## UC-WEB-A-R8. 웹판 상단 막대에서 음악 플레이어를 맨 오른쪽에 두기
+## UC-WEB-A-R8. 웹판 상단 막대에서 음악 플레이어 오른쪽에 설정 두기
 
-웹판(브라우저 실행) 사용자가 상단 막대를 봅니다. 왼쪽부터 앱 탭, WebGPU 준비 상태, 공개 하네스, 캐릭터 카드 바로가기, 크레딧, 설정이 보이고 음악(유튜브) 플레이어가 맨 오른쪽에 옵니다. 데스크톱 앱과 시연판은 음악 플레이어 뒤에 설정 단추가 옵니다.
+웹판(브라우저 실행) 사용자가 상단 막대를 봅니다. 왼쪽부터 앱 탭, WebGPU 준비 상태, 공개 하네스, 캐릭터 카드 바로가기, 크레딧, 음악(유튜브) 플레이어와 설정이 보입니다. 데스크톱 앱과 시연판은 음악 플레이어 뒤에 설정 단추가 옵니다.
 
 ### Test Coverage Map — UC-WEB-A-R8
 
 | 상태 | 판정 | 시험 |
 |---|---|---|
-| 기본(웹)·키보드 | 상태 표시 → 크레딧 → 설정 → 음악 DOM 순서와 화면 x 좌표 | `AppBar.test.tsx` R8, `e2e/web-gpu-a-ui.spec.ts` R8 (1280·390) |
+| 기본(웹)·키보드 | 1280×720에서 상태 표시 → 크레딧 → 음악 → 설정 순서. 플레이어의 볼륨에서 Tab으로 설정에 이동해 Enter로 열거나 설정을 클릭해 열 수 있음 | `AppBar.test.tsx` R8, `e2e/web-gpu-a-ui.spec.ts` R8 (1280) |
 | 빈 곡·진행·성공·오류 | 곡 선택 전, 재생 중, 재생·실패 알림 때 플레이어 진입 위치 유지 | `UC-WEB-BGM-TOPBAR-PLAY` |
 | 데스크톱 | 웹 전용 요소가 없을 때 음악 → 설정 순서 유지 | `AppBar.test.tsx` 기존 시험 |
-| 좁은 세로 화면 | 390×844에서는 기존 배치대로 상단 막대를 숨기고 ☰ 메뉴를 쓰며, 문서 순서는 같음 | `e2e/web-gpu-a-ui.spec.ts` R8 (390) |
+| 좁은 세로 화면 | 390×844에서는 ☰ 메뉴의 음악 다음에 설정이 표시됨. Tab으로 음악에서 설정으로 이동해 Enter로 열거나 설정을 클릭해 열 수 있음 | `e2e/web-gpu-a-ui.spec.ts` R8 (390) |
 
 ## UC-WEB-A-R1. 웹판 두뇌 공급자 목록에 브라우저에서 되는 것만 보이기
 
@@ -3709,6 +3709,8 @@ Terra가 보낸 본문을 채팅창에 표시합니다. 생각 필드가 함께 
 | 진행·오류 | 설정 잔액 조회와 조회 실패·재시도는 기존 안내와 단추를 사용 | `e2e/web-credits-r42.spec.ts` R42 |
 | 성공 | 상단·설정·모델 선택·사용량에서 같은 단위를 사용하며, 소액과 USD 환산은 기존 값 유지 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts` R42 |
 | 좁은 폭·키보드 | 1280×720 및 390×844에서 잔액 또는 모델 요금을 읽고 설정 단추를 조작할 수 있음 | `e2e/web-credits-r42.spec.ts`, `shots/r40-card/R42-1280.png`·`R42-390.png` |
+| 칩 클릭·키보드 | 상단 크레딧 칩을 클릭하면 사용량 화면이 새 탭으로 열림. 팝업이 막히면 칩에서 Tab으로 상세 창의 사용량 링크에 도달하고 Enter로 새 탭을 열 수 있음 | `WebCreditChip.test.tsx`, `e2e/web-credit-chip-usage.spec.ts` (1280) |
+| 팝업 차단·0 Cr | 소진 안내와 사용량 링크를 함께 표시함. 기본 midnight 테마에서 링크 글자와 키보드 초점을 읽을 수 있으며 링크와 안내의 닫기 단추에 포인터가 닿음 | `WebCreditChip.test.tsx`, `e2e/web-credit-chip-usage.spec.ts` (1280) |
 
 ## UC-WEB-VRM-LIP-SYNC. 웹판에서 말하는 VRM 아바타의 입이 움직인다 (R43)
 
@@ -4092,7 +4094,7 @@ Test Coverage Map (P02)
 | UC-WEB-A-R28 | 대화창 상태줄 가림 없음 세 폭 | `e2e/web-chat-visibility.spec.ts` |
 | UC-WEB-A-R5 | 설치 앱 제목 막대 닫기 단추 가림 없음 | `e2e/web-gpu-a-ui.spec.ts`, `app-close-lifecycle.test.tsx` |
 | UC-WEB-A-R6 | 앱 아이콘 데스크톱 동일 자산 | `app-store-adapter-package-icon.test.ts`, `e2e/web-gpu-a-ui.spec.ts` |
-| UC-WEB-A-R8 | 상단 막대 음악 플레이어 우측 | `AppBar.test.tsx`, `e2e/web-gpu-a-ui.spec.ts` |
+| UC-WEB-A-R8 | 상단 막대 음악 플레이어 오른쪽 설정 | `AppBar.test.tsx`, `e2e/web-gpu-a-ui.spec.ts` |
 | UC-WEB-APP-CATALOG | 상점 진입 설치 권한 오류 | `e2e/web-app-store-catalog.spec.ts`, `app-catalog.test.ts`, `app-store-adapter.test.ts` |
 | UC-WEB-APP-TOOLS-20261114 | 시각 메모 동일 도구 | `web-worker/__tests__/web-app-tools.test.ts` |
 | UC-WEB-AVATAR-CLIP | 첫 화면 대기 아바타 재생 | `prebaked-renderer.test.ts`, `VideoAvatarCanvas.test.tsx` |
@@ -4107,7 +4109,7 @@ Test Coverage Map (P02)
 | UC-WEB-CHAT-MODEL-SUMMARY | 기기 모델 상태 짧게 보기 | `WebModelStatusBar.test.tsx`, `SettingsTab.test.tsx`, `ChatArea.test.tsx` |
 | UC-WEB-CHAT-START | 첫 메시지 보내기 소개 단추 | `ChatArea.test.tsx`, `i18n-user-facing.test.ts`, `NvaGestureActions.test.tsx` |
 | UC-WEB-CREDIT-CONTEXT | 무료 크레딧 차감 확인 | `web-stage1-features.test.tsx`, `ChatArea.test.tsx`, `credits.test.ts` |
-| UC-WEB-CREDIT-FORMAT | 잔액 요금 짧게 읽기 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts` |
+| UC-WEB-CREDIT-FORMAT | 잔액 요금 짧게 읽기 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts`, `e2e/web-credit-chip-usage.spec.ts` |
 | UC-WEB-HOSTED-APPS | 내장 미니앱 4개 실행 | `e2e/web-hosted-apps-r35.spec.ts`, `e2e/web-app-store-catalog.spec.ts`, `scripts/__tests__/web-hosted-apps.test.ts` |
 | UC-WEB-KIOSK-ADK-LOCAL | 시연판 투명성 내 PC 답변 | `kiosk-demo.test.ts`, `web-workspace-path.test.tsx`, `ChatArea.test.tsx` |
 | UC-WEB-KIOSK-APP-STORE | 시연판 앱스토어 안내 개폐 | `AppMainContent.kiosk-store.test.tsx` |

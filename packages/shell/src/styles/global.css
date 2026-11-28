@@ -13259,6 +13259,12 @@ body.resizing-col * {
 	flex-shrink: 0;
 }
 
+/* The app bar's backdrop filter starts a stacking context. Keep the balance
+   panel above the sibling content area while the panel is displayed. */
+.app-bar:has(.web-credit__panel) {
+	z-index: 1;
+}
+
 .web-credit__chip {
 	display: flex;
 	align-items: center;
@@ -13293,8 +13299,7 @@ body.resizing-col * {
 	border-color: currentColor;
 }
 
-.web-credit__popover,
-.web-credit__empty {
+.web-credit__panel {
 	position: absolute;
 	top: calc(100% + 6px);
 	right: 0;
@@ -13309,8 +13314,14 @@ body.resizing-col * {
 	font-size: calc(13px * var(--ui-font-scale, 1));
 }
 
-.web-credit__empty {
+.web-credit__panel--empty {
 	width: 280px;
+}
+
+.web-credit__popover + .web-credit__empty {
+	margin-top: 10px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border-color);
 }
 
 .web-credit__empty p {
@@ -13331,7 +13342,7 @@ body.resizing-col * {
 	gap: 6px;
 }
 
-.web-credit__actions button {
+.web-credit__actions :is(button, a) {
 	padding: 5px 10px;
 	border: 1px solid var(--border-color);
 	border-radius: 6px;
@@ -13341,8 +13352,18 @@ body.resizing-col * {
 	cursor: pointer;
 }
 
-.web-credit__actions button:hover {
+.web-credit__actions :is(button, a):hover {
 	background: var(--hover-bg);
+}
+
+.web-credit__actions a {
+	display: inline-flex;
+	align-items: center;
+}
+
+.web-credit__actions a:focus-visible {
+	outline: 2px solid var(--cream);
+	outline-offset: 2px;
 }
 
 .web-credit__actions .web-credit__primary {

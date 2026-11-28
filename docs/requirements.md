@@ -2037,7 +2037,7 @@ Web startup must select the web runtime using the build mode, even after the web
 
 | 요구사항 | 계약 | 상태 |
 |---|---|---|
-| FR-WEB-A-R8 | 웹판 상단 막대는 WebGPU 상태·공개 하네스·캐릭터 카드 바로가기·크레딧·설정 다음, 맨 오른쪽에 음악 플레이어를 둔다. 데스크톱 앱과 시연판은 음악 다음에 설정을 둔다. 검증: `UC-WEB-A-R8`. | Done (local Vitest) |
+| FR-WEB-A-R8 | 웹판 상단 막대는 WebGPU 상태·공개 하네스·캐릭터 카드 바로가기·크레딧·음악 플레이어·설정 순서로 배치한다. 데스크톱 앱과 시연판도 음악 다음에 설정을 둔다. 웹판은 넓은 화면의 플레이어 마지막 조작 요소에서 Tab으로 설정에 도달한다. 좁은 세로 화면은 ☰ 메뉴에서 음악 다음에 설정으로 이동한다. 두 화면에서 설정을 클릭하거나 Enter로 열 수 있다. 검증: `UC-WEB-A-R8`. | Done (local Vitest, Chromium) |
 | FR-WEB-A-R1 | 웹판 설정의 두뇌 공급자 목록은 웹 작업자가 받아들이는 `nextain`·`webllm`만 보여 준다. 작은 모델 선택기도 저장된 미지원 공급자를 노출하지 않고 메인 모델 사용으로 표시한다. 웹에서 모델을 새로 선택할 때까지 저장된 값은 보존한다. 데스크톱의 공급자 목록과 선택 복원은 유지한다. 검증: `UC-WEB-A-R1`. | Done (local Vitest) |
 | FR-WEB-A-R6 | 웹판 설치 앱 목록은 묶음 `app.json`의 `iconUrl`이 가리키는 앱 폴더 안 같은 출처 SVG를 데스크톱과 같이 `iconSvg`로 쓴다. 실패하면 그림 문자 아이콘을 쓴다. 검증: `UC-WEB-A-R6`. | Done (local) |
 | FR-WEB-A-R11 | 브라우저 웹판의 캐릭터 카드는 자체 IndexedDB를 열 수 없을 때 격리된 실행 환경에서 `storage` 권한으로 셸의 앱별 보관함을 사용한다. 파일로 추가한 카드와 그림은 새로 고침 후 남는다. 보관함 실패 시 임시 보관을 안내하고 저장 한도를 넘으면 더 작은 파일을 안내한다. 자체 보관함을 열 수 있는 환경에서는 기존 IndexedDB를 사용한다. `UC-WEB-A-R11`에서 검증한다. | Done (local) |
@@ -2226,6 +2226,7 @@ Playwright 1280×720·390×844와 화면 캡처는 미확인입니다. `heavy-ru
 | 요구 | 내용 | 상태 |
 |---|---|---|
 | FR-WEB-CREDIT-FORMAT.1 | 브라우저의 상단 잔액, 설정, 모델 가격, 대화 사용량 및 음성 비용에서 크레딧 금액을 `1,234 Cr` 형식으로 표시합니다. 한국어와 영어에서 `약`, `≈`를 크레딧 금액에 붙이지 않습니다. 환산과 결제 계산은 동일합니다. (UC-WEB-CREDIT-FORMAT) | Done (local) |
+| FR-WEB-CREDIT-FORMAT.2 | 웹판 크레딧 칩에서 사용량을 새 탭으로 엽니다. 팝업 차단 시 상세 창의 사용량 링크를 Tab으로 찾아 Enter로 새 탭을 열 수 있습니다. 0 Cr에서도 소진 안내와 사용량 링크를 함께 표시하고 링크 글자와 키보드 초점을 읽을 수 있게 합니다. (UC-WEB-CREDIT-FORMAT) | Done (local Vitest, Chromium) |
 
 검증. 표적 Vitest 95건과 Playwright 1280×720·390×844 2건 통과. 한국어·영어 모델 요금과 잔액을 확인하고 조회 실패에서 재시도. 캡처 shots/r40-card/R42-1280.png·R42-390.png.
 
