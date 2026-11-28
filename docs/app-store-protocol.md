@@ -72,6 +72,14 @@ product exposes a Web install link after purchase. The shell checks the
 current catalog, shows confirmation for that app, and verifies ownership.
 Opening or confirming this link never issues a purchase request.
 
+For a signed-in store handoff, the authenticated gateway response to
+`GET /v1/apps/entitlements/{app_id}` can grant ownership with `status: "GRANTED"`.
+The response binds the requested app ID to the purchased snapshot's version,
+artifact manifest and download path. The hosted web entry still comes from the
+catalog and uses its existing iframe origin checks. The signed ZIP installation
+is the desktop flow. Existing web responses with explicit `entitled` or `active`
+booleans remain supported.
+
 The shell resolves apps from built-in Stage-1 entries, gateway products and
 the portal public catalog, in that order. Lookup failures leave available
 entries intact. Installation uses the existing `installedWebApps` config
