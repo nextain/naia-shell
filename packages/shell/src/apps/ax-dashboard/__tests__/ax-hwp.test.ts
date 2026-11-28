@@ -336,7 +336,7 @@ function spinePackage(
 	for (const [index, section] of sections.entries()) {
 		const id = section.id ?? `sec-${index}`;
 		manifest.push(manifestItem(id, section.href));
-		entries[decodeURIComponent(section.href)] = strToU8(sectionBody(section.label));
+		entries[section.href] = strToU8(sectionBody(section.label));
 	}
 	entries[HPF] = strToU8(hpfWith(manifest, spineIds));
 	extra(entries);
@@ -392,6 +392,47 @@ const BROKEN_FORMS: Array<[string, () => Uint8Array]> = [
 				hpf.replace("</opf:manifest>", `${manifestItem("section0", "Contents/header.xml")}</opf:manifest>`),
 			),
 	],
+	[
+		"manifest item in a foreign namespace",
+		() =>
+			withHpf((hpf) =>
+				hpf.replace(/<opf:item(\s[^>]*id="section0"[^>]*)\/>/, "<dc:item$1/>"),
+			),
+	],
+	[
+		"prefixed manifest id attribute",
+		() =>
+			withHpf((hpf) =>
+				hpf.replace('id="section0"', 'dc:id="section0"'),
+			),
+	],
+	[
+		"section root in a foreign namespace",
+		() => {
+			const entries = unzipSync(fixture("career-notice-original.hwpx"));
+			const section = strFromU8(entries["Contents/section0.xml"]).replace(
+				'xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"',
+				'xmlns:hs="http://example.com/foreign-section"',
+			);
+			entries["Contents/section0.xml"] = strToU8(section);
+			return zipSync(entries);
+		},
+	],
+	[
+		"manifest href only matching a percent-decoded entry",
+		() => {
+			const entries = unzipSync(fixture("career-notice-original.hwpx"));
+			entries["Contents/section 0.xml"] = entries["Contents/section0.xml"];
+			delete entries["Contents/section0.xml"];
+			entries[HPF] = strToU8(
+				strFromU8(entries[HPF]).replace(
+					'href="Contents/section0.xml"',
+					'href="Contents/section%200.xml"',
+				),
+			);
+			return zipSync(entries);
+		},
+	],
 ];
 
 describe("ax-hwpx content.hpf manifest and spine", () => {
@@ -416,7 +457,7 @@ describe("ax-hwpx content.hpf manifest and spine", () => {
 		expect(doc.tables.map((rows) => rows[2][1])).toEqual(["2026-12-12", "2026-12-10", "2026-12-11"]);
 	});
 
-	it("takes section files from manifest hrefs whatever they are named, decoding percent escapes", () => {
+	it("takes section files from manifest hrefs by exact package path without percent-decoding", () => {
 		const bytes = spinePackage(
 			[
 				{ href: "Contents/body-b.xml", label: "21", id: "b" },
@@ -426,6 +467,50 @@ describe("ax-hwpx content.hpf manifest and spine", () => {
 			["header", "b", "c", "a"],
 		);
 		expect(extractAxHwpDocument(bytes).paragraphs).toEqual(["제목 21", "제목 22", "제목 20"]);
+	});
+
+	it("reads and fills the literal percent-escaped href even when a decoded sibling entry exists", () => {
+		const decoy = strToU8(sectionBody("11"));
+		const bytes = spinePackage(
+			[{ href: "Contents/section%200.xml", label: "07", id: "section0" }],
+			["header", "section0"],
+			(entries) => {
+				entries["Contents/section 0.xml"] = decoy;
+			},
+		);
+		const doc = extractAxHwpDocument(bytes);
+		expect(doc.paragraphs).toEqual(["제목 07"]);
+		expect(doc.tables[0][2][1]).toBe("2026-12-07");
+
+		const filled = fillAxHwpxFromMarkdown(bytes, approvedFor(["09"]));
+		expect(filled.replacements).toBe(2);
+		const outEntries = unzipSync(filled.bytes);
+		expect(strFromU8(outEntries["Contents/section%200.xml"])).toContain("2026-12-09");
+		expect(outEntries["Contents/section 0.xml"]).toEqual(decoy);
+	});
+
+	it("reads and fills a normal form whose header and section have XML prolog comments", () => {
+		const entries = unzipSync(fixture("career-notice-original.hwpx"));
+		entries["Contents/header.xml"] = strToU8(
+			strFromU8(entries["Contents/header.xml"]).replace(
+				"<hh:head",
+				"<!-- normal header comment -->\n<hh:head",
+			),
+		);
+		entries["Contents/section0.xml"] = strToU8(
+			strFromU8(entries["Contents/section0.xml"]).replace(
+				"<hs:sec",
+				"<!-- normal section comment -->\n<hs:sec",
+			),
+		);
+		const commented = zipSync(entries);
+		const doc = extractAxHwpDocument(commented);
+		expect(doc.paragraphs).toEqual([TITLE]);
+		expect(doc.tables).toEqual([expectedRows("07")]);
+
+		const filled = fillAxHwpxFromMarkdown(commented, fixtureText("career-notice-review-copy.md"));
+		expect(filled.replacements).toBe(1);
+		expect(extractAxHwpDocument(filled.bytes).tables[0]).toEqual(expectedRows("09"));
 	});
 
 	it("ignores section files that are not in the manifest and spine", () => {
