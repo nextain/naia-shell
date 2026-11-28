@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	WEB_CSP,
@@ -59,5 +61,27 @@ describe("guest engine CSP scope", () => {
 		});
 		expect(headers.size).toBe(0);
 		expect(nextCalls).toBe(2);
+	});
+
+	it("keeps the guest header when a later static handler sets the product header", () => {
+		const middleware = createGuestCspMiddleware("/app/");
+		const headers = new Map<string, string>();
+		const res = {
+			setHeader: (name: string, value: string) => headers.set(name, value),
+		};
+		middleware({ url: "/app/codex-guest/vivari/index.js" }, res, () => {});
+		res.setHeader("Content-Security-Policy", WEB_CSP);
+		expect(headers.get("Content-Security-Policy")).toBe(WEB_GUEST_CSP);
+		res.setHeader("Cache-Control", "no-cache");
+		expect(headers.get("Cache-Control")).toBe("no-cache");
+	});
+
+	it("wires the guest middleware into the web preview server", () => {
+		const config = readFileSync(
+			resolve(__dirname, "../../../../vite.config.ts"),
+			"utf8",
+		);
+		expect(config).toContain("createGuestCspMiddleware(server.config.base)");
+		expect(config).toContain("webGuestCspPlugin()");
 	});
 });
