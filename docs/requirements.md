@@ -2384,3 +2384,4 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | FR-AX-HANGUL.1 브라우저 파일 선택기에서 추가한 HWP5 원본은 개인 OPFS에서 읽기 전용으로 열리고 새로고침 뒤에도 바이트가 보존된다. 나이아 문서 도구는 본문과 표를 반환한다. | UC-AX-HANGUL, ax-hwp.test.ts, ax-dashboard.test.tsx, ax-hangul-documents.spec.ts |
 | FR-AX-HANGUL.2 승인 Markdown의 본문과 표의 값 셀을 기존 HWPX 양식에 대응시킨다. 날짜와 합계는 승인 값을 사용한다. 양식과 기존 제출본은 보존하고, 대응에 실패하면 제출 파일을 만들기 전에 오류를 반환한다. | UC-AX-HANGUL, ax-hwp.test.ts, model-facing-tools.contract.test.ts, ax-hangul-documents.spec.ts |
 | FR-AX-HANGUL.3 사용자가 브라우저에서 내려받은 HWPX를 다시 열어 수정한 값과 양식을 확인할 수 있다. | UC-AX-HANGUL, ax-hangul-documents.spec.ts |
+| FR-AX-HANGUL.4 저장 완료는 요청한 문서와 편집본에만 적용된다. 문서를 옮겼다가 다시 열어도 미저장 편집이 유지된다. 다운로드와 웹 변환은 요청 시점의 본문을 저장한 뒤 사용하고, 쓰기에 실패하면 편집을 유지한다. 상태: Done. | UC-AX-HANGUL, ax-dashboard.test.tsx, ax-hangul-documents.spec.ts |

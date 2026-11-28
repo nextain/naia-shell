@@ -1,5 +1,11 @@
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
-import { readAxFileBytes } from "./ax-store";
+import {
+	AX_DOCS_DIR,
+	AX_VIBE_DIR,
+	guessAxFileMimeType,
+	readAxFileBytes,
+	validateAxRelativePath,
+} from "./ax-store";
 
 /**
  * Trigger a 1-click browser local file download for an OPFS file
@@ -8,8 +14,21 @@ import { readAxFileBytes } from "./ax-store";
 export async function downloadAxFile(
 	relPath: string,
 	fs: WebFs = getWebFs(),
+	savedText?: string,
 ): Promise<{ path: string; fileName: string; size: number }> {
-	const file = await readAxFileBytes(relPath, fs);
+	const path = validateAxRelativePath(relPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const fileName = path.split("/").pop() ?? "download";
+	// A save followed by a download uses the text saved for that request.
+	const file = savedText === undefined
+		? await readAxFileBytes(path, fs)
+		: {
+				path,
+				fileName,
+				bytes: new TextEncoder().encode(savedText),
+				mimeType: guessAxFileMimeType(fileName),
+			};
 	if (!file) {
 		throw new Error(`ax_doc_not_found: ${relPath}`);
 	}

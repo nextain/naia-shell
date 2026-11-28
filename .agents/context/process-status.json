@@ -18,8 +18,25 @@
     "issue_docs_dir": "docs/progress/",
     "scripts_registry": "scripts/README.md"
   },
-  "last_updated": "2026-11-20T16:10:00Z",
+  "last_updated": "2026-11-28T10:28:03Z",
   "current_work": {
+    "ax_markdown_save_revision_20261128": {
+      "issue": "de3a7713-2101-43bd-9e5a-9e36b3b9cee4",
+      "title": "AX 승인 Markdown 저장과 미저장 편집",
+      "branch": "feat/personal-ax-dashboard-20261128",
+      "scenario": "docs/user-scenarios.md UC-AX-HANGUL",
+      "requirements": "docs/requirements.md FR-AX-HANGUL.4",
+      "gates": {
+        "P01": "done",
+        "P02": "done",
+        "P03": "done",
+        "P04": "done",
+        "P05": "done"
+      },
+      "status": "implemented",
+      "verification": "Focused Vitest 42/42. Chromium OPFS 5/5, including staged writes, Ctrl+S at 900px, UTF-8 download, sandboxed HTML and the existing HWP5/HWPX approval flow.",
+      "last_updated": "2026-11-28T10:28:03Z"
+    },
     "macos_nva_and_quality_026_20261116": {
       "issue": null,
       "title": "macOS (WKWebView) 데스크톱 NVA 투명 재생 복구 및 마이크 TCC·Cmd+Q 종료·한글 폰트·PipeWire/더미 ffmpeg 방어 수리",
