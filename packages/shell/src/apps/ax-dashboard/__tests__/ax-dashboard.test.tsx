@@ -137,25 +137,41 @@ describe("AxDashboardApp UI", () => {
 	});
 
 	it("does not apply an earlier document read over a newer selection", async () => {
+		await uploadAxFile("first.md", "# 현재 문서", "docs", undefined, fs);
 		await uploadAxFile("slow.md", "# 먼저 선택", "docs", undefined, fs);
 		await uploadAxFile("fast.md", "# 마지막 선택", "docs", undefined, fs);
 		render(<AxDashboardApp naia={bridge} />);
 		fireEvent.click(screen.getByTestId("ax-tab-docs"));
 		const slow = await screen.findByTestId("ax-doc-item-slow.md");
 		const fast = await screen.findByTestId("ax-doc-item-fast.md");
-		await waitFor(() => expect(screen.getByRole("textbox", { name: "문서 편집기" })).toBeInTheDocument());
+		fireEvent.click(screen.getByTestId("ax-doc-item-first.md"));
+		const editor = () => screen.getByRole("textbox", { name: "문서 편집기" });
+		await waitFor(() => expect(editor()).toHaveValue("# 현재 문서"));
 		const readText = fs.readText.bind(fs);
 		let finishSlow: () => void = () => {};
-		const delayed = new Promise<void>((resolve) => { finishSlow = resolve; });
+		let finishRefresh: () => void = () => {};
+		const slowRead = new Promise<void>((resolve) => { finishSlow = resolve; });
+		const refresh = new Promise<void>((resolve) => { finishRefresh = resolve; });
+		let fastReads = 0;
 		vi.spyOn(fs, "readText").mockImplementation(async (path) => {
-			if (path.endsWith("/slow.md")) await delayed;
+			if (path.endsWith("/slow.md")) await slowRead;
+			if (path.endsWith("/fast.md") && ++fastReads > 1) await refresh;
 			return readText(path);
 		});
-		fireEvent.click(slow);
-		fireEvent.click(fast);
-		await waitFor(() => expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 마지막 선택"));
-		await act(async () => { finishSlow(); });
-		expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 마지막 선택");
+		try {
+			act(() => {
+				fireEvent.click(slow);
+				fireEvent.click(fast);
+			});
+			await waitFor(() => expect(editor()).toHaveValue("# 마지막 선택"));
+			await act(async () => { finishSlow(); });
+			expect(editor()).toHaveValue("# 마지막 선택");
+		} finally {
+			await act(async () => {
+				finishSlow();
+				finishRefresh();
+			});
+		}
 	});
 
 	it("reports AX document tool errors through the app bridge", async () => {
