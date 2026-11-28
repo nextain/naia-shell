@@ -28,11 +28,13 @@ function PreviewFrame({
 	src,
 	fallbackDoc,
 	frameKey,
+	sandbox,
 }: {
 	title: string;
 	src: string | null;
 	fallbackDoc: string;
 	frameKey?: string;
+	sandbox: string;
 }) {
 	if (src) {
 		return (
@@ -40,7 +42,7 @@ function PreviewFrame({
 				key={frameKey ?? src}
 				title={title}
 				src={src}
-				sandbox="allow-scripts"
+				sandbox={sandbox}
 				className="ax-vibe-iframe"
 				data-testid="ax-vibe-iframe"
 			/>
@@ -327,6 +329,11 @@ export function AxVibePreviewPanel({
 										frameKey={
 											swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
 										}
+										sandbox={
+											swPreviewUrl
+												? "allow-scripts allow-same-origin"
+												: "allow-scripts"
+										}
 									/>
 								</div>
 							) : (
@@ -336,6 +343,11 @@ export function AxVibePreviewPanel({
 									fallbackDoc={previewDoc}
 									frameKey={
 										swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
+									}
+									sandbox={
+										swPreviewUrl
+											? "allow-scripts allow-same-origin"
+											: "allow-scripts"
 									}
 								/>
 							)}

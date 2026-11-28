@@ -29,6 +29,22 @@ function axPreviewPathPrefix() {
   return `${normalizedBase}${AX_PREVIEW_ROUTE}`;
 }
 
+function escapeLessonForWrapper(html) {
+  return JSON.stringify(html).replace(/</g, "\\u003c");
+}
+
+function buildAxPreviewWrapper(html) {
+  return (
+    "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
+    '<body style="margin:0">' +
+    '<iframe id="lesson" sandbox="allow-scripts" style="border:0;width:100%;height:100vh" title="lesson"></iframe>' +
+    "<script>(function(){var d=document.getElementById('lesson');d.srcdoc=" +
+    escapeLessonForWrapper(html) +
+    ";})();</script>" +
+    "</body></html>"
+  );
+}
+
 function serveAxPreview(url) {
   const rawToken = url.pathname.slice(axPreviewPathPrefix().length);
   let token = rawToken;
@@ -44,7 +60,7 @@ function serveAxPreview(url) {
   if (typeof html !== "string") {
     return new Response("not found", { status: 404 });
   }
-  return new Response(html, {
+  return new Response(buildAxPreviewWrapper(html), {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",

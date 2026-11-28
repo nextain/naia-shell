@@ -62,7 +62,14 @@ describe("sw.js ax preview route (rv finding 1)", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(respondWith).toHaveBeenCalledTimes(1);
 		expect(responded).toBeInstanceOf(Response);
-		expect(await responded?.text()).toContain("<h1>hi</h1>");
+		const body = (await responded?.text()) ?? "";
+		// The wrapper keeps the lesson opaque one level down: same-origin outer
+		// frame (so the worker sees its navigation) with a nested srcdoc frame.
+		expect(body).toContain('sandbox="allow-scripts"');
+		expect(body).toContain("d.srcdoc=");
+		const lessonJson = body.match(/d\.srcdoc=(.*?);}\)\(\);<\/script>/)?.[1];
+		expect(lessonJson).toBeTypeOf("string");
+		expect(JSON.parse(lessonJson as string)).toBe("<h1>hi</h1>");
 		const csp = responded?.headers.get("content-security-policy") ?? "";
 		expect(csp).toContain("script-src 'unsafe-inline'");
 		expect(csp).toContain("connect-src 'none'");
@@ -84,6 +91,37 @@ describe("sw.js ax preview route (rv finding 1)", () => {
 		} as never);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(responded?.status).toBe(404);
+	});
+
+	it("keeps a hostile lesson inside the wrapper string literal", async () => {
+		const listeners = loadSwListeners();
+		const onMessage = listeners.get("message");
+		const onFetch = listeners.get("fetch");
+		const hostile = "</script><script>window.top.document</script>";
+		await onMessage?.({
+			data: { type: "AX_PREVIEW_PUT", token: "hostile1", html: hostile },
+			ports: [{ postMessage: () => {} }],
+		} as never);
+		let responded: Response | undefined;
+		const respondWith = vi.fn((p: Promise<Response>) => {
+			void p.then((r) => {
+				responded = r;
+			});
+		});
+		await onFetch?.({
+			request: {
+				method: "GET",
+				mode: "navigate",
+				url: "http://127.0.0.1:26213/app/__ax_preview/hostile1",
+				headers: { has: () => false },
+			},
+			respondWith,
+		} as never);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const body = (await responded?.text()) ?? "";
+		expect(body).not.toContain("</script><script>");
+		const lessonJson = body.match(/d\.srcdoc=(.*?);}\)\(\);<\/script>/)?.[1];
+		expect(JSON.parse(lessonJson as string)).toBe(hostile);
 	});
 
 	it("rejects path traversal tokens without serving shell content", async () => {

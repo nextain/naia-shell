@@ -66,7 +66,12 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			);
 		});
 		const iframe = screen.getByTestId("ax-vibe-iframe");
-		expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+		// Same-origin outer frame so the worker serves its navigation; the
+		// lesson itself stays one level down in an opaque srcdoc frame.
+		expect(iframe).toHaveAttribute(
+			"sandbox",
+			"allow-scripts allow-same-origin",
+		);
 		expect(iframe).not.toHaveAttribute("srcdoc");
 	});
 });
