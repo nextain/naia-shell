@@ -69,7 +69,7 @@ describe("installVivariCodexEngineFromBuild", () => {
 				base: "/app/",
 				boot,
 				isolated: () => true,
-				responsesUrl: "/relay/responses",
+				gateway: "https://gateway.example",
 			});
 			expect(getVivariCodexBridge()).toBe(installed.engine);
 			installed.dispose();
@@ -87,7 +87,7 @@ describe("installVivariCodexEngineFromBuild", () => {
 			base: "/app/",
 			boot,
 			isolated: () => true,
-			responsesUrl: "/relay/responses",
+			gateway: "https://gateway.example",
 		});
 		expect(boot).not.toHaveBeenCalled();
 		installed.dispose();
@@ -99,7 +99,7 @@ describe("installVivariCodexEngineFromBuild", () => {
 				fetchAsset: async () => ({ ok: false, status: 404 }) as Response,
 				base: "/app/",
 				isolated: () => true,
-				responsesUrl: "/relay/responses",
+			gateway: "https://gateway.example",
 			}),
 		).rejects.toThrow(/vivari_codex_assets_missing/);
 	});
@@ -114,7 +114,7 @@ describe("installVivariCodexEngineFromBuild", () => {
 				fetchAsset: tampered,
 				base: "/app/",
 				isolated: () => true,
-				responsesUrl: "/relay/responses",
+			gateway: "https://gateway.example",
 			}),
 		).rejects.toThrow(/vivari_codex_assets_missing/);
 		expect(getVivariCodexBridge()).toBeNull();
@@ -126,19 +126,19 @@ describe("installVivariCodexEngineFromBuild", () => {
 				fetchAsset,
 				base: "/app/",
 				isolated: () => false,
-				responsesUrl: "/relay/responses",
+			gateway: "https://gateway.example",
 			}),
 		).rejects.toThrow(/vivari_codex_isolation_required/);
 		expect(getVivariCodexBridge()).toBeNull();
 	});
 
-	it("requires a configured Responses path", async () => {
+	it("requires a configured Responses gateway", async () => {
 		await expect(
 			installVivariCodexEngineFromBuild({
 				fetchAsset,
 				base: "/app/",
 				isolated: () => true,
-				responsesUrl: "",
+			gateway: "",
 			}),
 		).rejects.toThrow(/vivari_codex_responses_unconfigured/);
 	});

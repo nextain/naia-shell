@@ -6,6 +6,7 @@ import {
 } from "../vivari-guest-app-server";
 import type { VerifiedGuestAssets } from "../vivari-guest-assets";
 import type { CodexEvent } from "../vivari-codex-engine";
+import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
 
 const assets: VerifiedGuestAssets = {
 	manifest: { version: 1, base: "/app/", files: [] },
@@ -123,7 +124,7 @@ function build(guest: ReturnType<typeof fakeGuest>, overrides?: { isolated?: () 
 		assets,
 		getVm: async () => guest.vm,
 		isolated: overrides?.isolated ?? (() => true),
-		responsesUrl: "/relay/responses",
+		gateway: "https://gateway.example",
 	});
 }
 
@@ -143,8 +144,9 @@ describe("vivari guest app server", () => {
 		const sent = frames(guest.written);
 		expect(sent[0]).toMatchObject({
 			method: "guest/initialize",
-			params: { apiKey: "tok-abc", responsesUrl: "/relay/responses" },
+			params: { transport: "stdio-responses-v1" },
 		});
+		expect(JSON.stringify(sent)).not.toContain("tok-abc");
 		expect(sent[1]).toMatchObject({ method: "thread/start" });
 	});
 
@@ -159,7 +161,7 @@ describe("vivari guest app server", () => {
 		expect(thread).toEqual({ thread: { id: "th-1" } });
 		expect(turn).toEqual({ turn: { id: "tu-1" } });
 		const start = frames(guest.written).find((frame) => frame.method === "thread/start");
-		expect(start?.params).toEqual({ cwd: "/x", ephemeral: true });
+		expect(start?.params).toMatchObject({ cwd: "/x", ephemeral: true });
 	});
 
 	it("delivers notifications that arrive before the response, in order", async () => {
@@ -236,6 +238,52 @@ describe("vivari guest app server", () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		guest.close();
 		await expect(pending).rejects.toThrow(/vivari_codex_guest_exited/);
+	});
+
+	it("uses chat approval for a guest write and revokes it on process exit", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		try {
+			const guest = fakeGuest();
+			const server = build(guest);
+			let approve: (decision: boolean) => void = () => {};
+			const approved = new Promise<boolean>((resolve) => { approve = resolve; });
+			let onApproval: () => void = () => {};
+			const approvalRequested = new Promise<void>((resolve) => { onApproval = resolve; });
+			const events: CodexEvent[] = [];
+			server.setEventHandler((event) => events.push(event));
+			server.setWorkspaceWriteApproval?.(async (change, payload) => {
+				expect(change.path).toBe("work/docs/pending.md");
+				expect(payload).toEqual({ content: "pending" });
+				onApproval();
+				return approved;
+			});
+			await server.request({ method: "thread/start" });
+			guest.emit({
+				method: "guest/workspace",
+				params: {
+					id: "workspace-1",
+					request: {
+						operation: "write",
+						path: "/workspace/docs/pending.md",
+						text: "pending",
+					},
+				},
+			});
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(server.setWorkspaceWriteApproval).toBeTypeOf("function");
+			await approvalRequested;
+			expect(fs.snapshot()).toEqual({});
+			guest.close();
+			guest.resolveExit(1);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			approve(true);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(fs.snapshot()).toEqual({});
+			expect(events.map(({ method }) => method)).toContain("guest/exited");
+		} finally {
+			setWebFsForTests(null);
+		}
 	});
 
 	it("shuts the guest down on free and refuses later requests", async () => {
