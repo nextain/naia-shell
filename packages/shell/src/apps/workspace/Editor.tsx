@@ -36,6 +36,11 @@ import {
 	patchUiPreferences,
 	useUiPreference,
 } from "../../lib/ui-preferences";
+import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
+import {
+	getWebAdkStatus,
+	subscribeWebAdkStatus,
+} from "../../lib/web-runtime/web-adk-status";
 import { isNarrowPortraitScreen } from "../../lib/web-runtime/web-assets";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { AUTOSAVE_DEBOUNCE_MS } from "./constants";
@@ -418,6 +423,13 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 			return;
 		}
 		const thisPath = filePath;
+		const startedBeforeWorkspaceReady =
+			import.meta.env.MODE === "web" &&
+			thisPath.startsWith(`${WEB_ADK_PATH}/`) &&
+			getWebAdkStatus().phase !== "ready";
+		let cancelled = false;
+		let unsubscribe: (() => void) | undefined;
+		const isCurrent = () => !cancelled && filePathRef.current === thisPath;
 		// Reset error state at load start (ref first — read synchronously by updateListener)
 		loadErrorRef.current = false;
 		setLoadError(null);
@@ -433,10 +445,10 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 			}
 			return invoke<string>("workspace_read_file", { path: thisPath });
 		};
-		load()
-			.then((text) => {
-				// Guard against stale response when user switches files quickly
-				if (filePathRef.current !== thisPath) return;
+		const readFile = async (isRetry: boolean) => {
+			try {
+				const text = await load();
+				if (!isCurrent() || (isRetry && !loadErrorRef.current)) return;
 				justLoadedRef.current = true;
 				loadErrorRef.current = false;
 				setLoadError(null);
@@ -445,18 +457,39 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 					path: thisPath,
 					length: text.length,
 				});
-			})
-			.catch((e) => {
-				if (filePathRef.current !== thisPath) return;
-				// Mark load as failed — autosave is disabled while this is true.
-				// Do NOT set content to the error string; show error in UI instead.
+			} catch (error) {
+				if (!isCurrent() || (isRetry && !loadErrorRef.current)) return;
+				// Keep autosave disabled until the file has been read.
 				loadErrorRef.current = true;
-				setLoadError(String(e));
+				setLoadError(String(error));
 				Logger.error("Editor", "Failed to load file", {
 					path: thisPath,
-					error: String(e),
+					error: String(error),
 				});
-			});
+				if (
+					isRetry ||
+					!startedBeforeWorkspaceReady ||
+					!(error instanceof DOMException) ||
+					error.name !== "NotFoundError"
+				)
+					return;
+
+				const retryWhenReady = () => {
+					if (getWebAdkStatus().phase !== "ready") return;
+					unsubscribe?.();
+					unsubscribe = undefined;
+					if (isCurrent() && loadErrorRef.current) void readFile(true);
+				};
+				unsubscribe = subscribeWebAdkStatus(retryWhenReady);
+				// The first read can fail after installation has already reached ready.
+				retryWhenReady();
+			}
+		};
+		void readFile(false);
+		return () => {
+			cancelled = true;
+			unsubscribe?.();
+		};
 	}, [filePath]);
 
 	// ── Save ──────────────────────────────────────────────────────────────
