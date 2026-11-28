@@ -68,6 +68,8 @@ function serveAxPreview(url) {
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
+      "cross-origin-embedder-policy": "credentialless",
+      "cross-origin-resource-policy": "same-origin",
     },
   });
 }

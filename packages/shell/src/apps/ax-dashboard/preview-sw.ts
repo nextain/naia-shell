@@ -15,6 +15,7 @@ export interface PreviewHandoffOptions {
 	readyTimeoutMs?: number;
 	roundtripMs?: number;
 	totalTimeoutMs?: number;
+	basePath?: string;
 }
 
 export type PreviewHandoffReason =
@@ -66,22 +67,83 @@ export function isTauriPreviewHost(): boolean {
 	}
 }
 
+function normalizeBasePath(basePath: string): string {
+	return basePath.endsWith("/") ? basePath : `${basePath}/`;
+}
+
+function defaultBasePath(): string {
+	try {
+		return normalizeBasePath(import.meta.env.BASE_URL || "/");
+	} catch {
+		return "/";
+	}
+}
+
 /** Subscribe to service-worker replacement; the returned function unsubscribes. */
-export function onPreviewWorkerChange(listener: () => void): () => void {
+export function onPreviewWorkerChange(
+	listener: () => void,
+	basePath?: string,
+): () => void {
 	const noop = () => {};
 	try {
 		if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
 			return noop;
 		}
-		navigator.serviceWorker.addEventListener("controllerchange", listener);
+		const sw = navigator.serviceWorker;
+		sw.addEventListener("controllerchange", listener);
+		let disposed = false;
+		const cleanups: Array<() => void> = [];
+		if (typeof sw.getRegistration === "function") {
+			const previewBase = normalizeBasePath(basePath ?? defaultBasePath());
+			void Promise.resolve()
+				.then(() => sw.getRegistration(previewBase))
+				.then((reg) => {
+					if (disposed || !reg || typeof reg.addEventListener !== "function") {
+						return;
+					}
+					const onUpdateFound = () => {
+						const installing = reg.installing;
+						if (!installing || typeof installing.addEventListener !== "function") {
+							return;
+						}
+						const onStateChange = () => {
+							if (disposed) return;
+							if (installing.state === "activated") {
+								installing.removeEventListener("statechange", onStateChange);
+								listener();
+							} else if (installing.state === "redundant") {
+								installing.removeEventListener("statechange", onStateChange);
+							}
+						};
+						installing.addEventListener("statechange", onStateChange);
+						cleanups.push(() => {
+							try {
+								installing.removeEventListener("statechange", onStateChange);
+							} catch {
+								// Best-effort cleanup.
+							}
+						});
+					};
+					reg.addEventListener("updatefound", onUpdateFound);
+					cleanups.push(() => {
+						try {
+							reg.removeEventListener("updatefound", onUpdateFound);
+						} catch {
+							// Best-effort cleanup.
+						}
+					});
+				})
+				.catch(() => {});
+		}
 		return () => {
+			disposed = true;
 			try {
-				navigator.serviceWorker.removeEventListener(
-					"controllerchange",
-					listener,
-				);
+				sw.removeEventListener("controllerchange", listener);
 			} catch {
 				// Unsubscribe is best effort.
+			}
+			for (const cleanup of cleanups) {
+				cleanup();
 			}
 		};
 	} catch {
@@ -90,8 +152,7 @@ export function onPreviewWorkerChange(listener: () => void): () => void {
 }
 
 export function buildPreviewUrl(basePath: string, token: string): string {
-	const base = basePath.endsWith("/") ? basePath : `${basePath}/`;
-	return `${base}${AX_PREVIEW_ROUTE}${token}`;
+	return `${normalizeBasePath(basePath)}${AX_PREVIEW_ROUTE}${token}`;
 }
 
 function waitForController(timeoutMs: number): Promise<ServiceWorker | null> {
@@ -182,6 +243,124 @@ function sendMessageWithPort(
 	});
 }
 
+function waitForRegistrationActive(
+	reg: ServiceWorkerRegistration,
+	timeoutMs: number,
+): Promise<ServiceWorker | null> {
+	if (reg.active && reg.active.state !== "redundant") {
+		return Promise.resolve(reg.active);
+	}
+	const pending = reg.waiting ?? reg.installing;
+	if (!pending || pending.state === "redundant" || timeoutMs <= 0) {
+		return Promise.resolve(null);
+	}
+	if (pending.state === "activated") {
+		return Promise.resolve(reg.active ?? pending);
+	}
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (worker: ServiceWorker | null) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			try {
+				pending.removeEventListener("statechange", onStateChange);
+			} catch {
+				// Best-effort listener cleanup.
+			}
+			resolve(worker);
+		};
+		const onStateChange = () => {
+			if (reg.active && reg.active.state !== "redundant") {
+				finish(reg.active);
+				return;
+			}
+			if (pending.state === "activated") {
+				finish(pending);
+				return;
+			}
+			if (pending.state === "redundant") {
+				finish(null);
+			}
+		};
+		const timer = setTimeout(() => finish(null), timeoutMs);
+		try {
+			pending.addEventListener("statechange", onStateChange);
+		} catch {
+			finish(null);
+		}
+	});
+}
+
+async function resolveScopedWorker(
+	previewBase: string,
+	remainingMs: () => number,
+	budgetMs: number,
+): Promise<ServiceWorker | null> {
+	const sw = navigator.serviceWorker;
+	if (typeof sw.getRegistration !== "function") return null;
+	const reg = await withTimeout(
+		Promise.resolve().then(() => sw.getRegistration(previewBase)),
+		Math.min(remainingMs(), budgetMs),
+	);
+	if (!reg) return null;
+	return waitForRegistrationActive(reg, Math.min(remainingMs(), budgetMs));
+}
+
+function waitForReadyOrScopedRegistration(
+	previewBase: string,
+	timeoutMs: number,
+): Promise<
+	| { kind: "ready" }
+	| { kind: "reg"; reg: ServiceWorkerRegistration }
+	| { kind: "timeout" }
+> {
+	if (timeoutMs <= 0) return Promise.resolve({ kind: "timeout" });
+	const sw = navigator.serviceWorker;
+	return new Promise((resolve) => {
+		let settled = false;
+		let pollTimer: ReturnType<typeof setTimeout> | null = null;
+		const finish = (
+			result:
+				| { kind: "ready" }
+				| { kind: "reg"; reg: ServiceWorkerRegistration }
+				| { kind: "timeout" },
+		) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(deadlineTimer);
+			if (pollTimer !== null) clearTimeout(pollTimer);
+			resolve(result);
+		};
+		const deadlineTimer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+		Promise.resolve()
+			.then(() => sw.ready)
+			.then(
+				() => finish({ kind: "ready" }),
+				() => finish({ kind: "timeout" }),
+			);
+		if (typeof sw.getRegistration === "function") {
+			const poll = () => {
+				if (settled) return;
+				Promise.resolve()
+					.then(() => sw.getRegistration(previewBase))
+					.then((reg) => {
+						if (settled) return;
+						if (reg) {
+							finish({ kind: "reg", reg });
+						} else {
+							pollTimer = setTimeout(poll, 100);
+						}
+					})
+					.catch(() => {
+						if (!settled) pollTimer = setTimeout(poll, 100);
+					});
+			};
+			pollTimer = setTimeout(poll, 100);
+		}
+	});
+}
+
 async function postToWorkerWithStatus(
 	message: unknown,
 	options: PreviewHandoffOptions = {},
@@ -192,26 +371,48 @@ async function postToWorkerWithStatus(
 		options.totalTimeoutMs ?? Math.max(readyCapMs, roundtripCapMs);
 	const deadline = Date.now() + totalBudgetMs;
 	const remainingMs = () => Math.max(0, deadline - Date.now());
+	const previewBase = normalizeBasePath(options.basePath ?? defaultBasePath());
+	const sw = navigator.serviceWorker;
 
-	// Bound the registration wait once under the shared handoff deadline:
-	// `serviceWorker.ready` never settles when registration itself failed.
-	const ready = await withTimeout(
-		Promise.resolve().then(() => navigator.serviceWorker.ready),
-		Math.min(remainingMs(), readyCapMs),
-	);
-	if (ready === null) {
-		return { ok: false, reason: "register-timeout" };
+	// Fast path: if the page is controlled or the preview base scope already
+	// has a registered worker (e.g. bare `/app` with `/app/` SW scope, where
+	// `controller` is null and `ready` never settles), post directly to it.
+	let worker: ServiceWorker | null = sw.controller ?? null;
+	if (!worker) {
+		worker = await resolveScopedWorker(previewBase, remainingMs, readyCapMs);
 	}
 
-	const controller = await waitForController(
-		Math.min(remainingMs(), roundtripCapMs),
-	);
-	if (!controller) {
-		return { ok: false, reason: "no-controller" };
+	if (!worker) {
+		// Bound the registration wait once under the shared handoff deadline:
+		// `serviceWorker.ready` never settles when registration itself failed
+		// or when the page URL sits outside the worker's trailing-slash scope.
+		const waited = await waitForReadyOrScopedRegistration(
+			previewBase,
+			Math.min(remainingMs(), readyCapMs),
+		);
+		if (waited.kind === "timeout") {
+			return { ok: false, reason: "register-timeout" };
+		}
+		if (waited.kind === "reg") {
+			worker = await waitForRegistrationActive(
+				waited.reg,
+				Math.min(remainingMs(), readyCapMs),
+			);
+			if (!worker) {
+				return { ok: false, reason: "no-controller" };
+			}
+		} else {
+			worker =
+				(await waitForController(Math.min(remainingMs(), roundtripCapMs))) ??
+				(await resolveScopedWorker(previewBase, remainingMs, roundtripCapMs));
+			if (!worker) {
+				return { ok: false, reason: "no-controller" };
+			}
+		}
 	}
 
 	return sendMessageWithPort(
-		controller,
+		worker,
 		message,
 		Math.min(remainingMs(), roundtripCapMs),
 	);
