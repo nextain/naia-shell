@@ -1,6 +1,7 @@
 import {
 	type CSSProperties,
 	type ChangeEvent,
+	type FormEvent,
 	type MouseEvent as ReactMouseEvent,
 	Suspense,
 	lazy,
@@ -89,6 +90,8 @@ export function openWebWorkspaceFile(rawPath: string): void {
 // 지나가 실제로 읽는 AGENTS.md 가 탐색기 맨 위·기본 선택이다.
 const KIOSK_ROOT_ORDER = KIOSK_ADK_ROOT_ORDER;
 const KIOSK_DEFAULT_FILE = `${WEB_ADK_PATH}/AGENTS.md`;
+const WORK_NOTE_NAME = "NEXT-STEP.md";
+const WORK_NOTE_MAX_LENGTH = 100_000;
 
 export function isVisibleWebWorkspaceEntry(
 	name: string,
@@ -437,19 +440,37 @@ export default function WebWorkspace() {
 	const workspaceRef = useRef<HTMLDivElement>(null);
 	const importInput = useRef<HTMLInputElement>(null);
 	const pickedTarget = useRef<WebWorkspaceImportTarget | null>(null);
+	const writingFile = useRef(false);
+	const [note, setNote] = useState<string | null>(null);
+	const noteInput = useRef<HTMLTextAreaElement>(null);
+	const writeNextStepButton = useRef<HTMLButtonElement>(null);
 	const [importTarget, setImportTarget] = useState<WebWorkspaceImportTarget | null>(null);
 	const importExtensions = importTarget
 		? webSettingsImportExtensions(importTarget.path)
 		: undefined;
 	const importTypes = { types: importExtensions?.join(", ") ?? "" };
 	const [importStatus, setImportStatus] = useState<"idle" | "saving" | "done">("idle");
-	const [importError, setImportError] = useState<ReturnType<typeof workspaceImportError> | null>(null);
+	const [importError, setImportError] = useState<
+		ReturnType<typeof workspaceImportError> | "webExplorer.noteSaveFailed" | null
+	>(null);
 	const [importedPath, setImportedPath] = useState("");
 	const [treeRevision, setTreeRevision] = useState(0);
 	const showImport = !isKioskDemo();
 	const importAvailable = Boolean(
 		status.phase === "ready" && root && navigator.locks?.request,
 	);
+	const canWriteNote = showImport && importAvailable && !!importTarget && !importExtensions;
+	const noteOpen = note !== null;
+	const saving = importStatus === "saving";
+	const canChooseFolder = importAvailable && !saving && (!noteOpen || !importTarget);
+	const saveDestination = importTarget
+		? t("webExplorer.importDestination", {
+				folder: importTarget.path.slice(WEB_ADK_PATH.length + 1),
+			})
+		: null;
+	useEffect(() => {
+		if (noteOpen) noteInput.current?.focus();
+	}, [noteOpen]);
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const onOpenFile = (event: Event) => {
@@ -555,6 +576,7 @@ export default function WebWorkspace() {
 	}
 
 	function selectImportTarget(next: WebWorkspaceImportTarget) {
+		if (writingFile.current) return;
 		setImportTarget(next);
 		setImportError(null);
 		setImportStatus("idle");
@@ -562,36 +584,64 @@ export default function WebWorkspace() {
 
 	async function selectDefaultImportTarget() {
 		try {
-			selectImportTarget(await openWebWorkspaceImportRoot());
+			const target = await openWebWorkspaceImportRoot();
+			selectImportTarget(target);
 			setTreeRevision((previous) => previous + 1);
 		} catch (cause) {
 			setImportError(workspaceImportError(cause));
 		}
 	}
 
-	async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
-		const selected = event.currentTarget.files?.[0];
-		const target = pickedTarget.current;
-		event.currentTarget.value = "";
-		pickedTarget.current = null;
-		if (!selected || !target) return;
+	async function saveWorkspaceFile(
+		target: WebWorkspaceImportTarget,
+		selected: File,
+		opensNote = false,
+	) {
+		if (writingFile.current) return;
+		writingFile.current = true;
 		setImportStatus("saving");
 		setImportError(null);
 		try {
 			const savedPath = await importWebWorkspaceFile(target, selected);
 			setImportedPath(savedPath.slice(WEB_ADK_PATH.length + 1));
 			setTreeRevision((previous) => previous + 1);
+			if (opensNote) {
+				setNote(null);
+				setFile(savedPath);
+			}
 			setImportStatus("done");
 		} catch (cause) {
-			const message = workspaceImportError(cause);
+			const error = workspaceImportError(cause);
 			setImportStatus("idle");
-			setImportError(message);
-			if (message === "webExplorer.importFolderChanged") {
+			setImportError(
+				opensNote && error === "webExplorer.importFailed"
+					? "webExplorer.noteSaveFailed"
+					: error,
+			);
+			if (error === "webExplorer.importFolderChanged") {
 				setImportTarget((current) => current === target ? null : current);
 			}
+		} finally {
+			writingFile.current = false;
 		}
 	}
-	const showExplorer = explorerOpen || !file;
+
+	function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+		const selected = event.currentTarget.files?.[0];
+		const target = pickedTarget.current;
+		event.currentTarget.value = "";
+		pickedTarget.current = null;
+		if (selected && target) void saveWorkspaceFile(target, selected);
+	}
+
+	function handleSaveNote(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (!canWriteNote || !importTarget || !note?.trim() || note.length > WORK_NOTE_MAX_LENGTH) {
+			return;
+		}
+		void saveWorkspaceFile(importTarget, new File([note], WORK_NOTE_NAME), true);
+	}
+	const showExplorer = noteOpen || explorerOpen || !file;
 	const isSettingsModel = /\.(vrm|nva)$/i.test(file);
 	const musicName = resolveWorkspaceViewer(file) === "audio" ? null : webBgmFileName(file);
 	return (
@@ -614,7 +664,7 @@ export default function WebWorkspace() {
 						>
 							{t("webExplorer.title")}
 						</button>
-						{file && (
+						{file && !noteOpen && (
 							<button
 								type="button"
 								className="web-workspace-tree-collapse"
@@ -639,9 +689,7 @@ export default function WebWorkspace() {
 						<div className="web-workspace-import">
 							{importTarget ? (
 								<code data-testid="web-workspace-import-destination">
-									{t("webExplorer.importDestination", {
-										folder: importTarget.path.slice(WEB_ADK_PATH.length + 1),
-									})}
+									{saveDestination}
 								</code>
 							) : (
 								<p>
@@ -650,20 +698,32 @@ export default function WebWorkspace() {
 							)}
 							<button
 								type="button"
-								disabled={!importAvailable || importStatus === "saving"}
+								disabled={!canChooseFolder}
 								onClick={() => void selectDefaultImportTarget()}
 							>
 								{t("webExplorer.importChooseRoot")}
 							</button>
 							<button
 								type="button"
-								disabled={!importAvailable || !importTarget || importStatus === "saving"}
+								disabled={!importAvailable || !importTarget || saving || noteOpen}
 								onClick={() => {
 									pickedTarget.current = importTarget;
 									importInput.current?.click();
 								}}
 							>
 								{t("webExplorer.importFile")}
+							</button>
+							<button
+								type="button"
+								ref={writeNextStepButton}
+								disabled={!canWriteNote || saving || noteOpen}
+								onClick={() => {
+									setImportStatus("idle");
+									setImportError(null);
+									setNote("");
+								}}
+							>
+								{t("webExplorer.writeNextStep")}
 							</button>
 							{importExtensions && !importError && (
 								<p>{t("webExplorer.importType", importTypes)}</p>
@@ -675,14 +735,14 @@ export default function WebWorkspace() {
 								accept={importExtensions?.join(",")}
 								onChange={handleImportFile}
 							/>
-							{importStatus !== "idle" && (
+							{!noteOpen && importStatus !== "idle" && (
 								<p role="status">
 									{importStatus === "saving"
 										? t("webExplorer.importSaving")
 										: t("webExplorer.importDone", { path: importedPath })}
 								</p>
 							)}
-							{importError && <p role="alert">{t(importError, importTypes)}</p>}
+							{!noteOpen && importError && <p role="alert">{t(importError, importTypes)}</p>}
 						</div>
 					)}
 					{showPath && (
@@ -702,7 +762,7 @@ export default function WebWorkspace() {
 							treeRevision={treeRevision}
 							importTargetPath={importTarget?.path}
 							onSelectImportTarget={
-								showImport && importAvailable && importStatus !== "saving"
+								showImport && canChooseFolder
 									? selectImportTarget
 									: undefined
 							}
@@ -710,7 +770,7 @@ export default function WebWorkspace() {
 					)}
 				</aside>
 			)}
-			{file && (
+			{(file || noteOpen) && (
 				<>
 					{showExplorer && (
 						<div
@@ -723,6 +783,43 @@ export default function WebWorkspace() {
 						/>
 					)}
 					<main className="web-workspace-viewer" data-testid="web-workspace-viewer">
+						{note !== null ? (
+							<form className="web-workspace-note" onSubmit={handleSaveNote}>
+								<label>
+									{t("webExplorer.noteText")}
+									<textarea
+										ref={noteInput}
+										value={note}
+										maxLength={WORK_NOTE_MAX_LENGTH}
+										readOnly={saving}
+										onChange={(event) => setNote(event.currentTarget.value)}
+									/>
+								</label>
+								{saveDestination && <p>{saveDestination}</p>}
+								{saving && <p role="status">{t("webExplorer.importSaving")}</p>}
+								{importError && <p role="alert">{t(importError, importTypes)}</p>}
+								<div>
+									<button
+										type="submit"
+										disabled={!canWriteNote || !note.trim() || saving}
+									>
+										{t("webExplorer.noteSave")}
+									</button>
+									<button
+										type="button"
+										disabled={saving}
+										onClick={() => {
+											setNote(null);
+											setImportError(null);
+											requestAnimationFrame(() => writeNextStepButton.current?.focus());
+										}}
+									>
+										{t("settings.cancel")}
+									</button>
+								</div>
+							</form>
+						) : (
+						<>
 						<div className="web-workspace-viewer-bar">
 							<button
 								type="button"
@@ -763,6 +860,11 @@ export default function WebWorkspace() {
 								{revertNotice || t("g1b.webwsEditHint")}
 							</p>
 						)}
+						{!showExplorer && importStatus === "done" && importedPath === file.slice(WEB_ADK_PATH.length + 1) && (
+							<p className="web-workspace-edit-hint" role="status">
+								{t("webExplorer.importDone", { path: importedPath })}
+							</p>
+						)}
 						{isSettingsModel ? (
 							<p className="web-workspace-edit-hint" role="status">
 								{t("webExplorer.binaryPreview")}
@@ -778,6 +880,8 @@ export default function WebWorkspace() {
 									workspaceRoot={WEB_ADK_PATH}
 								/>
 							</Suspense>
+						)}
+						</>
 						)}
 					</main>
 				</>

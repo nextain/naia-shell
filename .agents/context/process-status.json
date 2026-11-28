@@ -18,8 +18,24 @@
     "issue_docs_dir": "docs/progress/",
     "scripts_registry": "scripts/README.md"
   },
-  "last_updated": "2026-11-20T16:10:00Z",
+  "last_updated": "2026-11-28T00:19:25Z",
   "current_work": {
+    "web_workspace_resume_d5_12": {
+      "requirement_id": "D5 12",
+      "title": "일반 웹 탐색기에서 다음 작업 단계 작성·저장",
+      "branch": "main",
+      "scenario": "docs/user-scenarios.md UC-WEB-WORKSPACE-RESUME",
+      "requirements": "docs/requirements.md FR-WEB-WORKSPACE-RESUME.1–2",
+      "gates": {
+        "P01": "done",
+        "P02": "done",
+        "P03": "done",
+        "P04": "in_progress",
+        "P05": "pending"
+      },
+      "status": "in_progress",
+      "evidence": "packages/shell/src/apps/workspace/__tests__/web-workspace-path.test.tsx"
+    },
     "macos_nva_and_quality_026_20261116": {
       "issue": null,
       "title": "macOS (WKWebView) 데스크톱 NVA 투명 재생 복구 및 마이크 TCC·Cmd+Q 종료·한글 폰트·PipeWire/더미 ffmpeg 방어 수리",
