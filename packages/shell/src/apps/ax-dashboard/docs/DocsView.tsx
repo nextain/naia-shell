@@ -40,6 +40,9 @@ export interface DocsViewProps {
 	showVibePreview: boolean;
 	selectedVibePath: string | null;
 	vibeContent: string;
+	vibeOwnerPath: string | null;
+	vibeStatus: "idle" | "loading" | "ready" | "missing" | "error";
+	vibeError: string | null;
 	vibeDirty: boolean;
 	onCloseVibePreview: () => void;
 	onOpenVibePreview: () => void;
@@ -87,6 +90,9 @@ export function DocsView(props: DocsViewProps) {
 		showVibePreview,
 		selectedVibePath,
 		vibeContent,
+		vibeOwnerPath,
+		vibeStatus,
+		vibeError,
 		vibeDirty,
 		onCloseVibePreview,
 		onOpenVibePreview,
@@ -166,6 +172,9 @@ export function DocsView(props: DocsViewProps) {
 					<AxVibePreviewPanel
 						files={vibeFiles}
 						selectedPath={selectedVibePath}
+						contentOwnerPath={vibeOwnerPath}
+						contentStatus={vibeStatus}
+						contentError={vibeError}
 						content={vibeContent}
 						dirty={vibeDirty}
 						onSelectFile={onSelectVibe}
