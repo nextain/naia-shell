@@ -103,6 +103,27 @@ function isShellNavigation(request, url) {
   }
   return url.pathname === "/" || url.pathname === "/index.html" || !/\.[^/]+$/.test(url.pathname) || url.pathname.endsWith("/index.html");
 }
+// Legacy root-scoped worker (registered at /sw.js before the /app/ base move): never cache or
+// intercept anything. Install immediately, unregister on activate and reload controlled windows
+// so they load /app/ and register /app/sw.js. No fetch handler => navigations hit the network.
+const isLegacyRootWorker = typeof self.location?.pathname === "string" && rawSwPath === "/sw.js";
+if (isLegacyRootWorker) {
+  self.addEventListener("install", (event) => {
+    event.waitUntil(self.skipWaiting());
+  });
+  self.addEventListener("activate", (event) => {
+    event.waitUntil((async () => {
+      const windows = await self.clients.matchAll({ type: "window" });
+      await self.registration.unregister();
+      // Do not await navigate() inside waitUntil(): it would deadlock activation.
+      for (const client of windows) {
+        if (typeof client.navigate === "function" && client.url) {
+          client.navigate(client.url).catch(() => {});
+        }
+      }
+    })());
+  });
+} else {
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
@@ -194,3 +215,4 @@ self.addEventListener("message", (event) => {
     }));
   })());
 });
+}

@@ -275,8 +275,8 @@ describe("web-auth (item 5)", () => {
 	it("keeps the existing cloud fallback when the catalog is unavailable", async () => {
 		await completeWebNaiaLogin("naia_test_key_for_login_123", "test-user");
 		expect(loadConfig()).toMatchObject({
-			model: "deepseek-v4.1-flash",
-			llmRoles: { main: { model: "deepseek-v4.1-flash", thinkingLevel: "xhigh" } },
+			model: "gpt-6-luna",
+			llmRoles: { main: { model: "gpt-6-luna", thinkingLevel: "high" } },
 		});
 	});
 

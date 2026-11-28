@@ -1886,6 +1886,12 @@ describe("SettingsTab", () => {
 		mockInvoke.mockResolvedValue([]);
 		stubPricingFetch([
 			{
+				model_key: "azure:gpt-6-luna",
+				input_price_per_million: 0.11,
+				output_price_per_million: 0.55,
+				cached_price_per_million: null,
+			},
+			{
 				model_key: "azure:deepseek-v4-flash",
 				input_price_per_million: 0.209,
 				output_price_per_million: 0.561,
@@ -1900,7 +1906,7 @@ describe("SettingsTab", () => {
 			const modelSelect = document.getElementById(
 				"model-select",
 			) as HTMLSelectElement;
-			expect(modelSelect.value).toBe("deepseek-v4.1-flash");
+			expect(modelSelect.value).toBe("gpt-6-luna");
 			expect(
 				[...modelSelect.options].map((option) => option.value),
 			).not.toContain("claude-opus-5");

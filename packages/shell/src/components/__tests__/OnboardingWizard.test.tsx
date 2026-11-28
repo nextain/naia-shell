@@ -171,7 +171,7 @@ describe("OnboardingWizard", () => {
 
 	it.each([
 		["existing selection", { provider: "nextain", model: "chosen", apiKey: "" }, "chosen"],
-		["failed catalog", null, "deepseek-v4.1-flash"],
+		["failed catalog", null, "gpt-6-luna"],
 	])("IT-SM-05 preserves %s", async (_label, existing, expected) => {
 		localStorage.setItem("naia-adk-path", "/adk-test");
 		if (existing) localStorage.setItem("naia-config", JSON.stringify(existing));

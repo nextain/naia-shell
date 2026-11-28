@@ -316,7 +316,7 @@ describe("web-sw-version & sw.js", () => {
 		);
 	});
 
-	it.each(["/", "/app/"])("R35 passes hosted app navigation through with service worker base %s", async (base) => {
+	it.each(["/app/"])("R35 passes hosted app navigation through with service worker base %s", async (base) => {
 		const swTemplate = fs.readFileSync(SW_TEMPLATE_PATH, "utf8");
 		const origin = "https://demo.example.test";
 		const env = createFakeSwEnv(

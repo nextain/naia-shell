@@ -40,10 +40,6 @@ describe("web-workspace-commands", () => {
 			provider: "nextain",
 			model: "gpt-6-luna",
 			thinkingLevel: "high",
-			llmRoles: {
-				main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
-				sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
-			},
 			webAutoDefaultModel: true,
 			agentName: "Naia",
 			speechStyle: "casual",
@@ -271,14 +267,6 @@ describe("web-workspace-commands", () => {
 				provider: "nextain",
 				model: "gpt-6-luna",
 				thinkingLevel: "high",
-				llmRoles: {
-					main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
-					sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
-				},
-			llmRoles: {
-				main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
-				sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
-			},
 			webAutoDefaultModel: true,
 				agentName: "Naia",
 				speechStyle: "casual",
