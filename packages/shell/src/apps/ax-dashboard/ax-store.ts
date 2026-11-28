@@ -798,6 +798,59 @@ function byteLengthUtf8(text: string): number {
 	return new TextEncoder().encode(text).byteLength;
 }
 
+const BINARY_AX_EXTENSIONS = new Set([
+	".hwpx",
+	".hwp",
+	".pdf",
+	".zip",
+	".docx",
+	".xlsx",
+	".pptx",
+	".png",
+	".jpg",
+	".jpeg",
+	".gif",
+	".webp",
+	".bin",
+]);
+
+const AX_MIME_BY_EXT: Record<string, string> = {
+	".md": "text/markdown;charset=utf-8",
+	".markdown": "text/markdown;charset=utf-8",
+	".txt": "text/plain;charset=utf-8",
+	".csv": "text/csv;charset=utf-8",
+	".log": "text/plain;charset=utf-8",
+	".html": "text/html;charset=utf-8",
+	".htm": "text/html;charset=utf-8",
+	".json": "application/json;charset=utf-8",
+	".hwpx": "application/hwp+zip",
+	".hwp": "application/x-hwp",
+	".pdf": "application/pdf",
+	".docx":
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx":
+		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pptx":
+		"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".zip": "application/zip",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".svg": "image/svg+xml",
+};
+
+export function isBinaryAxFileName(fileName: string): boolean {
+	const leaf = fileName.trim().split(/[/\\]/).pop() ?? "";
+	const { ext } = splitNameAndExt(leaf);
+	return BINARY_AX_EXTENSIONS.has(ext.toLowerCase());
+}
+
+export function guessAxFileMimeType(fileName: string): string {
+	const leaf = fileName.trim().split(/[/\\]/).pop() ?? "";
+	const { ext } = splitNameAndExt(leaf);
+	return AX_MIME_BY_EXT[ext.toLowerCase()] ?? "application/octet-stream";
+}
+
 async function collectFilesRecursive(
 	fs: WebFs,
 	relDir: string,
@@ -808,6 +861,19 @@ async function collectFilesRecursive(
 	for (const name of entries) {
 		if (!name || name.startsWith(".")) continue;
 		const relPath = `${relDir}/${name}`;
+		if (isBinaryAxFileName(name) && typeof fs.readBytes === "function") {
+			const bytes = await fs.readBytes(webAdkOpfsPath(relPath));
+			if (bytes !== null) {
+				out.push({
+					path: relPath,
+					name,
+					scope,
+					size: bytes.byteLength,
+					preview: `(바이너리 파일 · ${bytes.byteLength} bytes)`,
+				});
+				continue;
+			}
+		}
 		const content = await fs.readText(webAdkOpfsPath(relPath));
 		if (content !== null) {
 			const preview = content.replace(/\s+/g, " ").trim().slice(0, 140);
@@ -857,6 +923,88 @@ export async function readAxDoc(
 		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
 	});
 	return fs.readText(webAdkOpfsPath(safePath));
+}
+
+export interface AxFileBytesResult {
+	path: string;
+	fileName: string;
+	bytes: Uint8Array;
+	mimeType: string;
+}
+
+/**
+ * Read raw bytes (preserving binary formats like `.hwpx`, `.hwp`, `.pdf` as well as UTF-8 text)
+ * from OPFS (`work/docs/` or `work/vibe/`).
+ */
+export async function readAxFileBytes(
+	relPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<AxFileBytesResult | null> {
+	const safePath = validateAxRelativePath(relPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const fullPath = webAdkOpfsPath(safePath);
+	let bytes: Uint8Array | null = null;
+	if (typeof fs.readBytes === "function") {
+		bytes = await fs.readBytes(fullPath);
+	} else {
+		const text = await fs.readText(fullPath);
+		if (text !== null) {
+			bytes = new TextEncoder().encode(text);
+		}
+	}
+	if (bytes === null) return null;
+	const fileName = safePath.split("/").pop() ?? "download";
+	return {
+		path: safePath,
+		fileName,
+		bytes,
+		mimeType: guessAxFileMimeType(fileName),
+	};
+}
+
+/**
+ * Trigger a 1-click browser local file download for an OPFS file
+ * preserving the original filename (supports `.hwpx`, `.hwp`, `.md`, `.html`, etc.).
+ */
+export async function downloadAxFile(
+	relPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<{ path: string; fileName: string; size: number }> {
+	const file = await readAxFileBytes(relPath, fs);
+	if (!file) {
+		throw new Error(`ax_doc_not_found: ${relPath}`);
+	}
+	if (
+		typeof document === "undefined" ||
+		typeof URL === "undefined" ||
+		typeof URL.createObjectURL !== "function"
+	) {
+		throw new Error("ax_download_unsupported: browser download API unavailable");
+	}
+	const copy = new Uint8Array(file.bytes.byteLength);
+	copy.set(file.bytes);
+	const blob = new Blob([copy.buffer], { type: file.mimeType });
+	const url = URL.createObjectURL(blob);
+	const anchor = document.createElement("a");
+	anchor.href = url;
+	anchor.download = file.fileName;
+	anchor.rel = "noopener";
+	anchor.style.display = "none";
+	document.body.appendChild(anchor);
+	try {
+		anchor.click();
+	} finally {
+		anchor.remove();
+		if (typeof URL.revokeObjectURL === "function") {
+			setTimeout(() => URL.revokeObjectURL(url), 1000);
+		}
+	}
+	return {
+		path: file.path,
+		fileName: file.fileName,
+		size: file.bytes.byteLength,
+	};
 }
 
 export async function writeAxDoc(

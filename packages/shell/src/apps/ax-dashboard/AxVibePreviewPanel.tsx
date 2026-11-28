@@ -11,6 +11,7 @@ interface AxVibePreviewPanelProps {
 	onSave: () => Promise<void>;
 	onCreateHtml: (fileName: string) => Promise<void>;
 	onUploadFile: (file: File) => Promise<void>;
+	onDownloadFile: (path: string) => Promise<void>;
 	onDeleteFile: (path: string) => Promise<void>;
 	onRequestEditWithNaia: (path: string, content: string) => void;
 }
@@ -25,6 +26,7 @@ export function AxVibePreviewPanel({
 	onSave,
 	onCreateHtml,
 	onUploadFile,
+	onDownloadFile,
 	onDeleteFile,
 	onRequestEditWithNaia,
 }: AxVibePreviewPanelProps) {
@@ -168,6 +170,14 @@ export function AxVibePreviewPanel({
 									onClick={() => onRequestEditWithNaia(selectedPath, content)}
 								>
 									이 파일 수정 요청
+								</button>
+								<button
+									type="button"
+									className="ax-btn"
+									data-testid="ax-vibe-download-btn"
+									onClick={() => void onDownloadFile(selectedPath)}
+								>
+									⬇ 다운로드
 								</button>
 								<button
 									type="button"

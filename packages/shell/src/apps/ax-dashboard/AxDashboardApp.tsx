@@ -22,12 +22,15 @@ import {
 	createWebPreviewFromDoc,
 	deleteAxDoc,
 	deleteScheduleItem,
+	downloadAxFile,
 	ensureAxSeedData,
+	isBinaryAxFileName,
 	isDocReflectedInAgentsMd,
 	listAxFiles,
 	listScheduleItems,
 	readAgentsMdSummary,
 	readAxDoc,
+	readAxFileBytes,
 	subscribeAxWorkspaceChanges,
 	uploadAxFile,
 	upsertScheduleItem,
@@ -162,15 +165,21 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		fireBrowserNotifications(alerts);
 
 		if (selectedDocPath) {
-			if (!docDirtyRef.current) {
+			if (!docDirtyRef.current && !isBinaryAxFileName(selectedDocPath)) {
 				const text = await readAxDoc(selectedDocPath);
 				if (text !== null) setDocContent(text);
 			}
 		} else if (docList.length > 0) {
 			const first = docList[0].path;
 			setSelectedDocPath(first);
-			const text = await readAxDoc(first);
-			setDocContent(text ?? "");
+			if (isBinaryAxFileName(first)) {
+				setDocContent(
+					`(바이너리 파일: ${docList[0].name}, ${docList[0].size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`,
+				);
+			} else {
+				const text = await readAxDoc(first);
+				setDocContent(text ?? "");
+			}
 			setDocDirty(false);
 		}
 
@@ -339,13 +348,23 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleSelectDoc = async (path: string) => {
 		setSelectedDocPath(path);
+		if (isBinaryAxFileName(path)) {
+			const file = await readAxFileBytes(path);
+			setDocContent(
+				file
+					? `(바이너리 파일: ${file.fileName}, ${file.bytes.byteLength} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
+					: "",
+			);
+			setDocDirty(false);
+			return;
+		}
 		const text = await readAxDoc(path);
 		setDocContent(text ?? "");
 		setDocDirty(false);
 	};
 
 	const handleSaveDoc = async () => {
-		if (!selectedDocPath) return;
+		if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
 		await writeAxDoc(selectedDocPath, docContent);
 		setDocDirty(false);
 		setNotice(`저장 완료: ${selectedDocPath}`);
@@ -364,13 +383,29 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleUploadDoc = async (file: File) => {
-		const text = await file.text();
-		const uploaded = await uploadAxFile(file.name, text, "docs");
+		const isBinary = isBinaryAxFileName(file.name);
+		const payload = isBinary
+			? new Uint8Array(await file.arrayBuffer())
+			: await file.text();
+		const uploaded = await uploadAxFile(file.name, payload, "docs");
 		setSelectedDocPath(uploaded.path);
-		setDocContent(text);
+		setDocContent(
+			isBinary
+				? `(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
+				: (payload as string),
+		);
 		setDocDirty(false);
 		setNotice(`원본 파일명으로 업로드 완료: ${uploaded.fileName}`);
 		await refreshAll();
+	};
+
+	const handleDownloadDoc = async (path: string) => {
+		if (docDirty && selectedDocPath === path && !isBinaryAxFileName(path)) {
+			await writeAxDoc(path, docContent);
+			setDocDirty(false);
+		}
+		const downloaded = await downloadAxFile(path);
+		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
 	};
 
 	const handleDeleteDoc = async (path: string) => {
@@ -434,13 +469,29 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleUploadVibe = async (file: File) => {
-		const text = await file.text();
-		const uploaded = await uploadAxFile(file.name, text, "vibe");
+		const isBinary = isBinaryAxFileName(file.name);
+		const payload = isBinary
+			? new Uint8Array(await file.arrayBuffer())
+			: await file.text();
+		const uploaded = await uploadAxFile(file.name, payload, "vibe");
 		setSelectedVibePath(uploaded.path);
-		setVibeContent(text);
+		setVibeContent(
+			isBinary
+				? `(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes)`
+				: (payload as string),
+		);
 		setVibeDirty(false);
 		setNotice(`원본 파일명으로 업로드 완료: ${uploaded.fileName}`);
 		await refreshAll();
+	};
+
+	const handleDownloadVibe = async (path: string) => {
+		if (vibeDirty && selectedVibePath === path && !isBinaryAxFileName(path)) {
+			await writeAxDoc(path, vibeContent);
+			setVibeDirty(false);
+		}
+		const downloaded = await downloadAxFile(path);
+		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
 	};
 
 	const handleDeleteVibe = async (path: string) => {
@@ -634,6 +685,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						onSave={handleSaveDoc}
 						onCreateDoc={handleCreateDoc}
 						onUploadFile={handleUploadDoc}
+						onDownloadDoc={handleDownloadDoc}
 						onDeleteDoc={handleDeleteDoc}
 						onReflectToAgentsMd={handleReflectToAgentsMd}
 						onAskNaiaOrganize={(path) =>
@@ -659,6 +711,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						onSave={handleSaveVibe}
 						onCreateHtml={handleCreateHtml}
 						onUploadFile={handleUploadVibe}
+						onDownloadFile={handleDownloadVibe}
 						onDeleteFile={handleDeleteVibe}
 						onRequestEditWithNaia={(path) =>
 							emitPromptRequest(
