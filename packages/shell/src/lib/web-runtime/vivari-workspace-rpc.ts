@@ -14,11 +14,16 @@ interface WorkspaceChange {
 	path: string;
 }
 
+export type VivariWorkspaceWriteApproval = (
+	change: WorkspaceChange,
+) => Promise<boolean>;
+
 interface WorkspaceDeps {
 	fs?: WebFs;
 	withLock?: <T>(name: string, job: () => Promise<T>) => Promise<T>;
 	notify?: (change: WorkspaceChange) => void;
-	authorizeWrite?: (change: WorkspaceChange) => Promise<boolean>;
+	authorizeWrite?: VivariWorkspaceWriteApproval;
+	signal?: AbortSignal;
 }
 
 type WorkspaceResult =
@@ -78,6 +83,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 	const host = createVivariMountHost({ fs: deps.fs ?? getWebFs() });
 	const withLock = deps.withLock ?? defaultLock;
 	const notify = deps.notify ?? broadcast;
+	const authorizeWrite = deps.authorizeWrite;
 	return async (request: unknown): Promise<WorkspaceResult> => {
 		if (!request || typeof request !== "object") {
 			throw new Error(INVALID_REQUEST);
@@ -128,10 +134,11 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				const [, , directory, ...parts] = path.split("/");
 				const scope = `work/${directory}`;
 				const change = { scope, path: `${scope}/${parts.join("/")}` };
-				if (deps.authorizeWrite && !(await deps.authorizeWrite(change))) {
+				if (!authorizeWrite || !(await authorizeWrite(change))) {
 					throw new Error(WRITE_DENIED);
 				}
 				await withLock(WRITE_LOCK, async () => {
+					if (deps.signal?.aborted) throw new Error(WRITE_DENIED);
 					await host.write(path, bytes);
 					try {
 						notify(change);
@@ -149,10 +156,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 
 /** Consume only host callbacks from the guest's stdout. Other frames stay with Codex. */
 export function createVivariWorkspaceDispatcher(deps: WorkspaceDeps = {}) {
-	const handle = createVivariWorkspaceHandler({
-		...deps,
-		authorizeWrite: deps.authorizeWrite ?? (async () => false),
-	});
+	const handle = createVivariWorkspaceHandler(deps);
 	return async (
 		frame: VivariWorkspaceFrame,
 	): Promise<WorkspaceResponse | undefined> => {

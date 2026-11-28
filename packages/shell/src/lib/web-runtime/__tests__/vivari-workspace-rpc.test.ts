@@ -5,10 +5,12 @@ import {
 	createVivariWorkspaceHandler,
 } from "../vivari-workspace-rpc";
 
+const authorizeWrite = async () => true;
+
 describe("Vivari workspace requests", () => {
 	it("writes exact bytes to the shell and reads shell edits without a guest copy", async () => {
 		const fs = createMemoryWebFs();
-		const handle = createVivariWorkspaceHandler({ fs });
+		const handle = createVivariWorkspaceHandler({ fs, authorizeWrite });
 		const path = "/workspace/docs/수업/sample.bin";
 		const hostPath = "naia-adk/work/docs/수업/sample.bin";
 		const original = Uint8Array.of(0, 255, 128, 195, 40);
@@ -26,7 +28,10 @@ describe("Vivari workspace requests", () => {
 	});
 
 	it("reads and writes text and distinguishes empty from missing files", async () => {
-		const handle = createVivariWorkspaceHandler({ fs: createMemoryWebFs() });
+		const handle = createVivariWorkspaceHandler({
+			fs: createMemoryWebFs(),
+			authorizeWrite,
+		});
 		const path = "/workspace/vibe/예시.html";
 		await expect(handle({ operation: "read", path })).resolves.toEqual({
 			base64: null,
@@ -45,7 +50,7 @@ describe("Vivari workspace requests", () => {
 
 	it("rejects out-of-scope and malformed operations without touching files", async () => {
 		const fs = createMemoryWebFs();
-		const handle = createVivariWorkspaceHandler({ fs });
+		const handle = createVivariWorkspaceHandler({ fs, authorizeWrite });
 		for (const path of [
 			"/ax/schedule.json",
 			"/workspace/docs/../vibe/a.md",
@@ -76,7 +81,7 @@ describe("Vivari workspace requests", () => {
 
 	it("limits writes by decoded bytes and leaves an existing file intact", async () => {
 		const fs = createMemoryWebFs();
-		const handle = createVivariWorkspaceHandler({ fs });
+		const handle = createVivariWorkspaceHandler({ fs, authorizeWrite });
 		const path = "/workspace/docs/a.md";
 		const content = "한".repeat(174_763);
 		await handle({ operation: "write", path, text: "existing" });
@@ -103,7 +108,12 @@ describe("Vivari workspace requests", () => {
 			await expect(fs.readText(hostPath)).resolves.toBeNull();
 			return job();
 		});
-		const handle = createVivariWorkspaceHandler({ fs, withLock, notify });
+		const handle = createVivariWorkspaceHandler({
+			fs,
+			withLock,
+			notify,
+			authorizeWrite,
+		});
 		await handle({ operation: "write", path, text: "saved" });
 		expect(withLock).toHaveBeenCalledOnce();
 		expect(notify).toHaveBeenCalledExactlyOnceWith({
