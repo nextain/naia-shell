@@ -134,3 +134,25 @@ describe("startWebChatEngineSync", () => {
 		reset();
 	});
 });
+
+describe("web chat engine unavailable causes", () => {
+	it.each([
+		"vivari_codex_isolation_required",
+		"vivari_codex_responses_unconfigured",
+	])("falls back to direct chat for %s", async (code) => {
+		reset();
+		const install = vi.fn(async () => {
+			throw new Error(code);
+		});
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"unavailable",
+		);
+		expect(getWebChatEngine()).toBe("direct");
+		setWebChatEngine("vivari-codex");
+		expect(await syncWebChatEngineWithStoredChoice({ install })).toBe(
+			"unavailable",
+		);
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+});
