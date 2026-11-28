@@ -294,3 +294,256 @@ describe("ax-hwp naia document tools", () => {
 		);
 	});
 });
+
+interface SpineSection {
+	href: string;
+	label: string;
+	id?: string;
+}
+
+const HPF = "Contents/content.hpf";
+const DATE_PREFIX = "2026-12-07";
+
+function sectionBody(label: string): string {
+	const original = strFromU8(
+		unzipSync(fixture("career-notice-original.hwpx"))["Contents/section0.xml"],
+	);
+	return original.replace(TITLE, `제목 ${label}`).replace(DATE_PREFIX, `2026-12-${label}`);
+}
+
+function manifestItem(id: string, href: string): string {
+	return `<opf:item id="${id}" href="${href}" media-type="application/xml"/>`;
+}
+
+function hpfWith(manifest: string[], spine: string[]): string {
+	const original = strFromU8(unzipSync(fixture("career-notice-original.hwpx"))[HPF]);
+	return original
+		.replace(/<opf:manifest>[\s\S]*<\/opf:manifest>/, `<opf:manifest>${manifest.join("")}</opf:manifest>`)
+		.replace(
+			/<opf:spine>[\s\S]*<\/opf:spine>/,
+			`<opf:spine>${spine.map((idref) => `<opf:itemref idref="${idref}" linear="yes"/>`).join("")}</opf:spine>`,
+		);
+}
+
+function spinePackage(
+	sections: SpineSection[],
+	spineIds: string[],
+	extra: (entries: Record<string, Uint8Array>) => void = () => {},
+): Uint8Array {
+	const entries = unzipSync(fixture("career-notice-original.hwpx"));
+	delete entries["Contents/section0.xml"];
+	const manifest = [manifestItem("header", "Contents/header.xml")];
+	for (const [index, section] of sections.entries()) {
+		const id = section.id ?? `sec-${index}`;
+		manifest.push(manifestItem(id, section.href));
+		entries[decodeURIComponent(section.href)] = strToU8(sectionBody(section.label));
+	}
+	entries[HPF] = strToU8(hpfWith(manifest, spineIds));
+	extra(entries);
+	return zipSync(entries);
+}
+
+function withHpf(edit: (hpf: string) => string): Uint8Array {
+	const entries = unzipSync(fixture("career-notice-original.hwpx"));
+	entries[HPF] = strToU8(edit(strFromU8(entries[HPF])));
+	return zipSync(entries);
+}
+
+function approvedFor(labels: string[]): string {
+	const parts = labels.map(
+		(label) =>
+			`제목 ${label}\n\n| 항목 | 안내 |\n| --- | --- |\n| 대상 | 중학생 |\n| 신청 마감 | 2026-12-${label} |\n| 비용 | 무료 |\n`,
+	);
+	return parts.join("\n");
+}
+
+const BROKEN_FORMS: Array<[string, () => Uint8Array]> = [
+	["spine idref without a manifest item", () => withHpf((hpf) => hpf.replace('idref="section0"', 'idref="section7"'))],
+	[
+		"manifest href pointing at a missing entry",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="Contents/section5.xml"')),
+	],
+	[
+		"the same body section listed twice in the spine",
+		() => withHpf((hpf) => hpf.replace("</opf:spine>", '<opf:itemref idref="section0" linear="yes"/></opf:spine>')),
+	],
+	["no spine element", () => withHpf((hpf) => hpf.replace(/<opf:spine>[\s\S]*<\/opf:spine>/, ""))],
+	[
+		"a spine listing no body section",
+		() => withHpf((hpf) => hpf.replace('<opf:itemref idref="section0" linear="yes"/>', "")),
+	],
+	["malformed content.hpf", () => withHpf((hpf) => hpf.slice(0, hpf.indexOf("<opf:manifest>")))],
+	[
+		"parent traversal href",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="Contents/../Contents/section0.xml"')),
+	],
+	[
+		"absolute href",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="/Contents/section0.xml"')),
+	],
+	[
+		"percent-encoded traversal href",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="Contents/%2e%2e/Contents/section0.xml"')),
+	],
+	[
+		"duplicate manifest id",
+		() =>
+			withHpf((hpf) =>
+				hpf.replace("</opf:manifest>", `${manifestItem("section0", "Contents/header.xml")}</opf:manifest>`),
+			),
+	],
+];
+
+describe("ax-hwpx content.hpf manifest and spine", () => {
+	it("reads the normal education form through its declared spine", () => {
+		const doc = extractAxHwpDocument(fixture("career-notice-original.hwpx"));
+		expect(doc.paragraphs).toEqual([TITLE]);
+		expect(doc.tables).toEqual([expectedRows("07")]);
+		expect(doc.markdown).toBe(fixtureText("career-notice-original.md"));
+	});
+
+	it("reads multiple body sections in the declared spine order, not numeric file order", () => {
+		const bytes = spinePackage(
+			[
+				{ href: "Contents/section0.xml", label: "10", id: "a" },
+				{ href: "Contents/section1.xml", label: "11", id: "b" },
+				{ href: "Contents/section2.xml", label: "12", id: "c" },
+			],
+			["header", "c", "a", "b"],
+		);
+		const doc = extractAxHwpDocument(bytes);
+		expect(doc.paragraphs).toEqual(["제목 12", "제목 10", "제목 11"]);
+		expect(doc.tables.map((rows) => rows[2][1])).toEqual(["2026-12-12", "2026-12-10", "2026-12-11"]);
+	});
+
+	it("takes section files from manifest hrefs whatever they are named, decoding percent escapes", () => {
+		const bytes = spinePackage(
+			[
+				{ href: "Contents/body-b.xml", label: "21", id: "b" },
+				{ href: "Contents/section0.xml", label: "20", id: "a" },
+				{ href: "Contents/part%201.xml", label: "22", id: "c" },
+			],
+			["header", "b", "c", "a"],
+		);
+		expect(extractAxHwpDocument(bytes).paragraphs).toEqual(["제목 21", "제목 22", "제목 20"]);
+	});
+
+	it("ignores section files that are not in the manifest and spine", () => {
+		const bytes = spinePackage(
+			[{ href: "Contents/section0.xml", label: "10", id: "a" }],
+			["header", "a"],
+			(entries) => {
+				entries["Contents/section9.xml"] = strToU8(sectionBody("99"));
+				entries["Contents/section1.xml"] = strToU8(sectionBody("98"));
+			},
+		);
+		const doc = extractAxHwpDocument(bytes);
+		expect(doc.paragraphs).toEqual(["제목 10"]);
+		expect(doc.tables).toHaveLength(1);
+	});
+
+	it("ignores manifest section items that the spine does not list", () => {
+		const entries = unzipSync(fixture("career-notice-original.hwpx"));
+		entries["Contents/section1.xml"] = strToU8(sectionBody("55"));
+		entries[HPF] = strToU8(
+			hpfWith(
+				[
+					manifestItem("header", "Contents/header.xml"),
+					manifestItem("section0", "Contents/section0.xml"),
+					manifestItem("section1", "Contents/section1.xml"),
+				],
+				["header", "section0"],
+			),
+		);
+		expect(extractAxHwpDocument(zipSync(entries)).paragraphs).toEqual([TITLE]);
+	});
+
+	it("fills multiple sections in the declared spine order and keeps unreferenced entries", () => {
+		const stray = strToU8(sectionBody("99"));
+		const bytes = spinePackage(
+			[
+				{ href: "Contents/section0.xml", label: "10", id: "a" },
+				{ href: "Contents/section1.xml", label: "11", id: "b" },
+			],
+			["header", "b", "a"],
+			(entries) => {
+				entries["Contents/section9.xml"] = stray;
+			},
+		);
+		const filled = fillAxHwpxFromMarkdown(bytes, approvedFor(["31", "30"]));
+		expect(filled.replacements).toBe(4);
+		const doc = extractAxHwpDocument(filled.bytes);
+		expect(doc.paragraphs).toEqual(["제목 31", "제목 30"]);
+		const entries = unzipSync(filled.bytes);
+		expect(strFromU8(entries["Contents/section1.xml"])).toContain("제목 31");
+		expect(strFromU8(entries["Contents/section0.xml"])).toContain("제목 30");
+		expect(entries["Contents/section9.xml"]).toEqual(stray);
+		expect(() => fillAxHwpxFromMarkdown(bytes, approvedFor(["30", "31"])).bytes).not.toThrow();
+		expect(fillAxHwpxFromMarkdown(bytes, approvedFor(["30", "31"])).replacements).toBe(4);
+	});
+
+	it.each(BROKEN_FORMS)("reports a broken body reference as unsupported: %s", (_name, build) => {
+		const broken = build();
+		expect(() => extractAxHwpDocument(broken)).toThrow(/ax_hwp_unsupported/);
+		expect(() => fillAxHwpxFromMarkdown(broken, fixtureText("career-notice-review-copy.md"))).toThrow(
+			/ax_hwp_unsupported/,
+		);
+	});
+});
+
+describe("ax-hwpx broken body reference through the general tool path", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+	});
+
+	afterEach(() => {
+		setWebFsForTests(null);
+	});
+
+	it.each(BROKEN_FORMS)("fails the fill, creates no submission and keeps stored files: %s", async (_name, build) => {
+		const broken = build();
+		const template = await uploadAxFile("끊긴양식.hwpx", broken, "docs", undefined, fs);
+		const good = await uploadAxFile("정상양식.hwpx", fixture("career-notice-original.hwpx"), "docs", undefined, fs);
+		await writeAxDoc("work/docs/승인본.md", fixtureText("career-notice-review-copy.md"), fs);
+		const first = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{ templatePath: good.path, markdownPath: "work/docs/승인본.md", outputPath: "work/docs/기존제출.hwpx" },
+			{ fs },
+		);
+		expect(first.isError).toBeUndefined();
+		const keptBefore = (await readAxFileBytes("work/docs/기존제출.hwpx", fs))?.bytes;
+		const filesBefore = Object.keys(fs.snapshot()).sort();
+
+		const res = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{ templatePath: template.path, markdownPath: "work/docs/승인본.md", outputPath: "work/docs/제출본.hwpx" },
+			{ fs },
+		);
+		expect(res.isError).toBe(true);
+		expect(res.output).toMatch(/ax_hwp_unsupported/);
+		expect(await readAxFileBytes("work/docs/제출본.hwpx", fs)).toBeNull();
+		expect(Object.keys(fs.snapshot()).sort()).toEqual(filesBefore);
+		expect((await readAxFileBytes(template.path, fs))?.bytes).toEqual(broken);
+		expect((await readAxFileBytes("work/docs/기존제출.hwpx", fs))?.bytes).toEqual(keptBefore);
+
+		const overExisting = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{ templatePath: template.path, markdownPath: "work/docs/승인본.md", outputPath: "work/docs/기존제출.hwpx" },
+			{ fs },
+		);
+		expect(overExisting.isError).toBe(true);
+		expect((await readAxFileBytes("work/docs/기존제출.hwpx", fs))?.bytes).toEqual(keptBefore);
+	});
+
+	it.each(BROKEN_FORMS)("reports the read tools as failed for a broken form: %s", async (_name, build) => {
+		const template = await uploadAxFile("끊긴양식.hwpx", build(), "docs", undefined, fs);
+		for (const tool of ["skill_ax_hwp_read", "skill_ax_doc_read"]) {
+			const res = await executeAxTool(tool, { path: template.path }, { fs });
+			expect(res.isError).toBe(true);
+			expect(res.output).toMatch(/ax_hwp_unsupported/);
+		}
+	});
+});
