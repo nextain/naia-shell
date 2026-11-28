@@ -330,6 +330,23 @@ describe("shell-side account path for the guest codex turn", () => {
 		]);
 	});
 
+	it("uses the selected Naia gateway model for the guest turn", async () => {
+		const app = makeAppServer();
+		const engine = createVivariCodexEngine({
+			origin: "wasm",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "test-account-key" }),
+			emit: () => {},
+		});
+		engine.sendLine(JSON.stringify({
+			...JSON.parse(chatLine("gateway-model")),
+			provider: { provider: "nextain", model: "some-codex-model" },
+		}));
+		await flush();
+		expect(app.requests[0]?.params).toMatchObject({ model: "some-codex-model" });
+		expect(app.requests[1]?.params).toMatchObject({ model: "some-codex-model" });
+	});
+
 	it("revokes the gateway session when Responses reports unauthorized", async () => {
 		const app = makeAppServer();
 		const records: VivariCodexTurnRecord[] = [];
