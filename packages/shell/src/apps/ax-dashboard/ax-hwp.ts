@@ -246,15 +246,300 @@ function decodeHwpxText(bytes: Uint8Array, name: string): string {
 	}
 }
 
-function readXmlAttribute(
-	attributes: string,
-	name: string,
+const OPF_NS = "http://www.idpf.org/2007/opf/";
+const HWPX_HEAD_NS = "http://www.hancom.co.kr/hwpml/2011/head";
+const HWPX_SECTION_NS = "http://www.hancom.co.kr/hwpml/2011/section";
+const XML_NS = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
+
+const XML_NCNAME =
+	/^[A-Za-z_\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9._\-\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0300-\u036F\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/;
+
+interface XmlAttribute {
+	namespaceUri: string;
+	localName: string;
+	value: string;
+}
+
+interface XmlOpenElement {
+	qname: string;
+	namespaceUri: string;
+	localName: string;
+	attributes: XmlAttribute[];
+	depth: number;
+}
+
+function isXmlSpace(code: number): boolean {
+	return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+function splitXmlQName(
+	qname: string,
+	reason: string,
+): { prefix: string | null; localName: string } {
+	const colon = qname.indexOf(":");
+	if (colon === -1) {
+		if (!XML_NCNAME.test(qname)) failUnsupported(reason);
+		return { prefix: null, localName: qname };
+	}
+	if (qname.indexOf(":", colon + 1) !== -1) failUnsupported(reason);
+	const prefix = qname.slice(0, colon);
+	const localName = qname.slice(colon + 1);
+	if (!XML_NCNAME.test(prefix) || !XML_NCNAME.test(localName)) {
+		failUnsupported(reason);
+	}
+	return { prefix, localName };
+}
+
+/**
+ * Worker-safe, namespace-aware XML 1.0 walker.
+ * Validates prolog/epilog, comments, CDATA, balanced tags, attribute syntax,
+ * namespace bindings, and duplicate expanded attribute names without DOMParser.
+ */
+function walkXml(
+	xml: string,
+	reason: string,
+	handlers: {
+		onOpen?: (element: XmlOpenElement) => void;
+		onClose?: (depth: number) => void;
+	},
+): void {
+	const length = xml.length;
+	let pos = 0;
+	let rootCount = 0;
+	const baseNamespaces = new Map<string, string>([
+		["", ""],
+		["xml", XML_NS],
+		["xmlns", XMLNS_NS],
+	]);
+	const stack: Array<{ qname: string; namespaces: Map<string, string> }> = [];
+
+	const skipSpace = () => {
+		while (pos < length && isXmlSpace(xml.charCodeAt(pos))) pos += 1;
+	};
+
+	const readQName = (): string => {
+		const start = pos;
+		while (pos < length) {
+			const ch = xml.charCodeAt(pos);
+			if (
+				isXmlSpace(ch) ||
+				ch === 0x3e || // >
+				ch === 0x2f || // /
+				ch === 0x3d || // =
+				ch === 0x3c // <
+			) {
+				break;
+			}
+			pos += 1;
+		}
+		if (pos === start) failUnsupported(reason);
+		return xml.slice(start, pos);
+	};
+
+	while (pos < length) {
+		if (xml.charCodeAt(pos) !== 0x3c) {
+			const nextLt = xml.indexOf("<", pos);
+			const end = nextLt === -1 ? length : nextLt;
+			if (stack.length === 0) {
+				for (let i = pos; i < end; i++) {
+					if (!isXmlSpace(xml.charCodeAt(i))) failUnsupported(reason);
+				}
+			}
+			pos = end;
+			continue;
+		}
+
+		if (xml.startsWith("<!--", pos)) {
+			const end = xml.indexOf("-->", pos + 4);
+			if (end === -1 || xml.slice(pos + 4, end).includes("--")) {
+				failUnsupported(reason);
+			}
+			pos = end + 3;
+			continue;
+		}
+
+		if (xml.startsWith("<![CDATA[", pos)) {
+			if (stack.length === 0) failUnsupported(reason);
+			const end = xml.indexOf("]]>", pos + 9);
+			if (end === -1) failUnsupported(reason);
+			pos = end + 3;
+			continue;
+		}
+
+		if (xml.startsWith("<?", pos)) {
+			const end = xml.indexOf("?>", pos + 2);
+			if (end === -1) failUnsupported(reason);
+			const piBody = xml.slice(pos + 2, end);
+			const targetMatch = /^([^\s?]+)/.exec(piBody);
+			if (!targetMatch || !XML_NCNAME.test(targetMatch[1])) {
+				failUnsupported(reason);
+			}
+			if (targetMatch[1].toLowerCase() === "xml" && pos !== 0) {
+				failUnsupported(reason);
+			}
+			pos = end + 2;
+			continue;
+		}
+
+		if (xml.startsWith("<!", pos)) {
+			failUnsupported(reason);
+		}
+
+		if (xml.startsWith("</", pos)) {
+			pos += 2;
+			const qname = readQName();
+			skipSpace();
+			if (pos >= length || xml.charCodeAt(pos) !== 0x3e) {
+				failUnsupported(reason);
+			}
+			pos += 1;
+			const top = stack.pop();
+			if (!top || top.qname !== qname) failUnsupported(reason);
+			handlers.onClose?.(stack.length);
+			continue;
+		}
+
+		if (stack.length === 0) {
+			rootCount += 1;
+			if (rootCount > 1) failUnsupported(reason);
+		}
+
+		pos += 1;
+		const qname = readQName();
+		const { prefix, localName } = splitXmlQName(qname, reason);
+		const rawAttrs: Array<{ qname: string; value: string }> = [];
+		const seenRawAttrs = new Set<string>();
+		let selfClosing = false;
+
+		while (pos < length) {
+			const beforeSpace = pos;
+			skipSpace();
+			if (pos >= length) failUnsupported(reason);
+			const ch = xml.charCodeAt(pos);
+			if (ch === 0x3e) {
+				pos += 1;
+				break;
+			}
+			if (ch === 0x2f && xml.charCodeAt(pos + 1) === 0x3e) {
+				selfClosing = true;
+				pos += 2;
+				break;
+			}
+			if (pos === beforeSpace) failUnsupported(reason);
+			const attrQName = readQName();
+			if (seenRawAttrs.has(attrQName)) failUnsupported(reason);
+			seenRawAttrs.add(attrQName);
+			skipSpace();
+			if (pos >= length || xml.charCodeAt(pos) !== 0x3d) {
+				failUnsupported(reason);
+			}
+			pos += 1;
+			skipSpace();
+			if (pos >= length) failUnsupported(reason);
+			const quote = xml.charCodeAt(pos);
+			if (quote !== 0x22 && quote !== 0x27) failUnsupported(reason);
+			pos += 1;
+			const valStart = pos;
+			const valEnd = xml.indexOf(quote === 0x22 ? '"' : "'", valStart);
+			if (valEnd === -1) failUnsupported(reason);
+			const rawValue = xml.slice(valStart, valEnd);
+			if (rawValue.includes("<")) failUnsupported(reason);
+			pos = valEnd + 1;
+			rawAttrs.push({ qname: attrQName, value: unescapeXmlEntities(rawValue) });
+		}
+
+		const parentNamespaces =
+			stack.length > 0
+				? stack[stack.length - 1].namespaces
+				: baseNamespaces;
+		let namespaces = parentNamespaces;
+		const ensureOwnNamespaces = () => {
+			if (namespaces === parentNamespaces) {
+				namespaces = new Map(parentNamespaces);
+			}
+			return namespaces;
+		};
+
+		for (const attr of rawAttrs) {
+			if (attr.qname === "xmlns") {
+				if (attr.value === XML_NS || attr.value === XMLNS_NS) {
+					failUnsupported(reason);
+				}
+				ensureOwnNamespaces().set("", attr.value);
+			} else if (attr.qname.startsWith("xmlns:")) {
+				const nsPrefix = attr.qname.slice(6);
+				if (
+					!XML_NCNAME.test(nsPrefix) ||
+					nsPrefix === "xmlns" ||
+					attr.value === "" ||
+					attr.value === XMLNS_NS ||
+					(nsPrefix === "xml" && attr.value !== XML_NS) ||
+					(nsPrefix !== "xml" && attr.value === XML_NS)
+				) {
+					failUnsupported(reason);
+				}
+				ensureOwnNamespaces().set(nsPrefix, attr.value);
+			}
+		}
+
+		let namespaceUri: string;
+		if (prefix === null) {
+			namespaceUri = namespaces.get("") ?? "";
+		} else {
+			const bound = namespaces.get(prefix);
+			if (!bound || prefix === "xmlns") failUnsupported(reason);
+			namespaceUri = bound;
+		}
+
+		const attributes: XmlAttribute[] = [];
+		const seenExpandedAttrs = new Set<string>();
+		for (const attr of rawAttrs) {
+			if (attr.qname === "xmlns" || attr.qname.startsWith("xmlns:")) continue;
+			const attrParts = splitXmlQName(attr.qname, reason);
+			let attrNs = "";
+			if (attrParts.prefix !== null) {
+				const bound = namespaces.get(attrParts.prefix);
+				if (!bound || attrParts.prefix === "xmlns") failUnsupported(reason);
+				attrNs = bound;
+			}
+			const expandedKey = `${attrNs}\0${attrParts.localName}`;
+			if (seenExpandedAttrs.has(expandedKey)) failUnsupported(reason);
+			seenExpandedAttrs.add(expandedKey);
+			attributes.push({
+				namespaceUri: attrNs,
+				localName: attrParts.localName,
+				value: attr.value,
+			});
+		}
+
+		const depth = stack.length;
+		handlers.onOpen?.({
+			qname,
+			namespaceUri,
+			localName,
+			attributes,
+			depth,
+		});
+		if (selfClosing) {
+			handlers.onClose?.(depth);
+		} else {
+			stack.push({ qname, namespaces });
+		}
+	}
+
+	if (stack.length > 0 || rootCount !== 1) {
+		failUnsupported(reason);
+	}
+}
+
+function getUnqualifiedAttr(
+	attributes: ReadonlyArray<XmlAttribute>,
+	localName: string,
 ): string | undefined {
-	const match = new RegExp(
-		`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
-	).exec(attributes);
-	if (!match) return undefined;
-	return unescapeXmlEntities(match[1] ?? match[2] ?? "");
+	return attributes.find(
+		(attr) => attr.namespaceUri === "" && attr.localName === localName,
+	)?.value;
 }
 
 /** Read the manifest id→href map and the ordered spine idrefs of content.hpf. */
@@ -262,85 +547,126 @@ function parseHpfReferences(hpf: string): {
 	manifest: Map<string, string>;
 	spine: string[];
 } {
-	const tagPattern =
-		/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)(?:[\w.-]+:)?([\w.-]+)((?:[^"'<>]|"[^"]*"|'[^']*')*?)(\/?)>/g;
 	const manifest = new Map<string, string>();
 	const spine: string[] = [];
-	const stack: string[] = [];
-	let roots = 0;
+	const path: Array<{ namespaceUri: string; localName: string }> = [];
 	let manifestCount = 0;
 	let spineCount = 0;
-	for (const match of hpf.matchAll(tagPattern)) {
-		const [, closing, local, attributes, selfClosing] = match;
-		if (local === undefined) continue;
-		if (closing) {
-			if (stack.pop() !== local)
-				failUnsupported("hwpx content.hpf is malformed");
-			continue;
-		}
-		const parent = stack[stack.length - 1];
-		const grandparent = stack[stack.length - 2];
-		if (stack.length === 0) {
-			if (local !== "package" || ++roots > 1) {
-				failUnsupported("hwpx content.hpf has no package root");
+
+	walkXml(hpf, "hwpx content.hpf is malformed", {
+		onOpen(element) {
+			if (element.depth === 0) {
+				if (
+					element.namespaceUri !== OPF_NS ||
+					element.localName !== "package"
+				) {
+					failUnsupported("hwpx content.hpf has no package root");
+				}
+			} else if (
+				element.depth === 1 &&
+				element.namespaceUri === OPF_NS &&
+				element.localName === "manifest"
+			) {
+				manifestCount += 1;
+			} else if (
+				element.depth === 1 &&
+				element.namespaceUri === OPF_NS &&
+				element.localName === "spine"
+			) {
+				spineCount += 1;
+			} else if (
+				element.depth === 2 &&
+				path[0]?.namespaceUri === OPF_NS &&
+				path[0]?.localName === "package" &&
+				path[1]?.namespaceUri === OPF_NS &&
+				path[1]?.localName === "manifest" &&
+				element.namespaceUri === OPF_NS &&
+				element.localName === "item"
+			) {
+				const id = getUnqualifiedAttr(element.attributes, "id");
+				const href = getUnqualifiedAttr(element.attributes, "href");
+				if (!id || !href || manifest.has(id)) {
+					failUnsupported("hwpx content.hpf manifest item is invalid");
+				}
+				manifest.set(id, href);
+			} else if (
+				element.depth === 2 &&
+				path[0]?.namespaceUri === OPF_NS &&
+				path[0]?.localName === "package" &&
+				path[1]?.namespaceUri === OPF_NS &&
+				path[1]?.localName === "spine" &&
+				element.namespaceUri === OPF_NS &&
+				element.localName === "itemref"
+			) {
+				const idref = getUnqualifiedAttr(element.attributes, "idref");
+				if (!idref) failUnsupported("hwpx content.hpf spine item is invalid");
+				spine.push(idref);
 			}
-		} else if (stack.length === 1 && local === "manifest") {
-			manifestCount += 1;
-		} else if (stack.length === 1 && local === "spine") {
-			spineCount += 1;
-		} else if (
-			stack.length === 2 &&
-			parent === "manifest" &&
-			grandparent === "package" &&
-			local === "item"
-		) {
-			const id = readXmlAttribute(attributes ?? "", "id");
-			const href = readXmlAttribute(attributes ?? "", "href");
-			if (!id || !href || manifest.has(id)) {
-				failUnsupported("hwpx content.hpf manifest item is invalid");
-			}
-			manifest.set(id, href);
-		} else if (
-			stack.length === 2 &&
-			parent === "spine" &&
-			grandparent === "package" &&
-			local === "itemref"
-		) {
-			const idref = readXmlAttribute(attributes ?? "", "idref");
-			if (!idref) failUnsupported("hwpx content.hpf spine item is invalid");
-			spine.push(idref);
-		}
-		if (!selfClosing) stack.push(local);
-	}
-	if (stack.length > 0 || roots !== 1) {
-		failUnsupported("hwpx content.hpf is malformed");
-	}
+			path.push({
+				namespaceUri: element.namespaceUri,
+				localName: element.localName,
+			});
+		},
+		onClose() {
+			path.pop();
+		},
+	});
+
 	if (manifestCount !== 1 || spineCount !== 1) {
 		failUnsupported("hwpx content.hpf needs one manifest and one spine");
 	}
 	return { manifest, spine };
 }
 
-/** Turn a manifest href into a zip entry name, refusing anything off-package. */
-function resolveHpfHref(href: string): string {
-	if (/[?#\\]/.test(href) || /^[a-z][a-z\d+.-]*:/i.test(href)) {
-		failUnsupported(`hwpx manifest href is not a package path: ${href}`);
-	}
-	let name: string;
-	try {
-		name = decodeURIComponent(href);
-	} catch {
-		failUnsupported(`hwpx manifest href is not a package path: ${href}`);
-	}
-	if (
-		name.startsWith("/") ||
+function isUnsafePackagePath(path: string): boolean {
+	return (
+		path.startsWith("/") ||
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control characters in entry names
-		/[\u0000-\u001f\\]/.test(name) ||
-		name.split("/").some((segment) => ["", ".", ".."].includes(segment))
+		/[\u0000-\u001f\\]/.test(path) ||
+		path.split("/").some((segment) => ["", ".", ".."].includes(segment))
+	);
+}
+
+/** Validate a manifest href as a literal package-root zip entry name. */
+function resolveHpfHref(href: string): string {
+	if (
+		/[?#\\]/.test(href) ||
+		/^[a-z][a-z\d+.-]*:/i.test(href) ||
+		isUnsafePackagePath(href)
 	) {
 		failUnsupported(`hwpx manifest href is not a package path: ${href}`);
 	}
-	return name;
+	if (href.includes("%")) {
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(href);
+		} catch {
+			failUnsupported(`hwpx manifest href is not a package path: ${href}`);
+		}
+		if (isUnsafePackagePath(decoded)) {
+			failUnsupported(`hwpx manifest href is not a package path: ${href}`);
+		}
+	}
+	return href;
+}
+
+function inspectHwpxPartRoot(
+	xml: string,
+	name: string,
+): { namespaceUri: string; localName: string } {
+	let root: { namespaceUri: string; localName: string } | null = null;
+	walkXml(xml, `hwpx invalid section XML: ${name}`, {
+		onOpen(element) {
+			if (element.depth === 0) {
+				root = {
+					namespaceUri: element.namespaceUri,
+					localName: element.localName,
+				};
+			}
+		},
+	});
+	if (!root) failUnsupported(`hwpx invalid section XML: ${name}`);
+	return root;
 }
 
 /** Body sections in the order content.hpf declares them in its spine. */
@@ -371,11 +697,11 @@ function readHwpxSpineSections(
 		}
 		seenNames.add(name);
 		const xml = decodeHwpxText(entries[name], name);
-		if (/^\s*(?:<\?xml[^?]*\?>\s*)?<hh:head(?=[\s>])/.test(xml)) continue;
-		if (
-			!/^\s*(?:<\?xml[^?]*\?>\s*)?<hs:sec(?=[\s>])/.test(xml) ||
-			!/<\/hs:sec>\s*$/.test(xml)
-		) {
+		const root = inspectHwpxPartRoot(xml, name);
+		if (root.namespaceUri === HWPX_HEAD_NS && root.localName === "head") {
+			continue;
+		}
+		if (root.namespaceUri !== HWPX_SECTION_NS || root.localName !== "sec") {
 			failUnsupported(`hwpx invalid section XML: ${name}`);
 		}
 		sections.push({ name, xml });
