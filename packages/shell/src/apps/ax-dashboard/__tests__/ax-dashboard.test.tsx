@@ -225,6 +225,7 @@ describe("AxDashboardApp UI", () => {
 
 	it("keeps a failed save editable and can retry after reselecting from an empty search", async () => {
 		const document = await uploadAxFile("재시도.md", "# 저장됨", "docs", undefined, fs);
+		await uploadAxFile("보관.md", "# 다른 문서", "docs", undefined, fs);
 		render(<AxDashboardApp naia={bridge} />);
 		fireEvent.click(screen.getByTestId("ax-tab-docs"));
 		fireEvent.click(await screen.findByTestId("ax-doc-item-재시도.md"));
@@ -240,7 +241,7 @@ describe("AxDashboardApp UI", () => {
 		fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
 		expect(await screen.findByText(/문서 저장 실패.*시험 쓰기 실패/)).toBeVisible();
 		expect(await readAxDoc(document.path, fs)).toBe("# 저장됨");
-		fireEvent.click(screen.getByTestId("ax-doc-item-welcome.md"));
+		fireEvent.click(screen.getByTestId("ax-doc-item-보관.md"));
 		fireEvent.click(screen.getByTestId("ax-doc-item-재시도.md"));
 		expect(await screen.findByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 다시 저장할 수정");
 

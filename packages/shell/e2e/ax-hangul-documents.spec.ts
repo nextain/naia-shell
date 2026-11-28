@@ -79,29 +79,29 @@ async function readStoredMarkdown(page: Page, name: string) {
 	}, name);
 }
 
-async function delayMarkdownWrites(page: Page, name: string, count = 1) {
+async function delayMarkdownWrites(page: Page, name: string, count: number) {
 	// Keep the native OPFS write and delay only its commit.
 	const gate = await page.evaluateHandle(({ name, count }) => {
-		const releases: (() => void)[] = [];
+		const writes: (() => void)[] = [];
 		const createWritable = FileSystemFileHandle.prototype.createWritable;
 		FileSystemFileHandle.prototype.createWritable = async function (options) {
 			const stream = await createWritable.call(this, options);
 			if (this.name === name) {
 				const close = stream.close.bind(stream);
 				stream.close = async () => {
-					if (releases.length < count) {
-						await new Promise<void>((resolve) => releases.push(resolve));
+					if (writes.length < count) {
+						await new Promise<void>((resolve) => writes.push(resolve));
 					}
 					await close();
 				};
 			}
 			return stream;
 		};
-		return releases;
+		return writes;
 	}, { name, count });
 	return {
-		waitFor: (number: number) => expect.poll(() => gate.evaluate((releases) => releases.length)).toBe(number),
-		release: (number: number) => gate.evaluate((releases, index) => releases[index - 1](), number),
+		waitFor: (number: number) => expect.poll(() => gate.evaluate((writes) => writes.length)).toBe(number),
+		release: (number: number) => gate.evaluate((writes, index) => writes[index - 1](), number),
 	};
 }
 
@@ -167,19 +167,22 @@ for (const action of ["download", "web preview"] as const) {
 		const initial = "# 저장된 원본";
 		const requested = "# 승인한 마감일";
 		const later = "# 이어서 편집하는 마감일";
+		const latest = "# 다시 저장한 마감일";
 		await openRevisionDocs(page);
 		await uploadMarkdown(page, name, initial);
 		await selectDoc(page, name);
 		const editor = page.getByRole("textbox", { name: "문서 편집기" });
 		await expect(editor).toHaveValue(initial);
 		await editor.fill(requested);
-		const writes = await delayMarkdownWrites(page, name);
+		const writes = await delayMarkdownWrites(page, name, 2);
 		const transfer = action === "download" ? page.waitForEvent("download") : null;
 		await page.getByTestId(action === "download" ? "ax-doc-download-btn" : "ax-doc-to-web-btn").press("Enter");
 		await writes.waitFor(1);
 		expect(await readStoredMarkdown(page, name)).toBe(initial);
 		await editor.fill(later);
+		await editor.press("Control+s");
 		await writes.release(1);
+		await writes.waitFor(2);
 
 		if (transfer) {
 			const file = await transfer;
@@ -187,19 +190,25 @@ for (const action of ["download", "web preview"] as const) {
 			const path = info.outputPath(name);
 			await file.saveAs(path);
 			expect(await readFile(path)).toEqual(Buffer.from(requested));
-		} else {
+		}
+		expect(await readStoredMarkdown(page, name)).toBe(requested);
+		await expect(editor).toHaveValue(later);
+		await expect(page.getByRole("button", { name: "저장 *", exact: true })).toBeEnabled();
+		await editor.fill(latest);
+		await writes.release(2);
+		await expect.poll(() => readStoredMarkdown(page, name)).toBe(later);
+		if (!transfer) {
 			const iframe = page.getByTestId("ax-vibe-iframe");
 			await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
 			await expect(iframe.contentFrame().getByRole("heading", { name: "승인한 마감일" })).toBeVisible();
 			await expect(page.getByTestId("ax-vibe-item-審査 승인본.html")).toBeVisible();
 			await openDocs(page);
 		}
-		expect(await readStoredMarkdown(page, name)).toBe(requested);
-		await expect(editor).toHaveValue(later);
+		await expect(editor).toHaveValue(latest);
 		await expect(page.getByRole("button", { name: "저장 *", exact: true })).toBeEnabled();
 		await editor.press("Control+s");
 		await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
-		expect(await readStoredMarkdown(page, name)).toBe(later);
+		expect(await readStoredMarkdown(page, name)).toBe(latest);
 	});
 }
 
