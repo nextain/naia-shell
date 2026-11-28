@@ -13,6 +13,7 @@ export const VIVARI_MOUNTS: readonly VivariMount[] = [
 
 export interface VivariMountHost {
 	read(guestPath: string): Promise<string | null>;
+	readBytes(guestPath: string): Promise<Uint8Array | null>;
 	write(guestPath: string, data: string | Uint8Array): Promise<void>;
 	list(guestPath: string): Promise<string[]>;
 }
@@ -74,6 +75,12 @@ export function createVivariMountHost(deps: { fs: WebFs }): VivariMountHost {
 	return {
 		async read(guestPath) {
 			return fs.readText(resolve(guestPath, false));
+		},
+		async readBytes(guestPath) {
+			const hostPath = resolve(guestPath, false);
+			if (fs.readBytes) return fs.readBytes(hostPath);
+			const text = await fs.readText(hostPath);
+			return text === null ? null : new TextEncoder().encode(text);
 		},
 		async write(guestPath, data) {
 			await fs.writeBytes(resolve(guestPath, false), data);

@@ -1,5 +1,7 @@
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
+	/** 바이너리 안전 읽기. 없으면 null. */
+	readBytes?(path: string): Promise<Uint8Array | null>;
 	writeBytes(path: string, data: string | Uint8Array): Promise<void>; // creates parent directories
 	exists(path: string): Promise<boolean>; // file or directory
 	ensureDir(path: string): Promise<void>;
@@ -52,7 +54,10 @@ export interface WebFsWritableFileStream {
 }
 
 export interface WebFsFileHandle {
-	getFile(): Promise<{ text(): Promise<string> }>;
+	getFile(): Promise<{
+		text(): Promise<string>;
+		arrayBuffer?(): Promise<ArrayBuffer>;
+	}>;
 	createWritable(): Promise<WebFsWritableFileStream>;
 }
 
@@ -75,6 +80,39 @@ export function createOpfsWebFs(
 	getRoot: () => Promise<WebFsDirectoryHandle>,
 ): WebFs {
 	return {
+		async readBytes(path: string): Promise<Uint8Array | null> {
+			const segs = validateAndSplitPath(path);
+			let currentDir: WebFsDirectoryHandle;
+			try {
+				currentDir = await getRoot();
+			} catch (e) {
+				if (isNotFoundError(e)) return null;
+				throw e;
+			}
+			for (let i = 0; i < segs.length - 1; i++) {
+				try {
+					currentDir = await currentDir.getDirectoryHandle(segs[i], {
+						create: false,
+					});
+				} catch (e) {
+					if (isNotFoundError(e)) return null;
+					throw e;
+				}
+			}
+			try {
+				const fileHandle = await currentDir.getFileHandle(
+					segs[segs.length - 1],
+					{ create: false },
+				);
+				const file = await fileHandle.getFile();
+				if (file.arrayBuffer) return new Uint8Array(await file.arrayBuffer());
+				return new TextEncoder().encode(await file.text());
+			} catch (e) {
+				if (isNotFoundError(e)) return null;
+				throw e;
+			}
+		},
+
 		async readText(path: string): Promise<string | null> {
 			const segs = validateAndSplitPath(path);
 			let currentDir: WebFsDirectoryHandle;
@@ -325,6 +363,14 @@ export function createMemoryWebFs(): WebFs & {
 	const files = new Map<string, string | Uint8Array>();
 
 	return {
+		async readBytes(path: string): Promise<Uint8Array | null> {
+			const norm = validateAndSplitPath(path).join("/");
+			const val = files.get(norm);
+			if (val === undefined) return null;
+			if (typeof val === "string") return new TextEncoder().encode(val);
+			return new Uint8Array(val);
+		},
+
 		async readText(path: string): Promise<string | null> {
 			const segs = validateAndSplitPath(path);
 			const norm = segs.join("/");

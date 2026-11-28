@@ -76,7 +76,8 @@ describe("vivari mount binary-safe read", () => {
 	});
 
 	it("returns the exact bytes through the OPFS file system (mock handles)", async () => {
-		const fs = createOpfsWebFs(async () => createMockOpfsRoot());
+		const root = createMockOpfsRoot();
+		const fs = createOpfsWebFs(async () => root);
 		const host = createVivariMountHost({ fs });
 		const source = binarySample();
 		await host.write("/workspace/vibe/app/sample.bin", source);
