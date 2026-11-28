@@ -168,4 +168,16 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		fireEvent.click(screen.getByTestId("embed-open-preview"));
 		await waitFor(() => expect(screen.getByTestId("ax-vibe-preview-host")).toBeInTheDocument());
 	});
+
+	it("clicking 목록으로 (embed-doc-back) clears the open doc and returns to the doc list", async () => {
+		await writeAxDoc("work/docs/memo.md", "# 메모\n본문");
+		render(<AxDashboardApp naia={new SpyBridge()} />);
+		await waitFor(() => expect(screen.getByText("memo.md")).toBeInTheDocument());
+		fireEvent.click(screen.getByText("memo.md"));
+		await waitFor(() => expect(screen.getByTestId("embed-doc-back")).toBeInTheDocument());
+		fireEvent.click(screen.getByTestId("embed-doc-back"));
+		await waitFor(() => expect(screen.queryByTestId("embed-doc-back")).toBeNull());
+		await waitFor(() => expect(screen.getByText("memo.md")).toBeInTheDocument());
+		expect(screen.getByTestId("embed-tab-docs")).toBeInTheDocument();
+	});
 });
