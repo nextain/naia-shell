@@ -169,14 +169,17 @@ function collectHpText(fragment: string): string {
 		.join("");
 }
 
-function markdownTableRow(cells: string[]): string {
-	return `| ${cells.map((cell) => cell.replaceAll("\\", "\\\\").replaceAll("|", "\\|")).join(" | ")} |`;
+function markdownTableRow(cells: string[], kind?: AxHwpKind): string {
+	// A pair of numeric ranges in a plain HWP5 cell can be parsed as GFM strikethrough.
+	const escapes = kind === "hwp5" ? /[\\|~]/g : /[\\|]/g;
+	return `| ${cells.map((cell) => cell.replace(escapes, "\\$&")).join(" | ")} |`;
 }
 
 /** Render paragraphs + tables as Markdown. The first paragraph is the title. */
 export function axHwpToMarkdown(
 	paragraphs: string[],
 	tables: string[][][],
+	kind?: AxHwpKind,
 ): string {
 	const lines: string[] = [];
 	if (paragraphs.length > 0) {
@@ -193,7 +196,7 @@ export function axHwpToMarkdown(
 		table.forEach((row, index) => {
 			const padded = [...row];
 			while (padded.length < width) padded.push("");
-			lines.push(markdownTableRow(padded));
+			lines.push(markdownTableRow(padded, kind));
 			if (index === 0) {
 				lines.push(markdownTableRow(new Array<string>(width).fill("---")));
 			}
@@ -856,7 +859,7 @@ function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 		kind: "hwp5",
 		paragraphs,
 		tables,
-		markdown: axHwpToMarkdown(paragraphs, tables),
+		markdown: axHwpToMarkdown(paragraphs, tables, "hwp5"),
 	};
 }
 
@@ -878,7 +881,9 @@ function parseMarkdownRow(line: string): string[] {
 		const char = contents[i];
 		if (
 			char === "\\" &&
-			(contents[i + 1] === "|" || contents[i + 1] === "\\")
+			(contents[i + 1] === "|" ||
+				contents[i + 1] === "\\" ||
+				contents[i + 1] === "~")
 		) {
 			cell += contents[++i];
 		} else if (char === "|") {
