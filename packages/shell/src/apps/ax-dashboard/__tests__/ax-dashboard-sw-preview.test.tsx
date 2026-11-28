@@ -76,7 +76,6 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	it("loads the preview from the SW route in web builds", async () => {
 		await writeAxDoc(`${AX_VIBE_DIR}/sw.html`, "<h1>sw</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-tab-docs"));
 		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-sw.html")).toBeInTheDocument();
@@ -105,7 +104,6 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		});
 		await writeAxDoc(`${AX_VIBE_DIR}/fail.html`, "<h1>fail</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-tab-docs"));
 		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-fail.html")).toBeInTheDocument();
@@ -138,7 +136,6 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		);
 		await writeAxDoc(`${AX_VIBE_DIR}/swap.html`, "<h1>swap</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-tab-docs"));
 		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-swap.html")).toBeInTheDocument();
@@ -168,7 +165,6 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		try {
 			await writeAxDoc(`${AX_VIBE_DIR}/desk.html`, "<h1>desk</h1>", fs);
 			render(<AxDashboardApp naia={new SpyBridge()} />);
-			fireEvent.click(await screen.findByTestId("ax-tab-docs"));
 			fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
 			await waitFor(() => {
 				expect(
@@ -198,7 +194,6 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B preview</h1>", fs);
 
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-tab-docs"));
 		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-a.html")).toBeInTheDocument();

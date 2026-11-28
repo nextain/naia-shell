@@ -1,0 +1,25 @@
+const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>새 웹 페이지</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; background: #0f172a; color: #f8fafc; }
+  button { padding: 8px 14px; border-radius: 8px; border: 0; background: #38bdf8; color: #0f172a; font-weight: 700; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1>개인 AX 인터랙티브 페이지</h1>
+  <p>나이아에게 이 페이지 수정을 요청해 보세요.</p>
+  <button type="button" id="btn">클릭 테스트 (0)</button>
+  <script>
+    let count = 0;
+    document.getElementById("btn")?.addEventListener("click", (e) => {
+      count += 1;
+      e.currentTarget.textContent = "클릭 테스트 (" + count + ")";
+    });
+  </script>
+</body>
+</html>
+`;

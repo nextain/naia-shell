@@ -32,7 +32,10 @@ describe("single-source @naia-adk/dashboard/embed wiring", () => {
 		expect(axEmbedCss).toContain(".ax-embed");
 		expect(axEmbedCss).toMatch(/\.bg-neutral-950|neutral-950/);
 		expect(axEmbedCss).not.toMatch(/(^|[},\s])(html|body)\s*[,{]/);
-		expect(axEmbedCss).not.toMatch(/(^|[},\s])\*\s*,\s*::before/);
+		// Tailwind preflight markers must be absent (only `--tw-*` property defaults may be global).
+		expect(axEmbedCss).not.toContain("-webkit-text-size-adjust");
+		expect(axEmbedCss).not.toContain("tab-size: 4");
+		expect(axEmbedCss).not.toMatch(/(^|[},])\s*(h1|button|img|a)\s*[,{]/);
 	});
 
 	it("keeps the embed out of the entry module (AxDashboardApp stays lazy)", () => {

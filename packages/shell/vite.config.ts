@@ -16,6 +16,13 @@ import {
 } from "./scripts/web-kiosk-private-slides.mjs";
 import { stampBuiltServiceWorker } from "./scripts/web-sw-version.mjs";
 import { stageWebHostedApps } from "./scripts/web-hosted-apps.mjs";
+import {
+	EMBED_CSS_VIRTUAL_ID,
+	EMBED_SPECIFIER,
+	compileEmbedCss,
+	resolveAdkRepo,
+	resolveEmbedPaths,
+} from "./scripts/web-adk-embed.mjs";
 import { WEB_CSP, createGuestCspMiddleware } from "./src/lib/web-runtime/csp";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -66,6 +73,25 @@ function kioskPrivateSlidesPlugin(mode: string, command: string): Plugin {
 				}
 			}
 			return `export default ${JSON.stringify(deck)};`;
+		},
+	};
+}
+
+// `@naia-adk/dashboard/embed` (from NAIA_WEB_ADK_REPO) is the single source of the AX dashboard UI. Its
+// scoped (.ax-embed, no preflight) Tailwind v4 CSS is compiled at build time and
+// exposed as a string module so only the lazy AxDashboardApp chunk carries it.
+function axEmbedCssPlugin(embedPaths: unknown): Plugin {
+	const resolvedId = `\0${EMBED_CSS_VIRTUAL_ID}`;
+	let compiled: Promise<string> | null = null;
+	return {
+		name: "ax-embed-css",
+		resolveId(id: string) {
+			if (id === EMBED_CSS_VIRTUAL_ID) return resolvedId;
+		},
+		async load(id: string) {
+			if (id !== resolvedId) return;
+			compiled ??= compileEmbedCss(embedPaths as never);
+			return `export default ${JSON.stringify(await compiled)};`;
 		},
 	};
 }
@@ -292,6 +318,8 @@ export default defineConfig(async ({ mode, command }) => {
 	if (agentDir) {
 		fsAllow.push(agentDir);
 	}
+	const embedPaths = resolveEmbedPaths(resolveAdkRepo(process.env, workspaceRoot));
+	fsAllow.push(embedPaths.adkRepo);
 
 	return {
 		publicDir: command === "build" && !isWeb ? false : "public",
@@ -299,6 +327,7 @@ export default defineConfig(async ({ mode, command }) => {
 			react(),
 			...(command === "build" && !isWeb ? [desktopPublicAssetsPlugin()] : []),
 			virtualAgentWorkerPlugin(mode),
+			axEmbedCssPlugin(embedPaths),
 			kioskPrivateSlidesPlugin(mode, command),
 			...(isWeb ? [
 				webCspPlugin(),
@@ -363,8 +392,11 @@ export default defineConfig(async ({ mode, command }) => {
 			},
 		},
 		resolve: {
+			// The embed lives outside this package: keep a single React/markdown copy.
+			dedupe: ["react", "react-dom", "react-markdown", "remark-gfm"],
 			alias: {
 				"@": "/src",
+				[EMBED_SPECIFIER]: embedPaths.entry,
 				...(isWeb && agentDir
 					? {
 							"@naia-agent": path.join(agentDir, "src/main"),

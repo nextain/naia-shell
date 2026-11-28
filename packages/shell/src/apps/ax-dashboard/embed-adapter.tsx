@@ -1,0 +1,184 @@
+// Thin OPFS-backed host adapter for the single-source `@naia-adk/dashboard/embed` shell.
+import type {
+	AxDashboardAdapter,
+	EmbedDecisionEntry,
+	EmbedLedger,
+	EmbedScheduleItem,
+} from "@naia-adk/dashboard/embed";
+import type { ReactNode } from "react";
+import type { NaiaContextBridge } from "../../lib/app-registry";
+import type { WebFs } from "../../lib/web-runtime/web-fs";
+import { emitWebEvent } from "../../lib/web-runtime/event-bus";
+import { AxDocClassroomActions } from "./AxDocExtra";
+import {
+	addDocNote,
+	appendDecisionRecord,
+	buildDocTreeFromEntries,
+	listDecisionRecords,
+	listDocNotes,
+	listWorkLedgerCards,
+} from "./ax-opfs-adapter";
+import {
+	AX_PROMPT_REQUEST_EVENT,
+	type AxScheduleItem,
+	deleteScheduleItem,
+	listAxFiles,
+	listScheduleItems,
+	readAxDoc,
+	upsertScheduleItem,
+	validateAxRelativePath,
+	writeAxDoc,
+	AX_DOCS_DIR,
+	AX_VIBE_DIR,
+} from "./ax-store";
+import type { LedgerCardItem } from "./work/work-ledger-view";
+
+export interface OpfsEmbedAdapterDeps {
+	fs?: WebFs;
+	naia?: Pick<NaiaContextBridge, "pushContext">;
+	/** Open an OPFS html/doc in AxVibePreviewPanel. */
+	openPreviewPanel?: (path: string) => void;
+	/** Open a Vivari SW HTTP bridge URL (`/preview/<port>/`). */
+	openPreviewUrl?: (url: string) => void;
+	renderDocExtra?: (docPath: string) => ReactNode;
+	onNotice?: (message: string) => void;
+}
+
+export function summarizeLedger(items: LedgerCardItem[]): EmbedLedger["summary"] {
+	const count = (status: string) => items.filter((i) => i.status === status).length;
+	const open = count("open");
+	const waiting = count("waiting_human");
+	const escalated = count("escalated_human");
+	return {
+		total: items.length,
+		todoCount: open + waiting + escalated,
+		open,
+		waiting_human: waiting,
+		escalated_human: escalated,
+		done: count("done"),
+		dropped: count("dropped"),
+		overdue: 0,
+	};
+}
+
+export function emitAxPromptRequest(prompt: string, autoSend = false): void {
+	emitWebEvent(AX_PROMPT_REQUEST_EVENT, { prompt, autoSend });
+	if (typeof window !== "undefined") {
+		window.dispatchEvent(
+			new CustomEvent("naia-ax-prompt-request", { detail: { prompt, autoSend } }),
+		);
+	}
+}
+
+const toEmbedSchedule = (i: AxScheduleItem): EmbedScheduleItem => ({
+	id: i.id,
+	title: i.title,
+	start: i.start,
+	end: i.end ?? i.start,
+	allDay: Boolean(i.allDay),
+	memo: i.memo ?? "",
+	...(i.reminderMinutesBefore !== undefined ? { beforeMinutes: i.reminderMinutesBefore } : {}),
+	...(i.docPath ? { docPath: i.docPath } : {}),
+});
+
+const toEmbedDecision = (d: Awaited<ReturnType<typeof listDecisionRecords>>[number]): EmbedDecisionEntry => ({
+	id: d.id,
+	code: d.code,
+	toolName: d.toolName,
+	target: d.target,
+	payloadHash: d.payloadHash,
+	verdict: String(d.verdict),
+	decidedAt: d.decidedAt,
+});
+
+export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashboardAdapter {
+	const { fs } = deps;
+	const guarded = (path: string): string =>
+		validateAxRelativePath(path, { allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR] });
+	const prompt = (text: string) => emitAxPromptRequest(text);
+
+	return {
+		docs: {
+			async listTree() {
+				return buildDocTreeFromEntries(await listAxFiles("docs", undefined, fs));
+			},
+			async readDoc(path) {
+				const text = await readAxDoc(guarded(path), fs);
+				if (text === null) throw new Error(`ax_doc_not_found: ${path}`);
+				return text;
+			},
+			async writeDoc(path, content) {
+				await writeAxDoc(guarded(path), content, fs);
+			},
+			async listNotes(path) {
+				return listDocNotes(guarded(path), fs);
+			},
+			async addNote(path, note) {
+				await addDocNote(guarded(path), { text: note }, fs);
+			},
+		},
+		work: {
+			async loadLedger() {
+				const items = await listWorkLedgerCards(fs);
+				return { items, summary: summarizeLedger(items) };
+			},
+		},
+		schedule: {
+			async loadSchedule() {
+				return (await listScheduleItems({ scope: "all" }, fs)).map(toEmbedSchedule);
+			},
+			async saveScheduleItem(item) {
+				await upsertScheduleItem(
+					{
+						id: item.id,
+						title: item.title,
+						start: item.start,
+						end: item.end,
+						allDay: item.allDay,
+						memo: item.memo,
+						reminderMinutesBefore: item.beforeMinutes ?? null,
+						docPath: item.docPath ?? null,
+					},
+					fs,
+				);
+			},
+			async deleteScheduleItem(id) {
+				await deleteScheduleItem(id, fs);
+			},
+		},
+		decisions: {
+			async loadDecisions() {
+				return (await listDecisionRecords(fs)).map(toEmbedDecision);
+			},
+			async recordDecision(entry) {
+				await appendDecisionRecord(entry, fs);
+			},
+		},
+		onPromptAgent({ text, docPath, section }) {
+			deps.naia?.pushContext({
+				type: "ax-dashboard",
+				data: { activeTab: "docs", docPath, section, selection: text },
+			});
+			prompt(
+				`[문서 선택 요청]${docPath ? ` 문서 \`${docPath}\`` : ""}${section ? ` (${section})` : ""}의 다음 발췌 내용을 검토·보강해 주세요:\n\n> ${text}`,
+			);
+		},
+		onOpenHtmlPreview({ path, url }) {
+			if (url) {
+				deps.openPreviewUrl?.(url);
+				return;
+			}
+			deps.openPreviewPanel?.(path);
+		},
+		renderDocExtra(docPath) {
+			if (deps.renderDocExtra) return deps.renderDocExtra(docPath);
+			return (
+				<AxDocClassroomActions
+					docPath={docPath}
+					onPreview={(p) => deps.openPreviewPanel?.(p)}
+					onPrompt={prompt}
+				/>
+			);
+		},
+	};
+}
