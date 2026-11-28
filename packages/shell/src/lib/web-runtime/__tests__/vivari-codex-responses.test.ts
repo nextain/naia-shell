@@ -66,7 +66,7 @@ it("invalidates the host session on a 401 and forwards only a generic error", as
 	expect(response.status).toBe(401);
 	expect(await response.text()).not.toContain(token);
 	expect(onUnauthorized).toHaveBeenCalledTimes(1);
-	expect(onRequest).not.toHaveBeenCalled();
+	expect(onRequest).toHaveBeenCalledTimes(1);
 	await expect(relay.post({ stream: true })).rejects.toThrow();
 	expect(fetchGateway).toHaveBeenCalledTimes(1);
 });
@@ -78,7 +78,17 @@ it("rejects a gateway receipt that names a different request", async () => {
 	const onRequest = vi.fn();
 	const relay = createVivariCodexResponsesRelay({ token, gateway, fetchGateway, onRequest });
 	await expect(relay.post({ stream: true })).rejects.toThrow("vivari_codex_gateway_request_mismatch");
-	expect(onRequest).not.toHaveBeenCalled();
+	expect(onRequest).toHaveBeenCalledTimes(1);
+	expect(onRequest).not.toHaveBeenCalledWith("a8c2c6cd-775c-42ab-bcba-40a6accb4ef1");
+});
+
+it("retains the public receipt ID when the stream cannot reach the client", async () => {
+	const fetchGateway = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("network lost"));
+	const onRequest = vi.fn();
+	const relay = createVivariCodexResponsesRelay({ token, gateway, fetchGateway, onRequest });
+	await expect(relay.post({ stream: true })).rejects.toThrow("network lost");
+	const body = JSON.parse(String(fetchGateway.mock.calls[0]?.[1]?.body));
+	expect(onRequest).toHaveBeenCalledExactlyOnceWith(body.gateway_request_id);
 });
 
 it("reuses the worker's versioned Naia gateway base URL", async () => {
