@@ -1,5 +1,6 @@
-import { type ChangeEvent, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AX_VIBE_DIR, type AxDocEntry } from "./ax-store";
+import { injectPreviewCsp } from "./preview-csp";
 
 interface AxVibePreviewPanelProps {
 	files: AxDocEntry[];
@@ -14,6 +15,37 @@ interface AxVibePreviewPanelProps {
 	onDownloadFile: (path: string) => Promise<void>;
 	onDeleteFile: (path: string) => Promise<void>;
 	onRequestEditWithNaia: (path: string, content: string) => void;
+}
+
+function PreviewFrame({
+	title,
+	src,
+	fallbackDoc,
+}: {
+	title: string;
+	src: string | null;
+	fallbackDoc: string;
+}) {
+	if (src) {
+		return (
+			<iframe
+				title={title}
+				src={src}
+				sandbox="allow-scripts"
+				className="ax-vibe-iframe"
+				data-testid="ax-vibe-iframe"
+			/>
+		);
+	}
+	return (
+		<iframe
+			title={title}
+			srcDoc={fallbackDoc}
+			sandbox="allow-scripts"
+			className="ax-vibe-iframe"
+			data-testid="ax-vibe-iframe"
+		/>
+	);
 }
 
 export function AxVibePreviewPanel({
@@ -58,6 +90,39 @@ export function AxVibePreviewPanel({
 	const isHtml = selectedName.toLowerCase().endsWith(".html") ||
 		selectedName.toLowerCase().endsWith(".htm") ||
 		content.trimStart().startsWith("<");
+
+	// Isolated preview document: opaque-origin blob URL + sandbox="allow-scripts"
+	// (no allow-same-origin, so the lesson cannot reach the parent frame) with a
+	// document-local CSP that permits inline lesson JS/CSS but blocks the network.
+	// A srcdoc frame would inherit the shell WEB_CSP and its inline scripts would
+	// stay blocked in the production web build.
+	const previewDoc = useMemo(
+		() =>
+			isHtml
+				? content
+				: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`,
+		[isHtml, content],
+	);
+	const previewUrl = useMemo(() => {
+		if (
+			typeof URL === "undefined" ||
+			typeof URL.createObjectURL !== "function"
+		) {
+			return null;
+		}
+		const blob = new Blob([injectPreviewCsp(previewDoc)], {
+			type: "text/html",
+		});
+		return URL.createObjectURL(blob);
+	}, [previewDoc]);
+	useEffect(
+		() => () => {
+			if (previewUrl && typeof URL.revokeObjectURL === "function") {
+				URL.revokeObjectURL(previewUrl);
+			}
+		},
+		[previewUrl],
+	);
 
 	return (
 		<div className="ax-split" data-testid="ax-vibe-panel">
@@ -205,29 +270,17 @@ export function AxVibePreviewPanel({
 										value={content}
 										onChange={(e) => onContentChange(e.target.value)}
 									/>
-									<iframe
+									<PreviewFrame
 										title={`미리보기: ${selectedName}`}
-										srcDoc={
-											isHtml
-												? content
-												: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`
-										}
-										sandbox="allow-scripts"
-										className="ax-vibe-iframe"
-										data-testid="ax-vibe-iframe"
+										src={previewUrl}
+										fallbackDoc={previewDoc}
 									/>
 								</div>
 							) : (
-								<iframe
+								<PreviewFrame
 									title={`미리보기: ${selectedName}`}
-									srcDoc={
-										isHtml
-											? content
-											: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`
-									}
-									sandbox="allow-scripts"
-									className="ax-vibe-iframe"
-									data-testid="ax-vibe-iframe"
+									src={previewUrl}
+									fallbackDoc={previewDoc}
 								/>
 							)}
 						</div>
