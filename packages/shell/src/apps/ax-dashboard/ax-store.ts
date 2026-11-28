@@ -1260,12 +1260,14 @@ function markdownToSimpleHtml(markdown: string): string {
 export async function createWebPreviewFromDoc(
 	docPath: string,
 	fs: WebFs = getWebFs(),
+	savedText?: string,
 ): Promise<{ path: string; html: string }> {
 	const safeDocPath = validateAxRelativePath(docPath, {
 		allowedPrefixes: [AX_DOCS_DIR],
 	});
 	assertAxTextPath(safeDocPath);
-	const content = await fs.readText(webAdkOpfsPath(safeDocPath));
+	// Use the committed edit passed by the UI even if another save has since run.
+	const content = savedText?.replace(/^\uFEFF/, "") ?? await fs.readText(webAdkOpfsPath(safeDocPath));
 	if (content === null) {
 		throw new Error(`ax_doc_not_found: ${safeDocPath}`);
 	}

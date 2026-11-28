@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppCenterProps } from "../../lib/app-registry";
+import { Logger } from "../../lib/logger";
 import { emitWebEvent } from "../../lib/web-runtime/event-bus";
 import { AxDocsPanel } from "./AxDocsPanel";
 import { AxSchedulePanel } from "./AxSchedulePanel";
@@ -40,6 +41,7 @@ import {
 import { AX_TOOL_NAMES, executeAxTool } from "./ax-tools";
 
 type AxTabId = "schedule" | "docs" | "vibe";
+type AxDocDraft = { content: string };
 
 const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
 <html lang="ko">
@@ -106,12 +108,11 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	>(currentNotificationPermission);
 
 	const notifiedKeysRef = useRef<Set<string>>(new Set());
-	const docDirtyRef = useRef(docDirty);
+	const docDraftsRef = useRef(new Map<string, AxDocDraft>());
 	const selectedDocRef = useRef<string | null>(null);
 	const docRequestRef = useRef(0);
 	const refreshRequestRef = useRef(0);
 	const vibeDirtyRef = useRef(vibeDirty);
-	docDirtyRef.current = docDirty;
 	vibeDirtyRef.current = vibeDirty;
 
 	const emitPromptRequest = useCallback((prompt: string, autoSend = false) => {
@@ -153,7 +154,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const loadDoc = useCallback(async (path: string) => {
 		const request = ++docRequestRef.current;
 		const isCurrent = () =>
-			docRequestRef.current === request && selectedDocRef.current === path && !docDirtyRef.current;
+			docRequestRef.current === request &&
+			selectedDocRef.current === path &&
+			!docDraftsRef.current.has(path);
 		try {
 			let content: string | null;
 			if (isBinaryAxFileName(path) && !isAxHwpFileName(path)) {
@@ -179,15 +182,15 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	}, []);
 
 	const selectDoc = useCallback((path: string | null) => {
+		const draft = path === null ? undefined : docDraftsRef.current.get(path);
 		selectedDocRef.current = path;
-		docDirtyRef.current = false;
 		docRequestRef.current += 1;
 		setSelectedDocPath(path);
-		setDocContent("");
-		setDocDirty(false);
+		setDocContent(draft?.content ?? "");
+		setDocDirty(draft !== undefined);
 		setDocError(null);
-		setDocLoading(path !== null);
-		if (path) return loadDoc(path);
+		setDocLoading(path !== null && draft === undefined);
+		if (path && !draft) return loadDoc(path);
 	}, [loadDoc]);
 
 	const refreshAll = useCallback(async () => {
@@ -214,9 +217,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		setDueAlerts(alerts);
 		fireBrowserNotifications(alerts);
 
-		if (docRequest === docRequestRef.current && !docDirtyRef.current) {
-			if (path) void loadDoc(path);
-			else if (docList.length > 0) void selectDoc(docList[0].path);
+		if (docRequest === docRequestRef.current) {
+			if (path) {
+				if (!docDraftsRef.current.has(path)) void loadDoc(path);
+			} else if (docList.length > 0) {
+				void selectDoc(docList[0].path);
+			}
 		}
 
 		if (selectedVibePath) {
@@ -384,11 +390,37 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		});
 	};
 
+	const saveDocDraft = async (path: string): Promise<
+		{ ok: true; content?: string } | { ok: false }
+	> => {
+		const draft = docDraftsRef.current.get(path);
+		if (!draft) return { ok: true };
+		Logger.debug("AxDashboardApp", "Saving document edit", { path });
+		try {
+			await writeAxDoc(path, draft.content);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			Logger.debug("AxDashboardApp", "Document save failed", { path });
+			setNotice(`문서 저장 실패: ${path} — ${message}`);
+			return { ok: false };
+		}
+		// Each edit creates a new draft, even when the same file is reopened.
+		if (docDraftsRef.current.get(path) === draft) {
+			docDraftsRef.current.delete(path);
+			if (selectedDocRef.current === path) setDocDirty(false);
+		} else {
+			Logger.debug("AxDashboardApp", "Saved document edit was superseded", { path });
+		}
+		return { ok: true, content: draft.content };
+	};
+
 	const handleSaveDoc = async () => {
 		if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
-		await writeAxDoc(selectedDocPath, docContent);
-		setDocDirty(false);
-		setNotice(`저장 완료: ${selectedDocPath}`);
+		const result = await saveDocDraft(selectedDocPath);
+		if (!result.ok) return;
+		if (selectedDocRef.current === selectedDocPath && !docDraftsRef.current.has(selectedDocPath)) {
+			setNotice(`저장 완료: ${selectedDocPath}`);
+		}
 		await refreshAll();
 	};
 
@@ -399,7 +431,11 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		}
 		const relPath = `${AX_DOCS_DIR}/${fileName}`;
 		const title = fileName.replace(/\.[^.]+$/, "");
+		const replacedDraft = docDraftsRef.current.get(relPath);
 		await writeAxDoc(relPath, `# ${title}\n\n`);
+		if (docDraftsRef.current.get(relPath) === replacedDraft) {
+			docDraftsRef.current.delete(relPath);
+		}
 		await selectDoc(relPath);
 		setNotice(`문서를 생성했습니다: ${fileName}`);
 		await refreshAll();
@@ -417,16 +453,15 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleDownloadDoc = async (path: string) => {
-		if (docDirty && selectedDocPath === path && !isBinaryAxFileName(path)) {
-			await writeAxDoc(path, docContent);
-			setDocDirty(false);
-		}
-		const downloaded = await downloadAxFile(path);
+		const result = await saveDocDraft(path);
+		if (!result.ok) return;
+		const downloaded = await downloadAxFile(path, undefined, result.content);
 		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
 	};
 
 	const handleDeleteDoc = async (path: string) => {
 		await deleteAxDoc(path);
+		docDraftsRef.current.delete(path);
 		if (selectedDocRef.current === path) selectDoc(null);
 		setNotice(`삭제 완료: ${path}`);
 		await refreshAll();
@@ -444,11 +479,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleConvertDocToWebPreview = async (docPath: string) => {
 		if (isBinaryAxFileName(docPath)) return;
-		if (docDirty && selectedDocPath === docPath) {
-			await writeAxDoc(docPath, docContent);
-			setDocDirty(false);
-		}
-		const created = await createWebPreviewFromDoc(docPath);
+		const result = await saveDocDraft(docPath);
+		if (!result.ok) return;
+		const created = await createWebPreviewFromDoc(docPath, undefined, result.content);
 		setSelectedVibePath(created.path);
 		setVibeContent(created.html);
 		setVibeDirty(false);
@@ -700,7 +733,8 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						onSelectDoc={(path) => void selectDoc(path)}
 						onContentChange={(val) => {
 							if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
-							docDirtyRef.current = true;
+							docRequestRef.current += 1;
+							docDraftsRef.current.set(selectedDocPath, { content: val });
 							setDocContent(val);
 							setDocDirty(true);
 						}}
