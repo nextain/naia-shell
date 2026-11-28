@@ -250,6 +250,179 @@ describe("AxDashboardApp UI", () => {
 		expect(await readAxDoc(document.path, fs)).toBe("# 다시 저장할 수정");
 	});
 
+	it.each(["download", "preview"] as const)(
+		"pins the loaded Markdown revision when %s is requested from a saved state",
+		async (action) => {
+			const original = "# Approved A";
+			const later = "# Later B";
+			const { path } = await uploadAxFile("審査.md", original, "docs", undefined, fs);
+			render(<AxDashboardApp naia={bridge} />);
+			fireEvent.click(screen.getByTestId("ax-tab-docs"));
+			fireEvent.click(await screen.findByTestId("ax-doc-item-審査.md"));
+			const editor = () => screen.getByRole("textbox", { name: "문서 편집기" });
+			await waitFor(() => expect(editor()).toHaveValue(original));
+			expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+
+			let releaseRead = () => {};
+			const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+			let blockedRead = false;
+			const pauseRead = async (key: string) => {
+				if (!blockedRead && key.endsWith("/審査.md")) {
+					blockedRead = true;
+					await readGate;
+				}
+			};
+			let releasePreviewWrite = () => {};
+			const previewWriteGate = new Promise<void>((resolve) => { releasePreviewWrite = resolve; });
+			let blockedPreviewWrite = false;
+			const readText = fs.readText.bind(fs);
+			const readBytes = fs.readBytes!.bind(fs);
+			const writeBytes = fs.writeBytes.bind(fs);
+			if (action === "preview") {
+				vi.spyOn(fs, "readText").mockImplementation(async (key) => {
+					await pauseRead(key);
+					return readText(key);
+				});
+				vi.spyOn(fs, "writeBytes").mockImplementation(async (key, data) => {
+					if (!blockedPreviewWrite && key.endsWith("/審査.html")) {
+						blockedPreviewWrite = true;
+						await previewWriteGate;
+					}
+					await writeBytes(key, data);
+				});
+			} else {
+				vi.spyOn(fs, "readBytes").mockImplementation(async (key) => {
+					await pauseRead(key);
+					return readBytes(key);
+				});
+			}
+
+			let downloaded: Blob | undefined;
+			const OrigURL = URL;
+			class BlobUrl extends OrigURL {
+				static override createObjectURL(blob: Blob) {
+					downloaded = blob;
+					return "blob:clean-revision";
+				}
+				static override revokeObjectURL() {}
+			}
+			vi.stubGlobal("URL", BlobUrl);
+			vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+			try {
+				fireEvent.click(screen.getByTestId(action === "download" ? "ax-doc-download-btn" : "ax-doc-to-web-btn"));
+				if (action === "preview") {
+					await waitFor(() => expect(blockedRead || blockedPreviewWrite).toBe(true));
+				}
+				fireEvent.change(editor(), { target: { value: later } });
+				fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+				if (action === "download" || blockedRead) {
+					await waitFor(() => expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled());
+					expect(await readAxDoc(path, fs)).toBe(later);
+				}
+
+				await act(async () => {
+					releaseRead();
+					releasePreviewWrite();
+				});
+				await waitFor(async () => {
+					expect(await readAxDoc(path, fs)).toBe(later);
+				});
+				if (action === "preview") {
+					await waitFor(async () => {
+						const html = await readAxDoc("work/vibe/審査.html", fs);
+						expect(html).not.toBeNull();
+					});
+					const html = await readAxDoc("work/vibe/審査.html", fs);
+					expect(html?.match(/<title>(.*?)<\/title>/)?.[1]).toBe("Approved A");
+				} else {
+					await waitFor(() => expect(downloaded).toBeDefined());
+					const text = await new Promise<string>((resolve, reject) => {
+						const reader = new FileReader();
+						reader.onload = () => resolve(String(reader.result));
+						reader.onerror = () => reject(reader.error);
+						reader.readAsText(downloaded!);
+					});
+					expect(text).toBe(original);
+				}
+			} finally {
+				await act(async () => {
+					releaseRead();
+					releasePreviewWrite();
+				});
+			}
+		},
+	);
+
+	it("downloads from storage while Markdown is loading and preserves binary bytes", async () => {
+		const { URL: NodeURL } = await import("node:url");
+		const originalHwp = new Uint8Array(
+			readFileSync(new NodeURL("./fixtures/career-notice/career-notice-original.hwp", import.meta.url)),
+		);
+		await uploadAxFile("읽기중.md", "# 저장된 본문", "docs", undefined, fs);
+		await uploadAxFile("원본.hwp", originalHwp, "docs", undefined, fs);
+
+		const downloads: Blob[] = [];
+		const OrigURL = URL;
+		class BlobUrl extends OrigURL {
+			static override createObjectURL(blob: Blob) {
+				downloads.push(blob);
+				return `blob:download-${downloads.length}`;
+			}
+			static override revokeObjectURL() {}
+		}
+		vi.stubGlobal("URL", BlobUrl);
+		vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+		const readBlobBytes = (blob: Blob) =>
+			new Promise<Uint8Array>((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+				reader.onerror = () => reject(reader.error);
+				reader.readAsArrayBuffer(blob);
+			});
+
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-docs"));
+		const loadingItem = await screen.findByTestId("ax-doc-item-읽기중.md");
+		await waitFor(() =>
+			expect(screen.queryByText("문서를 읽는 중입니다.")).not.toBeInTheDocument(),
+		);
+
+		const readText = fs.readText.bind(fs);
+		let releaseLoad = () => {};
+		const loadGate = new Promise<void>((resolve) => { releaseLoad = resolve; });
+		let loadBlocked = false;
+		vi.spyOn(fs, "readText").mockImplementation(async (key) => {
+			if (!loadBlocked && key.endsWith("/읽기중.md")) {
+				loadBlocked = true;
+				await loadGate;
+			}
+			return readText(key);
+		});
+		try {
+			fireEvent.click(loadingItem);
+			await waitFor(() => expect(loadBlocked).toBe(true));
+			expect(screen.getByText("문서를 읽는 중입니다.")).toBeVisible();
+
+			fireEvent.click(screen.getByTestId("ax-doc-download-btn"));
+			await waitFor(() => expect(downloads).toHaveLength(1));
+			expect(new TextDecoder().decode(await readBlobBytes(downloads[0]))).toBe("# 저장된 본문");
+
+			await act(async () => { releaseLoad(); });
+			await waitFor(() =>
+				expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 저장된 본문"),
+			);
+
+			fireEvent.click(screen.getByTestId("ax-doc-item-원본.hwp"));
+			await screen.findByRole("heading", { name: "지역 진로체험 프로그램 공지 (실습용)" });
+			fireEvent.click(screen.getByTestId("ax-doc-download-btn"));
+			await waitFor(() => expect(downloads).toHaveLength(2));
+			expect(await readBlobBytes(downloads[1])).toEqual(originalHwp);
+		} finally {
+			await act(async () => { releaseLoad(); });
+		}
+	});
+
 	it("reports AX document tool errors through the app bridge", async () => {
 		render(<AxDashboardApp naia={bridge} />);
 		await screen.findByTestId("ax-tab-docs");

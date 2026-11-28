@@ -210,6 +210,87 @@ for (const action of ["download", "web preview"] as const) {
 		await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
 		expect(await readStoredMarkdown(page, name)).toBe(latest);
 	});
+
+	test(`uses the loaded Markdown revision for ${action} from a saved state`, async ({ page }, info) => {
+		const name = "決裁 승인.md";
+		const htmlName = "決裁 승인.html";
+		await openRevisionDocs(page);
+		await uploadMarkdown(page, name, "# Approved A");
+		const editor = page.getByRole("textbox", { name: "문서 편집기" });
+		await expect(editor).toHaveValue("# Approved A");
+		await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+		const gate = await page.evaluateHandle(({ name, htmlName, pauseHtmlWrite }) => {
+			const state = {
+				released: false,
+				readBlocked: false,
+				writeBlocked: false,
+				releaseRead: () => {},
+				releaseWrite: () => {},
+			};
+			const getFile = FileSystemFileHandle.prototype.getFile;
+			FileSystemFileHandle.prototype.getFile = async function () {
+				if (!state.released && this.name === name && !state.readBlocked) {
+					state.readBlocked = true;
+					await new Promise<void>((resolve) => { state.releaseRead = resolve; });
+				}
+				return getFile.call(this);
+			};
+			if (pauseHtmlWrite) {
+				const createWritable = FileSystemFileHandle.prototype.createWritable;
+				FileSystemFileHandle.prototype.createWritable = async function (options) {
+					const stream = await createWritable.call(this, options);
+					if (!state.released && this.name === htmlName && !state.writeBlocked) {
+						const close = stream.close.bind(stream);
+						stream.close = async () => {
+							if (!state.released && !state.writeBlocked) {
+								state.writeBlocked = true;
+								await new Promise<void>((resolve) => { state.releaseWrite = resolve; });
+							}
+							await close();
+						};
+					}
+					return stream;
+				};
+			}
+			return state;
+		}, { name, htmlName, pauseHtmlWrite: action === "web preview" });
+
+		const transfer = action === "download" ? page.waitForEvent("download") : null;
+		await page.getByTestId(action === "download" ? "ax-doc-download-btn" : "ax-doc-to-web-btn").press("Enter");
+		if (action === "web preview") {
+			await expect.poll(() => gate.evaluate((s) => s.readBlocked || s.writeBlocked)).toBe(true);
+		}
+		await editor.fill("# Later B");
+		await editor.press("Control+s");
+		const readBlocked = await gate.evaluate((s) => s.readBlocked);
+		if (readBlocked) {
+			await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+			expect(await readStoredMarkdown(page, name)).toBe("# Later B");
+		}
+		await gate.evaluate((s) => {
+			s.released = true;
+			s.releaseRead();
+			s.releaseWrite();
+		});
+		await expect.poll(async () => {
+			try {
+				return await readStoredMarkdown(page, name);
+			} catch {
+				return null;
+			}
+		}).toBe("# Later B");
+		if (transfer) {
+			const file = await transfer;
+			expect(file.suggestedFilename()).toBe(name);
+			const out = info.outputPath(name);
+			await file.saveAs(out);
+			expect(await readFile(out, "utf8")).toBe("# Approved A");
+		} else {
+			const heading = page.getByTestId("ax-vibe-iframe").contentFrame().getByRole("heading").first();
+			await expect(heading).toBeVisible();
+			expect(await heading.textContent()).toBe("Approved A");
+		}
+	});
 }
 
 test("keeps a chosen HWP5 original read-only across reload and downloads its original bytes", async ({ page }, info) => {
