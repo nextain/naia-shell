@@ -2,11 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppCenterProps } from "../../lib/app-registry";
 import { Logger } from "../../lib/logger";
 import { emitWebEvent } from "../../lib/web-runtime/event-bus";
-import { AxDocsPanel } from "./AxDocsPanel";
-import { AxSchedulePanel } from "./AxSchedulePanel";
-import { AxVibePreviewPanel } from "./AxVibePreviewPanel";
 import { downloadAxFile } from "./ax-download";
 import "./ax-dashboard.css";
+import {
+	type AxWorkCardUpsertInput,
+	addDocNote,
+	deleteWorkLedgerCard,
+	listDecisionRecords,
+	listDocNotes,
+	listWorkLedgerCards,
+	toggleDocNoteDone,
+	updateWorkLedgerCardStatus,
+	upsertWorkLedgerCard,
+} from "./ax-opfs-adapter";
 import {
 	AX_DOCS_DIR,
 	AX_PROMPT_REQUEST_EVENT,
@@ -39,8 +47,19 @@ import {
 	writeAxDoc,
 } from "./ax-store";
 import { AX_TOOL_NAMES, executeAxTool } from "./ax-tools";
+import { DecisionList } from "./decisions/DecisionList";
+import { DecisionsBadge } from "./decisions/DecisionsBadge";
+import type { AxDecisionRecord } from "./decisions/decisions";
+import { DocsView } from "./docs/DocsView";
+import type { DocNoteItem } from "./docs/kinds";
+import {
+	type ActiveFourTabId,
+	visibleTopNavTabs,
+} from "./nav-tabs";
+import { ScheduleView } from "./schedule/ScheduleView";
+import { WorkBoard } from "./work/WorkBoard";
+import type { LedgerCardItem, LedgerStatus } from "./work/work-ledger-view";
 
-type AxTabId = "schedule" | "docs" | "vibe";
 type AxDocDraft = { content: string };
 
 const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
@@ -75,17 +94,16 @@ function nextStatus(status: AxScheduleStatus): AxScheduleStatus {
 	return "todo";
 }
 
-function currentNotificationPermission(): NotificationPermission | "unsupported" {
-	if (typeof Notification === "undefined") return "unsupported";
-	return Notification.permission;
-}
-
 export default function AxDashboardApp({ naia }: AppCenterProps) {
-	const [activeTab, setActiveTab] = useState<AxTabId>("schedule");
-	const [scheduleScope, setScheduleScope] = useState<"today" | "week" | "all">("all");
+	const [activeTab, setActiveTab] = useState<ActiveFourTabId>("docs");
+	const [scheduleScope, setScheduleScope] = useState<"today" | "week" | "all">(
+		"all",
+	);
 	const [allSchedules, setAllSchedules] = useState<AxScheduleItem[]>([]);
 	const [visibleSchedules, setVisibleSchedules] = useState<AxScheduleItem[]>([]);
 	const [dueAlerts, setDueAlerts] = useState<AxReminderAlert[]>([]);
+	const [workCards, setWorkCards] = useState<LedgerCardItem[]>([]);
+	const [decisions, setDecisions] = useState<AxDecisionRecord[]>([]);
 	const [docs, setDocs] = useState<AxDocEntry[]>([]);
 	const [vibeFiles, setVibeFiles] = useState<AxDocEntry[]>([]);
 	const [docQuery, setDocQuery] = useState("");
@@ -94,6 +112,8 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const [docError, setDocError] = useState<string | null>(null);
 	const [docLoading, setDocLoading] = useState(false);
 	const [docDirty, setDocDirty] = useState(false);
+	const [docNotes, setDocNotes] = useState<DocNoteItem[]>([]);
+	const [showVibePreview, setShowVibePreview] = useState(false);
 	const [selectedVibePath, setSelectedVibePath] = useState<string | null>(null);
 	const [vibeContent, setVibeContent] = useState("");
 	const [vibeDirty, setVibeDirty] = useState(false);
@@ -103,9 +123,6 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		referencedPaths: [],
 	});
 	const [notice, setNotice] = useState<string | null>(null);
-	const [notificationPermission, setNotificationPermission] = useState<
-		NotificationPermission | "unsupported"
-	>(currentNotificationPermission);
 
 	const notifiedKeysRef = useRef<Set<string>>(new Set());
 	const docDraftsRef = useRef(new Map<string, AxDocDraft>());
@@ -115,6 +132,8 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const refreshRequestRef = useRef(0);
 	const vibeDirtyRef = useRef(vibeDirty);
 	vibeDirtyRef.current = vibeDirty;
+
+	const navTabs = useMemo(() => visibleTopNavTabs(false, false, "ko"), []);
 
 	const emitPromptRequest = useCallback((prompt: string, autoSend = false) => {
 		emitWebEvent(AX_PROMPT_REQUEST_EVENT, { prompt, autoSend });
@@ -162,53 +181,82 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			let content: string | null;
 			if (isBinaryAxFileName(path) && !isAxHwpFileName(path)) {
 				const file = await readAxFileBytes(path);
-				content = file ? `바이너리 파일 (${file.bytes.byteLength} bytes)` : null;
+				content = file
+					? `바이너리 파일 (${file.bytes.byteLength} bytes)`
+					: null;
 			} else {
 				content = await readAxDoc(path);
 			}
 			if (content === null) throw new Error("파일을 찾을 수 없습니다.");
+			const notes = await listDocNotes(path);
 			if (isCurrent()) {
-				loadedDocRef.current = isBinaryAxFileName(path) ? null : { path, content };
+				loadedDocRef.current = isBinaryAxFileName(path)
+					? null
+					: { path, content };
 				setDocContent(content);
+				setDocNotes(notes);
 				setDocError(null);
 			}
 		} catch (err) {
 			if (isCurrent()) {
 				loadedDocRef.current = null;
 				setDocContent("");
-				const label = isAxHwpFileName(path) ? "한글 파일 읽기 실패" : "문서 읽기 실패";
-				setDocError(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+				const label = isAxHwpFileName(path)
+					? "한글 파일 읽기 실패"
+					: "문서 읽기 실패";
+				setDocError(
+					`${label}: ${err instanceof Error ? err.message : String(err)}`,
+				);
 			}
 		} finally {
 			if (isCurrent()) setDocLoading(false);
 		}
 	}, []);
 
-	const selectDoc = useCallback((path: string | null) => {
-		const draft = path === null ? undefined : docDraftsRef.current.get(path);
-		selectedDocRef.current = path;
-		loadedDocRef.current = null;
-		docRequestRef.current += 1;
-		setSelectedDocPath(path);
-		setDocContent(draft?.content ?? "");
-		setDocDirty(draft !== undefined);
-		setDocError(null);
-		setDocLoading(path !== null && draft === undefined);
-		if (path && !draft) return loadDoc(path);
-	}, [loadDoc]);
+	const selectDoc = useCallback(
+		(path: string | null) => {
+			const draft = path === null ? undefined : docDraftsRef.current.get(path);
+			selectedDocRef.current = path;
+			loadedDocRef.current = null;
+			docRequestRef.current += 1;
+			setSelectedDocPath(path);
+			setDocContent(draft?.content ?? "");
+			setDocDirty(draft !== undefined);
+			setDocError(null);
+			setDocLoading(path !== null && draft === undefined);
+			if (path && !draft) return loadDoc(path);
+			if (path) {
+				void listDocNotes(path).then((notes) => {
+					if (selectedDocRef.current === path) setDocNotes(notes);
+				});
+			} else {
+				setDocNotes([]);
+			}
+		},
+		[loadDoc],
+	);
 
 	const refreshAll = useCallback(async () => {
 		const request = ++refreshRequestRef.current;
 		const docRequest = docRequestRef.current;
 		const path = selectedDocRef.current;
-		const [allItems, scopedItems, docList, vibeList, agentsSummary] =
-			await Promise.all([
-				listScheduleItems({ scope: "all" }),
-				listScheduleItems({ scope: scheduleScope }),
-				listAxFiles("docs", docQuery),
-				listAxFiles("vibe"),
-				readAgentsMdSummary(),
-			]);
+		const [
+			allItems,
+			scopedItems,
+			docList,
+			vibeList,
+			agentsSummary,
+			cards,
+			decisionList,
+		] = await Promise.all([
+			listScheduleItems({ scope: "all" }),
+			listScheduleItems({ scope: scheduleScope }),
+			listAxFiles("docs", docQuery),
+			listAxFiles("vibe"),
+			readAgentsMdSummary(),
+			listWorkLedgerCards(),
+			listDecisionRecords(),
+		]);
 
 		if (request !== refreshRequestRef.current) return;
 		setAllSchedules(allItems);
@@ -216,6 +264,8 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		setDocs(docList);
 		setVibeFiles(vibeList);
 		setAgentsMd(agentsSummary);
+		setWorkCards(cards);
+		setDecisions(decisionList);
 
 		const alerts = checkDueReminders(allItems);
 		setDueAlerts(alerts);
@@ -238,7 +288,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			const first = vibeList[0].path;
 			setSelectedVibePath(first);
 			if (isBinaryAxFileName(first)) setVibeContent("");
-			else setVibeContent(await readAxDoc(first) ?? "");
+			else setVibeContent((await readAxDoc(first)) ?? "");
 			setVibeDirty(false);
 		}
 	}, [
@@ -264,7 +314,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		};
 	}, [refreshAll]);
 
-	// BroadcastChannel sync + focus refresh + 30s reminder check
+	// Workspace change sync + focus refresh + reminder check
 	useEffect(() => {
 		const unsubscribeSync = subscribeAxWorkspaceChanges(() => {
 			void refreshAll();
@@ -288,7 +338,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		};
 	}, [refreshAll, fireBrowserNotifications]);
 
-	// Register Naia tool handlers so desktop & web bridge calls refresh UI
+	// Register Naia tool handlers
 	useEffect(() => {
 		const unsubscribers = AX_TOOL_NAMES.map((toolName) =>
 			naia.onToolCall(toolName, async (args) => {
@@ -328,6 +378,8 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 				selectedVibePath,
 				todayItemsSummary: todaySummary,
 				dueRemindersCount: dueAlerts.length,
+				workCardsCount: workCards.length,
+				decisionsCount: decisions.length,
 				agentsMdReflected:
 					selectedDocPath !== null
 						? isDocReflectedInAgentsMd(
@@ -345,10 +397,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		selectedVibePath,
 		todaySummary,
 		dueAlerts.length,
+		workCards.length,
+		decisions.length,
 		agentsMd,
 	]);
 
-	// Handlers
+	// Schedule handlers
 	const handleUpsertSchedule = async (input: AxScheduleUpsertInput) => {
 		await upsertScheduleItem(input);
 		setNotice(`일정을 저장했습니다: ${input.title}`);
@@ -371,35 +425,30 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		await refreshAll();
 	};
 
-	const handleCheckRemindersNow = () => {
-		const alerts = checkDueReminders(allSchedules);
-		setDueAlerts(alerts);
-		fireBrowserNotifications(alerts);
-		if (alerts.length > 0) {
-			setNotice(`현재 알림 대상 일정 ${alerts.length}건이 있습니다.`);
-		} else {
-			setNotice("지금 울릴 예정 일정 알림이 없습니다.");
-		}
+	// Work ledger handlers
+	const handleUpsertWorkCard = async (input: AxWorkCardUpsertInput) => {
+		await upsertWorkLedgerCard(input);
+		setNotice(`작업 카드를 저장했습니다: ${input.title}`);
+		await refreshAll();
 	};
 
-	const handleRequestNotificationPermission = () => {
-		if (typeof Notification === "undefined") return;
-		void Notification.requestPermission().then((perm) => {
-			setNotificationPermission(perm);
-			setNotice(
-				perm === "granted"
-					? "브라우저 일정 알림이 활성화되었습니다."
-					: "브라우저 알림 권한이 허용되지 않았습니다.",
-			);
-		});
+	const handleUpdateWorkStatus = async (id: string, status: LedgerStatus) => {
+		await updateWorkLedgerCardStatus(id, status);
+		await refreshAll();
 	};
 
-	const saveDocDraft = async (path: string): Promise<
-		{ ok: true; content?: string } | { ok: false }
-	> => {
+	const handleDeleteWorkCard = async (id: string) => {
+		await deleteWorkLedgerCard(id);
+		setNotice("작업 카드를 삭제했습니다.");
+		await refreshAll();
+	};
+
+	// Document draft & revision pinning
+	const saveDocDraft = async (
+		path: string,
+	): Promise<{ ok: true; content?: string } | { ok: false }> => {
 		const draft = docDraftsRef.current.get(path);
 		if (!draft) {
-			// Pin the already-loaded Markdown revision for clean-state export/preview.
 			const content =
 				!isBinaryAxFileName(path) && loadedDocRef.current?.path === path
 					? loadedDocRef.current.content
@@ -415,7 +464,6 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			setNotice(`문서 저장 실패: ${path} — ${message}`);
 			return { ok: false };
 		}
-		// Each edit creates a new draft, even when the same file is reopened.
 		if (docDraftsRef.current.get(path) === draft) {
 			docDraftsRef.current.delete(path);
 			if (selectedDocRef.current === path) {
@@ -425,7 +473,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 				setDocDirty(false);
 			}
 		} else {
-			Logger.debug("AxDashboardApp", "Saved document edit was superseded", { path });
+			Logger.debug("AxDashboardApp", "Saved document edit was superseded", {
+				path,
+			});
 		}
 		return { ok: true, content: draft.content };
 	};
@@ -434,7 +484,10 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
 		const result = await saveDocDraft(selectedDocPath);
 		if (!result.ok) return;
-		if (selectedDocRef.current === selectedDocPath && !docDraftsRef.current.has(selectedDocPath)) {
+		if (
+			selectedDocRef.current === selectedDocPath &&
+			!docDraftsRef.current.has(selectedDocPath)
+		) {
 			setNotice(`저장 완료: ${selectedDocPath}`);
 		}
 		await refreshAll();
@@ -472,7 +525,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		const result = await saveDocDraft(path);
 		if (!result.ok) return;
 		const downloaded = await downloadAxFile(path, undefined, result.content);
-		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
+		setNotice(
+			`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`,
+		);
 	};
 
 	const handleDeleteDoc = async (path: string) => {
@@ -498,11 +553,16 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		if (isBinaryAxFileName(docPath)) return;
 		const result = await saveDocDraft(docPath);
 		if (!result.ok) return;
-		const created = await createWebPreviewFromDoc(docPath, undefined, result.content);
+		const created = await createWebPreviewFromDoc(
+			docPath,
+			undefined,
+			result.content,
+		);
 		setSelectedVibePath(created.path);
 		setVibeContent(created.html);
 		setVibeDirty(false);
-		setActiveTab("vibe");
+		setActiveTab("docs");
+		setShowVibePreview(true);
 		setNotice(`웹페이지 미리보기를 생성했습니다: ${created.path}`);
 		await refreshAll();
 	};
@@ -559,7 +619,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			setVibeDirty(false);
 		}
 		const downloaded = await downloadAxFile(path);
-		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
+		setNotice(
+			`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`,
+		);
 	};
 
 	const handleDeleteVibe = async (path: string) => {
@@ -573,21 +635,70 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		await refreshAll();
 	};
 
+	const handleOpenDocFromAnyTab = (path: string) => {
+		if (path.startsWith(`${AX_VIBE_DIR}/`)) {
+			setActiveTab("docs");
+			setShowVibePreview(true);
+			void handleSelectVibe(path);
+			return;
+		}
+		setShowVibePreview(false);
+		setActiveTab("docs");
+		void selectDoc(path);
+	};
+
+	const handleAskSelection = (docPath: string, selection: string) => {
+		naia.pushContext({
+			type: "ax-dashboard",
+			data: {
+				activeTab: "docs",
+				docPath,
+				selection,
+			},
+		});
+		emitPromptRequest(
+			`[문서 선택 요청] 문서 \`${docPath}\`의 다음 발췌 내용을 검토·보강해 주세요:\n\n> ${selection}`,
+		);
+	};
+
+	const handleAddDocNote = async (
+		docPath: string,
+		quote: string,
+		text: string,
+	) => {
+		await addDocNote(docPath, { quote, text });
+		const updated = await listDocNotes(docPath);
+		if (selectedDocRef.current === docPath) setDocNotes(updated);
+		setNotice("문서 메모를 저장했습니다.");
+	};
+
+	const handleToggleDocNoteDone = async (docPath: string, noteId: string) => {
+		await toggleDocNoteDone(docPath, noteId);
+		const updated = await listDocNotes(docPath);
+		if (selectedDocRef.current === docPath) setDocNotes(updated);
+	};
+
 	const handleSendCurrentScreenToNaia = () => {
-		if (activeTab === "schedule") {
+		if (activeTab === "docs" && selectedDocPath) {
 			emitPromptRequest(
-				`[AX 대시보드 - 일정·알림] 현재 등록된 일정 ${allSchedules.length}건, 알림 대기 ${dueAlerts.length}건입니다. 오늘 일정을 요약하고 우선순위를 정리해 주세요.`,
+				`[AX 대시보드 - 문서] 현재 열린 문서 \`${selectedDocPath}\`를 읽고 핵심 내용을 정리·보강해 주세요.`,
 			);
-		} else if (activeTab === "docs" && selectedDocPath) {
+		} else if (activeTab === "work") {
 			emitPromptRequest(
-				`[AX 대시보드 - 문서·지식] 현재 열린 문서 \`${selectedDocPath}\`를 읽고 핵심 내용을 정리·보강해 주세요.`,
+				`[AX 대시보드 - 작업] 현재 등록된 작업 카드 ${workCards.length}건의 우선순위와 다음 액션을 정리해 주세요.`,
 			);
-		} else if (activeTab === "vibe" && selectedVibePath) {
+		} else if (activeTab === "schedule") {
 			emitPromptRequest(
-				`[AX 대시보드 - 웹 미리보기] 현재 열린 파일 \`${selectedVibePath}\`의 UI/동작을 개선할 수 있는 제안을 해 주세요.`,
+				`[AX 대시보드 - 일정] 현재 등록된 일정 ${allSchedules.length}건, 알림 대기 ${dueAlerts.length}건입니다. 오늘 일정을 요약해 주세요.`,
+			);
+		} else if (activeTab === "decisions") {
+			emitPromptRequest(
+				`[AX 대시보드 - 결정] 현재 기록된 결정·승인 이력 ${decisions.length}건을 요약해 주세요.`,
 			);
 		} else {
-			emitPromptRequest("[AX 대시보드] 현재 로컬 AX 워크스페이스 상태를 확인해 주세요.");
+			emitPromptRequest(
+				"[AX 대시보드] 현재 로컬 AX 워크스페이스 상태를 확인해 주세요.",
+			);
 		}
 	};
 
@@ -599,39 +710,53 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		[allSchedules, selectedDocPath],
 	);
 
+	const linkedWorkCardsForDoc = useMemo(
+		() =>
+			selectedDocPath
+				? workCards.filter((card) =>
+						card.resultLinks.some(
+							(l) =>
+								l.path === selectedDocPath ||
+								l.displayPath === selectedDocPath,
+						),
+					)
+				: [],
+		[workCards, selectedDocPath],
+	);
+
 	return (
 		<div className="ax-dashboard" data-testid="ax-dashboard-root">
 			<header className="ax-dashboard__header">
 				<nav className="ax-dashboard__tabs" aria-label="AX 대시보드 탭">
-					<button
-						type="button"
-						className={`ax-dashboard__tab${activeTab === "schedule" ? " ax-dashboard__tab--active" : ""}`}
-						data-testid="ax-tab-schedule"
-						onClick={() => setActiveTab("schedule")}
-					>
-						📅 일정·알림
-						{dueAlerts.length > 0 && (
-							<span className="ax-dashboard__badge" data-testid="ax-due-badge">
-								{dueAlerts.length}
-							</span>
-						)}
-					</button>
-					<button
-						type="button"
-						className={`ax-dashboard__tab${activeTab === "docs" ? " ax-dashboard__tab--active" : ""}`}
-						data-testid="ax-tab-docs"
-						onClick={() => setActiveTab("docs")}
-					>
-						📄 문서·지식
-					</button>
-					<button
-						type="button"
-						className={`ax-dashboard__tab${activeTab === "vibe" ? " ax-dashboard__tab--active" : ""}`}
-						data-testid="ax-tab-vibe"
-						onClick={() => setActiveTab("vibe")}
-					>
-						🌐 웹 미리보기
-					</button>
+					{navTabs.map((tab) => {
+						const id = tab.id as ActiveFourTabId;
+						const active = activeTab === id;
+						return (
+							<button
+								key={id}
+								type="button"
+								className={`ax-dashboard__tab${active ? " ax-dashboard__tab--active" : ""}`}
+								data-testid={`ax-tab-${id}`}
+								onClick={() => {
+									setActiveTab(id);
+									if (id === "docs") setShowVibePreview(false);
+								}}
+							>
+								{tab.label}
+								{id === "schedule" && dueAlerts.length > 0 && (
+									<span
+										className="ax-dashboard__badge"
+										data-testid="ax-due-badge"
+									>
+										{dueAlerts.length}
+									</span>
+								)}
+								{id === "decisions" && (
+									<DecisionsBadge count={decisions.length} />
+								)}
+							</button>
+						);
+					})}
 				</nav>
 
 				<div className="ax-dashboard__actions">
@@ -659,7 +784,10 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 					data-testid="ax-reminder-banner"
 				>
 					{dueAlerts.map((alert) => (
-						<div key={`${alert.item.id}-${alert.occurrenceKey}`} className="ax-reminder-row">
+						<div
+							key={`${alert.item.id}-${alert.occurrenceKey}`}
+							className="ax-reminder-row"
+						>
 							<span>
 								🔔 <strong>{alert.item.title}</strong> (
 								{alert.item.start.replace("T", " ")}) —{" "}
@@ -706,38 +834,10 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			)}
 
 			<div className="ax-dashboard__body">
-				{activeTab === "schedule" && (
-					<AxSchedulePanel
-						items={visibleSchedules}
-						docs={docs}
-						scope={scheduleScope}
-						onScopeChange={setScheduleScope}
-						onUpsert={handleUpsertSchedule}
-						onToggleStatus={handleToggleScheduleStatus}
-						onDelete={handleDeleteSchedule}
-						onOpenDoc={(path) => {
-							setActiveTab(path.startsWith(`${AX_VIBE_DIR}/`) ? "vibe" : "docs");
-							if (path.startsWith(`${AX_VIBE_DIR}/`)) {
-								void handleSelectVibe(path);
-							} else {
-										void selectDoc(path);
-							}
-						}}
-						onRunWithNaia={(item) => {
-							const docNote = item.docPath ? ` (연결 문서: \`${item.docPath}\`)` : "";
-							emitPromptRequest(
-								`일정 "${item.title}" (${item.start})${docNote}을(를) 실행하거나 관련 초안을 작성해 주세요.`,
-							);
-						}}
-						onCheckRemindersNow={handleCheckRemindersNow}
-						notificationPermission={notificationPermission}
-						onRequestNotificationPermission={handleRequestNotificationPermission}
-					/>
-				)}
-
 				{activeTab === "docs" && (
-					<AxDocsPanel
+					<DocsView
 						docs={docs}
+						vibeFiles={vibeFiles}
 						selectedPath={selectedDocPath}
 						content={docContent}
 						error={docError}
@@ -745,13 +845,41 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						dirty={docDirty}
 						searchQuery={docQuery}
 						linkedSchedules={linkedSchedulesForDoc}
+						linkedWorkCards={linkedWorkCardsForDoc}
+						docNotes={docNotes}
 						agentsMd={agentsMd}
+						showVibePreview={showVibePreview}
+						selectedVibePath={selectedVibePath}
+						vibeContent={vibeContent}
+						vibeDirty={vibeDirty}
+						onCloseVibePreview={() => setShowVibePreview(false)}
+						onOpenVibePreview={() => setShowVibePreview(true)}
+						onSelectVibe={(path) => void handleSelectVibe(path)}
+						onVibeContentChange={(val) => {
+							if (!selectedVibePath || isBinaryAxFileName(selectedVibePath))
+								return;
+							setVibeContent(val);
+							setVibeDirty(true);
+						}}
+						onSaveVibe={handleSaveVibe}
+						onCreateVibe={handleCreateHtml}
+						onUploadVibe={handleUploadVibe}
+						onDownloadVibe={handleDownloadVibe}
+						onDeleteVibe={handleDeleteVibe}
+						onAskNaiaEditVibe={(path) =>
+							emitPromptRequest(
+								`\`${path}\` 파일을 읽고 더 깔끔하고 사용하기 쉽게 수정해 주세요.`,
+							)
+						}
 						onSearchChange={setDocQuery}
 						onSelectDoc={(path) => void selectDoc(path)}
 						onContentChange={(val) => {
-							if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
+							if (!selectedDocPath || isBinaryAxFileName(selectedDocPath))
+								return;
 							docRequestRef.current += 1;
-							if (loadedDocRef.current?.path === selectedDocPath) loadedDocRef.current = null;
+							if (loadedDocRef.current?.path === selectedDocPath) {
+								loadedDocRef.current = null;
+							}
 							docDraftsRef.current.set(selectedDocPath, { content: val });
 							setDocContent(val);
 							setDocDirty(true);
@@ -769,32 +897,54 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 									: `문서 \`${path}\`의 내용을 읽고 핵심 요약과 누락된 항목을 보강해 저장해 주세요. 완료 후 AGENTS.md 반영 여부도 알려주세요.`,
 							)
 						}
+						onAskSelection={handleAskSelection}
+						onAddDocNote={handleAddDocNote}
+						onToggleDocNoteDone={handleToggleDocNoteDone}
+						onAskNaiaNote={(docPath, note) =>
+							emitPromptRequest(
+								`[문서 메모 요청] 문서 \`${docPath}\`의 메모를 반영해 주세요:\n${note.quote ? `> ${note.quote}\n\n` : ""}${note.body}`,
+							)
+						}
 						onConvertToWebPreview={handleConvertDocToWebPreview}
+						onOpenWorkTab={() => setActiveTab("work")}
+						onOpenScheduleTab={() => setActiveTab("schedule")}
 					/>
 				)}
 
-				{activeTab === "vibe" && (
-					<AxVibePreviewPanel
-						files={vibeFiles}
-						selectedPath={selectedVibePath}
-						content={vibeContent}
-						dirty={vibeDirty}
-						onSelectFile={(path) => void handleSelectVibe(path)}
-						onContentChange={(val) => {
-							if (!selectedVibePath || isBinaryAxFileName(selectedVibePath)) return;
-							setVibeContent(val);
-							setVibeDirty(true);
-						}}
-						onSave={handleSaveVibe}
-						onCreateHtml={handleCreateHtml}
-						onUploadFile={handleUploadVibe}
-						onDownloadFile={handleDownloadVibe}
-						onDeleteFile={handleDeleteVibe}
-						onRequestEditWithNaia={(path) =>
+				{activeTab === "work" && (
+					<WorkBoard
+						items={workCards}
+						docs={docs}
+						onUpsertCard={handleUpsertWorkCard}
+						onUpdateStatus={handleUpdateWorkStatus}
+						onDeleteCard={handleDeleteWorkCard}
+						onOpenDoc={handleOpenDocFromAnyTab}
+						onAskNaiaWork={(card) =>
 							emitPromptRequest(
-								`\`${path}\` 파일을 읽고 더 깔끔하고 사용하기 쉽게 수정해 주세요.`,
+								`[작업 카드 요청] "${card.title}" (${card.status}) 작업을 진행하거나 결과 문서를 갱신해 주세요.${card.note ? `\n메모: ${card.note}` : ""}`,
 							)
 						}
+					/>
+				)}
+
+				{activeTab === "schedule" && (
+					<ScheduleView
+						allItems={allSchedules}
+						visibleItems={visibleSchedules}
+						scope={scheduleScope}
+						docs={docs}
+						onScopeChange={setScheduleScope}
+						onSaveItem={handleUpsertSchedule}
+						onToggleStatus={handleToggleScheduleStatus}
+						onDeleteItem={handleDeleteSchedule}
+						onOpenDoc={handleOpenDocFromAnyTab}
+					/>
+				)}
+
+				{activeTab === "decisions" && (
+					<DecisionList
+						items={decisions}
+						onOpenDoc={handleOpenDocFromAnyTab}
 					/>
 				)}
 			</div>

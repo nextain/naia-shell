@@ -1,4 +1,10 @@
-import { emitWebEvent } from "../../lib/web-runtime/event-bus";
+import {
+	emitWebEvent,
+	handleEventListen,
+	handleEventUnlisten,
+	registerCallback,
+	unregisterCallback,
+} from "../../lib/web-runtime/event-bus";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import { extractAxHwpDocument, fillAxHwpxFromMarkdown } from "./ax-hwp";
@@ -86,7 +92,7 @@ export interface AxDocEntry {
 }
 
 export interface AxWorkspaceChangedEvent {
-	scope: "schedule" | "docs" | "vibe" | "agents";
+	scope: "schedule" | "docs" | "vibe" | "agents" | "work" | "decisions" | "notes";
 	path: string;
 	action: "upsert" | "delete" | "write" | "upload";
 	timestamp: string;
@@ -177,25 +183,65 @@ export function notifyAxWorkspaceChanged(
 export function subscribeAxWorkspaceChanges(
 	handler: (event: AxWorkspaceChangedEvent) => void,
 ): () => void {
-	if (typeof BroadcastChannel === "undefined") {
-		return () => {};
-	}
-	let channel: BroadcastChannel | null = null;
-	try {
-		channel = new BroadcastChannel(AX_SYNC_CHANNEL_NAME);
-		channel.onmessage = (msg: MessageEvent<AxWorkspaceChangedEvent>) => {
-			if (msg.data && typeof msg.data === "object") {
-				handler(msg.data);
-			}
-		};
-	} catch {
-		return () => {};
-	}
-	return () => {
+	if (typeof BroadcastChannel !== "undefined") {
+		let channel: BroadcastChannel | null = null;
 		try {
-			channel?.close();
+			channel = new BroadcastChannel(AX_SYNC_CHANNEL_NAME);
+			channel.onmessage = (msg: MessageEvent<AxWorkspaceChangedEvent>) => {
+				if (msg.data && typeof msg.data === "object") {
+					handler(msg.data);
+				}
+			};
+			return () => {
+				try {
+					channel?.close();
+				} catch {
+					// ignore
+				}
+			};
 		} catch {
-			// ignore
+			// fall through to in-process event bus
+		}
+	}
+
+	let callbackId: number | null = null;
+	let eventId: number | null = null;
+	try {
+		callbackId = registerCallback((raw: unknown) => {
+			const payload =
+				raw && typeof raw === "object" && "payload" in raw
+					? (raw as { payload?: unknown }).payload
+					: raw;
+			if (payload && typeof payload === "object") {
+				handler(payload as AxWorkspaceChangedEvent);
+			}
+		});
+		eventId = handleEventListen({
+			event: AX_WORKSPACE_CHANGED_EVENT,
+			handler: callbackId,
+		});
+	} catch {
+		callbackId = null;
+		eventId = null;
+	}
+
+	return () => {
+		if (eventId !== null) {
+			try {
+				handleEventUnlisten({
+					event: AX_WORKSPACE_CHANGED_EVENT,
+					eventId,
+				});
+			} catch {
+				// ignore
+			}
+		}
+		if (callbackId !== null) {
+			try {
+				unregisterCallback(callbackId);
+			} catch {
+				// ignore
+			}
 		}
 	};
 }

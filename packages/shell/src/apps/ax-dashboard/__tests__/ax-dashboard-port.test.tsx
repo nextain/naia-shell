@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -248,7 +248,7 @@ describe("@naia-adk/dashboard 4-tab OPFS port", () => {
 			// Switch to preview mode and simulate text selection
 			fireEvent.click(screen.getByRole("button", { name: "미리보기" }));
 			const preview = await screen.findByTestId("ax-doc-markdown");
-			const paragraph = screen.getByText(/이 문장을 나이아에게 다듬어 달라고 요청합니다/);
+			const paragraph = within(preview).getByText(/이 문장을 나이아에게 다듬어 달라고 요청합니다/);
 
 			const fakeRange = {
 				commonAncestorContainer: paragraph,
