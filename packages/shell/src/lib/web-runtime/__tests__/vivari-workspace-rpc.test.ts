@@ -165,4 +165,35 @@ describe("Vivari workspace stdout dispatch", () => {
 		});
 		expect(fs.snapshot()).toEqual({});
 	});
+
+	it("drops an approved write if its guest closes while it waits for the shared lock", async () => {
+		const fs = createMemoryWebFs();
+		const controller = new AbortController();
+		const dispatch = createVivariWorkspaceDispatcher({
+			fs,
+			signal: controller.signal,
+			authorizeWrite: async () => true,
+			withLock: async (_name, job) => {
+				controller.abort();
+				return job();
+			},
+		});
+		await expect(
+			dispatch({
+				method: "guest/workspace",
+				params: {
+					id: "workspace-1",
+					request: {
+						operation: "write",
+						path: "/workspace/docs/a.md",
+						text: "x",
+					},
+				},
+			}),
+		).resolves.toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-1", error: "vivari_workspace_write_denied" },
+		});
+		expect(fs.snapshot()).toEqual({});
+	});
 });
