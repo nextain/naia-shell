@@ -1,0 +1,396 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import {
+	type CodexAppServerLike,
+	type VivariGuestLike,
+	bindVivariCodexAuthLifecycle,
+	createVivariCodexEngine,
+	createVivariGuestExecutor,
+} from "../vivari-codex-engine";
+import { createMemoryWebFs } from "../web-fs";
+import { createVivariMountHost } from "../vivari-mount";
+
+type Event = { method: string; params: Record<string, unknown> };
+
+function makeAppServer() {
+	const requests: { method: string; params?: Record<string, unknown> }[] = [];
+	let handler: ((event: Event) => void) | null = null;
+	let disposed = false;
+	let sessionOptions: unknown = null;
+	let executor: ((json: string) => Promise<string>) | null = null;
+	const server: CodexAppServerLike = {
+		async request(req) {
+			requests.push(req);
+			if (req.method === "thread/start") return { thread: { id: "th1" } };
+			if (req.method === "turn/start") return { turn: { id: "tu1" } };
+			return {};
+		},
+		setEventHandler(fn) {
+			handler = fn as (event: Event) => void;
+		},
+		setSessionOptions(options) {
+			sessionOptions = options;
+		},
+		set_code_executor(fn) {
+			executor = fn;
+		},
+		free() {
+			disposed = true;
+		},
+	};
+	return {
+		server,
+		requests,
+		emit: (event: Event) => handler?.(event),
+		get disposed() {
+			return disposed;
+		},
+		get sessionOptions() {
+			return sessionOptions;
+		},
+		get executor() {
+			return executor;
+		},
+	};
+}
+
+function chatLine(requestId: string, text = "hello"): string {
+	return JSON.stringify({
+		type: "chat_request",
+		requestId,
+		messages: [
+			{ role: "assistant", content: "old" },
+			{ role: "user", content: text },
+		],
+	});
+}
+
+function setup(opts: { session?: { token: string; expiresAt?: number } | null } = {}) {
+	const app = makeAppServer();
+	const emitted: Record<string, unknown>[] = [];
+	const tokens: string[] = [];
+	let session: { token: string; expiresAt?: number } | null =
+		opts.session === undefined ? { token: "tok-1", expiresAt: 10_000 } : opts.session;
+	const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
+	let nowMs = 1_000;
+	const engine = createVivariCodexEngine({
+		origin: "test-double",
+		createAppServer: (token) => {
+			tokens.push(token);
+			return app.server;
+		},
+		getSession: () => session,
+		emit: (_event, payload) => void emitted.push(JSON.parse(payload)),
+		now: () => nowMs,
+		setTimer: (fn, ms) => {
+			const timer = { fn, ms, cleared: false };
+			timers.push(timer);
+			return timer;
+		},
+		clearTimer: (handle) => {
+			(handle as { cleared: boolean }).cleared = true;
+		},
+	});
+	return {
+		app,
+		emitted,
+		tokens,
+		timers,
+		engine,
+		setSession: (next: typeof session) => {
+			session = next;
+		},
+		setNow: (ms: number) => {
+			nowMs = ms;
+		},
+	};
+}
+
+async function flush(): Promise<void> {
+	for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+describe("vivari codex engine adapter", () => {
+	it("runs thread/start + turn/start and maps core events to shell chunks", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r1", "what is 1+1"));
+		await flush();
+		expect(ctx.app.requests.map((r) => r.method)).toEqual([
+			"thread/start",
+			"turn/start",
+		]);
+		expect(ctx.app.requests[1]?.params).toMatchObject({
+			threadId: "th1",
+			input: [{ type: "text", text: "what is 1+1" }],
+		});
+		ctx.app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "two" },
+		});
+		ctx.app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+		expect(ctx.emitted).toEqual([
+			{ type: "text", requestId: "r1", text: "two" },
+			{
+				type: "finish",
+				requestId: "r1",
+				engine: "vivari-codex",
+				origin: "test-double",
+			},
+		]);
+	});
+
+	it("labels the evidence origin so a mock turn is never reported as real", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r1"));
+		await flush();
+		ctx.app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+		const finish = ctx.emitted.find((chunk) => chunk.type === "finish");
+		expect(finish?.origin).toBe("test-double");
+		expect(finish?.origin).not.toBe("wasm");
+	});
+
+	it("requires a login session and never starts the engine without one", async () => {
+		const ctx = setup({ session: null });
+		ctx.engine.sendLine(chatLine("r2"));
+		await flush();
+		expect(ctx.tokens).toEqual([]);
+		expect(ctx.emitted).toEqual([
+			expect.objectContaining({
+				type: "error",
+				requestId: "r2",
+				code: "vivari_codex_login_required",
+			}),
+		]);
+	});
+
+	it("hands the login session token to the engine and never echoes it", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r3"));
+		await flush();
+		ctx.app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "ok" },
+		});
+		expect(ctx.tokens).toEqual(["tok-1"]);
+		expect(JSON.stringify(ctx.emitted)).not.toContain("tok-1");
+		expect(JSON.stringify(ctx.app.sessionOptions)).not.toContain("tok-1");
+	});
+
+	it("scopes the session to the mounted workspace instructions", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r4"));
+		await flush();
+		const options = ctx.app.sessionOptions as {
+			cwd: string;
+			instructions: { developer: string };
+		};
+		expect(options.cwd).toBe("/workspace");
+		expect(options.instructions.developer).toContain("/workspace/docs");
+		expect(options.instructions.developer).toContain("/workspace/vibe");
+	});
+
+	it("cancel_stream interrupts the turn and drops later events", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r5"));
+		await flush();
+		ctx.engine.sendLine(JSON.stringify({ type: "cancel_stream", requestId: "r5" }));
+		await flush();
+		expect(ctx.app.requests.at(-1)).toMatchObject({
+			method: "turn/interrupt",
+			params: { threadId: "th1", turnId: "tu1" },
+		});
+		ctx.app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "late" },
+		});
+		ctx.app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "interrupted" } },
+		});
+		expect(ctx.emitted.filter((chunk) => chunk.type === "text")).toEqual([]);
+		expect(ctx.emitted.filter((chunk) => chunk.type === "finish")).toEqual([]);
+		expect(ctx.engine.activeRequestIds()).toEqual([]);
+	});
+
+	it("stops the turn when the login session expires", async () => {
+		const ctx = setup({ session: { token: "tok-1", expiresAt: 5_000 } });
+		ctx.engine.sendLine(chatLine("r6"));
+		await flush();
+		const timer = ctx.timers.find((t) => !t.cleared);
+		expect(timer?.ms).toBe(4_000);
+		timer?.fn();
+		await flush();
+		expect(ctx.app.requests.at(-1)?.method).toBe("turn/interrupt");
+		expect(ctx.emitted.at(-1)).toMatchObject({
+			type: "error",
+			requestId: "r6",
+			code: "vivari_codex_session_expired",
+		});
+		expect(ctx.app.disposed).toBe(true);
+		expect(ctx.engine.activeRequestIds()).toEqual([]);
+	});
+
+	it("refuses a turn whose session already expired", async () => {
+		const ctx = setup({ session: { token: "tok-1", expiresAt: 900 } });
+		ctx.engine.sendLine(chatLine("r7"));
+		await flush();
+		expect(ctx.tokens).toEqual([]);
+		expect(ctx.emitted[0]).toMatchObject({
+			type: "error",
+			code: "vivari_codex_session_expired",
+		});
+	});
+
+	it("logout stops the running turn and disposes the engine", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r8"));
+		await flush();
+		ctx.setSession(null);
+		ctx.engine.handleAuthChanged();
+		await flush();
+		expect(ctx.app.requests.at(-1)?.method).toBe("turn/interrupt");
+		expect(ctx.emitted.at(-1)).toMatchObject({
+			type: "error",
+			requestId: "r8",
+			code: "vivari_codex_logged_out",
+		});
+		expect(ctx.app.disposed).toBe(true);
+		ctx.app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "after logout" },
+		});
+		expect(JSON.stringify(ctx.emitted)).not.toContain("after logout");
+	});
+
+	it("keeps the turn running when the auth event shows the same session", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r9"));
+		await flush();
+		ctx.engine.handleAuthChanged();
+		await flush();
+		expect(ctx.app.disposed).toBe(false);
+		expect(ctx.engine.activeRequestIds()).toEqual(["r9"]);
+	});
+
+	it("binds to the web auth-changed event so logout reaches the engine", async () => {
+		const ctx = setup();
+		const unbind = bindVivariCodexAuthLifecycle(ctx.engine, window);
+		ctx.engine.sendLine(chatLine("r10"));
+		await flush();
+		ctx.setSession(null);
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await flush();
+		expect(ctx.emitted.at(-1)).toMatchObject({
+			code: "vivari_codex_logged_out",
+		});
+		unbind();
+	});
+
+	it("surfaces a failed turn as an error chunk, not as direct chat", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r11"));
+		await flush();
+		ctx.app.emit({
+			method: "turn/completed",
+			params: {
+				threadId: "th1",
+				turn: { id: "tu1", status: "failed", error: { message: "boom" } },
+			},
+		});
+		expect(ctx.emitted.at(-1)).toMatchObject({
+			type: "error",
+			requestId: "r11",
+			message: expect.stringContaining("boom"),
+		});
+	});
+
+	it("rejects a second concurrent turn", async () => {
+		const ctx = setup();
+		ctx.engine.sendLine(chatLine("r12"));
+		await flush();
+		ctx.engine.sendLine(chatLine("r13"));
+		await flush();
+		expect(ctx.emitted.at(-1)).toMatchObject({
+			type: "error",
+			requestId: "r13",
+			code: "vivari_codex_busy",
+		});
+	});
+});
+
+function makeGuest() {
+	const files = new Map<string, string>();
+	const spawned: { file: string; source: string | undefined }[] = [];
+	const guest: VivariGuestLike = {
+		async writeFile(path, data) {
+			files.set(path, data);
+		},
+		async spawnNode(file) {
+			spawned.push({ file, source: files.get(file) });
+			return { exitCode: 0, stdout: "42\n", stderr: "" };
+		},
+	};
+	return { guest, files, spawned };
+}
+
+describe("vivari guest code executor", () => {
+	it("writes the code-mode source to a guest scratch file and spawns node on it", async () => {
+		const { guest, spawned } = makeGuest();
+		const executor = createVivariGuestExecutor({ guest });
+		const out = JSON.parse(
+			await executor(JSON.stringify({ source: "console.log(42)", stored_values: {}, enabled_tools: [] })),
+		);
+		expect(out.output).toBe("42\n");
+		expect(spawned).toHaveLength(1);
+		expect(spawned[0]?.file).toMatch(/^\/tmp\/codex-run-[\w-]+\.js$/);
+		expect(spawned[0]?.source).toContain("console.log(42)");
+	});
+
+	it("reports a non-zero exit as error_text", async () => {
+		const { guest } = makeGuest();
+		guest.spawnNode = async () => ({ exitCode: 1, stdout: "", stderr: "bad" });
+		const executor = createVivariGuestExecutor({ guest });
+		const out = JSON.parse(
+			await executor(JSON.stringify({ source: "x", stored_values: {}, enabled_tools: [] })),
+		);
+		expect(out.error_text).toContain("bad");
+	});
+
+	it("rejects malformed executor input instead of running it", async () => {
+		const { guest, spawned } = makeGuest();
+		const executor = createVivariGuestExecutor({ guest });
+		await expect(executor("not json")).rejects.toThrow(/vivari_executor_invalid/);
+		await expect(executor(JSON.stringify({ source: 5 }))).rejects.toThrow(
+			/vivari_executor_invalid/,
+		);
+		expect(spawned).toEqual([]);
+	});
+
+	it("is not offered as a shell command channel to the chat caller", async () => {
+		const { guest, spawned } = makeGuest();
+		const ctx = setup();
+		ctx.engine.sendLine(
+			JSON.stringify({ type: "exec_command", requestId: "x1", command: "ls" }),
+		);
+		await flush();
+		expect(spawned).toEqual([]);
+		expect(ctx.app.requests).toEqual([]);
+		void guest;
+	});
+
+	it("exposes the mount host to the guest only through the contract", async () => {
+		const fs = createMemoryWebFs();
+		const host = createVivariMountHost({ fs });
+		await host.write("/workspace/docs/n.md", "shared");
+		expect(await fs.readText("naia-adk/work/docs/n.md")).toBe("shared");
+		await expect(host.read("/workspace/../ax/x")).rejects.toThrow(
+			/vivari_mount_denied/,
+		);
+	});
+});

@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getAgentBridge, setAgentBridgeForTests } from "../agent-bridge";
+import {
+	createWebChatEngineRouter,
+	getWebChatEngine,
+	setVivariCodexBridge,
+	setWebChatEngine,
+} from "../web-engine-select";
+
+function chatLine(requestId: string): string {
+	return JSON.stringify({
+		type: "chat_request",
+		requestId,
+		messages: [{ role: "user", content: "hi" }],
+	});
+}
+
+function makeBridge() {
+	const lines: string[] = [];
+	return { lines, sendLine: (line: string) => void lines.push(line) };
+}
+
+describe("web chat engine selection", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		setAgentBridgeForTests(null);
+		setVivariCodexBridge(null);
+	});
+	afterEach(() => {
+		localStorage.clear();
+		setVivariCodexBridge(null);
+	});
+
+	it("defaults to the direct engine and persists a selection", () => {
+		expect(getWebChatEngine()).toBe("direct");
+		setWebChatEngine("vivari-codex");
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		setWebChatEngine("direct");
+		expect(getWebChatEngine()).toBe("direct");
+	});
+
+	it("ignores unknown engine ids", () => {
+		localStorage.setItem("naia-web-chat-engine", "bogus");
+		expect(getWebChatEngine()).toBe("direct");
+	});
+
+	it("routes chat to the selected vivari engine and not to direct chat", () => {
+		const direct = makeBridge();
+		const vivari = makeBridge();
+		const emitted: string[] = [];
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => vivari,
+			getEngine: () => "vivari-codex",
+			emit: (_event, payload) => void emitted.push(payload),
+		});
+		router.sendLine(chatLine("r1"));
+		expect(vivari.lines).toEqual([chatLine("r1")]);
+		expect(direct.lines).toEqual([]);
+		expect(emitted).toEqual([]);
+	});
+
+	it("never falls back to direct chat when the vivari engine is unavailable", () => {
+		const direct = makeBridge();
+		const emitted: string[] = [];
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => null,
+			getEngine: () => "vivari-codex",
+			emit: (_event, payload) => void emitted.push(payload),
+		});
+		router.sendLine(chatLine("r2"));
+		expect(direct.lines).toEqual([]);
+		const chunk = JSON.parse(emitted[0] ?? "{}");
+		expect(chunk).toMatchObject({
+			type: "error",
+			requestId: "r2",
+			code: "vivari_codex_unavailable",
+		});
+	});
+
+	it("keeps direct engine behaviour when direct is selected", () => {
+		const direct = makeBridge();
+		const vivari = makeBridge();
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => vivari,
+			getEngine: () => "direct",
+			emit: () => {},
+		});
+		router.sendLine(chatLine("r3"));
+		expect(direct.lines).toEqual([chatLine("r3")]);
+		expect(vivari.lines).toEqual([]);
+	});
+
+	it("sends cancel to the engine that took the request even after a switch", () => {
+		const direct = makeBridge();
+		const vivari = makeBridge();
+		let engine: "direct" | "vivari-codex" = "vivari-codex";
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => vivari,
+			getEngine: () => engine,
+			emit: () => {},
+		});
+		router.sendLine(chatLine("r4"));
+		engine = "direct";
+		const cancel = JSON.stringify({ type: "cancel_stream", requestId: "r4" });
+		router.sendLine(cancel);
+		expect(vivari.lines).toEqual([chatLine("r4"), cancel]);
+		expect(direct.lines).toEqual([]);
+	});
+
+	it("keeps non-chat control lines on the direct bridge", () => {
+		const direct = makeBridge();
+		const vivari = makeBridge();
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => vivari,
+			getEngine: () => "vivari-codex",
+			emit: () => {},
+		});
+		const line = JSON.stringify({
+			type: "configure_speech_profile",
+			requestId: "s1",
+		});
+		router.sendLine(line);
+		expect(direct.lines).toEqual([line]);
+		expect(vivari.lines).toEqual([]);
+	});
+
+	it("is the bridge the normal product entry path (getAgentBridge) uses", () => {
+		const vivari = makeBridge();
+		setVivariCodexBridge(vivari);
+		setWebChatEngine("vivari-codex");
+		getAgentBridge().sendLine(chatLine("r5"));
+		expect(vivari.lines).toEqual([chatLine("r5")]);
+	});
+});
