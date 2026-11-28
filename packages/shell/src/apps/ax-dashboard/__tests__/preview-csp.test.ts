@@ -33,4 +33,26 @@ describe("preview-csp (lesson preview isolation)", () => {
 		);
 		expect(out).toContain("<h1>hello</h1>");
 	});
+
+	it("does not mistake a body header element for the head element", () => {
+		const out = injectPreviewCsp(
+			"<html><body><header><h1>t</h1></header><p>x</p></body></html>",
+		);
+		expect(out).toContain("<head>");
+		const headIndex = out.toLowerCase().indexOf("<head>");
+		const headerIndex = out.toLowerCase().indexOf("<header>");
+		const metaIndex = out.indexOf("Content-Security-Policy");
+		expect(metaIndex).toBeGreaterThan(headIndex);
+		expect(metaIndex).toBeLessThan(headerIndex);
+	});
+
+	it("injects after a head tag with attributes", () => {
+		const out = injectPreviewCsp(
+			'<html><head profile="x"><title>t</title></head><body></body></html>',
+		);
+		const headIndex = out.toLowerCase().indexOf("<head");
+		const metaIndex = out.indexOf("Content-Security-Policy");
+		expect(metaIndex).toBeGreaterThan(headIndex);
+		expect(out).toContain("<title>t</title>");
+	});
 });

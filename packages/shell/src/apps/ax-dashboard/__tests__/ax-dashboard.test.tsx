@@ -213,6 +213,87 @@ describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
 		);
 	});
 
+	it("ignores a late read from a previously selected file", async () => {
+		await writeAxDoc(`${AX_VIBE_DIR}/a.html`, "<h1>A</h1>", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B</h1>", fs);
+		const createObjectURL = vi.fn(() => "blob:ax-race-test");
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = createObjectURL;
+		URL.revokeObjectURL = vi.fn();
+		const realReadBytes = fs.readBytes.bind(fs);
+		let releaseA!: () => void;
+		const gateA = new Promise<Uint8Array>((resolve) => {
+			releaseA = () => resolve(realReadBytes(`${AX_VIBE_DIR}/a.html`));
+		});
+		const readSpy = vi
+			.spyOn(fs, "readBytes")
+			.mockImplementationOnce((path, ...rest) =>
+				String(path).endsWith("/a.html")
+					? gateA
+					: realReadBytes(path, ...rest),
+			);
+		try {
+			render(<AxDashboardApp naia={bridge} />);
+			fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("ax-vibe-item-a.html"),
+				).toBeInTheDocument();
+			});
+			fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
+			await waitFor(() => {
+				expect(readSpy).toHaveBeenCalledTimes(1);
+			});
+			fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
+			const editor = await waitForEditorValue("<h1>B</h1>");
+			releaseA();
+			await waitFor(() => {
+				expect(readSpy).toHaveBeenCalled();
+			});
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(editor).toHaveValue("<h1>B</h1>");
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+		}
+	});
+
+	it("keeps text typed while the selected file is still loading", async () => {
+		await writeAxDoc(`${AX_VIBE_DIR}/slow.html`, "<h1>slow</h1>", fs);
+		const realReadBytes = fs.readBytes.bind(fs);
+		let releaseRead!: () => void;
+		const gate = new Promise<Uint8Array>((resolve) => {
+			releaseRead = () => resolve(realReadBytes(`${AX_VIBE_DIR}/slow.html`));
+		});
+		vi.spyOn(fs, "readBytes").mockImplementationOnce(() => gate);
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("ax-vibe-item-slow.html"),
+			).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByTestId("ax-vibe-item-slow.html"));
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		fireEvent.change(editor, { target: { value: "<h1>typed</h1>" } });
+		releaseRead();
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "저장 *" })).toBeInTheDocument();
+		});
+		expect(editor).toHaveValue("<h1>typed</h1>");
+	});
+
+	async function waitForEditorValue(value: string) {
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue(value);
+		});
+		return editor as HTMLTextAreaElement;
+	}
+
 	it("shows a failure notice, keeps the draft, and succeeds on retry", async () => {
 		const editor = await openVibeEditor("<h1>v1</h1>");
 		vi.spyOn(fs, "writeBytes").mockRejectedValueOnce(

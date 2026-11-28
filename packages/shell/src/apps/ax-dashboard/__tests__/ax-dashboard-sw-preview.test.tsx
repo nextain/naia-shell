@@ -11,13 +11,19 @@ import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/we
 import AxDashboardApp from "../AxDashboardApp";
 import { AX_VIBE_DIR, writeAxDoc } from "../ax-store";
 
+const previewSwMocks = vi.hoisted(() => ({
+	putPreviewDoc: vi.fn(async () => true),
+	putPreviewDocResult: vi.fn(async () => ({ ok: true as const })),
+	deletePreviewDoc: vi.fn(async () => {}),
+	onPreviewWorkerChange: vi.fn(() => () => {}),
+}));
+
 vi.mock("../preview-sw", async (importOriginal) => {
 	const mod = await importOriginal<typeof import("../preview-sw")>();
 	return {
 		...mod,
 		shouldUseServiceWorkerPreview: () => true,
-		putPreviewDoc: vi.fn(async () => true),
-		deletePreviewDoc: vi.fn(async () => {}),
+		...previewSwMocks,
 	};
 });
 
@@ -43,12 +49,17 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	beforeEach(() => {
 		fs = createMemoryWebFs();
 		setWebFsForTests(fs);
+		previewSwMocks.putPreviewDoc.mockResolvedValue(true);
+		previewSwMocks.putPreviewDocResult.mockResolvedValue({ ok: true });
+		previewSwMocks.deletePreviewDoc.mockResolvedValue(undefined);
+		previewSwMocks.onPreviewWorkerChange.mockReturnValue(() => {});
 	});
 
 	afterEach(() => {
 		cleanup();
 		setWebFsForTests(null);
 		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 	});
 
 	it("loads the preview from the SW route in web builds", async () => {
@@ -73,5 +84,86 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			"allow-scripts allow-same-origin",
 		);
 		expect(iframe).not.toHaveAttribute("srcdoc");
+	});
+
+	it("shows a retry action instead of a silent blocked frame when handoff fails", async () => {
+		previewSwMocks.putPreviewDocResult.mockResolvedValue({
+			ok: false,
+			reason: "ack-timeout",
+		});
+		await writeAxDoc(`${AX_VIBE_DIR}/fail.html`, "<h1>fail</h1>", fs);
+		render(<AxDashboardApp naia={new SpyBridge()} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-item-fail.html")).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByTestId("ax-vibe-item-fail.html"));
+		const retry = await screen.findByRole("button", { name: "다시 열기" });
+		expect(
+			screen.getByTestId("ax-preview-error"),
+		).toBeInTheDocument();
+		expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(1);
+		previewSwMocks.putPreviewDocResult.mockResolvedValue({ ok: true });
+		fireEvent.click(retry);
+		await waitFor(() => {
+			const iframe = screen.getByTestId("ax-vibe-iframe");
+			expect(iframe.getAttribute("src") ?? "").toMatch(/__ax_preview\//);
+		});
+		expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(2);
+	});
+
+	it("re-delivers the document when the worker is replaced", async () => {
+		let onChange: (() => void) | null = null;
+		previewSwMocks.onPreviewWorkerChange.mockImplementation((fn: () => void) => {
+			onChange = fn;
+			return () => {
+				onChange = null;
+			};
+		});
+		await writeAxDoc(`${AX_VIBE_DIR}/swap.html`, "<h1>swap</h1>", fs);
+		render(<AxDashboardApp naia={new SpyBridge()} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-item-swap.html")).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByTestId("ax-vibe-item-swap.html"));
+		await waitFor(() => {
+			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(1);
+		});
+		onChange?.();
+		await waitFor(() => {
+			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	it("uses srcdoc instead of blob on the Tauri desktop host", async () => {
+		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => {} });
+		const createObjectURL = vi.fn(() => "blob:ax-tauri-test");
+		const origCreateObjectURL = URL.createObjectURL;
+		URL.createObjectURL = createObjectURL;
+		try {
+			await writeAxDoc(`${AX_VIBE_DIR}/desk.html`, "<h1>desk</h1>", fs);
+			render(<AxDashboardApp naia={new SpyBridge()} />);
+			fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("ax-vibe-item-desk.html"),
+				).toBeInTheDocument();
+			});
+			fireEvent.click(screen.getByTestId("ax-vibe-item-desk.html"));
+			await waitFor(() => {
+				expect(screen.getByTestId("ax-vibe-iframe")).toHaveAttribute(
+					"srcdoc",
+				);
+			});
+			const iframe = screen.getByTestId("ax-vibe-iframe");
+			expect(iframe).not.toHaveAttribute("src");
+			expect(createObjectURL).not.toHaveBeenCalled();
+			expect(iframe.getAttribute("srcdoc") ?? "").toContain(
+				"Content-Security-Policy",
+			);
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+		}
 	});
 });
