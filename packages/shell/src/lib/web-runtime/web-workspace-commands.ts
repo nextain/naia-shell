@@ -19,6 +19,10 @@ export const INITIAL_WEB_WORKSPACE_CONFIG = {
 	provider: "nextain",
 	model: getDefaultLlmModel("nextain"),
 	webAutoDefaultModel: true,
+	llmRoles: {
+		main: { provider: "nextain", model: getDefaultLlmModel("nextain"), thinkingLevel: "high" },
+		sub: { provider: "nextain", model: getDefaultLlmModel("nextain"), thinkingLevel: "low" },
+	},
 	agentName: "Naia",
 	speechStyle: "casual",
 	persona: "You are Naia, an AI companion. Speak casually and warmly.",
