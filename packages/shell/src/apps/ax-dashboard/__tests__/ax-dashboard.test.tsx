@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -9,7 +9,13 @@ import {
 } from "../../../lib/app-registry";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
-import { formatLocalDateTime, upsertScheduleItem } from "../ax-store";
+import {
+	AX_VIBE_DIR,
+	formatLocalDateTime,
+	readAxDoc,
+	upsertScheduleItem,
+	writeAxDoc,
+} from "../ax-store";
 
 class SpyBridge extends NoopContextBridge {
 	contexts: AppContext[] = [];
@@ -38,6 +44,7 @@ describe("AxDashboardApp UI", () => {
 	});
 
 	afterEach(() => {
+		cleanup();
 		setWebFsForTests(null);
 		vi.restoreAllMocks();
 	});
@@ -110,5 +117,118 @@ describe("AxDashboardApp UI", () => {
 		expect(bridge.contexts.some((c) => c.type === "ax-dashboard")).toBe(true);
 		expect(bridge.handlers.has("skill_ax_schedule_list")).toBe(true);
 		expect(bridge.handlers.has("skill_ax_doc_write")).toBe(true);
+	});
+});
+
+describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+	let bridge: SpyBridge;
+
+	const swallowRejection = (e: Event) => e.preventDefault();
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		bridge = new SpyBridge();
+		window.addEventListener("unhandledrejection", swallowRejection);
+	});
+
+	afterEach(() => {
+		window.removeEventListener("unhandledrejection", swallowRejection);
+		cleanup();
+		setWebFsForTests(null);
+		vi.restoreAllMocks();
+	});
+
+	async function openVibePanel(seedHtml: string) {
+		await writeAxDoc(`${AX_VIBE_DIR}/race.html`, seedHtml, fs);
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("ax-vibe-item-race.html"),
+			).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByTestId("ax-vibe-item-race.html"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-iframe")).toBeInTheDocument();
+		});
+	}
+
+	async function openVibeEditor(seedHtml: string) {
+		await openVibePanel(seedHtml);
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue(seedHtml);
+		});
+		return editor as HTMLTextAreaElement;
+	}
+
+	it("renders the preview through an isolated blob URL instead of srcDoc", async () => {
+		const createObjectURL = vi.fn(() => "blob:ax-isolation-test");
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = createObjectURL;
+		URL.revokeObjectURL = vi.fn();
+		try {
+			await openVibePanel("<h1>v1</h1>");
+			expect(createObjectURL).toHaveBeenCalled();
+			const iframe = screen.getByTestId("ax-vibe-iframe");
+			expect(iframe).toHaveAttribute("src", "blob:ax-isolation-test");
+			expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+			expect(iframe).not.toHaveAttribute("srcdoc");
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+		}
+	});
+
+	it("keeps edits typed during save instead of overwriting them with the stale read", async () => {
+		const editor = await openVibeEditor("<h1>v1</h1>");
+		const realWriteBytes = fs.writeBytes.bind(fs);
+		let releaseWrite!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseWrite = resolve;
+		});
+		const writeSpy = vi
+			.spyOn(fs, "writeBytes")
+			.mockImplementationOnce((path, data) =>
+				gate.then(() => realWriteBytes(path, data)),
+			);
+		fireEvent.change(editor, { target: { value: "<h1>v2-saving</h1>" } });
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+		await waitFor(() => {
+			expect(writeSpy).toHaveBeenCalledTimes(1);
+		});
+		// Type more while the first save is still in flight.
+		fireEvent.change(editor, { target: { value: "<h1>v3-newer</h1>" } });
+		releaseWrite();
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "저장 *" })).toBeInTheDocument();
+		});
+		expect(editor).toHaveValue("<h1>v3-newer</h1>");
+		expect(await readAxDoc(`${AX_VIBE_DIR}/race.html`, fs)).toBe(
+			"<h1>v2-saving</h1>",
+		);
+	});
+
+	it("shows a failure notice, keeps the draft, and succeeds on retry", async () => {
+		const editor = await openVibeEditor("<h1>v1</h1>");
+		vi.spyOn(fs, "writeBytes").mockRejectedValueOnce(
+			new Error("OPFS quota exceeded (test)"),
+		);
+		fireEvent.change(editor, { target: { value: "<h1>v2</h1>" } });
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+		await waitFor(() => {
+			expect(screen.getByText(/저장 실패/)).toBeInTheDocument();
+		});
+		expect(editor).toHaveValue("<h1>v2</h1>");
+		expect(await readAxDoc(`${AX_VIBE_DIR}/race.html`, fs)).toBe("<h1>v1</h1>");
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "저장됨" })).toBeInTheDocument();
+		});
+		expect(await readAxDoc(`${AX_VIBE_DIR}/race.html`, fs)).toBe("<h1>v2</h1>");
 	});
 });
