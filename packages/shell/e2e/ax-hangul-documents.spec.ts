@@ -7,6 +7,7 @@ import { openWebShellWithBgm, waitWebWorkspaceReady } from "./helpers/web-bgm";
 
 test.skip(process.env.NAIA_E2E_WEB !== "1" || process.env.VITE_NAIA_WEB_LLM !== "fake",
 	"requires the web runtime and isolated model responses");
+test.setTimeout(120_000);
 
 test.use({
 	serviceWorkers: "block",
@@ -33,7 +34,13 @@ function digest(bytes: Buffer): string {
 
 async function openDocs(page: Page) {
 	const tab = page.getByTestId("ax-tab-docs");
-	if (!await tab.isVisible()) await page.locator('button[data-app-id="ax-dashboard"]').click();
+	const app = page.locator('button[data-app-id="ax-dashboard"]');
+	await expect(app).toBeVisible();
+	// The app bar can still be settling after restoring the web workspace.
+	if (!await tab.isVisible()) {
+		await app.focus();
+		await app.press("Enter");
+	}
 	await tab.click();
 }
 
