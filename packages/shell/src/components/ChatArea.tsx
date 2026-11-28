@@ -2741,6 +2741,7 @@ export function ChatArea({
 		const fromInput = overrideText === undefined;
 		if (
 			isWebMode() &&
+			fromInput &&
 			!installedAppTurn &&
 			!isKioskAutoRetry &&
 			!fromQueue &&
@@ -3925,7 +3926,16 @@ export function ChatArea({
 						);
 					}
 					return runTool();
-				});
+				})
+				.catch(() =>
+					sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						"ax_doc_write_denied:approval_error",
+						false,
+						req.activityId,
+					),
+				);
 			return;
 		}
 		void runTool();
@@ -4158,6 +4168,13 @@ export function ChatArea({
 								return;
 							}
 							sendApprovalResponse(chunk.requestId, chunk.toolCallId, "once");
+						})
+						.catch(() => {
+							sendApprovalResponse(
+								chunk.requestId,
+								chunk.toolCallId,
+								"reject",
+							);
 						});
 				} else if (
 					chunk.toolName !== VIVARI_WORKSPACE_WRITE_TOOL &&
@@ -4310,6 +4327,13 @@ export function ChatArea({
 								chunk.requestId,
 								chunk.toolCallId,
 								verified.valid ? "once" : "reject",
+							);
+						})
+						.catch(() => {
+							sendApprovalResponse(
+								chunk.requestId,
+								chunk.toolCallId,
+								"reject",
 							);
 						});
 				} else {
