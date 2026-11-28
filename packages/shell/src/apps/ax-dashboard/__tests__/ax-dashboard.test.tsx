@@ -10,7 +10,7 @@ import {
 } from "../../../lib/app-registry";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
-import { formatLocalDateTime, readAxFileBytes, uploadAxFile, upsertScheduleItem } from "../ax-store";
+import { formatLocalDateTime, readAxDoc, readAxFileBytes, uploadAxFile, upsertScheduleItem } from "../ax-store";
 
 class SpyBridge extends NoopContextBridge {
 	contexts: AppContext[] = [];
@@ -172,6 +172,81 @@ describe("AxDashboardApp UI", () => {
 				finishRefresh();
 			});
 		}
+	});
+
+	it.each(["same", "other", "reselected"] as const)(
+		"preserves a newer edit when an earlier save completes (%s document)",
+		async (selection) => {
+			const first = await uploadAxFile("승인본.md", "# 저장된 승인본", "docs", undefined, fs);
+			const other = await uploadAxFile("別の文書.md", "# 다른 문서", "docs", undefined, fs);
+			render(<AxDashboardApp naia={bridge} />);
+			fireEvent.click(screen.getByTestId("ax-tab-docs"));
+			const firstItem = await screen.findByTestId("ax-doc-item-승인본.md");
+			const otherItem = screen.getByTestId("ax-doc-item-別の文書.md");
+			const editor = () => screen.getByRole("textbox", { name: "문서 편집기" });
+			fireEvent.click(firstItem);
+			await waitFor(() => expect(editor()).toHaveValue("# 저장된 승인본"));
+
+			const writeBytes = fs.writeBytes.bind(fs);
+			let release!: () => void;
+			const pending = new Promise<void>((resolve) => { release = resolve; });
+			const write = vi.spyOn(fs, "writeBytes").mockImplementation(async (path, data) => {
+				if (path === `naia-adk/${first.path}`) await pending;
+				await writeBytes(path, data);
+			});
+			try {
+				fireEvent.change(editor(), { target: { value: "# 저장 요청한 승인본" } });
+				fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
+				await waitFor(() => expect(write).toHaveBeenCalledWith(
+					`naia-adk/${first.path}`, "# 저장 요청한 승인본",
+				));
+				expect(await readAxDoc(first.path, fs)).toBe("# 저장된 승인본");
+
+				if (selection !== "same") {
+					fireEvent.click(otherItem);
+					await waitFor(() => expect(editor()).toHaveValue("# 다른 문서"));
+				}
+				if (selection === "reselected") {
+					fireEvent.click(firstItem);
+					await screen.findByRole("textbox", { name: "문서 편집기" });
+				}
+				fireEvent.change(editor(), { target: { value: "# 더 늦은 수정" } });
+
+				await act(async () => { release(); });
+				expect(await readAxDoc(first.path, fs)).toBe("# 저장 요청한 승인본");
+				expect(await readAxDoc(other.path, fs)).toBe("# 다른 문서");
+				expect(editor()).toHaveValue("# 더 늦은 수정");
+				expect(screen.getByRole("button", { name: "저장 *", exact: true })).toBeEnabled();
+			} finally {
+				await act(async () => { release(); });
+			}
+		},
+	);
+
+	it("keeps a failed save editable and can retry after reselecting from an empty search", async () => {
+		const document = await uploadAxFile("재시도.md", "# 저장됨", "docs", undefined, fs);
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-docs"));
+		fireEvent.click(await screen.findByTestId("ax-doc-item-재시도.md"));
+		const editor = await screen.findByRole("textbox", { name: "문서 편집기" });
+		const search = screen.getByRole("searchbox");
+		fireEvent.change(search, { target: { value: "일치하는 문서 없음" } });
+		expect(await screen.findByText("에 문서가 없습니다.")).toBeVisible();
+		fireEvent.change(search, { target: { value: "" } });
+		await screen.findByTestId("ax-doc-item-재시도.md");
+
+		vi.spyOn(fs, "writeBytes").mockRejectedValueOnce(new Error("시험 쓰기 실패"));
+		fireEvent.change(editor, { target: { value: "# 다시 저장할 수정" } });
+		fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
+		expect(await screen.findByText(/문서 저장 실패.*시험 쓰기 실패/)).toBeVisible();
+		expect(await readAxDoc(document.path, fs)).toBe("# 저장됨");
+		fireEvent.click(screen.getByTestId("ax-doc-item-welcome.md"));
+		fireEvent.click(screen.getByTestId("ax-doc-item-재시도.md"));
+		expect(await screen.findByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 다시 저장할 수정");
+
+		fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
+		expect(await screen.findByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+		expect(await readAxDoc(document.path, fs)).toBe("# 다시 저장할 수정");
 	});
 
 	it("reports AX document tool errors through the app bridge", async () => {

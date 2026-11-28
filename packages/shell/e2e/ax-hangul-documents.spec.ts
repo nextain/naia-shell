@@ -62,6 +62,147 @@ async function download(page: Page, fileName: string, path: string) {
 	return readFile(path);
 }
 
+async function uploadMarkdown(page: Page, name: string, markdown: string) {
+	await page.getByTestId("ax-upload-doc-input").setInputFiles({
+		name, mimeType: "text/markdown", buffer: Buffer.from(markdown),
+	});
+	await expect(page.getByTestId(`ax-doc-item-${name}`)).toBeVisible();
+}
+
+async function readStoredMarkdown(page: Page, name: string) {
+	return page.evaluate(async (fileName) => {
+		const root = await navigator.storage.getDirectory();
+		const adk = await root.getDirectoryHandle("naia-adk");
+		const work = await adk.getDirectoryHandle("work");
+		const docs = await work.getDirectoryHandle("docs");
+		return (await (await docs.getFileHandle(fileName)).getFile()).text();
+	}, name);
+}
+
+async function delayMarkdownWrites(page: Page, name: string, count = 1) {
+	// Keep the native OPFS write and delay only its commit.
+	const gate = await page.evaluateHandle(({ name, count }) => {
+		const releases: (() => void)[] = [];
+		const createWritable = FileSystemFileHandle.prototype.createWritable;
+		FileSystemFileHandle.prototype.createWritable = async function (options) {
+			const stream = await createWritable.call(this, options);
+			if (this.name === name) {
+				const close = stream.close.bind(stream);
+				stream.close = async () => {
+					if (releases.length < count) {
+						await new Promise<void>((resolve) => releases.push(resolve));
+					}
+					await close();
+				};
+			}
+			return stream;
+		};
+		return releases;
+	}, { name, count });
+	return {
+		waitFor: (number: number) => expect.poll(() => gate.evaluate((releases) => releases.length)).toBe(number),
+		release: (number: number) => gate.evaluate((releases, index) => releases[index - 1](), number),
+	};
+}
+
+async function openRevisionDocs(page: Page) {
+	await page.context().route(/^https?:\/\/(?!(?:localhost|127\.0\.0\.1)(?::\d+)?\/)/, (route) => route.abort());
+	await openWebShellWithBgm(page, { openBgm: false });
+	await openDocs(page);
+}
+
+test("keeps queued Markdown saves tied to their own document and edits", async ({ page }) => {
+	const name = "승인 공고.md";
+	const other = "別の草稿.md";
+	const initial = "# 승인 전";
+	const firstSave = "# 첫 번째 승인";
+	const secondSave = "# 두 번째 승인";
+	const otherDraft = "# 다른 문서의 미저장 편집";
+	await openRevisionDocs(page);
+	await uploadMarkdown(page, name, initial);
+	await uploadMarkdown(page, other, "# 保存済み");
+	await selectDoc(page, name);
+	const editor = page.getByRole("textbox", { name: "문서 편집기" });
+	const save = page.getByRole("button", { name: "저장 *", exact: true });
+	await expect(editor).toHaveValue(initial);
+	const writes = await delayMarkdownWrites(page, name, 2);
+
+	await editor.fill(firstSave);
+	await save.press("Enter");
+	await writes.waitFor(1);
+	await expect(save).toBeEnabled();
+	expect(await readStoredMarkdown(page, name)).toBe(initial);
+	await editor.fill(secondSave);
+	await editor.press("Control+s");
+	await selectDoc(page, other);
+	await expect(editor).toHaveValue("# 保存済み");
+	await editor.fill(otherDraft);
+
+	await writes.release(1);
+	await writes.waitFor(2);
+	expect(await readStoredMarkdown(page, name)).toBe(firstSave);
+	expect(await readStoredMarkdown(page, other)).toBe("# 保存済み");
+	await expect(editor).toHaveValue(otherDraft);
+	await expect(save).toBeEnabled();
+	await selectDoc(page, name);
+	await expect(editor).toHaveValue(secondSave);
+	await expect(save).toBeEnabled();
+	await writes.release(2);
+	await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+	expect(await readStoredMarkdown(page, name)).toBe(secondSave);
+
+	await page.setViewportSize({ width: 900, height: 800 });
+	await selectDoc(page, other);
+	await expect(editor).toHaveValue(otherDraft);
+	await expect(editor).toBeInViewport();
+	await expect(save).toBeInViewport();
+	await editor.press("Control+s");
+	await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+	expect(await readStoredMarkdown(page, other)).toBe(otherDraft);
+});
+
+for (const action of ["download", "web preview"] as const) {
+	test(`auto-saves the requested Markdown revision for ${action} and keeps later edits`, async ({ page }, info) => {
+		const name = "審査 승인본.md";
+		const initial = "# 저장된 원본";
+		const requested = "# 승인한 마감일";
+		const later = "# 이어서 편집하는 마감일";
+		await openRevisionDocs(page);
+		await uploadMarkdown(page, name, initial);
+		await selectDoc(page, name);
+		const editor = page.getByRole("textbox", { name: "문서 편집기" });
+		await expect(editor).toHaveValue(initial);
+		await editor.fill(requested);
+		const writes = await delayMarkdownWrites(page, name);
+		const transfer = action === "download" ? page.waitForEvent("download") : null;
+		await page.getByTestId(action === "download" ? "ax-doc-download-btn" : "ax-doc-to-web-btn").press("Enter");
+		await writes.waitFor(1);
+		expect(await readStoredMarkdown(page, name)).toBe(initial);
+		await editor.fill(later);
+		await writes.release(1);
+
+		if (transfer) {
+			const file = await transfer;
+			expect(file.suggestedFilename()).toBe(name);
+			const path = info.outputPath(name);
+			await file.saveAs(path);
+			expect(await readFile(path)).toEqual(Buffer.from(requested));
+		} else {
+			const iframe = page.getByTestId("ax-vibe-iframe");
+			await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+			await expect(iframe.contentFrame().getByRole("heading", { name: "승인한 마감일" })).toBeVisible();
+			await expect(page.getByTestId("ax-vibe-item-審査 승인본.html")).toBeVisible();
+			await openDocs(page);
+		}
+		expect(await readStoredMarkdown(page, name)).toBe(requested);
+		await expect(editor).toHaveValue(later);
+		await expect(page.getByRole("button", { name: "저장 *", exact: true })).toBeEnabled();
+		await editor.press("Control+s");
+		await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+		expect(await readStoredMarkdown(page, name)).toBe(later);
+	});
+}
+
 test("keeps a chosen HWP5 original read-only across reload and downloads its original bytes", async ({ page }, info) => {
 	await page.context().route(/^https?:\/\/(?!(?:localhost|127\.0\.0\.1)(?::\d+)?\/)/, (route) => route.abort());
 	await openWebShellWithBgm(page, { openBgm: false });

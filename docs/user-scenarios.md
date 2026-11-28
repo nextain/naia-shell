@@ -4141,3 +4141,13 @@ Test Coverage Map (P02)
 | 문서 선택, 읽기 전용 원본, 읽기 실패, 빠른 파일 전환 | `ax-dashboard.test.tsx`와 `ax-hangul-documents.spec.ts`에서 문서 경계와 재선택을 확인한다. |
 | 모델 도구 노출과 오류, 입력 파일 보존과 중복 제출명, 날짜·합계·표의 각 열 반영 | `model-facing-tools.contract.test.ts`, `ax-hwp.test.ts`, `ax-hangul-documents.spec.ts`에서 확인한다. |
 | 새로고침 후 승인 Markdown, 다운로드한 HWPX 재열기 | `ax-hangul-documents.spec.ts`에서 실제 브라우저 OPFS, 파일 선택기 입력, 다운로드 지문 및 제출본의 표를 확인한다. |
+
+승인 Markdown을 저장하는 동안에도 수강생은 계속 편집하거나 다른 문서로 옮길 수 있다. 각 문서를 다시 열면 미저장 편집을 이어서 볼 수 있다. 다운로드와 웹 변환은 버튼을 누른 시점의 본문을 먼저 저장한다.
+
+| P02 상태 | 확인 방법 |
+| --- | --- |
+| 기본·빈 검색 결과 | `ax-dashboard.test.tsx`에서 편집기와 문서 목록의 상태를 확인한다. |
+| 저장 진행·성공·문서 재선택 | `ax-dashboard.test.tsx`와 `ax-hangul-documents.spec.ts`에서 쓰기를 지연시키고 저장 표시, 편집기 본문, 실제 OPFS 내용을 대조한다. |
+| 다운로드·HTML 미리보기 | `ax-hangul-documents.spec.ts`에서 다운로드 바이트와 샌드박스 미리보기 내용을 확인한다. |
+| 쓰기 오류·재시도 | `ax-dashboard.test.tsx`에서 쓰기 실패 후 미저장 상태와 재저장을 확인한다. |
+| 좁은 폭·키보드 | `ax-hangul-documents.spec.ts`에서 편집기와 저장 버튼 배치, 키보드 저장을 확인한다. |
