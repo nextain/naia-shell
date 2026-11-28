@@ -52,6 +52,12 @@ describe("model-facing tool contract", () => {
 			"skill_workspace_focus_space",
 			"skill_workspace_terminal_exec",
 			"skill_workspace_get_terminal_output",
+			"skill_ax_schedule_list",
+			"skill_ax_schedule_upsert",
+			"skill_ax_schedule_complete",
+			"skill_ax_doc_list",
+			"skill_ax_doc_read",
+			"skill_ax_doc_write",
 			"delegate_agent",
 		]);
 	});

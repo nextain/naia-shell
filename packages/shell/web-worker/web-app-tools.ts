@@ -4,10 +4,19 @@ import {
 } from "@naia-agent/adapters/builtin-skills.js";
 import { makeCompositeToolExecutor } from "@naia-agent/adapters/composite-tool-executor.js";
 import type { ToolExecutorPort } from "@naia-agent/ports/uc1.js";
+import {
+	AX_DASHBOARD_TOOLS,
+	AX_TOOL_NAMES,
+	executeAxTool,
+} from "../src/apps/ax-dashboard/ax-tools";
+import {
+	type WebFsDirectoryHandle,
+	createOpfsWebFs,
+} from "../src/lib/web-runtime/web-fs";
 import type { OpfsDirectoryHandleLike } from "./opfs-read-fs";
 
 /**
- * Web registration of the app's own model-facing tools (get_time, memo_*).
+ * Web registration of the app's own model-facing tools (get_time, memo_*, skill_ax_*).
  * Same module, tool names and argument shapes as the app agent
  * (`adapters/builtin-skills.ts`); only the MemoStore backend differs
  * (OPFS file instead of the app's file-memo-store). get_weather is NOT
@@ -18,9 +27,15 @@ export const WEB_APP_TOOL_NAMES = [
 	"memo_list",
 	"memo_get",
 	"memo_save",
+	...AX_TOOL_NAMES,
 ] as const;
 
-const WEB_APP_TOOL_SET = new Set<string>(WEB_APP_TOOL_NAMES);
+const WEB_BUILTIN_TOOL_SET = new Set<string>([
+	"get_time",
+	"memo_list",
+	"memo_get",
+	"memo_save",
+]);
 
 export const WEB_PC_ONLY_NOTICE =
 	"현재 앱에서는 되고 웹버전 통합 진행중입니다.";
@@ -146,13 +161,33 @@ export function withWebAppTools(
 		memo: store,
 	});
 	const app: ToolExecutorPort = {
-		specs: () => builtin.specs().filter((s) => WEB_APP_TOOL_SET.has(s.name)),
+		specs: () =>
+			builtin.specs().filter((s) => WEB_BUILTIN_TOOL_SET.has(s.name)),
 		execute: async (call, opts) => {
 			await ready;
 			return builtin.execute(call, opts);
 		},
 	};
-	const composite = makeCompositeToolExecutor([base, app]);
+	const axFs = createOpfsWebFs(
+		() => deps.getRoot() as unknown as Promise<WebFsDirectoryHandle>,
+	);
+	const axTools: ToolExecutorPort = {
+		specs: () =>
+			AX_DASHBOARD_TOOLS.map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+				parameters: tool.parameters,
+			})),
+		execute: async (call) =>
+			executeAxTool(
+				call.name,
+				call.args && typeof call.args === "object"
+					? (call.args as Record<string, unknown>)
+					: {},
+				{ fs: axFs, clock: deps.clock },
+			),
+	};
+	const composite = makeCompositeToolExecutor([base, app, axTools]);
 	return {
 		specs: () => composite.specs(),
 		execute: async (call, opts) =>

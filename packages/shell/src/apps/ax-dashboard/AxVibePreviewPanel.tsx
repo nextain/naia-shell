@@ -1,0 +1,233 @@
+import { type ChangeEvent, useRef, useState } from "react";
+import { AX_VIBE_DIR, type AxDocEntry } from "./ax-store";
+
+interface AxVibePreviewPanelProps {
+	files: AxDocEntry[];
+	selectedPath: string | null;
+	content: string;
+	dirty: boolean;
+	onSelectFile: (path: string) => void;
+	onContentChange: (value: string) => void;
+	onSave: () => Promise<void>;
+	onCreateHtml: (fileName: string) => Promise<void>;
+	onUploadFile: (file: File) => Promise<void>;
+	onDeleteFile: (path: string) => Promise<void>;
+	onRequestEditWithNaia: (path: string, content: string) => void;
+}
+
+export function AxVibePreviewPanel({
+	files,
+	selectedPath,
+	content,
+	dirty,
+	onSelectFile,
+	onContentChange,
+	onSave,
+	onCreateHtml,
+	onUploadFile,
+	onDeleteFile,
+	onRequestEditWithNaia,
+}: AxVibePreviewPanelProps) {
+	const [mode, setMode] = useState<"preview" | "code" | "split">("preview");
+	const [creating, setCreating] = useState(false);
+	const [newFileName, setNewFileName] = useState("");
+	const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+	async function handleCreateSubmit(e: React.FormEvent) {
+		e.preventDefault();
+		const trimmed = newFileName.trim();
+		if (!trimmed) return;
+		const finalName = trimmed.includes(".") ? trimmed : `${trimmed}.html`;
+		await onCreateHtml(finalName);
+		setNewFileName("");
+		setCreating(false);
+	}
+
+	async function handleUploadChange(e: ChangeEvent<HTMLInputElement>) {
+		const list = e.target.files;
+		if (!list || list.length === 0) return;
+		for (const file of Array.from(list)) {
+			await onUploadFile(file);
+		}
+		e.target.value = "";
+	}
+
+	const selectedName = selectedPath?.split("/").pop() ?? "";
+	const isHtml = selectedName.toLowerCase().endsWith(".html") ||
+		selectedName.toLowerCase().endsWith(".htm") ||
+		content.trimStart().startsWith("<");
+
+	return (
+		<div className="ax-split" data-testid="ax-vibe-panel">
+			<aside className="ax-sidebar">
+				<div className="ax-sidebar__controls">
+					<div className="ax-sidebar__row">
+						<button
+							type="button"
+							className="ax-btn ax-btn--primary"
+							style={{ flex: 1 }}
+							onClick={() => fileInputRef.current?.click()}
+						>
+							⬆ 파일 업로드
+						</button>
+						<button
+							type="button"
+							className="ax-btn"
+							onClick={() => setCreating((v) => !v)}
+						>
+							+ 새 HTML
+						</button>
+					</div>
+					<input
+						ref={fileInputRef}
+						type="file"
+						className="ax-hidden-input"
+						multiple
+						onChange={(e) => void handleUploadChange(e)}
+					/>
+					{creating && (
+						<form onSubmit={handleCreateSubmit} className="ax-sidebar__row">
+							<input
+								className="ax-input"
+								placeholder="파일명 (예: todo.html)"
+								value={newFileName}
+								onChange={(e) => setNewFileName(e.target.value)}
+							/>
+							<button type="submit" className="ax-btn ax-btn--primary">
+								생성
+							</button>
+						</form>
+					)}
+				</div>
+
+				<div className="ax-sidebar__list">
+					{files.length === 0 ? (
+						<div className="ax-empty">
+							<code>{AX_VIBE_DIR}/</code>에 파일이 없습니다. 문서 탭에서{" "}
+							<strong>웹페이지로 만들기</strong>를 누르거나 새 HTML을 만들어보세요.
+						</div>
+					) : (
+						files.map((file) => (
+							<button
+								key={file.path}
+								type="button"
+								className={`ax-file-item${selectedPath === file.path ? " ax-file-item--active" : ""}`}
+								data-testid={`ax-vibe-item-${file.name}`}
+								onClick={() => onSelectFile(file.path)}
+							>
+								<span className="ax-file-item__name">{file.name}</span>
+								<span className="ax-file-item__meta">{file.size} bytes</span>
+							</button>
+						))
+					)}
+				</div>
+			</aside>
+
+			<section className="ax-main">
+				{selectedPath ? (
+					<>
+						<div className="ax-main__toolbar">
+							<div>
+								<strong>{selectedName}</strong>{" "}
+								<span className="ax-pill">{selectedPath}</span>
+							</div>
+
+							<div className="ax-dashboard__actions">
+								<button
+									type="button"
+									className={`ax-btn${mode === "preview" ? " ax-btn--primary" : ""}`}
+									onClick={() => setMode("preview")}
+								>
+									미리보기
+								</button>
+								<button
+									type="button"
+									className={`ax-btn${mode === "code" ? " ax-btn--primary" : ""}`}
+									onClick={() => setMode("code")}
+								>
+									코드 편집
+								</button>
+								<button
+									type="button"
+									className={`ax-btn${mode === "split" ? " ax-btn--primary" : ""}`}
+									onClick={() => setMode("split")}
+								>
+									분할
+								</button>
+								<button
+									type="button"
+									className="ax-btn ax-btn--primary"
+									disabled={!dirty}
+									onClick={() => void onSave()}
+								>
+									{dirty ? "저장 *" : "저장됨"}
+								</button>
+								<button
+									type="button"
+									className="ax-btn"
+									onClick={() => onRequestEditWithNaia(selectedPath, content)}
+								>
+									이 파일 수정 요청
+								</button>
+								<button
+									type="button"
+									className="ax-btn ax-btn--danger"
+									onClick={() => void onDeleteFile(selectedPath)}
+								>
+									삭제
+								</button>
+							</div>
+						</div>
+
+						<div className="ax-main__content">
+							{mode === "code" ? (
+								<textarea
+									className="ax-editor-textarea"
+									aria-label="웹 미리보기 코드 편집기"
+									value={content}
+									onChange={(e) => onContentChange(e.target.value)}
+								/>
+							) : mode === "split" ? (
+								<div className="ax-vibe-split">
+									<textarea
+										className="ax-editor-textarea"
+										aria-label="웹 미리보기 코드 편집기"
+										value={content}
+										onChange={(e) => onContentChange(e.target.value)}
+									/>
+									<iframe
+										title={`미리보기: ${selectedName}`}
+										srcDoc={
+											isHtml
+												? content
+												: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`
+										}
+										sandbox="allow-scripts"
+										className="ax-vibe-iframe"
+										data-testid="ax-vibe-iframe"
+									/>
+								</div>
+							) : (
+								<iframe
+									title={`미리보기: ${selectedName}`}
+									srcDoc={
+										isHtml
+											? content
+											: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`
+									}
+									sandbox="allow-scripts"
+									className="ax-vibe-iframe"
+									data-testid="ax-vibe-iframe"
+								/>
+							)}
+						</div>
+					</>
+				) : (
+					<div className="ax-empty">
+						좌측에서 HTML/웹 파일을 선택하거나 새 HTML 페이지를 만드세요.
+					</div>
+				)}
+			</section>
+		</div>
+	);
+}

@@ -1,0 +1,1127 @@
+import { emitWebEvent } from "../../lib/web-runtime/event-bus";
+import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
+import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+
+export const AX_SCHEDULE_REL_PATH = "ax/schedule.json";
+export const AX_DOCS_DIR = "work/docs";
+export const AX_VIBE_DIR = "work/vibe";
+export const AX_AGENTS_MD_REL_PATH = "AGENTS.md";
+export const AX_WRITE_LOCK_NAME = "naia-ax-opfs-write";
+export const AX_SYNC_CHANNEL_NAME = "naia-ax-sync";
+export const AX_WORKSPACE_CHANGED_EVENT = "ax_workspace_changed";
+export const AX_PROMPT_REQUEST_EVENT = "ax_prompt_request";
+export const AX_DOC_MAX_BYTES = 512 * 1024;
+export const AX_TITLE_MAX_LEN = 200;
+export const AX_MEMO_MAX_LEN = 2000;
+
+export type AxScheduleKind = "schedule" | "task" | "routine";
+export type AxScheduleStatus = "todo" | "doing" | "done";
+export type AxScheduleRepeat = "none" | "daily" | "weekly";
+export type AxFileScope = "docs" | "vibe";
+
+export interface AxScheduleItem {
+	id: string;
+	title: string;
+	kind: AxScheduleKind;
+	status: AxScheduleStatus;
+	/** YYYY-MM-DD or YYYY-MM-DDTHH:mm */
+	start: string;
+	end?: string;
+	allDay?: boolean;
+	repeat?: AxScheduleRepeat;
+	/** Minutes before `start` to notify; undefined means no reminder. */
+	reminderMinutesBefore?: number;
+	/** Occurrence key (YYYY-MM-DD or YYYY-MM-DDTHH:mm) already reminded/acknowledged. */
+	remindedAt?: string;
+	/** Relative path under opfs://naia-adk/ (e.g. "work/docs/daily-report.md") */
+	docPath?: string;
+	memo?: string;
+	updatedAt: string;
+}
+
+export interface AxScheduleStore {
+	version: 1;
+	agentId: "naia";
+	updatedAt: string;
+	items: AxScheduleItem[];
+}
+
+export interface AxScheduleUpsertInput {
+	id?: string;
+	title: string;
+	kind?: AxScheduleKind;
+	status?: AxScheduleStatus;
+	start: string;
+	end?: string;
+	allDay?: boolean;
+	repeat?: AxScheduleRepeat;
+	reminderMinutesBefore?: number | null;
+	docPath?: string | null;
+	memo?: string | null;
+}
+
+export interface AxScheduleFilter {
+	scope?: "today" | "week" | "all";
+	status?: AxScheduleStatus;
+	kind?: AxScheduleKind;
+	docPath?: string;
+	now?: Date;
+}
+
+export interface AxReminderAlert {
+	item: AxScheduleItem;
+	occurrenceKey: string;
+	occurrenceStart: Date;
+	triggerAt: Date;
+	minutesUntilStart: number;
+}
+
+export interface AxDocEntry {
+	path: string;
+	name: string;
+	scope: AxFileScope;
+	size: number;
+	preview: string;
+}
+
+export interface AxWorkspaceChangedEvent {
+	scope: "schedule" | "docs" | "vibe" | "agents";
+	path: string;
+	action: "upsert" | "delete" | "write" | "upload";
+	timestamp: string;
+}
+
+export interface AxAgentsMdSummary {
+	exists: boolean;
+	content: string;
+	referencedPaths: string[];
+}
+
+const WELCOME_DOC_CONTENT = `# 개인 로컬 AX 대시보드 시작하기
+
+이 공간은 브라우저 로컬 워크스페이스(\`opfs://naia-adk/\`)에 저장됩니다.
+별도 서버 없이 단일 나이아 에이전트와 함께 일정·문서·웹 미리보기를 관리할 수 있습니다.
+
+## 주요 흐름
+1. **일정·알림**: 반복 업무와 일정을 등록하고 알림이 울리는지 확인합니다.
+2. **문서·지식**: 파일을 원본 파일명 그대로 업로드하고, 정리·보강한 뒤 \`AGENTS.md\`에 반영합니다.
+3. **웹 미리보기**: 승인된 문서를 인터랙티브 HTML 페이지로 변환해 바로 미리보고 수정합니다.
+`;
+
+// ─── Write Lock & Sync ───────────────────────────────────────────────────────
+
+let inProcessLockQueue: Promise<void> = Promise.resolve();
+
+async function runWithInProcessQueue<T>(fn: () => Promise<T>): Promise<T> {
+	const prev = inProcessLockQueue;
+	let release!: () => void;
+	inProcessLockQueue = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await prev;
+	try {
+		return await fn();
+	} finally {
+		release();
+	}
+}
+
+/**
+ * Serialize OPFS writes with Web Locks API (`navigator.locks`) when available,
+ * falling back to an in-process FIFO queue in tests / headless environments.
+ */
+export async function withAxWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+	const locks =
+		typeof navigator !== "undefined"
+			? (
+					navigator as unknown as {
+						locks?: {
+							request: <R>(
+								name: string,
+								cb: () => Promise<R>,
+							) => Promise<R>;
+						};
+					}
+				).locks
+			: undefined;
+	if (locks && typeof locks.request === "function") {
+		return locks.request(AX_WRITE_LOCK_NAME, fn);
+	}
+	return runWithInProcessQueue(fn);
+}
+
+export function notifyAxWorkspaceChanged(
+	event: Omit<AxWorkspaceChangedEvent, "timestamp">,
+): void {
+	const payload: AxWorkspaceChangedEvent = {
+		...event,
+		timestamp: new Date().toISOString(),
+	};
+	try {
+		emitWebEvent(AX_WORKSPACE_CHANGED_EVENT, payload);
+	} catch {
+		// Ignore when running inside a worker without main-thread event bus listeners
+	}
+	if (typeof BroadcastChannel !== "undefined") {
+		try {
+			const channel = new BroadcastChannel(AX_SYNC_CHANNEL_NAME);
+			channel.postMessage(payload);
+			channel.close();
+		} catch {
+			// Ignore BroadcastChannel errors in restricted contexts
+		}
+	}
+}
+
+export function subscribeAxWorkspaceChanges(
+	handler: (event: AxWorkspaceChangedEvent) => void,
+): () => void {
+	if (typeof BroadcastChannel === "undefined") {
+		return () => {};
+	}
+	let channel: BroadcastChannel | null = null;
+	try {
+		channel = new BroadcastChannel(AX_SYNC_CHANNEL_NAME);
+		channel.onmessage = (msg: MessageEvent<AxWorkspaceChangedEvent>) => {
+			if (msg.data && typeof msg.data === "object") {
+				handler(msg.data);
+			}
+		};
+	} catch {
+		return () => {};
+	}
+	return () => {
+		try {
+			channel?.close();
+		} catch {
+			// ignore
+		}
+	};
+}
+
+// ─── Path Guards & Filename Preservation ─────────────────────────────────────
+
+/**
+ * Validate a relative path inside `opfs://naia-adk/`.
+ * Rejects path traversal (`..`), absolute paths, backslashes, null bytes,
+ * empty segments, and hidden dot-files/dot-directories.
+ */
+export function validateAxRelativePath(
+	rawPath: string,
+	options?: { allowedPrefixes?: readonly string[] },
+): string {
+	if (typeof rawPath !== "string") {
+		throw new Error("ax_invalid_path: path must be a string");
+	}
+	const trimmed = rawPath.trim();
+	if (!trimmed) {
+		throw new Error("ax_invalid_path: empty path");
+	}
+	if (
+		trimmed.startsWith("/") ||
+		trimmed.includes("\\") ||
+		trimmed.includes("\0") ||
+		/^[a-zA-Z]:/.test(trimmed)
+	) {
+		throw new Error(`ax_invalid_path: forbidden path "${rawPath}"`);
+	}
+	const segments = trimmed.split("/");
+	for (const seg of segments) {
+		if (
+			!seg ||
+			seg === "." ||
+			seg === ".." ||
+			seg.startsWith(".") ||
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control char guard
+			/[\u0000-\u001f\u007f]/.test(seg)
+		) {
+			throw new Error(`ax_invalid_path: invalid segment "${seg}" in "${rawPath}"`);
+		}
+	}
+	const normalized = segments.join("/");
+	if (options?.allowedPrefixes && options.allowedPrefixes.length > 0) {
+		const allowed = options.allowedPrefixes.some(
+			(prefix) =>
+				normalized === prefix || normalized.startsWith(`${prefix}/`),
+		);
+		if (!allowed) {
+			throw new Error(
+				`ax_invalid_path: "${normalized}" must be inside ${options.allowedPrefixes.join(" or ")}`,
+			);
+		}
+	}
+	return normalized;
+}
+
+/**
+ * Preserve the actual uploaded filename (including Korean/Unicode, spaces, dots,
+ * parentheses) while stripping any directory prefix and blocking unsafe names.
+ * Never renames files into opaque codes like P1/P2/P3.
+ */
+export function sanitizeUploadedFileName(rawName: string): string {
+	if (typeof rawName !== "string") {
+		throw new Error("ax_invalid_filename: filename must be a string");
+	}
+	const leaf = rawName.trim().split(/[/\\]/).pop()?.trim() ?? "";
+	if (!leaf || leaf === "." || leaf === "..") {
+		throw new Error(`ax_invalid_filename: "${rawName}"`);
+	}
+	if (
+		leaf.startsWith(".") ||
+		leaf.includes("\0") ||
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control char guard
+		/[\u0000-\u001f\u007f]/.test(leaf)
+	) {
+		throw new Error(`ax_invalid_filename: unsafe filename "${rawName}"`);
+	}
+	return leaf;
+}
+
+function splitNameAndExt(fileName: string): { stem: string; ext: string } {
+	const dot = fileName.lastIndexOf(".");
+	if (dot <= 0) {
+		return { stem: fileName, ext: "" };
+	}
+	return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
+}
+
+function generateId(): string {
+	if (
+		typeof crypto !== "undefined" &&
+		typeof crypto.randomUUID === "function"
+	) {
+		return crypto.randomUUID();
+	}
+	return `ax-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// ─── Date & Reminder Helpers ─────────────────────────────────────────────────
+
+export function formatLocalDate(date: Date): string {
+	const y = date.getFullYear();
+	const m = String(date.getMonth() + 1).padStart(2, "0");
+	const d = String(date.getDate()).padStart(2, "0");
+	return `${y}-${m}-${d}`;
+}
+
+export function formatLocalDateTime(date: Date): string {
+	const hh = String(date.getHours()).padStart(2, "0");
+	const mm = String(date.getMinutes()).padStart(2, "0");
+	return `${formatLocalDate(date)}T${hh}:${mm}`;
+}
+
+function parseLocalStart(start: string): {
+	dateOnly: string;
+	year: number;
+	month: number;
+	day: number;
+	hours: number | null;
+	minutes: number | null;
+} | null {
+	const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(start.trim());
+	if (!m) return null;
+	const year = Number(m[1]);
+	const month = Number(m[2]);
+	const day = Number(m[3]);
+	const hours = m[4] !== undefined ? Number(m[4]) : null;
+	const minutes = m[5] !== undefined ? Number(m[5]) : null;
+	return {
+		dateOnly: `${m[1]}-${m[2]}-${m[3]}`,
+		year,
+		month,
+		day,
+		hours,
+		minutes,
+	};
+}
+
+function isDateOnOrAfter(targetDate: string, startDate: string): boolean {
+	return targetDate >= startDate;
+}
+
+function addDays(base: Date, days: number): Date {
+	const next = new Date(base.getTime());
+	next.setDate(next.getDate() + days);
+	return next;
+}
+
+/**
+ * Determine whether a schedule item occurs on `targetDate` (local calendar day).
+ */
+export function doesItemOccurOnDate(
+	item: AxScheduleItem,
+	targetDate: Date,
+): boolean {
+	const parsed = parseLocalStart(item.start);
+	if (!parsed) return false;
+	const targetStr = formatLocalDate(targetDate);
+	const repeat = item.repeat ?? "none";
+	if (repeat === "none") {
+		return parsed.dateOnly === targetStr;
+	}
+	if (!isDateOnOrAfter(targetStr, parsed.dateOnly)) {
+		return false;
+	}
+	if (repeat === "daily") {
+		return true;
+	}
+	if (repeat === "weekly") {
+		const startDateObj = new Date(parsed.year, parsed.month - 1, parsed.day);
+		return startDateObj.getDay() === targetDate.getDay();
+	}
+	return false;
+}
+
+/**
+ * Pure reminder evaluator: returns all non-done schedule items whose reminder
+ * window has arrived as of `now` and have not yet been acknowledged for this occurrence.
+ */
+export function checkDueReminders(
+	items: readonly AxScheduleItem[],
+	now: Date = new Date(),
+	graceWindowMinutes = 60,
+): AxReminderAlert[] {
+	const alerts: AxReminderAlert[] = [];
+	const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+	const tomorrow = addDays(today, 1);
+
+	for (const item of items) {
+		if (item.status === "done") continue;
+		if (
+			item.reminderMinutesBefore === undefined ||
+			item.reminderMinutesBefore === null ||
+			!Number.isFinite(item.reminderMinutesBefore) ||
+			item.reminderMinutesBefore < 0
+		) {
+			continue;
+		}
+		const parsed = parseLocalStart(item.start);
+		if (!parsed) continue;
+
+		const candidateDays = [today, tomorrow];
+		for (const day of candidateDays) {
+			if (!doesItemOccurOnDate(item, day)) continue;
+			const hours = parsed.hours ?? 9;
+			const minutes = parsed.minutes ?? 0;
+			const occurrenceStart = new Date(
+				day.getFullYear(),
+				day.getMonth(),
+				day.getDate(),
+				hours,
+				minutes,
+				0,
+				0,
+			);
+			const occurrenceKey =
+				parsed.hours !== null
+					? formatLocalDateTime(occurrenceStart)
+					: formatLocalDate(occurrenceStart);
+			if (item.remindedAt === occurrenceKey) continue;
+
+			const triggerAt = new Date(
+				occurrenceStart.getTime() - item.reminderMinutesBefore * 60_000,
+			);
+			const windowEnd = new Date(
+				occurrenceStart.getTime() + graceWindowMinutes * 60_000,
+			);
+			if (now.getTime() >= triggerAt.getTime() && now.getTime() <= windowEnd.getTime()) {
+				const minutesUntilStart = Math.round(
+					(occurrenceStart.getTime() - now.getTime()) / 60_000,
+				);
+				alerts.push({
+					item,
+					occurrenceKey,
+					occurrenceStart,
+					triggerAt,
+					minutesUntilStart,
+				});
+				break;
+			}
+		}
+	}
+
+	alerts.sort((a, b) => a.occurrenceStart.getTime() - b.occurrenceStart.getTime());
+	return alerts;
+}
+
+// ─── Schedule Store CRUD ─────────────────────────────────────────────────────
+
+function createEmptyScheduleStore(now: Date = new Date()): AxScheduleStore {
+	return {
+		version: 1,
+		agentId: "naia",
+		updatedAt: now.toISOString(),
+		items: [],
+	};
+}
+
+function normalizeScheduleItem(raw: unknown): AxScheduleItem | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const rec = raw as Record<string, unknown>;
+	if (typeof rec.id !== "string" || !rec.id.trim()) return null;
+	if (typeof rec.title !== "string" || !rec.title.trim()) return null;
+	if (typeof rec.start !== "string" || !rec.start.trim()) return null;
+
+	const kind: AxScheduleKind =
+		rec.kind === "task" || rec.kind === "routine" ? rec.kind : "schedule";
+	const status: AxScheduleStatus =
+		rec.status === "doing" || rec.status === "done" ? rec.status : "todo";
+	const repeat: AxScheduleRepeat =
+		rec.repeat === "daily" || rec.repeat === "weekly" ? rec.repeat : "none";
+
+	const item: AxScheduleItem = {
+		id: rec.id.trim(),
+		title: rec.title.trim().slice(0, AX_TITLE_MAX_LEN),
+		kind,
+		status,
+		start: rec.start.trim(),
+		repeat,
+		updatedAt:
+			typeof rec.updatedAt === "string" && rec.updatedAt
+				? rec.updatedAt
+				: new Date().toISOString(),
+	};
+	if (typeof rec.end === "string" && rec.end.trim()) {
+		item.end = rec.end.trim();
+	}
+	if (typeof rec.allDay === "boolean") {
+		item.allDay = rec.allDay;
+	}
+	if (
+		typeof rec.reminderMinutesBefore === "number" &&
+		Number.isFinite(rec.reminderMinutesBefore) &&
+		rec.reminderMinutesBefore >= 0
+	) {
+		item.reminderMinutesBefore = Math.floor(rec.reminderMinutesBefore);
+	}
+	if (typeof rec.remindedAt === "string" && rec.remindedAt.trim()) {
+		item.remindedAt = rec.remindedAt.trim();
+	}
+	if (typeof rec.docPath === "string" && rec.docPath.trim()) {
+		try {
+			item.docPath = validateAxRelativePath(rec.docPath, {
+				allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+			});
+		} catch {
+			// drop invalid stored docPath
+		}
+	}
+	if (typeof rec.memo === "string" && rec.memo.trim()) {
+		item.memo = rec.memo.slice(0, AX_MEMO_MAX_LEN);
+	}
+	return item;
+}
+
+export async function readScheduleStore(
+	fs: WebFs = getWebFs(),
+): Promise<AxScheduleStore> {
+	const raw = await fs.readText(webAdkOpfsPath(AX_SCHEDULE_REL_PATH));
+	if (!raw) return createEmptyScheduleStore();
+	try {
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
+			return createEmptyScheduleStore();
+		}
+		const items: AxScheduleItem[] = [];
+		for (const entry of parsed.items) {
+			const norm = normalizeScheduleItem(entry);
+			if (norm) items.push(norm);
+		}
+		return {
+			version: 1,
+			agentId: "naia",
+			updatedAt:
+				typeof parsed.updatedAt === "string"
+					? parsed.updatedAt
+					: new Date().toISOString(),
+			items,
+		};
+	} catch {
+		return createEmptyScheduleStore();
+	}
+}
+
+async function writeScheduleStoreUnlocked(
+	store: AxScheduleStore,
+	fs: WebFs,
+): Promise<void> {
+	await fs.ensureDir(webAdkOpfsPath("ax"));
+	await fs.writeBytes(
+		webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
+		`${JSON.stringify(store, null, 2)}\n`,
+	);
+}
+
+export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
+	await withAxWriteLock(async () => {
+		await fs.ensureDir(webAdkOpfsPath("ax"));
+		await fs.ensureDir(webAdkOpfsPath(AX_DOCS_DIR));
+		await fs.ensureDir(webAdkOpfsPath(AX_VIBE_DIR));
+
+		const scheduleExists = await fs.exists(
+			webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
+		);
+		if (!scheduleExists) {
+			await writeScheduleStoreUnlocked(createEmptyScheduleStore(), fs);
+		}
+
+		const existingDocs = (await fs.listEntries?.(webAdkOpfsPath(AX_DOCS_DIR))) ?? [];
+		if (existingDocs.length === 0) {
+			await fs.writeBytes(
+				webAdkOpfsPath(`${AX_DOCS_DIR}/welcome.md`),
+				WELCOME_DOC_CONTENT,
+			);
+		}
+	});
+}
+
+export async function listScheduleItems(
+	filter: AxScheduleFilter = {},
+	fs: WebFs = getWebFs(),
+): Promise<AxScheduleItem[]> {
+	const store = await readScheduleStore(fs);
+	const now = filter.now ?? new Date();
+	const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+	const scope = filter.scope ?? "all";
+
+	return store.items
+		.filter((item) => {
+			if (filter.status && item.status !== filter.status) return false;
+			if (filter.kind && item.kind !== filter.kind) return false;
+			if (filter.docPath && item.docPath !== filter.docPath) return false;
+			if (scope === "today") {
+				return doesItemOccurOnDate(item, today);
+			}
+			if (scope === "week") {
+				for (let offset = 0; offset < 7; offset++) {
+					if (doesItemOccurOnDate(item, addDays(today, offset))) {
+						return true;
+					}
+				}
+				return false;
+			}
+			return true;
+		})
+		.sort((a, b) => a.start.localeCompare(b.start));
+}
+
+export async function upsertScheduleItem(
+	input: AxScheduleUpsertInput,
+	fs: WebFs = getWebFs(),
+	now: Date = new Date(),
+): Promise<AxScheduleItem> {
+	const title = input.title?.trim() ?? "";
+	if (!title) {
+		throw new Error("ax_schedule_invalid: title is required");
+	}
+	const start = input.start?.trim() ?? "";
+	if (!parseLocalStart(start)) {
+		throw new Error(
+			`ax_schedule_invalid: start must be YYYY-MM-DD or YYYY-MM-DDTHH:mm (got "${input.start}")`,
+		);
+	}
+	let normalizedDocPath: string | undefined;
+	if (input.docPath && input.docPath.trim()) {
+		normalizedDocPath = validateAxRelativePath(input.docPath, {
+			allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		});
+	}
+
+	const saved = await withAxWriteLock(async () => {
+		const store = await readScheduleStore(fs);
+		const nowIso = now.toISOString();
+		const existingIdx = input.id
+			? store.items.findIndex((i) => i.id === input.id)
+			: -1;
+		const existing = existingIdx >= 0 ? store.items[existingIdx] : undefined;
+
+		const nextItem: AxScheduleItem = {
+			id: existing?.id ?? (input.id?.trim() || generateId()),
+			title: title.slice(0, AX_TITLE_MAX_LEN),
+			kind: input.kind ?? existing?.kind ?? "schedule",
+			status: input.status ?? existing?.status ?? "todo",
+			start,
+			repeat: input.repeat ?? existing?.repeat ?? "none",
+			updatedAt: nowIso,
+		};
+
+		if (input.end !== undefined) {
+			if (input.end.trim()) nextItem.end = input.end.trim();
+		} else if (existing?.end) {
+			nextItem.end = existing.end;
+		}
+
+		if (input.allDay !== undefined) {
+			nextItem.allDay = input.allDay;
+		} else if (existing?.allDay !== undefined) {
+			nextItem.allDay = existing.allDay;
+		}
+
+		if (input.reminderMinutesBefore === null) {
+			// explicitly disabled
+		} else if (
+			typeof input.reminderMinutesBefore === "number" &&
+			Number.isFinite(input.reminderMinutesBefore) &&
+			input.reminderMinutesBefore >= 0
+		) {
+			nextItem.reminderMinutesBefore = Math.floor(input.reminderMinutesBefore);
+		} else if (existing?.reminderMinutesBefore !== undefined) {
+			nextItem.reminderMinutesBefore = existing.reminderMinutesBefore;
+		}
+
+		if (existing?.remindedAt && existing.start === start) {
+			nextItem.remindedAt = existing.remindedAt;
+		}
+
+		if (input.docPath === null) {
+			// explicitly cleared
+		} else if (normalizedDocPath) {
+			nextItem.docPath = normalizedDocPath;
+		} else if (existing?.docPath) {
+			nextItem.docPath = existing.docPath;
+		}
+
+		if (input.memo === null) {
+			// explicitly cleared
+		} else if (typeof input.memo === "string") {
+			if (input.memo.trim()) {
+				nextItem.memo = input.memo.slice(0, AX_MEMO_MAX_LEN);
+			}
+		} else if (existing?.memo) {
+			nextItem.memo = existing.memo;
+		}
+
+		if (existingIdx >= 0) {
+			store.items[existingIdx] = nextItem;
+		} else {
+			store.items.push(nextItem);
+		}
+		store.updatedAt = nowIso;
+		await writeScheduleStoreUnlocked(store, fs);
+		return nextItem;
+	});
+
+	notifyAxWorkspaceChanged({
+		scope: "schedule",
+		path: AX_SCHEDULE_REL_PATH,
+		action: "upsert",
+	});
+	return saved;
+}
+
+export async function completeScheduleItem(
+	id: string,
+	status: AxScheduleStatus = "done",
+	fs: WebFs = getWebFs(),
+	now: Date = new Date(),
+): Promise<AxScheduleItem> {
+	const updated = await withAxWriteLock(async () => {
+		const store = await readScheduleStore(fs);
+		const target = store.items.find((i) => i.id === id);
+		if (!target) {
+			throw new Error(`ax_schedule_not_found: ${id}`);
+		}
+		target.status = status;
+		target.updatedAt = now.toISOString();
+		store.updatedAt = target.updatedAt;
+		await writeScheduleStoreUnlocked(store, fs);
+		return { ...target };
+	});
+
+	notifyAxWorkspaceChanged({
+		scope: "schedule",
+		path: AX_SCHEDULE_REL_PATH,
+		action: "upsert",
+	});
+	return updated;
+}
+
+export async function acknowledgeReminder(
+	id: string,
+	occurrenceKey: string,
+	fs: WebFs = getWebFs(),
+	now: Date = new Date(),
+): Promise<AxScheduleItem> {
+	const updated = await withAxWriteLock(async () => {
+		const store = await readScheduleStore(fs);
+		const target = store.items.find((i) => i.id === id);
+		if (!target) {
+			throw new Error(`ax_schedule_not_found: ${id}`);
+		}
+		target.remindedAt = occurrenceKey;
+		target.updatedAt = now.toISOString();
+		store.updatedAt = target.updatedAt;
+		await writeScheduleStoreUnlocked(store, fs);
+		return { ...target };
+	});
+
+	notifyAxWorkspaceChanged({
+		scope: "schedule",
+		path: AX_SCHEDULE_REL_PATH,
+		action: "upsert",
+	});
+	return updated;
+}
+
+export async function deleteScheduleItem(
+	id: string,
+	fs: WebFs = getWebFs(),
+	now: Date = new Date(),
+): Promise<boolean> {
+	const removed = await withAxWriteLock(async () => {
+		const store = await readScheduleStore(fs);
+		const before = store.items.length;
+		store.items = store.items.filter((i) => i.id !== id);
+		if (store.items.length === before) return false;
+		store.updatedAt = now.toISOString();
+		await writeScheduleStoreUnlocked(store, fs);
+		return true;
+	});
+
+	if (removed) {
+		notifyAxWorkspaceChanged({
+			scope: "schedule",
+			path: AX_SCHEDULE_REL_PATH,
+			action: "delete",
+		});
+	}
+	return removed;
+}
+
+// ─── Docs & Vibe Files CRUD + Upload ─────────────────────────────────────────
+
+function scopeForRelPath(relPath: string): AxFileScope {
+	return relPath.startsWith(`${AX_VIBE_DIR}/`) ? "vibe" : "docs";
+}
+
+function byteLengthUtf8(text: string): number {
+	return new TextEncoder().encode(text).byteLength;
+}
+
+async function collectFilesRecursive(
+	fs: WebFs,
+	relDir: string,
+	scope: AxFileScope,
+	out: AxDocEntry[],
+): Promise<void> {
+	const entries = (await fs.listEntries?.(webAdkOpfsPath(relDir))) ?? [];
+	for (const name of entries) {
+		if (!name || name.startsWith(".")) continue;
+		const relPath = `${relDir}/${name}`;
+		const content = await fs.readText(webAdkOpfsPath(relPath));
+		if (content !== null) {
+			const preview = content.replace(/\s+/g, " ").trim().slice(0, 140);
+			out.push({
+				path: relPath,
+				name,
+				scope,
+				size: byteLengthUtf8(content),
+				preview,
+			});
+		} else {
+			// Might be a subdirectory
+			await collectFilesRecursive(fs, relPath, scope, out);
+		}
+	}
+}
+
+export async function listAxFiles(
+	scope: AxFileScope | "all" = "all",
+	query?: string,
+	fs: WebFs = getWebFs(),
+): Promise<AxDocEntry[]> {
+	const results: AxDocEntry[] = [];
+	if (scope === "docs" || scope === "all") {
+		await collectFilesRecursive(fs, AX_DOCS_DIR, "docs", results);
+	}
+	if (scope === "vibe" || scope === "all") {
+		await collectFilesRecursive(fs, AX_VIBE_DIR, "vibe", results);
+	}
+	const q = query?.trim().toLowerCase();
+	const filtered = q
+		? results.filter(
+				(entry) =>
+					entry.name.toLowerCase().includes(q) ||
+					entry.path.toLowerCase().includes(q) ||
+					entry.preview.toLowerCase().includes(q),
+			)
+		: results;
+	return filtered.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function readAxDoc(
+	relPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<string | null> {
+	const safePath = validateAxRelativePath(relPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	return fs.readText(webAdkOpfsPath(safePath));
+}
+
+export async function writeAxDoc(
+	relPath: string,
+	content: string,
+	fs: WebFs = getWebFs(),
+): Promise<{ path: string; size: number }> {
+	const safePath = validateAxRelativePath(relPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const size = byteLengthUtf8(content);
+	if (size > AX_DOC_MAX_BYTES) {
+		throw new Error(
+			`ax_doc_too_large: ${size} bytes exceeds ${AX_DOC_MAX_BYTES} byte limit`,
+		);
+	}
+	await withAxWriteLock(async () => {
+		await fs.writeBytes(webAdkOpfsPath(safePath), content);
+	});
+	notifyAxWorkspaceChanged({
+		scope: scopeForRelPath(safePath),
+		path: safePath,
+		action: "write",
+	});
+	return { path: safePath, size };
+}
+
+export async function deleteAxDoc(
+	relPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<void> {
+	const safePath = validateAxRelativePath(relPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	await withAxWriteLock(async () => {
+		await fs.removeFile?.(webAdkOpfsPath(safePath));
+	});
+	notifyAxWorkspaceChanged({
+		scope: scopeForRelPath(safePath),
+		path: safePath,
+		action: "delete",
+	});
+}
+
+/**
+ * Upload a file into OPFS (`work/docs/` or `work/vibe/`) while preserving the
+ * original uploaded filename (no opaque P1/P2/P3 codes).
+ */
+export async function uploadAxFile(
+	originalFileName: string,
+	content: string | Uint8Array,
+	scope: AxFileScope = "docs",
+	options?: { overwrite?: boolean },
+	fs: WebFs = getWebFs(),
+): Promise<{ path: string; fileName: string; size: number }> {
+	const safeName = sanitizeUploadedFileName(originalFileName);
+	const byteLength =
+		typeof content === "string"
+			? byteLengthUtf8(content)
+			: content.byteLength;
+	if (byteLength > AX_DOC_MAX_BYTES) {
+		throw new Error(
+			`ax_doc_too_large: ${byteLength} bytes exceeds ${AX_DOC_MAX_BYTES} byte limit`,
+		);
+	}
+
+	const dir = scope === "vibe" ? AX_VIBE_DIR : AX_DOCS_DIR;
+	const result = await withAxWriteLock(async () => {
+		await fs.ensureDir(webAdkOpfsPath(dir));
+		let finalName = safeName;
+		let candidateRel = `${dir}/${finalName}`;
+		if (!options?.overwrite) {
+			const { stem, ext } = splitNameAndExt(safeName);
+			let counter = 2;
+			while (await fs.exists(webAdkOpfsPath(candidateRel))) {
+				finalName = `${stem} (${counter})${ext}`;
+				candidateRel = `${dir}/${finalName}`;
+				counter += 1;
+			}
+		}
+		const safePath = validateAxRelativePath(candidateRel, {
+			allowedPrefixes: [dir],
+		});
+		await fs.writeBytes(webAdkOpfsPath(safePath), content);
+		return { path: safePath, fileName: finalName, size: byteLength };
+	});
+
+	notifyAxWorkspaceChanged({
+		scope,
+		path: result.path,
+		action: "upload",
+	});
+	return result;
+}
+
+// ─── AGENTS.md Reflection & Doc → Interactive Web Preview ────────────────────
+
+export async function readAgentsMdSummary(
+	fs: WebFs = getWebFs(),
+): Promise<AxAgentsMdSummary> {
+	const content = await fs.readText(webAdkOpfsPath(AX_AGENTS_MD_REL_PATH));
+	if (content === null) {
+		return { exists: false, content: "", referencedPaths: [] };
+	}
+	const matches = content.match(/work\/(?:docs|vibe)\/[^\s`'"()[\]]+/g) ?? [];
+	const referencedPaths = [...new Set(matches)];
+	return { exists: true, content, referencedPaths };
+}
+
+export function isDocReflectedInAgentsMd(
+	docPath: string,
+	docName: string,
+	agentsMd: AxAgentsMdSummary,
+): boolean {
+	if (!agentsMd.exists) return false;
+	return (
+		agentsMd.referencedPaths.includes(docPath) ||
+		agentsMd.content.includes(docPath) ||
+		agentsMd.content.includes(docName)
+	);
+}
+
+export async function appendDocRefToAgentsMd(
+	docPath: string,
+	summaryNote?: string,
+	fs: WebFs = getWebFs(),
+): Promise<{ updated: boolean; content: string }> {
+	const safePath = validateAxRelativePath(docPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const res = await withAxWriteLock(async () => {
+		const existing =
+			(await fs.readText(webAdkOpfsPath(AX_AGENTS_MD_REL_PATH))) ??
+			"# Naia Personal AX Agent\n";
+		if (existing.includes(safePath)) {
+			return { updated: false, content: existing };
+		}
+		const sectionHeader = "## 개인 AX 참조 문서";
+		const note = summaryNote?.trim() ? ` — ${summaryNote.trim()}` : "";
+		const line = `- \`${safePath}\`${note}`;
+		const nextContent = existing.includes(sectionHeader)
+			? `${existing.trimEnd()}\n${line}\n`
+			: `${existing.trimEnd()}\n\n${sectionHeader}\n${line}\n`;
+		await fs.writeBytes(webAdkOpfsPath(AX_AGENTS_MD_REL_PATH), nextContent);
+		return { updated: true, content: nextContent };
+	});
+	if (res.updated) {
+		notifyAxWorkspaceChanged({
+			scope: "agents",
+			path: AX_AGENTS_MD_REL_PATH,
+			action: "write",
+		});
+	}
+	return res;
+}
+
+function escapeHtml(text: string): string {
+	return text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;");
+}
+
+function markdownToSimpleHtml(markdown: string): string {
+	const lines = markdown.split(/\r?\n/);
+	const out: string[] = [];
+	let inList = false;
+
+	const closeList = () => {
+		if (inList) {
+			out.push("</ul>");
+			inList = false;
+		}
+	};
+
+	for (const rawLine of lines) {
+		const line = rawLine.trim();
+		if (!line) {
+			closeList();
+			continue;
+		}
+		if (line.startsWith("### ")) {
+			closeList();
+			out.push(`<h3>${escapeHtml(line.slice(4))}</h3>`);
+		} else if (line.startsWith("## ")) {
+			closeList();
+			out.push(`<h2>${escapeHtml(line.slice(3))}</h2>`);
+		} else if (line.startsWith("# ")) {
+			closeList();
+			out.push(`<h1>${escapeHtml(line.slice(2))}</h1>`);
+		} else if (/^[-*]\s+/.test(line)) {
+			if (!inList) {
+				out.push("<ul>");
+				inList = true;
+			}
+			const itemText = line.replace(/^[-*]\s+/, "");
+			out.push(`<li>${escapeHtml(itemText)}</li>`);
+		} else {
+			closeList();
+			out.push(`<p>${escapeHtml(line)}</p>`);
+		}
+	}
+	closeList();
+	return out.join("\n");
+}
+
+/**
+ * Convert a Markdown/text document in `work/docs/` into a standalone
+ * interactive HTML page in `work/vibe/<stem>.html` (preserving original name).
+ */
+export async function createWebPreviewFromDoc(
+	docPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<{ path: string; html: string }> {
+	const safeDocPath = validateAxRelativePath(docPath, {
+		allowedPrefixes: [AX_DOCS_DIR],
+	});
+	const content = await fs.readText(webAdkOpfsPath(safeDocPath));
+	if (content === null) {
+		throw new Error(`ax_doc_not_found: ${safeDocPath}`);
+	}
+	const fileName = safeDocPath.split("/").pop() ?? "preview.md";
+	const { stem } = splitNameAndExt(fileName);
+	const targetPath = `${AX_VIBE_DIR}/${stem}.html`;
+	const headingMatch = /^#\s+(.+)$/m.exec(content);
+	const pageTitle = headingMatch?.[1]?.trim() || stem;
+	const bodyHtml = markdownToSimpleHtml(content);
+
+	const html = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(pageTitle)}</title>
+<style>
+  :root { color-scheme: light dark; --bg: #0f172a; --card: #1e293b; --fg: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; }
+  body.light { --bg: #f8fafc; --card: #ffffff; --fg: #0f172a; --muted: #475569; --accent: #0284c7; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); padding: 24px; line-height: 1.6; }
+  .wrap { max-width: 760px; margin: 0 auto; background: var(--card); border-radius: 14px; padding: 28px; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; border-bottom: 1px solid rgba(148,163,184,.25); padding-bottom: 12px; }
+  .badge { font-size: 12px; color: var(--muted); }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 600; }
+  h1 { margin-top: 0; }
+  ul { padding-left: 20px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="toolbar">
+      <span class="badge">원본 문서: ${escapeHtml(safeDocPath)}</span>
+      <button type="button" id="theme-toggle">테마 전환</button>
+    </div>
+    <main>
+${bodyHtml}
+    </main>
+  </div>
+  <script>
+    document.getElementById("theme-toggle")?.addEventListener("click", () => {
+      document.body.classList.toggle("light");
+    });
+  </script>
+</body>
+</html>
+`;
+	await writeAxDoc(targetPath, html, fs);
+	return { path: targetPath, html };
+}

@@ -1,0 +1,170 @@
+export interface AxToolDescriptor {
+	name: string;
+	description: string;
+	parameters: {
+		type: "object";
+		properties: Record<string, unknown>;
+		required: string[];
+	};
+	tier: number;
+}
+
+export const AX_TOOL_NAMES = [
+	"skill_ax_schedule_list",
+	"skill_ax_schedule_upsert",
+	"skill_ax_schedule_complete",
+	"skill_ax_doc_list",
+	"skill_ax_doc_read",
+	"skill_ax_doc_write",
+] as const;
+
+export type AxToolName = (typeof AX_TOOL_NAMES)[number];
+
+export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
+	{
+		name: "skill_ax_schedule_list",
+		description:
+			"List personal AX schedules, tasks, and recurring routines stored in browser OPFS (opfs://naia-adk/ax/schedule.json). Filter by scope (today/week/all), status, kind, or linked docPath.",
+		parameters: {
+			type: "object",
+			properties: {
+				scope: {
+					type: "string",
+					enum: ["today", "week", "all"],
+					description: "Date window filter (default: all)",
+				},
+				status: {
+					type: "string",
+					enum: ["todo", "doing", "done"],
+				},
+				kind: {
+					type: "string",
+					enum: ["schedule", "task", "routine"],
+				},
+				docPath: {
+					type: "string",
+					description: "Filter by linked document relative path",
+				},
+			},
+			required: [],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_ax_schedule_upsert",
+		description:
+			"Create or update a personal AX schedule, task, or recurring routine in OPFS. Supports daily/weekly repeat, reminderMinutesBefore, and linking to a document path (e.g. work/docs/daily-report.md).",
+		parameters: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "Existing item ID to update" },
+				title: { type: "string", description: "Title (max 200 chars)" },
+				kind: {
+					type: "string",
+					enum: ["schedule", "task", "routine"],
+				},
+				status: {
+					type: "string",
+					enum: ["todo", "doing", "done"],
+				},
+				start: {
+					type: "string",
+					description: "Start date/time in YYYY-MM-DD or YYYY-MM-DDTHH:mm",
+				},
+				end: { type: "string", description: "Optional end date/time" },
+				allDay: { type: "boolean" },
+				repeat: {
+					type: "string",
+					enum: ["none", "daily", "weekly"],
+				},
+				reminderMinutesBefore: {
+					type: "number",
+					description: "Minutes before start to fire reminder (0 = at start)",
+				},
+				docPath: {
+					type: "string",
+					description: "Linked document path under work/docs/ or work/vibe/",
+				},
+				memo: { type: "string", description: "Optional memo (max 2000 chars)" },
+			},
+			required: ["title", "start"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_schedule_complete",
+		description:
+			"Update the completion status (todo/doing/done) of a personal AX schedule item by ID.",
+		parameters: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "Schedule item ID" },
+				status: {
+					type: "string",
+					enum: ["todo", "doing", "done"],
+					description: "Target status (default: done)",
+				},
+			},
+			required: ["id"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_doc_list",
+		description:
+			"List or search personal AX documents in work/docs/ and interactive web preview files in work/vibe/.",
+		parameters: {
+			type: "object",
+			properties: {
+				scope: {
+					type: "string",
+					enum: ["docs", "vibe", "all"],
+					description: "Folder scope (default: all)",
+				},
+				query: {
+					type: "string",
+					description: "Optional filename or content substring filter",
+				},
+			},
+			required: [],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_ax_doc_read",
+		description:
+			"Read the UTF-8 contents of a personal AX document or web preview file under work/docs/ or work/vibe/.",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description:
+						"Relative path (e.g. work/docs/welcome.md or work/vibe/todo.html)",
+				},
+			},
+			required: ["path"],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_ax_doc_write",
+		description:
+			"Create or overwrite a personal AX document or interactive HTML file under work/docs/ or work/vibe/ (512KB limit, path traversal blocked).",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description: "Relative path under work/docs/ or work/vibe/",
+				},
+				content: {
+					type: "string",
+					description: "Full UTF-8 file content",
+				},
+			},
+			required: ["path", "content"],
+		},
+		tier: 1,
+	},
+];
