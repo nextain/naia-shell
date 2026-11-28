@@ -2033,6 +2033,15 @@ Web startup must select the web runtime using the build mode, even after the web
 
 검증: `UC-WEB-WORKSPACE-IMPORT` (`web-workspace-path.test.tsx`, `web-nva-archive.test.ts`, `VideoAvatarCanvas.test.tsx`).
 
+## 웹판 작업 재개 (D5 12)
+
+| 요구사항 | 계약 | 상태 |
+|---|---|---|
+| FR-WEB-WORKSPACE-RESUME.1 | 일반 웹 탐색기에서 선택한 `work/` 또는 그 하위 폴더에 다음 단계 글을 입력하고 마크다운 파일로 추가합니다. 기존 가져오기와 같은 저장소·폴더 검증·동명 파일 보존 계약을 적용합니다. | In progress |
+| FR-WEB-WORKSPACE-RESUME.2 | 저장한 메모를 바로 열고 같은 브라우저에서 새로고침 후 다시 읽을 수 있습니다. 기존 하네스·가져온 파일의 읽기 및 키오스크 동작을 보존합니다. | In progress |
+
+검증: `UC-WEB-WORKSPACE-RESUME`.
+
 ## 웹판 화면 묶음 A (2026-11-19)
 
 | 요구사항 | 계약 | 상태 |
