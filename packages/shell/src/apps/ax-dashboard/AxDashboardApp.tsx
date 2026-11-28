@@ -4,6 +4,7 @@ import { emitWebEvent } from "../../lib/web-runtime/event-bus";
 import { AxDocsPanel } from "./AxDocsPanel";
 import { AxSchedulePanel } from "./AxSchedulePanel";
 import { AxVibePreviewPanel } from "./AxVibePreviewPanel";
+import { downloadAxFile } from "./ax-download";
 import "./ax-dashboard.css";
 import {
 	AX_DOCS_DIR,
@@ -22,7 +23,6 @@ import {
 	createWebPreviewFromDoc,
 	deleteAxDoc,
 	deleteScheduleItem,
-	downloadAxFile,
 	ensureAxSeedData,
 	isAxHwpFileName,
 	isBinaryAxFileName,

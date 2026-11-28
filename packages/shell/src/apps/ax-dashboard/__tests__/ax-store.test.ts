@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
+import { downloadAxFile } from "../ax-download";
 import {
 	AX_AGENTS_MD_REL_PATH,
 	AX_DOCS_DIR,
@@ -14,7 +15,6 @@ import {
 	createWebPreviewFromDoc,
 	deleteAxDoc,
 	deleteScheduleItem,
-	downloadAxFile,
 	ensureAxSeedData,
 	guessAxFileMimeType,
 	isBinaryAxFileName,

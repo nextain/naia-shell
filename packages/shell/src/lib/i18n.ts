@@ -50,7 +50,8 @@ const localeLoaders: Record<Locale, () => Promise<LocaleModule>> = {
 
 function detectLocale(): Locale {
 	try {
-		const raw = localStorage.getItem("naia-config");
+		const storage = (globalThis as { localStorage?: { getItem(key: string): string | null } }).localStorage;
+		const raw = storage?.getItem("naia-config");
 		if (raw) {
 			const locale = JSON.parse(raw).locale as Locale;
 			if (Object.prototype.hasOwnProperty.call(localeLoaders, locale))
