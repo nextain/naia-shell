@@ -1,6 +1,12 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AX_VIBE_DIR, type AxDocEntry } from "./ax-store";
 import { injectPreviewCsp } from "./preview-csp";
+import {
+	buildPreviewUrl,
+	deletePreviewDoc,
+	putPreviewDoc,
+	shouldUseServiceWorkerPreview,
+} from "./preview-sw";
 
 interface AxVibePreviewPanelProps {
 	files: AxDocEntry[];
@@ -21,14 +27,17 @@ function PreviewFrame({
 	title,
 	src,
 	fallbackDoc,
+	frameKey,
 }: {
 	title: string;
 	src: string | null;
 	fallbackDoc: string;
+	frameKey?: string;
 }) {
 	if (src) {
 		return (
 			<iframe
+				key={frameKey ?? src}
 				title={title}
 				src={src}
 				sandbox="allow-scripts"
@@ -91,11 +100,13 @@ export function AxVibePreviewPanel({
 		selectedName.toLowerCase().endsWith(".htm") ||
 		content.trimStart().startsWith("<");
 
-	// Isolated preview document: opaque-origin blob URL + sandbox="allow-scripts"
-	// (no allow-same-origin, so the lesson cannot reach the parent frame) with a
-	// document-local CSP that permits inline lesson JS/CSS but blocks the network.
-	// A srcdoc frame would inherit the shell WEB_CSP and its inline scripts would
-	// stay blocked in the production web build.
+	// Isolated preview document. A srcdoc/blob frame inherits the shell WEB_CSP,
+	// so lesson inline scripts would stay blocked in the production web build.
+	// In the web build the document is handed to the service worker, which serves
+	// it as a normal same-origin subframe with its own isolating CSP response
+	// header; sandbox="allow-scripts" without allow-same-origin keeps the frame
+	// opaque so it cannot touch the parent frame. Dev/test builds (no shell CSP)
+	// keep the blob URL path.
 	const previewDoc = useMemo(
 		() =>
 			isHtml
@@ -103,6 +114,45 @@ export function AxVibePreviewPanel({
 				: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`,
 		[isHtml, content],
 	);
+	const useSwPreview =
+		shouldUseServiceWorkerPreview() &&
+		typeof crypto !== "undefined" &&
+		typeof crypto.randomUUID === "function";
+	const previewToken = useMemo(
+		() => (useSwPreview ? crypto.randomUUID() : "blob-fallback"),
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[selectedPath],
+	);
+	const [swPreviewUrl, setSwPreviewUrl] = useState<string | null>(null);
+	const [swPreviewSeq, setSwPreviewSeq] = useState(0);
+	useEffect(() => {
+		if (!useSwPreview || previewToken === "blob-fallback" || !selectedPath) {
+			setSwPreviewUrl(null);
+			return;
+		}
+		let cancelled = false;
+		void (async () => {
+			const ok = await putPreviewDoc(previewToken, injectPreviewCsp(previewDoc));
+			if (cancelled) return;
+			if (ok) {
+				setSwPreviewUrl(
+					buildPreviewUrl(import.meta.env.BASE_URL, previewToken),
+				);
+				setSwPreviewSeq((n) => n + 1);
+			} else {
+				setSwPreviewUrl(null);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [useSwPreview, previewToken, previewDoc, selectedPath]);
+	useEffect(() => {
+		if (previewToken === "blob-fallback") return;
+		return () => {
+			void deletePreviewDoc(previewToken);
+		};
+	}, [previewToken]);
 	const previewUrl = useMemo(() => {
 		if (
 			typeof URL === "undefined" ||
@@ -272,15 +322,21 @@ export function AxVibePreviewPanel({
 									/>
 									<PreviewFrame
 										title={`미리보기: ${selectedName}`}
-										src={previewUrl}
+										src={swPreviewUrl ?? previewUrl}
 										fallbackDoc={previewDoc}
+										frameKey={
+											swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
+										}
 									/>
 								</div>
 							) : (
 								<PreviewFrame
 									title={`미리보기: ${selectedName}`}
-									src={previewUrl}
+									src={swPreviewUrl ?? previewUrl}
 									fallbackDoc={previewDoc}
+									frameKey={
+										swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
+									}
 								/>
 							)}
 						</div>

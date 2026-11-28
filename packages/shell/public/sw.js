@@ -10,6 +10,52 @@ const escapedBase = normalizedBase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const assetPath = new RegExp(`^${escapedBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?)$`);
 const htmlAssetRe = new RegExp(`(?:src|href)=["'](${escapedBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?))["']`, "g");
 
+/* Isolated lesson preview (AX dashboard): the page posts the current lesson
+ * document, and the preview iframe loads it as a normal same-origin subframe
+ * with this dedicated CSP. A blob:/srcdoc frame would inherit the shell
+ * WEB_CSP and its inline scripts would stay blocked in the web build.
+ * Policy source of truth: src/apps/ax-dashboard/preview-csp.ts PREVIEW_CSP. */
+const AX_PREVIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "img-src data: blob:; media-src data: blob:; font-src data:; " +
+  "connect-src 'none'; frame-src 'none'; child-src 'none'; " +
+  "object-src 'none'; base-uri 'none'; form-action 'none'";
+const AX_PREVIEW_ROUTE = "__ax_preview/";
+const AX_PREVIEW_TOKEN_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const AX_PREVIEW_MAX_DOCS = 20;
+const axPreviewDocs = new Map();
+
+function axPreviewPathPrefix() {
+  return `${normalizedBase}${AX_PREVIEW_ROUTE}`;
+}
+
+function serveAxPreview(url) {
+  const rawToken = url.pathname.slice(axPreviewPathPrefix().length);
+  let token = rawToken;
+  try {
+    token = decodeURIComponent(rawToken);
+  } catch {
+    return new Response("not found", { status: 404 });
+  }
+  if (!AX_PREVIEW_TOKEN_RE.test(token)) {
+    return new Response("not found", { status: 404 });
+  }
+  const html = axPreviewDocs.get(token);
+  if (typeof html !== "string") {
+    return new Response("not found", { status: 404 });
+  }
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": AX_PREVIEW_CSP,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+    },
+  });
+}
+
 function cacheable(response, expectedUrl) {
   const policy = response.headers.get("cache-control") || "";
   return response.ok && response.type === "basic" && response.url === expectedUrl &&
@@ -74,6 +120,10 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin || req.headers.has("authorization")) return;
+  if (url.pathname.startsWith(axPreviewPathPrefix())) {
+    event.respondWith(Promise.resolve(serveAxPreview(url)));
+    return;
+  }
   if (isShellNavigation(req, url)) {
     event.respondWith((async () => {
       const cache = isRetiredWorker() ? null : await caches.open(CACHE);
@@ -97,6 +147,20 @@ self.addEventListener("fetch", (event) => {
 
 // Capture chunks requested before this worker took control on the first visit.
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "AX_PREVIEW_PUT" && typeof event.data.token === "string" && typeof event.data.html === "string") {
+    if (axPreviewDocs.size >= AX_PREVIEW_MAX_DOCS) {
+      const oldest = axPreviewDocs.keys().next();
+      if (!oldest.done) axPreviewDocs.delete(oldest.value);
+    }
+    axPreviewDocs.set(event.data.token, event.data.html);
+    if (event.ports?.[0]) event.ports[0].postMessage({ ok: true });
+    return;
+  }
+  if (event.data?.type === "AX_PREVIEW_DELETE" && typeof event.data.token === "string") {
+    axPreviewDocs.delete(event.data.token);
+    if (event.ports?.[0]) event.ports[0].postMessage({ ok: true });
+    return;
+  }
   if (event.data?.type !== "CACHE_PUBLIC_ASSETS" || !Array.isArray(event.data.urls)) return;
   if (isRetiredWorker() || self.registration?.installing || self.registration?.waiting) return;
   const urls = event.data.urls.slice(0, 500).filter((value) => {

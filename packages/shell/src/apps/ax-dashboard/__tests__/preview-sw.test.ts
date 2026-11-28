@@ -13,8 +13,13 @@ describe("preview-sw (lesson handoff to the service worker)", () => {
 
 	it("returns false when no service worker controls the page", async () => {
 		vi.stubGlobal("navigator", {});
-		await expect(putPreviewDoc("t1", "<h1>x</h1>")).resolves.toBe(false);
-		await expect(deletePreviewDoc("t1")).resolves.toBeUndefined();
+		await expect(putPreviewDoc("t1", "<h1>x</h1>", "web")).resolves.toBe(
+			false,
+		);
+		await expect(deletePreviewDoc("t1", "web")).resolves.toBeUndefined();
+		await expect(putPreviewDoc("t1", "<h1>x</h1>", "development")).resolves.toBe(
+			false,
+		);
 	});
 
 	it("puts the document and resolves true on ack", async () => {
@@ -34,7 +39,9 @@ describe("preview-sw (lesson handoff to the service worker)", () => {
 				removeEventListener: () => {},
 			},
 		});
-		await expect(putPreviewDoc("tok-1", "<h1>lesson</h1>")).resolves.toBe(true);
+			await expect(putPreviewDoc("tok-1", "<h1>lesson</h1>", "web")).resolves.toBe(
+			true,
+		);
 		expect(posted).toHaveLength(1);
 		expect(posted[0]).toMatchObject({
 			type: "AX_PREVIEW_PUT",
