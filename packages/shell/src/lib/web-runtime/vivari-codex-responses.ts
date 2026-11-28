@@ -46,6 +46,8 @@ export function createVivariCodexResponsesRelay({
 			const body = { ...input, store: false, gateway_request_id: requestId };
 			// Gateway retry state belongs to the host.
 			if ("gateway_attempt" in body) delete body.gateway_attempt;
+			// A dropped stream may still be billed. Keep the ID once dispatched.
+			onRequest(requestId);
 			const response = await fetchGateway(endpoint.href, {
 				method: "POST",
 				headers: {
@@ -71,9 +73,6 @@ export function createVivariCodexResponsesRelay({
 				void response.body?.cancel().catch(() => undefined);
 				throw new Error("vivari_codex_gateway_request_mismatch");
 			}
-			// The gateway also accepts the caller-assigned UUID as its receipt key
-			// when CORS hides the response header.
-			onRequest(requestId);
 			return response;
 		},
 	};
