@@ -57,8 +57,10 @@ export function createVivariGuestAppServer(
 	deps: VivariGuestAppServerDeps,
 ): CodexAppServerLike {
 	const workspace = new AbortController();
+	let authorizeWorkspaceWrite = deps.authorizeWorkspaceWrite;
 	const dispatchWorkspace = createVivariWorkspaceDispatcher({
-		authorizeWrite: deps.authorizeWorkspaceWrite,
+		authorizeWrite: (change, payload) =>
+			authorizeWorkspaceWrite?.(change, payload) ?? Promise.resolve(false),
 		signal: workspace.signal,
 	});
 	let handler: ((event: CodexEvent) => void) | null = null;
@@ -101,6 +103,17 @@ export function createVivariGuestAppServer(
 		readyReject(error);
 	}
 
+	function guestExited(): void {
+		if (exited) return;
+		exited = true;
+		relay.revoke();
+		workspace.abort();
+		failAll(new Error("vivari_codex_guest_exited"));
+		if (!closed) {
+			handler?.({ method: "guest/exited", params: {} });
+		}
+	}
+
 	function dispatch(frame: GuestFrame): void {
 		if (frame.id === undefined &&
 			(frame.method === "guest/responses" || frame.method === "guest/responsesAbort")) {
@@ -112,7 +125,7 @@ export function createVivariGuestAppServer(
 			if (!closed) {
 				void dispatchWorkspace(frame)
 					.then((response) => {
-						if (!response || closed) return;
+						if (!response || closed || exited) return;
 						handler?.({ method: "guest/workspaceUsed", params: {} });
 						return write?.(`${JSON.stringify(response)}\n`);
 					})
@@ -190,8 +203,7 @@ export function createVivariGuestAppServer(
 				}
 			}
 		}
-		exited = true;
-		failAll(new Error("vivari_codex_guest_exited"));
+		guestExited();
 	}
 
 	function send(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -227,14 +239,8 @@ export function createVivariGuestAppServer(
 		processExit = proc.exit;
 		const writer = proc.input.getWriter();
 		write = (chunk) => writer.write(chunk);
-		void pump(proc.stdout.getReader()).catch((error) =>
-			failAll(error instanceof Error ? error : new Error(String(error))),
-		);
-		void proc.exit.then(() => {
-			if (exited) return;
-			exited = true;
-			failAll(new Error("vivari_codex_guest_exited"));
-		});
+		void pump(proc.stdout.getReader()).catch(guestExited);
+		void proc.exit.then(guestExited, guestExited);
 		await ready;
 		if (closed) throw new Error("vivari_codex_server_closed");
 		await send("guest/initialize", { transport: "stdio-responses-v1" });
@@ -287,6 +293,9 @@ export function createVivariGuestAppServer(
 		},
 		setSessionOptions() {},
 		set_code_executor() {},
+		setWorkspaceWriteApproval(authorize) {
+			authorizeWorkspaceWrite = authorize;
+		},
 		revokeSession() {
 			relay.revoke();
 			workspace.abort();

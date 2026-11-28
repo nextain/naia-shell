@@ -322,6 +322,10 @@ export function createVivariCodexEngine(
 	}
 
 	function handleEvent(owner: CodexAppServerLike, event: CodexEvent): void {
+		if (owner === server && event.method === "guest/exited") {
+			teardown("vivari_codex_guest_exited", "Vivari Codex guest exited");
+			return;
+		}
 		const turn = active;
 		if (owner !== server || !turn || turn.cancelled) return;
 		const params = event.params ?? {};
