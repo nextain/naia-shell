@@ -163,7 +163,7 @@ test("offers both Hangul tools to Naia chat and downloads the HWPX filled from r
 	await selectDoc(page, output);
 	await expect(page.getByRole("cell", { name: "2026-12-09" })).toBeVisible();
 	const outputBytes = await download(page, output, info.outputPath(output));
-	await upload(page, info.outputPath(output));
+	await page.getByTestId("ax-upload-doc-input").setInputFiles(info.outputPath(output));
 	await selectDoc(page, "submission (2).hwpx");
 	await expect(page.getByRole("cell", { name: "2026-12-09" })).toBeVisible();
 	await expect(page.getByRole("row")).toHaveCount(4);
