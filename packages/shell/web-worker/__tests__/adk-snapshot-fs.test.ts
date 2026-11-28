@@ -6,6 +6,7 @@ import {
 	EMPTY_ADK_SNAPSHOT,
 	type FileLike,
 	buildKioskSystemPromptFromSnapshot,
+	buildWebSystemPromptFromSnapshot,
 	extractActiveSlideFromChatRequest,
 	makeSnapshotFs,
 	readAdkSnapshot,
@@ -475,6 +476,99 @@ describe("adk-snapshot-fs", () => {
 				expect(answer).not.toContain("카시오페아");
 				expect(answer).not.toContain("센타우루스");
 			}
+		});
+	});
+
+	describe("buildWebSystemPromptFromSnapshot & skill discovery", () => {
+		it("discovers bundled hangul-documents skill even when OPFS has no .agents/skills directory", () => {
+			const prompt = buildWebSystemPromptFromSnapshot(
+				EMPTY_ADK_SNAPSHOT,
+				"기본 페르소나",
+			);
+			expect(prompt).toContain("기본 페르소나");
+			expect(prompt).toContain("hangul-documents");
+			expect(prompt).toContain("skill_ax_hwp_read");
+			expect(prompt).toContain("skill_ax_hwpx_fill");
+		});
+
+		it("reads .agents/skills/*/SKILL.md from OPFS snapshot when present", async () => {
+			const skillFile: FileLike = {
+				async getFile() {
+					return {
+						async text() {
+							return "---\nname: extra-web-skill\ndescription: Extra helper\n---\nUse skill_ax_doc_read.";
+						},
+					};
+				},
+			};
+			const extraDir: DirLike = {
+				async getDirectoryHandle() {
+					throw new MockNotFoundError();
+				},
+				async getFileHandle(name: string) {
+					if (name === "SKILL.md") return skillFile;
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					yield { kind: "file", name: "SKILL.md" };
+				},
+			};
+			const skillsDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					if (name === "extra-web-skill") return extraDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					yield { kind: "directory", name: "extra-web-skill" };
+				},
+			};
+			const agentsDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					if (name === "skills") return skillsDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					yield { kind: "directory", name: "skills" };
+				},
+			};
+			const adkDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					if (name === ".agents") return agentsDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					yield { kind: "directory", name: ".agents" };
+				},
+			};
+			const rootDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					if (name === "naia-adk") return adkDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					yield { kind: "directory", name: "naia-adk" };
+				},
+			};
+
+			const snap = await readAdkSnapshot(async () => rootDir);
+			expect(snap.skills?.map((s) => s.path)).toEqual([
+				".agents/skills/extra-web-skill/SKILL.md",
+			]);
+			const prompt = buildWebSystemPromptFromSnapshot(snap, "");
+			expect(prompt).toContain("hangul-documents");
+			expect(prompt).toContain("extra-web-skill");
 		});
 	});
 });
