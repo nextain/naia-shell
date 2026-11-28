@@ -164,6 +164,33 @@ describe("vivari guest app server", () => {
 		expect(start?.params).toMatchObject({ cwd: "/x", ephemeral: true });
 	});
 
+	it("sends write-capable externalSandbox and on-request approval policy on turn/start", async () => {
+		const guest = fakeGuest();
+		const server = build(guest);
+		await server.request({ method: "thread/start", params: { model: "gpt-6.2-sol" } });
+		await server.request({
+			method: "turn/start",
+			params: {
+				threadId: "th-1",
+				input: [{ type: "text", text: "write /workspace/docs/memo.md" }],
+				model: "gpt-6.2-sol",
+			},
+		});
+		const threadStart = frames(guest.written).find((frame) => frame.method === "thread/start");
+		expect(String(threadStart?.params?.developerInstructions ?? "")).toContain("workspace");
+		expect(String(threadStart?.params?.developerInstructions ?? "")).toContain("approval modal");
+		const turnStart = frames(guest.written).find((frame) => frame.method === "turn/start");
+		expect(turnStart?.params).toMatchObject({
+			threadId: "th-1",
+			model: "gpt-6.2-sol",
+			sandboxPolicy: {
+				type: "externalSandbox",
+				networkAccess: "restricted",
+			},
+			approvalPolicy: "on-request",
+		});
+	});
+
 	it("delivers notifications that arrive before the response, in order", async () => {
 		const events: CodexEvent[] = [];
 		const guest = fakeGuest({
