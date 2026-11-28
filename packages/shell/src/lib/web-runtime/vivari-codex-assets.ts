@@ -1,4 +1,6 @@
+import { LAB_GATEWAY_URL } from "../config";
 import type { VivariGuestLike } from "./vivari-codex-engine";
+import type { VivariWorkspaceWriteApproval } from "./vivari-workspace-rpc";
 import {
 	createVivariGuestAppServer,
 	type GuestVmLike,
@@ -28,11 +30,6 @@ async function defaultBoot(input: VivariBootInput): Promise<GuestVmLike> {
 	const sdk = (await import(/* @vite-ignore */ input.indexUrl)) as VivariSdkModule;
 	if (!sdk.Vivari) throw new Error("vivari_codex_assets_missing");
 	return sdk.Vivari.boot({ serviceWorkerUrl: false, compress: false });
-}
-
-function defaultResponsesUrl(): string {
-	const configured = import.meta.env?.VITE_NAIA_WEB_CODEX_RESPONSES_PATH;
-	return typeof configured === "string" ? configured.trim() : "";
 }
 
 function defaultIsolated(): boolean {
@@ -72,7 +69,9 @@ export interface InstallFromBuildDeps {
 	base?: string;
 	boot?: VivariBoot;
 	isolated?: () => boolean;
-	responsesUrl?: string;
+	gateway?: string;
+	authorizeWorkspaceWrite?: VivariWorkspaceWriteApproval;
+	onGuestReady?: (pid: number) => void;
 	target?: Window & typeof globalThis;
 }
 
@@ -94,8 +93,8 @@ export async function installVivariCodexEngineFromBuild(
 	});
 	const isolated = deps?.isolated ?? defaultIsolated;
 	if (!isolated()) throw new Error("vivari_codex_isolation_required");
-	const responsesUrl = (deps?.responsesUrl ?? defaultResponsesUrl()).trim();
-	if (!responsesUrl) throw new Error("vivari_codex_responses_unconfigured");
+	const gateway = (deps?.gateway ?? LAB_GATEWAY_URL).trim();
+	if (!gateway) throw new Error("vivari_codex_responses_unconfigured");
 	const boot = deps?.boot ?? defaultBoot;
 	const bootVm = () => boot({ indexUrl: assets.vivariIndexUrl });
 	let sharedVm: Promise<GuestVmLike> | null = null;
@@ -111,7 +110,9 @@ export async function installVivariCodexEngineFromBuild(
 					assets,
 					getVm: bootVm,
 					isolated,
-					responsesUrl,
+					gateway,
+					authorizeWorkspaceWrite: deps?.authorizeWorkspaceWrite,
+					onGuestReady: deps?.onGuestReady,
 				}),
 			loadGuest: async () => createVmGuest(sharedGuestVm),
 		},

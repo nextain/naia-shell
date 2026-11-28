@@ -1,5 +1,13 @@
 import type { CodexAppServerLike, CodexEvent } from "./vivari-codex-engine";
 import type { VerifiedGuestAssets } from "./vivari-guest-assets";
+import {
+	createVivariCodexResponsesRelay,
+	dispatchVivariCodexResponses,
+} from "./vivari-codex-responses";
+import {
+	createVivariWorkspaceDispatcher,
+	type VivariWorkspaceWriteApproval,
+} from "./vivari-workspace-rpc";
 
 export interface GuestProcessLike {
 	stdout: {
@@ -24,7 +32,9 @@ export interface VivariGuestAppServerDeps {
 	assets: VerifiedGuestAssets;
 	getVm: () => Promise<GuestVmLike>;
 	isolated: () => boolean;
-	responsesUrl: string;
+	gateway: string;
+	onGuestReady?: (pid: number) => void;
+	authorizeWorkspaceWrite?: VivariWorkspaceWriteApproval;
 }
 
 const GUEST_DIR = "/tmp/codex";
@@ -46,12 +56,34 @@ interface GuestFrame {
 export function createVivariGuestAppServer(
 	deps: VivariGuestAppServerDeps,
 ): CodexAppServerLike {
+	const workspace = new AbortController();
+	const dispatchWorkspace = createVivariWorkspaceDispatcher({
+		authorizeWrite: deps.authorizeWorkspaceWrite,
+		signal: workspace.signal,
+	});
 	let handler: ((event: CodexEvent) => void) | null = null;
+	const relay = createVivariCodexResponsesRelay({
+		token: deps.token,
+		gateway: deps.gateway,
+		onRequest: (requestId) => handler?.({
+			method: "guest/gatewayRequest", params: { requestId },
+		}),
+		onUnauthorized: () => handler?.({
+			method: "guest/gatewayUnauthorized", params: {},
+		}),
+	});
+	const dispatchResponses = dispatchVivariCodexResponses({
+		post: relay.post,
+		async send(frame) {
+			if (!closed) await write?.(`${JSON.stringify(frame)}\n`);
+		},
+	});
 	let closed = false;
 	let nextId = 0;
 	let booted: Promise<void> | null = null;
 	let write: ((chunk: string) => Promise<unknown> | unknown) | null = null;
 	let vm: GuestVmLike | null = null;
+	let processExit: Promise<number> | null = null;
 	let exited = false;
 	const pending = new Map<number, Pending>();
 	let readyResolve: () => void = () => {};
@@ -70,7 +102,27 @@ export function createVivariGuestAppServer(
 	}
 
 	function dispatch(frame: GuestFrame): void {
+		if (frame.id === undefined &&
+			(frame.method === "guest/responses" || frame.method === "guest/responsesAbort")) {
+			if (!closed) void dispatchResponses(frame).catch(() =>
+				failAll(new Error("vivari_codex_guest_exited")));
+			return;
+		}
+		if (frame.id === undefined && frame.method === "guest/workspace") {
+			if (!closed) {
+				void dispatchWorkspace(frame)
+					.then((response) => {
+						if (!response || closed) return;
+						handler?.({ method: "guest/workspaceUsed", params: {} });
+						return write?.(`${JSON.stringify(response)}\n`);
+					})
+					.catch(() => failAll(new Error("vivari_codex_guest_exited")));
+			}
+			return;
+		}
 		if (frame.method === "guest/ready" && frame.id === undefined) {
+			const pid = frame.params?.pid;
+			if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0) deps.onGuestReady?.(pid);
 			readyResolve();
 			return;
 		}
@@ -106,6 +158,14 @@ export function createVivariGuestAppServer(
 		}
 	}
 
+	function teardown(): void {
+		try {
+			vm?.teardown?.();
+		} catch {
+			// Already torn down.
+		}
+	}
+
 	async function pump(reader: {
 		read(): Promise<{ done: boolean; value?: string }>;
 	}): Promise<void> {
@@ -125,7 +185,7 @@ export function createVivariGuestAppServer(
 				} catch {
 					handler?.({
 						method: "guest/error",
-						params: { code: "invalid_frame", message: line.slice(0, 200) },
+						params: { code: "invalid_frame" },
 					});
 				}
 			}
@@ -164,6 +224,7 @@ export function createVivariGuestAppServer(
 			deps.assets.harnessWasm,
 		);
 		const proc = await vm.spawn("node", [GUEST_ENTRY], { cwd: GUEST_DIR });
+		processExit = proc.exit;
 		const writer = proc.input.getWriter();
 		write = (chunk) => writer.write(chunk);
 		void pump(proc.stdout.getReader()).catch((error) =>
@@ -175,10 +236,29 @@ export function createVivariGuestAppServer(
 			failAll(new Error("vivari_codex_guest_exited"));
 		});
 		await ready;
-		await send("guest/initialize", {
-			apiKey: deps.token,
-			responsesUrl: deps.responsesUrl,
+		if (closed) throw new Error("vivari_codex_server_closed");
+		await send("guest/initialize", { transport: "stdio-responses-v1" });
+	}
+
+	async function shutdown(): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, 5000);
 		});
+		try {
+			await Promise.race([
+				deadline,
+				(async () => {
+					if (!exited) await send("guest/shutdown", {});
+					await processExit;
+				})(),
+			]);
+		} catch {
+			// Guest already gone.
+		} finally {
+			clearTimeout(timer);
+			teardown();
+		}
 	}
 
 	return {
@@ -189,7 +269,16 @@ export function createVivariGuestAppServer(
 			if (closed) throw new Error("vivari_codex_server_closed");
 			const params =
 				req.method === "thread/start"
-					? { ...(req.params ?? {}), ephemeral: true }
+					? {
+							cwd: "/workspace",
+							developerInstructions: [
+								"For student files, use the exec tool to call text(await workspace({...})).",
+								"The workspace argument must be one JSON object with operation and path.",
+								"Use list on /workspace/docs or /workspace/vibe, read with encoding utf8 for text, and write with a text field. A write requires shell approval.",
+							].join(" "),
+							...(req.params ?? {}),
+							ephemeral: true,
+						}
 					: (req.params ?? {});
 			return send(req.method, params);
 		},
@@ -198,26 +287,18 @@ export function createVivariGuestAppServer(
 		},
 		setSessionOptions() {},
 		set_code_executor() {},
+		revokeSession() {
+			relay.revoke();
+			workspace.abort();
+		},
 		free() {
 			if (closed) return;
 			closed = true;
+			relay.revoke();
+			workspace.abort();
 			const started = booted;
 			if (!started) return;
-			void started.then(
-				async () => {
-					try {
-						if (!exited) await send("guest/shutdown", {});
-					} catch {
-						// guest already gone
-					}
-					try {
-						vm?.teardown?.();
-					} catch {
-						// already torn down
-					}
-				},
-				() => undefined,
-			);
+			void started.then(shutdown, teardown);
 		},
 	};
 }
