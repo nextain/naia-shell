@@ -30,8 +30,16 @@ export async function compileEmbedCss(paths) {
 		throw new Error(`[ax-embed] missing ${paths.css}; set NAIA_WEB_ADK_REPO to a checkout with the embed shell`);
 	}
 	const req = createRequire(paths.dashboardPackageJson);
-	const postcss = req("postcss");
 	const tailwind = req("@tailwindcss/postcss");
+	// postcss is a dependency of @tailwindcss/postcss; resolve it from there when the
+	// dashboard package itself does not link it (pnpm strict layout).
+	const viaTailwind = createRequire(req.resolve("@tailwindcss/postcss"));
+	let postcss;
+	try {
+		postcss = req("postcss");
+	} catch {
+		postcss = viaTailwind("postcss");
+	}
 	const result = await postcss([tailwind()]).process(readFileSync(paths.css, "utf8"), {
 		from: paths.css,
 	});
