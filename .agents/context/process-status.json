@@ -18,7 +18,7 @@
     "issue_docs_dir": "docs/progress/",
     "scripts_registry": "scripts/README.md"
   },
-  "last_updated": "2026-11-28T00:19:25Z",
+  "last_updated": "2026-11-28T00:56:40Z",
   "current_work": {
     "web_workspace_resume_d5_12": {
       "requirement_id": "D5 12",
@@ -30,11 +30,12 @@
         "P01": "done",
         "P02": "done",
         "P03": "done",
-        "P04": "in_progress",
-        "P05": "pending"
+        "P04": "done",
+        "P05": "done"
       },
-      "status": "in_progress",
-      "evidence": "packages/shell/src/apps/workspace/__tests__/web-workspace-path.test.tsx"
+      "status": "implemented",
+      "evidence": "packages/shell/src/apps/workspace/__tests__/web-workspace-path.test.tsx",
+      "verification": "Focused Vitest: baseline 28, candidate 29, no new failures. Chromium verified in-app Korean and English notes, refresh and restart, read-only originals, and a 390 px viewport. Full regression runs at integration."
     },
     "macos_nva_and_quality_026_20261116": {
       "issue": null,
