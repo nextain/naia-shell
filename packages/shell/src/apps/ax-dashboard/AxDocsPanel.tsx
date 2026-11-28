@@ -12,6 +12,9 @@ import {
 interface AxDocsPanelProps {
 	docs: AxDocEntry[];
 	selectedPath: string | null;
+	contentOwnerPath?: string | null;
+	contentStatus?: "idle" | "loading" | "ready" | "missing" | "error";
+	contentError?: string | null;
 	content: string;
 	dirty: boolean;
 	searchQuery: string;
@@ -33,6 +36,9 @@ interface AxDocsPanelProps {
 export function AxDocsPanel({
 	docs,
 	selectedPath,
+	contentOwnerPath,
+	contentStatus = "ready",
+	contentError = null,
 	content,
 	dirty,
 	searchQuery,
@@ -56,10 +62,16 @@ export function AxDocsPanel({
 	const [showAgentsDrawer, setShowAgentsDrawer] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+	const isOwnerReady =
+		selectedPath !== null &&
+		(contentOwnerPath === undefined || contentOwnerPath === selectedPath) &&
+		contentStatus === "ready";
+	const canSave = dirty && isOwnerReady;
+
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-				if (selectedPath && dirty) {
+				if (selectedPath && canSave) {
 					e.preventDefault();
 					void onSave();
 				}
@@ -67,7 +79,7 @@ export function AxDocsPanel({
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [selectedPath, dirty, onSave]);
+	}, [selectedPath, canSave, onSave]);
 
 	async function handleCreateSubmit(e: React.FormEvent) {
 		e.preventDefault();
@@ -216,10 +228,10 @@ export function AxDocsPanel({
 								<button
 									type="button"
 									className="ax-btn ax-btn--primary"
-									disabled={!dirty}
+									disabled={!canSave}
 									onClick={() => void onSave()}
 								>
-									{dirty ? "저장 *" : "저장됨"}
+									{canSave ? "저장 *" : "저장됨"}
 								</button>
 								<button
 									type="button"
@@ -263,13 +275,24 @@ export function AxDocsPanel({
 						</div>
 
 						<div className="ax-main__content">
-							{viewMode === "edit" ? (
+							{contentStatus === "missing" || contentStatus === "error" ? (
+								<div className="ax-empty" data-testid="ax-doc-load-error">
+									{contentError || "문서를 불러올 수 없습니다."}
+								</div>
+							) : viewMode === "edit" ? (
 								<textarea
 									className="ax-editor-textarea"
 									aria-label="문서 편집기"
-									value={content}
+									placeholder={
+										!isOwnerReady ? "문서를 불러오는 중..." : undefined
+									}
+									value={isOwnerReady ? content : ""}
 									onChange={(e) => onContentChange(e.target.value)}
 								/>
+							) : !isOwnerReady ? (
+								<div className="ax-empty" data-testid="ax-doc-loading">
+									문서를 불러오는 중...
+								</div>
 							) : (
 								<div className="ax-markdown-preview">
 									<ReactMarkdown remarkPlugins={[remarkGfm]}>

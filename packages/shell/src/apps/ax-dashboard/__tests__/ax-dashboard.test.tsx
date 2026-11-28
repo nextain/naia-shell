@@ -10,9 +10,11 @@ import {
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
 import {
+	AX_DOCS_DIR,
 	AX_VIBE_DIR,
 	formatLocalDateTime,
 	readAxDoc,
+	readAxFileBytes,
 	upsertScheduleItem,
 	writeAxDoc,
 } from "../ax-store";
@@ -380,5 +382,382 @@ describe("AxDashboardApp vibe save (review findings 2 and 3)", () => {
 			expect(screen.getByRole("button", { name: "저장됨" })).toBeInTheDocument();
 		});
 		expect(await readAxDoc(`${AX_VIBE_DIR}/race.html`, fs)).toBe("<h1>v2</h1>");
+	});
+});
+
+describe("AxDashboardApp file-owner buffer safety (Astra 1, Sol 1, Sonnet 1)", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+	let bridge: SpyBridge;
+	let origCreateObjectURL: typeof URL.createObjectURL;
+	let origRevokeObjectURL: typeof URL.revokeObjectURL;
+
+	const swallowRejection = (e: Event) => e.preventDefault();
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		bridge = new SpyBridge();
+		origCreateObjectURL = URL.createObjectURL;
+		origRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = vi.fn(() => "blob:ax-owner-test");
+		URL.revokeObjectURL = vi.fn();
+		window.addEventListener("unhandledrejection", swallowRejection);
+	});
+
+	afterEach(() => {
+		window.removeEventListener("unhandledrejection", swallowRejection);
+		URL.createObjectURL = origCreateObjectURL;
+		URL.revokeObjectURL = origRevokeObjectURL;
+		cleanup();
+		setWebFsForTests(null);
+		vi.restoreAllMocks();
+	});
+
+	async function readRawText(relPath: string): Promise<string | null> {
+		const res = await readAxFileBytes(relPath, fs);
+		return res ? new TextDecoder().decode(res.bytes) : null;
+	}
+
+	it("vibe tab: does not show or save A's draft into B while B is loading, then allows normal edit/save/download on B", async () => {
+		await writeAxDoc(`${AX_VIBE_DIR}/a.html`, "<h1>A original</h1>", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B original</h1>", fs);
+
+		const anchorClickSpy = vi
+			.spyOn(HTMLAnchorElement.prototype, "click")
+			.mockImplementation(() => {});
+
+		const realReadText = fs.readText.bind(fs);
+		let gateB = false;
+		let bFullPath: string | null = null;
+		let releaseB!: () => void;
+		const bPromise = new Promise<string | null>((resolve) => {
+			releaseB = () => resolve(bFullPath ? realReadText(bFullPath) : null);
+		});
+		vi.spyOn(fs, "readText").mockImplementation((path: string) => {
+			if (gateB && String(path).endsWith("/b.html")) {
+				bFullPath ??= path;
+				return bPromise;
+			}
+			return realReadText(path);
+		});
+
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-item-a.html")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-vibe-item-b.html")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue("<h1>A original</h1>");
+		});
+
+		// Edit A so it becomes dirty
+		fireEvent.change(editor, { target: { value: "<h1>A edited</h1>" } });
+		expect(screen.getByRole("button", { name: "저장 *" })).not.toBeDisabled();
+
+		// Now switch to B while B's read is pending
+		gateB = true;
+		fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
+
+		// Must not display A's draft as B, and save must be disabled
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_VIBE_DIR}/b.html`)).toBeInTheDocument();
+		});
+		expect(editor).not.toHaveValue("<h1>A edited</h1>");
+		expect(screen.queryByRole("button", { name: "저장 *" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+
+		// Clicking download while B is loading must NOT implicitly save A's draft into B
+		fireEvent.click(screen.getByTestId("ax-vibe-download-btn"));
+		await waitFor(() => {
+			expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(await readRawText(`${AX_VIBE_DIR}/b.html`)).toBe("<h1>B original</h1>");
+
+		// Release B's read -> B loads cleanly
+		releaseB();
+		await waitFor(() => {
+			expect(editor).toHaveValue("<h1>B original</h1>");
+		});
+
+		// Normal edit, save, and download on B
+		fireEvent.change(editor, { target: { value: "<h1>B edited</h1>" } });
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+		});
+		expect(await readRawText(`${AX_VIBE_DIR}/b.html`)).toBe("<h1>B edited</h1>");
+		expect(await readRawText(`${AX_VIBE_DIR}/a.html`)).toBe("<h1>A original</h1>");
+
+		fireEvent.click(screen.getByTestId("ax-vibe-download-btn"));
+		await waitFor(() => {
+			expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	it("docs tab: does not show or save A's draft into B while B is loading, then allows normal edit/save/download on B", async () => {
+		await writeAxDoc(`${AX_DOCS_DIR}/a.md`, "# A original", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/b.md`, "# B original", fs);
+
+		const anchorClickSpy = vi
+			.spyOn(HTMLAnchorElement.prototype, "click")
+			.mockImplementation(() => {});
+
+		const realReadText = fs.readText.bind(fs);
+		let gateB = false;
+		let bFullPath: string | null = null;
+		let releaseB!: () => void;
+		const bPromise = new Promise<string | null>((resolve) => {
+			releaseB = () => resolve(bFullPath ? realReadText(bFullPath) : null);
+		});
+		vi.spyOn(fs, "readText").mockImplementation((path: string) => {
+			if (gateB && String(path).endsWith("/b.md")) {
+				bFullPath ??= path;
+				return bPromise;
+			}
+			return realReadText(path);
+		});
+
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-docs"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-doc-item-a.md")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-doc-item-b.md")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("ax-doc-item-a.md"));
+		const editor = screen.getByLabelText("문서 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue("# A original");
+		});
+
+		fireEvent.change(editor, { target: { value: "# A edited" } });
+		expect(screen.getByRole("button", { name: "저장 *" })).not.toBeDisabled();
+
+		// Switch to B while B's read is pending
+		gateB = true;
+		fireEvent.click(screen.getByTestId("ax-doc-item-b.md"));
+
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_DOCS_DIR}/b.md`)).toBeInTheDocument();
+		});
+		expect(editor).not.toHaveValue("# A edited");
+		expect(screen.queryByRole("button", { name: "저장 *" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+
+		// Clicking download while B is loading must NOT implicitly save A's draft into B
+		fireEvent.click(screen.getByTestId("ax-doc-download-btn"));
+		await waitFor(() => {
+			expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(await readRawText(`${AX_DOCS_DIR}/b.md`)).toBe("# B original");
+
+		// Release B's read -> B loads cleanly
+		releaseB();
+		await waitFor(() => {
+			expect(editor).toHaveValue("# B original");
+		});
+
+		// Normal edit, save, and download on B
+		fireEvent.change(editor, { target: { value: "# B edited" } });
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+		});
+		expect(await readRawText(`${AX_DOCS_DIR}/b.md`)).toBe("# B edited");
+		expect(await readRawText(`${AX_DOCS_DIR}/a.md`)).toBe("# A original");
+
+		fireEvent.click(screen.getByTestId("ax-doc-download-btn"));
+		await waitFor(() => {
+			expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	it("vibe tab: clears A's draft and blocks saving when B is deleted (null) or read fails", async () => {
+		await writeAxDoc(`${AX_VIBE_DIR}/a.html`, "<h1>A original</h1>", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B original</h1>", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/c.html`, "<h1>C original</h1>", fs);
+
+		const realReadText = fs.readText.bind(fs);
+		let failBNull = false;
+		let failCError = false;
+		vi.spyOn(fs, "readText").mockImplementation((path: string) => {
+			if (failBNull && String(path).endsWith("/b.html")) {
+				return Promise.resolve(null);
+			}
+			if (failCError && String(path).endsWith("/c.html")) {
+				return Promise.reject(new Error("OPFS read error (test)"));
+			}
+			return realReadText(path);
+		});
+
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-item-a.html")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-vibe-item-b.html")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-vibe-item-c.html")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue("<h1>A original</h1>");
+		});
+		fireEvent.change(editor, { target: { value: "<h1>A draft</h1>" } });
+
+		// Case 1: B was deleted (readText returns null)
+		failBNull = true;
+		fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_VIBE_DIR}/b.html`)).toBeInTheDocument();
+			expect(screen.getByTestId("ax-vibe-load-error")).toBeInTheDocument();
+		});
+		expect(screen.queryByRole("button", { name: "저장 *" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+		expect(await readRawText(`${AX_VIBE_DIR}/b.html`)).toBe("<h1>B original</h1>");
+
+		// Switch back to A, edit again, then switch to C which rejects on read
+		fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
+		await waitFor(() => {
+			expect(screen.getByLabelText("웹 미리보기 코드 편집기")).toHaveValue(
+				"<h1>A original</h1>",
+			);
+		});
+		fireEvent.change(screen.getByLabelText("웹 미리보기 코드 편집기"), {
+			target: { value: "<h1>A draft 2</h1>" },
+		});
+
+		failCError = true;
+		fireEvent.click(screen.getByTestId("ax-vibe-item-c.html"));
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_VIBE_DIR}/c.html`)).toBeInTheDocument();
+			expect(screen.getByTestId("ax-vibe-load-error")).toBeInTheDocument();
+		});
+		expect(screen.queryByRole("button", { name: "저장 *" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+		expect(await readRawText(`${AX_VIBE_DIR}/c.html`)).toBe("<h1>C original</h1>");
+	});
+
+	it("docs tab: clears A's draft and blocks saving when B is deleted (null) or read fails", async () => {
+		await writeAxDoc(`${AX_DOCS_DIR}/a.md`, "# A original", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/b.md`, "# B original", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/c.md`, "# C original", fs);
+
+		const realReadText = fs.readText.bind(fs);
+		let failBNull = false;
+		let failCError = false;
+		vi.spyOn(fs, "readText").mockImplementation((path: string) => {
+			if (failBNull && String(path).endsWith("/b.md")) {
+				return Promise.resolve(null);
+			}
+			if (failCError && String(path).endsWith("/c.md")) {
+				return Promise.reject(new Error("OPFS doc read error (test)"));
+			}
+			return realReadText(path);
+		});
+
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-docs"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-doc-item-a.md")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-doc-item-b.md")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-doc-item-c.md")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("ax-doc-item-a.md"));
+		const editor = screen.getByLabelText("문서 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue("# A original");
+		});
+		fireEvent.change(editor, { target: { value: "# A draft" } });
+
+		// Case 1: B deleted (null)
+		failBNull = true;
+		fireEvent.click(screen.getByTestId("ax-doc-item-b.md"));
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_DOCS_DIR}/b.md`)).toBeInTheDocument();
+			expect(screen.getByTestId("ax-doc-load-error")).toBeInTheDocument();
+		});
+		expect(screen.queryByRole("button", { name: "저장 *" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+		expect(await readRawText(`${AX_DOCS_DIR}/b.md`)).toBe("# B original");
+
+		// Switch back to A, edit again, then switch to C which rejects on read
+		fireEvent.click(screen.getByTestId("ax-doc-item-a.md"));
+		await waitFor(() => {
+			expect(screen.getByLabelText("문서 편집기")).toHaveValue("# A original");
+		});
+		fireEvent.change(screen.getByLabelText("문서 편집기"), {
+			target: { value: "# A draft 2" },
+		});
+
+		failCError = true;
+		fireEvent.click(screen.getByTestId("ax-doc-item-c.md"));
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_DOCS_DIR}/c.md`)).toBeInTheDocument();
+			expect(screen.getByTestId("ax-doc-load-error")).toBeInTheDocument();
+		});
+		expect(screen.queryByRole("button", { name: "저장 *" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "저장됨" })).toBeDisabled();
+		expect(await readRawText(`${AX_DOCS_DIR}/c.md`)).toBe("# C original");
+	});
+
+	it("keeps the user's vibe selection B when initial refreshAll auto-select resumes after doc read", async () => {
+		await writeAxDoc(`${AX_DOCS_DIR}/first.md`, "# first doc", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/a.html`, "<h1>A</h1>", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B</h1>", fs);
+
+		const realReadText = fs.readText.bind(fs);
+		let docReadCalls = 0;
+		let docFullPath: string | null = null;
+		let releaseDocRead!: () => void;
+		const docGate = new Promise<string | null>((resolve) => {
+			releaseDocRead = () =>
+				resolve(docFullPath ? realReadText(docFullPath) : null);
+		});
+		// Let listAxFiles read first.md once for preview snippet; gate the second
+		// read which is refreshAll's auto-select readAxDoc("work/docs/first.md").
+		vi.spyOn(fs, "readText").mockImplementation((path: string) => {
+			if (String(path).endsWith("/first.md")) {
+				docReadCalls += 1;
+				if (docReadCalls === 2) {
+					docFullPath = path;
+					return docGate;
+				}
+			}
+			return realReadText(path);
+		});
+
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+
+		// Wait until refreshAll has published vibeFiles and paused on doc read
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-item-b.html")).toBeInTheDocument();
+			expect(docReadCalls).toBeGreaterThanOrEqual(2);
+		});
+
+		// User explicitly selects B while refreshAll is still paused before vibe auto-select
+		fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		await waitFor(() => {
+			expect(editor).toHaveValue("<h1>B</h1>");
+		});
+
+		// Now let refreshAll resume into its vibe section
+		releaseDocRead();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+
+		// Selection and content must remain B, NOT auto-switched back to A
+		expect(screen.getByText(`${AX_VIBE_DIR}/b.html`)).toBeInTheDocument();
+		expect(editor).toHaveValue("<h1>B</h1>");
+		expect(await readRawText(`${AX_VIBE_DIR}/b.html`)).toBe("<h1>B</h1>");
 	});
 });

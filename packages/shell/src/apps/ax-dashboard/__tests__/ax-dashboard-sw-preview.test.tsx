@@ -185,4 +185,61 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			URL.createObjectURL = origCreateObjectURL;
 		}
 	});
+
+	it("clears the previous SW preview URL immediately when switching files so A is never shown as B", async () => {
+		await writeAxDoc(`${AX_VIBE_DIR}/a.html`, "<h1>A preview</h1>", fs);
+		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B preview</h1>", fs);
+
+		render(<AxDashboardApp naia={new SpyBridge()} />);
+		fireEvent.click(screen.getByTestId("ax-tab-vibe"));
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-vibe-item-a.html")).toBeInTheDocument();
+			expect(screen.getByTestId("ax-vibe-item-b.html")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
+		let urlA = "";
+		await waitFor(() => {
+			const iframe = screen.getByTestId("ax-vibe-iframe");
+			const src = iframe.getAttribute("src") ?? "";
+			expect(src).toMatch(/__ax_preview\/[A-Za-z0-9_-]+/);
+			urlA = src;
+		});
+
+		// Hold the SW handoff for B so we can inspect the transition state
+		let releasePutB!: (res: PreviewHandoffStatus) => void;
+		const putBPromise = new Promise<PreviewHandoffStatus>((resolve) => {
+			releasePutB = resolve;
+		});
+		previewSwMocks.putPreviewDocResult.mockClear();
+		previewSwMocks.putPreviewDocResult.mockImplementation(() => putBPromise);
+
+		fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
+		await waitFor(() => {
+			expect(screen.getByText(`${AX_VIBE_DIR}/b.html`)).toBeInTheDocument();
+		});
+
+		// While B is preparing, the old SW URL for A must NOT stay mounted under B
+		const midIframe = screen.queryByTestId("ax-vibe-iframe");
+		if (midIframe) {
+			expect(midIframe.getAttribute("src")).not.toBe(urlA);
+		}
+		// Any SW PUT triggered for B must contain B's content, never A's content
+		await waitFor(() => {
+			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalled();
+		});
+		for (const call of previewSwMocks.putPreviewDocResult.mock.calls as unknown as Array<
+			[string, string]
+		>) {
+			expect(call[1]).not.toContain("<h1>A preview</h1>");
+		}
+
+		releasePutB({ ok: true });
+		await waitFor(() => {
+			const iframe = screen.getByTestId("ax-vibe-iframe");
+			const src = iframe.getAttribute("src") ?? "";
+			expect(src).toMatch(/__ax_preview\/[A-Za-z0-9_-]+/);
+			expect(src).not.toBe(urlA);
+		});
+	});
 });

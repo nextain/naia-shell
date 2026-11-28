@@ -39,6 +39,36 @@ import {
 import { AX_TOOL_NAMES, executeAxTool } from "./ax-tools";
 
 type AxTabId = "schedule" | "docs" | "vibe";
+type AxEditorStatus = "idle" | "loading" | "ready" | "missing" | "error";
+
+interface AxEditorBuffer {
+	/** Currently selected file path in the sidebar/toolbar. */
+	selectedPath: string | null;
+	/** File path whose content is currently loaded in `content`. */
+	ownerPath: string | null;
+	content: string;
+	dirty: boolean;
+	status: AxEditorStatus;
+	errorMessage: string | null;
+}
+
+const EMPTY_BUFFER: AxEditorBuffer = {
+	selectedPath: null,
+	ownerPath: null,
+	content: "",
+	dirty: false,
+	status: "idle",
+	errorMessage: null,
+};
+
+function isBufferSaveableForPath(buf: AxEditorBuffer, path: string): boolean {
+	return (
+		buf.selectedPath === path &&
+		buf.ownerPath === path &&
+		buf.status === "ready" &&
+		!isBinaryAxFileName(path)
+	);
+}
 
 const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
 <html lang="ko">
@@ -86,12 +116,8 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const [docs, setDocs] = useState<AxDocEntry[]>([]);
 	const [vibeFiles, setVibeFiles] = useState<AxDocEntry[]>([]);
 	const [docQuery, setDocQuery] = useState("");
-	const [selectedDocPath, setSelectedDocPath] = useState<string | null>(null);
-	const [docContent, setDocContent] = useState("");
-	const [docDirty, setDocDirty] = useState(false);
-	const [selectedVibePath, setSelectedVibePath] = useState<string | null>(null);
-	const [vibeContent, setVibeContent] = useState("");
-	const [vibeDirty, setVibeDirty] = useState(false);
+	const [docBuffer, setDocBufferState] = useState<AxEditorBuffer>(EMPTY_BUFFER);
+	const [vibeBuffer, setVibeBufferState] = useState<AxEditorBuffer>(EMPTY_BUFFER);
 	const [agentsMd, setAgentsMd] = useState<AxAgentsMdSummary>({
 		exists: false,
 		content: "",
@@ -103,19 +129,29 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	>(currentNotificationPermission);
 
 	const notifiedKeysRef = useRef<Set<string>>(new Set());
-	const docDirtyRef = useRef(docDirty);
-	const vibeDirtyRef = useRef(vibeDirty);
-	docDirtyRef.current = docDirty;
-	vibeDirtyRef.current = vibeDirty;
+	// Synchronous buffer refs keep selectedPath, ownerPath, content, dirty, and
+	// status coupled across async reads, saves, downloads, and refresh waves.
+	const docBufferRef = useRef<AxEditorBuffer>(EMPTY_BUFFER);
+	const vibeBufferRef = useRef<AxEditorBuffer>(EMPTY_BUFFER);
+	const setDocBuffer = useCallback((next: AxEditorBuffer) => {
+		docBufferRef.current = next;
+		setDocBufferState(next);
+	}, []);
+	const setVibeBuffer = useCallback((next: AxEditorBuffer) => {
+		vibeBufferRef.current = next;
+		setVibeBufferState(next);
+	}, []);
+	const selectedDocPath = docBuffer.selectedPath;
+	const docContent = docBuffer.content;
+	const docDirty = docBuffer.dirty;
+	const selectedVibePath = vibeBuffer.selectedPath;
+	const vibeContent = vibeBuffer.content;
+	const vibeDirty = vibeBuffer.dirty;
 	// Edit revision counters: only the save whose snapshot (path + revision) is
 	// still current may clear the dirty flag, so keystrokes typed mid-save are
 	// never marked as saved nor overwritten by a stale re-read.
 	const docEditRevRef = useRef(0);
 	const vibeEditRevRef = useRef(0);
-	const selectedDocPathRef = useRef(selectedDocPath);
-	const selectedVibePathRef = useRef(selectedVibePath);
-	selectedDocPathRef.current = selectedDocPath;
-	selectedVibePathRef.current = selectedVibePath;
 	// Read generation counters: only the latest selection (or auto-select) read
 	// may apply its result, so a late response for file A never overwrites the
 	// editor showing file B or text typed while the read was in flight.
@@ -125,11 +161,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		kind: "doc" | "vibe",
 		path: string,
 		rev: number,
-	) =>
-		kind === "vibe"
-			? selectedVibePathRef.current === path &&
-				vibeEditRevRef.current === rev
-			: selectedDocPathRef.current === path && docEditRevRef.current === rev;
+	) => {
+		const buf = kind === "vibe" ? vibeBufferRef.current : docBufferRef.current;
+		const curRev =
+			kind === "vibe" ? vibeEditRevRef.current : docEditRevRef.current;
+		return buf.selectedPath === path && buf.ownerPath === path && curRev === rev;
+	};
 
 	const emitPromptRequest = useCallback((prompt: string, autoSend = false) => {
 		emitWebEvent(AX_PROMPT_REQUEST_EVENT, { prompt, autoSend });
@@ -187,78 +224,223 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		setDueAlerts(alerts);
 		fireBrowserNotifications(alerts);
 
-		if (selectedDocPath) {
-			if (!docDirtyRef.current && !isBinaryAxFileName(selectedDocPath)) {
-				const readPath = selectedDocPath;
+		// Check latest doc selection right before refreshing or auto-selecting
+		const currentDoc = docBufferRef.current;
+		if (currentDoc.selectedPath) {
+			if (
+				!currentDoc.dirty &&
+				currentDoc.status === "ready" &&
+				currentDoc.ownerPath === currentDoc.selectedPath &&
+				!isBinaryAxFileName(currentDoc.selectedPath)
+			) {
+				const readPath = currentDoc.selectedPath;
+				const readSeq = docReadSeqRef.current;
 				const readRev = docEditRevRef.current;
-				const text = await readAxDoc(readPath);
-				if (
-					text !== null &&
-					isEditSnapshotCurrent("doc", readPath, readRev) &&
-					!docDirtyRef.current
-				) {
-					setDocContent(text);
+				try {
+					const text = await readAxDoc(readPath);
+					if (
+						readSeq === docReadSeqRef.current &&
+						isEditSnapshotCurrent("doc", readPath, readRev) &&
+						!docBufferRef.current.dirty
+					) {
+						if (text !== null) {
+							setDocBuffer({
+								selectedPath: readPath,
+								ownerPath: readPath,
+								content: text,
+								dirty: false,
+								status: "ready",
+								errorMessage: null,
+							});
+						} else {
+							setDocBuffer({
+								selectedPath: readPath,
+								ownerPath: null,
+								content: "",
+								dirty: false,
+								status: "missing",
+								errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+							});
+						}
+					}
+				} catch {
+					// Ignore transient background refresh read errors
 				}
 			}
 		} else if (docList.length > 0) {
 			const first = docList[0].path;
 			const readSeq = ++docReadSeqRef.current;
 			const revBefore = docEditRevRef.current;
-			setSelectedDocPath(first);
 			if (isBinaryAxFileName(first)) {
-				setDocContent(
-					`(바이너리 파일: ${docList[0].name}, ${docList[0].size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`,
-				);
-				setDocDirty(false);
+				setDocBuffer({
+					selectedPath: first,
+					ownerPath: first,
+					content: `(바이너리 파일: ${docList[0].name}, ${docList[0].size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`,
+					dirty: false,
+					status: "ready",
+					errorMessage: null,
+				});
 			} else {
-				const text = await readAxDoc(first);
-				if (
-					text !== null &&
-					readSeq === docReadSeqRef.current &&
-					selectedDocPathRef.current === first &&
-					docEditRevRef.current === revBefore
-				) {
-					setDocContent(text);
-					setDocDirty(false);
+				setDocBuffer({
+					selectedPath: first,
+					ownerPath: null,
+					content: "",
+					dirty: false,
+					status: "loading",
+					errorMessage: null,
+				});
+				try {
+					const text = await readAxDoc(first);
+					if (
+						readSeq === docReadSeqRef.current &&
+						docBufferRef.current.selectedPath === first &&
+						docEditRevRef.current === revBefore
+					) {
+						if (text !== null) {
+							setDocBuffer({
+								selectedPath: first,
+								ownerPath: first,
+								content: text,
+								dirty: false,
+								status: "ready",
+								errorMessage: null,
+							});
+						} else {
+							setDocBuffer({
+								selectedPath: first,
+								ownerPath: null,
+								content: "",
+								dirty: false,
+								status: "missing",
+								errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+							});
+						}
+					}
+				} catch (error) {
+					if (
+						readSeq === docReadSeqRef.current &&
+						docBufferRef.current.selectedPath === first &&
+						docEditRevRef.current === revBefore
+					) {
+						setDocBuffer({
+							selectedPath: first,
+							ownerPath: null,
+							content: "",
+							dirty: false,
+							status: "error",
+							errorMessage: `파일을 읽지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
+						});
+					}
 				}
 			}
 		}
 
-		if (selectedVibePath) {
-			if (!vibeDirtyRef.current) {
-				const readPath = selectedVibePath;
+		// Re-read latest vibe selection AFTER the doc read above so a user click
+		// during refreshAll is never overwritten by auto-select.
+		const currentVibe = vibeBufferRef.current;
+		if (currentVibe.selectedPath) {
+			if (
+				!currentVibe.dirty &&
+				currentVibe.status === "ready" &&
+				currentVibe.ownerPath === currentVibe.selectedPath &&
+				!isBinaryAxFileName(currentVibe.selectedPath)
+			) {
+				const readPath = currentVibe.selectedPath;
+				const readSeq = vibeReadSeqRef.current;
 				const readRev = vibeEditRevRef.current;
-				const text = await readAxDoc(readPath);
-				if (
-					text !== null &&
-					isEditSnapshotCurrent("vibe", readPath, readRev) &&
-					!vibeDirtyRef.current
-				) {
-					setVibeContent(text);
+				try {
+					const text = await readAxDoc(readPath);
+					if (
+						readSeq === vibeReadSeqRef.current &&
+						isEditSnapshotCurrent("vibe", readPath, readRev) &&
+						!vibeBufferRef.current.dirty
+					) {
+						if (text !== null) {
+							setVibeBuffer({
+								selectedPath: readPath,
+								ownerPath: readPath,
+								content: text,
+								dirty: false,
+								status: "ready",
+								errorMessage: null,
+							});
+						} else {
+							setVibeBuffer({
+								selectedPath: readPath,
+								ownerPath: null,
+								content: "",
+								dirty: false,
+								status: "missing",
+								errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+							});
+						}
+					}
+				} catch {
+					// Ignore transient background refresh read errors
 				}
 			}
 		} else if (vibeList.length > 0) {
 			const first = vibeList[0].path;
 			const readSeq = ++vibeReadSeqRef.current;
 			const revBefore = vibeEditRevRef.current;
-			setSelectedVibePath(first);
-			const text = await readAxDoc(first);
-			if (
-				text !== null &&
-				readSeq === vibeReadSeqRef.current &&
-				selectedVibePathRef.current === first &&
-				vibeEditRevRef.current === revBefore
-			) {
-				setVibeContent(text);
-				setVibeDirty(false);
+			setVibeBuffer({
+				selectedPath: first,
+				ownerPath: null,
+				content: "",
+				dirty: false,
+				status: "loading",
+				errorMessage: null,
+			});
+			try {
+				const text = await readAxDoc(first);
+				if (
+					readSeq === vibeReadSeqRef.current &&
+					vibeBufferRef.current.selectedPath === first &&
+					vibeEditRevRef.current === revBefore
+				) {
+					if (text !== null) {
+						setVibeBuffer({
+							selectedPath: first,
+							ownerPath: first,
+							content: text,
+							dirty: false,
+							status: "ready",
+							errorMessage: null,
+						});
+					} else {
+						setVibeBuffer({
+							selectedPath: first,
+							ownerPath: null,
+							content: "",
+							dirty: false,
+							status: "missing",
+							errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+						});
+					}
+				}
+			} catch (error) {
+				if (
+					readSeq === vibeReadSeqRef.current &&
+					vibeBufferRef.current.selectedPath === first &&
+					vibeEditRevRef.current === revBefore
+				) {
+					setVibeBuffer({
+						selectedPath: first,
+						ownerPath: null,
+						content: "",
+						dirty: false,
+						status: "error",
+						errorMessage: `파일을 읽지 못했습니다: ${error instanceof Error ? error.message : String(error)}`,
+					});
+				}
 			}
 		}
 	}, [
 		scheduleScope,
 		docQuery,
-		selectedDocPath,
-		selectedVibePath,
 		fireBrowserNotifications,
+		setDocBuffer,
+		setVibeBuffer,
 	]);
 
 	// Initial seed & load
@@ -405,41 +587,127 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleSelectDoc = async (path: string) => {
+		const prev = docBufferRef.current;
 		const readSeq = ++docReadSeqRef.current;
 		const revAtSelect = docEditRevRef.current;
-		setSelectedDocPath(path);
+		const sameOwnedFile =
+			prev.selectedPath === path &&
+			prev.ownerPath === path &&
+			prev.status === "ready";
+		if (!sameOwnedFile) {
+			setDocBuffer({
+				selectedPath: path,
+				ownerPath: null,
+				content: "",
+				dirty: false,
+				status: "loading",
+				errorMessage: null,
+			});
+		}
 		if (isBinaryAxFileName(path)) {
-			const file = await readAxFileBytes(path);
-			if (
-				readSeq === docReadSeqRef.current &&
-				selectedDocPathRef.current === path &&
-				docEditRevRef.current === revAtSelect
-			) {
-				setDocContent(
-					file
-						? `(바이너리 파일: ${file.fileName}, ${file.bytes.byteLength} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
-						: "",
-				);
-				setDocDirty(false);
+			try {
+				const file = await readAxFileBytes(path);
+				if (
+					readSeq === docReadSeqRef.current &&
+					docBufferRef.current.selectedPath === path &&
+					docEditRevRef.current === revAtSelect
+				) {
+					if (file) {
+						setDocBuffer({
+							selectedPath: path,
+							ownerPath: path,
+							content: `(바이너리 파일: ${file.fileName}, ${file.bytes.byteLength} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`,
+							dirty: false,
+							status: "ready",
+							errorMessage: null,
+						});
+					} else {
+						setDocBuffer({
+							selectedPath: path,
+							ownerPath: null,
+							content: "",
+							dirty: false,
+							status: "missing",
+							errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+						});
+						setNotice(`파일을 찾을 수 없거나 삭제되었습니다: ${path}`);
+					}
+				}
+			} catch (error) {
+				if (
+					readSeq === docReadSeqRef.current &&
+					docBufferRef.current.selectedPath === path &&
+					docEditRevRef.current === revAtSelect
+				) {
+					const msg = error instanceof Error ? error.message : String(error);
+					setDocBuffer({
+						selectedPath: path,
+						ownerPath: null,
+						content: "",
+						dirty: false,
+						status: "error",
+						errorMessage: `파일을 읽지 못했습니다: ${msg}`,
+					});
+					setNotice(`파일을 읽지 못했습니다: ${path} — ${msg}`);
+				}
 			}
 			return;
 		}
-		const text = await readAxDoc(path);
-		if (
-			text !== null &&
-			readSeq === docReadSeqRef.current &&
-			selectedDocPathRef.current === path &&
-			docEditRevRef.current === revAtSelect
-		) {
-			setDocContent(text);
-			setDocDirty(false);
+		try {
+			const text = await readAxDoc(path);
+			if (
+				readSeq === docReadSeqRef.current &&
+				docBufferRef.current.selectedPath === path &&
+				docEditRevRef.current === revAtSelect
+			) {
+				if (text !== null) {
+					setDocBuffer({
+						selectedPath: path,
+						ownerPath: path,
+						content: text,
+						dirty: false,
+						status: "ready",
+						errorMessage: null,
+					});
+				} else {
+					setDocBuffer({
+						selectedPath: path,
+						ownerPath: null,
+						content: "",
+						dirty: false,
+						status: "missing",
+						errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+					});
+					setNotice(`파일을 찾을 수 없거나 삭제되었습니다: ${path}`);
+				}
+			}
+		} catch (error) {
+			if (
+				readSeq === docReadSeqRef.current &&
+				docBufferRef.current.selectedPath === path &&
+				docEditRevRef.current === revAtSelect
+			) {
+				const msg = error instanceof Error ? error.message : String(error);
+				setDocBuffer({
+					selectedPath: path,
+					ownerPath: null,
+					content: "",
+					dirty: false,
+					status: "error",
+					errorMessage: `파일을 읽지 못했습니다: ${msg}`,
+				});
+				setNotice(`파일을 읽지 못했습니다: ${path} — ${msg}`);
+			}
 		}
 	};
 
 	const handleSaveDoc = async () => {
-		if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
-		const savePath = selectedDocPath;
-		const saveText = docContent;
+		const buf = docBufferRef.current;
+		if (!buf.selectedPath || !isBufferSaveableForPath(buf, buf.selectedPath)) {
+			return;
+		}
+		const savePath = buf.selectedPath;
+		const saveText = buf.content;
 		const saveRev = docEditRevRef.current;
 		try {
 			await writeAxDoc(savePath, saveText);
@@ -449,7 +717,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			);
 			return;
 		}
-		if (isEditSnapshotCurrent("doc", savePath, saveRev)) setDocDirty(false);
+		if (isEditSnapshotCurrent("doc", savePath, saveRev)) {
+			setDocBuffer({
+				...docBufferRef.current,
+				dirty: false,
+			});
+		}
 		setNotice(`저장 완료: ${savePath}`);
 		await refreshAll();
 	};
@@ -457,10 +730,17 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const handleCreateDoc = async (fileName: string) => {
 		const relPath = `${AX_DOCS_DIR}/${fileName}`;
 		const title = fileName.replace(/\.[^.]+$/, "");
-		await writeAxDoc(relPath, `# ${title}\n\n`);
-		setSelectedDocPath(relPath);
-		setDocContent(`# ${title}\n\n`);
-		setDocDirty(false);
+		const initial = `# ${title}\n\n`;
+		await writeAxDoc(relPath, initial);
+		docReadSeqRef.current += 1;
+		setDocBuffer({
+			selectedPath: relPath,
+			ownerPath: relPath,
+			content: initial,
+			dirty: false,
+			status: "ready",
+			errorMessage: null,
+		});
 		setNotice(`문서를 생성했습니다: ${fileName}`);
 		await refreshAll();
 	};
@@ -471,33 +751,50 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			? new Uint8Array(await file.arrayBuffer())
 			: await file.text();
 		const uploaded = await uploadAxFile(file.name, payload, "docs");
-		setSelectedDocPath(uploaded.path);
-		setDocContent(
-			isBinary
+		docReadSeqRef.current += 1;
+		setDocBuffer({
+			selectedPath: uploaded.path,
+			ownerPath: uploaded.path,
+			content: isBinary
 				? `(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
 				: (payload as string),
-		);
-		setDocDirty(false);
+			dirty: false,
+			status: "ready",
+			errorMessage: null,
+		});
 		setNotice(`원본 파일명으로 업로드 완료: ${uploaded.fileName}`);
 		await refreshAll();
 	};
 
 	const handleDownloadDoc = async (path: string) => {
-		if (docDirty && selectedDocPath === path && !isBinaryAxFileName(path)) {
+		const buf = docBufferRef.current;
+		if (buf.dirty && isBufferSaveableForPath(buf, path)) {
 			const saveRev = docEditRevRef.current;
-			await writeAxDoc(path, docContent);
-			if (isEditSnapshotCurrent("doc", path, saveRev)) setDocDirty(false);
+			await writeAxDoc(path, buf.content);
+			if (isEditSnapshotCurrent("doc", path, saveRev)) {
+				setDocBuffer({
+					...docBufferRef.current,
+					dirty: false,
+				});
+			}
 		}
-		const downloaded = await downloadAxFile(path);
-		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
+		try {
+			const downloaded = await downloadAxFile(path);
+			setNotice(
+				`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`,
+			);
+		} catch (error) {
+			setNotice(
+				`다운로드 실패: ${path} — ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 	};
 
 	const handleDeleteDoc = async (path: string) => {
 		await deleteAxDoc(path);
-		if (selectedDocPath === path) {
-			setSelectedDocPath(null);
-			setDocContent("");
-			setDocDirty(false);
+		if (docBufferRef.current.selectedPath === path) {
+			docReadSeqRef.current += 1;
+			setDocBuffer(EMPTY_BUFFER);
 		}
 		setNotice(`삭제 완료: ${path}`);
 		await refreshAll();
@@ -514,52 +811,147 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	};
 
 	const handleConvertDocToWebPreview = async (docPath: string) => {
-		if (docDirty && selectedDocPath === docPath) {
+		const buf = docBufferRef.current;
+		if (buf.dirty && isBufferSaveableForPath(buf, docPath)) {
 			const saveRev = docEditRevRef.current;
-			await writeAxDoc(docPath, docContent);
-			if (isEditSnapshotCurrent("doc", docPath, saveRev)) setDocDirty(false);
+			await writeAxDoc(docPath, buf.content);
+			if (isEditSnapshotCurrent("doc", docPath, saveRev)) {
+				setDocBuffer({
+					...docBufferRef.current,
+					dirty: false,
+				});
+			}
 		}
 		const created = await createWebPreviewFromDoc(docPath);
-		setSelectedVibePath(created.path);
-		setVibeContent(created.html);
-		setVibeDirty(false);
+		vibeReadSeqRef.current += 1;
+		setVibeBuffer({
+			selectedPath: created.path,
+			ownerPath: created.path,
+			content: created.html,
+			dirty: false,
+			status: "ready",
+			errorMessage: null,
+		});
 		setActiveTab("vibe");
 		setNotice(`웹페이지 미리보기를 생성했습니다: ${created.path}`);
 		await refreshAll();
 	};
 
 	const handleDocContentChange = (val: string) => {
+		const cur = docBufferRef.current;
+		if (
+			!cur.selectedPath ||
+			cur.status === "missing" ||
+			cur.status === "error" ||
+			isBinaryAxFileName(cur.selectedPath)
+		) {
+			return;
+		}
 		docEditRevRef.current += 1;
-		setDocContent(val);
-		setDocDirty(true);
+		setDocBuffer({
+			selectedPath: cur.selectedPath,
+			ownerPath: cur.selectedPath,
+			content: val,
+			dirty: true,
+			status: "ready",
+			errorMessage: null,
+		});
 	};
 
 	const handleVibeContentChange = (val: string) => {
+		const cur = vibeBufferRef.current;
+		if (
+			!cur.selectedPath ||
+			cur.status === "missing" ||
+			cur.status === "error" ||
+			isBinaryAxFileName(cur.selectedPath)
+		) {
+			return;
+		}
 		vibeEditRevRef.current += 1;
-		setVibeContent(val);
-		setVibeDirty(true);
+		setVibeBuffer({
+			selectedPath: cur.selectedPath,
+			ownerPath: cur.selectedPath,
+			content: val,
+			dirty: true,
+			status: "ready",
+			errorMessage: null,
+		});
 	};
 
 	const handleSelectVibe = async (path: string) => {
+		const prev = vibeBufferRef.current;
 		const readSeq = ++vibeReadSeqRef.current;
 		const revAtSelect = vibeEditRevRef.current;
-		setSelectedVibePath(path);
-		const text = await readAxDoc(path);
-		if (
-			text !== null &&
-			readSeq === vibeReadSeqRef.current &&
-			selectedVibePathRef.current === path &&
-			vibeEditRevRef.current === revAtSelect
-		) {
-			setVibeContent(text);
-			setVibeDirty(false);
+		const sameOwnedFile =
+			prev.selectedPath === path &&
+			prev.ownerPath === path &&
+			prev.status === "ready";
+		if (!sameOwnedFile) {
+			setVibeBuffer({
+				selectedPath: path,
+				ownerPath: null,
+				content: "",
+				dirty: false,
+				status: "loading",
+				errorMessage: null,
+			});
+		}
+		try {
+			const text = await readAxDoc(path);
+			if (
+				readSeq === vibeReadSeqRef.current &&
+				vibeBufferRef.current.selectedPath === path &&
+				vibeEditRevRef.current === revAtSelect
+			) {
+				if (text !== null) {
+					setVibeBuffer({
+						selectedPath: path,
+						ownerPath: path,
+						content: text,
+						dirty: false,
+						status: "ready",
+						errorMessage: null,
+					});
+				} else {
+					setVibeBuffer({
+						selectedPath: path,
+						ownerPath: null,
+						content: "",
+						dirty: false,
+						status: "missing",
+						errorMessage: "파일을 찾을 수 없거나 삭제되었습니다.",
+					});
+					setNotice(`파일을 찾을 수 없거나 삭제되었습니다: ${path}`);
+				}
+			}
+		} catch (error) {
+			if (
+				readSeq === vibeReadSeqRef.current &&
+				vibeBufferRef.current.selectedPath === path &&
+				vibeEditRevRef.current === revAtSelect
+			) {
+				const msg = error instanceof Error ? error.message : String(error);
+				setVibeBuffer({
+					selectedPath: path,
+					ownerPath: null,
+					content: "",
+					dirty: false,
+					status: "error",
+					errorMessage: `파일을 읽지 못했습니다: ${msg}`,
+				});
+				setNotice(`파일을 읽지 못했습니다: ${path} — ${msg}`);
+			}
 		}
 	};
 
 	const handleSaveVibe = async () => {
-		if (!selectedVibePath) return;
-		const savePath = selectedVibePath;
-		const saveText = vibeContent;
+		const buf = vibeBufferRef.current;
+		if (!buf.selectedPath || !isBufferSaveableForPath(buf, buf.selectedPath)) {
+			return;
+		}
+		const savePath = buf.selectedPath;
+		const saveText = buf.content;
 		const saveRev = vibeEditRevRef.current;
 		try {
 			await writeAxDoc(savePath, saveText);
@@ -569,7 +961,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			);
 			return;
 		}
-		if (isEditSnapshotCurrent("vibe", savePath, saveRev)) setVibeDirty(false);
+		if (isEditSnapshotCurrent("vibe", savePath, saveRev)) {
+			setVibeBuffer({
+				...vibeBufferRef.current,
+				dirty: false,
+			});
+		}
 		setNotice(`저장 완료: ${savePath}`);
 		await refreshAll();
 	};
@@ -577,9 +974,15 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const handleCreateHtml = async (fileName: string) => {
 		const relPath = `${AX_VIBE_DIR}/${fileName}`;
 		await writeAxDoc(relPath, DEFAULT_HTML_TEMPLATE);
-		setSelectedVibePath(relPath);
-		setVibeContent(DEFAULT_HTML_TEMPLATE);
-		setVibeDirty(false);
+		vibeReadSeqRef.current += 1;
+		setVibeBuffer({
+			selectedPath: relPath,
+			ownerPath: relPath,
+			content: DEFAULT_HTML_TEMPLATE,
+			dirty: false,
+			status: "ready",
+			errorMessage: null,
+		});
 		setNotice(`HTML 파일을 생성했습니다: ${fileName}`);
 		await refreshAll();
 	};
@@ -590,33 +993,50 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			? new Uint8Array(await file.arrayBuffer())
 			: await file.text();
 		const uploaded = await uploadAxFile(file.name, payload, "vibe");
-		setSelectedVibePath(uploaded.path);
-		setVibeContent(
-			isBinary
+		vibeReadSeqRef.current += 1;
+		setVibeBuffer({
+			selectedPath: uploaded.path,
+			ownerPath: uploaded.path,
+			content: isBinary
 				? `(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes)`
 				: (payload as string),
-		);
-		setVibeDirty(false);
+			dirty: false,
+			status: "ready",
+			errorMessage: null,
+		});
 		setNotice(`원본 파일명으로 업로드 완료: ${uploaded.fileName}`);
 		await refreshAll();
 	};
 
 	const handleDownloadVibe = async (path: string) => {
-		if (vibeDirty && selectedVibePath === path && !isBinaryAxFileName(path)) {
+		const buf = vibeBufferRef.current;
+		if (buf.dirty && isBufferSaveableForPath(buf, path)) {
 			const saveRev = vibeEditRevRef.current;
-			await writeAxDoc(path, vibeContent);
-			if (isEditSnapshotCurrent("vibe", path, saveRev)) setVibeDirty(false);
+			await writeAxDoc(path, buf.content);
+			if (isEditSnapshotCurrent("vibe", path, saveRev)) {
+				setVibeBuffer({
+					...vibeBufferRef.current,
+					dirty: false,
+				});
+			}
 		}
-		const downloaded = await downloadAxFile(path);
-		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
+		try {
+			const downloaded = await downloadAxFile(path);
+			setNotice(
+				`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`,
+			);
+		} catch (error) {
+			setNotice(
+				`다운로드 실패: ${path} — ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 	};
 
 	const handleDeleteVibe = async (path: string) => {
 		await deleteAxDoc(path);
-		if (selectedVibePath === path) {
-			setSelectedVibePath(null);
-			setVibeContent("");
-			setVibeDirty(false);
+		if (vibeBufferRef.current.selectedPath === path) {
+			vibeReadSeqRef.current += 1;
+			setVibeBuffer(EMPTY_BUFFER);
 		}
 		setNotice(`삭제 완료: ${path}`);
 		await refreshAll();
@@ -788,6 +1208,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 					<AxDocsPanel
 						docs={docs}
 						selectedPath={selectedDocPath}
+						contentOwnerPath={docBuffer.ownerPath}
+						contentStatus={docBuffer.status}
+						contentError={docBuffer.errorMessage}
 						content={docContent}
 						dirty={docDirty}
 						searchQuery={docQuery}
@@ -815,6 +1238,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 					<AxVibePreviewPanel
 						files={vibeFiles}
 						selectedPath={selectedVibePath}
+						contentOwnerPath={vibeBuffer.ownerPath}
+						contentStatus={vibeBuffer.status}
+						contentError={vibeBuffer.errorMessage}
 						content={vibeContent}
 						dirty={vibeDirty}
 						onSelectFile={(path) => void handleSelectVibe(path)}

@@ -14,6 +14,9 @@ import {
 interface AxVibePreviewPanelProps {
 	files: AxDocEntry[];
 	selectedPath: string | null;
+	contentOwnerPath?: string | null;
+	contentStatus?: "idle" | "loading" | "ready" | "missing" | "error";
+	contentError?: string | null;
 	content: string;
 	dirty: boolean;
 	onSelectFile: (path: string) => void;
@@ -83,6 +86,9 @@ function handoffErrorMessage(reason: PreviewHandoffReason | null): string {
 export function AxVibePreviewPanel({
 	files,
 	selectedPath,
+	contentOwnerPath,
+	contentStatus = "ready",
+	contentError = null,
 	content,
 	dirty,
 	onSelectFile,
@@ -98,6 +104,12 @@ export function AxVibePreviewPanel({
 	const [creating, setCreating] = useState(false);
 	const [newFileName, setNewFileName] = useState("");
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+	const isOwnerReady =
+		selectedPath !== null &&
+		(contentOwnerPath === undefined || contentOwnerPath === selectedPath) &&
+		contentStatus === "ready";
+	const canSave = dirty && isOwnerReady;
 
 	async function handleCreateSubmit(e: React.FormEvent) {
 		e.preventDefault();
@@ -153,8 +165,24 @@ export function AxVibePreviewPanel({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[selectedPath],
 	);
-	const [swPreviewUrl, setSwPreviewUrl] = useState<string | null>(null);
-	const [swPreviewSeq, setSwPreviewSeq] = useState(0);
+	const [swPreview, setSwPreview] = useState<{
+		token: string;
+		path: string;
+		url: string;
+		seq: number;
+	} | null>(null);
+	const swPreviewUrl =
+		swPreview &&
+		swPreview.token === previewToken &&
+		swPreview.path === selectedPath
+			? swPreview.url
+			: null;
+	const swPreviewSeq =
+		swPreview &&
+		swPreview.token === previewToken &&
+		swPreview.path === selectedPath
+			? swPreview.seq
+			: 0;
 	const [swState, setSwState] = useState<"idle" | "preparing" | "ready" | "failed">(
 		"idle",
 	);
@@ -169,12 +197,22 @@ export function AxVibePreviewPanel({
 		setSwAttempt((n) => n + 1);
 	};
 	useEffect(() => {
-		if (!useSwPreview || previewToken === "blob-fallback" || !selectedPath) {
-			setSwPreviewUrl(null);
+		if (
+			!useSwPreview ||
+			previewToken === "blob-fallback" ||
+			!selectedPath ||
+			!isOwnerReady
+		) {
+			setSwPreview(null);
 			setSwState("idle");
 			return;
 		}
 		let cancelled = false;
+		setSwPreview((prev) =>
+			prev && prev.token === previewToken && prev.path === selectedPath
+				? prev
+				: null,
+		);
 		setSwState("preparing");
 		void (async () => {
 			const result = await putPreviewDocResult(
@@ -183,13 +221,15 @@ export function AxVibePreviewPanel({
 			);
 			if (cancelled) return;
 			if (result.ok) {
-				setSwPreviewUrl(
-					buildPreviewUrl(import.meta.env.BASE_URL, previewToken),
-				);
-				setSwPreviewSeq((n) => n + 1);
+				setSwPreview((prev) => ({
+					token: previewToken,
+					path: selectedPath,
+					url: buildPreviewUrl(import.meta.env.BASE_URL, previewToken),
+					seq: (prev?.seq ?? 0) + 1,
+				}));
 				setSwState("ready");
 			} else {
-				setSwPreviewUrl(null);
+				setSwPreview(null);
 				setSwFailure(result.reason);
 				setSwState("failed");
 			}
@@ -197,7 +237,14 @@ export function AxVibePreviewPanel({
 		return () => {
 			cancelled = true;
 		};
-	}, [useSwPreview, previewToken, previewDoc, selectedPath, swAttempt]);
+	}, [
+		useSwPreview,
+		previewToken,
+		previewDoc,
+		selectedPath,
+		isOwnerReady,
+		swAttempt,
+	]);
 	useEffect(() => {
 		if (!useSwPreview) return;
 		// The worker keeps documents in memory only: when it is replaced, the
@@ -250,14 +297,14 @@ export function AxVibePreviewPanel({
 		}
 	};
 	const previewUrl = useMemo(() => {
-		if (!useBlobPreview) {
+		if (!useBlobPreview || !isOwnerReady) {
 			return null;
 		}
 		const blob = new Blob([injectPreviewCsp(previewDoc)], {
 			type: "text/html",
 		});
 		return URL.createObjectURL(blob);
-	}, [previewDoc, useBlobPreview]);
+	}, [previewDoc, useBlobPreview, isOwnerReady]);
 	useEffect(
 		() => () => {
 			if (previewUrl && typeof URL.revokeObjectURL === "function") {
@@ -367,10 +414,10 @@ export function AxVibePreviewPanel({
 								<button
 									type="button"
 									className="ax-btn ax-btn--primary"
-									disabled={!dirty}
+									disabled={!canSave}
 									onClick={() => void onSave()}
 								>
-									{dirty ? "저장 *" : "저장됨"}
+									{canSave ? "저장 *" : "저장됨"}
 								</button>
 								<button
 									type="button"
@@ -398,11 +445,18 @@ export function AxVibePreviewPanel({
 						</div>
 
 						<div className="ax-main__content">
-							{mode === "code" ? (
+							{contentStatus === "missing" || contentStatus === "error" ? (
+								<div className="ax-empty" data-testid="ax-vibe-load-error">
+									{contentError || "파일을 불러올 수 없습니다."}
+								</div>
+							) : mode === "code" ? (
 								<textarea
 									className="ax-editor-textarea"
 									aria-label="웹 미리보기 코드 편집기"
-									value={content}
+									placeholder={
+										!isOwnerReady ? "파일을 불러오는 중..." : undefined
+									}
+									value={isOwnerReady ? content : ""}
 									onChange={(e) => onContentChange(e.target.value)}
 								/>
 							) : showSwError ? (
@@ -421,25 +475,40 @@ export function AxVibePreviewPanel({
 									<textarea
 										className="ax-editor-textarea"
 										aria-label="웹 미리보기 코드 편집기"
-										value={content}
+										placeholder={
+											!isOwnerReady ? "파일을 불러오는 중..." : undefined
+										}
+										value={isOwnerReady ? content : ""}
 										onChange={(e) => onContentChange(e.target.value)}
 									/>
-									<PreviewFrame
-										title={`미리보기: ${selectedName}`}
-										src={swPreviewUrl ?? previewUrl}
-										fallbackDoc={fallbackDoc}
-										frameKey={
-											swPreviewUrl ? `${previewToken}-${swPreviewSeq}` : undefined
-										}
-										sandbox={
-											swPreviewUrl
-												? "allow-scripts allow-same-origin"
-												: "allow-scripts"
-										}
-										onLoad={
-											swPreviewUrl ? handleSwFrameLoad : undefined
-										}
-									/>
+									{!isOwnerReady || (useSwPreview && !swPreviewUrl) ? (
+										<div className="ax-empty" data-testid="ax-vibe-loading">
+											미리보기를 불러오는 중...
+										</div>
+									) : (
+										<PreviewFrame
+											title={`미리보기: ${selectedName}`}
+											src={swPreviewUrl ?? previewUrl}
+											fallbackDoc={fallbackDoc}
+											frameKey={
+												swPreviewUrl
+													? `${previewToken}-${swPreviewSeq}`
+													: undefined
+											}
+											sandbox={
+												swPreviewUrl
+													? "allow-scripts allow-same-origin"
+													: "allow-scripts"
+											}
+											onLoad={
+												swPreviewUrl ? handleSwFrameLoad : undefined
+											}
+										/>
+									)}
+								</div>
+							) : !isOwnerReady || (useSwPreview && !swPreviewUrl) ? (
+								<div className="ax-empty" data-testid="ax-vibe-loading">
+									미리보기를 불러오는 중...
 								</div>
 							) : (
 								<PreviewFrame
