@@ -3,14 +3,18 @@ import { emitWebEvent } from "./event-bus";
 import {
 	type CodexAppServerLike,
 	type VivariCodexEngine,
+	type VivariCodexTurnRecord,
 	type VivariGuestLike,
 	type VivariLoginSession,
 	bindVivariCodexAuthLifecycle,
 	createVivariCodexEngine,
 	createVivariGuestExecutor,
 } from "./vivari-codex-engine";
-import { setVivariCodexBridge } from "./web-engine-select";
-import { WEB_REMOTE_KEY_STORAGE_KEY } from "./web-auth";
+import { getVivariCodexBridge, setVivariCodexBridge } from "./web-engine-select";
+import {
+	getWebAuthenticatedUserId,
+	WEB_REMOTE_KEY_STORAGE_KEY,
+} from "./web-auth";
 
 export interface VivariCodexAssets {
 	createWasmAppServer?: (token: string) => CodexAppServerLike;
@@ -18,12 +22,48 @@ export interface VivariCodexAssets {
 }
 
 export function getWebLoginSession(): VivariLoginSession | null {
+	let token: string | null = null;
 	if (typeof localStorage !== "undefined") {
-		const token = localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim();
-		if (token) return { token };
+		token = localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim() || null;
 	}
-	const configured = loadConfig()?.naiaKey?.trim();
-	return configured ? { token: configured } : null;
+	token ??= loadConfig()?.naiaKey?.trim() || null;
+	if (!token) return null;
+	// Public account id for switch detection only. The token value is never
+	// copied anywhere else: it travels solely into `createAppServer`.
+	const accountId = getWebAuthenticatedUserId()?.trim() || undefined;
+	return accountId ? { token, accountId } : { token };
+}
+
+/**
+ * Shell-side turn ledger for usage comparison. In-memory only (never
+ * persisted, never sent): entries carry the public request id, engine/origin
+ * labels, outcome, and document-tool use — no token, no account id, no text.
+ */
+const VIVARI_CODEX_TURN_RECORD_LIMIT = 200;
+
+const vivariCodexTurnRecords: VivariCodexTurnRecord[] = [];
+
+function copyTurnRecord(record: VivariCodexTurnRecord): VivariCodexTurnRecord {
+	return {
+		...record,
+		...(record.gatewayRequestIds ? { gatewayRequestIds: [...record.gatewayRequestIds] } : {}),
+	};
+}
+
+export function recordVivariCodexTurn(record: VivariCodexTurnRecord): void {
+	vivariCodexTurnRecords.push(copyTurnRecord(record));
+	while (vivariCodexTurnRecords.length > VIVARI_CODEX_TURN_RECORD_LIMIT) {
+		vivariCodexTurnRecords.shift();
+	}
+}
+
+export function listVivariCodexTurnRecords(): VivariCodexTurnRecord[] {
+	return vivariCodexTurnRecords.map(copyTurnRecord);
+}
+
+/** Unit tests only: drop all buffered turn records. */
+export function clearVivariCodexTurnRecordsForTests(): void {
+	vivariCodexTurnRecords.length = 0;
 }
 
 export function installVivariCodexEngine(
@@ -40,6 +80,7 @@ export function installVivariCodexEngine(
 		createAppServer: createWasmAppServer,
 		getSession: getWebLoginSession,
 		emit: (event, payload) => emitWebEvent(event, payload),
+		onTurnRecord: recordVivariCodexTurn,
 		codeExecutor: async (requestJson) => {
 			guest ??= loadGuest();
 			return createVivariGuestExecutor({ guest: await guest })(requestJson);
@@ -51,7 +92,8 @@ export function installVivariCodexEngine(
 		engine,
 		dispose: () => {
 			unbind();
-			setVivariCodexBridge(null);
+			engine.dispose();
+			if (getVivariCodexBridge() === engine) setVivariCodexBridge(null);
 		},
 	};
 }
