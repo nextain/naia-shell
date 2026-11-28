@@ -678,6 +678,123 @@ function decodeHwp5ParaText(payload: Uint8Array): string {
 	return out.trim();
 }
 
+interface Hwp5TableState {
+	level: number;
+	grid: string[][];
+	occupied: Set<number>;
+	cell?: {
+		row: number;
+		col: number;
+		texts: string[];
+		paragraphs: number;
+		seen: number;
+	};
+}
+
+function finishHwp5Cell(table: Hwp5TableState) {
+	const cell = table.cell;
+	if (!cell) return;
+	if (cell.paragraphs !== cell.seen)
+		failUnsupported("incomplete hwp5 table cell paragraphs");
+	table.grid[cell.row][cell.col] = cell.texts.join(" ").trim();
+	table.cell = undefined;
+}
+
+function readHwp5Section(
+	section: Uint8Array,
+	paragraphs: string[],
+	tables: string[][][],
+) {
+	const stack: Hwp5TableState[] = [];
+	const tableControls: boolean[] = [];
+	const closeTable = () => {
+		const table = stack.pop()!;
+		finishHwp5Cell(table);
+		if (table.occupied.size !== table.grid.length * table.grid[0].length)
+			failUnsupported("incomplete hwp5 table");
+	};
+
+	for (const { tag, level, payload } of walkHwp5Records(section)) {
+		while (stack.length && level < stack[stack.length - 1].level) closeTable();
+		const table = stack[stack.length - 1];
+		tableControls.length = level;
+		tableControls.push(
+			tag === HWP5_CTRL_HEADER &&
+				strFromU8(payload.subarray(0, 4), true) === " lbt",
+		);
+		if (tag === HWP5_TABLE) {
+			if (
+				!tableControls[level - 1] ||
+				(table ? !table.cell || level !== table.level + 2 : level !== 2)
+			)
+				failUnsupported("hwp5 table outside a supported table control");
+			const view = new DataView(
+				payload.buffer,
+				payload.byteOffset,
+				payload.length,
+			);
+			const rows = payload.length >= 8 ? view.getUint16(4, true) : 0;
+			const cols = payload.length >= 8 ? view.getUint16(6, true) : 0;
+			if (rows === 0 || cols === 0 || rows > 256 || cols > 64)
+				failUnsupported("unsupported hwp5 table dimensions");
+			const grid = Array.from({ length: rows }, () =>
+				new Array<string>(cols).fill(""),
+			);
+			// Register in document order. Nested tables have their own coordinates.
+			tables.push(grid);
+			stack.push({ level, grid, occupied: new Set() });
+		} else if (tag === HWP5_LIST_HEADER && table && level === table.level) {
+			finishHwp5Cell(table);
+			if (payload.length < 16) failUnsupported("truncated hwp5 table cell");
+			const view = new DataView(
+				payload.buffer,
+				payload.byteOffset,
+				payload.length,
+			);
+			const col = view.getUint16(8, true);
+			const row = view.getUint16(10, true);
+			const width = view.getUint16(12, true);
+			const height = view.getUint16(14, true);
+			const cols = table.grid[0].length;
+			if (
+				!width ||
+				!height ||
+				col + width > cols ||
+				row + height > table.grid.length
+			)
+				failUnsupported("invalid hwp5 table cell span");
+			// Only the top-left cell holds text; covered slots stay empty in Markdown.
+			for (let y = row; y < row + height; y++) {
+				for (let x = col; x < col + width; x++) {
+					const position = y * cols + x;
+					if (table.occupied.has(position))
+						failUnsupported("overlapping hwp5 table cells");
+					table.occupied.add(position);
+				}
+			}
+			table.cell = {
+				row,
+				col,
+				texts: [],
+				paragraphs: view.getUint16(0, true),
+				seen: 0,
+			};
+		} else if (
+			tag === HWP5_PARA_HEADER &&
+			table?.cell &&
+			level === table.level
+		) {
+			table.cell.seen++;
+		} else if (tag === HWP5_PARA_TEXT) {
+			const text = decodeHwp5ParaText(payload);
+			if (text && table?.cell && level === table.level + 1)
+				table.cell.texts.push(text);
+			else if (text && !table && level === 1) paragraphs.push(text);
+		}
+	}
+	while (stack.length) closeTable();
+}
+
 /** Extract body paragraphs + tables from HWP5 (OLE) bytes. */
 function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 	if (bytes.length < 512) failUnsupported("hwp5 file too small for OLE header");
@@ -718,41 +835,6 @@ function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 
 	const paragraphs: string[] = [];
 	const tables: string[][][] = [];
-	let openTable: {
-		rows: number;
-		cols: number;
-		grid: string[][];
-		positions: Set<number>;
-	} | null = null;
-	let openCell: {
-		row: number;
-		col: number;
-		texts: string[];
-		paragraphs: number;
-		seen: number;
-	} | null = null;
-
-	const flushCell = () => {
-		if (openTable && openCell) {
-			if (openCell.paragraphs !== openCell.seen)
-				failUnsupported("incomplete hwp5 table cell paragraphs");
-			openTable.grid[openCell.row][openCell.col] = openCell.texts
-				.join(" ")
-				.trim();
-		}
-		openCell = null;
-	};
-	const flushTable = () => {
-		flushCell();
-		if (openTable) {
-			if (openTable.positions.size !== openTable.rows * openTable.cols) {
-				failUnsupported("incomplete hwp5 table");
-			}
-			tables.push(openTable.grid);
-			openTable = null;
-		}
-	};
-
 	let remaining = MAX_HWP_EXPANDED_BYTES;
 	for (const [index, [, entry]] of sections.entries()) {
 		let section = readCfbStream(bytes, volume, entry);
@@ -768,91 +850,7 @@ function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 		if (remaining < 0)
 			failUnsupported("hwp5 sections exceed the expansion limit");
 		if (section.length === 0) failUnsupported("hwp5 empty BodyText section");
-		let tableControl = false;
-		for (const record of walkHwp5Records(section)) {
-			if (record.tag === HWP5_PARA_HEADER && record.level === 0) {
-				flushTable();
-				tableControl = false;
-				continue;
-			}
-			if (record.tag === HWP5_CTRL_HEADER && record.level === 1) {
-				flushTable();
-				tableControl =
-					strFromU8(record.payload.subarray(0, 4), true) === " lbt";
-				continue;
-			}
-			if (record.tag === HWP5_PARA_HEADER && record.level === 2 && openCell) {
-				openCell.seen += 1;
-				continue;
-			}
-			if (record.tag === HWP5_TABLE) {
-				if (record.level !== 2 || !tableControl)
-					failUnsupported("hwp5 nested or unbound table");
-				flushTable();
-				const payloadView = new DataView(
-					record.payload.buffer,
-					record.payload.byteOffset,
-					record.payload.length,
-				);
-				const rows =
-					record.payload.length >= 6 ? payloadView.getUint16(4, true) : 0;
-				const cols =
-					record.payload.length >= 8 ? payloadView.getUint16(6, true) : 0;
-				if (rows === 0 || cols === 0 || rows > 256 || cols > 64) {
-					failUnsupported("unsupported hwp5 table dimensions");
-				}
-				openTable = {
-					rows,
-					cols,
-					grid: Array.from({ length: rows }, () =>
-						new Array<string>(cols).fill(""),
-					),
-					positions: new Set(),
-				};
-				continue;
-			}
-			if (record.tag === HWP5_LIST_HEADER && record.level === 2 && openTable) {
-				flushCell();
-				const payloadView = new DataView(
-					record.payload.buffer,
-					record.payload.byteOffset,
-					record.payload.length,
-				);
-				if (record.payload.length < 16)
-					failUnsupported("truncated hwp5 table cell");
-				const col = payloadView.getUint16(8, true);
-				const row = payloadView.getUint16(10, true);
-				if (
-					col >= openTable.cols ||
-					row >= openTable.rows ||
-					payloadView.getUint16(12, true) !== 1 ||
-					payloadView.getUint16(14, true) !== 1
-				) {
-					failUnsupported("unsupported hwp5 table cell address or merged cell");
-				}
-				const position = row * openTable.cols + col;
-				if (openTable.positions.has(position))
-					failUnsupported("duplicate hwp5 table cell");
-				openTable.positions.add(position);
-				openCell = {
-					row,
-					col,
-					texts: [],
-					paragraphs: payloadView.getUint16(0, true),
-					seen: 0,
-				};
-				continue;
-			}
-			if (record.tag === HWP5_PARA_TEXT) {
-				const text = decodeHwp5ParaText(record.payload);
-				if (record.level === 3 && openCell) {
-					if (text) openCell.texts.push(text);
-				} else if (record.level === 1 && !openTable) {
-					if (text) paragraphs.push(text);
-				}
-			}
-		}
-		flushTable();
+		readHwp5Section(section, paragraphs, tables);
 	}
 	return {
 		kind: "hwp5",
