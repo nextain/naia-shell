@@ -146,12 +146,20 @@ describe("installVivariCodexEngine", () => {
 		const { server, executor } = makeServer();
 		const guest = makeGuest();
 		const loadGuest = vi.fn(async () => guest);
-		const { dispose } = installVivariCodexEngine({
+		const { engine, dispose } = installVivariCodexEngine({
 			createWasmAppServer: () => server,
 			loadGuest,
 		});
 		try {
 			expect(loadGuest).not.toHaveBeenCalled();
+			engine.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "w-lazy",
+					messages: [{ role: "user", content: "hi" }],
+				}),
+			);
+			await flush();
 			const run = executor();
 			expect(run).toBeTypeOf("function");
 			expect(loadGuest).not.toHaveBeenCalled();

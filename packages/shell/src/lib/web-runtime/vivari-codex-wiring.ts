@@ -1,3 +1,4 @@
+import { loadConfig } from "../config";
 import { emitWebEvent } from "./event-bus";
 import {
 	type CodexAppServerLike,
@@ -17,9 +18,12 @@ export interface VivariCodexAssets {
 }
 
 export function getWebLoginSession(): VivariLoginSession | null {
-	if (typeof localStorage === "undefined") return null;
-	const token = localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim();
-	return token ? { token } : null;
+	if (typeof localStorage !== "undefined") {
+		const token = localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim();
+		if (token) return { token };
+	}
+	const configured = loadConfig()?.naiaKey?.trim();
+	return configured ? { token: configured } : null;
 }
 
 export function installVivariCodexEngine(

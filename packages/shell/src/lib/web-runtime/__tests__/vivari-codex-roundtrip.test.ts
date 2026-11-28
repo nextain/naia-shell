@@ -21,19 +21,21 @@ describe("vivari mount round trip (guest -> shell -> guest, restart re-read)", (
 			guestPath: "/workspace/docs/notes.md",
 			data: source,
 		});
+		expect(first.hostPath).toBe("naia-adk/work/docs/notes.md");
 		expect(first.readBack).toBe(source);
-		expect(first.sha256).toBe(sha256Hex(source));
+		expect(first.readBack).not.toBeNull();
+		expect(sha256Hex(first.readBack ?? "")).toBe(sha256Hex(source));
 
 		// 손님이 같은 파일을 읽는다: 마운트 계약상 같은 호스트 바이트.
 		const guestView = await shell.read("/workspace/docs/notes.md");
 		expect(guestView).toBe(source);
-		expect(sha256Hex(guestView ?? "")).toBe(first.sha256);
+		expect(sha256Hex(guestView ?? "")).toBe(sha256Hex(source));
 
 		// 브라우저 재시작을 흉내: 같은 파일계 위에 새 마운트 호스트를 올린다.
 		const restarted = createVivariMountHost({ fs });
 		const reopened = await restarted.read("/workspace/docs/notes.md");
 		expect(reopened).toBe(source);
-		expect(sha256Hex(reopened ?? "")).toBe(first.sha256);
+		expect(sha256Hex(reopened ?? "")).toBe(sha256Hex(source));
 
 		const listed = await restarted.list("/workspace/docs");
 		expect(listed).toContain("notes.md");

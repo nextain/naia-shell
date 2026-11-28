@@ -48,6 +48,27 @@ export function resolveVivariMountPath(guestPath: string): string {
 	return resolve(guestPath, false);
 }
 
+/**
+ * B단계/SC1 증거 절차용: 셸이 쓴 파일을 새 마운트 호스트(브라우저 재시작
+ * 흉내)로 다시 읽어 같은 바이트가 돌아오는지 확인한다.
+ * 마운트 밖 경로는 쓰기 전에 `vivari_mount_denied` 로 거절한다.
+ */
+export async function verifyVivariMountRoundTrip(deps: {
+	fs: WebFs;
+	guestPath: string;
+	data: string | Uint8Array;
+}): Promise<{ hostPath: string; readBack: string | null }> {
+	await createVivariMountHost({ fs: deps.fs }).write(
+		deps.guestPath,
+		deps.data,
+	);
+	const hostPath = resolveVivariMountPath(deps.guestPath);
+	const readBack = await createVivariMountHost({ fs: deps.fs }).read(
+		deps.guestPath,
+	);
+	return { hostPath, readBack };
+}
+
 export function createVivariMountHost(deps: { fs: WebFs }): VivariMountHost {
 	const { fs } = deps;
 	return {
