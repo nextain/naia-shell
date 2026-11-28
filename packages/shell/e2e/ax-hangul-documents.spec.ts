@@ -41,11 +41,11 @@ async function openDocs(page: Page) {
 		await app.focus();
 		await app.press("Enter");
 	}
-	await tab.click();
+	await tab.press("Enter");
 }
 
 async function selectDoc(page: Page, name: string) {
-	await page.getByTestId(`ax-doc-item-${name}`).click();
+	await page.getByTestId(`ax-doc-item-${name}`).press("Enter");
 }
 
 async function upload(page: Page, path: string) {
@@ -55,7 +55,7 @@ async function upload(page: Page, path: string) {
 
 async function download(page: Page, fileName: string, path: string) {
 	const transfer = page.waitForEvent("download");
-	await page.getByTestId("ax-doc-download-btn").click();
+	await page.getByTestId("ax-doc-download-btn").press("Enter");
 	const file = await transfer;
 	expect(file.suggestedFilename()).toBe(fileName);
 	await file.saveAs(path);
@@ -135,7 +135,7 @@ test("offers both Hangul tools to Naia chat and downloads the HWPX filled from r
 	const editor = page.getByRole("textbox", { name: "문서 편집기" });
 	await expect(editor).toHaveValue(await readFile(draft, "utf8"));
 	await editor.fill((await readFile(draft, "utf8")).replace("2026-12-07", "2026-12-09"));
-	await page.getByRole("button", { name: "저장 *", exact: true }).click();
+	await page.getByRole("button", { name: "저장 *", exact: true }).press("Enter");
 	await expect(page.getByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
 	await page.reload();
 	await waitWebWorkspaceReady(page);
@@ -145,28 +145,33 @@ test("offers both Hangul tools to Naia chat and downloads the HWPX filled from r
 	const approvedBytes = await download(page, basename(draft), info.outputPath("approved.md"));
 	expect(digest(approvedBytes)).toBe(digest(await readFile(approved)));
 
-	await page.getByRole("button", { name: "설정", exact: true }).click();
-	await page.getByRole("button", { name: "두뇌", exact: true }).click();
+	await page.getByRole("button", { name: "설정", exact: true }).press("Enter");
+	await page.getByRole("button", { name: "두뇌", exact: true }).press("Enter");
 	await page.getByLabel("프로바이더", { exact: true }).selectOption("nextain");
 	await page.getByLabel("메인 모델", { exact: true }).selectOption(model);
-	await page.getByRole("button", { name: "적용", exact: true }).click();
+	await page.getByRole("button", { name: "적용", exact: true }).press("Enter");
 	await expect(page.getByRole("button", { name: "적용됨!", exact: true })).toBeVisible();
-	await page.getByRole("button", { name: "설정 닫기", exact: true }).click();
+	await page.getByRole("button", { name: "설정 닫기", exact: true }).press("Enter");
 
 	const input = page.locator(".naia-chat-area .chat-input");
+	const send = page.locator(".naia-chat-area").getByRole("button", { name: "↑", exact: true });
 	await input.fill("한글 원문의 본문과 붙임 표를 읽어 주세요.");
-	await input.press("Enter");
+	await expect(send).toBeEnabled();
+	await send.press("Enter");
 	await expect.poll(() => requests[0]?.visible).toEqual(expect.arrayContaining(calls.map(({ name }) => name)));
 	await expect(page.getByText("문서 도구 1 결과를 받았습니다.", { exact: true })).toBeVisible();
 	const parsed = JSON.parse(requests.find((request) => request.output !== undefined)?.output ?? "null");
 	expect(parsed).toMatchObject({ kind: "hwp5", paragraphs: ["지역 진로체험 프로그램 공지 (실습용)"] });
 	expect(parsed.tables[0][2]).toEqual(["신청 마감", "2026-12-07"]);
+	console.log("Naia chat advertised both tools and returned the original HWP5 table.");
 
 	await input.fill("저장한 승인 마크다운을 별도 제출본에 채워 주세요.");
-	await input.press("Enter");
+	await expect(send).toBeEnabled();
+	await send.press("Enter");
 	await expect(page.getByText("문서 도구 2 결과를 받았습니다.", { exact: true })).toBeVisible();
 	const result = requests.filter((request) => request.output !== undefined).at(-1);
 	expect(JSON.parse(result?.output ?? "null")).toMatchObject({ ok: true, path: `work/docs/${output}`, replacements: 1 });
+	await openDocs(page);
 	await selectDoc(page, output);
 	await expect(page.getByRole("cell", { name: "2026-12-09" })).toBeVisible();
 	const outputBytes = await download(page, output, info.outputPath(output));
