@@ -236,6 +236,155 @@ function removeXmlTables(xml: string): string {
 	);
 }
 
+function decodeHwpxText(bytes: Uint8Array, name: string): string {
+	try {
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+			bytes,
+		);
+	} catch {
+		failUnsupported(`hwpx part is not UTF-8: ${name}`);
+	}
+}
+
+function readXmlAttribute(
+	attributes: string,
+	name: string,
+): string | undefined {
+	const match = new RegExp(
+		`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
+	).exec(attributes);
+	if (!match) return undefined;
+	return unescapeXmlEntities(match[1] ?? match[2] ?? "");
+}
+
+/** Read the manifest id→href map and the ordered spine idrefs of content.hpf. */
+function parseHpfReferences(hpf: string): {
+	manifest: Map<string, string>;
+	spine: string[];
+} {
+	const tagPattern =
+		/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)(?:[\w.-]+:)?([\w.-]+)((?:[^"'<>]|"[^"]*"|'[^']*')*?)(\/?)>/g;
+	const manifest = new Map<string, string>();
+	const spine: string[] = [];
+	const stack: string[] = [];
+	let roots = 0;
+	let manifestCount = 0;
+	let spineCount = 0;
+	for (const match of hpf.matchAll(tagPattern)) {
+		const [, closing, local, attributes, selfClosing] = match;
+		if (local === undefined) continue;
+		if (closing) {
+			if (stack.pop() !== local)
+				failUnsupported("hwpx content.hpf is malformed");
+			continue;
+		}
+		const parent = stack[stack.length - 1];
+		const grandparent = stack[stack.length - 2];
+		if (stack.length === 0) {
+			if (local !== "package" || ++roots > 1) {
+				failUnsupported("hwpx content.hpf has no package root");
+			}
+		} else if (stack.length === 1 && local === "manifest") {
+			manifestCount += 1;
+		} else if (stack.length === 1 && local === "spine") {
+			spineCount += 1;
+		} else if (
+			stack.length === 2 &&
+			parent === "manifest" &&
+			grandparent === "package" &&
+			local === "item"
+		) {
+			const id = readXmlAttribute(attributes ?? "", "id");
+			const href = readXmlAttribute(attributes ?? "", "href");
+			if (!id || !href || manifest.has(id)) {
+				failUnsupported("hwpx content.hpf manifest item is invalid");
+			}
+			manifest.set(id, href);
+		} else if (
+			stack.length === 2 &&
+			parent === "spine" &&
+			grandparent === "package" &&
+			local === "itemref"
+		) {
+			const idref = readXmlAttribute(attributes ?? "", "idref");
+			if (!idref) failUnsupported("hwpx content.hpf spine item is invalid");
+			spine.push(idref);
+		}
+		if (!selfClosing) stack.push(local);
+	}
+	if (stack.length > 0 || roots !== 1) {
+		failUnsupported("hwpx content.hpf is malformed");
+	}
+	if (manifestCount !== 1 || spineCount !== 1) {
+		failUnsupported("hwpx content.hpf needs one manifest and one spine");
+	}
+	return { manifest, spine };
+}
+
+/** Turn a manifest href into a zip entry name, refusing anything off-package. */
+function resolveHpfHref(href: string): string {
+	if (/[?#\\]/.test(href) || /^[a-z][a-z\d+.-]*:/i.test(href)) {
+		failUnsupported(`hwpx manifest href is not a package path: ${href}`);
+	}
+	let name: string;
+	try {
+		name = decodeURIComponent(href);
+	} catch {
+		failUnsupported(`hwpx manifest href is not a package path: ${href}`);
+	}
+	if (
+		name.startsWith("/") ||
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control characters in entry names
+		/[\u0000-\u001f\\]/.test(name) ||
+		name.split("/").some((segment) => ["", ".", ".."].includes(segment))
+	) {
+		failUnsupported(`hwpx manifest href is not a package path: ${href}`);
+	}
+	return name;
+}
+
+/** Body sections in the order content.hpf declares them in its spine. */
+function readHwpxSpineSections(
+	entries: Record<string, Uint8Array>,
+): Array<{ name: string; xml: string }> {
+	const { manifest, spine } = parseHpfReferences(
+		decodeHwpxText(entries["Contents/content.hpf"], "Contents/content.hpf"),
+	);
+	const sections: Array<{ name: string; xml: string }> = [];
+	const seenIds = new Set<string>();
+	const seenNames = new Set<string>();
+	for (const idref of spine) {
+		if (seenIds.has(idref)) {
+			failUnsupported(`hwpx spine repeats a part: ${idref}`);
+		}
+		seenIds.add(idref);
+		const href = manifest.get(idref);
+		if (href === undefined) {
+			failUnsupported(`hwpx spine references an unknown manifest id: ${idref}`);
+		}
+		const name = resolveHpfHref(href);
+		if (!Object.prototype.hasOwnProperty.call(entries, name)) {
+			failUnsupported(`hwpx manifest part is missing: ${name}`);
+		}
+		if (seenNames.has(name)) {
+			failUnsupported(`hwpx spine lists a part twice: ${name}`);
+		}
+		seenNames.add(name);
+		const xml = decodeHwpxText(entries[name], name);
+		if (/^\s*(?:<\?xml[^?]*\?>\s*)?<hh:head(?=[\s>])/.test(xml)) continue;
+		if (
+			!/^\s*(?:<\?xml[^?]*\?>\s*)?<hs:sec(?=[\s>])/.test(xml) ||
+			!/<\/hs:sec>\s*$/.test(xml)
+		) {
+			failUnsupported(`hwpx invalid section XML: ${name}`);
+		}
+		sections.push({ name, xml });
+	}
+	if (sections.length === 0)
+		failUnsupported("hwpx spine lists no body section");
+	return sections;
+}
+
 function readHwpxPackage(bytes: Uint8Array) {
 	if (bytes.length > MAX_HWP_EXPANDED_BYTES)
 		failUnsupported("hwpx file exceeds the size limit");
@@ -282,29 +431,7 @@ function readHwpxPackage(bytes: Uint8Array) {
 	) {
 		failUnsupported("hwpx package lacks the document manifest or header");
 	}
-	const sectionNames = Object.keys(entries)
-		.filter((name) => /^Contents\/section\d+\.xml$/.test(name))
-		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-	if (sectionNames.length === 0) {
-		failUnsupported("hwpx has no Contents/sectionN.xml");
-	}
-	const sections = sectionNames.map((name) => {
-		let xml: string;
-		try {
-			xml = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-				entries[name],
-			);
-		} catch {
-			failUnsupported(`hwpx section is not UTF-8: ${name}`);
-		}
-		if (
-			!/^\s*(?:<\?xml[^?]*\?>\s*)?<hs:sec(?=[\s>])/.test(xml) ||
-			!/<\/hs:sec>\s*$/.test(xml)
-		) {
-			failUnsupported(`hwpx invalid section XML: ${name}`);
-		}
-		return { name, xml };
-	});
+	const sections = readHwpxSpineSections(entries);
 	return { entries, sections, mimetype };
 }
 
