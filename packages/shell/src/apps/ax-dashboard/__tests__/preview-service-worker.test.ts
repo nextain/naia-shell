@@ -73,6 +73,15 @@ describe("sw.js ax preview route (rv finding 1)", () => {
 		const csp = responded?.headers.get("content-security-policy") ?? "";
 		expect(csp).toContain("script-src 'unsafe-inline'");
 		expect(csp).toContain("connect-src 'none'");
+		expect(responded?.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(responded?.headers.get("cache-control")).toBe("no-store");
+		expect(responded?.headers.get("referrer-policy")).toBe("no-referrer");
+		expect(responded?.headers.get("cross-origin-embedder-policy")).toBe(
+			"credentialless",
+		);
+		expect(responded?.headers.get("cross-origin-resource-policy")).toBe(
+			"same-origin",
+		);
 
 		responded = undefined;
 		const respondWith404 = vi.fn((p: Promise<Response>) => {

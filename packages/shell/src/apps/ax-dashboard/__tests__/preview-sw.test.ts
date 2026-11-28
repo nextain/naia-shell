@@ -262,4 +262,131 @@ describe("preview-sw (lesson handoff to the service worker)", () => {
 		expect(created[2].port2.close).toHaveBeenCalledTimes(1);
 		expect(created[2].port1.onmessage).toBeNull();
 	});
+
+	it("resolves active worker via getRegistration('/app/') when controller is null on bare /app", async () => {
+		const posted: unknown[] = [];
+		const activeWorker = {
+			state: "activated",
+			postMessage: (msg: unknown, transfer: unknown[]) => {
+				posted.push(msg);
+				const port = (transfer as { postMessage: (m: unknown) => void }[])[0];
+				port.postMessage({ ok: true });
+			},
+		};
+		const getRegistration = vi.fn(async (scope?: string) =>
+			scope === "/app/" ? { active: activeWorker } : undefined,
+		);
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				// On bare /app (no trailing slash), ready never settles and controller is null.
+				ready: new Promise(() => {}),
+				controller: null,
+				getRegistration,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+
+		const result = await putPreviewDocResult(
+			"tok-bare-app",
+			"<h1>budget</h1>",
+			"web",
+			{
+				basePath: "/app/",
+				readyTimeoutMs: 50,
+				roundtripMs: 50,
+			},
+		);
+		expect(result).toEqual({ ok: true });
+		expect(getRegistration).toHaveBeenCalledWith("/app/");
+		expect(posted).toHaveLength(1);
+		expect(posted[0]).toMatchObject({
+			type: "AX_PREVIEW_PUT",
+			token: "tok-bare-app",
+		});
+	});
+
+	it("waits for installing worker from getRegistration('/app/') to activate on bare /app", async () => {
+		const posted: unknown[] = [];
+		const stateListeners = new Set<() => void>();
+		const installingWorker = {
+			state: "installing",
+			addEventListener: (type: string, fn: () => void) => {
+				if (type === "statechange") stateListeners.add(fn);
+			},
+			removeEventListener: (type: string, fn: () => void) => {
+				if (type === "statechange") stateListeners.delete(fn);
+			},
+			postMessage: (msg: unknown, transfer: unknown[]) => {
+				posted.push(msg);
+				const port = (transfer as { postMessage: (m: unknown) => void }[])[0];
+				port.postMessage({ ok: true });
+			},
+		};
+		const reg: {
+			active: typeof installingWorker | null;
+			waiting: null;
+			installing: typeof installingWorker | null;
+		} = {
+			active: null,
+			waiting: null,
+			installing: installingWorker,
+		};
+		setTimeout(() => {
+			installingWorker.state = "activated";
+			reg.active = installingWorker;
+			reg.installing = null;
+			for (const fn of stateListeners) fn();
+		}, 15);
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: new Promise(() => {}),
+				controller: null,
+				getRegistration: vi.fn(async (scope?: string) =>
+					scope === "/app/" ? reg : undefined,
+				),
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+
+		const result = await putPreviewDocResult(
+			"tok-installing",
+			"<h1>activating</h1>",
+			"web",
+			{
+				basePath: "/app/",
+				readyTimeoutMs: 100,
+				roundtripMs: 100,
+			},
+		);
+		expect(result).toEqual({ ok: true });
+		expect(posted).toHaveLength(1);
+		expect(stateListeners.size).toBe(0);
+	});
+
+	it("fails with bounded timeout when getRegistration returns undefined and ready never settles", async () => {
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: new Promise(() => {}),
+				controller: null,
+				getRegistration: vi.fn(async () => undefined),
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		const startedAt = Date.now();
+		const result = await putPreviewDocResult(
+			"tok-no-reg",
+			"<h1>missing</h1>",
+			"web",
+			{
+				basePath: "/app/",
+				readyTimeoutMs: 30,
+				roundtripMs: 30,
+			},
+		);
+		expect(result).toEqual({ ok: false, reason: "register-timeout" });
+		expect(Date.now() - startedAt).toBeLessThan(150);
+	});
 });
