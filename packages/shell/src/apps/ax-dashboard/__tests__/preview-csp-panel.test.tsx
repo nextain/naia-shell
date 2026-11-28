@@ -15,8 +15,9 @@ function renderPanel(content: string) {
 				{
 					path: "work/vibe/lesson.html",
 					name: "lesson.html",
+					scope: "vibe",
 					size: content.length,
-					updatedAt: 0,
+					preview: "",
 				},
 			]}
 			selectedPath="work/vibe/lesson.html"
