@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import { setVivariCodexBridge } from "../web-engine-select";
+import {
+	forgetInstalledChatEngineForTests,
+	selectWebChatEngine,
+	startWebChatEngineSync,
+	syncWebChatEngineWithStoredChoice,
+} from "../web-chat-engine-choice";
+import { getWebChatEngine, setWebChatEngine } from "../web-engine-select";
+
+function reset(): void {
+	localStorage.clear();
+	setVivariCodexBridge(null);
+	forgetInstalledChatEngineForTests();
+}
+
+describe("selectWebChatEngine", () => {
+	it("stores direct chat and disposes a previously installed engine", async () => {
+		reset();
+		const dispose = vi.fn();
+		const install = vi.fn(async () => ({ dispose }));
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe("ready");
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		expect(await selectWebChatEngine("direct")).toBe("ready");
+		expect(getWebChatEngine()).toBe("direct");
+		expect(dispose).toHaveBeenCalledTimes(1);
+		reset();
+	});
+
+	it("installs the vivari engine when it is chosen", async () => {
+		reset();
+		const dispose = vi.fn();
+		const install = vi.fn(async () => ({ dispose }));
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe("ready");
+		expect(install).toHaveBeenCalledTimes(1);
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		reset();
+	});
+
+	it("falls back to direct chat when the build assets are missing", async () => {
+		reset();
+		const install = vi.fn(async () => {
+			throw new Error("vivari_codex_assets_missing");
+		});
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"unavailable",
+		);
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("keeps the choice and rethrows unexpected install failures", async () => {
+		reset();
+		const install = vi.fn(async () => {
+			throw new Error("boom");
+		});
+		await expect(selectWebChatEngine("vivari-codex", { install })).rejects.toThrow(
+			/boom/,
+		);
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		reset();
+	});
+});
+
+describe("syncWebChatEngineWithStoredChoice", () => {
+	it("installs the stored vivari engine when the bridge is missing", async () => {
+		reset();
+		setWebChatEngine("vivari-codex");
+		const install = vi.fn(async () => ({ dispose: () => {} }));
+		expect(await syncWebChatEngineWithStoredChoice({ install })).toBe("ready");
+		expect(install).toHaveBeenCalledTimes(1);
+		reset();
+	});
+
+	it("does nothing for direct chat", async () => {
+		reset();
+		setWebChatEngine("direct");
+		const install = vi.fn(async () => ({ dispose: () => {} }));
+		expect(await syncWebChatEngineWithStoredChoice({ install })).toBe("direct");
+		expect(install).not.toHaveBeenCalled();
+		reset();
+	});
+
+	it("does nothing when the bridge is already installed", async () => {
+		reset();
+		setWebChatEngine("vivari-codex");
+		setVivariCodexBridge({ sendLine: () => {} });
+		const install = vi.fn(async () => ({ dispose: () => {} }));
+		expect(await syncWebChatEngineWithStoredChoice({ install })).toBe("ready");
+		expect(install).not.toHaveBeenCalled();
+		reset();
+	});
+
+	it("reverts a stale vivari choice when the assets are gone", async () => {
+		reset();
+		setWebChatEngine("vivari-codex");
+		const install = vi.fn(async () => {
+			throw new Error("vivari_codex_assets_missing");
+		});
+		expect(await syncWebChatEngineWithStoredChoice({ install })).toBe(
+			"unavailable",
+		);
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+});
+
+describe("startWebChatEngineSync", () => {
+	it("syncs once on start and again on auth changes until stopped", () => {
+		reset();
+		const sync = vi.fn();
+		const listeners = new Map<string, Set<() => void>>();
+		const target = {
+			addEventListener: (type: string, fn: () => void) => {
+				let set = listeners.get(type);
+				if (!set) {
+					set = new Set();
+					listeners.set(type, set);
+				}
+				set.add(fn);
+			},
+			removeEventListener: (type: string, fn: () => void) => {
+				listeners.get(type)?.delete(fn);
+			},
+		};
+		const stop = startWebChatEngineSync({ target, sync });
+		expect(sync).toHaveBeenCalledTimes(1);
+		for (const fn of listeners.get("naia-web-auth-changed") ?? []) fn();
+		expect(sync).toHaveBeenCalledTimes(2);
+		stop();
+		for (const fn of listeners.get("naia-web-auth-changed") ?? []) fn();
+		expect(sync).toHaveBeenCalledTimes(2);
+		reset();
+	});
+});
