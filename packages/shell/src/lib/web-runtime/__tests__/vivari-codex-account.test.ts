@@ -299,6 +299,117 @@ describe("shell-side account path for the guest codex turn", () => {
 		);
 	});
 
+	it("links only public gateway receipts and a guest document operation to the active request", async () => {
+		const app = makeAppServer();
+		const records: VivariCodexTurnRecord[] = [];
+		const engine = createVivariCodexEngine({
+			origin: "wasm",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "test-account-key" }),
+			emit: () => {},
+			onTurnRecord: (record) => records.push(record),
+		});
+		const gatewayId = "eae569fb-ca0f-471c-a819-3d115586c656";
+		engine.sendLine(chatLine("actual-guest-doc"));
+		await flush();
+		for (const requestId of ["test-account-key", gatewayId, gatewayId]) {
+			app.emit({ method: "guest/gatewayRequest", params: { requestId } });
+		}
+		app.emit({ method: "guest/workspaceUsed", params: {} });
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+		expect(records).toEqual([
+			expect.objectContaining({
+				requestId: "actual-guest-doc",
+				outcome: "completed",
+				usedCodeExecutor: true,
+				gatewayRequestIds: [gatewayId],
+			}),
+		]);
+	});
+
+	it("revokes the gateway session when Responses reports unauthorized", async () => {
+		const app = makeAppServer();
+		const records: VivariCodexTurnRecord[] = [];
+		const emitted: Record<string, unknown>[] = [];
+		const revoked: string[] = [];
+		const server = { ...app.server, revokeSession: () => revoked.push("revoked") };
+		const engine = createVivariCodexEngine({
+			origin: "wasm",
+			createAppServer: () => server,
+			getSession: () => ({ token: "test-account-key" }),
+			emit: (_event, payload) => emitted.push(JSON.parse(payload)),
+			onTurnRecord: (record) => records.push(record),
+		});
+		engine.sendLine(chatLine("revoked-turn"));
+		await flush();
+		app.emit({ method: "guest/gatewayUnauthorized", params: { error: "test-account-key" } });
+		await flush();
+		expect(revoked).toEqual(["revoked"]);
+		expect(app.disposed).toBe(true);
+		expect(records).toEqual([
+			expect.objectContaining({ requestId: "revoked-turn", outcome: "session-expired" }),
+		]);
+		expect(emitted).toEqual([
+			expect.objectContaining({ requestId: "revoked-turn", code: "vivari_codex_session_expired" }),
+		]);
+		expect(JSON.stringify(emitted)).not.toContain("test-account-key");
+	});
+
+	it("rechecks the session before starting a turn when another tab logged out", async () => {
+		const app = makeAppServer();
+		const records: VivariCodexTurnRecord[] = [];
+		let token: string | null = "test-account-key";
+		const engine = createVivariCodexEngine({
+			origin: "wasm",
+			createAppServer: () => app.server,
+			getSession: () => (token ? { token } : null),
+			emit: () => {},
+			onTurnRecord: (record) => records.push(record),
+		});
+		engine.sendLine(chatLine("old-tab"));
+		await flush();
+		token = null;
+		engine.sendLine(chatLine("after-logout"));
+		await flush();
+		expect(app.disposed).toBe(true);
+		expect(records.map(({ requestId, outcome }) => [requestId, outcome])).toEqual([
+			["old-tab", "logged-out"],
+			["after-logout", "login-required"],
+		]);
+	});
+
+	it("disposes a guest and its account relay when the installed engine is removed", async () => {
+		clearAuth();
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "test-account-key");
+		const app = makeAppServer();
+		const revoked: string[] = [];
+		const { engine, dispose } = installVivariCodexEngine({
+			createWasmAppServer: () => ({
+				...app.server,
+				revokeSession: () => revoked.push("revoked"),
+			}),
+			loadGuest: async () => ({
+				async writeFile() {},
+				async spawnNode() {
+					return { exitCode: 0, stdout: "", stderr: "" };
+				},
+			}),
+		});
+		try {
+			engine.sendLine(chatLine("closing-tab"));
+			await flush();
+			dispose();
+			await flush();
+			expect(revoked).toEqual(["revoked"]);
+			expect(app.disposed).toBe(true);
+		} finally {
+			clearAuth();
+		}
+	});
+
 	it("rejects a second concurrent turn with its own public record", async () => {
 		const app = makeAppServer();
 		const records: VivariCodexTurnRecord[] = [];
