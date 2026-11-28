@@ -1,6 +1,11 @@
 import { emitWebEvent } from "../../lib/web-runtime/event-bus";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import {
+	detectAxHwpKind,
+	extractAxHwpDocument,
+	fillAxHwpxFromMarkdown,
+} from "./ax-hwp";
 
 export const AX_SCHEDULE_REL_PATH = "ax/schedule.json";
 export const AX_DOCS_DIR = "work/docs";
@@ -1159,6 +1164,82 @@ export async function appendDocRefToAgentsMd(
 		});
 	}
 	return res;
+}
+
+export function isAxHwpFileName(fileName: string): boolean {
+	const leaf = fileName.trim().split(/[/\\]/).pop() ?? "";
+	return leaf.toLowerCase().endsWith(".hwp") || leaf.toLowerCase().endsWith(".hwpx");
+}
+
+/**
+ * Read an OPFS Hangul document (`.hwp`/`.hwpx`) as reviewable Markdown.
+ * The stored bytes are parsed record by record — never decoded as text —
+ * so refresh/reopen always reflects the preserved original bytes.
+ */
+export async function readAxHwpMarkdown(
+	relPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<string> {
+	const safePath = validateAxRelativePath(relPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const file = await readAxFileBytes(safePath, fs);
+	if (!file) {
+		throw new Error(`ax_doc_not_found: ${safePath}`);
+	}
+	if (detectAxHwpKind(file.bytes) === "unknown") {
+		throw new Error(`ax_hwp_unsupported: ${safePath} is not a Hangul document`);
+	}
+	return extractAxHwpDocument(file.bytes).markdown;
+}
+
+export interface AxHwpxSubmissionResult {
+	path: string;
+	size: number;
+	replacements: number;
+}
+
+/**
+ * Fill an approved OPFS Markdown file into a submission HWPX template and
+ * save it as a separate `.hwpx` file (the template bytes stay untouched).
+ */
+export async function saveAxHwpxSubmission(
+	templatePath: string,
+	markdownPath: string,
+	outputPath: string,
+	fs: WebFs = getWebFs(),
+): Promise<AxHwpxSubmissionResult> {
+	const safeTemplate = validateAxRelativePath(templatePath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const safeMarkdown = validateAxRelativePath(markdownPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	const safeOutput = validateAxRelativePath(outputPath, {
+		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+	});
+	if (!isAxHwpFileName(safeOutput) || safeOutput.toLowerCase().endsWith(".hwp")) {
+		throw new Error(`ax_hwpx_invalid_output: "${outputPath}" must end with .hwpx`);
+	}
+	const templateFile = await readAxFileBytes(safeTemplate, fs);
+	if (!templateFile) {
+		throw new Error(`ax_doc_not_found: ${safeTemplate}`);
+	}
+	const markdown = await fs.readText(webAdkOpfsPath(safeMarkdown));
+	if (markdown === null) {
+		throw new Error(`ax_doc_not_found: ${safeMarkdown}`);
+	}
+	const filled = fillAxHwpxFromMarkdown(templateFile.bytes, markdown);
+	const size = filled.bytes.byteLength;
+	await withAxWriteLock(async () => {
+		await fs.writeBytes(webAdkOpfsPath(safeOutput), filled.bytes);
+	});
+	notifyAxWorkspaceChanged({
+		scope: scopeForRelPath(safeOutput),
+		path: safeOutput,
+		action: "write",
+	});
+	return { path: safeOutput, size, replacements: filled.replacements };
 }
 
 function escapeHtml(text: string): string {

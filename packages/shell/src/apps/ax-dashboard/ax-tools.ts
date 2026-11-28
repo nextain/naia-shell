@@ -8,9 +8,12 @@ import {
 	listAxFiles,
 	listScheduleItems,
 	readAxDoc,
+	readAxFileBytes,
+	saveAxHwpxSubmission,
 	upsertScheduleItem,
 	writeAxDoc,
 } from "./ax-store";
+import { detectAxHwpKind, extractAxHwpDocument } from "./ax-hwp";
 
 export {
 	AX_DASHBOARD_TOOLS,
@@ -137,6 +140,49 @@ export async function executeAxTool(
 					};
 				}
 				const result = await writeAxDoc(args.path, args.content, fs);
+				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
+			}
+			case "skill_ax_hwp_read": {
+				if (typeof args.path !== "string" || !args.path.trim()) {
+					return { output: "Error: path is required", isError: true };
+				}
+				const file = await readAxFileBytes(args.path, fs);
+				if (!file) {
+					return { output: `File not found: ${args.path}`, isError: true };
+				}
+				const kind = detectAxHwpKind(file.bytes);
+				if (kind === "unknown") {
+					return {
+						output: `Error: ax_hwp_unsupported: ${args.path} is not a Hangul document`,
+						isError: true,
+					};
+				}
+				const doc = extractAxHwpDocument(file.bytes);
+				return {
+					output: JSON.stringify(
+						{ path: file.path, kind: doc.kind, paragraphs: doc.paragraphs, tables: doc.tables, markdown: doc.markdown },
+						null,
+						2,
+					),
+				};
+			}
+			case "skill_ax_hwpx_fill": {
+				if (
+					typeof args.templatePath !== "string" ||
+					typeof args.markdownPath !== "string" ||
+					typeof args.outputPath !== "string"
+				) {
+					return {
+						output: "Error: templatePath, markdownPath and outputPath are required strings",
+						isError: true,
+					};
+				}
+				const result = await saveAxHwpxSubmission(
+					args.templatePath,
+					args.markdownPath,
+					args.outputPath,
+					fs,
+				);
 				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
 			}
 			default:

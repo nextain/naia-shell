@@ -24,6 +24,7 @@ import {
 	deleteScheduleItem,
 	downloadAxFile,
 	ensureAxSeedData,
+	isAxHwpFileName,
 	isBinaryAxFileName,
 	isDocReflectedInAgentsMd,
 	listAxFiles,
@@ -31,6 +32,7 @@ import {
 	readAgentsMdSummary,
 	readAxDoc,
 	readAxFileBytes,
+	readAxHwpMarkdown,
 	subscribeAxWorkspaceChanges,
 	uploadAxFile,
 	upsertScheduleItem,
@@ -168,6 +170,15 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			if (!docDirtyRef.current && !isBinaryAxFileName(selectedDocPath)) {
 				const text = await readAxDoc(selectedDocPath);
 				if (text !== null) setDocContent(text);
+			} else if (!docDirtyRef.current && isAxHwpFileName(selectedDocPath)) {
+				try {
+					const markdown = await readAxHwpMarkdown(selectedDocPath);
+					setDocContent(
+						`${markdown}\n<!-- 한글 원문 미리보기(읽기 전용) — 원본 바이트는 그대로 보존되며 다운로드는 원본 파일입니다. -->`,
+					);
+				} catch {
+					// Keep the last shown content when the preserved bytes cannot be parsed
+				}
 			}
 		} else if (docList.length > 0) {
 			const first = docList[0].path;
@@ -349,6 +360,23 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const handleSelectDoc = async (path: string) => {
 		setSelectedDocPath(path);
 		if (isBinaryAxFileName(path)) {
+			if (isAxHwpFileName(path)) {
+				try {
+					const markdown = await readAxHwpMarkdown(path);
+					setDocContent(
+						`${markdown}\n<!-- 한글 원문 미리보기(읽기 전용) — 원본 바이트는 그대로 보존되며 다운로드는 원본 파일입니다. -->`,
+					);
+				} catch {
+					const file = await readAxFileBytes(path);
+					setDocContent(
+						file
+							? `(한글 파일 읽기 실패: ${file.fileName}, ${file.bytes.byteLength} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
+							: "",
+					);
+				}
+				setDocDirty(false);
+				return;
+			}
 			const file = await readAxFileBytes(path);
 			setDocContent(
 				file
@@ -389,11 +417,24 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			: await file.text();
 		const uploaded = await uploadAxFile(file.name, payload, "docs");
 		setSelectedDocPath(uploaded.path);
-		setDocContent(
-			isBinary
-				? `(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
-				: (payload as string),
-		);
+		if (isBinary && isAxHwpFileName(uploaded.fileName)) {
+			try {
+				const markdown = await readAxHwpMarkdown(uploaded.path);
+				setDocContent(
+					`${markdown}\n<!-- 한글 원문 미리보기(읽기 전용) — 원본 바이트는 그대로 보존되며 다운로드는 원본 파일입니다. -->`,
+				);
+			} catch {
+				setDocContent(
+					`(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`,
+				);
+			}
+		} else {
+			setDocContent(
+				isBinary
+					? `(바이너리 파일: ${uploaded.fileName}, ${uploaded.size} bytes — 다운로드 버튼으로 원본 파일을 받을 수 있습니다.)`
+					: (payload as string),
+			);
+		}
 		setDocDirty(false);
 		setNotice(`원본 파일명으로 업로드 완료: ${uploaded.fileName}`);
 		await refreshAll();

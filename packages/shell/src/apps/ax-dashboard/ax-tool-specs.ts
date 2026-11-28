@@ -16,6 +16,8 @@ export const AX_TOOL_NAMES = [
 	"skill_ax_doc_list",
 	"skill_ax_doc_read",
 	"skill_ax_doc_write",
+	"skill_ax_hwp_read",
+	"skill_ax_hwpx_fill",
 ] as const;
 
 export type AxToolName = (typeof AX_TOOL_NAMES)[number];
@@ -164,6 +166,47 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				},
 			},
 			required: ["path", "content"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_hwp_read",
+		description:
+			"Read the body paragraphs and attachment table of a personal AX Hangul document (.hwp or .hwp5 original, .hwpx) in OPFS as Markdown. Bytes are parsed record by record, never decoded as text.",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description:
+						"Relative path under work/docs/ or work/vibe/ (e.g. work/docs/career-notice-original.hwp)",
+				},
+			},
+			required: ["path"],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_ax_hwpx_fill",
+		description:
+			"Fill an approved OPFS Markdown file into a submission HWPX template and save it as a separate .hwpx file, preserving template rows, columns, Korean text and totals/dates.",
+		parameters: {
+			type: "object",
+			properties: {
+				templatePath: {
+					type: "string",
+					description: "Relative path of the .hwpx template under work/docs/ or work/vibe/",
+				},
+				markdownPath: {
+					type: "string",
+					description: "Relative path of the approved Markdown under work/docs/ or work/vibe/",
+				},
+				outputPath: {
+					type: "string",
+					description: "Relative path for the new .hwpx file (must end with .hwpx)",
+				},
+			},
+			required: ["templatePath", "markdownPath", "outputPath"],
 		},
 		tier: 1,
 	},
