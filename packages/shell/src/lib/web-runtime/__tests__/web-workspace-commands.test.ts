@@ -38,8 +38,12 @@ describe("web-workspace-commands", () => {
 		// WO-03: 초기 config는 번들 아바타·배경 기본값을 함께 seed한다 (리터럴 고정).
 		const expectedConfig = {
 			provider: "nextain",
-			model: "deepseek-v4.1-flash",
-			thinkingLevel: "xhigh",
+			model: "gpt-6-luna",
+			thinkingLevel: "high",
+			llmRoles: {
+				main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
+				sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
+			},
 			webAutoDefaultModel: true,
 			agentName: "Naia",
 			speechStyle: "casual",
@@ -265,8 +269,16 @@ describe("web-workspace-commands", () => {
 
 			const expectedConfig = {
 				provider: "nextain",
-				model: "deepseek-v4.1-flash",
-				thinkingLevel: "xhigh",
+				model: "gpt-6-luna",
+				thinkingLevel: "high",
+				llmRoles: {
+					main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
+					sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
+				},
+			llmRoles: {
+				main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
+				sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
+			},
 			webAutoDefaultModel: true,
 				agentName: "Naia",
 				speechStyle: "casual",
