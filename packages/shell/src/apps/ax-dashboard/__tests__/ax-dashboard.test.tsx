@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { readFileSync } from "node:fs";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -33,14 +33,17 @@ describe("AxDashboardApp UI", () => {
 	let bridge: SpyBridge;
 
 	beforeEach(() => {
+		vi.stubGlobal("BroadcastChannel", undefined);
 		fs = createMemoryWebFs();
 		setWebFsForTests(fs);
 		bridge = new SpyBridge();
 	});
 
 	afterEach(() => {
+		cleanup();
 		setWebFsForTests(null);
 		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 	});
 
 	it("switches across 3 tabs, shows due reminder banner, and converts doc to sandboxed web preview", async () => {
@@ -114,7 +117,8 @@ describe("AxDashboardApp UI", () => {
 	});
 
 	it("opens Hangul originals read-only and clears their preview when a reload fails", async () => {
-		const original = new Uint8Array(readFileSync(new URL("./fixtures/career-notice/career-notice-original.hwp", import.meta.url)));
+		const { URL: NodeURL } = await import("node:url");
+		const original = new Uint8Array(readFileSync(new NodeURL("./fixtures/career-notice/career-notice-original.hwp", import.meta.url)));
 		const { path } = await uploadAxFile("원본.hwp", original, "docs", undefined, fs);
 		render(<AxDashboardApp naia={bridge} />);
 		fireEvent.click(screen.getByTestId("ax-tab-docs"));
@@ -150,12 +154,13 @@ describe("AxDashboardApp UI", () => {
 		fireEvent.click(slow);
 		fireEvent.click(fast);
 		await waitFor(() => expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 마지막 선택"));
-		await import("@testing-library/react").then(({ act }) => act(async () => { finishSlow(); }));
+		await act(async () => { finishSlow(); });
 		expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 마지막 선택");
 	});
 
 	it("reports AX document tool errors through the app bridge", async () => {
 		render(<AxDashboardApp naia={bridge} />);
+		await screen.findByTestId("ax-tab-docs");
 		const read = bridge.handlers.get("skill_ax_hwp_read");
 		expect(read).toBeDefined();
 		await expect(read?.({ path: "work/docs/없음.hwp" })).rejects.toThrow(/not found/i);
