@@ -23,6 +23,11 @@ import {
 import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
 import { executeBgmSkill } from "../bgm-skill";
 import { isKioskDemo } from "../kiosk-demo/flag";
+import {
+	createWebChatEngineRouter,
+	getVivariCodexBridge,
+	getWebChatEngine,
+} from "./web-engine-select";
 
 export interface WorkerLike {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -435,6 +440,7 @@ export function createAgentBridge(deps: {
 
 let defaultBridge: StartableAgentBridge | null = null;
 let customBridge: AgentBridge | null = null;
+let engineRouter: AgentBridge | null = null;
 
 export function getStartableAgentBridge(): StartableAgentBridge {
 	if (!defaultBridge) {
@@ -450,7 +456,17 @@ export function getAgentBridge(): AgentBridge {
 	if (customBridge) {
 		return customBridge;
 	}
-	return getStartableAgentBridge();
+	if (!engineRouter) {
+		engineRouter = createWebChatEngineRouter({
+			direct: {
+				sendLine: (line) => getStartableAgentBridge().sendLine(line),
+			},
+			getVivari: getVivariCodexBridge,
+			getEngine: getWebChatEngine,
+			emit: emitWebEvent,
+		});
+	}
+	return engineRouter;
 }
 
 export function setAgentBridgeForTests(bridge: AgentBridge | null): void {
