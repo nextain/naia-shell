@@ -1158,6 +1158,11 @@ export function ChatArea({
 		() => null,
 	);
 	const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+	useEffect(() => {
+		if (pendingChatApproval || approvalNotice) {
+			messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+		}
+	}, [pendingChatApproval, approvalNotice]);
 
 	// E2E 통짜 검증(VITE_NAIA_E2E_AUTOCHAT=1): wdio 없이 앱 내부서 채팅을 구동해 실 webview→Rust gRPC 클라→
 	// agent→z.ai→UI 렌더 전 경로를 관통. 응답+토큰을 naia-debug.log 로 기록(헤드리스 통짜 검증, 환경 SIGUSR1=wdio 회피).
