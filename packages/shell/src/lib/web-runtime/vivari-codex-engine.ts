@@ -1,5 +1,9 @@
 import type { AgentBridge } from "./agent-bridge";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
+import {
+	VIVARI_WORKSPACE_WRITE_TOOL,
+	type VivariWorkspaceWriteApproval,
+} from "./vivari-workspace-rpc";
 
 export type VivariCodexOrigin = "wasm" | "test-double";
 
@@ -18,6 +22,7 @@ export interface CodexAppServerLike {
 	setSessionOptions(options: unknown): void;
 	set_code_executor(executor: (requestJson: string) => Promise<string>): void;
 	revokeSession?(): void;
+	setWorkspaceWriteApproval?(authorize: VivariWorkspaceWriteApproval): void;
 	free(): void;
 }
 
@@ -96,6 +101,11 @@ interface ActiveTurn {
 	startedAt: number;
 	usedCodeExecutor: boolean;
 	gatewayRequestIds: Set<string>;
+	workspace: AbortController;
+	pendingWrite?: {
+		toolCallId: string;
+		resolve: (approval: boolean | AbortSignal) => void;
+	};
 }
 
 function textOfContent(content: unknown): string {
@@ -153,6 +163,7 @@ export function createVivariCodexEngine(
 			? session.accountId
 			: null;
 	}
+	let nextWriteId = 0;
 
 	function emitChunk(chunk: Record<string, unknown>): void {
 		deps.emit("agent_response", JSON.stringify(chunk));
@@ -201,8 +212,58 @@ export function createVivariCodexEngine(
 		const turn = active;
 		if (!turn) return null;
 		active = null;
+		turn.workspace.abort();
+		turn.pendingWrite?.resolve(false);
 		publishRecord(turn, outcome);
 		return turn;
+	}
+
+	function workspaceWriteApproval(
+		owner: CodexAppServerLike,
+	): VivariWorkspaceWriteApproval {
+		return async (change, payload) => {
+			const turn = active;
+			if (owner !== server || !turn?.threadId || turn.pendingWrite)
+				return false;
+			return new Promise((resolve, reject) => {
+				const toolCallId = `vivari-write-${++nextWriteId}`;
+				turn.pendingWrite = { toolCallId, resolve };
+				try {
+					emitChunk({
+						type: "approval_request",
+						requestId: turn.requestId,
+						toolCallId,
+						toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+						args: { path: change.path, ...payload },
+						tier: 2,
+						description: change.path,
+					});
+				} catch (error) {
+					turn.pendingWrite = undefined;
+					reject(error);
+				}
+			});
+		};
+	}
+
+	function respondToWorkspaceWrite(
+		requestId: string,
+		toolCallId: unknown,
+		decision: unknown,
+	): void {
+		reconcileSession(deps.getSession());
+		const turn = active;
+		const pending = turn?.pendingWrite;
+		if (
+			!turn ||
+			!pending ||
+			turn.requestId !== requestId ||
+			pending.toolCallId !== toolCallId ||
+			(decision !== "approve" && decision !== "reject")
+		)
+			return;
+		turn.pendingWrite = undefined;
+		pending.resolve(decision === "approve" ? turn.workspace.signal : false);
 	}
 
 	function interrupt(
@@ -366,6 +427,7 @@ export function createVivariCodexEngine(
 		serverToken = session.token;
 		sessionAccountId = accountOf(session);
 		created.setEventHandler((event) => handleEvent(created, event));
+		created.setWorkspaceWriteApproval?.(workspaceWriteApproval(created));
 		created.setSessionOptions({
 			cwd: "/workspace",
 			instructions: { developer: VIVARI_DEVELOPER_INSTRUCTIONS },
@@ -485,6 +547,7 @@ export function createVivariCodexEngine(
 			startedAt: now(),
 			usedCodeExecutor: false,
 			gatewayRequestIds: new Set(),
+			workspace: new AbortController(),
 		};
 		active = turn;
 		void runTurn(turn, target, text, model);
@@ -522,6 +585,8 @@ export function createVivariCodexEngine(
 				requestId?: unknown;
 				messages?: unknown;
 				provider?: { provider?: unknown; model?: unknown };
+				toolCallId?: unknown;
+				decision?: unknown;
 			};
 			try {
 				parsed = JSON.parse(line);
@@ -538,6 +603,8 @@ export function createVivariCodexEngine(
 				startChat(requestId, parsed.messages, model);
 			} else if (parsed?.type === "cancel_stream") {
 				cancel(requestId);
+			} else if (parsed?.type === "approval_response") {
+				respondToWorkspaceWrite(requestId, parsed.toolCallId, parsed.decision);
 			}
 		},
 		handleAuthChanged(): void {

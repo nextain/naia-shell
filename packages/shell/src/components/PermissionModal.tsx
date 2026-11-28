@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../lib/i18n";
-import type { PendingApproval } from "../stores/chat";
-import { useAppStore } from "../stores/app";
 import {
+	type PermissionDecision,
 	permissionDecisionFromKeyboardEvent,
 	permissionShortcutLabel,
-	type PermissionDecision,
 } from "../lib/permission-shortcuts";
+import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace-rpc";
+import { useAppStore } from "../stores/app";
+import type { PendingApproval } from "../stores/chat";
 
 interface Props {
 	pending: PendingApproval;
@@ -15,6 +16,7 @@ interface Props {
 }
 
 export function PermissionModal({ pending, onDecision }: Props) {
+	const allowAlways = pending.toolName !== VIVARI_WORKSPACE_WRITE_TOOL;
 	const tierLabel =
 		pending.tier >= 2 ? t("permission.tier2") : t("permission.tier1");
 	const tierClass = pending.tier >= 2 ? "tier-2" : "tier-1";
@@ -39,14 +41,14 @@ export function PermissionModal({ pending, onDecision }: Props) {
 	useEffect(() => {
 		const handleKeyDown = (event: KeyboardEvent) => {
 			const decision = permissionDecisionFromKeyboardEvent(event);
-			if (!decision) return;
+			if (!decision || (decision === "always" && !allowAlways)) return;
 			event.preventDefault();
 			event.stopPropagation();
 			decide(decision);
 		};
 		window.addEventListener("keydown", handleKeyDown, true);
 		return () => window.removeEventListener("keydown", handleKeyDown, true);
-	}, [decide]);
+	}, [allowAlways, decide]);
 
 	return createPortal(
 		<div className="permission-overlay">
@@ -73,14 +75,17 @@ export function PermissionModal({ pending, onDecision }: Props) {
 					>
 						{t("permission.allowOnce")} ({permissionShortcutLabel("once")})
 					</button>
-					<button
-						type="button"
-						className="permission-btn-always"
-						data-usage-event="permission-modal.button-2.click"
-						onClick={() => decide("always")}
-					>
-						{t("permission.allowAlways")} ({permissionShortcutLabel("always")})
-					</button>
+					{allowAlways && (
+						<button
+							type="button"
+							className="permission-btn-always"
+							data-usage-event="permission-modal.button-2.click"
+							onClick={() => decide("always")}
+						>
+							{t("permission.allowAlways")} ({permissionShortcutLabel("always")}
+							)
+						</button>
+					)}
 					<button
 						type="button"
 						className="permission-btn-reject"

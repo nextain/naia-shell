@@ -79,9 +79,12 @@ export function createWebChatEngineRouter(deps: {
 				vivari.sendLine(line);
 				return;
 			}
-			if (type === "cancel_stream" && requestId) {
+			if (
+				(type === "cancel_stream" || type === "approval_response") &&
+				requestId
+			) {
 				const owner = owners.get(requestId) ?? deps.direct;
-				owners.delete(requestId);
+				if (type === "cancel_stream") owners.delete(requestId);
 				owner.sendLine(line);
 				return;
 			}

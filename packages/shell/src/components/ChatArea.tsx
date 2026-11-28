@@ -26,6 +26,7 @@ import {
 import { KIOSK_DEMO_GREETING, KIOSK_DEMO_GREETING_EN } from "../lib/persona";
 import { isWebAuthenticated, verifyKioskDemoWebAuth } from "../lib/web-runtime/web-auth";
 import { getStartableAgentBridge } from "../lib/web-runtime/agent-bridge";
+import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace-rpc";
 import { startWebModel } from "../lib/web-runtime/model-start";
 import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
 import {
@@ -4020,7 +4021,10 @@ export function ChatArea({
 				break;
 			case "approval_request":
 				store.markStreamingToolBoundary();
-				if (isToolAllowed(chunk.toolName)) {
+				if (
+					chunk.toolName !== VIVARI_WORKSPACE_WRITE_TOOL &&
+					isToolAllowed(chunk.toolName)
+				) {
 					sendApprovalResponse(chunk.requestId, chunk.toolCallId, "once");
 				} else {
 					store.setPendingApproval({
@@ -4230,6 +4234,7 @@ export function ChatArea({
 		if (!approval) return;
 
 		if (decision === "always") {
+			if (approval.toolName === VIVARI_WORKSPACE_WRITE_TOOL) return;
 			addAllowedTool(approval.toolName);
 		}
 
@@ -6102,6 +6107,7 @@ export function ChatArea({
 				{pendingApproval && (
 					<Suspense fallback={null}>
 						<PermissionModal
+							key={pendingApproval.toolCallId}
 							pending={pendingApproval}
 							onDecision={handleApprovalDecision}
 						/>

@@ -8,6 +8,7 @@ const INVALID_REQUEST = "vivari_workspace_invalid_request";
 const FILE_TOO_LARGE = "vivari_workspace_file_too_large";
 const WRITE_DENIED = "vivari_workspace_write_denied";
 const WORKSPACE_REQUEST = "guest/workspace";
+export const VIVARI_WORKSPACE_WRITE_TOOL = "vivari_workspace_write";
 
 interface WorkspaceChange {
 	scope: string;
@@ -16,7 +17,8 @@ interface WorkspaceChange {
 
 export type VivariWorkspaceWriteApproval = (
 	change: WorkspaceChange,
-) => Promise<boolean>;
+	payload: { content: string } | { base64: string },
+) => Promise<boolean | AbortSignal>;
 
 interface WorkspaceDeps {
 	fs?: WebFs;
@@ -135,11 +137,17 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				const [, , directory, ...parts] = path.split("/");
 				const scope = `work/${directory}`;
 				const change = { scope, path: `${scope}/${parts.join("/")}` };
-				if (!authorizeWrite || !(await authorizeWrite(change))) {
-					throw new Error(WRITE_DENIED);
-				}
+				const approval = await authorizeWrite?.(
+					change,
+					typeof text === "string"
+						? { content: text }
+						: { base64: encodeBase64(bytes) },
+				);
+				if (!approval) throw new Error(WRITE_DENIED);
 				await withLock(WRITE_LOCK, async () => {
-					if (deps.signal?.aborted) throw new Error(WRITE_DENIED);
+					if (deps.signal?.aborted || (approval !== true && approval.aborted)) {
+						throw new Error(WRITE_DENIED);
+					}
 					await host.write(path, bytes);
 					try {
 						notify(change);

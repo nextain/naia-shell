@@ -150,10 +150,10 @@ describe("Vivari workspace stdout dispatch", () => {
 			method: "guest/workspaceResult",
 			params: { id: "workspace-1", result: { bytes: 5 } },
 		});
-		expect(authorizeWrite).toHaveBeenCalledExactlyOnceWith({
-			scope: "work/docs",
-			path: "work/docs/a.md",
-		});
+		expect(authorizeWrite).toHaveBeenCalledExactlyOnceWith(
+			{ scope: "work/docs", path: "work/docs/a.md" },
+			{ content: "saved" },
+		);
 		expect(await fs.readText("naia-adk/work/docs/a.md")).toBe("saved");
 	});
 
