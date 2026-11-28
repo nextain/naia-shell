@@ -94,6 +94,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 		>;
 		if (typeof path !== "string") throw new Error(INVALID_REQUEST);
 		if (
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: Reject control characters at the guest path boundary.
 			/[\x00-\x1f\x7f]/.test(path) ||
 			path.split("/").some((part) => part.startsWith("."))
 		) {

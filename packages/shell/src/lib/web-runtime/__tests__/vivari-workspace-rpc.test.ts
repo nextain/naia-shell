@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createMemoryWebFs } from "../web-fs";
 import {
 	createVivariWorkspaceDispatcher,
 	createVivariWorkspaceHandler,
 } from "../vivari-workspace-rpc";
+import { createMemoryWebFs } from "../web-fs";
 
 const authorizeWrite = async () => true;
 
