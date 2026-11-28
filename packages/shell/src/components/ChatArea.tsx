@@ -62,6 +62,7 @@ import {
 	INSTALLED_APP_SPEECH_RESULT_EVENT,
 } from "../apps/generic-installed/installed-app-host-bridge";
 import { activeBridge, getBridgeForApp } from "../lib/active-bridge";
+import { WebChatEngineSelect } from "./WebChatEngineSelect";
 import { WebModelStatusBar, useWebModelStatus } from "./WebModelStatusBar";
 import { WebWorkspaceSetup, useWebAdkStatus } from "./WebWorkspaceSetup";
 import {
@@ -6144,6 +6145,10 @@ export function ChatArea({
 						<NvaGestureActions onManualAction={recordManualNvaGestureAction} />
 					)
 				)}
+
+				{isWebMode() &&
+					!isKioskDemo() &&
+					activeTab === "chat" && <WebChatEngineSelect />}
 
 				{(import.meta.env.MODE === "web" || isKioskDemo()) &&
 					activeTab === "chat" &&
