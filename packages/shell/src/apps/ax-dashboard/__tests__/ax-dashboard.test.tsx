@@ -196,7 +196,7 @@ describe("AxDashboardApp UI", () => {
 			});
 			try {
 				fireEvent.change(editor(), { target: { value: "# 저장 요청한 승인본" } });
-				fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
+				fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
 				await waitFor(() => expect(write).toHaveBeenCalledWith(
 					`naia-adk/${first.path}`, "# 저장 요청한 승인본",
 				));
@@ -216,7 +216,7 @@ describe("AxDashboardApp UI", () => {
 				expect(await readAxDoc(first.path, fs)).toBe("# 저장 요청한 승인본");
 				expect(await readAxDoc(other.path, fs)).toBe("# 다른 문서");
 				expect(editor()).toHaveValue("# 더 늦은 수정");
-				expect(screen.getByRole("button", { name: "저장 *", exact: true })).toBeEnabled();
+				expect(screen.getByRole("button", { name: "저장 *" })).toBeEnabled();
 			} finally {
 				await act(async () => { release(); });
 			}
@@ -238,15 +238,15 @@ describe("AxDashboardApp UI", () => {
 
 		vi.spyOn(fs, "writeBytes").mockRejectedValueOnce(new Error("시험 쓰기 실패"));
 		fireEvent.change(editor, { target: { value: "# 다시 저장할 수정" } });
-		fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
 		expect(await screen.findByText(/문서 저장 실패.*시험 쓰기 실패/)).toBeVisible();
 		expect(await readAxDoc(document.path, fs)).toBe("# 저장됨");
 		fireEvent.click(screen.getByTestId("ax-doc-item-보관.md"));
 		fireEvent.click(screen.getByTestId("ax-doc-item-재시도.md"));
 		expect(await screen.findByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 다시 저장할 수정");
 
-		fireEvent.click(screen.getByRole("button", { name: "저장 *", exact: true }));
-		expect(await screen.findByRole("button", { name: "저장됨", exact: true })).toBeDisabled();
+		fireEvent.click(screen.getByRole("button", { name: "저장 *" }));
+		expect(await screen.findByRole("button", { name: "저장됨" })).toBeDisabled();
 		expect(await readAxDoc(document.path, fs)).toBe("# 다시 저장할 수정");
 	});
 
