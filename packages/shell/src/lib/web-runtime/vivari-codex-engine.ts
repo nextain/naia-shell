@@ -396,12 +396,13 @@ export function createVivariCodexEngine(
 		turn: ActiveTurn,
 		target: CodexAppServerLike,
 		text: string,
+		model?: string,
 	): Promise<void> {
 		try {
 			if (!threadId) {
 				const started = await target.request({
 					method: "thread/start",
-					params: {},
+					params: model ? { model } : {},
 				});
 				if (target !== server || active !== turn) return;
 				threadId = idFrom(started, "thread");
@@ -410,7 +411,7 @@ export function createVivariCodexEngine(
 			turn.threadId = threadId;
 			const result = await target.request({
 				method: "turn/start",
-				params: { threadId, input: [{ type: "text", text }] },
+				params: { threadId, input: [{ type: "text", text }], ...(model ? { model } : {}) },
 			});
 			const turnId = idFrom(result, "turn");
 			if (target !== server) return;
@@ -429,7 +430,7 @@ export function createVivariCodexEngine(
 		}
 	}
 
-	function startChat(requestId: string, messages: unknown): void {
+	function startChat(requestId: string, messages: unknown, model?: string): void {
 		const session = deps.getSession();
 		reconcileSession(session);
 		if (active) {
@@ -486,7 +487,7 @@ export function createVivariCodexEngine(
 			gatewayRequestIds: new Set(),
 		};
 		active = turn;
-		void runTurn(turn, target, text);
+		void runTurn(turn, target, text, model);
 	}
 
 	function cancel(requestId: string): void {
@@ -516,7 +517,12 @@ export function createVivariCodexEngine(
 	return {
 		sendLine(line: string): void {
 			if (disposed) return;
-			let parsed: { type?: unknown; requestId?: unknown; messages?: unknown };
+			let parsed: {
+				type?: unknown;
+				requestId?: unknown;
+				messages?: unknown;
+				provider?: { provider?: unknown; model?: unknown };
+			};
 			try {
 				parsed = JSON.parse(line);
 			} catch {
@@ -525,7 +531,11 @@ export function createVivariCodexEngine(
 			const requestId =
 				typeof parsed?.requestId === "string" ? parsed.requestId : "";
 			if (parsed?.type === "chat_request") {
-				startChat(requestId, parsed.messages);
+				const provider = parsed.provider;
+				const model = provider?.provider === "nextain" && typeof provider.model === "string"
+					? provider.model.trim()
+					: undefined;
+				startChat(requestId, parsed.messages, model);
 			} else if (parsed?.type === "cancel_stream") {
 				cancel(requestId);
 			}
