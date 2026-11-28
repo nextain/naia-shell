@@ -107,6 +107,24 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const vibeDirtyRef = useRef(vibeDirty);
 	docDirtyRef.current = docDirty;
 	vibeDirtyRef.current = vibeDirty;
+	// Edit revision counters: only the save whose snapshot (path + revision) is
+	// still current may clear the dirty flag, so keystrokes typed mid-save are
+	// never marked as saved nor overwritten by a stale re-read.
+	const docEditRevRef = useRef(0);
+	const vibeEditRevRef = useRef(0);
+	const selectedDocPathRef = useRef(selectedDocPath);
+	const selectedVibePathRef = useRef(selectedVibePath);
+	selectedDocPathRef.current = selectedDocPath;
+	selectedVibePathRef.current = selectedVibePath;
+	const isEditSnapshotCurrent = (
+		kind: "doc" | "vibe",
+		path: string,
+		rev: number,
+	) =>
+		kind === "vibe"
+			? selectedVibePathRef.current === path &&
+				vibeEditRevRef.current === rev
+			: selectedDocPathRef.current === path && docEditRevRef.current === rev;
 
 	const emitPromptRequest = useCallback((prompt: string, autoSend = false) => {
 		emitWebEvent(AX_PROMPT_REQUEST_EVENT, { prompt, autoSend });
@@ -166,8 +184,16 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 		if (selectedDocPath) {
 			if (!docDirtyRef.current && !isBinaryAxFileName(selectedDocPath)) {
-				const text = await readAxDoc(selectedDocPath);
-				if (text !== null) setDocContent(text);
+				const readPath = selectedDocPath;
+				const readRev = docEditRevRef.current;
+				const text = await readAxDoc(readPath);
+				if (
+					text !== null &&
+					isEditSnapshotCurrent("doc", readPath, readRev) &&
+					!docDirtyRef.current
+				) {
+					setDocContent(text);
+				}
 			}
 		} else if (docList.length > 0) {
 			const first = docList[0].path;
@@ -185,8 +211,16 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 		if (selectedVibePath) {
 			if (!vibeDirtyRef.current) {
-				const text = await readAxDoc(selectedVibePath);
-				if (text !== null) setVibeContent(text);
+				const readPath = selectedVibePath;
+				const readRev = vibeEditRevRef.current;
+				const text = await readAxDoc(readPath);
+				if (
+					text !== null &&
+					isEditSnapshotCurrent("vibe", readPath, readRev) &&
+					!vibeDirtyRef.current
+				) {
+					setVibeContent(text);
+				}
 			}
 		} else if (vibeList.length > 0) {
 			const first = vibeList[0].path;
@@ -365,9 +399,19 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleSaveDoc = async () => {
 		if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
-		await writeAxDoc(selectedDocPath, docContent);
-		setDocDirty(false);
-		setNotice(`저장 완료: ${selectedDocPath}`);
+		const savePath = selectedDocPath;
+		const saveText = docContent;
+		const saveRev = docEditRevRef.current;
+		try {
+			await writeAxDoc(savePath, saveText);
+		} catch (error) {
+			setNotice(
+				`저장 실패: ${savePath} — ${error instanceof Error ? error.message : String(error)} (초안은 유지됩니다. 다시 시도해 주세요.)`,
+			);
+			return;
+		}
+		if (isEditSnapshotCurrent("doc", savePath, saveRev)) setDocDirty(false);
+		setNotice(`저장 완료: ${savePath}`);
 		await refreshAll();
 	};
 
@@ -401,8 +445,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleDownloadDoc = async (path: string) => {
 		if (docDirty && selectedDocPath === path && !isBinaryAxFileName(path)) {
+			const saveRev = docEditRevRef.current;
 			await writeAxDoc(path, docContent);
-			setDocDirty(false);
+			if (isEditSnapshotCurrent("doc", path, saveRev)) setDocDirty(false);
 		}
 		const downloaded = await downloadAxFile(path);
 		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
@@ -431,8 +476,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleConvertDocToWebPreview = async (docPath: string) => {
 		if (docDirty && selectedDocPath === docPath) {
+			const saveRev = docEditRevRef.current;
 			await writeAxDoc(docPath, docContent);
-			setDocDirty(false);
+			if (isEditSnapshotCurrent("doc", docPath, saveRev)) setDocDirty(false);
 		}
 		const created = await createWebPreviewFromDoc(docPath);
 		setSelectedVibePath(created.path);
@@ -441,6 +487,18 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		setActiveTab("vibe");
 		setNotice(`웹페이지 미리보기를 생성했습니다: ${created.path}`);
 		await refreshAll();
+	};
+
+	const handleDocContentChange = (val: string) => {
+		docEditRevRef.current += 1;
+		setDocContent(val);
+		setDocDirty(true);
+	};
+
+	const handleVibeContentChange = (val: string) => {
+		vibeEditRevRef.current += 1;
+		setVibeContent(val);
+		setVibeDirty(true);
 	};
 
 	const handleSelectVibe = async (path: string) => {
@@ -452,9 +510,19 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleSaveVibe = async () => {
 		if (!selectedVibePath) return;
-		await writeAxDoc(selectedVibePath, vibeContent);
-		setVibeDirty(false);
-		setNotice(`저장 완료: ${selectedVibePath}`);
+		const savePath = selectedVibePath;
+		const saveText = vibeContent;
+		const saveRev = vibeEditRevRef.current;
+		try {
+			await writeAxDoc(savePath, saveText);
+		} catch (error) {
+			setNotice(
+				`저장 실패: ${savePath} — ${error instanceof Error ? error.message : String(error)} (초안은 유지됩니다. 다시 시도해 주세요.)`,
+			);
+			return;
+		}
+		if (isEditSnapshotCurrent("vibe", savePath, saveRev)) setVibeDirty(false);
+		setNotice(`저장 완료: ${savePath}`);
 		await refreshAll();
 	};
 
@@ -487,8 +555,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const handleDownloadVibe = async (path: string) => {
 		if (vibeDirty && selectedVibePath === path && !isBinaryAxFileName(path)) {
+			const saveRev = vibeEditRevRef.current;
 			await writeAxDoc(path, vibeContent);
-			setVibeDirty(false);
+			if (isEditSnapshotCurrent("vibe", path, saveRev)) setVibeDirty(false);
 		}
 		const downloaded = await downloadAxFile(path);
 		setNotice(`다운로드 시작: ${downloaded.fileName} (${downloaded.size} bytes)`);
@@ -678,10 +747,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						agentsMd={agentsMd}
 						onSearchChange={setDocQuery}
 						onSelectDoc={(path) => void handleSelectDoc(path)}
-						onContentChange={(val) => {
-							setDocContent(val);
-							setDocDirty(true);
-						}}
+						onContentChange={handleDocContentChange}
 						onSave={handleSaveDoc}
 						onCreateDoc={handleCreateDoc}
 						onUploadFile={handleUploadDoc}
@@ -704,10 +770,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						content={vibeContent}
 						dirty={vibeDirty}
 						onSelectFile={(path) => void handleSelectVibe(path)}
-						onContentChange={(val) => {
-							setVibeContent(val);
-							setVibeDirty(true);
-						}}
+						onContentChange={handleVibeContentChange}
 						onSave={handleSaveVibe}
 						onCreateHtml={handleCreateHtml}
 						onUploadFile={handleUploadVibe}
