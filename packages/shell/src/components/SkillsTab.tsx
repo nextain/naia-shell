@@ -21,12 +21,15 @@ import { type TranslationKey, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
 import { isWebMode } from "../lib/web-runtime/web-assets";
+import { BUNDLED_AX_SKILLS } from "../apps/ax-dashboard/ax-skills";
 import { useSkillsStore } from "../stores/skills";
 
 interface WebBuiltInSkill {
 	id: string;
-	nameKey: TranslationKey;
-	descriptionKey: TranslationKey;
+	nameKey?: TranslationKey;
+	descriptionKey?: TranslationKey;
+	nameText?: string;
+	descriptionText?: string;
 	tools: string;
 	badgeKey?: TranslationKey;
 }
@@ -39,6 +42,18 @@ const KIOSK_WEB_SKILLS: readonly WebBuiltInSkill[] = [
 		tools: "skill_knowledge_search · skill_knowledge_ask",
 	},
 ];
+
+const WEB_AX_SKILLS: readonly WebBuiltInSkill[] = BUNDLED_AX_SKILLS.map(
+	(skill) => ({
+		id: skill.name,
+		nameText: skill.name,
+		descriptionText: skill.description,
+		tools:
+			skill.tools.length > 0
+				? skill.tools.join(" · ")
+				: "skill_ax_hwp_read · skill_ax_hwpx_fill",
+	}),
+);
 
 const COMMON_WEB_SKILLS: readonly WebBuiltInSkill[] = [
 	{
@@ -53,7 +68,7 @@ const COMMON_WEB_SKILLS: readonly WebBuiltInSkill[] = [
 function getWebBuiltInSkills(kioskDemo: boolean): readonly WebBuiltInSkill[] {
 	return kioskDemo
 		? [...KIOSK_WEB_SKILLS, ...COMMON_WEB_SKILLS]
-		: COMMON_WEB_SKILLS;
+		: [...WEB_AX_SKILLS, ...COMMON_WEB_SKILLS];
 }
 
 /** Built-in skills available inside the web runtime (no CLI detection). */
@@ -76,9 +91,14 @@ function WebBuiltInSkillList({ kioskDemo }: { kioskDemo: boolean }) {
 				>
 					<div className="skill-card-header">
 						<div className="skill-card-info">
-							<div className="skill-card-name">{t(skill.nameKey)}</div>
+							<div className="skill-card-name">
+								{skill.nameKey ? t(skill.nameKey) : skill.nameText}
+							</div>
 							<div className="skill-card-desc-short">
-								{t(skill.descriptionKey)} · {skill.tools}
+								{skill.descriptionKey
+									? t(skill.descriptionKey)
+									: skill.descriptionText}{" "}
+								· {skill.tools}
 							</div>
 							<div className="skill-card-badges">
 								<span className="skill-badge built-in">

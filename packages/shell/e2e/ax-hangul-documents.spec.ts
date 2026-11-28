@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { expect, type Page, test } from "@playwright/test";
 import { openWebShellWithBgm, waitWebWorkspaceReady } from "./helpers/web-bgm";
 
@@ -422,4 +423,232 @@ test("offers both Hangul tools to Naia chat and downloads the HWPX filled from r
 		original: digest(storedOriginal), template: digest(storedTemplate),
 		approved: digest(approvedBytes), submission: digest(outputBytes),
 	}));
+});
+
+test("discovers hangul-documents skill without teacher setup, processes Korean-named HWP/HWPX budget+deadline, and reports unsupported HWP5", async ({ page }, info) => {
+	const originalBytes = await readFile(original);
+	const rawTemplateBytes = await readFile(template);
+	const unzipped = unzipSync(new Uint8Array(rawTemplateBytes));
+	const sectionXml = strFromU8(unzipped["Contents/section0.xml"]);
+	let rowIndex = -1;
+	const thirdColumn = ["비고", "안내", "마감", "예산"];
+	const budgetSectionXml = sectionXml
+		.replace(/<hp:tr>.*?<\/hp:tr>/gs, (tr) => {
+			const second = [...tr.matchAll(/<hp:tc(?=\s)[\s\S]*?<\/hp:tc>/g)][1]?.[0];
+			if (!second) throw new Error("fixture row has no second cell");
+			const third = second
+				.replace('colAddr="1"', 'colAddr="2"')
+				.replace(/<hp:t>[^<]*<\/hp:t>/, () => `<hp:t>${thirdColumn[++rowIndex]}</hp:t>`);
+			return tr.replace("</hp:tr>", () => `${third}</hp:tr>`);
+		})
+		.replace('colCnt="2"', 'colCnt="3"')
+		.replace("비용", "합계");
+	unzipped["Contents/section0.xml"] = strToU8(budgetSectionXml);
+	const budgetTemplateBytes = Buffer.from(zipSync(unzipped));
+
+	const corruptedHwpBytes = Buffer.from(originalBytes);
+	new DataView(
+		corruptedHwpBytes.buffer,
+		corruptedHwpBytes.byteOffset,
+		corruptedHwpBytes.byteLength,
+	).setUint16(30, 16, true);
+
+	const koreanOriginalName = "진로체험_공고_원본.hwp";
+	const koreanTemplateName = "진로체험_제출_양식.hwpx";
+	const koreanApprovedName = "진로체험_승인본.md";
+	const koreanOutputName = "진로체험_제출본.hwpx";
+	const koreanUnsupportedName = "손상된_공문.hwp";
+	const approvedMd = [
+		"# 지역 진로체험 프로그램 공지 (실습용)",
+		"",
+		"| 항목 | 안내 | 비고 |",
+		"| --- | --- | --- |",
+		"| 대상 | 중학생 | 안내 |",
+		"| 신청 마감 | 2026-12-09 | 마감 |",
+		"| 합계 | 12000원 | 확정 |",
+	].join("\n");
+
+	const calls = [
+		{ name: "skill_ax_hwp_read", args: { path: `work/docs/${koreanOriginalName}` } },
+		{
+			name: "skill_ax_hwpx_fill",
+			args: {
+				templatePath: `work/docs/${koreanTemplateName}`,
+				markdownPath: `work/docs/${koreanApprovedName}`,
+				outputPath: `work/docs/${koreanOutputName}`,
+			},
+		},
+		{ name: "skill_ax_hwp_read", args: { path: `work/docs/${koreanOutputName}` } },
+		{ name: "skill_ax_hwp_read", args: { path: `work/docs/${koreanUnsupportedName}` } },
+	];
+
+	const requests: { system: string; visible: string[]; output?: string }[] = [];
+	await page.context().route(/^https?:\/\/(?!(?:localhost|127\.0\.0\.1)(?::\d+)?\/)/, (route) => {
+		if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+		return route.fulfill({ status: 404, headers: cors });
+	});
+	await page.context().route("**/v1/models", (route) => {
+		if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+		return route.fulfill({ headers: cors, json: { data: [{ id: model, object: "model" }] } });
+	});
+	let nextTool = 0;
+	await page.context().route("**/v1/chat/completions", (route) => {
+		const request = route.request();
+		if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+		const body = request.postDataJSON() as {
+			tools?: { function: { name: string } }[];
+			messages: { role: string; content: string }[];
+		};
+		const system = body.messages.find((m) => m.role === "system")?.content ?? "";
+		const visible = body.tools?.map((tool) => tool.function.name) ?? [];
+		const result = body.messages.at(-1);
+		const toolOutput = result?.role === "tool" ? result.content : undefined;
+		requests.push({ system, visible, output: toolOutput });
+		const chunk = (delta: object, finish_reason: string | null = null) =>
+			"data: " + JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n";
+		let stream: string;
+		if (toolOutput !== undefined) {
+			stream = chunk({ content: `한글 스킬 단계 ${nextTool} 완료.` }) + chunk({}, "stop");
+		} else {
+			const call = calls[nextTool++];
+			stream = call && visible.includes(call.name)
+				? chunk({ tool_calls: [{ index: 0, id: `ko-${nextTool}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }) + chunk({}, "tool_calls")
+				: chunk({ content: "요청한 문서 도구가 없습니다." }) + chunk({}, "stop");
+		}
+		return route.fulfill({ headers: cors, contentType: "text/event-stream", body: stream + "data: [DONE]\n\n" });
+	});
+
+	await page.addInitScript(() => localStorage.setItem("naia-remote-key", "ax-hangul-local-fixture"));
+	await openWebShellWithBgm(page, { openBgm: false });
+	await openDocs(page);
+
+	await page.getByTestId("ax-upload-doc-input").setInputFiles([
+		{ name: koreanOriginalName, mimeType: "application/x-hwp", buffer: originalBytes },
+		{ name: koreanTemplateName, mimeType: "application/haansofthwpx", buffer: budgetTemplateBytes },
+		{ name: koreanApprovedName, mimeType: "text/markdown", buffer: Buffer.from(approvedMd, "utf8") },
+		{ name: koreanUnsupportedName, mimeType: "application/x-hwp", buffer: corruptedHwpBytes },
+	]);
+	await expect(page.getByTestId(`ax-doc-item-${koreanOriginalName}`)).toBeVisible();
+	await expect(page.getByTestId(`ax-doc-item-${koreanTemplateName}`)).toBeVisible();
+	await expect(page.getByTestId(`ax-doc-item-${koreanApprovedName}`)).toBeVisible();
+	await expect(page.getByTestId(`ax-doc-item-${koreanUnsupportedName}`)).toBeVisible();
+
+	await page.getByRole("button", { name: "설정", exact: true }).press("Enter");
+	await page.getByRole("button", { name: "두뇌", exact: true }).press("Enter");
+	await page.getByLabel("프로바이더", { exact: true }).selectOption("nextain");
+	await page.getByLabel("메인 모델", { exact: true }).selectOption(model);
+	await page.getByRole("button", { name: "적용", exact: true }).press("Enter");
+	await expect(page.getByRole("button", { name: "적용됨!", exact: true })).toBeVisible();
+	await page.getByRole("button", { name: "설정 닫기", exact: true }).press("Enter");
+
+	const input = page.locator(".naia-chat-area .chat-input");
+	const send = page.locator(".naia-chat-area").getByRole("button", { name: "↑", exact: true });
+	const prompts = [
+		"한글명 공문 원본의 본문과 붙임 표를 읽어 주세요.",
+		"승인한 마크다운의 수정된 금액과 마감일로 별도 HWPX 사본을 만들어 주세요.",
+		"생성한 HWPX 사본을 다시 열어 행·열·합계·마감을 확인해 주세요.",
+		"손상된 공문 HWP도 읽어 주세요.",
+	];
+
+	for (let i = 0; i < prompts.length; i += 1) {
+		await input.fill(prompts[i]);
+		await expect(send).toBeEnabled();
+		await send.press("Enter");
+		await expect(page.getByText(`한글 스킬 단계 ${i + 1} 완료.`, { exact: true })).toBeVisible();
+	}
+
+	// Verify bundled hangul-documents skill was discovered in the system prompt without teacher setup
+	expect(requests[0]?.system).toContain("hangul-documents");
+	expect(requests[0]?.system).toContain("skill_ax_hwp_read");
+	expect(requests[0]?.system).toContain("skill_ax_hwpx_fill");
+	expect(requests[0]?.visible).toEqual(
+		expect.arrayContaining([
+			"skill_ax_doc_list",
+			"skill_ax_doc_read",
+			"skill_ax_doc_write",
+			"skill_ax_hwp_read",
+			"skill_ax_hwpx_fill",
+		]),
+	);
+
+	const toolOutputs = requests
+		.filter((r) => r.output !== undefined)
+		.map((r) => r.output as string);
+	expect(toolOutputs).toHaveLength(4);
+
+	const readOriginal = JSON.parse(toolOutputs[0]);
+	expect(readOriginal).toMatchObject({
+		kind: "hwp5",
+		paragraphs: ["지역 진로체험 프로그램 공지 (실습용)"],
+	});
+	expect(readOriginal.tables[0][2]).toEqual(["신청 마감", "2026-12-07"]);
+
+	const fillResult = JSON.parse(toolOutputs[1]);
+	expect(fillResult).toMatchObject({
+		ok: true,
+		path: `work/docs/${koreanOutputName}`,
+		replacements: 3,
+	});
+
+	const reopenedSubmission = JSON.parse(toolOutputs[2]);
+	expect(reopenedSubmission.kind).toBe("hwpx");
+	expect(reopenedSubmission.tables[0]).toEqual([
+		["항목", "안내", "비고"],
+		["대상", "중학생", "안내"],
+		["신청 마감", "2026-12-09", "마감"],
+		["합계", "12000원", "확정"],
+	]);
+
+	expect(toolOutputs[3]).toContain("ax_hwp_unsupported");
+
+	await openDocs(page);
+	await selectDoc(page, koreanOutputName);
+	await expect(page.getByRole("cell", { name: "2026-12-09" })).toBeVisible();
+	await expect(page.getByRole("cell", { name: "12000원" })).toBeVisible();
+	await expect(page.getByRole("row")).toHaveCount(4);
+	await expect(page.getByRole("row").last().getByRole("cell")).toHaveCount(3);
+	const downloadedSubmission = await download(
+		page,
+		koreanOutputName,
+		info.outputPath(koreanOutputName),
+	);
+
+	await selectDoc(page, koreanOriginalName);
+	const storedOriginal = await download(
+		page,
+		koreanOriginalName,
+		info.outputPath("stored-korean-original.hwp"),
+	);
+	expect(digest(storedOriginal)).toBe(digest(originalBytes));
+
+	await selectDoc(page, koreanTemplateName);
+	const storedTemplate = await download(
+		page,
+		koreanTemplateName,
+		info.outputPath("stored-korean-template.hwpx"),
+	);
+	expect(digest(storedTemplate)).toBe(digest(budgetTemplateBytes));
+
+	console.log(
+		JSON.stringify({
+			skillDiscovered: "hangul-documents",
+			toolsExposed: [
+				"skill_ax_doc_list",
+				"skill_ax_doc_read",
+				"skill_ax_doc_write",
+				"skill_ax_hwp_read",
+				"skill_ax_hwpx_fill",
+			],
+			original: { name: koreanOriginalName, sha256: digest(storedOriginal) },
+			template: { name: koreanTemplateName, sha256: digest(storedTemplate) },
+			submission: {
+				name: koreanOutputName,
+				path: `work/docs/${koreanOutputName}`,
+				sha256: digest(downloadedSubmission),
+				rows: reopenedSubmission.tables[0].length,
+				cols: reopenedSubmission.tables[0][0].length,
+			},
+			unsupported: toolOutputs[3],
+		}),
+	);
 });
