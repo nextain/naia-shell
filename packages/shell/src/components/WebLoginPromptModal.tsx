@@ -85,146 +85,53 @@ export function WebLoginPromptModal() {
 
 	return (
 		<div
-			className="sync-dialog-overlay"
+			className="sync-dialog-overlay web-login-prompt-overlay"
 			data-testid="web-login-prompt-overlay"
 			onClick={() => handleDismiss(false)}
-			style={{ zIndex: 99990 }}
 		>
 			<section
-				className="sync-dialog-card"
+				className="sync-dialog-card web-login-prompt"
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="web-login-prompt-title"
 				data-testid="web-login-prompt-card"
 				onClick={(e) => e.stopPropagation()}
-				style={{
-					maxWidth: 420,
-					padding: "22px 24px",
-					borderRadius: 16,
-					border: "1px solid rgba(124, 160, 255, 0.35)",
-					background: "rgba(11, 17, 30, 0.96)",
-					boxShadow: "0 20px 50px rgba(0, 0, 0, 0.6)",
-				}}
 			>
-				<div
-					style={{
-						display: "inline-block",
-						padding: "3px 10px",
-						borderRadius: 999,
-						fontSize: 12,
-						fontWeight: 600,
-						background: "rgba(99, 102, 241, 0.2)",
-						color: "#a5b4fc",
-						marginBottom: 10,
-					}}
-				>
+				<div className="web-login-prompt__badge">
 					⚡ {t("loginPrompt.badge")}
 				</div>
-				<h2
-					id="web-login-prompt-title"
-					style={{
-						margin: "0 0 8px",
-						fontSize: 19,
-						fontWeight: 700,
-						color: "#f8fafc",
-					}}
-				>
-					{t("loginPrompt.title")}
-				</h2>
+				<h2 id="web-login-prompt-title">{t("loginPrompt.title")}</h2>
+				<p className="web-login-prompt__reason">{t(REASON_COPY_KEY[reason])}</p>
+				<p>{t("loginPrompt.body")}</p>
 				<p
-					style={{
-						margin: "0 0 10px",
-						fontSize: 13.5,
-						lineHeight: 1.55,
-						color: "#cbd5e1",
-					}}
-				>
-					{t(REASON_COPY_KEY[reason])}
-				</p>
-				<p
-					style={{
-						margin: "0 0 12px",
-						fontSize: 13,
-						lineHeight: 1.55,
-						color: "#94a3b8",
-					}}
-				>
-					{t("loginPrompt.body")}
-				</p>
-				<p
+					className="web-login-prompt__credit"
 					data-testid="web-login-prompt-credit-hint"
-					style={{
-						margin: "0 0 14px",
-						padding: "7px 10px",
-						borderRadius: 8,
-						background: "rgba(99, 102, 241, 0.12)",
-						border: "1px solid rgba(129, 140, 248, 0.28)",
-						fontSize: 12,
-						lineHeight: 1.45,
-						color: "#c7d2fe",
-					}}
 				>
 					{t("webCredit.signupHint")}
 				</p>
-				<div
-					style={{
-						display: "flex",
-						flexDirection: "column",
-						gap: 8,
-					}}
-				>
+				<div className="sync-dialog-actions web-login-prompt__actions">
 					<button
 						type="button"
 						data-testid="web-login-prompt-submit"
 						onClick={handleLogin}
-						style={{
-							width: "100%",
-							padding: "11px 16px",
-							borderRadius: 10,
-							border: "none",
-							background: "linear-gradient(135deg, #6366f1, #4f46e5)",
-							color: "#ffffff",
-							fontWeight: 700,
-							fontSize: 14,
-							cursor: "pointer",
-						}}
 					>
 						{t("loginPrompt.loginCta")}
 					</button>
 					{gpuAvailable && (
 						<button
 							type="button"
+							className="web-login-prompt__local"
 							data-testid="web-login-prompt-continue-local"
 							onClick={() => handleDismiss(true)}
-							style={{
-								width: "100%",
-								padding: "9px 14px",
-								borderRadius: 10,
-								border: "1px solid rgba(148, 163, 184, 0.28)",
-								background: "rgba(30, 41, 59, 0.7)",
-								color: "#e2e8f0",
-								fontWeight: 600,
-								fontSize: 13,
-								cursor: "pointer",
-							}}
 						>
 							{t("loginPrompt.continueLocal")}
 						</button>
 					)}
 					<button
 						type="button"
+						className="web-login-prompt__later"
 						data-testid="web-login-prompt-later"
 						onClick={() => handleDismiss(false)}
-						style={{
-							width: "100%",
-							padding: "7px 12px",
-							borderRadius: 8,
-							border: "none",
-							background: "transparent",
-							color: "#94a3b8",
-							fontSize: 13,
-							cursor: "pointer",
-						}}
 					>
 						{t("loginPrompt.later")}
 					</button>

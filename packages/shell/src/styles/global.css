@@ -1433,6 +1433,15 @@ body.resizing-col .naia-work-rail::before {
 	stroke: #ef4444;
 }
 
+.bgm-ai-toggle--icon[data-broadcast-state="live"] {
+	width: auto;
+	min-width: 28px;
+}
+
+.bgm-ai-toggle__elapsed {
+	font-variant-numeric: tabular-nums;
+}
+
 .ai-control-tooltip {
 	position: absolute;
 	z-index: 30;
@@ -8445,6 +8454,94 @@ body.resizing-row {
 	display: flex;
 	gap: 8px;
 	justify-content: flex-end;
+}
+
+.web-login-prompt-overlay {
+	z-index: 99990;
+}
+
+.web-login-prompt {
+	/* The dim text token alone is too light on the default card. */
+	--web-login-prompt-muted: color-mix(in srgb, var(--text-primary), var(--text-secondary));
+	max-width: 420px;
+	max-height: calc(100dvh - 32px);
+	overflow: auto;
+	overflow-wrap: anywhere;
+	border: 1px solid var(--border-color);
+	color: var(--text-primary);
+}
+
+.web-login-prompt__badge {
+	display: inline-block;
+	margin-bottom: 10px;
+	padding: 3px 10px;
+	border-radius: 999px;
+	background: var(--accent-bg);
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	font-weight: 600;
+}
+
+.web-login-prompt h2 {
+	margin: 0 0 8px;
+	font-size: calc(18px * var(--ui-font-scale, 1));
+}
+
+.web-login-prompt p {
+	margin: 0 0 10px;
+	color: var(--web-login-prompt-muted);
+}
+
+.web-login-prompt p.web-login-prompt__reason {
+	color: inherit;
+}
+
+.web-login-prompt p.web-login-prompt__credit {
+	margin-bottom: 14px;
+	padding: 7px 10px;
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--bg-surface);
+	font-size: calc(12px * var(--ui-font-scale, 1));
+}
+
+.web-login-prompt__actions {
+	flex-direction: column;
+}
+
+.web-login-prompt__actions button {
+	min-height: 36px;
+	padding: 8px 12px;
+	border: 1px solid var(--accent);
+	border-radius: 8px;
+	background: var(--accent-bg);
+	color: var(--text-primary);
+	font: inherit;
+	font-size: calc(14px * var(--ui-font-scale, 1));
+	font-weight: 600;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
+.web-login-prompt__actions .web-login-prompt__local {
+	border-color: var(--latte);
+	background: var(--bg-base);
+}
+
+.web-login-prompt__actions .web-login-prompt__later {
+	border-color: transparent;
+	background: transparent;
+	color: var(--web-login-prompt-muted);
+	font-weight: 400;
+}
+
+.web-login-prompt__actions button:hover {
+	background: color-mix(in srgb, var(--accent) 24%, var(--bg-base));
+	color: var(--text-primary);
+}
+
+.web-login-prompt__actions button:focus-visible {
+	outline: 2px solid var(--text-primary);
+	outline-offset: 2px;
 }
 
 .web-app-install-link {

@@ -37,6 +37,7 @@ import {
 } from "../../lib/avatar/camera-actions";
 import { useAppStore } from "../../stores/app";
 import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
+import { setBroadcastBridgeSnapshot } from "../../lib/broadcast-audio-bridge";
 import { AiControlBar } from "../AiControlBar";
 import {
 	hydrateUiPreferences,
@@ -303,6 +304,78 @@ describe("AiControlBar proactive cost control", () => {
 		const ttsOffSvg = ttsBtn.querySelector("svg")?.innerHTML;
 		expect(ttsOffSvg).not.toBe(ttsOnSvg);
 		expect(ttsBtn).toHaveAttribute("data-control-state", "off");
+	});
+
+	it("renders the Broadcast button as an icon without a text label while keeping the accessible name, tooltip and disabled state", async () => {
+		mockLoadConfigWithSecrets.mockResolvedValue(baseConfig);
+		setBroadcastBridgeSnapshot({
+			state: "idle",
+			elapsedSeconds: 0,
+			hasStreamKey: false,
+			lastError: null,
+		});
+		render(<AiControlBar />);
+
+		const broadcastBtn = screen.getByTestId("ai-bar-broadcast-btn");
+		expect(
+			broadcastBtn.querySelector("svg.bgm-ai-toggle__icon"),
+		).not.toBeNull();
+		expect(broadcastBtn.textContent?.trim()).toBe("");
+		expect(broadcastBtn).toBeDisabled();
+		expect(broadcastBtn).toHaveAttribute(
+			"aria-label",
+			"Enter a stream key in Settings first",
+		);
+		expect(broadcastBtn).toHaveAttribute(
+			"title",
+			"Enter a stream key in Settings first",
+		);
+		expect(broadcastBtn).toHaveAttribute("aria-pressed", "false");
+
+		act(() => setBroadcastBridgeSnapshot({ state: "idle", hasStreamKey: true }));
+		expect(broadcastBtn).not.toBeDisabled();
+		expect(broadcastBtn.textContent?.trim()).toBe("");
+		expect(broadcastBtn).toHaveAttribute("aria-label", "Broadcast");
+		expect(broadcastBtn).toHaveAttribute("title", "Broadcast");
+	});
+
+	it("keeps Broadcast live and disconnected states readable without the text label", async () => {
+		mockLoadConfigWithSecrets.mockResolvedValue(baseConfig);
+		setBroadcastBridgeSnapshot({
+			state: "live",
+			elapsedSeconds: 65,
+			hasStreamKey: true,
+			lastError: null,
+		});
+		render(<AiControlBar />);
+
+		const broadcastBtn = screen.getByTestId("ai-bar-broadcast-btn");
+		expect(
+			broadcastBtn.querySelector("svg.bgm-ai-toggle__icon"),
+		).not.toBeNull();
+		expect(broadcastBtn.textContent).not.toContain("Broadcast");
+		expect(broadcastBtn.textContent?.trim()).toBe("01:05");
+		expect(broadcastBtn).toHaveAttribute("aria-label", "Broadcast 01:05");
+		expect(broadcastBtn).toHaveAttribute("aria-pressed", "true");
+
+		act(() => setBroadcastBridgeSnapshot({ state: "disconnected" }));
+		expect(broadcastBtn.textContent?.trim()).toBe("");
+		expect(broadcastBtn).toHaveAttribute(
+			"aria-label",
+			"Broadcast · Disconnected",
+		);
+		expect(broadcastBtn).toHaveAttribute(
+			"data-broadcast-state",
+			"disconnected",
+		);
+
+		act(() =>
+			setBroadcastBridgeSnapshot({
+				state: "idle",
+				elapsedSeconds: 0,
+				hasStreamKey: false,
+			}),
+		);
 	});
 
 	it("FR-WEB-KIOSK-FIX7B.7 hides Broadcast in kiosk demo mode while keeping AI interference, proactive, TTS and layout orientation toggle visible", async () => {

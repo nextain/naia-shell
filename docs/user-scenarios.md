@@ -3845,6 +3845,17 @@ P04 표적 Vitest에서 R48 10건을 확인했습니다. 1280×720·390×844 모
 | 오류·임시 보관 | `memory` 모드에서 상단 브라우저 저장 문구가 빠지고 주황 상태 배너(`role="status"`)에 새로 고침하거나 창을 닫으면 사라진다는 안내만 표시하며 `IndexedDB` 미노출 | `CharCardApp.test.tsx` R11·R21-6 |
 | 좁은 폭 | 1280×720 및 390×844에서 추가 세로 블록 없이 상단 설명 줄 수를 줄여 카드 그림과 조작 단추가 화면 안에 유지됨 | `CharCardApp.test.tsx` R21-6 |
 
+## UC-WEB-LOGIN-PROMPT-THEME. 웹 로그인 안내 카드의 테마 적용
+
+비로그인 방문자가 웹 셸의 로그인 버튼을 누르면 현재 셸 테마의 카드와 버튼으로 로그인 안내를 읽고, 로그인하거나 로컬 WebGPU로 계속하거나 닫을 수 있다.
+
+| 상태 | 수용 기준 | 검증 |
+|---|---|---|
+| 기본·미표시 | 로그인 안내는 웹 셸의 로그인 진입 뒤에 열리고, 카드·문구·행동 버튼이 현재 테마를 따름 | `e2e/web-login-prompt-theme.spec.ts` |
+| 진행·성공 | 현재 열린 카드가 앱의 밝은 테마와 어두운 테마 전환을 따름. 로그인 이동과 인증 뒤 닫힘, 로컬 계속 동작 확인 | `e2e/web-login-prompt-theme.spec.ts`, `e2e/web-mac-safari-chrome.spec.ts`, `web-stage1-features.test.tsx` |
+| WebGPU 없음·닫기 | WebGPU가 없으면 로컬 계속 버튼이 숨고, 나중에 또는 바깥 클릭으로 닫을 수 있음 | `e2e/web-login-prompt-theme.spec.ts` |
+| 좁은 폭·키보드 | 320px·390px·1280px에서 카드와 버튼이 보이고 Tab 순서대로 키보드로 접근할 수 있음 | `e2e/web-login-prompt-theme.spec.ts` |
+
 ## UC-WEB-MAC-SAFARI-CHROME. Mac Safari 방문자에게 Chrome 안내
 
 정식 웹판의 비로그인 Mac Safari 방문자는 첫 화면에서 Chrome 사용 안내와 공식 다운로드 링크, 이미 설치한 경우 현재 주소를 Chrome에서 여는 설명을 로그인 전에 읽습니다. 로그인 필수 빌드에서도 로그인 화면에 한 번 표시됩니다. 강제 이동이나 로그인·클라우드·로컬 사용 차단은 없습니다. 대표의 공개판 `3837bff9` 실기 관찰은 Chrome 정상·Safari 문제이며 실패 화면과 원인은 미확인입니다. YouTube Music은 대표의 기존 관찰입니다. Safari GPU 호환성 수정은 범위 밖입니다.
