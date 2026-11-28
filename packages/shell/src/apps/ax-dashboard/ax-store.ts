@@ -1,11 +1,7 @@
 import { emitWebEvent } from "../../lib/web-runtime/event-bus";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
-import {
-	detectAxHwpKind,
-	extractAxHwpDocument,
-	fillAxHwpxFromMarkdown,
-} from "./ax-hwp";
+import { extractAxHwpDocument, fillAxHwpxFromMarkdown } from "./ax-hwp";
 
 export const AX_SCHEDULE_REL_PATH = "ax/schedule.json";
 export const AX_DOCS_DIR = "work/docs";
@@ -804,8 +800,6 @@ function byteLengthUtf8(text: string): number {
 }
 
 const BINARY_AX_EXTENSIONS = new Set([
-	".hwpx",
-	".hwp",
 	".pdf",
 	".zip",
 	".docx",
@@ -830,6 +824,7 @@ const AX_MIME_BY_EXT: Record<string, string> = {
 	".json": "application/json;charset=utf-8",
 	".hwpx": "application/hwp+zip",
 	".hwp": "application/x-hwp",
+	".hwp5": "application/x-hwp",
 	".pdf": "application/pdf",
 	".docx":
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -847,7 +842,7 @@ const AX_MIME_BY_EXT: Record<string, string> = {
 export function isBinaryAxFileName(fileName: string): boolean {
 	const leaf = fileName.trim().split(/[/\\]/).pop() ?? "";
 	const { ext } = splitNameAndExt(leaf);
-	return BINARY_AX_EXTENSIONS.has(ext.toLowerCase());
+	return isAxHwpFileName(leaf) || BINARY_AX_EXTENSIONS.has(ext.toLowerCase());
 }
 
 export function guessAxFileMimeType(fileName: string): string {
@@ -866,9 +861,9 @@ async function collectFilesRecursive(
 	for (const name of entries) {
 		if (!name || name.startsWith(".")) continue;
 		const relPath = `${relDir}/${name}`;
-		if (isBinaryAxFileName(name) && typeof fs.readBytes === "function") {
-			const bytes = await fs.readBytes(webAdkOpfsPath(relPath));
-			if (bytes !== null) {
+		if (isBinaryAxFileName(name)) {
+			const bytes = await fs.readBytes?.(webAdkOpfsPath(relPath));
+			if (bytes) {
 				out.push({
 					path: relPath,
 					name,
@@ -876,8 +871,10 @@ async function collectFilesRecursive(
 					size: bytes.byteLength,
 					preview: `(바이너리 파일 · ${bytes.byteLength} bytes)`,
 				});
-				continue;
+			} else {
+				await collectFilesRecursive(fs, relPath, scope, out);
 			}
+			continue;
 		}
 		const content = await fs.readText(webAdkOpfsPath(relPath));
 		if (content !== null) {
@@ -927,7 +924,17 @@ export async function readAxDoc(
 	const safePath = validateAxRelativePath(relPath, {
 		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
 	});
+	if (isAxHwpFileName(safePath)) {
+		return (await readAxHwpDocument(safePath, fs))?.markdown ?? null;
+	}
+	assertAxTextPath(safePath);
 	return fs.readText(webAdkOpfsPath(safePath));
+}
+
+function assertAxTextPath(path: string): void {
+	if (isBinaryAxFileName(path)) {
+		throw new Error(`ax_doc_binary: "${path}" requires the binary file operation`);
+	}
 }
 
 export interface AxFileBytesResult {
@@ -953,6 +960,7 @@ export async function readAxFileBytes(
 	if (typeof fs.readBytes === "function") {
 		bytes = await fs.readBytes(fullPath);
 	} else {
+		assertAxTextPath(safePath);
 		const text = await fs.readText(fullPath);
 		if (text !== null) {
 			bytes = new TextEncoder().encode(text);
@@ -1020,6 +1028,7 @@ export async function writeAxDoc(
 	const safePath = validateAxRelativePath(relPath, {
 		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
 	});
+	assertAxTextPath(safePath);
 	const size = byteLengthUtf8(content);
 	if (size > AX_DOC_MAX_BYTES) {
 		throw new Error(
@@ -1066,6 +1075,7 @@ export async function uploadAxFile(
 	fs: WebFs = getWebFs(),
 ): Promise<{ path: string; fileName: string; size: number }> {
 	const safeName = sanitizeUploadedFileName(originalFileName);
+	if (typeof content === "string") assertAxTextPath(safeName);
 	const byteLength =
 		typeof content === "string"
 			? byteLengthUtf8(content)
@@ -1168,7 +1178,7 @@ export async function appendDocRefToAgentsMd(
 
 export function isAxHwpFileName(fileName: string): boolean {
 	const leaf = fileName.trim().split(/[/\\]/).pop() ?? "";
-	return leaf.toLowerCase().endsWith(".hwp") || leaf.toLowerCase().endsWith(".hwpx");
+	return /\.hwp[5x]?$/i.test(leaf);
 }
 
 /**
@@ -1176,21 +1186,12 @@ export function isAxHwpFileName(fileName: string): boolean {
  * The stored bytes are parsed record by record — never decoded as text —
  * so refresh/reopen always reflects the preserved original bytes.
  */
-export async function readAxHwpMarkdown(
+export async function readAxHwpDocument(
 	relPath: string,
 	fs: WebFs = getWebFs(),
-): Promise<string> {
-	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
-	});
-	const file = await readAxFileBytes(safePath, fs);
-	if (!file) {
-		throw new Error(`ax_doc_not_found: ${safePath}`);
-	}
-	if (detectAxHwpKind(file.bytes) === "unknown") {
-		throw new Error(`ax_hwp_unsupported: ${safePath} is not a Hangul document`);
-	}
-	return extractAxHwpDocument(file.bytes).markdown;
+) {
+	const file = await readAxFileBytes(relPath, fs);
+	return file ? { path: file.path, ...extractAxHwpDocument(file.bytes) } : null;
 }
 
 export interface AxHwpxSubmissionResult {
@@ -1218,28 +1219,31 @@ export async function saveAxHwpxSubmission(
 	const safeOutput = validateAxRelativePath(outputPath, {
 		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
 	});
-	if (!isAxHwpFileName(safeOutput) || safeOutput.toLowerCase().endsWith(".hwp")) {
+	if (!/\.hwpx$/i.test(safeOutput)) {
 		throw new Error(`ax_hwpx_invalid_output: "${outputPath}" must end with .hwpx`);
 	}
-	const templateFile = await readAxFileBytes(safeTemplate, fs);
-	if (!templateFile) {
-		throw new Error(`ax_doc_not_found: ${safeTemplate}`);
+	if (!/\.(?:md|markdown)$/i.test(safeMarkdown)) {
+		throw new Error(`ax_hwpx_invalid_markdown: "${markdownPath}" must end with .md or .markdown`);
 	}
-	const markdown = await fs.readText(webAdkOpfsPath(safeMarkdown));
-	if (markdown === null) {
-		throw new Error(`ax_doc_not_found: ${safeMarkdown}`);
-	}
-	const filled = fillAxHwpxFromMarkdown(templateFile.bytes, markdown);
-	const size = filled.bytes.byteLength;
-	await withAxWriteLock(async () => {
-		await fs.writeBytes(webAdkOpfsPath(safeOutput), filled.bytes);
+	const result = await withAxWriteLock(async () => {
+		const output = webAdkOpfsPath(safeOutput);
+		if (safeOutput === safeTemplate || await fs.exists(output)) {
+			throw new Error(`ax_hwpx_output_exists: "${safeOutput}" needs a new filename`);
+		}
+		const templateFile = await readAxFileBytes(safeTemplate, fs);
+		if (!templateFile) throw new Error(`ax_doc_not_found: ${safeTemplate}`);
+		const markdown = await fs.readText(webAdkOpfsPath(safeMarkdown));
+		if (markdown === null) throw new Error(`ax_doc_not_found: ${safeMarkdown}`);
+		const filled = fillAxHwpxFromMarkdown(templateFile.bytes, markdown);
+		await fs.writeBytes(output, filled.bytes);
+		return { path: safeOutput, size: filled.bytes.byteLength, replacements: filled.replacements };
 	});
 	notifyAxWorkspaceChanged({
 		scope: scopeForRelPath(safeOutput),
 		path: safeOutput,
 		action: "write",
 	});
-	return { path: safeOutput, size, replacements: filled.replacements };
+	return result;
 }
 
 function escapeHtml(text: string): string {
@@ -1304,6 +1308,7 @@ export async function createWebPreviewFromDoc(
 	const safeDocPath = validateAxRelativePath(docPath, {
 		allowedPrefixes: [AX_DOCS_DIR],
 	});
+	assertAxTextPath(safeDocPath);
 	const content = await fs.readText(webAdkOpfsPath(safeDocPath));
 	if (content === null) {
 		throw new Error(`ax_doc_not_found: ${safeDocPath}`);

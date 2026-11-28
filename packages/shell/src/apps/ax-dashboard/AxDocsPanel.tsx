@@ -6,6 +6,8 @@ import {
 	type AxAgentsMdSummary,
 	type AxDocEntry,
 	type AxScheduleItem,
+	isAxHwpFileName,
+	isBinaryAxFileName,
 	isDocReflectedInAgentsMd,
 } from "./ax-store";
 
@@ -13,6 +15,8 @@ interface AxDocsPanelProps {
 	docs: AxDocEntry[];
 	selectedPath: string | null;
 	content: string;
+	error: string | null;
+	loading: boolean;
 	dirty: boolean;
 	searchQuery: string;
 	linkedSchedules: AxScheduleItem[];
@@ -34,6 +38,8 @@ export function AxDocsPanel({
 	docs,
 	selectedPath,
 	content,
+	error,
+	loading,
 	dirty,
 	searchQuery,
 	linkedSchedules,
@@ -55,11 +61,13 @@ export function AxDocsPanel({
 	const [newFileName, setNewFileName] = useState("");
 	const [showAgentsDrawer, setShowAgentsDrawer] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
+	const readOnly = selectedPath !== null && isBinaryAxFileName(selectedPath);
+	const isHangul = selectedPath !== null && isAxHwpFileName(selectedPath);
 
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-				if (selectedPath && dirty) {
+				if (selectedPath && dirty && !readOnly) {
 					e.preventDefault();
 					void onSave();
 				}
@@ -67,7 +75,7 @@ export function AxDocsPanel({
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [selectedPath, dirty, onSave]);
+	}, [selectedPath, dirty, readOnly, onSave]);
 
 	async function handleCreateSubmit(e: React.FormEvent) {
 		e.preventDefault();
@@ -169,7 +177,10 @@ export function AxDocsPanel({
 									<span className="ax-file-item__name">
 										<span>{doc.name}</span>
 										{reflected && (
-											<span className="ax-pill ax-pill--ok" title="AGENTS.md 반영됨">
+											<span
+												className="ax-pill ax-pill--ok"
+												title="AGENTS.md 반영됨"
+											>
 												AGENTS
 											</span>
 										)}
@@ -191,10 +202,13 @@ export function AxDocsPanel({
 							<div>
 								<strong>{selectedName}</strong>{" "}
 								<span className="ax-pill">{selectedPath}</span>{" "}
+								{readOnly && <span className="ax-pill">읽기 전용</span>}
 								{selectedReflected ? (
 									<span className="ax-pill ax-pill--ok">AGENTS.md 반영됨</span>
 								) : (
-									<span className="ax-pill ax-pill--warn">AGENTS.md 미반영</span>
+									<span className="ax-pill ax-pill--warn">
+										AGENTS.md 미반영
+									</span>
 								)}
 								{linkedSchedules.length > 0 && (
 									<span className="ax-pill">
@@ -204,26 +218,33 @@ export function AxDocsPanel({
 							</div>
 
 							<div className="ax-dashboard__actions">
+								{!readOnly && !loading && !error && (
+									<>
+										<button
+											type="button"
+											className="ax-btn"
+											onClick={() =>
+												setViewMode((m) => (m === "edit" ? "preview" : "edit"))
+											}
+										>
+											{viewMode === "edit" ? "미리보기" : "편집"}
+										</button>
+										<button
+											type="button"
+											className="ax-btn ax-btn--primary"
+											disabled={!dirty}
+											onClick={() => void onSave()}
+										>
+											{dirty ? "저장 *" : "저장됨"}
+										</button>
+									</>
+								)}
 								<button
 									type="button"
 									className="ax-btn"
-									onClick={() =>
-										setViewMode((m) => (m === "edit" ? "preview" : "edit"))
+									disabled={
+										loading || Boolean(error) || (readOnly && !isHangul)
 									}
-								>
-									{viewMode === "edit" ? "미리보기" : "편집"}
-								</button>
-								<button
-									type="button"
-									className="ax-btn ax-btn--primary"
-									disabled={!dirty}
-									onClick={() => void onSave()}
-								>
-									{dirty ? "저장 *" : "저장됨"}
-								</button>
-								<button
-									type="button"
-									className="ax-btn"
 									onClick={() => onAskNaiaOrganize(selectedPath, content)}
 								>
 									나이아에게 정리·보강 요청
@@ -236,14 +257,16 @@ export function AxDocsPanel({
 								>
 									AGENTS.md 반영
 								</button>
-								<button
-									type="button"
-									className="ax-btn"
-									data-testid="ax-doc-to-web-btn"
-									onClick={() => void onConvertToWebPreview(selectedPath)}
-								>
-									웹페이지로 만들기
-								</button>
+								{!readOnly && !loading && !error && (
+									<button
+										type="button"
+										className="ax-btn"
+										data-testid="ax-doc-to-web-btn"
+										onClick={() => void onConvertToWebPreview(selectedPath)}
+									>
+										웹페이지로 만들기
+									</button>
+								)}
 								<button
 									type="button"
 									className="ax-btn"
@@ -263,7 +286,11 @@ export function AxDocsPanel({
 						</div>
 
 						<div className="ax-main__content">
-							{viewMode === "edit" ? (
+							{loading ? (
+								<p role="status">문서를 읽는 중입니다.</p>
+							) : error ? (
+								<p role="alert">{error}</p>
+							) : !readOnly && viewMode === "edit" ? (
 								<textarea
 									className="ax-editor-textarea"
 									aria-label="문서 편집기"
@@ -281,7 +308,8 @@ export function AxDocsPanel({
 					</>
 				) : (
 					<div className="ax-empty">
-						좌측에서 문서를 선택하거나 파일을 업로드하세요. 업로드한 파일은 원본 파일명 그대로 저장됩니다.
+						좌측에서 문서를 선택하거나 파일을 업로드하세요. 업로드한 파일은 원본
+						파일명 그대로 저장됩니다.
 					</div>
 				)}
 

@@ -1,5 +1,5 @@
 import { type ChangeEvent, useRef, useState } from "react";
-import { AX_VIBE_DIR, type AxDocEntry } from "./ax-store";
+import { AX_VIBE_DIR, type AxDocEntry, isBinaryAxFileName } from "./ax-store";
 
 interface AxVibePreviewPanelProps {
 	files: AxDocEntry[];
@@ -55,7 +55,9 @@ export function AxVibePreviewPanel({
 	}
 
 	const selectedName = selectedPath?.split("/").pop() ?? "";
-	const isHtml = selectedName.toLowerCase().endsWith(".html") ||
+	const readOnly = isBinaryAxFileName(selectedName);
+	const isHtml =
+		selectedName.toLowerCase().endsWith(".html") ||
 		selectedName.toLowerCase().endsWith(".htm") ||
 		content.trimStart().startsWith("<");
 
@@ -106,7 +108,8 @@ export function AxVibePreviewPanel({
 					{files.length === 0 ? (
 						<div className="ax-empty">
 							<code>{AX_VIBE_DIR}/</code>에 파일이 없습니다. 문서 탭에서{" "}
-							<strong>웹페이지로 만들기</strong>를 누르거나 새 HTML을 만들어보세요.
+							<strong>웹페이지로 만들기</strong>를 누르거나 새 HTML을
+							만들어보세요.
 						</div>
 					) : (
 						files.map((file) => (
@@ -132,45 +135,52 @@ export function AxVibePreviewPanel({
 							<div>
 								<strong>{selectedName}</strong>{" "}
 								<span className="ax-pill">{selectedPath}</span>
+								{readOnly && <span className="ax-pill">읽기 전용</span>}
 							</div>
 
 							<div className="ax-dashboard__actions">
-								<button
-									type="button"
-									className={`ax-btn${mode === "preview" ? " ax-btn--primary" : ""}`}
-									onClick={() => setMode("preview")}
-								>
-									미리보기
-								</button>
-								<button
-									type="button"
-									className={`ax-btn${mode === "code" ? " ax-btn--primary" : ""}`}
-									onClick={() => setMode("code")}
-								>
-									코드 편집
-								</button>
-								<button
-									type="button"
-									className={`ax-btn${mode === "split" ? " ax-btn--primary" : ""}`}
-									onClick={() => setMode("split")}
-								>
-									분할
-								</button>
-								<button
-									type="button"
-									className="ax-btn ax-btn--primary"
-									disabled={!dirty}
-									onClick={() => void onSave()}
-								>
-									{dirty ? "저장 *" : "저장됨"}
-								</button>
-								<button
-									type="button"
-									className="ax-btn"
-									onClick={() => onRequestEditWithNaia(selectedPath, content)}
-								>
-									이 파일 수정 요청
-								</button>
+								{!readOnly && (
+									<>
+										<button
+											type="button"
+											className={`ax-btn${mode === "preview" ? " ax-btn--primary" : ""}`}
+											onClick={() => setMode("preview")}
+										>
+											미리보기
+										</button>
+										<button
+											type="button"
+											className={`ax-btn${mode === "code" ? " ax-btn--primary" : ""}`}
+											onClick={() => setMode("code")}
+										>
+											코드 편집
+										</button>
+										<button
+											type="button"
+											className={`ax-btn${mode === "split" ? " ax-btn--primary" : ""}`}
+											onClick={() => setMode("split")}
+										>
+											분할
+										</button>
+										<button
+											type="button"
+											className="ax-btn ax-btn--primary"
+											disabled={!dirty}
+											onClick={() => void onSave()}
+										>
+											{dirty ? "저장 *" : "저장됨"}
+										</button>
+										<button
+											type="button"
+											className="ax-btn"
+											onClick={() =>
+												onRequestEditWithNaia(selectedPath, content)
+											}
+										>
+											이 파일 수정 요청
+										</button>
+									</>
+								)}
 								<button
 									type="button"
 									className="ax-btn"
@@ -190,7 +200,9 @@ export function AxVibePreviewPanel({
 						</div>
 
 						<div className="ax-main__content">
-							{mode === "code" ? (
+							{readOnly ? (
+								<p>다운로드로 바이너리 원본을 받을 수 있습니다.</p>
+							) : mode === "code" ? (
 								<textarea
 									className="ax-editor-textarea"
 									aria-label="웹 미리보기 코드 편집기"

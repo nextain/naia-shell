@@ -8,12 +8,11 @@ import {
 	listAxFiles,
 	listScheduleItems,
 	readAxDoc,
-	readAxFileBytes,
+	readAxHwpDocument,
 	saveAxHwpxSubmission,
 	upsertScheduleItem,
 	writeAxDoc,
 } from "./ax-store";
-import { detectAxHwpKind, extractAxHwpDocument } from "./ax-hwp";
 
 export {
 	AX_DASHBOARD_TOOLS,
@@ -53,7 +52,9 @@ export async function executeAxTool(
 					{ scope, status, kind, docPath, now },
 					fs,
 				);
-				return { output: JSON.stringify({ count: items.length, items }, null, 2) };
+				return {
+					output: JSON.stringify({ count: items.length, items }, null, 2),
+				};
 			}
 			case "skill_ax_schedule_upsert": {
 				if (typeof args.title !== "string" || typeof args.start !== "string") {
@@ -91,7 +92,8 @@ export async function executeAxTool(
 							typeof args.reminderMinutesBefore === "number"
 								? args.reminderMinutesBefore
 								: undefined,
-						docPath: typeof args.docPath === "string" ? args.docPath : undefined,
+						docPath:
+							typeof args.docPath === "string" ? args.docPath : undefined,
 						memo: typeof args.memo === "string" ? args.memo : undefined,
 					},
 					fs,
@@ -109,7 +111,12 @@ export async function executeAxTool(
 					args.status === "done"
 						? args.status
 						: "done";
-				const item = await completeScheduleItem(args.id.trim(), status, fs, now);
+				const item = await completeScheduleItem(
+					args.id.trim(),
+					status,
+					fs,
+					now,
+				);
 				return { output: JSON.stringify({ ok: true, item }, null, 2) };
 			}
 			case "skill_ax_doc_list": {
@@ -117,7 +124,9 @@ export async function executeAxTool(
 					args.scope === "docs" || args.scope === "vibe" ? args.scope : "all";
 				const query = typeof args.query === "string" ? args.query : undefined;
 				const files = await listAxFiles(scope, query, fs);
-				return { output: JSON.stringify({ count: files.length, files }, null, 2) };
+				return {
+					output: JSON.stringify({ count: files.length, files }, null, 2),
+				};
 			}
 			case "skill_ax_doc_read": {
 				if (typeof args.path !== "string" || !args.path.trim()) {
@@ -130,10 +139,7 @@ export async function executeAxTool(
 				return { output: content };
 			}
 			case "skill_ax_doc_write": {
-				if (
-					typeof args.path !== "string" ||
-					typeof args.content !== "string"
-				) {
+				if (typeof args.path !== "string" || typeof args.content !== "string") {
 					return {
 						output: "Error: path and content are required strings",
 						isError: true,
@@ -146,25 +152,11 @@ export async function executeAxTool(
 				if (typeof args.path !== "string" || !args.path.trim()) {
 					return { output: "Error: path is required", isError: true };
 				}
-				const file = await readAxFileBytes(args.path, fs);
-				if (!file) {
+				const doc = await readAxHwpDocument(args.path, fs);
+				if (!doc) {
 					return { output: `File not found: ${args.path}`, isError: true };
 				}
-				const kind = detectAxHwpKind(file.bytes);
-				if (kind === "unknown") {
-					return {
-						output: `Error: ax_hwp_unsupported: ${args.path} is not a Hangul document`,
-						isError: true,
-					};
-				}
-				const doc = extractAxHwpDocument(file.bytes);
-				return {
-					output: JSON.stringify(
-						{ path: file.path, kind: doc.kind, paragraphs: doc.paragraphs, tables: doc.tables, markdown: doc.markdown },
-						null,
-						2,
-					),
-				};
+				return { output: JSON.stringify(doc, null, 2) };
 			}
 			case "skill_ax_hwpx_fill": {
 				if (
@@ -173,7 +165,8 @@ export async function executeAxTool(
 					typeof args.outputPath !== "string"
 				) {
 					return {
-						output: "Error: templatePath, markdownPath and outputPath are required strings",
+						output:
+							"Error: templatePath, markdownPath and outputPath are required strings",
 						isError: true,
 					};
 				}

@@ -135,7 +135,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_doc_read",
 		description:
-			"Read the UTF-8 contents of a personal AX document or web preview file under work/docs/ or work/vibe/.",
+			"Read a personal AX text document, web preview, or Hangul document under work/docs/ or work/vibe/. Hangul documents are returned as Markdown.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -152,7 +152,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_doc_write",
 		description:
-			"Create or overwrite a personal AX document or interactive HTML file under work/docs/ or work/vibe/ (512KB limit, path traversal blocked).",
+			"Create or overwrite a personal AX text document or interactive HTML file under work/docs/ or work/vibe/ (512KB limit). Binary originals use a separate upload and download path.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -179,7 +179,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				path: {
 					type: "string",
 					description:
-						"Relative path under work/docs/ or work/vibe/ (e.g. work/docs/career-notice-original.hwp)",
+						"Relative path under work/docs/ or work/vibe/ (e.g. work/docs/original.hwp)",
 				},
 			},
 			required: ["path"],
@@ -189,7 +189,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_hwpx_fill",
 		description:
-			"Fill an approved OPFS Markdown file into a submission HWPX template and save it as a separate .hwpx file, preserving template rows, columns, Korean text and totals/dates.",
+			"Fill an HWPX template from approved OPFS Markdown. Keep body paragraphs, table headers and first-column row labels aligned with the template. Write the approved dates and totals to a new .hwpx file.",
 		parameters: {
 			type: "object",
 			properties: {

@@ -1,4 +1,11 @@
-import { inflateSync, strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import {
+	inflateSync,
+	strFromU8,
+	strToU8,
+	unzipSync,
+	zipSync,
+	type Zippable,
+} from "fflate";
 
 /**
  * HWP5/HWPX reading path for the personal AX dashboard.
@@ -31,12 +38,15 @@ export interface AxHwpxFillResult {
 
 const HWP5_SIGNATURE = "HWP Document File";
 const HWPX_MIMETYPE = "application/hwp+zip";
+const MAX_HWP_EXPANDED_BYTES = 32 * 1024 * 1024;
+const MAX_HWPX_ENTRIES = 1024;
 
 // HWP5 on-disk record tags (HWPTAG_BEGIN 0x10 + spec tag number).
 const HWP5_PARA_HEADER = 66;
 const HWP5_PARA_TEXT = 67;
 const HWP5_TABLE = 77;
 const HWP5_LIST_HEADER = 72;
+const HWP5_CTRL_HEADER = 71;
 
 // ParaText control characters occupying a single WCHAR unit.
 const HWP5_SINGLE_UNIT_CONTROLS = new Set([0x00, 0x0a, 0x0d, 0x18, 0x1e, 0x1f]);
@@ -70,12 +80,26 @@ function failUnsupported(reason: string): never {
 }
 
 function unescapeXmlEntities(text: string): string {
-	return text
-		.replaceAll("&lt;", "<")
-		.replaceAll("&gt;", ">")
-		.replaceAll("&quot;", '"')
-		.replaceAll("&apos;", "'")
-		.replaceAll("&amp;", "&");
+	return text.replace(
+		/&(lt|gt|quot|apos|amp|#x[\da-fA-F]+|#\d+);/g,
+		(_, entity: string) => {
+			if (entity.startsWith("#")) {
+				const encoded = entity.slice(1);
+				const codePoint = encoded.startsWith("x")
+					? Number.parseInt(encoded.slice(1), 16)
+					: Number(encoded);
+				if (
+					codePoint <= 0 ||
+					codePoint > 0x10ffff ||
+					(codePoint >= 0xd800 && codePoint <= 0xdfff)
+				) {
+					failUnsupported("hwpx contains an invalid character reference");
+				}
+				return String.fromCodePoint(codePoint);
+			}
+			return { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" }[entity] ?? "";
+		},
+	);
 }
 
 function escapeXmlText(text: string): string {
@@ -86,79 +110,74 @@ function escapeXmlText(text: string): string {
 		.replaceAll('"', "&quot;");
 }
 
-/**
- * Scan a well-formed XML string for top-level `<tag ...>...</tag>` blocks,
- * counting nested blocks of the same tag so nested paragraphs inside table
- * cells do not split a body paragraph.
- */
-function scanTopLevelBlocks(xml: string, tag: string): string[] {
-	const blocks: string[] = [];
-	const openRe = new RegExp(`<${tag}(?=[\\s/>])`, "g");
-	const closeTag = `</${tag}>`;
-	let match: RegExpExecArray | null;
-	const opens: number[] = [];
-	openRe.lastIndex = 0;
-	while ((match = openRe.exec(xml)) !== null) {
-		opens.push(match.index);
+interface XmlBlock {
+	start: number;
+	end: number;
+	text: string;
+}
+
+/** Locate the outermost elements of the given name within one XML fragment. */
+function scanXmlBlocks(xml: string, tag: string): XmlBlock[] {
+	const blocks: XmlBlock[] = [];
+	const tags = new RegExp(
+		`<!--[\\s\\S]*?-->|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<(/?)${tag}(?=[\\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>`,
+		"g",
+	);
+	let depth = 0;
+	let start = 0;
+	for (const match of xml.matchAll(tags)) {
+		if (match[1] === undefined) continue;
+		if (match[1]) {
+			if (depth === 0) failUnsupported(`hwpx unexpected </${tag}>`);
+			depth -= 1;
+		} else {
+			if (depth === 0) start = match.index;
+			if (!match[0].endsWith("/>")) depth += 1;
+		}
+		if (depth === 0) {
+			const end = match.index + match[0].length;
+			blocks.push({ start, end, text: xml.slice(start, end) });
+		}
 	}
-	if (opens.length === 0) return blocks;
-	const ranked = opens.slice().sort((a, b) => a - b);
-	const consumed = new Array<boolean>(ranked.length).fill(false);
-	for (let i = 0; i < ranked.length; i++) {
-		if (consumed[i]) continue;
-		const start = ranked[i] ?? 0;
-		const gt = xml.indexOf(">", start);
-		if (gt < 0) break;
-		if (xml[gt - 1] === "/") {
-			consumed[i] = true;
-			continue;
-		}
-		let depth = 1;
-		let cursor = gt + 1;
-		const strictOpen = new RegExp(`<${tag}(?=[\\s/>])`, "g");
-		while (depth > 0) {
-			strictOpen.lastIndex = cursor;
-			const openHit = strictOpen.exec(xml);
-			const nextOpen = openHit ? openHit.index : -1;
-			const nextClose = xml.indexOf(closeTag, cursor);
-			if (nextClose < 0) {
-				cursor = xml.length;
-				break;
-			}
-			if (nextOpen >= 0 && nextOpen < nextClose) {
-				const openEnd = xml.indexOf(">", nextOpen);
-				if (openEnd >= 0 && xml[openEnd - 1] !== "/") depth += 1;
-				cursor = openEnd + 1;
-			} else {
-				depth -= 1;
-				cursor = nextClose + closeTag.length;
-			}
-		}
-		for (let j = i + 1; j < ranked.length; j++) {
-			if ((ranked[j] ?? Infinity) < cursor) consumed[j] = true;
-		}
-		blocks.push(xml.slice(start, cursor));
-	}
+	if (depth !== 0) failUnsupported(`hwpx unclosed <${tag}>`);
 	return blocks;
+}
+
+function replaceXmlBlocks(xml: string, edits: XmlBlock[]): string {
+	const parts: string[] = [];
+	let offset = 0;
+	for (const { start, end, text } of edits.sort((a, b) => a.start - b.start)) {
+		parts.push(xml.slice(offset, start), text);
+		offset = end;
+	}
+	parts.push(xml.slice(offset));
+	return parts.join("");
 }
 
 /** Concatenate every `<hp:t>...</hp:t>` (or self-closing `<hp:t/>`) inside a fragment. */
 function collectHpText(fragment: string): string {
-	let out = "";
-	const re = /<hp:t(?:\s[^>]*)?\/>|<hp:t(?:\s[^>]*)?>([^<]*)<\/hp:t>/g;
-	let match: RegExpExecArray | null;
-	while ((match = re.exec(fragment)) !== null) {
-		if (match[1] !== undefined) out += unescapeXmlEntities(match[1]);
-	}
-	return out;
+	return scanXmlBlocks(fragment, "hp:t")
+		.map(({ text }) => {
+			if (text.endsWith("/>")) return "";
+			const content = text.slice(text.indexOf(">") + 1, text.lastIndexOf("<"));
+			return unescapeXmlEntities(
+				content
+					.replace(/<hp:lineBreak\s*\/>|<hp:tab\b[^>]*\/>/g, " ")
+					.replace(/<[^>]*>/g, ""),
+			);
+		})
+		.join("");
 }
 
 function markdownTableRow(cells: string[]): string {
-	return `| ${cells.join(" | ")} |`;
+	return `| ${cells.map((cell) => cell.replaceAll("\\", "\\\\").replaceAll("|", "\\|")).join(" | ")} |`;
 }
 
 /** Render paragraphs + tables as Markdown. The first paragraph is the title. */
-export function axHwpToMarkdown(paragraphs: string[], tables: string[][][]): string {
+export function axHwpToMarkdown(
+	paragraphs: string[],
+	tables: string[][][],
+): string {
 	const lines: string[] = [];
 	if (paragraphs.length > 0) {
 		lines.push(`# ${paragraphs[0]}`);
@@ -186,20 +205,22 @@ export function axHwpToMarkdown(paragraphs: string[], tables: string[][][]): str
 }
 
 /** Parse one HWPX section XML into body paragraphs and tables. */
-function parseHwpxSection(xml: string): { paragraphs: string[]; tables: string[][][] } {
+function parseHwpxSection(xml: string): {
+	paragraphs: string[];
+	tables: string[][][];
+} {
 	const paragraphs: string[] = [];
 	const tables: string[][][] = [];
-	for (const block of scanTopLevelBlocks(xml, "hp:p")) {
-		if (block.includes("<hp:tbl")) continue;
-		const text = collectHpText(block);
+	for (const block of scanXmlBlocks(xml, "hp:p")) {
+		const text = collectHpText(removeXmlTables(block.text));
 		if (text) paragraphs.push(text);
 	}
-	for (const tbl of scanTopLevelBlocks(xml, "hp:tbl")) {
+	for (const tbl of scanXmlBlocks(xml, "hp:tbl")) {
 		const rows: string[][] = [];
-		for (const tr of scanTopLevelBlocks(tbl, "hp:tr")) {
+		for (const tr of scanXmlBlocks(tbl.text, "hp:tr")) {
 			const cells: string[] = [];
-			for (const tc of scanTopLevelBlocks(tr, "hp:tc")) {
-				cells.push(collectHpText(tc));
+			for (const tc of scanXmlBlocks(tr.text, "hp:tc")) {
+				cells.push(collectHpText(tc.text));
 			}
 			if (cells.length > 0) rows.push(cells);
 		}
@@ -208,37 +229,101 @@ function parseHwpxSection(xml: string): { paragraphs: string[]; tables: string[]
 	return { paragraphs, tables };
 }
 
-/** Extract body paragraphs + tables from HWPX (ZIP) bytes. */
-function extractHwpx(bytes: Uint8Array): AxHwpDocument {
+function removeXmlTables(xml: string): string {
+	return replaceXmlBlocks(
+		xml,
+		scanXmlBlocks(xml, "hp:tbl").map((table) => ({ ...table, text: "" })),
+	);
+}
+
+function readHwpxPackage(bytes: Uint8Array) {
+	if (bytes.length > MAX_HWP_EXPANDED_BYTES)
+		failUnsupported("hwpx file exceeds the size limit");
+	let total = 0;
+	const declaredSizes = new Map<string, number>();
 	let entries: Record<string, Uint8Array>;
 	try {
-		entries = unzipSync(bytes);
-	} catch {
+		entries = unzipSync(bytes, {
+			filter: ({ name, originalSize, size, compression }) => {
+				total += originalSize;
+				if (
+					declaredSizes.size >= MAX_HWPX_ENTRIES ||
+					total > MAX_HWP_EXPANDED_BYTES
+				) {
+					failUnsupported("hwpx package exceeds the expansion limit");
+				}
+				if (
+					declaredSizes.has(name) ||
+					name === "__proto__" ||
+					(compression === 0 && size !== originalSize)
+				) {
+					failUnsupported("hwpx invalid or duplicate zip entry");
+				}
+				declaredSizes.set(name, originalSize);
+				return true;
+			},
+		});
+	} catch (err) {
+		if (err instanceof Error && err.message.startsWith("ax_hwp_unsupported:"))
+			throw err;
 		failUnsupported("hwpx zip entries unreadable");
 	}
-	const names = Object.keys(entries ?? {});
-	const mimetype = entries?.["mimetype"];
+	for (const [name, size] of declaredSizes) {
+		if (entries[name]?.byteLength !== size)
+			failUnsupported(`hwpx zip entry size mismatch: ${name}`);
+	}
+	const mimetype = entries.mimetype;
 	if (!mimetype || strFromU8(mimetype) !== HWPX_MIMETYPE) {
 		failUnsupported("hwpx mimetype entry missing or wrong");
 	}
-	const sectionNames = names
+	if (
+		!entries["Contents/content.hpf"]?.length ||
+		!entries["Contents/header.xml"]?.length
+	) {
+		failUnsupported("hwpx package lacks the document manifest or header");
+	}
+	const sectionNames = Object.keys(entries)
 		.filter((name) => /^Contents\/section\d+\.xml$/.test(name))
-		.sort();
+		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
 	if (sectionNames.length === 0) {
 		failUnsupported("hwpx has no Contents/sectionN.xml");
 	}
+	const sections = sectionNames.map((name) => {
+		let xml: string;
+		try {
+			xml = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+				entries[name],
+			);
+		} catch {
+			failUnsupported(`hwpx section is not UTF-8: ${name}`);
+		}
+		if (
+			!/^\s*(?:<\?xml[^?]*\?>\s*)?<hs:sec(?=[\s>])/.test(xml) ||
+			!/<\/hs:sec>\s*$/.test(xml)
+		) {
+			failUnsupported(`hwpx invalid section XML: ${name}`);
+		}
+		return { name, xml };
+	});
+	return { entries, sections, mimetype };
+}
+
+/** Extract body paragraphs + tables from HWPX (ZIP) bytes. */
+function extractHwpx(bytes: Uint8Array): AxHwpDocument {
+	const { sections } = readHwpxPackage(bytes);
 	const paragraphs: string[] = [];
 	const tables: string[][][] = [];
-	for (const name of sectionNames) {
-		const sectionBytes = entries?.[name];
-		if (!sectionBytes) continue;
-		const { paragraphs: paras, tables: tbls } = parseHwpxSection(
-			strFromU8(sectionBytes),
-		);
+	for (const { xml } of sections) {
+		const { paragraphs: paras, tables: tbls } = parseHwpxSection(xml);
 		paragraphs.push(...paras);
 		tables.push(...tbls);
 	}
-	return { kind: "hwpx", paragraphs, tables, markdown: axHwpToMarkdown(paragraphs, tables) };
+	return {
+		kind: "hwpx",
+		paragraphs,
+		tables,
+		markdown: axHwpToMarkdown(paragraphs, tables),
+	};
 }
 
 // ─── HWP5 (OLE compound file) reading ────────────────────────────────────────
@@ -263,6 +348,59 @@ interface CfbVolume {
 	entries: CfbDirEntry[];
 }
 
+const CFB_END_OF_CHAIN = -2;
+
+function* walkCfbChain(
+	start: number,
+	fat: number[],
+	sectorCount: number,
+): Generator<number> {
+	const seen = new Set<number>();
+	for (let sector = start; sector !== CFB_END_OF_CHAIN; sector = fat[sector]) {
+		if (
+			!Number.isInteger(sector) ||
+			sector < 0 ||
+			sector >= sectorCount ||
+			sector >= fat.length ||
+			seen.has(sector)
+		) {
+			failUnsupported("invalid or cyclic HWP5 sector chain");
+		}
+		seen.add(sector);
+		yield sector;
+	}
+}
+
+function readCfbChain(
+	source: Uint8Array,
+	sectorSize: number,
+	fat: number[],
+	start: number,
+	size: number,
+): Uint8Array {
+	if (size > source.length)
+		failUnsupported("hwp5 stream size exceeds its storage");
+	if (size === 0) return new Uint8Array();
+	const out = new Uint8Array(size);
+	let written = 0;
+	for (const sector of walkCfbChain(
+		start,
+		fat,
+		Math.floor(source.length / sectorSize),
+	)) {
+		if (written === size)
+			failUnsupported("hwp5 sector chain exceeds stream size");
+		const bytes = Math.min(sectorSize, size - written);
+		out.set(
+			source.subarray(sector * sectorSize, sector * sectorSize + bytes),
+			written,
+		);
+		written += bytes;
+	}
+	if (written !== size) failUnsupported("truncated hwp5 stream");
+	return out;
+}
+
 function readI32LE(view: DataView, offset: number): number {
 	return view.getInt32(offset, true);
 }
@@ -271,7 +409,11 @@ function readU32LE(view: DataView, offset: number): number {
 	return view.getUint32(offset, true);
 }
 
-function decodeEntryName(bytes: Uint8Array, offset: number, charCount: number): string {
+function decodeEntryName(
+	bytes: Uint8Array,
+	offset: number,
+	charCount: number,
+): string {
 	let out = "";
 	const limit = Math.min(charCount, 32);
 	for (let i = 0; i < limit; i++) {
@@ -287,13 +429,37 @@ function decodeEntryName(bytes: Uint8Array, offset: number, charCount: number): 
 /** Parse the OLE header, FAT, miniFAT, mini stream and directory. */
 function parseCfbVolume(file: Uint8Array): CfbVolume {
 	const view = new DataView(file.buffer, file.byteOffset, file.length);
-	const sectorSize = 1 << view.getUint16(30, true);
-	const miniSectorSize = 1 << view.getUint16(32, true);
+	const major = view.getUint16(26, true);
+	const sectorShift = view.getUint16(30, true);
+	if (
+		view.getUint16(28, true) !== 0xfffe ||
+		view.getUint16(32, true) !== 6 ||
+		!((major === 3 && sectorShift === 9) || (major === 4 && sectorShift === 12))
+	) {
+		failUnsupported("invalid hwp5 compound file header");
+	}
+	const sectorSize = 1 << sectorShift;
+	const miniSectorSize = 64;
+	if (file.length < sectorSize * 2 || file.length % sectorSize !== 0) {
+		failUnsupported("truncated hwp5 compound file");
+	}
+	const sectorCount = file.length / sectorSize - 1;
+	const fatCount = readU32LE(view, 44);
 	const firstDirSector = readI32LE(view, 48);
 	const miniCutoff = readU32LE(view, 56);
 	const firstMiniFatSector = readI32LE(view, 60);
+	const miniFatCount = readU32LE(view, 64);
 	const firstDiFatSector = readI32LE(view, 68);
 	const diFatCount = readU32LE(view, 72);
+	if (
+		miniCutoff !== 4096 ||
+		fatCount === 0 ||
+		fatCount > sectorCount ||
+		miniFatCount > sectorCount ||
+		diFatCount > sectorCount
+	) {
+		failUnsupported("invalid hwp5 compound file sector counts");
+	}
 
 	const fatSectorIds: number[] = [];
 	for (let i = 0; i < 109; i++) {
@@ -301,8 +467,17 @@ function parseCfbVolume(file: Uint8Array): CfbVolume {
 		if (id >= 0) fatSectorIds.push(id);
 	}
 	let diFatSector = firstDiFatSector;
-	for (let n = 0; n < diFatCount && diFatSector >= 0; n++) {
-		const offset = 512 + diFatSector * sectorSize;
+	const diFatSeen = new Set<number>();
+	for (let n = 0; n < diFatCount; n++) {
+		if (
+			diFatSector < 0 ||
+			diFatSector >= sectorCount ||
+			diFatSeen.has(diFatSector)
+		) {
+			failUnsupported("invalid or cyclic HWP5 DIFAT chain");
+		}
+		diFatSeen.add(diFatSector);
+		const offset = (1 + diFatSector) * sectorSize;
 		const words = sectorSize / 4;
 		for (let i = 0; i < words - 1; i++) {
 			const id = readI32LE(view, offset + i * 4);
@@ -310,142 +485,138 @@ function parseCfbVolume(file: Uint8Array): CfbVolume {
 		}
 		diFatSector = readI32LE(view, offset + (words - 1) * 4);
 	}
+	if (
+		fatSectorIds.length !== fatCount ||
+		new Set(fatSectorIds).size !== fatCount ||
+		fatSectorIds.some((id) => id >= sectorCount || diFatSeen.has(id))
+	) {
+		failUnsupported("invalid hwp5 FAT sectors");
+	}
 
 	const fat: number[] = [];
 	for (const id of fatSectorIds) {
-		const offset = 512 + id * sectorSize;
+		const offset = (1 + id) * sectorSize;
 		for (let i = 0; i < sectorSize / 4; i++) {
 			fat.push(readI32LE(view, offset + i * 4));
 		}
 	}
 
-	const readFatChain = (start: number): Uint8Array[] => {
-		const parts: Uint8Array[] = [];
-		let sector = start;
-		while (sector >= 0) {
-			const offset = 512 + sector * sectorSize;
-			parts.push(file.subarray(offset, offset + sectorSize));
-			sector = fat[sector] ?? -2;
-		}
-		return parts;
-	};
-
+	const sectors = file.subarray(sectorSize);
 	const miniFat: number[] = [];
-	if (firstMiniFatSector >= 0) {
-		for (const part of readFatChain(firstMiniFatSector)) {
-			const partView = new DataView(part.buffer, part.byteOffset, part.length);
-			for (let i = 0; i + 4 <= part.length; i += 4) {
-				miniFat.push(partView.getInt32(i, true));
-			}
-		}
+	const miniFatBytes = readCfbChain(
+		sectors,
+		sectorSize,
+		fat,
+		firstMiniFatSector,
+		miniFatCount * sectorSize,
+	);
+	const miniFatView = new DataView(miniFatBytes.buffer);
+	for (let i = 0; i < miniFatBytes.length; i += 4) {
+		miniFat.push(miniFatView.getInt32(i, true));
 	}
 
-	const dirBytes = (() => {
-		const parts = readFatChain(firstDirSector);
-		const total = parts.reduce((sum, part) => sum + part.length, 0);
-		const merged = new Uint8Array(total);
-		let at = 0;
-		for (const part of parts) {
-			merged.set(part, at);
-			at += part.length;
-		}
-		return merged;
-	})();
-
 	const entries: CfbDirEntry[] = [];
-	for (let offset = 0; offset + 128 <= dirBytes.length; offset += 128) {
-		const entryView = new DataView(dirBytes.buffer, dirBytes.byteOffset + offset, 128);
-		const nameLen = entryView.getUint16(64, true);
-		entries.push({
-			name: decodeEntryName(dirBytes, offset, Math.max(0, Math.floor(nameLen / 2) - 1)),
-			type: dirBytes[offset + 66] ?? 0,
-			left: entryView.getInt32(68, true),
-			right: entryView.getInt32(72, true),
-			child: entryView.getInt32(76, true),
-			start: entryView.getInt32(116, true),
-			size: entryView.getUint32(120, true),
-		});
+	for (const sector of walkCfbChain(firstDirSector, fat, sectorCount)) {
+		const start = (sector + 1) * sectorSize;
+		for (let offset = start; offset < start + sectorSize; offset += 128) {
+			const entryView = new DataView(
+				file.buffer,
+				file.byteOffset + offset,
+				128,
+			);
+			const nameLen = entryView.getUint16(64, true);
+			const type = entryView.getUint8(66);
+			if (
+				type !== 0 &&
+				(nameLen < 2 ||
+					nameLen > 64 ||
+					nameLen % 2 !== 0 ||
+					(major === 4 && entryView.getUint32(124, true) !== 0))
+			) {
+				failUnsupported("invalid hwp5 directory entry");
+			}
+			entries.push({
+				name: decodeEntryName(file, offset, Math.max(0, nameLen / 2 - 1)),
+				type,
+				left: entryView.getInt32(68, true),
+				right: entryView.getInt32(72, true),
+				child: entryView.getInt32(76, true),
+				start: entryView.getInt32(116, true),
+				size: entryView.getUint32(120, true),
+			});
+		}
 	}
 
 	const root = entries[0];
-	const miniStream = (() => {
-		if (!root || root.start < 0 || root.size <= 0) return new Uint8Array(0);
-		const out = new Uint8Array(root.size);
-		let written = 0;
-		let sector = root.start;
-		while (sector >= 0 && written < root.size) {
-			const offset = 512 + sector * sectorSize;
-			const chunk = Math.min(sectorSize, root.size - written);
-			out.set(file.subarray(offset, offset + chunk), written);
-			written += chunk;
-			sector = fat[sector] ?? -2;
-		}
-		return out;
-	})();
+	if (root?.type !== 5) failUnsupported("hwp5 root directory entry missing");
+	const miniStream = readCfbChain(
+		sectors,
+		sectorSize,
+		fat,
+		root.start,
+		root.size,
+	);
 
-	return { sectorSize, miniSectorSize, miniCutoff, fat, miniFat, miniStream, entries };
+	return {
+		sectorSize,
+		miniSectorSize,
+		miniCutoff,
+		fat,
+		miniFat,
+		miniStream,
+		entries,
+	};
 }
 
 /**
  * Find a stream by path (e.g. ["BodyText", "Section0"]) using the red-black
  * tree links (left/right/child) of each directory storage.
  */
-function findCfbStream(volume: CfbVolume, pathParts: string[]): CfbDirEntry | null {
-	let storageChild = volume.entries[0]?.child ?? -1;
-	for (let depth = 0; depth < pathParts.length; depth++) {
-		const want = (pathParts[depth] ?? "").toLowerCase();
-		const stack: number[] = [storageChild];
-		const seen = new Set<number>();
-		let found = -1;
-		while (stack.length > 0) {
-			const id = stack.pop() ?? -1;
-			if (id < 0 || seen.has(id)) continue;
-			seen.add(id);
-			const entry = volume.entries[id];
-			if (!entry) continue;
-			if (entry.name.toLowerCase() === want) {
-				found = id;
-				break;
-			}
-			if (entry.left >= 0) stack.push(entry.left);
-			if (entry.right >= 0) stack.push(entry.right);
+function cfbChildren(
+	volume: CfbVolume,
+	storage: CfbDirEntry,
+): Map<string, CfbDirEntry> {
+	const children = new Map<string, CfbDirEntry>();
+	const stack = [storage.child];
+	const seen = new Set<number>();
+	while (stack.length > 0) {
+		const id = stack.pop()!;
+		if (id === -1) continue;
+		const entry = volume.entries[id];
+		if (!entry || seen.has(id) || (entry.type !== 1 && entry.type !== 2)) {
+			failUnsupported("invalid or cyclic HWP5 directory links");
 		}
-		if (found < 0) return null;
-		const entry = volume.entries[found];
-		if (!entry) return null;
-		if (depth === pathParts.length - 1) {
-			return entry.type === 2 ? entry : null;
-		}
-		if (entry.type !== 1) return null;
-		storageChild = entry.child;
+		seen.add(id);
+		const name = entry.name.toLowerCase();
+		if (children.has(name)) failUnsupported("duplicate HWP5 directory name");
+		children.set(name, entry);
+		stack.push(entry.left, entry.right);
 	}
-	return null;
+	return children;
 }
 
 /** Read a full stream following the FAT chain (or the miniFAT chain). */
-function readCfbStream(file: Uint8Array, volume: CfbVolume, entry: CfbDirEntry): Uint8Array {
-	const out = new Uint8Array(entry.size);
-	let written = 0;
+function readCfbStream(
+	file: Uint8Array,
+	volume: CfbVolume,
+	entry: CfbDirEntry,
+): Uint8Array {
 	if (entry.size < volume.miniCutoff) {
-		let sector = entry.start;
-		while (sector >= 0 && written < entry.size) {
-			const offset = sector * volume.miniSectorSize;
-			const chunk = Math.min(volume.miniSectorSize, entry.size - written);
-			out.set(volume.miniStream.subarray(offset, offset + chunk), written);
-			written += chunk;
-			sector = volume.miniFat[sector] ?? -2;
-		}
-		return out;
+		return readCfbChain(
+			volume.miniStream,
+			volume.miniSectorSize,
+			volume.miniFat,
+			entry.start,
+			entry.size,
+		);
 	}
-	let sector = entry.start;
-	while (sector >= 0 && written < entry.size) {
-		const offset = 512 + sector * volume.sectorSize;
-		const chunk = Math.min(volume.sectorSize, entry.size - written);
-		out.set(file.subarray(offset, offset + chunk), written);
-		written += chunk;
-		sector = volume.fat[sector] ?? -2;
-	}
-	return out;
+	return readCfbChain(
+		file.subarray(volume.sectorSize),
+		volume.sectorSize,
+		volume.fat,
+		entry.start,
+		entry.size,
+	);
 }
 
 interface Hwp5Record {
@@ -454,31 +625,34 @@ interface Hwp5Record {
 	payload: Uint8Array;
 }
 
-function walkHwp5Records(section: Uint8Array): Hwp5Record[] {
-	const records: Hwp5Record[] = [];
+function* walkHwp5Records(section: Uint8Array): Generator<Hwp5Record> {
 	const view = new DataView(section.buffer, section.byteOffset, section.length);
 	let offset = 0;
-	while (offset + 4 <= section.length) {
+	while (offset < section.length) {
+		if (offset + 4 > section.length)
+			failUnsupported("truncated hwp5 record header");
 		const header = view.getUint32(offset, true);
 		offset += 4;
 		const tag = header & 0x3ff;
 		const level = (header >> 10) & 0x3ff;
 		let size = header >>> 20;
 		if (size === 0xfff) {
-			if (offset + 4 > section.length) break;
+			if (offset + 4 > section.length)
+				failUnsupported("truncated hwp5 extended record header");
 			size = view.getUint32(offset, true);
 			offset += 4;
 		}
 		const payload = section.subarray(offset, offset + size);
-		if (payload.length < size) break;
+		if (payload.length < size) failUnsupported("truncated hwp5 record payload");
 		offset += size;
-		records.push({ tag, level, payload });
+		yield { tag, level, payload };
 	}
-	return records;
 }
 
 /** Decode one ParaText payload into plain text (control codes skipped). */
 function decodeHwp5ParaText(payload: Uint8Array): string {
+	if (payload.length % 2 !== 0)
+		failUnsupported("truncated hwp5 paragraph character");
 	const view = new DataView(payload.buffer, payload.byteOffset, payload.length);
 	const unitCount = Math.floor(payload.length / 2);
 	let out = "";
@@ -487,9 +661,13 @@ function decodeHwp5ParaText(payload: Uint8Array): string {
 		const code = view.getUint16(i * 2, true);
 		if (code <= 0x1f) {
 			if (HWP5_SINGLE_UNIT_CONTROLS.has(code)) {
-				if (code === 0x0a) out += "\n";
+				if (code === 0x0a || code === 0x1e || code === 0x1f) out += " ";
+				if (code === 0x18) out += "-";
 				i += 1;
 			} else {
+				if (i + 8 > unitCount)
+					failUnsupported("truncated hwp5 paragraph control");
+				if (code === 0x09) out += " ";
 				i += 8;
 			}
 			continue;
@@ -497,105 +675,140 @@ function decodeHwp5ParaText(payload: Uint8Array): string {
 		out += String.fromCharCode(code);
 		i += 1;
 	}
-	return out.replaceAll("\n", " ").trim();
+	return out.trim();
 }
 
 /** Extract body paragraphs + tables from HWP5 (OLE) bytes. */
 function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 	if (bytes.length < 512) failUnsupported("hwp5 file too small for OLE header");
+	if (bytes.length > MAX_HWP_EXPANDED_BYTES)
+		failUnsupported("hwp5 file exceeds the size limit");
 	const volume = parseCfbVolume(bytes);
+	const children = cfbChildren(volume, volume.entries[0]);
 
-	const fileHeader = findCfbStream(volume, ["FileHeader"]);
-	if (!fileHeader) failUnsupported("hwp5 FileHeader stream missing");
+	const fileHeader = children.get("fileheader");
+	if (fileHeader?.type !== 2) failUnsupported("hwp5 FileHeader stream missing");
 	const fileHeaderBytes = readCfbStream(bytes, volume, fileHeader);
-	if (!strFromU8(fileHeaderBytes.subarray(0, 32)).startsWith(HWP5_SIGNATURE)) {
+	if (
+		fileHeaderBytes.length < 40 ||
+		fileHeaderBytes[35] !== 5 ||
+		!strFromU8(fileHeaderBytes.subarray(0, 32)).startsWith(HWP5_SIGNATURE)
+	) {
 		failUnsupported("hwp5 signature mismatch");
 	}
-	const compressed = fileHeaderBytes.length >= 40 && (fileHeaderBytes[36] ?? 0) === 1;
+	const flags = new DataView(fileHeaderBytes.buffer).getUint32(36, true);
+	// Password, distribution, DRM, certificate encryption and certificate DRM.
+	if ((flags & 0x516) !== 0)
+		failUnsupported("protected or distribution HWP5 document");
+	const compressed = (flags & 1) !== 0;
 
-	const bodyStorage = (() => {
-		let storageChild = volume.entries[0]?.child ?? -1;
-		const stack: number[] = [storageChild];
-		const seen = new Set<number>();
-		while (stack.length > 0) {
-			const id = stack.pop() ?? -1;
-			if (id < 0 || seen.has(id)) continue;
-			seen.add(id);
-			const entry = volume.entries[id];
-			if (!entry) continue;
-			if (entry.type === 1 && entry.name.toLowerCase() === "bodytext") return entry;
-			if (entry.left >= 0) stack.push(entry.left);
-			if (entry.right >= 0) stack.push(entry.right);
-		}
-		return null;
-	})();
-	if (!bodyStorage) failUnsupported("hwp5 BodyText storage missing");
-
-	const sections: Uint8Array[] = [];
-	for (let index = 0; ; index++) {
-		const ref = findCfbStream(volume, ["BodyText", `Section${index}`]);
-		if (!ref) break;
-		let data = readCfbStream(bytes, volume, ref);
-		if (compressed) {
-			try {
-				data = inflateSync(data);
-			} catch {
-				failUnsupported(`hwp5 section ${index} deflate failed`);
-			}
-		}
-		sections.push(data);
+	const bodyStorage = children.get("bodytext");
+	if (bodyStorage?.type !== 1) failUnsupported("hwp5 BodyText storage missing");
+	const sections = [...cfbChildren(volume, bodyStorage)]
+		.filter(([name]) => /^section\d+$/.test(name))
+		.sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
+	if (
+		sections.length === 0 ||
+		sections.some(
+			([name, entry], index) => name !== `section${index}` || entry.type !== 2,
+		)
+	) {
+		failUnsupported("hwp5 has missing or invalid BodyText sections");
 	}
-	if (sections.length === 0) failUnsupported("hwp5 has no BodyText sections");
 
 	const paragraphs: string[] = [];
 	const tables: string[][][] = [];
-	let openTable: { rows: number; cols: number; grid: string[][] } | null = null;
-	let openCell: { row: number; col: number; texts: string[] } | null = null;
+	let openTable: {
+		rows: number;
+		cols: number;
+		grid: string[][];
+		positions: Set<number>;
+	} | null = null;
+	let openCell: {
+		row: number;
+		col: number;
+		texts: string[];
+		paragraphs: number;
+		seen: number;
+	} | null = null;
 
 	const flushCell = () => {
 		if (openTable && openCell) {
-			const text = openCell.texts.join(" ").trim();
-			if (
-				openCell.row < openTable.rows &&
-				openCell.col < openTable.cols &&
-				openTable.grid[openCell.row]?.[openCell.col] === ""
-			) {
-				const row = openTable.grid[openCell.row];
-				if (row) row[openCell.col] = text;
-			}
+			if (openCell.paragraphs !== openCell.seen)
+				failUnsupported("incomplete hwp5 table cell paragraphs");
+			openTable.grid[openCell.row][openCell.col] = openCell.texts
+				.join(" ")
+				.trim();
 		}
 		openCell = null;
 	};
 	const flushTable = () => {
 		flushCell();
 		if (openTable) {
+			if (openTable.positions.size !== openTable.rows * openTable.cols) {
+				failUnsupported("incomplete hwp5 table");
+			}
 			tables.push(openTable.grid);
 			openTable = null;
 		}
 	};
 
-	for (const section of sections) {
+	let remaining = MAX_HWP_EXPANDED_BYTES;
+	for (const [index, [, entry]] of sections.entries()) {
+		let section = readCfbStream(bytes, volume, entry);
+		if (compressed) {
+			try {
+				// fflate truncates to the supplied size. The extra byte detects overflow.
+				section = inflateSync(section, { out: new Uint8Array(remaining + 1) });
+			} catch {
+				failUnsupported(`hwp5 section ${index} deflate failed`);
+			}
+		}
+		remaining -= section.length;
+		if (remaining < 0)
+			failUnsupported("hwp5 sections exceed the expansion limit");
+		if (section.length === 0) failUnsupported("hwp5 empty BodyText section");
+		let tableControl = false;
 		for (const record of walkHwp5Records(section)) {
 			if (record.tag === HWP5_PARA_HEADER && record.level === 0) {
 				flushTable();
+				tableControl = false;
 				continue;
 			}
-			if (record.tag === HWP5_TABLE && record.level === 2) {
+			if (record.tag === HWP5_CTRL_HEADER && record.level === 1) {
+				flushTable();
+				tableControl =
+					strFromU8(record.payload.subarray(0, 4), true) === " lbt";
+				continue;
+			}
+			if (record.tag === HWP5_PARA_HEADER && record.level === 2 && openCell) {
+				openCell.seen += 1;
+				continue;
+			}
+			if (record.tag === HWP5_TABLE) {
+				if (record.level !== 2 || !tableControl)
+					failUnsupported("hwp5 nested or unbound table");
 				flushTable();
 				const payloadView = new DataView(
 					record.payload.buffer,
 					record.payload.byteOffset,
 					record.payload.length,
 				);
-				const rows = record.payload.length >= 6 ? payloadView.getUint16(4, true) : 0;
-				const cols = record.payload.length >= 8 ? payloadView.getUint16(6, true) : 0;
-				if (rows > 0 && cols > 0 && rows <= 256 && cols <= 64) {
-					openTable = {
-						rows,
-						cols,
-						grid: Array.from({ length: rows }, () => new Array<string>(cols).fill("")),
-					};
+				const rows =
+					record.payload.length >= 6 ? payloadView.getUint16(4, true) : 0;
+				const cols =
+					record.payload.length >= 8 ? payloadView.getUint16(6, true) : 0;
+				if (rows === 0 || cols === 0 || rows > 256 || cols > 64) {
+					failUnsupported("unsupported hwp5 table dimensions");
 				}
+				openTable = {
+					rows,
+					cols,
+					grid: Array.from({ length: rows }, () =>
+						new Array<string>(cols).fill(""),
+					),
+					positions: new Set(),
+				};
 				continue;
 			}
 			if (record.tag === HWP5_LIST_HEADER && record.level === 2 && openTable) {
@@ -605,9 +818,29 @@ function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 					record.payload.byteOffset,
 					record.payload.length,
 				);
-				const col = record.payload.length >= 10 ? payloadView.getUint16(8, true) : 0;
-				const row = record.payload.length >= 12 ? payloadView.getUint16(10, true) : 0;
-				openCell = { row, col, texts: [] };
+				if (record.payload.length < 16)
+					failUnsupported("truncated hwp5 table cell");
+				const col = payloadView.getUint16(8, true);
+				const row = payloadView.getUint16(10, true);
+				if (
+					col >= openTable.cols ||
+					row >= openTable.rows ||
+					payloadView.getUint16(12, true) !== 1 ||
+					payloadView.getUint16(14, true) !== 1
+				) {
+					failUnsupported("unsupported hwp5 table cell address or merged cell");
+				}
+				const position = row * openTable.cols + col;
+				if (openTable.positions.has(position))
+					failUnsupported("duplicate hwp5 table cell");
+				openTable.positions.add(position);
+				openCell = {
+					row,
+					col,
+					texts: [],
+					paragraphs: payloadView.getUint16(0, true),
+					seen: 0,
+				};
 				continue;
 			}
 			if (record.tag === HWP5_PARA_TEXT) {
@@ -621,7 +854,12 @@ function extractHwp5(bytes: Uint8Array): AxHwpDocument {
 		}
 		flushTable();
 	}
-	return { kind: "hwp5", paragraphs, tables, markdown: axHwpToMarkdown(paragraphs, tables) };
+	return {
+		kind: "hwp5",
+		paragraphs,
+		tables,
+		markdown: axHwpToMarkdown(paragraphs, tables),
+	};
 }
 
 /** Extract a Hangul document from raw bytes by magic-byte detection. */
@@ -634,51 +872,191 @@ export function extractAxHwpDocument(bytes: Uint8Array): AxHwpDocument {
 
 // ─── Submission HWPX fill from approved Markdown ─────────────────────────────
 
-/** Parse Markdown `| key | value |` tables into key→value rows (header skipped). */
-export function parseAxMarkdownTableRows(markdown: string): string[][] {
-	const body: string[][] = [];
-	let firstInBlock = true;
-	for (const line of markdown.split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (!trimmed.startsWith("|")) {
-			firstInBlock = true;
-			continue;
+function parseMarkdownRow(line: string): string[] {
+	const contents = line.slice(1, line.endsWith("|") ? -1 : undefined);
+	const cells: string[] = [];
+	let cell = "";
+	for (let i = 0; i < contents.length; i++) {
+		const char = contents[i];
+		if (
+			char === "\\" &&
+			(contents[i + 1] === "|" || contents[i + 1] === "\\")
+		) {
+			cell += contents[++i];
+		} else if (char === "|") {
+			cells.push(cell.trim());
+			cell = "";
+		} else {
+			cell += char;
 		}
-		const cells = trimmed
-			.replace(/^\||\|$/g, "")
-			.split("|")
-			.map((cell) => cell.trim());
-		if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
-		if (firstInBlock) {
-			firstInBlock = false;
-			continue;
-		}
-		if (cells.length >= 2) body.push(cells);
 	}
-	return body;
+	cells.push(cell.trim());
+	return cells;
 }
 
-function replaceCellText(tcBlock: string, value: string): string {
-	const escaped = escapeXmlText(value);
-	let used = false;
-	return tcBlock.replace(/<hp:t(?:\s[^>]*)?\/>|<hp:t(?:\s[^>]*)?>([^<]*)<\/hp:t>/g, (match) => {
-		const openEnd = match.indexOf(">");
-		const openRaw = match.slice(0, openEnd);
-		const open = openRaw.endsWith("/") ? `${openRaw.slice(0, -1)}>` : `${openRaw}>`;
-		if (!used) {
-			used = true;
-			return `${open}${escaped}</hp:t>`;
+function parseApprovedMarkdown(markdown: string): {
+	paragraphs: string[];
+	tables: string[][][];
+} {
+	const paragraphs: string[] = [];
+	const tables: string[][][] = [];
+	let table: string[][] | null = null;
+	for (const line of markdown.split(/\r?\n/).map((line) => line.trim())) {
+		if (!line.startsWith("|")) {
+			if (table) {
+				tables.push(table);
+				table = null;
+			}
+			if (line)
+				paragraphs.push(
+					paragraphs.length === 0 ? line.replace(/^#\s+/, "") : line,
+				);
+			continue;
 		}
-		return `${open}</hp:t>`;
+		(table ??= []).push(parseMarkdownRow(line));
+	}
+	if (table) tables.push(table);
+
+	for (const rows of tables) {
+		const separator = rows[1];
+		if (
+			!separator ||
+			separator.length !== rows[0].length ||
+			!separator.every((cell) => /^:?-{3,}:?$/.test(cell))
+		) {
+			failUnsupported(
+				"approved Markdown table needs a column separator below its header",
+			);
+		}
+		rows.splice(1, 1);
+	}
+	return { paragraphs, tables };
+}
+
+function replaceFieldText(block: string, value: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids these characters
+	if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/.test(value)) {
+		failUnsupported("approved field contains characters forbidden in XML");
+	}
+	const textElements = scanXmlBlocks(block, "hp:t");
+	if (
+		textElements.length === 0 ||
+		textElements.some(
+			({ text }) =>
+				!/^<hp:t(?:\s[^>]*)?\/>$|^<hp:t(?:\s[^>]*)?>[^<]*<\/hp:t>$/.test(text),
+		)
+	) {
+		failUnsupported("hwpx field has no writable plain text runs");
+	}
+
+	// Preserve run styling and let the final run hold any additional text.
+	const characters = Array.from(value);
+	let offset = 0;
+	const edits = textElements.map((element, index) => {
+		const oldLength = Array.from(collectHpText(element.text)).length;
+		const end =
+			index === textElements.length - 1
+				? characters.length
+				: offset + oldLength;
+		const chunk = characters.slice(offset, end).join("");
+		offset = end;
+		const opening = element.text
+			.slice(0, element.text.indexOf(">") + 1)
+			.replace(/\/>$/, ">");
+		return { ...element, text: opening + escapeXmlText(chunk) + "</hp:t>" };
 	});
+	return replaceXmlBlocks(block, edits);
+}
+
+function xmlIntAttribute(element: string, name: string): number {
+	return Number(
+		element.match(new RegExp("\\s" + name + "=[\"'](\\d+)[\"']"))?.[1],
+	);
+}
+
+function fillHwpxTable(
+	table: string,
+	approved: string[][],
+): { text: string; replacements: number } {
+	const rows = scanXmlBlocks(table, "hp:tr");
+	const opening = table.slice(0, table.indexOf(">") + 1);
+	const rowCount = xmlIntAttribute(opening, "rowCnt");
+	const colCount = xmlIntAttribute(opening, "colCnt");
+	if (
+		scanXmlBlocks(
+			table.slice(opening.length, table.lastIndexOf("</hp:tbl")),
+			"hp:tbl",
+		).length > 0 ||
+		rows.length !== approved.length ||
+		rows.length !== rowCount ||
+		!(colCount >= 2)
+	) {
+		failUnsupported("approved table rows do not match a supported HWPX table");
+	}
+
+	let replacements = 0;
+	const labels = new Set<string>();
+	const edits = rows.map((row, rowIndex) => {
+		const cells = scanXmlBlocks(row.text, "hp:tc");
+		const wanted = approved[rowIndex];
+		const current = cells.map(({ text }) => collectHpText(text));
+		if (
+			cells.length !== wanted.length ||
+			cells.length !== colCount ||
+			cells.some(({ text }, colIndex) => {
+				const address = scanXmlBlocks(text, "hp:cellAddr")[0]?.text ?? "";
+				const span = scanXmlBlocks(text, "hp:cellSpan")[0]?.text ?? "";
+				return (
+					xmlIntAttribute(address, "colAddr") !== colIndex ||
+					xmlIntAttribute(address, "rowAddr") !== rowIndex ||
+					xmlIntAttribute(span, "colSpan") !== 1 ||
+					xmlIntAttribute(span, "rowSpan") !== 1
+				);
+			})
+		) {
+			failUnsupported(
+				"approved table columns do not match a rectangular HWPX row",
+			);
+		}
+		if (!wanted[0] || current[0] !== wanted[0] || labels.has(wanted[0])) {
+			failUnsupported(
+				"approved table row label is missing, duplicate, or unmatched",
+			);
+		}
+		labels.add(wanted[0]);
+		if (
+			rowIndex === 0 &&
+			current.some((value, index) => value !== wanted[index])
+		) {
+			failUnsupported("approved table headers must match the HWPX template");
+		}
+		const cellEdits: XmlBlock[] = [];
+		cells.forEach((cell, index) => {
+			if (current[index] === wanted[index]) return;
+			if (
+				xmlIntAttribute(
+					cell.text.slice(0, cell.text.indexOf(">") + 1),
+					"protect",
+				) === 1
+			) {
+				failUnsupported("hwpx field is protected");
+			}
+			cellEdits.push({
+				...cell,
+				text: replaceFieldText(cell.text, wanted[index]),
+			});
+			replacements += 1;
+		});
+		return { ...row, text: replaceXmlBlocks(row.text, cellEdits) };
+	});
+	return { text: replaceXmlBlocks(table, edits), replacements };
 }
 
 /**
- * Fill a submission HWPX template with values from an approved Markdown
- * file. Rows are matched by their first cell (item key); only cells whose
- * value differs are rewritten. Template rows, columns, Korean text and all
- * other bytes stay untouched. Returns the new `.hwpx` bytes plus the number
- * of rewritten cells.
+ * Apply approved text to the corresponding template paragraphs and value
+ * cells. Paragraphs, tables and labeled rows follow the template order.
+ * Headers, row labels, geometry and other package entries are kept intact.
+ * Totals are values supplied in the approved Markdown.
  */
 export function fillAxHwpxFromMarkdown(
 	templateBytes: Uint8Array,
@@ -687,56 +1065,51 @@ export function fillAxHwpxFromMarkdown(
 	if (detectAxHwpKind(templateBytes) !== "hwpx") {
 		failUnsupported("submission template is not an HWPX document");
 	}
-	const values = new Map<string, string>();
-	for (const row of parseAxMarkdownTableRows(markdown)) {
-		const key = row[0] ?? "";
-		const value = row.slice(1).join(" | ");
-		if (key && !values.has(key)) values.set(key, value);
-	}
-	let entries: Record<string, Uint8Array>;
-	try {
-		entries = unzipSync(templateBytes);
-	} catch {
-		failUnsupported("hwpx template zip entries unreadable");
-	}
-	const names = Object.keys(entries ?? {});
+	const { entries, sections, mimetype } = readHwpxPackage(templateBytes);
+	const approved = parseApprovedMarkdown(markdown);
+	let paragraphIndex = 0;
+	let tableIndex = 0;
 	let replacements = 0;
-	const updated: Record<string, Uint8Array> = {};
-	for (const name of names) {
-		const data = entries?.[name];
-		if (!data) continue;
-		if (!/^Contents\/section\d+\.xml$/.test(name)) {
-			updated[name] = data;
-			continue;
+	for (const { name, xml } of sections) {
+		const edits: XmlBlock[] = [];
+		for (const paragraph of scanXmlBlocks(xml, "hp:p")) {
+			const outsideTable = removeXmlTables(paragraph.text);
+			const current = collectHpText(outsideTable);
+			if (!current) continue;
+			const wanted = approved.paragraphs[paragraphIndex++];
+			if (wanted === undefined)
+				failUnsupported("approved body paragraph is missing");
+			if (current === wanted) continue;
+			if (outsideTable !== paragraph.text)
+				failUnsupported("hwpx paragraph embeds a table");
+			edits.push({
+				...paragraph,
+				text: replaceFieldText(paragraph.text, wanted),
+			});
+			replacements += 1;
 		}
-		let xml = strFromU8(data);
-		for (const tbl of scanTopLevelBlocks(xml, "hp:tbl")) {
-			let newTbl = tbl;
-			for (const tr of scanTopLevelBlocks(tbl, "hp:tr")) {
-				const cells = scanTopLevelBlocks(tr, "hp:tc");
-				if (cells.length < 2) continue;
-				const key = collectHpText(cells[0] ?? "");
-				const current = collectHpText(cells[1] ?? "");
-				const wanted = values.get(key);
-				if (wanted === undefined || wanted === current) continue;
-				const replaced = replaceCellText(cells[1] ?? "", wanted);
-				newTbl = newTbl.replace(cells[1] ?? "", replaced);
-				replacements += 1;
-			}
-			if (newTbl !== tbl) {
-				xml = xml.replace(tbl, newTbl);
-			}
+		for (const table of scanXmlBlocks(xml, "hp:tbl")) {
+			const wanted = approved.tables[tableIndex++];
+			if (!wanted)
+				failUnsupported("approved Markdown is missing an HWPX table");
+			const filled = fillHwpxTable(table.text, wanted);
+			if (filled.replacements > 0) edits.push({ ...table, text: filled.text });
+			replacements += filled.replacements;
 		}
-		updated[name] = strToU8(xml);
+		if (edits.length > 0) entries[name] = strToU8(replaceXmlBlocks(xml, edits));
 	}
-	const ordered: Record<string, Uint8Array | [Uint8Array, { level: number }]> = {};
-	for (const name of names) {
-		const data = updated[name];
-		if (!data) continue;
-		ordered[name] = name === "mimetype" ? [data, { level: 0 }] : data;
+	if (
+		paragraphIndex !== approved.paragraphs.length ||
+		tableIndex !== approved.tables.length ||
+		paragraphIndex + tableIndex === 0
+	) {
+		failUnsupported("approved Markdown fields do not match the HWPX template");
+	}
+	if (replacements === 0) return { bytes: templateBytes, replacements };
+
+	const ordered: Zippable = { mimetype: [mimetype, { level: 0 }] };
+	for (const [name, data] of Object.entries(entries)) {
+		if (name !== "mimetype") ordered[name] = data;
 	}
 	return { bytes: zipSync(ordered), replacements };
 }
-
-
-
