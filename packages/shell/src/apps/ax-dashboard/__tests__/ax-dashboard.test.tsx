@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { readFileSync } from "node:fs";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,7 +10,7 @@ import {
 } from "../../../lib/app-registry";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
-import { formatLocalDateTime, upsertScheduleItem } from "../ax-store";
+import { formatLocalDateTime, readAxFileBytes, uploadAxFile, upsertScheduleItem } from "../ax-store";
 
 class SpyBridge extends NoopContextBridge {
 	contexts: AppContext[] = [];
@@ -110,5 +111,53 @@ describe("AxDashboardApp UI", () => {
 		expect(bridge.contexts.some((c) => c.type === "ax-dashboard")).toBe(true);
 		expect(bridge.handlers.has("skill_ax_schedule_list")).toBe(true);
 		expect(bridge.handlers.has("skill_ax_doc_write")).toBe(true);
+	});
+
+	it("opens Hangul originals read-only and clears their preview when a reload fails", async () => {
+		const original = new Uint8Array(readFileSync(new URL("./fixtures/career-notice/career-notice-original.hwp", import.meta.url)));
+		const { path } = await uploadAxFile("원본.hwp", original, "docs", undefined, fs);
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-docs"));
+		fireEvent.click(await screen.findByTestId("ax-doc-item-원본.hwp"));
+		await screen.findByRole("heading", { name: "지역 진로체험 프로그램 공지 (실습용)" });
+		expect(screen.getByRole("cell", { name: "2026-12-07" })).toBeVisible();
+		expect(screen.queryByRole("textbox", { name: "문서 편집기" })).toBeNull();
+		expect(screen.queryByTestId("ax-doc-to-web-btn")).toBeNull();
+		expect(screen.getByTestId("ax-doc-download-btn")).toBeEnabled();
+		expect((await readAxFileBytes(path, fs))?.bytes).toEqual(original);
+
+		await fs.writeBytes(`naia-adk/${path}`, new Uint8Array([1, 2, 3]));
+		fireEvent.focus(window);
+		expect(await screen.findByRole("alert")).toHaveTextContent("한글 파일 읽기 실패");
+		expect(screen.queryByText("2026-12-07")).toBeNull();
+	});
+
+	it("does not apply an earlier document read over a newer selection", async () => {
+		await uploadAxFile("slow.md", "# 먼저 선택", "docs", undefined, fs);
+		await uploadAxFile("fast.md", "# 마지막 선택", "docs", undefined, fs);
+		render(<AxDashboardApp naia={bridge} />);
+		fireEvent.click(screen.getByTestId("ax-tab-docs"));
+		const slow = await screen.findByTestId("ax-doc-item-slow.md");
+		const fast = await screen.findByTestId("ax-doc-item-fast.md");
+		await waitFor(() => expect(screen.getByRole("textbox", { name: "문서 편집기" })).toBeInTheDocument());
+		const readText = fs.readText.bind(fs);
+		let finishSlow: () => void = () => {};
+		const delayed = new Promise<void>((resolve) => { finishSlow = resolve; });
+		vi.spyOn(fs, "readText").mockImplementation(async (path) => {
+			if (path.endsWith("/slow.md")) await delayed;
+			return readText(path);
+		});
+		fireEvent.click(slow);
+		fireEvent.click(fast);
+		await waitFor(() => expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 마지막 선택"));
+		await import("@testing-library/react").then(({ act }) => act(async () => { finishSlow(); }));
+		expect(screen.getByRole("textbox", { name: "문서 편집기" })).toHaveValue("# 마지막 선택");
+	});
+
+	it("reports AX document tool errors through the app bridge", async () => {
+		render(<AxDashboardApp naia={bridge} />);
+		const read = bridge.handlers.get("skill_ax_hwp_read");
+		expect(read).toBeDefined();
+		await expect(read?.({ path: "work/docs/없음.hwp" })).rejects.toThrow(/not found/i);
 	});
 });
