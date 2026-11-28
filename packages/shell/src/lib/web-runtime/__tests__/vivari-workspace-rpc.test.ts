@@ -1,0 +1,112 @@
+import { describe, expect, it, vi } from "vitest";
+import { createMemoryWebFs } from "../web-fs";
+import { createVivariWorkspaceHandler } from "../vivari-workspace-rpc";
+
+describe("Vivari workspace requests", () => {
+	it("writes exact bytes to the shell and reads shell edits without a guest copy", async () => {
+		const fs = createMemoryWebFs();
+		const handle = createVivariWorkspaceHandler({ fs });
+		const path = "/workspace/docs/수업/sample.bin";
+		const hostPath = "naia-adk/work/docs/수업/sample.bin";
+		const original = Uint8Array.of(0, 255, 128, 195, 40);
+		await expect(
+			handle({ operation: "write", path, base64: "AP+Awyg=" }),
+		).resolves.toEqual({ bytes: 5 });
+		expect(await fs.readBytes?.(hostPath)).toEqual(original);
+		await fs.writeBytes(hostPath, Uint8Array.of(255, 0, 255));
+		await expect(handle({ operation: "read", path })).resolves.toEqual({
+			base64: "/wD/",
+		});
+		await expect(
+			handle({ operation: "list", path: "/workspace/docs/수업" }),
+		).resolves.toEqual({ entries: ["sample.bin"] });
+	});
+
+	it("reads and writes text and distinguishes empty from missing files", async () => {
+		const handle = createVivariWorkspaceHandler({ fs: createMemoryWebFs() });
+		const path = "/workspace/vibe/예시.html";
+		await expect(handle({ operation: "read", path })).resolves.toEqual({
+			base64: null,
+		});
+		await expect(
+			handle({ operation: "write", path, text: "한글" }),
+		).resolves.toEqual({ bytes: 6 });
+		await expect(
+			handle({ operation: "read", path, encoding: "utf8" }),
+		).resolves.toEqual({ text: "한글" });
+		await handle({ operation: "write", path, text: "" });
+		await expect(handle({ operation: "read", path })).resolves.toEqual({
+			base64: "",
+		});
+	});
+
+	it("rejects out-of-scope and malformed operations without touching files", async () => {
+		const fs = createMemoryWebFs();
+		const handle = createVivariWorkspaceHandler({ fs });
+		for (const path of [
+			"/ax/schedule.json",
+			"/workspace/docs/../vibe/a.md",
+			"/workspace/docs//a.md",
+			"/workspace/docs/.internal/a.md",
+			"/workspace/docs/a\nb",
+			"/workspace/docs/a\\b.md",
+			"/workspace/docs",
+		]) {
+			await expect(
+				handle({ operation: "write", path, text: "x" }),
+			).rejects.toThrow(/vivari_mount_denied/);
+		}
+		const path = "/workspace/docs/a.md";
+		for (const request of [
+			null,
+			{ operation: "delete", path },
+			{ operation: "read", path, encoding: "latin1" },
+			{ operation: "write", path, text: "x", base64: "eA==" },
+			{ operation: "write", path, base64: "not base64!" },
+		]) {
+			await expect(handle(request)).rejects.toThrow(
+				"vivari_workspace_invalid_request",
+			);
+		}
+		expect(fs.snapshot()).toEqual({});
+	});
+
+	it("limits writes by decoded bytes and leaves an existing file intact", async () => {
+		const fs = createMemoryWebFs();
+		const handle = createVivariWorkspaceHandler({ fs });
+		const path = "/workspace/docs/a.md";
+		const content = "한".repeat(174_763);
+		await handle({ operation: "write", path, text: "existing" });
+		for (const payload of [
+			{ text: content },
+			{ base64: Buffer.alloc(512 * 1024 + 1).toString("base64") },
+		]) {
+			await expect(
+				handle({ operation: "write", path, ...payload }),
+			).rejects.toThrow("vivari_workspace_file_too_large");
+		}
+		await expect(fs.readText("naia-adk/work/docs/a.md")).resolves.toBe(
+			"existing",
+		);
+	});
+
+	it("locks before writing and announces a completed OPFS change", async () => {
+		const fs = createMemoryWebFs();
+		const path = "/workspace/docs/a.md";
+		const hostPath = "naia-adk/work/docs/a.md";
+		const notify = vi.fn(async () => fs.readText(hostPath));
+		const withLock = vi.fn(async <T>(name: string, job: () => Promise<T>) => {
+			expect(name).toBe("naia-ax-opfs-write");
+			await expect(fs.readText(hostPath)).resolves.toBeNull();
+			return job();
+		});
+		const handle = createVivariWorkspaceHandler({ fs, withLock, notify });
+		await handle({ operation: "write", path, text: "saved" });
+		expect(withLock).toHaveBeenCalledOnce();
+		expect(notify).toHaveBeenCalledExactlyOnceWith({
+			scope: "work/docs",
+			path: "work/docs/a.md",
+		});
+		await expect(notify.mock.results[0]?.value).resolves.toBe("saved");
+	});
+});
