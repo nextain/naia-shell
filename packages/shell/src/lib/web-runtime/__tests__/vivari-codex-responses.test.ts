@@ -81,6 +81,18 @@ it("rejects a gateway receipt that names a different request", async () => {
 	expect(onRequest).not.toHaveBeenCalled();
 });
 
+it("reuses the worker's versioned Naia gateway base URL", async () => {
+	const fetchGateway = vi.fn<typeof fetch>().mockResolvedValue(new Response("ok"));
+	const relay = createVivariCodexResponsesRelay({
+		token,
+		gateway: "https://gateway.example.test/proxy/v1/",
+		fetchGateway,
+		onRequest: vi.fn(),
+	});
+	await relay.post({ stream: true });
+	expect(fetchGateway.mock.calls[0]?.[0]).toBe("https://gateway.example.test/proxy/v1/responses");
+});
+
 it("streams a UTF-8 gateway response over the private guest's correlated stdout RPC", async () => {
 	const frames: unknown[] = [];
 	const payload = 'data: {"text":"안내"}\n\n';
