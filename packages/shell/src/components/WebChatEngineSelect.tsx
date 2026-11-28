@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getLocale } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import {
 	selectWebChatEngine,
 	startWebChatEngineSync,
@@ -19,17 +19,10 @@ export interface WebChatEngineSelectDeps {
 	syncEngine?: () => unknown;
 }
 
-function unavailableNotice(): string {
-	return getLocale().toLowerCase().startsWith("ko")
-		? "Vivari Codex 엔진을 쓸 수 없어 직접 대화로 되돌렸습니다."
-		: "Vivari Codex engine is unavailable; switched back to direct chat.";
-}
-
 /**
  * 학생 대화 진입점의 엔진 선택기. 직접 대화와 Vivari Codex 중 고르고,
  * 고른 값은 저장된 뒤 빌드 번들로 설치된다. 자산이 없으면 직접 대화로
- * 되돌리고 그 까닭을 알린다. (문구 키 추가 없이 리터럴로 둔다:
- * 엔진 이름·한 줄 안내는 20개 로케일 번역 체계를 건드리지 않는다.)
+ * 되돌리고 그 까닭을 알린다. 문구는 webChatEngine.* 번역 키로 풀린다.
  */
 export function WebChatEngineSelect(deps?: WebChatEngineSelectDeps) {
 	const readEngine = deps?.readEngine ?? getWebChatEngine;
@@ -64,17 +57,17 @@ export function WebChatEngineSelect(deps?: WebChatEngineSelectDeps) {
 	return (
 		<div className="web-chat-engine">
 			<label className="web-chat-engine__label">
-				<span className="web-chat-engine__title">Chat engine</span>
+				<span className="web-chat-engine__title">{t("webChatEngine.label")}</span>
 				<select
 					data-testid="web-chat-engine-select"
-					aria-label="Chat engine"
+					aria-label={t("webChatEngine.label")}
 					className="web-chat-engine__select"
 					value={engine}
 					disabled={busy}
 					onChange={(event) => void handleChange(event.target.value as WebChatEngine)}
 				>
-					<option value="direct">Direct chat</option>
-					<option value="vivari-codex">Vivari Codex</option>
+					<option value="direct">{t("webChatEngine.direct")}</option>
+					<option value="vivari-codex">{t("webChatEngine.vivariCodex")}</option>
 				</select>
 			</label>
 			{notice && (
@@ -83,7 +76,7 @@ export function WebChatEngineSelect(deps?: WebChatEngineSelectDeps) {
 					data-testid="web-chat-engine-notice"
 					className="web-chat-engine__notice"
 				>
-					{unavailableNotice()}
+					{t("webChatEngine.unavailable")}
 				</p>
 			)}
 		</div>

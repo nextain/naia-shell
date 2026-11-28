@@ -1,123 +1,75 @@
 // @vitest-environment jsdom
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import {
-	VIVARI_CODEX_WASM_BUNDLE_PATH,
-	createProductionVivariCodexAssets,
-	installVivariCodexEngineFromBuild,
-	preloadVivariCodexWasmModule,
-	resetVivariCodexWasmModuleForTests,
-	resolveVivariCodexWasmUrl,
-} from "../vivari-codex-assets";
+import { installVivariCodexEngineFromBuild } from "../vivari-codex-assets";
+import type { GuestVmLike } from "../vivari-guest-app-server";
 import { getVivariCodexBridge, setVivariCodexBridge } from "../web-engine-select";
 import { WEB_REMOTE_KEY_STORAGE_KEY } from "../web-auth";
-import type { CodexAppServerLike } from "../vivari-codex-engine";
 
-function makeServer(): CodexAppServerLike {
+const sha = (bytes: Uint8Array) =>
+	createHash("sha256").update(bytes).digest("hex");
+
+const BODIES: Record<string, Uint8Array> = {
+	"/app/codex-guest/guest.mjs": new TextEncoder().encode("guest"),
+	"/app/codex-guest/codex_wasm_harness.js": new TextEncoder().encode("harness"),
+	"/app/codex-guest/codex_wasm_harness_bg.wasm": new Uint8Array([0, 97, 115, 109]),
+	"/app/codex-guest/vivari/index.js": new TextEncoder().encode("export {};"),
+};
+
+function manifest() {
+	const roles: Record<string, string> = {
+		"guest.mjs": "guest",
+		"codex_wasm_harness.js": "harness-js",
+		"codex_wasm_harness_bg.wasm": "harness-wasm",
+		"vivari/index.js": "vivari-index",
+	};
 	return {
-		async request(req) {
-			if (req.method === "thread/start") return { thread: { id: "th1" } };
-			if (req.method === "turn/start") return { turn: { id: "tu1" } };
-			return {};
-		},
-		setEventHandler() {},
-		setSessionOptions() {},
-		set_code_executor() {},
-		free() {},
+		version: 1,
+		base: "/app/",
+		files: Object.entries(roles).map(([path, role]) => {
+			const bytes = BODIES[`/app/codex-guest/${path}`];
+			return {
+				role,
+				path,
+				url: `/app/codex-guest/${path}`,
+				bytes: bytes.length,
+				sha256: sha(bytes),
+			};
+		}),
 	};
 }
 
-describe("vivari codex production assets", () => {
-	it("points at the documented wasm harness bundle path", () => {
-		expect(VIVARI_CODEX_WASM_BUNDLE_PATH).toBe(
-			"codex-wasm/browser-app-server.js",
-		);
-		expect(resolveVivariCodexWasmUrl("/")).toBe(
-			"/codex-wasm/browser-app-server.js",
-		);
-		expect(resolveVivariCodexWasmUrl("/app/")).toBe(
-			"/app/codex-wasm/browser-app-server.js",
-		);
-	});
+const fetchAsset = async (url: string) => {
+	if (url === "/app/codex-guest/manifest.json") {
+		return new Response(JSON.stringify(manifest()));
+	}
+	const body = BODIES[url];
+	return body ? new Response(body as BodyInit) : ({ ok: false, status: 404 } as Response);
+};
 
-	it("preloads the wasm module once and reuses it", async () => {
-		resetVivariCodexWasmModuleForTests();
-		const importer = vi.fn(async () => ({
-			createBrowserAppServer: () => makeServer(),
-		}));
-		await preloadVivariCodexWasmModule(importer);
-		await preloadVivariCodexWasmModule(importer);
-		expect(importer).toHaveBeenCalledTimes(1);
-		resetVivariCodexWasmModuleForTests();
-	});
+function fakeVm(teardown = vi.fn()): GuestVmLike {
+	return {
+		fs: { async writeFile() {} },
+		async spawn() {
+			throw new Error("not spawned in install test");
+		},
+		teardown,
+	};
+}
 
-	it("reports missing assets when the bundle cannot load", async () => {
-		resetVivariCodexWasmModuleForTests();
-		await expect(
-			preloadVivariCodexWasmModule(async () => {
-				throw new Error("404");
-			}),
-		).rejects.toThrow(/vivari_codex_assets_missing/);
-		resetVivariCodexWasmModuleForTests();
-	});
-
-	it("reports missing assets when the bundle lacks the factory", async () => {
-		resetVivariCodexWasmModuleForTests();
-		await expect(preloadVivariCodexWasmModule(async () => ({}))).rejects.toThrow(
-			/vivari_codex_assets_missing/,
-		);
-		resetVivariCodexWasmModuleForTests();
-	});
-
-	it("builds assets from the preloaded module and the host guest hook", async () => {
-		resetVivariCodexWasmModuleForTests();
-		const tokens: string[] = [];
-		await preloadVivariCodexWasmModule(async () => ({
-			createBrowserAppServer: (token: string) => {
-				tokens.push(token);
-				return makeServer();
-			},
-		}));
-		const guestHook = {
-			writeFile: async () => {},
-			spawnNode: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-		};
-		const assets = createProductionVivariCodexAssets({
-			getGuest: () => guestHook,
-		});
-		assets.createWasmAppServer?.("tok-9");
-		expect(tokens).toEqual(["tok-9"]);
-		await expect(assets.loadGuest?.()).resolves.toBe(guestHook);
-		resetVivariCodexWasmModuleForTests();
-	});
-
-	it("throws missing assets when the host guest hook is absent", async () => {
-		resetVivariCodexWasmModuleForTests();
-		await preloadVivariCodexWasmModule(async () => ({
-			createBrowserAppServer: () => makeServer(),
-		}));
-		const assets = createProductionVivariCodexAssets({
-			getGuest: () => null,
-		});
-		await expect(assets.loadGuest?.()).rejects.toThrow(
-			/vivari_codex_assets_missing/,
-		);
-		resetVivariCodexWasmModuleForTests();
-	});
-
-	it("installs the engine from the build bundle and cleans up", async () => {
-		resetVivariCodexWasmModuleForTests();
+describe("installVivariCodexEngineFromBuild", () => {
+	it("installs the engine over verified guest assets and cleans up", async () => {
 		setVivariCodexBridge(null);
 		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "login-key-1234567890");
-		const guestHook = {
-			writeFile: async () => {},
-			spawnNode: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-		};
+		const teardown = vi.fn();
+		const boot = vi.fn(async () => fakeVm(teardown));
 		try {
 			const installed = await installVivariCodexEngineFromBuild({
-				importer: async () => ({
-					createBrowserAppServer: () => makeServer(),
-				}),
-				getGuest: () => guestHook,
+				fetchAsset,
+				base: "/app/",
+				boot,
+				isolated: () => true,
+				responsesUrl: "/relay/responses",
 			});
 			expect(getVivariCodexBridge()).toBe(installed.engine);
 			installed.dispose();
@@ -125,20 +77,69 @@ describe("vivari codex production assets", () => {
 		} finally {
 			localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
 			setVivariCodexBridge(null);
-			resetVivariCodexWasmModuleForTests();
 		}
 	});
 
-	it("rejects install-from-build when the bundle is absent", async () => {
-		resetVivariCodexWasmModuleForTests();
+	it("does not boot Vivari at install time", async () => {
+		const boot = vi.fn(async () => fakeVm());
+		const installed = await installVivariCodexEngineFromBuild({
+			fetchAsset,
+			base: "/app/",
+			boot,
+			isolated: () => true,
+			responsesUrl: "/relay/responses",
+		});
+		expect(boot).not.toHaveBeenCalled();
+		installed.dispose();
+	});
+
+	it("reports missing assets when the manifest is absent", async () => {
 		await expect(
 			installVivariCodexEngineFromBuild({
-				importer: async () => {
-					throw new Error("404");
-				},
-				getGuest: () => null,
+				fetchAsset: async () => ({ ok: false, status: 404 }) as Response,
+				base: "/app/",
+				isolated: () => true,
+				responsesUrl: "/relay/responses",
 			}),
 		).rejects.toThrow(/vivari_codex_assets_missing/);
-		resetVivariCodexWasmModuleForTests();
+	});
+
+	it("reports missing assets on a fingerprint mismatch", async () => {
+		const tampered = async (url: string) =>
+			url.endsWith("guest.mjs")
+				? new Response(new Uint8Array([1, 2, 3, 4, 5]))
+				: fetchAsset(url);
+		await expect(
+			installVivariCodexEngineFromBuild({
+				fetchAsset: tampered,
+				base: "/app/",
+				isolated: () => true,
+				responsesUrl: "/relay/responses",
+			}),
+		).rejects.toThrow(/vivari_codex_assets_missing/);
+		expect(getVivariCodexBridge()).toBeNull();
+	});
+
+	it("requires cross-origin isolation before installing", async () => {
+		await expect(
+			installVivariCodexEngineFromBuild({
+				fetchAsset,
+				base: "/app/",
+				isolated: () => false,
+				responsesUrl: "/relay/responses",
+			}),
+		).rejects.toThrow(/vivari_codex_isolation_required/);
+		expect(getVivariCodexBridge()).toBeNull();
+	});
+
+	it("requires a configured Responses path", async () => {
+		await expect(
+			installVivariCodexEngineFromBuild({
+				fetchAsset,
+				base: "/app/",
+				isolated: () => true,
+				responsesUrl: "",
+			}),
+		).rejects.toThrow(/vivari_codex_responses_unconfigured/);
 	});
 });

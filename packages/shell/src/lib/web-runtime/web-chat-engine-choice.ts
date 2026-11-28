@@ -23,9 +23,16 @@ export function forgetInstalledChatEngineForTests(): void {
 	installedDispose = null;
 }
 
-function isAssetsMissing(error: unknown): boolean {
+const ENGINE_UNAVAILABLE_CODES = [
+	"vivari_codex_assets_missing",
+	"vivari_codex_isolation_required",
+	"vivari_codex_responses_unconfigured",
+];
+
+function isEngineUnavailable(error: unknown): boolean {
 	return (
-		error instanceof Error && error.message.includes("vivari_codex_assets_missing")
+		error instanceof Error &&
+		ENGINE_UNAVAILABLE_CODES.some((code) => error.message.includes(code))
 	);
 }
 
@@ -61,7 +68,7 @@ export async function selectWebChatEngine(
 		installedDispose = installed.dispose;
 		return "ready";
 	} catch (error) {
-		if (!isAssetsMissing(error)) throw error;
+		if (!isEngineUnavailable(error)) throw error;
 		if (readStored() === "vivari-codex") store("direct");
 		return "unavailable";
 	}
@@ -92,7 +99,7 @@ export async function syncWebChatEngineWithStoredChoice(deps?: {
 		installedDispose = installed.dispose;
 		return "ready";
 	} catch (error) {
-		if (!isAssetsMissing(error)) throw error;
+		if (!isEngineUnavailable(error)) throw error;
 		const store = deps?.store ?? setWebChatEngine;
 		if (readStored() === "vivari-codex") store("direct");
 		return "unavailable";
