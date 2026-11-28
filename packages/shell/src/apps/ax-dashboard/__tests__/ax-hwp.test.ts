@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import {
@@ -100,6 +104,28 @@ describe("ax-hwp hwp5/hwpx reading path", () => {
 		}
 	});
 
+	it("keeps Korean merged labels, dates and amounts in their source cells across a nested table", () => {
+		const doc = extractAxHwpDocument(fixture("merged-schedule.hwp"));
+		expect(doc.tables).toEqual([
+			[
+				["지원 구분", "마감과 금액", "", "구간 12~18명, 19~24명"],
+				["", "2031-05-09", "72,500원", "접수"],
+				["별도 일정", "", "", "18,200원"],
+			],
+			[["내부 검토", "2031-05-07"]],
+		]);
+		expect(doc.markdown).toContain("|  | 2031-05-09 | 72,500원 | 접수 |");
+		expect(doc.markdown).toContain("| 내부 검토 | 2031-05-07 |");
+	});
+
+	it("renders adjacent numeric ranges as literal HWP5 cell text", () => {
+		const doc = extractAxHwpDocument(fixture("merged-schedule.hwp"));
+		const html = renderToStaticMarkup(
+			createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, doc.markdown),
+		);
+		expect(html).toContain("구간 12~18명, 19~24명");
+	});
+
 	it("extracts HWPX body and table into the approved markdown", () => {
 		for (const [name, day] of [
 			["career-notice-original.hwpx", "07"],
@@ -139,6 +165,13 @@ describe("ax-hwp hwp5/hwpx reading path", () => {
 		const noop = fillAxHwpxFromMarkdown(template, fixtureText("career-notice-original.md"));
 		expect(noop.replacements).toBe(0);
 		expect(extractAxHwpDocument(noop.bytes).tables[0]).toEqual(expectedRows("07"));
+	});
+
+	it("reads literal range signs in approved Markdown cells", () => {
+		const approved = fixtureText("career-notice-original.md")
+			.replace("중학생", "12\\~18명, 19\\~24명");
+		const filled = fillAxHwpxFromMarkdown(fixture("career-notice-original.hwpx"), approved);
+		expect(extractAxHwpDocument(filled.bytes).tables[0][1][1]).toBe("12~18명, 19~24명");
 	});
 
 	it("rejects an invalid HWPX package and incomplete approved field mappings", () => {
