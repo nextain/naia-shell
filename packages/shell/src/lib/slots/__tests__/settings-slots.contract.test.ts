@@ -218,20 +218,20 @@ describe("S-SLOT · FR-SLOT.5 sub/memory SoT separation", () => {
 });
 
 describe("S-SLOT · FR-SLOT.3 naia 계정 Gemini 기본값 자동 적용 (R2-1, §9 #5 해결)", () => {
-	it("NAIA_SLOT_DEFAULTS main = nextain / deepseek-v4.1-flash + xhigh (webgpu 기본모델)", () => {
+	it("NAIA_SLOT_DEFAULTS main = nextain / gpt-6-luna + high (clean profile default)", () => {
 		expect(NAIA_SLOT_DEFAULTS.main).toEqual({
 			provider: "nextain",
-			model: "deepseek-v4.1-flash",
-			thinkingLevel: "xhigh",
+			model: "gpt-6-luna",
+			thinkingLevel: "high",
 		});
 		// stale hardcode gemini-2.5-flash 회귀 금지
 		expect(NAIA_SLOT_DEFAULTS.main.model).not.toBe("gemini-2.5-flash");
 	});
 
-	it("NAIA_SLOT_DEFAULTS sub = nextain / deepseek-v4.1-flash + low (webgpu 보조 기본값)", () => {
+	it("NAIA_SLOT_DEFAULTS sub = nextain / gpt-6-luna + low (clean profile default)", () => {
 		expect(NAIA_SLOT_DEFAULTS.sub).toEqual({
 			provider: "nextain",
-			model: "deepseek-v4.1-flash",
+			model: "gpt-6-luna",
 			thinkingLevel: "low",
 		});
 	});

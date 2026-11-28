@@ -39,6 +39,7 @@ function createFakeSwEnv(
 	const matchAllCalls: Array<{ type?: string }> = [];
 	const eventsOrder: string[] = [];
 	let skipWaitingCount = 0;
+	let unregisterCount = 0;
 	let claimCount = 0;
 	const windowClients = (
 		options.windowUrls ?? ["https://demo.example.test/"]
@@ -88,6 +89,13 @@ function createFakeSwEnv(
 		location: {
 			origin: "https://demo.example.test",
 			...(options.swPath ? { pathname: options.swPath } : {}),
+		},
+		registration: {
+			unregister: async () => {
+				eventsOrder.push("unregister");
+				unregisterCount += 1;
+				return true;
+			},
 		},
 		skipWaiting: async () => {
 			eventsOrder.push("skipWaiting");
@@ -166,6 +174,9 @@ function createFakeSwEnv(
 		eventsOrder,
 		get skipWaitingCount() {
 			return skipWaitingCount;
+		},
+		get unregisterCount() {
+			return unregisterCount;
 		},
 		get claimCount() {
 			return claimCount;
@@ -497,5 +508,48 @@ describe("web-sw-version & sw.js", () => {
 		expect(env.claimCount).toBe(1);
 		expect(env.deletedKeys).toEqual([]);
 		expect(env.navigatedUrls).toEqual([]);
+	});
+	it("legacy root /sw.js is a self-unregister kill-switch: no fetch of /, no fetch handler", async () => {
+		const swTemplate = fs.readFileSync(SW_TEMPLATE_PATH, "utf8");
+		const stamped = injectServiceWorkerVersion(swTemplate, "root-kill0001");
+		const fetched: string[] = [];
+		const env = createFakeSwEnv(
+			stamped,
+			async (url) => {
+				fetched.push(url);
+				return Response.error();
+			},
+			{ swPath: "/sw.js", windowUrls: ["https://demo.example.test/app/"] },
+		);
+		await env.dispatchLifecycle("install");
+		expect(fetched).toEqual([]);
+		expect(env.skipWaitingCount).toBe(1);
+		await env.dispatchLifecycle("activate");
+		expect(env.unregisterCount).toBe(1);
+		expect(env.navigatedUrls).toEqual(["https://demo.example.test/app/"]);
+		const nav = await env.dispatchFetch({
+			url: "https://demo.example.test/app/",
+			mode: "navigate",
+		});
+		expect(nav).toBeUndefined();
+		expect(fetched).toEqual([]);
+	});
+
+	it("/app/sw.js keeps normal behaviour and never unregisters itself", async () => {
+		const swTemplate = fs.readFileSync(SW_TEMPLATE_PATH, "utf8");
+		const stamped = injectServiceWorkerVersion(swTemplate, "app-keep00001");
+		const env = createFakeSwEnv(
+			stamped,
+			async (url) => makeBasicResponse(url, "<html>shell</html>"),
+			{ swPath: "/app/sw.js" },
+		);
+		await env.dispatchLifecycle("install");
+		await env.dispatchLifecycle("activate");
+		expect(env.unregisterCount).toBe(0);
+		const nav = await env.dispatchFetch({
+			url: "https://demo.example.test/app/",
+			mode: "navigate",
+		});
+		expect(await nav!.text()).toContain("shell");
 	});
 });

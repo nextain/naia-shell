@@ -144,7 +144,7 @@ describe("registry — Naia (nextain) provider models", () => {
 	});
 
 	it("default model is deepseek-v4-flash", () => {
-		expect(getDefaultLlmModel("nextain")).toBe("deepseek-v4.1-flash");
+		expect(getDefaultLlmModel("nextain")).toBe("gpt-6-luna");
 	});
 });
 
