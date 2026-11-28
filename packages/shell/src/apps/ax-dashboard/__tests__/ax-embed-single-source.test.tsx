@@ -38,6 +38,14 @@ describe("single-source @naia-adk/dashboard/embed wiring", () => {
 		expect(axEmbedCss).not.toMatch(/(^|[},])\s*(h1|button|img|a)\s*[,{]/);
 	});
 
+	it("emits unlayered utilities (host unlayered resets must not override them) incl. host-slot classes", () => {
+		expect(axEmbedCss).not.toMatch(/@layer\s+(utilities|base|theme)\s*\{/);
+		expect(axEmbedCss).not.toMatch(/@layer\s+theme\s*,/);
+		// `justify-end` is only used by the host chrome (AxDashboardApp), not by the embed itself.
+		expect(axEmbedCss).toContain(".justify-end");
+		expect(axEmbedCss).toContain(".ax-embed");
+	});
+
 	it("keeps the embed out of the entry module (AxDashboardApp stays lazy)", () => {
 		const index = readFileSync(path.join(dir, "index.tsx"), "utf8");
 		expect(index).toContain('lazy(() => import("./AxDashboardApp"))');
