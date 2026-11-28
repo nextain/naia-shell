@@ -58,8 +58,22 @@ describe("model-facing tool contract", () => {
 			"skill_ax_doc_list",
 			"skill_ax_doc_read",
 			"skill_ax_doc_write",
+			"skill_ax_hwp_read",
+			"skill_ax_hwpx_fill",
 			"delegate_agent",
 		]);
+	});
+
+	it("keeps both registered AX Hangul document tools enabled on a chat turn", async () => {
+		const { AX_DASHBOARD_DESCRIPTOR } = await import("../../apps/ax-dashboard/index");
+		const tools = AX_DASHBOARD_DESCRIPTOR.tools ?? [];
+		const names = ["skill_ax_hwp_read", "skill_ax_hwpx_fill"];
+		expect(filterModelFacingTools(tools).map(({ name }) => name)).toEqual(
+			tools.map(({ name }) => name),
+		);
+		const boundary = makeModelToolBoundary({ fetchTools: async () => tools });
+		expect((await boundary.resolve()).disabledSkills).toEqual([]);
+		expect(names.every((name) => isModelFacingToolAllowed(name))).toBe(true);
 	});
 
 	it("removes direct work tools from every assembled list", () => {

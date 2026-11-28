@@ -3,6 +3,11 @@ import type {
 	WorkspaceDirent,
 	WorkspaceFsRead,
 } from "@naia-agent/composition/browser-agent.js";
+import {
+	type RawSkillSource,
+	buildWebSkillsPromptBlock,
+	discoverWebProjectSkills,
+} from "../src/apps/ax-dashboard/ax-skills";
 import { WEB_ADK_PATH } from "../src/lib/web-runtime/web-adk-path";
 
 export interface AdkSnapshot {
@@ -13,6 +18,7 @@ export interface AdkSnapshot {
 	personaText?: string | null;
 	rulesText?: string | null;
 	memoryText?: string | null;
+	skills?: readonly RawSkillSource[];
 }
 
 export const EMPTY_ADK_SNAPSHOT: AdkSnapshot = Object.freeze({
@@ -23,6 +29,7 @@ export const EMPTY_ADK_SNAPSHOT: AdkSnapshot = Object.freeze({
 	personaText: null,
 	rulesText: null,
 	memoryText: null,
+	skills: [],
 });
 
 export interface FileLike {
@@ -126,6 +133,38 @@ export async function readAdkSnapshot(
 		projects = null;
 	}
 
+	const skills: RawSkillSource[] = [];
+	try {
+		const agentsDir = await adkDir.getDirectoryHandle(".agents");
+		const skillsDir = await agentsDir.getDirectoryHandle("skills");
+		const skillDirNames: string[] = [];
+		for await (const entry of skillsDir.values()) {
+			if (entry.kind === "directory" && !entry.name.startsWith(".")) {
+				skillDirNames.push(entry.name);
+			}
+		}
+		skillDirNames.sort();
+		for (const dirName of skillDirNames) {
+			try {
+				const skillSubDir = await skillsDir.getDirectoryHandle(dirName);
+				const skillFileHandle = await skillSubDir.getFileHandle("SKILL.md");
+				const file = await skillFileHandle.getFile();
+				skills.push({
+					path: `.agents/skills/${dirName}/SKILL.md`,
+					content: await file.text(),
+				});
+			} catch (err: unknown) {
+				if (!isNotFoundOrTypeMismatch(err)) {
+					throw err;
+				}
+			}
+		}
+	} catch (err: unknown) {
+		if (!isNotFoundOrTypeMismatch(err)) {
+			throw err;
+		}
+	}
+
 	return {
 		configText,
 		rootFiles,
@@ -134,6 +173,7 @@ export async function readAdkSnapshot(
 		personaText,
 		rulesText,
 		memoryText,
+		skills,
 	};
 }
 
@@ -254,6 +294,24 @@ export const buildKioskSystemPromptFromSnapshot = (
 		sections.push(
 			"넥스테인·나이아·성장·제품·가능성 질문에는 skill_knowledge_search 또는 skill_knowledge_ask로 공개 지식을 먼저 확인하세요. 근거와 기준일을 보존하고 계획은 계획으로 설명하세요. 근거 없는 수치나 비공개 정보는 추측하지 마세요.",
 		);
+	}
+	return sections.join("\n\n");
+};
+
+export const buildWebSystemPromptFromSnapshot = (
+	snapshot: AdkSnapshot,
+	basePrefix?: string,
+): string => {
+	const sections: string[] = [];
+	const trimmedBase = basePrefix?.trim() ?? "";
+	if (trimmedBase) {
+		sections.push(trimmedBase);
+	}
+	const skillsBlock = buildWebSkillsPromptBlock(
+		discoverWebProjectSkills(snapshot.skills ?? []),
+	);
+	if (skillsBlock) {
+		sections.push(skillsBlock);
 	}
 	return sections.join("\n\n");
 };

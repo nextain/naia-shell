@@ -1,0 +1,667 @@
+import { readFileSync } from "node:fs";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
+import {
+	detectAxHwpKind,
+	extractAxHwpDocument,
+	fillAxHwpxFromMarkdown,
+} from "../ax-hwp";
+import { executeAxTool } from "../ax-tools";
+import {
+	isBinaryAxFileName,
+	readAxFileBytes,
+	saveAxHwpxSubmission,
+	uploadAxFile,
+	writeAxDoc,
+} from "../ax-store";
+
+const FIXTURES = new URL("./fixtures/career-notice/", import.meta.url);
+const TITLE = "지역 진로체험 프로그램 공지 (실습용)";
+
+function fixture(name: string): Uint8Array {
+	return new Uint8Array(readFileSync(new URL(name, FIXTURES)));
+}
+
+function fixtureText(name: string): string {
+	return readFileSync(new URL(name, FIXTURES), "utf-8");
+}
+
+function expectedRows(day: string): string[][] {
+	return [
+		["항목", "안내"],
+		["대상", "중학생"],
+		["신청 마감", `2026-12-${day}`],
+		["비용", "무료"],
+	];
+}
+
+function changeSection(edit: (xml: string) => string): Uint8Array {
+	const entries = unzipSync(fixture("career-notice-original.hwpx"));
+	const section = "Contents/section0.xml";
+	entries[section] = strToU8(edit(strFromU8(entries[section])));
+	return zipSync(entries);
+}
+
+function changeHwpHeader(edit: (fileHeader: DataView) => void): Uint8Array {
+	const bytes = fixture("career-notice-original.hwp");
+	const signature = Buffer.from(bytes).indexOf("HWP Document File");
+	edit(new DataView(bytes.buffer, bytes.byteOffset + signature));
+	return bytes;
+}
+
+describe("ax-hwp hwp5/hwpx reading path", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+	});
+
+	afterEach(() => {
+		setWebFsForTests(null);
+	});
+
+	it("detects HWP5 vs HWPX by magic bytes, never by filename", () => {
+		expect(detectAxHwpKind(fixture("career-notice-original.hwp"))).toBe("hwp5");
+		expect(detectAxHwpKind(fixture("career-notice-original.hwpx"))).toBe("hwpx");
+		expect(detectAxHwpKind(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe(
+			"unknown",
+		);
+		expect(detectAxHwpKind(new Uint8Array([1, 2, 3]))).toBe("unknown");
+	});
+
+	it("keeps HWP5 original bytes identical through OPFS upload and reopen", async () => {
+		const original = fixture("career-notice-original.hwp");
+		const uploaded = await uploadAxFile("career-notice-original.hwp", original, "docs", undefined, fs);
+		expect(uploaded.fileName).toBe("career-notice-original.hwp");
+
+		const first = await readAxFileBytes(uploaded.path, fs);
+		const second = await readAxFileBytes(uploaded.path, fs);
+		expect(first).not.toBeNull();
+		expect(Array.from(first?.bytes ?? [])).toEqual(Array.from(original));
+		expect(Array.from(second?.bytes ?? [])).toEqual(Array.from(original));
+		expect(extractAxHwpDocument(first?.bytes ?? new Uint8Array()).markdown).toBe(
+			extractAxHwpDocument(second?.bytes ?? new Uint8Array()).markdown,
+		);
+	});
+
+	it("extracts HWP5 body and table into the approved markdown", () => {
+		for (const [name, day] of [
+			["career-notice-original.hwp", "07"],
+			["career-notice-review-copy.hwp", "09"],
+		] as const) {
+			const doc = extractAxHwpDocument(fixture(name));
+			expect(doc.kind).toBe("hwp5");
+			expect(doc.paragraphs).toEqual([TITLE]);
+			expect(doc.tables).toHaveLength(1);
+			expect(doc.tables[0]).toEqual(expectedRows(day));
+			expect(doc.markdown).toBe(fixtureText(name.replace(".hwp", ".md")));
+		}
+	});
+
+	it("keeps Korean merged labels, dates and amounts in their source cells across a nested table", () => {
+		const doc = extractAxHwpDocument(fixture("merged-schedule.hwp"));
+		expect(doc.tables).toEqual([
+			[
+				["지원 구분", "마감과 금액", "", "구간 12~18명, 19~24명"],
+				["", "2031-05-09", "72,500원", "접수"],
+				["별도 일정", "", "", "18,200원"],
+			],
+			[["내부 검토", "2031-05-07"]],
+		]);
+		expect(doc.markdown).toContain("|  | 2031-05-09 | 72,500원 | 접수 |");
+		expect(doc.markdown).toContain("| 내부 검토 | 2031-05-07 |");
+	});
+
+	it("renders adjacent numeric ranges as literal HWP5 cell text", () => {
+		const doc = extractAxHwpDocument(fixture("merged-schedule.hwp"));
+		const html = renderToStaticMarkup(
+			createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, doc.markdown),
+		);
+		expect(html).toContain("구간 12~18명, 19~24명");
+	});
+
+	it("extracts HWPX body and table into the approved markdown", () => {
+		for (const [name, day] of [
+			["career-notice-original.hwpx", "07"],
+			["career-notice-review-copy.hwpx", "09"],
+		] as const) {
+			const doc = extractAxHwpDocument(fixture(name));
+			expect(doc.kind).toBe("hwpx");
+			expect(doc.paragraphs).toEqual([TITLE]);
+			expect(doc.tables).toHaveLength(1);
+			expect(doc.tables[0]).toEqual(expectedRows(day));
+			expect(doc.markdown).toBe(fixtureText(name.replace(".hwpx", ".md")));
+		}
+	});
+
+	it("refuses to decode non-hwp binaries as text", () => {
+		expect(() => extractAxHwpDocument(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))).toThrow(
+			/ax_hwp_unsupported/,
+		);
+		expect(() => extractAxHwpDocument(new Uint8Array([104, 105]))).toThrow(
+			/ax_hwp_unsupported/,
+		);
+	});
+
+	it("fills the submission HWPX from approved markdown preserving template shape", () => {
+		const template = fixture("career-notice-original.hwpx");
+		const filled = fillAxHwpxFromMarkdown(template, fixtureText("career-notice-review-copy.md"));
+		expect(filled.replacements).toBe(1);
+
+		const doc = extractAxHwpDocument(filled.bytes);
+		expect(doc.kind).toBe("hwpx");
+		expect(doc.paragraphs).toEqual([TITLE]);
+		expect(doc.tables).toHaveLength(1);
+		expect(doc.tables[0]).toEqual(expectedRows("09"));
+		expect(doc.tables[0].length).toBe(4);
+		expect(doc.tables[0][0].length).toBe(2);
+
+		const noop = fillAxHwpxFromMarkdown(template, fixtureText("career-notice-original.md"));
+		expect(noop.replacements).toBe(0);
+		expect(extractAxHwpDocument(noop.bytes).tables[0]).toEqual(expectedRows("07"));
+	});
+
+	it("reads literal range signs in approved Markdown cells", () => {
+		const approved = fixtureText("career-notice-original.md")
+			.replace("중학생", "12\\~18명, 19\\~24명");
+		const filled = fillAxHwpxFromMarkdown(fixture("career-notice-original.hwpx"), approved);
+		expect(extractAxHwpDocument(filled.bytes).tables[0][1][1]).toBe("12~18명, 19~24명");
+	});
+
+	it("rejects an invalid HWPX package and incomplete approved field mappings", () => {
+		const template = fixture("career-notice-original.hwpx");
+		const approved = fixtureText("career-notice-review-copy.md");
+		expect(() => fillAxHwpxFromMarkdown(zipSync({ "plain.txt": strToU8("plain") }), approved)).toThrow(/mimetype/);
+		expect(() => fillAxHwpxFromMarkdown(template, approved.replace("신청 마감", "모르는 항목"))).toThrow(/row|field/i);
+		expect(() => fillAxHwpxFromMarkdown(template, approved.replace("| 비용 | 무료 |\n", ""))).toThrow(/row|field/i);
+		expect(() => fillAxHwpxFromMarkdown(template, approved.replace("신청 마감", "대상"))).toThrow(/row|field/i);
+		expect(() => fillAxHwpxFromMarkdown(changeSection((xml) => xml.replace("<hp:t>2026-12-07</hp:t>", "<hp:lineBreak/>")), approved)).toThrow(/text|field/i);
+	});
+
+	it("fills each budget column and total and writes literal text in table values and paragraphs", () => {
+		const template = changeSection((xml) => {
+			let row = -1;
+			const thirdColumn = ["비고", "안내", "마감", "무료"];
+			return xml.replace(/<hp:tr>.*?<\/hp:tr>/gs, (tr) => {
+				const second = [...tr.matchAll(/<hp:tc(?=\s)[\s\S]*?<\/hp:tc>/g)][1]?.[0];
+				if (!second) throw new Error("fixture row has no second cell");
+				const third = second
+					.replace('colAddr="1"', 'colAddr="2"')
+					.replace(/<hp:t>[^<]*<\/hp:t>/, () => `<hp:t>${thirdColumn[++row]}</hp:t>`);
+				return tr.replace("</hp:tr>", () => `${third}</hp:tr>`);
+			}).replace('colCnt="2"', 'colCnt="3"').replace("비용", "합계");
+		});
+		const approved = [
+			"# 수정한 안내 $&",
+			"",
+			"| 항목 | 안내 | 비고 |",
+			"| --- | --- | --- |",
+			"| 대상 | 중학생 | 안내 |",
+			"| 신청 마감 | 2026-12-09 | 마감 |",
+			"| 합계 | 12000원 | $& $$ \\| 합계 |",
+		].join("\n");
+		const filled = fillAxHwpxFromMarkdown(template, approved);
+		expect(filled.replacements).toBe(4);
+		const result = extractAxHwpDocument(filled.bytes);
+		expect(result.paragraphs).toEqual(["수정한 안내 $&"]);
+		expect(result.tables[0]).toEqual([
+			["항목", "안내", "비고"],
+			["대상", "중학생", "안내"],
+			["신청 마감", "2026-12-09", "마감"],
+			["합계", "12000원", "$& $$ | 합계"],
+		]);
+		expect(result.markdown).toContain("$& $$ \\| 합계");
+	});
+
+	it("uses HWP5 compression as one flag and rejects protected or malformed containers", () => {
+		const withScript = changeHwpHeader((header) => header.setUint32(36, 0b1001, true));
+		expect(extractAxHwpDocument(withScript).tables[0]).toEqual(expectedRows("07"));
+		for (const flags of [0b11, 0b101, 0x101]) {
+			const protectedHwp = changeHwpHeader((header) => header.setUint32(36, flags, true));
+			expect(() => extractAxHwpDocument(protectedHwp)).toThrow(/protected|encrypted|distribution/);
+		}
+		const malformed = fixture("career-notice-original.hwp");
+		new DataView(malformed.buffer).setUint16(30, 16, true);
+		expect(() => extractAxHwpDocument(malformed)).toThrow(/ax_hwp_unsupported/);
+		expect(() => extractAxHwpDocument(fixture("career-notice-original.hwp").subarray(0, -1))).toThrow(/ax_hwp_unsupported/);
+	});
+
+	it("bounds HWPX package entry expansion before reading embedded data", () => {
+		const entries = unzipSync(fixture("career-notice-original.hwpx"));
+		entries["BinData/large.bin"] = new Uint8Array(33 * 1024 * 1024);
+		const oversized = zipSync(entries);
+		expect(() => extractAxHwpDocument(oversized)).toThrow(/limit/);
+	});
+});
+
+describe("ax-hwp naia document tools", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+	});
+
+	afterEach(() => {
+		setWebFsForTests(null);
+	});
+
+	it("reads the uploaded HWP5 original through skill_ax_hwp_read", async () => {
+		const uploaded = await uploadAxFile(
+			"career-notice-original.hwp",
+			fixture("career-notice-original.hwp"),
+			"docs",
+			undefined,
+			fs,
+		);
+		const res = await executeAxTool("skill_ax_hwp_read", { path: uploaded.path }, { fs });
+		expect(res.isError).toBeUndefined();
+		const parsed = JSON.parse(res.output) as { kind: string; markdown: string };
+		expect(parsed.kind).toBe("hwp5");
+		expect(parsed.markdown).toBe(fixtureText("career-notice-original.md"));
+
+		const missing = await executeAxTool("skill_ax_hwp_read", { path: "work/docs/없음.hwp" }, { fs });
+		expect(missing.isError).toBe(true);
+	});
+
+	it("reads the preserved .hwp5 through the general document tool and refuses text writes over it", async () => {
+		const original = fixture("career-notice-original.hwp");
+		const { path } = await uploadAxFile("원본.HWP5", original, "docs", undefined, fs);
+		expect(isBinaryAxFileName(path)).toBe(true);
+		const read = await executeAxTool("skill_ax_doc_read", { path }, { fs });
+		expect(read).toEqual({ output: fixtureText("career-notice-original.md") });
+		const write = await executeAxTool("skill_ax_doc_write", { path, content: "# 수정" }, { fs });
+		expect(write.isError).toBe(true);
+		expect((await readAxFileBytes(path, fs))?.bytes).toEqual(original);
+	});
+
+	it("refuses a normalized template alias and atomically keeps the first submission", async () => {
+		const template = fixture("career-notice-original.hwpx");
+		const { path } = await uploadAxFile("양식.hwpx", template, "docs", undefined, fs);
+		const approved = "work/docs/승인.md";
+		const output = "work/docs/제출.hwpx";
+		await writeAxDoc(approved, fixtureText("career-notice-review-copy.md"), fs);
+		await expect(saveAxHwpxSubmission(path, approved, ` ${path} `, fs)).rejects.toThrow(/ax_hwpx_output_exists/);
+		expect((await readAxFileBytes(path, fs))?.bytes).toEqual(template);
+		const calls = await Promise.allSettled([
+			saveAxHwpxSubmission(path, approved, output, fs),
+			saveAxHwpxSubmission(path, approved, output, fs),
+		]);
+		expect(calls.map((call) => call.status)).toEqual(["fulfilled", "rejected"]);
+		const first = await readAxFileBytes(output, fs);
+		await writeAxDoc(approved, fixtureText("career-notice-original.md"), fs);
+		await expect(saveAxHwpxSubmission(path, approved, output, fs)).rejects.toThrow(/ax_hwpx_output_exists/);
+		expect((await readAxFileBytes(output, fs))?.bytes).toEqual(first?.bytes);
+		expect((await readAxFileBytes(path, fs))?.bytes).toEqual(template);
+	});
+
+	it("writes a separate submission HWPX through skill_ax_hwpx_fill", async () => {
+		await uploadAxFile("제출양식.hwpx", fixture("career-notice-original.hwpx"), "docs", undefined, fs);
+		const { writeAxDoc } = await import("../ax-store");
+		await writeAxDoc("work/docs/승인본.md", fixtureText("career-notice-review-copy.md"), fs);
+
+		const res = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{
+				templatePath: "work/docs/제출양식.hwpx",
+				markdownPath: "work/docs/승인본.md",
+				outputPath: "work/docs/제출본.hwpx",
+			},
+			{ fs },
+		);
+		expect(res.isError).toBeUndefined();
+		const parsed = JSON.parse(res.output) as { path: string; replacements: number };
+		expect(parsed.path).toBe("work/docs/제출본.hwpx");
+		expect(parsed.replacements).toBe(1);
+
+		const saved = await readAxFileBytes("work/docs/제출본.hwpx", fs);
+		expect(saved).not.toBeNull();
+		expect(extractAxHwpDocument(saved?.bytes ?? new Uint8Array()).tables[0]).toEqual(
+			expectedRows("09"),
+		);
+	});
+});
+
+interface SpineSection {
+	href: string;
+	label: string;
+	id?: string;
+}
+
+const HPF = "Contents/content.hpf";
+const DATE_PREFIX = "2026-12-07";
+
+function sectionBody(label: string): string {
+	const original = strFromU8(
+		unzipSync(fixture("career-notice-original.hwpx"))["Contents/section0.xml"],
+	);
+	return original.replace(TITLE, `제목 ${label}`).replace(DATE_PREFIX, `2026-12-${label}`);
+}
+
+function manifestItem(id: string, href: string): string {
+	return `<opf:item id="${id}" href="${href}" media-type="application/xml"/>`;
+}
+
+function hpfWith(manifest: string[], spine: string[]): string {
+	const original = strFromU8(unzipSync(fixture("career-notice-original.hwpx"))[HPF]);
+	return original
+		.replace(/<opf:manifest>[\s\S]*<\/opf:manifest>/, `<opf:manifest>${manifest.join("")}</opf:manifest>`)
+		.replace(
+			/<opf:spine>[\s\S]*<\/opf:spine>/,
+			`<opf:spine>${spine.map((idref) => `<opf:itemref idref="${idref}" linear="yes"/>`).join("")}</opf:spine>`,
+		);
+}
+
+function spinePackage(
+	sections: SpineSection[],
+	spineIds: string[],
+	extra: (entries: Record<string, Uint8Array>) => void = () => {},
+): Uint8Array {
+	const entries = unzipSync(fixture("career-notice-original.hwpx"));
+	delete entries["Contents/section0.xml"];
+	const manifest = [manifestItem("header", "Contents/header.xml")];
+	for (const [index, section] of sections.entries()) {
+		const id = section.id ?? `sec-${index}`;
+		manifest.push(manifestItem(id, section.href));
+		entries[section.href] = strToU8(sectionBody(section.label));
+	}
+	entries[HPF] = strToU8(hpfWith(manifest, spineIds));
+	extra(entries);
+	return zipSync(entries);
+}
+
+function withHpf(edit: (hpf: string) => string): Uint8Array {
+	const entries = unzipSync(fixture("career-notice-original.hwpx"));
+	entries[HPF] = strToU8(edit(strFromU8(entries[HPF])));
+	return zipSync(entries);
+}
+
+function approvedFor(labels: string[]): string {
+	const parts = labels.map(
+		(label) =>
+			`제목 ${label}\n\n| 항목 | 안내 |\n| --- | --- |\n| 대상 | 중학생 |\n| 신청 마감 | 2026-12-${label} |\n| 비용 | 무료 |\n`,
+	);
+	return parts.join("\n");
+}
+
+const BROKEN_FORMS: Array<[string, () => Uint8Array]> = [
+	["spine idref without a manifest item", () => withHpf((hpf) => hpf.replace('idref="section0"', 'idref="section7"'))],
+	[
+		"manifest href pointing at a missing entry",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="Contents/section5.xml"')),
+	],
+	[
+		"the same body section listed twice in the spine",
+		() => withHpf((hpf) => hpf.replace("</opf:spine>", '<opf:itemref idref="section0" linear="yes"/></opf:spine>')),
+	],
+	["no spine element", () => withHpf((hpf) => hpf.replace(/<opf:spine>[\s\S]*<\/opf:spine>/, ""))],
+	[
+		"a spine listing no body section",
+		() => withHpf((hpf) => hpf.replace('<opf:itemref idref="section0" linear="yes"/>', "")),
+	],
+	["malformed content.hpf", () => withHpf((hpf) => hpf.slice(0, hpf.indexOf("<opf:manifest>")))],
+	[
+		"parent traversal href",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="Contents/../Contents/section0.xml"')),
+	],
+	[
+		"absolute href",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="/Contents/section0.xml"')),
+	],
+	[
+		"percent-encoded traversal href",
+		() => withHpf((hpf) => hpf.replace('href="Contents/section0.xml"', 'href="Contents/%2e%2e/Contents/section0.xml"')),
+	],
+	[
+		"duplicate manifest id",
+		() =>
+			withHpf((hpf) =>
+				hpf.replace("</opf:manifest>", `${manifestItem("section0", "Contents/header.xml")}</opf:manifest>`),
+			),
+	],
+	[
+		"manifest item in a foreign namespace",
+		() =>
+			withHpf((hpf) =>
+				hpf.replace(/<opf:item(\s[^>]*id="section0"[^>]*)\/>/, "<dc:item$1/>"),
+			),
+	],
+	[
+		"prefixed manifest id attribute",
+		() =>
+			withHpf((hpf) =>
+				hpf.replace('id="section0"', 'dc:id="section0"'),
+			),
+	],
+	[
+		"section root in a foreign namespace",
+		() => {
+			const entries = unzipSync(fixture("career-notice-original.hwpx"));
+			const section = strFromU8(entries["Contents/section0.xml"]).replace(
+				'xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"',
+				'xmlns:hs="http://example.com/foreign-section"',
+			);
+			entries["Contents/section0.xml"] = strToU8(section);
+			return zipSync(entries);
+		},
+	],
+	[
+		"manifest href only matching a percent-decoded entry",
+		() => {
+			const entries = unzipSync(fixture("career-notice-original.hwpx"));
+			entries["Contents/section 0.xml"] = entries["Contents/section0.xml"];
+			delete entries["Contents/section0.xml"];
+			entries[HPF] = strToU8(
+				strFromU8(entries[HPF]).replace(
+					'href="Contents/section0.xml"',
+					'href="Contents/section%200.xml"',
+				),
+			);
+			return zipSync(entries);
+		},
+	],
+];
+
+describe("ax-hwpx content.hpf manifest and spine", () => {
+	it("reads the normal education form through its declared spine", () => {
+		const doc = extractAxHwpDocument(fixture("career-notice-original.hwpx"));
+		expect(doc.paragraphs).toEqual([TITLE]);
+		expect(doc.tables).toEqual([expectedRows("07")]);
+		expect(doc.markdown).toBe(fixtureText("career-notice-original.md"));
+	});
+
+	it("reads multiple body sections in the declared spine order, not numeric file order", () => {
+		const bytes = spinePackage(
+			[
+				{ href: "Contents/section0.xml", label: "10", id: "a" },
+				{ href: "Contents/section1.xml", label: "11", id: "b" },
+				{ href: "Contents/section2.xml", label: "12", id: "c" },
+			],
+			["header", "c", "a", "b"],
+		);
+		const doc = extractAxHwpDocument(bytes);
+		expect(doc.paragraphs).toEqual(["제목 12", "제목 10", "제목 11"]);
+		expect(doc.tables.map((rows) => rows[2][1])).toEqual(["2026-12-12", "2026-12-10", "2026-12-11"]);
+	});
+
+	it("takes section files from manifest hrefs by exact package path without percent-decoding", () => {
+		const bytes = spinePackage(
+			[
+				{ href: "Contents/body-b.xml", label: "21", id: "b" },
+				{ href: "Contents/section0.xml", label: "20", id: "a" },
+				{ href: "Contents/part%201.xml", label: "22", id: "c" },
+			],
+			["header", "b", "c", "a"],
+		);
+		expect(extractAxHwpDocument(bytes).paragraphs).toEqual(["제목 21", "제목 22", "제목 20"]);
+	});
+
+	it("reads and fills the literal percent-escaped href even when a decoded sibling entry exists", () => {
+		const decoy = strToU8(sectionBody("11"));
+		const bytes = spinePackage(
+			[{ href: "Contents/section%200.xml", label: "07", id: "section0" }],
+			["header", "section0"],
+			(entries) => {
+				entries["Contents/section 0.xml"] = decoy;
+			},
+		);
+		const doc = extractAxHwpDocument(bytes);
+		expect(doc.paragraphs).toEqual(["제목 07"]);
+		expect(doc.tables[0][2][1]).toBe("2026-12-07");
+
+		const filled = fillAxHwpxFromMarkdown(bytes, approvedFor(["09"]));
+		expect(filled.replacements).toBe(2);
+		const outEntries = unzipSync(filled.bytes);
+		expect(strFromU8(outEntries["Contents/section%200.xml"])).toContain("2026-12-09");
+		expect(outEntries["Contents/section 0.xml"]).toEqual(decoy);
+	});
+
+	it("reads and fills a normal form whose header and section have XML prolog comments", () => {
+		const entries = unzipSync(fixture("career-notice-original.hwpx"));
+		entries["Contents/header.xml"] = strToU8(
+			strFromU8(entries["Contents/header.xml"]).replace(
+				"<hh:head",
+				"<!-- normal header comment -->\n<hh:head",
+			),
+		);
+		entries["Contents/section0.xml"] = strToU8(
+			strFromU8(entries["Contents/section0.xml"]).replace(
+				"<hs:sec",
+				"<!-- normal section comment -->\n<hs:sec",
+			),
+		);
+		const commented = zipSync(entries);
+		const doc = extractAxHwpDocument(commented);
+		expect(doc.paragraphs).toEqual([TITLE]);
+		expect(doc.tables).toEqual([expectedRows("07")]);
+
+		const filled = fillAxHwpxFromMarkdown(commented, fixtureText("career-notice-review-copy.md"));
+		expect(filled.replacements).toBe(1);
+		expect(extractAxHwpDocument(filled.bytes).tables[0]).toEqual(expectedRows("09"));
+	});
+
+	it("ignores section files that are not in the manifest and spine", () => {
+		const bytes = spinePackage(
+			[{ href: "Contents/section0.xml", label: "10", id: "a" }],
+			["header", "a"],
+			(entries) => {
+				entries["Contents/section9.xml"] = strToU8(sectionBody("99"));
+				entries["Contents/section1.xml"] = strToU8(sectionBody("98"));
+			},
+		);
+		const doc = extractAxHwpDocument(bytes);
+		expect(doc.paragraphs).toEqual(["제목 10"]);
+		expect(doc.tables).toHaveLength(1);
+	});
+
+	it("ignores manifest section items that the spine does not list", () => {
+		const entries = unzipSync(fixture("career-notice-original.hwpx"));
+		entries["Contents/section1.xml"] = strToU8(sectionBody("55"));
+		entries[HPF] = strToU8(
+			hpfWith(
+				[
+					manifestItem("header", "Contents/header.xml"),
+					manifestItem("section0", "Contents/section0.xml"),
+					manifestItem("section1", "Contents/section1.xml"),
+				],
+				["header", "section0"],
+			),
+		);
+		expect(extractAxHwpDocument(zipSync(entries)).paragraphs).toEqual([TITLE]);
+	});
+
+	it("fills multiple sections in the declared spine order and keeps unreferenced entries", () => {
+		const stray = strToU8(sectionBody("99"));
+		const bytes = spinePackage(
+			[
+				{ href: "Contents/section0.xml", label: "10", id: "a" },
+				{ href: "Contents/section1.xml", label: "11", id: "b" },
+			],
+			["header", "b", "a"],
+			(entries) => {
+				entries["Contents/section9.xml"] = stray;
+			},
+		);
+		const filled = fillAxHwpxFromMarkdown(bytes, approvedFor(["31", "30"]));
+		expect(filled.replacements).toBe(4);
+		const doc = extractAxHwpDocument(filled.bytes);
+		expect(doc.paragraphs).toEqual(["제목 31", "제목 30"]);
+		const entries = unzipSync(filled.bytes);
+		expect(strFromU8(entries["Contents/section1.xml"])).toContain("제목 31");
+		expect(strFromU8(entries["Contents/section0.xml"])).toContain("제목 30");
+		expect(entries["Contents/section9.xml"]).toEqual(stray);
+		expect(() => fillAxHwpxFromMarkdown(bytes, approvedFor(["30", "31"])).bytes).not.toThrow();
+		expect(fillAxHwpxFromMarkdown(bytes, approvedFor(["30", "31"])).replacements).toBe(4);
+	});
+
+	it.each(BROKEN_FORMS)("reports a broken body reference as unsupported: %s", (_name, build) => {
+		const broken = build();
+		expect(() => extractAxHwpDocument(broken)).toThrow(/ax_hwp_unsupported/);
+		expect(() => fillAxHwpxFromMarkdown(broken, fixtureText("career-notice-review-copy.md"))).toThrow(
+			/ax_hwp_unsupported/,
+		);
+	});
+});
+
+describe("ax-hwpx broken body reference through the general tool path", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+	});
+
+	afterEach(() => {
+		setWebFsForTests(null);
+	});
+
+	it.each(BROKEN_FORMS)("fails the fill, creates no submission and keeps stored files: %s", async (_name, build) => {
+		const broken = build();
+		const template = await uploadAxFile("끊긴양식.hwpx", broken, "docs", undefined, fs);
+		const good = await uploadAxFile("정상양식.hwpx", fixture("career-notice-original.hwpx"), "docs", undefined, fs);
+		await writeAxDoc("work/docs/승인본.md", fixtureText("career-notice-review-copy.md"), fs);
+		const first = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{ templatePath: good.path, markdownPath: "work/docs/승인본.md", outputPath: "work/docs/기존제출.hwpx" },
+			{ fs },
+		);
+		expect(first.isError).toBeUndefined();
+		const keptBefore = (await readAxFileBytes("work/docs/기존제출.hwpx", fs))?.bytes;
+		const filesBefore = Object.keys(fs.snapshot()).sort();
+
+		const res = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{ templatePath: template.path, markdownPath: "work/docs/승인본.md", outputPath: "work/docs/제출본.hwpx" },
+			{ fs },
+		);
+		expect(res.isError).toBe(true);
+		expect(res.output).toMatch(/ax_hwp_unsupported/);
+		expect(await readAxFileBytes("work/docs/제출본.hwpx", fs)).toBeNull();
+		expect(Object.keys(fs.snapshot()).sort()).toEqual(filesBefore);
+		expect((await readAxFileBytes(template.path, fs))?.bytes).toEqual(broken);
+		expect((await readAxFileBytes("work/docs/기존제출.hwpx", fs))?.bytes).toEqual(keptBefore);
+
+		const overExisting = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{ templatePath: template.path, markdownPath: "work/docs/승인본.md", outputPath: "work/docs/기존제출.hwpx" },
+			{ fs },
+		);
+		expect(overExisting.isError).toBe(true);
+		expect((await readAxFileBytes("work/docs/기존제출.hwpx", fs))?.bytes).toEqual(keptBefore);
+	});
+
+	it.each(BROKEN_FORMS)("reports the read tools as failed for a broken form: %s", async (_name, build) => {
+		const template = await uploadAxFile("끊긴양식.hwpx", build(), "docs", undefined, fs);
+		for (const tool of ["skill_ax_hwp_read", "skill_ax_doc_read"]) {
+			const res = await executeAxTool(tool, { path: template.path }, { fs });
+			expect(res.isError).toBe(true);
+			expect(res.output).toMatch(/ax_hwp_unsupported/);
+		}
+	});
+});

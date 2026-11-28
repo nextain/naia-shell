@@ -4157,3 +4157,23 @@ Test Coverage Map (P02)
 | UC-WEB-VRM-LIP-SYNC | 말하는 아바타 입 움직임 | `e2e/web-vrm-lip-sync-r43.spec.ts`, `lip-sync.test.ts` |
 | UC-WEB-WORKSPACE-IMPORT | 작업 파일 아바타 가져오기 | `web-workspace-path.test.tsx`, `web-settings-catalog.test.ts`, `web-nva-archive.test.ts` |
 | UC-WEBGPU-MODEL-DEFAULTS-20261124 | 첫 로그인·온보딩·클라우드 전환의 Luna high/low, 카탈로그 폴백, 기존 선택과 키오스크 보존, 명시 max 전송 | `web-auth.test.ts`, `OnboardingWizard.test.tsx` IT-SM-05, `ChatArea.web.test.tsx` R21-2, `small-model.test.ts`, `openai-compat-provider.test.ts` |
+
+## UC-AX-HANGUL — 개인 작업 공간의 한글 원본과 제출본
+
+수강생이 AX 대시보드의 문서 탭에서 HWP5 원본을 선택한다. 새로고침 후 문서를 다시 열어 본문과 붙임 표를 읽고 같은 원본 바이트를 다운로드할 수 있다. 나이아가 읽은 자료를 별도 Markdown으로 정리하면 수강생이 편집해 저장한다. 승인 Markdown을 다시 연 뒤 나이아에 제출 HWPX 생성을 요청하고 웹에서 받은 제출본을 다시 연다.
+
+| P02 상태 | 확인 방법 |
+| --- | --- |
+| 문서 선택, 읽기 전용 원본, 읽기 실패, 빠른 파일 전환 | `ax-dashboard.test.tsx`와 `ax-hangul-documents.spec.ts`에서 문서 경계와 재선택을 확인한다. |
+| 모델 도구 노출과 오류, 입력 파일 보존과 중복 제출명, 날짜·합계·표의 각 열 반영 | `model-facing-tools.contract.test.ts`, `ax-hwp.test.ts`, `ax-hangul-documents.spec.ts`에서 확인한다. |
+| 새로고침 후 승인 Markdown, 다운로드한 HWPX 재열기 | `ax-hangul-documents.spec.ts`에서 실제 브라우저 OPFS, 파일 선택기 입력, 다운로드 지문 및 제출본의 표를 확인한다. |
+
+승인 Markdown을 저장하는 동안에도 수강생은 계속 편집하거나 다른 문서로 옮길 수 있다. 각 문서를 다시 열면 미저장 편집을 이어서 볼 수 있다. 다운로드와 웹 변환은 버튼을 누른 시점의 본문을 먼저 저장한다.
+
+| P02 상태 | 확인 방법 |
+| --- | --- |
+| 기본·빈 검색 결과 | `ax-dashboard.test.tsx`에서 편집기와 문서 목록의 상태를 확인한다. |
+| 저장 진행·성공·문서 재선택 | `ax-dashboard.test.tsx`와 `ax-hangul-documents.spec.ts`에서 쓰기를 지연시키고 저장 표시, 편집기 본문, 실제 OPFS 내용을 대조한다. |
+| 다운로드·HTML 미리보기 | `ax-hangul-documents.spec.ts`에서 다운로드 바이트와 샌드박스 미리보기 내용을 확인한다. |
+| 쓰기 오류·재시도 | `ax-dashboard.test.tsx`에서 쓰기 실패 후 미저장 상태와 재저장을 확인한다. |
+| 좁은 폭·키보드 | `ax-hangul-documents.spec.ts`에서 편집기와 저장 버튼 배치, 키보드 저장을 확인한다. |

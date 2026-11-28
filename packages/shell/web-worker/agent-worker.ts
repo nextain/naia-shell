@@ -22,6 +22,7 @@ import {
 	type ActiveSlideRequestContext,
 	EMPTY_ADK_SNAPSHOT,
 	buildKioskSystemPromptFromSnapshot,
+	buildWebSystemPromptFromSnapshot,
 	extractActiveSlideFromChatRequest,
 	makeSnapshotFs,
 	readAdkSnapshot,
@@ -443,7 +444,18 @@ self.addEventListener("message", (event: MessageEvent) => {
 							};
 						},
 					}
-				: personaSource,
+				: {
+						load() {
+							const profile = personaSource.load();
+							return {
+								...profile,
+								systemPromptPrefix: buildWebSystemPromptFromSnapshot(
+									snapshot,
+									profile?.systemPromptPrefix ?? profile?.personaText ?? "",
+								),
+							};
+						},
+					},
 			workspaceContext: makeWorkspaceContextStore({
 				fs: snapshotFs,
 				adkPath: WEB_ADK_PATH,

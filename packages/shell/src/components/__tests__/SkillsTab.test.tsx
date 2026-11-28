@@ -151,6 +151,9 @@ describe("SkillsTab checkbox model", () => {
 		);
 		expect(screen.getByText(t("hardkoG1a.skills.weather"))).toBeDefined();
 		expect(screen.getByText(/get_weather/)).toBeDefined();
+		expect(document.querySelector('[data-skill-id="hangul-documents"]')).not.toBeNull();
+		expect(screen.getByText(/skill_ax_hwp_read/)).toBeDefined();
+		expect(screen.getByText(/skill_ax_hwpx_fill/)).toBeDefined();
 		expect(document.querySelector('[data-skill-id="knowledge"]')).toBeNull();
 		expect(document.querySelector('[data-skill-id="memory"]')).toBeNull();
 		expect(screen.getByTestId("gesture-enable-youtube")).toBeDefined();
@@ -176,6 +179,7 @@ describe("SkillsTab checkbox model", () => {
 			t("hardkoG1a.skills.webNotice"),
 		);
 		expect(document.querySelector('[data-skill-id="knowledge"]')).not.toBeNull();
+		expect(document.querySelector('[data-skill-id="hangul-documents"]')).toBeNull();
 		expect(document.querySelector('[data-skill-id="memory"]')).toBeNull();
 		expect(document.querySelector('[data-skill-id="weather"]')).not.toBeNull();
 		expect(screen.getByText(/skill_knowledge_search/)).toBeDefined();

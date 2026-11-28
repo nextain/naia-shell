@@ -2393,3 +2393,12 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | **FR-MACOS-QUALITY.3** | macOS `Cmd+Q` 종료처럼 `WindowEvent::Destroyed` 없이 `RunEvent::ExitRequested`·`RunEvent::Exit`로 직행하는 경로에서도 `agent-core`, `bgm-server`, `cascade`, `voxcpm2`, `gateway`, `ollama_runtime`, `ego_host` 등 소유 사이드카 프로세스가 멱등(1회) 정리되도록 공통 종료 헬퍼를 연결하고, Dock 아이콘 재클릭(`RunEvent::Reopen`) 시 숨겨진 메인 창을 복원한다. | UC-MACOS-NVA-AND-QUALITY-20261116 | `packages/shell/src-tauri/src/lib.rs` 단위 시험 | Done |
 | **FR-MACOS-QUALITY.4** | `global.css`의 `@font-face` `"KoreanUI"` 및 전역 글꼴 스택에서 `"Pretendard"`, `"Apple SD Gothic Neo"`, `-apple-system`이 구형 나눔고딕 및 일본어/중국어 한자 글꼴보다 먼저 선택되도록 교정하고, macOS Retina 환경에서 VRM WebGL `devicePixelRatio` 상한을 `1.5`로 제한해 과부하를 줄인다. | UC-MACOS-NVA-AND-QUALITY-20261116 | `macos-nva-fallback.test.ts` | Done |
 | **FR-MACOS-QUALITY.5** | `broadcast.rs`의 기본 화면 캡처 소스와 PipeWire 오디오 싱크·링크 명령을 `target_os = "linux"`로 한정하여 macOS에서 Linux 전용 PipeWire/Portal 경로가 호출되지 않게 막고, `resolve_ffmpeg_path_from`·`validate_ffmpeg_executable`·`slides_recording_start`에서 30바이트 개발용 자리표시(`#!naia-ffmpeg-dev-placeholder`) 실행을 원천 차단한다. | UC-MACOS-NVA-AND-QUALITY-20261116 | `packages/shell/src-tauri/src/broadcast.rs` 단위 시험 | Done |
+
+## FR-AX-HANGUL — 한글 원본과 제출 양식
+
+| 요구사항 | 검증 |
+| --- | --- |
+| FR-AX-HANGUL.1 브라우저 파일 선택기에서 추가한 HWP5 원본은 개인 OPFS에서 읽기 전용으로 열리고 새로고침 뒤에도 바이트가 보존된다. 나이아 문서 도구는 본문과 표를 반환한다. | UC-AX-HANGUL, ax-hwp.test.ts, ax-dashboard.test.tsx, ax-hangul-documents.spec.ts |
+| FR-AX-HANGUL.2 승인 Markdown의 본문과 표의 값 셀을 기존 HWPX 양식에 대응시킨다. 날짜와 합계는 승인 값을 사용한다. 양식과 기존 제출본은 보존하고, 대응에 실패하면 제출 파일을 만들기 전에 오류를 반환한다. | UC-AX-HANGUL, ax-hwp.test.ts, model-facing-tools.contract.test.ts, ax-hangul-documents.spec.ts |
+| FR-AX-HANGUL.3 사용자가 브라우저에서 내려받은 HWPX를 다시 열어 수정한 값과 양식을 확인할 수 있다. | UC-AX-HANGUL, ax-hangul-documents.spec.ts |
+| FR-AX-HANGUL.4 저장 완료는 요청한 문서와 편집본에만 적용된다. 문서를 옮겼다가 다시 열어도 미저장 편집이 유지된다. 다운로드와 웹 변환은 요청 시점의 본문을 저장한 뒤 사용하고, 쓰기에 실패하면 편집을 유지한다. 상태: Done. | UC-AX-HANGUL, ax-dashboard.test.tsx, ax-hangul-documents.spec.ts |
