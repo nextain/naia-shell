@@ -59,10 +59,7 @@ export async function verifyVivariMountRoundTrip(deps: {
 	guestPath: string;
 	data: string | Uint8Array;
 }): Promise<{ hostPath: string; readBack: string | null }> {
-	await createVivariMountHost({ fs: deps.fs }).write(
-		deps.guestPath,
-		deps.data,
-	);
+	await createVivariMountHost({ fs: deps.fs }).write(deps.guestPath, deps.data);
 	const hostPath = resolveVivariMountPath(deps.guestPath);
 	const readBack = await createVivariMountHost({ fs: deps.fs }).read(
 		deps.guestPath,

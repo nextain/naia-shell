@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { createVivariMountHost } from "../vivari-mount";
 import {
-	createMemoryWebFs,
-	createOpfsWebFs,
 	type WebFsDirectoryHandle,
 	type WebFsFileHandle,
+	createMemoryWebFs,
+	createOpfsWebFs,
 } from "../web-fs";
-import { createVivariMountHost } from "../vivari-mount";
 
 function sha256Hex(data: Uint8Array): string {
 	return createHash("sha256").update(data).digest("hex");
