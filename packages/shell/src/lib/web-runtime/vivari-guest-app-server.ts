@@ -288,12 +288,12 @@ export function createVivariGuestAppServer(
 						}
 					: req.method === "turn/start"
 						? {
+								...(req.params ?? {}),
 								sandboxPolicy: {
 									type: "externalSandbox",
 									networkAccess: "restricted",
 								},
 								approvalPolicy: "on-request",
-								...(req.params ?? {}),
 							}
 						: (req.params ?? {});
 			return send(req.method, params);

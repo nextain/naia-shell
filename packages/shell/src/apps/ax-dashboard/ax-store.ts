@@ -3,6 +3,7 @@ import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 
 export const AX_SCHEDULE_REL_PATH = "ax/schedule.json";
+export const AX_DECISIONS_REL_PATH = "ax/decisions.json";
 export const AX_DOCS_DIR = "work/docs";
 export const AX_VIBE_DIR = "work/vibe";
 export const AX_AGENTS_MD_REL_PATH = "AGENTS.md";
@@ -85,10 +86,28 @@ export interface AxDocEntry {
 }
 
 export interface AxWorkspaceChangedEvent {
-	scope: "schedule" | "docs" | "vibe" | "agents";
+	scope: "schedule" | "docs" | "vibe" | "agents" | "decisions";
 	path: string;
 	action: "upsert" | "delete" | "write" | "upload";
 	timestamp: string;
+}
+
+export type AxDecisionVerdict = "approved" | "rejected" | "expired";
+
+export interface AxDecisionRecord {
+	id: string;
+	code: string;
+	toolName: string;
+	target: string;
+	payloadHash: string;
+	verdict: AxDecisionVerdict;
+	decidedAt: string;
+}
+
+export interface AxDecisionStore {
+	version: 1;
+	updatedAt: string;
+	items: AxDecisionRecord[];
 }
 
 export interface AxAgentsMdSummary {
@@ -1272,4 +1291,79 @@ ${bodyHtml}
 `;
 	await writeAxDoc(targetPath, html, fs);
 	return { path: targetPath, html };
+}
+
+// ─── Decisions Log (opfs://naia-adk/ax/decisions.json) ───────────────────────
+
+function parseDecisionStore(raw: string | null): AxDecisionRecord[] {
+	if (!raw) return [];
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (Array.isArray(parsed)) {
+			return parsed.filter(
+				(item): item is AxDecisionRecord =>
+					Boolean(item) &&
+					typeof item === "object" &&
+					typeof (item as AxDecisionRecord).id === "string" &&
+					typeof (item as AxDecisionRecord).code === "string",
+			);
+		}
+		if (
+			parsed &&
+			typeof parsed === "object" &&
+			Array.isArray((parsed as AxDecisionStore).items)
+		) {
+			return (parsed as AxDecisionStore).items.filter(
+				(item): item is AxDecisionRecord =>
+					Boolean(item) &&
+					typeof item === "object" &&
+					typeof item.id === "string" &&
+					typeof item.code === "string",
+			);
+		}
+	} catch {
+		// Corrupted JSON falls back to empty list
+	}
+	return [];
+}
+
+export async function readAxDecisions(
+	fs: WebFs = getWebFs(),
+): Promise<AxDecisionRecord[]> {
+	const raw = await fs.readText(webAdkOpfsPath(AX_DECISIONS_REL_PATH));
+	return parseDecisionStore(raw);
+}
+
+export async function appendAxDecision(
+	record: AxDecisionRecord,
+	deps?: {
+		fs?: WebFs;
+		withLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+		notifyChange?: (event: Omit<AxWorkspaceChangedEvent, "timestamp">) => void;
+	},
+): Promise<AxDecisionRecord[]> {
+	const fs = deps?.fs ?? getWebFs();
+	const runLocked = deps?.withLock ?? withAxWriteLock;
+	const notify = deps?.notifyChange ?? notifyAxWorkspaceChanged;
+	const updated = await runLocked(async () => {
+		const existing = await readAxDecisions(fs);
+		const next = [...existing, record];
+		const store: AxDecisionStore = {
+			version: 1,
+			updatedAt: record.decidedAt,
+			items: next,
+		};
+		await fs.ensureDir(webAdkOpfsPath("ax"));
+		await fs.writeBytes(
+			webAdkOpfsPath(AX_DECISIONS_REL_PATH),
+			`${JSON.stringify(store, null, 2)}\n`,
+		);
+		return next;
+	});
+	notify({
+		scope: "decisions",
+		path: AX_DECISIONS_REL_PATH,
+		action: "upsert",
+	});
+	return updated;
 }

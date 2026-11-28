@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
 	AX_DECISIONS_REL_PATH,
 	readAxDecisions,
-} from "../../apps/ax-dashboard/ax-store";
+} from "../../../apps/ax-dashboard/ax-store";
 import {
 	APPROVAL_CODE_REGEX,
 	CHAT_APPROVAL_TTL_MS,
@@ -231,7 +231,9 @@ describe("chat-code-approval (Fail-Closed)", () => {
 			content: "TAMPERED CONTENT",
 		});
 		expect(badVerify.valid).toBe(false);
-		expect(badVerify.reason).toBe("payload_hash_mismatch");
+		if (!badVerify.valid) {
+			expect(badVerify.reason).toBe("payload_hash_mismatch");
+		}
 	});
 
 	it("handles explicit rejection via '거부 APPROVE-XXXXXXXX' and '취소' and logs rejected verdict", async () => {

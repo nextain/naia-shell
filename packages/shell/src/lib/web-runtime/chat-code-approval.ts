@@ -1,0 +1,495 @@
+import {
+	AX_DECISIONS_REL_PATH,
+	AX_WRITE_LOCK_NAME,
+	type AxDecisionRecord,
+	type AxDecisionVerdict,
+	type AxWorkspaceChangedEvent,
+	appendAxDecision,
+	notifyAxWorkspaceChanged,
+	withAxWriteLock,
+} from "../../apps/ax-dashboard/ax-store";
+import type { WebFs } from "./web-fs";
+
+export const APPROVAL_CODE_REGEX = /\b(APPROVE-[0-9A-F]{8})\b/;
+export const CHAT_APPROVAL_TTL_MS = 300_000;
+
+export type ChatApprovalRejectReason =
+	| "non_human_turn"
+	| "no_pending_approval"
+	| "code_mismatch"
+	| "already_consumed"
+	| "rejected"
+	| "expired"
+	| "payload_hash_mismatch"
+	| "cancelled";
+
+export interface PendingChatApproval {
+	id: string;
+	sessionId: string;
+	requestId: string;
+	toolCallId: string;
+	toolName: string;
+	target: string;
+	args: Record<string, unknown>;
+	byteLength: number;
+	summary: string;
+	nonceHex: string;
+	code: string;
+	payloadHash: string;
+	createdAt: number;
+	expiresAt: number;
+	consumed: boolean;
+}
+
+export type ChatApprovalOutcome =
+	| { approved: true; approval: PendingChatApproval }
+	| { approved: false; reason: ChatApprovalRejectReason };
+
+export interface ChatTurnSubmissionResult {
+	handled: boolean;
+	approved: boolean;
+	reason?: ChatApprovalRejectReason;
+	approval?: PendingChatApproval;
+}
+
+export interface ChatCodeApprovalRequestInput {
+	sessionId: string;
+	requestId: string;
+	toolCallId: string;
+	toolName: string;
+	target?: string;
+	args: Record<string, unknown>;
+	summary?: string;
+	ttlMs?: number;
+}
+
+export interface ChatCodeApprovalDeps {
+	fs?: WebFs;
+	clock?: () => number;
+	withLock?: <T>(name: string, fn: () => Promise<T>) => Promise<T>;
+	notifyChange?: (event: Omit<AxWorkspaceChangedEvent, "timestamp">) => void;
+}
+
+/**
+ * Deterministic canonical JSON serialization with recursively sorted object keys.
+ */
+export function canonicalJson(value: unknown): string {
+	if (value === null || typeof value !== "object") {
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) {
+		return `[${value.map((item) => (item === undefined ? "null" : canonicalJson(item))).join(",")}]`;
+	}
+	const record = value as Record<string, unknown>;
+	const keys = Object.keys(record).sort();
+	const parts: string[] = [];
+	for (const key of keys) {
+		const v = record[key];
+		if (v === undefined) continue;
+		parts.push(`${JSON.stringify(key)}:${canonicalJson(v)}`);
+	}
+	return `{${parts.join(",")}}`;
+}
+
+function bytesToHex(bytes: Uint8Array, upper = false): string {
+	let out = "";
+	for (let i = 0; i < bytes.length; i++) {
+		out += bytes[i].toString(16).padStart(2, "0");
+	}
+	return upper ? out.toUpperCase() : out;
+}
+
+/**
+ * Compute SHA-256(sessionId + "|" + requestId + "|" + toolName + "|" + canonicalJson(args)).
+ */
+export async function computeApprovalPayloadHash(input: {
+	sessionId: string;
+	requestId: string;
+	toolName: string;
+	args: Record<string, unknown>;
+}): Promise<string> {
+	const raw = `${input.sessionId}|${input.requestId}|${input.toolName}|${canonicalJson(input.args)}`;
+	const encoded = new TextEncoder().encode(raw);
+	const digest = await crypto.subtle.digest("SHA-256", encoded);
+	return bytesToHex(new Uint8Array(digest), false);
+}
+
+function generateApprovalNonceAndCode(): { nonceHex: string; code: string } {
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	const nonceHex = bytesToHex(bytes, false);
+	const code = `APPROVE-${bytesToHex(bytes.subarray(0, 4), true)}`;
+	return { nonceHex, code };
+}
+
+function estimatePayloadBytes(args: Record<string, unknown>): number {
+	const encoder = new TextEncoder();
+	if (typeof args.content === "string") {
+		return encoder.encode(args.content).length;
+	}
+	if (typeof args.text === "string") {
+		return encoder.encode(args.text).length;
+	}
+	if (typeof args.base64 === "string") {
+		return Math.floor((args.base64.length * 3) / 4);
+	}
+	return encoder.encode(canonicalJson(args)).length;
+}
+
+function inferTarget(
+	toolName: string,
+	args: Record<string, unknown>,
+	explicitTarget?: string,
+): string {
+	if (explicitTarget?.trim()) return explicitTarget.trim();
+	if (typeof args.path === "string" && args.path.trim()) return args.path.trim();
+	if (typeof args.command === "string" && args.command.trim()) {
+		return args.command.trim();
+	}
+	return toolName;
+}
+
+function extractRejectIntent(text: string): {
+	isReject: boolean;
+	code?: string;
+} {
+	const trimmed = text.trim();
+	if (trimmed === "취소" || trimmed === "거부") {
+		return { isReject: true };
+	}
+	const m = /^(?:거부|취소)\s+(APPROVE-[0-9A-F]{8})$/.exec(trimmed);
+	if (m) {
+		return { isReject: true, code: m[1] };
+	}
+	return { isReject: false };
+}
+
+interface InternalEntry {
+	pending: PendingChatApproval;
+	resolve: (outcome: ChatApprovalOutcome) => void;
+	settled: boolean;
+	timer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface ChatCodeApprovalManager {
+	requestApproval: (input: ChatCodeApprovalRequestInput) => Promise<{
+		pending: PendingChatApproval;
+		decision: Promise<ChatApprovalOutcome>;
+	}>;
+	submitChatTurn: (input: {
+		role: "user" | "assistant" | "tool" | "system";
+		text: string;
+	}) => Promise<ChatTurnSubmissionResult>;
+	verifyBeforeExecute: (
+		approval: PendingChatApproval,
+		actualArgs: Record<string, unknown>,
+	) => Promise<{ valid: true } | { valid: false; reason: ChatApprovalRejectReason }>;
+	cancelPending: (reason?: ChatApprovalRejectReason) => Promise<void>;
+	getActivePending: () => PendingChatApproval | null;
+	subscribe: (listener: (pending: PendingChatApproval | null) => void) => () => void;
+}
+
+export function createChatCodeApprovalManager(
+	deps: ChatCodeApprovalDeps = {},
+): ChatCodeApprovalManager {
+	const clock = deps.clock ?? (() => Date.now());
+	const withLock =
+		deps.withLock ??
+		(<T,>(_name: string, fn: () => Promise<T>) => withAxWriteLock(fn));
+	const notifyChange = deps.notifyChange ?? notifyAxWorkspaceChanged;
+
+	let active: InternalEntry | null = null;
+	const consumedCodes = new Set<string>();
+	const listeners = new Set<(pending: PendingChatApproval | null) => void>();
+
+	function emitState(): void {
+		const current = active && !active.pending.consumed ? active.pending : null;
+		for (const listener of listeners) {
+			try {
+				listener(current);
+			} catch {
+				// isolate listener errors
+			}
+		}
+	}
+
+	async function recordDecision(
+		pending: PendingChatApproval,
+		verdict: AxDecisionVerdict,
+	): Promise<void> {
+		const record: AxDecisionRecord = {
+			id: pending.id,
+			code: pending.code,
+			toolName: pending.toolName,
+			target: pending.target,
+			payloadHash: pending.payloadHash,
+			verdict,
+			decidedAt: new Date(clock()).toISOString(),
+		};
+		try {
+			await appendAxDecision(record, {
+				fs: deps.fs,
+				withLock: (fn) => withLock(AX_WRITE_LOCK_NAME, fn),
+				notifyChange,
+			});
+		} catch {
+			// Decision persistence failure must not bypass fail-closed state transitions
+		}
+	}
+
+	async function settleEntry(
+		entry: InternalEntry,
+		outcome: ChatApprovalOutcome,
+		verdict: AxDecisionVerdict,
+	): Promise<void> {
+		if (entry.settled) return;
+		entry.settled = true;
+		entry.pending.consumed = true;
+		consumedCodes.add(entry.pending.code);
+		if (entry.timer !== null) {
+			clearTimeout(entry.timer);
+			entry.timer = null;
+		}
+		if (active === entry) {
+			active = null;
+		}
+		emitState();
+		await recordDecision(entry.pending, verdict);
+		entry.resolve(outcome);
+	}
+
+	return {
+		async requestApproval(input) {
+			if (active && !active.settled) {
+				await settleEntry(
+					active,
+					{ approved: false, reason: "cancelled" },
+					"rejected",
+				);
+			}
+			const createdAt = clock();
+			const ttlMs = input.ttlMs ?? CHAT_APPROVAL_TTL_MS;
+			const expiresAt = createdAt + ttlMs;
+			const { nonceHex, code } = generateApprovalNonceAndCode();
+			const target = inferTarget(input.toolName, input.args, input.target);
+			const byteLength = estimatePayloadBytes(input.args);
+			const payloadHash = await computeApprovalPayloadHash({
+				sessionId: input.sessionId,
+				requestId: input.requestId,
+				toolName: input.toolName,
+				args: input.args,
+			});
+
+			const pending: PendingChatApproval = {
+				id: `appr-${nonceHex.slice(0, 12)}`,
+				sessionId: input.sessionId,
+				requestId: input.requestId,
+				toolCallId: input.toolCallId,
+				toolName: input.toolName,
+				target,
+				args: input.args,
+				byteLength,
+				summary: input.summary ?? `${target} (${byteLength} bytes)`,
+				nonceHex,
+				code,
+				payloadHash,
+				createdAt,
+				expiresAt,
+				consumed: false,
+			};
+
+			let resolveOutcome!: (outcome: ChatApprovalOutcome) => void;
+			const decision = new Promise<ChatApprovalOutcome>((resolve) => {
+				resolveOutcome = resolve;
+			});
+
+			const entry: InternalEntry = {
+				pending,
+				resolve: resolveOutcome,
+				settled: false,
+				timer: null,
+			};
+
+			if (ttlMs > 0 && Number.isFinite(ttlMs)) {
+				entry.timer = setTimeout(() => {
+					if (!entry.settled && active === entry) {
+						void settleEntry(
+							entry,
+							{ approved: false, reason: "expired" },
+							"expired",
+						);
+					}
+				}, ttlMs + 50);
+			}
+
+			active = entry;
+			emitState();
+			return { pending, decision };
+		},
+
+		async submitChatTurn({ role, text }) {
+			// Fail-Closed Rule #1: Human-Turn Only
+			if (role !== "user") {
+				return {
+					handled: false,
+					approved: false,
+					reason: "non_human_turn",
+				};
+			}
+
+			const codeMatch = APPROVAL_CODE_REGEX.exec(text);
+			const matchedCode = codeMatch?.[1];
+
+			// Fail-Closed Rule #3: Single-Use replay check even when no active pending exists
+			if (!active || active.settled) {
+				if (matchedCode && consumedCodes.has(matchedCode)) {
+					return {
+						handled: true,
+						approved: false,
+						reason: "already_consumed",
+					};
+				}
+				return {
+					handled: false,
+					approved: false,
+					reason: "no_pending_approval",
+				};
+			}
+
+			const entry = active;
+			const now = clock();
+
+			// Fail-Closed Rule #5a: Expiration check
+			if (now > entry.pending.expiresAt) {
+				await settleEntry(
+					entry,
+					{ approved: false, reason: "expired" },
+					"expired",
+				);
+				return {
+					handled: true,
+					approved: false,
+					reason: "expired",
+				};
+			}
+
+			// Fail-Closed Rule #5b: Explicit rejection ("거부 APPROVE-XXXXXXXX" or "취소")
+			const rejectIntent = extractRejectIntent(text);
+			if (rejectIntent.isReject) {
+				if (!rejectIntent.code || rejectIntent.code === entry.pending.code) {
+					await settleEntry(
+						entry,
+						{ approved: false, reason: "rejected" },
+						"rejected",
+					);
+					return {
+						handled: true,
+						approved: false,
+						reason: "rejected",
+					};
+				}
+				return {
+					handled: true,
+					approved: false,
+					reason: "code_mismatch",
+				};
+			}
+
+			// Fail-Closed Rule #2: Exact match & word boundary
+			if (!matchedCode) {
+				return {
+					handled: false,
+					approved: false,
+					reason: "code_mismatch",
+				};
+			}
+			if (consumedCodes.has(matchedCode) && matchedCode !== entry.pending.code) {
+				return {
+					handled: true,
+					approved: false,
+					reason: "already_consumed",
+				};
+			}
+			if (matchedCode !== entry.pending.code) {
+				return {
+					handled: true,
+					approved: false,
+					reason: "code_mismatch",
+				};
+			}
+
+			// Fail-Closed Rule #3: Atomic single-use consumption BEFORE resolving/executing
+			if (entry.pending.consumed) {
+				return {
+					handled: true,
+					approved: false,
+					reason: "already_consumed",
+				};
+			}
+			await settleEntry(
+				entry,
+				{ approved: true, approval: entry.pending },
+				"approved",
+			);
+			return {
+				handled: true,
+				approved: true,
+				approval: entry.pending,
+			};
+		},
+
+		async verifyBeforeExecute(approval, actualArgs) {
+			if (!approval.consumed) {
+				return { valid: false, reason: "no_pending_approval" };
+			}
+			const actualHash = await computeApprovalPayloadHash({
+				sessionId: approval.sessionId,
+				requestId: approval.requestId,
+				toolName: approval.toolName,
+				args: actualArgs,
+			});
+			if (actualHash !== approval.payloadHash) {
+				return { valid: false, reason: "payload_hash_mismatch" };
+			}
+			return { valid: true };
+		},
+
+		async cancelPending(reason = "cancelled") {
+			if (active && !active.settled) {
+				await settleEntry(
+					active,
+					{ approved: false, reason },
+					reason === "expired" ? "expired" : "rejected",
+				);
+			}
+		},
+
+		getActivePending() {
+			return active && !active.settled && !active.pending.consumed
+				? active.pending
+				: null;
+		},
+
+		subscribe(listener) {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+	};
+}
+
+let sharedManager: ChatCodeApprovalManager | null = null;
+
+export function getSharedChatCodeApprovalManager(): ChatCodeApprovalManager {
+	if (!sharedManager) {
+		sharedManager = createChatCodeApprovalManager();
+	}
+	return sharedManager;
+}
+
+export function resetSharedChatCodeApprovalManagerForTest(): void {
+	sharedManager = null;
+}
+
+export { AX_DECISIONS_REL_PATH };

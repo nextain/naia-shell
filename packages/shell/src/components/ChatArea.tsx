@@ -27,6 +27,11 @@ import { KIOSK_DEMO_GREETING, KIOSK_DEMO_GREETING_EN } from "../lib/persona";
 import { isWebAuthenticated, verifyKioskDemoWebAuth } from "../lib/web-runtime/web-auth";
 import { getStartableAgentBridge } from "../lib/web-runtime/agent-bridge";
 import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace-rpc";
+import {
+	APPROVAL_CODE_REGEX,
+	getSharedChatCodeApprovalManager,
+} from "../lib/web-runtime/chat-code-approval";
+import { ChatApprovalCard } from "./ChatApprovalCard";
 import { startWebModel } from "../lib/web-runtime/model-start";
 import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
 import {
@@ -1146,6 +1151,13 @@ export function ChatArea({
 	const provider = useChatStore((s) => s.provider);
 	const pendingApproval = useChatStore((s) => s.pendingApproval);
 	const messageQueue = useChatStore((s) => s.messageQueue);
+	const chatApprovalManager = getSharedChatCodeApprovalManager();
+	const pendingChatApproval = useSyncExternalStore(
+		chatApprovalManager.subscribe,
+		chatApprovalManager.getActivePending,
+		() => null,
+	);
+	const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
 
 	// E2E 통짜 검증(VITE_NAIA_E2E_AUTOCHAT=1): wdio 없이 앱 내부서 채팅을 구동해 실 webview→Rust gRPC 클라→
 	// agent→z.ai→UI 렌더 전 경로를 관통. 응답+토큰을 naia-debug.log 로 기록(헤드리스 통짜 검증, 환경 SIGUSR1=wdio 회피).
@@ -1275,6 +1287,9 @@ export function ChatArea({
 
 	function handleCancelStreaming() {
 		pendingAiGestureActionRef.current = null;
+		if (isWebMode()) {
+			void chatApprovalManager.cancelPending("cancelled");
+		}
 		const store = useChatStore.getState();
 		const ttsActive =
 			ttsTextSyncRef.current.active ||
@@ -2718,12 +2733,45 @@ export function ChatArea({
 	) {
 		const text = (overrideText ?? input).trim();
 		if (!text) return;
+		const fromInput = overrideText === undefined;
+		if (
+			isWebMode() &&
+			!installedAppTurn &&
+			!isKioskAutoRetry &&
+			!fromQueue &&
+			(chatApprovalManager.getActivePending() !== null ||
+				APPROVAL_CODE_REGEX.test(text))
+		) {
+			const res = await chatApprovalManager.submitChatTurn({
+				role: "user",
+				text,
+			});
+			if (res.handled || chatApprovalManager.getActivePending() !== null) {
+				if (fromInput) setInput("");
+				useChatStore.getState().addMessage({ role: "user", content: text });
+				if (res.approved) {
+					setApprovalNotice(
+						`승인 코드(${res.approval?.code ?? ""})가 확인되어 실행을 진행합니다.`,
+					);
+				} else if (res.reason === "rejected") {
+					setApprovalNotice("실행 승인이 거부되었습니다.");
+				} else if (res.reason === "expired") {
+					setApprovalNotice("승인 코드가 만료되어 실행이 취소되었습니다.");
+				} else if (res.reason === "already_consumed") {
+					setApprovalNotice("이미 사용된 승인 코드입니다.");
+				} else {
+					setApprovalNotice(
+						"승인 코드가 일치하지 않습니다. 표시된 코드를 정확히 입력하세요.",
+					);
+				}
+				return;
+			}
+		}
 		if (isKioskAutoRetry) {
 			await runSendTurn(text, installedAppTurn, true);
 			return;
 		}
 		if (isWebChatSendBlocked()) return;
-		const fromInput = overrideText === undefined;
 		if (!fromQueue && isDuplicateSend(text)) {
 			Logger.debug("ChatArea", "drop duplicate send", { len: text.length });
 			if (fromInput) setInput("");
@@ -3803,34 +3851,79 @@ export function ChatArea({
 			tool: req.toolName,
 			owner: ownerApp?.id ?? "(none→activeBridge)",
 		});
-		bridge
-			.callTool(req.toolName, req.args)
-			.then((result) => {
-				Logger.info("ChatArea", "app_tool_call result", {
-					tool: req.toolName,
-					result: result.slice(0, 120),
+		const runTool = () =>
+			bridge
+				.callTool(req.toolName, req.args)
+				.then((result) => {
+					Logger.info("ChatArea", "app_tool_call result", {
+						tool: req.toolName,
+						result: result.slice(0, 120),
+					});
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						result,
+						true,
+						req.activityId,
+					);
+				})
+				.catch((err) => {
+					Logger.warn("ChatArea", "app_tool_call error", {
+						tool: req.toolName,
+						error: String(err),
+					});
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						String(err),
+						false,
+						req.activityId,
+					);
 				});
-				return sendAppToolResult(
-					req.requestId,
-					req.toolCallId,
-					result,
-					true,
-					req.activityId,
-				);
-			})
-			.catch((err) => {
-				Logger.warn("ChatArea", "app_tool_call error", {
-					tool: req.toolName,
-					error: String(err),
+
+		if (isWebMode() && req.toolName === "skill_ax_doc_write") {
+			setApprovalNotice(null);
+			const state = useChatStore.getState();
+			const sessionId = state.sessionId ?? state.localSessionId;
+			void chatApprovalManager
+				.requestApproval({
+					sessionId,
+					requestId: req.requestId,
+					toolCallId: req.toolCallId,
+					toolName: req.toolName,
+					target:
+						typeof req.args.path === "string" ? req.args.path : req.toolName,
+					args: req.args,
+				})
+				.then(async ({ decision }) => {
+					const outcome = await decision;
+					if (!outcome.approved) {
+						return sendAppToolResult(
+							req.requestId,
+							req.toolCallId,
+							`ax_doc_write_denied:${outcome.reason}`,
+							false,
+							req.activityId,
+						);
+					}
+					const verified = await chatApprovalManager.verifyBeforeExecute(
+						outcome.approval,
+						req.args,
+					);
+					if (!verified.valid) {
+						return sendAppToolResult(
+							req.requestId,
+							req.toolCallId,
+							`ax_doc_write_denied:${verified.reason}`,
+							false,
+							req.activityId,
+						);
+					}
+					return runTool();
 				});
-				return sendAppToolResult(
-					req.requestId,
-					req.toolCallId,
-					String(err),
-					false,
-					req.activityId,
-				);
-			});
+			return;
+		}
+		void runTool();
 	}
 
 	function dispatchAppControl(req: { action: string; appId?: string }) {
@@ -4021,7 +4114,47 @@ export function ChatArea({
 				break;
 			case "approval_request":
 				store.markStreamingToolBoundary();
-				if (
+				if (isWebMode()) {
+					setApprovalNotice(null);
+					const sessionId = store.sessionId ?? store.localSessionId;
+					void chatApprovalManager
+						.requestApproval({
+							sessionId,
+							requestId: chunk.requestId,
+							toolCallId: chunk.toolCallId,
+							toolName: chunk.toolName,
+							target:
+								chunk.description ||
+								(typeof chunk.args.path === "string"
+									? chunk.args.path
+									: chunk.toolName),
+							args: chunk.args,
+						})
+						.then(async ({ decision }) => {
+							const outcome = await decision;
+							if (!outcome.approved) {
+								sendApprovalResponse(
+									chunk.requestId,
+									chunk.toolCallId,
+									"reject",
+								);
+								return;
+							}
+							const verified = await chatApprovalManager.verifyBeforeExecute(
+								outcome.approval,
+								chunk.args,
+							);
+							if (!verified.valid) {
+								sendApprovalResponse(
+									chunk.requestId,
+									chunk.toolCallId,
+									"reject",
+								);
+								return;
+							}
+							sendApprovalResponse(chunk.requestId, chunk.toolCallId, "once");
+						});
+				} else if (
 					chunk.toolName !== VIVARI_WORKSPACE_WRITE_TOOL &&
 					isToolAllowed(chunk.toolName)
 				) {
@@ -4142,15 +4275,49 @@ export function ChatArea({
 				break;
 			}
 			case "gateway_approval_request":
-				// Gateway-originated approval — treat like local approval
-				store.setPendingApproval({
-					requestId: chunk.requestId,
-					toolCallId: chunk.toolCallId,
-					toolName: chunk.toolName,
-					args: chunk.args,
-					tier: 2,
-					description: `Gateway: ${chunk.toolName}`,
-				});
+				if (isWebMode()) {
+					setApprovalNotice(null);
+					const sessionId = store.sessionId ?? store.localSessionId;
+					void chatApprovalManager
+						.requestApproval({
+							sessionId,
+							requestId: chunk.requestId,
+							toolCallId: chunk.toolCallId,
+							toolName: chunk.toolName,
+							target: `Gateway: ${chunk.toolName}`,
+							args: chunk.args,
+						})
+						.then(async ({ decision }) => {
+							const outcome = await decision;
+							if (!outcome.approved) {
+								sendApprovalResponse(
+									chunk.requestId,
+									chunk.toolCallId,
+									"reject",
+								);
+								return;
+							}
+							const verified = await chatApprovalManager.verifyBeforeExecute(
+								outcome.approval,
+								chunk.args,
+							);
+							sendApprovalResponse(
+								chunk.requestId,
+								chunk.toolCallId,
+								verified.valid ? "once" : "reject",
+							);
+						});
+				} else {
+					// Gateway-originated approval — treat like local approval
+					store.setPendingApproval({
+						requestId: chunk.requestId,
+						toolCallId: chunk.toolCallId,
+						toolName: chunk.toolName,
+						args: chunk.args,
+						tier: 2,
+						description: `Gateway: ${chunk.toolName}`,
+					});
+				}
 				break;
 			case "log_entry":
 				useLogsStore.getState().addEntry({
@@ -6100,11 +6267,23 @@ export function ChatArea({
 						</>
 					)}
 
+					{isWebMode() && pendingChatApproval && (
+						<ChatApprovalCard pending={pendingChatApproval} />
+					)}
+					{isWebMode() && approvalNotice && (
+						<div
+							className="chat-approval-notice"
+							data-testid="chat-approval-notice"
+							role="status"
+						>
+							{approvalNotice}
+						</div>
+					)}
 					<div ref={messagesEndRef} />
 				</div>
 
-				{/* Permission Modal */}
-				{pendingApproval && (
+				{/* Permission Modal (desktop only; web mode uses ChatApprovalCard) */}
+				{!isWebMode() && pendingApproval && (
 					<Suspense fallback={null}>
 						<PermissionModal
 							key={pendingApproval.toolCallId}
@@ -6331,7 +6510,8 @@ export function ChatArea({
 							{messageQueue.length} {t("chat.queued")}
 						</span>
 					)}
-					{isStreaming || outputStage !== null || ttsPlaying ? (
+					{(isStreaming || outputStage !== null || ttsPlaying) &&
+					!(isWebMode() && pendingChatApproval && input.trim()) ? (
 						<button
 							type="button"
 							data-usage-event="chat-area.handle-cancel-streaming-9.click"

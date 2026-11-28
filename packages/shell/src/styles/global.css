@@ -13406,3 +13406,80 @@ body.resizing-col * {
 }
 
 .ai-control-bar__camera { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; max-width: 100%; }
+
+/* Chat one-time approval code card (web mode, fail-closed) */
+.chat-approval-card {
+	border: 1px solid rgba(245, 158, 11, 0.55);
+	background: rgba(245, 158, 11, 0.1);
+	border-radius: 12px;
+	padding: 12px 14px;
+	margin: 8px 0;
+	font-size: 13px;
+	line-height: 1.5;
+}
+.chat-approval-card__header {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.chat-approval-card__expiry {
+	font-size: 12px;
+	opacity: 0.8;
+}
+.chat-approval-card__meta {
+	margin: 0 0 10px;
+	display: grid;
+	gap: 4px;
+}
+.chat-approval-card__meta > div {
+	display: flex;
+	gap: 8px;
+}
+.chat-approval-card__meta dt {
+	font-weight: 600;
+	min-width: 64px;
+	opacity: 0.85;
+}
+.chat-approval-card__meta dd {
+	margin: 0;
+	word-break: break-all;
+}
+.chat-approval-card__code-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 6px;
+}
+.chat-approval-card__code {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 14px;
+	font-weight: 700;
+	padding: 3px 8px;
+	border-radius: 6px;
+	background: rgba(15, 23, 42, 0.18);
+	user-select: all;
+}
+.chat-approval-card__copy-btn {
+	font-size: 12px;
+	padding: 3px 8px;
+	border-radius: 6px;
+	border: 1px solid currentColor;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.chat-approval-card__reject-hint {
+	margin: 4px 0 0;
+	font-size: 12px;
+	opacity: 0.85;
+}
+.chat-approval-notice {
+	font-size: 12px;
+	padding: 6px 10px;
+	margin: 4px 0;
+	border-radius: 8px;
+	background: rgba(56, 189, 248, 0.12);
+}
