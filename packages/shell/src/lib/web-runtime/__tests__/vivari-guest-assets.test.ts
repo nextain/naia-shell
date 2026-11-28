@@ -46,7 +46,7 @@ function fakeFetch(
 		}
 		const body = bodies[url];
 		if (!body) return { ok: false, status: 404 } as Response;
-		return new Response(body);
+		return new Response(body as BodyInit);
 	};
 }
 

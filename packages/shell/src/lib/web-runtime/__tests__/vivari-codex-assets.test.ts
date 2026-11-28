@@ -44,7 +44,7 @@ const fetchAsset = async (url: string) => {
 		return new Response(JSON.stringify(manifest()));
 	}
 	const body = BODIES[url];
-	return body ? new Response(body) : ({ ok: false, status: 404 } as Response);
+	return body ? new Response(body as BodyInit) : ({ ok: false, status: 404 } as Response);
 };
 
 function fakeVm(teardown = vi.fn()): GuestVmLike {

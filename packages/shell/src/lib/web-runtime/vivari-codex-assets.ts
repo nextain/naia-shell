@@ -1,103 +1,120 @@
-import { getWebBasePath } from "./web-assets";
 import type { VivariGuestLike } from "./vivari-codex-engine";
 import {
-	installVivariCodexEngine,
-	type VivariCodexAssets,
-} from "./vivari-codex-wiring";
+	createVivariGuestAppServer,
+	type GuestVmLike,
+} from "./vivari-guest-app-server";
+import {
+	loadVerifiedGuestAssets,
+	type GuestAssetFetch,
+} from "./vivari-guest-assets";
+import { installVivariCodexEngine } from "./vivari-codex-wiring";
 
-/**
- * 제품 번들에 실리는 Codex WASM 하네스 경로.
- * `codex-rs/wasm-harness` 의 `scripts/build-browser-demo.sh` 로 빌드한
- * `browser-app-server.js` 를 정적 자산 `codex-wasm/` 아래에 둔다.
- * 번들이 없으면 설치는 `vivari_codex_assets_missing` 으로 실패하고
- * 엔진 선택기는 대역으로 폴백하지 않고 같은 오류를 낸다.
- */
-export const VIVARI_CODEX_WASM_BUNDLE_PATH =
-	"codex-wasm/browser-app-server.js";
-
-export function resolveVivariCodexWasmUrl(baseOverride?: string): string {
-	return `${getWebBasePath(baseOverride)}${VIVARI_CODEX_WASM_BUNDLE_PATH}`;
+export interface VivariBootInput {
+	indexUrl: string;
 }
 
-export interface VivariCodexWasmModule {
-	createBrowserAppServer?: (token: string) => import("./vivari-codex-engine").CodexAppServerLike;
+export type VivariBoot = (input: VivariBootInput) => Promise<GuestVmLike>;
+
+interface VivariSdkModule {
+	Vivari?: {
+		boot(options: {
+			serviceWorkerUrl: false;
+			compress: false;
+		}): Promise<GuestVmLike>;
+	};
 }
 
-export type VivariCodexWasmImporter = (url: string) => Promise<unknown>;
-
-let cachedWasmModule: VivariCodexWasmModule | null = null;
-
-function defaultWasmImporter(url: string): Promise<unknown> {
-	return import(/* @vite-ignore */ url);
+async function defaultBoot(input: VivariBootInput): Promise<GuestVmLike> {
+	const sdk = (await import(/* @vite-ignore */ input.indexUrl)) as VivariSdkModule;
+	if (!sdk.Vivari) throw new Error("vivari_codex_assets_missing");
+	return sdk.Vivari.boot({ serviceWorkerUrl: false, compress: false });
 }
 
-/** WASM 번들을 한 번만 읽어 둔다. 없거나 공장 함수가 없으면 자산을 없다고 한다. */
-export async function preloadVivariCodexWasmModule(
-	importer: VivariCodexWasmImporter = defaultWasmImporter,
-): Promise<VivariCodexWasmModule> {
-	if (cachedWasmModule) return cachedWasmModule;
-	let loaded: unknown;
-	try {
-		loaded = await importer(resolveVivariCodexWasmUrl());
-	} catch {
-		throw new Error("vivari_codex_assets_missing");
-	}
-	const module = loaded as VivariCodexWasmModule | null;
-	if (!module || typeof module.createBrowserAppServer !== "function") {
-		throw new Error("vivari_codex_assets_missing");
-	}
-	cachedWasmModule = module;
-	return module;
+function defaultResponsesUrl(): string {
+	const configured = import.meta.env?.VITE_NAIA_WEB_CODEX_RESPONSES_PATH;
+	return typeof configured === "string" ? configured.trim() : "";
 }
 
-/** 단위 시험이 모듈 캐시를 비울 때만 쓴다. */
-export function resetVivariCodexWasmModuleForTests(): void {
-	cachedWasmModule = null;
+function defaultIsolated(): boolean {
+	return typeof crossOriginIsolated !== "undefined" && crossOriginIsolated;
 }
 
-declare global {
-	interface Window {
-		__naiaVivariGuest?: VivariGuestLike;
+async function readAll(stream: {
+	getReader(): { read(): Promise<{ done: boolean; value?: string }> };
+}): Promise<string> {
+	const reader = stream.getReader();
+	let text = "";
+	for (;;) {
+		const chunk = await reader.read();
+		if (chunk.done) return text;
+		text += chunk.value ?? "";
 	}
 }
 
-/**
- * 제품 자산 묶음: 미리 읽은 WASM 모듈 + 호스트가 꽂은 Vivari 손님 갈고리.
- * 손님 갈고리가 없으면 읽을 때 `vivari_codex_assets_missing` 을 던진다.
- */
-export function createProductionVivariCodexAssets(deps?: {
-	getGuest?: () => VivariGuestLike | null | undefined;
-}): VivariCodexAssets {
+function createVmGuest(getVm: () => Promise<GuestVmLike>): VivariGuestLike {
 	return {
-		createWasmAppServer: (token: string) => {
-			if (!cachedWasmModule?.createBrowserAppServer) {
-				throw new Error("vivari_codex_assets_missing");
-			}
-			return cachedWasmModule.createBrowserAppServer(token);
+		async writeFile(path, data) {
+			await (await getVm()).fs.writeFile(path, data);
 		},
-		loadGuest: async () => {
-			const fromArg = deps?.getGuest?.() ?? null;
-			const fromWindow =
-				typeof window !== "undefined" ? (window.__naiaVivariGuest ?? null) : null;
-			const guest = fromArg ?? fromWindow;
-			if (!guest) throw new Error("vivari_codex_assets_missing");
-			return guest;
+		async spawnNode(file) {
+			const proc = await (await getVm()).spawn("node", [file]);
+			const [stdout, exitCode] = await Promise.all([
+				readAll(proc.stdout),
+				proc.exit,
+			]);
+			return { exitCode, stdout, stderr: "" };
 		},
 	};
 }
 
-/**
- * 빌드 번들로 엔진을 설치한다. 번들·손님이 없으면 설치하지 않고
- * `vivari_codex_assets_missing` 으로 실패한다(대역 대체 없음).
- */
-export async function installVivariCodexEngineFromBuild(deps?: {
-	importer?: VivariCodexWasmImporter;
-	getGuest?: () => VivariGuestLike | null | undefined;
+export interface InstallFromBuildDeps {
+	fetchAsset?: GuestAssetFetch;
+	base?: string;
+	boot?: VivariBoot;
+	isolated?: () => boolean;
+	responsesUrl?: string;
 	target?: Window & typeof globalThis;
-}): Promise<ReturnType<typeof installVivariCodexEngine>> {
-	await preloadVivariCodexWasmModule(deps?.importer);
+}
+
+/**
+ * 빌드에 실린 게스트 자산을 지문까지 검증한 뒤 엔진을 설치한다.
+ * 자산 누락·지문 불일치, 교차 출처 격리 없음, 응답 경로 미설정이면 설치하지
+ * 않고 각각 `vivari_codex_assets_missing`·`vivari_codex_isolation_required`·
+ * `vivari_codex_responses_unconfigured` 로 실패한다(대역 대체 없음).
+ * Vivari 는 설치가 아니라 첫 요청 때 기동한다.
+ */
+export async function installVivariCodexEngineFromBuild(
+	deps?: InstallFromBuildDeps,
+): Promise<ReturnType<typeof installVivariCodexEngine>> {
+	const fetchAsset: GuestAssetFetch =
+		deps?.fetchAsset ?? ((url) => fetch(url));
+	const assets = await loadVerifiedGuestAssets({
+		fetchAsset,
+		base: deps?.base,
+	});
+	const isolated = deps?.isolated ?? defaultIsolated;
+	if (!isolated()) throw new Error("vivari_codex_isolation_required");
+	const responsesUrl = (deps?.responsesUrl ?? defaultResponsesUrl()).trim();
+	if (!responsesUrl) throw new Error("vivari_codex_responses_unconfigured");
+	const boot = deps?.boot ?? defaultBoot;
+	const bootVm = () => boot({ indexUrl: assets.vivariIndexUrl });
+	let sharedVm: Promise<GuestVmLike> | null = null;
+	const sharedGuestVm = () => {
+		sharedVm ??= bootVm();
+		return sharedVm;
+	};
 	return installVivariCodexEngine(
-		createProductionVivariCodexAssets({ getGuest: deps?.getGuest }),
+		{
+			createWasmAppServer: (token) =>
+				createVivariGuestAppServer({
+					token,
+					assets,
+					getVm: bootVm,
+					isolated,
+					responsesUrl,
+				}),
+			loadGuest: async () => createVmGuest(sharedGuestVm),
+		},
 		deps?.target,
 	);
 }

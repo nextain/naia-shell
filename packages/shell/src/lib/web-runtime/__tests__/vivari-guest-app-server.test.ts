@@ -22,16 +22,20 @@ function fakeGuest(options?: {
 	autoReady?: boolean;
 }) {
 	const written: string[] = [];
-	const files = new Map<string, Uint8Array>();
+	const files = new Map<string, Uint8Array | string>();
 	const spawned: Array<{ command: string; args: string[]; cwd?: string }> = [];
-	let push: (chunk: string) => void = () => {};
+	const early: string[] = [];
+	let push: (chunk: string) => void = (chunk) => {
+		early.push(chunk);
+	};
 	let close: () => void = () => {};
 	let resolveExit: (code: number) => void = () => {};
 	const emit = (frame: Frame) => push(`${JSON.stringify(frame)}\n`);
 	const process: GuestProcessLike = {
 		stdout: {
 			getReader() {
-				const queue: string[] = [];
+				const queue: string[] = [...early];
+				early.length = 0;
 				let waiting: ((value: { done: boolean; value?: string }) => void) | null = null;
 				let closed = false;
 				push = (chunk) => {
@@ -102,7 +106,7 @@ function fakeGuest(options?: {
 			return process;
 		},
 	};
-	return { vm, written, files, spawned, emit, close, resolveExit: (code: number) => resolveExit(code) };
+	return { vm, written, files, spawned, emit, close: () => close(), resolveExit: (code: number) => resolveExit(code) };
 }
 
 function frames(written: string[]): Frame[] {
