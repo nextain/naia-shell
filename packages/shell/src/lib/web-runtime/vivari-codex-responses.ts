@@ -17,14 +17,13 @@ export function createVivariCodexResponsesRelay({
 	onRequest,
 	onUnauthorized,
 }: ResponsesRelayOptions) {
-	const endpoint = new URL(gateway);
+	const endpoint = new URL(`${webGatewayBaseUrl(gateway)}/responses`);
 	if (
 		!["http:", "https:"].includes(endpoint.protocol) ||
 		endpoint.username || endpoint.password || endpoint.search || endpoint.hash
 	) {
 		throw new Error("vivari_codex_gateway_invalid");
 	}
-	endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/v1/responses`;
 	const lifetime = new AbortController();
 	let credential = token;
 
@@ -141,3 +140,5 @@ export function dispatchVivariCodexResponses({ post, send }: ResponsesDispatchOp
 		return true;
 	};
 }
+import { webGatewayBaseUrl } from "../../../web-worker/gateway-url";
+
