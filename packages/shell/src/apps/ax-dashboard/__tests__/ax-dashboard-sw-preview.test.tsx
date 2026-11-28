@@ -199,7 +199,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		try {
 			render(
 				<AxVibePreviewPanel
-					files={[{ path: "work/vibe/a.html", name: "a.html", size: 10, updatedAt: 1 }]}
+					files={[{ path: "work/vibe/a.html", name: "a.html", size: 10, scope: "vibe" as const, preview: "" }]}
 					selectedPath="work/vibe/a.html"
 					content="<h1>a</h1>"
 					dirty={false}
@@ -230,7 +230,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		try {
 			render(
 				<AxVibePreviewPanel
-					files={[{ path: "work/vibe/a.html", name: "a.html", size: 10, updatedAt: 1 }]}
+					files={[{ path: "work/vibe/a.html", name: "a.html", size: 10, scope: "vibe" as const, preview: "" }]}
 					selectedPath="work/vibe/a.html"
 					content="<h1>a</h1>"
 					dirty={false}
@@ -266,7 +266,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		try {
 			render(
 				<AxVibePreviewPanel
-					files={[{ path: "work/vibe/wait.html", name: "wait.html", size: 10, updatedAt: 1 }]}
+					files={[{ path: "work/vibe/wait.html", name: "wait.html", size: 10, scope: "vibe" as const, preview: "" }]}
 					selectedPath="work/vibe/wait.html"
 					content="<h1>wait</h1>"
 					dirty={false}
@@ -300,7 +300,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		vi.useFakeTimers();
 		render(
 			<AxVibePreviewPanel
-				files={[{ path: "work/vibe/load.html", name: "load.html", size: 10, updatedAt: 1 }]}
+				files={[{ path: "work/vibe/load.html", name: "load.html", size: 10, scope: "vibe" as const, preview: "" }]}
 				selectedPath="work/vibe/load.html"
 				content="<h1>load</h1>"
 				dirty={false}
@@ -354,7 +354,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	it("retries on unreadable contentDocument (null) and resets retry count when user clicks reopen", async () => {
 		render(
 			<AxVibePreviewPanel
-				files={[{ path: "work/vibe/err.html", name: "err.html", size: 10, updatedAt: 1 }]}
+				files={[{ path: "work/vibe/err.html", name: "err.html", size: 10, scope: "vibe" as const, preview: "" }]}
 				selectedPath="work/vibe/err.html"
 				content="<h1>err</h1>"
 				dirty={false}
@@ -424,8 +424,8 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 
 		const props = {
 			files: [
-				{ path: "work/vibe/a.html", name: "a.html", size: 10, updatedAt: 1 },
-				{ path: "work/vibe/b.html", name: "b.html", size: 10, updatedAt: 2 },
+				{ path: "work/vibe/a.html", name: "a.html", size: 10, scope: "vibe" as const, preview: "" },
+				{ path: "work/vibe/b.html", name: "b.html", size: 10, scope: "vibe" as const, preview: "" },
 			],
 			content: "<h1>a</h1>",
 			dirty: false,
@@ -495,7 +495,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		const onContentChange = vi.fn();
 		render(
 			<AxVibePreviewPanel
-				files={[{ path: "work/vibe/split.html", name: "split.html", size: 10, updatedAt: 1 }]}
+				files={[{ path: "work/vibe/split.html", name: "split.html", size: 10, scope: "vibe" as const, preview: "" }]}
 				selectedPath="work/vibe/split.html"
 				content="<h1>split</h1>"
 				dirty={false}
@@ -537,7 +537,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 
 		render(
 			<AxVibePreviewPanel
-				files={[{ path: "work/vibe/swap2.html", name: "swap2.html", size: 10, updatedAt: 1 }]}
+				files={[{ path: "work/vibe/swap2.html", name: "swap2.html", size: 10, scope: "vibe" as const, preview: "" }]}
 				selectedPath="work/vibe/swap2.html"
 				content="<h1>swap2</h1>"
 				dirty={false}

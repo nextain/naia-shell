@@ -14,6 +14,7 @@ const WORKER_ROUNDTRIP_MS = 10_000;
 export interface PreviewHandoffOptions {
 	readyTimeoutMs?: number;
 	roundtripMs?: number;
+	totalTimeoutMs?: number;
 }
 
 export type PreviewHandoffReason =
@@ -37,8 +38,12 @@ function defaultMode(): string {
 	}
 }
 
+export function isWebPreviewMode(mode: string = defaultMode()): boolean {
+	return mode === "web";
+}
+
 export function shouldUseServiceWorkerPreview(mode: string = defaultMode()): boolean {
-	if (mode !== "web") return false;
+	if (!isWebPreviewMode(mode)) return false;
 	try {
 		return (
 			typeof navigator !== "undefined" && "serviceWorker" in navigator
@@ -92,6 +97,7 @@ export function buildPreviewUrl(basePath: string, token: string): string {
 function waitForController(timeoutMs: number): Promise<ServiceWorker | null> {
 	const sw = navigator.serviceWorker;
 	if (sw.controller) return Promise.resolve(sw.controller);
+	if (timeoutMs <= 0) return Promise.resolve(null);
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => {
 			sw.removeEventListener("controllerchange", onChange);
@@ -107,6 +113,7 @@ function waitForController(timeoutMs: number): Promise<ServiceWorker | null> {
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+	if (ms <= 0) return Promise.resolve(null);
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => resolve(null), ms);
 		promise.then(
@@ -122,35 +129,92 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 	});
 }
 
-async function postToWorker(
+function sendMessageWithPort(
+	controller: ServiceWorker,
 	message: unknown,
-	options: PreviewHandoffOptions = {},
-): Promise<unknown> {
-	const readyTimeoutMs = options.readyTimeoutMs ?? CONTROLLER_WAIT_MS;
-	const roundtripMs = options.roundtripMs ?? WORKER_ROUNDTRIP_MS;
-	// Bound the registration wait: `serviceWorker.ready` never settles when
-	// registration itself failed, and awaiting it directly would hang the panel.
-	const ready = await withTimeout(
-		Promise.resolve().then(() => navigator.serviceWorker.ready),
-		readyTimeoutMs,
-	);
-	if (ready === null) return null;
-	const controller = await waitForController(roundtripMs);
-	if (!controller) return null;
+	timeoutMs: number,
+): Promise<{ ok: true; data: unknown } | { ok: false; reason: "ack-timeout" | "error" }> {
+	if (timeoutMs <= 0) {
+		return Promise.resolve({ ok: false, reason: "ack-timeout" });
+	}
 	return new Promise((resolve) => {
 		const channel = new MessageChannel();
-		const timer = setTimeout(() => resolve(null), roundtripMs);
-		channel.port1.onmessage = (event) => {
+		let settled = false;
+		const closePort1 = () => {
+			channel.port1.onmessage = null;
+			channel.port1.onmessageerror = null;
+			try {
+				channel.port1.close();
+			} catch {
+				// Best-effort port cleanup.
+			}
+		};
+		const finish = (
+			result:
+				| { ok: true; data: unknown }
+				| { ok: false; reason: "ack-timeout" | "error" },
+		) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
-			resolve(event.data);
+			closePort1();
+			resolve(result);
+		};
+		const timer = setTimeout(() => {
+			finish({ ok: false, reason: "ack-timeout" });
+		}, timeoutMs);
+		channel.port1.onmessage = (event) => {
+			finish({ ok: true, data: event.data });
+		};
+		channel.port1.onmessageerror = () => {
+			finish({ ok: false, reason: "error" });
 		};
 		try {
 			controller.postMessage(message, [channel.port2]);
 		} catch {
-			clearTimeout(timer);
-			resolve(null);
+			try {
+				channel.port2.close();
+			} catch {
+				// Best-effort port2 cleanup when transfer fails.
+			}
+			finish({ ok: false, reason: "error" });
 		}
 	});
+}
+
+async function postToWorkerWithStatus(
+	message: unknown,
+	options: PreviewHandoffOptions = {},
+): Promise<{ ok: true; data: unknown } | { ok: false; reason: PreviewHandoffReason }> {
+	const readyCapMs = options.readyTimeoutMs ?? CONTROLLER_WAIT_MS;
+	const roundtripCapMs = options.roundtripMs ?? WORKER_ROUNDTRIP_MS;
+	const totalBudgetMs =
+		options.totalTimeoutMs ?? Math.max(readyCapMs, roundtripCapMs);
+	const deadline = Date.now() + totalBudgetMs;
+	const remainingMs = () => Math.max(0, deadline - Date.now());
+
+	// Bound the registration wait once under the shared handoff deadline:
+	// `serviceWorker.ready` never settles when registration itself failed.
+	const ready = await withTimeout(
+		Promise.resolve().then(() => navigator.serviceWorker.ready),
+		Math.min(remainingMs(), readyCapMs),
+	);
+	if (ready === null) {
+		return { ok: false, reason: "register-timeout" };
+	}
+
+	const controller = await waitForController(
+		Math.min(remainingMs(), roundtripCapMs),
+	);
+	if (!controller) {
+		return { ok: false, reason: "no-controller" };
+	}
+
+	return sendMessageWithPort(
+		controller,
+		message,
+		Math.min(remainingMs(), roundtripCapMs),
+	);
 }
 
 export async function putPreviewDocResult(
@@ -166,20 +230,16 @@ export async function putPreviewDocResult(
 		if (!AX_PREVIEW_TOKEN_PATTERN.test(token)) {
 			return { ok: false, reason: "bad-token" };
 		}
-		const ready = await withTimeout(
-			Promise.resolve().then(() => navigator.serviceWorker.ready),
-			options.readyTimeoutMs ?? CONTROLLER_WAIT_MS,
-		);
-		if (ready === null) return { ok: false, reason: "register-timeout" };
-		const ack = (await postToWorker(
+		const response = await postToWorkerWithStatus(
 			{
 				type: "AX_PREVIEW_PUT",
 				token,
 				html,
 			},
 			options,
-		)) as { ok?: unknown } | null;
-		if (ack === null) return { ok: false, reason: "ack-timeout" };
+		);
+		if (!response.ok) return response;
+		const ack = response.data as { ok?: unknown } | null;
 		if (ack?.ok !== true) return { ok: false, reason: "ack-rejected" };
 		return { ok: true };
 	} catch {
@@ -207,7 +267,7 @@ export async function deletePreviewDoc(
 ): Promise<void> {
 	try {
 		if (!shouldUseServiceWorkerPreview(mode ?? defaultMode())) return;
-		await postToWorker({ type: "AX_PREVIEW_DELETE", token });
+		await postToWorkerWithStatus({ type: "AX_PREVIEW_DELETE", token });
 	} catch {
 		// Best effort: worker entries are memory-only with a bounded size.
 	}
