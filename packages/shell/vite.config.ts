@@ -16,7 +16,7 @@ import {
 } from "./scripts/web-kiosk-private-slides.mjs";
 import { stampBuiltServiceWorker } from "./scripts/web-sw-version.mjs";
 import { stageWebHostedApps } from "./scripts/web-hosted-apps.mjs";
-import { WEB_CSP } from "./src/lib/web-runtime/csp";
+import { WEB_CSP, createGuestCspMiddleware } from "./src/lib/web-runtime/csp";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,6 +150,15 @@ function webCspPlugin(): Plugin {
 		transformIndexHtml(html: string) {
 			const meta = `<meta http-equiv="Content-Security-Policy" content="${WEB_CSP}">`;
 			return html.replace("<head>", `<head>\n    ${meta}`);
+		},
+	};
+}
+
+function webGuestCspPlugin(): Plugin {
+	return {
+		name: "web-guest-csp",
+		configurePreviewServer(server) {
+			server.middlewares.use(createGuestCspMiddleware(server.config.base));
 		},
 	};
 }
@@ -293,6 +302,7 @@ export default defineConfig(async ({ mode, command }) => {
 			kioskPrivateSlidesPlugin(mode, command),
 			...(isWeb ? [
 				webCspPlugin(),
+				webGuestCspPlugin(),
 				webAdkPlugin(),
 				kioskSlidesAssetsPlugin(),
 				webServiceWorkerPlugin(revision),

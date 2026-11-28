@@ -29,7 +29,14 @@ export function createGuestCspMiddleware(
 ): (req: GuestCspRequest, res: GuestCspResponse, next: () => void) => void {
 	return (req, res, next) => {
 		const csp = cspForWebPath(req.url ?? "/", base);
-		if (csp !== WEB_CSP) res.setHeader("Content-Security-Policy", csp);
+		if (csp !== WEB_CSP) {
+			res.setHeader("Content-Security-Policy", csp);
+			const setHeader = res.setHeader.bind(res);
+			res.setHeader = (name: string, value: string) =>
+				name.toLowerCase() === "content-security-policy"
+					? res
+					: setHeader(name, value);
+		}
 		next();
 	};
 }
