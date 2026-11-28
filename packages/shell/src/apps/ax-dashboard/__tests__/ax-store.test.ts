@@ -14,12 +14,16 @@ import {
 	createWebPreviewFromDoc,
 	deleteAxDoc,
 	deleteScheduleItem,
+	downloadAxFile,
 	ensureAxSeedData,
+	guessAxFileMimeType,
+	isBinaryAxFileName,
 	isDocReflectedInAgentsMd,
 	listAxFiles,
 	listScheduleItems,
 	readAgentsMdSummary,
 	readAxDoc,
+	readAxFileBytes,
 	readScheduleStore,
 	sanitizeUploadedFileName,
 	subscribeAxWorkspaceChanges,
@@ -319,5 +323,74 @@ describe("ax-store", () => {
 			{ fs },
 		);
 		expect(readRes.output).toBe("# 노트\n내용");
+	});
+
+	it("reads exact binary bytes (.hwpx) and triggers 1-click download preserving original filename", async () => {
+		const hwpxBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xff, 0x01]);
+		const uploaded = await uploadAxFile(
+			"공문서_원본양식.hwpx",
+			hwpxBytes,
+			"docs",
+			undefined,
+			fs,
+		);
+		expect(isBinaryAxFileName(uploaded.fileName)).toBe(true);
+		expect(guessAxFileMimeType(uploaded.fileName)).toBe("application/hwp+zip");
+		expect(guessAxFileMimeType("보고서.md")).toBe("text/markdown;charset=utf-8");
+
+		const readBack = await readAxFileBytes(uploaded.path, fs);
+		expect(readBack).not.toBeNull();
+		expect(readBack?.fileName).toBe("공문서_원본양식.hwpx");
+		expect(readBack?.mimeType).toBe("application/hwp+zip");
+		expect(Array.from(readBack?.bytes ?? [])).toEqual(Array.from(hwpxBytes));
+
+		// Listing binary files reports exact byte size without garbled preview
+		const listed = await listAxFiles("docs", "공문서", fs);
+		expect(listed).toHaveLength(1);
+		expect(listed[0].size).toBe(hwpxBytes.byteLength);
+		expect(listed[0].preview).toContain("바이너리 파일");
+
+		// Stub DOM anchor + URL.createObjectURL for downloadAxFile verification
+		let clickedDownload = "";
+		let clickedHref = "";
+		let createdBlob: Blob | null = null;
+		const fakeAnchor = {
+			href: "",
+			download: "",
+			rel: "",
+			style: { display: "" },
+			click: vi.fn(() => {
+				clickedDownload = fakeAnchor.download;
+				clickedHref = fakeAnchor.href;
+			}),
+			remove: vi.fn(),
+		};
+		vi.stubGlobal("document", {
+			createElement: vi.fn(() => fakeAnchor),
+			body: { appendChild: vi.fn() },
+		});
+		const createObjectURL = vi.fn((blob: Blob) => {
+			createdBlob = blob;
+			return "blob:ax-test-hwpx";
+		});
+		const revokeObjectURL = vi.fn();
+		vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+
+		const dl = await downloadAxFile(uploaded.path, fs);
+		expect(dl).toEqual({
+			path: "work/docs/공문서_원본양식.hwpx",
+			fileName: "공문서_원본양식.hwpx",
+			size: hwpxBytes.byteLength,
+		});
+		expect(createObjectURL).toHaveBeenCalledTimes(1);
+		expect((createdBlob as Blob | null)?.type).toBe("application/hwp+zip");
+		expect(clickedDownload).toBe("공문서_원본양식.hwpx");
+		expect(clickedHref).toBe("blob:ax-test-hwpx");
+		expect(fakeAnchor.click).toHaveBeenCalledTimes(1);
+		expect(fakeAnchor.remove).toHaveBeenCalledTimes(1);
+
+		await expect(downloadAxFile("work/docs/missing.hwpx", fs)).rejects.toThrow(
+			/ax_doc_not_found/,
+		);
 	});
 });

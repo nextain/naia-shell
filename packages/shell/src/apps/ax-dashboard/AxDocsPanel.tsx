@@ -23,6 +23,7 @@ interface AxDocsPanelProps {
 	onSave: () => Promise<void>;
 	onCreateDoc: (fileName: string) => Promise<void>;
 	onUploadFile: (file: File) => Promise<void>;
+	onDownloadDoc: (path: string) => Promise<void>;
 	onDeleteDoc: (path: string) => Promise<void>;
 	onReflectToAgentsMd: (docPath: string) => Promise<void>;
 	onAskNaiaOrganize: (docPath: string, content: string) => void;
@@ -43,6 +44,7 @@ export function AxDocsPanel({
 	onSave,
 	onCreateDoc,
 	onUploadFile,
+	onDownloadDoc,
 	onDeleteDoc,
 	onReflectToAgentsMd,
 	onAskNaiaOrganize,
@@ -241,6 +243,14 @@ export function AxDocsPanel({
 									onClick={() => void onConvertToWebPreview(selectedPath)}
 								>
 									웹페이지로 만들기
+								</button>
+								<button
+									type="button"
+									className="ax-btn"
+									data-testid="ax-doc-download-btn"
+									onClick={() => void onDownloadDoc(selectedPath)}
+								>
+									⬇ 다운로드
 								</button>
 								<button
 									type="button"
