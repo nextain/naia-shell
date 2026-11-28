@@ -90,7 +90,7 @@ describe("sw.js ax preview route (rv finding 1)", () => {
 			respondWith: respondWith404,
 		} as never);
 		await new Promise((resolve) => setTimeout(resolve, 10));
-		expect(responded?.status).toBe(404);
+		expect((responded as Response | undefined)?.status).toBe(404);
 	});
 
 	it("keeps a hostile lesson inside the wrapper string literal", async () => {
