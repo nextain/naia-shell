@@ -137,4 +137,129 @@ describe("preview-sw (lesson handoff to the service worker)", () => {
 		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
 		expect(isTauriPreviewHost()).toBe(true);
 	});
+
+	it("awaits serviceWorker.ready once and shares one deadline across handoff stages", async () => {
+		let readyReads = 0;
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				get ready() {
+					readyReads += 1;
+					return new Promise((resolve) => setTimeout(() => resolve({}), 30));
+				},
+				controller: null,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		const startedAt = Date.now();
+		const result = await putPreviewDocResult("tok-budget", "<h1>lesson</h1>", "web", {
+			readyTimeoutMs: 60,
+			roundtripMs: 60,
+		});
+		const elapsedMs = Date.now() - startedAt;
+		expect(readyReads).toBe(1);
+		expect(result).toEqual({ ok: false, reason: "no-controller" });
+		// Shared deadline: ready (30ms) + controller wait shares the 60ms budget
+		// rather than stacking ready + ready + controller + ack.
+		expect(elapsedMs).toBeLessThan(110);
+	});
+
+	it("closes MessageChannel ports on ack, timeout, and postMessage failure", async () => {
+		const created: Array<{
+			port1: {
+				onmessage: ((event: MessageEvent) => void) | null;
+				onmessageerror: (() => void) | null;
+				close: ReturnType<typeof vi.fn>;
+			};
+			port2: {
+				postMessage: (data: unknown) => void;
+				close: ReturnType<typeof vi.fn>;
+			};
+		}> = [];
+
+		class FakeMessageChannel {
+			port1 = {
+				onmessage: null as ((event: MessageEvent) => void) | null,
+				onmessageerror: null as (() => void) | null,
+				close: vi.fn(),
+			};
+			port2 = {
+				postMessage: (data: unknown) => {
+					this.port1.onmessage?.({ data } as MessageEvent);
+				},
+				close: vi.fn(),
+			};
+			constructor() {
+				created.push(this);
+			}
+		}
+
+		vi.stubGlobal("MessageChannel", FakeMessageChannel);
+
+		// 1) Successful ACK closes port1 and clears handler
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: Promise.resolve({}),
+				controller: {
+					postMessage: (_msg: unknown, transfer: unknown[]) => {
+						const port = (transfer as { postMessage: (m: unknown) => void }[])[0];
+						port.postMessage({ ok: true });
+					},
+				},
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		await expect(
+			putPreviewDocResult("tok-ok", "<h1>ok</h1>", "web", {
+				readyTimeoutMs: 50,
+				roundtripMs: 50,
+			}),
+		).resolves.toEqual({ ok: true });
+		expect(created[0].port1.close).toHaveBeenCalledTimes(1);
+		expect(created[0].port1.onmessage).toBeNull();
+
+		// 2) ACK timeout closes port1 and clears handler
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: Promise.resolve({}),
+				controller: {
+					postMessage: () => {},
+				},
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		await expect(
+			putPreviewDocResult("tok-timeout", "<h1>slow</h1>", "web", {
+				readyTimeoutMs: 50,
+				roundtripMs: 25,
+			}),
+		).resolves.toEqual({ ok: false, reason: "ack-timeout" });
+		expect(created[1].port1.close).toHaveBeenCalledTimes(1);
+		expect(created[1].port1.onmessage).toBeNull();
+
+		// 3) postMessage throw closes both port1 and port2
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: Promise.resolve({}),
+				controller: {
+					postMessage: () => {
+						throw new Error("worker dead");
+					},
+				},
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		await expect(
+			putPreviewDocResult("tok-throw", "<h1>err</h1>", "web", {
+				readyTimeoutMs: 50,
+				roundtripMs: 50,
+			}),
+		).resolves.toEqual({ ok: false, reason: "error" });
+		expect(created[2].port1.close).toHaveBeenCalledTimes(1);
+		expect(created[2].port2.close).toHaveBeenCalledTimes(1);
+		expect(created[2].port1.onmessage).toBeNull();
+	});
 });

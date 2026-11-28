@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -9,6 +9,7 @@ import {
 } from "../../../lib/app-registry";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
+import { AxVibePreviewPanel } from "../AxVibePreviewPanel";
 import { AX_VIBE_DIR, writeAxDoc } from "../ax-store";
 
 type PreviewHandoffStatus = { ok: boolean; reason?: string };
@@ -66,8 +67,10 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	afterEach(() => {
 		cleanup();
 		setWebFsForTests(null);
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
 	});
 
 	it("loads the preview from the SW route in web builds", async () => {
@@ -241,5 +244,399 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			expect(src).toMatch(/__ax_preview\/[A-Za-z0-9_-]+/);
 			expect(src).not.toBe(urlA);
 		});
+	});
+
+	it("shows unsupported error without mounting blob or srcdoc when SW API is missing in web mode", async () => {
+		vi.stubEnv("MODE", "web");
+		vi.stubGlobal("navigator", {});
+		previewSwMocks.shouldUseServiceWorkerPreview.mockReturnValue(false);
+		const createObjectURL = vi.fn(() => "blob:forbidden-web-fallback");
+		const origCreateObjectURL = URL.createObjectURL;
+		URL.createObjectURL = createObjectURL;
+		try {
+			render(
+				<AxVibePreviewPanel
+					files={[{ path: "work/vibe/a.html", name: "a.html", size: 10, scope: "vibe" as const, preview: "" }]}
+					selectedPath="work/vibe/a.html"
+					content="<h1>a</h1>"
+					dirty={false}
+					onSelectFile={() => {}}
+					onContentChange={() => {}}
+					onSave={async () => {}}
+					onCreateHtml={async () => {}}
+					onUploadFile={async () => {}}
+					onDownloadFile={async () => {}}
+					onDeleteFile={async () => {}}
+					onRequestEditWithNaia={() => {}}
+				/>,
+			);
+			expect(await screen.findByTestId("ax-preview-error")).toBeInTheDocument();
+			expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+			expect(createObjectURL).not.toHaveBeenCalled();
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+		}
+	});
+
+	it("shows unsupported error without mounting blob or srcdoc when crypto.randomUUID is missing in web mode", async () => {
+		vi.stubEnv("MODE", "web");
+		vi.stubGlobal("crypto", {});
+		const createObjectURL = vi.fn(() => "blob:forbidden-uuid-fallback");
+		const origCreateObjectURL = URL.createObjectURL;
+		URL.createObjectURL = createObjectURL;
+		try {
+			render(
+				<AxVibePreviewPanel
+					files={[{ path: "work/vibe/a.html", name: "a.html", size: 10, scope: "vibe" as const, preview: "" }]}
+					selectedPath="work/vibe/a.html"
+					content="<h1>a</h1>"
+					dirty={false}
+					onSelectFile={() => {}}
+					onContentChange={() => {}}
+					onSave={async () => {}}
+					onCreateHtml={async () => {}}
+					onUploadFile={async () => {}}
+					onDownloadFile={async () => {}}
+					onDeleteFile={async () => {}}
+					onRequestEditWithNaia={() => {}}
+				/>,
+			);
+			expect(await screen.findByTestId("ax-preview-error")).toBeInTheDocument();
+			expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+			expect(createObjectURL).not.toHaveBeenCalled();
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+		}
+	});
+
+	it("does not mount a fallback iframe while registration or handoff is pending", async () => {
+		let resolveHandoff!: (v: PreviewHandoffStatus) => void;
+		previewSwMocks.putPreviewDocResult.mockImplementation(
+			() =>
+				new Promise<PreviewHandoffStatus>((resolve) => {
+					resolveHandoff = resolve;
+				}),
+		);
+		const createObjectURL = vi.fn(() => "blob:should-not-use");
+		const origCreateObjectURL = URL.createObjectURL;
+		URL.createObjectURL = createObjectURL;
+		try {
+			render(
+				<AxVibePreviewPanel
+					files={[{ path: "work/vibe/wait.html", name: "wait.html", size: 10, scope: "vibe" as const, preview: "" }]}
+					selectedPath="work/vibe/wait.html"
+					content="<h1>wait</h1>"
+					dirty={false}
+					onSelectFile={() => {}}
+					onContentChange={() => {}}
+					onSave={async () => {}}
+					onCreateHtml={async () => {}}
+					onUploadFile={async () => {}}
+					onDownloadFile={async () => {}}
+					onDeleteFile={async () => {}}
+					onRequestEditWithNaia={() => {}}
+				/>,
+			);
+			expect(await screen.findByTestId("ax-preview-loading")).toBeInTheDocument();
+			expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+			expect(createObjectURL).not.toHaveBeenCalled();
+
+			await act(async () => {
+				resolveHandoff({ ok: true });
+			});
+			await waitFor(() => {
+				const iframe = screen.getByTestId("ax-vibe-iframe");
+				expect(iframe.getAttribute("src") ?? "").toMatch(/__ax_preview\//);
+			});
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+		}
+	});
+
+	it("distinguishes ACK from frame load completion, fails after bounded load timeouts, and recovers on reopen", async () => {
+		vi.useFakeTimers();
+		render(
+			<AxVibePreviewPanel
+				files={[{ path: "work/vibe/load.html", name: "load.html", size: 10, scope: "vibe" as const, preview: "" }]}
+				selectedPath="work/vibe/load.html"
+				content="<h1>load</h1>"
+				dirty={false}
+				onSelectFile={() => {}}
+				onContentChange={() => {}}
+				onSave={async () => {}}
+				onCreateHtml={async () => {}}
+				onUploadFile={async () => {}}
+				onDownloadFile={async () => {}}
+				onDeleteFile={async () => {}}
+				onRequestEditWithNaia={() => {}}
+			/>,
+		);
+
+		// Flush initial handoff ACK
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		const initialIframe = screen.getByTestId("ax-vibe-iframe");
+		expect(initialIframe).toHaveAttribute("data-preview-state", "loading-frame");
+		expect(screen.getByTestId("ax-preview-loading")).toBeInTheDocument();
+
+		// Never fire onLoad: 3 total attempts (initial + 2 auto-retries) should exhaust and fail
+		for (let i = 0; i < 3; i += 1) {
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(11_000);
+			});
+		}
+		expect(screen.getByTestId("ax-preview-error")).toBeInTheDocument();
+		expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+		expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(3);
+
+		// User clicks "다시 열기" -> recovery starts fresh
+		fireEvent.click(screen.getByRole("button", { name: "다시 열기" }));
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		const recoveredIframe = screen.getByTestId("ax-vibe-iframe");
+		expect(recoveredIframe).toHaveAttribute("data-preview-state", "loading-frame");
+		Object.defineProperty(recoveredIframe, "contentDocument", {
+			configurable: true,
+			value: { getElementById: (id: string) => (id === "lesson" ? {} : null) },
+		});
+		fireEvent.load(recoveredIframe);
+		expect(recoveredIframe).toHaveAttribute("data-preview-state", "ready");
+		expect(screen.queryByTestId("ax-preview-loading")).not.toBeInTheDocument();
+	});
+
+	it("retries on unreadable contentDocument (null) and resets retry count when user clicks reopen", async () => {
+		render(
+			<AxVibePreviewPanel
+				files={[{ path: "work/vibe/err.html", name: "err.html", size: 10, scope: "vibe" as const, preview: "" }]}
+				selectedPath="work/vibe/err.html"
+				content="<h1>err</h1>"
+				dirty={false}
+				onSelectFile={() => {}}
+				onContentChange={() => {}}
+				onSave={async () => {}}
+				onCreateHtml={async () => {}}
+				onUploadFile={async () => {}}
+				onDownloadFile={async () => {}}
+				onDeleteFile={async () => {}}
+				onRequestEditWithNaia={() => {}}
+			/>,
+		);
+
+		// 3 unreadable (contentDocument === null) loads -> retries 2 times then fails
+		for (let attempt = 1; attempt <= 3; attempt += 1) {
+			await waitFor(() => {
+				expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(attempt);
+				expect(screen.getByTestId("ax-vibe-iframe")).toBeInTheDocument();
+			});
+			const iframe = screen.getByTestId("ax-vibe-iframe");
+			Object.defineProperty(iframe, "contentDocument", {
+				configurable: true,
+				value: null,
+			});
+			fireEvent.load(iframe);
+		}
+
+		expect(await screen.findByTestId("ax-preview-error")).toBeInTheDocument();
+		expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+
+		// User clicks "다시 열기": retry counter must be reset so a single bad load still auto-retries
+		fireEvent.click(screen.getByRole("button", { name: "다시 열기" }));
+		await waitFor(() => {
+			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(4);
+			expect(screen.getByTestId("ax-vibe-iframe")).toBeInTheDocument();
+		});
+		const afterReopen = screen.getByTestId("ax-vibe-iframe");
+		Object.defineProperty(afterReopen, "contentDocument", {
+			configurable: true,
+			value: { getElementById: () => null },
+		});
+		fireEvent.load(afterReopen);
+
+		// Should auto-retry (5th call) instead of immediately failing
+		await waitFor(() => {
+			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalledTimes(5);
+			expect(screen.getByTestId("ax-vibe-iframe")).toBeInTheDocument();
+		});
+		const retriedIframe = screen.getByTestId("ax-vibe-iframe");
+		Object.defineProperty(retriedIframe, "contentDocument", {
+			configurable: true,
+			value: { getElementById: (id: string) => (id === "lesson" ? {} : null) },
+		});
+		fireEvent.load(retriedIframe);
+		expect(retriedIframe).toHaveAttribute("data-preview-state", "ready");
+	});
+
+	it("isolates stale handoff and load events and resets retry count on a new file request", async () => {
+		const pending: Array<(v: PreviewHandoffStatus) => void> = [];
+		previewSwMocks.putPreviewDocResult.mockImplementation(
+			() =>
+				new Promise<PreviewHandoffStatus>((resolve) => {
+					pending.push(resolve);
+				}),
+		);
+
+		const props = {
+			files: [
+				{ path: "work/vibe/a.html", name: "a.html", size: 10, scope: "vibe" as const, preview: "" },
+				{ path: "work/vibe/b.html", name: "b.html", size: 10, scope: "vibe" as const, preview: "" },
+			],
+			content: "<h1>a</h1>",
+			dirty: false,
+			onSelectFile: () => {},
+			onContentChange: () => {},
+			onSave: async () => {},
+			onCreateHtml: async () => {},
+			onUploadFile: async () => {},
+			onDownloadFile: async () => {},
+			onDeleteFile: async () => {},
+			onRequestEditWithNaia: () => {},
+		};
+
+		const { rerender } = render(
+			<AxVibePreviewPanel {...props} selectedPath="work/vibe/a.html" />,
+		);
+		await waitFor(() => expect(pending).toHaveLength(1));
+
+		// Resolve A, then fail A's frame load once (consuming 1 retry)
+		await act(async () => {
+			pending[0]({ ok: true });
+		});
+		const iframeA = await screen.findByTestId("ax-vibe-iframe");
+		Object.defineProperty(iframeA, "contentDocument", {
+			configurable: true,
+			value: { getElementById: () => null },
+		});
+		fireEvent.load(iframeA);
+		await waitFor(() => expect(pending).toHaveLength(2));
+
+		// Switch to B while A's retry handoff is still in flight
+		rerender(
+			<AxVibePreviewPanel
+				{...props}
+				selectedPath="work/vibe/b.html"
+				content="<h1>b</h1>"
+			/>,
+		);
+		await waitFor(() => expect(pending).toHaveLength(3));
+		// Old iframe URL must be cleared immediately while B is preparing
+		expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+
+		// Late ACK from A's stale retry must be ignored
+		await act(async () => {
+			pending[1]({ ok: true });
+		});
+		expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+
+		// Resolve B -> B mounts fresh and gets its own full retry budget
+		await act(async () => {
+			pending[2]({ ok: true });
+		});
+		const iframeB = await screen.findByTestId("ax-vibe-iframe");
+		Object.defineProperty(iframeB, "contentDocument", {
+			configurable: true,
+			value: { getElementById: (id: string) => (id === "lesson" ? {} : null) },
+		});
+		fireEvent.load(iframeB);
+		expect(iframeB).toHaveAttribute("data-preview-state", "ready");
+	});
+
+	it("preserves the split-mode editor during preparing, error, and unsupported states", async () => {
+		previewSwMocks.putPreviewDocResult.mockResolvedValue({
+			ok: false,
+			reason: "ack-timeout",
+		});
+		const onContentChange = vi.fn();
+		render(
+			<AxVibePreviewPanel
+				files={[{ path: "work/vibe/split.html", name: "split.html", size: 10, scope: "vibe" as const, preview: "" }]}
+				selectedPath="work/vibe/split.html"
+				content="<h1>split</h1>"
+				dirty={false}
+				onSelectFile={() => {}}
+				onContentChange={onContentChange}
+				onSave={async () => {}}
+				onCreateHtml={async () => {}}
+				onUploadFile={async () => {}}
+				onDownloadFile={async () => {}}
+				onDeleteFile={async () => {}}
+				onRequestEditWithNaia={() => {}}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "분할" }));
+		expect(await screen.findByTestId("ax-preview-error")).toBeInTheDocument();
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		expect(editor).toBeInTheDocument();
+		fireEvent.change(editor, { target: { value: "<h1>edited</h1>" } });
+		expect(onContentChange).toHaveBeenCalledWith("<h1>edited</h1>");
+	});
+
+	it("re-navigates after worker replacement and requires fresh lesson load before ready", async () => {
+		const changeFns: Array<() => void> = [];
+		previewSwMocks.onPreviewWorkerChange.mockImplementation(
+			(fn?: () => void) => {
+				if (fn) changeFns.push(fn);
+				return () => {};
+			},
+		);
+		let resolveSecond!: (v: PreviewHandoffStatus) => void;
+		previewSwMocks.putPreviewDocResult
+			.mockResolvedValueOnce({ ok: true })
+			.mockImplementationOnce(
+				() =>
+					new Promise<PreviewHandoffStatus>((resolve) => {
+						resolveSecond = resolve;
+					}),
+			);
+
+		render(
+			<AxVibePreviewPanel
+				files={[{ path: "work/vibe/swap2.html", name: "swap2.html", size: 10, scope: "vibe" as const, preview: "" }]}
+				selectedPath="work/vibe/swap2.html"
+				content="<h1>swap2</h1>"
+				dirty={false}
+				onSelectFile={() => {}}
+				onContentChange={() => {}}
+				onSave={async () => {}}
+				onCreateHtml={async () => {}}
+				onUploadFile={async () => {}}
+				onDownloadFile={async () => {}}
+				onDeleteFile={async () => {}}
+				onRequestEditWithNaia={() => {}}
+			/>,
+		);
+
+		const firstIframe = await screen.findByTestId("ax-vibe-iframe");
+		Object.defineProperty(firstIframe, "contentDocument", {
+			configurable: true,
+			value: { getElementById: (id: string) => (id === "lesson" ? {} : null) },
+		});
+		fireEvent.load(firstIframe);
+		expect(firstIframe).toHaveAttribute("data-preview-state", "ready");
+
+		// Simulate worker replacement: old frame must unmount while re-delivering
+		expect(changeFns.length).toBeGreaterThan(0);
+		await act(async () => {
+			for (const fn of changeFns) fn();
+		});
+		expect(await screen.findByTestId("ax-preview-loading")).toBeInTheDocument();
+		expect(screen.queryByTestId("ax-vibe-iframe")).not.toBeInTheDocument();
+
+		// Resolve second handoff -> new iframe mounts in loading-frame until onLoad
+		await act(async () => {
+			resolveSecond({ ok: true });
+		});
+		const secondIframe = await screen.findByTestId("ax-vibe-iframe");
+		expect(secondIframe).not.toBe(firstIframe);
+		expect(secondIframe).toHaveAttribute("data-preview-state", "loading-frame");
+		Object.defineProperty(secondIframe, "contentDocument", {
+			configurable: true,
+			value: { getElementById: (id: string) => (id === "lesson" ? {} : null) },
+		});
+		fireEvent.load(secondIframe);
+		expect(secondIframe).toHaveAttribute("data-preview-state", "ready");
 	});
 });
