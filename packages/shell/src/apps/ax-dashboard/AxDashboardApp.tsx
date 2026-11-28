@@ -109,6 +109,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	const notifiedKeysRef = useRef<Set<string>>(new Set());
 	const docDraftsRef = useRef(new Map<string, AxDocDraft>());
+	const loadedDocRef = useRef<{ path: string; content: string } | null>(null);
 	const selectedDocRef = useRef<string | null>(null);
 	const docRequestRef = useRef(0);
 	const refreshRequestRef = useRef(0);
@@ -167,11 +168,13 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			}
 			if (content === null) throw new Error("파일을 찾을 수 없습니다.");
 			if (isCurrent()) {
+				loadedDocRef.current = isBinaryAxFileName(path) ? null : { path, content };
 				setDocContent(content);
 				setDocError(null);
 			}
 		} catch (err) {
 			if (isCurrent()) {
+				loadedDocRef.current = null;
 				setDocContent("");
 				const label = isAxHwpFileName(path) ? "한글 파일 읽기 실패" : "문서 읽기 실패";
 				setDocError(`${label}: ${err instanceof Error ? err.message : String(err)}`);
@@ -184,6 +187,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const selectDoc = useCallback((path: string | null) => {
 		const draft = path === null ? undefined : docDraftsRef.current.get(path);
 		selectedDocRef.current = path;
+		loadedDocRef.current = null;
 		docRequestRef.current += 1;
 		setSelectedDocPath(path);
 		setDocContent(draft?.content ?? "");
@@ -394,7 +398,14 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		{ ok: true; content?: string } | { ok: false }
 	> => {
 		const draft = docDraftsRef.current.get(path);
-		if (!draft) return { ok: true };
+		if (!draft) {
+			// Pin the already-loaded Markdown revision for clean-state export/preview.
+			const content =
+				!isBinaryAxFileName(path) && loadedDocRef.current?.path === path
+					? loadedDocRef.current.content
+					: undefined;
+			return { ok: true, content };
+		}
 		Logger.debug("AxDashboardApp", "Saving document edit", { path });
 		try {
 			await writeAxDoc(path, draft.content);
@@ -407,7 +418,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		// Each edit creates a new draft, even when the same file is reopened.
 		if (docDraftsRef.current.get(path) === draft) {
 			docDraftsRef.current.delete(path);
-			if (selectedDocRef.current === path) setDocDirty(false);
+			if (selectedDocRef.current === path) {
+				loadedDocRef.current = isBinaryAxFileName(path)
+					? null
+					: { path, content: draft.content };
+				setDocDirty(false);
+			}
 		} else {
 			Logger.debug("AxDashboardApp", "Saved document edit was superseded", { path });
 		}
@@ -462,6 +478,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const handleDeleteDoc = async (path: string) => {
 		await deleteAxDoc(path);
 		docDraftsRef.current.delete(path);
+		if (loadedDocRef.current?.path === path) loadedDocRef.current = null;
 		if (selectedDocRef.current === path) selectDoc(null);
 		setNotice(`삭제 완료: ${path}`);
 		await refreshAll();
@@ -734,6 +751,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 						onContentChange={(val) => {
 							if (!selectedDocPath || isBinaryAxFileName(selectedDocPath)) return;
 							docRequestRef.current += 1;
+							if (loadedDocRef.current?.path === selectedDocPath) loadedDocRef.current = null;
 							docDraftsRef.current.set(selectedDocPath, { content: val });
 							setDocContent(val);
 							setDocDirty(true);
