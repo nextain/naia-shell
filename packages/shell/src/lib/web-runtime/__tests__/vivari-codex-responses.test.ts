@@ -5,7 +5,7 @@ const gateway = "https://gateway.example.test/";
 const token = "sample-student-credential";
 
 it("uses the host login and an independent public ID for each Responses round", async () => {
-	const fetchGateway = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+	const fetchGateway = vi.fn<typeof fetch>(async () => new Response(
 		"data: [DONE]\n\n",
 		{ headers: { "content-type": "text/event-stream" } },
 	));

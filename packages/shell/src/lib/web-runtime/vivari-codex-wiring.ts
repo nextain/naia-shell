@@ -10,7 +10,7 @@ import {
 	createVivariCodexEngine,
 	createVivariGuestExecutor,
 } from "./vivari-codex-engine";
-import { setVivariCodexBridge } from "./web-engine-select";
+import { getVivariCodexBridge, setVivariCodexBridge } from "./web-engine-select";
 import {
 	getWebAuthenticatedUserId,
 	WEB_REMOTE_KEY_STORAGE_KEY,
@@ -43,15 +43,22 @@ const VIVARI_CODEX_TURN_RECORD_LIMIT = 200;
 
 const vivariCodexTurnRecords: VivariCodexTurnRecord[] = [];
 
+function copyTurnRecord(record: VivariCodexTurnRecord): VivariCodexTurnRecord {
+	return {
+		...record,
+		...(record.gatewayRequestIds ? { gatewayRequestIds: [...record.gatewayRequestIds] } : {}),
+	};
+}
+
 export function recordVivariCodexTurn(record: VivariCodexTurnRecord): void {
-	vivariCodexTurnRecords.push({ ...record });
+	vivariCodexTurnRecords.push(copyTurnRecord(record));
 	while (vivariCodexTurnRecords.length > VIVARI_CODEX_TURN_RECORD_LIMIT) {
 		vivariCodexTurnRecords.shift();
 	}
 }
 
 export function listVivariCodexTurnRecords(): VivariCodexTurnRecord[] {
-	return vivariCodexTurnRecords.map((record) => ({ ...record }));
+	return vivariCodexTurnRecords.map(copyTurnRecord);
 }
 
 /** Unit tests only: drop all buffered turn records. */
@@ -85,7 +92,8 @@ export function installVivariCodexEngine(
 		engine,
 		dispose: () => {
 			unbind();
-			setVivariCodexBridge(null);
+			engine.dispose();
+			if (getVivariCodexBridge() === engine) setVivariCodexBridge(null);
 		},
 	};
 }

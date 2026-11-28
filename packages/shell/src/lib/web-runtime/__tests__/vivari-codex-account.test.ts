@@ -356,6 +356,13 @@ describe("shell-side account path for the guest codex turn", () => {
 			expect.objectContaining({ requestId: "revoked-turn", code: "vivari_codex_session_expired" }),
 		]);
 		expect(JSON.stringify(emitted)).not.toContain("test-account-key");
+		engine.sendLine(chatLine("still-expired"));
+		await flush();
+		expect(emitted.at(-1)).toMatchObject({
+			requestId: "still-expired",
+			code: "vivari_codex_session_expired",
+		});
+		expect(app.requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
 	});
 
 	it("rechecks the session before starting a turn when another tab logged out", async () => {

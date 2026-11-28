@@ -1,4 +1,5 @@
 import type { AgentBridge } from "./agent-bridge";
+import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
 
 export type VivariCodexOrigin = "wasm" | "test-double";
 
@@ -16,6 +17,7 @@ export interface CodexAppServerLike {
 	setEventHandler(handler: (event: CodexEvent) => void): void;
 	setSessionOptions(options: unknown): void;
 	set_code_executor(executor: (requestJson: string) => Promise<string>): void;
+	revokeSession?(): void;
 	free(): void;
 }
 
@@ -59,6 +61,7 @@ export interface VivariCodexTurnRecord {
 	origin: VivariCodexOrigin;
 	outcome: VivariCodexTurnOutcome;
 	usedCodeExecutor: boolean;
+	gatewayRequestIds?: readonly string[];
 	startedAt: number;
 	endedAt: number;
 }
@@ -66,6 +69,7 @@ export interface VivariCodexTurnRecord {
 export interface VivariCodexEngine extends AgentBridge {
 	handleAuthChanged(): void;
 	activeRequestIds(): string[];
+	dispose(): void;
 }
 
 export interface VivariCodexEngineDeps {
@@ -91,6 +95,7 @@ interface ActiveTurn {
 	cancelled: boolean;
 	startedAt: number;
 	usedCodeExecutor: boolean;
+	gatewayRequestIds: Set<string>;
 }
 
 function textOfContent(content: unknown): string {
@@ -140,6 +145,8 @@ export function createVivariCodexEngine(
 	let threadId: string | null = null;
 	let expiryTimer: unknown = null;
 	let active: ActiveTurn | null = null;
+	let disposed = false;
+	let expiredToken: string | null = null;
 
 	function accountOf(session: VivariLoginSession): string | null {
 		return typeof session.accountId === "string" && session.accountId
@@ -162,6 +169,9 @@ export function createVivariCodexEngine(
 			origin: deps.origin,
 			outcome,
 			usedCodeExecutor: turn.usedCodeExecutor,
+			...(turn.gatewayRequestIds.size > 0
+				? { gatewayRequestIds: [...turn.gatewayRequestIds] }
+				: {}),
 			startedAt: turn.startedAt,
 			endedAt: now(),
 		});
@@ -216,6 +226,7 @@ export function createVivariCodexEngine(
 		vivari_codex_session_expired: "session-expired",
 		vivari_codex_logged_out: "logged-out",
 		vivari_codex_session_changed: "session-changed",
+		vivari_codex_interrupted: "interrupted",
 	};
 
 	function teardown(code: string, message: string): void {
@@ -227,6 +238,7 @@ export function createVivariCodexEngine(
 		serverToken = null;
 		sessionAccountId = null;
 		threadId = null;
+		target?.revokeSession?.();
 		if (turn) {
 			turn.cancelled = true;
 			emitError(turn.requestId, code, message);
@@ -239,6 +251,10 @@ export function createVivariCodexEngine(
 				// already freed
 			}
 		};
+		if (target.revokeSession) {
+			dispose();
+			return;
+		}
 		void interrupt(target, turn?.threadId ?? null, turn?.turnId ?? null).then(
 			dispose,
 		);
@@ -249,6 +265,22 @@ export function createVivariCodexEngine(
 		if (owner !== server || !turn || turn.cancelled) return;
 		const params = event.params ?? {};
 		if (turn.threadId && params.threadId && params.threadId !== turn.threadId) {
+			return;
+		}
+		if (event.method === "guest/gatewayUnauthorized") {
+			expiredToken = serverToken;
+			teardown("vivari_codex_session_expired", "Login session expired; Codex engine stopped");
+			return;
+		}
+		if (event.method === "guest/gatewayRequest") {
+			const { requestId } = params;
+			if (typeof requestId === "string" && VIVARI_GATEWAY_REQUEST_ID.test(requestId)) {
+				turn.gatewayRequestIds.add(requestId);
+			}
+			return;
+		}
+		if (event.method === "guest/workspaceUsed") {
+			turn.usedCodeExecutor = true;
 			return;
 		}
 		if (event.method === "item/agentMessage/delta") {
@@ -398,12 +430,13 @@ export function createVivariCodexEngine(
 	}
 
 	function startChat(requestId: string, messages: unknown): void {
+		const session = deps.getSession();
+		reconcileSession(session);
 		if (active) {
 			recordDirect(requestId, "busy-rejected");
 			emitError(requestId, "vivari_codex_busy", "A Codex turn is running");
 			return;
 		}
-		const session = deps.getSession();
 		if (!session) {
 			recordDirect(requestId, "login-required");
 			emitError(
@@ -413,7 +446,10 @@ export function createVivariCodexEngine(
 			);
 			return;
 		}
-		if (typeof session.expiresAt === "number" && session.expiresAt <= now()) {
+		if (
+			session.token === expiredToken ||
+			(typeof session.expiresAt === "number" && session.expiresAt <= now())
+		) {
 			recordDirect(requestId, "session-expired");
 			emitError(
 				requestId,
@@ -447,6 +483,7 @@ export function createVivariCodexEngine(
 			cancelled: false,
 			startedAt: now(),
 			usedCodeExecutor: false,
+			gatewayRequestIds: new Set(),
 		};
 		active = turn;
 		void runTurn(turn, target, text);
@@ -455,13 +492,30 @@ export function createVivariCodexEngine(
 	function cancel(requestId: string): void {
 		const turn = active;
 		if (!turn || turn.requestId !== requestId) return;
+		if (server?.revokeSession) {
+			teardown("vivari_codex_interrupted", "Codex turn interrupted");
+			return;
+		}
 		turn.cancelled = true;
 		settleActive("interrupted");
 		if (server) void interrupt(server, turn.threadId, turn.turnId);
 	}
 
+	function reconcileSession(session: VivariLoginSession | null): void {
+		if (expiredToken !== null && session?.token !== expiredToken) expiredToken = null;
+		if (!server) return;
+		if (!session) {
+			teardown("vivari_codex_logged_out", "Logged out; Codex engine stopped");
+		} else if (session.token !== serverToken || accountOf(session) !== sessionAccountId) {
+			teardown("vivari_codex_session_changed", "Login session changed; Codex engine stopped");
+		} else if (typeof session.expiresAt === "number" && session.expiresAt <= now()) {
+			teardown("vivari_codex_session_expired", "Login session expired; Codex engine stopped");
+		}
+	}
+
 	return {
 		sendLine(line: string): void {
+			if (disposed) return;
 			let parsed: { type?: unknown; requestId?: unknown; messages?: unknown };
 			try {
 				parsed = JSON.parse(line);
@@ -477,25 +531,15 @@ export function createVivariCodexEngine(
 			}
 		},
 		handleAuthChanged(): void {
-			if (!server) return;
-			const session = deps.getSession();
-			if (!session) {
-				teardown(
-					"vivari_codex_logged_out",
-					"Logged out; Codex engine stopped",
-				);
-			} else if (
-				session.token !== serverToken ||
-				accountOf(session) !== sessionAccountId
-			) {
-				teardown(
-					"vivari_codex_session_changed",
-					"Login session changed; Codex engine stopped",
-				);
-			}
+			reconcileSession(deps.getSession());
 		},
 		activeRequestIds(): string[] {
 			return active ? [active.requestId] : [];
+		},
+		dispose(): void {
+			disposed = true;
+			expiredToken = null;
+			teardown("vivari_codex_interrupted", "Codex engine removed");
 		},
 	};
 }
@@ -509,7 +553,11 @@ export function bindVivariCodexAuthLifecycle(
 ): () => void {
 	const listener = () => engine.handleAuthChanged();
 	target.addEventListener("naia-web-auth-changed", listener);
-	return () => target.removeEventListener("naia-web-auth-changed", listener);
+	target.addEventListener("storage", listener);
+	return () => {
+		target.removeEventListener("naia-web-auth-changed", listener);
+		target.removeEventListener("storage", listener);
+	};
 }
 
 let scratchCounter = 0;
