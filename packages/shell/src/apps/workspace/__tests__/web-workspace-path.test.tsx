@@ -89,7 +89,10 @@ describe("web workspace path", () => {
 			locks: { request: async (_name: string, task: () => unknown) => task() },
 		});
 		setWebAdkStatus({ phase: "ready" });
-		return { failWrite: () => { failWrite = true; } };
+		return {
+			failWrite: () => { failWrite = true; },
+			allowWrite: () => { failWrite = false; },
+		};
 	}
 
 	it("stores the imported file under the displayed work folder and preserves a same-name file", async () => {
@@ -113,6 +116,57 @@ describe("web workspace path", () => {
 		expect(await screen.findByRole("button", { name: /회의 \(2\)\.txt/ })).toBeVisible();
 		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의.txt")).toBe(original);
 		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의 (2).txt")).toBe(incoming);
+	});
+
+	it("saves a typed next step in the selected work folder and preserves present files after a retry", async () => {
+		await setLocale("en");
+		const before = new File(["Previous step"], "STEP-MEMO.md");
+		const first = new File(["An earlier next step"], "NEXT-STEP.md");
+		const files = new Map([[before.name, before], [first.name, first]]);
+		const storage = installImportStorage(files);
+		render(<WebWorkspace />);
+
+		const writeNote = screen.getByRole("button", { name: "Write next step" });
+		expect(writeNote).toBeDisabled();
+		const choose = screen.getByRole("button", { name: "Choose work folder" });
+		await waitFor(() => expect(choose).toBeEnabled());
+		fireEvent.click(choose);
+		await waitFor(() => expect(writeNote).toBeEnabled());
+
+		fireEvent.click(writeNote);
+		const draft = screen.getByRole("textbox", { name: "Note text" });
+		const save = screen.getByRole("button", { name: "Save note" });
+		expect(save).toBeDisabled();
+		fireEvent.change(draft, { target: { value: "Unsaved draft" } });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
+		expect([...files.values()]).toEqual([before, first]);
+
+		fireEvent.click(writeNote);
+		const nextStep = "다음 단계: 점검표 작성\nNext step: write the checklist";
+		fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), {
+			target: { value: nextStep },
+		});
+		storage.failWrite();
+		fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+		expect(await screen.findByRole("alert")).toHaveTextContent("not enough browser storage");
+		expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(nextStep);
+		expect([...files.values()]).toEqual([before, first]);
+
+		storage.allowWrite();
+		fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+		expect(await screen.findByText("Saved in this browser at work/NEXT-STEP (2).md.")).toBeVisible();
+		expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
+		expect(files.get(before.name)).toBe(before);
+		expect(files.get(first.name)).toBe(first);
+		const saved = await getWebWorkspaceFile("opfs://naia-adk/work/NEXT-STEP (2).md");
+		const reader = new FileReader();
+		const text = new Promise((resolve, reject) => {
+			reader.onload = () => resolve(reader.result);
+			reader.onerror = () => reject(reader.error);
+		});
+		reader.readAsText(saved);
+		await expect(text).resolves.toBe(nextStep);
 	});
 
 	it("keeps existing data after a failed work-folder write and blocks other destinations", async () => {

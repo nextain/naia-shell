@@ -3308,6 +3308,16 @@ Verification: `packages/shell/e2e/web-runtime-boot.spec.ts` exercises a clean we
 | NVA 아바타 연동 | `naia-settings/nva-files`에 올린 `.nva`가 `listNaiaAssets("nva-files")`와 설정 목록에 나타나고 `VideoAvatarCanvas`가 네트워크 요청 없이 OPFS ZIP에서 재생 | `web-nva-archive.test.ts`, `VideoAvatarCanvas.test.tsx` R17 |
 | 오류·충돌·브라우저 호환 | 기존 파일 보존, `move()` 미지원 브라우저 쓰기 폴백 및 용량 부족 시 반쪽 파일 제거, 깨진 `.nva` 오류 표시 | `web-workspace-path.test.tsx`, `web-nva-archive.test.ts`, `VideoAvatarCanvas.test.tsx` R17 |
 
+## UC-WEB-WORKSPACE-RESUME. 웹 탐색기에서 다음 작업 단계 기록하기 (D5 12)
+
+일반 웹판에서 사용자가 작업 폴더를 선택해 이전 메모를 가져와 읽고, 같은 폴더에 다음 단계 메모를 직접 입력해 저장합니다. 새 메모는 브라우저에 마크다운 파일로 추가됩니다. 새로고침 뒤 같은 폴더에서 두 메모를 다시 엽니다.
+
+| 상태 | 판정 | 시험 |
+|---|---|---|
+| 기본·빈 폴더·권한 | 작업 폴더를 선택하면 작성 버튼이 활성화됩니다. 하네스 문서와 이전 파일의 읽기 전용 정책을 보존합니다. | `web-workspace-path.test.tsx`, Chromium D5 12 |
+| 진행·성공·좁은 화면 | 키보드로 다음 내용을 입력하고 저장 위치와 이름을 확인합니다. 같은 폴더에서 한·영 본문을 다시 열 수 있습니다. | `web-workspace-path.test.tsx`, Chromium D5 12 |
+| 오류·취소 | 빈 본문을 저장할 수 없습니다. 취소는 파일을 만들지 않으며, 저장 실패는 입력을 보존합니다. 동명 메모는 접미 번호로 구별합니다. | `web-workspace-path.test.tsx`, `web-workspace-files.test.ts` |
+
 ## UC-WEB-A-R8. 웹판 상단 막대에서 음악 플레이어 오른쪽에 설정 두기
 
 웹판(브라우저 실행) 사용자가 상단 막대를 봅니다. 왼쪽부터 앱 탭, WebGPU 준비 상태, 공개 하네스, 캐릭터 카드 바로가기, 크레딧, 음악(유튜브) 플레이어와 설정이 보입니다. 데스크톱 앱과 시연판은 음악 플레이어 뒤에 설정 단추가 옵니다.
