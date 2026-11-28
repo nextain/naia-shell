@@ -167,6 +167,13 @@ describe("ax-hwp hwp5/hwpx reading path", () => {
 		expect(extractAxHwpDocument(noop.bytes).tables[0]).toEqual(expectedRows("07"));
 	});
 
+	it("reads literal range signs in approved Markdown cells", () => {
+		const approved = fixtureText("career-notice-original.md")
+			.replace("중학생", "12\\~18명, 19\\~24명");
+		const filled = fillAxHwpxFromMarkdown(fixture("career-notice-original.hwpx"), approved);
+		expect(extractAxHwpDocument(filled.bytes).tables[0][1][1]).toBe("12~18명, 19~24명");
+	});
+
 	it("rejects an invalid HWPX package and incomplete approved field mappings", () => {
 		const template = fixture("career-notice-original.hwpx");
 		const approved = fixtureText("career-notice-review-copy.md");
