@@ -1,3 +1,5 @@
+import { webGatewayBaseUrl } from "../../../web-worker/gateway-url";
+
 export const VIVARI_GATEWAY_REQUEST_ID =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -140,5 +142,3 @@ export function dispatchVivariCodexResponses({ post, send }: ResponsesDispatchOp
 		return true;
 	};
 }
-import { webGatewayBaseUrl } from "../../../web-worker/gateway-url";
-
