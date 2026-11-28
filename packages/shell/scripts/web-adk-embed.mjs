@@ -24,8 +24,24 @@ export function resolveEmbedPaths(adkRepo) {
 	};
 }
 
-/** Compile embed.css with the ADK's own `@tailwindcss/postcss` (Tailwind v4, no preflight). */
-export async function compileEmbedCss(paths) {
+/** Hoist `@layer` blocks so utilities are not demoted below a host's unlayered CSS. */
+export function unlayerPlugin() {
+	return {
+		postcssPlugin: "ax-embed-unlayer",
+		Once(root) {
+			root.walkAtRules("layer", (rule) => {
+				if (rule.nodes?.length) rule.replaceWith(rule.nodes);
+				else rule.remove();
+			});
+		},
+	};
+}
+
+/**
+ * Compile embed.css with the ADK's own `@tailwindcss/postcss` (Tailwind v4, no preflight).
+ * `extraSources` are host files whose class names (host slot UI) must also be generated.
+ */
+export async function compileEmbedCss(paths, extraSources = []) {
 	if (!existsSync(paths.css)) {
 		throw new Error(`[ax-embed] missing ${paths.css}; set NAIA_WEB_ADK_REPO to a checkout with the embed shell`);
 	}
@@ -40,7 +56,11 @@ export async function compileEmbedCss(paths) {
 	} catch {
 		postcss = viaTailwind("postcss");
 	}
-	const result = await postcss([tailwind()]).process(readFileSync(paths.css, "utf8"), {
+	const input = [
+		readFileSync(paths.css, "utf8"),
+		...extraSources.map((source) => `@source ${JSON.stringify(source)};`),
+	].join("\n");
+	const result = await postcss([tailwind(), unlayerPlugin()]).process(input, {
 		from: paths.css,
 	});
 	return result.css;

@@ -80,7 +80,7 @@ function kioskPrivateSlidesPlugin(mode: string, command: string): Plugin {
 // `@naia-adk/dashboard/embed` (from NAIA_WEB_ADK_REPO) is the single source of the AX dashboard UI. Its
 // scoped (.ax-embed, no preflight) Tailwind v4 CSS is compiled at build time and
 // exposed as a string module so only the lazy AxDashboardApp chunk carries it.
-function axEmbedCssPlugin(embedPaths: unknown): Plugin {
+function axEmbedCssPlugin(embedPaths: unknown, hostSources: string[]): Plugin {
 	const resolvedId = `\0${EMBED_CSS_VIRTUAL_ID}`;
 	let compiled: Promise<string> | null = null;
 	return {
@@ -90,7 +90,7 @@ function axEmbedCssPlugin(embedPaths: unknown): Plugin {
 		},
 		async load(id: string) {
 			if (id !== resolvedId) return;
-			compiled ??= compileEmbedCss(embedPaths as never);
+			compiled ??= compileEmbedCss(embedPaths as never, hostSources);
 			return `export default ${JSON.stringify(await compiled)};`;
 		},
 	};
@@ -327,7 +327,7 @@ export default defineConfig(async ({ mode, command }) => {
 			react(),
 			...(command === "build" && !isWeb ? [desktopPublicAssetsPlugin()] : []),
 			virtualAgentWorkerPlugin(mode),
-			axEmbedCssPlugin(embedPaths),
+			axEmbedCssPlugin(embedPaths, [path.resolve(__dirname, "src/apps/ax-dashboard/*.tsx")]),
 			kioskPrivateSlidesPlugin(mode, command),
 			...(isWeb ? [
 				webCspPlugin(),
