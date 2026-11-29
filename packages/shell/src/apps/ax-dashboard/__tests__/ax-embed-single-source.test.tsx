@@ -86,7 +86,7 @@ describe("OPFS AxDashboardAdapter", () => {
 
 	it("docs: allows files directly under work/ while rejecting traversal and ax/decisions.json", async () => {
 		const a = createOpfsEmbedAdapter({ fs });
-		await fs.writeText("naia-adk/work/root-notice.md", "# Root Notice\n본문");
+		await fs.writeBytes("naia-adk/work/root-notice.md", "# Root Notice\n본문");
 		expect(await a.docs.readDoc("work/root-notice.md")).toBe("# Root Notice\n본문");
 		await expect(a.docs.readDoc("work/docs/../../ax/decisions.json")).rejects.toThrow();
 		await expect(a.docs.readDoc("../escape.md")).rejects.toThrow();
@@ -196,7 +196,8 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		expect(container.querySelector(".ax-embed")).not.toBeNull();
 		for (const id of ["docs", "work", "schedule", "decisions"]) expect(screen.getByTestId(`embed-tab-${id}`)).toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
-		await waitFor(() => expect(screen.queryByText("APPROVE-LIVE0001")).toBeNull());
+		await waitFor(() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument());
+		expect(screen.queryByText("APPROVE-LIVE0001")).toBeNull();
 		await appendAxDecision({ id: "d-live", code: "APPROVE-LIVE0001", toolName: "write", target: "t", payloadHash: "h", verdict: "approved", decidedAt: "2026-12-03T00:00:00Z" });
 		await waitFor(() => expect(screen.getByText(/APPROVE-LIVE0001/)).toBeInTheDocument());
 	});
@@ -204,8 +205,8 @@ describe("AxDashboardApp (single-source embed host)", () => {
 	it("opens an OPFS html doc in AxVibePreviewPanel via onOpenHtmlPreview", async () => {
 		await writeAxDoc("work/docs/page.html", "<html><head></head><body>hi</body></html>");
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => expect(screen.getByText("page.html")).toBeInTheDocument());
-		fireEvent.click(screen.getByText("page.html"));
+		await waitFor(() => expect(screen.getByTestId("embed-doc-work/docs/page.html")).toBeInTheDocument());
+		fireEvent.click(screen.getByTestId("embed-doc-work/docs/page.html"));
 		await waitFor(() => expect(screen.getByTestId("embed-open-preview")).toBeInTheDocument());
 		fireEvent.click(screen.getByTestId("embed-open-preview"));
 		await waitFor(() => expect(screen.getByTestId("ax-vibe-preview-host")).toBeInTheDocument());
@@ -214,12 +215,12 @@ describe("AxDashboardApp (single-source embed host)", () => {
 	it("clicking 목록으로 (embed-doc-back) clears the open doc and returns to the doc list", async () => {
 		await writeAxDoc("work/docs/memo.md", "# 메모\n본문");
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => expect(screen.getByText("memo.md")).toBeInTheDocument());
-		fireEvent.click(screen.getByText("memo.md"));
+		await waitFor(() => expect(screen.getByTestId("embed-doc-work/docs/memo.md")).toBeInTheDocument());
+		fireEvent.click(screen.getByTestId("embed-doc-work/docs/memo.md"));
 		await waitFor(() => expect(screen.getByTestId("embed-doc-back")).toBeInTheDocument());
 		fireEvent.click(screen.getByTestId("embed-doc-back"));
 		await waitFor(() => expect(screen.queryByTestId("embed-doc-back")).toBeNull());
-		await waitFor(() => expect(screen.getByText("memo.md")).toBeInTheDocument());
+		await waitFor(() => expect(screen.getByTestId("embed-doc-work/docs/memo.md")).toBeInTheDocument());
 		expect(screen.getByTestId("embed-tab-docs")).toBeInTheDocument();
 	});
 

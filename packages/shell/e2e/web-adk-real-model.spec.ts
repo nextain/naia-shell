@@ -7,7 +7,7 @@ test.skip(
 	"Real model test only runs when NAIA_E2E_WEB_REALMODEL=1",
 );
 
-const EXPECTED_COMMIT = "28edfb8e808747f686fe80f3950ffee4dac44477";
+const EXPECTED_COMMIT = "c65260eb996eb6ff603690d9a0336d1af5e28336";
 const EXPECTED_AGENTS_SHA = "29350557ec7bef5b9f67ad4ddc26a06a8d6e2de0";
 const EXPECTED_CLAUDE_SHA = "43c994c2d3617f947bcb5adf1933e21dabe46bb5";
 

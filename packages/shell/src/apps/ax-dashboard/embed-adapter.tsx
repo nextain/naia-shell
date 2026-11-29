@@ -10,6 +10,7 @@ import type { NaiaContextBridge } from "../../lib/app-registry";
 import type { WebFs } from "../../lib/web-runtime/web-fs";
 import { emitWebEvent } from "../../lib/web-runtime/event-bus";
 import { AxDocClassroomActions } from "./AxDocExtra";
+import { downloadAxFile } from "./ax-download";
 import {
 	addDocNote,
 	appendDecisionRecord,
@@ -20,16 +21,16 @@ import {
 } from "./ax-opfs-adapter";
 import {
 	AX_PROMPT_REQUEST_EVENT,
+	AX_WORK_DIR,
 	type AxScheduleItem,
 	deleteScheduleItem,
 	listAxFiles,
 	listScheduleItems,
 	readAxDoc,
+	uploadAxFile,
 	upsertScheduleItem,
 	validateAxRelativePath,
 	writeAxDoc,
-	AX_DOCS_DIR,
-	AX_VIBE_DIR,
 } from "./ax-store";
 import type { LedgerCardItem } from "./work/work-ledger-view";
 
@@ -94,7 +95,7 @@ const toEmbedDecision = (d: Awaited<ReturnType<typeof listDecisionRecords>>[numb
 export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashboardAdapter {
 	const { fs } = deps;
 	const guarded = (path: string): string =>
-		validateAxRelativePath(path, { allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR] });
+		validateAxRelativePath(path, { allowedPrefixes: [AX_WORK_DIR] });
 	const prompt = (text: string) => emitAxPromptRequest(text);
 
 	return {
@@ -115,6 +116,15 @@ export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashb
 			},
 			async addNote(path, note) {
 				await addDocNote(guarded(path), { text: note }, fs);
+			},
+			async onUploadFile(files) {
+				for (const file of Array.from(files)) {
+					const bytes = new Uint8Array(await file.arrayBuffer());
+					await uploadAxFile(file.name, bytes, "docs", undefined, fs);
+				}
+			},
+			async onDownloadDoc(path) {
+				await downloadAxFile(guarded(path), fs);
 			},
 		},
 		work: {

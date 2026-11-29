@@ -22,6 +22,9 @@ import { createOpfsEmbedAdapter, emitAxPromptRequest } from "./embed-adapter";
 
 const STYLE_ID = "ax-embed-css";
 const SCOPE_TO_TAB: Record<string, EmbedTabId | undefined> = {
+	docs: "docs",
+	vibe: "docs",
+	notes: "docs",
 	decisions: "decisions",
 	work: "work",
 	schedule: "schedule",
