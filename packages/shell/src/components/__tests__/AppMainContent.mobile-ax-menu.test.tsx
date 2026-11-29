@@ -120,7 +120,9 @@ describe("AppMainContent mobile menu AX Dashboard entry", () => {
 		const trigger = screen.getByRole("button", { name: "Menu" });
 		fireEvent.click(trigger);
 
-		const axBtn = screen.getByTestId("web-ax-dashboard-mobile-btn");
+		const axBtn = screen.getByTestId(
+			"web-ax-dashboard-mobile-btn",
+		) as HTMLButtonElement;
 		expect(axBtn.textContent).toContain("📋");
 		expect(axBtn.textContent).toContain("AX 대시보드");
 
