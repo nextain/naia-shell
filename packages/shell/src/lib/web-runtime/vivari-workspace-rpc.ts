@@ -35,7 +35,6 @@ const AX_TOOL_NAME_SET = new Set<string>(AX_TOOL_NAMES);
 const AX_WRITE_TOOLS = new Set<string>([
 	"skill_ax_doc_write",
 	"skill_ax_hwpx_fill",
-	"skill_ax_hwpx_save",
 	"skill_ax_schedule_upsert",
 	"skill_ax_schedule_complete",
 ]);
@@ -209,8 +208,11 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				return { facts: await searchWebMemoryFacts(rec.query, limit, fs) };
 			}
 			case "memory_save": {
-				if (typeof rec.content !== "string" || !rec.content.trim()) {
+				if (typeof rec.content !== "string") {
 					throw new Error(INVALID_REQUEST);
+				}
+				if (!rec.content.trim()) {
+					throw new Error("memory_fact_empty");
 				}
 				const category =
 					typeof rec.category === "string" ? rec.category : undefined;
@@ -341,7 +343,10 @@ export function createVivariWorkspaceDispatcher(deps: WorkspaceDeps = {}) {
 				? "vivari_mount_denied"
 				: message === INVALID_REQUEST ||
 						message === FILE_TOO_LARGE ||
-						message === WRITE_DENIED
+						message === WRITE_DENIED ||
+						message === "memory_fact_empty" ||
+						message === "memory_fact_too_large" ||
+						message === "invalid_kb_scope"
 					? message
 					: "vivari_workspace_io_failed";
 			return { method: "guest/workspaceResult", params: { id, error: code } };

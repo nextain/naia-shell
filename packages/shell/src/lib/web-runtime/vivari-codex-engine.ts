@@ -1342,8 +1342,8 @@ export async function runVivariTerminalCommand(
 
 		const hasShellOperator = SHELL_OPERATOR_RE.test(trimmed);
 
-		// Fast builtin `write` when no shell operators are present
-		if (cmd === "write" && !hasShellOperator) {
+		// Fast builtin `write` always writes directly to OPFS (HTML/JSON text may contain > or &)
+		if (cmd === "write") {
 			const nextSpace = rest.indexOf(" ");
 			if (!rest || nextSpace === -1) {
 				return { output: "Usage: write <path> <text>", isError: true };
@@ -1353,6 +1353,50 @@ export async function runVivariTerminalCommand(
 			const target = resolveTerminalGuestPath(rawTarget, cwd);
 			await mountHost.write(target, text);
 			return { output: `Wrote ${text.length} bytes to ${target}` };
+		}
+
+		// Fast builtin `cd` for simple workspace paths without booting Vivari VM
+		if (cmd === "cd" && !hasShellOperator) {
+			if (!rest || rest === "~" || rest === "/workspace" || rest === "/workspace/") {
+				return { output: "", cwd: "/workspace" };
+			}
+			const resolved = normalizeTerminalWorkspacePath(rest, cwd);
+			if (resolved.ok) {
+				const target = resolved.path;
+				if (
+					target === "/workspace" ||
+					VIVARI_MOUNTS.some((m) => m.guest === target)
+				) {
+					return { output: "", cwd: target };
+				}
+				let hostPath: string;
+				try {
+					hostPath = resolveVivariMountPath(target);
+				} catch {
+					return {
+						output: `cd: ${target}: No such directory`,
+						isError: true,
+					};
+				}
+				const exists = await fs.exists(hostPath);
+				if (!exists) {
+					return {
+						output: `cd: ${target}: No such directory`,
+						isError: true,
+					};
+				}
+				const fileContent = await fs.readText(hostPath);
+				if (fileContent !== null) {
+					return {
+						output: `cd: ${target}: Not a directory`,
+						isError: true,
+					};
+				}
+				return { output: "", cwd: target };
+			}
+			if (!deps?.guest?.execShell) {
+				return { output: `cd: ${resolved.error}`, isError: true };
+			}
 		}
 
 		// Full Vivari Linux VM shell delegation when guest.execShell is available
@@ -1379,44 +1423,11 @@ export async function runVivariTerminalCommand(
 		}
 
 		if (cmd === "cd") {
-			if (!rest || rest === "~" || rest === "/workspace" || rest === "/workspace/") {
-				return { output: "", cwd: "/workspace" };
-			}
 			const resolved = normalizeTerminalWorkspacePath(rest, cwd);
 			if (!resolved.ok) {
 				return { output: `cd: ${resolved.error}`, isError: true };
 			}
-			const target = resolved.path;
-			if (
-				target === "/workspace" ||
-				VIVARI_MOUNTS.some((m) => m.guest === target)
-			) {
-				return { output: "", cwd: target };
-			}
-			let hostPath: string;
-			try {
-				hostPath = resolveVivariMountPath(target);
-			} catch {
-				return {
-					output: `cd: ${target}: No such directory`,
-					isError: true,
-				};
-			}
-			const exists = await fs.exists(hostPath);
-			if (!exists) {
-				return {
-					output: `cd: ${target}: No such directory`,
-					isError: true,
-				};
-			}
-			const fileContent = await fs.readText(hostPath);
-			if (fileContent !== null) {
-				return {
-					output: `cd: ${target}: Not a directory`,
-					isError: true,
-				};
-			}
-			return { output: "", cwd: target };
+			return { output: "", cwd: resolved.path };
 		}
 
 		if (cmd === "ls") {
@@ -1436,18 +1447,6 @@ export async function runVivariTerminalCommand(
 				return { output: `cat: ${target}: No such file`, isError: true };
 			}
 			return { output: content };
-		}
-
-		if (cmd === "write") {
-			const nextSpace = rest.indexOf(" ");
-			if (!rest || nextSpace === -1) {
-				return { output: "Usage: write <path> <text>", isError: true };
-			}
-			const rawTarget = rest.slice(0, nextSpace);
-			const text = rest.slice(nextSpace + 1);
-			const target = resolveTerminalGuestPath(rawTarget, cwd);
-			await mountHost.write(target, text);
-			return { output: `Wrote ${text.length} bytes to ${target}` };
 		}
 
 		if (cmd === "node") {

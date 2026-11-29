@@ -21,6 +21,22 @@ export interface SaveWebMemoryFactInput {
 
 let factSeq = 0;
 
+const memoryStoreLocks = new WeakMap<WebFs, Promise<unknown>>();
+
+function withMemoryStoreLock<T>(
+	webFs: WebFs,
+	job: () => Promise<T>,
+): Promise<T> {
+	const previous = memoryStoreLocks.get(webFs) ?? Promise.resolve();
+	const next = previous.catch(() => undefined).then(job);
+	const settled = next.then(
+		() => undefined,
+		() => undefined,
+	);
+	memoryStoreLocks.set(webFs, settled);
+	return next;
+}
+
 function generateFactId(): string {
 	factSeq += 1;
 	const rand = Math.random().toString(36).slice(2, 10);
@@ -118,10 +134,13 @@ export async function saveWebMemoryFact(
 		createdAt: nowIso,
 		updatedAt: nowIso,
 	};
-	const existing = await readFacts(fs);
-	existing.push(fact);
-	await writeFacts(existing, fs);
-	return fact;
+	const webFs = fs ?? getWebFs();
+	return withMemoryStoreLock(webFs, async () => {
+		const existing = await readFacts(webFs);
+		existing.push(fact);
+		await writeFacts(existing, webFs);
+		return fact;
+	});
 }
 
 export async function searchWebMemoryFacts(
@@ -163,11 +182,14 @@ export async function deleteWebMemoryFact(
 ): Promise<boolean> {
 	const target = typeof id === "string" ? id.trim() : "";
 	if (!target) return false;
-	const existing = await readFacts(fs);
-	const next = existing.filter((fact) => fact.id !== target);
-	if (next.length === existing.length) return false;
-	await writeFacts(next, fs);
-	return true;
+	const webFs = fs ?? getWebFs();
+	return withMemoryStoreLock(webFs, async () => {
+		const existing = await readFacts(webFs);
+		const next = existing.filter((fact) => fact.id !== target);
+		if (next.length === existing.length) return false;
+		await writeFacts(next, webFs);
+		return true;
+	});
 }
 
 export async function countWebMemoryFacts(fs?: WebFs): Promise<number> {

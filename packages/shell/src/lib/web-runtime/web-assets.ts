@@ -313,7 +313,17 @@ export function getWebBasePath(baseOverride?: string): string {
 			? String(import.meta.env.BASE_URL)
 			: "/");
 	const trimmed = raw.trim();
-	if (!trimmed || trimmed === "/") return "/";
+	if (!trimmed || trimmed === "/") {
+		if (
+			baseOverride === undefined &&
+			typeof window !== "undefined" &&
+			(window.location?.pathname === "/app" ||
+				window.location?.pathname.startsWith("/app/"))
+		) {
+			return "/app/";
+		}
+		return "/";
+	}
 	const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 	return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
 }
