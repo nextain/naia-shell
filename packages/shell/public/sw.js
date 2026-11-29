@@ -25,6 +25,95 @@ const AX_PREVIEW_TOKEN_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const AX_PREVIEW_MAX_DOCS = 20;
 const axPreviewDocs = new Map();
 
+const VV_PREVIEW_ROUTE = "__vv_preview/";
+const VV_PREVIEW_TIMEOUT_MS = 15000;
+let vvPreviewClientId = null;
+
+function vvPreviewPathPrefix() {
+  return `${normalizedBase}${VV_PREVIEW_ROUTE}`;
+}
+
+async function resolveVvPreviewClient() {
+  if (vvPreviewClientId) {
+    const direct = await self.clients.get(vvPreviewClientId);
+    if (direct) return direct;
+  }
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: false });
+  return windows[0] || null;
+}
+
+async function serveVvPreview(req, url) {
+  const prefix = vvPreviewPathPrefix();
+  const tail = url.pathname.slice(prefix.length);
+  const match = /^(\d+)(\/.*)?$/.exec(tail);
+  if (!match) {
+    return new Response("Invalid Vivari preview port", { status: 400 });
+  }
+  const port = Number(match[1]);
+  const subPath = match[2] || "/";
+  const client = await resolveVvPreviewClient();
+  if (!client) {
+    return new Response("Vivari preview host window is not active", { status: 503 });
+  }
+  const headers = {};
+  req.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  let body;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    try {
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength > 0) body = new Uint8Array(buf);
+    } catch {
+      body = undefined;
+    }
+  }
+  const resp = await new Promise((resolve) => {
+    const mc = new MessageChannel();
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ status: 504, headers: { "content-type": "text/plain" }, body: "Vivari preview request timed out" });
+    }, VV_PREVIEW_TIMEOUT_MS);
+    mc.port1.onmessage = (event) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(event.data || { status: 502, headers: {}, body: "Empty Vivari preview response" });
+    };
+    try {
+      client.postMessage(
+        {
+          type: "VV_HTTP_REQ",
+          port,
+          method: req.method,
+          url: subPath + url.search,
+          headers,
+          body,
+        },
+        [mc.port2],
+      );
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ status: 502, headers: { "content-type": "text/plain" }, body: "Failed to forward preview request" });
+      }
+    }
+  });
+  const responseHeaders = new Headers(resp.headers || {});
+  responseHeaders.set("Cross-Origin-Embedder-Policy", "credentialless");
+  responseHeaders.set("Cross-Origin-Resource-Policy", "same-origin");
+  if (!responseHeaders.has("cache-control")) {
+    responseHeaders.set("cache-control", "no-store");
+  }
+  return new Response(resp.body ?? "", {
+    status: resp.status || 200,
+    headers: responseHeaders,
+  });
+}
+
 function axPreviewPathPrefix() {
   return `${normalizedBase}${AX_PREVIEW_ROUTE}`;
 }
@@ -158,6 +247,10 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
+  if (url.origin === self.location.origin && url.pathname.startsWith(vvPreviewPathPrefix())) {
+    event.respondWith(serveVvPreview(req, url));
+    return;
+  }
   if (req.method !== "GET" || url.origin !== self.location.origin || req.headers.has("authorization")) return;
   if (url.pathname.startsWith(axPreviewPathPrefix())) {
     event.respondWith(Promise.resolve(serveAxPreview(url)));
@@ -186,6 +279,13 @@ self.addEventListener("fetch", (event) => {
 
 // Capture chunks requested before this worker took control on the first visit.
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "VV_PREVIEW_REGISTER") {
+    if (event.source && typeof event.source.id === "string") {
+      vvPreviewClientId = event.source.id;
+    }
+    if (event.ports?.[0]) event.ports[0].postMessage({ ok: true });
+    return;
+  }
   if (event.data?.type === "AX_PREVIEW_PUT" && typeof event.data.token === "string" && typeof event.data.html === "string") {
     if (axPreviewDocs.size >= AX_PREVIEW_MAX_DOCS) {
       const oldest = axPreviewDocs.keys().next();

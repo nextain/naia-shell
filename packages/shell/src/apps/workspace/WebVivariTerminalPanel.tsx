@@ -20,10 +20,12 @@ import {
 	formatAgentRuntimeEmptyEvents,
 	formatAgentRuntimeSessionKind,
 } from "../../lib/web-runtime/agent-runtime-brand";
+import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import {
 	type VivariGuestLike,
 	runVivariTerminalCommand,
 } from "../../lib/web-runtime/vivari-codex-engine";
+import { getSharedVivariTerminalGuest } from "../../lib/web-runtime/vivari-terminal-runtime";
 import {
 	type VivariSessionStatus,
 	cancelActiveVivariTurn,
@@ -55,8 +57,11 @@ const QUICK_COMMANDS = [
 	"help",
 ] as const;
 
-function formatXtermPrompt(cwd: string): string {
-	return `\x1b[36m${cwd} $\x1b[0m `;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/g;
+
+export function formatXtermPrompt(cwd: string): string {
+	const safeCwd = cwd.replace(CONTROL_CHAR_RE, "");
+	return `\x1b[36m${safeCwd} $\x1b[0m `;
 }
 const PANEL_HEIGHT_STORAGE_KEY = "naia-web-vivari-panel-height";
 const PANEL_DEFAULT_HEIGHT = 240;
@@ -153,9 +158,18 @@ function canMountRealXterm(): boolean {
 
 export function WebVivariTerminalPanel({
 	fs,
-	guest = null,
+	guest,
 	defaultExpanded = false,
 }: WebVivariTerminalPanelProps) {
+	const effectiveFs = fs ?? getWebFs();
+	const effectiveGuest: VivariGuestLike | null =
+		guest !== undefined
+			? guest
+			: typeof window !== "undefined" &&
+					typeof Worker !== "undefined" &&
+					!isKioskDemo()
+				? getSharedVivariTerminalGuest(effectiveFs)
+				: null;
 	const [collapsed, setCollapsed] = useState(!defaultExpanded);
 	const expanded = !collapsed;
 	const [panelHeight, setPanelHeight] = useState<number>(() =>
@@ -166,6 +180,9 @@ export function WebVivariTerminalPanel({
 	const [input, setInput] = useState("");
 	const [runningCmd, setRunningCmd] = useState(false);
 	const [xtermReady, setXtermReady] = useState(false);
+	const [livePorts, setLivePorts] = useState<Array<{ port: number; url: string }>>([]);
+	const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+	const [previewKey, setPreviewKey] = useState(0);
 	const [lines, setLines] = useState<TerminalLine[]>([
 		{
 			id: "welcome",
@@ -283,6 +300,16 @@ export function WebVivariTerminalPanel({
 		}
 	}, [selectedSession.id, selectedSession.events.length]);
 
+	useEffect(() => {
+		if (!effectiveGuest?.subscribePorts) {
+			setLivePorts(effectiveGuest?.listPorts?.() ?? []);
+			return;
+		}
+		return effectiveGuest.subscribePorts((ports) => {
+			setLivePorts(ports);
+		});
+	}, [effectiveGuest]);
+
 	const executeCommand = useCallback(
 		async (raw: string, source: "prompt" | "xterm" = "prompt"): Promise<void> => {
 			const trimmed = raw.trim();
@@ -296,29 +323,34 @@ export function WebVivariTerminalPanel({
 			setInput("");
 
 			const activeCwd = cwdRef.current;
+			const safeCwd = activeCwd.replace(CONTROL_CHAR_RE, "");
 			const cmdLine: TerminalLine = {
 				id: `line-${++terminalLineSeq}`,
 				kind: "cmd",
-				text: `${activeCwd} $ ${trimmed}`,
+				text: `${safeCwd} $ ${trimmed}`,
 			};
 			setLines((prev) => [...prev, cmdLine]);
 
 			const term = xtermRef.current;
 			if (term && source === "prompt") {
 				term.write(
-					`\r\x1b[2K\x1b[1;36m${activeCwd} $\x1b[0m ${trimmed}\r\n`,
+					`\r\x1b[2K\x1b[1;36m${safeCwd} $\x1b[0m ${trimmed}\r\n`,
 				);
 			}
 
 			try {
 				const res = await runVivariTerminalCommand(trimmed, {
-					fs: fs ?? getWebFs(),
-					guest,
+					fs: effectiveFs,
+					guest: effectiveGuest,
 					cwd: activeCwd,
 				});
 				if (res.cwd) {
 					cwdRef.current = res.cwd;
 					setCwd(res.cwd);
+				}
+				if (res.previewUrl) {
+					setPreviewUrl(res.previewUrl);
+					setPreviewKey((k) => k + 1);
 				}
 				if (res.clear) {
 					setLines([]);
@@ -355,7 +387,7 @@ export function WebVivariTerminalPanel({
 				}
 			}
 		},
-		[fs, guest],
+		[effectiveFs, effectiveGuest],
 	);
 
 	const executeCommandRef = useRef(executeCommand);
@@ -644,7 +676,86 @@ export function WebVivariTerminalPanel({
 								{cmd}
 							</button>
 						))}
+						{effectiveGuest?.getStatus && (
+							<span
+								className="web-vivari-panel__meta"
+								data-testid="web-vivari-runtime-badge"
+								style={{ marginLeft: "auto", fontSize: 11 }}
+							>
+								VM: {effectiveGuest.getStatus()}
+							</span>
+						)}
+						{livePorts.map((p) => (
+							<button
+								key={p.port}
+								type="button"
+								className="web-vivari-panel__quick-btn"
+								data-testid={`web-vivari-port-${p.port}`}
+								onClick={() => {
+									setPreviewUrl(p.url);
+									setPreviewKey((k) => k + 1);
+								}}
+							>
+								🌐 :{p.port}
+							</button>
+						))}
 					</div>
+					{previewUrl && (
+						<div
+							data-testid="web-vivari-preview-pane"
+							style={{
+								display: "flex",
+								flexDirection: "column",
+								borderBottom: "1px solid rgba(148,163,184,0.25)",
+								height: 180,
+								flexShrink: 0,
+							}}
+						>
+							<div
+								style={{
+									display: "flex",
+									alignItems: "center",
+									gap: 6,
+									padding: "2px 8px",
+									fontSize: 11,
+									background: "rgba(15,23,42,0.85)",
+									color: "#cbd5e1",
+								}}
+							>
+								<span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+									{previewUrl}
+								</span>
+								<button
+									type="button"
+									className="web-vivari-panel__quick-btn"
+									onClick={() => setPreviewKey((k) => k + 1)}
+								>
+									↻
+								</button>
+								<a
+									href={previewUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="web-vivari-panel__quick-btn"
+								>
+									↗
+								</a>
+								<button
+									type="button"
+									className="web-vivari-panel__quick-btn"
+									onClick={() => setPreviewUrl(null)}
+								>
+									✕
+								</button>
+							</div>
+							<iframe
+								key={previewKey}
+								src={previewUrl}
+								title="Vivari localhost preview"
+								style={{ border: 0, width: "100%", flex: 1, background: "#fff" }}
+							/>
+						</div>
+					)}
 					<div
 						ref={xtermContainerRef}
 						className={`web-vivari-panel__xterm${xtermReady ? " is-ready" : ""}`}

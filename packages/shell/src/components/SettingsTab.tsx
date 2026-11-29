@@ -5068,12 +5068,13 @@ export function SettingsTab() {
 	// R13: 정식 웹판은 Naia 계정에 목소리를 올릴 수 있다(게이트웨이 /v1/ref-audio).
 	// 게이트웨이는 올린 목소리를 Naia Omni 실시간 대화(/v1/realtime)에서만 쓰고
 	// 문장 읽기(/v1/audio/speech)는 쓰지 않으므로, 웹판은 그 사실을 함께 알린다.
-	const webRefAudio = isWebMode() && !isKioskDemo();
+	// MS Personal Voice 4051186 approval pending: hide Voice Reference in Web mode.
+	const webRefAudio = false;
 	const supportsRefAudio =
-		(isSelectedOmni &&
+		!isWebMode() &&
+		((isSelectedOmni &&
 			(modelIdLower.startsWith("naia-") || provider === "vllm")) ||
-		ttsProvider === "naia-local-voice" ||
-		(webRefAudio && !!naiaKey);
+			ttsProvider === "naia-local-voice");
 	const manualUrl = `${getNaiaWebBaseUrl()}/${locale}/manual`;
 
 	const proactiveSpeechSettings: ProactiveSpeechSettings = {
@@ -6045,7 +6046,16 @@ export function SettingsTab() {
 						</Suspense>
 					)}
 					{isWebMode() && !isKioskDemo() && (
-						<div className="settings-field">
+						<div
+							className="settings-field"
+							style={{
+								gridColumn: "1 / -1",
+								display: "flex",
+								alignItems: "center",
+								gap: 12,
+								flexWrap: "wrap",
+							}}
+						>
 							<button
 								type="button"
 								className="voice-preview-btn"

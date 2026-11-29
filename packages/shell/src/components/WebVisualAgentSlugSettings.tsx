@@ -34,7 +34,10 @@ export default function WebVisualAgentSlugSettings() {
 		async function read() {
 			Logger.debug("WebVisualAgentSlugSettings", "reading settings", { retry });
 			try {
-				const response = await fetch(SETTINGS_URL, { signal: controller.signal });
+				const response = await fetch(SETTINGS_URL, {
+					signal: controller.signal,
+					cache: "no-store",
+				});
 				if (controller.signal.aborted) return;
 				if (response.status === 401) {
 					Logger.debug("WebVisualAgentSlugSettings", "sign-in required");
@@ -93,6 +96,21 @@ export default function WebVisualAgentSlugSettings() {
 			if (data?.slug !== slug) throw new Error("slug");
 			setSaved(data.slug);
 			setNotice("saved");
+			try {
+				const nextUrl = new URL(window.location.href);
+				nextUrl.searchParams.set("visualAgent", data.slug);
+				window.history.replaceState(
+					null,
+					"",
+					`${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`,
+				);
+				document.title =
+					data.slug === DEFAULT_VISUAL_AGENT_SLUG
+						? "Naia Shell"
+						: `Naia Shell · ${data.slug}`;
+			} catch {
+				// Ignore history/title sync failures in restricted contexts
+			}
 		} catch {
 			setError("saveError");
 		} finally {
@@ -115,7 +133,12 @@ export default function WebVisualAgentSlugSettings() {
 	}
 
 	return (
-		<form className="settings-field visual-agent-slug-settings" onSubmit={save} noValidate>
+		<form
+			className="settings-field visual-agent-slug-settings"
+			style={{ gridColumn: "1 / -1" }}
+			onSubmit={save}
+			noValidate
+		>
 			<label htmlFor={id}>{t("webVisualAgent.slugLabel")}</label>
 			<input
 				id={id}

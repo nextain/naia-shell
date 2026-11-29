@@ -1,10 +1,17 @@
+import { requestAxVibeOpen } from "../../apps/ax-dashboard/ax-vibe-open";
 import type { AgentBridge } from "./agent-bridge";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
+import { runVivariGitCommand } from "./vivari-git";
 import {
 	VIVARI_MOUNTS,
 	createVivariMountHost,
 	resolveVivariMountPath,
 } from "./vivari-mount";
+import { buildVivariPreviewUrl } from "./vivari-preview-bridge";
+import {
+	SERVE_SCRIPT_PATH,
+	STATIC_SERVE_SCRIPT,
+} from "./vivari-terminal-runtime";
 import { AGENT_RUNTIME_NAME } from "./agent-runtime-brand";
 import {
 	getVivariSessionSnapshot,
@@ -50,6 +57,40 @@ export interface VivariGuestLike {
 		file: string,
 	): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 	removeFile?(path: string): Promise<void>;
+	execShell?(
+		command: string,
+		options?: {
+			cwd?: string;
+			env?: Record<string, string>;
+			onOutput?: (chunk: string) => void;
+			signal?: AbortSignal;
+		},
+	): Promise<{
+		exitCode: number;
+		stdout: string;
+		stderr: string;
+		cwd?: string;
+	}>;
+	spawnBackground?(
+		command: string,
+		options?: {
+			cwd?: string;
+			env?: Record<string, string>;
+			onOutput?: (chunk: string) => void;
+		},
+	): Promise<{ pid: number; command: string; stop: () => void }>;
+	listBackgroundJobs?(): Array<{
+		pid: number;
+		command: string;
+		running: boolean;
+	}>;
+	killJob?(pid: number): boolean;
+	listPorts?(): Array<{ port: number; url: string }>;
+	subscribePorts?(
+		listener: (ports: Array<{ port: number; url: string }>) => void,
+	): () => void;
+	ensureReady?(): Promise<void>;
+	getStatus?(): "idle" | "booting" | "ready" | "error";
 }
 
 export interface VivariLoginSession {
@@ -926,9 +967,13 @@ export interface VivariTerminalCommandDeps {
 	guest?: VivariGuestLike | null;
 	cwd?: string;
 	provisionAdk?: (deps: { fs: WebFs }) => Promise<ProvisionWebAdkResult>;
+	onOutput?: (chunk: string) => void;
+	fetchFn?: typeof fetch;
+	openVibe?: (path: string) => void;
 }
 
 const VIVARI_TERM_EVAL_PATH = "/tmp/vivari-term-eval.js";
+const SHELL_OPERATOR_RE = /(\|\||&&|>>|[|>;])/;
 
 export interface VivariTerminalCommandResult {
 	output: string;
@@ -936,6 +981,7 @@ export interface VivariTerminalCommandResult {
 	isError?: boolean;
 	attachedSessionId?: string;
 	cwd?: string;
+	previewUrl?: string;
 }
 
 function normalizeTerminalWorkspacePath(
@@ -1008,18 +1054,25 @@ export async function runVivariTerminalCommand(
 		return {
 			output: [
 				"Available workspace commands:",
-				"  help                 Show this help",
-				"  clear                Clear terminal output",
-				"  pwd                  Print working directory",
-				"  cd [dir]             Change working directory within /workspace",
-				"  ls [path]            List /workspace mounts or files in /workspace/docs, /workspace/vibe",
-				"  cat <path>           Read a mounted workspace file",
-				"  write <path> <text>  Write text to a mounted workspace file",
-				"  doctor [--fix]       Check core ADK entries (AGENTS.md, adk.json, projects/) or restore missing files",
-				`  sessions             List ${AGENT_RUNTIME_NAME} and shell sessions`,
-				`  attach <id>          Focus a session in the ${AGENT_RUNTIME_NAME} monitor`,
-				`  status | ps          Show live ${AGENT_RUNTIME_NAME} status & recent events`,
-				"  node <file|-e code>  Run Node.js inside guest runtime (when booted)",
+				"  help                         Show this help",
+				"  clear                        Clear terminal output",
+				"  pwd                          Print working directory",
+				"  cd [dir]                     Change working directory within /workspace",
+				"  ls [path]                    List /workspace mounts or files",
+				"  cat <path>                   Read a mounted workspace file",
+				"  write <path> <text>          Write text to a mounted workspace file",
+				"  boot                         Boot Vivari Linux VM runtime",
+				"  serve [dir] [port]           Start static HTTP server (default: cwd, port 3000)",
+				"  ports                        List active forwarded localhost ports",
+				"  preview <port|path>          Open localhost port preview or OPFS HTML app",
+				"  jobs                         List background processes",
+				"  kill <pid>                   Stop a background process",
+				"  git <init|status|add|commit|log|diff|branch|checkout|remote|clone|push|pull|config>",
+				"  doctor [--fix]               Check core ADK entries or restore missing files",
+				`  sessions                     List ${AGENT_RUNTIME_NAME} and shell sessions`,
+				`  attach <id>                  Focus a session in the ${AGENT_RUNTIME_NAME} monitor`,
+				`  status | ps                  Show live ${AGENT_RUNTIME_NAME} status & recent events`,
+				"  Linux shell                  sh, node, npm, npx, pnpm, python3, pip, tsc, mkdir, rm, ...",
 			].join("\n"),
 		};
 	}
@@ -1134,6 +1187,181 @@ export async function runVivariTerminalCommand(
 	const mountHost = createVivariMountHost({ fs });
 
 	try {
+		if (cmd === "boot") {
+			if (!deps?.guest?.ensureReady) {
+				return {
+					output: "Vivari Linux VM runtime is not attached in this environment.",
+					isError: true,
+				};
+			}
+			await deps.guest.ensureReady();
+			return { output: "Vivari Linux VM is ready." };
+		}
+
+		if (cmd === "jobs") {
+			const jobList = deps?.guest?.listBackgroundJobs?.() ?? [];
+			if (jobList.length === 0) {
+				return { output: "(no background jobs)" };
+			}
+			return {
+				output: jobList
+					.map(
+						(j) =>
+							`[${j.pid}] ${j.running ? "running" : "exited "}  ${j.command}`,
+					)
+					.join("\n"),
+			};
+		}
+
+		if (cmd === "kill") {
+			const pid = Number.parseInt(rest.split(/\s+/)[0] ?? "", 10);
+			if (!Number.isFinite(pid)) {
+				return { output: "Usage: kill <pid>", isError: true };
+			}
+			if (!deps?.guest?.killJob) {
+				return {
+					output: "Background job control is unavailable.",
+					isError: true,
+				};
+			}
+			const ok = deps.guest.killJob(pid);
+			return ok
+				? { output: `Stopped job pid=${pid}` }
+				: { output: `kill: no running job with pid ${pid}`, isError: true };
+		}
+
+		if (cmd === "ports") {
+			const portList = deps?.guest?.listPorts?.() ?? [];
+			if (portList.length === 0) {
+				return {
+					output: "(no listening ports — run 'serve' or start a dev server)",
+				};
+			}
+			return {
+				output: portList.map((p) => `:${p.port} -> ${p.url}`).join("\n"),
+			};
+		}
+
+		if (cmd === "preview") {
+			if (!rest) {
+				return {
+					output: "Usage: preview <port> [subpath] | preview <html-path>",
+					isError: true,
+				};
+			}
+			const parts = rest.split(/\s+/);
+			const first = parts[0] ?? "";
+			if (/^\d+$/.test(first)) {
+				const port = Number.parseInt(first, 10);
+				const subPath = parts[1] || "/";
+				const previewUrl = buildVivariPreviewUrl(port, subPath);
+				return {
+					output: `Opening live preview for port ${port}: ${previewUrl}`,
+					previewUrl,
+				};
+			}
+			const resolvedGuest = resolveTerminalGuestPath(first, cwd);
+			let workPath = first;
+			if (resolvedGuest.startsWith("/workspace/vibe/")) {
+				workPath = `work/vibe/${resolvedGuest.slice("/workspace/vibe/".length)}`;
+			} else if (resolvedGuest.startsWith("/workspace/docs/")) {
+				workPath = `work/docs/${resolvedGuest.slice("/workspace/docs/".length)}`;
+			}
+			const opener = deps?.openVibe ?? requestAxVibeOpen;
+			opener(workPath);
+			return { output: `Opened preview for ${workPath}` };
+		}
+
+		if (cmd === "serve") {
+			if (!deps?.guest?.spawnBackground) {
+				return {
+					output:
+						"Vivari Linux VM runtime is required for 'serve'. Boot Vivari in a cross-origin isolated browser tab.",
+					isError: true,
+				};
+			}
+			const parts = rest ? rest.split(/\s+/).filter(Boolean) : [];
+			let dir = cwd;
+			let port = 3000;
+			if (parts.length === 1) {
+				if (/^\d+$/.test(parts[0])) {
+					port = Number.parseInt(parts[0], 10);
+				} else {
+					dir = resolveTerminalGuestPath(parts[0], cwd);
+				}
+			} else if (parts.length >= 2) {
+				dir = resolveTerminalGuestPath(parts[0], cwd);
+				const parsedPort = Number.parseInt(parts[1], 10);
+				if (Number.isFinite(parsedPort) && parsedPort > 0) port = parsedPort;
+			}
+			await deps.guest.writeFile(SERVE_SCRIPT_PATH, STATIC_SERVE_SCRIPT);
+			const job = await deps.guest.spawnBackground(
+				`node ${SERVE_SCRIPT_PATH} "${dir}" ${port}`,
+				{ cwd, onOutput: deps.onOutput },
+			);
+			const previewUrl = buildVivariPreviewUrl(port, "/");
+			return {
+				output: `[bg pid=${job.pid}] Serving ${dir} on :${port} -> ${previewUrl}`,
+				previewUrl,
+			};
+		}
+
+		if (cmd === "git") {
+			return runVivariGitCommand(rest, {
+				fs,
+				cwd,
+				fetchFn: deps?.fetchFn,
+			});
+		}
+
+		// Background shell command (`... &`)
+		if (/\s&$/.test(trimmed) && deps?.guest?.spawnBackground) {
+			const bgCmd = trimmed.replace(/\s&$/, "").trim();
+			const job = await deps.guest.spawnBackground(bgCmd, {
+				cwd,
+				onOutput: deps.onOutput,
+			});
+			return { output: `[bg pid=${job.pid}] started: ${bgCmd}` };
+		}
+
+		const hasShellOperator = SHELL_OPERATOR_RE.test(trimmed);
+
+		// Fast builtin `write` when no shell operators are present
+		if (cmd === "write" && !hasShellOperator) {
+			const nextSpace = rest.indexOf(" ");
+			if (!rest || nextSpace === -1) {
+				return { output: "Usage: write <path> <text>", isError: true };
+			}
+			const rawTarget = rest.slice(0, nextSpace);
+			const text = rest.slice(nextSpace + 1);
+			const target = resolveTerminalGuestPath(rawTarget, cwd);
+			await mountHost.write(target, text);
+			return { output: `Wrote ${text.length} bytes to ${target}` };
+		}
+
+		// Full Vivari Linux VM shell delegation when guest.execShell is available
+		if (deps?.guest?.execShell) {
+			const result = await deps.guest.execShell(trimmed, {
+				cwd,
+				onOutput: deps.onOutput,
+			});
+			const parts = [result.stdout, result.stderr]
+				.map((s) => s.trimEnd())
+				.filter(Boolean);
+			if (result.exitCode !== 0) {
+				parts.push(`(exit ${result.exitCode})`);
+				return {
+					output: parts.join("\n"),
+					isError: true,
+					cwd: result.cwd,
+				};
+			}
+			return {
+				output: parts.join("\n"),
+				cwd: result.cwd,
+			};
+		}
+
 		if (cmd === "cd") {
 			if (!rest || rest === "~" || rest === "/workspace" || rest === "/workspace/") {
 				return { output: "", cwd: "/workspace" };

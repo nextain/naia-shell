@@ -256,9 +256,10 @@ export function createAgentBridge(deps: {
 			) {
 				if (activeTurns.delete(parsed.requestId)) {
 					const now = Date.now();
+					const remainingId = activeTurns.keys().next().value ?? null;
 					setVivariSessionState({
-						status: "idle",
-						activeRequestId: null,
+						status: activeTurns.size === 0 ? "idle" : "running",
+						activeRequestId: remainingId,
 						lastEventAt: now,
 					});
 					recordVivariSessionEvent({
@@ -399,9 +400,10 @@ export function createAgentBridge(deps: {
 									}
 									activeTurns.delete(requestId);
 									const errNow = Date.now();
+									const remainingErrId = activeTurns.keys().next().value ?? null;
 									setVivariSessionState({
-										status: "error",
-										activeRequestId: null,
+										status: activeTurns.size === 0 ? "error" : "running",
+										activeRequestId: remainingErrId,
 										lastEventAt: errNow,
 									});
 									recordVivariSessionEvent({
@@ -420,9 +422,10 @@ export function createAgentBridge(deps: {
 							}
 							activeTurns.delete(chunk.requestId);
 							const errNow = Date.now();
+							const remainingErrId = activeTurns.keys().next().value ?? null;
 							setVivariSessionState({
-								status: "error",
-								activeRequestId: null,
+								status: activeTurns.size === 0 ? "error" : "running",
+								activeRequestId: remainingErrId,
 								lastEventAt: errNow,
 							});
 							recordVivariSessionEvent({
@@ -439,9 +442,10 @@ export function createAgentBridge(deps: {
 							activeTurns.delete(chunk.requestId);
 							const doneNow = Date.now();
 							const prevSnap = getVivariSessionSnapshot();
+							const remainingId = activeTurns.keys().next().value ?? null;
 							setVivariSessionState({
-								status: "idle",
-								activeRequestId: null,
+								status: activeTurns.size === 0 ? "idle" : "running",
+								activeRequestId: remainingId,
 								turnCount: prevSnap.turnCount + 1,
 								lastEventAt: doneNow,
 							});
