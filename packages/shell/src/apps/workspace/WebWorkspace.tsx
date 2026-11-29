@@ -470,6 +470,23 @@ export default function WebWorkspace() {
 			})
 		: null;
 	useEffect(() => {
+		if (!showImport || !importAvailable || importTarget) return;
+		let active = true;
+		void openWebWorkspaceImportRoot()
+			.then((target) => {
+				if (!active) return;
+				setImportTarget((current) => current ?? target);
+				setImportError(null);
+				setTreeRevision((previous) => previous + 1);
+			})
+			.catch((cause) => {
+				if (active) setImportError(workspaceImportError(cause));
+			});
+		return () => {
+			active = false;
+		};
+	}, [showImport, importAvailable, importTarget]);
+	useEffect(() => {
 		if (noteOpen) noteInput.current?.focus();
 	}, [noteOpen]);
 	useEffect(() => {
@@ -583,16 +600,6 @@ export default function WebWorkspace() {
 		setImportStatus("idle");
 	}
 
-	async function selectDefaultImportTarget() {
-		try {
-			const target = await openWebWorkspaceImportRoot();
-			selectImportTarget(target);
-			setTreeRevision((previous) => previous + 1);
-		} catch (cause) {
-			setImportError(workspaceImportError(cause));
-		}
-	}
-
 	async function saveWorkspaceFile(
 		target: WebWorkspaceImportTarget,
 		selected: File,
@@ -700,13 +707,6 @@ export default function WebWorkspace() {
 							)}
 							<button
 								type="button"
-								disabled={!canChooseFolder}
-								onClick={() => void selectDefaultImportTarget()}
-							>
-								{t("webExplorer.importChooseRoot")}
-							</button>
-							<button
-								type="button"
 								disabled={!importAvailable || !importTarget || saving || noteOpen}
 								onClick={() => {
 									pickedTarget.current = importTarget;
@@ -714,18 +714,6 @@ export default function WebWorkspace() {
 								}}
 							>
 								{t("webExplorer.importFile")}
-							</button>
-							<button
-								type="button"
-								ref={writeNextStepButton}
-								disabled={!canWriteNote || saving || noteOpen}
-								onClick={() => {
-									setImportStatus("idle");
-									setImportError(null);
-									setNote("");
-								}}
-							>
-								{t("webExplorer.writeNextStep")}
 							</button>
 							{importExtensions && !importError && (
 								<p>{t("webExplorer.importType", importTypes)}</p>

@@ -6840,6 +6840,11 @@ export function SettingsTab() {
 										setApiKey(e.target.value);
 										setError("");
 									}}
+									onBlur={(e) => {
+										if (isWebMode() && e.target.value.trim()) {
+											persistConfig({ apiKey: e.target.value.trim() });
+										}
+									}}
 									placeholder={
 										hasStoredApiKey
 											? "•••••••• (저장됨 — 변경하려면 입력)"
@@ -7936,16 +7941,18 @@ export function SettingsTab() {
 					)}
 
 
-					<div className="settings-actions">
-						<button
-							type="button"
-							className="settings-save-btn"
-							data-usage-event="settings-tab.handle-save-70.click"
-							onClick={handleSave}
-						>
-							{saved ? t("settings.saved") : t("settings.save")}
-						</button>
-					</div>
+					{!isWebMode() && (
+						<div className="settings-actions">
+							<button
+								type="button"
+								className="settings-save-btn"
+								data-usage-event="settings-tab.handle-save-70.click"
+								onClick={handleSave}
+							>
+								{saved ? t("settings.saved") : t("settings.save")}
+							</button>
+						</div>
+					)}
 				</>
 			)}
 
@@ -8718,22 +8725,24 @@ export function SettingsTab() {
 							스피커 테스트
 						</button>
 					</div>
-					<div className="settings-actions">
-						<button
-							type="button"
-							className="settings-save-btn"
-							data-usage-event="settings-tab.handle-save-85.click"
-							onClick={handleSave}
-							disabled={selectedModelMeta?.comingSoon ?? false}
-							title={
-								selectedModelMeta?.comingSoon
-									? t("settings.comingSoon")
-									: undefined
-							}
-						>
-							{saved ? t("settings.saved") : t("settings.save")}
-						</button>
-					</div>
+					{!isWebMode() && (
+						<div className="settings-actions">
+							<button
+								type="button"
+								className="settings-save-btn"
+								data-usage-event="settings-tab.handle-save-85.click"
+								onClick={handleSave}
+								disabled={selectedModelMeta?.comingSoon ?? false}
+								title={
+									selectedModelMeta?.comingSoon
+										? t("settings.comingSoon")
+										: undefined
+								}
+							>
+								{saved ? t("settings.saved") : t("settings.save")}
+							</button>
+						</div>
+					)}
 				</>
 			)}
 			{activeSettingsTab === "memory" &&
@@ -8998,16 +9007,18 @@ export function SettingsTab() {
 						}}
 					/>
 
-					<div className="settings-actions">
-						<button
-							type="button"
-							className="settings-save-btn"
-							data-usage-event="settings-tab.handle-save-89.click"
-							onClick={handleSave}
-						>
-							{saved ? t("settings.saved") : t("settings.save")}
-						</button>
-					</div>
+					{!isWebMode() && (
+						<div className="settings-actions">
+							<button
+								type="button"
+								className="settings-save-btn"
+								data-usage-event="settings-tab.handle-save-89.click"
+								onClick={handleSave}
+							>
+								{saved ? t("settings.saved") : t("settings.save")}
+							</button>
+						</div>
+					)}
 				</>
 				))}
 			{activeSettingsTab === "knowledge" && <KnowledgeSettingsTab />}
@@ -9258,16 +9269,18 @@ export function SettingsTab() {
 						)}
 					</div>
 					{/* qdrantApiKey needs Save (keychain write) */}
-					<div className="settings-actions">
-						<button
-							type="button"
-							className="settings-save-btn"
-							data-usage-event="settings-tab.handle-save-94.click"
-							onClick={handleSave}
-						>
-							{saved ? t("settings.saved") : t("settings.save")}
-						</button>
-					</div>
+					{!isWebMode() && (
+						<div className="settings-actions">
+							<button
+								type="button"
+								className="settings-save-btn"
+								data-usage-event="settings-tab.handle-save-94.click"
+								onClick={handleSave}
+							>
+								{saved ? t("settings.saved") : t("settings.save")}
+							</button>
+						</div>
+					)}
 				</>
 			)}
 			{activeSettingsTab === "general" && (
@@ -9874,6 +9887,33 @@ export function AboutSection() {
 				<p className="settings-about__desc">{t("about.desc1")}</p>
 				<div className="settings-about__alpha-badge">⚠ Alpha</div>
 				<p className="settings-about__desc">{t("about.desc2")}</p>
+				<details
+					className="settings-about__oss"
+					data-testid="settings-about-oss-credits"
+				>
+					<summary>{t("about.ossTitle")}</summary>
+					<p className="settings-about__oss-intro">{t("about.ossIntro")}</p>
+					<ul className="settings-about__oss-list">
+						<li>
+							<strong>Vivari</strong> — Browser sandbox &amp; guest runtime (Apache-2.0)
+						</li>
+						<li>
+							<strong>Herdr</strong> — Workspace &amp; session orchestration (Apache-2.0)
+						</li>
+						<li>
+							<strong>xterm.js</strong> — Browser terminal emulator (MIT)
+						</li>
+						<li>
+							<strong>WebLLM</strong> — In-browser WebGPU LLM runtime (Apache-2.0)
+						</li>
+						<li>
+							<strong>React</strong> — UI component library (MIT)
+						</li>
+						<li>
+							<strong>Vite</strong> — Frontend build toolchain (MIT)
+						</li>
+					</ul>
+				</details>
 				<div className="settings-about__links">
 					<a
 						href="https://github.com/nextain/naia-shell"

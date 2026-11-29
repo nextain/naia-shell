@@ -11,12 +11,14 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
 import {
 	AGENT_RUNTIME_DEFAULT_SESSION_ID,
 	AGENT_RUNTIME_KIND,
 	AGENT_RUNTIME_NAME,
 	formatAgentRuntimeEmptyEvents,
+	formatAgentRuntimeSessionKind,
 } from "../../lib/web-runtime/agent-runtime-brand";
 import {
 	type VivariGuestLike,
@@ -46,6 +48,7 @@ export interface WebVivariTerminalPanelProps {
 }
 
 const QUICK_COMMANDS = [
+	"doctor",
 	"sessions",
 	"ls /workspace/docs",
 	"status",
@@ -164,7 +167,7 @@ export function WebVivariTerminalPanel({
 		{
 			id: "welcome",
 			kind: "out",
-			text: "Vivari workspace shell ready. Type 'help', 'sessions', or click a quick command.",
+			text: "Workspace terminal ready. Type 'help', 'doctor', 'sessions', or click a quick command.",
 		},
 	]);
 	const [history, setHistory] = useState<string[]>([]);
@@ -554,7 +557,7 @@ export function WebVivariTerminalPanel({
 				<div
 					role="separator"
 					aria-orientation="horizontal"
-					aria-label="Resize Vivari terminal panel"
+					aria-label={t("webWorkspace.resizeTerminal")}
 					aria-valuenow={panelHeight}
 					aria-valuemin={PANEL_MIN_HEIGHT}
 					aria-valuemax={getPanelMaxHeight()}
@@ -577,7 +580,7 @@ export function WebVivariTerminalPanel({
 							setCollapsed(false);
 						}}
 					>
-						Vivari 터미널
+						{t("webWorkspace.terminalTab")}
 					</button>
 					<button
 						type="button"
@@ -669,9 +672,9 @@ export function WebVivariTerminalPanel({
 					<aside
 						className="web-vivari-panel__session-rail"
 						data-testid="web-vivari-session-list"
-						aria-label="Vivari sessions"
+						aria-label={t("webWorkspace.sessionsTitle")}
 					>
-						<div className="web-vivari-panel__rail-title">SESSIONS (herdr)</div>
+						<div className="web-vivari-panel__rail-title">{t("webWorkspace.sessionsTitle")}</div>
 						{session.sessions.map((item) => {
 							const isSelected = item.id === selectedSession.id;
 							return (
@@ -692,7 +695,7 @@ export function WebVivariTerminalPanel({
 										{formatSessionBadge(item.status)}
 									</span>
 									<span className="web-vivari-panel__session-sub">
-										{item.kind} · {item.events.length} evt
+										{formatAgentRuntimeSessionKind(item.kind)} · {item.events.length} evt
 									</span>
 								</button>
 							);

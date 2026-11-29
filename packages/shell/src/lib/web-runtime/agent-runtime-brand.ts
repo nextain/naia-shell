@@ -10,3 +10,7 @@ export const AGENT_RUNTIME_DEFAULT_SESSION_ID = "naia-agent-main" as const;
 export function formatAgentRuntimeEmptyEvents(): string {
 	return `No ${AGENT_RUNTIME_NAME} runtime events yet.`;
 }
+
+export function formatAgentRuntimeSessionKind(kind: string): string {
+	return kind === AGENT_RUNTIME_SHELL_KIND ? "shell" : kind;
+}

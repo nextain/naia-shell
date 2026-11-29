@@ -14,6 +14,7 @@ import {
 } from "../lib/config";
 import { t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
+import { isWebMode } from "../lib/web-runtime/web-assets";
 import {
 	getStoredLayoutOrientation,
 	toggleLayoutOrientation,
@@ -314,7 +315,7 @@ export function AiControlBar({
 				</span>
 			</button>
 
-			{!kioskDemo && (
+			{!kioskDemo && !isWebMode() && (
 				<button
 					type="button"
 					data-testid="ai-bar-broadcast-btn"
@@ -322,6 +323,7 @@ export function AiControlBar({
 				className={`bgm-ai-toggle bgm-ai-toggle--icon${broadcastActive ? " bgm-ai-toggle--active" : ""}${!broadcastBridge.hasStreamKey && !broadcastActive ? " bgm-ai-toggle--blocked" : ""}`}
 				disabled={!broadcastBridge.hasStreamKey && !broadcastActive}
 				aria-pressed={broadcastActive}
+				aria-describedby="broadcast-control-tooltip"
 				aria-label={
 					!broadcastBridge.hasStreamKey && !broadcastActive
 						? t("broadcast.keyRequiredHint")
@@ -366,6 +368,15 @@ export function AiControlBar({
 						{formatElapsedShort(broadcastBridge.elapsedSeconds)}
 					</span>
 				)}
+				<span
+					id="broadcast-control-tooltip"
+					className="ai-control-tooltip"
+					role="tooltip"
+				>
+					{!broadcastBridge.hasStreamKey && !broadcastActive
+						? t("broadcast.keyRequiredHint")
+						: t("broadcast.btnLabel")}
+				</span>
 				</button>
 			)}
 

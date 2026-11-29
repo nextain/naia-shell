@@ -337,6 +337,7 @@ describe("web provider switch persistence", () => {
 		)?.join("\n") ?? "";
 		document.head.appendChild(stylesheet);
 		try {
+			setWebAssetsModeForTests(false);
 			render(<SettingsTab />);
 			gotoSettingsTab("brain");
 			root.setAttribute("data-theme", theme);
@@ -368,8 +369,12 @@ describe("web provider switch persistence", () => {
 	it.each([
 		{ provider: "nextain", model: "gpt-6.1-terra", keys: {} },
 		{ provider: "webllm", model: WEB_LLM_FALLBACK_F32, keys: { webllm: "" } },
-	])("R45 sends only provider API keys on web Apply ($provider)", async ({ provider, model, keys }) => {
-		localStorage.setItem("naia-config", JSON.stringify({ provider, model }));
+	])("R45 sends only provider API keys on desktop Apply ($provider)", async ({ provider, model, keys }) => {
+		setWebAssetsModeForTests(false);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ provider, model, naiaKey: "test-r45-fixture" }),
+		);
 		localStorage.setItem("naia-remote-key", "test-r45-fixture");
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
@@ -382,6 +387,7 @@ describe("web provider switch persistence", () => {
 	});
 
 	it("R45 asks for login when applying a Naia model while signed out", async () => {
+		setWebAssetsModeForTests(false);
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
@@ -6786,7 +6792,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		render(<SettingsTab />);
 		gotoSettingsTab("voice");
 		expect(document.querySelector(".settings-tab-bar")).not.toBeNull();
-		expect(document.querySelector(".settings-actions")).not.toBeNull();
+		expect(document.querySelector(".settings-actions")).toBeNull();
 
 		gotoSettingsTab("persona");
 		const tabBar = document.querySelector(".settings-tab-bar");
@@ -7419,7 +7425,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			expect(container.querySelectorAll(".settings-save-btn").length).toBe(0);
 		}
 
-		gotoSettingsTab("about");
+		// AboutSection is rendered inside the general tab
 		const ossDetails = screen.getByTestId("settings-about-oss-credits");
 		expect(ossDetails.tagName.toLowerCase()).toBe("details");
 		expect(ossDetails.textContent).toContain("Vivari");

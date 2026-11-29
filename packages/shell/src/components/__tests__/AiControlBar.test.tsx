@@ -321,7 +321,10 @@ describe("AiControlBar proactive cost control", () => {
 		expect(
 			broadcastBtn.querySelector("svg.bgm-ai-toggle__icon"),
 		).not.toBeNull();
-		expect(broadcastBtn.textContent?.trim()).toBe("");
+		expect(
+			broadcastBtn.querySelector("#broadcast-control-tooltip")?.textContent,
+		).toBe("Enter a stream key in Settings first");
+		expect(broadcastBtn.querySelector(".bgm-ai-toggle__elapsed")).toBeNull();
 		expect(broadcastBtn).toBeDisabled();
 		expect(broadcastBtn).toHaveAttribute(
 			"aria-label",
@@ -335,7 +338,9 @@ describe("AiControlBar proactive cost control", () => {
 
 		act(() => setBroadcastBridgeSnapshot({ state: "idle", hasStreamKey: true }));
 		expect(broadcastBtn).not.toBeDisabled();
-		expect(broadcastBtn.textContent?.trim()).toBe("");
+		expect(
+			broadcastBtn.querySelector("#broadcast-control-tooltip")?.textContent,
+		).toBe("Broadcast");
 		expect(broadcastBtn).toHaveAttribute("aria-label", "Broadcast");
 		expect(broadcastBtn).toHaveAttribute("title", "Broadcast");
 	});
@@ -354,8 +359,9 @@ describe("AiControlBar proactive cost control", () => {
 		expect(
 			broadcastBtn.querySelector("svg.bgm-ai-toggle__icon"),
 		).not.toBeNull();
-		expect(broadcastBtn.textContent).not.toContain("Broadcast");
-		expect(broadcastBtn.textContent?.trim()).toBe("01:05");
+		expect(
+			broadcastBtn.querySelector(".bgm-ai-toggle__elapsed")?.textContent?.trim(),
+		).toBe("01:05");
 		expect(broadcastBtn).toHaveAttribute("aria-label", "Broadcast 01:05");
 		expect(broadcastBtn).toHaveAttribute("aria-pressed", "true");
 

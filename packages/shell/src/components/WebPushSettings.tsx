@@ -5,6 +5,11 @@ export function WebPushSettings() {
 	const [status, setStatus] = useState("");
 	const [subscription, setSubscription] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [deniedByPrompt, setDeniedByPrompt] = useState(false);
+	const isPermissionDenied =
+		deniedByPrompt ||
+		(typeof Notification !== "undefined" &&
+			Notification.permission === "denied");
 	async function enable() {
 		setBusy(true);
 		setSubscription("");
@@ -15,9 +20,11 @@ export function WebPushSettings() {
 			}
 			const permission = await Notification.requestPermission();
 			if (permission !== "granted") {
+				if (permission === "denied") setDeniedByPrompt(true);
 				setStatus(t("webPush.permissionDenied"));
 				return;
 			}
+			setDeniedByPrompt(false);
 			const registration = await navigator.serviceWorker.ready;
 			let existing = await registration.pushManager.getSubscription();
 			const publicKey = import.meta.env.VITE_WEB_PUSH_VAPID_PUBLIC_KEY as string | undefined;
@@ -42,6 +49,11 @@ export function WebPushSettings() {
 			<p>{t("webPush.description")}</p>
 			<button type="button" className="voice-preview-btn" disabled={busy} onClick={() => void enable()}>{t("webPush.enable")}</button>
 			<p role="status">{status}</p>
+			{isPermissionDenied && (
+				<p className="settings-hint" data-testid="web-push-denied-help">
+					{t("webPush.deniedHelp")}
+				</p>
+			)}
 			{subscription && <details><summary>{t("webPush.subscriptionDetails")}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{subscription}</pre></details>}
 		</details>
 	);

@@ -15,6 +15,8 @@ import {
 	VIVARI_WORKSPACE_WRITE_TOOL,
 	type VivariWorkspaceWriteApproval,
 } from "./vivari-workspace-rpc";
+import { type ProvisionWebAdkResult, provisionWebAdk } from "./web-adk";
+import { WEB_ADK_OPFS_DIR } from "./web-adk-path";
 import { type WebFs, getWebFs } from "./web-fs";
 
 export type VivariCodexOrigin = "wasm" | "test-double";
@@ -919,6 +921,7 @@ export interface VivariTerminalCommandDeps {
 	fs?: WebFs;
 	guest?: VivariGuestLike | null;
 	cwd?: string;
+	provisionAdk?: (deps: { fs: WebFs }) => Promise<ProvisionWebAdkResult>;
 }
 
 const VIVARI_TERM_EVAL_PATH = "/tmp/vivari-term-eval.js";
@@ -953,19 +956,67 @@ export async function runVivariTerminalCommand(
 	if (cmd === "help") {
 		return {
 			output: [
-				"Available Vivari workspace commands:",
+				"Available workspace commands:",
 				"  help                 Show this help",
 				"  clear                Clear terminal output",
 				"  pwd                  Print working directory (/workspace)",
 				"  ls [path]            List /workspace mounts or files in /workspace/docs, /workspace/vibe",
 				"  cat <path>           Read a mounted workspace file",
 				"  write <path> <text>  Write text to a mounted workspace file",
-				`  sessions             List ${AGENT_RUNTIME_NAME} and shell sessions (herdr/tmux ls style)`,
+				"  doctor [--fix]       Check core ADK entries (AGENTS.md, adk.json, projects/) or restore missing files",
+				`  sessions             List ${AGENT_RUNTIME_NAME} and shell sessions`,
 				`  attach <id>          Focus a session in the ${AGENT_RUNTIME_NAME} monitor`,
 				`  status | ps          Show live ${AGENT_RUNTIME_NAME} status & recent events`,
-				"  node <file|-e code>  Run Node.js inside Vivari guest (when booted)",
+				"  node <file|-e code>  Run Node.js inside guest runtime (when booted)",
 			].join("\n"),
 		};
+	}
+
+	if (cmd === "doctor") {
+		const fs = deps?.fs ?? getWebFs();
+		const flags = rest.split(/\s+/).filter(Boolean);
+		const shouldFix = flags.includes("--fix");
+		const coreEntries: ReadonlyArray<{ label: string; opfsPath: string }> = [
+			{ label: "AGENTS.md", opfsPath: `${WEB_ADK_OPFS_DIR}/AGENTS.md` },
+			{ label: "adk.json", opfsPath: `${WEB_ADK_OPFS_DIR}/adk.json` },
+			{ label: "projects/", opfsPath: `${WEB_ADK_OPFS_DIR}/projects` },
+		];
+		const lines: string[] = [];
+		if (shouldFix) {
+			const provisioner =
+				deps?.provisionAdk ?? ((pDeps: { fs: WebFs }) => provisionWebAdk(pDeps));
+			try {
+				const res = await provisioner({ fs });
+				if (res.ok) {
+					lines.push(
+						res.written.length > 0
+							? `[FIXED] Restored ${res.written.length} core ADK file(s).`
+							: "[OK] Core ADK files already present.",
+					);
+				} else {
+					lines.push(
+						`[WARN] ADK restore reported ${res.failed.length} issue(s); ensuring projects/ directory.`,
+					);
+				}
+			} catch (err) {
+				lines.push(
+					`[WARN] ADK restore skipped (${err instanceof Error ? err.message : String(err)}); ensuring projects/ directory.`,
+				);
+			}
+			await fs.ensureDir(`${WEB_ADK_OPFS_DIR}/projects`);
+		}
+		let missingCount = 0;
+		for (const entry of coreEntries) {
+			const ok = await fs.exists(entry.opfsPath);
+			if (!ok) missingCount += 1;
+			lines.push(`${ok ? "[OK]" : "[MISSING]"} ${entry.label}`);
+		}
+		lines.push(
+			missingCount === 0
+				? "Doctor summary: all core ADK entries are healthy."
+				: `Doctor summary: ${missingCount} core ADK entry(ies) missing. Run 'doctor --fix' to restore without touching projects/.`,
+		);
+		return { output: lines.join("\n") };
 	}
 
 	if (cmd === "clear") {
