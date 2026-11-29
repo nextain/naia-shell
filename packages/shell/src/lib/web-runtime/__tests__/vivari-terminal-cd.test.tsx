@@ -6,7 +6,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebVivariTerminalPanel } from "../../../apps/workspace/WebVivariTerminalPanel";
 import { runVivariTerminalCommand } from "../vivari-codex-engine";
 import { createMemoryWebFs } from "../web-fs";
@@ -139,5 +139,52 @@ describe("Vivari Web Terminal cd & relative paths (Fix 4)", () => {
 			const out = screen.getByTestId("web-vivari-terminal-output");
 			expect(out.textContent).toContain("/workspace/docs");
 		});
+	});
+
+	it("handles builtin write with HTML > and simple workspace cd without invoking guest.execShell", async () => {
+		const fs = createMemoryWebFs();
+		const execShell = vi.fn(async (cmd: string) => {
+			if (cmd === "cd /tmp" || cmd === "cd docs && ls") {
+				return { exitCode: 0, stdout: `guest:${cmd}`, stderr: "", cwd: "/tmp" };
+			}
+			throw new Error("guest.execShell should not be called for builtin write/cd");
+		});
+		const guest = {
+			writeFile: vi.fn(async () => {}),
+			spawnNode: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" })),
+			execShell,
+		};
+
+		const wr = await runVivariTerminalCommand(
+			"write /workspace/vibe/vivari-live.html <h1>Hello</h1>",
+			{ fs, guest },
+		);
+		expect(wr.isError).toBeFalsy();
+		expect(wr.output).toContain("/workspace/vibe/vivari-live.html");
+		expect(await fs.readText("naia-adk/work/vibe/vivari-live.html")).toBe(
+			"<h1>Hello</h1>",
+		);
+		expect(execShell).not.toHaveBeenCalled();
+
+		const cdVibe = await runVivariTerminalCommand("cd /workspace/vibe", {
+			fs,
+			guest,
+		});
+		expect(cdVibe.isError).toBeFalsy();
+		expect(cdVibe.cwd).toBe("/workspace/vibe");
+		expect(execShell).not.toHaveBeenCalled();
+
+		// Non-workspace cd and compound cd fall through to guest.execShell
+		const cdTmp = await runVivariTerminalCommand("cd /tmp", { fs, guest });
+		expect(cdTmp.isError).toBeFalsy();
+		expect(cdTmp.output).toContain("guest:cd /tmp");
+
+		const cdCompound = await runVivariTerminalCommand("cd docs && ls", {
+			fs,
+			guest,
+		});
+		expect(cdCompound.isError).toBeFalsy();
+		expect(cdCompound.output).toContain("guest:cd docs && ls");
+		expect(execShell).toHaveBeenCalledTimes(2);
 	});
 });

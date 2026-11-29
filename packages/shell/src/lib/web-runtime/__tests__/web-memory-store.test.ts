@@ -91,4 +91,19 @@ describe("web-memory-store", () => {
 		).toBe(true);
 		expect(await routeCommand("memory_get_all_facts")).toEqual([]);
 	});
+
+	it("serializes concurrent saveWebMemoryFact calls so both facts are preserved", async () => {
+		const fs = createMemoryWebFs();
+		const [a, b] = await Promise.all([
+			saveWebMemoryFact({ content: "Concurrent fact A", category: "c1" }, fs),
+			saveWebMemoryFact({ content: "Concurrent fact B", category: "c2" }, fs),
+		]);
+		expect(a.id).not.toBe(b.id);
+		expect(await countWebMemoryFacts(fs)).toBe(2);
+		const listed = await listWebMemoryFacts(fs);
+		expect(listed.map((f) => f.content).sort()).toEqual([
+			"Concurrent fact A",
+			"Concurrent fact B",
+		]);
+	});
 });

@@ -274,4 +274,73 @@ describe("vivari-workspace-rpc M1+M2 operations", () => {
 		).toBe(true);
 		engine.dispose();
 	});
+
+	it("requires authorizeWrite for skill_ax_hwpx_fill and returns distinct domain error codes", async () => {
+		const fs = createMemoryWebFs();
+		const denyDispatch = createVivariWorkspaceDispatcher({ fs });
+
+		const hwpxDenied = await denyDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-10",
+				request: {
+					operation: "ax_tool",
+					tool: "skill_ax_hwpx_fill",
+					args: {
+						markdownPath: "work/docs/plan.md",
+						outputPath: "work/docs/plan.hwpx",
+					},
+				},
+			},
+		});
+		expect(hwpxDenied).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-10", error: "vivari_workspace_write_denied" },
+		});
+
+		const allowDispatch = createVivariWorkspaceDispatcher({
+			fs,
+			authorizeWrite: async () => true,
+		});
+
+		const emptyFact = await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-11",
+				request: { operation: "memory_save", content: "   " },
+			},
+		});
+		expect(emptyFact).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-11", error: "memory_fact_empty" },
+		});
+
+		const hugeFact = await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-12",
+				request: { operation: "memory_save", content: "x".repeat(9000) },
+			},
+		});
+		expect(hugeFact).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-12", error: "memory_fact_too_large" },
+		});
+
+		const badScope = await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-13",
+				request: {
+					operation: "kb_search",
+					query: "test",
+					scope: "../bad",
+				},
+			},
+		});
+		expect(badScope).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-13", error: "invalid_kb_scope" },
+		});
+	});
 });

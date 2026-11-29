@@ -18,6 +18,7 @@ import {
 	WEB_DEFAULT_VRM,
 	WEB_NVA_ASSETS,
 	WEB_VRM_ASSETS,
+	getWebBasePath,
 	isRetiredWebBackground,
 	isLegacyWebNaiaSelection,
 	isMobileWebRuntime,
@@ -26,6 +27,7 @@ import {
 	isWebMode,
 	mobileWebLayout,
 	normalizeRetiredWebBackgroundInRecord,
+	resolveWebPublicAssetUrl,
 	setWebAssetsModeForTests,
 } from "../web-assets";
 
@@ -338,4 +340,30 @@ describe("web phone layout", () => {
   expect(document.documentElement.style.getPropertyValue("--naia-vw")).toBe("");
   width.mockRestore(); height.mockRestore(); viewport.mockRestore(); viewportHeight.mockRestore(); vi.unstubAllGlobals();
  });
+});
+
+describe("getWebBasePath defense-in-depth /app/ detection", () => {
+	it("auto-detects /app/ from window.location.pathname when BASE_URL is /", () => {
+		const prev = window.location.pathname;
+		try {
+			window.history.replaceState({}, "", "/app/");
+			expect(getWebBasePath()).toBe("/app/");
+			expect(resolveWebPublicAssetUrl("/brand/logo.png")).toBe(
+				"/app/brand/logo.png",
+			);
+
+			window.history.replaceState({}, "", "/app");
+			expect(getWebBasePath()).toBe("/app/");
+
+			window.history.replaceState({}, "", "/app/workspace");
+			expect(getWebBasePath()).toBe("/app/");
+
+			expect(getWebBasePath("/custom")).toBe("/custom/");
+
+			window.history.replaceState({}, "", "/");
+			expect(getWebBasePath()).toBe("/");
+		} finally {
+			window.history.replaceState({}, "", prev || "/");
+		}
+	});
 });
