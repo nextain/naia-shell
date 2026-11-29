@@ -73,6 +73,9 @@ export function normalizeKioskWorkspaceFilePath(rawPath: string): string {
 	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
 		return trimmed;
 	}
+	if (trimmed.startsWith("naia-adk/")) {
+		return `${WEB_ADK_PATH}/${trimmed.slice("naia-adk/".length)}`;
+	}
 	return `${WEB_ADK_PATH}/${trimmed}`;
 }
 
@@ -496,6 +499,7 @@ export default function WebWorkspace() {
 			if (detail?.path) {
 				pendingOpenFilePath = null;
 				setFile(detail.path);
+				setTreeRevision((previous) => previous + 1);
 			}
 		};
 		const syncExplorerForViewport = (event: Event) => {

@@ -19,6 +19,9 @@ export type VivariSessionKind =
 
 export type VivariSessionEventKind =
 	| "turn_start"
+	| "turn_started"
+	| "tool_call"
+	| "tool_result"
 	| "gateway_request"
 	| "workspace_rpc"
 	| "code_exec"

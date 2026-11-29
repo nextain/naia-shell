@@ -503,6 +503,7 @@ describe("command-table", () => {
 		expect(webKeys).toEqual([
 			"cancel_stream",
 			"delete_conversation",
+			"gateway_health",
 			"list_conversations",
 			"plugin:event|emit",
 			"plugin:event|listen",

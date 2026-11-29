@@ -7,7 +7,7 @@ import {
 	screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetSharedChatCodeApprovalManager } from "../../lib/web-runtime/chat-code-approval";
+import { resetSharedChatCodeApprovalManagerForTest } from "../../lib/web-runtime/chat-code-approval";
 
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn().mockResolvedValue(null),
@@ -30,14 +30,14 @@ import { ChatArea } from "../ChatArea";
 describe("ChatArea approvalNotice auto-dismiss & clear on new turn (Fix 2)", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		resetSharedChatCodeApprovalManager();
+		resetSharedChatCodeApprovalManagerForTest();
 		Element.prototype.scrollIntoView = vi.fn();
 	});
 
 	afterEach(() => {
 		vi.useRealTimers();
 		cleanup();
-		resetSharedChatCodeApprovalManager();
+		resetSharedChatCodeApprovalManagerForTest();
 	});
 
 	it("auto-dismisses approvalNotice after 4500ms", async () => {
@@ -45,10 +45,13 @@ describe("ChatArea approvalNotice auto-dismiss & clear on new turn (Fix 2)", () 
 			"../../lib/web-runtime/chat-code-approval"
 		);
 		const mgr = getSharedChatCodeApprovalManager();
-		const pending = mgr.requestApproval({
-			title: "Test write",
+		const { pending } = await mgr.requestApproval({
+			sessionId: "sess-1",
+			requestId: "req-1",
+			toolCallId: "tc-1",
+			toolName: "skill_ax_write_doc",
+			args: { path: "work/docs/a.md" },
 			summary: "Write file",
-			action: vi.fn().mockResolvedValue({ ok: true }),
 		});
 
 		render(<ChatArea />);
@@ -56,6 +59,7 @@ describe("ChatArea approvalNotice auto-dismiss & clear on new turn (Fix 2)", () 
 		fireEvent.change(input, { target: { value: pending.code } });
 		await act(async () => {
 			fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+			await Promise.resolve();
 			await Promise.resolve();
 		});
 
@@ -77,10 +81,13 @@ describe("ChatArea approvalNotice auto-dismiss & clear on new turn (Fix 2)", () 
 			"../../lib/web-runtime/chat-code-approval"
 		);
 		const mgr = getSharedChatCodeApprovalManager();
-		const pending = mgr.requestApproval({
-			title: "Test write",
+		const { pending } = await mgr.requestApproval({
+			sessionId: "sess-2",
+			requestId: "req-2",
+			toolCallId: "tc-2",
+			toolName: "skill_ax_write_doc",
+			args: { path: "work/docs/b.md" },
 			summary: "Write file",
-			action: vi.fn().mockResolvedValue({ ok: true }),
 		});
 
 		render(<ChatArea />);
@@ -88,6 +95,7 @@ describe("ChatArea approvalNotice auto-dismiss & clear on new turn (Fix 2)", () 
 		fireEvent.change(input, { target: { value: pending.code } });
 		await act(async () => {
 			fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+			await Promise.resolve();
 			await Promise.resolve();
 		});
 		expect(screen.getByText(/승인 코드\(.*\)가 확인되어/)).toBeDefined();

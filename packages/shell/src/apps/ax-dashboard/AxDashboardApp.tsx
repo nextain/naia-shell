@@ -12,6 +12,10 @@ import type { AppCenterProps } from "../../lib/app-registry";
 import "./ax-dashboard.css";
 import { AxVibeHost } from "./AxVibeHost";
 import {
+	AX_OPEN_VIBE_EVENT,
+	consumePendingAxVibePath,
+} from "./ax-vibe-open";
+import {
 	createWebPreviewFromDoc,
 	ensureAxSeedData,
 	subscribeAxWorkspaceChanges,
@@ -58,6 +62,26 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	useEffect(() => {
 		void ensureAxSeedData().then(() => setRev((r) => r + 1));
+	}, []);
+
+	useEffect(() => {
+		const pending = consumePendingAxVibePath();
+		if (pending) {
+			setPreview({ open: true, path: pending });
+		}
+		if (typeof window === "undefined") return;
+		const onOpenVibe = (event: Event) => {
+			const detail = (event as CustomEvent<{ path?: string }>).detail;
+			const nextPath = detail?.path?.trim();
+			if (nextPath) {
+				consumePendingAxVibePath();
+				setPreview({ open: true, path: nextPath });
+			}
+		};
+		window.addEventListener(AX_OPEN_VIBE_EVENT, onOpenVibe);
+		return () => {
+			window.removeEventListener(AX_OPEN_VIBE_EVENT, onOpenVibe);
+		};
 	}, []);
 
 	// Naia tool handlers (skill_ax_*) stay live while the dashboard is mounted.

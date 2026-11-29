@@ -169,7 +169,7 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandClassification>> = {
 	ensure_bgm_server: "desktop-only",
 	fetch_naia_balance: "desktop-only",
 	fs_exists: "desktop-only",
-	gateway_health: "desktop-only",
+	gateway_health: "web",
 	generate_oauth_state: "desktop-only",
 	get_audit_log: "desktop-only",
 	get_audit_stats: "desktop-only",

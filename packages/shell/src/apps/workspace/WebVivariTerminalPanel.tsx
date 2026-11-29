@@ -55,7 +55,9 @@ const QUICK_COMMANDS = [
 	"help",
 ] as const;
 
-const XTERM_PROMPT = "\x1b[36m/workspace $\x1b[0m ";
+function formatXtermPrompt(cwd: string): string {
+	return `\x1b[36m${cwd} $\x1b[0m `;
+}
 const PANEL_HEIGHT_STORAGE_KEY = "naia-web-vivari-panel-height";
 const PANEL_DEFAULT_HEIGHT = 240;
 const PANEL_MIN_HEIGHT = 140;
@@ -160,6 +162,7 @@ export function WebVivariTerminalPanel({
 		readStoredPanelHeight(),
 	);
 	const [activeTab, setActiveTab] = useState<PanelTab>("terminal");
+	const [cwd, setCwd] = useState("/workspace");
 	const [input, setInput] = useState("");
 	const [runningCmd, setRunningCmd] = useState(false);
 	const [xtermReady, setXtermReady] = useState(false);
@@ -188,6 +191,8 @@ export function WebVivariTerminalPanel({
 	historyRef.current = history;
 	const runningCmdRef = useRef(runningCmd);
 	runningCmdRef.current = runningCmd;
+	const cwdRef = useRef(cwd);
+	cwdRef.current = cwd;
 
 	useEffect(() => {
 		return () => {
@@ -290,23 +295,31 @@ export function WebVivariTerminalPanel({
 			setHistoryIdx(-1);
 			setInput("");
 
+			const activeCwd = cwdRef.current;
 			const cmdLine: TerminalLine = {
 				id: `line-${++terminalLineSeq}`,
 				kind: "cmd",
-				text: `$ ${trimmed}`,
+				text: `${activeCwd} $ ${trimmed}`,
 			};
 			setLines((prev) => [...prev, cmdLine]);
 
 			const term = xtermRef.current;
 			if (term && source === "prompt") {
-				term.write(`\r\x1b[2K\x1b[1;36m/workspace $\x1b[0m ${trimmed}\r\n`);
+				term.write(
+					`\r\x1b[2K\x1b[1;36m${activeCwd} $\x1b[0m ${trimmed}\r\n`,
+				);
 			}
 
 			try {
 				const res = await runVivariTerminalCommand(trimmed, {
 					fs: fs ?? getWebFs(),
 					guest,
+					cwd: activeCwd,
 				});
+				if (res.cwd) {
+					cwdRef.current = res.cwd;
+					setCwd(res.cwd);
+				}
 				if (res.clear) {
 					setLines([]);
 					if (term) {
@@ -338,7 +351,7 @@ export function WebVivariTerminalPanel({
 				setRunningCmd(false);
 				if (xtermRef.current) {
 					xtermInputBufferRef.current = "";
-					xtermRef.current.write(XTERM_PROMPT);
+					xtermRef.current.write(formatXtermPrompt(cwdRef.current));
 				}
 			}
 		},
@@ -404,11 +417,12 @@ export function WebVivariTerminalPanel({
 			for (const line of linesRef.current) {
 				writeAnsiLine(terminal, line);
 			}
-			terminal.write(XTERM_PROMPT);
+			terminal.write(formatXtermPrompt(cwdRef.current));
 
 			let localHistIdx = -1;
 			dataDisposable = terminal.onData((data) => {
 				if (!terminal || runningCmdRef.current) return;
+				const currentPrompt = formatXtermPrompt(cwdRef.current);
 				if (data === "\r") {
 					const cmd = xtermInputBufferRef.current;
 					xtermInputBufferRef.current = "";
@@ -417,14 +431,14 @@ export function WebVivariTerminalPanel({
 					if (cmd.trim()) {
 						void executeCommandRef.current(cmd, "xterm");
 					} else {
-						terminal.write(XTERM_PROMPT);
+						terminal.write(currentPrompt);
 					}
 					return;
 				}
 				if (data === "\x03") {
 					xtermInputBufferRef.current = "";
 					localHistIdx = -1;
-					terminal.write(`^C\r\n${XTERM_PROMPT}`);
+					terminal.write(`^C\r\n${currentPrompt}`);
 					return;
 				}
 				if (data === "\x7f" || data === "\b") {
@@ -446,7 +460,7 @@ export function WebVivariTerminalPanel({
 							: Math.max(0, localHistIdx - 1);
 					const entry = hist[localHistIdx] ?? "";
 					xtermInputBufferRef.current = entry;
-					terminal.write(`\r\x1b[2K${XTERM_PROMPT}${entry}`);
+					terminal.write(`\r\x1b[2K${currentPrompt}${entry}`);
 					return;
 				}
 				if (data === "\x1b[B") {
@@ -455,12 +469,12 @@ export function WebVivariTerminalPanel({
 					if (localHistIdx >= hist.length - 1) {
 						localHistIdx = -1;
 						xtermInputBufferRef.current = "";
-						terminal.write(`\r\x1b[2K${XTERM_PROMPT}`);
+						terminal.write(`\r\x1b[2K${currentPrompt}`);
 					} else {
 						localHistIdx += 1;
 						const entry = hist[localHistIdx] ?? "";
 						xtermInputBufferRef.current = entry;
-						terminal.write(`\r\x1b[2K${XTERM_PROMPT}${entry}`);
+						terminal.write(`\r\x1b[2K${currentPrompt}${entry}`);
 					}
 					return;
 				}
@@ -652,7 +666,7 @@ export function WebVivariTerminalPanel({
 						))}
 					</div>
 					<div className="web-vivari-panel__prompt">
-						<span className="web-vivari-panel__prompt-prefix">/workspace $</span>
+						<span className="web-vivari-panel__prompt-prefix">{cwd} $</span>
 						<input
 							type="text"
 							className="web-vivari-panel__input"

@@ -11,7 +11,7 @@ function makeFakeWorker() {
 	const worker: WorkerLike = {
 		postMessage(message: unknown, transfer?: Transferable[]) {
 			const msg = message as { kind?: string };
-			if (msg?.kind === "naia-agent-init" && transfer?.[0]) {
+			if (msg?.kind === "naia-agent-connect" && transfer?.[0]) {
 				port = transfer[0] as MessagePort;
 				port.start?.();
 			}

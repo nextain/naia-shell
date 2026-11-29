@@ -1191,6 +1191,11 @@ export function ChatArea({
 	);
 	const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
 	useEffect(() => {
+		if (!approvalNotice) return;
+		const timer = setTimeout(() => setApprovalNotice(null), 4500);
+		return () => clearTimeout(timer);
+	}, [approvalNotice]);
+	useEffect(() => {
 		if (pendingChatApproval || approvalNotice) {
 			messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
 		}
@@ -2804,6 +2809,9 @@ export function ChatArea({
 				}
 				return;
 			}
+		}
+		if (approvalNotice) {
+			setApprovalNotice(null);
 		}
 		if (isKioskAutoRetry) {
 			await runSendTurn(text, installedAppTurn, true);

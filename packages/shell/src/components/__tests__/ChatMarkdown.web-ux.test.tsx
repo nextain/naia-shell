@@ -15,9 +15,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 	invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
-vi.mock("../../lib/web-runtime/web-assets", () => ({
-	isWebMode: () => isWebModeMock(),
-}));
+vi.mock("../../lib/web-runtime/web-assets", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../lib/web-runtime/web-assets")>();
+	return {
+		...actual,
+		isWebMode: () => isWebModeMock(),
+	};
+});
 
 vi.mock("../../lib/web-runtime/web-fs", () => ({
 	getWebFs: () => ({
@@ -151,7 +156,7 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 
 			expect(clickEvent.defaultPrevented).toBe(true);
 			expect(useAppStore.getState().activeApp).toBe("workspace");
-			expect(opened).toEqual(["naia-adk/work/docs/plan.md"]);
+			expect(opened).toEqual(["opfs://naia-adk/work/docs/plan.md"]);
 		} finally {
 			window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
 		}
@@ -203,7 +208,7 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			expect(notifyAxMock).toHaveBeenCalledWith(
 				expect.objectContaining({ scope: "vibe" }),
 			);
-			expect(opened).toEqual([writtenPath]);
+			expect(opened).toEqual([`opfs://${writtenPath}`]);
 			expect(useAppStore.getState().activeApp).toBe("workspace");
 		} finally {
 			window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
@@ -232,7 +237,7 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			expect(notifyAxMock).toHaveBeenCalledWith(
 				expect.objectContaining({ scope: "docs" }),
 			);
-			expect(opened).toEqual([writtenPath]);
+			expect(opened).toEqual([`opfs://${writtenPath}`]);
 			expect(useAppStore.getState().activeApp).toBe("workspace");
 		} finally {
 			window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);

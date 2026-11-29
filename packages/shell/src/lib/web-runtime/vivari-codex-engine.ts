@@ -1,6 +1,10 @@
 import type { AgentBridge } from "./agent-bridge";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
-import { VIVARI_MOUNTS, createVivariMountHost } from "./vivari-mount";
+import {
+	VIVARI_MOUNTS,
+	createVivariMountHost,
+	resolveVivariMountPath,
+} from "./vivari-mount";
 import { AGENT_RUNTIME_NAME } from "./agent-runtime-brand";
 import {
 	getVivariSessionSnapshot,
@@ -931,11 +935,54 @@ export interface VivariTerminalCommandResult {
 	clear?: boolean;
 	isError?: boolean;
 	attachedSessionId?: string;
+	cwd?: string;
+}
+
+function normalizeTerminalWorkspacePath(
+	rawPath: string,
+	cwd: string,
+): { ok: true; path: string } | { ok: false; error: string } {
+	const trimmed = rawPath.trim();
+	if (trimmed.includes("\\") || trimmed.includes("\0")) {
+		return { ok: false, error: `Invalid path: ${trimmed}` };
+	}
+	if (!trimmed || trimmed === "~") {
+		return { ok: true, path: "/workspace" };
+	}
+	const combined = trimmed.startsWith("/")
+		? trimmed
+		: `${cwd.replace(/\/+$/, "")}/${trimmed}`;
+	const rawSegments = combined.split("/");
+	const resolved: string[] = [];
+	for (const seg of rawSegments) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") {
+			if (resolved.length === 0) {
+				return {
+					ok: false,
+					error: `Path escapes /workspace: ${trimmed}`,
+				};
+			}
+			resolved.pop();
+			continue;
+		}
+		resolved.push(seg);
+	}
+	const normalized = `/${resolved.join("/")}`;
+	if (normalized !== "/workspace" && !normalized.startsWith("/workspace/")) {
+		return {
+			ok: false,
+			error: `Path must stay within /workspace: ${trimmed}`,
+		};
+	}
+	return { ok: true, path: normalized };
 }
 
 function resolveTerminalGuestPath(rawPath: string, cwd: string): string {
 	const trimmed = rawPath.trim();
 	if (!trimmed || trimmed === ".") return cwd;
+	const normalized = normalizeTerminalWorkspacePath(trimmed, cwd);
+	if (normalized.ok) return normalized.path;
 	if (trimmed.startsWith("/")) return trimmed;
 	const base = cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
 	return `${base}/${trimmed}`;
@@ -948,7 +995,11 @@ export async function runVivariTerminalCommand(
 	const trimmed = commandLine.trim();
 	if (!trimmed) return { output: "" };
 
-	const cwd = deps?.cwd ?? "/workspace";
+	const normalizedCwd = normalizeTerminalWorkspacePath(
+		deps?.cwd ?? "/workspace",
+		"/workspace",
+	);
+	const cwd = normalizedCwd.ok ? normalizedCwd.path : "/workspace";
 	const spaceIdx = trimmed.indexOf(" ");
 	const cmd = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
 	const rest = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
@@ -959,7 +1010,8 @@ export async function runVivariTerminalCommand(
 				"Available workspace commands:",
 				"  help                 Show this help",
 				"  clear                Clear terminal output",
-				"  pwd                  Print working directory (/workspace)",
+				"  pwd                  Print working directory",
+				"  cd [dir]             Change working directory within /workspace",
 				"  ls [path]            List /workspace mounts or files in /workspace/docs, /workspace/vibe",
 				"  cat <path>           Read a mounted workspace file",
 				"  write <path> <text>  Write text to a mounted workspace file",
@@ -1082,6 +1134,47 @@ export async function runVivariTerminalCommand(
 	const mountHost = createVivariMountHost({ fs });
 
 	try {
+		if (cmd === "cd") {
+			if (!rest || rest === "~" || rest === "/workspace" || rest === "/workspace/") {
+				return { output: "", cwd: "/workspace" };
+			}
+			const resolved = normalizeTerminalWorkspacePath(rest, cwd);
+			if (!resolved.ok) {
+				return { output: `cd: ${resolved.error}`, isError: true };
+			}
+			const target = resolved.path;
+			if (
+				target === "/workspace" ||
+				VIVARI_MOUNTS.some((m) => m.guest === target)
+			) {
+				return { output: "", cwd: target };
+			}
+			let hostPath: string;
+			try {
+				hostPath = resolveVivariMountPath(target);
+			} catch {
+				return {
+					output: `cd: ${target}: No such directory`,
+					isError: true,
+				};
+			}
+			const exists = await fs.exists(hostPath);
+			if (!exists) {
+				return {
+					output: `cd: ${target}: No such directory`,
+					isError: true,
+				};
+			}
+			const fileContent = await fs.readText(hostPath);
+			if (fileContent !== null) {
+				return {
+					output: `cd: ${target}: Not a directory`,
+					isError: true,
+				};
+			}
+			return { output: "", cwd: target };
+		}
+
 		if (cmd === "ls") {
 			const target = rest ? resolveTerminalGuestPath(rest, cwd) : cwd;
 			if (target === "/workspace" || target === "/workspace/") {

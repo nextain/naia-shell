@@ -1,3 +1,4 @@
+import { LAB_GATEWAY_URL } from "../config";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { handleKioskSlidesCommand } from "../kiosk-demo/slides";
 import { Logger } from "../logger";
@@ -119,6 +120,28 @@ export async function routeCommand(
 				JSON.stringify({ type: "cancel_stream", requestId }),
 			);
 			return null;
+		}
+		if (cmd === "gateway_health") {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				let signal: AbortSignal;
+				if (
+					typeof AbortSignal !== "undefined" &&
+					typeof AbortSignal.timeout === "function"
+				) {
+					signal = AbortSignal.timeout(5000);
+				} else {
+					const controller = new AbortController();
+					timer = setTimeout(() => controller.abort(), 5000);
+					signal = controller.signal;
+				}
+				const res = await fetch(`${LAB_GATEWAY_URL}/health`, { signal });
+				return res.ok;
+			} catch {
+				return false;
+			} finally {
+				if (timer !== undefined) clearTimeout(timer);
+			}
 		}
 		if (
 			cmd === "read_naia_config" ||

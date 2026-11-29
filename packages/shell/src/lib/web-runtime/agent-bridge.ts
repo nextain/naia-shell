@@ -30,6 +30,11 @@ import {
 	getVivariCodexBridge,
 	getWebChatEngine,
 } from "./web-engine-select";
+import {
+	getVivariSessionSnapshot,
+	recordVivariSessionEvent,
+	setVivariSessionState,
+} from "./vivari-session-monitor";
 
 const UNAUTHORIZED_ERROR_RE = /\b401\b|unauthorized/i;
 
@@ -221,20 +226,47 @@ export function createAgentBridge(deps: {
 				} else if (typeof parsed.prompt === "string") {
 					userContent = parsed.prompt;
 				}
+				const now = Date.now();
 				activeTurns.set(parsed.requestId, {
 					sessionId,
 					conversationsDir: resolveWebConversationsDir(),
 					userContent,
-					userTimestamp: Date.now(),
+					userTimestamp: now,
 					assistantReply: "",
 					outgoingLine: line,
 					retried401: false,
+				});
+				const snap = getVivariSessionSnapshot();
+				setVivariSessionState({
+					status: "running",
+					activeRequestId: parsed.requestId,
+					startedAt: snap.startedAt ?? now,
+					lastEventAt: now,
+				});
+				recordVivariSessionEvent({
+					kind: "turn_started",
+					summary: userContent
+						? `Turn started: ${userContent.slice(0, 80)}`
+						: "Turn started",
+					timestamp: now,
 				});
 			} else if (
 				parsed.type === "cancel_stream" &&
 				typeof parsed.requestId === "string"
 			) {
-				activeTurns.delete(parsed.requestId);
+				if (activeTurns.delete(parsed.requestId)) {
+					const now = Date.now();
+					setVivariSessionState({
+						status: "idle",
+						activeRequestId: null,
+						lastEventAt: now,
+					});
+					recordVivariSessionEvent({
+						kind: "turn_complete",
+						summary: "Turn cancelled",
+						timestamp: now,
+					});
+				}
 			}
 		} catch {
 			// 비 JSON 제어 라인은 무시
@@ -283,6 +315,8 @@ export function createAgentBridge(deps: {
 					message?: unknown;
 					code?: unknown;
 					status?: unknown;
+					toolName?: unknown;
+					name?: unknown;
 				};
 				if (
 					chunk &&
@@ -301,6 +335,28 @@ export function createAgentBridge(deps: {
 							if (delta.length > 0) {
 								turn.assistantReply += delta;
 							}
+						} else if (chunk.type === "tool_call") {
+							const toolName =
+								typeof chunk.toolName === "string" && chunk.toolName.trim()
+									? chunk.toolName.trim()
+									: typeof chunk.name === "string" && chunk.name.trim()
+										? chunk.name.trim()
+										: "tool";
+							recordVivariSessionEvent({
+								kind: "tool_call",
+								summary: `Tool call: ${toolName}`,
+							});
+						} else if (chunk.type === "tool_result") {
+							const toolName =
+								typeof chunk.toolName === "string" && chunk.toolName.trim()
+									? chunk.toolName.trim()
+									: typeof chunk.name === "string" && chunk.name.trim()
+										? chunk.name.trim()
+										: "tool";
+							recordVivariSessionEvent({
+								kind: "tool_result",
+								summary: `Tool result: ${toolName}`,
+							});
 						} else if (chunk.type === "error") {
 							if (
 								isUnauthorizedErrorChunk(chunk) &&
@@ -342,13 +398,58 @@ export function createAgentBridge(deps: {
 										}
 									}
 									activeTurns.delete(requestId);
+									const errNow = Date.now();
+									setVivariSessionState({
+										status: "error",
+										activeRequestId: null,
+										lastEventAt: errNow,
+									});
+									recordVivariSessionEvent({
+										kind: "error",
+										summary:
+											typeof chunk.message === "string"
+												? chunk.message
+												: typeof chunk.error === "string"
+													? chunk.error
+													: "Turn error",
+										timestamp: errNow,
+									});
 									deps.emit("agent_response", rawLine);
 								})();
 								return;
 							}
 							activeTurns.delete(chunk.requestId);
+							const errNow = Date.now();
+							setVivariSessionState({
+								status: "error",
+								activeRequestId: null,
+								lastEventAt: errNow,
+							});
+							recordVivariSessionEvent({
+								kind: "error",
+								summary:
+									typeof chunk.message === "string"
+										? chunk.message
+										: typeof chunk.error === "string"
+											? chunk.error
+											: "Turn error",
+								timestamp: errNow,
+							});
 						} else if (chunk.type === "finish") {
 							activeTurns.delete(chunk.requestId);
+							const doneNow = Date.now();
+							const prevSnap = getVivariSessionSnapshot();
+							setVivariSessionState({
+								status: "idle",
+								activeRequestId: null,
+								turnCount: prevSnap.turnCount + 1,
+								lastEventAt: doneNow,
+							});
+							recordVivariSessionEvent({
+								kind: "turn_complete",
+								summary: "Turn completed",
+								timestamp: doneNow,
+							});
 							if (turn.userContent.length > 0 && turn.assistantReply.length > 0) {
 								const now = Math.max(Date.now(), turn.userTimestamp);
 								void appendWebConversationMessages(
