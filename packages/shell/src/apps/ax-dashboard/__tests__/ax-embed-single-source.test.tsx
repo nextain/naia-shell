@@ -8,9 +8,10 @@ import axEmbedCss from "virtual:ax-embed-css";
 import { isValidElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoopContextBridge, type AppContext } from "../../../lib/app-registry";
+import { WEB_ADK_COMMIT } from "../../../lib/web-runtime/web-adk-source";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
-import { appendAxDecision, writeAxDoc } from "../ax-store";
+import { appendAxDecision, readAxDoc, writeAxDoc } from "../ax-store";
 import { createOpfsEmbedAdapter } from "../embed-adapter";
 
 const dir = path.resolve(__dirname, "..");
@@ -52,6 +53,9 @@ describe("single-source @naia-adk/dashboard/embed wiring", () => {
 		expect(index).not.toContain("@naia-adk/dashboard/embed");
 		expect(index).not.toContain("virtual:ax-embed-css");
 	});
+	it("pins WEB_ADK_COMMIT to c65260eb996eb6ff603690d9a0336d1af5e28336", () => {
+		expect(WEB_ADK_COMMIT).toBe("c65260eb996eb6ff603690d9a0336d1af5e28336");
+	});
 });
 
 describe("OPFS AxDashboardAdapter", () => {
@@ -78,6 +82,44 @@ describe("OPFS AxDashboardAdapter", () => {
 		await a.docs.addNote?.("work/docs/한글 문서.md", "메모 하나");
 		const notes = (await a.docs.listNotes?.("work/docs/한글 문서.md")) ?? [];
 		expect(notes.map((n) => n.body)).toContain("메모 하나");
+	});
+
+	it("docs: allows files directly under work/ while rejecting traversal and ax/decisions.json", async () => {
+		const a = createOpfsEmbedAdapter({ fs });
+		await fs.writeText("naia-adk/work/root-notice.md", "# Root Notice\n본문");
+		expect(await a.docs.readDoc("work/root-notice.md")).toBe("# Root Notice\n본문");
+		await expect(a.docs.readDoc("work/docs/../../ax/decisions.json")).rejects.toThrow();
+		await expect(a.docs.readDoc("../escape.md")).rejects.toThrow();
+		await expect(a.docs.readDoc("ax/decisions.json")).rejects.toThrow();
+	});
+
+	it("docs: wires onUploadFile into work/docs/<originalName> and onDownloadDoc to browser download", async () => {
+		const a = createOpfsEmbedAdapter({ fs });
+		expect(typeof a.docs.onUploadFile).toBe("function");
+		expect(typeof a.docs.onDownloadDoc).toBe("function");
+
+		const file = new File(["# Uploaded\nhello"], "uploaded-note.md", {
+			type: "text/markdown",
+		});
+		await a.docs.onUploadFile?.([file]);
+		expect(await readAxDoc("work/docs/uploaded-note.md", fs)).toBe("# Uploaded\nhello");
+
+		const createObjectURL = vi.fn(() => "blob:mock-download");
+		const revokeObjectURL = vi.fn();
+		const origCreate = URL.createObjectURL;
+		const origRevoke = URL.revokeObjectURL;
+		URL.createObjectURL = createObjectURL;
+		URL.revokeObjectURL = revokeObjectURL;
+		const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+		try {
+			await a.docs.onDownloadDoc?.("work/docs/uploaded-note.md");
+			expect(createObjectURL).toHaveBeenCalledTimes(1);
+			expect(clickSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			clickSpy.mockRestore();
+			URL.createObjectURL = origCreate;
+			URL.revokeObjectURL = origRevoke;
+		}
 	});
 
 	it("work/schedule/decisions are backed by ax/*.json", async () => {
@@ -179,5 +221,31 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		await waitFor(() => expect(screen.queryByTestId("embed-doc-back")).toBeNull());
 		await waitFor(() => expect(screen.getByText("memo.md")).toBeInTheDocument());
 		expect(screen.getByTestId("embed-tab-docs")).toBeInTheDocument();
+	});
+
+	it("renders full 4-tab embed UI (docs, work, 7-day schedule calendar, decisions) and live-refreshes docs on writeAxDoc", async () => {
+		const { container } = render(<AxDashboardApp naia={new SpyBridge()} />);
+		await waitFor(() => expect(screen.getByTestId("embed-tab-docs")).toBeInTheDocument());
+		expect(screen.getByTestId("embed-docs-sidebar")).toBeInTheDocument();
+
+		// Live-refresh docs tab when writeAxDoc fires
+		await writeAxDoc("work/docs/live-new.md", "# Live");
+		await waitFor(() =>
+			expect(screen.getByTestId("embed-doc-work/docs/live-new.md")).toBeInTheDocument(),
+		);
+
+		// Work tab renders canonical WorkBoard + embed-work-summary
+		fireEvent.click(screen.getByTestId("embed-tab-work"));
+		await waitFor(() => expect(screen.getByTestId("embed-work-summary")).toBeInTheDocument());
+		expect(screen.getByTestId("work-ledger-board")).toBeInTheDocument();
+
+		// Schedule tab renders 7-day calendar grid
+		fireEvent.click(screen.getByTestId("embed-tab-schedule"));
+		await waitFor(() => expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument());
+		expect(container.querySelector(".grid-cols-7")).not.toBeNull();
+
+		// Decisions tab renders summary & filters
+		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
+		await waitFor(() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument());
 	});
 });
