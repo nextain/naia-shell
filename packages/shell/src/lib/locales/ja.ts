@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "ブラウザ",
 	"appbar.workspace": "ワークスペース",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "アプリの管理",
 	"appbar.manageAppsDesc": "アプリとショートカットに削除ボタンを表示します。",
 	"onboard.applyingSettings": "設定を適用中…",

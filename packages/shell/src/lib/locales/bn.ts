@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "ব্রাউজার",
 	"appbar.workspace": "ওয়ার্কস্পেস",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "অ্যাপ পরিচালনা",
 	"appbar.manageAppsDesc": "অ্যাপ ও শর্টকাটে মুছে ফেলার বোতাম দেখায়।",
 	"onboard.applyingSettings": "সেটিংস প্রয়োগ হচ্ছে…",

@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "Trình duyệt",
 	"appbar.workspace": "Không gian làm việc",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "Quản lý ứng dụng",
 	"appbar.manageAppsDesc": "Hiển thị nút xóa trên ứng dụng và lối tắt.",
 	"onboard.applyingSettings": "Đang áp dụng cài đặt…",

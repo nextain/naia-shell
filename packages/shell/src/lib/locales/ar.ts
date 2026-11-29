@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "المتصفح",
 	"appbar.workspace": "مساحة العمل",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "إدارة التطبيقات",
 	"appbar.manageAppsDesc": "يعرض أزرار الحذف على التطبيقات والاختصارات.",
 	"onboard.applyingSettings": "جارٍ تطبيق الإعدادات…",

@@ -627,6 +627,7 @@ export default {
 	"common.honorificSuffix": "님",
 	"appbar.browser": "브라우저",
 	"appbar.workspace": "작업공간",
+	"appbar.axDashboard": "AX 대시보드",
 	"appbar.manageApps": "앱 관리",
 	"appbar.manageAppsDesc": "앱과 바로가기에 삭제 버튼을 표시합니다.",
 	"onboard.applyingSettings": "설정 적용 중…",

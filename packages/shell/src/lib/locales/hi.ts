@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "ब्राउज़र",
 	"appbar.workspace": "कार्यक्षेत्र",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "ऐप प्रबंधित करें",
 	"appbar.manageAppsDesc": "ऐप्स और शॉर्टकट पर हटाने के बटन दिखाता है।",
 	"onboard.applyingSettings": "सेटिंग्स लागू हो रही हैं…",

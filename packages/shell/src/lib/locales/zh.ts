@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "浏览器",
 	"appbar.workspace": "工作区",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "管理应用",
 	"appbar.manageAppsDesc": "在应用和快捷方式上显示删除按钮。",
 	"onboard.applyingSettings": "正在应用设置…",

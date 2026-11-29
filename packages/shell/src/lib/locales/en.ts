@@ -617,6 +617,7 @@ const englishCore = {
 	"common.honorificSuffix": "",
 	"appbar.browser": "Browser",
 	"appbar.workspace": "Workspace",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "Manage apps",
 	"appbar.manageAppsDesc": "Show delete buttons on apps and shortcuts.",
 	"onboard.applyingSettings": "Applying settings…",

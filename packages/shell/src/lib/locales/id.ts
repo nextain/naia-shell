@@ -624,6 +624,7 @@ export default {
 	"common.honorificSuffix": "",
 	"appbar.browser": "Peramban",
 	"appbar.workspace": "Ruang kerja",
+	"appbar.axDashboard": "AX Dashboard",
 	"appbar.manageApps": "Kelola aplikasi",
 	"appbar.manageAppsDesc": "Menampilkan tombol hapus pada aplikasi dan pintasan.",
 	"onboard.applyingSettings": "Menerapkan pengaturan…",

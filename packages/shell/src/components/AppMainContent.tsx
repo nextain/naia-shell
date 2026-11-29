@@ -420,6 +420,7 @@ export function AppMainContent(props: AppMainContentProps) {
 				<>
 					{showNarrowMobileChrome &&
 						(activeApp === "workspace" ||
+							activeApp === "ax-dashboard" ||
 							activeApp === "settings" ||
 							(activeApp === "land.naia.slides" && !webHostedAppOpen)) && (
 							<button
@@ -555,6 +556,18 @@ export function AppMainContent(props: AppMainContentProps) {
 									>
 										📁 {t("appbar.workspace")}
 									</button>
+									{webMode && !kioskDemo && (
+										<button
+											type="button"
+											data-testid="web-ax-dashboard-mobile-btn"
+											onClick={() => {
+												setActiveApp("ax-dashboard");
+												setMobileMenu(false);
+											}}
+										>
+											📋 {t("appbar.axDashboard")}
+										</button>
+									)}
 									{webMode && !kioskDemo && (
 										<button
 											type="button"

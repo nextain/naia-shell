@@ -2,6 +2,7 @@ import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import {
 	AX_DOCS_DIR,
+	AX_WORK_DIR,
 	type AxDocEntry,
 	notifyAxWorkspaceChanged,
 	validateAxRelativePath,
@@ -522,10 +523,6 @@ export function buildDocTreeFromEntries(entries: readonly AxDocEntry[]): DocTree
 	};
 
 	for (const entry of entries) {
-		const rel = entry.path.startsWith(`${AX_DOCS_DIR}/`)
-			? entry.path.slice(AX_DOCS_DIR.length + 1)
-			: entry.path;
-		const parts = rel.split("/").filter(Boolean);
 		const fileNode: DocTreeNode = {
 			name: entry.name,
 			path: entry.path,
@@ -533,12 +530,34 @@ export function buildDocTreeFromEntries(entries: readonly AxDocEntry[]): DocTree
 			kind: inferKindFromPath(entry.path),
 			size: entry.size,
 		};
-		if (parts.length > 1) {
-			const parentRel = parts.slice(0, -1).join("/");
-			const parent = ensureDir(`${AX_DOCS_DIR}/${parentRel}`);
-			parent.children?.push(fileNode);
+		if (entry.path.startsWith(`${AX_DOCS_DIR}/`)) {
+			const rel = entry.path.slice(AX_DOCS_DIR.length + 1);
+			const parts = rel.split("/").filter(Boolean);
+			if (parts.length > 1) {
+				const parentRel = parts.slice(0, -1).join("/");
+				const parent = ensureDir(`${AX_DOCS_DIR}/${parentRel}`);
+				parent.children?.push(fileNode);
+			} else {
+				root.push(fileNode);
+			}
+		} else if (entry.path.startsWith(`${AX_WORK_DIR}/`)) {
+			const parts = entry.path.split("/").filter(Boolean);
+			if (parts.length > 1) {
+				const parentPath = parts.slice(0, -1).join("/");
+				const parent = ensureDir(parentPath);
+				parent.children?.push(fileNode);
+			} else {
+				root.push(fileNode);
+			}
 		} else {
-			root.push(fileNode);
+			const parts = entry.path.split("/").filter(Boolean);
+			if (parts.length > 1) {
+				const parentPath = parts.slice(0, -1).join("/");
+				const parent = ensureDir(parentPath);
+				parent.children?.push(fileNode);
+			} else {
+				root.push(fileNode);
+			}
 		}
 	}
 
