@@ -853,6 +853,13 @@ html[data-bgm-youtube-background="hidden"] .app-bg-iframe {
 	color: #fca5a5;
 }
 
+.app-bar-ctx-menu__item--disabled,
+.app-bar-ctx-menu__item--disabled:hover {
+	color: rgba(148, 163, 184, 0.72);
+	background: transparent;
+	cursor: default;
+}
+
 .app-bar-ctx-menu__divider {
 	height: 1px;
 	margin: 4px 6px;

@@ -88,7 +88,7 @@ export default {
 	"webExplorer.importChooseRoot": "Choose work folder",
 	"webExplorer.importPickFolder": "Choose {folder} for imports",
 	"webExplorer.importDestination": "Save in {folder}",
-	"webExplorer.importFile": "Import file",
+	"webExplorer.importFile": "Upload",
 	"webExplorer.importSaving": "Saving in this browser…",
 	"webExplorer.importDone": "Saved in this browser at {path}.",
 	"webExplorer.importUnavailable": "This browser cannot open storage for file imports.",

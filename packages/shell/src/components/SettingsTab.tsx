@@ -5626,7 +5626,7 @@ export function SettingsTab() {
 							</div>
 						</>
 					)}
-					<BroadcastSettingsSection />
+					{!isWebMode() && <BroadcastSettingsSection />}
 				</>
 			)}
 			{activeSettingsTab === "avatar" && (

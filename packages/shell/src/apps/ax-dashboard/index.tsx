@@ -36,7 +36,7 @@ export const AX_DASHBOARD_DESCRIPTOR: AppDescriptor = {
 		ko: "AX 대시보드",
 		en: "AX Dashboard",
 	},
-	icon: "🧭",
+	icon: "📋",
 	builtIn: true,
 	source: "code",
 	keepAlive: true,

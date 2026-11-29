@@ -94,6 +94,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 		y: number;
 		shortcutUrl?: string;
 		appId?: string;
+		builtIn?: boolean;
 	} | null>(null);
 	const ctxMenuRef = useRef<HTMLDivElement>(null);
 	const [addUrlDialog, setAddUrlDialog] = useState(false);
@@ -320,8 +321,13 @@ export function AppBar({ onAddApp }: AppBarProps) {
 			if (appEl) {
 				const id = appEl.getAttribute("data-app-id") ?? "";
 				const descriptor = appRegistry.get(id);
-				if (descriptor && !descriptor.builtIn) {
-					setCtxMenu({ x: e.clientX, y: e.clientY, appId: id });
+				if (descriptor) {
+					setCtxMenu({
+						x: e.clientX,
+						y: e.clientY,
+						appId: id,
+						builtIn: Boolean(descriptor.builtIn),
+					});
 					return;
 				}
 			}
@@ -764,14 +770,25 @@ export function AppBar({ onAddApp }: AppBarProps) {
 										/>
 									</>
 								)}
-								<button
-									type="button"
-									className="app-bar-ctx-menu__item app-bar-ctx-menu__item--danger"
-									data-usage-event="app-bar.handle-ctx-remove-app-11.click"
-									onClick={handleCtxRemoveApp}
-								>
-									{t("appbar.removeApp")}
-								</button>
+								{ctxMenu.builtIn ? (
+									<button
+										type="button"
+										className="app-bar-ctx-menu__item app-bar-ctx-menu__item--disabled"
+										disabled
+										data-testid="app-bar-ctx-builtin-notice"
+									>
+										{t("appbar.builtInCannotRemove")}
+									</button>
+								) : (
+									<button
+										type="button"
+										className="app-bar-ctx-menu__item app-bar-ctx-menu__item--danger"
+										data-usage-event="app-bar.handle-ctx-remove-app-11.click"
+										onClick={handleCtxRemoveApp}
+									>
+										{t("appbar.removeApp")}
+									</button>
+								)}
 							</>
 						)}
 					</div>,

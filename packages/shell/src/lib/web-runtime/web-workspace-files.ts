@@ -8,7 +8,7 @@ import {
 } from "./web-settings-catalog";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-nva-archive";
 
-export const WEB_WORKSPACE_IMPORT_ROOT = `${WEB_ADK_PATH}/projects`;
+export const WEB_WORKSPACE_IMPORT_ROOT = `${WEB_ADK_PATH}/work`;
 const STAGING_DIRECTORY = "naia-workspace-import-staging";
 const IMPORT_LOCK = "naia-web-workspace-file-import";
 const TEMP_NAME = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -85,7 +85,7 @@ export async function openWebWorkspaceImportRoot(): Promise<
 	const workspace = await workspaceDirectory([]);
 	return {
 		path: WEB_WORKSPACE_IMPORT_ROOT,
-		directory: await workspace.getDirectoryHandle("projects", { create: true }),
+		directory: await workspace.getDirectoryHandle("work", { create: true }),
 	};
 }
 
