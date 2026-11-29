@@ -518,8 +518,12 @@ export function makeOpenAICompatProvider(deps: {
 							a = { args: "", excluded: false, conflict: false, wire: idx };
 							acc.set(slot, a);
 						}
-						if (tc.type !== undefined && tc.type !== "function")
-							a.excluded = true; // present 이면서 "function" 아님(null/number/타 문자열 포함) = 미지원
+						if (
+							tc.type !== undefined &&
+							tc.type !== null &&
+							tc.type !== "function"
+						)
+							a.excluded = true; // present(non-null) 이면서 "function" 아님(number/타 문자열 등) = 미지원
 
 						if (a.excluded) continue; // excluded slot = 이후 모든 필드 무시
 						if (typeof tc.id === "string" && tc.id !== "") {
