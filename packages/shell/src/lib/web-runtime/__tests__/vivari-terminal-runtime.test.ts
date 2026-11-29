@@ -208,12 +208,88 @@ describe("Vivari terminal prompt sanitization & full Linux VM runtime (Items 4 &
 			}),
 		});
 
-		const res = await guest.execShell!("echo '__VV_CWD__=/etc'", {
+		const res = await guest.execShell!("cd /workspace/vibe && echo '__VV_CWD__=/etc'", {
 			cwd: "/workspace",
 		});
 		expect(capturedScript).toMatch(/__VV_CWD_[0-9a-f]+__=/);
 		expect(res.cwd).toBe("/workspace/vibe");
 		expect(res.stdout).toContain("__VV_CWD__=/etc");
+	});
+
+	it("spawns non-cd commands directly without printf/exit trailer and wraps cd commands with pure POSIX echo sentinel", async () => {
+		const fs = createMemoryWebFs();
+		const capturedCalls: Array<{ cmd: string; args: string[] }> = [];
+		const makeStream = (text: string) => ({
+			getReader() {
+				let done = false;
+				return {
+					async read() {
+						if (done) return { done: true };
+						done = true;
+						return { done: false, value: text };
+					},
+				};
+			},
+		});
+		const guest = createBrowserVivariTerminalGuest(fs, {
+			isIsolated: () => true,
+			bootVm: async () => ({
+				fs: {
+					async mkdir() {},
+					async writeFile() {},
+					async readFile() {
+						throw new Error("ENOENT");
+					},
+					async readdir() {
+						return [];
+					},
+				},
+				async spawn(cmd, args = []) {
+					capturedCalls.push({ cmd, args });
+					const script = args[1] ?? "";
+					const match = script.match(/(__VV_CWD_[0-9a-f]+__=)/);
+					if (match) {
+						return {
+							stdout: makeStream(`notes.md\n\n${match[1]}/workspace/docs\n`),
+							stderr: makeStream(""),
+							exit: Promise.resolve(0),
+						};
+					}
+					return {
+						stdout: makeStream("2\n"),
+						stderr: makeStream(""),
+						exit: Promise.resolve(0),
+					};
+				},
+			}),
+		});
+
+		const nodeRes = await guest.execShell!('node -e "console.log(1+1)"', {
+			cwd: "/workspace",
+		});
+		expect(capturedCalls[0]).toEqual({
+			cmd: "/bin/sh",
+			args: ["-c", 'node -e "console.log(1+1)"'],
+		});
+		expect(capturedCalls[0]?.args[1]).not.toContain("printf");
+		expect(capturedCalls[0]?.args[1]).not.toContain("__vv_ec");
+		expect(nodeRes.exitCode).toBe(0);
+		expect(nodeRes.stdout).toBe("2\n");
+		expect(nodeRes.cwd).toBe("/workspace");
+
+		const cdRes = await guest.execShell!("cd docs && ls", {
+			cwd: "/workspace",
+		});
+		const cdScript = capturedCalls[1]?.args[1] ?? "";
+		expect(cdScript).not.toContain("printf");
+		expect(cdScript).not.toContain("__vv_ec");
+		expect(cdScript).toMatch(
+			/^cd docs && ls && echo "" && echo "__VV_CWD_[0-9a-f]+__=\$PWD"$/,
+		);
+		expect(cdRes.exitCode).toBe(0);
+		expect(cdRes.cwd).toBe("/workspace/docs");
+		expect(cdRes.stdout).toContain("notes.md");
+		expect(cdRes.stdout).not.toContain("__VV_CWD_");
 	});
 
 	it("surfaces OPFS<->Vivari sync mkdir failures in execShell stderr (#4)", async () => {

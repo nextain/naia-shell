@@ -187,4 +187,15 @@ describe("Vivari Web Terminal cd & relative paths (Fix 4)", () => {
 		expect(cdCompound.output).toContain("guest:cd docs && ls");
 		expect(execShell).toHaveBeenCalledTimes(2);
 	});
+
+	it("rejects compound cd with shell operators when no guest is attached without corrupting cwd", async () => {
+		const fs = createMemoryWebFs();
+		const res = await runVivariTerminalCommand("cd docs && ls", {
+			fs,
+			cwd: "/workspace",
+		});
+		expect(res.isError).toBe(true);
+		expect(res.output).toContain("cd: shell operators require Vivari Linux runtime");
+		expect(res.cwd).toBeUndefined();
+	});
 });
