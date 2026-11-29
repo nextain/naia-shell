@@ -26,6 +26,7 @@ import { isWebMode } from "./web-runtime/web-assets";
 import {
 	WEB_REMOTE_KEY_STORAGE_KEY,
 	isValidWebAuthKey,
+	recoverWebAuthOn401,
 } from "./web-runtime/web-auth";
 
 export {
@@ -368,6 +369,31 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		return { "X-AnyLLM-Key": `Bearer ${key}` };
 	}
 
+	private async fetchWith401Recovery(url: string): Promise<Response> {
+		const res = await this.fetchImpl(url, {
+			headers: this.requireAuthHeaders(),
+		});
+		if (res.status !== 401 || !isWebMode()) {
+			return res;
+		}
+		let recovered = false;
+		try {
+			recovered = await recoverWebAuthOn401();
+		} catch {
+			recovered = false;
+		}
+		if (!recovered) {
+			return res;
+		}
+		let retryHeaders: Record<string, string>;
+		try {
+			retryHeaders = this.requireAuthHeaders();
+		} catch {
+			return res;
+		}
+		return this.fetchImpl(url, { headers: retryHeaders });
+	}
+
 	private assertAppId(appId: string): string {
 		const canonical = normalizeCanonicalWebAppId(appId);
 		if (!isValidStoreAppId(canonical)) {
@@ -448,11 +474,8 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 	}
 
 	async listEntitlements(): Promise<StoreEntitlementSummary[]> {
-		const headers = this.requireAuthHeaders();
 		const base = this.getGatewayUrl().replace(/\/+$/, "");
-		const res = await this.fetchImpl(`${base}/v1/apps/entitlements`, {
-			headers,
-		});
+		const res = await this.fetchWith401Recovery(`${base}/v1/apps/entitlements`);
 		if (res.status === 401) {
 			this.onUnauthorized();
 			throw new AppStoreHttpError(
@@ -523,11 +546,9 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		if (stage1Spec && (!key || !isValidWebAuthKey(key))) {
 			return stage1Spec.freeWithoutLogin;
 		}
-		const headers = this.requireAuthHeaders();
 		const base = this.getGatewayUrl().replace(/\/+$/, "");
-		const res = await this.fetchImpl(
+		const res = await this.fetchWith401Recovery(
 			`${base}/v1/apps/entitlements/${encodeURIComponent(validId)}`,
-			{ headers },
 		);
 		if (res.status === 401) {
 			this.onUnauthorized();

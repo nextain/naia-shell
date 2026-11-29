@@ -150,6 +150,25 @@ export function useAgentAuthSync(
 		}
 
 		let active = true;
+		let lastSyncedNaiaKey: string | null = null;
+		async function pushAuthKey(
+			naiaKey: string,
+			sourceAdkPath: string | null,
+		): Promise<void> {
+			const trimmed = naiaKey.trim();
+			if (!trimmed || trimmed === lastSyncedNaiaKey) return;
+			lastSyncedNaiaKey = trimmed;
+			await invoke("store_startup_message", {
+				adkPath: sourceAdkPath,
+				message: JSON.stringify({
+					type: "auth_update",
+					naiaKey: trimmed,
+				}),
+			}).catch(() => {});
+			if (active)
+				await sendAuthUpdate(trimmed, sourceAdkPath).catch(() => {});
+		}
+
 		async function initAuth() {
 			try {
 				await migration;
@@ -179,15 +198,7 @@ export function useAgentAuthSync(
 			}
 
 			if (cfg.naiaKey) {
-				await invoke("store_startup_message", {
-					adkPath: sourceAdkPath,
-					message: JSON.stringify({
-						type: "auth_update",
-						naiaKey: cfg.naiaKey,
-					}),
-				}).catch(() => {});
-				if (active)
-					await sendAuthUpdate(cfg.naiaKey, sourceAdkPath).catch(() => {});
+				await pushAuthKey(cfg.naiaKey, sourceAdkPath);
 				if (active) notifyNaiaAuthReady("startup");
 			}
 			if (!active) return;
@@ -222,9 +233,52 @@ export function useAgentAuthSync(
 				await sendCredsUpdate(credsPayload, sourceAdkPath).catch(() => {});
 		}
 
+		const handleWebAuthChanged = () => {
+			if (!active) return;
+			void (async () => {
+				const sourceAdkPath = getAdkPath();
+				const storedWebKey =
+					typeof localStorage !== "undefined"
+						? localStorage.getItem("naia-remote-key")?.trim()
+						: undefined;
+				let nextKey = storedWebKey || "";
+				if (!nextKey) {
+					try {
+						const latestCfg = await loadConfigWithSecrets();
+						if (!active || getAdkPath() !== sourceAdkPath) return;
+						nextKey = latestCfg?.naiaKey?.trim() ?? "";
+					} catch (error) {
+						Logger.warn("App", "web auth sync config restore failed", {
+							error: String(error),
+						});
+						return;
+					}
+				}
+				if (!active || getAdkPath() !== sourceAdkPath) return;
+				if (!nextKey) {
+					lastSyncedNaiaKey = null;
+					return;
+				}
+				await pushAuthKey(nextKey, sourceAdkPath);
+			})();
+		};
+
+		const subscribeWebAuth = isWebMode() && typeof window !== "undefined";
+		if (subscribeWebAuth) {
+			window.addEventListener("naia-web-auth-changed", handleWebAuthChanged);
+			window.addEventListener("naia_auth_ready", handleWebAuthChanged);
+		}
+
 		void initAuth();
 		return () => {
 			active = false;
+			if (subscribeWebAuth) {
+				window.removeEventListener(
+					"naia-web-auth-changed",
+					handleWebAuthChanged,
+				);
+				window.removeEventListener("naia_auth_ready", handleWebAuthChanged);
+			}
 		};
 	}, [showAdkSetup, showOnboarding, configHydrated]);
 }

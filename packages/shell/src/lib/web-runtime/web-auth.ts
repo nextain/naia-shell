@@ -630,6 +630,17 @@ export async function consumeWebAuthCallbackFromLocation(
 	};
 }
 
+/** 브라우저 저장소 또는 설정에서 유효한 웹 인증 키를 읽는다. */
+export function getWebAuthKey(): string | undefined {
+	if (typeof localStorage !== "undefined") {
+		const remoteKey = localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim();
+		if (remoteKey && isValidWebAuthKey(remoteKey)) return remoteKey;
+	}
+	const cfgKey = loadConfig()?.naiaKey?.trim();
+	if (cfgKey && isValidWebAuthKey(cfgKey)) return cfgKey;
+	return undefined;
+}
+
 /** 브라우저 저장소에 유효한 나이아 로그인 키가 보관되어 있는가. */
 export function isWebAuthenticated(): boolean {
 	if (typeof localStorage === "undefined") return false;

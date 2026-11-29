@@ -23,11 +23,31 @@ import {
 import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
 import { executeBgmSkill } from "../bgm-skill";
 import { isKioskDemo } from "../kiosk-demo/flag";
+import { loadConfig } from "../config";
+import { getWebAuthKey, recoverWebAuthOn401 } from "./web-auth";
 import {
 	createWebChatEngineRouter,
 	getVivariCodexBridge,
 	getWebChatEngine,
 } from "./web-engine-select";
+
+const UNAUTHORIZED_ERROR_RE = /\b401\b|unauthorized/i;
+
+function isUnauthorizedErrorChunk(chunk: {
+	error?: unknown;
+	message?: unknown;
+	text?: unknown;
+	code?: unknown;
+	status?: unknown;
+}): boolean {
+	if (chunk.status === 401 || chunk.code === 401) return true;
+	for (const field of [chunk.error, chunk.message, chunk.text, chunk.code]) {
+		if (typeof field === "string" && UNAUTHORIZED_ERROR_RE.test(field)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 export interface WorkerLike {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -68,6 +88,8 @@ export function createAgentBridge(deps: {
 			userContent: string;
 			userTimestamp: number;
 			assistantReply: string;
+			outgoingLine: string;
+			retried401: boolean;
 		}
 	>();
 
@@ -199,15 +221,15 @@ export function createAgentBridge(deps: {
 				} else if (typeof parsed.prompt === "string") {
 					userContent = parsed.prompt;
 				}
-				if (userContent.length > 0) {
-					activeTurns.set(parsed.requestId, {
-						sessionId,
-						conversationsDir: resolveWebConversationsDir(),
-						userContent,
-						userTimestamp: Date.now(),
-						assistantReply: "",
-					});
-				}
+				activeTurns.set(parsed.requestId, {
+					sessionId,
+					conversationsDir: resolveWebConversationsDir(),
+					userContent,
+					userTimestamp: Date.now(),
+					assistantReply: "",
+					outgoingLine: line,
+					retried401: false,
+				});
 			} else if (
 				parsed.type === "cancel_stream" &&
 				typeof parsed.requestId === "string"
@@ -257,6 +279,10 @@ export function createAgentBridge(deps: {
 					requestId?: unknown;
 					text?: unknown;
 					content?: unknown;
+					error?: unknown;
+					message?: unknown;
+					code?: unknown;
+					status?: unknown;
 				};
 				if (
 					chunk &&
@@ -276,10 +302,54 @@ export function createAgentBridge(deps: {
 								turn.assistantReply += delta;
 							}
 						} else if (chunk.type === "error") {
+							if (
+								isUnauthorizedErrorChunk(chunk) &&
+								!turn.retried401 &&
+								!isKioskDemo()
+							) {
+								const requestId = chunk.requestId;
+								const activePort = channelPort;
+								turn.retried401 = true;
+								turn.assistantReply = "";
+								void (async () => {
+									let recovered = false;
+									try {
+										recovered = await recoverWebAuthOn401();
+									} catch {
+										recovered = false;
+									}
+									if (activeTurns.get(requestId) !== turn) {
+										return;
+									}
+									if (recovered && channelPort && channelPort === activePort) {
+										const freshKey =
+											getWebAuthKey() ?? loadConfig()?.naiaKey?.trim();
+										try {
+											if (freshKey) {
+												channelPort.postMessage(
+													JSON.stringify({
+														type: "auth_update",
+														naiaKey: freshKey,
+													}),
+												);
+											}
+											channelPort.postMessage(turn.outgoingLine);
+											return;
+										} catch (err) {
+											Logger.warn("WebAgent", "401 chat replay failed", {
+												error: String(err),
+											});
+										}
+									}
+									activeTurns.delete(requestId);
+									deps.emit("agent_response", rawLine);
+								})();
+								return;
+							}
 							activeTurns.delete(chunk.requestId);
 						} else if (chunk.type === "finish") {
 							activeTurns.delete(chunk.requestId);
-							if (turn.assistantReply.length > 0) {
+							if (turn.userContent.length > 0 && turn.assistantReply.length > 0) {
 								const now = Math.max(Date.now(), turn.userTimestamp);
 								void appendWebConversationMessages(
 									turn.sessionId,
