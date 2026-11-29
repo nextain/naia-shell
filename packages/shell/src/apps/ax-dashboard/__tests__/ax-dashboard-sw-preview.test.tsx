@@ -73,14 +73,30 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		vi.unstubAllEnvs();
 	});
 
+	async function openVibePreviewViaDocsTab(fileName: string) {
+		expect(screen.queryByTestId("ax-open-vibe-btn")).toBeNull();
+		const docButton = await screen.findByRole("button", { name: new RegExp(fileName.replace(/\./g, "\\.")) });
+		fireEvent.click(docButton);
+		const previewBtn = await screen.findByTestId("ax-extra-preview-toggle");
+		expect(previewBtn).toHaveTextContent("HTML 미리보기");
+		fireEvent.click(previewBtn);
+	}
+
+	it("does not render the standalone top HTML preview button on initial AX Dashboard render", async () => {
+		render(<AxDashboardApp naia={new SpyBridge()} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("ax-dashboard-root")).toBeInTheDocument();
+		});
+		expect(screen.queryByTestId("ax-open-vibe-btn")).toBeNull();
+	});
+
 	it("loads the preview from the SW route in web builds", async () => {
 		await writeAxDoc(`${AX_VIBE_DIR}/sw.html`, "<h1>sw</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
+		await openVibePreviewViaDocsTab("sw.html");
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-sw.html")).toBeInTheDocument();
 		});
-		fireEvent.click(screen.getByTestId("ax-vibe-item-sw.html"));
 		await waitFor(() => {
 			const iframe = screen.getByTestId("ax-vibe-iframe");
 			expect(iframe.getAttribute("src") ?? "").toMatch(
@@ -104,11 +120,10 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		});
 		await writeAxDoc(`${AX_VIBE_DIR}/fail.html`, "<h1>fail</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
+		await openVibePreviewViaDocsTab("fail.html");
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-fail.html")).toBeInTheDocument();
 		});
-		fireEvent.click(screen.getByTestId("ax-vibe-item-fail.html"));
 		const retry = await screen.findByRole("button", { name: "다시 열기" });
 		expect(
 			screen.getByTestId("ax-preview-error"),
@@ -136,11 +151,10 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		);
 		await writeAxDoc(`${AX_VIBE_DIR}/swap.html`, "<h1>swap</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
+		await openVibePreviewViaDocsTab("swap.html");
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-swap.html")).toBeInTheDocument();
 		});
-		fireEvent.click(screen.getByTestId("ax-vibe-item-swap.html"));
 		await waitFor(() => {
 			expect(previewSwMocks.putPreviewDocResult).toHaveBeenCalled();
 		});
@@ -165,13 +179,12 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		try {
 			await writeAxDoc(`${AX_VIBE_DIR}/desk.html`, "<h1>desk</h1>", fs);
 			render(<AxDashboardApp naia={new SpyBridge()} />);
-			fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
+			await openVibePreviewViaDocsTab("desk.html");
 			await waitFor(() => {
 				expect(
 					screen.getByTestId("ax-vibe-item-desk.html"),
 				).toBeInTheDocument();
 			});
-			fireEvent.click(screen.getByTestId("ax-vibe-item-desk.html"));
 			await waitFor(() => {
 				expect(screen.getByTestId("ax-vibe-iframe")).toHaveAttribute(
 					"srcdoc",
@@ -194,13 +207,12 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B preview</h1>", fs);
 
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		fireEvent.click(await screen.findByTestId("ax-open-vibe-btn"));
+		await openVibePreviewViaDocsTab("a.html");
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-vibe-item-a.html")).toBeInTheDocument();
 			expect(screen.getByTestId("ax-vibe-item-b.html")).toBeInTheDocument();
 		});
 
-		fireEvent.click(screen.getByTestId("ax-vibe-item-a.html"));
 		let urlA = "";
 		await waitFor(() => {
 			const iframe = screen.getByTestId("ax-vibe-iframe");

@@ -528,6 +528,62 @@ describe("AppBar — installed app removal", () => {
 		storeRuntime.activatedApps = [];
 		storeRuntime.closedApps = [];
 	});
+
+	it("portals the right-click context menu to document.body and stops propagation in web mode", async () => {
+		vi.stubEnv("MODE", "web");
+		const windowCtxSpy = vi.fn();
+		window.addEventListener("contextmenu", windowCtxSpy);
+		try {
+			const { appRegistry } = await import("../../lib/app-registry");
+			const installedApp = {
+				id: "notes",
+				name: "Notes",
+				source: "installed" as const,
+				builtIn: false,
+				center: () => null,
+			};
+			const builtInApp = {
+				id: "projects",
+				name: "Projects",
+				builtIn: true,
+				center: () => null,
+			};
+			vi.mocked(appRegistry.list).mockReturnValue([installedApp, builtInApp]);
+			vi.mocked(appRegistry.get).mockImplementation((id: string) =>
+				id === installedApp.id
+					? installedApp
+					: id === builtInApp.id
+						? builtInApp
+						: undefined,
+			);
+
+			render(<AppBar />);
+
+			// Built-in app must remain non-removable
+			fireEvent.contextMenu(screen.getByTitle("Projects"), {
+				clientX: 80,
+				clientY: 20,
+			});
+			expect(document.querySelector(".app-bar-ctx-menu")).toBeNull();
+			expect(screen.queryByText("appbar.removeApp")).toBeNull();
+
+			// Non-builtIn app opens context menu portaled to document.body without bubbling to window
+			windowCtxSpy.mockClear();
+			fireEvent.contextMenu(screen.getByTitle("Notes"), {
+				clientX: 120,
+				clientY: 20,
+			});
+			const menu = document.querySelector(".app-bar-ctx-menu") as HTMLElement | null;
+			expect(menu).not.toBeNull();
+			expect(menu?.parentElement).toBe(document.body);
+			expect(menu?.closest(".app-bar")).toBeNull();
+			expect(screen.getByText("appbar.removeApp")).toBeInTheDocument();
+			expect(windowCtxSpy).not.toHaveBeenCalled();
+		} finally {
+			window.removeEventListener("contextmenu", windowCtxSpy);
+			vi.unstubAllEnvs();
+		}
+	});
 });
 
 // ── Edit mode (#295) ─────────────────────────────────────────────────────────

@@ -250,7 +250,7 @@ describe("web provider switch persistence", () => {
 	});
 
 	it.each(["ollama", "vllm", "codex", "claude-code-cli", "grok"])(
-		"R1 hides a saved desktop small-model provider on the web (%s)",
+		"R1 hides the small-model UI on the web while preserving saved llmRoles.sub (%s)",
 		async (provider) => {
 			const smallRole = { provider, model: "saved-desktop-model" };
 			localStorage.setItem("naia-config", JSON.stringify({
@@ -262,23 +262,12 @@ describe("web provider switch persistence", () => {
 			gotoSettingsTab("brain");
 
 			const main = document.getElementById("provider-select") as HTMLSelectElement;
-			const small = screen.getByTestId<HTMLSelectElement>("small-model-select");
 			expect([...main.options].map((option) => option.value).sort()).toEqual(["nextain", "webllm"]);
-			expect(small).toHaveValue("__inherit__");
-			expect(screen.getByTestId("small-model-selected-label")).toHaveTextContent(t("settings.smallModelInherit"));
-			expect([...small.options].map((option) => option.value)).not.toContain(JSON.stringify([provider, smallRole.model]));
-			expect(small).not.toHaveTextContent(t("settings.smallModelDesktopSelected"));
+			expect(screen.queryByTestId("small-model-select")).toBeNull();
+			expect(screen.queryByTestId("small-model-single")).toBeNull();
+			expect(screen.queryByTestId("small-model-selected-label")).toBeNull();
+			expect(document.getElementById("small-model-select")).toBeNull();
 			expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles.sub).toEqual(smallRole);
-
-			await waitFor(() => {
-				expect([...small.options].some((option) => option.value.startsWith('["nextain",'))).toBe(true);
-			});
-			const next = [...small.options].find((option) => option.value.startsWith('["nextain",'))!;
-			fireEvent.change(small, { target: { value: next.value } });
-			expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles.sub).toMatchObject({
-				provider: "nextain",
-				model: JSON.parse(next.value)[1],
-			});
 		},
 	);
 
@@ -423,43 +412,20 @@ describe("webgpu model defaults (v2-20261124)", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("W1 restricts the web sub list to the two approved models plus inherit", async () => {
-		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
+	it("W1/W2 hides the small-model selector in web mode and leaves saved llmRoles.sub intact", async () => {
+		const savedSub = { provider: "nextain", model: "deepseek-v4.1-flash", thinkingLevel: "low" };
+		localStorage.setItem("naia-config", JSON.stringify({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			llmRoles: { sub: savedSub },
+		}));
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
-		const small = screen.getByTestId<HTMLSelectElement>("small-model-select");
-		await waitFor(() => {
-			expect([...small.options].some((option) => option.value.startsWith('["nextain",'))).toBe(true);
-		});
-		const nextainValues = [...small.options]
-			.map((option) => option.value)
-			.filter((value) => value.startsWith('["nextain",'))
-			.sort();
-		expect(nextainValues).toEqual(
-			[
-				JSON.stringify(["nextain", "deepseek-v4.1-flash"]),
-				JSON.stringify(["nextain", "gpt-6-luna"]),
-			].sort(),
-		);
-		expect([...small.options].map((option) => option.value)).toContain("__inherit__");
-	});
-
-	it("W2 applies low thinking when a web sub model is picked", async () => {
-		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
-		render(<SettingsTab />);
-		gotoSettingsTab("brain");
-		const small = screen.getByTestId<HTMLSelectElement>("small-model-select");
-		await waitFor(() => {
-			expect([...small.options].some((option) => option.value.startsWith('["nextain",'))).toBe(true);
-		});
-		fireEvent.change(small, { target: { value: JSON.stringify(["nextain", "deepseek-v4.1-flash"]) } });
-		await waitFor(() => {
-			expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles?.sub).toMatchObject({
-				provider: "nextain",
-				model: "deepseek-v4.1-flash",
-				thinkingLevel: "low",
-			});
-		});
+		expect(screen.queryByTestId("small-model-select")).toBeNull();
+		expect(screen.queryByTestId("small-model-single")).toBeNull();
+		expect(screen.queryByTestId("small-model-selected-label")).toBeNull();
+		expect(document.getElementById("small-model-select")).toBeNull();
+		expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles.sub).toEqual(savedSub);
 	});
 
 	it("W3 applies the model default strength when a fresh web main model is picked", async () => {
@@ -6598,9 +6564,10 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		expect(kioskModel.tagName).toBe("DIV");
 		expect(kioskModel.getAttribute("data-testid")).toBe("model-single");
 		expect(kioskModel.textContent).toContain("Naia Luna");
-		const kioskSmallModel = document.getElementById("small-model-select")!;
-		expect(kioskSmallModel.tagName).toBe("DIV");
-		expect(kioskSmallModel.getAttribute("data-testid")).toBe("small-model-single");
+		expect(document.getElementById("small-model-select")).toBeNull();
+		expect(screen.queryByTestId("small-model-single")).toBeNull();
+		expect(screen.queryByTestId("small-model-select")).toBeNull();
+		expect(screen.queryByTestId("small-model-selected-label")).toBeNull();
 		const kioskTools = document.getElementById("tools-toggle")!;
 		expect(kioskTools.tagName).toBe("DIV");
 		expect(kioskTools.getAttribute("data-testid")).toBe("tools-single");
