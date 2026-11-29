@@ -13,6 +13,12 @@ import {
 import { createPortal } from "react-dom";
 import { closeRunningApp, isMiniAppRunning } from "../lib/app-lifecycle";
 import {
+	applyAppBarOrder,
+	readAppBarOrder,
+	reorderAppBarIds,
+	writeAppBarOrder,
+} from "../lib/app-bar-order";
+import {
 	type BrowserLink,
 	addBrowserShortcut,
 	loadBrowserShortcuts,
@@ -97,6 +103,9 @@ export function AppBar({ onAddApp }: AppBarProps) {
 	const [editMode, setEditMode] = useState(false);
 	const [dragOverUrl, setDragOverUrl] = useState<string | null>(null);
 	const dragSrcUrlRef = useRef<string | null>(null);
+	const [appOrder, setAppOrder] = useState<string[]>(() => readAppBarOrder());
+	const [dragOverAppId, setDragOverAppId] = useState<string | null>(null);
+	const dragSrcAppIdRef = useRef<string | null>(null);
 	// Icon editor dialog
 	const [iconEditing, setIconEditing] = useState<BrowserLink | null>(null);
 	const [iconInput, setIconInput] = useState("");
@@ -122,7 +131,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 
 	// Rebuild app list whenever appListVersion changes (runtime install/remove)
 	// Exclude avatar app (shown as a fixed desktop tab separately)
-	const modes = useMemo(
+	const rawModes = useMemo(
 		() =>
 			appRegistry
 				.list()
@@ -133,6 +142,10 @@ export function AppBar({ onAddApp }: AppBarProps) {
 				),
 		// appListVersion is the reactive dependency — registry is not observable directly
 		[appListVersion],
+	);
+	const modes = useMemo(
+		() => applyAppBarOrder(rawModes, appOrder),
+		[rawModes, appOrder],
 	);
 	const browserName = appRegistry.get("browser")?.name ?? t("appbar.browser");
 	const workspaceName = appRegistry.get("workspace")?.name ?? t("appbar.workspace");
@@ -364,6 +377,64 @@ export function AppBar({ onAddApp }: AppBarProps) {
 		dragSrcUrlRef.current = null;
 	}
 
+	// Drag-to-reorder handlers for mini-app tabs
+	function handleAppDragStart(e: React.DragEvent, appId: string) {
+		dragSrcAppIdRef.current = appId;
+		if (e.dataTransfer) {
+			e.dataTransfer.effectAllowed = "move";
+			try {
+				e.dataTransfer.setData("text/plain", appId);
+			} catch {
+				// Ignore restricted dataTransfer environments
+			}
+		}
+	}
+	function handleAppDragOver(e: React.DragEvent, targetAppId: string) {
+		if (!dragSrcAppIdRef.current && dragSrcUrlRef.current) return;
+		e.preventDefault();
+		if (e.dataTransfer) {
+			e.dataTransfer.dropEffect = "move";
+		}
+		if (dragOverAppId !== targetAppId) {
+			setDragOverAppId(targetAppId);
+		}
+	}
+	function handleAppDrop(e: React.DragEvent, targetAppId: string) {
+		e.preventDefault();
+		let srcId = dragSrcAppIdRef.current;
+		if (!srcId) {
+			try {
+				srcId = e.dataTransfer?.getData("text/plain") || null;
+			} catch {
+				srcId = null;
+			}
+		}
+		setDragOverAppId(null);
+		dragSrcAppIdRef.current = null;
+		if (!srcId || srcId === targetAppId) return;
+		const currentIds = modes.map((m) => m.id);
+		if (!currentIds.includes(srcId) || !currentIds.includes(targetAppId)) return;
+		const nextOrder = reorderAppBarIds(currentIds, srcId, targetAppId);
+		setAppOrder(nextOrder);
+		writeAppBarOrder(nextOrder);
+	}
+	function handleAppDragEnd() {
+		setDragOverAppId(null);
+		dragSrcAppIdRef.current = null;
+	}
+	function handleAppKeyDown(e: React.KeyboardEvent, appId: string) {
+		if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+		const currentIds = modes.map((m) => m.id);
+		const idx = currentIds.indexOf(appId);
+		if (idx === -1) return;
+		const targetIdx = e.key === "ArrowLeft" ? idx - 1 : idx + 1;
+		if (targetIdx < 0 || targetIdx >= currentIds.length) return;
+		e.preventDefault();
+		const nextOrder = reorderAppBarIds(currentIds, appId, currentIds[targetIdx]);
+		setAppOrder(nextOrder);
+		writeAppBarOrder(nextOrder);
+	}
+
 	// Icon editor
 	function openIconEditor(shortcut: BrowserLink) {
 		setIconEditing(shortcut);
@@ -505,8 +576,13 @@ export function AppBar({ onAddApp }: AppBarProps) {
 					return (
 						<div
 							key={mode.id}
-							className="app-bar-tab-wrapper"
+							className={`app-bar-tab-wrapper${dragOverAppId === mode.id ? " app-bar-tab-wrapper--drag-over" : ""}`}
 							data-app-id={mode.id}
+							draggable={true}
+							onDragStart={(e) => handleAppDragStart(e, mode.id)}
+							onDragOver={(e) => handleAppDragOver(e, mode.id)}
+							onDrop={(e) => handleAppDrop(e, mode.id)}
+							onDragEnd={handleAppDragEnd}
 						>
 							<button
 								type="button"
@@ -517,11 +593,13 @@ export function AppBar({ onAddApp }: AppBarProps) {
 								onClick={() =>
 									setActiveApp(activeApp === mode.id ? null : mode.id)
 								}
+								onKeyDown={(e) => handleAppKeyDown(e, mode.id)}
 							>
 								{mode.iconSvg ? (
 									<img
 										className="app-bar-tab-icon app-bar-tab-icon--svg"
 										alt=""
+										draggable={false}
 										src={`data:image/svg+xml,${encodeURIComponent(mode.iconSvg)}`}
 									/>
 								) : mode.icon ? (

@@ -6,7 +6,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appRegistry } from "../../lib/app-registry";
 import { resetDistributionChannelForTests } from "../../lib/distribution";
 
@@ -178,6 +178,13 @@ const SHORTCUT = {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe("AppBar — add dialog", () => {
+	beforeEach(() => {
+		localStorage.removeItem("naia-app-bar-order");
+		registeredApps.value = [];
+		appListVersion.value = 0;
+		vi.mocked(appRegistry.list).mockImplementation(() => registeredApps.value);
+	});
+
 	afterEach(() => {
 		cleanup();
 		vi.clearAllMocks();
@@ -403,6 +410,13 @@ describe("AppBar — add dialog", () => {
 });
 
 describe("AppBar — installed app removal", () => {
+	beforeEach(() => {
+		localStorage.removeItem("naia-app-bar-order");
+		registeredApps.value = [];
+		appListVersion.value = 0;
+		vi.mocked(appRegistry.list).mockImplementation(() => registeredApps.value);
+	});
+
 	afterEach(() => {
 		cleanup();
 		vi.clearAllMocks();
@@ -589,6 +603,13 @@ describe("AppBar — installed app removal", () => {
 // ── Edit mode (#295) ─────────────────────────────────────────────────────────
 
 describe("AppBar — edit mode (#295)", () => {
+	beforeEach(() => {
+		localStorage.removeItem("naia-app-bar-order");
+		registeredApps.value = [];
+		appListVersion.value = 0;
+		vi.mocked(appRegistry.list).mockImplementation(() => registeredApps.value);
+	});
+
 	afterEach(() => {
 		cleanup();
 		vi.clearAllMocks();
@@ -779,6 +800,13 @@ describe("AppBar — drag-to-reorder mini-apps", () => {
 			container.querySelectorAll(".app-bar-tab-wrapper[data-app-id]"),
 		).map((el) => el.getAttribute("data-app-id") ?? "");
 	}
+
+	beforeEach(() => {
+		localStorage.removeItem("naia-app-bar-order");
+		registeredApps.value = [];
+		appListVersion.value = 0;
+		vi.mocked(appRegistry.list).mockImplementation(() => registeredApps.value);
+	});
 
 	afterEach(() => {
 		cleanup();
