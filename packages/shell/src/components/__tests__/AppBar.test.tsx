@@ -909,4 +909,34 @@ describe("AppBar — drag-to-reorder mini-apps", () => {
 		expect(menu?.parentElement).toBe(document.body);
 		expect(screen.getByText("appbar.removeApp")).toBeInTheDocument();
 	});
+
+	it("opens non-silent context menu with disabled built-in notice when right-clicking a built-in app", () => {
+		const builtInApps = [
+			{
+				id: "ax-dashboard",
+				name: "AX 대시보드",
+				icon: "📋",
+				source: "code" as const,
+				builtIn: true,
+			},
+		];
+		registeredApps.value = builtInApps;
+		vi.mocked(appRegistry.get).mockImplementation((id: string) =>
+			builtInApps.find((a) => a.id === id) as any,
+		);
+
+		render(<AppBar />);
+		fireEvent.contextMenu(screen.getByTitle("AX 대시보드"), {
+			clientX: 120,
+			clientY: 24,
+		});
+
+		const menu = document.querySelector(".app-bar-ctx-menu");
+		expect(menu).not.toBeNull();
+		expect(menu?.parentElement).toBe(document.body);
+		const notice = screen.getByTestId("app-bar-ctx-builtin-notice");
+		expect(notice).toBeDisabled();
+		expect(notice).toHaveTextContent("appbar.builtInCannotRemove");
+		expect(screen.queryByText("appbar.removeApp")).toBeNull();
+	});
 });

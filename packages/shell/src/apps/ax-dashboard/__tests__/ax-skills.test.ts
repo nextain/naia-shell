@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { AX_DASHBOARD_DESCRIPTOR } from "../index";
 import { isWebWorkspaceImportDirectory } from "../../../lib/web-runtime/web-workspace-files";
 import {
 	BUNDLED_AX_SKILLS,
@@ -79,5 +80,10 @@ describe("ax-skills: bundled hangul-documents discovery", () => {
 		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/.agents")).toBe(false);
 		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/.agents/skills")).toBe(false);
 		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/work/.hidden")).toBe(false);
+	});
+
+	it("uses the board emoji 📋 for AX_DASHBOARD_DESCRIPTOR.icon", () => {
+		expect(AX_DASHBOARD_DESCRIPTOR.id).toBe("ax-dashboard");
+		expect(AX_DASHBOARD_DESCRIPTOR.icon).toBe("📋");
 	});
 });

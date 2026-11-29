@@ -7431,5 +7431,9 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		expect(ossDetails.textContent).toContain("Vivari");
 		expect(ossDetails.textContent).toContain("Herdr");
 		expect(ossDetails.textContent).toContain("xterm.js");
+
+		// Desktop-only YouTube RTMP broadcast settings section is hidden in Web mode
+		expect(screen.queryByTestId("broadcast-settings-section")).toBeNull();
+		expect(screen.queryByTestId("broadcast-save-btn")).toBeNull();
 	});
 });

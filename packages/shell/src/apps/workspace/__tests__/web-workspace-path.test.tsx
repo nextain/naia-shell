@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppCenterProps } from "../../../lib/app-registry";
-import { setLocale } from "../../../lib/i18n";
+import { setLocale, t } from "../../../lib/i18n";
 import {
 	resetWebAdkStatusForTests,
 	setWebAdkStatus,
@@ -59,7 +59,7 @@ describe("web workspace path", () => {
 							abort: async () => {},
 						}),
 						move: async (destination: unknown, nextName: string) => {
-							expect(destination).toBe(projects);
+							expect(destination).toBe(work);
 							files.set(nextName, contents.get(name)!);
 							contents.delete(name);
 						},
@@ -71,14 +71,14 @@ describe("web workspace path", () => {
 			};
 			return directory;
 		}
-		const projects = mockDirectory("projects", files);
-		const work = mockDirectory("work", new Map());
+		const work = mockDirectory("work", files);
+		const projects = mockDirectory("projects", new Map());
 		const staging = mockDirectory("naia-workspace-import-staging", temporary);
 		const workspace = {
 			getDirectoryHandle: async (name: string) =>
-				name === "work" ? work : projects,
+				name === "projects" ? projects : work,
 			async *values() {
-				yield projects;
+				yield work;
 			},
 		};
 		vi.stubGlobal("navigator", {
@@ -97,7 +97,7 @@ describe("web workspace path", () => {
 		};
 	}
 
-	it("auto-selects projects/ as the default import root, removes standalone choose-folder/write-note buttons, and preserves a same-name file", async () => {
+	it("auto-selects work/ as the default import root, uses 업로드/Upload label, removes standalone choose-folder/write-note buttons, and preserves a same-name file", async () => {
 		await setLocale("ko");
 		const original = new File(["original"], "회의.txt");
 		const incoming = new File(["new"], "회의.txt");
@@ -109,26 +109,29 @@ describe("web workspace path", () => {
 		expect(screen.queryByRole("button", { name: "다음 단계 쓰기" })).toBeNull();
 		expect(
 			await screen.findByTestId("web-workspace-import-destination"),
-		).toHaveTextContent("저장 위치 projects");
-		const upload = screen.getByRole("button", { name: "파일 가져오기" });
+		).toHaveTextContent("저장 위치 work");
+		const upload = screen.getByRole("button", { name: "업로드" });
 		await waitFor(() => expect(upload).toBeEnabled());
 		fireEvent.click(upload);
 		fireEvent.change(container.querySelector('input[type="file"]')!, {
 			target: { files: [incoming] },
 		});
 		expect(await screen.findByRole("button", { name: /회의 \(2\)\.txt/ })).toBeVisible();
-		expect(await getWebWorkspaceFile("opfs://naia-adk/projects/회의.txt")).toBe(original);
-		expect(await getWebWorkspaceFile("opfs://naia-adk/projects/회의 (2).txt")).toBe(incoming);
+		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의.txt")).toBe(original);
+		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의 (2).txt")).toBe(incoming);
+
+		await setLocale("en");
+		expect(t("webExplorer.importFile")).toBe("Upload");
 	});
 
-	it("keeps legacy work/ import directory compatibility alongside projects/", async () => {
+	it("uses work/ as default import root while keeping projects/ compatibility", async () => {
 		const { isWebWorkspaceImportDirectory, WEB_WORKSPACE_IMPORT_ROOT } =
 			await import("../../../lib/web-runtime/web-workspace-files");
-		expect(WEB_WORKSPACE_IMPORT_ROOT).toBe("opfs://naia-adk/projects");
-		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/projects")).toBe(true);
-		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/projects/demo")).toBe(true);
+		expect(WEB_WORKSPACE_IMPORT_ROOT).toBe("opfs://naia-adk/work");
 		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/work")).toBe(true);
 		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/work/docs")).toBe(true);
+		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/projects")).toBe(true);
+		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/projects/demo")).toBe(true);
 	});
 
 	it("keeps existing data after a failed work-folder write and blocks other destinations", async () => {
@@ -145,8 +148,8 @@ describe("web workspace path", () => {
 		const storage = installImportStorage(files, stagedFiles);
 		const target = await openWebWorkspaceImportRoot();
 		const incoming = new File(["new"], "memo.txt");
-		expect(isVisibleWebWorkspaceEntry(userFile.name, "opfs://naia-adk/projects")).toBe(true);
-		expect(await getWebWorkspaceFile(`opfs://naia-adk/projects/${userFile.name}`)).toBe(userFile);
+		expect(isVisibleWebWorkspaceEntry(userFile.name, "opfs://naia-adk/work")).toBe(true);
+		expect(await getWebWorkspaceFile(`opfs://naia-adk/work/${userFile.name}`)).toBe(userFile);
 		await expect(
 			importWebWorkspaceFile({ ...target, path: "opfs://naia-adk/naia-settings" }, incoming),
 		).rejects.toMatchObject({ name: "InvalidCharacterError" });
@@ -282,7 +285,7 @@ describe("web workspace path", () => {
 		).rejects.toThrow("web_workspace_invalid_path");
 
 		render(<WebWorkspace />);
-		expect(screen.queryByRole("button", { name: "파일 가져오기" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "업로드" })).toBeNull();
 		expect(
 			screen.getByTestId("web-workspace-tab-offline"),
 		).toHaveTextContent("브라우저 안 오프라인 공간");
@@ -429,15 +432,15 @@ describe("web workspace path", () => {
 			};
 			return directory;
 		}
-		const projects = mockDirWithoutMove("projects", files);
+		const work = mockDirWithoutMove("work", files);
 		const staging = mockDirWithoutMove(
 			"naia-workspace-import-staging",
 			stagingFiles,
 		);
 		const workspace = {
-			getDirectoryHandle: async () => projects,
+			getDirectoryHandle: async () => work,
 			async *values() {
-				yield projects;
+				yield work;
 			},
 		};
 		vi.stubGlobal("navigator", {
@@ -457,8 +460,8 @@ describe("web workspace path", () => {
 		const { container } = render(<WebWorkspace />);
 		expect(
 			await screen.findByTestId("web-workspace-import-destination"),
-		).toHaveTextContent("저장 위치 projects");
-		const upload = screen.getByRole("button", { name: "파일 가져오기" });
+		).toHaveTextContent("저장 위치 work");
+		const upload = screen.getByRole("button", { name: "업로드" });
 		await waitFor(() => expect(upload).toBeEnabled());
 		fireEvent.click(upload);
 		fireEvent.change(container.querySelector('input[type="file"]')!, {
@@ -470,7 +473,7 @@ describe("web workspace path", () => {
 		});
 		expect(uploadedRow).toBeVisible();
 		expect(stagingFiles.size).toBe(0);
-		expect(await getWebWorkspaceFile("opfs://naia-adk/projects/내 아바타.nva")).toBe(
+		expect(await getWebWorkspaceFile("opfs://naia-adk/work/내 아바타.nva")).toBe(
 			nvaIncoming,
 		);
 
