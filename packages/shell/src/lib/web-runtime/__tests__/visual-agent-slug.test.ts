@@ -7,13 +7,16 @@ import {
 } from "../visual-agent-slug";
 
 describe("R39 visual-agent slug", () => {
-	it("R39 uses the naia default and a path-based public address", () => {
+	it("R39 uses the naia default and origin-aware public address with www.naia.land fallback", () => {
 		expect(DEFAULT_VISUAL_AGENT_SLUG).toBe("naia");
 		expect(buildVisualAgentPublicUrl(DEFAULT_VISUAL_AGENT_SLUG)).toBe(
-			"https://naia.land/visual-agent/naia",
+			"https://www.naia.land/visual-agent/naia",
 		);
 		expect(buildVisualAgentPublicUrl("alpha-42")).toBe(
-			"https://naia.land/visual-agent/alpha-42",
+			"https://www.naia.land/visual-agent/alpha-42",
+		);
+		expect(buildVisualAgentPublicUrl("alpha-42", "https://dev.naia.land/")).toBe(
+			"https://dev.naia.land/visual-agent/alpha-42",
 		);
 	});
 

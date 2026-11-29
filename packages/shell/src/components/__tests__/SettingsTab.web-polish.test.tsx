@@ -1,0 +1,22 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const SETTINGS_TAB_PATH = resolve(__dirname, "../SettingsTab.tsx");
+
+describe("SettingsTab web polish guards (Items 1 & 2)", () => {
+	it("disables Voice Reference in Web mode until MS Personal Voice 4051186 approval completes", () => {
+		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
+		expect(src).toMatch(/const\s+webRefAudio\s*=\s*false\s*;/);
+		expect(src).toMatch(/const\s+supportsRefAudio\s*=\s*!isWebMode\(\)\s*&&/);
+	});
+
+	it("spans memory-transfer-export full width to eliminate vertical blank gap", () => {
+		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
+		const idx = src.indexOf('data-testid="memory-transfer-export"');
+		expect(idx).toBeGreaterThan(-1);
+		const preceding = src.slice(Math.max(0, idx - 320), idx);
+		expect(preceding).toContain('gridColumn: "1 / -1"');
+	});
+});

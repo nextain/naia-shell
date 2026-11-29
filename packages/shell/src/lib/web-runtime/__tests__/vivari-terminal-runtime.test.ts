@@ -1,0 +1,162 @@
+import { describe, expect, it, vi } from "vitest";
+import { formatXtermPrompt } from "../../../apps/workspace/WebVivariTerminalPanel";
+import {
+	type VivariGuestLike,
+	runVivariTerminalCommand,
+} from "../vivari-codex-engine";
+import {
+	extractSentinelCwd,
+	syncOpfsToVivari,
+	syncVivariToOpfs,
+} from "../vivari-terminal-runtime";
+import { createMemoryWebFs } from "../web-fs";
+
+describe("Vivari terminal prompt sanitization & full Linux VM runtime (Items 4 & 5)", () => {
+	it("strips ASCII control characters from cwd in formatXtermPrompt", () => {
+		const prompt = formatXtermPrompt("/workspace/\x1b[31mevil\x07\r\n");
+		expect(prompt).toBe("\x1b[36m/workspace/[31mevil $\x1b[0m ");
+		expect(prompt.slice(5, -6)).not.toContain("\x1b");
+		expect(prompt.slice(5, -6)).not.toContain("\x07");
+	});
+
+	it("extracts __VV_CWD__ sentinel cleanly from shell stdout", () => {
+		const parsed = extractSentinelCwd("hello\nworld\n__VV_CWD__=/workspace/vibe\n");
+		expect(parsed.stdout).toBe("hello\nworld");
+		expect(parsed.cwd).toBe("/workspace/vibe");
+	});
+
+	it("delegates Linux/Node/Python/npm/sh commands and shell operators to guest.execShell and tracks cwd", async () => {
+		const fs = createMemoryWebFs();
+		const calls: Array<{ cmd: string; cwd?: string }> = [];
+		const guest: VivariGuestLike = {
+			writeFile: vi.fn(async () => {}),
+			spawnNode: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" })),
+			execShell: vi.fn(async (cmd, opts) => {
+				calls.push({ cmd, cwd: opts?.cwd });
+				if (cmd.startsWith("cd ")) {
+					return { exitCode: 0, stdout: "sub-listed\n", stderr: "", cwd: "/workspace/vibe" };
+				}
+				return { exitCode: 0, stdout: `ran:${cmd}\n`, stderr: "", cwd: opts?.cwd };
+			}),
+		};
+
+		const rPy = await runVivariTerminalCommand("python3 -c 'print(42)'", { fs, guest });
+		expect(rPy.isError).toBeFalsy();
+		expect(rPy.output).toContain("ran:python3 -c 'print(42)'");
+
+		const rPipe = await runVivariTerminalCommand("echo hi | wc -c", { fs, guest });
+		expect(rPipe.isError).toBeFalsy();
+		expect(rPipe.output).toContain("ran:echo hi | wc -c");
+
+		const rCompound = await runVivariTerminalCommand("cd vibe && ls", { fs, guest, cwd: "/workspace" });
+		expect(rCompound.isError).toBeFalsy();
+		expect(rCompound.cwd).toBe("/workspace/vibe");
+		expect(calls.length).toBe(3);
+	});
+
+	it("supports background jobs (&), jobs, kill, serve, and ports", async () => {
+		const fs = createMemoryWebFs();
+		const jobs: Array<{ pid: number; command: string; running: boolean }> = [];
+		const guest: VivariGuestLike = {
+			writeFile: vi.fn(async () => {}),
+			spawnNode: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" })),
+			execShell: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" })),
+			spawnBackground: vi.fn(async (cmd) => {
+				const pid = 100 + jobs.length;
+				const rec = { pid, command: cmd, running: true };
+				jobs.push(rec);
+				return { pid, command: cmd, stop: () => { rec.running = false; } };
+			}),
+			listBackgroundJobs: () => jobs,
+			killJob: (pid) => {
+				const found = jobs.find((j) => j.pid === pid && j.running);
+				if (!found) return false;
+				found.running = false;
+				return true;
+			},
+			listPorts: () => [{ port: 3000, url: "/app/__vv_preview/3000/" }],
+		};
+
+		const bg = await runVivariTerminalCommand("node server.js &", { fs, guest });
+		expect(bg.isError).toBeFalsy();
+		expect(bg.output).toContain("pid=100");
+
+		const serveRes = await runVivariTerminalCommand("serve /workspace/vibe 3000", { fs, guest });
+		expect(serveRes.isError).toBeFalsy();
+		expect(guest.writeFile).toHaveBeenCalledWith(
+			"/tmp/__naia_serve.mjs",
+			expect.stringContaining("createServer"),
+		);
+		expect(serveRes.output).toContain("3000");
+
+		const jobsRes = await runVivariTerminalCommand("jobs", { fs, guest });
+		expect(jobsRes.output).toContain("100");
+		expect(jobsRes.output).toContain("node server.js");
+
+		const portsRes = await runVivariTerminalCommand("ports", { fs, guest });
+		expect(portsRes.output).toContain("3000");
+		expect(portsRes.output).toContain("/app/__vv_preview/3000/");
+
+		const killRes = await runVivariTerminalCommand("kill 100", { fs, guest });
+		expect(killRes.isError).toBeFalsy();
+		expect(jobs[0]?.running).toBe(false);
+	});
+
+	it("syncs OPFS <-> Vivari /workspace/docs and /workspace/vibe and skips node_modules", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes("naia-adk/work/docs/notes.md", "# notes");
+		await fs.writeBytes("naia-adk/work/vibe/index.html", "<h1>hi</h1>");
+
+		const vmFiles = new Map<string, Uint8Array | string>();
+		const vmDirs = new Set<string>(["/workspace", "/workspace/docs", "/workspace/vibe"]);
+		const fakeVm = {
+			fs: {
+				async mkdir(path: string) { vmDirs.add(path); },
+				async writeFile(path: string, data: Uint8Array | string) { vmFiles.set(path, data); },
+				async readFile(path: string) {
+					const val = vmFiles.get(path);
+					if (val === undefined) throw new Error("ENOENT");
+					return typeof val === "string" ? new TextEncoder().encode(val) : val;
+				},
+				async readdir(path: string) {
+					const prefix = path.endsWith("/") ? path : `${path}/`;
+					const entries = new Map<string, boolean>();
+					for (const p of vmFiles.keys()) {
+						if (p.startsWith(prefix)) {
+							const rest = p.slice(prefix.length);
+							const seg = rest.split("/")[0];
+							if (seg) entries.set(seg, rest.includes("/"));
+						}
+					}
+					for (const d of vmDirs) {
+						if (d.startsWith(prefix)) {
+							const rest = d.slice(prefix.length);
+							const seg = rest.split("/")[0];
+							if (seg) entries.set(seg, true);
+						}
+					}
+					return [...entries.entries()].map(([name, dir]) => ({
+						name,
+						isDirectory: () => dir,
+						isFile: () => !dir,
+					}));
+				},
+			},
+		};
+
+		const copiedIn = await syncOpfsToVivari(fs, fakeVm);
+		expect(copiedIn).toBe(2);
+		expect(vmFiles.has("/workspace/docs/notes.md")).toBe(true);
+		expect(vmFiles.has("/workspace/vibe/index.html")).toBe(true);
+
+		// Mutate inside VM and add node_modules (must be skipped)
+		vmFiles.set("/workspace/vibe/app.js", "console.log('ok');");
+		vmFiles.set("/workspace/vibe/node_modules/pkg/index.js", "skip me");
+		const notifyMock = vi.fn();
+		const syncedOut = await syncVivariToOpfs(fakeVm, fs, { notifyChange: notifyMock });
+		expect(syncedOut.vibe).toBeGreaterThanOrEqual(2);
+		expect(await fs.readText("naia-adk/work/vibe/app.js")).toBe("console.log('ok');");
+		expect(await fs.exists("naia-adk/work/vibe/node_modules/pkg/index.js")).toBe(false);
+		expect(notifyMock).toHaveBeenCalledWith(expect.objectContaining({ scope: "vibe" }));
+	});
+});

@@ -134,4 +134,45 @@ describe("agent-bridge -> vivari-session-monitor live feed (Fix 5)", () => {
 		);
 		expect(errEvt?.summary).toContain("500");
 	});
+
+	it("keeps monitor status running with remaining requestId when overlapping turns finish/cancel/error", async () => {
+		const fake = makeFakeWorker();
+		const bridge = createAgentBridge({
+			createWorker: () => fake.worker,
+			emit: () => {},
+			getFs: () => createMemoryWebFs(),
+		});
+		bridge.start({ model: null });
+
+		bridge.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-overlap-1",
+				messages: [{ role: "user", content: "first" }],
+			}),
+		);
+		bridge.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-overlap-2",
+				messages: [{ role: "user", content: "second" }],
+			}),
+		);
+
+		// Finish first while second is still active -> must remain running with req-overlap-2
+		fake.emitFromWorker({ type: "finish", requestId: "req-overlap-1" });
+		await vi.waitFor(() => {
+			const s = getVivariSessionSnapshot();
+			expect(s.status).toBe("running");
+			expect(s.activeRequestId).toBe("req-overlap-2");
+		});
+
+		// Finish second -> now idle
+		fake.emitFromWorker({ type: "finish", requestId: "req-overlap-2" });
+		await vi.waitFor(() => {
+			const s = getVivariSessionSnapshot();
+			expect(s.status).toBe("idle");
+			expect(s.activeRequestId).toBeNull();
+		});
+	});
 });
