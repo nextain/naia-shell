@@ -278,4 +278,140 @@ describe("ChatArea approval code hardening", () => {
 			),
 		);
 	});
+
+	it("#3 skill_ax_hwpx_fill replies ax_hwpx_fill_denied when requestApproval throws", async () => {
+		const manager = getSharedChatCodeApprovalManager();
+		approvalSpy = vi
+			.spyOn(manager, "requestApproval")
+			.mockRejectedValue(new Error("boom"));
+		const requestId = await startTurn();
+		act(() => {
+			capturedOnChunk?.({
+				type: "app_tool_call",
+				requestId,
+				toolCallId: "tc-6",
+				toolName: "skill_ax_hwpx_fill",
+				args: {
+					markdownPath: "work/docs/approved.md",
+					outputPath: "work/docs/out.hwpx",
+				},
+			} as AgentResponseChunk);
+		});
+		await waitFor(() =>
+			expect(sendAppToolResult).toHaveBeenCalledWith(
+				requestId,
+				"tc-6",
+				expect.stringContaining("ax_hwpx_fill_denied"),
+				false,
+				undefined,
+			),
+		);
+	});
+
+	it("#4 skill_ax_doc_write and skill_ax_hwpx_fill succeed via direct executeAxTool after approval even when AX Dashboard is closed, and log to ax/decisions.json", async () => {
+		const { createMemoryWebFs, setWebFsForTests } = await import(
+			"../../lib/web-runtime/web-fs"
+		);
+		const { readAxDecisions, readAxDoc, readAxFileBytes } = await import(
+			"../../apps/ax-dashboard/ax-store"
+		);
+		const { extractAxHwpDocument } = await import(
+			"../../apps/ax-dashboard/ax-hwp"
+		);
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		try {
+			useAppStore.setState({ activeAppId: null });
+			const requestId = await startTurn();
+			const mdContent = [
+				"# 신규 안내문",
+				"",
+				"승인된 본문 내용입니다.",
+				"",
+				"| 항목 | 내용 |",
+				"| --- | --- |",
+				"| 일정 | 2026-12-15 |",
+			].join("\n");
+
+			// 1. skill_ax_doc_write
+			act(() => {
+				capturedOnChunk?.({
+					type: "app_tool_call",
+					requestId,
+					toolCallId: "tc-ax-write",
+					toolName: "skill_ax_doc_write",
+					args: { path: "work/docs/approved-e2e.md", content: mdContent },
+				} as AgentResponseChunk);
+			});
+			const manager = getSharedChatCodeApprovalManager();
+			await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+			expect(manager.getActivePending()?.target).toBe(
+				"work/docs/approved-e2e.md",
+			);
+			const writeCode = manager.getActivePending()?.code ?? "";
+			const input = screen.getByPlaceholderText(/메시지|message/i);
+			fireEvent.change(input, { target: { value: writeCode } });
+			fireEvent.keyDown(input, { key: "Enter" });
+
+			await waitFor(() =>
+				expect(sendAppToolResult).toHaveBeenCalledWith(
+					requestId,
+					"tc-ax-write",
+					expect.stringContaining('"ok": true'),
+					true,
+					undefined,
+				),
+			);
+			expect(await readAxDoc("work/docs/approved-e2e.md", fs)).toBe(mdContent);
+
+			// 2. skill_ax_hwpx_fill without templatePath
+			act(() => {
+				capturedOnChunk?.({
+					type: "app_tool_call",
+					requestId,
+					toolCallId: "tc-ax-hwpx",
+					toolName: "skill_ax_hwpx_fill",
+					args: {
+						markdownPath: "work/docs/approved-e2e.md",
+						outputPath: "work/docs/approved-e2e.hwpx",
+					},
+				} as AgentResponseChunk);
+			});
+			await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+			expect(manager.getActivePending()?.target).toBe(
+				"work/docs/approved-e2e.hwpx",
+			);
+			const fillCode = manager.getActivePending()?.code ?? "";
+			fireEvent.change(input, { target: { value: fillCode } });
+			fireEvent.keyDown(input, { key: "Enter" });
+
+			await waitFor(() =>
+				expect(sendAppToolResult).toHaveBeenCalledWith(
+					requestId,
+					"tc-ax-hwpx",
+					expect.stringContaining('"ok": true'),
+					true,
+					undefined,
+				),
+			);
+			const hwpxFile = await readAxFileBytes("work/docs/approved-e2e.hwpx", fs);
+			expect(hwpxFile).not.toBeNull();
+			const extracted = extractAxHwpDocument(
+				hwpxFile?.bytes ?? new Uint8Array(),
+			);
+			expect(extracted.paragraphs).toContain("신규 안내문");
+			expect(extracted.tables[0]).toEqual([
+				["항목", "내용"],
+				["일정", "2026-12-15"],
+			]);
+
+			const decisions = await readAxDecisions(fs);
+			expect(decisions.map((d) => [d.toolName, d.verdict, d.target])).toEqual([
+				["skill_ax_doc_write", "approved", "work/docs/approved-e2e.md"],
+				["skill_ax_hwpx_fill", "approved", "work/docs/approved-e2e.hwpx"],
+			]);
+		} finally {
+			setWebFsForTests(null);
+		}
+	});
 });

@@ -665,3 +665,173 @@ describe("ax-hwpx broken body reference through the general tool path", () => {
 		}
 	});
 });
+
+describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX generation", () => {
+	let fs: ReturnType<typeof createMemoryWebFs>;
+
+	beforeEach(() => {
+		fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+	});
+
+	afterEach(() => {
+		setWebFsForTests(null);
+	});
+
+	it("exposes work/<file>.hwp in listAxFiles, skill_ax_hwp_read, skill_ax_doc_read, and rejects dotfiles/traversal", async () => {
+		const storeMod = (await import("../ax-store")) as typeof import("../ax-store") & {
+			AX_WORK_DIR?: string;
+		};
+		expect(storeMod.AX_WORK_DIR).toBe("work");
+
+		await fs.writeBytes(
+			"opfs://naia-adk/work/career-notice-original.hwp",
+			fixture("career-notice-original.hwp"),
+		);
+		await storeMod.writeAxDoc("work/docs/memo.md", "# 메모\n내용", fs);
+		await storeMod.writeAxDoc("work/vibe/demo.html", "<h1>demo</h1>", fs);
+
+		const docsOnly = await storeMod.listAxFiles("docs", undefined, fs);
+		const docPaths = docsOnly.map((e) => e.path);
+		expect(docPaths).toContain("work/career-notice-original.hwp");
+		expect(docPaths).toContain("work/docs/memo.md");
+		expect(docPaths).not.toContain("work/vibe/demo.html");
+		expect(new Set(docPaths).size).toBe(docPaths.length);
+
+		const allFiles = await storeMod.listAxFiles("all", undefined, fs);
+		const allPaths = allFiles.map((e) => e.path);
+		expect(allPaths).toContain("work/career-notice-original.hwp");
+		expect(allPaths).toContain("work/docs/memo.md");
+		expect(allPaths).toContain("work/vibe/demo.html");
+		expect(new Set(allPaths).size).toBe(allPaths.length);
+
+		const hwpRead = await executeAxTool(
+			"skill_ax_hwp_read",
+			{ path: "work/career-notice-original.hwp" },
+			{ fs },
+		);
+		expect(hwpRead.isError).toBeUndefined();
+		const parsed = JSON.parse(hwpRead.output) as { kind: string; markdown: string };
+		expect(parsed.kind).toBe("hwp5");
+		expect(parsed.markdown).toBe(fixtureText("career-notice-original.md"));
+
+		const docRead = await executeAxTool(
+			"skill_ax_doc_read",
+			{ path: "work/career-notice-original.hwp" },
+			{ fs },
+		);
+		expect(docRead.isError).toBeUndefined();
+		expect(docRead.output).toBe(fixtureText("career-notice-original.md"));
+
+		// Still blocks traversal / dotfiles / secrets
+		await expect(storeMod.readAxDoc("work/.env", fs)).rejects.toThrow(/ax_invalid_path/);
+		await expect(storeMod.readAxDoc("../secret.md", fs)).rejects.toThrow(/ax_invalid_path/);
+		await expect(storeMod.readAxDoc("ax/decisions.json", fs)).rejects.toThrow(/ax_invalid_path/);
+	});
+
+	it("generates valid OWPML .hwpx from Markdown via createHwpxFromMarkdown and skill_ax_hwpx_fill without template or with .hwp source", async () => {
+		const hwpMod = (await import("../ax-hwp")) as typeof import("../ax-hwp") & {
+			createHwpxFromMarkdown?: (markdown: string) => { bytes: Uint8Array; replacements: number };
+		};
+		expect(typeof hwpMod.createHwpxFromMarkdown).toBe("function");
+
+		const md = [
+			"# 2026 진로 체험 안내문",
+			"",
+			"승인된 본문 첫 번째 문단입니다.",
+			"",
+			"승인된 본문 두 번째 문단입니다.",
+			"",
+			"| 항목 | 내용 | 비고 |",
+			"| --- | --- | --- |",
+			"| 대상 | 전교생 | 필수 |",
+			"| 마감일 | 2026-12-20 | 변경됨 |",
+		].join("\n");
+
+		const generated = hwpMod.createHwpxFromMarkdown!(md);
+		const roundTrip = extractAxHwpDocument(generated.bytes);
+		expect(roundTrip.kind).toBe("hwpx");
+		expect(roundTrip.paragraphs).toEqual([
+			"2026 진로 체험 안내문",
+			"승인된 본문 첫 번째 문단입니다.",
+			"승인된 본문 두 번째 문단입니다.",
+		]);
+		expect(roundTrip.tables[0]).toEqual([
+			["항목", "내용", "비고"],
+			["대상", "전교생", "필수"],
+			["마감일", "2026-12-20", "변경됨"],
+		]);
+
+		// skill_ax_hwpx_fill WITHOUT templatePath
+		await writeAxDoc("work/docs/new-doc.md", md, fs);
+		const noTplRes = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{
+				markdownPath: "work/docs/new-doc.md",
+				outputPath: "work/docs/new-doc.hwpx",
+			},
+			{ fs },
+		);
+		expect(noTplRes.isError).toBeUndefined();
+		const noTplBytes = (await readAxFileBytes("work/docs/new-doc.hwpx", fs))?.bytes;
+		expect(noTplBytes).toBeDefined();
+		expect(extractAxHwpDocument(noTplBytes!).paragraphs).toContain("2026 진로 체험 안내문");
+
+		// skill_ax_hwpx_fill WITH .hwp original in work/ as templatePath
+		await fs.writeBytes(
+			"opfs://naia-adk/work/career-notice-original.hwp",
+			fixture("career-notice-original.hwp"),
+		);
+		const fromHwpRes = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{
+				templatePath: "work/career-notice-original.hwp",
+				markdownPath: "work/docs/new-doc.md",
+				outputPath: "work/career-notice-final.hwpx",
+			},
+			{ fs },
+		);
+		expect(fromHwpRes.isError).toBeUndefined();
+		const fromHwpBytes = (await readAxFileBytes("work/career-notice-final.hwpx", fs))?.bytes;
+		expect(fromHwpBytes).toBeDefined();
+		expect(extractAxHwpDocument(fromHwpBytes!).tables[0]).toEqual([
+			["항목", "내용", "비고"],
+			["대상", "전교생", "필수"],
+			["마감일", "2026-12-20", "변경됨"],
+		]);
+
+		// skill_ax_hwpx_fill WITH valid .hwpx template but different paragraph/table count falls back cleanly
+		await uploadAxFile("form.hwpx", fixture("career-notice-original.hwpx"), "docs", undefined, fs);
+		const fallbackRes = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{
+				templatePath: "work/docs/form.hwpx",
+				markdownPath: "work/docs/new-doc.md",
+				outputPath: "work/docs/fallback-out.hwpx",
+			},
+			{ fs },
+		);
+		expect(fallbackRes.isError).toBeUndefined();
+		const fallbackBytes = (await readAxFileBytes("work/docs/fallback-out.hwpx", fs))?.bytes;
+		expect(extractAxHwpDocument(fallbackBytes!).paragraphs).toEqual([
+			"2026 진로 체험 안내문",
+			"승인된 본문 첫 번째 문단입니다.",
+			"승인된 본문 두 번째 문단입니다.",
+		]);
+
+		// Still fails closed on unknown binary template
+		await fs.writeBytes("opfs://naia-adk/work/docs/not-hwp.bin", strToU8("random-bytes"));
+		const badRes = await executeAxTool(
+			"skill_ax_hwpx_fill",
+			{
+				templatePath: "work/docs/not-hwp.bin",
+				markdownPath: "work/docs/new-doc.md",
+				outputPath: "work/docs/should-not-exist.hwpx",
+			},
+			{ fs },
+		);
+		expect(badRes.isError).toBe(true);
+		expect(badRes.output).toMatch(/ax_hwp_unsupported/);
+		expect(await readAxFileBytes("work/docs/should-not-exist.hwpx", fs)).toBeNull();
+	});
+});
