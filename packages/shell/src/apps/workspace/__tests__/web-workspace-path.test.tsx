@@ -361,15 +361,18 @@ describe("web workspace path", () => {
 			const toggleBtn = screen.getByTestId("web-workspace-tree-toggle");
 			expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
 
-			// Open file explorer
+			// Open file explorer — duplicate toggle button hides while sidebar is open
 			fireEvent.click(toggleBtn);
 			expect(screen.getByTestId("web-workspace-tree")).toBeInTheDocument();
-			expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+			expect(screen.queryByTestId("web-workspace-tree-toggle")).toBeNull();
 
-			// Collapse via tree header button
+			// Collapse via tree header button — toggle button reappears to reopen explorer
 			fireEvent.click(screen.getByTestId("web-workspace-tree-collapse"));
 			expect(screen.queryByTestId("web-workspace-tree")).toBeNull();
-			expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+			expect(screen.getByTestId("web-workspace-tree-toggle")).toHaveAttribute(
+				"aria-expanded",
+				"false",
+			);
 		} finally {
 			Object.defineProperty(window, "innerWidth", {
 				configurable: true,
@@ -394,13 +397,18 @@ describe("web workspace path", () => {
 		localStorage.setItem("naia:railCollapsed", "true");
 
 		const { container } = render(<WebWorkspace />);
-		const toggleBtn = screen.getByTestId("web-workspace-tree-toggle");
-
-		// Toggle explorer closed then open on desktop landscape
-		fireEvent.click(toggleBtn);
-		expect(container.querySelector(".web-workspace--tree-closed")).not.toBeNull();
-		fireEvent.click(toggleBtn);
+		// On desktop landscape, explorer starts open so duplicate viewer-bar toggle is not rendered
 		expect(container.querySelector(".web-workspace--tree-open")).not.toBeNull();
+		expect(screen.queryByTestId("web-workspace-tree-toggle")).toBeNull();
+
+		// Collapse explorer via sidebar header button, then reopen via viewer-bar toggle
+		fireEvent.click(screen.getByTestId("web-workspace-tree-collapse"));
+		expect(container.querySelector(".web-workspace--tree-closed")).not.toBeNull();
+		const reopenBtn = screen.getByTestId("web-workspace-tree-toggle");
+		expect(reopenBtn).toHaveAttribute("aria-expanded", "false");
+		fireEvent.click(reopenBtn);
+		expect(container.querySelector(".web-workspace--tree-open")).not.toBeNull();
+		expect(screen.queryByTestId("web-workspace-tree-toggle")).toBeNull();
 
 		// Switching orientation to portrait closes the explorer tree so the viewer fills 100%
 		act(() => {

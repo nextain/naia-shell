@@ -21,6 +21,7 @@ import WebWorkspace from "../WebWorkspace";
 describe("WebVivariTerminalPanel", () => {
 	beforeEach(() => {
 		resetVivariSessionMonitorForTests();
+		localStorage.removeItem("naia-web-vivari-panel-height");
 		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 	});
@@ -28,9 +29,98 @@ describe("WebVivariTerminalPanel", () => {
 	afterEach(() => {
 		cleanup();
 		resetVivariSessionMonitorForTests();
+		localStorage.removeItem("naia-web-vivari-panel-height");
 		setWebFsForTests(null);
 		vi.unstubAllEnvs();
 		vi.restoreAllMocks();
+	});
+
+	it("starts folded by default and expands when clicking a tab or toggle button", () => {
+		render(<WebVivariTerminalPanel />);
+
+		const panel = screen.getByTestId("web-vivari-panel");
+		const toggle = screen.getByTestId("web-vivari-panel-toggle");
+
+		expect(panel).toHaveAttribute("data-panel-collapsed", "true");
+		expect(toggle).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByTestId("web-vivari-terminal-input")).toBeNull();
+		expect(screen.queryByTestId("web-vivari-panel-resizer")).toBeNull();
+
+		// Clicking Vivari terminal tab auto-expands and shows terminal + resizer
+		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
+		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByTestId("web-vivari-terminal-input")).toBeTruthy();
+		expect(screen.getByTestId("web-vivari-panel-resizer")).toBeTruthy();
+
+		// Clicking toggle collapses back cleanly
+		fireEvent.click(toggle);
+		expect(panel).toHaveAttribute("data-panel-collapsed", "true");
+		expect(toggle).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByTestId("web-vivari-terminal-input")).toBeNull();
+
+		// Clicking agent tab while folded expands and shows SESSIONS (herdr) rail
+		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
+		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByTestId("web-vivari-session-list")).toBeTruthy();
+	});
+
+	it("resizes panel height via vertical drag handle, clamps within bounds, and persists to localStorage", () => {
+		const origInnerHeight = window.innerHeight;
+		Object.defineProperty(window, "innerHeight", {
+			configurable: true,
+			value: 800,
+		});
+		try {
+			const { unmount } = render(<WebVivariTerminalPanel />);
+			fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
+
+			const panel = screen.getByTestId("web-vivari-panel");
+			const resizer = screen.getByTestId("web-vivari-panel-resizer");
+			expect(resizer).toHaveAttribute("role", "separator");
+			expect(resizer).toHaveAttribute("aria-orientation", "horizontal");
+			expect(panel).toHaveAttribute("data-panel-height", "240");
+
+			// Drag upward by 120px -> height increases from 240 to 360
+			fireEvent.mouseDown(resizer, { clientY: 500 });
+			fireEvent.mouseMove(window, { clientY: 380 });
+			fireEvent.mouseUp(window);
+
+			expect(panel).toHaveAttribute("data-panel-height", "360");
+			expect(panel.style.height).toBe("360px");
+			expect(localStorage.getItem("naia-web-vivari-panel-height")).toBe("360");
+
+			// Drag far downward -> clamps at min 140px
+			fireEvent.mouseDown(resizer, { clientY: 400 });
+			fireEvent.mouseMove(window, { clientY: 900 });
+			fireEvent.mouseUp(window);
+
+			expect(panel).toHaveAttribute("data-panel-height", "140");
+			expect(localStorage.getItem("naia-web-vivari-panel-height")).toBe("140");
+
+			// Drag far upward -> clamps at max Math.max(260, Math.round(800 * 0.6)) = 480
+			fireEvent.mouseDown(resizer, { clientY: 600 });
+			fireEvent.mouseMove(window, { clientY: 0 });
+			fireEvent.mouseUp(window);
+
+			expect(panel).toHaveAttribute("data-panel-height", "480");
+			expect(localStorage.getItem("naia-web-vivari-panel-height")).toBe("480");
+
+			// Remount restores persisted height
+			unmount();
+			render(<WebVivariTerminalPanel />);
+			fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
+			expect(screen.getByTestId("web-vivari-panel")).toHaveAttribute(
+				"data-panel-height",
+				"480",
+			);
+		} finally {
+			Object.defineProperty(window, "innerHeight", {
+				configurable: true,
+				value: origInnerHeight,
+			});
+		}
 	});
 
 	it("runs commands via Enter and quick buttons, and supports command history", async () => {
@@ -40,6 +130,7 @@ describe("WebVivariTerminalPanel", () => {
 		render(<WebVivariTerminalPanel fs={fs} />);
 
 		expect(screen.getByTestId("web-vivari-panel")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
 		const input = screen.getByTestId(
 			"web-vivari-terminal-input",
 		) as HTMLInputElement;
@@ -136,7 +227,8 @@ describe("WebVivariTerminalPanel", () => {
 		});
 
 		render(<WebVivariTerminalPanel />);
-		// Terminal tab exposes real xterm mount container
+		// Expanding terminal tab exposes real xterm mount container
+		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
 		expect(screen.getByTestId("web-vivari-xterm")).toBeTruthy();
 
 		// Switch to naia-agent(codex) tab and verify herdr-style session rail
