@@ -168,4 +168,56 @@ describe("web-mode.css collapsed mobile sheet .chat-app overflow", () => {
 			/\[data-mobile-sheet="(?:half|expanded)"\]\s+\.chat-app\s*\{[^}]*overflow:\s*hidden/,
 		);
 	});
+
+	it("enforces display: none !important on [data-mobile-sheet=\"collapsed\"] .chat-messages in all 3 mobile/portrait blocks to override inline style=display:flex", () => {
+		const testDir = dirname(fileURLToPath(import.meta.url));
+		const cssPath = resolve(testDir, "../../styles/web-mode.css");
+		const css = readFileSync(cssPath, "utf8");
+
+		// All 3 mobile/portrait collapsed blocks must use !important so inline style="display: flex" on .chat-messages cannot win
+		expect(css).toMatch(
+			/\[data-naia-mobile="true"\]:not\(\[data-layout-orientation="landscape"\]\)\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-messages[^{]*\{\s*display:\s*none\s*!important;\s*\}/,
+		);
+		expect(css).toMatch(
+			/:root:not\(\[data-layout-orientation="landscape"\]\)\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-messages[^{]*\{\s*display:\s*none\s*!important;\s*\}/,
+		);
+		expect(css).toMatch(
+			/\[data-layout-orientation="portrait"\]\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-messages[^{]*\{\s*display:\s*none\s*!important;\s*\}/,
+		);
+
+		// Verify actual CSS cascade in jsdom: inline style="display: flex" is hidden when collapsed, preserved when half/expanded
+		const portraitRuleMatch = css.match(
+			/\[data-layout-orientation="portrait"\]\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-header[\s\S]*?\{[^}]*\}/,
+		);
+		expect(portraitRuleMatch).not.toBeNull();
+
+		const styleEl = document.createElement("style");
+		styleEl.textContent = portraitRuleMatch?.[0] ?? "";
+		document.head.appendChild(styleEl);
+
+		const root = document.createElement("div");
+		root.setAttribute("data-layout-orientation", "portrait");
+		const sheet = document.createElement("div");
+		sheet.setAttribute("data-mobile-sheet", "collapsed");
+		const chatApp = document.createElement("div");
+		chatApp.className = "chat-app";
+		const chatMessages = document.createElement("div");
+		chatMessages.className = "chat-messages";
+		chatMessages.style.display = "flex";
+		chatApp.appendChild(chatMessages);
+		sheet.appendChild(chatApp);
+		root.appendChild(sheet);
+		document.body.appendChild(root);
+
+		try {
+			expect(getComputedStyle(chatMessages).display).toBe("none");
+			sheet.setAttribute("data-mobile-sheet", "half");
+			expect(getComputedStyle(chatMessages).display).toBe("flex");
+			sheet.setAttribute("data-mobile-sheet", "expanded");
+			expect(getComputedStyle(chatMessages).display).toBe("flex");
+		} finally {
+			root.remove();
+			styleEl.remove();
+		}
+	});
 });
