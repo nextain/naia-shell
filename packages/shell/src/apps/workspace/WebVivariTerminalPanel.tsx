@@ -3,12 +3,15 @@ import { Terminal as XTerminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import {
 	type KeyboardEvent,
+	type MouseEvent as ReactMouseEvent,
+	type PointerEvent as ReactPointerEvent,
 	useCallback,
 	useEffect,
 	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { Logger } from "../../lib/logger";
 import {
 	type VivariGuestLike,
 	runVivariTerminalCommand,
@@ -44,8 +47,51 @@ const QUICK_COMMANDS = [
 ] as const;
 
 const XTERM_PROMPT = "\x1b[36m/workspace $\x1b[0m ";
+const PANEL_HEIGHT_STORAGE_KEY = "naia-web-vivari-panel-height";
+const PANEL_DEFAULT_HEIGHT = 240;
+const PANEL_MIN_HEIGHT = 140;
 
 let terminalLineSeq = 0;
+
+function getPanelMaxHeight(): number {
+	const viewportHeight =
+		typeof window !== "undefined" ? window.innerHeight : 900;
+	return Math.max(260, Math.round(viewportHeight * 0.6));
+}
+
+function clampPanelHeight(height: number): number {
+	return Math.min(
+		getPanelMaxHeight(),
+		Math.max(PANEL_MIN_HEIGHT, Math.round(height)),
+	);
+}
+
+function readStoredPanelHeight(): number {
+	if (typeof window === "undefined") return PANEL_DEFAULT_HEIGHT;
+	try {
+		const raw = window.localStorage.getItem(PANEL_HEIGHT_STORAGE_KEY);
+		if (!raw) return PANEL_DEFAULT_HEIGHT;
+		const parsed = Number.parseInt(raw, 10);
+		if (!Number.isFinite(parsed) || parsed <= 0) return PANEL_DEFAULT_HEIGHT;
+		return clampPanelHeight(parsed);
+	} catch (error) {
+		Logger.debug("WebVivariTerminalPanel", "Failed to read panel height", {
+			error: String(error),
+		});
+		return PANEL_DEFAULT_HEIGHT;
+	}
+}
+
+function persistPanelHeight(height: number): void {
+	if (typeof window === "undefined") return;
+	try {
+		window.localStorage.setItem(PANEL_HEIGHT_STORAGE_KEY, String(height));
+	} catch (error) {
+		Logger.debug("WebVivariTerminalPanel", "Failed to persist panel height", {
+			error: String(error),
+		});
+	}
+}
 
 function formatClock(timestamp: number): string {
 	try {
@@ -97,9 +143,13 @@ function canMountRealXterm(): boolean {
 export function WebVivariTerminalPanel({
 	fs,
 	guest = null,
-	defaultExpanded = true,
+	defaultExpanded = false,
 }: WebVivariTerminalPanelProps) {
-	const [expanded, setExpanded] = useState(defaultExpanded);
+	const [collapsed, setCollapsed] = useState(!defaultExpanded);
+	const expanded = !collapsed;
+	const [panelHeight, setPanelHeight] = useState<number>(() =>
+		readStoredPanelHeight(),
+	);
 	const [activeTab, setActiveTab] = useState<PanelTab>("terminal");
 	const [input, setInput] = useState("");
 	const [runningCmd, setRunningCmd] = useState(false);
@@ -120,12 +170,72 @@ export function WebVivariTerminalPanel({
 	const xtermRef = useRef<XTerminal | null>(null);
 	const fitAddonRef = useRef<FitAddon | null>(null);
 	const xtermInputBufferRef = useRef("");
+	const panelHeightRef = useRef(panelHeight);
+	panelHeightRef.current = panelHeight;
+	const dragCleanupRef = useRef<(() => void) | null>(null);
 	const linesRef = useRef(lines);
 	linesRef.current = lines;
 	const historyRef = useRef(history);
 	historyRef.current = history;
 	const runningCmdRef = useRef(runningCmd);
 	runningCmdRef.current = runningCmd;
+
+	useEffect(() => {
+		return () => {
+			dragCleanupRef.current?.();
+			dragCleanupRef.current = null;
+		};
+	}, []);
+
+	const startPanelResize = useCallback((startY: number) => {
+		if (dragCleanupRef.current) return;
+		const startHeight = panelHeightRef.current;
+
+		const updateFromClientY = (clientY: number) => {
+			const nextHeight = clampPanelHeight(startHeight + (startY - clientY));
+			panelHeightRef.current = nextHeight;
+			setPanelHeight(nextHeight);
+			persistPanelHeight(nextHeight);
+		};
+
+		const onMouseMove = (moveEvent: MouseEvent) => {
+			updateFromClientY(moveEvent.clientY);
+		};
+		const onPointerMove = (moveEvent: PointerEvent) => {
+			updateFromClientY(moveEvent.clientY);
+		};
+		const finish = () => {
+			window.removeEventListener("mousemove", onMouseMove);
+			window.removeEventListener("mouseup", finish);
+			window.removeEventListener("pointermove", onPointerMove);
+			window.removeEventListener("pointerup", finish);
+			window.removeEventListener("pointercancel", finish);
+			dragCleanupRef.current = null;
+		};
+
+		dragCleanupRef.current = finish;
+		window.addEventListener("mousemove", onMouseMove);
+		window.addEventListener("mouseup", finish);
+		window.addEventListener("pointermove", onPointerMove);
+		window.addEventListener("pointerup", finish);
+		window.addEventListener("pointercancel", finish);
+	}, []);
+
+	const handleResizerMouseDown = useCallback(
+		(event: ReactMouseEvent<HTMLDivElement>) => {
+			event.preventDefault();
+			startPanelResize(event.clientY);
+		},
+		[startPanelResize],
+	);
+
+	const handleResizerPointerDown = useCallback(
+		(event: ReactPointerEvent<HTMLDivElement>) => {
+			event.preventDefault();
+			startPanelResize(event.clientY);
+		},
+		[startPanelResize],
+	);
 
 	const session = useSyncExternalStore(
 		subscribeVivariSession,
@@ -371,6 +481,22 @@ export function WebVivariTerminalPanel({
 		};
 	}, [expanded, activeTab]);
 
+	useEffect(() => {
+		if (collapsed || activeTab !== "terminal") return;
+		const runFit = () => {
+			try {
+				fitAddonRef.current?.fit();
+			} catch {
+				// Ignore transient resize errors
+			}
+		};
+		runFit();
+		if (typeof requestAnimationFrame === "function") {
+			const rafId = requestAnimationFrame(runFit);
+			return () => cancelAnimationFrame(rafId);
+		}
+	}, [panelHeight, collapsed, activeTab]);
+
 	function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
 		if (event.key === "Enter") {
 			event.preventDefault();
@@ -408,7 +534,24 @@ export function WebVivariTerminalPanel({
 		<section
 			className={`web-vivari-panel${expanded ? " web-vivari-panel--open" : " web-vivari-panel--collapsed"}`}
 			data-testid="web-vivari-panel"
+			data-panel-collapsed={collapsed ? "true" : "false"}
+			data-panel-height={panelHeight}
+			style={expanded ? { height: `${panelHeight}px` } : undefined}
 		>
+			{expanded && (
+				<div
+					role="separator"
+					aria-orientation="horizontal"
+					aria-label="Resize Vivari terminal panel"
+					aria-valuenow={panelHeight}
+					aria-valuemin={PANEL_MIN_HEIGHT}
+					aria-valuemax={getPanelMaxHeight()}
+					className="web-vivari-panel__resizer"
+					data-testid="web-vivari-panel-resizer"
+					onMouseDown={handleResizerMouseDown}
+					onPointerDown={handleResizerPointerDown}
+				/>
+			)}
 			<div className="web-vivari-panel__header" role="tablist">
 				<div className="web-vivari-panel__tabs">
 					<button
@@ -419,7 +562,7 @@ export function WebVivariTerminalPanel({
 						className={`web-vivari-panel__tab${activeTab === "terminal" ? " is-active" : ""}`}
 						onClick={() => {
 							setActiveTab("terminal");
-							setExpanded(true);
+							setCollapsed(false);
 						}}
 					>
 						Vivari 터미널
@@ -432,7 +575,7 @@ export function WebVivariTerminalPanel({
 						className={`web-vivari-panel__tab${activeTab === "agent" ? " is-active" : ""}`}
 						onClick={() => {
 							setActiveTab("agent");
-							setExpanded(true);
+							setCollapsed(false);
 						}}
 					>
 						<span
@@ -451,8 +594,8 @@ export function WebVivariTerminalPanel({
 					type="button"
 					className="web-vivari-panel__toggle"
 					data-testid="web-vivari-panel-toggle"
-					aria-expanded={expanded}
-					onClick={() => setExpanded((prev) => !prev)}
+					aria-expanded={!collapsed}
+					onClick={() => setCollapsed((prev) => !prev)}
 				>
 					{expanded ? "▾" : "▴"}
 				</button>

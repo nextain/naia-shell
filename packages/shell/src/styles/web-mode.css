@@ -2001,11 +2001,35 @@
 }
 .web-vivari-panel--open {
 	height: 240px;
-	min-height: 180px;
-	max-height: 45%;
+	min-height: 140px;
 }
 .web-vivari-panel--collapsed {
 	height: auto;
+}
+.web-vivari-panel__resizer {
+	height: 6px;
+	flex: 0 0 6px;
+	cursor: ns-resize;
+	background: transparent;
+	position: relative;
+	touch-action: none;
+}
+.web-vivari-panel__resizer::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	width: 36px;
+	height: 2px;
+	border-radius: 999px;
+	background: rgba(148, 163, 184, 0.35);
+	transition: background 120ms ease, width 120ms ease;
+}
+.web-vivari-panel__resizer:hover::after,
+.web-vivari-panel__resizer:active::after {
+	background: rgba(56, 189, 248, 0.85);
+	width: 56px;
 }
 .web-vivari-panel__header {
 	display: flex;

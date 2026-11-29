@@ -823,16 +823,18 @@ export default function WebWorkspace() {
 						) : (
 						<>
 						<div className="web-workspace-viewer-bar">
-							<button
-								type="button"
-								className="web-workspace-tree-toggle"
-								data-testid="web-workspace-tree-toggle"
-								aria-expanded={showExplorer}
-								aria-pressed={showExplorer}
-								onClick={() => setExplorerOpen((prev) => !prev)}
-							>
-								📁 {t("webExplorer.title")}
-							</button>
+							{!showExplorer && (
+								<button
+									type="button"
+									className="web-workspace-tree-toggle"
+									data-testid="web-workspace-tree-toggle"
+									aria-expanded={false}
+									aria-pressed={false}
+									onClick={() => setExplorerOpen(true)}
+								>
+									📁 {t("webExplorer.title")}
+								</button>
+							)}
 							<code title={file}>
 								{file.split("/").filter(Boolean).pop() ?? file}
 							</code>
