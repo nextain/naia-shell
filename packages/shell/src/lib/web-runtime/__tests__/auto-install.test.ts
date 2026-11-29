@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as agentBridge from "../agent-bridge";
+import { bootWebRuntimeAndModel } from "../auto-install";
+import * as modelStart from "../model-start";
+import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
+import { resetWebModelStatusForTests } from "../web-model-status";
+import { INITIAL_WEB_WORKSPACE_CONFIG } from "../web-workspace-commands";
+import { WEB_LLM_FALLBACK_F32 } from "../webllm-model";
+
+describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU", () => {
+	const postMessage = vi.fn();
+	const gpuDescriptor = Object.getOwnPropertyDescriptor(navigator, "gpu");
+
+	beforeEach(() => {
+		localStorage.clear();
+		postMessage.mockClear();
+		Object.defineProperty(navigator, "gpu", {
+			configurable: true,
+			value: {
+				requestAdapter: vi.fn(async () => ({
+					features: new Set(["shader-f16"]),
+				})),
+			},
+		});
+		vi.spyOn(agentBridge, "getStartableAgentBridge").mockReturnValue(
+			agentBridge.createAgentBridge({
+				createWorker: () => ({ postMessage, addEventListener: vi.fn() }),
+				emit: vi.fn(),
+			}),
+		);
+	});
+
+	afterEach(() => {
+		if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
+		else Reflect.deleteProperty(navigator, "gpu");
+		setWebFsForTests(null);
+		resetWebModelStatusForTests();
+		localStorage.clear();
+		vi.restoreAllMocks();
+	});
+
+	it("never invokes startWebModel on fresh unauthenticated boot with INITIAL_WEB_WORKSPACE_CONFIG", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify(INITIAL_WEB_WORKSPACE_CONFIG),
+		);
+		const startModelSpy = vi.spyOn(modelStart, "startWebModel");
+
+		const res = await bootWebRuntimeAndModel({
+			consumeAuthCallback: async () => {},
+			syncPortalSession: async () => {},
+			checkAdkStartup: async () => {},
+			isLoginRequired: () => false,
+			isAuthenticated: () => false,
+		});
+
+		expect(res.startedImmediately).toBe(true);
+		await vi.waitFor(() => {
+			expect(postMessage).toHaveBeenCalledWith(
+				{ kind: "naia-agent-connect", model: null },
+				[expect.any(MessagePort)],
+			);
+		});
+		expect(startModelSpy).not.toHaveBeenCalled();
+	});
+
+	it("invokes startWebModel only when workspace explicitly selects provider=webllm", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({
+				...INITIAL_WEB_WORKSPACE_CONFIG,
+				provider: "webllm",
+				llmRoles: {
+					main: { provider: "webllm", model: WEB_LLM_FALLBACK_F32 },
+				},
+			}),
+		);
+		const startModelSpy = vi
+			.spyOn(modelStart, "startWebModel")
+			.mockResolvedValue(undefined);
+
+		await bootWebRuntimeAndModel({
+			consumeAuthCallback: async () => {},
+			syncPortalSession: async () => {},
+			checkAdkStartup: async () => {},
+			isLoginRequired: () => false,
+			isAuthenticated: () => false,
+		});
+
+		await vi.waitFor(() => {
+			expect(startModelSpy).toHaveBeenCalledTimes(1);
+		});
+	});
+});

@@ -5424,4 +5424,45 @@ describe("ChatArea", () => {
 			vi.unstubAllEnvs();
 		}
 	});
+
+	it("renders Option 1 200 Cr welcome banner (without WebGPU error) for unauthenticated provider=nextain", () => {
+		vi.stubEnv("MODE", "web");
+		setWebAssetsModeForTests(true);
+		setWebAdkStatus({ phase: "ready" });
+		setWebModelStatus({ phase: "error", errorKind: "no-webgpu" });
+		const gpuDescriptor = Object.getOwnPropertyDescriptor(navigator, "gpu");
+		Object.defineProperty(navigator, "gpu", {
+			configurable: true,
+			value: { requestAdapter: vi.fn(async () => ({})) },
+		});
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "nextain",
+				model: getDefaultLlmModel("nextain"),
+				webAutoDefaultModel: true,
+			}),
+		);
+		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+		const events: unknown[] = [];
+		const onPrompt = (e: Event) => events.push((e as CustomEvent).detail);
+		window.addEventListener("naia-web-login-prompt", onPrompt);
+		try {
+			render(<ChatArea />);
+			const banner = screen.getByTestId("web-option1-signup-cta");
+			expect(banner).toBeTruthy();
+			expect(screen.queryByTestId("web-model-status")).toBeNull();
+			expect(screen.queryByRole("alert")).toBeNull();
+			const btn = screen.getByTestId("web-option1-signup-btn");
+			fireEvent.click(btn);
+			expect(events.length).toBeGreaterThanOrEqual(1);
+		} finally {
+			window.removeEventListener("naia-web-login-prompt", onPrompt);
+			if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
+			else Reflect.deleteProperty(navigator, "gpu");
+			setWebAssetsModeForTests(null);
+			localStorage.removeItem("naia-config");
+			vi.unstubAllEnvs();
+		}
+	});
 });
