@@ -420,7 +420,7 @@
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-messages,
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .nva-gesture-actions,
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .kiosk-answer-source,
-	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .kiosk-local-answer-notice { display: none; }
+	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .kiosk-local-answer-notice { display: none !important; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .naia-chat-toggle { display: none !important; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .naia-chat-modes { top: -32px; right: 8px; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .web-mobile-sheet-handle { display: flex; align-items: center; justify-content: center; width: 100%; height: 24px; border: 0; background: rgba(8,14,28,.86); border-radius: 14px 14px 0 0; touch-action: none; }
@@ -656,7 +656,7 @@
 	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-messages,
 	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .nva-gesture-actions,
 	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .kiosk-answer-source,
-	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .kiosk-local-answer-notice { display: none; }
+	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .kiosk-local-answer-notice { display: none !important; }
 	:root:not([data-layout-orientation="landscape"]) .naia-chat-toggle { display: none !important; }
 	:root:not([data-layout-orientation="landscape"]) .naia-chat-modes { top: -32px; right: 8px; }
 	:root:not([data-layout-orientation="landscape"]) .web-mobile-sheet-handle { display: flex; align-items: center; justify-content: center; width: 100%; height: 24px; border: 0; background: rgba(8,14,28,.86); border-radius: 14px 14px 0 0; touch-action: none; }
@@ -886,7 +886,7 @@
 [data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .nva-gesture-actions,
 [data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .kiosk-answer-source,
 [data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .kiosk-local-answer-notice {
-	display: none;
+	display: none !important;
 }
 [data-layout-orientation="portrait"] .naia-chat-toggle,
 [data-layout-orientation="portrait"] .naia-work-rail,
