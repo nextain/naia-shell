@@ -67,15 +67,18 @@ export function WebCreditChip() {
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const setActiveApp = useAppStore((s) => s.setActiveApp);
 	const inFlight = useRef<AbortController | null>(null);
+	const requestGenerationRef = useRef(0);
 	const enabled = isWebMode() && !isKioskDemo();
 
 	const refresh = useCallback(async (retriedAfterRecovery = false) => {
+		const generation = ++requestGenerationRef.current;
 		let naiaKey: string | null | undefined;
 		try {
 			naiaKey = await getNaiaKeySecure();
 		} catch {
 			naiaKey = null;
 		}
+		if (generation !== requestGenerationRef.current) return;
 		if (!naiaKey) {
 			setBalance(null);
 			return;
@@ -95,6 +98,7 @@ export function WebCreditChip() {
 					controller.signal,
 				),
 			);
+			if (generation !== requestGenerationRef.current) return;
 			if (value === null) throw new Error("Invalid balance response");
 			primeLabCredits(value);
 			setBalance((prev) => {
@@ -102,6 +106,7 @@ export function WebCreditChip() {
 				return value;
 			});
 		} catch (err) {
+			if (generation !== requestGenerationRef.current) return;
 			if (controller.signal.aborted && inFlight.current !== controller) return;
 			Logger.warn("WebCreditChip", "balance fetch failed", {
 				error: String(err),
@@ -112,11 +117,13 @@ export function WebCreditChip() {
 						"../lib/web-runtime/web-auth"
 					);
 					const recovered = await recoverWebAuthOn401();
+					if (generation !== requestGenerationRef.current) return;
 					if (recovered) {
 						void refresh(true);
 						return;
 					}
 				}
+				if (generation !== requestGenerationRef.current) return;
 				setBalance(null);
 				markNaiaKeyUnauthorized();
 			}
@@ -158,6 +165,7 @@ export function WebCreditChip() {
 			document.removeEventListener("visibilitychange", onVisible);
 			offCreditRefresh();
 			offUnauthorized();
+			requestGenerationRef.current += 1;
 			inFlight.current?.abort();
 		};
 	}, [enabled, refresh]);

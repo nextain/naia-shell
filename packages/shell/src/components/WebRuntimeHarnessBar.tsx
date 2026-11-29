@@ -103,7 +103,7 @@ export function WebRuntimeHarnessBar() {
 	if (!enabled) return null;
 
 	const usingWebLlm = provider === "webllm";
-	const usingCloudBrain = provider === "nextain" || !usingWebLlm;
+	const usingCloudBrain = provider !== "webllm";
 
 	let brainLabel = "";
 	let brainTitle = "";

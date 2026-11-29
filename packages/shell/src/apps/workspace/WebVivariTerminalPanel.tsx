@@ -1,11 +1,23 @@
-import { type KeyboardEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal as XTerminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import {
+	type KeyboardEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import {
 	type VivariGuestLike,
 	runVivariTerminalCommand,
 } from "../../lib/web-runtime/vivari-codex-engine";
 import {
+	type VivariSessionStatus,
 	cancelActiveVivariTurn,
 	getVivariSessionSnapshot,
+	selectVivariSession,
 	subscribeVivariSession,
 } from "../../lib/web-runtime/vivari-session-monitor";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
@@ -24,7 +36,14 @@ export interface WebVivariTerminalPanelProps {
 	defaultExpanded?: boolean;
 }
 
-const QUICK_COMMANDS = ["ls /workspace/docs", "status", "help"] as const;
+const QUICK_COMMANDS = [
+	"sessions",
+	"ls /workspace/docs",
+	"status",
+	"help",
+] as const;
+
+const XTERM_PROMPT = "\x1b[36m/workspace $\x1b[0m ";
 
 let terminalLineSeq = 0;
 
@@ -41,6 +60,40 @@ function formatClock(timestamp: number): string {
 	}
 }
 
+function formatSessionBadge(status: VivariSessionStatus): string {
+	switch (status) {
+		case "running":
+			return "● RUNNING";
+		case "waiting_approval":
+			return "▲ APPROVAL";
+		case "exited":
+			return "✕ EXITED";
+		case "error":
+			return "✕ ERROR";
+		default:
+			return "○ IDLE";
+	}
+}
+
+function writeAnsiLine(term: XTerminal, line: TerminalLine): void {
+	const normalized = line.text.replace(/\r?\n/g, "\r\n");
+	if (line.kind === "cmd") {
+		term.writeln(`\x1b[1;36m${normalized}\x1b[0m`);
+	} else if (line.kind === "err") {
+		term.writeln(`\x1b[31m${normalized}\x1b[0m`);
+	} else {
+		term.writeln(normalized);
+	}
+}
+
+function canMountRealXterm(): boolean {
+	return (
+		typeof window !== "undefined" &&
+		typeof window.matchMedia === "function" &&
+		typeof ResizeObserver !== "undefined"
+	);
+}
+
 export function WebVivariTerminalPanel({
 	fs,
 	guest = null,
@@ -50,11 +103,12 @@ export function WebVivariTerminalPanel({
 	const [activeTab, setActiveTab] = useState<PanelTab>("terminal");
 	const [input, setInput] = useState("");
 	const [runningCmd, setRunningCmd] = useState(false);
+	const [xtermReady, setXtermReady] = useState(false);
 	const [lines, setLines] = useState<TerminalLine[]>([
 		{
 			id: "welcome",
 			kind: "out",
-			text: "Vivari workspace shell ready. Type 'help' or click a quick command.",
+			text: "Vivari workspace shell ready. Type 'help', 'sessions', or click a quick command.",
 		},
 	]);
 	const [history, setHistory] = useState<string[]>([]);
@@ -62,12 +116,36 @@ export function WebVivariTerminalPanel({
 
 	const outputRef = useRef<HTMLDivElement>(null);
 	const eventsRef = useRef<HTMLDivElement>(null);
+	const xtermContainerRef = useRef<HTMLDivElement>(null);
+	const xtermRef = useRef<XTerminal | null>(null);
+	const fitAddonRef = useRef<FitAddon | null>(null);
+	const xtermInputBufferRef = useRef("");
+	const linesRef = useRef(lines);
+	linesRef.current = lines;
+	const historyRef = useRef(history);
+	historyRef.current = history;
+	const runningCmdRef = useRef(runningCmd);
+	runningCmdRef.current = runningCmd;
 
 	const session = useSyncExternalStore(
 		subscribeVivariSession,
 		getVivariSessionSnapshot,
 		getVivariSessionSnapshot,
 	);
+
+	const selectedSession =
+		session.sessions.find((s) => s.id === session.selectedSessionId) ??
+		session.sessions[0] ?? {
+			id: "codex-main",
+			name: "naia-agent(codex)",
+			kind: "codex-agent" as const,
+			status: session.status,
+			turnCount: session.turnCount,
+			startedAt: session.startedAt,
+			lastEventAt: session.lastEventAt,
+			activeRequestId: session.activeRequestId,
+			events: session.events,
+		};
 
 	useEffect(() => {
 		if (outputRef.current) {
@@ -79,56 +157,224 @@ export function WebVivariTerminalPanel({
 		if (eventsRef.current) {
 			eventsRef.current.scrollTop = eventsRef.current.scrollHeight;
 		}
-	}, [session.events.length]);
+	}, [selectedSession.id, selectedSession.events.length]);
 
-	async function executeCommand(raw: string): Promise<void> {
-		const trimmed = raw.trim();
-		if (!trimmed || runningCmd) return;
-		setRunningCmd(true);
-		setHistory((prev) =>
-			prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed],
-		);
-		setHistoryIdx(-1);
-		setInput("");
-		setLines((prev) => [
-			...prev,
-			{ id: `line-${++terminalLineSeq}`, kind: "cmd", text: `$ ${trimmed}` },
-		]);
-		try {
-			const res = await runVivariTerminalCommand(trimmed, {
-				fs: fs ?? getWebFs(),
-				guest,
-			});
-			if (res.clear) {
-				setLines([]);
-			} else if (res.output) {
-				setLines((prev) => [
-					...prev,
-					{
+	const executeCommand = useCallback(
+		async (raw: string, source: "prompt" | "xterm" = "prompt"): Promise<void> => {
+			const trimmed = raw.trim();
+			if (!trimmed || runningCmdRef.current) return;
+			runningCmdRef.current = true;
+			setRunningCmd(true);
+			setHistory((prev) =>
+				prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed],
+			);
+			setHistoryIdx(-1);
+			setInput("");
+
+			const cmdLine: TerminalLine = {
+				id: `line-${++terminalLineSeq}`,
+				kind: "cmd",
+				text: `$ ${trimmed}`,
+			};
+			setLines((prev) => [...prev, cmdLine]);
+
+			const term = xtermRef.current;
+			if (term && source === "prompt") {
+				term.write(`\r\x1b[2K\x1b[1;36m/workspace $\x1b[0m ${trimmed}\r\n`);
+			}
+
+			try {
+				const res = await runVivariTerminalCommand(trimmed, {
+					fs: fs ?? getWebFs(),
+					guest,
+				});
+				if (res.clear) {
+					setLines([]);
+					if (term) {
+						term.clear();
+					}
+				} else if (res.output) {
+					const outLine: TerminalLine = {
 						id: `line-${++terminalLineSeq}`,
 						kind: res.isError ? "err" : "out",
 						text: res.output,
-					},
-				]);
-			}
-		} catch (error) {
-			setLines((prev) => [
-				...prev,
-				{
+					};
+					setLines((prev) => [...prev, outLine]);
+					if (term) {
+						writeAnsiLine(term, outLine);
+					}
+				}
+			} catch (error) {
+				const errLine: TerminalLine = {
 					id: `line-${++terminalLineSeq}`,
 					kind: "err",
 					text: error instanceof Error ? error.message : String(error),
-				},
-			]);
-		} finally {
-			setRunningCmd(false);
+				};
+				setLines((prev) => [...prev, errLine]);
+				if (term) {
+					writeAnsiLine(term, errLine);
+				}
+			} finally {
+				runningCmdRef.current = false;
+				setRunningCmd(false);
+				if (xtermRef.current) {
+					xtermInputBufferRef.current = "";
+					xtermRef.current.write(XTERM_PROMPT);
+				}
+			}
+		},
+		[fs, guest],
+	);
+
+	const executeCommandRef = useRef(executeCommand);
+	executeCommandRef.current = executeCommand;
+
+	useEffect(() => {
+		if (!expanded || activeTab !== "terminal") {
+			setXtermReady(false);
+			return;
 		}
-	}
+		const container = xtermContainerRef.current;
+		if (!container || !canMountRealXterm()) {
+			setXtermReady(false);
+			return;
+		}
+
+		let terminal: XTerminal | null = null;
+		let fitAddon: FitAddon | null = null;
+		let resizeObserver: ResizeObserver | null = null;
+		let dataDisposable: { dispose(): void } | null = null;
+
+		try {
+			terminal = new XTerminal({
+				allowProposedApi: false,
+				convertEol: true,
+				cursorBlink: true,
+				fontFamily:
+					'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+				fontSize: 12,
+				lineHeight: 1.35,
+				scrollback: 2000,
+				theme: {
+					background: "#0b1120",
+					foreground: "#e2e8f0",
+					cursor: "#38bdf8",
+					selectionBackground: "rgba(56, 189, 248, 0.28)",
+					cyan: "#38bdf8",
+					green: "#4ade80",
+					yellow: "#facc15",
+					red: "#f87171",
+				},
+			});
+			fitAddon = new FitAddon();
+			terminal.loadAddon(fitAddon);
+			terminal.open(container);
+			try {
+				fitAddon.fit();
+			} catch {
+				// Container may not have measurable layout yet
+			}
+
+			xtermRef.current = terminal;
+			fitAddonRef.current = fitAddon;
+			xtermInputBufferRef.current = "";
+			setXtermReady(true);
+
+			for (const line of linesRef.current) {
+				writeAnsiLine(terminal, line);
+			}
+			terminal.write(XTERM_PROMPT);
+
+			let localHistIdx = -1;
+			dataDisposable = terminal.onData((data) => {
+				if (!terminal || runningCmdRef.current) return;
+				if (data === "\r") {
+					const cmd = xtermInputBufferRef.current;
+					xtermInputBufferRef.current = "";
+					localHistIdx = -1;
+					terminal.write("\r\n");
+					if (cmd.trim()) {
+						void executeCommandRef.current(cmd, "xterm");
+					} else {
+						terminal.write(XTERM_PROMPT);
+					}
+					return;
+				}
+				if (data === "\x03") {
+					xtermInputBufferRef.current = "";
+					localHistIdx = -1;
+					terminal.write(`^C\r\n${XTERM_PROMPT}`);
+					return;
+				}
+				if (data === "\x7f" || data === "\b") {
+					if (xtermInputBufferRef.current.length > 0) {
+						xtermInputBufferRef.current = xtermInputBufferRef.current.slice(
+							0,
+							-1,
+						);
+						terminal.write("\b \b");
+					}
+					return;
+				}
+				if (data === "\x1b[A") {
+					const hist = historyRef.current;
+					if (hist.length === 0) return;
+					localHistIdx =
+						localHistIdx === -1
+							? hist.length - 1
+							: Math.max(0, localHistIdx - 1);
+					const entry = hist[localHistIdx] ?? "";
+					xtermInputBufferRef.current = entry;
+					terminal.write(`\r\x1b[2K${XTERM_PROMPT}${entry}`);
+					return;
+				}
+				if (data === "\x1b[B") {
+					const hist = historyRef.current;
+					if (localHistIdx === -1) return;
+					if (localHistIdx >= hist.length - 1) {
+						localHistIdx = -1;
+						xtermInputBufferRef.current = "";
+						terminal.write(`\r\x1b[2K${XTERM_PROMPT}`);
+					} else {
+						localHistIdx += 1;
+						const entry = hist[localHistIdx] ?? "";
+						xtermInputBufferRef.current = entry;
+						terminal.write(`\r\x1b[2K${XTERM_PROMPT}${entry}`);
+					}
+					return;
+				}
+				if (data >= " " && !data.startsWith("\x1b")) {
+					xtermInputBufferRef.current += data;
+					terminal.write(data);
+				}
+			});
+
+			resizeObserver = new ResizeObserver(() => {
+				try {
+					fitAddon?.fit();
+				} catch {
+					// Ignore transient resize errors
+				}
+			});
+			resizeObserver.observe(container);
+		} catch {
+			setXtermReady(false);
+		}
+
+		return () => {
+			dataDisposable?.dispose();
+			resizeObserver?.disconnect();
+			terminal?.dispose();
+			xtermRef.current = null;
+			fitAddonRef.current = null;
+			setXtermReady(false);
+		};
+	}, [expanded, activeTab]);
 
 	function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
 		if (event.key === "Enter") {
 			event.preventDefault();
-			void executeCommand(input);
+			void executeCommand(input, "prompt");
 			return;
 		}
 		if (event.key === "ArrowUp") {
@@ -194,6 +440,11 @@ export function WebVivariTerminalPanel({
 							aria-hidden="true"
 						/>
 						naia-agent(codex)
+						{session.sessions.length > 1 && (
+							<span className="web-vivari-panel__tab-count">
+								{session.sessions.length}
+							</span>
+						)}
 					</button>
 				</div>
 				<button
@@ -216,16 +467,22 @@ export function WebVivariTerminalPanel({
 								type="button"
 								className="web-vivari-panel__quick-btn"
 								disabled={runningCmd}
-								onClick={() => void executeCommand(cmd)}
+								onClick={() => void executeCommand(cmd, "prompt")}
 							>
 								{cmd}
 							</button>
 						))}
 					</div>
 					<div
+						ref={xtermContainerRef}
+						className={`web-vivari-panel__xterm${xtermReady ? " is-ready" : ""}`}
+						data-testid="web-vivari-xterm"
+					/>
+					<div
 						ref={outputRef}
 						className="web-vivari-panel__output"
 						data-testid="web-vivari-terminal-output"
+						style={xtermReady ? { display: "none" } : undefined}
 					>
 						{lines.map((line) => (
 							<pre
@@ -244,7 +501,7 @@ export function WebVivariTerminalPanel({
 							data-testid="web-vivari-terminal-input"
 							value={input}
 							disabled={runningCmd}
-							placeholder="help, ls /workspace/docs, cat, write, status, node ..."
+							placeholder="sessions, attach <id>, ls /workspace/docs, status, help, node ..."
 							onChange={(e) => setInput(e.currentTarget.value)}
 							onKeyDown={handleKeyDown}
 						/>
@@ -253,56 +510,95 @@ export function WebVivariTerminalPanel({
 			)}
 
 			{expanded && activeTab === "agent" && (
-				<div className="web-vivari-panel__body">
-					<div className="web-vivari-panel__agent-bar">
-						<span
-							className={`web-vivari-panel__status web-vivari-panel__status--${session.status}`}
-							data-testid="web-vivari-agent-status"
-						>
-							{session.status}
-						</span>
-						<span className="web-vivari-panel__meta">
-							turns: {session.turnCount}
-							{session.activeRequestId ? ` · req: ${session.activeRequestId}` : ""}
-						</span>
-						<button
-							type="button"
-							className="web-vivari-panel__stop"
-							data-testid="web-vivari-agent-stop"
-							disabled={!stopEnabled}
-							onClick={() => {
-								cancelActiveVivariTurn();
-							}}
-						>
-							중단
-						</button>
-					</div>
-					<div
-						ref={eventsRef}
-						className="web-vivari-panel__events"
-						data-testid="web-vivari-agent-events"
+				<div className="web-vivari-panel__body web-vivari-panel__agent-layout">
+					<aside
+						className="web-vivari-panel__session-rail"
+						data-testid="web-vivari-session-list"
+						aria-label="Vivari sessions"
 					>
-						{session.events.length === 0 ? (
-							<div className="web-vivari-panel__empty">
-								No Codex runtime events yet.
-							</div>
-						) : (
-							session.events.map((evt) => (
-								<div key={evt.id} className="web-vivari-panel__event">
-									<span className="web-vivari-panel__event-time">
-										{formatClock(evt.timestamp)}
+						<div className="web-vivari-panel__rail-title">SESSIONS (herdr)</div>
+						{session.sessions.map((item) => {
+							const isSelected = item.id === selectedSession.id;
+							return (
+								<button
+									key={item.id}
+									type="button"
+									data-testid={`web-vivari-session-item-${item.id}`}
+									aria-pressed={isSelected}
+									className={`web-vivari-panel__session-item${isSelected ? " is-selected" : ""}`}
+									onClick={() => selectVivariSession(item.id)}
+								>
+									<span className="web-vivari-panel__session-name">
+										{item.name}
 									</span>
 									<span
-										className={`web-vivari-panel__event-kind web-vivari-panel__event-kind--${evt.kind}`}
+										className={`web-vivari-panel__session-badge web-vivari-panel__session-badge--${item.status}`}
 									>
-										{evt.kind}
+										{formatSessionBadge(item.status)}
 									</span>
-									<span className="web-vivari-panel__event-summary">
-										{evt.summary}
+									<span className="web-vivari-panel__session-sub">
+										{item.kind} · {item.events.length} evt
 									</span>
+								</button>
+							);
+						})}
+					</aside>
+					<div className="web-vivari-panel__session-main">
+						<div className="web-vivari-panel__agent-bar">
+							<span className="web-vivari-panel__session-heading">
+								{selectedSession.name}
+							</span>
+							<span
+								className={`web-vivari-panel__status web-vivari-panel__status--${selectedSession.status}`}
+								data-testid="web-vivari-agent-status"
+							>
+								{selectedSession.status}
+							</span>
+							<span className="web-vivari-panel__meta">
+								turns: {selectedSession.turnCount}
+								{selectedSession.activeRequestId
+									? ` · req: ${selectedSession.activeRequestId}`
+									: ""}
+							</span>
+							<button
+								type="button"
+								className="web-vivari-panel__stop"
+								data-testid="web-vivari-agent-stop"
+								disabled={!stopEnabled}
+								onClick={() => {
+									cancelActiveVivariTurn();
+								}}
+							>
+								중단
+							</button>
+						</div>
+						<div
+							ref={eventsRef}
+							className="web-vivari-panel__events"
+							data-testid="web-vivari-agent-events"
+						>
+							{selectedSession.events.length === 0 ? (
+								<div className="web-vivari-panel__empty">
+									No Codex runtime events yet.
 								</div>
-							))
-						)}
+							) : (
+								selectedSession.events.map((evt) => (
+									<div key={evt.id} className="web-vivari-panel__event">
+										<span className="web-vivari-panel__event-time">
+											{formatClock(evt.timestamp)}
+										</span>
+										<span
+											className={`web-vivari-panel__event-kind web-vivari-panel__event-kind--${evt.kind}`}
+										>
+											{evt.kind}
+										</span>
+										<span className="web-vivari-panel__event-summary">
+											{evt.summary}
+										</span>
+									</div>
+								))
+							)}
+						</div>
 					</div>
 				</div>
 			)}

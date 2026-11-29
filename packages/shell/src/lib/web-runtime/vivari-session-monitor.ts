@@ -1,9 +1,13 @@
+import { Logger } from "../logger";
+
 export type VivariSessionStatus =
 	| "idle"
 	| "running"
 	| "waiting_approval"
 	| "exited"
 	| "error";
+
+export type VivariSessionKind = "codex-agent" | "vivari-shell";
 
 export type VivariSessionEventKind =
 	| "turn_start"
@@ -24,6 +28,18 @@ export interface VivariSessionEvent {
 	detail?: string;
 }
 
+export interface VivariAgentSession {
+	id: string;
+	name: string;
+	kind: VivariSessionKind;
+	status: VivariSessionStatus;
+	turnCount: number;
+	startedAt: number | null;
+	lastEventAt: number | null;
+	activeRequestId: string | null;
+	events: readonly VivariSessionEvent[];
+}
+
 export interface VivariSessionSnapshot {
 	status: VivariSessionStatus;
 	activeRequestId: string | null;
@@ -32,6 +48,8 @@ export interface VivariSessionSnapshot {
 	lastEventAt: number | null;
 	canCancel: boolean;
 	events: readonly VivariSessionEvent[];
+	selectedSessionId: string;
+	sessions: readonly VivariAgentSession[];
 }
 
 export interface RecordVivariSessionEventInput {
@@ -39,8 +57,22 @@ export interface RecordVivariSessionEventInput {
 	summary: string;
 	detail?: string;
 	timestamp?: number;
+	sessionId?: string;
 }
 
+export interface UpsertVivariSessionInput {
+	id: string;
+	name?: string;
+	kind?: VivariSessionKind;
+	status?: VivariSessionStatus;
+	turnCount?: number;
+	startedAt?: number | null;
+	lastEventAt?: number | null;
+	activeRequestId?: string | null;
+}
+
+export const DEFAULT_VIVARI_SESSION_ID = "codex-main";
+const DEFAULT_VIVARI_SESSION_NAME = "naia-agent(codex)";
 const MAX_EVENTS = 200;
 
 const SECRET_PATTERN =
@@ -58,16 +90,43 @@ export function sanitizeVivariMonitorText(
 	return `${cleaned.slice(0, Math.max(0, maxLength - 1))}…`;
 }
 
-function createInitialSnapshot(): VivariSessionSnapshot {
+function createPrimarySession(): VivariAgentSession {
 	return {
+		id: DEFAULT_VIVARI_SESSION_ID,
+		name: DEFAULT_VIVARI_SESSION_NAME,
+		kind: "codex-agent",
 		status: "idle",
-		activeRequestId: null,
 		turnCount: 0,
 		startedAt: null,
 		lastEventAt: null,
-		canCancel: false,
+		activeRequestId: null,
 		events: [],
 	};
+}
+
+function buildSnapshot(
+	sessions: readonly VivariAgentSession[],
+	selectedSessionId: string,
+	canCancel: boolean,
+): VivariSessionSnapshot {
+	const primary =
+		sessions.find((s) => s.id === DEFAULT_VIVARI_SESSION_ID) ??
+		createPrimarySession();
+	return {
+		status: primary.status,
+		activeRequestId: primary.activeRequestId,
+		turnCount: primary.turnCount,
+		startedAt: primary.startedAt,
+		lastEventAt: primary.lastEventAt,
+		canCancel,
+		events: primary.events,
+		selectedSessionId,
+		sessions,
+	};
+}
+
+function createInitialSnapshot(): VivariSessionSnapshot {
+	return buildSnapshot([createPrimarySession()], DEFAULT_VIVARI_SESSION_ID, false);
 }
 
 let snapshot: VivariSessionSnapshot = createInitialSnapshot();
@@ -79,8 +138,10 @@ function notify(): void {
 	for (const listener of listeners) {
 		try {
 			listener();
-		} catch {
-			// Ignore subscriber errors so monitor updates never break engine flow
+		} catch (err) {
+			Logger.debug("VivariSessionMonitor", "Subscriber error", {
+				error: String(err),
+			});
 		}
 	}
 }
@@ -96,10 +157,65 @@ export function subscribeVivariSession(listener: () => void): () => void {
 	};
 }
 
+export function selectVivariSession(sessionId: string): boolean {
+	if (!snapshot.sessions.some((s) => s.id === sessionId)) return false;
+	if (snapshot.selectedSessionId === sessionId) return true;
+	snapshot = buildSnapshot(snapshot.sessions, sessionId, snapshot.canCancel);
+	notify();
+	return true;
+}
+
+export function upsertVivariSession(
+	input: UpsertVivariSessionInput,
+): VivariAgentSession {
+	const idx = snapshot.sessions.findIndex((s) => s.id === input.id);
+	let updated: VivariAgentSession;
+	let nextSessions: VivariAgentSession[];
+	if (idx === -1) {
+		updated = {
+			id: input.id,
+			name: input.name ?? input.id,
+			kind: input.kind ?? "vivari-shell",
+			status: input.status ?? "idle",
+			turnCount: input.turnCount ?? 0,
+			startedAt: input.startedAt ?? null,
+			lastEventAt: input.lastEventAt ?? null,
+			activeRequestId: input.activeRequestId ?? null,
+			events: [],
+		};
+		nextSessions = [...snapshot.sessions, updated];
+	} else {
+		const prev = snapshot.sessions[idx];
+		updated = {
+			...prev,
+			...(input.name !== undefined ? { name: input.name } : {}),
+			...(input.kind !== undefined ? { kind: input.kind } : {}),
+			...(input.status !== undefined ? { status: input.status } : {}),
+			...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
+			...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
+			...(input.lastEventAt !== undefined
+				? { lastEventAt: input.lastEventAt }
+				: {}),
+			...(input.activeRequestId !== undefined
+				? { activeRequestId: input.activeRequestId }
+				: {}),
+		};
+		nextSessions = snapshot.sessions.map((s, i) => (i === idx ? updated : s));
+	}
+	snapshot = buildSnapshot(
+		nextSessions,
+		snapshot.selectedSessionId,
+		snapshot.canCancel,
+	);
+	notify();
+	return updated;
+}
+
 export function recordVivariSessionEvent(
 	input: RecordVivariSessionEventInput,
 ): VivariSessionEvent {
 	const timestamp = input.timestamp ?? Date.now();
+	const targetSessionId = input.sessionId ?? DEFAULT_VIVARI_SESSION_ID;
 	const event: VivariSessionEvent = {
 		id: `vivari-evt-${++eventSeq}`,
 		timestamp,
@@ -109,15 +225,42 @@ export function recordVivariSessionEvent(
 			? { detail: sanitizeVivariMonitorText(input.detail, 400) }
 			: {}),
 	};
-	const nextEvents =
-		snapshot.events.length >= MAX_EVENTS
-			? [...snapshot.events.slice(snapshot.events.length - MAX_EVENTS + 1), event]
-			: [...snapshot.events, event];
-	snapshot = {
-		...snapshot,
-		lastEventAt: timestamp,
-		events: nextEvents,
-	};
+
+	const idx = snapshot.sessions.findIndex((s) => s.id === targetSessionId);
+	let nextSessions: VivariAgentSession[];
+	if (idx === -1) {
+		const created: VivariAgentSession = {
+			id: targetSessionId,
+			name: targetSessionId,
+			kind: "vivari-shell",
+			status: "running",
+			turnCount: 0,
+			startedAt: timestamp,
+			lastEventAt: timestamp,
+			activeRequestId: null,
+			events: [event],
+		};
+		nextSessions = [...snapshot.sessions, created];
+	} else {
+		nextSessions = snapshot.sessions.map((s, i) => {
+			if (i !== idx) return s;
+			const nextEvents =
+				s.events.length >= MAX_EVENTS
+					? [...s.events.slice(s.events.length - MAX_EVENTS + 1), event]
+					: [...s.events, event];
+			return {
+				...s,
+				lastEventAt: timestamp,
+				events: nextEvents,
+			};
+		});
+	}
+
+	snapshot = buildSnapshot(
+		nextSessions,
+		snapshot.selectedSessionId,
+		snapshot.canCancel,
+	);
 	notify();
 	return event;
 }
@@ -129,11 +272,33 @@ export function setVivariSessionState(
 			"status" | "activeRequestId" | "turnCount" | "startedAt" | "lastEventAt"
 		>
 	>,
+	sessionId = DEFAULT_VIVARI_SESSION_ID,
 ): void {
-	snapshot = {
-		...snapshot,
-		...patch,
-	};
+	const idx = snapshot.sessions.findIndex((s) => s.id === sessionId);
+	let nextSessions: VivariAgentSession[];
+	if (idx === -1) {
+		const created: VivariAgentSession = {
+			id: sessionId,
+			name: sessionId,
+			kind: sessionId === DEFAULT_VIVARI_SESSION_ID ? "codex-agent" : "vivari-shell",
+			status: patch.status ?? "idle",
+			turnCount: patch.turnCount ?? 0,
+			startedAt: patch.startedAt ?? null,
+			lastEventAt: patch.lastEventAt ?? null,
+			activeRequestId: patch.activeRequestId ?? null,
+			events: [],
+		};
+		nextSessions = [...snapshot.sessions, created];
+	} else {
+		nextSessions = snapshot.sessions.map((s, i) =>
+			i === idx ? { ...s, ...patch } : s,
+		);
+	}
+	snapshot = buildSnapshot(
+		nextSessions,
+		snapshot.selectedSessionId,
+		snapshot.canCancel,
+	);
 	notify();
 }
 
@@ -143,10 +308,11 @@ export function registerVivariCancelHandler(
 	cancelHandler = handler;
 	const nextCanCancel = handler !== null;
 	if (snapshot.canCancel !== nextCanCancel) {
-		snapshot = {
-			...snapshot,
-			canCancel: nextCanCancel,
-		};
+		snapshot = buildSnapshot(
+			snapshot.sessions,
+			snapshot.selectedSessionId,
+			nextCanCancel,
+		);
 		notify();
 	}
 }

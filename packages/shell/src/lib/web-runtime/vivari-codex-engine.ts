@@ -6,7 +6,9 @@ import {
 	recordVivariSessionEvent,
 	registerVivariCancelHandler,
 	sanitizeVivariMonitorText,
+	selectVivariSession,
 	setVivariSessionState,
+	upsertVivariSession,
 } from "./vivari-session-monitor";
 import {
 	VIVARI_WORKSPACE_WRITE_TOOL,
@@ -40,6 +42,7 @@ export interface VivariGuestLike {
 	spawnNode(
 		file: string,
 	): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+	removeFile?(path: string): Promise<void>;
 }
 
 export interface VivariLoginSession {
@@ -533,12 +536,31 @@ export function createVivariCodexEngine(
 		});
 		if (deps.codeExecutor) {
 			const codeExecutor = deps.codeExecutor;
+			let execSeq = 0;
 			created.set_code_executor(async (requestJson) => {
 				if (created === server && active) active.usedCodeExecutor = true;
+				const execSessionId = `exec-${++execSeq}`;
+				const execStartedAt = now();
+				upsertVivariSession({
+					id: execSessionId,
+					name: execSessionId,
+					kind: "vivari-shell",
+					status: "running",
+					turnCount: 1,
+					startedAt: execStartedAt,
+					lastEventAt: execStartedAt,
+					activeRequestId: active?.requestId ?? null,
+				});
 				recordVivariSessionEvent({
 					kind: "code_exec",
+					summary: `Code execution started (${execSessionId})`,
+					timestamp: execStartedAt,
+				});
+				recordVivariSessionEvent({
+					sessionId: execSessionId,
+					kind: "code_exec",
 					summary: "Code execution started",
-					timestamp: now(),
+					timestamp: execStartedAt,
 				});
 				try {
 					const rawResult = await codeExecutor(requestJson);
@@ -551,38 +573,72 @@ export function createVivariCodexEngine(
 					} catch {
 						parsed = null;
 					}
+					const finishedAt = now();
 					if (parsed && typeof parsed.error_text === "string" && parsed.error_text) {
 						const summary = sanitizeVivariMonitorText(parsed.error_text, 160);
 						recordVivariSessionEvent({
 							kind: "code_exec",
 							summary: `Code execution failed: ${summary}`,
-							timestamp: now(),
+							timestamp: finishedAt,
 						});
 						recordVivariSessionEvent({
 							kind: "stderr",
 							summary,
-							timestamp: now(),
+							timestamp: finishedAt,
 						});
+						recordVivariSessionEvent({
+							sessionId: execSessionId,
+							kind: "stderr",
+							summary,
+							timestamp: finishedAt,
+						});
+						setVivariSessionState(
+							{ status: "error", activeRequestId: null, lastEventAt: finishedAt },
+							execSessionId,
+						);
 					} else {
 						const outPreview =
 							parsed && typeof parsed.output === "string" && parsed.output.trim()
 								? sanitizeVivariMonitorText(parsed.output, 140)
 								: "";
+						const msg = outPreview
+							? `Code execution exit 0: ${outPreview}`
+							: "Code execution exit 0";
 						recordVivariSessionEvent({
 							kind: "code_exec",
-							summary: outPreview
-								? `Code execution exit 0: ${outPreview}`
-								: "Code execution exit 0",
-							timestamp: now(),
+							summary: msg,
+							timestamp: finishedAt,
 						});
+						recordVivariSessionEvent({
+							sessionId: execSessionId,
+							kind: "code_exec",
+							summary: msg,
+							timestamp: finishedAt,
+						});
+						setVivariSessionState(
+							{ status: "exited", activeRequestId: null, lastEventAt: finishedAt },
+							execSessionId,
+						);
 					}
 					return rawResult;
 				} catch (error) {
+					const errAt = now();
+					const errSummary = `Code executor error: ${error instanceof Error ? error.message : String(error)}`;
 					recordVivariSessionEvent({
 						kind: "error",
-						summary: `Code executor error: ${error instanceof Error ? error.message : String(error)}`,
-						timestamp: now(),
+						summary: errSummary,
+						timestamp: errAt,
 					});
+					recordVivariSessionEvent({
+						sessionId: execSessionId,
+						kind: "error",
+						summary: errSummary,
+						timestamp: errAt,
+					});
+					setVivariSessionState(
+						{ status: "error", activeRequestId: null, lastEventAt: errAt },
+						execSessionId,
+					);
 					throw error;
 				}
 			});
@@ -864,10 +920,13 @@ export interface VivariTerminalCommandDeps {
 	cwd?: string;
 }
 
+const VIVARI_TERM_EVAL_PATH = "/tmp/vivari-term-eval.js";
+
 export interface VivariTerminalCommandResult {
 	output: string;
 	clear?: boolean;
 	isError?: boolean;
+	attachedSessionId?: string;
 }
 
 function resolveTerminalGuestPath(rawPath: string, cwd: string): string {
@@ -900,6 +959,8 @@ export async function runVivariTerminalCommand(
 				"  ls [path]            List /workspace mounts or files in /workspace/docs, /workspace/vibe",
 				"  cat <path>           Read a mounted workspace file",
 				"  write <path> <text>  Write text to a mounted workspace file",
+				"  sessions             List naia-agent(codex) and shell sessions (herdr/tmux ls style)",
+				"  attach <id>          Focus a session in the naia-agent(codex) monitor",
 				"  status | ps          Show live naia-agent(codex) status & recent events",
 				"  node <file|-e code>  Run Node.js inside Vivari guest (when booted)",
 			].join("\n"),
@@ -912,6 +973,40 @@ export async function runVivariTerminalCommand(
 
 	if (cmd === "pwd") {
 		return { output: cwd };
+	}
+
+	if (cmd === "sessions" || cmd === "herdr") {
+		const snap = getVivariSessionSnapshot();
+		const lines = snap.sessions.map((s) => {
+			const marker = s.id === snap.selectedSessionId ? "*" : " ";
+			return `${marker} ${s.id.padEnd(12)} [${s.kind}] status=${s.status} turns=${s.turnCount} events=${s.events.length} (${s.name})`;
+		});
+		return {
+			output:
+				lines.length > 0
+					? lines.join("\n")
+					: "No active Vivari sessions.",
+		};
+	}
+
+	if (cmd === "attach") {
+		const targetId = rest.split(/\s+/)[0]?.trim();
+		if (!targetId) {
+			return { output: "Usage: attach <session-id>", isError: true };
+		}
+		if (!selectVivariSession(targetId)) {
+			return {
+				output: `Session not found: ${targetId}. Run 'sessions' to list available sessions.`,
+				isError: true,
+			};
+		}
+		const target = getVivariSessionSnapshot().sessions.find(
+			(s) => s.id === targetId,
+		);
+		return {
+			output: `Attached to session ${targetId} (${target?.name ?? targetId}, status=${target?.status ?? "unknown"})`,
+			attachedSessionId: targetId,
+		};
 	}
 
 	if (cmd === "status" || cmd === "ps") {
@@ -977,6 +1072,7 @@ export async function runVivariTerminalCommand(
 				return { output: "Usage: node <file> | node -e <code>", isError: true };
 			}
 			let targetFile = rest;
+			let createdScratch = false;
 			if (rest.startsWith("-e ")) {
 				const rawCode = rest.slice(3).trim();
 				const unquoted =
@@ -984,11 +1080,22 @@ export async function runVivariTerminalCommand(
 					(rawCode.startsWith("'") && rawCode.endsWith("'"))
 						? rawCode.slice(1, -1)
 						: rawCode;
-				scratchCounter += 1;
-				targetFile = `/tmp/vivari-term-${now36()}-${scratchCounter}.js`;
+				targetFile = VIVARI_TERM_EVAL_PATH;
 				await deps.guest.writeFile(targetFile, unquoted);
+				createdScratch = true;
 			}
-			const result = await deps.guest.spawnNode(targetFile);
+			let result: { exitCode: number; stdout: string; stderr: string };
+			try {
+				result = await deps.guest.spawnNode(targetFile);
+			} finally {
+				if (createdScratch && deps.guest.removeFile) {
+					try {
+						await deps.guest.removeFile(targetFile);
+					} catch {
+						// Ignore cleanup errors when guest filesystem cannot unlink
+					}
+				}
+			}
 			const parts = [result.stdout, result.stderr]
 				.map((s) => s.trimEnd())
 				.filter(Boolean);
