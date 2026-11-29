@@ -415,6 +415,7 @@
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-root [data-mobile-sheet="expanded"] .naia-chat-wrapper { height: calc(var(--mobile-sheet-drag-height, calc(var(--naia-vh, 1dvh) * 88)) - 24px) !important; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-root [data-mobile-sheet="collapsed"] .naia-chat-wrapper { height: calc(var(--mobile-sheet-drag-height, 104px) - 24px) !important; overflow: hidden !important; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-root .naia-chat-area[data-mobile-sheet="collapsed"] { overflow: hidden !important; }
+	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-app { overflow: hidden !important; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-header,
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-messages,
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .nva-gesture-actions,
@@ -650,6 +651,7 @@
 	:root:not([data-layout-orientation="landscape"]) .app-root [data-mobile-sheet="expanded"] .naia-chat-wrapper { height: calc(var(--mobile-sheet-drag-height, 88dvh) - 24px) !important; }
 	:root:not([data-layout-orientation="landscape"]) .app-root [data-mobile-sheet="collapsed"] .naia-chat-wrapper { height: calc(var(--mobile-sheet-drag-height, 104px) - 24px) !important; overflow: hidden !important; }
 	:root:not([data-layout-orientation="landscape"]) .app-root .naia-chat-area[data-mobile-sheet="collapsed"] { overflow: hidden !important; }
+	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-app { overflow: hidden !important; }
 	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-header,
 	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .chat-messages,
 	:root:not([data-layout-orientation="landscape"]) [data-mobile-sheet="collapsed"] .nva-gesture-actions,
@@ -874,6 +876,9 @@
 	overflow: hidden !important;
 }
 [data-layout-orientation="portrait"] .app-root .naia-chat-area[data-mobile-sheet="collapsed"] {
+	overflow: hidden !important;
+}
+[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .chat-app {
 	overflow: hidden !important;
 }
 [data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .chat-header,
