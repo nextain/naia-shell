@@ -1,0 +1,277 @@
+import { describe, expect, it, vi } from "vitest";
+import { createVivariCodexEngine } from "../vivari-codex-engine";
+import { createVivariWorkspaceDispatcher } from "../vivari-workspace-rpc";
+import { createMemoryWebFs } from "../web-fs";
+
+describe("vivari-workspace-rpc M1+M2 operations", () => {
+	it("handles skill_list and skill_read and denies traversal", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes(
+			"naia-adk/.agents/skills/report/SKILL.md",
+			"---\nname: report\ndescription: Build reports\n---\n# Report",
+		);
+		const dispatch = createVivariWorkspaceDispatcher({ fs });
+
+		const listRes = await dispatch({
+			method: "guest/workspace",
+			params: { id: "workspace-1", request: { operation: "skill_list" } },
+		});
+		expect(listRes).toEqual({
+			method: "guest/workspaceResult",
+			params: {
+				id: "workspace-1",
+				result: {
+					skills: [
+						{
+							name: "report",
+							description: "Build reports",
+							path: ".agents/skills/report/SKILL.md",
+						},
+					],
+				},
+			},
+		});
+
+		const readRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-2",
+				request: { operation: "skill_read", name: "report" },
+			},
+		});
+		expect(readRes).toMatchObject({
+			method: "guest/workspaceResult",
+			params: {
+				id: "workspace-2",
+				result: { skill: { name: "report" } },
+			},
+		});
+
+		const denied = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-3",
+				request: { operation: "skill_read", path: "../secret.md" },
+			},
+		});
+		expect(denied).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-3", error: "vivari_mount_denied" },
+		});
+	});
+
+	it("runs read ax_tool directly and enforces authorizeWrite for write ax_tool", async () => {
+		const fs = createMemoryWebFs();
+		const denyDispatch = createVivariWorkspaceDispatcher({ fs });
+
+		// Read AX tool works without authorizeWrite
+		const readRes = await denyDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-1",
+				request: {
+					operation: "ax_tool",
+					tool: "skill_ax_schedule_list",
+					args: { scope: "all" },
+				},
+			},
+		});
+		expect(readRes).toMatchObject({
+			method: "guest/workspaceResult",
+			params: {
+				id: "workspace-1",
+				result: { isError: false },
+			},
+		});
+
+		// Write AX tool fails closed without approval
+		const deniedWrite = await denyDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-2",
+				request: {
+					operation: "ax_tool",
+					tool: "skill_ax_doc_write",
+					args: { path: "work/docs/plan.md", content: "# Plan" },
+				},
+			},
+		});
+		expect(deniedWrite).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-2", error: "vivari_workspace_write_denied" },
+		});
+		expect(await fs.readText("naia-adk/work/docs/plan.md")).toBeNull();
+
+		// Write AX tool succeeds with approval
+		const authorizeWrite = vi.fn(async () => true);
+		const allowDispatch = createVivariWorkspaceDispatcher({
+			fs,
+			authorizeWrite,
+		});
+		const okWrite = await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-3",
+				request: {
+					operation: "ax_tool",
+					tool: "skill_ax_doc_write",
+					args: { path: "work/docs/plan.md", content: "# Plan" },
+				},
+			},
+		});
+		expect(okWrite).toMatchObject({
+			method: "guest/workspaceResult",
+			params: {
+				id: "workspace-3",
+				result: { isError: false },
+			},
+		});
+		expect(authorizeWrite).toHaveBeenCalledOnce();
+		expect(await fs.readText("naia-adk/work/docs/plan.md")).toBe("# Plan");
+	});
+
+	it("enforces write approval on memory_save/delete and kb_compile while allowing reads", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes(
+			"naia-adk/knowledge/spec.md",
+			"# Spec\nZero-fork Codex architecture.",
+		);
+
+		const denyDispatch = createVivariWorkspaceDispatcher({ fs });
+		expect(
+			await denyDispatch({
+				method: "guest/workspace",
+				params: {
+					id: "workspace-1",
+					request: { operation: "memory_save", content: "secret fact" },
+				},
+			}),
+		).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-1", error: "vivari_workspace_write_denied" },
+		});
+		expect(
+			await denyDispatch({
+				method: "guest/workspace",
+				params: {
+					id: "workspace-2",
+					request: { operation: "kb_compile", scope: "workspace" },
+				},
+			}),
+		).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-2", error: "vivari_workspace_write_denied" },
+		});
+
+		const authorizeWrite = vi.fn(async () => true);
+		const allowDispatch = createVivariWorkspaceDispatcher({
+			fs,
+			authorizeWrite,
+		});
+		const savedRes = (await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-3",
+				request: {
+					operation: "memory_save",
+					content: "User likes concise summaries",
+					category: "style",
+				},
+			},
+		})) as { params: { result: { fact: { id: string } } } };
+		const factId = savedRes.params.result.fact.id;
+		expect(factId).toBeTruthy();
+
+		const searchRes = await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-4",
+				request: { operation: "memory_search", query: "concise" },
+			},
+		});
+		expect(searchRes).toMatchObject({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-4", result: { facts: [{ id: factId }] } },
+		});
+
+		const delDenied = await denyDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-5",
+				request: { operation: "memory_delete", id: factId },
+			},
+		});
+		expect(delDenied).toEqual({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-5", error: "vivari_workspace_write_denied" },
+		});
+
+		const compileRes = await allowDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-6",
+				request: { operation: "kb_compile", scope: "workspace" },
+			},
+		});
+		expect(compileRes).toMatchObject({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-6", result: { scope: "workspace", sources: 1 } },
+		});
+
+		const kbSearchRes = await denyDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-7",
+				request: {
+					operation: "kb_search",
+					query: "Zero-fork Codex",
+					scope: "workspace",
+				},
+			},
+		});
+		expect(kbSearchRes).toMatchObject({
+			method: "guest/workspaceResult",
+			params: { id: "workspace-7", result: { scope: "workspace" } },
+		});
+	});
+
+	it("passes dynamic developer instructions from buildInstructions into CodexAppServer before thread/start", async () => {
+		const seenOptions: unknown[] = [];
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			getSession: () => ({ token: "tok-1" }),
+			emit: () => {},
+			buildInstructions: async () => "ENRICHED_DEV_INSTRUCTIONS",
+			createAppServer: () => ({
+				async request(req) {
+					if (req.method === "thread/start") return { thread: { id: "th1" } };
+					if (req.method === "turn/start") return { turn: { id: "tu1" } };
+					return {};
+				},
+				setEventHandler() {},
+				setSessionOptions(opts) {
+					seenOptions.push(opts);
+				},
+				set_code_executor() {},
+				free() {},
+			}),
+		});
+
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "r1",
+				messages: [{ role: "user", content: "hello" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(
+			seenOptions.some(
+				(o) =>
+					(o as { instructions?: { developer?: string } })?.instructions
+						?.developer === "ENRICHED_DEV_INSTRUCTIONS",
+			),
+		).toBe(true);
+		engine.dispose();
+	});
+});

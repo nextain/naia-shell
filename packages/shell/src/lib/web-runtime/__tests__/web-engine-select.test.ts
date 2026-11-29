@@ -173,7 +173,7 @@ describe("web chat engine selection", () => {
 		expect(vivari.lines).toEqual([chatLine("r5")]);
 	});
 
-	it("resolveAutoWebChatEngine always routes Web chat to direct engine (including logged-in cloud + isolated)", async () => {
+	it("resolveAutoWebChatEngine unifies authenticated cloud isolated web chat on vivari-codex and falls back to direct otherwise", async () => {
 		const mod = await import("../web-engine-select");
 		expect(typeof mod.resolveAutoWebChatEngine).toBe("function");
 		expect(
@@ -182,7 +182,14 @@ describe("web chat engine selection", () => {
 				getProvider: () => "nextain",
 				isIsolated: () => true,
 			}),
-		).toBe("direct");
+		).toBe("vivari-codex");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => true,
+				getProvider: () => undefined,
+				isIsolated: () => true,
+			}),
+		).toBe("vivari-codex");
 		expect(
 			mod.resolveAutoWebChatEngine({
 				isAuthenticated: () => false,
