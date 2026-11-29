@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../lib/i18n";
@@ -143,5 +146,26 @@ describe("AppMainContent mobile menu AX Dashboard entry", () => {
 		render(<AppMainContent {...makeProps({ activeApp: "ax-dashboard" })} />);
 		const closeBtn = screen.getByRole("button", { name: "Close" });
 		expect(closeBtn.className).toContain("web-mobile-workspace-close");
+	});
+});
+
+describe("web-mode.css collapsed mobile sheet .chat-app overflow", () => {
+	it("enforces overflow: hidden !important on [data-mobile-sheet=\"collapsed\"] .chat-app in all 3 mobile/portrait blocks", () => {
+		const testDir = dirname(fileURLToPath(import.meta.url));
+		const cssPath = resolve(testDir, "../../styles/web-mode.css");
+		const css = readFileSync(cssPath, "utf8");
+
+		expect(css).toMatch(
+			/\[data-naia-mobile="true"\]:not\(\[data-layout-orientation="landscape"\]\)\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-app\s*\{\s*overflow:\s*hidden\s*!important;\s*\}/,
+		);
+		expect(css).toMatch(
+			/:root:not\(\[data-layout-orientation="landscape"\]\)\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-app\s*\{\s*overflow:\s*hidden\s*!important;\s*\}/,
+		);
+		expect(css).toMatch(
+			/\[data-layout-orientation="portrait"\]\s+\[data-mobile-sheet="collapsed"\]\s+\.chat-app\s*\{\s*overflow:\s*hidden\s*!important;\s*\}/,
+		);
+		expect(css).not.toMatch(
+			/\[data-mobile-sheet="(?:half|expanded)"\]\s+\.chat-app\s*\{[^}]*overflow:\s*hidden/,
+		);
 	});
 });
