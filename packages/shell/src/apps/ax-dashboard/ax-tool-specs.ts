@@ -189,24 +189,26 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_hwpx_fill",
 		description:
-			"Fill an HWPX template from approved OPFS Markdown. Keep body paragraphs, table headers and first-column row labels aligned with the template. Write the approved dates and totals to a new .hwpx file.",
+			"Generate a submission .hwpx file from approved OPFS Markdown. When an .hwpx templatePath is provided, keeps body paragraphs, table headers and first-column row labels aligned with the template; when templatePath is omitted or points to an .hwp original, generates a standards-compliant OWPML .hwpx directly from the approved Markdown.",
 		parameters: {
 			type: "object",
 			properties: {
 				templatePath: {
 					type: "string",
-					description: "Relative path of the .hwpx template under work/docs/ or work/vibe/",
+					description:
+						"Optional relative path of the .hwpx template or .hwp original under work/, work/docs/, or work/vibe/",
 				},
 				markdownPath: {
 					type: "string",
-					description: "Relative path of the approved Markdown under work/docs/ or work/vibe/",
+					description:
+						"Relative path of the approved Markdown under work/, work/docs/, or work/vibe/",
 				},
 				outputPath: {
 					type: "string",
 					description: "Relative path for the new .hwpx file (must end with .hwpx)",
 				},
 			},
-			required: ["templatePath", "markdownPath", "outputPath"],
+			required: ["markdownPath", "outputPath"],
 		},
 		tier: 1,
 	},

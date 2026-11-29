@@ -7,10 +7,17 @@ import {
 } from "../../lib/web-runtime/event-bus";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
-import { extractAxHwpDocument, fillAxHwpxFromMarkdown } from "./ax-hwp";
+import {
+	createHwpxFromMarkdown,
+	detectAxHwpKind,
+	extractAxHwpDocument,
+	fillAxHwpxFromMarkdown,
+	validateHwpxPackage,
+} from "./ax-hwp";
 
 export const AX_SCHEDULE_REL_PATH = "ax/schedule.json";
 export const AX_DECISIONS_REL_PATH = "ax/decisions.json";
+export const AX_WORK_DIR = "work";
 export const AX_DOCS_DIR = "work/docs";
 export const AX_VIBE_DIR = "work/vibe";
 export const AX_AGENTS_MD_REL_PATH = "AGENTS.md";
@@ -566,7 +573,7 @@ function normalizeScheduleItem(raw: unknown): AxScheduleItem | null {
 	if (typeof rec.docPath === "string" && rec.docPath.trim()) {
 		try {
 			item.docPath = validateAxRelativePath(rec.docPath, {
-				allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+				allowedPrefixes: [AX_WORK_DIR],
 			});
 		} catch {
 			// drop invalid stored docPath
@@ -689,7 +696,7 @@ export async function upsertScheduleItem(
 	let normalizedDocPath: string | undefined;
 	if (input.docPath && input.docPath.trim()) {
 		normalizedDocPath = validateAxRelativePath(input.docPath, {
-			allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+			allowedPrefixes: [AX_WORK_DIR],
 		});
 	}
 
@@ -964,11 +971,60 @@ export async function listAxFiles(
 	fs: WebFs = getWebFs(),
 ): Promise<AxDocEntry[]> {
 	const results: AxDocEntry[] = [];
+	const seen = new Set<string>();
+	const addUnique = (entries: AxDocEntry[]) => {
+		for (const entry of entries) {
+			if (seen.has(entry.path)) continue;
+			seen.add(entry.path);
+			results.push(entry);
+		}
+	};
+
 	if (scope === "docs" || scope === "all") {
-		await collectFilesRecursive(fs, AX_DOCS_DIR, "docs", results);
+		const docsEntries: AxDocEntry[] = [];
+		await collectFilesRecursive(fs, AX_DOCS_DIR, "docs", docsEntries);
+		addUnique(docsEntries);
+
+		// Include files directly in `work/` (e.g. uploaded via File Explorer) without
+		// duplicating `work/docs/` or leaking `work/vibe/` into `scope === "docs"`.
+		const workEntries = (await fs.listEntries?.(webAdkOpfsPath(AX_WORK_DIR))) ?? [];
+		for (const name of workEntries) {
+			if (!name || name.startsWith(".") || name === "docs" || name === "vibe") {
+				continue;
+			}
+			const relPath = `${AX_WORK_DIR}/${name}`;
+			if (seen.has(relPath)) continue;
+			if (isBinaryAxFileName(name)) {
+				const bytes = await fs.readBytes?.(webAdkOpfsPath(relPath));
+				if (bytes) {
+					seen.add(relPath);
+					results.push({
+						path: relPath,
+						name,
+						scope: "docs",
+						size: bytes.byteLength,
+						preview: `(바이너리 파일 · ${bytes.byteLength} bytes)`,
+					});
+				}
+				continue;
+			}
+			const content = await fs.readText(webAdkOpfsPath(relPath));
+			if (content !== null) {
+				seen.add(relPath);
+				results.push({
+					path: relPath,
+					name,
+					scope: "docs",
+					size: byteLengthUtf8(content),
+					preview: content.replace(/\s+/g, " ").trim().slice(0, 140),
+				});
+			}
+		}
 	}
 	if (scope === "vibe" || scope === "all") {
-		await collectFilesRecursive(fs, AX_VIBE_DIR, "vibe", results);
+		const vibeEntries: AxDocEntry[] = [];
+		await collectFilesRecursive(fs, AX_VIBE_DIR, "vibe", vibeEntries);
+		addUnique(vibeEntries);
 	}
 	const q = query?.trim().toLowerCase();
 	const filtered = q
@@ -987,7 +1043,7 @@ export async function readAxDoc(
 	fs: WebFs = getWebFs(),
 ): Promise<string | null> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	if (isAxHwpFileName(safePath)) {
 		return (await readAxHwpDocument(safePath, fs))?.markdown ?? null;
@@ -1011,14 +1067,14 @@ export interface AxFileBytesResult {
 
 /**
  * Read raw bytes (preserving binary formats like `.hwpx`, `.hwp`, `.pdf` as well as UTF-8 text)
- * from OPFS (`work/docs/` or `work/vibe/`).
+ * from OPFS (`work/`, `work/docs/`, or `work/vibe/`).
  */
 export async function readAxFileBytes(
 	relPath: string,
 	fs: WebFs = getWebFs(),
 ): Promise<AxFileBytesResult | null> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	const fullPath = webAdkOpfsPath(safePath);
 	let bytes: Uint8Array | null = null;
@@ -1047,7 +1103,7 @@ export async function writeAxDoc(
 	fs: WebFs = getWebFs(),
 ): Promise<{ path: string; size: number }> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	assertAxTextPath(safePath);
 	const size = byteLengthUtf8(content);
@@ -1072,7 +1128,7 @@ export async function deleteAxDoc(
 	fs: WebFs = getWebFs(),
 ): Promise<void> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	await withAxWriteLock(async () => {
 		await fs.removeFile?.(webAdkOpfsPath(safePath));
@@ -1169,7 +1225,7 @@ export async function appendDocRefToAgentsMd(
 	fs: WebFs = getWebFs(),
 ): Promise<{ updated: boolean; content: string }> {
 	const safePath = validateAxRelativePath(docPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	const res = await withAxWriteLock(async () => {
 		const existing =
@@ -1222,23 +1278,26 @@ export interface AxHwpxSubmissionResult {
 }
 
 /**
- * Fill an approved OPFS Markdown file into a submission HWPX template and
- * save it as a separate `.hwpx` file (the template bytes stay untouched).
+ * Fill an approved OPFS Markdown file into a submission HWPX template (or generate
+ * a standards-compliant OWPML `.hwpx` directly when no `.hwpx` template is given
+ * or when the source is an `.hwp` original) and save it as a separate `.hwpx` file.
  */
 export async function saveAxHwpxSubmission(
-	templatePath: string,
+	templatePath: string | undefined,
 	markdownPath: string,
 	outputPath: string,
 	fs: WebFs = getWebFs(),
 ): Promise<AxHwpxSubmissionResult> {
-	const safeTemplate = validateAxRelativePath(templatePath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
-	});
+	const safeTemplate = templatePath?.trim()
+		? validateAxRelativePath(templatePath, {
+				allowedPrefixes: [AX_WORK_DIR],
+			})
+		: undefined;
 	const safeMarkdown = validateAxRelativePath(markdownPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	const safeOutput = validateAxRelativePath(outputPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	if (!/\.hwpx$/i.test(safeOutput)) {
 		throw new Error(`ax_hwpx_invalid_output: "${outputPath}" must end with .hwpx`);
@@ -1248,16 +1307,54 @@ export async function saveAxHwpxSubmission(
 	}
 	const result = await withAxWriteLock(async () => {
 		const output = webAdkOpfsPath(safeOutput);
-		if (safeOutput === safeTemplate || await fs.exists(output)) {
+		if (
+			(safeTemplate !== undefined && safeOutput === safeTemplate) ||
+			(await fs.exists(output))
+		) {
 			throw new Error(`ax_hwpx_output_exists: "${safeOutput}" needs a new filename`);
 		}
-		const templateFile = await readAxFileBytes(safeTemplate, fs);
-		if (!templateFile) throw new Error(`ax_doc_not_found: ${safeTemplate}`);
 		const markdown = await fs.readText(webAdkOpfsPath(safeMarkdown));
 		if (markdown === null) throw new Error(`ax_doc_not_found: ${safeMarkdown}`);
-		const filled = fillAxHwpxFromMarkdown(templateFile.bytes, markdown);
+
+		let filled: { bytes: Uint8Array; replacements: number };
+		if (!safeTemplate) {
+			filled = createHwpxFromMarkdown(markdown);
+		} else {
+			const templateFile = await readAxFileBytes(safeTemplate, fs);
+			if (!templateFile) throw new Error(`ax_doc_not_found: ${safeTemplate}`);
+			const kind = detectAxHwpKind(templateFile.bytes);
+			if (kind === "hwp5") {
+				// Validate the uploaded HWP5 original before generating clean OWPML HWPX.
+				extractAxHwpDocument(templateFile.bytes);
+				filled = createHwpxFromMarkdown(markdown);
+			} else if (kind === "hwpx") {
+				// Fail closed on broken/corrupt HWPX packages before any fallback.
+				validateHwpxPackage(templateFile.bytes);
+				try {
+					filled = fillAxHwpxFromMarkdown(templateFile.bytes, markdown);
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					const isStructureMismatch =
+						msg.includes("approved body paragraph is missing") ||
+						msg.includes("approved Markdown is missing an HWPX table") ||
+						msg.includes("approved Markdown fields do not match the HWPX template") ||
+						msg.includes("approved table rows do not match a supported HWPX table");
+					if (!isStructureMismatch) throw err;
+					filled = createHwpxFromMarkdown(markdown);
+				}
+			} else {
+				throw new Error(
+					"ax_hwp_unsupported: submission template is not a Hangul (HWP/HWPX) document",
+				);
+			}
+		}
+
 		await fs.writeBytes(output, filled.bytes);
-		return { path: safeOutput, size: filled.bytes.byteLength, replacements: filled.replacements };
+		return {
+			path: safeOutput,
+			size: filled.bytes.byteLength,
+			replacements: filled.replacements,
+		};
 	});
 	notifyAxWorkspaceChanged({
 		scope: scopeForRelPath(safeOutput),

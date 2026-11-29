@@ -67,6 +67,7 @@ import {
 	INSTALLED_APP_CANCEL_EVENT,
 	INSTALLED_APP_SPEECH_RESULT_EVENT,
 } from "../apps/generic-installed/installed-app-host-bridge";
+import { AX_TOOL_NAMES } from "../apps/ax-dashboard/ax-tool-specs";
 import { activeBridge, getBridgeForApp } from "../lib/active-bridge";
 import { startWebChatEngineSync } from "../lib/web-runtime/web-chat-engine-choice";
 import { WebModelStatusBar, useWebModelStatus } from "./WebModelStatusBar";
@@ -3888,9 +3889,21 @@ export function ChatArea({
 			tool: req.toolName,
 			owner: ownerApp?.id ?? "(none→activeBridge)",
 		});
-		const runTool = () =>
-			bridge
-				.callTool(req.toolName, req.args)
+		const isAxTool = (AX_TOOL_NAMES as readonly string[]).includes(req.toolName);
+		const runTool = () => {
+			const execPromise =
+				isWebMode() && isAxTool
+					? import("../apps/ax-dashboard/ax-tools").then(
+							async ({ executeAxTool }) => {
+								const res = await executeAxTool(req.toolName, req.args);
+								if (res.isError) {
+									throw new Error(res.output);
+								}
+								return res.output;
+							},
+						)
+					: bridge.callTool(req.toolName, req.args);
+			return execPromise
 				.then((result) => {
 					Logger.info("ChatArea", "app_tool_call result", {
 						tool: req.toolName,
@@ -3917,8 +3930,25 @@ export function ChatArea({
 						req.activityId,
 					);
 				});
+		};
 
-		if (isWebMode() && req.toolName === "skill_ax_doc_write") {
+		if (
+			isWebMode() &&
+			(req.toolName === "skill_ax_doc_write" ||
+				req.toolName === "skill_ax_hwpx_fill")
+		) {
+			const denyPrefix =
+				req.toolName === "skill_ax_hwpx_fill"
+					? "ax_hwpx_fill_denied"
+					: "ax_doc_write_denied";
+			const target =
+				req.toolName === "skill_ax_hwpx_fill"
+					? typeof req.args.outputPath === "string"
+						? req.args.outputPath
+						: req.toolName
+					: typeof req.args.path === "string"
+						? req.args.path
+						: req.toolName;
 			setApprovalNotice(null);
 			const state = useChatStore.getState();
 			const sessionId = state.sessionId ?? state.localSessionId;
@@ -3928,8 +3958,7 @@ export function ChatArea({
 					requestId: req.requestId,
 					toolCallId: req.toolCallId,
 					toolName: req.toolName,
-					target:
-						typeof req.args.path === "string" ? req.args.path : req.toolName,
+					target,
 					args: req.args,
 				})
 				.then(async ({ decision }) => {
@@ -3938,7 +3967,7 @@ export function ChatArea({
 						return sendAppToolResult(
 							req.requestId,
 							req.toolCallId,
-							`ax_doc_write_denied:${outcome.reason}`,
+							`${denyPrefix}:${outcome.reason}`,
 							false,
 							req.activityId,
 						);
@@ -3951,7 +3980,7 @@ export function ChatArea({
 						return sendAppToolResult(
 							req.requestId,
 							req.toolCallId,
-							`ax_doc_write_denied:${verified.reason}`,
+							`${denyPrefix}:${verified.reason}`,
 							false,
 							req.activityId,
 						);
@@ -3962,7 +3991,7 @@ export function ChatArea({
 					sendAppToolResult(
 						req.requestId,
 						req.toolCallId,
-						"ax_doc_write_denied:approval_error",
+						`${denyPrefix}:approval_error`,
 						false,
 						req.activityId,
 					),

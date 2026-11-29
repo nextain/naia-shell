@@ -684,8 +684,11 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		};
 		expect(storeMod.AX_WORK_DIR).toBe("work");
 
+		const { webAdkOpfsPath } = await import(
+			"../../../lib/web-runtime/web-adk-path"
+		);
 		await fs.writeBytes(
-			"opfs://naia-adk/work/career-notice-original.hwp",
+			webAdkOpfsPath("work/career-notice-original.hwp"),
 			fixture("career-notice-original.hwp"),
 		);
 		await storeMod.writeAxDoc("work/docs/memo.md", "# 메모\n내용", fs);
@@ -778,8 +781,11 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		expect(extractAxHwpDocument(noTplBytes!).paragraphs).toContain("2026 진로 체험 안내문");
 
 		// skill_ax_hwpx_fill WITH .hwp original in work/ as templatePath
+		const { webAdkOpfsPath } = await import(
+			"../../../lib/web-runtime/web-adk-path"
+		);
 		await fs.writeBytes(
-			"opfs://naia-adk/work/career-notice-original.hwp",
+			webAdkOpfsPath("work/career-notice-original.hwp"),
 			fixture("career-notice-original.hwp"),
 		);
 		const fromHwpRes = await executeAxTool(
@@ -820,7 +826,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		]);
 
 		// Still fails closed on unknown binary template
-		await fs.writeBytes("opfs://naia-adk/work/docs/not-hwp.bin", strToU8("random-bytes"));
+		await fs.writeBytes(webAdkOpfsPath("work/docs/not-hwp.bin"), strToU8("random-bytes"));
 		const badRes = await executeAxTool(
 			"skill_ax_hwpx_fill",
 			{

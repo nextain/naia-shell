@@ -44,6 +44,12 @@ import { makeOpfsReadFs } from "./opfs-read-fs";
 
 // YouTube search + iframe load can take a while on a cold kiosk.
 const WEB_APP_TOOL_TIMEOUT_MS = 60_000;
+// AX write/HWPX fill tools require interactive user approval code entry in ChatArea.
+const WEB_AX_APPROVAL_TOOL_TIMEOUT_MS = 300_000;
+const WEB_SHELL_DELEGATED_AX_TOOLS = new Set([
+	"skill_ax_doc_write",
+	"skill_ax_hwpx_fill",
+]);
 
 const diag: DiagnosticLog = {
 	log(message: string, ctx?: unknown) {
@@ -300,10 +306,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 			string,
 			(r: { output: string; isError?: boolean }) => void
 		>();
-		const executeWebBgmTool: typeof baseToolExecutor.execute = (
-			call,
-			opts,
-		) =>
+		const executeShellDelegatedTool = (
+			call: Parameters<typeof baseToolExecutor.execute>[0],
+			opts: Parameters<typeof baseToolExecutor.execute>[1],
+			timeoutMs: number,
+		): ReturnType<typeof baseToolExecutor.execute> =>
 			new Promise((resolve) => {
 				if (!opts.requestId) {
 					resolve({ output: "Error: missing requestId", isError: true });
@@ -316,7 +323,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 				};
 				const timer = setTimeout(
 					() => settle({ output: "Error: app tool timeout", isError: true }),
-					WEB_APP_TOOL_TIMEOUT_MS,
+					timeoutMs,
 				);
 				pendingAppTools.set(call.id, settle);
 				opts.signal?.addEventListener("abort", () =>
@@ -365,10 +372,16 @@ self.addEventListener("message", (event: MessageEvent) => {
 		): typeof baseToolExecutor.execute =>
 			(call, opts) =>
 				call.name === SKILL_YOUTUBE_BGM.name
-					? executeWebBgmTool(call, opts)
-					: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
-						? kioskTime.execute(call, opts)
-						: execute(call, opts);
+					? executeShellDelegatedTool(call, opts, WEB_APP_TOOL_TIMEOUT_MS)
+					: !isKioskDemo() && WEB_SHELL_DELEGATED_AX_TOOLS.has(call.name)
+						? executeShellDelegatedTool(
+								call,
+								opts,
+								WEB_AX_APPROVAL_TOOL_TIMEOUT_MS,
+							)
+						: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
+							? kioskTime.execute(call, opts)
+							: execute(call, opts);
 
 		const toolExecutor = isKioskDemo()
 			? {

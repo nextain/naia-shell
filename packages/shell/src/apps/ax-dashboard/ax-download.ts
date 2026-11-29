@@ -1,7 +1,6 @@
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import {
-	AX_DOCS_DIR,
-	AX_VIBE_DIR,
+	AX_WORK_DIR,
 	guessAxFileMimeType,
 	readAxFileBytes,
 	validateAxRelativePath,
@@ -17,7 +16,7 @@ export async function downloadAxFile(
 	savedText?: string,
 ): Promise<{ path: string; fileName: string; size: number }> {
 	const path = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_DOCS_DIR, AX_VIBE_DIR],
+		allowedPrefixes: [AX_WORK_DIR],
 	});
 	const fileName = path.split("/").pop() ?? "download";
 	// A save followed by a download uses the text saved for that request.

@@ -1569,3 +1569,87 @@ export function fillAxHwpxFromMarkdown(
 	}
 	return { bytes: zipSync(ordered), replacements };
 }
+
+/** Validate an HWPX ZIP package strictly (fail-closed on malformed/broken forms). */
+export function validateHwpxPackage(bytes: Uint8Array): void {
+	readHwpxPackage(bytes);
+}
+
+/**
+ * Generate a clean, standards-compliant OWPML `.hwpx` ZIP directly from
+ * approved Markdown (paragraphs + optional GFM tables) without requiring an
+ * existing `.hwpx` template.
+ */
+export function createHwpxFromMarkdown(markdown: string): AxHwpxFillResult {
+	const approved = parseApprovedMarkdown(markdown);
+	if (approved.paragraphs.length === 0 && approved.tables.length === 0) {
+		failUnsupported("approved Markdown has no content");
+	}
+	const assertXmlSafe = (text: string) => {
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids these characters
+		if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/.test(text)) {
+			failUnsupported("approved field contains characters forbidden in XML");
+		}
+	};
+	for (const p of approved.paragraphs) assertXmlSafe(p);
+	for (const tbl of approved.tables) {
+		for (const row of tbl) {
+			for (const cell of row) assertXmlSafe(cell);
+		}
+	}
+
+	const title = approved.paragraphs[0] ?? "Document";
+	const bodyParts: string[] = [];
+	let paraId = 0;
+	let replacements = 0;
+
+	for (const paragraph of approved.paragraphs) {
+		bodyParts.push(
+			`<hp:p id="${paraId++}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>${escapeXmlText(paragraph)}</hp:t></hp:run></hp:p>`,
+		);
+		replacements += 1;
+	}
+
+	let tableId = 1;
+	for (const table of approved.tables) {
+		if (table.length === 0) continue;
+		const colCnt = Math.max(...table.map((row) => row.length));
+		if (colCnt === 0) continue;
+		const cellWidth = Math.max(1000, Math.floor(42520 / colCnt));
+		const rowXml = table
+			.map((row, rowIndex) => {
+				const padded = [...row];
+				while (padded.length < colCnt) padded.push("");
+				const cellsXml = padded
+					.map((cell, colIndex) => {
+						replacements += 1;
+						return `<hp:tc name="" header="${rowIndex === 0 ? 1 : 0}" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>${escapeXmlText(cell)}</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="${colIndex}" rowAddr="${rowIndex}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="${cellWidth}" height="2400"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc>`;
+					})
+					.join("");
+				return `<hp:tr>${cellsXml}</hp:tr>`;
+			})
+			.join("");
+		bodyParts.push(
+			`<hp:p id="${paraId++}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:tbl id="${tableId++}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="${table.length}" colCnt="${colCnt}" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="42520" widthRelTo="ABSOLUTE" height="${table.length * 2400}" heightRelTo="ABSOLUTE" protect="0"/>${rowXml}</hp:tbl></hp:run></hp:p>`,
+		);
+	}
+
+	const versionXml =
+		'<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.5" application="Hancom Office Hangul" appVersion="13, 0, 0, 1408"/>';
+	const containerXml =
+		'<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><ocf:container xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf"><ocf:rootfiles><ocf:rootfile full-path="Contents/content.hpf" media-type="application/hwpml-package+xml"/></ocf:rootfiles></ocf:container>';
+	const contentHpf = `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><opf:package xmlns:opf="http://www.idpf.org/2007/opf/" version="" unique-identifier="" id=""><opf:metadata><opf:title>${escapeXmlText(title)}</opf:title><opf:language>ko</opf:language></opf:metadata><opf:manifest><opf:item id="header" href="Contents/header.xml" media-type="application/xml"/><opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/></opf:manifest><opf:spine><opf:itemref idref="header" linear="yes"/><opf:itemref idref="section0" linear="yes"/></opf:spine></opf:package>`;
+	const headerXml =
+		'<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" version="1.5" secCnt="1"><hh:beginNum page="1" footnote="1" endnote="1" pic="1" tbl="1" equation="1"/><hh:refList><hh:fontfaces itemCnt="1"><hh:fontface lang="HANGUL" fontCnt="1"><hh:font id="0" face="함초롬돋움" type="TTF" isEmbedded="0"/></hh:fontface></hh:fontfaces><hh:borderFills itemCnt="1"><hh:borderFill id="1" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"/></hh:borderFills><hh:charProperties itemCnt="1"><hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="1"/></hh:charProperties><hh:paraProperties itemCnt="1"><hh:paraPr id="0" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="1" suppressLineNumbers="0" checked="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/></hh:paraPr></hh:paraProperties><hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="0" langID="1042" lockForm="0"/></hh:styles></hh:refList></hh:head>';
+	const sectionXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">${bodyParts.join("")}</hs:sec>`;
+
+	const ordered: Zippable = {
+		mimetype: [strToU8(HWPX_MIMETYPE), { level: 0 }],
+		"version.xml": strToU8(versionXml),
+		"META-INF/container.xml": strToU8(containerXml),
+		"Contents/content.hpf": strToU8(contentHpf),
+		"Contents/header.xml": strToU8(headerXml),
+		"Contents/section0.xml": strToU8(sectionXml),
+	};
+	return { bytes: zipSync(ordered), replacements };
+}

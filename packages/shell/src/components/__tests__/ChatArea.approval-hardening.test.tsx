@@ -321,7 +321,7 @@ describe("ChatArea approval code hardening", () => {
 		const fs = createMemoryWebFs();
 		setWebFsForTests(fs);
 		try {
-			useAppStore.setState({ activeAppId: null });
+			useAppStore.getState().setActiveApp(null);
 			const requestId = await startTurn();
 			const mdContent = [
 				"# 신규 안내문",

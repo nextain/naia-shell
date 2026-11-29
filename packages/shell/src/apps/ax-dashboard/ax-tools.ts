@@ -160,18 +160,19 @@ export async function executeAxTool(
 			}
 			case "skill_ax_hwpx_fill": {
 				if (
-					typeof args.templatePath !== "string" ||
 					typeof args.markdownPath !== "string" ||
 					typeof args.outputPath !== "string"
 				) {
 					return {
 						output:
-							"Error: templatePath, markdownPath and outputPath are required strings",
+							"Error: markdownPath and outputPath are required strings",
 						isError: true,
 					};
 				}
+				const templatePath =
+					typeof args.templatePath === "string" ? args.templatePath : undefined;
 				const result = await saveAxHwpxSubmission(
-					args.templatePath,
+					templatePath,
 					args.markdownPath,
 					args.outputPath,
 					fs,
