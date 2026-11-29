@@ -46,6 +46,7 @@ describe("web-adk-bundle script", () => {
 			"AGENTS.md": "# Agents",
 			"CLAUDE.md": "@AGENTS.md\n",
 			"GEMINI.md": "@AGENTS.md\n",
+			"adk.json": '{"id":"naia-adk"}',
 			".agents/context/process.json": '{"status": "ok"}',
 			".agents/skills/tool_a/SKILL.md": "# Skill A",
 			".users/context/user.json": '{"name": "test"}',
@@ -70,7 +71,7 @@ describe("web-adk-bundle script", () => {
 		});
 
 		expect(bundle.commit).toBe(commit);
-		expect(bundle.dirs).toEqual(["projects/naia-template-project"]);
+		expect(bundle.dirs).toEqual(["projects/naia-template-project", "work"]);
 
 		const paths = bundle.files.map((f) => f.path);
 		expect(paths).toEqual([
@@ -82,6 +83,7 @@ describe("web-adk-bundle script", () => {
 			"CLAUDE.md",
 			"GEMINI.md",
 			"README.md",
+			"adk.json",
 		]);
 
 		// Paths must be sorted ascending

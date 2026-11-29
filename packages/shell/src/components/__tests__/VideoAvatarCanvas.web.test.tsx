@@ -230,7 +230,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		) as HTMLCanvasElement;
 		expect(canvas.style.transform).not.toContain("scale(");
 		expect(canvas).toHaveAttribute("data-video-avatar-zoom", "0.78");
-		expect(canvas.style.transform).toContain("-36px");
+		expect(canvas.style.transform).toContain("-8px");
 		expect(canvas.width).toBe(Math.round(406 * 0.78));
 
 		act(() => {
@@ -240,14 +240,14 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		});
 		expect(canvas.style.transform).toContain("translate(");
 		expect(canvas.style.transform).toContain("12px");
-		expect(canvas.style.transform).toContain("-44px");
+		expect(canvas.style.transform).toContain("-16px");
 		expect(canvas.style.transform).not.toContain("scale(");
 		expect(canvas).toHaveAttribute("data-video-avatar-zoom", "3");
 		expect(canvas.width).toBe(406 * 3);
 		expect(getUiPreferencesSnapshot()[UI_PREFERENCE_KEYS.nvaZoom]).toBe(3);
 		expect(getUiPreferencesSnapshot()[UI_PREFERENCE_KEYS.nvaPan]).toEqual({
 			x: 12,
-			y: -44,
+			y: -16,
 		});
 
 		act(() => getCameraActions().zoom(-20));
@@ -256,7 +256,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		act(() => getCameraActions().reset());
 		expect(canvas).toHaveAttribute("data-video-avatar-zoom", "0.78");
 		expect(canvas.width).toBe(Math.round(406 * 0.78));
-		expect(canvas.style.transform).toContain("-36px");
+		expect(canvas.style.transform).toContain("-8px");
 		expect(
 			getUiPreferencesSnapshot()[UI_PREFERENCE_KEYS.nvaZoom],
 		).toBeUndefined();
@@ -860,20 +860,20 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		expect(canvas.style.transform).toContain("--naia-width, 320px");
 		expect(canvas.style.transform).not.toContain("scale(");
 		expect(canvas).toHaveAttribute("data-video-avatar-zoom", "0.78");
-		expect(canvas.style.transform).toContain("-36px");
+		expect(canvas.style.transform).toContain("-8px");
 		expect(canvas.style.transformOrigin).toBe("");
 		expect(canvas.style.maxWidth).toBe("min(100%, calc(var(--naia-vh, 1vh) * 56))");
 		expect(canvas.style.maxHeight).toBe("92%");
 	});
 
-	it("returns web default zoom 0.78 and pan {x:0,y:-36} while keeping desktop defaults 1 and {x:0,y:0}", () => {
+	it("returns web default zoom 0.78 and pan {x:0,y:-8} while keeping desktop defaults 1 and {x:0,y:0}", () => {
 		expect(getDefaultNvaZoom(true)).toBe(0.78);
-		expect(getDefaultNvaPan(true)).toEqual({ x: 0, y: -36 });
+		expect(getDefaultNvaPan(true)).toEqual({ x: 0, y: -8 });
 		expect(getDefaultNvaZoom(false)).toBe(1);
 		expect(getDefaultNvaPan(false)).toEqual({ x: 0, y: 0 });
 	});
 
-	it("uses web default zoom 0.78 and pan -36px when no saved preference exists, and honors saved custom zoom and pan", async () => {
+	it("uses web default zoom 0.78 and pan -8px when no saved preference exists, and honors saved custom zoom and pan", async () => {
 		setWebAssetsModeForTests(true);
 		mockWebAvatarAssets();
 		const { container, unmount } = render(<VideoAvatarCanvas nvaModel="naia" />);
@@ -887,7 +887,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			"[data-video-avatar-prebaked]",
 		) as HTMLCanvasElement;
 		expect(defaultCanvas).toHaveAttribute("data-video-avatar-zoom", "0.78");
-		expect(defaultCanvas.style.transform).toContain("-36px");
+		expect(defaultCanvas.style.transform).toContain("-8px");
 		unmount();
 
 		await patchUiPreferences({
