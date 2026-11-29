@@ -764,3 +764,121 @@ describe("AppBar — edit mode (#295)", () => {
 		);
 	});
 });
+
+// ── Drag-to-reorder mini-apps ────────────────────────────────────────────────
+
+describe("AppBar — drag-to-reorder mini-apps", () => {
+	const APPS = [
+		{ id: "ax-dashboard", name: "AX Dashboard", icon: "📊", center: () => null },
+		{ id: "land.naia.charcard", name: "CharCard", icon: "🃏", center: () => null },
+		{ id: "land.naia.slides", name: "Slides", icon: "📽️", center: () => null },
+	];
+
+	function getRenderedModeIds(container: HTMLElement): string[] {
+		return Array.from(
+			container.querySelectorAll(".app-bar-tab-wrapper[data-app-id]"),
+		).map((el) => el.getAttribute("data-app-id") ?? "");
+	}
+
+	afterEach(() => {
+		cleanup();
+		vi.clearAllMocks();
+		localStorage.removeItem("naia-app-bar-order");
+		registeredApps.value = [];
+		appListVersion.value = 0;
+		vi.mocked(appRegistry.list).mockImplementation(() => registeredApps.value);
+	});
+
+	it("marks mini-app tab wrappers draggable, highlights drag-over, reorders on drop, and persists across remount", () => {
+		registeredApps.value = APPS;
+		const { container, unmount } = render(<AppBar />);
+
+		expect(getRenderedModeIds(container)).toEqual([
+			"ax-dashboard",
+			"land.naia.charcard",
+			"land.naia.slides",
+		]);
+
+		const slidesWrapper = container.querySelector(
+			'.app-bar-tab-wrapper[data-app-id="land.naia.slides"]',
+		) as HTMLElement;
+		const axWrapper = container.querySelector(
+			'.app-bar-tab-wrapper[data-app-id="ax-dashboard"]',
+		) as HTMLElement;
+
+		expect(slidesWrapper.getAttribute("draggable")).toBe("true");
+		expect(axWrapper.getAttribute("draggable")).toBe("true");
+
+		fireEvent.dragStart(slidesWrapper);
+		fireEvent.dragOver(axWrapper);
+		expect(axWrapper.classList.contains("app-bar-tab-wrapper--drag-over")).toBe(
+			true,
+		);
+
+		fireEvent.drop(axWrapper);
+		fireEvent.dragEnd(slidesWrapper);
+
+		expect(axWrapper.classList.contains("app-bar-tab-wrapper--drag-over")).toBe(
+			false,
+		);
+		expect(getRenderedModeIds(container)).toEqual([
+			"land.naia.slides",
+			"ax-dashboard",
+			"land.naia.charcard",
+		]);
+		expect(JSON.parse(localStorage.getItem("naia-app-bar-order") ?? "[]")).toEqual([
+			"land.naia.slides",
+			"ax-dashboard",
+			"land.naia.charcard",
+		]);
+
+		// Simulate reload/remount and verify persisted order is restored
+		unmount();
+		const remounted = render(<AppBar />);
+		expect(getRenderedModeIds(remounted.container)).toEqual([
+			"land.naia.slides",
+			"ax-dashboard",
+			"land.naia.charcard",
+		]);
+
+		// Core fixed tabs remain anchored in their left slots
+		const coreTabs = Array.from(
+			remounted.container.querySelectorAll(".app-bar-tabs > button[data-app-id]"),
+		).map((el) => el.getAttribute("data-app-id"));
+		expect(coreTabs).toEqual(["desktop", "browser", "workspace"]);
+	});
+
+	it("preserves right-click context menu portal after reordering", () => {
+		const installedApps = APPS.map((app) => ({
+			...app,
+			source: "installed" as const,
+			builtIn: false,
+		}));
+		registeredApps.value = installedApps;
+		vi.mocked(appRegistry.get).mockImplementation((id: string) =>
+			installedApps.find((a) => a.id === id) as any,
+		);
+
+		const { container } = render(<AppBar />);
+		const slidesWrapper = container.querySelector(
+			'.app-bar-tab-wrapper[data-app-id="land.naia.slides"]',
+		) as HTMLElement;
+		const axWrapper = container.querySelector(
+			'.app-bar-tab-wrapper[data-app-id="ax-dashboard"]',
+		) as HTMLElement;
+
+		fireEvent.dragStart(slidesWrapper);
+		fireEvent.dragOver(axWrapper);
+		fireEvent.drop(axWrapper);
+		fireEvent.dragEnd(slidesWrapper);
+
+		fireEvent.contextMenu(screen.getByTitle("Slides"), {
+			clientX: 100,
+			clientY: 20,
+		});
+		const menu = document.querySelector(".app-bar-ctx-menu");
+		expect(menu).not.toBeNull();
+		expect(menu?.parentElement).toBe(document.body);
+		expect(screen.getByText("appbar.removeApp")).toBeInTheDocument();
+	});
+});
