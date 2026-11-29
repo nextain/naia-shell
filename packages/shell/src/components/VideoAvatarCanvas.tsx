@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getAdkPath, readLocalBlob, toLocalBlobUrl } from "../lib/adk-store";
 import { selectAmbientIdle } from "../lib/avatar/ambient-idle";
 import {
@@ -55,11 +55,22 @@ interface VideoAvatarCanvasProps {
 	nvaModel?: string;
 }
 type Mode = "loading" | "prebaked" | "error";
-interface NvaPan {
+export interface NvaPan {
 	x: number;
 	y: number;
 }
 const DEFAULT_NVA_PAN: NvaPan = { x: 0, y: 0 };
+const WEB_DEFAULT_NVA_ZOOM = 0.78;
+const WEB_DEFAULT_NVA_PAN: NvaPan = { x: 0, y: -36 };
+
+export function getDefaultNvaZoom(webMode = isWebMode()): number {
+	return webMode ? WEB_DEFAULT_NVA_ZOOM : 1;
+}
+
+export function getDefaultNvaPan(webMode = isWebMode()): NvaPan {
+	return webMode ? { ...WEB_DEFAULT_NVA_PAN } : { ...DEFAULT_NVA_PAN };
+}
+
 function videoTransform(pan: NvaPan, zoom = 1): string {
 	const base = `translate(calc(var(--nva-center-offset, var(--naia-width, 320px) / 2 - calc(var(--naia-vw, 1vw) * 50)) + ${pan.x}px), ${pan.y}px)`;
 	// Web renders zoom via canvas buffer sizing instead of CSS scale.
@@ -71,13 +82,13 @@ const NVA_ZOOM_STEP = 0.1;
 function clampNvaZoom(value: number): number {
 	return Math.round(Math.min(MAX_NVA_ZOOM, Math.max(MIN_NVA_ZOOM, value)) * 100) / 100;
 }
-function normalizeNvaZoom(value: unknown): number {
+function normalizeNvaZoom(value: unknown, fallback = 1): number {
 	return typeof value === "number" &&
 		Number.isFinite(value) &&
 		value >= MIN_NVA_ZOOM &&
 		value <= MAX_NVA_ZOOM
 		? value
-		: 1;
+		: fallback;
 }
 function resolveAvatarDpr(): number {
 	const raw = typeof window !== "undefined" ? window.devicePixelRatio : 1;
@@ -149,19 +160,27 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
 	const avatarAreaRef = useRef<HTMLDivElement>(null);
 	const rendererRef = useRef<PrebakedAvatarRenderer | null>(null);
+	const webMode = isWebMode();
+	const defaultZoom = getDefaultNvaZoom(webMode);
+	const defaultPan = useMemo(() => getDefaultNvaPan(webMode), [webMode]);
 	const persistedPan = useUiPreference<NvaPan>(
 		UI_PREFERENCE_KEYS.nvaPan,
-		DEFAULT_NVA_PAN,
+		defaultPan,
 	);
-	const persistedZoom = useUiPreference<number>(UI_PREFERENCE_KEYS.nvaZoom, 1);
+	const persistedZoom = useUiPreference<number>(
+		UI_PREFERENCE_KEYS.nvaZoom,
+		defaultZoom,
+	);
 	const [pan, setPan] = useState<NvaPan>(persistedPan);
-	const [zoom, setZoom] = useState(() => normalizeNvaZoom(persistedZoom));
+	const [zoom, setZoom] = useState(() =>
+		normalizeNvaZoom(persistedZoom, defaultZoom),
+	);
 	useEffect(() => setPan(persistedPan), [persistedPan]);
 	useEffect(() => {
-		const value = normalizeNvaZoom(persistedZoom);
+		const value = normalizeNvaZoom(persistedZoom, defaultZoom);
 		setZoom(value);
 		zoomRef.current = value;
-	}, [persistedZoom]);
+	}, [persistedZoom, defaultZoom]);
 	const panRef = useRef(pan);
 	panRef.current = pan;
 	const zoomRef = useRef(zoom);
@@ -181,21 +200,25 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 				setZoom(next);
 			},
 			reset: () => {
-				setPan({ x: 0, y: 0 });
-				panRef.current = DEFAULT_NVA_PAN;
-				setZoom(1);
-				zoomRef.current = 1;
+				const nextPan = getDefaultNvaPan();
+				const nextZoom = getDefaultNvaZoom();
+				setPan(nextPan);
+				panRef.current = nextPan;
+				setZoom(nextZoom);
+				zoomRef.current = nextZoom;
 				void patchUiPreferences({
 					[UI_PREFERENCE_KEYS.nvaPan]: undefined,
 					[UI_PREFERENCE_KEYS.nvaZoom]: undefined,
 				});
 			},
-			save: () =>
+			save: () => {
+				const nextDefaultZoom = getDefaultNvaZoom();
 				void patchUiPreferences({
 					[UI_PREFERENCE_KEYS.nvaPan]: panRef.current,
 					[UI_PREFERENCE_KEYS.nvaZoom]:
-						zoomRef.current === 1 ? undefined : zoomRef.current,
-				}),
+						zoomRef.current === nextDefaultZoom ? undefined : zoomRef.current,
+				});
+			},
 			getGestureActions: () => rendererRef.current?.getGestureActions() ?? [],
 			playAction: (key) =>
 				rendererRef.current?.playAction(key) ?? Promise.resolve(false),
