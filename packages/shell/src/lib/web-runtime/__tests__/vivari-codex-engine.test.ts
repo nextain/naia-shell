@@ -535,4 +535,65 @@ describe("vivari guest code executor", () => {
 			/vivari_mount_denied/,
 		);
 	});
+
+	it("supports sessions/attach terminal commands and reuses/cleans /tmp scratch file in node -e", async () => {
+		const { runVivariTerminalCommand } = await import("../vivari-codex-engine");
+		const {
+			resetVivariSessionMonitorForTests,
+			upsertVivariSession,
+			getVivariSessionSnapshot,
+		} = await import("../vivari-session-monitor");
+
+		resetVivariSessionMonitorForTests();
+		upsertVivariSession({
+			id: "exec-1",
+			name: "exec-1",
+			kind: "vivari-shell",
+			status: "running",
+		});
+
+		const fs = createMemoryWebFs();
+		const lsSessions = await runVivariTerminalCommand("sessions", { fs });
+		expect(lsSessions.isError).toBeFalsy();
+		expect(lsSessions.output).toContain("codex-main");
+		expect(lsSessions.output).toContain("exec-1");
+
+		const attachRes = await runVivariTerminalCommand("attach exec-1", { fs });
+		expect(attachRes.isError).toBeFalsy();
+		expect(getVivariSessionSnapshot().selectedSessionId).toBe("exec-1");
+
+		const writtenPaths: string[] = [];
+		const removedPaths: string[] = [];
+		const guestWithCleanup = {
+			async writeFile(path: string, _data: string) {
+				writtenPaths.push(path);
+			},
+			async spawnNode(_file: string) {
+				return { exitCode: 0, stdout: "ok\n", stderr: "" };
+			},
+			async removeFile(path: string) {
+				removedPaths.push(path);
+			},
+		};
+
+		await runVivariTerminalCommand('node -e "console.log(1)"', {
+			fs,
+			guest: guestWithCleanup,
+		});
+		await runVivariTerminalCommand('node -e "console.log(2)"', {
+			fs,
+			guest: guestWithCleanup,
+		});
+
+		// Reuses fixed /tmp/vivari-term-eval.js path and cleans it up in finally
+		expect(writtenPaths).toEqual([
+			"/tmp/vivari-term-eval.js",
+			"/tmp/vivari-term-eval.js",
+		]);
+		expect(removedPaths).toEqual([
+			"/tmp/vivari-term-eval.js",
+			"/tmp/vivari-term-eval.js",
+		]);
+		resetVivariSessionMonitorForTests();
+	});
 });

@@ -12,8 +12,10 @@ import {
 	recordVivariSessionEvent,
 	registerVivariCancelHandler,
 	resetVivariSessionMonitorForTests,
+	selectVivariSession,
 	setVivariSessionState,
 	subscribeVivariSession,
+	upsertVivariSession,
 } from "../vivari-session-monitor";
 import type { VivariWorkspaceWriteApproval } from "../vivari-workspace-rpc";
 import { createMemoryWebFs } from "../web-fs";
@@ -110,6 +112,49 @@ describe("vivari-session-monitor store", () => {
 		expect(listener).toHaveBeenCalled();
 
 		unsub();
+	});
+
+	it("manages multi-session herdr-compatible registry and selectVivariSession", () => {
+		const initial = getVivariSessionSnapshot();
+		expect(initial.selectedSessionId).toBe("codex-main");
+		expect(initial.sessions).toHaveLength(1);
+		expect(initial.sessions[0]).toMatchObject({
+			id: "codex-main",
+			name: "naia-agent(codex)",
+			kind: "codex-agent",
+			status: "idle",
+		});
+
+		upsertVivariSession({
+			id: "exec-1",
+			name: "exec-1",
+			kind: "vivari-shell",
+			status: "running",
+			startedAt: 3000,
+		});
+		recordVivariSessionEvent({
+			sessionId: "exec-1",
+			kind: "code_exec",
+			summary: "node script started",
+			timestamp: 3001,
+		});
+
+		expect(selectVivariSession("exec-1")).toBe(true);
+		expect(selectVivariSession("does-not-exist")).toBe(false);
+
+		const snap = getVivariSessionSnapshot();
+		expect(snap.selectedSessionId).toBe("exec-1");
+		expect(snap.sessions).toHaveLength(2);
+		const execSession = snap.sessions.find((s) => s.id === "exec-1");
+		expect(execSession).toMatchObject({
+			id: "exec-1",
+			kind: "vivari-shell",
+			status: "running",
+		});
+		expect(execSession?.events).toHaveLength(1);
+		expect(execSession?.events[0]?.summary).toContain("node script started");
+		// Backward-compatible primary snapshot events remain isolated to codex-main
+		expect(snap.events).toHaveLength(0);
 	});
 });
 

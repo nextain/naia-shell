@@ -16,10 +16,14 @@ const mocks = vi.hoisted(() => ({
 	fetchBalance: vi.fn(),
 	setActiveApp: vi.fn(),
 	paymentHidden: false,
+	recoverWebAuthOn401: vi.fn(async () => false),
 }));
 
 vi.mock("../../lib/web-runtime/web-assets", () => ({
 	isWebMode: () => mocks.webMode,
+}));
+vi.mock("../../lib/web-runtime/web-auth", () => ({
+	recoverWebAuthOn401: () => mocks.recoverWebAuthOn401(),
 }));
 vi.mock("../../lib/kiosk-demo/flag", () => ({
 	isKioskDemo: () => mocks.kiosk,
@@ -65,6 +69,8 @@ describe("WebCreditChip", () => {
 		mocks.key = "naia_key";
 		mocks.fetchBalance.mockReset();
 		mocks.setActiveApp.mockReset();
+		mocks.recoverWebAuthOn401.mockReset();
+		mocks.recoverWebAuthOn401.mockResolvedValue(false);
 		mocks.paymentHidden = false;
 		vi.spyOn(window, "open").mockImplementation(() => null);
 	});
@@ -298,5 +304,37 @@ describe("WebCreditChip", () => {
 		fireEvent.click(within(panel).getByRole("button", { name: "webCredit.dismiss" }));
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(within(panel).getByRole("link", { name: "webCredit.usage" })).toBeVisible();
+	});
+
+	it("ignores stale 401 recovery failure when a newer refresh already succeeded", async () => {
+		let resolveRecovery!: (ok: boolean) => void;
+		mocks.recoverWebAuthOn401.mockImplementationOnce(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveRecovery = resolve;
+				}),
+		);
+		const unauthorizedErr = Object.assign(new Error("401"), { status: 401 });
+		mocks.fetchBalance
+			.mockRejectedValueOnce(unauthorizedErr)
+			.mockResolvedValueOnce({ credits: 250 });
+
+		render(<WebCreditChip />);
+
+		await waitFor(() => {
+			expect(mocks.recoverWebAuthOn401).toHaveBeenCalledTimes(1);
+		});
+
+		// Trigger a newer refresh while the first 401 recovery is still in-flight
+		window.dispatchEvent(new Event("focus"));
+		const chip = await screen.findByRole("button", { name: /250 Cr/ });
+		expect(chip).toBeInTheDocument();
+
+		// Now the stale 401 recovery resolves false — it must NOT wipe the newer 250 Cr balance
+		resolveRecovery(false);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(
+			screen.getByRole("button", { name: /250 Cr/ }),
+		).toBeInTheDocument();
 	});
 });

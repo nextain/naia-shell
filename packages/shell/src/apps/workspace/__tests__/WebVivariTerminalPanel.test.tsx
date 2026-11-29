@@ -12,6 +12,7 @@ import {
 	registerVivariCancelHandler,
 	resetVivariSessionMonitorForTests,
 	setVivariSessionState,
+	upsertVivariSession,
 } from "../../../lib/web-runtime/vivari-session-monitor";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import { WebVivariTerminalPanel } from "../WebVivariTerminalPanel";
@@ -111,6 +112,55 @@ describe("WebVivariTerminalPanel", () => {
 			"web-vivari-agent-stop",
 		) as HTMLButtonElement;
 		expect(stopBtn.disabled).toBe(true);
+	});
+
+	it("renders xterm container in terminal tab and herdr-style session rail in agent tab", () => {
+		recordVivariSessionEvent({
+			sessionId: "codex-main",
+			kind: "turn_start",
+			summary: "Main codex turn started",
+			timestamp: 1000,
+		});
+		upsertVivariSession({
+			id: "exec-1",
+			name: "exec-1",
+			kind: "vivari-shell",
+			status: "running",
+			startedAt: 2000,
+		});
+		recordVivariSessionEvent({
+			sessionId: "exec-1",
+			kind: "code_exec",
+			summary: "Background exec-1 stdout line",
+			timestamp: 2001,
+		});
+
+		render(<WebVivariTerminalPanel />);
+		// Terminal tab exposes real xterm mount container
+		expect(screen.getByTestId("web-vivari-xterm")).toBeTruthy();
+
+		// Switch to naia-agent(codex) tab and verify herdr-style session rail
+		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
+		const sessionList = screen.getByTestId("web-vivari-session-list");
+		expect(sessionList.textContent).toContain("naia-agent(codex)");
+		expect(sessionList.textContent).toContain("exec-1");
+
+		// Default focuses codex-main
+		expect(screen.getByTestId("web-vivari-agent-events").textContent).toContain(
+			"Main codex turn started",
+		);
+		expect(
+			screen.getByTestId("web-vivari-agent-events").textContent,
+		).not.toContain("Background exec-1 stdout line");
+
+		// Clicking exec-1 focuses its live stream
+		fireEvent.click(screen.getByTestId("web-vivari-session-item-exec-1"));
+		expect(screen.getByTestId("web-vivari-agent-events").textContent).toContain(
+			"Background exec-1 stdout line",
+		);
+		expect(
+			screen.getByTestId("web-vivari-agent-events").textContent,
+		).not.toContain("Main codex turn started");
 	});
 });
 
