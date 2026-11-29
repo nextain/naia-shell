@@ -293,6 +293,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 	const handleTabBarContextMenu = useCallback(
 		(e: React.MouseEvent) => {
 			e.preventDefault();
+			e.stopPropagation();
 			const target = e.target as HTMLElement;
 			if (!isWeb) {
 				const shortcutEl = target.closest("[data-browser-shortcut]");
@@ -623,56 +624,81 @@ export function AppBar({ onAddApp }: AppBarProps) {
 					</div>
 				))}
 			</div>
-			{ctxMenu && (
-				<div
-					ref={ctxMenuRef}
-					className="app-bar-ctx-menu"
-					style={{ left: ctxMenu.x, top: ctxMenu.y }}
-				>
-					{ctxMenu.shortcutUrl && (
-						<button
-							type="button"
-							className="app-bar-ctx-menu__item app-bar-ctx-menu__item--danger"
-							data-usage-event="app-bar.handle-ctx-remove-shortcut-10.click"
-							onClick={handleCtxRemoveShortcut}
-						>
-							{t("appbar.removeShortcut")}
-						</button>
-					)}
-					{ctxMenu.appId && (
-						<>
-							{isMiniAppRunning(
-								ctxMenu.appId,
-								activeApp,
-								activatedApps,
-								closedApps,
-							) && (
-								<>
-									<button
-										type="button"
-										className="app-bar-ctx-menu__item"
-										onClick={handleCtxCloseApp}
-									>
-										{t("appbar.closeApp")}
-									</button>
-									<div
-										className="app-bar-ctx-menu__divider"
-										role="separator"
-									/>
-								</>
-							)}
+			{ctxMenu &&
+				createPortal(
+					<div
+						ref={ctxMenuRef}
+						className="app-bar-ctx-menu"
+						style={{
+							left: Math.max(
+								0,
+								Math.min(
+									ctxMenu.x,
+									Math.max(
+										0,
+										(typeof window !== "undefined" ? window.innerWidth : 1024) -
+											180,
+									),
+								),
+							),
+							top: Math.max(
+								0,
+								Math.min(
+									ctxMenu.y,
+									Math.max(
+										0,
+										(typeof window !== "undefined" ? window.innerHeight : 768) -
+											100,
+									),
+								),
+							),
+						}}
+					>
+						{ctxMenu.shortcutUrl && (
 							<button
 								type="button"
 								className="app-bar-ctx-menu__item app-bar-ctx-menu__item--danger"
-								data-usage-event="app-bar.handle-ctx-remove-app-11.click"
-								onClick={handleCtxRemoveApp}
+								data-usage-event="app-bar.handle-ctx-remove-shortcut-10.click"
+								onClick={handleCtxRemoveShortcut}
 							>
-								{t("appbar.removeApp")}
+								{t("appbar.removeShortcut")}
 							</button>
-						</>
-					)}
-				</div>
-			)}
+						)}
+						{ctxMenu.appId && (
+							<>
+								{isMiniAppRunning(
+									ctxMenu.appId,
+									activeApp,
+									activatedApps,
+									closedApps,
+								) && (
+									<>
+										<button
+											type="button"
+											className="app-bar-ctx-menu__item"
+											onClick={handleCtxCloseApp}
+										>
+											{t("appbar.closeApp")}
+										</button>
+										<div
+											className="app-bar-ctx-menu__divider"
+											role="separator"
+										/>
+									</>
+								)}
+								<button
+									type="button"
+									className="app-bar-ctx-menu__item app-bar-ctx-menu__item--danger"
+									data-usage-event="app-bar.handle-ctx-remove-app-11.click"
+									onClick={handleCtxRemoveApp}
+								>
+									{t("appbar.removeApp")}
+								</button>
+							</>
+						)}
+					</div>,
+					document.body,
+				)}
 			{addUrlDialog &&
 				createPortal(
 					<div

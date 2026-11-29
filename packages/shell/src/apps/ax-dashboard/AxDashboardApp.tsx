@@ -126,16 +126,6 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			className="ax-embed"
 			style={{ position: "relative", height: "100%", overflow: "auto" }}
 		>
-			<div className="flex justify-end p-2">
-				<button
-					type="button"
-					data-testid="ax-open-vibe-btn"
-					className="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100 hover:bg-neutral-700"
-					onClick={() => setPreview({ open: true, path: null })}
-				>
-					HTML 미리보기
-				</button>
-			</div>
 			<div className="p-3">
 				<AxDashboardEmbed key={rev} adapter={adapter} locale="ko" initialTab={tabRef.current} />
 			</div>

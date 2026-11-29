@@ -7528,60 +7528,62 @@ export function SettingsTab() {
 							)}
 						</div>
 					</div>
-					<div className="settings-field">
-						<label htmlFor="small-model-select">{t("settings.smallModel")}</label>
-						{isKioskDemo() ? (
-							<div id="small-model-select" data-testid="small-model-single">
-								{t("settings.smallModelInherit")}
+					{!isWebMode() && (
+						<div className="settings-field">
+							<label htmlFor="small-model-select">{t("settings.smallModel")}</label>
+							{isKioskDemo() ? (
+								<div id="small-model-select" data-testid="small-model-single">
+									{t("settings.smallModelInherit")}
+								</div>
+							) : (
+								<>
+									<label htmlFor="small-model-sort">{t("settings.modelSort")}</label>
+									<select id="small-model-sort" value={smallSortMode} onChange={(event) => setSmallSortMode(event.target.value as ModelSortMode)}>
+										<option value="recommended">{t("settings.modelSortRecommended")}</option>
+										<option value="price">{t("settings.modelSortPrice")}</option>
+										<option value="performance">{t("settings.modelSortPerformance")}</option>
+									</select>
+									<select id="small-model-select" data-testid="small-model-select"
+										value={!smallRole.inherit && smallRole.provider && smallRole.model ? JSON.stringify([smallRole.provider, smallRole.model]) : "__inherit__"}
+										onChange={(event) => {
+											const selected = event.target.value;
+											const [selectedProvider, selectedModel] = selected === "__inherit__" ? ["", ""] : JSON.parse(selected) as [ProviderId, string];
+											const choice: LlmRoleConfig = selected === "__inherit__" ? { inherit: "main" } : {
+												provider: selectedProvider, model: selectedModel,
+												...(smallRole.provider === selectedProvider && smallRole.baseUrl ? { baseUrl: smallRole.baseUrl } : selectedProvider === "ollama" ? { baseUrl: ollamaHost } : selectedProvider === "vllm" ? { baseUrl: vllmHost } : {}),
+												...(smallRole.provider === selectedProvider && smallRole.credentialRef ? { credentialRef: smallRole.credentialRef } : {}),
+												...(selectedProvider === "nextain" && (isWebMode() || /luna/i.test(selectedModel)) ? { thinkingLevel: "low" as const } : {}),
+											};
+											setSmallRole(choice);
+											const current = loadConfig();
+											if (current) {
+												const updated = writeConfiguredLlmRole(current, "sub", choice);
+												saveConfig(updated);
+												void writeNaiaConfig(updated as unknown as Record<string, unknown>);
+											}
+										}}>
+										<option value="__inherit__">{t("settings.smallModelInherit")}</option>
+										{!smallRole.inherit && smallRole.provider && smallRole.model && !smallModelChoices(dynamicModels[smallRole.provider] ?? []).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini").some(m => m.id === smallRole.model) && !(smallRole.provider === "ollama" && smallRole.model === LOCAL_SMALL_MODEL && !isWebMode()) && <option value={JSON.stringify([smallRole.provider, smallRole.model])}>{smallRole.provider}: {smallRole.model}</option>}
+										{Object.entries(dynamicModels).filter(([id]) => id === "nextain" || (!isWebMode() && ["ollama", "vllm", "codex", "grok", "claude-code-cli"].includes(id))).map(([id, models]) => <optgroup key={id} label={getLlmProvider(id)?.name ?? id}>
+											{(id === "nextain" && isWebMode()
+											? ["deepseek-v4.1-flash", "gpt-6-luna"]
+												.map((wanted) => smallModelChoices(models).find((candidate) => candidate.id === wanted))
+												.filter((candidate): candidate is LlmModelMeta => Boolean(candidate))
+											: sortModels(smallModelChoices(models).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini"), smallSortMode)).map(m => <option key={m.id} value={JSON.stringify([id, m.id])}>{m.label}</option>)}
+										</optgroup>)}
+										{!isWebMode() && !(dynamicModels.ollama ?? []).some(m => m.id === LOCAL_SMALL_MODEL) && <option value={JSON.stringify(["ollama", LOCAL_SMALL_MODEL])}>Qwen 3.5 4B ({t("settings.smallModelLocal")})</option>}
+									</select>
+								</>
+							)}
+							<div className="settings-hint settings-model-selected-label" data-testid="small-model-selected-label">
+								{smallRole.inherit ? t("settings.smallModelInherit") : (() => {
+									const meta = (dynamicModels[smallRole.provider ?? ""] ?? []).find((item) => item.id === smallRole.model);
+									return meta ? formatModelLabel(meta, t) : `${smallRole.provider ?? ""}: ${smallRole.model ?? ""}`;
+								})()}
 							</div>
-						) : (
-							<>
-								<label htmlFor="small-model-sort">{t("settings.modelSort")}</label>
-								<select id="small-model-sort" value={smallSortMode} onChange={(event) => setSmallSortMode(event.target.value as ModelSortMode)}>
-									<option value="recommended">{t("settings.modelSortRecommended")}</option>
-									<option value="price">{t("settings.modelSortPrice")}</option>
-									<option value="performance">{t("settings.modelSortPerformance")}</option>
-								</select>
-								<select id="small-model-select" data-testid="small-model-select"
-									value={!smallRole.inherit && smallRole.provider && smallRole.model ? JSON.stringify([smallRole.provider, smallRole.model]) : "__inherit__"}
-									onChange={(event) => {
-										const selected = event.target.value;
-										const [selectedProvider, selectedModel] = selected === "__inherit__" ? ["", ""] : JSON.parse(selected) as [ProviderId, string];
-										const choice: LlmRoleConfig = selected === "__inherit__" ? { inherit: "main" } : {
-											provider: selectedProvider, model: selectedModel,
-											...(smallRole.provider === selectedProvider && smallRole.baseUrl ? { baseUrl: smallRole.baseUrl } : selectedProvider === "ollama" ? { baseUrl: ollamaHost } : selectedProvider === "vllm" ? { baseUrl: vllmHost } : {}),
-											...(smallRole.provider === selectedProvider && smallRole.credentialRef ? { credentialRef: smallRole.credentialRef } : {}),
-											...(selectedProvider === "nextain" && (isWebMode() || /luna/i.test(selectedModel)) ? { thinkingLevel: "low" as const } : {}),
-										};
-										setSmallRole(choice);
-										const current = loadConfig();
-										if (current) {
-											const updated = writeConfiguredLlmRole(current, "sub", choice);
-											saveConfig(updated);
-											void writeNaiaConfig(updated as unknown as Record<string, unknown>);
-										}
-									}}>
-									<option value="__inherit__">{t("settings.smallModelInherit")}</option>
-									{!smallRole.inherit && smallRole.provider && smallRole.model && !smallModelChoices(dynamicModels[smallRole.provider] ?? []).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini").some(m => m.id === smallRole.model) && !(smallRole.provider === "ollama" && smallRole.model === LOCAL_SMALL_MODEL && !isWebMode()) && <option value={JSON.stringify([smallRole.provider, smallRole.model])}>{smallRole.provider}: {smallRole.model}</option>}
-									{Object.entries(dynamicModels).filter(([id]) => id === "nextain" || (!isWebMode() && ["ollama", "vllm", "codex", "grok", "claude-code-cli"].includes(id))).map(([id, models]) => <optgroup key={id} label={getLlmProvider(id)?.name ?? id}>
-										{(id === "nextain" && isWebMode()
-										? ["deepseek-v4.1-flash", "gpt-6-luna"]
-											.map((wanted) => smallModelChoices(models).find((candidate) => candidate.id === wanted))
-											.filter((candidate): candidate is LlmModelMeta => Boolean(candidate))
-										: sortModels(smallModelChoices(models).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini"), smallSortMode)).map(m => <option key={m.id} value={JSON.stringify([id, m.id])}>{m.label}</option>)}
-									</optgroup>)}
-									{!isWebMode() && !(dynamicModels.ollama ?? []).some(m => m.id === LOCAL_SMALL_MODEL) && <option value={JSON.stringify(["ollama", LOCAL_SMALL_MODEL])}>Qwen 3.5 4B ({t("settings.smallModelLocal")})</option>}
-								</select>
-							</>
-						)}
-						<div className="settings-hint settings-model-selected-label" data-testid="small-model-selected-label">
-							{smallRole.inherit ? t("settings.smallModelInherit") : (() => {
-								const meta = (dynamicModels[smallRole.provider ?? ""] ?? []).find((item) => item.id === smallRole.model);
-								return meta ? formatModelLabel(meta, t) : `${smallRole.provider ?? ""}: ${smallRole.model ?? ""}`;
-							})()}
+							{!isWebMode() && <div className="settings-hint">{t("settings.smallModelLocalHint")}</div>}
 						</div>
-						{!isWebMode() && <div className="settings-hint">{t("settings.smallModelLocalHint")}</div>}
-					</div>
+					)}
 					</div>
 
 					{/* Omni model voice selection */}

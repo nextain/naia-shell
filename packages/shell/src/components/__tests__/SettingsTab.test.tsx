@@ -6135,9 +6135,9 @@ describe("web mode brain tab (r4)", () => {
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra", apiKey: "", llmRoles: { sub: local } }));
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
-		const select = screen.getByTestId("small-model-select") as HTMLSelectElement;
-		expect(select.textContent?.toLowerCase()).not.toContain("qwen");
-		expect(select.value).not.toContain("qwen");
+		expect(screen.queryByTestId("small-model-select")).toBeNull();
+		expect(screen.queryByTestId("small-model-single")).toBeNull();
+		expect(screen.queryByTestId("small-model-selected-label")).toBeNull();
 		expect(JSON.parse(localStorage.getItem("naia-config") || "{}").llmRoles.sub).toEqual(local);
 	});
 

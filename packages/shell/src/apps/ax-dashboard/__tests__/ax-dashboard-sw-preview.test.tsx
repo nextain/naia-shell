@@ -10,7 +10,7 @@ import {
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import AxDashboardApp from "../AxDashboardApp";
 import { AxVibePreviewPanel } from "../AxVibePreviewPanel";
-import { AX_VIBE_DIR, writeAxDoc } from "../ax-store";
+import { AX_DOCS_DIR, writeAxDoc } from "../ax-store";
 
 type PreviewHandoffStatus = { ok: boolean; reason?: string };
 
@@ -75,7 +75,11 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 
 	async function openVibePreviewViaDocsTab(fileName: string) {
 		expect(screen.queryByTestId("ax-open-vibe-btn")).toBeNull();
-		const docButton = await screen.findByRole("button", { name: new RegExp(fileName.replace(/\./g, "\\.")) });
+		// Wait for ensureAxSeedData() -> setRev(1) remount to settle before clicking the doc tree item.
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 30));
+		});
+		const docButton = await screen.findByTestId(`embed-doc-${AX_DOCS_DIR}/${fileName}`);
 		fireEvent.click(docButton);
 		const previewBtn = await screen.findByTestId("ax-extra-preview-toggle");
 		expect(previewBtn).toHaveTextContent("HTML 미리보기");
@@ -91,7 +95,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	});
 
 	it("loads the preview from the SW route in web builds", async () => {
-		await writeAxDoc(`${AX_VIBE_DIR}/sw.html`, "<h1>sw</h1>", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/sw.html`, "<h1>sw</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
 		await openVibePreviewViaDocsTab("sw.html");
 		await waitFor(() => {
@@ -118,7 +122,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			ok: false,
 			reason: "ack-timeout",
 		});
-		await writeAxDoc(`${AX_VIBE_DIR}/fail.html`, "<h1>fail</h1>", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/fail.html`, "<h1>fail</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
 		await openVibePreviewViaDocsTab("fail.html");
 		await waitFor(() => {
@@ -149,7 +153,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 				return () => {};
 			},
 		);
-		await writeAxDoc(`${AX_VIBE_DIR}/swap.html`, "<h1>swap</h1>", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/swap.html`, "<h1>swap</h1>", fs);
 		render(<AxDashboardApp naia={new SpyBridge()} />);
 		await openVibePreviewViaDocsTab("swap.html");
 		await waitFor(() => {
@@ -177,7 +181,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		const origCreateObjectURL = URL.createObjectURL;
 		URL.createObjectURL = createObjectURL;
 		try {
-			await writeAxDoc(`${AX_VIBE_DIR}/desk.html`, "<h1>desk</h1>", fs);
+			await writeAxDoc(`${AX_DOCS_DIR}/desk.html`, "<h1>desk</h1>", fs);
 			render(<AxDashboardApp naia={new SpyBridge()} />);
 			await openVibePreviewViaDocsTab("desk.html");
 			await waitFor(() => {
@@ -203,8 +207,8 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 	});
 
 	it("clears the previous SW preview URL immediately when switching files so A is never shown as B", async () => {
-		await writeAxDoc(`${AX_VIBE_DIR}/a.html`, "<h1>A preview</h1>", fs);
-		await writeAxDoc(`${AX_VIBE_DIR}/b.html`, "<h1>B preview</h1>", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/a.html`, "<h1>A preview</h1>", fs);
+		await writeAxDoc(`${AX_DOCS_DIR}/b.html`, "<h1>B preview</h1>", fs);
 
 		render(<AxDashboardApp naia={new SpyBridge()} />);
 		await openVibePreviewViaDocsTab("a.html");
@@ -231,7 +235,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 
 		fireEvent.click(screen.getByTestId("ax-vibe-item-b.html"));
 		await waitFor(() => {
-			expect(screen.getByText(`${AX_VIBE_DIR}/b.html`)).toBeInTheDocument();
+			expect(screen.getByText(`${AX_DOCS_DIR}/b.html`)).toBeInTheDocument();
 		});
 
 		// While B is preparing, the old SW URL for A must NOT stay mounted under B
