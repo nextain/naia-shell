@@ -15,7 +15,11 @@ import { hasStoreEntitlement } from "../app-store-client";
 import { loadConfig, saveConfig } from "../config";
 import { onNaiaKeyUnauthorized } from "../lab-balance";
 import { setWebAssetsModeForTests } from "../web-runtime/web-assets";
-import { WEB_REMOTE_KEY_STORAGE_KEY } from "../web-runtime/web-auth";
+import {
+	PORTAL_WEB_KEY_ENDPOINT,
+	resetPortalSyncGuardForTests,
+	WEB_REMOTE_KEY_STORAGE_KEY,
+} from "../web-runtime/web-auth";
 
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn(),
@@ -610,5 +614,102 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 		});
 		const card = (await adapter.listInstalledManifests()).find((app) => app.id === "land.naia.charcard");
 		expect(card?.htmlEntry).toBe("https://shell.example/app/hosted-apps/naia-charcard/index.html");
+	});
+
+	it("recovers via recoverWebAuthOn401 and retries listEntitlements once with fresh key on HTTP 401 in web mode", async () => {
+		resetPortalSyncGuardForTests();
+		vi.mocked(invoke).mockResolvedValue(undefined);
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-store-token-001");
+		const portalFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input) === PORTAL_WEB_KEY_ENDPOINT) {
+				return new Response(
+					JSON.stringify({ key: "gw-fresh-store-token-002", userId: "user-store" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ data: [] }), { status: 200 });
+		});
+
+		const authHeaders: string[] = [];
+		const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+			const header = ((init?.headers ?? {}) as Record<string, string>)["X-AnyLLM-Key"];
+			authHeaders.push(header);
+			if (header === "Bearer gw-stale-store-token-001") {
+				return jsonResponse(401, { detail: "Token revoked" });
+			}
+			return jsonResponse(200, {
+				data: [{ app_id: "land.naia.slides", entitled: true }],
+			});
+		});
+
+		const onUnauthorized = vi.fn();
+		const adapter = new WebHttpAppStoreAdapter({
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api.naia.land",
+			onUnauthorized,
+		});
+
+		const list = await adapter.listEntitlements();
+		expect(list).toEqual([{ appId: "land.naia.slides", entitled: true }]);
+		expect(authHeaders).toEqual([
+			"Bearer gw-stale-store-token-001",
+			"Bearer gw-fresh-store-token-002",
+		]);
+		expect(onUnauthorized).not.toHaveBeenCalled();
+		expect(
+			portalFetchSpy.mock.calls.filter(([url]) => String(url) === PORTAL_WEB_KEY_ENDPOINT),
+		).toHaveLength(1);
+		resetPortalSyncGuardForTests();
+	});
+
+	it("recovers via recoverWebAuthOn401 and retries checkEntitlement once, and throws cleanly on second 401 without loop", async () => {
+		resetPortalSyncGuardForTests();
+		vi.mocked(invoke).mockResolvedValue(undefined);
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-ent-token-001");
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input) === PORTAL_WEB_KEY_ENDPOINT) {
+				return new Response(
+					JSON.stringify({ key: "gw-fresh-ent-token-002", userId: "user-store" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ data: [] }), { status: 200 });
+		});
+
+		const fetchOkAfterRetry = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+			const header = ((init?.headers ?? {}) as Record<string, string>)["X-AnyLLM-Key"];
+			if (header === "Bearer gw-stale-ent-token-001") {
+				return jsonResponse(401, { detail: "Token revoked" });
+			}
+			return jsonResponse(200, { entitled: true });
+		});
+		const onUnauthorized = vi.fn();
+		const adapter = new WebHttpAppStoreAdapter({
+			fetchImpl: fetchOkAfterRetry as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api.naia.land",
+			onUnauthorized,
+		});
+
+		await expect(adapter.checkEntitlement("land.naia.slides")).resolves.toBe(true);
+		expect(fetchOkAfterRetry).toHaveBeenCalledTimes(2);
+		expect(onUnauthorized).not.toHaveBeenCalled();
+
+		// Second scenario: retry also returns 401 -> throws unauthorized cleanly without infinite loop
+		resetPortalSyncGuardForTests();
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-ent-token-003");
+		const always401 = vi.fn(async () => jsonResponse(401, { detail: "Still unauthorized" }));
+		const adapter2 = new WebHttpAppStoreAdapter({
+			fetchImpl: always401 as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api.naia.land",
+			onUnauthorized,
+		});
+
+		await expect(adapter2.checkEntitlement("land.naia.slides")).rejects.toMatchObject({
+			code: "unauthorized",
+			status: 401,
+		});
+		expect(always401).toHaveBeenCalledTimes(2);
+		expect(onUnauthorized).toHaveBeenCalledTimes(1);
+		resetPortalSyncGuardForTests();
 	});
 });

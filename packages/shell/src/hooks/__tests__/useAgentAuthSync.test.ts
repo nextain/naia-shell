@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../../lib/config";
 
 type StartupMessageArgs = {
@@ -346,5 +346,93 @@ describe("useAgentAuthSync — structured main model preservation", () => {
 			},
 			null,
 		);
+	});
+});
+
+describe("useAgentAuthSync — web auth-change live key sync", () => {
+	beforeEach(() => {
+		cleanup();
+		vi.clearAllMocks();
+		localStorage.clear();
+		mocks.isWebMode.mockReturnValue(true);
+		mocks.getAdkPath.mockReturnValue("opfs://naia-adk");
+		mocks.fetchNaiaModelMetadata.mockResolvedValue(null);
+		mocks.loadConfig.mockReturnValue({
+			provider: "nextain",
+			model: "gpt-5.6-luna",
+			apiKey: "",
+		});
+		mocks.loadConfigWithSecrets.mockResolvedValue({
+			provider: "nextain",
+			model: "gpt-5.6-luna",
+			apiKey: "",
+			naiaKey: "gw-stale-initial-key-0001",
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+	});
+
+	it("pushes refreshed naiaKey on naia-web-auth-changed and deduplicates identical naia_auth_ready events", async () => {
+		const { unmount } = renderHook(() => useAgentAuthSync(false, false, true));
+
+		await vi.waitFor(() =>
+			expect(mocks.sendAuthUpdate).toHaveBeenCalledWith(
+				"gw-stale-initial-key-0001",
+				"opfs://naia-adk",
+			),
+		);
+		expect(mocks.sendAuthUpdate).toHaveBeenCalledTimes(1);
+
+		// Simulate recoverWebAuthOn401 storing a fresh key and emitting both events
+		localStorage.setItem("naia-remote-key", "gw-fresh-recovered-key-0002");
+		mocks.loadConfigWithSecrets.mockResolvedValue({
+			provider: "nextain",
+			model: "gpt-5.6-luna",
+			apiKey: "",
+			naiaKey: "gw-fresh-recovered-key-0002",
+		});
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		window.dispatchEvent(new CustomEvent("naia_auth_ready"));
+
+		await vi.waitFor(() =>
+			expect(mocks.sendAuthUpdate).toHaveBeenCalledWith(
+				"gw-fresh-recovered-key-0002",
+				"opfs://naia-adk",
+			),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		// Deduplicated: initial + 1 refreshed push (not 3)
+		expect(mocks.sendAuthUpdate).toHaveBeenCalledTimes(2);
+
+		const authStartupMsgs = mocks.invoke.mock.calls
+			.filter(([cmd]) => cmd === "store_startup_message")
+			.map(([, args]) => JSON.parse(args.message))
+			.filter((msg: { type?: string }) => msg.type === "auth_update");
+		expect(authStartupMsgs).toEqual([
+			{ type: "auth_update", naiaKey: "gw-stale-initial-key-0001" },
+			{ type: "auth_update", naiaKey: "gw-fresh-recovered-key-0002" },
+		]);
+
+		// Unmount removes listeners
+		unmount();
+		localStorage.setItem("naia-remote-key", "gw-after-unmount-key-0003");
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(mocks.sendAuthUpdate).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not subscribe to web auth-change events in desktop mode", async () => {
+		mocks.isWebMode.mockReturnValue(false);
+		renderHook(() => useAgentAuthSync(false, false, true));
+
+		await vi.waitFor(() =>
+			expect(mocks.sendAuthUpdate).toHaveBeenCalledTimes(1),
+		);
+		localStorage.setItem("naia-remote-key", "gw-desktop-ignored-key-0004");
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(mocks.sendAuthUpdate).toHaveBeenCalledTimes(1);
 	});
 });

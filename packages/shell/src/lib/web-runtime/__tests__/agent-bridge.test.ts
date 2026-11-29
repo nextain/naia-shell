@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatStore } from "../../../stores/chat";
 import { type WorkerLike, createAgentBridge } from "../agent-bridge";
 import { setWebAssetsModeForTests } from "../web-assets";
 import {
 	completeWebNaiaLogin,
 	logoutWebSession,
+	PORTAL_WEB_KEY_ENDPOINT,
+	resetPortalSyncGuardForTests,
 	setWebLoginRequiredForTests,
 } from "../web-auth";
 import { createMemoryWebFs } from "../web-fs";
@@ -623,5 +625,240 @@ describe("createAgentBridge radio dj wiring", () => {
 			}),
 		);
 		expect(calls).toEqual(["start:1", "stop"]);
+	});
+});
+
+describe("createAgentBridge 401 auth recovery and 1-shot chat replay", () => {
+	beforeEach(() => {
+		resetWebModelStatusForTests();
+		resetPortalSyncGuardForTests();
+		setWebAssetsModeForTests(true);
+		localStorage.clear();
+		sessionStorage.clear();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		resetPortalSyncGuardForTests();
+		setWebAssetsModeForTests(null);
+		localStorage.clear();
+		sessionStorage.clear();
+	});
+
+	it("intercepts a 401 error, recovers via recoverWebAuthOn401, sends auth_update, and replays chat_request once", async () => {
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input) === PORTAL_WEB_KEY_ENDPOINT) {
+				return new Response(
+					JSON.stringify({ key: "gw-fresh-recovered-chat-key", userId: "user-401" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ data: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		});
+
+		let workerInstance: FakeWorker | null = null;
+		const emitted: { event: string; payload: unknown }[] = [];
+		const bridge = createAgentBridge({
+			createWorker: () => {
+				workerInstance = new FakeWorker();
+				return workerInstance;
+			},
+			emit: (event, payload) => emitted.push({ event, payload }),
+			getFs: () => createMemoryWebFs(),
+		});
+
+		bridge.start({ model: null });
+		const workerPort = workerInstance!.posted[0].transfer![0] as MessagePort;
+		const workerReceived: string[] = [];
+		let chatAttempts = 0;
+		workerPort.onmessage = (ev: MessageEvent) => {
+			if (typeof ev.data !== "string") return;
+			workerReceived.push(ev.data);
+			const parsed = JSON.parse(ev.data) as { type?: string; requestId?: string };
+			if (parsed.type === "chat_request") {
+				chatAttempts += 1;
+				if (chatAttempts === 1) {
+					workerPort.postMessage(
+						JSON.stringify({
+							type: "error",
+							requestId: parsed.requestId,
+							error: "Gateway HTTP 401 Unauthorized",
+						}),
+					);
+				} else {
+					workerPort.postMessage(
+						JSON.stringify({
+							type: "text",
+							requestId: parsed.requestId,
+							text: "Recovered reply!",
+						}),
+					);
+					workerPort.postMessage(
+						JSON.stringify({
+							type: "finish",
+							requestId: parsed.requestId,
+						}),
+					);
+				}
+			}
+		};
+		workerPort.start?.();
+
+		const chatLine = JSON.stringify({
+			type: "chat_request",
+			requestId: "req-401-ok",
+			sessionId: "sess-401",
+			messages: [{ role: "user", content: "hello after stale key" }],
+		});
+		bridge.sendLine(chatLine);
+
+		await vi.waitFor(() => {
+			expect(
+				emitted.some(
+					(e) =>
+						e.event === "agent_response" &&
+						JSON.parse(String(e.payload)).type === "finish",
+				),
+			).toBe(true);
+		});
+
+		const webKeyCalls = fetchSpy.mock.calls.filter(
+			([url]) => String(url) === PORTAL_WEB_KEY_ENDPOINT,
+		);
+		expect(webKeyCalls).toHaveLength(1);
+		expect(chatAttempts).toBe(2);
+		expect(workerReceived).toEqual([
+			chatLine,
+			JSON.stringify({ type: "auth_update", naiaKey: "gw-fresh-recovered-chat-key" }),
+			chatLine,
+		]);
+		const emittedTypes = emitted.map((e) => JSON.parse(String(e.payload)).type);
+		expect(emittedTypes).toEqual(["text", "finish"]);
+
+		workerPort.close();
+	});
+
+	it("passes non-401 errors (429/500) through untouched immediately without recovery", async () => {
+		const fetchSpy = vi.spyOn(globalThis, "fetch");
+		let workerInstance: FakeWorker | null = null;
+		const emitted: { event: string; payload: unknown }[] = [];
+		const bridge = createAgentBridge({
+			createWorker: () => {
+				workerInstance = new FakeWorker();
+				return workerInstance;
+			},
+			emit: (event, payload) => emitted.push({ event, payload }),
+			getFs: () => createMemoryWebFs(),
+		});
+
+		bridge.start({ model: null });
+		const workerPort = workerInstance!.posted[0].transfer![0] as MessagePort;
+		const workerReceived: string[] = [];
+		workerPort.onmessage = (ev: MessageEvent) => {
+			if (typeof ev.data !== "string") return;
+			workerReceived.push(ev.data);
+			const parsed = JSON.parse(ev.data) as { type?: string; requestId?: string };
+			if (parsed.type === "chat_request") {
+				workerPort.postMessage(
+					JSON.stringify({
+						type: "error",
+						requestId: parsed.requestId,
+						error: "HTTP 429 Too Many Requests",
+					}),
+				);
+			}
+		};
+		workerPort.start?.();
+
+		bridge.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-429",
+				messages: [{ role: "user", content: "rate limited" }],
+			}),
+		);
+
+		await vi.waitFor(() => expect(emitted).toHaveLength(1));
+		expect(JSON.parse(String(emitted[0].payload))).toMatchObject({
+			type: "error",
+			requestId: "req-429",
+			error: "HTTP 429 Too Many Requests",
+		});
+		expect(workerReceived).toHaveLength(1);
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		workerPort.close();
+	});
+
+	it("emits original 401 error cleanly when recovery fails or when replayed turn gets a second 401 (no loop)", async () => {
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input) === PORTAL_WEB_KEY_ENDPOINT) {
+				return new Response(
+					JSON.stringify({ key: "gw-still-rejected-key-0001", userId: "user-401" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ data: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		});
+
+		let workerInstance: FakeWorker | null = null;
+		const emitted: { event: string; payload: unknown }[] = [];
+		const bridge = createAgentBridge({
+			createWorker: () => {
+				workerInstance = new FakeWorker();
+				return workerInstance;
+			},
+			emit: (event, payload) => emitted.push({ event, payload }),
+			getFs: () => createMemoryWebFs(),
+		});
+
+		bridge.start({ model: null });
+		const workerPort = workerInstance!.posted[0].transfer![0] as MessagePort;
+		let chatAttempts = 0;
+		workerPort.onmessage = (ev: MessageEvent) => {
+			if (typeof ev.data !== "string") return;
+			const parsed = JSON.parse(ev.data) as { type?: string; requestId?: string };
+			if (parsed.type === "chat_request") {
+				chatAttempts += 1;
+				workerPort.postMessage(
+					JSON.stringify({
+						type: "error",
+						requestId: parsed.requestId,
+						error: `401 Unauthorized attempt ${chatAttempts}`,
+					}),
+				);
+			}
+		};
+		workerPort.start?.();
+
+		bridge.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-double-401",
+				messages: [{ role: "user", content: "still unauthorized" }],
+			}),
+		);
+
+		await vi.waitFor(() => expect(emitted).toHaveLength(1));
+		await new Promise((r) => setTimeout(r, 30));
+
+		// Only 1 recovery + 1 replay = 2 total chat attempts, then error emitted
+		expect(chatAttempts).toBe(2);
+		expect(
+			fetchSpy.mock.calls.filter(([url]) => String(url) === PORTAL_WEB_KEY_ENDPOINT),
+		).toHaveLength(1);
+		expect(JSON.parse(String(emitted[0].payload))).toMatchObject({
+			type: "error",
+			requestId: "req-double-401",
+			error: "401 Unauthorized attempt 2",
+		});
+
+		workerPort.close();
 	});
 });
