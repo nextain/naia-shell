@@ -69,7 +69,7 @@ export function WebCreditChip() {
 	const inFlight = useRef<AbortController | null>(null);
 	const enabled = isWebMode() && !isKioskDemo();
 
-	const refresh = useCallback(async () => {
+	const refresh = useCallback(async (retriedAfterRecovery = false) => {
 		let naiaKey: string | null | undefined;
 		try {
 			naiaKey = await getNaiaKeySecure();
@@ -107,6 +107,16 @@ export function WebCreditChip() {
 				error: String(err),
 			});
 			if (isLabBalanceUnauthorized(err)) {
+				if (isWebMode() && !retriedAfterRecovery) {
+					const { recoverWebAuthOn401 } = await import(
+						"../lib/web-runtime/web-auth"
+					);
+					const recovered = await recoverWebAuthOn401();
+					if (recovered) {
+						void refresh(true);
+						return;
+					}
+				}
 				setBalance(null);
 				markNaiaKeyUnauthorized();
 			}
