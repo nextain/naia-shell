@@ -573,12 +573,13 @@ describe("AppBar — installed app removal", () => {
 
 			render(<AppBar />);
 
-			// Built-in app must remain non-removable
+			// Built-in app must remain non-removable (shows disabled built-in notice)
 			fireEvent.contextMenu(screen.getByTitle("Projects"), {
 				clientX: 80,
 				clientY: 20,
 			});
-			expect(document.querySelector(".app-bar-ctx-menu")).toBeNull();
+			expect(document.querySelector(".app-bar-ctx-menu")).not.toBeNull();
+			expect(screen.getByTestId("app-bar-ctx-builtin-notice")).toBeDisabled();
 			expect(screen.queryByText("appbar.removeApp")).toBeNull();
 
 			// Non-builtIn app opens context menu portaled to document.body without bubbling to window
@@ -916,6 +917,7 @@ describe("AppBar — drag-to-reorder mini-apps", () => {
 				id: "ax-dashboard",
 				name: "AX 대시보드",
 				icon: "📋",
+				center: () => null,
 				source: "code" as const,
 				builtIn: true,
 			},
