@@ -1423,6 +1423,12 @@ export async function runVivariTerminalCommand(
 		}
 
 		if (cmd === "cd") {
+			if (hasShellOperator) {
+				return {
+					output: "cd: shell operators require Vivari Linux runtime",
+					isError: true,
+				};
+			}
 			const resolved = normalizeTerminalWorkspacePath(rest, cwd);
 			if (!resolved.ok) {
 				return { output: `cd: ${resolved.error}`, isError: true };

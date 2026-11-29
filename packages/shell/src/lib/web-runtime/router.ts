@@ -139,8 +139,16 @@ export async function routeCommand(
 					timer = setTimeout(() => controller.abort(), 5000);
 					signal = controller.signal;
 				}
-				const res = await fetch(`${LAB_GATEWAY_URL}/health`, { signal });
-				return res.ok;
+				try {
+					const res = await fetch(`${LAB_GATEWAY_URL}/health`, { signal });
+					if (res.ok) return true;
+				} catch {
+					// Fall through to /v1/models fallback (e.g. DEV Azure Front Door 404/CORS on /health)
+				}
+				const fallbackRes = await fetch(`${LAB_GATEWAY_URL}/v1/models`, {
+					signal,
+				});
+				return fallbackRes.ok;
 			} catch {
 				return false;
 			} finally {

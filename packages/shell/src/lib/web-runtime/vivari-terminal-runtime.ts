@@ -476,29 +476,36 @@ export function createBrowserVivariTerminalGuest(
 					}
 				}
 			}
-			const sentinelPrefix = createCwdSentinelPrefix();
-			const wrapped = `${command}\n__vv_ec=$?\nprintf "\\n${sentinelPrefix}%s\\n" "$PWD"\nexit $__vv_ec`;
+			const tracksCd = /\bcd\b/.test(command);
+			const sentinelPrefix = tracksCd ? createCwdSentinelPrefix() : null;
+			const wrapped = sentinelPrefix
+				? `${command} && echo "" && echo "${sentinelPrefix}$PWD"`
+				: command;
 			const proc = await activeVm.spawn("/bin/sh", ["-c", wrapped], {
 				cwd: targetCwd,
 				env: options?.env,
 				signal: options?.signal,
 			});
 
-			const streamOut = (chunk: string) => {
-				if (!options?.onOutput) return;
-				const filtered = chunk
-					.split(/\r?\n/)
-					.filter((line) => !line.startsWith(sentinelPrefix))
-					.join("\n");
-				if (filtered) options.onOutput(filtered);
-			};
+			const streamOut = sentinelPrefix
+				? (chunk: string) => {
+						if (!options?.onOutput) return;
+						const filtered = chunk
+							.split(/\r?\n/)
+							.filter((line) => !line.startsWith(sentinelPrefix))
+							.join("\n");
+						if (filtered) options.onOutput(filtered);
+					}
+				: options?.onOutput;
 
 			const [rawStdout, rawStderr, exitCode] = await Promise.all([
 				readStreamText(proc.stdout, streamOut),
 				readStreamText(proc.stderr, options?.onOutput),
 				proc.exit,
 			]);
-			const { stdout, cwd } = extractSentinelCwd(rawStdout, sentinelPrefix);
+			const { stdout, cwd } = sentinelPrefix
+				? extractSentinelCwd(rawStdout, sentinelPrefix)
+				: { stdout: rawStdout, cwd: undefined };
 			await syncVivariToOpfs(activeVm, fs, {
 				notifyChange: deps?.notifyChange,
 				errors: syncErrors,
