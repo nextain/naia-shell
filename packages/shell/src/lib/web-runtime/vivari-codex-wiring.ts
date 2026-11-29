@@ -1,5 +1,6 @@
 import { loadConfig } from "../config";
 import { emitWebEvent } from "./event-bus";
+import { buildVivariCodexDeveloperInstructions } from "./vivari-adk-skills";
 import {
 	type CodexAppServerLike,
 	type VivariCodexEngine,
@@ -80,6 +81,7 @@ export function installVivariCodexEngine(
 		createAppServer: createWasmAppServer,
 		getSession: getWebLoginSession,
 		emit: (event, payload) => emitWebEvent(event, payload),
+		buildInstructions: () => buildVivariCodexDeveloperInstructions(),
 		onTurnRecord: recordVivariCodexTurn,
 		codeExecutor: async (requestJson) => {
 			guest ??= loadGuest();

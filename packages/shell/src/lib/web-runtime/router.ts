@@ -15,6 +15,10 @@ import {
 	handleEventUnlisten,
 } from "./event-bus";
 import { getWebFs } from "./web-fs";
+import {
+	deleteWebMemoryFact,
+	listWebMemoryFacts,
+} from "./web-memory-store";
 import { handleWebWorkspaceCommand } from "./web-workspace-commands";
 import { getWebWorkspaceFile } from "./web-workspace-files";
 
@@ -142,6 +146,39 @@ export async function routeCommand(
 			} finally {
 				if (timer !== undefined) clearTimeout(timer);
 			}
+		}
+		if (cmd === "memory_get_all_facts") {
+			const facts = await listWebMemoryFacts(getWebFs());
+			return facts.map((fact) => {
+				const createdAt = Date.parse(fact.createdAt) || Date.now();
+				const updatedAt = Date.parse(fact.updatedAt) || createdAt;
+				return {
+					id: fact.id,
+					content: fact.content,
+					entities: [] as string[],
+					topics: fact.category ? [fact.category] : [],
+					createdAt,
+					updatedAt,
+					importance: 0.5,
+					recallCount: 0,
+					lastAccessed: updatedAt,
+					strength: 1,
+					sourceEpisodes: fact.source ? [fact.source] : [],
+				};
+			});
+		}
+		if (cmd === "memory_delete_fact") {
+			const rec = (args ?? {}) as { factId?: unknown; id?: unknown };
+			const factId =
+				typeof rec.factId === "string"
+					? rec.factId
+					: typeof rec.id === "string"
+						? rec.id
+						: "";
+			return deleteWebMemoryFact(factId, getWebFs());
+		}
+		if (cmd === "memory_pending_count") {
+			return 0;
 		}
 		if (
 			cmd === "read_naia_config" ||

@@ -81,6 +81,7 @@ export function createVivariGuestAppServer(
 		},
 	});
 	let closed = false;
+	let sessionDeveloperInstructions: string | null = null;
 	let nextId = 0;
 	let booted: Promise<void> | null = null;
 	let write: ((chunk: string) => Promise<unknown> | unknown) | null = null;
@@ -273,16 +274,18 @@ export function createVivariGuestAppServer(
 			booted ??= boot();
 			await booted;
 			if (closed) throw new Error("vivari_codex_server_closed");
+			const defaultDeveloperInstructions = [
+				"For student files, use only the exec tool with text(await workspace({...})) (never tools.shell_command or apply_patch).",
+				'The workspace argument must be one strict JSON object with double-quoted keys, e.g. text(await workspace({"operation":"write","path":"/workspace/docs/memo.md","text":"..."})).',
+				"Use list on /workspace/docs or /workspace/vibe, read with encoding utf8 for text, and write with a text field.",
+				"Calling workspace with operation write automatically opens the shell approval modal for the user.",
+			].join(" ");
 			const params =
 				req.method === "thread/start"
 					? {
 							cwd: "/workspace",
-							developerInstructions: [
-								"For student files, use only the exec tool with text(await workspace({...})) (never tools.shell_command or apply_patch).",
-								'The workspace argument must be one strict JSON object with double-quoted keys, e.g. text(await workspace({"operation":"write","path":"/workspace/docs/memo.md","text":"..."})).',
-								"Use list on /workspace/docs or /workspace/vibe, read with encoding utf8 for text, and write with a text field.",
-								"Calling workspace with operation write automatically opens the shell approval modal for the user.",
-							].join(" "),
+							developerInstructions:
+								sessionDeveloperInstructions ?? defaultDeveloperInstructions,
 							...(req.params ?? {}),
 							ephemeral: true,
 						}
@@ -301,7 +304,14 @@ export function createVivariGuestAppServer(
 		setEventHandler(next) {
 			handler = next;
 		},
-		setSessionOptions() {},
+		setSessionOptions(options) {
+			const developer = (
+				options as { instructions?: { developer?: unknown } } | null
+			)?.instructions?.developer;
+			if (typeof developer === "string" && developer.trim().length > 0) {
+				sessionDeveloperInstructions = developer;
+			}
+		},
 		set_code_executor() {},
 		setWorkspaceWriteApproval(authorize) {
 			authorizeWorkspaceWrite = authorize;

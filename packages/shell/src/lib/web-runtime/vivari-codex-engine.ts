@@ -146,6 +146,8 @@ export interface VivariCodexEngineDeps {
 	setTimer?: (fn: () => void, ms: number) => unknown;
 	clearTimer?: (handle: unknown) => void;
 	codeExecutor?: (requestJson: string) => Promise<string>;
+	/** Optional async builder for dynamic developer instructions before the first thread starts. */
+	buildInstructions?: () => Promise<string>;
 	/** Receives one public-only record per request, exactly once. */
 	onTurnRecord?: (record: VivariCodexTurnRecord) => void;
 }
@@ -714,6 +716,20 @@ export function createVivariCodexEngine(
 	): Promise<void> {
 		try {
 			if (!threadId) {
+				if (deps.buildInstructions) {
+					try {
+						const developer = await deps.buildInstructions();
+						if (target !== server || active !== turn) return;
+						if (typeof developer === "string" && developer.trim().length > 0) {
+							target.setSessionOptions({
+								cwd: "/workspace",
+								instructions: { developer },
+							});
+						}
+					} catch {
+						// Keep default instructions if dynamic instruction build fails.
+					}
+				}
 				const started = await target.request({
 					method: "thread/start",
 					params: model ? { model } : {},

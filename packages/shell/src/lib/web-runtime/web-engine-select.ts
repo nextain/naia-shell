@@ -1,4 +1,6 @@
+import { loadConfig } from "../config";
 import type { AgentBridge } from "./agent-bridge";
+import { getWebAuthKey, WEB_REMOTE_KEY_STORAGE_KEY } from "./web-auth";
 
 export type WebChatEngine = "direct" | "vivari-codex";
 
@@ -6,16 +8,38 @@ export const WEB_CHAT_ENGINE_STORAGE_KEY = "naia-web-chat-engine";
 
 /**
  * Web 모드 기본 대화 엔진을 자동 결정한다.
- * - 로그인/비로그인·프로바이더·격리 상태와 무관하게 `"direct"` (`agent-worker.ts` + `web-app-tools.ts`)
- *   엔진을 사용하여 8개 `skill_ax_*` 도구 및 `/v1/chat/completions` (`gpt-6-luna`, `Solar Pro`)을 일관되게 제공한다.
- * - 명시적 `setWebChatEngine("vivari-codex")` 선택과 `WebVivariTerminalPanel`은 그대로 유지된다.
+ * - 로그인 + 클라우드(`nextain` 또는 미지정) + 교차 출처 격리(`crossOriginIsolated`)일 때
+ *   단일 엔진 통합 경로인 `"vivari-codex"`를 반환한다.
+ * - 비로그인, 로컬(WebLLM)/외부 프로바이더, 또는 비격리 브라우저에서는 `"direct"`를 반환한다.
  */
-export function resolveAutoWebChatEngine(_deps?: {
+export function resolveAutoWebChatEngine(deps?: {
 	isAuthenticated?: () => boolean;
 	getProvider?: () => string | undefined;
 	isIsolated?: () => boolean;
 }): WebChatEngine {
-	return "direct";
+	const isAuthenticated =
+		deps?.isAuthenticated ??
+		(() => {
+			if (getWebAuthKey()) return true;
+			try {
+				return Boolean(
+					typeof localStorage !== "undefined" &&
+						localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim(),
+				);
+			} catch {
+				return false;
+			}
+		});
+	const getProvider = deps?.getProvider ?? (() => loadConfig()?.provider);
+	const isIsolated =
+		deps?.isIsolated ??
+		(() => typeof crossOriginIsolated !== "undefined" && crossOriginIsolated);
+
+	if (!isAuthenticated()) return "direct";
+	const provider = getProvider();
+	if (provider && provider !== "nextain") return "direct";
+	if (!isIsolated()) return "direct";
+	return "vivari-codex";
 }
 
 export function getWebChatEngine(): WebChatEngine {
