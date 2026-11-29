@@ -25,7 +25,7 @@ describe("WebVisualAgentSlugSettings — layout & slug parity (Items 2 & 3)", ()
 	});
 
 	it("fetches with cache: no-store, spans full grid width, uses window.location.origin, and syncs URL + title on save", async () => {
-		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 			const method = init?.method ?? "GET";
 			if (method === "GET") {
 				return new Response(JSON.stringify({ slug: "naia" }), {

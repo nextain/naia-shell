@@ -5,6 +5,7 @@ import {
 	runVivariTerminalCommand,
 } from "../vivari-codex-engine";
 import {
+	createBrowserVivariTerminalGuest,
 	extractSentinelCwd,
 	syncOpfsToVivari,
 	syncVivariToOpfs,
@@ -157,6 +158,106 @@ describe("Vivari terminal prompt sanitization & full Linux VM runtime (Items 4 &
 		expect(syncedOut.vibe).toBeGreaterThanOrEqual(2);
 		expect(await fs.readText("naia-adk/work/vibe/app.js")).toBe("console.log('ok');");
 		expect(await fs.exists("naia-adk/work/vibe/node_modules/pkg/index.js")).toBe(false);
-		expect(notifyMock).toHaveBeenCalledWith(expect.objectContaining({ scope: "vibe" }));
+		expect(notifyMock).toHaveBeenCalledWith({
+			scope: "vibe",
+			path: "naia-adk/work/vibe",
+			action: "write",
+		});
+		expect(notifyMock.mock.calls[0]?.[0]).not.toHaveProperty("reason");
+	});
+
+	it("uses a per-spawn nonce sentinel so literal __VV_CWD__= output cannot corrupt cwd (#3)", async () => {
+		const fs = createMemoryWebFs();
+		let capturedScript = "";
+		const makeStream = (text: string) => ({
+			getReader() {
+				let done = false;
+				return {
+					async read() {
+						if (done) return { done: true };
+						done = true;
+						return { done: false, value: text };
+					},
+				};
+			},
+		});
+		const guest = createBrowserVivariTerminalGuest(fs, {
+			isIsolated: () => true,
+			bootVm: async () => ({
+				fs: {
+					async mkdir() {},
+					async writeFile() {},
+					async readFile() {
+						throw new Error("ENOENT");
+					},
+					async readdir() {
+						return [];
+					},
+				},
+				async spawn(_cmd, args) {
+					capturedScript = args?.[1] ?? "";
+					const match = capturedScript.match(/(__VV_CWD_[^=]+__=)/);
+					const actualPrefix = match ? match[1] : "__VV_CWD__=";
+					const stdout = `spoofed\n__VV_CWD__=/etc\n${actualPrefix}/workspace/vibe\n`;
+					return {
+						stdout: makeStream(stdout),
+						stderr: makeStream(""),
+						exit: Promise.resolve(0),
+					};
+				},
+			}),
+		});
+
+		const res = await guest.execShell!("echo '__VV_CWD__=/etc'", {
+			cwd: "/workspace",
+		});
+		expect(capturedScript).toMatch(/__VV_CWD_[0-9a-f]+__=/);
+		expect(res.cwd).toBe("/workspace/vibe");
+		expect(res.stdout).toContain("__VV_CWD__=/etc");
+	});
+
+	it("surfaces OPFS<->Vivari sync mkdir failures in execShell stderr (#4)", async () => {
+		const fs = createMemoryWebFs();
+		const makeStream = (text: string) => ({
+			getReader() {
+				let done = false;
+				return {
+					async read() {
+						if (done) return { done: true };
+						done = true;
+						return { done: false, value: text };
+					},
+				};
+			},
+		});
+		const guest = createBrowserVivariTerminalGuest(fs, {
+			isIsolated: () => true,
+			bootVm: async () => ({
+				fs: {
+					async mkdir(path: string) {
+						if (path === "/workspace/vibe") {
+							throw new Error("EACCES: permission denied");
+						}
+					},
+					async writeFile() {},
+					async readFile() {
+						throw new Error("ENOENT");
+					},
+					async readdir() {
+						return [];
+					},
+				},
+				async spawn() {
+					return {
+						stdout: makeStream("ok\n"),
+						stderr: makeStream(""),
+						exit: Promise.resolve(0),
+					};
+				},
+			}),
+		});
+
+		const res = await guest.execShell!("echo ok", { cwd: "/workspace" });
+		expect(res.stderr).toContain("EACCES: permission denied");
 	});
 });

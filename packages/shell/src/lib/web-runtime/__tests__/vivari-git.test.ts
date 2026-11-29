@@ -166,4 +166,29 @@ describe("Browser Git CLI over OPFS + GitHub REST API (Item 7)", () => {
 		});
 		expect(pullRes.isError).toBeFalsy();
 	});
+
+	it("refuses git checkout when working tree has uncommitted changes unless --force is passed (#2)", async () => {
+		const fs = createMemoryWebFs();
+		const cwd = "/workspace/vibe";
+		await fs.writeBytes("naia-adk/work/vibe/app.txt", "main-v1\n");
+		await runVivariGitCommand("init", { fs, cwd });
+		await runVivariGitCommand("add .", { fs, cwd });
+		await runVivariGitCommand('commit -m "init"', { fs, cwd });
+		await runVivariGitCommand("checkout -b feat", { fs, cwd });
+		await fs.writeBytes("naia-adk/work/vibe/app.txt", "feat-v1\n");
+		await runVivariGitCommand("add .", { fs, cwd });
+		await runVivariGitCommand('commit -m "feat"', { fs, cwd });
+
+		// Make uncommitted modification
+		await fs.writeBytes("naia-adk/work/vibe/app.txt", "dirty-work\n");
+		const blocked = await runVivariGitCommand("checkout main", { fs, cwd });
+		expect(blocked.isError).toBe(true);
+		expect(blocked.output).toMatch(/local changes|--force/i);
+		expect(await fs.readText("naia-adk/work/vibe/app.txt")).toBe("dirty-work\n");
+
+		// --force overrides guard and switches branch
+		const forced = await runVivariGitCommand("checkout --force main", { fs, cwd });
+		expect(forced.isError).toBeFalsy();
+		expect(await fs.readText("naia-adk/work/vibe/app.txt")).toBe("main-v1\n");
+	});
 });
