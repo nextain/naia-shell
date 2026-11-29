@@ -8,7 +8,7 @@ import {
 } from "../src/lib/web-runtime/web-adk-source.ts";
 
 export const ADK_TARGET_RE =
-	/^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|README\.md|\.agents\/context\/.+|\.agents\/skills\/[^/]+\/SKILL\.md|\.users\/context\/.+|\.users\/skills\/.+)$/;
+	/^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|README\.md|adk\.json|\.agents\/context\/.+|\.agents\/skills\/[^/]+\/SKILL\.md|\.users\/context\/.+|\.users\/skills\/.+)$/;
 
 // 시연판(공개 웹)에 싣는 묶음. 번들 JSON 은 누구나 받을 수 있으므로 화면 숨김이 아니라 빌드에서 거른다.
 // 앱 규칙 해설(.agents/context, .users)은 그대로 두고, 저장소 맨 위 AGENTS.md·CLAUDE.md·GEMINI.md·README.md 는

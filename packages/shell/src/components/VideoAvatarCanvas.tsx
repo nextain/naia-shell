@@ -61,7 +61,7 @@ export interface NvaPan {
 }
 const DEFAULT_NVA_PAN: NvaPan = { x: 0, y: 0 };
 const WEB_DEFAULT_NVA_ZOOM = 0.78;
-const WEB_DEFAULT_NVA_PAN: NvaPan = { x: 0, y: -36 };
+const WEB_DEFAULT_NVA_PAN: NvaPan = { x: 0, y: -8 };
 
 export function getDefaultNvaZoom(webMode = isWebMode()): number {
 	return webMode ? WEB_DEFAULT_NVA_ZOOM : 1;

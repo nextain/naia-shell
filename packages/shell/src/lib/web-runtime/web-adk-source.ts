@@ -1,6 +1,6 @@
 export const WEB_ADK_REPO = "nextain/naia-adk";
-export const WEB_ADK_COMMIT = "13ea427991542965091f2f3211b9325a36dbd522";
-export const WEB_ADK_DIRS = ["projects/naia-template-project"] as const;
+export const WEB_ADK_COMMIT = "28edfb8e808747f686fe80f3950ffee4dac44477";
+export const WEB_ADK_DIRS = ["projects/naia-template-project", "work"] as const;
 
 export interface WebAdkFileSpec {
 	path: string;
