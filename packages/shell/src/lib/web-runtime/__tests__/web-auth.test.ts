@@ -854,7 +854,7 @@ describe("portal session auto-sync & 401 recovery (P0-1)", () => {
 			const [r1, r2] = await Promise.all([p1, p2]);
 			expect(r1).toEqual({ ok: true, status: "synced" });
 			expect(r2).toEqual({ ok: true, status: "synced" });
-			expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+			expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
 				"gw-portal-sync-token-1234",
 			);
 			expect(localStorage.getItem("naia-remote-user-id")).toBe("usr-portal-1");
@@ -921,7 +921,7 @@ describe("portal session auto-sync & 401 recovery (P0-1)", () => {
 		expect(typeof mod.recoverWebAuthOn401).toBe("function");
 		mod.resetPortalSyncGuardForTests();
 
-		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-token-0000");
+		localStorage.setItem(mod.WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-token-0000");
 		labBalance.primeLabCredits(99);
 		const authReady = vi.fn();
 		window.addEventListener("naia_auth_ready", authReady);
@@ -937,7 +937,7 @@ describe("portal session auto-sync & 401 recovery (P0-1)", () => {
 		);
 		try {
 			expect(await mod.recoverWebAuthOn401({ fetchImpl })).toBe(true);
-			expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+			expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
 				"gw-refreshed-token-5678",
 			);
 			expect(labBalance.readCachedLabCredits(60_000)).toBeNull();

@@ -33,12 +33,16 @@ vi.mock("@tauri-apps/api/event", () => ({
 	}),
 }));
 
-vi.mock("../../lib/config", () => ({
-	LAB_GATEWAY_URL: "https://example.test",
-	getNaiaKeySecure: vi.fn().mockResolvedValue(null),
-	hasNaiaKeySecure: vi.fn().mockResolvedValue(false),
-	NAIA_WEB_BASE_URL: "https://naia.land",
-}));
+vi.mock("../../lib/config", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../lib/config")>();
+	return {
+		...actual,
+		LAB_GATEWAY_URL: "https://example.test",
+		getNaiaKeySecure: vi.fn().mockResolvedValue(null),
+		hasNaiaKeySecure: vi.fn().mockResolvedValue(false),
+		NAIA_WEB_BASE_URL: "https://naia.land",
+	};
+});
 
 import { getNaiaKeySecure, hasNaiaKeySecure } from "../../lib/config";
 import { clearCachedLabCredits } from "../../lib/lab-balance";
@@ -375,7 +379,7 @@ describe("CostDashboard", () => {
 		try {
 			render(<CostDashboard messages={[]} />);
 			await waitFor(() => {
-				expect(screen.getByText(/25\.00/)).toBeDefined();
+				expect(screen.getByText(/25 Cr/)).toBeDefined();
 			});
 			expect(screen.queryByTestId("lab-balance-expired")).toBeNull();
 			expect(

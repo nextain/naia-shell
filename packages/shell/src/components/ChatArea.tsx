@@ -68,7 +68,7 @@ import {
 	INSTALLED_APP_SPEECH_RESULT_EVENT,
 } from "../apps/generic-installed/installed-app-host-bridge";
 import { activeBridge, getBridgeForApp } from "../lib/active-bridge";
-import { WebChatEngineSelect } from "./WebChatEngineSelect";
+import { startWebChatEngineSync } from "../lib/web-runtime/web-chat-engine-choice";
 import { WebModelStatusBar, useWebModelStatus } from "./WebModelStatusBar";
 import { WebWorkspaceSetup, useWebAdkStatus } from "./WebWorkspaceSetup";
 import {
@@ -672,6 +672,11 @@ export function ChatArea({
 			window.removeEventListener("naia-config-changed", invalidate);
 			window.removeEventListener("naia-web-auth-changed", invalidate);
 		};
+	}, []);
+
+	useEffect(() => {
+		if (!isWebMode() || isKioskDemo()) return;
+		return startWebChatEngineSync();
 	}, []);
 
 	function startLocalModel(selectedModel?: WebLlmModelId) {
@@ -6359,10 +6364,6 @@ export function ChatArea({
 						<NvaGestureActions onManualAction={recordManualNvaGestureAction} />
 					)
 				)}
-
-				{isWebMode() &&
-					!isKioskDemo() &&
-					activeTab === "chat" && <WebChatEngineSelect />}
 
 				{(import.meta.env.MODE === "web" || isKioskDemo()) &&
 					activeTab === "chat" &&

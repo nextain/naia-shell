@@ -1,4 +1,6 @@
 import { webGatewayBaseUrl } from "../../../web-worker/gateway-url";
+import { isWebMode } from "./web-assets";
+import { recoverWebAuthOn401 } from "./web-auth";
 
 export const VIVARI_GATEWAY_REQUEST_ID =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,6 +67,9 @@ export function createVivariCodexResponsesRelay({
 				if (response.status === 401) {
 					revoke();
 					onUnauthorized?.();
+					if (isWebMode()) {
+						void recoverWebAuthOn401();
+					}
 				}
 				return new Response("Codex gateway request failed", { status: response.status });
 			}

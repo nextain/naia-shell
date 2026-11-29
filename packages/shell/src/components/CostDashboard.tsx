@@ -28,6 +28,8 @@ import {
 } from "../lib/lab-balance";
 import { Logger } from "../lib/logger";
 import type { ChatMessage, CostEntry } from "../lib/types";
+import { isWebMode } from "../lib/web-runtime/web-assets";
+import { recoverWebAuthOn401 } from "../lib/web-runtime/web-auth";
 
 interface CostGroup {
 	provider: string;
@@ -104,7 +106,7 @@ function LabBalanceSection() {
 	const activeRequest = useRef<AbortController | null>(null);
 	const requestGeneration = useRef(0);
 
-	const fetchBalance = useCallback(async () => {
+	const fetchBalance = useCallback(async (retriedAfterRecovery = false) => {
 		const generation = ++requestGeneration.current;
 		activeRequest.current?.abort();
 		let naiaKey: string | undefined;
@@ -145,6 +147,14 @@ function LabBalanceSection() {
 				error: String(err),
 			});
 			if (isLabBalanceUnauthorized(err)) {
+				if (isWebMode() && !retriedAfterRecovery) {
+					const recovered = await recoverWebAuthOn401();
+					if (generation !== requestGeneration.current) return;
+					if (recovered) {
+						void fetchBalance(true);
+						return;
+					}
+				}
 				setUnauthorized(true);
 				setError(false);
 				markNaiaKeyUnauthorized();

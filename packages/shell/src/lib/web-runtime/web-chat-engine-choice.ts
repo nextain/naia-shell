@@ -4,6 +4,7 @@ import {
 import {
 	getVivariCodexBridge,
 	getWebChatEngine,
+	resolveAutoWebChatEngine,
 	setWebChatEngine,
 	type WebChatEngine,
 } from "./web-engine-select";
@@ -106,6 +107,44 @@ export async function syncWebChatEngineWithStoredChoice(deps?: {
 	}
 }
 
+/**
+ * 인증·프로바이더·격리 상태에 따라 Vivari Codex 브리지를 자동으로 설치·해제한다.
+ * - 로그인 + 클라우드(`nextain`) + 교차 출처 격리 시 수동 선택 없이 `vivari-codex` 브리지를 설치한다.
+ * - 자산 누락·비격리 환경에서는 오류 알림 없이 조용히 `direct` 로 폴백한다.
+ * - 로그아웃 또는 로컬/비클라우드 전환 시 설치된 Vivari 브리지를 정리하고 `direct` 로 되돌린다.
+ */
+export async function syncWebChatEngineWithAuth(deps?: {
+	install?: InstallChatEngine;
+	resolveEngine?: () => WebChatEngine;
+	store?: (next: WebChatEngine) => void;
+	readBridge?: () => unknown;
+}): Promise<WebChatEngineSyncStatus> {
+	const desired = (deps?.resolveEngine ?? resolveAutoWebChatEngine)();
+	const store = deps?.store ?? setWebChatEngine;
+	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
+	if (desired !== "vivari-codex") {
+		installedDispose?.();
+		installedDispose = null;
+		store("direct");
+		return "direct";
+	}
+	store("vivari-codex");
+	if (readBridge()) return "ready";
+	const previous = installedDispose;
+	installedDispose = null;
+	previous?.();
+	try {
+		const installed = await (deps?.install ??
+			installVivariCodexEngineFromBuild)();
+		installedDispose = installed.dispose;
+		return "ready";
+	} catch (error) {
+		if (!isEngineUnavailable(error)) throw error;
+		store("direct");
+		return "unavailable";
+	}
+}
+
 export interface ChatEngineSyncTarget {
 	addEventListener(type: string, listener: () => void): void;
 	removeEventListener(type: string, listener: () => void): void;
@@ -113,13 +152,13 @@ export interface ChatEngineSyncTarget {
 
 /**
  * 대화 진입점에서 한 번 걸어 두는 수명주기 동기화: 처음 한 번 맞추고,
- * 로그인 변경 때마다 다시 맞춘다. 그만둘 때 구독을 끊는다.
+ * 로그인·설정 변경 때마다 다시 맞춘다. 그만둘 때 구독을 끊는다.
  */
 export function startWebChatEngineSync(deps?: {
 	target?: ChatEngineSyncTarget | undefined;
 	sync?: () => unknown;
 }): () => void {
-	const run = deps?.sync ?? (() => void syncWebChatEngineWithStoredChoice());
+	const run = deps?.sync ?? (() => void syncWebChatEngineWithAuth());
 	run();
 	const target =
 		deps?.target ??
@@ -127,5 +166,9 @@ export function startWebChatEngineSync(deps?: {
 	if (!target) return () => {};
 	const listener = () => run();
 	target.addEventListener("naia-web-auth-changed", listener);
-	return () => target.removeEventListener("naia-web-auth-changed", listener);
+	target.addEventListener("naia-config-changed", listener);
+	return () => {
+		target.removeEventListener("naia-web-auth-changed", listener);
+		target.removeEventListener("naia-config-changed", listener);
+	};
 }

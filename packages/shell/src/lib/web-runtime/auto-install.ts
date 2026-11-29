@@ -7,7 +7,9 @@ import {
 	consumeWebAuthCallbackFromLocation,
 	isWebAuthenticated,
 	isWebLoginRequired,
+	syncWebAuthFromPortalSession,
 } from "./web-auth";
+import { isWebMode } from "./web-assets";
 import { getWebFs, type WebFs } from "./web-fs";
 import { setWebAdkStatus } from "./web-adk-status";
 import { Logger } from "../logger";
@@ -18,6 +20,7 @@ import { readNavigatorGpu } from "./webgpu-check";
 export interface BootWebRuntimeDeps {
 	installRuntime?: () => void;
 	consumeAuthCallback?: () => Promise<unknown>;
+	syncPortalSession?: () => Promise<unknown>;
 	checkAdkStartup?: () => Promise<unknown>;
 	isLoginRequired?: () => boolean;
 	isAuthenticated?: () => boolean;
@@ -69,9 +72,12 @@ export async function bootWebRuntimeAndModel(
 			}
 			// 에이전트 브리지는 모델 시작 때만 필요하므로 첫 번들 밖에 둔다.
 			const { getStartableAgentBridge } = await import("./agent-bridge");
+			const cachedProvider = loadConfig()?.provider;
+			const effectiveProvider = selection?.provider ?? cachedProvider;
 			if (
 				isKioskDemo() ||
-				(selection?.provider ?? loadConfig()?.provider) !== "webllm"
+				effectiveProvider !== "webllm" ||
+				(isWebAuthenticated() && cachedProvider === "nextain")
 			) {
 				getStartableAgentBridge().start({ model: null });
 				return Promise.resolve();
@@ -95,6 +101,11 @@ export async function bootWebRuntimeAndModel(
 
 	install();
 	await consumeCallback();
+	if (!authenticated() && isWebMode() && !isKioskDemo()) {
+		const syncPortal =
+			deps?.syncPortalSession ?? (() => syncWebAuthFromPortalSession());
+		await syncPortal();
+	}
 	const adkCheck = isKioskDemo() ? checkAdk().then(async (result) => {
 		const { seedKioskKnowledge } = await import("../kiosk-demo/knowledge");
 		await seedKioskKnowledge(getWebFs());

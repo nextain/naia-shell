@@ -66,6 +66,7 @@ import {
 	consumeWebAuthCallbackFromLocation,
 	isWebAuthenticated,
 	isWebLoginRequired,
+	syncWebAuthFromPortalSession,
 } from "./lib/web-runtime/web-auth";
 import {
 	type SlugOwnershipDecision,
@@ -422,7 +423,7 @@ export function App() {
 		};
 		window.addEventListener("naia-web-auth-changed", syncAuth);
 		void consumeWebAuthCallbackFromLocation()
-			.then((res) => {
+			.then(async (res) => {
 				if (!alive) return;
 				if (res.handled) {
 					if (res.ok) {
@@ -444,6 +445,24 @@ export function App() {
 						setWebAuthError(t("webAuth.stateFailed"));
 					} else if (res.error === "invalid_key") {
 						setWebAuthError(t("webAuth.invalidKey"));
+					}
+				} else if (!isWebAuthenticated()) {
+					const synced = await syncWebAuthFromPortalSession();
+					if (!alive) return;
+					if (synced.ok && synced.status === "synced") {
+						setWebAuthError(null);
+						setWebAuthenticated(true);
+						const postLoginCfg = loadConfig();
+						if (postLoginCfg) {
+							if (postLoginCfg.ttsEnabled !== undefined) {
+								useAppStore.getState().setTtsEnabled(postLoginCfg.ttsEnabled);
+							}
+							void writeNaiaConfig({
+								...(postLoginCfg as unknown as Record<string, unknown>),
+								...buildNaiaConfigEnv(postLoginCfg),
+							}).catch(() => {});
+						}
+						window.dispatchEvent(new CustomEvent("naia-config-changed"));
 					}
 				}
 			})

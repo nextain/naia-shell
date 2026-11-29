@@ -10,6 +10,7 @@ import {
 import { getLocale } from "../i18n";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import {
+	clearCachedLabCredits,
 	fetchLabBalancePayload,
 	parseLabCredits,
 	primeLabCredits,
@@ -32,7 +33,35 @@ const WEB_OAUTH_INSTALL_STORAGE_KEY = "naia-web-oauth-install-app";
 export const WEB_REMOTE_KEY_STORAGE_KEY = "naia-remote-key";
 export const WEB_REMOTE_USER_ID_STORAGE_KEY = "naia-remote-user-id";
 export const DEFAULT_WEB_LOGIN_BASE_URL = "https://naia.land";
+export const PORTAL_WEB_KEY_ENDPOINT = "/api/gateway/web-key";
 const KEEP_LOCAL_MODEL_STATE_PREFIX = "keep-local-model:";
+
+export type PortalSessionSyncStatus =
+	| "synced"
+	| "already_authenticated"
+	| "unauthenticated"
+	| "rate_limited"
+	| "error";
+
+export interface PortalSessionSyncResult {
+	ok: boolean;
+	status: PortalSessionSyncStatus;
+}
+
+let portalSyncAttempted = false;
+let lastPortalSyncResult: PortalSessionSyncResult | null = null;
+let inFlightPortalSync: Promise<PortalSessionSyncResult> | null = null;
+let recover401Attempted = false;
+let inFlightRecover401: Promise<boolean> | null = null;
+
+/** 단위 시험용 포털 세션 동기화·401 복구 가드 초기화. */
+export function resetPortalSyncGuardForTests(): void {
+	portalSyncAttempted = false;
+	lastPortalSyncResult = null;
+	inFlightPortalSync = null;
+	recover401Attempted = false;
+	inFlightRecover401 = null;
+}
 
 let webLoginRequiredOverride: boolean | null = null;
 
@@ -704,4 +733,129 @@ export async function verifyKioskDemoWebAuth(opts?: {
 		}
 	}
 	return { ok: false, reason: "lookup-failed" };
+}
+
+/**
+ * 동일 출처 포털 세션 쿠키(`POST /api/gateway/web-key`)로 `/app` 로그인 키를 자동 동기화한다.
+ * - 동시 호출은 단일 요청(`inFlightPortalSync`)으로 병합한다.
+ * - `force !== true` 이면 이미 인증된 경우 네트워크 요청 없이 `already_authenticated` 를 반환하고,
+ *   페이지 로드당 최대 1회만 시도한다.
+ * - 401/429/오류는 조용히 실패하며 재시도 루프를 만들지 않는다.
+ */
+export async function syncWebAuthFromPortalSession(opts?: {
+	fetchImpl?: typeof fetch;
+	force?: boolean;
+}): Promise<PortalSessionSyncResult> {
+	if (inFlightPortalSync) {
+		return inFlightPortalSync;
+	}
+	if (opts?.force !== true) {
+		if (isWebAuthenticated()) {
+			return { ok: true, status: "already_authenticated" };
+		}
+		if (portalSyncAttempted) {
+			return (
+				lastPortalSyncResult ?? { ok: false, status: "unauthenticated" }
+			);
+		}
+	}
+
+	portalSyncAttempted = true;
+	const run = (async (): Promise<PortalSessionSyncResult> => {
+		const fetchFn =
+			opts?.fetchImpl ?? (typeof fetch === "function" ? fetch : null);
+		if (!fetchFn) {
+			return { ok: false, status: "error" };
+		}
+		let response: Response;
+		try {
+			response = await fetchFn(PORTAL_WEB_KEY_ENDPOINT, {
+				method: "POST",
+				credentials: "same-origin",
+			});
+		} catch {
+			return { ok: false, status: "error" };
+		}
+		if (response.status === 401) {
+			return { ok: false, status: "unauthenticated" };
+		}
+		if (response.status === 429) {
+			return { ok: false, status: "rate_limited" };
+		}
+		if (!response.ok) {
+			return { ok: false, status: "error" };
+		}
+		let payload: { key?: unknown; userId?: unknown; slug?: unknown } | null =
+			null;
+		try {
+			const parsed: unknown = await response.json();
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				payload = parsed as { key?: unknown; userId?: unknown; slug?: unknown };
+			}
+		} catch {
+			return { ok: false, status: "error" };
+		}
+		const rawKey = typeof payload?.key === "string" ? payload.key.trim() : "";
+		if (!isValidWebAuthKey(rawKey)) {
+			return { ok: false, status: "error" };
+		}
+		const userId =
+			typeof payload?.userId === "string" && payload.userId.trim().length > 0
+				? payload.userId.trim()
+				: undefined;
+		const existing = loadConfig();
+		const onboardingComplete =
+			existing?.onboardingComplete === false ? false : true;
+		try {
+			await completeWebNaiaLogin(rawKey, userId, { onboardingComplete });
+		} catch {
+			return { ok: false, status: "error" };
+		}
+		clearCachedLabCredits();
+		if (typeof window !== "undefined") {
+			window.dispatchEvent(new CustomEvent("naia_auth_ready"));
+		}
+		return { ok: true, status: "synced" };
+	})();
+
+	inFlightPortalSync = run.finally(() => {
+		inFlightPortalSync = null;
+	});
+	const result = await inFlightPortalSync;
+	lastPortalSyncResult = result;
+	return result;
+}
+
+/**
+ * 게이트웨이 401 응답 시 페이지 세션당 엄격히 1회만 포털 세션에서 새 키를 재발급받는다.
+ * 재발급 키가 다시 401 을 받아도 무한 루프에 빠지지 않는다.
+ */
+export async function recoverWebAuthOn401(opts?: {
+	fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+	if (inFlightRecover401) {
+		return inFlightRecover401;
+	}
+	if (recover401Attempted) {
+		return false;
+	}
+	recover401Attempted = true;
+	const run = (async (): Promise<boolean> => {
+		const res = await syncWebAuthFromPortalSession({
+			fetchImpl: opts?.fetchImpl,
+			force: true,
+		});
+		if (res.status === "synced") {
+			clearCachedLabCredits();
+			if (typeof window !== "undefined") {
+				window.dispatchEvent(new CustomEvent("naia_auth_ready"));
+			}
+			return true;
+		}
+		return false;
+	})();
+	inFlightRecover401 = run.finally(() => {
+		inFlightRecover401 = null;
+	});
+	return inFlightRecover401;
 }
