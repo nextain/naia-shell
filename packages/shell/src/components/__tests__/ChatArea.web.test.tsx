@@ -5412,4 +5412,16 @@ describe("ChatArea", () => {
 			vi.unstubAllEnvs();
 		}
 	});
+
+	it("does not render web-chat-engine-select dropdown in web mode (P1-2)", () => {
+		vi.stubEnv("MODE", "web");
+		setWebAssetsModeForTests(true);
+		try {
+			render(<ChatArea />);
+			expect(screen.queryByTestId("web-chat-engine-select")).toBeNull();
+		} finally {
+			setWebAssetsModeForTests(null);
+			vi.unstubAllEnvs();
+		}
+	});
 });

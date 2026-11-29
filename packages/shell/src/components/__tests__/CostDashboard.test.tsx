@@ -334,4 +334,57 @@ describe("CostDashboard", () => {
 		expect(screen.getAllByText("Free").length).toBeGreaterThanOrEqual(2);
 		expect(screen.queryByText(/\$0\.000000/)).toBeNull();
 	});
+
+	it("auto-recovers on web-mode 401 via 1-shot portal sync and renders refreshed balance", async () => {
+		const { setWebAssetsModeForTests } = await import(
+			"../../lib/web-runtime/web-assets"
+		);
+		const webAuth = await import("../../lib/web-runtime/web-auth");
+		setWebAssetsModeForTests(true);
+		webAuth.resetPortalSyncGuardForTests();
+		localStorage.setItem("naia-remote-key", "gw-stale-balance-key-0000");
+
+		let activeKey = "gw-stale-balance-key-0000";
+		vi.mocked(getNaiaKeySecure).mockImplementation(async () => activeKey);
+		vi.mocked(hasNaiaKeySecure).mockResolvedValue(true);
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "/api/gateway/web-key") {
+				activeKey = "gw-recovered-balance-key-9999";
+				return new Response(
+					JSON.stringify({
+						key: activeKey,
+						userId: "usr-recovered-1",
+						slug: "demo",
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			const authHeader = new Headers(init?.headers).get("X-AnyLLM-Key");
+			if (authHeader === "Bearer gw-stale-balance-key-0000") {
+				return new Response("Unauthorized", { status: 401 });
+			}
+			return new Response(JSON.stringify({ balance: 2_500_000 }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		try {
+			render(<CostDashboard messages={[]} />);
+			await waitFor(() => {
+				expect(screen.getByText(/25\.00/)).toBeDefined();
+			});
+			expect(screen.queryByTestId("lab-balance-expired")).toBeNull();
+			expect(
+				fetchMock.mock.calls.filter(([u]) => String(u) === "/api/gateway/web-key"),
+			).toHaveLength(1);
+		} finally {
+			setWebAssetsModeForTests(null);
+			webAuth.resetPortalSyncGuardForTests();
+			localStorage.clear();
+		}
+	});
 });

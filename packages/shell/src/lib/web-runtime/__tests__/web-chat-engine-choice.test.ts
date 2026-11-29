@@ -156,3 +156,48 @@ describe("web chat engine unavailable causes", () => {
 		reset();
 	});
 });
+
+describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
+	it("auto-installs vivari-codex when authenticated + cloud + isolated, and disposes on logout", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		expect(typeof mod.syncWebChatEngineWithAuth).toBe("function");
+		const dispose = vi.fn();
+		const install = vi.fn(async () => ({ dispose }));
+
+		let authenticated = true;
+		const resolveEngine = () =>
+			authenticated ? ("vivari-codex" as const) : ("direct" as const);
+
+		expect(
+			await mod.syncWebChatEngineWithAuth({ install, resolveEngine }),
+		).toBe("ready");
+		expect(install).toHaveBeenCalledTimes(1);
+		expect(getWebChatEngine()).toBe("vivari-codex");
+
+		// Logout -> disposes vivari bridge and switches back to direct
+		authenticated = false;
+		expect(
+			await mod.syncWebChatEngineWithAuth({ install, resolveEngine }),
+		).toBe("direct");
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("silently falls back to direct when vivari assets are missing or non-isolated", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		const install = vi.fn(async () => {
+			throw new Error("vivari_codex_assets_missing");
+		});
+		expect(
+			await mod.syncWebChatEngineWithAuth({
+				install,
+				resolveEngine: () => "vivari-codex",
+			}),
+		).toBe("unavailable");
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+});

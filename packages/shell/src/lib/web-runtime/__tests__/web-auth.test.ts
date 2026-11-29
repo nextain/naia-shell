@@ -812,3 +812,144 @@ describe("web workspace selection recovery", () => {
 		).toBeNull();
 	});
 });
+
+describe("portal session auto-sync & 401 recovery (P0-1)", () => {
+	it("syncs portal session on 200, persists key/userId, emits auth events, and respects 1-per-load + single-flight dedupe", async () => {
+		localStorage.clear();
+		const mod = await import("../web-auth");
+		expect(typeof mod.syncWebAuthFromPortalSession).toBe("function");
+		expect(typeof mod.resetPortalSyncGuardForTests).toBe("function");
+		mod.resetPortalSyncGuardForTests();
+
+		let resolveFetch!: (res: Response) => void;
+		const fetchImpl = vi.fn<typeof fetch>(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolveFetch = resolve;
+				}),
+		);
+		const authChanged = vi.fn();
+		const authReady = vi.fn();
+		window.addEventListener("naia-web-auth-changed", authChanged);
+		window.addEventListener("naia_auth_ready", authReady);
+		try {
+			const p1 = mod.syncWebAuthFromPortalSession({ fetchImpl });
+			const p2 = mod.syncWebAuthFromPortalSession({ fetchImpl });
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			expect(fetchImpl).toHaveBeenCalledWith("/api/gateway/web-key", {
+				method: "POST",
+				credentials: "same-origin",
+			});
+
+			resolveFetch(
+				new Response(
+					JSON.stringify({
+						key: "gw-portal-sync-token-1234",
+						userId: "usr-portal-1",
+						slug: "demo",
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+			);
+			const [r1, r2] = await Promise.all([p1, p2]);
+			expect(r1).toEqual({ ok: true, status: "synced" });
+			expect(r2).toEqual({ ok: true, status: "synced" });
+			expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+				"gw-portal-sync-token-1234",
+			);
+			expect(localStorage.getItem("naia-remote-user-id")).toBe("usr-portal-1");
+			expect(loadConfig()?.onboardingComplete).toBe(true);
+			expect(loadConfig()?.provider).toBe("nextain");
+			expect(authChanged).toHaveBeenCalledTimes(1);
+			expect(authReady).toHaveBeenCalledTimes(1);
+
+			// Already authenticated -> skips fetch without force
+			const r3 = await mod.syncWebAuthFromPortalSession({ fetchImpl });
+			expect(r3).toEqual({ ok: true, status: "already_authenticated" });
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+		} finally {
+			window.removeEventListener("naia-web-auth-changed", authChanged);
+			window.removeEventListener("naia_auth_ready", authReady);
+			mod.resetPortalSyncGuardForTests();
+			localStorage.clear();
+		}
+	});
+
+	it("handles 401/429/error quietly and enforces 1-per-page-load guard unless reset or forced", async () => {
+		localStorage.clear();
+		const mod = await import("../web-auth");
+		mod.resetPortalSyncGuardForTests();
+
+		const fetch401 = vi.fn<typeof fetch>(async () =>
+			new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }),
+		);
+		expect(await mod.syncWebAuthFromPortalSession({ fetchImpl: fetch401 })).toEqual({
+			ok: false,
+			status: "unauthenticated",
+		});
+		// Second non-forced call must not re-fetch
+		expect(await mod.syncWebAuthFromPortalSession({ fetchImpl: fetch401 })).toEqual({
+			ok: false,
+			status: "unauthenticated",
+		});
+		expect(fetch401).toHaveBeenCalledTimes(1);
+
+		mod.resetPortalSyncGuardForTests();
+		const fetch429 = vi.fn<typeof fetch>(async () =>
+			new Response("Too Many Requests", { status: 429 }),
+		);
+		expect(await mod.syncWebAuthFromPortalSession({ fetchImpl: fetch429 })).toEqual({
+			ok: false,
+			status: "rate_limited",
+		});
+
+		mod.resetPortalSyncGuardForTests();
+		const fetchErr = vi.fn<typeof fetch>(async () => {
+			throw new TypeError("network down");
+		});
+		expect(await mod.syncWebAuthFromPortalSession({ fetchImpl: fetchErr })).toEqual({
+			ok: false,
+			status: "error",
+		});
+		mod.resetPortalSyncGuardForTests();
+	});
+
+	it("recoverWebAuthOn401 enforces strict 1-shot guard per page session and clears cached credits on success", async () => {
+		localStorage.clear();
+		const mod = await import("../web-auth");
+		const labBalance = await import("../../lab-balance");
+		expect(typeof mod.recoverWebAuthOn401).toBe("function");
+		mod.resetPortalSyncGuardForTests();
+
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-token-0000");
+		labBalance.primeLabCredits(99);
+		const authReady = vi.fn();
+		window.addEventListener("naia_auth_ready", authReady);
+		const fetchImpl = vi.fn<typeof fetch>(async () =>
+			new Response(
+				JSON.stringify({
+					key: "gw-refreshed-token-5678",
+					userId: "usr-refreshed-1",
+					slug: null,
+				}),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			),
+		);
+		try {
+			expect(await mod.recoverWebAuthOn401({ fetchImpl })).toBe(true);
+			expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+				"gw-refreshed-token-5678",
+			);
+			expect(labBalance.readCachedLabCredits(60_000)).toBeNull();
+			expect(authReady).toHaveBeenCalled();
+
+			// Second 401 in same page session MUST NOT retry (strict 1-shot guard)
+			expect(await mod.recoverWebAuthOn401({ fetchImpl })).toBe(false);
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+		} finally {
+			window.removeEventListener("naia_auth_ready", authReady);
+			mod.resetPortalSyncGuardForTests();
+			localStorage.clear();
+		}
+	});
+});

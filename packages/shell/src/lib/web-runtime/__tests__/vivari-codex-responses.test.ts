@@ -155,3 +155,38 @@ it("rejects Responses RPC frames with invalid or duplicate guest IDs", async () 
 	expect(post).toHaveBeenCalledTimes(1);
 	expect(send).not.toHaveBeenCalled();
 });
+
+it("triggers 1-shot portal auth recovery when gateway returns 401 in web mode", async () => {
+	const { setWebAssetsModeForTests } = await import("../web-assets");
+	const webAuth = await import("../web-auth");
+	setWebAssetsModeForTests(true);
+	webAuth.resetPortalSyncGuardForTests();
+	const fetchPortal = vi.fn<typeof fetch>(async () =>
+		new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }),
+	);
+	vi.stubGlobal("fetch", fetchPortal);
+	try {
+		const fetchGateway = vi
+			.fn<typeof fetch>()
+			.mockResolvedValue(new Response("Unauthorized", { status: 401 }));
+		const relay = createVivariCodexResponsesRelay({
+			token,
+			gateway,
+			fetchGateway,
+			onRequest: vi.fn(),
+			onUnauthorized: vi.fn(),
+		});
+		const response = await relay.post({ stream: true });
+		expect(response.status).toBe(401);
+		await Promise.resolve();
+		expect(fetchPortal).toHaveBeenCalledWith("/api/gateway/web-key", {
+			method: "POST",
+			credentials: "same-origin",
+		});
+		expect(fetchPortal).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.unstubAllGlobals();
+		setWebAssetsModeForTests(null);
+		webAuth.resetPortalSyncGuardForTests();
+	}
+});

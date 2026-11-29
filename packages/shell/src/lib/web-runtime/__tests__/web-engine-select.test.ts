@@ -172,4 +172,37 @@ describe("web chat engine selection", () => {
 		getAgentBridge().sendLine(chatLine("r5"));
 		expect(vivari.lines).toEqual([chatLine("r5")]);
 	});
+
+	it("resolveAutoWebChatEngine routes logged-in cloud + isolated to vivari-codex, otherwise direct", async () => {
+		const mod = await import("../web-engine-select");
+		expect(typeof mod.resolveAutoWebChatEngine).toBe("function");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => true,
+				getProvider: () => "nextain",
+				isIsolated: () => true,
+			}),
+		).toBe("vivari-codex");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => false,
+				getProvider: () => "nextain",
+				isIsolated: () => true,
+			}),
+		).toBe("direct");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => true,
+				getProvider: () => "webllm",
+				isIsolated: () => true,
+			}),
+		).toBe("direct");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => true,
+				getProvider: () => "nextain",
+				isIsolated: () => false,
+			}),
+		).toBe("direct");
+	});
 });
