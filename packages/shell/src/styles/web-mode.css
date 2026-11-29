@@ -1926,3 +1926,312 @@
 	height: auto !important;
 	min-height: calc(var(--mobile-sheet-drag-height, 104px) - 24px);
 }
+
+/* CEO Option 1: Unauthenticated 200 Cr Cloud Sign-up Banner */
+.web-option1-signup-cta {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 7px;
+	margin: 6px 8px 4px;
+	padding: 9px 11px;
+	border-radius: 10px;
+	border: 1px solid rgba(129, 140, 248, 0.42);
+	background: linear-gradient(135deg, rgba(30, 41, 59, 0.94), rgba(49, 46, 129, 0.48));
+	color: #e2e8f0;
+	font-size: 12px;
+	line-height: 1.4;
+	box-sizing: border-box;
+}
+.web-option1-signup-cta__copy {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.web-option1-signup-cta__copy strong {
+	font-size: 12.5px;
+	font-weight: 700;
+	color: #f8fafc;
+	word-break: keep-all;
+}
+.web-option1-signup-cta__copy span {
+	font-size: 11px;
+	color: #cbd5e1;
+	word-break: keep-all;
+}
+.web-option1-signup-cta__btn {
+	width: 100%;
+	padding: 6px 10px;
+	border-radius: 8px;
+	border: 1px solid rgba(165, 180, 252, 0.65);
+	background: linear-gradient(135deg, #4f46e5, #6366f1);
+	color: #ffffff;
+	font-size: 11.5px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: normal;
+	text-align: center;
+	line-height: 1.3;
+}
+.web-option1-signup-cta__btn:hover {
+	filter: brightness(1.08);
+}
+
+/* Wave 2 P1-3: WebWorkspace shell + Integrated Vivari Terminal & Codex Monitor */
+.web-workspace-shell {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+.web-vivari-panel {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 auto;
+	border-top: 1px solid rgba(148, 163, 184, 0.24);
+	background: #0b1120;
+	color: #e2e8f0;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 12px;
+}
+.web-vivari-panel--open {
+	height: 240px;
+	min-height: 180px;
+	max-height: 45%;
+}
+.web-vivari-panel--collapsed {
+	height: auto;
+}
+.web-vivari-panel__header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 10px;
+	background: #111827;
+	border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.web-vivari-panel__tabs {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.web-vivari-panel__tab {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 10px;
+	border-radius: 6px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: #94a3b8;
+	font-size: 11.5px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.web-vivari-panel__tab.is-active {
+	background: rgba(56, 189, 248, 0.14);
+	border-color: rgba(56, 189, 248, 0.45);
+	color: #f8fafc;
+}
+.web-vivari-panel__dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 999px;
+	background: #64748b;
+}
+.web-vivari-panel__dot--running {
+	background: #22c55e;
+}
+.web-vivari-panel__dot--waiting_approval {
+	background: #f59e0b;
+}
+.web-vivari-panel__dot--error,
+.web-vivari-panel__dot--exited {
+	background: #ef4444;
+}
+.web-vivari-panel__toggle {
+	padding: 2px 8px;
+	border-radius: 5px;
+	border: 1px solid rgba(148, 163, 184, 0.24);
+	background: transparent;
+	color: #cbd5e1;
+	cursor: pointer;
+}
+.web-vivari-panel__body {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+.web-vivari-panel__quick {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 10px;
+	border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+	background: #0f172a;
+}
+.web-vivari-panel__quick-btn {
+	padding: 2px 8px;
+	border-radius: 4px;
+	border: 1px solid rgba(148, 163, 184, 0.28);
+	background: rgba(30, 41, 59, 0.9);
+	color: #cbd5e1;
+	font-family: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+.web-vivari-panel__quick-btn:hover {
+	border-color: rgba(56, 189, 248, 0.6);
+	color: #f8fafc;
+}
+.web-vivari-panel__output {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 8px 10px;
+}
+.web-vivari-panel__line {
+	margin: 0 0 4px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 1.45;
+}
+.web-vivari-panel__line--cmd {
+	color: #38bdf8;
+	font-weight: 600;
+}
+.web-vivari-panel__line--out {
+	color: #e2e8f0;
+}
+.web-vivari-panel__line--err {
+	color: #f87171;
+}
+.web-vivari-panel__prompt {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border-top: 1px solid rgba(148, 163, 184, 0.16);
+	background: #0f172a;
+}
+.web-vivari-panel__prompt-prefix {
+	color: #38bdf8;
+	font-weight: 600;
+	white-space: nowrap;
+}
+.web-vivari-panel__input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: #f8fafc;
+	font-family: inherit;
+	font-size: 12px;
+}
+.web-vivari-panel__agent-bar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 10px;
+	border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+	background: #0f172a;
+}
+.web-vivari-panel__status {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	background: rgba(100, 116, 139, 0.28);
+	color: #cbd5e1;
+}
+.web-vivari-panel__status--running {
+	background: rgba(34, 197, 94, 0.22);
+	color: #86efac;
+}
+.web-vivari-panel__status--waiting_approval {
+	background: rgba(245, 158, 11, 0.24);
+	color: #fcd34d;
+}
+.web-vivari-panel__status--error,
+.web-vivari-panel__status--exited {
+	background: rgba(239, 68, 68, 0.24);
+	color: #fca5a5;
+}
+.web-vivari-panel__meta {
+	color: #94a3b8;
+	font-size: 11.5px;
+}
+.web-vivari-panel__stop {
+	margin-left: auto;
+	padding: 3px 10px;
+	border-radius: 5px;
+	border: 1px solid rgba(248, 113, 113, 0.55);
+	background: rgba(239, 68, 68, 0.22);
+	color: #fecaca;
+	font-size: 11.5px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.web-vivari-panel__stop:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+.web-vivari-panel__events {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 8px 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.web-vivari-panel__empty {
+	color: #64748b;
+	font-style: italic;
+}
+.web-vivari-panel__event {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	line-height: 1.4;
+}
+.web-vivari-panel__event-time {
+	color: #64748b;
+	flex-shrink: 0;
+}
+.web-vivari-panel__event-kind {
+	padding: 1px 5px;
+	border-radius: 4px;
+	font-size: 10.5px;
+	font-weight: 600;
+	background: rgba(56, 189, 248, 0.16);
+	color: #7dd3fc;
+	flex-shrink: 0;
+}
+.web-vivari-panel__event-kind--error,
+.web-vivari-panel__event-kind--stderr,
+.web-vivari-panel__event-kind--guest_exited {
+	background: rgba(239, 68, 68, 0.2);
+	color: #fca5a5;
+}
+.web-vivari-panel__event-kind--approval_request {
+	background: rgba(245, 158, 11, 0.2);
+	color: #fcd34d;
+}
+.web-vivari-panel__event-summary {
+	color: #e2e8f0;
+	word-break: break-word;
+}

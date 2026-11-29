@@ -627,6 +627,11 @@ function getWebChatProvider() {
 	return config ? effectiveMainRole(config).provider : undefined;
 }
 
+function getWebChatAuthenticated() {
+	if (!isWebMode()) return false;
+	return isWebAuthenticated();
+}
+
 function needsWebCloudRecovery(provider = getWebChatProvider()) {
 	// Browsers without the GPU API start with the cloud provider already selected.
 	return provider === "nextain" && !isKioskDemo() && !readNavigatorGpu() &&
@@ -647,6 +652,11 @@ export function ChatArea({
 	const webModelStatus = useWebModelStatus();
 	const webAdkStatus = useWebAdkStatus();
 	const webProvider = useSyncExternalStore(subscribeWebChatConfig, getWebChatProvider);
+	const webAuthenticated = useSyncExternalStore(
+		subscribeWebChatConfig,
+		getWebChatAuthenticated,
+		() => false,
+	);
 	const webCloudRecovery = useSyncExternalStore(subscribeWebChatConfig, needsWebCloudRecovery);
 	const webWorkspacePending =
 		import.meta.env.MODE === "web" && webAdkStatus.phase !== "ready";
@@ -6375,6 +6385,33 @@ export function ChatArea({
 							onRetry={canStartLocalModel ? startLocalModel : undefined}
 							onSwitchModel={canStartLocalModel ? startLocalModel : undefined}
 						/>
+					)}
+
+				{isWebMode() &&
+					!isKioskDemo() &&
+					activeTab === "chat" &&
+					!webAuthenticated &&
+					webProvider === "nextain" && (
+						<div
+							className="web-option1-signup-cta"
+							data-testid="web-option1-signup-cta"
+							role="status"
+						>
+							<div className="web-option1-signup-cta__copy">
+								<strong>{t("loginPrompt.title")}</strong>
+								<span>{t("webCredit.signupHint")}</span>
+							</div>
+							<button
+								type="button"
+								className="web-option1-signup-cta__btn"
+								data-testid="web-option1-signup-btn"
+								onClick={() => openWebLoginPrompt("cloud-llm")}
+							>
+								{webCloudRecovery
+									? t("webLogin.signInFreeCredit")
+									: t("webModel.loginForCloud")}
+							</button>
+						</div>
 					)}
 
 				{(characterTransitionPending || greetingPreparing) && (

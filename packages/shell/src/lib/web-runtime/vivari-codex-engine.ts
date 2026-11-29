@@ -1,9 +1,18 @@
 import type { AgentBridge } from "./agent-bridge";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
+import { VIVARI_MOUNTS, createVivariMountHost } from "./vivari-mount";
+import {
+	getVivariSessionSnapshot,
+	recordVivariSessionEvent,
+	registerVivariCancelHandler,
+	sanitizeVivariMonitorText,
+	setVivariSessionState,
+} from "./vivari-session-monitor";
 import {
 	VIVARI_WORKSPACE_WRITE_TOOL,
 	type VivariWorkspaceWriteApproval,
 } from "./vivari-workspace-rpc";
+import { type WebFs, getWebFs } from "./web-fs";
 
 export type VivariCodexOrigin = "wasm" | "test-double";
 
@@ -212,6 +221,7 @@ export function createVivariCodexEngine(
 		const turn = active;
 		if (!turn) return null;
 		active = null;
+		registerVivariCancelHandler(null);
 		turn.workspace.abort();
 		turn.pendingWrite?.resolve(false);
 		publishRecord(turn, outcome);
@@ -228,6 +238,16 @@ export function createVivariCodexEngine(
 			return new Promise((resolve, reject) => {
 				const toolCallId = `vivari-write-${++nextWriteId}`;
 				turn.pendingWrite = { toolCallId, resolve };
+				setVivariSessionState({
+					status: "waiting_approval",
+					activeRequestId: turn.requestId,
+				});
+				recordVivariSessionEvent({
+					kind: "approval_request",
+					summary: `Write approval requested: ${change.path}`,
+					detail: change.path,
+					timestamp: now(),
+				});
 				try {
 					emitChunk({
 						type: "approval_request",
@@ -240,6 +260,10 @@ export function createVivariCodexEngine(
 					});
 				} catch (error) {
 					turn.pendingWrite = undefined;
+					setVivariSessionState({
+						status: "running",
+						activeRequestId: turn.requestId,
+					});
 					reject(error);
 				}
 			});
@@ -263,6 +287,15 @@ export function createVivariCodexEngine(
 		)
 			return;
 		turn.pendingWrite = undefined;
+		setVivariSessionState({
+			status: "running",
+			activeRequestId: turn.requestId,
+		});
+		recordVivariSessionEvent({
+			kind: "workspace_rpc",
+			summary: `Write ${decision === "approve" ? "approved" : "rejected"}: ${String(toolCallId)}`,
+			timestamp: now(),
+		});
 		pending.resolve(decision === "approve" ? turn.workspace.signal : false);
 	}
 
@@ -299,6 +332,31 @@ export function createVivariCodexEngine(
 		serverToken = null;
 		sessionAccountId = null;
 		threadId = null;
+		registerVivariCancelHandler(null);
+		if (code === "vivari_codex_guest_exited") {
+			setVivariSessionState({ status: "exited", activeRequestId: null });
+			recordVivariSessionEvent({
+				kind: "guest_exited",
+				summary: message,
+				timestamp: now(),
+			});
+		} else if (code === "vivari_codex_interrupted") {
+			setVivariSessionState({ status: "idle", activeRequestId: null });
+			if (turn) {
+				recordVivariSessionEvent({
+					kind: "turn_complete",
+					summary: message,
+					timestamp: now(),
+				});
+			}
+		} else if (target || turn) {
+			setVivariSessionState({ status: "error", activeRequestId: null });
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: `${code}: ${message}`,
+				timestamp: now(),
+			});
+		}
 		target?.revokeSession?.();
 		if (turn) {
 			turn.cancelled = true;
@@ -342,10 +400,23 @@ export function createVivariCodexEngine(
 			if (typeof requestId === "string" && VIVARI_GATEWAY_REQUEST_ID.test(requestId)) {
 				turn.gatewayRequestIds.add(requestId);
 			}
+			recordVivariSessionEvent({
+				kind: "gateway_request",
+				summary:
+					typeof requestId === "string"
+						? `Gateway request ${requestId}`
+						: "Gateway request",
+				timestamp: now(),
+			});
 			return;
 		}
 		if (event.method === "guest/workspaceUsed") {
 			turn.usedCodeExecutor = true;
+			recordVivariSessionEvent({
+				kind: "workspace_rpc",
+				summary: "Workspace RPC accessed",
+				timestamp: now(),
+			});
 			return;
 		}
 		if (event.method === "item/agentMessage/delta") {
@@ -373,18 +444,36 @@ export function createVivariCodexEngine(
 			const settled = settleActive(outcome);
 			if (!settled) return;
 			if (outcome === "failed") {
+				setVivariSessionState({ status: "error", activeRequestId: null });
+				recordVivariSessionEvent({
+					kind: "error",
+					summary: `Codex turn failed: ${result?.error?.message ?? "unknown"}`,
+					timestamp: now(),
+				});
 				emitError(
 					settled.requestId,
 					"vivari_codex_turn_failed",
 					`Codex turn failed: ${result?.error?.message ?? "unknown"}`,
 				);
 			} else if (outcome === "interrupted") {
+				setVivariSessionState({ status: "idle", activeRequestId: null });
+				recordVivariSessionEvent({
+					kind: "turn_complete",
+					summary: `Turn interrupted (${settled.requestId})`,
+					timestamp: now(),
+				});
 				emitError(
 					settled.requestId,
 					"vivari_codex_interrupted",
 					"Codex turn interrupted",
 				);
 			} else {
+				setVivariSessionState({ status: "idle", activeRequestId: null });
+				recordVivariSessionEvent({
+					kind: "turn_complete",
+					summary: `Turn completed (${settled.requestId})`,
+					timestamp: now(),
+				});
 				emitChunk({
 					type: "finish",
 					requestId: settled.requestId,
@@ -399,6 +488,12 @@ export function createVivariCodexEngine(
 			const error = params.error as { message?: string } | undefined;
 			const settled = settleActive("failed");
 			if (!settled) return;
+			setVivariSessionState({ status: "error", activeRequestId: null });
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: `Codex app-server error: ${error?.message ?? "unknown"}`,
+				timestamp: now(),
+			});
 			emitError(
 				settled.requestId,
 				"vivari_codex_server_error",
@@ -440,7 +535,56 @@ export function createVivariCodexEngine(
 			const codeExecutor = deps.codeExecutor;
 			created.set_code_executor(async (requestJson) => {
 				if (created === server && active) active.usedCodeExecutor = true;
-				return codeExecutor(requestJson);
+				recordVivariSessionEvent({
+					kind: "code_exec",
+					summary: "Code execution started",
+					timestamp: now(),
+				});
+				try {
+					const rawResult = await codeExecutor(requestJson);
+					let parsed: { output?: unknown; error_text?: unknown } | null = null;
+					try {
+						parsed = JSON.parse(rawResult) as {
+							output?: unknown;
+							error_text?: unknown;
+						};
+					} catch {
+						parsed = null;
+					}
+					if (parsed && typeof parsed.error_text === "string" && parsed.error_text) {
+						const summary = sanitizeVivariMonitorText(parsed.error_text, 160);
+						recordVivariSessionEvent({
+							kind: "code_exec",
+							summary: `Code execution failed: ${summary}`,
+							timestamp: now(),
+						});
+						recordVivariSessionEvent({
+							kind: "stderr",
+							summary,
+							timestamp: now(),
+						});
+					} else {
+						const outPreview =
+							parsed && typeof parsed.output === "string" && parsed.output.trim()
+								? sanitizeVivariMonitorText(parsed.output, 140)
+								: "";
+						recordVivariSessionEvent({
+							kind: "code_exec",
+							summary: outPreview
+								? `Code execution exit 0: ${outPreview}`
+								: "Code execution exit 0",
+							timestamp: now(),
+						});
+					}
+					return rawResult;
+				} catch (error) {
+					recordVivariSessionEvent({
+						kind: "error",
+						summary: `Code executor error: ${error instanceof Error ? error.message : String(error)}`,
+						timestamp: now(),
+					});
+					throw error;
+				}
 			});
 		}
 		if (typeof session.expiresAt === "number") {
@@ -488,6 +632,12 @@ export function createVivariCodexEngine(
 			if (target !== server || active !== turn) return;
 			const settled = settleActive("start-failed");
 			if (!settled) return;
+			setVivariSessionState({ status: "error", activeRequestId: null });
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: `Start failed: ${error instanceof Error ? error.message : String(error)}`,
+				timestamp: now(),
+			});
 			emitError(
 				settled.requestId,
 				"vivari_codex_start_failed",
@@ -554,6 +704,19 @@ export function createVivariCodexEngine(
 			workspace: new AbortController(),
 		};
 		active = turn;
+		const nextTurnCount = getVivariSessionSnapshot().turnCount + 1;
+		setVivariSessionState({
+			status: "running",
+			activeRequestId: requestId,
+			turnCount: nextTurnCount,
+			startedAt: turn.startedAt,
+		});
+		registerVivariCancelHandler(() => cancel(requestId));
+		recordVivariSessionEvent({
+			kind: "turn_start",
+			summary: `Turn started (${requestId})`,
+			timestamp: turn.startedAt,
+		});
 		void runTurn(turn, target, text, model);
 	}
 
@@ -566,6 +729,12 @@ export function createVivariCodexEngine(
 		}
 		turn.cancelled = true;
 		settleActive("interrupted");
+		setVivariSessionState({ status: "idle", activeRequestId: null });
+		recordVivariSessionEvent({
+			kind: "turn_complete",
+			summary: `Turn cancelled (${requestId})`,
+			timestamp: now(),
+		});
 		if (server) void interrupt(server, turn.threadId, turn.turnId);
 	}
 
@@ -687,4 +856,157 @@ export function createVivariGuestExecutor(deps: {
 
 function now36(): string {
 	return Date.now().toString(36);
+}
+
+export interface VivariTerminalCommandDeps {
+	fs?: WebFs;
+	guest?: VivariGuestLike | null;
+	cwd?: string;
+}
+
+export interface VivariTerminalCommandResult {
+	output: string;
+	clear?: boolean;
+	isError?: boolean;
+}
+
+function resolveTerminalGuestPath(rawPath: string, cwd: string): string {
+	const trimmed = rawPath.trim();
+	if (!trimmed || trimmed === ".") return cwd;
+	if (trimmed.startsWith("/")) return trimmed;
+	const base = cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
+	return `${base}/${trimmed}`;
+}
+
+export async function runVivariTerminalCommand(
+	commandLine: string,
+	deps?: VivariTerminalCommandDeps,
+): Promise<VivariTerminalCommandResult> {
+	const trimmed = commandLine.trim();
+	if (!trimmed) return { output: "" };
+
+	const cwd = deps?.cwd ?? "/workspace";
+	const spaceIdx = trimmed.indexOf(" ");
+	const cmd = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+	const rest = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
+
+	if (cmd === "help") {
+		return {
+			output: [
+				"Available Vivari workspace commands:",
+				"  help                 Show this help",
+				"  clear                Clear terminal output",
+				"  pwd                  Print working directory (/workspace)",
+				"  ls [path]            List /workspace mounts or files in /workspace/docs, /workspace/vibe",
+				"  cat <path>           Read a mounted workspace file",
+				"  write <path> <text>  Write text to a mounted workspace file",
+				"  status | ps          Show live naia-agent(codex) status & recent events",
+				"  node <file|-e code>  Run Node.js inside Vivari guest (when booted)",
+			].join("\n"),
+		};
+	}
+
+	if (cmd === "clear") {
+		return { output: "", clear: true };
+	}
+
+	if (cmd === "pwd") {
+		return { output: cwd };
+	}
+
+	if (cmd === "status" || cmd === "ps") {
+		const snap = getVivariSessionSnapshot();
+		const lines = [
+			`naia-agent(codex): status=${snap.status} turns=${snap.turnCount} activeRequest=${snap.activeRequestId ?? "none"} canCancel=${snap.canCancel}`,
+		];
+		const recent = snap.events.slice(-5);
+		if (recent.length === 0) {
+			lines.push("recent events: (none)");
+		} else {
+			lines.push("recent events:");
+			for (const evt of recent) {
+				lines.push(`  [${evt.kind}] ${evt.summary}`);
+			}
+		}
+		return { output: lines.join("\n") };
+	}
+
+	const fs = deps?.fs ?? getWebFs();
+	const mountHost = createVivariMountHost({ fs });
+
+	try {
+		if (cmd === "ls") {
+			const target = rest ? resolveTerminalGuestPath(rest, cwd) : cwd;
+			if (target === "/workspace" || target === "/workspace/") {
+				return { output: VIVARI_MOUNTS.map((m) => m.guest).join("\n") };
+			}
+			const entries = await mountHost.list(target);
+			return { output: entries.length > 0 ? entries.join("\n") : "(empty)" };
+		}
+
+		if (cmd === "cat") {
+			if (!rest) return { output: "Usage: cat <path>", isError: true };
+			const target = resolveTerminalGuestPath(rest, cwd);
+			const content = await mountHost.read(target);
+			if (content === null) {
+				return { output: `cat: ${target}: No such file`, isError: true };
+			}
+			return { output: content };
+		}
+
+		if (cmd === "write") {
+			const nextSpace = rest.indexOf(" ");
+			if (!rest || nextSpace === -1) {
+				return { output: "Usage: write <path> <text>", isError: true };
+			}
+			const rawTarget = rest.slice(0, nextSpace);
+			const text = rest.slice(nextSpace + 1);
+			const target = resolveTerminalGuestPath(rawTarget, cwd);
+			await mountHost.write(target, text);
+			return { output: `Wrote ${text.length} bytes to ${target}` };
+		}
+
+		if (cmd === "node") {
+			if (!deps?.guest) {
+				return {
+					output:
+						"Vivari Node guest is not booted yet. Start a Codex session or attach a guest to run node commands.",
+				};
+			}
+			if (!rest) {
+				return { output: "Usage: node <file> | node -e <code>", isError: true };
+			}
+			let targetFile = rest;
+			if (rest.startsWith("-e ")) {
+				const rawCode = rest.slice(3).trim();
+				const unquoted =
+					(rawCode.startsWith('"') && rawCode.endsWith('"')) ||
+					(rawCode.startsWith("'") && rawCode.endsWith("'"))
+						? rawCode.slice(1, -1)
+						: rawCode;
+				scratchCounter += 1;
+				targetFile = `/tmp/vivari-term-${now36()}-${scratchCounter}.js`;
+				await deps.guest.writeFile(targetFile, unquoted);
+			}
+			const result = await deps.guest.spawnNode(targetFile);
+			const parts = [result.stdout, result.stderr]
+				.map((s) => s.trimEnd())
+				.filter(Boolean);
+			if (result.exitCode !== 0) {
+				parts.push(`(exit ${result.exitCode})`);
+				return { output: parts.join("\n"), isError: true };
+			}
+			return { output: parts.join("\n") || "(exit 0)" };
+		}
+	} catch (error) {
+		return {
+			output: `Error: ${error instanceof Error ? error.message : String(error)}`,
+			isError: true,
+		};
+	}
+
+	return {
+		output: `Unknown command: ${cmd}. Type 'help' for available commands.`,
+		isError: true,
+	};
 }

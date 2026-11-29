@@ -80,8 +80,8 @@ export function WebRuntimeHarnessBar() {
 		enabled ? isWebAuthenticated() : false,
 	);
 	const [provider, setProvider] = useState<string>(() => {
-		if (!enabled || typeof loadConfig !== "function") return "webllm";
-		return loadConfig()?.provider || "webllm";
+		if (!enabled || typeof loadConfig !== "function") return "nextain";
+		return loadConfig()?.provider || "nextain";
 	});
 
 	useEffect(() => {
@@ -89,7 +89,7 @@ export function WebRuntimeHarnessBar() {
 		const sync = () => {
 			setAuthenticated(isWebAuthenticated());
 			const cfg = typeof loadConfig === "function" ? loadConfig() : null;
-			setProvider(cfg?.provider || (isWebAuthenticated() ? "nextain" : "webllm"));
+			setProvider(cfg?.provider || "nextain");
 		};
 		sync();
 		window.addEventListener("naia-config-changed", sync);
@@ -102,7 +102,8 @@ export function WebRuntimeHarnessBar() {
 
 	if (!enabled) return null;
 
-	const usingCloudBrain = authenticated && provider === "nextain";
+	const usingWebLlm = provider === "webllm";
+	const usingCloudBrain = provider === "nextain" || !usingWebLlm;
 
 	let brainLabel = "";
 	let brainTitle = "";
@@ -145,10 +146,14 @@ export function WebRuntimeHarnessBar() {
 			<button
 				type="button"
 				data-testid="web-brain-status-badge"
-				style={pillStyle(modelStatus.phase === "ready" && !usingCloudBrain)}
+				style={pillStyle(usingWebLlm && modelStatus.phase === "ready")}
 				title={brainTitle}
 				onClick={() => {
-					if (modelStatus.phase === "error" && !authenticated) {
+					if (
+						((provider === "nextain") ||
+							(usingWebLlm && modelStatus.phase === "error")) &&
+						!authenticated
+					) {
 						openWebLoginPrompt("cloud-llm");
 						return;
 					}

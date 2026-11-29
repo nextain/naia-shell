@@ -5446,7 +5446,7 @@ describe("ChatArea", () => {
 		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
 		const events: unknown[] = [];
 		const onPrompt = (e: Event) => events.push((e as CustomEvent).detail);
-		window.addEventListener("naia-web-login-prompt", onPrompt);
+		window.addEventListener("naia-open-web-login-prompt", onPrompt);
 		try {
 			render(<ChatArea />);
 			const banner = screen.getByTestId("web-option1-signup-cta");
@@ -5455,9 +5455,9 @@ describe("ChatArea", () => {
 			expect(screen.queryByRole("alert")).toBeNull();
 			const btn = screen.getByTestId("web-option1-signup-btn");
 			fireEvent.click(btn);
-			expect(events.length).toBeGreaterThanOrEqual(1);
+			expect(events).toEqual([{ reason: "cloud-llm" }]);
 		} finally {
-			window.removeEventListener("naia-web-login-prompt", onPrompt);
+			window.removeEventListener("naia-open-web-login-prompt", onPrompt);
 			if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
 			else Reflect.deleteProperty(navigator, "gpu");
 			setWebAssetsModeForTests(null);

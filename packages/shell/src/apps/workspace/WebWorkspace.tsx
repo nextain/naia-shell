@@ -55,6 +55,7 @@ import {
 	subscribeWebAdkStatus,
 } from "../../lib/web-runtime/web-adk-status";
 import { resolveWorkspaceViewer } from "./viewer-registry";
+import { WebVivariTerminalPanel } from "./WebVivariTerminalPanel";
 
 const Editor = lazy(() =>
 	import("./Editor").then((m) => ({ default: m.Editor })),
@@ -645,11 +646,12 @@ export default function WebWorkspace() {
 	const isSettingsModel = /\.(vrm|nva)$/i.test(file);
 	const musicName = resolveWorkspaceViewer(file) === "audio" ? null : webBgmFileName(file);
 	return (
-		<div
-			ref={workspaceRef}
-			className={`web-workspace${showExplorer ? " web-workspace--tree-open" : " web-workspace--tree-closed"}`}
-			style={{ "--web-tree-width": `${treeWidth}px` } as CSSProperties}
-		>
+		<div className="web-workspace-shell">
+			<div
+				ref={workspaceRef}
+				className={`web-workspace${showExplorer ? " web-workspace--tree-open" : " web-workspace--tree-closed"}`}
+				style={{ "--web-tree-width": `${treeWidth}px` } as CSSProperties}
+			>
 			{showExplorer && (
 				<aside
 					className="herdr-workspace__files web-workspace-tree"
@@ -886,6 +888,8 @@ export default function WebWorkspace() {
 					</main>
 				</>
 			)}
+			</div>
+			{!isKioskDemo() && <WebVivariTerminalPanel />}
 		</div>
 	);
 }

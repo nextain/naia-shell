@@ -163,8 +163,8 @@ describe("vivari-codex-engine -> vivari-session-monitor wiring", () => {
 
 		// Request write approval
 		const approvalPromise = app.authorizeWrite(
-			{ path: "/workspace/docs/a.md", data: "hi" },
-			{ size: 2 },
+			{ scope: "docs", path: "/workspace/docs/a.md" },
+			{ content: "hi" },
 		);
 		expect(getVivariSessionSnapshot().status).toBe("waiting_approval");
 
