@@ -13,6 +13,12 @@ import {
 } from "react";
 import { Logger } from "../../lib/logger";
 import {
+	AGENT_RUNTIME_DEFAULT_SESSION_ID,
+	AGENT_RUNTIME_KIND,
+	AGENT_RUNTIME_NAME,
+	formatAgentRuntimeEmptyEvents,
+} from "../../lib/web-runtime/agent-runtime-brand";
+import {
 	type VivariGuestLike,
 	runVivariTerminalCommand,
 } from "../../lib/web-runtime/vivari-codex-engine";
@@ -246,9 +252,9 @@ export function WebVivariTerminalPanel({
 	const selectedSession =
 		session.sessions.find((s) => s.id === session.selectedSessionId) ??
 		session.sessions[0] ?? {
-			id: "codex-main",
-			name: "naia-agent(codex)",
-			kind: "codex-agent" as const,
+			id: AGENT_RUNTIME_DEFAULT_SESSION_ID,
+			name: AGENT_RUNTIME_NAME,
+			kind: AGENT_RUNTIME_KIND,
 			status: session.status,
 			turnCount: session.turnCount,
 			startedAt: session.startedAt,
@@ -381,8 +387,10 @@ export function WebVivariTerminalPanel({
 			terminal.open(container);
 			try {
 				fitAddon.fit();
-			} catch {
-				// Container may not have measurable layout yet
+			} catch (err) {
+				Logger.debug("WebVivariTerminalPanel", "xterm fit skipped", {
+					error: String(err),
+				});
 			}
 
 			xtermRef.current = terminal;
@@ -462,8 +470,10 @@ export function WebVivariTerminalPanel({
 			resizeObserver = new ResizeObserver(() => {
 				try {
 					fitAddon?.fit();
-				} catch {
-					// Ignore transient resize errors
+				} catch (err) {
+					Logger.debug("WebVivariTerminalPanel", "xterm fit skipped", {
+						error: String(err),
+					});
 				}
 			});
 			resizeObserver.observe(container);
@@ -486,8 +496,10 @@ export function WebVivariTerminalPanel({
 		const runFit = () => {
 			try {
 				fitAddonRef.current?.fit();
-			} catch {
-				// Ignore transient resize errors
+			} catch (err) {
+				Logger.debug("WebVivariTerminalPanel", "xterm fit skipped", {
+					error: String(err),
+				});
 			}
 		};
 		runFit();
@@ -582,7 +594,7 @@ export function WebVivariTerminalPanel({
 							className={`web-vivari-panel__dot web-vivari-panel__dot--${session.status}`}
 							aria-hidden="true"
 						/>
-						naia-agent(codex)
+						{AGENT_RUNTIME_NAME}
 						{session.sessions.length > 1 && (
 							<span className="web-vivari-panel__tab-count">
 								{session.sessions.length}
@@ -722,7 +734,7 @@ export function WebVivariTerminalPanel({
 						>
 							{selectedSession.events.length === 0 ? (
 								<div className="web-vivari-panel__empty">
-									No Codex runtime events yet.
+									{formatAgentRuntimeEmptyEvents()}
 								</div>
 							) : (
 								selectedSession.events.map((evt) => (

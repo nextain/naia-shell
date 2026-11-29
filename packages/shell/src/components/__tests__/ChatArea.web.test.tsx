@@ -314,6 +314,7 @@ describe("ChatArea", () => {
 		modelToolBoundary.reset();
 		resetWebModelStatusForTests();
 		resetWebAdkStatusForTests();
+		setWebAdkStatus({ phase: "ready" });
 	});
 	afterEach(() => {
 		cleanup();
@@ -4358,6 +4359,7 @@ describe("ChatArea", () => {
 	it("preserves pre-ready STT final result in input and prevents transmission after debounce in web mode", async () => {
 		vi.stubEnv("MODE", "web");
 		setWebModelStatus({ phase: "checking" });
+		setWebAdkStatus({ phase: "checking" });
 
 		localStorage.setItem(
 			"naia-config",
@@ -5501,14 +5503,15 @@ describe("ChatArea", () => {
 	});
 
 	it("auto-provisions default workspace once when authenticated user has needs-setup phase", async () => {
-		const webAdkMod = await import("../../lib/web-runtime/web-adk");
-		const installSpy = vi
-			.spyOn(webAdkMod, "installDefaultWebAdk")
-			.mockResolvedValue({
-				ok: true,
-				written: [],
-				failed: [],
-			});
+		const { subscribeWebAdkStatus, getWebAdkStatus } = await import(
+			"../../lib/web-runtime/web-adk-status"
+		);
+		const { createMemoryWebFs, setWebFsForTests } = await import(
+			"../../lib/web-runtime/web-fs"
+		);
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = vi.fn(async () => new Response(null, { status: 404 })) as typeof fetch;
+		setWebFsForTests(createMemoryWebFs());
 		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		setWebAssetsModeForTests(true);
@@ -5522,16 +5525,25 @@ describe("ChatArea", () => {
 				naiaKey: "naia_live_test_key_123456",
 			}),
 		);
+		let installingTransitions = 0;
+		const unsub = subscribeWebAdkStatus(() => {
+			if (getWebAdkStatus().phase === "installing") {
+				installingTransitions += 1;
+			}
+		});
 		try {
 			const { rerender } = render(<ChatArea />);
 			await waitFor(() => {
-				expect(installSpy).toHaveBeenCalledTimes(1);
+				expect(installingTransitions).toBe(1);
 			});
-			// Re-rendering while still needs-setup must not trigger a second auto-install loop
+			// Resetting back to needs-setup and re-rendering must not loop auto-install
+			setWebAdkStatus({ phase: "needs-setup" });
 			rerender(<ChatArea />);
-			expect(installSpy).toHaveBeenCalledTimes(1);
+			expect(installingTransitions).toBe(1);
 		} finally {
-			installSpy.mockRestore();
+			unsub();
+			globalThis.fetch = origFetch;
+			setWebFsForTests(null);
 			setWebAdkStatus({ phase: "ready" });
 			setWebAssetsModeForTests(null);
 			localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);

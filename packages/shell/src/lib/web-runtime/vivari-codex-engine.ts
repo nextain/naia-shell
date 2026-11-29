@@ -1,6 +1,7 @@
 import type { AgentBridge } from "./agent-bridge";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
 import { VIVARI_MOUNTS, createVivariMountHost } from "./vivari-mount";
+import { AGENT_RUNTIME_NAME } from "./agent-runtime-brand";
 import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
@@ -959,9 +960,9 @@ export async function runVivariTerminalCommand(
 				"  ls [path]            List /workspace mounts or files in /workspace/docs, /workspace/vibe",
 				"  cat <path>           Read a mounted workspace file",
 				"  write <path> <text>  Write text to a mounted workspace file",
-				"  sessions             List naia-agent(codex) and shell sessions (herdr/tmux ls style)",
-				"  attach <id>          Focus a session in the naia-agent(codex) monitor",
-				"  status | ps          Show live naia-agent(codex) status & recent events",
+				`  sessions             List ${AGENT_RUNTIME_NAME} and shell sessions (herdr/tmux ls style)`,
+				`  attach <id>          Focus a session in the ${AGENT_RUNTIME_NAME} monitor`,
+				`  status | ps          Show live ${AGENT_RUNTIME_NAME} status & recent events`,
 				"  node <file|-e code>  Run Node.js inside Vivari guest (when booted)",
 			].join("\n"),
 		};
@@ -1012,7 +1013,7 @@ export async function runVivariTerminalCommand(
 	if (cmd === "status" || cmd === "ps") {
 		const snap = getVivariSessionSnapshot();
 		const lines = [
-			`naia-agent(codex): status=${snap.status} turns=${snap.turnCount} activeRequest=${snap.activeRequestId ?? "none"} canCancel=${snap.canCancel}`,
+			`${AGENT_RUNTIME_NAME}: status=${snap.status} turns=${snap.turnCount} activeRequest=${snap.activeRequestId ?? "none"} canCancel=${snap.canCancel}`,
 		];
 		const recent = snap.events.slice(-5);
 		if (recent.length === 0) {

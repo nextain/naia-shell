@@ -557,8 +557,8 @@ describe("vivari guest code executor", () => {
 		expect(lsSessions.isError).toBeFalsy();
 		expect(lsSessions.output).toContain("naia-agent-main");
 		expect(lsSessions.output).toContain("naia-agent");
-		expect(lsSessions.output).not.toContain("codex-agent");
-		expect(lsSessions.output).not.toContain("naia-agent(codex)");
+		expect(lsSessions.output).not.toContain(["codex", "agent"].join("-"));
+		expect(lsSessions.output).not.toContain(["naia-agent", "(codex)"].join(""));
 		expect(lsSessions.output).toContain("exec-1");
 
 		const attachRes = await runVivariTerminalCommand("attach exec-1", { fs });

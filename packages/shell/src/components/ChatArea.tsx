@@ -77,6 +77,8 @@ import {
 	setWebModelStatus,
 } from "../lib/web-runtime/web-model-status";
 import { getWebAdkStatus } from "../lib/web-runtime/web-adk-status";
+import { installDefaultWebAdk } from "../lib/web-runtime/web-adk";
+import { getWebFs } from "../lib/web-runtime/web-fs";
 
 import {
 	formatAiInterferencePrompt,
@@ -672,6 +674,20 @@ export function ChatArea({
 		import.meta.env.MODE === "web" &&
 		(webChatBlocked || isWebSendBlocked(webModelStatus, webAdkStatus, webProvider));
 	const [input, setInput] = useState("");
+	const autoInstallWebAdkStartedRef = useRef(false);
+	useEffect(() => {
+		if (
+			autoInstallWebAdkStartedRef.current ||
+			!isWebMode() ||
+			isKioskDemo() ||
+			!webAuthenticated ||
+			webAdkStatus.phase !== "needs-setup"
+		) {
+			return;
+		}
+		autoInstallWebAdkStartedRef.current = true;
+		void installDefaultWebAdk({ fs: getWebFs() });
+	}, [webAuthenticated, webAdkStatus.phase]);
 	const localRetryRevision = useRef(0);
 	useEffect(() => {
 		const invalidate = () => { localRetryRevision.current += 1; };
@@ -6367,118 +6383,138 @@ export function ChatArea({
 					</div>
 				)}
 
-				{activeTab === "chat" && (
-					webWorkspacePending ? (
-						<WebWorkspaceSetup compact status={webAdkStatus} />
-					) : (
-						<NvaGestureActions onManualAction={recordManualNvaGestureAction} />
-					)
-				)}
+				{(() => {
+					const showOption1SignupCta =
+						isWebMode() &&
+						!isKioskDemo() &&
+						activeTab === "chat" &&
+						!webAuthenticated &&
+						webProvider === "nextain";
+					const suppressCompactWorkspaceSetup =
+						showOption1SignupCta && webAdkStatus.phase === "needs-setup";
+					return (
+						<>
+							{activeTab === "chat" &&
+								(webWorkspacePending ? (
+									!suppressCompactWorkspaceSetup && (
+										<WebWorkspaceSetup compact status={webAdkStatus} />
+									)
+								) : (
+									<NvaGestureActions
+										onManualAction={recordManualNvaGestureAction}
+									/>
+								))}
 
-				{(import.meta.env.MODE === "web" || isKioskDemo()) &&
-					activeTab === "chat" &&
-					(kioskLocalAnswer || webProvider === "webllm" || webCloudRecovery) && (
-						<WebModelStatusBar
-							scrollDuringSetup={webWorkspacePending}
-							offerCloudRecovery={!isKioskDemo()}
-							cloudRecoveryOnly={webCloudRecovery}
-							onRetry={canStartLocalModel ? startLocalModel : undefined}
-							onSwitchModel={canStartLocalModel ? startLocalModel : undefined}
-						/>
-					)}
+							{(import.meta.env.MODE === "web" || isKioskDemo()) &&
+								activeTab === "chat" &&
+								(kioskLocalAnswer ||
+									webProvider === "webllm" ||
+									webCloudRecovery) && (
+									<WebModelStatusBar
+										scrollDuringSetup={webWorkspacePending}
+										offerCloudRecovery={!isKioskDemo()}
+										cloudRecoveryOnly={webCloudRecovery}
+										onRetry={canStartLocalModel ? startLocalModel : undefined}
+										onSwitchModel={
+											canStartLocalModel ? startLocalModel : undefined
+										}
+									/>
+								)}
 
-				{isWebMode() &&
-					!isKioskDemo() &&
-					activeTab === "chat" &&
-					!webAuthenticated &&
-					webProvider === "nextain" && (
-						<div
-							className="web-option1-signup-cta"
-							data-testid="web-option1-signup-cta"
-							role="status"
-						>
-							<div className="web-option1-signup-cta__copy">
-								<strong>{t("loginPrompt.title")}</strong>
-								<span>{t("webCredit.signupHint")}</span>
-							</div>
-							<button
-								type="button"
-								className="web-option1-signup-cta__btn"
-								data-testid="web-option1-signup-btn"
-								onClick={() => openWebLoginPrompt("cloud-llm")}
-							>
-								{webCloudRecovery
-									? t("webLogin.signInFreeCredit")
-									: t("webModel.loginForCloud")}
-							</button>
-						</div>
-					)}
-
-				{(characterTransitionPending || greetingPreparing) && (
-					<output role="status">{t("chat.cardPreparing")}</output>
-				)}
-				{isWebMode() &&
-					!isKioskDemo() &&
-					activeTab === "chat" &&
-					(() => {
-						const activeWebProvider = installedAppProvider || "webllm";
-						if (activeWebProvider === "nextain") {
-							const hasCloudTurn = messages.some(
-								(m) => m.role === "assistant" && m.cost?.provider === "nextain",
-							);
-							if (cloudCreditNoticeDismissed || hasCloudTurn) return null;
-							const noticeText =
-								webCreditBalance !== null
-									? t("webCredit.cloudPreSendWithBalance", {
-											balance: formatCreditsExact(webCreditBalance),
-										})
-									: t("webCredit.cloudPreSend");
-							return (
+							{showOption1SignupCta && (
 								<div
-									className="web-chat-billing-notice"
-									data-testid="web-chat-billing-notice"
-									data-billing-mode="cloud"
+									className="web-option1-signup-cta"
+									data-testid="web-option1-signup-cta"
 									role="status"
 								>
-									<span>{noticeText}</span>
+									<div className="web-option1-signup-cta__copy">
+										<strong>{t("loginPrompt.title")}</strong>
+										<span>{t("webCredit.signupHint")}</span>
+									</div>
 									<button
 										type="button"
-										className="web-chat-billing-notice__dismiss"
-										data-testid="web-chat-billing-notice-dismiss"
-										aria-label={t("webCredit.dismiss")}
-										title={t("webCredit.dismiss")}
-										onClick={() => {
-											Logger.debug(
-												"ChatArea",
-												"dismissed pre-send cloud credit notice",
-											);
-											markWebCloudCreditNoticeDismissed();
-											setCloudCreditNoticeDismissed(true);
-										}}
+										className="web-option1-signup-cta__btn"
+										data-testid="web-option1-signup-btn"
+										onClick={() => openWebLoginPrompt("cloud-llm")}
 									>
-										×
+										{t("webLogin.signInAndStart")}
 									</button>
 								</div>
-							);
-						}
-						if (
-							activeWebProvider === "webllm" &&
-							!webWorkspacePending &&
-							webModelStatus.phase !== "error"
-						) {
-							return (
-								<div
-									className="web-chat-billing-notice web-chat-billing-notice--local"
-									data-testid="web-chat-billing-notice"
-									data-billing-mode="local"
-									role="status"
-								>
-									<span>{t("webCredit.localFree")}</span>
-								</div>
-							);
-						}
-						return null;
-					})()}
+							)}
+
+							{(characterTransitionPending || greetingPreparing) && (
+								<output role="status">{t("chat.cardPreparing")}</output>
+							)}
+							{isWebMode() &&
+								!isKioskDemo() &&
+								activeTab === "chat" &&
+								(() => {
+									const activeWebProvider = installedAppProvider || "webllm";
+									if (activeWebProvider === "nextain") {
+										if (showOption1SignupCta && webCreditBalance === null) {
+											return null;
+										}
+										const hasCloudTurn = messages.some(
+											(m) =>
+												m.role === "assistant" &&
+												m.cost?.provider === "nextain",
+										);
+										if (cloudCreditNoticeDismissed || hasCloudTurn) return null;
+										const noticeText =
+											webCreditBalance !== null
+												? t("webCredit.cloudPreSendWithBalance", {
+														balance: formatCreditsExact(webCreditBalance),
+													})
+												: t("webCredit.cloudPreSend");
+										return (
+											<div
+												className="web-chat-billing-notice"
+												data-testid="web-chat-billing-notice"
+												data-billing-mode="cloud"
+												role="status"
+											>
+												<span>{noticeText}</span>
+												<button
+													type="button"
+													className="web-chat-billing-notice__dismiss"
+													data-testid="web-chat-billing-notice-dismiss"
+													aria-label={t("webCredit.dismiss")}
+													title={t("webCredit.dismiss")}
+													onClick={() => {
+														Logger.debug(
+															"ChatArea",
+															"dismissed pre-send cloud credit notice",
+														);
+														markWebCloudCreditNoticeDismissed();
+														setCloudCreditNoticeDismissed(true);
+													}}
+												>
+													×
+												</button>
+											</div>
+										);
+									}
+									if (
+										activeWebProvider === "webllm" &&
+										!webWorkspacePending &&
+										webModelStatus.phase !== "error"
+									) {
+										return (
+											<div
+												className="web-chat-billing-notice web-chat-billing-notice--local"
+												data-testid="web-chat-billing-notice"
+												data-billing-mode="local"
+												role="status"
+											>
+												<span>{t("webCredit.localFree")}</span>
+											</div>
+										);
+									}
+									return null;
+								})()}
+						</>
+					);
+				})()}
 				{activeTab === "chat" && micPermissionBlocked && (
 					<div className="web-chat-mic-notice">
 						<p role="alert">{t("chat.webSpeechErrorNotAllowed")}</p>

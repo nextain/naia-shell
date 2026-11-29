@@ -90,6 +90,13 @@ export function getWebLoginBaseUrl(envOverride?: string): string {
 }
 
 /**
+ * 웹판 포털/매뉴얼 기준 주소 별칭 (`getWebLoginBaseUrl` SSOT 위임).
+ */
+export function getWebBaseUrl(envOverride?: string): string {
+	return getWebLoginBaseUrl(envOverride);
+}
+
+/**
  * 빌드/테스트 설정상 로그인 문이 명시적으로 꺼져(`VITE_NAIA_WEB_LOGIN_REQUIRED=0`) 있는가.
  */
 export function isWebLoginGateDisabled(envOverride?: string): boolean {

@@ -1,4 +1,10 @@
 import { Logger } from "../logger";
+import {
+	AGENT_RUNTIME_DEFAULT_SESSION_ID,
+	AGENT_RUNTIME_KIND,
+	AGENT_RUNTIME_NAME,
+	AGENT_RUNTIME_SHELL_KIND,
+} from "./agent-runtime-brand";
 
 export type VivariSessionStatus =
 	| "idle"
@@ -7,7 +13,9 @@ export type VivariSessionStatus =
 	| "exited"
 	| "error";
 
-export type VivariSessionKind = "codex-agent" | "vivari-shell";
+export type VivariSessionKind =
+	| typeof AGENT_RUNTIME_KIND
+	| typeof AGENT_RUNTIME_SHELL_KIND;
 
 export type VivariSessionEventKind =
 	| "turn_start"
@@ -71,8 +79,8 @@ export interface UpsertVivariSessionInput {
 	activeRequestId?: string | null;
 }
 
-export const DEFAULT_VIVARI_SESSION_ID = "codex-main";
-const DEFAULT_VIVARI_SESSION_NAME = "naia-agent(codex)";
+export const DEFAULT_VIVARI_SESSION_ID = AGENT_RUNTIME_DEFAULT_SESSION_ID;
+const DEFAULT_VIVARI_SESSION_NAME = AGENT_RUNTIME_NAME;
 const MAX_EVENTS = 200;
 
 const SECRET_PATTERN =
@@ -94,7 +102,7 @@ function createPrimarySession(): VivariAgentSession {
 	return {
 		id: DEFAULT_VIVARI_SESSION_ID,
 		name: DEFAULT_VIVARI_SESSION_NAME,
-		kind: "codex-agent",
+		kind: AGENT_RUNTIME_KIND,
 		status: "idle",
 		turnCount: 0,
 		startedAt: null,
@@ -272,7 +280,7 @@ export function setVivariSessionState(
 			"status" | "activeRequestId" | "turnCount" | "startedAt" | "lastEventAt"
 		>
 	>,
-	sessionId = DEFAULT_VIVARI_SESSION_ID,
+	sessionId: string = DEFAULT_VIVARI_SESSION_ID,
 ): void {
 	const idx = snapshot.sessions.findIndex((s) => s.id === sessionId);
 	let nextSessions: VivariAgentSession[];
@@ -280,7 +288,10 @@ export function setVivariSessionState(
 		const created: VivariAgentSession = {
 			id: sessionId,
 			name: sessionId,
-			kind: sessionId === DEFAULT_VIVARI_SESSION_ID ? "codex-agent" : "vivari-shell",
+			kind:
+				sessionId === DEFAULT_VIVARI_SESSION_ID
+					? AGENT_RUNTIME_KIND
+					: AGENT_RUNTIME_SHELL_KIND,
 			status: patch.status ?? "idle",
 			turnCount: patch.turnCount ?? 0,
 			startedAt: patch.startedAt ?? null,

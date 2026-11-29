@@ -43,6 +43,10 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { KioskVoiceNotice } from "./KioskVoiceNotice";
 import { TitleBar } from "./TitleBar";
 import { toggleWebCharacterCard } from "./WebRuntimeHarnessBar";
+import {
+	WebWelcomeGuide,
+	shouldShowWebWelcomeGuide,
+} from "./WebWelcomeGuide";
 
 const AiControlBar = lazy(() =>
 	import("./AiControlBar").then((module) => ({
@@ -94,6 +98,21 @@ interface ChatDragState {
 
 function mobileZoom(): number {
 	return Number.parseFloat(document.documentElement.style.zoom) || 1;
+}
+
+function subscribeWebChatConfig(onChange: () => void) {
+	if (!isWebMode()) return () => {};
+	window.addEventListener("naia-config-changed", onChange);
+	window.addEventListener("naia-web-auth-changed", onChange);
+	return () => {
+		window.removeEventListener("naia-config-changed", onChange);
+		window.removeEventListener("naia-web-auth-changed", onChange);
+	};
+}
+
+function getWebChatAuthenticated(): boolean {
+	if (!isWebMode()) return false;
+	return isWebAuthenticated();
 }
 
 export function mobileSheetDragHeight(
@@ -227,6 +246,12 @@ export function AppMainContent(props: AppMainContentProps) {
 		webHostedAppOpen && activeApp === CHARCARD_APP_ID &&
 		charcardContext !== null && charcardContext !== cardViewContext;
 	const webWorkspacePhase = useSyncExternalStore(subscribeWebAdkStatus, () => getWebAdkStatus().phase);
+	const webAuthenticated = useSyncExternalStore(
+		subscribeWebChatConfig,
+		getWebChatAuthenticated,
+		() => false,
+	);
+	const [welcomeGuideDismissed, setWelcomeGuideDismissed] = useState(false);
 	useEffect(() => {
 		if (hasMessages !== previousHasMessages.current) {
 			setMobileSheet((current) => {
@@ -252,9 +277,22 @@ export function AppMainContent(props: AppMainContentProps) {
 		}
 	}, [mobileCharcardChat]);
 	const showNarrowMobileChrome = webMode || layoutOrientation === "portrait";
+	const isNarrowMobile =
+		layoutOrientation === "portrait" || isNarrowPortraitScreen();
 	const [mobileMenu, setMobileMenu] = useState(false);
 	const [avatarCornerOpen, setAvatarCornerOpen] = useState(false);
 	const kioskDemo = isKioskDemo();
+	const showWelcomeGuide = shouldShowWebWelcomeGuide({
+		webMode,
+		kioskDemo,
+		showSplash,
+		showOnboarding,
+		activeApp,
+		welcomeGuideDismissed,
+		isNarrowMobile,
+		webAuthenticated,
+		webWorkspacePhase,
+	});
 	const avatarCornerTrigger = (
 		<button
 			type="button"
@@ -968,9 +1006,16 @@ export function AppMainContent(props: AppMainContentProps) {
 						{showOnboarding ? (
 							<DeferredOnboardingWizard onComplete={onOnboardingComplete} />
 						) : (
-							<div
-								className={`content-app${!activeApp ? " content-app--hidden" : ""}${showAppTitlebar ? " content-app--with-titlebar" : ""}`}
-							>
+							<>
+								{showWelcomeGuide && (
+									<WebWelcomeGuide
+										webAuthenticated={webAuthenticated}
+										onDismiss={() => setWelcomeGuideDismissed(true)}
+									/>
+								)}
+								<div
+									className={`content-app${!activeApp ? " content-app--hidden" : ""}${showAppTitlebar ? " content-app--with-titlebar" : ""}`}
+								>
 								{keepAliveApps.map((app) => {
 									// WO-03 / 지시서 #3: 웹판은 브라우저 탭이 꺼져 있어 마운트 자체를 막는다 (browser_wv_create 오류 방지).
 									if (
@@ -1044,6 +1089,7 @@ export function AppMainContent(props: AppMainContentProps) {
 									</div>
 								)}
 							</div>
+							</>
 						)}
 					</div>
 				</div>
