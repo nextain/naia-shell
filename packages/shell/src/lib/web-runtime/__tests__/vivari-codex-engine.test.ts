@@ -555,7 +555,10 @@ describe("vivari guest code executor", () => {
 		const fs = createMemoryWebFs();
 		const lsSessions = await runVivariTerminalCommand("sessions", { fs });
 		expect(lsSessions.isError).toBeFalsy();
-		expect(lsSessions.output).toContain("codex-main");
+		expect(lsSessions.output).toContain("naia-agent-main");
+		expect(lsSessions.output).toContain("naia-agent");
+		expect(lsSessions.output).not.toContain("codex-agent");
+		expect(lsSessions.output).not.toContain("naia-agent(codex)");
 		expect(lsSessions.output).toContain("exec-1");
 
 		const attachRes = await runVivariTerminalCommand("attach exec-1", { fs });

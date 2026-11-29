@@ -7,6 +7,11 @@ import {
 	runVivariTerminalCommand,
 } from "../vivari-codex-engine";
 import {
+	AGENT_RUNTIME_DEFAULT_SESSION_ID,
+	AGENT_RUNTIME_KIND,
+	AGENT_RUNTIME_NAME,
+} from "../agent-runtime-brand";
+import {
 	cancelActiveVivariTurn,
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
@@ -116,12 +121,15 @@ describe("vivari-session-monitor store", () => {
 
 	it("manages multi-session herdr-compatible registry and selectVivariSession", () => {
 		const initial = getVivariSessionSnapshot();
-		expect(initial.selectedSessionId).toBe("codex-main");
+		expect(AGENT_RUNTIME_NAME).toBe("naia-agent");
+		expect(AGENT_RUNTIME_KIND).toBe("naia-agent");
+		expect(AGENT_RUNTIME_DEFAULT_SESSION_ID).toBe("naia-agent-main");
+		expect(initial.selectedSessionId).toBe("naia-agent-main");
 		expect(initial.sessions).toHaveLength(1);
 		expect(initial.sessions[0]).toMatchObject({
-			id: "codex-main",
-			name: "naia-agent(codex)",
-			kind: "codex-agent",
+			id: "naia-agent-main",
+			name: "naia-agent",
+			kind: "naia-agent",
 			status: "idle",
 		});
 

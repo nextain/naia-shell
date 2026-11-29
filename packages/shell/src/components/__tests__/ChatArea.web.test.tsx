@@ -5465,4 +5465,78 @@ describe("ChatArea", () => {
 			vi.unstubAllEnvs();
 		}
 	});
+
+	it("suppresses duplicate workspace-setup & unauth billing-notice for guest cloud CTA and uses plain signInAndStart label", async () => {
+		const { setLocale } = await import("../../lib/i18n");
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		setWebAssetsModeForTests(true);
+		setWebAdkStatus({ phase: "needs-setup" });
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "nextain",
+				model: getDefaultLlmModel("nextain"),
+				webAutoDefaultModel: true,
+			}),
+		);
+		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+		await setLocale("ko");
+		try {
+			render(<ChatArea />);
+			const banner = screen.getByTestId("web-option1-signup-cta");
+			expect(banner).toBeTruthy();
+			expect(screen.getByTestId("web-option1-signup-btn")).toHaveTextContent(
+				"로그인하고 시작하기 (무료 200 Cr)",
+			);
+			expect(screen.queryByTestId("web-workspace-setup")).toBeNull();
+			expect(screen.queryByTestId("web-chat-billing-notice")).toBeNull();
+		} finally {
+			setWebAdkStatus({ phase: "ready" });
+			setWebAssetsModeForTests(null);
+			localStorage.removeItem("naia-config");
+			await setLocale("ko");
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("auto-provisions default workspace once when authenticated user has needs-setup phase", async () => {
+		const webAdkMod = await import("../../lib/web-runtime/web-adk");
+		const installSpy = vi
+			.spyOn(webAdkMod, "installDefaultWebAdk")
+			.mockResolvedValue({
+				ok: true,
+				written: [],
+				failed: [],
+			});
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		setWebAssetsModeForTests(true);
+		setWebAdkStatus({ phase: "needs-setup" });
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia_live_test_key_123456");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "nextain",
+				model: getDefaultLlmModel("nextain"),
+				naiaKey: "naia_live_test_key_123456",
+			}),
+		);
+		try {
+			const { rerender } = render(<ChatArea />);
+			await waitFor(() => {
+				expect(installSpy).toHaveBeenCalledTimes(1);
+			});
+			// Re-rendering while still needs-setup must not trigger a second auto-install loop
+			rerender(<ChatArea />);
+			expect(installSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			installSpy.mockRestore();
+			setWebAdkStatus({ phase: "ready" });
+			setWebAssetsModeForTests(null);
+			localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+			localStorage.removeItem("naia-config");
+			vi.unstubAllEnvs();
+		}
+	});
 });

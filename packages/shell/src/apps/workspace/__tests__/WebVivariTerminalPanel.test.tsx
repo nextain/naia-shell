@@ -162,7 +162,7 @@ describe("WebVivariTerminalPanel", () => {
 		expect(input.value).toBe("pwd");
 	});
 
-	it("switches to naia-agent(codex) tab, displays live status/events, and handles stop button", () => {
+	it("switches to naia-agent tab, displays live status/events, and handles stop button", () => {
 		const cancelFn = vi.fn();
 		setVivariSessionState({
 			status: "running",
@@ -179,7 +179,10 @@ describe("WebVivariTerminalPanel", () => {
 
 		render(<WebVivariTerminalPanel />);
 
-		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
+		const agentTab = screen.getByTestId("web-vivari-agent-tab");
+		expect(agentTab.textContent).toContain("naia-agent");
+		expect(agentTab.textContent).not.toContain("codex");
+		fireEvent.click(agentTab);
 
 		expect(screen.getByTestId("web-vivari-agent-status").textContent).toContain(
 			"running",
@@ -196,20 +199,24 @@ describe("WebVivariTerminalPanel", () => {
 		expect(cancelFn).toHaveBeenCalledTimes(1);
 	});
 
-	it("disables stop button when idle", () => {
+	it("disables stop button when idle and renders centralized naia-agent empty state", () => {
 		render(<WebVivariTerminalPanel />);
 		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
 		const stopBtn = screen.getByTestId(
 			"web-vivari-agent-stop",
 		) as HTMLButtonElement;
 		expect(stopBtn.disabled).toBe(true);
+		const eventsEl = screen.getByTestId("web-vivari-agent-events");
+		expect(eventsEl.textContent).toContain("No naia-agent runtime events yet.");
+		expect(eventsEl.textContent).not.toContain("codex-agent");
+		expect(eventsEl.textContent).not.toContain("naia-agent(codex)");
 	});
 
 	it("renders xterm container in terminal tab and herdr-style session rail in agent tab", () => {
 		recordVivariSessionEvent({
-			sessionId: "codex-main",
+			sessionId: "naia-agent-main",
 			kind: "turn_start",
-			summary: "Main codex turn started",
+			summary: "Main agent turn started",
 			timestamp: 1000,
 		});
 		upsertVivariSession({
@@ -231,15 +238,17 @@ describe("WebVivariTerminalPanel", () => {
 		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
 		expect(screen.getByTestId("web-vivari-xterm")).toBeTruthy();
 
-		// Switch to naia-agent(codex) tab and verify herdr-style session rail
+		// Switch to naia-agent tab and verify herdr-style session rail
 		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
 		const sessionList = screen.getByTestId("web-vivari-session-list");
-		expect(sessionList.textContent).toContain("naia-agent(codex)");
+		expect(sessionList.textContent).toContain("naia-agent");
+		expect(sessionList.textContent).not.toContain("codex-agent");
+		expect(sessionList.textContent).not.toContain("naia-agent(codex)");
 		expect(sessionList.textContent).toContain("exec-1");
 
-		// Default focuses codex-main
+		// Default focuses naia-agent-main
 		expect(screen.getByTestId("web-vivari-agent-events").textContent).toContain(
-			"Main codex turn started",
+			"Main agent turn started",
 		);
 		expect(
 			screen.getByTestId("web-vivari-agent-events").textContent,
@@ -252,7 +261,7 @@ describe("WebVivariTerminalPanel", () => {
 		);
 		expect(
 			screen.getByTestId("web-vivari-agent-events").textContent,
-		).not.toContain("Main codex turn started");
+		).not.toContain("Main agent turn started");
 	});
 });
 
