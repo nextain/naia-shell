@@ -167,4 +167,54 @@ describe("browser gateway provider", () => {
 		expect(chunks).toContainEqual({ kind: "text", text: "안녕하세요" });
 		expect(chunks.at(-1)).toEqual({ kind: "finish" });
 	});
+	it("accumulates solar-pro4 tool_calls continuation deltas with null type, id, and name", async () => {
+		const sse =
+			'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_solar_1","type":"function","function":{"name":"skill_ax_schedule_list","arguments":""}}]}}]}\n\n' +
+			'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":null,"type":null,"function":{"name":null,"arguments":"{\\"scope\\":\\"all\\"}"}}]}}]}\n\n' +
+			'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}\n\n' +
+			"data: [DONE]\n\n";
+		const provider = makeOpenAICompatProvider({
+			baseUrl: "https://gateway.test/v1",
+			apiKey: "test-key",
+			auth: "x-anyllm",
+			fetch: vi.fn().mockResolvedValue({ ok: true, status: 200, body: bodyOf(sse) }),
+		});
+		const chunks = [];
+		for await (const c of provider.chat(
+			{ provider: "nextain", model: "solar-pro4" },
+			[{ role: "user", content: "list schedules" }],
+			{},
+		)) {
+			chunks.push(c);
+		}
+		expect(chunks).toContainEqual({
+			kind: "toolUse",
+			id: "call_solar_1",
+			name: "skill_ax_schedule_list",
+			args: { scope: "all" },
+		});
+		expect(chunks.at(-1)).toEqual({ kind: "finish" });
+	});
+	it("still excludes tool_calls with non-null unsupported type", async () => {
+		const sse =
+			'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_custom_1","type":"custom","function":{"name":"custom_tool","arguments":"{}"}}]}}]}\n\n' +
+			'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}\n\n' +
+			"data: [DONE]\n\n";
+		const provider = makeOpenAICompatProvider({
+			baseUrl: "https://gateway.test/v1",
+			apiKey: "test-key",
+			auth: "x-anyllm",
+			fetch: vi.fn().mockResolvedValue({ ok: true, status: 200, body: bodyOf(sse) }),
+		});
+		const chunks = [];
+		for await (const c of provider.chat(
+			{ provider: "nextain", model: "solar-pro4" },
+			[{ role: "user", content: "run custom" }],
+			{},
+		)) {
+			chunks.push(c);
+		}
+		expect(chunks.filter((c) => c.kind === "toolUse")).toEqual([]);
+		expect(chunks.at(-1)).toEqual({ kind: "finish" });
+	});
 });
