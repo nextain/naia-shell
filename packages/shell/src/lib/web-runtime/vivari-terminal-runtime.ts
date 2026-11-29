@@ -68,6 +68,40 @@ const MAX_SYNC_FILE_BYTES = 5 * 1024 * 1024;
 const SKIP_DIR_NAMES = new Set(["node_modules", "__pycache__", ".cache"]);
 const SENTINEL_PREFIX = "__VV_CWD__=";
 
+function formatSyncError(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+function isBenignMkdirError(err: unknown): boolean {
+	const msg = formatSyncError(err);
+	const code =
+		typeof err === "object" && err !== null && "code" in err
+			? String((err as { code?: unknown }).code)
+			: "";
+	return code === "EEXIST" || /\bEEXIST\b/i.test(msg);
+}
+
+function isBenignRemoveError(err: unknown): boolean {
+	const msg = formatSyncError(err);
+	const code =
+		typeof err === "object" && err !== null && "code" in err
+			? String((err as { code?: unknown }).code)
+			: "";
+	return code === "ENOENT" || /\bENOENT\b/i.test(msg);
+}
+
+export function createCwdSentinelPrefix(): string {
+	let nonce = "";
+	if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+		const bytes = new Uint8Array(6);
+		crypto.getRandomValues(bytes);
+		nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+	} else {
+		nonce = Math.random().toString(16).slice(2, 14).padEnd(12, "0");
+	}
+	return `__VV_CWD_${nonce}__=`;
+}
+
 export interface VivariRuntimeDirEntry {
 	name: string;
 	isDirectory(): boolean;
@@ -122,7 +156,10 @@ export interface VivariTerminalRuntimeDeps {
 	notifyChange?: typeof notifyAxWorkspaceChanged;
 }
 
-export function extractSentinelCwd(rawStdout: string): {
+export function extractSentinelCwd(
+	rawStdout: string,
+	sentinelPrefix: string = SENTINEL_PREFIX,
+): {
 	stdout: string;
 	cwd?: string;
 } {
@@ -130,8 +167,8 @@ export function extractSentinelCwd(rawStdout: string): {
 	let cwd: string | undefined;
 	const kept: string[] = [];
 	for (const line of lines) {
-		if (line.startsWith(SENTINEL_PREFIX)) {
-			const candidate = line.slice(SENTINEL_PREFIX.length).trim();
+		if (line.startsWith(sentinelPrefix)) {
+			const candidate = line.slice(sentinelPrefix.length).trim();
 			if (candidate.startsWith("/")) {
 				cwd = candidate;
 			}
@@ -148,13 +185,24 @@ export function extractSentinelCwd(rawStdout: string): {
 export async function syncOpfsToVivari(
 	fs: WebFs,
 	vm: Pick<VivariRuntimeVmLike, "fs">,
+	errors?: string[],
 ): Promise<number> {
 	let copied = 0;
-	await vm.fs.mkdir?.("/workspace", { recursive: true }).catch(() => {});
+	const ensureDir = async (dir: string): Promise<void> => {
+		if (!vm.fs.mkdir) return;
+		try {
+			await vm.fs.mkdir(dir, { recursive: true });
+		} catch (err) {
+			if (!isBenignMkdirError(err)) {
+				errors?.push(`[vivari-sync] mkdir ${dir} failed: ${formatSyncError(err)}`);
+			}
+		}
+	};
+	await ensureDir("/workspace");
 
 	const walkOpfs = async (opfsDir: string, vmDir: string): Promise<void> => {
 		if (copied >= MAX_SYNC_FILES) return;
-		await vm.fs.mkdir?.(vmDir, { recursive: true }).catch(() => {});
+		await ensureDir(vmDir);
 		const entries = (await fs.listEntries?.(opfsDir)) ?? [];
 		for (const name of entries) {
 			if (copied >= MAX_SYNC_FILES) return;
@@ -185,7 +233,7 @@ export async function syncOpfsToVivari(
 
 	for (const mount of VIVARI_MOUNTS) {
 		const opfsRoot = webAdkOpfsPath(mount.hostRelative);
-		await vm.fs.mkdir?.(mount.guest, { recursive: true }).catch(() => {});
+		await ensureDir(mount.guest);
 		if (await fs.exists(opfsRoot)) {
 			await walkOpfs(opfsRoot, mount.guest);
 		}
@@ -196,10 +244,11 @@ export async function syncOpfsToVivari(
 export async function syncVivariToOpfs(
 	vm: Pick<VivariRuntimeVmLike, "fs">,
 	fs: WebFs,
-	options?: { notifyChange?: typeof notifyAxWorkspaceChanged },
+	options?: { notifyChange?: typeof notifyAxWorkspaceChanged; errors?: string[] },
 ): Promise<{ docs: number; vibe: number }> {
 	const counts = { docs: 0, vibe: 0 };
 	const notify = options?.notifyChange ?? notifyAxWorkspaceChanged;
+	const errors = options?.errors;
 	let totalSynced = 0;
 
 	const walkVm = async (
@@ -211,7 +260,10 @@ export async function syncVivariToOpfs(
 		let entries: Array<VivariRuntimeDirEntry | string>;
 		try {
 			entries = await vm.fs.readdir(vmDir, { withFileTypes: true });
-		} catch {
+		} catch (err) {
+			if (!isBenignRemoveError(err)) {
+				errors?.push(`[vivari-sync] readdir ${vmDir} failed: ${formatSyncError(err)}`);
+			}
 			return;
 		}
 		for (const entry of entries) {
@@ -233,8 +285,8 @@ export async function syncVivariToOpfs(
 				await fs.writeBytes(opfsChild, raw);
 				counts[scope] += 1;
 				totalSynced += 1;
-			} catch {
-				// Ignore unreadable entries
+			} catch (err) {
+				errors?.push(`[vivari-sync] sync ${vmChild} failed: ${formatSyncError(err)}`);
 			}
 		}
 	};
@@ -249,7 +301,8 @@ export async function syncVivariToOpfs(
 			try {
 				notify({
 					scope,
-					reason: "vivari-sync",
+					path: opfsRoot,
+					action: "write",
 				});
 			} catch {
 				// Ignore notification errors in non-browser test envs
@@ -380,8 +433,14 @@ export function createBrowserVivariTerminalGuest(
 		},
 
 		async removeFile(path: string) {
-			if (!vm) return;
-			await vm.fs.rm?.(path, { force: true }).catch(() => {});
+			if (!vm || !vm.fs.rm) return;
+			try {
+				await vm.fs.rm(path, { force: true });
+			} catch (err) {
+				if (!isBenignRemoveError(err)) {
+					throw err;
+				}
+			}
 		},
 
 		async spawnNode(file: string) {
@@ -403,10 +462,22 @@ export function createBrowserVivariTerminalGuest(
 			if (!activeVm.spawn) {
 				throw new Error("Vivari VM does not expose spawn()");
 			}
-			await syncOpfsToVivari(fs, activeVm);
+			const syncErrors: string[] = [];
+			await syncOpfsToVivari(fs, activeVm, syncErrors);
 			const targetCwd = options?.cwd || "/workspace";
-			await activeVm.fs.mkdir?.(targetCwd, { recursive: true }).catch(() => {});
-			const wrapped = `${command}\n__vv_ec=$?\nprintf "\\n__VV_CWD__=%s\\n" "$PWD"\nexit $__vv_ec`;
+			if (activeVm.fs.mkdir) {
+				try {
+					await activeVm.fs.mkdir(targetCwd, { recursive: true });
+				} catch (err) {
+					if (!isBenignMkdirError(err)) {
+						syncErrors.push(
+							`[vivari-sync] mkdir ${targetCwd} failed: ${formatSyncError(err)}`,
+						);
+					}
+				}
+			}
+			const sentinelPrefix = createCwdSentinelPrefix();
+			const wrapped = `${command}\n__vv_ec=$?\nprintf "\\n${sentinelPrefix}%s\\n" "$PWD"\nexit $__vv_ec`;
 			const proc = await activeVm.spawn("/bin/sh", ["-c", wrapped], {
 				cwd: targetCwd,
 				env: options?.env,
@@ -417,20 +488,30 @@ export function createBrowserVivariTerminalGuest(
 				if (!options?.onOutput) return;
 				const filtered = chunk
 					.split(/\r?\n/)
-					.filter((line) => !line.startsWith(SENTINEL_PREFIX))
+					.filter((line) => !line.startsWith(sentinelPrefix))
 					.join("\n");
 				if (filtered) options.onOutput(filtered);
 			};
 
-			const [rawStdout, stderr, exitCode] = await Promise.all([
+			const [rawStdout, rawStderr, exitCode] = await Promise.all([
 				readStreamText(proc.stdout, streamOut),
 				readStreamText(proc.stderr, options?.onOutput),
 				proc.exit,
 			]);
-			const { stdout, cwd } = extractSentinelCwd(rawStdout);
+			const { stdout, cwd } = extractSentinelCwd(rawStdout, sentinelPrefix);
 			await syncVivariToOpfs(activeVm, fs, {
 				notifyChange: deps?.notifyChange,
+				errors: syncErrors,
 			});
+			const syncErrText = syncErrors.length > 0 ? `${syncErrors.join("\n")}\n` : "";
+			if (syncErrText && options?.onOutput) {
+				options.onOutput(syncErrText);
+			}
+			const stderr = rawStderr
+				? syncErrText
+					? `${rawStderr}\n${syncErrText}`
+					: rawStderr
+				: syncErrText;
 			return { exitCode, stdout, stderr, cwd: cwd ?? targetCwd };
 		},
 
@@ -439,9 +520,23 @@ export function createBrowserVivariTerminalGuest(
 			if (!activeVm.spawn) {
 				throw new Error("Vivari VM does not expose spawn()");
 			}
-			await syncOpfsToVivari(fs, activeVm);
+			const syncErrors: string[] = [];
+			await syncOpfsToVivari(fs, activeVm, syncErrors);
 			const targetCwd = options?.cwd || "/workspace";
-			await activeVm.fs.mkdir?.(targetCwd, { recursive: true }).catch(() => {});
+			if (activeVm.fs.mkdir) {
+				try {
+					await activeVm.fs.mkdir(targetCwd, { recursive: true });
+				} catch (err) {
+					if (!isBenignMkdirError(err)) {
+						syncErrors.push(
+							`[vivari-sync] mkdir ${targetCwd} failed: ${formatSyncError(err)}`,
+						);
+					}
+				}
+			}
+			if (syncErrors.length > 0 && options?.onOutput) {
+				options.onOutput(`${syncErrors.join("\n")}\n`);
+			}
 			const proc = await activeVm.spawn("/bin/sh", ["-c", command], {
 				cwd: targetCwd,
 				env: options?.env,

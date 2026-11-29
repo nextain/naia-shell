@@ -664,10 +664,17 @@ export async function runVivariGitCommand(
 	}
 
 	if (sub === "checkout") {
-		const createNew = args[1] === "-b";
-		const targetBranch = createNew ? args[2] : args[1];
+		let createNew = false;
+		let force = false;
+		let targetBranch: string | undefined;
+		for (let i = 1; i < args.length; i += 1) {
+			const arg = args[i];
+			if (arg === "-b") createNew = true;
+			else if (arg === "-f" || arg === "--force") force = true;
+			else if (!targetBranch) targetBranch = arg;
+		}
 		if (!targetBranch) {
-			return { output: "Usage: git checkout [-b] <branch>", isError: true };
+			return { output: "Usage: git checkout [-b] [-f|--force] <branch>", isError: true };
 		}
 		if (createNew) {
 			if (targetBranch in commitsFile.refs) {
@@ -684,9 +691,33 @@ export async function runVivariGitCommand(
 		if (!(targetBranch in commitsFile.refs)) {
 			return { output: `error: pathspec '${targetBranch}' did not match any branch`, isError: true };
 		}
+		const currentFiles = await listWorkingFiles(fs, repoOpfs);
+		if (!force) {
+			const dirtyFiles = new Set<string>();
+			for (const [path, entry] of Object.entries(index)) {
+				if (headTree[path] !== entry.content) dirtyFiles.add(path);
+			}
+			for (const [path, content] of currentFiles.entries()) {
+				const stagedEntry = index[path];
+				if (stagedEntry) {
+					if (stagedEntry.content !== content) dirtyFiles.add(path);
+				} else if (path in headTree && headTree[path] !== content) {
+					dirtyFiles.add(path);
+				}
+			}
+			for (const path of Object.keys(headTree)) {
+				if (!currentFiles.has(path)) dirtyFiles.add(path);
+			}
+			if (dirtyFiles.size > 0) {
+				const list = [...dirtyFiles].sort().map((p) => `  ${p}`).join("\n");
+				return {
+					output: `error: Your local changes to the following files would be overwritten by checkout:\n${list}\nPlease commit your changes or use 'git checkout --force ${targetBranch}' to discard them.`,
+					isError: true,
+				};
+			}
+		}
 		const targetSha = commitsFile.refs[targetBranch];
 		const targetTree = targetSha ? (commitsFile.commits[targetSha]?.tree ?? {}) : {};
-		const currentFiles = await listWorkingFiles(fs, repoOpfs);
 		for (const existingPath of currentFiles.keys()) {
 			if (!(existingPath in targetTree)) {
 				await fs.removeFile?.(`${repoOpfs}/${existingPath}`);
