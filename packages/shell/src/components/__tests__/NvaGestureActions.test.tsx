@@ -28,17 +28,34 @@ describe("NvaGestureActions", () => {
 		vi.unstubAllEnvs();
 	});
 
-	it("R21-1 displays the avatar gesture label beside the action names in web mode", () => {
+	it("R21-1 omits the redundant visual caption pill in web mode while keeping the screen-reader legend and localizes bundled gesture labels", async () => {
+		const { setLocale } = await import("../../lib/i18n");
+		await setLocale("en");
 		vi.stubEnv("MODE", "web");
-		registerCameraActions({ getGestureActions: () => [{ key: "wave", label: "Welcome" }] });
+		registerCameraActions({
+			getGestureActions: () => [
+				{ key: "greeting", label: "따뜻한 인사" },
+				{ key: "happy", label: "별빛 응원" },
+				{ key: "custom_spin", label: "특별 회전" },
+			],
+		});
 		useCascadeAvatarStore.getState().setRenderer({} as never);
 		render(<NvaGestureActions />);
 
 		const group = screen.getByRole("group", { name: "Avatar gestures" });
-		const caption = group.querySelector(".nva-gesture-actions__caption");
-		expect(caption).toHaveTextContent("Avatar gestures");
-		expect(caption).toBeVisible();
-		expect(screen.getByRole("button", { name: "Welcome (Alt+1)" })).toBeVisible();
+		expect(group.querySelector(".nva-gesture-actions__caption")).toBeNull();
+		expect(group.querySelector(".nva-gesture-actions__legend")).toHaveTextContent(
+			"Avatar gestures",
+		);
+		expect(
+			screen.getByRole("button", { name: "Warm Greeting (Alt+1)" }),
+		).toBeVisible();
+		expect(
+			screen.getByRole("button", { name: "Starlight Cheer (Alt+2)" }),
+		).toBeVisible();
+		expect(
+			screen.getByRole("button", { name: "특별 회전 (Alt+3)" }),
+		).toBeVisible();
 	});
 
 	it("places accessible action buttons directly beside the chat input", () => {

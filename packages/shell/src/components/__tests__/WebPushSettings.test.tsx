@@ -41,4 +41,27 @@ describe("web push settings", () => {
 		await screen.findByText(/push.example\/sub/);
 		expect(subscribe).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: "example-public-key" });
 	});
+	it("shows browser recovery guidance when notification permission is denied", async () => {
+		vi.stubGlobal("Notification", {
+			permission: "denied",
+			requestPermission: vi.fn().mockResolvedValue("denied"),
+		});
+		vi.stubGlobal("PushManager", class {});
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: Promise.resolve({
+					pushManager: { getSubscription: vi.fn(), subscribe: vi.fn() },
+				}),
+			},
+		});
+		render(<WebPushSettings />);
+		fireEvent.click(screen.getByText("Web notifications (experimental)"));
+		const help = screen.getByTestId("web-push-denied-help");
+		expect(help.textContent).toContain("blocked in your browser");
+		fireEvent.click(screen.getByText("Set up notifications"));
+		await waitFor(() =>
+			expect(screen.getByRole("status").textContent).toContain("not granted"),
+		);
+		expect(screen.getByTestId("web-push-denied-help")).toBeTruthy();
+	});
 });

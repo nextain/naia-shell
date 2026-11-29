@@ -7405,4 +7405,25 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			"/bg/naia-settings/background/bg-a.webp",
 		);
 	});
+
+	it("hides leftover .settings-save-btn buttons in Web mode and renders expandable OSS credits in About", () => {
+		setWebAssetsModeForTests(true);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ provider: "nextain", model: "auto" }),
+		);
+		const { container } = render(<SettingsTab />);
+
+		for (const tab of ["brain", "voice", "general"] as const) {
+			gotoSettingsTab(tab);
+			expect(container.querySelectorAll(".settings-save-btn").length).toBe(0);
+		}
+
+		gotoSettingsTab("about");
+		const ossDetails = screen.getByTestId("settings-about-oss-credits");
+		expect(ossDetails.tagName.toLowerCase()).toBe("details");
+		expect(ossDetails.textContent).toContain("Vivari");
+		expect(ossDetails.textContent).toContain("Herdr");
+		expect(ossDetails.textContent).toContain("xterm.js");
+	});
 });

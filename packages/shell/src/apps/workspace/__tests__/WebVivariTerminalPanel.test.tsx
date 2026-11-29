@@ -267,6 +267,36 @@ describe("WebVivariTerminalPanel", () => {
 			screen.getByTestId("web-vivari-agent-events").textContent,
 		).not.toContain("Main agent turn started");
 	});
+
+	it("uses functional localized UI labels without exposing Vivari/HERDR/vivari-shell chrome and includes doctor quick chip", async () => {
+		const { setLocale } = await import("../../../lib/i18n");
+		await setLocale("ko");
+		upsertVivariSession({
+			id: "exec-2",
+			name: "exec-2",
+			kind: "vivari-shell",
+			status: "running",
+			startedAt: 3000,
+		});
+
+		render(<WebVivariTerminalPanel />);
+		const termTab = screen.getByTestId("web-vivari-terminal-tab");
+		expect(termTab.textContent?.trim()).toBe("터미널");
+		expect(termTab.textContent).not.toMatch(/vivari/i);
+
+		fireEvent.click(termTab);
+		expect(screen.getByRole("button", { name: "doctor" })).toBeTruthy();
+		expect(screen.getByTestId("web-vivari-terminal-output").textContent).not.toMatch(
+			/vivari/i,
+		);
+
+		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
+		const sessionList = screen.getByTestId("web-vivari-session-list");
+		expect(sessionList.textContent).toContain("세션");
+		expect(sessionList.textContent).not.toMatch(/herdr/i);
+		expect(sessionList.textContent).not.toMatch(/vivari-shell/i);
+		expect(sessionList.textContent).toContain("shell");
+	});
 });
 
 describe("WebWorkspace mounts WebVivariTerminalPanel", () => {

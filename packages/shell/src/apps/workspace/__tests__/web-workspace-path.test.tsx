@@ -59,7 +59,7 @@ describe("web workspace path", () => {
 							abort: async () => {},
 						}),
 						move: async (destination: unknown, nextName: string) => {
-							expect(destination).toBe(work);
+							expect(destination).toBe(projects);
 							files.set(nextName, contents.get(name)!);
 							contents.delete(name);
 						},
@@ -71,12 +71,14 @@ describe("web workspace path", () => {
 			};
 			return directory;
 		}
-		const work = mockDirectory("work", files);
+		const projects = mockDirectory("projects", files);
+		const work = mockDirectory("work", new Map());
 		const staging = mockDirectory("naia-workspace-import-staging", temporary);
 		const workspace = {
-			getDirectoryHandle: async () => work,
+			getDirectoryHandle: async (name: string) =>
+				name === "work" ? work : projects,
 			async *values() {
-				yield work;
+				yield projects;
 			},
 		};
 		vi.stubGlobal("navigator", {
@@ -95,7 +97,7 @@ describe("web workspace path", () => {
 		};
 	}
 
-	it("stores the imported file under the displayed work folder and preserves a same-name file", async () => {
+	it("auto-selects projects/ as the default import root, removes standalone choose-folder/write-note buttons, and preserves a same-name file", async () => {
 		await setLocale("ko");
 		const original = new File(["original"], "회의.txt");
 		const incoming = new File(["new"], "회의.txt");
@@ -103,70 +105,30 @@ describe("web workspace path", () => {
 		installImportStorage(files);
 		const { container } = render(<WebWorkspace />);
 
-		const choose = screen.getByRole("button", { name: "작업 폴더 선택" });
+		expect(screen.queryByRole("button", { name: "작업 폴더 선택" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "다음 단계 쓰기" })).toBeNull();
+		expect(
+			await screen.findByTestId("web-workspace-import-destination"),
+		).toHaveTextContent("저장 위치 projects");
 		const upload = screen.getByRole("button", { name: "파일 가져오기" });
-		expect(upload).toBeDisabled();
-		await waitFor(() => expect(choose).toBeEnabled());
-		fireEvent.click(choose);
-		expect(await screen.findByTestId("web-workspace-import-destination")).toHaveTextContent("저장 위치 work");
+		await waitFor(() => expect(upload).toBeEnabled());
 		fireEvent.click(upload);
 		fireEvent.change(container.querySelector('input[type="file"]')!, {
 			target: { files: [incoming] },
 		});
 		expect(await screen.findByRole("button", { name: /회의 \(2\)\.txt/ })).toBeVisible();
-		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의.txt")).toBe(original);
-		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의 (2).txt")).toBe(incoming);
+		expect(await getWebWorkspaceFile("opfs://naia-adk/projects/회의.txt")).toBe(original);
+		expect(await getWebWorkspaceFile("opfs://naia-adk/projects/회의 (2).txt")).toBe(incoming);
 	});
 
-	it("saves a typed next step in the selected work folder and preserves present files after a retry", async () => {
-		await setLocale("en");
-		const before = new File(["Previous step"], "STEP-MEMO.md");
-		const first = new File(["An earlier next step"], "NEXT-STEP.md");
-		const files = new Map([[before.name, before], [first.name, first]]);
-		const storage = installImportStorage(files);
-		render(<WebWorkspace />);
-
-		const writeNote = screen.getByRole("button", { name: "Write next step" });
-		expect(writeNote).toBeDisabled();
-		const choose = screen.getByRole("button", { name: "Choose work folder" });
-		await waitFor(() => expect(choose).toBeEnabled());
-		fireEvent.click(choose);
-		await waitFor(() => expect(writeNote).toBeEnabled());
-
-		fireEvent.click(writeNote);
-		const draft = screen.getByRole("textbox", { name: "Note text" });
-		const save = screen.getByRole("button", { name: "Save note" });
-		expect(save).toBeDisabled();
-		fireEvent.change(draft, { target: { value: "Unsaved draft" } });
-		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-		expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
-		expect([...files.values()]).toEqual([before, first]);
-
-		fireEvent.click(writeNote);
-		const nextStep = "다음 단계: 점검표 작성\nNext step: write the checklist";
-		fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), {
-			target: { value: nextStep },
-		});
-		storage.failWrite();
-		fireEvent.click(screen.getByRole("button", { name: "Save note" }));
-		expect(await screen.findByRole("alert")).toHaveTextContent("not enough browser storage");
-		expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(nextStep);
-		expect([...files.values()]).toEqual([before, first]);
-
-		storage.allowWrite();
-		fireEvent.click(screen.getByRole("button", { name: "Save note" }));
-		expect(await screen.findByText("Saved in this browser at work/NEXT-STEP (2).md.")).toBeVisible();
-		expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
-		expect(files.get(before.name)).toBe(before);
-		expect(files.get(first.name)).toBe(first);
-		const saved = await getWebWorkspaceFile("opfs://naia-adk/work/NEXT-STEP (2).md");
-		const reader = new FileReader();
-		const text = new Promise((resolve, reject) => {
-			reader.onload = () => resolve(reader.result);
-			reader.onerror = () => reject(reader.error);
-		});
-		reader.readAsText(saved);
-		await expect(text).resolves.toBe(nextStep);
+	it("keeps legacy work/ import directory compatibility alongside projects/", async () => {
+		const { isWebWorkspaceImportDirectory, WEB_WORKSPACE_IMPORT_ROOT } =
+			await import("../../../lib/web-runtime/web-workspace-files");
+		expect(WEB_WORKSPACE_IMPORT_ROOT).toBe("opfs://naia-adk/projects");
+		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/projects")).toBe(true);
+		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/projects/demo")).toBe(true);
+		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/work")).toBe(true);
+		expect(isWebWorkspaceImportDirectory("opfs://naia-adk/work/docs")).toBe(true);
 	});
 
 	it("keeps existing data after a failed work-folder write and blocks other destinations", async () => {
@@ -183,8 +145,8 @@ describe("web workspace path", () => {
 		const storage = installImportStorage(files, stagedFiles);
 		const target = await openWebWorkspaceImportRoot();
 		const incoming = new File(["new"], "memo.txt");
-		expect(isVisibleWebWorkspaceEntry(userFile.name, "opfs://naia-adk/work")).toBe(true);
-		expect(await getWebWorkspaceFile(`opfs://naia-adk/work/${userFile.name}`)).toBe(userFile);
+		expect(isVisibleWebWorkspaceEntry(userFile.name, "opfs://naia-adk/projects")).toBe(true);
+		expect(await getWebWorkspaceFile(`opfs://naia-adk/projects/${userFile.name}`)).toBe(userFile);
 		await expect(
 			importWebWorkspaceFile({ ...target, path: "opfs://naia-adk/naia-settings" }, incoming),
 		).rejects.toMatchObject({ name: "InvalidCharacterError" });
@@ -467,15 +429,15 @@ describe("web workspace path", () => {
 			};
 			return directory;
 		}
-		const work = mockDirWithoutMove("work", files);
+		const projects = mockDirWithoutMove("projects", files);
 		const staging = mockDirWithoutMove(
 			"naia-workspace-import-staging",
 			stagingFiles,
 		);
 		const workspace = {
-			getDirectoryHandle: async () => work,
+			getDirectoryHandle: async () => projects,
 			async *values() {
-				yield work;
+				yield projects;
 			},
 		};
 		vi.stubGlobal("navigator", {
@@ -493,13 +455,11 @@ describe("web workspace path", () => {
 			type: "application/zip",
 		});
 		const { container } = render(<WebWorkspace />);
-		const choose = screen.getByRole("button", { name: "작업 폴더 선택" });
-		const upload = screen.getByRole("button", { name: "파일 가져오기" });
-		await waitFor(() => expect(choose).toBeEnabled());
-		fireEvent.click(choose);
 		expect(
 			await screen.findByTestId("web-workspace-import-destination"),
-		).toHaveTextContent("저장 위치 work");
+		).toHaveTextContent("저장 위치 projects");
+		const upload = screen.getByRole("button", { name: "파일 가져오기" });
+		await waitFor(() => expect(upload).toBeEnabled());
 		fireEvent.click(upload);
 		fireEvent.change(container.querySelector('input[type="file"]')!, {
 			target: { files: [nvaIncoming] },
@@ -510,7 +470,7 @@ describe("web workspace path", () => {
 		});
 		expect(uploadedRow).toBeVisible();
 		expect(stagingFiles.size).toBe(0);
-		expect(await getWebWorkspaceFile("opfs://naia-adk/work/내 아바타.nva")).toBe(
+		expect(await getWebWorkspaceFile("opfs://naia-adk/projects/내 아바타.nva")).toBe(
 			nvaIncoming,
 		);
 

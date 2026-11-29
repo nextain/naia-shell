@@ -599,4 +599,34 @@ describe("vivari guest code executor", () => {
 		]);
 		resetVivariSessionMonitorForTests();
 	});
+
+	it("supports doctor health check without mutating files and doctor --fix restoring core ADK entries while preserving projects/", async () => {
+		const { runVivariTerminalCommand } = await import("../vivari-codex-engine");
+		const fs = createMemoryWebFs();
+		await fs.writeBytes("naia-adk/projects/keep.txt", "user-data");
+
+		const helpRes = await runVivariTerminalCommand("help", { fs });
+		expect(helpRes.output).toContain("doctor");
+
+		const checkRes = await runVivariTerminalCommand("doctor", { fs });
+		expect(checkRes.isError).toBeFalsy();
+		expect(checkRes.output).toContain("[MISSING] AGENTS.md");
+		expect(checkRes.output).toContain("[MISSING] adk.json");
+		expect(checkRes.output).toContain("[OK] projects/");
+		expect(await fs.exists("naia-adk/AGENTS.md")).toBe(false);
+
+		const fixRes = await runVivariTerminalCommand("doctor --fix", {
+			fs,
+			provisionAdk: async ({ fs: targetFs }) => {
+				await targetFs.writeBytes("naia-adk/AGENTS.md", "# AGENTS");
+				await targetFs.writeBytes("naia-adk/adk.json", "{}");
+				return { ok: true, written: ["AGENTS.md", "adk.json"] };
+			},
+		});
+		expect(fixRes.isError).toBeFalsy();
+		expect(fixRes.output).toContain("[OK] AGENTS.md");
+		expect(fixRes.output).toContain("[OK] adk.json");
+		expect(fixRes.output).toContain("[OK] projects/");
+		expect(await fs.readText("naia-adk/projects/keep.txt")).toBe("user-data");
+	});
 });

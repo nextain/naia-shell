@@ -284,6 +284,7 @@ describe("AiControlBar proactive cost control", () => {
 		const aiBtn = screen.getByTestId("ai-bar-interference-btn");
 		const ttsBtn = screen.getByTestId("ai-bar-tts-btn");
 		const broadcastBtn = screen.getByTestId("ai-bar-broadcast-btn");
+		expect(broadcastBtn.querySelector("#broadcast-control-tooltip")).not.toBeNull();
 
 		expect(aiBtn).toHaveClass("bgm-ai-toggle--icon");
 		expect(ttsBtn).toHaveClass("bgm-ai-toggle--icon");
@@ -359,7 +360,7 @@ describe("AiControlBar proactive cost control", () => {
 		expect(broadcastBtn).toHaveAttribute("aria-pressed", "true");
 
 		act(() => setBroadcastBridgeSnapshot({ state: "disconnected" }));
-		expect(broadcastBtn.textContent?.trim()).toBe("");
+		expect(broadcastBtn.querySelector(".bgm-ai-toggle__elapsed")).toBeNull();
 		expect(broadcastBtn).toHaveAttribute(
 			"aria-label",
 			"Broadcast · Disconnected",
@@ -376,6 +377,20 @@ describe("AiControlBar proactive cost control", () => {
 				hasStreamKey: false,
 			}),
 		);
+	});
+
+	it("hides desktop-only Broadcast button in standard Web mode (non-kiosk)", async () => {
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		try {
+			mockLoadConfigWithSecrets.mockResolvedValue(baseConfig);
+			render(<AiControlBar />);
+			expect(screen.queryByTestId("ai-bar-broadcast-btn")).toBeNull();
+			expect(screen.getByTestId("ai-bar-interference-btn")).toBeInTheDocument();
+			expect(screen.getByTestId("ai-bar-tts-btn")).toBeInTheDocument();
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("FR-WEB-KIOSK-FIX7B.7 hides Broadcast in kiosk demo mode while keeping AI interference, proactive, TTS and layout orientation toggle visible", async () => {
