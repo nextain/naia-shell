@@ -1334,6 +1334,14 @@ export function ChatArea({
 		}
 
 		currentRequestId.current = null;
+		if (
+			!useChatStore.getState().isStreaming &&
+			!ttsTextSyncRef.current.active &&
+			!ttsPlayingRef.current
+		) {
+			clearVoiceTailTimer();
+			setOutputStage(null);
+		}
 		if (isWebMode() && !isKioskDemo()) {
 			requestWebCreditRefresh();
 		}
@@ -1744,6 +1752,7 @@ export function ChatArea({
 	//         판정은 lib/tts/reveal-guard 가 소유한다. 이제 이 판정이 정하는 것은
 	//         본문 공개가 아니라 "음성 진행 표시를 언제 내리는가" 뿐이다(#571).
 	const TTS_VOICE_TAIL_MS = 8_000;
+	const TTS_VOICE_TAIL_MAX_MS = 24_000;
 	function clearVoiceTailTimer(): void {
 		if (ttsVoiceTailTimerRef.current)
 			clearTimeout(ttsVoiceTailTimerRef.current);
@@ -1866,13 +1875,38 @@ export function ChatArea({
 	function finishStreamingWithVoiceTail(terminal = true): void {
 		const store = useChatStore.getState();
 		const wasStreaming = store.isStreaming;
-		if (wasStreaming) store.finishStreaming();
+		if (wasStreaming) {
+			store.finishStreaming();
+		} else if (store.streamingContent.trim().length > 0) {
+			const stranded = store.streamingContent;
+			useChatStore.setState({
+				streamingContent: "",
+				streamingThinking: "",
+				streamingToolCalls: [],
+				streamingToolBoundaryPending: false,
+			});
+			useChatStore.getState().addMessage({
+				role: "assistant",
+				content: stranded,
+			});
+		}
 		// Usage entries arrive before or alongside the terminal chunk. Commit only
 		// after finishStreaming creates the assistant message so tool-round costs
 		// attach to the final visible reply.
 		commitPendingCost();
 		const sync = ttsTextSyncRef.current;
-		if (!sync.active) return;
+		if (!sync.active) {
+			if (
+				terminal &&
+				!useChatStore.getState().isStreaming &&
+				!ttsPlayingRef.current
+			) {
+				clearVoiceTailTimer();
+				commitStrandedCanonical();
+				setOutputStage(null);
+			}
+			return;
+		}
 		if (terminal) sync.llmFinished = true;
 		// #520 — 대기 중인 문장이 없어도 워밍업 홀드가 열려 있으면 음성은 오는
 		// 중이다. 콜드 엔진에서는 합성이 아직 한 문장도 내놓지 못한 상태가
@@ -1893,22 +1927,40 @@ export function ChatArea({
 	// #520/#571 — 음성이 영영 오지 않아도 진행 표시가 남아 있지 않게 한다.
 	// 판정은 lib/tts/reveal-guard 가 소유한다. 이 타이머가 정하는 것은 표시뿐이며,
 	// 본문은 이 경로와 무관하게 이미 그려져 있다.
-	function armVoiceTailRelease(generation: number): void {
+	function armVoiceTailRelease(
+		generation: number,
+		deadlineMs = Date.now() + TTS_VOICE_TAIL_MAX_MS,
+	): void {
 		clearVoiceTailTimer();
 		ttsVoiceTailTimerRef.current = setTimeout(() => {
 			ttsVoiceTailTimerRef.current = null;
 			const current = ttsTextSyncRef.current;
+			const timedOut =
+				voiceModelPreparingRef.current && Date.now() >= deadlineMs;
 			const decision = decideVoiceTailRelease({
 				active: current.active,
 				armedGeneration: generation,
 				currentGeneration: current.generation,
 				llmFinished: current.llmFinished,
-				warmingHold: voiceModelPreparingRef.current,
+				warmingHold: timedOut ? false : voiceModelPreparingRef.current,
 			});
-			if (decision.action === "stop") return;
-			if (decision.action === "rearm") {
-				armVoiceTailRelease(generation);
+			if (decision.action === "stop") {
+				if (
+					current.generation === generation &&
+					!useChatStore.getState().isStreaming &&
+					!ttsPlayingRef.current
+				) {
+					setOutputStage(null);
+				}
 				return;
+			}
+			if (decision.action === "rearm") {
+				armVoiceTailRelease(generation, deadlineMs);
+				return;
+			}
+			if (timedOut) {
+				voiceModelPreparingRef.current = false;
+				setVoiceModelPreparing(false);
 			}
 			commitStrandedCanonical(); // #513
 			current.active = false;
@@ -4256,6 +4308,21 @@ export function ChatArea({
 
 		switch (chunk.type) {
 			case "text": {
+				if (chunk.reset === true) {
+					thinkingStreamFilterRef.current.reset();
+					gestureTriggerStreamRef.current = new GestureTriggerStream(
+						getCameraActions().getGestureActions(),
+					);
+					gestureActionPlayedRef.current = false;
+					if (ttsTextSyncRef.current.active) {
+						ttsTextSyncRef.current.canonical = "";
+					}
+					sentenceChunkerRef.current?.clear();
+					useChatStore.setState({
+						streamingContent: "",
+						streamingThinking: "",
+					});
+				}
 				const separated = thinkingStreamFilterRef.current.push(chunk.text);
 				if (separated.thinking) {
 					store.appendThinkingChunk(separated.thinking);

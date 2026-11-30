@@ -36,6 +36,7 @@ import {
 } from "./vivari-session-monitor";
 
 const UNAUTHORIZED_ERROR_RE = /\b401\b|unauthorized/i;
+const FINISH_PERSIST_TIMEOUT_MS = 1_500;
 
 function isUnauthorizedErrorChunk(chunk: {
 	error?: unknown;
@@ -76,8 +77,10 @@ export function createAgentBridge(deps: {
 	emit: (event: string, payload: unknown) => void;
 	getFs?: () => WebFs;
 	createRadioDj?: () => WebRadioDj;
+	persistTimeoutMs?: number;
 }): StartableAgentBridge {
 	const resolveFs = deps.getFs ?? getWebFs;
+	const persistTimeoutMs = deps.persistTimeoutMs ?? FINISH_PERSIST_TIMEOUT_MS;
 	let worker: WorkerLike | null = null;
 	let channelPort: MessagePort | null = null;
 	let started = false;
@@ -308,6 +311,9 @@ export function createAgentBridge(deps: {
 					const turn = activeTurns.get(chunk.requestId);
 					if (turn) {
 						if (chunk.type === "text") {
+							if ((chunk as { reset?: unknown }).reset === true) {
+								turn.assistantReply = "";
+							}
 							const delta =
 								typeof chunk.text === "string"
 									? chunk.text
@@ -437,23 +443,45 @@ export function createAgentBridge(deps: {
 							});
 							if (turn.userContent.length > 0 && turn.assistantReply.length > 0) {
 								const now = Math.max(Date.now(), turn.userTimestamp);
-								void appendWebConversationMessages(
-									turn.sessionId,
-									[
-										{
-											role: "user",
-											content: turn.userContent,
-											timestamp: turn.userTimestamp,
-										},
-										{
-											role: "assistant",
-											content: turn.assistantReply,
-											timestamp: now,
-										},
-									],
-									resolveFs(),
-									turn.conversationsDir,
-								)
+								let finishEmitted = false;
+								let persistTimer: ReturnType<typeof setTimeout> | null = null;
+								const emitFinishOnce = () => {
+									if (finishEmitted) return;
+									finishEmitted = true;
+									if (persistTimer !== null) {
+										clearTimeout(persistTimer);
+										persistTimer = null;
+									}
+									deps.emit("agent_response", rawLine);
+								};
+								persistTimer = setTimeout(() => {
+									Logger.warn(
+										"WebAgent",
+										"conversation persistence timed out; emitting finish without blocking",
+										{ requestId: chunk.requestId, timeoutMs: persistTimeoutMs },
+									);
+									emitFinishOnce();
+								}, persistTimeoutMs);
+								void Promise.resolve()
+									.then(() =>
+										appendWebConversationMessages(
+											turn.sessionId,
+											[
+												{
+													role: "user",
+													content: turn.userContent,
+													timestamp: turn.userTimestamp,
+												},
+												{
+													role: "assistant",
+													content: turn.assistantReply,
+													timestamp: now,
+												},
+											],
+											resolveFs(),
+											turn.conversationsDir,
+										),
+									)
 									.catch((err) => {
 										Logger.warn(
 											"WebAgent",
@@ -462,7 +490,7 @@ export function createAgentBridge(deps: {
 										);
 									})
 									.finally(() => {
-										deps.emit("agent_response", rawLine);
+										emitFinishOnce();
 									});
 								return;
 							}

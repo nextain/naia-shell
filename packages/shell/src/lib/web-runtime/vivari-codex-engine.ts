@@ -291,6 +291,8 @@ interface ActiveTurn {
 	userContent: string;
 	userTimestamp: number;
 	assistantReply: string;
+	activeMessageItemId: string | null;
+	pendingRetryReset: boolean;
 	conversationsDir: string;
 	threadId: string | null;
 	turnId: string | null;
@@ -612,11 +614,43 @@ export function createVivariCodexEngine(
 		if (event.method === "item/agentMessage/delta") {
 			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
 			if (typeof params.delta === "string" && params.delta.length > 0) {
-				turn.assistantReply += params.delta;
+				const itemId =
+					typeof params.itemId === "string" && params.itemId.length > 0
+						? params.itemId
+						: null;
+				let deltaText = params.delta;
+				if (
+					itemId &&
+					turn.activeMessageItemId &&
+					itemId !== turn.activeMessageItemId &&
+					turn.assistantReply.length > 0
+				) {
+					if (
+						deltaText.trim().length > 0 &&
+						deltaText.trim() === turn.assistantReply.trim()
+					) {
+						return;
+					}
+					if (
+						!turn.assistantReply.endsWith("\n") &&
+						!deltaText.startsWith("\n")
+					) {
+						deltaText = `\n\n${deltaText}`;
+					}
+				}
+				if (itemId) {
+					turn.activeMessageItemId = itemId;
+				}
+				const reset = turn.pendingRetryReset;
+				if (reset) {
+					turn.pendingRetryReset = false;
+				}
+				turn.assistantReply += deltaText;
 				emitChunk({
 					type: "text",
 					requestId: turn.requestId,
-					text: params.delta,
+					text: deltaText,
+					...(reset ? { reset: true } : {}),
 				});
 			}
 			return;
@@ -708,7 +742,14 @@ export function createVivariCodexEngine(
 			return;
 		}
 		if (event.method === "error") {
-			if (params.willRetry === true) return;
+			if (params.willRetry === true) {
+				if (turn.assistantReply.length > 0) {
+					turn.pendingRetryReset = true;
+				}
+				turn.assistantReply = "";
+				turn.activeMessageItemId = null;
+				return;
+			}
 			const error = params.error as { message?: string } | undefined;
 			const settled = settleActive("failed");
 			if (!settled) return;
@@ -1027,6 +1068,8 @@ export function createVivariCodexEngine(
 			userContent: text,
 			userTimestamp: startedAt,
 			assistantReply: "",
+			activeMessageItemId: null,
+			pendingRetryReset: false,
 			conversationsDir: (
 				deps.resolveConversationsDir ?? resolveWebConversationsDir
 			)(),
