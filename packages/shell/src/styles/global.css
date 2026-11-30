@@ -9034,6 +9034,47 @@ body.resizing-row {
 	color: #ff6b8a;
 }
 
+.settings-about__oss {
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px solid var(--espresso-medium);
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	color: var(--cream-dim);
+}
+
+.settings-about__oss > summary {
+	cursor: pointer;
+	font-weight: 600;
+	color: var(--cream);
+	user-select: none;
+}
+
+.settings-about__oss-intro {
+	margin: 8px 0 6px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	color: var(--cream-dim);
+	line-height: 1.5;
+}
+
+.settings-about__oss-list {
+	list-style: disc;
+	list-style-position: outside;
+	padding-left: 1.25rem;
+	margin: 4px 0 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.settings-about__oss-list li {
+	line-height: 1.5;
+	color: var(--cream-dim);
+}
+
+.settings-about__oss-list li strong {
+	color: var(--cream);
+}
+
 /* Onboarding welcome step */
 .onboarding-welcome {
 	padding: 4px 0;
