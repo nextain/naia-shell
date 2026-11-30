@@ -1,4 +1,5 @@
 import { AX_TOOL_NAMES } from "../../apps/ax-dashboard/ax-tool-specs";
+import { APPSTORE_TOOL_NAMES } from "./web-appstore-tools";
 import { VIVARI_DEVELOPER_INSTRUCTIONS } from "./vivari-codex-engine";
 import { type WebFs, getWebFs } from "./web-fs";
 
@@ -176,6 +177,7 @@ export async function buildVivariCodexDeveloperInstructions(
 			'- Web Search: {"operation":"web_search","query":"...","limit":5} searches the web via the gateway and returns structured {results, source}.',
 			'- Skills: {"operation":"skill_list"} | {"operation":"skill_read","name":"<skill-name>"} (also accepts path "AGENTS.md", "rules/<file>.md", ".agents/context/skills-index.yaml", or ".agents/skills/<name>/SKILL.md").',
 			`- AX Dashboard tools: {"operation":"ax_tool","tool":"<name>","args":{...}} where tool is one of: ${AX_TOOL_NAMES.join(", ")}.`,
+			`- Naia App Store tools: {"operation":"appstore_tool","tool":"<name>","args":{...}} where tool is one of: ${APPSTORE_TOOL_NAMES.join(", ")}. When the user asks about the Naia App Store ("앱스토어는 뭐야?", "설치된 앱 뭐 있어?", "어떤 앱이 있어?"), ALWAYS call skill_appstore_list to query the live catalog and installed status.`,
 			'- Memory: {"operation":"memory_list"} | {"operation":"memory_search","query":"...","limit":10} | {"operation":"memory_save","content":"...","category":"general"} | {"operation":"memory_delete","id":"..."}.',
 			'- Knowledge Base: {"operation":"kb_sources"} | {"operation":"kb_search","query":"...","scope":"workspace","limit":8} | {"operation":"kb_compile","scope":"workspace"}.',
 			"",

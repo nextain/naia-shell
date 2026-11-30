@@ -1,6 +1,12 @@
 import { AX_TOOL_NAMES, executeAxTool } from "../../apps/ax-dashboard/ax-tools";
 import { LAB_GATEWAY_URL } from "../config";
 import {
+	APPSTORE_TOOL_NAMES,
+	APPSTORE_WRITE_TOOL_NAMES,
+	type AppStoreToolDeps,
+	executeAppStoreTool,
+} from "./web-appstore-tools";
+import {
 	type AdkSkillDocument,
 	type AdkSkillSummary,
 	listAdkSkills,
@@ -35,6 +41,7 @@ const WORKSPACE_REQUEST = "guest/workspace";
 export const VIVARI_WORKSPACE_WRITE_TOOL = "vivari_workspace_write";
 
 const AX_TOOL_NAME_SET = new Set<string>(AX_TOOL_NAMES);
+const APPSTORE_TOOL_NAME_SET = new Set<string>(APPSTORE_TOOL_NAMES);
 const AX_WRITE_TOOLS = new Set<string>([
 	"skill_ax_doc_write",
 	"skill_ax_doc_delete",
@@ -64,6 +71,7 @@ interface WorkspaceDeps {
 	signal?: AbortSignal;
 	fetch?: typeof fetch;
 	webSearchUrl?: string;
+	appStoreDeps?: AppStoreToolDeps;
 }
 
 export interface WorkspaceSystemInfoResult {
@@ -236,6 +244,32 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 					return { output: res.output, isError: Boolean(res.isError) };
 				}
 				const res = await executeAxTool(tool, toolArgs, { fs });
+				return { output: res.output, isError: Boolean(res.isError) };
+			}
+			case "appstore_tool": {
+				const tool = rec.tool;
+				if (typeof tool !== "string" || !APPSTORE_TOOL_NAME_SET.has(tool)) {
+					throw new Error(INVALID_REQUEST);
+				}
+				const rawArgs = rec.args;
+				if (
+					rawArgs !== undefined &&
+					(typeof rawArgs !== "object" ||
+						rawArgs === null ||
+						Array.isArray(rawArgs))
+				) {
+					throw new Error(INVALID_REQUEST);
+				}
+				const toolArgs = (rawArgs as Record<string, unknown> | undefined) ?? {};
+				if (APPSTORE_WRITE_TOOL_NAMES.has(tool)) {
+					const res = await runApprovedWrite(
+						{ scope: "appstore", path: tool },
+						{ content: JSON.stringify(toolArgs) },
+						() => executeAppStoreTool(tool, toolArgs, deps.appStoreDeps),
+					);
+					return { output: res.output, isError: Boolean(res.isError) };
+				}
+				const res = await executeAppStoreTool(tool, toolArgs, deps.appStoreDeps);
 				return { output: res.output, isError: Boolean(res.isError) };
 			}
 			case "memory_list":

@@ -75,26 +75,28 @@ describe("CharCardApp UI", () => {
 		expect(screen.getByText("백하진")).toBeInTheDocument();
 		expect(screen.getByText("서윤하")).toBeInTheDocument();
 
-		// Selecting V3 JSON sample card (백하진) renders initial-letter avatar fallback
+		// Selecting V3 JSON sample card (백하진) renders 2D portrait image avatar
 		fireEvent.click(
 			screen.getByTestId("charcard-item-sample:clockwork-tinker-json-v3"),
 		);
 		expect(screen.getByTestId("charcard-detail-name")).toHaveTextContent(
 			"백하진",
 		);
-		expect(screen.getByTestId("charcard-avatar-letter")).toHaveTextContent(
-			"백",
+		expect(screen.getByTestId("charcard-avatar-img")).toHaveAttribute(
+			"alt",
+			"백하진",
 		);
 
-		// Selecting V2 JSON sample card (서윤하) renders initial-letter avatar fallback
+		// Selecting V2 JSON sample card (서윤하) renders 2D portrait image avatar
 		fireEvent.click(
 			screen.getByTestId("charcard-item-sample:starlight-archivist-v2"),
 		);
 		expect(screen.getByTestId("charcard-detail-name")).toHaveTextContent(
 			"서윤하",
 		);
-		expect(screen.getByTestId("charcard-avatar-letter")).toHaveTextContent(
-			"서",
+		expect(screen.getByTestId("charcard-avatar-img")).toHaveAttribute(
+			"alt",
+			"서윤하",
 		);
 
 		// Import a new JSON card
