@@ -138,14 +138,22 @@ function setNaiaPathDragData(
 }
 
 export function normalizeKioskWorkspaceFilePath(rawPath: string): string {
-	const trimmed = rawPath.trim().replace(/^\/+/, "");
-	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
-		return trimmed;
+	let rel = rawPath.trim().replace(/^(?:\.\/|\/+)/, "");
+	if (rel.startsWith(`${WEB_ADK_PATH}/`)) {
+		rel = rel.slice(`${WEB_ADK_PATH}/`.length);
+	} else if (rel.startsWith("naia-adk/")) {
+		rel = rel.slice("naia-adk/".length);
 	}
-	if (trimmed.startsWith("naia-adk/")) {
-		return `${WEB_ADK_PATH}/${trimmed.slice("naia-adk/".length)}`;
+	if (rel.startsWith("workspace/")) {
+		rel = rel.slice("workspace/".length);
 	}
-	return `${WEB_ADK_PATH}/${trimmed}`;
+	if (rel.startsWith("naia-adk/")) {
+		rel = rel.slice("naia-adk/".length);
+	}
+	if (rel.startsWith("vibe/") || rel.startsWith("docs/")) {
+		rel = `work/${rel}`;
+	}
+	return `${WEB_ADK_PATH}/${rel}`;
 }
 
 export function openWebWorkspaceFile(rawPath: string): void {

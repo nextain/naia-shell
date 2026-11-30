@@ -20,6 +20,20 @@ const HTML_FILE_RE = /\.html?$/i;
 const INLINE_WORKSPACE_PREFIXES = ["work/", "projects/", "ax/"] as const;
 const INLINE_FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
 
+function normalizeWorkAliasPrefix(path: string): string {
+	let normalized = path;
+	if (normalized.startsWith("workspace/")) {
+		normalized = normalized.slice("workspace/".length);
+	}
+	if (normalized.startsWith("naia-adk/")) {
+		normalized = normalized.slice("naia-adk/".length);
+	}
+	if (normalized.startsWith("vibe/") || normalized.startsWith("docs/")) {
+		return `work/${normalized}`;
+	}
+	return normalized;
+}
+
 export function extractWebWorkspacePathFromInlineCode(
 	rawText: string,
 ): string | null {
@@ -29,13 +43,9 @@ export function extractWebWorkspacePathFromInlineCode(
 	const trimmed = rawText.trim();
 	if (!trimmed) return null;
 
-	let normalized = trimmed.replace(/^(?:\.\/|\/+)/, "");
-	if (normalized.startsWith("workspace/")) {
-		normalized = normalized.slice("workspace/".length);
-	}
-	if (normalized.startsWith("naia-adk/")) {
-		normalized = normalized.slice("naia-adk/".length);
-	}
+	const normalized = normalizeWorkAliasPrefix(
+		trimmed.replace(/^(?:\.\/|\/+)/, ""),
+	);
 	if (
 		!INLINE_WORKSPACE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
 	) {
@@ -67,7 +77,9 @@ function normalizeSafeWorkPath(rawPathname: string): string | null {
 		return null;
 	}
 	if (decoded.includes("\\") || decoded.includes("\0")) return null;
-	const stripped = decoded.replace(/^\/+/, "");
+	const stripped = normalizeWorkAliasPrefix(
+		decoded.replace(/^(?:\.\/|\/+)/, ""),
+	);
 	if (!stripped.startsWith("work/")) return null;
 	const segments = stripped.split("/");
 	if (segments.length < 2) return null;
@@ -85,10 +97,8 @@ export function extractWebWorkspacePathFromHref(
 	if (!trimmed) return null;
 
 	const withoutHashOrQuery = trimmed.split(/[?#]/, 1)[0] ?? "";
-	if (
-		withoutHashOrQuery.startsWith("/work/") ||
-		withoutHashOrQuery.startsWith("work/")
-	) {
+	if (!/^https?:\/\//i.test(trimmed)) {
+		if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
 		return normalizeSafeWorkPath(withoutHashOrQuery);
 	}
 
