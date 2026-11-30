@@ -52,11 +52,17 @@ export const MODEL_FACING_TOOL_KEEP_LIST = [
 	"skill_ax_schedule_list",
 	"skill_ax_schedule_upsert",
 	"skill_ax_schedule_complete",
+	"skill_ax_schedule_delete",
 	"skill_ax_doc_list",
 	"skill_ax_doc_read",
 	"skill_ax_doc_write",
+	"skill_ax_doc_delete",
 	"skill_ax_hwp_read",
 	"skill_ax_hwpx_fill",
+	"skill_ax_xlsx_read",
+	"skill_ax_xlsx_write",
+	"skill_ax_pptx_read",
+	"skill_ax_pptx_write",
 	"delegate_agent",
 ] as const;
 

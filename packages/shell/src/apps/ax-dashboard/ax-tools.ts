@@ -19,6 +19,8 @@ import {
 	type AxScheduleRepeat,
 	type AxScheduleStatus,
 	completeScheduleItem,
+	deleteAxDoc,
+	deleteScheduleItem,
 	listAxFiles,
 	listScheduleItems,
 	notifyAxWorkspaceChanged,
@@ -132,6 +134,21 @@ export async function executeAxTool(
 						isError: true,
 					};
 				}
+				const rawRepeat =
+					args.repeat !== undefined ? args.repeat : args.recurrence;
+				const repeat: AxScheduleRepeat | undefined =
+					rawRepeat === "none" ||
+					rawRepeat === "daily" ||
+					rawRepeat === "weekly" ||
+					rawRepeat === "monthly"
+						? rawRepeat
+						: undefined;
+				const weekdays = Array.isArray(args.weekdays)
+					? args.weekdays.filter(
+							(v): v is number =>
+								typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 6,
+						)
+					: undefined;
 				const item = await upsertScheduleItem(
 					{
 						id: typeof args.id === "string" ? args.id : undefined,
@@ -151,12 +168,8 @@ export async function executeAxTool(
 							args.status === "done"
 								? (args.status as AxScheduleStatus)
 								: undefined,
-						repeat:
-							args.repeat === "none" ||
-							args.repeat === "daily" ||
-							args.repeat === "weekly"
-								? (args.repeat as AxScheduleRepeat)
-								: undefined,
+						repeat,
+						weekdays,
 						reminderMinutesBefore:
 							typeof args.reminderMinutesBefore === "number"
 								? args.reminderMinutesBefore
@@ -188,6 +201,14 @@ export async function executeAxTool(
 				);
 				return { output: JSON.stringify({ ok: true, item }, null, 2) };
 			}
+			case "skill_ax_schedule_delete": {
+				if (typeof args.id !== "string" || !args.id.trim()) {
+					return { output: "Error: id is required", isError: true };
+				}
+				const id = args.id.trim();
+				const deleted = await deleteScheduleItem(id, fs, now);
+				return { output: JSON.stringify({ ok: true, id, deleted }, null, 2) };
+			}
 			case "skill_ax_doc_list": {
 				const scope: AxFileScope | "all" =
 					args.scope === "docs" || args.scope === "vibe" ? args.scope : "all";
@@ -216,6 +237,26 @@ export async function executeAxTool(
 				}
 				const result = await writeAxDoc(args.path, args.content, fs);
 				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
+			}
+			case "skill_ax_doc_delete": {
+				if (typeof args.path !== "string" || !args.path.trim()) {
+					return { output: "Error: path is required", isError: true };
+				}
+				const safePath = validateAxRelativePath(args.path, {
+					allowedPrefixes: [AX_WORK_DIR],
+				});
+				const activeFs = fs ?? getWebFs();
+				const existed = await activeFs.exists(webAdkOpfsPath(safePath));
+				if (existed) {
+					await deleteAxDoc(safePath, activeFs);
+				}
+				return {
+					output: JSON.stringify(
+						{ ok: true, path: safePath, deleted: existed },
+						null,
+						2,
+					),
+				};
 			}
 			case "skill_ax_hwp_read": {
 				if (typeof args.path !== "string" || !args.path.trim()) {

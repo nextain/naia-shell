@@ -19,6 +19,8 @@ declare module "@naia-adk/dashboard/embed" {
 		end: string;
 		allDay: boolean;
 		memo: string;
+		repeat?: "none" | "daily" | "weekly" | "monthly";
+		weekdays?: number[];
 		beforeMinutes?: number;
 		docPath?: string;
 	}
