@@ -93,7 +93,7 @@ import {
 	evictWebLlmModelCache,
 	formatWebLlmModelLabel,
 	isWebLlmModelId,
-	readCachedWebLlmModel,
+	resolvePreviousWebLlmModel,
 	writeCachedWebLlmModel,
 	type WebLlmModelId,
 } from "../lib/web-runtime/webllm-model";
@@ -3987,14 +3987,37 @@ export function SettingsTab() {
 		const pending = pendingWebModelSwitch;
 		if (!pending || evictingWebModel) return;
 		setEvictingWebModel(true);
+		const storage = typeof localStorage !== "undefined" ? localStorage : null;
 		try {
-			await evictWebLlmModelCache(pending.from);
-			const storage = typeof localStorage !== "undefined" ? localStorage : null;
-			writeCachedWebLlmModel(storage, pending.to);
+			const evictResult = await evictWebLlmModelCache(pending.from);
+			const evictIncomplete =
+				!evictResult.deletedViaWebLlm && evictResult.deletedCacheEntries === 0;
+			if (evictIncomplete) {
+				Logger.warn("SettingsTab", "WebLLM cache eviction removed 0 entries", {
+					from: pending.from,
+					to: pending.to,
+					errors: evictResult.errors,
+				});
+			}
 			setPendingWebModelSwitch(null);
-			setModel(pending.to);
-			setThinkingLevel(resolveThinkingLevel(pending.nextSel));
 			await applyWebMainModel(pending.nextSel, pending.to);
+			if (loadConfig()?.model === pending.to) {
+				writeCachedWebLlmModel(storage, pending.to);
+				setModel(pending.to);
+				setThinkingLevel(resolveThinkingLevel(pending.nextSel));
+			}
+			if (evictIncomplete) {
+				setError(t("settings.saveFailed"));
+			}
+		} catch (error) {
+			Logger.warn("SettingsTab", "WebLLM model switch failed", {
+				from: pending.from,
+				to: pending.to,
+				error: String(error),
+			});
+			writeCachedWebLlmModel(storage, pending.from);
+			setPendingWebModelSwitch(null);
+			setError(t("settings.saveFailed"));
 		} finally {
 			setEvictingWebModel(false);
 		}
@@ -7404,16 +7427,10 @@ export function SettingsTab() {
 									}
 									if (isWebMode() && provider === "webllm" && isWebLlmModelId(nextModel)) {
 										const storage = typeof localStorage !== "undefined" ? localStorage : null;
-										let savedPref: string | null = null;
-										try {
-											savedPref = storage?.getItem(WEB_LLM_MODEL_PREF_KEY) ?? null;
-										} catch {
-											savedPref = null;
-										}
-										const previousWebModel =
-											readCachedWebLlmModel(storage) ??
-											(isWebLlmModelId(activeBrainModel) ? activeBrainModel : null) ??
-											(isWebLlmModelId(savedPref) ? savedPref : null);
+										const previousWebModel = resolvePreviousWebLlmModel(
+											storage,
+											activeBrainModel,
+										);
 										if (previousWebModel && previousWebModel !== nextModel) {
 											const persistedConfig = loadConfig();
 											const legacySelection = applyModelSelectionToConfig(

@@ -10,10 +10,26 @@ export const WEB_LLM_MODEL_IDS = [
 
 export type WebLlmModelId = (typeof WEB_LLM_MODEL_IDS)[number];
 
+export const LEGACY_WEB_LLM_MODEL_IDS = [
+	"Qwen3-4B-q4f16_1-MLC",
+	"Qwen3-4B-q4f32_1-MLC",
+] as const;
+
+export type LegacyWebLlmModelId = (typeof LEGACY_WEB_LLM_MODEL_IDS)[number];
+
 export function isWebLlmModelId(value: unknown): value is WebLlmModelId {
 	return (
 		typeof value === "string" &&
 		(WEB_LLM_MODEL_IDS as readonly string[]).includes(value)
+	);
+}
+
+export function isLegacyWebLlmModelId(
+	value: unknown,
+): value is LegacyWebLlmModelId {
+	return (
+		typeof value === "string" &&
+		(LEGACY_WEB_LLM_MODEL_IDS as readonly string[]).includes(value)
 	);
 }
 
@@ -63,6 +79,32 @@ export function readCachedWebLlmModel(
 	}
 }
 
+export function resolvePreviousWebLlmModel(
+	storage: { getItem(key: string): string | null } | null,
+	activeModel?: string | null,
+): string | null {
+	const cached = readCachedWebLlmModel(storage);
+	if (cached) return cached;
+	let savedPref: string | null = null;
+	if (storage) {
+		try {
+			savedPref = storage.getItem(WEB_LLM_MODEL_PREF_KEY);
+		} catch {
+			savedPref = null;
+		}
+	}
+	if (isLegacyWebLlmModelId(savedPref)) {
+		return savedPref;
+	}
+	if (isWebLlmModelId(activeModel) || isLegacyWebLlmModelId(activeModel)) {
+		return activeModel;
+	}
+	if (isWebLlmModelId(savedPref)) {
+		return savedPref;
+	}
+	return null;
+}
+
 export function writeCachedWebLlmModel(
 	storage: { setItem(key: string, value: string): void } | null,
 	modelId: string,
@@ -100,6 +142,7 @@ export interface EvictWebLlmCacheDeps {
 export interface EvictWebLlmCacheResult {
 	deletedViaWebLlm: boolean;
 	deletedCacheEntries: number;
+	errors?: string[];
 }
 
 /**
@@ -112,6 +155,7 @@ export async function evictWebLlmModelCache(
 ): Promise<EvictWebLlmCacheResult> {
 	let deletedViaWebLlm = false;
 	let deletedCacheEntries = 0;
+	const errors: string[] = [];
 
 	if (!modelId) {
 		return { deletedViaWebLlm, deletedCacheEntries };
@@ -128,7 +172,8 @@ export async function evictWebLlmModelCache(
 				deletedViaWebLlm = true;
 			}
 		}
-	} catch {
+	} catch (err) {
+		errors.push(err instanceof Error ? err.message : String(err));
 		// Continue to direct Cache Storage cleanup if web-llm cache helper throws
 		// (e.g. legacy model ID no longer in prebuiltAppConfig or unavailable IDB).
 	}
@@ -160,7 +205,8 @@ export async function evictWebLlmModelCache(
 					}
 				}
 			}
-		} catch {
+		} catch (err) {
+			errors.push(err instanceof Error ? err.message : String(err));
 			// Ignore Cache Storage access errors in restricted/non-secure contexts.
 		}
 	}
@@ -175,9 +221,13 @@ export async function evictWebLlmModelCache(
 	).localStorage;
 	const storage =
 		deps?.storage !== undefined ? deps.storage : (globalLocalStorage ?? null);
-	clearCachedWebLlmModel(storage, modelId);
+	if (deletedViaWebLlm || deletedCacheEntries > 0 || errors.length === 0) {
+		clearCachedWebLlmModel(storage, modelId);
+	}
 
-	return { deletedViaWebLlm, deletedCacheEntries };
+	return errors.length > 0
+		? { deletedViaWebLlm, deletedCacheEntries, errors }
+		: { deletedViaWebLlm, deletedCacheEntries };
 }
 
 export const WEB_LLM_MODEL_LABELS: Record<WebLlmModelId, string> = {
@@ -186,6 +236,13 @@ export const WEB_LLM_MODEL_LABELS: Record<WebLlmModelId, string> = {
 	"gemma3-1b-it-q4f16_1-MLC": "Gemma 3 1B (4bit f16)",
 };
 
+export const LEGACY_WEB_LLM_MODEL_LABELS: Record<LegacyWebLlmModelId, string> = {
+	"Qwen3-4B-q4f16_1-MLC": "Qwen3 4B (4bit f16)",
+	"Qwen3-4B-q4f32_1-MLC": "Qwen3 4B (4bit f32)",
+};
+
 export function formatWebLlmModelLabel(modelId: string): string {
-	return isWebLlmModelId(modelId) ? WEB_LLM_MODEL_LABELS[modelId] : modelId;
+	if (isWebLlmModelId(modelId)) return WEB_LLM_MODEL_LABELS[modelId];
+	if (isLegacyWebLlmModelId(modelId)) return LEGACY_WEB_LLM_MODEL_LABELS[modelId];
+	return modelId;
 }

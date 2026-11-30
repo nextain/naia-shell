@@ -6272,7 +6272,7 @@ describe("web mode brain tab (r4)", () => {
 		const activeSourceModel = getWebModelStatus().model;
 		expect(activeSourceModel).toBe(WEB_LLM_FALLBACK_F32);
 		const expectedF32Label = formatWebLlmModelLabel(activeSourceModel);
-		expect(expectedF32Label).toBe("Qwen3 4B (4bit f32)");
+		expect(expectedF32Label).toBe("Qwen3.5 4B (4bit f32)");
 
 		const modelSelect = document.getElementById(
 			"model-select",
@@ -6309,7 +6309,7 @@ describe("web mode brain tab (r4)", () => {
 		const updatedSourceModel = getWebModelStatus().model;
 		expect(updatedSourceModel).toBe(WEB_LLM_MODEL_ID);
 		const expectedF16Label = formatWebLlmModelLabel(updatedSourceModel);
-		expect(expectedF16Label).toBe("Qwen3 4B (4bit f16)");
+		expect(expectedF16Label).toBe("Qwen3.5 4B (4bit f16)");
 
 		expect(modelSelect.value).toBe(updatedSourceModel);
 		expect(modelSelect.selectedOptions[0]?.textContent).toBe(expectedF16Label);

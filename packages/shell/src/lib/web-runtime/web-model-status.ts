@@ -1,6 +1,7 @@
 import {
 	WEB_LLM_FALLBACK_F32,
 	WEB_LLM_MODEL_ID,
+	writeCachedWebLlmModel,
 	type WebLlmModelId,
 } from "./webllm-model";
 import { getWebAdkStatus, type WebAdkStatus } from "./web-adk-status";
@@ -58,6 +59,14 @@ export function setWebModelStatus(patch: Partial<WebModelStatus>): void {
 		delete nextStatus.errorMessage;
 	}
 	currentStatus = nextStatus;
+	if (nextStatus.phase === "ready" && nextStatus.model) {
+		const globalLocalStorage = (
+			globalThis as {
+				localStorage?: { setItem(key: string, value: string): void };
+			}
+		).localStorage;
+		writeCachedWebLlmModel(globalLocalStorage ?? null, nextStatus.model);
+	}
 	for (const listener of listeners) {
 		listener();
 	}
