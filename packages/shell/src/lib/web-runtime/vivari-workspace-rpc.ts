@@ -37,9 +37,11 @@ export const VIVARI_WORKSPACE_WRITE_TOOL = "vivari_workspace_write";
 const AX_TOOL_NAME_SET = new Set<string>(AX_TOOL_NAMES);
 const AX_WRITE_TOOLS = new Set<string>([
 	"skill_ax_doc_write",
+	"skill_ax_doc_delete",
 	"skill_ax_hwpx_fill",
 	"skill_ax_schedule_upsert",
 	"skill_ax_schedule_complete",
+	"skill_ax_schedule_delete",
 ]);
 
 interface WorkspaceChange {

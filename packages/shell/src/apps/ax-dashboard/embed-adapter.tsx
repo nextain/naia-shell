@@ -78,6 +78,8 @@ const toEmbedSchedule = (i: AxScheduleItem): EmbedScheduleItem => ({
 	end: i.end ?? i.start,
 	allDay: Boolean(i.allDay),
 	memo: i.memo ?? "",
+	...(i.repeat !== undefined ? { repeat: i.repeat } : {}),
+	...(i.weekdays && i.weekdays.length > 0 ? { weekdays: i.weekdays } : {}),
 	...(i.reminderMinutesBefore !== undefined ? { beforeMinutes: i.reminderMinutesBefore } : {}),
 	...(i.docPath ? { docPath: i.docPath } : {}),
 });
@@ -146,6 +148,8 @@ export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashb
 						end: item.end,
 						allDay: item.allDay,
 						memo: item.memo,
+						repeat: item.repeat,
+						weekdays: item.weekdays,
 						reminderMinutesBefore: item.beforeMinutes ?? null,
 						docPath: item.docPath ?? null,
 					},

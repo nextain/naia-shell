@@ -31,7 +31,7 @@ export const AX_MEMO_MAX_LEN = 2000;
 
 export type AxScheduleKind = "schedule" | "task" | "routine";
 export type AxScheduleStatus = "todo" | "doing" | "done";
-export type AxScheduleRepeat = "none" | "daily" | "weekly";
+export type AxScheduleRepeat = "none" | "daily" | "weekly" | "monthly";
 export type AxFileScope = "docs" | "vibe";
 
 export interface AxScheduleItem {
@@ -44,6 +44,8 @@ export interface AxScheduleItem {
 	end?: string;
 	allDay?: boolean;
 	repeat?: AxScheduleRepeat;
+	/** Optional weekday numbers (0=Sun..6=Sat) when repeat is "weekly". */
+	weekdays?: number[];
 	/** Minutes before `start` to notify; undefined means no reminder. */
 	reminderMinutesBefore?: number;
 	/** Occurrence key (YYYY-MM-DD or YYYY-MM-DDTHH:mm) already reminded/acknowledged. */
@@ -70,6 +72,7 @@ export interface AxScheduleUpsertInput {
 	end?: string;
 	allDay?: boolean;
 	repeat?: AxScheduleRepeat;
+	weekdays?: number[] | null;
 	reminderMinutesBefore?: number | null;
 	docPath?: string | null;
 	memo?: string | null;
@@ -418,6 +421,18 @@ function addDays(base: Date, days: number): Date {
 	return next;
 }
 
+function normalizeWeekdays(raw: unknown): number[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const set = new Set<number>();
+	for (const v of raw) {
+		if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 6) {
+			set.add(v);
+		}
+	}
+	if (set.size === 0) return undefined;
+	return [...set].sort((a, b) => a - b);
+}
+
 /**
  * Determine whether a schedule item occurs on `targetDate` (local calendar day).
  */
@@ -439,8 +454,20 @@ export function doesItemOccurOnDate(
 		return true;
 	}
 	if (repeat === "weekly") {
+		if (item.weekdays && item.weekdays.length > 0) {
+			return item.weekdays.includes(targetDate.getDay());
+		}
 		const startDateObj = new Date(parsed.year, parsed.month - 1, parsed.day);
 		return startDateObj.getDay() === targetDate.getDay();
+	}
+	if (repeat === "monthly") {
+		const lastDayOfMonth = new Date(
+			targetDate.getFullYear(),
+			targetDate.getMonth() + 1,
+			0,
+		).getDate();
+		const expectedDay = Math.min(parsed.day, lastDayOfMonth);
+		return targetDate.getDate() === expectedDay;
 	}
 	return false;
 }
@@ -540,7 +567,11 @@ function normalizeScheduleItem(raw: unknown): AxScheduleItem | null {
 	const status: AxScheduleStatus =
 		rec.status === "doing" || rec.status === "done" ? rec.status : "todo";
 	const repeat: AxScheduleRepeat =
-		rec.repeat === "daily" || rec.repeat === "weekly" ? rec.repeat : "none";
+		rec.repeat === "daily" ||
+		rec.repeat === "weekly" ||
+		rec.repeat === "monthly"
+			? rec.repeat
+			: "none";
 
 	const item: AxScheduleItem = {
 		id: rec.id.trim(),
@@ -554,6 +585,10 @@ function normalizeScheduleItem(raw: unknown): AxScheduleItem | null {
 				? rec.updatedAt
 				: new Date().toISOString(),
 	};
+	const weekdays = normalizeWeekdays(rec.weekdays);
+	if (weekdays && repeat === "weekly") {
+		item.weekdays = weekdays;
+	}
 	if (typeof rec.end === "string" && rec.end.trim()) {
 		item.end = rec.end.trim();
 	}
@@ -717,6 +752,17 @@ export async function upsertScheduleItem(
 			repeat: input.repeat ?? existing?.repeat ?? "none",
 			updatedAt: nowIso,
 		};
+
+		if (nextItem.repeat === "weekly") {
+			if (input.weekdays === null) {
+				// explicitly cleared
+			} else if (input.weekdays !== undefined) {
+				const normalized = normalizeWeekdays(input.weekdays);
+				if (normalized) nextItem.weekdays = normalized;
+			} else if (existing?.weekdays) {
+				nextItem.weekdays = existing.weekdays;
+			}
+		}
 
 		if (input.end !== undefined) {
 			if (input.end.trim()) nextItem.end = input.end.trim();

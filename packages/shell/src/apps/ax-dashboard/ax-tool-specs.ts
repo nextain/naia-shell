@@ -13,9 +13,11 @@ export const AX_TOOL_NAMES = [
 	"skill_ax_schedule_list",
 	"skill_ax_schedule_upsert",
 	"skill_ax_schedule_complete",
+	"skill_ax_schedule_delete",
 	"skill_ax_doc_list",
 	"skill_ax_doc_read",
 	"skill_ax_doc_write",
+	"skill_ax_doc_delete",
 	"skill_ax_hwp_read",
 	"skill_ax_hwpx_fill",
 ] as const;
@@ -55,7 +57,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_schedule_upsert",
 		description:
-			"Create or update a personal AX schedule, task, or recurring routine in OPFS. Supports daily/weekly repeat, reminderMinutesBefore, and linking to a document path (e.g. work/docs/daily-report.md).",
+			"Create or update a personal AX schedule, task, or recurring routine in OPFS. Supports daily/weekly/monthly repeat (and optional weekdays 0-6 for weekly), reminderMinutesBefore, and linking to a document path (e.g. work/docs/daily-report.md).",
 		parameters: {
 			type: "object",
 			properties: {
@@ -77,7 +79,17 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				allDay: { type: "boolean" },
 				repeat: {
 					type: "string",
-					enum: ["none", "daily", "weekly"],
+					enum: ["none", "daily", "weekly", "monthly"],
+				},
+				recurrence: {
+					type: "string",
+					enum: ["none", "daily", "weekly", "monthly"],
+					description: "Alias for repeat",
+				},
+				weekdays: {
+					type: "array",
+					items: { type: "integer", minimum: 0, maximum: 6 },
+					description: "Optional weekday numbers (0=Sun..6=Sat) when repeat is weekly",
 				},
 				reminderMinutesBefore: {
 					type: "number",
@@ -106,6 +118,19 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 					enum: ["todo", "doing", "done"],
 					description: "Target status (default: done)",
 				},
+			},
+			required: ["id"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_schedule_delete",
+		description:
+			"Delete a personal AX schedule, task, or recurring routine from OPFS by ID.",
+		parameters: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "Schedule item ID to delete" },
 			},
 			required: ["id"],
 		},
@@ -166,6 +191,22 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				},
 			},
 			required: ["path", "content"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_doc_delete",
+		description:
+			"Delete a personal AX document or web preview file under work/docs/ or work/vibe/.",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description: "Relative path under work/docs/ or work/vibe/",
+				},
+			},
+			required: ["path"],
 		},
 		tier: 1,
 	},
