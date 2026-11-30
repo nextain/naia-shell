@@ -49,4 +49,20 @@ describe("ChatApprovalCard (Fail-Closed #5: no click-to-approve path)", () => {
 			expect(label).not.toMatch(/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i);
 		}
 	});
+
+	it("renders a clear Korean/English action description and exact file path", () => {
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "skill_ax_doc_write",
+					target: "AGENTS.md",
+					args: { path: "AGENTS.md", content: "# Rules" },
+				}}
+			/>,
+		);
+		const desc = screen.getByTestId("chat-approval-description");
+		expect(desc.textContent).toContain("AGENTS.md");
+		expect(desc.textContent).toMatch(/지침|저장|Write|Modify/i);
+	});
 });

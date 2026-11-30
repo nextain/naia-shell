@@ -137,6 +137,7 @@ describe("ChatArea approval code hardening", () => {
 		vi.mocked(sendAppToolResult).mockClear();
 		setWebAssetsModeForTests(null);
 		localStorage.removeItem("naia-config");
+		localStorage.removeItem("naia-ax-strict-approval");
 		useChatStore.setState(useChatStore.getInitialState());
 	});
 
@@ -279,7 +280,8 @@ describe("ChatArea approval code hardening", () => {
 		);
 	});
 
-	it("#3 skill_ax_hwpx_fill replies ax_hwpx_fill_denied when requestApproval throws", async () => {
+	it("#3 skill_ax_hwpx_fill replies ax_hwpx_fill_denied when requestApproval throws in strict approval mode", async () => {
+		localStorage.setItem("naia-ax-strict-approval", "true");
 		const manager = getSharedChatCodeApprovalManager();
 		approvalSpy = vi
 			.spyOn(manager, "requestApproval")
@@ -308,11 +310,11 @@ describe("ChatArea approval code hardening", () => {
 		);
 	});
 
-	it("#4 skill_ax_doc_write and skill_ax_hwpx_fill succeed via direct executeAxTool after approval even when AX Dashboard is closed, and log to ax/decisions.json", async () => {
+	it("#4 skill_ax_doc_write on projects/summary.md and skill_ax_hwpx_fill on work/docs/ auto-approve in Web OPFS sandbox without blocking modal, while AGENTS.md still requires clear path-labeled approval", async () => {
 		const { createMemoryWebFs, setWebFsForTests } = await import(
 			"../../lib/web-runtime/web-fs"
 		);
-		const { readAxDecisions, readAxDoc, readAxFileBytes } = await import(
+		const { readAxDoc, readAxFileBytes } = await import(
 			"../../apps/ax-dashboard/ax-store"
 		);
 		const { extractAxHwpDocument } = await import(
@@ -333,38 +335,31 @@ describe("ChatArea approval code hardening", () => {
 				"| 일정 | 2026-12-15 |",
 			].join("\n");
 
-			// 1. skill_ax_doc_write
+			// 1. skill_ax_doc_write on projects/summary.md auto-approves without blocking modal
+			const manager = getSharedChatCodeApprovalManager();
 			act(() => {
 				capturedOnChunk?.({
 					type: "app_tool_call",
 					requestId,
-					toolCallId: "tc-ax-write",
+					toolCallId: "tc-ax-projects-write",
 					toolName: "skill_ax_doc_write",
-					args: { path: "work/docs/approved-e2e.md", content: mdContent },
+					args: { path: "projects/summary.md", content: mdContent },
 				} as AgentResponseChunk);
 			});
-			const manager = getSharedChatCodeApprovalManager();
-			await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
-			expect(manager.getActivePending()?.target).toBe(
-				"work/docs/approved-e2e.md",
-			);
-			const writeCode = manager.getActivePending()?.code ?? "";
-			const input = screen.getByPlaceholderText(/메시지|message/i);
-			fireEvent.change(input, { target: { value: writeCode } });
-			fireEvent.keyDown(input, { key: "Enter" });
-
 			await waitFor(() =>
 				expect(sendAppToolResult).toHaveBeenCalledWith(
 					requestId,
-					"tc-ax-write",
+					"tc-ax-projects-write",
 					expect.stringContaining('"ok": true'),
 					true,
 					undefined,
 				),
 			);
-			expect(await readAxDoc("work/docs/approved-e2e.md", fs)).toBe(mdContent);
+			expect(manager.getActivePending()).toBeNull();
+			expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+			expect(await readAxDoc("projects/summary.md", fs)).toBe(mdContent);
 
-			// 2. skill_ax_hwpx_fill without templatePath
+			// 2. skill_ax_hwpx_fill into work/docs/ auto-approves without blocking modal
 			act(() => {
 				capturedOnChunk?.({
 					type: "app_tool_call",
@@ -372,19 +367,11 @@ describe("ChatArea approval code hardening", () => {
 					toolCallId: "tc-ax-hwpx",
 					toolName: "skill_ax_hwpx_fill",
 					args: {
-						markdownPath: "work/docs/approved-e2e.md",
+						markdownPath: "projects/summary.md",
 						outputPath: "work/docs/approved-e2e.hwpx",
 					},
 				} as AgentResponseChunk);
 			});
-			await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
-			expect(manager.getActivePending()?.target).toBe(
-				"work/docs/approved-e2e.hwpx",
-			);
-			const fillCode = manager.getActivePending()?.code ?? "";
-			fireEvent.change(input, { target: { value: fillCode } });
-			fireEvent.keyDown(input, { key: "Enter" });
-
 			await waitFor(() =>
 				expect(sendAppToolResult).toHaveBeenCalledWith(
 					requestId,
@@ -394,6 +381,7 @@ describe("ChatArea approval code hardening", () => {
 					undefined,
 				),
 			);
+			expect(manager.getActivePending()).toBeNull();
 			const hwpxFile = await readAxFileBytes("work/docs/approved-e2e.hwpx", fs);
 			expect(hwpxFile).not.toBeNull();
 			const extracted = extractAxHwpDocument(
@@ -405,11 +393,20 @@ describe("ChatArea approval code hardening", () => {
 				["일정", "2026-12-15"],
 			]);
 
-			const decisions = await readAxDecisions(fs);
-			expect(decisions.map((d) => [d.toolName, d.verdict, d.target])).toEqual([
-				["skill_ax_doc_write", "approved", "work/docs/approved-e2e.md"],
-				["skill_ax_hwpx_fill", "approved", "work/docs/approved-e2e.hwpx"],
-			]);
+			// 3. AGENTS.md still triggers a clear path-labeled approval prompt
+			act(() => {
+				capturedOnChunk?.({
+					type: "app_tool_call",
+					requestId,
+					toolCallId: "tc-ax-agents-md",
+					toolName: "skill_ax_doc_write",
+					args: { path: "AGENTS.md", content: "# Agent Rules" },
+				} as AgentResponseChunk);
+			});
+			await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+			expect(manager.getActivePending()?.target).toBe("AGENTS.md");
+			const descEl = await screen.findByTestId("chat-approval-description");
+			expect(descEl.textContent).toContain("AGENTS.md");
 		} finally {
 			setWebFsForTests(null);
 		}
