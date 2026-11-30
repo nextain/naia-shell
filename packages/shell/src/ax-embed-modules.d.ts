@@ -55,6 +55,7 @@ declare module "@naia-adk/dashboard/embed" {
 			writeDoc?(path: string, content: string): Promise<void>;
 			listNotes?(path: string): Promise<DocNoteItem[]>;
 			addNote?(path: string, note: string): Promise<void>;
+			toggleNoteDone?(path: string, noteId: string): Promise<void>;
 			onUploadFile?(files: FileList | File[]): Promise<void> | void;
 			onDownloadDoc?(path: string): Promise<void> | void;
 		};
@@ -70,6 +71,7 @@ declare module "@naia-adk/dashboard/embed" {
 		};
 		onPromptAgent?(prompt: { text: string; docPath?: string; section?: string }): void;
 		onOpenHtmlPreview?(target: { path: string; url?: string; content?: string }): void;
+		onActiveDocChange?(info: { tab: EmbedTabId; docPath: string | null }): void;
 		renderDocExtra?(docPath: string): ReactNode;
 	}
 	export interface AxDashboardEmbedProps {

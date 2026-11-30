@@ -21,7 +21,6 @@ import {
 	generateDjLineViaChat,
 } from "./web-radio-dj";
 import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
-import { executeBgmSkill } from "../bgm-skill";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { loadConfig } from "../config";
 import { getWebAuthKey, recoverWebAuthOn401 } from "./web-auth";

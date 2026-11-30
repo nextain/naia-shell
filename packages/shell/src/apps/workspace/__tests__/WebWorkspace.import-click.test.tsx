@@ -57,7 +57,7 @@ function makeFileNode(name: string, text = ""): MockFileNode {
 		name,
 		content: new TextEncoder().encode(text),
 		async getFile() {
-			return new File([node.content], name);
+			return new File([node.content.slice()], name);
 		},
 		async createWritable() {
 			const chunks: Uint8Array[] = [];
