@@ -14,6 +14,7 @@ import {
 	isWebLoginGateDisabled,
 } from "./web-auth";
 import { type WebFs, getWebFs } from "./web-fs";
+import { consumeWebResetPendingOnboarding } from "./web-reset";
 
 export const INITIAL_WEB_WORKSPACE_CONFIG = {
 	provider: "nextain",
@@ -186,6 +187,12 @@ export async function handleWebWorkspaceCommand(
 	const configPath = webAdkOpfsPath("naia-settings/config.json");
 	const uiConfigPath = webAdkOpfsPath("naia-settings/ui-config.json");
 
+	if (cmd === "reset_naia_config_files") {
+		await fs.removeFile?.(configPath);
+		await fs.removeFile?.(uiConfigPath);
+		return null;
+	}
+
 	if (cmd === "read_naia_config") {
 		const existing = await fs.readText(configPath);
 		if (existing !== null) {
@@ -199,10 +206,13 @@ export async function handleWebWorkspaceCommand(
 			}
 			return migrated.text;
 		}
+		const forceOnboardingAfterReset =
+			!isKioskDemo() && consumeWebResetPendingOnboarding();
 		const initialText = JSON.stringify(
 			{
 				...INITIAL_WEB_WORKSPACE_CONFIG,
 				...(!isKioskDemo() ? fallbackNaiaMainModel() : {}),
+				...(forceOnboardingAfterReset ? { onboardingComplete: false } : {}),
 				NAIA_LOCALE: getLocale(),
 			},
 			null,

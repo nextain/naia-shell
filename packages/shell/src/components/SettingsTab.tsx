@@ -4453,7 +4453,7 @@ export function SettingsTab() {
 		}
 		clearSavedCamera();
 		await invoke("reset_window_state").catch(() => {});
-		if (resetClearHistory) {
+		if (resetClearHistory || isWebMode()) {
 			useChatStore.getState().newConversation();
 			resetGatewaySession().catch(() => {}); // agent skill_sessions(실 도구) — gateway 아님, 유지
 			// (reset_gateway_data 제거됨 2026-06-12 — 죽은 gateway 데이터)

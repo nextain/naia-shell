@@ -26,6 +26,7 @@ import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { readWebAppInstallId, WEB_APP_INSTALL_PARAM } from "./web-app-install-link";
 import { getWebBasePath, isWebMode } from "./web-assets";
 import { getWebFs } from "./web-fs";
+import { hasWebResetPendingOnboarding } from "./web-reset";
 import { INITIAL_WEB_WORKSPACE_CONFIG } from "./web-workspace-commands";
 
 export const WEB_OAUTH_STATE_STORAGE_KEY = "naia-web-oauth-state";
@@ -823,7 +824,9 @@ export async function syncWebAuthFromPortalSession(opts?: {
 				: undefined;
 		const existing = loadConfig();
 		const onboardingComplete =
-			existing?.onboardingComplete === false ? false : true;
+			hasWebResetPendingOnboarding() || existing?.onboardingComplete === false
+				? false
+				: true;
 		try {
 			await completeWebNaiaLogin(rawKey, userId, { onboardingComplete });
 		} catch {

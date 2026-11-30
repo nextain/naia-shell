@@ -454,6 +454,7 @@ export function App() {
 						setWebAuthenticated(true);
 						const postLoginCfg = loadConfig();
 						if (postLoginCfg) {
+							setShowOnboarding(postLoginCfg.onboardingComplete !== true);
 							if (postLoginCfg.ttsEnabled !== undefined) {
 								useAppStore.getState().setTtsEnabled(postLoginCfg.ttsEnabled);
 							}

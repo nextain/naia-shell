@@ -11,6 +11,8 @@ export interface WebFs {
 	removeFile?(path: string): Promise<void>;
 	/** 디렉토리를 안의 것까지 삭제. 이미 없으면 무시. */
 	removeDir?(path: string): Promise<void>;
+	/** OPFS 루트의 모든 최상위 항목을 안전하게 삭제(웹판 초기화용). */
+	clearRoot?(): Promise<void>;
 }
 
 export function validateAndSplitPath(path: string): string[] {
@@ -353,6 +355,42 @@ export function createOpfsWebFs(
 				throw e;
 			}
 		},
+
+		async clearRoot(): Promise<void> {
+			let root: WebFsDirectoryHandle;
+			try {
+				root = await getRoot();
+			} catch (e) {
+				if (isNotFoundError(e)) return;
+				throw e;
+			}
+			const names: string[] = [];
+			if (typeof root.keys === "function") {
+				for await (const name of root.keys()) {
+					names.push(name);
+				}
+			} else if (typeof root.entries === "function") {
+				for await (const [name] of root.entries()) {
+					names.push(name);
+				}
+			} else {
+				const asyncIter = root[Symbol.asyncIterator];
+				if (typeof asyncIter === "function") {
+					for await (const [name] of asyncIter.call(root)) {
+						names.push(name);
+					}
+				}
+			}
+			for (const name of names) {
+				try {
+					await root.removeEntry(name, { recursive: true });
+				} catch (e) {
+					if (!isNotFoundError(e)) {
+						// Best-effort per entry so one locked file does not block clearing others
+					}
+				}
+			}
+		},
 	};
 }
 
@@ -437,6 +475,11 @@ export function createMemoryWebFs(): WebFs & {
 				if (inside(filePath)) files.delete(filePath);
 			for (const dirPath of [...dirs])
 				if (inside(dirPath)) dirs.delete(dirPath);
+		},
+
+		async clearRoot(): Promise<void> {
+			files.clear();
+			dirs.clear();
 		},
 
 		snapshot(): Record<string, string | "<dir>"> {

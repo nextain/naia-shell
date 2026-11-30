@@ -293,6 +293,7 @@ export async function routeCommand(
 			cmd === "write_naia_ui_config" ||
 			cmd === "write_naia_path_cache" ||
 			cmd === "reload_agent_settings" ||
+			cmd === "reset_naia_config_files" ||
 			cmd === "list_conversations" ||
 			cmd === "read_conversation" ||
 			cmd === "delete_conversation"
