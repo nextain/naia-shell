@@ -294,7 +294,10 @@ const RESERVED_SPECIALIZED_TOOLS = new Set<string>([
 	...APPSTORE_TOOL_NAMES,
 	SKILL_YOUTUBE_BGM.name,
 ]);
-const MAX_APP_TOOLS_SECTION_CHARS = 1800;
+const MAX_APP_TOOLS_SECTION_CHARS = 3200;
+const MAX_TOOL_DESCRIPTION_CHARS = 280;
+const MAX_PARAM_DESCRIPTION_CHARS = 60;
+const MAX_PARAM_ENUM_VALUES = 12;
 
 function formatToolParametersSummary(
 	parameters:
@@ -309,13 +312,43 @@ function formatToolParametersSummary(
 	const required = new Set(parameters?.required ?? []);
 	return Object.entries(properties)
 		.map(([key, spec]) => {
-			const type =
-				spec &&
-				typeof spec === "object" &&
-				typeof (spec as { type?: unknown }).type === "string"
-					? (spec as { type: string }).type
-					: "any";
-			return `${key}${required.has(key) ? "" : "?"}:${type}`;
+			const obj =
+				spec && typeof spec === "object"
+					? (spec as {
+							type?: unknown;
+							enum?: unknown;
+							description?: unknown;
+						})
+					: undefined;
+			const type = typeof obj?.type === "string" ? obj.type : "any";
+			let enumPart = "";
+			if (Array.isArray(obj?.enum)) {
+				const values = obj.enum
+					.filter(
+						(item): item is string | number | boolean =>
+							typeof item === "string" ||
+							typeof item === "number" ||
+							typeof item === "boolean",
+					)
+					.map((item) => String(item).trim())
+					.filter((item) => item.length > 0);
+				if (values.length > 0) {
+					const sliced = values.slice(0, MAX_PARAM_ENUM_VALUES);
+					const ellipsis = values.length > MAX_PARAM_ENUM_VALUES ? "|..." : "";
+					enumPart = `(enum:${sliced.join("|")}${ellipsis})`;
+				}
+			}
+			let descPart = "";
+			if (typeof obj?.description === "string") {
+				const normalized = obj.description
+					.replace(/\s+/g, " ")
+					.trim()
+					.slice(0, MAX_PARAM_DESCRIPTION_CHARS);
+				if (normalized.length > 0) {
+					descPart = ` [${normalized}]`;
+				}
+			}
+			return `${key}${required.has(key) ? "" : "?"}:${type}${enumPart}${descPart}`;
 		})
 		.join(", ");
 }
@@ -340,7 +373,10 @@ export function formatRegisteredAppToolsForInstructions(
 		const lines = [`[${app.name} (${app.id})]`];
 		for (const tool of tools) {
 			const params = formatToolParametersSummary(tool.parameters);
-			const desc = (tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+			const desc = (tool.description ?? "")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, MAX_TOOL_DESCRIPTION_CHARS);
 			lines.push(
 				desc
 					? `- ${tool.name}(${params}): ${desc}`
@@ -360,7 +396,7 @@ export function buildVivariAppAndBgmInstructions(
 	registry: Pick<typeof appRegistry, "list"> = appRegistry,
 ): string {
 	const lines = [
-		`- YouTube BGM / Music Player (${SKILL_YOUTUBE_BGM.name}): {"operation":"app_tool","tool":"${SKILL_YOUTUBE_BGM.name}","args":{"action":"${BGM_ACTIONS.slice(0, 6).join("|")}|status|volume|...","query":"..."}} (also accepted via operation "ax_tool"). When the user asks to search, play, change, pause, resume, skip, or check YouTube BGM/music, ALWAYS call ${SKILL_YOUTUBE_BGM.name} instead of saying music playback or search is unavailable.`,
+		`- YouTube BGM (${SKILL_YOUTUBE_BGM.name}): {"operation":"app_tool","tool":"${SKILL_YOUTUBE_BGM.name}","args":{"action":"${BGM_ACTIONS.slice(0, 6).join("|")}|status|volume|...","query":"..."}} (or "ax_tool"). To switch/change songs immediately, pass "replace": true (e.g., {"action":"play","query":"...","replace":true}). ALWAYS call ${SKILL_YOUTUBE_BGM.name} for YouTube BGM/music requests.`,
 		'- Installed / Active App Tools: {"operation":"app_tool","tool":"<tool_name>","args":{...}} (also accepted via operation "ax_tool"). When an app is open or installed and provides a tool matching the user request (e.g., tarot draw, character card, slides, office), ALWAYS call the app tool rather than answering in plain text alone.',
 	];
 	const appToolsSummary = formatRegisteredAppToolsForInstructions(registry);

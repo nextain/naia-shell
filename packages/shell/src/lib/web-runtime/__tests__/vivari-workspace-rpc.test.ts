@@ -430,11 +430,12 @@ describe("Non-reentrant Web Locks deadlock regression (naia-ax-opfs-write)", () 
 					return "saved-nested";
 				},
 				appStoreDeps: {
+					adapter: {} as never,
 					registry: {
 						get: (id: string) =>
-							id === "tarot"
+							id === "com.nextain.tarot"
 								? ({
-										id: "tarot",
+										id: "com.nextain.tarot",
 										name: "Tarot",
 										source: "installed",
 										center: () => null,
@@ -471,7 +472,7 @@ describe("Non-reentrant Web Locks deadlock regression (naia-ax-opfs-write)", () 
 			const storeRes = (await handle({
 				operation: "appstore_tool",
 				tool: "skill_appstore_uninstall",
-				args: { appId: "tarot" },
+				args: { appId: "com.nextain.tarot" },
 			})) as { output: string; isError: boolean };
 			expect(storeRes.isError).toBe(false);
 			expect(acquiredLocks).toEqual([

@@ -3,6 +3,7 @@ import { useAppStore } from "../../stores/app";
 import { getBridgeForApp } from "../active-bridge";
 import {
 	type AppDescriptor,
+	DEFAULT_APP_TOOL_TIMEOUT_MS,
 	type NaiaTool,
 	appRegistry,
 	validateAppToolParameters,
@@ -42,6 +43,7 @@ import { resolveWebConversationsDir } from "./web-workspace-commands";
 
 const MAX_FILE_BYTES = 512 * 1024;
 const WRITE_LOCK = "naia-ax-opfs-write";
+export const APP_WRITE_LOCK = "naia-app-write";
 const SYNC_CHANNEL = "naia-ax-sync";
 const INVALID_REQUEST = "vivari_workspace_invalid_request";
 const FILE_TOO_LARGE = "vivari_workspace_file_too_large";
@@ -88,6 +90,7 @@ interface WorkspaceDeps {
 		tool: NaiaTool,
 		args: Record<string, unknown>,
 	) => Promise<string>;
+	appToolTimeoutMs?: number;
 	getActiveApp?: () => string | null;
 	setActiveApp?: (appId: string | null) => void;
 }
@@ -243,6 +246,12 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 		deps.getActiveApp ?? (() => useAppStore.getState().activeApp);
 	const setActiveApp =
 		deps.setActiveApp ?? ((id: string | null) => useAppStore.getState().setActiveApp(id));
+	const appToolTimeoutMs =
+		typeof deps.appToolTimeoutMs === "number" &&
+		Number.isFinite(deps.appToolTimeoutMs) &&
+		deps.appToolTimeoutMs > 0
+			? deps.appToolTimeoutMs
+			: DEFAULT_APP_TOOL_TIMEOUT_MS;
 	const dispatchAppTool =
 		deps.dispatchAppTool ??
 		(async (
@@ -253,7 +262,9 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 			if (getActiveApp() !== app.id) {
 				setActiveApp(app.id);
 			}
-			return getBridgeForApp(app.id).callTool(tool.name, args);
+			return getBridgeForApp(app.id).callTool(tool.name, args, {
+				timeoutMs: appToolTimeoutMs,
+			});
 		});
 
 	async function executeAxToolChecked(
@@ -304,14 +315,30 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 			output: string;
 			isError: boolean;
 		}> => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
 			try {
-				const output = await dispatchAppTool(found.app, found.tool, toolArgs);
+				const output = await Promise.race([
+					Promise.resolve().then(() =>
+						dispatchAppTool(found.app, found.tool, toolArgs),
+					),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(() => {
+							reject(
+								new Error(
+									`App tool "${found.tool.name}" timed out after ${appToolTimeoutMs}ms`,
+								),
+							);
+						}, appToolTimeoutMs);
+					}),
+				]);
 				return { output: String(output ?? "ok"), isError: false };
 			} catch (error) {
 				return {
 					output: error instanceof Error ? error.message : String(error),
 					isError: true,
 				};
+			} finally {
+				if (timer !== undefined) clearTimeout(timer);
 			}
 		};
 		if (found.tool.tier === 2) {
@@ -319,6 +346,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				{ scope: "app", path: `${found.app.id}/${found.tool.name}` },
 				{ content: JSON.stringify(toolArgs) },
 				runDispatch,
+				APP_WRITE_LOCK,
 			);
 		}
 		return runDispatch();
@@ -328,13 +356,17 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 		change: WorkspaceChange,
 		payload: { content: string } | { base64: string },
 		action: () => Promise<T>,
+		lockName?: string,
 	): Promise<T> {
 		const approval = await authorizeWrite?.(change, payload);
 		if (!approval) throw new Error(WRITE_DENIED);
-		if (deps.signal?.aborted || (approval !== true && approval.aborted)) {
-			throw new Error(WRITE_DENIED);
-		}
-		return action();
+		const run = async (): Promise<T> => {
+			if (deps.signal?.aborted || (approval !== true && approval.aborted)) {
+				throw new Error(WRITE_DENIED);
+			}
+			return action();
+		};
+		return lockName ? withLock(lockName, run) : run();
 	}
 
 	async function runApprovedWrite<T>(
@@ -437,6 +469,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 						{ scope: "appstore", path: tool },
 						{ content: JSON.stringify(toolArgs) },
 						() => executeAppStoreTool(tool, toolArgs, deps.appStoreDeps),
+						APP_WRITE_LOCK,
 					);
 					return { output: res.output, isError: Boolean(res.isError) };
 				}

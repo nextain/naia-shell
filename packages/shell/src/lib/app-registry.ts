@@ -55,6 +55,7 @@ export type ToolHandler = (
 ) => Promise<string | undefined> | string | undefined;
 
 export const MAX_APP_TOOL_ARGS_BYTES = 64 * 1024;
+export const DEFAULT_APP_TOOL_TIMEOUT_MS = 20_000;
 
 /** Validate model arguments before any app bridge can receive them. */
 export function validateAppToolArgs(args: unknown): string | null {
@@ -253,6 +254,7 @@ export class ActiveAppBridge implements NaiaContextBridge {
 	async callTool(
 		toolName: string,
 		args: Record<string, unknown>,
+		options?: { timeoutMs?: number },
 	): Promise<string> {
 		const tool = appRegistry
 			.get(this.appId)
@@ -261,8 +263,30 @@ export class ActiveAppBridge implements NaiaContextBridge {
 		if (validationError) throw new Error(validationError);
 		const handler = this.handlers.get(toolName);
 		if (!handler) return `No handler registered for tool: ${toolName}`;
-		const result = await handler(args);
-		return result ?? "ok";
+		const timeoutMs =
+			typeof options?.timeoutMs === "number" &&
+			Number.isFinite(options.timeoutMs) &&
+			options.timeoutMs > 0
+				? options.timeoutMs
+				: DEFAULT_APP_TOOL_TIMEOUT_MS;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const result = await Promise.race([
+				Promise.resolve().then(() => handler(args)),
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						reject(
+							new Error(
+								`App tool "${toolName}" timed out after ${timeoutMs}ms`,
+							),
+						);
+					}, timeoutMs);
+				}),
+			]);
+			return result ?? "ok";
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
+		}
 	}
 
 	logBehavior(event: string, data?: Record<string, unknown>): Promise<void> {
