@@ -17,6 +17,48 @@ const FILE_PATH_RE =
 
 const HTML_FILE_RE = /\.html?$/i;
 
+const INLINE_WORKSPACE_PREFIXES = ["work/", "projects/", "ax/"] as const;
+const INLINE_FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
+
+export function extractWebWorkspacePathFromInlineCode(
+	rawText: string,
+): string | null {
+	if (!rawText) return null;
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in workspace paths
+	if (/[\x00-\x1f\x7f\\<>:"|?*;]/.test(rawText)) return null;
+	const trimmed = rawText.trim();
+	if (!trimmed) return null;
+
+	let normalized = trimmed.replace(/^(?:\.\/|\/+)/, "");
+	if (normalized.startsWith("workspace/")) {
+		normalized = normalized.slice("workspace/".length);
+	}
+	if (normalized.startsWith("naia-adk/")) {
+		normalized = normalized.slice("naia-adk/".length);
+	}
+	if (
+		!INLINE_WORKSPACE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+	) {
+		return null;
+	}
+	if (/(?:^|\/)(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:\/|$)/i.test(normalized)) {
+		return null;
+	}
+
+	const segments = normalized.split("/");
+	if (segments.length < 2) return null;
+	for (const seg of segments) {
+		if (!seg || !seg.trim() || seg === "." || seg === ".." || seg.startsWith(".")) {
+			return null;
+		}
+	}
+	const lastSeg = segments[segments.length - 1];
+	if (!INLINE_FILE_EXT_RE.test(lastSeg) || lastSeg.lastIndexOf(".") <= 0) {
+		return null;
+	}
+	return segments.join("/");
+}
+
 function normalizeSafeWorkPath(rawPathname: string): string | null {
 	let decoded = rawPathname;
 	try {
@@ -205,16 +247,54 @@ const components: Components = {
 			</a>
 		);
 	},
-	code: ({ className, children }) => (
-		<MarkdownCodeBlock
-			className={className}
-			onOpenWorkspace={(code, language) =>
-				void openCodeInWorkspace(code, language)
+	code: ({ className, children }) => {
+		if (!className && isWebMode()) {
+			const rawInline =
+				typeof children === "string"
+					? children
+					: Array.isArray(children) &&
+							children.every((c) => typeof c === "string")
+						? children.join("")
+						: null;
+			const inlinePath = rawInline
+				? extractWebWorkspacePathFromInlineCode(rawInline)
+				: null;
+			if (inlinePath) {
+				return (
+					<button
+						type="button"
+						className="chat-file-deeplink"
+						data-usage-event="chat-markdown.open-file-in-workspace-1.click"
+						style={{
+							background: "none",
+							border: "none",
+							padding: 0,
+							margin: 0,
+							font: "inherit",
+							color: "inherit",
+							cursor: "pointer",
+							display: "inline",
+							textAlign: "left",
+						}}
+						onClick={() => openWebWorkspaceWorkPath(inlinePath)}
+						title="파일 탐색기에서 열기"
+					>
+						<code style={{ cursor: "pointer" }}>{children}</code>
+					</button>
+				);
 			}
-		>
-			{children}
-		</MarkdownCodeBlock>
-	),
+		}
+		return (
+			<MarkdownCodeBlock
+				className={className}
+				onOpenWorkspace={(code, language) =>
+					void openCodeInWorkspace(code, language)
+				}
+			>
+				{children}
+			</MarkdownCodeBlock>
+		);
+	},
 	p({ children, ...props }) {
 		const processed = Array.isArray(children)
 			? children.flatMap((child) =>

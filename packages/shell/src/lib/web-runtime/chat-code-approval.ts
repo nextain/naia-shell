@@ -22,11 +22,14 @@ const AUTO_APPROVE_WEB_OPFS_TOOLS = new Set<string>([
 
 const AUTO_APPROVE_AX_WRITE_TARGETS = new Set<string>([
 	"skill_ax_doc_write",
+	"skill_ax_doc_note_add",
 	"skill_ax_xlsx_write",
 	"skill_ax_pptx_write",
 	"skill_ax_docx_write",
 	"skill_ax_hwpx_fill",
 	"skill_ax_hwpx_write",
+	"skill_ax_schedule_upsert",
+	"skill_ax_schedule_complete",
 ]);
 
 const AUTO_APPROVE_OPFS_PREFIXES = [
