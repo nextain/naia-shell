@@ -1051,3 +1051,132 @@ export function parseMarkdownToSlides(markdown: string): AxPptxSlideInput[] {
 	flush();
 	return slides;
 }
+
+// ─── DOCX Reader ─────────────────────────────────────────────────────────────
+
+export interface AxDocxParsedDocument {
+	paragraphs: string[];
+	tables: string[][][];
+	markdown: string;
+}
+
+function extractDocxParagraphText(paragraphXml: string): string {
+	const parts: string[] = [];
+	const tokenRe =
+		/<(?:[A-Za-z0-9_]+:)?t(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9_]+:)?t>|<(?:[A-Za-z0-9_]+:)?tab\b[^>]*\/>|<(?:[A-Za-z0-9_]+:)?(?:br|cr)\b[^>]*\/>/g;
+	for (const m of paragraphXml.matchAll(tokenRe)) {
+		if (m[1] !== undefined) {
+			parts.push(unescapeXml(m[1]));
+		} else if (/tab\b/.test(m[0])) {
+			parts.push("\t");
+		} else {
+			parts.push("\n");
+		}
+	}
+	return parts.join("").trim();
+}
+
+function detectDocxHeadingLevel(paragraphXml: string): number {
+	const styleMatch = /<(?:[A-Za-z0-9_]+:)?pStyle\b([^>]*?)\/?>/.exec(
+		paragraphXml,
+	);
+	if (!styleMatch) return 0;
+	const attrs = parseXmlAttrs(styleMatch[1] ?? "");
+	const val = (attrs["w:val"] ?? attrs.val ?? "").trim();
+	if (/^Title$/i.test(val)) return 1;
+	const headingMatch = /^(?:Heading|제목)\s*([1-6])$/i.exec(val);
+	if (headingMatch) {
+		return Number.parseInt(headingMatch[1], 10);
+	}
+	return 0;
+}
+
+function parseDocxTable(tableXml: string): string[][] {
+	const rows: string[][] = [];
+	const rowRe = /<(?:[A-Za-z0-9_]+:)?tr\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_]+:)?tr>/g;
+	const cellRe = /<(?:[A-Za-z0-9_]+:)?tc\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_]+:)?tc>/g;
+	const paraRe = /<(?:[A-Za-z0-9_]+:)?p\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_]+:)?p>/g;
+
+	for (const rowMatch of tableXml.matchAll(rowRe)) {
+		const cells: string[] = [];
+		for (const cellMatch of (rowMatch[1] ?? "").matchAll(cellRe)) {
+			const paraTexts: string[] = [];
+			for (const pMatch of (cellMatch[1] ?? "").matchAll(paraRe)) {
+				const text = extractDocxParagraphText(pMatch[1] ?? "");
+				if (text) paraTexts.push(text);
+			}
+			cells.push(paraTexts.join("\n"));
+		}
+		if (cells.length > 0) {
+			rows.push(cells);
+		}
+	}
+	return rows;
+}
+
+function renderDocxTableMarkdown(rows: string[][]): string {
+	if (rows.length === 0) return "";
+	const colCount = Math.max(1, ...rows.map((r) => r.length));
+	const pad = (row: string[]): string[] => {
+		const out = new Array<string>(colCount);
+		for (let i = 0; i < colCount; i += 1) {
+			out[i] = escapeMarkdownCell(row[i] ?? "");
+		}
+		return out;
+	};
+	const lines: string[] = [];
+	lines.push(`| ${pad(rows[0]).join(" | ")} |`);
+	lines.push(`| ${new Array<string>(colCount).fill("---").join(" | ")} |`);
+	for (let i = 1; i < rows.length; i += 1) {
+		lines.push(`| ${pad(rows[i]).join(" | ")} |`);
+	}
+	return lines.join("\n");
+}
+
+export function parseDocxToMarkdown(bytes: Uint8Array): AxDocxParsedDocument {
+	const entries = safeUnzipOffice(bytes);
+	const documentBytes = entries["word/document.xml"];
+	if (!documentBytes) {
+		throw new Error("ax_office_invalid_docx: missing word/document.xml");
+	}
+	const documentXml = strFromU8(documentBytes);
+	const bodyMatch =
+		/<(?:[A-Za-z0-9_]+:)?body\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_]+:)?body>/.exec(
+			documentXml,
+		);
+	const bodyXml = bodyMatch ? bodyMatch[1] : documentXml;
+
+	const paragraphs: string[] = [];
+	const tables: string[][][] = [];
+	const blocks: string[] = [];
+
+	// Scan top-level <w:tbl> and <w:p> in document order (tables first so nested <w:p> are not double-counted)
+	const blockRe =
+		/<(?:[A-Za-z0-9_]+:)?tbl\b[^>]*>[\s\S]*?<\/(?:[A-Za-z0-9_]+:)?tbl>|<(?:[A-Za-z0-9_]+:)?p\b[^>]*>[\s\S]*?<\/(?:[A-Za-z0-9_]+:)?p>/g;
+	for (const match of bodyXml.matchAll(blockRe)) {
+		const chunk = match[0];
+		if (/^<(?:[A-Za-z0-9_]+:)?tbl\b/.test(chunk)) {
+			const rows = parseDocxTable(chunk);
+			if (rows.length > 0) {
+				tables.push(rows);
+				blocks.push(renderDocxTableMarkdown(rows));
+			}
+		} else {
+			const text = extractDocxParagraphText(chunk);
+			if (!text) continue;
+			paragraphs.push(text);
+			const headingLevel = detectDocxHeadingLevel(chunk);
+			if (headingLevel > 0) {
+				blocks.push(`${"#".repeat(headingLevel)} ${text}`);
+			} else {
+				blocks.push(text);
+			}
+		}
+	}
+
+	return {
+		paragraphs,
+		tables,
+		markdown: blocks.join("\n\n"),
+	};
+}
