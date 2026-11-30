@@ -132,6 +132,11 @@ export function AppBar({ onAddApp }: AppBarProps) {
 
 	// Rebuild app list whenever appListVersion changes (runtime install/remove)
 	// Exclude avatar app (shown as a fixed desktop tab separately)
+	const axDashboardApp = useMemo(() => {
+		if (isKioskDemo()) return undefined;
+		const desc = appRegistry.get("ax-dashboard");
+		return desc?.builtIn ? desc : undefined;
+	}, [appListVersion]);
 	const rawModes = useMemo(
 		() =>
 			appRegistry
@@ -139,16 +144,21 @@ export function AppBar({ onAddApp }: AppBarProps) {
 				.filter(
 					(p) =>
 						!["avatar", "settings", "browser", "workspace"].includes(p.id) &&
+						!(p.id === "ax-dashboard" && Boolean(axDashboardApp)) &&
 						!(isKioskDemo() && p.id === "projects"),
 				),
 		// appListVersion is the reactive dependency — registry is not observable directly
-		[appListVersion],
+		[appListVersion, axDashboardApp],
 	);
 	const modes = useMemo(
 		() => applyAppBarOrder(rawModes, appOrder),
 		[rawModes, appOrder],
 	);
 	const browserName = appRegistry.get("browser")?.name ?? t("appbar.browser");
+	const axDashboardName =
+		axDashboardApp?.names?.[locale] ??
+		axDashboardApp?.name ??
+		t("appbar.axDashboard");
 	const workspaceName = appRegistry.get("workspace")?.name ?? t("appbar.workspace");
 	const settingsName =
 		activeApp === "settings"
@@ -509,6 +519,25 @@ export function AppBar({ onAddApp }: AppBarProps) {
 						onClick={() => setActiveApp("browser")}
 					>
 						<span className="app-bar-tab-icon">🌐</span>
+					</button>
+				)}
+				{axDashboardApp && (
+					<button
+						type="button"
+						className={`app-bar-tab${activeApp === "ax-dashboard" ? " app-bar-tab--active" : ""}`}
+						data-app-id="ax-dashboard"
+						title={axDashboardName}
+						aria-label={axDashboardName}
+						data-usage-event="app-bar.set-active-app-ax-dashboard.click"
+						onClick={() =>
+							setActiveApp(
+								activeApp === "ax-dashboard" ? null : "ax-dashboard",
+							)
+						}
+					>
+						<span className="app-bar-tab-icon">
+							{axDashboardApp.icon ?? "📋"}
+						</span>
 					</button>
 				)}
 				<button

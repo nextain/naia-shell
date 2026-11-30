@@ -117,7 +117,7 @@ describe("AppMainContent mobile menu AX Dashboard entry", () => {
 		setWebAssetsModeForTests(null);
 	});
 
-	it("renders AX Dashboard button right after Workspace in mobile menu and opens ax-dashboard on click", () => {
+	it("renders AX Dashboard button right before Workspace in mobile menu and opens ax-dashboard on click", () => {
 		render(<AppMainContent {...makeProps()} />);
 
 		const trigger = screen.getByRole("button", { name: "Menu" });
@@ -135,7 +135,7 @@ describe("AppMainContent mobile menu AX Dashboard entry", () => {
 		const wsIdx = buttons.findIndex((b) => b.textContent?.includes("📁"));
 		const axIdx = buttons.indexOf(axBtn);
 		expect(wsIdx).toBeGreaterThanOrEqual(0);
-		expect(axIdx).toBe(wsIdx + 1);
+		expect(axIdx).toBe(wsIdx - 1);
 
 		fireEvent.click(axBtn);
 		expect(useAppStore.getState().activeApp).toBe("ax-dashboard");

@@ -20,6 +20,7 @@ export interface DocNoteItem {
   path: string
   quote: string | null
   body: string
+  author?: "user" | "ai" | string
   status: "open" | "resolved"
   reply: string | null
   createdAt: string

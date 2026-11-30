@@ -18,6 +18,7 @@ export const AX_TOOL_NAMES = [
 	"skill_ax_doc_read",
 	"skill_ax_doc_write",
 	"skill_ax_doc_delete",
+	"skill_ax_doc_note_add",
 	"skill_ax_hwp_read",
 	"skill_ax_hwpx_fill",
 	"skill_ax_xlsx_read",
@@ -211,6 +212,34 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				},
 			},
 			required: ["path"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_doc_note_add",
+		description:
+			"Append a reply comment or memo note onto a personal AX document in ax/doc-notes.json and notify the open AX Dashboard for live refresh.",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description: "Relative path under work/docs/ or work/vibe/",
+				},
+				text: {
+					type: "string",
+					description: "Note or reply comment text to append",
+				},
+				author: {
+					type: "string",
+					description: 'Author label for the note (default: "ai")',
+				},
+				quote: {
+					type: "string",
+					description: "Optional quoted excerpt from the document",
+				},
+			},
+			required: ["path", "text"],
 		},
 		tier: 1,
 	},

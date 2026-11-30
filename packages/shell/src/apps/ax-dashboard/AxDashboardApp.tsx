@@ -22,7 +22,11 @@ import {
 } from "./ax-store";
 import { AX_TOOL_NAMES, executeAxTool } from "./ax-tools";
 import { AxDocClassroomActions } from "./AxDocExtra";
-import { createOpfsEmbedAdapter, emitAxPromptRequest } from "./embed-adapter";
+import {
+	createOpfsEmbedAdapter,
+	emitAxPromptRequest,
+	findDefaultOpenDocPath,
+} from "./embed-adapter";
 
 const STYLE_ID = "ax-embed-css";
 const SCOPE_TO_TAB: Record<string, EmbedTabId | undefined> = {
@@ -54,10 +58,13 @@ function useAxEmbedStyle(): void {
 export default function AxDashboardApp({ naia }: AppCenterProps) {
 	useAxEmbedStyle();
 	const [rev, setRev] = useState(0);
+	const [pendingDefaultDocPath, setPendingDefaultDocPath] = useState<string | null>(null);
 	const [preview, setPreview] = useState<{ open: boolean; path: string | null }>({
 		open: false,
 		path: null,
 	});
+	const rootRef = useRef<HTMLDivElement>(null);
+	const hasAutoOpenedDefaultDocRef = useRef(false);
 	const tabRef = useRef<EmbedTabId>("docs");
 
 	useEffect(() => {
@@ -112,6 +119,36 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		naia.pushContext({ type: "ax-dashboard", data: { activeTab: tabRef.current } });
 	}, [naia]);
 
+	useEffect(() => {
+		if (!pendingDefaultDocPath || hasAutoOpenedDefaultDocRef.current) return;
+		const targetTestId = `embed-doc-${pendingDefaultDocPath}`;
+		let cancelled = false;
+		let timerId: ReturnType<typeof setTimeout> | null = null;
+		const tryClick = (attempt = 0) => {
+			if (cancelled || hasAutoOpenedDefaultDocRef.current) return;
+			const root = rootRef.current;
+			if (root) {
+				const buttons = root.querySelectorAll<HTMLButtonElement>("button[data-testid]");
+				for (const btn of Array.from(buttons)) {
+					if (btn.getAttribute("data-testid") === targetTestId) {
+						hasAutoOpenedDefaultDocRef.current = true;
+						setPendingDefaultDocPath(null);
+						btn.click();
+						return;
+					}
+				}
+			}
+			if (attempt < 10) {
+				timerId = setTimeout(() => tryClick(attempt + 1), 16);
+			}
+		};
+		timerId = setTimeout(() => tryClick(0), 0);
+		return () => {
+			cancelled = true;
+			if (timerId !== null) clearTimeout(timerId);
+		};
+	}, [pendingDefaultDocPath, rev]);
+
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rev forces a fresh controller
 	const adapter = useMemo<AxDashboardAdapter>(() => {
 		const openPanel = (path: string) => setPreview({ open: true, path });
@@ -138,9 +175,20 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 				tabRef.current = tab;
 				return fn(...a);
 			};
+		const listTreeWithDefault = async () => {
+			tabRef.current = "docs";
+			const tree = await base.docs.listTree();
+			if (!hasAutoOpenedDefaultDocRef.current) {
+				const defaultPath = findDefaultOpenDocPath(tree);
+				if (defaultPath) {
+					setPendingDefaultDocPath(defaultPath);
+				}
+			}
+			return tree;
+		};
 		return {
 			...base,
-			docs: { ...base.docs, listTree: track("docs", base.docs.listTree) },
+			docs: { ...base.docs, listTree: listTreeWithDefault },
 			work: { loadLedger: track("work", base.work.loadLedger) },
 			schedule: { ...base.schedule, loadSchedule: track("schedule", base.schedule.loadSchedule) },
 			decisions: { ...base.decisions, loadDecisions: track("decisions", base.decisions.loadDecisions) },
@@ -149,6 +197,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 
 	return (
 		<div
+			ref={rootRef}
 			data-testid="ax-dashboard-root"
 			className="ax-embed"
 			style={{ position: "relative", height: "100%", overflow: "auto" }}
