@@ -16,6 +16,33 @@ export const PREVIEW_CSP =
 	"object-src 'none'; base-uri 'none'; form-action 'none'";
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`;
+export const PREVIEW_STORAGE_SHIM_ATTR = "data-naia-preview-storage-shim";
+export const PREVIEW_STORAGE_SHIM_JS =
+	"(function(){" +
+	"function c(){" +
+	"var m=new Map();" +
+	"return{" +
+	"get length(){return m.size;}," +
+	"key:function(i){var k=Array.from(m.keys());return i>=0&&i<k.length?k[i]:null;}," +
+	"getItem:function(k){var s=String(k);return m.has(s)?m.get(s):null;}," +
+	"setItem:function(k,v){m.set(String(k),String(v));}," +
+	"removeItem:function(k){m.delete(String(k));}," +
+	"clear:function(){m.clear();}" +
+	"};" +
+	"}" +
+	'["localStorage","sessionStorage"].forEach(function(n){' +
+	"var d=false;" +
+	"try{" +
+	"var s=window[n];" +
+	'if(!s||typeof s.getItem!=="function")d=true;' +
+	'else s.getItem("__naia_storage_probe__");' +
+	"}catch(_e){d=true;}" +
+	"if(d){" +
+	"try{Object.defineProperty(window,n,{value:c(),configurable:true});}catch(_e){}" +
+	"}" +
+	"});" +
+	"})();";
+const STORAGE_SHIM_SCRIPT = `<script ${PREVIEW_STORAGE_SHIM_ATTR}>${PREVIEW_STORAGE_SHIM_JS}</script>`;
 const RAWTEXT_TAGS = new Set([
 	"script",
 	"style",
@@ -37,17 +64,17 @@ function serializeDoctype(doctype: DocumentType): string {
 	return `${out}>`;
 }
 
-function injectPreviewCspWithDom(html: string): string {
+function injectHeadElementWithDom(
+	html: string,
+	createNode: (doc: Document) => HTMLElement,
+): string {
 	const doc = new DOMParser().parseFromString(html, "text/html");
 	let head = doc.head;
 	if (!head) {
 		head = doc.createElement("head");
 		doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
 	}
-	const meta = doc.createElement("meta");
-	meta.setAttribute("http-equiv", "Content-Security-Policy");
-	meta.setAttribute("content", PREVIEW_CSP);
-	head.insertBefore(meta, head.firstChild);
+	head.insertBefore(createNode(doc), head.firstChild);
 
 	const parts: string[] = [];
 	for (const node of Array.from(doc.childNodes)) {
@@ -96,7 +123,7 @@ function findRawTextClose(html: string, start: number, tagName: string): number 
 	return end === -1 ? html.length : end + 1;
 }
 
-function injectPreviewCspWithoutDom(html: string): string {
+function injectHeadSnippetWithoutDom(html: string, snippet: string): string {
 	let htmlTagEnd = -1;
 	let doctypeEnd = 0;
 	let i = 0;
@@ -137,7 +164,7 @@ function injectPreviewCspWithoutDom(html: string): string {
 		if (tagEnd === -1) break;
 
 		if (tagName === "head") {
-			return `${html.slice(0, tagEnd)}${CSP_META}${html.slice(tagEnd)}`;
+			return `${html.slice(0, tagEnd)}${snippet}${html.slice(tagEnd)}`;
 		}
 		if (tagName === "html" && htmlTagEnd === -1) {
 			htmlTagEnd = tagEnd;
@@ -153,9 +180,9 @@ function injectPreviewCspWithoutDom(html: string): string {
 	}
 
 	if (htmlTagEnd !== -1) {
-		return `${html.slice(0, htmlTagEnd)}<head>${CSP_META}</head>${html.slice(htmlTagEnd)}`;
+		return `${html.slice(0, htmlTagEnd)}<head>${snippet}</head>${html.slice(htmlTagEnd)}`;
 	}
-	return `${html.slice(0, doctypeEnd)}<head>${CSP_META}</head>${html.slice(doctypeEnd)}`;
+	return `${html.slice(0, doctypeEnd)}<head>${snippet}</head>${html.slice(doctypeEnd)}`;
 }
 
 /**
@@ -168,7 +195,40 @@ function injectPreviewCspWithoutDom(html: string): string {
  */
 export function injectPreviewCsp(html: string): string {
 	if (typeof DOMParser !== "undefined") {
-		return injectPreviewCspWithDom(html);
+		return injectHeadElementWithDom(html, (doc) => {
+			const meta = doc.createElement("meta");
+			meta.setAttribute("http-equiv", "Content-Security-Policy");
+			meta.setAttribute("content", PREVIEW_CSP);
+			return meta;
+		});
 	}
-	return injectPreviewCspWithoutDom(html);
+	return injectHeadSnippetWithoutDom(html, CSP_META);
+}
+
+/**
+ * Inject a safe in-memory `localStorage`/`sessionStorage` shim into `<head>`
+ * for opaque-origin `sandbox="allow-scripts"` preview iframes. Only activates
+ * when accessing the native storage throws (e.g. `SecurityError`); working
+ * non-sandboxed storage is left untouched.
+ */
+export function injectPreviewStorageShim(html: string): string {
+	if (html.includes(PREVIEW_STORAGE_SHIM_ATTR)) return html;
+	if (typeof DOMParser !== "undefined") {
+		return injectHeadElementWithDom(html, (doc) => {
+			const script = doc.createElement("script");
+			script.setAttribute(PREVIEW_STORAGE_SHIM_ATTR, "");
+			script.textContent = PREVIEW_STORAGE_SHIM_JS;
+			return script;
+		});
+	}
+	return injectHeadSnippetWithoutDom(html, STORAGE_SHIM_SCRIPT);
+}
+
+/**
+ * Prepare lesson preview HTML with both the isolating CSP meta (first in
+ * `<head>`) and the safe in-memory storage shim (immediately after CSP, before
+ * any author `<script>`).
+ */
+export function preparePreviewHtml(html: string): string {
+	return injectPreviewCsp(injectPreviewStorageShim(html));
 }

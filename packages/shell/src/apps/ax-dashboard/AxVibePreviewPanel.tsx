@@ -1,6 +1,6 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AX_VIBE_DIR, type AxDocEntry, isBinaryAxFileName } from "./ax-store";
-import { injectPreviewCsp } from "./preview-csp";
+import { preparePreviewHtml } from "./preview-csp";
 import {
 	buildPreviewUrl,
 	deletePreviewDoc,
@@ -181,7 +181,7 @@ export function AxVibePreviewPanel({
 				: `<pre style="font-family:monospace;padding:16px">${content.replaceAll("<", "&lt;")}</pre>`,
 		[isHtml, content],
 	);
-	const fallbackDoc = useMemo(() => injectPreviewCsp(previewDoc), [previewDoc]);
+	const fallbackDoc = useMemo(() => preparePreviewHtml(previewDoc), [previewDoc]);
 	const hasSwApi = shouldUseServiceWorkerPreview();
 	const isWebPreview = isWebPreviewMode() || hasSwApi;
 	const hasUuidApi =
@@ -280,7 +280,7 @@ export function AxVibePreviewPanel({
 		void (async () => {
 			const result = await putPreviewDocResult(
 				previewToken,
-				injectPreviewCsp(previewDoc),
+				preparePreviewHtml(previewDoc),
 			);
 			if (cancelled || reqId !== swActiveRequestIdRef.current) return;
 			if (result.ok) {
@@ -376,7 +376,7 @@ export function AxVibePreviewPanel({
 		if (!useBlobPreview || !isOwnerReady) {
 			return null;
 		}
-		const blob = new Blob([injectPreviewCsp(previewDoc)], {
+		const blob = new Blob([preparePreviewHtml(previewDoc)], {
 			type: "text/html",
 		});
 		return URL.createObjectURL(blob);
