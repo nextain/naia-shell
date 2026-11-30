@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setLocale } from "../../i18n";
+import { setLocale, t } from "../../i18n";
 import { setWebAssetsModeForTests } from "../web-assets";
-import { createMemoryWebFs } from "../web-fs";
+import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
 
 // --- Mocks for WebRuntimeHarnessBar / Settings / AxDashboard ---
 vi.mock("@tauri-apps/api/core", () => ({
@@ -69,23 +69,25 @@ import { createOpfsEmbedAdapter } from "../../../apps/ax-dashboard/embed-adapter
 import { ProactiveSpeechSettingsSection } from "../../../components/ProactiveSpeechSettingsSection";
 import { WebRuntimeHarnessBar } from "../../../components/WebRuntimeHarnessBar";
 import { useAppStore } from "../../../stores/app";
-import { createWebAgentBridge } from "../agent-bridge";
+import { createAgentBridge } from "../agent-bridge";
 
 describe("Wave 4 Step 2 CEO-QA polish regression tests", () => {
 	beforeEach(() => {
 		setLocale("ko");
 		setWebAssetsModeForTests(true);
+		setWebFsForTests(createMemoryWebFs());
 		pushContextSpy.mockReset();
 		executeBgmSkillSpy.mockReset();
 		capturedEmbedAdapter = null;
 		isKioskDemoMock.mockReturnValue(false);
 		isWebAuthMock.mockReturnValue(true);
 		loadConfigMock.mockReturnValue({ provider: "nextain" });
-		useAppStore.setState({ activeApp: null });
+		useAppStore.setState({ activeApp: null, requestedSettingsTab: null });
 	});
 
 	afterEach(() => {
 		setWebAssetsModeForTests(false);
+		setWebFsForTests(null);
 		vi.useRealTimers();
 	});
 
@@ -132,11 +134,12 @@ describe("Wave 4 Step 2 CEO-QA polish regression tests", () => {
 	it("2.2: Radio DJ does NOT auto-start BGM playback after 5 seconds on boot", async () => {
 		vi.useFakeTimers();
 		isKioskDemoMock.mockReturnValue(true);
-		const bridge = createWebAgentBridge({
+		const bridge = createAgentBridge({
+			createWorker: () => ({ postMessage() {}, addEventListener() {} }),
 			emit: vi.fn(),
-			request: vi.fn(),
 		});
-		bridge.send(
+		bridge.start({ model: null });
+		bridge.sendLine(
 			JSON.stringify({
 				type: "configure_speech_profile",
 				requestId: "req-dj-boot",
@@ -185,13 +188,10 @@ describe("Wave 4 Step 2 CEO-QA polish regression tests", () => {
 	it("2.5: clicking top-bar '클라우드 두뇌' opens Settings directly on the 'brain' tab", () => {
 		render(<WebRuntimeHarnessBar />);
 		const badge = screen.getByTestId("web-brain-status-badge");
-		expect(badge.textContent).toContain("클라우드 두뇌");
+		expect(badge.textContent).toBe(t("harnessBar.cloudBrain"));
 
 		fireEvent.click(badge);
-		const state = useAppStore.getState() as unknown as {
-			activeApp: string | null;
-			requestedSettingsTab?: string | null;
-		};
+		const state = useAppStore.getState();
 		expect(state.activeApp).toBe("settings");
 		expect(state.requestedSettingsTab).toBe("brain");
 	});

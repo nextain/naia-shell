@@ -116,7 +116,7 @@ export function ProactiveSpeechSettingsSection(props: {
 							{t("settings.proactiveDj")}
 						</option>
 					)}
-					{props.mode !== "dj" && (
+					{props.mode !== "dj" && !isWebMode() && (
 						<option value="exhibition_intro">
 							{t("settings.proactiveExhibition")}
 						</option>

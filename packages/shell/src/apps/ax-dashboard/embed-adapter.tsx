@@ -18,6 +18,7 @@ import {
 	listDecisionRecords,
 	listDocNotes,
 	listWorkLedgerCards,
+	toggleDocNoteDone,
 } from "./ax-opfs-adapter";
 import {
 	AX_PROMPT_REQUEST_EVENT,
@@ -153,6 +154,9 @@ export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashb
 					data: { activeTab: "docs", docPath: safePath, note: note.trim() },
 				});
 				emitAxPromptRequest(formatAxDocMemoPrompt(safePath, note), true);
+			},
+			async toggleNoteDone(path, noteId) {
+				await toggleDocNoteDone(guarded(path), noteId, fs);
 			},
 			async onUploadFile(files) {
 				for (const file of Array.from(files)) {

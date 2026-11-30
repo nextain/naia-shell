@@ -236,6 +236,11 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			work: { loadLedger: track("work", base.work.loadLedger) },
 			schedule: { ...base.schedule, loadSchedule: track("schedule", base.schedule.loadSchedule) },
 			decisions: { ...base.decisions, loadDecisions: track("decisions", base.decisions.loadDecisions) },
+			onActiveDocChange({ tab, docPath }) {
+				tabRef.current = tab;
+				activeDocPathRef.current = docPath;
+				pushDashboardContext();
+			},
 		};
 	}, [naia, pushDashboardContext, rev]);
 

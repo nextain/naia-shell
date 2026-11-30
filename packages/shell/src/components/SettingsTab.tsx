@@ -848,7 +848,9 @@ export function SettingsTab() {
 		() => false,
 	);
 	const paymentLinksHidden = usePaymentLinksHidden();
-	const [activeSettingsTab, setActiveSettingsTab] = useState<
+	const requestedSettingsTab = useAppStore((s) => s.requestedSettingsTab);
+	const setRequestedSettingsTab = useAppStore((s) => s.setRequestedSettingsTab);
+	type SettingsTabId =
 		| "profile"
 		| "brain"
 		| "voice"
@@ -857,8 +859,15 @@ export function SettingsTab() {
 		| "memory"
 		| "knowledge"
 		| "skills"
-		| "general"
-	>("profile");
+		| "general";
+	const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(
+		() => (requestedSettingsTab as SettingsTabId | null) ?? "profile",
+	);
+	useEffect(() => {
+		if (!requestedSettingsTab) return;
+		setActiveSettingsTab(requestedSettingsTab as SettingsTabId);
+		setRequestedSettingsTab(null);
+	}, [requestedSettingsTab, setRequestedSettingsTab]);
 	useEffect(() => {
 		usage.record("settings.tab.open", activeSettingsTab);
 	}, [activeSettingsTab]);
@@ -5262,11 +5271,13 @@ export function SettingsTab() {
 			{activeSettingsTab === "general" && (
 				<>
 					{isWebMode() && <WebPushSettings />}
-					<ProactiveSpeechSettingsSection
-						mode="exhibition"
-						value={proactiveSpeechSettings}
-						onSave={saveProactiveSpeechSettings}
-					/>
+					{!isWebMode() && (
+						<ProactiveSpeechSettingsSection
+							mode="exhibition"
+							value={proactiveSpeechSettings}
+							onSave={saveProactiveSpeechSettings}
+						/>
+					)}
 					<div className="settings-field">
 						<div style={{ display: "flex", alignItems: "center", gap: 8 }}>
 							<label htmlFor="locale-select" style={{ margin: 0 }}>

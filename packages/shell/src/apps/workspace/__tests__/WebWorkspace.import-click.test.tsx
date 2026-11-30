@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setLocale } from "../../../lib/i18n";
+import { setLocale, t } from "../../../lib/i18n";
 import { setWebAssetsModeForTests } from "../../../lib/web-runtime/web-assets";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -16,9 +16,10 @@ vi.mock("../../../lib/kiosk-demo/flag", async (importOriginal) => {
 	};
 });
 
-vi.mock("../../../lib/web-runtime/web-workspace-status", () => ({
-	getWebWorkspaceStatus: () => ({ phase: "ready", message: "" }),
-	subscribeWebWorkspaceStatus: () => () => {},
+const READY_ADK_STATUS = { phase: "ready" as const, message: "" };
+vi.mock("../../../lib/web-runtime/web-adk-status", () => ({
+	getWebAdkStatus: () => READY_ADK_STATUS,
+	subscribeWebAdkStatus: () => () => {},
 }));
 
 vi.mock("../WebVivariTerminalPanel", () => ({
@@ -31,9 +32,12 @@ interface MockDirNode {
 	kind: "directory";
 	name: string;
 	children: Map<string, MockDirNode | MockFileNode>;
+	values: () => AsyncIterableIterator<MockDirNode | MockFileNode>;
 	entries: () => AsyncIterableIterator<[string, MockDirNode | MockFileNode]>;
-	getDirectoryHandle: (name: string) => Promise<MockDirNode>;
+	isSameEntry: (other: unknown) => Promise<boolean>;
+	getDirectoryHandle: (name: string, opts?: { create?: boolean }) => Promise<MockDirNode>;
 	getFileHandle: (name: string, opts?: { create?: boolean }) => Promise<MockFileNode>;
+	removeEntry: (name: string) => Promise<void>;
 }
 
 interface MockFileNode {
@@ -91,15 +95,31 @@ function makeDirNode(name: string): MockDirNode {
 		kind: "directory",
 		name,
 		children,
+		async *values() {
+			for (const entry of children.values()) {
+				yield entry;
+			}
+		},
 		async *entries() {
 			for (const entry of children.entries()) {
 				yield entry;
 			}
 		},
-		async getDirectoryHandle(childName: string) {
+		async isSameEntry(other: unknown) {
+			return other === dir;
+		},
+		async getDirectoryHandle(childName: string, opts?: { create?: boolean }) {
 			const hit = children.get(childName);
 			if (hit && hit.kind === "directory") return hit;
+			if (opts?.create) {
+				const created = makeDirNode(childName);
+				children.set(childName, created);
+				return created;
+			}
 			throw new DOMException("Not found", "NotFoundError");
+		},
+		async removeEntry(childName: string) {
+			children.delete(childName);
 		},
 		async getFileHandle(childName: string, opts?: { create?: boolean }) {
 			const hit = children.get(childName);
@@ -147,6 +167,12 @@ describe("WebWorkspace import button click ('docs에 가져오기')", () => {
 				getDirectory: vi.fn().mockResolvedValue(opfsRoot),
 			},
 		});
+		Object.defineProperty(navigator, "locks", {
+			configurable: true,
+			value: {
+				request: vi.fn((_name: string, cb: () => unknown) => Promise.resolve(cb())),
+			},
+		});
 
 		const { container } = render(<WebWorkspace />);
 
@@ -162,7 +188,9 @@ describe("WebWorkspace import button click ('docs에 가져오기')", () => {
 		docsDetails.open = true;
 		fireEvent(docsDetails, new Event("toggle"));
 
-		const importBtn = await screen.findByRole("button", { name: "docs에 가져오기" });
+		const importBtn = await screen.findByText(
+			t("webExplorer.importPickFolder", { folder: "docs" }),
+		);
 		const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
 		expect(fileInput).toBeTruthy();
 		expect(fileInput.multiple).toBe(true);

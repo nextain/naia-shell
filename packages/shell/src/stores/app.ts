@@ -67,6 +67,10 @@ interface AppState {
 	aiInterferenceEnabled: boolean;
 	setAiInterferenceEnabled: (enabled: boolean) => void;
 	toggleAiInterferenceEnabled: () => void;
+	/** Optional Settings sub-tab requested when opening the Settings view (e.g. "brain"). */
+	requestedSettingsTab: string | null;
+	setRequestedSettingsTab: (tab: string | null) => void;
+	openSettingsTab: (tab: string) => void;
 	/** TTS (text-to-speech) enabled toggle — persisted to config on change. */
 	ttsEnabled: boolean;
 	setTtsEnabled: (enabled: boolean) => void;
@@ -78,6 +82,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 	activatedApps: [],
 	closedApps: [],
 	appInstanceEpoch: {},
+	requestedSettingsTab: null,
+	setRequestedSettingsTab: (tab) => set({ requestedSettingsTab: tab }),
+	openSettingsTab: (tab) => {
+		set({ requestedSettingsTab: tab });
+		get().setActiveApp("settings");
+	},
 	setActiveApp: (id) => {
 		if (
 			(isWebMode() && id === "browser") ||

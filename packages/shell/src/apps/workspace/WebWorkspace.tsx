@@ -690,24 +690,31 @@ export default function WebWorkspace() {
 		setImportTarget(next);
 		setImportError(null);
 		setImportStatus("idle");
+		if (importAvailable && !noteOpen) {
+			pickedTarget.current = next;
+			importInput.current?.click();
+		}
 	}
 
-	async function saveWorkspaceFile(
+	async function saveWorkspaceFiles(
 		target: WebWorkspaceImportTarget,
-		selected: File,
+		selectedFiles: File[],
 		opensNote = false,
 	) {
-		if (writingFile.current) return;
+		if (writingFile.current || selectedFiles.length === 0) return;
 		writingFile.current = true;
 		setImportStatus("saving");
 		setImportError(null);
 		try {
-			const savedPath = await importWebWorkspaceFile(target, selected);
-			setImportedPath(savedPath.slice(WEB_ADK_PATH.length + 1));
+			let lastSavedPath = "";
+			for (const selected of selectedFiles) {
+				lastSavedPath = await importWebWorkspaceFile(target, selected);
+			}
+			setImportedPath(lastSavedPath.slice(WEB_ADK_PATH.length + 1));
 			setTreeRevision((previous) => previous + 1);
-			if (opensNote) {
+			if (opensNote && lastSavedPath) {
 				setNote(null);
-				setFile(savedPath);
+				setFile(lastSavedPath);
 			}
 			setImportStatus("done");
 		} catch (cause) {
@@ -727,11 +734,13 @@ export default function WebWorkspace() {
 	}
 
 	function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
-		const selected = event.currentTarget.files?.[0];
-		const target = pickedTarget.current;
+		const selectedFiles = Array.from(event.currentTarget.files ?? []);
+		const target = pickedTarget.current ?? importTarget;
 		event.currentTarget.value = "";
 		pickedTarget.current = null;
-		if (selected && target) void saveWorkspaceFile(target, selected);
+		if (selectedFiles.length > 0 && target) {
+			void saveWorkspaceFiles(target, selectedFiles);
+		}
 	}
 
 	function handleSaveNote(event: FormEvent<HTMLFormElement>) {
@@ -739,7 +748,7 @@ export default function WebWorkspace() {
 		if (!canWriteNote || !importTarget || !note?.trim() || note.length > WORK_NOTE_MAX_LENGTH) {
 			return;
 		}
-		void saveWorkspaceFile(importTarget, new File([note], WORK_NOTE_NAME), true);
+		void saveWorkspaceFiles(importTarget, [new File([note], WORK_NOTE_NAME)], true);
 	}
 	const showExplorer = noteOpen || explorerOpen || !file;
 	const isSettingsModel = /\.(vrm|nva)$/i.test(file);
@@ -813,6 +822,7 @@ export default function WebWorkspace() {
 							<input
 								ref={importInput}
 								type="file"
+								multiple
 								hidden
 								accept={importExtensions?.join(",")}
 								onChange={handleImportFile}

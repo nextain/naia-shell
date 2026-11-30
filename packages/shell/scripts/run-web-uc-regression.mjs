@@ -34,7 +34,27 @@ export const WEB_UC_REGRESSION_TESTS = [
 	"src/components/__tests__/AppMainContent.ax-reminder.test.tsx",
 	"src/lib/__tests__/model-facing-tools.contract.test.ts",
 	"src/lib/web-runtime/__tests__/vivari-adk-skills.test.ts",
+	// Wave 4: 9 CEO-QA branches + Step-2 polish
+	"src/components/__tests__/VideoAvatarCanvas.web.test.tsx",
+	"src/apps/ax-dashboard/__tests__/ax-ux-memo-ai.test.tsx",
+	"src/components/__tests__/AppMainContent.mobile-ax-menu.test.tsx",
+	"src/apps/ax-dashboard/__tests__/ax-dashboard-context-tracking.test.tsx",
+	"src/components/__tests__/ChatArea.user-message-order.test.tsx",
+	"src/lib/web-runtime/__tests__/vivari-codex-turn-context.test.ts",
 	"src/lib/web-runtime/__tests__/web-ceo-qa-store-term.test.tsx",
+	"src/apps/workspace/__tests__/WebVivariTerminalPanel.test.tsx",
+	"src/apps/workspace/__tests__/explorer-print-ui.test.tsx",
+	"src/components/__tests__/AppBar.test.tsx",
+	"src/lib/__tests__/app-bar-order.test.ts",
+	"src/components/__tests__/AboutSection.ui.test.tsx",
+	"src/components/__tests__/WebCreditChip.test.tsx",
+	"src/components/__tests__/SettingsTab.general-web-qa.test.tsx",
+	"src/components/__tests__/WebPushSettings.test.tsx",
+	"src/components/__tests__/SettingsTab.web-cleanup2.test.tsx",
+	"src/lib/web-runtime/__tests__/web-reset.test.ts",
+	"src/lib/web-runtime/__tests__/web-wave4-polish.test.tsx",
+	"src/apps/workspace/__tests__/WebWorkspace.import-click.test.tsx",
+	"src/components/__tests__/WebRuntimeHarnessBar.test.tsx",
 ];
 
 function main() {

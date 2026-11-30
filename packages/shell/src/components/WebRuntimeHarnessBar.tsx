@@ -187,7 +187,7 @@ export function WebRuntimeHarnessBar() {
 						openWebLoginPrompt("cloud-llm");
 						return;
 					}
-					setActiveApp(activeApp === "settings" ? null : "settings");
+					useAppStore.getState().openSettingsTab("brain");
 				}}
 			>
 				{brainLabel}
