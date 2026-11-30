@@ -1,6 +1,7 @@
 import { mergeCatalogModels } from "../lib/llm/small-model";
 import { defaultSmallModel, defaultThinkingLevel, LOCAL_SMALL_MODEL, smallModelChoices } from "../lib/llm/small-model";
 import { WebPushSettings } from "./WebPushSettings";
+import { WebOpfsCloudBackupSection } from "./WebOpfsCloudBackupSection";
 import type { EnvironmentAwareness } from "@nextain/naia-os-core/composition";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -5610,6 +5611,7 @@ export function SettingsTab() {
 							</div>
 						</div>
 					)}
+					{isWebMode() && <WebOpfsCloudBackupSection />}
 					{!isWebMode() && <BroadcastSettingsSection />}
 				</>
 			)}
