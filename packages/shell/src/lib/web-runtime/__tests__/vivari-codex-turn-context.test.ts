@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_STORAGE_KEY } from "../../config";
 import { useAppStore } from "../../../stores/app";
 import { WEB_REMOTE_KEY_STORAGE_KEY } from "../web-auth";

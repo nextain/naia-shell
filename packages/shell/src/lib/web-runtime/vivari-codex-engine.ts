@@ -142,6 +142,121 @@ export interface VivariCodexEngine extends AgentBridge {
 	dispose(): void;
 }
 
+export interface VivariAppContextEntry {
+	type: string;
+	data: Record<string, unknown>;
+}
+
+export interface VivariTurnScreenContext {
+	activeApp?: string | null;
+	appContexts?: readonly VivariAppContextEntry[];
+}
+
+const SENSITIVE_CONTEXT_KEY_RE =
+	/token|secret|apikey|api_key|password|authorization|cookie|credential/i;
+
+function sanitizeContextValue(value: unknown, depth = 0): unknown {
+	if (depth > 4) return undefined;
+	if (value === null || typeof value === "boolean" || typeof value === "number") {
+		return value;
+	}
+	if (typeof value === "string") {
+		return value.length > 400 ? `${value.slice(0, 400)}…` : value;
+	}
+	if (Array.isArray(value)) {
+		return value
+			.slice(0, 20)
+			.map((item) => sanitizeContextValue(item, depth + 1))
+			.filter((item) => item !== undefined);
+	}
+	if (typeof value === "object") {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			if (SENSITIVE_CONTEXT_KEY_RE.test(k)) continue;
+			const sanitized = sanitizeContextValue(v, depth + 1);
+			if (sanitized !== undefined) out[k] = sanitized;
+		}
+		return out;
+	}
+	return undefined;
+}
+
+export function extractAppContextsFromEnvironmentSegments(
+	segments: unknown,
+): VivariAppContextEntry[] {
+	if (!Array.isArray(segments)) return [];
+	const out: VivariAppContextEntry[] = [];
+	for (const seg of segments) {
+		if (!seg || typeof seg !== "object") continue;
+		const rec = seg as { kind?: unknown; entries?: unknown };
+		if (rec.kind !== "app" || !Array.isArray(rec.entries)) continue;
+		for (const entry of rec.entries) {
+			if (!entry || typeof entry !== "object") continue;
+			const e = entry as { type?: unknown; data?: unknown };
+			if (
+				typeof e.type !== "string" ||
+				!e.type.trim() ||
+				e.type === "NVA gesture actions" ||
+				!e.data ||
+				typeof e.data !== "object" ||
+				Array.isArray(e.data)
+			) {
+				continue;
+			}
+			out.push({
+				type: e.type.trim(),
+				data: e.data as Record<string, unknown>,
+			});
+		}
+	}
+	return out;
+}
+
+export function formatVivariScreenContext(
+	ctx: VivariTurnScreenContext | null | undefined,
+): string {
+	if (!ctx) return "";
+	const activeApp =
+		typeof ctx.activeApp === "string" && ctx.activeApp.trim()
+			? ctx.activeApp.trim()
+			: null;
+	const sanitizedContexts: Array<{ type: string; data: Record<string, unknown> }> = [];
+	for (const entry of ctx.appContexts ?? []) {
+		if (!entry || typeof entry.type !== "string" || !entry.type.trim()) continue;
+		if (entry.type === "NVA gesture actions") continue;
+		const sanitizedData = sanitizeContextValue(entry.data ?? {});
+		if (
+			sanitizedData &&
+			typeof sanitizedData === "object" &&
+			!Array.isArray(sanitizedData)
+		) {
+			sanitizedContexts.push({
+				type: entry.type.trim(),
+				data: sanitizedData as Record<string, unknown>,
+			});
+		}
+	}
+	if (!activeApp && sanitizedContexts.length === 0) return "";
+	const lines = ["[Current Screen / App Context]"];
+	if (activeApp) lines.push(`activeApp: ${activeApp}`);
+	if (sanitizedContexts.length > 0) {
+		lines.push("appContexts:");
+		for (const entry of sanitizedContexts) {
+			lines.push(`- ${entry.type}: ${JSON.stringify(entry.data)}`);
+		}
+	}
+	return lines.join("\n");
+}
+
+export function buildVivariCodexTurnInput(
+	userText: string,
+	screenContext?: VivariTurnScreenContext | null,
+): string {
+	const contextBlock = formatVivariScreenContext(screenContext);
+	if (!contextBlock) return userText;
+	return `${contextBlock}\n\n[User Message]\n${userText}`;
+}
+
 export interface VivariCodexEngineDeps {
 	origin: VivariCodexOrigin;
 	createAppServer: (token: string) => CodexAppServerLike;
@@ -155,6 +270,8 @@ export interface VivariCodexEngineDeps {
 	buildInstructions?: () => Promise<string>;
 	/** Optional builder for persona base instructions; when output changes, starts a new thread. */
 	buildBaseInstructions?: () => Promise<string | null> | string | null;
+	/** Optional provider for live screen/app context injected into each turn input. */
+	getScreenContext?: () => VivariTurnScreenContext | null | undefined;
 	/** Receives one public-only record per request, exactly once. */
 	onTurnRecord?: (record: VivariCodexTurnRecord) => void;
 	/** Optional WebFs override for persisting completed turns to conversations/. */
@@ -855,6 +972,7 @@ export function createVivariCodexEngine(
 		messages: unknown,
 		model?: string,
 		sessionId = "default",
+		environmentSegments?: unknown,
 	): void {
 		const session = deps.getSession();
 		reconcileSession(session);
@@ -934,7 +1052,29 @@ export function createVivariCodexEngine(
 			summary: `Turn started (${requestId})`,
 			timestamp: turn.startedAt,
 		});
-		void runTurn(turn, target, text, model);
+		let liveScreenContext: VivariTurnScreenContext | null = null;
+		try {
+			liveScreenContext = deps.getScreenContext?.() ?? null;
+		} catch {
+			liveScreenContext = null;
+		}
+		const envAppContexts =
+			extractAppContextsFromEnvironmentSegments(environmentSegments);
+		const mergedContexts: VivariAppContextEntry[] = [
+			...(liveScreenContext?.appContexts ?? []),
+		];
+		const seenTypes = new Set(mergedContexts.map((c) => c.type));
+		for (const entry of envAppContexts) {
+			if (!seenTypes.has(entry.type)) {
+				mergedContexts.push(entry);
+				seenTypes.add(entry.type);
+			}
+		}
+		const turnInput = buildVivariCodexTurnInput(text, {
+			activeApp: liveScreenContext?.activeApp ?? null,
+			appContexts: mergedContexts,
+		});
+		void runTurn(turn, target, turnInput, model);
 	}
 
 	function cancel(requestId: string): void {
@@ -975,6 +1115,7 @@ export function createVivariCodexEngine(
 				requestId?: unknown;
 				sessionId?: unknown;
 				messages?: unknown;
+				environmentSegments?: unknown;
 				provider?: { provider?: unknown; model?: unknown };
 				toolCallId?: unknown;
 				decision?: unknown;
@@ -995,7 +1136,13 @@ export function createVivariCodexEngine(
 					typeof parsed.sessionId === "string" && parsed.sessionId.trim()
 						? parsed.sessionId.trim()
 						: "default";
-				startChat(requestId, parsed.messages, model, sessionId);
+				startChat(
+					requestId,
+					parsed.messages,
+					model,
+					sessionId,
+					parsed.environmentSegments,
+				);
 			} else if (parsed?.type === "cancel_stream") {
 				cancel(requestId);
 			} else if (parsed?.type === "approval_response") {
