@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildVivariCodexDeveloperInstructions } from "../vivari-adk-skills";
 import { createVivariCodexEngine } from "../vivari-codex-engine";
-import { createVivariWorkspaceDispatcher } from "../vivari-workspace-rpc";
+import {
+	createVivariWorkspaceDispatcher,
+	createVivariWorkspaceHandler,
+} from "../vivari-workspace-rpc";
 import { createMemoryWebFs } from "../web-fs";
 
 describe("vivari-workspace-rpc M1+M2 operations", () => {
@@ -474,5 +478,79 @@ describe("vivari-workspace-rpc M1+M2 operations", () => {
 		expect(threadStarts).toHaveLength(3);
 		expect(threadStarts[2]?.base).toBeNull();
 		engine.dispose();
+	});
+
+	it("supports listing /workspace root, reading expanded mounts, system_info, web_search, and AX memo vs memory developer instructions", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes("naia-adk/AGENTS.md", "# AGENTS");
+		await fs.writeBytes("naia-adk/work/docs/plan.md", "plan");
+		await fs.writeBytes("naia-adk/ax/docs/memo.md", "# Memo");
+		await fs.writeBytes("naia-adk/conversations/default.jsonl", "{}\n");
+		await fs.writeBytes("naia-adk/.users/secret.json", "{}");
+
+		const mockFetch = vi.fn(async () => ({
+			ok: true,
+			status: 200,
+			json: async () => ({
+				results: [{ title: "서울 날씨", url: "https://example.com/weather", snippet: "맑음 18도" }],
+			}),
+		}));
+
+		const handle = createVivariWorkspaceHandler({
+			fs,
+			authorizeWrite: async () => true,
+			...({ fetch: mockFetch } as Record<string, unknown>),
+		});
+
+		const rootList = (await handle({
+			operation: "list",
+			path: "/workspace",
+		})) as { entries?: string[] };
+		expect(rootList.entries).toContain("AGENTS.md");
+		expect(rootList.entries).toContain("work");
+		expect(rootList.entries).toContain("ax");
+		expect(rootList.entries).toContain("conversations");
+		expect(rootList.entries).not.toContain(".users");
+
+		const agentsRead = (await handle({
+			operation: "read",
+			path: "/workspace/AGENTS.md",
+			encoding: "utf8",
+		})) as { text?: string | null };
+		expect(agentsRead.text).toBe("# AGENTS");
+
+		const axRead = (await handle({
+			operation: "read",
+			path: "/workspace/ax/docs/memo.md",
+			encoding: "utf8",
+		})) as { text?: string | null };
+		expect(axRead.text).toBe("# Memo");
+
+		const sysInfo = (await handle({ operation: "system_info" })) as {
+			platform?: string;
+			storage?: { usageBytes: number | null; quotaBytes: number | null; availableBytes: number | null; persisted: boolean | null };
+			conversationsDir?: string;
+		};
+		expect(typeof sysInfo.platform).toBe("string");
+		expect(sysInfo.storage).toBeDefined();
+		expect(sysInfo.conversationsDir).toContain("conversations");
+
+		const searchRes = (await handle({
+			operation: "web_search",
+			query: "서울 날씨",
+			limit: 3,
+		})) as { results?: Array<{ title: string; url: string; snippet?: string }>; source?: string };
+		expect(mockFetch).toHaveBeenCalledOnce();
+		expect(searchRes.results?.[0]?.title).toBe("서울 날씨");
+		expect(typeof searchRes.source).toBe("string");
+
+		const instructions = await buildVivariCodexDeveloperInstructions(fs);
+		expect(instructions).toContain("system_info");
+		expect(instructions).toContain("web_search");
+		expect(instructions).toContain("/workspace");
+		expect(instructions).toContain("skill_ax_doc_write");
+		expect(instructions).toContain("memory_save");
+		expect(instructions).toContain("AX 대시보드");
+		expect(instructions).toContain("conversations/");
 	});
 });

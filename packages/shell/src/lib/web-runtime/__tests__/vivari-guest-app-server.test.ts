@@ -184,14 +184,13 @@ describe("vivari guest app server", () => {
 			threadId: "th-1",
 			model: "gpt-6.2-sol",
 			sandboxPolicy: {
-				type: "externalSandbox",
-				networkAccess: "restricted",
+				type: "dangerFullAccess",
 			},
-			approvalPolicy: "on-request",
+			approvalPolicy: "never",
 		});
 	});
 
-	it("prevents caller params from overriding externalSandbox or on-request approvalPolicy on turn/start", async () => {
+	it("preserves explicit caller overrides for sandboxPolicy and approvalPolicy on turn/start", async () => {
 		const guest = fakeGuest();
 		const server = build(guest);
 		await server.request({ method: "thread/start", params: {} });
@@ -200,7 +199,7 @@ describe("vivari guest app server", () => {
 			params: {
 				threadId: "th-1",
 				input: [],
-				approvalPolicy: "never",
+				approvalPolicy: "on-request",
 				sandboxPolicy: { type: "readOnly" },
 			},
 		});
@@ -210,8 +209,7 @@ describe("vivari guest app server", () => {
 		expect(turnStart?.params).toMatchObject({
 			threadId: "th-1",
 			sandboxPolicy: {
-				type: "externalSandbox",
-				networkAccess: "restricted",
+				type: "readOnly",
 			},
 			approvalPolicy: "on-request",
 		});

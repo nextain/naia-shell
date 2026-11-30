@@ -1735,4 +1735,67 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 		expect(speak).not.toHaveBeenCalled();
 		expect(settled1).toHaveBeenCalledWith("cancelled");
 	});
+
+	it("fast-failing seq+1 browser fallback waits while earlier seq is still synthesizing cloud TTS", async () => {
+		const spoken: Array<{ text: string; onend: (() => void) | null }> = [];
+		const speak = vi.fn((utter: { text: string; onend: (() => void) | null }) => {
+			spoken.push(utter);
+		});
+		const cancel = vi.fn();
+		vi.stubGlobal("speechSynthesis", { speak, cancel });
+		vi.stubGlobal(
+			"SpeechSynthesisUtterance",
+			class {
+				lang = "";
+				onstart: (() => void) | null = null;
+				onend: (() => void) | null = null;
+				onerror: (() => void) | null = null;
+				constructor(public text: string) {}
+			},
+		);
+
+		let resolveFirstSynth!: (val: { audioBase64: string }) => void;
+		synthesizeMock
+			.mockImplementationOnce(
+				() =>
+					new Promise<{ audioBase64: string }>((resolve) => {
+						resolveFirstSynth = resolve;
+					}),
+			)
+			.mockRejectedValueOnce(new Error("nextain 503"));
+
+		const { deps, queue } = makeDeps({
+			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+		});
+		const pipeline = createSentenceTtsPipeline(deps);
+
+		// seq 0 starts cloud TTS synthesis (still in-flight, not yet enqueued)
+		pipeline.sendSentence("첫 번째 문장입니다.");
+		// seq 1 fails cloud synthesis immediately and wants browser fallback
+		pipeline.sendSentence("두 번째 문장입니다.");
+		await flush();
+		await flush();
+
+		// seq 1 MUST NOT overtake in-flight seq 0!
+		expect(speak).not.toHaveBeenCalled();
+
+		// Now seq 0 finishes synthesis and starts/ends AudioQueue playback
+		resolveFirstSynth({ audioBase64: "RFJBR09O" });
+		await flush();
+		await flush();
+		const s0Callbacks = queue.enqueueOrdered.mock.calls[0][2] as {
+			onPlaybackStart: (playback?: unknown) => void;
+			onPlaybackEnd?: () => void;
+		};
+		s0Callbacks.onPlaybackStart({ clock: () => 0 });
+		await flush();
+		expect(speak).not.toHaveBeenCalled();
+
+		s0Callbacks.onPlaybackEnd?.();
+		await flush();
+		await flush();
+
+		expect(speak).toHaveBeenCalledTimes(1);
+		expect(spoken[0]?.text).toBe("두 번째 문장입니다.");
+	});
 });

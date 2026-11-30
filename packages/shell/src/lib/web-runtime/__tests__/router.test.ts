@@ -73,4 +73,30 @@ describe("router", () => {
 		);
 		expect(warnSpy).toHaveBeenCalledTimes(2);
 	});
+
+	it("lists OPFS directories and recursive files via workspace_list_dirs and workspace_list_files_recursive", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes("naia-adk/AGENTS.md", "# AGENTS");
+		await fs.writeBytes("naia-adk/work/docs/plan.md", "# Plan");
+		await fs.writeBytes("naia-adk/work/vibe/index.html", "<html/>");
+		await fs.writeBytes("naia-adk/.users/hidden.json", "{}");
+		setWebFsForTests(fs);
+
+		const rootEntries = (await routeCommand("workspace_list_dirs", {
+			parent: "opfs://naia-adk",
+		})) as Array<{ name: string; path: string; is_dir: boolean }>;
+		expect(rootEntries).toEqual([
+			{ name: "work", path: "opfs://naia-adk/work", is_dir: true },
+			{ name: "AGENTS.md", path: "opfs://naia-adk/AGENTS.md", is_dir: false },
+		]);
+
+		const recursiveFiles = (await routeCommand("workspace_list_files_recursive", {
+			parent: "opfs://naia-adk",
+		})) as string[];
+		expect(recursiveFiles).toEqual([
+			"opfs://naia-adk/AGENTS.md",
+			"opfs://naia-adk/work/docs/plan.md",
+			"opfs://naia-adk/work/vibe/index.html",
+		]);
+	});
 });

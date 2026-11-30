@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as slugMod from "../visual-agent-slug";
 import {
 	DEFAULT_VISUAL_AGENT_SLUG,
 	buildVisualAgentPublicUrl,
@@ -33,5 +34,20 @@ describe("R39 visual-agent slug", () => {
 		expect(readVisualAgentSlugFromSearch("?visualAgent=alpha&x=1")).toBe("alpha");
 		expect(readVisualAgentSlugFromSearch("?slug=alpha")).toBeNull();
 		expect(readVisualAgentSlugFromSearch("?visualAgent=%2falpha")).toBeNull();
+	});
+
+	it("resolves /app/<slug> and /visual-agent/<slug> pathnames without requiring ?visualAgent=", () => {
+		const readFromPath = (slugMod as { readVisualAgentSlugFromPath?: (p: string) => string | null })
+			.readVisualAgentSlugFromPath;
+		const readFromLocation = (slugMod as {
+			readVisualAgentSlugFromLocation?: (loc: { pathname?: string; search?: string }) => string | null;
+		}).readVisualAgentSlugFromLocation;
+		expect(readFromPath?.("/app/naia")).toBe("naia");
+		expect(readFromPath?.("/app/alpha-42/")).toBe("alpha-42");
+		expect(readFromPath?.("/visual-agent/alpha-42")).toBe("alpha-42");
+		expect(readFromPath?.("/app/")).toBeNull();
+		expect(readFromPath?.("/app/assets/index.js")).toBeNull();
+		expect(readFromLocation?.({ pathname: "/app/naia", search: "" })).toBe("naia");
+		expect(readFromLocation?.({ pathname: "/app/", search: "?visualAgent=alpha-42" })).toBe("alpha-42");
 	});
 });

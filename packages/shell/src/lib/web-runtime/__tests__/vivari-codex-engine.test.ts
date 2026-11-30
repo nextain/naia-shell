@@ -629,4 +629,75 @@ describe("vivari guest code executor", () => {
 		expect(fixRes.output).toContain("[OK] projects/");
 		expect(await fs.readText("naia-adk/projects/keep.txt")).toBe("user-data");
 	});
+
+	it("persists completed vivari-codex turn user and assistant messages to conversations/ JSONL", async () => {
+		const fs = createMemoryWebFs();
+		const app = makeAppServer();
+		const emitted: Record<string, unknown>[] = [];
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-persist" }),
+			emit: (_event, payload) => void emitted.push(JSON.parse(payload)),
+			now: () => 5000,
+			...({
+				fs,
+				resolveConversationsDir: () => "naia-adk/conversations/u-ceo",
+			} as Record<string, unknown>),
+		});
+
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-persist",
+				sessionId: "sess-42",
+				messages: [{ role: "user", content: "회의 메모 정리해줘" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "네, " },
+		});
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "정리했습니다!" },
+		});
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+		await new Promise((r) => setTimeout(r, 25));
+
+		expect(emitted.some((c) => c.type === "finish" && c.requestId === "req-persist")).toBe(true);
+		const raw = await fs.readText("naia-adk/conversations/u-ceo/sess-42.jsonl");
+		expect(raw).not.toBeNull();
+		const lines = (raw ?? "").trim().split("\n").map((l) => JSON.parse(l));
+		expect(lines).toEqual([
+			{ role: "user", content: "회의 메모 정리해줘", timestamp: 5000 },
+			{ role: "assistant", content: "네, 정리했습니다!", timestamp: 5000 },
+		]);
+		engine.dispose();
+	});
+
+	it("logs a warning when buildBaseInstructions throws and falls back to previous instructions", async () => {
+		const { vi } = await import("vitest");
+		const { Logger } = await import("../../logger");
+		const warnSpy = vi.spyOn(Logger, "warn").mockImplementation(() => {});
+		const app = makeAppServer();
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-warn" }),
+			emit: () => {},
+			buildBaseInstructions: () => {
+				throw new Error("persona_broken");
+			},
+		});
+		engine.sendLine(chatLine("req-warn", "안녕"));
+		await new Promise((r) => setTimeout(r, 25));
+		expect(warnSpy).toHaveBeenCalled();
+		warnSpy.mockRestore();
+		engine.dispose();
+	});
 });
