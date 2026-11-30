@@ -1,4 +1,5 @@
 import { notifyAxWorkspaceChanged } from "../../apps/ax-dashboard/ax-store";
+import { importVivariSdkWithRetry } from "./vivari-codex-assets";
 import type { VivariGuestLike } from "./vivari-codex-engine";
 import { loadVerifiedGuestAssets } from "./vivari-guest-assets";
 import { VIVARI_MOUNTS } from "./vivari-mount";
@@ -346,14 +347,15 @@ async function defaultBootVivariVm(): Promise<VivariRuntimeVmLike> {
 	const assets = await loadVerifiedGuestAssets({
 		fetchAsset: (url) => fetch(url),
 	});
-	const sdk = (await import(/* @vite-ignore */ assets.vivariIndexUrl)) as {
-		Vivari: {
+	const sdk = (await importVivariSdkWithRetry(assets.vivariIndexUrl)) as {
+		Vivari?: {
 			boot(options: {
 				serviceWorkerUrl: false;
 				compress: false;
 			}): Promise<VivariRuntimeVmLike>;
 		};
 	};
+	if (!sdk.Vivari) throw new Error("vivari_codex_assets_missing");
 	return sdk.Vivari.boot({ serviceWorkerUrl: false, compress: false });
 }
 
@@ -411,6 +413,7 @@ export function createBrowserVivariTerminalGuest(
 				return booted;
 			})
 			.catch((err) => {
+				vm = null;
 				status = "error";
 				bootPromise = null;
 				throw err;

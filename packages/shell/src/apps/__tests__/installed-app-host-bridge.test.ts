@@ -379,11 +379,12 @@ describe("installed app host bridge", () => {
 	});
 	it("posts an error naia-app:response immediately if the host ask dispatch throws", () => {
 		const a = frame("app.err", ["model.ask"]);
+		const origDispatch = window.dispatchEvent.bind(window);
 		const dispatchSpy = vi.spyOn(window, "dispatchEvent").mockImplementation((evt) => {
 			if (evt.type === INSTALLED_APP_ASK_EVENT) {
 				throw new Error("host_ask_handler_crashed");
 			}
-			return EventTarget.prototype.dispatchEvent.call(window, evt);
+			return origDispatch(evt);
 		});
 		disposers.push(() => dispatchSpy.mockRestore());
 

@@ -2851,9 +2851,19 @@ export function ChatArea({
 			await runSendTurn(text, installedAppTurn, true);
 			return;
 		}
-		if (isWebChatSendBlocked()) return;
+		if (isWebChatSendBlocked()) {
+			if (installedAppTurn) {
+				installedAppTurnRef.current = true;
+				settleInstalledAppReply("", t("apps.requestBusy"));
+			}
+			return;
+		}
 		if (!fromQueue && isDuplicateSend(text)) {
 			Logger.debug("ChatArea", "drop duplicate send", { len: text.length });
+			if (installedAppTurn) {
+				installedAppTurnRef.current = true;
+				settleInstalledAppReply("", t("apps.requestBusy"));
+			}
 			if (fromInput) setInput("");
 			return;
 		}
@@ -2887,8 +2897,13 @@ export function ChatArea({
 			await runSendTurn(text, installedAppTurn, false, restoreInput);
 		} catch (err) {
 			restoreInput();
+			const errMessage = err instanceof Error ? err.message : String(err);
+			if (installedAppTurn) {
+				installedAppTurnRef.current = true;
+				settleInstalledAppReply("", errMessage);
+			}
 			Logger.warn("ChatArea", "send turn failed before reply", {
-				error: err instanceof Error ? err.message : String(err),
+				error: errMessage,
 			});
 		} finally {
 			sendingRef.current = false;
@@ -2951,6 +2966,10 @@ export function ChatArea({
 			useChatStore.getState().characterTransitionPending ||
 			useChatStore.getState().localSessionId !== sendSession
 		) {
+			if (installedAppTurn) {
+				installedAppTurnRef.current = true;
+				settleInstalledAppReply("", t("apps.requestBusy"));
+			}
 			restoreInput();
 			return;
 		}

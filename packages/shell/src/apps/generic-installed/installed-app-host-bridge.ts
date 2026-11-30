@@ -216,15 +216,23 @@ export function installInstalledAppHostBridge(
 				window.dispatchEvent(new CustomEvent(INSTALLED_APP_ASK_ABORT_EVENT, { detail: { appId, requestId: message.id } }));
 			}
 		}, 120_000));
-		target.postMessage(
-			{ type: "naia-app:accepted", id: message.id },
-			origin,
-		);
-		window.dispatchEvent(
-			new CustomEvent(INSTALLED_APP_ASK_EVENT, {
-				detail: { appId, requestId: message.id, prompt: message.prompt },
-			}),
-		);
+		send({ type: "naia-app:accepted", id: message.id });
+		try {
+			window.dispatchEvent(
+				new CustomEvent(INSTALLED_APP_ASK_EVENT, {
+					detail: { appId, requestId: message.id, prompt: message.prompt },
+				}),
+			);
+		} catch (err) {
+			if (settle(pendingReplies, message.id)) {
+				send({
+					type: CHILD_REPLY,
+					id: message.id,
+					text: "",
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
 	};
 	const onShellLocale = () => postLocale();
 	const onReply = (event: Event) => {
@@ -244,15 +252,12 @@ export function installInstalledAppHostBridge(
 		)
 			return;
 		settle(pendingReplies, detail.requestId);
-		target.postMessage(
-			{
-				type: CHILD_REPLY,
-				id: detail.requestId,
-				text: (detail.text ?? "").slice(0, 30_000),
-				error: detail.error,
-			},
-			origin,
-		);
+		send({
+			type: CHILD_REPLY,
+			id: detail.requestId,
+			text: (detail.text ?? "").slice(0, 30_000),
+			error: detail.error,
+		});
 	};
 
 	const onSpeechResult = (event: Event) => {
@@ -266,15 +271,12 @@ export function installInstalledAppHostBridge(
 			!settle(pendingSpeech, detail.requestId)
 		)
 			return;
-		target.postMessage(
-			{
-				type: "naia-app:speech-result",
-				id: detail.requestId,
-				status: detail.status,
-				error: detail.error,
-			},
-			origin,
-		);
+		send({
+			type: "naia-app:speech-result",
+			id: detail.requestId,
+			status: detail.status,
+			error: detail.error,
+		});
 	};
 	frame.addEventListener("load", onLoad);
 	window.addEventListener("message", onMessage);

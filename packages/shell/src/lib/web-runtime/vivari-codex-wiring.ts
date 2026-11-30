@@ -130,7 +130,10 @@ export function installVivariCodexEngine(
 		getScreenContext: () => buildVivariCodexScreenContext(),
 		onTurnRecord: recordVivariCodexTurn,
 		codeExecutor: async (requestJson) => {
-			guest ??= loadGuest();
+			guest ??= loadGuest().catch((err) => {
+				guest = null;
+				throw err;
+			});
 			return createVivariGuestExecutor({ guest: await guest })(requestJson);
 		},
 	});

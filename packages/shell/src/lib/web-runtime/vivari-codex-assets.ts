@@ -17,7 +17,7 @@ export interface VivariBootInput {
 
 export type VivariBoot = (input: VivariBootInput) => Promise<GuestVmLike>;
 
-interface VivariSdkModule {
+export interface VivariSdkModule {
 	Vivari?: {
 		boot(options: {
 			serviceWorkerUrl: false;
@@ -26,8 +26,22 @@ interface VivariSdkModule {
 	};
 }
 
+export async function importVivariSdkWithRetry(
+	indexUrl: string,
+	importer: (url: string) => Promise<unknown> = (url) =>
+		import(/* @vite-ignore */ url),
+	now: () => number = Date.now,
+): Promise<VivariSdkModule> {
+	try {
+		return (await importer(indexUrl)) as VivariSdkModule;
+	} catch {
+		const sep = indexUrl.includes("?") ? "&" : "?";
+		return (await importer(`${indexUrl}${sep}retry=${now()}`)) as VivariSdkModule;
+	}
+}
+
 async function defaultBoot(input: VivariBootInput): Promise<GuestVmLike> {
-	const sdk = (await import(/* @vite-ignore */ input.indexUrl)) as VivariSdkModule;
+	const sdk = await importVivariSdkWithRetry(input.indexUrl);
 	if (!sdk.Vivari) throw new Error("vivari_codex_assets_missing");
 	return sdk.Vivari.boot({ serviceWorkerUrl: false, compress: false });
 }
@@ -99,7 +113,10 @@ export async function installVivariCodexEngineFromBuild(
 	const bootVm = () => boot({ indexUrl: assets.vivariIndexUrl });
 	let sharedVm: Promise<GuestVmLike> | null = null;
 	const sharedGuestVm = () => {
-		sharedVm ??= bootVm();
+		sharedVm ??= bootVm().catch((err) => {
+			sharedVm = null;
+			throw err;
+		});
 		return sharedVm;
 	};
 	return installVivariCodexEngine(
