@@ -202,7 +202,7 @@
 	font-size: 10px;
 	font-weight: 500;
 	color: var(--text-secondary, #aab);
-	background: rgba(255, 255, 255, 0.08);
+	background: var(--surface-2, rgba(255, 255, 255, 0.08));
 	white-space: nowrap;
 }
 .web-workspace-viewer {
@@ -2010,9 +2010,9 @@
 	display: flex;
 	flex-direction: column;
 	flex: 0 0 auto;
-	border-top: 1px solid rgba(148, 163, 184, 0.24);
-	background: #0b1120;
-	color: #e2e8f0;
+	border-top: 1px solid var(--border-color, rgba(148, 163, 184, 0.24));
+	background: var(--bg-base, #0b1120);
+	color: var(--text-primary, #e2e8f0);
 	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 	font-size: 12px;
 }
@@ -2053,8 +2053,8 @@
 	align-items: center;
 	justify-content: space-between;
 	padding: 4px 10px;
-	background: #111827;
-	border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+	background: var(--surface, #111827);
+	border-bottom: 1px solid var(--border-color, rgba(148, 163, 184, 0.16));
 }
 .web-vivari-panel__tabs {
 	display: flex;
@@ -2069,15 +2069,15 @@
 	border-radius: 6px;
 	border: 1px solid transparent;
 	background: transparent;
-	color: #94a3b8;
+	color: var(--text-secondary, #94a3b8);
 	font-size: 11.5px;
 	font-weight: 600;
 	cursor: pointer;
 }
 .web-vivari-panel__tab.is-active {
-	background: rgba(56, 189, 248, 0.14);
-	border-color: rgba(56, 189, 248, 0.45);
-	color: #f8fafc;
+	background: var(--accent-bg, rgba(56, 189, 248, 0.14));
+	border-color: var(--accent, rgba(56, 189, 248, 0.45));
+	color: var(--text-primary, #f8fafc);
 }
 .web-vivari-panel__dot {
 	width: 7px;

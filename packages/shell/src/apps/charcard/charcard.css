@@ -1,11 +1,10 @@
-:root {
-	color-scheme: dark;
-	--text-primary: #eef2ff;
-	--text-secondary: #aab3c5;
-	--bg-primary: #11151d;
-	--bg-secondary: #1a202b;
-	--border-color: #303a4a;
-	--accent-color: #6d7cff;
+.charcard-app {
+	--text-primary: var(--cream, #eef2ff);
+	--text-secondary: var(--cream-dim, #aab3c5);
+	--bg-primary: var(--bg-base, #11151d);
+	--bg-secondary: var(--bg-surface, #1a202b);
+	--border-color: var(--espresso-medium, #303a4a);
+	--accent-color: var(--accent, #6d7cff);
 	--font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
 

@@ -31,6 +31,7 @@ textarea {
 
 :root,
 [data-theme="espresso"] {
+	color-scheme: light;
 	--espresso: #ffffff;
 	--espresso-light: #f1f5f9;
 	--espresso-dark: #f8fafc;
@@ -49,13 +50,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(37, 99, 235, 0.12);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(15, 23, 42, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(255, 255, 255, 0.82);
@@ -63,6 +71,7 @@ textarea {
 }
 
 [data-theme="midnight"] {
+	color-scheme: dark;
 	--espresso: #202124; /* Chrome dark bg */
 	--espresso-light: #2d2e30; /* Chrome app border */
 	--espresso-dark: #17181a; /* Chrome darkest */
@@ -80,13 +89,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(138, 180, 248, 0.15);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(255, 255, 255, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(8, 14, 28, 0.75);
@@ -94,6 +110,7 @@ textarea {
 }
 
 [data-theme="ocean"] {
+	color-scheme: dark;
 	--espresso: #1b2838;
 	--espresso-light: #2a3f55;
 	--espresso-dark: #0f1923;
@@ -111,13 +128,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(52, 152, 219, 0.15);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(220, 233, 240, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(10, 20, 35, 0.78);
@@ -125,6 +149,7 @@ textarea {
 }
 
 [data-theme="forest"] {
+	color-scheme: dark;
 	--espresso: #1a2e1a;
 	--espresso-light: #2a4a2a;
 	--espresso-dark: #0f1e0f;
@@ -142,13 +167,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(106, 176, 76, 0.15);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(224, 240, 224, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(8, 20, 8, 0.78);
@@ -156,6 +188,7 @@ textarea {
 }
 
 [data-theme="rose"] {
+	color-scheme: dark;
 	--espresso: #2e1a2a;
 	--espresso-light: #4a2a44;
 	--espresso-dark: #1e0f1a;
@@ -173,13 +206,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(224, 86, 160, 0.15);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(240, 224, 236, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(20, 8, 18, 0.78);
@@ -188,6 +228,7 @@ textarea {
 
 /* Light themes */
 [data-theme="latte"] {
+	color-scheme: light;
 	--espresso: #fffcf5;
 	--espresso-light: #f7f2e8;
 	--espresso-dark: #fffefb;
@@ -205,13 +246,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(210, 105, 30, 0.12);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(67, 52, 34, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(255, 252, 245, 0.88);
@@ -219,6 +267,7 @@ textarea {
 }
 
 [data-theme="sakura"] {
+	color-scheme: light;
 	--espresso: #fdf2f8;
 	--espresso-light: #f0d4e4;
 	--espresso-dark: #ffffff;
@@ -236,13 +285,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(214, 51, 132, 0.12);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(58, 16, 40, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(253, 242, 248, 0.88);
@@ -250,6 +306,7 @@ textarea {
 }
 
 [data-theme="cloud"] {
+	color-scheme: light;
 	--espresso: #f1f5f9;
 	--espresso-light: #e2e8f0;
 	--espresso-dark: #f8fafc;
@@ -267,13 +324,20 @@ textarea {
 	--bg-base: var(--espresso-dark);
 	--bg-surface: var(--espresso);
 	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
 	--surface: var(--espresso);
 	--surface-2: var(--espresso-medium);
 	--text-primary: var(--cream);
 	--text-secondary: var(--cream-dim);
 	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
 	--accent: var(--wood);
+	--accent-color: var(--accent);
 	--accent-bg: rgba(59, 130, 246, 0.12);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
 	--hover-bg: rgba(15, 23, 42, 0.06);
 	/* Glass overlay tokens */
 	--glass-bg: rgba(241, 245, 249, 0.88);
@@ -884,18 +948,19 @@ html[data-bgm-youtube-background="hidden"] .app-bg-iframe {
 	gap: 10px;
 	padding: 16px;
 	min-width: 340px;
-	background: rgba(15, 22, 38, 0.97);
-	border: 1px solid rgba(100, 160, 255, 0.2);
+	background: var(--bg-surface, rgba(15, 22, 38, 0.97));
+	color: var(--text-primary, #e2e8f0);
+	border: 1px solid var(--border-color, rgba(100, 160, 255, 0.2));
 	border-radius: 12px;
-	box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
+	box-shadow: 0 12px 48px rgba(0, 0, 0, 0.35);
 }
 
 .app-bar-url-dialog__input {
 	padding: 8px 12px;
-	border: 1px solid rgba(100, 160, 255, 0.25);
+	border: 1px solid var(--border-color, rgba(100, 160, 255, 0.25));
 	border-radius: 6px;
-	background: rgba(0, 0, 0, 0.3);
-	color: #e2e8f0;
+	background: var(--bg-base, rgba(0, 0, 0, 0.3));
+	color: var(--text-primary, #e2e8f0);
 	font-size: calc(13px * var(--ui-font-scale, 1));
 	outline: none;
 }
@@ -912,27 +977,28 @@ html[data-bgm-youtube-background="hidden"] .app-bg-iframe {
 
 .app-bar-url-dialog__btn {
 	padding: 6px 16px;
-	border: 1px solid rgba(100, 160, 255, 0.2);
+	border: 1px solid var(--border-color, rgba(100, 160, 255, 0.2));
 	border-radius: 6px;
 	background: transparent;
-	color: rgba(226, 232, 240, 0.8);
+	color: var(--text-secondary, rgba(226, 232, 240, 0.8));
 	font-size: calc(12px * var(--ui-font-scale, 1));
 	cursor: pointer;
 }
 
 .app-bar-url-dialog__btn:hover {
-	background: rgba(100, 160, 255, 0.1);
-	color: #fff;
+	background: var(--hover-bg, rgba(100, 160, 255, 0.1));
+	color: var(--text-primary, #fff);
 }
 
 .app-bar-url-dialog__btn--primary {
-	background: rgba(100, 160, 255, 0.2);
-	border-color: rgba(100, 160, 255, 0.35);
-	color: #fff;
+	background: var(--accent-bg, rgba(100, 160, 255, 0.2));
+	border-color: var(--accent, rgba(100, 160, 255, 0.35));
+	color: var(--accent, #fff);
 }
 
 .app-bar-url-dialog__btn--primary:hover {
-	background: rgba(100, 160, 255, 0.3);
+	background: var(--accent, rgba(100, 160, 255, 0.3));
+	color: #fff;
 }
 
 .app-bar-url-dialog__section {
@@ -941,17 +1007,17 @@ html[data-bgm-youtube-background="hidden"] .app-bg-iframe {
 	gap: 12px;
 	width: 100%;
 	padding: 12px 14px;
-	border: 1px solid rgba(100, 160, 255, 0.15);
+	border: 1px solid var(--border-color, rgba(100, 160, 255, 0.15));
 	border-radius: 8px;
 	background: transparent;
-	color: rgba(226, 232, 240, 0.88);
+	color: var(--text-primary, rgba(226, 232, 240, 0.88));
 	cursor: pointer;
 	text-align: left;
 }
 
 .app-bar-url-dialog__section:hover {
-	background: rgba(100, 160, 255, 0.1);
-	border-color: rgba(100, 160, 255, 0.3);
+	background: var(--hover-bg, rgba(100, 160, 255, 0.1));
+	border-color: var(--accent, rgba(100, 160, 255, 0.3));
 }
 
 .app-bar-url-dialog__section-icon {
