@@ -3,6 +3,7 @@ import type { PendingChatApproval } from "../lib/web-runtime/chat-code-approval"
 
 interface Props {
 	pending: PendingChatApproval;
+	onAllowSession?: () => void;
 }
 
 function formatExpiresAt(ms: number): string {
@@ -23,7 +24,7 @@ function formatExpiresAt(ms: number): string {
  * Fail-Closed: intentionally contains NO click-to-approve button. The user
  * must submit the one-time APPROVE-XXXXXXXX code via the chat input.
  */
-export function ChatApprovalCard({ pending }: Props) {
+export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 	const [copied, setCopied] = useState(false);
 
 	const handleCopyCode = () => {
@@ -86,6 +87,17 @@ export function ChatApprovalCard({ pending }: Props) {
 				>
 					{copied ? "복사됨" : "코드 복사"}
 				</button>
+				{onAllowSession && (
+					<button
+						type="button"
+						className="chat-approval-card__allow-session-btn"
+						data-testid="chat-approval-allow-session"
+						onClick={onAllowSession}
+						aria-label="이번 세션 모두 허용 (Allow all in this session)"
+					>
+						이번 세션 모두 허용
+					</button>
+				)}
 			</div>
 			<p className="chat-approval-card__reject-hint">
 				거부하려면 <code>거부 {pending.code}</code> 또는 <code>취소</code>를
