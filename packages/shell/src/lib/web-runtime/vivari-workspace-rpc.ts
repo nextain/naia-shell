@@ -1,4 +1,13 @@
 import { AX_TOOL_NAMES, executeAxTool } from "../../apps/ax-dashboard/ax-tools";
+import { useAppStore } from "../../stores/app";
+import { getBridgeForApp } from "../active-bridge";
+import {
+	type AppDescriptor,
+	type NaiaTool,
+	appRegistry,
+	validateAppToolParameters,
+} from "../app-registry";
+import { SKILL_YOUTUBE_BGM, executeBgmSkill } from "../bgm-skill";
 import { LAB_GATEWAY_URL } from "../config";
 import {
 	APPSTORE_TOOL_NAMES,
@@ -72,6 +81,15 @@ interface WorkspaceDeps {
 	fetch?: typeof fetch;
 	webSearchUrl?: string;
 	appStoreDeps?: AppStoreToolDeps;
+	executeBgm?: (args: Record<string, unknown>) => Promise<string>;
+	registry?: Pick<typeof appRegistry, "get" | "list">;
+	dispatchAppTool?: (
+		app: AppDescriptor,
+		tool: NaiaTool,
+		args: Record<string, unknown>,
+	) => Promise<string>;
+	getActiveApp?: () => string | null;
+	setActiveApp?: (appId: string | null) => void;
 }
 
 export interface WorkspaceSystemInfoResult {
@@ -168,6 +186,49 @@ function encodeBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
+function parseToolArgs(rawArgs: unknown): Record<string, unknown> {
+	if (
+		rawArgs !== undefined &&
+		(typeof rawArgs !== "object" ||
+			rawArgs === null ||
+			Array.isArray(rawArgs))
+	) {
+		throw new Error(INVALID_REQUEST);
+	}
+	return (rawArgs as Record<string, unknown> | undefined) ?? {};
+}
+
+function parseBgmToolOutput(output: string): {
+	output: string;
+	isError: boolean;
+} {
+	let isError = output.startsWith("Error:");
+	if (!isError) {
+		try {
+			if ((JSON.parse(output) as { ok?: unknown }).ok === false) {
+				isError = true;
+			}
+		} catch {
+			// Plain-text responses are treated as success.
+		}
+	}
+	return { output, isError };
+}
+
+function findRegisteredAppTool(
+	registry: Pick<typeof appRegistry, "list">,
+	toolName: string,
+): { app: AppDescriptor; tool: NaiaTool } | null {
+	for (const app of registry.list()) {
+		if (app.source === "installed" && app.storeSignatureVerified === false) {
+			continue;
+		}
+		const tool = app.tools?.find((item) => item.name === toolName);
+		if (tool) return { app, tool };
+	}
+	return null;
+}
+
 /** Each operation reads or writes the shell's OPFS through the existing path map. */
 export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 	const fs = deps.fs ?? getWebFs();
@@ -175,6 +236,90 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 	const withLock = deps.withLock ?? defaultLock;
 	const notify = deps.notify ?? broadcast;
 	const authorizeWrite = deps.authorizeWrite;
+	const executeBgm =
+		deps.executeBgm ?? ((args: Record<string, unknown>) => executeBgmSkill(args));
+	const registry = deps.registry ?? appRegistry;
+	const getActiveApp =
+		deps.getActiveApp ?? (() => useAppStore.getState().activeApp);
+	const setActiveApp =
+		deps.setActiveApp ?? ((id: string | null) => useAppStore.getState().setActiveApp(id));
+	const dispatchAppTool =
+		deps.dispatchAppTool ??
+		(async (
+			app: AppDescriptor,
+			tool: NaiaTool,
+			args: Record<string, unknown>,
+		): Promise<string> => {
+			if (getActiveApp() !== app.id) {
+				setActiveApp(app.id);
+			}
+			return getBridgeForApp(app.id).callTool(tool.name, args);
+		});
+
+	async function executeAxToolChecked(
+		tool: string,
+		toolArgs: Record<string, unknown>,
+	): Promise<{ output: string; isError: boolean }> {
+		if (AX_WRITE_TOOLS.has(tool)) {
+			const res = await runApprovedWrite(
+				{ scope: "ax", path: tool },
+				{ content: JSON.stringify(toolArgs) },
+				() => executeAxTool(tool, toolArgs, { fs }),
+			);
+			return { output: res.output, isError: Boolean(res.isError) };
+		}
+		const res = await executeAxTool(tool, toolArgs, { fs });
+		return { output: res.output, isError: Boolean(res.isError) };
+	}
+
+	async function executeBgmBridge(
+		toolArgs: Record<string, unknown>,
+	): Promise<{ output: string; isError: boolean }> {
+		try {
+			const output = await executeBgm(toolArgs);
+			return parseBgmToolOutput(output);
+		} catch (error) {
+			return {
+				output: error instanceof Error ? error.message : String(error),
+				isError: true,
+			};
+		}
+	}
+
+	async function executeRegisteredAppTool(
+		found: { app: AppDescriptor; tool: NaiaTool },
+		toolArgs: Record<string, unknown>,
+	): Promise<{ output: string; isError: boolean }> {
+		const parameterError = validateAppToolParameters(found.tool, toolArgs);
+		if (parameterError) {
+			return { output: parameterError, isError: true };
+		}
+		if (found.tool.tier === 3) {
+			throw new Error(WRITE_DENIED);
+		}
+		const runDispatch = async (): Promise<{
+			output: string;
+			isError: boolean;
+		}> => {
+			try {
+				const output = await dispatchAppTool(found.app, found.tool, toolArgs);
+				return { output: String(output ?? "ok"), isError: false };
+			} catch (error) {
+				return {
+					output: error instanceof Error ? error.message : String(error),
+					isError: true,
+				};
+			}
+		};
+		if (found.tool.tier === 2) {
+			return runApprovedWrite(
+				{ scope: "app", path: `${found.app.id}/${found.tool.name}` },
+				{ content: JSON.stringify(toolArgs) },
+				runDispatch,
+			);
+		}
+		return runDispatch();
+	}
 
 	async function runApprovedWrite<T>(
 		change: WorkspaceChange,
@@ -222,29 +367,39 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 			}
 			case "ax_tool": {
 				const tool = rec.tool;
-				if (typeof tool !== "string" || !AX_TOOL_NAME_SET.has(tool)) {
+				if (typeof tool !== "string") {
 					throw new Error(INVALID_REQUEST);
 				}
-				const rawArgs = rec.args;
-				if (
-					rawArgs !== undefined &&
-					(typeof rawArgs !== "object" ||
-						rawArgs === null ||
-						Array.isArray(rawArgs))
-				) {
+				const toolArgs = parseToolArgs(rec.args);
+				if (AX_TOOL_NAME_SET.has(tool)) {
+					return executeAxToolChecked(tool, toolArgs);
+				}
+				if (tool === SKILL_YOUTUBE_BGM.name) {
+					return executeBgmBridge(toolArgs);
+				}
+				const registeredAppTool = findRegisteredAppTool(registry, tool);
+				if (registeredAppTool) {
+					return executeRegisteredAppTool(registeredAppTool, toolArgs);
+				}
+				throw new Error(INVALID_REQUEST);
+			}
+			case "app_tool": {
+				const tool = rec.tool;
+				if (typeof tool !== "string") {
 					throw new Error(INVALID_REQUEST);
 				}
-				const toolArgs = (rawArgs as Record<string, unknown> | undefined) ?? {};
-				if (AX_WRITE_TOOLS.has(tool)) {
-					const res = await runApprovedWrite(
-						{ scope: "ax", path: tool },
-						{ content: JSON.stringify(toolArgs) },
-						() => executeAxTool(tool, toolArgs, { fs }),
-					);
-					return { output: res.output, isError: Boolean(res.isError) };
+				const toolArgs = parseToolArgs(rec.args);
+				if (tool === SKILL_YOUTUBE_BGM.name) {
+					return executeBgmBridge(toolArgs);
 				}
-				const res = await executeAxTool(tool, toolArgs, { fs });
-				return { output: res.output, isError: Boolean(res.isError) };
+				const registeredAppTool = findRegisteredAppTool(registry, tool);
+				if (registeredAppTool) {
+					return executeRegisteredAppTool(registeredAppTool, toolArgs);
+				}
+				if (AX_TOOL_NAME_SET.has(tool)) {
+					return executeAxToolChecked(tool, toolArgs);
+				}
+				throw new Error(INVALID_REQUEST);
 			}
 			case "appstore_tool": {
 				const tool = rec.tool;
