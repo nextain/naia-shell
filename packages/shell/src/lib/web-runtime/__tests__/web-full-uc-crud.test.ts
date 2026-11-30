@@ -253,6 +253,56 @@ describe("Naia Web Shell Full UC CRUD Integration Matrix (UC-01..UC-15)", () => 
 		expect(persisted?.title).toBe("매주 월/수 주간회의 (수정)");
 		expect(persisted?.repeat).toBe("weekly");
 		expect(persisted?.weekdays).toEqual([1, 3]);
+
+		// Finding #4: reject invalid repeat/recurrence, invalid weekdays, and weekdays on non-weekly; support explicit clear
+		const badRepeat = (await handle({
+			operation: "ax_tool",
+			tool: "skill_ax_schedule_upsert",
+			args: {
+				title: "잘못된 반복",
+				start: "2026-12-01T09:00",
+				recurrence: "biweekly",
+			},
+		})) as { output: string; isError: boolean };
+		expect(badRepeat.isError).toBe(true);
+
+		const badWeekdays = (await handle({
+			operation: "ax_tool",
+			tool: "skill_ax_schedule_upsert",
+			args: {
+				title: "잘못된 요일",
+				start: "2026-12-01T09:00",
+				repeat: "weekly",
+				weekdays: [1, 9],
+			},
+		})) as { output: string; isError: boolean };
+		expect(badWeekdays.isError).toBe(true);
+
+		const nonWeeklyWithWeekdays = (await handle({
+			operation: "ax_tool",
+			tool: "skill_ax_schedule_upsert",
+			args: {
+				title: "매일 일정에 요일 지정",
+				start: "2026-12-01T09:00",
+				repeat: "daily",
+				weekdays: [1, 3],
+			},
+		})) as { output: string; isError: boolean };
+		expect(nonWeeklyWithWeekdays.isError).toBe(true);
+
+		const clearedWeekdaysRes = (await handle({
+			operation: "ax_tool",
+			tool: "skill_ax_schedule_upsert",
+			args: {
+				id: weeklyItem.id,
+				title: "매주 월/수 주간회의 (요일 초기화)",
+				start: "2026-11-30T09:00",
+				repeat: "weekly",
+				weekdays: [],
+			},
+		})) as { output: string; isError: boolean };
+		expect(clearedWeekdaysRes.isError).toBe(false);
+		expect(JSON.parse(clearedWeekdaysRes.output).item.weekdays).toBeUndefined();
 	});
 
 	it("UC-04: deletes AX schedule via skill_ax_schedule_delete with write approval enforcement", async () => {
@@ -384,6 +434,107 @@ describe("Naia Web Shell Full UC CRUD Integration Matrix (UC-01..UC-15)", () => 
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(fired2).toHaveLength(0);
 		watcher2.stop();
+
+		// Finding #2: checkNow reports errors via onError instead of silently swallowing,
+		// and failed acknowledge un-marks firedKeys so the next check can re-alert.
+		const errors: Array<{ context: string; message: string }> = [];
+		const brokenFs = createMemoryWebFs();
+		const retryItem = await upsertScheduleItem(
+			{
+				title: "재시도 알림 테스트",
+				start: "2026-12-01T09:00",
+				reminderMinutesBefore: 10,
+			},
+			brokenFs,
+		);
+		const readSpy = vi
+			.spyOn(brokenFs, "readBytes")
+			.mockRejectedValueOnce(new Error("opfs_read_boom"));
+		const retryFired: string[] = [];
+		const retryWatcher = startAxReminderWatcher({
+			fs: brokenFs,
+			intervalMs: 60_000,
+			onError: (err, context) => {
+				errors.push({
+					context,
+					message: err instanceof Error ? err.message : String(err),
+				});
+			},
+			onAlerts: (alerts) => {
+				for (const a of alerts) retryFired.push(`${a.item.id}:${a.occurrenceKey}`);
+			},
+		});
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(errors).toEqual([{ context: "check", message: "opfs_read_boom" }]);
+		readSpy.mockRestore();
+
+		// Next tick succeeds and fires once
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(retryFired).toHaveLength(1);
+
+		// Failed acknowledge rejects, calls onError, and un-marks firedKeys so next tick re-alerts
+		const writeSpy = vi
+			.spyOn(brokenFs, "writeBytes")
+			.mockRejectedValueOnce(new Error("opfs_write_boom"));
+		await expect(
+			retryWatcher.acknowledge(retryItem.id, "2026-12-01T09:00"),
+		).rejects.toThrow("opfs_write_boom");
+		expect(errors).toContainEqual({
+			context: "acknowledge",
+			message: "opfs_write_boom",
+		});
+		writeSpy.mockRestore();
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(retryFired).toHaveLength(2);
+		retryWatcher.stop();
+
+		// Finding #5: weekly (explicit weekdays) and monthly (month-end clamp) recurring reminders fire
+		const recurFs = createMemoryWebFs();
+		await upsertScheduleItem(
+			{
+				title: "수요일 주간 스탠드업",
+				start: "2026-11-30T09:00", // Mon
+				repeat: "weekly",
+				weekdays: [3], // Wed
+				reminderMinutesBefore: 10,
+			},
+			recurFs,
+		);
+		await upsertScheduleItem(
+			{
+				title: "월말 정산 알림",
+				start: "2026-01-31T18:00",
+				repeat: "monthly",
+				reminderMinutesBefore: 15,
+			},
+			recurFs,
+		);
+		vi.setSystemTime(new Date("2026-12-02T08:50:00")); // Wed
+		const wedAlerts: string[] = [];
+		const wedWatcher = startAxReminderWatcher({
+			fs: recurFs,
+			intervalMs: 60_000,
+			onAlerts: (alerts) => {
+				for (const a of alerts) wedAlerts.push(a.item.title);
+			},
+		});
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(wedAlerts).toContain("수요일 주간 스탠드업");
+		wedWatcher.stop();
+
+		vi.setSystemTime(new Date("2026-02-28T17:45:00")); // Non-leap Feb 28 clamp
+		const febAlerts: string[] = [];
+		const febWatcher = startAxReminderWatcher({
+			fs: recurFs,
+			intervalMs: 60_000,
+			onAlerts: (alerts) => {
+				for (const a of alerts) febAlerts.push(a.item.title);
+			},
+		});
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(febAlerts).toContain("월말 정산 알림");
+		febWatcher.stop();
 	});
 
 	// ─── UC-06..09: AX Docs/Memos/Tasks/Decisions CRUD ───────────────────────
@@ -555,6 +706,37 @@ describe("Naia Web Shell Full UC CRUD Integration Matrix (UC-01..UC-15)", () => 
 		expect(listAfter.files.map((f) => f.path)).not.toContain(
 			"work/docs/temp-memo.md",
 		);
+
+		// Finding #3: deleting an already-deleted/missing doc returns deleted: false
+		const secondDelRes = (await handle({
+			operation: "ax_tool",
+			tool: "skill_ax_doc_delete",
+			args: { path: "work/docs/temp-memo.md" },
+		})) as { output: string; isError: boolean };
+		expect(secondDelRes.isError).toBe(false);
+		expect(JSON.parse(secondDelRes.output)).toMatchObject({
+			ok: true,
+			path: "work/docs/temp-memo.md",
+			deleted: false,
+		});
+
+		// Finding #3: missing fs.removeFile fails explicitly instead of silently reporting deleted: true
+		const fsWithoutRemove = { ...fs, removeFile: undefined };
+		const handleNoRm = createVivariWorkspaceHandler({
+			fs: fsWithoutRemove,
+			authorizeWrite: async () => true,
+		});
+		await handleNoRm({
+			operation: "ax_tool",
+			tool: "skill_ax_doc_write",
+			args: { path: "work/docs/no-rm.md", content: "hello" },
+		});
+		const noRmRes = (await handleNoRm({
+			operation: "ax_tool",
+			tool: "skill_ax_doc_delete",
+			args: { path: "work/docs/no-rm.md" },
+		})) as { output: string; isError: boolean };
+		expect(noRmRes.isError).toBe(true);
 	});
 
 	it("UC-09: supports AX work ledger tasks, decisions, and doc notes full CRUD", async () => {
