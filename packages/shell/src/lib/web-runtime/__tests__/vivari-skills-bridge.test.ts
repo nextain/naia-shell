@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getBridgeForApp } from "../../active-bridge";
-import { appRegistry } from "../../app-registry";
+import { ActiveAppBridge, appRegistry } from "../../app-registry";
 import { SKILL_YOUTUBE_BGM } from "../../bgm-skill";
 import { buildVivariCodexDeveloperInstructions } from "../vivari-adk-skills";
-import { createVivariCodexEngine } from "../vivari-codex-engine";
+import {
+	buildVivariAppAndBgmInstructions,
+	createVivariCodexEngine,
+	formatRegisteredAppToolsForInstructions,
+} from "../vivari-codex-engine";
 import {
 	createVivariWorkspaceDispatcher,
 	createVivariWorkspaceHandler,
@@ -452,5 +456,105 @@ describe("Vivari Codex skills bridge (BGM + appRegistry tools)", () => {
 		expect(threadCount).toBe(2);
 		expect(seenDevelopers).toEqual(["DEV_V1", "DEV_V2_WITH_TAROT"]);
 		engine.dispose();
+	});
+
+	it("instructs Codex to pass replace: true when switching YouTube BGM tracks", () => {
+		const instructions = buildVivariAppAndBgmInstructions({ list: () => [] });
+		expect(instructions).toContain("skill_youtube_bgm");
+		expect(instructions).toContain('"replace": true');
+		expect(instructions).toContain(
+			'{"action":"play","query":"...","replace":true}',
+		);
+	});
+
+	it("preserves parameter enum values, short parameter descriptions, and tool descriptions up to 280 chars", () => {
+		const longDesc =
+			"타로 리더 세션을 제어한다. start로 새 스프레드를 시작하고 draw로 카드를 뽑으며 reveal로 숨겨진 카드를 공개한다. " +
+			"사용자가 연애운·직업운·오늘의 운세를 물으면 반드시 이 도구를 단계별로 호출해 실제 카드를 뽑고 해석해야 하며, 텍스트만으로 임의의 카드를 지어내지 않는다. [END_280_MARKER]";
+		expect(longDesc.length).toBeGreaterThan(150);
+		expect(longDesc.length).toBeLessThanOrEqual(280);
+
+		const summary = formatRegisteredAppToolsForInstructions({
+			list: () => [
+				{
+					id: "test-tarot-bridge",
+					name: "타로",
+					source: "installed",
+					storeSignatureVerified: true,
+					center: DummyCenter,
+					tools: [
+						{
+							name: "skill_tarot_action",
+							description: longDesc,
+							parameters: {
+								type: "object",
+								properties: {
+									action: {
+										type: "string",
+										enum: ["start", "draw", "reveal"],
+										description: "실행할 타로 액션",
+									},
+									count: {
+										type: "number",
+										description: "뽑을 카드 개수",
+									},
+								},
+								required: ["action"],
+							},
+							tier: 0,
+						},
+					],
+				},
+			],
+		});
+
+		expect(summary).toContain("action:string(enum:start|draw|reveal)");
+		expect(summary).toContain("실행할 타로 액션");
+		expect(summary).toContain("count?:number");
+		expect(summary).toContain("뽑을 카드 개수");
+		expect(summary).toContain("[END_280_MARKER]");
+	});
+
+	it("times out unresponsive app tools instead of hanging indefinitely", async () => {
+		const bridge = new ActiveAppBridge("test-tarot-bridge");
+		bridge.onToolCall(
+			"skill_tarot_hang",
+			() => new Promise<string>(() => {}),
+		);
+		await expect(
+			bridge.callTool("skill_tarot_hang", {}, { timeoutMs: 30 }),
+		).rejects.toThrow(/timed out/i);
+
+		appRegistry.register({
+			id: "test-tarot-bridge",
+			name: "타로",
+			source: "installed",
+			storeSignatureVerified: true,
+			center: DummyCenter,
+			tools: [
+				{
+					name: "skill_tarot_hang",
+					description: "Never resolves",
+					tier: 0,
+				},
+			],
+		});
+
+		const fs = createMemoryWebFs();
+		const handle = createVivariWorkspaceHandler({
+			fs,
+			appToolTimeoutMs: 30,
+			dispatchAppTool: () => new Promise<string>(() => {}),
+		});
+
+		const res = await handle({
+			operation: "app_tool",
+			tool: "skill_tarot_hang",
+			args: {},
+		});
+		expect(res).toMatchObject({
+			isError: true,
+			output: expect.stringMatching(/timed out/i),
+		});
 	});
 });

@@ -366,4 +366,124 @@ describe("Non-reentrant Web Locks deadlock regression (naia-ax-opfs-write)", () 
 			restoreLocks();
 		}
 	});
+
+	it("serializes tier-2 app tools and appstore writes with dedicated naia-app-write lock without colliding with naia-ax-opfs-write", async () => {
+		const held = new Set<string>();
+		const acquiredLocks: string[] = [];
+		const activeEvents: string[] = [];
+		const fakeLocks = {
+			async request<T>(name: string, cb: () => Promise<T>): Promise<T> {
+				if (held.has(name)) {
+					throw new Error(`REENTRANT_LOCK_DEADLOCK:${name}`);
+				}
+				held.add(name);
+				acquiredLocks.push(name);
+				try {
+					return await cb();
+				} finally {
+					held.delete(name);
+				}
+			},
+		};
+		const prevNavigator = globalThis.navigator;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			writable: true,
+			value: {
+				...(prevNavigator ?? {}),
+				locks: fakeLocks,
+			},
+		});
+
+		try {
+			const fs = createMemoryWebFs();
+			const registry = {
+				get: () => undefined,
+				list: () => [
+					{
+						id: "demo-app",
+						name: "Demo App",
+						source: "builtin" as const,
+						tools: [
+							{
+								name: "demo_app_save",
+								description: "Save via ax write lock",
+								tier: 2 as const,
+								parameters: { type: "object" as const, properties: {} },
+							},
+						],
+					},
+				],
+			};
+
+			const handle = createVivariWorkspaceHandler({
+				fs,
+				authorizeWrite,
+				registry: registry as never,
+				dispatchAppTool: async () => {
+					activeEvents.push("app:start");
+					await withAxWriteLock(async () => {
+						activeEvents.push("ax:inside-app");
+						await fs.writeBytes("naia-adk/work/docs/app-nested.txt", "nested");
+					});
+					activeEvents.push("app:end");
+					return "saved-nested";
+				},
+				appStoreDeps: {
+					registry: {
+						get: (id: string) =>
+							id === "tarot"
+								? ({
+										id: "tarot",
+										name: "Tarot",
+										source: "installed",
+										center: () => null,
+									} as never)
+								: undefined,
+						list: () => [],
+					},
+					getActiveApp: () => null,
+					setActiveApp: () => {},
+					removeInstalled: async () => {
+						await withAxWriteLock(async () => {
+							await fs.writeBytes(
+								"naia-adk/work/docs/appstore-nested.txt",
+								"removed",
+							);
+						});
+					},
+				},
+			});
+
+			const appRes = (await handle({
+				operation: "app_tool",
+				tool: "demo_app_save",
+				args: {},
+			})) as { output: string; isError: boolean };
+			expect(appRes).toEqual({ output: "saved-nested", isError: false });
+			expect(activeEvents).toEqual(["app:start", "ax:inside-app", "app:end"]);
+			expect(acquiredLocks).toEqual([
+				"naia-app-write",
+				"naia-ax-opfs-write",
+			]);
+
+			acquiredLocks.length = 0;
+			const storeRes = (await handle({
+				operation: "appstore_tool",
+				tool: "skill_appstore_uninstall",
+				args: { appId: "tarot" },
+			})) as { output: string; isError: boolean };
+			expect(storeRes.isError).toBe(false);
+			expect(acquiredLocks).toEqual([
+				"naia-app-write",
+				"naia-ax-opfs-write",
+			]);
+		} finally {
+			Object.defineProperty(globalThis, "navigator", {
+				configurable: true,
+				writable: true,
+				value: prevNavigator,
+			});
+		}
+	});
 });
