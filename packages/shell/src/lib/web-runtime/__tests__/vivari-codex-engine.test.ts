@@ -700,4 +700,147 @@ describe("vivari guest code executor", () => {
 		warnSpy.mockRestore();
 		engine.dispose();
 	});
+
+	it("resets assistantReply on error(willRetry: true) and prevents duplicate concatenation in stream and OPFS", async () => {
+		const app = makeAppServer();
+		const emitted: Record<string, unknown>[] = [];
+		const fs = createMemoryWebFs();
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-retry" }),
+			emit: (_event, payload) => void emitted.push(JSON.parse(payload)),
+			now: () => 6000,
+			fs,
+			resolveConversationsDir: () => "naia-adk/conversations/u-retry",
+		});
+
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-retry-1",
+				sessionId: "sess-retry",
+				messages: [{ role: "user", content: "인사해줘" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+
+		// First attempt emits partial text, then transient error with willRetry: true
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", itemId: "msg-1", delta: "안녕하세요, 대표님. " },
+		});
+		app.emit({
+			method: "error",
+			params: { willRetry: true, error: { message: "transient stream reset" } },
+		});
+
+		// Second attempt emits full clean reply
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", itemId: "msg-2", delta: "안녕하세요, 대표님. 무엇을 도와드릴까요?" },
+		});
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+		await new Promise((r) => setTimeout(r, 25));
+
+		const textChunks = emitted.filter((c) => c.type === "text");
+		expect(textChunks).toHaveLength(2);
+		expect(textChunks[1]).toMatchObject({
+			type: "text",
+			requestId: "req-retry-1",
+			text: "안녕하세요, 대표님. 무엇을 도와드릴까요?",
+			reset: true,
+		});
+		expect(emitted.some((c) => c.type === "finish" && c.requestId === "req-retry-1")).toBe(true);
+
+		const raw = await fs.readText("naia-adk/conversations/u-retry/sess-retry.jsonl");
+		expect(raw).not.toBeNull();
+		const lines = (raw ?? "").trim().split("\n").map((l) => JSON.parse(l));
+		expect(lines).toEqual([
+			{ role: "user", content: "인사해줘", timestamp: 6000 },
+			{ role: "assistant", content: "안녕하세요, 대표님. 무엇을 도와드릴까요?", timestamp: 6000 },
+		]);
+		engine.dispose();
+	});
+
+	it("separates distinct itemId deltas with newlines and drops exact duplicate itemId re-emissions", async () => {
+		const app = makeAppServer();
+		const emitted: Record<string, unknown>[] = [];
+		const fs = createMemoryWebFs();
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-items" }),
+			emit: (_event, payload) => void emitted.push(JSON.parse(payload)),
+			now: () => 7000,
+			fs,
+			resolveConversationsDir: () => "naia-adk/conversations/u-items",
+		});
+
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-items-1",
+				sessionId: "sess-items",
+				messages: [{ role: "user", content: "두 가지 알려줘" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", itemId: "item-a", delta: "첫 번째 문장입니다." },
+		});
+		// Exact duplicate emitted under a different itemId must be dropped
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", itemId: "item-dup", delta: "첫 번째 문장입니다." },
+		});
+		// Distinct second itemId must not glue without whitespace
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", itemId: "item-b", delta: "두 번째 문장입니다." },
+		});
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+		await new Promise((r) => setTimeout(r, 25));
+
+		const raw = await fs.readText("naia-adk/conversations/u-items/sess-items.jsonl");
+		const lines = (raw ?? "").trim().split("\n").map((l) => JSON.parse(l));
+		expect(lines[1]?.content).toBe("첫 번째 문장입니다.\n\n두 번째 문장입니다.");
+		engine.dispose();
+	});
+
+	it("emits finish on turn/completed even if appendConversationMessages hangs or rejects", async () => {
+		const app = makeAppServer();
+		const emitted: Record<string, unknown>[] = [];
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-hang" }),
+			emit: (_event, payload) => void emitted.push(JSON.parse(payload)),
+			now: () => 8000,
+			appendConversationMessages: () => new Promise(() => {}),
+		});
+
+		engine.sendLine(chatLine("req-hang-1", "확인"));
+		await new Promise((r) => setTimeout(r, 20));
+
+		app.emit({
+			method: "item/agentMessage/delta",
+			params: { threadId: "th1", turnId: "tu1", delta: "완료" },
+		});
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+		});
+
+		expect(emitted.some((c) => c.type === "finish" && c.requestId === "req-hang-1")).toBe(true);
+		engine.dispose();
+	});
 });

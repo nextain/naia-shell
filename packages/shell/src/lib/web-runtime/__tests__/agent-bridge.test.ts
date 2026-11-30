@@ -861,4 +861,145 @@ describe("createAgentBridge 401 auth recovery and 1-shot chat replay", () => {
 
 		workerPort.close();
 	});
+
+	it("emits finish without hanging when OPFS conversation persistence stalls, and does not double-emit when it later resolves", async () => {
+		let workerInstance: FakeWorker | null = null;
+		const emitted: { event: string; payload: unknown }[] = [];
+		let resolveWrite: (() => void) | null = null;
+		const baseFs = createMemoryWebFs();
+		const hangingFs = {
+			...baseFs,
+			writeBytes: vi.fn(
+				() =>
+					new Promise<void>((resolve) => {
+						resolveWrite = resolve;
+					}),
+			),
+		};
+
+		const bridge = createAgentBridge({
+			createWorker: () => {
+				workerInstance = new FakeWorker();
+				return workerInstance;
+			},
+			emit: (event, payload) => emitted.push({ event, payload }),
+			getFs: () => hangingFs,
+			persistTimeoutMs: 40,
+		} as Parameters<typeof createAgentBridge>[0]);
+
+		bridge.start({ model: null });
+		const workerPort = workerInstance!.posted[0].transfer![0] as MessagePort;
+
+		try {
+			bridge.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "req-opfs-hang",
+					sessionId: "sess-opfs-hang",
+					messages: [{ role: "user", content: "저장 지연 테스트" }],
+				}),
+			);
+			workerPort.postMessage(
+				JSON.stringify({
+					type: "text",
+					requestId: "req-opfs-hang",
+					text: "응답 완료",
+				}),
+			);
+			workerPort.postMessage(
+				JSON.stringify({
+					type: "finish",
+					requestId: "req-opfs-hang",
+				}),
+			);
+
+			await vi.waitFor(
+				() => {
+					const finishes = emitted.filter((e) => {
+						try {
+							return JSON.parse(String(e.payload)).type === "finish";
+						} catch {
+							return false;
+						}
+					});
+					expect(finishes).toHaveLength(1);
+				},
+				{ timeout: 300 },
+			);
+
+			// Late resolution of OPFS write must not emit a duplicate finish event
+			resolveWrite?.();
+			resolveWrite = null;
+			await new Promise((r) => setTimeout(r, 30));
+			const finishesAfter = emitted.filter((e) => {
+				try {
+					return JSON.parse(String(e.payload)).type === "finish";
+				} catch {
+					return false;
+				}
+			});
+			expect(finishesAfter).toHaveLength(1);
+		} finally {
+			resolveWrite?.();
+			workerPort.close();
+		}
+	});
+
+	it("emits finish even when OPFS conversation persistence rejects", async () => {
+		let workerInstance: FakeWorker | null = null;
+		const emitted: { event: string; payload: unknown }[] = [];
+		const baseFs = createMemoryWebFs();
+		const failingFs = {
+			...baseFs,
+			writeBytes: vi.fn().mockRejectedValue(new Error("OPFS quota exceeded")),
+		};
+
+		const bridge = createAgentBridge({
+			createWorker: () => {
+				workerInstance = new FakeWorker();
+				return workerInstance;
+			},
+			emit: (event, payload) => emitted.push({ event, payload }),
+			getFs: () => failingFs,
+		});
+
+		bridge.start({ model: null });
+		const workerPort = workerInstance!.posted[0].transfer![0] as MessagePort;
+
+		bridge.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-opfs-fail",
+				sessionId: "sess-opfs-fail",
+				messages: [{ role: "user", content: "저장 실패 테스트" }],
+			}),
+		);
+		workerPort.postMessage(
+			JSON.stringify({
+				type: "text",
+				requestId: "req-opfs-fail",
+				text: "응답 텍스트",
+			}),
+		);
+		workerPort.postMessage(
+			JSON.stringify({
+				type: "finish",
+				requestId: "req-opfs-fail",
+			}),
+		);
+
+		await vi.waitFor(() => {
+			expect(
+				emitted.some((e) => {
+					try {
+						const p = JSON.parse(String(e.payload));
+						return p.type === "finish" && p.requestId === "req-opfs-fail";
+					} catch {
+						return false;
+					}
+				}),
+			).toBe(true);
+		});
+		workerPort.close();
+	});
 });
