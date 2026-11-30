@@ -65,7 +65,9 @@
 			]
 		},
 		"extensions": {
-			"nextain_sample": true
+			"nextain_sample": true,
+			"avatarMode": "image",
+			"avatarImageUrl": "/nva/naia/speech/neutral-head.png"
 		}
 	}
 }

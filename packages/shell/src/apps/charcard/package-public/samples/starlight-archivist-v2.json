@@ -18,7 +18,9 @@
 		"creator": "Nextain",
 		"character_version": "1.0",
 		"extensions": {
-			"nextain_sample": true
+			"nextain_sample": true,
+			"avatarMode": "image",
+			"avatarImageUrl": "/nva/jina-anime/speech/neutral-head.png"
 		}
 	}
 }

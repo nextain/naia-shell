@@ -35,31 +35,33 @@ describe("WebVivariTerminalPanel", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("starts folded by default and expands when clicking a tab or toggle button", () => {
+	it("starts expanded by default on desktop web viewports, collapses on toggle, and expands on tab click", () => {
 		render(<WebVivariTerminalPanel />);
 
 		const panel = screen.getByTestId("web-vivari-panel");
 		const toggle = screen.getByTestId("web-vivari-panel-toggle");
 
+		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getByTestId("web-vivari-terminal-input")).toBeTruthy();
+		expect(screen.getByTestId("web-vivari-panel-resizer")).toBeTruthy();
+
+		// Clicking toggle collapses cleanly
+		fireEvent.click(toggle);
 		expect(panel).toHaveAttribute("data-panel-collapsed", "true");
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
 		expect(screen.queryByTestId("web-vivari-terminal-input")).toBeNull();
 		expect(screen.queryByTestId("web-vivari-panel-resizer")).toBeNull();
 
-		// Clicking Vivari terminal tab auto-expands and shows terminal + resizer
+		// Clicking terminal tab auto-expands and shows terminal + resizer
 		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
 		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
 		expect(toggle).toHaveAttribute("aria-expanded", "true");
 		expect(screen.getByTestId("web-vivari-terminal-input")).toBeTruthy();
 		expect(screen.getByTestId("web-vivari-panel-resizer")).toBeTruthy();
 
-		// Clicking toggle collapses back cleanly
+		// Collapse again and click agent tab -> expands and shows SESSIONS rail
 		fireEvent.click(toggle);
-		expect(panel).toHaveAttribute("data-panel-collapsed", "true");
-		expect(toggle).toHaveAttribute("aria-expanded", "false");
-		expect(screen.queryByTestId("web-vivari-terminal-input")).toBeNull();
-
-		// Clicking agent tab while folded expands and shows SESSIONS (herdr) rail
 		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
 		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
 		expect(toggle).toHaveAttribute("aria-expanded", "true");

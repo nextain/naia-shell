@@ -156,10 +156,24 @@ function canMountRealXterm(): boolean {
 	);
 }
 
+const DESKTOP_TERMINAL_MIN_WIDTH = 768;
+
+export function isDesktopTerminalViewport(): boolean {
+	if (typeof window === "undefined") return true;
+	if (
+		typeof document !== "undefined" &&
+		document.documentElement?.getAttribute("data-naia-mobile") === "true"
+	) {
+		return false;
+	}
+	const width = window.innerWidth;
+	return width === 0 || width >= DESKTOP_TERMINAL_MIN_WIDTH;
+}
+
 export function WebVivariTerminalPanel({
 	fs,
 	guest,
-	defaultExpanded = false,
+	defaultExpanded,
 }: WebVivariTerminalPanelProps) {
 	const effectiveFs = fs ?? getWebFs();
 	const effectiveGuest: VivariGuestLike | null =
@@ -170,7 +184,9 @@ export function WebVivariTerminalPanel({
 					!isKioskDemo()
 				? getSharedVivariTerminalGuest(effectiveFs)
 				: null;
-	const [collapsed, setCollapsed] = useState(!defaultExpanded);
+	const [collapsed, setCollapsed] = useState(
+		() => !(defaultExpanded ?? isDesktopTerminalViewport()),
+	);
 	const expanded = !collapsed;
 	const [panelHeight, setPanelHeight] = useState<number>(() =>
 		readStoredPanelHeight(),

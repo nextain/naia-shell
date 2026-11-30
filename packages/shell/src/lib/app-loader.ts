@@ -507,11 +507,15 @@ export async function removeInstalledApp(appId: string): Promise<void> {
 	// Prevent a list request that started before disk deletion from resurrecting
 	// the app (and its model-facing tools) when its response arrives late.
 	installedAppsLoadGeneration += 1;
+	installedManifestSignature = null;
 	entitlementCache.delete(appId);
 	storeSignatureCheckedAt.delete(appId);
 	executionEntitlementCheckedAt.delete(appId);
 	appRegistry.unregister(appId);
 	useAppStore.getState().closeApp?.(appId);
+	if (useAppStore.getState().activeAppContextOwnerId === appId) {
+		useAppStore.getState().setActiveAppContext(null, null);
+	}
 	if (useAppStore.getState().activeApp === appId) {
 		useAppStore.getState().setActiveApp(null);
 	}

@@ -34,6 +34,7 @@ export const WEB_UC_REGRESSION_TESTS = [
 	"src/components/__tests__/AppMainContent.ax-reminder.test.tsx",
 	"src/lib/__tests__/model-facing-tools.contract.test.ts",
 	"src/lib/web-runtime/__tests__/vivari-adk-skills.test.ts",
+	"src/lib/web-runtime/__tests__/web-ceo-qa-store-term.test.tsx",
 ];
 
 function main() {

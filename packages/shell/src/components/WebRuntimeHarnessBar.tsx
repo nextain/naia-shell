@@ -2,10 +2,13 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { openWebWorkspaceFile } from "../apps/workspace/WebWorkspace";
 import { loadInstalledApps } from "../lib/app-loader";
 import { appRegistry } from "../lib/app-registry";
-import { getPlatformAppStoreAdapter } from "../lib/app-store-adapter";
+import {
+	getPlatformAppStoreAdapter,
+	normalizeCanonicalWebAppId,
+} from "../lib/app-store-adapter";
 import { CHARCARD_APP_ID } from "../lib/charcard-chat-start";
-import { loadConfig } from "../lib/config";
-import { t } from "../lib/i18n";
+import { NAIA_WEB_BASE_URL, loadConfig } from "../lib/config";
+import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
 import { isWebMode } from "../lib/web-runtime/web-assets";
@@ -42,18 +45,43 @@ const pillStyle = (active = false, accent = false): React.CSSProperties => ({
 	lineHeight: 1,
 });
 
+export function isWebAppExplicitlyUninstalled(appId: string): boolean {
+	const canonical = normalizeCanonicalWebAppId(appId);
+	const cfg = typeof loadConfig === "function" ? loadConfig() : null;
+	if (!cfg) return false;
+	if (Array.isArray(cfg.installedWebApps)) {
+		return !cfg.installedWebApps.some(
+			(id) => normalizeCanonicalWebAppId(id) === canonical,
+		);
+	}
+	if (Array.isArray(cfg.deletedApps)) {
+		return cfg.deletedApps.some(
+			(id) => normalizeCanonicalWebAppId(id) === canonical,
+		);
+	}
+	return false;
+}
+
 export async function toggleWebCharacterCard(): Promise<void> {
 	const { activeApp, setActiveApp } = useAppStore.getState();
 	if (activeApp === CHARCARD_APP_ID) {
 		setActiveApp(null);
 		return;
 	}
-	try {
-		if (!appRegistry.get(CHARCARD_APP_ID)) {
-			await getPlatformAppStoreAdapter().installApp(CHARCARD_APP_ID);
-			await loadInstalledApps();
-		}
+	if (appRegistry.get(CHARCARD_APP_ID)) {
 		setActiveApp(CHARCARD_APP_ID);
+		return;
+	}
+	const storeUrl = `${NAIA_WEB_BASE_URL.replace(/\/$/u, "")}/${getLocale()}/apps`;
+	try {
+		if (!isWebAppExplicitlyUninstalled(CHARCARD_APP_ID)) {
+			await loadInstalledApps();
+			if (appRegistry.get(CHARCARD_APP_ID)) {
+				setActiveApp(CHARCARD_APP_ID);
+				return;
+			}
+		}
+		await getPlatformAppStoreAdapter().openStoreSurface(storeUrl);
 	} catch {
 		Logger.warn("WebRuntimeHarnessBar", "could not open character cards");
 		setActiveApp("settings");
@@ -76,6 +104,8 @@ export function WebRuntimeHarnessBar() {
 	);
 	const activeApp = useAppStore((s) => s.activeApp);
 	const setActiveApp = useAppStore((s) => s.setActiveApp);
+	useAppStore((s) => s.appListVersion);
+	const charcardInstalled = Boolean(appRegistry.get(CHARCARD_APP_ID));
 	const [authenticated, setAuthenticated] = useState(() =>
 		enabled ? isWebAuthenticated() : false,
 	);
@@ -176,6 +206,7 @@ export function WebRuntimeHarnessBar() {
 			<button
 				type="button"
 				data-testid="web-character-card-quick-btn"
+				data-installed={charcardInstalled ? "true" : "false"}
 				style={pillStyle(activeApp === CHARCARD_APP_ID)}
 				title={t("harnessBar.charCardTitle")}
 				onClick={() => void toggleWebCharacterCard()}
