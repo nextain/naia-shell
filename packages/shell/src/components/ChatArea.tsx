@@ -938,6 +938,7 @@ export function ChatArea({
 	// ── @ mention popover ────────────────────────────────────────────────
 	const [atMentionOpen, setAtMentionOpen] = useState(false);
 	const [atMentionQuery, setAtMentionQuery] = useState("");
+	const [chatDropActive, setChatDropActive] = useState(false);
 	/** Character index where @ was typed (to replace @query on selection) */
 	const atMentionStartRef = useRef(-1);
 	const atMentionRef = useRef<AtMentionHandle>(null);
@@ -5784,7 +5785,7 @@ export function ChatArea({
 				if (
 					cursorPos > 0 &&
 					value[cursorPos - 1] === "@" &&
-					appRegistry.get("workspace") !== undefined
+					(appRegistry.get("workspace") !== undefined || isWebMode())
 				) {
 					// Only trigger if @ is at start or preceded by whitespace
 					const charBefore = cursorPos >= 2 ? value[cursorPos - 2] : undefined;
@@ -5830,6 +5831,38 @@ export function ChatArea({
 		setAtMentionQuery("");
 		atMentionStartRef.current = -1;
 	}, []);
+
+	const insertChatPath = useCallback((rawPath: string) => {
+		const cleaned = rawPath
+			.trim()
+			.replace(/^@+/, "")
+			.replace(/^opfs:\/\/naia-adk\//, "")
+			.replace(/^naia-adk\//, "")
+			.replace(/^\/+/, "");
+		if (!cleaned) return;
+		const mention = `@${cleaned} `;
+		setInput((prev) => {
+			if (!prev) return mention;
+			return /\s$/.test(prev) ? `${prev}${mention}` : `${prev} ${mention}`;
+		});
+		requestAnimationFrame(() => {
+			inputRef.current?.focus();
+		});
+	}, []);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const onInsertChatPath = (event: Event) => {
+			const detail = (event as CustomEvent<{ path?: string; isDir?: boolean }>).detail;
+			if (typeof detail?.path === "string" && detail.path.trim()) {
+				insertChatPath(detail.path);
+			}
+		};
+		window.addEventListener("naia:insert-chat-path", onInsertChatPath);
+		return () => {
+			window.removeEventListener("naia:insert-chat-path", onInsertChatPath);
+		};
+	}, [insertChatPath]);
 
 	function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
 		// ── @ mention keyboard navigation (intercept before other handlers)
@@ -6574,8 +6607,33 @@ export function ChatArea({
 				)}
 				{/* Input (chat tab only) */}
 				<div
-					className="chat-input-bar"
+					className={`chat-input-bar${chatDropActive ? " chat-input-bar--drop-active" : ""}`}
 					style={{ display: activeTab === "chat" ? "flex" : "none" }}
+					onDragOver={(e) => {
+						const types = Array.from(e.dataTransfer?.types ?? []);
+						if (
+							types.includes("application/x-naia-path") ||
+							types.includes("text/plain")
+						) {
+							e.preventDefault();
+							if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+							if (!chatDropActive) setChatDropActive(true);
+						}
+					}}
+					onDragLeave={() => {
+						if (chatDropActive) setChatDropActive(false);
+					}}
+					onDrop={(e) => {
+						const naiaPath = e.dataTransfer?.getData("application/x-naia-path");
+						const plain = e.dataTransfer?.getData("text/plain");
+						const dropped =
+							naiaPath?.trim() ||
+							(plain?.trim().startsWith("@") ? plain.trim() : "");
+						setChatDropActive(false);
+						if (!dropped) return;
+						e.preventDefault();
+						insertChatPath(dropped);
+					}}
 				>
 					<button
 						type="button"

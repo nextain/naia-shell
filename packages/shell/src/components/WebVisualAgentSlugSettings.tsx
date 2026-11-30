@@ -98,7 +98,12 @@ export default function WebVisualAgentSlugSettings() {
 			setNotice("saved");
 			try {
 				const nextUrl = new URL(window.location.href);
-				nextUrl.searchParams.set("visualAgent", data.slug);
+				if (/^\/app\/[^/]+\/?$/.test(nextUrl.pathname)) {
+					nextUrl.pathname = `/app/${encodeURIComponent(data.slug)}`;
+					nextUrl.searchParams.delete("visualAgent");
+				} else {
+					nextUrl.searchParams.set("visualAgent", data.slug);
+				}
 				window.history.replaceState(
 					null,
 					"",

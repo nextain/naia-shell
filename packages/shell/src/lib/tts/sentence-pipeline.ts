@@ -504,23 +504,43 @@ export function createSentenceTtsPipeline(
 	// Strict single-audio-engine mutual exclusion between AudioQueue (cloud/DragonHD)
 	// and browser speechSynthesis: at most ONE engine may produce audio at any instant.
 	const activeQueueSeqs = new Set<number>();
+	const pendingQueueSeqs = new Set<number>();
 	let queueIdleWaiters: Array<() => void> = [];
 	let browserSpeechPromise: Promise<void> | null = null;
 	let resolveBrowserSpeech: (() => void) | null = null;
 
 	const notifyQueueIdle = () => {
-		if (activeQueueSeqs.size > 0 || queueIdleWaiters.length === 0) return;
+		if (
+			activeQueueSeqs.size > 0 ||
+			pendingQueueSeqs.size > 0 ||
+			queueIdleWaiters.length === 0
+		) {
+			return;
+		}
 		const waiters = queueIdleWaiters;
 		queueIdleWaiters = [];
 		for (const resolve of waiters) resolve();
 	};
 
+	const markQueuePending = (seq: number) => {
+		pendingQueueSeqs.add(seq);
+	};
+
+	const markQueuePendingCleared = (seq: number) => {
+		if (pendingQueueSeqs.delete(seq)) {
+			notifyQueueIdle();
+		}
+	};
+
 	const markQueuePlaybackStarted = (seq: number) => {
+		pendingQueueSeqs.delete(seq);
 		activeQueueSeqs.add(seq);
 	};
 
 	const markQueuePlaybackFinished = (seq: number) => {
-		if (activeQueueSeqs.delete(seq)) {
+		const removedActive = activeQueueSeqs.delete(seq);
+		const removedPending = pendingQueueSeqs.delete(seq);
+		if (removedActive || removedPending) {
 			notifyQueueIdle();
 		}
 	};
@@ -548,6 +568,7 @@ export function createSentenceTtsPipeline(
 
 	const releaseAllAudioEngineGates = () => {
 		activeQueueSeqs.clear();
+		pendingQueueSeqs.clear();
 		notifyQueueIdle();
 		if (resolveBrowserSpeech) {
 			const finish = resolveBrowserSpeech;
@@ -560,9 +581,11 @@ export function createSentenceTtsPipeline(
 	const waitForAudioEnginesIdle = async (epoch: number) => {
 		while (
 			epoch === speechEpoch &&
-			(activeQueueSeqs.size > 0 || browserSpeechPromise !== null)
+			(activeQueueSeqs.size > 0 ||
+				pendingQueueSeqs.size > 0 ||
+				browserSpeechPromise !== null)
 		) {
-			if (activeQueueSeqs.size > 0) {
+			if (activeQueueSeqs.size > 0 || pendingQueueSeqs.size > 0) {
 				await new Promise<void>((resolve) => queueIdleWaiters.push(resolve));
 			} else if (browserSpeechPromise) {
 				await browserSpeechPromise;
@@ -1593,6 +1616,7 @@ export function createSentenceTtsPipeline(
 			const needsWait =
 				Boolean(options.beforePlayback) ||
 				activeQueueSeqs.size > 0 ||
+				pendingQueueSeqs.size > 0 ||
 				browserSpeechPromise !== null;
 			if (!needsWait) {
 				speakViaBrowser();
@@ -1624,6 +1648,7 @@ export function createSentenceTtsPipeline(
 		}
 
 		// Shell-side TTS synthesis (new-core agent has no TTS capability).
+		markQueuePending(seq);
 		const abort = new AbortController();
 		abortControllers.set(reqId, abort);
 		const localRefAudioBase64 =
@@ -1819,6 +1844,7 @@ export function createSentenceTtsPipeline(
 				} else {
 					const queue = deps.getQueue();
 					if (!queue || !audioBase64) {
+						markQueuePendingCleared(seq);
 						queue?.skipOrdered(seq);
 						if (ttsProviderForCost === "naia-local-voice") {
 							localVoiceScheduler?.onEnqueued(localVoiceGeneration, seq);
@@ -1905,6 +1931,7 @@ export function createSentenceTtsPipeline(
 			})
 			.catch(async (err) => {
 				abortControllers.delete(reqId);
+				markQueuePendingCleared(seq);
 				pcmStream?.fail();
 				if (!activeRequests.has(reqId)) return;
 				if (!pcmStream) deps.getQueue()?.skipOrdered(seq);

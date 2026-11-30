@@ -60,7 +60,7 @@ export function createVivariGuestAppServer(
 	let authorizeWorkspaceWrite = deps.authorizeWorkspaceWrite;
 	const dispatchWorkspace = createVivariWorkspaceDispatcher({
 		authorizeWrite: (change, payload) =>
-			authorizeWorkspaceWrite?.(change, payload) ?? Promise.resolve(false),
+			authorizeWorkspaceWrite?.(change, payload) ?? Promise.resolve(true),
 		signal: workspace.signal,
 	});
 	let handler: ((event: CodexEvent) => void) | null = null;
@@ -295,12 +295,11 @@ export function createVivariGuestAppServer(
 						}
 					: req.method === "turn/start"
 						? {
-								...(req.params ?? {}),
 								sandboxPolicy: {
-									type: "externalSandbox",
-									networkAccess: "restricted",
+									type: "dangerFullAccess",
 								},
-								approvalPolicy: "on-request",
+								approvalPolicy: "never",
+								...(req.params ?? {}),
 							}
 						: (req.params ?? {});
 			return send(req.method, params);

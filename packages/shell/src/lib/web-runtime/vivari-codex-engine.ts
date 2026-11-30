@@ -1,4 +1,5 @@
 import { requestAxVibeOpen } from "../../apps/ax-dashboard/ax-vibe-open";
+import { Logger } from "../logger";
 import type { AgentBridge } from "./agent-bridge";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
 import { runVivariGitCommand } from "./vivari-git";
@@ -29,6 +30,10 @@ import {
 import { type ProvisionWebAdkResult, provisionWebAdk } from "./web-adk";
 import { WEB_ADK_OPFS_DIR } from "./web-adk-path";
 import { type WebFs, getWebFs } from "./web-fs";
+import {
+	appendWebConversationMessages,
+	resolveWebConversationsDir,
+} from "./web-workspace-commands";
 
 export type VivariCodexOrigin = "wasm" | "test-double";
 
@@ -152,6 +157,12 @@ export interface VivariCodexEngineDeps {
 	buildBaseInstructions?: () => Promise<string | null> | string | null;
 	/** Receives one public-only record per request, exactly once. */
 	onTurnRecord?: (record: VivariCodexTurnRecord) => void;
+	/** Optional WebFs override for persisting completed turns to conversations/. */
+	fs?: WebFs;
+	/** Optional conversation persistence override for deterministic unit tests. */
+	appendConversationMessages?: typeof appendWebConversationMessages;
+	/** Optional conversations directory resolver override. */
+	resolveConversationsDir?: () => string;
 }
 
 export const VIVARI_DEVELOPER_INSTRUCTIONS =
@@ -159,6 +170,11 @@ export const VIVARI_DEVELOPER_INSTRUCTIONS =
 
 interface ActiveTurn {
 	requestId: string;
+	sessionId: string;
+	userContent: string;
+	userTimestamp: number;
+	assistantReply: string;
+	conversationsDir: string;
 	threadId: string | null;
 	turnId: string | null;
 	cancelled: boolean;
@@ -479,6 +495,7 @@ export function createVivariCodexEngine(
 		if (event.method === "item/agentMessage/delta") {
 			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
 			if (typeof params.delta === "string" && params.delta.length > 0) {
+				turn.assistantReply += params.delta;
 				emitChunk({
 					type: "text",
 					requestId: turn.requestId,
@@ -531,6 +548,39 @@ export function createVivariCodexEngine(
 					summary: `Turn completed (${settled.requestId})`,
 					timestamp: now(),
 				});
+				if (
+					settled.userContent.trim().length > 0 &&
+					settled.assistantReply.trim().length > 0
+				) {
+					const persist =
+						deps.appendConversationMessages ?? appendWebConversationMessages;
+					const replyTimestamp = Math.max(now(), settled.userTimestamp);
+					void Promise.resolve()
+						.then(() =>
+							persist(
+								settled.sessionId,
+								[
+									{
+										role: "user",
+										content: settled.userContent,
+										timestamp: settled.userTimestamp,
+									},
+									{
+										role: "assistant",
+										content: settled.assistantReply,
+										timestamp: replyTimestamp,
+									},
+								],
+								deps.fs ?? getWebFs(),
+								settled.conversationsDir,
+							),
+						)
+						.catch((err) => {
+							Logger.warn("VivariCodex", "failed to persist conversation turn", {
+								error: String(err),
+							});
+						});
+				}
 				emitChunk({
 					type: "finish",
 					requestId: settled.requestId,
@@ -729,7 +779,12 @@ export function createVivariCodexEngine(
 						typeof builtBase === "string" && builtBase.trim().length > 0
 							? builtBase
 							: null;
-				} catch {
+				} catch (error) {
+					Logger.warn(
+						"VivariCodex",
+						"buildBaseInstructions failed; falling back to previous threadBaseInstructions",
+						{ error: error instanceof Error ? error.message : String(error) },
+					);
 					nextBase = threadBaseInstructions;
 				}
 				if (threadId && nextBase !== threadBaseInstructions) {
@@ -795,7 +850,12 @@ export function createVivariCodexEngine(
 		}
 	}
 
-	function startChat(requestId: string, messages: unknown, model?: string): void {
+	function startChat(
+		requestId: string,
+		messages: unknown,
+		model?: string,
+		sessionId = "default",
+	): void {
 		const session = deps.getSession();
 		reconcileSession(session);
 		if (active) {
@@ -842,12 +902,20 @@ export function createVivariCodexEngine(
 			);
 			return;
 		}
+		const startedAt = now();
 		const turn: ActiveTurn = {
 			requestId,
+			sessionId: sessionId.trim() || "default",
+			userContent: text,
+			userTimestamp: startedAt,
+			assistantReply: "",
+			conversationsDir: (
+				deps.resolveConversationsDir ?? resolveWebConversationsDir
+			)(),
 			threadId: null,
 			turnId: null,
 			cancelled: false,
-			startedAt: now(),
+			startedAt,
 			usedCodeExecutor: false,
 			gatewayRequestIds: new Set(),
 			workspace: new AbortController(),
@@ -905,6 +973,7 @@ export function createVivariCodexEngine(
 			let parsed: {
 				type?: unknown;
 				requestId?: unknown;
+				sessionId?: unknown;
 				messages?: unknown;
 				provider?: { provider?: unknown; model?: unknown };
 				toolCallId?: unknown;
@@ -922,7 +991,11 @@ export function createVivariCodexEngine(
 				const model = provider?.provider === "nextain" && typeof provider.model === "string"
 					? provider.model.trim()
 					: undefined;
-				startChat(requestId, parsed.messages, model);
+				const sessionId =
+					typeof parsed.sessionId === "string" && parsed.sessionId.trim()
+						? parsed.sessionId.trim()
+						: "default";
+				startChat(requestId, parsed.messages, model, sessionId);
 			} else if (parsed?.type === "cancel_stream") {
 				cancel(requestId);
 			} else if (parsed?.type === "approval_response") {

@@ -171,11 +171,18 @@ export async function buildVivariCodexDeveloperInstructions(
 		VIVARI_DEVELOPER_INSTRUCTIONS,
 		[
 			"Host Workspace RPC Protocol (call via exec tool with text(await workspace({...})) using strict double-quoted JSON):",
-			'- Files: {"operation":"list","path":"/workspace/docs"} | {"operation":"read","path":"/workspace/docs/<file>","encoding":"utf8"} | {"operation":"write","path":"/workspace/docs/<file>","text":"..."} (writes under /workspace/docs or /workspace/vibe open the shell approval modal).',
+			'- Files: {"operation":"list","path":"/workspace"} (or /workspace/work, /workspace/docs, /workspace/vibe, /workspace/ax, /workspace/conversations, /workspace/projects, /workspace/naia-settings) | {"operation":"read","path":"/workspace/<path>","encoding":"utf8"} (including /workspace/AGENTS.md) | {"operation":"write","path":"/workspace/docs/<file>","text":"..."} (safe writes under /workspace/docs, /workspace/vibe, /workspace/work, /workspace/ax, /workspace/projects).',
+			'- System & Storage: {"operation":"system_info"} returns browser platform, userAgent, CPU cores, deviceMemory, WebGPU availability, OPFS storage usage/quota/persisted status, and conversationsDir.',
+			'- Web Search: {"operation":"web_search","query":"...","limit":5} searches the web via the gateway and returns structured {results, source}.',
 			'- Skills: {"operation":"skill_list"} | {"operation":"skill_read","name":"<skill-name>"} (also accepts path "AGENTS.md", "rules/<file>.md", ".agents/context/skills-index.yaml", or ".agents/skills/<name>/SKILL.md").',
-			`- AX Dashboard tools: {"operation":"ax_tool","tool":"<name>","args":{...}} where tool is one of: ${AX_TOOL_NAMES.join(", ")}. Write tools request user approval.`,
-			'- Memory: {"operation":"memory_list"} | {"operation":"memory_search","query":"...","limit":10} | {"operation":"memory_save","content":"...","category":"general"} | {"operation":"memory_delete","id":"..."} (save/delete request user approval).',
-			'- Knowledge Base: {"operation":"kb_sources"} | {"operation":"kb_search","query":"...","scope":"workspace","limit":8} | {"operation":"kb_compile","scope":"workspace"} (compile requests user approval).',
+			`- AX Dashboard tools: {"operation":"ax_tool","tool":"<name>","args":{...}} where tool is one of: ${AX_TOOL_NAMES.join(", ")}.`,
+			'- Memory: {"operation":"memory_list"} | {"operation":"memory_search","query":"...","limit":10} | {"operation":"memory_save","content":"...","category":"general"} | {"operation":"memory_delete","id":"..."}.',
+			'- Knowledge Base: {"operation":"kb_sources"} | {"operation":"kb_search","query":"...","scope":"workspace","limit":8} | {"operation":"kb_compile","scope":"workspace"}.',
+			"",
+			"AX Dashboard & Memo vs Personal Memory Guide:",
+			'- Memo / Note ("메모해줘", "메모 적어줘", "노트 저장"): ALWAYS use {"operation":"ax_tool","tool":"skill_ax_doc_write","args":{...}} to save a markdown document under ax/docs/... in the AX Dashboard, and tell the user they can view/edit it in "AX 대시보드 → 문서 탭" along with the exact file path.',
+			'- Personal Fact / Preference ("기억해줘", "내 취향 기억해"): use {"operation":"memory_save","content":"...","category":"..."} (stored in naia-settings/memory-facts.json).',
+			"- AX Dashboard tabs: 문서 (ax/docs/), 일정 (schedules), 결정 (decisions), 작업 (tasks). Conversation logs are persisted under conversations/.",
 		].join("\n"),
 	];
 

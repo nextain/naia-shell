@@ -15,6 +15,7 @@ import {
 	handleEventUnlisten,
 } from "./event-bus";
 import { getWebFs } from "./web-fs";
+import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import {
 	deleteWebMemoryFact,
 	listWebMemoryFacts,
@@ -23,6 +24,95 @@ import { handleWebWorkspaceCommand } from "./web-workspace-commands";
 import { getWebWorkspaceFile } from "./web-workspace-files";
 
 const warnedCommands = new Set<string>();
+
+const WEB_WORKSPACE_IGNORE_DIRS = new Set([
+	"node_modules",
+	".git",
+	".next",
+	"dist",
+	"build",
+	".pnpm",
+	".turbo",
+	"__pycache__",
+	".venv",
+	"target",
+	".users",
+	".agents",
+]);
+
+function normalizeWebListParent(rawParent: unknown): {
+	opfsPath: string;
+	displayPrefix: string;
+} {
+	const raw = typeof rawParent === "string" ? rawParent.trim().replace(/\/+$/, "") : "";
+	if (!raw || raw === WEB_ADK_PATH || raw === WEB_ADK_OPFS_DIR || raw === "/") {
+		return {
+			opfsPath: WEB_ADK_OPFS_DIR,
+			displayPrefix: raw === WEB_ADK_OPFS_DIR ? WEB_ADK_OPFS_DIR : WEB_ADK_PATH,
+		};
+	}
+	if (raw.includes("..") || raw.includes("\\") || /[\x00-\x1f\x7f]/.test(raw)) {
+		throw new Error("web_workspace_invalid_path");
+	}
+	const useOpfsPrefix = raw.startsWith(`${WEB_ADK_PATH}/`) || !raw.startsWith(`${WEB_ADK_OPFS_DIR}/`);
+	const opfsPath = webAdkOpfsPath(raw);
+	const rel = opfsPath.startsWith(`${WEB_ADK_OPFS_DIR}/`)
+		? opfsPath.slice(WEB_ADK_OPFS_DIR.length + 1)
+		: "";
+	const displayPrefix = useOpfsPrefix
+		? rel
+			? `${WEB_ADK_PATH}/${rel}`
+			: WEB_ADK_PATH
+		: opfsPath;
+	return { opfsPath, displayPrefix };
+}
+
+async function listWebWorkspaceDirEntries(rawParent: unknown): Promise<
+	Array<{ name: string; path: string; is_dir: boolean }>
+> {
+	const fs = getWebFs();
+	const { opfsPath, displayPrefix } = normalizeWebListParent(rawParent);
+	const names = ((await fs.listEntries?.(opfsPath)) ?? []).filter(
+		(name) => !name.startsWith("."),
+	);
+	const entries = await Promise.all(
+		names.map(async (name) => {
+			const childOpfs = `${opfsPath}/${name}`;
+			const isDir = (await fs.readText(childOpfs)) === null;
+			return {
+				name,
+				path: `${displayPrefix}/${name}`,
+				is_dir: isDir,
+			};
+		}),
+	);
+	return entries.sort((a, b) =>
+		a.is_dir === b.is_dir
+			? a.name.localeCompare(b.name)
+			: a.is_dir
+				? -1
+				: 1,
+	);
+}
+
+async function listWebWorkspaceFilesRecursive(
+	rawParent: unknown,
+	depth = 0,
+): Promise<string[]> {
+	if (depth > 6) return [];
+	const entries = await listWebWorkspaceDirEntries(rawParent);
+	const files: string[] = [];
+	for (const entry of entries) {
+		if (entry.is_dir) {
+			if (WEB_WORKSPACE_IGNORE_DIRS.has(entry.name)) continue;
+			const children = await listWebWorkspaceFilesRecursive(entry.path, depth + 1);
+			files.push(...children);
+		} else {
+			files.push(entry.path);
+		}
+	}
+	return files.sort();
+}
 
 export async function routeCommand(
 	cmd: string,
@@ -52,6 +142,14 @@ export async function routeCommand(
 	const classification = COMMAND_TABLE[cmd];
 
 	if (classification === "web") {
+		if (cmd === "workspace_list_dirs") {
+			const parent = (args as { parent?: unknown } | undefined)?.parent;
+			return listWebWorkspaceDirEntries(parent);
+		}
+		if (cmd === "workspace_list_files_recursive") {
+			const parent = (args as { parent?: unknown } | undefined)?.parent;
+			return listWebWorkspaceFilesRecursive(parent);
+		}
 		if (
 			cmd === "workspace_read_file" ||
 			cmd === "workspace_read_file_bytes" ||

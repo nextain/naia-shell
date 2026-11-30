@@ -66,7 +66,30 @@ type EntriesDirectory = FileSystemDirectoryHandle & {
 };
 
 export const WEB_WORKSPACE_OPEN_FILE_EVENT = "naia-web-workspace-open-file";
+export const NAIA_INSERT_CHAT_PATH_EVENT = "naia:insert-chat-path";
 let pendingOpenFilePath: string | null = null;
+
+export function toWebWorkspaceRelPath(rawPath: string): string {
+	const trimmed = rawPath.trim().replace(/^\/+/, "");
+	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
+		return trimmed.slice(WEB_ADK_PATH.length + 1);
+	}
+	if (trimmed.startsWith("naia-adk/")) {
+		return trimmed.slice("naia-adk/".length);
+	}
+	return trimmed;
+}
+
+function setNaiaPathDragData(
+	event: React.DragEvent,
+	fullPath: string,
+): void {
+	const relPath = toWebWorkspaceRelPath(fullPath);
+	if (!relPath) return;
+	event.dataTransfer.setData("application/x-naia-path", relPath);
+	event.dataTransfer.setData("text/plain", `@${relPath}`);
+	event.dataTransfer.effectAllowed = "copy";
+}
 
 export function normalizeKioskWorkspaceFilePath(rawPath: string): string {
 	const trimmed = rawPath.trim().replace(/^\/+/, "");
@@ -136,6 +159,11 @@ export function sortWebWorkspaceEntries(
 type ImportDirectoryProps = {
 	importTargetPath?: string;
 	onSelectImportTarget?: (target: WebWorkspaceImportTarget) => void;
+	onEntryContextMenu?: (
+		event: ReactMouseEvent,
+		relPath: string,
+		isDir: boolean,
+	) => void;
 	treeRevision: number;
 };
 
@@ -222,8 +250,20 @@ export function Directory({
 					<li key={entry.name}>
 						<button
 							type="button"
+							draggable
 							aria-pressed={activeFile === `${path}/${entry.name}`}
 							onClick={() => onOpen(`${path}/${entry.name}`)}
+							onDragStart={(event) =>
+								setNaiaPathDragData(event, `${path}/${entry.name}`)
+							}
+							onContextMenu={(event) => {
+								event.preventDefault();
+								importProps.onEntryContextMenu?.(
+									event,
+									toWebWorkspaceRelPath(`${path}/${entry.name}`),
+									false,
+								);
+							}}
 						>
 							📄 {entry.name}{" "}
 							{entry.bundled && (
@@ -301,7 +341,20 @@ function Folder({
 				open={open}
 				onToggle={(event) => setOpen(event.currentTarget.open)}
 			>
-				<summary>📁 {name}</summary>
+				<summary
+					draggable
+					onDragStart={(event) => setNaiaPathDragData(event, path)}
+					onContextMenu={(event) => {
+						event.preventDefault();
+						importProps.onEntryContextMenu?.(
+							event,
+							toWebWorkspaceRelPath(path),
+							true,
+						);
+					}}
+				>
+					📁 {name}
+				</summary>
 				{error && <p role="alert">{t("webExplorer.readFailed")}</p>}
 				{!error && dir !== undefined && (
 					<>
@@ -459,6 +512,41 @@ export default function WebWorkspace() {
 	>(null);
 	const [importedPath, setImportedPath] = useState("");
 	const [treeRevision, setTreeRevision] = useState(0);
+	const [contextMenu, setContextMenu] = useState<{
+		x: number;
+		y: number;
+		relPath: string;
+		isDir: boolean;
+	} | null>(null);
+	const contextMenuRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!contextMenu) return;
+		const onMouseDown = (event: MouseEvent) => {
+			if (
+				contextMenuRef.current &&
+				!contextMenuRef.current.contains(event.target as Node)
+			) {
+				setContextMenu(null);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setContextMenu(null);
+		};
+		document.addEventListener("mousedown", onMouseDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("mousedown", onMouseDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [contextMenu]);
+	const handleEntryContextMenu = (
+		event: ReactMouseEvent,
+		relPath: string,
+		isDir: boolean,
+	) => {
+		if (!relPath) return;
+		setContextMenu({ x: event.clientX, y: event.clientY, relPath, isDir });
+	};
 	const showImport = !isKioskDemo();
 	const importAvailable = Boolean(
 		status.phase === "ready" && root && navigator.locks?.request,
@@ -760,6 +848,7 @@ export default function WebWorkspace() {
 									? selectImportTarget
 									: undefined
 							}
+							onEntryContextMenu={handleEntryContextMenu}
 						/>
 					)}
 				</aside>
@@ -827,7 +916,11 @@ export default function WebWorkspace() {
 									📁 {t("webExplorer.title")}
 								</button>
 							)}
-							<code title={file}>
+							<code
+								title={file}
+								draggable
+								onDragStart={(event) => setNaiaPathDragData(event, file)}
+							>
 								{file.split("/").filter(Boolean).pop() ?? file}
 							</code>
 							{editable && (
@@ -884,6 +977,56 @@ export default function WebWorkspace() {
 			)}
 			</div>
 			{!isKioskDemo() && <WebVivariTerminalPanel />}
+			{contextMenu && (
+				<div
+					ref={contextMenuRef}
+					role="menu"
+					className="web-workspace-context-menu"
+					data-testid="web-workspace-context-menu"
+					style={{
+						position: "fixed",
+						left: contextMenu.x,
+						top: contextMenu.y,
+						zIndex: 1000,
+						background: "var(--bg-elevated, #1e1e2e)",
+						border: "1px solid var(--border-color, rgba(255,255,255,0.16))",
+						borderRadius: 6,
+						padding: "4px",
+						display: "flex",
+						flexDirection: "column",
+						gap: 2,
+						boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
+					}}
+				>
+					<button
+						type="button"
+						role="menuitem"
+						onClick={() => {
+							void navigator.clipboard?.writeText(contextMenu.relPath);
+							setContextMenu(null);
+						}}
+					>
+						상대 경로 복사
+					</button>
+					<button
+						type="button"
+						role="menuitem"
+						onClick={() => {
+							window.dispatchEvent(
+								new CustomEvent(NAIA_INSERT_CHAT_PATH_EVENT, {
+									detail: {
+										path: contextMenu.relPath,
+										isDir: contextMenu.isDir,
+									},
+								}),
+							);
+							setContextMenu(null);
+						}}
+					>
+						대화에 넣기
+					</button>
+				</div>
+			)}
 		</div>
 	);
 }

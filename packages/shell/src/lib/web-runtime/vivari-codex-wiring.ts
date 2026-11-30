@@ -2,6 +2,7 @@ import { type AppConfig, loadConfig } from "../config";
 import { buildSystemPrompt } from "../persona";
 import { emitWebEvent } from "./event-bus";
 import { buildVivariCodexDeveloperInstructions } from "./vivari-adk-skills";
+export { buildVivariCodexDeveloperInstructions };
 import {
 	type CodexAppServerLike,
 	type VivariCodexEngine,

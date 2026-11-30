@@ -517,6 +517,8 @@ describe("command-table", () => {
 			"reload_agent_settings",
 			"send_to_agent_command",
 			"workspace_file_size",
+			"workspace_list_dirs",
+			"workspace_list_files_recursive",
 			"workspace_read_file",
 			"workspace_read_file_bytes",
 			"workspace_write_file",

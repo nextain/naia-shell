@@ -24,3 +24,29 @@ export function readVisualAgentSlugFromSearch(search: string): string | null {
 	const slug = new URLSearchParams(search).get("visualAgent");
 	return isVisualAgentSlug(slug) ? slug : null;
 }
+
+export function readVisualAgentSlugFromPath(pathname: string): string | null {
+	if (typeof pathname !== "string") return null;
+	const match = /^\/(?:app|visual-agent)\/([^/]+)\/?$/.exec(pathname.trim());
+	if (!match) return null;
+	let decoded = match[1];
+	try {
+		decoded = decodeURIComponent(match[1]);
+	} catch {
+		return null;
+	}
+	return isVisualAgentSlug(decoded) ? decoded : null;
+}
+
+export function readVisualAgentSlugFromLocation(location?: {
+	pathname?: string;
+	search?: string;
+}): string | null {
+	const target =
+		location ?? (typeof window !== "undefined" ? window.location : undefined);
+	if (!target) return null;
+	return (
+		readVisualAgentSlugFromPath(target.pathname ?? "") ??
+		readVisualAgentSlugFromSearch(target.search ?? "")
+	);
+}

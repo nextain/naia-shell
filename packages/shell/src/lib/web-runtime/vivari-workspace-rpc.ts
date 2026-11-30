@@ -1,4 +1,5 @@
 import { AX_TOOL_NAMES, executeAxTool } from "../../apps/ax-dashboard/ax-tools";
+import { LAB_GATEWAY_URL } from "../config";
 import {
 	type AdkSkillDocument,
 	type AdkSkillSummary,
@@ -6,6 +7,7 @@ import {
 	readAdkSkill,
 } from "./vivari-adk-skills";
 import { createVivariMountHost, resolveVivariMountPath } from "./vivari-mount";
+import { WEB_ADK_OPFS_DIR } from "./web-adk-path";
 import { type WebFs, getWebFs } from "./web-fs";
 import {
 	type WorkspaceKbHit,
@@ -21,6 +23,7 @@ import {
 	saveWebMemoryFact,
 	searchWebMemoryFacts,
 } from "./web-memory-store";
+import { resolveWebConversationsDir } from "./web-workspace-commands";
 
 const MAX_FILE_BYTES = 512 * 1024;
 const WRITE_LOCK = "naia-ax-opfs-write";
@@ -55,6 +58,35 @@ interface WorkspaceDeps {
 	notify?: (change: WorkspaceChange) => void;
 	authorizeWrite?: VivariWorkspaceWriteApproval;
 	signal?: AbortSignal;
+	fetch?: typeof fetch;
+	webSearchUrl?: string;
+}
+
+export interface WorkspaceSystemInfoResult {
+	platform: string;
+	userAgent: string;
+	hardwareConcurrency: number | null;
+	deviceMemory: number | null;
+	webgpuAvailable: boolean;
+	storage: {
+		usageBytes: number | null;
+		quotaBytes: number | null;
+		availableBytes: number | null;
+		persisted: boolean | null;
+	};
+	conversationsDir: string;
+}
+
+export interface WorkspaceWebSearchHit {
+	title: string;
+	url: string;
+	snippet?: string;
+}
+
+export interface WorkspaceWebSearchResult {
+	results: WorkspaceWebSearchHit[];
+	source: string;
+	error?: string;
 }
 
 type WorkspaceResult =
@@ -70,7 +102,9 @@ type WorkspaceResult =
 	| { deleted: boolean }
 	| { sources: WorkspaceKbSource[] }
 	| { scope: string; sources: number; cards: number }
-	| { scope: string; totalCards: number; hits: WorkspaceKbHit[] };
+	| { scope: string; totalCards: number; hits: WorkspaceKbHit[] }
+	| WorkspaceSystemInfoResult
+	| WorkspaceWebSearchResult;
 
 export interface VivariWorkspaceFrame {
 	id?: number | string | null;
@@ -260,6 +294,115 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 					() => compileWorkspaceKb({ scope }, fs),
 				);
 			}
+			case "system_info": {
+				const nav = typeof navigator !== "undefined" ? navigator : undefined;
+				let usageBytes: number | null = null;
+				let quotaBytes: number | null = null;
+				let availableBytes: number | null = null;
+				let persisted: boolean | null = null;
+				try {
+					const est = await nav?.storage?.estimate?.();
+					if (typeof est?.usage === "number") usageBytes = est.usage;
+					if (typeof est?.quota === "number") quotaBytes = est.quota;
+					if (usageBytes !== null && quotaBytes !== null) {
+						availableBytes = Math.max(0, quotaBytes - usageBytes);
+					}
+				} catch {
+					// Ignore estimate errors in restricted contexts.
+				}
+				try {
+					if (typeof nav?.storage?.persisted === "function") {
+						persisted = await nav.storage.persisted();
+					}
+				} catch {
+					// Ignore persisted query errors.
+				}
+				const navExt = nav as
+					| (Navigator & { deviceMemory?: unknown; gpu?: unknown })
+					| undefined;
+				return {
+					platform: nav?.platform ?? "web",
+					userAgent: nav?.userAgent ?? "",
+					hardwareConcurrency:
+						typeof nav?.hardwareConcurrency === "number"
+							? nav.hardwareConcurrency
+							: null,
+					deviceMemory:
+						typeof navExt?.deviceMemory === "number"
+							? navExt.deviceMemory
+							: null,
+					webgpuAvailable: Boolean(navExt?.gpu),
+					storage: {
+						usageBytes,
+						quotaBytes,
+						availableBytes,
+						persisted,
+					},
+					conversationsDir: resolveWebConversationsDir(),
+				};
+			}
+			case "web_search": {
+				if (typeof rec.query !== "string" || !rec.query.trim()) {
+					throw new Error(INVALID_REQUEST);
+				}
+				const query = rec.query.trim();
+				const limit =
+					typeof rec.limit === "number" && Number.isFinite(rec.limit)
+						? Math.max(1, Math.min(20, Math.floor(rec.limit)))
+						: 5;
+				const endpoint =
+					deps.webSearchUrl?.trim() || `${LAB_GATEWAY_URL}/v1/web-search`;
+				const fetcher = deps.fetch ?? globalThis.fetch;
+				if (typeof fetcher !== "function") {
+					return { results: [], source: endpoint, error: "fetch_unavailable" };
+				}
+				try {
+					const url = `${endpoint}?q=${encodeURIComponent(query)}&limit=${limit}`;
+					const res = await fetcher(url, {
+						method: "GET",
+						headers: { Accept: "application/json" },
+					});
+					if (!res.ok) {
+						return {
+							results: [],
+							source: endpoint,
+							error: `http_${res.status}`,
+						};
+					}
+					const body = (await res.json()) as {
+						results?: unknown;
+						items?: unknown;
+					};
+					const rawList = Array.isArray(body?.results)
+						? body.results
+						: Array.isArray(body?.items)
+							? body.items
+							: [];
+					const results: WorkspaceWebSearchHit[] = rawList
+						.slice(0, limit)
+						.filter(
+							(item): item is Record<string, unknown> =>
+								Boolean(item) && typeof item === "object",
+						)
+						.map((item) => ({
+							title: typeof item.title === "string" ? item.title : "",
+							url: typeof item.url === "string" ? item.url : "",
+							...(typeof item.snippet === "string"
+								? { snippet: item.snippet }
+								: typeof item.description === "string"
+									? { snippet: item.description }
+									: {}),
+						}))
+						.filter((item) => item.title.length > 0 || item.url.length > 0);
+					return { results, source: endpoint };
+				} catch (error) {
+					return {
+						results: [],
+						source: endpoint,
+						error: error instanceof Error ? error.message : String(error),
+					};
+				}
+			}
 			default:
 				break;
 		}
@@ -293,7 +436,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 					: { base64: bytes === null ? null : encodeBase64(bytes) };
 			}
 			case "write": {
-				resolveVivariMountPath(path);
+				const resolvedHostPath = resolveVivariMountPath(path);
 				let bytes: Uint8Array;
 				if (typeof text === "string" && base64 === undefined) {
 					if (text.length > MAX_FILE_BYTES) throw new Error(FILE_TOO_LARGE);
@@ -304,9 +447,15 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 					throw new Error(INVALID_REQUEST);
 				}
 				if (bytes.length > MAX_FILE_BYTES) throw new Error(FILE_TOO_LARGE);
-				const [, , directory, ...parts] = path.split("/");
-				const scope = `work/${directory}`;
-				const change = { scope, path: `${scope}/${parts.join("/")}` };
+				const relHostPath = resolvedHostPath.startsWith(`${WEB_ADK_OPFS_DIR}/`)
+					? resolvedHostPath.slice(WEB_ADK_OPFS_DIR.length + 1)
+					: resolvedHostPath;
+				const relParts = relHostPath.split("/");
+				const scope =
+					relParts[0] === "work" && relParts.length >= 2
+						? `work/${relParts[1]}`
+						: relParts[0] || "work";
+				const change = { scope, path: relHostPath };
 				await runApprovedWrite(
 					change,
 					typeof text === "string"

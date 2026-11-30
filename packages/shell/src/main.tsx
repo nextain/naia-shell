@@ -15,14 +15,14 @@ import {
 	isWebMode,
 	syncWebModeRootAttribute,
 } from "./lib/web-runtime/web-assets";
-import { readVisualAgentSlugFromSearch } from "./lib/web-runtime/visual-agent-slug";
+import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
 import "./styles/web-mode.css";
 
 syncWebModeRootAttribute();
 
 if (import.meta.env.MODE === "web") {
-	const slug = readVisualAgentSlugFromSearch(window.location.search);
+	const slug = readVisualAgentSlugFromLocation(window.location);
 	if (slug) {
 		document.title = `${document.title} · ${slug}`;
 		Logger.debug("Main", "opened a visual agent address");

@@ -16,6 +16,8 @@ import { loadConfig } from "../lib/config";
 import { collectFiles, fuzzyMatch, getFileIcon } from "../lib/file-search";
 import { appRegistry } from "../lib/app-registry";
 import { t } from "../lib/i18n";
+import { WEB_ADK_PATH } from "../lib/web-runtime/web-adk-path";
+import { isWebMode } from "../lib/web-runtime/web-assets";
 
 /** Max items visible in the dropdown */
 const MAX_VISIBLE = 8;
@@ -46,13 +48,13 @@ export interface AtMentionHandle {
 
 /** Check whether the workspace app is registered (files are available). */
 export function isWorkspaceAvailable(): boolean {
-	return appRegistry.get("workspace") !== undefined;
+	return isWebMode() || appRegistry.get("workspace") !== undefined;
 }
 
 /** Resolve the workspace root from config. */
 function getWorkspaceRoot(): string {
 	const cfg = loadConfig();
-	return cfg?.workspaceRoot || "";
+	return cfg?.workspaceRoot || (isWebMode() ? WEB_ADK_PATH : "");
 }
 
 /** Get icon for entry — delegates to shared getFileIcon, with folder override */
