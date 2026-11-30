@@ -217,6 +217,39 @@ describe("vivari guest app server", () => {
 		});
 	});
 
+	it("injects baseInstructions into thread/start when set via setSessionOptions and omits it when cleared", async () => {
+		const guest = fakeGuest();
+		const server = build(guest);
+		server.setSessionOptions({
+			cwd: "/workspace",
+			instructions: {
+				base: "You are 나이아. Never identify yourself as Codex.",
+				developer: "Use workspace tool.",
+			},
+		});
+		await server.request({ method: "thread/start", params: { model: "gpt-6.2-sol" } });
+		const firstStart = frames(guest.written).find(
+			(frame) => frame.method === "thread/start",
+		);
+		const firstParams = firstStart?.params as Record<string, unknown> | undefined;
+		expect(firstParams?.baseInstructions).toBe(
+			"You are 나이아. Never identify yourself as Codex.",
+		);
+		expect(firstParams?.developerInstructions).toBe("Use workspace tool.");
+
+		server.setSessionOptions({
+			cwd: "/workspace",
+			instructions: { base: null },
+		});
+		await server.request({ method: "thread/start", params: { model: "gpt-6.2-sol" } });
+		const threadStarts = frames(guest.written).filter(
+			(frame) => frame.method === "thread/start",
+		);
+		expect(threadStarts).toHaveLength(2);
+		const secondParams = threadStarts[1]?.params as Record<string, unknown> | undefined;
+		expect("baseInstructions" in (secondParams ?? {})).toBe(false);
+	});
+
 	it("delivers notifications that arrive before the response, in order", async () => {
 		const events: CodexEvent[] = [];
 		const guest = fakeGuest({

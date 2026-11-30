@@ -343,4 +343,136 @@ describe("vivari-workspace-rpc M1+M2 operations", () => {
 			params: { id: "workspace-13", error: "invalid_kb_scope" },
 		});
 	});
+
+	it("builds persona baseInstructions, omits when personaDisabled, and resets threadId when persona changes", async () => {
+		const wiring = (await import("../vivari-codex-wiring")) as {
+			buildVivariCodexBaseInstructions?: (config?: Record<string, unknown> | null) => string | null;
+		};
+		expect(typeof wiring.buildVivariCodexBaseInstructions).toBe("function");
+
+		const activeConfig = {
+			agentName: "나이아",
+			userName: "루크",
+			honorific: "대표님",
+			speechStyle: "formal",
+			persona: "활발하고 상냥함",
+			locale: "ko",
+			personaDisabled: false,
+		};
+		const basePrompt = wiring.buildVivariCodexBaseInstructions?.(activeConfig);
+		expect(basePrompt).toBeTruthy();
+		expect(basePrompt).toContain("나이아");
+		expect(basePrompt).toContain("루크");
+		expect(basePrompt).toContain("대표님");
+		expect(basePrompt).toContain("활발하고 상냥함");
+		expect(basePrompt).toMatch(/never.*codex|not.*codex/i);
+
+		expect(
+			wiring.buildVivariCodexBaseInstructions?.({
+				...activeConfig,
+				personaDisabled: true,
+			}),
+		).toBeNull();
+
+		const threadStarts: Array<{ base?: unknown; developer?: unknown }> = [];
+		let currentBase: string | null = basePrompt ?? null;
+		let lastOptions: { instructions?: { base?: unknown; developer?: unknown } } = {};
+		let threadCounter = 0;
+		let eventHandler: ((event: { method: string; params: Record<string, unknown> }) => void) | null = null;
+
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			getSession: () => ({ token: "tok-persona" }),
+			emit: () => {},
+			buildInstructions: async () => "DEV_INST",
+			...({
+				buildBaseInstructions: () => currentBase,
+			} as Record<string, unknown>),
+			createAppServer: () => ({
+				async request(req) {
+					if (req.method === "thread/start") {
+						threadCounter += 1;
+						threadStarts.push({
+							base: lastOptions.instructions?.base,
+							developer: lastOptions.instructions?.developer,
+						});
+						return { thread: { id: `th-${threadCounter}` } };
+					}
+					if (req.method === "turn/start") {
+						const tid = String((req.params as { threadId?: string })?.threadId ?? "");
+						queueMicrotask(() => {
+							eventHandler?.({
+								method: "turn/completed",
+								params: { threadId: tid, turn: { id: `tu-${threadCounter}`, status: "completed" } },
+							});
+						});
+						return { turn: { id: `tu-${threadCounter}` } };
+					}
+					return {};
+				},
+				setEventHandler(fn) {
+					eventHandler = fn;
+				},
+				setSessionOptions(opts) {
+					lastOptions = opts as { instructions?: { base?: unknown; developer?: unknown } };
+				},
+				set_code_executor() {},
+				free() {},
+			}),
+		});
+
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "r-p1",
+				messages: [{ role: "user", content: "자기소개 줄래?" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 25));
+		expect(threadStarts).toHaveLength(1);
+		expect(threadStarts[0]?.base).toBe(basePrompt);
+
+		// Same persona on turn 2 reuses the existing thread
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "r-p2",
+				messages: [{ role: "user", content: "또 안녕" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 25));
+		expect(threadStarts).toHaveLength(1);
+
+		// Persona change resets threadId so turn 3 starts a new thread with updated baseInstructions
+		currentBase = wiring.buildVivariCodexBaseInstructions?.({
+			...activeConfig,
+			agentName: "지나",
+			persona: "차분한 비서",
+		}) ?? null;
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "r-p3",
+				messages: [{ role: "user", content: "다시 자기소개해줘" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 25));
+		expect(threadStarts).toHaveLength(2);
+		expect(String(threadStarts[1]?.base ?? "")).toContain("지나");
+		expect(String(threadStarts[1]?.base ?? "")).toContain("차분한 비서");
+
+		// Disabling persona resets threadId and clears baseInstructions
+		currentBase = null;
+		engine.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "r-p4",
+				messages: [{ role: "user", content: "페르소나 끔" }],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 25));
+		expect(threadStarts).toHaveLength(3);
+		expect(threadStarts[2]?.base).toBeNull();
+		engine.dispose();
+	});
 });

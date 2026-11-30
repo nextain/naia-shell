@@ -1578,4 +1578,161 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 		expect(settledWith).toHaveBeenCalledTimes(1);
 		expect(settledWith.mock.calls[0][0]).not.toBe("cancelled");
 	});
+
+	it("Direction A: waits for active AudioQueue DragonHD sentence to finish before starting browser speechSynthesis fallback", async () => {
+		const spoken: Array<{ text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }> = [];
+		const speak = vi.fn((utter: { text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }) => {
+			spoken.push(utter);
+		});
+		const cancel = vi.fn();
+		vi.stubGlobal("speechSynthesis", { speak, cancel });
+		vi.stubGlobal(
+			"SpeechSynthesisUtterance",
+			class {
+				lang = "";
+				onstart: (() => void) | null = null;
+				onend: (() => void) | null = null;
+				onerror: (() => void) | null = null;
+				constructor(public text: string) {}
+			},
+		);
+
+		synthesizeMock
+			.mockResolvedValueOnce({ audioBase64: "RFJBR09O" })
+			.mockRejectedValueOnce(new Error("nextain 503"));
+
+		const { deps, queue } = makeDeps({
+			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+		});
+		const pipeline = createSentenceTtsPipeline(deps);
+		pipeline.sendSentence("첫 번째 드래곤 문장입니다.");
+		await flush();
+
+		const s0Callbacks = queue.enqueueOrdered.mock.calls[0][2] as {
+			onPlaybackStart: (playback?: unknown) => void;
+			onPlaybackEnd?: () => void;
+		};
+		// Sentence 0 is actively playing in AudioQueue
+		s0Callbacks.onPlaybackStart({ clock: () => 0 });
+
+		// Sentence 1 fails cloud TTS and falls back to browser speechSynthesis
+		pipeline.sendSentence("두 번째 폴백 문장입니다.");
+		await flush();
+		await flush();
+
+		// MUST NOT overlap while Sentence 0 is still playing in AudioQueue!
+		expect(speak).not.toHaveBeenCalled();
+
+		// Once Sentence 0 finishes playing in AudioQueue, browser fallback starts
+		s0Callbacks.onPlaybackEnd?.();
+		await flush();
+		await flush();
+
+		expect(speak).toHaveBeenCalledTimes(1);
+		expect(spoken[0]?.text).toBe("두 번째 폴백 문장입니다.");
+	});
+
+	it("Direction B: holds AudioQueue DragonHD playback until active browser speechSynthesis utterance finishes", async () => {
+		const spoken: Array<{ text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }> = [];
+		const speak = vi.fn((utter: { text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }) => {
+			spoken.push(utter);
+		});
+		const cancel = vi.fn();
+		vi.stubGlobal("speechSynthesis", { speak, cancel });
+		vi.stubGlobal(
+			"SpeechSynthesisUtterance",
+			class {
+				lang = "";
+				onstart: (() => void) | null = null;
+				onend: (() => void) | null = null;
+				onerror: (() => void) | null = null;
+				constructor(public text: string) {}
+			},
+		);
+
+		synthesizeMock
+			.mockRejectedValueOnce(new Error("nextain timeout"))
+			.mockResolvedValueOnce({ audioBase64: "RFJBR09OMg==" });
+
+		const { deps, queue } = makeDeps({
+			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+		});
+		const pipeline = createSentenceTtsPipeline(deps);
+
+		// Sentence 0 fails cloud TTS and starts speaking via browser speechSynthesis
+		pipeline.sendSentence("첫 번째 브라우저 문장입니다.");
+		await flush();
+		await flush();
+		expect(speak).toHaveBeenCalledTimes(1);
+		spoken[0]?.onstart?.();
+
+		// Sentence 1 succeeds on DragonHD and is enqueued into AudioQueue
+		pipeline.sendSentence("두 번째 드래곤 문장입니다.");
+		await flush();
+		expect(queue.enqueueOrdered).toHaveBeenCalledTimes(1);
+		const s1Callbacks = queue.enqueueOrdered.mock.calls[0][2] as {
+			beforePlayback?: () => Promise<unknown>;
+		};
+		expect(s1Callbacks.beforePlayback).toBeTypeOf("function");
+
+		let gateResolved = false;
+		const gatePromise = Promise.resolve(s1Callbacks.beforePlayback?.()).then(() => {
+			gateResolved = true;
+		});
+		await flush();
+		// DragonHD MUST NOT start while browser speechSynthesis is still speaking!
+		expect(gateResolved).toBe(false);
+
+		// Once browser utterance finishes, DragonHD gate releases
+		spoken[0]?.onend?.();
+		await gatePromise;
+		expect(gateResolved).toBe(true);
+	});
+
+	it("interrupt during pending browser fallback cancels cleanly without calling speechSynthesis.speak", async () => {
+		const speak = vi.fn();
+		const cancel = vi.fn();
+		vi.stubGlobal("speechSynthesis", { speak, cancel });
+		vi.stubGlobal(
+			"SpeechSynthesisUtterance",
+			class {
+				lang = "";
+				onstart: (() => void) | null = null;
+				onend: (() => void) | null = null;
+				onerror: (() => void) | null = null;
+				constructor(public text: string) {}
+			},
+		);
+
+		synthesizeMock
+			.mockResolvedValueOnce({ audioBase64: "RFJBR09O" })
+			.mockRejectedValueOnce(new Error("nextain 503"));
+
+		const { deps, queue } = makeDeps({
+			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+		});
+		const settled1 = vi.fn();
+		const pipeline = createSentenceTtsPipeline(deps);
+
+		pipeline.sendSentence("첫 번째 문장입니다.");
+		await flush();
+		const s0Callbacks = queue.enqueueOrdered.mock.calls[0][2] as {
+			onPlaybackStart: (playback?: unknown) => void;
+			onPlaybackEnd?: () => void;
+		};
+		s0Callbacks.onPlaybackStart({ clock: () => 0 });
+
+		pipeline.sendSentence("두 번째 문장입니다.", { onSentenceSettled: settled1 });
+		await flush();
+		await flush();
+		expect(speak).not.toHaveBeenCalled();
+
+		pipeline.interrupt();
+		await flush();
+		await flush();
+
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(speak).not.toHaveBeenCalled();
+		expect(settled1).toHaveBeenCalledWith("cancelled");
+	});
 });
