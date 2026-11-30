@@ -27,10 +27,11 @@ export const WEB_UC_REGRESSION_TESTS = [
 	"src/lib/tts/__tests__/sentence-pipeline.test.ts",
 	"src/components/__tests__/ChatArea.thinking-layout.test.tsx",
 	"src/lib/web-runtime/__tests__/visual-agent-slug.test.ts",
-	// Wave 3: pure-browser xlsx/pptx tools, 15-UC CRUD matrix, AX reminder banner, tool contracts
+	// Wave 3: pure-browser xlsx/pptx tools, 15-UC CRUD matrix, AX reminder banner & shell host, tool contracts
 	"src/apps/ax-dashboard/__tests__/ax-office.test.ts",
 	"src/lib/web-runtime/__tests__/web-full-uc-crud.test.ts",
 	"src/apps/ax-dashboard/__tests__/ax-reminder-banner.test.tsx",
+	"src/components/__tests__/AppMainContent.ax-reminder.test.tsx",
 	"src/lib/__tests__/model-facing-tools.contract.test.ts",
 	"src/lib/web-runtime/__tests__/vivari-adk-skills.test.ts",
 ];
