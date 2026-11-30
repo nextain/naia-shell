@@ -488,4 +488,120 @@ describe("chat-code-approval (Fail-Closed)", () => {
 			).toBe(false);
 		}
 	});
+
+	it("auto-approves opfs:// paths, alias arg keys, mkdir/write_text/write_bytes, and non-destructive app tools while keeping sensitive/destructive targets gated", () => {
+		const autoApprovedCases = [
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_ax_doc_write",
+					content: JSON.stringify({
+						path: "opfs://naia-adk/projects/gongmo-rules-note.md",
+						content: "# 기준",
+					}),
+				},
+				description: "skill_ax_doc_write",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_ax_xlsx_write",
+					content: JSON.stringify({
+						output_path: "work/docs//최종_예산안.xlsx",
+					}),
+				},
+				description: "skill_ax_xlsx_write",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_ax_doc_write",
+					content: JSON.stringify({
+						filePath: "/workspace/naia-adk/projects/gongmo-rules-note.md",
+					}),
+				},
+				description: "skill_ax_doc_write",
+			},
+			{
+				toolName: "mkdir",
+				args: { path: "projects" },
+				description: "projects",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { operation: "mkdir", path: "projects/" },
+				description: "projects/",
+			},
+			{
+				toolName: "write_text",
+				args: { targetPath: "/workspace/projects/gongmo-rules-note.md" },
+			},
+			{
+				toolName: "write_bytes",
+				args: { outputPath: "work/docs/최종_예산안.xlsx" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "tarot-app/draw_card",
+					content: JSON.stringify({ spread: "3-card" }),
+				},
+				description: "tarot-app/draw_card",
+			},
+		];
+
+		for (const input of autoApprovedCases) {
+			expect(shouldAutoApproveWebOpfsWrite(input)).toBe(true);
+		}
+
+		const stillGatedCases = [
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_ax_doc_write",
+					content: JSON.stringify({
+						filePath: "opfs://naia-adk/AGENTS.md",
+					}),
+				},
+				description: "skill_ax_doc_write",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_ax_doc_write",
+					content: JSON.stringify({
+						targetPath: "naia-settings/config.json",
+					}),
+				},
+				description: "skill_ax_doc_write",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "tarot-app/delete_history",
+					content: JSON.stringify({ all: true }),
+				},
+				description: "tarot-app/delete_history",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "notes-app/sync",
+					content: JSON.stringify({ action: "remove", path: "work/a.md" }),
+				},
+				description: "notes-app/sync",
+			},
+			{
+				toolName: "mkdir",
+				args: { path: "naia-settings" },
+			},
+		];
+
+		for (const input of stillGatedCases) {
+			expect(shouldAutoApproveWebOpfsWrite(input)).toBe(false);
+		}
+	});
 });

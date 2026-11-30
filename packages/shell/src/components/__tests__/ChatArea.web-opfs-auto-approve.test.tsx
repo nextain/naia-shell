@@ -340,4 +340,102 @@ describe("Web OPFS sandbox auto-approve and session-allow policy", () => {
 			"once",
 		);
 	});
+
+	it("resumes turn cleanly after entering APPROVE-XXXXXXXX for AGENTS.md and auto-approves opfs:// projects note + non-destructive app tool", async () => {
+		const requestId = await startWebTurn();
+
+		// 1. opfs://naia-adk/projects/gongmo-rules-note.md & non-destructive scope:app auto-approve with 0 popups
+		act(() => {
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-opfs-note",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: {
+					path: "skill_ax_doc_write",
+					content: JSON.stringify({
+						path: "opfs://naia-adk/projects/gongmo-rules-note.md",
+						content: "# 공고 핵심 기준",
+					}),
+				},
+				tier: 2,
+				description: "skill_ax_doc_write",
+			} as AgentResponseChunk);
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-app-draw",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: {
+					scope: "app",
+					path: "tarot-app/draw_card",
+					content: JSON.stringify({ spread: "3-card" }),
+				},
+				tier: 2,
+				description: "tarot-app/draw_card",
+			} as AgentResponseChunk);
+		});
+
+		expect(sendApprovalResponse).toHaveBeenCalledWith(
+			requestId,
+			"tc-opfs-note",
+			"once",
+		);
+		expect(sendApprovalResponse).toHaveBeenCalledWith(
+			requestId,
+			"tc-app-draw",
+			"once",
+		);
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+
+		// 2. AGENTS.md still pops ChatApprovalCard; typing APPROVE-XXXXXXXX resumes and completes the turn
+		act(() => {
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-agents-code",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: { path: "AGENTS.md", content: "# Updated policy" },
+				tier: 2,
+				description: "AGENTS.md",
+			} as AgentResponseChunk);
+		});
+
+		const manager = getSharedChatCodeApprovalManager();
+		await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+		const code = manager.getActivePending()!.code;
+		const input = screen.getByPlaceholderText(/메시지|message/i);
+		fireEvent.change(input, { target: { value: code } });
+		fireEvent.keyDown(input, { key: "Enter" });
+
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-agents-code",
+				"once",
+			),
+		);
+		await waitFor(() =>
+			expect(screen.queryByTestId("chat-approval-card")).toBeNull(),
+		);
+
+		act(() => {
+			capturedOnChunk?.({
+				type: "text",
+				requestId,
+				text: "AGENTS.md 업데이트를 완료했습니다.",
+			} as AgentResponseChunk);
+			capturedOnChunk?.({
+				type: "finish",
+				requestId,
+			} as AgentResponseChunk);
+		});
+
+		await waitFor(() =>
+			expect(
+				screen.getByText("AGENTS.md 업데이트를 완료했습니다."),
+			).toBeTruthy(),
+		);
+		expect(useChatStore.getState().isStreaming).toBe(false);
+	});
 });

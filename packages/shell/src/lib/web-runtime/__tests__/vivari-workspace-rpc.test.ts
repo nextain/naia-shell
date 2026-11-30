@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { withAxWriteLock } from "../../../apps/ax-dashboard/ax-store";
 import {
 	createVivariWorkspaceDispatcher,
 	createVivariWorkspaceHandler,
@@ -205,5 +206,164 @@ describe("Vivari workspace stdout dispatch", () => {
 			params: { id: "workspace-1", error: "vivari_workspace_write_denied" },
 		});
 		expect(fs.snapshot()).toEqual({});
+	});
+});
+
+describe("Non-reentrant Web Locks deadlock regression (naia-ax-opfs-write)", () => {
+	function installNonReentrantNavigatorLocks(): () => void {
+		const held = new Set<string>();
+		const fakeLocks = {
+			async request<T>(name: string, cb: () => Promise<T>): Promise<T> {
+				if (held.has(name)) {
+					throw new Error(`REENTRANT_LOCK_DEADLOCK:${name}`);
+				}
+				held.add(name);
+				try {
+					return await cb();
+				} finally {
+					held.delete(name);
+				}
+			},
+		};
+		const prevNavigator = globalThis.navigator;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			writable: true,
+			value: {
+				...(prevNavigator ?? {}),
+				locks: fakeLocks,
+			},
+		});
+		return () => {
+			Object.defineProperty(globalThis, "navigator", {
+				configurable: true,
+				writable: true,
+				value: prevNavigator,
+			});
+		};
+	}
+
+	it("completes all AX write tools and tier-2 app tools without re-entering naia-ax-opfs-write", async () => {
+		const restoreLocks = installNonReentrantNavigatorLocks();
+		try {
+			const fs = createMemoryWebFs();
+			await fs.writeBytes(
+				"naia-adk/work/docs/plan-draft.md",
+				"# 활동 계획서\n\n- 동아리명: 책으로 잇는 미래\n",
+			);
+
+			const registry = {
+				get: () => undefined,
+				list: () => [
+					{
+						id: "demo-app",
+						name: "Demo App",
+						source: "builtin" as const,
+						tools: [
+							{
+								name: "demo_app_save",
+								description: "Save via ax write lock",
+								tier: 2 as const,
+								parameters: { type: "object" as const, properties: {} },
+							},
+						],
+					},
+				],
+			};
+
+			const handle = createVivariWorkspaceHandler({
+				fs,
+				authorizeWrite,
+				registry: registry as never,
+				dispatchAppTool: async () => {
+					await withAxWriteLock(async () => {
+						await fs.writeBytes("naia-adk/work/docs/app-out.txt", "ok");
+					});
+					return "saved";
+				},
+			});
+
+			const docWrite = (await handle({
+				operation: "ax_tool",
+				tool: "skill_ax_doc_write",
+				args: {
+					path: "projects/gongmo-rules-note.md",
+					content: "# 공고 핵심 기준\n- 강사비 30% 이내\n",
+				},
+			})) as { output: string; isError: boolean };
+			expect(docWrite.isError).toBe(false);
+			expect(
+				await fs.readText("naia-adk/projects/gongmo-rules-note.md"),
+			).toContain("강사비 30% 이내");
+
+			const xlsxWrite = (await handle({
+				operation: "ax_tool",
+				tool: "skill_ax_xlsx_write",
+				args: {
+					outputPath: "work/docs/최종_예산안.xlsx",
+					sheets: [
+						{
+							name: "예산",
+							rows: [
+								["비목", "금액"],
+								["도서구입비", 240000],
+							],
+						},
+					],
+				},
+			})) as { output: string; isError: boolean };
+			expect(xlsxWrite.isError).toBe(false);
+			expect(
+				(await fs.readBytes?.("naia-adk/work/docs/최종_예산안.xlsx"))?.length,
+			).toBeGreaterThan(0);
+
+			const hwpxFill = (await handle({
+				operation: "ax_tool",
+				tool: "skill_ax_hwpx_fill",
+				args: {
+					markdownPath: "work/docs/plan-draft.md",
+					outputPath: "work/docs/최종_활동계획서.hwpx",
+				},
+			})) as { output: string; isError: boolean };
+			expect(hwpxFill.isError).toBe(false);
+			expect(
+				(await fs.readBytes?.("naia-adk/work/docs/최종_활동계획서.hwpx"))
+					?.length,
+			).toBeGreaterThan(0);
+
+			const schedUpsert = (await handle({
+				operation: "ax_tool",
+				tool: "skill_ax_schedule_upsert",
+				args: {
+					title: "공모 제출 최종 점검 알림",
+					start: "2026-12-03T10:00",
+					kind: "schedule",
+				},
+			})) as { output: string; isError: boolean };
+			expect(schedUpsert.isError).toBe(false);
+			expect(await fs.readText("naia-adk/ax/schedule.json")).toContain(
+				"공모 제출 최종 점검 알림",
+			);
+
+			const noteAdd = (await handle({
+				operation: "ax_tool",
+				tool: "skill_ax_doc_note_add",
+				args: {
+					path: "projects/gongmo-rules-note.md",
+					text: "양평 공모전 핵심 기준 확인 완료",
+				},
+			})) as { output: string; isError: boolean };
+			expect(noteAdd.isError).toBe(false);
+
+			const appSave = (await handle({
+				operation: "app_tool",
+				tool: "demo_app_save",
+				args: {},
+			})) as { output: string; isError: boolean };
+			expect(appSave).toEqual({ output: "saved", isError: false });
+			expect(await fs.readText("naia-adk/work/docs/app-out.txt")).toBe("ok");
+		} finally {
+			restoreLocks();
+		}
 	});
 });
