@@ -865,14 +865,14 @@ describe("createAgentBridge 401 auth recovery and 1-shot chat replay", () => {
 	it("emits finish without hanging when OPFS conversation persistence stalls, and does not double-emit when it later resolves", async () => {
 		let workerInstance: FakeWorker | null = null;
 		const emitted: { event: string; payload: unknown }[] = [];
-		let resolveWrite: (() => void) | null = null;
+		const writeGate = { resolve: null as (() => void) | null };
 		const baseFs = createMemoryWebFs();
 		const hangingFs = {
 			...baseFs,
 			writeBytes: vi.fn(
 				() =>
 					new Promise<void>((resolve) => {
-						resolveWrite = resolve;
+						writeGate.resolve = resolve;
 					}),
 			),
 		};
@@ -928,8 +928,8 @@ describe("createAgentBridge 401 auth recovery and 1-shot chat replay", () => {
 			);
 
 			// Late resolution of OPFS write must not emit a duplicate finish event
-			resolveWrite?.();
-			resolveWrite = null;
+			writeGate.resolve?.();
+			writeGate.resolve = null;
 			await new Promise((r) => setTimeout(r, 30));
 			const finishesAfter = emitted.filter((e) => {
 				try {
@@ -940,7 +940,7 @@ describe("createAgentBridge 401 auth recovery and 1-shot chat replay", () => {
 			});
 			expect(finishesAfter).toHaveLength(1);
 		} finally {
-			resolveWrite?.();
+			writeGate.resolve?.();
 			workerPort.close();
 		}
 	});

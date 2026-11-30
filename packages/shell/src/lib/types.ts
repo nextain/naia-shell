@@ -160,7 +160,7 @@ export interface AgentRequest {
 }
 
 export type AgentResponseChunk =
-	| { type: "text"; requestId: string; text: string }
+	| { type: "text"; requestId: string; text: string; reset?: boolean }
 	| { type: "thinking"; requestId: string; text: string }
 	| { type: "audio"; requestId: string; data: string; costUsd?: number }
 	| {

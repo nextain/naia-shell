@@ -1,31 +1,29 @@
 // @vitest-environment jsdom
 import {
-	act,
-	fireEvent,
-	render,
-	screen,
-} from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { saveConfig } from "../../lib/config";
-import { useChatStore } from "../../stores/chat";
-import {
 	type AgentResponseChunk,
 	capturedOnChunk,
 	capturedRequests,
 	setupChatAreaTests,
 } from "./chat-area-fixture";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useChatStore } from "../../stores/chat";
 import { ChatArea } from "../ChatArea";
 
 setupChatAreaTests();
 
 async function sendPrompt(text: string): Promise<string> {
+	const prevCount = capturedRequests.length;
 	const input = screen.getByRole("textbox");
 	fireEvent.change(input, { target: { value: text } });
-	await act(async () => {
-		fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-		await Promise.resolve();
-		await Promise.resolve();
-	});
+	fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+	await waitFor(() => expect(capturedRequests.length).toBeGreaterThan(prevCount));
 	const latest = capturedRequests.at(-1);
 	if (!latest) throw new Error("expected captured sendChatMessage request");
 	return latest.requestId;
@@ -33,15 +31,16 @@ async function sendPrompt(text: string): Promise<string> {
 
 describe("ChatArea stream settle and retry deduplication", () => {
 	beforeEach(() => {
-		localStorage.clear();
-		saveConfig({
-			provider: "naia",
-			model: "naia-default",
-			apiKey: "",
-			naiaKey: "test-key",
-			ttsEnabled: true,
-			locale: "ko",
-		});
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "gemini",
+				model: "gemini-2.5-flash",
+				apiKey: "test-key",
+				ttsEnabled: true,
+				locale: "ko",
+			}),
+		);
 		Element.prototype.scrollIntoView = vi.fn();
 		useChatStore.setState({
 			messages: [],
@@ -57,11 +56,12 @@ describe("ChatArea stream settle and retry deduplication", () => {
 	});
 
 	it("releases outputStage after max voice-tail bound even if voiceModelPreparing stays true", async () => {
-		vi.useFakeTimers();
 		const { container } = render(<ChatArea />);
 
 		const requestId = await sendPrompt("오늘 일정 알려줘");
 		expect(container.querySelector("output.chat-output-stage")).not.toBeNull();
+
+		vi.useFakeTimers();
 
 		// Simulate local voice engine stuck in preparing state (never emits false)
 		await act(async () => {
@@ -83,9 +83,9 @@ describe("ChatArea stream settle and retry deduplication", () => {
 			});
 		});
 
-		// Advance past the bounded max voice-tail timeout (e.g. 30s)
+		// Advance past the bounded max voice-tail timeout (24s)
 		await act(async () => {
-			await vi.advanceTimersByTimeAsync(32_000);
+			await vi.advanceTimersByTimeAsync(25_000);
 		});
 
 		// outputStage must not be stuck forever
@@ -100,13 +100,20 @@ describe("ChatArea stream settle and retry deduplication", () => {
 		).toBe(true);
 	});
 
-	it("commits stranded streamingContent and clears outputStage on finish even if sync was deactivated or isStreaming flipped early", async () => {
+	it("commits stranded streamingContent and clears outputStage on finish even if isStreaming flipped early", async () => {
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "gemini",
+				model: "gemini-2.5-flash",
+				apiKey: "test-key",
+				ttsEnabled: false,
+				locale: "ko",
+			}),
+		);
 		const { container } = render(<ChatArea />);
 
 		const requestId = await sendPrompt("상태 점검해줘");
-		expect(
-			container.querySelector("output.chat-output-stage")?.getAttribute("data-stage"),
-		).toBe("thinking");
 
 		// Simulate a race where streaming text arrived, then isStreaming flipped false
 		// before terminal finish arrived (leaving streamingContent uncommitted).
@@ -134,6 +141,25 @@ describe("ChatArea stream settle and retry deduplication", () => {
 				(m) => m.role === "assistant" && m.content === "점검 완료되었습니다.",
 			),
 		).toBe(true);
+		expect(container.querySelector("output.chat-output-stage")).toBeNull();
+	});
+
+	it("clears thinking outputStage immediately on finish when no TTS sentence is pending", async () => {
+		const { container } = render(<ChatArea />);
+
+		const requestId = await sendPrompt("빈 응답 확인");
+		expect(
+			container.querySelector("output.chat-output-stage")?.getAttribute("data-stage"),
+		).toBe("thinking");
+
+		await act(async () => {
+			capturedOnChunk?.({
+				type: "finish",
+				requestId,
+			});
+		});
+
+		expect(useChatStore.getState().isStreaming).toBe(false);
 		expect(container.querySelector("output.chat-output-stage")).toBeNull();
 	});
 
