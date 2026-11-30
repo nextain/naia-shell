@@ -301,6 +301,109 @@ describe("installed app host bridge", () => {
 			expect.anything(),
 		);
 	});
+	it("posts naia-app:accepted, naia-app:response, and naia-app:speech-result with '*' targetOrigin for opaque sandboxed iframes", () => {
+		const el = document.createElement("iframe");
+		el.setAttribute("sandbox", "allow-scripts allow-forms allow-downloads allow-popups");
+		document.body.appendChild(el);
+		const target = el.contentWindow!;
+		const post = vi.spyOn(target, "postMessage").mockImplementation(() => {});
+		disposers.push(
+			installInstalledAppHostBridge(
+				el,
+				"https://asset.localhost/hosted-apps/ieumoffice/index.html",
+				"land.naia.ieumoffice",
+				["model.ask", "speech"],
+			),
+			() => el.remove(),
+		);
+		message(
+			target,
+			{
+				type: "naia-app:ask",
+				appId: "land.naia.ieumoffice",
+				id: "ask-1",
+				prompt: "문서 수정안을 작성해줘",
+			},
+			"null",
+		);
+		expect(post).toHaveBeenCalledWith(
+			{ type: "naia-app:accepted", id: "ask-1" },
+			"*",
+		);
+		window.dispatchEvent(
+			new CustomEvent(INSTALLED_APP_RESPONSE_EVENT, {
+				detail: {
+					appId: "land.naia.ieumoffice",
+					requestId: "ask-1",
+					text: "",
+					error: "Failed to fetch dynamically imported module",
+				},
+			}),
+		);
+		expect(post).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "naia-app:response",
+				id: "ask-1",
+				text: "",
+				error: "Failed to fetch dynamically imported module",
+			}),
+			"*",
+		);
+		message(
+			target,
+			{
+				type: "naia-app:speak",
+				appId: "land.naia.ieumoffice",
+				id: "sp-1",
+				text: "안녕하세요",
+			},
+			"null",
+		);
+		window.dispatchEvent(
+			new CustomEvent(INSTALLED_APP_SPEECH_RESULT_EVENT, {
+				detail: {
+					appId: "land.naia.ieumoffice",
+					requestId: "sp-1",
+					status: "finished",
+				},
+			}),
+		);
+		expect(post).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "naia-app:speech-result",
+				id: "sp-1",
+				status: "finished",
+			}),
+			"*",
+		);
+	});
+	it("posts an error naia-app:response immediately if the host ask dispatch throws", () => {
+		const a = frame("app.err", ["model.ask"]);
+		const origDispatch = window.dispatchEvent.bind(window);
+		const dispatchSpy = vi.spyOn(window, "dispatchEvent").mockImplementation((evt) => {
+			if (evt.type === INSTALLED_APP_ASK_EVENT) {
+				throw new Error("host_ask_handler_crashed");
+			}
+			return origDispatch(evt);
+		});
+		disposers.push(() => dispatchSpy.mockRestore());
+
+		message(a.target, {
+			type: "naia-app:ask",
+			appId: "app.err",
+			id: "boom-1",
+			prompt: "hello",
+		});
+		expect(a.post).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "naia-app:response",
+				id: "boom-1",
+				text: "",
+				error: "host_ask_handler_crashed",
+			}),
+			"https://asset.localhost",
+		);
+	});
 	describe("R11 web: shell-kept storage for sandboxed apps", () => {
 		const flush = () => new Promise((r) => setTimeout(r, 0));
 		afterEach(() => setInstalledAppStorageForTests(null));

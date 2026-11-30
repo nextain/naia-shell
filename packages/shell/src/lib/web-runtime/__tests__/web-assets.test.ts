@@ -351,6 +351,18 @@ describe("getWebBasePath defense-in-depth /app/ detection", () => {
 			expect(resolveWebPublicAssetUrl("/brand/logo.png")).toBe(
 				"/app/brand/logo.png",
 			);
+			expect(resolveWebPublicAssetUrl("/charcard/baek-hajin.png")).toBe(
+				"/app/charcard/baek-hajin.png",
+			);
+			expect(resolveWebPublicAssetUrl("/charcard/seo-yunha.png")).toBe(
+				"/app/charcard/seo-yunha.png",
+			);
+			expect(resolveWebPublicAssetUrl("charcard/baek-hajin.png")).toBe(
+				"/app/charcard/baek-hajin.png",
+			);
+			expect(
+				resolveWebPublicAssetUrl("/app/charcard/baek-hajin.png", "/app/"),
+			).toBe("/app/charcard/baek-hajin.png");
 
 			window.history.replaceState({}, "", "/app");
 			expect(getWebBasePath()).toBe("/app/");
@@ -359,9 +371,15 @@ describe("getWebBasePath defense-in-depth /app/ detection", () => {
 			expect(getWebBasePath()).toBe("/app/");
 
 			expect(getWebBasePath("/custom")).toBe("/custom/");
+			expect(resolveWebPublicAssetUrl("/charcard/baek-hajin.png", "/custom/")).toBe(
+				"/custom/charcard/baek-hajin.png",
+			);
 
 			window.history.replaceState({}, "", "/");
 			expect(getWebBasePath()).toBe("/");
+			expect(resolveWebPublicAssetUrl("charcard/baek-hajin.png", "/")).toBe(
+				"/charcard/baek-hajin.png",
+			);
 		} finally {
 			window.history.replaceState({}, "", prev || "/");
 		}

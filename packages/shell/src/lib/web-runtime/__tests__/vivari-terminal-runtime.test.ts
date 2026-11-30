@@ -336,4 +336,52 @@ describe("Vivari terminal prompt sanitization & full Linux VM runtime (Items 4 &
 		const res = await guest.execShell!("echo ok", { cwd: "/workspace" });
 		expect(res.stderr).toContain("EACCES: permission denied");
 	});
+
+	it("clears vm and bootPromise on boot/sync rejection so subsequent attempts retry and succeed", async () => {
+		const fs = createMemoryWebFs();
+		const existsSpy = vi
+			.spyOn(fs, "exists")
+			.mockRejectedValueOnce(new Error("transient OPFS sync failure"));
+		const okVm = {
+			fs: {
+				async mkdir() {},
+				async writeFile() {},
+				async readFile() {
+					throw new Error("ENOENT");
+				},
+				async readdir() {
+					return [];
+				},
+			},
+			async spawn() {
+				throw new Error("not spawned");
+			},
+		};
+		const bootVm = vi
+			.fn()
+			.mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module"))
+			.mockResolvedValueOnce(okVm)
+			.mockResolvedValueOnce(okVm);
+
+		const guest = createBrowserVivariTerminalGuest(fs, {
+			isIsolated: () => true,
+			bootVm,
+		});
+
+		// 1st attempt: bootVm rejects -> bootPromise cleared
+		await expect(guest.ensureReady!()).rejects.toThrow(/Failed to fetch/);
+		expect(guest.getStatus!()).toBe("error");
+		expect(bootVm).toHaveBeenCalledTimes(1);
+
+		// 2nd attempt: bootVm resolves (sets vm), then syncOpfsToVivari fails -> vm & bootPromise cleared
+		await expect(guest.ensureReady!()).rejects.toThrow(/transient OPFS sync failure/);
+		expect(guest.getStatus!()).toBe("error");
+		expect(bootVm).toHaveBeenCalledTimes(2);
+
+		// 3rd attempt: must re-boot (not reuse broken vm) and succeed
+		await expect(guest.ensureReady!()).resolves.toBeUndefined();
+		expect(guest.getStatus!()).toBe("ready");
+		expect(bootVm).toHaveBeenCalledTimes(3);
+		existsSpy.mockRestore();
+	});
 });
