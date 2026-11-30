@@ -13,6 +13,98 @@ import type { WebFs } from "./web-fs";
 export const APPROVAL_CODE_REGEX = /\b(APPROVE-[0-9A-F]{8})\b/;
 export const CHAT_APPROVAL_TTL_MS = 300_000;
 
+const AUTO_APPROVE_WEB_OPFS_TOOLS = new Set<string>([
+	"vivari_workspace_write",
+	"write_file",
+	"edit_file",
+	"create_file",
+]);
+
+const AUTO_APPROVE_OPFS_PREFIXES = [
+	"work/",
+	"projects/",
+	"ax/",
+	"docs/",
+	"vibe/",
+] as const;
+
+const SENSITIVE_BASENAMES = new Set<string>([
+	"agents.md",
+	"soul.md",
+	"memory.md",
+	".env",
+]);
+
+function isSafeStandardOpfsPath(rawPath: string): boolean {
+	if (!rawPath || /[\x00-\x1f\x7f]/.test(rawPath)) return false;
+	const normalized = rawPath
+		.replace(/\\/g, "/")
+		.replace(/^\.?\//, "")
+		.replace(/^naia-adk\//, "");
+	if (!normalized) return false;
+	const segments = normalized.split("/");
+	if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+		return false;
+	}
+	const lowerSegments = segments.map((seg) => seg.toLowerCase());
+	if (lowerSegments[0] === "naia-settings") return false;
+	const basename = lowerSegments[lowerSegments.length - 1];
+	if (
+		SENSITIVE_BASENAMES.has(basename) ||
+		basename.startsWith(".env.")
+	) {
+		return false;
+	}
+	const lowerPath = normalized.toLowerCase();
+	return AUTO_APPROVE_OPFS_PREFIXES.some(
+		(prefix) => lowerPath.startsWith(prefix) && lowerPath.length > prefix.length,
+	);
+}
+
+/**
+ * Web OPFS sandbox auto-approve policy:
+ * Auto-approves non-destructive file creation/edits under standard workspace
+ * directories (work/, projects/, ax/, docs/, vibe/) while keeping approval
+ * prompts for sensitive files (e.g. AGENTS.md) and destructive operations.
+ */
+export function shouldAutoApproveWebOpfsWrite(input: {
+	toolName: string;
+	args?: Record<string, unknown>;
+	description?: string;
+}): boolean {
+	if (!AUTO_APPROVE_WEB_OPFS_TOOLS.has(input.toolName)) return false;
+	const args = input.args ?? {};
+	const op =
+		typeof args.operation === "string"
+			? args.operation.toLowerCase()
+			: typeof args.action === "string"
+				? args.action.toLowerCase()
+				: "";
+	if (op === "delete" || op === "remove" || op === "unlink") return false;
+
+	const rawTarget =
+		typeof args.path === "string" && args.path.trim()
+			? args.path.trim()
+			: typeof input.description === "string" && input.description.trim()
+				? input.description.trim()
+				: "";
+	if (!rawTarget) return false;
+
+	if (rawTarget === "skill_ax_doc_write" && typeof args.content === "string") {
+		try {
+			const parsed = JSON.parse(args.content) as Record<string, unknown>;
+			if (typeof parsed.path === "string") {
+				return isSafeStandardOpfsPath(parsed.path.trim());
+			}
+		} catch {
+			return false;
+		}
+		return false;
+	}
+
+	return isSafeStandardOpfsPath(rawTarget);
+}
+
 export type ChatApprovalRejectReason =
 	| "non_human_turn"
 	| "no_pending_approval"
@@ -180,6 +272,9 @@ export interface ChatCodeApprovalManager {
 		role: "user" | "assistant" | "tool" | "system";
 		text: string;
 	}) => Promise<ChatTurnSubmissionResult>;
+	approveAllInSession: (sessionId?: string) => Promise<ChatTurnSubmissionResult>;
+	isSessionAutoApproved: (sessionId: string) => boolean;
+	clearSessionAutoApproval: (sessionId?: string) => void;
 	verifyBeforeExecute: (
 		approval: PendingChatApproval,
 		actualArgs: Record<string, unknown>,
@@ -200,6 +295,7 @@ export function createChatCodeApprovalManager(
 
 	let active: InternalEntry | null = null;
 	const consumedCodes = new Set<string>();
+	const sessionApprovedSessions = new Set<string>();
 	const listeners = new Set<(pending: PendingChatApproval | null) => void>();
 
 	function emitState(): void {
@@ -297,6 +393,16 @@ export function createChatCodeApprovalManager(
 				expiresAt,
 				consumed: false,
 			};
+
+			if (sessionApprovedSessions.has(input.sessionId)) {
+				pending.consumed = true;
+				consumedCodes.add(pending.code);
+				void recordDecision(pending, "approved");
+				return {
+					pending,
+					decision: Promise.resolve({ approved: true, approval: pending }),
+				};
+			}
 
 			let resolveOutcome!: (outcome: ChatApprovalOutcome) => void;
 			const decision = new Promise<ChatApprovalOutcome>((resolve) => {
@@ -436,6 +542,50 @@ export function createChatCodeApprovalManager(
 				approved: true,
 				approval: entry.pending,
 			};
+		},
+
+		async approveAllInSession(sessionId) {
+			const targetSessionId = sessionId ?? active?.pending.sessionId;
+			if (targetSessionId) {
+				sessionApprovedSessions.add(targetSessionId);
+			}
+			if (!active || active.settled) {
+				return {
+					handled: false,
+					approved: false,
+					reason: "no_pending_approval",
+				};
+			}
+			if (targetSessionId && active.pending.sessionId !== targetSessionId) {
+				return {
+					handled: false,
+					approved: false,
+					reason: "no_pending_approval",
+				};
+			}
+			const entry = active;
+			await settleEntry(
+				entry,
+				{ approved: true, approval: entry.pending },
+				"approved",
+			);
+			return {
+				handled: true,
+				approved: true,
+				approval: entry.pending,
+			};
+		},
+
+		isSessionAutoApproved(sessionId) {
+			return sessionApprovedSessions.has(sessionId);
+		},
+
+		clearSessionAutoApproval(sessionId) {
+			if (sessionId) {
+				sessionApprovedSessions.delete(sessionId);
+			} else {
+				sessionApprovedSessions.clear();
+			}
 		},
 
 		async verifyBeforeExecute(approval, actualArgs) {

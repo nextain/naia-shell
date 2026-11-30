@@ -30,6 +30,7 @@ import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace
 import {
 	APPROVAL_CODE_REGEX,
 	getSharedChatCodeApprovalManager,
+	shouldAutoApproveWebOpfsWrite,
 } from "../lib/web-runtime/chat-code-approval";
 import { ChatApprovalCard } from "./ChatApprovalCard";
 import { startWebModel } from "../lib/web-runtime/model-start";
@@ -4276,6 +4277,16 @@ export function ChatArea({
 			case "approval_request":
 				store.markStreamingToolBoundary();
 				if (isWebMode()) {
+					if (
+						shouldAutoApproveWebOpfsWrite({
+							toolName: chunk.toolName,
+							args: chunk.args,
+							description: chunk.description,
+						})
+					) {
+						sendApprovalResponse(chunk.requestId, chunk.toolCallId, "once");
+						break;
+					}
 					setApprovalNotice(null);
 					const sessionId = store.sessionId ?? store.localSessionId;
 					void chatApprovalManager
@@ -6479,7 +6490,20 @@ export function ChatArea({
 					)}
 
 					{isWebMode() && pendingChatApproval && (
-						<ChatApprovalCard pending={pendingChatApproval} />
+						<ChatApprovalCard
+							pending={pendingChatApproval}
+							onAllowSession={() => {
+								void chatApprovalManager
+									.approveAllInSession(pendingChatApproval.sessionId)
+									.then((res) => {
+										if (res.approved) {
+											setApprovalNotice(
+												"이번 세션의 모든 실행 승인이 자동으로 허용됩니다.",
+											);
+										}
+									});
+							}}
+						/>
 					)}
 					{isWebMode() && approvalNotice && (
 						<div

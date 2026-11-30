@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sendApprovalResponse } from "../../lib/chat-service";
+import type { AgentResponseChunk } from "../../lib/types";
+import {
+	getSharedChatCodeApprovalManager,
+	resetSharedChatCodeApprovalManagerForTest,
+} from "../../lib/web-runtime/chat-code-approval";
+import { VIVARI_WORKSPACE_WRITE_TOOL } from "../../lib/web-runtime/vivari-workspace-rpc";
+import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
+import { useChatStore } from "../../stores/chat";
+import { ChatArea } from "../ChatArea";
+
+let capturedOnChunk: ((chunk: AgentResponseChunk) => void) | null = null;
+const capturedRequestIds: string[] = [];
+
+vi.mock("../../lib/chat-service", () => ({
+	sendChatMessage: vi.fn().mockImplementation(
+		(opts: {
+			requestId: string;
+			onChunk: (chunk: AgentResponseChunk) => void;
+		}) => {
+			capturedOnChunk = opts.onChunk;
+			capturedRequestIds.push(opts.requestId);
+			return Promise.resolve();
+		},
+	),
+	cancelChat: vi.fn().mockResolvedValue(undefined),
+	directToolCall: vi.fn().mockResolvedValue({ success: false }),
+	fetchAgentSkills: vi.fn().mockResolvedValue([]),
+	sendAppSkills: vi.fn().mockResolvedValue(true),
+	sendAppSkillsClear: vi.fn().mockResolvedValue(true),
+	sendApprovalResponse: vi.fn().mockResolvedValue(undefined),
+	sendAppToolResult: vi.fn().mockResolvedValue(undefined),
+	configureSpeechProfile: vi.fn().mockResolvedValue(undefined),
+	yieldSpeechActivity: vi.fn().mockResolvedValue(undefined),
+	controlSpeechActivity: vi.fn().mockResolvedValue(undefined),
+	stopSpeechActivity: vi.fn().mockResolvedValue(undefined),
+	isNewCore: vi.fn(() => false),
+}));
+vi.mock("@tauri-apps/plugin-store", () => {
+	const store = {
+		get: vi.fn().mockResolvedValue(null),
+		set: vi.fn().mockResolvedValue(undefined),
+		delete: vi.fn().mockResolvedValue(undefined),
+	};
+	return { load: vi.fn().mockResolvedValue(store) };
+});
+vi.mock("@tauri-apps/api/core", () => ({
+	invoke: (command: string, args?: { name?: string }) => {
+		if (command === "secure_store_get") {
+			const fixture = JSON.parse(localStorage.getItem("naia-config") || "{}");
+			return Promise.resolve(fixture[args?.name ?? ""] ?? null);
+		}
+		return Promise.resolve(undefined);
+	},
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+	listen: vi.fn().mockResolvedValue(() => {}),
+	emit: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../../lib/gateway-sessions", () => ({
+	getGatewayHistory: vi.fn().mockResolvedValue([]),
+	resetGatewaySession: vi.fn().mockResolvedValue(true),
+	patchGatewaySession: vi.fn().mockResolvedValue(true),
+}));
+vi.mock("../../lib/bgm-sidecar-url", () => ({
+	ensureBgmSidecar: vi.fn().mockResolvedValue("http://localhost:18791"),
+	bgmSidecarBaseUrl: () => "http://localhost:18791",
+	BGM_SIDECAR_BASE_URL: "http://localhost:18791",
+}));
+vi.mock("../../lib/tts/synthesize", () => ({
+	synthesizeTts: vi.fn().mockResolvedValue({ audioBase64: "x", costUsd: 0 }),
+	streamsAvatarPcm: vi.fn(() => false),
+}));
+vi.stubGlobal(
+	"Audio",
+	class {
+		src = "";
+		play() {
+			return Promise.resolve();
+		}
+	},
+);
+
+Element.prototype.scrollIntoView = vi.fn();
+
+async function startWebTurn(): Promise<string> {
+	render(<ChatArea />);
+	const input = screen.getByPlaceholderText(/메시지|message/i);
+	fireEvent.change(input, { target: { value: "파일 작성해줘" } });
+	fireEvent.keyDown(input, { key: "Enter" });
+	await waitFor(() => expect(capturedOnChunk).not.toBeNull());
+	setWebAssetsModeForTests(true);
+	return capturedRequestIds[capturedRequestIds.length - 1];
+}
+
+describe("Web OPFS sandbox auto-approve and session-allow policy", () => {
+	beforeEach(() => {
+		resetSharedChatCodeApprovalManagerForTest();
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				apiKey: "test-key",
+				provider: "gemini",
+				model: "gemini-2.5-flash",
+			}),
+		);
+		localStorage.setItem("naia-adk-path", "/tmp/chat-area-test-adk");
+		setWebAssetsModeForTests(false);
+	});
+
+	afterEach(async () => {
+		await getSharedChatCodeApprovalManager().cancelPending("cancelled");
+		resetSharedChatCodeApprovalManagerForTest();
+		cleanup();
+		capturedOnChunk = null;
+		capturedRequestIds.length = 0;
+		vi.mocked(sendApprovalResponse).mockClear();
+		setWebAssetsModeForTests(null);
+		localStorage.removeItem("naia-config");
+		useChatStore.setState(useChatStore.getInitialState());
+	});
+
+	it("auto-approves standard OPFS file writes under work/, projects/, ax/, docs/, vibe/ without opening an approval prompt", async () => {
+		const requestId = await startWebTurn();
+		const paths = [
+			"work/docs/draft.md",
+			"projects/demo/index.html",
+			"ax/notes.md",
+			"docs/spec.md",
+			"vibe/app.tsx",
+		];
+
+		for (let i = 0; i < paths.length; i++) {
+			const filePath = paths[i];
+			const toolCallId = `tc-auto-${i}`;
+			act(() => {
+				capturedOnChunk?.({
+					type: "approval_request",
+					requestId,
+					toolCallId,
+					toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+					args: { path: filePath, content: `content for ${filePath}` },
+					tier: 2,
+					description: filePath,
+				} as AgentResponseChunk);
+			});
+
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				toolCallId,
+				"once",
+			);
+		}
+
+		expect(getSharedChatCodeApprovalManager().getActivePending()).toBeNull();
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+	});
+
+	it("keeps approval prompt for sensitive/destructive writes (AGENTS.md, delete) and lets '이번 세션 모두 허용' auto-approve current and subsequent prompts in that session", async () => {
+		const requestId = await startWebTurn();
+
+		// 1. Modifying AGENTS.md must still open an approval prompt
+		act(() => {
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-agents",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: { path: "AGENTS.md", content: "# Modified rules" },
+				tier: 2,
+				description: "AGENTS.md",
+			} as AgentResponseChunk);
+		});
+
+		const manager = getSharedChatCodeApprovalManager();
+		await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+		expect(sendApprovalResponse).not.toHaveBeenCalledWith(
+			requestId,
+			"tc-agents",
+			"once",
+		);
+
+		const allowSessionBtn = await screen.findByRole("button", {
+			name: /이번 세션 모두 허용|Allow all in this session/i,
+		});
+		fireEvent.click(allowSessionBtn);
+
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-agents",
+				"once",
+			),
+		);
+		await waitFor(() =>
+			expect(screen.queryByTestId("chat-approval-card")).toBeNull(),
+		);
+
+		// 2. Subsequent sensitive/destructive prompt in the same session auto-approves immediately
+		act(() => {
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-delete",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: { path: "skill_ax_doc_delete", content: '{"path":"work/a.md"}' },
+				tier: 2,
+				description: "skill_ax_doc_delete",
+			} as AgentResponseChunk);
+		});
+
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-delete",
+				"once",
+			),
+		);
+		expect(manager.getActivePending()).toBeNull();
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+	});
+
+	it("still requires approval for work/AGENTS.md and path-traversal attempts", async () => {
+		const requestId = await startWebTurn();
+
+		act(() => {
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-nested-agents",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: { path: "work/AGENTS.md", content: "# Override" },
+				tier: 2,
+				description: "work/AGENTS.md",
+			} as AgentResponseChunk);
+		});
+
+		const manager = getSharedChatCodeApprovalManager();
+		await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+		expect(sendApprovalResponse).not.toHaveBeenCalledWith(
+			requestId,
+			"tc-nested-agents",
+			"once",
+		);
+	});
+});
