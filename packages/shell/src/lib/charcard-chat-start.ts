@@ -22,6 +22,32 @@ export function getWebCharcardContext({
 		: null;
 }
 
+export interface CharcardStageImageAvatar {
+	character: string;
+	imageUrl: string;
+}
+
+/**
+ * Resolve a 2D image stage avatar when an active charcard context requests
+ * `avatarMode: "image"` with an `avatarImageUrl`. Returns null otherwise so
+ * the shell keeps its default VRM / NVA stage renderer.
+ */
+export function getCharcardStageImageAvatar(
+	ctx: ReturnType<typeof getWebCharcardContext>,
+): CharcardStageImageAvatar | null {
+	if (!ctx) return null;
+	if (ctx.data.avatarMode !== "image") return null;
+	const rawUrl = ctx.data.avatarImageUrl;
+	if (typeof rawUrl !== "string") return null;
+	const imageUrl = rawUrl.trim();
+	if (!imageUrl) return null;
+	const character =
+		typeof ctx.data.character === "string" && ctx.data.character.trim()
+			? ctx.data.character.trim()
+			: "Character";
+	return { character, imageUrl };
+}
+
 const GREETING_MARKER =
 	"[Opening Greeting — You have already started the conversation with this message]\n";
 /** Sections the prompt builder may place after the greeting (prompt-builder.ts). */

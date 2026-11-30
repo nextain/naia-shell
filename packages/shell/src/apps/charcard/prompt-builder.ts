@@ -34,6 +34,8 @@ export interface RoleplayContextPayload {
 		specVersion: string;
 		truncated: boolean;
 		truncatedParts: TruncatedPart[];
+		avatarMode?: "image";
+		avatarImageUrl?: string;
 	};
 }
 
@@ -723,6 +725,20 @@ export function buildRoleplayPrompt(
 
 	let prompt = assembleBoundedPrompt(maxChars);
 
+	const rawData =
+		typeof card.rawJson?.data === "object" && card.rawJson.data !== null
+			? (card.rawJson.data as Record<string, unknown>)
+			: card.rawJson;
+	const rawExt =
+		typeof rawData?.extensions === "object" && rawData.extensions !== null
+			? (rawData.extensions as Record<string, unknown>)
+			: null;
+	const avatarMode = rawExt?.avatarMode === "image" ? ("image" as const) : undefined;
+	const avatarImageUrl =
+		typeof rawExt?.avatarImageUrl === "string" && rawExt.avatarImageUrl.trim()
+			? rawExt.avatarImageUrl.trim()
+			: undefined;
+
 	const buildContextPayload = (
 		roleplayText: string,
 	): RoleplayContextPayload => ({
@@ -734,6 +750,9 @@ export function buildRoleplayPrompt(
 			specVersion: card.specVersion,
 			truncated: truncatedParts.length > 0,
 			truncatedParts: [...truncatedParts],
+			...(avatarMode === "image" && avatarImageUrl
+				? { avatarMode, avatarImageUrl }
+				: {}),
 		},
 	});
 

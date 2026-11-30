@@ -12,7 +12,11 @@ import { closeRunningApp } from "../lib/app-lifecycle";
 import { appRegistry, shouldMountKeepAliveApp } from "../lib/app-registry";
 import type { AppInstallRequest } from "../lib/app-store-client";
 import { getCameraActions } from "../lib/avatar/camera-actions";
-import { CHARCARD_APP_ID, getWebCharcardContext } from "../lib/charcard-chat-start";
+import {
+	CHARCARD_APP_ID,
+	getCharcardStageImageAvatar,
+	getWebCharcardContext,
+} from "../lib/charcard-chat-start";
 import { loadConfig } from "../lib/config";
 import { usePaymentLinksHidden } from "../lib/distribution";
 import { getLocale, t } from "../lib/i18n";
@@ -28,6 +32,7 @@ import { snoozeStartupUpdatePrompt } from "../lib/updater";
 import {
 	isNarrowPortraitScreen,
 	isWebMode,
+	resolveWebPublicAssetUrl,
 	syncWebModeRootAttribute,
 } from "../lib/web-runtime/web-assets";
 import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
@@ -242,6 +247,7 @@ export function AppMainContent(props: AppMainContentProps) {
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const layoutOrientation = useEffectiveLayoutOrientation();
 	const charcardContext = useAppStore(getWebCharcardContext);
+	const charcardStageAvatar = getCharcardStageImageAvatar(charcardContext);
 	const [cardViewContext, setCardViewContext] = useState<typeof charcardContext>(null);
 	const mobileCharcardChat = layoutOrientation === "portrait" &&
 		webHostedAppOpen && activeApp === CHARCARD_APP_ID &&
@@ -643,15 +649,43 @@ export function AppMainContent(props: AppMainContentProps) {
 					)}
 					{!import.meta.env.VITE_NAIA_E2E_NO_AVATAR && (
 						<div className="avatar-canvas-layer">
-							<Suspense fallback={null}>
-								{avatarProvider === "naia-video-avatar" ? (
-									<Suspense fallback={<AvatarCanvas />}>
-										<VideoAvatarCanvas nvaModel={nvaModel} />
-									</Suspense>
-								) : (
-									<AvatarCanvas />
-								)}
-							</Suspense>
+							{charcardStageAvatar ? (
+								<div
+									className="charcard-stage-avatar"
+									data-testid="charcard-stage-image-avatar"
+									data-avatar-mode="image"
+									style={{
+										width: "100%",
+										height: "100%",
+										display: "flex",
+										alignItems: "flex-end",
+										justifyContent: "center",
+										pointerEvents: "none",
+									}}
+								>
+									<img
+										src={resolveWebPublicAssetUrl(charcardStageAvatar.imageUrl)}
+										alt={charcardStageAvatar.character}
+										data-testid="charcard-stage-image-avatar-img"
+										style={{
+											maxWidth: "100%",
+											maxHeight: "92%",
+											objectFit: "contain",
+											userSelect: "none",
+										}}
+									/>
+								</div>
+							) : (
+								<Suspense fallback={null}>
+									{avatarProvider === "naia-video-avatar" ? (
+										<Suspense fallback={<AvatarCanvas />}>
+											<VideoAvatarCanvas nvaModel={nvaModel} />
+										</Suspense>
+									) : (
+										<AvatarCanvas />
+									)}
+								</Suspense>
+							)}
 						</div>
 					)}
 					<div className="naia-overlay">

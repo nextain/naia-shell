@@ -13,6 +13,7 @@ import {
 } from "../app-store-adapter";
 import { NAIA_WEB_BASE_URL } from "../config";
 import { getLocale } from "../i18n";
+import { Logger } from "../logger";
 import { useAppStore } from "../../stores/app";
 
 export const APPSTORE_TOOL_NAMES = [
@@ -91,9 +92,16 @@ export async function executeAppStoreTool(
 	switch (tool) {
 		case "skill_appstore_list": {
 			let catalog: StoreProductSummary[];
+			let source: "live" | "fallback" = "live";
+			let catalogError: string | undefined;
 			try {
 				catalog = await adapter.listCatalog();
-			} catch {
+			} catch (err) {
+				source = "fallback";
+				catalogError = err instanceof Error ? err.message : String(err);
+				Logger.warn("WebAppStoreTools", "listCatalog failed, falling back to Stage-1 catalog", {
+					error: catalogError,
+				});
 				catalog = fallbackStage1Catalog();
 			}
 			const installedOnly = args.installedOnly === true;
@@ -146,6 +154,8 @@ export async function executeAppStoreTool(
 			return {
 				output: JSON.stringify({
 					storeUrl,
+					source,
+					...(catalogError ? { catalogError } : {}),
 					totalCount: items.length,
 					installedCount,
 					apps: filtered,
@@ -204,7 +214,7 @@ export async function executeAppStoreTool(
 					isError: true,
 				};
 			}
-			await adapter.installApp(appId);
+			await adapter.installApp(appId, { purchaseIfNeeded: false });
 			await loadInstalled();
 			return {
 				output: JSON.stringify({
