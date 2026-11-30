@@ -230,6 +230,29 @@ export const WEB_NVA_ASSETS: readonly string[] = [
 /** 웹판 NVA 기본값 (번들 이름). */
 export const WEB_DEFAULT_NVA = WEB_NVA_ASSETS[0];
 
+/**
+ * 웹판 기본 NVA 번들별 정적 썸네일 경로 (`/nva/<묶음>/...`).
+ * 각 파일은 `packages/shell/public/nva/` 에 실제로 존재하며 `resolveWebPublicAssetUrl`로
+ * Vite `BASE_URL`(`/` 또는 `/app/`)을 반영해 반환한다.
+ */
+export const WEB_NVA_THUMBNAILS: Readonly<Record<string, string>> = {
+	naia: "/nva/naia/speech/neutral-head.png",
+	jina: "/nva/jina/speech/neutral-head.png",
+	"jina-anime": "/nva/jina-anime/speech/neutral-head.png",
+	minho: "/nva/minho/idle.webp",
+	"minho-anime": "/nva/minho-anime/idle.webp",
+};
+
+/** 기본 NVA 번들의 정적 썸네일 URL (`BASE_URL` 반영). 내장 번들이 아니면 null. */
+export function getWebNvaThumbnailUrl(
+	bundleName: string,
+	baseOverride?: string,
+): string | null {
+	const key = bundleName.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase() ?? "";
+	const raw = WEB_NVA_THUMBNAILS[key];
+	return raw ? resolveWebPublicAssetUrl(raw, baseOverride) : null;
+}
+
 /** Older web Naia VRM selections resolve to the clothed Naia video avatar. */
 export function isLegacyWebNaiaSelection(
 	config:
