@@ -172,6 +172,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		defaultZoom,
 	);
 	const [pan, setPan] = useState<NvaPan>(persistedPan);
+	const [isDragging, setIsDragging] = useState(false);
 	const [zoom, setZoom] = useState(() =>
 		normalizeNvaZoom(persistedZoom, defaultZoom),
 	);
@@ -242,6 +243,81 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		return () => {
 			area.removeEventListener("wheel", onWheel);
 			if (saveTimer) clearTimeout(saveTimer);
+		};
+	}, []);
+
+	useEffect(() => {
+		const area = avatarAreaRef.current;
+		if (!area) return;
+		let dragState: {
+			pointerId: number;
+			lastX: number;
+			lastY: number;
+			moved: boolean;
+		} | null = null;
+
+		const onPointerDown = (event: PointerEvent) => {
+			if (dragState) return;
+			if (typeof event.button === "number" && event.button !== 0) return;
+			const target = event.target as Element | null;
+			if (target?.closest?.("button, a, input, select, textarea")) return;
+			const pointerId =
+				typeof event.pointerId === "number" ? event.pointerId : 0;
+			try {
+				area.setPointerCapture?.(pointerId);
+			} catch {
+				// Ignore in jsdom / unsupported environments.
+			}
+			dragState = {
+				pointerId,
+				lastX: event.clientX,
+				lastY: event.clientY,
+				moved: false,
+			};
+			setIsDragging(true);
+		};
+
+		const onPointerMove = (event: PointerEvent) => {
+			if (!dragState) return;
+			const pointerId =
+				typeof event.pointerId === "number" ? event.pointerId : 0;
+			if (dragState.pointerId !== pointerId) return;
+			const dx = event.clientX - dragState.lastX;
+			const dy = event.clientY - dragState.lastY;
+			dragState.lastX = event.clientX;
+			dragState.lastY = event.clientY;
+			if (dx === 0 && dy === 0) return;
+			dragState.moved = true;
+			getCameraActions().pan(dx, dy);
+		};
+
+		const finishDrag = (event: PointerEvent) => {
+			if (!dragState) return;
+			const pointerId =
+				typeof event.pointerId === "number" ? event.pointerId : 0;
+			if (dragState.pointerId !== pointerId) return;
+			const didMove = dragState.moved;
+			dragState = null;
+			try {
+				area.releasePointerCapture?.(pointerId);
+			} catch {
+				// Ignore in jsdom / unsupported environments.
+			}
+			setIsDragging(false);
+			if (didMove) {
+				getCameraActions().save();
+			}
+		};
+
+		area.addEventListener("pointerdown", onPointerDown);
+		area.addEventListener("pointermove", onPointerMove);
+		area.addEventListener("pointerup", finishDrag);
+		area.addEventListener("pointercancel", finishDrag);
+		return () => {
+			area.removeEventListener("pointerdown", onPointerDown);
+			area.removeEventListener("pointermove", onPointerMove);
+			area.removeEventListener("pointerup", finishDrag);
+			area.removeEventListener("pointercancel", finishDrag);
 		};
 	}, []);
 
@@ -612,6 +688,8 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			data-video-avatar-mode={mode}
 			data-video-avatar-loaded={mode === "prebaked" ? "true" : "false"}
 			data-video-avatar-error={error}
+			data-video-avatar-dragging={isDragging ? "true" : "false"}
+			data-video-avatar-pan={`${Math.round(pan.x)},${Math.round(pan.y)}`}
 			style={{
 				position: "relative",
 				width: "100%",
@@ -619,6 +697,9 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 				overflow: "hidden",
 				display: "grid",
 				placeItems: "center",
+				cursor: isDragging ? "grabbing" : "grab",
+				userSelect: "none",
+				touchAction: "none",
 			}}
 		>
 			{/* Hidden decode buffer — never shown directly (mp4 talking clips have no
