@@ -51,7 +51,7 @@ describe("i18n web strings", () => {
 		const enMod = await import("../locales/en");
 
 		const webKeys = Object.keys(enWebMod.default);
-		expect(webKeys.length).toBe(149);
+		expect(webKeys.length).toBe(153);
 		expect(webKeys.filter((key) => key.startsWith("webVisualAgent."))).toHaveLength(14);
 		expect(webKeys.filter((key) => key.startsWith("webAppStore."))).toHaveLength(9);
 

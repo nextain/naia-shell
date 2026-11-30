@@ -36,7 +36,9 @@ import {
 import {
 	WEB_LLM_MODEL_ID,
 	WEB_LLM_MODEL_PREF_KEY,
+	evictWebLlmModelCache,
 	formatWebLlmModelLabel,
+	resolvePreviousWebLlmModel,
 	type WebLlmModelId,
 } from "../lib/web-runtime/webllm-model";
 
@@ -238,12 +240,27 @@ export function WebModelStatusBar(props: {
 			props.onSwitchModel(model);
 			return;
 		}
-		try {
-			localStorage.setItem(WEB_LLM_MODEL_PREF_KEY, model);
-		} catch {
-			// ignore storage errors
-		}
-		window.location.reload();
+		void (async () => {
+			const storage = typeof localStorage !== "undefined" ? localStorage : null;
+			const previous = resolvePreviousWebLlmModel(storage, status.model);
+			if (previous && previous !== model) {
+				try {
+					await evictWebLlmModelCache(previous);
+				} catch (err) {
+					Logger.warn("WebModelStatusBar", "Failed to evict previous model cache", {
+						from: previous,
+						to: model,
+						error: String(err),
+					});
+				}
+			}
+			try {
+				localStorage.setItem(WEB_LLM_MODEL_PREF_KEY, model);
+			} catch {
+				// ignore storage errors
+			}
+			window.location.reload();
+		})();
 	};
 
 	const handleRetry = () => {

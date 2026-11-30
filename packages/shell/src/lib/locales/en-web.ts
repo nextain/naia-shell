@@ -150,4 +150,8 @@ export default {
 	"webStorage.checking": "Checking persistent storage…",
 	"webStorage.summary": "{status} · {usage}",
 	"webModel.providerDescription": "Browser WebGPU local model",
+	"webModel.cacheEvictConfirm": "To stay within the 10GB browser storage limit, the cached model ({prev}) will be deleted before downloading {next}. Continue?",
+	"webModel.cacheEvictConfirmBtn": "Delete & Switch",
+	"webModel.cacheEvictCancelBtn": "Cancel",
+	"webModel.multimodalUpcoming": "Multimodal features such as image input will be supported in the Web Shell in a future update.",
 } as const;

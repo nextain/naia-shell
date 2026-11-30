@@ -23,6 +23,7 @@ import {
 	WEB_REMOTE_USER_ID_STORAGE_KEY,
 } from "../web-auth";
 import { openWebLoginPrompt } from "../web-login-prompt";
+import { WEB_LLM_MODEL_ID } from "../webllm-model";
 import {
 	resetWebModelStatusForTests,
 	setWebModelStatus,
@@ -328,7 +329,7 @@ describe("Stage-1 Unified Web Shell Features", () => {
 	it("renders WebRuntimeHarnessBar with WebGPU local brain status, Open Harness AGENTS.md launcher, and free 200-credit login chip", async () => {
 		setWebModelStatus({
 			phase: "ready",
-			model: "Qwen3-4B-q4f16_1-MLC",
+			model: WEB_LLM_MODEL_ID,
 			progress: 1,
 		});
 		const openedPaths: string[] = [];

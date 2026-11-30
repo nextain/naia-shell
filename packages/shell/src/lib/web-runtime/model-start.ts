@@ -1,9 +1,11 @@
 import { Logger } from "../logger";
 import { checkWebGpu, type GpuLike } from "./webgpu-check";
 import {
+	evictWebLlmModelCache,
 	isWebLlmModelId,
 	modelNeedsShaderF16,
 	readWebLlmModelChoice,
+	resolvePreviousWebLlmModel,
 	WEB_LLM_FALLBACK_F32,
 	type WebLlmModelId,
 } from "./webllm-model";
@@ -64,6 +66,16 @@ export async function startWebModel(deps: {
 				deps.bridge.start({ model: null });
 				return;
 			}
+		}
+
+		const previousModel = resolvePreviousWebLlmModel(deps.storage);
+		if (previousModel && previousModel !== model) {
+			Logger.info("WebModel", "evicting previous cached model before start", {
+				from: previousModel,
+				to: model,
+			});
+			await evictWebLlmModelCache(previousModel);
+			if (deps.isCurrent && !deps.isCurrent()) return;
 		}
 
 		setWebModelStatus({
