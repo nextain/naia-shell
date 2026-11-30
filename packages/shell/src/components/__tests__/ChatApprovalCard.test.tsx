@@ -31,7 +31,12 @@ describe("ChatApprovalCard (Fail-Closed #5: no click-to-approve path)", () => {
 		const { container } = render(<ChatApprovalCard pending={samplePending} />);
 
 		expect(screen.getByText(/vivari_workspace_write/)).toBeDefined();
-		expect(screen.getByText(/work\/docs\/memo\.md/)).toBeDefined();
+		expect(screen.getByTestId("chat-approval-target").textContent).toContain(
+			"work/docs/memo.md",
+		);
+		expect(
+			screen.getByTestId("chat-approval-description").textContent,
+		).toContain("work/docs/memo.md");
 		expect(screen.getByText(/24/)).toBeDefined();
 		expect(screen.getByTestId("chat-approval-code").textContent?.trim()).toBe(
 			"APPROVE-7F3A9C12",

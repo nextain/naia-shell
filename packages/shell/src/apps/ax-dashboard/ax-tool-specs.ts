@@ -102,7 +102,8 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				},
 				docPath: {
 					type: "string",
-					description: "Linked document path under work/docs/ or work/vibe/",
+					description:
+						"Linked document path under work/, work/docs/, work/vibe/, projects/, or ax/",
 				},
 				memo: { type: "string", description: "Optional memo (max 2000 chars)" },
 			},
@@ -144,7 +145,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_doc_list",
 		description:
-			"List or search personal AX documents in work/docs/ and interactive web preview files in work/vibe/.",
+			"List or search personal AX documents in work/, work/docs/, projects/, and interactive web preview files in work/vibe/.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -165,14 +166,14 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_doc_read",
 		description:
-			"Read a personal AX text document, web preview, or Hangul document under work/docs/ or work/vibe/. Hangul documents are returned as Markdown.",
+			"Read a personal AX text document, web preview, or Hangul document under work/, work/docs/, work/vibe/, projects/, or ax/ (leading /workspace/ is normalized automatically). Hangul documents are returned as Markdown.",
 		parameters: {
 			type: "object",
 			properties: {
 				path: {
 					type: "string",
 					description:
-						"Relative path (e.g. work/docs/welcome.md or work/vibe/todo.html)",
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. work/docs/welcome.md, work/file.hwpx, projects/summary.md, work/vibe/todo.html)",
 				},
 			},
 			required: ["path"],
@@ -182,13 +183,14 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_doc_write",
 		description:
-			"Create or overwrite a personal AX text document or interactive HTML file under work/docs/ or work/vibe/ (512KB limit). Binary originals use a separate upload and download path.",
+			"Create or overwrite a personal AX text document or interactive HTML file under work/, work/docs/, work/vibe/, projects/, or ax/ (512KB limit; leading /workspace/ is normalized automatically). Binary originals use a separate upload and download path.",
 		parameters: {
 			type: "object",
 			properties: {
 				path: {
 					type: "string",
-					description: "Relative path under work/docs/ or work/vibe/",
+					description:
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. projects/summary.md, work/docs/report.md, work/vibe/app.html)",
 				},
 				content: {
 					type: "string",
@@ -202,13 +204,14 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_doc_delete",
 		description:
-			"Delete a personal AX document or web preview file under work/docs/ or work/vibe/.",
+			"Delete a personal AX document or web preview file under work/, work/docs/, work/vibe/, projects/, or ax/.",
 		parameters: {
 			type: "object",
 			properties: {
 				path: {
 					type: "string",
-					description: "Relative path under work/docs/ or work/vibe/",
+					description:
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/",
 				},
 			},
 			required: ["path"],
@@ -224,7 +227,8 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 			properties: {
 				path: {
 					type: "string",
-					description: "Relative path under work/docs/ or work/vibe/",
+					description:
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/",
 				},
 				text: {
 					type: "string",
@@ -246,14 +250,14 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_hwp_read",
 		description:
-			"Read the body paragraphs and attachment table of a personal AX Hangul document (.hwp or .hwp5 original, .hwpx) in OPFS as Markdown. Bytes are parsed record by record, never decoded as text.",
+			"Read the body paragraphs and attachment table of a personal AX Hangul document (.hwp or .hwp5 original, .hwpx) in OPFS under work/, work/docs/, work/vibe/, projects/, or ax/ as Markdown (leading /workspace/ is normalized automatically). Bytes are parsed record by record, never decoded as text.",
 		parameters: {
 			type: "object",
 			properties: {
 				path: {
 					type: "string",
 					description:
-						"Relative path under work/docs/ or work/vibe/ (e.g. work/docs/original.hwp)",
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. work/original.hwp, work/docs/original.hwpx, projects/form.hwpx)",
 				},
 			},
 			required: ["path"],
@@ -263,23 +267,24 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_hwpx_fill",
 		description:
-			"Generate a submission .hwpx file from approved OPFS Markdown. When an .hwpx templatePath is provided, keeps body paragraphs, table headers and first-column row labels aligned with the template; when templatePath is omitted or points to an .hwp original, generates a standards-compliant OWPML .hwpx directly from the approved Markdown.",
+			"Generate a submission .hwpx file from approved OPFS Markdown under work/, work/docs/, work/vibe/, projects/, or ax/. When an .hwpx templatePath is provided, keeps body paragraphs, table headers and first-column row labels aligned with the template; when templatePath is omitted or points to an .hwp original, generates a standards-compliant OWPML .hwpx directly from the approved Markdown.",
 		parameters: {
 			type: "object",
 			properties: {
 				templatePath: {
 					type: "string",
 					description:
-						"Optional relative path of the .hwpx template or .hwp original under work/, work/docs/, or work/vibe/",
+						"Optional relative path of the .hwpx template or .hwp original under work/, work/docs/, work/vibe/, projects/, or ax/",
 				},
 				markdownPath: {
 					type: "string",
 					description:
-						"Relative path of the approved Markdown under work/, work/docs/, or work/vibe/",
+						"Relative path of the approved Markdown under work/, work/docs/, work/vibe/, projects/, or ax/",
 				},
 				outputPath: {
 					type: "string",
-					description: "Relative path for the new .hwpx file (must end with .hwpx)",
+					description:
+						"Relative path for the new .hwpx file under work/, work/docs/, work/vibe/, projects/, or ax/ (must end with .hwpx)",
 				},
 			},
 			required: ["markdownPath", "outputPath"],
@@ -289,14 +294,14 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_xlsx_read",
 		description:
-			"Read an Excel (.xlsx) workbook from OPFS (work/, work/docs/, work/vibe/, ax/) and return structured sheets plus GitHub-style Markdown tables for internal AX review.",
+			"Read an Excel (.xlsx) workbook from OPFS (work/, work/docs/, work/vibe/, projects/, ax/) and return structured sheets plus GitHub-style Markdown tables for internal AX review.",
 		parameters: {
 			type: "object",
 			properties: {
 				path: {
 					type: "string",
 					description:
-						"Relative path under work/, work/docs/, work/vibe/, or ax/ (e.g. work/docs/budget.xlsx)",
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. work/docs/budget.xlsx, projects/budget.xlsx)",
 				},
 			},
 			required: ["path"],
@@ -313,7 +318,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				outputPath: {
 					type: "string",
 					description:
-						"Relative path for the output .xlsx file under work/, work/docs/, work/vibe/, or ax/ (must end with .xlsx)",
+						"Relative path for the output .xlsx file under work/, work/docs/, work/vibe/, projects/, or ax/ (must end with .xlsx)",
 				},
 				markdown: {
 					type: "string",
@@ -333,14 +338,14 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_pptx_read",
 		description:
-			"Read a PowerPoint (.pptx) presentation from OPFS (work/, work/docs/, work/vibe/, ax/) and return structured slides plus speaker notes as Markdown for internal AX review.",
+			"Read a PowerPoint (.pptx) presentation from OPFS (work/, work/docs/, work/vibe/, projects/, ax/) and return structured slides plus speaker notes as Markdown for internal AX review.",
 		parameters: {
 			type: "object",
 			properties: {
 				path: {
 					type: "string",
 					description:
-						"Relative path under work/, work/docs/, work/vibe/, or ax/ (e.g. work/docs/briefing.pptx)",
+						"Relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. work/docs/briefing.pptx, projects/briefing.pptx)",
 				},
 			},
 			required: ["path"],
@@ -357,7 +362,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				outputPath: {
 					type: "string",
 					description:
-						"Relative path for the output .pptx file under work/, work/docs/, work/vibe/, or ax/ (must end with .pptx)",
+						"Relative path for the output .pptx file under work/, work/docs/, work/vibe/, projects/, or ax/ (must end with .pptx)",
 				},
 				markdown: {
 					type: "string",

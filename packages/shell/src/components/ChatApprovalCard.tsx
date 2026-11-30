@@ -18,6 +18,31 @@ function formatExpiresAt(ms: number): string {
 	}
 }
 
+function describeApprovalAction(pending: PendingChatApproval): string {
+	const target = pending.target?.trim() || pending.toolName;
+	const leaf = target.split("/").pop()?.toLowerCase() ?? "";
+	switch (pending.toolName) {
+		case "skill_ax_doc_write":
+			if (leaf === "agents.md") {
+				return `에이전트 지침 파일 수정 (Modify agent instructions): ${target}`;
+			}
+			return `문서 파일 저장 (Write document): ${target}`;
+		case "skill_ax_hwpx_fill":
+			return `한글 제출 문서(.hwpx) 생성 (Generate HWPX document): ${target}`;
+		case "skill_ax_doc_delete":
+			return `문서 파일 삭제 (Delete document): ${target}`;
+		case "vivari_workspace_write":
+			return `워크스페이스 파일 저장 (Write workspace file): ${target}`;
+		case "execute_command":
+			return `명령 실행 (Run command): ${target}`;
+		default:
+			if (pending.summary?.trim() && pending.summary.trim() !== pending.toolName) {
+				return `작업 실행 요청 (Action request): ${pending.summary.trim()}`;
+			}
+			return `도구 실행 요청 (Tool execution: ${pending.toolName}): ${target}`;
+	}
+}
+
 /**
  * System approval request card displayed directly in the chat timeline.
  * Fail-Closed: intentionally contains NO click-to-approve button. The user
@@ -25,6 +50,7 @@ function formatExpiresAt(ms: number): string {
  */
 export function ChatApprovalCard({ pending }: Props) {
 	const [copied, setCopied] = useState(false);
+	const actionDescription = describeApprovalAction(pending);
 
 	const handleCopyCode = () => {
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
@@ -54,6 +80,12 @@ export function ChatApprovalCard({ pending }: Props) {
 					만료: {formatExpiresAt(pending.expiresAt)}
 				</span>
 			</div>
+			<p
+				className="chat-approval-card__description"
+				data-testid="chat-approval-description"
+			>
+				{actionDescription}
+			</p>
 			<dl className="chat-approval-card__meta">
 				<div>
 					<dt>도구</dt>

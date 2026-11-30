@@ -726,10 +726,11 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		expect(docRead.isError).toBeUndefined();
 		expect(docRead.output).toBe(fixtureText("career-notice-original.md"));
 
-		// Still blocks traversal / dotfiles / secrets
+		// Still blocks traversal / dotfiles / paths outside work/, projects/, ax/
 		await expect(storeMod.readAxDoc("work/.env", fs)).rejects.toThrow(/ax_invalid_path/);
 		await expect(storeMod.readAxDoc("../secret.md", fs)).rejects.toThrow(/ax_invalid_path/);
-		await expect(storeMod.readAxDoc("ax/decisions.json", fs)).rejects.toThrow(/ax_invalid_path/);
+		await expect(storeMod.readAxDoc("/etc/passwd", fs)).rejects.toThrow(/ax_invalid_path/);
+		await expect(storeMod.readAxDoc("secrets/token.txt", fs)).rejects.toThrow(/ax_invalid_path/);
 	});
 
 	it("generates valid OWPML .hwpx from Markdown via createHwpxFromMarkdown and skill_ax_hwpx_fill without template or with .hwp source", async () => {

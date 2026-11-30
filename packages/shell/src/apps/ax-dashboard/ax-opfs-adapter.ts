@@ -65,7 +65,7 @@ function buildResultLinksFromDocPath(
 ): LedgerResultLink[] {
 	if (!docPath || !docPath.trim()) return [];
 	const normalized = validateAxRelativePath(docPath, {
-		allowedPrefixes: [AX_DOCS_DIR, "work/vibe"],
+		allowedPrefixes: ["work", "projects", "ax"],
 	});
 	const name = normalized.split("/").pop() ?? normalized;
 	return [

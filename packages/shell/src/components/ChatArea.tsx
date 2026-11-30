@@ -31,6 +31,7 @@ import {
 	APPROVAL_CODE_REGEX,
 	getSharedChatCodeApprovalManager,
 } from "../lib/web-runtime/chat-code-approval";
+import { shouldAutoApproveWebAxWrite } from "../apps/ax-dashboard/ax-store";
 import { ChatApprovalCard } from "./ChatApprovalCard";
 import { startWebModel } from "../lib/web-runtime/model-start";
 import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
@@ -4021,7 +4022,8 @@ export function ChatArea({
 		if (
 			isWebMode() &&
 			(req.toolName === "skill_ax_doc_write" ||
-				req.toolName === "skill_ax_hwpx_fill")
+				req.toolName === "skill_ax_hwpx_fill") &&
+			!shouldAutoApproveWebAxWrite(req.toolName, req.args)
 		) {
 			const denyPrefix =
 				req.toolName === "skill_ax_hwpx_fill"
@@ -4035,6 +4037,12 @@ export function ChatArea({
 					: typeof req.args.path === "string"
 						? req.args.path
 						: req.toolName;
+			const summary =
+				req.toolName === "skill_ax_hwpx_fill"
+					? `한글 제출 문서(.hwpx) 생성 (Generate HWPX document): ${target}`
+					: target.split("/").pop()?.toLowerCase() === "agents.md"
+						? `에이전트 지침 파일 수정 (Modify agent instructions): ${target}`
+						: `문서 파일 저장 (Write document): ${target}`;
 			setApprovalNotice(null);
 			const state = useChatStore.getState();
 			const sessionId = state.sessionId ?? state.localSessionId;
@@ -4045,6 +4053,7 @@ export function ChatArea({
 					toolCallId: req.toolCallId,
 					toolName: req.toolName,
 					target,
+					summary,
 					args: req.args,
 				})
 				.then(async ({ decision }) => {
