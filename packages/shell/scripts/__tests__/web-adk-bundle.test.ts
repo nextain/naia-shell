@@ -71,7 +71,12 @@ describe("web-adk-bundle script", () => {
 		});
 
 		expect(bundle.commit).toBe(commit);
-		expect(bundle.dirs).toEqual(["projects/naia-template-project", "work"]);
+		expect(bundle.dirs).toEqual([
+			"projects/naia-template-project",
+			"work",
+			"work/docs",
+			"work/vibe",
+		]);
 
 		const paths = bundle.files.map((f) => f.path);
 		expect(paths).toEqual([

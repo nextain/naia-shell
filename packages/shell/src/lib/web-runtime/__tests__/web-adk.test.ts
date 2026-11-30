@@ -8,7 +8,11 @@ import {
 	provisionWebAdk,
 } from "../web-adk";
 import { webAdkOpfsPath } from "../web-adk-path";
-import { WEB_ADK_COMMIT, type WebAdkBundle } from "../web-adk-source";
+import {
+	WEB_ADK_COMMIT,
+	WEB_ADK_DIRS,
+	type WebAdkBundle,
+} from "../web-adk-source";
 import {
 	getWebAdkStatus,
 	resetWebAdkStatusForTests,
@@ -569,5 +573,33 @@ describe("web-adk provisioning and startup checks", () => {
 		expect(failResult.ok).toBe(false);
 		expect(getWebAdkStatus().phase).toBe("error");
 		expect(getWebAdkStatus().reason).toBe("http_500");
+	});
+
+	it("seeds work/docs and work/vibe directories from default WEB_ADK_DIRS on initial provisioning", async () => {
+		expect(WEB_ADK_DIRS).toEqual([
+			"projects/naia-template-project",
+			"work",
+			"work/docs",
+			"work/vibe",
+		]);
+
+		const fs = createMemoryWebFs();
+		const bundle = makeBundle([{ path: "AGENTS.md", content: "# Agents\n" }], {
+			dirs: [...WEB_ADK_DIRS],
+		});
+
+		const res = await provisionWebAdk({
+			fs,
+			fetch: async () => ({
+				ok: true,
+				status: 200,
+				json: async () => bundle,
+			}),
+		});
+
+		expect(res.ok).toBe(true);
+		expect(await fs.exists(webAdkOpfsPath("work"))).toBe(true);
+		expect(await fs.exists(webAdkOpfsPath("work/docs"))).toBe(true);
+		expect(await fs.exists(webAdkOpfsPath("work/vibe"))).toBe(true);
 	});
 });

@@ -253,4 +253,91 @@ describe("Web OPFS sandbox auto-approve and session-allow policy", () => {
 			"once",
 		);
 	});
+
+	it("auto-approves AX office write tools (xlsx, pptx, hwpx_fill) and /workspace/work/... paths while still gating sensitive targets", async () => {
+		const requestId = await startWebTurn();
+		const cases = [
+			{
+				toolCallId: "tc-xlsx",
+				args: {
+					path: "skill_ax_xlsx_write",
+					content: JSON.stringify({ path: "/workspace/work/docs/budget.xlsx" }),
+				},
+				description: "skill_ax_xlsx_write",
+			},
+			{
+				toolCallId: "tc-pptx",
+				args: {
+					path: "skill_ax_pptx_write",
+					content: JSON.stringify({ outputPath: "work/docs/deck.pptx" }),
+				},
+				description: "skill_ax_pptx_write",
+			},
+			{
+				toolCallId: "tc-hwpx",
+				args: {
+					path: "skill_ax_hwpx_fill",
+					content: JSON.stringify({
+						outputPath: "/workspace/work/docs/submission.hwpx",
+					}),
+				},
+				description: "skill_ax_hwpx_fill",
+			},
+			{
+				toolCallId: "tc-ws-prefix",
+				args: {
+					path: "/workspace/work/vibe/app.html",
+					content: "<h1>ok</h1>",
+				},
+				description: "/workspace/work/vibe/app.html",
+			},
+		];
+
+		for (const item of cases) {
+			act(() => {
+				capturedOnChunk?.({
+					type: "approval_request",
+					requestId,
+					toolCallId: item.toolCallId,
+					toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+					args: item.args,
+					tier: 2,
+					description: item.description,
+				} as AgentResponseChunk);
+			});
+
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				item.toolCallId,
+				"once",
+			);
+		}
+
+		expect(getSharedChatCodeApprovalManager().getActivePending()).toBeNull();
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+
+		// Sensitive target inside skill_ax_xlsx_write must still open approval card
+		act(() => {
+			capturedOnChunk?.({
+				type: "approval_request",
+				requestId,
+				toolCallId: "tc-xlsx-agents",
+				toolName: VIVARI_WORKSPACE_WRITE_TOOL,
+				args: {
+					path: "skill_ax_xlsx_write",
+					content: JSON.stringify({ path: "/workspace/AGENTS.md" }),
+				},
+				tier: 2,
+				description: "skill_ax_xlsx_write",
+			} as AgentResponseChunk);
+		});
+
+		const manager = getSharedChatCodeApprovalManager();
+		await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+		expect(sendApprovalResponse).not.toHaveBeenCalledWith(
+			requestId,
+			"tc-xlsx-agents",
+			"once",
+		);
+	});
 });

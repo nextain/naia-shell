@@ -10,6 +10,7 @@ import {
 	canonicalJson,
 	computeApprovalPayloadHash,
 	createChatCodeApprovalManager,
+	shouldAutoApproveWebOpfsWrite,
 } from "../chat-code-approval";
 import { createMemoryWebFs } from "../web-fs";
 
@@ -280,5 +281,142 @@ describe("chat-code-approval (Fail-Closed)", () => {
 
 		const decisions = await readAxDecisions(fs);
 		expect(decisions.map((d) => d.verdict)).toEqual(["rejected", "rejected"]);
+	});
+
+	it("auto-approves AX office write tools and /workspace/ prefixed standard OPFS paths while blocking sensitive files and deletes", () => {
+		// /workspace/ prefix normalization
+		expect(
+			shouldAutoApproveWebOpfsWrite({
+				toolName: "vivari_workspace_write",
+				args: { path: "/workspace/work/docs/plan.md", content: "# Plan" },
+			}),
+		).toBe(true);
+		expect(
+			shouldAutoApproveWebOpfsWrite({
+				toolName: "vivari_workspace_write",
+				args: { path: "/workspace/projects/demo/index.html", content: "<html/>" },
+			}),
+		).toBe(true);
+		expect(
+			shouldAutoApproveWebOpfsWrite({
+				toolName: "vivari_workspace_write",
+				args: { path: "workspace/work/vibe/app.html", content: "<html/>" },
+			}),
+		).toBe(true);
+
+		// AX office write tools with path / outputPath / empty {}
+		const safeCases = [
+			{
+				path: "skill_ax_xlsx_write",
+				content: JSON.stringify({ path: "work/docs/budget.xlsx", sheets: [] }),
+			},
+			{
+				path: "skill_ax_xlsx_write",
+				content: JSON.stringify({
+					outputPath: "/workspace/work/docs/budget.xlsx",
+					sheets: [],
+				}),
+			},
+			{
+				path: "skill_ax_pptx_write",
+				content: JSON.stringify({ path: "/workspace/work/docs/deck.pptx" }),
+			},
+			{
+				path: "skill_ax_docx_write",
+				content: JSON.stringify({ outputPath: "work/docs/report.docx" }),
+			},
+			{
+				path: "skill_ax_hwpx_fill",
+				content: JSON.stringify({
+					templatePath: "work/docs/template.hwpx",
+					outputPath: "/workspace/work/docs/filled.hwpx",
+				}),
+			},
+			{
+				path: "skill_ax_hwpx_write",
+				content: JSON.stringify({ outputPath: "/workspace/projects/out.hwpx" }),
+			},
+			{
+				path: "skill_ax_doc_write",
+				content: JSON.stringify({ path: "/workspace/work/docs/summary.md" }),
+			},
+			{
+				path: "skill_ax_xlsx_write",
+				content: "{}",
+			},
+			{
+				path: "skill_ax_pptx_write",
+				content: JSON.stringify({ slides: [] }),
+			},
+		];
+
+		for (const args of safeCases) {
+			expect(
+				shouldAutoApproveWebOpfsWrite({
+					toolName: "vivari_workspace_write",
+					args,
+					description: args.path,
+				}),
+			).toBe(true);
+		}
+
+		// Sensitive files, traversal, and destructive operations must still require approval
+		const blockedCases = [
+			{
+				path: "skill_ax_xlsx_write",
+				content: JSON.stringify({ path: "AGENTS.md" }),
+			},
+			{
+				path: "skill_ax_pptx_write",
+				content: JSON.stringify({ path: "/workspace/AGENTS.md" }),
+			},
+			{
+				path: "skill_ax_hwpx_fill",
+				content: JSON.stringify({ outputPath: "/workspace/work/AGENTS.md" }),
+			},
+			{
+				path: "skill_ax_docx_write",
+				content: JSON.stringify({ path: "work/.env.local" }),
+			},
+			{
+				path: "skill_ax_hwpx_write",
+				content: JSON.stringify({ outputPath: "naia-settings/config.json" }),
+			},
+			{
+				path: "skill_ax_doc_write",
+				content: JSON.stringify({ path: "/workspace/work/../SOUL.md" }),
+			},
+			{
+				path: "skill_ax_doc_write",
+				content: JSON.stringify({ path: "work/MEMORY.md" }),
+			},
+			{
+				path: "skill_ax_doc_delete",
+				content: JSON.stringify({ path: "work/docs/old.md" }),
+			},
+			{
+				path: "skill_ax_xlsx_write",
+				operation: "delete",
+				content: JSON.stringify({ path: "work/docs/budget.xlsx" }),
+			},
+			{
+				path: "skill_ax_xlsx_write",
+				content: "{invalid-json",
+			},
+			{
+				path: "/workspace/AGENTS.md",
+				content: "# override",
+			},
+		];
+
+		for (const args of blockedCases) {
+			expect(
+				shouldAutoApproveWebOpfsWrite({
+					toolName: "vivari_workspace_write",
+					args,
+					description: args.path,
+				}),
+			).toBe(false);
+		}
 	});
 });
