@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import * as vivariCodexAssets from "../vivari-codex-assets";
 import { installVivariCodexEngineFromBuild } from "../vivari-codex-assets";
+import * as vivariCodexWiring from "../vivari-codex-wiring";
 import type { GuestVmLike } from "../vivari-guest-app-server";
 import { getVivariCodexBridge, setVivariCodexBridge } from "../web-engine-select";
 import { WEB_REMOTE_KEY_STORAGE_KEY } from "../web-auth";
@@ -141,5 +143,108 @@ describe("installVivariCodexEngineFromBuild", () => {
 			gateway: "",
 			}),
 		).rejects.toThrow(/vivari_codex_responses_unconfigured/);
+	});
+
+	it("clears poisoned sharedVm cache on boot rejection so subsequent attempts retry and succeed", async () => {
+		const writeFile = vi.fn(async () => {});
+		const okVm: GuestVmLike = {
+			fs: { writeFile },
+			async spawn() {
+				throw new Error("not spawned");
+			},
+			teardown: vi.fn(),
+		};
+		const boot = vi
+			.fn<() => Promise<GuestVmLike>>()
+			.mockRejectedValueOnce(
+				new TypeError(
+					"Failed to fetch dynamically imported module: https://naia.example/app/codex-guest/vivari/index.js",
+				),
+			)
+			.mockResolvedValueOnce(okVm);
+
+		const wireSpy = vi.spyOn(vivariCodexWiring, "installVivariCodexEngine");
+		try {
+			const installed = await installVivariCodexEngineFromBuild({
+				fetchAsset,
+				base: "/app/",
+				boot,
+				isolated: () => true,
+				gateway: "https://gateway.example",
+			});
+			try {
+				const passedAssets = wireSpy.mock.calls[0]?.[0];
+				expect(passedAssets?.loadGuest).toBeTypeOf("function");
+				const guest = await passedAssets!.loadGuest!();
+
+				// First attempt fails with transient dynamic import error
+				await expect(guest.writeFile("/tmp/a.txt", "first")).rejects.toThrow(
+					/Failed to fetch dynamically imported module/,
+				);
+				expect(boot).toHaveBeenCalledTimes(1);
+
+				// Second attempt MUST NOT hit a poisoned rejected promise cache — it must retry boot and succeed
+				await expect(guest.writeFile("/tmp/b.txt", "second")).resolves.toBeUndefined();
+				expect(boot).toHaveBeenCalledTimes(2);
+				expect(writeFile).toHaveBeenCalledWith("/tmp/b.txt", "second");
+			} finally {
+				installed.dispose();
+			}
+		} finally {
+			wireSpy.mockRestore();
+		}
+	});
+
+	it("retries dynamic module import once with a cache-busted URL on fetch/module failure", async () => {
+		const importWithRetry = (
+			vivariCodexAssets as unknown as {
+				importVivariSdkWithRetry?: (
+					indexUrl: string,
+					importer?: (url: string) => Promise<unknown>,
+					now?: () => number,
+				) => Promise<{ Vivari?: { boot: unknown } }>;
+			}
+		).importVivariSdkWithRetry;
+		expect(importWithRetry).toBeTypeOf("function");
+
+		const urls: string[] = [];
+		const fakeSdk = { Vivari: { boot: vi.fn() } };
+		const importer = vi.fn(async (url: string) => {
+			urls.push(url);
+			if (urls.length === 1) {
+				throw new TypeError(`Failed to fetch dynamically imported module: ${url}`);
+			}
+			return fakeSdk;
+		});
+
+		const sdk = await importWithRetry!(
+			"/app/codex-guest/vivari/index.js",
+			importer,
+			() => 1700000000000,
+		);
+		expect(sdk).toBe(fakeSdk);
+		expect(urls).toEqual([
+			"/app/codex-guest/vivari/index.js",
+			"/app/codex-guest/vivari/index.js?retry=1700000000000",
+		]);
+
+		// Also handles URLs that already contain query parameters
+		const urlsWithQuery: string[] = [];
+		const importer2 = vi.fn(async (url: string) => {
+			urlsWithQuery.push(url);
+			if (urlsWithQuery.length === 1) {
+				throw new TypeError(`Failed to fetch dynamically imported module: ${url}`);
+			}
+			return fakeSdk;
+		});
+		await importWithRetry!(
+			"/app/codex-guest/vivari/index.js?v=2",
+			importer2,
+			() => 1700000000001,
+		);
+		expect(urlsWithQuery).toEqual([
+			"/app/codex-guest/vivari/index.js?v=2",
+			"/app/codex-guest/vivari/index.js?v=2&retry=1700000000001",
+		]);
 	});
 });

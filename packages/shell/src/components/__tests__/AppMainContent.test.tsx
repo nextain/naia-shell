@@ -459,7 +459,8 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 		});
 		const hajinImg = screen.getByTestId("charcard-stage-image-avatar-img");
 		expect(hajinImg).toHaveAttribute("alt", "백하진");
-		expect(hajinImg.getAttribute("src")).toContain("/nva/naia/speech/neutral-head.png");
+		expect(hajinImg.getAttribute("src")).toContain("/charcard/baek-hajin.png");
+		expect(hajinImg.getAttribute("src")).not.toContain("/nva/naia/");
 		expect(screen.queryByTestId("mock-avatar-canvas")).toBeNull();
 
 		// Switch to 서윤하 -> updates 2D image avatar
@@ -469,7 +470,8 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 		});
 		const yunhaImg = screen.getByTestId("charcard-stage-image-avatar-img");
 		expect(yunhaImg).toHaveAttribute("alt", "서윤하");
-		expect(yunhaImg.getAttribute("src")).toContain("/nva/jina-anime/speech/neutral-head.png");
+		expect(yunhaImg.getAttribute("src")).toContain("/charcard/seo-yunha.png");
+		expect(yunhaImg.getAttribute("src")).not.toContain("/nva/jina-anime/");
 		expect(screen.queryByTestId("mock-avatar-canvas")).toBeNull();
 
 		// Stop roleplay -> restores 3D VRM canvas

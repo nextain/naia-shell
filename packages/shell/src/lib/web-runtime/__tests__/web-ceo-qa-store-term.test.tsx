@@ -378,8 +378,10 @@ describe("CEO live-QA: App Store skill, CharCard uninstall, 2D presets, default-
 
 		const hajinImgUrl = extractCardAvatarImageUrl(hajin?.card);
 		const yunhaImgUrl = extractCardAvatarImageUrl(yunha?.card);
-		expect(hajinImgUrl).toBeTruthy();
-		expect(yunhaImgUrl).toBeTruthy();
+		expect(hajinImgUrl).toBe("/charcard/baek-hajin.png");
+		expect(yunhaImgUrl).toBe("/charcard/seo-yunha.png");
+		expect(hajinImgUrl).not.toContain("/nva/naia/");
+		expect(yunhaImgUrl).not.toContain("/nva/jina-anime/");
 		expect(hajinImgUrl).not.toMatch(/\.vrm$/i);
 		expect(yunhaImgUrl).not.toMatch(/\.vrm$/i);
 		expect(hajinImgUrl).not.toContain("03-OL_Woman");
