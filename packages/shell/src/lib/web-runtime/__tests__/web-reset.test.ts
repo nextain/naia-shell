@@ -1,0 +1,232 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetNaiaPersistedSettings } from "../../adk-store";
+import { setWebAssetsModeForTests } from "../web-assets";
+import {
+	WEB_REMOTE_KEY_STORAGE_KEY,
+	WEB_REMOTE_USER_ID_STORAGE_KEY,
+} from "../web-auth";
+import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
+import { routeCommand } from "../router";
+import { handleWebWorkspaceCommand } from "../web-workspace-commands";
+import {
+	WEB_RESET_FORCE_ONBOARDING_KEY,
+	hasWebResetPendingOnboarding,
+	resetWebAppData,
+} from "../web-reset";
+
+describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
+	beforeEach(() => {
+		setWebAssetsModeForTests(true);
+		localStorage.clear();
+		sessionStorage.clear();
+	});
+
+	afterEach(() => {
+		setWebAssetsModeForTests(null);
+		setWebFsForTests(null);
+		localStorage.clear();
+		sessionStorage.clear();
+		vi.restoreAllMocks();
+	});
+
+	it("clears OPFS, localStorage/sessionStorage app keys, IndexedDB, marks pending onboarding, and reloads", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({ onboardingComplete: true, userName: "Alice", agentName: "Custom" }),
+		);
+		await fs.writeBytes("naia-adk/conversations/session-1.jsonl", '{"role":"user","content":"hi"}\n');
+		await fs.writeBytes("extra-workspace/notes.md", "# secret notes");
+
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				onboardingComplete: true,
+				userName: "Alice",
+				agentName: "Custom",
+				ttsEnabled: true,
+			}),
+		);
+		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+		localStorage.setItem("naia-web-secrets", JSON.stringify({ apiKey: "sk-test" }));
+		localStorage.setItem("naia-camera-pos", JSON.stringify({ x: 1, y: 2 }));
+		localStorage.setItem("vivari-ui-pref", "compact");
+		localStorage.setItem("yt-bgm-favorites", "[]");
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia-live-key");
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-42");
+		localStorage.setItem("unrelated-third-party-key", "keep-me");
+
+		sessionStorage.setItem("naia-chat-local-session", "sess-123");
+		sessionStorage.setItem("vivari-git-token", "ghp-123");
+
+		const deletedDbs: string[] = [];
+		const fakeIndexedDb = {
+			deleteDatabase: vi.fn((name: string) => {
+				deletedDbs.push(name);
+				const req: { onsuccess?: (() => void) | null } = {};
+				queueMicrotask(() => req.onsuccess?.());
+				return req;
+			}),
+			databases: vi.fn(async () => [
+				{ name: "naia-installed-app-storage" },
+				{ name: "naia_behavior" },
+				{ name: "naia-app:charcard:cards-v1" },
+				{ name: "vivari-cache-db" },
+				{ name: "unrelated-db" },
+			]),
+		};
+		vi.stubGlobal("indexedDB", fakeIndexedDb);
+
+		const reload = vi.fn();
+		await resetWebAppData({ fs, reload });
+
+		// 1. OPFS completely cleared
+		expect(await fs.exists("naia-adk/naia-settings/config.json")).toBe(false);
+		expect(await fs.exists("naia-adk/conversations/session-1.jsonl")).toBe(false);
+		expect(await fs.exists("extra-workspace/notes.md")).toBe(false);
+		expect(fs.snapshot()).toEqual({});
+
+		// 2. App localStorage & sessionStorage cleared, auth preserved by default
+		expect(localStorage.getItem("naia-config")).toBeNull();
+		expect(localStorage.getItem("naia-adk-path")).toBeNull();
+		expect(localStorage.getItem("naia-web-secrets")).toBeNull();
+		expect(localStorage.getItem("naia-camera-pos")).toBeNull();
+		expect(localStorage.getItem("vivari-ui-pref")).toBeNull();
+		expect(localStorage.getItem("yt-bgm-favorites")).toBeNull();
+		expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe("naia-live-key");
+		expect(localStorage.getItem(WEB_REMOTE_USER_ID_STORAGE_KEY)).toBe("user-42");
+		expect(localStorage.getItem("unrelated-third-party-key")).toBe("keep-me");
+
+		expect(sessionStorage.getItem("naia-chat-local-session")).toBeNull();
+		expect(sessionStorage.getItem("vivari-git-token")).toBeNull();
+
+		// 3. Shell IndexedDB databases deleted (unrelated DB untouched)
+		expect(deletedDbs).toContain("naia-installed-app-storage");
+		expect(deletedDbs).toContain("naia_behavior");
+		expect(deletedDbs).toContain("naia-app:charcard:cards-v1");
+		expect(deletedDbs).toContain("vivari-cache-db");
+		expect(deletedDbs).not.toContain("unrelated-db");
+
+		// 4. Pending onboarding flag set & reload triggered
+		expect(sessionStorage.getItem(WEB_RESET_FORCE_ONBOARDING_KEY)).toBe("1");
+		expect(hasWebResetPendingOnboarding()).toBe(true);
+		expect(reload).toHaveBeenCalledTimes(1);
+	});
+
+	it("causes next read_naia_config after reset to seed onboardingComplete: false so Onboarding Step 1 runs", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({ onboardingComplete: true, userName: "Bob" }),
+		);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ onboardingComplete: true, userName: "Bob" }),
+		);
+
+		await resetWebAppData({ fs, skipReload: true });
+
+		// Simulate post-reload boot reading OPFS config
+		const rawAfterReset = (await handleWebWorkspaceCommand(
+			"read_naia_config",
+			{ adkPath: "opfs://naia-adk" },
+			fs,
+		)) as string;
+		const parsedAfterReset = JSON.parse(rawAfterReset) as Record<string, unknown>;
+		expect(parsedAfterReset.onboardingComplete).toBe(false);
+		expect(parsedAfterReset.userName).toBeUndefined();
+
+		// Flag is consumed once persisted, yet subsequent reads keep onboardingComplete: false
+		// until Onboarding finishes and writes onboardingComplete: true.
+		expect(hasWebResetPendingOnboarding()).toBe(false);
+		const secondRead = JSON.parse(
+			(await handleWebWorkspaceCommand(
+				"read_naia_config",
+				{ adkPath: "opfs://naia-adk" },
+				fs,
+			)) as string,
+		) as Record<string, unknown>;
+		expect(secondRead.onboardingComplete).toBe(false);
+	});
+
+	it("clears auth keys too when preserveAuth is false", async () => {
+		const fs = createMemoryWebFs();
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia-live-key");
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-42");
+
+		await resetWebAppData({ fs, preserveAuth: false, skipReload: true });
+
+		expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBeNull();
+		expect(localStorage.getItem(WEB_REMOTE_USER_ID_STORAGE_KEY)).toBeNull();
+	});
+
+	it("handles OPFS failure gracefully without aborting storage reset or reload", async () => {
+		const brokenFs = {
+			async readText() {
+				return null;
+			},
+			async writeBytes() {},
+			async exists() {
+				return false;
+			},
+			async ensureDir() {},
+			async clearRoot() {
+				throw new Error("OPFS unavailable");
+			},
+		};
+		localStorage.setItem("naia-config", JSON.stringify({ onboardingComplete: true }));
+		const reload = vi.fn();
+
+		await expect(
+			resetWebAppData({ fs: brokenFs, reload }),
+		).resolves.toBeUndefined();
+
+		expect(localStorage.getItem("naia-config")).toBeNull();
+		expect(hasWebResetPendingOnboarding()).toBe(true);
+		expect(reload).toHaveBeenCalledTimes(1);
+	});
+
+	it("routes reset_naia_config_files and reset_window_state in Web mode without desktop_only errors", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({ onboardingComplete: true }),
+		);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/ui-config.json",
+			JSON.stringify({ theme: "light" }),
+		);
+
+		await expect(
+			routeCommand("reset_naia_config_files", { adkPath: "opfs://naia-adk" }),
+		).resolves.toBeNull();
+		expect(await fs.exists("naia-adk/naia-settings/config.json")).toBe(false);
+		expect(await fs.exists("naia-adk/naia-settings/ui-config.json")).toBe(false);
+
+		await expect(routeCommand("reset_window_state")).resolves.toBeNull();
+	});
+
+	it("resetNaiaPersistedSettings works in Web mode (clears OPFS + config and marks pending onboarding)", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({ onboardingComplete: true, userName: "Dana" }),
+		);
+		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ onboardingComplete: true, userName: "Dana" }),
+		);
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia-web-token");
+
+		await expect(resetNaiaPersistedSettings()).resolves.toBeUndefined();
+
+		expect(await fs.exists("naia-adk/naia-settings/config.json")).toBe(false);
+		expect(localStorage.getItem("naia-config")).toBeNull();
+		expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe("naia-web-token");
+		expect(hasWebResetPendingOnboarding()).toBe(true);
+	});
+});
