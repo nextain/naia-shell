@@ -531,7 +531,7 @@ export function createVivariCodexEngine(
 						requestId: turn.requestId,
 						toolCallId,
 						toolName: VIVARI_WORKSPACE_WRITE_TOOL,
-						args: { path: change.path, ...payload },
+						args: { scope: change.scope, path: change.path, ...payload },
 						tier: 2,
 						description: change.path,
 					});

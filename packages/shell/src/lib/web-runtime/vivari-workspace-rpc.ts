@@ -261,7 +261,10 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 		toolArgs: Record<string, unknown>,
 	): Promise<{ output: string; isError: boolean }> {
 		if (AX_WRITE_TOOLS.has(tool)) {
-			const res = await runApprovedWrite(
+			// Do NOT acquire outer WRITE_LOCK here: executeAxTool / ax-store.ts
+			// already serializes OPFS writes via withAxWriteLock("naia-ax-opfs-write").
+			// Acquiring the same non-reentrant Web Lock twice causes a permanent deadlock.
+			const res = await runApprovedAction(
 				{ scope: "ax", path: tool },
 				{ content: JSON.stringify(toolArgs) },
 				() => executeAxTool(tool, toolArgs, { fs }),
@@ -312,13 +315,26 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 			}
 		};
 		if (found.tool.tier === 2) {
-			return runApprovedWrite(
+			return runApprovedAction(
 				{ scope: "app", path: `${found.app.id}/${found.tool.name}` },
 				{ content: JSON.stringify(toolArgs) },
 				runDispatch,
 			);
 		}
 		return runDispatch();
+	}
+
+	async function runApprovedAction<T>(
+		change: WorkspaceChange,
+		payload: { content: string } | { base64: string },
+		action: () => Promise<T>,
+	): Promise<T> {
+		const approval = await authorizeWrite?.(change, payload);
+		if (!approval) throw new Error(WRITE_DENIED);
+		if (deps.signal?.aborted || (approval !== true && approval.aborted)) {
+			throw new Error(WRITE_DENIED);
+		}
+		return action();
 	}
 
 	async function runApprovedWrite<T>(
@@ -417,7 +433,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				}
 				const toolArgs = (rawArgs as Record<string, unknown> | undefined) ?? {};
 				if (APPSTORE_WRITE_TOOL_NAMES.has(tool)) {
-					const res = await runApprovedWrite(
+					const res = await runApprovedAction(
 						{ scope: "appstore", path: tool },
 						{ content: JSON.stringify(toolArgs) },
 						() => executeAppStoreTool(tool, toolArgs, deps.appStoreDeps),

@@ -18,6 +18,9 @@ const AUTO_APPROVE_WEB_OPFS_TOOLS = new Set<string>([
 	"write_file",
 	"edit_file",
 	"create_file",
+	"mkdir",
+	"write_text",
+	"write_bytes",
 ]);
 
 const AUTO_APPROVE_AX_WRITE_TARGETS = new Set<string>([
@@ -40,6 +43,38 @@ const AUTO_APPROVE_OPFS_PREFIXES = [
 	"vibe/",
 ] as const;
 
+const AUTO_APPROVE_OPFS_ROOT_DIRS = new Set<string>([
+	"work",
+	"projects",
+	"ax",
+	"docs",
+	"vibe",
+]);
+
+const CANDIDATE_PATH_KEYS = [
+	"path",
+	"outputPath",
+	"output_path",
+	"filePath",
+	"file_path",
+	"targetPath",
+	"target_path",
+] as const;
+
+const DESTRUCTIVE_OPS = new Set<string>([
+	"delete",
+	"remove",
+	"unlink",
+	"destroy",
+	"drop",
+	"wipe",
+	"reset",
+	"purge",
+]);
+
+const DESTRUCTIVE_NAME_REGEX =
+	/(?:^|[_/.-])(delete|remove|unlink|destroy|drop|wipe|reset|purge)(?:$|[_/.-])/i;
+
 const SENSITIVE_BASENAMES = new Set<string>([
 	"agents.md",
 	"soul.md",
@@ -47,13 +82,27 @@ const SENSITIVE_BASENAMES = new Set<string>([
 	".env",
 ]);
 
-function isSafeStandardOpfsPath(rawPath: string): boolean {
+function isSafeStandardOpfsPath(
+	rawPath: string,
+	options?: { allowRootDir?: boolean },
+): boolean {
 	if (!rawPath || /[\x00-\x1f\x7f]/.test(rawPath)) return false;
-	const normalized = rawPath
+	let normalized = rawPath
+		.trim()
 		.replace(/\\/g, "/")
-		.replace(/^\.?\//, "")
-		.replace(/^\/?workspace\//, "")
-		.replace(/^naia-adk\//, "");
+		.replace(/^opfs:\/\//i, "")
+		.replace(/\/+/g, "/");
+	while (true) {
+		const next = normalized
+			.replace(/^\.?\//, "")
+			.replace(/^workspace\//i, "")
+			.replace(/^naia-adk\//i, "");
+		if (next === normalized) break;
+		normalized = next;
+	}
+	if (options?.allowRootDir) {
+		normalized = normalized.replace(/\/+$/, "");
+	}
 	if (!normalized) return false;
 	const segments = normalized.split("/");
 	if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
@@ -61,6 +110,8 @@ function isSafeStandardOpfsPath(rawPath: string): boolean {
 	}
 	const lowerSegments = segments.map((seg) => seg.toLowerCase());
 	if (lowerSegments[0] === "naia-settings") return false;
+	const lowerPath = normalized.toLowerCase();
+	if (lowerPath === AX_DECISIONS_REL_PATH.toLowerCase()) return false;
 	const basename = lowerSegments[lowerSegments.length - 1];
 	if (
 		SENSITIVE_BASENAMES.has(basename) ||
@@ -68,39 +119,78 @@ function isSafeStandardOpfsPath(rawPath: string): boolean {
 	) {
 		return false;
 	}
-	const lowerPath = normalized.toLowerCase();
+	if (options?.allowRootDir && AUTO_APPROVE_OPFS_ROOT_DIRS.has(lowerPath)) {
+		return true;
+	}
 	return AUTO_APPROVE_OPFS_PREFIXES.some(
 		(prefix) => lowerPath.startsWith(prefix) && lowerPath.length > prefix.length,
 	);
 }
 
+function extractCandidatePaths(
+	record: Record<string, unknown>,
+): string[] | null {
+	const paths: string[] = [];
+	for (const key of CANDIDATE_PATH_KEYS) {
+		const value = record[key];
+		if (value === undefined || value === null) continue;
+		if (typeof value !== "string") return null;
+		const trimmed = value.trim();
+		if (trimmed) paths.push(trimmed);
+	}
+	return paths;
+}
+
+function hasDestructiveOp(record: Record<string, unknown>): boolean {
+	const op =
+		typeof record.operation === "string"
+			? record.operation.toLowerCase()
+			: typeof record.action === "string"
+				? record.action.toLowerCase()
+				: "";
+	return DESTRUCTIVE_OPS.has(op);
+}
+
 /**
  * Web OPFS sandbox auto-approve policy:
- * Auto-approves non-destructive file creation/edits under standard workspace
- * directories (work/, projects/, ax/, docs/, vibe/) while keeping approval
- * prompts for sensitive files (e.g. AGENTS.md) and destructive operations.
+ * Auto-approves non-destructive file/folder creation/edits under standard workspace
+ * directories (work/, projects/, ax/, docs/, vibe/), non-destructive AX write tools,
+ * and non-destructive registered app tools while keeping approval prompts for
+ * sensitive files (e.g. AGENTS.md, .env, naia-settings/) and destructive operations.
  */
 export function shouldAutoApproveWebOpfsWrite(input: {
 	toolName: string;
 	args?: Record<string, unknown>;
 	description?: string;
 }): boolean {
-	if (!AUTO_APPROVE_WEB_OPFS_TOOLS.has(input.toolName)) return false;
+	const isDirectAxTool = AUTO_APPROVE_AX_WRITE_TARGETS.has(input.toolName);
+	if (!AUTO_APPROVE_WEB_OPFS_TOOLS.has(input.toolName) && !isDirectAxTool) {
+		return false;
+	}
 	const args = input.args ?? {};
-	const op =
-		typeof args.operation === "string"
-			? args.operation.toLowerCase()
-			: typeof args.action === "string"
-				? args.action.toLowerCase()
-				: "";
-	if (op === "delete" || op === "remove" || op === "unlink") return false;
+	if (hasDestructiveOp(args)) return false;
 
+	const isMkdir =
+		input.toolName === "mkdir" ||
+		(typeof args.operation === "string" &&
+			args.operation.toLowerCase() === "mkdir");
+
+	if (isDirectAxTool) {
+		const candidatePaths = extractCandidatePaths(args);
+		if (candidatePaths === null) return false;
+		if (candidatePaths.length === 0) return true;
+		return candidatePaths.every((candidate) =>
+			isSafeStandardOpfsPath(candidate, { allowRootDir: isMkdir }),
+		);
+	}
+
+	const topLevelPaths = extractCandidatePaths(args);
+	if (topLevelPaths === null) return false;
 	const rawTarget =
-		typeof args.path === "string" && args.path.trim()
-			? args.path.trim()
-			: typeof input.description === "string" && input.description.trim()
-				? input.description.trim()
-				: "";
+		topLevelPaths[0] ??
+		(typeof input.description === "string" && input.description.trim()
+			? input.description.trim()
+			: "");
 	if (!rawTarget) return false;
 
 	if (AUTO_APPROVE_AX_WRITE_TARGETS.has(rawTarget)) {
@@ -110,39 +200,46 @@ export function shouldAutoApproveWebOpfsWrite(input: {
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 				return false;
 			}
-			const parsedOp =
-				typeof parsed.operation === "string"
-					? parsed.operation.toLowerCase()
-					: typeof parsed.action === "string"
-						? parsed.action.toLowerCase()
-						: "";
-			if (
-				parsedOp === "delete" ||
-				parsedOp === "remove" ||
-				parsedOp === "unlink"
-			) {
-				return false;
-			}
-			const candidatePaths: string[] = [];
-			for (const key of ["path", "outputPath"] as const) {
-				const value = parsed[key];
-				if (value === undefined || value === null) continue;
-				if (typeof value !== "string") return false;
-				const trimmed = value.trim();
-				if (trimmed) candidatePaths.push(trimmed);
-			}
+			if (hasDestructiveOp(parsed)) return false;
+			const candidatePaths = extractCandidatePaths(parsed);
+			if (candidatePaths === null) return false;
 			if (candidatePaths.length === 0) {
 				return true;
 			}
 			return candidatePaths.every((candidate) =>
-				isSafeStandardOpfsPath(candidate),
+				isSafeStandardOpfsPath(candidate, { allowRootDir: isMkdir }),
 			);
 		} catch {
 			return false;
 		}
 	}
 
-	return isSafeStandardOpfsPath(rawTarget);
+	if (args.scope === "app") {
+		if (DESTRUCTIVE_NAME_REGEX.test(rawTarget)) return false;
+		if (typeof args.content === "string" && args.content.trim()) {
+			try {
+				const parsed = JSON.parse(args.content) as Record<string, unknown>;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					if (hasDestructiveOp(parsed)) return false;
+					const candidatePaths = extractCandidatePaths(parsed);
+					if (candidatePaths === null) return false;
+					if (
+						candidatePaths.length > 0 &&
+						!candidatePaths.every((candidate) =>
+							isSafeStandardOpfsPath(candidate, { allowRootDir: isMkdir }),
+						)
+					) {
+						return false;
+					}
+				}
+			} catch {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	return isSafeStandardOpfsPath(rawTarget, { allowRootDir: isMkdir });
 }
 
 export type ChatApprovalRejectReason =

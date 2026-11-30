@@ -2940,6 +2940,20 @@ export function ChatArea({
 			}
 			return;
 		}
+		// Immediately cancel any previous turn's active TTS / voice tail at send
+		// entry (before adding the next user message or awaiting pre-send hooks) so
+		// pressing Enter during "음성 처리 중..." never leaves the next turn stuck.
+		const ttsOrVoiceTailActive =
+			ttsTextSyncRef.current.active ||
+			ttsPlayingRef.current ||
+			ttsVoiceTailTimerRef.current !== null ||
+			sentencePipelineRef.current?.hasActiveRequests() === true ||
+			audioQueueRef.current?.isActive === true ||
+			cascadeTtsJobsRef.current > 0 ||
+			outputStage === "tts";
+		if (!isChatRequestActive() && ttsOrVoiceTailActive) {
+			interruptTts();
+		}
 		sendingRef.current = true;
 		sendingTextRef.current = text;
 		// 첫 await 전에 입력칸을 비워, 기다리는 동안 같은 글이 다시 보내지지 않게 한다.

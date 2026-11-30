@@ -89,30 +89,22 @@ vi.mock("../../lib/tts/synthesize", () => ({
 	),
 	streamsAvatarPcm: vi.fn(() => false),
 }));
-vi.mock("../../lib/tts/sentence-pipeline", () => {
-	class MockSentenceTtsPipeline {
-		private active = false;
-		enqueue(_sentence: string, onStart?: () => void) {
-			this.active = true;
-			void onStart;
-		}
-		hasActiveRequests() {
-			return this.active;
-		}
-		interrupt() {
-			this.active = false;
-			interruptMock();
-		}
-		cancelPrefetch() {}
-		dispose() {
-			this.active = false;
-		}
-		updateConfig() {}
-		prepareForTurn() {}
-	}
+vi.mock("../../lib/tts/sentence-pipeline", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../lib/tts/sentence-pipeline")>();
 	return {
-		SentenceTtsPipeline: MockSentenceTtsPipeline,
-		DEFAULT_TTS_FALLBACK_PROVIDER: "web-speech",
+		...actual,
+		createSentenceTtsPipeline: (...args: Parameters<typeof actual.createSentenceTtsPipeline>) => {
+			const real = actual.createSentenceTtsPipeline(...args);
+			const origInterrupt = real.interrupt.bind(real);
+			return {
+				...real,
+				interrupt: (opts?: Parameters<typeof real.interrupt>[0]) => {
+					interruptMock();
+					return origInterrupt(opts);
+				},
+			};
+		},
 	};
 });
 vi.stubGlobal(
