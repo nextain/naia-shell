@@ -88,7 +88,7 @@ describe("Explorer Markdown Viewer isolated print", () => {
 				vi.spyOn(document.body, "appendChild").mockImplementationOnce(
 					<T extends Node>(node: T): T => {
 						const result = origAppend(node);
-						if (node === frame && frame.contentWindow) {
+						if ((node as Node) === frame && frame.contentWindow) {
 							vi.spyOn(frame.contentWindow, "print").mockImplementation(() => {
 								iframePrintCalls.push({
 									html: frame.contentDocument?.documentElement?.outerHTML ?? "",
