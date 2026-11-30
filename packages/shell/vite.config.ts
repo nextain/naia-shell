@@ -80,15 +80,21 @@ function kioskPrivateSlidesPlugin(mode: string, command: string): Plugin {
 // `@naia-adk/dashboard/embed` (from NAIA_WEB_ADK_REPO) is the single source of the AX dashboard UI. Its
 // scoped (.ax-embed, no preflight) Tailwind v4 CSS is compiled at build time and
 // exposed as a string module so only the lazy AxDashboardApp chunk carries it.
-function axEmbedCssPlugin(embedPaths: unknown, hostSources: string[]): Plugin {
+function axEmbedCssPlugin(embedPaths: { entry: string; css: string }, hostSources: string[]): Plugin {
 	const resolvedId = `\0${EMBED_CSS_VIRTUAL_ID}`;
+	const resolvedEmbedStubId = `\0${EMBED_SPECIFIER}`;
+	const useVitestStub = Boolean(process.env.VITEST) && !existsSync(embedPaths.entry);
 	let compiled: Promise<string> | null = null;
 	return {
 		name: "ax-embed-css",
 		resolveId(id: string) {
 			if (id === EMBED_CSS_VIRTUAL_ID) return resolvedId;
+			if (useVitestStub && id === EMBED_SPECIFIER) return resolvedEmbedStubId;
 		},
 		async load(id: string) {
+			if (id === resolvedEmbedStubId) {
+				return 'export const EMBED_TABS = []; export function AxDashboardEmbed() { return null; }';
+			}
 			if (id !== resolvedId) return;
 			compiled ??= compileEmbedCss(embedPaths as never, hostSources);
 			return `export default ${JSON.stringify(await compiled)};`;
@@ -396,7 +402,9 @@ export default defineConfig(async ({ mode, command }) => {
 			dedupe: ["react", "react-dom", "react-markdown", "remark-gfm"],
 			alias: {
 				"@": "/src",
-				[EMBED_SPECIFIER]: embedPaths.entry,
+				...(!process.env.VITEST || existsSync(embedPaths.entry)
+					? { [EMBED_SPECIFIER]: embedPaths.entry }
+					: {}),
 				...(isWeb && agentDir
 					? {
 							"@naia-agent": path.join(agentDir, "src/main"),
