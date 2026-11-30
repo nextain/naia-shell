@@ -393,4 +393,88 @@ describe("ax-store", () => {
 			/ax_doc_not_found/,
 		);
 	});
+
+	it("normalizes /workspace/ prefix and allows work/, projects/, ax/ while still rejecting traversal and host absolute paths", async () => {
+		const { createHwpxFromMarkdown } = await import("../ax-hwp");
+		const { webAdkOpfsPath } = await import(
+			"../../../lib/web-runtime/web-adk-path"
+		);
+
+		// Seed a valid HWPX file at work/foo.hwpx
+		const hwpx = createHwpxFromMarkdown("# 테스트 공문\n\n본문 내용입니다.");
+		await fs.writeBytes(webAdkOpfsPath("work/foo.hwpx"), hwpx.bytes);
+
+		// skill_ax_doc_read & skill_ax_hwp_read accept /workspace/work/foo.hwpx and work/foo.hwpx
+		for (const p of ["/workspace/work/foo.hwpx", "work/foo.hwpx", "./work/foo.hwpx", "/work/foo.hwpx"]) {
+			const docRes = await executeAxTool("skill_ax_doc_read", { path: p }, { fs });
+			expect(docRes.isError).toBeUndefined();
+			expect(docRes.output).toContain("테스트 공문");
+
+			const hwpRes = await executeAxTool("skill_ax_hwp_read", { path: p }, { fs });
+			expect(hwpRes.isError).toBeUndefined();
+			const parsed = JSON.parse(hwpRes.output) as { path: string; markdown: string };
+			expect(parsed.path).toBe("work/foo.hwpx");
+			expect(parsed.markdown).toContain("테스트 공문");
+		}
+
+		// STILL reject traversal, host absolute paths, and null bytes
+		for (const badPath of [
+			"../etc/passwd",
+			"/etc/passwd",
+			"/workspace/../etc/passwd",
+			"work/docs/../../etc/passwd",
+			"work/foo\0.md",
+		]) {
+			const r1 = await executeAxTool("skill_ax_doc_read", { path: badPath }, { fs });
+			expect(r1.isError).toBe(true);
+			expect(r1.output).toContain("ax_invalid_path");
+
+			const r2 = await executeAxTool("skill_ax_hwp_read", { path: badPath }, { fs });
+			expect(r2.isError).toBe(true);
+			expect(r2.output).toContain("ax_invalid_path");
+		}
+
+		// skill_ax_doc_write accepts projects/summary.md, /workspace/projects/summary.md, work/project-a/summary.md, and ax/notes.md
+		const writeProjects = await executeAxTool(
+			"skill_ax_doc_write",
+			{ path: "projects/summary.md", content: "# Project Summary\nV1" },
+			{ fs },
+		);
+		expect(writeProjects.isError).toBeUndefined();
+		expect(JSON.parse(writeProjects.output).path).toBe("projects/summary.md");
+		expect(await fs.readText(webAdkOpfsPath("projects/summary.md"))).toBe(
+			"# Project Summary\nV1",
+		);
+
+		const writeWsProjects = await executeAxTool(
+			"skill_ax_doc_write",
+			{ path: "/workspace/projects/summary.md", content: "# Project Summary\nV2" },
+			{ fs },
+		);
+		expect(writeWsProjects.isError).toBeUndefined();
+		expect(JSON.parse(writeWsProjects.output).path).toBe("projects/summary.md");
+		expect(await fs.readText(webAdkOpfsPath("projects/summary.md"))).toBe(
+			"# Project Summary\nV2",
+		);
+
+		const writeWorkSub = await executeAxTool(
+			"skill_ax_doc_write",
+			{ path: "work/project-a/summary.md", content: "# Project A" },
+			{ fs },
+		);
+		expect(writeWorkSub.isError).toBeUndefined();
+		expect(JSON.parse(writeWorkSub.output).path).toBe("work/project-a/summary.md");
+		expect(await fs.readText(webAdkOpfsPath("work/project-a/summary.md"))).toBe(
+			"# Project A",
+		);
+
+		const writeAx = await executeAxTool(
+			"skill_ax_doc_write",
+			{ path: "/workspace/ax/notes.md", content: "# AX Notes" },
+			{ fs },
+		);
+		expect(writeAx.isError).toBeUndefined();
+		expect(JSON.parse(writeAx.output).path).toBe("ax/notes.md");
+		expect(await fs.readText(webAdkOpfsPath("ax/notes.md"))).toBe("# AX Notes");
+	});
 });

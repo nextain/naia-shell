@@ -20,6 +20,13 @@ export const AX_DECISIONS_REL_PATH = "ax/decisions.json";
 export const AX_WORK_DIR = "work";
 export const AX_DOCS_DIR = "work/docs";
 export const AX_VIBE_DIR = "work/vibe";
+export const AX_PROJECTS_DIR = "projects";
+export const AX_DIR = "ax";
+export const AX_ALLOWED_PREFIXES = [
+	AX_WORK_DIR,
+	AX_PROJECTS_DIR,
+	AX_DIR,
+] as const;
 export const AX_AGENTS_MD_REL_PATH = "AGENTS.md";
 export const AX_WRITE_LOCK_NAME = "naia-ax-opfs-write";
 export const AX_SYNC_CHANNEL_NAME = "naia-ax-sync";
@@ -279,8 +286,10 @@ export function subscribeAxWorkspaceChanges(
 
 /**
  * Validate a relative path inside `opfs://naia-adk/`.
- * Rejects path traversal (`..`), absolute paths, backslashes, null bytes,
- * empty segments, and hidden dot-files/dot-directories.
+ * Strips leading `/workspace/`, `./`, or workspace-rooted `/` prefixes before
+ * allowlist checks while strictly rejecting path traversal (`..`), absolute host
+ * paths outside `/workspace/`, backslashes, null bytes, empty segments, and
+ * hidden dot-files/dot-directories.
  */
 export function validateAxRelativePath(
 	rawPath: string,
@@ -294,14 +303,43 @@ export function validateAxRelativePath(
 		throw new Error("ax_invalid_path: empty path");
 	}
 	if (
-		trimmed.startsWith("/") ||
 		trimmed.includes("\\") ||
 		trimmed.includes("\0") ||
 		/^[a-zA-Z]:/.test(trimmed)
 	) {
 		throw new Error(`ax_invalid_path: forbidden path "${rawPath}"`);
 	}
-	const segments = trimmed.split("/");
+	let cleaned = trimmed;
+	while (cleaned.startsWith("./")) {
+		cleaned = cleaned.slice(2);
+	}
+	if (cleaned === "/workspace" || cleaned === "/workspace/") {
+		throw new Error("ax_invalid_path: empty path");
+	}
+	if (cleaned.startsWith("/workspace/")) {
+		cleaned = cleaned.slice("/workspace/".length);
+		while (cleaned.startsWith("./")) {
+			cleaned = cleaned.slice(2);
+		}
+	} else if (cleaned.startsWith("/")) {
+		const withoutSlash = cleaned.slice(1);
+		const rootPrefixes =
+			options?.allowedPrefixes && options.allowedPrefixes.length > 0
+				? options.allowedPrefixes
+				: AX_ALLOWED_PREFIXES;
+		const isWorkspaceRooted = rootPrefixes.some(
+			(prefix) =>
+				withoutSlash === prefix || withoutSlash.startsWith(`${prefix}/`),
+		);
+		if (!isWorkspaceRooted) {
+			throw new Error(`ax_invalid_path: forbidden path "${rawPath}"`);
+		}
+		cleaned = withoutSlash;
+	}
+	if (!cleaned) {
+		throw new Error("ax_invalid_path: empty path");
+	}
+	const segments = cleaned.split("/");
 	for (const seg of segments) {
 		if (
 			!seg ||
@@ -327,6 +365,70 @@ export function validateAxRelativePath(
 		}
 	}
 	return normalized;
+}
+
+export const AX_STRICT_APPROVAL_STORAGE_KEY = "naia-ax-strict-approval";
+
+export function isAxStrictApprovalEnabled(): boolean {
+	try {
+		const storage = (
+			globalThis as {
+				localStorage?: { getItem?: (key: string) => string | null };
+			}
+		).localStorage;
+		return storage?.getItem?.(AX_STRICT_APPROVAL_STORAGE_KEY) === "true";
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Determine whether a Web-mode AX write (`skill_ax_doc_write` / `skill_ax_hwpx_fill`)
+ * targets a standard non-destructive path inside the browser OPFS sandbox
+ * (`work/`, `projects/`, `ax/`) and can auto-approve without a per-file modal.
+ * Always returns `false` for `AGENTS.md`, `ax/decisions.json`, paths outside
+ * the sandbox, or when explicit strict approval mode is enabled.
+ */
+export function shouldAutoApproveWebAxWrite(
+	toolName: string,
+	args: Record<string, unknown>,
+): boolean {
+	if (
+		toolName !== "skill_ax_doc_write" &&
+		toolName !== "skill_ax_hwpx_fill"
+	) {
+		return false;
+	}
+	if (isAxStrictApprovalEnabled()) {
+		return false;
+	}
+	const rawTarget =
+		toolName === "skill_ax_hwpx_fill"
+			? typeof args.outputPath === "string"
+				? args.outputPath
+				: ""
+			: typeof args.path === "string"
+				? args.path
+				: "";
+	if (!rawTarget.trim()) {
+		return false;
+	}
+	let normalized: string;
+	try {
+		normalized = validateAxRelativePath(rawTarget, {
+			allowedPrefixes: AX_ALLOWED_PREFIXES,
+		});
+	} catch {
+		return false;
+	}
+	const leaf = normalized.split("/").pop()?.toLowerCase() ?? "";
+	if (leaf === AX_AGENTS_MD_REL_PATH.toLowerCase()) {
+		return false;
+	}
+	if (normalized.toLowerCase() === AX_DECISIONS_REL_PATH.toLowerCase()) {
+		return false;
+	}
+	return true;
 }
 
 /**
@@ -608,7 +710,7 @@ function normalizeScheduleItem(raw: unknown): AxScheduleItem | null {
 	if (typeof rec.docPath === "string" && rec.docPath.trim()) {
 		try {
 			item.docPath = validateAxRelativePath(rec.docPath, {
-				allowedPrefixes: [AX_WORK_DIR],
+				allowedPrefixes: AX_ALLOWED_PREFIXES,
 			});
 		} catch {
 			// drop invalid stored docPath
@@ -731,7 +833,7 @@ export async function upsertScheduleItem(
 	let normalizedDocPath: string | undefined;
 	if (input.docPath && input.docPath.trim()) {
 		normalizedDocPath = validateAxRelativePath(input.docPath, {
-			allowedPrefixes: [AX_WORK_DIR],
+			allowedPrefixes: AX_ALLOWED_PREFIXES,
 		});
 	}
 
@@ -1064,8 +1166,16 @@ export async function listAxFiles(
 					size: byteLengthUtf8(content),
 					preview: content.replace(/\s+/g, " ").trim().slice(0, 140),
 				});
+			} else {
+				const subEntries: AxDocEntry[] = [];
+				await collectFilesRecursive(fs, relPath, "docs", subEntries);
+				addUnique(subEntries);
 			}
 		}
+
+		const projectEntries: AxDocEntry[] = [];
+		await collectFilesRecursive(fs, AX_PROJECTS_DIR, "docs", projectEntries);
+		addUnique(projectEntries);
 	}
 	if (scope === "vibe" || scope === "all") {
 		const vibeEntries: AxDocEntry[] = [];
@@ -1089,7 +1199,7 @@ export async function readAxDoc(
 	fs: WebFs = getWebFs(),
 ): Promise<string | null> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	if (isAxHwpFileName(safePath)) {
 		return (await readAxHwpDocument(safePath, fs))?.markdown ?? null;
@@ -1120,7 +1230,7 @@ export async function readAxFileBytes(
 	fs: WebFs = getWebFs(),
 ): Promise<AxFileBytesResult | null> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	const fullPath = webAdkOpfsPath(safePath);
 	let bytes: Uint8Array | null = null;
@@ -1149,7 +1259,7 @@ export async function writeAxDoc(
 	fs: WebFs = getWebFs(),
 ): Promise<{ path: string; size: number }> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	assertAxTextPath(safePath);
 	const size = byteLengthUtf8(content);
@@ -1174,7 +1284,7 @@ export async function deleteAxDoc(
 	fs: WebFs = getWebFs(),
 ): Promise<boolean> {
 	const safePath = validateAxRelativePath(relPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	if (typeof fs.removeFile !== "function") {
 		throw new Error("ax_doc_delete_unsupported: WebFs lacks removeFile");
@@ -1281,7 +1391,7 @@ export async function appendDocRefToAgentsMd(
 	fs: WebFs = getWebFs(),
 ): Promise<{ updated: boolean; content: string }> {
 	const safePath = validateAxRelativePath(docPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	const res = await withAxWriteLock(async () => {
 		const existing =
@@ -1346,14 +1456,14 @@ export async function saveAxHwpxSubmission(
 ): Promise<AxHwpxSubmissionResult> {
 	const safeTemplate = templatePath?.trim()
 		? validateAxRelativePath(templatePath, {
-				allowedPrefixes: [AX_WORK_DIR],
+				allowedPrefixes: AX_ALLOWED_PREFIXES,
 			})
 		: undefined;
 	const safeMarkdown = validateAxRelativePath(markdownPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	const safeOutput = validateAxRelativePath(outputPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	if (!/\.hwpx$/i.test(safeOutput)) {
 		throw new Error(`ax_hwpx_invalid_output: "${outputPath}" must end with .hwpx`);
@@ -1655,7 +1765,7 @@ export async function addAxDocNote(
 ): Promise<AxDocNoteRecord> {
 	const fs = fsArg ?? getWebFs();
 	const normalizedPath = validateAxRelativePath(docPath, {
-		allowedPrefixes: [AX_WORK_DIR],
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
 	});
 	const text = input.text.trim();
 	if (!text) throw new Error("ax_note_invalid: text is required");

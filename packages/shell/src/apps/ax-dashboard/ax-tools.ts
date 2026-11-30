@@ -11,9 +11,9 @@ import {
 	parseXlsxToMarkdown,
 } from "./ax-office";
 import {
+	AX_ALLOWED_PREFIXES,
 	AX_DOCS_DIR,
 	AX_VIBE_DIR,
-	AX_WORK_DIR,
 	type AxFileScope,
 	type AxScheduleKind,
 	type AxScheduleRepeat,
@@ -42,7 +42,7 @@ export {
 	type AxToolName,
 } from "./ax-tool-specs";
 
-const AX_OFFICE_ALLOWED_PREFIXES = [AX_WORK_DIR, "ax"] as const;
+const AX_OFFICE_ALLOWED_PREFIXES = AX_ALLOWED_PREFIXES;
 
 function officeScopeForPath(safePath: string): "docs" | "vibe" | "work" {
 	if (safePath === AX_DOCS_DIR || safePath.startsWith(`${AX_DOCS_DIR}/`)) {
@@ -285,7 +285,7 @@ export async function executeAxTool(
 					return { output: "Error: path is required", isError: true };
 				}
 				const safePath = validateAxRelativePath(args.path, {
-					allowedPrefixes: [AX_WORK_DIR],
+					allowedPrefixes: AX_ALLOWED_PREFIXES,
 				});
 				const deleted = await deleteAxDoc(safePath, fs);
 				return {
@@ -304,7 +304,7 @@ export async function executeAxTool(
 					return { output: "Error: text is required", isError: true };
 				}
 				const safePath = validateAxRelativePath(args.path, {
-					allowedPrefixes: [AX_WORK_DIR],
+					allowedPrefixes: AX_ALLOWED_PREFIXES,
 				});
 				const author =
 					typeof args.author === "string" && args.author.trim()

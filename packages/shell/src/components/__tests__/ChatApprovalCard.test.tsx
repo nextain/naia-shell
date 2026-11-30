@@ -31,7 +31,12 @@ describe("ChatApprovalCard (Fail-Closed #5: no click-to-approve path)", () => {
 		const { container } = render(<ChatApprovalCard pending={samplePending} />);
 
 		expect(screen.getByText(/vivari_workspace_write/)).toBeDefined();
-		expect(screen.getByText(/work\/docs\/memo\.md/)).toBeDefined();
+		expect(screen.getByTestId("chat-approval-target").textContent).toContain(
+			"work/docs/memo.md",
+		);
+		expect(
+			screen.getByTestId("chat-approval-description").textContent,
+		).toContain("work/docs/memo.md");
 		expect(screen.getByText(/24/)).toBeDefined();
 		expect(screen.getByTestId("chat-approval-code").textContent?.trim()).toBe(
 			"APPROVE-7F3A9C12",
@@ -48,5 +53,21 @@ describe("ChatApprovalCard (Fail-Closed #5: no click-to-approve path)", () => {
 			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
 			expect(label).not.toMatch(/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i);
 		}
+	});
+
+	it("renders a clear Korean/English action description and exact file path", () => {
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "skill_ax_doc_write",
+					target: "AGENTS.md",
+					args: { path: "AGENTS.md", content: "# Rules" },
+				}}
+			/>,
+		);
+		const desc = screen.getByTestId("chat-approval-description");
+		expect(desc.textContent).toContain("AGENTS.md");
+		expect(desc.textContent).toMatch(/지침|저장|Write|Modify/i);
 	});
 });

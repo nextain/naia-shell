@@ -21,8 +21,8 @@ import {
 	toggleDocNoteDone,
 } from "./ax-opfs-adapter";
 import {
+	AX_ALLOWED_PREFIXES,
 	AX_PROMPT_REQUEST_EVENT,
-	AX_WORK_DIR,
 	type AxScheduleItem,
 	deleteScheduleItem,
 	listAxFiles,
@@ -127,7 +127,7 @@ const toEmbedDecision = (d: Awaited<ReturnType<typeof listDecisionRecords>>[numb
 export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashboardAdapter {
 	const { fs } = deps;
 	const guarded = (path: string): string =>
-		validateAxRelativePath(path, { allowedPrefixes: [AX_WORK_DIR] });
+		validateAxRelativePath(path, { allowedPrefixes: AX_ALLOWED_PREFIXES });
 	const prompt = (text: string) => emitAxPromptRequest(text);
 
 	return {
