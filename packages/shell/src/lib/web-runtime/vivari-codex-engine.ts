@@ -1,6 +1,10 @@
+import { AX_TOOL_NAMES } from "../../apps/ax-dashboard/ax-tool-specs";
 import { requestAxVibeOpen } from "../../apps/ax-dashboard/ax-vibe-open";
+import { type AppDescriptor, appRegistry } from "../app-registry";
+import { BGM_ACTIONS, SKILL_YOUTUBE_BGM } from "../bgm-skill-spec";
 import { Logger } from "../logger";
 import type { AgentBridge } from "./agent-bridge";
+import { APPSTORE_TOOL_NAMES } from "./web-appstore-tools";
 import { VIVARI_GATEWAY_REQUEST_ID } from "./vivari-codex-responses";
 import { runVivariGitCommand } from "./vivari-git";
 import {
@@ -285,6 +289,87 @@ export interface VivariCodexEngineDeps {
 export const VIVARI_DEVELOPER_INSTRUCTIONS =
 	"You run inside a sandboxed browser workspace. The only shared folders are /workspace/docs (documents) and /workspace/vibe (small web apps). Read and write files only under those two folders. Run code only through the provided code tool.";
 
+const RESERVED_SPECIALIZED_TOOLS = new Set<string>([
+	...AX_TOOL_NAMES,
+	...APPSTORE_TOOL_NAMES,
+	SKILL_YOUTUBE_BGM.name,
+]);
+const MAX_APP_TOOLS_SECTION_CHARS = 1800;
+
+function formatToolParametersSummary(
+	parameters:
+		| {
+				properties?: Record<string, unknown>;
+				required?: string[];
+		  }
+		| undefined,
+): string {
+	const properties = parameters?.properties;
+	if (!properties || typeof properties !== "object") return "";
+	const required = new Set(parameters?.required ?? []);
+	return Object.entries(properties)
+		.map(([key, spec]) => {
+			const type =
+				spec &&
+				typeof spec === "object" &&
+				typeof (spec as { type?: unknown }).type === "string"
+					? (spec as { type: string }).type
+					: "any";
+			return `${key}${required.has(key) ? "" : "?"}:${type}`;
+		})
+		.join(", ");
+}
+
+export function formatRegisteredAppToolsForInstructions(
+	registry: Pick<typeof appRegistry, "list"> = appRegistry,
+): string {
+	const apps: AppDescriptor[] = registry.list();
+	const blocks: string[] = [];
+	for (const app of apps) {
+		if (app.source === "installed" && app.storeSignatureVerified === false) {
+			continue;
+		}
+		const tools = (app.tools ?? []).filter(
+			(tool) =>
+				tool.tier !== 3 &&
+				typeof tool.name === "string" &&
+				tool.name.length > 0 &&
+				!RESERVED_SPECIALIZED_TOOLS.has(tool.name),
+		);
+		if (tools.length === 0) continue;
+		const lines = [`[${app.name} (${app.id})]`];
+		for (const tool of tools) {
+			const params = formatToolParametersSummary(tool.parameters);
+			const desc = (tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+			lines.push(
+				desc
+					? `- ${tool.name}(${params}): ${desc}`
+					: `- ${tool.name}(${params})`,
+			);
+		}
+		blocks.push(lines.join("\n"));
+	}
+	if (blocks.length === 0) return "";
+	const joined = blocks.join("\n");
+	return joined.length > MAX_APP_TOOLS_SECTION_CHARS
+		? `${joined.slice(0, MAX_APP_TOOLS_SECTION_CHARS)}…`
+		: joined;
+}
+
+export function buildVivariAppAndBgmInstructions(
+	registry: Pick<typeof appRegistry, "list"> = appRegistry,
+): string {
+	const lines = [
+		`- YouTube BGM / Music Player (${SKILL_YOUTUBE_BGM.name}): {"operation":"app_tool","tool":"${SKILL_YOUTUBE_BGM.name}","args":{"action":"${BGM_ACTIONS.slice(0, 6).join("|")}|status|volume|...","query":"..."}} (also accepted via operation "ax_tool"). When the user asks to search, play, change, pause, resume, skip, or check YouTube BGM/music, ALWAYS call ${SKILL_YOUTUBE_BGM.name} instead of saying music playback or search is unavailable.`,
+		'- Installed / Active App Tools: {"operation":"app_tool","tool":"<tool_name>","args":{...}} (also accepted via operation "ax_tool"). When an app is open or installed and provides a tool matching the user request (e.g., tarot draw, character card, slides, office), ALWAYS call the app tool rather than answering in plain text alone.',
+	];
+	const appToolsSummary = formatRegisteredAppToolsForInstructions(registry);
+	if (appToolsSummary) {
+		lines.push("", "Registered App Tools:", appToolsSummary);
+	}
+	return lines.join("\n");
+}
+
 interface ActiveTurn {
 	requestId: string;
 	sessionId: string;
@@ -353,6 +438,7 @@ export function createVivariCodexEngine(
 	let sessionAccountId: string | null = null;
 	let threadId: string | null = null;
 	let threadBaseInstructions: string | null = null;
+	let threadDeveloperInstructions: string | undefined = undefined;
 	let expiryTimer: unknown = null;
 	let active: ActiveTurn | null = null;
 	let disposed = false;
@@ -524,6 +610,7 @@ export function createVivariCodexEngine(
 		sessionAccountId = null;
 		threadId = null;
 		threadBaseInstructions = null;
+		threadDeveloperInstructions = undefined;
 		registerVivariCancelHandler(null);
 		if (code === "vivari_codex_guest_exited") {
 			setVivariSessionState({ status: "exited", activeRequestId: null });
@@ -779,6 +866,7 @@ export function createVivariCodexEngine(
 			server = null;
 			threadId = null;
 			threadBaseInstructions = null;
+			threadDeveloperInstructions = undefined;
 			if (expiryTimer !== null) clearTimer(expiryTimer);
 			expiryTimer = null;
 			try {
@@ -949,25 +1037,29 @@ export function createVivariCodexEngine(
 					threadId = null;
 				}
 			}
-			if (!threadId) {
-				let developer: string | undefined;
-				if (deps.buildInstructions) {
-					try {
-						const builtDev = await deps.buildInstructions();
-						if (target !== server || active !== turn) return;
-						if (typeof builtDev === "string" && builtDev.trim().length > 0) {
-							developer = builtDev;
-						}
-					} catch {
-						// Keep default instructions if dynamic instruction build fails.
+			let nextDeveloper: string | undefined;
+			if (deps.buildInstructions) {
+				try {
+					const builtDev = await deps.buildInstructions();
+					if (target !== server || active !== turn) return;
+					if (typeof builtDev === "string" && builtDev.trim().length > 0) {
+						nextDeveloper = builtDev;
 					}
+				} catch {
+					// Keep previous/default instructions if dynamic instruction build fails.
+					nextDeveloper = threadDeveloperInstructions;
 				}
-				if (deps.buildBaseInstructions || developer) {
+				if (threadId && nextDeveloper !== threadDeveloperInstructions) {
+					threadId = null;
+				}
+			}
+			if (!threadId) {
+				if (deps.buildBaseInstructions || nextDeveloper) {
 					target.setSessionOptions({
 						cwd: "/workspace",
 						instructions: {
 							...(deps.buildBaseInstructions ? { base: nextBase } : {}),
-							...(developer ? { developer } : {}),
+							...(nextDeveloper ? { developer: nextDeveloper } : {}),
 						},
 					});
 				}
@@ -979,6 +1071,7 @@ export function createVivariCodexEngine(
 				threadId = idFrom(started, "thread");
 				if (!threadId) throw new Error("thread/start returned no thread id");
 				threadBaseInstructions = nextBase;
+				threadDeveloperInstructions = nextDeveloper;
 			}
 			turn.threadId = threadId;
 			const result = await target.request({
