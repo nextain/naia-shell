@@ -247,4 +247,30 @@ describe("installVivariCodexEngineFromBuild", () => {
 			"/app/codex-guest/vivari/index.js?v=2&retry=1700000000001",
 		]);
 	});
+
+	it("preserves both first and retry errors in cause when dynamic import fails twice", async () => {
+		const firstErr = new TypeError("Failed to fetch dynamically imported module: first");
+		const retryErr = new TypeError("Failed to fetch dynamically imported module: retry");
+		const importer = vi
+			.fn<(url: string) => Promise<unknown>>()
+			.mockRejectedValueOnce(firstErr)
+			.mockRejectedValueOnce(retryErr);
+
+		let caught: unknown;
+		try {
+			await vivariCodexAssets.importVivariSdkWithRetry(
+				"/app/codex-guest/vivari/index.js",
+				importer,
+				() => 1700000000002,
+			);
+		} catch (err) {
+			caught = err;
+		}
+		expect(caught).toBeInstanceOf(Error);
+		expect((caught as Error).message).toContain("Failed to fetch dynamically imported module: retry");
+		expect((caught as Error & { cause?: unknown }).cause).toEqual({
+			firstErr,
+			retryErr,
+		});
+	});
 });

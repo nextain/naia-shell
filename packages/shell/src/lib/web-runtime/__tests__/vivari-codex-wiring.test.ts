@@ -174,6 +174,45 @@ describe("installVivariCodexEngine", () => {
 		}
 	});
 
+	it("clears cached guest promise on loadGuest rejection so subsequent code-mode runs retry", async () => {
+		clearAuth();
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "login-key-1234567890");
+		const { server, executor } = makeServer();
+		const guest = makeGuest();
+		const loadGuest = vi
+			.fn<() => Promise<VivariGuestLike>>()
+			.mockRejectedValueOnce(new Error("transient guest load failure"))
+			.mockResolvedValueOnce(guest);
+		const { engine, dispose } = installVivariCodexEngine({
+			createWasmAppServer: () => server,
+			loadGuest,
+		});
+		try {
+			engine.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "w-retry",
+					messages: [{ role: "user", content: "hi" }],
+				}),
+			);
+			await flush();
+			const run = executor();
+			expect(run).toBeTypeOf("function");
+			await expect(run!('{"source":"console.log(1)"}')).rejects.toThrow(
+				/transient guest load failure/,
+			);
+			expect(loadGuest).toHaveBeenCalledTimes(1);
+			await expect(run!('{"source":"console.log(2)"}')).resolves.toContain(
+				'"output":"ok"',
+			);
+			expect(loadGuest).toHaveBeenCalledTimes(2);
+			expect(guest.writes).toHaveLength(1);
+		} finally {
+			dispose();
+			clearAuth();
+		}
+	});
+
 	it("dispose clears the bridge and unbinds the auth lifecycle", async () => {
 		clearAuth();
 		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "login-key-1234567890");
