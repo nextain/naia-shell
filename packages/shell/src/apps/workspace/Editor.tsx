@@ -44,6 +44,7 @@ import {
 import { isNarrowPortraitScreen } from "../../lib/web-runtime/web-assets";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { AUTOSAVE_DEBOUNCE_MS } from "./constants";
+import { printMarkdownElement } from "./print-markdown";
 import {
 	isWorkspaceMediaFile,
 	resolveWorkspaceViewer,
@@ -945,6 +946,21 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 					className="workspace-editor__view-btn workspace-editor__print-btn"
 					data-usage-event="editor.set-view-mode-9.click"
 					onClick={() => {
+						const printCurrentDocument = () => {
+							if (isMd) {
+								const previewEl =
+									wrapperRef.current?.querySelector<HTMLElement>(
+										".workspace-editor__preview",
+									) ?? null;
+								if (
+									previewEl &&
+									printMarkdownElement(previewEl, { title: shortName })
+								) {
+									return;
+								}
+							}
+							window.print();
+						};
 						if (isMd && viewMode !== "preview") {
 							const prev = viewMode;
 							setViewMode("preview");
@@ -953,12 +969,12 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 							// React flushes the preview content.
 							requestAnimationFrame(() => {
 								requestAnimationFrame(() => {
-									window.print();
+									printCurrentDocument();
 									setViewMode(prev);
 								});
 							});
 						} else {
-							window.print();
+							printCurrentDocument();
 						}
 					}}
 					title={t("g1b.editorPrint")}

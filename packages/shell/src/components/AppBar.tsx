@@ -148,6 +148,8 @@ export function AppBar({ onAddApp }: AppBarProps) {
 		() => applyAppBarOrder(rawModes, appOrder),
 		[rawModes, appOrder],
 	);
+	const leadingAxMode = modes[0]?.id === "ax-dashboard" ? modes[0] : null;
+	const trailingModes = leadingAxMode ? modes.slice(1) : modes;
 	const browserName = appRegistry.get("browser")?.name ?? t("appbar.browser");
 	const workspaceName = appRegistry.get("workspace")?.name ?? t("appbar.workspace");
 	const settingsName =
@@ -480,6 +482,68 @@ export function AppBar({ onAddApp }: AppBarProps) {
 		setUrlInputDialog(false);
 	}
 
+	const renderModeTab = (mode: (typeof modes)[number]) => {
+		const isRunning = isMiniAppRunning(
+			mode.id,
+			activeApp,
+			activatedApps,
+			closedApps,
+		);
+		return (
+			<div
+				key={mode.id}
+				className={`app-bar-tab-wrapper${dragOverAppId === mode.id ? " app-bar-tab-wrapper--drag-over" : ""}`}
+				data-app-id={mode.id}
+				draggable={true}
+				onDragStart={(e) => handleAppDragStart(e, mode.id)}
+				onDragOver={(e) => handleAppDragOver(e, mode.id)}
+				onDrop={(e) => handleAppDrop(e, mode.id)}
+				onDragEnd={handleAppDragEnd}
+			>
+				<button
+					type="button"
+					className={`app-bar-tab${activeApp === mode.id ? " app-bar-tab--active" : ""}${isRunning ? " app-bar-tab--running" : ""}`}
+					data-app-id={mode.id}
+					title={mode.names?.[locale] ?? mode.name}
+					data-usage-event="app-bar.set-active-app-6.click"
+					onClick={() =>
+						setActiveApp(activeApp === mode.id ? null : mode.id)
+					}
+					onKeyDown={(e) => handleAppKeyDown(e, mode.id)}
+				>
+					{mode.iconSvg ? (
+						<img
+							className="app-bar-tab-icon app-bar-tab-icon--svg"
+							alt=""
+							draggable={false}
+							src={`data:image/svg+xml,${encodeURIComponent(mode.iconSvg)}`}
+						/>
+					) : mode.icon ? (
+						<span className="app-bar-tab-icon">{mode.icon}</span>
+					) : null}
+					{isRunning && (
+						<span
+							className="app-bar-tab__running-dot"
+							aria-hidden="true"
+						/>
+					)}
+				</button>
+				{editMode && !mode.builtIn && (
+					<button
+						type="button"
+						className="app-bar-tab-remove app-bar-tab-remove--shortcut"
+						title={t("hardkoG1a.appBar.deleteMode", {
+							name: mode.names?.[locale] ?? mode.name,
+						})}
+						onClick={(e) => handleRemoveApp(e, mode.id)}
+					>
+						✕
+					</button>
+				)}
+			</div>
+		);
+	};
+
 	return (
 		<div className="app-bar">
 			{removeError && (
@@ -511,128 +575,74 @@ export function AppBar({ onAddApp }: AppBarProps) {
 						<span className="app-bar-tab-icon">🌐</span>
 					</button>
 				)}
-				<button
-					type="button"
-					className={`app-bar-tab${activeApp === "workspace" ? " app-bar-tab--active" : ""}`}
-					data-app-id="workspace"
-					title={workspaceName}
-					aria-label={workspaceName}
-					data-usage-event="app-bar.set-active-app-4.click"
-					onClick={() =>
-						setActiveApp(
-							isWeb && activeApp === "workspace" ? null : "workspace",
-						)
-					}
-				>
-					<span className="app-bar-tab-icon">📁</span>
-				</button>
-				{/* External utility, not a switchable/removable app-registry entry. */}
-				{(!paymentLinksHidden || isKioskDemo()) && (
-					<>
-						<button
-							type="button"
-							className="app-bar-tab app-bar-tab--utility"
-							aria-label={t("appbar.appStore")}
-							title={t("appbar.appStore")}
-							data-usage-event="app-bar.open-app-store-5.click"
-							onClick={() => {
-								if (isKioskDemo()) {
-									setKioskStoreNotice(true);
-									return;
-								}
-								void openAppStore();
-							}}
-						>
-							<span className="app-bar-tab-icon app-bar-tab-icon--svg">
-								<AppStoreIcon />
-							</span>
-						</button>
-{isKioskDemo() &&
-						kioskStoreNotice &&
-						createPortal(
-							<div
-								className="app-bar-url-dialog-overlay"
-								role="dialog"
-								aria-modal="true"
-								aria-label={t("appbar.appStore")}
-								onClick={() => setKioskStoreNotice(false)}
-							>
-								<div
-									className="app-bar-url-dialog"
-									role="document"
-									onClick={(e) => e.stopPropagation()}
-								>
-									<p>{t("hardkoG1a.appBar.webStoreNotice")}</p>
-									<button type="button" onClick={() => setKioskStoreNotice(false)}>
-										{t("hardkoG1a.close")}
-									</button>
-								</div>
-							</div>,
-							document.body,
-						)}
-					</>
-				)}
-				{modes.map((mode) => {
-					const isRunning = isMiniAppRunning(
-						mode.id,
-						activeApp,
-						activatedApps,
-						closedApps,
-					);
-					return (
-						<div
-							key={mode.id}
-							className={`app-bar-tab-wrapper${dragOverAppId === mode.id ? " app-bar-tab-wrapper--drag-over" : ""}`}
-							data-app-id={mode.id}
-							draggable={true}
-							onDragStart={(e) => handleAppDragStart(e, mode.id)}
-							onDragOver={(e) => handleAppDragOver(e, mode.id)}
-							onDrop={(e) => handleAppDrop(e, mode.id)}
-							onDragEnd={handleAppDragEnd}
-						>
-							<button
-								type="button"
-								className={`app-bar-tab${activeApp === mode.id ? " app-bar-tab--active" : ""}${isRunning ? " app-bar-tab--running" : ""}`}
-								data-app-id={mode.id}
-								title={mode.names?.[locale] ?? mode.name}
-								data-usage-event="app-bar.set-active-app-6.click"
-								onClick={() =>
-									setActiveApp(activeApp === mode.id ? null : mode.id)
-								}
-								onKeyDown={(e) => handleAppKeyDown(e, mode.id)}
-							>
-								{mode.iconSvg ? (
-									<img
-										className="app-bar-tab-icon app-bar-tab-icon--svg"
-										alt=""
-										draggable={false}
-										src={`data:image/svg+xml,${encodeURIComponent(mode.iconSvg)}`}
-									/>
-								) : mode.icon ? (
-									<span className="app-bar-tab-icon">{mode.icon}</span>
-								) : null}
-								{isRunning && (
-									<span
-										className="app-bar-tab__running-dot"
-										aria-hidden="true"
-									/>
-								)}
-							</button>
-							{editMode && !mode.builtIn && (
+				{[
+					...(leadingAxMode ? [renderModeTab(leadingAxMode)] : []),
+					<button
+						key="__workspace__"
+						type="button"
+						className={`app-bar-tab${activeApp === "workspace" ? " app-bar-tab--active" : ""}`}
+						data-app-id="workspace"
+						title={workspaceName}
+						aria-label={workspaceName}
+						data-usage-event="app-bar.set-active-app-4.click"
+						onClick={() =>
+							setActiveApp(
+								isWeb && activeApp === "workspace" ? null : "workspace",
+							)
+						}
+					>
+						<span className="app-bar-tab-icon">📁</span>
+					</button>,
+					/* External utility, not a switchable/removable app-registry entry. */
+					...(!paymentLinksHidden || isKioskDemo()
+						? [
 								<button
+									key="__app-store__"
 									type="button"
-									className="app-bar-tab-remove app-bar-tab-remove--shortcut"
-									title={t("hardkoG1a.appBar.deleteMode", {
-										name: mode.names?.[locale] ?? mode.name,
-									})}
-									onClick={(e) => handleRemoveApp(e, mode.id)}
+									className="app-bar-tab app-bar-tab--utility"
+									aria-label={t("appbar.appStore")}
+									title={t("appbar.appStore")}
+									data-usage-event="app-bar.open-app-store-5.click"
+									onClick={() => {
+										if (isKioskDemo()) {
+											setKioskStoreNotice(true);
+											return;
+										}
+										void openAppStore();
+									}}
 								>
-									✕
+									<span className="app-bar-tab-icon app-bar-tab-icon--svg">
+										<AppStoreIcon />
+									</span>
+								</button>,
+							]
+						: []),
+					...trailingModes.map(renderModeTab),
+				]}
+				{(!paymentLinksHidden || isKioskDemo()) &&
+					isKioskDemo() &&
+					kioskStoreNotice &&
+					createPortal(
+						<div
+							className="app-bar-url-dialog-overlay"
+							role="dialog"
+							aria-modal="true"
+							aria-label={t("appbar.appStore")}
+							onClick={() => setKioskStoreNotice(false)}
+						>
+							<div
+								className="app-bar-url-dialog"
+								role="document"
+								onClick={(e) => e.stopPropagation()}
+							>
+								<p>{t("hardkoG1a.appBar.webStoreNotice")}</p>
+								<button type="button" onClick={() => setKioskStoreNotice(false)}>
+									{t("hardkoG1a.close")}
 								</button>
-							)}
-						</div>
-					);
-				})}
+							</div>
+						</div>,
+						document.body,
+					)}
 				{/* WO-03: Hide browser shortcuts, which are disabled in web mode. */}
 				{!isWeb &&
 					browserShortcuts.map((shortcut) => (

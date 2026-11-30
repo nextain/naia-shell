@@ -12258,6 +12258,100 @@ body.resizing-col * {
 	margin-left: 0;
 }
 
+/* Explorer / Workspace thin theme-matched scrollbars */
+.web-workspace,
+.web-workspace-tree,
+.web-workspace-viewer,
+.web-workspace-note,
+.workspace-app__tree-body,
+.workspace-editor__preview,
+.workspace-editor__codemirror .cm-scroller,
+.workspace-editor__csv-viewer,
+.workspace-editor__log-viewer,
+.workspace-editor__pdf-viewer,
+.workspace-editor__image-viewer,
+.herdr-workspace__files {
+	scrollbar-width: thin;
+	scrollbar-color: var(--workspace-scrollbar-thumb, color-mix(in srgb, var(--text-secondary, rgba(255, 255, 255, 0.55)) 32%, transparent)) transparent;
+}
+
+.web-workspace::-webkit-scrollbar,
+.web-workspace-tree::-webkit-scrollbar,
+.web-workspace-viewer::-webkit-scrollbar,
+.web-workspace-note::-webkit-scrollbar,
+.workspace-app__tree-body::-webkit-scrollbar,
+.workspace-editor__preview::-webkit-scrollbar,
+.workspace-editor__codemirror .cm-scroller::-webkit-scrollbar,
+.workspace-editor__csv-viewer::-webkit-scrollbar,
+.workspace-editor__log-viewer::-webkit-scrollbar,
+.workspace-editor__pdf-viewer::-webkit-scrollbar,
+.workspace-editor__image-viewer::-webkit-scrollbar,
+.herdr-workspace__files::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+
+.web-workspace::-webkit-scrollbar-track,
+.web-workspace-tree::-webkit-scrollbar-track,
+.web-workspace-viewer::-webkit-scrollbar-track,
+.web-workspace-note::-webkit-scrollbar-track,
+.workspace-app__tree-body::-webkit-scrollbar-track,
+.workspace-editor__preview::-webkit-scrollbar-track,
+.workspace-editor__codemirror .cm-scroller::-webkit-scrollbar-track,
+.workspace-editor__csv-viewer::-webkit-scrollbar-track,
+.workspace-editor__log-viewer::-webkit-scrollbar-track,
+.workspace-editor__pdf-viewer::-webkit-scrollbar-track,
+.workspace-editor__image-viewer::-webkit-scrollbar-track,
+.herdr-workspace__files::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+.web-workspace::-webkit-scrollbar-thumb,
+.web-workspace-tree::-webkit-scrollbar-thumb,
+.web-workspace-viewer::-webkit-scrollbar-thumb,
+.web-workspace-note::-webkit-scrollbar-thumb,
+.workspace-app__tree-body::-webkit-scrollbar-thumb,
+.workspace-editor__preview::-webkit-scrollbar-thumb,
+.workspace-editor__codemirror .cm-scroller::-webkit-scrollbar-thumb,
+.workspace-editor__csv-viewer::-webkit-scrollbar-thumb,
+.workspace-editor__log-viewer::-webkit-scrollbar-thumb,
+.workspace-editor__pdf-viewer::-webkit-scrollbar-thumb,
+.workspace-editor__image-viewer::-webkit-scrollbar-thumb,
+.herdr-workspace__files::-webkit-scrollbar-thumb {
+	background: var(--workspace-scrollbar-thumb, color-mix(in srgb, var(--text-secondary, rgba(255, 255, 255, 0.55)) 32%, transparent));
+	border-radius: 999px;
+}
+
+.web-workspace::-webkit-scrollbar-thumb:hover,
+.web-workspace-tree::-webkit-scrollbar-thumb:hover,
+.web-workspace-viewer::-webkit-scrollbar-thumb:hover,
+.web-workspace-note::-webkit-scrollbar-thumb:hover,
+.workspace-app__tree-body::-webkit-scrollbar-thumb:hover,
+.workspace-editor__preview::-webkit-scrollbar-thumb:hover,
+.workspace-editor__codemirror .cm-scroller::-webkit-scrollbar-thumb:hover,
+.workspace-editor__csv-viewer::-webkit-scrollbar-thumb:hover,
+.workspace-editor__log-viewer::-webkit-scrollbar-thumb:hover,
+.workspace-editor__pdf-viewer::-webkit-scrollbar-thumb:hover,
+.workspace-editor__image-viewer::-webkit-scrollbar-thumb:hover,
+.herdr-workspace__files::-webkit-scrollbar-thumb:hover {
+	background: var(--workspace-scrollbar-thumb-hover, color-mix(in srgb, var(--text-secondary, rgba(255, 255, 255, 0.8)) 55%, transparent));
+}
+
+.web-workspace::-webkit-scrollbar-corner,
+.web-workspace-tree::-webkit-scrollbar-corner,
+.web-workspace-viewer::-webkit-scrollbar-corner,
+.web-workspace-note::-webkit-scrollbar-corner,
+.workspace-app__tree-body::-webkit-scrollbar-corner,
+.workspace-editor__preview::-webkit-scrollbar-corner,
+.workspace-editor__codemirror .cm-scroller::-webkit-scrollbar-corner,
+.workspace-editor__csv-viewer::-webkit-scrollbar-corner,
+.workspace-editor__log-viewer::-webkit-scrollbar-corner,
+.workspace-editor__pdf-viewer::-webkit-scrollbar-corner,
+.workspace-editor__image-viewer::-webkit-scrollbar-corner,
+.herdr-workspace__files::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
 @media print {
 	/* ── Reset viewport lock ─────────────────────────────────────────── */
 	html,
@@ -12267,6 +12361,7 @@ body.resizing-col * {
 		margin: 0 !important;
 		padding: 0 !important;
 		background: white !important;
+		background-image: none !important;
 	}
 
 	/* ── Hide all UI chrome ──────────────────────────────────────────── */
@@ -12286,6 +12381,9 @@ body.resizing-col * {
 	.workspace-app__row-resize-handle,
 	.workspace-app__tab-bar,
 	.workspace-app__term-zone,
+	.web-workspace-tree,
+	.web-workspace-resizer,
+	.web-workspace-viewer-bar,
 	.doc-tab-bar,
 	.workspace-editor__header,
 	.quick-open-overlay {
@@ -12313,6 +12411,8 @@ body.resizing-col * {
 	.workspace-app__doc-zone,
 	.workspace-app__doc-body,
 	.workspace-app__editor-slot,
+	.web-workspace,
+	.web-workspace-viewer,
 	.workspace-editor,
 	.workspace-editor__body--split {
 		position: static !important;
@@ -12325,6 +12425,8 @@ body.resizing-col * {
 		flex: none !important;
 		opacity: 1 !important;
 		pointer-events: auto !important;
+		background: white !important;
+		background-image: none !important;
 	}
 
 	.workspace-editor {
