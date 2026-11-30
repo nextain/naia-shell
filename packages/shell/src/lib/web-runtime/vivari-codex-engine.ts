@@ -148,6 +148,8 @@ export interface VivariCodexEngineDeps {
 	codeExecutor?: (requestJson: string) => Promise<string>;
 	/** Optional async builder for dynamic developer instructions before the first thread starts. */
 	buildInstructions?: () => Promise<string>;
+	/** Optional builder for persona base instructions; when output changes, starts a new thread. */
+	buildBaseInstructions?: () => Promise<string | null> | string | null;
 	/** Receives one public-only record per request, exactly once. */
 	onTurnRecord?: (record: VivariCodexTurnRecord) => void;
 }
@@ -215,6 +217,7 @@ export function createVivariCodexEngine(
 	let serverToken: string | null = null;
 	let sessionAccountId: string | null = null;
 	let threadId: string | null = null;
+	let threadBaseInstructions: string | null = null;
 	let expiryTimer: unknown = null;
 	let active: ActiveTurn | null = null;
 	let disposed = false;
@@ -385,6 +388,7 @@ export function createVivariCodexEngine(
 		serverToken = null;
 		sessionAccountId = null;
 		threadId = null;
+		threadBaseInstructions = null;
 		registerVivariCancelHandler(null);
 		if (code === "vivari_codex_guest_exited") {
 			setVivariSessionState({ status: "exited", activeRequestId: null });
@@ -566,6 +570,7 @@ export function createVivariCodexEngine(
 			const stale = server;
 			server = null;
 			threadId = null;
+			threadBaseInstructions = null;
 			if (expiryTimer !== null) clearTimer(expiryTimer);
 			expiryTimer = null;
 			try {
@@ -715,20 +720,43 @@ export function createVivariCodexEngine(
 		model?: string,
 	): Promise<void> {
 		try {
+			let nextBase: string | null = null;
+			if (deps.buildBaseInstructions) {
+				try {
+					const builtBase = await deps.buildBaseInstructions();
+					if (target !== server || active !== turn) return;
+					nextBase =
+						typeof builtBase === "string" && builtBase.trim().length > 0
+							? builtBase
+							: null;
+				} catch {
+					nextBase = threadBaseInstructions;
+				}
+				if (threadId && nextBase !== threadBaseInstructions) {
+					threadId = null;
+				}
+			}
 			if (!threadId) {
+				let developer: string | undefined;
 				if (deps.buildInstructions) {
 					try {
-						const developer = await deps.buildInstructions();
+						const builtDev = await deps.buildInstructions();
 						if (target !== server || active !== turn) return;
-						if (typeof developer === "string" && developer.trim().length > 0) {
-							target.setSessionOptions({
-								cwd: "/workspace",
-								instructions: { developer },
-							});
+						if (typeof builtDev === "string" && builtDev.trim().length > 0) {
+							developer = builtDev;
 						}
 					} catch {
 						// Keep default instructions if dynamic instruction build fails.
 					}
+				}
+				if (deps.buildBaseInstructions || developer) {
+					target.setSessionOptions({
+						cwd: "/workspace",
+						instructions: {
+							...(deps.buildBaseInstructions ? { base: nextBase } : {}),
+							...(developer ? { developer } : {}),
+						},
+					});
 				}
 				const started = await target.request({
 					method: "thread/start",
@@ -737,6 +765,7 @@ export function createVivariCodexEngine(
 				if (target !== server || active !== turn) return;
 				threadId = idFrom(started, "thread");
 				if (!threadId) throw new Error("thread/start returned no thread id");
+				threadBaseInstructions = nextBase;
 			}
 			turn.threadId = threadId;
 			const result = await target.request({

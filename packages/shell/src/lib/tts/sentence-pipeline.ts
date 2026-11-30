@@ -501,6 +501,81 @@ export function createSentenceTtsPipeline(
 			: (getBrowserSpeechPlanSource() ??
 				(isWebMode() || isKioskDemo() ? defaultWebBrowserSource : null));
 
+	// Strict single-audio-engine mutual exclusion between AudioQueue (cloud/DragonHD)
+	// and browser speechSynthesis: at most ONE engine may produce audio at any instant.
+	const activeQueueSeqs = new Set<number>();
+	let queueIdleWaiters: Array<() => void> = [];
+	let browserSpeechPromise: Promise<void> | null = null;
+	let resolveBrowserSpeech: (() => void) | null = null;
+
+	const notifyQueueIdle = () => {
+		if (activeQueueSeqs.size > 0 || queueIdleWaiters.length === 0) return;
+		const waiters = queueIdleWaiters;
+		queueIdleWaiters = [];
+		for (const resolve of waiters) resolve();
+	};
+
+	const markQueuePlaybackStarted = (seq: number) => {
+		activeQueueSeqs.add(seq);
+	};
+
+	const markQueuePlaybackFinished = (seq: number) => {
+		if (activeQueueSeqs.delete(seq)) {
+			notifyQueueIdle();
+		}
+	};
+
+	const beginBrowserSpeech = () => {
+		if (resolveBrowserSpeech) {
+			const prev = resolveBrowserSpeech;
+			resolveBrowserSpeech = null;
+			browserSpeechPromise = null;
+			prev();
+		}
+		browserSpeechPromise = new Promise<void>((resolve) => {
+			resolveBrowserSpeech = resolve;
+		});
+		const currentPromise = browserSpeechPromise;
+		return () => {
+			if (browserSpeechPromise === currentPromise) {
+				const finish = resolveBrowserSpeech;
+				resolveBrowserSpeech = null;
+				browserSpeechPromise = null;
+				finish?.();
+			}
+		};
+	};
+
+	const releaseAllAudioEngineGates = () => {
+		activeQueueSeqs.clear();
+		notifyQueueIdle();
+		if (resolveBrowserSpeech) {
+			const finish = resolveBrowserSpeech;
+			resolveBrowserSpeech = null;
+			browserSpeechPromise = null;
+			finish();
+		}
+	};
+
+	const waitForAudioEnginesIdle = async (epoch: number) => {
+		while (
+			epoch === speechEpoch &&
+			(activeQueueSeqs.size > 0 || browserSpeechPromise !== null)
+		) {
+			if (activeQueueSeqs.size > 0) {
+				await new Promise<void>((resolve) => queueIdleWaiters.push(resolve));
+			} else if (browserSpeechPromise) {
+				await browserSpeechPromise;
+			}
+		}
+	};
+
+	const waitForBrowserSpeechIdle = async (epoch: number) => {
+		while (epoch === speechEpoch && browserSpeechPromise !== null) {
+			await browserSpeechPromise;
+		}
+	};
+
 	function trackVrmAudio(
 		text: string,
 		lang: string,
@@ -1165,8 +1240,10 @@ export function createSentenceTtsPipeline(
 				prepared.renderer === renderer ? prepared.prepared : null,
 				prefetchId,
 			);
+			const prefetchEpoch = speechEpoch;
 			queue.enqueueOrdered(seq, prepared.audioBase64, {
 				onPlaybackStart: (playback) => {
+					markQueuePlaybackStarted(seq);
 					trackVrmAudio(clean, getLocale(), playback);
 					revealText();
 					deps.onPlaybackStart?.();
@@ -1178,13 +1255,26 @@ export function createSentenceTtsPipeline(
 					}
 				},
 				onPlaybackUnavailable: () => {
+					markQueuePlaybackFinished(seq);
 					revealText();
 					markSpeechSequenceStarted(seq);
 					settleSentence("unavailable");
 				},
-				onPlaybackFailure: () => settleSentence("failed"),
-				onPlaybackEnd: () => settleSentence("played"),
-				beforePlayback: alignedPlan?.beforePlayback,
+				onPlaybackFailure: () => {
+					markQueuePlaybackFinished(seq);
+					settleSentence("failed");
+				},
+				onPlaybackEnd: () => {
+					markQueuePlaybackFinished(seq);
+					settleSentence("played");
+				},
+				beforePlayback: async () => {
+					await waitForBrowserSpeechIdle(prefetchEpoch);
+					if (alignedPlan?.beforePlayback) {
+						return alignedPlan.beforePlayback();
+					}
+					return undefined;
+				},
 			});
 		});
 	}
@@ -1236,9 +1326,13 @@ export function createSentenceTtsPipeline(
 			Promise.resolve()
 				.then(() => options.beforePlayback?.({ speechPlanReady }))
 				.catch(() => undefined);
+		const gateEpoch = speechEpoch;
 		const playbackGate = (planGate?: () => Promise<unknown>) => {
-			if (!options.beforePlayback) return planGate;
-			return () => {
+			return async () => {
+				await waitForBrowserSpeechIdle(gateEpoch);
+				if (!options.beforePlayback) {
+					return planGate ? planGate() : undefined;
+				}
 				const speechPlanReady = planGate
 					? planGate().then(Boolean, () => false)
 					: Promise.resolve(false);
@@ -1434,7 +1528,9 @@ export function createSentenceTtsPipeline(
 						);
 					}
 				};
+				const endBrowserSpeech = beginBrowserSpeech();
 				utter.onend = () => {
+					endBrowserSpeech();
 					if (!isCurrentBrowserTurn()) return;
 					if (session)
 						revise(session.end(Math.round(elapsedSeconds() * 1_000_000)));
@@ -1446,6 +1542,7 @@ export function createSentenceTtsPipeline(
 					(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
 				};
 				utter.onerror = () => {
+					endBrowserSpeech();
 					if (!isCurrentBrowserTurn()) return;
 					activeRequests.delete(reqId);
 					deps.onPlaybackFailure?.();
@@ -1456,8 +1553,19 @@ export function createSentenceTtsPipeline(
 					(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
 				};
 				try {
+					if (
+						window.speechSynthesis.speaking ||
+						window.speechSynthesis.pending
+					) {
+						try {
+							window.speechSynthesis.cancel();
+						} catch {
+							// best-effort cancel of stale utterance
+						}
+					}
 					window.speechSynthesis.speak(utter);
 				} catch (error) {
+					endBrowserSpeech();
 					activeRequests.delete(reqId);
 					revealText();
 					settleSentence("failed");
@@ -1482,7 +1590,11 @@ export function createSentenceTtsPipeline(
 		// Browser speech honours the caller hold too; a browser-timed plan cuts
 		// a running gesture, so the hold is told a plan will play.
 		const speakViaBrowserAfterHold = () => {
-			if (!options.beforePlayback) {
+			const needsWait =
+				Boolean(options.beforePlayback) ||
+				activeQueueSeqs.size > 0 ||
+				browserSpeechPromise !== null;
+			if (!needsWait) {
 				speakViaBrowser();
 				return;
 			}
@@ -1492,10 +1604,15 @@ export function createSentenceTtsPipeline(
 					browserSource() &&
 					(deps.getRenderer() ?? cascadeAvatar)?.playSpeechTiming,
 			);
-			void holdPlayback(Promise.resolve(planned)).then(() => {
-				if (epoch !== speechEpoch || !activeRequests.has(reqId)) return;
-				speakViaBrowser();
-			});
+			const hold = options.beforePlayback
+				? holdPlayback(Promise.resolve(planned))
+				: Promise.resolve();
+			void hold
+				.then(() => waitForAudioEnginesIdle(epoch))
+				.then(() => {
+					if (epoch !== speechEpoch || !activeRequests.has(reqId)) return;
+					speakViaBrowser();
+				});
 		};
 
 		// Client-side providers (e.g. "browser") don't go to the backend.
@@ -1547,6 +1664,7 @@ export function createSentenceTtsPipeline(
 					);
 			streamQueue.enqueueOrderedStream(seq, pcmStream, {
 				onPlaybackStart: (playback) => {
+					markQueuePlaybackStarted(seq);
 					trackVrmAudio(
 						clean,
 						speechLang,
@@ -1562,16 +1680,21 @@ export function createSentenceTtsPipeline(
 					}
 				},
 				onPlaybackUnavailable: () => {
+					markQueuePlaybackFinished(seq);
 					revealText();
 					markSpeechSequenceStarted(seq);
 					deps.onPlaybackFailure?.();
 					settleSentence("unavailable");
 				},
 				onPlaybackFailure: () => {
+					markQueuePlaybackFinished(seq);
 					deps.onPlaybackFailure?.();
 					settleSentence("failed");
 				},
-				onPlaybackEnd: () => settleSentence("played"),
+				onPlaybackEnd: () => {
+					markQueuePlaybackFinished(seq);
+					settleSentence("played");
+				},
 			});
 		}
 		const synthesize = () => {
@@ -1723,6 +1846,7 @@ export function createSentenceTtsPipeline(
 							);
 					queue.enqueueOrdered(seq, audioBase64, {
 						onPlaybackStart: (playback) => {
+							markQueuePlaybackStarted(seq);
 							trackVrmAudio(
 								clean,
 								speechLang,
@@ -1738,16 +1862,21 @@ export function createSentenceTtsPipeline(
 							}
 						},
 						onPlaybackUnavailable: () => {
+							markQueuePlaybackFinished(seq);
 							revealText();
 							markSpeechSequenceStarted(seq);
 							deps.onPlaybackFailure?.();
 							settleSentence("unavailable");
 						},
 						onPlaybackFailure: () => {
+							markQueuePlaybackFinished(seq);
 							deps.onPlaybackFailure?.();
 							settleSentence("failed");
 						},
-						onPlaybackEnd: () => settleSentence("played"),
+						onPlaybackEnd: () => {
+							markQueuePlaybackFinished(seq);
+							settleSentence("played");
+						},
 						beforePlayback: playbackGate(alignedPlan?.beforePlayback),
 					});
 				}
@@ -1835,6 +1964,7 @@ export function createSentenceTtsPipeline(
 		for (const settle of [...activeSentenceSettlements]) settle("cancelled");
 		alignedStageCandidates.clear();
 		lastStartedSpeechSeq = null;
+		releaseAllAudioEngineGates();
 	}
 
 	function interrupt(options: { preservePrefetchId?: string } = {}): void {

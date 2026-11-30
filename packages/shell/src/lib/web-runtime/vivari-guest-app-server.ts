@@ -81,6 +81,7 @@ export function createVivariGuestAppServer(
 		},
 	});
 	let closed = false;
+	let sessionBaseInstructions: string | null = null;
 	let sessionDeveloperInstructions: string | null = null;
 	let nextId = 0;
 	let booted: Promise<void> | null = null;
@@ -284,6 +285,9 @@ export function createVivariGuestAppServer(
 				req.method === "thread/start"
 					? {
 							cwd: "/workspace",
+							...(sessionBaseInstructions
+								? { baseInstructions: sessionBaseInstructions }
+								: {}),
 							developerInstructions:
 								sessionDeveloperInstructions ?? defaultDeveloperInstructions,
 							...(req.params ?? {}),
@@ -305,9 +309,19 @@ export function createVivariGuestAppServer(
 			handler = next;
 		},
 		setSessionOptions(options) {
-			const developer = (
-				options as { instructions?: { developer?: unknown } } | null
-			)?.instructions?.developer;
+			const instructions = (
+				options as {
+					instructions?: { base?: unknown; developer?: unknown };
+				} | null
+			)?.instructions;
+			if (instructions && "base" in instructions) {
+				sessionBaseInstructions =
+					typeof instructions.base === "string" &&
+					instructions.base.trim().length > 0
+						? instructions.base
+						: null;
+			}
+			const developer = instructions?.developer;
 			if (typeof developer === "string" && developer.trim().length > 0) {
 				sessionDeveloperInstructions = developer;
 			}

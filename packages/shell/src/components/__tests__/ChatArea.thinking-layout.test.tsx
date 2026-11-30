@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useChatStore } from "../../stores/chatStore";
+import { saveConfig } from "../../lib/config";
+import { useChatStore } from "../../stores/chat";
 
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn().mockResolvedValue(null),
@@ -23,6 +24,15 @@ import { ChatArea } from "../ChatArea";
 
 describe("ChatArea thinking outputStage layout (no empty cursor bubble)", () => {
 	beforeEach(() => {
+		localStorage.clear();
+		saveConfig({
+			provider: "naia",
+			model: "naia-default",
+			apiKey: "",
+			naiaKey: "test-key",
+			ttsEnabled: true,
+			locale: "ko",
+		});
 		Element.prototype.scrollIntoView = vi.fn();
 		useChatStore.setState({
 			messages: [],

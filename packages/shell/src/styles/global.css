@@ -2551,6 +2551,10 @@ body.resizing-row {
 }
 
 .chat-output-stage {
+	position: sticky;
+	bottom: 8px;
+	z-index: 2;
+	flex-shrink: 0;
 	display: inline-flex;
 	align-items: center;
 	align-self: flex-start;

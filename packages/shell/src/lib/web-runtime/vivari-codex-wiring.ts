@@ -1,4 +1,5 @@
-import { loadConfig } from "../config";
+import { type AppConfig, loadConfig } from "../config";
+import { buildSystemPrompt } from "../persona";
 import { emitWebEvent } from "./event-bus";
 import { buildVivariCodexDeveloperInstructions } from "./vivari-adk-skills";
 import {
@@ -67,6 +68,31 @@ export function clearVivariCodexTurnRecordsForTests(): void {
 	vivariCodexTurnRecords.length = 0;
 }
 
+export function buildVivariCodexBaseInstructions(
+	config?: Partial<AppConfig> | null,
+): string | null {
+	const cfg = config === undefined ? loadConfig() : config;
+	if (!cfg || cfg.personaDisabled === true) return null;
+	const agentName = cfg.agentName?.trim() || "나이아";
+	const systemPrompt = buildSystemPrompt(
+		cfg.persona,
+		{
+			agentName,
+			userName: cfg.userName?.trim() || undefined,
+			honorific: cfg.honorific?.trim() || undefined,
+			speechStyle: cfg.speechStyle?.trim() || undefined,
+			locale: cfg.locale?.trim() || undefined,
+		},
+		false,
+	);
+	const identityGuard = [
+		`You are ${agentName}, the user's personal AI assistant.`,
+		`Always respond in character as ${agentName}.`,
+		"Never introduce or identify yourself as Codex, OpenAI Codex, or a generic coding agent.",
+	].join(" ");
+	return `${identityGuard}\n\n${systemPrompt}`.trim();
+}
+
 export function installVivariCodexEngine(
 	assets: VivariCodexAssets,
 	target: Parameters<typeof bindVivariCodexAuthLifecycle>[1] = window,
@@ -81,6 +107,7 @@ export function installVivariCodexEngine(
 		createAppServer: createWasmAppServer,
 		getSession: getWebLoginSession,
 		emit: (event, payload) => emitWebEvent(event, payload),
+		buildBaseInstructions: () => buildVivariCodexBaseInstructions(),
 		buildInstructions: () => buildVivariCodexDeveloperInstructions(),
 		onTurnRecord: recordVivariCodexTurn,
 		codeExecutor: async (requestJson) => {

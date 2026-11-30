@@ -1261,7 +1261,7 @@ export function ChatArea({
 
 	useEffect(() => {
 		messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
-	}, [messages, streamingContent]);
+	}, [messages, streamingContent, outputStage]);
 
 	function isChatRequestActive(): boolean {
 		return (
@@ -6314,37 +6314,40 @@ export function ChatArea({
 					)}
 
 					{/* Streaming content */}
-					{isStreaming && (
-						<div className="chat-message assistant streaming">
-							{streamingThinking && (
-								<details className="thinking-inline">
-									<summary className="thinking-inline-summary">
-										<span className="thinking-inline-label">
-											💭 {t("chat.thinking") || "Thinking..."}
-										</span>
-										<span className="thinking-inline-preview thinking-inline-preview-live">
-											<span>{streamingThinking.trim()}</span>
-										</span>
-									</summary>
-									<div className="thinking-inline-content">
-										{streamingThinking}
-									</div>
-								</details>
-							)}
-							{streamingToolCalls.map((tc) => (
-								<DeferredToolActivity key={tc.toolCallId} tool={tc} />
-							))}
-							<div className="message-content">
+					{isStreaming &&
+						(Boolean(streamingContent) ||
+							Boolean(streamingThinking) ||
+							streamingToolCalls.length > 0) && (
+							<div className="chat-message assistant streaming">
+								{streamingThinking && (
+									<details className="thinking-inline">
+										<summary className="thinking-inline-summary">
+											<span className="thinking-inline-label">
+												💭 {t("chat.thinking") || "Thinking..."}
+											</span>
+											<span className="thinking-inline-preview thinking-inline-preview-live">
+												<span>{streamingThinking.trim()}</span>
+											</span>
+										</summary>
+										<div className="thinking-inline-content">
+											{streamingThinking}
+										</div>
+									</details>
+								)}
+								{streamingToolCalls.map((tc) => (
+									<DeferredToolActivity key={tc.toolCallId} tool={tc} />
+								))}
 								{streamingContent ? (
-									// #571 — 스트리밍 본문도 TTS 큐를 기다리지 않는다.
-									<DeferredChatMarkdown>
-										{extractExpression(streamingContent).cleanText}
-									</DeferredChatMarkdown>
+									<div className="message-content">
+										{/* #571 — 스트리밍 본문도 TTS 큐를 기다리지 않는다. */}
+										<DeferredChatMarkdown>
+											{extractExpression(streamingContent).cleanText}
+										</DeferredChatMarkdown>
+										<span className="cursor-blink">▌</span>
+									</div>
 								) : null}
-								<span className="cursor-blink">▌</span>
 							</div>
-						</div>
-					)}
+						)}
 
 					{outputStage && (
 						<output
