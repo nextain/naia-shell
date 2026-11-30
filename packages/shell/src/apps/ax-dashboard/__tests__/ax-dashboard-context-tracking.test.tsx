@@ -9,11 +9,19 @@ import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/we
 import type { AxDashboardAdapter } from "@naia-adk/dashboard/embed";
 
 let capturedAdapter: AxDashboardAdapter | null = null;
+let capturedInitialTabs: string[] = [];
 
 vi.mock("@naia-adk/dashboard/embed", () => ({
-	AxDashboardEmbed: ({ adapter }: { adapter: AxDashboardAdapter }) => {
+	AxDashboardEmbed: ({
+		adapter,
+		initialTab,
+	}: {
+		adapter: AxDashboardAdapter;
+		initialTab?: string;
+	}) => {
 		capturedAdapter = adapter;
-		return <div data-testid="mock-ax-embed" />;
+		capturedInitialTabs.push(initialTab ?? "docs");
+		return <div data-testid="mock-ax-embed" data-initial-tab={initialTab ?? "docs"} />;
 	},
 }));
 
@@ -35,6 +43,7 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 	beforeEach(async () => {
 		vi.stubGlobal("BroadcastChannel", undefined);
 		capturedAdapter = null;
+		capturedInitialTabs = [];
 		fs = createMemoryWebFs();
 		setWebFsForTests(fs);
 		await writeAxDoc("work/docs/welcome.md", "# Welcome", fs);
@@ -71,9 +80,21 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 			data: { activeTab: "docs", activeDocPath: "work/docs/plan.md" },
 		});
 
-		// Switch to work tab -> updates activeTab and clears activeDocPath
+		// Lazy work.loadLedger() from docs side-panel must NOT overwrite activeTab or clear activeDocPath
 		await act(async () => {
 			await capturedAdapter!.work.loadLedger();
+			await capturedAdapter!.schedule.loadSchedule();
+			await capturedAdapter!.decisions.loadDecisions();
+		});
+		const afterLazyFetches = bridge.contexts[bridge.contexts.length - 1];
+		expect(afterLazyFetches).toEqual({
+			type: "ax-dashboard",
+			data: { activeTab: "docs", activeDocPath: "work/docs/plan.md" },
+		});
+
+		// Explicit tab switch via onActiveDocChange updates activeTab and clears activeDocPath
+		await act(async () => {
+			capturedAdapter!.onActiveDocChange?.({ tab: "work", docPath: null });
 		});
 		const afterSwitch = bridge.contexts[bridge.contexts.length - 1];
 		expect(afterSwitch).toEqual({
@@ -81,5 +102,30 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 			data: { activeTab: "work" },
 		});
 		expect(afterSwitch?.data.activeDocPath).toBeUndefined();
+	});
+
+	it("keeps initialTab stable within the same rev even after lazy loadLedger or tab change re-render", async () => {
+		const bridge = new SpyBridge();
+		const { rerender } = render(<AxDashboardApp naia={bridge} />);
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(capturedAdapter).not.toBeNull();
+
+		// Trigger lazy work.loadLedger() while on docs tab, then re-render within same rev
+		capturedInitialTabs = [];
+		await act(async () => {
+			await capturedAdapter!.work.loadLedger();
+		});
+		rerender(<AxDashboardApp naia={bridge} />);
+		expect(capturedInitialTabs).toEqual(["docs"]);
+
+		// Even after explicit onActiveDocChange switches to work, initialTab stays pinned to the current rev snapshot
+		capturedInitialTabs = [];
+		await act(async () => {
+			capturedAdapter!.onActiveDocChange?.({ tab: "work", docPath: null });
+		});
+		rerender(<AxDashboardApp naia={bridge} />);
+		expect(capturedInitialTabs).toEqual(["docs"]);
 	});
 });

@@ -249,4 +249,34 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
 		await waitFor(() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument());
 	});
+
+	it("keeps docs tab and side panel stable without oscillating to work tab after openDoc triggers lazy loadLedger", async () => {
+		await writeAxDoc("work/docs/plan.md", "# 추진 계획\n\n핵심 내용입니다.", fs);
+		const bridge = new SpyBridge();
+		const { rerender } = render(<AxDashboardApp naia={bridge} />);
+		await waitFor(() =>
+			expect(screen.getByTestId("embed-doc-work/docs/plan.md")).toBeInTheDocument(),
+		);
+
+		fireEvent.click(screen.getByTestId("embed-doc-work/docs/plan.md"));
+		await waitFor(() =>
+			expect(screen.getByText("핵심 내용입니다.")).toBeInTheDocument(),
+		);
+
+		// Simulate host re-render within the same rev (previously flipped initialTab to "work" and reset controller)
+		rerender(<AxDashboardApp naia={bridge} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("embed-tab-docs")).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByTestId("embed-tab-work")).toHaveAttribute("aria-selected", "false");
+			expect(screen.getByText("핵심 내용입니다.")).toBeInTheDocument();
+		});
+		expect(screen.queryByTestId("work-ledger-board")).toBeNull();
+		expect(screen.queryByText("불러오는 중...")).toBeNull();
+		// Right side panel (작업 카드 / 메모) stays accessible alongside the open doc
+		expect(screen.getAllByText(/작업 카드/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/메모/).length).toBeGreaterThan(0);
+		const latestCtx = bridge.contexts[bridge.contexts.length - 1];
+		expect(latestCtx?.data.activeTab).toBe("docs");
+		expect(latestCtx?.data.activeDocPath).toBe("work/docs/plan.md");
+	});
 });

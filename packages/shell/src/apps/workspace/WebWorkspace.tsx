@@ -71,7 +71,49 @@ type EntriesDirectory = FileSystemDirectoryHandle & {
 
 export const WEB_WORKSPACE_OPEN_FILE_EVENT = "naia-web-workspace-open-file";
 export const NAIA_INSERT_CHAT_PATH_EVENT = "naia:insert-chat-path";
+export const WEB_WORKSPACE_SIDEBAR_WIDTH_KEY = "naia-web-workspace-sidebar-width";
+const WEB_WORKSPACE_SIDEBAR_MIN_WIDTH = 140;
+const WEB_WORKSPACE_SIDEBAR_MAX_WIDTH = 640;
 let pendingOpenFilePath: string | null = null;
+
+export function clampWorkspaceSidebarWidth(
+	width: number,
+	maxWidth: number = WEB_WORKSPACE_SIDEBAR_MAX_WIDTH,
+): number {
+	const upper = Math.max(
+		WEB_WORKSPACE_SIDEBAR_MIN_WIDTH,
+		Math.min(WEB_WORKSPACE_SIDEBAR_MAX_WIDTH, maxWidth),
+	);
+	return Math.min(
+		upper,
+		Math.max(WEB_WORKSPACE_SIDEBAR_MIN_WIDTH, Math.round(width)),
+	);
+}
+
+function readStoredWorkspaceSidebarWidth(fallback: number): number {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return fallback;
+		const raw = window.localStorage.getItem(WEB_WORKSPACE_SIDEBAR_WIDTH_KEY);
+		if (raw == null || raw.trim() === "") return fallback;
+		const parsed = Number(raw);
+		if (!Number.isFinite(parsed)) return fallback;
+		return clampWorkspaceSidebarWidth(parsed);
+	} catch {
+		return fallback;
+	}
+}
+
+function writeStoredWorkspaceSidebarWidth(width: number): void {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return;
+		window.localStorage.setItem(
+			WEB_WORKSPACE_SIDEBAR_WIDTH_KEY,
+			String(clampWorkspaceSidebarWidth(width)),
+		);
+	} catch {
+		// Ignore storage access/quota errors in restricted or test environments.
+	}
+}
 
 export function toWebWorkspaceRelPath(rawPath: string): string {
 	const trimmed = rawPath.trim().replace(/^\/+/, "");
@@ -499,7 +541,9 @@ export default function WebWorkspace() {
 	const isOfficeDoc = Boolean(file) && isWebOfficeDocument(file);
 	const editable =
 		Boolean(file) && !isOfficeDoc && isKioskEditableWebAdkPath(file);
-	const [treeWidth, setTreeWidth] = useState(() => (isKioskDemo() ? 236 : 180));
+	const [treeWidth, setTreeWidth] = useState(() =>
+		readStoredWorkspaceSidebarWidth(isKioskDemo() ? 236 : 180),
+	);
 	const workspaceRef = useRef<HTMLDivElement>(null);
 	const importInput = useRef<HTMLInputElement>(null);
 	const pickedTarget = useRef<WebWorkspaceImportTarget | null>(null);
@@ -655,14 +699,20 @@ export default function WebWorkspace() {
 		const container = workspaceRef.current;
 		if (!container) return;
 		const rect = container.getBoundingClientRect();
+		let latestWidth: number | null = null;
 		const onMove = (moveEvent: MouseEvent) => {
 			const nextWidth = Math.round(moveEvent.clientX - rect.left);
 			const maxWidth = Math.max(180, Math.floor(rect.width * 0.45));
-			setTreeWidth(Math.min(maxWidth, Math.max(140, nextWidth)));
+			const clamped = clampWorkspaceSidebarWidth(nextWidth, maxWidth);
+			latestWidth = clamped;
+			setTreeWidth(clamped);
 		};
 		const onUp = () => {
 			window.removeEventListener("mousemove", onMove);
 			window.removeEventListener("mouseup", onUp);
+			if (latestWidth !== null) {
+				writeStoredWorkspaceSidebarWidth(latestWidth);
+			}
 		};
 		window.addEventListener("mousemove", onMove);
 		window.addEventListener("mouseup", onUp);

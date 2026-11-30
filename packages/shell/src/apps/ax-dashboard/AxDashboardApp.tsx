@@ -186,21 +186,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 				/>
 			),
 		});
-		const track =
-			<A extends unknown[], R>(tab: EmbedTabId, fn: (...a: A) => R) =>
-			(...a: A): R => {
-				const tabChanged = tabRef.current !== tab;
-				tabRef.current = tab;
-				if (tab !== "docs") {
-					activeDocPathRef.current = null;
-				}
-				if (tabChanged) {
-					pushDashboardContext();
-				}
-				return fn(...a);
-			};
 		const listTreeWithDefault = async () => {
-			tabRef.current = "docs";
 			const tree = await base.docs.listTree();
 			if (!hasAutoOpenedDefaultDocRef.current) {
 				const defaultPath = findDefaultOpenDocPath(tree);
@@ -214,10 +200,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			...base,
 			docs: {
 				...base.docs,
-				listTree: track("docs", listTreeWithDefault),
+				listTree: listTreeWithDefault,
 				readDoc: async (path: string) => {
 					const content = await base.docs.readDoc(path);
-					tabRef.current = "docs";
 					activeDocPathRef.current = path;
 					pushDashboardContext();
 					return content;
@@ -226,16 +211,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 					? {
 							writeDoc: async (path: string, content: string) => {
 								await base.docs.writeDoc!(path, content);
-								tabRef.current = "docs";
 								activeDocPathRef.current = path;
 								pushDashboardContext();
 							},
 						}
 					: {}),
 			},
-			work: { loadLedger: track("work", base.work.loadLedger) },
-			schedule: { ...base.schedule, loadSchedule: track("schedule", base.schedule.loadSchedule) },
-			decisions: { ...base.decisions, loadDecisions: track("decisions", base.decisions.loadDecisions) },
 			onActiveDocChange({ tab, docPath }) {
 				tabRef.current = tab;
 				activeDocPathRef.current = docPath;
@@ -243,6 +224,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			},
 		};
 	}, [naia, pushDashboardContext, rev]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: pin initialTab per rev so re-renders never recreate the embed controller
+	const initialTab = useMemo<EmbedTabId>(() => tabRef.current, [rev]);
 
 	return (
 		<div
@@ -252,7 +236,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			style={{ position: "relative", height: "100%", overflow: "auto" }}
 		>
 			<div className="p-3">
-				<AxDashboardEmbed key={rev} adapter={adapter} locale="ko" initialTab={tabRef.current} />
+				<AxDashboardEmbed key={rev} adapter={adapter} locale="ko" initialTab={initialTab} />
 			</div>
 			{preview.open && (
 				<AxVibeHost
