@@ -919,4 +919,164 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		expect(requested.some((path) => path.includes("viseme-aiueo"))).toBe(false);
 		useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
 	});
+
+	it("supports primary-pointer grab-and-drag panning, updates cursor/data attributes, and persists nvaPan", async () => {
+		setWebAssetsModeForTests(true);
+		mockWebAvatarAssets();
+		const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-loaded",
+				"true",
+			),
+		);
+		const area = container.querySelector("[data-video-avatar]") as HTMLElement;
+		const canvas = container.querySelector(
+			"[data-video-avatar-prebaked]",
+		) as HTMLCanvasElement;
+
+		expect(area).toHaveAttribute("data-video-avatar-dragging", "false");
+		expect(area).toHaveAttribute("data-video-avatar-pan", "0,-8");
+		expect(area.style.cursor).toBe("grab");
+		expect(area.style.userSelect).toBe("none");
+		expect(area.style.touchAction).toBe("none");
+
+		act(() => {
+			fireEvent.pointerDown(area, {
+				button: 0,
+				clientX: 100,
+				clientY: 200,
+				pointerId: 1,
+				pointerType: "mouse",
+			});
+		});
+		expect(area).toHaveAttribute("data-video-avatar-dragging", "true");
+		expect(area.style.cursor).toBe("grabbing");
+
+		act(() => {
+			fireEvent.pointerMove(area, {
+				clientX: 135,
+				clientY: 220,
+				pointerId: 1,
+				pointerType: "mouse",
+			});
+		});
+		expect(area).toHaveAttribute("data-video-avatar-pan", "35,12");
+		expect(canvas.style.transform).toContain("35px");
+		expect(canvas.style.transform).toContain("12px");
+
+		act(() => {
+			fireEvent.pointerUp(area, {
+				button: 0,
+				clientX: 135,
+				clientY: 220,
+				pointerId: 1,
+				pointerType: "mouse",
+			});
+		});
+		expect(area).toHaveAttribute("data-video-avatar-dragging", "false");
+		expect(area.style.cursor).toBe("grab");
+		expect(getUiPreferencesSnapshot()[UI_PREFERENCE_KEYS.nvaPan]).toEqual({
+			x: 35,
+			y: 12,
+		});
+	});
+
+	it("ignores right-click (button: 2) and does not start dragging or pan", async () => {
+		setWebAssetsModeForTests(true);
+		mockWebAvatarAssets();
+		const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-loaded",
+				"true",
+			),
+		);
+		const area = container.querySelector("[data-video-avatar]") as HTMLElement;
+
+		act(() => {
+			fireEvent.pointerDown(area, {
+				button: 2,
+				clientX: 100,
+				clientY: 200,
+				pointerId: 2,
+				pointerType: "mouse",
+			});
+			fireEvent.pointerMove(area, {
+				clientX: 160,
+				clientY: 260,
+				pointerId: 2,
+				pointerType: "mouse",
+			});
+			fireEvent.pointerUp(area, {
+				button: 2,
+				clientX: 160,
+				clientY: 260,
+				pointerId: 2,
+				pointerType: "mouse",
+			});
+		});
+
+		expect(area).toHaveAttribute("data-video-avatar-dragging", "false");
+		expect(area).toHaveAttribute("data-video-avatar-pan", "0,-8");
+		expect(area.style.cursor).toBe("grab");
+		expect(
+			getUiPreferencesSnapshot()[UI_PREFERENCE_KEYS.nvaPan],
+		).toBeUndefined();
+	});
+
+	it("stops dragging cleanly on pointercancel and ignores subsequent moves", async () => {
+		setWebAssetsModeForTests(true);
+		mockWebAvatarAssets();
+		const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-loaded",
+				"true",
+			),
+		);
+		const area = container.querySelector("[data-video-avatar]") as HTMLElement;
+
+		act(() => {
+			fireEvent.pointerDown(area, {
+				button: 0,
+				clientX: 50,
+				clientY: 50,
+				pointerId: 3,
+				pointerType: "mouse",
+			});
+			fireEvent.pointerMove(area, {
+				clientX: 70,
+				clientY: 65,
+				pointerId: 3,
+				pointerType: "mouse",
+			});
+		});
+		expect(area).toHaveAttribute("data-video-avatar-dragging", "true");
+		expect(area).toHaveAttribute("data-video-avatar-pan", "20,7");
+
+		act(() => {
+			fireEvent.pointerCancel(area, {
+				pointerId: 3,
+				pointerType: "mouse",
+			});
+		});
+		expect(area).toHaveAttribute("data-video-avatar-dragging", "false");
+		expect(area.style.cursor).toBe("grab");
+		expect(getUiPreferencesSnapshot()[UI_PREFERENCE_KEYS.nvaPan]).toEqual({
+			x: 20,
+			y: 7,
+		});
+
+		// Subsequent pointermove after cancel should not move pan
+		act(() => {
+			fireEvent.pointerMove(area, {
+				clientX: 200,
+				clientY: 200,
+				pointerId: 3,
+				pointerType: "mouse",
+			});
+		});
+		expect(area).toHaveAttribute("data-video-avatar-pan", "20,7");
+	});
 });
