@@ -183,6 +183,7 @@ export async function buildVivariCodexDeveloperInstructions(
 			'- Memo / Note ("메모해줘", "메모 적어줘", "노트 저장"): ALWAYS use {"operation":"ax_tool","tool":"skill_ax_doc_write","args":{...}} to save a markdown document under ax/docs/... in the AX Dashboard, and tell the user they can view/edit it in "AX 대시보드 → 문서 탭" along with the exact file path.',
 			'- Personal Fact / Preference ("기억해줘", "내 취향 기억해"): use {"operation":"memory_save","content":"...","category":"..."} (stored in naia-settings/memory-facts.json).',
 			"- AX Dashboard tabs: 문서 (ax/docs/), 일정 (schedules), 결정 (decisions), 작업 (tasks). Conversation logs are persisted under conversations/.",
+			"- Office Document Workflow (공무원 문서 파이프라인: 입력·출력 = .hwp/.hwpx/.xlsx/.pptx, 내부 검토 = .md): Read input .hwp/.hwpx (skill_ax_hwp_read), .xlsx (skill_ax_xlsx_read), or .pptx (skill_ax_pptx_read) into internal AX Markdown (.md via skill_ax_doc_write) for user review, then export the approved Markdown to final .hwpx (skill_ax_hwpx_fill), .xlsx (skill_ax_xlsx_write), or .pptx (skill_ax_pptx_write).",
 		].join("\n"),
 	];
 

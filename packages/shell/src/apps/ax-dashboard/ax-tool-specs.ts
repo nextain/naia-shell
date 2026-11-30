@@ -18,6 +18,10 @@ export const AX_TOOL_NAMES = [
 	"skill_ax_doc_write",
 	"skill_ax_hwp_read",
 	"skill_ax_hwpx_fill",
+	"skill_ax_xlsx_read",
+	"skill_ax_xlsx_write",
+	"skill_ax_pptx_read",
+	"skill_ax_pptx_write",
 ] as const;
 
 export type AxToolName = (typeof AX_TOOL_NAMES)[number];
@@ -212,4 +216,94 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 		},
 		tier: 1,
 	},
+	{
+		name: "skill_ax_xlsx_read",
+		description:
+			"Read an Excel (.xlsx) workbook from OPFS (work/, work/docs/, work/vibe/, ax/) and return structured sheets plus GitHub-style Markdown tables for internal AX review.",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description:
+						"Relative path under work/, work/docs/, work/vibe/, or ax/ (e.g. work/docs/budget.xlsx)",
+				},
+			},
+			required: ["path"],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_ax_xlsx_write",
+		description:
+			"Build a standards-compliant .xlsx workbook from approved Markdown tables or explicit sheets JSON and write it to OPFS (outputPath must end with .xlsx).",
+		parameters: {
+			type: "object",
+			properties: {
+				outputPath: {
+					type: "string",
+					description:
+						"Relative path for the output .xlsx file under work/, work/docs/, work/vibe/, or ax/ (must end with .xlsx)",
+				},
+				markdown: {
+					type: "string",
+					description:
+						"Approved Markdown document containing ## <sheetName> headings and Markdown tables",
+				},
+				sheets: {
+					type: "array",
+					description:
+						"Optional explicit array of { name: string, rows: (string | number | null)[][] } sheets",
+				},
+			},
+			required: ["outputPath"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_pptx_read",
+		description:
+			"Read a PowerPoint (.pptx) presentation from OPFS (work/, work/docs/, work/vibe/, ax/) and return structured slides plus speaker notes as Markdown for internal AX review.",
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description:
+						"Relative path under work/, work/docs/, work/vibe/, or ax/ (e.g. work/docs/briefing.pptx)",
+				},
+			},
+			required: ["path"],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_ax_pptx_write",
+		description:
+			"Build a standards-compliant .pptx presentation from approved Markdown (## headings and bullets) or explicit slides JSON and write it to OPFS (outputPath must end with .pptx).",
+		parameters: {
+			type: "object",
+			properties: {
+				outputPath: {
+					type: "string",
+					description:
+						"Relative path for the output .pptx file under work/, work/docs/, work/vibe/, or ax/ (must end with .pptx)",
+				},
+				markdown: {
+					type: "string",
+					description:
+						"Approved Markdown document with ## headings as slide titles and - items as bullets",
+				},
+				slides: {
+					type: "array",
+					description:
+						"Optional explicit array of { title: string, bullets: string[], notes?: string } slides",
+				},
+			},
+			required: ["outputPath"],
+		},
+		tier: 1,
+	},
 ];
+
+export const AX_TOOL_SPECS = AX_DASHBOARD_TOOLS;

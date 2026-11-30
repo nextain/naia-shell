@@ -1,5 +1,19 @@
-import type { WebFs } from "../../lib/web-runtime/web-fs";
+import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
+import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import {
+	type AxPptxSlideInput,
+	type AxXlsxSheetInput,
+	buildPptxFromSlides,
+	buildXlsxFromSheets,
+	parseMarkdownTablesToSheets,
+	parseMarkdownToSlides,
+	parsePptxToMarkdown,
+	parseXlsxToMarkdown,
+} from "./ax-office";
+import {
+	AX_DOCS_DIR,
+	AX_VIBE_DIR,
+	AX_WORK_DIR,
 	type AxFileScope,
 	type AxScheduleKind,
 	type AxScheduleRepeat,
@@ -7,19 +21,74 @@ import {
 	completeScheduleItem,
 	listAxFiles,
 	listScheduleItems,
+	notifyAxWorkspaceChanged,
 	readAxDoc,
 	readAxHwpDocument,
 	saveAxHwpxSubmission,
 	upsertScheduleItem,
+	validateAxRelativePath,
+	withAxWriteLock,
 	writeAxDoc,
 } from "./ax-store";
 
 export {
 	AX_DASHBOARD_TOOLS,
 	AX_TOOL_NAMES,
+	AX_TOOL_SPECS,
 	type AxToolDescriptor,
 	type AxToolName,
 } from "./ax-tool-specs";
+
+const AX_OFFICE_ALLOWED_PREFIXES = [AX_WORK_DIR, "ax"] as const;
+
+function officeScopeForPath(safePath: string): "docs" | "vibe" | "work" {
+	if (safePath === AX_DOCS_DIR || safePath.startsWith(`${AX_DOCS_DIR}/`)) {
+		return "docs";
+	}
+	if (safePath === AX_VIBE_DIR || safePath.startsWith(`${AX_VIBE_DIR}/`)) {
+		return "vibe";
+	}
+	return "work";
+}
+
+function parseSheetsArg(raw: unknown): AxXlsxSheetInput[] | null {
+	if (!Array.isArray(raw)) return null;
+	const sheets: AxXlsxSheetInput[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object") return null;
+		const rec = item as Record<string, unknown>;
+		if (typeof rec.name !== "string" || !Array.isArray(rec.rows)) return null;
+		const rows: (string | number | null)[][] = [];
+		for (const row of rec.rows) {
+			if (!Array.isArray(row)) return null;
+			rows.push(
+				row.map((cell) => {
+					if (cell === null || cell === undefined) return null;
+					if (typeof cell === "number" || typeof cell === "string") return cell;
+					return String(cell);
+				}),
+			);
+		}
+		sheets.push({ name: rec.name, rows });
+	}
+	return sheets;
+}
+
+function parseSlidesArg(raw: unknown): AxPptxSlideInput[] | null {
+	if (!Array.isArray(raw)) return null;
+	const slides: AxPptxSlideInput[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object") return null;
+		const rec = item as Record<string, unknown>;
+		if (typeof rec.title !== "string") return null;
+		const bullets = Array.isArray(rec.bullets)
+			? rec.bullets.map((b) => String(b))
+			: [];
+		const notes = typeof rec.notes === "string" ? rec.notes : undefined;
+		slides.push({ title: rec.title, bullets, notes });
+	}
+	return slides;
+}
 
 export async function executeAxTool(
 	toolName: string,
@@ -178,6 +247,170 @@ export async function executeAxTool(
 					fs,
 				);
 				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
+			}
+			case "skill_ax_xlsx_read": {
+				if (typeof args.path !== "string" || !args.path.trim()) {
+					return { output: "Error: path is required", isError: true };
+				}
+				const safePath = validateAxRelativePath(args.path, {
+					allowedPrefixes: AX_OFFICE_ALLOWED_PREFIXES,
+				});
+				const webFs = fs ?? getWebFs();
+				if (typeof webFs.readBytes !== "function") {
+					return {
+						output: "Error: binary OPFS readBytes is unavailable",
+						isError: true,
+					};
+				}
+				const bytes = await webFs.readBytes(webAdkOpfsPath(safePath));
+				if (bytes === null) {
+					return { output: `File not found: ${safePath}`, isError: true };
+				}
+				const parsed = parseXlsxToMarkdown(bytes);
+				return {
+					output: JSON.stringify({ path: safePath, ...parsed }, null, 2),
+				};
+			}
+			case "skill_ax_xlsx_write": {
+				if (typeof args.outputPath !== "string" || !args.outputPath.trim()) {
+					return { output: "Error: outputPath is required", isError: true };
+				}
+				const safePath = validateAxRelativePath(args.outputPath, {
+					allowedPrefixes: AX_OFFICE_ALLOWED_PREFIXES,
+				});
+				if (!/\.xlsx$/i.test(safePath)) {
+					return {
+						output: `Error: outputPath "${args.outputPath}" must end with .xlsx`,
+						isError: true,
+					};
+				}
+				let sheets: AxXlsxSheetInput[] | null = null;
+				if (args.sheets !== undefined) {
+					sheets = parseSheetsArg(args.sheets);
+					if (!sheets) {
+						return {
+							output: "Error: sheets must be an array of { name, rows }",
+							isError: true,
+						};
+					}
+				} else if (typeof args.markdown === "string") {
+					sheets = parseMarkdownTablesToSheets(args.markdown);
+				} else {
+					return {
+						output: "Error: either markdown or sheets is required",
+						isError: true,
+					};
+				}
+				if (sheets.length === 0) {
+					return {
+						output: "Error: no sheets or Markdown tables found to export",
+						isError: true,
+					};
+				}
+				const bytes = buildXlsxFromSheets(sheets);
+				const webFs = fs ?? getWebFs();
+				await withAxWriteLock(async () => {
+					await webFs.writeBytes(webAdkOpfsPath(safePath), bytes);
+				});
+				notifyAxWorkspaceChanged({
+					scope: officeScopeForPath(safePath),
+					path: safePath,
+					action: "write",
+				});
+				return {
+					output: JSON.stringify(
+						{
+							ok: true,
+							path: safePath,
+							bytes: bytes.byteLength,
+							sheetCount: sheets.length,
+						},
+						null,
+						2,
+					),
+				};
+			}
+			case "skill_ax_pptx_read": {
+				if (typeof args.path !== "string" || !args.path.trim()) {
+					return { output: "Error: path is required", isError: true };
+				}
+				const safePath = validateAxRelativePath(args.path, {
+					allowedPrefixes: AX_OFFICE_ALLOWED_PREFIXES,
+				});
+				const webFs = fs ?? getWebFs();
+				if (typeof webFs.readBytes !== "function") {
+					return {
+						output: "Error: binary OPFS readBytes is unavailable",
+						isError: true,
+					};
+				}
+				const bytes = await webFs.readBytes(webAdkOpfsPath(safePath));
+				if (bytes === null) {
+					return { output: `File not found: ${safePath}`, isError: true };
+				}
+				const parsed = parsePptxToMarkdown(bytes);
+				return {
+					output: JSON.stringify({ path: safePath, ...parsed }, null, 2),
+				};
+			}
+			case "skill_ax_pptx_write": {
+				if (typeof args.outputPath !== "string" || !args.outputPath.trim()) {
+					return { output: "Error: outputPath is required", isError: true };
+				}
+				const safePath = validateAxRelativePath(args.outputPath, {
+					allowedPrefixes: AX_OFFICE_ALLOWED_PREFIXES,
+				});
+				if (!/\.pptx$/i.test(safePath)) {
+					return {
+						output: `Error: outputPath "${args.outputPath}" must end with .pptx`,
+						isError: true,
+					};
+				}
+				let slides: AxPptxSlideInput[] | null = null;
+				if (args.slides !== undefined) {
+					slides = parseSlidesArg(args.slides);
+					if (!slides) {
+						return {
+							output: "Error: slides must be an array of { title, bullets, notes? }",
+							isError: true,
+						};
+					}
+				} else if (typeof args.markdown === "string") {
+					slides = parseMarkdownToSlides(args.markdown);
+				} else {
+					return {
+						output: "Error: either markdown or slides is required",
+						isError: true,
+					};
+				}
+				if (slides.length === 0) {
+					return {
+						output: "Error: no slides found to export",
+						isError: true,
+					};
+				}
+				const bytes = buildPptxFromSlides(slides);
+				const webFs = fs ?? getWebFs();
+				await withAxWriteLock(async () => {
+					await webFs.writeBytes(webAdkOpfsPath(safePath), bytes);
+				});
+				notifyAxWorkspaceChanged({
+					scope: officeScopeForPath(safePath),
+					path: safePath,
+					action: "write",
+				});
+				return {
+					output: JSON.stringify(
+						{
+							ok: true,
+							path: safePath,
+							bytes: bytes.byteLength,
+							slideCount: slides.length,
+						},
+						null,
+						2,
+					),
+				};
 			}
 			default:
 				return { output: `Unknown AX tool: ${toolName}`, isError: true };
