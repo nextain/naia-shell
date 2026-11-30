@@ -2,19 +2,11 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NoopContextBridge } from "../../../lib/app-registry";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
+import { AxReminderHost } from "../AxReminderHost";
 import { listScheduleItems, upsertScheduleItem } from "../ax-store";
 
-vi.mock("virtual:ax-embed-css", () => ({ default: ".ax-embed {}" }));
-vi.mock("@naia-adk/dashboard/embed", () => ({
-	EMBED_TABS: ["docs", "work", "schedule", "decisions"],
-	AxDashboardEmbed: () => <div data-testid="mock-ax-embed" />,
-}));
-
-import AxDashboardApp from "../AxDashboardApp";
-
-describe("AxDashboardApp due schedule reminder banner", () => {
+describe("AxReminderHost due schedule reminder banner", () => {
 	let fs: ReturnType<typeof createMemoryWebFs>;
 
 	beforeEach(() => {
@@ -46,7 +38,7 @@ describe("AxDashboardApp due schedule reminder banner", () => {
 			fs,
 		);
 
-		render(<AxDashboardApp naia={new NoopContextBridge()} />);
+		render(<AxReminderHost />);
 
 		await waitFor(() => {
 			expect(screen.getByTestId("ax-reminder-banner")).toBeInTheDocument();

@@ -1,5 +1,4 @@
-import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
-import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import type { WebFs } from "../../lib/web-runtime/web-fs";
 import {
 	type AxPptxSlideInput,
 	type AxXlsxSheetInput,
@@ -136,19 +135,60 @@ export async function executeAxTool(
 				}
 				const rawRepeat =
 					args.repeat !== undefined ? args.repeat : args.recurrence;
-				const repeat: AxScheduleRepeat | undefined =
-					rawRepeat === "none" ||
-					rawRepeat === "daily" ||
-					rawRepeat === "weekly" ||
-					rawRepeat === "monthly"
-						? rawRepeat
-						: undefined;
-				const weekdays = Array.isArray(args.weekdays)
-					? args.weekdays.filter(
-							(v): v is number =>
-								typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 6,
-						)
-					: undefined;
+				let repeat: AxScheduleRepeat | undefined;
+				if (rawRepeat !== undefined && rawRepeat !== null) {
+					if (
+						rawRepeat !== "none" &&
+						rawRepeat !== "daily" &&
+						rawRepeat !== "weekly" &&
+						rawRepeat !== "monthly"
+					) {
+						return {
+							output: `Error: invalid repeat/recurrence "${String(rawRepeat)}" (expected none|daily|weekly|monthly)`,
+							isError: true,
+						};
+					}
+					repeat = rawRepeat;
+				}
+				let weekdays: number[] | null | undefined;
+				if (args.weekdays !== undefined) {
+					if (args.weekdays === null) {
+						weekdays = null;
+					} else if (Array.isArray(args.weekdays)) {
+						if (args.weekdays.length === 0) {
+							weekdays = null;
+						} else {
+							const valid = args.weekdays.every(
+								(v): v is number =>
+									typeof v === "number" &&
+									Number.isInteger(v) &&
+									v >= 0 &&
+									v <= 6,
+							);
+							if (!valid) {
+								return {
+									output:
+										"Error: weekdays must be an array of integers between 0 (Sun) and 6 (Sat)",
+									isError: true,
+								};
+							}
+							if (repeat !== undefined && repeat !== "weekly") {
+								return {
+									output:
+										"Error: weekdays can only be specified for weekly recurring schedules",
+									isError: true,
+								};
+							}
+							weekdays = args.weekdays as number[];
+						}
+					} else {
+						return {
+							output:
+								"Error: weekdays must be an array of integers between 0 (Sun) and 6 (Sat) or null",
+							isError: true,
+						};
+					}
+				}
 				const item = await upsertScheduleItem(
 					{
 						id: typeof args.id === "string" ? args.id : undefined,
@@ -245,14 +285,10 @@ export async function executeAxTool(
 				const safePath = validateAxRelativePath(args.path, {
 					allowedPrefixes: [AX_WORK_DIR],
 				});
-				const activeFs = fs ?? getWebFs();
-				const existed = await activeFs.exists(webAdkOpfsPath(safePath));
-				if (existed) {
-					await deleteAxDoc(safePath, activeFs);
-				}
+				const deleted = await deleteAxDoc(safePath, fs);
 				return {
 					output: JSON.stringify(
-						{ ok: true, path: safePath, deleted: existed },
+						{ ok: true, path: safePath, deleted },
 						null,
 						2,
 					),

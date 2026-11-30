@@ -1172,18 +1172,28 @@ export async function writeAxDoc(
 export async function deleteAxDoc(
 	relPath: string,
 	fs: WebFs = getWebFs(),
-): Promise<void> {
+): Promise<boolean> {
 	const safePath = validateAxRelativePath(relPath, {
 		allowedPrefixes: [AX_WORK_DIR],
 	});
-	await withAxWriteLock(async () => {
-		await fs.removeFile?.(webAdkOpfsPath(safePath));
+	if (typeof fs.removeFile !== "function") {
+		throw new Error("ax_doc_delete_unsupported: WebFs lacks removeFile");
+	}
+	const opfsPath = webAdkOpfsPath(safePath);
+	const existed = await withAxWriteLock(async () => {
+		const present = await fs.exists(opfsPath);
+		if (!present) return false;
+		await fs.removeFile?.(opfsPath);
+		return true;
 	});
-	notifyAxWorkspaceChanged({
-		scope: scopeForRelPath(safePath),
-		path: safePath,
-		action: "delete",
-	});
+	if (existed) {
+		notifyAxWorkspaceChanged({
+			scope: scopeForRelPath(safePath),
+			path: safePath,
+			action: "delete",
+		});
+	}
+	return existed;
 }
 
 /**

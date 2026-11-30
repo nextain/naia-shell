@@ -448,7 +448,7 @@ describe("Naia Web Shell Full UC CRUD Integration Matrix (UC-01..UC-15)", () => 
 			brokenFs,
 		);
 		const readSpy = vi
-			.spyOn(brokenFs, "readBytes")
+			.spyOn(brokenFs, "readText")
 			.mockRejectedValueOnce(new Error("opfs_read_boom"));
 		const retryFired: string[] = [];
 		const retryWatcher = startAxReminderWatcher({

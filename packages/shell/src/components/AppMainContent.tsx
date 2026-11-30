@@ -36,6 +36,7 @@ import { getWebAdkStatus, subscribeWebAdkStatus } from "../lib/web-runtime/web-a
 import { useAppStore } from "../stores/app";
 import { useChatStore } from "../stores/chat";
 import { AppBar } from "./AppBar";
+import { AxReminderHost } from "../apps/ax-dashboard/AxReminderHost";
 import { DeferredAdkSetupScreen } from "./DeferredAdkSetupScreen";
 import { DeferredChatArea } from "./DeferredChatArea";
 import { DeferredOnboardingWizard } from "./DeferredOnboardingWizard";
@@ -406,6 +407,7 @@ export function AppMainContent(props: AppMainContentProps) {
 					/>
 				</Suspense>
 			)}
+			{isWebMode() && !showOnboarding && !showSplash && <AxReminderHost />}
 			{naiaVisible && !showOnboarding && (
 				<div
 					className="naia-work-rail"

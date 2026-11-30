@@ -16,15 +16,10 @@ import {
 	consumePendingAxVibePath,
 } from "./ax-vibe-open";
 import {
-	type AxReminderAlert,
 	createWebPreviewFromDoc,
 	ensureAxSeedData,
 	subscribeAxWorkspaceChanges,
 } from "./ax-store";
-import {
-	type AxReminderWatcherHandle,
-	startAxReminderWatcher,
-} from "./ax-reminder-runner";
 import { AX_TOOL_NAMES, executeAxTool } from "./ax-tools";
 import { AxDocClassroomActions } from "./AxDocExtra";
 import { createOpfsEmbedAdapter, emitAxPromptRequest } from "./embed-adapter";
@@ -59,41 +54,11 @@ function useAxEmbedStyle(): void {
 export default function AxDashboardApp({ naia }: AppCenterProps) {
 	useAxEmbedStyle();
 	const [rev, setRev] = useState(0);
-	const [dueReminders, setDueReminders] = useState<AxReminderAlert[]>([]);
 	const [preview, setPreview] = useState<{ open: boolean; path: string | null }>({
 		open: false,
 		path: null,
 	});
 	const tabRef = useRef<EmbedTabId>("docs");
-	const reminderWatcherRef = useRef<AxReminderWatcherHandle | null>(null);
-
-	useEffect(() => {
-		const watcher = startAxReminderWatcher({
-			onAlerts: (alerts) => {
-				setDueReminders((prev) => {
-					const seen = new Set(
-						prev.map((a) => `${a.item.id}:${a.occurrenceKey}`),
-					);
-					const next = [...prev];
-					for (const alert of alerts) {
-						const key = `${alert.item.id}:${alert.occurrenceKey}`;
-						if (!seen.has(key)) {
-							seen.add(key);
-							next.push(alert);
-						}
-					}
-					return next;
-				});
-			},
-		});
-		reminderWatcherRef.current = watcher;
-		return () => {
-			watcher.stop();
-			if (reminderWatcherRef.current === watcher) {
-				reminderWatcherRef.current = null;
-			}
-		};
-	}, []);
 
 	useEffect(() => {
 		void ensureAxSeedData().then(() => setRev((r) => r + 1));
@@ -137,9 +102,6 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	useEffect(
 		() =>
 			subscribeAxWorkspaceChanges((event) => {
-				if (event.scope === "schedule") {
-					void reminderWatcherRef.current?.checkNow();
-				}
 				const tab = SCOPE_TO_TAB[event.scope];
 				if (tab && tab === tabRef.current) setRev((r) => r + 1);
 			}),
@@ -185,73 +147,12 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		};
 	}, [naia, rev]);
 
-	const dismissReminder = (alert: AxReminderAlert) => {
-		setDueReminders((prev) =>
-			prev.filter(
-				(entry) =>
-					!(
-						entry.item.id === alert.item.id &&
-						entry.occurrenceKey === alert.occurrenceKey
-					),
-			),
-		);
-		void reminderWatcherRef.current?.acknowledge(
-			alert.item.id,
-			alert.occurrenceKey,
-		);
-	};
-
 	return (
 		<div
 			data-testid="ax-dashboard-root"
 			className="ax-embed"
 			style={{ position: "relative", height: "100%", overflow: "auto" }}
 		>
-			{dueReminders.length > 0 && (
-				<div
-					data-testid="ax-reminder-banner"
-					role="alert"
-					style={{
-						margin: "12px 12px 0",
-						padding: "10px 14px",
-						borderRadius: 10,
-						background: "rgba(245, 158, 11, 0.16)",
-						border: "1px solid rgba(245, 158, 11, 0.45)",
-						display: "flex",
-						flexDirection: "column",
-						gap: 6,
-					}}
-				>
-					{dueReminders.map((alert) => (
-						<div
-							key={`${alert.item.id}:${alert.occurrenceKey}`}
-							style={{
-								display: "flex",
-								alignItems: "center",
-								justifyContent: "space-between",
-								gap: 12,
-							}}
-						>
-							<span style={{ fontSize: 13, fontWeight: 600 }}>
-								일정 알림: {alert.item.title} ({alert.occurrenceKey})
-							</span>
-							<button
-								type="button"
-								data-testid={`ax-reminder-ack-${alert.item.id}`}
-								onClick={() => dismissReminder(alert)}
-								style={{
-									padding: "3px 10px",
-									borderRadius: 6,
-									fontSize: 12,
-									cursor: "pointer",
-								}}
-							>
-								확인
-							</button>
-						</div>
-					))}
-				</div>
-			)}
 			<div className="p-3">
 				<AxDashboardEmbed key={rev} adapter={adapter} locale="ko" initialTab={tabRef.current} />
 			</div>
