@@ -273,7 +273,8 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		expect(screen.queryByTestId("work-ledger-board")).toBeNull();
 		expect(screen.queryByText("불러오는 중...")).toBeNull();
 		// Right side panel (작업 카드 / 메모) stays accessible alongside the open doc
-		expect(screen.getByText(/작업 카드|메모/)).toBeInTheDocument();
+		expect(screen.getAllByText(/작업 카드/).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(/메모/).length).toBeGreaterThan(0);
 		const latestCtx = bridge.contexts[bridge.contexts.length - 1];
 		expect(latestCtx?.data.activeTab).toBe("docs");
 		expect(latestCtx?.data.activeDocPath).toBe("work/docs/plan.md");
