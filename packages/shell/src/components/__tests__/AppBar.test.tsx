@@ -818,6 +818,39 @@ describe("AppBar — drag-to-reorder mini-apps", () => {
 		vi.mocked(appRegistry.list).mockImplementation(() => registeredApps.value);
 	});
 
+	it("renders default app rail in exact order: ax-dashboard -> workspace (explorer) -> app-store -> remaining apps", async () => {
+		channel.value = "standard";
+		resetDistributionChannelForTests();
+		registeredApps.value = [
+			{ id: "land.naia.slides", name: "Slides", icon: "📽️", center: () => null },
+			{ id: "ax-dashboard", name: "AX Dashboard", icon: "📊", center: () => null },
+			{ id: "land.naia.charcard", name: "CharCard", icon: "🃏", center: () => null },
+		];
+
+		const { container } = render(<AppBar />);
+		await screen.findByRole("button", { name: "appbar.appStore" });
+
+		const tabBar = container.querySelector(".app-bar-tabs") as HTMLElement;
+		const orderedIds = Array.from(tabBar.children)
+			.map((el) => {
+				const appId = el.getAttribute("data-app-id");
+				if (appId) return appId;
+				if (el.getAttribute("aria-label") === "appbar.appStore") {
+					return "app-store";
+				}
+				return null;
+			})
+			.filter((id): id is string => id !== null && id !== "desktop" && id !== "browser");
+
+		expect(orderedIds).toEqual([
+			"ax-dashboard",
+			"workspace",
+			"app-store",
+			"land.naia.slides",
+			"land.naia.charcard",
+		]);
+	});
+
 	it("marks mini-app tab wrappers draggable, highlights drag-over, reorders on drop, and persists across remount", () => {
 		registeredApps.value = APPS;
 		const { container, unmount } = render(<AppBar />);
