@@ -18,6 +18,7 @@ import {
 	type AxScheduleKind,
 	type AxScheduleRepeat,
 	type AxScheduleStatus,
+	addAxDocNote,
 	completeScheduleItem,
 	deleteAxDoc,
 	deleteScheduleItem,
@@ -293,6 +294,31 @@ export async function executeAxTool(
 						null,
 						2,
 					),
+				};
+			}
+			case "skill_ax_doc_note_add": {
+				if (typeof args.path !== "string" || !args.path.trim()) {
+					return { output: "Error: path is required", isError: true };
+				}
+				if (typeof args.text !== "string" || !args.text.trim()) {
+					return { output: "Error: text is required", isError: true };
+				}
+				const safePath = validateAxRelativePath(args.path, {
+					allowedPrefixes: [AX_WORK_DIR],
+				});
+				const author =
+					typeof args.author === "string" && args.author.trim()
+						? args.author.trim()
+						: "ai";
+				const quote =
+					typeof args.quote === "string" ? args.quote : undefined;
+				const note = await addAxDocNote(
+					safePath,
+					{ text: args.text, quote, author },
+					fs,
+				);
+				return {
+					output: JSON.stringify({ ok: true, note }, null, 2),
 				};
 			}
 			case "skill_ax_hwp_read": {

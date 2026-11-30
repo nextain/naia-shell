@@ -1610,3 +1610,108 @@ export async function appendAxDecision(
 	});
 	return updated;
 }
+
+export const AX_DOC_NOTES_REL_PATH = "ax/doc-notes.json";
+
+export interface AxDocNoteRecord {
+	id: string;
+	source: string;
+	path: string;
+	quote: string | null;
+	body: string;
+	author?: "user" | "ai" | string;
+	status: "open" | "resolved";
+	reply: string | null;
+	createdAt: string;
+	updatedAt: string;
+	resolvedAt: string | null;
+}
+
+interface AxDocNotesStoreFile {
+	version: 1;
+	updatedAt: string;
+	byDocPath: Record<string, AxDocNoteRecord[]>;
+}
+
+function generateNoteId(): string {
+	if (
+		typeof crypto !== "undefined" &&
+		typeof crypto.randomUUID === "function"
+	) {
+		return `note-${crypto.randomUUID().slice(0, 8)}`;
+	}
+	return `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export async function addAxDocNote(
+	docPath: string,
+	input: {
+		quote?: string;
+		text: string;
+		author?: "user" | "ai" | string;
+		reply?: string | null;
+	},
+	fsArg?: WebFs,
+): Promise<AxDocNoteRecord> {
+	const fs = fsArg ?? getWebFs();
+	const normalizedPath = validateAxRelativePath(docPath, {
+		allowedPrefixes: [AX_WORK_DIR],
+	});
+	const text = input.text.trim();
+	if (!text) throw new Error("ax_note_invalid: text is required");
+	const author =
+		typeof input.author === "string" && input.author.trim()
+			? input.author.trim()
+			: "user";
+
+	return withAxWriteLock(async () => {
+		const raw = await fs.readText(webAdkOpfsPath(AX_DOC_NOTES_REL_PATH));
+		let byDocPath: Record<string, AxDocNoteRecord[]> = {};
+		if (raw) {
+			try {
+				const parsed = JSON.parse(raw) as Partial<AxDocNotesStoreFile>;
+				if (parsed.byDocPath && typeof parsed.byDocPath === "object") {
+					byDocPath = { ...parsed.byDocPath };
+				}
+			} catch {
+				byDocPath = {};
+			}
+		}
+		const nowIso = new Date().toISOString();
+		const note: AxDocNoteRecord = {
+			id: generateNoteId(),
+			source: "opfs",
+			path: normalizedPath,
+			quote: (input.quote ?? "").trim() || null,
+			body: text,
+			author,
+			status: "open",
+			reply: typeof input.reply === "string" ? input.reply : null,
+			createdAt: nowIso,
+			updatedAt: nowIso,
+			resolvedAt: null,
+		};
+		const prev = Array.isArray(byDocPath[normalizedPath])
+			? byDocPath[normalizedPath]
+			: [];
+		byDocPath[normalizedPath] = [note, ...prev];
+		await fs.writeBytes(
+			webAdkOpfsPath(AX_DOC_NOTES_REL_PATH),
+			JSON.stringify(
+				{
+					version: 1,
+					updatedAt: new Date().toISOString(),
+					byDocPath,
+				} satisfies AxDocNotesStoreFile,
+				null,
+				2,
+			),
+		);
+		notifyAxWorkspaceChanged({
+			scope: "notes",
+			path: AX_DOC_NOTES_REL_PATH,
+			action: "upsert",
+		});
+		return note;
+	});
+}

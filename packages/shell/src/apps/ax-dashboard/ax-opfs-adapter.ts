@@ -4,6 +4,7 @@ import {
 	AX_DOCS_DIR,
 	AX_WORK_DIR,
 	type AxDocEntry,
+	addAxDocNote,
 	notifyAxWorkspaceChanged,
 	validateAxRelativePath,
 	withAxWriteLock,
@@ -387,63 +388,15 @@ export async function listDocNotes(
 
 export async function addDocNote(
 	docPath: string,
-	input: { quote?: string; text: string },
+	input: {
+		quote?: string;
+		text: string;
+		author?: "user" | "ai" | string;
+		reply?: string | null;
+	},
 	fsArg?: WebFs,
 ): Promise<DocNoteItem> {
-	const fs = fsArg ?? getWebFs();
-	const normalizedPath = validateAxRelativePath(docPath);
-	const text = input.text.trim();
-	if (!text) throw new Error("ax_note_invalid: text is required");
-
-	return withAxWriteLock(async () => {
-		const raw = await fs.readText(webAdkOpfsPath(AX_DOC_NOTES_REL_PATH));
-		let byDocPath: Record<string, DocNoteItem[]> = {};
-		if (raw) {
-			try {
-				const parsed = JSON.parse(raw) as Partial<AxDocNotesStore>;
-				if (parsed.byDocPath && typeof parsed.byDocPath === "object") {
-					byDocPath = { ...parsed.byDocPath };
-				}
-			} catch {
-				byDocPath = {};
-			}
-		}
-		const nowIso = new Date().toISOString();
-		const note: DocNoteItem = {
-			id: generateId("note"),
-			source: "opfs",
-			path: normalizedPath,
-			quote: (input.quote ?? "").trim() || null,
-			body: text,
-			status: "open",
-			reply: null,
-			createdAt: nowIso,
-			updatedAt: nowIso,
-			resolvedAt: null,
-		};
-		const prev = Array.isArray(byDocPath[normalizedPath])
-			? byDocPath[normalizedPath]
-			: [];
-		byDocPath[normalizedPath] = [note, ...prev];
-		await fs.writeBytes(
-			webAdkOpfsPath(AX_DOC_NOTES_REL_PATH),
-			JSON.stringify(
-				{
-					version: 1,
-					updatedAt: new Date().toISOString(),
-					byDocPath,
-				} satisfies AxDocNotesStore,
-				null,
-				2,
-			),
-		);
-		notifyAxWorkspaceChanged({
-			scope: "notes",
-			path: AX_DOC_NOTES_REL_PATH,
-			action: "upsert",
-		});
-		return note;
-	});
+	return addAxDocNote(docPath, input, fsArg);
 }
 
 export async function toggleDocNoteDone(

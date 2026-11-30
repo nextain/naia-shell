@@ -1436,8 +1436,30 @@ export function ChatArea({
 			}, 50);
 		};
 		window.addEventListener("naia:ask-ai", handler);
+		const onAxPromptRequest = (e: Event) => {
+			const detail = (
+				e as CustomEvent<{ prompt?: string; autoSend?: boolean }>
+			).detail;
+			const prompt =
+				typeof detail?.prompt === "string" ? detail.prompt.trim() : "";
+			if (!prompt) return;
+			setActiveTab("chat");
+			if (detail?.autoSend) {
+				void handleSend(prompt);
+				return;
+			}
+			pendingAiGestureActionRef.current = null;
+			setInput(prompt);
+			if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+			focusTimerRef.current = setTimeout(() => {
+				inputRef.current?.focus();
+				focusTimerRef.current = null;
+			}, 50);
+		};
+		window.addEventListener("naia-ax-prompt-request", onAxPromptRequest);
 		return () => {
 			window.removeEventListener("naia:ask-ai", handler);
+			window.removeEventListener("naia-ax-prompt-request", onAxPromptRequest);
 			if (focusTimerRef.current) {
 				clearTimeout(focusTimerRef.current);
 				focusTimerRef.current = null;

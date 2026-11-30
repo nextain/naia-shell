@@ -32,6 +32,7 @@ import {
 	validateAxRelativePath,
 	writeAxDoc,
 } from "./ax-store";
+import type { DocTreeNode } from "./docs/markdown";
 import type { LedgerCardItem } from "./work/work-ledger-view";
 
 export interface OpfsEmbedAdapterDeps {
@@ -60,6 +61,34 @@ export function summarizeLedger(items: LedgerCardItem[]): EmbedLedger["summary"]
 		dropped: count("dropped"),
 		overdue: 0,
 	};
+}
+
+export function findDefaultOpenDocPath(
+	tree: readonly DocTreeNode[],
+): string | null {
+	const findByName = (
+		nodes: readonly DocTreeNode[],
+		targetLower: string,
+	): string | null => {
+		for (const node of nodes) {
+			if (node.type === "file" && node.name.toLowerCase() === targetLower) {
+				return node.path;
+			}
+		}
+		for (const node of nodes) {
+			if (node.type === "directory" && node.children?.length) {
+				const nested = findByName(node.children, targetLower);
+				if (nested) return nested;
+			}
+		}
+		return null;
+	};
+	return findByName(tree, "index.md") ?? findByName(tree, "welcome.md");
+}
+
+export function formatAxDocMemoPrompt(docPath: string, note: string): string {
+	const trimmed = note.trim();
+	return `[문서 메모] 문서 \`${docPath}\`에 새 메모가 등록되었습니다:\n\n> ${trimmed}\n\n채팅으로 바로 피드백을 답변해 주시고, 필요하면 \`skill_ax_doc_note_add\` 도구로 이 문서에 답변 메모(author: "ai")도 남겨 주세요.`;
 }
 
 export function emitAxPromptRequest(prompt: string, autoSend = false): void {
@@ -117,7 +146,13 @@ export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashb
 				return listDocNotes(guarded(path), fs);
 			},
 			async addNote(path, note) {
-				await addDocNote(guarded(path), { text: note }, fs);
+				const safePath = guarded(path);
+				await addDocNote(safePath, { text: note, author: "user" }, fs);
+				deps.naia?.pushContext({
+					type: "ax-dashboard",
+					data: { activeTab: "docs", docPath: safePath, note: note.trim() },
+				});
+				emitAxPromptRequest(formatAxDocMemoPrompt(safePath, note), true);
 			},
 			async onUploadFile(files) {
 				for (const file of Array.from(files)) {

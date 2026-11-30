@@ -549,15 +549,6 @@ export function AppMainContent(props: AppMainContentProps) {
 									>
 										{t("chat.newConversation")}
 									</button>
-									<button
-										type="button"
-										onClick={() => {
-											setActiveApp("workspace");
-											setMobileMenu(false);
-										}}
-									>
-										📁 {t("appbar.workspace")}
-									</button>
 									{webMode && !kioskDemo && (
 										<button
 											type="button"
@@ -570,6 +561,15 @@ export function AppMainContent(props: AppMainContentProps) {
 											📋 {t("appbar.axDashboard")}
 										</button>
 									)}
+									<button
+										type="button"
+										onClick={() => {
+											setActiveApp("workspace");
+											setMobileMenu(false);
+										}}
+									>
+										📁 {t("appbar.workspace")}
+									</button>
 									{webMode && !kioskDemo && (
 										<button
 											type="button"
