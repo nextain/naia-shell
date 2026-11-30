@@ -213,6 +213,18 @@
 	overflow: hidden;
 	background: var(--bg-base, #1a1a1a);
 }
+.web-workspace-office-preview {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	flex-direction: column;
+	overflow: hidden;
+}
+.web-workspace-office-preview .workspace-editor__preview {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
 .web-workspace-note {
 	display: flex;
 	flex: 1;

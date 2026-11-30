@@ -6,6 +6,7 @@ import { createMemoryWebFs } from "../../../lib/web-runtime/web-fs";
 import {
 	buildPptxFromSlides,
 	buildXlsxFromSheets,
+	parseDocxToMarkdown,
 	parseMarkdownTablesToSheets,
 	parseMarkdownToSlides,
 	parsePptxToMarkdown,
@@ -433,5 +434,48 @@ describe("ax-office pure-browser OOXML (.xlsx / .pptx)", () => {
 		expect(instructions).toContain("skill_ax_pptx_write");
 		expect(instructions).toContain(".xlsx");
 		expect(instructions).toContain(".pptx");
+	});
+
+	it("parses .docx headings, paragraphs, and tables to clean Markdown and rejects invalid docx", () => {
+		const docxBytes = zipSync({
+			"word/document.xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>분기 계획 &amp; 예산</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:t>주요 추진 항목입니다.</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>부서</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>예산</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>개발팀</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>5000</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`),
+		});
+
+		const parsed = parseDocxToMarkdown(docxBytes);
+		expect(parsed.paragraphs).toEqual(["분기 계획 & 예산", "주요 추진 항목입니다."]);
+		expect(parsed.tables).toEqual([
+			[
+				["부서", "예산"],
+				["개발팀", "5000"],
+			],
+		]);
+		expect(parsed.markdown).toContain("# 분기 계획 & 예산");
+		expect(parsed.markdown).toContain("주요 추진 항목입니다.");
+		expect(parsed.markdown).toContain("| 부서 | 예산 |");
+		expect(parsed.markdown).toContain("| 개발팀 | 5000 |");
+
+		const missingDocXml = zipSync({ "hello.txt": strToU8("no doc xml") });
+		expect(() => parseDocxToMarkdown(missingDocXml)).toThrow(
+			/ax_office_invalid_docx/,
+		);
 	});
 });

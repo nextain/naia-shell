@@ -55,6 +55,10 @@ import {
 	subscribeWebAdkStatus,
 } from "../../lib/web-runtime/web-adk-status";
 import { resolveWorkspaceViewer } from "./viewer-registry";
+import {
+	WorkspaceOfficePreview,
+	isWebOfficeDocument,
+} from "./WebOfficePreview";
 import { WebVivariTerminalPanel } from "./WebVivariTerminalPanel";
 
 const Editor = lazy(() =>
@@ -492,7 +496,9 @@ export default function WebWorkspace() {
 	});
 	const [editorRevision, setEditorRevision] = useState(0);
 	const [revertNotice, setRevertNotice] = useState("");
-	const editable = Boolean(file) && isKioskEditableWebAdkPath(file);
+	const isOfficeDoc = Boolean(file) && isWebOfficeDocument(file);
+	const editable =
+		Boolean(file) && !isOfficeDoc && isKioskEditableWebAdkPath(file);
 	const [treeWidth, setTreeWidth] = useState(() => (isKioskDemo() ? 236 : 180));
 	const workspaceRef = useRef<HTMLDivElement>(null);
 	const importInput = useRef<HTMLInputElement>(null);
@@ -968,6 +974,8 @@ export default function WebWorkspace() {
 							<p className="web-workspace-edit-hint" role="status">
 								{t("webExplorer.binaryPreview")}
 							</p>
+						) : isOfficeDoc ? (
+							<WorkspaceOfficePreview key={file} path={file} />
 						) : musicName ? (
 							<WorkspaceMusicPreview key={file} path={file} name={musicName} />
 						) : (
