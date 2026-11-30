@@ -95,6 +95,7 @@ export async function bootstrapAdkPath(): Promise<void> {
 }
 
 export function getAdkPath(): string | null {
+	if (typeof localStorage === "undefined") return null;
 	return localStorage.getItem(ADK_PATH_KEY);
 }
 
