@@ -101,6 +101,36 @@ describe("app-bar-order", () => {
 		]);
 	});
 
+	it("applyAppBarOrder enforces default 1-2-3 rail order (ax-dashboard, explorer/workspace, app-store) when savedOrder is empty", () => {
+		const itemsWithExplorer = [
+			{ id: "app-store" },
+			{ id: "land.naia.slides" },
+			{ id: "explorer" },
+			{ id: "ax-dashboard" },
+			{ id: "land.naia.charcard" },
+		];
+		expect(applyAppBarOrder(itemsWithExplorer, []).map((i) => i.id)).toEqual([
+			"ax-dashboard",
+			"explorer",
+			"app-store",
+			"land.naia.slides",
+			"land.naia.charcard",
+		]);
+
+		const itemsWithWorkspace = [
+			{ id: "app-store" },
+			{ id: "workspace" },
+			{ id: "ax-dashboard" },
+			{ id: "projects" },
+		];
+		expect(applyAppBarOrder(itemsWithWorkspace, []).map((i) => i.id)).toEqual([
+			"ax-dashboard",
+			"workspace",
+			"app-store",
+			"projects",
+		]);
+	});
+
 	it("reorderAppBarIds moves fromId to toId position and is a no-op for invalid/same IDs", () => {
 		expect(reorderAppBarIds(["a", "b", "c", "d"], "c", "a")).toEqual([
 			"c",
