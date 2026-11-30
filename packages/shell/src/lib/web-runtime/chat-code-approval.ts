@@ -20,6 +20,15 @@ const AUTO_APPROVE_WEB_OPFS_TOOLS = new Set<string>([
 	"create_file",
 ]);
 
+const AUTO_APPROVE_AX_WRITE_TARGETS = new Set<string>([
+	"skill_ax_doc_write",
+	"skill_ax_xlsx_write",
+	"skill_ax_pptx_write",
+	"skill_ax_docx_write",
+	"skill_ax_hwpx_fill",
+	"skill_ax_hwpx_write",
+]);
+
 const AUTO_APPROVE_OPFS_PREFIXES = [
 	"work/",
 	"projects/",
@@ -40,6 +49,7 @@ function isSafeStandardOpfsPath(rawPath: string): boolean {
 	const normalized = rawPath
 		.replace(/\\/g, "/")
 		.replace(/^\.?\//, "")
+		.replace(/^\/?workspace\//, "")
 		.replace(/^naia-adk\//, "");
 	if (!normalized) return false;
 	const segments = normalized.split("/");
@@ -90,16 +100,43 @@ export function shouldAutoApproveWebOpfsWrite(input: {
 				: "";
 	if (!rawTarget) return false;
 
-	if (rawTarget === "skill_ax_doc_write" && typeof args.content === "string") {
+	if (AUTO_APPROVE_AX_WRITE_TARGETS.has(rawTarget)) {
+		if (typeof args.content !== "string") return false;
 		try {
 			const parsed = JSON.parse(args.content) as Record<string, unknown>;
-			if (typeof parsed.path === "string") {
-				return isSafeStandardOpfsPath(parsed.path.trim());
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				return false;
 			}
+			const parsedOp =
+				typeof parsed.operation === "string"
+					? parsed.operation.toLowerCase()
+					: typeof parsed.action === "string"
+						? parsed.action.toLowerCase()
+						: "";
+			if (
+				parsedOp === "delete" ||
+				parsedOp === "remove" ||
+				parsedOp === "unlink"
+			) {
+				return false;
+			}
+			const candidatePaths: string[] = [];
+			for (const key of ["path", "outputPath"] as const) {
+				const value = parsed[key];
+				if (value === undefined || value === null) continue;
+				if (typeof value !== "string") return false;
+				const trimmed = value.trim();
+				if (trimmed) candidatePaths.push(trimmed);
+			}
+			if (candidatePaths.length === 0) {
+				return true;
+			}
+			return candidatePaths.every((candidate) =>
+				isSafeStandardOpfsPath(candidate),
+			);
 		} catch {
 			return false;
 		}
-		return false;
 	}
 
 	return isSafeStandardOpfsPath(rawTarget);
