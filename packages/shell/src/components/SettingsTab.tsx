@@ -56,11 +56,17 @@ import {
 	WEB_NVA_ASSETS,
 } from "../lib/web-runtime/web-assets";
 import {
-	getWebAuthenticatedUserId,
-	isWebAuthenticated,
-	logoutWebSession,
-	startWebLoginRedirect,
-} from "../lib/web-runtime/web-auth";
+	clearWebAgentLogs,
+	formatLogBytes,
+	getWebAgentLogsStats,
+	getWebLogRetention,
+	openWebAgentLogsInExplorer,
+	pruneWebAgentLogs,
+	setWebLogRetention,
+	type WebAgentLogsStats,
+	type WebLogRetentionPolicy,
+} from "../lib/web-runtime/web-agent-logs";
+import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
 import {
 	formatWebStorageSummaryLine,
@@ -1062,31 +1068,37 @@ export function SettingsTab() {
 	const [webStorageState, setWebStorageState] = useState(() =>
 		getWebStoragePersistState(),
 	);
-	const [webAuthLoggedIn, setWebAuthLoggedIn] = useState(() =>
-		isWebAuthenticated(),
-	);
-	const [webAuthUserId, setWebAuthUserId] = useState(() =>
-		getWebAuthenticatedUserId(),
-	);
-	const [webAuthError, setWebAuthError] = useState<string | null>(null);
+	const [webLogRetention, setWebLogRetentionState] =
+		useState<WebLogRetentionPolicy>(() => getWebLogRetention());
+	const [webLogStats, setWebLogStats] = useState<WebAgentLogsStats>({
+		fileCount: 0,
+		totalBytes: 0,
+		files: [],
+		latestFile: null,
+	});
+	const [webLogBusy, setWebLogBusy] = useState(false);
 	useEffect(() => {
 		if (!isWebMode()) return;
 		const unsubStorage = subscribeWebStoragePersistState(() => {
 			setWebStorageState(getWebStoragePersistState());
 		});
 		void requestWebPersistentStorage();
-		const syncAuth = () => {
-			setWebAuthLoggedIn(isWebAuthenticated());
-			setWebAuthUserId(getWebAuthenticatedUserId());
-		};
-		window.addEventListener("naia_auth_ready", syncAuth);
-		window.addEventListener("naia-web-auth-changed", syncAuth);
 		return () => {
 			unsubStorage();
-			window.removeEventListener("naia_auth_ready", syncAuth);
-			window.removeEventListener("naia-web-auth-changed", syncAuth);
 		};
 	}, []);
+	useEffect(() => {
+		if (!isWebMode() || activeSettingsTab !== "general") return;
+		let cancelled = false;
+		void getWebAgentLogsStats()
+			.then((stats) => {
+				if (!cancelled) setWebLogStats(stats);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [activeSettingsTab]);
 	useEffect(() => {
 		if (
 			!isWebMode() ||
@@ -5535,97 +5547,18 @@ export function SettingsTab() {
 					</div>
 
 					{isWebMode() && (
-						<>
+						<div
+							className="settings-field"
+							data-testid="web-storage-persist-section"
+						>
+							<label>{t("webStorage.title")}</label>
 							<div
-								className="settings-field"
-								data-testid="web-storage-persist-section"
+								className="settings-hint"
+								data-testid="web-storage-persist-status"
 							>
-								<label>{t("webStorage.title")}</label>
-								<div
-									className="settings-hint"
-									data-testid="web-storage-persist-status"
-								>
-									{formatWebStorageSummaryLine(webStorageState)}
-								</div>
+								{formatWebStorageSummaryLine(webStorageState)}
 							</div>
-
-							<div className="settings-field" data-testid="web-account-section">
-								<label>{t("webAuth.account")}</label>
-								<div
-									style={{
-										display: "flex",
-										gap: 8,
-										alignItems: "center",
-										flexWrap: "wrap",
-									}}
-								>
-									<span
-										className="settings-hint"
-										data-testid="web-account-status"
-									>
-										{webAuthLoggedIn
-											? t("webAuth.signedIn", { user: webAuthUserId ? ` (${webAuthUserId})` : "" })
-											: t("webAuth.signedOut")}
-									</span>
-									{webAuthLoggedIn ? (
-										!isKioskDemo() ? (
-											<button
-												type="button"
-												className="voice-preview-btn"
-												data-testid="web-logout-btn"
-												onClick={() => {
-													logoutWebSession();
-													setWebAuthLoggedIn(false);
-													setWebAuthUserId("");
-													setNaiaKeyState("");
-													setNaiaUserIdState("");
-												}}
-											>
-												{t("settings.labDisconnect")}
-											</button>
-										) : null
-									) : (
-										<button
-											type="button"
-											className="voice-preview-btn"
-											data-testid="web-login-btn"
-											onClick={() => {
-												setWebAuthError(null);
-												try {
-													startWebLoginRedirect({ lang: locale });
-												} catch (err) {
-													setWebAuthError(
-														err instanceof Error && err.message
-															? err.message
-															: t("webAuth.startFailed"),
-													);
-												}
-											}}
-										>
-											{t("settings.labConnect")}
-										</button>
-									)}
-								</div>
-								{!webAuthLoggedIn && !isKioskDemo() && (
-									<div
-										className="settings-hint"
-										data-testid="web-account-credit-hint"
-									>
-										{t("webCredit.signupHint")}
-									</div>
-								)}
-								{webAuthError && (
-									<div
-										role="alert"
-										data-testid="web-login-error"
-										className="settings-hint"
-										style={{ color: "var(--color-error, #fc8181)" }}
-									>
-										{webAuthError}
-									</div>
-								)}
-							</div>
-						</>
+						</div>
 					)}
 					{!isWebMode() && <BroadcastSettingsSection />}
 				</>
@@ -9410,52 +9343,140 @@ export function SettingsTab() {
 					{/* Log viewer (#297) — NAIA 계정은 profile 탭으로 이동 (#1 통합) */}
 					<div className="settings-field" data-testid="log-viewer-section">
 						<label>{t("settings.logViewer")}</label>
-						<div
-							className="lab-actions-row"
-							style={{ flexWrap: "wrap", gap: "6px" }}
-						>
-							{(["naia.log", "agent-stderr.log"] as const).map((file) => (
+						{isWebMode() ? (
+							<>
+								<div
+									className="lab-actions-row"
+									style={{ flexWrap: "wrap", gap: "8px", alignItems: "center" }}
+								>
+									<button
+										type="button"
+										className="voice-preview-btn"
+										data-testid="log-viewer-open-explorer-btn"
+										disabled={webLogBusy}
+										onClick={async () => {
+											setWebLogBusy(true);
+											try {
+												await openWebAgentLogsInExplorer();
+												const stats = await getWebAgentLogsStats();
+												setWebLogStats(stats);
+											} catch (e) {
+												Logger.warn("SettingsTab", "[log-viewer] open in explorer failed", {
+													error: String(e),
+												});
+												setError(t("settings.logViewerOpenFailed"));
+											} finally {
+												setWebLogBusy(false);
+											}
+										}}
+									>
+										{t("settings.logViewerOpenExplorer")}
+									</button>
+									<select
+										aria-label={t("settings.logRetention")}
+										data-testid="web-log-retention-select"
+										value={webLogRetention}
+										disabled={webLogBusy}
+										onChange={async (e) => {
+											const next = e.target.value as WebLogRetentionPolicy;
+											setWebLogRetentionState(next);
+											setWebLogRetention(next);
+											setWebLogBusy(true);
+											try {
+												const stats = await pruneWebAgentLogs(next);
+												setWebLogStats(stats);
+											} catch (err) {
+												Logger.warn("SettingsTab", "[log-viewer] prune failed", {
+													error: String(err),
+												});
+											} finally {
+												setWebLogBusy(false);
+											}
+										}}
+									>
+										<option value="7d">{t("settings.logRetention7d")}</option>
+										<option value="30d">{t("settings.logRetention30d")}</option>
+										<option value="unlimited">
+											{t("settings.logRetentionUnlimited")}
+										</option>
+									</select>
+									<button
+										type="button"
+										className="voice-preview-btn"
+										data-testid="web-log-clear-btn"
+										disabled={webLogBusy}
+										onClick={async () => {
+											setWebLogBusy(true);
+											try {
+												const stats = await clearWebAgentLogs();
+												setWebLogStats(stats);
+											} catch (err) {
+												Logger.warn("SettingsTab", "[log-viewer] clear failed", {
+													error: String(err),
+												});
+											} finally {
+												setWebLogBusy(false);
+											}
+										}}
+									>
+										{t("settings.logClear")}
+									</button>
+								</div>
+								<div className="settings-hint" data-testid="web-log-stats">
+									{t("settings.logStats", {
+										count: String(webLogStats.fileCount),
+										size: formatLogBytes(webLogStats.totalBytes),
+									})}
+								</div>
+							</>
+						) : (
+							<div
+								className="lab-actions-row"
+								style={{ flexWrap: "wrap", gap: "6px" }}
+							>
+								{(["naia.log", "agent-stderr.log"] as const).map((file) => (
+									<button
+										key={file}
+										type="button"
+										className="voice-preview-btn"
+										data-usage-event="settings-tab.button-98.click"
+										onClick={async () => {
+											try {
+												const logDir = await invoke<string>("get_log_dir");
+												await invoke("open_log_in_editor", {
+													path: `${logDir}/${file}`,
+												});
+											} catch (e) {
+												Logger.warn("SettingsTab", "[log-viewer] open failed", {
+													error: String(e),
+												});
+											}
+										}}
+									>
+										{file}
+									</button>
+								))}
 								<button
-									key={file}
 									type="button"
 									className="voice-preview-btn"
-									data-usage-event="settings-tab.button-98.click"
+									data-testid="log-viewer-btn"
+									data-usage-event="settings-tab.open-path-99.click"
 									onClick={async () => {
 										try {
 											const logDir = await invoke<string>("get_log_dir");
-											await invoke("open_log_in_editor", {
-												path: `${logDir}/${file}`,
-											});
+											await openPath(logDir);
 										} catch (e) {
 											Logger.warn("SettingsTab", "[log-viewer] open failed", {
 												error: String(e),
 											});
+											setError(t("settings.logViewerOpenFailed"));
 										}
 									}}
 								>
-									{file}
+									{t("settings.logViewerOpen")}
 								</button>
-							))}
-							<button
-								type="button"
-								className="voice-preview-btn"
-								data-testid="log-viewer-btn"
-								data-usage-event="settings-tab.open-path-99.click"
-								onClick={async () => {
-									try {
-										const logDir = await invoke<string>("get_log_dir");
-										await openPath(logDir);
-									} catch (e) {
-										Logger.warn("SettingsTab", "[log-viewer] open failed", {
-											error: String(e),
-										});
-										setError(t("settings.logViewerOpenFailed"));
-									}
-								}}
-							>
-								{t("settings.logViewerOpen")}
-							</button>
-						</div>
+							</div>
+						)}
 					</div>
 
 					<div className="settings-danger-zone">

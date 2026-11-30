@@ -116,7 +116,7 @@ export default {
 	"webPush.waitingServer": "Notification permission granted. Waiting for push server configuration.",
 	"webPush.subscriptionAvailable": "Subscription available on this browser. Notification delivery is being prepared.",
 	"webPush.failed": "Could not set up notifications. Check your browser settings.",
-	"webPush.title": "Web notifications (experimental)",
+	"webPush.title": "Web notifications",
 	"webPush.description": "Check notification permission and this browser's subscription. Notification delivery is being prepared.",
 	"webPush.enable": "Set up notifications",
 	"webPush.subscriptionDetails": "Subscription details",
