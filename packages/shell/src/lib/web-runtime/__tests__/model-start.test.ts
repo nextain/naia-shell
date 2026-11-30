@@ -4,7 +4,9 @@ import {
 	getWebModelStatus,
 	resetWebModelStatusForTests,
 } from "../web-model-status";
+import * as webllmModel from "../webllm-model";
 import {
+	WEB_LLM_CACHED_MODEL_KEY,
 	WEB_LLM_FALLBACK_F32,
 	WEB_LLM_MODEL_ID,
 	WEB_LLM_MODEL_PREF_KEY,
@@ -286,5 +288,35 @@ describe("model-start", () => {
 		);
 		expect(bridge.start).toHaveBeenCalledWith({ model: WEB_LLM_MODEL_ID });
 		expect(getWebModelStatus().model).toBe(WEB_LLM_MODEL_ID);
+	});
+
+	it("Finding #3/#4: evicts cached or legacy model before starting replacement model (auto-f32 fallback and legacy migration)", async () => {
+		const evictSpy = vi
+			.spyOn(webllmModel, "evictWebLlmModelCache")
+			.mockResolvedValue({ deletedViaWebLlm: true, deletedCacheEntries: 1 });
+		const bridge = { start: vi.fn() };
+		const gpu = {
+			requestAdapter: vi.fn().mockResolvedValue({
+				features: { has: () => false },
+				info: { vendor: "vendor-x", architecture: "arch-y", description: "" },
+			}),
+		};
+		const storage = {
+			getItem: vi.fn((key: string) => {
+				if (key === WEB_LLM_MODEL_PREF_KEY) return "Qwen3-4B-q4f16_1-MLC";
+				if (key === WEB_LLM_CACHED_MODEL_KEY) return "Qwen3-4B-q4f16_1-MLC";
+				return null;
+			}),
+		};
+
+		await startWebModel({
+			gpu,
+			storage,
+			engineKind: undefined,
+			bridge,
+		});
+
+		expect(evictSpy).toHaveBeenCalledWith("Qwen3-4B-q4f16_1-MLC");
+		expect(bridge.start).toHaveBeenCalledWith({ model: WEB_LLM_FALLBACK_F32 });
 	});
 });

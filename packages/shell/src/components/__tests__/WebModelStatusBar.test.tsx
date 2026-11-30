@@ -10,6 +10,7 @@ import {
 	resetWebModelStatusForTests,
 	setWebModelStatus,
 } from "../../lib/web-runtime/web-model-status";
+import * as webllmModel from "../../lib/web-runtime/webllm-model";
 import {
 	WEB_LLM_FALLBACK_F32,
 	WEB_LLM_MODEL_ID,
@@ -317,6 +318,35 @@ describe("WebModelStatusBar", () => {
 			expect(screen.getByTestId("web-model-status").hidden).toBe(false);
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it("Finding #4: default back-to-default switch evicts previous cached model before setting pref and reloading", async () => {
+		const evictSpy = vi
+			.spyOn(webllmModel, "evictWebLlmModelCache")
+			.mockResolvedValue({ deletedViaWebLlm: true, deletedCacheEntries: 1 });
+		const reload = vi.fn();
+		const originalLocation = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...originalLocation, reload },
+		});
+		try {
+			localStorage.setItem(webllmModel.WEB_LLM_CACHED_MODEL_KEY, WEB_LLM_FALLBACK_F32);
+			setWebModelStatus({ phase: "ready", progress: 1, model: WEB_LLM_FALLBACK_F32 });
+			render(<WebModelStatusBar />);
+			const details = screen.getByTestId("web-model-ready-details");
+			fireEvent.click(details.querySelector("summary")!);
+			fireEvent.click(screen.getByTestId("web-model-back-to-default"));
+
+			await waitFor(() => expect(evictSpy).toHaveBeenCalledWith(WEB_LLM_FALLBACK_F32));
+			await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+			expect(localStorage.getItem(webllmModel.WEB_LLM_MODEL_PREF_KEY)).toBe(WEB_LLM_MODEL_ID);
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: originalLocation,
+			});
 		}
 	});
 });

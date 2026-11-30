@@ -253,4 +253,112 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 			"Multimodal features such as image input will be supported in the Web Shell in a future update.",
 		);
 	});
+
+	it("Finding #2: warns with saveFailed when cache eviction deletes 0 entries and catches switch errors keeping old selection", async () => {
+		registerWebLlmProvider();
+		const oldModel = "Qwen3.5-4B-q4f16_1-MLC";
+		const newModel = "gemma3-1b-it-q4f16_1-MLC";
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "webllm",
+				model: oldModel,
+				llmRoles: { main: { provider: "webllm", model: oldModel } },
+			}),
+		);
+		localStorage.setItem(webllmModel.WEB_LLM_MODEL_PREF_KEY, oldModel);
+		localStorage.setItem(webllmModel.WEB_LLM_CACHED_MODEL_KEY, oldModel);
+		setWebModelStatus({ phase: "ready", progress: 1, model: oldModel });
+
+		// 1. Evict returns 0 deletions -> warns user with saveFailed
+		const evictSpy = vi
+			.spyOn(webllmModel, "evictWebLlmModelCache")
+			.mockResolvedValueOnce({
+				deletedViaWebLlm: false,
+				deletedCacheEntries: 0,
+				errors: ["IDB unavailable"],
+			} as webllmModel.EvictWebLlmCacheResult);
+
+		const { unmount } = render(<SettingsTab />);
+		gotoBrainTab();
+		const select = document.getElementById("model-select") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: newModel } });
+		fireEvent.click(screen.getByTestId("web-model-switch-confirm-btn"));
+
+		await waitFor(() => expect(evictSpy).toHaveBeenCalledWith(oldModel));
+		await waitFor(() => {
+			expect(document.body.textContent).toContain("설정을 저장하지 못했습니다");
+		});
+		unmount();
+
+		// 2. Evict rejects -> caught cleanly, keeps old model selection and shows saveFailed
+		localStorage.setItem(webllmModel.WEB_LLM_MODEL_PREF_KEY, oldModel);
+		localStorage.setItem(webllmModel.WEB_LLM_CACHED_MODEL_KEY, oldModel);
+		setWebModelStatus({ phase: "ready", progress: 1, model: oldModel });
+		startWebModelSpy.mockClear();
+		evictSpy.mockRejectedValueOnce(new Error("cache storage failure"));
+
+		render(<SettingsTab />);
+		gotoBrainTab();
+		const select2 = document.getElementById("model-select") as HTMLSelectElement;
+		fireEvent.change(select2, { target: { value: newModel } });
+		fireEvent.click(screen.getByTestId("web-model-switch-confirm-btn"));
+
+		await waitFor(() => {
+			expect(document.body.textContent).toContain("설정을 저장하지 못했습니다");
+		});
+		expect(select2.value).toBe(oldModel);
+		expect(startWebModelSpy).not.toHaveBeenCalled();
+		expect(localStorage.getItem(webllmModel.WEB_LLM_MODEL_PREF_KEY)).toBe(oldModel);
+	});
+
+	it("Finding #3: treats legacy Qwen3-4B-* pref as previous model, warns, and evicts legacy cache on confirm", async () => {
+		registerWebLlmProvider();
+		const legacyModel = "Qwen3-4B-q4f16_1-MLC";
+		const newModel = "gemma3-1b-it-q4f16_1-MLC";
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "webllm",
+				model: legacyModel,
+				llmRoles: { main: { provider: "webllm", model: legacyModel } },
+			}),
+		);
+		localStorage.setItem(webllmModel.WEB_LLM_MODEL_PREF_KEY, legacyModel);
+		// No WEB_LLM_CACHED_MODEL_KEY yet (existing user upgrading from Wave 4)
+		setWebModelStatus({ phase: "checking", progress: 0, model: webllmModel.WEB_LLM_MODEL_ID });
+
+		const evictSpy = vi
+			.spyOn(webllmModel, "evictWebLlmModelCache")
+			.mockResolvedValue({ deletedViaWebLlm: true, deletedCacheEntries: 1 });
+
+		render(<SettingsTab />);
+		gotoBrainTab();
+		const select = document.getElementById("model-select") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: newModel } });
+
+		const confirmBox = screen.getByTestId("web-model-switch-confirm");
+		expect(confirmBox.textContent).toContain("Qwen3 4B (4bit f16)");
+		expect(confirmBox.textContent).toContain("Gemma 3 1B (4bit f16)");
+
+		fireEvent.click(screen.getByTestId("web-model-switch-confirm-btn"));
+		await waitFor(() => expect(evictSpy).toHaveBeenCalledWith(legacyModel));
+		await waitFor(() =>
+			expect(startWebModelSpy).toHaveBeenCalledWith(
+				expect.objectContaining({ preferredModel: newModel }),
+			),
+		);
+	});
+
+	it("Finding #4: writes WEB_LLM_CACHED_MODEL_KEY when setWebModelStatus reaches ready even without SettingsTab mounted", () => {
+		expect(localStorage.getItem(webllmModel.WEB_LLM_CACHED_MODEL_KEY)).toBeNull();
+		setWebModelStatus({
+			phase: "ready",
+			progress: 1,
+			model: "Qwen3.5-4B-q4f32_1-MLC",
+		});
+		expect(localStorage.getItem(webllmModel.WEB_LLM_CACHED_MODEL_KEY)).toBe(
+			"Qwen3.5-4B-q4f32_1-MLC",
+		);
+	});
 });
