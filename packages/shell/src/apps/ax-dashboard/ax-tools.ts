@@ -1,4 +1,5 @@
-import type { WebFs } from "../../lib/web-runtime/web-fs";
+import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
+import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import {
 	type AxPptxSlideInput,
 	type AxXlsxSheetInput,
