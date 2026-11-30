@@ -79,11 +79,12 @@ describe("WebCreditChip", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("shows the balance, opens billing, and exposes a usage link", async () => {
+	it("shows the balance and opens naia.land dashboard directly on click without opening a popover", async () => {
 		mocks.fetchBalance.mockResolvedValue({ credits: 200 });
-		render(<WebCreditChip />);
+		const { container } = render(<WebCreditChip />);
 		const chip = await screen.findByRole("button", { name: /webCredit.title/ });
 		expect(chip.className).toContain("web-credit__chip--ok");
+		expect(chip).not.toHaveAttribute("aria-expanded");
 		expect(mocks.fetchBalance).toHaveBeenCalledWith(
 			"https://gw.test",
 			"naia_key",
@@ -91,33 +92,22 @@ describe("WebCreditChip", () => {
 		);
 
 		fireEvent.click(chip);
-		expect(window.open).toHaveBeenNthCalledWith(
-			1,
-			"https://naia.land/ko/usage",
+		expect(window.open).toHaveBeenCalledTimes(1);
+		expect(window.open).toHaveBeenCalledWith(
+			"https://naia.land/ko/dashboard",
 			"_blank",
-			"noopener",
+			"noopener,noreferrer",
 		);
-		fireEvent.click(screen.getByRole("button", { name: "cost.labCharge" }));
-		expect(window.open).toHaveBeenCalledTimes(2);
-		expect(window.open).toHaveBeenNthCalledWith(
-			2,
-			"https://naia.land/ko/billing",
-			"_blank",
-			"noopener",
-		);
-		const usageLink = screen.getByRole("link", { name: "webCredit.usage" });
-		expect(usageLink).toHaveAttribute("href", "https://naia.land/ko/usage");
-		expect(usageLink).toHaveAttribute("target", "_blank");
-		expect(usageLink).toHaveAttribute("rel", "noopener noreferrer");
+		expect(container.querySelector(".web-credit__popover")).toBeNull();
+		expect(screen.queryByRole("link", { name: "webCredit.usage" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "cost.labCharge" })).toBeNull();
 	});
 
-	it("R42 shows grouped credit amounts in the accessible chip and balance popover", async () => {
+	it("R42 shows grouped credit amounts in the accessible chip", async () => {
 		mocks.fetchBalance.mockResolvedValue({ credits: 1234 });
 		render(<WebCreditChip />);
 		const chip = await screen.findByRole("button", { name: /1,234 Cr/ });
 		expect(chip).toHaveTextContent("1,234 Cr");
-		fireEvent.click(chip);
-		expect(screen.getAllByText("1,234 Cr")).toHaveLength(2);
 	});
 
 	it("marks a low balance orange", async () => {
@@ -174,52 +164,25 @@ describe("WebCreditChip", () => {
 		expect(mocks.fetchBalance).not.toHaveBeenCalled();
 	});
 
-	it("opens the usage dashboard in a new tab when the chip is clicked", async () => {
+	it("opens the naia.land dashboard in a new tab on every chip click", async () => {
 		mocks.fetchBalance.mockResolvedValue({ credits: 200 });
 		render(<WebCreditChip />);
 		const chip = await screen.findByRole("button", { name: /webCredit.title/ });
 		fireEvent.click(chip);
-		expect(window.open).toHaveBeenCalledTimes(1);
-		expect(window.open).toHaveBeenCalledWith(
-			"https://naia.land/ko/usage",
+		fireEvent.click(chip);
+		expect(window.open).toHaveBeenCalledTimes(2);
+		expect(window.open).toHaveBeenNthCalledWith(
+			1,
+			"https://naia.land/ko/dashboard",
 			"_blank",
-			"noopener",
+			"noopener,noreferrer",
 		);
-		// The balance detail popover and the separate charge path stay reachable.
-		expect(
-			screen.getByRole("button", { name: /webCredit.title/ }),
-		).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByText("cost.labCharge")).toBeInTheDocument();
-		expect(screen.getByRole("link", { name: "webCredit.usage" })).toHaveAttribute(
-			"href",
-			"https://naia.land/ko/usage",
+		expect(window.open).toHaveBeenNthCalledWith(
+			2,
+			"https://naia.land/ko/dashboard",
+			"_blank",
+			"noopener,noreferrer",
 		);
-	});
-
-	it("exposes a native usage link if opening a new tab is blocked", async () => {
-		mocks.fetchBalance.mockResolvedValue({ credits: 200 });
-		render(<WebCreditChip />);
-		const chip = await screen.findByRole("button", { name: /webCredit.title/ });
-		fireEvent.click(chip);
-
-		const usageLink = screen.getByRole("link", { name: "webCredit.usage" });
-		expect(usageLink).toHaveAttribute("href", "https://naia.land/ko/usage");
-		expect(usageLink.tagName).toBe("A");
-		expect(usageLink).toHaveAttribute("target", "_blank");
-		expect(usageLink).toHaveAttribute("rel", "noopener noreferrer");
-	});
-
-	it("does not open another tab when the chip closes the popover", async () => {
-		mocks.fetchBalance.mockResolvedValue({ credits: 200 });
-		render(<WebCreditChip />);
-		const chip = await screen.findByRole("button", { name: /webCredit.title/ });
-		fireEvent.click(chip);
-		expect(window.open).toHaveBeenCalledTimes(1);
-		fireEvent.click(chip);
-		expect(window.open).toHaveBeenCalledTimes(1);
-		expect(
-			screen.getByRole("button", { name: /webCredit.title/ }),
-		).toHaveAttribute("aria-expanded", "false");
 	});
 
 	it("chip is a keyboard-focusable native button on the same activation path", async () => {
@@ -230,17 +193,15 @@ describe("WebCreditChip", () => {
 		expect(chip).not.toHaveAttribute("tabindex", "-1");
 		(chip as HTMLElement).focus();
 		expect(document.activeElement).toBe(chip);
-		// Native Enter/Space activation fires click in browsers; prove the
-		// shared path opens usage once.
 		fireEvent.click(chip);
 		expect(window.open).toHaveBeenCalledWith(
-			"https://naia.land/ko/usage",
+			"https://naia.land/ko/dashboard",
 			"_blank",
-			"noopener",
+			"noopener,noreferrer",
 		);
 	});
 
-	it("still opens usage from the chip when payment links are hidden", async () => {
+	it("still opens dashboard from the chip when payment links are hidden", async () => {
 		mocks.paymentHidden = true;
 		mocks.fetchBalance.mockResolvedValue({ credits: 200 });
 		render(<WebCreditChip />);
@@ -248,15 +209,14 @@ describe("WebCreditChip", () => {
 		fireEvent.click(chip);
 		expect(window.open).toHaveBeenCalledTimes(1);
 		expect(window.open).toHaveBeenCalledWith(
-			"https://naia.land/ko/usage",
+			"https://naia.land/ko/dashboard",
 			"_blank",
-			"noopener",
+			"noopener,noreferrer",
 		);
 		expect(screen.queryByText("cost.labCharge")).toBeNull();
-		expect(screen.getByText("webCredit.usage")).toBeInTheDocument();
 	});
 
-	it("opens usage from the chip at a low balance too", async () => {
+	it("opens dashboard from the chip at a low balance too", async () => {
 		mocks.fetchBalance.mockResolvedValue({ credits: 12 });
 		render(<WebCreditChip />);
 		const chip = await screen.findByRole("button", { name: /webCredit.title/ });
@@ -264,46 +224,36 @@ describe("WebCreditChip", () => {
 		fireEvent.click(chip);
 		expect(window.open).toHaveBeenCalledTimes(1);
 		expect(window.open).toHaveBeenCalledWith(
-			"https://naia.land/ko/usage",
+			"https://naia.land/ko/dashboard",
 			"_blank",
-			"noopener",
+			"noopener,noreferrer",
 		);
 	});
 
-	it("opens usage, not billing, from the chip at zero balance", async () => {
+	it("opens dashboard, not billing or popover, from the chip at zero balance while keeping the zero-credit alert", async () => {
 		mocks.fetchBalance.mockResolvedValue({ credits: 0 });
-		render(<WebCreditChip />);
+		const { container } = render(<WebCreditChip />);
 		const chip = await screen.findByRole("button", { name: /0 Cr/ });
 		fireEvent.click(chip);
 		expect(window.open).toHaveBeenCalledTimes(1);
 		expect(window.open).toHaveBeenCalledWith(
-			"https://naia.land/ko/usage",
+			"https://naia.land/ko/dashboard",
 			"_blank",
-			"noopener",
+			"noopener,noreferrer",
 		);
 		expect(window.open).not.toHaveBeenCalledWith(
 			expect.stringContaining("/billing"),
 			expect.anything(),
 			expect.anything(),
 		);
+		expect(container.querySelector(".web-credit__popover")).toBeNull();
 		// The zero-credit card with local-continue stays on screen.
-		expect(await screen.findByRole("alert")).toBeInTheDocument();
-	});
-
-	it("keeps the zero-credit notice and one charge action in the open balance panel", async () => {
-		mocks.fetchBalance.mockResolvedValue({ credits: 0 });
-		render(<WebCreditChip />);
-		const chip = await screen.findByRole("button", { name: /0 Cr/ });
-		fireEvent.click(chip);
-
 		const panel = screen.getByRole("region", { name: "webCredit.title" });
 		const notice = within(panel).getByRole("alert");
 		expect(notice).toHaveTextContent("webCredit.emptyTitle");
-		expect(within(panel).getByRole("link", { name: "webCredit.usage" })).toBeVisible();
 		expect(screen.getAllByRole("button", { name: "cost.labCharge" })).toHaveLength(1);
 		fireEvent.click(within(panel).getByRole("button", { name: "webCredit.dismiss" }));
 		expect(screen.queryByRole("alert")).toBeNull();
-		expect(within(panel).getByRole("link", { name: "webCredit.usage" })).toBeVisible();
 	});
 
 	it("ignores stale 401 recovery failure when a newer refresh already succeeded", async () => {

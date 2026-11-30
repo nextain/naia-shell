@@ -47,12 +47,8 @@ function openNaiaWeb(path: string) {
 	window.open(
 		naiaWebUrl(`${getLocale()}/${path}`, NAIA_WEB_BASE_URL),
 		"_blank",
-		"noopener",
+		"noopener,noreferrer",
 	);
-}
-
-function naiaWebHref(path: string): string {
-	return naiaWebUrl(`${getLocale()}/${path}`, NAIA_WEB_BASE_URL);
 }
 
 /**
@@ -62,7 +58,6 @@ function naiaWebHref(path: string): string {
  */
 export function WebCreditChip() {
 	const [balance, setBalance] = useState<number | null>(null);
-	const [open, setOpen] = useState(false);
 	const [emptyDismissed, setEmptyDismissed] = useState(false);
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const setActiveApp = useAppStore((s) => s.setActiveApp);
@@ -171,12 +166,9 @@ export function WebCreditChip() {
 	}, [enabled, refresh]);
 
 	const handleChipClick = useCallback(() => {
-		// Primary entry: open the usage dashboard in a new tab. The popover
-		// stays as the balance-detail and separate charge entry, gated by the
-		// distribution payment policy; closing the popover opens nothing.
-		if (!open) openNaiaWeb("usage");
-		setOpen((v) => !v);
-	}, [open]);
+		// Open the naia.land user dashboard directly in a new tab.
+		openNaiaWeb("dashboard");
+	}, []);
 
 	if (!enabled || balance === null) return null;
 	const level = webCreditLevel(balance);
@@ -191,7 +183,6 @@ export function WebCreditChip() {
 		</button>
 	);
 	const continueLocal = () => {
-		setOpen(false);
 		setEmptyDismissed(true);
 		try {
 			const existing =
@@ -240,55 +231,32 @@ export function WebCreditChip() {
 				onClick={handleChipClick}
 				title={t("webCredit.title")}
 				aria-label={`${t("webCredit.title")}: ${formatWebCredits(balance)}`}
-				aria-expanded={open}
 			>
 				<span aria-hidden="true">⚡</span>
 				{formatWebCredits(balance)}
 			</button>
-			{(open || showEmptyNotice) && (
+			{showEmptyNotice && (
 				<section
-					className={`web-credit__panel${showEmptyNotice ? " web-credit__panel--empty" : ""}`}
+					className="web-credit__panel web-credit__panel--empty"
 					aria-label={t("webCredit.title")}
 				>
-					{open && (
-						<div className="web-credit__popover">
-							<div className="web-credit__row">
-								<span>{t("webCredit.title")}</span>
-								<strong className={`web-credit__value--${level}`}>
-									{formatWebCredits(balance, 2)}
-								</strong>
-							</div>
-							<div className="web-credit__actions">
-								{chargeButton}
-								<a
-									href={naiaWebHref("usage")}
-									target="_blank"
-									rel="noopener noreferrer"
-								>
-									{t("webCredit.usage")}
-								</a>
-							</div>
-						</div>
-					)}
-					{showEmptyNotice && (
-						<div className="web-credit__empty" role="alert">
-							<p>
-								<strong>{t("webCredit.emptyTitle")}</strong>{" "}
-								{t("webCredit.emptyBody")}
-							</p>
-							<div className="web-credit__actions">
-								{hasWebGpu() && (
-									<button type="button" onClick={continueLocal}>
-										{t("webCredit.continueLocal")}
-									</button>
-								)}
-								{!open && chargeButton}
-								<button type="button" onClick={() => setEmptyDismissed(true)}>
-									{t("webCredit.dismiss")}
+					<div className="web-credit__empty" role="alert">
+						<p>
+							<strong>{t("webCredit.emptyTitle")}</strong>{" "}
+							{t("webCredit.emptyBody")}
+						</p>
+						<div className="web-credit__actions">
+							{hasWebGpu() && (
+								<button type="button" onClick={continueLocal}>
+									{t("webCredit.continueLocal")}
 								</button>
-							</div>
+							)}
+							{chargeButton}
+							<button type="button" onClick={() => setEmptyDismissed(true)}>
+								{t("webCredit.dismiss")}
+							</button>
 						</div>
-					)}
+					</div>
 				</section>
 			)}
 		</div>
