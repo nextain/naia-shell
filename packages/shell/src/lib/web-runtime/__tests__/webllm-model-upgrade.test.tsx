@@ -9,8 +9,17 @@ import { registerWebLlmProvider } from "../llm-provider";
 import { resetWebModelStatusForTests, setWebModelStatus } from "../web-model-status";
 import * as webllmModel from "../webllm-model";
 
-const startWebModelSpy = vi.fn(async () => {});
-const writeNaiaConfigSpy = vi.fn(async () => {});
+const startWebModelSpy = vi.fn(async (..._args: unknown[]) => {});
+const writeNaiaConfigSpy = vi.fn(async (..._args: unknown[]) => {});
+
+vi.mock("@tauri-apps/api/event", () => ({
+	listen: vi.fn(async () => () => {}),
+	emit: vi.fn(async () => {}),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+	invoke: vi.fn(async () => []),
+}));
 
 vi.mock("../model-start", () => ({
 	startWebModel: (...args: unknown[]) => startWebModelSpy(...args),
@@ -20,8 +29,8 @@ vi.mock("../agent-bridge", () => ({
 	getStartableAgentBridge: () => ({ start: vi.fn(), restart: vi.fn() }),
 }));
 
-vi.mock("../../naia-config", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../../naia-config")>();
+vi.mock("../../config", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../config")>();
 	return {
 		...actual,
 		writeNaiaConfig: (...args: unknown[]) => writeNaiaConfigSpy(...args),
@@ -45,13 +54,13 @@ function gotoBrainTab() {
 }
 
 describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache eviction + multimodal notice)", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		localStorage.clear();
 		sessionStorage.clear();
 		unregisterLlmProvider("webllm");
 		resetWebModelStatusForTests();
 		setWebAssetsModeForTests(true);
-		setLocale("ko");
+		await setLocale("ko");
 		startWebModelSpy.mockClear();
 		writeNaiaConfigSpy.mockClear();
 	});
@@ -213,7 +222,7 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 		expect(screen.queryByTestId("web-model-switch-confirm")).toBeNull();
 	});
 
-	it("renders multimodal upcoming notice in WebGPU model selector UI for KO and EN locales", () => {
+	it("renders multimodal upcoming notice in WebGPU model selector UI for KO and EN locales", async () => {
 		registerWebLlmProvider();
 		localStorage.setItem(
 			"naia-config",
@@ -226,7 +235,7 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 		setWebModelStatus({ phase: "ready", progress: 1, model: webllmModel.WEB_LLM_MODEL_ID });
 
 		// KO locale
-		setLocale("ko");
+		await setLocale("ko");
 		const { unmount } = render(<SettingsTab />);
 		gotoBrainTab();
 		const koNotice = screen.getByTestId("web-model-multimodal-notice");
@@ -236,7 +245,7 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 		unmount();
 
 		// EN locale
-		setLocale("en");
+		await setLocale("en");
 		render(<SettingsTab />);
 		gotoBrainTab();
 		const enNotice = screen.getByTestId("web-model-multimodal-notice");

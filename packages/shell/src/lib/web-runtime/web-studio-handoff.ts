@@ -16,6 +16,7 @@ import {
 import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { getLocale } from "../i18n";
 import { Logger } from "../logger";
+import { WEB_LLM_MODEL_ID } from "./webllm-model";
 import { WEB_NVA_ASSETS } from "./web-assets";
 
 export const STUDIO_PENDING_CHARACTER_STORAGE_KEY =
@@ -243,7 +244,7 @@ export async function applyNormalizedCharacterCardToWebShell(
 
 	const nextConfig: AppConfig = {
 		provider: existing?.provider || "webllm",
-		model: existing?.model || "Qwen3-4B-q4f16_1-MLC",
+		model: existing?.model || WEB_LLM_MODEL_ID,
 		apiKey: existing?.apiKey ?? "",
 		...(existing ?? {}),
 		...patch,

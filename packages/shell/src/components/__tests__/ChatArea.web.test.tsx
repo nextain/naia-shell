@@ -388,7 +388,7 @@ describe("ChatArea", () => {
 	});
 
 	describe("R21-1 web first messages", () => {
-		const model = "Qwen3-4B-q4f32_1-MLC";
+		const model = WEB_LLM_FALLBACK_F32;
 
 		beforeEach(() => {
 			vi.stubEnv("MODE", "web");
@@ -5282,7 +5282,7 @@ describe("ChatArea", () => {
 		setWebAdkStatus({ phase: "ready" });
 		setWebModelStatus({
 			phase: "ready",
-			model: "Qwen3-4B-q4f32_1-MLC",
+			model: WEB_LLM_FALLBACK_F32,
 			progress: 1,
 		});
 		const { primeLabCredits, clearCachedLabCredits } = await import(

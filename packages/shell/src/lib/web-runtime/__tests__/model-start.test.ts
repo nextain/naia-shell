@@ -86,10 +86,10 @@ describe("model-start", () => {
 		});
 
 		expect(bridge.start).toHaveBeenCalledTimes(1);
-		expect(bridge.start).toHaveBeenCalledWith({ model: "Qwen3-4B-q4f32_1-MLC" });
+		expect(bridge.start).toHaveBeenCalledWith({ model: WEB_LLM_FALLBACK_F32 });
 		const status = getWebModelStatus();
 		expect(status.phase).toBe("loading");
-		expect(status.model).toBe("Qwen3-4B-q4f32_1-MLC");
+		expect(status.model).toBe(WEB_LLM_FALLBACK_F32);
 		expect(status.errorKind).toBeUndefined();
 		expect(setItemSpy).not.toHaveBeenCalled();
 	});

@@ -6353,6 +6353,7 @@ describe("web mode brain tab (r4)", () => {
 			expect(modelSelect.value).toBe(WEB_LLM_FALLBACK_F32);
 
 			fireEvent.change(modelSelect, { target: { value: WEB_LLM_MODEL_ID } });
+			fireEvent.click(screen.getByTestId("web-model-switch-confirm-btn"));
 
 			// 실행 중 엔진은 아직 f32 이므로 상태를 미리 f16 으로 바꾸지 않는다.
 			expect(getWebModelStatus().model).toBe(WEB_LLM_FALLBACK_F32);

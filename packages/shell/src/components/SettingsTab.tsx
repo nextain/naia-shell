@@ -90,8 +90,11 @@ import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
 	WEB_LLM_MODEL_IDS,
 	WEB_LLM_MODEL_PREF_KEY,
+	evictWebLlmModelCache,
 	formatWebLlmModelLabel,
 	isWebLlmModelId,
+	readCachedWebLlmModel,
+	writeCachedWebLlmModel,
 	type WebLlmModelId,
 } from "../lib/web-runtime/webllm-model";
 import { isWebSpeechAvailable } from "../lib/stt";
@@ -3084,6 +3087,22 @@ export function SettingsTab() {
 	const [resetClearHistory, setResetClearHistory] = useState(false);
 	const [showLabDisconnect, setShowLabDisconnect] = useState(false);
 	const [_showReOnboarding, _setShowReOnboarding] = useState(false);
+	const [pendingWebModelSwitch, setPendingWebModelSwitch] = useState<{
+		from: string;
+		to: WebLlmModelId;
+		nextSel: AppConfig;
+	} | null>(null);
+	const [evictingWebModel, setEvictingWebModel] = useState(false);
+
+	useEffect(() => {
+		if (!isWebMode()) return;
+		if (webModelStatus.phase === "ready" && webModelStatus.model) {
+			writeCachedWebLlmModel(
+				typeof localStorage !== "undefined" ? localStorage : null,
+				webModelStatus.model,
+			);
+		}
+	}, [webModelStatus.phase, webModelStatus.model]);
 
 	useEffect(() => {
 		if (isWebMode()) return;
@@ -3961,6 +3980,23 @@ export function SettingsTab() {
 				setWebModelStatus({ phase: "error", errorKind: "load-failed" });
 			}
 			setError(t("settings.saveFailed"));
+		}
+	}
+
+	async function handleConfirmWebModelSwitch() {
+		const pending = pendingWebModelSwitch;
+		if (!pending || evictingWebModel) return;
+		setEvictingWebModel(true);
+		try {
+			await evictWebLlmModelCache(pending.from);
+			const storage = typeof localStorage !== "undefined" ? localStorage : null;
+			writeCachedWebLlmModel(storage, pending.to);
+			setPendingWebModelSwitch(null);
+			setModel(pending.to);
+			setThinkingLevel(resolveThinkingLevel(pending.nextSel));
+			await applyWebMainModel(pending.nextSel, pending.to);
+		} finally {
+			setEvictingWebModel(false);
 		}
 	}
 
@@ -7366,6 +7402,56 @@ export function SettingsTab() {
 										setError(t("settings.saveFailed"));
 										return;
 									}
+									if (isWebMode() && provider === "webllm" && isWebLlmModelId(nextModel)) {
+										const storage = typeof localStorage !== "undefined" ? localStorage : null;
+										let savedPref: string | null = null;
+										try {
+											savedPref = storage?.getItem(WEB_LLM_MODEL_PREF_KEY) ?? null;
+										} catch {
+											savedPref = null;
+										}
+										const previousWebModel =
+											readCachedWebLlmModel(storage) ??
+											(isWebLlmModelId(activeBrainModel) ? activeBrainModel : null) ??
+											(isWebLlmModelId(savedPref) ? savedPref : null);
+										if (previousWebModel && previousWebModel !== nextModel) {
+											const persistedConfig = loadConfig();
+											const legacySelection = applyModelSelectionToConfig(
+												persistedConfig as Record<string, unknown> | null,
+												provider,
+												nextModel,
+											);
+											const persistedMainRole = persistedConfig
+												? readConfiguredLlmRoles(persistedConfig).main
+												: undefined;
+											const mainRole: LlmRoleConfig = {
+												provider,
+												model: nextModel,
+												...(persistedMainRole?.provider === provider &&
+												persistedMainRole.credentialRef !== undefined
+													? { credentialRef: persistedMainRole.credentialRef }
+													: {}),
+												...(persistedMainRole?.provider === provider &&
+												persistedMainRole.baseUrl !== undefined
+													? { baseUrl: persistedMainRole.baseUrl }
+													: {}),
+											};
+											const nextSel = writeMainModelSelection(
+												legacySelection as unknown as AppConfig,
+												mainRole,
+												persistedConfig ?? undefined,
+											);
+											nextSel.webAutoDefaultModel = false;
+											setPendingWebModelSwitch({
+												from: previousWebModel,
+												to: nextModel,
+												nextSel,
+											});
+											return;
+										}
+										setPendingWebModelSwitch(null);
+										writeCachedWebLlmModel(storage, nextModel);
+									}
 									setModel(nextModel);
 									// UC-MODEL-SELECT contract: persist the selection immediately so the gRPC
 									// agent loads THIS model. Previously only Save persisted → a stale model
@@ -7466,6 +7552,58 @@ export function SettingsTab() {
 								(selectedModelMeta?.label ?? activeBrainModel)
 							)}
 						</div>
+						{isWebMode() && provider === "webllm" && pendingWebModelSwitch && (
+							<div
+								className="settings-hint"
+								data-testid="web-model-switch-confirm"
+								role="alert"
+								style={{
+									marginTop: 8,
+									padding: "10px 12px",
+									borderRadius: 8,
+									border: "1px solid var(--warning-border, rgba(245, 158, 11, 0.5))",
+									background: "var(--warning-bg, rgba(245, 158, 11, 0.1))",
+								}}
+							>
+								<p style={{ margin: "0 0 8px 0" }}>
+									{t("webModel.cacheEvictConfirm", {
+										prev: formatWebLlmModelLabel(pendingWebModelSwitch.from),
+										next: formatWebLlmModelLabel(pendingWebModelSwitch.to),
+									})}
+								</p>
+								<div style={{ display: "flex", gap: 8 }}>
+									<button
+										type="button"
+										className="settings-btn-primary"
+										data-testid="web-model-switch-confirm-btn"
+										disabled={evictingWebModel}
+										onClick={() => {
+											void handleConfirmWebModelSwitch();
+										}}
+									>
+										{t("webModel.cacheEvictConfirmBtn")}
+									</button>
+									<button
+										type="button"
+										className="settings-btn-secondary"
+										data-testid="web-model-switch-cancel-btn"
+										disabled={evictingWebModel}
+										onClick={() => setPendingWebModelSwitch(null)}
+									>
+										{t("webModel.cacheEvictCancelBtn")}
+									</button>
+								</div>
+							</div>
+						)}
+						{isWebMode() && provider === "webllm" && (
+							<div
+								className="settings-hint"
+								data-testid="web-model-multimodal-notice"
+								style={{ marginTop: 6 }}
+							>
+								{t("webModel.multimodalUpcoming")}
+							</div>
+						)}
 					</div>
 					{!isWebMode() && (
 						<div className="settings-field">
