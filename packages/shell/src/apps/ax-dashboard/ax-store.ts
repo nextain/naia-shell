@@ -284,12 +284,23 @@ export function subscribeAxWorkspaceChanges(
 
 // ─── Path Guards & Filename Preservation ─────────────────────────────────────
 
+function normalizeAxWorkAlias(relPath: string): string {
+	if (relPath === "docs" || relPath.startsWith("docs/")) {
+		return `${AX_WORK_DIR}/${relPath}`;
+	}
+	if (relPath === "vibe" || relPath.startsWith("vibe/")) {
+		return `${AX_WORK_DIR}/${relPath}`;
+	}
+	return relPath;
+}
+
 /**
  * Validate a relative path inside `opfs://naia-adk/`.
- * Strips leading `/workspace/`, `./`, or workspace-rooted `/` prefixes before
- * allowlist checks while strictly rejecting path traversal (`..`), absolute host
- * paths outside `/workspace/`, backslashes, null bytes, empty segments, and
- * hidden dot-files/dot-directories.
+ * Strips leading `/workspace/`, `./`, or workspace-rooted `/` prefixes and
+ * auto-normalizes `docs` / `docs/...` → `work/docs/...` and `vibe` / `vibe/...`
+ * → `work/vibe/...` before allowlist checks while strictly rejecting path
+ * traversal (`..`), absolute host paths outside `/workspace/`, backslashes,
+ * null bytes, empty segments, and hidden dot-files/dot-directories.
  */
 export function validateAxRelativePath(
 	rawPath: string,
@@ -322,7 +333,7 @@ export function validateAxRelativePath(
 			cleaned = cleaned.slice(2);
 		}
 	} else if (cleaned.startsWith("/")) {
-		const withoutSlash = cleaned.slice(1);
+		const withoutSlash = normalizeAxWorkAlias(cleaned.slice(1));
 		const rootPrefixes =
 			options?.allowedPrefixes && options.allowedPrefixes.length > 0
 				? options.allowedPrefixes
@@ -336,6 +347,7 @@ export function validateAxRelativePath(
 		}
 		cleaned = withoutSlash;
 	}
+	cleaned = normalizeAxWorkAlias(cleaned);
 	if (!cleaned) {
 		throw new Error("ax_invalid_path: empty path");
 	}
