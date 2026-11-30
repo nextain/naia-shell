@@ -419,4 +419,73 @@ describe("chat-code-approval (Fail-Closed)", () => {
 			).toBe(false);
 		}
 	});
+
+	it("auto-approves AX schedule upsert/complete and doc note add while keeping schedule delete and sensitive files gated", () => {
+		const safeScheduleAndNoteCases = [
+			{
+				path: "skill_ax_schedule_upsert",
+				content: JSON.stringify({
+					title: "학부모회 독서토론동아리 회의",
+					start: "2026-12-03T10:00",
+					kind: "schedule",
+				}),
+			},
+			{
+				path: "skill_ax_schedule_complete",
+				content: JSON.stringify({
+					id: "sched-123",
+					status: "done",
+				}),
+			},
+			{
+				path: "skill_ax_doc_note_add",
+				content: JSON.stringify({
+					path: "work/docs/plan.md",
+					text: "공고 기준 반영 완료",
+					author: "ai",
+				}),
+			},
+		];
+
+		for (const args of safeScheduleAndNoteCases) {
+			expect(
+				shouldAutoApproveWebOpfsWrite({
+					toolName: "vivari_workspace_write",
+					args,
+					description: args.path,
+				}),
+			).toBe(true);
+		}
+
+		const gatedCases = [
+			{
+				path: "skill_ax_schedule_delete",
+				content: JSON.stringify({ id: "sched-123" }),
+			},
+			{
+				path: "skill_ax_doc_note_add",
+				content: JSON.stringify({
+					path: "AGENTS.md",
+					text: "attempt on sensitive file",
+				}),
+			},
+			{
+				path: "skill_ax_doc_note_add",
+				content: JSON.stringify({
+					path: "work/../SOUL.md",
+					text: "traversal attempt",
+				}),
+			},
+		];
+
+		for (const args of gatedCases) {
+			expect(
+				shouldAutoApproveWebOpfsWrite({
+					toolName: "vivari_workspace_write",
+					args,
+					description: args.path,
+				}),
+			).toBe(false);
+		}
+	});
 });

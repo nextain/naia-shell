@@ -30,9 +30,14 @@ vi.mock("../../lib/web-runtime/web-fs", () => ({
 	}),
 }));
 
-vi.mock("../../apps/ax-dashboard/ax-store", () => ({
-	notifyAxWorkspaceChanged: (...args: unknown[]) => notifyAxMock(...args),
-}));
+vi.mock("../../apps/ax-dashboard/ax-store", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../apps/ax-dashboard/ax-store")>();
+	return {
+		...actual,
+		notifyAxWorkspaceChanged: (...args: unknown[]) => notifyAxMock(...args),
+	};
+});
 
 import {
 	AX_OPEN_VIBE_EVENT,
@@ -242,5 +247,90 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 		} finally {
 			window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
 		}
+	});
+
+	describe("inline code workspace file path click", () => {
+		it("opens Korean .hwpx, /workspace/ .xlsx, projects/ .md, and spaced paths in workspace viewer", () => {
+			const cases: Array<{ raw: string; expectedOpfs: string }> = [
+				{
+					raw: "work/02_학부모회_독서토론동아리_운영계획서_초안.hwpx",
+					expectedOpfs:
+						"opfs://naia-adk/work/02_학부모회_독서토론동아리_운영계획서_초안.hwpx",
+				},
+				{
+					raw: "/workspace/work/docs/01_학교내부_견적서_및_예산산출내역.xlsx",
+					expectedOpfs:
+						"opfs://naia-adk/work/docs/01_학교내부_견적서_및_예산산출내역.xlsx",
+				},
+				{
+					raw: "projects/gongmo-rules-note.md",
+					expectedOpfs: "opfs://naia-adk/projects/gongmo-rules-note.md",
+				},
+				{
+					raw: "work/docs/2026 학부모회 운영 계획서.docx",
+					expectedOpfs:
+						"opfs://naia-adk/work/docs/2026 학부모회 운영 계획서.docx",
+				},
+				{
+					raw: "ax/schedule.json",
+					expectedOpfs: "opfs://naia-adk/ax/schedule.json",
+				},
+			];
+
+			for (const { raw, expectedOpfs } of cases) {
+				cleanup();
+				useAppStore.getState().setActiveApp("chat");
+				const opened: string[] = [];
+				const onOpenWs = (e: Event) => {
+					const detail = (e as CustomEvent<{ path?: string }>).detail;
+					if (detail?.path) opened.push(detail.path);
+				};
+				window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+				try {
+					render(<ChatMarkdown>{`생성된 파일: \`${raw}\``}</ChatMarkdown>);
+					const btn = screen.getByRole("button", { name: raw });
+					expect(btn.getAttribute("title")).toBe("파일 탐색기에서 열기");
+					expect(btn.querySelector("code")).not.toBeNull();
+					fireEvent.click(btn);
+					expect(opened).toEqual([expectedOpfs]);
+					expect(useAppStore.getState().activeApp).toBe("workspace");
+				} finally {
+					window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+				}
+			}
+		});
+
+		it("opens .html inline code path via openWebWorkspaceWorkPath (ax-dashboard preview)", () => {
+			render(
+				<ChatMarkdown>{"대시보드: `work/vibe/dashboard.html`"}</ChatMarkdown>,
+			);
+			const btn = screen.getByRole("button", {
+				name: "work/vibe/dashboard.html",
+			});
+			expect(btn.getAttribute("title")).toBe("파일 탐색기에서 열기");
+			fireEvent.click(btn);
+			expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
+			expect(consumePendingAxVibePath()).toBe("work/vibe/dashboard.html");
+		});
+
+		it("blocks path traversal, backslashes, sensitive files, and non-workspace inline code", () => {
+			const blocked = [
+				"work/../secret.md",
+				"/workspace/work/../../etc/passwd",
+				"work\\docs\\evil.md",
+				"AGENTS.md",
+				"/workspace/AGENTS.md",
+				"npm run build",
+				"work/docs/",
+			];
+			for (const raw of blocked) {
+				cleanup();
+				const { container } = render(
+					<ChatMarkdown>{`경로: \`${raw}\``}</ChatMarkdown>,
+				);
+				expect(screen.queryByRole("button", { name: raw })).toBeNull();
+				expect(container.querySelector("code")?.textContent).toBe(raw);
+			}
+		});
 	});
 });
