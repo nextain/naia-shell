@@ -1,5 +1,7 @@
+import { activeCharacterCard } from "../character-greeting";
 import { type AppConfig, loadConfig } from "../config";
 import { buildSystemPrompt } from "../persona";
+import { selectPromptAppContexts, useAppStore } from "../../stores/app";
 import { emitWebEvent } from "./event-bus";
 import { buildVivariCodexDeveloperInstructions } from "./vivari-adk-skills";
 export { buildVivariCodexDeveloperInstructions };
@@ -9,6 +11,7 @@ import {
 	type VivariCodexTurnRecord,
 	type VivariGuestLike,
 	type VivariLoginSession,
+	type VivariTurnScreenContext,
 	bindVivariCodexAuthLifecycle,
 	createVivariCodexEngine,
 	createVivariGuestExecutor,
@@ -94,6 +97,20 @@ export function buildVivariCodexBaseInstructions(
 	return `${identityGuard}\n\n${systemPrompt}`.trim();
 }
 
+export function buildVivariCodexScreenContext(): VivariTurnScreenContext | null {
+	const state = useAppStore.getState();
+	const cfg = loadConfig();
+	const appContexts = selectPromptAppContexts(
+		state,
+		!cfg?.personaDisabled && !!activeCharacterCard(cfg),
+	);
+	if (!state.activeApp && appContexts.length === 0) return null;
+	return {
+		activeApp: state.activeApp,
+		appContexts,
+	};
+}
+
 export function installVivariCodexEngine(
 	assets: VivariCodexAssets,
 	target: Parameters<typeof bindVivariCodexAuthLifecycle>[1] = window,
@@ -110,6 +127,7 @@ export function installVivariCodexEngine(
 		emit: (event, payload) => emitWebEvent(event, payload),
 		buildBaseInstructions: () => buildVivariCodexBaseInstructions(),
 		buildInstructions: () => buildVivariCodexDeveloperInstructions(),
+		getScreenContext: () => buildVivariCodexScreenContext(),
 		onTurnRecord: recordVivariCodexTurn,
 		codeExecutor: async (requestJson) => {
 			guest ??= loadGuest();

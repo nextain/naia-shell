@@ -7,8 +7,9 @@ import {
 	type EmbedTabId,
 } from "@naia-adk/dashboard/embed";
 import axEmbedCss from "virtual:ax-embed-css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppCenterProps } from "../../lib/app-registry";
+import { useAppStore } from "../../stores/app";
 import "./ax-dashboard.css";
 import { AxVibeHost } from "./AxVibeHost";
 import {
@@ -66,6 +67,16 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	const rootRef = useRef<HTMLDivElement>(null);
 	const hasAutoOpenedDefaultDocRef = useRef(false);
 	const tabRef = useRef<EmbedTabId>("docs");
+	const activeDocPathRef = useRef<string | null>(null);
+	const activeApp = useAppStore((s) => s.activeApp);
+
+	const pushDashboardContext = useCallback(() => {
+		const data: Record<string, unknown> = { activeTab: tabRef.current };
+		if (tabRef.current === "docs" && activeDocPathRef.current) {
+			data.activeDocPath = activeDocPathRef.current;
+		}
+		naia.pushContext({ type: "ax-dashboard", data });
+	}, [naia]);
 
 	useEffect(() => {
 		void ensureAxSeedData().then(() => setRev((r) => r + 1));
@@ -116,8 +127,14 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	);
 
 	useEffect(() => {
-		naia.pushContext({ type: "ax-dashboard", data: { activeTab: tabRef.current } });
-	}, [naia]);
+		pushDashboardContext();
+	}, [pushDashboardContext]);
+
+	useEffect(() => {
+		if (activeApp === "ax-dashboard") {
+			pushDashboardContext();
+		}
+	}, [activeApp, pushDashboardContext]);
 
 	useEffect(() => {
 		if (!pendingDefaultDocPath || hasAutoOpenedDefaultDocRef.current) return;
@@ -172,7 +189,14 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		const track =
 			<A extends unknown[], R>(tab: EmbedTabId, fn: (...a: A) => R) =>
 			(...a: A): R => {
+				const tabChanged = tabRef.current !== tab;
 				tabRef.current = tab;
+				if (tab !== "docs") {
+					activeDocPathRef.current = null;
+				}
+				if (tabChanged) {
+					pushDashboardContext();
+				}
 				return fn(...a);
 			};
 		const listTreeWithDefault = async () => {
@@ -188,12 +212,32 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		};
 		return {
 			...base,
-			docs: { ...base.docs, listTree: listTreeWithDefault },
+			docs: {
+				...base.docs,
+				listTree: track("docs", listTreeWithDefault),
+				readDoc: async (path: string) => {
+					const content = await base.docs.readDoc(path);
+					tabRef.current = "docs";
+					activeDocPathRef.current = path;
+					pushDashboardContext();
+					return content;
+				},
+				...(base.docs.writeDoc
+					? {
+							writeDoc: async (path: string, content: string) => {
+								await base.docs.writeDoc!(path, content);
+								tabRef.current = "docs";
+								activeDocPathRef.current = path;
+								pushDashboardContext();
+							},
+						}
+					: {}),
+			},
 			work: { loadLedger: track("work", base.work.loadLedger) },
 			schedule: { ...base.schedule, loadSchedule: track("schedule", base.schedule.loadSchedule) },
 			decisions: { ...base.decisions, loadDecisions: track("decisions", base.decisions.loadDecisions) },
 		};
-	}, [naia, rev]);
+	}, [naia, pushDashboardContext, rev]);
 
 	return (
 		<div

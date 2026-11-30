@@ -206,7 +206,13 @@ export function createOpfsEmbedAdapter(deps: OpfsEmbedAdapterDeps = {}): AxDashb
 		onPromptAgent({ text, docPath, section }) {
 			deps.naia?.pushContext({
 				type: "ax-dashboard",
-				data: { activeTab: "docs", docPath, section, selection: text },
+				data: {
+					activeTab: "docs",
+					...(docPath ? { activeDocPath: docPath } : {}),
+					docPath,
+					section,
+					selection: text,
+				},
 			});
 			prompt(
 				`[문서 선택 요청]${docPath ? ` 문서 \`${docPath}\`` : ""}${section ? ` (${section})` : ""}의 다음 발췌 내용을 검토·보강해 주세요:\n\n> ${text}`,

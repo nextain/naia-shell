@@ -879,7 +879,9 @@ export function ChatArea({
 		voiceStatus.reason === "microphone-permission";
 	const lastVoiceStatusRef = useRef<VoiceConnectionStatus>({ phase: "idle" });
 	const voiceCancelledRef = useRef(false);
+	const messagesContainerRef = useRef<HTMLDivElement>(null);
 	const messagesEndRef = useRef<HTMLDivElement>(null);
+	const prevMessageCountRef = useRef(0);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const sessionLoaded = useRef(false);
 	const currentRequestId = useRef<string | null>(null);
@@ -1261,7 +1263,16 @@ export function ChatArea({
 	}, []);
 
 	useEffect(() => {
-		messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
+		const messageAdded = messages.length > prevMessageCountRef.current;
+		prevMessageCountRef.current = messages.length;
+		if (messageAdded && messagesContainerRef.current) {
+			messagesContainerRef.current.scrollTop =
+				messagesContainerRef.current.scrollHeight;
+		}
+		messagesEndRef.current?.scrollIntoView?.({
+			behavior: messageAdded ? "auto" : "smooth",
+			block: "end",
+		});
 	}, [messages, streamingContent, outputStage]);
 
 	function isChatRequestActive(): boolean {
@@ -2911,7 +2922,13 @@ export function ChatArea({
 		usage.record("chat.message.send", "text");
 		usageUserTurn.current = usage.choice()?.enabled ? usage.choice()?.epoch ?? null : null;
 		pendingAiGestureActionRef.current = null;
-		if (!installedAppTurn && (await handleSpeechProfilePhrase(text))) return;
+		if (
+			!installedAppTurn &&
+			parseSpeechProfileCommand(text) &&
+			(await handleSpeechProfilePhrase(text))
+		) {
+			return;
+		}
 		if (
 			!installedAppTurn &&
 			isKioskDemo() &&
@@ -2920,7 +2937,12 @@ export function ChatArea({
 			setInput("");
 			return;
 		}
-		if (!installedAppTurn && (await handleWebBgmChatTurn(text))) {
+		if (
+			!installedAppTurn &&
+			import.meta.env.MODE === "web" &&
+			classifyWebBgmIntent(text) &&
+			(await handleWebBgmChatTurn(text))
+		) {
 			setInput("");
 			return;
 		}
@@ -2965,6 +2987,23 @@ export function ChatArea({
 		}
 		if (installedAppTurn) installedAppTurnRef.current = true;
 
+		const appName =
+			installedAppTurn && installedAppRequestRef.current
+				? appRegistry.get(installedAppRequestRef.current.appId)?.name ||
+					installedAppRequestRef.current.appId
+				: undefined;
+		let userMessageAdded = false;
+		if (!isKioskAutoRetry) {
+			kioskAutoRetriedRef.current = false;
+			setKioskLocalNotice(null);
+			setInput("");
+			setActiveTab("chat");
+			useChatStore
+				.getState()
+				.addMessage({ role: "user", content: text, appName });
+			userMessageAdded = true;
+		}
+
 		let activityResume: SpeechActivityResume | undefined;
 		const speechActivity = activeSpeechActivityRef.current;
 		if (speechActivity) {
@@ -2988,7 +3027,9 @@ export function ChatArea({
 			voiceSessionRef.current?.isConnected
 		) {
 			setInput("");
-			useChatStore.getState().addMessage({ role: "user", content: text });
+			if (!userMessageAdded) {
+				useChatStore.getState().addMessage({ role: "user", content: text });
+			}
 			setEmotion("think");
 			voiceSessionRef.current.sendText(text);
 			return;
@@ -3009,12 +3050,7 @@ export function ChatArea({
 		// #572 — 실패했을 때 "같은 입력을 다시" 를 제안하려면 그 입력을 알아야 한다.
 		lastSentTextRef.current = text;
 
-		const appName =
-			installedAppTurn && installedAppRequestRef.current
-				? appRegistry.get(installedAppRequestRef.current.appId)?.name ||
-					installedAppRequestRef.current.appId
-				: undefined;
-		if (!isKioskAutoRetry) {
+		if (!isKioskAutoRetry && !userMessageAdded) {
 			kioskAutoRetriedRef.current = false;
 			setKioskLocalNotice(null);
 			setInput("");
@@ -6235,6 +6271,7 @@ export function ChatArea({
 				)}
 				{/* Messages (chat tab) */}
 				<div
+					ref={messagesContainerRef}
 					className="chat-messages"
 					style={{ display: activeTab === "chat" ? "flex" : "none" }}
 				>
