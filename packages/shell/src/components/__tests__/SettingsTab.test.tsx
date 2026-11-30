@@ -176,6 +176,8 @@ import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
 import { registerWebLlmProvider } from "../../lib/web-runtime/llm-provider";
 import { COMMAND_TABLE } from "../../lib/web-runtime/router";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
+import { createMemoryWebFs, setWebFsForTests } from "../../lib/web-runtime/web-fs";
+import { hasWebResetPendingOnboarding } from "../../lib/web-runtime/web-reset";
 import {
 	getWebModelStatus,
 	resetWebModelStatusForTests,
@@ -2863,6 +2865,55 @@ describe("SettingsTab", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent(
 			"settings files are locked",
 		);
+	});
+
+	it("clears OPFS + config, marks pending onboarding, and reloads when Reset is clicked in Web mode", async () => {
+		setWebAssetsModeForTests(true);
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({ onboardingComplete: true, userName: "WebUser" }),
+		);
+		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ onboardingComplete: true, userName: "WebUser" }),
+		);
+		localStorage.setItem("naia-remote-key", "naia-web-key");
+
+		const reloadSpy = vi.fn();
+		const originalLocation = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...originalLocation, reload: reloadSpy },
+		});
+
+		try {
+			render(<SettingsTab />);
+			gotoSettingsTab("general");
+			fireEvent.click(
+				document.querySelector(".settings-danger-zone .settings-reset-btn")!,
+			);
+			fireEvent.click(
+				document.querySelector(".reset-confirm-app .settings-reset-btn")!,
+			);
+
+			await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1));
+			expect(await fs.exists("naia-adk/naia-settings/config.json")).toBe(false);
+			expect(localStorage.getItem("naia-config")).toBeNull();
+			expect(localStorage.getItem("naia-remote-key")).toBe("naia-web-key");
+			expect(hasWebResetPendingOnboarding()).toBe(true);
+			expect(screen.queryByRole("alert")).toBeNull();
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: originalLocation,
+			});
+			setWebAssetsModeForTests(null);
+			setWebFsForTests(null);
+			sessionStorage.clear();
+		}
 	});
 });
 

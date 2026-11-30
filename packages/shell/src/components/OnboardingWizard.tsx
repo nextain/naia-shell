@@ -92,6 +92,7 @@ import {
 } from "../lib/voice/local-runtime";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 import { getWebAuthenticatedUserId, startWebLoginRedirect } from "../lib/web-runtime/web-auth";
+import { clearWebResetPendingOnboarding } from "../lib/web-runtime/web-reset";
 import { useAppStore } from "../stores/app";
 import { useAvatarStore } from "../stores/avatar";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
@@ -1376,6 +1377,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 					);
 				assertCurrentAdk();
 			}
+			clearWebResetPendingOnboarding();
 			usage.record("intro.finish.saved", completionRoute.current);
 			addMessage({
 				role: "assistant",

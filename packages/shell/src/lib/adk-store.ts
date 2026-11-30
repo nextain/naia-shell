@@ -26,6 +26,7 @@ import {
 	webBgmFileName,
 } from "./web-runtime/web-bgm-music";
 import { listWebNvaAssets } from "./web-runtime/web-nva-archive";
+import { resetWebAppData } from "./web-runtime/web-reset";
 import { WEB_ADK_PATH } from "./web-runtime/web-adk-path";
 import {
 	listWebBackgroundPaths,
@@ -156,6 +157,10 @@ export async function resetAdkPathBinding(): Promise<void> {
  * a partial configuration on the next launch.
  */
 export async function resetNaiaPersistedSettings(): Promise<void> {
+	if (isWebMode()) {
+		await resetWebAppData({ skipReload: true });
+		return;
+	}
 	const adkPath = getAdkPath();
 	if (adkPath) {
 		await invoke("reset_naia_config_files", { adkPath });

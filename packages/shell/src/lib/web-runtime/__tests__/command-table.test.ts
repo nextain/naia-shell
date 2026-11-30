@@ -515,6 +515,7 @@ describe("command-table", () => {
 			"read_naia_config",
 			"read_naia_ui_config",
 			"reload_agent_settings",
+			"reset_naia_config_files",
 			"send_to_agent_command",
 			"workspace_file_size",
 			"workspace_list_dirs",
