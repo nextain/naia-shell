@@ -64,7 +64,7 @@ describe("opfs-cloud-backup (Zero-Knowledge archive + WebCrypto)", () => {
 		expect(await dstFs.readText("naia-adk/work/docs/plan.md")).toBe(
 			"# Phase 1 Plan\n안녕하세요",
 		);
-		expect(await dstFs.readBytes("naia-adk/work/assets/blob.bin")).toEqual(
+		expect(await dstFs.readBytes?.("naia-adk/work/assets/blob.bin")).toEqual(
 			binaryPayload,
 		);
 		expect(await dstFs.readText("naia-adk/ax/schedule.json")).toBe(
