@@ -6330,28 +6330,15 @@ describe("web mode account login error (r6)", () => {
 		vi.clearAllMocks();
 	});
 
-	it("shows web-login-error when starting login throws because crypto.getRandomValues is missing", () => {
+	it("omits duplicate web-account-section from General tab (account management lives in Profile tab only)", () => {
 		mockInvoke.mockResolvedValue([]);
 		setWebAssetsModeForTests(true);
 		render(<SettingsTab />);
 		gotoSettingsTab("general");
 
-		const origCrypto = globalThis.crypto;
-		Object.defineProperty(globalThis, "crypto", {
-			value: {},
-			configurable: true,
-		});
-		try {
-			fireEvent.click(screen.getByTestId("web-login-btn"));
-			expect(screen.getByTestId("web-login-error").textContent).toMatch(
-				/crypto\.getRandomValues/,
-			);
-		} finally {
-			Object.defineProperty(globalThis, "crypto", {
-				value: origCrypto,
-				configurable: true,
-			});
-		}
+		expect(screen.queryByTestId("web-account-section")).toBeNull();
+		expect(screen.queryByTestId("web-login-btn")).toBeNull();
+		expect(screen.getByTestId("web-storage-persist-section")).toBeTruthy();
 	});
 });
 

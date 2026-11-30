@@ -11,11 +11,11 @@ describe("web push settings", () => {
 	function setup(permission: NotificationPermission, existing: unknown = null) {
 		const getSubscription = vi.fn().mockResolvedValue(existing);
 		const subscribe = vi.fn().mockResolvedValue({ toJSON: () => ({ endpoint: "https://push.example/sub" }) });
-		vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue(permission) });
+		vi.stubGlobal("Notification", { permission: "default", requestPermission: vi.fn().mockResolvedValue(permission) });
 		vi.stubGlobal("PushManager", class {});
 		vi.stubGlobal("navigator", { serviceWorker: { ready: Promise.resolve({ pushManager: { getSubscription, subscribe } }) } });
 		render(<WebPushSettings />);
-		fireEvent.click(screen.getByText("Web notifications (experimental)"));
+		fireEvent.click(screen.getByText("Web notifications"));
 		fireEvent.click(screen.getByText("Set up notifications"));
 		return { getSubscription, subscribe };
 	}
@@ -27,7 +27,7 @@ describe("web push settings", () => {
 	});
 	it("does not access a subscription after permission is denied", async () => {
 		const { getSubscription } = setup("denied");
-		await waitFor(() => expect(screen.getByRole("status").textContent).toContain("not granted"));
+		await waitFor(() => expect(screen.getByRole("status").textContent).toContain("blocked in your browser"));
 		expect(getSubscription).not.toHaveBeenCalled();
 	});
 	it("displays an existing subscription and does not create a second one", async () => {
@@ -55,12 +55,12 @@ describe("web push settings", () => {
 			},
 		});
 		render(<WebPushSettings />);
-		fireEvent.click(screen.getByText("Web notifications (experimental)"));
+		fireEvent.click(screen.getByText("Web notifications"));
 		const help = screen.getByTestId("web-push-denied-help");
 		expect(help.textContent).toContain("blocked in your browser");
 		fireEvent.click(screen.getByText("Set up notifications"));
 		await waitFor(() =>
-			expect(screen.getByRole("status").textContent).toContain("not granted"),
+			expect(screen.getByRole("status").textContent).toContain("blocked in your browser"),
 		);
 		expect(screen.getByTestId("web-push-denied-help")).toBeTruthy();
 	});

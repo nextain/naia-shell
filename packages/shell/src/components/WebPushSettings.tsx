@@ -18,10 +18,20 @@ export function WebPushSettings() {
 				setStatus(t("webPush.unsupported"));
 				return;
 			}
+			if (Notification.permission === "denied") {
+				setDeniedByPrompt(true);
+				setStatus(t("webPush.deniedHelp"));
+				return;
+			}
 			const permission = await Notification.requestPermission();
+			if (permission === "denied") {
+				setDeniedByPrompt(true);
+				setStatus(t("webPush.deniedHelp"));
+				return;
+			}
 			if (permission !== "granted") {
-				if (permission === "denied") setDeniedByPrompt(true);
-				setStatus(t("webPush.permissionDenied"));
+				setDeniedByPrompt(false);
+				setStatus("");
 				return;
 			}
 			setDeniedByPrompt(false);
