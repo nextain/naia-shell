@@ -90,9 +90,19 @@ import {
 	clearLocalVoiceAccessToken,
 	localVoiceFacadeUrlFromReady,
 } from "../lib/voice/local-runtime";
-import { isWebMode } from "../lib/web-runtime/web-assets";
+import {
+	WEB_BACKGROUND_ASSETS,
+	getWebNvaThumbnailUrl,
+	isWebMode,
+	resolveWebPublicAssetUrl,
+} from "../lib/web-runtime/web-assets";
 import { getWebAuthenticatedUserId, startWebLoginRedirect } from "../lib/web-runtime/web-auth";
 import { clearWebResetPendingOnboarding } from "../lib/web-runtime/web-reset";
+import {
+	importWebSettingsAsset,
+	isWebSettingsAssetImportSupported,
+} from "../lib/web-runtime/web-settings-assets";
+import { checkWebGpu, readNavigatorGpu } from "../lib/web-runtime/webgpu-check";
 import { useAppStore } from "../stores/app";
 import { useAvatarStore } from "../stores/avatar";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
@@ -261,8 +271,12 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 	const bundleName = path.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase();
 	const isLiveActionNaia =
 		bundleName === "naia" || label.trim().toLowerCase() === "naia";
+	const webThumbUrl = isWebMode()
+		? getWebNvaThumbnailUrl(bundleName ?? "")
+		: null;
 
 	useEffect(() => {
+		if (webThumbUrl) return;
 		let disposed = false;
 		const adkPath = getAdkPath();
 		if (!adkPath) return;
@@ -336,10 +350,29 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 		return () => {
 			disposed = true;
 		};
-	}, [label, path]);
+	}, [label, path, webThumbUrl]);
+
+	if (webThumbUrl) {
+		return (
+			<img
+				src={webThumbUrl}
+				alt={label}
+				className="onboarding-step__avatar-img"
+			/>
+		);
+	}
 
 	if (!preview) {
 		return <span className="onboarding-step__avatar-img" aria-hidden="true" />;
+	}
+	if (preview.type === "image") {
+		return (
+			<img
+				src={preview.url}
+				alt={label}
+				className="onboarding-step__avatar-img"
+			/>
+		);
 	}
 	// #447-2: NVA clips are tall full-body 720×1280 portraits. object-fit alone
 	// only picks a vertical band (still shows the whole body). Zoom into the head
@@ -372,6 +405,7 @@ function getNaiaWebBaseUrl() {
 export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const setAvatarModelPath = useAvatarStore((s) => s.setModelPath);
+	const isAvatarLoaded = useAvatarStore((s) => s.isLoaded);
 	const setBackgroundVideoUrl = useAvatarStore((s) => s.setBackgroundVideoUrl);
 	const setBackgroundMediaType = useAvatarStore(
 		(s) => s.setBackgroundMediaType,
@@ -399,12 +433,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		"vrm" | "naia-video-avatar"
 	>("naia-video-avatar");
 	const [selectedNva, setSelectedNva] = useState("");
+	const [loadingAvatarId, setLoadingAvatarId] = useState<string | null>(null);
+	const avatarLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [backgrounds, setBackgrounds] = useState<BgOption[]>([]);
 	const [selectedBg, setSelectedBg] = useState("");
+	const [bgUploading, setBgUploading] = useState(false);
+	const [bgUploadError, setBgUploadError] = useState("");
+	const bgFileInputRef = useRef<HTMLInputElement | null>(null);
 	// Provider step state
 	const [naiaLoginWaiting, setNaiaLoginWaiting] = useState(false);
 	const [naiaLoginDone, setNaiaLoginDone] = useState(false);
 	const [detectedVramGb, setDetectedVramGb] = useState<number | null>(null);
+	const [webGpuSupported, setWebGpuSupported] = useState<boolean | null>(null);
 	// Voice step state — default ON with the free Web TTS engine (FR-VOICE onboarding).
 	const [ttsEnabled, setTtsEnabled] = useState(true);
 	const [webVoiceURI, setWebVoiceURI] = useState("");
@@ -441,21 +481,62 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const naiaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const loginAdkPathRef = useRef<string | null>(null);
 	const latestRef = useRef<OnboardingSnapshot | null>(null);
-	const onboardingGpuSummary =
-		detectedVramGb != null
+	const webMode = isWebMode();
+	const onboardingGpuSummary = webMode
+		? webGpuSupported === true
+			? t("onboard.connect.webGpuSupported")
+			: webGpuSupported === false
+				? t("onboard.connect.webGpuUnsupported")
+				: t("onboard.connect.webGpuChecking")
+		: detectedVramGb != null
 			? t("onboard.connect.vramDetected").replace(
 					"{vram}",
 					String(detectedVramGb),
 				)
 			: t("onboard.connect.vramUnknown");
-	const onboardingGpuRecommendation =
-		detectedVramGb != null
+	const onboardingGpuRecommendation = webMode
+		? ""
+		: detectedVramGb != null
 			? t("onboard.connect.localVoiceAvailable")
 			: t("onboard.connect.vramCloud");
 
 	useEffect(() => {
+		if (isWebMode()) {
+			let active = true;
+			const gpu = readNavigatorGpu();
+			if (!gpu) {
+				setWebGpuSupported(false);
+				return;
+			}
+			void checkWebGpu(gpu).then((result) => {
+				if (active) setWebGpuSupported(result.ok);
+			});
+			return () => {
+				active = false;
+			};
+		}
 		detectGpuVramGb().then(setDetectedVramGb);
 	}, []);
+
+	useEffect(() => {
+		if (loadingAvatarId && isAvatarLoaded) {
+			if (avatarLoadTimerRef.current) {
+				clearTimeout(avatarLoadTimerRef.current);
+				avatarLoadTimerRef.current = null;
+			}
+			setLoadingAvatarId(null);
+		}
+	}, [loadingAvatarId, isAvatarLoaded]);
+
+	useEffect(
+		() => () => {
+			if (avatarLoadTimerRef.current) {
+				clearTimeout(avatarLoadTimerRef.current);
+				avatarLoadTimerRef.current = null;
+			}
+		},
+		[],
+	);
 
 	// Restore the onboarding gate from the selected ADK only. The secure store
 	// lookup is intentionally one-way: it never repopulates the legacy webview
@@ -778,6 +859,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const stepIndex = STEPS.indexOf(step);
 	const didMount = useRef(false);
 	const transitioning = useRef(false);
+	const emittedChatStepsRef = useRef<Set<Step>>(new Set());
+	const stepChatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(
+		() => () => {
+			if (stepChatTimerRef.current) {
+				clearTimeout(stepChatTimerRef.current);
+				stepChatTimerRef.current = null;
+			}
+		},
+		[],
+	);
 
 	useEffect(() => {
 		latestRef.current = {
@@ -801,9 +894,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		};
 	});
 
-	// Load VRM list from naia-settings (newCore: core 가 LISTING 소유 → path 만 사용)
+	// Load VRM list from naia-settings (newCore: core 가 LISTING 소유 → path 만 사용; 웹판은 listNaiaAssets 카탈로그 사용)
 	useEffect(() => {
-		const c = core();
+		const c = isWebMode() ? null : core();
 		const load = c
 			? c.assets("vrm-files").then((refs) => refs.map((r) => r.path))
 			: listNaiaAssets("vrm-files");
@@ -882,9 +975,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		}
 	}, [setBackgroundMediaType, setBackgroundVideoUrl]);
 
-	// Load backgrounds from naia-settings (newCore: core LISTING → path; 셸은 path 에서 blob/asset URL 재유도)
+	// Load backgrounds from naia-settings (newCore: core LISTING → path; 웹판은 listNaiaAssets 정적+OPFS 목록 사용)
 	useEffect(() => {
-		const c = core();
+		const web = isWebMode();
+		const c = web ? null : core();
 		const load = c
 			? c.assets("background").then((refs) => refs.map((r) => r.path))
 			: listNaiaAssets("background");
@@ -893,16 +987,26 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 				const bgs: BgOption[] = await Promise.all(
 					paths.map(async (p) => {
 						const type = getBackgroundMediaType(p);
-						// Videos: use asset:// URL (blob URL crashes WebView2 for large files).
-						const url =
-							type === "video" ? toAssetUrl(p) : await toLocalBlobUrl(p);
+						// Web: toLocalBlobUrl resolves Vite BASE_URL for bundled /backgrounds/* and reads OPFS blobs.
+						// Desktop: videos use asset:// URL (blob URL crashes WebView2 for large files).
+						const url = web
+							? await toLocalBlobUrl(p)
+							: type === "video"
+								? toAssetUrl(p)
+								: await toLocalBlobUrl(p);
+						const bundledPreset = web
+							? WEB_BACKGROUND_ASSETS.find(
+									(asset) => asset.url === p || p.endsWith(`/${asset.filename}`),
+								)
+							: undefined;
 						return {
 							url,
 							label:
-								p
+								bundledPreset?.label ??
+								(p
 									.split(/[/\\]/)
 									.pop()
-									?.replace(/\.[^.]+$/, "") ?? p,
+									?.replace(/\.[^.]+$/, "") ?? p),
 							path: p,
 							type,
 						};
@@ -1041,17 +1145,29 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		}
 		transitioning.current = true;
 		setStep(next);
-		setTimeout(() => {
-			// "complete" message is added by handleComplete after saving — skip here
-			if (next !== "complete") {
-				addMessage({
-					role: "assistant",
-					content: stepChat(
-						next,
-						agentName.trim() || t("onboard.defaultAgentName"),
-						userName.trim(),
-					),
-				});
+		if (stepChatTimerRef.current) clearTimeout(stepChatTimerRef.current);
+		stepChatTimerRef.current = setTimeout(() => {
+			stepChatTimerRef.current = null;
+			// "complete" message is added by handleComplete after saving — skip here.
+			// Guard with emittedChatStepsRef + store tail check so StrictMode or
+			// back/forward navigation never emits the same step greeting twice.
+			if (next !== "complete" && !emittedChatStepsRef.current.has(next)) {
+				const content = stepChat(
+					next,
+					agentName.trim() || t("onboard.defaultAgentName"),
+					userName.trim(),
+				);
+				const existingMessages = useChatStore.getState().messages;
+				const alreadyEmitted = existingMessages.some(
+					(m) => m.role === "assistant" && m.content === content,
+				);
+				emittedChatStepsRef.current.add(next);
+				if (!alreadyEmitted) {
+					addMessage({
+						role: "assistant",
+						content,
+					});
+				}
 			}
 			transitioning.current = false;
 		}, 300);
@@ -1081,7 +1197,26 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		);
 	}
 
+	function startAvatarLoading(id: string) {
+		if (avatarLoadTimerRef.current) {
+			clearTimeout(avatarLoadTimerRef.current);
+		}
+		useAvatarStore.getState().setLoaded(false);
+		setLoadingAvatarId(id);
+		// Safe fallback timeout so the loading indicator never gets stuck if a
+		// canvas is unmounted or fails to emit a ready signal.
+		avatarLoadTimerRef.current = setTimeout(() => {
+			avatarLoadTimerRef.current = null;
+			setLoadingAvatarId((current) => (current === id ? null : current));
+		}, 8000);
+	}
+
 	function handleVrmSelect(path: string) {
+		const alreadySelectedAndReady =
+			avatarProvider === "vrm" && selectedVrm === path && isAvatarLoaded;
+		if (!alreadySelectedAndReady) {
+			startAvatarLoading(path);
+		}
 		setAvatarProvider("vrm");
 		setSelectedVrm(path);
 		setAvatarModelPath(path);
@@ -1089,16 +1224,49 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	}
 
 	function handleNvaSelect(path: string) {
+		const alreadySelectedAndReady =
+			avatarProvider === "naia-video-avatar" &&
+			selectedNva === path &&
+			isAvatarLoaded;
+		if (!alreadySelectedAndReady) {
+			startAvatarLoading(path);
+		}
 		setAvatarProvider("naia-video-avatar");
 		setSelectedNva(path);
 		publishAvatarChoice("naia-video-avatar", path.split(/[/\\]/).pop() ?? path);
 	}
 
-	function handleBgSelect(url: string) {
+	function handleBgSelect(url: string, explicitType?: BgOption["type"]) {
 		setSelectedBg(url);
 		const bg = backgrounds.find((item) => item.url === url);
-		setBackgroundMediaType(bg?.type ?? "");
+		setBackgroundMediaType(explicitType ?? bg?.type ?? "");
 		setBackgroundVideoUrl(url);
+	}
+
+	async function handleWebBgUpload(file: File | undefined) {
+		if (!file || bgUploading) return;
+		setBgUploadError("");
+		setBgUploading(true);
+		try {
+			const storedPath = await importWebSettingsAsset("background", file);
+			const type = getBackgroundMediaType(storedPath);
+			const url = await toLocalBlobUrl(storedPath);
+			const label =
+				storedPath
+					.split(/[/\\]/)
+					.pop()
+					?.replace(/\.[^.]+$/, "") ?? file.name;
+			const nextOption: BgOption = { url, label, path: storedPath, type };
+			setBackgrounds((prev) => [
+				...prev.filter((item) => item.path !== storedPath),
+				nextOption,
+			]);
+			handleBgSelect(url, type);
+		} catch {
+			setBgUploadError(t("onboard.background.uploadFailed"));
+		} finally {
+			setBgUploading(false);
+		}
 	}
 
 	async function handleNaiaLogin() {
@@ -1202,7 +1370,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		const selectedBgOption = snapshot.backgrounds.find(
 			(bg) => bg.url === snapshot.selectedBg,
 		);
-		const bgFilename = selectedBgOption?.path.split(/[/\\]/).pop() ?? undefined;
+		const bgFilename = selectedBgOption?.path.startsWith("opfs://")
+			? selectedBgOption.path
+			: (selectedBgOption?.path.split(/[/\\]/).pop() ?? undefined);
 
 		const speechDesc =
 			snapshot.speechStyle === "casual"
@@ -1611,7 +1781,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 									{naiaVrms.map((path) => {
 										const filename = path.split(/[/\\]/).pop() ?? path;
 										const label = filename.replace(/\.vrm$/i, "");
-										const thumb = `/avatars/${filename.replace(/\.vrm$/i, ".webp")}`;
+										const thumb = resolveWebPublicAssetUrl(
+											`/avatars/${filename.replace(/\.vrm$/i, ".webp")}`,
+										);
+										const isLoading = loadingAvatarId === path;
 										return (
 											<button
 												key={path}
@@ -1619,8 +1792,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 												aria-pressed={
 													avatarProvider === "vrm" && selectedVrm === path
 												}
+												aria-busy={isLoading || undefined}
 												data-testid="onboarding-avatar-card"
-												className={`onboarding-step__avatar-card${avatarProvider === "vrm" && selectedVrm === path ? " onboarding-step__avatar-card--selected" : ""}`}
+												className={`onboarding-step__avatar-card${avatarProvider === "vrm" && selectedVrm === path ? " onboarding-step__avatar-card--selected" : ""}${isLoading ? " onboarding-step__avatar-card--loading" : ""}`}
 												data-usage-event="onboarding-wizard.handle-vrm-select-5.click"
 												onClick={() => handleVrmSelect(path)}
 											>
@@ -1640,12 +1814,25 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 												<span className="onboarding-step__avatar-label">
 													{label}
 												</span>
+												{isLoading && (
+													<span
+														className="onboarding-step__avatar-loading"
+														role="status"
+													>
+														<span
+															className="onboarding-step__avatar-spinner"
+															aria-hidden="true"
+														/>
+														<span>{t("onboard.character.loading")}</span>
+													</span>
+												)}
 											</button>
 										);
 									})}
 									{naiaNvas.map((path) => {
 										const filename = path.split(/[/\\]/).pop() ?? path;
 										const label = filename.replace(/\.nva$/i, "");
+										const isLoading = loadingAvatarId === path;
 										return (
 											<button
 												key={path}
@@ -1654,7 +1841,8 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 													avatarProvider === "naia-video-avatar" &&
 													selectedNva === path
 												}
-												className={`onboarding-step__avatar-card${avatarProvider === "naia-video-avatar" && selectedNva === path ? " onboarding-step__avatar-card--selected" : ""}`}
+												aria-busy={isLoading || undefined}
+												className={`onboarding-step__avatar-card${avatarProvider === "naia-video-avatar" && selectedNva === path ? " onboarding-step__avatar-card--selected" : ""}${isLoading ? " onboarding-step__avatar-card--loading" : ""}`}
 												data-usage-event="onboarding-wizard.handle-nva-select-6.click"
 												onClick={() => handleNvaSelect(path)}
 											>
@@ -1665,6 +1853,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 												<span className="onboarding-step__avatar-label">
 													{label}
 												</span>
+												{isLoading && (
+													<span
+														className="onboarding-step__avatar-loading"
+														role="status"
+													>
+														<span
+															className="onboarding-step__avatar-spinner"
+															aria-hidden="true"
+														/>
+														<span>{t("onboard.character.loading")}</span>
+													</span>
+												)}
 											</button>
 										);
 									})}
@@ -1705,8 +1905,42 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 								</button>
 							))}
 						</div>
+						{webMode && isWebSettingsAssetImportSupported() && (
+							<div className="onboarding-step__bg-upload-row">
+								<input
+									ref={bgFileInputRef}
+									type="file"
+									accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,video/mp4"
+									data-testid="onboarding-bg-file-input"
+									style={{ display: "none" }}
+									onChange={(e) => {
+										const file = e.target.files?.[0];
+										e.currentTarget.value = "";
+										void handleWebBgUpload(file);
+									}}
+								/>
+								<button
+									type="button"
+									className="onboarding-step__bg-upload-btn"
+									data-testid="onboarding-bg-upload"
+									disabled={bgUploading}
+									onClick={() => bgFileInputRef.current?.click()}
+								>
+									{bgUploading
+										? t("onboard.character.loading")
+										: t("onboard.background.upload")}
+								</button>
+							</div>
+						)}
+						{bgUploadError && (
+							<p className="onboarding-step__hint onboarding-step__hint--warn">
+								{bgUploadError}
+							</p>
+						)}
 						<p className="onboarding-step__hint">
-							{t("onboard.background.hint")}
+							{webMode
+								? t("onboard.background.webHint")
+								: t("onboard.background.hint")}
 						</p>
 					</>
 				)}
@@ -1717,38 +1951,33 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 							{t("onboard.connect.title")}
 						</h2>
 						<p className="onboarding-step__hint">
-							{t("onboard.connect.description")}
+							{webMode
+								? t("onboard.connect.webDescription")
+								: t("onboard.connect.description")}
 						</p>
 						<div className="onboarding-step__provider-done">
 							<span className="onboarding-step__provider-check">
-								{t("onboard.connect.gpuBadge")}
+								{webMode ? "WebGPU" : t("onboard.connect.gpuBadge")}
 							</span>
 							<p>
 								{onboardingGpuSummary}
-								<br />
-								{onboardingGpuRecommendation}
+								{onboardingGpuRecommendation ? (
+									<>
+										<br />
+										{onboardingGpuRecommendation}
+									</>
+								) : null}
 								<br />
 								{t("onboard.connect.runtimeBoundary")}
 							</p>
 						</div>
 						{naiaLoginDone ? (
-							<>
-								<div className="onboarding-step__provider-done">
-									<span className="onboarding-step__provider-check">
-										{t("onboard.connect.okBadge")}
-									</span>
-									<p>{t("onboard.lab.connected")}</p>
-								</div>
-								<button
-									type="button"
-									className="onboarding-step__link onboarding-step__link--muted"
-									data-usage-event="onboarding-wizard.go-next-8.click"
-									onClick={goNext}
-									style={{ marginTop: 16 }}
-								>
-									{t("onboard.next")}
-								</button>
-							</>
+							<div className="onboarding-step__provider-done">
+								<span className="onboarding-step__provider-check">
+									{t("onboard.connect.okBadge")}
+								</span>
+								<p>{t("onboard.lab.connected")}</p>
+							</div>
 						) : (
 							<>
 								<button
