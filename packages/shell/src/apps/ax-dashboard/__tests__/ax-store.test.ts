@@ -3,6 +3,7 @@ import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/we
 import { downloadAxFile } from "../ax-download";
 import {
 	AX_AGENTS_MD_REL_PATH,
+	AX_ALLOWED_PREFIXES,
 	AX_DOCS_DIR,
 	AX_DOC_MAX_BYTES,
 	AX_SCHEDULE_REL_PATH,
@@ -476,5 +477,109 @@ describe("ax-store", () => {
 		expect(writeAx.isError).toBeUndefined();
 		expect(JSON.parse(writeAx.output).path).toBe("ax/notes.md");
 		expect(await fs.readText(webAdkOpfsPath("ax/notes.md"))).toBe("# AX Notes");
+	});
+
+	it("auto-normalizes docs/ and vibe/ aliases to work/docs/ and work/vibe/ while preserving traversal and control-char guards", async () => {
+		const { createHwpxFromMarkdown } = await import("../ax-hwp");
+		const { webAdkOpfsPath } = await import(
+			"../../../lib/web-runtime/web-adk-path"
+		);
+
+		const opts = { allowedPrefixes: AX_ALLOWED_PREFIXES };
+		expect(validateAxRelativePath("docs/sample.hwp", opts)).toBe(
+			"work/docs/sample.hwp",
+		);
+		expect(validateAxRelativePath("/workspace/docs/sample.hwp", opts)).toBe(
+			"work/docs/sample.hwp",
+		);
+		expect(validateAxRelativePath("./docs/sample.hwp", opts)).toBe(
+			"work/docs/sample.hwp",
+		);
+		expect(validateAxRelativePath("/docs/sample.hwp", opts)).toBe(
+			"work/docs/sample.hwp",
+		);
+		expect(validateAxRelativePath("docs", opts)).toBe("work/docs");
+		expect(validateAxRelativePath("vibe/app.html", opts)).toBe(
+			"work/vibe/app.html",
+		);
+		expect(validateAxRelativePath("/workspace/vibe/명단.xlsx", opts)).toBe(
+			"work/vibe/명단.xlsx",
+		);
+		expect(validateAxRelativePath("/vibe/명단.xlsx", opts)).toBe(
+			"work/vibe/명단.xlsx",
+		);
+		expect(validateAxRelativePath("vibe", opts)).toBe("work/vibe");
+
+		// Traversal, backslash, control chars, hidden files, and non-matching prefixes remain rejected
+		for (const badPath of [
+			"docs/../secret.txt",
+			"/workspace/docs/../secret.txt",
+			"/docs/../secret.txt",
+			"vibe/../secret.txt",
+			"docs\\sample.hwp",
+			"docs/sample\x00.hwp",
+			"docs/sample\n.hwp",
+			"docs/.env",
+			"docs2/sample.hwp",
+			"vibes/app.html",
+		]) {
+			expect(() => validateAxRelativePath(badPath, opts)).toThrow(
+				/ax_invalid_path/,
+			);
+		}
+		expect(() =>
+			validateAxRelativePath("docs/sample.hwp", {
+				allowedPrefixes: [AX_VIBE_DIR],
+			}),
+		).toThrow(/ax_invalid_path/);
+
+		// End-to-end tool verification (skill_ax_hwp_read, skill_ax_doc_read, skill_ax_doc_write)
+		const hwpx = createHwpxFromMarkdown("# 공모 안내문\n\n지원 자격 안내입니다.");
+		await fs.writeBytes(webAdkOpfsPath("work/docs/공모안내문.hwpx"), hwpx.bytes);
+
+		for (const aliasPath of [
+			"docs/공모안내문.hwpx",
+			"/workspace/docs/공모안내문.hwpx",
+		]) {
+			const hwpRes = await executeAxTool(
+				"skill_ax_hwp_read",
+				{ path: aliasPath },
+				{ fs },
+			);
+			expect(hwpRes.isError).toBeUndefined();
+			const parsed = JSON.parse(hwpRes.output) as {
+				path: string;
+				markdown: string;
+			};
+			expect(parsed.path).toBe("work/docs/공모안내문.hwpx");
+			expect(parsed.markdown).toContain("공모 안내문");
+
+			const docRes = await executeAxTool(
+				"skill_ax_doc_read",
+				{ path: aliasPath },
+				{ fs },
+			);
+			expect(docRes.isError).toBeUndefined();
+			expect(docRes.output).toContain("공모 안내문");
+		}
+
+		const writeVibe = await executeAxTool(
+			"skill_ax_doc_write",
+			{ path: "vibe/app.html", content: "<h1>Vibe App</h1>" },
+			{ fs },
+		);
+		expect(writeVibe.isError).toBeUndefined();
+		expect(JSON.parse(writeVibe.output).path).toBe("work/vibe/app.html");
+		expect(await fs.readText(webAdkOpfsPath("work/vibe/app.html"))).toBe(
+			"<h1>Vibe App</h1>",
+		);
+
+		const badToolRes = await executeAxTool(
+			"skill_ax_doc_read",
+			{ path: "docs/../secret.txt" },
+			{ fs },
+		);
+		expect(badToolRes.isError).toBe(true);
+		expect(badToolRes.output).toContain("ax_invalid_path");
 	});
 });
