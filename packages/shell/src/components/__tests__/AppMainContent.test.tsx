@@ -435,4 +435,48 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 			await setLocale("ko");
 		}
 	});
+
+	it("switches main stage from 3D VRM to 2D image avatar when Baek Hajin or Seo Yunha roleplay starts and restores on stop", async () => {
+		const { getBundledSampleCardRecords } = await import("../../apps/charcard/sample-cards");
+		const { buildRoleplayPrompt } = await import("../../apps/charcard/prompt-builder");
+		setWebAssetsModeForTests(true);
+		useAppStore.setState({ activeApp: null, activeAppContext: null, activeAppContextOwnerId: null });
+
+		const records = getBundledSampleCardRecords();
+		const hajin = records.find((r) => r.card.name === "백하진");
+		const yunha = records.find((r) => r.card.name === "서윤하");
+		expect(hajin).toBeDefined();
+		expect(yunha).toBeDefined();
+
+		render(<AppMainContent {...baseProps({ avatarProvider: "vrm", naiaVisible: true })} />);
+		expect(await screen.findByTestId("mock-avatar-canvas")).toBeInTheDocument();
+		expect(screen.queryByTestId("charcard-stage-image-avatar")).toBeNull();
+
+		// Start roleplay with 백하진 -> main stage must render 2D image avatar instead of 3D VRM
+		const hajinPrompt = buildRoleplayPrompt(hajin!.card, { locale: "ko" });
+		act(() => {
+			useAppStore.getState().setActiveAppContext(hajinPrompt.context, CHARCARD_APP_ID);
+		});
+		const hajinImg = screen.getByTestId("charcard-stage-image-avatar-img");
+		expect(hajinImg).toHaveAttribute("alt", "백하진");
+		expect(hajinImg.getAttribute("src")).toContain("/nva/naia/speech/neutral-head.png");
+		expect(screen.queryByTestId("mock-avatar-canvas")).toBeNull();
+
+		// Switch to 서윤하 -> updates 2D image avatar
+		const yunhaPrompt = buildRoleplayPrompt(yunha!.card, { locale: "ko" });
+		act(() => {
+			useAppStore.getState().setActiveAppContext(yunhaPrompt.context, CHARCARD_APP_ID);
+		});
+		const yunhaImg = screen.getByTestId("charcard-stage-image-avatar-img");
+		expect(yunhaImg).toHaveAttribute("alt", "서윤하");
+		expect(yunhaImg.getAttribute("src")).toContain("/nva/jina-anime/speech/neutral-head.png");
+		expect(screen.queryByTestId("mock-avatar-canvas")).toBeNull();
+
+		// Stop roleplay -> restores 3D VRM canvas
+		act(() => {
+			useAppStore.getState().setActiveAppContext(null, CHARCARD_APP_ID);
+		});
+		expect(screen.queryByTestId("charcard-stage-image-avatar")).toBeNull();
+		expect(screen.getByTestId("mock-avatar-canvas")).toBeInTheDocument();
+	});
 });

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CharCardApp } from "../../../apps/charcard/CharCardApp";
 import { createMemoryCardStorage } from "../../../apps/charcard/card-store";
+import { buildRoleplayPrompt } from "../../../apps/charcard/prompt-builder";
 import { getBundledSampleCardRecords } from "../../../apps/charcard/sample-cards";
 import { WebVivariTerminalPanel } from "../../../apps/workspace/WebVivariTerminalPanel";
 import { toggleWebCharacterCard } from "../../../components/WebRuntimeHarnessBar";
@@ -119,9 +120,11 @@ describe("CEO live-QA: App Store skill, CharCard uninstall, 2D presets, default-
 		const output = (res!.params as { result: { output: string; isError: boolean } }).result;
 		expect(output.isError).toBe(false);
 		const parsed = JSON.parse(output.output) as {
+			source: string;
 			apps: Array<{ appId: string; name: string; description: string; installed: boolean }>;
 			installedCount: number;
 		};
+		expect(parsed.source).toBe("live");
 		expect(parsed.apps.length).toBeGreaterThanOrEqual(4);
 		const charcard = parsed.apps.find((a) => a.appId === CHARCARD_APP_ID);
 		const slides = parsed.apps.find((a) => a.appId === "land.naia.slides");
@@ -129,6 +132,205 @@ describe("CEO live-QA: App Store skill, CharCard uninstall, 2D presets, default-
 		expect(charcard?.description.length).toBeGreaterThan(0);
 		expect(slides?.installed).toBe(false);
 		expect(parsed.installedCount).toBe(1);
+	});
+
+	it("1b. reports degraded fallback source and catalogError when listCatalog fails", async () => {
+		const fs = createMemoryWebFs();
+		const adapter = createStage1Adapter();
+		vi.spyOn(adapter, "listCatalog").mockRejectedValueOnce(new Error("gateway_timeout"));
+		setPlatformAppStoreAdapterForTests(adapter);
+
+		const dispatch = createVivariWorkspaceDispatcher({ fs });
+		const res = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-2",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_list",
+					args: {},
+				},
+			},
+		});
+
+		expect(res).toBeDefined();
+		const output = (res!.params as { result: { output: string; isError: boolean } }).result;
+		expect(output.isError).toBe(false);
+		const parsed = JSON.parse(output.output) as {
+			source: string;
+			catalogError?: string;
+			apps: Array<{ appId: string }>;
+		};
+		expect(parsed.source).toBe("fallback");
+		expect(parsed.catalogError).toContain("gateway_timeout");
+		expect(parsed.apps.length).toBeGreaterThanOrEqual(4);
+	});
+
+	it("1c. enforces write approval, prevents credit purchases, and handles open/install/uninstall RPC errors", async () => {
+		const fs = createMemoryWebFs();
+		const openStoreSpy = vi.fn(async () => {});
+		const adapter = createStage1Adapter(openStoreSpy);
+		const installSpy = vi.spyOn(adapter, "installApp");
+		setPlatformAppStoreAdapterForTests(adapter);
+
+		// Without authorizeWrite -> write tools are denied with vivari_workspace_write_denied
+		const unapprovedDispatch = createVivariWorkspaceDispatcher({ fs });
+		const deniedInstall = await unapprovedDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-3",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_install",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		expect(deniedInstall?.params).toMatchObject({ error: "vivari_workspace_write_denied" });
+		expect(installSpy).not.toHaveBeenCalled();
+
+		const deniedUninstall = await unapprovedDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-4",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_uninstall",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		expect(deniedUninstall?.params).toMatchObject({ error: "vivari_workspace_write_denied" });
+
+		// Explicitly denying authorizeWrite also blocks writes
+		const rejectingDispatch = createVivariWorkspaceDispatcher({
+			fs,
+			authorizeWrite: vi.fn(async () => false),
+		});
+		const rejectedInstall = await rejectingDispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-5",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_install",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		expect(rejectedInstall?.params).toMatchObject({ error: "vivari_workspace_write_denied" });
+
+		// Approved dispatcher: test open, invalid appId, install (purchaseIfNeeded: false), uninstall
+		const approveWrite = vi.fn(async () => true);
+		const dispatch = createVivariWorkspaceDispatcher({
+			fs,
+			authorizeWrite: approveWrite,
+		});
+
+		// open with no appId opens store surface
+		const openStoreRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-6",
+				request: { operation: "appstore_tool", tool: "skill_appstore_open", args: {} },
+			},
+		});
+		expect((openStoreRes!.params as { result: { isError: boolean } }).result.isError).toBe(false);
+		expect(openStoreSpy).toHaveBeenCalledTimes(1);
+
+		// open uninstalled app -> isError: true (app_not_installed)
+		const openMissingRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-7",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_open",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		const openMissingResult = (openMissingRes!.params as { result: { output: string; isError: boolean } }).result;
+		expect(openMissingResult.isError).toBe(true);
+		expect(JSON.parse(openMissingResult.output)).toMatchObject({ error: "app_not_installed" });
+
+		// invalid appId -> isError: true (invalid_app_id)
+		const invalidInstallRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-8",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_install",
+					args: { appId: "bad id!!" },
+				},
+			},
+		});
+		const invalidInstallResult = (invalidInstallRes!.params as { result: { output: string; isError: boolean } }).result;
+		expect(invalidInstallResult.isError).toBe(true);
+		expect(JSON.parse(invalidInstallResult.output)).toMatchObject({ error: "invalid_app_id" });
+
+		// install with approval -> passes { purchaseIfNeeded: false } and registers app
+		const installRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-9",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_install",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		const installResult = (installRes!.params as { result: { output: string; isError: boolean } }).result;
+		expect(installResult.isError).toBe(false);
+		expect(installSpy).toHaveBeenCalledWith(CHARCARD_APP_ID, { purchaseIfNeeded: false });
+		expect(appRegistry.get(CHARCARD_APP_ID)).toBeDefined();
+		expect(JSON.parse(installResult.output)).toMatchObject({ installed: true, appId: CHARCARD_APP_ID });
+
+		// open installed app -> sets activeApp
+		const openAppRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-10",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_open",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		expect((openAppRes!.params as { result: { isError: boolean } }).result.isError).toBe(false);
+		expect(useAppStore.getState().activeApp).toBe(CHARCARD_APP_ID);
+
+		// uninstall with approval -> removes from registry
+		const uninstallRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-11",
+				request: {
+					operation: "appstore_tool",
+					tool: "skill_appstore_uninstall",
+					args: { appId: CHARCARD_APP_ID },
+				},
+			},
+		});
+		const uninstallResult = (uninstallRes!.params as { result: { output: string; isError: boolean } }).result;
+		expect(uninstallResult.isError).toBe(false);
+		expect(appRegistry.get(CHARCARD_APP_ID)).toBeUndefined();
+		expect(JSON.parse(uninstallResult.output)).toMatchObject({ uninstalled: true, appId: CHARCARD_APP_ID });
+	});
+
+	it("2b. first-run Character Card click (no saved config) loads and opens Character Card", async () => {
+		const openStoreSpy = vi.fn(async () => {});
+		const adapter = createStage1Adapter(openStoreSpy);
+		setPlatformAppStoreAdapterForTests(adapter);
+		localStorage.clear();
+
+		await toggleWebCharacterCard();
+		expect(appRegistry.get(CHARCARD_APP_ID)).toBeDefined();
+		expect(useAppStore.getState().activeApp).toBe(CHARCARD_APP_ID);
+		expect(openStoreSpy).not.toHaveBeenCalled();
 	});
 
 	it("2. uninstalling Character Card keeps it uninstalled when clicking Character Card button, and allows clean reinstall", async () => {
@@ -182,6 +384,13 @@ describe("CEO live-QA: App Store skill, CharCard uninstall, 2D presets, default-
 		expect(yunhaImgUrl).not.toMatch(/\.vrm$/i);
 		expect(hajinImgUrl).not.toContain("03-OL_Woman");
 		expect(yunhaImgUrl).not.toContain("03-OL_Woman");
+
+		const hajinPrompt = buildRoleplayPrompt(hajin!.card, { locale: "ko" });
+		const yunhaPrompt = buildRoleplayPrompt(yunha!.card, { locale: "ko" });
+		expect(hajinPrompt.context.data.avatarMode).toBe("image");
+		expect(hajinPrompt.context.data.avatarImageUrl).toBe(hajinImgUrl);
+		expect(yunhaPrompt.context.data.avatarMode).toBe("image");
+		expect(yunhaPrompt.context.data.avatarImageUrl).toBe(yunhaImgUrl);
 
 		const storage = createMemoryCardStorage();
 		render(<CharCardApp storage={storage} localeOverride="ko" />);
