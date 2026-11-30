@@ -1,4 +1,5 @@
 import { LAB_GATEWAY_URL } from "../config";
+import { Logger } from "../logger";
 import type { VivariGuestLike } from "./vivari-codex-engine";
 import type { VivariWorkspaceWriteApproval } from "./vivari-workspace-rpc";
 import {
@@ -34,9 +35,24 @@ export async function importVivariSdkWithRetry(
 ): Promise<VivariSdkModule> {
 	try {
 		return (await importer(indexUrl)) as VivariSdkModule;
-	} catch {
+	} catch (firstErr) {
 		const sep = indexUrl.includes("?") ? "&" : "?";
-		return (await importer(`${indexUrl}${sep}retry=${now()}`)) as VivariSdkModule;
+		const retryUrl = `${indexUrl}${sep}retry=${now()}`;
+		Logger.debug("VivariCodex", "Retrying dynamic module import with cache-busted URL", {
+			indexUrl,
+			retryUrl,
+			error: String(firstErr),
+		});
+		try {
+			return (await importer(retryUrl)) as VivariSdkModule;
+		} catch (retryErr) {
+			throw Object.assign(
+				new Error(
+					`Failed to import Vivari SDK (${indexUrl}): ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
+				),
+				{ cause: { firstErr, retryErr } },
+			);
+		}
 	}
 }
 
