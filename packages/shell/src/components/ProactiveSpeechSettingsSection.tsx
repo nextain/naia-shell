@@ -5,6 +5,7 @@ import {
 	normalizeProactiveSpeechSettings,
 	withRadioDjDefaults,
 } from "../lib/proactive-speech-settings";
+import { isWebMode } from "../lib/web-runtime/web-assets";
 
 type ProactiveSettingsMode = "all" | "dj" | "exhibition";
 
@@ -212,7 +213,7 @@ export function ProactiveSpeechSettingsSection(props: {
 					</label>
 				</>
 			)}
-			{props.mode !== "dj" && (
+			{!isWebMode() && props.mode !== "dj" && (
 				<label>
 					{t("settings.proactiveScope")}
 					<input

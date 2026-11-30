@@ -5514,26 +5514,6 @@ export function SettingsTab() {
 						<div className="settings-hint">{t("settings.adkResetHint")}</div>
 					</div>
 
-					<div className="settings-field">
-						<label>카메라 위치 초기화</label>
-						<div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-							<button
-								type="button"
-								className="voice-preview-btn"
-								data-usage-event="settings-tab.button-22.click"
-								onClick={() => {
-									clearSavedCamera();
-									window.location.reload();
-								}}
-							>
-								기본값으로 (앱 재시작)
-							</button>
-						</div>
-						<div className="settings-hint">
-							저장된 카메라 위치를 지우고 기본값으로 돌아갑니다
-						</div>
-					</div>
-
 					{isWebMode() && (
 						<>
 							<div
@@ -9886,6 +9866,36 @@ function BroadcastSettingsSection() {
 	);
 }
 
+function openAboutExternalLink(url: string) {
+	if (isWebMode()) {
+		window.open(url, "_blank", "noopener,noreferrer");
+		return;
+	}
+	void import("@tauri-apps/plugin-opener")
+		.then(({ openUrl }) => openUrl(url))
+		.catch(() => {
+			window.open(url, "_blank", "noopener,noreferrer");
+		});
+}
+
+const NEXTAIN_OSS_REPOS = [
+	{
+		name: "naia-shell",
+		href: "https://github.com/nextain/naia-shell",
+		usageEvent: "settings-tab.open-url-112.click",
+	},
+	{
+		name: "naia-memory",
+		href: "https://github.com/nextain/naia-memory",
+		usageEvent: "settings-tab.open-url-naia-memory.click",
+	},
+	{
+		name: "naia-agent",
+		href: "https://github.com/nextain/naia-agent",
+		usageEvent: "settings-tab.open-url-naia-agent.click",
+	},
+] as const;
+
 export function AboutSection() {
 	const paymentLinksHidden = usePaymentLinksHidden();
 	return (
@@ -9925,21 +9935,22 @@ export function AboutSection() {
 					</ul>
 				</details>
 				<div className="settings-about__links">
-					<a
-						href="https://github.com/nextain/naia-shell"
-						target="_blank"
-						rel="noopener noreferrer"
-						className="settings-about__link"
-						data-usage-event="settings-tab.open-url-112.click"
-						onClick={(e) => {
-							e.preventDefault();
-							import("@tauri-apps/plugin-opener").then(({ openUrl }) =>
-								openUrl("https://github.com/nextain/naia-shell"),
-							);
-						}}
-					>
-						{t("about.linkGithub")}
-					</a>
+					{NEXTAIN_OSS_REPOS.map((repo, index) => (
+						<a
+							key={repo.name}
+							href={repo.href}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="settings-about__link"
+							data-usage-event={repo.usageEvent}
+							onClick={(e) => {
+								e.preventDefault();
+								openAboutExternalLink(repo.href);
+							}}
+						>
+							{index === 0 ? `${t("about.linkGithub")} (${repo.name})` : repo.name}
+						</a>
+					))}
 					<a
 						href="https://discord.com/invite/FGYJN7auty"
 						target="_blank"
@@ -9948,9 +9959,7 @@ export function AboutSection() {
 						data-usage-event="settings-tab.open-url-113.click"
 						onClick={(e) => {
 							e.preventDefault();
-							import("@tauri-apps/plugin-opener").then(({ openUrl }) =>
-								openUrl("https://discord.com/invite/FGYJN7auty"),
-							);
+							openAboutExternalLink("https://discord.com/invite/FGYJN7auty");
 						}}
 					>
 						{t("about.linkDiscord")}
@@ -9964,11 +9973,9 @@ export function AboutSection() {
 							data-usage-event="settings-tab.open-url-114.click"
 							onClick={(e) => {
 								e.preventDefault();
-								import("@tauri-apps/plugin-opener").then(({ openUrl }) =>
-									paymentLinksHiddenNow()
-										? undefined
-										: openUrl("https://github.com/sponsors/nextain"),
-								);
+								if (!paymentLinksHiddenNow()) {
+									openAboutExternalLink("https://github.com/sponsors/nextain");
+								}
 							}}
 						>
 							{t("about.linkSponsor")}
@@ -9981,6 +9988,7 @@ export function AboutSection() {
 }
 
 function VersionFooter() {
+	const webMode = isWebMode();
 	const [appVersion, setAppVersion] = useState("");
 	const [updateStatus, setUpdateStatus] = useState<
 		"idle" | "checking" | "upToDate" | "available" | "failed"
@@ -10023,7 +10031,7 @@ function VersionFooter() {
 			<span className="version-footer-text">
 				{t("update.version")} {appVersion || "—"}
 			</span>
-			{updateStatus === "idle" && (
+			{!webMode && updateStatus === "idle" && (
 				<button
 					type="button"
 					className="version-footer-btn"
@@ -10033,13 +10041,13 @@ function VersionFooter() {
 					{t("update.checkNow")}
 				</button>
 			)}
-			{updateStatus === "checking" && (
+			{!webMode && updateStatus === "checking" && (
 				<span className="version-footer-status">{t("update.checking")}</span>
 			)}
-			{updateStatus === "upToDate" && (
+			{!webMode && updateStatus === "upToDate" && (
 				<span className="version-footer-status">{t("update.upToDate")}</span>
 			)}
-			{updateStatus === "available" && updateInfo && (
+			{!webMode && updateStatus === "available" && updateInfo && (
 				<button
 					type="button"
 					className="version-footer-btn"
@@ -10049,7 +10057,7 @@ function VersionFooter() {
 					{t("update.now")} ({updateInfo.version})
 				</button>
 			)}
-			{updateStatus === "failed" && (
+			{!webMode && updateStatus === "failed" && (
 				<span className="version-footer-status">{t("update.failed")}</span>
 			)}
 		</div>

@@ -105,7 +105,7 @@
 
 .ax-btn--danger {
 	border-color: rgba(239, 68, 68, 0.45);
-	color: #fca5a5;
+	color: var(--error, #fca5a5);
 }
 
 .ax-dashboard__notice {
@@ -288,7 +288,7 @@
 .ax-markdown-preview pre {
 	padding: 10px;
 	border-radius: 8px;
-	background: rgba(15, 23, 42, 0.75);
+	background: var(--surface-2, rgba(15, 23, 42, 0.75));
 	overflow-x: auto;
 }
 
@@ -426,7 +426,7 @@
 	margin: 6px 0 0;
 	padding: 8px;
 	border-radius: 6px;
-	background: rgba(2, 6, 23, 0.65);
+	background: var(--surface-2, rgba(2, 6, 23, 0.65));
 	font-size: 11px;
 	white-space: pre-wrap;
 }
@@ -466,23 +466,28 @@
 	--ax-color-emerald-400: #34d399;
 	--ax-color-amber-400: #fbbf24;
 	--ax-color-rose-400: #fb7185;
-	--ax-surface-card: rgba(15, 23, 42, 0.55);
-	--ax-surface-muted: rgba(148, 163, 184, 0.08);
+	--ax-surface-card: var(--surface, rgba(15, 23, 42, 0.55));
+	--ax-surface-muted: var(--surface-2, rgba(148, 163, 184, 0.08));
 	overflow-x: clip;
 }
 
-html[data-theme="light"] .ax-dashboard {
+:root:not([data-theme]) .ax-dashboard,
+html[data-theme="light"] .ax-dashboard,
+html[data-theme="espresso"] .ax-dashboard,
+html[data-theme="latte"] .ax-dashboard,
+html[data-theme="sakura"] .ax-dashboard,
+html[data-theme="cloud"] .ax-dashboard {
 	--ax-color-blue-600: #2563eb;
 	--ax-color-emerald-400: #047857;
 	--ax-color-amber-400: #92400e;
 	--ax-color-rose-400: #be123c;
-	--ax-surface-card: #ffffff;
-	--ax-surface-muted: #f1f5f9;
+	--ax-surface-card: var(--surface, #ffffff);
+	--ax-surface-muted: var(--surface-2, #f1f5f9);
 }
 
 .ax-dashboard__badge--decisions {
-	background: rgba(56, 189, 248, 0.2);
-	color: #38bdf8;
+	background: var(--accent-bg, rgba(56, 189, 248, 0.2));
+	color: var(--accent, #38bdf8);
 }
 
 /* ─── Docs 3-Pane Layout, Resizer, Selection Popup, Folder Grid ─── */
@@ -558,7 +563,7 @@ html[data-theme="light"] .ax-dashboard {
 	background: none;
 	border: 0;
 	padding: 0;
-	color: #38bdf8;
+	color: var(--accent, #38bdf8);
 	cursor: pointer;
 	text-decoration: underline;
 	font: inherit;
@@ -770,8 +775,8 @@ html[data-theme="light"] .ax-dashboard {
 }
 
 .ax-btn--link {
-	color: #38bdf8;
-	border-color: rgba(56, 189, 248, 0.35);
+	color: var(--accent, #38bdf8);
+	border-color: var(--accent, rgba(56, 189, 248, 0.35));
 }
 
 .ax-work-board,
@@ -896,7 +901,7 @@ html[data-theme="light"] .ax-dashboard {
 .ax-decision-code {
 	font-weight: 700;
 	font-size: 13px;
-	color: #38bdf8;
+	color: var(--accent, #38bdf8);
 }
 
 .ax-verdict--approved {
