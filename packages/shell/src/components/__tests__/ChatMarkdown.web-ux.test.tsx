@@ -114,6 +114,36 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			).toBeNull();
 			expect(extractWebWorkspacePathFromHref("/other/path.html")).toBeNull();
 		});
+
+		it("normalizes /workspace/vibe/, vibe/, /workspace/docs/, and docs/ aliases to work/* while rejecting traversal", () => {
+			expect(
+				extractWebWorkspacePathFromHref(
+					"/workspace/vibe/fieldtrip-dashboard.html",
+				),
+			).toBe("work/vibe/fieldtrip-dashboard.html");
+			expect(
+				extractWebWorkspacePathFromHref("vibe/fieldtrip-dashboard.html"),
+			).toBe("work/vibe/fieldtrip-dashboard.html");
+			expect(
+				extractWebWorkspacePathFromHref("/workspace/docs/최종_예산안.xlsx"),
+			).toBe("work/docs/최종_예산안.xlsx");
+			expect(extractWebWorkspacePathFromHref("docs/공고.hwp")).toBe(
+				"work/docs/공고.hwp",
+			);
+			expect(
+				extractWebWorkspacePathFromHref(
+					"https://www.naia.land/workspace/vibe/fieldtrip-dashboard.html",
+				),
+			).toBe("work/vibe/fieldtrip-dashboard.html");
+			expect(
+				extractWebWorkspacePathFromHref("/workspace/vibe/../secret.html"),
+			).toBeNull();
+			expect(
+				extractWebWorkspacePathFromHref("/workspace/docs/../../etc/passwd"),
+			).toBeNull();
+			expect(extractWebWorkspacePathFromHref("vibe/../secret.html")).toBeNull();
+			expect(extractWebWorkspacePathFromHref("/etc/passwd")).toBeNull();
+		});
 	});
 
 	it("Fix 1: intercepts /work/vibe/*.html markdown link and opens AxVibeHost via ax-dashboard", () => {
@@ -317,6 +347,10 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			const blocked = [
 				"work/../secret.md",
 				"/workspace/work/../../etc/passwd",
+				"/workspace/vibe/../secret.html",
+				"vibe/../../etc/passwd",
+				"docs/../secret.xlsx",
+				"/etc/passwd",
 				"work\\docs\\evil.md",
 				"AGENTS.md",
 				"/workspace/AGENTS.md",
@@ -330,6 +364,73 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 				);
 				expect(screen.queryByRole("button", { name: raw })).toBeNull();
 				expect(container.querySelector("code")?.textContent).toBe(raw);
+			}
+		});
+
+		it("normalizes /workspace/vibe/ and vibe/ inline code and plain-text paths to work/vibe/* for AxVibePreviewPanel", () => {
+			for (const raw of [
+				"/workspace/vibe/fieldtrip-dashboard.html",
+				"vibe/fieldtrip-dashboard.html",
+			]) {
+				cleanup();
+				consumePendingAxVibePath();
+				useAppStore.getState().setActiveApp("chat");
+				render(<ChatMarkdown>{`대시보드: \`${raw}\``}</ChatMarkdown>);
+				const btn = screen.getByRole("button", { name: raw });
+				fireEvent.click(btn);
+				expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
+				expect(consumePendingAxVibePath()).toBe(
+					"work/vibe/fieldtrip-dashboard.html",
+				);
+			}
+
+			cleanup();
+			consumePendingAxVibePath();
+			useAppStore.getState().setActiveApp("chat");
+			render(
+				<ChatMarkdown>
+					{"생성 완료: /workspace/vibe/fieldtrip-dashboard.html"}
+				</ChatMarkdown>,
+			);
+			const plainBtn = screen.getByRole("button", {
+				name: "/workspace/vibe/fieldtrip-dashboard.html",
+			});
+			fireEvent.click(plainBtn);
+			expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
+			expect(consumePendingAxVibePath()).toBe(
+				"work/vibe/fieldtrip-dashboard.html",
+			);
+		});
+
+		it("normalizes /workspace/docs/ and docs/ inline code paths to work/docs/* in workspace viewer", () => {
+			const cases = [
+				{
+					raw: "/workspace/docs/최종_예산안.xlsx",
+					expectedOpfs: "opfs://naia-adk/work/docs/최종_예산안.xlsx",
+				},
+				{
+					raw: "docs/공고.hwp",
+					expectedOpfs: "opfs://naia-adk/work/docs/공고.hwp",
+				},
+			];
+			for (const { raw, expectedOpfs } of cases) {
+				cleanup();
+				useAppStore.getState().setActiveApp("chat");
+				const opened: string[] = [];
+				const onOpenWs = (e: Event) => {
+					const detail = (e as CustomEvent<{ path?: string }>).detail;
+					if (detail?.path) opened.push(detail.path);
+				};
+				window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+				try {
+					render(<ChatMarkdown>{`문서: \`${raw}\``}</ChatMarkdown>);
+					const btn = screen.getByRole("button", { name: raw });
+					fireEvent.click(btn);
+					expect(opened).toEqual([expectedOpfs]);
+					expect(useAppStore.getState().activeApp).toBe("workspace");
+				} finally {
+					window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+				}
 			}
 		});
 	});
