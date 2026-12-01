@@ -39,7 +39,12 @@ export function startSlidePresenterIframeBridge(): () => void {
 	let slidesFrameOrigin: string | null = null;
 
 	const onMessage = (event: MessageEvent) => {
-		if (!ALLOWED_ORIGINS.has(event.origin)) return;
+		const sameOriginAllowed =
+			typeof window !== "undefined" &&
+			Boolean(window.location?.origin) &&
+			window.location.origin !== "null" &&
+			event.origin === window.location.origin;
+		if (!ALLOWED_ORIGINS.has(event.origin) && !sameOriginAllowed) return;
 		const data = event.data as
 			| { type?: string; detail?: unknown }
 			| null

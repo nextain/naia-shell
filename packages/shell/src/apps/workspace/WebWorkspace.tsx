@@ -1,6 +1,7 @@
 import {
 	type CSSProperties,
 	type ChangeEvent,
+	type DragEvent as ReactDragEvent,
 	type FormEvent,
 	type MouseEvent as ReactMouseEvent,
 	Suspense,
@@ -172,6 +173,7 @@ export function openWebWorkspaceFile(rawPath: string): void {
 // 지나가 실제로 읽는 AGENTS.md 가 탐색기 맨 위·기본 선택이다.
 const KIOSK_ROOT_ORDER = KIOSK_ADK_ROOT_ORDER;
 const KIOSK_DEFAULT_FILE = `${WEB_ADK_PATH}/AGENTS.md`;
+const PROTECTED_WORKSPACE_ROOT_FILES = new Set(["AGENTS.md", "adk.json"]);
 const WORK_NOTE_NAME = "NEXT-STEP.md";
 const WORK_NOTE_MAX_LENGTH = 100_000;
 
@@ -580,6 +582,7 @@ export default function WebWorkspace() {
 	>(null);
 	const [importedPath, setImportedPath] = useState("");
 	const [treeRevision, setTreeRevision] = useState(0);
+	const [isDragOver, setIsDragOver] = useState(false);
 	const [contextMenu, setContextMenu] = useState<{
 		x: number;
 		y: number;
@@ -614,7 +617,7 @@ export default function WebWorkspace() {
 	) => {
 		if (!relPath) return;
 		const MENU_WIDTH = 200;
-		const MENU_HEIGHT = 96;
+		const MENU_HEIGHT = 132;
 		const MARGIN = 8;
 		const vw = typeof window !== "undefined" ? window.innerWidth : 0;
 		const vh = typeof window !== "undefined" ? window.innerHeight : 0;
@@ -833,6 +836,70 @@ export default function WebWorkspace() {
 		}
 		void saveWorkspaceFiles(importTarget, [new File([note], WORK_NOTE_NAME)], true);
 	}
+
+	async function deleteWorkspaceEntry(relPath: string, isDir: boolean) {
+		if (isKioskDemo() || !root || PROTECTED_WORKSPACE_ROOT_FILES.has(relPath)) {
+			return;
+		}
+		const confirmed = window.confirm(`${relPath}을(를) 삭제하시겠습니까?`);
+		if (!confirmed) return;
+		const parts = relPath.split("/").filter(Boolean);
+		if (parts.length === 0) return;
+		const leafName = parts.pop();
+		if (!leafName) return;
+		try {
+			let parentDir: FileSystemDirectoryHandle = root;
+			for (const segment of parts) {
+				parentDir = await parentDir.getDirectoryHandle(segment);
+			}
+			await parentDir.removeEntry(leafName, { recursive: isDir });
+			const fullPath = `${WEB_ADK_PATH}/${relPath}`;
+			if (file === fullPath || (isDir && file.startsWith(`${fullPath}/`))) {
+				setFile("");
+			}
+			setTreeRevision((previous) => previous + 1);
+		} catch (cause) {
+			Logger.warn("WebWorkspace", "delete entry failed", {
+				relPath,
+				isDir,
+				error: String(cause),
+			});
+			setError(true);
+		}
+	}
+
+	function handleExplorerDragOver(event: ReactDragEvent<HTMLElement>) {
+		if (!showImport || !importAvailable || saving || noteOpen) return;
+		const types = Array.from(event.dataTransfer?.types ?? []);
+		if (!types.includes("Files")) return;
+		event.preventDefault();
+		if (event.dataTransfer) {
+			event.dataTransfer.dropEffect = "copy";
+		}
+		if (!isDragOver) setIsDragOver(true);
+	}
+
+	function handleExplorerDragLeave(event: ReactDragEvent<HTMLElement>) {
+		if (!isDragOver) return;
+		if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+		setIsDragOver(false);
+	}
+
+	function handleExplorerDrop(event: ReactDragEvent<HTMLElement>) {
+		if (!showImport || !importAvailable || saving || noteOpen) return;
+		const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+		if (droppedFiles.length === 0) {
+			setIsDragOver(false);
+			return;
+		}
+		event.preventDefault();
+		setIsDragOver(false);
+		const target =
+			importTarget ?? (root ? { path: WEB_ADK_PATH, directory: root } : null);
+		if (target) {
+			void saveWorkspaceFiles(target, droppedFiles);
+		}
+	}
 	const showExplorer = noteOpen || explorerOpen || !file;
 	return (
 		<div className="web-workspace-shell">
@@ -843,8 +910,12 @@ export default function WebWorkspace() {
 			>
 			{showExplorer && (
 				<aside
-					className="herdr-workspace__files web-workspace-tree"
+					className={`herdr-workspace__files web-workspace-tree${isDragOver ? " web-workspace-tree--drag-over" : ""}`}
 					data-testid="web-workspace-tree"
+					data-drag-over={isDragOver ? "true" : "false"}
+					onDragOver={handleExplorerDragOver}
+					onDragLeave={handleExplorerDragLeave}
+					onDrop={handleExplorerDrop}
 				>
 					<header className="herdr-workspace__section-title">
 						<button
@@ -1120,6 +1191,21 @@ export default function WebWorkspace() {
 						>
 							대화에 넣기
 						</button>
+						{!isKioskDemo() &&
+							!PROTECTED_WORKSPACE_ROOT_FILES.has(contextMenu.relPath) && (
+								<button
+									type="button"
+									role="menuitem"
+									style={{ color: "var(--color-danger, #f87171)" }}
+									onClick={() => {
+										const target = contextMenu;
+										setContextMenu(null);
+										void deleteWorkspaceEntry(target.relPath, target.isDir);
+									}}
+								>
+									삭제
+								</button>
+							)}
 					</div>,
 					document.body,
 				)}

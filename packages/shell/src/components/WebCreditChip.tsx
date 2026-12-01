@@ -58,10 +58,12 @@ function openNaiaWeb(path: string) {
  */
 export function WebCreditChip() {
 	const [balance, setBalance] = useState<number | null>(null);
+	const [creditDelta, setCreditDelta] = useState<number | null>(null);
 	const [emptyDismissed, setEmptyDismissed] = useState(false);
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const setActiveApp = useAppStore((s) => s.setActiveApp);
 	const inFlight = useRef<AbortController | null>(null);
+	const deltaTimerRef = useRef<number | null>(null);
 	const requestGenerationRef = useRef(0);
 	const enabled = isWebMode() && !isKioskDemo();
 
@@ -98,6 +100,19 @@ export function WebCreditChip() {
 			primeLabCredits(value);
 			setBalance((prev) => {
 				if (prev !== null && prev <= 0 && value > 0) setEmptyDismissed(false);
+				if (prev !== null && value < prev) {
+					const spent = Math.round((prev - value) * 10_000) / 10_000;
+					if (spent > 0) {
+						setCreditDelta(spent);
+						if (deltaTimerRef.current !== null) {
+							window.clearTimeout(deltaTimerRef.current);
+						}
+						deltaTimerRef.current = window.setTimeout(() => {
+							deltaTimerRef.current = null;
+							setCreditDelta(null);
+						}, 5000);
+					}
+				}
 				return value;
 			});
 		} catch (err) {
@@ -162,6 +177,10 @@ export function WebCreditChip() {
 			offUnauthorized();
 			requestGenerationRef.current += 1;
 			inFlight.current?.abort();
+			if (deltaTimerRef.current !== null) {
+				window.clearTimeout(deltaTimerRef.current);
+				deltaTimerRef.current = null;
+			}
 		};
 	}, [enabled, refresh]);
 
@@ -234,6 +253,19 @@ export function WebCreditChip() {
 			>
 				<span aria-hidden="true">⚡</span>
 				{formatWebCredits(balance)}
+				{creditDelta !== null && creditDelta > 0 && (
+					<span
+						className="web-credit__delta"
+						data-testid="web-credit-delta"
+						style={{
+							marginLeft: 4,
+							fontSize: "0.85em",
+							color: "var(--color-danger, #f87171)",
+						}}
+					>
+						-{formatWebCredits(creditDelta)}
+					</span>
+				)}
 			</button>
 			{showEmptyNotice && (
 				<section

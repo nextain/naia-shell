@@ -288,6 +288,9 @@ function normalizeAxWorkAlias(relPath: string): string {
 	if (relPath === "docs" || relPath.startsWith("docs/")) {
 		return `${AX_WORK_DIR}/${relPath}`;
 	}
+	if (relPath === "ax/docs" || relPath.startsWith("ax/docs/")) {
+		return `${AX_WORK_DIR}/${relPath.slice("ax/".length)}`;
+	}
 	if (relPath === "vibe" || relPath.startsWith("vibe/")) {
 		return `${AX_WORK_DIR}/${relPath}`;
 	}

@@ -2191,11 +2191,19 @@ export function ChatArea({
 				}
 				const config = await loadConfigWithSecrets();
 				if (activeSlidePresenterSpeechRef.current !== detail) return;
-				if (!config || config.ttsEnabled !== true) {
+				const isSlidePresenter =
+					!detail.appId || detail.appId === "land.naia.slides";
+				if (!isSlidePresenter && (!config || config.ttsEnabled !== true)) {
 					settleSlidePresenterSpeech("failed", "tts_disabled");
 					return;
 				}
-				initializeSpeechTts(config);
+				const effectiveConfig: AppConfig = isSlidePresenter
+					? ({
+							...(config ?? { apiKey: "" }),
+							ttsEnabled: true,
+						} as AppConfig)
+					: (config as AppConfig);
+				initializeSpeechTts(effectiveConfig);
 				beginProactiveTtsTextSync(detail.text.trim());
 				// 2026-09-11: 슬라이드 낭독문은 한 장 전체가 한 요청으로 들어와 첫 소리까지
 				// 장 전체 합성 시간을 기다렸다(로컬 VoxCPM2 RTF 0.48 → 8~50초 무음). 채팅 경로처럼

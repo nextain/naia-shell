@@ -2,6 +2,7 @@ import { AX_TOOL_NAMES } from "../../apps/ax-dashboard/ax-tool-specs";
 import { requestAxVibeOpen } from "../../apps/ax-dashboard/ax-vibe-open";
 import { type AppDescriptor, appRegistry } from "../app-registry";
 import { BGM_ACTIONS, SKILL_YOUTUBE_BGM } from "../bgm-skill-spec";
+import { requestWebCreditRefresh } from "../lab-balance";
 import { Logger } from "../logger";
 import type { AgentBridge } from "./agent-bridge";
 import { APPSTORE_TOOL_NAMES } from "./web-appstore-tools";
@@ -855,6 +856,7 @@ export function createVivariCodexEngine(
 							});
 						});
 				}
+				requestWebCreditRefresh();
 				emitChunk({
 					type: "finish",
 					requestId: settled.requestId,

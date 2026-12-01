@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../../lib/i18n";
 import { setWebAssetsModeForTests } from "../../../lib/web-runtime/web-assets";
@@ -174,6 +174,7 @@ describe("WebWorkspace context menu portal & normal-mode editing", () => {
 	});
 
 	afterEach(() => {
+		cleanup();
 		setWebAssetsModeForTests(null);
 		Object.defineProperty(navigator, "storage", {
 			configurable: true,

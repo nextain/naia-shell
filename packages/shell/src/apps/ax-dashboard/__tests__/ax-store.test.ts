@@ -598,7 +598,7 @@ describe("ax-store", () => {
 		);
 		expect(writeRes.isError).toBeUndefined();
 		expect(JSON.parse(writeRes.output).path).toBe("work/docs/weekly.md");
-		expect(await fs.readText(webAdkOpfsPath("work/docs/weekly.md"))).toBe(
+		expect(await fs.readText("naia-adk/work/docs/weekly.md")).toBe(
 			"# 주간 보고\n내용",
 		);
 		const readRes = await executeAxTool(
