@@ -202,6 +202,7 @@ export function extractAppContextsFromEnvironmentSegments(
 				typeof e.type !== "string" ||
 				!e.type.trim() ||
 				e.type === "NVA gesture actions" ||
+				e.type === "Current local time" ||
 				!e.data ||
 				typeof e.data !== "object" ||
 				Array.isArray(e.data)

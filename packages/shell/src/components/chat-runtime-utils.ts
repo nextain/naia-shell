@@ -32,6 +32,32 @@ export async function buildMemoryContext(): Promise<MemoryContext> {
 }
 
 /**
+ * Format user browser local time for every direct-engine turn so relative
+ * schedule requests ("1분 후", "오늘", "내일") resolve against the real local clock.
+ */
+export function formatDirectLocalClock(now: Date = new Date()): string {
+	const yyyy = now.getFullYear();
+	const mm = String(now.getMonth() + 1).padStart(2, "0");
+	const dd = String(now.getDate()).padStart(2, "0");
+	const hh = String(now.getHours()).padStart(2, "0");
+	const mi = String(now.getMinutes()).padStart(2, "0");
+	const offsetMin = -now.getTimezoneOffset();
+	const sign = offsetMin >= 0 ? "+" : "-";
+	const absMin = Math.abs(offsetMin);
+	const offH = String(Math.floor(absMin / 60)).padStart(2, "0");
+	const offM = String(absMin % 60).padStart(2, "0");
+	const utcOffset = `UTC${sign}${offH}:${offM}`;
+	let tzName = "";
+	try {
+		tzName = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+	} catch {
+		tzName = "";
+	}
+	const tzMeta = tzName ? `${tzName}, ${utcOffset}` : utcOffset;
+	return `Current local time: ${yyyy}-${mm}-${dd} ${hh}:${mi} (${tzMeta}) — use this local time for relative schedules like "1분 후", "오늘", "내일"`;
+}
+
+/**
  * Build only shell-owned environment context for agent text turns. Persona and
  * locale remain core-owned; live voice paths consume the full memory context
  * separately when they assemble their own system instruction.
@@ -40,6 +66,7 @@ export function buildEnvironmentSegments(
 	memoryContext: MemoryContext,
 	responseStyle: "brief" | "normal" = "normal",
 	toolReady = true,
+	now: Date = new Date(),
 ): EnvironmentSegment[] {
 	const segments: EnvironmentSegment[] = [{ kind: "avatarEmotion" }];
 	if (memoryContext.appContexts?.length) {
@@ -67,6 +94,17 @@ export function buildEnvironmentSegments(
 			],
 		});
 	}
+	segments.push({
+		kind: "app",
+		entries: [
+			{
+				type: "Current local time",
+				data: {
+					localTime: formatDirectLocalClock(now),
+				},
+			},
+		],
+	});
 	const awareness = loadConfig()?.environmentAwareness ?? "auto";
 	// `always` is an explicit user policy and remains useful without the tool.
 	// In auto mode, omit the segment when the environment tool is unavailable so

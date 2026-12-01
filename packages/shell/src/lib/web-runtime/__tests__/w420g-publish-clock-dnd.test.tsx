@@ -61,7 +61,7 @@ function toFileHandle(node: MockFileNode): FileSystemFileHandle {
 		kind: "file",
 		name: node.name,
 		getFile: async () =>
-			new File([node.content], node.name, { type: "text/plain" }),
+			new File([node.content as BlobPart], node.name, { type: "text/plain" }),
 		createWritable: async () => ({
 			write: async (data: string | ArrayBuffer | Uint8Array | Blob) => {
 				if (typeof data === "string") {

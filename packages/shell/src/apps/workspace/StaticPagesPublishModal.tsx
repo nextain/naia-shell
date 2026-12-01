@@ -103,6 +103,7 @@ export function StaticPagesPublishModal({
 	useEffect(() => {
 		if (!open) return;
 		setPageSlug(suggestPageSlug(initialSourcePath ?? ""));
+		setVisibility("private");
 		setErrorMessage(null);
 		setDeployedPage(null);
 		setCopiedTarget(null);

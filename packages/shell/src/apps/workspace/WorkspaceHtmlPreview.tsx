@@ -39,7 +39,13 @@ async function writeOpfsTextByRelPath(relPath: string, text: string): Promise<vo
 	await writeAxDoc(relPath, text);
 }
 
-export function WorkspaceHtmlPreview({ path }: { path: string }) {
+export function WorkspaceHtmlPreview({
+	path,
+	onPublishPage,
+}: {
+	path: string;
+	onPublishPage?: (path: string) => void;
+}) {
 	const relPath = toWebWorkspaceRelPath(path);
 	const fileName = relPath.split("/").pop() ?? relPath;
 	const [content, setContent] = useState("");
@@ -129,6 +135,7 @@ export function WorkspaceHtmlPreview({ path }: { path: string }) {
 				onRequestEditWithNaia={(p) =>
 					emitAxPromptRequest(`\`${p}\` 파일을 읽고 더 깔끔하고 사용하기 쉽게 수정해 주세요.`)
 				}
+				onPublishPage={onPublishPage}
 			/>
 		</div>
 	);

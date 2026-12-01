@@ -41,6 +41,7 @@ interface AxVibePreviewPanelProps {
 	onDownloadFile: (path: string) => Promise<void>;
 	onDeleteFile: (path: string) => Promise<void>;
 	onRequestEditWithNaia: (path: string, content: string) => void;
+	onPublishPage?: (path: string) => void;
 }
 
 function PreviewFrame({
@@ -129,6 +130,7 @@ export function AxVibePreviewPanel({
 	onDownloadFile,
 	onDeleteFile,
 	onRequestEditWithNaia,
+	onPublishPage,
 }: AxVibePreviewPanelProps) {
 	const [mode, setMode] = useState<"preview" | "code" | "split">("preview");
 	const [creating, setCreating] = useState(false);
@@ -584,6 +586,16 @@ export function AxVibePreviewPanel({
 									>
 										이 파일 수정 요청
 									</button>
+									{onPublishPage && (
+										<button
+											type="button"
+											className="ax-btn"
+											data-testid="ax-vibe-publish-page"
+											onClick={() => onPublishPage(selectedPath)}
+										>
+											페이지 게시
+										</button>
+									)}
 									</>
 								)}
 								<button
