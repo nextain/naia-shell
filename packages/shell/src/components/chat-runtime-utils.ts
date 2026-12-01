@@ -8,7 +8,9 @@ import { Logger } from "../lib/logger";
 import { getGestureInstructions, type MemoryContext } from "../lib/persona";
 import type { EnvironmentSegment } from "../lib/types";
 import { isWebMode } from "../lib/web-runtime/web-assets";
+import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import {
+	DEFAULT_MEMORY_CONTEXT_MAX_CHARS,
 	formatWebMemoryFactsContext,
 	listWebMemoryFacts,
 } from "../lib/web-runtime/web-memory-store";
@@ -48,10 +50,14 @@ export async function buildMemoryContext(): Promise<MemoryContext> {
 			!cfg?.personaDisabled && !!activeCharacterCard(cfg),
 		);
 		if (appContexts.length > 0) ctx.appContexts = appContexts;
-		if (isWebMode() && !isKioskDemo()) {
+		if (isWebMode() && !isKioskDemo() && getWebChatEngine() === "direct") {
 			try {
 				const facts = await listWebMemoryFacts();
-				const formatted = formatWebMemoryFactsContext(facts, 15);
+				const formatted = formatWebMemoryFactsContext(
+					facts,
+					15,
+					DEFAULT_MEMORY_CONTEXT_MAX_CHARS,
+				);
 				if (formatted) ctx.memoryFacts = formatted;
 			} catch (memErr) {
 				Logger.warn("ChatArea", "Failed to load web memory facts", {

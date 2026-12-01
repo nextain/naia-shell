@@ -10,6 +10,7 @@ import { compile } from "../kiosk-demo/kb-compiler/core/compile";
 import { KnowledgeService } from "../kiosk-demo/kb-compiler/core/serve";
 import type { Kb, SourceInput } from "../kiosk-demo/kb-compiler/domain/types";
 import { type WebFs, getWebFs } from "./web-fs";
+import { isSensitiveMemoryPath, maskMemorySecret } from "./web-memory-store";
 
 const ADK_ROOT = "naia-adk";
 const DEFAULT_KB_SCOPE = "workspace";
@@ -67,7 +68,13 @@ async function scanDirectory(
 	depth: number,
 	out: WorkspaceKbSource[],
 ): Promise<void> {
-	if (depth > MAX_SCAN_DEPTH || out.length >= MAX_KB_FILES) return;
+	if (
+		depth > MAX_SCAN_DEPTH ||
+		out.length >= MAX_KB_FILES ||
+		isSensitiveMemoryPath(relDir)
+	) {
+		return;
+	}
 	let entries: string[];
 	try {
 		entries = (await webFs.listEntries?.(`${ADK_ROOT}/${relDir}`)) ?? [];
@@ -78,6 +85,7 @@ async function scanDirectory(
 		if (out.length >= MAX_KB_FILES) break;
 		if (!entry || entry.startsWith(".")) continue;
 		const relPath = `${relDir}/${entry}`;
+		if (isSensitiveMemoryPath(relPath)) continue;
 		const fullPath = `${ADK_ROOT}/${relPath}`;
 		let bytes: Uint8Array | null = null;
 		if (typeof webFs.readBytes === "function") {
@@ -145,8 +153,10 @@ export async function compileWorkspaceKb(
 	const scanned = await listWorkspaceKbSources(webFs);
 	const inputs: SourceInput[] = [];
 	for (const item of scanned) {
-		const text = await webFs.readText(`${ADK_ROOT}/${item.path}`);
-		if (text === null || !text.trim()) continue;
+		if (isSensitiveMemoryPath(item.path)) continue;
+		const rawText = await webFs.readText(`${ADK_ROOT}/${item.path}`);
+		if (rawText === null || !rawText.trim()) continue;
+		const text = maskMemorySecret(rawText);
 		const title =
 			text.match(/^#\s+(.+)/m)?.[1]?.trim() ||
 			item.path.split("/").pop() ||

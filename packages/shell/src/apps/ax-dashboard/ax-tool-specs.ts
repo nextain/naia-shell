@@ -461,6 +461,21 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 					type: "string",
 					description: "Optional category label (default: general)",
 				},
+				namespace: {
+					type: "string",
+					description:
+						'Optional memory namespace: "personal" (default) or "org:<id>"',
+				},
+				tags: {
+					type: "array",
+					items: { type: "string" },
+					description: "Optional list of tags for categorization",
+				},
+				sourcePath: {
+					type: "string",
+					description:
+						"Optional source document path (sensitive paths like data-private/, .ssh/, keys/ are blocked)",
+				},
 			},
 			required: ["content"],
 		},
@@ -480,6 +495,20 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				limit: {
 					type: "number",
 					description: "Maximum number of matching facts to return (default: 10)",
+				},
+				namespace: {
+					type: "string",
+					description:
+						'Optional namespace filter: "personal" or "org:<id>"',
+				},
+				tags: {
+					type: "array",
+					items: { type: "string" },
+					description: "Optional tag filter",
+				},
+				sourcePath: {
+					type: "string",
+					description: "Optional sourcePath filter",
 				},
 			},
 			required: ["query"],

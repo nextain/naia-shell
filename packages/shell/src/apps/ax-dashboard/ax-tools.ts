@@ -605,8 +605,26 @@ export async function executeAxTool(
 					typeof args.category === "string" && args.category.trim()
 						? args.category.trim()
 						: undefined;
+				const namespace =
+					typeof args.namespace === "string" && args.namespace.trim()
+						? args.namespace.trim()
+						: undefined;
+				const tags = Array.isArray(args.tags)
+					? args.tags.filter((t): t is string => typeof t === "string")
+					: undefined;
+				const sourcePath =
+					typeof args.sourcePath === "string" && args.sourcePath.trim()
+						? args.sourcePath.trim()
+						: undefined;
 				const fact = await saveWebMemoryFact(
-					{ content: args.content, category, source: "agent" },
+					{
+						content: args.content,
+						category,
+						source: "agent",
+						namespace,
+						tags,
+						sourcePath,
+					},
 					fs,
 				);
 				return { output: JSON.stringify({ ok: true, fact }, null, 2) };
@@ -619,7 +637,22 @@ export async function executeAxTool(
 					typeof args.limit === "number" && Number.isFinite(args.limit)
 						? args.limit
 						: 10;
-				const hits = await searchWebMemoryFacts(args.query, limit, fs);
+				const namespace =
+					typeof args.namespace === "string" && args.namespace.trim()
+						? args.namespace.trim()
+						: undefined;
+				const tags = Array.isArray(args.tags)
+					? args.tags.filter((t): t is string => typeof t === "string")
+					: undefined;
+				const sourcePath =
+					typeof args.sourcePath === "string" && args.sourcePath.trim()
+						? args.sourcePath.trim()
+						: undefined;
+				const hits = await searchWebMemoryFacts(args.query, limit, fs, {
+					namespace,
+					tags,
+					sourcePath,
+				});
 				return {
 					output: JSON.stringify({ count: hits.length, hits }, null, 2),
 				};

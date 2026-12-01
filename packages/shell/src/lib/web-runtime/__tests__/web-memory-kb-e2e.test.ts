@@ -213,23 +213,38 @@ describe("web-memory-kb-e2e (general web mode !isKioskDemo)", () => {
 	});
 
 	it("injects web memory in buildMemoryContext only for web direct engine turns (skips bridge engine)", async () => {
-		const fs = createMemoryWebFs();
-		setWebFsForTests(fs);
-		await saveWebMemoryFact(
-			{ content: "Direct engine memory fact", category: "prefs" },
-			fs,
-		);
+		const storage = new Map<string, string>();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				storage.set(key, value);
+			},
+			removeItem: (key: string) => {
+				storage.delete(key);
+			},
+			clear: () => {
+				storage.clear();
+			},
+		});
+		try {
+			const fs = createMemoryWebFs();
+			setWebFsForTests(fs);
+			await saveWebMemoryFact(
+				{ content: "Direct engine memory fact", category: "prefs" },
+				fs,
+			);
 
-		setWebChatEngine("direct");
-		const directCtx = await buildMemoryContext();
-		expect(directCtx.memoryFacts).toContain("[Naia Memory Facts]");
-		expect(directCtx.memoryFacts).toContain("Direct engine memory fact");
+			setWebChatEngine("direct");
+			const directCtx = await buildMemoryContext();
+			expect(directCtx.memoryFacts).toContain("[Naia Memory Facts]");
+			expect(directCtx.memoryFacts).toContain("Direct engine memory fact");
 
-		setWebChatEngine("vivari-codex");
-		const bridgeCtx = await buildMemoryContext();
-		expect(bridgeCtx.memoryFacts).toBeUndefined();
-
-		setWebChatEngine("direct");
+			setWebChatEngine("vivari-codex");
+			const bridgeCtx = await buildMemoryContext();
+			expect(bridgeCtx.memoryFacts).toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("supports naia-bridge contract: namespace/tags/sourcePath filtering and sensitive path + secret guards", async () => {

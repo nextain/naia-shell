@@ -266,6 +266,9 @@ export async function routeCommand(
 					content: fact.content,
 					entities: [] as string[],
 					topics: fact.category ? [fact.category] : [],
+					namespace: fact.namespace,
+					...(fact.tags ? { tags: fact.tags } : {}),
+					...(fact.sourcePath ? { sourcePath: fact.sourcePath } : {}),
 					createdAt,
 					updatedAt,
 					importance: 0.5,
@@ -291,6 +294,9 @@ export async function routeCommand(
 				content?: unknown;
 				category?: unknown;
 				source?: unknown;
+				namespace?: unknown;
+				tags?: unknown;
+				sourcePath?: unknown;
 			};
 			return saveWebMemoryFact(
 				{
@@ -298,15 +304,39 @@ export async function routeCommand(
 					category:
 						typeof rec.category === "string" ? rec.category : undefined,
 					source: typeof rec.source === "string" ? rec.source : undefined,
+					namespace:
+						typeof rec.namespace === "string" ? rec.namespace : undefined,
+					tags: Array.isArray(rec.tags)
+						? rec.tags.filter((t): t is string => typeof t === "string")
+						: undefined,
+					sourcePath:
+						typeof rec.sourcePath === "string" ? rec.sourcePath : undefined,
 				},
 				getWebFs(),
 			);
 		}
 		if (cmd === "memory_search_facts") {
-			const rec = (args ?? {}) as { query?: unknown; limit?: unknown };
+			const rec = (args ?? {}) as {
+				query?: unknown;
+				limit?: unknown;
+				namespace?: unknown;
+				tags?: unknown;
+				sourcePath?: unknown;
+			};
 			const query = typeof rec.query === "string" ? rec.query : "";
 			const limit = typeof rec.limit === "number" ? rec.limit : 20;
-			return searchWebMemoryFacts(query, limit, getWebFs());
+			const namespace =
+				typeof rec.namespace === "string" ? rec.namespace : undefined;
+			const tags = Array.isArray(rec.tags)
+				? rec.tags.filter((t): t is string => typeof t === "string")
+				: undefined;
+			const sourcePath =
+				typeof rec.sourcePath === "string" ? rec.sourcePath : undefined;
+			return searchWebMemoryFacts(query, limit, getWebFs(), {
+				namespace,
+				tags,
+				sourcePath,
+			});
 		}
 		if (cmd === "memory_pending_count") {
 			return 0;
