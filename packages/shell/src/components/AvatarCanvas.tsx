@@ -57,6 +57,7 @@ import {
 	isWebMode,
 	resolveWebPublicAssetUrl,
 } from "../lib/web-runtime/web-assets";
+import { readWebSettingsAssetBlob } from "../lib/web-runtime/web-settings-assets";
 import { useAvatarStore } from "../stores/avatar";
 
 // 카메라 액션 브리지는 lib/avatar/camera-actions 로 분리(VRM·NVA 공용). 아래에서는
@@ -521,7 +522,20 @@ export function AvatarCanvas() {
 				const vrmUrl = resolveAssetUrl(normalizedModelPath);
 				let localVrmBytes: Uint8Array | null = null;
 				let resourcePath = "";
-				if (
+				if (isWebMode() && normalizedModelPath.startsWith("opfs://")) {
+					try {
+						stage = "read-opfs-vrm";
+						setLoadStage(stage);
+						const blob = await readWebSettingsAssetBlob(normalizedModelPath);
+						localVrmBytes = new Uint8Array(await blob.arrayBuffer());
+					} catch (err) {
+						localReadError = String(err);
+						Logger.warn("AvatarCanvas", "Failed to read OPFS VRM file", {
+							error: String(err),
+							path: normalizedModelPath,
+						});
+					}
+				} else if (
 					isAbsoluteLocalFilePath(normalizedModelPath) &&
 					!normalizedModelPath.startsWith("/assets/") &&
 					!normalizedModelPath.startsWith("/avatars/")

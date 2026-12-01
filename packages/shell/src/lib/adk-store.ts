@@ -30,6 +30,7 @@ import { resetWebAppData } from "./web-runtime/web-reset";
 import { WEB_ADK_PATH } from "./web-runtime/web-adk-path";
 import {
 	listWebBackgroundPaths,
+	listWebVrmPaths,
 	readWebSettingsAssetBlob,
 } from "./web-runtime/web-settings-assets";
 import {
@@ -189,8 +190,17 @@ export async function listNaiaAssets(
 	subdir: NaiaAssetSubdir,
 ): Promise<string[]> {
 	if (isWebMode()) {
-		if (subdir === "vrm-files")
-			return WEB_VRM_ASSETS.map((asset) => asset.url);
+		if (subdir === "vrm-files") {
+			const bundled = WEB_VRM_ASSETS.map((asset) => asset.url);
+			let uploaded: string[];
+			try {
+				uploaded = await listWebVrmPaths();
+			} catch (error) {
+				if (!isBenignWebSettingsListError(error)) throw error;
+				uploaded = [];
+			}
+			return [...bundled, ...uploaded];
+		}
 		// 폴더가 없거나 저장소 API가 없을 때만 빈 사용자 목록으로 접는다.
 		// 권한·용량 등 나머지 오류는 호출자가 목록·기존 선택을 보존하고
 		// 원인을 표시할 수 있도록 그대로 던진다.

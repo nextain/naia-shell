@@ -4892,6 +4892,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 			expect(document.querySelector('[data-settings-tab="profile"]')).toHaveClass("settings-tab-btn--active");
 			expect(transferMocks.moduleLoaded).not.toHaveBeenCalled();
 			expect(transferMocks.loadTransfer).not.toHaveBeenCalled();
+			gotoSettingsTab("general");
 			fireEvent.click(screen.getByTestId("memory-transfer-export"));
 			await waitFor(() => expect(transferMocks.moduleLoaded).toHaveBeenCalledOnce());
 			await waitFor(() => expect(transferMocks.loadTransfer).toHaveBeenCalledOnce());
@@ -6814,6 +6815,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		render(<SettingsTab />);
+		gotoSettingsTab("general");
 		const exportBtn = screen.getByTestId("memory-transfer-export");
 		expect(exportBtn).toHaveClass("voice-preview-btn");
 
@@ -7466,7 +7468,8 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		const ossDetails = screen.getByTestId("settings-about-oss-credits");
 		expect(ossDetails.tagName.toLowerCase()).toBe("details");
 		expect(ossDetails.textContent).toContain("Vivari");
-		expect(ossDetails.textContent).toContain("Herdr");
+		expect(ossDetails.textContent).not.toContain("Herdr");
+		expect(ossDetails.textContent).toContain("Three.js");
 		expect(ossDetails.textContent).toContain("xterm.js");
 
 		// Desktop-only YouTube RTMP broadcast settings section is hidden in Web mode

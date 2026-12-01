@@ -196,7 +196,7 @@ describe("Wave 4.20h: gesture tag strip, timed schedule alarm, onboarding avatar
 	it("2b. polls AX reminders every 10_000ms by default in startAxReminderWatcher", async () => {
 		vi.useFakeTimers();
 		const fs = createMemoryWebFs();
-		let currentMs = new Date("2026-12-01T09:59:55+09:00").getTime();
+		let currentMs = new Date(2026, 11, 1, 9, 59, 55).getTime();
 
 		await executeAxTool(
 			"skill_ax_schedule_upsert",
@@ -221,7 +221,7 @@ describe("Wave 4.20h: gesture tag strip, timed schedule alarm, onboarding avatar
 			expect(onAlerts).not.toHaveBeenCalled();
 
 			// Advance clock past 10:00 and advance timers by 10_000ms (default poll interval)
-			currentMs = new Date("2026-12-01T10:00:05+09:00").getTime();
+			currentMs = new Date(2026, 11, 1, 10, 0, 5).getTime();
 			await act(async () => {
 				vi.advanceTimersByTime(10_000);
 			});

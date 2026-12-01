@@ -309,8 +309,29 @@ const components: Components = {
 	},
 };
 
+const GESTURE_TAG_TEST_RE = /\[\[\s*gesture\s*:[^\]]*\]\]/i;
+const GESTURE_TAG_GLOBAL_RE = /\[\[\s*gesture\s*:[^\]]*\]\]/gi;
+
+export function stripChatGestureTags(text: string): string {
+	if (!text || !GESTURE_TAG_TEST_RE.test(text)) return text;
+	return text
+		.split("\n")
+		.map((line) => {
+			if (!GESTURE_TAG_TEST_RE.test(line)) return line;
+			const leadingIndent = line.match(/^[ \t]*/)?.[0] ?? "";
+			const rest = line.slice(leadingIndent.length);
+			const cleaned = rest
+				.replace(GESTURE_TAG_GLOBAL_RE, "")
+				.replace(/[ \t]{2,}/g, " ")
+				.replace(/^[ \t]+|[ \t]+$/g, "");
+			return cleaned ? `${leadingIndent}${cleaned}` : "";
+		})
+		.join("\n")
+		.replace(/^\n+/, "");
+}
+
 export function ChatMarkdown({ children }: { children: string }) {
-	const normalized = children.replace(
+	const normalized = stripChatGestureTags(children).replace(
 		/([)\]}])\*\*(?=[가-힣A-Za-z0-9])/g,
 		"$1**\u200B",
 	);

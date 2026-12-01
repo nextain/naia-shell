@@ -438,6 +438,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const [selectedNva, setSelectedNva] = useState("");
 	const [loadingAvatarId, setLoadingAvatarId] = useState<string | null>(null);
 	const avatarLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const [avatarUploading, setAvatarUploading] = useState(false);
+	const [avatarUploadError, setAvatarUploadError] = useState("");
+	const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 	const [backgrounds, setBackgrounds] = useState<BgOption[]>([]);
 	const [selectedBg, setSelectedBg] = useState("");
 	const [bgUploading, setBgUploading] = useState(false);
@@ -1258,6 +1261,40 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		publishAvatarChoice("naia-video-avatar", path.split(/[/\\]/).pop() ?? path);
 	}
 
+	async function handleWebAvatarUpload(file: File | undefined) {
+		if (!file || avatarUploading) return;
+		const lower = file.name.toLowerCase();
+		const kind = lower.endsWith(".vrm")
+			? "vrm-files"
+			: lower.endsWith(".nva")
+				? "nva-files"
+				: null;
+		if (!kind) {
+			setAvatarUploadError(t("onboard.character.uploadFailed"));
+			return;
+		}
+		setAvatarUploadError("");
+		setAvatarUploading(true);
+		try {
+			const storedPath = await importWebSettingsAsset(kind, file);
+			if (kind === "vrm-files") {
+				setNaiaVrms((prev) =>
+					prev.includes(storedPath) ? prev : [...prev, storedPath],
+				);
+				handleVrmSelect(storedPath);
+			} else {
+				const entry =
+					storedPath.split(/[/\\]/).filter(Boolean).pop() ?? storedPath;
+				setNaiaNvas((prev) => (prev.includes(entry) ? prev : [...prev, entry]));
+				handleNvaSelect(entry);
+			}
+		} catch {
+			setAvatarUploadError(t("onboard.character.uploadFailed"));
+		} finally {
+			setAvatarUploading(false);
+		}
+	}
+
 	function handleBgSelect(url: string, explicitType?: BgOption["type"]) {
 		setSelectedBg(url);
 		const bg = backgrounds.find((item) => item.url === url);
@@ -1909,6 +1946,38 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 								</>
 							)}
 						</div>
+						{webMode && isWebSettingsAssetImportSupported() && (
+							<div className="onboarding-step__bg-upload-row">
+								<input
+									ref={avatarFileInputRef}
+									type="file"
+									accept=".vrm,.nva"
+									data-testid="onboarding-avatar-file-input"
+									style={{ display: "none" }}
+									onChange={(e) => {
+										const file = e.target.files?.[0];
+										e.currentTarget.value = "";
+										void handleWebAvatarUpload(file);
+									}}
+								/>
+								<button
+									type="button"
+									className="onboarding-step__bg-upload-btn"
+									data-testid="onboarding-avatar-upload"
+									disabled={avatarUploading}
+									onClick={() => avatarFileInputRef.current?.click()}
+								>
+									{avatarUploading
+										? t("onboard.character.loading")
+										: t("onboard.character.upload")}
+								</button>
+							</div>
+						)}
+						{avatarUploadError && (
+							<p className="onboarding-step__hint onboarding-step__hint--warn">
+								{avatarUploadError}
+							</p>
+						)}
 						<p className="onboarding-step__hint">
 							{t("onboard.character.hint")}
 						</p>

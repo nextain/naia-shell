@@ -5656,19 +5656,65 @@ export function SettingsTab() {
 
 					{isWebMode() && (
 						<div
-							className="settings-field"
-							data-testid="web-storage-persist-section"
+							data-testid="settings-data-backup-section"
+							style={{ display: "contents" }}
 						>
-							<label>{t("webStorage.title")}</label>
-							<div
-								className="settings-hint"
-								data-testid="web-storage-persist-status"
-							>
-								{formatWebStorageSummaryLine(webStorageState)}
+							<div className="settings-section-divider">
+								<span>{t("settings.dataBackupSection")}</span>
 							</div>
+							<div
+								className="settings-field"
+								data-testid="web-storage-persist-section"
+							>
+								<label>{t("webStorage.title")}</label>
+								<div
+									className="settings-hint"
+									data-testid="web-storage-persist-status"
+								>
+									{formatWebStorageSummaryLine(webStorageState)}
+								</div>
+							</div>
+							{!isKioskDemo() && (
+								<div className="settings-field" style={{ gridColumn: "1 / -1" }}>
+									<label>{t("settings.memoryTransferLocalLabel")}</label>
+									<div className="settings-hint" style={{ marginBottom: 8 }}>
+										{t("settings.memoryTransferLocalHint")}
+									</div>
+									<button
+										type="button"
+										className="voice-preview-btn"
+										data-testid="memory-transfer-export"
+										disabled={transferStatus === "exporting"}
+										onClick={async () => {
+											setTransferStatus("exporting");
+											try {
+												const { downloadWebTransfer, loadTransfer } =
+													await import("../lib/transfer/entry");
+												const transfer = await loadTransfer();
+												await downloadWebTransfer(
+													transfer,
+													resolveWebConversationsDir(),
+												);
+												setTransferStatus("idle");
+											} catch {
+												setTransferStatus("error");
+											}
+										}}
+									>
+										{transferStatus === "exporting"
+											? "…"
+											: t("settings.memoryTransferExport")}
+									</button>
+									{transferStatus === "error" && (
+										<span role="alert" className="settings-hint">
+											{t("settings.memoryTransferError")}
+										</span>
+									)}
+								</div>
+							)}
+							<WebOpfsCloudBackupSection />
 						</div>
 					)}
-					{isWebMode() && <WebOpfsCloudBackupSection />}
 					{!isWebMode() && <BroadcastSettingsSection />}
 				</>
 			)}
@@ -6086,39 +6132,6 @@ export function SettingsTab() {
 						<Suspense fallback={null}>
 							<WebVisualAgentSlugSettings />
 						</Suspense>
-					)}
-					{isWebMode() && !isKioskDemo() && (
-						<div
-							className="settings-field"
-							style={{
-								gridColumn: "1 / -1",
-								display: "flex",
-								alignItems: "center",
-								gap: 12,
-								flexWrap: "wrap",
-							}}
-						>
-							<button
-								type="button"
-								className="voice-preview-btn"
-								data-testid="memory-transfer-export"
-								disabled={transferStatus === "exporting"}
-								onClick={async () => {
-									setTransferStatus("exporting");
-									try {
-										const { downloadWebTransfer, loadTransfer } = await import("../lib/transfer/entry");
-										const transfer = await loadTransfer();
-										await downloadWebTransfer(transfer, resolveWebConversationsDir());
-										setTransferStatus("idle");
-									} catch {
-										setTransferStatus("error");
-									}
-								}}
-							>
-								{transferStatus === "exporting" ? "…" : t("settings.memoryTransferExport")}
-							</button>
-							{transferStatus === "error" && <span role="alert" className="settings-hint">{t("settings.memoryTransferError")}</span>}
-						</div>
 					)}
 					<div className="settings-section-divider">
 						<span>{t("settings.engineSection")}</span>
@@ -10259,19 +10272,55 @@ export function AboutSection() {
 							<strong>Vivari</strong> — Browser sandbox &amp; guest runtime (Apache-2.0)
 						</li>
 						<li>
-							<strong>Herdr</strong> — Workspace &amp; session orchestration (Apache-2.0)
+							<strong>React &amp; React DOM</strong> — UI component library (MIT)
+						</li>
+						<li>
+							<strong>Vite</strong> — Frontend build toolchain (MIT)
+						</li>
+						<li>
+							<strong>Zustand</strong> — State management (MIT)
+						</li>
+						<li>
+							<strong>Three.js</strong> — 3D WebGL/WebGPU graphics engine (MIT)
+						</li>
+						<li>
+							<strong>@pixiv/three-vrm</strong> — VRM 3D avatar loader &amp; animation (MIT)
+						</li>
+						<li>
+							<strong>WebLLM (@mlc-ai/web-llm)</strong> — In-browser WebGPU LLM runtime (Apache-2.0)
+						</li>
+						<li>
+							<strong>CodeMirror 6</strong> — Code &amp; Markdown editor (MIT)
 						</li>
 						<li>
 							<strong>xterm.js</strong> — Browser terminal emulator (MIT)
 						</li>
 						<li>
-							<strong>WebLLM</strong> — In-browser WebGPU LLM runtime (Apache-2.0)
+							<strong>react-markdown &amp; remark-gfm</strong> — Markdown &amp; GFM rendering (MIT)
 						</li>
 						<li>
-							<strong>React</strong> — UI component library (MIT)
+							<strong>highlight.js</strong> — Code syntax highlighting (BSD-3-Clause)
 						</li>
 						<li>
-							<strong>Vite</strong> — Frontend build toolchain (MIT)
+							<strong>Mermaid</strong> — Diagram &amp; flowchart rendering (MIT)
+						</li>
+						<li>
+							<strong>DOMPurify</strong> — HTML sanitization (Apache-2.0 / MPL-2.0)
+						</li>
+						<li>
+							<strong>fflate</strong> — ZIP &amp; compression for Office/NVA/backup files (MIT)
+						</li>
+						<li>
+							<strong>PDF.js &amp; react-pdf</strong> — PDF document viewer (Apache-2.0 / MIT)
+						</li>
+						<li>
+							<strong>PapaParse</strong> — CSV parser (MIT)
+						</li>
+						<li>
+							<strong>ansi-to-html</strong> — ANSI terminal output rendering (MIT)
+						</li>
+						<li>
+							<strong>Tauri</strong> — Desktop application runtime (Apache-2.0 / MIT)
 						</li>
 					</ul>
 				</details>

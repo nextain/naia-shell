@@ -218,6 +218,7 @@ export async function executeAxTool(
 						};
 					}
 				}
+				const hasExplicitTime = /T\d{2}:\d{2}/.test(args.start);
 				const item = await upsertScheduleItem(
 					{
 						id: typeof args.id === "string" ? args.id : undefined,
@@ -242,7 +243,9 @@ export async function executeAxTool(
 						reminderMinutesBefore:
 							typeof args.reminderMinutesBefore === "number"
 								? args.reminderMinutesBefore
-								: undefined,
+								: hasExplicitTime
+									? 0
+									: undefined,
 						docPath:
 							typeof args.docPath === "string" ? args.docPath : undefined,
 						memo: typeof args.memo === "string" ? args.memo : undefined,

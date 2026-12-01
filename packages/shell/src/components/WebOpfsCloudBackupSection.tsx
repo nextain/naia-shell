@@ -186,8 +186,8 @@ export function WebOpfsCloudBackupSection({
 					disabled={!isAuthed || isWorking}
 				/>
 				<div className="settings-hint">
-					Zero-Knowledge 암호화: 패스프레이즈는 브라우저에서만 사용되며 서버에
-					저장되지 않습니다. 분실 시 복구할 수 없습니다.
+					비밀번호로 내 기기에서 직접 잠가서 저장합니다. 서버에도 비밀번호가 남지
+					않으므로 잊어버리면 복구할 수 없습니다.
 				</div>
 
 				<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

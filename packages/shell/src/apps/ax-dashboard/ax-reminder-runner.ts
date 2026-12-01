@@ -8,7 +8,7 @@ import {
 
 export interface AxReminderWatcherOptions {
 	fs?: WebFs;
-	/** Polling interval in milliseconds (default: 30_000). */
+	/** Polling interval in milliseconds (default: 10_000). */
 	intervalMs?: number;
 	/** Grace window in minutes after occurrence start (default: 60). */
 	graceWindowMinutes?: number;
@@ -78,7 +78,7 @@ function dispatchBrowserNotification(alert: AxReminderAlert): void {
 export function startAxReminderWatcher(
 	options: AxReminderWatcherOptions = {},
 ): AxReminderWatcherHandle {
-	const intervalMs = Math.max(1_000, options.intervalMs ?? 30_000);
+	const intervalMs = Math.max(1_000, options.intervalMs ?? 10_000);
 	const graceWindowMinutes = options.graceWindowMinutes ?? 60;
 	const firedKeyTtlMs = Math.max(
 		graceWindowMinutes * 60_000 * 2,

@@ -36,10 +36,13 @@ import {
 /** 웹판 설정에서 사용자가 올린 배경 파일이 사는 OPFS 폴더. */
 export const WEB_SETTINGS_BACKGROUND_DIR = `${WEB_SETTINGS_ROOT}/background`;
 
+/** 웹판 설정에서 사용자가 올린 VRM 아바타 파일이 사는 OPFS 폴더. */
+export const WEB_SETTINGS_VRM_DIR = `${WEB_SETTINGS_ROOT}/vrm-files`;
+
 /** 배경 이미지·영상 한 파일 상한. 음악(R10, 200MB)과 같은 브라우저 할당 규칙. */
 export const WEB_SETTINGS_BACKGROUND_MAX_BYTES = 200 * 1024 * 1024;
 
-export type WebSettingsAssetKind = "background" | "nva-files";
+export type WebSettingsAssetKind = "background" | "nva-files" | "vrm-files";
 
 export type WebSettingsAssetImportErrorCode =
 	| "unsupported"
@@ -91,11 +94,11 @@ export function getWebBackgroundMediaType(path: string): "image" | "video" | "" 
 	return "";
 }
 
-/** 설정 자산 폴더. 배경은 이미지·영상 폴더, NVA는 `.nva` 보관 폴더. */
+/** 설정 자산 폴더. 배경은 이미지·영상 폴더, VRM은 `.vrm` 폴더, NVA는 `.nva` 보관 폴더. */
 export function webSettingsAssetDir(kind: WebSettingsAssetKind): string {
-	return kind === "background"
-		? WEB_SETTINGS_BACKGROUND_DIR
-		: WEB_NVA_FILES_DIR;
+	if (kind === "background") return WEB_SETTINGS_BACKGROUND_DIR;
+	if (kind === "vrm-files") return WEB_SETTINGS_VRM_DIR;
+	return WEB_NVA_FILES_DIR;
 }
 
 /** 이 브라우저에서 설정 자산 가져오기를 쓸 수 있는가. */
@@ -219,14 +222,52 @@ export async function listWebBackgroundPaths(): Promise<string[]> {
 	return names.map((name) => `${WEB_SETTINGS_BACKGROUND_DIR}/${name}`);
 }
 
+async function vrmDirectory(
+	create: boolean,
+): Promise<FileSystemDirectoryHandle> {
+	const root = await navigator.storage.getDirectory();
+	let directory = await root.getDirectoryHandle("naia-adk", { create });
+	directory = await directory.getDirectoryHandle("naia-settings", { create });
+	return directory.getDirectoryHandle("vrm-files", { create });
+}
+
 /**
- * 사용자 배경·NVA 파일을 브라우저 저장소에서 읽는다. OPFS에 없는 사용자
+ * 브라우저에 올린 VRM 파일의 전체 식별자 목록(이름순). 폴더가 없거나
+ * 저장소 API가 없을 때만 []. 권한·용량 오류는 그대로 던진다.
+ */
+export async function listWebVrmPaths(): Promise<string[]> {
+	if (isKioskDemo()) return [];
+	let directory: FileSystemDirectoryHandle;
+	try {
+		directory = await vrmDirectory(false);
+	} catch (error) {
+		if (isBenignWebSettingsListError(error)) return [];
+		throw error;
+	}
+	const allowed = webSettingsImportExtensions(WEB_SETTINGS_VRM_DIR) ?? [];
+	const names: string[] = [];
+	const iterable = directory as FileSystemDirectoryHandle & {
+		values(): AsyncIterable<FileSystemHandle>;
+	};
+	for await (const entry of iterable.values()) {
+		if (entry.kind !== "file" || entry.name.startsWith(".")) continue;
+		const lower = entry.name.toLowerCase();
+		if (!allowed.some((extension) => lower.endsWith(extension))) continue;
+		names.push(entry.name);
+	}
+	names.sort((a, b) => a.localeCompare(b));
+	return names.map((name) => `${WEB_SETTINGS_VRM_DIR}/${name}`);
+}
+
+/**
+ * 사용자 배경·VRM·NVA 파일을 브라우저 저장소에서 읽는다. OPFS에 없는 사용자
  * 파일은 실패한다. 번들 대체 읽기(탐색기의 정적 자산 읽기)는 하지 않는다.
  * 소실된 사용자 파일이 동명 번들로 위장되면 복구 흐름이 타지 않기 때문이다.
  */
 export async function readWebSettingsAssetBlob(path: string): Promise<Blob> {
 	if (
 		!path.startsWith(`${WEB_SETTINGS_BACKGROUND_DIR}/`) &&
+		!path.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
 		!path.startsWith(`${WEB_NVA_FILES_DIR}/`)
 	) {
 		throw new Error("web_settings_asset_invalid_path");
@@ -433,6 +474,13 @@ export async function importWebSettingsAsset(
 				error instanceof Error ? error.message : "nva_invalid_zip",
 			);
 		}
+	} else if (kind === "vrm-files") {
+		if (file.size > WEB_SETTINGS_BACKGROUND_MAX_BYTES) {
+			throw new WebSettingsAssetImportError(
+				"too_large",
+				`VRM file exceeds ${WEB_SETTINGS_BACKGROUND_MAX_BYTES} bytes`,
+			);
+		}
 	} else {
 		if (file.size > WEB_SETTINGS_BACKGROUND_MAX_BYTES) {
 			throw new WebSettingsAssetImportError(
@@ -453,10 +501,7 @@ export async function importWebSettingsAsset(
 		const root = await navigator.storage.getDirectory();
 		let parent = await root.getDirectoryHandle("naia-adk", { create: true });
 		parent = await parent.getDirectoryHandle("naia-settings", { create: true });
-		await parent.getDirectoryHandle(
-			kind === "background" ? "background" : "nva-files",
-			{ create: true },
-		);
+		await parent.getDirectoryHandle(kind, { create: true });
 		return await importWebWorkspaceFile({ path: directory, directory: null }, file);
 	} catch (error) {
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
