@@ -117,7 +117,7 @@ describe("Wave 4.20i: Web YouTube live search (/api/yt/search) & Character Card 
 		});
 
 		expect(fetchMock).toHaveBeenCalledTimes(1);
-		const [calledUrl, calledInit] = fetchMock.mock.calls[0] as [
+		const [calledUrl, calledInit] = fetchMock.mock.calls[0] as unknown as [
 			string,
 			RequestInit | undefined,
 		];
@@ -235,7 +235,7 @@ describe("Wave 4.20i: Web YouTube live search (/api/yt/search) & Character Card 
 			provider: "nextain",
 			model: "naia-pro",
 			installedWebApps: [],
-		} as AppConfig);
+		} as unknown as AppConfig);
 
 		const base = NAIA_WEB_BASE_URL.replace(/\/$/u, "");
 
