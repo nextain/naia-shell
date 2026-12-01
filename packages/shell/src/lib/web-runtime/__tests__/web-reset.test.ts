@@ -387,4 +387,28 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 		expect(deletedCaches).toContain("ax-api-cache");
 		expect(deletedCaches).not.toContain("unrelated-third-party-cache");
 	});
+
+	it("preserves onboardingComplete: false when concurrent read_naia_config calls race on post-reset boot", async () => {
+		const fs = createMemoryWebFs();
+		await resetWebAppData({ fs, skipReload: true });
+
+		// Simulate React StrictMode / parallel boot hooks calling read_naia_config concurrently
+		const [raw1, raw2] = (await Promise.all([
+			handleWebWorkspaceCommand("read_naia_config", { adkPath: "opfs://naia-adk" }, fs),
+			handleWebWorkspaceCommand("read_naia_config", { adkPath: "opfs://naia-adk" }, fs),
+		])) as [string, string];
+
+		const cfg1 = JSON.parse(raw1) as Record<string, unknown>;
+		const cfg2 = JSON.parse(raw2) as Record<string, unknown>;
+		expect(cfg1.onboardingComplete).toBe(false);
+		expect(cfg2.onboardingComplete).toBe(false);
+		expect(cfg2.installedWebApps).toEqual([]);
+
+		// Persisted file in OPFS must also have onboardingComplete: false (not overwritten by racing call)
+		const persisted = JSON.parse(
+			(await fs.readText("naia-adk/naia-settings/config.json")) ?? "{}",
+		) as Record<string, unknown>;
+		expect(persisted.onboardingComplete).toBe(false);
+		expect(persisted.installedWebApps).toEqual([]);
+	});
 });
