@@ -197,9 +197,9 @@ describe("Wave 4.20e: Chat jump fix & Web Codex new-thread history seeding", () 
 		appRegistry.register({
 			id: "ax-dashboard",
 			name: "AX Dashboard",
-			icon: () => null,
-			component: () => null,
-			source: "builtin",
+			icon: "📊",
+			center: () => null,
+			source: "code",
 			tools: AX_DASHBOARD_TOOLS.map((t) => ({
 				name: t.name,
 				description: t.description,
@@ -209,9 +209,9 @@ describe("Wave 4.20e: Chat jump fix & Web Codex new-thread history seeding", () 
 		appRegistry.register({
 			id: "workspace",
 			name: "Workspace",
-			icon: () => null,
-			component: () => null,
-			source: "builtin",
+			icon: "📁",
+			center: () => null,
+			source: "code",
 			tools: [
 				{
 					name: "skill_workspace_edit_open_file",
