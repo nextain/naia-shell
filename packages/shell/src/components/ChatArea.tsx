@@ -2985,9 +2985,15 @@ export function ChatArea({
 		isKioskAutoRetry = false,
 		fromQueue = false,
 	) {
-		const text = (overrideText ?? input).trim();
-		if (!text) return;
 		const fromInput = overrideText === undefined;
+		const rawInput = fromInput ? (inputRef.current?.value ?? input) : overrideText;
+		const text = rawInput.trim();
+		if (!text) return;
+		const clearInput = () => {
+			if (!fromInput) return;
+			setInput("");
+			if (inputRef.current) inputRef.current.value = "";
+		};
 		if (
 			isWebMode() &&
 			fromInput &&
@@ -3002,7 +3008,7 @@ export function ChatArea({
 				text,
 			});
 			if (res.handled || chatApprovalManager.getActivePending() !== null) {
-				if (fromInput) setInput("");
+				clearInput();
 				useChatStore.getState().addMessage({ role: "user", content: text });
 				if (res.approved) {
 					setApprovalNotice(
@@ -3042,7 +3048,7 @@ export function ChatArea({
 				installedAppTurnRef.current = true;
 				settleInstalledAppReply("", t("apps.requestBusy"));
 			}
-			if (fromInput) setInput("");
+			clearInput();
 			return;
 		}
 		if (sendingRef.current) {
@@ -3053,7 +3059,7 @@ export function ChatArea({
 				return;
 			}
 			useChatStore.getState().enqueueMessage(text);
-			if (fromInput) setInput("");
+			clearInput();
 			return;
 		}
 		if (useChatStore.getState().characterTransitionPending) {
@@ -3081,7 +3087,7 @@ export function ChatArea({
 		sendingRef.current = true;
 		sendingTextRef.current = text;
 		// 첫 await 전에 입력칸을 비워, 기다리는 동안 같은 글이 다시 보내지지 않게 한다.
-		if (fromInput) setInput("");
+		clearInput();
 		const restoreInput = () => {
 			if (fromInput) setInput((cur) => (cur.trim() ? cur : text));
 		};
@@ -7083,6 +7089,7 @@ export function ChatArea({
 								: t("chat.placeholder")
 						}
 						rows={3}
+						enterKeyHint="send"
 						// Allow typing during an active Live voice session too — a
 						// typed line is routed to the Live session (see sendChat above)
 						// and answered in voice, same as spoken input.
@@ -7100,6 +7107,8 @@ export function ChatArea({
 						<button
 							type="button"
 							data-usage-event="chat-area.handle-cancel-streaming-9.click"
+							onPointerDown={(e) => e.preventDefault()}
+							onMouseDown={(e) => e.preventDefault()}
 							onClick={handleCancelStreaming}
 							className="chat-send-btn chat-cancel-btn"
 							title="ESC"
@@ -7110,6 +7119,8 @@ export function ChatArea({
 						<button
 							type="button"
 							data-usage-event="chat-area.handle-send-10.click"
+							onPointerDown={(e) => e.preventDefault()}
+							onMouseDown={(e) => e.preventDefault()}
 							onClick={() => handleSend()}
 							disabled={
 								!input.trim() || webSendBlocked || characterTransitionPending

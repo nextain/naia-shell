@@ -2653,6 +2653,18 @@
 	display: none;
 }
 
+[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .chat-input-bar {
+	position: sticky;
+	bottom: 0;
+	z-index: 6;
+	flex-shrink: 0;
+	background: var(--chat-input-sticky-bg, rgba(8, 14, 28, 0.94));
+}
+
+[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .chat-app:has(.chat-input:focus) .nva-gesture-actions {
+	display: none;
+}
+
 @media (max-width: 600px) and (orientation: portrait) {
 	:root:not([data-layout-orientation="landscape"]) .web-welcome-guide-stage {
 		display: none;

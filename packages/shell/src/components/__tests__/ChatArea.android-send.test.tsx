@@ -11,10 +11,11 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sendChatMessage } from "../../lib/chat-service";
+import { isNewCore, sendChatMessage } from "../../lib/chat-service";
 import { setWebAdkStatus, resetWebAdkStatusForTests } from "../../lib/web-runtime/web-adk-status";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
-import { resetWebModelStatusForTests } from "../../lib/web-runtime/web-model-status";
+import { resetWebModelStatusForTests, setWebModelStatus } from "../../lib/web-runtime/web-model-status";
+import { WEB_LLM_FALLBACK_F32 } from "../../lib/web-runtime/webllm-model";
 import { useAppStore } from "../../stores/app";
 import { useAvatarStore } from "../../stores/avatar";
 import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
@@ -229,6 +230,19 @@ describe("Android Chrome mobile chat send hotfix", () => {
 	});
 
 	it("reads live DOM value (Korean IME composition) from inputRef on .chat-send-btn click and clears textarea", async () => {
+		vi.stubEnv("MODE", "web");
+		vi.mocked(isNewCore).mockReturnValue(true);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ provider: "webllm", model: WEB_LLM_FALLBACK_F32 }),
+		);
+		setWebAdkStatus({ phase: "ready" });
+		setWebModelStatus({
+			phase: "ready",
+			model: WEB_LLM_FALLBACK_F32,
+			progress: 1,
+		});
+
 		const { container } = render(<ChatArea />);
 		const textarea = container.querySelector<HTMLTextAreaElement>(
 			"textarea.chat-input",
@@ -250,6 +264,7 @@ describe("Android Chrome mobile chat send hotfix", () => {
 			message: "안녕하세요",
 		});
 		expect(textarea.value).toBe("");
+		localStorage.removeItem("naia-config");
 	});
 
 	it("pins .chat-input-bar with position: sticky and hides .nva-gesture-actions on focus in mobile portrait CSS", () => {

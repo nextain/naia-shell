@@ -333,11 +333,19 @@ export function AppMainContent(props: AppMainContentProps) {
 	useEffect(() => {
 		if (!window.visualViewport) return;
 		const viewport = window.visualViewport;
-		const update = () =>
+		const update = () => {
+			const zoom = mobileZoom();
 			document.documentElement.style.setProperty(
 				"--mobile-viewport-bottom",
-				`${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) / mobileZoom()}px`,
+				`${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) / zoom}px`,
 			);
+			if (viewport.height > 0) {
+				document.documentElement.style.setProperty(
+					"--naia-vh",
+					`${viewport.height / 100 / zoom}px`,
+				);
+			}
+		};
 		viewport.addEventListener("resize", update);
 		viewport.addEventListener("scroll", update);
 		update();
@@ -345,6 +353,7 @@ export function AppMainContent(props: AppMainContentProps) {
 			viewport.removeEventListener("resize", update);
 			viewport.removeEventListener("scroll", update);
 			document.documentElement.style.removeProperty("--mobile-viewport-bottom");
+			document.documentElement.style.removeProperty("--naia-vh");
 		};
 	}, []);
 	syncWebModeRootAttribute();
