@@ -122,6 +122,23 @@ function formatClock(timestamp: number): string {
 	}
 }
 
+function formatEventKindLabel(kind: string): string {
+	switch (kind) {
+		case "reasoning":
+			return "생각";
+		case "tool_call":
+			return "도구";
+		case "tool_result":
+			return "완료";
+		case "file_change":
+			return "파일";
+		case "command":
+			return "명령";
+		default:
+			return kind;
+	}
+}
+
 function formatSessionBadge(status: VivariSessionStatus): string {
 	switch (status) {
 		case "running":
@@ -310,11 +327,14 @@ export function WebVivariTerminalPanel({
 		}
 	}, [lines]);
 
+	const lastEventId =
+		selectedSession.events[selectedSession.events.length - 1]?.id ?? null;
+
 	useEffect(() => {
 		if (eventsRef.current) {
 			eventsRef.current.scrollTop = eventsRef.current.scrollHeight;
 		}
-	}, [selectedSession.id, selectedSession.events.length]);
+	}, [selectedSession.id, selectedSession.events.length, lastEventId, activeTab]);
 
 	useEffect(() => {
 		if (!effectiveGuest?.subscribePorts) {
@@ -882,14 +902,18 @@ export function WebVivariTerminalPanel({
 								</div>
 							) : (
 								selectedSession.events.map((evt) => (
-									<div key={evt.id} className="web-vivari-panel__event">
+									<div
+										key={evt.id}
+										className="web-vivari-panel__event"
+										data-event-kind={evt.kind}
+									>
 										<span className="web-vivari-panel__event-time">
 											{formatClock(evt.timestamp)}
 										</span>
 										<span
 											className={`web-vivari-panel__event-kind web-vivari-panel__event-kind--${evt.kind}`}
 										>
-											{evt.kind}
+											{formatEventKindLabel(evt.kind)}
 										</span>
 										<span className="web-vivari-panel__event-summary">
 											{evt.summary}

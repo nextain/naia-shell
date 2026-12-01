@@ -34,11 +34,27 @@ function alertDedupeKey(alert: AxReminderAlert): string {
 	return `${alert.item.id}:${alert.occurrenceKey}`;
 }
 
-function formatReminderBody(alert: AxReminderAlert): string {
-	if (alert.minutesUntilStart > 0) {
-		return `${alert.minutesUntilStart}분 후 시작 (${alert.occurrenceKey})`;
+export function formatReminderLocalTime(occurrenceKey: string): string {
+	const trimmed = occurrenceKey.trim();
+	if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+		return `${trimmed} 00:00`;
 	}
-	return `일정 시작 시간입니다 (${alert.occurrenceKey})`;
+	const d = new Date(trimmed);
+	if (Number.isNaN(d.getTime())) return occurrenceKey;
+	const yyyy = d.getFullYear();
+	const mm = String(d.getMonth() + 1).padStart(2, "0");
+	const dd = String(d.getDate()).padStart(2, "0");
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mi = String(d.getMinutes()).padStart(2, "0");
+	return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatReminderBody(alert: AxReminderAlert): string {
+	const localTime = formatReminderLocalTime(alert.occurrenceKey);
+	if (alert.minutesUntilStart > 0) {
+		return `${alert.minutesUntilStart}분 후 시작 (${localTime})`;
+	}
+	return `일정 시작 시간입니다 (${localTime})`;
 }
 
 function dispatchBrowserNotification(alert: AxReminderAlert): void {

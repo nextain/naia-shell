@@ -253,13 +253,101 @@ export function formatVivariScreenContext(
 	return lines.join("\n");
 }
 
+const WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+export function formatVivariCurrentTime(
+	timestampMs: number = Date.now(),
+): string {
+	const d = new Date(timestampMs);
+	const yyyy = d.getFullYear();
+	const mm = String(d.getMonth() + 1).padStart(2, "0");
+	const dd = String(d.getDate()).padStart(2, "0");
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mi = String(d.getMinutes()).padStart(2, "0");
+	const ss = String(d.getSeconds()).padStart(2, "0");
+	const offsetMin = -d.getTimezoneOffset();
+	const sign = offsetMin >= 0 ? "+" : "-";
+	const absMin = Math.abs(offsetMin);
+	const offH = String(Math.floor(absMin / 60)).padStart(2, "0");
+	const offM = String(absMin % 60).padStart(2, "0");
+	const weekday = WEEKDAYS_EN[d.getDay()] ?? "Sun";
+	let tzName = "";
+	try {
+		tzName = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+	} catch {
+		tzName = "";
+	}
+	const meta = tzName ? `${weekday}, ${tzName}` : weekday;
+	return `Current local time: ${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} (${sign}${offH}:${offM}) [${meta}]`;
+}
+
+function formatVivariClockHms(timestampMs: number): string {
+	const d = new Date(timestampMs);
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mi = String(d.getMinutes()).padStart(2, "0");
+	const ss = String(d.getSeconds()).padStart(2, "0");
+	return `${hh}:${mi}:${ss}`;
+}
+
+function formatVivariToolVerb(toolName: string): string {
+	const normalized = toolName.trim().toLowerCase();
+	switch (normalized) {
+		case "read":
+		case "read_file":
+		case "workspace_read_file":
+			return "읽기:";
+		case "write":
+		case "write_file":
+		case "workspace_write_file":
+			return "쓰기:";
+		case "list":
+		case "list_dir":
+		case "workspace_list_dirs":
+			return "목록:";
+		case "delete":
+		case "remove":
+		case "unlink":
+			return "삭제:";
+		case "exec":
+		case "shell":
+		case "command":
+			return "실행:";
+		default:
+			return toolName;
+	}
+}
+
+export function formatVivariToolStartLog(
+	toolName: string,
+	timestampMs: number = Date.now(),
+	detail?: string,
+): string {
+	const clock = formatVivariClockHms(timestampMs);
+	const label = formatVivariToolVerb(toolName);
+	const suffix = detail && detail.trim().length > 0 ? ` ${detail.trim()}` : "";
+	return `[${clock}] ▶ ${label}${suffix}`;
+}
+
+export function formatVivariToolEndLog(
+	toolName: string,
+	timestampMs: number = Date.now(),
+	durationMs = 0,
+	success = true,
+): string {
+	const clock = formatVivariClockHms(timestampMs);
+	const sec = (Math.max(0, durationMs) / 1000).toFixed(1);
+	return `[${clock}] ${success ? "✓" : "✕"} ${toolName} (${sec}s)`;
+}
+
 export function buildVivariCodexTurnInput(
 	userText: string,
 	screenContext?: VivariTurnScreenContext | null,
+	nowMs: number = Date.now(),
 ): string {
+	const timeBlock = `[Current Time]\n${formatVivariCurrentTime(nowMs)}`;
 	const contextBlock = formatVivariScreenContext(screenContext);
-	if (!contextBlock) return userText;
-	return `${contextBlock}\n\n[User Message]\n${userText}`;
+	const header = contextBlock ? `${timeBlock}\n\n${contextBlock}` : timeBlock;
+	return `${header}\n\n[User Message]\n${userText}`;
 }
 
 export interface VivariCodexEngineDeps {
@@ -422,6 +510,9 @@ interface ActiveTurn {
 	startedAt: number;
 	usedCodeExecutor: boolean;
 	gatewayRequestIds: Set<string>;
+	activeToolStarts: Map<string, { toolName: string; startedAt: number }>;
+	reasoningBuffer: string;
+	recordedItemEvents: Set<string>;
 	workspace: AbortController;
 	pendingWrite?: {
 		toolCallId: string;
@@ -695,6 +786,109 @@ export function createVivariCodexEngine(
 		);
 	}
 
+	function flushReasoningBuffer(turn: ActiveTurn, force: boolean): void {
+		const REASONING_CHUNK_LIMIT = 120;
+		while (turn.reasoningBuffer.includes("\n")) {
+			const nlIdx = turn.reasoningBuffer.indexOf("\n");
+			const line = turn.reasoningBuffer.slice(0, nlIdx).trim();
+			turn.reasoningBuffer = turn.reasoningBuffer.slice(nlIdx + 1);
+			if (line) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: `💭 ${line}`,
+					timestamp: now(),
+				});
+			}
+		}
+		if (!force && turn.reasoningBuffer.length >= REASONING_CHUNK_LIMIT) {
+			const chunk = turn.reasoningBuffer.trim();
+			turn.reasoningBuffer = "";
+			if (chunk) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: `💭 ${chunk}`,
+					timestamp: now(),
+				});
+			}
+			return;
+		}
+		if (force) {
+			const rest = turn.reasoningBuffer.trim();
+			turn.reasoningBuffer = "";
+			if (rest) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: `💭 ${rest}`,
+					timestamp: now(),
+				});
+			}
+		}
+	}
+
+	function extractItemDetailSummary(item: Record<string, unknown>): string | undefined {
+		const sources: Record<string, unknown>[] = [item];
+		for (const key of ["arguments", "input", "params", "args"] as const) {
+			const val = item[key];
+			if (val && typeof val === "object" && !Array.isArray(val)) {
+				sources.push(val as Record<string, unknown>);
+			} else if (typeof val === "string" && val.trim().startsWith("{")) {
+				try {
+					const parsed = JSON.parse(val);
+					if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+						sources.push(parsed as Record<string, unknown>);
+					}
+				} catch {
+					// ignore
+				}
+			}
+		}
+		for (const src of sources) {
+			for (const k of ["path", "filePath", "docPath", "outputPath", "targetPath"] as const) {
+				const v = src[k];
+				if (typeof v === "string" && v.trim()) return v.trim();
+			}
+		}
+		for (const src of sources) {
+			for (const k of ["title", "query", "command"] as const) {
+				const v = src[k];
+				if (typeof v === "string" && v.trim()) {
+					const norm = v.replace(/\s+/g, " ").trim();
+					return norm.length > 80 ? `${norm.slice(0, 79)}…` : norm;
+				}
+			}
+		}
+		return undefined;
+	}
+
+	function extractFileChangePaths(item: Record<string, unknown>): string[] {
+		const out: string[] = [];
+		const addPath = (p: unknown) => {
+			if (typeof p === "string" && p.trim() && !out.includes(p.trim())) {
+				out.push(p.trim());
+			}
+		};
+		if (Array.isArray(item.changes)) {
+			for (const entry of item.changes) {
+				if (typeof entry === "string") addPath(entry);
+				else if (entry && typeof entry === "object") {
+					addPath((entry as Record<string, unknown>).path);
+					addPath((entry as Record<string, unknown>).filePath);
+				}
+			}
+		}
+		if (Array.isArray(item.files)) {
+			for (const entry of item.files) {
+				if (typeof entry === "string") addPath(entry);
+				else if (entry && typeof entry === "object") {
+					addPath((entry as Record<string, unknown>).path);
+				}
+			}
+		}
+		addPath(item.path);
+		addPath(item.filePath);
+		return out;
+	}
+
 	function handleEvent(owner: CodexAppServerLike, event: CodexEvent): void {
 		if (owner === server && event.method === "guest/exited") {
 			teardown("vivari_codex_guest_exited", "Vivari Codex guest exited");
@@ -733,6 +927,193 @@ export function createVivariCodexEngine(
 				summary: "Workspace RPC accessed",
 				timestamp: now(),
 			});
+			return;
+		}
+		if (event.method === "guest/toolStart") {
+			const toolCallId =
+				typeof params.toolCallId === "string" && params.toolCallId.trim()
+					? params.toolCallId.trim()
+					: `tool-${now()}`;
+			const toolName =
+				typeof params.toolName === "string" && params.toolName.trim()
+					? params.toolName.trim()
+					: "tool";
+			const args =
+				params.args &&
+				typeof params.args === "object" &&
+				!Array.isArray(params.args)
+					? (params.args as Record<string, unknown>)
+					: {};
+			const detail =
+				typeof params.detail === "string"
+					? params.detail
+					: typeof args.path === "string"
+						? args.path
+						: undefined;
+			const startedAt = now();
+			turn.activeToolStarts.set(toolCallId, { toolName, startedAt });
+			recordVivariSessionEvent({
+				kind: "tool_call",
+				summary: formatVivariToolStartLog(toolName, startedAt, detail),
+				...(detail ? { detail } : {}),
+				timestamp: startedAt,
+			});
+			emitChunk({
+				type: "tool_use",
+				requestId: turn.requestId,
+				toolCallId,
+				toolName,
+				args,
+			});
+			return;
+		}
+		if (event.method === "guest/toolEnd") {
+			const toolCallId =
+				typeof params.toolCallId === "string" && params.toolCallId.trim()
+					? params.toolCallId.trim()
+					: "";
+			const prev = toolCallId ? turn.activeToolStarts.get(toolCallId) : undefined;
+			if (toolCallId) turn.activeToolStarts.delete(toolCallId);
+			const toolName =
+				typeof params.toolName === "string" && params.toolName.trim()
+					? params.toolName.trim()
+					: prev?.toolName ?? "tool";
+			const success = params.success !== false;
+			const finishedAt = now();
+			const durationMs =
+				prev !== undefined ? Math.max(0, finishedAt - prev.startedAt) : 0;
+			recordVivariSessionEvent({
+				kind: "tool_result",
+				summary: formatVivariToolEndLog(toolName, finishedAt, durationMs, success),
+				timestamp: finishedAt,
+			});
+			if (toolCallId) {
+				emitChunk({
+					type: "tool_result",
+					requestId: turn.requestId,
+					toolCallId,
+					success,
+					output: typeof params.output === "string" ? params.output : "",
+				});
+			}
+			return;
+		}
+		if (
+			event.method === "item/reasoning/summaryTextDelta" ||
+			event.method === "item/reasoning/textDelta"
+		) {
+			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
+			const delta =
+				typeof params.delta === "string"
+					? params.delta
+					: typeof params.text === "string"
+						? params.text
+						: "";
+			if (delta) {
+				turn.reasoningBuffer += delta;
+				flushReasoningBuffer(turn, false);
+			}
+			return;
+		}
+		if (event.method === "item/started" || event.method === "item/completed") {
+			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
+			const rawItem =
+				params.item && typeof params.item === "object" && !Array.isArray(params.item)
+					? (params.item as Record<string, unknown>)
+					: params;
+			const rawType = typeof rawItem.type === "string" ? rawItem.type : "";
+			const itemId = typeof rawItem.id === "string" ? rawItem.id : "";
+			const isCompleted = event.method === "item/completed";
+
+			if (rawType === "reasoning") {
+				if (isCompleted) {
+					const hadBuffer = turn.reasoningBuffer.trim().length > 0;
+					flushReasoningBuffer(turn, true);
+					if (!hadBuffer) {
+						const summaryVal = rawItem.summary;
+						let fallbackText = "";
+						if (typeof rawItem.text === "string" && rawItem.text.trim()) {
+							fallbackText = rawItem.text.trim();
+						} else if (Array.isArray(summaryVal)) {
+							fallbackText = summaryVal
+								.map((s) =>
+									typeof s === "string"
+										? s
+										: s && typeof s === "object" && typeof (s as { text?: unknown }).text === "string"
+											? (s as { text: string }).text
+											: "",
+								)
+								.filter(Boolean)
+								.join(" ")
+								.trim();
+						}
+						if (fallbackText) {
+							recordVivariSessionEvent({
+								kind: "reasoning",
+								summary: `💭 ${fallbackText}`,
+								timestamp: now(),
+							});
+						}
+					}
+				}
+				return;
+			}
+			if (rawType === "commandExecution" || rawType === "command_execution") {
+				const dedupeKey = itemId ? `command:${itemId}` : "";
+				if (dedupeKey && turn.recordedItemEvents.has(dedupeKey)) return;
+				const cmdRaw = rawItem.command;
+				const cmdStr =
+					typeof cmdRaw === "string"
+						? cmdRaw.trim()
+						: Array.isArray(cmdRaw)
+							? cmdRaw.map((part) => String(part)).join(" ").trim()
+							: "";
+				if (cmdStr) {
+					if (dedupeKey) turn.recordedItemEvents.add(dedupeKey);
+					recordVivariSessionEvent({
+						kind: "command",
+						summary: `$ ${cmdStr}`,
+						detail: cmdStr,
+						timestamp: now(),
+					});
+				}
+				return;
+			}
+			if (rawType === "fileChange" || rawType === "file_change") {
+				const dedupeKey = itemId ? `file_change:${itemId}` : "";
+				if (dedupeKey && turn.recordedItemEvents.has(dedupeKey)) return;
+				const paths = extractFileChangePaths(rawItem);
+				if (paths.length > 0 || isCompleted) {
+					if (dedupeKey) turn.recordedItemEvents.add(dedupeKey);
+					const list = paths.join(", ");
+					recordVivariSessionEvent({
+						kind: "file_change",
+						summary: list ? `✏️ 파일 변경: ${list}` : "✏️ 파일 변경",
+						...(list ? { detail: list } : {}),
+						timestamp: now(),
+					});
+				}
+				return;
+			}
+			if (rawType === "mcpToolCall" || rawType === "mcp_tool_call") {
+				const dedupeKey = itemId ? `mcp:${itemId}` : "";
+				if (dedupeKey && turn.recordedItemEvents.has(dedupeKey)) return;
+				const toolName =
+					typeof rawItem.tool === "string" && rawItem.tool.trim()
+						? rawItem.tool.trim()
+						: typeof rawItem.name === "string" && rawItem.name.trim()
+							? rawItem.name.trim()
+							: "mcp_tool";
+				const detail = extractItemDetailSummary(rawItem);
+				if (dedupeKey) turn.recordedItemEvents.add(dedupeKey);
+				recordVivariSessionEvent({
+					kind: "tool_call",
+					summary: formatVivariToolStartLog(toolName, now(), detail),
+					...(detail ? { detail } : {}),
+					timestamp: now(),
+				});
+				return;
+			}
 			return;
 		}
 		if (event.method === "item/agentMessage/delta") {
@@ -784,6 +1165,7 @@ export function createVivariCodexEngine(
 				| { id?: string; status?: string; error?: { message?: string } }
 				| undefined;
 			if (turn.turnId && result?.id && result.id !== turn.turnId) return;
+			flushReasoningBuffer(turn, true);
 			const outcome: VivariCodexTurnOutcome =
 				result?.status === "failed"
 					? "failed"
@@ -1210,6 +1592,9 @@ export function createVivariCodexEngine(
 			startedAt,
 			usedCodeExecutor: false,
 			gatewayRequestIds: new Set(),
+			activeToolStarts: new Map(),
+			reasoningBuffer: "",
+			recordedItemEvents: new Set(),
 			workspace: new AbortController(),
 		};
 		active = turn;
@@ -1244,10 +1629,14 @@ export function createVivariCodexEngine(
 				seenTypes.add(entry.type);
 			}
 		}
-		const turnInput = buildVivariCodexTurnInput(text, {
-			activeApp: liveScreenContext?.activeApp ?? null,
-			appContexts: mergedContexts,
-		});
+		const turnInput = buildVivariCodexTurnInput(
+			text,
+			{
+				activeApp: liveScreenContext?.activeApp ?? null,
+				appContexts: mergedContexts,
+			},
+			startedAt,
+		);
 		void runTurn(turn, target, turnInput, model);
 	}
 

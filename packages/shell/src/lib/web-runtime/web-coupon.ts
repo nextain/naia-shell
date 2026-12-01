@@ -89,6 +89,12 @@ function extractGrantedCredits(payload: unknown): number | undefined {
 			if (typeof val === "number" && Number.isFinite(val)) {
 				return val;
 			}
+			if (typeof val === "string" && val.trim() !== "") {
+				const parsed = Number(val);
+				if (Number.isFinite(parsed)) {
+					return parsed;
+				}
+			}
 		}
 		return undefined;
 	};
@@ -182,7 +188,12 @@ export async function redeemWebCoupon(
 			...(message ? { message } : {}),
 		};
 	}
-	if (res.status === 400 || res.status === 404) {
+	if (
+		res.status === 400 ||
+		res.status === 404 ||
+		res.status === 410 ||
+		res.status === 422
+	) {
 		return {
 			ok: false,
 			status: res.status,

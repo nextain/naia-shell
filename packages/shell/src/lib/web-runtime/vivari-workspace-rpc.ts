@@ -3,10 +3,13 @@ import { useAppStore } from "../../stores/app";
 import { getBridgeForApp } from "../active-bridge";
 import {
 	type AppDescriptor,
+	DEFAULT_APP_BRIDGE_WAIT_MS,
 	DEFAULT_APP_TOOL_TIMEOUT_MS,
 	type NaiaTool,
 	appRegistry,
+	getActiveAppBridge,
 	validateAppToolParameters,
+	waitForActiveAppBridge,
 } from "../app-registry";
 import { SKILL_YOUTUBE_BGM, executeBgmSkill } from "../bgm-skill";
 import { LAB_GATEWAY_URL } from "../config";
@@ -91,6 +94,7 @@ interface WorkspaceDeps {
 		args: Record<string, unknown>,
 	) => Promise<string>;
 	appToolTimeoutMs?: number;
+	bridgeWaitTimeoutMs?: number;
 	getActiveApp?: () => string | null;
 	setActiveApp?: (appId: string | null) => void;
 }
@@ -252,6 +256,12 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 		deps.appToolTimeoutMs > 0
 			? deps.appToolTimeoutMs
 			: DEFAULT_APP_TOOL_TIMEOUT_MS;
+	const bridgeWaitTimeoutMs =
+		typeof deps.bridgeWaitTimeoutMs === "number" &&
+		Number.isFinite(deps.bridgeWaitTimeoutMs) &&
+		deps.bridgeWaitTimeoutMs > 0
+			? deps.bridgeWaitTimeoutMs
+			: Math.min(DEFAULT_APP_BRIDGE_WAIT_MS, appToolTimeoutMs);
 	const dispatchAppTool =
 		deps.dispatchAppTool ??
 		(async (
@@ -259,10 +269,21 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 			tool: NaiaTool,
 			args: Record<string, unknown>,
 		): Promise<string> => {
-			if (getActiveApp() !== app.id) {
+			let bridge = getActiveAppBridge(app.id, tool.name);
+			if (!bridge) {
+				if (getActiveApp() !== app.id) {
+					setActiveApp(app.id);
+				}
+				bridge =
+					(await waitForActiveAppBridge(
+						app.id,
+						bridgeWaitTimeoutMs,
+						tool.name,
+					)) ?? getBridgeForApp(app.id);
+			} else if (getActiveApp() !== app.id) {
 				setActiveApp(app.id);
 			}
-			return getBridgeForApp(app.id).callTool(tool.name, args, {
+			return bridge.callTool(tool.name, args, {
 				timeoutMs: appToolTimeoutMs,
 			});
 		});

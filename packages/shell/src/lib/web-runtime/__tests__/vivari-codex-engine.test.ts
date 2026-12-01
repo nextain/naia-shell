@@ -137,7 +137,12 @@ describe("vivari codex engine adapter", () => {
 		]);
 		expect(ctx.app.requests[1]?.params).toMatchObject({
 			threadId: "th1",
-			input: [{ type: "text", text: "what is 1+1" }],
+			input: [
+				{
+					type: "text",
+					text: expect.stringContaining("what is 1+1"),
+				},
+			],
 		});
 		ctx.app.emit({
 			method: "item/agentMessage/delta",

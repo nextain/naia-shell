@@ -2285,6 +2285,26 @@
 	background: rgba(245, 158, 11, 0.2);
 	color: #fcd34d;
 }
+.web-vivari-panel__event-kind--reasoning {
+	background: rgba(168, 85, 247, 0.2);
+	color: #d8b4fe;
+}
+.web-vivari-panel__event-kind--tool_call {
+	background: rgba(56, 189, 248, 0.2);
+	color: #7dd3fc;
+}
+.web-vivari-panel__event-kind--tool_result {
+	background: rgba(34, 197, 94, 0.2);
+	color: #86efac;
+}
+.web-vivari-panel__event-kind--file_change {
+	background: rgba(251, 146, 60, 0.2);
+	color: #fdba74;
+}
+.web-vivari-panel__event-kind--command {
+	background: rgba(148, 163, 184, 0.24);
+	color: #e2e8f0;
+}
 .web-vivari-panel__event-summary {
 	color: #e2e8f0;
 	word-break: break-word;

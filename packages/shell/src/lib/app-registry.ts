@@ -56,6 +56,111 @@ export type ToolHandler = (
 
 export const MAX_APP_TOOL_ARGS_BYTES = 64 * 1024;
 export const DEFAULT_APP_TOOL_TIMEOUT_MS = 20_000;
+export const DEFAULT_APP_BRIDGE_WAIT_MS = 6_000;
+
+interface BridgeReadyWaiter {
+	toolName?: string;
+	resolve: (bridge: ActiveAppBridge | null) => void;
+}
+
+const activeAppBridges = new Map<string, ActiveAppBridge>();
+const activeAppBridgeWaiters = new Map<string, Set<BridgeReadyWaiter>>();
+
+/** Extract `<appId>` from a v2 installed app tool name `app_<appId>_<action>`. */
+export function extractAppIdFromToolName(toolName: string): string | null {
+	const match = /^app_([a-z0-9-]+)_/i.exec(toolName.trim());
+	return match?.[1] ?? null;
+}
+
+function notifyActiveAppBridgeWaiters(
+	appId: string,
+	bridge: ActiveAppBridge,
+	toolName?: string,
+): void {
+	const waiters = activeAppBridgeWaiters.get(appId);
+	if (!waiters || waiters.size === 0) return;
+	for (const waiter of [...waiters]) {
+		const matches =
+			!waiter.toolName ||
+			waiter.toolName === toolName ||
+			bridge.hasToolHandler(waiter.toolName);
+		if (!matches) continue;
+		waiters.delete(waiter);
+		waiter.resolve(bridge);
+	}
+	if (waiters.size === 0) {
+		activeAppBridgeWaiters.delete(appId);
+	}
+}
+
+/** Register a live ActiveAppBridge for an app and wake any pending waiters. */
+export function registerActiveAppBridge(
+	appId: string,
+	bridge: ActiveAppBridge,
+	toolName?: string,
+): void {
+	activeAppBridges.set(appId, bridge);
+	notifyActiveAppBridgeWaiters(appId, bridge, toolName);
+}
+
+/** Return the registered ActiveAppBridge for `appId` if its handler is ready. */
+export function getActiveAppBridge(
+	appId: string,
+	toolName?: string,
+): ActiveAppBridge | undefined {
+	const bridge = activeAppBridges.get(appId);
+	if (!bridge) return undefined;
+	if (toolName) {
+		return bridge.hasToolHandler(toolName) ? bridge : undefined;
+	}
+	return bridge.hasAnyToolHandler() ? bridge : undefined;
+}
+
+/**
+ * Wait up to `timeoutMs` (default 6,000ms) for `appId`'s ActiveAppBridge to
+ * register its tool handler after auto-opening the app tab.
+ * Returns immediately with zero delay if the bridge is already registered.
+ */
+export function waitForActiveAppBridge(
+	appId: string,
+	timeoutMs = DEFAULT_APP_BRIDGE_WAIT_MS,
+	toolName?: string,
+): Promise<ActiveAppBridge | null> {
+	const existing = getActiveAppBridge(appId, toolName);
+	if (existing) return Promise.resolve(existing);
+	const clampedMs =
+		typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+			? timeoutMs
+			: DEFAULT_APP_BRIDGE_WAIT_MS;
+	return new Promise<ActiveAppBridge | null>((resolve) => {
+		let settled = false;
+		const waiter: BridgeReadyWaiter = {
+			toolName,
+			resolve: (bridge) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(bridge);
+			},
+		};
+		let set = activeAppBridgeWaiters.get(appId);
+		if (!set) {
+			set = new Set<BridgeReadyWaiter>();
+			activeAppBridgeWaiters.set(appId, set);
+		}
+		set.add(waiter);
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			const current = activeAppBridgeWaiters.get(appId);
+			current?.delete(waiter);
+			if (current && current.size === 0) {
+				activeAppBridgeWaiters.delete(appId);
+			}
+			resolve(getActiveAppBridge(appId, toolName) ?? null);
+		}, clampedMs);
+	});
+}
 
 /** Validate model arguments before any app bridge can receive them. */
 export function validateAppToolArgs(args: unknown): string | null {
@@ -243,10 +348,27 @@ export class ActiveAppBridge implements NaiaContextBridge {
 		});
 	}
 
+	hasToolHandler(toolName: string): boolean {
+		return this.handlers.has(toolName);
+	}
+
+	hasAnyToolHandler(): boolean {
+		return this.handlers.size > 0;
+	}
+
 	onToolCall(toolName: string, handler: ToolHandler): () => void {
 		this.handlers.set(toolName, handler);
+		registerActiveAppBridge(this.appId, this, toolName);
 		return () => {
-			this.handlers.delete(toolName);
+			if (this.handlers.get(toolName) === handler) {
+				this.handlers.delete(toolName);
+			}
+			if (
+				this.handlers.size === 0 &&
+				activeAppBridges.get(this.appId) === this
+			) {
+				activeAppBridges.delete(this.appId);
+			}
 		};
 	}
 

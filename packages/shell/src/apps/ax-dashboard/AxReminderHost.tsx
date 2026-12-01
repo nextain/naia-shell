@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
 	type AxReminderWatcherHandle,
+	formatReminderLocalTime,
 	startAxReminderWatcher,
 } from "./ax-reminder-runner";
 import {
@@ -12,6 +13,15 @@ function alertKey(alert: AxReminderAlert): string {
 	return `${alert.item.id}:${alert.occurrenceKey}`;
 }
 
+function readNotificationPermission(): NotificationPermission | "unsupported" {
+	if (typeof Notification === "undefined") return "unsupported";
+	try {
+		return Notification.permission;
+	} catch {
+		return "unsupported";
+	}
+}
+
 /**
  * Shell-level AX schedule reminder watcher & floating banner.
  * Mounted outside app keep-alive slots so due schedules alert the user
@@ -19,6 +29,9 @@ function alertKey(alert: AxReminderAlert): string {
  */
 export function AxReminderHost() {
 	const [dueReminders, setDueReminders] = useState<AxReminderAlert[]>([]);
+	const [notifPermission, setNotifPermission] = useState<
+		NotificationPermission | "unsupported"
+	>(() => readNotificationPermission());
 	const watcherRef = useRef<AxReminderWatcherHandle | null>(null);
 	const mountedRef = useRef(true);
 
@@ -77,6 +90,20 @@ export function AxReminderHost() {
 			});
 	};
 
+	const requestBrowserPermission = async () => {
+		if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") {
+			return;
+		}
+		try {
+			const next = await Notification.requestPermission();
+			if (mountedRef.current) {
+				setNotifPermission(next);
+			}
+		} catch {
+			// Ignore browser permission request failures
+		}
+	};
+
 	if (dueReminders.length === 0) return null;
 
 	return (
@@ -113,21 +140,38 @@ export function AxReminderHost() {
 					}}
 				>
 					<span style={{ fontSize: 13, fontWeight: 600 }}>
-						일정 알림: {alert.item.title} ({alert.occurrenceKey})
+						일정 알림: {alert.item.title} ({formatReminderLocalTime(alert.occurrenceKey)})
 					</span>
-					<button
-						type="button"
-						data-testid={`ax-reminder-ack-${alert.item.id}`}
-						onClick={() => dismissReminder(alert)}
-						style={{
-							padding: "3px 10px",
-							borderRadius: 6,
-							fontSize: 12,
-							cursor: "pointer",
-						}}
-					>
-						확인
-					</button>
+					<div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+						{notifPermission === "default" && (
+							<button
+								type="button"
+								data-testid="ax-reminder-enable-browser-notif"
+								onClick={() => void requestBrowserPermission()}
+								style={{
+									padding: "3px 8px",
+									borderRadius: 6,
+									fontSize: 11,
+									cursor: "pointer",
+								}}
+							>
+								브라우저 알림 허용
+							</button>
+						)}
+						<button
+							type="button"
+							data-testid={`ax-reminder-ack-${alert.item.id}`}
+							onClick={() => dismissReminder(alert)}
+							style={{
+								padding: "3px 10px",
+								borderRadius: 6,
+								fontSize: 12,
+								cursor: "pointer",
+							}}
+						>
+							확인
+						</button>
+					</div>
 				</div>
 			))}
 		</div>
