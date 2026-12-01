@@ -559,7 +559,7 @@ describe("App startup background video restoration (r8)", () => {
 		let firstBlobPending = false;
 		let resolveFirstBlob: (url: string) => void = () => {};
 		mockToLocalBlobUrl.mockImplementation((p: string) => {
-			if (p.endsWith("naia-dawn-city-uhd.webp")) {
+			if (p.endsWith("naia-autumn-office.webp")) {
 				firstBlobPending = true;
 				return new Promise<string>((resolve) => {
 					resolveFirstBlob = resolve;
@@ -572,7 +572,7 @@ describe("App startup background video restoration (r8)", () => {
 			"naia-config",
 			JSON.stringify({
 				onboardingComplete: true,
-				backgroundVideo: "naia-dawn-city-uhd.webp",
+				backgroundVideo: "naia-autumn-office.webp",
 			}),
 		);
 		const firstCall = restoreStartupBackground({
@@ -596,7 +596,7 @@ describe("App startup background video restoration (r8)", () => {
 		});
 
 		await secondCall;
-		resolveFirstBlob("/backgrounds/naia-dawn-city-uhd.webp");
+		resolveFirstBlob("/backgrounds/naia-autumn-office.webp");
 		await firstCall;
 
 		expect(useAvatarStore.getState().backgroundMediaType).toBe("video");
