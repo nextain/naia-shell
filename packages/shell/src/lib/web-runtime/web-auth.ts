@@ -35,6 +35,7 @@ export const WEB_REMOTE_KEY_STORAGE_KEY = "naia-remote-key";
 export const WEB_REMOTE_USER_ID_STORAGE_KEY = "naia-remote-user-id";
 export const DEFAULT_WEB_LOGIN_BASE_URL = "https://naia.land";
 export const PORTAL_WEB_KEY_ENDPOINT = "/api/gateway/web-key";
+export const PORTAL_AUTH_SESSION_ENDPOINT = "/api/auth/session";
 const KEEP_LOCAL_MODEL_STATE_PREFIX = "keep-local-model:";
 
 export type PortalSessionSyncStatus =
@@ -49,9 +50,20 @@ export interface PortalSessionSyncResult {
 	status: PortalSessionSyncStatus;
 }
 
+export type PortalSessionReconcileStatus =
+	| "valid"
+	| "logged_out"
+	| "switched"
+	| "skipped"
+	| "error";
+
 let portalSyncAttempted = false;
 let lastPortalSyncResult: PortalSessionSyncResult | null = null;
 let inFlightPortalSync: Promise<PortalSessionSyncResult> | null = null;
+let portalReconcileAttempted = false;
+let lastPortalReconcileResult: PortalSessionReconcileStatus | null = null;
+let inFlightPortalReconcile: Promise<PortalSessionReconcileStatus> | null =
+	null;
 let recover401Attempted = false;
 let inFlightRecover401: Promise<boolean> | null = null;
 
@@ -60,6 +72,9 @@ export function resetPortalSyncGuardForTests(): void {
 	portalSyncAttempted = false;
 	lastPortalSyncResult = null;
 	inFlightPortalSync = null;
+	portalReconcileAttempted = false;
+	lastPortalReconcileResult = null;
+	inFlightPortalReconcile = null;
 	recover401Attempted = false;
 	inFlightRecover401 = null;
 }
@@ -879,4 +894,105 @@ export async function recoverWebAuthOn401(opts?: {
 		inFlightRecover401 = null;
 	});
 	return inFlightRecover401;
+}
+
+/**
+ * 이미 로그인된 `/app` 세션과 동일 출처 포털 세션(`GET /api/auth/session`)을 대조한다.
+ * - 키오스크 시연 모드이거나 미인증 상태면 `"skipped"`를 반환하고 키를 건드리지 않는다.
+ * - 네트워크 오류, `404`/`429`/`5xx`, 비-JSON(HTML fallback 등) 응답 시 절대 로그아웃하지 않고 `"error"`를 반환한다.
+ * - `401` 또는 `200` + `null`/`{}`(`user` 없음)으로 포털 로그아웃이 확인되면 `logoutWebSession()` + `clearCachedLabCredits()` 후 `"logged_out"`을 반환한다.
+ * - 포털 세션 사용자가 현재 사용자와 다르면 `syncWebAuthFromPortalSession({ force: true })`로 전환하고 `"switched"`를 반환한다.
+ */
+export async function reconcileWebAuthWithPortalSession(opts?: {
+	fetchImpl?: typeof fetch;
+	force?: boolean;
+}): Promise<PortalSessionReconcileStatus> {
+	if (isKioskDemo() || !isWebAuthenticated()) {
+		return "skipped";
+	}
+	if (inFlightPortalReconcile) {
+		return inFlightPortalReconcile;
+	}
+	if (opts?.force !== true && portalReconcileAttempted) {
+		return lastPortalReconcileResult ?? "valid";
+	}
+
+	portalReconcileAttempted = true;
+	const run = (async (): Promise<PortalSessionReconcileStatus> => {
+		const fetchFn =
+			opts?.fetchImpl ?? (typeof fetch === "function" ? fetch : null);
+		if (!fetchFn) {
+			return "error";
+		}
+		let response: Response;
+		try {
+			response = await fetchFn(PORTAL_AUTH_SESSION_ENDPOINT, {
+				method: "GET",
+				credentials: "same-origin",
+				cache: "no-store",
+			});
+		} catch {
+			return "error";
+		}
+
+		if (response.status === 401) {
+			logoutWebSession();
+			clearCachedLabCredits();
+			return "logged_out";
+		}
+		if (!response.ok) {
+			return "error";
+		}
+
+		let parsed: unknown;
+		try {
+			parsed = await response.json();
+		} catch {
+			return "error";
+		}
+
+		if (
+			parsed !== null &&
+			(typeof parsed !== "object" || Array.isArray(parsed))
+		) {
+			return "error";
+		}
+
+		const sessionUser =
+			parsed && typeof parsed === "object"
+				? (parsed as { user?: unknown }).user
+				: null;
+		const hasUser = Boolean(
+			sessionUser &&
+				typeof sessionUser === "object" &&
+				!Array.isArray(sessionUser),
+		);
+		if (!hasUser) {
+			logoutWebSession();
+			clearCachedLabCredits();
+			return "logged_out";
+		}
+
+		const portalUserId =
+			typeof (sessionUser as { id?: unknown }).id === "string"
+				? (sessionUser as { id: string }).id.trim()
+				: "";
+		const currentUserId = getWebAuthenticatedUserId();
+		if (portalUserId && currentUserId && portalUserId !== currentUserId) {
+			const synced = await syncWebAuthFromPortalSession({
+				fetchImpl: opts?.fetchImpl,
+				force: true,
+			});
+			return synced.ok && synced.status === "synced" ? "switched" : "error";
+		}
+
+		return "valid";
+	})();
+
+	inFlightPortalReconcile = run.finally(() => {
+		inFlightPortalReconcile = null;
+	});
+	const result = await inFlightPortalReconcile;
+	lastPortalReconcileResult = result;
+	return result;
 }

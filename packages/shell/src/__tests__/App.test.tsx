@@ -751,4 +751,74 @@ describe("App startup background video restoration (r8)", () => {
 		expect(first).toBe("blob:boot-1");
 		expect(second).toBe("blob:boot-2");
 	});
+
+	it("reconciles portal logout on mount and on throttled visibilitychange in web mode", async () => {
+		setWebAssetsModeForTests(true);
+		const webAuth = await import("../lib/web-runtime/web-auth");
+		webAuth.resetPortalSyncGuardForTests();
+		localStorage.clear();
+		localStorage.setItem(
+			webAuth.WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-stale-portal-key-1234",
+		);
+		localStorage.setItem(webAuth.WEB_REMOTE_USER_ID_STORAGE_KEY, "u-1");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				onboardingComplete: true,
+				naiaKey: "gw-stale-portal-key-1234",
+				naiaUserId: "u-1",
+			}),
+		);
+
+		let sessionCalls = 0;
+		const origFetch = globalThis.fetch;
+		const fetchSpy = vi.fn<typeof fetch>(async (input) => {
+			const url = typeof input === "string" ? input : input.toString();
+			if (url === "/api/auth/session") {
+				sessionCalls += 1;
+				if (sessionCalls === 1) {
+					return new Response(JSON.stringify({ user: { id: "u-1" } }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+				}
+				return new Response("null", {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		});
+		globalThis.fetch = fetchSpy;
+		const configChanged = vi.fn();
+		window.addEventListener("naia-config-changed", configChanged);
+		try {
+			render(<App />);
+			await waitFor(() => {
+				expect(sessionCalls).toBe(1);
+			});
+			expect(webAuth.isWebAuthenticated()).toBe(true);
+
+			// Simulate returning to the /app tab after portal logout in another tab
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				get: () => "visible",
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await waitFor(() => {
+				expect(webAuth.isWebAuthenticated()).toBe(false);
+			});
+			expect(
+				localStorage.getItem(webAuth.WEB_REMOTE_KEY_STORAGE_KEY),
+			).toBeNull();
+			expect(configChanged).toHaveBeenCalled();
+		} finally {
+			window.removeEventListener("naia-config-changed", configChanged);
+			globalThis.fetch = origFetch;
+			webAuth.resetPortalSyncGuardForTests();
+			setWebAssetsModeForTests(null);
+			localStorage.clear();
+		}
+	});
 });

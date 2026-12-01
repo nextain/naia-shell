@@ -66,6 +66,7 @@ import {
 	consumeWebAuthCallbackFromLocation,
 	isWebAuthenticated,
 	isWebLoginRequired,
+	reconcileWebAuthWithPortalSession,
 	syncWebAuthFromPortalSession,
 } from "./lib/web-runtime/web-auth";
 import {
@@ -421,7 +422,35 @@ export function App() {
 			setWebAuthenticated(isWebAuthenticated());
 			void checkSlug();
 		};
+		const applyPortalReconcileResult = (
+			reconciled: Awaited<ReturnType<typeof reconcileWebAuthWithPortalSession>>,
+		) => {
+			if (!alive) return;
+			if (reconciled === "logged_out") {
+				setWebAuthenticated(false);
+				window.dispatchEvent(new CustomEvent("naia-config-changed"));
+			} else if (reconciled === "switched") {
+				setWebAuthError(null);
+				setWebAuthenticated(true);
+				window.dispatchEvent(new CustomEvent("naia-config-changed"));
+			}
+		};
+		const VISIBILITY_RECONCILE_THROTTLE_MS = 5_000;
+		let lastVisibilityReconcileAt = 0;
+		const onVisibilityChange = () => {
+			if (document.visibilityState !== "visible") return;
+			if (!isWebAuthenticated() || isKioskDemo()) return;
+			const now = Date.now();
+			if (now - lastVisibilityReconcileAt < VISIBILITY_RECONCILE_THROTTLE_MS) {
+				return;
+			}
+			lastVisibilityReconcileAt = now;
+			void reconcileWebAuthWithPortalSession({ force: true }).then(
+				applyPortalReconcileResult,
+			);
+		};
 		window.addEventListener("naia-web-auth-changed", syncAuth);
+		document.addEventListener("visibilitychange", onVisibilityChange);
 		void consumeWebAuthCallbackFromLocation()
 			.then(async (res) => {
 				if (!alive) return;
@@ -465,6 +494,9 @@ export function App() {
 						}
 						window.dispatchEvent(new CustomEvent("naia-config-changed"));
 					}
+				} else if (!isKioskDemo()) {
+					const reconciled = await reconcileWebAuthWithPortalSession();
+					applyPortalReconcileResult(reconciled);
 				}
 			})
 			.finally(() => {
@@ -473,6 +505,7 @@ export function App() {
 		return () => {
 			alive = false;
 			window.removeEventListener("naia-web-auth-changed", syncAuth);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
 		};
 	}, []);
 	// Start the E2E native bind after commit. Starting it during render lets
