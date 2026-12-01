@@ -19,4 +19,10 @@ describe("SettingsTab web polish guards (Items 1 & 2)", () => {
 		const preceding = src.slice(Math.max(0, idx - 320), idx);
 		expect(preceding).toContain('gridColumn: "1 / -1"');
 	});
+
+	it("renders web coupon input and submit button in SettingsTab profile/credits area", () => {
+		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
+		expect(src).toContain('data-testid="web-coupon-input"');
+		expect(src).toContain('data-testid="web-coupon-submit"');
+	});
 });
