@@ -132,12 +132,13 @@ describe("assetProtocol.scope hardening (#258)", () => {
 		expect(allow).toContain("$RESOURCE/**");
 	});
 
-	it("allow list includes $HOME/** (so user-chosen ADK paths under HOME work)", () => {
+	it("allow list excludes overly broad $HOME/** and scopes to $HOME/.naia/apps/** [H6]", () => {
 		const cfg = loadConfig();
 		const allow =
 			(
 				cfg.app?.security?.assetProtocol?.scope as { allow?: string[] }
 			).allow ?? [];
-		expect(allow).toContain("$HOME/**");
+		expect(allow).not.toContain("$HOME/**");
+		expect(allow).toContain("$HOME/.naia/apps/**");
 	});
 });

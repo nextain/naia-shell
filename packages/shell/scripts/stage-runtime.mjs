@@ -257,6 +257,52 @@ export function extractArchive(
  * `build` 키 부재 = check-build-contract 스캔 비대상의 성립 조건 — 절대 추가 금지.
  * darwin icon 은 최종 배열 전체(머지가 배열을 통째 대체하므로 부분 델타 불가).
  */
+const VALID_STORE_TARGETS = new Set(["msix", "steam", "mas"]);
+
+/**
+ * CLI `--store <msix|steam|mas>` 또는 환경변수 `NAIA_STORE_TARGET` 해석.
+ * 미지정 시 `null` 반환(기존 무인자 동작 100% 하위 호환).
+ */
+export function resolveStoreTarget(
+	argv = process.argv.slice(2),
+	env = process.env,
+) {
+	let raw = null;
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === "--store") {
+			raw = argv[i + 1] ?? "";
+			break;
+		}
+		if (arg.startsWith("--store=")) {
+			raw = arg.slice("--store=".length);
+			break;
+		}
+	}
+	if (raw === null && env?.NAIA_STORE_TARGET) {
+		raw = env.NAIA_STORE_TARGET;
+	}
+	if (raw === null || String(raw).trim() === "") return null;
+	const normalized = String(raw).trim().toLowerCase();
+	if (!VALID_STORE_TARGETS.has(normalized)) {
+		throw new Error(
+			`[stage-runtime] 미지원 스토어 타깃: ${raw} (지원: ${[...VALID_STORE_TARGETS].join(", ")})`,
+		);
+	}
+	return normalized;
+}
+
+/**
+ * 스토어 빌드 시 base tauri.conf.json 에서 `plugins.updater`를 null-삭제 없이 제거한 사본 생성 [H6].
+ */
+export function stripUpdaterPluginForStore(baseConf, disableBuiltinUpdater = true) {
+	const cloned = structuredClone(baseConf);
+	if (disableBuiltinUpdater && cloned?.plugins && typeof cloned.plugins === "object") {
+		delete cloned.plugins.updater;
+	}
+	return cloned;
+}
+
 export function generateConf(
 	matrix,
 	platform,
@@ -265,12 +311,19 @@ export function generateConf(
 		herdrPresent = false,
 		voxcpm2RuntimePresent = false,
 		createUpdaterArtifacts,
+		store = null,
 	} = {},
 ) {
 	const row = matrix.os[platform];
 	if (!row) {
 		throw new Error(
 			`[stage-runtime] 매트릭스에 없는 OS: ${platform} (지원: ${Object.keys(matrix.os).join(", ")})`,
+		);
+	}
+	const storeProfile = store ? matrix.stores?.[store] : null;
+	if (store && !storeProfile) {
+		throw new Error(
+			`[stage-runtime] 매트릭스에 없는 스토어 프로파일: ${store}`,
 		);
 	}
 	const resources = { ...matrix.common.resources };
@@ -281,18 +334,27 @@ export function generateConf(
 		Object.assign(resources, matrix.common.cascadeLoaderResources);
 	if (voxcpm2RuntimePresent)
 		Object.assign(resources, row.voxcpm2RuntimeResources ?? {});
-	if (herdrPresent) Object.assign(resources, matrix.common.herdrResources);
+	if (herdrPresent && storeProfile?.includeHerdr !== false) {
+		Object.assign(resources, matrix.common.herdrResources);
+	}
+	if (storeProfile?.includeNaiaBridge && storeProfile.naiaBridgeResources) {
+		Object.assign(resources, storeProfile.naiaBridgeResources);
+	}
 
 	const { $comment: _omit, ...installer } = row.installer ?? {};
 	const bundle = {
 		createUpdaterArtifacts:
+			storeProfile?.createUpdaterArtifacts ??
 			createUpdaterArtifacts ??
 			row.createUpdaterArtifacts ??
 			matrix.common.createUpdaterArtifacts,
-		targets: [...row.targets],
+		targets: storeProfile?.targets ? [...storeProfile.targets] : [...row.targets],
 		resources,
 		...installer,
 	};
+	if (storeProfile?.macOS) {
+		bundle.macOS = { ...(bundle.macOS ?? {}), ...storeProfile.macOS };
+	}
 	if (row.icon) bundle.icon = [...row.icon];
 	return { bundle };
 }
@@ -624,7 +686,12 @@ async function main() {
 	Object.assign(process.env, cleanLaunchEnv);
 	const platform = process.platform;
 	const arch = process.arch;
+	const store = resolveStoreTarget(process.argv.slice(2), process.env);
 	const matrix = readMatrix();
+	const storeProfile = store ? matrix.stores?.[store] : null;
+	if (store) {
+		console.log(`[stage-runtime] store target=${store}`);
+	}
 	const coreEnv = installerCoreEnv();
 	const pairedAgentRoot = applyPairedAgentEnv(process.env);
 	const unsignedUpdaterValidation =
@@ -717,6 +784,12 @@ async function main() {
 	let herdrPresent = false;
 	let voxcpm2RuntimePresent = false;
 	for (const unit of stagingUnits) {
+		if (unit.key === "herdr" && storeProfile?.includeHerdr === false) {
+			console.log(
+				`[stage-runtime] ③ herdr skip — store=${store} 프로파일에서 Herdr 배제`,
+			);
+			continue;
+		}
 		const policy =
 			matrix.os[platform].staging?.[unit.key] ??
 			matrix.common.staging?.[unit.key];
@@ -750,8 +823,16 @@ async function main() {
 		herdrPresent,
 		voxcpm2RuntimePresent,
 		createUpdaterArtifacts: unsignedUpdaterValidation ? false : undefined,
+		store,
 	});
-	Object.assign(conf, installerInstanceConf(JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8")), instance));
+	const rawBaseConf = JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8"));
+	const baseConfForInstance = storeProfile?.disableBuiltinUpdater
+		? stripUpdaterPluginForStore(rawBaseConf, true)
+		: rawBaseConf;
+	Object.assign(conf, installerInstanceConf(baseConfForInstance, instance));
+	if (storeProfile?.disableBuiltinUpdater && baseConfForInstance.plugins) {
+		conf.plugins = baseConfForInstance.plugins;
+	}
 	if (unsignedUpdaterValidation) {
 		console.warn(
 			"[stage-runtime] UNSIGNED local validation: updater signatures are intentionally disabled; these artifacts are not release eligible",
