@@ -14632,6 +14632,9 @@ pub fn run() {
             memory_import_backup,
             fetch_naia_balance,
             get_distribution_channel,
+            naia_bridge_sidecar::naia_bridge_sidecar_status,
+            naia_bridge_sidecar::naia_bridge_sidecar_start,
+            naia_bridge_sidecar::naia_bridge_sidecar_stop,
             list_audio_output_devices,
             detect_gpu_vram,
             generate_oauth_state,
@@ -15314,6 +15317,7 @@ pub fn run() {
                 let project_agents: tauri::State<'_, project_agent_pty::ProjectAgentRegistry> =
                     app_handle.state();
                 project_agent_pty::shutdown_project_agent_sessions(&project_agents);
+                naia_bridge_sidecar::stop_global_sidecar();
                 shutdown_owned_runtimes(app_handle, "application_exit");
             }
             #[cfg(target_os = "macos")]
@@ -15350,6 +15354,7 @@ fn shutdown_owned_runtimes(app_handle: &tauri::AppHandle, reason: &'static str) 
     // Kill Chrome on app exit (not on React component unmount)
     crate::browser::browser_embed_kill();
     // #582 S6b: 정상 종료도 소유 런타임 정리 경로다 (계약 4.8).
+    crate::naia_bridge_sidecar::stop_global_sidecar();
     crate::ego_host_bridge::stop_blocking("cleanup(shutdown)"); // #582 S6c
     crate::ego_host::cleanup_current_adk("cleanup(shutdown)");
 

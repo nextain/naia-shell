@@ -14,6 +14,8 @@ use std::path::Path;
 
 pub const MARKER_FILE: &str = "naia-distribution.txt";
 pub const MARKER_CONTENT: &str = "steam";
+pub const MARKER_CONTENT_MSIX: &str = "msix";
+pub const MARKER_CONTENT_MAS: &str = "mas";
 pub const STEAM_APP_ID: &str = "5354630";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,18 +38,26 @@ impl Channel {
         }
     }
 
+    /// Whether this distribution channel may spawn the embedded `naia-bridge`
+    /// sidecar process [H6, PRD §9.2].
+    ///
+    /// macOS App Store (MAS) enforces App Sandbox restrictions against spawning
+    /// unsigned external CLIs, so MAS connects to a user-launched `naia-bridge`
+    /// over loopback instead. `Unknown` defaults to `false` (fail-closed).
     pub fn supports_embedded_naia_bridge(self) -> bool {
-        let _ = self;
-        false
+        matches!(self, Channel::Standard | Channel::Steam | Channel::Msix)
     }
 
+    /// Whether this distribution channel uses the built-in Tauri updater [H6].
+    ///
+    /// Store channels (MSIX, Steam, MAS) rely on store-managed updates.
+    #[allow(dead_code)]
     pub fn supports_builtin_updater(self) -> bool {
-        let _ = self;
-        false
+        matches!(self, Channel::Standard)
     }
 }
 
-/// `install_dir` 아래 표시 파일이 있거나 `steam_app_id_env` 가 Steam App ID 면 Steam 판.
+/// `install_dir` 아래 표시 파일이 있거나 `steam_app_id_env` 가 Steam App ID 면 해당 채널 판정.
 pub fn detect_channel(install_dir: Option<&Path>, steam_app_id_env: Option<&str>) -> Channel {
     if steam_app_id_env.map(str::trim) == Some(STEAM_APP_ID) {
         return Channel::Steam;
@@ -68,8 +78,13 @@ pub fn detect_channel(install_dir: Option<&Path>, steam_app_id_env: Option<&str>
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Channel::Standard,
         Ok(_) => match std::fs::read_to_string(&marker) {
             Ok(text) => {
-                if text.trim().eq_ignore_ascii_case(MARKER_CONTENT) {
+                let value = text.trim();
+                if value.eq_ignore_ascii_case(MARKER_CONTENT) {
                     Channel::Steam
+                } else if value.eq_ignore_ascii_case(MARKER_CONTENT_MSIX) {
+                    Channel::Msix
+                } else if value.eq_ignore_ascii_case(MARKER_CONTENT_MAS) {
+                    Channel::MacAppStore
                 } else {
                     Channel::Unknown
                 }
