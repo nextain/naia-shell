@@ -113,6 +113,14 @@ export function WebWelcomeGuide({
 					</li>
 				</ol>
 
+				<div
+					className="web-welcome-guide__shared-pc-notice"
+					data-testid="web-welcome-shared-pc-notice"
+					role="note"
+				>
+					{t("web.sharedPcNotice")}
+				</div>
+
 				<div className="web-welcome-guide__footer">
 					{!webAuthenticated && (
 						<button
