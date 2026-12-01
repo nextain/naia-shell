@@ -1,0 +1,556 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { NaiaContextBridge } from "../../lib/app-registry";
+import { OPFS_BACKUP_ROOT_DIRS } from "../../lib/web-runtime/opfs-cloud-backup";
+import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import { createGoogleDriveAdapter } from "./google-drive-adapter";
+import {
+	buildAuthorizeUrl,
+	clearTokens,
+	generateCodeChallenge,
+	generateCodeVerifier,
+	loadTokens,
+	saveTokens,
+} from "./oauth-pkce";
+import { createOneDriveAdapter } from "./onedrive-adapter";
+import {
+	executeSync,
+	loadSyncBaseline,
+	planSync,
+	scanLocalFiles,
+} from "./sync-engine";
+import type {
+	CloudDriveAdapter,
+	CloudDriveProviderId,
+	SyncConflict,
+	SyncDirection,
+	SyncLogEntry,
+	SyncPlan,
+	SyncProgress,
+	SyncResult,
+} from "./types";
+import "./cloud-drive-sync.css";
+
+export interface CloudDriveSyncAppProps {
+	naia?: NaiaContextBridge;
+	bridge?: NaiaContextBridge;
+	webFs?: WebFs;
+	adapterFactory?: (
+		provider: CloudDriveProviderId,
+		accessToken: string,
+	) => CloudDriveAdapter;
+	initialAccessToken?: string;
+}
+
+const DEFAULT_ROOT_DIRS: readonly string[] = OPFS_BACKUP_ROOT_DIRS;
+
+function getEnvClientId(provider: CloudDriveProviderId): string {
+	const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+	if (provider === "google-drive") {
+		return env?.VITE_GOOGLE_DRIVE_CLIENT_ID ?? "";
+	}
+	return env?.VITE_ONEDRIVE_CLIENT_ID ?? "";
+}
+
+export function CloudDriveSyncApp({
+	naia,
+	bridge,
+	webFs,
+	adapterFactory,
+	initialAccessToken,
+}: CloudDriveSyncAppProps) {
+	const activeBridge = naia ?? bridge;
+	const [provider, setProvider] = useState<CloudDriveProviderId>("google-drive");
+	const [clientIds, setClientIds] = useState<Record<CloudDriveProviderId, string>>({
+		"google-drive": getEnvClientId("google-drive"),
+		onedrive: getEnvClientId("onedrive"),
+	});
+	const [tokens, setTokens] = useState<Record<CloudDriveProviderId, string>>({
+		"google-drive":
+			initialAccessToken ?? loadTokens("google-drive")?.accessToken ?? "",
+		onedrive: initialAccessToken ?? loadTokens("onedrive")?.accessToken ?? "",
+	});
+	const [selectedRoots, setSelectedRoots] = useState<string[]>([
+		...DEFAULT_ROOT_DIRS,
+	]);
+	const [direction, setDirection] = useState<SyncDirection>("bidirectional");
+	const [propagateDeletes, setPropagateDeletes] = useState(false);
+	const [plan, setPlan] = useState<SyncPlan | null>(null);
+	const [progress, setProgress] = useState<SyncProgress | null>(null);
+	const [lastResult, setLastResult] = useState<SyncResult | null>(null);
+	const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+	const [logs, setLogs] = useState<SyncLogEntry[]>([]);
+	const [busy, setBusy] = useState(false);
+	const [statusMessage, setStatusMessage] = useState<string>("");
+	const abortRef = useRef<AbortController | null>(null);
+
+	const appendLog = useCallback(
+		(level: SyncLogEntry["level"], message: string, path?: string) => {
+			setLogs((prev) => [
+				{
+					id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+					timestamp: new Date().toISOString(),
+					level,
+					message,
+					path,
+				},
+				...prev.slice(0, 49),
+			]);
+		},
+		[],
+	);
+
+	const currentToken = tokens[provider];
+	const currentClientId = clientIds[provider];
+	const isConnected = currentToken.trim().length > 0;
+
+	const resolveAdapter = useCallback(
+		(targetProvider: CloudDriveProviderId): CloudDriveAdapter => {
+			const token = tokens[targetProvider];
+			if (!token) {
+				throw new Error(`Not connected to ${targetProvider}`);
+			}
+			if (adapterFactory) {
+				return adapterFactory(targetProvider, token);
+			}
+			if (targetProvider === "google-drive") {
+				return createGoogleDriveAdapter({
+					getAccessToken: () => token,
+				});
+			}
+			return createOneDriveAdapter({
+				getAccessToken: () => token,
+			});
+		},
+		[adapterFactory, tokens],
+	);
+
+	const handleConnectOAuth = useCallback(async () => {
+		if (!currentClientId.trim()) {
+			setStatusMessage("Client ID를 먼저 입력해 주세요.");
+			return;
+		}
+		try {
+			const verifier = generateCodeVerifier();
+			const challenge = await generateCodeChallenge(verifier);
+			const state = generateCodeVerifier(43);
+			const redirectUri =
+				typeof window !== "undefined"
+					? `${window.location.origin}/oauth/callback`
+					: "https://localhost/oauth/callback";
+			const authUrl = buildAuthorizeUrl({
+				provider,
+				clientId: currentClientId.trim(),
+				redirectUri,
+				codeChallenge: challenge,
+				state,
+			});
+			appendLog("info", `OAuth PKCE 인증 URL 생성 완료 (${provider})`);
+			setStatusMessage("브라우저 인증 창을 열어 연결을 진행하세요.");
+			if (typeof window !== "undefined" && typeof window.open === "function") {
+				window.open(authUrl, "_blank", "noopener,noreferrer");
+			}
+		} catch (err) {
+			appendLog(
+				"error",
+				`OAuth 시작 실패: ${err instanceof Error ? err.message : String(err)}`,
+			);
+		}
+	}, [appendLog, currentClientId, provider]);
+
+	const handleDisconnect = useCallback(() => {
+		clearTokens(provider);
+		setTokens((prev) => ({ ...prev, [provider]: "" }));
+		setPlan(null);
+		setStatusMessage("연결이 해제되었습니다.");
+		appendLog("info", `연결 해제 (${provider})`);
+	}, [appendLog, provider]);
+
+	const runPreview = useCallback(
+		async (targetProvider: CloudDriveProviderId = provider): Promise<SyncPlan> => {
+			setBusy(true);
+			setStatusMessage("변경 사항을 분석 중입니다...");
+			try {
+				const fs = webFs ?? getWebFs();
+				const adapter = resolveAdapter(targetProvider);
+				const [scanRes, remoteFiles, baseline] = await Promise.all([
+					scanLocalFiles(fs, selectedRoots),
+					adapter.listFiles(),
+					loadSyncBaseline(fs, targetProvider),
+				]);
+				const computed = planSync({
+					provider: targetProvider,
+					direction,
+					localFiles: scanRes.files,
+					remoteFiles,
+					baseline,
+					rootDirs: selectedRoots,
+					propagateDeletes,
+				});
+				setPlan(computed);
+				setStatusMessage(
+					`미리보기 완료: 올리기 ${computed.counts.upload} / 내려받기 ${computed.counts.download} / 충돌 ${computed.counts.conflict}`,
+				);
+				appendLog(
+					"info",
+					`Dry-Run 완료 (${targetProvider}): +${computed.counts.upload} / -${computed.counts.download} / !${computed.counts.conflict}`,
+				);
+				return computed;
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				setStatusMessage(`미리보기 오류: ${msg}`);
+				appendLog("error", `Dry-Run 오류: ${msg}`);
+				throw err;
+			} finally {
+				setBusy(false);
+			}
+		},
+		[
+			appendLog,
+			direction,
+			propagateDeletes,
+			provider,
+			resolveAdapter,
+			selectedRoots,
+			webFs,
+		],
+	);
+
+	const runSync = useCallback(
+		async (
+			targetProvider: CloudDriveProviderId = provider,
+		): Promise<SyncResult> => {
+			const controller = new AbortController();
+			abortRef.current = controller;
+			setBusy(true);
+			setStatusMessage("동기화를 진행 중입니다...");
+			try {
+				const fs = webFs ?? getWebFs();
+				const adapter = resolveAdapter(targetProvider);
+				const res = await executeSync({
+					adapter,
+					webFs: fs,
+					direction,
+					rootDirs: selectedRoots,
+					propagateDeletes,
+					signal: controller.signal,
+					onProgress: (p) => setProgress(p),
+				});
+				setLastResult(res);
+				if (res.conflicts.length > 0) {
+					setConflicts((prev) => [...res.conflicts, ...prev]);
+				}
+				const summary = res.aborted
+					? "동기화가 취소되었습니다."
+					: `동기화 완료: 올리기 ${res.uploaded}, 내려받기 ${res.downloaded}, 충돌 ${res.conflicts.length}`;
+				setStatusMessage(summary);
+				appendLog(res.errors.length > 0 ? "warn" : "info", summary);
+				return res;
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				setStatusMessage(`동기화 오류: ${msg}`);
+				appendLog("error", `동기화 오류: ${msg}`);
+				throw err;
+			} finally {
+				abortRef.current = null;
+				setBusy(false);
+			}
+		},
+		[
+			appendLog,
+			direction,
+			propagateDeletes,
+			provider,
+			resolveAdapter,
+			selectedRoots,
+			webFs,
+		],
+	);
+
+	const handleCancel = useCallback(() => {
+		abortRef.current?.abort();
+	}, []);
+
+	const toggleRoot = useCallback((dir: string) => {
+		setSelectedRoots((prev) =>
+			prev.includes(dir) ? prev.filter((d) => d !== dir) : [...prev, dir],
+		);
+	}, []);
+
+	const handleTokenChange = useCallback(
+		(val: string) => {
+			setTokens((prev) => ({ ...prev, [provider]: val }));
+			if (val.trim()) {
+				saveTokens(provider, {
+					accessToken: val.trim(),
+					expiresAt: Date.now() + 3600_000,
+					tokenType: "Bearer",
+				});
+			}
+		},
+		[provider],
+	);
+
+	useEffect(() => {
+		if (!activeBridge) return;
+		const unsub = activeBridge.onToolCall("skill_cloud_drive_sync", async (args) => {
+			const action = String(args.action ?? "status");
+			if (action === "status") {
+				return JSON.stringify({
+					provider,
+					connected: isConnected,
+					direction,
+					rootDirs: selectedRoots,
+					lastResult,
+					conflictCount: conflicts.length,
+				});
+			}
+			if (action === "list_conflicts") {
+				return JSON.stringify({ conflicts });
+			}
+			if (action === "preview") {
+				const p = await runPreview(provider);
+				return JSON.stringify({
+					counts: p.counts,
+					massDeleteBlocked: p.massDeleteBlocked,
+					itemCount: p.items.length,
+				});
+			}
+			if (action === "sync") {
+				const r = await runSync(provider);
+				return JSON.stringify(r);
+			}
+			return JSON.stringify({ error: `Unsupported action: ${action}` });
+		});
+		return unsub;
+	}, [
+		activeBridge,
+		conflicts,
+		direction,
+		isConnected,
+		lastResult,
+		provider,
+		runPreview,
+		runSync,
+		selectedRoots,
+	]);
+
+	const actionableItems = useMemo(
+		() => (plan ? plan.items.filter((i) => i.action !== "noop") : []),
+		[plan],
+	);
+
+	return (
+		<div className="cds-root" data-testid="cloud-drive-sync-app">
+			<header className="cds-header">
+				<h2>클라우드 드라이브 동기화</h2>
+				<span className={`cds-badge ${isConnected ? "connected" : ""}`}>
+					{isConnected ? "연결됨" : "미연결"}
+				</span>
+			</header>
+
+			<div className="cds-tabs" role="tablist" aria-label="클라우드 프로바이더">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={provider === "google-drive"}
+					className={`cds-tab ${provider === "google-drive" ? "active" : ""}`}
+					onClick={() => setProvider("google-drive")}
+				>
+					Google Drive
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={provider === "onedrive"}
+					className={`cds-tab ${provider === "onedrive" ? "active" : ""}`}
+					onClick={() => setProvider("onedrive")}
+				>
+					OneDrive
+				</button>
+			</div>
+
+			<section className="cds-section">
+				<label className="cds-label">
+					OAuth Client ID
+					<input
+						type="text"
+						className="cds-input"
+						value={currentClientId}
+						onChange={(e) =>
+							setClientIds((prev) => ({ ...prev, [provider]: e.target.value }))
+						}
+						placeholder={
+							provider === "google-drive"
+								? "Google OAuth Client ID"
+								: "Microsoft Entra Client ID"
+						}
+					/>
+				</label>
+				<label className="cds-label">
+					Access Token (직접 입력 또는 OAuth PKCE)
+					<input
+						type="password"
+						className="cds-input"
+						value={currentToken}
+						onChange={(e) => handleTokenChange(e.target.value)}
+						placeholder="브라우저 메모리 전용 토큰"
+					/>
+				</label>
+				<div className="cds-row">
+					<button
+						type="button"
+						className="cds-btn"
+						onClick={handleConnectOAuth}
+						disabled={busy}
+					>
+						OAuth 연결
+					</button>
+					{isConnected && (
+						<button
+							type="button"
+							className="cds-btn secondary"
+							onClick={handleDisconnect}
+							disabled={busy}
+						>
+							연결 해제
+						</button>
+					)}
+				</div>
+			</section>
+
+			<section className="cds-section">
+				<div className="cds-subtitle">동기화 폴더</div>
+				<div className="cds-checkbox-grid">
+					{DEFAULT_ROOT_DIRS.map((dir) => (
+						<label key={dir} className="cds-checkbox">
+							<input
+								type="checkbox"
+								checked={selectedRoots.includes(dir)}
+								onChange={() => toggleRoot(dir)}
+								disabled={busy}
+							/>
+							<span>{dir}/</span>
+						</label>
+					))}
+				</div>
+
+				<div className="cds-subtitle">동기화 모드</div>
+				<div className="cds-row">
+					{(
+						[
+							["bidirectional", "양방향"],
+							["upload", "올리기"],
+							["download", "내려받기"],
+						] as const
+					).map(([val, label]) => (
+						<label key={val} className="cds-radio">
+							<input
+								type="radio"
+								name="sync-direction"
+								value={val}
+								checked={direction === val}
+								onChange={() => setDirection(val)}
+								disabled={busy}
+							/>
+							<span>{label}</span>
+						</label>
+					))}
+				</div>
+
+				<label className="cds-checkbox">
+					<input
+						type="checkbox"
+						checked={propagateDeletes}
+						onChange={(e) => setPropagateDeletes(e.target.checked)}
+						disabled={busy}
+					/>
+					<span>삭제 전파 (대량 삭제 시 MASS_DELETE_GUARD 적용)</span>
+				</label>
+			</section>
+
+			<section className="cds-actions">
+				<button
+					type="button"
+					className="cds-btn secondary"
+					onClick={() => void runPreview()}
+					disabled={busy || !isConnected}
+				>
+					미리보기 (Dry-Run)
+				</button>
+				<button
+					type="button"
+					className="cds-btn primary"
+					onClick={() => void runSync()}
+					disabled={busy || !isConnected}
+				>
+					지금 동기화
+				</button>
+				{busy && (
+					<button
+						type="button"
+						className="cds-btn danger"
+						onClick={handleCancel}
+					>
+						취소
+					</button>
+				)}
+			</section>
+
+			{statusMessage && <div className="cds-status">{statusMessage}</div>}
+
+			{progress && busy && (
+				<div className="cds-progress">
+					<span>
+						{progress.phase}: {progress.completed}/{progress.total}
+						{progress.currentPath ? ` (${progress.currentPath})` : ""}
+					</span>
+				</div>
+			)}
+
+			{plan && (
+				<section className="cds-section">
+					<div className="cds-subtitle">
+						미리보기 결과 ({actionableItems.length}건 변경 예정)
+					</div>
+					{plan.massDeleteBlocked && (
+						<div className="cds-warning">{plan.massDeleteReason}</div>
+					)}
+					<ul className="cds-list">
+						{actionableItems.map((item) => (
+							<li key={item.path}>
+								<code>[{item.action}]</code> {item.path}
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
+
+			{conflicts.length > 0 && (
+				<section className="cds-section">
+					<div className="cds-subtitle">충돌 목록 ({conflicts.length})</div>
+					<ul className="cds-list">
+						{conflicts.map((c) => (
+							<li key={`${c.path}-${c.detectedAt}`}>
+								<strong>{c.path}</strong> → 보존 사본:{" "}
+								<code>{c.conflictCopyPath}</code>
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
+
+			{logs.length > 0 && (
+				<section className="cds-section">
+					<div className="cds-subtitle">최근 동기화 로그</div>
+					<ul className="cds-list cds-logs">
+						{logs.map((entry) => (
+							<li key={entry.id} className={`cds-log-${entry.level}`}>
+								<span>[{entry.level}]</span> {entry.message}
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
+		</div>
+	);
+}

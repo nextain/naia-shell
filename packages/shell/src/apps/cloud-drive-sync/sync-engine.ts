@@ -1,0 +1,551 @@
+import {
+	OPFS_BACKUP_ROOT_DIRS,
+	sha256Hex,
+} from "../../lib/web-runtime/opfs-cloud-backup";
+import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
+import {
+	type WebFs,
+	getWebFs,
+	validateAndSplitPath,
+} from "../../lib/web-runtime/web-fs";
+import type {
+	CloudDriveAdapter,
+	CloudDriveProviderId,
+	LocalFileEntry,
+	RemoteFileEntry,
+	SyncAction,
+	SyncBaselineState,
+	SyncConflict,
+	SyncDirection,
+	SyncPlan,
+	SyncPlanItem,
+	SyncProgress,
+	SyncResult,
+} from "./types";
+
+export const MAX_SYNC_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB
+export const MASS_DELETE_COUNT_THRESHOLD = 10;
+export const MASS_DELETE_RATIO_THRESHOLD = 0.2;
+export const SYNC_STATE_DIR = ".naia-sync";
+
+const EXCLUDED_SEGMENTS = new Set([
+	".git",
+	"node_modules",
+	".naia-sync",
+	".DS_Store",
+	"Thumbs.db",
+]);
+
+export function isExcludedSyncPath(relativePath: string): boolean {
+	const segments = relativePath.split("/").filter(Boolean);
+	for (const seg of segments) {
+		if (EXCLUDED_SEGMENTS.has(seg)) return true;
+		if (seg.endsWith(".tmp")) return true;
+		if (seg.includes(".conflict-")) return true;
+	}
+	return false;
+}
+
+export function validateSyncRelativePath(relativePath: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control char guard
+	if (/[\x00-\x1f\x7f]/.test(relativePath)) {
+		throw new Error(`sync_invalid_path_control_char:${relativePath}`);
+	}
+	const segs = validateAndSplitPath(relativePath);
+	return segs.join("/");
+}
+
+export function formatConflictCopyPath(
+	relativePath: string,
+	now: Date = new Date(),
+): string {
+	const pad = (n: number) => String(n).padStart(2, "0");
+	const stamp =
+		`${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}` +
+		`-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
+
+	const slashIdx = relativePath.lastIndexOf("/");
+	const dir = slashIdx >= 0 ? relativePath.slice(0, slashIdx + 1) : "";
+	const fileName = slashIdx >= 0 ? relativePath.slice(slashIdx + 1) : relativePath;
+	const dotIdx = fileName.lastIndexOf(".");
+	if (dotIdx > 0) {
+		const stem = fileName.slice(0, dotIdx);
+		const ext = fileName.slice(dotIdx);
+		return `${dir}${stem}.conflict-${stamp}${ext}`;
+	}
+	return `${dir}${fileName}.conflict-${stamp}`;
+}
+
+function baselineOpfsPath(provider: CloudDriveProviderId): string {
+	return webAdkOpfsPath(`${SYNC_STATE_DIR}/state-${provider}.json`);
+}
+
+export async function loadSyncBaseline(
+	webFs: WebFs,
+	provider: CloudDriveProviderId,
+): Promise<SyncBaselineState> {
+	const raw = await webFs.readText(baselineOpfsPath(provider));
+	if (!raw) {
+		return {
+			version: 1,
+			provider,
+			updatedAt: new Date(0).toISOString(),
+			entries: {},
+		};
+	}
+	try {
+		const parsed = JSON.parse(raw) as SyncBaselineState;
+		if (parsed && parsed.version === 1 && parsed.entries) {
+			return parsed;
+		}
+	} catch {
+		// fall back to empty baseline
+	}
+	return {
+		version: 1,
+		provider,
+		updatedAt: new Date(0).toISOString(),
+		entries: {},
+	};
+}
+
+export async function saveSyncBaseline(
+	webFs: WebFs,
+	state: SyncBaselineState,
+): Promise<void> {
+	await webFs.writeBytes(
+		baselineOpfsPath(state.provider),
+		JSON.stringify(state, null, 2),
+	);
+}
+
+export async function scanLocalFiles(
+	webFs: WebFs,
+	rootDirs: readonly string[] = OPFS_BACKUP_ROOT_DIRS,
+	signal?: AbortSignal,
+): Promise<{ files: LocalFileEntry[]; skippedCount: number }> {
+	const files: LocalFileEntry[] = [];
+	let skippedCount = 0;
+
+	async function walk(relDir: string): Promise<void> {
+		if (signal?.aborted) return;
+		if (isExcludedSyncPath(relDir)) {
+			skippedCount++;
+			return;
+		}
+		const opfsDir = webAdkOpfsPath(relDir);
+		const entries = webFs.listEntries ? await webFs.listEntries(opfsDir) : [];
+		for (const name of entries) {
+			if (signal?.aborted) return;
+			const childRel = `${relDir}/${name}`;
+			if (isExcludedSyncPath(childRel)) {
+				skippedCount++;
+				continue;
+			}
+			const childOpfs = webAdkOpfsPath(childRel);
+			const bytes = webFs.readBytes
+				? await webFs.readBytes(childOpfs)
+				: await webFs
+						.readText(childOpfs)
+						.then((t) => (t === null ? null : new TextEncoder().encode(t)));
+			if (bytes !== null) {
+				if (bytes.byteLength > MAX_SYNC_FILE_BYTES) {
+					skippedCount++;
+					continue;
+				}
+				const safePath = validateSyncRelativePath(childRel);
+				const sha256 = await sha256Hex(bytes);
+				files.push({
+					path: safePath,
+					size: bytes.byteLength,
+					sha256,
+				});
+			} else {
+				await walk(childRel);
+			}
+		}
+	}
+
+	for (const root of rootDirs) {
+		if (signal?.aborted) break;
+		const exists = await webFs.exists(webAdkOpfsPath(root));
+		if (exists) {
+			await walk(root);
+		}
+	}
+
+	return { files, skippedCount };
+}
+
+export function planSync(params: {
+	provider: CloudDriveProviderId;
+	direction: SyncDirection;
+	localFiles: LocalFileEntry[];
+	remoteFiles: RemoteFileEntry[];
+	baseline: SyncBaselineState;
+	rootDirs?: readonly string[];
+	propagateDeletes?: boolean;
+	allowMassDelete?: boolean;
+}): SyncPlan {
+	const rootDirs = [...(params.rootDirs ?? OPFS_BACKUP_ROOT_DIRS)];
+	const rootSet = new Set(rootDirs);
+	const propagateDeletes = params.propagateDeletes ?? false;
+	const allowMassDelete = params.allowMassDelete ?? false;
+
+	const localMap = new Map<string, LocalFileEntry>();
+	let skippedCount = 0;
+	for (const lf of params.localFiles) {
+		if (isExcludedSyncPath(lf.path) || lf.size > MAX_SYNC_FILE_BYTES) {
+			skippedCount++;
+			continue;
+		}
+		const safe = validateSyncRelativePath(lf.path);
+		if (!rootSet.has(safe.split("/")[0])) continue;
+		localMap.set(safe, { ...lf, path: safe });
+	}
+
+	const remoteMap = new Map<string, RemoteFileEntry>();
+	for (const rf of params.remoteFiles) {
+		if (isExcludedSyncPath(rf.path) || rf.size > MAX_SYNC_FILE_BYTES) {
+			skippedCount++;
+			continue;
+		}
+		const safe = validateSyncRelativePath(rf.path);
+		if (!rootSet.has(safe.split("/")[0])) continue;
+		remoteMap.set(safe, { ...rf, path: safe });
+	}
+
+	const allPaths = new Set<string>([
+		...localMap.keys(),
+		...remoteMap.keys(),
+		...Object.keys(params.baseline.entries).filter((p) =>
+			rootSet.has(p.split("/")[0]),
+		),
+	]);
+
+	const items: SyncPlanItem[] = [];
+	const counts: Record<SyncAction, number> = {
+		upload: 0,
+		download: 0,
+		"delete-local": 0,
+		"delete-remote": 0,
+		conflict: 0,
+		noop: 0,
+	};
+
+	for (const path of Array.from(allPaths).sort()) {
+		const local = localMap.get(path);
+		const remote = remoteMap.get(path);
+		const base = params.baseline.entries[path];
+
+		let action: SyncAction = "noop";
+		let reason = "in_sync";
+
+		if (params.direction === "upload") {
+			if (local && !remote) {
+				action = "upload";
+				reason = "local_new";
+			} else if (local && remote) {
+				if (remote.sha256 && local.sha256 === remote.sha256) {
+					action = "noop";
+					reason = "same_hash";
+				} else if (!base || local.sha256 !== base.sha256) {
+					action = "upload";
+					reason = "local_modified";
+				}
+			} else if (!local && remote && base && propagateDeletes) {
+				action = "delete-remote";
+				reason = "local_deleted";
+			}
+		} else if (params.direction === "download") {
+			if (remote && !local) {
+				action = "download";
+				reason = "remote_new";
+			} else if (remote && local) {
+				if (remote.sha256 && local.sha256 === remote.sha256) {
+					action = "noop";
+					reason = "same_hash";
+				} else if (
+					!base ||
+					(remote.sha256 && remote.sha256 !== base.sha256) ||
+					(!remote.sha256 && remote.modifiedTime !== base.remoteModifiedTime)
+				) {
+					action = "download";
+					reason = "remote_modified";
+				}
+			} else if (local && !remote && base && propagateDeletes) {
+				action = "delete-local";
+				reason = "remote_deleted";
+			}
+		} else {
+			// bidirectional 3-way diff
+			if (local && remote) {
+				if (remote.sha256 && local.sha256 === remote.sha256) {
+					action = "noop";
+					reason = "same_hash";
+				} else if (!base) {
+					action = "conflict";
+					reason = "both_created_different";
+				} else {
+					const localChanged = local.sha256 !== base.sha256;
+					const remoteChanged = remote.sha256
+						? remote.sha256 !== base.sha256
+						: remote.modifiedTime !== base.remoteModifiedTime ||
+							(Boolean(remote.etag) && remote.etag !== base.remoteEtag);
+					if (localChanged && remoteChanged) {
+						action = "conflict";
+						reason = "both_modified";
+					} else if (localChanged) {
+						action = "upload";
+						reason = "local_modified";
+					} else if (remoteChanged) {
+						action = "download";
+						reason = "remote_modified";
+					}
+				}
+			} else if (local && !remote) {
+				if (base && propagateDeletes) {
+					action = "delete-local";
+					reason = "remote_deleted";
+				} else {
+					action = "upload";
+					reason = base ? "local_preserved" : "local_new";
+				}
+			} else if (!local && remote) {
+				if (base && propagateDeletes) {
+					action = "delete-remote";
+					reason = "local_deleted";
+				} else {
+					action = "download";
+					reason = base ? "remote_preserved" : "remote_new";
+				}
+			}
+		}
+
+		counts[action]++;
+		items.push({ path, action, reason, local, remote, baseline: base });
+	}
+
+	const deleteCount = counts["delete-local"] + counts["delete-remote"];
+	const totalTracked = Math.max(1, allPaths.size);
+	const deleteRatio = deleteCount / totalTracked;
+	const massDeleteTriggered =
+		deleteCount > 0 &&
+		(deleteCount > MASS_DELETE_COUNT_THRESHOLD ||
+			deleteRatio > MASS_DELETE_RATIO_THRESHOLD);
+	const massDeleteBlocked = massDeleteTriggered && !allowMassDelete;
+
+	return {
+		provider: params.provider,
+		direction: params.direction,
+		rootDirs,
+		items,
+		counts,
+		massDeleteBlocked,
+		massDeleteReason: massDeleteBlocked
+			? `MASS_DELETE_GUARD: ${deleteCount} deletions (${Math.round(deleteRatio * 100)}%) blocked; set allowMassDelete=true to proceed.`
+			: undefined,
+		skippedCount,
+	};
+}
+
+export async function executeSync(params: {
+	adapter: CloudDriveAdapter;
+	webFs?: WebFs;
+	direction: SyncDirection;
+	rootDirs?: readonly string[];
+	propagateDeletes?: boolean;
+	allowMassDelete?: boolean;
+	signal?: AbortSignal;
+	onProgress?: (progress: SyncProgress) => void;
+	now?: () => Date;
+}): Promise<SyncResult> {
+	const webFs = params.webFs ?? getWebFs();
+	const nowFn = params.now ?? (() => new Date());
+	const startedAt = nowFn().toISOString();
+	const rootDirs = params.rootDirs ?? OPFS_BACKUP_ROOT_DIRS;
+
+	const result: SyncResult = {
+		provider: params.adapter.id,
+		direction: params.direction,
+		uploaded: 0,
+		downloaded: 0,
+		deletedLocal: 0,
+		deletedRemote: 0,
+		conflicts: [],
+		skipped: 0,
+		aborted: false,
+		startedAt,
+		finishedAt: startedAt,
+		errors: [],
+	};
+
+	if (params.signal?.aborted) {
+		result.aborted = true;
+		result.finishedAt = nowFn().toISOString();
+		params.onProgress?.({ phase: "aborted", completed: 0, total: 0 });
+		return result;
+	}
+
+	params.onProgress?.({ phase: "scanning", completed: 0, total: 0 });
+	const [scanRes, remoteFiles, baseline] = await Promise.all([
+		scanLocalFiles(webFs, rootDirs, params.signal),
+		params.adapter.listFiles(params.signal),
+		loadSyncBaseline(webFs, params.adapter.id),
+	]);
+	result.skipped += scanRes.skippedCount;
+
+	if (params.signal?.aborted) {
+		result.aborted = true;
+		result.finishedAt = nowFn().toISOString();
+		params.onProgress?.({ phase: "aborted", completed: 0, total: 0 });
+		return result;
+	}
+
+	params.onProgress?.({ phase: "planning", completed: 0, total: 0 });
+	const plan = planSync({
+		provider: params.adapter.id,
+		direction: params.direction,
+		localFiles: scanRes.files,
+		remoteFiles,
+		baseline,
+		rootDirs,
+		propagateDeletes: params.propagateDeletes,
+		allowMassDelete: params.allowMassDelete,
+	});
+	result.skipped += plan.skippedCount;
+
+	if (plan.massDeleteBlocked) {
+		throw new Error(plan.massDeleteReason ?? "MASS_DELETE_GUARD");
+	}
+
+	const nextEntries = { ...baseline.entries };
+	const actionable = plan.items.filter((i) => i.action !== "noop");
+	let completed = 0;
+
+	// Update baseline for noop items that have matching local & remote
+	for (const item of plan.items) {
+		if (item.action === "noop" && item.local && item.remote) {
+			nextEntries[item.path] = {
+				path: item.path,
+				sha256: item.local.sha256,
+				remoteId: item.remote.id,
+				remoteModifiedTime: item.remote.modifiedTime,
+				remoteEtag: item.remote.etag,
+				syncedAt: nowFn().toISOString(),
+			};
+		}
+	}
+
+	for (const item of actionable) {
+		if (params.signal?.aborted) {
+			result.aborted = true;
+			break;
+		}
+		params.onProgress?.({
+			phase: "syncing",
+			completed,
+			total: actionable.length,
+			currentPath: item.path,
+		});
+
+		try {
+			const opfsPath = webAdkOpfsPath(item.path);
+			if (item.action === "upload" && item.local) {
+				const bytes = webFs.readBytes
+					? await webFs.readBytes(opfsPath)
+					: await webFs
+							.readText(opfsPath)
+							.then((t) => (t === null ? null : new TextEncoder().encode(t)));
+				if (bytes) {
+					const uploaded = await params.adapter.uploadFile(item.path, bytes, {
+						sha256: item.local.sha256,
+						existingId: item.remote?.id,
+						signal: params.signal,
+					});
+					nextEntries[item.path] = {
+						path: item.path,
+						sha256: item.local.sha256,
+						remoteId: uploaded.id,
+						remoteModifiedTime: uploaded.modifiedTime,
+						remoteEtag: uploaded.etag,
+						syncedAt: nowFn().toISOString(),
+					};
+					result.uploaded++;
+				}
+			} else if (item.action === "download" && item.remote) {
+				const bytes = await params.adapter.downloadFile(
+					item.remote.id,
+					params.signal,
+				);
+				const sha = await sha256Hex(bytes);
+				await webFs.writeBytes(opfsPath, bytes);
+				nextEntries[item.path] = {
+					path: item.path,
+					sha256: sha,
+					remoteId: item.remote.id,
+					remoteModifiedTime: item.remote.modifiedTime,
+					remoteEtag: item.remote.etag,
+					syncedAt: nowFn().toISOString(),
+				};
+				result.downloaded++;
+			} else if (item.action === "conflict" && item.local && item.remote) {
+				const remoteBytes = await params.adapter.downloadFile(
+					item.remote.id,
+					params.signal,
+				);
+				const remoteSha = await sha256Hex(remoteBytes);
+				const conflictCopyPath = formatConflictCopyPath(item.path, nowFn());
+				await webFs.writeBytes(webAdkOpfsPath(conflictCopyPath), remoteBytes);
+				const conflict: SyncConflict = {
+					path: item.path,
+					conflictCopyPath,
+					localSha256: item.local.sha256,
+					remoteSha256: remoteSha,
+					detectedAt: nowFn().toISOString(),
+				};
+				result.conflicts.push(conflict);
+			} else if (item.action === "delete-local") {
+				if (webFs.removeFile) {
+					await webFs.removeFile(opfsPath);
+				}
+				delete nextEntries[item.path];
+				result.deletedLocal++;
+			} else if (item.action === "delete-remote" && item.remote) {
+				await params.adapter.deleteFile(item.remote.id, params.signal);
+				delete nextEntries[item.path];
+				result.deletedRemote++;
+			}
+		} catch (err) {
+			if (params.signal?.aborted) {
+				result.aborted = true;
+				break;
+			}
+			result.errors.push({
+				path: item.path,
+				message: err instanceof Error ? err.message : String(err),
+			});
+		}
+		completed++;
+	}
+
+	params.onProgress?.({
+		phase: "saving",
+		completed,
+		total: actionable.length,
+	});
+	await saveSyncBaseline(webFs, {
+		version: 1,
+		provider: params.adapter.id,
+		updatedAt: nowFn().toISOString(),
+		entries: nextEntries,
+	});
+
+	result.finishedAt = nowFn().toISOString();
+	params.onProgress?.({
+		phase: result.aborted ? "aborted" : "done",
+		completed,
+		total: actionable.length,
+	});
+	return result;
+}

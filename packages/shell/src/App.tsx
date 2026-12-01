@@ -125,6 +125,7 @@ import "./apps/ax-dashboard/index"; // register personal local AX dashboard app
 import "./apps/workspace/index"; // register workspace app
 import "./apps/settings/index"; // register settings app
 import "./apps/slides/index"; // register slides app in kiosk demo mode
+import "./apps/cloud-drive-sync/index"; // register cloud drive sync app
 // sample-note app removed — will be replaced by a proper memo app later
 import { useAppStore } from "./stores/app";
 import { useCharcardChatStart } from "./lib/charcard-chat-start";

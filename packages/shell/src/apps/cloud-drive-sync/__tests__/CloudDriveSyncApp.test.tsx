@@ -31,7 +31,10 @@ function createMockEnv() {
 			);
 		},
 		async exists(path) {
-			return files.has(path);
+			return (
+				files.has(path) ||
+				Array.from(files.keys()).some((k) => k.startsWith(`${path}/`))
+			);
 		},
 		async ensureDir() {},
 		async listEntries(path) {
@@ -119,7 +122,7 @@ describe("CloudDriveSyncApp", () => {
 		// Execute Sync
 		fireEvent.click(screen.getByRole("button", { name: /지금 동기화/i }));
 		await waitFor(() => {
-			expect(screen.getByText(/동기화 완료/)).toBeTruthy();
+			expect(screen.getAllByText(/동기화 완료/).length).toBeGreaterThan(0);
 		});
 	});
 });
