@@ -106,4 +106,33 @@ describe("web-memory-store", () => {
 			"Concurrent fact B",
 		]);
 	});
+
+	it("enforces namespace validation, sensitive sourcePath blocking, and secret masking on save", async () => {
+		const fs = createMemoryWebFs();
+		const saved = await saveWebMemoryFact(
+			{
+				content: "Token api_key=sk-test-secret-999999 saved safely",
+				namespace: "org:team-1",
+				tags: ["security", "ops"],
+				sourcePath: "work/runbook.md",
+			},
+			fs,
+		);
+		expect(saved.namespace).toBe("org:team-1");
+		expect(saved.tags).toEqual(["security", "ops"]);
+		expect(saved.sourcePath).toBe("work/runbook.md");
+		expect(saved.content).toContain("[REDACTED]");
+		expect(saved.content).not.toContain("sk-test-secret-999999");
+
+		await expect(
+			saveWebMemoryFact({ content: "Bad ns", namespace: "invalid-ns" }, fs),
+		).rejects.toThrow("invalid_memory_namespace");
+
+		await expect(
+			saveWebMemoryFact(
+				{ content: "Private", sourcePath: "data-private/keys.txt" },
+				fs,
+			),
+		).rejects.toThrow("memory_sensitive_path_blocked");
+	});
 });

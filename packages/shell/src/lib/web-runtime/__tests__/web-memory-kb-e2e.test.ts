@@ -6,15 +6,18 @@ import {
 import { executeAxTool } from "../../../apps/ax-dashboard/ax-tools";
 import {
 	buildEnvironmentSegments,
+	buildMemoryContext,
 	shouldSuppressAxDashboardAutoSwitch,
 } from "../../../components/chat-runtime-utils";
 import { parseKbStats, parseKnowledgeConfig } from "../../knowledge-config";
 import { graphFromKbJson } from "../../knowledge-result";
 import { isModelFacingToolAllowed } from "../../model-facing-tools";
 import { routeCommand } from "../router";
+import { setWebChatEngine } from "../web-engine-select";
 import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
 import {
 	formatWebMemoryFactsContext,
+	listWebMemoryFacts,
 	saveWebMemoryFact,
 } from "../web-memory-store";
 
@@ -136,32 +139,60 @@ describe("web-memory-kb-e2e (general web mode !isKioskDemo)", () => {
 		expect(await routeCommand("memory_get_all_facts")).toEqual([]);
 	});
 
-	it("injects [Naia Memory Facts] into buildEnvironmentSegments (max 15, masked) and omits when empty", async () => {
+	it("injects [Naia Memory Facts] into buildEnvironmentSegments (max 15, deterministic same-ms, masked, maxChars=1200) and omits when empty", async () => {
 		const fs = createMemoryWebFs();
-		for (let i = 1; i <= 18; i += 1) {
-			await saveWebMemoryFact(
-				{
-					content:
-						i === 18
-							? "API key sk-1234567890abcdef123456 and Bearer secret_tok_999999 should be masked"
-							: `Remembered fact #${i}`,
-					category: "work",
-				},
-				fs,
-			);
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2026-12-01T12:00:00.000Z"));
+			for (let i = 1; i <= 18; i += 1) {
+				await saveWebMemoryFact(
+					{
+						content:
+							i === 18
+								? "Credential api_key=sk-test-secret-999999 and Bearer secret_tok_999999 must be masked"
+								: `Remembered fact #${i}`,
+						category: "work",
+					},
+					fs,
+				);
+			}
+		} finally {
+			vi.useRealTimers();
 		}
-		const allFacts = await (
-			await import("../web-memory-store")
-		).listWebMemoryFacts(fs);
+		const allFacts = await listWebMemoryFacts(fs);
+		expect(allFacts).toHaveLength(18);
+		expect(allFacts.every((f) => /^mem-\d+-\d{6}-[a-z0-9]+$/.test(f.id))).toBe(
+			true,
+		);
+
 		const block = formatWebMemoryFactsContext(allFacts, 15);
 		expect(block).toContain("[Naia Memory Facts]");
-		expect(block).not.toContain("sk-1234567890abcdef123456");
-		expect(block).not.toContain("secret_tok_999999");
 		expect(block).toContain("[REDACTED]");
+		expect(block).not.toContain("sk-test-secret-999999");
+		expect(block).not.toContain("secret_tok_999999");
 		const bulletLines = block
 			.split("\n")
 			.filter((line) => line.startsWith("- "));
 		expect(bulletLines).toHaveLength(15);
+		// Deterministic same-millisecond order: newest (#18) first, oldest (#1..#3) evicted
+		expect(bulletLines[0]).toContain("[REDACTED]");
+		expect(bulletLines[1]).toBe("- [work] Remembered fact #17");
+		expect(bulletLines[14]).toBe("- [work] Remembered fact #4");
+		expect(block).not.toContain("Remembered fact #3");
+
+		// Verify maxChars=1200 cap with ellipsis truncation
+		const longFacts = Array.from({ length: 15 }, (_, idx) => ({
+			id: `mem-1700000000000-${String(idx + 1).padStart(6, "0")}-long`,
+			content: `Long memory entry #${idx + 1}: ${"x".repeat(120)}`,
+			category: "work",
+			source: "web",
+			namespace: "personal",
+			createdAt: "2026-12-01T12:00:00.000Z",
+			updatedAt: "2026-12-01T12:00:00.000Z",
+		}));
+		const capped = formatWebMemoryFactsContext(longFacts, 15);
+		expect(capped.length).toBeLessThanOrEqual(1200);
+		expect(capped.endsWith("...")).toBe(true);
 
 		const withMemory = buildEnvironmentSegments({ memoryFacts: block });
 		const memSegment = withMemory.find(
@@ -179,6 +210,150 @@ describe("web-memory-kb-e2e (general web mode !isKioskDemo)", () => {
 		);
 		expect(absentSegment).toBeUndefined();
 		expect(formatWebMemoryFactsContext([], 15)).toBe("");
+	});
+
+	it("injects web memory in buildMemoryContext only for web direct engine turns (skips bridge engine)", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await saveWebMemoryFact(
+			{ content: "Direct engine memory fact", category: "prefs" },
+			fs,
+		);
+
+		setWebChatEngine("direct");
+		const directCtx = await buildMemoryContext();
+		expect(directCtx.memoryFacts).toContain("[Naia Memory Facts]");
+		expect(directCtx.memoryFacts).toContain("Direct engine memory fact");
+
+		setWebChatEngine("vivari-codex");
+		const bridgeCtx = await buildMemoryContext();
+		expect(bridgeCtx.memoryFacts).toBeUndefined();
+
+		setWebChatEngine("direct");
+	});
+
+	it("supports naia-bridge contract: namespace/tags/sourcePath filtering and sensitive path + secret guards", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+
+		// Router: default namespace = "personal", org:<id> allowed, tags & sourcePath preserved
+		const personalFact = (await routeCommand("memory_save_fact", {
+			content: "Personal release checklist api_key=sk-test-secret-999999",
+			category: "ops",
+			tags: ["release", "web"],
+			sourcePath: "work/checklist.md",
+		})) as {
+			id: string;
+			content: string;
+			namespace: string;
+			tags?: string[];
+			sourcePath?: string;
+		};
+		expect(personalFact.namespace).toBe("personal");
+		expect(personalFact.tags).toEqual(["release", "web"]);
+		expect(personalFact.sourcePath).toBe("work/checklist.md");
+		expect(personalFact.content).toContain("[REDACTED]");
+		expect(personalFact.content).not.toContain("sk-test-secret-999999");
+
+		const orgFact = (await routeCommand("memory_save_fact", {
+			content: "Org release checklist for team alpha",
+			namespace: "org:nextain",
+			tags: ["release", "org"],
+			sourcePath: "knowledge/org-guide.md",
+		})) as {
+			id: string;
+			namespace: string;
+			tags?: string[];
+			sourcePath?: string;
+		};
+		expect(orgFact.namespace).toBe("org:nextain");
+
+		// Namespace filtering via router
+		const orgHits = (await routeCommand("memory_search_facts", {
+			query: "release checklist",
+			namespace: "org:nextain",
+		})) as Array<{ id: string; namespace: string }>;
+		expect(orgHits.map((h) => h.id)).toEqual([orgFact.id]);
+
+		const personalHits = (await routeCommand("memory_search_facts", {
+			query: "release checklist",
+			namespace: "personal",
+		})) as Array<{ id: string; namespace: string }>;
+		expect(personalHits.map((h) => h.id)).toEqual([personalFact.id]);
+
+		// Namespace & tags & sourcePath via ax-tools
+		const toolSave = await executeAxTool(
+			"skill_memory_save",
+			{
+				content: "Org sprint cadence is bi-weekly",
+				namespace: "org:nextain",
+				tags: ["sprint"],
+				sourcePath: "work/sprint.md",
+			},
+			{ fs },
+		);
+		expect(toolSave.isError).toBeUndefined();
+		const toolSearch = await executeAxTool(
+			"skill_memory_search",
+			{ query: "sprint", namespace: "org:nextain", limit: 5 },
+			{ fs },
+		);
+		expect(toolSearch.isError).toBeUndefined();
+		const parsedSearch = JSON.parse(toolSearch.output) as {
+			count: number;
+			hits: Array<{ namespace: string; tags?: string[]; sourcePath?: string }>;
+		};
+		expect(parsedSearch.count).toBe(1);
+		expect(parsedSearch.hits[0]?.namespace).toBe("org:nextain");
+		expect(parsedSearch.hits[0]?.tags).toEqual(["sprint"]);
+		expect(parsedSearch.hits[0]?.sourcePath).toBe("work/sprint.md");
+
+		// Sensitive path blocking on memory_save_fact
+		for (const blockedPath of [
+			"data-private/secrets.md",
+			".ssh/id_ed25519",
+			"keys/prod.pem",
+			"work/data-private/notes.md",
+		]) {
+			await expect(
+				routeCommand("memory_save_fact", {
+					content: "Should be blocked",
+					sourcePath: blockedPath,
+				}),
+			).rejects.toThrow("memory_sensitive_path_blocked");
+		}
+
+		// Sensitive path blocking & secret masking on KB scan/compile
+		await fs.writeBytes(
+			"naia-adk/work/data-private/secret.md",
+			"# Private\nShould never be indexed",
+		);
+		await fs.writeBytes(
+			"naia-adk/work/.ssh/config.txt",
+			"Host prod\nIdentityFile id_rsa",
+		);
+		await fs.writeBytes(
+			"naia-adk/knowledge/keys/api.json",
+			JSON.stringify({ key: "top-secret" }),
+		);
+		await fs.writeBytes(
+			"naia-adk/knowledge/public.md",
+			"# Public Doc\nContains api_key=sk-test-secret-999999 in docs.",
+		);
+
+		const compiled = (await routeCommand("compile_knowledge", {
+			scope: "guard-test",
+		})) as { ok: boolean; sources: number };
+		expect(compiled.ok).toBe(true);
+		expect(compiled.sources).toBe(1);
+		const kbRaw = (await routeCommand("read_naia_knowledge_kb", {
+			scope: "guard-test",
+		})) as string;
+		expect(kbRaw).not.toContain("Should never be indexed");
+		expect(kbRaw).not.toContain("IdentityFile");
+		expect(kbRaw).not.toContain("top-secret");
+		expect(kbRaw).not.toContain("sk-test-secret-999999");
+		expect(kbRaw).toContain("[REDACTED]");
 	});
 
 	it("exposes and executes skill_memory_save, skill_memory_search, skill_kb_compile, skill_kb_search without ax-dashboard auto-switch", async () => {

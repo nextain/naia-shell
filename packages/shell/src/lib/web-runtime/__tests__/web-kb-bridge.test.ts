@@ -85,4 +85,35 @@ describe("web-kb-bridge", () => {
 			compileWorkspaceKb({ scope: "../escape" }, fs),
 		).rejects.toThrow();
 	});
+
+	it("blocks sensitive directories (data-private/, .ssh/, keys/) from scanning and masks secrets on compile", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes(
+			"naia-adk/work/data-private/private-note.md",
+			"# Private\nConfidential data",
+		);
+		await fs.writeBytes(
+			"naia-adk/work/.ssh/config.txt",
+			"Host internal",
+		);
+		await fs.writeBytes(
+			"naia-adk/knowledge/keys/service.json",
+			JSON.stringify({ secret: "raw" }),
+		);
+		await fs.writeBytes(
+			"naia-adk/work/safe-note.md",
+			"# Safe Note\nUse api_key=sk-test-secret-999999 carefully.",
+		);
+
+		const sources = await listWorkspaceKbSources(fs);
+		expect(sources.map((s) => s.path)).toEqual(["work/safe-note.md"]);
+
+		await compileWorkspaceKb({ scope: "sec-test" }, fs);
+		const persisted = await fs.readText(
+			"naia-adk/naia-settings/knowledge/sec-test/kb.json",
+		);
+		expect(persisted).toBeTruthy();
+		expect(persisted).not.toContain("sk-test-secret-999999");
+		expect(persisted).toContain("[REDACTED]");
+	});
 });
