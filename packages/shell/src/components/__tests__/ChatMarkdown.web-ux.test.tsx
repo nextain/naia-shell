@@ -39,10 +39,7 @@ vi.mock("../../apps/ax-dashboard/ax-store", async (importOriginal) => {
 	};
 });
 
-import {
-	AX_OPEN_VIBE_EVENT,
-	consumePendingAxVibePath,
-} from "../../apps/ax-dashboard/ax-vibe-open";
+import { consumePendingAxVibePath } from "../../apps/ax-dashboard/ax-vibe-open";
 import { WEB_WORKSPACE_OPEN_FILE_EVENT } from "../../apps/workspace/WebWorkspace";
 import { useAppStore } from "../../stores/app";
 import {
@@ -146,13 +143,13 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 		});
 	});
 
-	it("Fix 1: intercepts /work/vibe/*.html markdown link and opens AxVibeHost via ax-dashboard", () => {
-		const events: string[] = [];
-		const onOpenVibe = (e: Event) => {
+	it("Fix 1 (w420e): intercepts /work/vibe/*.html markdown link and opens directly in web workspace Explorer", () => {
+		const opened: string[] = [];
+		const onOpenWs = (e: Event) => {
 			const detail = (e as CustomEvent<{ path?: string }>).detail;
-			if (detail?.path) events.push(detail.path);
+			if (detail?.path) opened.push(detail.path);
 		};
-		window.addEventListener(AX_OPEN_VIBE_EVENT, onOpenVibe);
+		window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
 		try {
 			render(
 				<ChatMarkdown>{"[미리보기](/work/vibe/seraphina.html)"}</ChatMarkdown>,
@@ -165,11 +162,11 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			link.dispatchEvent(clickEvent);
 
 			expect(clickEvent.defaultPrevented).toBe(true);
-			expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
-			expect(events).toEqual(["work/vibe/seraphina.html"]);
-			expect(consumePendingAxVibePath()).toBe("work/vibe/seraphina.html");
+			expect(useAppStore.getState().activeApp).toBe("workspace");
+			expect(opened).toEqual(["opfs://naia-adk/work/vibe/seraphina.html"]);
+			expect(consumePendingAxVibePath()).toBeNull();
 		} finally {
-			window.removeEventListener(AX_OPEN_VIBE_EVENT, onOpenVibe);
+			window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
 		}
 	});
 
@@ -205,12 +202,23 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 		expect(link.getAttribute("rel")).toContain("noreferrer");
 	});
 
-	it("Fix 1: recognizes plain-text /work/vibe/*.html paths and opens AxVibeHost", () => {
-		render(<ChatMarkdown>{"생성 완료: /work/vibe/landing.html"}</ChatMarkdown>);
-		const btn = screen.getByRole("button", { name: "/work/vibe/landing.html" });
-		fireEvent.click(btn);
-		expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
-		expect(consumePendingAxVibePath()).toBe("work/vibe/landing.html");
+	it("Fix 1 (w420e): recognizes plain-text /work/vibe/*.html paths and opens in web workspace Explorer", () => {
+		const opened: string[] = [];
+		const onOpenWs = (e: Event) => {
+			const detail = (e as CustomEvent<{ path?: string }>).detail;
+			if (detail?.path) opened.push(detail.path);
+		};
+		window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+		try {
+			render(<ChatMarkdown>{"생성 완료: /work/vibe/landing.html"}</ChatMarkdown>);
+			const btn = screen.getByRole("button", { name: "/work/vibe/landing.html" });
+			fireEvent.click(btn);
+			expect(useAppStore.getState().activeApp).toBe("workspace");
+			expect(opened).toEqual(["opfs://naia-adk/work/vibe/landing.html"]);
+			expect(consumePendingAxVibePath()).toBeNull();
+		} finally {
+			window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+		}
 	});
 
 	it("Fix 3: openCodeInWorkspace writes HTML to OPFS work/vibe and opens web workspace without write_temp_text", async () => {
@@ -330,17 +338,28 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			}
 		});
 
-		it("opens .html inline code path via openWebWorkspaceWorkPath (ax-dashboard preview)", () => {
-			render(
-				<ChatMarkdown>{"대시보드: `work/vibe/dashboard.html`"}</ChatMarkdown>,
-			);
-			const btn = screen.getByRole("button", {
-				name: "work/vibe/dashboard.html",
-			});
-			expect(btn.getAttribute("title")).toBe("파일 탐색기에서 열기");
-			fireEvent.click(btn);
-			expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
-			expect(consumePendingAxVibePath()).toBe("work/vibe/dashboard.html");
+		it("opens .html inline code path directly in workspace Explorer", () => {
+			const opened: string[] = [];
+			const onOpenWs = (e: Event) => {
+				const detail = (e as CustomEvent<{ path?: string }>).detail;
+				if (detail?.path) opened.push(detail.path);
+			};
+			window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+			try {
+				render(
+					<ChatMarkdown>{"대시보드: `work/vibe/dashboard.html`"}</ChatMarkdown>,
+				);
+				const btn = screen.getByRole("button", {
+					name: "work/vibe/dashboard.html",
+				});
+				expect(btn.getAttribute("title")).toBe("파일 탐색기에서 열기");
+				fireEvent.click(btn);
+				expect(useAppStore.getState().activeApp).toBe("workspace");
+				expect(opened).toEqual(["opfs://naia-adk/work/vibe/dashboard.html"]);
+				expect(consumePendingAxVibePath()).toBeNull();
+			} finally {
+				window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+			}
 		});
 
 		it("blocks path traversal, backslashes, sensitive files, and non-workspace inline code", () => {
@@ -367,7 +386,7 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 			}
 		});
 
-		it("normalizes /workspace/vibe/ and vibe/ inline code and plain-text paths to work/vibe/* for AxVibePreviewPanel", () => {
+		it("normalizes /workspace/vibe/ and vibe/ inline code and plain-text paths to work/vibe/* in workspace Explorer", () => {
 			for (const raw of [
 				"/workspace/vibe/fieldtrip-dashboard.html",
 				"vibe/fieldtrip-dashboard.html",
@@ -375,31 +394,56 @@ describe("ChatMarkdown web UX fixes (Fix 1 & Fix 3)", () => {
 				cleanup();
 				consumePendingAxVibePath();
 				useAppStore.getState().setActiveApp("chat");
-				render(<ChatMarkdown>{`대시보드: \`${raw}\``}</ChatMarkdown>);
-				const btn = screen.getByRole("button", { name: raw });
-				fireEvent.click(btn);
-				expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
-				expect(consumePendingAxVibePath()).toBe(
-					"work/vibe/fieldtrip-dashboard.html",
-				);
+				const opened: string[] = [];
+				const onOpenWs = (e: Event) => {
+					const detail = (e as CustomEvent<{ path?: string }>).detail;
+					if (detail?.path) opened.push(detail.path);
+				};
+				window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+				try {
+					render(<ChatMarkdown>{`대시보드: \`${raw}\``}</ChatMarkdown>);
+					const btn = screen.getByRole("button", { name: raw });
+					fireEvent.click(btn);
+					expect(useAppStore.getState().activeApp).toBe("workspace");
+					expect(opened).toEqual([
+						"opfs://naia-adk/work/vibe/fieldtrip-dashboard.html",
+					]);
+					expect(consumePendingAxVibePath()).toBeNull();
+				} finally {
+					window.removeEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWs);
+				}
 			}
 
 			cleanup();
 			consumePendingAxVibePath();
 			useAppStore.getState().setActiveApp("chat");
-			render(
-				<ChatMarkdown>
-					{"생성 완료: /workspace/vibe/fieldtrip-dashboard.html"}
-				</ChatMarkdown>,
-			);
-			const plainBtn = screen.getByRole("button", {
-				name: "/workspace/vibe/fieldtrip-dashboard.html",
-			});
-			fireEvent.click(plainBtn);
-			expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
-			expect(consumePendingAxVibePath()).toBe(
-				"work/vibe/fieldtrip-dashboard.html",
-			);
+			const plainOpened: string[] = [];
+			const onOpenWsPlain = (e: Event) => {
+				const detail = (e as CustomEvent<{ path?: string }>).detail;
+				if (detail?.path) plainOpened.push(detail.path);
+			};
+			window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenWsPlain);
+			try {
+				render(
+					<ChatMarkdown>
+						{"생성 완료: /workspace/vibe/fieldtrip-dashboard.html"}
+					</ChatMarkdown>,
+				);
+				const plainBtn = screen.getByRole("button", {
+					name: "/workspace/vibe/fieldtrip-dashboard.html",
+				});
+				fireEvent.click(plainBtn);
+				expect(useAppStore.getState().activeApp).toBe("workspace");
+				expect(plainOpened).toEqual([
+					"opfs://naia-adk/work/vibe/fieldtrip-dashboard.html",
+				]);
+				expect(consumePendingAxVibePath()).toBeNull();
+			} finally {
+				window.removeEventListener(
+					WEB_WORKSPACE_OPEN_FILE_EVENT,
+					onOpenWsPlain,
+				);
+			}
 		});
 
 		it("normalizes /workspace/docs/ and docs/ inline code paths to work/docs/* in workspace viewer", () => {

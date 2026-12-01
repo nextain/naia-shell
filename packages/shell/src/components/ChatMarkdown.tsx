@@ -4,7 +4,6 @@ import Markdown from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { notifyAxWorkspaceChanged } from "../apps/ax-dashboard/ax-store";
-import { requestAxVibeOpen } from "../apps/ax-dashboard/ax-vibe-open";
 import { openWebWorkspaceFile } from "../apps/workspace/WebWorkspace";
 import { appRegistry } from "../lib/app-registry";
 import { isWebMode } from "../lib/web-runtime/web-assets";
@@ -14,8 +13,6 @@ import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 
 const FILE_PATH_RE =
 	/(?<![/\w])(\/[\w\-\.\/]+\.(?:html?|png|jpe?g|gif|webp|csv|json|log|pdf|tsx|ts|jsx|js|rs|py|md|yaml|yml|sh|toml)(?![.\w]))/;
-
-const HTML_FILE_RE = /\.html?$/i;
 
 const INLINE_WORKSPACE_PREFIXES = ["work/", "projects/", "ax/"] as const;
 const INLINE_FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
@@ -139,11 +136,6 @@ function openFileInWorkspace(path: string): void {
 }
 
 function openWebWorkspaceWorkPath(normalizedWorkPath: string): void {
-	if (HTML_FILE_RE.test(normalizedWorkPath)) {
-		requestAxVibeOpen(normalizedWorkPath);
-		useAppStore.getState().setActiveApp("ax-dashboard");
-		return;
-	}
 	openFileInWorkspace(`naia-adk/${normalizedWorkPath}`);
 }
 

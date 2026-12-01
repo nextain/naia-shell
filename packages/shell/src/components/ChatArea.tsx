@@ -4129,8 +4129,20 @@ export function ChatArea({
 			);
 		// Tool-level auto app switch (user request): if the tool belongs to a
 		// app that isn't currently active, bring it forward before running.
+		// Wave 4.20e: do not auto-switch to ax-dashboard for document/office
+		// tools or read-only schedule_list (documents moved to Explorer).
+		const suppressAxDashboardAutoSwitch =
+			ownerApp?.id === "ax-dashboard" &&
+			ownerApp.source !== "installed" &&
+			(req.toolName === "skill_ax_schedule_list" ||
+				req.toolName.startsWith("skill_ax_doc_") ||
+				req.toolName.startsWith("skill_ax_hwp") ||
+				req.toolName.startsWith("skill_ax_xlsx_") ||
+				req.toolName.startsWith("skill_ax_pptx_"));
 		const switchedApp = Boolean(
-			ownerApp && useAppStore.getState().activeApp !== ownerApp.id,
+			ownerApp &&
+				!suppressAxDashboardAutoSwitch &&
+				useAppStore.getState().activeApp !== ownerApp.id,
 		);
 		if (ownerApp && switchedApp) {
 			useAppStore.getState().setActiveApp(ownerApp.id);

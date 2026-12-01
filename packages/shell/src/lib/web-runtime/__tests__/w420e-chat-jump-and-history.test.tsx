@@ -94,6 +94,10 @@ vi.mock("../../tts/synthesize", () => ({
 	streamsAvatarPcm: vi.fn(() => false),
 }));
 
+vi.mock("../../app-loader", () => ({
+	ensureStoreAppVerificationFresh: vi.fn().mockResolvedValue(true),
+}));
+
 vi.stubGlobal(
 	"Audio",
 	class {
@@ -186,10 +190,10 @@ describe("Wave 4.20e: Chat jump fix & Web Codex new-thread history seeding", () 
 		localStorage.removeItem("naia-config");
 		localStorage.removeItem("naia-adk-path");
 		appRegistry.unregister("ax-dashboard");
-		appRegistry.unregister("demo-installed");
+		appRegistry.unregister("workspace");
 	});
 
-	it("1. ChatArea does not auto-switch to ax-dashboard for doc/office/schedule_list tools, but preserves schedule write & installed app auto-switch", async () => {
+	it("1. ChatArea does not auto-switch to ax-dashboard for doc/office/schedule_list tools, but preserves schedule write & other app auto-switch", async () => {
 		appRegistry.register({
 			id: "ax-dashboard",
 			name: "AX Dashboard",
@@ -203,16 +207,15 @@ describe("Wave 4.20e: Chat jump fix & Web Codex new-thread history seeding", () 
 			})),
 		});
 		appRegistry.register({
-			id: "demo-installed",
-			name: "Demo Installed",
+			id: "workspace",
+			name: "Workspace",
 			icon: () => null,
 			component: () => null,
-			source: "installed",
-			storeSignatureVerified: true,
+			source: "builtin",
 			tools: [
 				{
-					name: "skill_demo_open",
-					description: "Open demo",
+					name: "skill_workspace_edit_open_file",
+					description: "Open file in workspace",
 					parameters: { type: "object", properties: {} },
 				},
 			],
@@ -257,31 +260,40 @@ describe("Wave 4.20e: Chat jump fix & Web Codex new-thread history seeding", () 
 			).toBe("workspace");
 		}
 
-		// Schedule write tool MUST still auto-switch to ax-dashboard
-		useAppStore.getState().setActiveApp("workspace");
-		act(() => {
-			capturedOnChunk?.({
-				type: "app_tool_call",
-				requestId,
-				toolCallId: "tc-sched-upsert",
-				toolName: "skill_ax_schedule_upsert",
-				args: { title: "회의" },
-			} as AgentResponseChunk);
-		});
-		expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
+		// Schedule write tools MUST still auto-switch to ax-dashboard
+		for (const schedTool of [
+			"skill_ax_schedule_upsert",
+			"skill_ax_schedule_complete",
+			"skill_ax_schedule_delete",
+		]) {
+			useAppStore.getState().setActiveApp("workspace");
+			act(() => {
+				capturedOnChunk?.({
+					type: "app_tool_call",
+					requestId,
+					toolCallId: `tc-${schedTool}`,
+					toolName: schedTool,
+					args: { title: "회의" },
+				} as AgentResponseChunk);
+			});
+			expect(
+				useAppStore.getState().activeApp,
+				`Expected ${schedTool} to auto-switch to ax-dashboard`,
+			).toBe("ax-dashboard");
+		}
 
-		// Installed app tool MUST still auto-switch to installed app
-		useAppStore.getState().setActiveApp("workspace");
+		// Non-ax-dashboard app tool MUST still auto-switch
+		useAppStore.getState().setActiveApp("ax-dashboard");
 		act(() => {
 			capturedOnChunk?.({
 				type: "app_tool_call",
 				requestId,
-				toolCallId: "tc-demo-open",
-				toolName: "skill_demo_open",
+				toolCallId: "tc-ws-open",
+				toolName: "skill_workspace_edit_open_file",
 				args: {},
 			} as AgentResponseChunk);
 		});
-		expect(useAppStore.getState().activeApp).toBe("demo-installed");
+		expect(useAppStore.getState().activeApp).toBe("workspace");
 	});
 
 	it("2. ChatMarkdown opens .html links (markdown, plain-text, inline code) directly in workspace Explorer without switching to ax-dashboard", () => {

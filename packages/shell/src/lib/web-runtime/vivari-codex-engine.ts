@@ -543,6 +543,58 @@ function lastUserText(messages: unknown): string {
 	return "";
 }
 
+const MAX_SEED_HISTORY_MESSAGES = 10;
+const MAX_SEED_HISTORY_CHARS = 6000;
+
+export function formatVivariPriorConversationHistory(
+	messages: unknown,
+	maxMessages: number = MAX_SEED_HISTORY_MESSAGES,
+	maxChars: number = MAX_SEED_HISTORY_CHARS,
+): string {
+	if (!Array.isArray(messages) || messages.length === 0) return "";
+	let lastUserIdx = -1;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i] as { role?: unknown };
+		if (msg?.role === "user") {
+			lastUserIdx = i;
+			break;
+		}
+	}
+	if (lastUserIdx <= 0) return "";
+	const candidates: Array<{ role: "User" | "Assistant"; text: string }> = [];
+	for (let i = 0; i < lastUserIdx; i++) {
+		const msg = messages[i] as { role?: unknown; content?: unknown };
+		if (msg?.role !== "user" && msg?.role !== "assistant") continue;
+		const trimmed = textOfContent(msg.content).trim();
+		if (!trimmed) continue;
+		candidates.push({
+			role: msg.role === "user" ? "User" : "Assistant",
+			text: trimmed,
+		});
+	}
+	if (candidates.length === 0) return "";
+	const recent = candidates.slice(-maxMessages);
+	const selected: string[] = [];
+	let totalChars = 0;
+	for (let i = recent.length - 1; i >= 0; i--) {
+		const entry = recent[i];
+		const line = `${entry.role}: ${entry.text}`;
+		const separatorCost = selected.length > 0 ? 1 : 0;
+		if (totalChars + separatorCost + line.length <= maxChars) {
+			selected.unshift(line);
+			totalChars += separatorCost + line.length;
+		} else {
+			const remaining = maxChars - totalChars - separatorCost;
+			if (selected.length === 0 && remaining > 20) {
+				selected.unshift(`${line.slice(0, remaining - 1)}…`);
+			}
+			break;
+		}
+	}
+	if (selected.length === 0) return "";
+	return `[Recent Conversation History]\n${selected.join("\n")}`;
+}
+
 function idFrom(value: unknown, key: string): string | null {
 	const inner = (value as Record<string, unknown> | null)?.[key] as
 		| { id?: unknown }
@@ -1434,6 +1486,7 @@ export function createVivariCodexEngine(
 		target: CodexAppServerLike,
 		text: string,
 		model?: string,
+		priorHistory?: string,
 	): Promise<void> {
 		try {
 			let nextBase: string | null = null;
@@ -1473,6 +1526,7 @@ export function createVivariCodexEngine(
 					threadId = null;
 				}
 			}
+			const startingNewThread = !threadId;
 			if (!threadId) {
 				if (deps.buildBaseInstructions || nextDeveloper) {
 					target.setSessionOptions({
@@ -1494,9 +1548,13 @@ export function createVivariCodexEngine(
 				threadDeveloperInstructions = nextDeveloper;
 			}
 			turn.threadId = threadId;
+			const effectiveText =
+				startingNewThread && priorHistory
+					? `${priorHistory}\n\n${text}`
+					: text;
 			const result = await target.request({
 				method: "turn/start",
-				params: { threadId, input: [{ type: "text", text }], ...(model ? { model } : {}) },
+				params: { threadId, input: [{ type: "text", text: effectiveText }], ...(model ? { model } : {}) },
 			});
 			const turnId = idFrom(result, "turn");
 			if (target !== server) return;
@@ -1629,6 +1687,7 @@ export function createVivariCodexEngine(
 				seenTypes.add(entry.type);
 			}
 		}
+		const priorHistory = formatVivariPriorConversationHistory(messages);
 		const turnInput = buildVivariCodexTurnInput(
 			text,
 			{
@@ -1637,7 +1696,7 @@ export function createVivariCodexEngine(
 			},
 			startedAt,
 		);
-		void runTurn(turn, target, turnInput, model);
+		void runTurn(turn, target, turnInput, model, priorHistory);
 	}
 
 	function cancel(requestId: string): void {
