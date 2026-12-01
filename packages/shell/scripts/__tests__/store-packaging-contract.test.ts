@@ -1,0 +1,240 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+	generateConf,
+	resolveStoreTarget,
+	stripUpdaterPluginForStore,
+} from "../stage-runtime.mjs";
+
+const SHELL = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const SRC_TAURI = resolve(SHELL, "src-tauri");
+
+const readJson = (relPath: string) =>
+	JSON.parse(readFileSync(resolve(SRC_TAURI, relPath), "utf8"));
+
+function parseCspDirective(csp: string, directive: string): string[] {
+	const found = csp
+		.split(";")
+		.map((part) => part.trim())
+		.find((part) => part.startsWith(`${directive} `) || part === directive);
+	if (!found) return [];
+	return found.split(/\s+/).slice(1);
+}
+
+function hasNullValue(value: unknown): boolean {
+	if (value === null) return true;
+	if (Array.isArray(value)) return value.some(hasNullValue);
+	if (value && typeof value === "object") {
+		return Object.values(value as Record<string, unknown>).some(hasNullValue);
+	}
+	return false;
+}
+
+describe("Phase 2a H6 security hardening in tauri.conf.json", () => {
+	it("removes overly broad $HOME/** from assetProtocol.scope.allow while preserving scoped paths", () => {
+		const conf = readJson("tauri.conf.json");
+		const allow: string[] = conf.app?.security?.assetProtocol?.scope?.allow ?? [];
+		expect(allow).not.toContain("$HOME/**");
+		for (const required of [
+			"$RESOURCE/**",
+			"$APPDATA/**",
+			"$APPCONFIG/**",
+			"$APPLOCALDATA/**",
+			"$HOME/.naia/apps/**",
+			"/tmp/naia-*/**",
+		]) {
+			expect(allow).toContain(required);
+		}
+	});
+
+	it("removes bare http:/https:/ws:/wss: wildcards from CSP connect-src and allows explicit loopback origins", () => {
+		const conf = readJson("tauri.conf.json");
+		const csp: string = conf.app?.security?.csp ?? "";
+		const connectTokens = parseCspDirective(csp, "connect-src");
+		expect(connectTokens.length).toBeGreaterThan(0);
+		for (const forbidden of ["http:", "https:", "ws:", "wss:"]) {
+			expect(connectTokens).not.toContain(forbidden);
+		}
+		for (const requiredLoopback of [
+			"http://127.0.0.1:*",
+			"http://localhost:*",
+			"http://[::1]:*",
+		]) {
+			expect(connectTokens).toContain(requiredLoopback);
+		}
+		// Existing explicit product origins remain allowed
+		expect(connectTokens).toContain("https://www.naia.land");
+		expect(connectTokens).toContain("https://api.naia.land");
+	});
+});
+
+describe("3-store Tauri v2 overlays (MSIX, Steam, MAS)", () => {
+	const storeFiles = [
+		"tauri.conf.msix.json",
+		"tauri.conf.steam.json",
+		"tauri.conf.mas.json",
+	] as const;
+
+	it("provides valid JSON overlays with createUpdaterArtifacts=false and no null-deletion keys", () => {
+		for (const file of storeFiles) {
+			const fullPath = resolve(SRC_TAURI, file);
+			expect(existsSync(fullPath)).toBe(true);
+			const overlay = readJson(file);
+			expect(overlay.bundle?.createUpdaterArtifacts).toBe(false);
+			expect(hasNullValue(overlay)).toBe(false);
+		}
+	});
+
+	it("configures MSIX overlay with Windows store targets and naia-bridge sidecar resources", () => {
+		const msix = readJson("tauri.conf.msix.json");
+		expect(msix.bundle?.createUpdaterArtifacts).toBe(false);
+		expect(Array.isArray(msix.bundle?.targets)).toBe(true);
+		expect(msix.bundle?.resources).toBeTruthy();
+		const resourceKeys = Object.keys(msix.bundle.resources);
+		expect(resourceKeys.some((k) => k.includes("naia-bridge"))).toBe(true);
+	});
+
+	it("configures Steam overlay with naia-bridge sidecar resources and disabled updater artifacts", () => {
+		const steam = readJson("tauri.conf.steam.json");
+		expect(steam.bundle?.createUpdaterArtifacts).toBe(false);
+		expect(steam.bundle?.resources).toBeTruthy();
+		const resourceKeys = Object.keys(steam.bundle.resources);
+		expect(resourceKeys.some((k) => k.includes("naia-bridge"))).toBe(true);
+	});
+
+	it("configures MAS overlay with entitlements.mas.plist and Info.plist", () => {
+		const mas = readJson("tauri.conf.mas.json");
+		expect(mas.bundle?.createUpdaterArtifacts).toBe(false);
+		expect(mas.bundle?.macOS?.entitlements).toBe("entitlements.mas.plist");
+		expect(mas.bundle?.macOS?.infoPlist).toBe("Info.plist");
+	});
+});
+
+describe("MAS entitlements.mas.plist & Info.plist local networking [H6]", () => {
+	it("defines App Sandbox, network.client, audio-input, user-selected files and excludes JIT", () => {
+		const plistPath = resolve(SRC_TAURI, "entitlements.mas.plist");
+		expect(existsSync(plistPath)).toBe(true);
+		const content = readFileSync(plistPath, "utf8");
+		expect(content).toMatch(
+			/<key>com\.apple\.security\.app-sandbox<\/key>\s*<true\/>/,
+		);
+		expect(content).toMatch(
+			/<key>com\.apple\.security\.network\.client<\/key>\s*<true\/>/,
+		);
+		expect(content).toMatch(
+			/<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/,
+		);
+		expect(content).toMatch(
+			/<key>com\.apple\.security\.files\.user-selected\.read-write<\/key>\s*<true\/>/,
+		);
+		expect(content).not.toContain("com.apple.security.cs.allow-jit");
+		expect(content).not.toContain(
+			"com.apple.security.cs.allow-unsigned-executable-memory",
+		);
+	});
+
+	it("enables NSAllowsLocalNetworking in Info.plist for loopback naia-bridge access", () => {
+		const infoPlist = readFileSync(resolve(SRC_TAURI, "Info.plist"), "utf8");
+		expect(infoPlist).toContain("<key>NSAppTransportSecurity</key>");
+		expect(infoPlist).toMatch(
+			/<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/,
+		);
+	});
+});
+
+describe("platform-matrix.json stores & stage-runtime.mjs --store support", () => {
+	it("declares msix, steam, and mas store profiles with updater disabled and Herdr excluded", () => {
+		const matrix = readJson("platform-matrix.json");
+		expect(matrix.stores).toBeTruthy();
+		for (const store of ["msix", "steam", "mas"] as const) {
+			const profile = matrix.stores[store];
+			expect(profile).toBeTruthy();
+			expect(profile.createUpdaterArtifacts).toBe(false);
+			expect(profile.disableBuiltinUpdater).toBe(true);
+			expect(profile.includeHerdr).toBe(false);
+			expect(profile.includeNaiaBridge).toBe(true);
+		}
+		expect(matrix.stores.msix.naiaBridgeMode).toBe("sidecar");
+		expect(matrix.stores.steam.naiaBridgeMode).toBe("sidecar");
+		expect(matrix.stores.mas.naiaBridgeMode).toBe("external-loopback");
+	});
+
+	it("parses --store CLI flag and NAIA_STORE_TARGET env var and rejects unknown targets", () => {
+		expect(resolveStoreTarget(["--store", "msix"], {})).toBe("msix");
+		expect(resolveStoreTarget(["--store=steam"], {})).toBe("steam");
+		expect(resolveStoreTarget([], { NAIA_STORE_TARGET: "mas" })).toBe("mas");
+		expect(resolveStoreTarget([], {})).toBeNull();
+		expect(() => resolveStoreTarget(["--store", "invalid"], {})).toThrow(
+			/invalid/,
+		);
+	});
+
+	it("applies store overlay in generateConf: disables updater artifacts, excludes Herdr, includes naia-bridge", () => {
+		const matrix = readJson("platform-matrix.json");
+		const msixConf = generateConf(matrix, "win32", {
+			store: "msix",
+			herdrPresent: true,
+		});
+		expect(msixConf.bundle.createUpdaterArtifacts).toBe(false);
+		expect(msixConf.bundle.resources["resources/herdr"]).toBeUndefined();
+		expect(
+			Object.keys(msixConf.bundle.resources).some((k) =>
+				k.includes("naia-bridge"),
+			),
+		).toBe(true);
+
+		const masConf = generateConf(matrix, "darwin", {
+			store: "mas",
+			herdrPresent: true,
+		});
+		expect(masConf.bundle.createUpdaterArtifacts).toBe(false);
+		expect(masConf.bundle.resources["resources/herdr"]).toBeUndefined();
+		expect(masConf.bundle.macOS?.entitlements).toBe("entitlements.mas.plist");
+	});
+
+	it("removes plugins.updater when preparing store config without null-deletion", () => {
+		const base = readJson("tauri.conf.json");
+		expect(base.plugins?.updater).toBeTruthy();
+		const stripped = stripUpdaterPluginForStore(base, true);
+		expect(stripped.plugins?.updater).toBeUndefined();
+		expect(stripped.plugins?.["deep-link"]).toEqual(base.plugins["deep-link"]);
+		expect(hasNullValue(stripped)).toBe(false);
+	});
+});
+
+describe("cli-descriptors/agy.json schema parity", () => {
+	it("matches claude.json / codex.json required descriptor keys", () => {
+		const agyPath = resolve(SRC_TAURI, "cli-descriptors/agy.json");
+		expect(existsSync(agyPath)).toBe(true);
+		const agy = readJson("cli-descriptors/agy.json");
+		const claude = readJson("cli-descriptors/claude.json");
+		const codex = readJson("cli-descriptors/codex.json");
+
+		for (const key of [
+			"id",
+			"displayName",
+			"executables",
+			"version",
+			"readiness",
+			"login",
+		]) {
+			expect(claude).toHaveProperty(key);
+			expect(codex).toHaveProperty(key);
+			expect(agy).toHaveProperty(key);
+		}
+		expect(agy.id).toBe("agy");
+		expect(agy.displayName).toBe("Antigravity (agy)");
+		expect(agy.executables.linux).toContain("agy");
+		expect(agy.executables.macos).toContain("agy");
+		expect(
+			agy.executables.windows.some((bin: string) =>
+				bin.toLowerCase().includes("agy"),
+			),
+		).toBe(true);
+		expect(agy.version.args).toEqual(["--version"]);
+		expect(Array.isArray(agy.readiness.classify)).toBe(true);
+		expect(agy.login.openInTerminal).toBe(true);
+	});
+});
