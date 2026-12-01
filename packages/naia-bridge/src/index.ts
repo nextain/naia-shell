@@ -29,6 +29,28 @@ export {
 	validateWorkspaceCwd,
 } from "./security.js";
 export {
+	type AfterTurnInput,
+	type BeforeTurnInput,
+	type BeforeTurnResult,
+	createTurnMemoryHooks,
+	type MemoryStoreLike,
+	type MemoryStoreRecordLike,
+	type TurnMemoryHooks,
+	type TurnMemoryHooksOptions,
+} from "./hooks.js";
+export {
+	type AcquireLeaseResult,
+	DEFAULT_LEASE_TTL_MS,
+	LeaseManager,
+	type LeaseManagerOptions,
+	type LeaseMode,
+	type LeaseRecord,
+	type LeaseRole,
+	type LeaseStatusResult,
+	type ReleaseLeaseResult,
+	type RenewLeaseResult,
+} from "./lease.js";
+export {
 	BRIDGE_VERSION,
 	type BridgeServerHandle,
 	type BridgeServerOptions,

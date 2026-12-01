@@ -6,6 +6,8 @@ import {
 	ExecutionManager,
 	type ExecutionManagerOptions,
 } from "./adapters.js";
+import type { TurnMemoryHooks } from "./hooks.js";
+import type { LeaseManager } from "./lease.js";
 import { PairingStore } from "./pairing.js";
 import {
 	applyCorsPnaHeaders,
@@ -35,6 +37,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	stateDir: string;
 	extraAllowedOrigins?: string[];
 	now?: () => number;
+	leaseManager?: LeaseManager;
+	turnHooks?: TurnMemoryHooks;
 }
 
 export interface BridgeServerHandle {
@@ -43,6 +47,7 @@ export interface BridgeServerHandle {
 	port: number;
 	pairingStore: PairingStore;
 	executionManager: ExecutionManager;
+	leaseManager?: LeaseManager;
 	pairingCode: string;
 	close: () => Promise<void>;
 }
@@ -250,6 +255,90 @@ export async function createBridgeServer(
 			return;
 		}
 
+		// GET /v1/lease?ownerId=...
+		if (method === "GET" && pathname === "/v1/lease") {
+			if (!options.leaseManager) {
+				sendJson(res, 503, { error: "lease_unavailable", message: "LeaseManager not configured" });
+				return;
+			}
+			const ownerId = url.searchParams.get("ownerId")?.trim() ?? "";
+			const status = options.leaseManager.getLeaseStatus({ selfOwnerId: ownerId });
+			sendJson(res, 200, status);
+			return;
+		}
+
+		// POST /v1/lease/acquire
+		if (method === "POST" && pathname === "/v1/lease/acquire") {
+			if (!options.leaseManager) {
+				sendJson(res, 503, { error: "lease_unavailable", message: "LeaseManager not configured" });
+				return;
+			}
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const ownerId = typeof body.ownerId === "string" ? body.ownerId.trim() : "";
+			if (!ownerId) {
+				sendJson(res, 400, { error: "missing_owner_id", message: "ownerId is required" });
+				return;
+			}
+			const role = typeof body.role === "string" ? body.role : undefined;
+			const ttlMs = typeof body.ttlMs === "number" ? body.ttlMs : undefined;
+			const result = await options.leaseManager.acquireLease({ ownerId, role, ttlMs });
+			sendJson(res, result.acquired ? 200 : 409, result);
+			return;
+		}
+
+		// POST /v1/lease/renew
+		if (method === "POST" && pathname === "/v1/lease/renew") {
+			if (!options.leaseManager) {
+				sendJson(res, 503, { error: "lease_unavailable", message: "LeaseManager not configured" });
+				return;
+			}
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const ownerId = typeof body.ownerId === "string" ? body.ownerId.trim() : "";
+			if (!ownerId) {
+				sendJson(res, 400, { error: "missing_owner_id", message: "ownerId is required" });
+				return;
+			}
+			const ttlMs = typeof body.ttlMs === "number" ? body.ttlMs : undefined;
+			const result = await options.leaseManager.renewLease({ ownerId, ttlMs });
+			sendJson(res, result.renewed ? 200 : 409, result);
+			return;
+		}
+
+		// POST /v1/lease/release
+		if (method === "POST" && pathname === "/v1/lease/release") {
+			if (!options.leaseManager) {
+				sendJson(res, 503, { error: "lease_unavailable", message: "LeaseManager not configured" });
+				return;
+			}
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const ownerId = typeof body.ownerId === "string" ? body.ownerId.trim() : "";
+			if (!ownerId) {
+				sendJson(res, 400, { error: "missing_owner_id", message: "ownerId is required" });
+				return;
+			}
+			const result = await options.leaseManager.releaseLease({ ownerId });
+			sendJson(res, result.released ? 200 : 409, result);
+			return;
+		}
+
 		// POST /v1/chat/abort
 		if (method === "POST" && pathname === "/v1/chat/abort") {
 			let body: Record<string, unknown>;
@@ -320,11 +409,41 @@ export async function createBridgeServer(
 				typeof body.requestId === "string" && body.requestId.trim().length > 0
 					? body.requestId.trim()
 					: crypto.randomUUID();
-			const prompt = typeof body.prompt === "string" ? body.prompt : undefined;
-			const messages = Array.isArray(body.messages)
+			let prompt = typeof body.prompt === "string" ? body.prompt : undefined;
+			let messages = Array.isArray(body.messages)
 				? (body.messages as Array<{ role: string; content: string }>)
 				: undefined;
 			const endpoint = typeof body.endpoint === "string" ? body.endpoint : undefined;
+			const memoryNamespace =
+				typeof body.memoryNamespace === "string" ? body.memoryNamespace : undefined;
+
+			const originalUserText = (() => {
+				if (Array.isArray(messages)) {
+					for (let i = messages.length - 1; i >= 0; i--) {
+						if (messages[i]?.role === "user" && typeof messages[i]?.content === "string") {
+							return messages[i].content;
+						}
+					}
+				}
+				return prompt ?? "";
+			})();
+
+			if (options.turnHooks) {
+				try {
+					const before = await options.turnHooks.beforeTurn({
+						messages,
+						prompt,
+						namespace: memoryNamespace,
+					});
+					if (messages !== undefined) {
+						messages = before.messages;
+					} else if (before.prompt !== undefined) {
+						prompt = before.prompt;
+					}
+				} catch {
+					// Isolate hook failure so chat stream continues uninterrupted
+				}
+			}
 
 			// Start SSE stream
 			res.writeHead(200, {
@@ -341,12 +460,30 @@ export async function createBridgeServer(
 			};
 			res.on("close", onClose);
 
+			let assistantBuffer = "";
 			try {
 				await executionManager.runChatTurn(
 					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd },
 					{
-						onDelta: (text) => writeSseEvent(res, "delta", { requestId, text }),
-						onDone: () => writeSseEvent(res, "done", { requestId }),
+						onDelta: (text) => {
+							assistantBuffer += text;
+							writeSseEvent(res, "delta", { requestId, text });
+						},
+						onDone: () => {
+							writeSseEvent(res, "done", { requestId });
+							if (options.turnHooks) {
+								void options.turnHooks
+									.afterTurn({
+										userText: originalUserText,
+										assistantText: assistantBuffer,
+										namespace: memoryNamespace,
+										sourcePath: cwd,
+									})
+									.catch(() => {
+										// Isolate post-turn hook failure
+									});
+							}
+						},
 						onError: (code, message) =>
 							writeSseEvent(res, "error", { requestId, code, message }),
 					},
@@ -382,6 +519,7 @@ export async function createBridgeServer(
 		port: actualPort,
 		pairingStore,
 		executionManager,
+		leaseManager: options.leaseManager,
 		pairingCode,
 		close: async () => {
 			executionManager.abortAll();

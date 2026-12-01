@@ -272,4 +272,56 @@ describe("BridgeServer /v1/lease/* HTTP routes & auth/Origin guards", () => {
 			await handle.close();
 		}
 	});
+
+	it("POST /v1/chat/stream isolates turnHooks failures without breaking SSE stream", async () => {
+		const stateDir = await makeTempDir();
+		const handle = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			turnHooks: {
+				async beforeTurn() {
+					throw new Error("simulated pre-turn hook failure");
+				},
+				async afterTurn() {
+					throw new Error("simulated post-turn hook failure");
+				},
+			},
+			fetchImpl: async () =>
+				new Response(
+					'data: {"choices":[{"delta":{"content":"hello-safe"}}]}\n\ndata: [DONE]\n\n',
+					{ status: 200, headers: { "Content-Type": "text/event-stream" } },
+				),
+		});
+
+		try {
+			const baseUrl = `http://127.0.0.1:${handle.port}`;
+			const pairRes = await fetch(`${baseUrl}/v1/pair/exchange`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ code: handle.pairingCode }),
+			});
+			const { token } = (await pairRes.json()) as { token: string };
+
+			const streamRes = await fetch(`${baseUrl}/v1/chat/stream`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${token}`,
+				},
+				body: JSON.stringify({
+					adapter: "local-openai",
+					endpoint: "http://127.0.0.1:11434",
+					model: "llama3",
+					messages: [{ role: "user", content: "hi" }],
+				}),
+			});
+			expect(streamRes.status).toBe(200);
+			const text = await streamRes.text();
+			expect(text).toContain("hello-safe");
+			expect(text).toContain("event: done");
+		} finally {
+			await handle.close();
+		}
+	});
 });
