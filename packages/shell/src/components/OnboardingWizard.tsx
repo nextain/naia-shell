@@ -92,6 +92,8 @@ import {
 } from "../lib/voice/local-runtime";
 import {
 	WEB_BACKGROUND_ASSETS,
+	WEB_DEFAULT_BACKGROUND,
+	getMediaFormatBadge,
 	getWebNvaThumbnailUrl,
 	isWebMode,
 	resolveWebPublicAssetUrl,
@@ -195,6 +197,7 @@ interface BgOption {
 	label: string;
 	path: string;
 	type: "image" | "video" | "";
+	formatBadge?: string;
 }
 
 interface NaiaAuthPayload {
@@ -1009,12 +1012,19 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 									?.replace(/\.[^.]+$/, "") ?? p),
 							path: p,
 							type,
+							formatBadge: getMediaFormatBadge(bundledPreset?.filename ?? p),
 						};
 					}),
 				);
 				setBackgrounds(bgs);
 				if (bgs.length > 0) {
-					const defaultPath = selectOnboardingBackground(paths);
+					const defaultPath = web
+						? (paths.find(
+								(p) =>
+									p === WEB_DEFAULT_BACKGROUND ||
+									p.endsWith(`/${WEB_DEFAULT_BACKGROUND}`),
+							) ?? selectOnboardingBackground(paths))
+						: selectOnboardingBackground(paths);
 					const defaultBg = bgs.find((b) => b.path === defaultPath) ?? bgs[0];
 					setSelectedBg(defaultBg.url);
 				}
@@ -1256,7 +1266,13 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 					.split(/[/\\]/)
 					.pop()
 					?.replace(/\.[^.]+$/, "") ?? file.name;
-			const nextOption: BgOption = { url, label, path: storedPath, type };
+			const nextOption: BgOption = {
+				url,
+				label,
+				path: storedPath,
+				type,
+				formatBadge: getMediaFormatBadge(storedPath),
+			};
 			setBackgrounds((prev) => [
 				...prev.filter((item) => item.path !== storedPath),
 				nextOption,
@@ -1778,6 +1794,46 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 								</p>
 							) : (
 								<>
+									{naiaNvas.map((path) => {
+										const filename = path.split(/[/\\]/).pop() ?? path;
+										const label = filename.replace(/\.nva$/i, "");
+										const isLoading = loadingAvatarId === path;
+										return (
+											<button
+												key={path}
+												type="button"
+												aria-pressed={
+													avatarProvider === "naia-video-avatar" &&
+													selectedNva === path
+												}
+												aria-busy={isLoading || undefined}
+												data-testid="onboarding-avatar-card"
+												className={`onboarding-step__avatar-card${avatarProvider === "naia-video-avatar" && selectedNva === path ? " onboarding-step__avatar-card--selected" : ""}${isLoading ? " onboarding-step__avatar-card--loading" : ""}`}
+												data-usage-event="onboarding-wizard.handle-nva-select-6.click"
+												onClick={() => handleNvaSelect(path)}
+											>
+												<NvaThumbnail path={path} label={label} />
+												<span className="onboarding-step__avatar-badge">
+													NVA
+												</span>
+												<span className="onboarding-step__avatar-label">
+													{label}
+												</span>
+												{isLoading && (
+													<span
+														className="onboarding-step__avatar-loading"
+														role="status"
+													>
+														<span
+															className="onboarding-step__avatar-spinner"
+															aria-hidden="true"
+														/>
+														<span>{t("onboard.character.loading")}</span>
+													</span>
+												)}
+											</button>
+										);
+									})}
 									{naiaVrms.map((path) => {
 										const filename = path.split(/[/\\]/).pop() ?? path;
 										const label = filename.replace(/\.vrm$/i, "");
@@ -1829,45 +1885,6 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 											</button>
 										);
 									})}
-									{naiaNvas.map((path) => {
-										const filename = path.split(/[/\\]/).pop() ?? path;
-										const label = filename.replace(/\.nva$/i, "");
-										const isLoading = loadingAvatarId === path;
-										return (
-											<button
-												key={path}
-												type="button"
-												aria-pressed={
-													avatarProvider === "naia-video-avatar" &&
-													selectedNva === path
-												}
-												aria-busy={isLoading || undefined}
-												className={`onboarding-step__avatar-card${avatarProvider === "naia-video-avatar" && selectedNva === path ? " onboarding-step__avatar-card--selected" : ""}${isLoading ? " onboarding-step__avatar-card--loading" : ""}`}
-												data-usage-event="onboarding-wizard.handle-nva-select-6.click"
-												onClick={() => handleNvaSelect(path)}
-											>
-												<NvaThumbnail path={path} label={label} />
-												<span className="onboarding-step__avatar-badge">
-													NVA
-												</span>
-												<span className="onboarding-step__avatar-label">
-													{label}
-												</span>
-												{isLoading && (
-													<span
-														className="onboarding-step__avatar-loading"
-														role="status"
-													>
-														<span
-															className="onboarding-step__avatar-spinner"
-															aria-hidden="true"
-														/>
-														<span>{t("onboard.character.loading")}</span>
-													</span>
-												)}
-											</button>
-										);
-									})}
 								</>
 							)}
 						</div>
@@ -1900,6 +1917,11 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 											alt={bg.label}
 											className="onboarding-step__bg-img"
 										/>
+									)}
+									{bg.formatBadge && (
+										<span className="onboarding-step__avatar-badge">
+											{bg.formatBadge}
+										</span>
 									)}
 									<span className="onboarding-step__bg-label">{bg.label}</span>
 								</button>

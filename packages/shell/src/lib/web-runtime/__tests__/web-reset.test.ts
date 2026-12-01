@@ -249,7 +249,7 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 			stage1HostedCatalog: true,
 			getShellOrigin: () => "https://dev.naia.land",
 			getShellBasePath: () => "/app/",
-			getAuthKey: () => "naia-live-key",
+			getAuthKey: () => "",
 			fetchImpl: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })),
 		});
 

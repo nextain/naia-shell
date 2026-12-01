@@ -212,7 +212,9 @@ export async function handleWebWorkspaceCommand(
 			{
 				...INITIAL_WEB_WORKSPACE_CONFIG,
 				...(!isKioskDemo() ? fallbackNaiaMainModel() : {}),
-				...(forceOnboardingAfterReset ? { onboardingComplete: false } : {}),
+				...(forceOnboardingAfterReset
+					? { onboardingComplete: false, installedWebApps: [] }
+					: {}),
 				NAIA_LOCALE: getLocale(),
 			},
 			null,

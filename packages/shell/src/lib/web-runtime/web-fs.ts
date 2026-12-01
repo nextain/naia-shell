@@ -364,32 +364,50 @@ export function createOpfsWebFs(
 				if (isNotFoundError(e)) return;
 				throw e;
 			}
-			const names: string[] = [];
-			if (typeof root.keys === "function") {
-				for await (const name of root.keys()) {
-					names.push(name);
-				}
-			} else if (typeof root.entries === "function") {
-				for await (const [name] of root.entries()) {
-					names.push(name);
-				}
-			} else {
-				const asyncIter = root[Symbol.asyncIterator];
-				if (typeof asyncIter === "function") {
-					for await (const [name] of asyncIter.call(root)) {
+			const listDirNames = async (dir: WebFsDirectoryHandle): Promise<string[]> => {
+				const names: string[] = [];
+				if (typeof dir.keys === "function") {
+					for await (const name of dir.keys()) {
 						names.push(name);
 					}
-				}
-			}
-			for (const name of names) {
-				try {
-					await root.removeEntry(name, { recursive: true });
-				} catch (e) {
-					if (!isNotFoundError(e)) {
-						// Best-effort per entry so one locked file does not block clearing others
+				} else if (typeof dir.entries === "function") {
+					for await (const [name] of dir.entries()) {
+						names.push(name);
+					}
+				} else {
+					const asyncIter = dir[Symbol.asyncIterator];
+					if (typeof asyncIter === "function") {
+						for await (const [name] of asyncIter.call(dir)) {
+							names.push(name);
+						}
 					}
 				}
-			}
+				return names;
+			};
+			const clearDirectoryRecursive = async (
+				dir: WebFsDirectoryHandle,
+			): Promise<void> => {
+				const names = await listDirNames(dir);
+				for (const name of names) {
+					try {
+						await dir.removeEntry(name, { recursive: true });
+					} catch (e) {
+						if (isNotFoundError(e)) continue;
+						// If recursive removal fails (e.g. transient lock on a nested file),
+						// descend and remove children individually, then retry removing the directory.
+						try {
+							const childDir = await dir.getDirectoryHandle(name, {
+								create: false,
+							});
+							await clearDirectoryRecursive(childDir);
+							await dir.removeEntry(name, { recursive: true });
+						} catch {
+							// Best-effort per entry so one locked file does not block clearing others
+						}
+					}
+				}
+			};
+			await clearDirectoryRecursive(root);
 		},
 	};
 }

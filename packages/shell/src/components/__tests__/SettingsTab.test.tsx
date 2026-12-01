@@ -6412,7 +6412,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			JSON.stringify({
 				provider: "webllm",
 				model: WEB_LLM_MODEL_ID,
-				backgroundVideo: "naia-dawn-city-uhd.webp",
+				backgroundVideo: "naia-autumn-office-live.mp4",
 			}),
 		);
 
@@ -6423,22 +6423,20 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"settings-bg-select",
 		)) as HTMLSelectElement;
 		await waitFor(() => {
-			expect(bgSelect.options.length).toBe(11); // None + 10 catalog entries
+			expect(bgSelect.options.length).toBe(9); // None + 8 catalog entries
 		});
 		const labels = Array.from(bgSelect.options)
 			.slice(1)
 			.map((opt) => opt.textContent);
 		expect(labels).toEqual([
-			"새벽 도시",
-			"작전실 — 나이아·지나·민호",
-			"강변 해돋이",
-			"비 오는 작업실",
-			"가을 사무실",
-			"별빛 호수",
-			"하늘 정원",
-			"가을 사무실 (움직임)",
-			"별빛 호수 (움직이는 배경)",
-			"비 오는 작업실 (움직이는 배경)",
+			"가을 사무실 [MP4]",
+			"별빛 호수 [MP4]",
+			"비 오는 작업실 [MP4]",
+			"가을 사무실 [WEBP]",
+			"별빛 호수 [WEBP]",
+			"비 오는 작업실 [WEBP]",
+			"강변 해돋이 [WEBP]",
+			"하늘 정원 [WEBP]",
 		]);
 
 		fireEvent.change(bgSelect, {
@@ -6477,7 +6475,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		) as HTMLSelectElement;
 		expect(providerSelect).toBeTruthy();
 		const optionValues = Array.from(providerSelect.options).map((o) => o.value);
-		expect(optionValues).toEqual(["vrm", "naia-video-avatar"]);
+		expect(optionValues).toEqual(["naia-video-avatar", "vrm"]);
 
 		mockInvoke.mockClear();
 		fireEvent.change(providerSelect, {
@@ -7161,7 +7159,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 				"settings-bg-select",
 			)) as HTMLSelectElement;
 			fireEvent.change(select, {
-				target: { value: "/backgrounds/naia-dawn-city-uhd.webp" },
+				target: { value: "/backgrounds/naia-sunrise-river.webp" },
 			});
 			const savedBefore = localStorage.getItem("naia-config");
 			const input = screen.getByTestId(
@@ -7172,7 +7170,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			expect(localStorage.getItem("naia-config")).toBe(savedBefore);
 			expect(
 				(screen.getByTestId("settings-bg-select") as HTMLSelectElement).value,
-			).toBe("/backgrounds/naia-dawn-city-uhd.webp");
+			).toBe("/backgrounds/naia-sunrise-river.webp");
 			expect(screen.queryByRole("alert")).toBeNull();
 		} finally {
 			setWebAssetsModeForTests(null);
@@ -7319,7 +7317,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			"settings-bg-select",
 		)) as HTMLSelectElement;
 		await waitFor(() => {
-			expect(select.options.length).toBe(11 + userFiles.length);
+			expect(select.options.length).toBe(9 + userFiles.length);
 		});
 		return { root, bg, select };
 	}
@@ -7379,11 +7377,11 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 	});
 
 	it("labels a user background differently from a bundled file with the same name", async () => {
-		const { select } = await bgSelectWithUserFiles(["naia-dawn-city-uhd.webp"]);
+		const { select } = await bgSelectWithUserFiles(["naia-sunrise-river.webp"]);
 		const userValue =
-			"opfs://naia-adk/naia-settings/background/naia-dawn-city-uhd.webp";
+			"opfs://naia-adk/naia-settings/background/naia-sunrise-river.webp";
 		const bundledOption = Array.from(select.options).find((opt) =>
-			opt.value.endsWith("/naia-dawn-city-uhd.webp"),
+			opt.value.endsWith("/naia-sunrise-river.webp"),
 		);
 		const userOption = Array.from(select.options).find(
 			(opt) => opt.value === userValue,
@@ -7401,7 +7399,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		const del = await screen.findByTestId("settings-bg-web-delete");
 		fireEvent.click(del);
 		await waitFor(() => {
-			expect(select.options.length).toBe(11);
+			expect(select.options.length).toBe(9);
 		});
 		expect(
 			Array.from(select.options).some((opt) => opt.value === user),

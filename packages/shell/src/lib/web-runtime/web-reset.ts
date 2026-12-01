@@ -8,6 +8,13 @@ import { type WebFs, getWebFs } from "./web-fs";
  * `onboardingComplete: false` so the user lands directly on Onboarding Step 1.
  */
 export const WEB_RESET_FORCE_ONBOARDING_KEY = "naia-web-reset-onboarding";
+/**
+ * Persistent localStorage marker set by Web-mode Reset ("초기화") after clearing
+ * storage so that post-reload boot keeps installed web apps at 0 instead of
+ * auto-reinstalling default Stage-1 apps or gateway entitlements. Cleared when
+ * the user explicitly installs an app.
+ */
+export const WEB_RESET_CLEAR_APPS_KEY = "naia-web-reset-clear-apps";
 
 const SHELL_INDEXEDDB_NAMES = [
 	"naia-installed-app-storage",
@@ -52,6 +59,33 @@ export function clearWebResetPendingOnboarding(): void {
 	if (typeof sessionStorage === "undefined") return;
 	try {
 		sessionStorage.removeItem(WEB_RESET_FORCE_ONBOARDING_KEY);
+	} catch {
+		// ignore storage errors
+	}
+}
+
+export function markWebResetClearedApps(): void {
+	if (typeof localStorage === "undefined") return;
+	try {
+		localStorage.setItem(WEB_RESET_CLEAR_APPS_KEY, "1");
+	} catch {
+		// ignore storage errors
+	}
+}
+
+export function hasWebResetClearedApps(): boolean {
+	if (typeof localStorage === "undefined") return false;
+	try {
+		return localStorage.getItem(WEB_RESET_CLEAR_APPS_KEY) === "1";
+	} catch {
+		return false;
+	}
+}
+
+export function clearWebResetClearedApps(): void {
+	if (typeof localStorage === "undefined") return;
+	try {
+		localStorage.removeItem(WEB_RESET_CLEAR_APPS_KEY);
 	} catch {
 		// ignore storage errors
 	}
@@ -109,15 +143,31 @@ export async function clearOpfsStorage(fs: WebFs = getWebFs()): Promise<void> {
 	try {
 		if (fs.clearRoot) {
 			await fs.clearRoot();
-			return;
 		}
 		if (fs.removeDir) {
-			await fs.removeDir(WEB_ADK_OPFS_DIR);
+			const stillExists = await fs.exists(WEB_ADK_OPFS_DIR).catch(() => false);
+			if (!fs.clearRoot || stillExists) {
+				await fs.removeDir(WEB_ADK_OPFS_DIR);
+			}
 		}
 	} catch (error) {
 		Logger.warn("WebReset", "OPFS clear failed; continuing reset", {
 			error: error instanceof Error ? error.message : String(error),
 		});
+	}
+}
+
+async function clearWebAppCaches(): Promise<void> {
+	if (typeof caches === "undefined" || typeof caches.keys !== "function") return;
+	try {
+		const keys = await caches.keys();
+		await Promise.all(
+			keys
+				.filter((name) => APP_INDEXEDDB_NAME_PATTERN.test(name))
+				.map((name) => caches.delete(name).catch(() => false)),
+		);
+	} catch {
+		// ignore CacheStorage errors
 	}
 }
 
@@ -191,7 +241,9 @@ export async function resetWebAppData(
 	await clearOpfsStorage(options?.fs ?? getWebFs());
 	clearWebAppStorage({ preserveAuth: options?.preserveAuth ?? true });
 	await clearShellIndexedDbDatabases();
+	await clearWebAppCaches();
 	markWebResetPendingOnboarding();
+	markWebResetClearedApps();
 
 	if (!options?.skipReload) {
 		if (options?.reload) {

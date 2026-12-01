@@ -129,42 +129,46 @@ export const WEB_VRM_ASSETS: readonly WebBundledAsset[] = [
 ];
 
 /**
- * 웹판 배경 카탈로그 — dist /backgrounds/* (정식 배경 그림 7종 + 반복 재생 영상 3종).
- * 이전의 아바타 썸네일 16:9 확대 파생본(ol-woman-dusk.webp, shino-uniform-dusk.webp)은
- * 화면에 얼굴만 거대하게 보이는 원인이므로 폐기하고 정식 배경으로 교체했다.
+ * 파일명·경로·URL에서 대문자 미디어 포맷 확장자 배지(`MP4`, `WEBM`, `JPG`, `PNG`, `WEBP` 등)를 추출한다.
+ * `.jpeg`는 `JPG`로 정규화하며 확장자가 없으면 빈 문자열을 돌려준다.
+ */
+export function getMediaFormatBadge(pathOrFilename: string): string {
+	const clean = pathOrFilename.split(/[?#]/)[0]?.trim() ?? "";
+	const base = clean.split(/[/\\]/).pop() ?? "";
+	const dotIdx = base.lastIndexOf(".");
+	if (dotIdx <= 0 || dotIdx === base.length - 1) return "";
+	const ext = base.slice(dotIdx + 1).toUpperCase();
+	return ext === "JPEG" ? "JPG" : ext;
+}
+
+/**
+ * 웹판 배경 카탈로그 — dist /backgrounds/* (반복 재생 영상 3종 + 정식 배경 그림 5종).
+ * 기본값인 `naia-autumn-office-live.mp4`를 목록 최상단에 배치한다.
  */
 export const WEB_BACKGROUND_ASSETS: readonly WebBackgroundAsset[] = [
 	{
-		filename: "naia-dawn-city-uhd.webp",
+		filename: "naia-autumn-office-live.mp4",
 		get label() {
-			return t("webBackground.dawnCity");
+			return t("webBackground.autumnOffice");
 		},
-		url: "/backgrounds/naia-dawn-city-uhd.webp",
-		kind: "image",
+		url: "/backgrounds/naia-autumn-office-live.mp4",
+		kind: "video",
 	},
 	{
-		filename: "naia-jina-minho-war-room-uhd.webp",
+		filename: "naia-starlight-lake-live.mp4",
 		get label() {
-			return t("webBackground.warRoom");
+			return t("webBackground.starlightLake");
 		},
-		url: "/backgrounds/naia-jina-minho-war-room-uhd.webp",
-		kind: "image",
+		url: "/backgrounds/naia-starlight-lake-live.mp4",
+		kind: "video",
 	},
 	{
-		filename: "naia-sunrise-river.webp",
-		get label() {
-			return t("webBackground.riverSunrise");
-		},
-		url: "/backgrounds/naia-sunrise-river.webp",
-		kind: "image",
-	},
-	{
-		filename: "naia-rainy-studio.webp",
+		filename: "naia-rainy-studio-live.mp4",
 		get label() {
 			return t("webBackground.rainyStudio");
 		},
-		url: "/backgrounds/naia-rainy-studio.webp",
-		kind: "image",
+		url: "/backgrounds/naia-rainy-studio-live.mp4",
+		kind: "video",
 	},
 	{
 		filename: "naia-autumn-office.webp",
@@ -183,36 +187,28 @@ export const WEB_BACKGROUND_ASSETS: readonly WebBackgroundAsset[] = [
 		kind: "image",
 	},
 	{
+		filename: "naia-rainy-studio.webp",
+		get label() {
+			return t("webBackground.rainyStudio");
+		},
+		url: "/backgrounds/naia-rainy-studio.webp",
+		kind: "image",
+	},
+	{
+		filename: "naia-sunrise-river.webp",
+		get label() {
+			return t("webBackground.riverSunrise");
+		},
+		url: "/backgrounds/naia-sunrise-river.webp",
+		kind: "image",
+	},
+	{
 		filename: "naia-sky-garden.webp",
 		get label() {
 			return t("webBackground.skyGarden");
 		},
 		url: "/backgrounds/naia-sky-garden.webp",
 		kind: "image",
-	},
-	{
-		filename: "naia-autumn-office-live.mp4",
-		get label() {
-			return t("webBackground.autumnOfficeAnimated");
-		},
-		url: "/backgrounds/naia-autumn-office-live.mp4",
-		kind: "video",
-	},
-	{
-		filename: "naia-starlight-lake-live.mp4",
-		get label() {
-			return t("webBackground.starlightLakeAnimated");
-		},
-		url: "/backgrounds/naia-starlight-lake-live.mp4",
-		kind: "video",
-	},
-	{
-		filename: "naia-rainy-studio-live.mp4",
-		get label() {
-			return t("webBackground.rainyStudioAnimated");
-		},
-		url: "/backgrounds/naia-rainy-studio-live.mp4",
-		kind: "video",
 	},
 ];
 
@@ -284,6 +280,8 @@ export const WEB_DEFAULT_BACKGROUND_URL = `/backgrounds/${WEB_DEFAULT_BACKGROUND
 export const RETIRED_WEB_BACKGROUND_FILENAMES: readonly string[] = [
 	"ol-woman-dusk.webp",
 	"shino-uniform-dusk.webp",
+	"naia-dawn-city-uhd.webp",
+	"naia-jina-minho-war-room-uhd.webp",
 ];
 
 export function isRetiredWebBackground(value: unknown): boolean {
