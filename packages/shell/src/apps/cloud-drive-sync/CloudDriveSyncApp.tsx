@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NaiaContextBridge } from "../../lib/app-registry";
-import { OPFS_BACKUP_ROOT_DIRS } from "../../lib/web-runtime/opfs-cloud-backup";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import { createGoogleDriveAdapter } from "./google-drive-adapter";
 import {
@@ -13,6 +12,7 @@ import {
 } from "./oauth-pkce";
 import { createOneDriveAdapter } from "./onedrive-adapter";
 import {
+	PERSONAL_SYNC_ALLOWLIST,
 	executeSync,
 	loadSyncBaseline,
 	planSync,
@@ -41,7 +41,7 @@ export interface CloudDriveSyncAppProps {
 	initialAccessToken?: string;
 }
 
-const DEFAULT_ROOT_DIRS: readonly string[] = OPFS_BACKUP_ROOT_DIRS;
+const DEFAULT_ROOT_DIRS: readonly string[] = PERSONAL_SYNC_ALLOWLIST;
 
 function getEnvClientId(provider: CloudDriveProviderId): string {
 	const env = (import.meta as { env?: Record<string, string | undefined> }).env;
@@ -271,6 +271,7 @@ export function CloudDriveSyncApp({
 	}, []);
 
 	const toggleRoot = useCallback((dir: string) => {
+		if (!DEFAULT_ROOT_DIRS.includes(dir)) return;
 		setSelectedRoots((prev) =>
 			prev.includes(dir) ? prev.filter((d) => d !== dir) : [...prev, dir],
 		);
@@ -429,7 +430,7 @@ export function CloudDriveSyncApp({
 								onChange={() => toggleRoot(dir)}
 								disabled={busy}
 							/>
-							<span>{dir}/</span>
+							<span>{dir === "memory-personal.json" ? dir : `${dir}/`}</span>
 						</label>
 					))}
 				</div>

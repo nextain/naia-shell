@@ -30,7 +30,7 @@ export const NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR: AppDescriptor = {
 				},
 				required: ["action"],
 			},
-			tier: 1,
+			tier: 2,
 		},
 	],
 };

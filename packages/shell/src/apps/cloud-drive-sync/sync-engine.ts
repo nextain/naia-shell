@@ -1,7 +1,4 @@
-import {
-	OPFS_BACKUP_ROOT_DIRS,
-	sha256Hex,
-} from "../../lib/web-runtime/opfs-cloud-backup";
+import { sha256Hex } from "../../lib/web-runtime/opfs-cloud-backup";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import {
 	type WebFs,
@@ -27,6 +24,84 @@ export const MAX_SYNC_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB
 export const MASS_DELETE_COUNT_THRESHOLD = 10;
 export const MASS_DELETE_RATIO_THRESHOLD = 0.2;
 export const SYNC_STATE_DIR = ".naia-sync";
+
+export const PERSONAL_SYNC_ALLOWLIST = [
+	"work",
+	"personal/work",
+	"memory-personal.json",
+] as const;
+
+export type PersonalSyncAllowlistEntry =
+	(typeof PERSONAL_SYNC_ALLOWLIST)[number];
+
+export const DEFAULT_SYNC_ROOTS: readonly string[] = PERSONAL_SYNC_ALLOWLIST;
+
+const PERSONAL_SYNC_ALLOWLIST_SET = new Set<string>(PERSONAL_SYNC_ALLOWLIST);
+const PERSONAL_SYNC_FILE_ROOTS = new Set<string>(["memory-personal.json"]);
+
+const FORBIDDEN_SYNC_SEGMENTS = new Set([
+	"orgs",
+	"data-private",
+	"conversations",
+	"naia-settings",
+	".ssh",
+	"keys",
+	"secrets",
+]);
+
+function hasForbiddenSyncSegment(segments: readonly string[]): boolean {
+	for (const seg of segments) {
+		if (FORBIDDEN_SYNC_SEGMENTS.has(seg)) return true;
+		if (seg.startsWith("org:")) return true;
+	}
+	return false;
+}
+
+export function matchesSyncRoot(relativePath: string, root: string): boolean {
+	if (PERSONAL_SYNC_FILE_ROOTS.has(root)) {
+		return relativePath === root;
+	}
+	return relativePath === root || relativePath.startsWith(`${root}/`);
+}
+
+export function isAllowedPersonalSyncPath(relativePath: string): boolean {
+	let normalized: string;
+	try {
+		normalized = validateSyncRelativePath(relativePath);
+	} catch {
+		return false;
+	}
+	const segments = normalized.split("/");
+	if (hasForbiddenSyncSegment(segments)) return false;
+	return PERSONAL_SYNC_ALLOWLIST.some((root) =>
+		matchesSyncRoot(normalized, root),
+	);
+}
+
+export function validateAllowedSyncRoots(
+	rootDirs?: readonly string[],
+): string[] {
+	const roots = rootDirs ? [...rootDirs] : [...PERSONAL_SYNC_ALLOWLIST];
+	const validated: string[] = [];
+	for (const rawRoot of roots) {
+		const trimmed = rawRoot.replace(/\/+$/, "");
+		let normalized: string;
+		try {
+			normalized = validateSyncRelativePath(trimmed);
+		} catch {
+			throw new Error(`sync_disallowed_root:${rawRoot}`);
+		}
+		const segments = normalized.split("/");
+		if (
+			hasForbiddenSyncSegment(segments) ||
+			!PERSONAL_SYNC_ALLOWLIST_SET.has(normalized)
+		) {
+			throw new Error(`sync_disallowed_root:${rawRoot}`);
+		}
+		validated.push(normalized);
+	}
+	return validated;
+}
 
 const EXCLUDED_SEGMENTS = new Set([
 	".git",
@@ -121,15 +196,24 @@ export async function saveSyncBaseline(
 
 export async function scanLocalFiles(
 	webFs: WebFs,
-	rootDirs: readonly string[] = OPFS_BACKUP_ROOT_DIRS,
+	rootDirs: readonly string[] = PERSONAL_SYNC_ALLOWLIST,
 	signal?: AbortSignal,
 ): Promise<{ files: LocalFileEntry[]; skippedCount: number }> {
+	const validatedRoots = validateAllowedSyncRoots(rootDirs);
 	const files: LocalFileEntry[] = [];
 	let skippedCount = 0;
 
+	async function readFileBytes(opfsPath: string): Promise<Uint8Array | null> {
+		return webFs.readBytes
+			? await webFs.readBytes(opfsPath)
+			: await webFs
+					.readText(opfsPath)
+					.then((t) => (t === null ? null : new TextEncoder().encode(t)));
+	}
+
 	async function walk(relDir: string): Promise<void> {
 		if (signal?.aborted) return;
-		if (isExcludedSyncPath(relDir)) {
+		if (isExcludedSyncPath(relDir) || !isAllowedPersonalSyncPath(relDir)) {
 			skippedCount++;
 			return;
 		}
@@ -138,16 +222,12 @@ export async function scanLocalFiles(
 		for (const name of entries) {
 			if (signal?.aborted) return;
 			const childRel = `${relDir}/${name}`;
-			if (isExcludedSyncPath(childRel)) {
+			if (isExcludedSyncPath(childRel) || !isAllowedPersonalSyncPath(childRel)) {
 				skippedCount++;
 				continue;
 			}
 			const childOpfs = webAdkOpfsPath(childRel);
-			const bytes = webFs.readBytes
-				? await webFs.readBytes(childOpfs)
-				: await webFs
-						.readText(childOpfs)
-						.then((t) => (t === null ? null : new TextEncoder().encode(t)));
+			const bytes = await readFileBytes(childOpfs);
 			if (bytes !== null) {
 				if (bytes.byteLength > MAX_SYNC_FILE_BYTES) {
 					skippedCount++;
@@ -166,10 +246,29 @@ export async function scanLocalFiles(
 		}
 	}
 
-	for (const root of rootDirs) {
+	for (const root of validatedRoots) {
 		if (signal?.aborted) break;
-		const exists = await webFs.exists(webAdkOpfsPath(root));
-		if (exists) {
+		const rootOpfs = webAdkOpfsPath(root);
+		const exists = await webFs.exists(rootOpfs);
+		if (!exists) continue;
+		const rootBytes = await readFileBytes(rootOpfs);
+		if (rootBytes !== null) {
+			if (
+				rootBytes.byteLength > MAX_SYNC_FILE_BYTES ||
+				isExcludedSyncPath(root) ||
+				!isAllowedPersonalSyncPath(root)
+			) {
+				skippedCount++;
+				continue;
+			}
+			const safePath = validateSyncRelativePath(root);
+			const sha256 = await sha256Hex(rootBytes);
+			files.push({
+				path: safePath,
+				size: rootBytes.byteLength,
+				sha256,
+			});
+		} else {
 			await walk(root);
 		}
 	}
@@ -187,10 +286,11 @@ export function planSync(params: {
 	propagateDeletes?: boolean;
 	allowMassDelete?: boolean;
 }): SyncPlan {
-	const rootDirs = [...(params.rootDirs ?? OPFS_BACKUP_ROOT_DIRS)];
-	const rootSet = new Set(rootDirs);
+	const rootDirs = validateAllowedSyncRoots(params.rootDirs);
 	const propagateDeletes = params.propagateDeletes ?? false;
 	const allowMassDelete = params.allowMassDelete ?? false;
+	const matchesSelectedRoots = (p: string) =>
+		rootDirs.some((r) => matchesSyncRoot(p, r));
 
 	const localMap = new Map<string, LocalFileEntry>();
 	let skippedCount = 0;
@@ -200,7 +300,10 @@ export function planSync(params: {
 			continue;
 		}
 		const safe = validateSyncRelativePath(lf.path);
-		if (!rootSet.has(safe.split("/")[0])) continue;
+		if (!isAllowedPersonalSyncPath(safe) || !matchesSelectedRoots(safe)) {
+			skippedCount++;
+			continue;
+		}
 		localMap.set(safe, { ...lf, path: safe });
 	}
 
@@ -211,15 +314,18 @@ export function planSync(params: {
 			continue;
 		}
 		const safe = validateSyncRelativePath(rf.path);
-		if (!rootSet.has(safe.split("/")[0])) continue;
+		if (!isAllowedPersonalSyncPath(safe) || !matchesSelectedRoots(safe)) {
+			skippedCount++;
+			continue;
+		}
 		remoteMap.set(safe, { ...rf, path: safe });
 	}
 
 	const allPaths = new Set<string>([
 		...localMap.keys(),
 		...remoteMap.keys(),
-		...Object.keys(params.baseline.entries).filter((p) =>
-			rootSet.has(p.split("/")[0]),
+		...Object.keys(params.baseline.entries).filter(
+			(p) => isAllowedPersonalSyncPath(p) && matchesSelectedRoots(p),
 		),
 	]);
 
@@ -363,7 +469,7 @@ export async function executeSync(params: {
 	const webFs = params.webFs ?? getWebFs();
 	const nowFn = params.now ?? (() => new Date());
 	const startedAt = nowFn().toISOString();
-	const rootDirs = params.rootDirs ?? OPFS_BACKUP_ROOT_DIRS;
+	const rootDirs = validateAllowedSyncRoots(params.rootDirs);
 
 	const result: SyncResult = {
 		provider: params.adapter.id,
@@ -450,6 +556,9 @@ export async function executeSync(params: {
 		});
 
 		try {
+			if (!isAllowedPersonalSyncPath(item.path)) {
+				throw new Error(`sync_disallowed_path:${item.path}`);
+			}
 			const opfsPath = webAdkOpfsPath(item.path);
 			if (item.action === "upload" && item.local) {
 				const bytes = webFs.readBytes
