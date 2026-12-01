@@ -22,7 +22,7 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 
 	const goToPublicApp = () => {
 		if (typeof window !== "undefined") {
-			window.location.assign("/app");
+			window.location.assign("/u");
 		}
 	};
 

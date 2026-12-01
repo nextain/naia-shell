@@ -835,15 +835,15 @@ export default function WebWorkspace() {
 			let baseRoot = root;
 			if (!baseRoot) {
 				const storageRoot = await navigator.storage.getDirectory();
-				baseRoot = await storageRoot.getDirectoryHandle("naia-adk");
+				baseRoot = await storageRoot.getDirectoryHandle("naia-adk", {
+					create: true,
+				});
 			}
 			return readOpfsDeployFilesFromRoot(baseRoot, sourcePath);
 		},
 		[root],
 	);
-	const importAvailable = Boolean(
-		status.phase === "ready" && root && navigator.locks?.request,
-	);
+	const importAvailable = Boolean(root && navigator.locks?.request);
 	const canWriteNote = showImport && importAvailable && !!importTarget && !importExtensions;
 	const noteOpen = note !== null;
 	const saving = importStatus === "saving";
@@ -923,7 +923,7 @@ export default function WebWorkspace() {
 				}
 				return navigator.storage.getDirectory();
 			})
-			.then((dir) => dir.getDirectoryHandle("naia-adk"))
+			.then((dir) => dir.getDirectoryHandle("naia-adk", { create: true }))
 			.then((dir) => {
 				if (active) {
 					setRoot(dir);
