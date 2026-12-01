@@ -1102,4 +1102,89 @@ describe("OnboardingWizard", () => {
 			// 부르지 않음 (별 step 진행). 여기서는 localStorage 저장까지만 검증.
 		});
 	});
+
+	it("publishes full VRM modelPath on selection, preserves VRM when re-entering character step, and persists VRM on completion", async () => {
+		const { invoke } = await import("@tauri-apps/api/core");
+		const previewEvents: Array<{
+			provider?: string;
+			model?: string;
+			modelPath?: string;
+		}> = [];
+		const onPreview = (e: Event) => {
+			previewEvents.push((e as CustomEvent).detail);
+		};
+		window.addEventListener("naia-avatar-preview", onPreview);
+		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
+			(cmd: string, args?: { subdir?: string }) => {
+				if (cmd === "detect_gpu_vram") return Promise.resolve(8);
+				if (cmd === "list_naia_assets") {
+					if (args?.subdir === "vrm-files") {
+						return Promise.resolve([
+							"/avatars/03-OL_Woman.vrm",
+							"/avatars/01-Sendagaya-Shino-uniform.vrm",
+						]);
+					}
+					if (args?.subdir === "nva-files") {
+						return Promise.resolve(["naia"]);
+					}
+					return Promise.resolve([]);
+				}
+				return defaultInvoke(cmd);
+			},
+		);
+
+		renderAtAgentName();
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		// agentName -> userName -> speechStyle -> character
+		fireEvent.click(screen.getByRole("button", { name: /다음|Next/ }));
+		flush();
+		fireEvent.click(screen.getByRole("button", { name: /다음|Next/ }));
+		flush();
+		fireEvent.click(screen.getByRole("button", { name: /다음|Next/ }));
+		flush();
+
+		const vrmCard = screen.getByRole("button", { name: /03-OL_Woman/ });
+		fireEvent.click(vrmCard);
+		expect(vrmCard.className).toContain("selected");
+		expect(previewEvents.at(-1)).toEqual({
+			provider: "vrm",
+			model: "03-OL_Woman.vrm",
+			modelPath: "/avatars/03-OL_Woman.vrm",
+		});
+
+		// Navigate forward to background, then back to character — VRM must remain selected and not emit NVA
+		const countBeforeNav = previewEvents.length;
+		clickNextByClass();
+		fireEvent.click(screen.getByRole("button", { name: /이전|Back/ }));
+		flush();
+		const afterReenter = previewEvents.slice(countBeforeNav);
+		expect(
+			afterReenter.some((ev) => ev.provider === "naia-video-avatar"),
+		).toBe(false);
+		expect(
+			screen.getByRole("button", { name: /03-OL_Woman/ }).className,
+		).toContain("selected");
+
+		// Complete onboarding and verify persisted config
+		clickNextByClass(); // -> background
+		clickNextByClass(); // -> provider
+		fireEvent.click(screen.getByText(/Set up later/));
+		flush();
+		clickNextByClass(); // -> complete (from voice)
+		fireEvent.click(
+			screen.getByRole("button", { name: /시작하기|Get Started/ }),
+		);
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
+		expect(config.avatarProvider).toBe("vrm");
+		expect(config.vrmModel).toBe("/avatars/03-OL_Woman.vrm");
+		window.removeEventListener("naia-avatar-preview", onPreview);
+	});
 });
