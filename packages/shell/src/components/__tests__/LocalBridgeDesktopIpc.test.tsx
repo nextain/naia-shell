@@ -313,4 +313,32 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		await stopDesktopSidecar({ invokeFn: invokeMock });
 		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_stop", undefined);
 	});
+
+	it("returns externalLoopbackRequired=true without calling pairing fetch when startDesktopSidecar resolves with mode='external-loopback' [H6, Phase 2d LOW #1]", async () => {
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: false,
+					mode: "external-loopback",
+					host: null,
+					port: null,
+					pairing_code: null,
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn();
+		const result = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.externalLoopbackRequired).toBe(true);
+		}
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
 });
