@@ -20,6 +20,8 @@ pub const STEAM_APP_ID: &str = "5354630";
 pub enum Channel {
     Standard,
     Steam,
+    Msix,
+    MacAppStore,
     Unknown,
 }
 
@@ -28,8 +30,20 @@ impl Channel {
         match self {
             Channel::Standard => "standard",
             Channel::Steam => "steam",
+            Channel::Msix => "msix",
+            Channel::MacAppStore => "mas",
             Channel::Unknown => "unknown",
         }
+    }
+
+    pub fn supports_embedded_naia_bridge(self) -> bool {
+        let _ = self;
+        false
+    }
+
+    pub fn supports_builtin_updater(self) -> bool {
+        let _ = self;
+        false
     }
 }
 
@@ -237,5 +251,38 @@ mod tests {
         assert_eq!(detect_channel(Some(&err_dir), None).as_str(), "unknown");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn marker_file_msix_and_mas_detected() {
+        let msix_dir = temp_dir("msix");
+        std::fs::write(msix_dir.join(MARKER_FILE), "msix\n").unwrap();
+        assert_eq!(detect_channel(Some(&msix_dir), None), Channel::Msix);
+        assert_eq!(Channel::Msix.as_str(), "msix");
+        std::fs::remove_dir_all(&msix_dir).unwrap();
+
+        let mas_dir = temp_dir("mas");
+        std::fs::write(mas_dir.join(MARKER_FILE), "MAS\n").unwrap();
+        assert_eq!(detect_channel(Some(&mas_dir), None), Channel::MacAppStore);
+        assert_eq!(Channel::MacAppStore.as_str(), "mas");
+        std::fs::remove_dir_all(&mas_dir).unwrap();
+    }
+
+    #[test]
+    fn channel_embedded_naia_bridge_support_matrix() {
+        assert!(Channel::Standard.supports_embedded_naia_bridge());
+        assert!(Channel::Steam.supports_embedded_naia_bridge());
+        assert!(Channel::Msix.supports_embedded_naia_bridge());
+        assert!(!Channel::MacAppStore.supports_embedded_naia_bridge());
+        assert!(!Channel::Unknown.supports_embedded_naia_bridge());
+    }
+
+    #[test]
+    fn channel_builtin_updater_support_matrix() {
+        assert!(Channel::Standard.supports_builtin_updater());
+        assert!(!Channel::Steam.supports_builtin_updater());
+        assert!(!Channel::Msix.supports_builtin_updater());
+        assert!(!Channel::MacAppStore.supports_builtin_updater());
+        assert!(!Channel::Unknown.supports_builtin_updater());
     }
 }

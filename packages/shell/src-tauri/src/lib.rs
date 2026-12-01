@@ -24,6 +24,7 @@ mod ego_host;
 mod ego_host_bridge;
 mod herdr;
 mod memory;
+mod naia_bridge_sidecar;
 mod ollama_runtime;
 mod platform;
 mod project_catalog;
