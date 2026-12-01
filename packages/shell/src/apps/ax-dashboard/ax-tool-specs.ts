@@ -26,6 +26,10 @@ export const AX_TOOL_NAMES = [
 	"skill_ax_xlsx_write",
 	"skill_ax_pptx_read",
 	"skill_ax_pptx_write",
+	"skill_memory_save",
+	"skill_memory_search",
+	"skill_kb_compile",
+	"skill_kb_search",
 ] as const;
 
 export type AxToolName = (typeof AX_TOOL_NAMES)[number];
@@ -441,6 +445,86 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 			required: ["outputPath"],
 		},
 		tier: 1,
+	},
+	{
+		name: "skill_memory_save",
+		description:
+			"Save a durable user preference, fact, or project note into Naia web OPFS memory (naia-adk/naia-settings/memory-facts.json) so future conversations remember it.",
+		parameters: {
+			type: "object",
+			properties: {
+				content: {
+					type: "string",
+					description: "Fact or preference to remember (UTF-8 text)",
+				},
+				category: {
+					type: "string",
+					description: "Optional category label (default: general)",
+				},
+			},
+			required: ["content"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_memory_search",
+		description:
+			"Search saved Naia web OPFS memory facts by keyword query.",
+		parameters: {
+			type: "object",
+			properties: {
+				query: {
+					type: "string",
+					description: "Search keywords",
+				},
+				limit: {
+					type: "number",
+					description: "Maximum number of matching facts to return (default: 10)",
+				},
+			},
+			required: ["query"],
+		},
+		tier: 0,
+	},
+	{
+		name: "skill_kb_compile",
+		description:
+			"Scan OPFS knowledge/ and work/ documents (.md, .txt, .csv, .json) and compile a BM25 knowledge base persisted to naia-adk/naia-settings/knowledge/<scope>/kb.json.",
+		parameters: {
+			type: "object",
+			properties: {
+				scope: {
+					type: "string",
+					description: "Optional KB scope name (default: workspace)",
+				},
+			},
+			required: [],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_kb_search",
+		description:
+			"Search the compiled OPFS BM25 knowledge base for relevant cards and source URIs. Auto-compiles if the scope KB does not exist yet.",
+		parameters: {
+			type: "object",
+			properties: {
+				query: {
+					type: "string",
+					description: "Search query text",
+				},
+				scope: {
+					type: "string",
+					description: "Optional KB scope name (default: workspace)",
+				},
+				limit: {
+					type: "number",
+					description: "Maximum number of hits to return (default: 8)",
+				},
+			},
+			required: ["query"],
+		},
+		tier: 0,
 	},
 ];
 

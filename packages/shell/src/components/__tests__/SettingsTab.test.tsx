@@ -4888,7 +4888,8 @@ describe("SettingsTab — memory tab (#298)", () => {
 		mockInvoke.mockResolvedValue([]);
 		try {
 			render(<SettingsTab />);
-			expect(document.querySelector('[data-settings-tab="memory"]')).toBeNull();
+			expect(document.querySelector('[data-settings-tab="memory"]')).not.toBeNull();
+			expect(document.querySelector('[data-settings-tab="knowledge"]')).not.toBeNull();
 			expect(document.querySelector('[data-settings-tab="profile"]')).toHaveClass("settings-tab-btn--active");
 			expect(transferMocks.moduleLoaded).not.toHaveBeenCalled();
 			expect(transferMocks.loadTransfer).not.toHaveBeenCalled();

@@ -3,11 +3,36 @@ import { activeCharacterCard } from "../lib/character-greeting";
 import { loadConfig } from "../lib/config";
 import { environmentSession } from "../lib/environment-skill";
 import { getLocale } from "../lib/i18n";
+import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
 import { getGestureInstructions, type MemoryContext } from "../lib/persona";
 import type { EnvironmentSegment } from "../lib/types";
+import { isWebMode } from "../lib/web-runtime/web-assets";
+import {
+	formatWebMemoryFactsContext,
+	listWebMemoryFacts,
+} from "../lib/web-runtime/web-memory-store";
 import { selectPromptAppContexts, useAppStore } from "../stores/app";
 import { useAvatarStore } from "../stores/avatar";
+
+export function shouldSuppressAxDashboardAutoSwitch(
+	ownerApp: { id: string; source?: string } | null | undefined,
+	toolName: string,
+): boolean {
+	return (
+		ownerApp?.id === "ax-dashboard" &&
+		ownerApp.source !== "installed" &&
+		(toolName === "skill_ax_schedule_list" ||
+			toolName.startsWith("skill_ax_doc_") ||
+			toolName.startsWith("skill_ax_hwp") ||
+			toolName.startsWith("skill_ax_xlsx_") ||
+			toolName.startsWith("skill_ax_pptx_") ||
+			toolName === "skill_memory_save" ||
+			toolName === "skill_memory_search" ||
+			toolName === "skill_kb_compile" ||
+			toolName === "skill_kb_search")
+	);
+}
 
 export async function buildMemoryContext(): Promise<MemoryContext> {
 	const ctx: MemoryContext = {};
@@ -23,6 +48,17 @@ export async function buildMemoryContext(): Promise<MemoryContext> {
 			!cfg?.personaDisabled && !!activeCharacterCard(cfg),
 		);
 		if (appContexts.length > 0) ctx.appContexts = appContexts;
+		if (isWebMode() && !isKioskDemo()) {
+			try {
+				const facts = await listWebMemoryFacts();
+				const formatted = formatWebMemoryFactsContext(facts, 15);
+				if (formatted) ctx.memoryFacts = formatted;
+			} catch (memErr) {
+				Logger.warn("ChatArea", "Failed to load web memory facts", {
+					error: String(memErr),
+				});
+			}
+		}
 	} catch (error) {
 		Logger.warn("ChatArea", "Failed to build memory context", {
 			error: String(error),
@@ -89,6 +125,19 @@ export function buildEnvironmentSegments(
 						instructions: getGestureInstructions(
 							memoryContext.avatarGestures,
 						).trim(),
+					},
+				},
+			],
+		});
+	}
+	if (memoryContext.memoryFacts?.trim()) {
+		segments.push({
+			kind: "app",
+			entries: [
+				{
+					type: "[Naia Memory Facts]",
+					data: {
+						facts: memoryContext.memoryFacts.trim(),
 					},
 				},
 			],

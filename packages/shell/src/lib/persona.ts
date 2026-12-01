@@ -156,6 +156,8 @@ export interface MemoryContext {
 	appContexts?: { type: string; data: Record<string, unknown> }[];
 	/** Gestures from the active pre-baked NVA, absent for other avatars. */
 	avatarGestures?: readonly NvaGestureAction[];
+	/** Formatted [Naia Memory Facts] block for web-mode prompt injection. */
+	memoryFacts?: string;
 }
 
 /** Build full system prompt from persona text + optional memory context */

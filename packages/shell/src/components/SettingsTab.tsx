@@ -3114,7 +3114,7 @@ export function SettingsTab() {
 	}, [webModelStatus.phase, webModelStatus.model]);
 
 	useEffect(() => {
-		if (isWebMode()) return;
+		if (isKioskDemo()) return;
 		let alive = true;
 		const refresh = async () => {
 			try {
@@ -5326,28 +5326,24 @@ export function SettingsTab() {
 				>
 					{t("settings.tabPersona")}
 				</button>
-				{(import.meta.env.MODE !== "web" || isKioskDemo()) && (
-					<button
-						type="button"
-						data-settings-tab="memory"
-						className={`settings-tab-btn${activeSettingsTab === "memory" ? " settings-tab-btn--active" : ""}`}
-						data-usage-event="settings-tab.set-active-settings-tab-11.click"
-						onClick={() => setActiveSettingsTab("memory")}
-					>
-						{t("settings.tabMemory")}
-					</button>
-				)}
-				{(import.meta.env.MODE !== "web" || isKioskDemo()) && (
-					<button
-						type="button"
-						data-settings-tab="knowledge"
-						className={`settings-tab-btn${activeSettingsTab === "knowledge" ? " settings-tab-btn--active" : ""}`}
-						data-usage-event="settings-tab.set-active-settings-tab-12.click"
-						onClick={() => setActiveSettingsTab("knowledge")}
-					>
-						{t("settings.tabKnowledge")}
-					</button>
-				)}
+				<button
+					type="button"
+					data-settings-tab="memory"
+					className={`settings-tab-btn${activeSettingsTab === "memory" ? " settings-tab-btn--active" : ""}`}
+					data-usage-event="settings-tab.set-active-settings-tab-11.click"
+					onClick={() => setActiveSettingsTab("memory")}
+				>
+					{t("settings.tabMemory")}
+				</button>
+				<button
+					type="button"
+					data-settings-tab="knowledge"
+					className={`settings-tab-btn${activeSettingsTab === "knowledge" ? " settings-tab-btn--active" : ""}`}
+					data-usage-event="settings-tab.set-active-settings-tab-12.click"
+					onClick={() => setActiveSettingsTab("knowledge")}
+				>
+					{t("settings.tabKnowledge")}
+				</button>
 				{(import.meta.env.MODE !== "web" || isKioskDemo()) && (
 					<button
 						type="button"
@@ -8954,7 +8950,7 @@ export function SettingsTab() {
 				</>
 			)}
 			{activeSettingsTab === "memory" &&
-				(isWebMode() ? (
+				(isKioskDemo() ? (
 					<div
 						role="status"
 						className="settings-coming-soon-banner"
@@ -8962,7 +8958,7 @@ export function SettingsTab() {
 					>
 						나이아 메모리(naia-memory) 향후 통합 예정
 					</div>
-				) : (
+				) : isWebMode() ? null : (
 				<>
 					<div className="settings-section-divider">
 						<span>{t("settings.modelsEmbedding")}</span>
@@ -9240,13 +9236,15 @@ export function SettingsTab() {
 					</SkillsTab>
 				</Suspense>
 			)}
-			{activeSettingsTab === "memory" && !isWebMode() && (
+			{activeSettingsTab === "memory" && !isKioskDemo() && (
 				<>
 					<div>
 						<div className="settings-section-divider">
 							<span>{t("settings.memorySection")}</span>
 						</div>
 
+						{!isWebMode() && (
+							<>
 						{/* Memory adapter */}
 						<div className="settings-field">
 							<label>{t("settings.memoryAdapter")}</label>
@@ -9406,6 +9404,8 @@ export function SettingsTab() {
 								</span>
 							)}
 						</div>
+							</>
+						)}
 
 						{/* Memory stats */}
 						<div role="status" data-testid="memory-pending">

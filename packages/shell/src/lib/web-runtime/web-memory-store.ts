@@ -196,3 +196,45 @@ export async function countWebMemoryFacts(fs?: WebFs): Promise<number> {
 	const existing = await readFacts(fs);
 	return existing.length;
 }
+
+const MEMORY_SECRET_PATTERNS: readonly RegExp[] = [
+	/\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g,
+	/\bAIza[0-9A-Za-z_-]{20,}\b/g,
+	/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+	/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+	/\bxox[bpas]-[A-Za-z0-9-]{12,}\b/g,
+	/\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
+	/\b(?:api[_-]?key|secret|token|password|passwd|access[_-]?token)\s*[:=]\s*["']?[^\s"',;]{6,}["']?/gi,
+	/-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+ PRIVATE KEY-----/g,
+];
+
+export function maskMemorySecret(text: string): string {
+	let masked = text;
+	for (const pattern of MEMORY_SECRET_PATTERNS) {
+		masked = masked.replace(pattern, "[REDACTED]");
+	}
+	return masked;
+}
+
+export function formatWebMemoryFactsContext(
+	facts: readonly WebMemoryFact[],
+	maxFacts = 15,
+): string {
+	const limit = Math.max(1, Math.min(50, Math.floor(maxFacts || 15)));
+	if (!Array.isArray(facts) || facts.length === 0) return "";
+	const ordered = [...facts]
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.slice(0, limit);
+	const lines = ordered
+		.map((fact) => {
+			const cleanContent = maskMemorySecret(fact.content)
+				.replace(/\s+/g, " ")
+				.trim();
+			if (!cleanContent) return null;
+			const category = fact.category?.trim() || "general";
+			return `- [${category}] ${cleanContent}`;
+		})
+		.filter((line): line is string => line !== null);
+	if (lines.length === 0) return "";
+	return `[Naia Memory Facts]\n${lines.join("\n")}`;
+}
