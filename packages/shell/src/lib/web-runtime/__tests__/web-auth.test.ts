@@ -953,3 +953,288 @@ describe("portal session auto-sync & 401 recovery (P0-1)", () => {
 		}
 	});
 });
+
+describe("portal logout reconciliation (Wave 4.16)", () => {
+	it("logs out and clears remote key, config.naiaKey, and cached credits when /api/auth/session returns 200 null, 200 {}, or 401", async () => {
+		const mod = await import("../web-auth");
+		const labBalance = await import("../../lab-balance");
+		expect(
+			(mod as Record<string, unknown>).PORTAL_AUTH_SESSION_ENDPOINT,
+		).toBe("/api/auth/session");
+		const reconcile = (
+			mod as unknown as {
+				reconcileWebAuthWithPortalSession?: (opts?: {
+					fetchImpl?: typeof fetch;
+					force?: boolean;
+				}) => Promise<string>;
+			}
+		).reconcileWebAuthWithPortalSession;
+		expect(typeof reconcile).toBe("function");
+
+		for (const makeResponse of [
+			() =>
+				new Response("null", {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			() =>
+				new Response(JSON.stringify({}), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			() =>
+				new Response(JSON.stringify({ error: "Unauthorized" }), {
+					status: 401,
+					headers: { "content-type": "application/json" },
+				}),
+		]) {
+			localStorage.clear();
+			mod.resetPortalSyncGuardForTests();
+			localStorage.setItem(
+				mod.WEB_REMOTE_KEY_STORAGE_KEY,
+				"gw-active-session-key-1234",
+			);
+			localStorage.setItem(mod.WEB_REMOTE_USER_ID_STORAGE_KEY, "u-same");
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					naiaKey: "gw-active-session-key-1234",
+					naiaUserId: "u-same",
+				}),
+			);
+			labBalance.primeLabCredits(42);
+
+			const authChanged = vi.fn();
+			window.addEventListener("naia-web-auth-changed", authChanged);
+			const fetchImpl = vi.fn<typeof fetch>(async () => makeResponse());
+			try {
+				const result = await reconcile!({ fetchImpl });
+				expect(result).toBe("logged_out");
+				expect(fetchImpl).toHaveBeenCalledWith("/api/auth/session", {
+					method: "GET",
+					credentials: "same-origin",
+					cache: "no-store",
+				});
+				expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBeNull();
+				expect(
+					localStorage.getItem(mod.WEB_REMOTE_USER_ID_STORAGE_KEY),
+				).toBeNull();
+				expect(loadConfig()?.naiaKey).toBeUndefined();
+				expect(mod.isWebAuthenticated()).toBe(false);
+				expect(labBalance.readCachedLabCredits(60_000)).toBeNull();
+				expect(authChanged).toHaveBeenCalledTimes(1);
+			} finally {
+				window.removeEventListener("naia-web-auth-changed", authChanged);
+				mod.resetPortalSyncGuardForTests();
+				localStorage.clear();
+			}
+		}
+	});
+
+	it("preserves key and returns valid when /api/auth/session matches current user and deduplicates in-flight calls", async () => {
+		localStorage.clear();
+		const mod = await import("../web-auth");
+		mod.resetPortalSyncGuardForTests();
+		const reconcile = (
+			mod as unknown as {
+				reconcileWebAuthWithPortalSession?: (opts?: {
+					fetchImpl?: typeof fetch;
+					force?: boolean;
+				}) => Promise<string>;
+			}
+		).reconcileWebAuthWithPortalSession;
+		expect(typeof reconcile).toBe("function");
+
+		localStorage.setItem(
+			mod.WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-active-session-key-1234",
+		);
+		localStorage.setItem(mod.WEB_REMOTE_USER_ID_STORAGE_KEY, "u-same");
+
+		let resolveFetch!: (res: Response) => void;
+		const fetchImpl = vi.fn<typeof fetch>(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolveFetch = resolve;
+				}),
+		);
+		try {
+			const p1 = reconcile!({ fetchImpl });
+			const p2 = reconcile!({ fetchImpl });
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+			resolveFetch(
+				new Response(JSON.stringify({ user: { id: "u-same" } }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+			const [r1, r2] = await Promise.all([p1, p2]);
+			expect(r1).toBe("valid");
+			expect(r2).toBe("valid");
+			expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+				"gw-active-session-key-1234",
+			);
+			expect(mod.isWebAuthenticated()).toBe(true);
+		} finally {
+			mod.resetPortalSyncGuardForTests();
+			localStorage.clear();
+		}
+	});
+
+	it("switches credentials via syncWebAuthFromPortalSession({ force: true }) when /api/auth/session returns a different user id", async () => {
+		localStorage.clear();
+		const mod = await import("../web-auth");
+		mod.resetPortalSyncGuardForTests();
+		const reconcile = (
+			mod as unknown as {
+				reconcileWebAuthWithPortalSession?: (opts?: {
+					fetchImpl?: typeof fetch;
+					force?: boolean;
+				}) => Promise<string>;
+			}
+		).reconcileWebAuthWithPortalSession;
+		expect(typeof reconcile).toBe("function");
+
+		localStorage.setItem(
+			mod.WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-old-user-key-1234",
+		);
+		localStorage.setItem(mod.WEB_REMOTE_USER_ID_STORAGE_KEY, "u-old");
+
+		const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+			if (input === "/api/auth/session") {
+				return new Response(JSON.stringify({ user: { id: "u-new" } }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			}
+			if (input === "/api/gateway/web-key") {
+				return new Response(
+					JSON.stringify({
+						key: "gw-new-user-key-5678",
+						userId: "u-new",
+					}),
+					{
+						status: 200,
+						headers: { "content-type": "application/json" },
+					},
+				);
+			}
+			throw new Error(`Unexpected fetch URL: ${String(input)}`);
+		});
+
+		try {
+			const result = await reconcile!({ fetchImpl });
+			expect(result).toBe("switched");
+			expect(fetchImpl).toHaveBeenCalledWith("/api/auth/session", {
+				method: "GET",
+				credentials: "same-origin",
+				cache: "no-store",
+			});
+			expect(fetchImpl).toHaveBeenCalledWith("/api/gateway/web-key", {
+				method: "POST",
+				credentials: "same-origin",
+			});
+			expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+				"gw-new-user-key-5678",
+			);
+			expect(localStorage.getItem(mod.WEB_REMOTE_USER_ID_STORAGE_KEY)).toBe(
+				"u-new",
+			);
+		} finally {
+			mod.resetPortalSyncGuardForTests();
+			localStorage.clear();
+		}
+	});
+
+	it("preserves key and returns error on 404, 429, 500, HTML fallback, or network failure (offline/local dev safety)", async () => {
+		const mod = await import("../web-auth");
+		const reconcile = (
+			mod as unknown as {
+				reconcileWebAuthWithPortalSession?: (opts?: {
+					fetchImpl?: typeof fetch;
+					force?: boolean;
+				}) => Promise<string>;
+			}
+		).reconcileWebAuthWithPortalSession;
+		expect(typeof reconcile).toBe("function");
+
+		const failureFetchers: Array<typeof fetch> = [
+			vi.fn<typeof fetch>(async () => new Response("Not Found", { status: 404 })),
+			vi.fn<typeof fetch>(async () => new Response("Too Many Requests", { status: 429 })),
+			vi.fn<typeof fetch>(async () => new Response("Internal Error", { status: 500 })),
+			vi.fn<typeof fetch>(
+				async () =>
+					new Response("<!DOCTYPE html><html><body>SPA</body></html>", {
+						status: 200,
+						headers: { "content-type": "text/html" },
+					}),
+			),
+			vi.fn<typeof fetch>(async () => {
+				throw new TypeError("Failed to fetch");
+			}),
+		];
+
+		for (const fetchImpl of failureFetchers) {
+			localStorage.clear();
+			mod.resetPortalSyncGuardForTests();
+			localStorage.setItem(
+				mod.WEB_REMOTE_KEY_STORAGE_KEY,
+				"gw-local-dev-key-1234",
+			);
+			localStorage.setItem(mod.WEB_REMOTE_USER_ID_STORAGE_KEY, "u-local");
+			try {
+				const result = await reconcile!({ fetchImpl });
+				expect(result).toBe("error");
+				expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+					"gw-local-dev-key-1234",
+				);
+				expect(mod.isWebAuthenticated()).toBe(true);
+			} finally {
+				mod.resetPortalSyncGuardForTests();
+				localStorage.clear();
+			}
+		}
+	});
+
+	it("returns skipped and preserves key in kiosk demo mode or when unauthenticated", async () => {
+		localStorage.clear();
+		const mod = await import("../web-auth");
+		mod.resetPortalSyncGuardForTests();
+		const reconcile = (
+			mod as unknown as {
+				reconcileWebAuthWithPortalSession?: (opts?: {
+					fetchImpl?: typeof fetch;
+					force?: boolean;
+				}) => Promise<string>;
+			}
+		).reconcileWebAuthWithPortalSession;
+		expect(typeof reconcile).toBe("function");
+
+		const fetchImpl = vi.fn<typeof fetch>(async () => new Response("null", { status: 200 }));
+		// Unauthenticated -> skipped
+		expect(await reconcile!({ fetchImpl })).toBe("skipped");
+		expect(fetchImpl).not.toHaveBeenCalled();
+
+		// Kiosk demo mode -> skipped and key preserved
+		localStorage.setItem(
+			mod.WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-kiosk-demo-key-1234",
+		);
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+		try {
+			expect(await reconcile!({ fetchImpl })).toBe("skipped");
+			expect(fetchImpl).not.toHaveBeenCalled();
+			expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+				"gw-kiosk-demo-key-1234",
+			);
+		} finally {
+			vi.unstubAllEnvs();
+			mod.resetPortalSyncGuardForTests();
+			localStorage.clear();
+		}
+	});
+});
