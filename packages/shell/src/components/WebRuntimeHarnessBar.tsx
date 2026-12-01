@@ -72,7 +72,7 @@ export async function toggleWebCharacterCard(): Promise<void> {
 		setActiveApp(CHARCARD_APP_ID);
 		return;
 	}
-	const storeUrl = `${NAIA_WEB_BASE_URL.replace(/\/$/u, "")}/${getLocale()}/apps`;
+	const storeUrl = `${NAIA_WEB_BASE_URL.replace(/\/$/u, "")}/${getLocale()}/apps/${CHARCARD_APP_ID}`;
 	try {
 		if (!isWebAppExplicitlyUninstalled(CHARCARD_APP_ID)) {
 			await loadInstalledApps();

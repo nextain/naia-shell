@@ -353,6 +353,9 @@ describe("CEO live-QA: App Store skill, CharCard uninstall, 2D presets, default-
 		expect(appRegistry.get(CHARCARD_APP_ID)).toBeUndefined();
 		expect(useAppStore.getState().activeApp).not.toBe(CHARCARD_APP_ID);
 		expect(openStoreSpy).toHaveBeenCalledTimes(1);
+		expect(openStoreSpy).toHaveBeenCalledWith(
+			expect.stringMatching(new RegExp(`/apps/${CHARCARD_APP_ID.replaceAll(".", "\\.")}$`)),
+		);
 
 		// Re-installing explicitly works cleanly and refreshes registry
 		await adapter.installApp(CHARCARD_APP_ID);

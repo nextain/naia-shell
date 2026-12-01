@@ -91,8 +91,41 @@ interface YtVideo {
 	channel: string;
 }
 
+const WEB_YT_SEARCH_TIMEOUT_MS = 8000;
+
 async function ytSearch(query: string): Promise<YtVideo[]> {
 	if (import.meta.env.MODE === "web") {
+		const controller =
+			typeof AbortController === "function" ? new AbortController() : undefined;
+		const timer = controller
+			? setTimeout(() => controller.abort(), WEB_YT_SEARCH_TIMEOUT_MS)
+			: undefined;
+		try {
+			const res = await fetch(
+				`/api/yt/search?q=${encodeURIComponent(query)}&max=12`,
+				controller ? { signal: controller.signal } : undefined,
+			);
+			if (res.ok) {
+				const data = (await res.json().catch(() => null)) as {
+					results?: YtVideo[];
+				} | null;
+				if (Array.isArray(data?.results) && data.results.length > 0) {
+					return data.results.map((item) => ({
+						id: item.id,
+						title: item.title,
+						thumbnail:
+							item.thumbnail ??
+							`https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+						duration: String(item.duration ?? ""),
+						channel: item.channel ?? "YouTube",
+					}));
+				}
+			}
+		} catch {
+			// Fall back to curated offline catalog on network error or timeout.
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
+		}
 		return searchWebYoutubeCatalog(query).map((item) => ({
 			id: item.id,
 			title: item.title,

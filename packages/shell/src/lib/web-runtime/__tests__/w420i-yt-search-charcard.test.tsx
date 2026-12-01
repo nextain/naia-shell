@@ -67,13 +67,13 @@ describe("Wave 4.20i: Web YouTube live search (/api/yt/search) & Character Card 
 		useAppStore.setState({ activeApp: null });
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		cleanup();
 		localStorage.clear();
 		globalThis.fetch = originalFetch;
 		setWebAssetsModeForTests(null);
 		setPlatformAppStoreAdapterForTests(null);
-		setLocale("ko");
+		await setLocale("ko");
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
 		vi.restoreAllMocks();
@@ -239,14 +239,14 @@ describe("Wave 4.20i: Web YouTube live search (/api/yt/search) & Character Card 
 
 		const base = NAIA_WEB_BASE_URL.replace(/\/$/u, "");
 
-		setLocale("ko");
+		await setLocale("ko");
 		await toggleWebCharacterCard();
 		expect(openStoreSpy).toHaveBeenNthCalledWith(
 			1,
 			`${base}/ko/apps/${CHARCARD_APP_ID}`,
 		);
 
-		setLocale("en");
+		await setLocale("en");
 		await toggleWebCharacterCard();
 		expect(openStoreSpy).toHaveBeenNthCalledWith(
 			2,
