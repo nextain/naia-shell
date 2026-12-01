@@ -69,3 +69,41 @@ export {
 	type BridgeServerOptions,
 	createBridgeServer,
 } from "./server.js";
+export {
+	assertNoDisallowedCredentialFields,
+	BRIDGE_ID_RE,
+	type BridgeRegisteredFrame,
+	type BridgeRegisterFrame,
+	type ChatAbortFrame,
+	type ChatDeltaFrame,
+	type ChatDoneFrame,
+	type ChatErrorFrame,
+	type ChatStreamRequestFrame,
+	type ClientPairFrame,
+	type ClientPairResultFrame,
+	DisallowedCredentialFieldError,
+	findDisallowedCredentialField,
+	hashPairingCode,
+	MAX_RELAY_FRAME_BYTES,
+	parseRelayFrame,
+	type PingFrame,
+	type PongFrame,
+	RELAY_PROTOCOL_VERSION,
+	type RelayFrame,
+	type RelayParseErrorCode,
+	type RelayParseResult,
+	validateBridgeId,
+} from "./relay-protocol.js";
+export {
+	createRelayServer,
+	type RelayServerHandle,
+	type RelayServerOptions,
+} from "./relay-server.js";
+export {
+	createRelayBridgeClient,
+	type EndpointValidatorFn,
+	type RelayBridgeClientHandle,
+	type RelayBridgeClientOptions,
+	type RelayClientState,
+	validateRelayUrl,
+} from "./relay-client.js";

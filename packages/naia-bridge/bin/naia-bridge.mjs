@@ -1,7 +1,12 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { createBridgeServer } from "../dist/index.js";
+import {
+	createBridgeServer,
+	createRelayBridgeClient,
+	hashPairingCode,
+} from "../dist/index.js";
 
 function parseArgs(argv) {
 	const opts = {
@@ -13,6 +18,8 @@ function parseArgs(argv) {
 		originAllow: [],
 		allowLanOpenAi: false,
 		printReadyJson: false,
+		relayUrl: "",
+		bridgeId: "",
 	};
 
 	for (let i = 0; i < argv.length; i++) {
@@ -65,6 +72,18 @@ function parseArgs(argv) {
 			case "--print-ready-json":
 				opts.printReadyJson = true;
 				break;
+			case "--relay-url":
+				if (next !== undefined) {
+					opts.relayUrl = next;
+					i += 1;
+				}
+				break;
+			case "--bridge-id":
+				if (next !== undefined) {
+					opts.bridgeId = next;
+					i += 1;
+				}
+				break;
 			default:
 				throw new Error(`Unknown argument: ${arg}`);
 		}
@@ -91,6 +110,24 @@ async function main() {
 		allowLanOpenAi: opts.allowLanOpenAi,
 	});
 
+	let relayClient = null;
+	if (opts.relayUrl) {
+		const bridgeId =
+			opts.bridgeId || `bridge-${crypto.randomBytes(6).toString("hex")}`;
+		relayClient = createRelayBridgeClient({
+			relayUrl: opts.relayUrl,
+			bridgeId,
+			pairingStore: handle.pairingStore,
+			executionManager: handle.executionManager,
+			pairingCodeHash: hashPairingCode(handle.pairingCode),
+		});
+		if (!opts.printReadyJson) {
+			process.stderr.write(
+				`naia-bridge outbound relay connecting to ${opts.relayUrl} (bridgeId=${bridgeId})\n`,
+			);
+		}
+	}
+
 	if (opts.printReadyJson) {
 		process.stdout.write(
 			`${JSON.stringify({
@@ -98,6 +135,7 @@ async function main() {
 				host: handle.host,
 				port: handle.port,
 				pairingCode: handle.pairingCode,
+				...(relayClient ? { bridgeId: relayClient.bridgeId } : {}),
 			})}\n`,
 		);
 	} else {
@@ -111,6 +149,9 @@ async function main() {
 	const shutdown = async () => {
 		if (shuttingDown) return;
 		shuttingDown = true;
+		if (relayClient) {
+			await relayClient.close();
+		}
 		await handle.close();
 		process.exit(0);
 	};

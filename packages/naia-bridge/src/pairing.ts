@@ -140,6 +140,11 @@ export class PairingStore {
 		return true;
 	}
 
+	getActiveCodeHashHex(): string | null {
+		if (!this.hasActiveCode() || !this.activeCode) return null;
+		return this.activeCode.codeHash.toString("hex");
+	}
+
 	pairedCount(): number {
 		this.pruneExpiredTokens();
 		return this.tokens.length;

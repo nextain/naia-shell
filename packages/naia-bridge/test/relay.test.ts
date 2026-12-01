@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { ExecutionManager } from "../src/adapters.js";
 import { PairingStore } from "../src/pairing.js";
@@ -460,5 +462,115 @@ describe("Phase 3 Outbound WSS Relay (Protocol, Server, Client, E2E)", () => {
 			expect(afterFrame.code).toBe("bridge_offline");
 		}
 		await afterClosePromise;
+	});
+
+	it("enforces Origin whitelist & bridgeId regex on upgrade and supports CLI --relay-url / --bridge-id flags", async () => {
+		const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-relay-cli-"));
+		cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+		const relayServer = await createRelayServer({ host: "127.0.0.1", port: 0 });
+		cleanups.push(() => relayServer.close());
+
+		// 1. Disallowed Origin must be rejected with HTTP 403 on WebSocket upgrade [H1]
+		const badOriginStatus = await new Promise<number>((resolve, reject) => {
+			const req = http.request({
+				host: "127.0.0.1",
+				port: relayServer.port,
+				path: "/relay/client?bridgeId=valid-bridge-1",
+				headers: {
+					Upgrade: "websocket",
+					Connection: "Upgrade",
+					"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+					"Sec-WebSocket-Version": "13",
+					Origin: "http://localhost.evil.com",
+				},
+			});
+			req.on("response", (res) => {
+				res.resume();
+				resolve(res.statusCode ?? 0);
+			});
+			req.on("error", reject);
+			req.end();
+		});
+		expect(badOriginStatus).toBe(403);
+
+		// 2. Invalid bridgeId must be rejected with HTTP 400
+		const badIdStatus = await new Promise<number>((resolve, reject) => {
+			const req = http.request({
+				host: "127.0.0.1",
+				port: relayServer.port,
+				path: "/relay/client?bridgeId=bad/id",
+				headers: {
+					Upgrade: "websocket",
+					Connection: "Upgrade",
+					"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+					"Sec-WebSocket-Version": "13",
+				},
+			});
+			req.on("response", (res) => {
+				res.resume();
+				resolve(res.statusCode ?? 0);
+			});
+			req.on("error", reject);
+			req.end();
+		});
+		expect(badIdStatus).toBe(400);
+
+		// 3. CLI --relay-url + --bridge-id registers outbound and exits cleanly on stdin EOF
+		const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+		const cliBin = path.join(pkgRoot, "bin", "naia-bridge.mjs");
+		const child = spawn(
+			process.execPath,
+			[
+				cliBin,
+				"--port",
+				"0",
+				"--state-dir",
+				path.join(tmpDir, "cli-state"),
+				"--print-ready-json",
+				"--relay-url",
+				relayServer.url,
+				"--bridge-id",
+				"cli-relay-01",
+			],
+			{ stdio: ["pipe", "pipe", "pipe"] },
+		);
+
+		const readyLine = await new Promise<string>((resolve, reject) => {
+			let buf = "";
+			const timer = setTimeout(() => reject(new Error("CLI ready timeout")), 5000);
+			child.stdout.on("data", (chunk: Buffer) => {
+				buf += chunk.toString("utf8");
+				const nl = buf.indexOf("\n");
+				if (nl !== -1) {
+					clearTimeout(timer);
+					resolve(buf.slice(0, nl));
+				}
+			});
+			child.on("exit", (code) => {
+				clearTimeout(timer);
+				reject(new Error(`CLI exited early with code ${String(code)}`));
+			});
+		});
+
+		const readyJson = JSON.parse(readyLine) as {
+			type: string;
+			bridgeId?: string;
+			pairingCode?: string;
+		};
+		expect(readyJson.type).toBe("ready");
+		expect(readyJson.bridgeId).toBe("cli-relay-01");
+
+		// Wait briefly for outbound registration to complete
+		for (let i = 0; i < 40 && relayServer.activeBridgeCount() === 0; i++) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		expect(relayServer.activeBridgeCount()).toBe(1);
+
+		const exitCode = await new Promise<number | null>((resolve) => {
+			child.once("exit", (code) => resolve(code));
+			child.stdin.end();
+		});
+		expect(exitCode).toBe(0);
 	});
 });
