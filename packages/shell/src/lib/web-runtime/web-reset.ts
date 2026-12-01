@@ -24,6 +24,8 @@ const SHELL_INDEXEDDB_NAMES = [
 
 const APP_STORAGE_KEY_PATTERN = /^(naia|vivari|yt-bgm|ax-)/i;
 const APP_INDEXEDDB_NAME_PATTERN = /^(naia|vivari)/i;
+// Dedicated CacheStorage filter covering shell/app/SW caches while leaving unrelated origin caches intact.
+const APP_CACHE_NAME_PATTERN = /^(naia|vivari|workbox|vite-pwa|ax-)/i;
 
 // Keep literal values matching web-auth.ts to avoid a circular import at module init.
 const PRESERVED_AUTH_KEYS = new Set<string>([
@@ -163,7 +165,7 @@ async function clearWebAppCaches(): Promise<void> {
 		const keys = await caches.keys();
 		await Promise.all(
 			keys
-				.filter((name) => APP_INDEXEDDB_NAME_PATTERN.test(name))
+				.filter((name) => APP_CACHE_NAME_PATTERN.test(name))
 				.map((name) => caches.delete(name).catch(() => false)),
 		);
 	} catch {

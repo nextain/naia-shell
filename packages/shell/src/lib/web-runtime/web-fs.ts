@@ -1,3 +1,5 @@
+import { Logger } from "../logger";
+
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
 	/** 바이너리 안전 읽기. 없으면 null. */
@@ -386,9 +388,11 @@ export function createOpfsWebFs(
 			};
 			const clearDirectoryRecursive = async (
 				dir: WebFsDirectoryHandle,
+				prefix = "",
 			): Promise<void> => {
 				const names = await listDirNames(dir);
 				for (const name of names) {
+					const entryPath = prefix ? `${prefix}/${name}` : name;
 					try {
 						await dir.removeEntry(name, { recursive: true });
 					} catch (e) {
@@ -399,10 +403,23 @@ export function createOpfsWebFs(
 							const childDir = await dir.getDirectoryHandle(name, {
 								create: false,
 							});
-							await clearDirectoryRecursive(childDir);
+							await clearDirectoryRecursive(childDir, entryPath);
 							await dir.removeEntry(name, { recursive: true });
-						} catch {
-							// Best-effort per entry so one locked file does not block clearing others
+						} catch (innerError) {
+							// Best-effort per entry so one locked file does not block clearing others,
+							// but log the residual entry rather than swallowing silently.
+							Logger.warn(
+								"WebFs",
+								`Failed to remove OPFS entry "${entryPath}" during clearRoot`,
+								{
+									entry: name,
+									path: entryPath,
+									error:
+										innerError instanceof Error
+											? innerError.message
+											: String(innerError),
+								},
+							);
 						}
 					}
 				}
