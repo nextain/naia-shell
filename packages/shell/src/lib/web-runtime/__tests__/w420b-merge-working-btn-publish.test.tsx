@@ -159,7 +159,7 @@ describe("Wave 4.20b: working badge -> terminal, static pages publish modal, wel
 
 	beforeEach(() => {
 		setLocale("ko");
-		saveConfig({ locale: "ko" });
+		saveConfig({ provider: "openai", model: "gpt-4o", apiKey: "", locale: "ko" });
 		fs = createMemoryWebFs();
 		setWebFsForTests(fs);
 		useAppStore.setState({ activeApp: "ax-dashboard" });
@@ -263,16 +263,18 @@ describe("Wave 4.20b: working badge -> terminal, static pages publish modal, wel
 
 		render(<WebWorkspace />);
 
-		const publishBtn = await waitFor(() =>
-			screen.getByTestId("web-workspace-publish-page"),
-		);
+		const publishBtn = await waitFor(() => {
+			const btn = screen.getByTestId("web-workspace-publish-page");
+			expect(btn).not.toBeDisabled();
+			return btn;
+		});
 		expect(publishBtn.textContent).toContain("페이지 게시");
 
 		fireEvent.click(publishBtn);
 
 		await waitFor(() => {
 			expect(
-				screen.getByTestId("static-pages-publish-modal"),
+				screen.getByTestId("static-pages-modal-card"),
 			).toBeInTheDocument();
 		});
 	});

@@ -251,6 +251,21 @@ export function WebVivariTerminalPanel({
 		};
 	}, []);
 
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const onOpenVivariTerminal = () => {
+			setCollapsed(false);
+			setActiveTab("agent");
+		};
+		window.addEventListener("naia:open-vivari-terminal", onOpenVivariTerminal);
+		return () => {
+			window.removeEventListener(
+				"naia:open-vivari-terminal",
+				onOpenVivariTerminal,
+			);
+		};
+	}, []);
+
 	const startPanelResize = useCallback((startY: number) => {
 		if (dragCleanupRef.current) return;
 		const startHeight = panelHeightRef.current;

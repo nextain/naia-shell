@@ -6700,36 +6700,59 @@ export function ChatArea({
 							</div>
 						)}
 
-					{(outputStage || showLiveProgress) && (
-						<output
-							className="chat-output-stage"
-							aria-live="polite"
-							aria-atomic="true"
-							data-stage={
-								outputStage ?? (activeRunningTool ? "tool" : "thinking")
-							}
-							data-testid={showLiveProgress ? "chat-live-progress" : undefined}
-						>
-							<span className="voice-status-spinner" aria-hidden="true" />
-							<span>
-								{voiceModelPreparing
-									? t("chat.outputStage.voiceInit")
-									: showLiveProgress
-										? (() => {
-												const activeLocale = loadConfig()?.locale || getLocale();
-												const isEn = activeLocale.toLowerCase().startsWith("en");
-												return `${formatChatLiveProgressLabel(activeRunningTool, activeLocale)} (${
-													isEn
-														? `${liveProgressElapsedSec}s`
-														: `${liveProgressElapsedSec}초`
-												})`;
-											})()
+					{(outputStage || showLiveProgress) &&
+						(showLiveProgress && !voiceModelPreparing ? (
+							<button
+								type="button"
+								className="chat-output-stage chat-output-stage--clickable"
+								aria-live="polite"
+								aria-atomic="true"
+								data-stage={
+									outputStage ?? (activeRunningTool ? "tool" : "thinking")
+								}
+								data-testid="chat-live-progress"
+								style={{ cursor: "pointer" }}
+								onClick={() => {
+									useAppStore.getState().setActiveApp("workspace");
+									if (typeof window !== "undefined") {
+										window.dispatchEvent(
+											new CustomEvent("naia:open-vivari-terminal"),
+										);
+									}
+								}}
+							>
+								<span className="voice-status-spinner" aria-hidden="true" />
+								<span>
+									{(() => {
+										const activeLocale = loadConfig()?.locale || getLocale();
+										const isEn = activeLocale.toLowerCase().startsWith("en");
+										return `[작업 중] ${formatChatLiveProgressLabel(activeRunningTool, activeLocale)} (${
+											isEn
+												? `${liveProgressElapsedSec}s`
+												: `${liveProgressElapsedSec}초`
+										})`;
+									})()}
+								</span>
+							</button>
+						) : (
+							<output
+								className="chat-output-stage"
+								aria-live="polite"
+								aria-atomic="true"
+								data-stage={
+									outputStage ?? (activeRunningTool ? "tool" : "thinking")
+								}
+							>
+								<span className="voice-status-spinner" aria-hidden="true" />
+								<span>
+									{voiceModelPreparing
+										? t("chat.outputStage.voiceInit")
 										: outputStage
 											? t(`chat.outputStage.${outputStage}`)
 											: ""}
-							</span>
-						</output>
-					)}
+								</span>
+							</output>
+						))}
 						</>
 					)}
 

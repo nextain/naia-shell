@@ -48,15 +48,17 @@ describe("ax-store", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("seeds initial OPFS structure and welcome.md once", async () => {
+	it("seeds initial OPFS structure with work/index.md and does not seed welcome.md", async () => {
 		await ensureAxSeedData(fs);
 		const store = await readScheduleStore(fs);
 		expect(store.version).toBe(1);
 		expect(store.agentId).toBe("naia");
 		expect(store.items).toEqual([]);
 
+		const indexContent = await readAxDoc("work/index.md", fs);
+		expect(indexContent).not.toBeNull();
 		const docs = await listAxFiles("docs", undefined, fs);
-		expect(docs.map((d) => d.name)).toContain("welcome.md");
+		expect(docs.map((d) => d.name)).not.toContain("welcome.md");
 	});
 
 	it("supports schedule CRUD, status transitions, and corrupted JSON recovery", async () => {

@@ -824,14 +824,6 @@ export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
 				WELCOME_DOC_CONTENT,
 			);
 		}
-
-		const existingDocs = (await fs.listEntries?.(webAdkOpfsPath(AX_DOCS_DIR))) ?? [];
-		if (existingDocs.length === 0) {
-			await fs.writeBytes(
-				webAdkOpfsPath(`${AX_DOCS_DIR}/welcome.md`),
-				WELCOME_DOC_CONTENT,
-			);
-		}
 	});
 }
 

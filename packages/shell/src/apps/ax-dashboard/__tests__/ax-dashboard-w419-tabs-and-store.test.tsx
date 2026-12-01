@@ -59,10 +59,22 @@ describe("Wave 4.19: AX Dashboard 3-tab layout (일정 / 작업 / 결정, no 문
 		]);
 		expect(tabs[0]).toHaveAttribute("aria-selected", "true");
 
+		// Wait for initial async seed remount (ensureAxSeedData -> setRev) to settle before clicking tabs
+		await waitFor(
+			async () => {
+				expect(await readAxDoc("work/index.md", fs)).not.toBeNull();
+				expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument();
+			},
+			{ timeout: 5000 },
+		);
+
 		// Switch to 작업 and 결정 tabs cleanly
-		fireEvent.click(screen.getByTestId("embed-tab-work"));
 		await waitFor(
 			() => {
+				const workTab = screen.getByTestId("embed-tab-work");
+				if (workTab.getAttribute("aria-selected") !== "true") {
+					fireEvent.click(workTab);
+				}
 				expect(screen.getByTestId("embed-tab-work")).toHaveAttribute(
 					"aria-selected",
 					"true",
@@ -72,9 +84,14 @@ describe("Wave 4.19: AX Dashboard 3-tab layout (일정 / 작업 / 결정, no 문
 			{ timeout: 5000 },
 		);
 
-		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
 		await waitFor(
-			() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument(),
+			() => {
+				const decisionsTab = screen.getByTestId("embed-tab-decisions");
+				if (decisionsTab.getAttribute("aria-selected") !== "true") {
+					fireEvent.click(decisionsTab);
+				}
+				expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument();
+			},
 			{ timeout: 5000 },
 		);
 		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();

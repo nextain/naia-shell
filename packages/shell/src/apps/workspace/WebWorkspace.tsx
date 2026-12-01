@@ -7,6 +7,7 @@ import {
 	type PointerEvent as ReactPointerEvent,
 	Suspense,
 	lazy,
+	useCallback,
 	useEffect,
 	useRef,
 	useState,
@@ -58,6 +59,10 @@ import {
 	subscribeWebAdkStatus,
 } from "../../lib/web-runtime/web-adk-status";
 import { resolveWorkspaceViewer } from "./viewer-registry";
+import {
+	StaticPagesPublishModal,
+	type StaticPagesDeploySourceFile,
+} from "./StaticPagesPublishModal";
 import {
 	WorkspaceOfficePreview,
 	isWebOfficeDocument,
@@ -144,6 +149,58 @@ async function ensureDefaultWorkIndexFile(
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+async function collectOpfsDeployDirFiles(
+	dir: FileSystemDirectoryHandle,
+	prefix: string,
+	out: StaticPagesDeploySourceFile[],
+): Promise<void> {
+	for await (const entry of (dir as EntriesDirectory).values()) {
+		if (!entry.name || entry.name.startsWith(".")) continue;
+		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+		if (entry.kind === "file") {
+			const fileObj = await (entry as FileSystemFileHandle).getFile();
+			const bytes = new Uint8Array(await fileObj.arrayBuffer());
+			out.push({ path: relPath, bytes });
+		} else if (entry.kind === "directory") {
+			const subDir = await dir.getDirectoryHandle(entry.name);
+			await collectOpfsDeployDirFiles(subDir, relPath, out);
+		}
+	}
+}
+
+async function readOpfsDeployFilesFromRoot(
+	rootDir: FileSystemDirectoryHandle,
+	sourcePath: string,
+): Promise<StaticPagesDeploySourceFile[]> {
+	const cleaned = sourcePath
+		.trim()
+		.replace(/^opfs:\/\/naia-adk\/?/i, "")
+		.replace(/^\/+|\/+$/g, "");
+	const segments = cleaned ? cleaned.split("/").filter(Boolean) : [];
+	if (segments.length === 0) {
+		const out: StaticPagesDeploySourceFile[] = [];
+		await collectOpfsDeployDirFiles(rootDir, "", out);
+		return out;
+	}
+	let parentDir = rootDir;
+	for (let i = 0; i < segments.length - 1; i += 1) {
+		parentDir = await parentDir.getDirectoryHandle(segments[i]);
+	}
+	const leaf = segments[segments.length - 1];
+	try {
+		const fileHandle = await parentDir.getFileHandle(leaf);
+		const fileObj = await fileHandle.getFile();
+		const bytes = new Uint8Array(await fileObj.arrayBuffer());
+		const deployPath = /\.html?$/i.test(leaf) ? "index.html" : leaf;
+		return [{ path: deployPath, bytes }];
+	} catch {
+		const targetDir = await parentDir.getDirectoryHandle(leaf);
+		const out: StaticPagesDeploySourceFile[] = [];
+		await collectOpfsDeployDirFiles(targetDir, "", out);
+		return out;
 	}
 }
 
@@ -767,6 +824,23 @@ export default function WebWorkspace() {
 		setContextMenu({ x, y, relPath, isDir });
 	};
 	const showImport = !isKioskDemo();
+	const [publishOpen, setPublishOpen] = useState(false);
+	const selectedRelPath = file
+		? toWebWorkspaceRelPath(file)
+		: importTarget
+			? toWebWorkspaceRelPath(importTarget.path)
+			: "work";
+	const readOpfsDeployFiles = useCallback(
+		async (sourcePath: string): Promise<StaticPagesDeploySourceFile[]> => {
+			let baseRoot = root;
+			if (!baseRoot) {
+				const storageRoot = await navigator.storage.getDirectory();
+				baseRoot = await storageRoot.getDirectoryHandle("naia-adk");
+			}
+			return readOpfsDeployFilesFromRoot(baseRoot, sourcePath);
+		},
+		[root],
+	);
 	const importAvailable = Boolean(
 		status.phase === "ready" && root && navigator.locks?.request,
 	);
@@ -1298,6 +1372,16 @@ export default function WebWorkspace() {
 							>
 								+ 새 폴더
 							</button>
+							{!noteOpen && (
+								<button
+									type="button"
+									data-testid="web-workspace-publish-page"
+									disabled={!root || saving}
+									onClick={() => setPublishOpen(true)}
+								>
+									페이지 게시
+								</button>
+							)}
 							{newFolderParent !== null && (
 								<form
 									data-testid="web-workspace-new-folder-form"
@@ -1490,6 +1574,15 @@ export default function WebWorkspace() {
 									{t("g1b.webwsRevert")}
 								</button>
 							)}
+							{showImport && !showExplorer && (
+								<button
+									type="button"
+									data-testid="web-workspace-publish-page"
+									onClick={() => setPublishOpen(true)}
+								>
+									페이지 게시
+								</button>
+							)}
 							<button type="button" onClick={() => void download()}>
 								{t("webExplorer.download")}
 							</button>
@@ -1539,6 +1632,14 @@ export default function WebWorkspace() {
 			)}
 			</div>
 			{!isKioskDemo() && <WebVivariTerminalPanel />}
+			{showImport && (
+				<StaticPagesPublishModal
+					open={publishOpen}
+					onClose={() => setPublishOpen(false)}
+					initialSourcePath={selectedRelPath}
+					readDeployFiles={readOpfsDeployFiles}
+				/>
+			)}
 			{contextMenu &&
 				typeof document !== "undefined" &&
 				createPortal(
