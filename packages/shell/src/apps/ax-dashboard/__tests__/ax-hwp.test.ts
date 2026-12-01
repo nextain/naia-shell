@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/web-fs";
 import {
+	createHwpxFromMarkdown,
 	detectAxHwpKind,
 	extractAxHwpDocument,
 	fillAxHwpxFromMarkdown,
@@ -840,5 +841,146 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		expect(badRes.isError).toBe(true);
 		expect(badRes.output).toMatch(/ax_hwp_unsupported/);
 		expect(await readAxFileBytes("work/docs/should-not-exist.hwpx", fs)).toBeNull();
+	});
+
+	it("emits Hancom Hangul compliant header.xml and section0.xml (no 0% text shrink) with round-trip fill compatibility", () => {
+		const md = [
+			"# 독서토론동아리 운영계획서",
+			"",
+			"확정된 대안 A 예산안 기준 계획서입니다.",
+			"",
+			"| 항목 | 산출근거 | 금액 |",
+			"| --- | --- | --- |",
+			"| 도서구입비 | 10권 x 15,000원 | 150,000원 |",
+			"| 다과비 | 5회 x 20,000원 | 100,000원 |",
+		].join("\n");
+
+		const generated = createHwpxFromMarkdown(md);
+		const entries = unzipSync(generated.bytes);
+		const headerXml = strFromU8(entries["Contents/header.xml"]);
+		const sectionXml = strFromU8(entries["Contents/section0.xml"]);
+
+		// 1. All 7 OWPML fontface languages registered
+		expect(headerXml).toContain('<hh:fontfaces itemCnt="7">');
+		for (const lang of [
+			"HANGUL",
+			"LATIN",
+			"HANJA",
+			"JAPANESE",
+			"OTHER",
+			"SYMBOL",
+			"USER",
+		]) {
+			expect(headerXml).toMatch(new RegExp(`<hh:fontface\\s+lang="${lang}"`));
+		}
+
+		// 2. charPr id="0" must NOT be self-closing and must include fontRef/ratio/spacing/relSz/offset
+		const charPrMatch = headerXml.match(
+			/<hh:charPr\b[^>]*\bid="0"[^>]*>([\s\S]*?)<\/hh:charPr>/,
+		);
+		expect(charPrMatch).not.toBeNull();
+		const charPrBody = charPrMatch![1];
+		expect(charPrBody).toContain(
+			'<hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>',
+		);
+		expect(charPrBody).toContain(
+			'<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>',
+		);
+		expect(charPrBody).toContain(
+			'<hh:spacing hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>',
+		);
+		expect(charPrBody).toContain(
+			'<hh:relSz hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>',
+		);
+		expect(charPrBody).toContain(
+			'<hh:offset hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>',
+		);
+
+		// 3. paraPr id="0" must include align, lineSpacing 160%, and margin
+		const paraPrMatch = headerXml.match(
+			/<hh:paraPr\b[^>]*\bid="0"[^>]*>([\s\S]*?)<\/hh:paraPr>/,
+		);
+		expect(paraPrMatch).not.toBeNull();
+		const paraPrBody = paraPrMatch![1];
+		expect(paraPrBody).toContain(
+			'<hh:align horizontal="JUSTIFY" vertical="BASELINE"/>',
+		);
+		expect(paraPrBody).toContain(
+			'<hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>',
+		);
+		expect(paraPrBody).toMatch(/<hh:margin>[\s\S]*?<\/hh:margin>/);
+
+		// 4. borderFill id="1" (default none) and id="2" (0.12 mm solid table border)
+		expect(headerXml).toContain('<hh:borderFills itemCnt="2">');
+		const bf1Match = headerXml.match(
+			/<hh:borderFill\b[^>]*\bid="1"[^>]*>([\s\S]*?)<\/hh:borderFill>/,
+		);
+		const bf2Match = headerXml.match(
+			/<hh:borderFill\b[^>]*\bid="2"[^>]*>([\s\S]*?)<\/hh:borderFill>/,
+		);
+		expect(bf1Match).not.toBeNull();
+		expect(bf2Match).not.toBeNull();
+		expect(bf1Match![1]).toContain('<hh:leftBorder type="NONE"');
+		for (const side of [
+			"leftBorder",
+			"rightBorder",
+			"topBorder",
+			"bottomBorder",
+		]) {
+			expect(bf2Match![1]).toContain(
+				`<hh:${side} type="SOLID" width="0.12 mm" color="#000000"/>`,
+			);
+		}
+
+		// 5. section0.xml first paragraph has secPr with A4 width="59528" height="84188" & margins
+		const firstParaMatch = sectionXml.match(/<hp:p\b[^>]*>([\s\S]*?)<\/hp:p>/);
+		expect(firstParaMatch).not.toBeNull();
+		expect(firstParaMatch![1]).toContain("<hp:secPr");
+		expect(firstParaMatch![1]).toMatch(
+			/<hp:pagePr\b[^>]*\bwidth="59528"[^>]*\bheight="84188"/,
+		);
+		expect(firstParaMatch![1]).toMatch(
+			/<hp:margin\b[^>]*\bleft="\d+"[^>]*\bright="\d+"[^>]*\btop="\d+"[^>]*\bbottom="\d+"/,
+		);
+
+		// 6. Table and cells reference borderFillIDRef="2" and cellSz sums match tbl sz
+		expect(sectionXml).toMatch(/<hp:tbl\b[^>]*\bborderFillIDRef="2"/);
+		const cellRefs = [...sectionXml.matchAll(/<hp:tc\b[^>]*\bborderFillIDRef="(\d+)"/g)].map(
+			(m) => m[1],
+		);
+		expect(cellRefs.length).toBe(9);
+		expect(cellRefs.every((id) => id === "2")).toBe(true);
+
+		const tblSzMatch = sectionXml.match(
+			/<hp:sz\b[^>]*\bwidth="(\d+)"[^>]*\bheight="(\d+)"/,
+		);
+		expect(tblSzMatch).not.toBeNull();
+		const tblWidth = Number(tblSzMatch![1]);
+		const tblHeight = Number(tblSzMatch![2]);
+		const firstRowMatch = sectionXml.match(/<hp:tr>([\s\S]*?)<\/hp:tr>/);
+		expect(firstRowMatch).not.toBeNull();
+		const rowCellWidths = [
+			...firstRowMatch![1].matchAll(/<hp:cellSz\s+width="(\d+)"\s+height="(\d+)"\/>/g),
+		].map((m) => ({ w: Number(m[1]), h: Number(m[2]) }));
+		expect(rowCellWidths.length).toBe(3);
+		expect(rowCellWidths.reduce((sum, c) => sum + c.w, 0)).toBe(tblWidth);
+		expect(rowCellWidths[0].h * 3).toBe(tblHeight);
+
+		// 7. Round-trip extraction and template fill preserve content and XML structure
+		const extracted = extractAxHwpDocument(generated.bytes);
+		expect(extracted.paragraphs).toEqual([
+			"독서토론동아리 운영계획서",
+			"확정된 대안 A 예산안 기준 계획서입니다.",
+		]);
+		expect(extracted.tables[0]).toEqual([
+			["항목", "산출근거", "금액"],
+			["도서구입비", "10권 x 15,000원", "150,000원"],
+			["다과비", "5회 x 20,000원", "100,000원"],
+		]);
+
+		const updatedMd = md.replace("150,000원", "180,000원");
+		const refilled = fillAxHwpxFromMarkdown(generated.bytes, updatedMd);
+		expect(refilled.replacements).toBe(1);
+		expect(extractAxHwpDocument(refilled.bytes).tables[0][1][2]).toBe("180,000원");
 	});
 });
