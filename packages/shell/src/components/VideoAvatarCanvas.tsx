@@ -680,6 +680,25 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		};
 	}, [video, canvas, manifest, bundleDir, webArchive, nvaModel, setLoaded]);
 
+	useEffect(() => {
+		if (!video) return;
+		const resumeOnGesture = () => {
+			if (video.paused && Boolean(video.src)) {
+				void video.play()?.catch(() => {});
+			}
+		};
+		document.addEventListener("pointerdown", resumeOnGesture, {
+			passive: true,
+		});
+		document.addEventListener("touchstart", resumeOnGesture, {
+			passive: true,
+		});
+		return () => {
+			document.removeEventListener("pointerdown", resumeOnGesture);
+			document.removeEventListener("touchstart", resumeOnGesture);
+		};
+	}, [video]);
+
 	return (
 		<div
 			ref={avatarAreaRef}
@@ -702,18 +721,20 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 				touchAction: "none",
 			}}
 		>
-			{/* Hidden decode buffer — never shown directly (mp4 talking clips have no
-			    alpha, so the visible surface is always the composited canvas below). */}
+			{/* Hidden decode buffer — kept compositor-visible (16x16, opacity 0.01, zIndex -1)
+			    so Android Chrome does not cull/freeze video decoding behind the canvas. */}
 			{/* biome-ignore lint/a11y/useMediaCaption: speech text is already rendered in the chat transcript. */}
 			<video
 				ref={setVideo}
+				autoPlay
 				muted
 				playsInline
 				style={{
 					position: "absolute",
-					width: 1,
-					height: 1,
-					opacity: 0,
+					width: 16,
+					height: 16,
+					opacity: 0.01,
+					zIndex: -1,
 					pointerEvents: "none",
 				}}
 			/>
