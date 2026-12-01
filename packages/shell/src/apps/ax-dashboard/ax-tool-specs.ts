@@ -355,7 +355,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_pptx_write",
 		description:
-			"Build a standards-compliant .pptx presentation from approved Markdown (## headings and bullets) or explicit slides JSON and write it to OPFS (outputPath must end with .pptx).",
+			"Build a modern styled, standards-compliant .pptx presentation from approved Markdown (## headings and bullets) or explicit slides JSON and write it to OPFS (outputPath must end with .pptx). Supports theme presets and HEX colors.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -372,7 +372,42 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				slides: {
 					type: "array",
 					description:
-						"Optional explicit array of { title: string, bullets: string[], notes?: string } slides",
+						"Optional explicit array of { title: string, bullets: string[], notes?: string, subtitle?: string, layout?: 'cover'|'content'|'cards', theme?: string, backgroundColor?: string, accentColor?: string, titleColor?: string, textColor?: string, cardColor?: string } slides",
+				},
+				theme: {
+					type: "string",
+					description:
+						"Optional visual theme preset: 'navy' (default), 'forest', 'warm', 'slate', or 'minimal'",
+				},
+				backgroundColor: {
+					type: "string",
+					description:
+						"Optional slide background HEX color (e.g. '#F4F7FB' or '#1B365D')",
+				},
+				accentColor: {
+					type: "string",
+					description:
+						"Optional accent bar and bullet HEX color (e.g. '#2B6CB0')",
+				},
+				titleColor: {
+					type: "string",
+					description:
+						"Optional slide title text HEX color (e.g. '#1B365D')",
+				},
+				textColor: {
+					type: "string",
+					description:
+						"Optional body bullet text HEX color (e.g. '#243447')",
+				},
+				cardColor: {
+					type: "string",
+					description:
+						"Optional content card container HEX color (e.g. '#FFFFFF')",
+				},
+				subtitle: {
+					type: "string",
+					description:
+						"Optional subtitle displayed on the cover slide (slide 1)",
 				},
 			},
 			required: ["outputPath"],

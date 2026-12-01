@@ -574,7 +574,9 @@ describe("ax-office pure-browser OOXML (.xlsx / .pptx)", () => {
 		);
 		expect(res.isError).toBeFalsy();
 
-		const bytes = await fs.readBytes("/naia-adk/work/docs/styled-deck.pptx");
+		const bytes = await fs.readBytes?.("naia-adk/work/docs/styled-deck.pptx");
+		expect(bytes).toBeInstanceOf(Uint8Array);
+		if (!bytes) throw new Error("expected styled-deck.pptx bytes");
 		const entries = unzipSync(bytes);
 		const slide1Xml = strFromU8(entries["ppt/slides/slide1.xml"]);
 		const slide2Xml = strFromU8(entries["ppt/slides/slide2.xml"]);

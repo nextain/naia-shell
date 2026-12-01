@@ -36,7 +36,7 @@
 .web-workspace-tree.herdr-workspace__files {
 	flex: 0 0 var(--web-tree-width, 236px);
 	width: var(--web-tree-width, 236px);
-	min-width: 160px;
+	min-width: 140px;
 	max-width: 42%;
 	overflow: auto;
 	background: var(--surface, #242424);
@@ -57,6 +57,7 @@
 	background: var(--border-color, rgba(148, 163, 184, 0.16));
 	transition: background 120ms ease;
 	user-select: none;
+	touch-action: none;
 }
 .web-workspace-resizer:hover,
 .web-workspace-resizer:active {

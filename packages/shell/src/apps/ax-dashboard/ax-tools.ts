@@ -88,7 +88,33 @@ function parseSlidesArg(raw: unknown): AxPptxSlideInput[] | null {
 			? rec.bullets.map((b) => String(b))
 			: [];
 		const notes = typeof rec.notes === "string" ? rec.notes : undefined;
-		slides.push({ title: rec.title, bullets, notes });
+		const subtitle =
+			typeof rec.subtitle === "string" ? rec.subtitle : undefined;
+		const layout = typeof rec.layout === "string" ? rec.layout : undefined;
+		const theme = typeof rec.theme === "string" ? rec.theme : undefined;
+		const backgroundColor =
+			typeof rec.backgroundColor === "string" ? rec.backgroundColor : undefined;
+		const titleColor =
+			typeof rec.titleColor === "string" ? rec.titleColor : undefined;
+		const textColor =
+			typeof rec.textColor === "string" ? rec.textColor : undefined;
+		const accentColor =
+			typeof rec.accentColor === "string" ? rec.accentColor : undefined;
+		const cardColor =
+			typeof rec.cardColor === "string" ? rec.cardColor : undefined;
+		slides.push({
+			title: rec.title,
+			bullets,
+			notes,
+			subtitle,
+			layout,
+			theme,
+			backgroundColor,
+			titleColor,
+			textColor,
+			accentColor,
+			cardColor,
+		});
 	}
 	return slides;
 }
@@ -493,7 +519,29 @@ export async function executeAxTool(
 						isError: true,
 					};
 				}
-				const bytes = buildPptxFromSlides(slides);
+				if (
+					typeof args.subtitle === "string" &&
+					args.subtitle.trim().length > 0 &&
+					!slides[0].subtitle
+				) {
+					slides[0] = { ...slides[0], subtitle: args.subtitle.trim() };
+				}
+				const pptxOpts = {
+					theme: typeof args.theme === "string" ? args.theme : undefined,
+					backgroundColor:
+						typeof args.backgroundColor === "string"
+							? args.backgroundColor
+							: undefined,
+					titleColor:
+						typeof args.titleColor === "string" ? args.titleColor : undefined,
+					textColor:
+						typeof args.textColor === "string" ? args.textColor : undefined,
+					accentColor:
+						typeof args.accentColor === "string" ? args.accentColor : undefined,
+					cardColor:
+						typeof args.cardColor === "string" ? args.cardColor : undefined,
+				};
+				const bytes = buildPptxFromSlides(slides, pptxOpts);
 				const webFs = fs ?? getWebFs();
 				await withAxWriteLock(async () => {
 					await webFs.writeBytes(webAdkOpfsPath(safePath), bytes);

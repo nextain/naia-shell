@@ -33,10 +33,30 @@ export interface AxPptxSlide {
 	notes: string;
 }
 
+export type AxPptxThemeName = "navy" | "forest" | "warm" | "slate" | "minimal";
+
 export interface AxPptxSlideInput {
 	title: string;
 	bullets: string[];
 	notes?: string;
+	subtitle?: string;
+	layout?: "cover" | "content" | "cards" | string;
+	theme?: string;
+	backgroundColor?: string;
+	titleColor?: string;
+	textColor?: string;
+	accentColor?: string;
+	cardColor?: string;
+}
+
+export interface AxPptxBuildOptions {
+	theme?: string;
+	backgroundColor?: string;
+	titleColor?: string;
+	textColor?: string;
+	accentColor?: string;
+	cardColor?: string;
+	layout?: string;
 }
 
 export interface AxPptxParsedDocument {
@@ -763,32 +783,238 @@ export function parsePptxToMarkdown(bytes: Uint8Array): AxPptxParsedDocument {
 	};
 }
 
-function buildSlideXml(slide: AxPptxSlideInput): string {
+interface AxPptxThemePalette {
+	backgroundColor: string;
+	coverBackgroundColor: string;
+	coverTitleColor: string;
+	coverTextColor: string;
+	titleColor: string;
+	textColor: string;
+	accentColor: string;
+	cardColor: string;
+	cardBorderColor: string;
+	mutedColor: string;
+}
+
+const AX_PPTX_THEMES: Record<AxPptxThemeName, AxPptxThemePalette> = {
+	navy: {
+		backgroundColor: "F4F7FB",
+		coverBackgroundColor: "1B365D",
+		coverTitleColor: "FFFFFF",
+		coverTextColor: "DCE6F2",
+		titleColor: "1B365D",
+		textColor: "243447",
+		accentColor: "2B6CB0",
+		cardColor: "FFFFFF",
+		cardBorderColor: "D6E0EE",
+		mutedColor: "64748B",
+	},
+	forest: {
+		backgroundColor: "F4F8F5",
+		coverBackgroundColor: "1B4332",
+		coverTitleColor: "FFFFFF",
+		coverTextColor: "D8F3DC",
+		titleColor: "1B4332",
+		textColor: "22332B",
+		accentColor: "2D6A4F",
+		cardColor: "FFFFFF",
+		cardBorderColor: "D3E5D8",
+		mutedColor: "52796F",
+	},
+	warm: {
+		backgroundColor: "FDF8F3",
+		coverBackgroundColor: "7C2D12",
+		coverTitleColor: "FFFFFF",
+		coverTextColor: "FFEDD5",
+		titleColor: "7C2D12",
+		textColor: "3B2F2F",
+		accentColor: "D97706",
+		cardColor: "FFFFFF",
+		cardBorderColor: "F3DFC8",
+		mutedColor: "9A6B4C",
+	},
+	slate: {
+		backgroundColor: "F8FAFC",
+		coverBackgroundColor: "1E293B",
+		coverTitleColor: "FFFFFF",
+		coverTextColor: "CBD5E1",
+		titleColor: "0F172A",
+		textColor: "334155",
+		accentColor: "475569",
+		cardColor: "FFFFFF",
+		cardBorderColor: "E2E8F0",
+		mutedColor: "64748B",
+	},
+	minimal: {
+		backgroundColor: "FFFFFF",
+		coverBackgroundColor: "111827",
+		coverTitleColor: "FFFFFF",
+		coverTextColor: "E5E7EB",
+		titleColor: "111827",
+		textColor: "374151",
+		accentColor: "2563EB",
+		cardColor: "F9FAFB",
+		cardBorderColor: "E5E7EB",
+		mutedColor: "6B7280",
+	},
+};
+
+function resolveThemePalette(theme?: string): AxPptxThemePalette {
+	if (typeof theme === "string") {
+		const key = theme.trim().toLowerCase() as AxPptxThemeName;
+		if (key in AX_PPTX_THEMES) {
+			return AX_PPTX_THEMES[key];
+		}
+	}
+	return AX_PPTX_THEMES.navy;
+}
+
+function normalizeHexColor(raw: unknown): string | null {
+	if (typeof raw !== "string") return null;
+	const cleaned = raw.trim().replace(/^#/, "");
+	if (/^[0-9A-Fa-f]{6}$/.test(cleaned)) {
+		return cleaned.toUpperCase();
+	}
+	if (/^[0-9A-Fa-f]{3}$/.test(cleaned)) {
+		const [r, g, b] = cleaned.toUpperCase().split("");
+		return `${r}${r}${g}${g}${b}${b}`;
+	}
+	return null;
+}
+
+function pickColor(
+	slideVal: unknown,
+	defaultVal: unknown,
+	fallback: string,
+): string {
+	return (
+		normalizeHexColor(slideVal) ??
+		normalizeHexColor(defaultVal) ??
+		fallback
+	);
+}
+
+function buildSlideXml(
+	slide: AxPptxSlideInput,
+	index: number,
+	total: number,
+	defaults?: AxPptxBuildOptions,
+): string {
+	const palette = resolveThemePalette(slide.theme ?? defaults?.theme);
+	const layout = (slide.layout ?? defaults?.layout ?? "").trim().toLowerCase();
+	const isCover =
+		layout === "cover" ||
+		(index === 0 && layout !== "content" && layout !== "cards");
+
+	const bgColor = pickColor(
+		slide.backgroundColor,
+		defaults?.backgroundColor,
+		isCover ? palette.coverBackgroundColor : palette.backgroundColor,
+	);
+	const titleColor = pickColor(
+		slide.titleColor,
+		defaults?.titleColor,
+		isCover ? palette.coverTitleColor : palette.titleColor,
+	);
+	const textColor = pickColor(
+		slide.textColor,
+		defaults?.textColor,
+		isCover ? palette.coverTextColor : palette.textColor,
+	);
+	const accentColor = pickColor(
+		slide.accentColor,
+		defaults?.accentColor,
+		palette.accentColor,
+	);
+	const cardColor = pickColor(
+		slide.cardColor,
+		defaults?.cardColor,
+		palette.cardColor,
+	);
+	const pageNumColor = isCover ? textColor : palette.mutedColor;
+
 	const titleText = escapeXml(slide.title ?? "");
+	const subtitleText =
+		typeof slide.subtitle === "string" && slide.subtitle.trim().length > 0
+			? escapeXml(slide.subtitle.trim())
+			: "";
+
 	const bulletParagraphs = (slide.bullets ?? [])
 		.map(
 			(b) =>
-				`<a:p><a:r><a:rPr lang="ko-KR" sz="1800" dirty="0"/><a:t>${escapeXml(b)}</a:t></a:r></a:p>`,
+				`<a:p><a:pPr marL="228600" indent="-228600"><a:spcBef><a:spcPts val="600"/></a:spcBef><a:buClr><a:srgbClr val="${accentColor}"/></a:buClr><a:buChar char="•"/></a:pPr><a:r><a:rPr lang="ko-KR" sz="1800" dirty="0"><a:solidFill><a:srgbClr val="${textColor}"/></a:solidFill></a:rPr><a:t>${escapeXml(b)}</a:t></a:r></a:p>`,
 		)
 		.join("");
 
-	const bodyTxBody = bulletParagraphs || "<a:p><a:endParaRPr lang=\"ko-KR\"/></a:p>";
+	const bodyTxBody =
+		bulletParagraphs ||
+		`<a:p><a:endParaRPr lang="ko-KR"><a:solidFill><a:srgbClr val="${textColor}"/></a:solidFill></a:endParaRPr></a:p>`;
+
+	const decorativeShapes = isCover
+		? `      <p:sp>
+        <p:nvSpPr><p:cNvPr id="10" name="Top Accent Bar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="180000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${accentColor}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="11" name="Cover Divider"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="685800" y="2980000"/><a:ext cx="1828800" cy="55000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${accentColor}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
+      </p:sp>`
+		: `      <p:sp>
+        <p:nvSpPr><p:cNvPr id="10" name="Top Accent Bar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="140000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${accentColor}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="12" name="Content Card"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="457200" y="1520000"/><a:ext cx="8229600" cy="4620000"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 3500"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="${cardColor}"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="${palette.cardBorderColor}"/></a:solidFill></a:ln></p:spPr>
+      </p:sp>`;
+
+	const titleXfrm = isCover
+		? '<a:off x="685800" y="1650000"/><a:ext cx="7772400" cy="1200000"/>'
+		: '<a:off x="520000" y="340000"/><a:ext cx="8100000" cy="1000000"/>';
+	const titleFontSize = isCover ? "4000" : "3000";
+	const titlePhType = isCover ? "ctrTitle" : "title";
+
+	const subtitleShape = subtitleText
+		? `\n      <p:sp>
+        <p:nvSpPr><p:cNvPr id="4" name="Subtitle"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="subTitle"/></p:nvPr></p:nvSpPr>
+        <p:spPr><a:xfrm>${isCover ? '<a:off x="685800" y="3160000"/><a:ext cx="7772400" cy="600000"/>' : '<a:off x="520000" y="1140000"/><a:ext cx="8100000" cy="340000"/>'}</a:xfrm></p:spPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR" sz="${isCover ? "2200" : "1500"}" dirty="0"><a:solidFill><a:srgbClr val="${isCover ? textColor : palette.mutedColor}"/></a:solidFill></a:rPr><a:t>${subtitleText}</a:t></a:r></a:p></p:txBody>
+      </p:sp>`
+		: "";
+
+	const bodyXfrm = isCover
+		? '<a:off x="685800" y="3920000"/><a:ext cx="7772400" cy="2100000"/>'
+		: '<a:off x="685800" y="1760000"/><a:ext cx="7772400" cy="4140000"/>';
+
+	const pageNumberLabel = `${index + 1} / ${total}`;
 
 	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld>
+    <p:bg>
+      <p:bgPr>
+        <a:solidFill><a:srgbClr val="${bgColor}"/></a:solidFill>
+        <a:effectLst/>
+      </p:bgPr>
+    </p:bg>
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+${decorativeShapes}
       <p:sp>
-        <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
-        <p:spPr><a:xfrm><a:off x="457200" y="274638"/><a:ext cx="8229600" cy="1143000"/></a:xfrm></p:spPr>
-        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR" sz="3200" b="1" dirty="0"/><a:t>${titleText}</a:t></a:r></a:p></p:txBody>
-      </p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="${titlePhType}"/></p:nvPr></p:nvSpPr>
+        <p:spPr><a:xfrm>${titleXfrm}</a:xfrm></p:spPr>
+        <p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR" sz="${titleFontSize}" b="1" dirty="0"><a:solidFill><a:srgbClr val="${titleColor}"/></a:solidFill></a:rPr><a:t>${titleText}</a:t></a:r></a:p></p:txBody>
+      </p:sp>${subtitleShape}
       <p:sp>
         <p:nvSpPr><p:cNvPr id="3" name="Content Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
-        <p:spPr><a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="8229600" cy="4525963"/></a:xfrm></p:spPr>
-        <p:txBody><a:bodyPr/><a:lstStyle/>${bodyTxBody}</p:txBody>
+        <p:spPr><a:xfrm>${bodyXfrm}</a:xfrm></p:spPr>
+        <p:txBody><a:bodyPr lIns="91440" tIns="91440" rIns="91440" bIns="91440"/><a:lstStyle/>${bodyTxBody}</p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="20" name="Slide Number"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="7580000" y="6320000"/><a:ext cx="1100000" cy="360000"/></a:xfrm></p:spPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="r"/><a:r><a:rPr lang="ko-KR" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="${pageNumColor}"/></a:solidFill></a:rPr><a:t>${pageNumberLabel}</a:t></a:r></a:p></p:txBody>
       </p:sp>
     </p:spTree>
   </p:cSld>
@@ -823,10 +1049,20 @@ function buildNotesSlideXml(notes: string): string {
 </p:notes>`;
 }
 
-export function buildPptxFromSlides(slides: AxPptxSlideInput[]): Uint8Array {
+export function buildPptxFromSlides(
+	slides: AxPptxSlideInput[],
+	opts?: AxPptxBuildOptions,
+): Uint8Array {
 	if (!Array.isArray(slides) || slides.length === 0) {
 		throw new Error("ax_office_empty_slides: at least one slide is required");
 	}
+	const deckPalette = resolveThemePalette(opts?.theme);
+	const themeDk2 = pickColor(undefined, opts?.titleColor, deckPalette.titleColor);
+	const themeAccent1 = pickColor(
+		undefined,
+		opts?.accentColor,
+		deckPalette.accentColor,
+	);
 
 	const overrides: string[] = [
 		'<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>',
@@ -857,7 +1093,9 @@ export function buildPptxFromSlides(slides: AxPptxSlideInput[]): Uint8Array {
 			`<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${slideNum}.xml"/>`,
 		);
 
-		files[`ppt/slides/slide${slideNum}.xml`] = strToU8(buildSlideXml(slide));
+		files[`ppt/slides/slide${slideNum}.xml`] = strToU8(
+			buildSlideXml(slide, i, slides.length, opts),
+		);
 
 		const slideRels: string[] = [
 			'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>',
@@ -969,9 +1207,9 @@ export function buildPptxFromSlides(slides: AxPptxSlideInput[]): Uint8Array {
     <a:clrScheme name="Office">
       <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>
       <a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>
-      <a:dk2><a:srgbClr val="1F497D"/></a:dk2>
+      <a:dk2><a:srgbClr val="${themeDk2}"/></a:dk2>
       <a:lt2><a:srgbClr val="EEECE1"/></a:lt2>
-      <a:accent1><a:srgbClr val="4F81BD"/></a:accent1>
+      <a:accent1><a:srgbClr val="${themeAccent1}"/></a:accent1>
       <a:accent2><a:srgbClr val="C0504D"/></a:accent2>
       <a:accent3><a:srgbClr val="9BBB59"/></a:accent3>
       <a:accent4><a:srgbClr val="8064A2"/></a:accent4>

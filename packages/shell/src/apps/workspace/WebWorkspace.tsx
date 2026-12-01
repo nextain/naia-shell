@@ -4,6 +4,7 @@ import {
 	type DragEvent as ReactDragEvent,
 	type FormEvent,
 	type MouseEvent as ReactMouseEvent,
+	type PointerEvent as ReactPointerEvent,
 	Suspense,
 	lazy,
 	useEffect,
@@ -308,6 +309,7 @@ export function Directory({
 						<button
 							type="button"
 							draggable
+							title={toWebWorkspaceRelPath(`${path}/${entry.name}`)}
 							aria-pressed={activeFile === `${path}/${entry.name}`}
 							onClick={() => onOpen(`${path}/${entry.name}`)}
 							onDragStart={(event) =>
@@ -400,6 +402,7 @@ function Folder({
 			>
 				<summary
 					draggable
+					title={toWebWorkspaceRelPath(path)}
 					onDragStart={(event) => setNaiaPathDragData(event, path)}
 					onContextMenu={(event) => {
 						event.preventDefault();
@@ -565,6 +568,7 @@ export default function WebWorkspace() {
 		readStoredWorkspaceSidebarWidth(isKioskDemo() ? 236 : 180),
 	);
 	const workspaceRef = useRef<HTMLDivElement>(null);
+	const pointerResizeActiveRef = useRef(false);
 	const importInput = useRef<HTMLInputElement>(null);
 	const pickedTarget = useRef<WebWorkspaceImportTarget | null>(null);
 	const writingFile = useRef(false);
@@ -724,7 +728,35 @@ export default function WebWorkspace() {
 			active = false;
 		};
 	}, [status.phase]);
+	function handleResizerPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+		event.preventDefault();
+		const container = workspaceRef.current;
+		if (!container) return;
+		pointerResizeActiveRef.current = true;
+		const rect = container.getBoundingClientRect();
+		let latestWidth: number | null = null;
+		const onMove = (moveEvent: PointerEvent) => {
+			const nextWidth = Math.round(moveEvent.clientX - rect.left);
+			const maxWidth = Math.max(420, Math.floor(rect.width * 0.45));
+			const clamped = clampWorkspaceSidebarWidth(nextWidth, maxWidth);
+			latestWidth = clamped;
+			setTreeWidth(clamped);
+		};
+		const onUp = () => {
+			pointerResizeActiveRef.current = false;
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
+			if (latestWidth !== null) {
+				writeStoredWorkspaceSidebarWidth(latestWidth);
+			}
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
+	}
 	function handleResizerMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
+		if (pointerResizeActiveRef.current) return;
 		event.preventDefault();
 		const container = workspaceRef.current;
 		if (!container) return;
@@ -732,7 +764,7 @@ export default function WebWorkspace() {
 		let latestWidth: number | null = null;
 		const onMove = (moveEvent: MouseEvent) => {
 			const nextWidth = Math.round(moveEvent.clientX - rect.left);
-			const maxWidth = Math.max(180, Math.floor(rect.width * 0.45));
+			const maxWidth = Math.max(420, Math.floor(rect.width * 0.45));
 			const clamped = clampWorkspaceSidebarWidth(nextWidth, maxWidth);
 			latestWidth = clamped;
 			setTreeWidth(clamped);
@@ -1024,6 +1056,7 @@ export default function WebWorkspace() {
 							aria-label={t("g1b.webwsResizeExplorer")}
 							className="web-workspace-resizer"
 							data-testid="web-workspace-resizer"
+							onPointerDown={handleResizerPointerDown}
 							onMouseDown={handleResizerMouseDown}
 						/>
 					)}
