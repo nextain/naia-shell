@@ -1649,6 +1649,15 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 							<p className="onboarding-welcome__text">
 								{t("onboard.welcome.alphaDesc")}
 							</p>
+							{webMode && (
+								<div
+									className="onboarding-welcome__shared-pc-notice"
+									data-testid="onboarding-shared-pc-notice"
+									role="note"
+								>
+									{t("web.sharedPcNotice")}
+								</div>
+							)}
 							<button
 								type="button"
 								className="onboarding-welcome__github-btn"

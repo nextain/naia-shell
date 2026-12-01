@@ -2579,6 +2579,55 @@
 	color: #ffffff;
 }
 
+.web-welcome-guide__shared-pc-notice,
+.onboarding-welcome__shared-pc-notice {
+	margin-top: 10px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid rgba(251, 191, 36, 0.38);
+	background: rgba(251, 191, 36, 0.1);
+	color: #fde68a;
+	font-size: 12px;
+	line-height: 1.5;
+	text-align: left;
+}
+
+.web-coupon-row {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	margin-top: 6px;
+}
+
+.web-coupon-input {
+	flex: 1;
+	min-width: 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid rgba(148, 163, 184, 0.35);
+	background: rgba(15, 23, 42, 0.65);
+	color: inherit;
+	font-size: 13px;
+}
+
+.web-coupon-submit {
+	white-space: nowrap;
+}
+
+.web-coupon-feedback {
+	margin-top: 6px;
+	font-size: 12.5px;
+	line-height: 1.45;
+}
+
+.web-coupon-feedback--success {
+	color: #86efac;
+}
+
+.web-coupon-feedback--error {
+	color: #fca5a5;
+}
+
 [data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .web-welcome-guide-stage {
 	display: none;
 }

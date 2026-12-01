@@ -430,4 +430,16 @@ describe("OnboardingWizard Web Polish Regressions", () => {
 		expect(badges).toContain("WEBP");
 		expect(badges.every((b) => b === "MP4" || b === "WEBP")).toBe(true);
 	});
+
+	it("7. renders shared PC OPFS plain-text storage warning and planned update notice on web onboarding welcome step", async () => {
+		render(<OnboardingWizard onComplete={vi.fn()} />);
+		await flushMicrotasks();
+
+		const notice = screen.getByTestId("onboarding-shared-pc-notice");
+		expect(notice).toHaveTextContent(
+			"공용 PC 안내: 작업 파일은 브라우저 로컬(OPFS)에 평문 저장됩니다.",
+		);
+		expect(notice).toHaveTextContent("[설정 > 초기화]");
+		expect(notice).toHaveTextContent("계정별 공간 격리·암호화 업데이트 예정");
+	});
 });

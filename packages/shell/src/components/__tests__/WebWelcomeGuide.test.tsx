@@ -73,6 +73,30 @@ describe("WebWelcomeGuide", () => {
 		);
 	});
 
+	it("renders shared PC plain-text storage warning and planned update notice in ko and en", async () => {
+		const { unmount } = render(
+			<WebWelcomeGuide webAuthenticated={false} onDismiss={() => {}} />,
+		);
+		const koNotice = screen.getByTestId("web-welcome-shared-pc-notice");
+		expect(koNotice).toHaveTextContent(
+			"공용 PC 안내: 작업 파일은 브라우저 로컬(OPFS)에 평문 저장됩니다.",
+		);
+		expect(koNotice).toHaveTextContent("[설정 > 초기화]");
+		expect(koNotice).toHaveTextContent("계정별 공간 격리·암호화 업데이트 예정");
+		unmount();
+
+		await setLocale("en");
+		render(<WebWelcomeGuide webAuthenticated={false} onDismiss={() => {}} />);
+		const enNotice = screen.getByTestId("web-welcome-shared-pc-notice");
+		expect(enNotice).toHaveTextContent(
+			"Shared PC Notice: Workspace files are stored unencrypted in browser local storage (OPFS).",
+		);
+		expect(enNotice).toHaveTextContent("[Settings > Reset]");
+		expect(enNotice).toHaveTextContent(
+			"Per-account isolation & encryption update planned",
+		);
+	});
+
 	it("evaluates AppMainContent visibility rules accurately", () => {
 		const base = {
 			webMode: true,

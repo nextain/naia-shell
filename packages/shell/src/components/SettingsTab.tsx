@@ -69,6 +69,7 @@ import {
 	type WebLogRetentionPolicy,
 } from "../lib/web-runtime/web-agent-logs";
 import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
+import { redeemWebCoupon } from "../lib/web-runtime/web-coupon";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
 import {
 	formatWebStorageSummaryLine,
@@ -3008,6 +3009,12 @@ export function SettingsTab() {
 	const [labBalance, setLabBalance] = useState<number | null>(null);
 	const [labBalanceLoading, setLabBalanceLoading] = useState(false);
 	const [labBalanceError, setLabBalanceError] = useState(false);
+	const [couponInput, setCouponInput] = useState("");
+	const [couponSubmitting, setCouponSubmitting] = useState(false);
+	const [couponFeedback, setCouponFeedback] = useState<{
+		kind: "success" | "error";
+		text: string;
+	} | null>(null);
 	// #402: a 401 means the stored key itself is invalid, not a transient
 	// fetch failure — the account must flip to a re-login state instead of
 	// staying "connected" with a retryable balance error.
@@ -3138,6 +3145,55 @@ export function SettingsTab() {
 	}, []);
 
 	// Fetch Lab balance for a given key
+	const handleRedeemWebCoupon = async () => {
+		if (couponSubmitting) return;
+		setCouponSubmitting(true);
+		setCouponFeedback(null);
+		try {
+			const res = await redeemWebCoupon(couponInput, { language: locale });
+			if (!mountedRef.current) return;
+			if (res.ok) {
+				setCouponInput("");
+				const text =
+					res.grantedCredits !== undefined
+						? t("settings.couponSuccessWithCredits", {
+								credits: formatCreditBalance(res.grantedCredits),
+							})
+						: t("settings.couponSuccess");
+				setCouponFeedback({ kind: "success", text });
+				if (naiaKey) {
+					void fetchLabBalance(naiaKey);
+				}
+			} else if (res.code === "empty_input" || res.code === "invalid_input") {
+				setCouponFeedback({ kind: "error", text: t("settings.couponEmpty") });
+			} else if (res.code === "already_redeemed") {
+				setCouponFeedback({
+					kind: "error",
+					text: t("settings.couponAlreadyRedeemed"),
+				});
+			} else if (res.code === "unauthorized") {
+				setCouponFeedback({
+					kind: "error",
+					text: t("settings.couponUnauthorized"),
+				});
+			} else if (res.code === "invalid_or_expired") {
+				setCouponFeedback({
+					kind: "error",
+					text: t("settings.couponInvalidOrExpired"),
+				});
+			} else {
+				setCouponFeedback({
+					kind: "error",
+					text: res.message || t("settings.couponError"),
+				});
+			}
+		} finally {
+			if (mountedRef.current) {
+				setCouponSubmitting(false);
+			}
+		}
+	};
+
 	const LAB_BALANCE_FETCH_TIMEOUT_MS = 8_000;
 
 	async function fetchLabBalance(
@@ -6349,6 +6405,53 @@ export function SettingsTab() {
 									) : null}
 								</div>
 							</div>
+						</div>
+					)}
+
+					{isWebMode() && !isKioskDemo() && (
+						<div className="settings-field" data-testid="web-coupon-section">
+							<label htmlFor="web-coupon-input">
+								{t("settings.couponTitle")}
+							</label>
+							<div className="settings-hint">{t("settings.couponHint")}</div>
+							<div className="web-coupon-row">
+								<input
+									id="web-coupon-input"
+									type="text"
+									className="web-coupon-input"
+									data-testid="web-coupon-input"
+									value={couponInput}
+									placeholder={t("settings.couponPlaceholder")}
+									disabled={couponSubmitting}
+									onChange={(e) => setCouponInput(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") {
+											e.preventDefault();
+											void handleRedeemWebCoupon();
+										}
+									}}
+								/>
+								<button
+									type="button"
+									className="voice-preview-btn web-coupon-submit"
+									data-testid="web-coupon-submit"
+									disabled={couponSubmitting}
+									onClick={() => void handleRedeemWebCoupon()}
+								>
+									{couponSubmitting
+										? t("settings.couponSubmitting")
+										: t("settings.couponSubmit")}
+								</button>
+							</div>
+							{couponFeedback && (
+								<div
+									className={`web-coupon-feedback web-coupon-feedback--${couponFeedback.kind}`}
+									data-testid="web-coupon-feedback"
+									role={couponFeedback.kind === "error" ? "alert" : "status"}
+								>
+									{couponFeedback.text}
+								</div>
+							)}
 						</div>
 					)}
 

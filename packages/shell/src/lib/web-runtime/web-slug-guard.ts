@@ -26,7 +26,29 @@ const RESERVED_SUBDOMAINS = new Set([
 	"localhost",
 ]);
 
+const RESERVED_APP_PATH_SEGMENTS = new Set([
+	"auth",
+	"assets",
+	"avatars",
+	"backgrounds",
+	"brand",
+	"codex-guest",
+	"models",
+	"nva",
+	"voices",
+	"apps",
+	"__ax_preview",
+]);
+
 const VALID_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$/;
+
+function safeDecodeSegment(raw: string): string {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		return raw;
+	}
+}
 
 export function isValidUserSlug(slug: string): boolean {
 	const normalized = slug.trim().toLowerCase();
@@ -38,9 +60,10 @@ export function isValidUserSlug(slug: string): boolean {
 }
 
 /**
- * Extract `<slug>` when the web shell is opened at `/u/<slug>` (or `/u/<slug>/*`,
- * excluding `/auth/callback` while OAuth callback is completing) or `<slug>.dev.naia.land` /
- * `<slug>.naia.land`. Returns `null` on shared `/app` or `/` routes.
+ * Extract `<slug>` when the web shell is opened at `/u/<slug>`, `/app/<slug>`
+ * (excluding `/auth/callback` and static/reserved `/app/*` asset paths), or
+ * `<slug>.dev.naia.land` / `<slug>.naia.land`. Returns `null` on shared `/app`,
+ * `/app/`, or `/` routes.
  */
 export function extractWebSlugFromLocation(loc?: {
 	hostname?: string;
@@ -64,7 +87,20 @@ export function extractWebSlugFromLocation(loc?: {
 
 	const pathMatch = /^\/u\/([^/?#]+)(?:\/|$)/i.exec(pathname);
 	if (pathMatch) {
-		const candidate = decodeURIComponent(pathMatch[1]).trim().toLowerCase();
+		const candidate = safeDecodeSegment(pathMatch[1]).trim().toLowerCase();
+		return isValidUserSlug(candidate) ? candidate : `invalid:${candidate}`;
+	}
+
+	const appPathMatch = /^\/app\/([^/?#]+)(?:\/|$)/i.exec(pathname);
+	if (appPathMatch) {
+		const candidate = safeDecodeSegment(appPathMatch[1]).trim().toLowerCase();
+		if (
+			!candidate ||
+			candidate.includes(".") ||
+			RESERVED_APP_PATH_SEGMENTS.has(candidate)
+		) {
+			return null;
+		}
 		return isValidUserSlug(candidate) ? candidate : `invalid:${candidate}`;
 	}
 
@@ -89,6 +125,7 @@ export interface SlugOwnerLookupPayload {
 	userId: string;
 	slug: string;
 	redirect: boolean;
+	isOwner?: boolean;
 }
 
 export type SlugOwnershipDecision =
@@ -118,11 +155,18 @@ function parseOwnerPayload(raw: unknown): SlugOwnerLookupPayload | null {
 			: rec;
 	const userId = String(inner.user_id ?? inner.userId ?? "").trim();
 	const slug = String(inner.slug ?? "").trim().toLowerCase();
+	const isOwner =
+		typeof inner.isOwner === "boolean"
+			? inner.isOwner
+			: typeof inner.is_owner === "boolean"
+				? inner.is_owner
+				: undefined;
 	if (!userId || !slug) return null;
 	return {
 		userId,
 		slug,
 		redirect: inner.redirect === true,
+		...(isOwner !== undefined ? { isOwner } : {}),
 	};
 }
 
@@ -210,11 +254,16 @@ export async function verifyWebSlugOwnership(
 	}
 
 	if (!owner) {
-		// Fail closed on private personal slug URLs: never expose local workspace without verified owner login
+		// Fail closed on private personal slug URLs: never authorize when ownership cannot be verified.
 		if (!currentUserId) {
 			return { status: "login_required", slug };
 		}
-		return { status: "authorized", slug, ownerUserId: currentUserId };
+		return {
+			status: "forbidden_not_owner",
+			slug,
+			ownerUserId: "",
+			currentUserId,
+		};
 	}
 
 	if (!currentUserId) {
@@ -225,7 +274,7 @@ export async function verifyWebSlugOwnership(
 		};
 	}
 
-	if (currentUserId !== owner.userId) {
+	if (owner.isOwner === false || currentUserId !== owner.userId) {
 		return {
 			status: "forbidden_not_owner",
 			slug,
