@@ -51,16 +51,112 @@ describe("web-memory-store", () => {
 		expect(await countWebMemoryFacts(fs)).toBe(1);
 	});
 
-	it("recovers gracefully from corrupted memory-facts.json", async () => {
+	it("preserves corrupted memory-facts.json and throws memory_store_corrupt on write/delete", async () => {
 		const fs = createMemoryWebFs();
+		const corruptPayload = "{not-valid-json";
 		await fs.writeBytes(
 			"naia-adk/naia-settings/memory-facts.json",
-			"{not-valid-json",
+			corruptPayload,
 		);
 		expect(await listWebMemoryFacts(fs)).toEqual([]);
-		const saved = await saveWebMemoryFact({ content: "Fresh fact" }, fs);
-		expect(saved.content).toBe("Fresh fact");
-		expect(await countWebMemoryFacts(fs)).toBe(1);
+		await expect(
+			saveWebMemoryFact({ content: "Fresh fact" }, fs),
+		).rejects.toThrow("memory_store_corrupt");
+		await expect(deleteWebMemoryFact("any-id", fs)).rejects.toThrow(
+			"memory_store_corrupt",
+		);
+		expect(
+			await fs.readText("naia-adk/naia-settings/memory-facts.json"),
+		).toBe(corruptPayload);
+
+		const nonArrayPayload = '{"unexpected":true}';
+		await fs.writeBytes(
+			"naia-adk/naia-settings/memory-facts.json",
+			nonArrayPayload,
+		);
+		await expect(
+			saveWebMemoryFact({ content: "Fresh fact 2" }, fs),
+		).rejects.toThrow("memory_store_corrupt");
+		expect(
+			await fs.readText("naia-adk/naia-settings/memory-facts.json"),
+		).toBe(nonArrayPayload);
+	});
+
+	it("isolates personal and org:* namespaces by default across list, search, and router", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+
+		const personal = await saveWebMemoryFact(
+			{
+				content: "Project Phoenix personal checklist",
+				category: "work",
+				namespace: "personal",
+			},
+			fs,
+		);
+		const orgAcme = await saveWebMemoryFact(
+			{
+				content: "Project Phoenix org acme internal strategy",
+				category: "work",
+				namespace: "org:acme",
+			},
+			fs,
+		);
+
+		// Default listWebMemoryFacts returns ONLY personal facts
+		const defaultListed = await listWebMemoryFacts(fs);
+		expect(defaultListed.map((f) => f.id)).toEqual([personal.id]);
+		const defaultObjListed = await listWebMemoryFacts();
+		expect(defaultObjListed.map((f) => f.id)).toEqual([personal.id]);
+		const explicitPersonalListed = await listWebMemoryFacts({
+			namespace: "personal",
+		});
+		expect(explicitPersonalListed.map((f) => f.id)).toEqual([personal.id]);
+
+		// Explicit org:acme list returns ONLY org:acme facts
+		const orgListed = await listWebMemoryFacts({ namespace: "org:acme" });
+		expect(orgListed.map((f) => f.id)).toEqual([orgAcme.id]);
+		const orgListedWithFs = await listWebMemoryFacts(fs, {
+			namespace: "org:acme",
+		});
+		expect(orgListedWithFs.map((f) => f.id)).toEqual([orgAcme.id]);
+
+		// Invalid namespace fails closed
+		await expect(
+			listWebMemoryFacts({ namespace: "invalid-ns" }),
+		).rejects.toThrow("invalid_memory_namespace");
+
+		// Default searchWebMemoryFacts returns ONLY personal facts
+		const defaultSearch = await searchWebMemoryFacts("Project Phoenix", 10, fs);
+		expect(defaultSearch.map((f) => f.id)).toEqual([personal.id]);
+
+		// Explicit org:acme search returns ONLY org:acme facts
+		const orgSearch = await searchWebMemoryFacts("Project Phoenix", 10, fs, {
+			namespace: "org:acme",
+		});
+		expect(orgSearch.map((f) => f.id)).toEqual([orgAcme.id]);
+
+		// Router memory_get_all_facts & memory_search_facts default to personal
+		const routerDefaultAll = (await routeCommand(
+			"memory_get_all_facts",
+		)) as Array<{ id: string; namespace: string }>;
+		expect(routerDefaultAll.map((f) => f.id)).toEqual([personal.id]);
+
+		const routerOrgAll = (await routeCommand("memory_get_all_facts", {
+			namespace: "org:acme",
+		})) as Array<{ id: string; namespace: string }>;
+		expect(routerOrgAll.map((f) => f.id)).toEqual([orgAcme.id]);
+
+		const routerDefaultSearch = (await routeCommand("memory_search_facts", {
+			query: "Project Phoenix",
+		})) as Array<{ id: string; namespace: string }>;
+		expect(routerDefaultSearch.map((f) => f.id)).toEqual([personal.id]);
+
+		const routerOrgSearch = (await routeCommand("memory_search_facts", {
+			query: "Project Phoenix",
+			namespace: "org:acme",
+		})) as Array<{ id: string; namespace: string }>;
+		expect(routerOrgSearch.map((f) => f.id)).toEqual([orgAcme.id]);
 	});
 
 	it("wires memory_get_all_facts, memory_delete_fact, and memory_pending_count in web router", async () => {

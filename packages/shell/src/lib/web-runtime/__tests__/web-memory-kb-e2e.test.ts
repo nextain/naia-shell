@@ -13,6 +13,7 @@ import { parseKbStats, parseKnowledgeConfig } from "../../knowledge-config";
 import { graphFromKbJson } from "../../knowledge-result";
 import { isModelFacingToolAllowed } from "../../model-facing-tools";
 import { routeCommand } from "../router";
+import { createVivariWorkspaceHandler } from "../vivari-workspace-rpc";
 import { setWebChatEngine } from "../web-engine-select";
 import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
 import {
@@ -242,6 +243,76 @@ describe("web-memory-kb-e2e (general web mode !isKioskDemo)", () => {
 			setWebChatEngine("vivari-codex");
 			const bridgeCtx = await buildMemoryContext();
 			expect(bridgeCtx.memoryFacts).toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("isolates org:* facts from buildMemoryContext and vivari-workspace-rpc default memory operations", async () => {
+		const storage = new Map<string, string>();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				storage.set(key, value);
+			},
+			removeItem: (key: string) => {
+				storage.delete(key);
+			},
+			clear: () => {
+				storage.clear();
+			},
+		});
+		try {
+			const fs = createMemoryWebFs();
+			setWebFsForTests(fs);
+			const personal = await saveWebMemoryFact(
+				{
+					content: "Shared roadmap personal note",
+					category: "prefs",
+					namespace: "personal",
+				},
+				fs,
+			);
+			const orgAcme = await saveWebMemoryFact(
+				{
+					content: "Shared roadmap org:acme confidential",
+					category: "work",
+					namespace: "org:acme",
+				},
+				fs,
+			);
+
+			setWebChatEngine("direct");
+			const directCtx = await buildMemoryContext();
+			expect(directCtx.memoryFacts).toContain("Shared roadmap personal note");
+			expect(directCtx.memoryFacts).not.toContain(
+				"Shared roadmap org:acme confidential",
+			);
+
+			const handle = createVivariWorkspaceHandler({ fs });
+			const defaultList = (await handle({ operation: "memory_list" })) as {
+				facts: Array<{ id: string }>;
+			};
+			expect(defaultList.facts.map((f) => f.id)).toEqual([personal.id]);
+
+			const orgList = (await handle({
+				operation: "memory_list",
+				namespace: "org:acme",
+			})) as { facts: Array<{ id: string }> };
+			expect(orgList.facts.map((f) => f.id)).toEqual([orgAcme.id]);
+
+			const defaultSearch = (await handle({
+				operation: "memory_search",
+				query: "Shared roadmap",
+			})) as { facts: Array<{ id: string }> };
+			expect(defaultSearch.facts.map((f) => f.id)).toEqual([personal.id]);
+
+			const orgSearch = (await handle({
+				operation: "memory_search",
+				query: "Shared roadmap",
+				namespace: "org:acme",
+			})) as { facts: Array<{ id: string }> };
+			expect(orgSearch.facts.map((f) => f.id)).toEqual([orgAcme.id]);
 		} finally {
 			vi.unstubAllGlobals();
 		}
