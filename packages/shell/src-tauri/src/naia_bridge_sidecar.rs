@@ -114,6 +114,116 @@ struct RunningSidecar {
 pub struct NaiaBridgeSidecarManager {
     running: Option<RunningSidecar>,
     last_error: Option<String>,
+    starting: bool,
+    start_generation: u64,
+}
+
+fn spawn_and_wait_for_ready(
+    cfg: &SidecarLaunchConfig,
+) -> Result<(RunningSidecar, SidecarReadyPayload), String> {
+    let argv = [
+        cfg.entry_script.as_str(),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--print-ready-json",
+        "--state-dir",
+        cfg.state_dir.as_str(),
+    ];
+
+    let mut command = Command::new(&cfg.node_bin);
+    command
+        .args(argv)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("failed to spawn naia-bridge sidecar: {err}"))?;
+
+    let stdin = child.stdin.take();
+    let stdout = match child.stdout.take() {
+        Some(out) => out,
+        None => {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("failed to capture naia-bridge sidecar stdout".to_string());
+        }
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout.take(MAX_READY_LINE_BYTES));
+        let mut line = String::new();
+        let res = match reader.read_line(&mut line) {
+            Ok(0) => Err("naia-bridge sidecar exited before emitting ready JSON".to_string()),
+            Ok(_) => Ok(line),
+            Err(err) => Err(format!("failed reading naia-bridge sidecar stdout: {err}")),
+        };
+        let _ = tx.send(res);
+    });
+
+    let timeout = if cfg.ready_timeout.is_zero() {
+        DEFAULT_READY_TIMEOUT
+    } else {
+        cfg.ready_timeout
+    };
+
+    let ready_line = match rx.recv_timeout(timeout) {
+        Ok(Ok(line)) => line,
+        Ok(Err(err)) => {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+        Err(_) => {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "timed out waiting for naia-bridge ready JSON after {}ms",
+                timeout.as_millis()
+            ));
+        }
+    };
+
+    let payload = match parse_ready_json(&ready_line) {
+        Ok(p) => p,
+        Err(err) => {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    };
+
+    let running = RunningSidecar {
+        child,
+        stdin,
+        host: payload.host.clone(),
+        port: payload.port,
+    };
+    Ok((running, payload))
+}
+
+fn lock_mutex(
+    mutex: &Mutex<NaiaBridgeSidecarManager>,
+) -> std::sync::MutexGuard<'_, NaiaBridgeSidecarManager> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 impl NaiaBridgeSidecarManager {
@@ -134,7 +244,7 @@ impl NaiaBridgeSidecarManager {
         }
     }
 
-    pub fn start(&mut self, cfg: SidecarLaunchConfig) -> Result<SidecarStateSnapshot, String> {
+    fn prepare_start(&mut self, cfg: &SidecarLaunchConfig) -> Result<Option<SidecarStateSnapshot>, String> {
         if !cfg.channel.supports_embedded_naia_bridge() {
             let msg = match cfg.channel {
                 Channel::MacAppStore => {
@@ -150,14 +260,18 @@ impl NaiaBridgeSidecarManager {
 
         self.refresh_running();
         if let Some(active) = &self.running {
-            return Ok(SidecarStateSnapshot {
+            return Ok(Some(SidecarStateSnapshot {
                 running: true,
                 mode: "embedded".to_string(),
                 host: Some(active.host.clone()),
                 port: Some(active.port),
                 pairing_code: None,
                 error: None,
-            });
+            }));
+        }
+
+        if self.starting {
+            return Err("naia-bridge sidecar is already starting".to_string());
         }
 
         if cfg.node_bin.trim().is_empty()
@@ -169,120 +283,93 @@ impl NaiaBridgeSidecarManager {
             return Err(msg);
         }
 
-        let argv = [
-            cfg.entry_script.as_str(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-            "--print-ready-json",
-            "--state-dir",
-            cfg.state_dir.as_str(),
-        ];
+        Ok(None)
+    }
 
-        let mut command = Command::new(&cfg.node_bin);
-        command
-            .args(argv)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+    /// Starts the sidecar while releasing `mutex` across process spawn and the
+    /// up-to-8s ready-JSON wait so concurrent `status()`/`stop()` IPC calls are
+    /// never blocked.
+    pub fn start_locked(
+        mutex: &Mutex<NaiaBridgeSidecarManager>,
+        cfg: SidecarLaunchConfig,
+    ) -> Result<SidecarStateSnapshot, String> {
+        let generation = {
+            let mut mgr = lock_mutex(mutex);
+            if let Some(existing) = mgr.prepare_start(&cfg)? {
+                return Ok(existing);
+            }
+            mgr.starting = true;
+            mgr.start_generation = mgr.start_generation.wrapping_add(1);
+            mgr.last_error = None;
+            mgr.start_generation
+        };
 
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
+        // Spawn and wait for ready JSON WITHOUT holding the global mutex.
+        let outcome = spawn_and_wait_for_ready(&cfg);
+
+        let mut mgr = lock_mutex(mutex);
+        mgr.starting = false;
+
+        if mgr.start_generation != generation {
+            if let Ok((mut spawned, _)) = outcome {
+                drop(spawned.stdin.take());
+                let _ = spawned.child.kill();
+                let _ = spawned.child.wait();
+            }
+            let msg = "naia-bridge sidecar start cancelled by stop".to_string();
+            mgr.last_error = Some(msg.clone());
+            return Err(msg);
         }
 
-        let mut child = command.spawn().map_err(|err| {
-            let msg = format!("failed to spawn naia-bridge sidecar: {err}");
-            self.last_error = Some(msg.clone());
-            msg
-        })?;
-
-        let stdin = child.stdin.take();
-        let stdout = match child.stdout.take() {
-            Some(out) => out,
-            None => {
-                drop(stdin);
-                let _ = child.kill();
-                let _ = child.wait();
-                let msg = "failed to capture naia-bridge sidecar stdout".to_string();
-                self.last_error = Some(msg.clone());
-                return Err(msg);
+        match outcome {
+            Ok((running, payload)) => {
+                mgr.last_error = None;
+                mgr.running = Some(running);
+                Ok(SidecarStateSnapshot {
+                    running: true,
+                    mode: "embedded".to_string(),
+                    host: Some(payload.host),
+                    port: Some(payload.port),
+                    pairing_code: Some(payload.pairing_code),
+                    error: None,
+                })
             }
-        };
-
-        let (tx, rx) = mpsc::channel::<Result<String, String>>();
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout.take(MAX_READY_LINE_BYTES));
-            let mut line = String::new();
-            let res = match reader.read_line(&mut line) {
-                Ok(0) => Err("naia-bridge sidecar exited before emitting ready JSON".to_string()),
-                Ok(_) => Ok(line),
-                Err(err) => Err(format!("failed reading naia-bridge sidecar stdout: {err}")),
-            };
-            let _ = tx.send(res);
-        });
-
-        let timeout = if cfg.ready_timeout.is_zero() {
-            DEFAULT_READY_TIMEOUT
-        } else {
-            cfg.ready_timeout
-        };
-
-        let ready_line = match rx.recv_timeout(timeout) {
-            Ok(Ok(line)) => line,
-            Ok(Err(err)) => {
-                drop(stdin);
-                let _ = child.kill();
-                let _ = child.wait();
-                self.last_error = Some(err.clone());
-                return Err(err);
-            }
-            Err(_) => {
-                drop(stdin);
-                let _ = child.kill();
-                let _ = child.wait();
-                let msg = format!(
-                    "timed out waiting for naia-bridge ready JSON after {}ms",
-                    timeout.as_millis()
-                );
-                self.last_error = Some(msg.clone());
-                return Err(msg);
-            }
-        };
-
-        let payload = match parse_ready_json(&ready_line) {
-            Ok(p) => p,
             Err(err) => {
-                drop(stdin);
-                let _ = child.kill();
-                let _ = child.wait();
-                self.last_error = Some(err.clone());
-                return Err(err);
+                mgr.last_error = Some(err.clone());
+                Err(err)
             }
-        };
+        }
+    }
 
-        self.last_error = None;
-        self.running = Some(RunningSidecar {
-            child,
-            stdin,
-            host: payload.host.clone(),
-            port: payload.port,
-        });
+    #[cfg(test)]
+    pub fn start(&mut self, cfg: SidecarLaunchConfig) -> Result<SidecarStateSnapshot, String> {
+        if let Some(existing) = self.prepare_start(&cfg)? {
+            return Ok(existing);
+        }
 
-        Ok(SidecarStateSnapshot {
-            running: true,
-            mode: "embedded".to_string(),
-            host: Some(payload.host),
-            port: Some(payload.port),
-            pairing_code: Some(payload.pairing_code),
-            error: None,
-        })
+        match spawn_and_wait_for_ready(&cfg) {
+            Ok((running, payload)) => {
+                self.last_error = None;
+                self.running = Some(running);
+                Ok(SidecarStateSnapshot {
+                    running: true,
+                    mode: "embedded".to_string(),
+                    host: Some(payload.host),
+                    port: Some(payload.port),
+                    pairing_code: Some(payload.pairing_code),
+                    error: None,
+                })
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                Err(err)
+            }
+        }
     }
 
     pub fn stop(&mut self) -> Result<(), String> {
+        self.start_generation = self.start_generation.wrapping_add(1);
+        self.starting = false;
         let Some(mut active) = self.running.take() else {
             return Ok(());
         };
@@ -304,10 +391,33 @@ impl NaiaBridgeSidecarManager {
             }
         }
 
-        // Fallback: terminate and reap to guarantee zero orphan processes [M8].
-        let _ = active.child.kill();
-        let _ = active.child.wait();
-        Ok(())
+        // Fallback: terminate and verify actual exit via try_wait() [M8].
+        let kill_res = active.child.kill();
+        let kill_deadline = Instant::now() + STOP_GRACE_TIMEOUT;
+        loop {
+            match active.child.try_wait() {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {
+                    if Instant::now() >= kill_deadline {
+                        return Err(format!(
+                            "naia-bridge sidecar (pid {}) is still running after kill",
+                            active.child.id()
+                        ));
+                    }
+                    thread::sleep(STOP_POLL_INTERVAL);
+                }
+                Err(err) => {
+                    if let Err(kill_err) = kill_res {
+                        return Err(format!(
+                            "failed to kill naia-bridge sidecar: {kill_err}; try_wait failed: {err}"
+                        ));
+                    }
+                    return Err(format!(
+                        "failed to confirm naia-bridge sidecar exit via try_wait: {err}"
+                    ));
+                }
+            }
+        }
     }
 
     pub fn status(&mut self, channel: Channel) -> SidecarStateSnapshot {
@@ -434,8 +544,7 @@ pub fn naia_bridge_sidecar_start(
             .unwrap_or_else(default_state_dir),
         ready_timeout: DEFAULT_READY_TIMEOUT,
     };
-    let mut mgr = lock_sidecar();
-    mgr.start(cfg)
+    NaiaBridgeSidecarManager::start_locked(global_sidecar(), cfg)
 }
 
 #[tauri::command]

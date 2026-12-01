@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	type LocalBridgeAdapter,
@@ -13,6 +13,14 @@ import {
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
 import {
+	type DesktopBridgeIpcDeps,
+	type DesktopSidecarSnapshot,
+	autoStartAndPairDesktopBridge,
+	getDesktopSidecarStatus,
+	isDesktopBridgeIpcAvailable,
+	stopDesktopSidecar,
+} from "../lib/web-runtime/local-bridge-desktop-ipc";
+import {
 	getWebChatEngine,
 	setLocalBridgeAgent,
 	setWebChatEngine,
@@ -20,7 +28,11 @@ import {
 
 export interface LocalBridgeSettingsSectionProps {
 	fetchImpl?: typeof fetch;
+	desktopIpc?: DesktopBridgeIpcDeps;
 }
+
+const MAS_SANDBOX_NOTICE =
+	"macOS App Store 샌드박스 환경에서는 터미널에서 naia-bridge를 직접 실행한 뒤 아래 6자리 코드로 연결하세요.";
 
 const ADAPTER_OPTIONS: Array<{ id: LocalBridgeAdapter; label: string }> = [
 	{ id: "agy", label: "Antigravity (agy)" },
@@ -32,7 +44,9 @@ const ADAPTER_OPTIONS: Array<{ id: LocalBridgeAdapter; label: string }> = [
 
 export function LocalBridgeSettingsSection({
 	fetchImpl,
+	desktopIpc,
 }: LocalBridgeSettingsSectionProps) {
+	const desktopAvailable = isDesktopBridgeIpcAvailable(desktopIpc);
 	const [config, setConfig] = useState<LocalBridgeConfig>(() =>
 		loadLocalBridgeConfig(),
 	);
@@ -46,6 +60,32 @@ export function LocalBridgeSettingsSection({
 	const [health, setHealth] = useState<LocalBridgeHealth | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [desktopSnapshot, setDesktopSnapshot] =
+		useState<DesktopSidecarSnapshot | null>(null);
+	const [externalLoopbackRequired, setExternalLoopbackRequired] =
+		useState(false);
+
+	useEffect(() => {
+		if (!desktopAvailable) return;
+		let cancelled = false;
+		void getDesktopSidecarStatus(desktopIpc)
+			.then((snapshot) => {
+				if (cancelled) return;
+				setDesktopSnapshot(snapshot);
+				if (
+					snapshot.mode === "external-loopback" ||
+					Boolean(snapshot.error?.includes("external_loopback_required"))
+				) {
+					setExternalLoopbackRequired(true);
+				}
+			})
+			.catch(() => {
+				// Ignore initial status probe errors; user can retry via start button
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [desktopAvailable, desktopIpc]);
 
 	const updateConfig = (patch: Partial<LocalBridgeConfig>) => {
 		setConfig((prev) => {
@@ -53,6 +93,74 @@ export function LocalBridgeSettingsSection({
 			saveLocalBridgeConfig(next);
 			return next;
 		});
+	};
+
+	const handleDesktopStartAndPair = async () => {
+		if (!desktopAvailable || externalLoopbackRequired) return;
+		setBusy(true);
+		setStatusMessage(null);
+		try {
+			const res = await autoStartAndPairDesktopBridge({
+				...desktopIpc,
+				fetchImpl,
+				persistToken: config.persistToken,
+			});
+			if (!res.ok) {
+				if (res.externalLoopbackRequired) {
+					setExternalLoopbackRequired(true);
+				}
+				setStatusMessage(res.message);
+				return;
+			}
+			const nextConfig: LocalBridgeConfig = {
+				...config,
+				baseUrl: res.baseUrl,
+			};
+			setConfig(nextConfig);
+			saveLocalBridgeConfig(nextConfig);
+			setDesktopSnapshot(res.snapshot);
+			setPaired(true);
+			setEnabled(true);
+			setLocalBridgeAgent(
+				createLocalBridgeAgent({
+					emit: emitWebEvent,
+					fetchImpl,
+				}),
+			);
+			setWebChatEngine("local-bridge");
+			setStatusMessage("Embedded bridge started and paired");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const handleDesktopStop = async () => {
+		if (!desktopAvailable) return;
+		setBusy(true);
+		setStatusMessage(null);
+		try {
+			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl);
+			await stopDesktopSidecar(desktopIpc);
+			setDesktopSnapshot((prev) =>
+				prev
+					? {
+							...prev,
+							running: false,
+							mode: externalLoopbackRequired ? "external-loopback" : "stopped",
+							host: null,
+							port: null,
+							pairingCode: null,
+						}
+					: null,
+			);
+			setPaired(false);
+			setEnabled(false);
+			setLocalBridgeAgent(null);
+			setWebChatEngine("direct");
+			setStatusMessage("Embedded bridge stopped");
+		} finally {
+			setBusy(false);
+		}
 	};
 
 	const handleProbe = async () => {
@@ -131,6 +239,51 @@ export function LocalBridgeSettingsSection({
 			<div className="settings-section-divider">
 				<span>Local Bridge (Web + Bridge = App)</span>
 			</div>
+
+			{desktopAvailable && (
+				<div
+					className="settings-field"
+					data-testid="local-bridge-desktop-section"
+				>
+					<div className="settings-row">
+						<button
+							type="button"
+							className="btn-primary"
+							data-testid="local-bridge-desktop-start-btn"
+							disabled={busy || externalLoopbackRequired}
+							onClick={() => void handleDesktopStartAndPair()}
+						>
+							내장 브리지 시작 및 자동 페어링
+						</button>
+						<button
+							type="button"
+							className="btn-secondary"
+							data-testid="local-bridge-desktop-stop-btn"
+							disabled={busy}
+							onClick={() => void handleDesktopStop()}
+						>
+							내장 브리지 중지
+						</button>
+					</div>
+					{externalLoopbackRequired && (
+						<div
+							className="settings-hint"
+							data-testid="local-bridge-mas-notice"
+						>
+							{MAS_SANDBOX_NOTICE}
+						</div>
+					)}
+					{desktopSnapshot?.running && desktopSnapshot.port && (
+						<div
+							className="settings-hint"
+							data-testid="local-bridge-desktop-status"
+						>
+							Embedded sidecar running on{" "}
+							{desktopSnapshot.host ?? "127.0.0.1"}:{desktopSnapshot.port}
+						</div>
+					)}
+				</div>
+			)}
 
 			<div className="settings-hint" data-testid="local-bridge-browser-notice">
 				Phase 1 HTTP loopback (127.0.0.1) is recommended on Chromium/Firefox.

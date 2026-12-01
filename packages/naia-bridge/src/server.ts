@@ -440,8 +440,9 @@ export async function createBridgeServer(
 					} else if (before.prompt !== undefined) {
 						prompt = before.prompt;
 					}
-				} catch {
+				} catch (err) {
 					// Isolate hook failure so chat stream continues uninterrupted
+					console.error("[naia-bridge] turnHook failed:", err);
 				}
 			}
 
@@ -479,8 +480,9 @@ export async function createBridgeServer(
 										namespace: memoryNamespace,
 										sourcePath: cwd,
 									})
-									.catch(() => {
+									.catch((err) => {
 										// Isolate post-turn hook failure
+										console.error("[naia-bridge] turnHook failed:", err);
 									});
 							}
 						},

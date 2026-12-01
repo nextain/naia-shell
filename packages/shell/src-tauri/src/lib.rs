@@ -5959,6 +5959,12 @@ fn get_distribution_channel() -> String {
     distribution::detect_current_channel().as_str().to_string()
 }
 
+/// Whether the built-in Tauri updater is allowed for the current distribution channel [H6].
+#[tauri::command]
+fn naia_builtin_updater_allowed() -> bool {
+    distribution::current_channel_supports_builtin_updater()
+}
+
 #[cfg(test)]
 #[test]
 fn native_ipc_get_distribution_channel_invoked() {
@@ -14663,6 +14669,7 @@ pub fn run() {
             memory_import_backup,
             fetch_naia_balance,
             get_distribution_channel,
+            naia_builtin_updater_allowed,
             naia_bridge_sidecar::naia_bridge_sidecar_status,
             naia_bridge_sidecar::naia_bridge_sidecar_start,
             naia_bridge_sidecar::naia_bridge_sidecar_stop,

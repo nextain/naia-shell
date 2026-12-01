@@ -51,7 +51,6 @@ impl Channel {
     /// Whether this distribution channel uses the built-in Tauri updater [H6].
     ///
     /// Store channels (MSIX, Steam, MAS) rely on store-managed updates.
-    #[allow(dead_code)]
     pub fn supports_builtin_updater(self) -> bool {
         matches!(self, Channel::Standard)
     }
@@ -149,6 +148,10 @@ pub fn detect_current_channel() -> Channel {
     let (exe_path, env) = collect_distribution_inputs();
     let install_dir = exe_path.as_deref().and_then(Path::parent);
     detect_channel(install_dir, env.as_deref())
+}
+
+pub fn current_channel_supports_builtin_updater() -> bool {
+    detect_current_channel().supports_builtin_updater()
 }
 
 #[cfg(test)]
