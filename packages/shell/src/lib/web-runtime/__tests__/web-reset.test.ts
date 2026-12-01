@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNaiaPersistedSettings } from "../../adk-store";
+import { Logger } from "../../logger";
 import { setWebAssetsModeForTests } from "../web-assets";
 import {
 	WEB_REMOTE_KEY_STORAGE_KEY,
@@ -321,5 +322,69 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 
 		expect(nestedFiles.size).toBe(0);
 		expect(adkExists).toBe(false);
+	});
+
+	it("logs a warning when an OPFS entry remains persistently locked during clearRoot while still deleting other entries", async () => {
+		const warnSpy = vi.spyOn(Logger, "warn").mockImplementation(() => {});
+		const entries = new Set(["locked.txt", "deletable.txt"]);
+		const rootDir: WebFsDirectoryHandle = {
+			async getDirectoryHandle() {
+				throw Object.assign(new Error("not a directory"), {
+					name: "TypeMismatchError",
+				});
+			},
+			async getFileHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async removeEntry(name: string) {
+				if (name === "locked.txt") {
+					throw Object.assign(new Error("still locked"), {
+						name: "NoModificationAllowedError",
+					});
+				}
+				entries.delete(name);
+			},
+			async *keys() {
+				for (const name of Array.from(entries)) yield name;
+			},
+		};
+
+		const opfsFs = createOpfsWebFs(async () => rootDir);
+		await opfsFs.clearRoot?.();
+
+		expect(entries.has("deletable.txt")).toBe(false);
+		expect(entries.has("locked.txt")).toBe(true);
+		expect(warnSpy).toHaveBeenCalledWith(
+			"WebFs",
+			expect.stringContaining("locked.txt"),
+			expect.objectContaining({ entry: "locked.txt" }),
+		);
+	});
+
+	it("deletes app/SW caches (naia, vivari, workbox, ax-) during reset while preserving unrelated caches", async () => {
+		const fs = createMemoryWebFs();
+		const deletedCaches: string[] = [];
+		const fakeCaches = {
+			keys: vi.fn(async () => [
+				"naia-runtime-v1",
+				"vivari-assets-v1",
+				"workbox-precache-v2",
+				"ax-api-cache",
+				"unrelated-third-party-cache",
+			]),
+			delete: vi.fn(async (name: string) => {
+				deletedCaches.push(name);
+				return true;
+			}),
+		};
+		vi.stubGlobal("caches", fakeCaches);
+
+		await resetWebAppData({ fs, skipReload: true });
+
+		expect(deletedCaches).toContain("naia-runtime-v1");
+		expect(deletedCaches).toContain("vivari-assets-v1");
+		expect(deletedCaches).toContain("workbox-precache-v2");
+		expect(deletedCaches).toContain("ax-api-cache");
+		expect(deletedCaches).not.toContain("unrelated-third-party-cache");
 	});
 });
