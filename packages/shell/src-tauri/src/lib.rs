@@ -6037,6 +6037,37 @@ fn native_ipc_get_distribution_channel_invoked() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn native_ipc_naia_builtin_updater_allowed() {
+    let dir = std::env::temp_dir().join(format!(
+        "naia-updater-ipc-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    for (tag, marker, expected) in [
+        ("standard", None, true),
+        ("msix", Some("msix\n"), false),
+        ("steam", Some("steam\n"), false),
+        ("mas", Some("mas\n"), false),
+    ] {
+        let sub = dir.join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        if let Some(content) = marker {
+            std::fs::write(sub.join(distribution::MARKER_FILE), content).unwrap();
+        }
+        let _guard = distribution::set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+        assert_eq!(naia_builtin_updater_allowed(), expected, "channel {tag}");
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Fetch account balance in the native process. WebView fetch can be blocked by
 /// browser CORS/PNA even though the authenticated desktop account is valid.
 #[tauri::command]

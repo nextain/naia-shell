@@ -300,4 +300,46 @@ mod tests {
         assert!(!Channel::MacAppStore.supports_builtin_updater());
         assert!(!Channel::Unknown.supports_builtin_updater());
     }
+
+    #[test]
+    fn current_channel_supports_builtin_updater_by_channel() {
+        let dir = temp_dir("builtin_updater");
+
+        // standard (no marker) -> true
+        {
+            let sub = dir.join("standard");
+            std::fs::create_dir_all(&sub).unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(current_channel_supports_builtin_updater());
+        }
+
+        // msix -> false
+        {
+            let sub = dir.join("msix");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(MARKER_FILE), "msix\n").unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(!current_channel_supports_builtin_updater());
+        }
+
+        // steam -> false
+        {
+            let sub = dir.join("steam");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(MARKER_FILE), "steam\n").unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(!current_channel_supports_builtin_updater());
+        }
+
+        // mas -> false
+        {
+            let sub = dir.join("mas");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(MARKER_FILE), "mas\n").unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(!current_channel_supports_builtin_updater());
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

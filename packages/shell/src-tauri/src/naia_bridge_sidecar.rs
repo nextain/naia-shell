@@ -724,4 +724,79 @@ process.stdin.on("close", shutdown);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn start_locked_does_not_block_status_while_waiting_for_ready() {
+        use std::sync::Arc;
+
+        let dir = make_temp_dir("nonblocking-start");
+        let slow_script = dir.join("slow-naia-bridge.mjs");
+        let code = r#"
+import net from "node:net";
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({
+      type: "ready",
+      host: "127.0.0.1",
+      port,
+      pairingCode: "246810",
+    }) + "\n");
+  }, 600);
+});
+const shutdown = () => {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 100);
+};
+process.stdin.resume();
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+"#;
+        std::fs::write(&slow_script, code).unwrap();
+
+        let mgr = Arc::new(Mutex::new(NaiaBridgeSidecarManager::new()));
+        let mgr_for_start = Arc::clone(&mgr);
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: slow_script.to_string_lossy().to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: Duration::from_secs(5),
+        };
+
+        let start_handle = thread::spawn(move || {
+            NaiaBridgeSidecarManager::start_locked(&mgr_for_start, cfg)
+        });
+
+        // Give the start thread a moment to enter spawn + recv_timeout wait.
+        thread::sleep(Duration::from_millis(80));
+
+        let status_start = Instant::now();
+        let st = {
+            let mut guard = mgr.lock().unwrap();
+            guard.status(Channel::Standard)
+        };
+        let status_elapsed = status_start.elapsed();
+        assert!(
+            status_elapsed < Duration::from_millis(300),
+            "status() was blocked by start() for {:?}",
+            status_elapsed
+        );
+        assert!(!st.running);
+
+        let started = start_handle
+            .join()
+            .expect("start thread should not panic")
+            .expect("slow sidecar should eventually become ready");
+        assert!(started.running);
+        assert!(started.port.unwrap_or(0) > 0);
+
+        {
+            let mut guard = mgr.lock().unwrap();
+            guard.stop().expect("stop should succeed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

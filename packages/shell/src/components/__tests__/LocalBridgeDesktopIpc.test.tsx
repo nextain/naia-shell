@@ -1,0 +1,316 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalBridgeSettingsSection } from "../LocalBridgeSettingsSection";
+import {
+	LOCAL_BRIDGE_CONFIG_KEY,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	clearLocalBridgeToken,
+} from "../../lib/web-runtime/local-bridge-client";
+import {
+	type DesktopIpcInvoke,
+	autoStartAndPairDesktopBridge,
+	getDesktopSidecarStatus,
+	isDesktopBridgeIpcAvailable,
+	startDesktopSidecar,
+	stopDesktopSidecar,
+} from "../../lib/web-runtime/local-bridge-desktop-ipc";
+import {
+	getLocalBridgeAgent,
+	getWebChatEngine,
+	setLocalBridgeAgent,
+	setWebChatEngine,
+} from "../../lib/web-runtime/web-engine-select";
+
+function jsonResponse(body: unknown, status = 200): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "Content-Type": "application/json" },
+	});
+}
+
+describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		sessionStorage.clear();
+		clearLocalBridgeToken();
+		setLocalBridgeAgent(null);
+		setWebChatEngine("direct");
+		delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+		delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+	});
+
+	it("auto-starts sidecar, pairs with 6-digit code, switches engine to local-bridge, stores token in sessionStorage only, and never logs pairingCode [H3, M8]", async () => {
+		const rawPairingCode = "847291";
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "stopped",
+					host: null,
+					port: null,
+					pairing_code: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 43123,
+					pairing_code: rawPairingCode,
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			expect(String(input)).toBe("http://127.0.0.1:43123/v1/pair/exchange");
+			expect(init?.method).toBe("POST");
+			const parsed = JSON.parse(String(init?.body ?? "{}")) as { code?: string };
+			expect(parsed.code).toBe(rawPairingCode);
+			return jsonResponse({
+				token: "desktop-session-token-abc",
+				tokenId: "tok-desktop-1",
+				expiresAt: Date.now() + 86_400_000,
+			});
+		});
+
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		render(
+			<LocalBridgeSettingsSection
+				fetchImpl={fetchMock as unknown as typeof fetch}
+				desktopIpc={{ invokeFn: invokeMock }}
+			/>,
+		);
+
+		const startBtn = screen.getByRole("button", {
+			name: "내장 브리지 시작 및 자동 페어링",
+		});
+		fireEvent.click(startBtn);
+
+		await waitFor(() => {
+			expect(getWebChatEngine()).toBe("local-bridge");
+		});
+		expect(getLocalBridgeAgent()).not.toBeNull();
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", undefined);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+
+		// URL updated to ephemeral loopback port
+		const urlInput = screen.getByTestId("local-bridge-url") as HTMLInputElement;
+		expect(urlInput.value).toBe("http://127.0.0.1:43123");
+
+		// [H3] Token stored in sessionStorage only, not localStorage
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"desktop-session-token-abc",
+		);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+		// Raw pairingCode must never be written to storage or console logs
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "").not.toContain(
+			rawPairingCode,
+		);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY) ?? "").not.toContain(
+			rawPairingCode,
+		);
+		for (const spy of [logSpy, infoSpy, warnSpy, errorSpy]) {
+			for (const call of spy.mock.calls) {
+				expect(JSON.stringify(call)).not.toContain(rawPairingCode);
+			}
+		}
+	});
+
+	it("disables embedded start button and shows MAS notice when external-loopback or external_loopback_required is detected, keeping direct engine [H6]", async () => {
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "external-loopback",
+					host: null,
+					port: null,
+					pairing_code: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				throw new Error(
+					"external_loopback_required: macOS App Store sandbox uses user-launched naia-bridge on 127.0.0.1",
+				);
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn();
+
+		render(
+			<LocalBridgeSettingsSection
+				fetchImpl={fetchMock as unknown as typeof fetch}
+				desktopIpc={{ invokeFn: invokeMock }}
+			/>,
+		);
+
+		await waitFor(() => {
+			const startBtn = screen.getByRole("button", {
+				name: "내장 브리지 시작 및 자동 페어링",
+			}) as HTMLButtonElement;
+			expect(startBtn.disabled).toBe(true);
+		});
+
+		expect(screen.getByTestId("local-bridge-mas-notice").textContent).toContain(
+			"macOS App Store 샌드박스 환경에서는 터미널에서 naia-bridge를 직접 실행한 뒤 아래 6자리 코드로 연결하세요.",
+		);
+		expect(getWebChatEngine()).toBe("direct");
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		// Direct adapter test for external_loopback_required error path
+		const autoResult = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+		expect(autoResult.ok).toBe(false);
+		if (!autoResult.ok) {
+			expect(autoResult.externalLoopbackRequired).toBe(true);
+		}
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("stops embedded sidecar, revokes token, and reverts to direct engine on stop click", async () => {
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "stopped",
+					host: null,
+					port: null,
+					pairing_code: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 44556,
+					pairingCode: "112233",
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_stop") {
+				return null;
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange")) {
+				return jsonResponse({ token: "stop-test-token", tokenId: "tok-stop" });
+			}
+			if (url.endsWith("/v1/pair/revoke")) {
+				return jsonResponse({ ok: true });
+			}
+			return jsonResponse({ ok: true });
+		});
+
+		render(
+			<LocalBridgeSettingsSection
+				fetchImpl={fetchMock as unknown as typeof fetch}
+				desktopIpc={{ invokeFn: invokeMock }}
+			/>,
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: "내장 브리지 시작 및 자동 페어링" }),
+		);
+		await waitFor(() => {
+			expect(getWebChatEngine()).toBe("local-bridge");
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: "내장 브리지 중지" }));
+		await waitFor(() => {
+			expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_stop", undefined);
+		});
+		expect(fetchMock).toHaveBeenCalledWith(
+			"http://127.0.0.1:44556/v1/pair/revoke",
+			expect.objectContaining({
+				method: "POST",
+				headers: { Authorization: "Bearer stop-test-token" },
+			}),
+		);
+		expect(getWebChatEngine()).toBe("direct");
+		expect(getLocalBridgeAgent()).toBeNull();
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+	});
+
+	it("does not render desktop sidecar buttons in plain web environment", () => {
+		expect(isDesktopBridgeIpcAvailable()).toBe(false);
+
+		render(<LocalBridgeSettingsSection />);
+
+		expect(
+			screen.queryByRole("button", { name: "내장 브리지 시작 및 자동 페어링" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "내장 브리지 중지" })).toBeNull();
+		expect(screen.queryByTestId("local-bridge-desktop-section")).toBeNull();
+	});
+
+	it("exposes IPC wrappers and rejects non-loopback host in autoStartAndPairDesktopBridge", async () => {
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "stopped",
+					host: null,
+					port: null,
+					pairingCode: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "192.168.1.55",
+					port: 41000,
+					pairingCode: "999888",
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_stop") {
+				return null;
+			}
+			return null;
+		});
+
+		expect(isDesktopBridgeIpcAvailable({ invokeFn: invokeMock })).toBe(true);
+		const st = await getDesktopSidecarStatus({ invokeFn: invokeMock });
+		expect(st.mode).toBe("stopped");
+
+		const started = await startDesktopSidecar({ invokeFn: invokeMock });
+		expect(started.host).toBe("192.168.1.55");
+
+		const fetchMock = vi.fn();
+		const rejected = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+		expect(rejected.ok).toBe(false);
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		await stopDesktopSidecar({ invokeFn: invokeMock });
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_stop", undefined);
+	});
+});

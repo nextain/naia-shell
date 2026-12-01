@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTurnMemoryHooks, type MemoryStoreLike } from "../src/hooks.js";
 import { LeaseManager } from "../src/lease.js";
 import { createBridgeServer } from "../src/server.js";
@@ -273,7 +273,8 @@ describe("BridgeServer /v1/lease/* HTTP routes & auth/Origin guards", () => {
 		}
 	});
 
-	it("POST /v1/chat/stream isolates turnHooks failures without breaking SSE stream", async () => {
+	it("POST /v1/chat/stream isolates turnHooks failures without breaking SSE stream and logs errors", async () => {
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 		const stateDir = await makeTempDir();
 		const handle = await createBridgeServer({
 			host: "127.0.0.1",
@@ -320,7 +321,14 @@ describe("BridgeServer /v1/lease/* HTTP routes & auth/Origin guards", () => {
 			const text = await streamRes.text();
 			expect(text).toContain("hello-safe");
 			expect(text).toContain("event: done");
+
+			await new Promise((r) => setTimeout(r, 20));
+			const hookErrorCalls = errorSpy.mock.calls.filter(
+				(args) => args[0] === "[naia-bridge] turnHook failed:",
+			);
+			expect(hookErrorCalls.length).toBeGreaterThanOrEqual(2);
 		} finally {
+			errorSpy.mockRestore();
 			await handle.close();
 		}
 	});
