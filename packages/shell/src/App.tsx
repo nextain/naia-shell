@@ -604,12 +604,23 @@ export function App() {
 		() => resolveShellAvatarSelection(loadConfig()).nvaModel,
 	);
 	const [detectedVramGb, setDetectedVramGb] = useState<number | null>(null);
+	const showOnboardingRef = useRef(showOnboarding);
+	showOnboardingRef.current = showOnboarding;
+	const onboardingAvatarPreviewRef = useRef<{
+		provider: "vrm" | "naia-video-avatar";
+		model?: string;
+		modelPath?: string;
+	} | null>(null);
 
 	useEffect(() => {
 		void detectGpuVramGb().then(setDetectedVramGb);
 	}, []);
 
 	useEffect(() => {
+		showOnboardingRef.current = showOnboarding;
+		if (!showOnboarding) {
+			onboardingAvatarPreviewRef.current = null;
+		}
 		let active = true;
 		let revision = 0;
 		async function syncAvatarConfig() {
@@ -617,6 +628,29 @@ export function App() {
 			try {
 				const cfg = await loadConfigWithSecrets();
 				if (!active || currentRevision !== revision) return;
+				const activePreview = showOnboardingRef.current
+					? onboardingAvatarPreviewRef.current
+					: null;
+				if (activePreview) {
+					setAvatarProvider(activePreview.provider);
+					if (
+						activePreview.provider === "naia-video-avatar" &&
+						activePreview.model
+					) {
+						setNvaModel(activePreview.model);
+					}
+					if (activePreview.provider === "vrm") {
+						const previewModelPath =
+							activePreview.modelPath || activePreview.model || "";
+						if (
+							previewModelPath &&
+							useAvatarStore.getState().modelPath !== previewModelPath
+						) {
+							setAvatarModelPath(previewModelPath);
+						}
+					}
+					return;
+				}
 				const resolvedAvatar = resolveShellAvatarSelection(cfg, detectedVramGb);
 				setAvatarProvider(resolvedAvatar.avatarProvider);
 				setNvaModel(resolvedAvatar.nvaModel);
@@ -652,7 +686,7 @@ export function App() {
 			active = false;
 			window.removeEventListener("naia-config-changed", syncAvatarConfig);
 		};
-	}, [detectedVramGb, setAvatarModelPath]);
+	}, [detectedVramGb, setAvatarModelPath, showOnboarding]);
 
 	// #447-2: onboarding drives the live avatar canvas via a preview event. A
 	// fresh install has no saved config during onboarding, so we apply the choice
@@ -662,16 +696,34 @@ export function App() {
 			const detail = (e as CustomEvent).detail as {
 				provider?: "vrm" | "naia-video-avatar";
 				model?: string;
+				modelPath?: string;
 			} | null;
 			if (!detail?.provider) return;
+			if (showOnboardingRef.current) {
+				onboardingAvatarPreviewRef.current = {
+					provider: detail.provider,
+					model: detail.model,
+					modelPath: detail.modelPath,
+				};
+			}
 			setAvatarProvider(detail.provider);
-			if (detail.provider === "naia-video-avatar" && detail.model)
+			if (detail.provider === "naia-video-avatar" && detail.model) {
 				setNvaModel(detail.model);
+			}
+			if (detail.provider === "vrm") {
+				const nextModelPath = detail.modelPath || detail.model || "";
+				if (
+					nextModelPath &&
+					useAvatarStore.getState().modelPath !== nextModelPath
+				) {
+					setAvatarModelPath(nextModelPath);
+				}
+			}
 		}
 		window.addEventListener("naia-avatar-preview", onAvatarPreview);
 		return () =>
 			window.removeEventListener("naia-avatar-preview", onAvatarPreview);
-	}, []);
+	}, [setAvatarModelPath]);
 
 	useShowAppWindow();
 
@@ -1588,6 +1640,7 @@ export function App() {
 						setShowAdkSetup(false);
 					},
 					onOnboardingComplete: () => {
+						onboardingAvatarPreviewRef.current = null;
 						const completedConfig = loadConfig();
 						if (completedConfig?.ttsEnabled !== undefined)
 							setTtsEnabled(completedConfig.ttsEnabled);

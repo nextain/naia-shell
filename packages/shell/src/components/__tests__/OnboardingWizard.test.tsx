@@ -1121,8 +1121,8 @@ describe("OnboardingWizard", () => {
 				if (cmd === "list_naia_assets") {
 					if (args?.subdir === "vrm-files") {
 						return Promise.resolve([
-							"/avatars/03-OL_Woman.vrm",
-							"/avatars/01-Sendagaya-Shino-uniform.vrm",
+							"03-OL_Woman.vrm",
+							"01-Sendagaya-Shino-uniform.vrm",
 						]);
 					}
 					if (args?.subdir === "nva-files") {
@@ -1153,7 +1153,7 @@ describe("OnboardingWizard", () => {
 		expect(previewEvents.at(-1)).toEqual({
 			provider: "vrm",
 			model: "03-OL_Woman.vrm",
-			modelPath: "/avatars/03-OL_Woman.vrm",
+			modelPath: "D:\\alpha-adk\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
 		});
 
 		// Navigate forward to background, then back to character — VRM must remain selected and not emit NVA
@@ -1184,7 +1184,9 @@ describe("OnboardingWizard", () => {
 
 		const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
 		expect(config.avatarProvider).toBe("vrm");
-		expect(config.vrmModel).toBe("/avatars/03-OL_Woman.vrm");
+		expect(config.vrmModel).toBe(
+			"D:\\alpha-adk\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
+		);
 		window.removeEventListener("naia-avatar-preview", onPreview);
 	});
 });

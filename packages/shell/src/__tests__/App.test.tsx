@@ -770,6 +770,7 @@ describe("App onboarding avatar preview race protection (Wave 4.16b)", () => {
 		vi.mocked(loadConfigWithSecrets).mockResolvedValue({
 			provider: "nextain",
 			model: "gpt-6-luna",
+			apiKey: "",
 			onboardingComplete: false,
 			avatarProvider: "naia-video-avatar",
 			nvaModel: "naia",
@@ -887,6 +888,7 @@ describe("App onboarding avatar preview race protection (Wave 4.16b)", () => {
 		vi.mocked(loadConfigWithSecrets).mockResolvedValue({
 			provider: "nextain",
 			model: "gpt-6-luna",
+			apiKey: "",
 			onboardingComplete: true,
 			avatarProvider: "vrm",
 			vrmModel: "/avatars/01-Sendagaya-Shino-uniform.vrm",
@@ -910,6 +912,7 @@ describe("App onboarding avatar preview race protection (Wave 4.16b)", () => {
 		vi.mocked(loadConfigWithSecrets).mockResolvedValue({
 			provider: "nextain",
 			model: "gpt-6-luna",
+			apiKey: "",
 			onboardingComplete: true,
 			avatarProvider: "naia-video-avatar",
 			nvaModel: "naia",
