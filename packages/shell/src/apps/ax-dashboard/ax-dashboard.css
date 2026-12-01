@@ -490,6 +490,20 @@ html[data-theme="cloud"] .ax-dashboard {
 	color: var(--accent, #38bdf8);
 }
 
+/* Wave 4.19: AX Dashboard 3-tab order (일정 -> 작업 -> 결정), hide 문서 tab */
+.ax-embed nav[role="tablist"] button[data-testid="embed-tab-docs"] {
+	display: none;
+}
+.ax-embed nav[role="tablist"] button[data-testid="embed-tab-schedule"] {
+	order: 1;
+}
+.ax-embed nav[role="tablist"] button[data-testid="embed-tab-work"] {
+	order: 2;
+}
+.ax-embed nav[role="tablist"] button[data-testid="embed-tab-decisions"] {
+	order: 3;
+}
+
 /* ─── Docs 3-Pane Layout, Resizer, Selection Popup, Folder Grid ─── */
 
 .ax-docs-layout {

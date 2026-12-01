@@ -341,7 +341,7 @@ describe("Non-reentrant Web Locks deadlock regression (naia-ax-opfs-write)", () 
 				},
 			})) as { output: string; isError: boolean };
 			expect(schedUpsert.isError).toBe(false);
-			expect(await fs.readText("naia-adk/ax/schedule.json")).toContain(
+			expect(await fs.readText("naia-adk/.ax/schedule.json")).toContain(
 				"공모 제출 최종 점검 알림",
 			);
 

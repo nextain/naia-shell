@@ -75,15 +75,18 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 
 	async function openVibePreviewViaDocsTab(fileName: string) {
 		expect(screen.queryByTestId("ax-open-vibe-btn")).toBeNull();
-		// Wait for ensureAxSeedData() -> setRev(1) remount to settle before clicking the doc tree item.
+		// Wait for ensureAxSeedData() -> setRev(1) remount to settle before dispatching preview open.
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 30));
 		});
-		const docButton = await screen.findByTestId(`embed-doc-${AX_DOCS_DIR}/${fileName}`);
-		fireEvent.click(docButton);
-		const previewBtn = await screen.findByTestId("ax-extra-preview-toggle");
-		expect(previewBtn).toHaveTextContent("HTML 미리보기");
-		fireEvent.click(previewBtn);
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-ax-open-vibe", {
+					detail: { path: `${AX_DOCS_DIR}/${fileName}` },
+				}),
+			);
+		});
+		await screen.findByTestId("ax-vibe-preview-host");
 	}
 
 	it("does not render the standalone top HTML preview button on initial AX Dashboard render", async () => {

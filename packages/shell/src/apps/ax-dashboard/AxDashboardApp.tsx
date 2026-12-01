@@ -7,7 +7,7 @@ import {
 	type EmbedTabId,
 } from "@naia-adk/dashboard/embed";
 import axEmbedCss from "virtual:ax-embed-css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AppCenterProps } from "../../lib/app-registry";
 import { useAppStore } from "../../stores/app";
 import "./ax-dashboard.css";
@@ -26,18 +26,31 @@ import { AxDocClassroomActions } from "./AxDocExtra";
 import {
 	createOpfsEmbedAdapter,
 	emitAxPromptRequest,
-	findDefaultOpenDocPath,
 } from "./embed-adapter";
 
 const STYLE_ID = "ax-embed-css";
+export const AX_DASHBOARD_TAB_ORDER = ["schedule", "work", "decisions"] as const;
 const SCOPE_TO_TAB: Record<string, EmbedTabId | undefined> = {
-	docs: "docs",
-	vibe: "docs",
-	notes: "docs",
 	decisions: "decisions",
 	work: "work",
 	schedule: "schedule",
 };
+
+function normalizeAxDashboardTabs(root: HTMLElement | null): void {
+	if (!root) return;
+	const nav = root.querySelector<HTMLElement>('nav[role="tablist"]');
+	if (!nav) return;
+	const docsTab = nav.querySelector<HTMLElement>('button[data-testid="embed-tab-docs"]');
+	if (docsTab) {
+		docsTab.remove();
+	}
+	for (const tabId of AX_DASHBOARD_TAB_ORDER) {
+		const btn = nav.querySelector<HTMLElement>(`button[data-testid="embed-tab-${tabId}"]`);
+		if (btn) {
+			nav.appendChild(btn);
+		}
+	}
+}
 
 /** Mount the compiled `.ax-embed` stylesheet only while the dashboard is mounted. */
 function useAxEmbedStyle(): void {
@@ -59,14 +72,12 @@ function useAxEmbedStyle(): void {
 export default function AxDashboardApp({ naia }: AppCenterProps) {
 	useAxEmbedStyle();
 	const [rev, setRev] = useState(0);
-	const [pendingDefaultDocPath, setPendingDefaultDocPath] = useState<string | null>(null);
 	const [preview, setPreview] = useState<{ open: boolean; path: string | null }>({
 		open: false,
 		path: null,
 	});
 	const rootRef = useRef<HTMLDivElement>(null);
-	const hasAutoOpenedDefaultDocRef = useRef(false);
-	const tabRef = useRef<EmbedTabId>("docs");
+	const tabRef = useRef<EmbedTabId>("schedule");
 	const activeDocPathRef = useRef<string | null>(null);
 	const activeApp = useAppStore((s) => s.activeApp);
 
@@ -77,6 +88,10 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		}
 		naia.pushContext({ type: "ax-dashboard", data });
 	}, [naia]);
+
+	useLayoutEffect(() => {
+		normalizeAxDashboardTabs(rootRef.current);
+	}, [rev]);
 
 	useEffect(() => {
 		void ensureAxSeedData().then(() => setRev((r) => r + 1));
@@ -136,36 +151,6 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 		}
 	}, [activeApp, pushDashboardContext]);
 
-	useEffect(() => {
-		if (!pendingDefaultDocPath || hasAutoOpenedDefaultDocRef.current) return;
-		const targetTestId = `embed-doc-${pendingDefaultDocPath}`;
-		let cancelled = false;
-		let timerId: ReturnType<typeof setTimeout> | null = null;
-		const tryClick = (attempt = 0) => {
-			if (cancelled || hasAutoOpenedDefaultDocRef.current) return;
-			const root = rootRef.current;
-			if (root) {
-				const buttons = root.querySelectorAll<HTMLButtonElement>("button[data-testid]");
-				for (const btn of Array.from(buttons)) {
-					if (btn.getAttribute("data-testid") === targetTestId) {
-						hasAutoOpenedDefaultDocRef.current = true;
-						setPendingDefaultDocPath(null);
-						btn.click();
-						return;
-					}
-				}
-			}
-			if (attempt < 10) {
-				timerId = setTimeout(() => tryClick(attempt + 1), 16);
-			}
-		};
-		timerId = setTimeout(() => tryClick(0), 0);
-		return () => {
-			cancelled = true;
-			if (timerId !== null) clearTimeout(timerId);
-		};
-	}, [pendingDefaultDocPath, rev]);
-
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rev forces a fresh controller
 	const adapter = useMemo<AxDashboardAdapter>(() => {
 		const openPanel = (path: string) => setPreview({ open: true, path });
@@ -186,21 +171,10 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 				/>
 			),
 		});
-		const listTreeWithDefault = async () => {
-			const tree = await base.docs.listTree();
-			if (!hasAutoOpenedDefaultDocRef.current) {
-				const defaultPath = findDefaultOpenDocPath(tree);
-				if (defaultPath) {
-					setPendingDefaultDocPath(defaultPath);
-				}
-			}
-			return tree;
-		};
 		return {
 			...base,
 			docs: {
 				...base.docs,
-				listTree: listTreeWithDefault,
 				readDoc: async (path: string) => {
 					const content = await base.docs.readDoc(path);
 					activeDocPathRef.current = path;
@@ -218,7 +192,7 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 					: {}),
 			},
 			onActiveDocChange({ tab, docPath }) {
-				tabRef.current = tab;
+				tabRef.current = tab === "docs" ? "schedule" : tab;
 				activeDocPathRef.current = docPath;
 				pushDashboardContext();
 			},
@@ -234,6 +208,15 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 			data-testid="ax-dashboard-root"
 			className="ax-embed"
 			style={{ position: "relative", height: "100%", overflow: "auto" }}
+			onClickCapture={(event) => {
+				const btn = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+					'button[role="tab"][data-testid^="embed-tab-"]',
+				);
+				const tabId = btn?.getAttribute("data-testid")?.replace("embed-tab-", "");
+				if (tabId === "schedule" || tabId === "work" || tabId === "decisions") {
+					tabRef.current = tabId;
+				}
+			}}
 		>
 			<div className="p-3">
 				<AxDashboardEmbed key={rev} adapter={adapter} locale="ko" initialTab={initialTab} />

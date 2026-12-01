@@ -190,11 +190,12 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("renders the 4-tab embed inside .ax-embed and live-refreshes decisions", async () => {
+	it("renders the 3-tab embed (schedule, work, decisions) inside .ax-embed and live-refreshes decisions", async () => {
 		const { container } = render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => expect(screen.getByTestId("embed-tab-decisions")).toBeInTheDocument());
+		await waitFor(() => expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument());
 		expect(container.querySelector(".ax-embed")).not.toBeNull();
-		for (const id of ["docs", "work", "schedule", "decisions"]) expect(screen.getByTestId(`embed-tab-${id}`)).toBeInTheDocument();
+		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();
+		for (const id of ["schedule", "work", "decisions"]) expect(screen.getByTestId(`embed-tab-${id}`)).toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
 		await waitFor(() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument());
 		expect(screen.queryByText("APPROVE-LIVE0001")).toBeNull();
@@ -202,81 +203,48 @@ describe("AxDashboardApp (single-source embed host)", () => {
 		await waitFor(() => expect(screen.getByText(/APPROVE-LIVE0001/)).toBeInTheDocument());
 	});
 
-	it("opens an OPFS html doc in AxVibePreviewPanel via onOpenHtmlPreview", async () => {
+	it("opens an OPFS html doc in AxVibePreviewPanel via AX_OPEN_VIBE_EVENT", async () => {
 		await writeAxDoc("work/docs/page.html", "<html><head></head><body>hi</body></html>");
 		render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => expect(screen.getByTestId("embed-doc-work/docs/page.html")).toBeInTheDocument());
-		fireEvent.click(screen.getByTestId("embed-doc-work/docs/page.html"));
-		await waitFor(() => expect(screen.getByTestId("embed-open-preview")).toBeInTheDocument());
-		fireEvent.click(screen.getByTestId("embed-open-preview"));
+		await waitFor(() => expect(screen.getByTestId("embed-tab-schedule")).toBeInTheDocument());
+		window.dispatchEvent(
+			new CustomEvent("naia-ax-open-vibe", {
+				detail: { path: "work/docs/page.html" },
+			}),
+		);
 		await waitFor(() => expect(screen.getByTestId("ax-vibe-preview-host")).toBeInTheDocument());
 	});
 
-	it("clicking 목록으로 (embed-doc-back) clears the open doc and returns to the doc list", async () => {
-		await writeAxDoc("work/docs/memo.md", "# 메모\n본문");
-		render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => expect(screen.getByTestId("embed-doc-work/docs/memo.md")).toBeInTheDocument());
-		fireEvent.click(screen.getByTestId("embed-doc-work/docs/memo.md"));
-		await waitFor(() => expect(screen.getByTestId("embed-doc-back")).toBeInTheDocument());
-		fireEvent.click(screen.getByTestId("embed-doc-back"));
-		await waitFor(() => expect(screen.queryByTestId("embed-doc-back")).toBeNull());
-		await waitFor(() => expect(screen.getByTestId("embed-doc-work/docs/memo.md")).toBeInTheDocument());
-		expect(screen.getByTestId("embed-tab-docs")).toBeInTheDocument();
-	});
-
-	it("renders full 4-tab embed UI (docs, work, 7-day schedule calendar, decisions) and live-refreshes docs on writeAxDoc", async () => {
+	it("renders full 3-tab embed UI (7-day schedule calendar, work, decisions) without docs tab", async () => {
 		const { container } = render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => expect(screen.getByTestId("embed-tab-docs")).toBeInTheDocument());
-		expect(screen.getByTestId("embed-docs-sidebar")).toBeInTheDocument();
-
-		// Live-refresh docs tab when writeAxDoc fires
-		await writeAxDoc("work/docs/live-new.md", "# Live");
-		await waitFor(() =>
-			expect(screen.getByTestId("embed-doc-work/docs/live-new.md")).toBeInTheDocument(),
-		);
+		await waitFor(() => expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument());
+		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();
+		expect(container.querySelector(".grid-cols-7")).not.toBeNull();
 
 		// Work tab renders canonical WorkBoard + embed-work-summary
 		fireEvent.click(screen.getByTestId("embed-tab-work"));
 		await waitFor(() => expect(screen.getByTestId("embed-work-summary")).toBeInTheDocument());
 		expect(screen.getByTestId("work-ledger-board")).toBeInTheDocument();
 
-		// Schedule tab renders 7-day calendar grid
-		fireEvent.click(screen.getByTestId("embed-tab-schedule"));
-		await waitFor(() => expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument());
-		expect(container.querySelector(".grid-cols-7")).not.toBeNull();
-
 		// Decisions tab renders summary & filters
 		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
 		await waitFor(() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument());
 	});
 
-	it("keeps docs tab and side panel stable without oscillating to work tab after openDoc triggers lazy loadLedger", async () => {
-		await writeAxDoc("work/docs/plan.md", "# 추진 계획\n\n핵심 내용입니다.", fs);
+	it("keeps schedule tab stable across host rerenders within the same rev", async () => {
 		const bridge = new SpyBridge();
 		const { rerender } = render(<AxDashboardApp naia={bridge} />);
 		await waitFor(() =>
-			expect(screen.getByTestId("embed-doc-work/docs/plan.md")).toBeInTheDocument(),
+			expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument(),
 		);
 
-		fireEvent.click(screen.getByTestId("embed-doc-work/docs/plan.md"));
-		await waitFor(() =>
-			expect(screen.getByText("핵심 내용입니다.")).toBeInTheDocument(),
-		);
-
-		// Simulate host re-render within the same rev (previously flipped initialTab to "work" and reset controller)
 		rerender(<AxDashboardApp naia={bridge} />);
 		await waitFor(() => {
-			expect(screen.getByTestId("embed-tab-docs")).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByTestId("embed-tab-schedule")).toHaveAttribute("aria-selected", "true");
 			expect(screen.getByTestId("embed-tab-work")).toHaveAttribute("aria-selected", "false");
-			expect(screen.getByText("핵심 내용입니다.")).toBeInTheDocument();
 		});
-		expect(screen.queryByTestId("work-ledger-board")).toBeNull();
-		expect(screen.queryByText("불러오는 중...")).toBeNull();
-		// Right side panel (작업 카드 / 메모) stays accessible alongside the open doc
-		expect(screen.getAllByText(/작업 카드/).length).toBeGreaterThan(0);
-		expect(screen.getAllByText(/메모/).length).toBeGreaterThan(0);
+		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();
 		const latestCtx = bridge.contexts[bridge.contexts.length - 1];
-		expect(latestCtx?.data.activeTab).toBe("docs");
-		expect(latestCtx?.data.activeDocPath).toBe("work/docs/plan.md");
+		expect(latestCtx?.data.activeTab).toBe("schedule");
 	});
 });

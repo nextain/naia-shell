@@ -21,9 +21,22 @@ import type {
 	LedgerStatus,
 } from "./work/work-ledger-view";
 
-export const AX_WORK_LEDGER_REL_PATH = "ax/work-ledger.json";
-export const AX_DECISIONS_REL_PATH = "ax/decisions.json";
-export const AX_DOC_NOTES_REL_PATH = "ax/doc-notes.json";
+export const AX_WORK_LEDGER_REL_PATH = ".ax/work-ledger.json";
+export const LEGACY_AX_WORK_LEDGER_REL_PATH = "ax/work-ledger.json";
+export const AX_DECISIONS_REL_PATH = ".ax/decisions.json";
+export const LEGACY_AX_DECISIONS_REL_PATH = "ax/decisions.json";
+export const AX_DOC_NOTES_REL_PATH = ".ax/doc-notes.json";
+export const LEGACY_AX_DOC_NOTES_REL_PATH = "ax/doc-notes.json";
+
+async function readAdapterTextWithLegacyFallback(
+	fs: WebFs,
+	primaryRelPath: string,
+	legacyRelPath: string,
+): Promise<string | null> {
+	const primary = await fs.readText(webAdkOpfsPath(primaryRelPath));
+	if (primary !== null) return primary;
+	return fs.readText(webAdkOpfsPath(legacyRelPath));
+}
 
 export interface AxWorkLedgerStore {
 	version: 1;
@@ -127,7 +140,11 @@ export async function readWorkLedgerStore(
 	fsArg?: WebFs,
 ): Promise<AxWorkLedgerStore> {
 	const fs = fsArg ?? getWebFs();
-	const raw = await fs.readText(webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH));
+	const raw = await readAdapterTextWithLegacyFallback(
+		fs,
+		AX_WORK_LEDGER_REL_PATH,
+		LEGACY_AX_WORK_LEDGER_REL_PATH,
+	);
 	if (!raw) {
 		return { version: 1, updatedAt: new Date().toISOString(), items: [] };
 	}
@@ -317,7 +334,11 @@ export async function listDecisionRecords(
 	fsArg?: WebFs,
 ): Promise<AxDecisionRecord[]> {
 	const fs = fsArg ?? getWebFs();
-	const raw = await fs.readText(webAdkOpfsPath(AX_DECISIONS_REL_PATH));
+	const raw = await readAdapterTextWithLegacyFallback(
+		fs,
+		AX_DECISIONS_REL_PATH,
+		LEGACY_AX_DECISIONS_REL_PATH,
+	);
 	if (!raw) return [];
 	try {
 		const parsed = JSON.parse(raw) as Partial<AxDecisionsStore> | AxDecisionRecord[];
@@ -375,7 +396,11 @@ export async function listDocNotes(
 	fsArg?: WebFs,
 ): Promise<DocNoteItem[]> {
 	const fs = fsArg ?? getWebFs();
-	const raw = await fs.readText(webAdkOpfsPath(AX_DOC_NOTES_REL_PATH));
+	const raw = await readAdapterTextWithLegacyFallback(
+		fs,
+		AX_DOC_NOTES_REL_PATH,
+		LEGACY_AX_DOC_NOTES_REL_PATH,
+	);
 	if (!raw) return [];
 	try {
 		const parsed = JSON.parse(raw) as Partial<AxDocNotesStore>;
@@ -407,7 +432,11 @@ export async function toggleDocNoteDone(
 	const fs = fsArg ?? getWebFs();
 	const normalizedPath = validateAxRelativePath(docPath);
 	await withAxWriteLock(async () => {
-		const raw = await fs.readText(webAdkOpfsPath(AX_DOC_NOTES_REL_PATH));
+		const raw = await readAdapterTextWithLegacyFallback(
+			fs,
+			AX_DOC_NOTES_REL_PATH,
+			LEGACY_AX_DOC_NOTES_REL_PATH,
+		);
 		if (!raw) return;
 		try {
 			const parsed = JSON.parse(raw) as Partial<AxDocNotesStore>;

@@ -7,6 +7,7 @@ export const OPFS_BACKUP_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 /** Workspace directories included in the 1-slot OPFS cloud backup. */
 export const OPFS_BACKUP_ROOT_DIRS = [
 	"work",
+	".ax",
 	"ax",
 	"conversations",
 	"naia-settings",

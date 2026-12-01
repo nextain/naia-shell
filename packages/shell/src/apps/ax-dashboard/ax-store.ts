@@ -15,9 +15,13 @@ import {
 	validateHwpxPackage,
 } from "./ax-hwp";
 
-export const AX_SCHEDULE_REL_PATH = "ax/schedule.json";
-export const AX_DECISIONS_REL_PATH = "ax/decisions.json";
+export const AX_HIDDEN_DIR = ".ax";
+export const AX_SCHEDULE_REL_PATH = ".ax/schedule.json";
+export const LEGACY_AX_SCHEDULE_REL_PATH = "ax/schedule.json";
+export const AX_DECISIONS_REL_PATH = ".ax/decisions.json";
+export const LEGACY_AX_DECISIONS_REL_PATH = "ax/decisions.json";
 export const AX_WORK_DIR = "work";
+export const AX_WORK_INDEX_REL_PATH = "work/index.md";
 export const AX_DOCS_DIR = "work/docs";
 export const AX_VIBE_DIR = "work/vibe";
 export const AX_PROJECTS_DIR = "projects";
@@ -291,6 +295,9 @@ function normalizeAxWorkAlias(relPath: string): string {
 	if (relPath === "ax/docs" || relPath.startsWith("ax/docs/")) {
 		return `${AX_WORK_DIR}/${relPath.slice("ax/".length)}`;
 	}
+	if (relPath === "ax/vibe" || relPath.startsWith("ax/vibe/")) {
+		return `${AX_WORK_DIR}/${relPath.slice("ax/".length)}`;
+	}
 	if (relPath === "vibe" || relPath.startsWith("vibe/")) {
 		return `${AX_WORK_DIR}/${relPath}`;
 	}
@@ -440,7 +447,10 @@ export function shouldAutoApproveWebAxWrite(
 	if (leaf === AX_AGENTS_MD_REL_PATH.toLowerCase()) {
 		return false;
 	}
-	if (normalized.toLowerCase() === AX_DECISIONS_REL_PATH.toLowerCase()) {
+	if (
+		normalized.toLowerCase() === AX_DECISIONS_REL_PATH.toLowerCase() ||
+		normalized.toLowerCase() === LEGACY_AX_DECISIONS_REL_PATH.toLowerCase()
+	) {
 		return false;
 	}
 	return true;
@@ -737,10 +747,24 @@ function normalizeScheduleItem(raw: unknown): AxScheduleItem | null {
 	return item;
 }
 
+async function readTextWithLegacyFallback(
+	fs: WebFs,
+	primaryRelPath: string,
+	legacyRelPath: string,
+): Promise<string | null> {
+	const primary = await fs.readText(webAdkOpfsPath(primaryRelPath));
+	if (primary !== null) return primary;
+	return fs.readText(webAdkOpfsPath(legacyRelPath));
+}
+
 export async function readScheduleStore(
 	fs: WebFs = getWebFs(),
 ): Promise<AxScheduleStore> {
-	const raw = await fs.readText(webAdkOpfsPath(AX_SCHEDULE_REL_PATH));
+	const raw = await readTextWithLegacyFallback(
+		fs,
+		AX_SCHEDULE_REL_PATH,
+		LEGACY_AX_SCHEDULE_REL_PATH,
+	);
 	if (!raw) return createEmptyScheduleStore();
 	try {
 		const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -770,7 +794,7 @@ async function writeScheduleStoreUnlocked(
 	store: AxScheduleStore,
 	fs: WebFs,
 ): Promise<void> {
-	await fs.ensureDir(webAdkOpfsPath("ax"));
+	await fs.ensureDir(webAdkOpfsPath(AX_HIDDEN_DIR));
 	await fs.writeBytes(
 		webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
 		`${JSON.stringify(store, null, 2)}\n`,
@@ -779,15 +803,26 @@ async function writeScheduleStoreUnlocked(
 
 export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
 	await withAxWriteLock(async () => {
-		await fs.ensureDir(webAdkOpfsPath("ax"));
+		await fs.ensureDir(webAdkOpfsPath(AX_HIDDEN_DIR));
+		await fs.ensureDir(webAdkOpfsPath(AX_WORK_DIR));
 		await fs.ensureDir(webAdkOpfsPath(AX_DOCS_DIR));
 		await fs.ensureDir(webAdkOpfsPath(AX_VIBE_DIR));
 
-		const scheduleExists = await fs.exists(
-			webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
-		);
+		const scheduleExists =
+			(await fs.exists(webAdkOpfsPath(AX_SCHEDULE_REL_PATH))) ||
+			(await fs.exists(webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH)));
 		if (!scheduleExists) {
 			await writeScheduleStoreUnlocked(createEmptyScheduleStore(), fs);
+		}
+
+		const workIndexExists = await fs.exists(
+			webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
+		);
+		if (!workIndexExists) {
+			await fs.writeBytes(
+				webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
+				WELCOME_DOC_CONTENT,
+			);
 		}
 
 		const existingDocs = (await fs.listEntries?.(webAdkOpfsPath(AX_DOCS_DIR))) ?? [];
@@ -1698,7 +1733,11 @@ function parseDecisionStore(raw: string | null): AxDecisionRecord[] {
 export async function readAxDecisions(
 	fs: WebFs = getWebFs(),
 ): Promise<AxDecisionRecord[]> {
-	const raw = await fs.readText(webAdkOpfsPath(AX_DECISIONS_REL_PATH));
+	const raw = await readTextWithLegacyFallback(
+		fs,
+		AX_DECISIONS_REL_PATH,
+		LEGACY_AX_DECISIONS_REL_PATH,
+	);
 	return parseDecisionStore(raw);
 }
 
@@ -1721,7 +1760,7 @@ export async function appendAxDecision(
 			updatedAt: record.decidedAt,
 			items: next,
 		};
-		await fs.ensureDir(webAdkOpfsPath("ax"));
+		await fs.ensureDir(webAdkOpfsPath(AX_HIDDEN_DIR));
 		await fs.writeBytes(
 			webAdkOpfsPath(AX_DECISIONS_REL_PATH),
 			`${JSON.stringify(store, null, 2)}\n`,
@@ -1736,7 +1775,8 @@ export async function appendAxDecision(
 	return updated;
 }
 
-export const AX_DOC_NOTES_REL_PATH = "ax/doc-notes.json";
+export const AX_DOC_NOTES_REL_PATH = ".ax/doc-notes.json";
+export const LEGACY_AX_DOC_NOTES_REL_PATH = "ax/doc-notes.json";
 
 export interface AxDocNoteRecord {
 	id: string;
@@ -1790,7 +1830,11 @@ export async function addAxDocNote(
 			: "user";
 
 	return withAxWriteLock(async () => {
-		const raw = await fs.readText(webAdkOpfsPath(AX_DOC_NOTES_REL_PATH));
+		const raw = await readTextWithLegacyFallback(
+			fs,
+			AX_DOC_NOTES_REL_PATH,
+			LEGACY_AX_DOC_NOTES_REL_PATH,
+		);
 		let byDocPath: Record<string, AxDocNoteRecord[]> = {};
 		if (raw) {
 			try {
@@ -1820,6 +1864,7 @@ export async function addAxDocNote(
 			? byDocPath[normalizedPath]
 			: [];
 		byDocPath[normalizedPath] = [note, ...prev];
+		await fs.ensureDir(webAdkOpfsPath(AX_HIDDEN_DIR));
 		await fs.writeBytes(
 			webAdkOpfsPath(AX_DOC_NOTES_REL_PATH),
 			JSON.stringify(

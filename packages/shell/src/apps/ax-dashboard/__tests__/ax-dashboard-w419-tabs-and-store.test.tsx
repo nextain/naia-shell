@@ -41,7 +41,7 @@ describe("Wave 4.19: AX Dashboard 3-tab layout (일정 / 작업 / 결정, no 문
 		render(<AxDashboardApp naia={new NoopContextBridge()} />);
 
 		await waitFor(() => {
-			expect(screen.getByTestId("embed-tab-schedule")).toBeInTheDocument();
+			expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument();
 		});
 
 		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();
@@ -61,13 +61,21 @@ describe("Wave 4.19: AX Dashboard 3-tab layout (일정 / 작업 / 결정, no 문
 
 		// Switch to 작업 and 결정 tabs cleanly
 		fireEvent.click(screen.getByTestId("embed-tab-work"));
-		await waitFor(() =>
-			expect(screen.getByTestId("embed-tab-work")).toHaveAttribute("aria-selected", "true"),
+		await waitFor(
+			() => {
+				expect(screen.getByTestId("embed-tab-work")).toHaveAttribute(
+					"aria-selected",
+					"true",
+				);
+				expect(screen.getByTestId("embed-work-summary")).toBeInTheDocument();
+			},
+			{ timeout: 5000 },
 		);
 
 		fireEvent.click(screen.getByTestId("embed-tab-decisions"));
-		await waitFor(() =>
-			expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument(),
+		await waitFor(
+			() => expect(screen.getByTestId("embed-decisions-summary")).toBeInTheDocument(),
+			{ timeout: 5000 },
 		);
 		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();
 	});

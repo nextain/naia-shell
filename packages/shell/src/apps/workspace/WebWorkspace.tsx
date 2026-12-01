@@ -62,6 +62,10 @@ import {
 	WorkspaceOfficePreview,
 	isWebOfficeDocument,
 } from "./WebOfficePreview";
+import {
+	WorkspaceHtmlPreview,
+	isWebHtmlDocument,
+} from "./WorkspaceHtmlPreview";
 import { WebVivariTerminalPanel } from "./WebVivariTerminalPanel";
 
 const Editor = lazy(() =>
@@ -75,9 +79,124 @@ type EntriesDirectory = FileSystemDirectoryHandle & {
 export const WEB_WORKSPACE_OPEN_FILE_EVENT = "naia-web-workspace-open-file";
 export const NAIA_INSERT_CHAT_PATH_EVENT = "naia:insert-chat-path";
 export const WEB_WORKSPACE_SIDEBAR_WIDTH_KEY = "naia-web-workspace-sidebar-width";
+export const WEB_WORKSPACE_LAST_FILE_KEY = "naia-web-workspace-last-file";
+export const WEB_WORKSPACE_DEFAULT_FILE = `${WEB_ADK_PATH}/work/index.md`;
+const DEFAULT_WORK_INDEX_CONTENT = `# 워크스페이스 시작하기
+
+이 공간은 로컬 워크스페이스(\`work/\`)입니다.
+마크다운 문서 편집·미리보기(Mermaid 포함), HTML 미리보기, 파일/폴더 생성·이동·삭제·드래그앤드롭 업로드를 사용할 수 있습니다.
+`;
 const WEB_WORKSPACE_SIDEBAR_MIN_WIDTH = 140;
 const WEB_WORKSPACE_SIDEBAR_MAX_WIDTH = 640;
 let pendingOpenFilePath: string | null = null;
+
+function readStoredLastWorkspaceFile(): string | null {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return null;
+		const raw = window.localStorage.getItem(WEB_WORKSPACE_LAST_FILE_KEY);
+		const trimmed = raw?.trim() ?? "";
+		return trimmed ? trimmed : null;
+	} catch {
+		return null;
+	}
+}
+
+function writeStoredLastWorkspaceFile(fullPath: string): void {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return;
+		const rel = toWebWorkspaceRelPath(fullPath);
+		if (!rel) return;
+		window.localStorage.setItem(WEB_WORKSPACE_LAST_FILE_KEY, rel);
+	} catch {
+		// Ignore storage access/quota errors.
+	}
+}
+
+async function opfsFileExists(
+	root: FileSystemDirectoryHandle,
+	relPath: string,
+): Promise<boolean> {
+	const parts = relPath.split("/").filter(Boolean);
+	if (parts.length === 0) return false;
+	const leaf = parts.pop()!;
+	try {
+		let dir = root;
+		for (const seg of parts) {
+			dir = await dir.getDirectoryHandle(seg);
+		}
+		await dir.getFileHandle(leaf);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function ensureDefaultWorkIndexFile(
+	root: FileSystemDirectoryHandle,
+): Promise<boolean> {
+	if (await opfsFileExists(root, "work/index.md")) return false;
+	try {
+		const workDir = await root.getDirectoryHandle("work", { create: true });
+		const indexHandle = await workDir.getFileHandle("index.md", { create: true });
+		const writable = await indexHandle.createWritable();
+		await writable.write(DEFAULT_WORK_INDEX_CONTENT);
+		await writable.close();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function copyDirectoryRecursive(
+	srcDir: FileSystemDirectoryHandle,
+	destDir: FileSystemDirectoryHandle,
+): Promise<void> {
+	for await (const entry of (srcDir as EntriesDirectory).values()) {
+		if (entry.kind === "file") {
+			const srcFile = await (entry as FileSystemFileHandle).getFile();
+			const bytes = await srcFile.arrayBuffer();
+			const dstHandle = await destDir.getFileHandle(entry.name, { create: true });
+			const writable = await dstHandle.createWritable();
+			await writable.write(bytes);
+			await writable.close();
+		} else if (entry.kind === "directory") {
+			const subSrc = await srcDir.getDirectoryHandle(entry.name);
+			const subDest = await destDir.getDirectoryHandle(entry.name, { create: true });
+			await copyDirectoryRecursive(subSrc, subDest);
+		}
+	}
+}
+
+function validateNewFolderName(rawName: string): string | null {
+	const name = rawName.trim();
+	if (
+		!name ||
+		name === "." ||
+		name === ".." ||
+		name.startsWith(".") ||
+		name === "ax" ||
+		name.includes("/") ||
+		name.includes("\\") ||
+		name.includes("\0")
+	) {
+		return null;
+	}
+	return name;
+}
+
+function normalizeTargetFolderRelPath(rawPath: string): string | null {
+	const cleaned = rawPath.trim().replace(/^\/+|\/+$/g, "");
+	if (!cleaned) return "";
+	if (cleaned.includes("\\") || cleaned.includes("\0")) return null;
+	const segments = cleaned.split("/");
+	for (const seg of segments) {
+		if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+			return null;
+		}
+	}
+	if (segments[0] === "ax") return null;
+	return segments.join("/");
+}
 
 export function clampWorkspaceSidebarWidth(
 	width: number,
@@ -183,7 +302,12 @@ export function isVisibleWebWorkspaceEntry(
 	parentPath: string,
 	kiosk: boolean = isKioskDemo(),
 ): boolean {
-	if (!kiosk) return true;
+	if (!kiosk) {
+		if (parentPath === WEB_ADK_PATH && (name === "ax" || name === ".ax")) {
+			return false;
+		}
+		return true;
+	}
 	return isKioskVisibleEntry(name, parentPath);
 }
 
@@ -552,7 +676,9 @@ export default function WebWorkspace() {
 	});
 	const [editorRevision, setEditorRevision] = useState(0);
 	const [revertNotice, setRevertNotice] = useState("");
+	const hasAutoOpenedRef = useRef(false);
 	const isOfficeDoc = Boolean(file) && isWebOfficeDocument(file);
+	const isHtmlDoc = Boolean(file) && isWebHtmlDocument(file);
 	const isSettingsModel = /\.(vrm|nva)$/i.test(file);
 	const musicName =
 		resolveWorkspaceViewer(file) === "audio" ? null : webBgmFileName(file);
@@ -561,6 +687,7 @@ export default function WebWorkspace() {
 	const editable =
 		Boolean(file) &&
 		!isOfficeDoc &&
+		!isHtmlDoc &&
 		!isSettingsModel &&
 		!musicName &&
 		(isKioskDemo() ? isKioskEditableWebAdkPath(file) : true);
@@ -587,6 +714,14 @@ export default function WebWorkspace() {
 	const [importedPath, setImportedPath] = useState("");
 	const [treeRevision, setTreeRevision] = useState(0);
 	const [isDragOver, setIsDragOver] = useState(false);
+	const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
+	const [newFolderName, setNewFolderName] = useState("");
+	const [moveEntry, setMoveEntry] = useState<{
+		relPath: string;
+		isDir: boolean;
+	} | null>(null);
+	const [moveDestFolder, setMoveDestFolder] = useState("");
+	const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null);
 	const [contextMenu, setContextMenu] = useState<{
 		x: number;
 		y: number;
@@ -728,6 +863,39 @@ export default function WebWorkspace() {
 			active = false;
 		};
 	}, [status.phase]);
+	useEffect(() => {
+		if (!isKioskDemo() && file) {
+			writeStoredLastWorkspaceFile(file);
+		}
+	}, [file]);
+	useEffect(() => {
+		if (isKioskDemo() || !root || hasAutoOpenedRef.current) return;
+		hasAutoOpenedRef.current = true;
+		if (file) return;
+		let active = true;
+		void (async () => {
+			const stored = readStoredLastWorkspaceFile();
+			if (stored) {
+				const normalizedStored = normalizeKioskWorkspaceFilePath(stored);
+				const storedRel = toWebWorkspaceRelPath(normalizedStored);
+				if (storedRel && (await opfsFileExists(root, storedRel))) {
+					if (active) setFile(normalizedStored);
+					return;
+				}
+			}
+			const created = await ensureDefaultWorkIndexFile(root);
+			if (!active) return;
+			if (created) {
+				setTreeRevision((previous) => previous + 1);
+			}
+			if (await opfsFileExists(root, "work/index.md")) {
+				setFile(WEB_WORKSPACE_DEFAULT_FILE);
+			}
+		})();
+		return () => {
+			active = false;
+		};
+	}, [root, file]);
 	function handleResizerPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
 		event.preventDefault();
 		const container = workspaceRef.current;
@@ -869,6 +1037,120 @@ export default function WebWorkspace() {
 		void saveWorkspaceFiles(importTarget, [new File([note], WORK_NOTE_NAME)], true);
 	}
 
+	async function createWorkspaceFolder(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (isKioskDemo() || !root || newFolderParent === null) return;
+		const validName = validateNewFolderName(newFolderName);
+		if (!validName) {
+			setWorkspaceActionError("올바른 폴더 이름을 입력해 주세요.");
+			return;
+		}
+		try {
+			let parentDir: FileSystemDirectoryHandle = root;
+			const parentSegments = newFolderParent.split("/").filter(Boolean);
+			for (const segment of parentSegments) {
+				parentDir = await parentDir.getDirectoryHandle(segment, { create: true });
+			}
+			await parentDir.getDirectoryHandle(validName, { create: true });
+			setNewFolderParent(null);
+			setNewFolderName("");
+			setWorkspaceActionError(null);
+			setTreeRevision((previous) => previous + 1);
+		} catch (cause) {
+			Logger.warn("WebWorkspace", "create folder failed", {
+				parent: newFolderParent,
+				name: validName,
+				error: String(cause),
+			});
+			setWorkspaceActionError("폴더를 생성하지 못했습니다.");
+		}
+	}
+
+	async function submitMoveWorkspaceEntry(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (isKioskDemo() || !root || !moveEntry) return;
+		const { relPath: sourceRelPath, isDir } = moveEntry;
+		if (PROTECTED_WORKSPACE_ROOT_FILES.has(sourceRelPath)) {
+			setWorkspaceActionError("보호된 파일은 이동할 수 없습니다.");
+			return;
+		}
+		const targetFolderRel = normalizeTargetFolderRelPath(moveDestFolder);
+		if (targetFolderRel === null) {
+			setWorkspaceActionError("대상 폴더 경로가 올바르지 않습니다.");
+			return;
+		}
+		if (
+			isDir &&
+			(targetFolderRel === sourceRelPath ||
+				targetFolderRel.startsWith(`${sourceRelPath}/`))
+		) {
+			setWorkspaceActionError("폴더를 자기 자신이나 하위 폴더로 이동할 수 없습니다.");
+			return;
+		}
+		const sourceParts = sourceRelPath.split("/").filter(Boolean);
+		const leafName = sourceParts.pop();
+		if (!leafName) return;
+		const destRelPath = targetFolderRel
+			? `${targetFolderRel}/${leafName}`
+			: leafName;
+		if (destRelPath === sourceRelPath) {
+			setMoveEntry(null);
+			setWorkspaceActionError(null);
+			return;
+		}
+		try {
+			let srcParentDir: FileSystemDirectoryHandle = root;
+			for (const seg of sourceParts) {
+				srcParentDir = await srcParentDir.getDirectoryHandle(seg);
+			}
+			let destParentDir: FileSystemDirectoryHandle = root;
+			if (targetFolderRel) {
+				for (const seg of targetFolderRel.split("/")) {
+					destParentDir = await destParentDir.getDirectoryHandle(seg, {
+						create: true,
+					});
+				}
+			}
+			if (isDir) {
+				const srcDirHandle = await srcParentDir.getDirectoryHandle(leafName);
+				const dstDirHandle = await destParentDir.getDirectoryHandle(leafName, {
+					create: true,
+				});
+				await copyDirectoryRecursive(srcDirHandle, dstDirHandle);
+			} else {
+				const srcFileHandle = await srcParentDir.getFileHandle(leafName);
+				const srcFile = await srcFileHandle.getFile();
+				const bytes = await srcFile.arrayBuffer();
+				const dstFileHandle = await destParentDir.getFileHandle(leafName, {
+					create: true,
+				});
+				const writable = await dstFileHandle.createWritable();
+				await writable.write(bytes);
+				await writable.close();
+			}
+			await srcParentDir.removeEntry(leafName, { recursive: isDir });
+			const oldFullPath = `${WEB_ADK_PATH}/${sourceRelPath}`;
+			const newFullPath = `${WEB_ADK_PATH}/${destRelPath}`;
+			if (file === oldFullPath) {
+				setFile(newFullPath);
+			} else if (isDir && file.startsWith(`${oldFullPath}/`)) {
+				setFile(`${newFullPath}${file.slice(oldFullPath.length)}`);
+			}
+			setMoveEntry(null);
+			setMoveDestFolder("");
+			setWorkspaceActionError(null);
+			setTreeRevision((previous) => previous + 1);
+		} catch (cause) {
+			Logger.warn("WebWorkspace", "move entry failed", {
+				sourceRelPath,
+				targetFolderRel,
+				isDir,
+				error: String(cause),
+			});
+			setWorkspaceActionError("항목을 이동하지 못했습니다.");
+		}
+	}
+
 	async function deleteWorkspaceEntry(relPath: string, isDir: boolean) {
 		if (isKioskDemo() || !root || PROTECTED_WORKSPACE_ROOT_FILES.has(relPath)) {
 			return;
@@ -1000,6 +1282,87 @@ export default function WebWorkspace() {
 							>
 								{t("webExplorer.importFile")}
 							</button>
+							<button
+								type="button"
+								data-testid="web-workspace-new-folder"
+								disabled={!root || saving || noteOpen}
+								onClick={() => {
+									const defaultParent = importTarget
+										? toWebWorkspaceRelPath(importTarget.path)
+										: "work";
+									setMoveEntry(null);
+									setWorkspaceActionError(null);
+									setNewFolderParent(defaultParent);
+									setNewFolderName("");
+								}}
+							>
+								+ 새 폴더
+							</button>
+							{newFolderParent !== null && (
+								<form
+									data-testid="web-workspace-new-folder-form"
+									onSubmit={(e) => void createWorkspaceFolder(e)}
+									style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}
+								>
+									<small>{newFolderParent ? `${newFolderParent}/` : "/"}</small>
+									<input
+										type="text"
+										data-testid="web-workspace-new-folder-input"
+										placeholder="새 폴더 이름"
+										value={newFolderName}
+										onChange={(e) => setNewFolderName(e.currentTarget.value)}
+									/>
+									<div style={{ display: "flex", gap: 4 }}>
+										<button type="submit" data-testid="web-workspace-new-folder-submit">
+											생성
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												setNewFolderParent(null);
+												setNewFolderName("");
+												setWorkspaceActionError(null);
+											}}
+										>
+											{t("settings.cancel")}
+										</button>
+									</div>
+								</form>
+							)}
+							{moveEntry && (
+								<form
+									data-testid="web-workspace-move-form"
+									onSubmit={(e) => void submitMoveWorkspaceEntry(e)}
+									style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}
+								>
+									<small>이동: {moveEntry.relPath}</small>
+									<input
+										type="text"
+										data-testid="web-workspace-move-dest-input"
+										placeholder="대상 폴더 (예: work/docs, 빈 칸=루트)"
+										value={moveDestFolder}
+										onChange={(e) => setMoveDestFolder(e.currentTarget.value)}
+									/>
+									<div style={{ display: "flex", gap: 4 }}>
+										<button type="submit" data-testid="web-workspace-move-submit">
+											이동 확인
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												setMoveEntry(null);
+												setMoveDestFolder("");
+												setWorkspaceActionError(null);
+											}}
+										>
+											{t("settings.cancel")}
+										</button>
+									</div>
+								</form>
+							)}
+							{workspaceActionError && (
+								<p role="alert">{workspaceActionError}</p>
+							)}
 							{importExtensions && !importError && (
 								<p>{t("webExplorer.importType", importTypes)}</p>
 							)}
@@ -1153,6 +1516,8 @@ export default function WebWorkspace() {
 							<p className="web-workspace-edit-hint" role="status">
 								{t("webExplorer.binaryPreview")}
 							</p>
+						) : isHtmlDoc ? (
+							<WorkspaceHtmlPreview key={file} path={file} />
 						) : isOfficeDoc ? (
 							<WorkspaceOfficePreview key={file} path={file} />
 						) : musicName ? (
@@ -1224,6 +1589,42 @@ export default function WebWorkspace() {
 						>
 							대화에 넣기
 						</button>
+						{!isKioskDemo() && contextMenu.isDir && (
+							<button
+								type="button"
+								role="menuitem"
+								onClick={() => {
+									const target = contextMenu;
+									setContextMenu(null);
+									setMoveEntry(null);
+									setWorkspaceActionError(null);
+									setNewFolderParent(target.relPath);
+									setNewFolderName("");
+								}}
+							>
+								새 폴더
+							</button>
+						)}
+						{!isKioskDemo() &&
+							!PROTECTED_WORKSPACE_ROOT_FILES.has(contextMenu.relPath) && (
+								<button
+									type="button"
+									role="menuitem"
+									onClick={() => {
+										const target = contextMenu;
+										setContextMenu(null);
+										setNewFolderParent(null);
+										setWorkspaceActionError(null);
+										const parentRel = target.relPath.includes("/")
+											? target.relPath.slice(0, target.relPath.lastIndexOf("/"))
+											: "";
+										setMoveEntry({ relPath: target.relPath, isDir: target.isDir });
+										setMoveDestFolder(parentRel);
+									}}
+								>
+									이동
+								</button>
+							)}
 						{!isKioskDemo() &&
 							!PROTECTED_WORKSPACE_ROOT_FILES.has(contextMenu.relPath) && (
 								<button

@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -19,7 +19,7 @@ import {
 	type AxWorkspaceChangedEvent,
 } from "../ax-store";
 import { AX_DASHBOARD_TOOLS, AX_TOOL_NAMES, executeAxTool } from "../ax-tools";
-import { createOpfsEmbedAdapter } from "../embed-adapter";
+import { createOpfsEmbedAdapter, findDefaultOpenDocPath } from "../embed-adapter";
 import { AX_DASHBOARD_DESCRIPTOR } from "../index";
 
 class SpyBridge extends NoopContextBridge {
@@ -64,7 +64,7 @@ describe("AX UX: app order (ax-dashboard before workspace/explorer)", () => {
 	});
 });
 
-describe("AX UX: default open doc (welcome.md when index.md is absent)", () => {
+describe("AX UX: default open doc resolver & 3-tab dashboard startup", () => {
 	let fs: ReturnType<typeof createMemoryWebFs>;
 
 	beforeEach(() => {
@@ -79,41 +79,28 @@ describe("AX UX: default open doc (welcome.md when index.md is absent)", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("automatically opens welcome.md on initial Docs load when index.md is absent", async () => {
+	it("starts AxDashboardApp on schedule tab with 문서 tab removed", async () => {
 		render(<AxDashboardApp naia={new SpyBridge()} />);
 		await waitFor(() => {
-			expect(screen.getByTestId("embed-doc")).toBeInTheDocument();
+			expect(screen.getByTestId("embed-schedule-month-label")).toBeInTheDocument();
 		});
-		expect(screen.getByTestId("embed-doc").textContent).toContain("work/docs/welcome.md");
+		expect(screen.queryByTestId("embed-tab-docs")).toBeNull();
+		expect(screen.getByTestId("embed-tab-schedule")).toHaveAttribute("aria-selected", "true");
 	});
 
-	it("opens Welcome.md case-insensitively when index.md and lowercase welcome.md are absent", async () => {
-		await writeAxDoc("work/docs/Welcome.md", "# Welcome Uppercase\nHello CEO");
-		// Remove lowercase welcome.md after seed or pre-seed schedule so seed does not overwrite
-		await fs.writeBytes(
-			"naia-adk/ax/schedule.json",
-			JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), items: [] }),
-		);
-		render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => {
-			expect(screen.getByTestId("embed-doc")).toBeInTheDocument();
-		});
-		expect(screen.getByTestId("embed-doc").textContent).toContain("work/docs/Welcome.md");
-		expect(screen.getByTestId("embed-doc").textContent).toContain("Hello CEO");
+	it("resolves Welcome.md case-insensitively when index.md and lowercase welcome.md are absent", async () => {
+		await writeAxDoc("work/docs/Welcome.md", "# Welcome Uppercase\nHello CEO", fs);
+		const adapter = createOpfsEmbedAdapter({ fs });
+		const tree = await adapter.docs.listTree();
+		expect(findDefaultOpenDocPath(tree)).toBe("work/docs/Welcome.md");
 	});
 
-	it("prefers index.md over welcome.md when both exist, and stays on doc list after clicking back", async () => {
-		await writeAxDoc("work/docs/index.md", "# Index First\nStart here");
-		render(<AxDashboardApp naia={new SpyBridge()} />);
-		await waitFor(() => {
-			expect(screen.getByTestId("embed-doc")).toBeInTheDocument();
-		});
-		expect(screen.getByTestId("embed-doc").textContent).toContain("work/docs/index.md");
-
-		fireEvent.click(screen.getByTestId("embed-doc-back"));
-		await waitFor(() => {
-			expect(screen.queryByTestId("embed-doc")).toBeNull();
-		});
+	it("prefers index.md over welcome.md when both exist in the doc tree", async () => {
+		await writeAxDoc("work/docs/welcome.md", "# Welcome", fs);
+		await writeAxDoc("work/docs/index.md", "# Index First\nStart here", fs);
+		const adapter = createOpfsEmbedAdapter({ fs });
+		const tree = await adapter.docs.listTree();
+		expect(findDefaultOpenDocPath(tree)).toBe("work/docs/index.md");
 	});
 });
 

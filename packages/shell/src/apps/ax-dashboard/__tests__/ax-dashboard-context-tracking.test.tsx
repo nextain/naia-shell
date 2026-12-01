@@ -55,32 +55,19 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 		vi.unstubAllGlobals();
 	});
 
-	it("pushes activeDocPath on docs.readDoc and docs.writeDoc, and clears it on tab switch", async () => {
+	it("defaults to schedule tab and updates activeTab on tab switch without leaking activeDocPath", async () => {
 		const bridge = new SpyBridge();
 		render(<AxDashboardApp naia={bridge} />);
 		expect(capturedAdapter).not.toBeNull();
 
-		// Open a document -> pushes activeTab: "docs" + activeDocPath
-		await act(async () => {
-			await capturedAdapter!.docs.readDoc("work/docs/welcome.md");
-		});
-		const afterRead = bridge.contexts[bridge.contexts.length - 1];
-		expect(afterRead).toEqual({
+		// Default activeTab is schedule (docs tab removed in Wave 4.19)
+		const initial = bridge.contexts[bridge.contexts.length - 1];
+		expect(initial).toEqual({
 			type: "ax-dashboard",
-			data: { activeTab: "docs", activeDocPath: "work/docs/welcome.md" },
+			data: { activeTab: "schedule" },
 		});
 
-		// Save a document -> updates activeDocPath
-		await act(async () => {
-			await capturedAdapter!.docs.writeDoc?.("work/docs/plan.md", "# Plan");
-		});
-		const afterWrite = bridge.contexts[bridge.contexts.length - 1];
-		expect(afterWrite).toEqual({
-			type: "ax-dashboard",
-			data: { activeTab: "docs", activeDocPath: "work/docs/plan.md" },
-		});
-
-		// Lazy work.loadLedger() from docs side-panel must NOT overwrite activeTab or clear activeDocPath
+		// Lazy fetches must NOT overwrite activeTab
 		await act(async () => {
 			await capturedAdapter!.work.loadLedger();
 			await capturedAdapter!.schedule.loadSchedule();
@@ -89,7 +76,7 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 		const afterLazyFetches = bridge.contexts[bridge.contexts.length - 1];
 		expect(afterLazyFetches).toEqual({
 			type: "ax-dashboard",
-			data: { activeTab: "docs", activeDocPath: "work/docs/plan.md" },
+			data: { activeTab: "schedule" },
 		});
 
 		// Explicit tab switch via onActiveDocChange updates activeTab and clears activeDocPath
@@ -104,7 +91,7 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 		expect(afterSwitch?.data.activeDocPath).toBeUndefined();
 	});
 
-	it("keeps initialTab stable within the same rev even after lazy loadLedger or tab change re-render", async () => {
+	it("keeps initialTab stable as schedule within the same rev even after lazy loadLedger or tab change re-render", async () => {
 		const bridge = new SpyBridge();
 		const { rerender } = render(<AxDashboardApp naia={bridge} />);
 		await act(async () => {
@@ -112,13 +99,13 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 		});
 		expect(capturedAdapter).not.toBeNull();
 
-		// Trigger lazy work.loadLedger() while on docs tab, then re-render within same rev
+		// Trigger lazy work.loadLedger() while on schedule tab, then re-render within same rev
 		capturedInitialTabs = [];
 		await act(async () => {
 			await capturedAdapter!.work.loadLedger();
 		});
 		rerender(<AxDashboardApp naia={bridge} />);
-		expect(capturedInitialTabs).toEqual(["docs"]);
+		expect(capturedInitialTabs).toEqual(["schedule"]);
 
 		// Even after explicit onActiveDocChange switches to work, initialTab stays pinned to the current rev snapshot
 		capturedInitialTabs = [];
@@ -126,6 +113,6 @@ describe("AxDashboardApp live context tracking (activeTab + activeDocPath)", () 
 			capturedAdapter!.onActiveDocChange?.({ tab: "work", docPath: null });
 		});
 		rerender(<AxDashboardApp naia={bridge} />);
-		expect(capturedInitialTabs).toEqual(["docs"]);
+		expect(capturedInitialTabs).toEqual(["schedule"]);
 	});
 });
