@@ -321,7 +321,9 @@ describe("Wave 4.20f: Rich direct-engine trace, binary-safe rename, Explorer ren
 			expect(await fs.exists("naia-adk/work/original.hwpx")).toBe(false);
 			const copied = await fs.readBytes?.("naia-adk/work/renamed.hwpx");
 			expect(copied).toEqual(hwpxBytes);
-			expect(received.some((e) => e.path === "work/renamed.hwpx")).toBe(true);
+			await vi.waitFor(() => {
+				expect(received.some((e) => e.path === "work/renamed.hwpx")).toBe(true);
+			});
 		} finally {
 			unsub();
 		}
@@ -455,7 +457,7 @@ describe("Wave 4.20f: Rich direct-engine trace, binary-safe rename, Explorer ren
 		expect(loadMock).toHaveBeenCalledTimes(1);
 
 		// Fallback to setTimeout (~2000ms) when requestIdleCallback is unavailable
-		delete (window as Window & { requestIdleCallback?: unknown }).requestIdleCallback;
+		(window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback = undefined;
 		vi.useFakeTimers();
 		try {
 			const loadFallbackMock = vi.fn().mockResolvedValue({});

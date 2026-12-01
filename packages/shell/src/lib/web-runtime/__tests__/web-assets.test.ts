@@ -64,12 +64,13 @@ describe("web bundled catalogs", () => {
 		}
 	});
 
-	it("exposes 8 background entries with animated autumn office first, no dawn-city or war-room, and no parenthesized animated labels", () => {
-		expect(WEB_BACKGROUND_ASSETS).toHaveLength(8);
+	it("exposes 9 background entries with animated autumn office first, sky-garden live mp4, no dawn-city or war-room, and no parenthesized animated labels", () => {
+		expect(WEB_BACKGROUND_ASSETS).toHaveLength(9);
 		expect(WEB_BACKGROUND_ASSETS.map((asset) => asset.filename)).toEqual([
 			"naia-autumn-office-live.mp4",
 			"naia-starlight-lake-live.mp4",
 			"naia-rainy-studio-live.mp4",
+			"naia-sky-garden-live.mp4",
 			"naia-autumn-office.webp",
 			"naia-starlight-lake.webp",
 			"naia-rainy-studio.webp",
@@ -80,6 +81,7 @@ describe("web bundled catalogs", () => {
 			"가을 사무실",
 			"별빛 호수",
 			"비 오는 작업실",
+			"하늘 정원",
 			"가을 사무실",
 			"별빛 호수",
 			"비 오는 작업실",
@@ -87,6 +89,7 @@ describe("web bundled catalogs", () => {
 			"하늘 정원",
 		]);
 		expect(WEB_BACKGROUND_ASSETS.map((asset) => asset.kind)).toEqual([
+			"video",
 			"video",
 			"video",
 			"video",

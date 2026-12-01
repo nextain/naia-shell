@@ -116,7 +116,7 @@ export interface AxDocEntry {
 export interface AxWorkspaceChangedEvent {
 	scope: "schedule" | "docs" | "vibe" | "agents" | "work" | "decisions" | "notes";
 	path: string;
-	action: "upsert" | "delete" | "write" | "upload";
+	action: "upsert" | "delete" | "write" | "upload" | "rename";
 	timestamp: string;
 }
 
@@ -1346,6 +1346,81 @@ export async function deleteAxDoc(
 		});
 	}
 	return existed;
+}
+
+export interface AxDocRenameResult {
+	fromPath: string;
+	toPath: string;
+	size: number;
+	unchanged?: boolean;
+}
+
+export async function renameAxDoc(
+	fromPath: string,
+	toPath: string,
+	options?: { overwrite?: boolean },
+	fs: WebFs = getWebFs(),
+): Promise<AxDocRenameResult> {
+	const safeFrom = validateAxRelativePath(fromPath, {
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
+	});
+	const safeTo = validateAxRelativePath(toPath, {
+		allowedPrefixes: AX_ALLOWED_PREFIXES,
+	});
+	for (const candidate of [safeFrom, safeTo]) {
+		const lower = candidate.toLowerCase();
+		const leaf = candidate.split("/").pop()?.toLowerCase() ?? "";
+		if (
+			leaf === AX_AGENTS_MD_REL_PATH.toLowerCase() ||
+			lower === AX_DECISIONS_REL_PATH.toLowerCase() ||
+			lower === LEGACY_AX_DECISIONS_REL_PATH.toLowerCase()
+		) {
+			throw new Error(`ax_doc_rename_protected: ${candidate}`);
+		}
+	}
+	if (typeof fs.readBytes !== "function") {
+		throw new Error("ax_doc_rename_unsupported: WebFs lacks readBytes");
+	}
+	if (typeof fs.removeFile !== "function") {
+		throw new Error("ax_doc_rename_unsupported: WebFs lacks removeFile");
+	}
+	const srcOpfs = webAdkOpfsPath(safeFrom);
+	const dstOpfs = webAdkOpfsPath(safeTo);
+	const overwrite = options?.overwrite === true;
+
+	const result = await withAxWriteLock(async () => {
+		const bytes = await fs.readBytes!(srcOpfs);
+		if (bytes === null) {
+			throw new Error(`File not found: ${safeFrom}`);
+		}
+		if (safeFrom === safeTo) {
+			return {
+				fromPath: safeFrom,
+				toPath: safeTo,
+				size: bytes.byteLength,
+				unchanged: true,
+			};
+		}
+		if (!overwrite && (await fs.exists(dstOpfs))) {
+			throw new Error(`Target already exists: ${safeTo}`);
+		}
+		await fs.writeBytes(dstOpfs, bytes);
+		await fs.removeFile!(srcOpfs);
+		return {
+			fromPath: safeFrom,
+			toPath: safeTo,
+			size: bytes.byteLength,
+		};
+	});
+
+	if (!result.unchanged) {
+		notifyAxWorkspaceChanged({
+			scope: scopeForRelPath(safeTo),
+			path: safeTo,
+			action: "rename",
+		});
+	}
+	return result;
 }
 
 /**

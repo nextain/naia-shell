@@ -465,6 +465,9 @@ export function formatChatLiveProgressLabel(
 	) {
 		return isEn ? "Building HTML web app…" : "HTML 웹앱 작성 중…";
 	}
+	if (name === "skill_ax_doc_rename") {
+		return isEn ? "Renaming file…" : "파일 이름 변경 중…";
+	}
 	if (
 		name === "write" ||
 		name === "vivari_workspace_write" ||

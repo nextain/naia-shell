@@ -32,11 +32,115 @@ import {
 import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
+	sanitizeVivariMonitorText,
 	setVivariSessionState,
 } from "./vivari-session-monitor";
 
 const UNAUTHORIZED_ERROR_RE = /\b401\b|unauthorized/i;
 const FINISH_PERSIST_TIMEOUT_MS = 1_500;
+const TRACE_PREVIEW_MAX_LEN = 140;
+const TRACE_THINKING_FLUSH_MIN_SENTENCE_LEN = 24;
+const TRACE_THINKING_FLUSH_MAX_LEN = 160;
+const TRACE_SECRET_KV_RE =
+	/\b(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*([^\s,;"']+)/gi;
+
+function sanitizeTracePreview(raw: string, maxLen = TRACE_PREVIEW_MAX_LEN): string {
+	const kvMasked = raw.replace(TRACE_SECRET_KV_RE, "$1=[REDACTED]");
+	return sanitizeVivariMonitorText(kvMasked, maxLen);
+}
+
+function parseToolArgsObject(raw: unknown): Record<string, unknown> | null {
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		return raw as Record<string, unknown>;
+	}
+	if (typeof raw === "string" && raw.trim().startsWith("{")) {
+		try {
+			const parsed = JSON.parse(raw);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				return parsed as Record<string, unknown>;
+			}
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+function formatToolCallSummary(
+	toolName: string,
+	chunk: { args?: unknown; arguments?: unknown; input?: unknown },
+): string {
+	const argsObj = parseToolArgsObject(
+		chunk.args ?? chunk.arguments ?? chunk.input,
+	);
+	if (!argsObj) return `Tool call: ${toolName}`;
+
+	const parts: string[] = [];
+	const fromPath =
+		typeof argsObj.fromPath === "string" ? argsObj.fromPath.trim() : "";
+	const toPath = typeof argsObj.toPath === "string" ? argsObj.toPath.trim() : "";
+	if (fromPath || toPath) {
+		parts.push(
+			`${sanitizeTracePreview(fromPath || "?", 60)} → ${sanitizeTracePreview(toPath || "?", 60)}`,
+		);
+	}
+	for (const key of [
+		"path",
+		"filePath",
+		"docPath",
+		"outputPath",
+		"query",
+		"title",
+		"url",
+		"action",
+	] as const) {
+		const val = argsObj[key];
+		if (typeof val === "string" && val.trim().length > 0) {
+			parts.push(`${key}=${sanitizeTracePreview(val, 60)}`);
+		}
+	}
+	if (typeof argsObj.content === "string") {
+		parts.push(`content=${argsObj.content.length}B`);
+	}
+	if (parts.length === 0) return `Tool call: ${toolName}`;
+	return `Tool call: ${toolName} (${sanitizeTracePreview(parts.join(", "), TRACE_PREVIEW_MAX_LEN)})`;
+}
+
+function extractToolResultText(raw: unknown): string {
+	if (typeof raw === "string") return raw;
+	if (raw === null || raw === undefined) return "";
+	try {
+		return JSON.stringify(raw);
+	} catch {
+		return String(raw);
+	}
+}
+
+function formatToolResultSummary(
+	toolName: string,
+	chunk: {
+		result?: unknown;
+		output?: unknown;
+		content?: unknown;
+		error?: unknown;
+		message?: unknown;
+		isError?: unknown;
+		success?: unknown;
+	},
+): string {
+	const isErr =
+		chunk.isError === true ||
+		chunk.success === false ||
+		(typeof chunk.error === "string" && chunk.error.trim().length > 0);
+	const rawPreview = isErr
+		? extractToolResultText(
+				chunk.error ?? chunk.message ?? chunk.result ?? chunk.output ?? chunk.content,
+			)
+		: extractToolResultText(chunk.result ?? chunk.output ?? chunk.content);
+	const preview = rawPreview ? sanitizeTracePreview(rawPreview, TRACE_PREVIEW_MAX_LEN) : "";
+	const prefix = isErr ? `Tool result (error): ${toolName}` : `Tool result: ${toolName}`;
+	return preview ? `${prefix} — ${preview}` : prefix;
+}
 
 function isUnauthorizedErrorChunk(chunk: {
 	error?: unknown;
@@ -95,10 +199,56 @@ export function createAgentBridge(deps: {
 			userContent: string;
 			userTimestamp: number;
 			assistantReply: string;
+			thinkingBuffer: string;
 			outgoingLine: string;
 			retried401: boolean;
 		}
 	>();
+
+	function flushThinkingBuffer(
+		turn: { thinkingBuffer: string },
+		force: boolean,
+	): void {
+		if (!turn.thinkingBuffer) return;
+		if (force) {
+			const trimmed = turn.thinkingBuffer.trim();
+			turn.thinkingBuffer = "";
+			if (trimmed.length > 0) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: sanitizeTracePreview(trimmed, TRACE_PREVIEW_MAX_LEN),
+				});
+			}
+			return;
+		}
+		if (turn.thinkingBuffer.includes("\n")) {
+			const lines = turn.thinkingBuffer.split(/\r?\n/);
+			const trailing = lines.pop() ?? "";
+			turn.thinkingBuffer = trailing;
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (trimmed.length > 0) {
+					recordVivariSessionEvent({
+						kind: "reasoning",
+						summary: sanitizeTracePreview(trimmed, TRACE_PREVIEW_MAX_LEN),
+					});
+				}
+			}
+			return;
+		}
+		const trimmed = turn.thinkingBuffer.trim();
+		if (
+			trimmed.length >= TRACE_THINKING_FLUSH_MAX_LEN ||
+			(trimmed.length >= TRACE_THINKING_FLUSH_MIN_SENTENCE_LEN &&
+				/[.!?。！？]\s*$/.test(turn.thinkingBuffer))
+		) {
+			turn.thinkingBuffer = "";
+			recordVivariSessionEvent({
+				kind: "reasoning",
+				summary: sanitizeTracePreview(trimmed, TRACE_PREVIEW_MAX_LEN),
+			});
+		}
+	}
 
 	// The browser worker has no proactive speech engine (it lives in the native
 	// naia-agent). Without an ACK the shell waits 5s for `speech_profile_configured`
@@ -217,6 +367,7 @@ export function createAgentBridge(deps: {
 					userContent,
 					userTimestamp: now,
 					assistantReply: "",
+					thinkingBuffer: "",
 					outgoingLine: line,
 					retried401: false,
 				});
@@ -238,7 +389,9 @@ export function createAgentBridge(deps: {
 				parsed.type === "cancel_stream" &&
 				typeof parsed.requestId === "string"
 			) {
-				if (activeTurns.delete(parsed.requestId)) {
+				const cancelledTurn = activeTurns.get(parsed.requestId);
+				if (cancelledTurn && activeTurns.delete(parsed.requestId)) {
+					flushThinkingBuffer(cancelledTurn, true);
 					const now = Date.now();
 					const remainingId = activeTurns.keys().next().value ?? null;
 					setVivariSessionState({
@@ -296,12 +449,20 @@ export function createAgentBridge(deps: {
 					requestId?: unknown;
 					text?: unknown;
 					content?: unknown;
+					delta?: unknown;
 					error?: unknown;
 					message?: unknown;
 					code?: unknown;
 					status?: unknown;
 					toolName?: unknown;
 					name?: unknown;
+					args?: unknown;
+					arguments?: unknown;
+					input?: unknown;
+					result?: unknown;
+					output?: unknown;
+					isError?: unknown;
+					success?: unknown;
 				};
 				if (
 					chunk &&
@@ -310,7 +471,21 @@ export function createAgentBridge(deps: {
 				) {
 					const turn = activeTurns.get(chunk.requestId);
 					if (turn) {
-						if (chunk.type === "text") {
+						if (chunk.type === "thinking" || chunk.type === "reasoning") {
+							const delta =
+								typeof chunk.text === "string"
+									? chunk.text
+									: typeof chunk.content === "string"
+										? chunk.content
+										: typeof chunk.delta === "string"
+											? chunk.delta
+											: "";
+							if (delta.length > 0) {
+								turn.thinkingBuffer += delta;
+								flushThinkingBuffer(turn, false);
+							}
+						} else if (chunk.type === "text") {
+							flushThinkingBuffer(turn, true);
 							if ((chunk as { reset?: unknown }).reset === true) {
 								turn.assistantReply = "";
 							}
@@ -324,6 +499,7 @@ export function createAgentBridge(deps: {
 								turn.assistantReply += delta;
 							}
 						} else if (chunk.type === "tool_call") {
+							flushThinkingBuffer(turn, true);
 							const toolName =
 								typeof chunk.toolName === "string" && chunk.toolName.trim()
 									? chunk.toolName.trim()
@@ -332,9 +508,10 @@ export function createAgentBridge(deps: {
 										: "tool";
 							recordVivariSessionEvent({
 								kind: "tool_call",
-								summary: `Tool call: ${toolName}`,
+								summary: formatToolCallSummary(toolName, chunk),
 							});
 						} else if (chunk.type === "tool_result") {
+							flushThinkingBuffer(turn, true);
 							const toolName =
 								typeof chunk.toolName === "string" && chunk.toolName.trim()
 									? chunk.toolName.trim()
@@ -343,9 +520,10 @@ export function createAgentBridge(deps: {
 										: "tool";
 							recordVivariSessionEvent({
 								kind: "tool_result",
-								summary: `Tool result: ${toolName}`,
+								summary: formatToolResultSummary(toolName, chunk),
 							});
 						} else if (chunk.type === "error") {
+							flushThinkingBuffer(turn, true);
 							if (
 								isUnauthorizedErrorChunk(chunk) &&
 								!turn.retried401 &&
@@ -426,6 +604,7 @@ export function createAgentBridge(deps: {
 								timestamp: errNow,
 							});
 						} else if (chunk.type === "finish") {
+							flushThinkingBuffer(turn, true);
 							activeTurns.delete(chunk.requestId);
 							const doneNow = Date.now();
 							const prevSnap = getVivariSessionSnapshot();

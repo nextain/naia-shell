@@ -58,6 +58,7 @@ import {
 	getWebAdkStatus,
 	subscribeWebAdkStatus,
 } from "../../lib/web-runtime/web-adk-status";
+import { subscribeAxWorkspaceChanges } from "../ax-dashboard/ax-store";
 import { resolveWorkspaceViewer } from "./viewer-registry";
 import {
 	StaticPagesPublishModal,
@@ -239,6 +240,41 @@ function validateNewFolderName(rawName: string): string | null {
 		return null;
 	}
 	return name;
+}
+
+function validateRenameEntryName(rawName: string, atRoot: boolean): string | null {
+	const name = rawName.trim();
+	if (
+		!name ||
+		name === "." ||
+		name === ".." ||
+		name.startsWith(".") ||
+		name.includes("/") ||
+		name.includes("\\") ||
+		name.includes("\0") ||
+		(atRoot && (name === "ax" || PROTECTED_WORKSPACE_ROOT_FILES.has(name)))
+	) {
+		return null;
+	}
+	return name;
+}
+
+async function opfsChildExists(
+	parentDir: FileSystemDirectoryHandle,
+	name: string,
+): Promise<boolean> {
+	try {
+		await parentDir.getFileHandle(name);
+		return true;
+	} catch {
+		// not a file
+	}
+	try {
+		await parentDir.getDirectoryHandle(name);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function normalizeTargetFolderRelPath(rawPath: string): string | null {
@@ -778,6 +814,11 @@ export default function WebWorkspace() {
 		isDir: boolean;
 	} | null>(null);
 	const [moveDestFolder, setMoveDestFolder] = useState("");
+	const [renameEntry, setRenameEntry] = useState<{
+		relPath: string;
+		isDir: boolean;
+	} | null>(null);
+	const [renameTargetName, setRenameTargetName] = useState("");
 	const [workspaceActionError, setWorkspaceActionError] = useState<string | null>(null);
 	const [contextMenu, setContextMenu] = useState<{
 		x: number;
@@ -890,6 +931,7 @@ export default function WebWorkspace() {
 			}
 		};
 		const refreshTree = () => setTreeRevision((previous) => previous + 1);
+		const unsubAx = subscribeAxWorkspaceChanges(refreshTree);
 		window.addEventListener(WEB_BGM_MUSIC_CHANGED_EVENT, refreshTree);
 		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, refreshTree);
 		window.addEventListener(WEB_WORKSPACE_OPEN_FILE_EVENT, onOpenFile);
@@ -898,6 +940,7 @@ export default function WebWorkspace() {
 			syncExplorerForViewport,
 		);
 		return () => {
+			unsubAx();
 			window.removeEventListener(WEB_BGM_MUSIC_CHANGED_EVENT, refreshTree);
 			window.removeEventListener(
 				WEB_SETTINGS_ASSETS_CHANGED_EVENT,
@@ -1225,6 +1268,80 @@ export default function WebWorkspace() {
 		}
 	}
 
+	async function submitRenameWorkspaceEntry(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (isKioskDemo() || !root || !renameEntry) return;
+		const { relPath: sourceRelPath, isDir } = renameEntry;
+		if (PROTECTED_WORKSPACE_ROOT_FILES.has(sourceRelPath)) {
+			setWorkspaceActionError("보호된 파일은 이름을 변경할 수 없습니다.");
+			return;
+		}
+		const sourceParts = sourceRelPath.split("/").filter(Boolean);
+		const oldLeaf = sourceParts.pop();
+		if (!oldLeaf) return;
+		const atRoot = sourceParts.length === 0;
+		const validName = validateRenameEntryName(renameTargetName, atRoot);
+		if (!validName) {
+			setWorkspaceActionError("올바른 파일/폴더 이름을 입력해 주세요.");
+			return;
+		}
+		if (validName === oldLeaf) {
+			setRenameEntry(null);
+			setRenameTargetName("");
+			setWorkspaceActionError(null);
+			return;
+		}
+		const destRelPath =
+			sourceParts.length > 0 ? `${sourceParts.join("/")}/${validName}` : validName;
+		try {
+			let parentDir: FileSystemDirectoryHandle = root;
+			for (const seg of sourceParts) {
+				parentDir = await parentDir.getDirectoryHandle(seg);
+			}
+			if (await opfsChildExists(parentDir, validName)) {
+				setWorkspaceActionError("같은 이름의 파일 또는 폴더가 이미 있습니다.");
+				return;
+			}
+			if (isDir) {
+				const srcDirHandle = await parentDir.getDirectoryHandle(oldLeaf);
+				const dstDirHandle = await parentDir.getDirectoryHandle(validName, {
+					create: true,
+				});
+				await copyDirectoryRecursive(srcDirHandle, dstDirHandle);
+			} else {
+				const srcFileHandle = await parentDir.getFileHandle(oldLeaf);
+				const srcFile = await srcFileHandle.getFile();
+				const bytes = await srcFile.arrayBuffer();
+				const dstFileHandle = await parentDir.getFileHandle(validName, {
+					create: true,
+				});
+				const writable = await dstFileHandle.createWritable();
+				await writable.write(bytes);
+				await writable.close();
+			}
+			await parentDir.removeEntry(oldLeaf, { recursive: isDir });
+			const oldFullPath = `${WEB_ADK_PATH}/${sourceRelPath}`;
+			const newFullPath = `${WEB_ADK_PATH}/${destRelPath}`;
+			if (file === oldFullPath) {
+				setFile(newFullPath);
+			} else if (isDir && file.startsWith(`${oldFullPath}/`)) {
+				setFile(`${newFullPath}${file.slice(oldFullPath.length)}`);
+			}
+			setRenameEntry(null);
+			setRenameTargetName("");
+			setWorkspaceActionError(null);
+			setTreeRevision((previous) => previous + 1);
+		} catch (cause) {
+			Logger.warn("WebWorkspace", "rename entry failed", {
+				sourceRelPath,
+				validName,
+				isDir,
+				error: String(cause),
+			});
+			setWorkspaceActionError("이름을 변경하지 못했습니다.");
+		}
+	}
+
 	async function deleteWorkspaceEntry(relPath: string, isDir: boolean) {
 		if (isKioskDemo() || !root || PROTECTED_WORKSPACE_ROOT_FILES.has(relPath)) {
 			return;
@@ -1444,6 +1561,37 @@ export default function WebWorkspace() {
 									</div>
 								</form>
 							)}
+							{renameEntry && (
+								<form
+									data-testid="web-workspace-rename-form"
+									onSubmit={(e) => void submitRenameWorkspaceEntry(e)}
+									style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}
+								>
+									<small>이름 변경: {renameEntry.relPath}</small>
+									<input
+										type="text"
+										data-testid="web-workspace-rename-input"
+										placeholder="새 이름"
+										value={renameTargetName}
+										onChange={(e) => setRenameTargetName(e.currentTarget.value)}
+									/>
+									<div style={{ display: "flex", gap: 4 }}>
+										<button type="submit" data-testid="web-workspace-rename-submit">
+											변경 확인
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												setRenameEntry(null);
+												setRenameTargetName("");
+												setWorkspaceActionError(null);
+											}}
+										>
+											{t("settings.cancel")}
+										</button>
+									</div>
+								</form>
+							)}
 							{workspaceActionError && (
 								<p role="alert">{workspaceActionError}</p>
 							)}
@@ -1583,6 +1731,26 @@ export default function WebWorkspace() {
 									페이지 게시
 								</button>
 							)}
+							{showImport &&
+								file &&
+								!PROTECTED_WORKSPACE_ROOT_FILES.has(toWebWorkspaceRelPath(file)) && (
+									<button
+										type="button"
+										data-testid="web-workspace-viewer-rename"
+										onClick={() => {
+											const rel = toWebWorkspaceRelPath(file);
+											const leaf = rel.split("/").filter(Boolean).pop() ?? "";
+											setExplorerOpen(true);
+											setNewFolderParent(null);
+											setMoveEntry(null);
+											setWorkspaceActionError(null);
+											setRenameEntry({ relPath: rel, isDir: false });
+											setRenameTargetName(leaf);
+										}}
+									>
+										이름 변경
+									</button>
+								)}
 							<button type="button" onClick={() => void download()}>
 								{t("webExplorer.download")}
 							</button>
@@ -1715,6 +1883,26 @@ export default function WebWorkspace() {
 										const target = contextMenu;
 										setContextMenu(null);
 										setNewFolderParent(null);
+										setMoveEntry(null);
+										setWorkspaceActionError(null);
+										const leaf = target.relPath.split("/").filter(Boolean).pop() ?? "";
+										setRenameEntry({ relPath: target.relPath, isDir: target.isDir });
+										setRenameTargetName(leaf);
+									}}
+								>
+									이름 변경
+								</button>
+							)}
+						{!isKioskDemo() &&
+							!PROTECTED_WORKSPACE_ROOT_FILES.has(contextMenu.relPath) && (
+								<button
+									type="button"
+									role="menuitem"
+									onClick={() => {
+										const target = contextMenu;
+										setContextMenu(null);
+										setNewFolderParent(null);
+										setRenameEntry(null);
 										setWorkspaceActionError(null);
 										const parentRel = target.relPath.includes("/")
 											? target.relPath.slice(0, target.relPath.lastIndexOf("/"))

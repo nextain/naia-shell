@@ -142,7 +142,7 @@ export function getMediaFormatBadge(pathOrFilename: string): string {
 }
 
 /**
- * 웹판 배경 카탈로그 — dist /backgrounds/* (반복 재생 영상 3종 + 정식 배경 그림 5종).
+ * 웹판 배경 카탈로그 — dist /backgrounds/* (반복 재생 영상 4종 + 정식 배경 그림 5종).
  * 기본값인 `naia-autumn-office-live.mp4`를 목록 최상단에 배치한다.
  */
 export const WEB_BACKGROUND_ASSETS: readonly WebBackgroundAsset[] = [
@@ -168,6 +168,14 @@ export const WEB_BACKGROUND_ASSETS: readonly WebBackgroundAsset[] = [
 			return t("webBackground.rainyStudio");
 		},
 		url: "/backgrounds/naia-rainy-studio-live.mp4",
+		kind: "video",
+	},
+	{
+		filename: "naia-sky-garden-live.mp4",
+		get label() {
+			return t("webBackground.skyGarden");
+		},
+		url: "/backgrounds/naia-sky-garden-live.mp4",
 		kind: "video",
 	},
 	{

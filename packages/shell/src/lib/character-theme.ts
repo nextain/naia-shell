@@ -25,6 +25,7 @@ const BUNDLED_WEB_BACKGROUND_FILENAMES: readonly string[] = [
 	"naia-autumn-office-live.mp4",
 	"naia-starlight-lake-live.mp4",
 	"naia-rainy-studio-live.mp4",
+	"naia-sky-garden-live.mp4",
 	"naia-autumn-office.webp",
 	"naia-starlight-lake.webp",
 	"naia-rainy-studio.webp",

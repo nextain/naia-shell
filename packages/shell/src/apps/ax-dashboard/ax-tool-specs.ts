@@ -17,6 +17,7 @@ export const AX_TOOL_NAMES = [
 	"skill_ax_doc_list",
 	"skill_ax_doc_read",
 	"skill_ax_doc_write",
+	"skill_ax_doc_rename",
 	"skill_ax_doc_delete",
 	"skill_ax_doc_note_add",
 	"skill_ax_hwp_read",
@@ -198,6 +199,33 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 				},
 			},
 			required: ["path", "content"],
+		},
+		tier: 1,
+	},
+	{
+		name: "skill_ax_doc_rename",
+		description:
+			"Binary-safe rename or move a file (.hwpx, .xlsx, .pptx, .md, .html, etc.) under work/, work/docs/, work/vibe/, projects/, or ax/ by copying raw bytes in OPFS and deleting the source. Rejects path traversal and destination collisions unless overwrite=true.",
+		parameters: {
+			type: "object",
+			properties: {
+				fromPath: {
+					type: "string",
+					description:
+						"Existing source relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. work/draft.hwpx)",
+				},
+				toPath: {
+					type: "string",
+					description:
+						"Target relative path under work/, work/docs/, work/vibe/, projects/, or ax/ (e.g. work/final.hwpx)",
+				},
+				overwrite: {
+					type: "boolean",
+					description:
+						"Whether to overwrite an existing target file (default: false)",
+				},
+			},
+			required: ["fromPath", "toPath"],
 		},
 		tier: 1,
 	},

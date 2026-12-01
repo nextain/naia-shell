@@ -56,6 +56,7 @@ export const MODEL_FACING_TOOL_KEEP_LIST = [
 	"skill_ax_doc_list",
 	"skill_ax_doc_read",
 	"skill_ax_doc_write",
+	"skill_ax_doc_rename",
 	"skill_ax_doc_delete",
 	"skill_ax_doc_note_add",
 	"skill_ax_hwp_read",

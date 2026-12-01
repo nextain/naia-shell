@@ -3,7 +3,6 @@ import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
-import { isNarrowPortraitScreen } from "../../lib/web-runtime/web-assets";
 import { useAppStore } from "../../stores/app";
 
 type SettingsComponent = typeof import("../../components/SettingsTab")["SettingsTab"];
@@ -19,25 +18,47 @@ function loadSettingsTabModule(): Promise<{ default: SettingsComponent }> {
 	return settingsModulePromise;
 }
 
-if (typeof window !== "undefined") {
-	// 좁은 세로 화면(모바일 웹·모바일 앱 공통)에서는 메뉴에서 설정을 열었을 때 빈 화면으로 멈추지 않도록 유휴 시점에 청크를 미리 받아 둔다.
-	const schedulePreload = () => {
-		if (!isNarrowPortraitScreen()) return;
-		const idle = (
-			window as Window & {
-				requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-			}
-		).requestIdleCallback;
-		if (typeof idle === "function") {
-			idle(() => void loadSettingsTabModule().catch(() => {}), { timeout: 3000 });
-		} else {
-			window.setTimeout(() => void loadSettingsTabModule().catch(() => {}), 1500);
+const SETTINGS_PRELOAD_IDLE_TIMEOUT_MS = 3000;
+const SETTINGS_PRELOAD_FALLBACK_DELAY_MS = 2000;
+
+/**
+ * 부팅 후 유휴 시점에 SettingsTab 지연 청크를 미리 받아 두어,
+ * 채팅 스트리밍 중 설정 탭을 열 때 Suspense 폴백에 걸리지 않도록 한다.
+ */
+export function scheduleSettingsTabPreload(
+	loadFn: () => Promise<unknown> = loadSettingsTabModule,
+): void {
+	if (typeof window === "undefined") return;
+	const trigger = () => {
+		try {
+			void Promise.resolve(loadFn()).catch(() => {});
+		} catch {
+			// ignore preload errors
 		}
 	};
-	if (document.readyState === "complete") {
-		schedulePreload();
+	const idle = (
+		window as Window & {
+			requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+		}
+	).requestIdleCallback;
+	if (typeof idle === "function") {
+		idle(trigger, { timeout: SETTINGS_PRELOAD_IDLE_TIMEOUT_MS });
 	} else {
-		window.addEventListener("load", schedulePreload, { once: true });
+		window.setTimeout(trigger, SETTINGS_PRELOAD_FALLBACK_DELAY_MS);
+	}
+}
+
+if (
+	typeof window !== "undefined" &&
+	typeof document !== "undefined" &&
+	import.meta.env?.MODE !== "test"
+) {
+	if (document.readyState === "complete") {
+		scheduleSettingsTabPreload();
+	} else {
+		window.addEventListener("load", () => scheduleSettingsTabPreload(), {
+			once: true,
+		});
 	}
 }
 

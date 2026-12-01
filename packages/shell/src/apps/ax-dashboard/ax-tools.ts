@@ -27,6 +27,7 @@ import {
 	notifyAxWorkspaceChanged,
 	readAxDoc,
 	readAxHwpDocument,
+	renameAxDoc,
 	saveAxHwpxSubmission,
 	upsertScheduleItem,
 	validateAxRelativePath,
@@ -304,6 +305,27 @@ export async function executeAxTool(
 					};
 				}
 				const result = await writeAxDoc(args.path, args.content, fs);
+				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
+			}
+			case "skill_ax_doc_rename": {
+				if (
+					typeof args.fromPath !== "string" ||
+					!args.fromPath.trim() ||
+					typeof args.toPath !== "string" ||
+					!args.toPath.trim()
+				) {
+					return {
+						output: "Error: fromPath and toPath are required strings",
+						isError: true,
+					};
+				}
+				const overwrite = args.overwrite === true;
+				const result = await renameAxDoc(
+					args.fromPath,
+					args.toPath,
+					{ overwrite },
+					fs,
+				);
 				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
 			}
 			case "skill_ax_doc_delete": {
