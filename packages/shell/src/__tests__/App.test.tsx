@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockSendAppSkills = vi.fn().mockResolvedValue(true);
@@ -190,7 +190,7 @@ vi.mock("../lib/i18n", () => ({
 import { invoke } from "@tauri-apps/api/core";
 import { App, restoreStartupBackground } from "../App";
 import { BGM_APP_ID, SKILL_YOUTUBE_BGM } from "../lib/bgm-skill";
-import { loadConfig } from "../lib/config";
+import { loadConfig, loadConfigWithSecrets } from "../lib/config";
 import { Logger } from "../lib/logger";
 import { setWebAssetsModeForTests } from "../lib/web-runtime/web-assets";
 import { useAvatarStore } from "../stores/avatar";
@@ -820,5 +820,182 @@ describe("App startup background video restoration (r8)", () => {
 			setWebAssetsModeForTests(null);
 			localStorage.clear();
 		}
+	});
+});
+
+describe("App onboarding avatar preview race protection (Wave 4.16b)", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockLastMainContentProps.current = null;
+		mockReadNaiaConfig.mockReset();
+		mockReadNaiaUiConfig.mockReset();
+		localStorage.clear();
+		useAvatarStore.getState().setModelPath("");
+		mockReadNaiaConfig.mockResolvedValue({
+			onboardingComplete: false,
+			avatarProvider: "naia-video-avatar",
+			nvaModel: "naia",
+		});
+		mockReadNaiaUiConfig.mockResolvedValue({});
+		vi.mocked(loadConfigWithSecrets).mockResolvedValue({
+			provider: "nextain",
+			model: "gpt-6-luna",
+			apiKey: "",
+			onboardingComplete: false,
+			avatarProvider: "naia-video-avatar",
+			nvaModel: "naia",
+		});
+	});
+
+	afterEach(() => {
+		setWebAssetsModeForTests(null);
+		cleanup();
+		localStorage.clear();
+		useAvatarStore.getState().setModelPath("");
+		vi.unstubAllEnvs();
+	});
+
+	it("preserves VRM avatar preview during onboarding when naia-config-changed fires", async () => {
+		render(<App />);
+
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.showOnboarding).toBe(true);
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe(
+				"naia-video-avatar",
+			);
+		});
+
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-avatar-preview", {
+					detail: {
+						provider: "vrm",
+						model: "03-OL_Woman.vrm",
+						modelPath: "/avatars/03-OL_Woman.vrm",
+					},
+				}),
+			);
+		});
+
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe("vrm");
+			expect(useAvatarStore.getState().modelPath).toBe(
+				"/avatars/03-OL_Woman.vrm",
+			);
+		});
+
+		// Simulate background config change (e.g. WebCreditChip balance sync or saveConfig)
+		act(() => {
+			window.dispatchEvent(new CustomEvent("naia-config-changed"));
+		});
+
+		await waitFor(() => {
+			expect(vi.mocked(loadConfigWithSecrets).mock.calls.length).toBeGreaterThanOrEqual(2);
+		});
+
+		expect(mockLastMainContentProps.current?.avatarProvider).toBe("vrm");
+		expect(useAvatarStore.getState().modelPath).toBe(
+			"/avatars/03-OL_Woman.vrm",
+		);
+	});
+
+	it("supports VRM -> NVA -> VRM round-trip during onboarding and applies persisted config after completion", async () => {
+		render(<App />);
+
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.showOnboarding).toBe(true);
+		});
+
+		// VRM -> NVA -> VRM
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-avatar-preview", {
+					detail: {
+						provider: "vrm",
+						model: "03-OL_Woman.vrm",
+						modelPath: "/avatars/03-OL_Woman.vrm",
+					},
+				}),
+			);
+		});
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe("vrm");
+		});
+
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-avatar-preview", {
+					detail: { provider: "naia-video-avatar", model: "naia" },
+				}),
+			);
+		});
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe(
+				"naia-video-avatar",
+			);
+			expect(mockLastMainContentProps.current?.nvaModel).toBe("naia");
+		});
+
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-avatar-preview", {
+					detail: {
+						provider: "vrm",
+						model: "01-Sendagaya-Shino-uniform.vrm",
+						modelPath: "/avatars/01-Sendagaya-Shino-uniform.vrm",
+					},
+				}),
+			);
+		});
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe("vrm");
+			expect(useAvatarStore.getState().modelPath).toBe(
+				"/avatars/01-Sendagaya-Shino-uniform.vrm",
+			);
+		});
+
+		// Complete onboarding with persisted VRM config
+		vi.mocked(loadConfigWithSecrets).mockResolvedValue({
+			provider: "nextain",
+			model: "gpt-6-luna",
+			apiKey: "",
+			onboardingComplete: true,
+			avatarProvider: "vrm",
+			vrmModel: "/avatars/01-Sendagaya-Shino-uniform.vrm",
+		});
+
+		const onComplete = mockLastMainContentProps.current
+			?.onOnboardingComplete as () => void;
+		act(() => {
+			onComplete();
+		});
+
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.showOnboarding).toBe(false);
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe("vrm");
+			expect(useAvatarStore.getState().modelPath).toBe(
+				"/avatars/01-Sendagaya-Shino-uniform.vrm",
+			);
+		});
+
+		// After onboarding ends, subsequent config changes MUST take effect normally
+		vi.mocked(loadConfigWithSecrets).mockResolvedValue({
+			provider: "nextain",
+			model: "gpt-6-luna",
+			apiKey: "",
+			onboardingComplete: true,
+			avatarProvider: "naia-video-avatar",
+			nvaModel: "naia",
+		});
+		act(() => {
+			window.dispatchEvent(new CustomEvent("naia-config-changed"));
+		});
+
+		await waitFor(() => {
+			expect(mockLastMainContentProps.current?.avatarProvider).toBe(
+				"naia-video-avatar",
+			);
+			expect(mockLastMainContentProps.current?.nvaModel).toBe("naia");
+		});
 	});
 });

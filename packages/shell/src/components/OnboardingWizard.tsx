@@ -938,7 +938,11 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 				});
 				// #447-2: default provider is NVA — surface the default pick on the
 				// live canvas behind the wizard without waiting for a click.
-				if (seeded && avatarProvider === "naia-video-avatar") {
+				if (
+					seeded &&
+					(latestRef.current?.avatarProvider ?? avatarProvider) ===
+						"naia-video-avatar"
+				) {
 					publishAvatarChoice(
 						"naia-video-avatar",
 						chosen.split(/[/\\]/).pop() ?? chosen,
@@ -954,17 +958,22 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	// required. Explicit selections update these same values and therefore cannot
 	// be overwritten by a stale default.
 	useEffect(() => {
-		if (
-			step !== "character" ||
-			avatarProvider !== "naia-video-avatar" ||
-			!selectedNva
-		)
+		if (step !== "character") return;
+		if (avatarProvider === "vrm") {
+			if (!selectedVrm) return;
+			publishAvatarChoice(
+				"vrm",
+				selectedVrm.split(/[/\\]/).pop() ?? selectedVrm,
+				selectedVrm,
+			);
 			return;
+		}
+		if (!selectedNva) return;
 		publishAvatarChoice(
 			"naia-video-avatar",
 			selectedNva.split(/[/\\]/).pop() ?? selectedNva,
 		);
-	}, [step, avatarProvider, selectedNva]);
+	}, [step, avatarProvider, selectedNva, selectedVrm]);
 
 	// Reset background on mount
 	useEffect(() => {
@@ -1189,10 +1198,13 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	function publishAvatarChoice(
 		provider: "vrm" | "naia-video-avatar",
 		model: string,
+		modelPath?: string,
 	) {
 		window.dispatchEvent(
 			new CustomEvent("naia-avatar-preview", {
-				detail: { provider, model },
+				detail: modelPath
+					? { provider, model, modelPath }
+					: { provider, model },
 			}),
 		);
 	}
@@ -1220,7 +1232,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		setAvatarProvider("vrm");
 		setSelectedVrm(path);
 		setAvatarModelPath(path);
-		publishAvatarChoice("vrm", path.split(/[/\\]/).pop() ?? path);
+		publishAvatarChoice("vrm", path.split(/[/\\]/).pop() ?? path, path);
 	}
 
 	function handleNvaSelect(path: string) {
