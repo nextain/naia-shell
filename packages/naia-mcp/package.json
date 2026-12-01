@@ -1,0 +1,25 @@
+{
+  "name": "@nextain/naia-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standard MCP server over stdio for naia-memory, naia-kb-compiler, and skill_ax_*",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "naia-mcp": "./bin/naia-mcp.mjs"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
