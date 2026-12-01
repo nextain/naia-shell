@@ -10,6 +10,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { Logger } from "../../lib/logger";
@@ -547,8 +548,17 @@ export default function WebWorkspace() {
 	const [editorRevision, setEditorRevision] = useState(0);
 	const [revertNotice, setRevertNotice] = useState("");
 	const isOfficeDoc = Boolean(file) && isWebOfficeDocument(file);
+	const isSettingsModel = /\.(vrm|nva)$/i.test(file);
+	const musicName =
+		resolveWorkspaceViewer(file) === "audio" ? null : webBgmFileName(file);
+	const kioskEditable =
+		Boolean(file) && isKioskDemo() && isKioskEditableWebAdkPath(file);
 	const editable =
-		Boolean(file) && !isOfficeDoc && isKioskEditableWebAdkPath(file);
+		Boolean(file) &&
+		!isOfficeDoc &&
+		!isSettingsModel &&
+		!musicName &&
+		(isKioskDemo() ? isKioskEditableWebAdkPath(file) : true);
 	const [treeWidth, setTreeWidth] = useState(() =>
 		readStoredWorkspaceSidebarWidth(isKioskDemo() ? 236 : 180),
 	);
@@ -603,7 +613,16 @@ export default function WebWorkspace() {
 		isDir: boolean,
 	) => {
 		if (!relPath) return;
-		setContextMenu({ x: event.clientX, y: event.clientY, relPath, isDir });
+		const MENU_WIDTH = 200;
+		const MENU_HEIGHT = 96;
+		const MARGIN = 8;
+		const vw = typeof window !== "undefined" ? window.innerWidth : 0;
+		const vh = typeof window !== "undefined" ? window.innerHeight : 0;
+		const maxX = vw > 0 ? Math.max(MARGIN, vw - MENU_WIDTH - MARGIN) : event.clientX;
+		const maxY = vh > 0 ? Math.max(MARGIN, vh - MENU_HEIGHT - MARGIN) : event.clientY;
+		const x = Math.max(MARGIN, Math.min(event.clientX, maxX));
+		const y = Math.max(MARGIN, Math.min(event.clientY, maxY));
+		setContextMenu({ x, y, relPath, isDir });
 	};
 	const showImport = !isKioskDemo();
 	const importAvailable = Boolean(
@@ -815,8 +834,6 @@ export default function WebWorkspace() {
 		void saveWorkspaceFiles(importTarget, [new File([note], WORK_NOTE_NAME)], true);
 	}
 	const showExplorer = noteOpen || explorerOpen || !file;
-	const isSettingsModel = /\.(vrm|nva)$/i.test(file);
-	const musicName = resolveWorkspaceViewer(file) === "audio" ? null : webBgmFileName(file);
 	return (
 		<div className="web-workspace-shell">
 			<div
@@ -997,7 +1014,7 @@ export default function WebWorkspace() {
 							>
 								{file.split("/").filter(Boolean).pop() ?? file}
 							</code>
-							{editable && (
+							{kioskEditable && (
 								<button
 									type="button"
 									data-testid="web-workspace-revert"
@@ -1018,7 +1035,7 @@ export default function WebWorkspace() {
 								✕
 							</button>
 						</div>
-						{editable && (
+						{kioskEditable && (
 							<p className="web-workspace-edit-hint" role="status">
 								{revertNotice || t("g1b.webwsEditHint")}
 							</p>
@@ -1053,56 +1070,59 @@ export default function WebWorkspace() {
 			)}
 			</div>
 			{!isKioskDemo() && <WebVivariTerminalPanel />}
-			{contextMenu && (
-				<div
-					ref={contextMenuRef}
-					role="menu"
-					className="web-workspace-context-menu"
-					data-testid="web-workspace-context-menu"
-					style={{
-						position: "fixed",
-						left: contextMenu.x,
-						top: contextMenu.y,
-						zIndex: 1000,
-						background: "var(--bg-elevated, #1e1e2e)",
-						border: "1px solid var(--border-color, rgba(255,255,255,0.16))",
-						borderRadius: 6,
-						padding: "4px",
-						display: "flex",
-						flexDirection: "column",
-						gap: 2,
-						boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
-					}}
-				>
-					<button
-						type="button"
-						role="menuitem"
-						onClick={() => {
-							void navigator.clipboard?.writeText(contextMenu.relPath);
-							setContextMenu(null);
+			{contextMenu &&
+				typeof document !== "undefined" &&
+				createPortal(
+					<div
+						ref={contextMenuRef}
+						role="menu"
+						className="web-workspace-context-menu"
+						data-testid="web-workspace-context-menu"
+						style={{
+							position: "fixed",
+							left: contextMenu.x,
+							top: contextMenu.y,
+							zIndex: 1000,
+							background: "var(--bg-elevated, #1e1e2e)",
+							border: "1px solid var(--border-color, rgba(255,255,255,0.16))",
+							borderRadius: 6,
+							padding: "4px",
+							display: "flex",
+							flexDirection: "column",
+							gap: 2,
+							boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
 						}}
 					>
-						상대 경로 복사
-					</button>
-					<button
-						type="button"
-						role="menuitem"
-						onClick={() => {
-							window.dispatchEvent(
-								new CustomEvent(NAIA_INSERT_CHAT_PATH_EVENT, {
-									detail: {
-										path: contextMenu.relPath,
-										isDir: contextMenu.isDir,
-									},
-								}),
-							);
-							setContextMenu(null);
-						}}
-					>
-						대화에 넣기
-					</button>
-				</div>
-			)}
+						<button
+							type="button"
+							role="menuitem"
+							onClick={() => {
+								void navigator.clipboard?.writeText(contextMenu.relPath);
+								setContextMenu(null);
+							}}
+						>
+							상대 경로 복사
+						</button>
+						<button
+							type="button"
+							role="menuitem"
+							onClick={() => {
+								window.dispatchEvent(
+									new CustomEvent(NAIA_INSERT_CHAT_PATH_EVENT, {
+										detail: {
+											path: contextMenu.relPath,
+											isDir: contextMenu.isDir,
+										},
+									}),
+								);
+								setContextMenu(null);
+							}}
+						>
+							대화에 넣기
+						</button>
+					</div>,
+					document.body,
+				)}
 		</div>
 	);
 }
