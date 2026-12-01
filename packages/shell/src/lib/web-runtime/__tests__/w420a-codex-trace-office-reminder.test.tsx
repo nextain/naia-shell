@@ -95,6 +95,13 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		delete (window as unknown as Record<string, unknown>).__NAIA_PENDING_SLIDES_PPTX__;
+		if (typeof globalThis.ResizeObserver === "undefined") {
+			globalThis.ResizeObserver = class ResizeObserver {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			};
+		}
 	});
 
 	afterEach(() => {
@@ -140,7 +147,7 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 			const dispatchSpy = vi.fn();
 			let callCount = 0;
 			vi.spyOn(vivariWorkspaceRpc, "createVivariWorkspaceDispatcher").mockReturnValue(
-				async (frame) => {
+				(async (frame: unknown) => {
 					dispatchSpy(frame);
 					callCount += 1;
 					if (callCount === 1) {
@@ -150,16 +157,18 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 						};
 					}
 					throw new Error("simulated_workspace_crash");
-				},
+				}) as unknown as ReturnType<typeof vivariWorkspaceRpc.createVivariWorkspaceDispatcher>,
 			);
 
 			const guestServer = createVivariGuestAppServer({
 				token: "tok-test",
 				assets: {
-					guest: "/* guest */",
-					harnessJs: "/* harness */",
+					guest: new TextEncoder().encode("/* guest */"),
+					harnessJs: new TextEncoder().encode("/* harness */"),
 					harnessWasm: new Uint8Array([0, 97, 115, 109]),
-				},
+					manifest: { version: "1", files: {} },
+					vivariIndexUrl: "https://example.invalid/vivari/index.js",
+				} as unknown as Parameters<typeof createVivariGuestAppServer>[0]["assets"],
 				isolated: () => true,
 				gateway: "https://example.invalid",
 				getVm: async () => ({
@@ -454,6 +463,10 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 					file: new File([new Uint8Array([37, 80, 68, 70])], "intro.pdf", {
 						type: "application/pdf",
 					}),
+					script: null,
+					scriptReadFailed: false,
+					videos: [],
+					videoReadFailures: [],
 					pageTexts: ["Slide 1"],
 				});
 
@@ -486,16 +499,15 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 			setWebFsForTests(memFs);
 
 			const targetDate = new Date(2026, 11, 1, 14, 30, 0);
-			const targetIso = targetDate.toISOString();
-			const expectedLocal = formatExpectedLocalYmdHm(targetIso);
+			const targetLocalStart = "2026-12-01T14:30";
+			const expectedLocal = formatExpectedLocalYmdHm(targetLocalStart);
 
 			await upsertScheduleItem(
 				{
 					id: "sched-w420a-1",
 					title: "교직원 회의",
-					startAt: targetIso,
+					start: targetLocalStart,
 					reminderMinutesBefore: 10,
-					enabled: true,
 				},
 				memFs,
 			);
@@ -553,7 +565,7 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 				const banner = screen.getByTestId("ax-reminder-banner");
 				expect(banner.textContent).toContain("교직원 회의");
 				expect(banner.textContent).toContain(expectedLocal);
-				expect(banner.textContent).not.toContain(targetIso);
+				expect(banner.textContent).not.toContain(targetLocalStart);
 
 				const permBtn = screen.getByTestId("ax-reminder-enable-browser-notif");
 				expect(permBtn.textContent).toContain("브라우저 알림 허용");

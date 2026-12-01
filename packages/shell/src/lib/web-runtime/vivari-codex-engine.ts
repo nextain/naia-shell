@@ -289,14 +289,43 @@ function formatVivariClockHms(timestampMs: number): string {
 	return `${hh}:${mi}:${ss}`;
 }
 
+function formatVivariToolVerb(toolName: string): string {
+	const normalized = toolName.trim().toLowerCase();
+	switch (normalized) {
+		case "read":
+		case "read_file":
+		case "workspace_read_file":
+			return "읽기:";
+		case "write":
+		case "write_file":
+		case "workspace_write_file":
+			return "쓰기:";
+		case "list":
+		case "list_dir":
+		case "workspace_list_dirs":
+			return "목록:";
+		case "delete":
+		case "remove":
+		case "unlink":
+			return "삭제:";
+		case "exec":
+		case "shell":
+		case "command":
+			return "실행:";
+		default:
+			return toolName;
+	}
+}
+
 export function formatVivariToolStartLog(
 	toolName: string,
 	timestampMs: number = Date.now(),
 	detail?: string,
 ): string {
 	const clock = formatVivariClockHms(timestampMs);
+	const label = formatVivariToolVerb(toolName);
 	const suffix = detail && detail.trim().length > 0 ? ` ${detail.trim()}` : "";
-	return `[${clock}] ▶ ${toolName}${suffix}`;
+	return `[${clock}] ▶ ${label}${suffix}`;
 }
 
 export function formatVivariToolEndLog(
@@ -482,6 +511,8 @@ interface ActiveTurn {
 	usedCodeExecutor: boolean;
 	gatewayRequestIds: Set<string>;
 	activeToolStarts: Map<string, { toolName: string; startedAt: number }>;
+	reasoningBuffer: string;
+	recordedItemEvents: Set<string>;
 	workspace: AbortController;
 	pendingWrite?: {
 		toolCallId: string;
@@ -755,6 +786,109 @@ export function createVivariCodexEngine(
 		);
 	}
 
+	function flushReasoningBuffer(turn: ActiveTurn, force: boolean): void {
+		const REASONING_CHUNK_LIMIT = 120;
+		while (turn.reasoningBuffer.includes("\n")) {
+			const nlIdx = turn.reasoningBuffer.indexOf("\n");
+			const line = turn.reasoningBuffer.slice(0, nlIdx).trim();
+			turn.reasoningBuffer = turn.reasoningBuffer.slice(nlIdx + 1);
+			if (line) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: `💭 ${line}`,
+					timestamp: now(),
+				});
+			}
+		}
+		if (!force && turn.reasoningBuffer.length >= REASONING_CHUNK_LIMIT) {
+			const chunk = turn.reasoningBuffer.trim();
+			turn.reasoningBuffer = "";
+			if (chunk) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: `💭 ${chunk}`,
+					timestamp: now(),
+				});
+			}
+			return;
+		}
+		if (force) {
+			const rest = turn.reasoningBuffer.trim();
+			turn.reasoningBuffer = "";
+			if (rest) {
+				recordVivariSessionEvent({
+					kind: "reasoning",
+					summary: `💭 ${rest}`,
+					timestamp: now(),
+				});
+			}
+		}
+	}
+
+	function extractItemDetailSummary(item: Record<string, unknown>): string | undefined {
+		const sources: Record<string, unknown>[] = [item];
+		for (const key of ["arguments", "input", "params", "args"] as const) {
+			const val = item[key];
+			if (val && typeof val === "object" && !Array.isArray(val)) {
+				sources.push(val as Record<string, unknown>);
+			} else if (typeof val === "string" && val.trim().startsWith("{")) {
+				try {
+					const parsed = JSON.parse(val);
+					if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+						sources.push(parsed as Record<string, unknown>);
+					}
+				} catch {
+					// ignore
+				}
+			}
+		}
+		for (const src of sources) {
+			for (const k of ["path", "filePath", "docPath", "outputPath", "targetPath"] as const) {
+				const v = src[k];
+				if (typeof v === "string" && v.trim()) return v.trim();
+			}
+		}
+		for (const src of sources) {
+			for (const k of ["title", "query", "command"] as const) {
+				const v = src[k];
+				if (typeof v === "string" && v.trim()) {
+					const norm = v.replace(/\s+/g, " ").trim();
+					return norm.length > 80 ? `${norm.slice(0, 79)}…` : norm;
+				}
+			}
+		}
+		return undefined;
+	}
+
+	function extractFileChangePaths(item: Record<string, unknown>): string[] {
+		const out: string[] = [];
+		const addPath = (p: unknown) => {
+			if (typeof p === "string" && p.trim() && !out.includes(p.trim())) {
+				out.push(p.trim());
+			}
+		};
+		if (Array.isArray(item.changes)) {
+			for (const entry of item.changes) {
+				if (typeof entry === "string") addPath(entry);
+				else if (entry && typeof entry === "object") {
+					addPath((entry as Record<string, unknown>).path);
+					addPath((entry as Record<string, unknown>).filePath);
+				}
+			}
+		}
+		if (Array.isArray(item.files)) {
+			for (const entry of item.files) {
+				if (typeof entry === "string") addPath(entry);
+				else if (entry && typeof entry === "object") {
+					addPath((entry as Record<string, unknown>).path);
+				}
+			}
+		}
+		addPath(item.path);
+		addPath(item.filePath);
+		return out;
+	}
+
 	function handleEvent(owner: CodexAppServerLike, event: CodexEvent): void {
 		if (owner === server && event.method === "guest/exited") {
 			teardown("vivari_codex_guest_exited", "Vivari Codex guest exited");
@@ -864,6 +998,124 @@ export function createVivariCodexEngine(
 			}
 			return;
 		}
+		if (
+			event.method === "item/reasoning/summaryTextDelta" ||
+			event.method === "item/reasoning/textDelta"
+		) {
+			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
+			const delta =
+				typeof params.delta === "string"
+					? params.delta
+					: typeof params.text === "string"
+						? params.text
+						: "";
+			if (delta) {
+				turn.reasoningBuffer += delta;
+				flushReasoningBuffer(turn, false);
+			}
+			return;
+		}
+		if (event.method === "item/started" || event.method === "item/completed") {
+			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
+			const rawItem =
+				params.item && typeof params.item === "object" && !Array.isArray(params.item)
+					? (params.item as Record<string, unknown>)
+					: params;
+			const rawType = typeof rawItem.type === "string" ? rawItem.type : "";
+			const itemId = typeof rawItem.id === "string" ? rawItem.id : "";
+			const isCompleted = event.method === "item/completed";
+
+			if (rawType === "reasoning") {
+				if (isCompleted) {
+					const hadBuffer = turn.reasoningBuffer.trim().length > 0;
+					flushReasoningBuffer(turn, true);
+					if (!hadBuffer) {
+						const summaryVal = rawItem.summary;
+						let fallbackText = "";
+						if (typeof rawItem.text === "string" && rawItem.text.trim()) {
+							fallbackText = rawItem.text.trim();
+						} else if (Array.isArray(summaryVal)) {
+							fallbackText = summaryVal
+								.map((s) =>
+									typeof s === "string"
+										? s
+										: s && typeof s === "object" && typeof (s as { text?: unknown }).text === "string"
+											? (s as { text: string }).text
+											: "",
+								)
+								.filter(Boolean)
+								.join(" ")
+								.trim();
+						}
+						if (fallbackText) {
+							recordVivariSessionEvent({
+								kind: "reasoning",
+								summary: `💭 ${fallbackText}`,
+								timestamp: now(),
+							});
+						}
+					}
+				}
+				return;
+			}
+			if (rawType === "commandExecution" || rawType === "command_execution") {
+				const dedupeKey = itemId ? `command:${itemId}` : "";
+				if (dedupeKey && turn.recordedItemEvents.has(dedupeKey)) return;
+				const cmdRaw = rawItem.command;
+				const cmdStr =
+					typeof cmdRaw === "string"
+						? cmdRaw.trim()
+						: Array.isArray(cmdRaw)
+							? cmdRaw.map((part) => String(part)).join(" ").trim()
+							: "";
+				if (cmdStr) {
+					if (dedupeKey) turn.recordedItemEvents.add(dedupeKey);
+					recordVivariSessionEvent({
+						kind: "command",
+						summary: `$ ${cmdStr}`,
+						detail: cmdStr,
+						timestamp: now(),
+					});
+				}
+				return;
+			}
+			if (rawType === "fileChange" || rawType === "file_change") {
+				const dedupeKey = itemId ? `file_change:${itemId}` : "";
+				if (dedupeKey && turn.recordedItemEvents.has(dedupeKey)) return;
+				const paths = extractFileChangePaths(rawItem);
+				if (paths.length > 0 || isCompleted) {
+					if (dedupeKey) turn.recordedItemEvents.add(dedupeKey);
+					const list = paths.join(", ");
+					recordVivariSessionEvent({
+						kind: "file_change",
+						summary: list ? `✏️ 파일 변경: ${list}` : "✏️ 파일 변경",
+						...(list ? { detail: list } : {}),
+						timestamp: now(),
+					});
+				}
+				return;
+			}
+			if (rawType === "mcpToolCall" || rawType === "mcp_tool_call") {
+				const dedupeKey = itemId ? `mcp:${itemId}` : "";
+				if (dedupeKey && turn.recordedItemEvents.has(dedupeKey)) return;
+				const toolName =
+					typeof rawItem.tool === "string" && rawItem.tool.trim()
+						? rawItem.tool.trim()
+						: typeof rawItem.name === "string" && rawItem.name.trim()
+							? rawItem.name.trim()
+							: "mcp_tool";
+				const detail = extractItemDetailSummary(rawItem);
+				if (dedupeKey) turn.recordedItemEvents.add(dedupeKey);
+				recordVivariSessionEvent({
+					kind: "tool_call",
+					summary: formatVivariToolStartLog(toolName, now(), detail),
+					...(detail ? { detail } : {}),
+					timestamp: now(),
+				});
+				return;
+			}
+			return;
+		}
 		if (event.method === "item/agentMessage/delta") {
 			if (turn.turnId && params.turnId && params.turnId !== turn.turnId) return;
 			if (typeof params.delta === "string" && params.delta.length > 0) {
@@ -913,6 +1165,7 @@ export function createVivariCodexEngine(
 				| { id?: string; status?: string; error?: { message?: string } }
 				| undefined;
 			if (turn.turnId && result?.id && result.id !== turn.turnId) return;
+			flushReasoningBuffer(turn, true);
 			const outcome: VivariCodexTurnOutcome =
 				result?.status === "failed"
 					? "failed"
@@ -1340,6 +1593,8 @@ export function createVivariCodexEngine(
 			usedCodeExecutor: false,
 			gatewayRequestIds: new Set(),
 			activeToolStarts: new Map(),
+			reasoningBuffer: "",
+			recordedItemEvents: new Set(),
 			workspace: new AbortController(),
 		};
 		active = turn;

@@ -27,6 +27,31 @@ export async function writeKioskAdkFile(
 	await fs.writeBytes(webAdkOpfsPath(parts.join("/")), bytes);
 }
 
+/**
+ * 웹 탐색기에서 편집한 텍스트/마크다운 파일을 OPFS(`opfs://naia-adk/...`)에 저장한다.
+ * - 키오스크 시연판(`isKioskDemo() === true`): 허용 목록(`isKioskEditableParts`) 정책 유지.
+ * - 일반 웹 모드(`isKioskDemo() === false`): 경로 탈출 차단(`splitWebAdkPath`) + 크기 상한 검증 후 저장.
+ */
+export async function writeWebAdkFile(
+	path: string,
+	content: string,
+	fs: WebFs = getWebFs(),
+): Promise<void> {
+	if (isKioskDemo()) {
+		await writeKioskAdkFile(path, content, fs);
+		return;
+	}
+	const parts = splitWebAdkPath(path);
+	if (!parts) {
+		throw new Error("web_workspace_write_not_allowed");
+	}
+	const bytes = new TextEncoder().encode(content);
+	if (bytes.byteLength > WEB_ADK_EDIT_MAX_BYTES) {
+		throw new Error("web_workspace_file_too_large");
+	}
+	await fs.writeBytes(webAdkOpfsPath(parts.join("/")), bytes);
+}
+
 /** 번들 JSON(공개 naia-adk 묶음)에서 이 파일만 원본으로 다시 쓴다. */
 async function restoreFromBundle(
 	fs: WebFs,

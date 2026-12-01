@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
 import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
 import { getWebWorkspaceFile } from "../../lib/web-runtime/web-workspace-files";
+import { useAppStore } from "../../stores/app";
 import { extractAxHwpDocument } from "../ax-dashboard/ax-hwp";
 import {
 	parseDocxToMarkdown,
@@ -11,7 +13,21 @@ import {
 } from "../ax-dashboard/ax-office";
 import { MarkdownPreview } from "./MarkdownPreview";
 
+export interface PendingSlidesPptxPayload {
+	path: string;
+	bytes: Uint8Array;
+}
+
+declare global {
+	interface Window {
+		__NAIA_PENDING_SLIDES_PPTX__?: PendingSlidesPptxPayload;
+	}
+}
+
+export const SLIDES_OPEN_PPTX_EVENT = "naia:slides-open-pptx";
+
 const OFFICE_EXT_RE = /\.(hwp|hwpx|xlsx|docx|pptx)$/i;
+const PPTX_EXT_RE = /\.pptx$/i;
 
 export function isWebOfficeDocument(filePath: string): boolean {
 	return OFFICE_EXT_RE.test(filePath.trim());
@@ -59,11 +75,15 @@ export function parseOfficeDocumentToMarkdown(
 export function WorkspaceOfficePreview({ path }: { path: string }) {
 	const [markdown, setMarkdown] = useState<string | null>(null);
 	const [failed, setFailed] = useState(false);
+	const [slidesMissing, setSlidesMissing] = useState(false);
+	const [openingSlides, setOpeningSlides] = useState(false);
+	const isPptx = PPTX_EXT_RE.test(path.trim());
 
 	useEffect(() => {
 		let active = true;
 		setMarkdown(null);
 		setFailed(false);
+		setSlidesMissing(false);
 
 		void (async () => {
 			try {
@@ -90,18 +110,92 @@ export function WorkspaceOfficePreview({ path }: { path: string }) {
 		};
 	}, [path]);
 
+	async function handleOpenInSlides(): Promise<void> {
+		if (openingSlides) return;
+		setOpeningSlides(true);
+		setSlidesMissing(false);
+		try {
+			const slidesApp = appRegistry
+				.list()
+				.find(
+					(app) =>
+						app.id === "land.naia.slides" ||
+						app.id.toLowerCase().includes("slides"),
+				);
+			if (!slidesApp) {
+				setSlidesMissing(true);
+				return;
+			}
+			const blob = await getWebWorkspaceFile(path);
+			const bytes = await readBlobBytes(blob);
+			const payload: PendingSlidesPptxPayload = { path, bytes };
+			if (typeof window !== "undefined") {
+				window.__NAIA_PENDING_SLIDES_PPTX__ = payload;
+				window.dispatchEvent(
+					new CustomEvent<PendingSlidesPptxPayload>(SLIDES_OPEN_PPTX_EVENT, {
+						detail: payload,
+					}),
+				);
+			}
+			useAppStore.getState().setActiveApp(slidesApp.id);
+		} catch (cause) {
+			Logger.warn("WebWorkspace", "Could not open PPTX in slides app", {
+				path,
+				error: cause instanceof Error ? cause.message : "UnknownError",
+			});
+		} finally {
+			setOpeningSlides(false);
+		}
+	}
+
 	return (
 		<div
 			className="web-workspace-office-preview"
 			data-testid="web-workspace-office-preview"
 		>
-			<p
-				className="web-workspace-edit-hint web-workspace-office-badge"
-				data-testid="web-workspace-office-badge"
-				role="status"
+			<div
+				style={{
+					display: "flex",
+					alignItems: "center",
+					justifyContent: "space-between",
+					gap: 8,
+					flexWrap: "wrap",
+				}}
 			>
-				{t("webExplorer.officePreviewBadge")}
-			</p>
+				<p
+					className="web-workspace-edit-hint web-workspace-office-badge"
+					data-testid="web-workspace-office-badge"
+					role="status"
+				>
+					{t("webExplorer.officePreviewBadge")}
+				</p>
+				{isPptx && (
+					<button
+						type="button"
+						data-testid="web-office-open-in-slides"
+						disabled={openingSlides}
+						onClick={() => void handleOpenInSlides()}
+						style={{
+							padding: "4px 10px",
+							borderRadius: 6,
+							fontSize: 12,
+							fontWeight: 600,
+							cursor: openingSlides ? "wait" : "pointer",
+						}}
+					>
+						슬라이드 앱으로 열기
+					</button>
+				)}
+			</div>
+			{slidesMissing && (
+				<p
+					className="web-workspace-edit-hint"
+					data-testid="web-office-slides-missing"
+					role="alert"
+				>
+					슬라이드 앱을 앱스토어에서 먼저 설치해 주세요.
+				</p>
+			)}
 			{failed ? (
 				<p
 					className="web-workspace-edit-hint"

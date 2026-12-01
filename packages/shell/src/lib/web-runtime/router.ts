@@ -165,15 +165,15 @@ export async function routeCommand(
 				: Array.from(new Uint8Array(await file.arrayBuffer()));
 		}
 		if (cmd === "workspace_write_file") {
-			// 시연판 탐색기의 허용 목록 파일만 OPFS 에 저장한다(경로·크기 검사는 writeKioskAdkFile).
+			// 일반 웹 모드(경로 탈출·크기 검사) 및 시연판(허용 목록) OPFS 저장은 writeWebAdkFile에서 분기 처리한다.
 			const { path, content } = (args ?? {}) as {
 				path?: unknown;
 				content?: unknown;
 			};
 			if (typeof path !== "string" || typeof content !== "string")
 				throw new Error("web_workspace_invalid_path");
-			const { writeKioskAdkFile } = await import("./web-adk-edit");
-			await writeKioskAdkFile(path, content);
+			const { writeWebAdkFile } = await import("./web-adk-edit");
+			await writeWebAdkFile(path, content);
 			return null;
 		}
 		if (cmd === "plugin:event|listen") {

@@ -53,6 +53,103 @@ interface GuestFrame {
 	error?: { code?: string; message?: string };
 }
 
+const PATH_KEYS = ["path", "filePath", "docPath", "outputPath", "targetPath"] as const;
+const CONTENT_KEYS = ["content", "markdown", "text"] as const;
+const SUMMARY_KEYS = ["title", "query", "command"] as const;
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+	if (value && typeof value === "object" && !Array.isArray(value)) {
+		return value as Record<string, unknown>;
+	}
+	if (typeof value === "string" && value.trim().startsWith("{")) {
+		try {
+			const parsed = JSON.parse(value);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				return parsed as Record<string, unknown>;
+			}
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+function formatByteSize(bytes: number): string {
+	if (bytes < 1024) return `${bytes}B`;
+	return `${(bytes / 1024).toFixed(1)}KB`;
+}
+
+function truncateSummary(text: string, maxLen = 80): string {
+	const normalized = text.replace(/\s+/g, " ").trim();
+	if (normalized.length <= maxLen) return normalized;
+	return `${normalized.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+function extractWorkspaceToolInfo(wsReq: Record<string, unknown> | null): {
+	detail?: string;
+	args: Record<string, unknown>;
+} {
+	if (!wsReq) return { args: {} };
+	const sources: Record<string, unknown>[] = [wsReq];
+	for (const nestedKey of ["arguments", "input", "params", "args"] as const) {
+		const nested = asPlainObject(wsReq[nestedKey]);
+		if (nested) sources.push(nested);
+	}
+
+	let foundPath: string | undefined;
+	let foundBytes: number | undefined;
+	let foundSummary: string | undefined;
+
+	for (const src of sources) {
+		if (!foundPath) {
+			for (const key of PATH_KEYS) {
+				const v = src[key];
+				if (typeof v === "string" && v.trim()) {
+					foundPath = v.trim();
+					break;
+				}
+			}
+		}
+		if (foundBytes === undefined) {
+			for (const key of CONTENT_KEYS) {
+				const v = src[key];
+				if (typeof v === "string") {
+					foundBytes = new TextEncoder().encode(v).byteLength;
+					break;
+				}
+			}
+		}
+		if (!foundSummary) {
+			for (const key of SUMMARY_KEYS) {
+				const v = src[key];
+				if (typeof v === "string" && v.trim()) {
+					foundSummary = truncateSummary(v, 80);
+					break;
+				}
+			}
+		}
+	}
+
+	const args: Record<string, unknown> = {
+		...(typeof wsReq.operation === "string" ? { operation: wsReq.operation } : {}),
+		...(foundPath ? { path: foundPath } : {}),
+		...(foundBytes !== undefined ? { bytes: foundBytes } : {}),
+		...(foundSummary ? { summary: foundSummary } : {}),
+	};
+
+	let detail: string | undefined;
+	if (foundPath) {
+		detail =
+			foundBytes !== undefined
+				? `${foundPath} (${formatByteSize(foundBytes)})`
+				: foundPath;
+	} else if (foundSummary) {
+		detail = foundSummary;
+	}
+
+	return { detail, args };
+}
+
 export function createVivariGuestAppServer(
 	deps: VivariGuestAppServerDeps,
 ): CodexAppServerLike {
@@ -139,11 +236,20 @@ export function createVivariGuestAppServer(
 						: typeof wsReq?.operation === "string" && wsReq.operation.trim()
 							? wsReq.operation.trim()
 							: "workspace";
-				const wsToolArgs: Record<string, unknown> = {
-					...(typeof wsReq?.path === "string" ? { path: wsReq.path } : {}),
-					...(typeof wsReq?.operation === "string"
-						? { operation: wsReq.operation }
-						: {}),
+				const { detail: wsDetail, args: wsToolArgs } =
+					extractWorkspaceToolInfo(wsReq);
+				let toolEnded = false;
+				const emitToolEnd = (success: boolean) => {
+					if (!wsId || toolEnded) return;
+					toolEnded = true;
+					handler?.({
+						method: "guest/toolEnd",
+						params: {
+							toolCallId: wsId,
+							toolName: wsToolName,
+							success,
+						},
+					});
 				};
 				if (wsId) {
 					handler?.({
@@ -151,13 +257,17 @@ export function createVivariGuestAppServer(
 						params: {
 							toolCallId: wsId,
 							toolName: wsToolName,
+							...(wsDetail ? { detail: wsDetail } : {}),
 							args: wsToolArgs,
 						},
 					});
 				}
 				void dispatchWorkspace(frame)
 					.then((response) => {
-						if (!response || closed || exited) return;
+						if (!response || closed || exited) {
+							emitToolEnd(false);
+							return;
+						}
 						const wsSuccess =
 							!("error" in response.params) &&
 							!(
@@ -167,20 +277,14 @@ export function createVivariGuestAppServer(
 								"isError" in response.params.result &&
 								(response.params.result as { isError?: unknown }).isError === true
 							);
-						if (wsId) {
-							handler?.({
-								method: "guest/toolEnd",
-								params: {
-									toolCallId: wsId,
-									toolName: wsToolName,
-									success: wsSuccess,
-								},
-							});
-						}
+						emitToolEnd(wsSuccess);
 						handler?.({ method: "guest/workspaceUsed", params: {} });
 						return write?.(`${JSON.stringify(response)}\n`);
 					})
-					.catch(() => failAll(new Error("vivari_codex_guest_exited")));
+					.catch(() => {
+						emitToolEnd(false);
+						failAll(new Error("vivari_codex_guest_exited"));
+					});
 			}
 			return;
 		}

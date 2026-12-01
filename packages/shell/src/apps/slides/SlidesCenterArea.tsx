@@ -968,6 +968,51 @@ export function SlidesCenterArea({ naia }: AppCenterProps) {
 		setImportPhase(null);
 	}
 
+	const importBrowserPptxRef = useRef(importBrowserPptx);
+	importBrowserPptxRef.current = importBrowserPptx;
+
+	useEffect(() => {
+		const openPendingPptx = (
+			payload: { path?: string; bytes?: Uint8Array } | null | undefined,
+		) => {
+			if (!payload?.bytes || !(payload.bytes instanceof Uint8Array)) return;
+			const rawPath = typeof payload.path === "string" ? payload.path : "slides.pptx";
+			const baseName = rawPath.split("/").pop()?.trim() || "slides.pptx";
+			const fileName = /\.pptx$/i.test(baseName) ? baseName : `${baseName}.pptx`;
+			const bytesCopy = new Uint8Array(payload.bytes.byteLength);
+			bytesCopy.set(payload.bytes);
+			const file = new File([bytesCopy], fileName, {
+				type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+			});
+			void importBrowserPptxRef.current(file);
+		};
+
+		const pending = window.__NAIA_PENDING_SLIDES_PPTX__;
+		if (pending) {
+			delete window.__NAIA_PENDING_SLIDES_PPTX__;
+			openPendingPptx(pending);
+		}
+
+		const onOpenPptx = (event: Event) => {
+			const detail = (
+				event as CustomEvent<{ path?: string; bytes?: Uint8Array }>
+			).detail;
+			if (!detail?.bytes) return;
+			if (
+				window.__NAIA_PENDING_SLIDES_PPTX__ &&
+				window.__NAIA_PENDING_SLIDES_PPTX__.path === detail.path
+			) {
+				delete window.__NAIA_PENDING_SLIDES_PPTX__;
+			}
+			openPendingPptx(detail);
+		};
+
+		window.addEventListener("naia:slides-open-pptx", onOpenPptx);
+		return () => {
+			window.removeEventListener("naia:slides-open-pptx", onOpenPptx);
+		};
+	}, []);
+
 	async function loadScript(file: File) {
 		const revision = ++scriptRevisionRef.current;
 		try {
