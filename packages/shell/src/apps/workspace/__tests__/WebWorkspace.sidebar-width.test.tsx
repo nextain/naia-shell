@@ -119,4 +119,29 @@ describe("WebWorkspace sidebar width localStorage persistence", () => {
 		const throwingEl = throwing.container.querySelector(".web-workspace") as HTMLElement;
 		expect(throwingEl.style.getPropertyValue("--web-tree-width")).toBe("180px");
 	});
+
+	it("supports pointer drag resize within 140px..420px and persists to localStorage", async () => {
+		openWebWorkspaceFile("work/docs/sample.md");
+		const view = render(<WebWorkspace />);
+		const workspaceEl = view.container.querySelector(".web-workspace") as HTMLElement;
+		vi.spyOn(workspaceEl, "getBoundingClientRect").mockReturnValue({
+			left: 0,
+			top: 0,
+			right: 1000,
+			bottom: 800,
+			width: 1000,
+			height: 800,
+			x: 0,
+			y: 0,
+			toJSON: () => ({}),
+		});
+
+		const resizer = await screen.findByTestId("web-workspace-resizer");
+		fireEvent.pointerDown(resizer, { clientX: 180, pointerId: 1 });
+		fireEvent.pointerMove(window, { clientX: 360, pointerId: 1 });
+		fireEvent.pointerUp(window, { pointerId: 1 });
+
+		expect(workspaceEl.style.getPropertyValue("--web-tree-width")).toBe("360px");
+		expect(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe("360");
+	});
 });

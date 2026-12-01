@@ -1,4 +1,4 @@
-import { strToU8, zipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { buildVivariCodexDeveloperInstructions } from "../../../lib/web-runtime/vivari-adk-skills";
 import { createVivariWorkspaceDispatcher } from "../../../lib/web-runtime/vivari-workspace-rpc";
@@ -477,5 +477,116 @@ describe("ax-office pure-browser OOXML (.xlsx / .pptx)", () => {
 		expect(() => parseDocxToMarkdown(missingDocXml)).toThrow(
 			/ax_office_invalid_docx/,
 		);
+	});
+
+	it("emits modern theme OOXML background, accent bar, content card, text colors, cover slide, and slide numbers while preserving round-trip", () => {
+		const bytes = buildPptxFromSlides([
+			{
+				title: "2026 디지털 행정 혁신",
+				subtitle: "AX 기반 업무 자동화 추진 보고",
+				bullets: ["핵심 목표 요약"],
+			},
+			{
+				title: "추진 과제",
+				bullets: ["민원 자동 분류", "보고서 초안 생성"],
+			},
+		]);
+
+		const entries = unzipSync(bytes);
+		const slide1Xml = strFromU8(entries["ppt/slides/slide1.xml"]);
+		const slide2Xml = strFromU8(entries["ppt/slides/slide2.xml"]);
+
+		// Slide 1 (cover) & Slide 2 (content) both have explicit OOXML background fill
+		expect(slide1Xml).toMatch(/<p:bg>\s*<p:bgPr>\s*<a:solidFill>\s*<a:srgbClr val="[0-9A-F]{6}"\/>/);
+		expect(slide2Xml).toMatch(/<p:bg>\s*<p:bgPr>\s*<a:solidFill>\s*<a:srgbClr val="[0-9A-F]{6}"\/>/);
+		// Cover slide background differs from content slide background
+		const bg1 = /<p:bg>[\s\S]*?<a:srgbClr val="([0-9A-F]{6})"\/>/.exec(slide1Xml)?.[1];
+		const bg2 = /<p:bg>[\s\S]*?<a:srgbClr val="([0-9A-F]{6})"\/>/.exec(slide2Xml)?.[1];
+		expect(bg1).toBeTruthy();
+		expect(bg2).toBeTruthy();
+		expect(bg1).not.toBe(bg2);
+
+		// Top accent bar rect and content card shape
+		expect(slide1Xml).toContain('prst="rect"');
+		expect(slide2Xml).toContain('prst="rect"');
+		expect(slide2Xml).toContain('prst="roundRect"');
+
+		// Title and body text runs include explicit srgbClr
+		expect(slide1Xml).toMatch(/<a:rPr[^>]*>[\s\S]*?<a:solidFill><a:srgbClr val="[0-9A-F]{6}"\/><\/a:solidFill><\/a:rPr>/);
+		expect(slide2Xml).toMatch(/<a:rPr[^>]*>[\s\S]*?<a:solidFill><a:srgbClr val="[0-9A-F]{6}"\/><\/a:solidFill><\/a:rPr>/);
+
+		// Subtitle rendered on cover slide
+		expect(slide1Xml).toContain("AX 기반 업무 자동화 추진 보고");
+
+		// Bottom-right slide number placeholder (sldNum) so parser ignores it
+		expect(slide1Xml).toContain('type="sldNum"');
+		expect(slide1Xml).toContain("1 / 2");
+		expect(slide2Xml).toContain('type="sldNum"');
+		expect(slide2Xml).toContain("2 / 2");
+
+		// Round-trip must NOT leak slide numbers into bullets
+		const parsed = parsePptxToMarkdown(bytes);
+		expect(parsed.slides).toHaveLength(2);
+		expect(parsed.slides[1].title).toBe("추진 과제");
+		expect(parsed.slides[1].bullets).toEqual(["민원 자동 분류", "보고서 초안 생성"]);
+	});
+
+	it("applies custom theme and HEX colors via skill_ax_pptx_write and exposes style params in AX_TOOL_SPECS", async () => {
+		const pptxSpec = AX_TOOL_SPECS.find((s) => s.name === "skill_ax_pptx_write");
+		expect(pptxSpec).toBeDefined();
+		const props = pptxSpec?.parameters?.properties ?? {};
+		for (const key of [
+			"theme",
+			"backgroundColor",
+			"accentColor",
+			"titleColor",
+			"textColor",
+			"subtitle",
+		]) {
+			expect(props).toHaveProperty(key);
+		}
+
+		const fs = createMemoryWebFs();
+		const res = await executeAxTool(
+			"skill_ax_pptx_write",
+			{
+				outputPath: "work/docs/styled-deck.pptx",
+				theme: "forest",
+				backgroundColor: "#102a43",
+				accentColor: "e12d39",
+				titleColor: "#f0f4f8",
+				textColor: "#d9e2ec",
+				subtitle: "맞춤 테마 부제",
+				slides: [
+					{
+						title: "커스텀 표지",
+						bullets: ["항목 A"],
+					},
+					{
+						title: "개별 슬라이드 오버라이드",
+						bullets: ["항목 B"],
+						backgroundColor: "not-a-hex",
+						cardColor: "#fff8e7",
+					},
+				],
+			},
+			{ fs },
+		);
+		expect(res.isError).toBeFalsy();
+
+		const bytes = await fs.readBytes("/naia-adk/work/docs/styled-deck.pptx");
+		const entries = unzipSync(bytes);
+		const slide1Xml = strFromU8(entries["ppt/slides/slide1.xml"]);
+		const slide2Xml = strFromU8(entries["ppt/slides/slide2.xml"]);
+
+		expect(slide1Xml).toContain('<a:srgbClr val="102A43"/>');
+		expect(slide1Xml).toContain('<a:srgbClr val="E12D39"/>');
+		expect(slide1Xml).toContain('<a:srgbClr val="F0F4F8"/>');
+		expect(slide1Xml).toContain('<a:srgbClr val="D9E2EC"/>');
+		expect(slide1Xml).toContain("맞춤 테마 부제");
+
+		// Invalid per-slide backgroundColor falls back to deck backgroundColor ("102A43"), and valid cardColor is applied
+		expect(slide2Xml).toContain('<a:srgbClr val="102A43"/>');
+		expect(slide2Xml).toContain('<a:srgbClr val="FFF8E7"/>');
 	});
 });

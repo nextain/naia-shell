@@ -304,4 +304,34 @@ describe("WebWorkspace context menu portal & normal-mode editing", () => {
 		});
 		expect(tree.getAttribute("data-drag-over")).toBe("false");
 	});
+
+	it("renders full relative path hover tooltips on explorer folders and files", async () => {
+		const opfsRoot = makeDirNode("");
+		const adkDir = makeDirNode("naia-adk");
+		const workDir = makeDirNode("work");
+		const longName = "2026_매우긴_공무원_업무추진계획_최종보고서_v3.pptx";
+		workDir.children.set(longName, makeFileNode(longName, "binary"));
+		adkDir.children.set("work", workDir);
+		adkDir.children.set("AGENTS.md", makeFileNode("AGENTS.md", "# Agent\n"));
+		opfsRoot.children.set("naia-adk", adkDir);
+		Object.defineProperty(navigator, "storage", {
+			configurable: true,
+			value: { getDirectory: vi.fn().mockResolvedValue(opfsRoot) },
+		});
+
+		render(<WebWorkspace />);
+
+		const workFolderSummary = await screen.findByText(/📁\s*work/);
+		expect(workFolderSummary.getAttribute("title")).toBe("work");
+
+		const agentsBtn = await screen.findByRole("button", { name: /AGENTS\.md/ });
+		expect(agentsBtn.getAttribute("title")).toBe("AGENTS.md");
+
+		// Expand work folder and check nested file tooltip
+		fireEvent.click(workFolderSummary);
+		const longFileBtn = await screen.findByRole("button", {
+			name: new RegExp(longName.replace(".", "\\.")),
+		});
+		expect(longFileBtn.getAttribute("title")).toBe(`work/${longName}`);
+	});
 });
