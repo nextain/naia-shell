@@ -882,7 +882,11 @@ export function WebVivariTerminalPanel({
 								</div>
 							) : (
 								selectedSession.events.map((evt) => (
-									<div key={evt.id} className="web-vivari-panel__event">
+									<div
+										key={evt.id}
+										className="web-vivari-panel__event"
+										data-event-kind={evt.kind}
+									>
 										<span className="web-vivari-panel__event-time">
 											{formatClock(evt.timestamp)}
 										</span>

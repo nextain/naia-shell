@@ -87,7 +87,13 @@ import {
 	formatAiInterferencePrompt,
 	onAiInterferenceEvent,
 } from "../lib/ai-interference";
-import { appRegistry, validateAppToolParameters } from "../lib/app-registry";
+import {
+	DEFAULT_APP_BRIDGE_WAIT_MS,
+	appRegistry,
+	getActiveAppBridge,
+	validateAppToolParameters,
+	waitForActiveAppBridge,
+} from "../lib/app-registry";
 import { writeAppSandboxFile } from "../lib/app-sandbox";
 import { type AudioPlayer, createAudioPlayer } from "../lib/audio-player";
 import { getDefaultVoiceForAvatar } from "../lib/avatar-presets";
@@ -417,6 +423,95 @@ function DeferredChatMarkdown({ children }: { children: string }) {
 			<ChatMarkdown>{children}</ChatMarkdown>
 		</Suspense>
 	);
+}
+
+export function formatChatLiveProgressLabel(
+	tool: Pick<ToolCall, "toolName" | "args"> | null,
+	locale: string = getLocale(),
+): string {
+	const isEn = locale.toLowerCase().startsWith("en");
+	if (!tool) {
+		return isEn ? "Thinking…" : "생각 중…";
+	}
+	const name = tool.toolName.trim().toLowerCase();
+	const pathArg =
+		typeof tool.args?.path === "string"
+			? tool.args.path.toLowerCase()
+			: typeof tool.args?.file === "string"
+				? tool.args.file.toLowerCase()
+				: "";
+
+	if (
+		name === "read" ||
+		name === "read_file" ||
+		name === "list" ||
+		name === "list_dir" ||
+		name === "skill_read" ||
+		name === "skill_list" ||
+		name === "skill_ax_doc_read" ||
+		name === "skill_ax_doc_list" ||
+		name === "skill_ax_hwp_read" ||
+		name === "skill_ax_xlsx_read" ||
+		name === "skill_ax_pptx_read"
+	) {
+		return isEn ? "Reading files…" : "파일 읽는 중…";
+	}
+	if (
+		(name === "write" || name === "vivari_workspace_write") &&
+		(pathArg.endsWith(".html") ||
+			pathArg.endsWith(".htm") ||
+			pathArg.includes("/vibe/") ||
+			pathArg.startsWith("vibe/"))
+	) {
+		return isEn ? "Building HTML web app…" : "HTML 웹앱 작성 중…";
+	}
+	if (
+		name === "write" ||
+		name === "vivari_workspace_write" ||
+		name === "skill_ax_doc_write" ||
+		name === "skill_ax_doc_note_add" ||
+		name === "skill_ax_hwpx_fill" ||
+		name === "skill_ax_xlsx_write" ||
+		name === "skill_ax_pptx_write"
+	) {
+		return isEn ? "Writing document…" : "문서 작성 중…";
+	}
+	if (name === "skill_ax_schedule_upsert") {
+		return isEn ? "Scheduling event…" : "일정 등록 중…";
+	}
+	if (name.startsWith("skill_ax_schedule_")) {
+		return isEn ? "Checking schedule…" : "일정 확인 중…";
+	}
+	if (name === "web_search") {
+		return isEn ? "Searching web…" : "웹 검색 중…";
+	}
+	if (
+		name === "code_exec" ||
+		name === "exec" ||
+		name === "skill_workspace_terminal_exec"
+	) {
+		return isEn ? "Running code…" : "코드 실행 중…";
+	}
+	if (
+		name.startsWith("memory_") ||
+		name.startsWith("kb_") ||
+		name.startsWith("skill_memory_") ||
+		name.startsWith("skill_knowledge_")
+	) {
+		return isEn ? "Searching memory…" : "기억 검색 중…";
+	}
+	if (
+		name.startsWith("app_") ||
+		name === "app_tool" ||
+		name.startsWith("skill_appstore_") ||
+		name.startsWith("skill_browser_") ||
+		name.startsWith("skill_slides_") ||
+		name === "skill_youtube_bgm" ||
+		name.startsWith("skill_")
+	) {
+		return isEn ? "Running app…" : "앱 실행 중…";
+	}
+	return isEn ? `Running ${tool.toolName}…` : `도구 실행 중… (${tool.toolName})`;
 }
 
 function DeferredToolActivity({ tool }: { tool: ToolCall }) {
@@ -1180,6 +1275,24 @@ export function ChatArea({
 	const streamingContent = useChatStore((s) => s.streamingContent);
 	const streamingThinking = useChatStore((s) => s.streamingThinking);
 	const streamingToolCalls = useChatStore((s) => s.streamingToolCalls);
+	const activeRunningTool =
+		[...streamingToolCalls].reverse().find((tc) => tc.status === "running") ??
+		null;
+	const showLiveProgress =
+		(isStreaming && (!streamingContent || Boolean(activeRunningTool))) ||
+		outputStage === "thinking";
+	const [liveProgressElapsedSec, setLiveProgressElapsedSec] = useState(0);
+	useEffect(() => {
+		if (!showLiveProgress) {
+			setLiveProgressElapsedSec(0);
+			return;
+		}
+		setLiveProgressElapsedSec(0);
+		const timer = setInterval(() => {
+			setLiveProgressElapsedSec((prev) => prev + 1);
+		}, 1000);
+		return () => clearInterval(timer);
+	}, [showLiveProgress]);
 	const totalSessionCost = useChatStore((s) => s.totalSessionCost);
 	const totalSessionCostNaia = useChatStore((s) => s.totalSessionCostNaia);
 	// Loads the distribution channel at startup so it is known when a message is built.
@@ -4016,7 +4129,10 @@ export function ChatArea({
 			);
 		// Tool-level auto app switch (user request): if the tool belongs to a
 		// app that isn't currently active, bring it forward before running.
-		if (ownerApp && useAppStore.getState().activeApp !== ownerApp.id) {
+		const switchedApp = Boolean(
+			ownerApp && useAppStore.getState().activeApp !== ownerApp.id,
+		);
+		if (ownerApp && switchedApp) {
 			useAppStore.getState().setActiveApp(ownerApp.id);
 			Logger.info("ChatArea", "app auto-switch for tool", {
 				tool: req.toolName,
@@ -4064,7 +4180,22 @@ export function ChatArea({
 								return res.output;
 							},
 						)
-					: bridge.callTool(req.toolName, req.args);
+					: (async () => {
+							let targetBridge = bridge;
+							if (
+								ownerApp &&
+								!getActiveAppBridge(ownerApp.id, req.toolName) &&
+								(switchedApp || ownerApp.source === "installed")
+							) {
+								targetBridge =
+									(await waitForActiveAppBridge(
+										ownerApp.id,
+										DEFAULT_APP_BRIDGE_WAIT_MS,
+										req.toolName,
+									)) ?? bridge;
+							}
+							return targetBridge.callTool(req.toolName, req.args);
+						})();
 			return execPromise
 				.then((result) => {
 					Logger.info("ChatArea", "app_tool_call result", {
@@ -6569,18 +6700,33 @@ export function ChatArea({
 							</div>
 						)}
 
-					{outputStage && (
+					{(outputStage || showLiveProgress) && (
 						<output
 							className="chat-output-stage"
 							aria-live="polite"
 							aria-atomic="true"
-							data-stage={outputStage}
+							data-stage={
+								outputStage ?? (activeRunningTool ? "tool" : "thinking")
+							}
+							data-testid={showLiveProgress ? "chat-live-progress" : undefined}
 						>
 							<span className="voice-status-spinner" aria-hidden="true" />
 							<span>
 								{voiceModelPreparing
 									? t("chat.outputStage.voiceInit")
-									: t(`chat.outputStage.${outputStage}`)}
+									: showLiveProgress
+										? (() => {
+												const activeLocale = loadConfig()?.locale || getLocale();
+												const isEn = activeLocale.toLowerCase().startsWith("en");
+												return `${formatChatLiveProgressLabel(activeRunningTool, activeLocale)} (${
+													isEn
+														? `${liveProgressElapsedSec}s`
+														: `${liveProgressElapsedSec}초`
+												})`;
+											})()
+										: outputStage
+											? t(`chat.outputStage.${outputStage}`)
+											: ""}
 							</span>
 						</output>
 					)}

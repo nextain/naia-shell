@@ -125,9 +125,58 @@ export function createVivariGuestAppServer(
 		}
 		if (frame.id === undefined && frame.method === "guest/workspace") {
 			if (!closed) {
+				const wsId =
+					typeof frame.params?.id === "string" ? frame.params.id : undefined;
+				const wsReq =
+					frame.params?.request &&
+					typeof frame.params.request === "object" &&
+					!Array.isArray(frame.params.request)
+						? (frame.params.request as Record<string, unknown>)
+						: null;
+				const wsToolName =
+					typeof wsReq?.tool === "string" && wsReq.tool.trim()
+						? wsReq.tool.trim()
+						: typeof wsReq?.operation === "string" && wsReq.operation.trim()
+							? wsReq.operation.trim()
+							: "workspace";
+				const wsToolArgs: Record<string, unknown> = {
+					...(typeof wsReq?.path === "string" ? { path: wsReq.path } : {}),
+					...(typeof wsReq?.operation === "string"
+						? { operation: wsReq.operation }
+						: {}),
+				};
+				if (wsId) {
+					handler?.({
+						method: "guest/toolStart",
+						params: {
+							toolCallId: wsId,
+							toolName: wsToolName,
+							args: wsToolArgs,
+						},
+					});
+				}
 				void dispatchWorkspace(frame)
 					.then((response) => {
 						if (!response || closed || exited) return;
+						const wsSuccess =
+							!("error" in response.params) &&
+							!(
+								"result" in response.params &&
+								response.params.result &&
+								typeof response.params.result === "object" &&
+								"isError" in response.params.result &&
+								(response.params.result as { isError?: unknown }).isError === true
+							);
+						if (wsId) {
+							handler?.({
+								method: "guest/toolEnd",
+								params: {
+									toolCallId: wsId,
+									toolName: wsToolName,
+									success: wsSuccess,
+								},
+							});
+						}
 						handler?.({ method: "guest/workspaceUsed", params: {} });
 						return write?.(`${JSON.stringify(response)}\n`);
 					})

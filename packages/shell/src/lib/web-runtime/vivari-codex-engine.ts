@@ -253,13 +253,72 @@ export function formatVivariScreenContext(
 	return lines.join("\n");
 }
 
+const WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+export function formatVivariCurrentTime(
+	timestampMs: number = Date.now(),
+): string {
+	const d = new Date(timestampMs);
+	const yyyy = d.getFullYear();
+	const mm = String(d.getMonth() + 1).padStart(2, "0");
+	const dd = String(d.getDate()).padStart(2, "0");
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mi = String(d.getMinutes()).padStart(2, "0");
+	const ss = String(d.getSeconds()).padStart(2, "0");
+	const offsetMin = -d.getTimezoneOffset();
+	const sign = offsetMin >= 0 ? "+" : "-";
+	const absMin = Math.abs(offsetMin);
+	const offH = String(Math.floor(absMin / 60)).padStart(2, "0");
+	const offM = String(absMin % 60).padStart(2, "0");
+	const weekday = WEEKDAYS_EN[d.getDay()] ?? "Sun";
+	let tzName = "";
+	try {
+		tzName = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+	} catch {
+		tzName = "";
+	}
+	const meta = tzName ? `${weekday}, ${tzName}` : weekday;
+	return `Current local time: ${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} (${sign}${offH}:${offM}) [${meta}]`;
+}
+
+function formatVivariClockHms(timestampMs: number): string {
+	const d = new Date(timestampMs);
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mi = String(d.getMinutes()).padStart(2, "0");
+	const ss = String(d.getSeconds()).padStart(2, "0");
+	return `${hh}:${mi}:${ss}`;
+}
+
+export function formatVivariToolStartLog(
+	toolName: string,
+	timestampMs: number = Date.now(),
+	detail?: string,
+): string {
+	const clock = formatVivariClockHms(timestampMs);
+	const suffix = detail && detail.trim().length > 0 ? ` ${detail.trim()}` : "";
+	return `[${clock}] ▶ ${toolName}${suffix}`;
+}
+
+export function formatVivariToolEndLog(
+	toolName: string,
+	timestampMs: number = Date.now(),
+	durationMs = 0,
+	success = true,
+): string {
+	const clock = formatVivariClockHms(timestampMs);
+	const sec = (Math.max(0, durationMs) / 1000).toFixed(1);
+	return `[${clock}] ${success ? "✓" : "✕"} ${toolName} (${sec}s)`;
+}
+
 export function buildVivariCodexTurnInput(
 	userText: string,
 	screenContext?: VivariTurnScreenContext | null,
+	nowMs: number = Date.now(),
 ): string {
+	const timeBlock = `[Current Time]\n${formatVivariCurrentTime(nowMs)}`;
 	const contextBlock = formatVivariScreenContext(screenContext);
-	if (!contextBlock) return userText;
-	return `${contextBlock}\n\n[User Message]\n${userText}`;
+	const header = contextBlock ? `${timeBlock}\n\n${contextBlock}` : timeBlock;
+	return `${header}\n\n[User Message]\n${userText}`;
 }
 
 export interface VivariCodexEngineDeps {
@@ -422,6 +481,7 @@ interface ActiveTurn {
 	startedAt: number;
 	usedCodeExecutor: boolean;
 	gatewayRequestIds: Set<string>;
+	activeToolStarts: Map<string, { toolName: string; startedAt: number }>;
 	workspace: AbortController;
 	pendingWrite?: {
 		toolCallId: string;
@@ -733,6 +793,75 @@ export function createVivariCodexEngine(
 				summary: "Workspace RPC accessed",
 				timestamp: now(),
 			});
+			return;
+		}
+		if (event.method === "guest/toolStart") {
+			const toolCallId =
+				typeof params.toolCallId === "string" && params.toolCallId.trim()
+					? params.toolCallId.trim()
+					: `tool-${now()}`;
+			const toolName =
+				typeof params.toolName === "string" && params.toolName.trim()
+					? params.toolName.trim()
+					: "tool";
+			const args =
+				params.args &&
+				typeof params.args === "object" &&
+				!Array.isArray(params.args)
+					? (params.args as Record<string, unknown>)
+					: {};
+			const detail =
+				typeof params.detail === "string"
+					? params.detail
+					: typeof args.path === "string"
+						? args.path
+						: undefined;
+			const startedAt = now();
+			turn.activeToolStarts.set(toolCallId, { toolName, startedAt });
+			recordVivariSessionEvent({
+				kind: "tool_call",
+				summary: formatVivariToolStartLog(toolName, startedAt, detail),
+				...(detail ? { detail } : {}),
+				timestamp: startedAt,
+			});
+			emitChunk({
+				type: "tool_use",
+				requestId: turn.requestId,
+				toolCallId,
+				toolName,
+				args,
+			});
+			return;
+		}
+		if (event.method === "guest/toolEnd") {
+			const toolCallId =
+				typeof params.toolCallId === "string" && params.toolCallId.trim()
+					? params.toolCallId.trim()
+					: "";
+			const prev = toolCallId ? turn.activeToolStarts.get(toolCallId) : undefined;
+			if (toolCallId) turn.activeToolStarts.delete(toolCallId);
+			const toolName =
+				typeof params.toolName === "string" && params.toolName.trim()
+					? params.toolName.trim()
+					: prev?.toolName ?? "tool";
+			const success = params.success !== false;
+			const finishedAt = now();
+			const durationMs =
+				prev !== undefined ? Math.max(0, finishedAt - prev.startedAt) : 0;
+			recordVivariSessionEvent({
+				kind: "tool_result",
+				summary: formatVivariToolEndLog(toolName, finishedAt, durationMs, success),
+				timestamp: finishedAt,
+			});
+			if (toolCallId) {
+				emitChunk({
+					type: "tool_result",
+					requestId: turn.requestId,
+					toolCallId,
+					success,
+					output: typeof params.output === "string" ? params.output : "",
+				});
+			}
 			return;
 		}
 		if (event.method === "item/agentMessage/delta") {
@@ -1210,6 +1339,7 @@ export function createVivariCodexEngine(
 			startedAt,
 			usedCodeExecutor: false,
 			gatewayRequestIds: new Set(),
+			activeToolStarts: new Map(),
 			workspace: new AbortController(),
 		};
 		active = turn;
@@ -1244,10 +1374,14 @@ export function createVivariCodexEngine(
 				seenTypes.add(entry.type);
 			}
 		}
-		const turnInput = buildVivariCodexTurnInput(text, {
-			activeApp: liveScreenContext?.activeApp ?? null,
-			appContexts: mergedContexts,
-		});
+		const turnInput = buildVivariCodexTurnInput(
+			text,
+			{
+				activeApp: liveScreenContext?.activeApp ?? null,
+				appContexts: mergedContexts,
+			},
+			startedAt,
+		);
 		void runTurn(turn, target, turnInput, model);
 	}
 
