@@ -96,4 +96,15 @@ describe("slide-presenter iframe bridge", () => {
 			),
 		).not.toThrow();
 	});
+
+	it("forwards same-origin web iframe speak messages into the window SPEAK event", () => {
+		stop = startSlidePresenterIframeBridge();
+		const handler = vi.fn();
+		window.addEventListener(SLIDE_PRESENTER_SPEAK_EVENT, handler);
+		const detail = { requestId: "web-1", generation: 1, page: 1, text: "발표 시작" };
+		fireMessage({ type: "naia-slides:speak", detail }, window.location.origin, null);
+		window.removeEventListener(SLIDE_PRESENTER_SPEAK_EVENT, handler);
+		expect(handler).toHaveBeenCalledTimes(1);
+		expect((handler.mock.calls[0][0] as CustomEvent).detail).toEqual(detail);
+	});
 });

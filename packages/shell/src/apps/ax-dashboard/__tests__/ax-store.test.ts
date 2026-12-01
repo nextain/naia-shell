@@ -582,4 +582,31 @@ describe("ax-store", () => {
 		expect(badToolRes.isError).toBe(true);
 		expect(badToolRes.output).toContain("ax_invalid_path");
 	});
+
+	it("normalizes ax/docs/ aliases to work/docs/ without altering other ax/ paths", async () => {
+		const fs = createMemoryWebFs();
+		expect(validateAxRelativePath("ax/docs/summary.md")).toBe("work/docs/summary.md");
+		expect(validateAxRelativePath("/ax/docs/summary.md")).toBe("work/docs/summary.md");
+		expect(validateAxRelativePath("/workspace/ax/docs/summary.md")).toBe("work/docs/summary.md");
+		expect(validateAxRelativePath("ax/docs")).toBe("work/docs");
+		expect(validateAxRelativePath("ax/schedules.json")).toBe("ax/schedules.json");
+
+		const writeRes = await executeAxTool(
+			"skill_ax_doc_write",
+			{ path: "ax/docs/weekly.md", content: "# 주간 보고\n내용" },
+			{ fs },
+		);
+		expect(writeRes.isError).toBeUndefined();
+		expect(JSON.parse(writeRes.output).path).toBe("work/docs/weekly.md");
+		expect(await fs.readText(webAdkOpfsPath("work/docs/weekly.md"))).toBe(
+			"# 주간 보고\n내용",
+		);
+		const readRes = await executeAxTool(
+			"skill_ax_doc_read",
+			{ path: "ax/docs/weekly.md" },
+			{ fs },
+		);
+		expect(readRes.isError).toBeUndefined();
+		expect(readRes.output).toContain("주간 보고");
+	});
 });

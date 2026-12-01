@@ -843,4 +843,47 @@ describe("vivari guest code executor", () => {
 		expect(emitted.some((c) => c.type === "finish" && c.requestId === "req-hang-1")).toBe(true);
 		engine.dispose();
 	});
+
+	it("dispatches naia-web-credit-refresh on cloud turn/completed regardless of TTS", async () => {
+		const app = makeAppServer();
+		const emitted: Record<string, unknown>[] = [];
+		const dispatched: string[] = [];
+		const origWindow = (globalThis as { window?: unknown }).window;
+		(globalThis as { window?: unknown }).window = {
+			dispatchEvent: (ev: { type?: string }) => {
+				if (ev?.type) dispatched.push(ev.type);
+				return true;
+			},
+		};
+		try {
+			const engine = createVivariCodexEngine({
+				origin: "test-double",
+				createAppServer: () => app.server,
+				getSession: () => ({ token: "tok-credit" }),
+				emit: (_event, payload) => void emitted.push(JSON.parse(payload)),
+				now: () => 9000,
+			});
+
+			engine.sendLine(chatLine("req-credit-1", "안녕"));
+			await new Promise((r) => setTimeout(r, 20));
+
+			app.emit({
+				method: "item/agentMessage/delta",
+				params: { threadId: "th1", turnId: "tu1", delta: "반가워요" },
+			});
+			app.emit({
+				method: "turn/completed",
+				params: { threadId: "th1", turn: { id: "tu1", status: "completed" } },
+			});
+
+			expect(dispatched).toContain("naia-web-credit-refresh");
+			engine.dispose();
+		} finally {
+			if (origWindow === undefined) {
+				delete (globalThis as { window?: unknown }).window;
+			} else {
+				(globalThis as { window?: unknown }).window = origWindow;
+			}
+		}
+	});
 });

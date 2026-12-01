@@ -224,4 +224,83 @@ describe("WebWorkspace context menu portal & normal-mode editing", () => {
 		});
 		expect(screen.queryByTestId("web-workspace-revert")).toBeNull();
 	});
+
+	it("shows delete action for non-protected files in normal mode, deletes on confirm, and protects AGENTS.md/adk.json", async () => {
+		const opfsRoot = makeDirNode("");
+		const adkDir = makeDirNode("naia-adk");
+		adkDir.children.set("AGENTS.md", makeFileNode("AGENTS.md", "# Agent\n"));
+		adkDir.children.set("adk.json", makeFileNode("adk.json", "{}\n"));
+		adkDir.children.set("draft.md", makeFileNode("draft.md", "hello\n"));
+		opfsRoot.children.set("naia-adk", adkDir);
+		Object.defineProperty(navigator, "storage", {
+			configurable: true,
+			value: { getDirectory: vi.fn().mockResolvedValue(opfsRoot) },
+		});
+		const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+		render(<WebWorkspace />);
+
+		// Protected root files must NOT expose delete
+		const agentsBtn = await screen.findByRole("button", { name: /AGENTS\.md/ });
+		fireEvent.contextMenu(agentsBtn, { clientX: 100, clientY: 100 });
+		await screen.findByTestId("web-workspace-context-menu");
+		expect(screen.queryByRole("menuitem", { name: "삭제" })).toBeNull();
+
+		const adkBtn = await screen.findByRole("button", { name: /adk\.json/ });
+		fireEvent.contextMenu(adkBtn, { clientX: 100, clientY: 120 });
+		await screen.findByTestId("web-workspace-context-menu");
+		expect(screen.queryByRole("menuitem", { name: "삭제" })).toBeNull();
+
+		// Regular file exposes delete and removes entry from OPFS on confirm
+		const draftBtn = await screen.findByRole("button", { name: /draft\.md/ });
+		fireEvent.contextMenu(draftBtn, { clientX: 100, clientY: 140 });
+		const deleteBtn = await screen.findByRole("menuitem", { name: "삭제" });
+		fireEvent.click(deleteBtn);
+
+		await waitFor(() => {
+			expect(confirmSpy).toHaveBeenCalledTimes(1);
+			expect(adkDir.children.has("draft.md")).toBe(false);
+		});
+		confirmSpy.mockRestore();
+	});
+
+	it("supports HTML5 drag-and-drop file upload onto the explorer area", async () => {
+		const opfsRoot = makeDirNode("");
+		const adkDir = makeDirNode("naia-adk");
+		const workDir = makeDirNode("work");
+		adkDir.children.set("AGENTS.md", makeFileNode("AGENTS.md", "# Agent\n"));
+		adkDir.children.set("work", workDir);
+		opfsRoot.children.set("naia-adk", adkDir);
+		Object.defineProperty(navigator, "storage", {
+			configurable: true,
+			value: { getDirectory: vi.fn().mockResolvedValue(opfsRoot) },
+		});
+		Object.defineProperty(navigator, "locks", {
+			configurable: true,
+			value: {
+				request: (_name: string, fn: () => Promise<unknown>) => fn(),
+			},
+		});
+
+		render(<WebWorkspace />);
+		const tree = await screen.findByTestId("web-workspace-tree");
+		await screen.findByTestId("web-workspace-import-destination");
+
+		const dropped = new File(["hello drag"], "dropped-note.txt", {
+			type: "text/plain",
+		});
+		fireEvent.dragOver(tree, {
+			dataTransfer: { types: ["Files"], dropEffect: "none" },
+		});
+		expect(tree.getAttribute("data-drag-over")).toBe("true");
+
+		fireEvent.drop(tree, {
+			dataTransfer: { types: ["Files"], files: [dropped] },
+		});
+
+		await waitFor(() => {
+			expect(workDir.children.has("dropped-note.txt")).toBe(true);
+		});
+		expect(tree.getAttribute("data-drag-over")).toBe("false");
+	});
 });

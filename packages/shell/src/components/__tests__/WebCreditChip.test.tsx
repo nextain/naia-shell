@@ -287,4 +287,24 @@ describe("WebCreditChip", () => {
 			screen.getByRole("button", { name: /250 Cr/ }),
 		).toBeInTheDocument();
 	});
+
+	it("shows a -Cr deduction indicator when balance drops after requestWebCreditRefresh()", async () => {
+		const { requestWebCreditRefresh } = await import("../../lib/lab-balance");
+		mocks.fetchBalance
+			.mockResolvedValueOnce({ credits: 200 })
+			.mockResolvedValueOnce({ credits: 197.5 });
+
+		render(<WebCreditChip />);
+		expect(await screen.findByRole("button", { name: /200 Cr/ })).toBeInTheDocument();
+
+		requestWebCreditRefresh();
+		await waitFor(
+			() => {
+				expect(screen.getByRole("button", { name: /197\.5 Cr/ })).toBeInTheDocument();
+			},
+			{ timeout: 1500 },
+		);
+		const delta = screen.getByTestId("web-credit-delta");
+		expect(delta).toHaveTextContent("-2.5 Cr");
+	});
 });

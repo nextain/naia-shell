@@ -983,4 +983,18 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		expect(refilled.replacements).toBe(1);
 		expect(extractAxHwpDocument(refilled.bytes).tables[0][1][2]).toBe("180,000원");
 	});
+
+	it("emits Hangul 2018-2022 compatible version.xml (OWPML 1.4 / major 5.0.5 / appVersion 11)", () => {
+		const generated = createHwpxFromMarkdown("# 버전 호환 테스트\n\n본문입니다.");
+		const entries = unzipSync(generated.bytes);
+		const versionXml = strFromU8(entries["version.xml"]);
+		expect(versionXml).toContain('major="5"');
+		expect(versionXml).toContain('minor="0"');
+		expect(versionXml).toContain('micro="5"');
+		expect(versionXml).toContain('buildNumber="0"');
+		expect(versionXml).toContain('os="1"');
+		expect(versionXml).toContain('xmlVersion="1.4"');
+		expect(versionXml).toContain('application="Hancom Office Hangul"');
+		expect(versionXml).toContain('appVersion="11, 0, 0, 2129"');
+	});
 });

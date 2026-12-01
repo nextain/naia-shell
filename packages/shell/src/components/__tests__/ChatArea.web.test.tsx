@@ -3688,6 +3688,44 @@ describe("ChatArea", () => {
 		localStorage.removeItem("naia-config");
 	});
 
+	it("speaks slide presenter narration when Start Presentation is clicked even if chat ttsEnabled is false", async () => {
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				apiKey: "test-key",
+				provider: "nextain",
+				model: "gemini-2.5-flash",
+				ttsEnabled: false,
+				ttsProvider: "nextain",
+			}),
+		);
+		const results: Array<{ status?: string; error?: string }> = [];
+		const onResult = (ev: Event) => {
+			results.push((ev as CustomEvent<{ status?: string; error?: string }>).detail);
+		};
+		window.addEventListener(SLIDE_PRESENTER_SPEECH_RESULT_EVENT, onResult);
+		try {
+			render(<ChatArea />);
+			window.dispatchEvent(
+				new CustomEvent(SLIDE_PRESENTER_SPEAK_EVENT, {
+					detail: {
+						requestId: "slide-direct-start-1",
+						generation: 99,
+						page: 1,
+						text: "안녕하세요, 발표를 시작합니다.",
+					},
+				}),
+			);
+			await waitFor(() =>
+				expect(ttsSyncMocks.synthesizeTts).toHaveBeenCalledTimes(1),
+			);
+			expect(results.some((r) => r.error === "tts_disabled")).toBe(false);
+		} finally {
+			window.removeEventListener(SLIDE_PRESENTER_SPEECH_RESULT_EVENT, onResult);
+			localStorage.removeItem("naia-config");
+		}
+	});
+
 	it("2a waits for every slide sentence when the next synthesis arrives after queue end", async () => {
 		const secondSynthesis = deferred<{ audioBase64: string }>();
 		ttsSyncMocks.synthesizeTts.mockImplementation((input: { text: string }) =>
