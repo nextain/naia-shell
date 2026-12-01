@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNaiaPersistedSettings } from "../../adk-store";
+import { Logger } from "../../logger";
 import { setWebAssetsModeForTests } from "../web-assets";
 import {
 	WEB_REMOTE_KEY_STORAGE_KEY,
@@ -14,6 +15,8 @@ import {
 	hasWebResetPendingOnboarding,
 	resetWebAppData,
 } from "../web-reset";
+import { WebHttpAppStoreAdapter } from "../../app-store-adapter";
+import { createOpfsWebFs, type WebFsDirectoryHandle } from "../web-fs";
 
 describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 	beforeEach(() => {
@@ -228,5 +231,184 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 		expect(localStorage.getItem("naia-config")).toBeNull();
 		expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe("naia-web-token");
 		expect(hasWebResetPendingOnboarding()).toBe(true);
+	});
+
+	it("leaves 0 installed web apps after reset (no Stage-1 default auto-reinstall) and allows explicit reinstall afterward", async () => {
+		const fs = createMemoryWebFs();
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				onboardingComplete: true,
+				installedWebApps: ["land.naia.slides", "land.naia.charcard"],
+			}),
+		);
+
+		await resetWebAppData({ fs, skipReload: true });
+
+		// Simulate post-reload Stage-1 WebHttpAppStoreAdapter boot
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			getShellOrigin: () => "https://dev.naia.land",
+			getShellBasePath: () => "/app/",
+			getAuthKey: () => "",
+			fetchImpl: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })),
+		});
+
+		const installedAfterReset = await adapter.listInstalledManifests();
+		expect(installedAfterReset).toEqual([]);
+
+		// Next read_naia_config also records onboardingComplete: false and installedWebApps: []
+		const rawCfg = (await handleWebWorkspaceCommand(
+			"read_naia_config",
+			{ adkPath: "opfs://naia-adk" },
+			fs,
+		)) as string;
+		const parsedCfg = JSON.parse(rawCfg) as Record<string, unknown>;
+		expect(parsedCfg.onboardingComplete).toBe(false);
+		expect(parsedCfg.installedWebApps).toEqual([]);
+
+		// Explicit reinstall after reset works normally
+		await adapter.installApp("land.naia.charcard");
+		const afterReinstall = await adapter.listInstalledManifests();
+		expect(afterReinstall.map((m) => m.id)).toEqual(["land.naia.charcard"]);
+	});
+
+	it("falls back to recursive child removal when OPFS removeEntry(naia-adk, recursive) throws a transient lock error", async () => {
+		const nestedFiles = new Set(["notes.md", "secret.txt"]);
+		let dirRemoveAttempts = 0;
+		const adkDir: WebFsDirectoryHandle = {
+			async getDirectoryHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async getFileHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async removeEntry(name: string) {
+				nestedFiles.delete(name);
+			},
+			async *keys() {
+				for (const name of Array.from(nestedFiles)) yield name;
+			},
+		};
+		let adkExists = true;
+		const rootDir: WebFsDirectoryHandle = {
+			async getDirectoryHandle(name: string) {
+				if (name === "naia-adk" && adkExists) return adkDir;
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async getFileHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async removeEntry(name: string) {
+				if (name === "naia-adk") {
+					dirRemoveAttempts += 1;
+					if (dirRemoveAttempts === 1) {
+						throw Object.assign(new Error("locked"), {
+							name: "NoModificationAllowedError",
+						});
+					}
+					if (nestedFiles.size === 0) {
+						adkExists = false;
+					}
+				}
+			},
+			async *keys() {
+				if (adkExists) yield "naia-adk";
+			},
+		};
+
+		const opfsFs = createOpfsWebFs(async () => rootDir);
+		await resetWebAppData({ fs: opfsFs, skipReload: true });
+
+		expect(nestedFiles.size).toBe(0);
+		expect(adkExists).toBe(false);
+	});
+
+	it("logs a warning when an OPFS entry remains persistently locked during clearRoot while still deleting other entries", async () => {
+		const warnSpy = vi.spyOn(Logger, "warn").mockImplementation(() => {});
+		const entries = new Set(["locked.txt", "deletable.txt"]);
+		const rootDir: WebFsDirectoryHandle = {
+			async getDirectoryHandle() {
+				throw Object.assign(new Error("not a directory"), {
+					name: "TypeMismatchError",
+				});
+			},
+			async getFileHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async removeEntry(name: string) {
+				if (name === "locked.txt") {
+					throw Object.assign(new Error("still locked"), {
+						name: "NoModificationAllowedError",
+					});
+				}
+				entries.delete(name);
+			},
+			async *keys() {
+				for (const name of Array.from(entries)) yield name;
+			},
+		};
+
+		const opfsFs = createOpfsWebFs(async () => rootDir);
+		await opfsFs.clearRoot?.();
+
+		expect(entries.has("deletable.txt")).toBe(false);
+		expect(entries.has("locked.txt")).toBe(true);
+		expect(warnSpy).toHaveBeenCalledWith(
+			"WebFs",
+			expect.stringContaining("locked.txt"),
+			expect.objectContaining({ entry: "locked.txt" }),
+		);
+	});
+
+	it("deletes app/SW caches (naia, vivari, workbox, ax-) during reset while preserving unrelated caches", async () => {
+		const fs = createMemoryWebFs();
+		const deletedCaches: string[] = [];
+		const fakeCaches = {
+			keys: vi.fn(async () => [
+				"naia-runtime-v1",
+				"vivari-assets-v1",
+				"workbox-precache-v2",
+				"ax-api-cache",
+				"unrelated-third-party-cache",
+			]),
+			delete: vi.fn(async (name: string) => {
+				deletedCaches.push(name);
+				return true;
+			}),
+		};
+		vi.stubGlobal("caches", fakeCaches);
+
+		await resetWebAppData({ fs, skipReload: true });
+
+		expect(deletedCaches).toContain("naia-runtime-v1");
+		expect(deletedCaches).toContain("vivari-assets-v1");
+		expect(deletedCaches).toContain("workbox-precache-v2");
+		expect(deletedCaches).toContain("ax-api-cache");
+		expect(deletedCaches).not.toContain("unrelated-third-party-cache");
+	});
+
+	it("preserves onboardingComplete: false when concurrent read_naia_config calls race on post-reset boot", async () => {
+		const fs = createMemoryWebFs();
+		await resetWebAppData({ fs, skipReload: true });
+
+		// Simulate React StrictMode / parallel boot hooks calling read_naia_config concurrently
+		const [raw1, raw2] = (await Promise.all([
+			handleWebWorkspaceCommand("read_naia_config", { adkPath: "opfs://naia-adk" }, fs),
+			handleWebWorkspaceCommand("read_naia_config", { adkPath: "opfs://naia-adk" }, fs),
+		])) as [string, string];
+
+		const cfg1 = JSON.parse(raw1) as Record<string, unknown>;
+		const cfg2 = JSON.parse(raw2) as Record<string, unknown>;
+		expect(cfg1.onboardingComplete).toBe(false);
+		expect(cfg2.onboardingComplete).toBe(false);
+		expect(cfg2.installedWebApps).toEqual([]);
+
+		// Persisted file in OPFS must also have onboardingComplete: false (not overwritten by racing call)
+		const persisted = JSON.parse(
+			(await fs.readText("naia-adk/naia-settings/config.json")) ?? "{}",
+		) as Record<string, unknown>;
+		expect(persisted.onboardingComplete).toBe(false);
+		expect(persisted.installedWebApps).toEqual([]);
 	});
 });

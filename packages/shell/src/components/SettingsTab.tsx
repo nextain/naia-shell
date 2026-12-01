@@ -49,6 +49,7 @@ import { effectiveAvatarProviderFromConfig } from "../lib/avatar/nva-gate";
 import { setBroadcastBridgeSnapshot } from "../lib/broadcast-audio-bridge";
 import { detectGpuVramGb } from "../lib/capabilities/gpu";
 import {
+	getMediaFormatBadge,
 	isRetiredWebBackground,
 	isWebMode,
 	WEB_BACKGROUND_ASSETS,
@@ -5440,23 +5441,23 @@ export function SettingsTab() {
 									const filename = path.split(/[/\\]/).pop() ?? path;
 									const isUserFile =
 										isWebMode() && path.startsWith(`${WEB_ADK_PATH}/`);
-									const webLabel = isWebMode()
-										? filename === "naia-autumn-office.webp"
-											? t("settings.bgAutumnOffice")
-											: filename === "naia-autumn-office-live.mp4"
-												? t("settings.bgAutumnOfficeLive")
-												: !isUserFile
-													? WEB_BACKGROUND_ASSETS.find(
-															(asset) =>
-																asset.url === path ||
-																asset.filename === filename,
-														)?.label
-													: undefined
-										: undefined;
+									const webLabel =
+										isWebMode() && !isUserFile
+											? WEB_BACKGROUND_ASSETS.find(
+													(asset) =>
+														asset.url === path ||
+														asset.filename === filename,
+												)?.label
+											: undefined;
+									const formatBadge = getMediaFormatBadge(filename);
+									const baseLabel = webLabel ?? filename.replace(/\.[^.]+$/, "");
+									const taggedLabel = formatBadge
+										? `${baseLabel} [${formatBadge}]`
+										: baseLabel;
 									// 사용자 파일과 내장 파일이 같은 이름이면 출처를 구분한다.
 									const label = isUserFile
-										? `${webLabel ?? filename.replace(/\.[^.]+$/, "")} (${t("settings.webAssetUserFile")})`
-										: (webLabel ?? filename.replace(/\.[^.]+$/, ""));
+										? `${taggedLabel} (${t("settings.webAssetUserFile")})`
+										: taggedLabel;
 									return (
 										<option key={path} value={path}>
 											{label}
@@ -5658,10 +5659,10 @@ export function SettingsTab() {
 								}
 							}}
 						>
-							<option value="vrm">{t("settings.avatarProviderVrm")}</option>
 							<option value="naia-video-avatar">
 								{t("settings.avatarProviderVideo")}
 							</option>
+							<option value="vrm">{t("settings.avatarProviderVrm")}</option>
 						</select>
 						{isWebMode() && effectiveAvatarProvider === "vrm" ? (
 							<a

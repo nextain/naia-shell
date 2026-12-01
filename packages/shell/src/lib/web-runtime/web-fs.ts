@@ -1,3 +1,5 @@
+import { Logger } from "../logger";
+
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
 	/** 바이너리 안전 읽기. 없으면 null. */
@@ -364,32 +366,65 @@ export function createOpfsWebFs(
 				if (isNotFoundError(e)) return;
 				throw e;
 			}
-			const names: string[] = [];
-			if (typeof root.keys === "function") {
-				for await (const name of root.keys()) {
-					names.push(name);
-				}
-			} else if (typeof root.entries === "function") {
-				for await (const [name] of root.entries()) {
-					names.push(name);
-				}
-			} else {
-				const asyncIter = root[Symbol.asyncIterator];
-				if (typeof asyncIter === "function") {
-					for await (const [name] of asyncIter.call(root)) {
+			const listDirNames = async (dir: WebFsDirectoryHandle): Promise<string[]> => {
+				const names: string[] = [];
+				if (typeof dir.keys === "function") {
+					for await (const name of dir.keys()) {
 						names.push(name);
 					}
-				}
-			}
-			for (const name of names) {
-				try {
-					await root.removeEntry(name, { recursive: true });
-				} catch (e) {
-					if (!isNotFoundError(e)) {
-						// Best-effort per entry so one locked file does not block clearing others
+				} else if (typeof dir.entries === "function") {
+					for await (const [name] of dir.entries()) {
+						names.push(name);
+					}
+				} else {
+					const asyncIter = dir[Symbol.asyncIterator];
+					if (typeof asyncIter === "function") {
+						for await (const [name] of asyncIter.call(dir)) {
+							names.push(name);
+						}
 					}
 				}
-			}
+				return names;
+			};
+			const clearDirectoryRecursive = async (
+				dir: WebFsDirectoryHandle,
+				prefix = "",
+			): Promise<void> => {
+				const names = await listDirNames(dir);
+				for (const name of names) {
+					const entryPath = prefix ? `${prefix}/${name}` : name;
+					try {
+						await dir.removeEntry(name, { recursive: true });
+					} catch (e) {
+						if (isNotFoundError(e)) continue;
+						// If recursive removal fails (e.g. transient lock on a nested file),
+						// descend and remove children individually, then retry removing the directory.
+						try {
+							const childDir = await dir.getDirectoryHandle(name, {
+								create: false,
+							});
+							await clearDirectoryRecursive(childDir, entryPath);
+							await dir.removeEntry(name, { recursive: true });
+						} catch (innerError) {
+							// Best-effort per entry so one locked file does not block clearing others,
+							// but log the residual entry rather than swallowing silently.
+							Logger.warn(
+								"WebFs",
+								`Failed to remove OPFS entry "${entryPath}" during clearRoot`,
+								{
+									entry: name,
+									path: entryPath,
+									error:
+										innerError instanceof Error
+											? innerError.message
+											: String(innerError),
+								},
+							);
+						}
+					}
+				}
+			};
+			await clearDirectoryRecursive(root);
 		},
 	};
 }

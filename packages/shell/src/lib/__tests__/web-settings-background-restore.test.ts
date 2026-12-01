@@ -73,11 +73,11 @@ describe("web background assets (settings import follow-up)", () => {
 		setWebAssetsModeForTests(true);
 		const root = new MemDir("");
 		vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
-		await seedBackground(root, "naia-dawn-city-uhd.webp", "user-bytes");
+		await seedBackground(root, "naia-sunrise-river.webp", "user-bytes");
 		const paths = await listNaiaAssets("background");
-		expect(paths).toContain("/backgrounds/naia-dawn-city-uhd.webp");
+		expect(paths).toContain("/backgrounds/naia-sunrise-river.webp");
 		expect(paths).toContain(
-			`${WEB_SETTINGS_BACKGROUND_DIR}/naia-dawn-city-uhd.webp`,
+			`${WEB_SETTINGS_BACKGROUND_DIR}/naia-sunrise-river.webp`,
 		);
 	});
 

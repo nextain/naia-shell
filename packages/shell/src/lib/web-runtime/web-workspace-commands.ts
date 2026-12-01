@@ -14,7 +14,12 @@ import {
 	isWebLoginGateDisabled,
 } from "./web-auth";
 import { type WebFs, getWebFs } from "./web-fs";
-import { consumeWebResetPendingOnboarding } from "./web-reset";
+import {
+	clearWebResetPendingOnboarding,
+	hasWebResetPendingOnboarding,
+} from "./web-reset";
+
+const inFlightConfigReads = new WeakMap<WebFs, Map<string, Promise<string>>>();
 
 export const INITIAL_WEB_WORKSPACE_CONFIG = {
 	provider: "nextain",
@@ -194,39 +199,82 @@ export async function handleWebWorkspaceCommand(
 	}
 
 	if (cmd === "read_naia_config") {
-		const existing = await fs.readText(configPath);
-		if (existing !== null) {
-			const migrated = migrateRetiredBackgroundJsonText(existing);
-			if (migrated.changed) {
-				try {
-					await fs.writeBytes(configPath, migrated.text);
-				} catch {
-					// 쓰기 실패 시에도 마이그레이션된 텍스트를 반환한다.
+		let fsInFlight = inFlightConfigReads.get(fs);
+		if (!fsInFlight) {
+			fsInFlight = new Map<string, Promise<string>>();
+			inFlightConfigReads.set(fs, fsInFlight);
+		}
+		const pending = fsInFlight.get(configPath);
+		if (pending) {
+			return pending;
+		}
+		const readPromise = (async (): Promise<string> => {
+			const existing = await fs.readText(configPath);
+			if (existing !== null) {
+				if (!isKioskDemo() && hasWebResetPendingOnboarding()) {
+					try {
+						const parsed: unknown = JSON.parse(existing);
+						if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+							const patched = JSON.stringify(
+								{
+									...(parsed as Record<string, unknown>),
+									onboardingComplete: false,
+									installedWebApps: [],
+								},
+								null,
+								2,
+							);
+							await fs.writeBytes(configPath, patched);
+							clearWebResetPendingOnboarding();
+							return patched;
+						}
+					} catch {
+						// fall through to normal migration path
+					}
 				}
+				const migrated = migrateRetiredBackgroundJsonText(existing);
+				if (migrated.changed) {
+					try {
+						await fs.writeBytes(configPath, migrated.text);
+					} catch {
+						// 쓰기 실패 시에도 마이그레이션된 텍스트를 반환한다.
+					}
+				}
+				return migrated.text;
 			}
-			return migrated.text;
-		}
-		const forceOnboardingAfterReset =
-			!isKioskDemo() && consumeWebResetPendingOnboarding();
-		const initialText = JSON.stringify(
-			{
-				...INITIAL_WEB_WORKSPACE_CONFIG,
-				...(!isKioskDemo() ? fallbackNaiaMainModel() : {}),
-				...(forceOnboardingAfterReset ? { onboardingComplete: false } : {}),
-				NAIA_LOCALE: getLocale(),
-			},
-			null,
-			2,
-		);
+			const forceOnboardingAfterReset =
+				!isKioskDemo() && hasWebResetPendingOnboarding();
+			const initialText = JSON.stringify(
+				{
+					...INITIAL_WEB_WORKSPACE_CONFIG,
+					...(!isKioskDemo() ? fallbackNaiaMainModel() : {}),
+					...(forceOnboardingAfterReset
+						? { onboardingComplete: false, installedWebApps: [] }
+						: {}),
+					NAIA_LOCALE: getLocale(),
+				},
+				null,
+				2,
+			);
+			try {
+				await fs.writeBytes(configPath, initialText);
+			} catch (e) {
+				Logger.warn("WebWorkspace", "failed to write initial config", {
+					error: String(e),
+				});
+				throw e;
+			}
+			if (forceOnboardingAfterReset) {
+				clearWebResetPendingOnboarding();
+			}
+			return initialText;
+		})();
+		fsInFlight.set(configPath, readPromise);
 		try {
-			await fs.writeBytes(configPath, initialText);
-		} catch (e) {
-			Logger.warn("WebWorkspace", "failed to write initial config", {
-				error: String(e),
-			});
-			throw e;
+			return await readPromise;
+		} finally {
+			fsInFlight.delete(configPath);
 		}
-		return initialText;
 	}
 
 	if (cmd === "read_naia_ui_config") {

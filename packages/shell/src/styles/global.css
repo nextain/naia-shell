@@ -13038,6 +13038,7 @@ body.resizing-col * {
 	position: absolute;
 	top: 5px;
 	right: 5px;
+	z-index: 1;
 	padding: 2px 5px;
 	border-radius: 999px;
 	background: rgba(7, 12, 24, 0.88);
@@ -13064,6 +13065,7 @@ body.resizing-col * {
 }
 
 .onboarding-step__bg-card {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	align-items: center;

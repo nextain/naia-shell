@@ -28,6 +28,10 @@ import {
 	isValidWebAuthKey,
 	recoverWebAuthOn401,
 } from "./web-runtime/web-auth";
+import {
+	clearWebResetClearedApps,
+	hasWebResetClearedApps,
+} from "./web-runtime/web-reset";
 
 export {
 	STAGE1_EXCLUDED_WEB_APP_IDS,
@@ -678,6 +682,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 			installedWebApps: next,
 			...(cleanedDeleted !== undefined ? { deletedApps: cleanedDeleted } : {}),
 		});
+		clearWebResetClearedApps();
 	}
 
 	async uninstallApp(appId: string): Promise<void> {
@@ -704,6 +709,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		cfg: Pick<AppConfig, "installedWebApps" | "deletedApps"> | null,
 	): string[] | undefined {
 		if (Array.isArray(cfg?.installedWebApps)) return cfg.installedWebApps;
+		if (hasWebResetClearedApps()) return [];
 		if (!this.stage1HostedCatalog) return undefined;
 
 		// An unset list pins the default apps that the user has not removed.
