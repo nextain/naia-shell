@@ -26,6 +26,7 @@ import { loadConfig } from "../config";
 import { getWebAuthKey, recoverWebAuthOn401 } from "./web-auth";
 import {
 	createWebChatEngineRouter,
+	getLocalBridgeAgent,
 	getVivariCodexBridge,
 	getWebChatEngine,
 } from "./web-engine-select";
@@ -825,6 +826,7 @@ export function getAgentBridge(): AgentBridge {
 				sendLine: (line) => getStartableAgentBridge().sendLine(line),
 			},
 			getVivari: getVivariCodexBridge,
+			getLocalBridge: getLocalBridgeAgent,
 			getEngine: getWebChatEngine,
 			emit: emitWebEvent,
 		});

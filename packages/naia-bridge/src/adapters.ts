@@ -1,0 +1,580 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import {
+	type DnsLookupFn,
+	validateModelName,
+	validateOpenAiEndpoint,
+	validateSshTarget,
+	validateWorkspaceCwd,
+} from "./security.js";
+
+export type AdapterId = "agy" | "claude" | "codex" | "local-openai" | "ssh";
+
+export interface LocalOpenAiCandidate {
+	name: string;
+	endpoint: string;
+	available: boolean;
+}
+
+export interface AdapterDescriptor {
+	id: AdapterId;
+	kind: "cli" | "openai" | "ssh";
+	available: boolean;
+	candidates?: LocalOpenAiCandidate[];
+}
+
+export interface ChatMessage {
+	role: string;
+	content: string;
+}
+
+export interface ChatTurnRequest {
+	requestId: string;
+	adapter: AdapterId;
+	prompt?: string;
+	messages?: ChatMessage[];
+	model?: string;
+	target?: string;
+	endpoint?: string;
+	cwd?: string;
+}
+
+export interface TurnCallbacks {
+	onDelta: (text: string) => void;
+	onDone: () => void;
+	onError: (code: string, message: string) => void;
+}
+
+export interface ExecutionManagerOptions {
+	workspaceAllow?: string[];
+	sshAllow?: string[];
+	allowLanOpenAi?: boolean;
+	maxOutputBytes?: number;
+	maxConcurrency?: number;
+	turnTimeoutMs?: number;
+	killGraceMs?: number;
+	dnsLookup?: DnsLookupFn;
+	fetchImpl?: typeof fetch;
+	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	sshBin?: string;
+}
+
+const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10MB [M7]
+const DEFAULT_MAX_CONCURRENCY = 4; // [M7]
+const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes [M7]
+const DEFAULT_KILL_GRACE_MS = 3_000; // 3 seconds [M7]
+
+const LOCAL_OPENAI_CANDIDATES: Array<{ name: string; endpoint: string }> = [
+	{ name: "Ollama", endpoint: "http://127.0.0.1:11434" },
+	{ name: "vLLM", endpoint: "http://127.0.0.1:8000" },
+	{ name: "LM Studio", endpoint: "http://127.0.0.1:1234" },
+];
+
+export async function findExecutableInPath(cmd: string): Promise<string | null> {
+	const pathEnv = process.env.PATH ?? "";
+	const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+	for (const dir of dirs) {
+		const candidate = path.join(dir, cmd);
+		try {
+			await fs.access(candidate, fs.constants.X_OK);
+			return candidate;
+		} catch {
+			// continue searching
+		}
+	}
+	return null;
+}
+
+export async function detectAdapters(options?: {
+	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	sshAllow?: string[];
+	probeEndpoint?: (endpoint: string) => Promise<boolean>;
+}): Promise<AdapterDescriptor[]> {
+	const resolveCli = async (id: "agy" | "claude" | "codex"): Promise<boolean> => {
+		if (options?.resolveCliBin) {
+			return options.resolveCliBin(id) !== null;
+		}
+		return (await findExecutableInPath(id)) !== null;
+	};
+
+	const [hasAgy, hasClaude, hasCodex, hasSsh] = await Promise.all([
+		resolveCli("agy"),
+		resolveCli("claude"),
+		resolveCli("codex"),
+		findExecutableInPath("ssh").then((p) => p !== null),
+	]);
+
+	const candidates: LocalOpenAiCandidate[] = await Promise.all(
+		LOCAL_OPENAI_CANDIDATES.map(async (c) => ({
+			name: c.name,
+			endpoint: c.endpoint,
+			available: options?.probeEndpoint ? await options.probeEndpoint(c.endpoint) : false,
+		})),
+	);
+
+	return [
+		{ id: "agy", kind: "cli", available: hasAgy },
+		{ id: "claude", kind: "cli", available: hasClaude },
+		{ id: "codex", kind: "cli", available: hasCodex },
+		{ id: "local-openai", kind: "openai", available: true, candidates },
+		{
+			id: "ssh",
+			kind: "ssh",
+			available: hasSsh && (options?.sshAllow?.length ?? 0) > 0,
+		},
+	];
+}
+
+function buildPromptText(req: ChatTurnRequest): string {
+	if (typeof req.prompt === "string" && req.prompt.length > 0) {
+		return req.prompt;
+	}
+	if (Array.isArray(req.messages) && req.messages.length > 0) {
+		return req.messages
+			.map((m) => (m.role === "user" ? m.content : `[${m.role}] ${m.content}`))
+			.join("\n");
+	}
+	return "";
+}
+
+function killProcessGroup(child: ChildProcess, graceMs: number): void {
+	const pid = child.pid;
+	if (!pid) return;
+
+	if (process.platform === "win32") {
+		try {
+			spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+				shell: false,
+				stdio: "ignore",
+			});
+		} catch {
+			// ignore
+		}
+		return;
+	}
+
+	try {
+		process.kill(-pid, "SIGTERM");
+	} catch {
+		try {
+			child.kill("SIGTERM");
+		} catch {
+			// already exited
+		}
+	}
+
+	const escalate = setTimeout(() => {
+		if (child.exitCode !== null || child.signalCode !== null) return;
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// already exited
+			}
+		}
+	}, graceMs);
+	escalate.unref();
+}
+
+export class ExecutionManager {
+	private readonly workspaceAllow: string[];
+	private readonly sshAllow: string[];
+	private readonly allowLanOpenAi: boolean;
+	private readonly maxOutputBytes: number;
+	private readonly maxConcurrency: number;
+	private readonly turnTimeoutMs: number;
+	private readonly killGraceMs: number;
+	private readonly dnsLookup?: DnsLookupFn;
+	private readonly fetchImpl: typeof fetch;
+	private readonly resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	private readonly sshBin: string;
+
+	private readonly activeControllers = new Map<string, AbortController>();
+
+	constructor(options: ExecutionManagerOptions = {}) {
+		this.workspaceAllow = options.workspaceAllow ?? [];
+		this.sshAllow = options.sshAllow ?? [];
+		this.allowLanOpenAi = options.allowLanOpenAi ?? false;
+		this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+		this.maxConcurrency = options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
+		this.turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+		this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+		this.dnsLookup = options.dnsLookup;
+		this.fetchImpl = options.fetchImpl ?? fetch;
+		this.resolveCliBin = options.resolveCliBin;
+		this.sshBin = options.sshBin ?? "ssh";
+	}
+
+	activeCount(): number {
+		return this.activeControllers.size;
+	}
+
+	abort(requestId: string): boolean {
+		const controller = this.activeControllers.get(requestId);
+		if (!controller) return false;
+		if (!controller.signal.aborted) {
+			controller.abort("client_abort");
+		}
+		return true;
+	}
+
+	abortAll(): void {
+		for (const controller of this.activeControllers.values()) {
+			if (!controller.signal.aborted) {
+				controller.abort("server_shutdown");
+			}
+		}
+	}
+
+	async runChatTurn(
+		req: ChatTurnRequest,
+		callbacks: TurnCallbacks,
+		externalSignal?: AbortSignal,
+	): Promise<void> {
+		if (this.activeControllers.size >= this.maxConcurrency) {
+			callbacks.onError(
+				"concurrency_limit_exceeded",
+				`Maximum concurrent executions (${this.maxConcurrency}) reached`,
+			);
+			return;
+		}
+
+		if (req.model !== undefined && !validateModelName(req.model)) {
+			callbacks.onError("invalid_model", "Invalid model name");
+			return;
+		}
+
+		let resolvedCwd: string | undefined;
+		if (req.cwd !== undefined) {
+			const validated = validateWorkspaceCwd(req.cwd, this.workspaceAllow);
+			if (!validated) {
+				callbacks.onError("invalid_cwd", "Workspace path is not in --workspace-allow");
+				return;
+			}
+			resolvedCwd = validated;
+		}
+
+		const controller = new AbortController();
+		this.activeControllers.set(req.requestId, controller);
+
+		const onExternalAbort = () => {
+			if (!controller.signal.aborted) {
+				controller.abort("connection_closed");
+			}
+		};
+		if (externalSignal) {
+			if (externalSignal.aborted) {
+				onExternalAbort();
+			} else {
+				externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+			}
+		}
+
+		const timeout = setTimeout(() => {
+			if (!controller.signal.aborted) {
+				controller.abort("turn_timeout");
+			}
+		}, this.turnTimeoutMs);
+		timeout.unref();
+
+		try {
+			if (req.adapter === "local-openai") {
+				await this.runLocalOpenAi(req, callbacks, controller.signal);
+			} else if (req.adapter === "ssh") {
+				await this.runSsh(req, callbacks, controller.signal);
+			} else {
+				await this.runCli(req, resolvedCwd, callbacks, controller.signal);
+			}
+		} finally {
+			clearTimeout(timeout);
+			if (externalSignal) {
+				externalSignal.removeEventListener("abort", onExternalAbort);
+			}
+			this.activeControllers.delete(req.requestId);
+		}
+	}
+
+	private async runCli(
+		req: ChatTurnRequest,
+		cwd: string | undefined,
+		callbacks: TurnCallbacks,
+		signal: AbortSignal,
+	): Promise<void> {
+		const adapter = req.adapter as "agy" | "claude" | "codex";
+		const resolvedBin = this.resolveCliBin
+			? this.resolveCliBin(adapter)
+			: await findExecutableInPath(adapter);
+		if (!resolvedBin) {
+			callbacks.onError("adapter_unavailable", `CLI binary '${adapter}' not found`);
+			return;
+		}
+
+		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
+		const argv: string[] = [];
+		if (req.model) {
+			argv.push("--model", req.model);
+		}
+
+		const promptText = buildPromptText(req);
+		await this.spawnAndStream(resolvedBin, argv, promptText, cwd, callbacks, signal);
+	}
+
+	private async runSsh(
+		req: ChatTurnRequest,
+		callbacks: TurnCallbacks,
+		signal: AbortSignal,
+	): Promise<void> {
+		if (!req.target || !validateSshTarget(req.target, this.sshAllow)) {
+			callbacks.onError("invalid_ssh_target", "SSH target is not allowed");
+			return;
+		}
+
+		// [H4] Hardened SSH flags; prompt delivered via stdin to prevent remote shell expansion
+		const argv = [
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"ConnectTimeout=10",
+			"-o",
+			"StrictHostKeyChecking=yes",
+			"-o",
+			"IdentitiesOnly=yes",
+			"-o",
+			"ClearAllForwardings=yes",
+			"-o",
+			"PermitLocalCommand=no",
+			"-T",
+			"--",
+			req.target,
+			"cat",
+		];
+
+		const promptText = buildPromptText(req);
+		await this.spawnAndStream(this.sshBin, argv, promptText, undefined, callbacks, signal);
+	}
+
+	private spawnAndStream(
+		bin: string,
+		argv: string[],
+		stdinPayload: string,
+		cwd: string | undefined,
+		callbacks: TurnCallbacks,
+		signal: AbortSignal,
+	): Promise<void> {
+		return new Promise<void>((resolve) => {
+			if (signal.aborted) {
+				callbacks.onError("aborted", "Turn aborted before start");
+				resolve();
+				return;
+			}
+
+			let finished = false;
+			let totalBytes = 0;
+			let exceededLimit = false;
+			let stderrTail = "";
+
+			const finishOnce = (fn: () => void) => {
+				if (finished) return;
+				finished = true;
+				fn();
+				resolve();
+			};
+
+			const child = spawn(bin, argv, {
+				shell: false,
+				detached: process.platform !== "win32",
+				cwd,
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+
+			const onAbort = () => {
+				killProcessGroup(child, this.killGraceMs);
+			};
+			signal.addEventListener("abort", onAbort, { once: true });
+
+			child.stdout?.on("data", (chunk: Buffer) => {
+				if (finished) return;
+				totalBytes += chunk.length;
+				if (totalBytes > this.maxOutputBytes) {
+					exceededLimit = true;
+					killProcessGroup(child, this.killGraceMs);
+					finishOnce(() =>
+						callbacks.onError(
+							"output_limit_exceeded",
+							`Turn output exceeded ${this.maxOutputBytes} byte limit`,
+						),
+					);
+					return;
+				}
+				callbacks.onDelta(chunk.toString("utf8"));
+			});
+
+			child.stderr?.on("data", (chunk: Buffer) => {
+				const text = chunk.toString("utf8");
+				stderrTail = (stderrTail + text).slice(-2048);
+			});
+
+			child.on("error", (err) => {
+				signal.removeEventListener("abort", onAbort);
+				finishOnce(() =>
+					callbacks.onError("spawn_failed", `Failed to start process: ${err.message}`),
+				);
+			});
+
+			child.on("close", (code) => {
+				signal.removeEventListener("abort", onAbort);
+				if (exceededLimit) {
+					finishOnce(() => {});
+					return;
+				}
+				if (signal.aborted) {
+					const reason = String(signal.reason ?? "aborted");
+					finishOnce(() =>
+						callbacks.onError(
+							reason === "turn_timeout" ? "turn_timeout" : "aborted",
+							reason === "turn_timeout" ? "Turn timed out" : "Turn aborted",
+						),
+					);
+					return;
+				}
+				if (code === 0) {
+					finishOnce(() => callbacks.onDone());
+				} else {
+					finishOnce(() =>
+						callbacks.onError(
+							"process_exited_nonzero",
+							stderrTail.trim() || `Process exited with code ${String(code)}`,
+						),
+					);
+				}
+			});
+
+			try {
+				child.stdin?.end(stdinPayload, "utf8");
+			} catch {
+				// ignore EPIPE if child exited early
+			}
+		});
+	}
+
+	private async runLocalOpenAi(
+		req: ChatTurnRequest,
+		callbacks: TurnCallbacks,
+		signal: AbortSignal,
+	): Promise<void> {
+		const rawEndpoint = req.endpoint ?? "http://127.0.0.1:11434";
+		const validated = await validateOpenAiEndpoint(rawEndpoint, {
+			allowLanOpenAi: this.allowLanOpenAi,
+			dnsLookup: this.dnsLookup,
+		});
+		if (!validated.ok) {
+			callbacks.onError("ssrf_blocked", validated.reason);
+			return;
+		}
+
+		const targetUrl = new URL("/v1/chat/completions", validated.url);
+		const messages =
+			Array.isArray(req.messages) && req.messages.length > 0
+				? req.messages
+				: [{ role: "user", content: buildPromptText(req) }];
+
+		let res: Response;
+		try {
+			res = await this.fetchImpl(targetUrl.toString(), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					model: req.model ?? "default",
+					messages,
+					stream: true,
+				}),
+				redirect: "manual",
+				signal,
+			});
+		} catch (err) {
+			if (signal.aborted) {
+				callbacks.onError("aborted", "Turn aborted");
+				return;
+			}
+			callbacks.onError(
+				"upstream_error",
+				err instanceof Error ? err.message : String(err),
+			);
+			return;
+		}
+
+		// [H5] Explicitly block HTTP redirects to prevent SSRF bypass
+		if (res.status >= 300 && res.status < 400) {
+			callbacks.onError("redirect_blocked", "HTTP redirects are blocked for local-openai");
+			return;
+		}
+
+		if (!res.ok) {
+			callbacks.onError("upstream_http_error", `Upstream returned HTTP ${res.status}`);
+			return;
+		}
+
+		if (!res.body) {
+			callbacks.onDone();
+			return;
+		}
+
+		const reader = res.body.getReader();
+		const decoder = new TextDecoder();
+		let buffer = "";
+		let totalBytes = 0;
+
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				totalBytes += value.byteLength;
+				if (totalBytes > this.maxOutputBytes) {
+					await reader.cancel();
+					callbacks.onError(
+						"output_limit_exceeded",
+						`Turn output exceeded ${this.maxOutputBytes} byte limit`,
+					);
+					return;
+				}
+				buffer += decoder.decode(value, { stream: true });
+				const lines = buffer.split(/\r?\n/);
+				buffer = lines.pop() ?? "";
+
+				for (const line of lines) {
+					const trimmed = line.trim();
+					if (!trimmed.startsWith("data:")) continue;
+					const dataStr = trimmed.slice(5).trim();
+					if (dataStr === "[DONE]") {
+						callbacks.onDone();
+						return;
+					}
+					try {
+						const parsed = JSON.parse(dataStr) as {
+							choices?: Array<{ delta?: { content?: unknown } }>;
+						};
+						const content = parsed.choices?.[0]?.delta?.content;
+						if (typeof content === "string" && content.length > 0) {
+							callbacks.onDelta(content);
+						}
+					} catch {
+						// ignore non-JSON SSE comments/heartbeats
+					}
+				}
+			}
+			callbacks.onDone();
+		} catch (err) {
+			if (signal.aborted) {
+				callbacks.onError("aborted", "Turn aborted");
+				return;
+			}
+			callbacks.onError(
+				"stream_read_error",
+				err instanceof Error ? err.message : String(err),
+			);
+		}
+	}
+}

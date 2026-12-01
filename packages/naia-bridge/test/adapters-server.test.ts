@@ -202,6 +202,54 @@ for (let i = 0; i < 64; i++) process.stdout.write(chunk);
 		const floodText = await floodRes.text();
 		expect(floodText).toContain("event: error");
 		expect(floodText).toContain("output_limit_exceeded");
+
+		// 3) Concurrency limit (maxConcurrency: 2 -> 3rd concurrent turn rejected)
+		const c1 = fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ requestId: "req-conc-1", adapter: "agy", prompt: "1" }),
+		}).then((r) => r.text());
+		const c2 = fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ requestId: "req-conc-2", adapter: "agy", prompt: "2" }),
+		}).then((r) => r.text());
+
+		for (let i = 0; i < 30 && handle.executionManager.activeCount() < 2; i++) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+
+		const c3Res = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ requestId: "req-conc-3", adapter: "agy", prompt: "3" }),
+		});
+		const c3Text = await c3Res.text();
+		expect(c3Text).toContain("event: error");
+		expect(c3Text).toContain("concurrency_limit_exceeded");
+
+		await fetch(`http://127.0.0.1:${handle.port}/v1/chat/abort`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ requestId: "req-conc-1" }),
+		});
+		await fetch(`http://127.0.0.1:${handle.port}/v1/chat/abort`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ requestId: "req-conc-2" }),
+		});
+		await Promise.all([c1, c2]);
+
+		// 4) Token revoke over HTTP immediately invalidates Bearer token
+		const revokeRes = await fetch(`http://127.0.0.1:${handle.port}/v1/pair/revoke`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		expect(revokeRes.status).toBe(200);
+		const afterRevoke = await fetch(`http://127.0.0.1:${handle.port}/v1/adapters`, {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		expect(afterRevoke.status).toBe(401);
 	});
 
 	it("streams SSE deltas from a mock local-openai HTTP server and completes cleanly", async () => {
