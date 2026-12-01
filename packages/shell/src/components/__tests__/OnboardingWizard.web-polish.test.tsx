@@ -378,4 +378,56 @@ describe("OnboardingWizard Web Polish Regressions", () => {
 		expect(nextButtons).toHaveLength(1);
 		expect(nextButtons[0].getAttribute("data-testid")).toBe("onboarding-next");
 	});
+
+	it("5. renders NVA avatar cards before VRM avatar cards in DOM order", async () => {
+		render(<OnboardingWizard onComplete={vi.fn()} />);
+		await flushMicrotasks();
+		await advanceToStep("character");
+
+		const cards = Array.from(
+			document.querySelectorAll(".onboarding-step__avatar-card"),
+		);
+		const badges = cards.map((card) =>
+			card.querySelector(".onboarding-step__avatar-badge")?.textContent?.trim(),
+		);
+		const firstNvaIdx = badges.indexOf("NVA");
+		const lastNvaIdx = badges.lastIndexOf("NVA");
+		const firstVrmIdx = badges.indexOf("VRM");
+		expect(firstNvaIdx).toBeGreaterThanOrEqual(0);
+		expect(firstVrmIdx).toBeGreaterThan(lastNvaIdx);
+	});
+
+	it("6. defaults to animated autumn office at top and shows format badges without parenthesized animated text", async () => {
+		render(<OnboardingWizard onComplete={vi.fn()} />);
+		await flushMicrotasks();
+		await advanceToStep("background");
+
+		const bgCards = screen.getAllByTestId("onboarding-bg-card");
+		expect(bgCards).toHaveLength(8);
+
+		// First card is selected by default (naia-autumn-office-live.mp4)
+		expect(bgCards[0].className).toContain("onboarding-step__bg-card--selected");
+		expect(
+			bgCards[0].querySelector(".onboarding-step__bg-label")?.textContent,
+		).toBe("가을 사무실");
+		expect(
+			bgCards[0].querySelector(".onboarding-step__avatar-badge")?.textContent?.trim(),
+		).toBe("MP4");
+
+		const labels = bgCards.map(
+			(card) => card.querySelector(".onboarding-step__bg-label")?.textContent ?? "",
+		);
+		for (const label of labels) {
+			expect(label).not.toMatch(/\(움직이는 배경\)|\(움직임\)|\(animated/i);
+			expect(label).not.toContain("새벽 도시");
+			expect(label).not.toContain("작전실");
+		}
+
+		const badges = bgCards.map((card) =>
+			card.querySelector(".onboarding-step__avatar-badge")?.textContent?.trim(),
+		);
+		expect(badges).toContain("MP4");
+		expect(badges).toContain("WEBP");
+		expect(badges.every((b) => b === "MP4" || b === "WEBP")).toBe(true);
+	});
 });

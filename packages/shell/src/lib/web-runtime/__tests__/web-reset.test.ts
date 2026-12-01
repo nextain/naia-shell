@@ -14,6 +14,8 @@ import {
 	hasWebResetPendingOnboarding,
 	resetWebAppData,
 } from "../web-reset";
+import { WebHttpAppStoreAdapter } from "../../app-store-adapter";
+import { createOpfsWebFs, type WebFsDirectoryHandle } from "../web-fs";
 
 describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 	beforeEach(() => {
@@ -228,5 +230,96 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 		expect(localStorage.getItem("naia-config")).toBeNull();
 		expect(localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)).toBe("naia-web-token");
 		expect(hasWebResetPendingOnboarding()).toBe(true);
+	});
+
+	it("leaves 0 installed web apps after reset (no Stage-1 default auto-reinstall) and allows explicit reinstall afterward", async () => {
+		const fs = createMemoryWebFs();
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				onboardingComplete: true,
+				installedWebApps: ["land.naia.slides", "land.naia.charcard"],
+			}),
+		);
+
+		await resetWebAppData({ fs, skipReload: true });
+
+		// Simulate post-reload Stage-1 WebHttpAppStoreAdapter boot
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			getShellOrigin: () => "https://dev.naia.land",
+			getShellBasePath: () => "/app/",
+			getAuthKey: () => "naia-live-key",
+			fetchImpl: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })),
+		});
+
+		const installedAfterReset = await adapter.listInstalledManifests();
+		expect(installedAfterReset).toEqual([]);
+
+		// Next read_naia_config also records onboardingComplete: false and installedWebApps: []
+		const rawCfg = (await handleWebWorkspaceCommand(
+			"read_naia_config",
+			{ adkPath: "opfs://naia-adk" },
+			fs,
+		)) as string;
+		const parsedCfg = JSON.parse(rawCfg) as Record<string, unknown>;
+		expect(parsedCfg.onboardingComplete).toBe(false);
+		expect(parsedCfg.installedWebApps).toEqual([]);
+
+		// Explicit reinstall after reset works normally
+		await adapter.installApp("land.naia.charcard");
+		const afterReinstall = await adapter.listInstalledManifests();
+		expect(afterReinstall.map((m) => m.id)).toEqual(["land.naia.charcard"]);
+	});
+
+	it("falls back to recursive child removal when OPFS removeEntry(naia-adk, recursive) throws a transient lock error", async () => {
+		const nestedFiles = new Set(["notes.md", "secret.txt"]);
+		let dirRemoveAttempts = 0;
+		const adkDir: WebFsDirectoryHandle = {
+			async getDirectoryHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async getFileHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async removeEntry(name: string) {
+				nestedFiles.delete(name);
+			},
+			async *keys() {
+				for (const name of Array.from(nestedFiles)) yield name;
+			},
+		};
+		let adkExists = true;
+		const rootDir: WebFsDirectoryHandle = {
+			async getDirectoryHandle(name: string) {
+				if (name === "naia-adk" && adkExists) return adkDir;
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async getFileHandle() {
+				throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+			},
+			async removeEntry(name: string) {
+				if (name === "naia-adk") {
+					dirRemoveAttempts += 1;
+					if (dirRemoveAttempts === 1) {
+						throw Object.assign(new Error("locked"), {
+							name: "NoModificationAllowedError",
+						});
+					}
+					if (nestedFiles.size === 0) {
+						adkExists = false;
+					}
+				}
+			},
+			async *keys() {
+				if (adkExists) yield "naia-adk";
+			},
+		};
+
+		const opfsFs = createOpfsWebFs(async () => rootDir);
+		await resetWebAppData({ fs: opfsFs, skipReload: true });
+
+		expect(nestedFiles.size).toBe(0);
+		expect(adkExists).toBe(false);
 	});
 });

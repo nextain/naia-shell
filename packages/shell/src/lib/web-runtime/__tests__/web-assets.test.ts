@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { setLocale } from "../../i18n";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +20,7 @@ import {
 	WEB_DEFAULT_VRM,
 	WEB_NVA_ASSETS,
 	WEB_VRM_ASSETS,
+	getMediaFormatBadge,
 	getWebBasePath,
 	isRetiredWebBackground,
 	isLegacyWebNaiaSelection,
@@ -61,47 +64,56 @@ describe("web bundled catalogs", () => {
 		}
 	});
 
-	it("exposes 10 background entries in catalog order with Korean labels and image/video kinds", () => {
-		expect(WEB_BACKGROUND_ASSETS).toHaveLength(10);
+	it("exposes 8 background entries with animated autumn office first, no dawn-city or war-room, and no parenthesized animated labels", () => {
+		expect(WEB_BACKGROUND_ASSETS).toHaveLength(8);
 		expect(WEB_BACKGROUND_ASSETS.map((asset) => asset.filename)).toEqual([
-			"naia-dawn-city-uhd.webp",
-			"naia-jina-minho-war-room-uhd.webp",
-			"naia-sunrise-river.webp",
-			"naia-rainy-studio.webp",
-			"naia-autumn-office.webp",
-			"naia-starlight-lake.webp",
-			"naia-sky-garden.webp",
 			"naia-autumn-office-live.mp4",
 			"naia-starlight-lake-live.mp4",
 			"naia-rainy-studio-live.mp4",
+			"naia-autumn-office.webp",
+			"naia-starlight-lake.webp",
+			"naia-rainy-studio.webp",
+			"naia-sunrise-river.webp",
+			"naia-sky-garden.webp",
 		]);
 		expect(WEB_BACKGROUND_ASSETS.map((asset) => asset.label)).toEqual([
-			"새벽 도시",
-			"작전실 — 나이아·지나·민호",
-			"강변 해돋이",
+			"가을 사무실",
+			"별빛 호수",
 			"비 오는 작업실",
 			"가을 사무실",
 			"별빛 호수",
+			"비 오는 작업실",
+			"강변 해돋이",
 			"하늘 정원",
-			"가을 사무실 (움직임)",
-			"별빛 호수 (움직이는 배경)",
-			"비 오는 작업실 (움직이는 배경)",
 		]);
 		expect(WEB_BACKGROUND_ASSETS.map((asset) => asset.kind)).toEqual([
-			"image",
-			"image",
-			"image",
-			"image",
-			"image",
-			"image",
-			"image",
 			"video",
 			"video",
 			"video",
+			"image",
+			"image",
+			"image",
+			"image",
+			"image",
 		]);
 		for (const asset of WEB_BACKGROUND_ASSETS) {
 			expect(asset.url).toBe(`/backgrounds/${asset.filename}`);
 		}
+		const publicBgDir = resolve(__dirname, "../../../../public/backgrounds");
+		expect(existsSync(resolve(publicBgDir, "naia-dawn-city-uhd.webp"))).toBe(false);
+		expect(
+			existsSync(resolve(publicBgDir, "naia-jina-minho-war-room-uhd.webp")),
+		).toBe(false);
+	});
+
+	it("formats uppercase media extension badges (normalizing .jpeg to JPG)", () => {
+		expect(getMediaFormatBadge("naia-autumn-office-live.mp4")).toBe("MP4");
+		expect(getMediaFormatBadge("/backgrounds/naia-sky-garden.webp")).toBe("WEBP");
+		expect(getMediaFormatBadge("photo.jpeg")).toBe("JPG");
+		expect(getMediaFormatBadge("photo.JPG")).toBe("JPG");
+		expect(getMediaFormatBadge("clip.webm?v=1")).toBe("WEBM");
+		expect(getMediaFormatBadge("image.png")).toBe("PNG");
+		expect(getMediaFormatBadge("noext")).toBe("");
 	});
 
 	it("exposes 5 NVA bundle names with naia as default", () => {
@@ -182,13 +194,18 @@ describe("isWebBundledAssetUrl", () => {
 });
 
 describe("retired face-crop web backgrounds", () => {
-	it("identifies retired ol-woman-dusk and shino-uniform-dusk filenames and paths", () => {
+	it("identifies retired face-crop and removed dawn-city/war-room filenames and paths", () => {
 		for (const retired of RETIRED_WEB_BACKGROUND_FILENAMES) {
 			expect(isRetiredWebBackground(retired)).toBe(true);
 			expect(isRetiredWebBackground(`/backgrounds/${retired}`)).toBe(true);
 		}
-		expect(isRetiredWebBackground("naia-dawn-city-uhd.webp")).toBe(false);
+		expect(isRetiredWebBackground("naia-dawn-city-uhd.webp")).toBe(true);
 		expect(isRetiredWebBackground("/backgrounds/naia-dawn-city-uhd.webp")).toBe(
+			true,
+		);
+		expect(isRetiredWebBackground("naia-jina-minho-war-room-uhd.webp")).toBe(true);
+		expect(isRetiredWebBackground("naia-autumn-office-live.mp4")).toBe(false);
+		expect(isRetiredWebBackground("/backgrounds/naia-sky-garden.webp")).toBe(
 			false,
 		);
 		expect(isRetiredWebBackground("")).toBe(false);
