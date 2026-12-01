@@ -82,15 +82,36 @@ function createMockEnv() {
 }
 
 describe("CloudDriveSyncApp", () => {
-	it("registers descriptor with expected id and skill_cloud_drive_sync tool", () => {
+	it("registers descriptor with expected id and skill_cloud_drive_sync tool at tier 2", () => {
 		expect(NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR.id).toBe(
 			"land.naia.cloud-drive-sync",
 		);
-		expect(
-			NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR.tools?.some(
-				(t) => t.name === "skill_cloud_drive_sync",
-			),
-		).toBe(true);
+		const syncTool = NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR.tools?.find(
+			(t) => t.name === "skill_cloud_drive_sync",
+		);
+		expect(syncTool).toBeDefined();
+		expect(syncTool?.tier).toBe(2);
+	});
+
+	it("only displays personal allowlist roots in the UI and hides org/conversation/settings roots", () => {
+		const { webFs, adapterFactory } = createMockEnv();
+		render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+				initialAccessToken="test-token"
+			/>,
+		);
+
+		expect(screen.getByText("work/")).toBeTruthy();
+		expect(screen.getByText("personal/work/")).toBeTruthy();
+		expect(screen.getByText("memory-personal.json")).toBeTruthy();
+
+		expect(screen.queryByText(/conversations/)).toBeNull();
+		expect(screen.queryByText(/naia-settings/)).toBeNull();
+		expect(screen.queryByText(/orgs/)).toBeNull();
+		expect(screen.queryByText(/data-private/)).toBeNull();
 	});
 
 	it("renders tabs, switches provider, previews dry-run, and executes sync", async () => {

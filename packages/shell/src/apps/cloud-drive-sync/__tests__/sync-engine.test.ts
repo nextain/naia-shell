@@ -3,7 +3,9 @@ import { sha256Hex } from "../../../lib/web-runtime/opfs-cloud-backup";
 import { webAdkOpfsPath } from "../../../lib/web-runtime/web-adk-path";
 import type { WebFs } from "../../../lib/web-runtime/web-fs";
 import {
+	PERSONAL_SYNC_ALLOWLIST,
 	executeSync,
+	isAllowedPersonalSyncPath,
 	isExcludedSyncPath,
 	loadSyncBaseline,
 	planSync,
@@ -280,5 +282,131 @@ describe("sync-engine", () => {
 		});
 		expect(res.aborted).toBe(true);
 		expect(res.uploaded).toBe(0);
+	});
+
+	it("enforces PERSONAL_SYNC_ALLOWLIST and blocks org/private/conversation/settings/secret paths", async () => {
+		expect(PERSONAL_SYNC_ALLOWLIST).toEqual([
+			"work",
+			"personal/work",
+			"memory-personal.json",
+		]);
+
+		// Allowed personal paths
+		expect(isAllowedPersonalSyncPath("work/note.md")).toBe(true);
+		expect(isAllowedPersonalSyncPath("personal/work/draft.md")).toBe(true);
+		expect(isAllowedPersonalSyncPath("memory-personal.json")).toBe(true);
+
+		// Disallowed org / private / conversation / settings / secret paths
+		const blockedPaths = [
+			"conversations/c1.json",
+			"naia-settings/config.json",
+			"orgs/nextain/doc.md",
+			"org:nextain/secret.md",
+			"data-private/secret.txt",
+			".ssh/id_ed25519",
+			"keys/private.pem",
+			"secrets/token.json",
+			".ax/memory.json",
+			"work/orgs/leak.md",
+			"work/.ssh/id_rsa",
+			"work/secrets/api.key",
+			"personal/other/file.txt",
+		];
+		for (const p of blockedPaths) {
+			expect(isAllowedPersonalSyncPath(p), `expected ${p} to be blocked`).toBe(
+				false,
+			);
+		}
+
+		// planSync rejects disallowed rootDirs explicitly
+		const emptyBaseline = {
+			version: 1 as const,
+			provider: "google-drive" as const,
+			updatedAt: "2026-12-01T00:00:00Z",
+			entries: {},
+		};
+		for (const badRoot of [
+			"conversations",
+			"naia-settings",
+			"orgs",
+			"orgs/nextain",
+			"org:nextain",
+			"data-private",
+			".ssh",
+			"keys",
+			"secrets",
+		]) {
+			expect(() =>
+				planSync({
+					provider: "google-drive",
+					direction: "bidirectional",
+					localFiles: [],
+					remoteFiles: [],
+					baseline: emptyBaseline,
+					rootDirs: [badRoot],
+				}),
+			).toThrow(/sync_disallowed_root/);
+		}
+
+		// planSync filters out disallowed local/remote paths even under default allowlist
+		const plan = planSync({
+			provider: "google-drive",
+			direction: "bidirectional",
+			localFiles: [
+				{ path: "work/ok.md", size: 4, sha256: "h1" },
+				{ path: "personal/work/ok2.md", size: 4, sha256: "h2" },
+				{ path: "memory-personal.json", size: 4, sha256: "h3" },
+				{ path: "conversations/chat.json", size: 10, sha256: "h4" },
+				{ path: "naia-settings/prefs.json", size: 10, sha256: "h5" },
+				{ path: "orgs/nextain/doc.md", size: 10, sha256: "h6" },
+				{ path: "data-private/secret.txt", size: 10, sha256: "h7" },
+			],
+			remoteFiles: [
+				{
+					id: "r-bad",
+					path: "orgs/nextain/remote.md",
+					size: 10,
+					modifiedTime: "2026-12-01T00:00:00Z",
+				},
+			],
+			baseline: emptyBaseline,
+		});
+		expect(plan.items.map((i) => i.path).sort()).toEqual([
+			"memory-personal.json",
+			"personal/work/ok2.md",
+			"work/ok.md",
+		]);
+
+		// executeSync rejects disallowed rootDirs and never uploads blocked local files
+		const { fs } = createMemoryWebFs();
+		const { adapter, remote } = createMemoryAdapter();
+		await fs.writeBytes(webAdkOpfsPath("work/ok.txt"), "ok");
+		await fs.writeBytes(webAdkOpfsPath("personal/work/p.txt"), "p");
+		await fs.writeBytes(webAdkOpfsPath("memory-personal.json"), '{"k":1}');
+		await fs.writeBytes(webAdkOpfsPath("conversations/c1.json"), "secret-chat");
+		await fs.writeBytes(webAdkOpfsPath("naia-settings/s.json"), "secret-set");
+		await fs.writeBytes(webAdkOpfsPath("orgs/nextain/doc.md"), "org-doc");
+		await fs.writeBytes(webAdkOpfsPath("data-private/secret.txt"), "private");
+
+		await expect(
+			executeSync({
+				adapter,
+				webFs: fs,
+				direction: "upload",
+				rootDirs: ["conversations"],
+			}),
+		).rejects.toThrow(/sync_disallowed_root/);
+
+		const res = await executeSync({
+			adapter,
+			webFs: fs,
+			direction: "upload",
+		});
+		expect(res.uploaded).toBe(3);
+		expect(Array.from(remote.keys()).sort()).toEqual([
+			"memory-personal.json",
+			"personal/work/p.txt",
+			"work/ok.txt",
+		]);
 	});
 });
