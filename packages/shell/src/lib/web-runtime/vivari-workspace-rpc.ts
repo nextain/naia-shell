@@ -497,12 +497,25 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				const res = await executeAppStoreTool(tool, toolArgs, deps.appStoreDeps);
 				return { output: res.output, isError: Boolean(res.isError) };
 			}
-			case "memory_list":
-				return { facts: await listWebMemoryFacts(fs) };
+			case "memory_list": {
+				const namespace =
+					typeof rec.namespace === "string" ? rec.namespace : undefined;
+				return {
+					facts: await listWebMemoryFacts(fs, {
+						namespace: namespace?.trim() || "personal",
+					}),
+				};
+			}
 			case "memory_search": {
 				if (typeof rec.query !== "string") throw new Error(INVALID_REQUEST);
 				const limit = typeof rec.limit === "number" ? rec.limit : undefined;
-				return { facts: await searchWebMemoryFacts(rec.query, limit, fs) };
+				const namespace =
+					typeof rec.namespace === "string" ? rec.namespace : undefined;
+				return {
+					facts: await searchWebMemoryFacts(rec.query, limit, fs, {
+						namespace: namespace?.trim() || "personal",
+					}),
+				};
 			}
 			case "memory_save": {
 				if (typeof rec.content !== "string") {
@@ -514,12 +527,21 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				const category =
 					typeof rec.category === "string" ? rec.category : undefined;
 				const source = typeof rec.source === "string" ? rec.source : undefined;
+				const namespace =
+					typeof rec.namespace === "string" ? rec.namespace : undefined;
 				const fact = await runApprovedWrite(
 					{ scope: "memory", path: "naia-settings/memory-facts.json" },
-					{ content: JSON.stringify({ content: rec.content, category, source }) },
+					{
+						content: JSON.stringify({
+							content: rec.content,
+							category,
+							source,
+							namespace,
+						}),
+					},
 					() =>
 						saveWebMemoryFact(
-							{ content: rec.content as string, category, source },
+							{ content: rec.content as string, category, source, namespace },
 							fs,
 						),
 				);
@@ -758,6 +780,8 @@ export function createVivariWorkspaceDispatcher(deps: WorkspaceDeps = {}) {
 						message === WRITE_DENIED ||
 						message === "memory_fact_empty" ||
 						message === "memory_fact_too_large" ||
+						message === "invalid_memory_namespace" ||
+						message === "memory_store_corrupt" ||
 						message === "invalid_kb_scope"
 					? message
 					: "vivari_workspace_io_failed";

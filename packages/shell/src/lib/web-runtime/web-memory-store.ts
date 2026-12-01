@@ -33,6 +33,11 @@ export interface SaveWebMemoryFactInput {
 	sourcePath?: string;
 }
 
+export interface ListWebMemoryFactsOptions {
+	namespace?: string;
+	fs?: WebFs;
+}
+
 export interface SearchWebMemoryFactsOptions {
 	namespace?: string;
 	tags?: string[];
@@ -157,7 +162,10 @@ function normalizeFact(raw: unknown): WebMemoryFact | null {
 	return fact;
 }
 
-async function readFacts(fs?: WebFs): Promise<WebMemoryFact[]> {
+async function readFacts(
+	fs?: WebFs,
+	options?: { throwOnCorrupt?: boolean },
+): Promise<WebMemoryFact[]> {
 	const webFs = fs ?? getWebFs();
 	let raw: string | null = null;
 	try {
@@ -165,17 +173,28 @@ async function readFacts(fs?: WebFs): Promise<WebMemoryFact[]> {
 	} catch {
 		return [];
 	}
-	if (!raw) return [];
+	if (!raw || !raw.trim()) return [];
 	try {
 		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed)) return [];
+		if (!Array.isArray(parsed)) {
+			if (options?.throwOnCorrupt) {
+				throw new Error("memory_store_corrupt");
+			}
+			return [];
+		}
 		const facts: WebMemoryFact[] = [];
 		for (const item of parsed) {
 			const fact = normalizeFact(item);
 			if (fact) facts.push(fact);
 		}
 		return facts.slice(0, MAX_MEMORY_FACTS);
-	} catch {
+	} catch (error) {
+		if (options?.throwOnCorrupt) {
+			if (error instanceof Error && error.message === "memory_store_corrupt") {
+				throw error;
+			}
+			throw new Error("memory_store_corrupt");
+		}
 		return [];
 	}
 }
@@ -186,8 +205,32 @@ async function writeFacts(facts: WebMemoryFact[], fs?: WebFs): Promise<void> {
 	await webFs.writeBytes(MEMORY_FACTS_PATH, JSON.stringify(bounded, null, 2));
 }
 
-export async function listWebMemoryFacts(fs?: WebFs): Promise<WebMemoryFact[]> {
-	return readFacts(fs);
+export async function listWebMemoryFacts(
+	options?: ListWebMemoryFactsOptions,
+): Promise<WebMemoryFact[]>;
+export async function listWebMemoryFacts(
+	fs?: WebFs,
+	options?: { namespace?: string },
+): Promise<WebMemoryFact[]>;
+export async function listWebMemoryFacts(
+	fsOrOptions?: WebFs | ListWebMemoryFactsOptions,
+	maybeOptions?: { namespace?: string },
+): Promise<WebMemoryFact[]> {
+	const isWebFs =
+		fsOrOptions !== null &&
+		typeof fsOrOptions === "object" &&
+		typeof (fsOrOptions as WebFs).readText === "function";
+	const fs = isWebFs
+		? (fsOrOptions as WebFs)
+		: (fsOrOptions as ListWebMemoryFactsOptions | undefined)?.fs;
+	const options = isWebFs
+		? maybeOptions
+		: (fsOrOptions as ListWebMemoryFactsOptions | undefined);
+	const activeNamespace = normalizeMemoryNamespace(options?.namespace);
+	const facts = await readFacts(fs);
+	return facts.filter(
+		(fact) => (fact.namespace ?? DEFAULT_MEMORY_NAMESPACE) === activeNamespace,
+	);
 }
 
 export async function saveWebMemoryFact(
@@ -231,7 +274,7 @@ export async function saveWebMemoryFact(
 	if (sourcePath) fact.sourcePath = sourcePath;
 	const webFs = fs ?? getWebFs();
 	return withMemoryStoreLock(webFs, async () => {
-		const existing = await readFacts(webFs);
+		const existing = await readFacts(webFs, { throwOnCorrupt: true });
 		existing.push(fact);
 		await writeFacts(existing, webFs);
 		return fact;
@@ -251,10 +294,7 @@ export async function searchWebMemoryFacts(
 		.filter((t) => t.length > 0);
 	if (tokens.length === 0) return [];
 	const maxResults = Math.max(1, Math.min(100, Math.floor(limit || 20)));
-	const targetNamespace =
-		options?.namespace !== undefined && options.namespace.trim() !== ""
-			? normalizeMemoryNamespace(options.namespace)
-			: undefined;
+	const targetNamespace = normalizeMemoryNamespace(options?.namespace);
 	const targetTags = normalizeMemoryTags(options?.tags)?.map((t) =>
 		t.toLowerCase(),
 	);
@@ -265,7 +305,8 @@ export async function searchWebMemoryFacts(
 	const facts = await readFacts(fs);
 	const scored: Array<WebMemoryFact & { score: number }> = [];
 	for (const fact of facts) {
-		if (targetNamespace && fact.namespace !== targetNamespace) continue;
+		if ((fact.namespace ?? DEFAULT_MEMORY_NAMESPACE) !== targetNamespace)
+			continue;
 		if (targetSourcePath && fact.sourcePath !== targetSourcePath) continue;
 		if (targetTags && targetTags.length > 0) {
 			const factTagsLower = (fact.tags ?? []).map((t) => t.toLowerCase());
@@ -299,7 +340,7 @@ export async function deleteWebMemoryFact(
 	if (!target) return false;
 	const webFs = fs ?? getWebFs();
 	return withMemoryStoreLock(webFs, async () => {
-		const existing = await readFacts(webFs);
+		const existing = await readFacts(webFs, { throwOnCorrupt: true });
 		const next = existing.filter((fact) => fact.id !== target);
 		if (next.length === existing.length) return false;
 		await writeFacts(next, webFs);

@@ -52,7 +52,7 @@ export async function buildMemoryContext(): Promise<MemoryContext> {
 		if (appContexts.length > 0) ctx.appContexts = appContexts;
 		if (isWebMode() && !isKioskDemo() && getWebChatEngine() === "direct") {
 			try {
-				const facts = await listWebMemoryFacts();
+				const facts = await listWebMemoryFacts({ namespace: "personal" });
 				const formatted = formatWebMemoryFactsContext(
 					facts,
 					15,

@@ -257,7 +257,12 @@ export async function routeCommand(
 			}
 		}
 		if (cmd === "memory_get_all_facts") {
-			const facts = await listWebMemoryFacts(getWebFs());
+			const rec = (args ?? {}) as { namespace?: unknown };
+			const namespace =
+				typeof rec.namespace === "string" ? rec.namespace : undefined;
+			const facts = await listWebMemoryFacts(getWebFs(), {
+				namespace: namespace?.trim() || "personal",
+			});
 			return facts.map((fact) => {
 				const createdAt = Date.parse(fact.createdAt) || Date.now();
 				const updatedAt = Date.parse(fact.updatedAt) || createdAt;
@@ -333,7 +338,7 @@ export async function routeCommand(
 			const sourcePath =
 				typeof rec.sourcePath === "string" ? rec.sourcePath : undefined;
 			return searchWebMemoryFacts(query, limit, getWebFs(), {
-				namespace,
+				namespace: namespace?.trim() || "personal",
 				tags,
 				sourcePath,
 			});
