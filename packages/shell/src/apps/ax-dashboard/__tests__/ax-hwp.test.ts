@@ -1115,5 +1115,67 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 			);
 			expect(missingTpl.isError).toBe(true);
 		});
+
+		it("strips stale <hp:linesegarray> when shortening a paragraph so no out-of-bounds textpos remains", () => {
+			const longText =
+				"4. 구성 인원: 학부모회 회원 35명 (1~6학년 학부모 희망자 전원 참여, 회장 1명·총무 1명·리더 6명 포함)";
+			const shortText = "4. 구성 인원: 학부모회 회원 16명";
+			const staleLineSegArray =
+				'<hp:linesegarray><hp:lineseg textpos="0" vertpos="22400" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/><hp:lineseg textpos="57" vertpos="24000" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>';
+
+			const templateWithLineSeg = changeSection((xml) =>
+				xml
+					.replace(
+						`<hp:t>${TITLE}</hp:t></hp:run></hp:p>`,
+						`<hp:t>${longText}</hp:t></hp:run>${staleLineSegArray}</hp:p>`,
+					)
+					.replace(
+						"<hp:t>무료</hp:t></hp:run></hp:p>",
+						"<hp:t>무료</hp:t></hp:run><hp:linesegarray/></hp:p>",
+					),
+			);
+			const origEntries = unzipSync(templateWithLineSeg);
+			const origSection = strFromU8(origEntries["Contents/section0.xml"]);
+			expect(origSection).toContain('textpos="57"');
+			expect(origSection).toContain("<hp:linesegarray/>");
+
+			const patched = patchHwpxTemplate(templateWithLineSeg, [
+				{ find: longText, replace: shortText },
+			]);
+			expect(patched.replacements).toBe(1);
+			expect(() => validateHwpxPackage(patched.bytes)).not.toThrow();
+
+			const outEntries = unzipSync(patched.bytes);
+			const outSection = strFromU8(outEntries["Contents/section0.xml"]);
+
+			// Stale paired and self-closing <hp:linesegarray> must be removed
+			expect(outSection).not.toMatch(/<hp:linesegarray\b/);
+
+			// Zero out-of-bounds textpos across every leaf <hp:p>
+			const leafParagraphs = [
+				...outSection.matchAll(/<hp:p\b[^>]*>((?:(?!<\/?hp:p\b)[\s\S])*?)<\/hp:p>/g),
+			];
+			let outOfBoundsCount = 0;
+			for (const [, inner] of leafParagraphs) {
+				const text = [...inner.matchAll(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g)]
+					.map((m) => m[1])
+					.join("");
+				for (const tpMatch of inner.matchAll(/<hp:lineseg\b[^>]*\btextpos="(\d+)"/g)) {
+					if (Number(tpMatch[1]) > text.length) outOfBoundsCount += 1;
+				}
+			}
+			expect(outOfBoundsCount).toBe(0);
+
+			// Tables and header.xml must remain intact
+			expect((outSection.match(/<hp:tbl\b/g) ?? []).length).toBe(
+				(origSection.match(/<hp:tbl\b/g) ?? []).length,
+			);
+			expect(
+				Buffer.from(outEntries["Contents/header.xml"]).equals(
+					Buffer.from(origEntries["Contents/header.xml"]),
+				),
+			).toBe(true);
+			expect(extractAxHwpDocument(patched.bytes).paragraphs[0]).toBe(shortText);
+		});
 	});
 });
