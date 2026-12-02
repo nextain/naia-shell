@@ -11,8 +11,10 @@ import {
 	detectAxHwpKind,
 	extractAxHwpDocument,
 	fillAxHwpxFromMarkdown,
+	patchHwpxTemplate,
+	validateHwpxPackage,
 } from "../ax-hwp";
-import { executeAxTool } from "../ax-tools";
+import { AX_DASHBOARD_TOOLS, executeAxTool } from "../ax-tools";
 import {
 	isBinaryAxFileName,
 	readAxFileBytes,
@@ -996,5 +998,122 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 		expect(versionXml).toContain('xmlVersion="1.4"');
 		expect(versionXml).toContain('application="Hancom Office Hangul"');
 		expect(versionXml).toContain('appVersion="11, 0, 0, 2129"');
+	});
+
+	describe("patchHwpxTemplate & skill_ax_hwpx_fill replacements mode", () => {
+		it("patches body paragraphs and table cells while preserving header.xml and style refs 100%", () => {
+			const original = fixture("career-notice-original.hwpx");
+			const origEntries = unzipSync(original);
+			const origSection = strFromU8(origEntries["Contents/section0.xml"]);
+
+			const patched = patchHwpxTemplate(original, [
+				{ find: "(실습용)", replace: "(확정)" },
+				{ find: "2026-12-07", replace: "2026-12-25" },
+				{ find: "무료", replace: "무료 (간식 & 교재 포함 <확정>)" },
+				{ find: "존재하지-않는-문자열", replace: "무시됨" },
+			]);
+
+			expect(patched.replacements).toBe(3);
+			expect(patched.matchedFinds).toEqual(["(실습용)", "2026-12-07", "무료"]);
+			expect(patched.unmatchedFinds).toEqual(["존재하지-않는-문자열"]);
+
+			// Output must pass strict package validation
+			expect(() => validateHwpxPackage(patched.bytes)).not.toThrow();
+
+			// header.xml must be 100% byte-for-byte identical
+			const outEntries = unzipSync(patched.bytes);
+			expect(Buffer.from(outEntries["Contents/header.xml"]).equals(Buffer.from(origEntries["Contents/header.xml"]))).toBe(true);
+			expect(strFromU8(outEntries.mimetype)).toBe("application/hwp+zip");
+
+			// Style attributes (paraPrIDRef / charPrIDRef / borderFillIDRef) must be preserved
+			const outSection = strFromU8(outEntries["Contents/section0.xml"]);
+			const origParaRefs = [...origSection.matchAll(/paraPrIDRef="(\d+)"/g)].map((m) => m[1]);
+			const outParaRefs = [...outSection.matchAll(/paraPrIDRef="(\d+)"/g)].map((m) => m[1]);
+			expect(outParaRefs).toEqual(origParaRefs);
+
+			const origCharRefs = [...origSection.matchAll(/charPrIDRef="(\d+)"/g)].map((m) => m[1]);
+			const outCharRefs = [...outSection.matchAll(/charPrIDRef="(\d+)"/g)].map((m) => m[1]);
+			expect(outCharRefs).toEqual(origCharRefs);
+
+			// Extracted text reflects patched values including XML-escaped characters
+			const extracted = extractAxHwpDocument(patched.bytes);
+			expect(extracted.paragraphs[0]).toBe("지역 진로체험 프로그램 공지 (확정)");
+			expect(extracted.tables[0][2][1]).toBe("2026-12-25");
+			expect(extracted.tables[0][3][1]).toBe("무료 (간식 & 교재 포함 <확정>)");
+		});
+
+		it("throws hwpx_replace_no_match when no replacement matches instead of silently copying", () => {
+			const original = fixture("career-notice-original.hwpx");
+			expect(() =>
+				patchHwpxTemplate(original, [
+					{ find: "절대-없는-텍스트-XYZ", replace: "변경값" },
+				]),
+			).toThrow(/hwpx_replace_no_match/);
+		});
+
+		it("rejects empty replacements, empty find, and XML-forbidden control characters", () => {
+			const original = fixture("career-notice-original.hwpx");
+			expect(() => patchHwpxTemplate(original, [])).toThrow(/ax_hwp_unsupported/);
+			expect(() =>
+				patchHwpxTemplate(original, [{ find: "", replace: "abc" }]),
+			).toThrow(/ax_hwp_unsupported/);
+			expect(() =>
+				patchHwpxTemplate(original, [{ find: "무료", replace: "bad\u0000char" }]),
+			).toThrow(/ax_hwp_unsupported/);
+		});
+
+		it("exposes replacements schema in skill_ax_hwpx_fill and executes template_patch mode via executeAxTool", async () => {
+			const spec = AX_DASHBOARD_TOOLS.find((t) => t.name === "skill_ax_hwpx_fill");
+			expect(spec).toBeDefined();
+			expect(spec?.parameters.required).toEqual(["outputPath"]);
+			expect(spec?.parameters.properties).toHaveProperty("replacements");
+			expect(spec?.description).toContain("replacements");
+
+			const memFs = createMemoryWebFs();
+			setWebFsForTests(memFs);
+			const original = fixture("career-notice-original.hwpx");
+			await uploadAxFile("work/docs/template.hwpx", original, memFs);
+
+			const res = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/template.hwpx",
+					outputPath: "work/docs/patched.hwpx",
+					replacements: [
+						{ find: "2026-12-07", replace: "2026-12-31" },
+						{ find: "없는항목", replace: "x" },
+					],
+				},
+				memFs,
+			);
+			expect(res.isError).toBeFalsy();
+			const payload = JSON.parse(res.output);
+			expect(payload.ok).toBe(true);
+			expect(payload.mode).toBe("template_patch");
+			expect(payload.path).toBe("work/docs/patched.hwpx");
+			expect(payload.replacements).toBe(1);
+			expect(payload.matchedFinds).toEqual(["2026-12-07"]);
+			expect(payload.unmatchedFinds).toEqual(["없는항목"]);
+
+			const saved = await readAxFileBytes("work/docs/patched.hwpx", memFs);
+			expect(saved).not.toBeNull();
+			expect(extractAxHwpDocument(saved!.bytes).tables[0][2][1]).toBe("2026-12-31");
+
+			// Original header.xml preserved byte-for-byte
+			const origHeader = unzipSync(original)["Contents/header.xml"];
+			const savedHeader = unzipSync(saved!.bytes)["Contents/header.xml"];
+			expect(Buffer.from(savedHeader).equals(Buffer.from(origHeader))).toBe(true);
+
+			// Missing templatePath with replacements must error
+			const missingTpl = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					outputPath: "work/docs/patched2.hwpx",
+					replacements: [{ find: "무료", replace: "유료" }],
+				},
+				memFs,
+			);
+			expect(missingTpl.isError).toBe(true);
+		});
 	});
 });
