@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { useChatStore } from "../../../stores/chat";
 import {
 	type CodexAppServerLike,
 	type VivariGuestLike,
@@ -7,6 +8,12 @@ import {
 	createVivariCodexEngine,
 	createVivariGuestExecutor,
 } from "../vivari-codex-engine";
+import { installVivariCodexEngine } from "../vivari-codex-wiring";
+import {
+	getVivariSessionSnapshot,
+	resetVivariSessionMonitorForTests,
+} from "../vivari-session-monitor";
+import { WEB_REMOTE_KEY_STORAGE_KEY } from "../web-auth";
 import {
 	type VivariWorkspaceWriteApproval,
 	createVivariWorkspaceHandler,
@@ -889,6 +896,236 @@ describe("vivari guest code executor", () => {
 			} else {
 				(globalThis as { window?: unknown }).window = origWindow;
 			}
+		}
+	});
+});
+
+describe("conversation-scoped thread reset (new conversation)", () => {
+	function makeSequentialAppServer() {
+		const requests: { method: string; params?: Record<string, unknown> }[] = [];
+		let handler: ((event: Event) => void) | null = null;
+		let threadSeq = 0;
+		let turnSeq = 0;
+		const server: CodexAppServerLike = {
+			async request(req) {
+				requests.push(req);
+				if (req.method === "thread/start") {
+					return { thread: { id: `th-${++threadSeq}` } };
+				}
+				if (req.method === "turn/start") {
+					return { turn: { id: `tu-${++turnSeq}` } };
+				}
+				return {};
+			},
+			setEventHandler(fn) {
+				handler = fn as (event: Event) => void;
+			},
+			setSessionOptions() {},
+			set_code_executor() {},
+			free() {},
+		};
+		return {
+			server,
+			requests,
+			emit: (event: Event) => handler?.(event),
+		};
+	}
+
+	it("reuses existing threadId across turns within the same conversationId", async () => {
+		resetVivariSessionMonitorForTests();
+		const app = makeSequentialAppServer();
+		const currentConversationId = "conv-1";
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-conv" }),
+			getConversationId: () => currentConversationId,
+			emit: () => {},
+		});
+
+		engine.sendLine(chatLine("r-same-1", "first turn"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-1", turn: { id: "tu-1", status: "completed" } },
+		});
+
+		engine.sendLine(chatLine("r-same-2", "second turn"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-1", turn: { id: "tu-2", status: "completed" } },
+		});
+
+		const threadStarts = app.requests.filter((r) => r.method === "thread/start");
+		const turnStarts = app.requests.filter((r) => r.method === "turn/start");
+		expect(threadStarts).toHaveLength(1);
+		expect(turnStarts).toHaveLength(2);
+		expect(turnStarts[0]?.params?.threadId).toBe("th-1");
+		expect(turnStarts[1]?.params?.threadId).toBe("th-1");
+		expect(getVivariSessionSnapshot().turnCount).toBe(2);
+		engine.dispose();
+	});
+
+	it("starts a fresh threadId and resets monitor turnCount when conversationId changes and when switching back", async () => {
+		resetVivariSessionMonitorForTests();
+		const app = makeSequentialAppServer();
+		let currentConversationId = "conv-1";
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-conv" }),
+			getConversationId: () => currentConversationId,
+			emit: () => {},
+		});
+
+		// Turn 1 in conv-1
+		engine.sendLine(chatLine("r-c1-1", "conv 1 turn 1"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-1", turn: { id: "tu-1", status: "completed" } },
+		});
+		expect(getVivariSessionSnapshot().turnCount).toBe(1);
+
+		// Simulate clicking '+' (새 대화) -> new localSessionId
+		currentConversationId = "conv-2";
+		engine.sendLine(chatLine("r-c2-1", "conv 2 turn 1"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-2", turn: { id: "tu-2", status: "completed" } },
+		});
+		expect(getVivariSessionSnapshot().turnCount).toBe(1);
+
+		// Switch back to conv-1 -> must also start a fresh thread
+		currentConversationId = "conv-1";
+		engine.sendLine(chatLine("r-c1-2", "back to conv 1"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-3", turn: { id: "tu-3", status: "completed" } },
+		});
+		expect(getVivariSessionSnapshot().turnCount).toBe(1);
+
+		const threadStarts = app.requests.filter((r) => r.method === "thread/start");
+		const turnStarts = app.requests.filter((r) => r.method === "turn/start");
+		expect(threadStarts).toHaveLength(3);
+		expect(turnStarts.map((r) => r.params?.threadId)).toEqual([
+			"th-1",
+			"th-2",
+			"th-3",
+		]);
+		engine.dispose();
+	});
+
+	it("resets thread on explicit clear_session and naia-web-new-conversation without corrupting an active turn", async () => {
+		resetVivariSessionMonitorForTests();
+		const app = makeSequentialAppServer();
+		const listeners = new Map<string, Set<() => void>>();
+		const target = {
+			addEventListener(type: string, fn: () => void) {
+				let set = listeners.get(type);
+				if (!set) {
+					set = new Set();
+					listeners.set(type, set);
+				}
+				set.add(fn);
+			},
+			removeEventListener(type: string, fn: () => void) {
+				listeners.get(type)?.delete(fn);
+			},
+		};
+		const engine = createVivariCodexEngine({
+			origin: "test-double",
+			createAppServer: () => app.server,
+			getSession: () => ({ token: "tok-clear" }),
+			emit: () => {},
+		});
+		const unbind = bindVivariCodexAuthLifecycle(engine, target);
+
+		// Turn 1
+		engine.sendLine(chatLine("r-ev-1", "turn 1"));
+		await flush();
+		// Fire naia-web-new-conversation WHILE turn 1 is still active: must not cancel/corrupt active turn
+		for (const fn of listeners.get("naia-web-new-conversation") ?? []) fn();
+		expect(engine.activeRequestIds()).toEqual(["r-ev-1"]);
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-1", turn: { id: "tu-1", status: "completed" } },
+		});
+
+		// Turn 2 must start a fresh thread because reset was queued during turn 1
+		engine.sendLine(chatLine("r-ev-2", "turn 2"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-2", turn: { id: "tu-2", status: "completed" } },
+		});
+
+		// Idle clear_session command resets thread immediately
+		engine.sendLine(JSON.stringify({ type: "clear_session" }));
+		expect(getVivariSessionSnapshot().turnCount).toBe(0);
+
+		// Turn 3 must start a 3rd fresh thread
+		engine.sendLine(chatLine("r-ev-3", "turn 3"));
+		await flush();
+		app.emit({
+			method: "turn/completed",
+			params: { threadId: "th-3", turn: { id: "tu-3", status: "completed" } },
+		});
+
+		const threadStarts = app.requests.filter((r) => r.method === "thread/start");
+		const turnStarts = app.requests.filter((r) => r.method === "turn/start");
+		expect(threadStarts).toHaveLength(3);
+		expect(turnStarts.map((r) => r.params?.threadId)).toEqual([
+			"th-1",
+			"th-2",
+			"th-3",
+		]);
+		unbind();
+		engine.dispose();
+	});
+
+	it("installVivariCodexEngine wires getConversationId to useChatStore.getState().localSessionId", async () => {
+		resetVivariSessionMonitorForTests();
+		const app = makeSequentialAppServer();
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "tok-wiring-conv");
+		const installed = installVivariCodexEngine({
+			createWasmAppServer: () => app.server,
+			loadGuest: async () => ({
+				writeFile: async () => {},
+				spawnNode: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+			}),
+		});
+		try {
+			useChatStore.getState().newConversation(null);
+			installed.engine.sendLine(chatLine("r-wire-1", "first conversation"));
+			await flush();
+			app.emit({
+				method: "turn/completed",
+				params: { threadId: "th-1", turn: { id: "tu-1", status: "completed" } },
+			});
+
+			// Click '+' (새 대화) -> useChatStore.newConversation() generates a new localSessionId
+			useChatStore.getState().newConversation(null);
+			installed.engine.sendLine(chatLine("r-wire-2", "second conversation"));
+			await flush();
+			app.emit({
+				method: "turn/completed",
+				params: { threadId: "th-2", turn: { id: "tu-2", status: "completed" } },
+			});
+
+			const threadStarts = app.requests.filter((r) => r.method === "thread/start");
+			const turnStarts = app.requests.filter((r) => r.method === "turn/start");
+			expect(threadStarts).toHaveLength(2);
+			expect(turnStarts.map((r) => r.params?.threadId)).toEqual([
+				"th-1",
+				"th-2",
+			]);
+		} finally {
+			installed.dispose();
+			localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
 		}
 	});
 });
