@@ -99,8 +99,8 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 			id: "regression-demo-app",
 			name: "Regression Demo App",
 			icon: "Wrench",
-			description: "Test app for app_tool matrix",
-			source: "builtin",
+			source: "code",
+			center: () => null,
 			tools: [
 				{
 					name: "demo_ping",

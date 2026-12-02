@@ -7484,7 +7484,10 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			"naia-config",
 			JSON.stringify({ provider: "nextain", model: "auto" }),
 		);
-		const fetchSpy = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+		const fetchSpy = vi.fn(
+			async (_url: string | URL | Request, _init?: RequestInit) =>
+				new Response(JSON.stringify({}), { status: 200 }),
+		);
 		vi.stubGlobal("fetch", fetchSpy);
 
 		render(<SettingsTab />);
