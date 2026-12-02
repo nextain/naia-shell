@@ -42,6 +42,15 @@ export {
 };
 
 export const DEFAULT_WEB_APPS_SANDBOX_ORIGIN = "https://apps-sandbox.naia.land";
+const CLOUD_DRIVE_SYNC_APP_ID = "land.naia.cloud-drive-sync";
+
+async function notifyPaidBuiltInAppUnlocked(appId: string): Promise<void> {
+	if (appId !== CLOUD_DRIVE_SYNC_APP_ID) return;
+	const { syncCloudDriveSyncEntitlement } = await import(
+		"../apps/cloud-drive-sync/index"
+	);
+	syncCloudDriveSyncEntitlement(true);
+}
 const WEB_APP_STORE_CONFIG_FALLBACK: AppConfig = {
 	provider: "nextain",
 	model: "gpt-6.1-terra",
@@ -303,6 +312,7 @@ export class DesktopTauriAppStoreAdapter implements PlatformAppStoreAdapter {
 			appId,
 			gatewayUrl: getStoreGatewayUrl(),
 		});
+		await notifyPaidBuiltInAppUnlocked(appId);
 	}
 
 	async uninstallApp(appId: string): Promise<void> {
@@ -611,6 +621,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		});
 		if (res.status === 409) {
 			// Already owned — treat purchase as idempotent success.
+			await notifyPaidBuiltInAppUnlocked(validId);
 			return;
 		}
 		if (res.status === 401) {
@@ -635,6 +646,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 				res.status,
 			);
 		}
+		await notifyPaidBuiltInAppUnlocked(validId);
 	}
 
 	async installApp(appId: string, options?: AppInstallOptions): Promise<void> {
@@ -645,13 +657,15 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 				`App ${validId} is scheduled for Stage 2`,
 			);
 		}
-		const isStage1BundledApp =
-			this.stage1HostedCatalog && STAGE1_HOSTED_BY_ID.has(validId);
+		const stage1Spec = this.stage1HostedCatalog
+			? STAGE1_HOSTED_BY_ID.get(validId)
+			: undefined;
+		const isStage1FreeBundledApp = Boolean(stage1Spec?.freeWithoutLogin);
 		if (options?.purchaseIfNeeded === false) {
 			if (!(await this.checkEntitlement(validId, { requireExplicit: true }))) {
 				throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
 			}
-		} else if (isStage1BundledApp) {
+		} else if (isStage1FreeBundledApp) {
 			// Best-effort entitlement sync when logged in; never fail Stage-1 hosted launch
 			// when api-dev omits charcard or marks ieumoffice coming_soon.
 			if (this.getAuthKey().trim()) {
@@ -670,6 +684,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 				await this.purchaseApp(validId);
 			}
 		}
+		await notifyPaidBuiltInAppUnlocked(validId);
 		const cfg = loadConfig() ?? WEB_APP_STORE_CONFIG_FALLBACK;
 		const next = Array.from(
 			new Set([...(this.configuredInstalledAppIds(cfg) ?? []), validId]),
@@ -712,11 +727,11 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		if (hasWebResetClearedApps()) return [];
 		if (!this.stage1HostedCatalog) return undefined;
 
-		// An unset list pins the default apps that the user has not removed.
+		// An unset list pins the default free apps that the user has not removed.
 		const deleted = new Set(cfg?.deletedApps ?? []);
-		return STAGE1_HOSTED_MINI_APPS.map(({ appId }) => appId).filter(
-			(id) => !deleted.has(id),
-		);
+		return STAGE1_HOSTED_MINI_APPS.filter((spec) => spec.freeWithoutLogin)
+			.map(({ appId }) => appId)
+			.filter((id) => !deleted.has(id));
 	}
 
 	async listInstalledManifests(): Promise<InstalledAppManifest[]> {
@@ -754,6 +769,10 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 					? true
 					: await this.checkEntitlement(appId).catch(() => false);
 				if (!entitled) return null;
+				if (STAGE1_HOSTED_BY_ID.get(appId)?.nativeBuiltIn) {
+					await notifyPaidBuiltInAppUnlocked(appId);
+					return null;
+				}
 				const candidateEntry =
 					product.hostedEntryUrl ??
 					this.resolveDefaultHostedEntryUrl(appId, product.version);

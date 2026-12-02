@@ -34,13 +34,6 @@ describe("Cloud Drive Sync paid entitlement gate", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("does NOT register land.naia.cloud-drive-sync at module import time", async () => {
-		appRegistry.unregister(CLOUD_DRIVE_SYNC_APP_ID);
-		vi.resetModules();
-		await import("../index");
-		expect(appRegistry.get(CLOUD_DRIVE_SYNC_APP_ID)).toBeUndefined();
-	});
-
 	it("registers descriptor with tier 2 tool and bumps appListVersion when entitled", () => {
 		const beforeVersion = useAppStore.getState().appListVersion;
 
@@ -158,5 +151,14 @@ describe("Cloud Drive Sync paid entitlement gate", () => {
 		expect(appRegistry.get(CLOUD_DRIVE_SYNC_APP_ID)).toBe(
 			NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR,
 		);
+	});
+
+	it("does NOT register land.naia.cloud-drive-sync at module import time", async () => {
+		vi.resetModules();
+		const { appRegistry: freshRegistry } = await import(
+			"../../../lib/app-registry"
+		);
+		await import("../index");
+		expect(freshRegistry.get(CLOUD_DRIVE_SYNC_APP_ID)).toBeUndefined();
 	});
 });

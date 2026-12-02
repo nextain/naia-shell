@@ -155,3 +155,12 @@ Rules the shell enforces:
 
 The portal storefront at `/{locale}/apps` uses the same public catalog source
 as the `/api/apps` response.
+
+## Paid Built-In Extension App Entitlement Gating
+
+Bundled shell apps that require a paid Store entitlement (such as `land.naia.cloud-drive-sync` at `1,000 Cr`, `freeWithoutLogin: false`, `nativeBuiltIn: true`) MUST NOT self-register into `appRegistry` at module import time:
+
+- **Catalog metadata**: Listed in `STAGE1_HOSTED_MINI_APPS` (`packages/shell/src/lib/app-catalog.ts`) with `defaultPriceCredits: 1000`, `freeWithoutLogin: false`, and `nativeBuiltIn: true` so the in-shell App Store displays the price even before gateway cache refresh, while unauthenticated default installed lists (`configuredInstalledAppIds`) exclude it.
+- **Entitlement synchronization**: `syncCloudDriveSyncEntitlement(entitled)` and `refreshCloudDriveSyncEntitlement()` (`packages/shell/src/apps/cloud-drive-sync/index.tsx`) register `NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR` (keeping `CloudDriveSyncApp` and `skill_cloud_drive_sync` Tier 2 intact) and bump `appListVersion` only when entitled, and unregister/close it immediately on logout or failed entitlement checks.
+- **Live unlock**: Successful `purchaseApp("land.naia.cloud-drive-sync")` or entitled `installApp` calls `syncCloudDriveSyncEntitlement(true)` immediately without requiring a page reload.
+- **Regression tests**: `packages/shell/src/apps/cloud-drive-sync/__tests__/cloud-drive-entitlement.test.ts` and `packages/shell/src/apps/cloud-drive-sync/__tests__/CloudDriveSyncApp.test.tsx`.
