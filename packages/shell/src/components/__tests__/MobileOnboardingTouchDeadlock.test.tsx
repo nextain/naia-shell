@@ -113,7 +113,34 @@ describe("MobileOnboardingTouchDeadlock — shouldShowOnboardingInWebMode", () =
 		).toBe(false);
 	});
 
-	it("wires shouldShowOnboardingInWebMode in App.tsx login/sync/hydration paths instead of raw onboardingComplete !== true", () => {
+	it("forces onboarding open in web mode when resetPending=true even for authenticated users, while preserving resetPending=false behavior", () => {
+		// Authenticated web user after explicit Reset -> ALWAYS true regardless of cfg shape
+		expect(shouldShowOnboardingInWebMode(null, true, true, true)).toBe(true);
+		expect(shouldShowOnboardingInWebMode(undefined, true, true, true)).toBe(
+			true,
+		);
+		expect(shouldShowOnboardingInWebMode({}, true, true, true)).toBe(true);
+		expect(
+			shouldShowOnboardingInWebMode({ onboardingComplete: false }, true, true, true),
+		).toBe(true);
+		expect(
+			shouldShowOnboardingInWebMode({ onboardingComplete: true }, true, true, true),
+		).toBe(true);
+
+		// Explicit resetPending=false preserves anti-touch-deadlock behavior
+		expect(shouldShowOnboardingInWebMode({}, true, true, false)).toBe(false);
+		expect(
+			shouldShowOnboardingInWebMode({ onboardingComplete: false }, true, true, false),
+		).toBe(false);
+		expect(
+			shouldShowOnboardingInWebMode({ onboardingComplete: true }, true, true, false),
+		).toBe(false);
+		expect(
+			shouldShowOnboardingInWebMode({ onboardingComplete: false }, true, false, false),
+		).toBe(true);
+	});
+
+	it("wires shouldShowOnboardingInWebMode in App.tsx login/sync/hydration paths with hasWebResetPendingOnboarding()", () => {
 		const appSource = readAppTsx();
 		expect(appSource).toContain("shouldShowOnboardingInWebMode");
 		expect(appSource).not.toContain(
@@ -122,5 +149,16 @@ describe("MobileOnboardingTouchDeadlock — shouldShowOnboardingInWebMode", () =
 		expect(appSource).not.toContain(
 			"setShowOnboarding(reconciled.onboardingComplete !== true)",
 		);
+
+		// Every call site of shouldShowOnboardingInWebMode(...) in App.tsx must pass hasWebResetPendingOnboarding()
+		const callRegex = /shouldShowOnboardingInWebMode\(([\s\S]*?)\);/g;
+		const calls = [...appSource.matchAll(callRegex)];
+		expect(calls.length).toBeGreaterThanOrEqual(4);
+		for (const match of calls) {
+			expect(
+				match[1],
+				`shouldShowOnboardingInWebMode call must pass hasWebResetPendingOnboarding(): ${match[0]}`,
+			).toContain("hasWebResetPendingOnboarding()");
+		}
 	});
 });
