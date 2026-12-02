@@ -11,6 +11,7 @@ import {
 	isOmniModel,
 	listLlmProviders,
 	providerSupportsRole,
+	registerLlmProvider,
 	selectOpenCodeNaiaModel,
 	sortModels,
 } from "../registry";
@@ -306,6 +307,83 @@ describe("registry — fetchNaiaPricing", () => {
 		expect(models!.find((m) => m.id === "HCX-007")).toBeUndefined();
 
 		vi.restoreAllMocks();
+	});
+
+	it("applies live pricing to Azure Foundry Claude models (anthropic:) and hides omitted legacy models", async () => {
+		const original = getLlmProvider("nextain")!;
+		const claudeIds = [
+			"claude-opus-5-5",
+			"claude-sonnet-5-5",
+			"claude-haiku-5-5",
+			"claude-fable-5-2",
+		];
+		registerLlmProvider({
+			...original,
+			models: [
+				...original.models,
+				...claudeIds.map((id) => ({
+					id,
+					label: id,
+					capabilities: ["llm"] as const,
+				})),
+				{
+					id: "claude-opus-5",
+					label: "claude-opus-5",
+					capabilities: ["llm"] as const,
+				},
+			],
+		});
+		try {
+			const gatewayResponse = [
+				{ model_key: "anthropic:claude-opus-5-5", input_price_per_million: 5.0, output_price_per_million: 25.0, cached_price_per_million: 0.5, cache_write_price_per_million: 6.25 },
+				{ model_key: "anthropic:claude-sonnet-5-5", input_price_per_million: 3.0, output_price_per_million: 15.0, cached_price_per_million: 0.3, cache_write_price_per_million: 3.75 },
+				{ model_key: "anthropic:claude-haiku-5-5", input_price_per_million: 1.0, output_price_per_million: 5.0, cached_price_per_million: 0.1, cache_write_price_per_million: 1.25 },
+				{ model_key: "anthropic:claude-fable-5-2", input_price_per_million: 2.0, output_price_per_million: 10.0, cached_price_per_million: 0.2, cache_write_price_per_million: null },
+			];
+			vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+				new Response(JSON.stringify(gatewayResponse), { status: 200 }),
+			);
+			const models = await fetchNaiaPricing("https://example.com");
+			expect(models).not.toBeNull();
+
+			expect(models!.find((m) => m.id === "claude-opus-5-5")).toMatchObject({
+				pricing: [5.0, 25.0],
+				cachePricing: { read: 0.5, write: 6.25 },
+			});
+			expect(models!.find((m) => m.id === "claude-sonnet-5-5")).toMatchObject({
+				pricing: [3.0, 15.0],
+				cachePricing: { read: 0.3, write: 3.75 },
+			});
+			expect(models!.find((m) => m.id === "claude-haiku-5-5")).toMatchObject({
+				pricing: [1.0, 5.0],
+				cachePricing: { read: 0.1, write: 1.25 },
+			});
+			expect(models!.find((m) => m.id === "claude-fable-5-2")).toMatchObject({
+				pricing: [2.0, 10.0],
+				cachePricing: { read: 0.2, write: null },
+			});
+
+			const liveMetadata = new Map(
+				claudeIds.map((id) => [
+					id,
+					{ capabilities: ["llm"] as const, supportsTools: true, operationalStatus: "live" },
+				]),
+			);
+			const annotated = applyNaiaModelMetadata(models!, liveMetadata);
+			for (const id of claudeIds) {
+				expect(annotated.find((m) => m.id === id)).toMatchObject({
+					operationalStatus: "live",
+					comingSoon: false,
+				});
+			}
+			expect(annotated.find((m) => m.id === "claude-opus-5")).toMatchObject({
+				operationalStatus: "catalog_missing",
+				comingSoon: true,
+			});
+		} finally {
+			registerLlmProvider(original);
+			vi.restoreAllMocks();
+		}
 	});
 
 	it("models not in gateway response have no pricing", async () => {
