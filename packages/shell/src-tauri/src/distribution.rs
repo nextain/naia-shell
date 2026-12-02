@@ -14,12 +14,16 @@ use std::path::Path;
 
 pub const MARKER_FILE: &str = "naia-distribution.txt";
 pub const MARKER_CONTENT: &str = "steam";
+pub const MARKER_CONTENT_MSIX: &str = "msix";
+pub const MARKER_CONTENT_MAS: &str = "mas";
 pub const STEAM_APP_ID: &str = "5354630";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Standard,
     Steam,
+    Msix,
+    MacAppStore,
     Unknown,
 }
 
@@ -28,12 +32,31 @@ impl Channel {
         match self {
             Channel::Standard => "standard",
             Channel::Steam => "steam",
+            Channel::Msix => "msix",
+            Channel::MacAppStore => "mas",
             Channel::Unknown => "unknown",
         }
     }
+
+    /// Whether this distribution channel may spawn the embedded `naia-bridge`
+    /// sidecar process [H6, PRD §9.2].
+    ///
+    /// macOS App Store (MAS) enforces App Sandbox restrictions against spawning
+    /// unsigned external CLIs, so MAS connects to a user-launched `naia-bridge`
+    /// over loopback instead. `Unknown` defaults to `false` (fail-closed).
+    pub fn supports_embedded_naia_bridge(self) -> bool {
+        matches!(self, Channel::Standard | Channel::Steam | Channel::Msix)
+    }
+
+    /// Whether this distribution channel uses the built-in Tauri updater [H6].
+    ///
+    /// Store channels (MSIX, Steam, MAS) rely on store-managed updates.
+    pub fn supports_builtin_updater(self) -> bool {
+        matches!(self, Channel::Standard)
+    }
 }
 
-/// `install_dir` 아래 표시 파일이 있거나 `steam_app_id_env` 가 Steam App ID 면 Steam 판.
+/// `install_dir` 아래 표시 파일이 있거나 `steam_app_id_env` 가 Steam App ID 면 해당 채널 판정.
 pub fn detect_channel(install_dir: Option<&Path>, steam_app_id_env: Option<&str>) -> Channel {
     if steam_app_id_env.map(str::trim) == Some(STEAM_APP_ID) {
         return Channel::Steam;
@@ -54,8 +77,13 @@ pub fn detect_channel(install_dir: Option<&Path>, steam_app_id_env: Option<&str>
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Channel::Standard,
         Ok(_) => match std::fs::read_to_string(&marker) {
             Ok(text) => {
-                if text.trim().eq_ignore_ascii_case(MARKER_CONTENT) {
+                let value = text.trim();
+                if value.eq_ignore_ascii_case(MARKER_CONTENT) {
                     Channel::Steam
+                } else if value.eq_ignore_ascii_case(MARKER_CONTENT_MSIX) {
+                    Channel::Msix
+                } else if value.eq_ignore_ascii_case(MARKER_CONTENT_MAS) {
+                    Channel::MacAppStore
                 } else {
                     Channel::Unknown
                 }
@@ -120,6 +148,10 @@ pub fn detect_current_channel() -> Channel {
     let (exe_path, env) = collect_distribution_inputs();
     let install_dir = exe_path.as_deref().and_then(Path::parent);
     detect_channel(install_dir, env.as_deref())
+}
+
+pub fn current_channel_supports_builtin_updater() -> bool {
+    detect_current_channel().supports_builtin_updater()
 }
 
 #[cfg(test)]
@@ -235,6 +267,81 @@ mod tests {
         let err_dir = dir.join("read_err");
         std::fs::create_dir_all(err_dir.join(MARKER_FILE)).unwrap();
         assert_eq!(detect_channel(Some(&err_dir), None).as_str(), "unknown");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn marker_file_msix_and_mas_detected() {
+        let msix_dir = temp_dir("msix");
+        std::fs::write(msix_dir.join(MARKER_FILE), "msix\n").unwrap();
+        assert_eq!(detect_channel(Some(&msix_dir), None), Channel::Msix);
+        assert_eq!(Channel::Msix.as_str(), "msix");
+        std::fs::remove_dir_all(&msix_dir).unwrap();
+
+        let mas_dir = temp_dir("mas");
+        std::fs::write(mas_dir.join(MARKER_FILE), "MAS\n").unwrap();
+        assert_eq!(detect_channel(Some(&mas_dir), None), Channel::MacAppStore);
+        assert_eq!(Channel::MacAppStore.as_str(), "mas");
+        std::fs::remove_dir_all(&mas_dir).unwrap();
+    }
+
+    #[test]
+    fn channel_embedded_naia_bridge_support_matrix() {
+        assert!(Channel::Standard.supports_embedded_naia_bridge());
+        assert!(Channel::Steam.supports_embedded_naia_bridge());
+        assert!(Channel::Msix.supports_embedded_naia_bridge());
+        assert!(!Channel::MacAppStore.supports_embedded_naia_bridge());
+        assert!(!Channel::Unknown.supports_embedded_naia_bridge());
+    }
+
+    #[test]
+    fn channel_builtin_updater_support_matrix() {
+        assert!(Channel::Standard.supports_builtin_updater());
+        assert!(!Channel::Steam.supports_builtin_updater());
+        assert!(!Channel::Msix.supports_builtin_updater());
+        assert!(!Channel::MacAppStore.supports_builtin_updater());
+        assert!(!Channel::Unknown.supports_builtin_updater());
+    }
+
+    #[test]
+    fn current_channel_supports_builtin_updater_by_channel() {
+        let dir = temp_dir("builtin_updater");
+
+        // standard (no marker) -> true
+        {
+            let sub = dir.join("standard");
+            std::fs::create_dir_all(&sub).unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(current_channel_supports_builtin_updater());
+        }
+
+        // msix -> false
+        {
+            let sub = dir.join("msix");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(MARKER_FILE), "msix\n").unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(!current_channel_supports_builtin_updater());
+        }
+
+        // steam -> false
+        {
+            let sub = dir.join("steam");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(MARKER_FILE), "steam\n").unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(!current_channel_supports_builtin_updater());
+        }
+
+        // mas -> false
+        {
+            let sub = dir.join("mas");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(MARKER_FILE), "mas\n").unwrap();
+            let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+            assert!(!current_channel_supports_builtin_updater());
+        }
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

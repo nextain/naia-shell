@@ -24,6 +24,7 @@ mod ego_host;
 mod ego_host_bridge;
 mod herdr;
 mod memory;
+mod naia_bridge_sidecar;
 mod ollama_runtime;
 mod platform;
 mod project_catalog;
@@ -5958,6 +5959,12 @@ fn get_distribution_channel() -> String {
     distribution::detect_current_channel().as_str().to_string()
 }
 
+/// Whether the built-in Tauri updater is allowed for the current distribution channel [H6].
+#[tauri::command]
+fn naia_builtin_updater_allowed() -> bool {
+    distribution::current_channel_supports_builtin_updater()
+}
+
 #[cfg(test)]
 #[test]
 fn native_ipc_get_distribution_channel_invoked() {
@@ -6034,6 +6041,37 @@ fn native_ipc_get_distribution_channel_invoked() {
         assert_eq!(get_distribution_channel(), "steam");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_ipc_naia_builtin_updater_allowed() {
+    let dir = std::env::temp_dir().join(format!(
+        "naia-updater-ipc-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    for (tag, marker, expected) in [
+        ("standard", None, true),
+        ("msix", Some("msix\n"), false),
+        ("steam", Some("steam\n"), false),
+        ("mas", Some("mas\n"), false),
+    ] {
+        let sub = dir.join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        if let Some(content) = marker {
+            std::fs::write(sub.join(distribution::MARKER_FILE), content).unwrap();
+        }
+        let _guard = distribution::set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
+        assert_eq!(naia_builtin_updater_allowed(), expected, "channel {tag}");
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Fetch account balance in the native process. WebView fetch can be blocked by
@@ -14631,6 +14669,10 @@ pub fn run() {
             memory_import_backup,
             fetch_naia_balance,
             get_distribution_channel,
+            naia_builtin_updater_allowed,
+            naia_bridge_sidecar::naia_bridge_sidecar_status,
+            naia_bridge_sidecar::naia_bridge_sidecar_start,
+            naia_bridge_sidecar::naia_bridge_sidecar_stop,
             list_audio_output_devices,
             detect_gpu_vram,
             generate_oauth_state,
@@ -15313,6 +15355,7 @@ pub fn run() {
                 let project_agents: tauri::State<'_, project_agent_pty::ProjectAgentRegistry> =
                     app_handle.state();
                 project_agent_pty::shutdown_project_agent_sessions(&project_agents);
+                naia_bridge_sidecar::stop_global_sidecar();
                 shutdown_owned_runtimes(app_handle, "application_exit");
             }
             #[cfg(target_os = "macos")]
@@ -15349,6 +15392,7 @@ fn shutdown_owned_runtimes(app_handle: &tauri::AppHandle, reason: &'static str) 
     // Kill Chrome on app exit (not on React component unmount)
     crate::browser::browser_embed_kill();
     // #582 S6b: 정상 종료도 소유 런타임 정리 경로다 (계약 4.8).
+    crate::naia_bridge_sidecar::stop_global_sidecar();
     crate::ego_host_bridge::stop_blocking("cleanup(shutdown)"); // #582 S6c
     crate::ego_host::cleanup_current_adk("cleanup(shutdown)");
 

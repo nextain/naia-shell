@@ -1,0 +1,15 @@
+{
+	"bundle": {
+		"createUpdaterArtifacts": false,
+		"targets": ["msix"],
+		"publisher": "Nextain Inc.",
+		"resources": {
+			"../../naia-bridge/package.json": "naia-bridge/package.json",
+			"../../naia-bridge/bin/": "naia-bridge/bin/",
+			"../../naia-bridge/dist/": "naia-bridge/dist/"
+		},
+		"windows": {
+			"digestAlgorithm": "sha256"
+		}
+	}
+}

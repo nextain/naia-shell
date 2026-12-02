@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	clearLocalBridgeToken,
+	createLocalBridgeAgent,
+	getLocalBridgeToken,
+	LOCAL_BRIDGE_CONFIG_KEY,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	loadLocalBridgeConfig,
+	pairLocalBridge,
+	probeLocalBridge,
+	revokeLocalBridge,
+	saveLocalBridgeConfig,
+} from "../local-bridge-client";
+import {
+	createWebChatEngineRouter,
+	getLocalBridgeAgent,
+	getWebChatEngine,
+	setLocalBridgeAgent,
+	setWebChatEngine,
+} from "../web-engine-select";
+
+function makeBridge() {
+	const lines: string[] = [];
+	return { lines, sendLine: (line: string) => void lines.push(line) };
+}
+
+function chatLine(requestId: string): string {
+	return JSON.stringify({
+		type: "chat_request",
+		requestId,
+		messages: [{ role: "user", content: "hello local" }],
+	});
+}
+
+describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		sessionStorage.clear();
+		setLocalBridgeAgent(null);
+	});
+
+	afterEach(() => {
+		localStorage.clear();
+		sessionStorage.clear();
+		setLocalBridgeAgent(null);
+		vi.restoreAllMocks();
+	});
+
+	it("recovers safely from corrupted localStorage JSON [L10]", () => {
+		localStorage.setItem(LOCAL_BRIDGE_CONFIG_KEY, "{not-valid-json");
+		const cfg = loadLocalBridgeConfig();
+		expect(cfg.baseUrl).toBe("http://127.0.0.1:3940");
+		expect(cfg.adapter).toBe("agy");
+		expect(cfg.persistToken).toBe(false);
+	});
+
+	it("stores bearer token in sessionStorage by default and clears both storages on revoke/logout [H3]", async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/health")) {
+				return new Response(JSON.stringify({ ok: true, version: "0.1.0" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (url.endsWith("/v1/pair/exchange")) {
+				return new Response(
+					JSON.stringify({ token: "secret-session-tok", tokenId: "t1", expiresAt: Date.now() + 60_000 }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.endsWith("/v1/pair/revoke")) {
+				expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+					"Bearer secret-session-tok",
+				);
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			return new Response("not found", { status: 404 });
+		});
+
+		const health = await probeLocalBridge("http://127.0.0.1:3940", fetchMock as typeof fetch);
+		expect(health.ok).toBe(true);
+
+		const paired = await pairLocalBridge("http://127.0.0.1:3940", "123456", {
+			persistToken: false,
+			fetchImpl: fetchMock as typeof fetch,
+		});
+		expect(paired.ok).toBe(true);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe("secret-session-tok");
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(getLocalBridgeToken()).toBe("secret-session-tok");
+
+		// Even if localStorage also had a stale token, revoke clears both
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "stale-tok");
+		await revokeLocalBridge("http://127.0.0.1:3940", undefined, fetchMock as typeof fetch);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		clearLocalBridgeToken();
+	});
+
+	it("streams SSE deltas via fetch + Authorization Bearer and supports cancel_stream abort [H2]", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+		});
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-abc");
+
+		const abortCalls: string[] = [];
+		const encoder = new TextEncoder();
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/chat/stream")) {
+				const headers = init?.headers as Record<string, string>;
+				expect(headers.Authorization).toBe("Bearer tok-abc");
+				expect(url).not.toContain("token=");
+				const stream = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(
+							encoder.encode(
+								`event: delta\ndata: ${JSON.stringify({ text: "Hi " })}\n\n` +
+									`event: delta\ndata: ${JSON.stringify({ text: "Local" })}\n\n` +
+									`event: done\ndata: {}\n\n`,
+							),
+						);
+						controller.close();
+					},
+				});
+				return new Response(stream, {
+					status: 200,
+					headers: { "Content-Type": "text/event-stream" },
+				});
+			}
+			if (url.endsWith("/v1/chat/abort")) {
+				abortCalls.push(String(init?.body ?? ""));
+				return new Response(JSON.stringify({ ok: true, aborted: true }), { status: 200 });
+			}
+			return new Response("not found", { status: 404 });
+		});
+
+		const emitted: Array<{ event: string; payload: Record<string, unknown> }> = [];
+		const agent = createLocalBridgeAgent({
+			emit: (event, payload) => {
+				emitted.push({ event, payload: JSON.parse(payload) as Record<string, unknown> });
+			},
+			fetchImpl: fetchMock as typeof fetch,
+		});
+
+		agent.sendLine(chatLine("req-lb-1"));
+		await vi.waitFor(() => {
+			expect(emitted.some((e) => e.payload.type === "finish")).toBe(true);
+		});
+
+		expect(emitted.map((e) => e.payload)).toEqual([
+			{ type: "text", requestId: "req-lb-1", text: "Hi " },
+			{ type: "text", requestId: "req-lb-1", text: "Local" },
+			{ type: "finish", requestId: "req-lb-1" },
+		]);
+
+		agent.sendLine(JSON.stringify({ type: "cancel_stream", requestId: "req-lb-2" }));
+		await vi.waitFor(() => {
+			expect(abortCalls.length).toBe(1);
+		});
+		expect(JSON.parse(abortCalls[0])).toEqual({ requestId: "req-lb-2" });
+	});
+
+	it("routes local-bridge engine explicitly and NEVER silently falls back to direct [M9]", () => {
+		setWebChatEngine("local-bridge");
+		expect(getWebChatEngine()).toBe("local-bridge");
+
+		const direct = makeBridge();
+		const localBridge = makeBridge();
+		const emitted: string[] = [];
+
+		// 1) When unavailable -> emits local_bridge_unavailable, direct NOT called
+		const routerUnavailable = createWebChatEngineRouter({
+			direct,
+			getVivari: () => null,
+			getLocalBridge: () => null,
+			getEngine: () => "local-bridge",
+			emit: (_event, payload) => void emitted.push(payload),
+		});
+		routerUnavailable.sendLine(chatLine("lb-unavail"));
+		expect(direct.lines).toEqual([]);
+		expect(JSON.parse(emitted[0] ?? "{}")).toMatchObject({
+			type: "error",
+			requestId: "lb-unavail",
+			code: "local_bridge_unavailable",
+		});
+
+		// 2) When available -> routes chat to localBridge, control lines to direct
+		setLocalBridgeAgent(localBridge);
+		expect(getLocalBridgeAgent()).toBe(localBridge);
+		const routerReady = createWebChatEngineRouter({
+			direct,
+			getVivari: () => null,
+			getLocalBridge: getLocalBridgeAgent,
+			getEngine: () => "local-bridge",
+			emit: () => {},
+		});
+		routerReady.sendLine(chatLine("lb-ok"));
+		expect(localBridge.lines).toEqual([chatLine("lb-ok")]);
+		expect(direct.lines).toEqual([]);
+
+		const speechLine = JSON.stringify({
+			type: "configure_speech_profile",
+			requestId: "sp-1",
+		});
+		routerReady.sendLine(speechLine);
+		expect(direct.lines).toEqual([speechLine]);
+		expect(localBridge.lines).toEqual([chatLine("lb-ok")]);
+	});
+});

@@ -1,0 +1,197 @@
+import type { ChatMessage } from "./adapters.js";
+
+const DEFAULT_MAX_INJECT_CHARS = 1_200;
+const DATA_PRIVATE_RE = /(^|\/)data-private(\/|$)/i;
+const EXTRACT_LINE_RE =
+	/(?:^|\b)(?:decision|decided|prefer|preference|promise|agreed|commit|commitment|결정|선호|약속|합의|원칙)(?:\b|[:：])/i;
+
+export interface MemoryStoreRecordLike {
+	id: string;
+	namespace: string;
+	content: string;
+	tags: string[];
+	sourcePath?: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface MemoryStoreLike {
+	searchMemory(input: {
+		query: string;
+		namespace?: string;
+		limit?: number;
+	}): Promise<Array<MemoryStoreRecordLike & { score?: number }>>;
+	saveMemory(input: {
+		namespace?: string;
+		content: string;
+		tags?: string[];
+		sourcePath?: string;
+	}): Promise<MemoryStoreRecordLike>;
+}
+
+export interface TurnMemoryHooksOptions {
+	memoryStore: MemoryStoreLike;
+	maxInjectChars?: number;
+	defaultNamespace?: string;
+	searchLimit?: number;
+}
+
+export interface BeforeTurnInput {
+	messages?: ChatMessage[];
+	prompt?: string;
+	namespace?: string;
+}
+
+export interface BeforeTurnResult {
+	messages: ChatMessage[];
+	prompt?: string;
+	injectedBlock: string | null;
+}
+
+export interface AfterTurnInput {
+	userText: string;
+	assistantText: string;
+	namespace?: string;
+	sourcePath?: string;
+}
+
+export interface TurnMemoryHooks {
+	beforeTurn(input: BeforeTurnInput): Promise<BeforeTurnResult>;
+	afterTurn(input: AfterTurnInput): Promise<MemoryStoreRecordLike | null>;
+}
+
+function maskSecrets(text: string): string {
+	let masked = text;
+	masked = masked.replace(
+		/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+		"[REDACTED]",
+	);
+	masked = masked.replace(/BEGIN [A-Z0-9 ]*PRIVATE KEY/g, "[REDACTED]");
+	masked = masked.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+	masked = masked.replace(/\bAIza[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+	masked = masked.replace(/\bghp_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+	masked = masked.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, "Bearer [REDACTED]");
+	return masked;
+}
+
+function isPrivateSourcePath(sourcePath?: string): boolean {
+	if (!sourcePath) return false;
+	return DATA_PRIVATE_RE.test(sourcePath.replaceAll("\\", "/"));
+}
+
+function findLastUserText(messages?: ChatMessage[], prompt?: string): string {
+	if (Array.isArray(messages)) {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const msg = messages[i];
+			if (msg && msg.role === "user" && typeof msg.content === "string" && msg.content.trim()) {
+				return msg.content.trim();
+			}
+		}
+	}
+	return typeof prompt === "string" ? prompt.trim() : "";
+}
+
+function buildInjectedBlock(items: Array<{ content: string }>, maxChars: number): string | null {
+	if (items.length === 0 || maxChars <= 0) return null;
+	const header = "[naia-memory]\n";
+	if (maxChars <= header.length) {
+		return header.slice(0, maxChars);
+	}
+
+	let block = header;
+	for (const item of items) {
+		const line = `- ${item.content.replace(/\s+/g, " ").trim()}\n`;
+		if (block.length + line.length <= maxChars) {
+			block += line;
+		} else {
+			const remaining = maxChars - block.length;
+			if (remaining > 4) {
+				block += `${line.slice(0, remaining - 3)}...`;
+			}
+			break;
+		}
+	}
+	return block.trimEnd().slice(0, maxChars);
+}
+
+function extractTurnSummary(userText: string, assistantText: string): string | null {
+	const combinedLines = `${userText}\n${assistantText}`
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0);
+
+	const explicit = combinedLines.filter((line) => EXTRACT_LINE_RE.test(line));
+	if (explicit.length > 0) {
+		return explicit.slice(0, 4).join(" | ").slice(0, 800);
+	}
+
+	const u = userText.trim();
+	const a = assistantText.trim();
+	if (!u && !a) return null;
+	return `Q: ${u.slice(0, 200)} / A: ${a.slice(0, 300)}`.trim();
+}
+
+export function createTurnMemoryHooks(options: TurnMemoryHooksOptions): TurnMemoryHooks {
+	const maxInjectChars = options.maxInjectChars ?? DEFAULT_MAX_INJECT_CHARS;
+	const defaultNamespace = options.defaultNamespace ?? "personal";
+	const searchLimit = options.searchLimit ?? 5;
+
+	return {
+		async beforeTurn(input: BeforeTurnInput): Promise<BeforeTurnResult> {
+			const messages = Array.isArray(input.messages)
+				? input.messages.map((m) => ({ ...m }))
+				: [];
+			const query = findLastUserText(messages, input.prompt);
+			if (!query) {
+				return { messages, prompt: input.prompt, injectedBlock: null };
+			}
+
+			const namespace = input.namespace ?? defaultNamespace;
+			const hits = await options.memoryStore.searchMemory({
+				query,
+				namespace,
+				limit: searchLimit,
+			});
+			const injectedBlock = buildInjectedBlock(hits, maxInjectChars);
+			if (!injectedBlock) {
+				return { messages, prompt: input.prompt, injectedBlock: null };
+			}
+
+			if (messages.length > 0 && messages[0].role === "system") {
+				const combined = `${injectedBlock}\n\n${messages[0].content}`;
+				messages[0] = { role: "system", content: combined };
+			} else {
+				messages.unshift({ role: "system", content: injectedBlock });
+			}
+
+			const nextPrompt =
+				input.prompt !== undefined && input.messages === undefined
+					? `${injectedBlock}\n\n${input.prompt}`
+					: input.prompt;
+
+			return {
+				messages,
+				prompt: nextPrompt,
+				injectedBlock,
+			};
+		},
+
+		async afterTurn(input: AfterTurnInput): Promise<MemoryStoreRecordLike | null> {
+			const rawSummary = extractTurnSummary(input.userText, input.assistantText);
+			if (!rawSummary) return null;
+
+			const maskedSummary = maskSecrets(rawSummary);
+			// Enforce PRD §6.1: data-private/ sources are ALWAYS isolated in personal namespace
+			const targetNamespace = isPrivateSourcePath(input.sourcePath)
+				? "personal"
+				: (input.namespace ?? defaultNamespace);
+
+			return options.memoryStore.saveMemory({
+				namespace: targetNamespace,
+				content: maskedSummary,
+				sourcePath: input.sourcePath,
+				tags: ["auto-turn"],
+			});
+		},
+	};
+}

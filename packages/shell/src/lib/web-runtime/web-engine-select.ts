@@ -2,7 +2,7 @@ import { loadConfig } from "../config";
 import type { AgentBridge } from "./agent-bridge";
 import { getWebAuthKey, WEB_REMOTE_KEY_STORAGE_KEY } from "./web-auth";
 
-export type WebChatEngine = "direct" | "vivari-codex";
+export type WebChatEngine = "direct" | "vivari-codex" | "local-bridge";
 
 export const WEB_CHAT_ENGINE_STORAGE_KEY = "naia-web-chat-engine";
 
@@ -94,20 +94,30 @@ export function resolveAutoWebChatEngine(deps?: {
 export function getWebChatEngine(): WebChatEngine {
 	try {
 		const value = localStorage.getItem(WEB_CHAT_ENGINE_STORAGE_KEY);
-		return value === "vivari-codex" ? "vivari-codex" : "direct";
+		if (value === "vivari-codex") return "vivari-codex";
+		if (value === "local-bridge") return "local-bridge";
+		return "direct";
 	} catch {
 		return "direct";
 	}
 }
 
 export function setWebChatEngine(engine: WebChatEngine): void {
-	localStorage.setItem(
-		WEB_CHAT_ENGINE_STORAGE_KEY,
-		engine === "vivari-codex" ? "vivari-codex" : "direct",
-	);
+	try {
+		const normalized: WebChatEngine =
+			engine === "vivari-codex"
+				? "vivari-codex"
+				: engine === "local-bridge"
+					? "local-bridge"
+					: "direct";
+		localStorage.setItem(WEB_CHAT_ENGINE_STORAGE_KEY, normalized);
+	} catch {
+		// ignore storage errors
+	}
 }
 
 let vivariBridge: AgentBridge | null = null;
+let localBridge: AgentBridge | null = null;
 
 export function setVivariCodexBridge(bridge: AgentBridge | null): void {
 	vivariBridge = bridge;
@@ -117,9 +127,18 @@ export function getVivariCodexBridge(): AgentBridge | null {
 	return vivariBridge;
 }
 
+export function setLocalBridgeAgent(bridge: AgentBridge | null): void {
+	localBridge = bridge;
+}
+
+export function getLocalBridgeAgent(): AgentBridge | null {
+	return localBridge;
+}
+
 export function createWebChatEngineRouter(deps: {
 	direct: AgentBridge;
 	getVivari: () => AgentBridge | null;
+	getLocalBridge?: () => AgentBridge | null;
 	getEngine: () => WebChatEngine;
 	emit: (event: string, payload: string) => void;
 }): AgentBridge {
@@ -144,7 +163,26 @@ export function createWebChatEngineRouter(deps: {
 			const requestId =
 				typeof parsed?.requestId === "string" ? parsed.requestId : null;
 			if (type === "chat_request") {
-				if (deps.getEngine() !== "vivari-codex") {
+				const engine = deps.getEngine();
+				if (engine === "local-bridge") {
+					const local = deps.getLocalBridge?.() ?? null;
+					if (!local) {
+						deps.emit(
+							"agent_response",
+							JSON.stringify({
+								type: "error",
+								requestId: requestId ?? "",
+								code: "local_bridge_unavailable",
+								message: "Local bridge engine is not available",
+							}),
+						);
+						return;
+					}
+					rememberOwner(requestId, local);
+					local.sendLine(line);
+					return;
+				}
+				if (engine !== "vivari-codex") {
 					rememberOwner(requestId, deps.direct);
 					deps.direct.sendLine(line);
 					return;

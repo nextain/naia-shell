@@ -1,0 +1,10 @@
+{
+	"bundle": {
+		"createUpdaterArtifacts": false,
+		"targets": ["app"],
+		"macOS": {
+			"infoPlist": "Info.plist",
+			"entitlements": "entitlements.mas.plist"
+		}
+	}
+}

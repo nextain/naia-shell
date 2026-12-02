@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+import {
+	createBridgeServer,
+	createRelayBridgeClient,
+	hashPairingCode,
+} from "../dist/index.js";
+
+function parseArgs(argv) {
+	const opts = {
+		host: "127.0.0.1",
+		port: 3940,
+		stateDir: "",
+		workspaceAllow: [],
+		sshAllow: [],
+		originAllow: [],
+		allowLanOpenAi: false,
+		printReadyJson: false,
+		relayUrl: "",
+		bridgeId: "",
+	};
+
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		const next = argv[i + 1];
+		switch (arg) {
+			case "--host":
+				if (next !== undefined) {
+					opts.host = next;
+					i += 1;
+				}
+				break;
+			case "--port":
+				if (next !== undefined) {
+					const parsed = Number(next);
+					if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+						throw new Error(`Invalid --port value: ${next}`);
+					}
+					opts.port = parsed;
+					i += 1;
+				}
+				break;
+			case "--state-dir":
+				if (next !== undefined) {
+					opts.stateDir = next;
+					i += 1;
+				}
+				break;
+			case "--workspace-allow":
+				if (next !== undefined) {
+					opts.workspaceAllow.push(next);
+					i += 1;
+				}
+				break;
+			case "--ssh-allow":
+				if (next !== undefined) {
+					opts.sshAllow.push(next);
+					i += 1;
+				}
+				break;
+			case "--origin-allow":
+				if (next !== undefined) {
+					opts.originAllow.push(next);
+					i += 1;
+				}
+				break;
+			case "--allow-lan-openai":
+				opts.allowLanOpenAi = true;
+				break;
+			case "--print-ready-json":
+				opts.printReadyJson = true;
+				break;
+			case "--relay-url":
+				if (next !== undefined) {
+					opts.relayUrl = next;
+					i += 1;
+				}
+				break;
+			case "--bridge-id":
+				if (next !== undefined) {
+					opts.bridgeId = next;
+					i += 1;
+				}
+				break;
+			default:
+				throw new Error(`Unknown argument: ${arg}`);
+		}
+	}
+
+	if (!opts.stateDir) {
+		const xdgState = process.env.XDG_STATE_HOME;
+		opts.stateDir = xdgState
+			? path.join(xdgState, "naia-bridge")
+			: path.join(os.homedir(), ".local", "state", "naia-bridge");
+	}
+	return opts;
+}
+
+async function main() {
+	const opts = parseArgs(process.argv.slice(2));
+	const handle = await createBridgeServer({
+		host: opts.host,
+		port: opts.port,
+		stateDir: opts.stateDir,
+		workspaceAllow: opts.workspaceAllow,
+		sshAllow: opts.sshAllow,
+		extraAllowedOrigins: opts.originAllow,
+		allowLanOpenAi: opts.allowLanOpenAi,
+	});
+
+	let relayClient = null;
+	if (opts.relayUrl) {
+		const bridgeId =
+			opts.bridgeId || `bridge-${crypto.randomBytes(6).toString("hex")}`;
+		relayClient = createRelayBridgeClient({
+			relayUrl: opts.relayUrl,
+			bridgeId,
+			pairingStore: handle.pairingStore,
+			executionManager: handle.executionManager,
+			pairingCodeHash: hashPairingCode(handle.pairingCode),
+		});
+		if (!opts.printReadyJson) {
+			process.stderr.write(
+				`naia-bridge outbound relay connecting to ${opts.relayUrl} (bridgeId=${bridgeId})\n`,
+			);
+		}
+	}
+
+	if (opts.printReadyJson) {
+		process.stdout.write(
+			`${JSON.stringify({
+				type: "ready",
+				host: handle.host,
+				port: handle.port,
+				pairingCode: handle.pairingCode,
+				...(relayClient ? { bridgeId: relayClient.bridgeId } : {}),
+			})}\n`,
+		);
+	} else {
+		process.stderr.write(
+			`naia-bridge listening on http://${handle.host}:${handle.port}\n`,
+		);
+		process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
+	}
+
+	let shuttingDown = false;
+	const shutdown = async () => {
+		if (shuttingDown) return;
+		shuttingDown = true;
+		if (relayClient) {
+			await relayClient.close();
+		}
+		await handle.close();
+		process.exit(0);
+	};
+
+	process.on("SIGINT", () => void shutdown());
+	process.on("SIGTERM", () => void shutdown());
+
+	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF
+	if (opts.printReadyJson || !process.stdin.isTTY) {
+		process.stdin.resume();
+		process.stdin.on("end", () => void shutdown());
+		process.stdin.on("close", () => void shutdown());
+	}
+}
+
+main().catch((err) => {
+	process.stderr.write(`naia-bridge fatal: ${err instanceof Error ? err.message : String(err)}\n`);
+	process.exit(1);
+});

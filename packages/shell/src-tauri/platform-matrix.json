@@ -293,5 +293,51 @@
 				}
 			]
 		}
+	},
+	"stores": {
+		"$comment": "3대 스토어 통합 패키징 프로파일 (PRD-NAIA-BRIDGE-20261130 9.2절 / H6): 내장 업데이터·Herdr 배제, naia-bridge 연동.",
+		"msix": {
+			"overlay": "tauri.conf.msix.json",
+			"platforms": ["win32"],
+			"targets": ["msix"],
+			"createUpdaterArtifacts": false,
+			"disableBuiltinUpdater": true,
+			"includeHerdr": false,
+			"includeNaiaBridge": true,
+			"naiaBridgeMode": "sidecar",
+			"naiaBridgeResources": {
+				"../../naia-bridge/package.json": "naia-bridge/package.json",
+				"../../naia-bridge/bin/": "naia-bridge/bin/",
+				"../../naia-bridge/dist/": "naia-bridge/dist/"
+			}
+		},
+		"steam": {
+			"overlay": "tauri.conf.steam.json",
+			"platforms": ["win32", "darwin", "linux"],
+			"createUpdaterArtifacts": false,
+			"disableBuiltinUpdater": true,
+			"includeHerdr": false,
+			"includeNaiaBridge": true,
+			"naiaBridgeMode": "sidecar",
+			"naiaBridgeResources": {
+				"../../naia-bridge/package.json": "naia-bridge/package.json",
+				"../../naia-bridge/bin/": "naia-bridge/bin/",
+				"../../naia-bridge/dist/": "naia-bridge/dist/"
+			}
+		},
+		"mas": {
+			"overlay": "tauri.conf.mas.json",
+			"platforms": ["darwin"],
+			"targets": ["app"],
+			"createUpdaterArtifacts": false,
+			"disableBuiltinUpdater": true,
+			"includeHerdr": false,
+			"includeNaiaBridge": true,
+			"naiaBridgeMode": "external-loopback",
+			"macOS": {
+				"infoPlist": "Info.plist",
+				"entitlements": "entitlements.mas.plist"
+			}
+		}
 	}
 }

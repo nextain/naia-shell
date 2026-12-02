@@ -1,0 +1,231 @@
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	validateHostHeader,
+	validateOpenAiEndpoint,
+	validateOriginHeader,
+} from "../src/security.js";
+import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
+
+function rawHttpRequest(opts: {
+	port: number;
+	method: string;
+	path: string;
+	headers?: Record<string, string>;
+	body?: string;
+}): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+	return new Promise((resolve, reject) => {
+		const req = http.request(
+			{
+				host: "127.0.0.1",
+				port: opts.port,
+				method: opts.method,
+				path: opts.path,
+				headers: opts.headers,
+			},
+			(res) => {
+				let data = "";
+				res.setEncoding("utf8");
+				res.on("data", (chunk) => {
+					data += chunk;
+				});
+				res.on("end", () => {
+					resolve({
+						status: res.statusCode ?? 0,
+						headers: res.headers,
+						body: data,
+					});
+				});
+			},
+		);
+		req.on("error", reject);
+		if (opts.body) req.write(opts.body);
+		req.end();
+	});
+}
+
+describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
+	let stateDir: string;
+	let handle: BridgeServerHandle | null = null;
+
+	beforeEach(async () => {
+		stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-bridge-sec-"));
+	});
+
+	afterEach(async () => {
+		if (handle) {
+			await handle.close();
+			handle = null;
+		}
+		await fs.rm(stateDir, { recursive: true, force: true });
+	});
+
+	it("blocks DNS rebinding via strict Host header check (403) [H1]", async () => {
+		handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
+		const res = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/health",
+			headers: { Host: `evil.com:${handle.port}` },
+		});
+		expect(res.status).toBe(403);
+		expect(validateHostHeader(`127.0.0.1:${handle.port}`, "127.0.0.1", handle.port)).toBe(true);
+		expect(validateHostHeader(`localhost:${handle.port}`, "127.0.0.1", handle.port)).toBe(true);
+		expect(validateHostHeader(`evil.com:${handle.port}`, "127.0.0.1", handle.port)).toBe(false);
+	});
+
+	it("blocks Origin prefix bypass (http://localhost.evil.com -> 403) [H1]", async () => {
+		handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
+		const res = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/health",
+			headers: {
+				Host: `127.0.0.1:${handle.port}`,
+				Origin: "http://localhost.evil.com",
+			},
+		});
+		expect(res.status).toBe(403);
+		expect(validateOriginHeader("http://localhost.evil.com").allowed).toBe(false);
+		expect(validateOriginHeader("https://www.naia.land.evil.com").allowed).toBe(false);
+		expect(validateOriginHeader("http://www.naia.land").allowed).toBe(false);
+	});
+
+	it("returns PNA, CORP, CORS, and Vary headers for allowed Origin [H2]", async () => {
+		handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
+		const res = await rawHttpRequest({
+			port: handle.port,
+			method: "OPTIONS",
+			path: "/v1/chat/stream",
+			headers: {
+				Host: `127.0.0.1:${handle.port}`,
+				Origin: "https://www.naia.land",
+				"Access-Control-Request-Private-Network": "true",
+			},
+		});
+		expect(res.status).toBe(204);
+		expect(res.headers["access-control-allow-origin"]).toBe("https://www.naia.land");
+		expect(res.headers["access-control-allow-private-network"]).toBe("true");
+		expect(res.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+		expect(String(res.headers.vary)).toContain("Origin");
+		expect(String(res.headers.vary)).toContain("Access-Control-Request-Private-Network");
+	});
+
+	it("rejects ?token= query-string authentication [H2]", async () => {
+		handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
+		const pairRes = await rawHttpRequest({
+			port: handle.port,
+			method: "POST",
+			path: "/v1/pair/exchange",
+			headers: {
+				Host: `127.0.0.1:${handle.port}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ code: handle.pairingCode }),
+		});
+		expect(pairRes.status).toBe(200);
+		const { token } = JSON.parse(pairRes.body) as { token: string };
+
+		const queryAuthRes = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: `/v1/adapters?token=${encodeURIComponent(token)}`,
+			headers: { Host: `127.0.0.1:${handle.port}` },
+		});
+		expect(queryAuthRes.status).toBe(401);
+
+		const bearerAuthRes = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/v1/adapters",
+			headers: {
+				Host: `127.0.0.1:${handle.port}`,
+				Authorization: `Bearer ${token}`,
+			},
+		});
+		expect(bearerAuthRes.status).toBe(200);
+	});
+
+	it("blocks SSRF targets: link-local metadata, 0.0.0.0, file://, LAN by default, and allows LAN only with allowLanOpenAi [H5]", async () => {
+		const meta = await validateOpenAiEndpoint("http://169.254.169.254/latest/meta-data/", {
+			allowLanOpenAi: true,
+		});
+		expect(meta.ok).toBe(false);
+
+		const zero = await validateOpenAiEndpoint("http://0.0.0.0:8080/v1/chat/completions", {
+			allowLanOpenAi: true,
+		});
+		expect(zero.ok).toBe(false);
+
+		const fileScheme = await validateOpenAiEndpoint("file:///etc/passwd", {
+			allowLanOpenAi: true,
+		});
+		expect(fileScheme.ok).toBe(false);
+
+		const lanDefault = await validateOpenAiEndpoint("http://192.168.1.10:11434", {
+			allowLanOpenAi: false,
+		});
+		expect(lanDefault.ok).toBe(false);
+
+		const lanAllowed = await validateOpenAiEndpoint("http://192.168.1.10:11434", {
+			allowLanOpenAi: true,
+		});
+		expect(lanAllowed.ok).toBe(true);
+
+		const dnsRebindToMeta = await validateOpenAiEndpoint("http://ollama.local:11434", {
+			allowLanOpenAi: true,
+			dnsLookup: async () => [{ address: "169.254.169.254", family: 4 }],
+		});
+		expect(dnsRebindToMeta.ok).toBe(false);
+	});
+
+	it("blocks redirect bypass in local-openai adapter [H5]", async () => {
+		const redirectServer = http.createServer((_req, res) => {
+			res.writeHead(302, { Location: "http://169.254.169.254/latest/meta-data/" });
+			res.end();
+		});
+		await new Promise<void>((resolve) => redirectServer.listen(0, "127.0.0.1", resolve));
+		const addr = redirectServer.address();
+		const redirectPort = typeof addr === "object" && addr ? addr.port : 0;
+
+		try {
+			handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
+			const pairRes = await rawHttpRequest({
+				port: handle.port,
+				method: "POST",
+				path: "/v1/pair/exchange",
+				headers: {
+					Host: `127.0.0.1:${handle.port}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({ code: handle.pairingCode }),
+			});
+			const { token } = JSON.parse(pairRes.body) as { token: string };
+
+			const streamRes = await rawHttpRequest({
+				port: handle.port,
+				method: "POST",
+				path: "/v1/chat/stream",
+				headers: {
+					Host: `127.0.0.1:${handle.port}`,
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					requestId: "req-redirect",
+					adapter: "local-openai",
+					endpoint: `http://127.0.0.1:${redirectPort}`,
+					model: "llama3",
+					messages: [{ role: "user", content: "hi" }],
+				}),
+			});
+			expect(streamRes.body).toContain("event: error");
+			expect(streamRes.body).toContain("redirect_blocked");
+		} finally {
+			await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
+		}
+	});
+});
