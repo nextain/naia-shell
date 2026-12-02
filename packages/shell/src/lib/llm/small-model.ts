@@ -76,7 +76,17 @@ export function defaultMainModel(models: readonly LlmModelMeta[]): LlmRoleConfig
 
 /** Preserve live-only models while applying fresher metadata for known IDs. */
 export function mergeCatalogModels(base: readonly LlmModelMeta[], updates: readonly LlmModelMeta[]): LlmModelMeta[] {
- const byId = new Map(base.map(model => [model.id, model]));
- for (const model of updates) byId.set(model.id, { ...byId.get(model.id), ...model });
- return [...byId.values()];
+	const byId = new Map(base.map(model => [model.id, model]));
+	for (const model of updates) {
+		const existing = byId.get(model.id);
+		const merged: LlmModelMeta = { ...existing, ...model };
+		if (existing && existing.label !== existing.id && model.label === model.id) {
+			merged.label = existing.label;
+		}
+		if (existing?.pricing && !model.pricing) {
+			merged.pricing = existing.pricing;
+		}
+		byId.set(model.id, merged);
+	}
+	return [...byId.values()];
 }

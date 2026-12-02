@@ -191,7 +191,6 @@ import { diffConfigs, fetchLabConfig, pushConfigToLab } from "../lib/lab-sync";
 import {
 	type LlmModelMeta,
 	type ModelSortMode,
-	applyNaiaModelMetadata,
 	fetchGatewayModelCatalog,
 	fetchNaiaModelMetadata,
 	fetchNaiaPricing,
@@ -215,7 +214,12 @@ import {
 	readConfiguredLlmRoles,
 	writeConfiguredLlmRole,
 } from "../lib/llm/roles";
-import { WEB_SUPPORTED_LLM_PROVIDER_IDS } from "../lib/llm/registry";
+import {
+	type NaiaModelCatalogMetadata,
+	WEB_SUPPORTED_LLM_PROVIDER_IDS,
+	getNaiaModelDisplayLabel,
+	reconcileNaiaModels,
+} from "../lib/llm/registry";
 import { Logger } from "../lib/logger";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
 import { OAUTH_CALLBACK_URL } from "../lib/oauth-callback-url";
@@ -915,6 +919,9 @@ export function SettingsTab() {
 		return role ?? { inherit: "main" };
 	};
 	const catalogModels = useRef<readonly LlmModelMeta[] | undefined>(undefined);
+	const naiaMetadataRef = useRef<Map<string, NaiaModelCatalogMetadata> | null>(
+		null,
+	);
 	const lastSyncedWorkspace = useRef(getAdkPath());
 	const [smallRole, setSmallRole] = useState<LlmRoleConfig>(() => existing ? displaySmallRole(existing) : { inherit: "main" });
 	const [smallSortMode, setSmallSortMode] = useState<ModelSortMode>("recommended");
@@ -2342,13 +2349,26 @@ export function SettingsTab() {
 						const pushModel = (key: string) => {
 							// #602: 제거된 공급자로 매핑되면 grouped[key] 가 없으므로 건너뛴다.
 							if (!grouped[key]) return;
-							if (!grouped[key].some((x) => x.id === modelId)) {
+							const existingIdx = grouped[key].findIndex((x) => x.id === modelId);
+							const nextPricing =
+								m.price?.input != null && m.price?.output != null
+									? { pricing: [m.price.input, m.price.output] as [number, number] }
+									: {};
+							if (existingIdx === -1) {
 								grouped[key].push({
 									id: modelId,
-									label,
+									label:
+										key === "nextain" && !m.name
+											? getNaiaModelDisplayLabel(modelId)
+											: label,
 									capabilities: ["llm"] as const,
-									...(m.price?.input != null && m.price?.output != null ? { pricing: [m.price.input, m.price.output] as [number, number] } : {}),
+									...nextPricing,
 								});
+							} else if (nextPricing.pricing) {
+								grouped[key][existingIdx] = {
+									...grouped[key][existingIdx],
+									...nextPricing,
+								};
 							}
 						};
 
@@ -2373,16 +2393,25 @@ export function SettingsTab() {
 						if (mappedProvider) pushModel(mappedProvider);
 					}
 
-					setDynamicModels((prev) => ({
-						...prev,
-						...grouped,
-						nextain: mergeCatalogModels(grouped.nextain ?? [], prev.nextain ?? []),
-						// vLLM/Ollama lists come from their own hosts, not this catalog.
-						// The catalog can land after that discovery; its static (empty)
-						// lists must not wipe the discovered models and blank the model.
-						...(prev.vllm?.length ? { vllm: prev.vllm } : {}),
-						...(prev.ollama?.length ? { ollama: prev.ollama } : {}),
-					}));
+					setDynamicModels((prev) => {
+						const mergedNextain = mergeCatalogModels(
+							grouped.nextain ?? [],
+							prev.nextain ?? [],
+						);
+						return {
+							...prev,
+							...grouped,
+							nextain:
+								naiaMetadataRef.current !== null
+									? reconcileNaiaModels(mergedNextain, naiaMetadataRef.current)
+									: mergedNextain,
+							// vLLM/Ollama lists come from their own hosts, not this catalog.
+							// The catalog can land after that discovery; its static (empty)
+							// lists must not wipe the discovered models and blank the model.
+							...(prev.vllm?.length ? { vllm: prev.vllm } : {}),
+							...(prev.ollama?.length ? { ollama: prev.ollama } : {}),
+						};
+					});
 				}
 			} catch {
 				catalogModels.current = [];
@@ -2789,26 +2818,27 @@ export function SettingsTab() {
 	useEffect(() => {
 		if (provider !== "nextain") return;
 		let active = true;
-		// Pricing (DB SoT) + capability catalog (#365: gateway SoT for caps).
-		// If the catalog fetch fails, models keep their static capabilities.
-		Promise.all([
-			fetchNaiaPricing(LAB_GATEWAY_URL),
-			fetchNaiaModelMetadata(LAB_GATEWAY_URL),
-		])
-			.then(([liveModels, metadata]) => {
-				if (!active) return;
-				// Apply gateway capabilities even if pricing failed (the two are
-				// independent): override the priced live models, or fall back to the
-				// existing static nextain models when pricing is unavailable.
-				if (!liveModels && !metadata) return;
-				setDynamicModels((prev) => ({
+		// Pricing (DB SoT) + live model catalog (/v1/models = single SoT for nextain).
+		// Decoupled so slow or failing /v1/pricing never blocks live /v1/models synthesis.
+		fetchNaiaModelMetadata(LAB_GATEWAY_URL).then((metadata) => {
+			if (!active) return;
+			naiaMetadataRef.current = metadata;
+			if (!metadata) return;
+			setDynamicModels((prev) => ({
+				...prev,
+				nextain: reconcileNaiaModels(prev.nextain ?? [], metadata),
+			}));
+		});
+		fetchNaiaPricing(LAB_GATEWAY_URL).then((liveModels) => {
+			if (!active || !liveModels) return;
+			setDynamicModels((prev) => {
+				const merged = mergeCatalogModels(prev.nextain ?? [], liveModels);
+				return {
 					...prev,
-					nextain: applyNaiaModelMetadata(
-						mergeCatalogModels(prev.nextain ?? [], liveModels ?? []),
-						metadata,
-					),
-				}));
+					nextain: reconcileNaiaModels(merged, naiaMetadataRef.current),
+				};
 			});
+		});
 		return () => {
 			active = false;
 		};

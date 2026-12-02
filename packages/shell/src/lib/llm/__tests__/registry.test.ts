@@ -3,6 +3,8 @@ import {
 	fetchNaiaPricing,
 	fetchNaiaModelMetadata,
 	applyNaiaModelMetadata,
+	getNaiaModelDisplayLabel,
+	reconcileNaiaModels,
 	getDefaultLlmModel,
 	getCachedNaiaModelMetadata,
 	getLlmModel,
@@ -457,6 +459,45 @@ describe("registry — Naia Azure model metadata", () => {
 			supportsTools: true,
 			comingSoon: true,
 		});
+	});
+
+	it("reconcileNaiaModels synthesizes missing live models with friendly labels and excludes catalog-missing models", () => {
+		const base = getLlmProvider("nextain")!.models;
+		const liveMetadata = new Map([
+			["gpt-6-luna", { capabilities: ["llm"] as ("llm")[], supportsTools: true, operationalStatus: "live" }],
+			["gpt-6.2-sol", { capabilities: ["llm"] as ("llm")[], supportsTools: true, operationalStatus: "live" }],
+			["gpt-6.2-astra", { capabilities: ["llm"] as ("llm")[], supportsTools: true, operationalStatus: "live" }],
+			["claude-sonnet-5-5", { capabilities: ["llm"] as ("llm")[], supportsTools: true, operationalStatus: "live" }],
+			["grok-4.7", { capabilities: ["llm"] as ("llm")[], supportsTools: true, operationalStatus: "live" }],
+			["quota-blocked-model", { capabilities: ["llm"] as ("llm")[], supportsTools: true, operationalStatus: "quota_blocked" }],
+		]);
+
+		const reconciled = reconcileNaiaModels(base, liveMetadata);
+		expect(reconciled.find((m) => m.id === "gpt-6.2-sol")).toMatchObject({
+			label: "GPT-6.2 Sol",
+			comingSoon: false,
+			supportsTools: true,
+		});
+		expect(reconciled.find((m) => m.id === "gpt-6.2-astra")).toMatchObject({
+			label: "GPT-6.2 Astra",
+			comingSoon: false,
+		});
+		expect(reconciled.find((m) => m.id === "claude-sonnet-5-5")).toMatchObject({
+			label: "Claude Sonnet 5.5",
+			comingSoon: false,
+		});
+		expect(reconciled.find((m) => m.id === "grok-4.7")).toMatchObject({
+			label: "Grok 4.7",
+			comingSoon: false,
+		});
+		expect(reconciled.find((m) => m.id === "quota-blocked-model")).toBeUndefined();
+		expect(reconciled.find((m) => m.id === "motif-3")).toMatchObject({
+			operationalStatus: "catalog_missing",
+			comingSoon: true,
+		});
+		expect(getNaiaModelDisplayLabel("deepseek-v4-pro")).toBe("DeepSeek V4 Pro");
+		expect(getNaiaModelDisplayLabel("claude-fable-5-2")).toBe("Claude Fable 5.2");
+		expect(reconcileNaiaModels(base, null).find((m) => m.id === "deepseek-v4-flash")?.comingSoon).toBeUndefined();
 	});
 });
 

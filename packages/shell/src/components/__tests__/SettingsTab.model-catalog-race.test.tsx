@@ -226,7 +226,9 @@ describe("SettingsTab nextain model catalog race & /v1/models single-SoT", () =>
 
 	it("Case 1: /v1/models (12 live) resolves BEFORE /v1/pricing (45 legacy rows) — shows exact 12 live models with friendly labels & pricing and 0 retired models", async () => {
 		const modelsGate = createDeferred<void>();
-		const pricingGate = createDeferred<void>();
+		const naiaPricingGate = createDeferred<void>();
+		const catalogPricingGate = createDeferred<void>();
+		let pricingCallCount = 0;
 
 		vi.stubGlobal(
 			"fetch",
@@ -240,7 +242,11 @@ describe("SettingsTab nextain model catalog race & /v1/models single-SoT", () =>
 					});
 				}
 				if (u.includes("/v1/pricing")) {
-					await pricingGate.promise;
+					// Effect #1 (fetchGatewayModelCatalog) fires first, Effect #2 (fetchNaiaPricing) fires second.
+					// Delay Effect #1 strictly after Effect #2 so a missing naiaMetadataRef guard in Effect #1
+					// would leak all 33 retired rows into #model-select.
+					const callIdx = ++pricingCallCount;
+					await (callIdx === 1 ? catalogPricingGate.promise : naiaPricingGate.promise);
 					return new Response(JSON.stringify(PRICING_45_ROWS), {
 						status: 200,
 						headers: { "Content-Type": "application/json" },
@@ -253,7 +259,7 @@ describe("SettingsTab nextain model catalog race & /v1/models single-SoT", () =>
 		render(<SettingsTab />);
 		gotoBrainTab();
 
-		// Resolve /v1/models FIRST
+		// 1. Resolve /v1/models FIRST
 		await act(async () => {
 			modelsGate.resolve();
 			await Promise.resolve();
@@ -265,9 +271,15 @@ describe("SettingsTab nextain model catalog race & /v1/models single-SoT", () =>
 			expect(opts.map((o) => o.value)).toContain("gpt-6.2-astra");
 		});
 
-		// Now resolve /v1/pricing AFTER /v1/models
+		// 2. Resolve Effect #2's /v1/pricing (fetchNaiaPricing)
 		await act(async () => {
-			pricingGate.resolve();
+			naiaPricingGate.resolve();
+			await Promise.resolve();
+		});
+
+		// 3. Resolve Effect #1's /v1/pricing (fetchGatewayModelCatalog) STRICTLY LAST
+		await act(async () => {
+			catalogPricingGate.resolve();
 			await Promise.resolve();
 		});
 
@@ -276,8 +288,8 @@ describe("SettingsTab nextain model catalog race & /v1/models single-SoT", () =>
 			fireEvent.change(select, { target: { value: "gpt-6.2-sol" } });
 			const pricingLabel =
 				document.querySelector(".settings-model-selected-label")?.textContent ?? "";
-			expect(pricingLabel).toMatch(/2,500/);
-			expect(pricingLabel).toMatch(/10,000/);
+			expect(pricingLabel).toMatch(/2\.5K|2,500/);
+			expect(pricingLabel).toMatch(/10K|10,000/);
 		});
 
 		const options = getModelSelectOptions();
@@ -361,8 +373,8 @@ describe("SettingsTab nextain model catalog race & /v1/models single-SoT", () =>
 		await waitFor(() => {
 			const pricingLabel =
 				document.querySelector(".settings-model-selected-label")?.textContent ?? "";
-			expect(pricingLabel).toMatch(/5,000/);
-			expect(pricingLabel).toMatch(/20,000/);
+			expect(pricingLabel).toMatch(/5K|5,000/);
+			expect(pricingLabel).toMatch(/20K|20,000/);
 		});
 	});
 

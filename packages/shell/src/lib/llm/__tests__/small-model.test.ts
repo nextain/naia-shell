@@ -106,12 +106,12 @@ it.each([
 describe("mergeCatalogModels — friendly label preservation", () => {
 	it("preserves friendly display label when an update carries a bare model id", () => {
 		const base = [
-			{ id: "gpt-6.2-sol", label: "GPT-6.2 Sol", capabilities: ["llm"] as const },
-			{ id: "motif-3", label: "Motif 3", capabilities: ["llm"] as const },
+			{ id: "gpt-6.2-sol", label: "GPT-6.2 Sol", capabilities: ["llm"] as ("llm")[] },
+			{ id: "motif-3", label: "Motif 3", capabilities: ["llm"] as ("llm")[] },
 		];
 		const updates = [
-			{ id: "gpt-6.2-sol", label: "gpt-6.2-sol", capabilities: ["llm"] as const, pricing: [2.5, 10] as [number, number] },
-			{ id: "motif-3", label: "motif-3", capabilities: ["llm"] as const, pricing: [0.26, 1.04] as [number, number] },
+			{ id: "gpt-6.2-sol", label: "gpt-6.2-sol", capabilities: ["llm"] as ("llm")[], pricing: [2.5, 10] as [number, number] },
+			{ id: "motif-3", label: "motif-3", capabilities: ["llm"] as ("llm")[], pricing: [0.26, 1.04] as [number, number] },
 		];
 		const merged = mergeCatalogModels(base, updates);
 		expect(merged.find((m) => m.id === "gpt-6.2-sol")).toMatchObject({

@@ -488,6 +488,30 @@ export async function fetchNaiaModelMetadata(
 	}
 }
 
+const NAIA_MODEL_DISPLAY_LABELS: Readonly<Record<string, string>> = {
+	"gpt-6-luna": "GPT-6 Luna",
+	"gpt-6.1-terra": "GPT-6.1 Terra",
+	"gpt-6.2-sol": "GPT-6.2 Sol",
+	"gpt-6.2-astra": "GPT-6.2 Astra",
+	"claude-haiku-5-5": "Claude Haiku 5.5",
+	"claude-sonnet-5-5": "Claude Sonnet 5.5",
+	"claude-opus-5-5": "Claude Opus 5.5",
+	"claude-fable-5-2": "Claude Fable 5.2",
+	"deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+	"deepseek-v4-pro": "DeepSeek V4 Pro",
+	"grok-4.7": "Grok 4.7",
+	"solar-pro4": "Solar Pro 4",
+};
+
+/** Return a friendly UI label for gateway-served Naia models. */
+export function getNaiaModelDisplayLabel(modelId: string): string {
+	return (
+		NAIA_MODEL_DISPLAY_LABELS[modelId] ??
+		providers.get("nextain")?.models.find((m) => m.id === modelId)?.label ??
+		modelId
+	);
+}
+
 export function applyNaiaModelMetadata(
 	models: LlmModelMeta[],
 	metadata: Map<string, NaiaModelCatalogMetadata> | null,
@@ -522,12 +546,58 @@ export function applyNaiaModelMetadata(
 			...(live.operationalStatus
 				? { operationalStatus: live.operationalStatus }
 				: {}),
-			...(live.operationalStatus
-				? { comingSoon: live.operationalStatus !== "live" }
-				: {}),
+			comingSoon:
+				live.operationalStatus !== undefined &&
+				live.operationalStatus !== "live",
 		};
 		return merged;
 	});
+}
+
+/**
+ * Reconcile Naia models against `/v1/models` metadata as the single source of truth:
+ * - Marks models absent from `metadata` as `comingSoon: true` (`catalog_missing`).
+ * - Synthesizes entries for live models present in `metadata` but missing from `models`.
+ * - Preserves friendly display labels without overwriting nicer labels with bare IDs.
+ * - Keeps offline fallback unchanged when `metadata === null`.
+ */
+export function reconcileNaiaModels(
+	models: LlmModelMeta[],
+	metadata: Map<string, NaiaModelCatalogMetadata> | null,
+): LlmModelMeta[] {
+	const annotated = applyNaiaModelMetadata(models, metadata).map((model) =>
+		model.label === model.id
+			? { ...model, label: getNaiaModelDisplayLabel(model.id) }
+			: model,
+	);
+	if (!metadata) return annotated;
+	const existingIds = new Set(annotated.map((model) => model.id));
+	const synthesized: LlmModelMeta[] = [];
+	for (const [id, live] of metadata.entries()) {
+		if (existingIds.has(id)) continue;
+		const isLive =
+			live.operationalStatus === undefined ||
+			live.operationalStatus === "live";
+		if (!isLive) continue;
+		synthesized.push({
+			id,
+			label: getNaiaModelDisplayLabel(id),
+			capabilities: live.capabilities.length > 0 ? live.capabilities : ["llm"],
+			...(live.supportsTools !== undefined
+				? { supportsTools: live.supportsTools }
+				: {}),
+			...(live.upstreamProvider
+				? { upstreamProvider: live.upstreamProvider }
+				: {}),
+			...(live.lifecycle ? { lifecycle: live.lifecycle } : {}),
+			...(live.protocol ? { protocol: live.protocol } : {}),
+			...(live.operationalStatus
+				? { operationalStatus: live.operationalStatus }
+				: {}),
+			comingSoon: false,
+		});
+	}
+	return [...annotated, ...synthesized];
 }
 
 /**
