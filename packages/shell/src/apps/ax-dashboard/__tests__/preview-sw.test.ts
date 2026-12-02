@@ -389,4 +389,97 @@ describe("preview-sw (lesson handoff to the service worker)", () => {
 		expect(result).toEqual({ ok: false, reason: "register-timeout" });
 		expect(Date.now() - startedAt).toBeLessThan(150);
 	});
+
+	it("auto-resolves /app/ scope via getRegistration without options.basePath on /visual-agent/<slug> when BASE_URL is /", async () => {
+		const prevPath = window.location.pathname;
+		const posted: unknown[] = [];
+		const activeWorker = {
+			state: "activated",
+			postMessage: (msg: unknown, transfer: unknown[]) => {
+				posted.push(msg);
+				const port = (transfer as { postMessage: (m: unknown) => void }[])[0];
+				port.postMessage({ ok: true });
+			},
+		};
+		const getRegistration = vi.fn(async (scope?: string) =>
+			scope === "/app/" ? { active: activeWorker } : undefined,
+		);
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: new Promise(() => {}),
+				controller: null,
+				getRegistration,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		try {
+			window.history.replaceState({}, "", "/visual-agent/qa3");
+			expect(import.meta.env.BASE_URL).toBe("/");
+			const result = await putPreviewDocResult(
+				"tok-visual-agent",
+				"<h1>visual agent preview</h1>",
+				"web",
+				{
+					readyTimeoutMs: 50,
+					roundtripMs: 50,
+				},
+			);
+			expect(result).toEqual({ ok: true });
+			expect(getRegistration).toHaveBeenCalledWith("/app/");
+			expect(posted).toHaveLength(1);
+			expect(posted[0]).toMatchObject({
+				type: "AX_PREVIEW_PUT",
+				token: "tok-visual-agent",
+			});
+		} finally {
+			window.history.replaceState({}, "", prevPath || "/");
+		}
+	});
+
+	it("auto-resolves /app/ scope via getRegistration without options.basePath on bare /app", async () => {
+		const prevPath = window.location.pathname;
+		const posted: unknown[] = [];
+		const activeWorker = {
+			state: "activated",
+			postMessage: (msg: unknown, transfer: unknown[]) => {
+				posted.push(msg);
+				const port = (transfer as { postMessage: (m: unknown) => void }[])[0];
+				port.postMessage({ ok: true });
+			},
+		};
+		const getRegistration = vi.fn(async (scope?: string) =>
+			scope === "/app/" ? { active: activeWorker } : undefined,
+		);
+		vi.stubGlobal("navigator", {
+			serviceWorker: {
+				ready: new Promise(() => {}),
+				controller: null,
+				getRegistration,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			},
+		});
+		try {
+			window.history.replaceState({}, "", "/app");
+			const result = await putPreviewDocResult(
+				"tok-bare-app-default-base",
+				"<h1>bare app preview</h1>",
+				"web",
+				{
+					readyTimeoutMs: 50,
+					roundtripMs: 50,
+				},
+			);
+			expect(result).toEqual({ ok: true });
+			expect(getRegistration).toHaveBeenCalledWith("/app/");
+			expect(posted).toHaveLength(1);
+			expect(posted[0]).toMatchObject({
+				type: "AX_PREVIEW_PUT",
+				token: "tok-bare-app-default-base",
+			});
+		} finally {
+			window.history.replaceState({}, "", prevPath || "/");
+		}
+	});
 });

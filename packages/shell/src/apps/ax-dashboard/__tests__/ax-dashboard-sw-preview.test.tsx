@@ -658,4 +658,44 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 		fireEvent.load(secondIframe);
 		expect(secondIframe).toHaveAttribute("data-preview-state", "ready");
 	});
+
+	it("builds /app/__ax_preview/<token> iframe src on /visual-agent/<slug> when BASE_URL is /", async () => {
+		const prevPath = window.location.pathname;
+		try {
+			window.history.replaceState({}, "", "/visual-agent/qa3");
+			expect(import.meta.env.BASE_URL).toBe("/");
+			render(
+				<AxVibePreviewPanel
+					files={[
+						{
+							path: "work/vibe/visual-agent.html",
+							name: "visual-agent.html",
+							size: 20,
+							scope: "vibe" as const,
+							preview: "",
+						},
+					]}
+					selectedPath="work/vibe/visual-agent.html"
+					content="<h1>visual agent</h1>"
+					dirty={false}
+					onSelectFile={() => {}}
+					onContentChange={() => {}}
+					onSave={async () => {}}
+					onCreateHtml={async () => {}}
+					onUploadFile={async () => {}}
+					onDownloadFile={async () => {}}
+					onDeleteFile={async () => {}}
+					onRequestEditWithNaia={() => {}}
+				/>,
+			);
+			await waitFor(() => {
+				const iframe = screen.getByTestId("ax-vibe-iframe");
+				expect(iframe.getAttribute("src") ?? "").toMatch(
+					/^\/app\/__ax_preview\/[A-Za-z0-9_-]+$/,
+				);
+			});
+		} finally {
+			window.history.replaceState({}, "", prevPath || "/");
+		}
+	});
 });
