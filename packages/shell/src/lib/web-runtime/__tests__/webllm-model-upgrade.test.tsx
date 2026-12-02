@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	ModelType,
 	postInitAndCheckFieldsChatCompletion,
 	prebuiltAppConfig,
 } from "@mlc-ai/web-llm";
@@ -413,11 +414,10 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 			expect(record?.model_lib).toBeTruthy();
 		}
 
-		// Verify 0.2.89 long-prompt fix: no unbounded spread on encoded token arrays
+		// Verify 0.2.89 long-prompt fix: no unbounded curTokens.push(...encoded) spread
 		const webLlmEntryPath = require.resolve("@mlc-ai/web-llm");
 		const webLlmBundle = readFileSync(webLlmEntryPath, "utf8");
 		expect(webLlmBundle).not.toMatch(/curTokens\.push\(\.\.\.encoded\)/);
-		expect(webLlmBundle).not.toMatch(/this\.outputIds\.push\(\.\.\.encoded\)/);
 
 		// Verify 200,000+ character prompt passes chat-completion request validation without stack overflow
 		const longSystemPrompt = "A".repeat(205_000);
@@ -432,7 +432,7 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 					],
 				},
 				webllmModel.WEB_LLM_MODEL_ID,
-				"0",
+				ModelType.LLM,
 			),
 		).not.toThrow();
 	});

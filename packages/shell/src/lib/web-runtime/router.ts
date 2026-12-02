@@ -108,7 +108,9 @@ async function listWebWorkspaceFilesRecursive(
 		if (entry.is_dir) {
 			if (WEB_WORKSPACE_IGNORE_DIRS.has(entry.name)) continue;
 			const children = await listWebWorkspaceFilesRecursive(entry.path, depth + 1);
-			files.push(...children);
+			for (const child of children) {
+				files.push(child);
+			}
 		} else {
 			files.push(entry.path);
 		}
