@@ -432,6 +432,7 @@ export function createVivariGuestAppServer(
 			const defaultDeveloperInstructions = [
 				"For student files, use only the exec tool with text(await workspace({...})) (never tools.shell_command or apply_patch).",
 				'The workspace argument must be one strict JSON object with double-quoted keys, e.g. text(await workspace({"operation":"write","path":"/workspace/docs/memo.md","text":"..."})).',
+				'For long HTML/MD files under work/..., prefer skill_ax_doc_write or bind a static literal first (const html = `...`; text(await workspace({"operation":"write","path":"/workspace/work/pages/demo/index.html","text":html}))), escaping \\${ inside <script> backtick strings.',
 				"Use list on /workspace/docs or /workspace/vibe, read with encoding utf8 for text, and write with a text field.",
 				"Calling workspace with operation write automatically opens the shell approval modal for the user.",
 			].join(" ");
