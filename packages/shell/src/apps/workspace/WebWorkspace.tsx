@@ -1586,45 +1586,102 @@ export default function WebWorkspace() {
 									{t(importAvailable ? "webExplorer.importChoose" : "webExplorer.importUnavailable")}
 								</p>
 							)}
-							<button
-								type="button"
-								disabled={!importAvailable || !importTarget || saving || noteOpen}
-								onClick={() => {
-									pickedTarget.current = importTarget;
-									importInput.current?.click();
-								}}
+							<div
+								className="web-workspace-import-actions"
+								data-testid="web-workspace-import-actions"
 							>
-								{t("webExplorer.importFile")}
-							</button>
-							<button
-								type="button"
-								data-testid="web-workspace-new-folder"
-								disabled={!root || saving || noteOpen}
-								onClick={() => {
-									const defaultParent = importTarget
-										? toWebWorkspaceRelPath(importTarget.path)
-										: "work";
-									setMoveEntry(null);
-									setWorkspaceActionError(null);
-									setNewFolderParent(defaultParent);
-									setNewFolderName("");
-								}}
-							>
-								+ 새 폴더
-							</button>
-							{!noteOpen && (
 								<button
 									type="button"
-									data-testid="web-workspace-publish-page"
-									disabled={!root || saving}
+									data-testid="web-workspace-import-file"
+									title={t("webExplorer.importFile")}
+									aria-label={t("webExplorer.importFile")}
+									disabled={!importAvailable || !importTarget || saving || noteOpen}
 									onClick={() => {
-										setPublishSourcePathOverride(null);
-										setPublishOpen(true);
+										pickedTarget.current = importTarget;
+										importInput.current?.click();
 									}}
 								>
-									페이지 게시
+									<svg
+										width="16"
+										height="16"
+										viewBox="0 0 16 16"
+										fill="none"
+										stroke="currentColor"
+										strokeWidth="1.5"
+										strokeLinecap="round"
+										strokeLinejoin="round"
+										aria-hidden="true"
+									>
+										<path d="M8 10.5V2.5" />
+										<path d="M4.75 5.75L8 2.5L11.25 5.75" />
+										<path d="M2.5 10.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H12.5C13.05 13.5 13.5 13.05 13.5 12.5V10.5" />
+									</svg>
+									<span className="web-sr-only">{t("webExplorer.importFile")}</span>
 								</button>
-							)}
+								<button
+									type="button"
+									data-testid="web-workspace-new-folder"
+									title="새 폴더"
+									aria-label="새 폴더"
+									disabled={!root || saving || noteOpen}
+									onClick={() => {
+										const defaultParent = importTarget
+											? toWebWorkspaceRelPath(importTarget.path)
+											: "work";
+										setMoveEntry(null);
+										setWorkspaceActionError(null);
+										setNewFolderParent(defaultParent);
+										setNewFolderName("");
+									}}
+								>
+									<svg
+										width="16"
+										height="16"
+										viewBox="0 0 16 16"
+										fill="none"
+										stroke="currentColor"
+										strokeWidth="1.5"
+										strokeLinecap="round"
+										strokeLinejoin="round"
+										aria-hidden="true"
+									>
+										<path d="M2 4C2 3.45 2.45 3 3 3H6.2L7.7 4.75H13C13.55 4.75 14 5.2 14 5.75V12C14 12.55 13.55 13 13 13H3C2.45 13 2 12.55 2 12V4Z" />
+										<path d="M8 7V11" />
+										<path d="M6 9H10" />
+									</svg>
+									<span className="web-sr-only">+ 새 폴더</span>
+								</button>
+								{!noteOpen && (
+									<button
+										type="button"
+										data-testid="web-workspace-publish-page"
+										title="페이지 게시"
+										aria-label="페이지 게시"
+										disabled={!root || saving}
+										onClick={() => {
+											setPublishSourcePathOverride(null);
+											setPublishOpen(true);
+										}}
+									>
+										<svg
+											width="16"
+											height="16"
+											viewBox="0 0 16 16"
+											fill="none"
+											stroke="currentColor"
+											strokeWidth="1.5"
+											strokeLinecap="round"
+											strokeLinejoin="round"
+											aria-hidden="true"
+										>
+											<circle cx="8" cy="8" r="5.75" />
+											<path d="M2.5 8H13.5" />
+											<path d="M8 2.25C9.6 3.9 10.5 5.85 10.5 8C10.5 10.15 9.6 12.1 8 13.75C6.4 12.1 5.5 10.15 5.5 8C5.5 5.85 6.4 3.9 8 2.25Z" />
+										</svg>
+										<span className="web-sr-only">페이지 게시</span>
+									</button>
+								)}
+							</div>
 							{newFolderParent !== null && (
 								<form
 									data-testid="web-workspace-new-folder-form"
