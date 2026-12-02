@@ -148,6 +148,38 @@
 	background: var(--hover-bg, rgba(255, 255, 255, 0.08));
 	color: var(--text-primary, #eee);
 }
+.web-workspace-import-actions {
+	display: flex;
+	flex-direction: row;
+	flex-wrap: nowrap;
+	align-items: center;
+	gap: 6px;
+}
+.web-workspace-import-actions button {
+	position: relative;
+	width: 32px;
+	height: 28px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 auto;
+}
+.web-workspace-import-actions button svg {
+	display: block;
+	pointer-events: none;
+}
+.web-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
 .web-workspace-tabs button[aria-pressed="true"],
 .web-workspace-viewer-bar .web-workspace-tree-toggle[aria-pressed="true"] {
 	border-color: var(--accent, #7ca0ff);
