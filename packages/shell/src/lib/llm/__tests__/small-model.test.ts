@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { defaultMainModel, defaultSmallModel, defaultThinkingLevel, smallModelChoices } from "../small-model";
+import { defaultMainModel, defaultSmallModel, defaultThinkingLevel, mergeCatalogModels, smallModelChoices } from "../small-model";
 import { readConfiguredLlmRoles, writeConfiguredLlmRole } from "../roles";
 import { applyNaiaSlotDefaults } from "../../slots/model";
 import type { AppConfig } from "../../config";
@@ -101,4 +101,26 @@ it.each([
 	} finally {
 		vi.unstubAllEnvs();
 	}
+});
+
+describe("mergeCatalogModels — friendly label preservation", () => {
+	it("preserves friendly display label when an update carries a bare model id", () => {
+		const base = [
+			{ id: "gpt-6.2-sol", label: "GPT-6.2 Sol", capabilities: ["llm"] as const },
+			{ id: "motif-3", label: "Motif 3", capabilities: ["llm"] as const },
+		];
+		const updates = [
+			{ id: "gpt-6.2-sol", label: "gpt-6.2-sol", capabilities: ["llm"] as const, pricing: [2.5, 10] as [number, number] },
+			{ id: "motif-3", label: "motif-3", capabilities: ["llm"] as const, pricing: [0.26, 1.04] as [number, number] },
+		];
+		const merged = mergeCatalogModels(base, updates);
+		expect(merged.find((m) => m.id === "gpt-6.2-sol")).toMatchObject({
+			label: "GPT-6.2 Sol",
+			pricing: [2.5, 10],
+		});
+		expect(merged.find((m) => m.id === "motif-3")).toMatchObject({
+			label: "Motif 3",
+			pricing: [0.26, 1.04],
+		});
+	});
 });
