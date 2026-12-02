@@ -113,7 +113,8 @@ describe("Vivari workspace requests", () => {
 		});
 		const handle = createVivariWorkspaceHandler({
 			fs,
-			withLock,
+			withLock: <T>(name: string, job: () => Promise<T>) =>
+				withLock(name, job) as Promise<T>,
 			notify,
 			authorizeWrite,
 		});
