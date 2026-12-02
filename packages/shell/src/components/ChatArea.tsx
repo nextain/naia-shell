@@ -2863,6 +2863,9 @@ export function ChatArea({
 		// per app session — parity with the pipeline path's reset.
 		sentencePipelineRef.current?.rearmLocalVoiceNotice();
 		store.newConversation();
+		if (typeof window !== "undefined") {
+			window.dispatchEvent(new Event("naia-web-new-conversation"));
+		}
 		const greetingSession = useChatStore.getState().localSessionId;
 		setGreetingPreparing(true);
 		const greeting = useChatStore.getState().messages[0]?.content;

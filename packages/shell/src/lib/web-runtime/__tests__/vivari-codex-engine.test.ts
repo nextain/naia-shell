@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useChatStore } from "../../../stores/chat";
 import {
 	type CodexAppServerLike,
@@ -1101,7 +1101,11 @@ describe("conversation-scoped thread reset (new conversation)", () => {
 		try {
 			useChatStore.getState().newConversation(null);
 			installed.engine.sendLine(chatLine("r-wire-1", "first conversation"));
-			await flush();
+			await vi.waitFor(() => {
+				expect(
+					app.requests.filter((r) => r.method === "turn/start"),
+				).toHaveLength(1);
+			});
 			app.emit({
 				method: "turn/completed",
 				params: { threadId: "th-1", turn: { id: "tu-1", status: "completed" } },
@@ -1110,7 +1114,11 @@ describe("conversation-scoped thread reset (new conversation)", () => {
 			// Click '+' (새 대화) -> useChatStore.newConversation() generates a new localSessionId
 			useChatStore.getState().newConversation(null);
 			installed.engine.sendLine(chatLine("r-wire-2", "second conversation"));
-			await flush();
+			await vi.waitFor(() => {
+				expect(
+					app.requests.filter((r) => r.method === "turn/start"),
+				).toHaveLength(2);
+			});
 			app.emit({
 				method: "turn/completed",
 				params: { threadId: "th-2", turn: { id: "tu-2", status: "completed" } },

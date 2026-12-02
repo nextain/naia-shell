@@ -23,6 +23,7 @@ import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
 	registerVivariCancelHandler,
+	resetVivariSessionForNewConversation,
 	sanitizeVivariMonitorText,
 	selectVivariSession,
 	setVivariSessionState,
@@ -143,6 +144,7 @@ export interface VivariCodexTurnRecord {
 
 export interface VivariCodexEngine extends AgentBridge {
 	handleAuthChanged(): void;
+	handleNewConversation(): void;
 	activeRequestIds(): string[];
 	dispose(): void;
 }
@@ -366,6 +368,8 @@ export interface VivariCodexEngineDeps {
 	buildBaseInstructions?: () => Promise<string | null> | string | null;
 	/** Optional provider for live screen/app context injected into each turn input. */
 	getScreenContext?: () => VivariTurnScreenContext | null | undefined;
+	/** Optional provider for active conversation/session identity; changes reset the Codex thread. */
+	getConversationId?: () => string | null | undefined;
 	/** Receives one public-only record per request, exactly once. */
 	onTurnRecord?: (record: VivariCodexTurnRecord) => void;
 	/** Optional WebFs override for persisting completed turns to conversations/. */
@@ -618,12 +622,38 @@ export function createVivariCodexEngine(
 	let serverToken: string | null = null;
 	let sessionAccountId: string | null = null;
 	let threadId: string | null = null;
+	let threadConversationId: string | null = null;
 	let threadBaseInstructions: string | null = null;
 	let threadDeveloperInstructions: string | undefined = undefined;
+	let pendingThreadReset = false;
 	let expiryTimer: unknown = null;
 	let active: ActiveTurn | null = null;
 	let disposed = false;
 	let expiredToken: string | null = null;
+
+	function resolveConversationId(): string | null {
+		try {
+			const raw = deps.getConversationId?.();
+			return typeof raw === "string" && raw.trim().length > 0
+				? raw.trim()
+				: null;
+		} catch {
+			return null;
+		}
+	}
+
+	function resetConversationThread(): void {
+		if (active) {
+			pendingThreadReset = true;
+			return;
+		}
+		threadId = null;
+		threadConversationId = null;
+		threadBaseInstructions = null;
+		threadDeveloperInstructions = undefined;
+		pendingThreadReset = false;
+		resetVivariSessionForNewConversation();
+	}
 
 	function accountOf(session: VivariLoginSession): string | null {
 		return typeof session.accountId === "string" && session.accountId
@@ -790,8 +820,10 @@ export function createVivariCodexEngine(
 		serverToken = null;
 		sessionAccountId = null;
 		threadId = null;
+		threadConversationId = null;
 		threadBaseInstructions = null;
 		threadDeveloperInstructions = undefined;
+		pendingThreadReset = false;
 		registerVivariCancelHandler(null);
 		if (code === "vivari_codex_guest_exited") {
 			setVivariSessionState({ status: "exited", activeRequestId: null });
@@ -1338,8 +1370,10 @@ export function createVivariCodexEngine(
 			const stale = server;
 			server = null;
 			threadId = null;
+			threadConversationId = null;
 			threadBaseInstructions = null;
 			threadDeveloperInstructions = undefined;
+			pendingThreadReset = false;
 			if (expiryTimer !== null) clearTimer(expiryTimer);
 			expiryTimer = null;
 			try {
@@ -1527,6 +1561,17 @@ export function createVivariCodexEngine(
 					threadId = null;
 				}
 			}
+			const nextConversationId = resolveConversationId();
+			if (
+				pendingThreadReset ||
+				(threadId !== null && nextConversationId !== threadConversationId)
+			) {
+				threadId = null;
+				threadConversationId = null;
+				threadBaseInstructions = null;
+				threadDeveloperInstructions = undefined;
+				pendingThreadReset = false;
+			}
 			const startingNewThread = !threadId;
 			if (!threadId) {
 				if (deps.buildBaseInstructions || nextDeveloper) {
@@ -1547,6 +1592,7 @@ export function createVivariCodexEngine(
 				if (!threadId) throw new Error("thread/start returned no thread id");
 				threadBaseInstructions = nextBase;
 				threadDeveloperInstructions = nextDeveloper;
+				threadConversationId = nextConversationId;
 			}
 			turn.threadId = threadId;
 			const effectiveText =
@@ -1656,6 +1702,18 @@ export function createVivariCodexEngine(
 			recordedItemEvents: new Set(),
 			workspace: new AbortController(),
 		};
+		const nextConversationId = resolveConversationId();
+		if (
+			pendingThreadReset ||
+			(threadId !== null && nextConversationId !== threadConversationId)
+		) {
+			threadId = null;
+			threadConversationId = null;
+			threadBaseInstructions = null;
+			threadDeveloperInstructions = undefined;
+			pendingThreadReset = false;
+			resetVivariSessionForNewConversation();
+		}
 		active = turn;
 		const nextTurnCount = getVivariSessionSnapshot().turnCount + 1;
 		setVivariSessionState({
@@ -1768,12 +1826,17 @@ export function createVivariCodexEngine(
 				);
 			} else if (parsed?.type === "cancel_stream") {
 				cancel(requestId);
+			} else if (parsed?.type === "clear_session") {
+				resetConversationThread();
 			} else if (parsed?.type === "approval_response") {
 				respondToWorkspaceWrite(requestId, parsed.toolCallId, parsed.decision);
 			}
 		},
 		handleAuthChanged(): void {
 			reconcileSession(deps.getSession());
+		},
+		handleNewConversation(): void {
+			resetConversationThread();
 		},
 		activeRequestIds(): string[] {
 			return active ? [active.requestId] : [];
@@ -1787,18 +1850,22 @@ export function createVivariCodexEngine(
 }
 
 export function bindVivariCodexAuthLifecycle(
-	engine: Pick<VivariCodexEngine, "handleAuthChanged">,
+	engine: Pick<VivariCodexEngine, "handleAuthChanged"> &
+		Partial<Pick<VivariCodexEngine, "handleNewConversation">>,
 	target: {
 		addEventListener(type: string, listener: () => void): void;
 		removeEventListener(type: string, listener: () => void): void;
 	},
 ): () => void {
-	const listener = () => engine.handleAuthChanged();
-	target.addEventListener("naia-web-auth-changed", listener);
-	target.addEventListener("storage", listener);
+	const authListener = () => engine.handleAuthChanged();
+	const newConvListener = () => engine.handleNewConversation?.();
+	target.addEventListener("naia-web-auth-changed", authListener);
+	target.addEventListener("storage", authListener);
+	target.addEventListener("naia-web-new-conversation", newConvListener);
 	return () => {
-		target.removeEventListener("naia-web-auth-changed", listener);
-		target.removeEventListener("storage", listener);
+		target.removeEventListener("naia-web-auth-changed", authListener);
+		target.removeEventListener("storage", authListener);
+		target.removeEventListener("naia-web-new-conversation", newConvListener);
 	};
 }
 

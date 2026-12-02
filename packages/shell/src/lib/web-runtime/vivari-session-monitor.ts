@@ -341,6 +341,27 @@ export function cancelActiveVivariTurn(): boolean {
 	return true;
 }
 
+export function resetVivariSessionForNewConversation(): void {
+	const nextSessions = snapshot.sessions.map((s) =>
+		s.id === DEFAULT_VIVARI_SESSION_ID
+			? {
+					...s,
+					status: "idle" as const,
+					turnCount: 0,
+					startedAt: null,
+					activeRequestId: null,
+					events: [],
+				}
+			: s,
+	);
+	snapshot = buildSnapshot(
+		nextSessions,
+		snapshot.selectedSessionId,
+		snapshot.canCancel,
+	);
+	notify();
+}
+
 export function resetVivariSessionMonitorForTests(): void {
 	cancelHandler = null;
 	eventSeq = 0;

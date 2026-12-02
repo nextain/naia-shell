@@ -2,6 +2,7 @@ import { activeCharacterCard } from "../character-greeting";
 import { type AppConfig, loadConfig } from "../config";
 import { buildSystemPrompt } from "../persona";
 import { selectPromptAppContexts, useAppStore } from "../../stores/app";
+import { useChatStore } from "../../stores/chat";
 import { emitWebEvent } from "./event-bus";
 import { buildVivariCodexDeveloperInstructions } from "./vivari-adk-skills";
 export { buildVivariCodexDeveloperInstructions };
@@ -124,6 +125,7 @@ export function installVivariCodexEngine(
 		origin: "wasm",
 		createAppServer: createWasmAppServer,
 		getSession: getWebLoginSession,
+		getConversationId: () => useChatStore.getState().localSessionId,
 		emit: (event, payload) => emitWebEvent(event, payload),
 		buildBaseInstructions: () => buildVivariCodexBaseInstructions(),
 		buildInstructions: () => buildVivariCodexDeveloperInstructions(),
