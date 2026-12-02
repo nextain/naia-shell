@@ -284,7 +284,8 @@ export async function fetchNaiaPricing(
 				entry.model_key.startsWith("azure:") ||
 				entry.model_key.startsWith("upstage:") ||
 				entry.model_key.startsWith("clova:") ||
-				entry.model_key.startsWith("motif:");
+				entry.model_key.startsWith("motif:") ||
+				entry.model_key.startsWith("anthropic:");
 			if (!isNaiaRoute) continue;
 			const modelId = entry.model_key.slice(entry.model_key.indexOf(":") + 1);
 			const read = entry.cached_price_per_million;

@@ -684,7 +684,9 @@ describe("webgpu model defaults (v2-20261124)", () => {
 				model: "claude-opus-5-5",
 			});
 		});
-		expect(screen.getByText(/5K credits/)).toBeDefined();
+		const pricingLabel = document.querySelector(".settings-model-selected-label")?.textContent ?? "";
+		expect(pricingLabel).toMatch(/5,000/);
+		expect(pricingLabel).toMatch(/25,000/);
 	});
 });
 
