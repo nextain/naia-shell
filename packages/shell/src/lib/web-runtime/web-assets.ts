@@ -343,13 +343,16 @@ export function getWebBasePath(baseOverride?: string): string {
 			: "/");
 	const trimmed = raw.trim();
 	if (!trimmed || trimmed === "/") {
-		if (
-			baseOverride === undefined &&
-			typeof window !== "undefined" &&
-			(window.location?.pathname === "/app" ||
-				window.location?.pathname.startsWith("/app/"))
-		) {
-			return "/app/";
+		if (baseOverride === undefined && typeof window !== "undefined") {
+			const pathname = window.location?.pathname ?? "";
+			if (
+				pathname === "/app" ||
+				pathname.startsWith("/app/") ||
+				pathname === "/visual-agent" ||
+				pathname.startsWith("/visual-agent/")
+			) {
+				return "/app/";
+			}
 		}
 		return "/";
 	}
