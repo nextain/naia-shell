@@ -12,6 +12,10 @@ import {
 	saveConfig,
 } from "../../config";
 import {
+	loadGuestAssetManifest,
+	type GuestAssetFetch,
+} from "../vivari-guest-assets";
+import {
 	RETIRED_WEB_BACKGROUND_FILENAMES,
 	WEB_BACKGROUND_ASSETS,
 	WEB_DEFAULT_BACKGROUND,
@@ -400,6 +404,46 @@ describe("getWebBasePath defense-in-depth /app/ detection", () => {
 			expect(resolveWebPublicAssetUrl("charcard/baek-hajin.png", "/")).toBe(
 				"/charcard/baek-hajin.png",
 			);
+		} finally {
+			window.history.replaceState({}, "", prev || "/");
+		}
+	});
+
+	it("returns /app/ on /visual-agent routes and loads codex-guest manifest from /app/codex-guest/manifest.json", async () => {
+		const prev = window.location.pathname;
+		try {
+			window.history.replaceState({}, "", "/visual-agent/alpha-yang");
+			expect(getWebBasePath()).toBe("/app/");
+			expect(resolveWebPublicAssetUrl("/brand/logo.png")).toBe(
+				"/app/brand/logo.png",
+			);
+
+			const requestedUrls: string[] = [];
+			const fetchAsset: GuestAssetFetch = async (url) => {
+				requestedUrls.push(url);
+				return new Response(
+					JSON.stringify({
+						version: 1,
+						base: "/app/",
+						files: [],
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			};
+			const manifest = await loadGuestAssetManifest({ fetchAsset });
+			expect(requestedUrls).toEqual(["/app/codex-guest/manifest.json"]);
+			expect(manifest.version).toBe(1);
+
+			window.history.replaceState({}, "", "/visual-agent");
+			expect(getWebBasePath()).toBe("/app/");
+
+			window.history.replaceState({}, "", "/visual-agent/");
+			expect(getWebBasePath()).toBe("/app/");
+
+			// Explicit override still wins; unrelated prefix must not match.
+			expect(getWebBasePath("/")).toBe("/");
+			window.history.replaceState({}, "", "/visual-agent-other");
+			expect(getWebBasePath()).toBe("/");
 		} finally {
 			window.history.replaceState({}, "", prev || "/");
 		}
