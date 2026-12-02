@@ -1,0 +1,161 @@
+.cds-root {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 16px;
+	height: 100%;
+	overflow-y: auto;
+	color: var(--text-primary, #e5e7eb);
+	font-size: 13px;
+}
+
+.cds-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+
+.cds-header h2 {
+	margin: 0;
+	font-size: 16px;
+}
+
+.cds-badge {
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	background: rgba(148, 163, 184, 0.2);
+}
+
+.cds-badge.connected {
+	background: rgba(34, 197, 94, 0.2);
+	color: #4ade80;
+}
+
+.cds-tabs {
+	display: flex;
+	gap: 8px;
+}
+
+.cds-tab {
+	padding: 6px 12px;
+	border-radius: 6px;
+	border: 1px solid rgba(148, 163, 184, 0.3);
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+
+.cds-tab.active {
+	background: rgba(59, 130, 246, 0.25);
+	border-color: #60a5fa;
+}
+
+.cds-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+	border-radius: 8px;
+	background: rgba(15, 23, 42, 0.35);
+	border: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.cds-label {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.cds-input {
+	padding: 6px 8px;
+	border-radius: 6px;
+	border: 1px solid rgba(148, 163, 184, 0.3);
+	background: rgba(15, 23, 42, 0.6);
+	color: inherit;
+}
+
+.cds-subtitle {
+	font-weight: 600;
+	font-size: 12px;
+	opacity: 0.9;
+}
+
+.cds-checkbox-grid {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+
+.cds-checkbox,
+.cds-radio {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	cursor: pointer;
+}
+
+.cds-row,
+.cds-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.cds-btn {
+	padding: 6px 12px;
+	border-radius: 6px;
+	border: 1px solid rgba(148, 163, 184, 0.3);
+	background: rgba(59, 130, 246, 0.2);
+	color: inherit;
+	cursor: pointer;
+}
+
+.cds-btn.primary {
+	background: #2563eb;
+	border-color: #3b82f6;
+	color: #fff;
+}
+
+.cds-btn.secondary {
+	background: rgba(148, 163, 184, 0.15);
+}
+
+.cds-btn.danger {
+	background: rgba(239, 68, 68, 0.25);
+	border-color: #f87171;
+}
+
+.cds-btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.cds-status {
+	padding: 8px 10px;
+	border-radius: 6px;
+	background: rgba(59, 130, 246, 0.15);
+}
+
+.cds-warning {
+	padding: 8px 10px;
+	border-radius: 6px;
+	background: rgba(245, 158, 11, 0.2);
+	color: #fbbf24;
+}
+
+.cds-list {
+	margin: 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.cds-log-error {
+	color: #f87171;
+}
+
+.cds-log-warn {
+	color: #fbbf24;
+}
