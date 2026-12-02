@@ -69,6 +69,8 @@ import {
 	reconcileWebAuthWithPortalSession,
 	syncWebAuthFromPortalSession,
 } from "./lib/web-runtime/web-auth";
+import { shouldShowOnboardingInWebMode } from "./lib/web-runtime/web-onboarding-guard";
+export { shouldShowOnboardingInWebMode };
 import {
 	type SlugOwnershipDecision,
 	extractWebSlugFromLocation,
@@ -460,13 +462,30 @@ export function App() {
 						setWebAuthenticated(true);
 						const postLoginCfg = loadConfig();
 						if (postLoginCfg) {
-							setShowOnboarding(postLoginCfg.onboardingComplete !== true);
-							if (postLoginCfg.ttsEnabled !== undefined) {
-								useAppStore.getState().setTtsEnabled(postLoginCfg.ttsEnabled);
+							const shouldOnboard = shouldShowOnboardingInWebMode(
+								postLoginCfg,
+								true,
+								true,
+							);
+							const normalizedPostLoginCfg =
+								!shouldOnboard && postLoginCfg.onboardingComplete !== true
+									? { ...postLoginCfg, onboardingComplete: true }
+									: postLoginCfg;
+							if (normalizedPostLoginCfg !== postLoginCfg) {
+								saveConfig(normalizedPostLoginCfg);
+							}
+							setShowOnboarding(shouldOnboard);
+							if (normalizedPostLoginCfg.ttsEnabled !== undefined) {
+								useAppStore
+									.getState()
+									.setTtsEnabled(normalizedPostLoginCfg.ttsEnabled);
 							}
 							void writeNaiaConfig({
-								...(postLoginCfg as unknown as Record<string, unknown>),
-								...buildNaiaConfigEnv(postLoginCfg),
+								...(normalizedPostLoginCfg as unknown as Record<
+									string,
+									unknown
+								>),
+								...buildNaiaConfigEnv(normalizedPostLoginCfg),
 							}).catch(() => {});
 						}
 						window.dispatchEvent(new CustomEvent("naia-config-changed"));
@@ -483,13 +502,30 @@ export function App() {
 						setWebAuthenticated(true);
 						const postLoginCfg = loadConfig();
 						if (postLoginCfg) {
-							setShowOnboarding(postLoginCfg.onboardingComplete !== true);
-							if (postLoginCfg.ttsEnabled !== undefined) {
-								useAppStore.getState().setTtsEnabled(postLoginCfg.ttsEnabled);
+							const shouldOnboard = shouldShowOnboardingInWebMode(
+								postLoginCfg,
+								true,
+								true,
+							);
+							const normalizedPostLoginCfg =
+								!shouldOnboard && postLoginCfg.onboardingComplete !== true
+									? { ...postLoginCfg, onboardingComplete: true }
+									: postLoginCfg;
+							if (normalizedPostLoginCfg !== postLoginCfg) {
+								saveConfig(normalizedPostLoginCfg);
+							}
+							setShowOnboarding(shouldOnboard);
+							if (normalizedPostLoginCfg.ttsEnabled !== undefined) {
+								useAppStore
+									.getState()
+									.setTtsEnabled(normalizedPostLoginCfg.ttsEnabled);
 							}
 							void writeNaiaConfig({
-								...(postLoginCfg as unknown as Record<string, unknown>),
-								...buildNaiaConfigEnv(postLoginCfg),
+								...(normalizedPostLoginCfg as unknown as Record<
+									string,
+									unknown
+								>),
+								...buildNaiaConfigEnv(normalizedPostLoginCfg),
 							}).catch(() => {});
 						}
 						window.dispatchEvent(new CustomEvent("naia-config-changed"));
@@ -1004,10 +1040,19 @@ export function App() {
 						// onboarding seed. The wizard's eventual complete config write
 						// persists it; never write a partial config snapshot here.
 						const detectedLocale = getLocale();
+						const webModeCleanBoot = isWebMode();
+						const shouldOnboardCleanBoot = shouldShowOnboardingInWebMode(
+							null,
+							webModeCleanBoot,
+							webModeCleanBoot && isWebAuthenticated(),
+						);
 						saveConfig({
 							locale: detectedLocale,
 							...(preservedWebBackgroundVideo
 								? { backgroundVideo: preservedWebBackgroundVideo }
+								: {}),
+							...(webModeCleanBoot && !shouldOnboardCleanBoot
+								? { onboardingComplete: true }
 								: {}),
 						} as AppConfig);
 						await hydrateUiPreferences(null, {
@@ -1015,7 +1060,7 @@ export function App() {
 							canPersist: true,
 						});
 						if (cancelled || getAdkPath() !== adkPath) return;
-						setShowOnboarding(true);
+						setShowOnboarding(shouldOnboardCleanBoot);
 					}
 					if (cancelled || getAdkPath() !== adkPath) return;
 					setLocaleHydrated(true);
@@ -1062,6 +1107,23 @@ export function App() {
 							unknown
 						>;
 					}
+					const webModeHydration = isWebMode();
+					const shouldOnboardAfterHydration = shouldShowOnboardingInWebMode(
+						reconciled,
+						webModeHydration,
+						webModeHydration && isWebAuthenticated(),
+					);
+					if (
+						webModeHydration &&
+						!shouldOnboardAfterHydration &&
+						reconciled.onboardingComplete !== true
+					) {
+						reconciled.onboardingComplete = true;
+						detectedLocaleConfig = reconciled as unknown as Record<
+							string,
+							unknown
+						>;
+					}
 					if (reconciled.locale) await setLocale(reconciled.locale);
 					if (cancelled || getAdkPath() !== adkPath) return;
 					saveConfig(reconciled);
@@ -1075,7 +1137,7 @@ export function App() {
 					// The ADK file is authoritative after hydration. In particular, this
 					// clears a stale onboarding overlay that was selected from an empty or
 					// older render cache during the initial mount.
-					setShowOnboarding(reconciled.onboardingComplete !== true);
+					setShowOnboarding(shouldOnboardAfterHydration);
 				}
 				configHydratedRef.current = true;
 				completeNaiaConfigHydration();

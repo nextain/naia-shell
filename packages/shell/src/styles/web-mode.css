@@ -441,8 +441,9 @@
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .nva-gesture-actions__shortcut { display: none; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .chat-input-bar { padding: 6px 10px max(6px, env(safe-area-inset-bottom)); gap: 6px; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:not(:has(.right-content--onboarding)) { top: 0; pointer-events: none; }
-	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:not([data-web-hosted-app]):not(:has(.app-bar-settings--active)):not(:has([data-app-id="workspace"].app-bar-tab--active)):not(:has([data-app-id="ax-dashboard"].app-bar-tab--active)):not(:has([data-app-id="land.naia.slides"].app-bar-tab--active)) .right-area { visibility: hidden; }
+	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:not([data-web-hosted-app]):not(:has(.right-content--onboarding)):not(:has(.app-bar-settings--active)):not(:has([data-app-id="workspace"].app-bar-tab--active)):not(:has([data-app-id="ax-dashboard"].app-bar-tab--active)):not(:has([data-app-id="land.naia.slides"].app-bar-tab--active)) .right-area { visibility: hidden; }
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout[data-web-hosted-app],
+	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:has(.right-content--onboarding),
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:has(.app-bar-settings--active),
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:has([data-app-id="workspace"].app-bar-tab--active),
 	[data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-layout:has([data-app-id="ax-dashboard"].app-bar-tab--active),
@@ -677,8 +678,9 @@
 	:root:not([data-layout-orientation="landscape"]) .nva-gesture-actions__shortcut { display: none; }
 	:root:not([data-layout-orientation="landscape"]) .chat-input-bar { padding: 6px 10px max(6px, env(safe-area-inset-bottom)); gap: 6px; }
 	:root:not([data-layout-orientation="landscape"]) .app-layout:not(:has(.right-content--onboarding)) { top: 0; pointer-events: none; }
-	:root:not([data-layout-orientation="landscape"]) .app-layout:not([data-web-hosted-app]):not(:has(.app-bar-settings--active)):not(:has([data-app-id="workspace"].app-bar-tab--active)):not(:has([data-app-id="ax-dashboard"].app-bar-tab--active)):not(:has([data-app-id="land.naia.slides"].app-bar-tab--active)) .right-area { visibility: hidden; }
+	:root:not([data-layout-orientation="landscape"]) .app-layout:not([data-web-hosted-app]):not(:has(.right-content--onboarding)):not(:has(.app-bar-settings--active)):not(:has([data-app-id="workspace"].app-bar-tab--active)):not(:has([data-app-id="ax-dashboard"].app-bar-tab--active)):not(:has([data-app-id="land.naia.slides"].app-bar-tab--active)) .right-area { visibility: hidden; }
 	:root:not([data-layout-orientation="landscape"]) .app-layout[data-web-hosted-app],
+	:root:not([data-layout-orientation="landscape"]) .app-layout:has(.right-content--onboarding),
 	:root:not([data-layout-orientation="landscape"]) .app-layout:has(.app-bar-settings--active),
 	:root:not([data-layout-orientation="landscape"]) .app-layout:has([data-app-id="workspace"].app-bar-tab--active),
 	:root:not([data-layout-orientation="landscape"]) .app-layout:has([data-app-id="ax-dashboard"].app-bar-tab--active),
@@ -935,10 +937,11 @@
 [data-layout-orientation="portrait"] .app-root:has(> .titlebar) .app-layout:not(:has(.right-content--onboarding)) {
 	top: 32px;
 }
-[data-layout-orientation="portrait"] .app-layout:not([data-web-hosted-app]):not(:has(.app-bar-settings--active)):not(:has([data-app-id="workspace"].app-bar-tab--active)):not(:has([data-app-id="ax-dashboard"].app-bar-tab--active)):not(:has([data-app-id="land.naia.slides"].app-bar-tab--active)) .right-area {
+[data-layout-orientation="portrait"] .app-layout:not([data-web-hosted-app]):not(:has(.right-content--onboarding)):not(:has(.app-bar-settings--active)):not(:has([data-app-id="workspace"].app-bar-tab--active)):not(:has([data-app-id="ax-dashboard"].app-bar-tab--active)):not(:has([data-app-id="land.naia.slides"].app-bar-tab--active)) .right-area {
 	visibility: hidden;
 }
 [data-layout-orientation="portrait"] .app-layout[data-web-hosted-app],
+[data-layout-orientation="portrait"] .app-layout:has(.right-content--onboarding),
 [data-layout-orientation="portrait"] .app-layout:has(.app-bar-settings--active),
 [data-layout-orientation="portrait"] .app-layout:has([data-app-id="workspace"].app-bar-tab--active),
 [data-layout-orientation="portrait"] .app-layout:has([data-app-id="ax-dashboard"].app-bar-tab--active),
