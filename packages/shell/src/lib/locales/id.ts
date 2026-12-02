@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "Pustaka kartu",
 	"characterTheme.chooseSavedCard": "Pilih kartu tersimpan",
 	"characterTheme.libraryHint": "Hingga 30 kartu, total 2 MB termasuk PNG/JSON asli. Menerapkan kartu memulai percakapan baru. Pilih tema tersimpan di bawah untuk menautkannya ke kartu ini.",
+	"characterTheme.cardSources": "Tempat mencari kartu",
 	"characterTheme.exportCard": "Ekspor kartu asli",
 	"characterTheme.cardDeleted": "Kartu dihapus dari pustaka.",
 	"characterTheme.deleteCard": "Hapus kartu",

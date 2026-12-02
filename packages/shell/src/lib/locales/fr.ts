@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "Bibliothèque de cartes",
 	"characterTheme.chooseSavedCard": "Choisir une carte enregistrée",
 	"characterTheme.libraryHint": "Jusqu’à 30 cartes, 2 Mo au total avec les PNG/JSON d’origine. Appliquer une carte démarre une nouvelle conversation. Sélectionnez un thème enregistré ci-dessous pour le lier à cette carte.",
+	"characterTheme.cardSources": "Où trouver des cartes",
 	"characterTheme.exportCard": "Exporter la carte d’origine",
 	"characterTheme.cardDeleted": "Carte retirée de la bibliothèque.",
 	"characterTheme.deleteCard": "Supprimer la carte",

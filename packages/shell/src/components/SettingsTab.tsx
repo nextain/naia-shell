@@ -5770,12 +5770,23 @@ export function SettingsTab() {
 							</option>
 							<option value="vrm">{t("settings.avatarProviderVrm")}</option>
 						</select>
-						{isWebMode() && effectiveAvatarProvider === "vrm" ? (
+						{effectiveAvatarProvider === "vrm" ? (
 							<a
 								className="voice-preview-btn settings-vroid-hub"
 								href="https://hub.vroid.com/"
 								target="_blank"
 								rel="noopener noreferrer"
+								onClick={(e) => {
+									if (isWebMode()) return;
+									e.preventDefault();
+									void openUrl("https://hub.vroid.com/").catch(() => {
+										window.open(
+											"https://hub.vroid.com/",
+											"_blank",
+											"noopener,noreferrer",
+										);
+									});
+								}}
 							>
 								VRoid Hub <span aria-hidden="true">↗</span>
 							</a>

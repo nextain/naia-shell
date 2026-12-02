@@ -34,13 +34,9 @@ function renderCharacterThemeSettings() {
 		<CharacterThemeSettings
 			config={config}
 			currentTheme={{
-				avatarProvider: "vrm",
-				vrmModel: "",
 				nvaModel: "",
 				ttsProvider: "edge",
 				ttsVoice: "",
-				language: "ko",
-				uiTheme: "dark",
 			}}
 			onCard={vi.fn().mockResolvedValue(undefined)}
 			onTheme={vi.fn().mockResolvedValue(undefined)}

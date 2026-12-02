@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "Библиотека карточек",
 	"characterTheme.chooseSavedCard": "Выберите сохранённую карточку",
 	"characterTheme.libraryHint": "До 30 карточек, всего 2 МБ вместе с исходными PNG/JSON. Применение карточки начинает новый разговор. Выберите сохранённую тему ниже, чтобы связать её с этой карточкой.",
+	"characterTheme.cardSources": "Где найти карточки",
 	"characterTheme.exportCard": "Экспортировать исходную карточку",
 	"characterTheme.cardDeleted": "Карточка удалена из библиотеки.",
 	"characterTheme.deleteCard": "Удалить карточку",

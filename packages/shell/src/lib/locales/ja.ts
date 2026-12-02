@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "カードライブラリ",
 	"characterTheme.chooseSavedCard": "保存したカードを選択",
 	"characterTheme.libraryHint": "元のPNG・JSONを含め最大30枚・合計2MB。カードを適用すると新しい会話を始めます。下の保存済みテーマを選ぶと、このカードに紐づけます。",
+	"characterTheme.cardSources": "カードの入手先",
 	"characterTheme.exportCard": "元のカードを書き出す",
 	"characterTheme.cardDeleted": "ライブラリからカードを削除しました。",
 	"characterTheme.deleteCard": "カードを削除",

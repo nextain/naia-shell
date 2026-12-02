@@ -1509,6 +1509,7 @@ const englishCore = {
 	"characterTheme.cardLibrary": "Card library",
 	"characterTheme.chooseSavedCard": "Choose a saved card",
 	"characterTheme.libraryHint": "Up to 30 cards, 2 MB total including original PNG/JSON. Applying a card starts a new conversation. Select a saved theme below to link it to this card.",
+	"characterTheme.cardSources": "Where to find cards",
 	"characterTheme.exportCard": "Export original card",
 	"characterTheme.cardDeleted": "Card removed from library.",
 	"characterTheme.deleteCard": "Delete card",

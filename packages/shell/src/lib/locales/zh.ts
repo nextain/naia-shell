@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "角色卡资料库",
 	"characterTheme.chooseSavedCard": "选择已保存的角色卡",
 	"characterTheme.libraryHint": "含原始 PNG/JSON 最多 30 张，总计 2 MB。应用角色卡会开始新对话。在下方选择已保存的主题即可关联到此角色卡。",
+	"characterTheme.cardSources": "角色卡获取渠道",
 	"characterTheme.exportCard": "导出原始角色卡",
 	"characterTheme.cardDeleted": "已从资料库删除角色卡。",
 	"characterTheme.deleteCard": "删除角色卡",

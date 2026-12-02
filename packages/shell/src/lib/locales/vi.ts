@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "Thư viện thẻ",
 	"characterTheme.chooseSavedCard": "Chọn thẻ đã lưu",
 	"characterTheme.libraryHint": "Tối đa 30 thẻ, tổng 2 MB kể cả PNG/JSON gốc. Áp dụng thẻ sẽ bắt đầu cuộc trò chuyện mới. Chọn một chủ đề đã lưu bên dưới để liên kết với thẻ này.",
+	"characterTheme.cardSources": "Nơi tìm thẻ nhân vật",
 	"characterTheme.exportCard": "Xuất thẻ gốc",
 	"characterTheme.cardDeleted": "Đã xóa thẻ khỏi thư viện.",
 	"characterTheme.deleteCard": "Xóa thẻ",

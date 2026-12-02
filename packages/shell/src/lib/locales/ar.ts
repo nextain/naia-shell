@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "مكتبة البطاقات",
 	"characterTheme.chooseSavedCard": "اختر بطاقة محفوظة",
 	"characterTheme.libraryHint": "حتى 30 بطاقة و2 ميغابايت إجمالًا بما في ذلك ملفات PNG/JSON الأصلية. تطبيق بطاقة يبدأ محادثة جديدة. اختر سمة محفوظة أدناه لربطها بهذه البطاقة.",
+	"characterTheme.cardSources": "أين تجد البطاقات",
 	"characterTheme.exportCard": "تصدير البطاقة الأصلية",
 	"characterTheme.cardDeleted": "تمت إزالة البطاقة من المكتبة.",
 	"characterTheme.deleteCard": "حذف البطاقة",
