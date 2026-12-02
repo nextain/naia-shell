@@ -1961,6 +1961,21 @@ const englishCore = {
 	"g1d.japanese": "Japanese",
 	"g1d.chinese": "Chinese",
 	"g1d.langNameKo": "한국어",
+	"webZipBackup.title": "Workspace ZIP Backup / Restore (Local File)",
+	"webZipBackup.hint": "Save your browser workspace (work, knowledge, memory) as a local ZIP archive or restore from a saved ZIP.",
+	"webZipBackup.exportBtn": "Save Workspace ZIP Backup",
+	"webZipBackup.importBtn": "Restore Workspace ZIP",
+	"webZipBackup.emptyNotice": "No user workspace files to back up.",
+	"webZipBackup.exportDone": "Saved {count} files to ZIP",
+	"webZipBackup.importDone": "Restored {count} files (Knowledge updated)",
+	"webZipBackup.exportFailed": "Failed to export workspace ZIP backup.",
+	"webZipBackup.importFailed": "Failed to restore workspace ZIP backup.",
+	"webLogoutBackup.title": "Back up workspace before logging out",
+	"webLogoutBackup.warning": "Logging out will clear your browser workspace (OPFS) files on this device. Would you like to save a ZIP backup first?",
+	"webLogoutBackup.backupAndLogout": "Save ZIP and Log Out",
+	"webLogoutBackup.clearAndLogout": "Clear Without Backup and Log Out",
+	"webLogoutBackup.cancel": "Cancel",
+	"webLogoutBackup.backupFailed": "ZIP backup failed; logout aborted and no files were deleted.",
 } as const;
 
 type EnglishTable = Readonly<Record<keyof typeof englishCore, string>> &
