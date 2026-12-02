@@ -853,9 +853,55 @@ export async function waitForBgmObservedPlayback(
 	return playback.current();
 }
 
+const WEB_YT_SEARCH_TIMEOUT_MS = 8_000;
+
+export async function searchWebYoutubeLive(
+	query: string,
+	fetchImpl: typeof fetch = fetch,
+	timeoutMs = WEB_YT_SEARCH_TIMEOUT_MS,
+): Promise<BgmSearchResult[]> {
+	const trimmed = query.trim();
+	if (!trimmed) return [];
+	if (extractDirectYoutubeId(trimmed)) {
+		return searchWebYoutubeCatalog(trimmed);
+	}
+	const controller =
+		typeof AbortController === "function" ? new AbortController() : undefined;
+	const timer = controller
+		? setTimeout(() => controller.abort(), timeoutMs)
+		: undefined;
+	try {
+		const res = await fetchImpl(
+			`/api/yt/search?q=${encodeURIComponent(trimmed)}&max=12`,
+			controller ? { signal: controller.signal } : undefined,
+		);
+		if (res.ok) {
+			const data = (await res.json().catch(() => null)) as {
+				results?: BgmSearchResult[];
+			} | null;
+			if (Array.isArray(data?.results) && data.results.length > 0) {
+				return data.results.map((item) => ({
+					id: item.id,
+					title: item.title,
+					thumbnail:
+						item.thumbnail ??
+						`https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+					duration: String(item.duration ?? ""),
+					channel: item.channel ?? "YouTube",
+				}));
+			}
+		}
+	} catch {
+		// Fall back to curated offline catalog on network error or timeout.
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+	return searchWebYoutubeCatalog(trimmed);
+}
+
 async function sidecarSearch(query: string): Promise<BgmSearchResult[]> {
 	if (import.meta.env.MODE === "web") {
-		return searchWebYoutubeCatalog(query);
+		return searchWebYoutubeLive(query);
 	}
 	const base = (await ensureBgmSidecar()) || bgmSidecarBaseUrl();
 	const res = await fetch(
