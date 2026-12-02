@@ -52,6 +52,20 @@ export const NAIA_SLIDES_DESCRIPTOR: AppDescriptor = {
 	],
 };
 
+export function ensureBuiltinSlidesAppRegistered(): AppDescriptor {
+	const existing = appRegistry.get(NAIA_SLIDES_DESCRIPTOR.id);
+	if (
+		existing &&
+		typeof existing.center === "function" &&
+		!existing.htmlEntry
+	) {
+		return existing;
+	}
+	appRegistry.register(NAIA_SLIDES_DESCRIPTOR);
+	useAppStore.getState().bumpAppListVersion();
+	return NAIA_SLIDES_DESCRIPTOR;
+}
+
 export function syncKioskSlidesAppRegistration(): void {
 	if (!isKioskDemo()) return;
 	if (appRegistry.get(NAIA_SLIDES_DESCRIPTOR.id)) return;

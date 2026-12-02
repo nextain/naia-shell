@@ -35,11 +35,12 @@ vi.mock("@tauri-apps/api/event", () => ({
 	listen: vi.fn().mockResolvedValue(() => {}),
 	emit: vi.fn().mockResolvedValue(undefined),
 }));
+let mockWebMode = true;
 vi.mock("../web-assets", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../web-assets")>();
 	return {
 		...actual,
-		isWebMode: () => true,
+		isWebMode: () => mockWebMode,
 	};
 });
 
@@ -404,7 +405,8 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 				}),
 			);
 
-			// Uninstalled case first
+			// Non-web uninstalled case first: keeps missing notice safely on desktop
+			mockWebMode = false;
 			const { rerender } = render(
 				<WorkspaceOfficePreview path="opfs://naia-adk/work/docs/deck.pptx" />,
 			);
@@ -413,14 +415,8 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 			const missing = await screen.findByTestId("web-office-slides-missing");
 			expect(missing.textContent).toContain("슬라이드 앱을 앱스토어에서 먼저 설치해 주세요.");
 
-			// Installed case
-			appRegistry.register({
-				id: "land.naia.slides",
-				name: "Slides",
-				source: "installed",
-				storeSignatureVerified: true,
-				center: () => null,
-			});
+			// Web mode with empty registry auto-registers built-in Slides app and opens PPTX
+			mockWebMode = true;
 			const receivedEvents: Array<{ path: string; bytes: Uint8Array }> = [];
 			const onOpen = (ev: Event) => {
 				receivedEvents.push((ev as CustomEvent<{ path: string; bytes: Uint8Array }>).detail);
@@ -432,6 +428,7 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 				await waitFor(() => {
 					expect(useAppStore.getState().activeApp).toBe("land.naia.slides");
 				});
+				expect(appRegistry.get("land.naia.slides")).toBeDefined();
 				const pending = (
 					window as unknown as {
 						__NAIA_PENDING_SLIDES_PPTX__?: { path: string; bytes: Uint8Array };
@@ -441,7 +438,24 @@ describe("Wave 4.20a: Codex live trace, PPTX open-in-slides, reminder local time
 				expect(Array.from(pending?.bytes ?? [])).toEqual(Array.from(pptxBytes));
 				expect(receivedEvents).toHaveLength(1);
 				expect(receivedEvents[0]?.path).toBe("opfs://naia-adk/work/docs/deck.pptx");
+
+				// Explicit installed non-iframe slides app case
+				appRegistry.register({
+					id: "land.naia.slides",
+					name: "Slides",
+					source: "installed",
+					storeSignatureVerified: true,
+					center: () => null,
+				});
+				useAppStore.getState().setActiveApp("workspace");
+				rerender(<WorkspaceOfficePreview path="opfs://naia-adk/work/docs/deck.pptx" />);
+				fireEvent.click(screen.getByTestId("web-office-open-in-slides"));
+				await waitFor(() => {
+					expect(useAppStore.getState().activeApp).toBe("land.naia.slides");
+				});
+				expect(receivedEvents).toHaveLength(2);
 			} finally {
+				mockWebMode = true;
 				window.removeEventListener("naia:slides-open-pptx", onOpen);
 			}
 		});

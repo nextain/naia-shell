@@ -3,8 +3,10 @@ import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
 import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
+import { isWebMode } from "../../lib/web-runtime/web-assets";
 import { getWebWorkspaceFile } from "../../lib/web-runtime/web-workspace-files";
 import { useAppStore } from "../../stores/app";
+import { ensureBuiltinSlidesAppRegistered } from "../slides";
 import { extractAxHwpDocument } from "../ax-dashboard/ax-hwp";
 import {
 	parseDocxToMarkdown,
@@ -115,13 +117,21 @@ export function WorkspaceOfficePreview({ path }: { path: string }) {
 		setOpeningSlides(true);
 		setSlidesMissing(false);
 		try {
-			const slidesApp = appRegistry
+			let slidesApp = appRegistry
 				.list()
 				.find(
 					(app) =>
 						app.id === "land.naia.slides" ||
 						app.id.toLowerCase().includes("slides"),
 				);
+			if (
+				isWebMode() &&
+				(!slidesApp ||
+					Boolean(slidesApp.htmlEntry) ||
+					typeof slidesApp.center !== "function")
+			) {
+				slidesApp = ensureBuiltinSlidesAppRegistered();
+			}
 			if (!slidesApp) {
 				setSlidesMissing(true);
 				return;
