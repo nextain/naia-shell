@@ -495,6 +495,8 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 			).toBe(true);
 		}
 		expect(runtimeInstructions).toContain('"operation":"web_search"');
+		expect(runtimeInstructions).toContain("skill_ax_doc_write");
+		expect(runtimeInstructions).toContain("\\${");
 
 		// Dead 404 endpoint guard: SettingsTab must not import or mount WebOpfsCloudBackupSection
 		expect(settingsSrc).not.toContain("WebOpfsCloudBackupSection");
