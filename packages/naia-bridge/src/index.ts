@@ -64,11 +64,23 @@ export {
 	streamRadioDjTurn,
 } from "./radio-dj.js";
 export {
+	BRIDGE_CAPABILITIES,
 	BRIDGE_VERSION,
 	type BridgeServerHandle,
 	type BridgeServerOptions,
 	createBridgeServer,
 } from "./server.js";
+export {
+	type LocalWebFetchOptions,
+	type LocalWebFetchResult,
+	type LocalWebSearchOptions,
+	type LocalWebSearchResult,
+	localWebFetch,
+	localWebSearch,
+	type WebDnsLookupFn,
+	type WebSearchHit,
+	WebToolError,
+} from "./web-tools.js";
 export {
 	assertNoDisallowedCredentialFields,
 	BRIDGE_ID_RE,

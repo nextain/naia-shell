@@ -18,8 +18,18 @@ import {
 	validateSshTarget,
 	validateWorkspaceCwd,
 } from "./security.js";
+import {
+	localWebFetch,
+	localWebSearch,
+	type WebDnsLookupFn,
+	WebToolError,
+} from "./web-tools.js";
 
 export const BRIDGE_VERSION = "0.1.0";
+export const BRIDGE_CAPABILITIES = ["web_search", "web_fetch"] as const;
+
+const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
+const WEB_FETCH_ALLOWED_FIELDS = new Set(["url", "maxChars"]);
 
 const VALID_ADAPTERS = new Set<AdapterId>([
 	"agy",
@@ -39,6 +49,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	now?: () => number;
 	leaseManager?: LeaseManager;
 	turnHooks?: TurnMemoryHooks;
+	webFetchImpl?: typeof fetch;
+	dnsLookupImpl?: WebDnsLookupFn;
 }
 
 export interface BridgeServerHandle {
@@ -188,8 +200,8 @@ export async function createBridgeServer(
 
 		const pathname = url.pathname;
 
-		// Public: GET /health (no sensitive paths, codes, or tokens)
-		if (method === "GET" && pathname === "/health") {
+		// Public: GET /health and GET /v1/health (no sensitive paths, codes, or tokens)
+		if (method === "GET" && (pathname === "/health" || pathname === "/v1/health")) {
 			const adapters = await detectAdapters({
 				resolveCliBin: options.resolveCliBin,
 				sshAllow,
@@ -200,6 +212,7 @@ export async function createBridgeServer(
 				adapters: adapters.map((a) => ({ id: a.id, available: a.available })),
 				pairedCount: pairingStore.pairedCount(),
 				requiresPairing: pairingStore.pairedCount() === 0,
+				capabilities: [...BRIDGE_CAPABILITIES],
 			});
 			return;
 		}
@@ -336,6 +349,106 @@ export async function createBridgeServer(
 			}
 			const result = await options.leaseManager.releaseLease({ ownerId });
 			sendJson(res, result.released ? 200 : 409, result);
+			return;
+		}
+
+		// POST /v1/web/search
+		if (method === "POST" && pathname === "/v1/web/search") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const disallowed = rejectDisallowedRequestFields(body);
+			if (disallowed) {
+				sendJson(res, 400, { error: "disallowed_field", message: disallowed });
+				return;
+			}
+			for (const key of Object.keys(body)) {
+				if (!WEB_SEARCH_ALLOWED_FIELDS.has(key)) {
+					sendJson(res, 400, { error: "unknown_field", message: `Unknown field: ${key}` });
+					return;
+				}
+			}
+			const query = typeof body.query === "string" ? body.query : "";
+			if (!query.trim()) {
+				sendJson(res, 400, { error: "empty_query", message: "query is required" });
+				return;
+			}
+			if (
+				body.limit !== undefined &&
+				(typeof body.limit !== "number" || !Number.isFinite(body.limit))
+			) {
+				sendJson(res, 400, { error: "invalid_limit", message: "limit must be a finite number" });
+				return;
+			}
+			try {
+				const result = await localWebSearch(query, {
+					limit: body.limit as number | undefined,
+					fetchImpl: options.webFetchImpl,
+				});
+				sendJson(res, 200, result);
+			} catch (err) {
+				if (err instanceof WebToolError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 502, { error: "web_search_failed", message: "Local web search failed" });
+				}
+			}
+			return;
+		}
+
+		// POST /v1/web/fetch
+		if (method === "POST" && pathname === "/v1/web/fetch") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const disallowed = rejectDisallowedRequestFields(body);
+			if (disallowed) {
+				sendJson(res, 400, { error: "disallowed_field", message: disallowed });
+				return;
+			}
+			for (const key of Object.keys(body)) {
+				if (!WEB_FETCH_ALLOWED_FIELDS.has(key)) {
+					sendJson(res, 400, { error: "unknown_field", message: `Unknown field: ${key}` });
+					return;
+				}
+			}
+			const targetUrl = typeof body.url === "string" ? body.url : "";
+			if (!targetUrl.trim()) {
+				sendJson(res, 400, { error: "invalid_url", message: "url is required" });
+				return;
+			}
+			if (
+				body.maxChars !== undefined &&
+				(typeof body.maxChars !== "number" || !Number.isFinite(body.maxChars))
+			) {
+				sendJson(res, 400, {
+					error: "invalid_max_chars",
+					message: "maxChars must be a finite number",
+				});
+				return;
+			}
+			try {
+				const result = await localWebFetch(targetUrl, {
+					maxChars: body.maxChars as number | undefined,
+					fetchImpl: options.webFetchImpl,
+					lookupImpl: options.dnsLookupImpl,
+				});
+				sendJson(res, 200, result);
+			} catch (err) {
+				if (err instanceof WebToolError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 502, { error: "web_fetch_failed", message: "Local web fetch failed" });
+				}
+			}
 			return;
 		}
 
