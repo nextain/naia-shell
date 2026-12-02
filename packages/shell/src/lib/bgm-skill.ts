@@ -1261,6 +1261,54 @@ async function executeBgmSkillCore(
 		});
 	}
 
+	if (act === "search") {
+		const query = typeof args.query === "string" ? args.query.trim() : "";
+		if (!query) {
+			return JSON.stringify({
+				ok: false,
+				action: act,
+				reason: "missing_query",
+			});
+		}
+		if (typeof deps.search !== "function") {
+			return JSON.stringify({
+				ok: false,
+				action: act,
+				reason: "search_unavailable",
+			});
+		}
+		const rawLimit =
+			typeof args.limit === "number" && Number.isFinite(args.limit)
+				? Math.trunc(args.limit)
+				: 5;
+		const limit = Math.min(10, Math.max(1, rawLimit));
+		try {
+			const rawResults = await deps.search(query);
+			const results = (Array.isArray(rawResults) ? rawResults : [])
+				.slice(0, limit)
+				.map((r) => ({
+					videoId: r.id,
+					title: r.title,
+					channel: r.channel ?? "",
+					duration: r.duration ?? "",
+				}));
+			return JSON.stringify({
+				ok: true,
+				action: act,
+				query,
+				count: results.length,
+				results,
+			});
+		} catch {
+			return JSON.stringify({
+				ok: false,
+				action: act,
+				reason: "search_failed",
+				query,
+			});
+		}
+	}
+
 	if (act === "play") {
 		const radioDjRequested = shouldActivateRadioDj(args);
 		const preserveActive = args.preserveActive === true;
