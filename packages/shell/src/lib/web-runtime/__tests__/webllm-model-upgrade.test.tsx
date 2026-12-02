@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prebuiltAppConfig } from "@mlc-ai/web-llm";
+import {
+	postInitAndCheckFieldsChatCompletion,
+	prebuiltAppConfig,
+} from "@mlc-ai/web-llm";
 import { setLocale } from "../../i18n";
 import { unregisterLlmProvider } from "../../llm/registry";
 import { setWebAssetsModeForTests } from "../web-assets";
@@ -360,5 +366,74 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 		expect(localStorage.getItem(webllmModel.WEB_LLM_CACHED_MODEL_KEY)).toBe(
 			"Qwen3.5-4B-q4f32_1-MLC",
 		);
+	});
+
+	it("requires @mlc-ai/web-llm >= 0.2.89 with all WEB_LLM_MODEL_IDS in prebuiltAppConfig and safe long-prompt (>= 200,000 chars) handling", () => {
+		const parseSemver = (raw: string): [number, number, number] => {
+			const cleaned = raw.trim().replace(/^[~^>=<\s]+/, "");
+			const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)/);
+			if (!match) {
+				throw new Error(`Invalid semver version: ${raw}`);
+			}
+			return [Number(match[1]), Number(match[2]), Number(match[3])];
+		};
+		const isAtLeast = (
+			actual: [number, number, number],
+			min: [number, number, number],
+		): boolean => {
+			for (let i = 0; i < 3; i++) {
+				if (actual[i] !== min[i]) return actual[i] > min[i];
+			}
+			return true;
+		};
+
+		const shellPkgPath = resolve(process.cwd(), "package.json");
+		const shellPkg = JSON.parse(readFileSync(shellPkgPath, "utf8")) as {
+			dependencies?: Record<string, string>;
+		};
+		const declaredVersion = shellPkg.dependencies?.["@mlc-ai/web-llm"];
+		expect(declaredVersion).toBeTruthy();
+		expect(isAtLeast(parseSemver(declaredVersion!), [0, 2, 89])).toBe(true);
+
+		const require = createRequire(import.meta.url);
+		const installedPkgPath = require.resolve("@mlc-ai/web-llm/package.json");
+		const installedPkg = JSON.parse(readFileSync(installedPkgPath, "utf8")) as {
+			version: string;
+		};
+		expect(isAtLeast(parseSemver(installedPkg.version), [0, 2, 89])).toBe(true);
+
+		// Verify every configured WebLLM model exists in 0.2.89+ prebuiltAppConfig with model/model_lib
+		const prebuiltById = new Map(
+			prebuiltAppConfig.model_list.map((entry) => [entry.model_id, entry]),
+		);
+		for (const modelId of webllmModel.WEB_LLM_MODEL_IDS) {
+			const record = prebuiltById.get(modelId);
+			expect(record, `${modelId} must exist in prebuiltAppConfig.model_list`).toBeDefined();
+			expect(record?.model).toBeTruthy();
+			expect(record?.model_lib).toBeTruthy();
+		}
+
+		// Verify 0.2.89 long-prompt fix: no unbounded spread on encoded token arrays
+		const webLlmEntryPath = require.resolve("@mlc-ai/web-llm");
+		const webLlmBundle = readFileSync(webLlmEntryPath, "utf8");
+		expect(webLlmBundle).not.toMatch(/curTokens\.push\(\.\.\.encoded\)/);
+		expect(webLlmBundle).not.toMatch(/this\.outputIds\.push\(\.\.\.encoded\)/);
+
+		// Verify 200,000+ character prompt passes chat-completion request validation without stack overflow
+		const longSystemPrompt = "A".repeat(205_000);
+		expect(() =>
+			postInitAndCheckFieldsChatCompletion(
+				{
+					model: webllmModel.WEB_LLM_MODEL_ID,
+					stream: true,
+					messages: [
+						{ role: "system", content: longSystemPrompt },
+						{ role: "user", content: "안녕, Qwen3.5 긴 프롬프트 테스트야." },
+					],
+				},
+				webllmModel.WEB_LLM_MODEL_ID,
+				"0",
+			),
+		).not.toThrow();
 	});
 });
