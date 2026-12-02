@@ -996,4 +996,158 @@ describe("card-parser", () => {
 			"서윤하",
 		]);
 	});
+
+	it("parses JPEG+ZIP polyglot CHARX archives with zipBaseOffset correction and cover fallback", async () => {
+		const cardJsonWithIcon = new TextEncoder().encode(
+			JSON.stringify({
+				spec: "chara_card_v3",
+				spec_version: "3.0",
+				data: {
+					name: "PolyglotFurina",
+					description: "JPEG+ZIP polyglot card",
+					first_mes: "Bonjour!",
+					assets: [
+						{
+							type: "icon",
+							uri: "embeded://assets/icon/images/main.png",
+							name: "main",
+							ext: "png",
+						},
+					],
+				},
+			}),
+		);
+		const iconPng = buildPngWithChunks([]);
+		const zipPayload = buildZipArchive([
+			{ name: "card.json", data: cardJsonWithIcon, method: 8 },
+			{ name: "assets/icon/images/main.png", data: iconPng, method: 8 },
+		]);
+		const jpegCover = concatBytes([
+			dimensionJpeg(64, 64),
+			new Uint8Array(256).fill(0xab),
+		]);
+		const polyglot = concatBytes([jpegCover, zipPayload]);
+
+		// With .charx extension
+		const res = await parseCharacterCardBytes(polyglot, "furina.charx");
+		expect(res.ok).toBe(true);
+		if (res.ok) {
+			expect(res.card.sourceFormat).toBe("charx");
+			expect(res.card.name).toBe("PolyglotFurina");
+			expect(res.imageMimeType).toBe("image/png");
+			expect(res.imageBytes).toEqual(iconPng);
+		}
+
+		// Without .charx extension (routed via JPEG header + trailing ZIP EOCD)
+		const resNoExt = await parseCharacterCardBytes(polyglot, "furina.jpg");
+		expect(resNoExt.ok).toBe(true);
+		if (resNoExt.ok) {
+			expect(resNoExt.card.sourceFormat).toBe("charx");
+			expect(resNoExt.card.name).toBe("PolyglotFurina");
+		}
+
+		// Polyglot without embedded icon in card.json falls back to prepended JPEG cover
+		const cardNoIcon = new TextEncoder().encode(
+			JSON.stringify({
+				spec: "chara_card_v3",
+				spec_version: "3.0",
+				data: { name: "CoverFallback", first_mes: "Hi" },
+			}),
+		);
+		const polyglotNoIcon = concatBytes([
+			jpegCover,
+			buildZipArchive([{ name: "card.json", data: cardNoIcon, method: 8 }]),
+		]);
+		const resFallback = await parseCharacterCardBytes(
+			polyglotNoIcon,
+			"cover-fallback.charx",
+		);
+		expect(resFallback.ok).toBe(true);
+		if (resFallback.ok) {
+			expect(resFallback.card.name).toBe("CoverFallback");
+			expect(resFallback.imageMimeType).toBe("image/jpeg");
+			expect(resFallback.imageBytes).toEqual(jpegCover);
+		}
+	});
+
+	it("selectively extracts only card.json and main icon from large CHARX archives with >50MB dummy assets and >20MB file size", async () => {
+		const cardBytes = new TextEncoder().encode(
+			JSON.stringify({
+				spec: "chara_card_v3",
+				spec_version: "3.0",
+				data: {
+					name: "LargeRisuBot",
+					description: "Has many large dummy assets",
+					first_mes: "Hello!",
+					assets: [
+						{
+							type: "icon",
+							uri: "embeded://assets/icon/main.png",
+							name: "main",
+							ext: "png",
+						},
+						{
+							type: "emotion",
+							uri: "embeded://assets/emotion/huge1.webp",
+							name: "happy",
+							ext: "webp",
+						},
+					],
+				},
+			}),
+		);
+		const iconPng = buildPngWithChunks([]);
+		// 12 MB compressible dummy payload x 5 = 60 MB declared uncompressed (> 50 MB old limit)
+		const compressibleChunk = new Uint8Array(12 * 1024 * 1024); // all zeros, deflates to ~12 KB
+		const largeZip = buildZipArchive([
+			{ name: "card.json", data: cardBytes, method: 8 },
+			{ name: "assets/icon/main.png", data: iconPng, method: 8 },
+			{ name: "assets/emotion/huge1.webp", data: compressibleChunk, method: 8 },
+			{ name: "assets/emotion/huge2.webp", data: compressibleChunk, method: 8 },
+			{ name: "assets/emotion/huge3.webp", data: compressibleChunk, method: 8 },
+			{ name: "assets/emotion/huge4.webp", data: compressibleChunk, method: 8 },
+			{ name: "assets/emotion/huge5.webp", data: compressibleChunk, method: 8 },
+		]);
+
+		const res = await parseCharacterCardBytes(largeZip, "large-bot.charx");
+		expect(res.ok).toBe(true);
+		if (res.ok) {
+			expect(res.card.name).toBe("LargeRisuBot");
+			expect(res.imageMimeType).toBe("image/png");
+			expect(res.imageBytes).toEqual(iconPng);
+		}
+
+		// File > 20 MB (stored dummy entry of 21 MB) should still succeed for .charx
+		const stored21Mb = new Uint8Array(21 * 1024 * 1024);
+		const over20MbCharx = buildZipArchive([
+			{ name: "card.json", data: cardBytes, method: 0 },
+			{ name: "assets/icon/main.png", data: iconPng, method: 0 },
+			{ name: "assets/bgm/theme.mp3", data: stored21Mb, method: 0 },
+		]);
+		expect(over20MbCharx.byteLength).toBeGreaterThan(MAX_CARD_FILE_BYTES);
+		const resOver20 = await parseCharacterCardBytes(
+			over20MbCharx,
+			"over-20mb.charx",
+		);
+		expect(resOver20.ok).toBe(true);
+		if (resOver20.ok) {
+			expect(resOver20.card.name).toBe("LargeRisuBot");
+			expect(resOver20.imageBytes).toEqual(iconPng);
+		}
+	});
+
+	it("still blocks card.json decompression bomb exceeding 8MB limit in CHARX", async () => {
+		// > 8 MB (MAX_CARD_JSON_CHARS * 4) highly compressible card.json
+		const bombJsonBytes = new Uint8Array(MAX_CARD_JSON_CHARS * 4 + 1024).fill(
+			0x20,
+		);
+		const bombZip = buildZipArchive([
+			{ name: "card.json", data: bombJsonBytes, method: 8 },
+		]);
+		const res = await parseCharacterCardBytes(bombZip, "card-json-bomb.charx");
+		expect(res).toMatchObject({
+			ok: false,
+			code: "CHARX_DECOMPRESSION_BOMB",
+		});
+	});
 });
