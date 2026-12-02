@@ -15,7 +15,40 @@ const ALLOWED_ORIGINS = new Set([
 	"https://asset.localhost",
 	"asset://localhost",
 ]);
-const ALLOWED_ORIGIN = "http://asset.localhost";
+const TRUSTED_OPAQUE_SLIDES_PATH_RE =
+	/(?:^|\/)(?:hosted-apps\/naia-slides|naia-slides|land\.naia\.slides)(?:\/|$)/i;
+
+function isTrustedOpaqueSlidesFrame(
+	source: MessageEventSource | null,
+): boolean {
+	if (!source || typeof document === "undefined") return false;
+	const iframes = document.querySelectorAll<HTMLIFrameElement>(
+		"iframe.generic-installed-app__iframe",
+	);
+	for (const iframe of iframes) {
+		if (iframe.contentWindow !== source) continue;
+		const sandbox = iframe.getAttribute("sandbox");
+		if (sandbox === null || /\ballow-same-origin\b/i.test(sandbox)) continue;
+		const rawSrc = iframe.getAttribute("src")?.trim();
+		if (!rawSrc) continue;
+		let parsed: URL;
+		try {
+			const base =
+				typeof window !== "undefined" && window.location?.href
+					? window.location.href
+					: "https://naia.land/";
+			parsed = new URL(rawSrc, base);
+		} catch {
+			continue;
+		}
+		if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+		if (parsed.pathname.includes("..")) continue;
+		if (TRUSTED_OPAQUE_SLIDES_PATH_RE.test(parsed.pathname)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /**
  * Bridge slide-presenter speech between an installed Slides app (asset.localhost
@@ -44,7 +77,14 @@ export function startSlidePresenterIframeBridge(): () => void {
 			Boolean(window.location?.origin) &&
 			window.location.origin !== "null" &&
 			event.origin === window.location.origin;
-		if (!ALLOWED_ORIGINS.has(event.origin) && !sameOriginAllowed) return;
+		const opaqueSlidesAllowed =
+			event.origin === "null" && isTrustedOpaqueSlidesFrame(event.source);
+		if (
+			!ALLOWED_ORIGINS.has(event.origin) &&
+			!sameOriginAllowed &&
+			!opaqueSlidesAllowed
+		)
+			return;
 		const data = event.data as
 			| { type?: string; detail?: unknown }
 			| null
@@ -72,9 +112,13 @@ export function startSlidePresenterIframeBridge(): () => void {
 	const onResult = (event: Event) => {
 		if (!slidesFrame) return;
 		const detail = (event as CustomEvent<SlidePresenterSpeechResult>).detail;
+		const targetOrigin =
+			slidesFrameOrigin && slidesFrameOrigin !== "null"
+				? slidesFrameOrigin
+				: "*";
 		slidesFrame.postMessage(
 			{ type: "naia-slides:speech-result", detail },
-			slidesFrameOrigin ?? ALLOWED_ORIGIN,
+			targetOrigin,
 		);
 	};
 
@@ -111,7 +155,9 @@ export function startSlidePresenterIframeBridge(): () => void {
 							tool: "skill_slide_presenter",
 							args: cmd,
 						},
-						slidesFrameOrigin ?? "*",
+						slidesFrameOrigin && slidesFrameOrigin !== "null"
+							? slidesFrameOrigin
+							: "*",
 					);
 					Logger.info("slides-bridge", "dev slides-cmd forwarded", cmd);
 				})

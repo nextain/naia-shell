@@ -21,6 +21,7 @@ describe("slide-presenter iframe bridge", () => {
 	afterEach(() => {
 		stop?.();
 		stop = null;
+		document.body.innerHTML = "";
 	});
 
 	it("forwards a asset-origin speak message into the window SPEAK event", () => {
@@ -106,5 +107,111 @@ describe("slide-presenter iframe bridge", () => {
 		window.removeEventListener(SLIDE_PRESENTER_SPEAK_EVENT, handler);
 		expect(handler).toHaveBeenCalledTimes(1);
 		expect((handler.mock.calls[0][0] as CustomEvent).detail).toEqual(detail);
+	});
+
+	it("forwards opaque null-origin speak/cancel from trusted hosted naia-slides iframe and replies with targetOrigin '*'", () => {
+		stop = startSlidePresenterIframeBridge();
+		const iframe = document.createElement("iframe");
+		iframe.className = "generic-installed-app__iframe";
+		iframe.setAttribute("src", "/hosted-apps/naia-slides/index.html");
+		iframe.setAttribute(
+			"sandbox",
+			"allow-scripts allow-forms allow-downloads allow-popups",
+		);
+		const postMessage = vi.fn();
+		const fakeWindow = { postMessage } as unknown as Window;
+		Object.defineProperty(iframe, "contentWindow", {
+			value: fakeWindow,
+			configurable: true,
+		});
+		document.body.appendChild(iframe);
+
+		const speakHandler = vi.fn();
+		const cancelHandler = vi.fn();
+		window.addEventListener(SLIDE_PRESENTER_SPEAK_EVENT, speakHandler);
+		window.addEventListener(SLIDE_PRESENTER_CANCEL_EVENT, cancelHandler);
+
+		const detail = {
+			requestId: "opaque-1",
+			generation: 1,
+			page: 1,
+			text: "웹 모드 발표 시작",
+		};
+		fireMessage({ type: "naia-slides:speak", detail }, "null", fakeWindow);
+		fireMessage(
+			{ type: "naia-slides:cancel", detail: { requestId: "opaque-1" } },
+			"null",
+			fakeWindow,
+		);
+
+		window.removeEventListener(SLIDE_PRESENTER_SPEAK_EVENT, speakHandler);
+		window.removeEventListener(SLIDE_PRESENTER_CANCEL_EVENT, cancelHandler);
+
+		expect(speakHandler).toHaveBeenCalledTimes(1);
+		expect((speakHandler.mock.calls[0][0] as CustomEvent).detail).toEqual(
+			detail,
+		);
+		expect(cancelHandler).toHaveBeenCalledTimes(1);
+
+		const result = {
+			requestId: "opaque-1",
+			generation: 1,
+			page: 1,
+			status: "finished" as const,
+		};
+		window.dispatchEvent(
+			new CustomEvent(SLIDE_PRESENTER_SPEECH_RESULT_EVENT, { detail: result }),
+		);
+		expect(postMessage).toHaveBeenCalledWith(
+			{ type: "naia-slides:speech-result", detail: result },
+			"*",
+		);
+	});
+
+	it("blocks opaque null-origin speak/cancel from untrusted or detached iframes", () => {
+		stop = startSlidePresenterIframeBridge();
+
+		const otherIframe = document.createElement("iframe");
+		otherIframe.className = "generic-installed-app__iframe";
+		otherIframe.setAttribute("src", "/hosted-apps/other/index.html");
+		otherIframe.setAttribute(
+			"sandbox",
+			"allow-scripts allow-forms allow-downloads allow-popups",
+		);
+		const otherWindow = { postMessage: vi.fn() } as unknown as Window;
+		Object.defineProperty(otherIframe, "contentWindow", {
+			value: otherWindow,
+			configurable: true,
+		});
+		document.body.appendChild(otherIframe);
+
+		const detachedWindow = { postMessage: vi.fn() } as unknown as Window;
+
+		const speakHandler = vi.fn();
+		const cancelHandler = vi.fn();
+		window.addEventListener(SLIDE_PRESENTER_SPEAK_EVENT, speakHandler);
+		window.addEventListener(SLIDE_PRESENTER_CANCEL_EVENT, cancelHandler);
+
+		fireMessage(
+			{ type: "naia-slides:speak", detail: { requestId: "bad-1", text: "nope" } },
+			"null",
+			otherWindow,
+		);
+		fireMessage(
+			{ type: "naia-slides:cancel", detail: { requestId: "bad-1" } },
+			"null",
+			otherWindow,
+		);
+		fireMessage(
+			{ type: "naia-slides:speak", detail: { requestId: "bad-2", text: "nope" } },
+			"null",
+			detachedWindow,
+		);
+
+		window.removeEventListener(SLIDE_PRESENTER_SPEAK_EVENT, speakHandler);
+		window.removeEventListener(SLIDE_PRESENTER_CANCEL_EVENT, cancelHandler);
+
+		expect(speakHandler).not.toHaveBeenCalled();
+		expect(cancelHandler).not.toHaveBeenCalled();
 	});
 });
