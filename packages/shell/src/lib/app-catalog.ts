@@ -72,6 +72,8 @@ export interface Stage1HostedAppSpec {
 	readonly defaultPriceCredits: number;
 	readonly freeWithoutLogin: boolean;
 	readonly forceVersion?: boolean;
+	/** True when rendered by a bundled shell React app rather than an iframe bundle. */
+	readonly nativeBuiltIn?: boolean;
 	readonly manifest: StoreProductSummary["manifest"];
 }
 
@@ -164,6 +166,29 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 			version: "0.1.5",
 			manifest_version: 2,
 			permissions: ["speech", "locale", "model.ask"],
+			keepAlive: true,
+		},
+	},
+	{
+		appId: "land.naia.cloud-drive-sync",
+		hostedSlug: "cloud-drive-sync",
+		version: "1.0.0",
+		defaultPriceCredits: 1000,
+		freeWithoutLogin: false,
+		nativeBuiltIn: true,
+		manifest: {
+			id: "land.naia.cloud-drive-sync",
+			name: "클라우드 드라이브 동기화",
+			names: { ko: "클라우드 드라이브 동기화", en: "Cloud Drive Sync" },
+			icon: "☁️",
+			description:
+				"Google Drive / OneDrive와 나이아 ADK 개인 공간을 직접 동기화합니다.",
+			descriptions: {
+				ko: "브라우저에서 Google Drive / OneDrive와 나이아 ADK 공간을 직접 동기화합니다.",
+				en: "Sync your Naia ADK workspace directly with Google Drive or OneDrive from the browser.",
+			},
+			version: "1.0.0",
+			manifest_version: 2,
 			keepAlive: true,
 		},
 	},

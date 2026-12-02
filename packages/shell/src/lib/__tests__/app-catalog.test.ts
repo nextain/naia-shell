@@ -26,6 +26,7 @@ const BUILTIN_IDS = [
 	"land.naia.ieumoffice",
 	"land.naia.cafelua-tarot",
 ];
+const CATALOG_BUILTIN_IDS = [...BUILTIN_IDS, "land.naia.cloud-drive-sync"];
 
 function adapterWith(
 	routes: Record<string, () => Response | Promise<Response>>,
@@ -146,7 +147,7 @@ describe("R3 unified web catalog (built-in + gateway + admin)", () => {
 	it("R3 shows only built-in apps when gateway and portal are both down", async () => {
 		const { adapter } = adapterWith({});
 		const catalog = await adapter.listCatalog();
-		expect(catalog.map((c) => c.appId)).toEqual(BUILTIN_IDS);
+		expect(catalog.map((c) => c.appId)).toEqual(CATALOG_BUILTIN_IDS);
 	});
 
 	it("R3 R4 appends admin apps after built-in and gateway apps without overriding them", async () => {
@@ -190,7 +191,7 @@ describe("R3 unified web catalog (built-in + gateway + admin)", () => {
 		});
 		const catalog = await adapter.listCatalog();
 		expect(catalog.map((c) => c.appId)).toEqual([
-			...BUILTIN_IDS,
+			...CATALOG_BUILTIN_IDS,
 			"land.naia.gateway-extra",
 			"land.naia.quiz",
 		]);

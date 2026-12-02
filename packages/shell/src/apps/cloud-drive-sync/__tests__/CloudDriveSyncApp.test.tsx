@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NoopContextBridge } from "../../../lib/app-registry";
+import { appRegistry, NoopContextBridge } from "../../../lib/app-registry";
 import type { WebFs } from "../../../lib/web-runtime/web-fs";
 import { CloudDriveSyncApp } from "../CloudDriveSyncApp";
-import { NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR } from "../index";
+import {
+	CLOUD_DRIVE_SYNC_APP_ID,
+	NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR,
+	syncCloudDriveSyncEntitlement,
+} from "../index";
 import type { CloudDriveAdapter, RemoteFileEntry } from "../types";
 
 afterEach(() => {
@@ -82,7 +86,7 @@ function createMockEnv() {
 }
 
 describe("CloudDriveSyncApp", () => {
-	it("registers descriptor with expected id and skill_cloud_drive_sync tool at tier 2", () => {
+	it("defines descriptor with expected id and skill_cloud_drive_sync tool at tier 2, gated behind entitlement", () => {
 		expect(NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR.id).toBe(
 			"land.naia.cloud-drive-sync",
 		);
@@ -91,6 +95,15 @@ describe("CloudDriveSyncApp", () => {
 		);
 		expect(syncTool).toBeDefined();
 		expect(syncTool?.tier).toBe(2);
+
+		// Entitlement gate controls registration in appRegistry
+		expect(appRegistry.get(CLOUD_DRIVE_SYNC_APP_ID)).toBeUndefined();
+		syncCloudDriveSyncEntitlement(true);
+		expect(appRegistry.get(CLOUD_DRIVE_SYNC_APP_ID)).toBe(
+			NAIA_CLOUD_DRIVE_SYNC_DESCRIPTOR,
+		);
+		syncCloudDriveSyncEntitlement(false);
+		expect(appRegistry.get(CLOUD_DRIVE_SYNC_APP_ID)).toBeUndefined();
 	});
 
 	it("only displays personal allowlist roots in the UI and hides org/conversation/settings roots", () => {

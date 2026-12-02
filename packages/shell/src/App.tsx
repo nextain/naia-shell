@@ -127,7 +127,10 @@ import "./apps/ax-dashboard/index"; // register personal local AX dashboard app
 import "./apps/workspace/index"; // register workspace app
 import "./apps/settings/index"; // register settings app
 import "./apps/slides/index"; // register slides app in kiosk demo mode
-import "./apps/cloud-drive-sync/index"; // register cloud drive sync app
+import {
+	refreshCloudDriveSyncEntitlement,
+	syncCloudDriveSyncEntitlement,
+} from "./apps/cloud-drive-sync/index";
 // sample-note app removed — will be replaced by a proper memo app later
 import { useAppStore } from "./stores/app";
 import { useCharcardChatStart } from "./lib/charcard-chat-start";
@@ -422,7 +425,13 @@ export function App() {
 			setSlugGuardDecision(decision);
 		};
 		const syncAuth = () => {
-			setWebAuthenticated(isWebAuthenticated());
+			const authed = isWebAuthenticated();
+			setWebAuthenticated(authed);
+			if (authed) {
+				void refreshCloudDriveSyncEntitlement();
+			} else {
+				syncCloudDriveSyncEntitlement(false);
+			}
 			void checkSlug();
 		};
 		const applyPortalReconcileResult = (
@@ -431,10 +440,12 @@ export function App() {
 			if (!alive) return;
 			if (reconciled === "logged_out") {
 				setWebAuthenticated(false);
+				syncCloudDriveSyncEntitlement(false);
 				window.dispatchEvent(new CustomEvent("naia-config-changed"));
 			} else if (reconciled === "switched") {
 				setWebAuthError(null);
 				setWebAuthenticated(true);
+				void refreshCloudDriveSyncEntitlement();
 				window.dispatchEvent(new CustomEvent("naia-config-changed"));
 			}
 		};
@@ -461,6 +472,7 @@ export function App() {
 					if (res.ok) {
 						setWebAuthError(null);
 						setWebAuthenticated(true);
+						void refreshCloudDriveSyncEntitlement();
 						const postLoginCfg = loadConfig();
 						if (postLoginCfg) {
 							const shouldOnboard = shouldShowOnboardingInWebMode(
@@ -501,6 +513,7 @@ export function App() {
 					if (synced.ok && synced.status === "synced") {
 						setWebAuthError(null);
 						setWebAuthenticated(true);
+						void refreshCloudDriveSyncEntitlement();
 						const postLoginCfg = loadConfig();
 						if (postLoginCfg) {
 							const shouldOnboard = shouldShowOnboardingInWebMode(
@@ -1241,6 +1254,7 @@ export function App() {
 		const refreshAfterStoreChange = () => {
 			if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
 			refreshTimer = window.setTimeout(() => {
+				void refreshCloudDriveSyncEntitlement();
 				void refreshInstalledAppsIfChanged().catch((error: unknown) => {
 					Logger.warn(
 						"App",
@@ -1276,6 +1290,7 @@ export function App() {
 		migrateLegacyDna3OllamaModel();
 		migrateSpeechStyleValues();
 		migrateLiveProviderToUnifiedModel();
+		void refreshCloudDriveSyncEntitlement();
 		loadInstalledApps()
 			.catch(() => {})
 			.finally(() => setInstalledAppsReady(true));
