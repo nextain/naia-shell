@@ -59,6 +59,12 @@ describe("SKILL_YOUTUBE_BGM descriptor (계약)", () => {
 		};
 		expect(modeProp.enum).toEqual(["player", "radio_dj"]);
 		expect(modeProp.description).toContain("Semantic intent");
+		expect(BGM_ACTIONS).toContain("search");
+		expect(SKILL_YOUTUBE_BGM.description).toContain("search");
+		const limitProp = SKILL_YOUTUBE_BGM.parameters?.properties?.limit as {
+			type?: string;
+		};
+		expect(limitProp?.type).toBe("number");
 	});
 });
 
@@ -1445,5 +1451,130 @@ describe("web mode YouTube BGM catalog and intent classification (fix7d)", () =>
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+});
+
+describe('executeBgmSkill action="search"', () => {
+	it("returns mapped results up to limit without emitting playback commands or mutating queue", async () => {
+		const sampleResults: BgmSearchResult[] = Array.from(
+			{ length: 12 },
+			(_, idx) => ({
+				id: `vid-${idx + 1}`,
+				title: `Ghibli Jazz Track ${idx + 1}`,
+				channel: `Channel ${idx + 1}`,
+				duration: `3:${String(10 + idx).padStart(2, "0")}`,
+				thumbnail: `https://i.ytimg.com/vi/vid-${idx + 1}/hqdefault.jpg`,
+			}),
+		);
+		const { deps, emitted, searched } = mkDeps(sampleResults);
+
+		const defaultOut = JSON.parse(
+			await executeBgmSkill({ action: "search", query: "  ghibli jazz  " }, deps),
+		);
+		expect(searched).toEqual(["ghibli jazz"]);
+		expect(defaultOut).toEqual({
+			ok: true,
+			action: "search",
+			query: "ghibli jazz",
+			count: 5,
+			results: sampleResults.slice(0, 5).map((r) => ({
+				videoId: r.id,
+				title: r.title,
+				channel: r.channel,
+				duration: r.duration,
+			})),
+		});
+		expect(emitted).toEqual([]);
+		expect(deps.playback.current()).toBeNull();
+		expect(deps.playback.queue()).toEqual([]);
+
+		const customOut = JSON.parse(
+			await executeBgmSkill(
+				{ action: "search", query: "ghibli jazz", limit: 2 },
+				deps,
+			),
+		);
+		expect(customOut.count).toBe(2);
+		expect(customOut.results).toHaveLength(2);
+
+		const minClamped = JSON.parse(
+			await executeBgmSkill(
+				{ action: "search", query: "ghibli jazz", limit: 0 },
+				deps,
+			),
+		);
+		expect(minClamped.count).toBe(1);
+		expect(minClamped.results).toHaveLength(1);
+
+		const maxClamped = JSON.parse(
+			await executeBgmSkill(
+				{ action: "search", query: "ghibli jazz", limit: 50 },
+				deps,
+			),
+		);
+		expect(maxClamped.count).toBe(10);
+		expect(maxClamped.results).toHaveLength(10);
+		expect(emitted).toEqual([]);
+	});
+
+	it("returns missing_query when query is empty or omitted", async () => {
+		const { deps, emitted, searched } = mkDeps([
+			{ id: "v1", title: "Should Not Run" },
+		]);
+		expect(
+			JSON.parse(await executeBgmSkill({ action: "search" }, deps)),
+		).toEqual({
+			ok: false,
+			action: "search",
+			reason: "missing_query",
+		});
+		expect(
+			JSON.parse(await executeBgmSkill({ action: "search", query: "   " }, deps)),
+		).toEqual({
+			ok: false,
+			action: "search",
+			reason: "missing_query",
+		});
+		expect(searched).toEqual([]);
+		expect(emitted).toEqual([]);
+	});
+
+	it("returns search_unavailable when search dependency is missing", async () => {
+		const { deps, emitted } = mkDeps();
+		const unavailableDeps = {
+			...deps,
+			search: undefined as unknown as BgmSkillDeps["search"],
+		};
+		expect(
+			JSON.parse(
+				await executeBgmSkill(
+					{ action: "search", query: "anime jazz" },
+					unavailableDeps,
+				),
+			),
+		).toEqual({
+			ok: false,
+			action: "search",
+			reason: "search_unavailable",
+		});
+		expect(emitted).toEqual([]);
+	});
+
+	it("returns search_failed when search throws an error", async () => {
+		const { deps, emitted } = mkDeps();
+		deps.search = async () => {
+			throw new Error("sidecar offline");
+		};
+		expect(
+			JSON.parse(
+				await executeBgmSkill({ action: "search", query: "anime jazz" }, deps),
+			),
+		).toEqual({
+			ok: false,
+			action: "search",
+			reason: "search_failed",
+			query: "anime jazz",
+		});
+		expect(emitted).toEqual([]);
 	});
 });
