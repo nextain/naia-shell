@@ -103,16 +103,130 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 	});
 
-	it("shows conditional fields for local-openai and ssh adapters", () => {
+	it("separates execution mode (local vs remote-ssh) from AI engines and restores last AI engine on mode toggle", () => {
 		render(<LocalBridgeSettingsSection />);
-		const adapterSelect = screen.getByTestId("local-bridge-adapter");
+		const modeSelect = screen.getByTestId(
+			"local-bridge-execution-mode",
+		) as HTMLSelectElement;
+		const adapterSelect = screen.getByTestId(
+			"local-bridge-adapter",
+		) as HTMLSelectElement;
+
+		expect(modeSelect.value).toBe("local");
+
+		// AI engine dropdown must list ONLY LLM/CLI engines and NEVER ssh
+		const optionValues = Array.from(adapterSelect.options).map((o) => o.value);
+		expect(optionValues).toEqual(["agy", "claude", "codex", "local-openai"]);
+		expect(optionValues).not.toContain("ssh");
 
 		fireEvent.change(adapterSelect, { target: { value: "local-openai" } });
 		expect(screen.getByTestId("local-bridge-endpoint")).toBeTruthy();
 		expect(screen.getByTestId("local-bridge-model")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-ssh-target")).toBeNull();
 
-		fireEvent.change(adapterSelect, { target: { value: "ssh" } });
+		// Switch to remote-ssh execution mode
+		fireEvent.change(modeSelect, { target: { value: "remote-ssh" } });
 		expect(screen.getByTestId("local-bridge-ssh-target")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-adapter")).toBeNull();
+		expect(screen.queryByTestId("local-bridge-endpoint")).toBeNull();
+		expect(
+			JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").adapter,
+		).toBe("ssh");
+
+		// Switch back to local: restores last selected AI engine (local-openai)
+		fireEvent.change(modeSelect, { target: { value: "local" } });
+		const restoredAdapter = screen.getByTestId(
+			"local-bridge-adapter",
+		) as HTMLSelectElement;
+		expect(restoredAdapter.value).toBe("local-openai");
+		expect(screen.getByTestId("local-bridge-endpoint")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-ssh-target")).toBeNull();
+		expect(
+			JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").adapter,
+		).toBe("local-openai");
+	});
+
+	it("initializes execution mode to remote-ssh when saved config has adapter='ssh'", () => {
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "ssh",
+				target: "dev@example-host",
+				persistToken: false,
+			}),
+		);
+
+		render(<LocalBridgeSettingsSection />);
+		const modeSelect = screen.getByTestId(
+			"local-bridge-execution-mode",
+		) as HTMLSelectElement;
+		expect(modeSelect.value).toBe("remote-ssh");
+		expect(
+			(screen.getByTestId("local-bridge-ssh-target") as HTMLInputElement).value,
+		).toBe("dev@example-host");
+		expect(screen.queryByTestId("local-bridge-adapter")).toBeNull();
+
+		// Switching to local falls back to default AI engine (agy)
+		fireEvent.change(modeSelect, { target: { value: "local" } });
+		expect(
+			(screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value,
+		).toBe("agy");
+	});
+
+	it("renders install/run onboarding guide with copyable npx/npm commands, desktop download note, and 6-digit PIN help", async () => {
+		const writeTextMock = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: writeTextMock },
+			configurable: true,
+		});
+
+		render(<LocalBridgeSettingsSection />);
+
+		const guide = screen.getByTestId("local-bridge-install-guide");
+		expect(guide.textContent).toContain("npx @naia/bridge start");
+		expect(guide.textContent).toContain(
+			"npm install -g @naia/bridge && naia-bridge start",
+		);
+		expect(
+			screen.getByTestId("local-bridge-desktop-download-note").textContent,
+		).toMatch(/데스크톱|내장 브리지/);
+
+		// 6-digit PIN onboarding help
+		const pinHelp = screen.getByTestId("local-bridge-pair-help");
+		expect(pinHelp.textContent).toContain(
+			"터미널에서 naia-bridge를 실행하면 출력되는 6자리 PIN 코드를 입력하세요.",
+		);
+		expect(pinHelp.textContent).toContain("내장 브리지 시작");
+
+		// Click copy button for npx command
+		const copyNpxBtn = screen.getByTestId("local-bridge-copy-npx-btn");
+		fireEvent.click(copyNpxBtn);
+		await waitFor(() => {
+			expect(writeTextMock).toHaveBeenCalledWith("npx @naia/bridge start");
+			expect(copyNpxBtn.textContent).toContain("복사됨");
+		});
+
+		// Click copy button for global npm install command
+		const copyNpmBtn = screen.getByTestId("local-bridge-copy-npm-btn");
+		fireEvent.click(copyNpmBtn);
+		await waitFor(() => {
+			expect(writeTextMock).toHaveBeenCalledWith(
+				"npm install -g @naia/bridge && naia-bridge start",
+			);
+			expect(copyNpmBtn.textContent).toContain("복사됨");
+		});
+	});
+
+	it("handles missing clipboard API safely when clicking copy buttons", () => {
+		Object.defineProperty(navigator, "clipboard", {
+			value: undefined,
+			configurable: true,
+		});
+
+		render(<LocalBridgeSettingsSection />);
+		const copyNpxBtn = screen.getByTestId("local-bridge-copy-npx-btn");
+		expect(() => fireEvent.click(copyNpxBtn)).not.toThrow();
 	});
 
 	it("activates local-bridge engine and reverts to direct on revoke/disconnect", async () => {
