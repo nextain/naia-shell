@@ -71,6 +71,22 @@ describe("AboutSection UI & copy", () => {
 		expect(linksIdx).toBeLessThan(children.length - 1);
 	});
 
+	it("credits OpenAI Codex (openai/codex) under Apache-2.0 immediately after Vivari", () => {
+		const { getByTestId } = render(<AboutSection />);
+		const ossCredits = getByTestId("settings-about-oss-credits");
+		const items = Array.from(
+			ossCredits.querySelectorAll(".settings-about__oss-list > li"),
+		);
+		const vivariIdx = items.findIndex((li) =>
+			(li.textContent ?? "").includes("Vivari"),
+		);
+		expect(vivariIdx).toBeGreaterThanOrEqual(0);
+		const codexItem = items[vivariIdx + 1];
+		expect(codexItem).toBeDefined();
+		expect(codexItem?.textContent).toContain("OpenAI Codex (openai/codex)");
+		expect(codexItem?.textContent).toContain("Apache-2.0");
+	});
+
 	it("removes 'Naia OS' from about.desc1 and about.desc2 across all locales", () => {
 		for (const file of LOCALE_FILES) {
 			const content = readFileSync(resolve(LOCALES_DIR, file), "utf8");
