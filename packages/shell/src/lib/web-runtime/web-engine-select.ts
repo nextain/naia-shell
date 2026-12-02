@@ -7,8 +7,53 @@ export type WebChatEngine = "direct" | "vivari-codex";
 export const WEB_CHAT_ENGINE_STORAGE_KEY = "naia-web-chat-engine";
 
 /**
+ * 모바일 브라우저 런타임 여부 판별.
+ * - `data-naia-mobile="true"` 속성, 모바일 UA, 또는 coarse 포인터 + 600px 이하 화면일 때 true.
+ */
+export function isMobileBrowserRuntime(): boolean {
+	try {
+		if (
+			typeof document !== "undefined" &&
+			document.documentElement?.getAttribute("data-naia-mobile") === "true"
+		) {
+			return true;
+		}
+	} catch {
+		// ignore
+	}
+	try {
+		if (
+			typeof navigator !== "undefined" &&
+			typeof navigator.userAgent === "string" &&
+			/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+		) {
+			return true;
+		}
+	} catch {
+		// ignore
+	}
+	try {
+		if (
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(pointer: coarse)").matches &&
+			typeof screen !== "undefined" &&
+			screen.width > 0 &&
+			screen.height > 0 &&
+			Math.min(screen.width, screen.height) <= 600
+		) {
+			return true;
+		}
+	} catch {
+		// ignore
+	}
+	return false;
+}
+
+/**
  * Web 모드 기본 대화 엔진을 자동 결정한다.
- * - 로그인 + 클라우드(`nextain` 또는 미지정) + 교차 출처 격리(`crossOriginIsolated`)일 때
+ * - 모바일 브라우저에서는 Vivari WASM 자동 기동을 차단하고 `"direct"`를 반환한다.
+ * - 데스크톱 로그인 + 클라우드(`nextain` 또는 미지정) + 교차 출처 격리(`crossOriginIsolated`)일 때
  *   단일 엔진 통합 경로인 `"vivari-codex"`를 반환한다.
  * - 비로그인, 로컬(WebLLM)/외부 프로바이더, 또는 비격리 브라우저에서는 `"direct"`를 반환한다.
  */
@@ -16,7 +61,11 @@ export function resolveAutoWebChatEngine(deps?: {
 	isAuthenticated?: () => boolean;
 	getProvider?: () => string | undefined;
 	isIsolated?: () => boolean;
+	isMobile?: () => boolean;
 }): WebChatEngine {
+	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
+	if (isMobile()) return "direct";
+
 	const isAuthenticated =
 		deps?.isAuthenticated ??
 		(() => {

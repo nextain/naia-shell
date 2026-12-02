@@ -4,6 +4,7 @@ import {
 import {
 	getVivariCodexBridge,
 	getWebChatEngine,
+	isMobileBrowserRuntime,
 	resolveAutoWebChatEngine,
 	setWebChatEngine,
 	type WebChatEngine,
@@ -17,11 +18,67 @@ export interface InstalledChatEngine {
 
 export type InstallChatEngine = () => Promise<InstalledChatEngine>;
 
-let installedDispose: (() => void) | null = null;
+export type WebChatEngineSyncStatus = "direct" | "ready" | "unavailable";
 
-/** 단위 시험이 설치 손잡이를 버릴 때만 쓴다. */
+let installedDispose: (() => void) | null = null;
+let installEpoch = 0;
+let inFlightInstall: {
+	epoch: number;
+	promise: Promise<WebChatEngineSyncStatus>;
+} | null = null;
+
+/** 단위 시험이 설치 손잡이와 in-flight 잠금을 버릴 때만 쓴다. */
 export function forgetInstalledChatEngineForTests(): void {
 	installedDispose = null;
+	inFlightInstall = null;
+	installEpoch = 0;
+}
+
+function invalidateAndDispose(): void {
+	installEpoch += 1;
+	inFlightInstall = null;
+	const previous = installedDispose;
+	installedDispose = null;
+	previous?.();
+}
+
+function runDedupedInstall(opts: {
+	install: InstallChatEngine;
+	onUnavailable: () => void;
+}): Promise<WebChatEngineSyncStatus> {
+	if (inFlightInstall && inFlightInstall.epoch === installEpoch) {
+		return inFlightInstall.promise;
+	}
+	const myEpoch = ++installEpoch;
+	const previous = installedDispose;
+	installedDispose = null;
+	previous?.();
+
+	const promise = (async (): Promise<WebChatEngineSyncStatus> => {
+		try {
+			const installed = await opts.install();
+			if (myEpoch !== installEpoch) {
+				installed.dispose();
+				return "direct";
+			}
+			installedDispose = installed.dispose;
+			return "ready";
+		} catch (error) {
+			if (myEpoch !== installEpoch) {
+				return "direct";
+			}
+			if (!isEngineUnavailable(error)) throw error;
+			opts.onUnavailable();
+			return "unavailable";
+		} finally {
+			if (inFlightInstall?.epoch === myEpoch) {
+				inFlightInstall = null;
+			}
+		}
+	})();
+
+	inFlightInstall = { epoch: myEpoch, promise };
+	return promise;
 }
 
 const ENGINE_UNAVAILABLE_CODES = [
@@ -39,7 +96,7 @@ function isEngineUnavailable(error: unknown): boolean {
 
 /**
  * 학생 대화 진입점의 엔진 선택을 반영한다.
- * vivari-codex 를 고르면 빌드 번들로 설치를 시도하고, 자산이 없으면
+ * vivari-codex 를 고르면 빌드 번들로 설치를 시도하고, 모바일이거나 자산이 없으면
  * 대역으로 잇지 않고 직접 대화로 되돌린 뒤 `unavailable` 을 알린다.
  * 직접 대화를 고르면 설치된 엔진을 내려놓는다.
  */
@@ -49,16 +106,24 @@ export async function selectWebChatEngine(
 		install?: InstallChatEngine;
 		readStored?: () => WebChatEngine;
 		store?: (next: WebChatEngine) => void;
+		isMobile?: () => boolean;
 	},
 ): Promise<WebChatEngineSelectStatus> {
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	const store = deps?.store ?? setWebChatEngine;
+	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
 	if (engine !== "vivari-codex") {
-		installedDispose?.();
-		installedDispose = null;
+		invalidateAndDispose();
 		store("direct");
 		return "ready";
 	}
+	if (isMobile()) {
+		invalidateAndDispose();
+		store("direct");
+		return "unavailable";
+	}
+	const myEpoch = ++installEpoch;
+	inFlightInstall = null;
 	const previous = installedDispose;
 	installedDispose = null;
 	previous?.();
@@ -66,49 +131,55 @@ export async function selectWebChatEngine(
 	try {
 		const installed = await (deps?.install ??
 			installVivariCodexEngineFromBuild)();
+		if (myEpoch !== installEpoch) {
+			installed.dispose();
+			return "ready";
+		}
 		installedDispose = installed.dispose;
 		return "ready";
 	} catch (error) {
 		if (!isEngineUnavailable(error)) throw error;
-		if (readStored() === "vivari-codex") store("direct");
+		if (myEpoch === installEpoch && readStored() === "vivari-codex") {
+			store("direct");
+		}
 		return "unavailable";
 	}
 }
 
-export type WebChatEngineSyncStatus = "direct" | "ready" | "unavailable";
-
 /**
  * 저장된 선택을 실제 브리지와 맞춘다. vivari-codex 가 저장돼 있는데
  * 브리지가 없으면(부팅·로그인·재시작 직후) 설치를 시도한다.
+ * 모바일 런타임에서는 저장값이 vivari-codex여도 설치하지 않고 direct로 정리한다.
  */
 export async function syncWebChatEngineWithStoredChoice(deps?: {
 	install?: InstallChatEngine;
 	readStored?: () => WebChatEngine;
 	store?: (next: WebChatEngine) => void;
 	readBridge?: () => unknown;
+	isMobile?: () => boolean;
 }): Promise<WebChatEngineSyncStatus> {
 	const readStored = deps?.readStored ?? getWebChatEngine;
+	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
+	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
+	if (isMobile()) {
+		invalidateAndDispose();
+		if (readStored() === "vivari-codex") store("direct");
+		return "direct";
+	}
 	if (readStored() !== "vivari-codex") return "direct";
 	if (readBridge()) return "ready";
-	const previous = installedDispose;
-	installedDispose = null;
-	previous?.();
-	try {
-		const installed = await (deps?.install ??
-			installVivariCodexEngineFromBuild)();
-		installedDispose = installed.dispose;
-		return "ready";
-	} catch (error) {
-		if (!isEngineUnavailable(error)) throw error;
-		const store = deps?.store ?? setWebChatEngine;
-		if (readStored() === "vivari-codex") store("direct");
-		return "unavailable";
-	}
+	return runDedupedInstall({
+		install: deps?.install ?? installVivariCodexEngineFromBuild,
+		onUnavailable: () => {
+			if (readStored() === "vivari-codex") store("direct");
+		},
+	});
 }
 
 /**
  * 인증·프로바이더·격리 상태에 따라 Vivari Codex 브리지를 자동으로 설치·해제한다.
+ * - 모바일에서는 항상 `direct`로 유지한다.
  * - 로그인 + 클라우드(`nextain`) + 교차 출처 격리 시 수동 선택 없이 `vivari-codex` 브리지를 설치한다.
  * - 자산 누락·비격리 환경에서는 오류 알림 없이 조용히 `direct` 로 폴백한다.
  * - 로그아웃 또는 로컬/비클라우드 전환 시 설치된 Vivari 브리지를 정리하고 `direct` 로 되돌린다.
@@ -118,31 +189,27 @@ export async function syncWebChatEngineWithAuth(deps?: {
 	resolveEngine?: () => WebChatEngine;
 	store?: (next: WebChatEngine) => void;
 	readBridge?: () => unknown;
+	isMobile?: () => boolean;
 }): Promise<WebChatEngineSyncStatus> {
-	const desired = (deps?.resolveEngine ?? resolveAutoWebChatEngine)();
+	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
 	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
+	const desired = isMobile()
+		? "direct"
+		: (deps?.resolveEngine ?? (() => resolveAutoWebChatEngine({ isMobile })))();
 	if (desired !== "vivari-codex") {
-		installedDispose?.();
-		installedDispose = null;
+		invalidateAndDispose();
 		store("direct");
 		return "direct";
 	}
 	store("vivari-codex");
 	if (readBridge()) return "ready";
-	const previous = installedDispose;
-	installedDispose = null;
-	previous?.();
-	try {
-		const installed = await (deps?.install ??
-			installVivariCodexEngineFromBuild)();
-		installedDispose = installed.dispose;
-		return "ready";
-	} catch (error) {
-		if (!isEngineUnavailable(error)) throw error;
-		store("direct");
-		return "unavailable";
-	}
+	return runDedupedInstall({
+		install: deps?.install ?? installVivariCodexEngineFromBuild,
+		onUnavailable: () => {
+			store("direct");
+		},
+	});
 }
 
 export interface ChatEngineSyncTarget {
