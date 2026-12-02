@@ -147,7 +147,7 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 		appId: "land.naia.cafelua-tarot",
 		hostedSlug: "cafelua-tarot",
 		version: "0.1.5",
-		defaultPriceCredits: 3000,
+		defaultPriceCredits: 2000,
 		freeWithoutLogin: true,
 		forceVersion: true,
 		manifest: {

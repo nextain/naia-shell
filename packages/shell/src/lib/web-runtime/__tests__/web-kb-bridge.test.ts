@@ -340,7 +340,7 @@ describe("web-kb-bridge", () => {
 				delayMs: 0,
 				fs: slowFs,
 			});
-			releaseFirstRead?.();
+			(releaseFirstRead as (() => void) | null)?.();
 			await flushPromise;
 
 			// First compile + 1 trailing compile = 2 events, final compile sees both docs
