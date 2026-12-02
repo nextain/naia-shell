@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { getAdkPath } from "../lib/adk-store";
@@ -20,8 +20,21 @@ import {
 } from "../lib/knowledge-config";
 import { graphFromKbJson, type KnowledgeGraph } from "../lib/knowledge-result";
 import { Logger } from "../lib/logger";
+import { isWebMode } from "../lib/web-runtime/web-assets";
+import {
+	WEB_KB_UPDATED_EVENT,
+	type WorkspaceKbSource,
+	importWebKnowledgeFiles,
+	listWorkspaceKbSources,
+} from "../lib/web-runtime/web-kb-bridge";
 import { KnowledgeGraphOverlay } from "./KnowledgeGraphOverlay";
 import { scaledFontSize } from "../lib/ui-font-scale";
+
+function formatKbBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	const kb = bytes / 1024;
+	return kb < 10 ? `${kb.toFixed(1)} KB` : `${Math.round(kb)} KB`;
+}
 
 /** 설정>지식 탭 — 지식 소스(다중 폴더)·스코프 관리 + 컴파일 트리거 (FR-KB-OS.5~9, UC-KB-MANAGE).
  *  설정 정본 = naia-settings/knowledge.json(셸 전용 write). 컴파일/답변 지능 = naia-agent(별 레포). */
@@ -37,6 +50,11 @@ export function KnowledgeSettingsTab() {
 	const [compiling, setCompiling] = useState(false);
 	const [error, setError] = useState("");
 	const kioskDemo = isKioskDemo();
+	const webMode = isWebMode() && !kioskDemo;
+	const [webDocs, setWebDocs] = useState<WorkspaceKbSource[]>([]);
+	const [uploading, setUploading] = useState(false);
+	const [uploadNotice, setUploadNotice] = useState("");
+	const uploadInputRef = useRef<HTMLInputElement | null>(null);
 	const kioskManuscripts = useMemo(
 		() => (kioskDemo ? listKioskKnowledgeManuscripts() : []),
 		[kioskDemo],
@@ -91,9 +109,75 @@ export function KnowledgeSettingsTab() {
 		}
 	}, [loadStats]);
 
+	const loadWebDocs = useCallback(async () => {
+		if (!webMode) return;
+		try {
+			const docs = await listWorkspaceKbSources();
+			setWebDocs(docs);
+		} catch (err) {
+			Logger.warn("KnowledgeSettings", "Failed to list web KB sources", {
+				error: String(err),
+			});
+		}
+	}, [webMode]);
+
 	useEffect(() => {
 		loadConfig();
-	}, [loadConfig]);
+		void loadWebDocs();
+	}, [loadConfig, loadWebDocs]);
+
+	useEffect(() => {
+		if (!webMode || typeof window === "undefined") return;
+		const onKbUpdated = () => {
+			void loadStats(config.scope);
+			void loadWebDocs();
+		};
+		window.addEventListener(WEB_KB_UPDATED_EVENT, onKbUpdated);
+		return () => {
+			window.removeEventListener(WEB_KB_UPDATED_EVENT, onKbUpdated);
+		};
+	}, [webMode, config.scope, loadStats, loadWebDocs]);
+
+	const handleWebUpload = useCallback(
+		async (files: FileList | null) => {
+			if (!files || files.length === 0) return;
+			const selected = Array.from(files);
+			setUploading(true);
+			setError("");
+			setUploadNotice("");
+			try {
+				const res = await importWebKnowledgeFiles(selected);
+				await loadStats(res.compiled.scope || config.scope);
+				await loadWebDocs();
+				if (res.imported.length > 0) {
+					setUploadNotice(
+						t("settings.knowledgeWebUploadResult")
+							.replace("%i", String(res.imported.length))
+							.replace("%c", String(res.compiled.cards)),
+					);
+				}
+				if (res.skipped.length > 0) {
+					setError(
+						t("settings.knowledgeWebUploadSkipped")
+							.replace("%s", String(res.skipped.length))
+							.replace("%n", res.skipped.map((s) => s.name).join(", ")),
+					);
+				}
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				setError(`${t("settings.knowledgeWebUploadFailed")}: ${msg}`);
+				Logger.warn("KnowledgeSettings", "Web knowledge upload failed", {
+					error: msg,
+				});
+			} finally {
+				setUploading(false);
+				if (uploadInputRef.current) {
+					uploadInputRef.current.value = "";
+				}
+			}
+		},
+		[config.scope, loadStats, loadWebDocs],
+	);
 
 	/** config 영속(naia-settings/knowledge.json, 셸 전용). 낙관적 setState 후 write. */
 	const persist = useCallback(async (next: KnowledgeConfig) => {
@@ -178,7 +262,11 @@ export function KnowledgeSettingsTab() {
 			</div>
 
 			<div className="settings-field">
-				<div className="settings-hint">{t("settings.knowledgeManageHint")}</div>
+				<div className="settings-hint">
+					{webMode
+						? t("settings.knowledgeWebAutoHint")
+						: t("settings.knowledgeManageHint")}
+				</div>
 			</div>
 
 			<div className="settings-field">
@@ -209,7 +297,7 @@ export function KnowledgeSettingsTab() {
 									{sourceLabel(src)}
 								</span>
 								<span className="knowledge-source-path">{src.path}</span>
-								{!kioskDemo && (
+								{!kioskDemo && !webMode && (
 									<button
 										type="button"
 										className="knowledge-source-remove"
@@ -223,7 +311,7 @@ export function KnowledgeSettingsTab() {
 						))}
 					</ul>
 				)}
-				{!kioskDemo && (
+				{!kioskDemo && !webMode && (
 					<button
 						type="button"
 						className="knowledge-add-folder"
@@ -233,7 +321,75 @@ export function KnowledgeSettingsTab() {
 						{t("settings.knowledgeAddFolder")}
 					</button>
 				)}
+				{webMode && (
+					<div style={{ marginTop: "8px" }}>
+						<input
+							ref={uploadInputRef}
+							type="file"
+							multiple
+							accept=".md,.txt,.csv,.json"
+							data-testid="knowledge-web-upload-input"
+							hidden
+							onChange={(e) => void handleWebUpload(e.currentTarget.files)}
+						/>
+						<button
+							type="button"
+							className="knowledge-add-folder"
+							data-testid="knowledge-web-upload-button"
+							disabled={uploading || compiling}
+							onClick={() => uploadInputRef.current?.click()}
+						>
+							{uploading
+								? t("settings.knowledgeWebUploading")
+								: t("settings.knowledgeWebUpload")}
+						</button>
+						{uploadNotice && (
+							<div
+								className="settings-hint"
+								data-testid="knowledge-web-upload-status"
+								style={{ marginTop: "6px" }}
+							>
+								{uploadNotice}
+							</div>
+						)}
+					</div>
+				)}
 			</div>
+
+			{webMode && (
+				<div className="settings-field">
+					<label>{t("settings.knowledgeWebDocsLabel")}</label>
+					{webDocs.length === 0 ? (
+						<div className="settings-hint">
+							{t("settings.knowledgeWebDocsEmpty")}
+						</div>
+					) : (
+						<ul
+							className="knowledge-source-list"
+							data-testid="knowledge-web-doc-list"
+							style={{ maxHeight: "200px", overflowY: "auto" }}
+						>
+							{webDocs.map((doc) => (
+								<li
+									className="knowledge-source-item"
+									data-path={doc.path}
+									key={doc.path}
+								>
+									<span className="knowledge-source-path" title={doc.path}>
+										{doc.path}
+									</span>
+									<span
+										className="settings-hint"
+										style={{ marginLeft: "auto", whiteSpace: "nowrap" }}
+									>
+										{formatKbBytes(doc.bytes)}
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+			)}
 
 			{kioskDemo && kioskManuscripts.length > 0 && (
 				<div

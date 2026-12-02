@@ -21,6 +21,11 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 vi.mock("../../lib/adk-store", () => ({ getAdkPath: () => "/adk" }));
 
 import { KnowledgeSettingsTab } from "../KnowledgeSettingsTab";
+import { createMemoryWebFs, setWebFsForTests } from "../../lib/web-runtime/web-fs";
+import {
+	WEB_KB_UPDATED_EVENT,
+	handleWebKnowledgeCommand,
+} from "../../lib/web-runtime/web-kb-bridge";
 
 function defaultInvoke(empty = true) {
 	return async (cmd: string) => {
@@ -287,6 +292,96 @@ describe("KnowledgeSettingsTab (FR-KB-OS.5~8 — 설정 지식 탭 관리)", () 
 			expect(viewer.querySelector("code")?.style.whiteSpace).toBe("nowrap");
 			expect(viewer.querySelector("pre")).toBeNull();
 		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("웹 모드: 폴더 추가/제거를 숨기고 문서 올리기·자동 색인 목록·업로드 즉시 컴파일·naia:kb-updated 동기화를 지원한다", async () => {
+		vi.stubEnv("MODE", "web");
+		const memFs = createMemoryWebFs();
+		await memFs.writeBytes(
+			"naia-adk/work/docs/existing.md",
+			"# Existing Guide\nWorkspace documents are automatically indexed.",
+		);
+		setWebFsForTests(memFs);
+		mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+			if (
+				cmd === "read_naia_knowledge_config" ||
+				cmd === "write_naia_knowledge_config" ||
+				cmd === "read_naia_knowledge_kb" ||
+				cmd === "compile_knowledge"
+			) {
+				return handleWebKnowledgeCommand(cmd, args, memFs);
+			}
+			return undefined;
+		});
+
+		try {
+			render(<KnowledgeSettingsTab />);
+			await waitFor(() =>
+				expect(screen.getByTestId("knowledge-web-upload-button")).toBeTruthy(),
+			);
+			expect(screen.queryByTestId("knowledge-add-folder")).toBeNull();
+			expect(screen.queryByTestId("knowledge-source-remove")).toBeNull();
+
+			await waitFor(() =>
+				expect(screen.getByTestId("knowledge-web-doc-list").textContent).toContain(
+					"work/docs/existing.md",
+				),
+			);
+
+			const uploadInput = screen.getByTestId(
+				"knowledge-web-upload-input",
+			) as HTMLInputElement;
+			const newDoc = new File(
+				[
+					[
+						"# Product FAQ",
+						"NAIA Shell compiles work/docs into a searchable knowledge graph.",
+						"",
+						"## Support",
+						"Contact support@nextain.example for assistance.",
+					].join("\n"),
+				],
+				"product-faq.md",
+				{ type: "text/markdown" },
+			);
+			fireEvent.change(uploadInput, { target: { files: [newDoc] } });
+
+			await waitFor(() =>
+				expect(screen.getByTestId("knowledge-web-doc-list").textContent).toContain(
+					"work/docs/product-faq.md",
+				),
+			);
+			await waitFor(() =>
+				expect(
+					Number(
+						screen
+							.getByTestId("knowledge-status")
+							.getAttribute("data-cards") || "0",
+					),
+				).toBeGreaterThan(0),
+			);
+
+			// External mutation + naia:kb-updated event refreshes list and stats automatically
+			await memFs.writeBytes(
+				"naia-adk/knowledge/external.md",
+				"# External Note\nAdded from workspace or chat.",
+			);
+			await handleWebKnowledgeCommand("compile_knowledge", {}, memFs);
+			window.dispatchEvent(
+				new CustomEvent(WEB_KB_UPDATED_EVENT, {
+					detail: { scope: "workspace", sources: 3, cards: 3 },
+				}),
+			);
+
+			await waitFor(() =>
+				expect(screen.getByTestId("knowledge-web-doc-list").textContent).toContain(
+					"knowledge/external.md",
+				),
+			);
+		} finally {
+			setWebFsForTests(null);
 			vi.unstubAllEnvs();
 		}
 	});

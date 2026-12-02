@@ -9,8 +9,15 @@ import { MemoryStoreAdapter } from "../kiosk-demo/kb-compiler/adapters/store/mem
 import { compile } from "../kiosk-demo/kb-compiler/core/compile";
 import { KnowledgeService } from "../kiosk-demo/kb-compiler/core/serve";
 import type { Kb, SourceInput } from "../kiosk-demo/kb-compiler/domain/types";
-import { type WebFs, getWebFs } from "./web-fs";
+import { Logger } from "../logger";
+import {
+	type WebFs,
+	getWebFs,
+	registerWebFsMutationListener,
+} from "./web-fs";
 import { isSensitiveMemoryPath, maskMemorySecret } from "./web-memory-store";
+
+export const WEB_KB_UPDATED_EVENT = "naia:kb-updated";
 
 const ADK_ROOT = "naia-adk";
 const DEFAULT_KB_SCOPE = "workspace";
@@ -18,6 +25,8 @@ const KB_SCOPE_RE = /^[a-z0-9_-]{1,48}$/i;
 const MAX_KB_FILES = 100;
 const MAX_KB_FILE_BYTES = 512 * 1024;
 const MAX_SCAN_DEPTH = 8;
+const DEFAULT_AUTO_COMPILE_DELAY_MS = 800;
+const UNSAFE_FILENAME_RE = /[<>:"|?*\x00-\x1f\x7f]/;
 const SOURCE_ROOTS = ["knowledge", "work"] as const;
 export const WEB_KNOWLEDGE_CONFIG_PATH =
 	`${ADK_ROOT}/naia-settings/knowledge-config.json`;
@@ -61,6 +70,269 @@ function isSupportedDocFile(name: string): boolean {
 		lower.endsWith(".json")
 	);
 }
+
+function normalizeKbOpfsSegments(opfsPath: string): string[] | null {
+	if (!opfsPath || typeof opfsPath !== "string") return null;
+	if (opfsPath.includes("\\") || /[\x00-\x1f\x7f]/.test(opfsPath)) {
+		return null;
+	}
+	const stripped = opfsPath
+		.trim()
+		.replace(/^opfs:\/\//i, "")
+		.replace(/^\/+|\/+$/g, "");
+	if (!stripped) return null;
+	const segs = stripped.split("/");
+	for (const seg of segs) {
+		if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+			return null;
+		}
+	}
+	return segs;
+}
+
+export function isKbIndexablePath(opfsPath: string): boolean {
+	const segs = normalizeKbOpfsSegments(opfsPath);
+	if (!segs || segs.length < 3) return false;
+	if (segs[0] !== ADK_ROOT) return false;
+	if (segs[1] !== "work" && segs[1] !== "knowledge") return false;
+	const relPath = segs.slice(1).join("/");
+	if (isSensitiveMemoryPath(relPath)) return false;
+	const basename = segs[segs.length - 1];
+	return isSupportedDocFile(basename);
+}
+
+function isKbIndexableDirPath(opfsPath: string): boolean {
+	const segs = normalizeKbOpfsSegments(opfsPath);
+	if (!segs || segs.length < 2) return false;
+	if (segs[0] !== ADK_ROOT) return false;
+	if (segs[1] !== "work" && segs[1] !== "knowledge") return false;
+	const relPath = segs.slice(1).join("/");
+	return !isSensitiveMemoryPath(relPath);
+}
+
+function hasFileExtension(opfsPath: string): boolean {
+	const stripped = opfsPath.trim().replace(/\/+$/, "");
+	const last = stripped.split("/").pop() ?? "";
+	return last.includes(".");
+}
+
+function emitKbUpdated(detail: {
+	scope: string;
+	sources: number;
+	cards: number;
+}): void {
+	if (
+		typeof window !== "undefined" &&
+		typeof window.dispatchEvent === "function"
+	) {
+		window.dispatchEvent(
+			new CustomEvent(WEB_KB_UPDATED_EVENT, { detail }),
+		);
+	}
+}
+
+let autoCompileTimer: ReturnType<typeof setTimeout> | null = null;
+let autoCompilePending = false;
+let autoCompileInFlight: Promise<void> | null = null;
+let autoCompileTrailing = false;
+let autoCompileTargetFs: WebFs | undefined;
+
+async function resolveDefaultScope(webFs: WebFs): Promise<string> {
+	try {
+		const cfg = parseKnowledgeConfig(await readWebKnowledgeConfig(webFs));
+		return cfg.scope || DEFAULT_KB_SCOPE;
+	} catch {
+		return DEFAULT_KB_SCOPE;
+	}
+}
+
+function runAutoCompileLoop(): Promise<void> {
+	if (autoCompileInFlight) {
+		autoCompileTrailing = true;
+		return autoCompileInFlight;
+	}
+	autoCompileInFlight = (async () => {
+		try {
+			do {
+				autoCompileTrailing = false;
+				const webFs = autoCompileTargetFs ?? getWebFs();
+				const scope = await resolveDefaultScope(webFs);
+				const result = await compileWorkspaceKb({ scope }, webFs);
+				emitKbUpdated(result);
+			} while (autoCompileTrailing);
+		} catch (err) {
+			Logger.warn("WebKbBridge", "Auto-compile workspace KB failed", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		} finally {
+			autoCompileInFlight = null;
+		}
+	})();
+	return autoCompileInFlight;
+}
+
+export function notifyWorkspaceKbMutation(
+	opfsPath: string,
+	options?: { delayMs?: number; fs?: WebFs; isDir?: boolean },
+): void {
+	const isFileMatch = isKbIndexablePath(opfsPath);
+	const isDirMatch =
+		!isFileMatch &&
+		isKbIndexableDirPath(opfsPath) &&
+		(options?.isDir === true ||
+			(options?.isDir !== false && !hasFileExtension(opfsPath)));
+	if (!isFileMatch && !isDirMatch) return;
+
+	autoCompileTargetFs = options?.fs;
+
+	if (autoCompileInFlight) {
+		autoCompileTrailing = true;
+		return;
+	}
+
+	if (autoCompileTimer !== null) {
+		clearTimeout(autoCompileTimer);
+		autoCompileTimer = null;
+	}
+	autoCompilePending = true;
+	const delay = Math.max(0, options?.delayMs ?? DEFAULT_AUTO_COMPILE_DELAY_MS);
+	autoCompileTimer = setTimeout(() => {
+		autoCompileTimer = null;
+		autoCompilePending = false;
+		void runAutoCompileLoop();
+	}, delay);
+}
+
+export async function flushWorkspaceKbAutoCompile(): Promise<void> {
+	while (
+		autoCompileTimer !== null ||
+		autoCompilePending ||
+		autoCompileInFlight !== null
+	) {
+		if (autoCompileTimer !== null) {
+			clearTimeout(autoCompileTimer);
+			autoCompileTimer = null;
+		}
+		if (autoCompilePending) {
+			autoCompilePending = false;
+			await runAutoCompileLoop();
+		} else if (autoCompileInFlight) {
+			await autoCompileInFlight;
+		}
+	}
+}
+
+function clearPendingAutoCompileDebounce(): void {
+	if (autoCompileTimer !== null) {
+		clearTimeout(autoCompileTimer);
+		autoCompileTimer = null;
+	}
+	autoCompilePending = false;
+}
+
+async function readUploadFileText(file: File): Promise<string> {
+	if (typeof file.text === "function") {
+		return file.text();
+	}
+	if (typeof file.arrayBuffer === "function") {
+		return new TextDecoder().decode(await file.arrayBuffer());
+	}
+	return new Promise<string>((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(String(reader.result ?? ""));
+		reader.onerror = () => reject(reader.error ?? new Error("file_read_failed"));
+		reader.readAsText(file);
+	});
+}
+
+function sanitizeUploadFilename(rawName: string): string | null {
+	if (!rawName || typeof rawName !== "string") return null;
+	if (rawName.includes("..") || UNSAFE_FILENAME_RE.test(rawName)) {
+		return null;
+	}
+	const base = rawName.split(/[\\/]/).pop()?.trim() ?? "";
+	if (
+		!base ||
+		base === "." ||
+		base === ".." ||
+		base.startsWith(".") ||
+		UNSAFE_FILENAME_RE.test(base)
+	) {
+		return null;
+	}
+	return base;
+}
+
+export async function importWebKnowledgeFiles(
+	files: readonly File[],
+	fs?: WebFs,
+): Promise<{
+	imported: string[];
+	skipped: Array<{ name: string; reason: string }>;
+	compiled: { scope: string; sources: number; cards: number };
+}> {
+	const webFs = fs ?? getWebFs();
+	const imported: string[] = [];
+	const skipped: Array<{ name: string; reason: string }> = [];
+
+	for (const file of files) {
+		const rawName = typeof file?.name === "string" ? file.name : "";
+		const safeName = sanitizeUploadFilename(rawName);
+		if (!safeName) {
+			skipped.push({ name: rawName || "(unnamed)", reason: "invalid_name" });
+			continue;
+		}
+		if (!isSupportedDocFile(safeName)) {
+			skipped.push({ name: rawName, reason: "unsupported_extension" });
+			continue;
+		}
+		if (file.size <= 0) {
+			skipped.push({ name: rawName, reason: "empty_file" });
+			continue;
+		}
+		if (file.size > MAX_KB_FILE_BYTES) {
+			skipped.push({ name: rawName, reason: "file_too_large" });
+			continue;
+		}
+		const relPath = `work/docs/${safeName}`;
+		if (isSensitiveMemoryPath(relPath)) {
+			skipped.push({ name: rawName, reason: "sensitive_path" });
+			continue;
+		}
+		let text: string;
+		try {
+			text = await readUploadFileText(file);
+		} catch {
+			skipped.push({ name: rawName, reason: "read_failed" });
+			continue;
+		}
+		const encoded = new TextEncoder().encode(text);
+		if (encoded.byteLength <= 0) {
+			skipped.push({ name: rawName, reason: "empty_file" });
+			continue;
+		}
+		if (encoded.byteLength > MAX_KB_FILE_BYTES) {
+			skipped.push({ name: rawName, reason: "file_too_large" });
+			continue;
+		}
+		await webFs.writeBytes(`${ADK_ROOT}/${relPath}`, encoded);
+		imported.push(relPath);
+	}
+
+	clearPendingAutoCompileDebounce();
+	const scope = await resolveDefaultScope(webFs);
+	const compiled = await compileWorkspaceKb({ scope }, webFs);
+	emitKbUpdated(compiled);
+
+	return { imported, skipped, compiled };
+}
+
+registerWebFsMutationListener((opfsPath, kind, fs) => {
+	notifyWorkspaceKbMutation(opfsPath, {
+		fs,
+		isDir: kind === "remove_dir",
+	});
+});
 
 async function scanDirectory(
 	webFs: WebFs,
@@ -344,6 +616,7 @@ export async function handleWebKnowledgeCommand(
 			scope = cfg.scope || DEFAULT_KB_SCOPE;
 		}
 		const result = await compileWorkspaceKb({ scope }, webFs);
+		emitKbUpdated(result);
 		return { ok: true, ...result };
 	}
 	throw new Error(`desktop_only:${cmd}`);
