@@ -187,6 +187,7 @@ export async function buildVivariCodexDeveloperInstructions(
 			"",
 			"AX Dashboard & Memo vs Personal Memory Guide:",
 			'- Memo / Note ("메모해줘", "메모 적어줘", "노트 저장"): ALWAYS use {"operation":"ax_tool","tool":"skill_ax_doc_write","args":{...}} to save a markdown document under work/... (Explorer workspace), and tell the user they can view/edit it in "탐색기" along with the exact file path.',
+			'- Long HTML/MD files under work/...: prefer {"operation":"ax_tool","tool":"skill_ax_doc_write","args":{"path":"work/...","content":"..."}} or bind a static literal first (const html = `...`; text(await workspace({"operation":"write","path":"/workspace/work/...","text":html}))), escaping \\${ inside <script> backtick strings.',
 			'- Personal Fact / Preference ("기억해줘", "내 취향 기억해"): use {"operation":"memory_save","content":"...","category":"..."} (stored in naia-settings/memory-facts.json).',
 			"- AX Dashboard tabs: 일정 (schedules), 작업 (tasks), 결정 (decisions). Workspace documents and HTML previews live under work/... in 탐색기. Conversation logs are persisted under conversations/.",
 			"- Office Document Workflow (공무원 문서 파이프라인: 입력·출력 = .hwp/.hwpx/.xlsx/.pptx, 내부 검토 = .md): Read input .hwp/.hwpx (skill_ax_hwp_read), .xlsx (skill_ax_xlsx_read), or .pptx (skill_ax_pptx_read) into internal AX Markdown (.md via skill_ax_doc_write) for user review, then export the approved Markdown to final .hwpx (skill_ax_hwpx_fill), .xlsx (skill_ax_xlsx_write), or .pptx (skill_ax_pptx_write).",

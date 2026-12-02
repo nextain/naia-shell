@@ -5,7 +5,59 @@ const upstream = new URL("https://api.openai.com/v1/responses");
 const localCoreKey = "host-relay-placeholder";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const RESERVED_BINDING_NAMES = new Set([
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "const",
+  "let",
+  "var",
+  "return",
+  "await",
+  "function",
+  "class",
+  "new",
+  "this",
+  "super",
+  "import",
+  "export",
+  "eval",
+  "arguments",
+]);
 const MAX_PARSE_DEPTH = 32;
+
+function cloneStaticValue(value, depth = 0) {
+  if (depth > MAX_PARSE_DEPTH) throw new Error("Maximum nesting depth exceeded");
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneStaticValue(item, depth + 1));
+  }
+  const copy = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new Error(`Forbidden property key: ${key}`);
+    }
+    Object.defineProperty(copy, key, {
+      value: cloneStaticValue(val, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return copy;
+}
+
+export function formatWorkspaceParseError(error) {
+  const base = "Use text(await workspace({...})) with a single JSON/object request.";
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const sanitized = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim()
+    .slice(0, 240);
+  return sanitized ? `${base} Parse error: ${sanitized}` : base;
+}
 
 function isIdentStart(ch) {
   return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_" || ch === "$";
@@ -138,7 +190,7 @@ export function parseWorkspaceSource(source) {
       if (ident === "workspace" && prevToken !== "." && prevToken !== "?.") {
         const afterIdent = skipTrivia(scanPos);
         if (afterIdent < len && source[afterIdent] === "(") {
-          calls.push(afterIdent + 1);
+          calls.push({ identStart: start, argStart: afterIdent + 1 });
         }
       }
       prevToken = "ident";
@@ -157,11 +209,52 @@ export function parseWorkspaceSource(source) {
     throw new Error(`Expected exactly 1 workspace(...) call, found ${calls.length}`);
   }
 
-  // Pass 2: Recursive-descent literal parser for the single object argument.
-  let i = calls[0];
+  // Pass 2: Recursive-descent zero-eval parser for static bindings and the single workspace() argument.
+  const { identStart: callIdentStart, argStart } = calls[0];
+  const bindings = Object.create(null);
+  let currentlyInitializing = null;
+  let i = 0;
 
   function skipWS() {
     i = skipTrivia(i);
+  }
+
+  function resolveBinding(name) {
+    if (name === currentlyInitializing) {
+      throw new Error(`Circular binding reference is not allowed: ${name}`);
+    }
+    if (!Object.prototype.hasOwnProperty.call(bindings, name)) {
+      throw new Error(`Dynamic identifier value is not allowed: ${name}`);
+    }
+    return bindings[name];
+  }
+
+  function isWorkspaceCallStart(pos) {
+    let p = skipTrivia(pos);
+    while (p < callIdentStart) {
+      if (source[p] === "(") {
+        p = skipTrivia(p + 1);
+        continue;
+      }
+      if (isIdentStart(source[p])) {
+        const start = p++;
+        while (p < len && isIdentPart(source[p])) p++;
+        const tok = source.slice(start, p);
+        if (tok === "return" || tok === "await") {
+          p = skipTrivia(p);
+          continue;
+        }
+        if (tok === "text") {
+          p = skipTrivia(p);
+          if (p < callIdentStart && source[p] === "(") {
+            p = skipTrivia(p + 1);
+            continue;
+          }
+        }
+      }
+      return false;
+    }
+    return p === callIdentStart;
   }
 
   function parseIdentifier() {
@@ -255,7 +348,9 @@ export function parseWorkspaceSource(source) {
       if (ch === "\\") {
         out += parseEscape();
       } else if (ch === "$" && source[i] === "{") {
-        throw new Error("Template interpolation is not allowed");
+        throw new Error(
+          "Template interpolation (${...}) is not allowed; escape \\${...} inside backtick strings or use double-quoted JSON",
+        );
       } else if (ch === "\r") {
         if (source[i] === "\n") i++;
         out += "\n";
@@ -273,22 +368,68 @@ export function parseWorkspaceSource(source) {
     throw new Error("Expected string literal");
   }
 
-  function parseStringOrConcat() {
-    let result = parseSingleString();
+  function parseStringAtom() {
+    skipWS();
+    if (i >= len) throw new Error("Unexpected end of input");
+    const ch = source[i];
+    if (ch === '"' || ch === "'" || ch === "`") return parseSingleString();
+    if (isIdentStart(ch)) {
+      const ident = parseIdentifier();
+      const val = resolveBinding(ident);
+      if (typeof val !== "string") {
+        throw new Error("Only string literals or static string bindings are allowed in '+' concatenation");
+      }
+      skipWS();
+      if (i < len && source[i] === "(") {
+        throw new Error(`Function calls are not allowed: ${ident}()`);
+      }
+      return val;
+    }
+    throw new Error("Only string literals or static string bindings are allowed in '+' concatenation");
+  }
+
+  function parseStringConcatTail(initial) {
+    let result = initial;
     while (true) {
       skipWS();
       if (i < len && source[i] === "+") {
         i++;
-        skipWS();
-        if (i >= len || (source[i] !== '"' && source[i] !== "'" && source[i] !== "`")) {
-          throw new Error("Only string literals are allowed in '+' concatenation");
-        }
-        result += parseSingleString();
+        result += parseStringAtom();
       } else {
         break;
       }
     }
     return result;
+  }
+
+  function parseStaticStringJoin(arr) {
+    i++; // consume '.'
+    skipWS();
+    const method = parseIdentifier();
+    if (method !== "join") {
+      throw new Error(
+        `Method call '.${method}()' is not allowed; only '.join()' on static string arrays is supported`,
+      );
+    }
+    skipWS();
+    if (i >= len || source[i] !== "(") {
+      throw new Error("Expected '(' after '.join'");
+    }
+    i++; // consume '('
+    if (!Array.isArray(arr) || !arr.every((el) => typeof el === "string")) {
+      throw new Error("'.join()' is only allowed on static string arrays");
+    }
+    skipWS();
+    let sep = ",";
+    if (i < len && source[i] !== ")") {
+      sep = parseStringConcatTail(parseStringAtom());
+      skipWS();
+    }
+    if (i >= len || source[i] !== ")") {
+      throw new Error("Expected ')' after '.join()' argument");
+    }
+    i++; // consume ')'
+    return parseStringConcatTail(arr.join(sep));
   }
 
   function parseNumber() {
@@ -303,6 +444,14 @@ export function parseWorkspaceSource(source) {
     return num;
   }
 
+  function finishArray(arr) {
+    skipWS();
+    if (i < len && source[i] === ".") {
+      return parseStaticStringJoin(arr);
+    }
+    return arr;
+  }
+
   function parseArray(depth) {
     if (depth > MAX_PARSE_DEPTH) throw new Error("Maximum nesting depth exceeded");
     i++; // consume '['
@@ -310,7 +459,7 @@ export function parseWorkspaceSource(source) {
     const arr = [];
     if (i < len && source[i] === "]") {
       i++;
-      return arr;
+      return finishArray(arr);
     }
     while (i < len) {
       arr.push(parseValue(depth + 1));
@@ -320,11 +469,11 @@ export function parseWorkspaceSource(source) {
         skipWS();
         if (i < len && source[i] === "]") {
           i++;
-          return arr;
+          return finishArray(arr);
         }
       } else if (i < len && source[i] === "]") {
         i++;
-        return arr;
+        return finishArray(arr);
       } else {
         throw new Error("Expected ',' or ']' in array literal");
       }
@@ -344,11 +493,13 @@ export function parseWorkspaceSource(source) {
     }
     while (i < len) {
       let key;
+      let isShorthandEligible = false;
       const ch = source[i];
       if (ch === '"' || ch === "'") {
         key = parseQuotedString(ch);
       } else if (isIdentStart(ch)) {
         key = parseIdentifier();
+        isShorthandEligible = true;
       } else {
         throw new Error("Expected object property key");
       }
@@ -356,12 +507,16 @@ export function parseWorkspaceSource(source) {
         throw new Error(`Forbidden property key: ${key}`);
       }
       skipWS();
-      if (i >= len || source[i] !== ":") {
+      let value;
+      if (i < len && source[i] === ":") {
+        i++; // consume ':'
+        skipWS();
+        value = parseValue(depth + 1);
+      } else if (isShorthandEligible && i < len && (source[i] === "," || source[i] === "}")) {
+        value = cloneStaticValue(resolveBinding(key), depth + 1);
+      } else {
         throw new Error("Expected ':' after property key");
       }
-      i++; // consume ':'
-      skipWS();
-      const value = parseValue(depth + 1);
       Object.defineProperty(obj, key, {
         value,
         enumerable: true,
@@ -392,23 +547,111 @@ export function parseWorkspaceSource(source) {
     const ch = source[i];
     if (ch === "{") return parseObject(depth);
     if (ch === "[") return parseArray(depth);
-    if (ch === '"' || ch === "'" || ch === "`") return parseStringOrConcat();
+    if (ch === '"' || ch === "'" || ch === "`") return parseStringConcatTail(parseSingleString());
     if (ch === "-" || (ch >= "0" && ch <= "9")) return parseNumber();
     if (isIdentStart(ch)) {
       const ident = parseIdentifier();
       if (ident === "true") return true;
       if (ident === "false") return false;
       if (ident === "null") return null;
-      throw new Error(`Dynamic identifier value is not allowed: ${ident}`);
+      const bound = resolveBinding(ident);
+      skipWS();
+      if (i < len && source[i] === "(") {
+        throw new Error(`Function calls are not allowed: ${ident}()`);
+      }
+      if (i < len && source[i] === ".") {
+        return parseStaticStringJoin(bound);
+      }
+      if (i < len && source[i] === "+") {
+        if (typeof bound !== "string") {
+          throw new Error("Only string literals or static string bindings are allowed in '+' concatenation");
+        }
+        return parseStringConcatTail(bound);
+      }
+      return cloneStaticValue(bound, depth);
     }
     throw new Error(`Unexpected token '${ch}'`);
   }
 
+  // Pass 2a: Parse static top-level const/let/var bindings before the workspace() call.
+  while (i < callIdentStart) {
+    skipWS();
+    if (i >= callIdentStart) break;
+    if (source[i] === ";") {
+      i++;
+      continue;
+    }
+    if (isWorkspaceCallStart(i)) {
+      break;
+    }
+    if (!isIdentStart(source[i])) {
+      throw new Error(`Unexpected token before workspace(): '${source[i]}'`);
+    }
+    const kw = parseIdentifier();
+    if (kw !== "const" && kw !== "let" && kw !== "var") {
+      skipWS();
+      if (i < len && source[i] === "=") {
+        throw new Error(`Reassignment of binding is not allowed: ${kw}`);
+      }
+      throw new Error(`Unsupported top-level statement before workspace(): ${kw}`);
+    }
+    let reachedWorkspaceCall = false;
+    while (true) {
+      skipWS();
+      const name = parseIdentifier();
+      if (FORBIDDEN_KEYS.has(name) || RESERVED_BINDING_NAMES.has(name)) {
+        throw new Error(`Forbidden binding name: ${name}`);
+      }
+      if (Object.prototype.hasOwnProperty.call(bindings, name)) {
+        throw new Error(`Duplicate binding name: ${name}`);
+      }
+      skipWS();
+      if (i >= len || source[i] !== "=") {
+        throw new Error(`Expected '=' in declaration of '${name}'`);
+      }
+      i++; // consume '='
+      skipWS();
+      if (isWorkspaceCallStart(i)) {
+        reachedWorkspaceCall = true;
+        break;
+      }
+      currentlyInitializing = name;
+      let value;
+      try {
+        value = parseValue(0);
+      } finally {
+        currentlyInitializing = null;
+      }
+      bindings[name] = value;
+      skipWS();
+      if (i < len && source[i] === ",") {
+        i++;
+        continue;
+      }
+      if (i < len && source[i] === ";") {
+        i++;
+      }
+      break;
+    }
+    if (reachedWorkspaceCall) break;
+  }
+
+  // Pass 2b: Parse the single workspace() argument (object literal or static object binding).
+  i = argStart;
   skipWS();
-  if (i >= len || source[i] !== "{") {
+  let result;
+  if (i < len && source[i] === "{") {
+    result = parseObject(0);
+  } else if (i < len && isIdentStart(source[i])) {
+    const ident = parseIdentifier();
+    const bound = resolveBinding(ident);
+    if (!bound || typeof bound !== "object" || Array.isArray(bound)) {
+      throw new Error("workspace() argument must be an object literal or static object binding");
+    }
+    result = cloneStaticValue(bound, 0);
+  } else {
     throw new Error("workspace() argument must be an object literal");
   }
-  const result = parseObject(0);
   skipWS();
   if (i >= len || source[i] !== ")") {
     throw new Error("Expected ')' after workspace() object literal");
@@ -537,9 +780,9 @@ async function main() {
     let request;
     try {
       request = parseWorkspaceSource(source);
-    } catch {
+    } catch (error) {
       return JSON.stringify({
-        error_text: "Use text(await workspace({...})) with a single JSON/object read, write or list request.",
+        error_text: formatWorkspaceParseError(error),
         stored_values,
       });
     }

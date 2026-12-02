@@ -10,18 +10,22 @@ const guestPath = path.resolve(
 );
 
 type ParseWorkspaceSource = (source: unknown) => Record<string, unknown>;
+type FormatWorkspaceParseError = (error: unknown) => string;
 
 let parseWorkspaceSource: ParseWorkspaceSource;
+let formatWorkspaceParseError: FormatWorkspaceParseError | undefined;
 
 beforeAll(async () => {
 	process.env.NAIA_CODEX_GUEST_IMPORT_ONLY = "1";
 	const mod = (await import(guestPath)) as {
 		parseWorkspaceSource?: ParseWorkspaceSource;
+		formatWorkspaceParseError?: FormatWorkspaceParseError;
 	};
 	if (typeof mod.parseWorkspaceSource !== "function") {
 		throw new Error("parseWorkspaceSource is not exported from guest.mjs");
 	}
 	parseWorkspaceSource = mod.parseWorkspaceSource;
+	formatWorkspaceParseError = mod.formatWorkspaceParseError;
 });
 
 describe("codex-guest parseWorkspaceSource — positive cases", () => {
@@ -179,6 +183,92 @@ describe("codex-guest parseWorkspaceSource — positive cases", () => {
 			},
 		});
 	});
+
+	it("supports static top-level const HTML template binding referenced as property value", () => {
+		const src = `
+			const html = \`<!DOCTYPE html>
+<html lang="ko">
+<body><h1>공모전 계획</h1><script>const msg = \\\`hello \\\${name}\\\`;</script></body>
+</html>\`;
+			text(await workspace({ operation: "write", path: "/workspace/work/pages/gongmo-plan/index.html", text: html }));
+		`;
+		expect(parseWorkspaceSource(src)).toEqual({
+			operation: "write",
+			path: "/workspace/work/pages/gongmo-plan/index.html",
+			text: '<!DOCTYPE html>\n<html lang="ko">\n<body><h1>공모전 계획</h1><script>const msg = `hello ${name}`;</script></body>\n</html>',
+		});
+	});
+
+	it("supports shorthand object properties referencing static bindings", () => {
+		const src = `
+			const path = "/workspace/work/pages/gongmo-plan/index.html";
+			let text = "<h1>Shorthand</h1>";
+			text(await workspace({ operation: "write", path, text }));
+		`;
+		expect(parseWorkspaceSource(src)).toEqual({
+			operation: "write",
+			path: "/workspace/work/pages/gongmo-plan/index.html",
+			text: "<h1>Shorthand</h1>",
+		});
+	});
+
+	it("supports passing a statically bound plain request object to workspace(req)", () => {
+		const src = `
+			const html = "<h1>Bound Req</h1>";
+			const req = { operation: "write", path: "/workspace/work/a.html", text: html };
+			text(await workspace(req));
+		`;
+		expect(parseWorkspaceSource(src)).toEqual({
+			operation: "write",
+			path: "/workspace/work/a.html",
+			text: "<h1>Bound Req</h1>",
+		});
+	});
+
+	it("supports static string array .join(sep) in bindings and inline values", () => {
+		const src = `
+			const html = ["<h1>Hi</h1>", "<p>Body</p>"].join("\\n");
+			text(await workspace({ operation: "write", path: "/workspace/work/a.html", text: html }));
+		`;
+		expect(parseWorkspaceSource(src)).toEqual({
+			operation: "write",
+			path: "/workspace/work/a.html",
+			text: "<h1>Hi</h1>\n<p>Body</p>",
+		});
+
+		const inlineSrc = `
+			const title = "<h1>Inline</h1>";
+			text(await workspace({
+				operation: "write",
+				path: "/workspace/work/b.html",
+				text: [title, "<p>Two</p>"].join("\\n"),
+				csv: ["x", "y"].join(),
+			}));
+		`;
+		expect(parseWorkspaceSource(inlineSrc)).toEqual({
+			operation: "write",
+			path: "/workspace/work/b.html",
+			text: "<h1>Inline</h1>\n<p>Two</p>",
+			csv: "x,y",
+		});
+	});
+
+	it("supports + concatenation of static const string bindings", () => {
+		const src = `
+			const head = "<!doctype html>\\n<html>";
+			const body = "<body>OK</body>";
+			text(await workspace({
+				operation: "write",
+				path: "/workspace/work/c.html",
+				text: head + body + "</html>",
+			}));
+		`;
+		expect(parseWorkspaceSource(src)).toEqual({
+			operation: "write",
+			path: "/workspace/work/c.html",
+			text: "<!doctype html>\n<html><body>OK</body></html>",
+		});
+	});
 });
 
 describe("codex-guest parseWorkspaceSource — negative & security cases", () => {
@@ -221,17 +311,92 @@ describe("codex-guest parseWorkspaceSource — negative & security cases", () =>
 		).toThrow();
 	});
 
-	it("rejects unescaped template interpolation ${...}", () => {
+	it("rejects unescaped template interpolation ${...} with actionable \\${ hint", () => {
 		expect(() =>
 			parseWorkspaceSource(
 				'await workspace({ operation: "write", path: "a.txt", content: `hello ${name}` })',
 			),
-		).toThrow();
+		).toThrow(/\\\$\{/);
 		expect(() =>
 			parseWorkspaceSource(
 				'await workspace({ operation: "write", path: "a.txt", content: `${1 + 1}` })',
 			),
+		).toThrow(/\\\$\{/);
+		expect(() =>
+			parseWorkspaceSource(
+				'const html = `<script>const s = \\`${x}\\`;</script>`; await workspace({ operation: "write", path: "a.html", text: html })',
+			),
+		).toThrow(/\\\$\{/);
+	});
+
+	it("rejects unsafe static binding patterns (fn calls, forbidden names, non-join methods, duplicates, reassignments, circular refs, non-object req)", () => {
+		expect(() =>
+			parseWorkspaceSource(
+				'const x = fn(); await workspace({ operation: "write", path: "a.txt", text: x })',
+			),
 		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const __proto__ = "bad"; await workspace({ operation: "read", path: "a.txt" })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const constructor = "bad"; await workspace({ operation: "read", path: "a.txt" })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const prototype = "bad"; await workspace({ operation: "read", path: "a.txt" })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const x = [1].map(String); await workspace({ operation: "write", path: "a.txt", text: x })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'await workspace({ operation: "write", path: "a.txt", text: [1, 2].join(",") })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const a = "1"; const a = "2"; await workspace({ operation: "write", path: "a.txt", text: a })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'let a = "1"; a = "2"; await workspace({ operation: "write", path: "a.txt", text: a })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const a = a; await workspace({ operation: "write", path: "a.txt", text: a })',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'const req = "not-an-object"; await workspace(req)',
+			),
+		).toThrow();
+		expect(() =>
+			parseWorkspaceSource(
+				'await workspace({ operation: "write", path: "a.txt", undeclaredShorthand })',
+			),
+		).toThrow();
+	});
+
+	it("formats executeWorkspace parse errors with base instruction and sanitized reason", () => {
+		expect(typeof formatWorkspaceParseError).toBe("function");
+		const msg = formatWorkspaceParseError!(
+			new Error("Template interpolation (${...}) is not allowed; escape \\${...}\nsecond line"),
+		);
+		expect(msg).toContain(
+			"Use text(await workspace({...})) with a single JSON/object request.",
+		);
+		expect(msg).toContain("\\${...}");
+		expect(msg).not.toContain("\n");
 	});
 
 	it("rejects prototype pollution keys (__proto__, constructor, prototype)", () => {
