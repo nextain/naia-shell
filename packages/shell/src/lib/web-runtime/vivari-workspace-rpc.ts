@@ -45,6 +45,37 @@ import {
 import { resolveWebConversationsDir } from "./web-workspace-commands";
 
 const MAX_FILE_BYTES = 512 * 1024;
+const WORKSPACE_TEXT_EXTENSIONS = new Set<string>([
+	".md",
+	".txt",
+	".csv",
+	".json",
+	".jsonl",
+	".html",
+	".htm",
+	".css",
+	".js",
+	".mjs",
+	".ts",
+	".tsx",
+	".jsx",
+	".yml",
+	".yaml",
+	".xml",
+	".svg",
+	".py",
+	".sh",
+	".sql",
+	".log",
+]);
+
+function isWorkspaceTextPath(filePath: string): boolean {
+	const slashIndex = filePath.lastIndexOf("/");
+	const baseName = slashIndex >= 0 ? filePath.slice(slashIndex + 1) : filePath;
+	const dotIndex = baseName.lastIndexOf(".");
+	if (dotIndex <= 0) return false;
+	return WORKSPACE_TEXT_EXTENSIONS.has(baseName.slice(dotIndex).toLowerCase());
+}
 const WRITE_LOCK = "naia-ax-opfs-write";
 export const APP_WRITE_LOCK = "naia-app-write";
 const SYNC_CHANNEL = "naia-ax-sync";
@@ -143,7 +174,7 @@ export interface WorkspaceWebSearchResult {
 }
 
 type WorkspaceResult =
-	| { base64: string | null }
+	| { base64: string | null; text?: string | null }
 	| { text: string | null }
 	| { entries: string[] }
 	| { bytes: number }
@@ -435,7 +466,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 			throw new Error(INVALID_REQUEST);
 		}
 		const rec = request as Record<string, unknown>;
-		const { operation, path, encoding, text, base64 } = rec;
+		const { operation, path, encoding, text, content, base64 } = rec;
 
 		switch (operation) {
 			case "skill_list":
@@ -732,24 +763,54 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 					),
 				};
 			case "read": {
-				if (encoding !== undefined && encoding !== "utf8") {
+				if (
+					encoding !== undefined &&
+					encoding !== "utf8" &&
+					encoding !== "base64"
+				) {
 					throw new Error(INVALID_REQUEST);
 				}
 				const bytes = await host.readBytes(path);
 				if (bytes !== null && bytes.length > MAX_FILE_BYTES) {
 					throw new Error(FILE_TOO_LARGE);
 				}
-				return encoding === "utf8"
-					? { text: bytes === null ? null : new TextDecoder().decode(bytes) }
-					: { base64: bytes === null ? null : encodeBase64(bytes) };
+				if (encoding === "utf8") {
+					return {
+						text: bytes === null ? null : new TextDecoder().decode(bytes),
+					};
+				}
+				const encodedBase64 = bytes === null ? null : encodeBase64(bytes);
+				if (encoding === "base64" || !isWorkspaceTextPath(path)) {
+					return { base64: encodedBase64 };
+				}
+				return {
+					base64: encodedBase64,
+					text: bytes === null ? null : new TextDecoder().decode(bytes),
+				};
 			}
 			case "write": {
 				const resolvedHostPath = resolveVivariMountPath(path);
+				const textPayload =
+					typeof text === "string" &&
+					content === undefined &&
+					base64 === undefined
+						? text
+						: typeof content === "string" &&
+								text === undefined &&
+								base64 === undefined
+							? content
+							: undefined;
 				let bytes: Uint8Array;
-				if (typeof text === "string" && base64 === undefined) {
-					if (text.length > MAX_FILE_BYTES) throw new Error(FILE_TOO_LARGE);
-					bytes = new TextEncoder().encode(text);
-				} else if (typeof base64 === "string" && text === undefined) {
+				if (textPayload !== undefined) {
+					if (textPayload.length > MAX_FILE_BYTES) {
+						throw new Error(FILE_TOO_LARGE);
+					}
+					bytes = new TextEncoder().encode(textPayload);
+				} else if (
+					typeof base64 === "string" &&
+					text === undefined &&
+					content === undefined
+				) {
 					bytes = decodeBase64(base64);
 				} else {
 					throw new Error(INVALID_REQUEST);
@@ -766,8 +827,8 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 				const change = { scope, path: relHostPath };
 				await runApprovedWrite(
 					change,
-					typeof text === "string"
-						? { content: text }
+					textPayload !== undefined
+						? { content: textPayload }
 						: { base64: encodeBase64(bytes) },
 					() => host.write(path, bytes),
 					true,

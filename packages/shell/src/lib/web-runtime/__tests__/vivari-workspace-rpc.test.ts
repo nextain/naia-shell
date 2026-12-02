@@ -36,6 +36,7 @@ describe("Vivari workspace requests", () => {
 		const path = "/workspace/vibe/예시.html";
 		await expect(handle({ operation: "read", path })).resolves.toEqual({
 			base64: null,
+			text: null,
 		});
 		await expect(
 			handle({ operation: "write", path, text: "한글" }),
@@ -46,6 +47,7 @@ describe("Vivari workspace requests", () => {
 		await handle({ operation: "write", path, text: "" });
 		await expect(handle({ operation: "read", path })).resolves.toEqual({
 			base64: "",
+			text: "",
 		});
 	});
 
@@ -111,7 +113,8 @@ describe("Vivari workspace requests", () => {
 		});
 		const handle = createVivariWorkspaceHandler({
 			fs,
-			withLock,
+			withLock: <T>(name: string, job: () => Promise<T>) =>
+				withLock(name, job) as Promise<T>,
 			notify,
 			authorizeWrite,
 		});
@@ -122,6 +125,105 @@ describe("Vivari workspace requests", () => {
 			path: "work/docs/a.md",
 		});
 		await expect(notify.mock.results[0]?.value).resolves.toBe("saved");
+	});
+
+	it("returns both text and base64 when reading text files without encoding (including Korean + spaces)", async () => {
+		const fs = createMemoryWebFs();
+		const handle = createVivariWorkspaceHandler({ fs, authorizeWrite });
+		const path = "/workspace/work/예산안 비교표.md";
+		const markdown = "# 양평 예산안 비교표\n\n- 강사비: 300,000원\n";
+
+		await expect(
+			handle({ operation: "write", path, text: markdown }),
+		).resolves.toEqual({
+			bytes: new TextEncoder().encode(markdown).length,
+		});
+
+		const result = (await handle({ operation: "read", path })) as {
+			base64: string | null;
+			text?: string | null;
+		};
+		expect(result.text).toBe(markdown);
+		expect(result.base64).toBe(
+			Buffer.from(markdown, "utf8").toString("base64"),
+		);
+
+		// Explicit encoding: "base64" returns base64 only even for text files.
+		const base64Only = await handle({
+			operation: "read",
+			path,
+			encoding: "base64",
+		});
+		expect(base64Only).toEqual({
+			base64: Buffer.from(markdown, "utf8").toString("base64"),
+		});
+		expect("text" in base64Only).toBe(false);
+
+		// Case-insensitive extension + nested uncreated subdirectory
+		const nestedPath = "/workspace/work/양평 워크숍/SUMMARY.MD";
+		await handle({ operation: "write", path: nestedPath, text: "요약" });
+		const nestedRead = (await handle({
+			operation: "read",
+			path: nestedPath,
+		})) as { base64: string | null; text?: string | null };
+		expect(nestedRead).toEqual({
+			base64: Buffer.from("요약", "utf8").toString("base64"),
+			text: "요약",
+		});
+	});
+
+	it("returns only base64 (no text) when reading binary files without encoding", async () => {
+		const fs = createMemoryWebFs();
+		const handle = createVivariWorkspaceHandler({ fs, authorizeWrite });
+		const pngPath = "/workspace/work/sample.png";
+		const pngHeader = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+		const b64 = Buffer.from(pngHeader).toString("base64");
+
+		await handle({ operation: "write", path: pngPath, base64: b64 });
+		const result = await handle({ operation: "read", path: pngPath });
+		expect(result).toEqual({ base64: b64 });
+		expect("text" in result).toBe(false);
+	});
+
+	it("accepts content alias on write through approval gate and rejects ambiguous payloads", async () => {
+		const fs = createMemoryWebFs();
+		const approveSpy = vi.fn(async () => true);
+		const handle = createVivariWorkspaceHandler({
+			fs,
+			authorizeWrite: approveSpy,
+		});
+		const path = "/workspace/work/예산안 비교표.md";
+		const body = "# 예산안\n| 항목 | 금액 |\n| --- | ---: |\n| 재료비 | 150,000 |\n";
+
+		await expect(
+			handle({ operation: "write", path, content: body }),
+		).resolves.toEqual({
+			bytes: new TextEncoder().encode(body).length,
+		});
+		expect(approveSpy).toHaveBeenCalledExactlyOnceWith(
+			{ scope: "work/예산안 비교표.md", path: "work/예산안 비교표.md" },
+			{ content: body },
+		);
+		await expect(fs.readText("naia-adk/work/예산안 비교표.md")).resolves.toBe(
+			body,
+		);
+
+		// Ambiguous or oversized content payloads must be rejected without corrupting existing file.
+		for (const badRequest of [
+			{ operation: "write", path, text: "a", content: "b" },
+			{ operation: "write", path, content: "a", base64: "YQ==" },
+			{ operation: "write", path, content: 123 },
+		]) {
+			await expect(handle(badRequest)).rejects.toThrow(
+				"vivari_workspace_invalid_request",
+			);
+		}
+		await expect(
+			handle({ operation: "write", path, content: "한".repeat(174_763) }),
+		).rejects.toThrow("vivari_workspace_file_too_large");
+		await expect(fs.readText("naia-adk/work/예산안 비교표.md")).resolves.toBe(
+			body,
+		);
 	});
 });
 
