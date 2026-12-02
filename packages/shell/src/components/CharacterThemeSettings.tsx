@@ -35,6 +35,12 @@ import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
 import { WEB_DEFAULT_VRM, WEB_VRM_ASSETS, isWebMode, resolveWebPublicAssetUrl } from "../lib/web-runtime/web-assets";
 
+const CHARACTER_CARD_SOURCES = [
+	{ name: "RisuRealm", href: "https://realm.risuai.net/" },
+	{ name: "아카라이브 AI 채팅", href: "https://arca.live/b/characterai" },
+	{ name: "Chub.ai", href: "https://chub.ai/" },
+] as const;
+
 interface Props {
 	config: AppConfig;
 	currentTheme: Omit<CharacterTheme, "id" | "name" | "version">;
@@ -429,6 +435,36 @@ export function CharacterThemeSettings({
 				</>
 			)}
 			<p className="settings-hint">{t("characterTheme.libraryHint")}</p>
+			<div
+				className="character-card-sources"
+				data-testid="character-card-sources"
+			>
+				<span className="character-card-sources__label">
+					{t("characterTheme.cardSources")}
+				</span>
+				<div className="character-card-sources__links">
+					{CHARACTER_CARD_SOURCES.map((item) => (
+						<a
+							key={item.href}
+							className="character-card-sources__link"
+							href={item.href}
+							target="_blank"
+							rel="noopener noreferrer"
+							onClick={(event) => {
+								if (isWebMode()) return;
+								event.preventDefault();
+								void import("@tauri-apps/plugin-opener")
+									.then(({ openUrl }) => openUrl(item.href))
+									.catch(() => {
+										window.open(item.href, "_blank", "noopener,noreferrer");
+									});
+							}}
+						>
+							{item.name} <span aria-hidden="true">↗</span>
+						</a>
+					))}
+				</div>
+			</div>
 			{cardId && (
 				<button
 					type="button"

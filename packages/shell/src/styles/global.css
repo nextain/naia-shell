@@ -3444,6 +3444,37 @@ body.resizing-row {
 	text-decoration: none;
 }
 
+.character-card-sources {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	margin: 6px 0 10px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
+	color: var(--cream-dim);
+}
+
+.character-card-sources__label {
+	font-weight: 600;
+}
+
+.character-card-sources__links {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+}
+
+.character-card-sources__link {
+	color: var(--accent, #8ab4f8);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.character-card-sources__link:hover {
+	opacity: 0.85;
+}
+
 .connection-setup-steps {
 	margin: 8px 0 0;
 	padding-left: 22px;

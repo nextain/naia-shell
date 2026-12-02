@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "কার্ড লাইব্রেরি",
 	"characterTheme.chooseSavedCard": "সংরক্ষিত কার্ড বেছে নিন",
 	"characterTheme.libraryHint": "মূল PNG/JSON সহ সর্বোচ্চ ৩০টি কার্ড, মোট ২ MB। কার্ড প্রয়োগ করলে নতুন কথোপকথন শুরু হয়। এই কার্ডের সাথে যুক্ত করতে নিচে একটি সংরক্ষিত থিম বেছে নিন।",
+	"characterTheme.cardSources": "কার্ড কোথায় পাবেন",
 	"characterTheme.exportCard": "মূল কার্ড রপ্তানি করুন",
 	"characterTheme.cardDeleted": "লাইব্রেরি থেকে কার্ড সরানো হয়েছে।",
 	"characterTheme.deleteCard": "কার্ড মুছুন",

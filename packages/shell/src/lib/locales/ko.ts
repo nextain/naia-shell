@@ -1751,6 +1751,7 @@ export default {
 	"characterTheme.cardLibrary": "카드 라이브러리",
 	"characterTheme.chooseSavedCard": "저장한 카드 선택",
 	"characterTheme.libraryHint": "원본 PNG·JSON 포함 최대 30장·총 2MB. 카드 적용 시 새 대화를 시작합니다. 아래 저장한 테마를 고르면 이 카드에 연결됩니다.",
+	"characterTheme.cardSources": "카드 구할 곳",
 	"characterTheme.exportCard": "원본 카드 내보내기",
 	"characterTheme.cardDeleted": "라이브러리에서 카드를 삭제했습니다.",
 	"characterTheme.deleteCard": "카드 삭제",

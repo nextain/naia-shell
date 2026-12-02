@@ -1735,6 +1735,7 @@ export default {
 	"characterTheme.cardLibrary": "कार्ड लाइब्रेरी",
 	"characterTheme.chooseSavedCard": "सहेजा गया कार्ड चुनें",
 	"characterTheme.libraryHint": "मूल PNG/JSON सहित अधिकतम 30 कार्ड, कुल 2 MB। कार्ड लागू करने पर नई बातचीत शुरू होती है। इस कार्ड से जोड़ने के लिए नीचे सहेजी गई थीम चुनें।",
+	"characterTheme.cardSources": "कार्ड कहाँ से प्राप्त करें",
 	"characterTheme.exportCard": "मूल कार्ड निर्यात करें",
 	"characterTheme.cardDeleted": "कार्ड लाइब्रेरी से हटाया गया।",
 	"characterTheme.deleteCard": "कार्ड हटाएं",
