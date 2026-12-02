@@ -511,6 +511,7 @@ describe("command-table", () => {
 			"plugin:event|emit",
 			"plugin:event|listen",
 			"plugin:event|unlisten",
+			"plugin:opener|open_url",
 			"read_conversation",
 			"read_naia_config",
 			"read_naia_ui_config",
@@ -527,6 +528,11 @@ describe("command-table", () => {
 			"write_naia_path_cache",
 			"write_naia_ui_config",
 		]);
+	});
+
+	it("classifies plugin:opener|open_url as web and removes it from STUB_RESPONSES", () => {
+		expect(COMMAND_TABLE["plugin:opener|open_url"]).toBe("web");
+		expect("plugin:opener|open_url" in STUB_RESPONSES).toBe(false);
 	});
 
 	it("classifies secure_store_get as stub returning null", async () => {

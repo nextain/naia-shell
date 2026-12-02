@@ -99,4 +99,66 @@ describe("router", () => {
 			"opfs://naia-adk/work/vibe/index.html",
 		]);
 	});
+
+	it("opens allowed http/https/mailto URLs in a new tab via plugin:opener|open_url", async () => {
+		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+		const studioUrl = "https://www.naia.land/ko/studio/nva/create";
+		await expect(
+			routeCommand("plugin:opener|open_url", { url: studioUrl }),
+		).resolves.toBeNull();
+		expect(openSpy).toHaveBeenCalledTimes(1);
+		expect(openSpy).toHaveBeenCalledWith(
+			studioUrl,
+			"_blank",
+			"noopener,noreferrer",
+		);
+
+		openSpy.mockClear();
+		await expect(
+			routeCommand("plugin:opener|open_url", { url: "http://example.com/docs" }),
+		).resolves.toBeNull();
+		expect(openSpy).toHaveBeenCalledTimes(1);
+		expect(openSpy).toHaveBeenCalledWith(
+			"http://example.com/docs",
+			"_blank",
+			"noopener,noreferrer",
+		);
+
+		openSpy.mockClear();
+		await expect(
+			routeCommand("plugin:opener|open_url", { url: "mailto:support@naia.land" }),
+		).resolves.toBeNull();
+		expect(openSpy).toHaveBeenCalledTimes(1);
+		expect(openSpy).toHaveBeenCalledWith(
+			"mailto:support@naia.land",
+			"_blank",
+			"noopener,noreferrer",
+		);
+	});
+
+	it("blocks disallowed schemes and invalid URLs in plugin:opener|open_url without calling window.open", async () => {
+		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+		for (const blockedUrl of [
+			"javascript:alert(1)",
+			"JAVASCRIPT:alert(1)",
+			"data:text/html,<script>alert(1)</script>",
+			"file:///etc/passwd",
+			"vbscript:msgbox(1)",
+			"not-a-valid-url",
+			"",
+		]) {
+			await expect(
+				routeCommand("plugin:opener|open_url", { url: blockedUrl }),
+			).resolves.toBeNull();
+		}
+
+		await expect(routeCommand("plugin:opener|open_url", {})).resolves.toBeNull();
+		await expect(
+			routeCommand("plugin:opener|open_url", { url: 12345 }),
+		).resolves.toBeNull();
+
+		expect(openSpy).not.toHaveBeenCalled();
+	});
 });
