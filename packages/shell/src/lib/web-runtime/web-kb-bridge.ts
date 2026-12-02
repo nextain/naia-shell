@@ -1,3 +1,7 @@
+import {
+	parseKnowledgeConfig,
+	serializeKnowledgeConfig,
+} from "../knowledge-config";
 import { MarkdownExtractAdapter } from "../kiosk-demo/kb-compiler/adapters/extract/markdown";
 import { IngestAdapter } from "../kiosk-demo/kb-compiler/adapters/ingest/text";
 import { Bm25RetrievalAdapter } from "../kiosk-demo/kb-compiler/adapters/retrieval/bm25";
@@ -6,6 +10,7 @@ import { compile } from "../kiosk-demo/kb-compiler/core/compile";
 import { KnowledgeService } from "../kiosk-demo/kb-compiler/core/serve";
 import type { Kb, SourceInput } from "../kiosk-demo/kb-compiler/domain/types";
 import { type WebFs, getWebFs } from "./web-fs";
+import { isSensitiveMemoryPath, maskMemorySecret } from "./web-memory-store";
 
 const ADK_ROOT = "naia-adk";
 const DEFAULT_KB_SCOPE = "workspace";
@@ -13,7 +18,14 @@ const KB_SCOPE_RE = /^[a-z0-9_-]{1,48}$/i;
 const MAX_KB_FILES = 100;
 const MAX_KB_FILE_BYTES = 512 * 1024;
 const MAX_SCAN_DEPTH = 8;
-const SOURCE_ROOTS = ["knowledge", "work/docs"] as const;
+const SOURCE_ROOTS = ["knowledge", "work"] as const;
+export const WEB_KNOWLEDGE_CONFIG_PATH =
+	`${ADK_ROOT}/naia-settings/knowledge-config.json`;
+
+const DEFAULT_WEB_KNOWLEDGE_SOURCES = [
+	{ path: `opfs://${ADK_ROOT}/knowledge`, label: "knowledge" },
+	{ path: `opfs://${ADK_ROOT}/work`, label: "work" },
+] as const;
 
 export interface WorkspaceKbSource {
 	path: string;
@@ -42,7 +54,12 @@ function kbStoragePath(scope: string): string {
 
 function isSupportedDocFile(name: string): boolean {
 	const lower = name.toLowerCase();
-	return lower.endsWith(".md") || lower.endsWith(".txt");
+	return (
+		lower.endsWith(".md") ||
+		lower.endsWith(".txt") ||
+		lower.endsWith(".csv") ||
+		lower.endsWith(".json")
+	);
 }
 
 async function scanDirectory(
@@ -51,7 +68,13 @@ async function scanDirectory(
 	depth: number,
 	out: WorkspaceKbSource[],
 ): Promise<void> {
-	if (depth > MAX_SCAN_DEPTH || out.length >= MAX_KB_FILES) return;
+	if (
+		depth > MAX_SCAN_DEPTH ||
+		out.length >= MAX_KB_FILES ||
+		isSensitiveMemoryPath(relDir)
+	) {
+		return;
+	}
 	let entries: string[];
 	try {
 		entries = (await webFs.listEntries?.(`${ADK_ROOT}/${relDir}`)) ?? [];
@@ -62,6 +85,7 @@ async function scanDirectory(
 		if (out.length >= MAX_KB_FILES) break;
 		if (!entry || entry.startsWith(".")) continue;
 		const relPath = `${relDir}/${entry}`;
+		if (isSensitiveMemoryPath(relPath)) continue;
 		const fullPath = `${ADK_ROOT}/${relPath}`;
 		let bytes: Uint8Array | null = null;
 		if (typeof webFs.readBytes === "function") {
@@ -129,8 +153,10 @@ export async function compileWorkspaceKb(
 	const scanned = await listWorkspaceKbSources(webFs);
 	const inputs: SourceInput[] = [];
 	for (const item of scanned) {
-		const text = await webFs.readText(`${ADK_ROOT}/${item.path}`);
-		if (text === null || !text.trim()) continue;
+		if (isSensitiveMemoryPath(item.path)) continue;
+		const rawText = await webFs.readText(`${ADK_ROOT}/${item.path}`);
+		if (rawText === null || !rawText.trim()) continue;
+		const text = maskMemorySecret(rawText);
 		const title =
 			text.match(/^#\s+(.+)/m)?.[1]?.trim() ||
 			item.path.split("/").pop() ||
@@ -224,4 +250,101 @@ export async function searchWorkspaceKb(
 		totalCards: kb.cards.length,
 		hits,
 	};
+}
+
+export async function readWebKnowledgeConfig(fs?: WebFs): Promise<string> {
+	const webFs = fs ?? getWebFs();
+	const raw = await webFs.readText(WEB_KNOWLEDGE_CONFIG_PATH);
+	if (raw && raw.trim()) {
+		return raw;
+	}
+	return serializeKnowledgeConfig({
+		version: 1,
+		scope: DEFAULT_KB_SCOPE,
+		sources: DEFAULT_WEB_KNOWLEDGE_SOURCES.map((s) => ({ ...s })),
+	});
+}
+
+export async function writeWebKnowledgeConfig(
+	json: string,
+	fs?: WebFs,
+): Promise<null> {
+	if (typeof json !== "string" || !json.trim()) {
+		throw new Error("invalid_knowledge_config");
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(json);
+	} catch {
+		throw new Error("invalid_knowledge_config");
+	}
+	if (
+		!parsed ||
+		typeof parsed !== "object" ||
+		(parsed as { version?: unknown }).version !== 1 ||
+		typeof (parsed as { scope?: unknown }).scope !== "string" ||
+		!Array.isArray((parsed as { sources?: unknown }).sources)
+	) {
+		throw new Error("invalid_knowledge_config");
+	}
+	const config = parseKnowledgeConfig(json);
+	validateScope(config.scope);
+	const webFs = fs ?? getWebFs();
+	await webFs.writeBytes(
+		WEB_KNOWLEDGE_CONFIG_PATH,
+		serializeKnowledgeConfig(config),
+	);
+	return null;
+}
+
+export async function readWebKnowledgeKb(
+	scope?: string,
+	fs?: WebFs,
+): Promise<string> {
+	const webFs = fs ?? getWebFs();
+	let resolvedScope = scope;
+	if (!resolvedScope) {
+		const cfg = parseKnowledgeConfig(await readWebKnowledgeConfig(webFs));
+		resolvedScope = cfg.scope || DEFAULT_KB_SCOPE;
+	}
+	const safe = validateScope(resolvedScope);
+	return (await webFs.readText(kbStoragePath(safe))) ?? "";
+}
+
+export async function handleWebKnowledgeCommand(
+	cmd: string,
+	args: unknown,
+	fs?: WebFs,
+): Promise<unknown> {
+	const webFs = fs ?? getWebFs();
+	const data = (args ?? {}) as { json?: unknown; scope?: unknown };
+	if (cmd === "read_naia_knowledge_config") {
+		return readWebKnowledgeConfig(webFs);
+	}
+	if (cmd === "write_naia_knowledge_config") {
+		if (typeof data.json !== "string") {
+			throw new Error("invalid_knowledge_config");
+		}
+		return writeWebKnowledgeConfig(data.json, webFs);
+	}
+	if (cmd === "read_naia_knowledge_kb") {
+		const scope =
+			typeof data.scope === "string" && data.scope.trim()
+				? data.scope.trim()
+				: undefined;
+		return readWebKnowledgeKb(scope, webFs);
+	}
+	if (cmd === "compile_knowledge") {
+		let scope =
+			typeof data.scope === "string" && data.scope.trim()
+				? data.scope.trim()
+				: undefined;
+		if (!scope) {
+			const cfg = parseKnowledgeConfig(await readWebKnowledgeConfig(webFs));
+			scope = cfg.scope || DEFAULT_KB_SCOPE;
+		}
+		const result = await compileWorkspaceKb({ scope }, webFs);
+		return { ok: true, ...result };
+	}
+	throw new Error(`desktop_only:${cmd}`);
 }

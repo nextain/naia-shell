@@ -332,6 +332,7 @@ import {
 	buildMemoryContext,
 	nextVoiceSessionKey,
 	playBase64Audio,
+	shouldSuppressAxDashboardAutoSwitch,
 } from "./chat-runtime-utils";
 import {
 	naiaLocalVoiceId,
@@ -4140,14 +4141,10 @@ export function ChatArea({
 		// app that isn't currently active, bring it forward before running.
 		// Wave 4.20e: do not auto-switch to ax-dashboard for document/office
 		// tools or read-only schedule_list (documents moved to Explorer).
-		const suppressAxDashboardAutoSwitch =
-			ownerApp?.id === "ax-dashboard" &&
-			ownerApp.source !== "installed" &&
-			(req.toolName === "skill_ax_schedule_list" ||
-				req.toolName.startsWith("skill_ax_doc_") ||
-				req.toolName.startsWith("skill_ax_hwp") ||
-				req.toolName.startsWith("skill_ax_xlsx_") ||
-				req.toolName.startsWith("skill_ax_pptx_"));
+		const suppressAxDashboardAutoSwitch = shouldSuppressAxDashboardAutoSwitch(
+			ownerApp,
+			req.toolName,
+		);
 		const switchedApp = Boolean(
 			ownerApp &&
 				!suppressAxDashboardAutoSwitch &&

@@ -48,7 +48,6 @@ export const WEB_PC_ONLY_NOTICE =
 export const WEB_NOT_YET_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"get_weather",
 	"skill_memory_recall",
-	"skill_memory_save",
 	"skill_knowledge_search",
 	"skill_knowledge_ask",
 	"skill_knowledge_scope",

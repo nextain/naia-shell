@@ -241,6 +241,10 @@ describe("Wave 4.20e: Chat jump fix & Web Codex new-thread history seeding", () 
 			"skill_ax_pptx_read",
 			"skill_ax_pptx_write",
 			"skill_ax_schedule_list",
+			"skill_memory_save",
+			"skill_memory_search",
+			"skill_kb_compile",
+			"skill_kb_search",
 		];
 
 		for (const toolName of nonSwitchingTools) {

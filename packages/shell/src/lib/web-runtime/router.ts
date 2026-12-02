@@ -16,9 +16,12 @@ import {
 } from "./event-bus";
 import { getWebFs } from "./web-fs";
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
+import { handleWebKnowledgeCommand } from "./web-kb-bridge";
 import {
 	deleteWebMemoryFact,
 	listWebMemoryFacts,
+	saveWebMemoryFact,
+	searchWebMemoryFacts,
 } from "./web-memory-store";
 import { handleWebWorkspaceCommand } from "./web-workspace-commands";
 import { getWebWorkspaceFile } from "./web-workspace-files";
@@ -282,7 +285,12 @@ export async function routeCommand(
 			}
 		}
 		if (cmd === "memory_get_all_facts") {
-			const facts = await listWebMemoryFacts(getWebFs());
+			const rec = (args ?? {}) as { namespace?: unknown };
+			const namespace =
+				typeof rec.namespace === "string" ? rec.namespace : undefined;
+			const facts = await listWebMemoryFacts(getWebFs(), {
+				namespace: namespace?.trim() || "personal",
+			});
 			return facts.map((fact) => {
 				const createdAt = Date.parse(fact.createdAt) || Date.now();
 				const updatedAt = Date.parse(fact.updatedAt) || createdAt;
@@ -291,6 +299,9 @@ export async function routeCommand(
 					content: fact.content,
 					entities: [] as string[],
 					topics: fact.category ? [fact.category] : [],
+					namespace: fact.namespace,
+					...(fact.tags ? { tags: fact.tags } : {}),
+					...(fact.sourcePath ? { sourcePath: fact.sourcePath } : {}),
 					createdAt,
 					updatedAt,
 					importance: 0.5,
@@ -311,8 +322,65 @@ export async function routeCommand(
 						: "";
 			return deleteWebMemoryFact(factId, getWebFs());
 		}
+		if (cmd === "memory_save_fact") {
+			const rec = (args ?? {}) as {
+				content?: unknown;
+				category?: unknown;
+				source?: unknown;
+				namespace?: unknown;
+				tags?: unknown;
+				sourcePath?: unknown;
+			};
+			return saveWebMemoryFact(
+				{
+					content: typeof rec.content === "string" ? rec.content : "",
+					category:
+						typeof rec.category === "string" ? rec.category : undefined,
+					source: typeof rec.source === "string" ? rec.source : undefined,
+					namespace:
+						typeof rec.namespace === "string" ? rec.namespace : undefined,
+					tags: Array.isArray(rec.tags)
+						? rec.tags.filter((t): t is string => typeof t === "string")
+						: undefined,
+					sourcePath:
+						typeof rec.sourcePath === "string" ? rec.sourcePath : undefined,
+				},
+				getWebFs(),
+			);
+		}
+		if (cmd === "memory_search_facts") {
+			const rec = (args ?? {}) as {
+				query?: unknown;
+				limit?: unknown;
+				namespace?: unknown;
+				tags?: unknown;
+				sourcePath?: unknown;
+			};
+			const query = typeof rec.query === "string" ? rec.query : "";
+			const limit = typeof rec.limit === "number" ? rec.limit : 20;
+			const namespace =
+				typeof rec.namespace === "string" ? rec.namespace : undefined;
+			const tags = Array.isArray(rec.tags)
+				? rec.tags.filter((t): t is string => typeof t === "string")
+				: undefined;
+			const sourcePath =
+				typeof rec.sourcePath === "string" ? rec.sourcePath : undefined;
+			return searchWebMemoryFacts(query, limit, getWebFs(), {
+				namespace: namespace?.trim() || "personal",
+				tags,
+				sourcePath,
+			});
+		}
 		if (cmd === "memory_pending_count") {
 			return 0;
+		}
+		if (
+			cmd === "compile_knowledge" ||
+			cmd === "read_naia_knowledge_kb" ||
+			cmd === "read_naia_knowledge_config" ||
+			cmd === "write_naia_knowledge_config"
+		) {
+			return handleWebKnowledgeCommand(cmd, args, getWebFs());
 		}
 		if (
 			cmd === "read_naia_config" ||

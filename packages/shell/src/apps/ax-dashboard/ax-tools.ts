@@ -1,6 +1,14 @@
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import {
+	compileWorkspaceKb,
+	searchWorkspaceKb,
+} from "../../lib/web-runtime/web-kb-bridge";
+import {
+	saveWebMemoryFact,
+	searchWebMemoryFacts,
+} from "../../lib/web-runtime/web-memory-store";
+import {
 	type AxPptxSlideInput,
 	type AxXlsxSheetInput,
 	buildPptxFromSlides,
@@ -588,6 +596,92 @@ export async function executeAxTool(
 						2,
 					),
 				};
+			}
+			case "skill_memory_save": {
+				if (typeof args.content !== "string" || !args.content.trim()) {
+					return { output: "Error: content is required", isError: true };
+				}
+				const category =
+					typeof args.category === "string" && args.category.trim()
+						? args.category.trim()
+						: undefined;
+				const namespace =
+					typeof args.namespace === "string" && args.namespace.trim()
+						? args.namespace.trim()
+						: undefined;
+				const tags = Array.isArray(args.tags)
+					? args.tags.filter((t): t is string => typeof t === "string")
+					: undefined;
+				const sourcePath =
+					typeof args.sourcePath === "string" && args.sourcePath.trim()
+						? args.sourcePath.trim()
+						: undefined;
+				const fact = await saveWebMemoryFact(
+					{
+						content: args.content,
+						category,
+						source: "agent",
+						namespace,
+						tags,
+						sourcePath,
+					},
+					fs,
+				);
+				return { output: JSON.stringify({ ok: true, fact }, null, 2) };
+			}
+			case "skill_memory_search": {
+				if (typeof args.query !== "string" || !args.query.trim()) {
+					return { output: "Error: query is required", isError: true };
+				}
+				const limit =
+					typeof args.limit === "number" && Number.isFinite(args.limit)
+						? args.limit
+						: 10;
+				const namespace =
+					typeof args.namespace === "string" && args.namespace.trim()
+						? args.namespace.trim()
+						: undefined;
+				const tags = Array.isArray(args.tags)
+					? args.tags.filter((t): t is string => typeof t === "string")
+					: undefined;
+				const sourcePath =
+					typeof args.sourcePath === "string" && args.sourcePath.trim()
+						? args.sourcePath.trim()
+						: undefined;
+				const hits = await searchWebMemoryFacts(args.query, limit, fs, {
+					namespace,
+					tags,
+					sourcePath,
+				});
+				return {
+					output: JSON.stringify({ count: hits.length, hits }, null, 2),
+				};
+			}
+			case "skill_kb_compile": {
+				const scope =
+					typeof args.scope === "string" && args.scope.trim()
+						? args.scope.trim()
+						: undefined;
+				const result = await compileWorkspaceKb({ scope }, fs);
+				return { output: JSON.stringify({ ok: true, ...result }, null, 2) };
+			}
+			case "skill_kb_search": {
+				if (typeof args.query !== "string" || !args.query.trim()) {
+					return { output: "Error: query is required", isError: true };
+				}
+				const scope =
+					typeof args.scope === "string" && args.scope.trim()
+						? args.scope.trim()
+						: undefined;
+				const limit =
+					typeof args.limit === "number" && Number.isFinite(args.limit)
+						? args.limit
+						: 8;
+				const result = await searchWorkspaceKb(
+					{ query: args.query, scope, limit },
+					fs,
+				);
+				return { output: JSON.stringify(result, null, 2) };
 			}
 			default:
 				return { output: `Unknown AX tool: ${toolName}`, isError: true };
