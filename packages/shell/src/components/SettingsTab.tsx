@@ -68,7 +68,13 @@ import {
 	type WebAgentLogsStats,
 	type WebLogRetentionPolicy,
 } from "../lib/web-runtime/web-agent-logs";
-import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
+import {
+	isWebAuthenticated,
+	logoutWebSession,
+} from "../lib/web-runtime/web-auth";
+import { hasUserOpfsFiles } from "../lib/web-runtime/web-opfs-zip-backup";
+import { WebLogoutBackupModal } from "./WebLogoutBackupModal";
+import { WebWorkspaceZipBackupSection } from "./WebWorkspaceZipBackupSection";
 import { redeemWebCoupon } from "../lib/web-runtime/web-coupon";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
 import {
@@ -1095,6 +1101,8 @@ export function SettingsTab() {
 		latestFile: null,
 	});
 	const [webLogBusy, setWebLogBusy] = useState(false);
+	const [showWebLogoutBackupModal, setShowWebLogoutBackupModal] =
+		useState(false);
 	useEffect(() => {
 		if (!isWebMode()) return;
 		const unsubStorage = subscribeWebStoragePersistState(() => {
@@ -5707,6 +5715,7 @@ export function SettingsTab() {
 									)}
 								</div>
 							)}
+							{!isKioskDemo() && <WebWorkspaceZipBackupSection />}
 						</div>
 					)}
 					{!isWebMode() && <BroadcastSettingsSection />}
@@ -6294,7 +6303,16 @@ export function SettingsTab() {
 													onClick={async () => {
 														const sourceAdkPath = getAdkPath();
 														const sourceSecureStorePath = getSecureStorePath();
-														if (!sourceAdkPath) return;
+														if (!sourceAdkPath) {
+															if (isWebMode()) {
+																logoutWebSession();
+																setNaiaKeyState("");
+																setNaiaUserIdState("");
+																setLabBalance(null);
+																setShowLabDisconnect(false);
+															}
+															return;
+														}
 														try {
 															await stopOpenCodeProjectAgentSessions();
 														} catch (error) {
@@ -6397,6 +6415,9 @@ export function SettingsTab() {
 															await sendAuthUpdateStrict("", sourceAdkPath);
 															await reloadAgentSettings();
 														}
+														if (isWebMode()) {
+															logoutWebSession();
+														}
 													}}
 												>
 													{t("settings.labDisconnect")}
@@ -6416,11 +6437,75 @@ export function SettingsTab() {
 											type="button"
 											className="voice-preview-btn lab-disconnect-btn"
 											data-usage-event="settings-tab.set-show-lab-disconnect-42.click"
-											onClick={() => setShowLabDisconnect(true)}
+											onClick={async () => {
+												if (isWebMode()) {
+													const hasFiles = await hasUserOpfsFiles().catch(
+														() => false,
+													);
+													if (hasFiles) {
+														setShowWebLogoutBackupModal(true);
+														return;
+													}
+												}
+												setShowLabDisconnect(true);
+											}}
 										>
 											{t("settings.labDisconnect")}
 										</button>
 									) : null}
+									{isWebMode() && !isKioskDemo() && (
+										<WebLogoutBackupModal
+											open={showWebLogoutBackupModal}
+											onClose={() => setShowWebLogoutBackupModal(false)}
+											onCompleteLogout={async () => {
+												const sourceAdkPath = getAdkPath();
+												const sourceSecureStorePath = getSecureStorePath();
+												try {
+													clearLocalVoiceAccessToken();
+												} catch {
+													/* ignore */
+												}
+												naiaCredentialEpochRef.current += 1;
+												setNaiaKeyState("");
+												setSecureNaiaCredentialReady(false);
+												setNaiaUserIdState("");
+												setLabBalance(null);
+												setNaiaKeyUnauthorized(false);
+												setShowLabDisconnect(false);
+												if (sourceSecureStorePath) {
+													await deleteSecretKeyAtPath(
+														"naiaKey",
+														sourceSecureStorePath,
+													).catch(() => {});
+												}
+												const current = loadConfig();
+												if (current && sourceAdkPath) {
+													const loggedOutBase = {
+														...current,
+														ttsProvider:
+															current.ttsProvider === "nextain"
+																? "edge"
+																: current.ttsProvider,
+														sttProvider:
+															current.sttProvider === "nextain"
+																? ""
+																: current.sttProvider,
+														naiaKey: undefined,
+														naiaUserId: undefined,
+													};
+													saveConfig(loggedOutBase);
+													await writeNaiaConfigAtPath(
+														loggedOutBase as unknown as Record<string, unknown>,
+														sourceAdkPath,
+													).catch(() => {});
+													await sendAuthUpdateStrict("", sourceAdkPath).catch(
+														() => {},
+													);
+												}
+												logoutWebSession();
+											}}
+										/>
+									)}
 								</div>
 							</div>
 						</div>
