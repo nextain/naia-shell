@@ -484,7 +484,7 @@ describe("webgpu model defaults (v2-20261124)", () => {
 		});
 	});
 
-	it("W5 exposes the four approved web main models in fixed order", async () => {
+	it("W5 exposes all available nextain models in web mode using desktop sort order", async () => {
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
@@ -492,12 +492,17 @@ describe("webgpu model defaults (v2-20261124)", () => {
 		await waitFor(() => {
 			expect([...main.options].map((option) => option.value)).toContain("deepseek-v4.1-flash");
 		});
-		expect([...main.options].map((option) => option.value)).toEqual([
+		const values = [...main.options].map((option) => option.value);
+		expect(values).toEqual([
 			"deepseek-v4.1-flash",
 			"gpt-6.1-terra",
 			"gpt-6-luna",
 			"solar-pro4",
+			"gpt-5.6-luna",
+			"motif-3",
+			"deepseek-v4-flash",
 		]);
+		expect(values).not.toContain("naia-local");
 	});
 
 	it("W6 applies no thinking default when Solar Pro 4 is picked as the web main model", async () => {
@@ -576,7 +581,6 @@ describe("webgpu model defaults (v2-20261124)", () => {
 
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
-		const main = document.getElementById("model-select") as HTMLSelectElement;
 		const expectedIds = [
 			"deepseek-v4.1-flash",
 			"gpt-6.1-terra",
@@ -588,11 +592,13 @@ describe("webgpu model defaults (v2-20261124)", () => {
 			"grok-4.7",
 		];
 		await waitFor(() => {
+			const main = document.getElementById("model-select") as HTMLSelectElement;
 			const values = [...main.options].map((option) => option.value);
 			for (const id of expectedIds) {
 				expect(values).toContain(id);
 			}
 		});
+		const main = document.getElementById("model-select") as HTMLSelectElement;
 		const values = [...main.options].map((option) => option.value);
 		expect(values).not.toContain("whisper-asr-test");
 
