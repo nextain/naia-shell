@@ -2279,6 +2279,57 @@ body.resizing-row {
 	border-left: 2px solid rgba(255, 255, 255, 0.08);
 }
 
+/* Tool calls group — single-line collapsible summary */
+.tool-calls-group {
+	margin-bottom: 4px;
+}
+
+.tool-calls-group__summary {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	min-width: 0;
+	cursor: pointer;
+	user-select: none;
+	list-style: none;
+}
+
+.tool-calls-group__summary::-webkit-details-marker {
+	display: none;
+}
+
+.tool-calls-group__summary::before {
+	content: "▶";
+	font-size: 0.55em;
+	opacity: 0.55;
+	transition: transform 0.15s ease;
+	flex-shrink: 0;
+}
+
+.tool-calls-group[open] > .tool-calls-group__summary::before {
+	transform: rotate(90deg);
+}
+
+.tool-calls-group__label {
+	font-size: 0.72em;
+	color: var(--latte);
+	opacity: 0.72;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.tool-calls-group__summary:hover .tool-calls-group__label {
+	opacity: 0.95;
+}
+
+.tool-calls-group__list {
+	margin-top: 4px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
 /* Markdown rendered content inside assistant messages */
 .chat-message.assistant .message-content p {
 	margin: 0.3em 0;

@@ -525,6 +525,42 @@ function DeferredToolActivity({ tool }: { tool: ToolCall }) {
 	);
 }
 
+function ToolCallsGroup({ toolCalls }: { toolCalls: ToolCall[] | undefined }) {
+	if (!toolCalls || toolCalls.length === 0) return null;
+	const running = toolCalls.filter((tc) => tc.status === "running");
+	const errors = toolCalls.filter((tc) => tc.status === "error");
+	const isEn = getLocale().toLowerCase().startsWith("en");
+
+	let summaryText: string;
+	if (running.length > 0) {
+		const currentTool = running[running.length - 1].toolName;
+		summaryText = isEn
+			? `Running tools (${running.length}/${toolCalls.length}) · ${currentTool}`
+			: `도구 실행 중 (${running.length}/${toolCalls.length}) · ${currentTool}`;
+	} else if (errors.length > 0) {
+		summaryText = isEn
+			? `${toolCalls.length} tool call${toolCalls.length === 1 ? "" : "s"} (${errors.length} error${errors.length === 1 ? "" : "s"})`
+			: `도구 ${toolCalls.length}개 사용 (오류 ${errors.length}건)`;
+	} else {
+		summaryText = isEn
+			? `${toolCalls.length} tool call${toolCalls.length === 1 ? "" : "s"}`
+			: `도구 ${toolCalls.length}개 사용`;
+	}
+
+	return (
+		<details className="tool-calls-group" data-testid="chat-tool-calls-group">
+			<summary className="tool-calls-group__summary">
+				<span className="tool-calls-group__label">{summaryText}</span>
+			</summary>
+			<div className="tool-calls-group__list">
+				{toolCalls.map((tc) => (
+					<DeferredToolActivity key={tc.toolCallId} tool={tc} />
+				))}
+			</div>
+		</details>
+	);
+}
+
 type TabId =
 	| "chat"
 	| "progress"
@@ -6575,9 +6611,7 @@ export function ChatArea({
 										</div>
 									</details>
 								)}
-								{msg.toolCalls?.map((tc) => (
-									<DeferredToolActivity key={tc.toolCallId} tool={tc} />
-								))}
+								<ToolCallsGroup toolCalls={msg.toolCalls} />
 								{msg.failure ? (
 									<ChatErrorNotice
 										detail={msg.failure.detail}
@@ -6706,9 +6740,7 @@ export function ChatArea({
 										</div>
 									</details>
 								)}
-								{streamingToolCalls.map((tc) => (
-									<DeferredToolActivity key={tc.toolCallId} tool={tc} />
-								))}
+								<ToolCallsGroup toolCalls={streamingToolCalls} />
 								{streamingContent ? (
 									<div className="message-content">
 										{/* #571 — 스트리밍 본문도 TTS 큐를 기다리지 않는다. */}

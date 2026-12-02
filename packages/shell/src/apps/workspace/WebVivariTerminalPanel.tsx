@@ -208,7 +208,7 @@ export function WebVivariTerminalPanel({
 	const [panelHeight, setPanelHeight] = useState<number>(() =>
 		readStoredPanelHeight(),
 	);
-	const [activeTab, setActiveTab] = useState<PanelTab>("terminal");
+	const [activeTab, setActiveTab] = useState<PanelTab>("agent");
 	const [cwd, setCwd] = useState("/workspace");
 	const [input, setInput] = useState("");
 	const [runningCmd, setRunningCmd] = useState(false);
@@ -669,19 +669,6 @@ export function WebVivariTerminalPanel({
 					<button
 						type="button"
 						role="tab"
-						aria-selected={activeTab === "terminal"}
-						data-testid="web-vivari-terminal-tab"
-						className={`web-vivari-panel__tab${activeTab === "terminal" ? " is-active" : ""}`}
-						onClick={() => {
-							setActiveTab("terminal");
-							setCollapsed(false);
-						}}
-					>
-						{t("webWorkspace.terminalTab")}
-					</button>
-					<button
-						type="button"
-						role="tab"
 						aria-selected={activeTab === "agent"}
 						data-testid="web-vivari-agent-tab"
 						className={`web-vivari-panel__tab${activeTab === "agent" ? " is-active" : ""}`}
@@ -700,6 +687,19 @@ export function WebVivariTerminalPanel({
 								{session.sessions.length}
 							</span>
 						)}
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === "terminal"}
+						data-testid="web-vivari-terminal-tab"
+						className={`web-vivari-panel__tab${activeTab === "terminal" ? " is-active" : ""}`}
+						onClick={() => {
+							setActiveTab("terminal");
+							setCollapsed(false);
+						}}
+					>
+						{t("webWorkspace.terminalTab")}
 					</button>
 				</div>
 				<button
