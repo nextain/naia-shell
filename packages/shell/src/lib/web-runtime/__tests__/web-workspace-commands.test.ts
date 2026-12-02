@@ -9,6 +9,10 @@ import {
 } from "../web-auth";
 import { type WebFs, createMemoryWebFs } from "../web-fs";
 import {
+	hasWebResetPendingOnboarding,
+	markWebResetPendingOnboarding,
+} from "../web-reset";
+import {
 	INITIAL_WEB_WORKSPACE_CONFIG,
 	appendWebConversationMessages,
 	handleWebWorkspaceCommand,
@@ -570,5 +574,40 @@ describe("web-workspace-commands", () => {
 				"naia-adk/conversations/u-user-alpha/chat-a-pinned.jsonl",
 			),
 		).toBe(true);
+	});
+
+	it("read_naia_config seeds onboardingComplete:false on pending web reset without prematurely clearing hasWebResetPendingOnboarding()", async () => {
+		// Case 1: config file does not exist yet (fresh post-reset OPFS)
+		const freshFs = createMemoryWebFs();
+		markWebResetPendingOnboarding();
+		expect(hasWebResetPendingOnboarding()).toBe(true);
+
+		const seededRaw = (await handleWebWorkspaceCommand(
+			"read_naia_config",
+			{ adkPath: "opfs://naia-adk" },
+			freshFs,
+		)) as string;
+		const seeded = JSON.parse(seededRaw) as Record<string, unknown>;
+		expect(seeded.onboardingComplete).toBe(false);
+		expect(seeded.installedWebApps).toEqual([]);
+		// Must stay true until OnboardingWizard completes hydration & finish
+		expect(hasWebResetPendingOnboarding()).toBe(true);
+
+		// Case 2: existing config file with onboardingComplete:true is patched
+		const existingFs = createMemoryWebFs();
+		await existingFs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({ onboardingComplete: true, agentName: "Naia" }),
+		);
+		markWebResetPendingOnboarding();
+		const patchedRaw = (await handleWebWorkspaceCommand(
+			"read_naia_config",
+			{ adkPath: "opfs://naia-adk" },
+			existingFs,
+		)) as string;
+		const patched = JSON.parse(patchedRaw) as Record<string, unknown>;
+		expect(patched.onboardingComplete).toBe(false);
+		expect(patched.installedWebApps).toEqual([]);
+		expect(hasWebResetPendingOnboarding()).toBe(true);
 	});
 });
