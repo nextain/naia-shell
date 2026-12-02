@@ -1115,5 +1115,190 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 			);
 			expect(missingTpl.isError).toBe(true);
 		});
+
+		it("accepts parameter aliases (sourcePath/output/edits, inputPath/targetPath/changes, template/destPath/replaceMap, JSON-stringified replacements)", async () => {
+			const memFs = createMemoryWebFs();
+			const original = fixture("career-notice-original.hwpx");
+			await uploadAxFile("work/docs/template.hwpx", original, memFs);
+
+			// 1. sourcePath + output + edits with { from, to } (and numeric value)
+			const r1 = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					sourcePath: "work/docs/template.hwpx",
+					output: "work/docs/alias-edits.hwpx",
+					edits: [
+						{ from: "2026-12-07", to: "2026-12-20" },
+						{ from: "무료", to: 5000 },
+					],
+				},
+				{ fs: memFs },
+			);
+			expect(r1.isError).toBeFalsy();
+			const p1 = JSON.parse(r1.output);
+			expect(p1.mode).toBe("template_patch");
+			expect(p1.replacements).toBe(2);
+			const saved1 = await readAxFileBytes("work/docs/alias-edits.hwpx", memFs);
+			expect(extractAxHwpDocument(saved1!.bytes).tables[0][2][1]).toBe("2026-12-20");
+			expect(extractAxHwpDocument(saved1!.bytes).tables[0][3][1]).toBe("5000");
+
+			// 2. inputPath + targetPath + changes with { old, new }, { search, replace }, { target, replacement }, { before, after }
+			const r2 = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					inputPath: "work/docs/template.hwpx",
+					targetPath: "work/docs/alias-changes.hwpx",
+					changes: [
+						{ old: "(실습용)", new: "(최종)" },
+						{ search: "2026-12-07", replace: "2026-12-21" },
+						{ target: "무료", replacement: "10,000원" },
+						{ before: "존재하지않음", after: "무시" },
+					],
+				},
+				{ fs: memFs },
+			);
+			expect(r2.isError).toBeFalsy();
+			const p2 = JSON.parse(r2.output);
+			expect(p2.replacements).toBe(3);
+			const saved2 = await readAxFileBytes("work/docs/alias-changes.hwpx", memFs);
+			const ext2 = extractAxHwpDocument(saved2!.bytes);
+			expect(ext2.paragraphs[0]).toBe("지역 진로체험 프로그램 공지 (최종)");
+			expect(ext2.tables[0][2][1]).toBe("2026-12-21");
+			expect(ext2.tables[0][3][1]).toBe("10,000원");
+
+			// 3. template + destPath + replaceMap plain object map (empty key ignored, number allowed)
+			const r3 = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					template: "work/docs/template.hwpx",
+					destPath: "work/docs/alias-map.hwpx",
+					replaceMap: {
+						"": "ignored",
+						"2026-12-07": "2026-12-22",
+						"무료": 0,
+					},
+				},
+				{ fs: memFs },
+			);
+			expect(r3.isError).toBeFalsy();
+			const saved3 = await readAxFileBytes("work/docs/alias-map.hwpx", memFs);
+			expect(extractAxHwpDocument(saved3!.bytes).tables[0][2][1]).toBe("2026-12-22");
+			expect(extractAxHwpDocument(saved3!.bytes).tables[0][3][1]).toBe("0");
+
+			// 4. originalPath + outputPath + JSON-stringified replacements array
+			const r4 = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					originalPath: "work/docs/template.hwpx",
+					outputPath: "work/docs/alias-json-str.hwpx",
+					replacements: JSON.stringify([{ find: "2026-12-07", replace: "2026-12-23" }]),
+				},
+				{ fs: memFs },
+			);
+			expect(r4.isError).toBeFalsy();
+			const saved4 = await readAxFileBytes("work/docs/alias-json-str.hwpx", memFs);
+			expect(extractAxHwpDocument(saved4!.bytes).tables[0][2][1]).toBe("2026-12-23");
+
+			// 5. JSON-stringified object map
+			const r5 = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/template.hwpx",
+					outputPath: "work/docs/alias-json-map.hwpx",
+					replacements: JSON.stringify({ "2026-12-07": "2026-12-24" }),
+				},
+				{ fs: memFs },
+			);
+			expect(r5.isError).toBeFalsy();
+			const saved5 = await readAxFileBytes("work/docs/alias-json-map.hwpx", memFs);
+			expect(extractAxHwpDocument(saved5!.bytes).tables[0][2][1]).toBe("2026-12-24");
+		});
+
+		it("rejects non-.hwpx templatePath (e.g. .xlsx/.md) with actionable JSON example and preserves overwrite/path guards", async () => {
+			const memFs = createMemoryWebFs();
+			const original = fixture("career-notice-original.hwpx");
+			await uploadAxFile("work/docs/template.hwpx", original, memFs);
+
+			// .xlsx passed as templatePath
+			const xlsxRes = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/budget.xlsx",
+					outputPath: "work/docs/out.hwpx",
+					replacements: [{ find: "A", replace: "B" }],
+				},
+				{ fs: memFs },
+			);
+			expect(xlsxRes.isError).toBe(true);
+			expect(xlsxRes.output).toContain(".hwpx");
+			expect(xlsxRes.output).toContain('"templatePath"');
+			expect(xlsxRes.output).toContain('"replacements"');
+
+			// .md passed as templatePath
+			const mdRes = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/draft.md",
+					outputPath: "work/docs/out2.hwpx",
+					replacements: [{ find: "A", replace: "B" }],
+				},
+				{ fs: memFs },
+			);
+			expect(mdRes.isError).toBe(true);
+			expect(mdRes.output).toContain(".hwpx");
+			expect(mdRes.output).toContain('"templatePath"');
+
+			// Missing outputPath / bad replacements / missing markdownPath include JSON example
+			const noOut = await executeAxTool("skill_ax_hwpx_fill", {}, { fs: memFs });
+			expect(noOut.isError).toBe(true);
+			expect(noOut.output).toContain('"outputPath"');
+
+			const badRep = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/template.hwpx",
+					outputPath: "work/docs/out3.hwpx",
+					replacements: "not-valid-json",
+				},
+				{ fs: memFs },
+			);
+			expect(badRep.isError).toBe(true);
+			expect(badRep.output).toContain('"find"');
+			expect(badRep.output).toContain('"replace"');
+
+			const noMode = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{ outputPath: "work/docs/out4.hwpx" },
+				{ fs: memFs },
+			);
+			expect(noMode.isError).toBe(true);
+			expect(noMode.output).toContain('"markdownPath"');
+			expect(noMode.output).toContain('"replacements"');
+
+			// Overwrite protection (ax_hwpx_output_exists) still enforced
+			const overwriteRes = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/template.hwpx",
+					outputPath: "work/docs/template.hwpx",
+					replacements: [{ find: "무료", replace: "유료" }],
+				},
+				{ fs: memFs },
+			);
+			expect(overwriteRes.isError).toBe(true);
+			expect(overwriteRes.output).toContain("ax_hwpx_output_exists");
+
+			// Path traversal still rejected by validateAxRelativePath
+			const traversalRes = await executeAxTool(
+				"skill_ax_hwpx_fill",
+				{
+					templatePath: "work/docs/../../etc/passwd.hwpx",
+					outputPath: "work/docs/out5.hwpx",
+					replacements: [{ find: "무료", replace: "유료" }],
+				},
+				{ fs: memFs },
+			);
+			expect(traversalRes.isError).toBe(true);
+		});
 	});
 });
