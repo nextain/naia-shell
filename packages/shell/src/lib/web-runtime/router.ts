@@ -25,6 +25,8 @@ import { getWebWorkspaceFile } from "./web-workspace-files";
 
 const warnedCommands = new Set<string>();
 
+const ALLOWED_OPEN_URL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
 const WEB_WORKSPACE_IGNORE_DIRS = new Set([
 	"node_modules",
 	".git",
@@ -186,6 +188,30 @@ export async function routeCommand(
 		}
 		if (cmd === "plugin:event|emit") {
 			return handleEventEmit(args as { event: string; payload: unknown });
+		}
+		if (cmd === "plugin:opener|open_url") {
+			const rawUrl = (args as { url?: unknown } | undefined)?.url;
+			if (typeof rawUrl !== "string") return null;
+			const trimmed = rawUrl.trim();
+			if (!trimmed) return null;
+			let parsed: URL;
+			try {
+				parsed = new URL(trimmed);
+			} catch {
+				Logger.warn("WebRuntime", "Blocked invalid open_url target");
+				return null;
+			}
+			if (!ALLOWED_OPEN_URL_PROTOCOLS.has(parsed.protocol)) {
+				Logger.warn(
+					"WebRuntime",
+					`Blocked disallowed open_url protocol: ${parsed.protocol}`,
+				);
+				return null;
+			}
+			if (typeof window !== "undefined" && typeof window.open === "function") {
+				window.open(trimmed, "_blank", "noopener,noreferrer");
+			}
+			return null;
 		}
 		if (cmd === "send_to_agent_command") {
 			const message = (args as { message?: string })?.message ?? "";

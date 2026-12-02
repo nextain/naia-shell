@@ -837,6 +837,12 @@ async function openNvaAvatarCreator(): Promise<void> {
 	}
 	const url = naiaWebUrl(`${getLocale()}/studio/nva/create`, NAIA_WEB_BASE_URL);
 	Logger.debug("SettingsTab", "Opening NVA avatar creator", { url });
+	if (isWebMode()) {
+		if (typeof window !== "undefined" && typeof window.open === "function") {
+			window.open(url, "_blank", "noopener,noreferrer");
+		}
+		return;
+	}
 	try {
 		await openUrl(url);
 	} catch (error) {
