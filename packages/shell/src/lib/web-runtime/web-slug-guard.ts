@@ -60,7 +60,7 @@ export function isValidUserSlug(slug: string): boolean {
 }
 
 /**
- * Extract `<slug>` when the web shell is opened at `/u/<slug>`, `/app/<slug>`
+ * Extract `<slug>` when the web shell is opened at `/visual-agent/<slug>`, `/app/<slug>`
  * (excluding `/auth/callback` and static/reserved `/app/*` asset paths), or
  * `<slug>.dev.naia.land` / `<slug>.naia.land`. Returns `null` on shared `/app`,
  * `/app/`, or `/` routes.
@@ -85,7 +85,7 @@ export function extractWebSlugFromLocation(loc?: {
 		return null;
 	}
 
-	const pathMatch = /^\/u\/([^/?#]+)(?:\/|$)/i.exec(pathname);
+	const pathMatch = /^\/visual-agent\/([^/?#]+)(?:\/|$)/i.exec(pathname);
 	if (pathMatch) {
 		const candidate = safeDecodeSegment(pathMatch[1]).trim().toLowerCase();
 		return isValidUserSlug(candidate) ? candidate : `invalid:${candidate}`;
@@ -180,7 +180,7 @@ export interface VerifyWebSlugOwnershipOptions {
 }
 
 /**
- * Verify ownership of `/u/<slug>` or `<slug>.dev.naia.land` via gateway
+ * Verify ownership of `/visual-agent/<slug>` or `<slug>.dev.naia.land` via gateway
  * `GET /v1/slug/<slug>` (with automatic BFF fallback `${webBaseUrl}/api/slug/<slug>`
  * when the gateway route requires server-to-server master key).
  */

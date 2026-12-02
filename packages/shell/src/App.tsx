@@ -410,7 +410,7 @@ export function App() {
 				typeof window !== "undefined"
 			) {
 				const target = new URL(
-					`/u/${encodeURIComponent(decision.redirectToSlug)}`,
+					`/visual-agent/${encodeURIComponent(decision.redirectToSlug)}`,
 					window.location.origin,
 				);
 				const appId = readWebAppInstallId(new URLSearchParams(window.location.search));

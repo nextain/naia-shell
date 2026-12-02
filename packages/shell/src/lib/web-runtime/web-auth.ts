@@ -186,13 +186,13 @@ export function buildWebLoginRedirectUrl(opts?: {
 	const currentPathname =
 		opts?.pathname ??
 		(typeof window !== "undefined" ? window.location.pathname : "/");
-	const slugMatch = /^\/u\/([a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9]))(?:\/|$)/i.exec(
+	const slugMatch = /^\/visual-agent\/([a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9]))(?:\/|$)/i.exec(
 		currentPathname,
 	);
 	const basePath = getWebBasePath(opts?.basePath);
 	const redirectUri =
 		slugMatch && !opts?.basePath
-			? `${origin}/u/${slugMatch[1].toLowerCase()}/auth/callback`
+			? `${origin}/visual-agent/${slugMatch[1].toLowerCase()}/auth/callback`
 			: `${origin}${basePath}auth/callback`;
 	const params = new URLSearchParams({
 		redirect: "desktop",
@@ -580,7 +580,7 @@ export async function consumeWebAuthCallbackFromLocation(
 		const prefix = normalizedPath.slice(0, -"/auth/callback".length);
 		cleanTargetPath = !prefix
 			? "/"
-			: prefix.startsWith("/u/")
+			: prefix.startsWith("/visual-agent/")
 				? prefix
 				: `${prefix}/`;
 	} else {

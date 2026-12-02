@@ -22,7 +22,7 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 
 	const goToPublicApp = () => {
 		if (typeof window !== "undefined") {
-			window.location.assign("/u");
+			window.location.assign("/app");
 		}
 	};
 
@@ -80,7 +80,7 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 						marginBottom: 14,
 					}}
 				>
-					🔒 naia.land/u/{slug}
+					🔒 naia.land/visual-agent/{slug}
 				</div>
 				<h1 style={{ margin: "0 0 10px", fontSize: 20, fontWeight: 700 }}>
 					{title}
