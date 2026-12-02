@@ -164,13 +164,13 @@ describe("web-auth (item 5)", () => {
 		});
 		const replaceUrl = vi.fn();
 		const result = await consumeWebAuthCallbackFromLocation({
-			pathname: "/u/example/auth/callback",
+			pathname: "/visual-agent/example/auth/callback",
 			search: "",
 			hash: `#key=gw-test-install-auth&state=${matches ? "state-for-install" : "wrong-state"}`,
 		}, replaceUrl);
 		expect(result.ok).toBe(matches);
 		expect(replaceUrl).toHaveBeenCalledExactlyOnceWith(
-			matches ? "/u/example?installApp=land.naia.slides" : "/u/example",
+			matches ? "/visual-agent/example?installApp=land.naia.slides" : "/visual-agent/example",
 		);
 	});
 
@@ -333,18 +333,28 @@ describe("web-auth (item 5)", () => {
 		expect(startModelNoGate).toHaveBeenCalledTimes(1);
 	});
 
-	it("supports /app/auth/callback, /u/<slug>/auth/callback, and portal #key=gw-... handoff while upgrading WebGPU starter to Cloud + Dragon voice", async () => {
-		// 1) /u/demo-user builds callback under /u/demo-user/auth/callback and cleans back to /u/demo-user
+	it("supports /app/auth/callback, /visual-agent/<slug>/auth/callback, and portal #key=gw-... handoff while rejecting /u/ callback generation", async () => {
+		// 0) /u/<slug> must not generate /u/<slug>/auth/callback
+		const legacyURedirect = buildWebLoginRedirectUrl({
+			origin: "https://dev.naia.land",
+			pathname: "/u/alpha-yang",
+			lang: "ko",
+			state: "legacy-u-state",
+		});
+		expect(legacyURedirect.redirectUri).not.toContain("/u/");
+		expect(legacyURedirect.redirectUri).toBe("https://dev.naia.land/auth/callback");
+
+		// 1) /visual-agent/demo-user builds callback under /visual-agent/demo-user/auth/callback and cleans back to /visual-agent/demo-user
 		const slugRedirect = startWebLoginRedirect({
 			origin: "https://dev.naia.land",
-			pathname: "/u/demo-user",
+			pathname: "/visual-agent/demo-user",
 			lang: "ko",
 			state: "slug-callback-state",
 			navigate: () => {},
 		});
 		const parsedSlugUrl = new URL(slugRedirect.url);
 		expect(parsedSlugUrl.searchParams.get("redirect_uri")).toBe(
-			"https://dev.naia.land/u/demo-user/auth/callback",
+			"https://dev.naia.land/visual-agent/demo-user/auth/callback",
 		);
 
 		// Simulate prior unauthenticated WebGPU starter with an active character card
@@ -365,14 +375,14 @@ describe("web-auth (item 5)", () => {
 		const replaceSlug = vi.fn();
 		const slugRes = await consumeWebAuthCallbackFromLocation(
 			{
-				pathname: "/u/demo-user/auth/callback",
+				pathname: "/visual-agent/demo-user/auth/callback",
 				search: "",
 				hash: "#key=gw-slug-owner-token-777&user_id=usr_demo&state=slug-callback-state",
 			},
 			replaceSlug,
 		);
 		expect(slugRes.ok).toBe(true);
-		expect(replaceSlug).toHaveBeenCalledWith("/u/demo-user");
+		expect(replaceSlug).toHaveBeenCalledWith("/visual-agent/demo-user");
 		expect(loadConfig()).toMatchObject({
 			provider: "nextain",
 			ttsProvider: "nextain",

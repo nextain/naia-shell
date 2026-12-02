@@ -13,7 +13,7 @@ function jsonResponse(status: number, body: unknown): Response {
 
 describe("web-slug-guard (Wave 4.16d fail-closed & /app/<slug>)", () => {
 	describe("extractWebSlugFromLocation", () => {
-		it("extracts personal slug from /app/<slug> and /u/<slug>", () => {
+		it("extracts personal slug from /app/<slug> and /visual-agent/<slug>, and returns null for /u/<slug>", () => {
 			expect(
 				extractWebSlugFromLocation({
 					hostname: "www.naia.land",
@@ -29,9 +29,27 @@ describe("web-slug-guard (Wave 4.16d fail-closed & /app/<slug>)", () => {
 			expect(
 				extractWebSlugFromLocation({
 					hostname: "www.naia.land",
-					pathname: "/u/demo-user",
+					pathname: "/visual-agent/alpha-yang",
+				}),
+			).toBe("alpha-yang");
+			expect(
+				extractWebSlugFromLocation({
+					hostname: "www.naia.land",
+					pathname: "/visual-agent/demo-user/settings",
 				}),
 			).toBe("demo-user");
+			expect(
+				extractWebSlugFromLocation({
+					hostname: "www.naia.land",
+					pathname: "/u/alpha-yang",
+				}),
+			).toBeNull();
+			expect(
+				extractWebSlugFromLocation({
+					hostname: "www.naia.land",
+					pathname: "/u/demo-user",
+				}),
+			).toBeNull();
 		});
 
 		it("returns null for /app, /app/, /app/auth/callback, static/reserved /app segments, and filenames with dots", () => {
@@ -143,7 +161,7 @@ describe("web-slug-guard (Wave 4.16d fail-closed & /app/<slug>)", () => {
 				gatewayUrl: "https://api-dev.naia.land",
 				webBaseUrl: "https://dev.naia.land",
 				authenticatedUserId: "usr_same_id",
-				location: { hostname: "dev.naia.land", pathname: "/u/other-user" },
+				location: { hostname: "dev.naia.land", pathname: "/visual-agent/other-user" },
 			});
 			expect(decision).toEqual({
 				status: "forbidden_not_owner",

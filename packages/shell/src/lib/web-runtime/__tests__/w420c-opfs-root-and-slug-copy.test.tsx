@@ -202,7 +202,7 @@ describe("Wave 4.20c: OPFS root create + importAvailable banner + slug guard /u 
 		).not.toBeInTheDocument();
 	});
 
-	it("removes /app copy and links from WebSlugOwnerGuard and navigates to /u (ko & en)", async () => {
+	it("shows naia.land/visual-agent/{slug} without /u/ references and navigates to /app (ko & en)", async () => {
 		const assignMock = vi.fn();
 		const originalLocation = window.location;
 		Object.defineProperty(window, "location", {
@@ -227,7 +227,9 @@ describe("Wave 4.20c: OPFS root create + importAvailable banner + slug guard /u 
 				await setLocale("ko");
 				const { unmount } = render(<WebSlugOwnerGuard decision={decision} />);
 				const guard = screen.getByTestId("web-slug-owner-guard");
-				expect(guard.textContent).not.toContain("/app");
+				expect(guard.textContent).toContain(`naia.land/visual-agent/${decision.slug}`);
+				expect(guard.textContent).not.toContain("naia.land/u/");
+				expect(guard.textContent).not.toContain("(/u)");
 				expect(guard.textContent).not.toContain("공용 웹 나이아");
 				expect(guard.textContent).not.toContain("로그인 없이 무료 체험");
 
@@ -241,16 +243,19 @@ describe("Wave 4.20c: OPFS root create + importAvailable banner + slug guard /u 
 				}
 
 				const goMyNaiaBtn = screen.getByTestId("web-slug-go-public-app-btn");
-				expect(goMyNaiaBtn).toHaveTextContent("내 나이아로 이동 (/u)");
+				expect(goMyNaiaBtn).toHaveTextContent("내 나이아로 이동 (/app)");
 				fireEvent.click(goMyNaiaBtn);
-				expect(assignMock).toHaveBeenLastCalledWith("/u");
+				expect(assignMock).toHaveBeenLastCalledWith("/app");
 				unmount();
 
 				await setLocale("en");
 				const enRender = render(<WebSlugOwnerGuard decision={decision} />);
 				const enGuard = screen.getByTestId("web-slug-owner-guard");
-				expect(enGuard.textContent).not.toContain("/app");
-				expect(screen.getByTestId("web-slug-go-public-app-btn").textContent).toContain("/u");
+				expect(enGuard.textContent).toContain(`naia.land/visual-agent/${decision.slug}`);
+				expect(enGuard.textContent).not.toContain("naia.land/u/");
+				expect(enGuard.textContent).not.toContain("(/u)");
+				expect(enGuard.textContent).not.toContain("at /u");
+				expect(screen.getByTestId("web-slug-go-public-app-btn").textContent).toContain("(/app)");
 				enRender.unmount();
 			}
 		} finally {

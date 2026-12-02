@@ -165,7 +165,7 @@ describe("Stage-1 Unified Web Shell Features", () => {
 		});
 	});
 
-	it("verifies personal slug ownership (/u/<slug> & <slug>.dev.naia.land) with BFF fallback and renders WebSlugOwnerGuard", async () => {
+	it("verifies personal slug ownership (/visual-agent/<slug> & <slug>.dev.naia.land) with BFF fallback and renders WebSlugOwnerGuard", async () => {
 		expect(
 			extractWebSlugFromLocation({
 				hostname: "dev.naia.land",
@@ -176,6 +176,12 @@ describe("Stage-1 Unified Web Shell Features", () => {
 			extractWebSlugFromLocation({
 				hostname: "dev.naia.land",
 				pathname: "/u/demo-user",
+			}),
+		).toBeNull();
+		expect(
+			extractWebSlugFromLocation({
+				hostname: "dev.naia.land",
+				pathname: "/visual-agent/demo-user",
 			}),
 		).toBe("demo-user");
 		expect(
@@ -207,7 +213,7 @@ describe("Stage-1 Unified Web Shell Features", () => {
 			gatewayUrl: "https://api-dev.naia.land",
 			webBaseUrl: "https://dev.naia.land",
 			authenticatedUserId: null,
-			location: { hostname: "dev.naia.land", pathname: "/u/demo-user" },
+			location: { hostname: "dev.naia.land", pathname: "/visual-agent/demo-user" },
 		});
 		expect(loggedOut).toEqual({
 			status: "login_required",
@@ -236,7 +242,7 @@ describe("Stage-1 Unified Web Shell Features", () => {
 			gatewayUrl: "https://api-dev.naia.land",
 			webBaseUrl: "https://dev.naia.land",
 			authenticatedUserId: "usr_owner_1",
-			location: { hostname: "dev.naia.land", pathname: "/u/demo-user" },
+			location: { hostname: "dev.naia.land", pathname: "/visual-agent/demo-user" },
 		});
 		expect(ownerOk).toEqual({
 			status: "authorized",
@@ -250,10 +256,13 @@ describe("Stage-1 Unified Web Shell Features", () => {
 			otherUser.status !== "authorized"
 		) {
 			render(<WebSlugOwnerGuard decision={otherUser} />);
-			expect(screen.getByTestId("web-slug-owner-guard")).toHaveAttribute(
+			const guardEl = screen.getByTestId("web-slug-owner-guard");
+			expect(guardEl).toHaveAttribute(
 				"data-guard-status",
 				"forbidden_not_owner",
 			);
+			expect(guardEl.textContent).toContain("naia.land/visual-agent/demo-user");
+			expect(guardEl.textContent).not.toContain("naia.land/u/");
 			expect(
 				screen.getByTestId("web-slug-owner-login-btn"),
 			).toBeInTheDocument();
