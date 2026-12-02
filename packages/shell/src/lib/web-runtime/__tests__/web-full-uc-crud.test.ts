@@ -1022,6 +1022,7 @@ describe("Naia Web Shell Full UC CRUD Integration Matrix (UC-01..UC-15)", () => 
 			fs,
 			fetch: mockFetch,
 			webSearchUrl: "https://gateway.test/v1/web-search",
+			apiKey: "uc15-bearer-key",
 		});
 
 		const sys = (await handle({ operation: "system_info" })) as {
@@ -1040,6 +1041,16 @@ describe("Naia Web Shell Full UC CRUD Integration Matrix (UC-01..UC-15)", () => 
 		expect(search.results).toHaveLength(1);
 		expect(search.results[0].title).toBe("Naia Docs");
 		expect(search.source).toBe("https://gateway.test/v1/web-search");
+		expect(mockFetch).toHaveBeenCalledWith(
+			"https://gateway.test/v1/web-search?q=Naia%20Web%20Shell&limit=3",
+			expect.objectContaining({
+				method: "GET",
+				headers: expect.objectContaining({
+					Accept: "application/json",
+					Authorization: "Bearer uc15-bearer-key",
+				}),
+			}),
+		);
 
 		// Conversation .jsonl persistence round-trip
 		await appendWebConversationMessages(

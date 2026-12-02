@@ -77,7 +77,9 @@ export type VivariWorkspaceWriteApproval = (
 	payload: { content: string } | { base64: string },
 ) => Promise<boolean | AbortSignal>;
 
-interface WorkspaceDeps {
+const WEB_REMOTE_KEY_STORAGE_KEY = "naia-remote-key";
+
+export interface WorkspaceRpcDeps {
 	fs?: WebFs;
 	withLock?: <T>(name: string, job: () => Promise<T>) => Promise<T>;
 	notify?: (change: WorkspaceChange) => void;
@@ -85,6 +87,7 @@ interface WorkspaceDeps {
 	signal?: AbortSignal;
 	fetch?: typeof fetch;
 	webSearchUrl?: string;
+	apiKey?: string;
 	appStoreDeps?: AppStoreToolDeps;
 	executeBgm?: (args: Record<string, unknown>) => Promise<string>;
 	registry?: Pick<typeof appRegistry, "get" | "list">;
@@ -97,6 +100,19 @@ interface WorkspaceDeps {
 	bridgeWaitTimeoutMs?: number;
 	getActiveApp?: () => string | null;
 	setActiveApp?: (appId: string | null) => void;
+}
+
+function resolveWebSearchApiKey(explicitApiKey?: string): string {
+	const direct = explicitApiKey?.trim();
+	if (direct) return direct;
+	try {
+		if (typeof globalThis.localStorage !== "undefined") {
+			return globalThis.localStorage.getItem(WEB_REMOTE_KEY_STORAGE_KEY)?.trim() ?? "";
+		}
+	} catch {
+		// Ignore restricted storage access errors.
+	}
+	return "";
 }
 
 export interface WorkspaceSystemInfoResult {
@@ -237,7 +253,7 @@ function findRegisteredAppTool(
 }
 
 /** Each operation reads or writes the shell's OPFS through the existing path map. */
-export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
+export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 	const fs = deps.fs ?? getWebFs();
 	const host = createVivariMountHost({ fs });
 	const withLock = deps.withLock ?? defaultLock;
@@ -621,9 +637,16 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 				}
 				try {
 					const url = `${endpoint}?q=${encodeURIComponent(query)}&limit=${limit}`;
+					const apiKey = resolveWebSearchApiKey(deps.apiKey);
+					const headers: Record<string, string> = {
+						Accept: "application/json",
+					};
+					if (apiKey) {
+						headers.Authorization = `Bearer ${apiKey}`;
+					}
 					const res = await fetcher(url, {
 						method: "GET",
-						headers: { Accept: "application/json" },
+						headers,
 					});
 					if (!res.ok) {
 						return {
@@ -736,7 +759,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceDeps = {}) {
 }
 
 /** Consume only host callbacks from the guest's stdout. Other frames stay with Codex. */
-export function createVivariWorkspaceDispatcher(deps: WorkspaceDeps = {}) {
+export function createVivariWorkspaceDispatcher(deps: WorkspaceRpcDeps = {}) {
 	const handle = createVivariWorkspaceHandler(deps);
 	return async (
 		frame: VivariWorkspaceFrame,

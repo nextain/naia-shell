@@ -322,7 +322,7 @@ describe("Wave 4.20h: gesture tag strip, timed schedule alarm, onboarding avatar
 		expect(settingsSrc).toContain("Mermaid");
 		expect(settingsSrc).toContain("fflate");
 
-		// 4d. Consolidated Data & Backup section under General tab (memory-transfer-export + WebOpfsCloudBackupSection)
+		// 4d. Consolidated Data & Backup section under General tab (memory-transfer-export present; dead /v1/opfs-backup WebOpfsCloudBackupSection removed)
 		expect(settingsSrc).toContain('data-testid="settings-data-backup-section"');
 		const dataBackupIdx = settingsSrc.indexOf(
 			'data-testid="settings-data-backup-section"',
@@ -330,9 +330,8 @@ describe("Wave 4.20h: gesture tag strip, timed schedule alarm, onboarding avatar
 		const transferIdx = settingsSrc.indexOf(
 			'data-testid="memory-transfer-export"',
 		);
-		const cloudBackupIdx = settingsSrc.indexOf("<WebOpfsCloudBackupSection");
 		expect(dataBackupIdx).toBeGreaterThan(-1);
 		expect(transferIdx).toBeGreaterThan(dataBackupIdx);
-		expect(cloudBackupIdx).toBeGreaterThan(dataBackupIdx);
+		expect(settingsSrc).not.toContain("WebOpfsCloudBackupSection");
 	});
 });

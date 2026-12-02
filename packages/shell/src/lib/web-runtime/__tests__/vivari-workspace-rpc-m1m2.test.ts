@@ -499,7 +499,8 @@ describe("vivari-workspace-rpc M1+M2 operations", () => {
 		const handle = createVivariWorkspaceHandler({
 			fs,
 			authorizeWrite: async () => true,
-			...({ fetch: mockFetch } as Record<string, unknown>),
+			fetch: mockFetch as unknown as typeof fetch,
+			apiKey: "test-m1m2-key",
 		});
 
 		const rootList = (await handle({
@@ -541,6 +542,16 @@ describe("vivari-workspace-rpc M1+M2 operations", () => {
 			limit: 3,
 		})) as { results?: Array<{ title: string; url: string; snippet?: string }>; source?: string };
 		expect(mockFetch).toHaveBeenCalledOnce();
+		expect(mockFetch).toHaveBeenCalledWith(
+			expect.stringContaining("/v1/web-search?q="),
+			expect.objectContaining({
+				method: "GET",
+				headers: expect.objectContaining({
+					Accept: "application/json",
+					Authorization: "Bearer test-m1m2-key",
+				}),
+			}),
+		);
 		expect(searchRes.results?.[0]?.title).toBe("서울 날씨");
 		expect(typeof searchRes.source).toBe("string");
 
@@ -550,7 +561,7 @@ describe("vivari-workspace-rpc M1+M2 operations", () => {
 		expect(instructions).toContain("/workspace");
 		expect(instructions).toContain("skill_ax_doc_write");
 		expect(instructions).toContain("memory_save");
-		expect(instructions).toContain("AX 대시보드");
+		expect(instructions).toContain("AX Dashboard");
 		expect(instructions).toContain("conversations/");
 	});
 });

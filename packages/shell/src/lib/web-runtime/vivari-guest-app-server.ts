@@ -159,6 +159,7 @@ export function createVivariGuestAppServer(
 		authorizeWrite: (change, payload) =>
 			authorizeWorkspaceWrite?.(change, payload) ?? Promise.resolve(true),
 		signal: workspace.signal,
+		apiKey: deps.token,
 	});
 	let handler: ((event: CodexEvent) => void) | null = null;
 	const relay = createVivariCodexResponsesRelay({

@@ -65,7 +65,7 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 
 		await fs.writeBytes("naia-adk/AGENTS.md", "# Test AGENTS\n");
 		await fs.writeBytes(
-			"naia-adk/docs/seed.md",
+			"naia-adk/work/docs/seed.md",
 			"# Seed Document\nRegression matrix seed content for KB and read tests.\n",
 		);
 		await fs.writeBytes(
