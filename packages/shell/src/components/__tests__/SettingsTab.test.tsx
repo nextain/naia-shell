@@ -484,7 +484,7 @@ describe("webgpu model defaults (v2-20261124)", () => {
 		});
 	});
 
-	it("W5 exposes the four approved web main models in fixed order", async () => {
+	it("W5 exposes all available nextain models in web mode using desktop sort order", async () => {
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
@@ -492,12 +492,17 @@ describe("webgpu model defaults (v2-20261124)", () => {
 		await waitFor(() => {
 			expect([...main.options].map((option) => option.value)).toContain("deepseek-v4.1-flash");
 		});
-		expect([...main.options].map((option) => option.value)).toEqual([
+		const values = [...main.options].map((option) => option.value);
+		expect(values).toEqual([
 			"deepseek-v4.1-flash",
 			"gpt-6.1-terra",
 			"gpt-6-luna",
 			"solar-pro4",
+			"gpt-5.6-luna",
+			"motif-3",
+			"deepseek-v4-flash",
 		]);
+		expect(values).not.toContain("naia-local");
 	});
 
 	it("W6 applies no thinking default when Solar Pro 4 is picked as the web main model", async () => {
@@ -522,6 +527,90 @@ describe("webgpu model defaults (v2-20261124)", () => {
 			});
 		});
 		expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles?.main.thinkingLevel).toBeUndefined();
+	});
+
+	it("W7 exposes all dynamic Naia gateway models including Claude and Grok in web mode and saves selection", async () => {
+		localStorage.setItem("naia-remote-key", "test-w7-fixture");
+		localStorage.setItem("naia-config", JSON.stringify({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			apiKey: "",
+			llmRoles: { main: { provider: "nextain", model: "gpt-6.1-terra" } },
+		}));
+		const pricingPayload = [
+			{ model_key: "azure:deepseek-v4.1-flash", input_price_per_million: 0.25, output_price_per_million: 0.75, cached_price_per_million: null },
+			{ model_key: "azure:gpt-6.1-terra", input_price_per_million: 1.0, output_price_per_million: 4.0, cached_price_per_million: null },
+			{ model_key: "azure:gpt-6-luna", input_price_per_million: 0.5, output_price_per_million: 2.0, cached_price_per_million: null },
+			{ model_key: "upstage:solar-pro4", input_price_per_million: 0.33, output_price_per_million: 0.33, cached_price_per_million: null },
+			{ model_key: "azure:claude-opus-5-5", input_price_per_million: 5.0, output_price_per_million: 25.0, cached_price_per_million: null },
+			{ model_key: "azure:fable-5-2", input_price_per_million: 3.0, output_price_per_million: 15.0, cached_price_per_million: null },
+			{ model_key: "azure:haiku-5-5", input_price_per_million: 0.8, output_price_per_million: 4.0, cached_price_per_million: null },
+			{ model_key: "azure:grok-4.7", input_price_per_million: 2.0, output_price_per_million: 10.0, cached_price_per_million: null },
+			{ model_key: "azure:whisper-asr-test", input_price_per_million: 0.1, output_price_per_million: 0.1, cached_price_per_million: null },
+		];
+		const modelsPayload = [
+			{ model_key: "azure:deepseek-v4.1-flash", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:gpt-6.1-terra", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:gpt-6-luna", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "upstage:solar-pro4", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:claude-opus-5-5", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:fable-5-2", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:haiku-5-5", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:grok-4.7", capabilities: ["llm"], supports_tools: true },
+			{ model_key: "azure:whisper-asr-test", capabilities: ["asr"], supports_tools: false },
+		];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const u = String(url);
+				if (u.includes("/v1/pricing")) {
+					return new Response(JSON.stringify(pricingPayload), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				if (u.includes("/v1/models")) {
+					return new Response(JSON.stringify(modelsPayload), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				return new Response(null, { status: 404 });
+			}),
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("brain");
+		const expectedIds = [
+			"deepseek-v4.1-flash",
+			"gpt-6.1-terra",
+			"gpt-6-luna",
+			"solar-pro4",
+			"claude-opus-5-5",
+			"fable-5-2",
+			"haiku-5-5",
+			"grok-4.7",
+		];
+		await waitFor(() => {
+			const main = document.getElementById("model-select") as HTMLSelectElement;
+			const values = [...main.options].map((option) => option.value);
+			for (const id of expectedIds) {
+				expect(values).toContain(id);
+			}
+		});
+		const main = document.getElementById("model-select") as HTMLSelectElement;
+		const values = [...main.options].map((option) => option.value);
+		expect(values).not.toContain("whisper-asr-test");
+
+		fireEvent.change(main, { target: { value: "claude-opus-5-5" } });
+		await waitFor(() => {
+			const saved = JSON.parse(localStorage.getItem("naia-config")!);
+			expect(saved.model).toBe("claude-opus-5-5");
+			expect(saved.llmRoles?.main).toMatchObject({
+				provider: "nextain",
+				model: "claude-opus-5-5",
+			});
+		});
 	});
 });
 
