@@ -2310,7 +2310,7 @@ export function SettingsTab() {
 				// E1 셸-직결: 게이트웨이 `/v1/pricing` 전체 카탈로그(구 skill_config directToolCall 대체 — 신코어
 				// tool_request 미지원. nextain(vertexai) 가격은 별도 fetchNaiaPricing 가 다룸 → 아래 dedup 로 중복 회피).
 				const models = await fetchGatewayModelCatalog(LAB_GATEWAY_URL);
-				const candidates: LlmModelMeta[] = (models ?? []).filter(m => ["azure", "vertexai", "upstage", "clova", "motif"].includes(m.provider.toLowerCase())).map(m => ({ id: normalizeModelId(m.id), label: m.id, capabilities: ["llm"] }));
+				const candidates: LlmModelMeta[] = (models ?? []).filter(m => ["azure", "vertexai", "upstage", "clova", "motif", "anthropic"].includes(m.provider.toLowerCase())).map(m => ({ id: normalizeModelId(m.id), label: m.id, capabilities: ["llm"] }));
 				catalogModels.current = candidates;
 				const current = loadConfig();
 				if ((getAdkPath() === catalogWorkspace || getAdkPath() === lastSyncedWorkspace.current) && current) {
@@ -2354,6 +2354,7 @@ export function SettingsTab() {
 							"upstage",
 							"clova",
 							"motif",
+							"anthropic",
 						];
 						const mappedProvider = NAIA_ROUTE_PREFIXES.includes(
 							m.provider.toLowerCase(),

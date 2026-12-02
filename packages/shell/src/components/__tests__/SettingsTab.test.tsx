@@ -612,6 +612,82 @@ describe("webgpu model defaults (v2-20261124)", () => {
 			});
 		});
 	});
+
+	it("W8 exposes anthropic:-prefixed Azure Foundry Claude models in nextain dropdown and hides legacy models omitted from /v1/models", async () => {
+		localStorage.setItem("naia-remote-key", "test-w8-fixture");
+		localStorage.setItem("naia-config", JSON.stringify({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			apiKey: "",
+			llmRoles: { main: { provider: "nextain", model: "gpt-6.1-terra" } },
+		}));
+		const pricingPayload = [
+			{ model_key: "azure:gpt-6.1-terra", input_price_per_million: 1.0, output_price_per_million: 4.0, cached_price_per_million: null },
+			{ model_key: "anthropic:claude-opus-5-5", input_price_per_million: 5.0, output_price_per_million: 25.0, cached_price_per_million: 0.5 },
+			{ model_key: "anthropic:claude-sonnet-5-5", input_price_per_million: 3.0, output_price_per_million: 15.0, cached_price_per_million: 0.3 },
+			{ model_key: "anthropic:claude-haiku-5-5", input_price_per_million: 1.0, output_price_per_million: 5.0, cached_price_per_million: 0.1 },
+			{ model_key: "anthropic:claude-fable-5-2", input_price_per_million: 2.0, output_price_per_million: 10.0, cached_price_per_million: 0.2 },
+			{ model_key: "anthropic:claude-opus-5", input_price_per_million: 15.0, output_price_per_million: 75.0, cached_price_per_million: null },
+		];
+		const modelsPayload = [
+			{ model_key: "azure:gpt-6.1-terra", capabilities: ["llm"], supports_tools: true, operational_status: "live" },
+			{ model_key: "anthropic:claude-opus-5-5", capabilities: ["llm"], supports_tools: true, operational_status: "live" },
+			{ model_key: "anthropic:claude-sonnet-5-5", capabilities: ["llm"], supports_tools: true, operational_status: "live" },
+			{ model_key: "anthropic:claude-haiku-5-5", capabilities: ["llm"], supports_tools: true, operational_status: "live" },
+			{ model_key: "anthropic:claude-fable-5-2", capabilities: ["llm"], supports_tools: true, operational_status: "live" },
+		];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const u = String(url);
+				if (u.includes("/v1/pricing")) {
+					return new Response(JSON.stringify(pricingPayload), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				if (u.includes("/v1/models")) {
+					return new Response(JSON.stringify(modelsPayload), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				return new Response(null, { status: 404 });
+			}),
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("brain");
+		const claudeIds = [
+			"claude-opus-5-5",
+			"claude-sonnet-5-5",
+			"claude-haiku-5-5",
+			"claude-fable-5-2",
+		];
+		await waitFor(() => {
+			const main = document.getElementById("model-select") as HTMLSelectElement;
+			const values = [...main.options].map((option) => option.value);
+			for (const id of claudeIds) {
+				expect(values).toContain(id);
+			}
+		});
+		const main = document.getElementById("model-select") as HTMLSelectElement;
+		const values = [...main.options].map((option) => option.value);
+		expect(values).not.toContain("claude-opus-5");
+
+		fireEvent.change(main, { target: { value: "claude-opus-5-5" } });
+		await waitFor(() => {
+			const saved = JSON.parse(localStorage.getItem("naia-config")!);
+			expect(saved.model).toBe("claude-opus-5-5");
+			expect(saved.llmRoles?.main).toMatchObject({
+				provider: "nextain",
+				model: "claude-opus-5-5",
+			});
+		});
+		const pricingLabel = document.querySelector(".settings-model-selected-label")?.textContent ?? "";
+		expect(pricingLabel).toMatch(/5,000/);
+		expect(pricingLabel).toMatch(/25,000/);
+	});
 });
 
 describe("SettingsTab", () => {
