@@ -1,5 +1,6 @@
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import { type AxHwpxReplacement, patchHwpxTemplate } from "./ax-hwp";
 import {
 	type AxPptxSlideInput,
 	type AxXlsxSheetInput,
@@ -53,6 +54,24 @@ function officeScopeForPath(safePath: string): "docs" | "vibe" | "work" {
 		return "vibe";
 	}
 	return "work";
+}
+
+function parseHwpxReplacementsArg(raw: unknown): AxHwpxReplacement[] | null {
+	if (!Array.isArray(raw) || raw.length === 0) return null;
+	const items: AxHwpxReplacement[] = [];
+	for (const entry of raw) {
+		if (!entry || typeof entry !== "object") return null;
+		const rec = entry as Record<string, unknown>;
+		if (
+			typeof rec.find !== "string" ||
+			rec.find.length === 0 ||
+			typeof rec.replace !== "string"
+		) {
+			return null;
+		}
+		items.push({ find: rec.find, replace: rec.replace });
+	}
+	return items;
 }
 
 function parseSheetsArg(raw: unknown): AxXlsxSheetInput[] | null {
@@ -383,18 +402,99 @@ export async function executeAxTool(
 				return { output: JSON.stringify(doc, null, 2) };
 			}
 			case "skill_ax_hwpx_fill": {
-				if (
-					typeof args.markdownPath !== "string" ||
-					typeof args.outputPath !== "string"
-				) {
+				if (typeof args.outputPath !== "string" || !args.outputPath.trim()) {
 					return {
-						output:
-							"Error: markdownPath and outputPath are required strings",
+						output: "Error: outputPath is required",
 						isError: true,
 					};
 				}
 				const templatePath =
-					typeof args.templatePath === "string" ? args.templatePath : undefined;
+					typeof args.templatePath === "string" && args.templatePath.trim()
+						? args.templatePath
+						: undefined;
+				if (args.replacements !== undefined) {
+					const replacements = parseHwpxReplacementsArg(args.replacements);
+					if (!replacements) {
+						return {
+							output:
+								"Error: replacements must be a non-empty array of { find, replace } with non-empty find",
+							isError: true,
+						};
+					}
+					if (!templatePath) {
+						return {
+							output:
+								"Error: templatePath is required when using replacements",
+							isError: true,
+						};
+					}
+					const safeTemplate = validateAxRelativePath(templatePath, {
+						allowedPrefixes: AX_ALLOWED_PREFIXES,
+					});
+					const safeOutput = validateAxRelativePath(args.outputPath, {
+						allowedPrefixes: AX_ALLOWED_PREFIXES,
+					});
+					if (!/\.hwpx$/i.test(safeOutput)) {
+						return {
+							output: `Error: ax_hwpx_invalid_output: "${args.outputPath}" must end with .hwpx`,
+							isError: true,
+						};
+					}
+					const webFs = fs ?? getWebFs();
+					if (typeof webFs.readBytes !== "function") {
+						return {
+							output: "Error: binary OPFS readBytes is unavailable",
+							isError: true,
+						};
+					}
+					const patched = await withAxWriteLock(async () => {
+						const output = webAdkOpfsPath(safeOutput);
+						if (safeOutput === safeTemplate || (await webFs.exists(output))) {
+							throw new Error(
+								`ax_hwpx_output_exists: "${safeOutput}" needs a new filename`,
+							);
+						}
+						const templateBytes = await webFs.readBytes(
+							webAdkOpfsPath(safeTemplate),
+						);
+						if (templateBytes === null) {
+							throw new Error(`ax_doc_not_found: ${safeTemplate}`);
+						}
+						const result = patchHwpxTemplate(templateBytes, replacements);
+						await webFs.writeBytes(output, result.bytes);
+						return result;
+					});
+					notifyAxWorkspaceChanged({
+						scope: officeScopeForPath(safeOutput),
+						path: safeOutput,
+						action: "write",
+					});
+					return {
+						output: JSON.stringify(
+							{
+								ok: true,
+								path: safeOutput,
+								size: patched.bytes.byteLength,
+								mode: "template_patch",
+								replacements: patched.replacements,
+								matchedFinds: patched.matchedFinds,
+								unmatchedFinds: patched.unmatchedFinds,
+							},
+							null,
+							2,
+						),
+					};
+				}
+				if (
+					typeof args.markdownPath !== "string" ||
+					!args.markdownPath.trim()
+				) {
+					return {
+						output:
+							"Error: either markdownPath or (templatePath + replacements) is required",
+						isError: true,
+					};
+				}
 				const result = await saveAxHwpxSubmission(
 					templatePath,
 					args.markdownPath,

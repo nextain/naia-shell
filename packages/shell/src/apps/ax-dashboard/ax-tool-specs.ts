@@ -295,19 +295,39 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 	{
 		name: "skill_ax_hwpx_fill",
 		description:
-			"Generate a submission .hwpx file from approved OPFS Markdown under work/, work/docs/, work/vibe/, projects/, or ax/. When an .hwpx templatePath is provided, keeps body paragraphs, table headers and first-column row labels aligned with the template; when templatePath is omitted or points to an .hwp original, generates a standards-compliant OWPML .hwpx directly from the approved Markdown.",
+			"기존 `.hwpx` 양식/초안의 서식·글꼴·블릿·표를 그대로 유지하며 일부 내용·예산만 고칠 때는 반드시 `templatePath` + `replacements` 모드를 사용하라. When `templatePath` + `replacements` are provided, clones the original .hwpx ZIP package verbatim (preserving header.xml, fonts, bullets, paragraph/char styles, and table borders 100%) and patches only matching paragraphs/table cells in Contents/section*.xml without requiring `markdownPath`. Alternatively, pass `markdownPath` (with optional `templatePath`) to fill or generate a submission .hwpx from approved OPFS Markdown.",
 		parameters: {
 			type: "object",
 			properties: {
 				templatePath: {
 					type: "string",
 					description:
-						"Optional relative path of the .hwpx template or .hwp original under work/, work/docs/, work/vibe/, projects/, or ax/",
+						"Relative path of the .hwpx template (required when using replacements) or .hwp original under work/, work/docs/, work/vibe/, projects/, or ax/",
 				},
 				markdownPath: {
 					type: "string",
 					description:
-						"Relative path of the approved Markdown under work/, work/docs/, work/vibe/, projects/, or ax/",
+						"Relative path of the approved Markdown under work/, work/docs/, work/vibe/, projects/, or ax/ (optional when templatePath + replacements are provided)",
+				},
+				replacements: {
+					type: "array",
+					description:
+						"Optional array of { find: string, replace: string } pairs to patch matching paragraphs/table cells inside templatePath while preserving 100% of original .hwpx formatting",
+					items: {
+						type: "object",
+						properties: {
+							find: {
+								type: "string",
+								description:
+									"Exact non-empty substring to find in a paragraph or table cell",
+							},
+							replace: {
+								type: "string",
+								description: "Replacement text",
+							},
+						},
+						required: ["find", "replace"],
+					},
 				},
 				outputPath: {
 					type: "string",
@@ -315,7 +335,7 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 						"Relative path for the new .hwpx file under work/, work/docs/, work/vibe/, projects/, or ax/ (must end with .hwpx)",
 				},
 			},
-			required: ["markdownPath", "outputPath"],
+			required: ["outputPath"],
 		},
 		tier: 1,
 	},

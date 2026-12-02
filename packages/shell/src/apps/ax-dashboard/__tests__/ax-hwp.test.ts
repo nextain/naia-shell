@@ -1007,13 +1007,14 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 			const origSection = strFromU8(origEntries["Contents/section0.xml"]);
 
 			const patched = patchHwpxTemplate(original, [
-				{ find: "2026-12-10", replace: "2026-12-25" },
+				{ find: "(실습용)", replace: "(확정)" },
+				{ find: "2026-12-07", replace: "2026-12-25" },
 				{ find: "무료", replace: "무료 (간식 & 교재 포함 <확정>)" },
 				{ find: "존재하지-않는-문자열", replace: "무시됨" },
 			]);
 
-			expect(patched.replacements).toBe(2);
-			expect(patched.matchedFinds).toEqual(["2026-12-10", "무료"]);
+			expect(patched.replacements).toBe(3);
+			expect(patched.matchedFinds).toEqual(["(실습용)", "2026-12-07", "무료"]);
 			expect(patched.unmatchedFinds).toEqual(["존재하지-않는-문자열"]);
 
 			// Output must pass strict package validation
@@ -1036,6 +1037,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 
 			// Extracted text reflects patched values including XML-escaped characters
 			const extracted = extractAxHwpDocument(patched.bytes);
+			expect(extracted.paragraphs[0]).toBe("지역 진로체험 프로그램 공지 (확정)");
 			expect(extracted.tables[0][2][1]).toBe("2026-12-25");
 			expect(extracted.tables[0][3][1]).toBe("무료 (간식 & 교재 포함 <확정>)");
 		});
@@ -1078,7 +1080,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 					templatePath: "work/docs/template.hwpx",
 					outputPath: "work/docs/patched.hwpx",
 					replacements: [
-						{ find: "2026-12-10", replace: "2026-12-31" },
+						{ find: "2026-12-07", replace: "2026-12-31" },
 						{ find: "없는항목", replace: "x" },
 					],
 				},
@@ -1090,7 +1092,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 			expect(payload.mode).toBe("template_patch");
 			expect(payload.path).toBe("work/docs/patched.hwpx");
 			expect(payload.replacements).toBe(1);
-			expect(payload.matchedFinds).toEqual(["2026-12-10"]);
+			expect(payload.matchedFinds).toEqual(["2026-12-07"]);
 			expect(payload.unmatchedFinds).toEqual(["없는항목"]);
 
 			const saved = await readAxFileBytes("work/docs/patched.hwpx", memFs);

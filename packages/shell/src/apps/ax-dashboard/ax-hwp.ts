@@ -36,6 +36,18 @@ export interface AxHwpxFillResult {
 	replacements: number;
 }
 
+export interface AxHwpxReplacement {
+	find: string;
+	replace: string;
+}
+
+export interface AxHwpxPatchResult {
+	bytes: Uint8Array;
+	replacements: number;
+	matchedFinds: string[];
+	unmatchedFinds: string[];
+}
+
 const HWP5_SIGNATURE = "HWP Document File";
 const HWPX_MIMETYPE = "application/hwp+zip";
 const MAX_HWP_EXPANDED_BYTES = 32 * 1024 * 1024;
@@ -1389,11 +1401,15 @@ function parseApprovedMarkdown(markdown: string): {
 	return { paragraphs, tables };
 }
 
-function replaceFieldText(block: string, value: string): string {
+function assertXmlSafe(text: string): void {
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids these characters
-	if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/.test(value)) {
+	if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/.test(text)) {
 		failUnsupported("approved field contains characters forbidden in XML");
 	}
+}
+
+function replaceFieldText(block: string, value: string): string {
+	assertXmlSafe(value);
 	const textElements = scanXmlBlocks(block, "hp:t");
 	if (
 		textElements.length === 0 ||
@@ -1575,6 +1591,163 @@ export function validateHwpxPackage(bytes: Uint8Array): void {
 	readHwpxPackage(bytes);
 }
 
+function replaceParagraphTextPreservingStyle(
+	block: string,
+	value: string,
+): string {
+	assertXmlSafe(value);
+	const textElements = scanXmlBlocks(block, "hp:t");
+	if (textElements.length === 0) {
+		failUnsupported("hwpx field has no writable plain text runs");
+	}
+	const isPlainTextRuns = textElements.every(({ text }) =>
+		/^<hp:t(?:\s[^>]*)?\/>$|^<hp:t(?:\s[^>]*)?>[^<]*<\/hp:t>$/.test(text),
+	);
+	if (isPlainTextRuns) {
+		return replaceFieldText(block, value);
+	}
+	// Fallback when an <hp:t> contains inline tags such as <hp:lineBreak/> or <hp:tab/>:
+	// write the escaped replacement into the first <hp:t> and clear subsequent <hp:t>s,
+	// preserving <hp:p> paraPrIDRef/styleIDRef and <hp:run> charPrIDRef.
+	const edits = textElements.map((element, index) => {
+		const opening = element.text
+			.slice(0, element.text.indexOf(">") + 1)
+			.replace(/\/>$/, ">");
+		return {
+			...element,
+			text:
+				index === 0
+					? `${opening}${escapeXmlText(value)}</hp:t>`
+					: `${opening}</hp:t>`,
+		};
+	});
+	return replaceXmlBlocks(block, edits);
+}
+
+/**
+ * Patch matching paragraphs and table cells inside an existing `.hwpx` template
+ * while preserving 100% of the original ZIP package (`Contents/header.xml`,
+ * `settings.xml`, `version.xml`, `META-INF/*`, `mimetype` uncompressed level 0,
+ * paragraph/character style references, bullets, and table borders).
+ */
+export function patchHwpxTemplate(
+	templateBytes: Uint8Array,
+	replacements: ReadonlyArray<AxHwpxReplacement>,
+): AxHwpxPatchResult {
+	if (detectAxHwpKind(templateBytes) !== "hwpx") {
+		failUnsupported("submission template is not an HWPX document");
+	}
+	if (!Array.isArray(replacements) || replacements.length === 0) {
+		failUnsupported("hwpx replacements must be a non-empty array");
+	}
+	for (const item of replacements) {
+		if (
+			!item ||
+			typeof item.find !== "string" ||
+			item.find.length === 0 ||
+			typeof item.replace !== "string"
+		) {
+			failUnsupported(
+				"hwpx replacement requires non-empty find and string replace",
+			);
+		}
+		assertXmlSafe(item.replace);
+	}
+
+	const { entries, sections, mimetype } = readHwpxPackage(templateBytes);
+	const matchedSet = new Set<string>();
+	let totalReplacements = 0;
+
+	const patchLeafParagraph = (pXml: string): string => {
+		const current = collectHpText(pXml);
+		if (!current) return pXml;
+		let updated = current;
+		let hits = 0;
+		for (const { find, replace } of replacements) {
+			if (!updated.includes(find)) continue;
+			const parts = updated.split(find);
+			const count = parts.length - 1;
+			if (count > 0) {
+				updated = parts.join(replace);
+				hits += count;
+				totalReplacements += count;
+				matchedSet.add(find);
+			}
+		}
+		if (hits === 0 || updated === current) return pXml;
+		return replaceParagraphTextPreservingStyle(pXml, updated);
+	};
+
+	const patchParagraphsInXml = (xml: string): string => {
+		const pBlocks = scanXmlBlocks(xml, "hp:p");
+		const edits: XmlBlock[] = [];
+		for (const pBlock of pBlocks) {
+			const openEnd = pBlock.text.indexOf(">") + 1;
+			const closeStart = pBlock.text.lastIndexOf("</hp:p>");
+			if (openEnd <= 0 || closeStart < openEnd) continue;
+			const inner = pBlock.text.slice(openEnd, closeStart);
+			const nestedP = scanXmlBlocks(inner, "hp:p");
+			if (nestedP.length > 0) {
+				const patchedInner = patchParagraphsInXml(inner);
+				if (patchedInner !== inner) {
+					edits.push({
+						...pBlock,
+						text:
+							pBlock.text.slice(0, openEnd) +
+							patchedInner +
+							pBlock.text.slice(closeStart),
+					});
+				}
+				continue;
+			}
+			const patched = patchLeafParagraph(pBlock.text);
+			if (patched !== pBlock.text) {
+				edits.push({ ...pBlock, text: patched });
+			}
+		}
+		return edits.length > 0 ? replaceXmlBlocks(xml, edits) : xml;
+	};
+
+	for (const { name, xml } of sections) {
+		const patched = patchParagraphsInXml(xml);
+		if (patched !== xml) {
+			entries[name] = strToU8(patched);
+		}
+	}
+
+	if (totalReplacements === 0) {
+		throw new Error(
+			`hwpx_replace_no_match: none of the ${replacements.length} replacement find strings matched any text in the template`,
+		);
+	}
+
+	const matchedFinds: string[] = [];
+	const unmatchedFinds: string[] = [];
+	const seenFinds = new Set<string>();
+	for (const { find } of replacements) {
+		if (seenFinds.has(find)) continue;
+		seenFinds.add(find);
+		if (matchedSet.has(find)) {
+			matchedFinds.push(find);
+		} else {
+			unmatchedFinds.push(find);
+		}
+	}
+
+	const ordered: Zippable = { mimetype: [mimetype, { level: 0 }] };
+	for (const [name, data] of Object.entries(entries)) {
+		if (name !== "mimetype") ordered[name] = data;
+	}
+	const outBytes = zipSync(ordered);
+	validateHwpxPackage(outBytes);
+	return {
+		bytes: outBytes,
+		replacements: totalReplacements,
+		matchedFinds,
+		unmatchedFinds,
+	};
+}
+
 /**
  * Generate a clean, standards-compliant OWPML `.hwpx` ZIP directly from
  * approved Markdown (paragraphs + optional GFM tables) without requiring an
@@ -1585,12 +1758,6 @@ export function createHwpxFromMarkdown(markdown: string): AxHwpxFillResult {
 	if (approved.paragraphs.length === 0 && approved.tables.length === 0) {
 		failUnsupported("approved Markdown has no content");
 	}
-	const assertXmlSafe = (text: string) => {
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids these characters
-		if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/.test(text)) {
-			failUnsupported("approved field contains characters forbidden in XML");
-		}
-	};
 	for (const p of approved.paragraphs) assertXmlSafe(p);
 	for (const tbl of approved.tables) {
 		for (const row of tbl) {
