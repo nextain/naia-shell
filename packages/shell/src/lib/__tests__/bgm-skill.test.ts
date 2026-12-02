@@ -15,6 +15,7 @@ import {
 	executeBgmSkill,
 	filterSingleTrackCandidates,
 	getBgmRecentTracks,
+	inspectSingleTrackCandidates,
 	normalizeBgmTitle,
 	recordBgmPlayedTrack,
 	recoverRadioDjPlayback,
@@ -828,11 +829,83 @@ describe("executeBgmSkill", () => {
 		).toHaveLength(candidates.length);
 	});
 
+	it("falls back to non-mix no_duration candidates when valid-duration candidates are 0 (mix_title:2, no_duration:3)", async () => {
+		const results: BgmSearchResult[] = [
+			{ id: "mix-1", title: "Smooth Jazz Piano Radio 24/7 Live", duration: "" },
+			{ id: "mix-2", title: "Smooth Jazz Instrumental Playlist 2 Hours", duration: "2:00:00" },
+			{ id: "nodur-1", title: "Bill Evans - Peace Piece", duration: "" },
+			{ id: "nodur-2", title: "Chet Baker - Almost Blue" },
+			{ id: "nodur-3", title: "Miles Davis - Blue in Green", duration: "" },
+		];
+
+		const inspection = inspectSingleTrackCandidates(
+			results,
+			"smooth jazz piano instrumental single track",
+		);
+		expect(inspection.candidates.map((c) => c.id)).toEqual([
+			"nodur-1",
+			"nodur-2",
+			"nodur-3",
+		]);
+		expect(inspection.rejectedCounts).toEqual({
+			mix_title: 2,
+			no_duration: 3,
+			too_long: 0,
+			too_short: 0,
+		});
+
+		const { deps, emitted } = mkDeps(results);
+		const out = JSON.parse(
+			await executeBgmSkill(
+				{
+					action: "play",
+					query: "smooth jazz piano instrumental single track",
+					mode: "radio_dj",
+					preserveActive: true,
+				},
+				deps,
+			),
+		);
+
+		expect(out.ok).toBe(true);
+		expect(out.reason).not.toBe("no_single_track_candidates");
+		expect(deps.playback.current()?.selected.videoId).toBe("nodur-1");
+		expect(deps.playback.queue().map((item) => item.selected.videoId)).toEqual([
+			"nodur-2",
+			"nodur-3",
+		]);
+		expect(emitted.map((e) => e.videoId)).toEqual([
+			"nodur-1",
+			"nodur-2",
+			"nodur-3",
+		]);
+	});
+
+	it("prefers valid-duration single tracks over no_duration candidates when both are present", () => {
+		const results: BgmSearchResult[] = [
+			{ id: "mix-1", title: "Smooth Jazz Playlist Compilation", duration: "" },
+			{ id: "nodur-1", title: "Bill Evans - Peace Piece", duration: "" },
+			{ id: "valid-1", title: "Oscar Peterson - Autumn Leaves", duration: "3:45" },
+			{ id: "nodur-2", title: "Chet Baker - Almost Blue" },
+		];
+
+		const inspection = inspectSingleTrackCandidates(
+			results,
+			"smooth jazz piano instrumental single track",
+		);
+		expect(inspection.candidates.map((c) => c.id)).toEqual(["valid-1"]);
+		expect(inspection.rejectedCounts).toEqual({
+			mix_title: 1,
+			no_duration: 2,
+			too_long: 0,
+			too_short: 0,
+		});
+	});
+
 	it("returns ok:false (no_single_track_candidates) with searchQuery and rejectedCounts after one single-track hint retry when all candidates are filtered out (FR-RADIO-DJ.14·16)", async () => {
 		const { deps, emitted, searched } = mkDeps([
 			{ id: "live-only", title: "lofi hip hop radio - beats to relax/study to", duration: "" },
 			{ id: "mix-only", title: "10 hours chill jazz playlist", duration: "10:00:00" },
-			{ id: "no-dur", title: "Unknown Duration Song", duration: "" },
 			{ id: "too-long", title: "Extended Instrumental Version", duration: "7:31" },
 			{ id: "too-short", title: "Intro Teaser", duration: "0:25" },
 		]);
@@ -861,7 +934,7 @@ describe("executeBgmSkill", () => {
 			retrySearchQuery: "잔잔한 로파이 single track Official MV",
 			rejectedCounts: {
 				mix_title: 2,
-				no_duration: 1,
+				no_duration: 0,
 				too_long: 1,
 				too_short: 1,
 			},
