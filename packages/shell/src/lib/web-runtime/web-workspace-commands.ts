@@ -14,10 +14,7 @@ import {
 	isWebLoginGateDisabled,
 } from "./web-auth";
 import { type WebFs, getWebFs } from "./web-fs";
-import {
-	clearWebResetPendingOnboarding,
-	hasWebResetPendingOnboarding,
-} from "./web-reset";
+import { hasWebResetPendingOnboarding } from "./web-reset";
 
 const inFlightConfigReads = new WeakMap<WebFs, Map<string, Promise<string>>>();
 
@@ -225,7 +222,6 @@ export async function handleWebWorkspaceCommand(
 								2,
 							);
 							await fs.writeBytes(configPath, patched);
-							clearWebResetPendingOnboarding();
 							return patched;
 						}
 					} catch {
@@ -263,9 +259,6 @@ export async function handleWebWorkspaceCommand(
 					error: String(e),
 				});
 				throw e;
-			}
-			if (forceOnboardingAfterReset) {
-				clearWebResetPendingOnboarding();
 			}
 			return initialText;
 		})();

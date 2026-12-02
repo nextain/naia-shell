@@ -12,6 +12,7 @@ import { routeCommand } from "../router";
 import { handleWebWorkspaceCommand } from "../web-workspace-commands";
 import {
 	WEB_RESET_FORCE_ONBOARDING_KEY,
+	clearWebResetPendingOnboarding,
 	hasWebResetPendingOnboarding,
 	resetWebAppData,
 } from "../web-reset";
@@ -140,9 +141,10 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 		expect(parsedAfterReset.onboardingComplete).toBe(false);
 		expect(parsedAfterReset.userName).toBeUndefined();
 
-		// Flag is consumed once persisted, yet subsequent reads keep onboardingComplete: false
-		// until Onboarding finishes and writes onboardingComplete: true.
-		expect(hasWebResetPendingOnboarding()).toBe(false);
+		// Flag stays set across read_naia_config so App.tsx hydration & post-login sync
+		// keep OnboardingWizard open even when webAuthenticated === true; OnboardingWizard
+		// clears it on completion.
+		expect(hasWebResetPendingOnboarding()).toBe(true);
 		const secondRead = JSON.parse(
 			(await handleWebWorkspaceCommand(
 				"read_naia_config",
@@ -151,6 +153,9 @@ describe("web-reset (Web-mode Reset -> Onboarding Step 1)", () => {
 			)) as string,
 		) as Record<string, unknown>;
 		expect(secondRead.onboardingComplete).toBe(false);
+
+		clearWebResetPendingOnboarding();
+		expect(hasWebResetPendingOnboarding()).toBe(false);
 	});
 
 	it("clears auth keys too when preserveAuth is false", async () => {

@@ -71,6 +71,7 @@ import {
 } from "./lib/web-runtime/web-auth";
 import { shouldShowOnboardingInWebMode } from "./lib/web-runtime/web-onboarding-guard";
 export { shouldShowOnboardingInWebMode };
+import { hasWebResetPendingOnboarding } from "./lib/web-runtime/web-reset";
 import {
 	type SlugOwnershipDecision,
 	extractWebSlugFromLocation,
@@ -479,6 +480,7 @@ export function App() {
 								postLoginCfg,
 								true,
 								true,
+								hasWebResetPendingOnboarding(),
 							);
 							const normalizedPostLoginCfg =
 								!shouldOnboard && postLoginCfg.onboardingComplete !== true
@@ -520,6 +522,7 @@ export function App() {
 								postLoginCfg,
 								true,
 								true,
+								hasWebResetPendingOnboarding(),
 							);
 							const normalizedPostLoginCfg =
 								!shouldOnboard && postLoginCfg.onboardingComplete !== true
@@ -1059,6 +1062,7 @@ export function App() {
 							null,
 							webModeCleanBoot,
 							webModeCleanBoot && isWebAuthenticated(),
+							webModeCleanBoot && hasWebResetPendingOnboarding(),
 						);
 						saveConfig({
 							locale: detectedLocale,
@@ -1126,6 +1130,7 @@ export function App() {
 						reconciled,
 						webModeHydration,
 						webModeHydration && isWebAuthenticated(),
+						webModeHydration && hasWebResetPendingOnboarding(),
 					);
 					if (
 						webModeHydration &&
