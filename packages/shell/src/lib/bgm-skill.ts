@@ -161,6 +161,7 @@ export function inspectSingleTrackCandidates(
 	const maxSec = wantShort ? 210 : 450;
 
 	const candidates: BgmSearchResult[] = [];
+	const unknownDurationCandidates: BgmSearchResult[] = [];
 	for (const item of results) {
 		if (LONG_MIX_TITLE_RE.test(item.title)) {
 			rejectedCounts.mix_title += 1;
@@ -169,6 +170,7 @@ export function inspectSingleTrackCandidates(
 		const sec = parseBgmDurationSeconds(item.duration);
 		if (sec === null) {
 			rejectedCounts.no_duration += 1;
+			unknownDurationCandidates.push(item);
 			continue;
 		}
 		if (sec < minSec) {
@@ -182,7 +184,11 @@ export function inspectSingleTrackCandidates(
 		candidates.push(item);
 	}
 
-	return { candidates, rejectedCounts };
+	return {
+		candidates:
+			candidates.length > 0 ? candidates : unknownDurationCandidates,
+		rejectedCounts,
+	};
 }
 
 export function filterSingleTrackCandidates(
