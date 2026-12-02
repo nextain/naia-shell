@@ -341,4 +341,22 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		}
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
+
+	it("hides web-only desktop download note in desktop IPC environment while keeping 2-level execution mode UI", () => {
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async () => ({
+			running: false,
+			mode: "stopped",
+			host: null,
+			port: null,
+			pairing_code: null,
+			error: null,
+		}));
+
+		render(<LocalBridgeSettingsSection desktopIpc={{ invokeFn: invokeMock }} />);
+
+		expect(screen.getByTestId("local-bridge-desktop-section")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-desktop-download-note")).toBeNull();
+		expect(screen.getByTestId("local-bridge-execution-mode")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-install-guide")).toBeTruthy();
+	});
 });
