@@ -1,5 +1,37 @@
 import { Logger } from "../logger";
 
+export type WebFsMutationKind = "write" | "remove_file" | "remove_dir";
+export type WebFsMutationListener = (
+	path: string,
+	kind: WebFsMutationKind,
+	fs: WebFs,
+) => void;
+
+const webFsMutationListeners = new Set<WebFsMutationListener>();
+
+export function registerWebFsMutationListener(
+	listener: WebFsMutationListener,
+): () => void {
+	webFsMutationListeners.add(listener);
+	return () => {
+		webFsMutationListeners.delete(listener);
+	};
+}
+
+function emitWebFsMutation(
+	path: string,
+	kind: WebFsMutationKind,
+	fs: WebFs,
+): void {
+	for (const listener of webFsMutationListeners) {
+		try {
+			listener(path, kind, fs);
+		} catch {
+			// Mutation hooks must never break filesystem operations.
+		}
+	}
+}
+
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
 	/** 바이너리 안전 읽기. 없으면 null. */
@@ -83,7 +115,7 @@ export interface WebFsDirectoryHandle {
 export function createOpfsWebFs(
 	getRoot: () => Promise<WebFsDirectoryHandle>,
 ): WebFs {
-	return {
+	const fs: WebFs = {
 		async readBytes(path: string): Promise<Uint8Array | null> {
 			const segs = validateAndSplitPath(path);
 			let currentDir: WebFsDirectoryHandle;
@@ -223,6 +255,7 @@ export function createOpfsWebFs(
 				}
 				throw e;
 			}
+			emitWebFsMutation(segs.join("/"), "write", fs);
 		},
 
 		async exists(path: string): Promise<boolean> {
@@ -338,6 +371,7 @@ export function createOpfsWebFs(
 				if (isNotFoundError(e)) return;
 				throw e;
 			}
+			emitWebFsMutation(segs.join("/"), "remove_file", fs);
 		},
 
 		async removeDir(path: string): Promise<void> {
@@ -356,6 +390,7 @@ export function createOpfsWebFs(
 				if (isNotFoundError(e)) return;
 				throw e;
 			}
+			emitWebFsMutation(segs.join("/"), "remove_dir", fs);
 		},
 
 		async clearRoot(): Promise<void> {
@@ -427,6 +462,7 @@ export function createOpfsWebFs(
 			await clearDirectoryRecursive(root);
 		},
 	};
+	return fs;
 }
 
 export function createMemoryWebFs(): WebFs & {
@@ -435,7 +471,9 @@ export function createMemoryWebFs(): WebFs & {
 	const dirs = new Set<string>();
 	const files = new Map<string, string | Uint8Array>();
 
-	return {
+	const fs: WebFs & {
+		snapshot(): Record<string, string | "<dir>">;
+	} = {
 		async readBytes(path: string): Promise<Uint8Array | null> {
 			const norm = validateAndSplitPath(path).join("/");
 			const val = files.get(norm);
@@ -460,6 +498,7 @@ export function createMemoryWebFs(): WebFs & {
 			}
 			const norm = segs.join("/");
 			files.set(norm, data);
+			emitWebFsMutation(norm, "write", fs);
 		},
 
 		async exists(path: string): Promise<boolean> {
@@ -500,6 +539,7 @@ export function createMemoryWebFs(): WebFs & {
 			const segs = validateAndSplitPath(path);
 			const norm = segs.join("/");
 			files.delete(norm);
+			emitWebFsMutation(norm, "remove_file", fs);
 		},
 
 		async removeDir(path: string): Promise<void> {
@@ -510,6 +550,7 @@ export function createMemoryWebFs(): WebFs & {
 				if (inside(filePath)) files.delete(filePath);
 			for (const dirPath of [...dirs])
 				if (inside(dirPath)) dirs.delete(dirPath);
+			emitWebFsMutation(norm, "remove_dir", fs);
 		},
 
 		async clearRoot(): Promise<void> {
@@ -528,6 +569,7 @@ export function createMemoryWebFs(): WebFs & {
 			return res;
 		},
 	};
+	return fs;
 }
 
 let activeFs: WebFs | null = null;

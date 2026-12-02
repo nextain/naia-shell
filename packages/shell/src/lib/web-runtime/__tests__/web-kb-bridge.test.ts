@@ -275,4 +275,79 @@ describe("web-kb-bridge", () => {
 			vi.unstubAllGlobals();
 		}
 	});
+
+	it("automatically triggers debounced compile on WebFs writeBytes/removeDir and serializes overlapping compilations", async () => {
+		const fs = createMemoryWebFs();
+		const events: Array<{ scope: string; sources: number; cards: number }> = [];
+		vi.stubGlobal("window", {
+			dispatchEvent: vi.fn((ev: Event) => {
+				const custom = ev as CustomEvent<{
+					scope: string;
+					sources: number;
+					cards: number;
+				}>;
+				if (custom.type === WEB_KB_UPDATED_EVENT && custom.detail) {
+					events.push(custom.detail);
+				}
+				return true;
+			}),
+		});
+		try {
+			// Direct WebFs write automatically schedules auto-compile without manual notify call
+			await fs.writeBytes(
+				"naia-adk/work/docs/auto.md",
+				"# Auto Indexed\nWritten directly through WebFs.",
+			);
+			await flushWorkspaceKbAutoCompile();
+			expect(events.length).toBe(1);
+			expect(events[0]?.sources).toBe(1);
+
+			// Directory removal under work/ triggers recompile to 0 sources
+			await fs.removeDir?.("naia-adk/work/docs");
+			await flushWorkspaceKbAutoCompile();
+			expect(events.length).toBe(2);
+			expect(events[1]?.sources).toBe(0);
+
+			// Overlapping mutation during in-flight compilation runs exactly one trailing recompile
+			let releaseFirstRead: (() => void) | null = null;
+			let blockedOnce = false;
+			const origReadText = fs.readText.bind(fs);
+			const slowFs = {
+				...fs,
+				async readText(path: string) {
+					if (!blockedOnce && path.endsWith("one.md")) {
+						blockedOnce = true;
+						await new Promise<void>((resolve) => {
+							releaseFirstRead = resolve;
+						});
+					}
+					return origReadText(path);
+				},
+			};
+			await fs.writeBytes("naia-adk/work/docs/one.md", "# One\nFirst doc.");
+			await flushWorkspaceKbAutoCompile();
+			const beforeOverlap = events.length;
+
+			notifyWorkspaceKbMutation("naia-adk/work/docs/one.md", {
+				delayMs: 0,
+				fs: slowFs,
+			});
+			const flushPromise = flushWorkspaceKbAutoCompile();
+			// Wait a tick for the in-flight compile to hit the blocked readText
+			await new Promise((r) => setTimeout(r, 15));
+			await fs.writeBytes("naia-adk/work/docs/two.md", "# Two\nSecond doc.");
+			notifyWorkspaceKbMutation("naia-adk/work/docs/two.md", {
+				delayMs: 0,
+				fs: slowFs,
+			});
+			releaseFirstRead?.();
+			await flushPromise;
+
+			// First compile + 1 trailing compile = 2 events, final compile sees both docs
+			expect(events.length - beforeOverlap).toBe(2);
+			expect(events[events.length - 1]?.sources).toBe(2);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

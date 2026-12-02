@@ -34,6 +34,7 @@ import {
 	revertKioskAdkFile,
 } from "../../lib/web-runtime/web-adk-edit";
 import { getWebFs } from "../../lib/web-runtime/web-fs";
+import { notifyWorkspaceKbMutation } from "../../lib/web-runtime/web-kb-bridge";
 import {
 	WEB_BGM_MUSIC_CHANGED_EVENT,
 	WEB_BGM_MUSIC_DIR,
@@ -147,6 +148,7 @@ async function ensureDefaultWorkIndexFile(
 		const writable = await indexHandle.createWritable();
 		await writable.write(DEFAULT_WORK_INDEX_CONTENT);
 		await writable.close();
+		notifyWorkspaceKbMutation("naia-adk/work/index.md");
 		return true;
 	} catch {
 		return false;
@@ -1200,6 +1202,7 @@ export default function WebWorkspace() {
 			let lastSavedPath = "";
 			for (const selected of selectedFiles) {
 				lastSavedPath = await importWebWorkspaceFile(target, selected);
+				notifyWorkspaceKbMutation(lastSavedPath);
 			}
 			setImportedPath(lastSavedPath.slice(WEB_ADK_PATH.length + 1));
 			setTreeRevision((previous) => previous + 1);
@@ -1352,6 +1355,8 @@ export default function WebWorkspace() {
 				await writable.close();
 			}
 			await srcParentDir.removeEntry(leafName, { recursive: isDir });
+			notifyWorkspaceKbMutation(`naia-adk/${sourceRelPath}`, { isDir });
+			notifyWorkspaceKbMutation(`naia-adk/${destRelPath}`, { isDir });
 			const oldFullPath = `${WEB_ADK_PATH}/${sourceRelPath}`;
 			const newFullPath = `${WEB_ADK_PATH}/${destRelPath}`;
 			if (file === oldFullPath) {
@@ -1443,6 +1448,8 @@ export default function WebWorkspace() {
 				await writable.close();
 			}
 			await parentDir.removeEntry(oldLeaf, { recursive: isDir });
+			notifyWorkspaceKbMutation(`naia-adk/${sourceRelPath}`, { isDir });
+			notifyWorkspaceKbMutation(`naia-adk/${destRelPath}`, { isDir });
 			const oldFullPath = `${WEB_ADK_PATH}/${sourceRelPath}`;
 			const newFullPath = `${WEB_ADK_PATH}/${destRelPath}`;
 			if (file === oldFullPath) {
@@ -1481,6 +1488,7 @@ export default function WebWorkspace() {
 				parentDir = await parentDir.getDirectoryHandle(segment);
 			}
 			await parentDir.removeEntry(leafName, { recursive: isDir });
+			notifyWorkspaceKbMutation(`naia-adk/${relPath}`, { isDir });
 			const fullPath = `${WEB_ADK_PATH}/${relPath}`;
 			if (file === fullPath || (isDir && file.startsWith(`${fullPath}/`))) {
 				setFile("");

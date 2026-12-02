@@ -181,6 +181,8 @@ export async function routeCommand(
 				throw new Error("web_workspace_invalid_path");
 			const { writeWebAdkFile } = await import("./web-adk-edit");
 			await writeWebAdkFile(path, content);
+			const { notifyWorkspaceKbMutation } = await import("./web-kb-bridge");
+			notifyWorkspaceKbMutation(path);
 			return null;
 		}
 		if (cmd === "plugin:event|listen") {
