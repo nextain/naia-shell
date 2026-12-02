@@ -3,12 +3,15 @@ import { Logger } from "../../lib/logger";
 const TAG = "CharCardParser";
 
 export const MAX_CARD_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_CHARX_FILE_BYTES = 512 * 1024 * 1024; // 512 MB
 export const MAX_CARD_JSON_CHARS = 2 * 1024 * 1024; // 2 MB characters
+export const MAX_CHARX_CARD_JSON_BYTES = MAX_CARD_JSON_CHARS * 4; // 8 MB UTF-8
 export const MAX_LOREBOOK_ENTRIES = 1000;
 // D81 §15–16; keep in sync with FR-CHARCARD.1.
-export const MAX_CHARX_ENTRIES = 2000;
+export const MAX_CHARX_ENTRIES = 10_000;
 export const MAX_CHARX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
-export const MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES =
+	MAX_CHARX_CARD_JSON_BYTES + MAX_CHARX_IMAGE_BYTES; // 18 MB selective extraction budget
 
 export const MAX_IMAGE_DIMENSION = 8192;
 export const MAX_IMAGE_PIXELS = 33554432;
@@ -88,6 +91,7 @@ export type CardParseResult =
 	| { ok: false; code: CardParseErrorCode; detail?: string };
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const JPEG_SIGNATURE = new Uint8Array([0xff, 0xd8]);
 const ZIP_PK_SIGNATURE = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
 const ZIP_EMPTY_EOCD_SIGNATURE = new Uint8Array([0x50, 0x4b, 0x05, 0x06]);
 
@@ -797,6 +801,21 @@ async function inflateRawWithSizeCheck(
 	return { ok: true, bytes: out };
 }
 
+function detectImageMimeFromBytes(
+	bytes: Uint8Array,
+): "image/png" | "image/jpeg" | "image/webp" | null {
+	if (startsWithBytes(bytes, PNG_SIGNATURE)) return "image/png";
+	if (startsWithBytes(bytes, JPEG_SIGNATURE)) return "image/jpeg";
+	if (
+		bytes.byteLength >= 12 &&
+		readLatin1(bytes.subarray(0, 4)) === "RIFF" &&
+		readLatin1(bytes.subarray(8, 12)) === "WEBP"
+	) {
+		return "image/webp";
+	}
+	return null;
+}
+
 function resolveImageMimeFromPathOrExt(
 	path: string,
 	extHint?: string,
@@ -820,10 +839,159 @@ function resolveImageMimeFromPathOrExt(
 	return null;
 }
 
+function findZipEocdOffset(bytes: Uint8Array): number {
+	if (bytes.byteLength < 22) return -1;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const minEocdOffset = Math.max(0, bytes.byteLength - 22 - 0xffff);
+	for (let pos = bytes.byteLength - 22; pos >= minEocdOffset; pos--) {
+		if (view.getUint32(pos, true) === 0x06054b50) {
+			const commentLen = view.getUint16(pos + 20, true);
+			if (pos + 22 + commentLen === bytes.byteLength) {
+				return pos;
+			}
+		}
+	}
+	return -1;
+}
+
+function hasPolyglotZipEocd(bytes: Uint8Array): boolean {
+	const eocdPos = findZipEocdOffset(bytes);
+	if (eocdPos < 0) return false;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const cdSize = view.getUint32(eocdPos + 12, true);
+	const cdOffset = view.getUint32(eocdPos + 16, true);
+	if (cdSize === 0xffffffff || cdOffset === 0xffffffff) return true;
+	const actualCdOffset = eocdPos - cdSize;
+	const zipBaseOffset = actualCdOffset - cdOffset;
+	if (actualCdOffset < 0 || zipBaseOffset < 0) return false;
+	if (cdSize >= 4 && view.getUint32(actualCdOffset, true) !== 0x02014b50) {
+		return false;
+	}
+	return true;
+}
+
+async function extractZipEntry(
+	bytes: Uint8Array,
+	view: DataView,
+	entry: ZipCentralDirEntry,
+	zipBaseOffset: number,
+	actualCdOffset: number,
+	maxEntryBytes: number,
+	remainingTotalBudget: number,
+): Promise<
+	| { ok: true; bytes: Uint8Array }
+	| {
+			ok: false;
+			code:
+				| "CHARX_UNSUPPORTED_ENV"
+				| "CHARX_DECOMPRESSION_BOMB"
+				| "CHARX_CORRUPT_ZIP"
+				| "CHARX_ENCRYPTED";
+			detail?: string;
+	  }
+> {
+	const lhOffset = entry.localHeaderOffset;
+	if (lhOffset < zipBaseOffset || lhOffset + 30 > actualCdOffset) {
+		return {
+			ok: false,
+			code: "CHARX_CORRUPT_ZIP",
+			detail: "local file header out of bounds",
+		};
+	}
+	if (view.getUint32(lhOffset, true) !== 0x04034b50) {
+		return {
+			ok: false,
+			code: "CHARX_CORRUPT_ZIP",
+			detail: "invalid local file header signature",
+		};
+	}
+	const lfFlags = view.getUint16(lhOffset + 6, true);
+	const lfMethod = view.getUint16(lhOffset + 8, true);
+	const lfNameLen = view.getUint16(lhOffset + 26, true);
+	const lfExtraLen = view.getUint16(lhOffset + 28, true);
+
+	if ((lfFlags & 0x0001) !== 0 || (lfFlags & 0x0040) !== 0) {
+		return {
+			ok: false,
+			code: "CHARX_ENCRYPTED",
+			detail: "encrypted local header",
+		};
+	}
+	if (lfMethod !== entry.method) {
+		return {
+			ok: false,
+			code: "CHARX_CORRUPT_ZIP",
+			detail: "compression method mismatch between CD and local header",
+		};
+	}
+	if (entry.method !== 0 && entry.method !== 8) {
+		return {
+			ok: false,
+			code: "CHARX_CORRUPT_ZIP",
+			detail: `unsupported compression method ${entry.method}`,
+		};
+	}
+
+	const dataStart = lhOffset + 30 + lfNameLen + lfExtraLen;
+	const dataEnd = dataStart + entry.compressedSize;
+	if (
+		dataStart < zipBaseOffset ||
+		dataEnd > actualCdOffset ||
+		dataEnd < dataStart
+	) {
+		return {
+			ok: false,
+			code: "CHARX_CORRUPT_ZIP",
+			detail: "entry data out of bounds",
+		};
+	}
+
+	const effectiveMax = Math.min(maxEntryBytes, remainingTotalBudget);
+	if (entry.uncompressedSize > effectiveMax) {
+		return {
+			ok: false,
+			code: "CHARX_DECOMPRESSION_BOMB",
+			detail: `entry ${entry.path} uncompressed size exceeds ${effectiveMax} bytes`,
+		};
+	}
+
+	let content: Uint8Array;
+	if (entry.method === 0) {
+		if (entry.compressedSize !== entry.uncompressedSize) {
+			return {
+				ok: false,
+				code: "CHARX_DECOMPRESSION_BOMB",
+				detail: "stored entry compressed size != uncompressed size",
+			};
+		}
+		content = bytes.subarray(dataStart, dataEnd);
+	} else {
+		const inflated = await inflateRawWithSizeCheck(
+			bytes.subarray(dataStart, dataEnd),
+			entry.uncompressedSize,
+			effectiveMax,
+		);
+		if (!inflated.ok) {
+			return inflated;
+		}
+		content = inflated.bytes;
+	}
+
+	if (computeCrc32(content) !== entry.crc32) {
+		return {
+			ok: false,
+			code: "CHARX_CORRUPT_ZIP",
+			detail: `CRC32 mismatch on ${entry.path}`,
+		};
+	}
+
+	return { ok: true, bytes: content };
+}
+
 export async function parseCharxBytes(
 	bytes: Uint8Array,
 ): Promise<CardParseResult> {
-	if (bytes.byteLength > MAX_CARD_FILE_BYTES) {
+	if (bytes.byteLength > MAX_CHARX_FILE_BYTES) {
 		return { ok: false, code: "FILE_TOO_LARGE" };
 	}
 	if (bytes.byteLength < 22) {
@@ -835,17 +1003,7 @@ export async function parseCharxBytes(
 	}
 
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const minEocdOffset = Math.max(0, bytes.byteLength - 22 - 0xffff);
-	let eocdPos = -1;
-	for (let pos = bytes.byteLength - 22; pos >= minEocdOffset; pos--) {
-		if (view.getUint32(pos, true) === 0x06054b50) {
-			const commentLen = view.getUint16(pos + 20, true);
-			if (pos + 22 + commentLen === bytes.byteLength) {
-				eocdPos = pos;
-				break;
-			}
-		}
-	}
+	const eocdPos = findZipEocdOffset(bytes);
 
 	if (eocdPos < 0) {
 		return {
@@ -901,7 +1059,9 @@ export async function parseCharxBytes(
 		};
 	}
 
-	if (cdOffset > eocdPos || cdSize > eocdPos - cdOffset) {
+	const actualCdOffset = eocdPos - cdSize;
+	const zipBaseOffset = actualCdOffset - cdOffset;
+	if (actualCdOffset < 0 || zipBaseOffset < 0 || cdSize > eocdPos) {
 		return {
 			ok: false,
 			code: "CHARX_CORRUPT_ZIP",
@@ -909,10 +1069,9 @@ export async function parseCharxBytes(
 		};
 	}
 
-	const validEntries: ZipCentralDirEntry[] = [];
-	let declaredTotalUncompressed = 0;
-	let cdPtr = cdOffset;
-	const cdEnd = cdOffset + cdSize;
+	const entryMap = new Map<string, ZipCentralDirEntry>();
+	let cdPtr = actualCdOffset;
+	const cdEnd = actualCdOffset + cdSize;
 
 	for (let i = 0; i < totalEntries; i++) {
 		if (cdPtr + 46 > cdEnd) {
@@ -938,7 +1097,7 @@ export async function parseCharxBytes(
 		const fileNameLen = view.getUint16(cdPtr + 28, true);
 		const extraLen = view.getUint16(cdPtr + 30, true);
 		const commentLen = view.getUint16(cdPtr + 32, true);
-		const localHeaderOffset = view.getUint32(cdPtr + 42, true);
+		const rawLocalHeaderOffset = view.getUint32(cdPtr + 42, true);
 
 		const entryEnd = cdPtr + 46 + fileNameLen + extraLen + commentLen;
 		if (entryEnd > cdEnd) {
@@ -964,7 +1123,7 @@ export async function parseCharxBytes(
 		if (
 			compressedSize === 0xffffffff ||
 			uncompressedSize === 0xffffffff ||
-			localHeaderOffset === 0xffffffff ||
+			rawLocalHeaderOffset === 0xffffffff ||
 			hasZip64ExtraField(extraBytes)
 		) {
 			return {
@@ -977,8 +1136,12 @@ export async function parseCharxBytes(
 		const nameBytes = bytes.subarray(cdPtr + 46, cdPtr + 46 + fileNameLen);
 		cdPtr = entryEnd;
 		// Compare all local headers, including entries whose paths will be ignored.
-		const lh = localHeaderOffset;
-		if (lh + 30 > cdOffset || view.getUint32(lh, true) !== 0x04034b50)
+		const lh = rawLocalHeaderOffset + zipBaseOffset;
+		if (
+			lh < zipBaseOffset ||
+			lh + 30 > actualCdOffset ||
+			view.getUint32(lh, true) !== 0x04034b50
+		)
 			return {
 				ok: false,
 				code: "CHARX_CORRUPT_ZIP",
@@ -990,9 +1153,9 @@ export async function parseCharxBytes(
 		const localNameLen = view.getUint16(lh + 26, true);
 		const localExtraLen = view.getUint16(lh + 28, true);
 		if (
-			lh + 30 + localNameLen + localExtraLen > cdOffset ||
+			lh + 30 + localNameLen + localExtraLen > actualCdOffset ||
 			localNameLen !== nameBytes.length ||
-			!nameBytes.every((b, i) => b === bytes[lh + 30 + i]) ||
+			!nameBytes.every((b, idx) => b === bytes[lh + 30 + idx]) ||
 			view.getUint16(lh + 8, true) !== method ||
 			(localFlags & 8) !== (flags & 8) ||
 			(!(flags & 8) &&
@@ -1018,132 +1181,38 @@ export async function parseCharxBytes(
 			continue;
 		}
 
-		if (method !== 0 && method !== 8) {
-			return {
-				ok: false,
-				code: "CHARX_CORRUPT_ZIP",
-				detail: `unsupported compression method ${method}`,
-			};
-		}
-
-		declaredTotalUncompressed += uncompressedSize;
-		if (declaredTotalUncompressed > MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES) {
-			return {
-				ok: false,
-				code: "CHARX_DECOMPRESSION_BOMB",
-				detail: "total declared uncompressed size exceeds 50MB",
-			};
-		}
-
-		validEntries.push({
+		entryMap.set(entryPath, {
 			path: entryPath,
 			method,
 			flags,
 			crc32,
 			compressedSize,
 			uncompressedSize,
-			localHeaderOffset,
+			localHeaderOffset: lh,
 		});
 	}
 
-	const extractedMap = new Map<string, Uint8Array>();
-	let actualTotalUncompressed = 0;
-
-	for (const entry of validEntries) {
-		const lhOffset = entry.localHeaderOffset;
-		if (lhOffset + 30 > cdOffset) {
-			return {
-				ok: false,
-				code: "CHARX_CORRUPT_ZIP",
-				detail: "local file header out of bounds",
-			};
-		}
-		if (view.getUint32(lhOffset, true) !== 0x04034b50) {
-			return {
-				ok: false,
-				code: "CHARX_CORRUPT_ZIP",
-				detail: "invalid local file header signature",
-			};
-		}
-		const lfFlags = view.getUint16(lhOffset + 6, true);
-		const lfMethod = view.getUint16(lhOffset + 8, true);
-		const lfNameLen = view.getUint16(lhOffset + 26, true);
-		const lfExtraLen = view.getUint16(lhOffset + 28, true);
-
-		if ((lfFlags & 0x0001) !== 0 || (lfFlags & 0x0040) !== 0) {
-			return {
-				ok: false,
-				code: "CHARX_ENCRYPTED",
-				detail: "encrypted local header",
-			};
-		}
-		if (lfMethod !== entry.method) {
-			return {
-				ok: false,
-				code: "CHARX_CORRUPT_ZIP",
-				detail: "compression method mismatch between CD and local header",
-			};
-		}
-
-		const dataStart = lhOffset + 30 + lfNameLen + lfExtraLen;
-		const dataEnd = dataStart + entry.compressedSize;
-		if (dataStart < 0 || dataEnd > cdOffset || dataEnd < dataStart) {
-			return {
-				ok: false,
-				code: "CHARX_CORRUPT_ZIP",
-				detail: "entry data out of bounds",
-			};
-		}
-
-		const remainingTotalBudget =
-			MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES - actualTotalUncompressed;
-		if (entry.uncompressedSize > remainingTotalBudget) {
-			return {
-				ok: false,
-				code: "CHARX_DECOMPRESSION_BOMB",
-				detail: "uncompressed size exceeds 50MB total budget",
-			};
-		}
-
-		let content: Uint8Array;
-		if (entry.method === 0) {
-			if (entry.compressedSize !== entry.uncompressedSize) {
-				return {
-					ok: false,
-					code: "CHARX_DECOMPRESSION_BOMB",
-					detail: "stored entry compressed size != uncompressed size",
-				};
-			}
-			content = bytes.subarray(dataStart, dataEnd);
-			actualTotalUncompressed += content.byteLength;
-		} else {
-			const inflated = await inflateRawWithSizeCheck(
-				bytes.subarray(dataStart, dataEnd),
-				entry.uncompressedSize,
-				remainingTotalBudget,
-			);
-			if (!inflated.ok) {
-				return inflated;
-			}
-			content = inflated.bytes;
-			actualTotalUncompressed += content.byteLength;
-		}
-
-		if (computeCrc32(content) !== entry.crc32) {
-			return {
-				ok: false,
-				code: "CHARX_CORRUPT_ZIP",
-				detail: `CRC32 mismatch on ${entry.path}`,
-			};
-		}
-
-		extractedMap.set(entry.path, content);
-	}
-
-	const cardJsonBytes = extractedMap.get("card.json");
-	if (!cardJsonBytes) {
+	// Stage 1: Selective extraction of card.json only (<= 8 MB)
+	const cardEntry = entryMap.get("card.json");
+	if (!cardEntry) {
 		return { ok: false, code: "CHARX_MISSING_CARD_JSON" };
 	}
+
+	let actualTotalUncompressed = 0;
+	const cardExtracted = await extractZipEntry(
+		bytes,
+		view,
+		cardEntry,
+		zipBaseOffset,
+		actualCdOffset,
+		MAX_CHARX_CARD_JSON_BYTES,
+		MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES - actualTotalUncompressed,
+	);
+	if (!cardExtracted.ok) {
+		return cardExtracted;
+	}
+	const cardJsonBytes = cardExtracted.bytes;
+	actualTotalUncompressed += cardJsonBytes.byteLength;
 
 	let cardJsonText: string;
 	try {
@@ -1164,6 +1233,7 @@ export async function parseCharxBytes(
 		return parsedCard;
 	}
 
+	// Stage 2: Selective extraction of 1 representative icon only (<= 10 MB)
 	const rawObj = parsedCard.card.rawJson;
 	const dataLayer = isPlainRecord(rawObj.data) ? rawObj.data : null;
 	const rawAssets = Array.isArray(dataLayer?.assets)
@@ -1172,8 +1242,8 @@ export async function parseCharxBytes(
 			? rawObj.assets
 			: [];
 
-	let selectedIconBytes: Uint8Array | undefined;
-	let selectedIconMime: string | undefined;
+	let chosenIconEntry: ZipCentralDirEntry | undefined;
+	let chosenIconMime: "image/png" | "image/jpeg" | "image/webp" | undefined;
 
 	for (const item of rawAssets) {
 		if (!isPlainRecord(item)) continue;
@@ -1189,19 +1259,45 @@ export async function parseCharxBytes(
 			typeof item.ext === "string" ? item.ext : undefined,
 		);
 		if (!mime) continue;
-		const assetBytes = extractedMap.get(relPath);
-		if (!assetBytes) continue;
-		if (assetBytes.byteLength > MAX_CHARX_IMAGE_BYTES) {
-			return {
-				ok: false,
-				code: "CHARX_DECOMPRESSION_BOMB",
-				detail: "embedded icon image exceeds 10MB limit",
-			};
-		}
-		selectedIconBytes = assetBytes;
-		selectedIconMime = mime;
+		const entry = entryMap.get(relPath);
+		if (!entry) continue;
+		chosenIconEntry = entry;
+		chosenIconMime = mime;
 		if (typeof item.name === "string" && item.name.toLowerCase() === "main") {
 			break;
+		}
+	}
+
+	let selectedIconBytes: Uint8Array | undefined;
+	let selectedIconMime: string | undefined;
+
+	if (chosenIconEntry && chosenIconMime) {
+		const iconExtracted = await extractZipEntry(
+			bytes,
+			view,
+			chosenIconEntry,
+			zipBaseOffset,
+			actualCdOffset,
+			MAX_CHARX_IMAGE_BYTES,
+			MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES - actualTotalUncompressed,
+		);
+		if (!iconExtracted.ok) {
+			return iconExtracted;
+		}
+		actualTotalUncompressed += iconExtracted.bytes.byteLength;
+		selectedIconBytes = iconExtracted.bytes;
+		selectedIconMime =
+			detectImageMimeFromBytes(iconExtracted.bytes) ?? chosenIconMime;
+	} else if (zipBaseOffset > 0 && zipBaseOffset <= MAX_CHARX_IMAGE_BYTES) {
+		const coverBytes = bytes.subarray(0, zipBaseOffset);
+		const coverMime = startsWithBytes(coverBytes, PNG_SIGNATURE)
+			? "image/png"
+			: startsWithBytes(coverBytes, JPEG_SIGNATURE)
+				? "image/jpeg"
+				: null;
+		if (coverMime && readImageDimensions(coverBytes, coverMime) !== null) {
+			selectedIconBytes = coverBytes;
+			selectedIconMime = coverMime;
 		}
 	}
 
@@ -1289,17 +1385,21 @@ export async function parseCharacterCardBytes(
 		byteLength: bytes.byteLength,
 	});
 
-	if (bytes.byteLength > MAX_CARD_FILE_BYTES) {
-		return { ok: false, code: "FILE_TOO_LARGE" };
-	}
-
 	const lowerName = fileName.trim().toLowerCase();
-	if (
+	const isCharx =
 		lowerName.endsWith(".charx") ||
 		startsWithBytes(bytes, ZIP_PK_SIGNATURE) ||
-		startsWithBytes(bytes, ZIP_EMPTY_EOCD_SIGNATURE)
-	) {
+		startsWithBytes(bytes, ZIP_EMPTY_EOCD_SIGNATURE) ||
+		((startsWithBytes(bytes, JPEG_SIGNATURE) ||
+			startsWithBytes(bytes, PNG_SIGNATURE)) &&
+			hasPolyglotZipEocd(bytes));
+
+	if (isCharx) {
 		return parseCharxBytes(bytes);
+	}
+
+	if (bytes.byteLength > MAX_CARD_FILE_BYTES) {
+		return { ok: false, code: "FILE_TOO_LARGE" };
 	}
 
 	return parsePngOrJsonCardBytes(bytes, fileName);

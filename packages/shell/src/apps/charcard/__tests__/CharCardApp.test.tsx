@@ -548,4 +548,35 @@ describe("CharCardApp UI", () => {
 			expect(screen.queryByText("저장시험캐릭터")).toBeNull();
 		});
 	});
+
+	it("allows .charx files larger than 20MB past UI size pre-check while rejecting >20MB .json files", async () => {
+		const storage = createMemoryCardStorage();
+		render(<CharCardApp storage={storage} localeOverride="ko" />);
+		await waitFor(() => {
+			expect(screen.getByTestId("charcard-import-button")).not.toBeDisabled();
+		});
+
+		const fileInput = screen.getByTestId("charcard-file-input");
+
+		// 1) >20MB .json is rejected immediately with FILE_TOO_LARGE
+		const bigJsonFile = new File(["{}"], "huge.json", {
+			type: "application/json",
+		});
+		Object.defineProperty(bigJsonFile, "size", { value: 25 * 1024 * 1024 });
+		fireEvent.change(fileInput, { target: { files: [bigJsonFile] } });
+		const jsonError = await screen.findByTestId("charcard-error-panel");
+		expect(jsonError).toHaveTextContent("20MB");
+
+		fireEvent.click(screen.getByTestId("charcard-error-dismiss"));
+
+		// 2) >20MB .charx passes UI pre-check (does NOT fail with FILE_TOO_LARGE; reaches parser -> CHARX_CORRUPT_ZIP)
+		const bigCharxFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "furina.charx", {
+			type: "application/zip",
+		});
+		Object.defineProperty(bigCharxFile, "size", { value: 31 * 1024 * 1024 });
+		fireEvent.change(fileInput, { target: { files: [bigCharxFile] } });
+		const charxError = await screen.findByTestId("charcard-error-panel");
+		expect(charxError).not.toHaveTextContent("20MB");
+		expect(charxError).toHaveTextContent("손상");
+	});
 });
