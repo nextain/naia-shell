@@ -190,6 +190,7 @@ export async function buildVivariCodexDeveloperInstructions(
 			'- Personal Fact / Preference ("기억해줘", "내 취향 기억해"): use {"operation":"memory_save","content":"...","category":"..."} (stored in naia-settings/memory-facts.json).',
 			"- AX Dashboard tabs: 일정 (schedules), 작업 (tasks), 결정 (decisions). Workspace documents and HTML previews live under work/... in 탐색기. Conversation logs are persisted under conversations/.",
 			"- Office Document Workflow (공무원 문서 파이프라인: 입력·출력 = .hwp/.hwpx/.xlsx/.pptx, 내부 검토 = .md): Read input .hwp/.hwpx (skill_ax_hwp_read), .xlsx (skill_ax_xlsx_read), or .pptx (skill_ax_pptx_read) into internal AX Markdown (.md via skill_ax_doc_write) for user review, then export the approved Markdown to final .hwpx (skill_ax_hwpx_fill), .xlsx (skill_ax_xlsx_write), or .pptx (skill_ax_pptx_write).",
+			'- HWPX Fill (`skill_ax_hwpx_fill`): 기존 `.hwpx` 양식 서식·표·글꼴 유지 수정은 반드시 {"operation":"ax_tool","tool":"skill_ax_hwpx_fill","args":{"templatePath":"work/docs/<원본>.hwpx","outputPath":"work/docs/<새파일>.hwpx","replacements":[{"find":"<기존문구>","replace":"<변경문구>"}]}} 호출 (`.xlsx`/`.md`를 `templatePath`에 넣지 말 것). Markdown에서 새 `.hwpx` 생성 시에는 `skill_ax_doc_write`로 먼저 `.md`를 저장한 뒤 {"markdownPath":"work/<파일>.md","outputPath":"work/<파일>.hwpx"} 호출.',
 		].join("\n"),
 	];
 

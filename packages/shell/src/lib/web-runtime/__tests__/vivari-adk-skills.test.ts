@@ -130,7 +130,7 @@ describe("vivari-adk-skills", () => {
 		expect(instructions).toContain("- doc-writer: Writes polished docs");
 		expect(instructions).toContain("Core instruction:");
 		// AGENTS.md excerpt is capped at 4000 chars
-		expect(instructions.length).toBeLessThan(8500);
+		expect(instructions.length).toBeLessThan(9000);
 	});
 
 	it("is safe on empty OPFS", async () => {

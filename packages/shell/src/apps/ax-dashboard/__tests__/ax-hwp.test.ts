@@ -1118,8 +1118,9 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 
 		it("accepts parameter aliases (sourcePath/output/edits, inputPath/targetPath/changes, template/destPath/replaceMap, JSON-stringified replacements)", async () => {
 			const memFs = createMemoryWebFs();
+			setWebFsForTests(memFs);
 			const original = fixture("career-notice-original.hwpx");
-			await uploadAxFile("work/docs/template.hwpx", original, memFs);
+			await uploadAxFile("template.hwpx", original, "docs", undefined, memFs);
 
 			// 1. sourcePath + output + edits with { from, to } (and numeric value)
 			const r1 = await executeAxTool(
@@ -1216,8 +1217,9 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 
 		it("rejects non-.hwpx templatePath (e.g. .xlsx/.md) with actionable JSON example and preserves overwrite/path guards", async () => {
 			const memFs = createMemoryWebFs();
+			setWebFsForTests(memFs);
 			const original = fixture("career-notice-original.hwpx");
-			await uploadAxFile("work/docs/template.hwpx", original, memFs);
+			await uploadAxFile("template.hwpx", original, "docs", undefined, memFs);
 
 			// .xlsx passed as templatePath
 			const xlsxRes = await executeAxTool(
