@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	type LocalBridgeAdapter,
@@ -31,15 +31,28 @@ export interface LocalBridgeSettingsSectionProps {
 	desktopIpc?: DesktopBridgeIpcDeps;
 }
 
+type LocalBridgeExecutionMode = "local" | "remote-ssh";
+type LocalAiEngineAdapter = Exclude<LocalBridgeAdapter, "ssh">;
+
+const NPX_QUICK_RUN_CMD = "npx @naia/bridge start";
+const NPM_GLOBAL_INSTALL_CMD = "npm install -g @naia/bridge && naia-bridge start";
+
 const MAS_SANDBOX_NOTICE =
 	"macOS App Store 샌드박스 환경에서는 터미널에서 naia-bridge를 직접 실행한 뒤 아래 6자리 코드로 연결하세요.";
 
-const ADAPTER_OPTIONS: Array<{ id: LocalBridgeAdapter; label: string }> = [
+const EXECUTION_MODE_OPTIONS: Array<{
+	id: LocalBridgeExecutionMode;
+	label: string;
+}> = [
+	{ id: "local", label: "로컬 PC (이 컴퓨터)" },
+	{ id: "remote-ssh", label: "원격 서버 (SSH)" },
+];
+
+const AI_ENGINE_OPTIONS: Array<{ id: LocalAiEngineAdapter; label: string }> = [
 	{ id: "agy", label: "Antigravity (agy)" },
 	{ id: "claude", label: "Claude Code (claude)" },
 	{ id: "codex", label: "Codex (codex)" },
-	{ id: "local-openai", label: "Local OpenAI (Ollama / vLLM / LM Studio)" },
-	{ id: "ssh", label: "SSH Remote Target (ssh)" },
+	{ id: "local-openai", label: "로컬 LLM (Ollama / vLLM / LM Studio)" },
 ];
 
 export function LocalBridgeSettingsSection({
@@ -64,6 +77,23 @@ export function LocalBridgeSettingsSection({
 		useState<DesktopSidecarSnapshot | null>(null);
 	const [externalLoopbackRequired, setExternalLoopbackRequired] =
 		useState(false);
+	const [lastLocalAdapter, setLastLocalAdapter] =
+		useState<LocalAiEngineAdapter>(() =>
+			config.adapter === "ssh" ? "agy" : config.adapter,
+		);
+	const [copiedKey, setCopiedKey] = useState<"npx" | "npm" | null>(null);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	const executionMode: LocalBridgeExecutionMode =
+		config.adapter === "ssh" ? "remote-ssh" : "local";
+
+	useEffect(() => {
+		return () => {
+			if (copyTimerRef.current) {
+				clearTimeout(copyTimerRef.current);
+			}
+		};
+	}, []);
 
 	useEffect(() => {
 		if (!desktopAvailable) return;
@@ -231,6 +261,47 @@ export function LocalBridgeSettingsSection({
 		}
 	};
 
+	const handleCopyCommand = async (key: "npx" | "npm", command: string) => {
+		try {
+			const clipboard =
+				typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+			if (!clipboard || typeof clipboard.writeText !== "function") {
+				setStatusMessage(
+					"클립보드 복사를 지원하지 않는 환경입니다. 명령어를 직접 복사해 주세요.",
+				);
+				return;
+			}
+			await clipboard.writeText(command);
+			setCopiedKey(key);
+			if (copyTimerRef.current) {
+				clearTimeout(copyTimerRef.current);
+			}
+			copyTimerRef.current = setTimeout(() => {
+				setCopiedKey((curr) => (curr === key ? null : curr));
+			}, 2000);
+		} catch {
+			setStatusMessage(
+				"클립보드 복사에 실패했습니다. 명령어를 직접 복사해 주세요.",
+			);
+		}
+	};
+
+	const handleExecutionModeChange = (nextMode: LocalBridgeExecutionMode) => {
+		if (nextMode === "remote-ssh") {
+			if (config.adapter !== "ssh") {
+				setLastLocalAdapter(config.adapter);
+			}
+			updateConfig({ adapter: "ssh" });
+		} else {
+			updateConfig({ adapter: lastLocalAdapter });
+		}
+	};
+
+	const handleAiEngineChange = (nextAdapter: LocalAiEngineAdapter) => {
+		setLastLocalAdapter(nextAdapter);
+		updateConfig({ adapter: nextAdapter });
+	};
+
 	return (
 		<section
 			className="local-bridge-settings"
@@ -285,9 +356,57 @@ export function LocalBridgeSettingsSection({
 				</div>
 			)}
 
-			<div className="settings-hint" data-testid="local-bridge-browser-notice">
-				Phase 1 HTTP loopback (127.0.0.1) is recommended on Chromium/Firefox.
-				Safari Mixed Content &amp; external WSS relay are scheduled for Phase 3.
+			<div
+				className="settings-field local-bridge-install-guide"
+				data-testid="local-bridge-install-guide"
+			>
+				<div className="settings-hint">
+					<strong>1단계 · 로컬 브리지 설치 및 실행</strong>
+				</div>
+				<div className="settings-row">
+					<code>{NPX_QUICK_RUN_CMD}</code>
+					<button
+						type="button"
+						className="btn-secondary"
+						data-testid="local-bridge-copy-npx-btn"
+						onClick={() => void handleCopyCommand("npx", NPX_QUICK_RUN_CMD)}
+					>
+						{copiedKey === "npx" ? "복사됨" : "복사"}
+					</button>
+				</div>
+				<div className="settings-row">
+					<code>{NPM_GLOBAL_INSTALL_CMD}</code>
+					<button
+						type="button"
+						className="btn-secondary"
+						data-testid="local-bridge-copy-npm-btn"
+						onClick={() =>
+							void handleCopyCommand("npm", NPM_GLOBAL_INSTALL_CMD)
+						}
+					>
+						{copiedKey === "npm" ? "복사됨" : "복사"}
+					</button>
+				</div>
+				{!desktopAvailable && (
+					<div
+						className="settings-hint"
+						data-testid="local-bridge-desktop-download-note"
+					>
+						데스크톱 Naia 앱에는 자동 페어링 내장 브리지가 포함되어 있어 별도 CLI
+						실행 없이 바로 연결할 수 있습니다.{" "}
+						<a
+							href="https://www.naia.land/download"
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							데스크톱 앱 다운로드
+						</a>
+					</div>
+				)}
+				<div className="settings-hint" data-testid="local-bridge-browser-notice">
+					웹 브라우저에서는 Chromium(Chrome/Edge) 또는 Firefox 환경의 로컬
+					연결(127.0.0.1)을 권장합니다.
+				</div>
 			</div>
 
 			<div className="settings-field">
@@ -367,6 +486,10 @@ export function LocalBridgeSettingsSection({
 						Disconnect / Revoke
 					</button>
 				</div>
+				<div className="settings-hint" data-testid="local-bridge-pair-help">
+					터미널에서 naia-bridge를 실행하면 출력되는 6자리 PIN 코드를 입력하세요.
+					(데스크톱 앱은 위 &apos;내장 브리지 시작&apos;으로 자동 페어링됩니다)
+				</div>
 				<div className="settings-hint" data-testid="local-bridge-pair-status">
 					{paired ? "Paired" : "Not paired"}
 					{statusMessage ? ` · ${statusMessage}` : ""}
@@ -387,16 +510,20 @@ export function LocalBridgeSettingsSection({
 			</div>
 
 			<div className="settings-field">
-				<label htmlFor="local-bridge-adapter">Adapter</label>
+				<label htmlFor="local-bridge-execution-mode">
+					실행 위치 / 연결 방식
+				</label>
 				<select
-					id="local-bridge-adapter"
-					data-testid="local-bridge-adapter"
-					value={config.adapter}
+					id="local-bridge-execution-mode"
+					data-testid="local-bridge-execution-mode"
+					value={executionMode}
 					onChange={(e) =>
-						updateConfig({ adapter: e.target.value as LocalBridgeAdapter })
+						handleExecutionModeChange(
+							e.target.value as LocalBridgeExecutionMode,
+						)
 					}
 				>
-					{ADAPTER_OPTIONS.map((opt) => (
+					{EXECUTION_MODE_OPTIONS.map((opt) => (
 						<option key={opt.id} value={opt.id}>
 							{opt.label}
 						</option>
@@ -404,7 +531,27 @@ export function LocalBridgeSettingsSection({
 				</select>
 			</div>
 
-			{config.adapter === "local-openai" && (
+			{executionMode === "local" && (
+				<div className="settings-field">
+					<label htmlFor="local-bridge-adapter">AI 에이전트 / 두뇌 엔진</label>
+					<select
+						id="local-bridge-adapter"
+						data-testid="local-bridge-adapter"
+						value={config.adapter}
+						onChange={(e) =>
+							handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
+						}
+					>
+						{AI_ENGINE_OPTIONS.map((opt) => (
+							<option key={opt.id} value={opt.id}>
+								{opt.label}
+							</option>
+						))}
+					</select>
+				</div>
+			)}
+
+			{executionMode === "local" && config.adapter === "local-openai" && (
 				<>
 					<div className="settings-field">
 						<label htmlFor="local-bridge-endpoint">Local OpenAI Endpoint</label>
@@ -431,9 +578,9 @@ export function LocalBridgeSettingsSection({
 				</>
 			)}
 
-			{config.adapter === "ssh" && (
+			{executionMode === "remote-ssh" && (
 				<div className="settings-field">
-					<label htmlFor="local-bridge-ssh-target">SSH Target (user@host)</label>
+					<label htmlFor="local-bridge-ssh-target">SSH 대상 (user@host)</label>
 					<input
 						id="local-bridge-ssh-target"
 						type="text"
