@@ -7476,4 +7476,24 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		expect(screen.queryByTestId("broadcast-settings-section")).toBeNull();
 		expect(screen.queryByTestId("broadcast-save-btn")).toBeNull();
 	});
+
+	it("does not mount WebOpfsCloudBackupSection or call /v1/opfs-backup in Web mode", () => {
+		setWebAssetsModeForTests(true);
+		localStorage.setItem("naia-remote-key", "test-web-key-no-opfs-backup");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ provider: "nextain", model: "auto" }),
+		);
+		const fetchSpy = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+		vi.stubGlobal("fetch", fetchSpy);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("general");
+
+		expect(screen.queryByTestId("opfs-cloud-backup-section")).toBeNull();
+		const opfsBackupCalls = fetchSpy.mock.calls.filter(([url]) =>
+			String(url).includes("/v1/opfs-backup"),
+		);
+		expect(opfsBackupCalls).toHaveLength(0);
+	});
 });
