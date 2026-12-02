@@ -35,36 +35,53 @@ describe("WebVivariTerminalPanel", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("starts expanded by default on desktop web viewports, collapses on toggle, and expands on tab click", () => {
+	it("starts expanded on naia-agent tab by default on desktop web viewports, collapses on toggle, and expands on tab click", () => {
 		render(<WebVivariTerminalPanel />);
 
 		const panel = screen.getByTestId("web-vivari-panel");
 		const toggle = screen.getByTestId("web-vivari-panel-toggle");
+		const agentTab = screen.getByTestId("web-vivari-agent-tab");
+		const terminalTab = screen.getByTestId("web-vivari-terminal-tab");
 
 		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
 		expect(toggle).toHaveAttribute("aria-expanded", "true");
-		expect(screen.getByTestId("web-vivari-terminal-input")).toBeTruthy();
+		expect(agentTab).toHaveAttribute("aria-selected", "true");
+		expect(terminalTab).toHaveAttribute("aria-selected", "false");
+		expect(screen.getByTestId("web-vivari-session-list")).toBeTruthy();
+		expect(screen.queryByTestId("web-vivari-terminal-input")).toBeNull();
 		expect(screen.getByTestId("web-vivari-panel-resizer")).toBeTruthy();
+
+		// Tab order: naia-agent first, terminal second
+		const tabs = screen.getAllByRole("tab");
+		expect(tabs.map((tab) => tab.getAttribute("data-testid"))).toEqual([
+			"web-vivari-agent-tab",
+			"web-vivari-terminal-tab",
+		]);
 
 		// Clicking toggle collapses cleanly
 		fireEvent.click(toggle);
 		expect(panel).toHaveAttribute("data-panel-collapsed", "true");
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByTestId("web-vivari-session-list")).toBeNull();
 		expect(screen.queryByTestId("web-vivari-terminal-input")).toBeNull();
 		expect(screen.queryByTestId("web-vivari-panel-resizer")).toBeNull();
 
-		// Clicking terminal tab auto-expands and shows terminal + resizer
-		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
+		// Clicking terminal tab auto-expands and shows terminal + xterm + resizer
+		fireEvent.click(terminalTab);
 		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
 		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(terminalTab).toHaveAttribute("aria-selected", "true");
+		expect(agentTab).toHaveAttribute("aria-selected", "false");
 		expect(screen.getByTestId("web-vivari-terminal-input")).toBeTruthy();
+		expect(screen.getByTestId("web-vivari-xterm")).toBeTruthy();
 		expect(screen.getByTestId("web-vivari-panel-resizer")).toBeTruthy();
 
 		// Collapse again and click agent tab -> expands and shows SESSIONS rail
 		fireEvent.click(toggle);
-		fireEvent.click(screen.getByTestId("web-vivari-agent-tab"));
+		fireEvent.click(agentTab);
 		expect(panel).toHaveAttribute("data-panel-collapsed", "false");
 		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(agentTab).toHaveAttribute("aria-selected", "true");
 		expect(screen.getByTestId("web-vivari-session-list")).toBeTruthy();
 	});
 

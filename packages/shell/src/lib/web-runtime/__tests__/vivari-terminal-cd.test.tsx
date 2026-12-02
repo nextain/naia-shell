@@ -121,6 +121,7 @@ describe("Vivari Web Terminal cd & relative paths (Fix 4)", () => {
 	it("WebVivariTerminalPanel tracks cwd and updates prompt prefix dynamically", async () => {
 		const fs = createMemoryWebFs();
 		render(<WebVivariTerminalPanel fs={fs} defaultExpanded />);
+		fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
 
 		expect(screen.getByText("/workspace $")).toBeDefined();
 		const input = screen.getByTestId("web-vivari-terminal-input");
