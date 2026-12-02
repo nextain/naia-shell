@@ -184,16 +184,18 @@ describe("searchWebYoutubeLive — web mode live /api/yt/search with catalog fal
 			}),
 		} as unknown as Response);
 
-		const outcome = await executeBgmSkill({
+		const rawOutcome = await executeBgmSkill({
 			action: "play",
 			query: "약사의 혼잣말 재즈",
 		});
+		const parsed = JSON.parse(rawOutcome) as { ok?: boolean };
 
 		expect(fetchSpy).toHaveBeenCalledWith(
 			`/api/yt/search?q=${encodeURIComponent("약사의 혼잣말 재즈")}&max=12`,
 			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
-		expect(outcome.ok).toBe(true);
-		expect(outcome.summary).toContain("약사의 혼잣말 재즈 피아노");
+		expect(parsed.ok).toBe(true);
+		expect(rawOutcome).toContain("약사의 혼잣말 재즈 피아노");
+		expect(rawOutcome).toContain("webLive9999");
 	});
 });
