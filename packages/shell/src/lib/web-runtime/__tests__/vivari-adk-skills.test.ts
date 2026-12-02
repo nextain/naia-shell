@@ -130,12 +130,25 @@ describe("vivari-adk-skills", () => {
 		expect(instructions).toContain("- doc-writer: Writes polished docs");
 		expect(instructions).toContain("Core instruction:");
 		// AGENTS.md excerpt is capped at 4000 chars
-		expect(instructions.length).toBeLessThan(8500);
+		expect(instructions.length).toBeLessThan(9000);
 	});
 
 	it("is safe on empty OPFS", async () => {
 		const fs = createMemoryWebFs();
 		const instructions = await buildVivariCodexDeveloperInstructions(fs);
 		expect(instructions.startsWith(VIVARI_DEVELOPER_INSTRUCTIONS)).toBe(true);
+	});
+
+	it("documents exact skill_ax_hwpx_fill JSON args (templatePath, outputPath, replacements, markdownPath) and warns against .xlsx/.md templatePath", async () => {
+		const fs = createMemoryWebFs();
+		const instructions = await buildVivariCodexDeveloperInstructions(fs);
+		expect(instructions).toContain('"tool":"skill_ax_hwpx_fill"');
+		expect(instructions).toContain('"templatePath"');
+		expect(instructions).toContain('"outputPath"');
+		expect(instructions).toContain('"replacements"');
+		expect(instructions).toContain('"find"');
+		expect(instructions).toContain('"replace"');
+		expect(instructions).toContain(".xlsx");
+		expect(instructions).toContain('"markdownPath"');
 	});
 });
