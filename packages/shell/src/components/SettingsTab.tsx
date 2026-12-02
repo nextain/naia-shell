@@ -10272,6 +10272,9 @@ export function AboutSection() {
 							<strong>Vivari</strong> — Browser sandbox &amp; guest runtime (Apache-2.0)
 						</li>
 						<li>
+							<strong>OpenAI Codex (openai/codex)</strong> — Agentic coding runtime &amp; in-browser guest CLI (Apache-2.0)
+						</li>
+						<li>
 							<strong>React &amp; React DOM</strong> — UI component library (MIT)
 						</li>
 						<li>
