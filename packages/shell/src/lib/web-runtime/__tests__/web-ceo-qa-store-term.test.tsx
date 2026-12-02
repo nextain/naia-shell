@@ -422,8 +422,10 @@ describe("CEO live-QA: App Store skill, CharCard uninstall, 2D presets, default-
 
 			expect(panel).toHaveAttribute("data-panel-collapsed", "false");
 			expect(toggle).toHaveAttribute("aria-expanded", "true");
-			expect(screen.getByTestId("web-vivari-terminal-tab")).toBeInTheDocument();
-			expect(screen.getByTestId("web-vivari-agent-tab")).toBeInTheDocument();
+			expect(screen.getByTestId("web-vivari-agent-tab")).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByTestId("web-vivari-terminal-tab")).toHaveAttribute("aria-selected", "false");
+			expect(screen.getByTestId("web-vivari-session-list")).toBeInTheDocument();
+			fireEvent.click(screen.getByTestId("web-vivari-terminal-tab"));
 			expect(screen.getByTestId("web-vivari-terminal-input")).toBeInTheDocument();
 			unmount();
 
