@@ -1,4 +1,5 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { getWebBasePath } from "../../lib/web-runtime/web-assets";
 import { AX_VIBE_DIR, type AxDocEntry, isBinaryAxFileName } from "./ax-store";
 import { preparePreviewHtml } from "./preview-csp";
 import {
@@ -289,7 +290,7 @@ export function AxVibePreviewPanel({
 				setSwPreview((prev) => ({
 					token: previewToken,
 					path: selectedPath,
-					url: buildPreviewUrl(import.meta.env.BASE_URL, previewToken),
+					url: buildPreviewUrl(getWebBasePath(), previewToken),
 					seq: (prev?.seq ?? 0) + 1,
 					requestId: reqId,
 				}));

@@ -1,3 +1,5 @@
+import { getWebBasePath } from "../../lib/web-runtime/web-assets";
+
 /**
  * Handoff of the current lesson document to the service worker, which serves
  * it back as a normal same-origin HTTP subframe with its own isolating CSP.
@@ -73,7 +75,7 @@ function normalizeBasePath(basePath: string): string {
 
 function defaultBasePath(): string {
 	try {
-		return normalizeBasePath(import.meta.env.BASE_URL || "/");
+		return normalizeBasePath(getWebBasePath());
 	} catch {
 		return "/";
 	}
