@@ -201,3 +201,99 @@ describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 		reset();
 	});
 });
+
+describe("mobile vivari gate and in-flight install dedup lock", () => {
+	it("blocks vivari-codex selection on mobile without calling install and keeps direct", async () => {
+		reset();
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+		expect(
+			await selectWebChatEngine("vivari-codex", {
+				install,
+				isMobile: () => true,
+			}),
+		).toBe("unavailable");
+		expect(install).not.toHaveBeenCalled();
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("clears stored vivari-codex to direct on mobile without calling install", async () => {
+		reset();
+		setWebChatEngine("vivari-codex");
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+		expect(
+			await syncWebChatEngineWithStoredChoice({
+				install,
+				isMobile: () => true,
+			}),
+		).toBe("direct");
+		expect(install).not.toHaveBeenCalled();
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("deduplicates 10 concurrent desktop syncWebChatEngineWithAuth calls into a single install", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		let resolveInstall!: (value: { dispose: () => void }) => void;
+		const dispose = vi.fn();
+		const install = vi.fn(
+			() =>
+				new Promise<{ dispose: () => void }>((resolve) => {
+					resolveInstall = resolve;
+				}),
+		);
+
+		const calls = Array.from({ length: 10 }, () =>
+			mod.syncWebChatEngineWithAuth({
+				install,
+				resolveEngine: () => "vivari-codex",
+				isMobile: () => false,
+			}),
+		);
+
+		expect(install).toHaveBeenCalledTimes(1);
+		resolveInstall({ dispose });
+		const statuses = await Promise.all(calls);
+		expect(statuses).toEqual(Array(10).fill("ready"));
+		expect(install).toHaveBeenCalledTimes(1);
+		expect(dispose).not.toHaveBeenCalled();
+		reset();
+	});
+
+	it("disposes a stale bridge immediately if logout happens while install is in-flight", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		let resolveInstall!: (value: { dispose: () => void }) => void;
+		const dispose = vi.fn();
+		const install = vi.fn(
+			() =>
+				new Promise<{ dispose: () => void }>((resolve) => {
+					resolveInstall = resolve;
+				}),
+		);
+
+		const inFlight = mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+		});
+		expect(install).toHaveBeenCalledTimes(1);
+
+		// Logout happens before the in-flight install resolves
+		const logoutStatus = await mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+		});
+		expect(logoutStatus).toBe("direct");
+		expect(getWebChatEngine()).toBe("direct");
+
+		// Now the slow in-flight install finally finishes -> must dispose immediately
+		resolveInstall({ dispose });
+		await inFlight;
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+});

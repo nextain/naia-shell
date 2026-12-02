@@ -212,4 +212,54 @@ describe("web chat engine selection", () => {
 			}),
 		).toBe("direct");
 	});
+
+	it("returns direct on mobile runtimes even when authenticated, cloud, and crossOriginIsolated", async () => {
+		const mod = await import("../web-engine-select");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => true,
+				getProvider: () => "nextain",
+				isIsolated: () => true,
+				isMobile: () => true,
+			}),
+		).toBe("direct");
+		expect(
+			mod.resolveAutoWebChatEngine({
+				isAuthenticated: () => true,
+				getProvider: () => "nextain",
+				isIsolated: () => true,
+				isMobile: () => false,
+			}),
+		).toBe("vivari-codex");
+	});
+
+	it("detects mobile runtimes via data-naia-mobile, userAgent, or coarse small screen", async () => {
+		const mod = await import("../web-engine-select");
+		expect(typeof mod.isMobileBrowserRuntime).toBe("function");
+		document.documentElement.removeAttribute("data-naia-mobile");
+		expect(mod.isMobileBrowserRuntime()).toBe(false);
+
+		document.documentElement.setAttribute("data-naia-mobile", "true");
+		expect(mod.isMobileBrowserRuntime()).toBe(true);
+		document.documentElement.removeAttribute("data-naia-mobile");
+
+		const uaDesc = Object.getOwnPropertyDescriptor(
+			window.navigator,
+			"userAgent",
+		);
+		try {
+			Object.defineProperty(window.navigator, "userAgent", {
+				value:
+					"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36",
+				configurable: true,
+			});
+			expect(mod.isMobileBrowserRuntime()).toBe(true);
+		} finally {
+			if (uaDesc) {
+				Object.defineProperty(window.navigator, "userAgent", uaDesc);
+			} else {
+				delete (window.navigator as { userAgent?: string }).userAgent;
+			}
+		}
+	});
 });
