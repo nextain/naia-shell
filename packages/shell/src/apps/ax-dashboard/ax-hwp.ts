@@ -1625,6 +1625,20 @@ function replaceParagraphTextPreservingStyle(
 }
 
 /**
+ * Remove optional OWPML `<hp:linesegarray>` layout caches (both paired and
+ * self-closing) so Hancom Hangul recalculates line breaks cleanly after text
+ * length changes, preventing out-of-bounds `textpos` document corruption errors.
+ */
+function stripLineSegArrays(xml: string): string {
+	const blocks = scanXmlBlocks(xml, "hp:linesegarray");
+	if (blocks.length === 0) return xml;
+	return replaceXmlBlocks(
+		xml,
+		blocks.map((block) => ({ ...block, text: "" })),
+	);
+}
+
+/**
  * Patch matching paragraphs and table cells inside an existing `.hwpx` template
  * while preserving 100% of the original ZIP package (`Contents/header.xml`,
  * `settings.xml`, `version.xml`, `META-INF/*`, `mimetype` uncompressed level 0,
@@ -1711,7 +1725,7 @@ export function patchHwpxTemplate(
 	for (const { name, xml } of sections) {
 		const patched = patchParagraphsInXml(xml);
 		if (patched !== xml) {
-			entries[name] = strToU8(patched);
+			entries[name] = strToU8(stripLineSegArrays(patched));
 		}
 	}
 
