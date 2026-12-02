@@ -3,6 +3,7 @@ import { Logger } from "../../lib/logger";
 import {
 	type CardParseErrorCode,
 	MAX_CARD_FILE_BYTES,
+	MAX_CHARX_FILE_BYTES,
 	type NormalizedCharacterCard,
 	createCharacterCardV2,
 	isImageWithinLimits,
@@ -448,7 +449,14 @@ export function CharCardApp({
 		});
 		setErrorCode(null);
 		setStorageError(null);
-		if (file.size > MAX_CARD_FILE_BYTES) {
+		const lowerName = file.name.trim().toLowerCase();
+		const maxFileBytes =
+			lowerName.endsWith(".charx") ||
+			lowerName.endsWith(".zip") ||
+			file.type === "application/zip"
+				? MAX_CHARX_FILE_BYTES
+				: MAX_CARD_FILE_BYTES;
+		if (file.size > maxFileBytes) {
 			setErrorCode("FILE_TOO_LARGE");
 			return;
 		}

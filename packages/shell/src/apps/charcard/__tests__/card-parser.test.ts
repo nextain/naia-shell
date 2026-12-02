@@ -1068,6 +1068,28 @@ describe("card-parser", () => {
 			expect(resFallback.imageMimeType).toBe("image/jpeg");
 			expect(resFallback.imageBytes).toEqual(jpegCover);
 		}
+
+		// RisuAI real-world quirk: icon path/ext says .png, actual bytes are WebP
+		const webpIcon = dimensionWebp("VP8X", 832, 1216);
+		const risuWebpAsPng = concatBytes([
+			jpegCover,
+			buildZipArchive([
+				{ name: "card.json", data: cardJsonWithIcon, method: 8 },
+				{ name: "assets/icon/images/main.png", data: webpIcon, method: 8 },
+			]),
+		]);
+		const resWebpAsPng = await parseCharacterCardBytes(
+			risuWebpAsPng,
+			"risu-webp-as-png.charx",
+		);
+		expect(resWebpAsPng.ok).toBe(true);
+		if (resWebpAsPng.ok) {
+			expect(resWebpAsPng.card.name).toBe("PolyglotFurina");
+			expect(resWebpAsPng.imageMimeType).toBe("image/webp");
+			expect(resWebpAsPng.imageOmitted).toBe(false);
+			expect(resWebpAsPng.imageDimensions).toEqual({ width: 832, height: 1216 });
+			expect(resWebpAsPng.imageBytes).toEqual(webpIcon);
+		}
 	});
 
 	it("selectively extracts only card.json and main icon from large CHARX archives with >50MB dummy assets and >20MB file size", async () => {
