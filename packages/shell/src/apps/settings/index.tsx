@@ -3,7 +3,10 @@ import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
-import { isNarrowPortraitScreen } from "../../lib/web-runtime/web-assets";
+import {
+	isNarrowPortraitScreen,
+	isWebMode,
+} from "../../lib/web-runtime/web-assets";
 import { useAppStore } from "../../stores/app";
 
 type SettingsComponent = typeof import("../../components/SettingsTab")["SettingsTab"];
@@ -21,8 +24,9 @@ function loadSettingsTabModule(): Promise<{ default: SettingsComponent }> {
 
 export function scheduleSettingsTabPreload(): void {
 	if (typeof window === "undefined") return;
-	// 모바일 브라우저(좁은 세로 화면)에서는 초기 콜드 부트 대역폭·메모리 보호를 위해 SettingsTab 프리로드를 건너뛴다.
-	if (isNarrowPortraitScreen()) return;
+	// 넓은 화면(데스크톱/태블릿 가로)과 모바일 웹 브라우저에서는 초기 콜드 부트 대역폭·메모리 보호를 위해
+	// SettingsTab 프리로드를 건너뛰고, 네이티브 모바일 앱(좁은 세로 화면 && !isWebMode())의 기존 프리로드만 유지한다.
+	if (!isNarrowPortraitScreen() || isWebMode()) return;
 	const idle = (
 		window as Window & {
 			requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;

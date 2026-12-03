@@ -214,7 +214,7 @@ function stubJsdomMediaEnvironment() {
 		globalCompositeOperation: "source-over",
 	};
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-		() => fakeContext as unknown as CanvasRenderingContext2D,
+		() => fakeContext as never,
 	);
 	vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (
 		this: HTMLMediaElement,
@@ -572,15 +572,20 @@ describe("P0-4: bundle slim, Three.js misload guard, and atlas.bin Range mode", 
 				const { manifest, nonAtlasAssets, atlasBytes, plan } =
 					buildValidSpeechBundle();
 				const tamperedManifest = structuredClone(manifest) as unknown as {
-					speech_motion: { inventory_version: string };
+					speech_motion: { neutral_head: string };
 				};
-				tamperedManifest.speech_motion.inventory_version = "9.9.9";
+				tamperedManifest.speech_motion.neutral_head = "speech/other-neutral.png";
+				const extraAssets = new Map(nonAtlasAssets);
+				extraAssets.set(
+					"speech/other-neutral.png",
+					nonAtlasAssets.get("speech/neutral.png")!,
+				);
 				const { mockFetch } = makeRangeFetch(atlasBytes);
 				const player = makePlayer(mockFetch as unknown as typeof globalThis.fetch);
 				await expect(
 					player.loadAudioClock({
 						manifest: tamperedManifest,
-						assets: nonAtlasAssets,
+						assets: extraAssets,
 						plan: plan as never,
 					}),
 				).rejects.toThrow(/not receipt-bound/i);
