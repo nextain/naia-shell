@@ -6870,20 +6870,10 @@ body.resizing-row {
 		z-index: 6;
 	}
 
-	.bgm-player {
-		width: 96px;
-		padding: 3px 4px;
-	}
-
 	.bgm-player-sep,
 	.bgm-player-controls > .bgm-btn:not(.bgm-btn--play),
-	.bgm-track-toggle,
 	.bgm-volume {
 		display: none;
-	}
-
-	.bgm-player-controls {
-		justify-content: center;
 	}
 }
 
@@ -7513,6 +7503,106 @@ body.resizing-row {
 .bgm-yt-drawer-handle__arrow {
 	font-size: calc(8px * var(--ui-font-scale, 1));
 	line-height: 1;
+}
+
+@media (max-width: 640px) {
+	.bgm-player {
+		width: auto;
+		min-width: 152px;
+		max-width: calc(100vw - 84px);
+		min-height: 40px;
+		padding: 6px 10px;
+		gap: 6px;
+	}
+
+	.bgm-track-toggle {
+		display: inline-flex;
+		align-items: center;
+		font-size: 14px;
+		min-height: 36px;
+	}
+
+	.bgm-btn {
+		min-width: 36px;
+		min-height: 36px;
+		font-size: 16px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.bgm-btn--play {
+		font-size: 16px;
+	}
+
+	.bgm-yt-app {
+		width: calc(100vw - 16px);
+		max-width: 440px;
+	}
+
+	.bgm-app-tab {
+		font-size: calc(14px * var(--ui-font-scale, 1));
+		min-height: 40px;
+		padding: 8px 12px;
+	}
+
+	.bgm-app-close {
+		font-size: calc(15px * var(--ui-font-scale, 1));
+		min-width: 36px;
+		min-height: 36px;
+	}
+
+	.bgm-yt-search-input {
+		font-size: calc(15px * var(--ui-font-scale, 1));
+		min-height: 40px;
+		padding: 8px 10px;
+	}
+
+	.bgm-yt-tab {
+		font-size: calc(14px * var(--ui-font-scale, 1));
+		min-height: 40px;
+		padding: 8px 12px;
+	}
+
+	.bgm-yt-background-option,
+	.bgm-yt-captions-option {
+		font-size: calc(14px * var(--ui-font-scale, 1));
+		min-height: 36px;
+	}
+
+	.bgm-yt-cat-btn {
+		font-size: calc(14px * var(--ui-font-scale, 1));
+		min-height: 44px;
+		padding: 10px 12px;
+	}
+
+	.bgm-yt-row {
+		min-height: 44px;
+		padding: 8px 10px;
+	}
+
+	.bgm-yt-row-title {
+		font-size: calc(15px * var(--ui-font-scale, 1));
+	}
+
+	.bgm-yt-row-meta {
+		font-size: calc(13px * var(--ui-font-scale, 1));
+	}
+
+	.bgm-yt-status {
+		font-size: calc(14px * var(--ui-font-scale, 1));
+	}
+
+	.bgm-yt-fav-btn {
+		min-width: 36px;
+		min-height: 36px;
+		font-size: calc(16px * var(--ui-font-scale, 1));
+	}
+
+	.bgm-playlist-track {
+		font-size: calc(14px * var(--ui-font-scale, 1));
+		min-height: 44px;
+	}
 }
 
 /* AI + avatar controls — independent horizontal bar on the avatar area */

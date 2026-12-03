@@ -1699,31 +1699,37 @@
 
 [data-naia-mobile="true"] .skills-list { grid-template-columns: minmax(0, 1fr); }
 [data-naia-mobile="true"] .bgm-player,
-[data-layout-orientation="portrait"] .bgm-player { width: 72px; padding: 3px 4px; }
+[data-layout-orientation="portrait"] .bgm-player {
+	width: auto;
+	min-width: 152px;
+	max-width: calc(100vw - 84px);
+	min-height: 40px;
+	padding: 6px 10px;
+	gap: 6px;
+	box-sizing: border-box;
+}
 [data-naia-mobile="true"] .bgm-player-sep,
 [data-naia-mobile="true"] .bgm-player-controls > .bgm-btn:not(.bgm-btn--play),
-[data-naia-mobile="true"] .bgm-track-toggle,
 [data-naia-mobile="true"] .bgm-volume,
 [data-layout-orientation="portrait"] .bgm-player-sep,
 [data-layout-orientation="portrait"] .bgm-player-controls > .bgm-btn:not(.bgm-btn--play),
-[data-layout-orientation="portrait"] .bgm-track-toggle,
 [data-layout-orientation="portrait"] .bgm-volume { display: none; }
-[data-naia-mobile="true"] .bgm-player-controls,
-[data-layout-orientation="portrait"] .bgm-player-controls { justify-content: center; }
+[data-naia-mobile="true"] .bgm-track-toggle,
+[data-layout-orientation="portrait"] .bgm-track-toggle {
+	display: inline-flex;
+	align-items: center;
+	font-size: 14px;
+	min-height: 36px;
+}
 [data-naia-mobile="true"]:not([data-layout-orientation="landscape"]) .app-bar,
 [data-layout-orientation="portrait"] .app-bar {
 	max-width: 100%;
 	overflow: hidden;
 }
-[data-naia-mobile="true"] .bgm-player,
-[data-layout-orientation="portrait"] .bgm-player {
-	max-width: 100%;
-	box-sizing: border-box;
-}
 [data-naia-mobile="true"] .bgm-yt-app,
 [data-layout-orientation="portrait"] .bgm-yt-app {
-	width: min(380px, calc(100vw - 16px));
-	max-width: calc(100vw - 16px);
+	width: calc(100vw - 16px);
+	max-width: 440px;
 	box-sizing: border-box;
 }
 @media (max-width: 600px) and (orientation: portrait) {
@@ -1732,8 +1738,8 @@
 		overflow: hidden;
 	}
 	.bgm-yt-app {
-		width: min(380px, calc(100vw - 16px));
-		max-width: calc(100vw - 16px);
+		width: calc(100vw - 16px);
+		max-width: 440px;
 		box-sizing: border-box;
 	}
 }

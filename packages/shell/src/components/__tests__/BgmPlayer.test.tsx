@@ -2761,8 +2761,9 @@ describe("BgmPlayer mobile web YouTube inline playback, TTS auto-resume, and mob
 		// .bgm-track-toggle must not be hidden in @media (max-width: 500px) or web-mode.css mobile rules
 		const media500Blocks = globalCss.match(/@media\s*\(max-width:\s*500px\)\s*\{[\s\S]*?\n\}/g) ?? [];
 		for (const block of media500Blocks) {
-			expect(block).not.toMatch(/\.bgm-track-toggle[\s\S]*?display:\s*none/);
+			expect(block).not.toMatch(/\.bgm-track-toggle[^{]*\{[^}]*display:\s*none/);
 		}
-		expect(webModeCss).not.toMatch(/\[data-naia-mobile="true"\]\s*\.bgm-track-toggle[\s\S]*?display:\s*none/);
+		expect(webModeCss).not.toMatch(/\[data-naia-mobile="true"\]\s*\.bgm-track-toggle[^{]*\{[^}]*display:\s*none/);
+		expect(webModeCss).toMatch(/\[data-naia-mobile="true"\]\s*\.bgm-track-toggle[^{]*\{[^}]*display:\s*inline-flex/);
 	});
 });

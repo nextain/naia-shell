@@ -350,7 +350,7 @@ function youtubeEmbedUrl(
 	}
 	return (
 		`https://www.youtube-nocookie.com/embed/${videoId}` +
-		`?autoplay=1&enablejsapi=1` +
+		`?autoplay=1&playsinline=1&enablejsapi=1` +
 		// Captions must be requested at load: a later loadModule("captions") is
 		// ignored until the player has started, so the toggle alone showed none.
 		`&cc_load_policy=${captions ? 1 : 0}` +
@@ -526,6 +526,8 @@ export function BgmPlayer({ naia }: Props) {
 	);
 	const [playing, setPlaying] = useState(false); // never auto-play on restore
 	const setBgmPlaying = useAvatarStore((s) => s.setBgmPlaying);
+	const isAvatarSpeaking = useAvatarStore((s) => s.isSpeaking);
+	const wasAvatarSpeakingRef = useRef(isAvatarSpeaking);
 	useEffect(() => {
 		setBgmPlaying(playing ? source : "");
 		return () => setBgmPlaying("");
@@ -2369,6 +2371,23 @@ export function BgmPlayer({ naia }: Props) {
 		);
 		return true;
 	}
+
+	// Mobile OS enforces a single audio focus and pauses the YouTube iframe when
+	// TTS/voice speech plays. Resume YouTube playback once speaking finishes
+	// unless the user manually stopped playback (#900).
+	useEffect(() => {
+		const wasSpeaking = wasAvatarSpeakingRef.current;
+		wasAvatarSpeakingRef.current = isAvatarSpeaking;
+		if (
+			wasSpeaking &&
+			!isAvatarSpeaking &&
+			source === "youtube" &&
+			playing &&
+			manuallyStoppedPlaybackRef.current === null
+		) {
+			sendYtCmd("playVideo");
+		}
+	}, [isAvatarSpeaking, playing, source]);
 
 	function beginWebResume(current: BgmPlaybackSnapshot) {
 		setPlaying(true);
