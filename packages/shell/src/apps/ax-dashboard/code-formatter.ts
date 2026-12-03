@@ -177,16 +177,6 @@ export function formatCss(content: string): string {
 			continue;
 		}
 
-		// Regex literal /pattern/flags
-		if (ch === "/" && canStartRegexLiteral(buf, lines)) {
-			const end = readRegexLiteral(src, i);
-			if (end !== -1) {
-				buf += src.slice(i, end);
-				i = end;
-				continue;
-			}
-		}
-
 		// Line comment // ... (SCSS/Less)
 		if (ch === "/" && next === "/") {
 			const end = src.indexOf("\n", i + 2);
