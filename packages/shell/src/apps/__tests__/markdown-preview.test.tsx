@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import "@testing-library/jest-dom/vitest";
 import {
 	cleanup,
@@ -160,5 +162,28 @@ describe("MarkdownPreview workspace boundary", () => {
 				en["g1b.mdImageError"].replace("{detail}", "missing"),
 			),
 		);
+	});
+
+	it("defines high-contrast table borders and header styling in global.css", () => {
+		const css = readFileSync(
+			resolve(__dirname, "../../styles/global.css"),
+			"utf8",
+		);
+		const tableBlock = css.match(/\.workspace-editor__preview table\s*\{[^}]*\}/)?.[0] ?? "";
+		const thBlock = css.match(/\.workspace-editor__preview th\s*\{[^}]*\}/)?.[0] ?? "";
+		const tdBlock = css.match(/\.workspace-editor__preview td\s*\{[^}]*\}/)?.[0] ?? "";
+		const evenBlock =
+			css.match(/\.workspace-editor__preview tbody tr:nth-child\(even\)\s*\{[^}]*\}/)?.[0] ?? "";
+		const hoverBlock =
+			css.match(/\.workspace-editor__preview tbody tr:hover\s*\{[^}]*\}/)?.[0] ?? "";
+
+		expect(tableBlock).toContain("border: 1px solid rgba(255, 255, 255, 0.22)");
+		expect(tableBlock).toContain("border-collapse: collapse");
+		expect(thBlock).toContain("background: rgba(255, 255, 255, 0.10)");
+		expect(thBlock).toContain("border: 1px solid rgba(255, 255, 255, 0.24)");
+		expect(thBlock).toContain("border-bottom: 2px solid rgba(255, 255, 255, 0.34)");
+		expect(tdBlock).toContain("border: 1px solid rgba(255, 255, 255, 0.18)");
+		expect(evenBlock).toContain("background: rgba(255, 255, 255, 0.03)");
+		expect(hoverBlock).toContain("background: rgba(255, 255, 255, 0.06)");
 	});
 });
