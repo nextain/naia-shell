@@ -7,11 +7,9 @@
 - 회귀 테스트:
   - `packages/shell/src/apps/charcard/__tests__/nct-package.test.ts`
   - `packages/shell/src/apps/charcard/__tests__/charcard-risum-nct-integration.test.ts`
-<<<<<<< HEAD
   - `packages/shell/src/apps/charcard/__tests__/nct-stage-bridge.test.ts`
-=======
   - `packages/shell/src/apps/charcard/__tests__/nct-voice-clone-v02.test.ts`
->>>>>>> d05e8f90ad4302678e4dd04a1517e0b549ea981e
+  - `packages/shell/src/apps/charcard/__tests__/charcard-nct-stage-ui.test.tsx`
 
 ## 1. 개요
 
@@ -124,3 +122,18 @@ example-character.nct (ZIP archive)
   - `entries`에서 `voice_ref_path`(기본 `"audio/voice-ref.wav"`) 엔트리를 제거하고, 출력 `audioPreset`에서 `ref_sha256`·`voice_ref_path`를 제거한다(`tts_mode`·`fallback_voice` 유지, `excludedVoiceRef: true`, 원본 배열/객체 불변).
 - **명시적 옵트인 (`includeVoiceRef: true`)**:
   - `consent_at`과 `consent_scope`가 모두 유효한 경우에만 레퍼런스 음성을 포함하며(`excludedVoiceRef: false`), 누락/무효 시 `{ ok: false, code: "NCT_VOICE_REF_MISSING_CONSENT" }`로 fail-closed 거부한다.
+
+## 8. CharCardApp 씬 전환 및 안전한 내보내기 UI
+
+`packages/shell/src/apps/charcard/CharCardApp.tsx`는 `nct-stage-bridge.ts`와 `prepareNctExportEntries`를 다음과 같이 연결한다.
+
+1. **`.nct` 임포트 시 스테이지 상태 자동 초기화**:
+   - `handleFileImport`에서 `.nct` 임포트가 성공하고 `result.nctPackage`와 `result.naiaCard`가 존재하면 `createNctStageState(result.nctPackage, result.naiaCard)`로 카드별 인메모리 스테이지 상태를 초기화한다(기존 `persistImportedRecord`·`importNotice` 동작 유지, 카드 삭제 시 인메모리 상태 정리).
+2. **비침습 수동 씬 전환 패널 (`data-testid="charcard-nct-stage-panel"`)**:
+   - 선택된 카드의 인메모리 스테이지 상태에 씬이 1개 이상 존재할 때 렌더링한다.
+   - 기본 스테이지 복귀 버튼(`data-testid="nct-scene-btn-default"`)과 각 씬 버튼(`data-testid="nct-scene-btn-<sceneId>"`)을 제공하며, 클릭 시 `selectNctScene`으로 불변 전환 후 활성 씬·활성 배경(`activeBackgroundPath`)·활성 BGM(`activeBgmPath`)·발화 티어(`light`/`full`) 요약을 갱신한다.
+   - 씬 전환 시 `buildNctAppContextPayload(nextState, naiaCard)`로 최신 컨텍스트 요약을 생성하며, 외부 `postMessage` 브리지가 연결된 경우 기존 `naia-app:context` 채널을 오염시키지 않는 별도 선택 채널(`naia-app:nct-stage-context`)로 전달한다.
+3. **외부 공유 기본 제외(옵트인) 검증 UI**:
+   - 체크박스(`data-testid="nct-export-include-voice-ref"`, 기본값 `false` 미체크)와 검증 버튼(`data-testid="nct-export-prepare-btn"`)·상태 출력(`data-testid="nct-export-status"`)을 제공한다.
+   - 기본값(`false`)으로 검증하면 `prepareNctExportEntries`가 `voice-ref.wav`를 제외(`excludedVoiceRef: true`)하고 안전 공유 준비 안내를 표시한다.
+   - 옵트인(`true`) 시 유효한 `consent_at`·`consent_scope`가 있으면 포함 허용 안내를, 동의 메타데이터가 없거나 무효하면 `NCT_VOICE_REF_MISSING_CONSENT` fail-closed 차단 안내를 표시한다.

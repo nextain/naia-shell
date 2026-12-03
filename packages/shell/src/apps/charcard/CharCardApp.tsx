@@ -22,7 +22,19 @@ import {
 	charCardText,
 	resolveCharCardLocale,
 } from "./locales/messages";
-import { MAX_NCT_LOCAL_COMPRESSED_BYTES } from "./nct-package";
+import type { NaiaCharacterCard } from "./naia-card-schema";
+import {
+	type InspectedNctPackage,
+	MAX_NCT_LOCAL_COMPRESSED_BYTES,
+	prepareNctExportEntries,
+} from "./nct-package";
+import {
+	type NctAppContextPayload,
+	type NctStageState,
+	buildNctAppContextPayload,
+	createNctStageState,
+	selectNctScene,
+} from "./nct-stage-bridge";
 import {
 	type BuildRoleplayPromptResult,
 	MAX_SERIALIZED_CONTEXT_CHARS,
@@ -44,6 +56,7 @@ export type CharCardUiErrorCode =
 
 export interface CharCardContextBridge {
 	pushContext: (context: RoleplayContextPayload | null) => void;
+	pushNctStageContext?: (payload: NctAppContextPayload) => void;
 }
 
 export interface CharCardAppProps {
@@ -58,9 +71,28 @@ interface PendingStorageError {
 	record: StoredCardRecord;
 }
 
+type NctExportCheckStatus =
+	| { kind: "excluded"; entryCount: number }
+	| { kind: "included"; entryCount: number }
+	| { kind: "missing_consent" };
+
+interface NctCardRuntimeState {
+	stageState: NctStageState;
+	naiaCard: NaiaCharacterCard;
+	nctPackage: InspectedNctPackage;
+	includeVoiceRef: boolean;
+	exportStatus: NctExportCheckStatus | null;
+}
+
 const defaultBridge: CharCardContextBridge = {
 	pushContext(context) {
 		window.parent.postMessage({ type: "naia-app:context", context }, "*");
+	},
+	pushNctStageContext(payload) {
+		window.parent.postMessage(
+			{ type: "naia-app:nct-stage-context", payload },
+			"*",
+		);
 	},
 };
 
@@ -188,6 +220,9 @@ export function CharCardApp({
 	const [storageReady, setStorageReady] = useState<boolean>(false);
 	const [creating, setCreating] = useState(false);
 	const [writing, setWriting] = useState(false);
+	const [nctRuntimeByCardId, setNctRuntimeByCardId] = useState<
+		Record<string, NctCardRuntimeState>
+	>({});
 	const writePending = useRef(false);
 
 	const storageRef = useRef<CardStorageAdapter | null>(injectedStorage ?? null);
@@ -381,7 +416,21 @@ export function CharCardApp({
 		).length;
 	}, [selectedRecord]);
 
-	async function persistImportedRecord(record: StoredCardRecord) {
+	const selectedNctRuntime = selectedRecord
+		? (nctRuntimeByCardId[selectedRecord.id] ?? null)
+		: null;
+
+	const selectedNctContext = useMemo(() => {
+		if (!selectedNctRuntime) return null;
+		return buildNctAppContextPayload(
+			selectedNctRuntime.stageState,
+			selectedNctRuntime.naiaCard,
+		);
+	}, [selectedNctRuntime]);
+
+	async function persistImportedRecord(
+		record: StoredCardRecord,
+	): Promise<boolean> {
 		let store = storageRef.current;
 		if (!store && storageInitPromiseRef.current) {
 			store = await storageInitPromiseRef.current;
@@ -398,7 +447,7 @@ export function CharCardApp({
 				} else {
 					setStorageError({ kind: "save", record });
 				}
-				return;
+				return false;
 			}
 		}
 		deletedIdsRef.current.delete(record.id);
@@ -410,6 +459,7 @@ export function CharCardApp({
 		setSelectedCardId(record.id);
 		setGreetingIndex(0);
 		setCreating(false);
+		return true;
 	}
 
 	async function writeCard(write: () => Promise<void>) {
@@ -527,9 +577,100 @@ export function CharCardApp({
 			);
 		}
 
-		await persistImportedRecord(
-			newStoredCard(result.card, file.name, imageBlob, result.imageOmitted),
+		const storedRecord = newStoredCard(
+			result.card,
+			file.name,
+			imageBlob,
+			result.imageOmitted,
 		);
+		const saved = await persistImportedRecord(storedRecord);
+		if (
+			saved &&
+			result.card.sourceFormat === "nct" &&
+			result.nctPackage &&
+			result.naiaCard
+		) {
+			const nctPackage = result.nctPackage;
+			const naiaCard = result.naiaCard;
+			const stageState = createNctStageState(nctPackage, naiaCard);
+			setNctRuntimeByCardId((prev) => ({
+				...prev,
+				[storedRecord.id]: {
+					stageState,
+					naiaCard,
+					nctPackage,
+					includeVoiceRef: false,
+					exportStatus: null,
+				},
+			}));
+		}
+	}
+
+	function handleSelectNctScene(sceneId: string | null) {
+		if (!selectedRecord || !selectedNctRuntime) return;
+		const switchResult = selectNctScene(selectedNctRuntime.stageState, sceneId);
+		if (!switchResult.ok) return;
+		const nextContext = buildNctAppContextPayload(
+			switchResult.state,
+			selectedNctRuntime.naiaCard,
+		);
+		setNctRuntimeByCardId((prev) => {
+			const current = prev[selectedRecord.id];
+			if (!current) return prev;
+			return {
+				...prev,
+				[selectedRecord.id]: {
+					...current,
+					stageState: switchResult.state,
+				},
+			};
+		});
+		bridge.pushNctStageContext?.(nextContext);
+	}
+
+	function handleToggleNctExportVoiceRef(includeVoiceRef: boolean) {
+		if (!selectedRecord) return;
+		setNctRuntimeByCardId((prev) => {
+			const current = prev[selectedRecord.id];
+			if (!current) return prev;
+			return {
+				...prev,
+				[selectedRecord.id]: {
+					...current,
+					includeVoiceRef,
+					exportStatus: null,
+				},
+			};
+		});
+	}
+
+	function handlePrepareNctExport() {
+		if (!selectedRecord || !selectedNctRuntime) return;
+		const entries = selectedNctRuntime.nctPackage.entries.map((entry) => ({
+			path: entry.path,
+			bytes: new Uint8Array(0),
+		}));
+		const audioPreset = selectedNctRuntime.nctPackage.audioPreset ?? {};
+		const exportResult = prepareNctExportEntries(entries, audioPreset, {
+			includeVoiceRef: selectedNctRuntime.includeVoiceRef,
+		});
+		const exportStatus: NctExportCheckStatus = exportResult.ok
+			? exportResult.excludedVoiceRef
+				? { kind: "excluded", entryCount: exportResult.entries.length }
+				: { kind: "included", entryCount: exportResult.entries.length }
+			: { kind: "missing_consent" };
+
+		setNctRuntimeByCardId((prev) => {
+			const current = prev[selectedRecord.id];
+			if (!current) return prev;
+			return {
+				...prev,
+				[selectedRecord.id]: {
+					...current,
+					exportStatus,
+				},
+			};
+		});
 	}
 
 	function triggerFilePicker() {
@@ -625,6 +766,12 @@ export function CharCardApp({
 
 		const remaining = importedCards.filter((item) => item.id !== record.id);
 		setImportedCards(remaining);
+		setNctRuntimeByCardId((prev) => {
+			if (!(record.id in prev)) return prev;
+			const next = { ...prev };
+			delete next[record.id];
+			return next;
+		});
 		if (selectedCardId === record.id) {
 			setSelectedCardId(nextFocusRecord?.id ?? "");
 			setGreetingIndex(0);
@@ -652,7 +799,9 @@ export function CharCardApp({
 		if (!storageError) return;
 		const { kind, record } = storageError;
 		if (kind === "save") {
-			await writeCard(() => persistImportedRecord(record));
+			await writeCard(async () => {
+				await persistImportedRecord(record);
+			});
 		} else {
 			await executeDeleteCard(record);
 		}
@@ -1120,6 +1269,118 @@ export function CharCardApp({
 									) : null}
 								</div>
 							</div>
+
+							{selectedNctRuntime &&
+							selectedNctRuntime.stageState.scenes.length > 0 ? (
+								<section
+									className="charcard-app__nct-stage-panel"
+									data-testid="charcard-nct-stage-panel"
+									aria-label={msg("charcard.nctStageTitle")}
+								>
+									<div className="charcard-app__nct-stage-header">
+										<h3>{msg("charcard.nctStageTitle")}</h3>
+										<span
+											className="charcard-app__badge"
+											data-testid="nct-stage-speech-tier"
+										>
+											{msg("charcard.nctStageSpeechTierLabel")}:{" "}
+											{selectedNctRuntime.stageState.avatar.speechTier}
+										</span>
+									</div>
+									<div className="charcard-app__nct-scene-buttons">
+										<button
+											type="button"
+											className={`charcard-app__btn ${selectedNctRuntime.stageState.activeSceneId === null ? "charcard-app__btn--primary" : ""}`}
+											aria-pressed={
+												selectedNctRuntime.stageState.activeSceneId === null
+											}
+											onClick={() => handleSelectNctScene(null)}
+											data-testid="nct-scene-btn-default"
+										>
+											{msg("charcard.nctStageDefaultScene")}
+										</button>
+										{selectedNctRuntime.stageState.scenes.map((scene) => {
+											const isActive =
+												selectedNctRuntime.stageState.activeSceneId ===
+												scene.id;
+											return (
+												<button
+													key={scene.id}
+													type="button"
+													className={`charcard-app__btn ${isActive ? "charcard-app__btn--primary" : ""}`}
+													aria-pressed={isActive}
+													onClick={() => handleSelectNctScene(scene.id)}
+													data-testid={`nct-scene-btn-${scene.id}`}
+												>
+													{scene.name}
+												</button>
+											);
+										})}
+									</div>
+									<dl className="charcard-app__nct-stage-summary">
+										<div>
+											<dt>{msg("charcard.nctStageActiveSceneLabel")}</dt>
+											<dd data-testid="nct-stage-active-scene">
+												{selectedNctContext?.activeSceneName ??
+													msg("charcard.nctStageDefaultScene")}
+											</dd>
+										</div>
+										<div>
+											<dt>{msg("charcard.nctStageBackgroundLabel")}</dt>
+											<dd data-testid="nct-stage-active-bg">
+												{selectedNctRuntime.stageState.activeBackgroundPath ??
+													msg("charcard.nctStageNone")}
+											</dd>
+										</div>
+										<div>
+											<dt>{msg("charcard.nctStageBgmLabel")}</dt>
+											<dd data-testid="nct-stage-active-bgm">
+												{selectedNctRuntime.stageState.activeBgmPath ??
+													msg("charcard.nctStageNone")}
+											</dd>
+										</div>
+									</dl>
+									<div className="charcard-app__nct-export-controls">
+										<label className="charcard-app__nct-export-toggle">
+											<input
+												type="checkbox"
+												checked={selectedNctRuntime.includeVoiceRef}
+												onChange={(e) =>
+													handleToggleNctExportVoiceRef(e.target.checked)
+												}
+												data-testid="nct-export-include-voice-ref"
+											/>
+											<span>
+												{msg("charcard.nctExportIncludeVoiceRefLabel")}
+											</span>
+										</label>
+										<button
+											type="button"
+											className="charcard-app__btn"
+											onClick={handlePrepareNctExport}
+											data-testid="nct-export-prepare-btn"
+										>
+											{msg("charcard.nctExportPrepareButton")}
+										</button>
+									</div>
+									{selectedNctRuntime.exportStatus ? (
+										<output
+											className={`charcard-app__notice ${selectedNctRuntime.exportStatus.kind === "missing_consent" ? "charcard-app__notice--warn" : ""}`}
+											data-testid="nct-export-status"
+										>
+											{selectedNctRuntime.exportStatus.kind === "excluded"
+												? msg("charcard.nctExportExcludedVoiceRef", {
+														count: selectedNctRuntime.exportStatus.entryCount,
+													})
+												: selectedNctRuntime.exportStatus.kind === "included"
+													? msg("charcard.nctExportIncludedVoiceRef", {
+															count: selectedNctRuntime.exportStatus.entryCount,
+														})
+													: msg("charcard.nctExportMissingConsent")}
+										</output>
+									) : null}
+								</section>
+							) : null}
 
 							{(isCurrentCardActive ? activeResult : previewPromptResult)
 								?.truncated ? (

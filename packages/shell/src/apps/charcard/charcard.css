@@ -423,6 +423,72 @@
 	gap: 8px;
 }
 
+.charcard-app__nct-stage-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 14px;
+	border: 1px solid var(--border-color);
+	border-radius: 12px;
+	background: var(--bg-primary);
+}
+
+.charcard-app__nct-stage-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.charcard-app__nct-stage-header h3 {
+	margin: 0;
+	font-size: 14px;
+	color: var(--text-secondary);
+}
+
+.charcard-app__nct-scene-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.charcard-app__nct-stage-summary {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 8px 12px;
+	margin: 0;
+	font-size: 12px;
+}
+
+.charcard-app__nct-stage-summary dt {
+	color: var(--text-secondary);
+	font-weight: 600;
+}
+
+.charcard-app__nct-stage-summary dd {
+	margin: 2px 0 0;
+	color: var(--text-primary);
+	word-break: break-all;
+}
+
+.charcard-app__nct-export-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--border-color);
+}
+
+.charcard-app__nct-export-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+	cursor: pointer;
+}
+
 .charcard-app__greeting-box h3,
 .charcard-app__section h3 {
 	margin: 0 0 8px;

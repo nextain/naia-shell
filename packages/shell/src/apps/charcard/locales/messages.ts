@@ -121,6 +121,22 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 		"Isolated {count} executable/script field(s) ({fields}) from this .risum module without running them.",
 	"charcard.importNoticeNctSummary":
 		'Loaded .nct theme "{name}" ({scenes} scenes, {tier} speech tier).',
+	"charcard.nctStageTitle": ".nct Stage & Export Controls",
+	"charcard.nctStageDefaultScene": "Default Stage",
+	"charcard.nctStageActiveSceneLabel": "Active Scene",
+	"charcard.nctStageBackgroundLabel": "Background",
+	"charcard.nctStageBgmLabel": "BGM",
+	"charcard.nctStageSpeechTierLabel": "Speech Tier",
+	"charcard.nctStageNone": "None",
+	"charcard.nctExportIncludeVoiceRefLabel":
+		"Include reference voice (voice-ref.wav, opt-in)",
+	"charcard.nctExportPrepareButton": "Check Share Settings",
+	"charcard.nctExportExcludedVoiceRef":
+		"Safe share ready: voice-ref.wav excluded ({count} entries retained).",
+	"charcard.nctExportIncludedVoiceRef":
+		"Opt-in share ready: voice-ref.wav included with verified consent ({count} entries).",
+	"charcard.nctExportMissingConsent":
+		"Blocked (NCT_VOICE_REF_MISSING_CONSENT): valid consent_at and consent_scope metadata are required to include voice-ref.wav.",
 } as const;
 
 export type CharCardMessageKey = keyof typeof CHARCARD_ENGLISH_MESSAGES;
@@ -242,6 +258,21 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 		".risum 모듈의 실행 가능 필드 {count}건({fields})을 실행하지 않고 격리했습니다.",
 	"charcard.importNoticeNctSummary":
 		'.nct 테마 "{name}"을 불러왔습니다 (씬 {scenes}개, 발화 티어 {tier}).',
+	"charcard.nctStageTitle": ".nct 스테이지·공유 설정",
+	"charcard.nctStageDefaultScene": "기본 스테이지",
+	"charcard.nctStageActiveSceneLabel": "활성 씬",
+	"charcard.nctStageBackgroundLabel": "활성 배경",
+	"charcard.nctStageBgmLabel": "활성 BGM",
+	"charcard.nctStageSpeechTierLabel": "발화 티어",
+	"charcard.nctStageNone": "없음",
+	"charcard.nctExportIncludeVoiceRefLabel": "레퍼런스 음성 포함(옵트인)",
+	"charcard.nctExportPrepareButton": "공유 설정 확인",
+	"charcard.nctExportExcludedVoiceRef":
+		"외부 공유 준비 완료: voice-ref.wav가 기본 제외되었습니다 ({count}개 항목 유지).",
+	"charcard.nctExportIncludedVoiceRef":
+		"옵트인 공유 준비 완료: 동의가 확인되어 voice-ref.wav가 포함됩니다 ({count}개 항목).",
+	"charcard.nctExportMissingConsent":
+		"차단됨 (NCT_VOICE_REF_MISSING_CONSENT): voice-ref.wav를 포함하려면 유효한 consent_at·consent_scope 동의 메타데이터가 필요합니다.",
 };
 
 export const CHARCARD_MESSAGES_BY_LOCALE: Record<
