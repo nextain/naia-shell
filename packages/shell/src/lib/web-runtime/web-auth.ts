@@ -21,11 +21,11 @@ import { Logger } from "../logger";
 import { makeOnboardingSession } from "../onboarding-core";
 import { applyNaiaCloudModelDefaults, effectiveMainRole } from "../slots/model";
 import { getDefaultDragonVoiceForLocale } from "../tts/dragon-voice-defaults";
-import {
-	lockAgentWorkerAccountSession,
-	syncAgentWorkerAccountSession,
-} from "./agent-bridge";
 import { emitWebEvent } from "./event-bus";
+import {
+	dispatchOpfsAccountSessionLock,
+	dispatchOpfsAccountSessionSync,
+} from "./opfs-account-session-bus";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { readWebAppInstallId, WEB_APP_INSTALL_PARAM } from "./web-app-install-link";
 import { getWebBasePath, isWebMode } from "./web-assets";
@@ -467,9 +467,9 @@ export async function completeWebNaiaLogin(
 	}
 
 	if (!kiosk && nextUserId) {
-		void syncAgentWorkerAccountSession(nextUserId, naiaKey);
+		dispatchOpfsAccountSessionSync(nextUserId, naiaKey);
 	} else if (!kiosk) {
-		void lockAgentWorkerAccountSession();
+		dispatchOpfsAccountSessionLock();
 	}
 
 	emitWebEvent("naia_auth_complete", {
@@ -688,7 +688,7 @@ export function getWebAuthenticatedUserId(): string | undefined {
 
 /** 로그아웃 단추로만 브라우저 저장소의 로그인 키를 지우고 첫 로그인 화면으로 되돌린다. */
 export function logoutWebSession(): void {
-	void lockAgentWorkerAccountSession();
+	dispatchOpfsAccountSessionLock();
 	try {
 		if (typeof localStorage !== "undefined") {
 			localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
@@ -800,7 +800,7 @@ export async function syncWebAuthFromPortalSession(opts?: {
 				const persistedKey = getWebAuthKey();
 				const persistedUserId = getWebAuthenticatedUserId();
 				if (persistedKey && persistedUserId) {
-					void syncAgentWorkerAccountSession(persistedUserId, persistedKey);
+					dispatchOpfsAccountSessionSync(persistedUserId, persistedKey);
 				}
 			}
 			return { ok: true, status: "already_authenticated" };
