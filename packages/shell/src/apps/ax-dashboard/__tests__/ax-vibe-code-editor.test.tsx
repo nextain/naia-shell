@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	AxVibeCodeEditor,
 	detectVibeLanguage,
 	getVibeLanguageExtension,
 } from "../AxVibeCodeEditor";
@@ -134,5 +135,98 @@ describe("AxVibePreviewPanel code editor & format integration", () => {
 		}
 		expect(getVibeLanguageExtension("plain.txt")).toBeNull();
 		expect(detectVibeLanguage("plain.txt")).toBe("plaintext");
+	});
+
+	it("mounts real CodeMirror 6 editor, syncs external value, and fires Shift+Alt+F / Ctrl+S shortcuts", () => {
+		const origUserAgent = Object.getOwnPropertyDescriptor(
+			window.navigator,
+			"userAgent",
+		);
+		const origGetClientRects = Range.prototype.getClientRects;
+		const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+
+		Object.defineProperty(window.navigator, "userAgent", {
+			value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0",
+			configurable: true,
+		});
+		Range.prototype.getClientRects = (() =>
+			({
+				length: 0,
+				item: () => null,
+				[Symbol.iterator]: function* () {},
+			}) as unknown as DOMRectList) as typeof Range.prototype.getClientRects;
+		Range.prototype.getBoundingClientRect = (() =>
+			({
+				x: 0,
+				y: 0,
+				width: 0,
+				height: 0,
+				top: 0,
+				right: 0,
+				bottom: 0,
+				left: 0,
+				toJSON: () => ({}),
+			}) as DOMRect) as typeof Range.prototype.getBoundingClientRect;
+
+		try {
+			const onChange = vi.fn();
+			const onFormat = vi.fn();
+			const onSave = vi.fn();
+
+			const { container, rerender } = render(
+				<AxVibeCodeEditor
+					filePath="work/vibe/app.js"
+					value="const x = 1;"
+					onChange={onChange}
+					onFormat={onFormat}
+					onSave={onSave}
+				/>,
+			);
+
+			const wrapper = screen.getByTestId("ax-vibe-code-editor");
+			expect(wrapper).toHaveAttribute("data-language", "javascript");
+			expect(container.querySelector("textarea")).toBeNull();
+
+			const cmEditor = container.querySelector(".cm-editor");
+			const cmContent = container.querySelector(".cm-content");
+			expect(cmEditor).not.toBeNull();
+			expect(cmContent).not.toBeNull();
+			expect(cmContent?.textContent).toContain("const x = 1;");
+
+			// External value sync must update CM doc without firing onChange
+			rerender(
+				<AxVibeCodeEditor
+					filePath="work/vibe/app.js"
+					value="const y = 2;"
+					onChange={onChange}
+					onFormat={onFormat}
+					onSave={onSave}
+				/>,
+			);
+			expect(cmContent?.textContent).toContain("const y = 2;");
+			expect(onChange).not.toHaveBeenCalled();
+
+			// CodeMirror keymap: Shift-Alt-f and Ctrl-s
+			fireEvent.keyDown(cmContent as Element, {
+				key: "f",
+				code: "KeyF",
+				shiftKey: true,
+				altKey: true,
+			});
+			expect(onFormat).toHaveBeenCalledTimes(1);
+
+			fireEvent.keyDown(cmContent as Element, {
+				key: "s",
+				code: "KeyS",
+				ctrlKey: true,
+			});
+			expect(onSave).toHaveBeenCalledTimes(1);
+		} finally {
+			if (origUserAgent) {
+				Object.defineProperty(window.navigator, "userAgent", origUserAgent);
+			}
+			Range.prototype.getClientRects = origGetClientRects;
+			Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
+		}
 	});
 });

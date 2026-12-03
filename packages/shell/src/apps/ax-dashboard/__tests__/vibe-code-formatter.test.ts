@@ -135,4 +135,33 @@ describe("vibe code-formatter", () => {
 		expect(res.changed).toBe(false);
 		expect(res.formatted).toBe(md);
 	});
+
+	it("preserves JS regex literals containing ;, {, } without corrupting syntax and keeps division intact", () => {
+		const minified =
+			'const re=/[;{}]/g;const a=1;function check(s){return /foo;bar{1,2}/i.test(s);}const ratio=10/2;const next=20/4;';
+		const first = formatCode(minified, "work/vibe/regex.js");
+		expect(first.language).toBe("javascript");
+		expect(first.formatted).toContain("const re=/[;{}]/g;");
+		expect(first.formatted).toContain("return /foo;bar{1,2}/i.test(s);");
+		expect(first.formatted).toContain("const ratio=10/2;");
+		expect(first.formatted).toContain("const next=20/4;");
+		// Must parse as valid JavaScript (no newline injected inside regex literal)
+		expect(() => new Function(first.formatted)).not.toThrow();
+
+		const second = formatCode(first.formatted, "work/vibe/regex.js");
+		expect(second.formatted).toBe(first.formatted);
+		expect(second.changed).toBe(false);
+	});
+
+	it("does not misparse comparison operators like '< b && c >' as HTML tags", () => {
+		const html = "<div><p>a < b && c > d</p><br>x < 10 && y > 5</div>";
+		const first = formatCode(html, "work/vibe/expr.html");
+		expect(first.formatted).toBe(
+			["<div>", "  <p>a < b && c > d</p>", "  <br>", "  x < 10 && y > 5", "</div>"].join("\n"),
+		);
+
+		const second = formatCode(first.formatted, "work/vibe/expr.html");
+		expect(second.formatted).toBe(first.formatted);
+		expect(second.changed).toBe(false);
+	});
 });
