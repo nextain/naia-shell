@@ -62,10 +62,7 @@ const call = (name: string, args: Record<string, unknown> = {}) => ({
 	args,
 });
 
-function make(
-	root = fakeRoot(),
-	extra?: { fetchImpl?: (...args: unknown[]) => Promise<unknown> },
-) {
+function make(root = fakeRoot(), extra?: { fetchImpl?: unknown }) {
 	const ex = withWebAppTools(base, {
 		getRoot: async () => root as never,
 		clock: () => new Date("2026-11-14T04:00:00Z"),
@@ -88,13 +85,15 @@ describe.skipIf(!mod)("web app tools", () => {
 	});
 
 	it("get_weather fetches Open-Meteo via fetchImpl and formats temperature/code", async () => {
-		const fetchMock = vi.fn(async () => ({
-			ok: true,
-			status: 200,
-			json: async () => ({
-				current: { temperature_2m: 12.3, weather_code: 3 },
+		const fetchMock = vi.fn(
+			async (_url: string, _init?: { signal?: AbortSignal }) => ({
+				ok: true,
+				status: 200,
+				json: async () => ({
+					current: { temperature_2m: 12.3, weather_code: 3 },
+				}),
 			}),
-		}));
+		);
 		const r = await make(fakeRoot(), { fetchImpl: fetchMock }).ex.execute(
 			call("get_weather", { latitude: 37.5665, longitude: 126.978 }),
 			{},
@@ -102,10 +101,7 @@ describe.skipIf(!mod)("web app tools", () => {
 		expect(r.isError).toBeUndefined();
 		expect(r.output).toBe("기온 12.3°C, 코드 3");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
-		const [calledUrl, calledInit] = fetchMock.mock.calls[0] as [
-			string,
-			{ signal?: AbortSignal } | undefined,
-		];
+		const [calledUrl, calledInit] = fetchMock.mock.calls[0];
 		expect(calledUrl).toBe(
 			"https://api.open-meteo.com/v1/forecast?latitude=37.5665&longitude=126.978&current=temperature_2m,weather_code&timezone=auto",
 		);
@@ -164,6 +160,21 @@ describe.skipIf(!mod)("web app tools", () => {
 			{},
 		);
 		expect(r2.isError).toBe(true);
+	});
+
+	it("fetchOpenMeteoWeather aborts request when timeout expires", async () => {
+		expect(typeof fetchOpenMeteoWeather).toBe("function");
+		const fetchMock = vi.fn(
+			async (_url: string, init?: { signal?: AbortSignal }) =>
+				new Promise<never>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => {
+						reject(init.signal?.reason ?? new Error("aborted"));
+					});
+				}),
+		);
+		await expect(
+			fetchOpenMeteoWeather!(37.5665, 126.978, undefined, fetchMock, 15),
+		).rejects.toThrow("open-meteo timeout");
 	});
 
 	it("fetchOpenMeteoWeather forwards caller AbortSignal", async () => {
