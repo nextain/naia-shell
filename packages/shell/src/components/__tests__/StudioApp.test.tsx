@@ -25,6 +25,36 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		expect(status.tagName).toBe("OUTPUT");
 	});
 
+	it("applies explicit inline flex layout styles to section, header, and iframe without relying on Tailwind", () => {
+		render(<StudioApp environment="development" locale="ko" />);
+
+		const section = screen.getByTestId("naia-studio-app");
+		expect(section.style.display).toBe("flex");
+		expect(section.style.flexDirection).toBe("column");
+		expect(section.style.width).toBe("100%");
+		expect(section.style.height).toBe("100%");
+		expect(section.style.minHeight).toMatch(/^0(px)?$/);
+		expect(section.style.overflow).toBe("hidden");
+
+		const header = section.querySelector("header");
+		expect(header).not.toBeNull();
+		expect(header?.style.flexShrink).toBe("0");
+		expect(header?.style.display).toBe("flex");
+		expect(header?.style.alignItems).toBe("center");
+		expect(header?.style.justifyContent).toBe("space-between");
+		expect(header?.style.gap).toBe("12px");
+		expect(header?.style.padding).toBe("8px 16px");
+
+		const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+		expect(iframe.style.display).toBe("block");
+		expect(iframe.style.width).toBe("100%");
+		expect(iframe.style.height).toBe("100%");
+		expect(iframe.style.flex).toBe("1 1 auto");
+		expect(iframe.style.minHeight).toMatch(/^0(px)?$/);
+		expect(iframe.style.borderWidth).toMatch(/^0(px)?$/);
+		expect(iframe.hasAttribute("credentialless")).toBe(false);
+	});
+
 	it("ignores postMessage events from untrusted origins", async () => {
 		const enqueueDesktopRequest = vi.fn();
 		const onApplied = vi.fn();
