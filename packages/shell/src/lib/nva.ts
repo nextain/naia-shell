@@ -6,6 +6,11 @@
 // 브라우저(VideoAvatarCanvas)는 cascade 토킹 모드에서 façade(/load_nva)가 이 번들을 로드해
 // face_bbox 헤드토킹을 렌더한다. cascade `output_cascade/nva_loader.py` 와 필드/파생 로직 parity.
 
+import type {
+	NvaLightSpeechManifest,
+	NvaSpeechTier,
+} from "./avatar/nva-speech/speech-tier-schema";
+
 export interface NvaAnimation {
 	clip: string;
 	/** 선택 — 자세 변화(앉기/눕기)가 있는 멀티상태에서만. 단일상태(서있기) 아바타는 없음. */
@@ -80,6 +85,10 @@ export interface NvaManifest {
 		layout?: string;
 		clips?: Record<string, string>;
 	};
+	/** D17-rev1 발화 티어 선언(선택). 미지정 시 `"full"`로 해석(하위 호환 100%). */
+	speech_tier?: NvaSpeechTier;
+	/** D17-rev1 경량 발화(`speech_tier === "light"`) 전용 매니페스트 메타데이터. */
+	speech_light?: NvaLightSpeechManifest;
 }
 
 export interface NvaLocalizedSpeech {
@@ -121,7 +130,10 @@ export interface NvaVrmSlots {
 	};
 	expressions?: Record<string, NvaExpressionSlot>;
 	visemes?: Record<string, NvaVisemeSlot>;
-	motions?: Record<string, { clip: string; loop?: boolean; expression?: string }>;
+	motions?: Record<
+		string,
+		{ clip: string; loop?: boolean; expression?: string }
+	>;
 	speech?: Record<string, NvaSpeechSlot>;
 }
 

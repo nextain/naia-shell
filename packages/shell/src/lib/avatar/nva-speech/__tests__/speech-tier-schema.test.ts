@@ -207,7 +207,12 @@ describe("validateLightMouthOpennessGate & assertLightMouthOpennessGate (D23 reg
 
 	it("rejects non-positive or non-finite minOpennessDelta thresholds", () => {
 		const manifest = validLightManifest();
-		for (const badThreshold of [0, -0.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+		for (const badThreshold of [
+			0,
+			-0.1,
+			Number.NaN,
+			Number.POSITIVE_INFINITY,
+		]) {
 			const result = validateLightMouthOpennessGate(manifest, badThreshold);
 			expect(result.ok).toBe(false);
 			expect(result.violations[0]?.code).toBe("invalid_threshold");
