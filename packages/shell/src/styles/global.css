@@ -12062,27 +12062,36 @@ body.resizing-col * {
 }
 
 .workspace-editor__preview table {
+	display: table;
 	width: 100%;
+	border: 1px solid rgba(255, 255, 255, 0.22);
 	border-collapse: collapse;
 	margin: 12px 0;
 	font-size: calc(13px * var(--ui-font-scale, 1));
 }
 
 .workspace-editor__preview th {
-	background: var(--surface-2, #2a2a2a);
-	padding: 6px 10px;
+	background: rgba(255, 255, 255, 0.10);
+	border: 1px solid rgba(255, 255, 255, 0.24);
+	border-bottom: 2px solid rgba(255, 255, 255, 0.34);
+	font-weight: 600;
+	color: var(--text-primary, #f0f0f0);
+	padding: 8px 12px;
 	text-align: left;
-	border-bottom: 2px solid var(--border, #444);
 	white-space: nowrap;
 }
 
 .workspace-editor__preview td {
-	padding: 5px 10px;
-	border-bottom: 1px solid var(--border, #333);
+	border: 1px solid rgba(255, 255, 255, 0.18);
+	padding: 7px 12px;
 }
 
-.workspace-editor__preview tr:hover {
+.workspace-editor__preview tbody tr:nth-child(even) {
 	background: rgba(255, 255, 255, 0.03);
+}
+
+.workspace-editor__preview tbody tr:hover {
+	background: rgba(255, 255, 255, 0.06);
 }
 
 .workspace-editor__preview:focus-visible {

@@ -1,6 +1,12 @@
+import { useState } from "react";
 import { t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { isWebMode } from "../lib/web-runtime/web-assets";
+
+const DISMISSED_STORAGE_KEY = "naia.safariNotice.dismissed";
+
+const NON_SAFARI_UA =
+	/Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|Opera|FxiOS|Firefox|Vivaldi|Brave|DuckDuckGo|SamsungBrowser|Whale/i;
 
 /** iPadOS desktop mode reports MacIntel, but also reports multiple touch points. */
 export function isMacSafari(
@@ -17,20 +23,56 @@ export function isMacSafari(
 	);
 }
 
+/** Detects macOS, iPadOS (desktop & mobile mode), and iOS Safari while excluding other browsers and WebViews. */
+export function isSafariBrowser(
+	info: Pick<Navigator, "userAgent" | "platform" | "maxTouchPoints">,
+): boolean {
+	const ua = info.userAgent;
+	if (NON_SAFARI_UA.test(ua)) return false;
+	const isAppleUa = /Macintosh|iPhone|iPad|iPod/.test(ua);
+	const isApplePlatform = /Mac|iPhone|iPad|iPod/i.test(info.platform);
+	if (!isAppleUa || !isApplePlatform) return false;
+	return (
+		/Version\/[\d.]+.*Safari\//.test(ua) ||
+		/AppleWebKit\/.*Mobile\/.*Safari\//.test(ua)
+	);
+}
+
+function readDismissed(): boolean {
+	try {
+		return (
+			typeof sessionStorage !== "undefined" &&
+			sessionStorage.getItem(DISMISSED_STORAGE_KEY) === "1"
+		);
+	} catch {
+		return false;
+	}
+}
+
 export function MacSafariNotice({
 	reserveMenuSpace = false,
 }: { reserveMenuSpace?: boolean }) {
+	const [dismissed, setDismissed] = useState(readDismissed);
 	if (
+		dismissed ||
 		!isWebMode() ||
 		isKioskDemo() ||
 		typeof navigator === "undefined" ||
-		!isMacSafari(navigator)
+		!isSafariBrowser(navigator)
 	) {
 		return null;
 	}
 	const copy = (
 		key: "macSafari.title" | "macSafari.existingChrome" | "macSafari.download",
 	) => t(key);
+	const handleDismiss = () => {
+		try {
+			sessionStorage.setItem(DISMISSED_STORAGE_KEY, "1");
+		} catch {
+			// Ignore storage errors (e.g. private browsing quota); still dismiss in memory.
+		}
+		setDismissed(true);
+	};
 	return (
 		<aside
 			data-testid="mac-safari-notice"
@@ -40,7 +82,9 @@ export function MacSafariNotice({
 				flexShrink: 0,
 				boxSizing: "border-box",
 				width: "100%",
-				padding: reserveMenuSpace ? "10px 60px 10px 16px" : "10px 16px",
+				padding: reserveMenuSpace
+					? "10px 100px 10px 16px"
+					: "10px 44px 10px 16px",
 				background: "#eaf3ff",
 				color: "#14263e",
 				fontSize: "0.9rem",
@@ -62,6 +106,27 @@ export function MacSafariNotice({
 			>
 				{copy("macSafari.download")}
 			</a>
+			<button
+				type="button"
+				data-testid="mac-safari-notice-dismiss"
+				aria-label={t("webCredit.dismiss")}
+				onClick={handleDismiss}
+				style={{
+					position: "absolute",
+					top: "50%",
+					right: reserveMenuSpace ? "64px" : "10px",
+					transform: "translateY(-50%)",
+					background: "transparent",
+					border: "none",
+					color: "#14263e",
+					fontSize: "1.1rem",
+					lineHeight: 1,
+					padding: "4px 6px",
+					cursor: "pointer",
+				}}
+			>
+				×
+			</button>
 		</aside>
 	);
 }

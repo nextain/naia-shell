@@ -76,7 +76,7 @@ test("public entry: Safari notice, login modal, and authentication", async ({
 	const notice = page.getByTestId("mac-safari-notice");
 	await expect(notice).toHaveCount(1);
 	await expect(notice).toContainText(
-		"Mac에서는 Chrome으로 나이아를 열어 주세요.",
+		"Safari에서는 아바타 등 일부 기능이 제한될 수 있어요. Chrome으로 나이아를 열어 주세요.",
 	);
 	await expect(notice).toContainText("현재 주소를 Chrome에서");
 	const link = notice.getByRole("link", { name: "Chrome 받기" });
@@ -108,22 +108,30 @@ test("public entry: Safari notice, login modal, and authentication", async ({
 		localStorage.setItem("naia-remote-key", "test-authenticated-key");
 		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
 	});
-	await expect(notice).toHaveCount(0);
+	await expect(notice).toHaveCount(1);
 	await expect(modal).toHaveCount(0);
+	await notice.getByTestId("mac-safari-notice-dismiss").click();
+	await expect(notice).toHaveCount(0);
 });
 
 for (const [name, ua, touch, platform] of [
-	["Chrome", chrome, 0, "MacIntel"],
 	["iPhone Safari", iPhoneSafari, 5, "iPhone"],
 	["iPad desktop Safari", safari, 5, "MacIntel"],
 ] as const) {
-	test(`public entry excludes ${name}`, async ({ page, baseURL }) => {
+	test(`public entry shows notice on ${name}`, async ({ page, baseURL }) => {
 		test.skip(process.env.SAFARI_LOGIN_REQUIRED === "1");
 		await setup(page, baseURL, ua, touch, "en", platform);
 		await expect(page.getByTestId("web-workspace-start-default")).toBeVisible();
-		await expect(page.getByTestId("mac-safari-notice")).toHaveCount(0);
+		await expect(page.getByTestId("mac-safari-notice")).toHaveCount(1);
 	});
 }
+
+test("public entry excludes Chrome", async ({ page, baseURL }) => {
+	test.skip(process.env.SAFARI_LOGIN_REQUIRED === "1");
+	await setup(page, baseURL, chrome, 0, "en", "MacIntel");
+	await expect(page.getByTestId("web-workspace-start-default")).toBeVisible();
+	await expect(page.getByTestId("mac-safari-notice")).toHaveCount(0);
+});
 
 test("required login: notice precedes login, errors and callback remain usable", async ({
 	page,
@@ -135,7 +143,9 @@ test("required login: notice precedes login, errors and callback remain usable",
 	const notice = page.getByTestId("mac-safari-notice");
 	const button = page.getByTestId("web-login-submit");
 	await expect(notice).toHaveCount(1);
-	await expect(notice).toContainText("On Mac, please open Naia in Chrome.");
+	await expect(notice).toContainText(
+		"Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
+	);
 	await fullyVisible(page, notice.getByRole("link", { name: "Get Chrome" }));
 	await fullyVisible(page, button);
 	await page.keyboard.press("Tab");
@@ -176,6 +186,6 @@ test("required login: notice precedes login, errors and callback remain usable",
 	await page.goto(
 		`/app/auth/callback#state=${state}&key=test-authenticated-key&onboarding_complete=1`,
 	);
-	await expect(notice).toHaveCount(0);
+	await expect(notice).toHaveCount(1);
 	await expect(page.getByTestId("web-login-screen")).toHaveCount(0);
 });

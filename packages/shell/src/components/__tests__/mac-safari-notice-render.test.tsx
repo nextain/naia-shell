@@ -20,7 +20,11 @@ const MAC_SAFARI_UA =
 const IPHONE_SAFARI_UA =
 	"Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1";
 
-function mockNavigator(userAgent: string, platform: string, maxTouchPoints: number) {
+function mockNavigator(
+	userAgent: string,
+	platform: string,
+	maxTouchPoints: number,
+) {
 	vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
 	vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
 	Object.defineProperty(navigator, "maxTouchPoints", {
@@ -109,10 +113,7 @@ describe("Mac Safari notice rendering", () => {
 	});
 
 	it("keeps showMacSafariNotice enabled after login in App.tsx", () => {
-		const appSource = readFileSync(
-			resolve(__dirname, "../../App.tsx"),
-			"utf8",
-		);
+		const appSource = readFileSync(resolve(__dirname, "../../App.tsx"), "utf8");
 		expect(appSource).toContain("showMacSafariNotice={true}");
 		expect(appSource).not.toContain("showMacSafariNotice={!webAuthenticated}");
 	});

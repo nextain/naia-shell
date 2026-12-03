@@ -1495,7 +1495,7 @@ const englishCore = {
 	"webCredit.emptyBody": "Continue with a local model or charge credits.",
 	"webCredit.continueLocal": "Continue locally",
 	"webCredit.dismiss": "Close",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"webCredit.signupHint": "200 Cr free on sign-up · Cloud chat cost varies by reply length",

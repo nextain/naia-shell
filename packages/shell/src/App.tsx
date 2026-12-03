@@ -1725,7 +1725,7 @@ export function App() {
 	return (
 		<>
 			<AppShellFrame
-				showMacSafariNotice={!webAuthenticated}
+				showMacSafariNotice={true}
 				appReady={appReady}
 				bootComplete={appReady && installedAppsReady}
 				backgroundFallback={backgroundFallback}
