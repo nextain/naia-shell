@@ -126,7 +126,10 @@ describe.skipIf(!mod)("web app tools", () => {
 
 	it("PC-only / not-yet tools answer with the single notice", async () => {
 		const { ex } = make();
-		for (const n of ["skill_workspace_terminal_exec", "skill_memory_recall"]) {
+		for (const n of [
+			"skill_workspace_terminal_exec",
+			"skill_browser_navigate",
+		]) {
 			const r = await ex.execute(call(n), {});
 			expect(r.output).toBe(WEB_PC_ONLY_NOTICE);
 			expect(r.isError).toBeUndefined();

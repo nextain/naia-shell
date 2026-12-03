@@ -265,7 +265,7 @@ describe.skipIf(!isWebMode)("web memory & knowledge tools (OPFS)", () => {
 			call("skill_knowledge_store", {
 				title: "Release Policy",
 				content:
-					"Deployment to dev.naia.land requires vitest pass and zero new type errors.",
+					"Deployment to staging.example.com requires vitest pass and zero new type errors.",
 			}),
 			{},
 		);
@@ -276,7 +276,7 @@ describe.skipIf(!isWebMode)("web memory & knowledge tools (OPFS)", () => {
 
 		// Immediately searchable via skill_knowledge_search
 		const searchStored = await ex.execute(
-			call("skill_knowledge_search", { query: "dev.naia.land vitest", k: 5 }),
+			call("skill_knowledge_search", { query: "staging.example.com vitest", k: 5 }),
 			{},
 		);
 		expect(searchStored.isError).toBeFalsy();

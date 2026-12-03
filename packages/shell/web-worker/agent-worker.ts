@@ -38,6 +38,10 @@ import {
 	makeWebTimeExecutor,
 	withWebAppTools,
 } from "./web-app-tools";
+import {
+	WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
+	withWebMemoryKnowledgeTools,
+} from "./web-memory-knowledge-tools";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
 import { makeOpfsReadFs } from "./opfs-read-fs";
 
@@ -232,6 +236,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 			: [
 					...BROWSER_READ_TOOL_NAMES,
 					...WEB_APP_TOOL_NAMES,
+					...WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
 					SKILL_YOUTUBE_BGM.name,
 				];
 
@@ -276,12 +281,17 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const browserReadTools = makeBrowserReadTools({
 			fs: makeOpfsReadFs(() => navigator.storage.getDirectory()),
 		});
-		// get_time / memo_* (same module as the app agent). Kiosk stays read-only.
+		// get_time / memo_* + OPFS memory & knowledge skills. Kiosk stays read-only.
 		const baseToolExecutor = isKioskDemo()
 			? browserReadTools
-			: withWebAppTools(browserReadTools, {
-					getRoot: () => navigator.storage.getDirectory() as never,
-				});
+			: withWebMemoryKnowledgeTools(
+					withWebAppTools(browserReadTools, {
+						getRoot: () => navigator.storage.getDirectory() as never,
+					}),
+					{
+						getRoot: () => navigator.storage.getDirectory() as never,
+					},
+				);
 
 		async function awaitKioskTools() {
 			const mod = await import("./kiosk-knowledge");
