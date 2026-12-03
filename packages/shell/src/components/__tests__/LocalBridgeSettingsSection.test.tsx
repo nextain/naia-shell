@@ -174,59 +174,84 @@ describe("LocalBridgeSettingsSection", () => {
 		).toBe("agy");
 	});
 
-	it("renders install/run onboarding guide with copyable npx/npm commands, desktop download note, and 6-digit PIN help", async () => {
+	it("renders verified local run guide without unpublished @naia/bridge commands, supports collapsible toggle, copy, and Korean labels", async () => {
 		const writeTextMock = vi.fn().mockResolvedValue(undefined);
 		Object.defineProperty(navigator, "clipboard", {
 			value: { writeText: writeTextMock },
 			configurable: true,
 		});
 
-		render(<LocalBridgeSettingsSection />);
+		const { container } = render(<LocalBridgeSettingsSection />);
 
-		const guide = screen.getByTestId("local-bridge-install-guide");
-		expect(guide.textContent).toContain("npx @naia/bridge start");
-		expect(guide.textContent).toContain(
-			"npm install -g @naia/bridge && naia-bridge start",
-		);
+		// Must NEVER expose unpublished @naia/bridge npm commands anywhere in rendered UI
+		expect(container.textContent).not.toContain("@naia/bridge");
+		expect(container.textContent).not.toContain("npx @naia/bridge");
+		expect(container.textContent).not.toContain("npm install -g @naia/bridge");
+
+		// Desktop app auto-pairing note is prominently shown in web environment
 		expect(
 			screen.getByTestId("local-bridge-desktop-download-note").textContent,
 		).toMatch(/데스크톱|내장 브리지/);
 
-		// 6-digit PIN onboarding help
+		// 3 clear steps and consistent Korean labels
+		expect(screen.getByTestId("local-bridge-step-1").textContent).toContain("1단계");
+		expect(screen.getByTestId("local-bridge-step-2").textContent).toContain("2단계");
+		expect(screen.getByTestId("local-bridge-step-3").textContent).toContain("3단계");
+		expect(screen.getByLabelText("브리지 주소")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-probe-btn").textContent).toBe("연결 확인");
+		expect(screen.getByLabelText("6자리 페어링 코드")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-pair-btn").textContent).toBe("연결");
+		expect(screen.getByTestId("local-bridge-revoke-btn").textContent).toBe("연결 해제");
+		expect(screen.getByLabelText("로컬 브리지 엔진 사용")).toBeTruthy();
+
+		// Collapsible manual terminal guide (closed by default, toggles open/closed)
+		const toggleBtn = screen.getByTestId("local-bridge-manual-toggle");
+		expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("local-bridge-manual-panel")).toBeNull();
+
+		fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+		expect(screen.getByTestId("local-bridge-manual-panel")).toBeTruthy();
+
+		const expectedCmd = [
+			"git clone --depth 1 https://github.com/nextain/naia-shell.git",
+			"cd naia-shell/packages/naia-bridge",
+			"npm install && npm run build",
+			"node ./bin/naia-bridge.mjs",
+		].join("\n");
+		const codeEl = screen.getByTestId("local-bridge-manual-cmd");
+		expect(codeEl.textContent).toBe(expectedCmd);
+
+		// 6-digit PIN onboarding help mentions actual script & Pairing code
 		const pinHelp = screen.getByTestId("local-bridge-pair-help");
-		expect(pinHelp.textContent).toContain(
-			"터미널에서 naia-bridge를 실행하면 출력되는 6자리 PIN 코드를 입력하세요.",
-		);
+		expect(pinHelp.textContent).toContain("node ./bin/naia-bridge.mjs");
+		expect(pinHelp.textContent).toContain("Pairing code");
 		expect(pinHelp.textContent).toContain("내장 브리지 시작");
 
-		// Click copy button for npx command
-		const copyNpxBtn = screen.getByTestId("local-bridge-copy-npx-btn");
-		fireEvent.click(copyNpxBtn);
+		// Click one-click copy button for verified manual command
+		const copyManualBtn = screen.getByTestId("local-bridge-copy-manual-btn");
+		fireEvent.click(copyManualBtn);
 		await waitFor(() => {
-			expect(writeTextMock).toHaveBeenCalledWith("npx @naia/bridge start");
-			expect(copyNpxBtn.textContent).toContain("복사됨");
+			expect(writeTextMock).toHaveBeenCalledWith(expectedCmd);
+			expect(copyManualBtn.textContent).toContain("복사됨");
 		});
 
-		// Click copy button for global npm install command
-		const copyNpmBtn = screen.getByTestId("local-bridge-copy-npm-btn");
-		fireEvent.click(copyNpmBtn);
-		await waitFor(() => {
-			expect(writeTextMock).toHaveBeenCalledWith(
-				"npm install -g @naia/bridge && naia-bridge start",
-			);
-			expect(copyNpmBtn.textContent).toContain("복사됨");
-		});
+		// Clicking toggle again collapses the panel
+		fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("local-bridge-manual-panel")).toBeNull();
 	});
 
-	it("handles missing clipboard API safely when clicking copy buttons", () => {
+	it("handles missing clipboard API safely when clicking manual copy button", () => {
 		Object.defineProperty(navigator, "clipboard", {
 			value: undefined,
 			configurable: true,
 		});
 
 		render(<LocalBridgeSettingsSection />);
-		const copyNpxBtn = screen.getByTestId("local-bridge-copy-npx-btn");
-		expect(() => fireEvent.click(copyNpxBtn)).not.toThrow();
+		fireEvent.click(screen.getByTestId("local-bridge-manual-toggle"));
+		const copyManualBtn = screen.getByTestId("local-bridge-copy-manual-btn");
+		expect(() => fireEvent.click(copyManualBtn)).not.toThrow();
 	});
 
 	it("activates local-bridge engine and reverts to direct on revoke/disconnect", async () => {
