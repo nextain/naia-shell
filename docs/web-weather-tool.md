@@ -42,4 +42,4 @@
 5. `get_weather returns isError on malformed payload or invalid JSON` — `temperature_2m: null` 누락 페이로드 및 잘못된 JSON 응답 시 `isError: true` 검증.
 6. `fetchOpenMeteoWeather aborts request when timeout expires` — 타임아웃 만료 시 요청 중단 및 타임아웃 에러 검증.
 7. `fetchOpenMeteoWeather forwards caller AbortSignal` — 호출자 `AbortController.abort()` 시 하위 `fetch`의 `signal` 즉시 중단 및 reject 전파 검증.
-8. 기존 회귀 7건(`get_time`, `memo_save` 승인 티어, `memo_*` OPFS 영속화/사전 로드, PC-only 미통합 도구 안내, base 도구 위임, 키오스크 `get_time` 단독 실행) 유지.
+8. 병합 공존 회귀 1건(`get_weather`·`skill_ax_*` 중복 없는 공존 및 `WEB_NOT_YET_TOOL_NAMES`에서 `get_weather`/`skill_memory_save` 제외 검증) 및 기존 회귀 7건(`get_time`, `memo_save` 승인 티어, `memo_*` OPFS 영속화/사전 로드, PC-only 미통합 도구 안내, base 도구 위임, 키오스크 `get_time` 단독 실행) 유지(총 15건).

@@ -87,7 +87,7 @@ UC15 제품 수용 확장(#84):
 | S19 | avatar 표현(VRM, AvatarCanvas) | UC2 | ExpressionPort | 측정 |
 | S19a | VRM/WebGL 초기화 실패·아바타 변경 재초기화 | UC2 | ExpressionPort·fault surface | 측정 — blank canvas/crash 없이 기존 현지화 오류 안내를 표시하고 ready 상태를 거짓으로 표시하지 않으며, 부분 초기화 자원을 정리한다. 다른 아바타 선택으로 `modelPath`가 바뀌면 다시 초기화하고 chat/settings는 계속 사용 가능 |
 | S20 | time | UC5 | skill(temporal) | 측정 |
-| S21 | weather | UC5 | skill(외부) | 측정 |
+| S21 | weather | UC5 | skill(외부·웹 워커 Open-Meteo) | 측정 (`web-app-tools.test.ts`, `docs/web-weather-tool.md`) |
 | S22 | memo(로컬 노트) | UC5 | skill(로컬 fs) | 측정 |
 | S23 | github(skill_github) | UC5 | skill·mcp(외부 auth) | 측정 |
 | S24 | obsidian(skill_obsidian) | UC5 | skill(로컬/외부) | 측정 |
@@ -3283,9 +3283,9 @@ P02 검증: 기본·빈 대화·진행·성공·오류 복구·좁은 폭 상태
 | `src/components/__tests__/AppMainContent.test.tsx`, `e2e/web-mobile-r12.spec.ts` | 창 크기 변경, 저장된 방향, 좁은 폭·메뉴·대화창 조작 |
 
 
-### UC-WEB-APP-TOOLS-20261114 — 웹에서도 지금 시각과 메모를 앱과 같은 도구로 쓴다
+### UC-WEB-APP-TOOLS-20261114 — 웹에서도 지금 시각·날씨·메모·AX 도구를 앱과 같은 도구로 쓴다
 
-웹 버전의 AI 는 앱과 같은 이름·같은 인자의 도구로 지금 시각(`get_time`)과 메모(`memo_list`, `memo_get`, `memo_save`)를 쓴다. 메모 저장은 앱처럼 사용자 승인을 받고, 브라우저 저장소에 남는다. 전시(kiosk) 판의 도구는 바뀌지 않는다. 앱에서만 되는 도구(브라우저 웹뷰·작업공간·위임)와 아직 통합되지 않은 도구(기억·지식)를 AI 가 부르면 "현재 앱에서는 되고 웹버전 통합 진행중입니다." 만 돌려준다. 근거: `packages/shell/web-worker/web-app-tools.ts`, 시험 `web-worker/__tests__/web-app-tools.test.ts`.
+웹 버전의 AI 는 앱과 같은 이름·같은 인자의 도구로 지금 시각(`get_time`), 날씨(`get_weather`, 웹 워커에서 공개 Open-Meteo API 직접 호출), 메모(`memo_list`, `memo_get`, `memo_save`), AX 대시보드 도구(`skill_ax_*`)를 쓴다. 메모 저장은 앱처럼 사용자 승인을 받고, 브라우저 저장소에 남는다. 전시(kiosk) 판의 도구는 바뀌지 않는다(`get_time`만 노출). 앱에서만 되는 도구(브라우저 웹뷰·작업공간·위임)와 아직 통합되지 않은 도구(기억·지식)를 AI 가 부르면 "현재 앱에서는 되고 웹버전 통합 진행중입니다." 만 돌려준다. 근거: `packages/shell/web-worker/web-app-tools.ts`, 계약 문서 `docs/web-weather-tool.md`, 시험 `web-worker/__tests__/web-app-tools.test.ts`.
 
 ## UC-WEB-BOOT-RUNTIME-SEPARATION
 
@@ -4117,7 +4117,7 @@ Test Coverage Map (P02)
 | UC-WEB-A-R6 | 앱 아이콘 데스크톱 동일 자산 | `app-store-adapter-package-icon.test.ts`, `e2e/web-gpu-a-ui.spec.ts` |
 | UC-WEB-A-R8 | 상단 막대 음악 플레이어 오른쪽 설정 | `AppBar.test.tsx`, `e2e/web-gpu-a-ui.spec.ts` |
 | UC-WEB-APP-CATALOG | 상점 진입 설치 권한 오류 | `e2e/web-app-store-catalog.spec.ts`, `app-catalog.test.ts`, `app-store-adapter.test.ts` |
-| UC-WEB-APP-TOOLS-20261114 | 시각 메모 동일 도구 | `web-worker/__tests__/web-app-tools.test.ts` |
+| UC-WEB-APP-TOOLS-20261114 | 시각 날씨 메모 AX 동일 도구 | `web-worker/__tests__/web-app-tools.test.ts` |
 | UC-WEB-AVATAR-CLIP | 첫 화면 대기 아바타 재생 | `prebaked-renderer.test.ts`, `VideoAvatarCanvas.test.tsx` |
 | UC-WEB-BGM-CATALOG-TRUTH | 목록 곡 실제 재생 일치 | `e2e/web-bgm-r7.spec.ts`, `src/lib/__tests__/bgm-skill.test.ts`, `BgmPlayer.test.tsx` |
 | UC-WEB-BGM-LOCAL-IMPORT | 로컬 탭 파일 올리기 | `e2e/web-bgm-r10.spec.ts`, `src/lib/web-runtime/__tests__/web-bgm-music.test.ts` |
