@@ -30,6 +30,9 @@ vi.mock("@naia-agent/adapters/knowledge-skill.js", () => ({
 	})),
 }));
 
+const withWebAppToolsMock = vi.fn((base: unknown) => base);
+const withWebMemoryKnowledgeToolsMock = vi.fn((base: unknown) => base);
+
 vi.mock("../web-app-tools", () => ({
 	WEB_APP_TOOL_NAMES: ["get_time"],
 	WEB_TIME_TOOL_NAME: "get_time",
@@ -37,13 +40,28 @@ vi.mock("../web-app-tools", () => ({
 		specs: () => [],
 		execute: vi.fn(async () => ({ output: "" })),
 	})),
-	withWebAppTools: vi.fn((base: unknown) => base),
+	withWebAppTools: withWebAppToolsMock,
+}));
+
+vi.mock("../web-memory-knowledge-tools", () => ({
+	WEB_MEMORY_KNOWLEDGE_TOOL_NAMES: [
+		"skill_memory_recall",
+		"skill_memory_save",
+		"skill_knowledge_search",
+		"skill_knowledge_ask",
+		"skill_knowledge_scope",
+		"skill_knowledge_graph",
+		"skill_knowledge_store",
+	],
+	withWebMemoryKnowledgeTools: withWebMemoryKnowledgeToolsMock,
 }));
 
 async function bootAgentWorker(kioskDemo: "0" | "1") {
 	vi.resetModules();
 	startBrowserAgentMock.mockClear();
 	makeAnchoredBrowserCompactionMock.mockClear();
+	withWebAppToolsMock.mockClear();
+	withWebMemoryKnowledgeToolsMock.mockClear();
 
 	const outer = new MessageChannel();
 	const inner = new MessageChannel();
@@ -115,6 +133,8 @@ describe("agent-worker compaction wiring", () => {
 				makeAnchoredBrowserCompactionMock.mock.results[0]?.value,
 			);
 			expect(agentOpts?.compactThresholdTokens).toBe(44_800);
+			expect(withWebAppToolsMock).toHaveBeenCalledTimes(1);
+			expect(withWebMemoryKnowledgeToolsMock).toHaveBeenCalledTimes(1);
 		} finally {
 			env.cleanup();
 		}
@@ -136,6 +156,8 @@ describe("agent-worker compaction wiring", () => {
 				  }
 				| undefined;
 			expect(agentOpts?.compactThresholdTokens).toBe(44_800);
+			expect(withWebAppToolsMock).toHaveBeenCalledTimes(1);
+			expect(withWebMemoryKnowledgeToolsMock).toHaveBeenCalledTimes(1);
 			expect(agentOpts?.compaction).toBeDefined();
 			expect(agentOpts?.toolExecutor).toBeDefined();
 
@@ -182,6 +204,8 @@ describe("agent-worker compaction wiring", () => {
 				| undefined;
 			expect(compactionOpts?.loadState).toBeUndefined();
 			expect(compactionOpts?.saveState).toBeUndefined();
+			expect(withWebAppToolsMock).not.toHaveBeenCalled();
+			expect(withWebMemoryKnowledgeToolsMock).not.toHaveBeenCalled();
 
 			expect(startBrowserAgentMock).toHaveBeenCalledTimes(1);
 			const agentOpts = startBrowserAgentMock.mock.calls[0]?.[0] as

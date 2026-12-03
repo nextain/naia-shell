@@ -47,12 +47,6 @@ export const WEB_PC_ONLY_NOTICE =
  * one anyway, answer with the single notice above.
  */
 export const WEB_NOT_YET_TOOL_NAMES: ReadonlySet<string> = new Set([
-	"skill_memory_recall",
-	"skill_knowledge_search",
-	"skill_knowledge_ask",
-	"skill_knowledge_scope",
-	"skill_knowledge_graph",
-	"skill_knowledge_store",
 	"skill_browser_navigate",
 	"skill_browser_back",
 	"skill_browser_forward",

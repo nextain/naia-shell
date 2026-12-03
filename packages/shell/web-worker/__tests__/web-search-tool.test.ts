@@ -44,6 +44,19 @@ vi.mock("../web-app-tools", () => ({
 	withWebAppTools: vi.fn((base: unknown) => base),
 }));
 
+vi.mock("../web-memory-knowledge-tools", () => ({
+	WEB_MEMORY_KNOWLEDGE_TOOL_NAMES: [
+		"skill_memory_recall",
+		"skill_memory_save",
+		"skill_knowledge_search",
+		"skill_knowledge_ask",
+		"skill_knowledge_scope",
+		"skill_knowledge_graph",
+		"skill_knowledge_store",
+	],
+	withWebMemoryKnowledgeTools: vi.fn((base: unknown) => base),
+}));
+
 async function bootAgentWorker(kioskDemo: "0" | "1", fetchMock?: typeof fetch) {
 	vi.resetModules();
 	startBrowserAgentMock.mockClear();
