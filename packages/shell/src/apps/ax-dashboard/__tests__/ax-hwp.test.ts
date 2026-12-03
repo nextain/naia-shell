@@ -1072,7 +1072,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 			const memFs = createMemoryWebFs();
 			setWebFsForTests(memFs);
 			const original = fixture("career-notice-original.hwpx");
-			await uploadAxFile("work/docs/template.hwpx", original, memFs);
+			await uploadAxFile("template.hwpx", original, "docs", undefined, memFs);
 
 			const res = await executeAxTool(
 				"skill_ax_hwpx_fill",
@@ -1084,7 +1084,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 						{ find: "없는항목", replace: "x" },
 					],
 				},
-				memFs,
+				{ fs: memFs },
 			);
 			expect(res.isError).toBeFalsy();
 			const payload = JSON.parse(res.output);
@@ -1111,7 +1111,7 @@ describe("ax-hwp E2E wiring: unified work/ paths & template-optional OWPML HWPX 
 					outputPath: "work/docs/patched2.hwpx",
 					replacements: [{ find: "무료", replace: "유료" }],
 				},
-				memFs,
+				{ fs: memFs },
 			);
 			expect(missingTpl.isError).toBe(true);
 		});
