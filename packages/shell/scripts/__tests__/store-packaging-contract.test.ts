@@ -35,7 +35,8 @@ function hasNullValue(value: unknown): boolean {
 describe("Phase 2a H6 security hardening in tauri.conf.json", () => {
 	it("removes overly broad $HOME/** from assetProtocol.scope.allow while preserving scoped paths", () => {
 		const conf = readJson("tauri.conf.json");
-		const allow: string[] = conf.app?.security?.assetProtocol?.scope?.allow ?? [];
+		const allow: string[] =
+			conf.app?.security?.assetProtocol?.scope?.allow ?? [];
 		expect(allow).not.toContain("$HOME/**");
 		for (const required of [
 			"$RESOURCE/**",
@@ -142,9 +143,7 @@ describe("MAS entitlements.mas.plist & Info.plist local networking [H6]", () => 
 	it("enables NSAllowsLocalNetworking in Info.plist for loopback naia-bridge access", () => {
 		const infoPlist = readFileSync(resolve(SRC_TAURI, "Info.plist"), "utf8");
 		expect(infoPlist).toContain("<key>NSAppTransportSecurity</key>");
-		expect(infoPlist).toMatch(
-			/<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/,
-		);
+		expect(infoPlist).toMatch(/<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
 	});
 });
 
@@ -186,7 +185,9 @@ describe("platform-matrix.json stores & stage-runtime.mjs --store support", () =
 		expect(msixConf.bundle.resources["naia-bridge/package.json"]).toBe(
 			"naia-bridge/package.json",
 		);
-		expect(msixConf.bundle.resources["naia-bridge/bin"]).toBe("naia-bridge/bin");
+		expect(msixConf.bundle.resources["naia-bridge/bin"]).toBe(
+			"naia-bridge/bin",
+		);
 		expect(msixConf.bundle.resources["naia-bridge/dist"]).toBe(
 			"naia-bridge/dist",
 		);

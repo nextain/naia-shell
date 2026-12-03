@@ -2,9 +2,9 @@
 	"bundle": {
 		"createUpdaterArtifacts": false,
 		"resources": {
-			"../../naia-bridge/package.json": "naia-bridge/package.json",
-			"../../naia-bridge/bin/": "naia-bridge/bin/",
-			"../../naia-bridge/dist/": "naia-bridge/dist/"
+			"naia-bridge/package.json": "naia-bridge/package.json",
+			"naia-bridge/bin": "naia-bridge/bin",
+			"naia-bridge/dist": "naia-bridge/dist"
 		}
 	}
 }
