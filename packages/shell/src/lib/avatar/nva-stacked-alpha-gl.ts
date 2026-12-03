@@ -104,6 +104,10 @@ export class NvaStackedAlphaGL {
 	private readonly halfTexelLoc: WebGLUniformLocation | null;
 	private videoWidth = 0;
 	private videoHeight = 0;
+	private lastVideo: HTMLVideoElement | null = null;
+	private lastVideoTime = Number.NaN;
+	private lastUploadedWidth = 0;
+	private lastUploadedHeight = 0;
 	private contextLost = false;
 	private disposed = false;
 	private readonly handleContextLost: (event: Event) => void;
@@ -173,6 +177,10 @@ export class NvaStackedAlphaGL {
 		this.handleContextLost = (event: Event) => {
 			event.preventDefault();
 			this.contextLost = true;
+			this.lastVideo = null;
+			this.lastVideoTime = Number.NaN;
+			this.lastUploadedWidth = 0;
+			this.lastUploadedHeight = 0;
 			Logger.warn("NvaStackedAlphaGL", "webglcontextlost observed");
 		};
 		canvas.addEventListener?.("webglcontextlost", this.handleContextLost);
@@ -203,6 +211,21 @@ export class NvaStackedAlphaGL {
 			(video.videoHeight ||
 				(video as unknown as HTMLCanvasElement).height) | 0;
 		if (videoWidth <= 0 || videoHeight <= 0) return true;
+		const rawTime = (video as HTMLVideoElement & { currentTime?: unknown })
+			.currentTime;
+		const currentTime =
+			typeof rawTime === "number" && Number.isFinite(rawTime)
+				? rawTime
+				: Number.NaN;
+		if (
+			this.lastVideo === video &&
+			Number.isFinite(currentTime) &&
+			currentTime === this.lastVideoTime &&
+			videoWidth === this.lastUploadedWidth &&
+			videoHeight === this.lastUploadedHeight
+		) {
+			return true;
+		}
 		const gl = this.gl;
 		if (videoWidth !== this.videoWidth || videoHeight !== this.videoHeight) {
 			const halfHeight = Math.max(1, Math.floor(videoHeight / 2));
@@ -223,12 +246,20 @@ export class NvaStackedAlphaGL {
 			video,
 		);
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+		this.lastVideo = video;
+		this.lastVideoTime = currentTime;
+		this.lastUploadedWidth = videoWidth;
+		this.lastUploadedHeight = videoHeight;
 		return true;
 	}
 
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.lastVideo = null;
+		this.lastVideoTime = Number.NaN;
+		this.lastUploadedWidth = 0;
+		this.lastUploadedHeight = 0;
 		this.canvas.removeEventListener?.(
 			"webglcontextlost",
 			this.handleContextLost,

@@ -39,6 +39,7 @@ vi.mock("../../lib/tts/synthesize", () => ({
 }));
 
 vi.mock("../../lib/voice/audio-queue", () => ({
+	unlockAudioContext: vi.fn(),
 	AudioQueue: class {
 		constructor(
 			callbacks: {

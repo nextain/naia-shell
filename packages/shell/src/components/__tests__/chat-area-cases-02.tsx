@@ -202,8 +202,10 @@ export function registerChatAreaCases02() {
 			request.onChunk({ type: "text", requestId: request.requestId, text });
 		}
 
-		expect(useChatStore.getState().streamingThinking).toBe("private chain");
-		expect(useChatStore.getState().streamingContent).toBe("Final answer.");
+		await waitFor(() => {
+			expect(useChatStore.getState().streamingThinking).toBe("private chain");
+			expect(useChatStore.getState().streamingContent).toBe("Final answer.");
+		});
 		const reasoning = (await screen.findAllByText("private chain")).find(
 			(node) => node.classList.contains("thinking-inline-content"),
 		);
@@ -277,7 +279,9 @@ export function registerChatAreaCases02() {
 			requestId: request.requestId,
 			text: "ture:wave]] [[gesture:nod]] there.",
 		});
-		expect(useChatStore.getState().streamingContent).toBe("Hello there.");
+		await waitFor(() => {
+			expect(useChatStore.getState().streamingContent).toBe("Hello there.");
+		});
 		expect(useChatStore.getState().streamingContent).not.toContain(
 			"[[gesture:",
 		);

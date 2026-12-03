@@ -239,6 +239,13 @@ export async function sendApprovalResponse(
 const RESPONSE_TIMEOUT_MS = 120_000; // Safety: clean up listener if no finish/error
 export const DEFAULT_NEXTAIN_CONTEXT_WINDOW = 128_000;
 
+export {
+	type StreamDeltaBatch,
+	type StreamDeltaBatcher,
+	type StreamDeltaBatcherOptions,
+	createStreamDeltaBatcher,
+} from "./stream-delta-batcher";
+
 function resolveProviderWithContextWindow(
 	provider: ProviderConfig,
 ): ProviderConfig {

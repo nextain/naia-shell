@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ReactNode } from "react";
+import { type ReactNode, memo, useMemo } from "react";
 import Markdown from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -289,9 +289,7 @@ const components: Components = {
 		return (
 			<MarkdownCodeBlock
 				className={className}
-				onOpenWorkspace={(code, language) =>
-					void openCodeInWorkspace(code, language)
-				}
+				onOpenWorkspace={handleOpenCodeInWorkspace}
 			>
 				{children}
 			</MarkdownCodeBlock>
@@ -309,6 +307,63 @@ const components: Components = {
 	},
 };
 
+function handleOpenCodeInWorkspace(code: string, language: string): void {
+	void openCodeInWorkspace(code, language);
+}
+
+const REMARK_PLUGINS = [remarkGfm];
+
+const OPEN_FENCE_RE = /^([ \t]{0,3})(`{3,}|~{3,})([ \t]*)([^\s`~]*)(.*)$/;
+
+/**
+ * While streaming, rewrite an unclosed trailing ```mermaid fence to
+ * ```mermaid-pending so Mermaid rendering waits until the closing fence arrives.
+ */
+export function deferUnclosedMermaidFence(markdown: string): string {
+	if (!markdown.includes("mermaid")) return markdown;
+	const lines = markdown.split("\n");
+	let openFenceChar = "";
+	let openFenceLen = 0;
+	let openLineIdx = -1;
+	let openLang = "";
+
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i] ?? "";
+		if (!openFenceChar) {
+			const match = OPEN_FENCE_RE.exec(line);
+			if (match) {
+				const fence = match[2] ?? "";
+				openFenceChar = fence[0] ?? "";
+				openFenceLen = fence.length;
+				openLineIdx = i;
+				openLang = (match[4] ?? "").toLowerCase();
+			}
+		} else {
+			const trimmed = line.trim();
+			if (
+				trimmed.length >= openFenceLen &&
+				trimmed[0] === openFenceChar &&
+				/^[`~]+$/.test(trimmed) &&
+				trimmed.split("").every((c) => c === openFenceChar)
+			) {
+				openFenceChar = "";
+				openFenceLen = 0;
+				openLineIdx = -1;
+				openLang = "";
+			}
+		}
+	}
+
+	if (openFenceChar && openLang === "mermaid" && openLineIdx >= 0) {
+		const targetLine = lines[openLineIdx] ?? "";
+		const match = OPEN_FENCE_RE.exec(targetLine);
+		if (match) {
+			lines[openLineIdx] = `${match[1]}${match[2]}${match[3]}mermaid-pending${match[5]}`;
+			return lines.join("\n");
+		}
+	}
+	return markdown;
+}
 const GESTURE_TAG_TEST_RE = /\[\[\s*gesture\s*:[^\]]*\]\]/i;
 const GESTURE_TAG_GLOBAL_RE = /\[\[\s*gesture\s*:[^\]]*\]\]/gi;
 
@@ -330,14 +385,27 @@ export function stripChatGestureTags(text: string): string {
 		.replace(/^\n+/, "");
 }
 
-export function ChatMarkdown({ children }: { children: string }) {
-	const normalized = stripChatGestureTags(children).replace(
-		/([)\]}])\*\*(?=[가-힣A-Za-z0-9])/g,
-		"$1**\u200B",
-	);
+export const ChatMarkdown = memo(function ChatMarkdown({
+	children,
+	isStreaming = false,
+}: {
+	children: string;
+	isStreaming?: boolean;
+}) {
+	const normalized = useMemo(() => {
+		const stripped = stripChatGestureTags(children).replace(
+			/([)\]}])\*\*(?=[가-힣A-Za-z0-9])/g,
+			"$1**\u200B",
+		);
+		return isStreaming ? deferUnclosedMermaidFence(stripped) : stripped;
+	}, [children, isStreaming]);
 	return (
-		<Markdown remarkPlugins={[remarkGfm]} skipHtml components={components}>
+		<Markdown
+			remarkPlugins={REMARK_PLUGINS}
+			skipHtml
+			components={components}
+		>
 			{normalized}
 		</Markdown>
 	);
-}
+});
