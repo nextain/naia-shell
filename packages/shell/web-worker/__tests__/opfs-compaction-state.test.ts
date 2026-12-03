@@ -116,10 +116,10 @@ function makeSampleState(
 		lastRecap: "[Anchored handoff — 6 earlier messages compacted; 2 tail messages kept]",
 		compactedCount: 6,
 		baseCompactedCount: 0,
-		headOriginSig: "user\012\0첫 메시지",
+		headOriginSig: "user\u000012\u0000첫 메시지",
 		lastHeadLength: 6,
-		lastHeadEndSig: "assistant\08\0마지막",
-		tailSigs: ["user\06\0최근 1", "assistant\06\0최근 2"],
+		lastHeadEndSig: "assistant\u00008\u0000마지막",
+		tailSigs: ["user\u00006\u0000최근 1", "assistant\u00006\u0000최근 2"],
 		overrideMap: { "12,500,000원": "14,800,000원" },
 		updatedAt: 1_764_750_000_000,
 		...overrides,
@@ -146,7 +146,10 @@ describe("makeOpfsCompactionStateStore", () => {
 			"12,500,000원",
 			"docs/curriculum-v1.md",
 		]);
-		expect(loaded?.tailSigs).toEqual(["user\06\0최근 1", "assistant\06\0최근 2"]);
+		expect(loaded?.tailSigs).toEqual([
+			"user\u00006\u0000최근 1",
+			"assistant\u00006\u0000최근 2",
+		]);
 	});
 
 	it("returns undefined without throwing when file is missing (NotFoundError)", async () => {

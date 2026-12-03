@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const startBrowserAgentMock = vi.fn(() => ({ stop: vi.fn() }));
+const startBrowserAgentMock = vi.fn((_opts?: unknown) => ({ stop: vi.fn() }));
 const makeAnchoredBrowserCompactionMock = vi.fn((opts?: unknown) => ({
 	__mockCompaction: true,
 	opts,
@@ -52,6 +52,7 @@ async function bootAgentWorker(kioskDemo: "0" | "1") {
 		throw new DOMException("missing", "NotFoundError");
 	};
 
+	vi.stubEnv("MODE", "web");
 	vi.stubEnv("VITE_NAIA_KIOSK_DEMO", kioskDemo);
 	vi.stubGlobal("self", worker);
 	vi.stubGlobal(
