@@ -6,6 +6,7 @@ export {
 	detectAdapters,
 	ExecutionManager,
 	type ExecutionManagerOptions,
+	type FindExecutableOptions,
 	findExecutableInPath,
 	type LocalOpenAiCandidate,
 	type TurnCallbacks,

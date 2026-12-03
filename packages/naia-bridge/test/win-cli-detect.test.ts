@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { detectAdapters, findExecutableInPath } from "../src/adapters.js";
+import { detectAdapters, ExecutionManager, findExecutableInPath } from "../src/adapters.js";
 
 describe("findExecutableInPath & detectAdapters Windows PATHEXT / fallback detection", () => {
 	let tmpRoot: string;
@@ -162,5 +162,53 @@ describe("findExecutableInPath & detectAdapters Windows PATHEXT / fallback detec
 		expect(await findExecutableInPath("codex", { platform: "linux", env })).toBeNull();
 		expect(await findExecutableInPath("agy", { platform: "linux", env })).toBeNull();
 		expect(await findExecutableInPath("adir", { platform: "linux", env })).toBeNull();
+	});
+
+	it("resolves default CLI binary via win32 fallback path inside ExecutionManager.runChatTurn", async () => {
+		const userProfile = path.join(tmpRoot, "exec-user");
+		const localBin = path.join(userProfile, ".local", "bin");
+		await fs.mkdir(localBin, { recursive: true });
+		const claudeExe = path.join(localBin, "claude.exe");
+		await fs.writeFile(
+			claudeExe,
+			`#!/bin/sh
+cat
+`,
+			{ mode: 0o755 },
+		);
+
+		const mgr = new ExecutionManager({
+			platform: "win32",
+			env: {
+				PATH: path.join(tmpRoot, "empty"),
+				USERPROFILE: userProfile,
+			},
+		});
+
+		let output = "";
+		let done = false;
+		let errCode: string | null = null;
+		await mgr.runChatTurn(
+			{
+				requestId: "req-win-fallback-1",
+				adapter: "claude",
+				prompt: "hello-win",
+			},
+			{
+				onDelta: (text) => {
+					output += text;
+				},
+				onDone: () => {
+					done = true;
+				},
+				onError: (code) => {
+					errCode = code;
+				},
+			},
+		);
+
+		expect(errCode).toBeNull();
+		expect(done).toBe(true);
+		expect(output.trim()).toBe("hello-win");
 	});
 });

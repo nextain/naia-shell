@@ -46,6 +46,11 @@ export interface TurnCallbacks {
 	onError: (code: string, message: string) => void;
 }
 
+export interface FindExecutableOptions {
+	platform?: NodeJS.Platform;
+	env?: NodeJS.ProcessEnv;
+}
+
 export interface ExecutionManagerOptions {
 	workspaceAllow?: string[];
 	sshAllow?: string[];
@@ -58,6 +63,8 @@ export interface ExecutionManagerOptions {
 	fetchImpl?: typeof fetch;
 	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
 	sshBin?: string;
+	platform?: NodeJS.Platform;
+	env?: NodeJS.ProcessEnv;
 }
 
 const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10MB [M7]
@@ -71,16 +78,118 @@ const LOCAL_OPENAI_CANDIDATES: Array<{ name: string; endpoint: string }> = [
 	{ name: "LM Studio", endpoint: "http://127.0.0.1:1234" },
 ];
 
-export async function findExecutableInPath(cmd: string): Promise<string | null> {
-	const pathEnv = process.env.PATH ?? "";
-	const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+const DEFAULT_WIN32_PATHEXT = [".EXE", ".CMD", ".BAT", ".COM"];
+
+function getEnvVar(
+	env: NodeJS.ProcessEnv,
+	name: string,
+	caseInsensitive: boolean,
+): string | undefined {
+	const direct = env[name];
+	if (direct !== undefined) return direct;
+	if (!caseInsensitive) return undefined;
+	const lower = name.toLowerCase();
+	for (const [key, value] of Object.entries(env)) {
+		if (key.toLowerCase() === lower && value !== undefined) {
+			return value;
+		}
+	}
+	return undefined;
+}
+
+function parseWin32PathExts(raw: string | undefined): string[] {
+	const parsed = (raw ?? "")
+		.split(";")
+		.map((ext) => ext.trim())
+		.filter(Boolean)
+		.map((ext) => (ext.startsWith(".") ? ext : `.${ext}`));
+	return parsed.length > 0 ? parsed : DEFAULT_WIN32_PATHEXT;
+}
+
+function buildWin32Candidates(dir: string, cmd: string, pathExts: string[]): string[] {
+	const candidates: string[] = [];
+	const seen = new Set<string>();
+	const add = (name: string) => {
+		if (!seen.has(name)) {
+			seen.add(name);
+			candidates.push(path.join(dir, name));
+		}
+	};
+
+	const lowerCmd = cmd.toLowerCase();
+	if (pathExts.some((ext) => lowerCmd.endsWith(ext.toLowerCase()))) {
+		add(cmd);
+	}
+
+	for (const ext of pathExts) {
+		add(`${cmd}${ext.toLowerCase()}`);
+		add(`${cmd}${ext}`);
+	}
+
+	add(cmd);
+	return candidates;
+}
+
+async function isExecutableFile(candidate: string, accessMode: number): Promise<boolean> {
+	try {
+		await fs.access(candidate, accessMode);
+		const stat = await fs.stat(candidate);
+		return stat.isFile();
+	} catch {
+		return false;
+	}
+}
+
+export async function findExecutableInPath(
+	cmd: string,
+	options?: FindExecutableOptions,
+): Promise<string | null> {
+	const platform = options?.platform ?? process.platform;
+	const env = options?.env ?? process.env;
+
+	if (platform === "win32") {
+		const pathEnv = getEnvVar(env, "PATH", true) ?? "";
+		const rawDirs = pathEnv
+			.split(";")
+			.map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+			.filter(Boolean);
+
+		const userProfile = getEnvVar(env, "USERPROFILE", true)?.trim();
+		if (userProfile) {
+			rawDirs.push(path.join(userProfile, ".local", "bin"));
+		}
+		const appData = getEnvVar(env, "APPDATA", true)?.trim();
+		if (appData) {
+			rawDirs.push(path.join(appData, "npm"));
+		}
+
+		const dirs: string[] = [];
+		const seenDirs = new Set<string>();
+		for (const dir of rawDirs) {
+			const key = dir.toLowerCase();
+			if (!seenDirs.has(key)) {
+				seenDirs.add(key);
+				dirs.push(dir);
+			}
+		}
+
+		const pathExts = parseWin32PathExts(getEnvVar(env, "PATHEXT", true));
+		for (const dir of dirs) {
+			for (const candidate of buildWin32Candidates(dir, cmd, pathExts)) {
+				if (await isExecutableFile(candidate, fs.constants.F_OK)) {
+					return candidate;
+				}
+			}
+		}
+		return null;
+	}
+
+	const pathEnv = env.PATH ?? "";
+	const dirs = pathEnv.split(":").filter(Boolean);
 	for (const dir of dirs) {
 		const candidate = path.join(dir, cmd);
-		try {
-			await fs.access(candidate, fs.constants.X_OK);
+		if (await isExecutableFile(candidate, fs.constants.X_OK)) {
 			return candidate;
-		} catch {
-			// continue searching
 		}
 	}
 	return null;
@@ -90,19 +199,25 @@ export async function detectAdapters(options?: {
 	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
 	sshAllow?: string[];
 	probeEndpoint?: (endpoint: string) => Promise<boolean>;
+	platform?: NodeJS.Platform;
+	env?: NodeJS.ProcessEnv;
 }): Promise<AdapterDescriptor[]> {
+	const findOpts: FindExecutableOptions = {
+		platform: options?.platform,
+		env: options?.env,
+	};
 	const resolveCli = async (id: "agy" | "claude" | "codex"): Promise<boolean> => {
 		if (options?.resolveCliBin) {
 			return options.resolveCliBin(id) !== null;
 		}
-		return (await findExecutableInPath(id)) !== null;
+		return (await findExecutableInPath(id, findOpts)) !== null;
 	};
 
 	const [hasAgy, hasClaude, hasCodex, hasSsh] = await Promise.all([
 		resolveCli("agy"),
 		resolveCli("claude"),
 		resolveCli("codex"),
-		findExecutableInPath("ssh").then((p) => p !== null),
+		findExecutableInPath("ssh", findOpts).then((p) => p !== null),
 	]);
 
 	const candidates: LocalOpenAiCandidate[] = await Promise.all(
@@ -191,6 +306,8 @@ export class ExecutionManager {
 	private readonly fetchImpl: typeof fetch;
 	private readonly resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
 	private readonly sshBin: string;
+	private readonly platform?: NodeJS.Platform;
+	private readonly env?: NodeJS.ProcessEnv;
 
 	private readonly activeControllers = new Map<string, AbortController>();
 
@@ -206,6 +323,8 @@ export class ExecutionManager {
 		this.fetchImpl = options.fetchImpl ?? fetch;
 		this.resolveCliBin = options.resolveCliBin;
 		this.sshBin = options.sshBin ?? "ssh";
+		this.platform = options.platform;
+		this.env = options.env;
 	}
 
 	activeCount(): number {
@@ -306,7 +425,10 @@ export class ExecutionManager {
 		const adapter = req.adapter as "agy" | "claude" | "codex";
 		const resolvedBin = this.resolveCliBin
 			? this.resolveCliBin(adapter)
-			: await findExecutableInPath(adapter);
+			: await findExecutableInPath(adapter, {
+					platform: this.platform,
+					env: this.env,
+				});
 		if (!resolvedBin) {
 			callbacks.onError("adapter_unavailable", `CLI binary '${adapter}' not found`);
 			return;
