@@ -42,6 +42,12 @@ import {
 	makeWebTimeExecutor,
 	withWebAppTools,
 } from "./web-app-tools";
+import {
+	WEB_SEARCH_TOOL_NAME,
+	type WebSearchConfig,
+	makeWebSearchExecutor,
+	webSearchToolSpec,
+} from "./web-search-tool";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
 import { makeOpfsCompactionStateStore } from "./opfs-compaction-state";
 import { makeOpfsReadFs } from "./opfs-read-fs";
@@ -227,9 +233,46 @@ self.addEventListener("message", (event: MessageEvent) => {
 		let snapshot = EMPTY_ADK_SNAPSHOT;
 		let activeEnableThinking = false;
 		let activeSlideContext: ActiveSlideRequestContext | null = null;
+		const webSearchConfig: WebSearchConfig = {};
+		const updateWebSearchConfig = (patch: {
+			baseUrl?: unknown;
+			labGatewayUrl?: unknown;
+			apiKey?: unknown;
+			naiaKey?: unknown;
+		}) => {
+			const nextBaseUrl =
+				typeof patch.baseUrl === "string" && patch.baseUrl.trim()
+					? patch.baseUrl.trim()
+					: typeof patch.labGatewayUrl === "string" && patch.labGatewayUrl.trim()
+						? patch.labGatewayUrl.trim()
+						: undefined;
+			if (nextBaseUrl) webSearchConfig.baseUrl = nextBaseUrl;
+			const nextApiKey =
+				typeof patch.naiaKey === "string" && patch.naiaKey.trim()
+					? patch.naiaKey.trim()
+					: typeof patch.apiKey === "string" && patch.apiKey.trim()
+						? patch.apiKey.trim()
+						: undefined;
+			if (nextApiKey) webSearchConfig.apiKey = nextApiKey;
+		};
 		const getOpfsRoot = () => navigator.storage.getDirectory();
 		const skillsCache = createAdkSkillsCache();
 		const refresh = async (rawLine: string) => {
+			try {
+				const parsed = JSON.parse(rawLine) as {
+					provider?: {
+						baseUrl?: unknown;
+						labGatewayUrl?: unknown;
+						apiKey?: unknown;
+						naiaKey?: unknown;
+					};
+				};
+				if (parsed?.provider && typeof parsed.provider === "object") {
+					updateWebSearchConfig(parsed.provider);
+				}
+			} catch {
+				// ignore
+			}
 			activeSlideContext = extractActiveSlideFromChatRequest(rawLine);
 			if (kiosk) await (await kiosk).refresh(activeSlideContext);
 			snapshot = await readAdkSnapshot(getOpfsRoot, { skillsCache });
@@ -250,6 +293,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 					...BROWSER_READ_TOOL_NAMES,
 					...WEB_APP_TOOL_NAMES,
 					SKILL_YOUTUBE_BGM.name,
+					WEB_SEARCH_TOOL_NAME,
 				];
 
 		// Each engine shares one provider and one generation lock across its turns.
@@ -262,6 +306,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 
 		const provider: ProviderPort = {
 			chat(config, messages, opts) {
+				updateWebSearchConfig({
+					labGatewayUrl: config.labGatewayUrl,
+					naiaKey: config.naiaKey,
+					apiKey: config.apiKey,
+				});
 				if (config.provider === "webllm") {
 					if (!selectedModel) throw new Error("webllm-not-started");
 					const engine = getEngine();
@@ -391,6 +440,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 			return true;
 		}
 		const kioskTime = makeWebTimeExecutor();
+		const webSearchExecutor = makeWebSearchExecutor({
+			getConfig: () => webSearchConfig,
+		});
 		const withWebBgm = (
 			execute: typeof baseToolExecutor.execute,
 		): typeof baseToolExecutor.execute =>
@@ -403,9 +455,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 								opts,
 								WEB_AX_APPROVAL_TOOL_TIMEOUT_MS,
 							)
-						: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
-							? kioskTime.execute(call, opts)
-							: execute(call, opts);
+						: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
+							? webSearchExecutor.execute(call, opts)
+							: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
+								? kioskTime.execute(call, opts)
+								: execute(call, opts);
 
 		const toolExecutor = isKioskDemo()
 			? {
@@ -420,7 +474,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 					),
 				}
 			: {
-					specs: () => [...baseToolExecutor.specs(), webBgmToolSpec],
+					specs: () => [
+						...baseToolExecutor.specs(),
+						webBgmToolSpec,
+						webSearchToolSpec,
+					],
 					execute: withWebBgm(baseToolExecutor.execute),
 				};
 
@@ -428,6 +486,27 @@ self.addEventListener("message", (event: MessageEvent) => {
 			if (typeof event.data !== "string") return;
 			try {
 				const parsed = JSON.parse(event.data);
+				if (parsed && typeof parsed === "object") {
+					if (
+						parsed.type === "creds_update" &&
+						(parsed.provider === "nextain" || !parsed.provider)
+					) {
+						updateWebSearchConfig({
+							naiaKey: parsed.naiaKey,
+							apiKey: parsed.apiKey,
+						});
+					} else if (
+						parsed.type === "config" ||
+						parsed.type === "model_config"
+					) {
+						updateWebSearchConfig({
+							baseUrl: parsed.baseUrl,
+							labGatewayUrl: parsed.labGatewayUrl,
+							apiKey: parsed.apiKey,
+							naiaKey: parsed.naiaKey,
+						});
+					}
+				}
 				if (
 					parsed &&
 					typeof parsed === "object" &&

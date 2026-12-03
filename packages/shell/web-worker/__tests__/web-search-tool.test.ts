@@ -59,12 +59,9 @@ async function bootAgentWorker(kioskDemo: "0" | "1", fetchMock?: typeof fetch) {
 	vi.stubEnv("MODE", "web");
 	vi.stubEnv("VITE_NAIA_KIOSK_DEMO", kioskDemo);
 	vi.stubGlobal("self", worker);
-	vi.stubGlobal(
-		"MessageChannel",
-		function () {
-			return inner;
-		},
-	);
+	vi.stubGlobal("MessageChannel", function () {
+		return inner;
+	});
 	vi.stubGlobal("navigator", {
 		storage: {
 			getDirectory: vi.fn(async () => ({
@@ -101,13 +98,20 @@ describe("web-search-tool unit", () => {
 		it("exposes web_search spec with query (required) and limit (1-10, default 5)", () => {
 			expect(WEB_SEARCH_TOOL_NAME).toBe("web_search");
 			expect(webSearchToolSpec.name).toBe("web_search");
-			expect(webSearchToolSpec.description).toMatch(/날씨|뉴스|실시간|real-time|search/i);
+			expect(webSearchToolSpec.description).toMatch(
+				/날씨|뉴스|실시간|real-time|search/i,
+			);
 			const params = webSearchToolSpec.parameters as {
 				type: string;
 				required: string[];
 				properties: {
 					query: { type: string };
-					limit: { type: string; minimum: number; maximum: number; default: number };
+					limit: {
+						type: string;
+						minimum: number;
+						maximum: number;
+						default: number;
+					};
 				};
 			};
 			expect(params.type).toBe("object");
@@ -129,9 +133,18 @@ describe("web-search-tool unit", () => {
 			["https://gateway.test///", "https://gateway.test/v1/web-search"],
 			["https://gateway.test/v1", "https://gateway.test/v1/web-search"],
 			["https://gateway.test/v1/", "https://gateway.test/v1/web-search"],
-			["https://gateway.test/v1/web-search", "https://gateway.test/v1/web-search"],
-			["https://gateway.test/v1/web-search/", "https://gateway.test/v1/web-search"],
-			["https://gateway.test/proxy/v1/", "https://gateway.test/proxy/v1/web-search"],
+			[
+				"https://gateway.test/v1/web-search",
+				"https://gateway.test/v1/web-search",
+			],
+			[
+				"https://gateway.test/v1/web-search/",
+				"https://gateway.test/v1/web-search",
+			],
+			[
+				"https://gateway.test/proxy/v1/",
+				"https://gateway.test/proxy/v1/web-search",
+			],
 			["http://127.0.0.1:4310/v1", "http://127.0.0.1:4310/v1/web-search"],
 			["/", "/v1/web-search"],
 			["/v1", "/v1/web-search"],
@@ -183,7 +196,11 @@ describe("web-search-tool unit", () => {
 			});
 
 			const res = await executor.execute(
-				{ id: "tc-1", name: "web_search", args: { query: "서울 오늘 날씨", limit: 3 } },
+				{
+					id: "tc-1",
+					name: "web_search",
+					args: { query: "서울 오늘 날씨", limit: 3 },
+				},
 				{},
 			);
 
@@ -241,7 +258,9 @@ describe("web-search-tool unit", () => {
 				{},
 			);
 			expect(resDefault.isError).toBe(false);
-			expect(calls[0]?.url).toBe("https://gateway.test/v1/web-search?q=AI%20news&limit=5");
+			expect(calls[0]?.url).toBe(
+				"https://gateway.test/v1/web-search?q=AI%20news&limit=5",
+			);
 			const headers = calls[0]?.init?.headers as Record<string, string>;
 			expect(headers.Authorization).toBeUndefined();
 
@@ -251,20 +270,28 @@ describe("web-search-tool unit", () => {
 			};
 			expect(parsed.answer).toBe("Latest AI news summary.");
 			expect(parsed.results).toEqual([
-				{ title: "News 1", url: "https://news.example/1", snippet: "Item 1 description" },
+				{
+					title: "News 1",
+					url: "https://news.example/1",
+					snippet: "Item 1 description",
+				},
 			]);
 
 			await executor.execute(
 				{ id: "tc-3", name: "web_search", args: { query: "AI", limit: 99 } },
 				{},
 			);
-			expect(calls[1]?.url).toBe("https://gateway.test/v1/web-search?q=AI&limit=10");
+			expect(calls[1]?.url).toBe(
+				"https://gateway.test/v1/web-search?q=AI&limit=10",
+			);
 
 			await executor.execute(
 				{ id: "tc-4", name: "web_search", args: { query: "AI", limit: 0 } },
 				{},
 			);
-			expect(calls[2]?.url).toBe("https://gateway.test/v1/web-search?q=AI&limit=1");
+			expect(calls[2]?.url).toBe(
+				"https://gateway.test/v1/web-search?q=AI&limit=1",
+			);
 		});
 
 		it("returns isError: true with 'query is required' when query is empty without calling fetch", async () => {
@@ -289,7 +316,10 @@ describe("web-search-tool unit", () => {
 					async () => new Response("error body", { status }),
 				);
 				const executor = makeWebSearchExecutor({
-					getConfig: () => ({ baseUrl: "https://gateway.test/v1", apiKey: "k" }),
+					getConfig: () => ({
+						baseUrl: "https://gateway.test/v1",
+						apiKey: "k",
+					}),
 					fetchImpl,
 				});
 
@@ -358,7 +388,9 @@ describe("agent-worker web_search wiring", () => {
 			return new Response(
 				JSON.stringify({
 					answer: "Sunny 15C",
-					results: [{ title: "Weather", url: "https://w.test", snippet: "15C" }],
+					results: [
+						{ title: "Weather", url: "https://w.test", snippet: "15C" },
+					],
 				}),
 				{ status: 200, headers: { "Content-Type": "application/json" } },
 			);
@@ -374,7 +406,9 @@ describe("agent-worker web_search wiring", () => {
 					) => Promise<{ output: string; isError?: boolean }>;
 				};
 			};
-			expect(agentOpts.toolExecutor.specs().map((s) => s.name)).toContain("web_search");
+			expect(agentOpts.toolExecutor.specs().map((s) => s.name)).toContain(
+				"web_search",
+			);
 
 			// Update config dynamically via port messages (creds_update + config)
 			env.outerPort2.postMessage(
@@ -402,15 +436,83 @@ describe("agent-worker web_search wiring", () => {
 			expect(lastCall?.url).toBe(
 				`https://gw-updated.test/v1/web-search?q=${encodeURIComponent("오늘 날씨")}&limit=5`,
 			);
-			expect((lastCall?.init?.headers as Record<string, string>)?.Authorization).toBe(
-				"Bearer dynamic-key-1",
-			);
+			expect(
+				(lastCall?.init?.headers as Record<string, string>)?.Authorization,
+			).toBe("Bearer dynamic-key-1");
 		} finally {
 			env.cleanup();
 		}
 	});
 
-	it("does NOT expose web_search in kiosk demo mode", async () => {
+	it("updates web_search config dynamically from provider.chat(config) across turns", async () => {
+		const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+			fetchCalls.push({ url: String(input), init });
+			return new Response(
+				JSON.stringify({
+					answer: "Rainy 9C",
+					results: [{ title: "KMA", url: "https://kma.test", snippet: "9C" }],
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		const env = await bootAgentWorker("0", fetchMock);
+		try {
+			const agentOpts = startBrowserAgentMock.mock.calls[0]?.[0] as {
+				provider: {
+					chat: (
+						config: {
+							provider: string;
+							model: string;
+							labGatewayUrl?: string;
+							naiaKey?: string;
+						},
+						messages: unknown[],
+						opts: unknown,
+					) => unknown;
+				};
+				toolExecutor: {
+					execute: (
+						call: { id: string; name: string; args: Record<string, unknown> },
+						opts: { requestId?: string },
+					) => Promise<{ output: string; isError?: boolean }>;
+				};
+			};
+
+			// Simulate a nextain turn passing labGatewayUrl + naiaKey
+			agentOpts.provider.chat(
+				{
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					labGatewayUrl: "https://terra-gw.test",
+					naiaKey: "terra-key-999",
+				},
+				[],
+				{},
+			);
+
+			const res = await agentOpts.toolExecutor.execute(
+				{
+					id: "ws-terra",
+					name: "web_search",
+					args: { query: "부산 날씨", limit: 2 },
+				},
+				{ requestId: "req-terra" },
+			);
+			expect(res.isError).toBe(false);
+			expect(fetchCalls.at(-1)?.url).toBe(
+				`https://terra-gw.test/v1/web-search?q=${encodeURIComponent("부산 날씨")}&limit=2`,
+			);
+			expect(
+				(fetchCalls.at(-1)?.init?.headers as Record<string, string>)
+					?.Authorization,
+			).toBe("Bearer terra-key-999");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("does NOT expose or execute web_search in kiosk demo mode", async () => {
 		const fetchMock = vi.fn<typeof fetch>();
 		const env = await bootAgentWorker("1", fetchMock);
 		try {
@@ -419,7 +521,10 @@ describe("agent-worker web_search wiring", () => {
 					specs: () => Array<{ name: string }>;
 				};
 			};
-			expect(agentOpts.toolExecutor.specs().map((s) => s.name)).not.toContain("web_search");
+			expect(agentOpts.toolExecutor.specs().map((s) => s.name)).not.toContain(
+				"web_search",
+			);
+			expect(fetchMock).not.toHaveBeenCalled();
 		} finally {
 			env.cleanup();
 		}
