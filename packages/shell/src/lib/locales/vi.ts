@@ -1804,7 +1804,7 @@ export default {
 	"bgm.keyboardHelp": "Nhạc: Space hoặc K phát/dừng; trái/phải 5 giây; lên/xuống âm lượng; N bài tiếp, P bài trước",
 	"bgm.showCaptions": "Hiện phụ đề",
 	"ai.avatarControls": "Điều khiển hình đại diện",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"appShell.characterCardApplied": "Character card applied: {name}",

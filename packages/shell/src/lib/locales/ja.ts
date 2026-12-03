@@ -1804,7 +1804,7 @@ export default {
 	"bgm.keyboardHelp": "音楽操作: スペース・K 再生/停止、左右 5秒移動、上下 音量、N 次、P 前",
 	"bgm.showCaptions": "字幕を表示",
 	"ai.avatarControls": "アバター操作",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"appShell.characterCardApplied": "Character card applied: {name}",

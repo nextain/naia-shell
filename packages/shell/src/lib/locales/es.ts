@@ -1804,7 +1804,7 @@ export default {
 	"bgm.keyboardHelp": "Música: espacio o K reproducir/detener; izquierda/derecha 5 segundos; arriba/abajo volumen; N siguiente, P anterior",
 	"bgm.showCaptions": "Mostrar subtítulos",
 	"ai.avatarControls": "Controles del avatar",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"appShell.characterCardApplied": "Character card applied: {name}",

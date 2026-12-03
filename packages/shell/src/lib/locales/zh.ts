@@ -1804,7 +1804,7 @@ export default {
 	"bgm.keyboardHelp": "音乐控制：空格或 K 播放/停止，左右快进快退5秒，上下调音量，N 下一首，P 上一首",
 	"bgm.showCaptions": "显示字幕",
 	"ai.avatarControls": "虚拟形象控制",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"appShell.characterCardApplied": "Character card applied: {name}",

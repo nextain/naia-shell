@@ -3868,20 +3868,31 @@ P04 표적 Vitest에서 R48 10건을 확인했습니다. 1280×720·390×844 모
 | WebGPU 없음·닫기 | WebGPU가 없으면 로컬 계속 버튼이 숨고, 나중에 또는 바깥 클릭으로 닫을 수 있음 | `e2e/web-login-prompt-theme.spec.ts` |
 | 좁은 폭·키보드 | 320px·390px·1280px에서 카드와 버튼이 보이고 Tab 순서대로 키보드로 접근할 수 있음 | `e2e/web-login-prompt-theme.spec.ts` |
 
-## UC-WEB-MAC-SAFARI-CHROME. Mac Safari 방문자에게 Chrome 안내
+## UC-WEB-MAC-SAFARI-CHROME. Safari(macOS·iPadOS·iOS) 방문자에게 Chrome 안내
 
-정식 웹판의 비로그인 Mac Safari 방문자는 첫 화면에서 Chrome 사용 안내와 공식 다운로드 링크, 이미 설치한 경우 현재 주소를 Chrome에서 여는 설명을 로그인 전에 읽습니다. 로그인 필수 빌드에서도 로그인 화면에 한 번 표시됩니다. 강제 이동이나 로그인·클라우드·로컬 사용 차단은 없습니다. 대표의 공개판 `3837bff9` 실기 관찰은 Chrome 정상·Safari 문제이며 실패 화면과 원인은 미확인입니다. YouTube Music은 대표의 기존 관찰입니다. Safari GPU 호환성 수정은 범위 밖입니다.
+정식 웹판의 macOS·iPadOS(데스크톱 UA 포함)·iOS Safari 방문자는 비로그인 첫 화면, 로그인 필수 화면 및 **로그인 후 메인 화면**에서 아바타 등 일부 기능 제한 안내, Chrome 공식 다운로드 링크, 이미 설치한 경우 현재 주소를 Chrome에서 여는 설명을 확인합니다. 사용자가 닫기(`×`) 버튼(`data-testid="mac-safari-notice-dismiss"`)을 누르면 `sessionStorage` 키 `"naia.safariNotice.dismissed"`에 `"1"`을 저장해 현재 탭 세션 동안 재노출을 막으며, 스토리지 예외 시에도 메모리 상태로 안전하게 닫힙니다. 강제 이동이나 로그인·클라우드·로컬 사용 차단은 없습니다. Safari GPU 호환성 수정은 범위 밖입니다.
 
 ### Test Coverage Map — UC-WEB-MAC-SAFARI-CHROME
 
 | 상태 | 수용 기준 | 검증 |
 |---|---|---|
-| 기본·빈 세션 | `/app` Mac Safari 모의 정보에서 안내·공식 HTTPS 링크가 로그인보다 먼저 한 번 보임 | `e2e/web-mac-safari-chrome.spec.ts` |
-| 진행·성공 | 로그인 필수 화면 및 일반 로그인 모달의 기존 동작, 로그인 완료 후 안내 제거 | 같은 Playwright 시험 및 `web-auth.test.ts` |
-| 오류·제외 | 로그인 오류 유지; Chrome·Edge·Firefox·iPhone·iPad·기타 플랫폼·데스크톱·키오스크 제외 | `mac-safari-notice.test.tsx`, `mac-safari-notice-render.test.tsx`, Playwright 모의 정보 |
-| 좁은 폭·키보드 | 390×844에서 안내 링크와 로그인 단추가 보이고 키보드 접근 가능 | 같은 Playwright 시험 |
+| 기본·빈 세션 | `/app` macOS·iPadOS·iOS Safari 모의 정보에서 아바타 제한·Chrome 권장 안내·공식 HTTPS 링크·닫기 버튼이 표시됨; 전 로케일에 Mac 전용 구문구 미잔존 | `mac-safari-notice.test.tsx`, `mac-safari-notice-render.test.tsx`, `e2e/web-mac-safari-chrome.spec.ts` |
+| 진행·성공 | 로그인 필수 화면 및 일반 로그인 모달의 기존 동작, **로그인 완료 후에도 안내 유지**, 닫기(`×`) 버튼 클릭 시 `sessionStorage` `"naia.safariNotice.dismissed"` 저장 및 세션 내 숨김 유지(예외 시 메모리 폴백) | `mac-safari-notice-render.test.tsx`, `e2e/web-mac-safari-chrome.spec.ts`, `web-auth.test.ts` |
+| 오류·제외 | 로그인 오류 유지; Chrome·CriOS·Edge·EdgiOS·Firefox·FxiOS·Opera·Vivaldi·Brave·DuckDuckGo·SamsungBrowser·Whale·앱 내장 WebView·비-Apple 플랫폼·Tauri 데스크톱·키오스크 제외 | `mac-safari-notice.test.tsx`, `mac-safari-notice-render.test.tsx`, Playwright 모의 정보 |
+| 좁은 폭·키보드 | 390×844 및 `reserveMenuSpace` 환경에서 안내 링크·닫기 버튼·로그인 단추가 우측 메뉴와 겹치지 않고 키보드 접근 가능 | `mac-safari-notice-render.test.tsx`, `e2e/web-mac-safari-chrome.spec.ts` |
 
-검증은 Chromium의 navigator 모의 정보를 사용합니다. 실제 Safari와 GPU 동작은 확인하지 않습니다.
+검증은 Vitest 및 Chromium의 navigator 모의 정보를 사용합니다. 실제 Safari와 GPU 동작은 확인하지 않습니다.
+
+## UC-MARKDOWN-TABLE-CONTRAST. Markdown 뷰어 테이블 테두리·헤더 대비 강화
+
+다크 테마 및 프로젝터 환경에서 Markdown 미리보기(`.workspace-editor__preview`)의 표 테두리와 헤더가 배경에 묻히지 않도록 외곽선·셀 테두리(`rgba(255,255,255,0.18~0.24)`), 헤더 배경(`rgba(255,255,255,0.10)`)·하단 2px 구분선(`rgba(255,255,255,0.34)`), 짝수 행 배경·호버 강조를 적용하고 Mermaid 다이어그램 렌더링 회귀 없이 유지합니다.
+
+### Test Coverage Map — UC-MARKDOWN-TABLE-CONTRAST
+
+| 상태 | 수용 기준 | 검증 |
+|---|---|---|
+| 기본·고대비 표 | `.workspace-editor__preview`의 `table`/`th`/`td`/`tbody tr:nth-child(even)`/`tbody tr:hover`에 스펙 대비 스타일과 `display: table; width: 100%` 유지 | `packages/shell/src/apps/__tests__/markdown-preview.test.tsx` |
+| 회귀 방지 | Mermaid 코드 블록 렌더링 동작 및 스타일 회귀 없음 | `packages/shell/src/components/__tests__/MarkdownCodeBlock.test.tsx`, `markdown-preview.test.tsx` |
 
 #### 표적 Playwright 재현
 
@@ -4140,7 +4151,8 @@ Test Coverage Map (P02)
 | UC-WEB-KIOSK-S5 | 게이트웨이 음성 브라우저 폴백 | `kiosk-demo.test.ts`, `config-seed.test.ts`, `ChatArea.test.tsx` |
 | UC-WEB-KIOSK-S6 | 발표해줘 슬라이드 장별 설명 | `slides.test.ts`, `command-table.test.ts`, `router.test.ts` |
 | UC-WEB-KIOSK-STUDIO-NVA | 스튜디오 정본 묶음 교체 | `SettingsTab.test.tsx`, `VideoAvatarCanvas.test.tsx`, `kiosk-demo.spec.ts` |
-| UC-WEB-MAC-SAFARI-CHROME | 사파리 방문자 크롬 안내 | `e2e/web-mac-safari-chrome.spec.ts`, `web-auth.test.ts`, `mac-safari-notice.test.tsx` |
+| UC-MARKDOWN-TABLE-CONTRAST | Markdown 뷰어 테이블 대비 강화 | `markdown-preview.test.tsx`, `MarkdownCodeBlock.test.tsx` |
+| UC-WEB-MAC-SAFARI-CHROME | Safari(macOS·iPadOS·iOS) 방문자 Chrome 안내·로그인 후 유지·닫기 | `mac-safari-notice.test.tsx`, `mac-safari-notice-render.test.tsx`, `e2e/web-mac-safari-chrome.spec.ts`, `web-auth.test.ts` |
 | UC-WEB-MAIN-MODEL-AUTH | 모델 적용 대화 이어가기 | `e2e/web-main-model-r45.spec.ts`, `SettingsTab.test.tsx` |
 | UC-WEB-MAIN-MODEL-LIVE | 메인 모델 즉시 전환 | `e2e/web-main-model-r33.spec.ts`, `web-worker/__tests__/openai-compat-provider.test.ts` |
 | UC-WEB-REF-AUDIO-UPLOAD | 내 목소리 올리기 | `e2e/web-ref-audio-r13.spec.ts`, `src/lib/voice/__tests__/ref-audio-api-web-r13.test.ts`, `RefAudioSection.test.tsx` |

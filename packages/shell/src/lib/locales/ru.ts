@@ -1804,7 +1804,7 @@ export default {
 	"bgm.keyboardHelp": "Музыка: пробел или K воспроизведение/стоп; влево/вправо 5 секунд; вверх/вниз громкость; N следующий, P предыдущий",
 	"bgm.showCaptions": "Показывать субтитры",
 	"ai.avatarControls": "Управление аватаром",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"appShell.characterCardApplied": "Character card applied: {name}",

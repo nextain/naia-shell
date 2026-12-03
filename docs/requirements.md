@@ -2333,13 +2333,19 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 |---|---|---|
 | FR-WEB-LOGIN-PROMPT-THEME.1 | 웹 로그인 안내 카드가 셸의 공통 카드·테마를 따르며 진입 조건, 로그인, WebGPU 로컬 계속, 닫기, 키보드 접근과 인증 뒤 닫힘을 유지한다. (UC-WEB-LOGIN-PROMPT-THEME) | Done (local) |
 
-## Mac Safari 웹판 Chrome 안내
+## Safari 웹판 Chrome 안내
 
 | 요구 | 내용 | 상태 |
 |---|---|---|
-| FR-WEB-MAC-SAFARI-CHROME.1 | 정식 웹판의 비로그인 macOS Safari 첫 화면 및 로그인 필수 화면에 한국어·영어 Chrome 사용 안내, 현재 주소를 기존 Chrome에서 여는 설명과 키보드로 접근 가능한 `https://www.google.com/chrome/` 링크를 한 번 표시한다. 로그인 후 숨기며 강제 이동이나 로그인·로컬·클라우드 사용 차단은 없다. Chromium 계열, iPhone·iPad(데스크톱 UA 포함), 기타 플랫폼, Tauri 및 키오스크는 제외한다. (UC-WEB-MAC-SAFARI-CHROME) | Done (local; Chromium navigator 모의) |
+| FR-WEB-MAC-SAFARI-CHROME.1 | 정식 웹판의 macOS·iPadOS(데스크톱 UA 포함)·iOS Safari 첫 화면, 로그인 필수 화면 및 **로그인 후 메인 화면**(`showMacSafariNotice={true}`)에 아바타 등 일부 기능 제한과 Chrome 권장 안내, 현재 주소를 기존 Chrome에서 여는 설명, 키보드로 접근 가능한 `https://www.google.com/chrome/` 링크 및 닫기(`×`) 버튼(`data-testid="mac-safari-notice-dismiss"`)을 표시한다. 닫기 버튼 클릭 시 `sessionStorage` 키 `"naia.safariNotice.dismissed"`에 `"1"`을 저장해 현재 탭 세션 동안 재노출을 막으며 스토리지 예외 시 메모리 상태로 안전하게 폴백한다. `reserveMenuSpace`일 때도 닫기 버튼이 우측 메뉴와 겹치지 않도록 배치한다. 강제 이동이나 로그인·로컬·클라우드 사용 차단은 없다. `isSafariBrowser`로 판별하며 기존 `isMacSafari` export는 하위 호환을 유지한다. Chromium 계열(`Chrome`/`CriOS`/`Edg`/`EdgiOS`/`OPR`/`Opera`/`Vivaldi`/`Brave`/`SamsungBrowser`/`Whale`), `Firefox`/`FxiOS`, `DuckDuckGo`, 앱 내장 WebView, 비-Apple 플랫폼, Tauri 데스크톱 및 키오스크는 제외한다. (UC-WEB-MAC-SAFARI-CHROME) | Done (local; Vitest + Chromium navigator 모의) |
 
-검증: 국소 Vitest와 실제 Vite `/app/` 경로의 Chromium navigator 모의 시험으로 표시·제외·로그인·좁은 폭을 확인했습니다. 실제 Safari 및 GPU 동작은 확인하지 않았습니다.
+검증: 국소 Vitest(`mac-safari-notice.test.tsx`, `mac-safari-notice-render.test.tsx`)로 macOS·iPadOS·iOS Safari 감지, 비-Safari/WebView/비-Apple 제외, 로그인 후 유지, 닫기 버튼·`sessionStorage` 영속·예외 안전성, 전 로케일 문구 정합성을 확인했습니다. 실제 Safari 및 GPU 동작은 확인하지 않았습니다.
+
+## Markdown 뷰어 테이블 대비 강화
+
+| 요구 | 내용 | 상태 |
+|---|---|---|
+| FR-MARKDOWN-TABLE-CONTRAST.1 | Markdown 미리보기(`.workspace-editor__preview`)의 `table`, `th`, `td`, `tbody tr:nth-child(even)`, `tbody tr:hover`에 다크 테마·프로젝터 환경에서도 셀과 헤더가 선명하게 구분되도록 외곽선·셀 테두리(`rgba(255, 255, 255, 0.18~0.24)`), 헤더 배경(`rgba(255, 255, 255, 0.10)`) 및 하단 2px 구분선(`rgba(255, 255, 255, 0.34)`), `display: table; width: 100%; border-collapse: collapse`를 적용하며 기존 Mermaid 렌더링(`.workspace-markdown__mermaid`)은 회귀 없이 유지한다. (UC-MARKDOWN-TABLE-CONTRAST) | Done (local; Vitest) |
 ## 기능 요구사항 (FR) — 0.2.4 Windows 수정
 
 | ID | 요구사항 | 출처 시나리오 | 검증(P02) | 상태 |

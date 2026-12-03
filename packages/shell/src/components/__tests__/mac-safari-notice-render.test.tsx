@@ -121,7 +121,7 @@ describe("Mac Safari notice rendering", () => {
 	it("does not use stale Mac-only wording in macSafari.title across any locale", () => {
 		const localesDir = resolve(__dirname, "../../lib/locales");
 		const localeFiles = readdirSync(localesDir).filter((file) =>
-			file.endsWith(".ts"),
+			/^[a-z]{2}\.ts$/.test(file),
 		);
 		expect(localeFiles.length).toBeGreaterThanOrEqual(14);
 		for (const file of localeFiles) {

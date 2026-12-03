@@ -1804,7 +1804,7 @@ export default {
 	"bgm.keyboardHelp": "সংগীত: স্পেস বা K চালু/বন্ধ; বাঁ/ডানে ৫ সেকেন্ড; উপরে/নিচে শব্দ; N পরের, P আগের",
 	"bgm.showCaptions": "সাবটাইটেল দেখান",
 	"ai.avatarControls": "অবতার নিয়ন্ত্রণ",
-	"macSafari.title": "On Mac, please open Naia in Chrome.",
+	"macSafari.title": "Some features like avatars may not display properly in Safari. Please open Naia in Chrome.",
 	"macSafari.existingChrome": "If you already have Chrome, open this address there.",
 	"macSafari.download": "Get Chrome",
 	"appShell.characterCardApplied": "Character card applied: {name}",
