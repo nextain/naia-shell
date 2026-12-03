@@ -1,0 +1,161 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+	STUDIO_EMBEDDED_EXPORT_NCT_EVENT,
+	type StudioEmbeddedApplyDeps,
+	type StudioEmbeddedApplyResult,
+	type StudioEmbeddedExportNctMessage,
+	dispatchStudioEmbeddedApply,
+	isAllowedStudioOrigin,
+	parseStudioEmbeddedMessage,
+	resolveStudioEmbedUrl,
+} from "../lib/studio-embedded-apply";
+import type { StudioNvaApplyEnvironment } from "../lib/studio-nva-apply-request";
+
+export interface StudioAppProps {
+	environment?: StudioNvaApplyEnvironment;
+	locale?: string;
+	studioOrigin?: string;
+	applyDeps?: StudioEmbeddedApplyDeps;
+	onApplied?: (result: StudioEmbeddedApplyResult) => void;
+	onExportNctRequested?: (message: StudioEmbeddedExportNctMessage) => void;
+}
+
+type StudioBannerState =
+	| { tone: "idle"; text: string }
+	| { tone: "working"; text: string }
+	| { tone: "success"; text: string }
+	| { tone: "error"; text: string };
+
+const STUDIO_SANDBOX_ATTR =
+	"allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
+
+export function StudioApp({
+	environment = "production",
+	locale = "ko",
+	studioOrigin,
+	applyDeps,
+	onApplied,
+	onExportNctRequested,
+}: StudioAppProps) {
+	const iframeRef = useRef<HTMLIFrameElement | null>(null);
+	const [banner, setBanner] = useState<StudioBannerState>({
+		tone: "idle",
+		text: "나이아 스튜디오 준비됨",
+	});
+
+	const embedUrl = useMemo(
+		() =>
+			resolveStudioEmbedUrl({
+				environment,
+				locale,
+				baseOrigin: studioOrigin,
+			}),
+		[environment, locale, studioOrigin],
+	);
+
+	const embedOriginAllowed = useMemo(() => {
+		try {
+			return isAllowedStudioOrigin(new URL(embedUrl).origin);
+		} catch {
+			return false;
+		}
+	}, [embedUrl]);
+
+	useEffect(() => {
+		let cancelled = false;
+
+		const handleMessage = (event: MessageEvent) => {
+			const frameWindow = iframeRef.current?.contentWindow;
+			if (
+				event.source !== null &&
+				frameWindow &&
+				event.source !== frameWindow
+			) {
+				return;
+			}
+			const parsed = parseStudioEmbeddedMessage({
+				origin: event.origin,
+				data: event.data,
+			});
+			if (!parsed) return;
+
+			if (parsed.type === STUDIO_EMBEDDED_APPLY_NVA_EVENT) {
+				const label = parsed.displayName ?? parsed.avatarId;
+				setBanner({
+					tone: "working",
+					text: `${label} 적용 중...`,
+				});
+				void dispatchStudioEmbeddedApply(parsed, applyDeps).then((result) => {
+					if (cancelled) return;
+					if (result.ok) {
+						setBanner({
+							tone: "success",
+							text: `${label} 아바타 적용 요청을 처리했습니다.`,
+						});
+					} else {
+						setBanner({
+							tone: "error",
+							text: `${label} 적용 실패: ${result.error}`,
+						});
+					}
+					onApplied?.(result);
+				});
+				return;
+			}
+
+			if (parsed.type === STUDIO_EMBEDDED_EXPORT_NCT_EVENT) {
+				const label = parsed.displayName ?? parsed.bundleId;
+				setBanner({
+					tone: "success",
+					text: `${label} (.nct) 내보내기 요청을 수신했습니다.`,
+				});
+				onExportNctRequested?.(parsed);
+			}
+		};
+
+		window.addEventListener("message", handleMessage);
+		return () => {
+			cancelled = true;
+			window.removeEventListener("message", handleMessage);
+		};
+	}, [applyDeps, onApplied, onExportNctRequested]);
+
+	return (
+		<section
+			className="flex h-full w-full flex-col bg-neutral-950 text-neutral-100"
+			data-testid="naia-studio-app"
+		>
+			<header className="flex items-center justify-between gap-3 border-b border-neutral-800 px-4 py-2">
+				<div className="flex items-center gap-2">
+					<span aria-hidden="true">🎬</span>
+					<h1 className="text-sm font-semibold">나이아 스튜디오</h1>
+				</div>
+				<output
+					data-testid="studio-app-status"
+					data-tone={banner.tone}
+					aria-live="polite"
+					className="text-xs text-neutral-300"
+				>
+					{banner.text}
+				</output>
+			</header>
+			{embedOriginAllowed ? (
+				<iframe
+					ref={iframeRef}
+					src={embedUrl}
+					title="Naia Studio"
+					sandbox={STUDIO_SANDBOX_ATTR}
+					referrerPolicy="strict-origin-when-cross-origin"
+					className="h-full w-full flex-1 border-0"
+				/>
+			) : (
+				<div className="flex flex-1 items-center justify-center p-6 text-sm text-red-400">
+					허용되지 않은 스튜디오 출처입니다.
+				</div>
+			)}
+		</section>
+	);
+}
+
+export default StudioApp;

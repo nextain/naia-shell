@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { STUDIO_EMBEDDED_DESKTOP_APPLY_EVENT } from "../lib/studio-embedded-apply";
 import {
 	type StudioNvaApplyRequest,
 	hasPendingStudioNvaTarget,
@@ -50,6 +51,13 @@ export default function StudioNvaApplyHost() {
 	useEffect(() => {
 		if (isWebMode()) return;
 		let active = true;
+		const onEmbeddedApply = (event: Event) => {
+			if (active) addRequest((event as CustomEvent).detail);
+		};
+		window.addEventListener(
+			STUDIO_EMBEDDED_DESKTOP_APPLY_EVENT,
+			onEmbeddedApply,
+		);
 		const unlisten = listen<StudioNvaApplyRequest>(
 			"studio_nva_apply_requested",
 			(event) => {
@@ -63,6 +71,10 @@ export default function StudioNvaApplyHost() {
 			.catch(() => {});
 		return () => {
 			active = false;
+			window.removeEventListener(
+				STUDIO_EMBEDDED_DESKTOP_APPLY_EVENT,
+				onEmbeddedApply,
+			);
 			void unlisten.then((stop) => stop()).catch(() => {});
 		};
 	}, [addRequest]);

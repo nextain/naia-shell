@@ -192,6 +192,29 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 			keepAlive: true,
 		},
 	},
+	{
+		appId: "land.naia.studio",
+		hostedSlug: "naia-studio",
+		version: "1.0.0",
+		defaultPriceCredits: 0,
+		freeWithoutLogin: false,
+		nativeBuiltIn: true,
+		manifest: {
+			id: "land.naia.studio",
+			name: "나이아 스튜디오",
+			names: { ko: "나이아 스튜디오", en: "Naia Studio" },
+			icon: "🎬",
+			description: "나이아 아바타 제작·편집 및 원클릭 즉시 적용 내장 스튜디오",
+			descriptions: {
+				ko: "나이아 셸 안에서 스튜디오를 열고 생성한 .nva 아바타를 1클릭으로 즉시 적용합니다.",
+				en: "Open Naia Studio inside the shell and apply generated .nva avatars in one click.",
+			},
+			version: "1.0.0",
+			manifest_version: 2,
+			permissions: ["locale", "storage"],
+			keepAlive: true,
+		},
+	},
 ];
 
 export const STAGE1_HOSTED_BY_ID = new Map(

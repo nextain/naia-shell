@@ -31,6 +31,7 @@ describe("land.naia.studio Stage-1 catalog registration", () => {
 		expect(spec).toBeDefined();
 		expect(spec?.nativeBuiltIn).toBe(true);
 		expect(spec?.defaultPriceCredits).toBe(0);
+		expect(spec?.freeWithoutLogin).toBe(false);
 		expect(spec?.manifest.id).toBe("land.naia.studio");
 		expect(spec?.manifest.name).toBe("나이아 스튜디오");
 		expect(spec?.manifest.names).toEqual({
@@ -121,14 +122,12 @@ describe("validateStudioNvaDownloadUrl", () => {
 			).ok,
 		).toBe(false);
 		expect(
-			validateStudioNvaDownloadUrl(
-				"https://dev.naia.land/api/studio/a\\b.nva",
-			).ok,
+			validateStudioNvaDownloadUrl("https://dev.naia.land/api/studio/a\\b.nva")
+				.ok,
 		).toBe(false);
 		expect(
-			validateStudioNvaDownloadUrl(
-				"https://user:pass@dev.naia.land/bundle.nva",
-			).ok,
+			validateStudioNvaDownloadUrl("https://user:pass@dev.naia.land/bundle.nva")
+				.ok,
 		).toBe(false);
 
 		const overWeb = validateStudioNvaDownloadUrl(
@@ -283,7 +282,7 @@ describe("dispatchStudioEmbeddedApply", () => {
 
 		const fetchImpl = vi.fn(
 			async () =>
-				new Response(zipBytes, {
+				new Response(zipBytes as BodyInit, {
 					status: 200,
 					headers: { "Content-Length": String(zipBytes.byteLength) },
 				}),
@@ -317,7 +316,7 @@ describe("dispatchStudioEmbeddedApply", () => {
 	it("rejects non-ZIP payloads in web runtime without writing to OPFS", async () => {
 		const notZip = new Uint8Array([0x3c, 0x68, 0x74, 0x6d, 0x6c, 0x3e]);
 		const fetchImpl = vi.fn(
-			async () => new Response(notZip, { status: 200 }),
+			async () => new Response(notZip as BodyInit, { status: 200 }),
 		) as unknown as typeof fetch;
 		const writeOpfsNva = vi.fn(async () => {});
 		const bindWebAvatar = vi.fn(async () => {});
