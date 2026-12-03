@@ -12,7 +12,8 @@ import {
 } from "./oauth-pkce";
 import { createOneDriveAdapter } from "./onedrive-adapter";
 import {
-	PERSONAL_SYNC_ALLOWLIST,
+	DEFAULT_SYNC_ROOTS,
+	SELECTABLE_SYNC_ROOTS,
 	executeSync,
 	loadSyncBaseline,
 	planSync,
@@ -41,7 +42,16 @@ export interface CloudDriveSyncAppProps {
 	initialAccessToken?: string;
 }
 
-const DEFAULT_ROOT_DIRS: readonly string[] = PERSONAL_SYNC_ALLOWLIST;
+const DEFAULT_ROOT_DIRS: readonly string[] = DEFAULT_SYNC_ROOTS;
+const SELECTABLE_ROOT_DIRS: readonly string[] = SELECTABLE_SYNC_ROOTS;
+
+function formatRootLabel(dir: string): string {
+	if (dir === "memory-personal.json") return dir;
+	if (dir === "naia-settings") {
+		return "naia-settings/ (개인 설정 · 민감 키 제외)";
+	}
+	return `${dir}/`;
+}
 
 function getEnvClientId(provider: CloudDriveProviderId): string {
 	const env = (import.meta as { env?: Record<string, string | undefined> }).env;
@@ -271,7 +281,7 @@ export function CloudDriveSyncApp({
 	}, []);
 
 	const toggleRoot = useCallback((dir: string) => {
-		if (!DEFAULT_ROOT_DIRS.includes(dir)) return;
+		if (!SELECTABLE_ROOT_DIRS.includes(dir)) return;
 		setSelectedRoots((prev) =>
 			prev.includes(dir) ? prev.filter((d) => d !== dir) : [...prev, dir],
 		);
@@ -422,15 +432,20 @@ export function CloudDriveSyncApp({
 			<section className="cds-section">
 				<div className="cds-subtitle">동기화 폴더</div>
 				<div className="cds-checkbox-grid">
-					{DEFAULT_ROOT_DIRS.map((dir) => (
+					{SELECTABLE_ROOT_DIRS.map((dir) => (
 						<label key={dir} className="cds-checkbox">
 							<input
 								type="checkbox"
+								data-testid={
+									dir === "naia-settings"
+										? "cds-root-naia-settings"
+										: undefined
+								}
 								checked={selectedRoots.includes(dir)}
 								onChange={() => toggleRoot(dir)}
 								disabled={busy}
 							/>
-							<span>{dir === "memory-personal.json" ? dir : `${dir}/`}</span>
+							<span>{formatRootLabel(dir)}</span>
 						</label>
 					))}
 				</div>
