@@ -4,6 +4,7 @@ import { getStoredLocalSessionId, useChatStore } from "../../stores/chat";
 import { bgmPlayback } from "../bgm-playback";
 import { Logger } from "../logger";
 import { emitWebEvent } from "./event-bus";
+import { registerOpfsAccountSessionHandler } from "./opfs-account-session-bus";
 import { isNarrowPortraitScreen } from "./web-assets";
 import { type WebFs, getWebFs } from "./web-fs";
 import {
@@ -337,6 +338,11 @@ export function resetAgentWorkerAccountSessionForTests(): void {
 	activeAccountSessionWorkers.clear();
 	pendingAccountSession = null;
 }
+
+registerOpfsAccountSessionHandler({
+	sync: syncAgentWorkerAccountSession,
+	lock: lockAgentWorkerAccountSession,
+});
 
 export interface AgentBridge {
 	sendLine(line: string): void;

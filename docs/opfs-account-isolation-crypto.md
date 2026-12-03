@@ -10,6 +10,7 @@
   - `packages/shell/web-worker/web-memory-knowledge-tools.ts`
   - `packages/shell/web-worker/agent-worker.ts`
   - `packages/shell/web-worker/create-agent-worker.ts`
+  - `packages/shell/src/lib/web-runtime/opfs-account-session-bus.ts`
   - `packages/shell/src/lib/web-runtime/agent-bridge.ts`
   - `packages/shell/src/lib/web-runtime/web-auth.ts`
 - 테스트 스위트:
@@ -216,14 +217,15 @@ makeAccountOpfsSessionManager({
   - `wipeAgentWorkerAccountSession(accountId: string): Promise<boolean>`:
     - pending 세션이 해당 계정이면 제거하고, 활성 워커의 `worker.wipeAccountSession?.(accountId)`를 호출해 삭제 여부를 반환한다(워커 미기동 또는 오류 시 `false`).
 
-### 10.2 웹 로그인·로그아웃 연결 (`packages/shell/src/lib/web-runtime/web-auth.ts`)
+### 10.2 웹 로그인·로그아웃 연결 (`packages/shell/src/lib/web-runtime/web-auth.ts` ↔ `opfs-account-session-bus.ts`)
+- **단독 웹 빌드 디커플링 (`opfs-account-session-bus.ts`)**: `web-auth.ts`는 `agent-bridge.ts`(`virtual:naia-agent-worker`)를 정적·동적 import하지 않고 경량 핸들러 레지스트리(`dispatchOpfsAccountSessionSync` / `dispatchOpfsAccountSessionLock`)만 호출한다. `agent-bridge.ts`는 모듈 로드 시 `registerOpfsAccountSessionHandler({ sync: syncAgentWorkerAccountSession, lock: lockAgentWorkerAccountSession })`로 자신을 등록한다. 이를 통해 `virtual:naia-agent-worker`를 제공하지 않는 `naia-slides`(`vite.slides.config.ts`) 등 단독 웹 빌드가 Rollup 해석 오류 없이 빌드된다.
 - `completeWebNaiaLogin(naiaKey, naiaUserId, opts)`:
-  - 일반 웹 모드(`!isKioskDemo()`)에서 유효한 `naiaUserId`와 웹 게이트웨이 키가 확보되면 `void syncAgentWorkerAccountSession(nextUserId, naiaKey)`를 best-effort 호출한다(키오스크 데모 모드 제외).
-  - 일반 웹 모드에서 `naiaUserId`가 없는 로그인으로 전환된 경우 `void lockAgentWorkerAccountSession()`으로 이전 pending·워커 세션을 즉시 정리한다.
+  - 일반 웹 모드(`!isKioskDemo()`)에서 유효한 `naiaUserId`와 웹 게이트웨이 키가 확보되면 `dispatchOpfsAccountSessionSync(nextUserId, naiaKey)`를 best-effort 호출한다(키오스크 데모 모드 제외).
+  - 일반 웹 모드에서 `naiaUserId`가 없는 로그인으로 전환된 경우 `dispatchOpfsAccountSessionLock()`으로 이전 pending·워커 세션을 즉시 정리한다.
 - `syncWebAuthFromPortalSession()`:
-  - 기존 인증이 유지되어 `already_authenticated`로 단락 반환될 때도 일반 웹 모드(`!isKioskDemo()`)에서 영속 자격(`getWebAuthenticatedUserId()` + `getWebAuthKey()`)이 있으면 `void syncAgentWorkerAccountSession(...)`을 best-effort 호출한다.
+  - 기존 인증이 유지되어 `already_authenticated`로 단락 반환될 때도 일반 웹 모드(`!isKioskDemo()`)에서 영속 자격(`getWebAuthenticatedUserId()` + `getWebAuthKey()`)이 있으면 `dispatchOpfsAccountSessionSync(...)`을 best-effort 호출한다.
 - `logoutWebSession()`:
-  - 기존 동기 반환 시그니처(`void`)를 유지한 채 `void lockAgentWorkerAccountSession()`을 즉시 호출하여 활성 워커의 인메모리 `AES-256-GCM` 키와 pending 세션을 동시에 폐기한다.
+  - 기존 동기 반환 시그니처(`void`)를 유지한 채 `dispatchOpfsAccountSessionLock()`을 즉시 호출하여 활성 워커의 인메모리 `AES-256-GCM` 키와 pending 세션을 동시에 폐기한다.
 
 ## 11. 회귀 테스트 목록
 
@@ -281,3 +283,5 @@ makeAccountOpfsSessionManager({
 6. **새로고침·새 탭 영속 로그인 복원(키오스크 제외)**: 영속 자격(`naia-remote-key` + `naia-remote-user-id`) 존재 시 `syncWebAuthFromPortalSession()`의 `already_authenticated` 경로 및 직접 `bridge.start()` 경로 모두에서 `worker.openAccountSession`이 자동 호출되며 키오스크 데모 모드에서는 차단됨 검증.
 7. **워커 `restart()` 재실행·종료 워커 분리·복수 브리지 잠금**: `restart()` 시 신규 워커에 pending 세션 자동 재실행 및 종료 워커 분리(`createWorker` 예외 시에도 종료 워커 비호출), 복수 활성 브리지 동시 잠금 검증.
 8. **계정 전환 시 이전 계정 잠금 및 무계정 로그인 정리**: `sync(alice)` → `sync(bob)` 시 `lockAccountSession(alice)` 선행 호출 및 `completeWebNaiaLogin(key, undefined)` 시 이전 세션 잠금·pending 폐기 검증.
+9. **`web-auth.ts` → `agent-bridge.ts` / `virtual:naia-agent-worker` 비의존 회귀 검증**: `web-auth.ts` 및 로컬 전이 import 그래프가 `agent-bridge` 또는 `virtual:naia-agent-worker`를 정적·동적 import하지 않음을 검증(`naia-slides` 단독 빌드 보호).
+10. **세션 버스 오류 격리 및 구독 해제 검증**: `registerOpfsAccountSessionHandler`에 예외를 던지는 핸들러가 등록되어도 `dispatchOpfsAccountSessionSync`·`dispatchOpfsAccountSessionLock`이 예외를 전파하지 않고 정상 핸들러 호출 및 구독 해제(`unsub()`)를 보장함을 검증.

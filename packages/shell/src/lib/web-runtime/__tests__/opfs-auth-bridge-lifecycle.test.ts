@@ -12,6 +12,11 @@ import {
 	wipeAgentWorkerAccountSession,
 } from "../agent-bridge";
 import {
+	dispatchOpfsAccountSessionLock,
+	dispatchOpfsAccountSessionSync,
+	registerOpfsAccountSessionHandler,
+} from "../opfs-account-session-bus";
+import {
 	WEB_REMOTE_KEY_STORAGE_KEY,
 	WEB_REMOTE_USER_ID_STORAGE_KEY,
 	completeWebNaiaLogin,
@@ -452,6 +457,42 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 					}
 				}
 			}
+		}
+	});
+
+	it("isolates throwing/rejecting bus handlers and supports clean unsubscribe without affecting agent-bridge delivery", () => {
+		const throwingHandler = {
+			sync: vi.fn(() => {
+				throw new Error("sync boom");
+			}),
+			lock: vi.fn(() => {
+				throw new Error("lock boom");
+			}),
+		};
+		const healthyHandler = {
+			sync: vi.fn(),
+			lock: vi.fn(),
+		};
+
+		const unsubThrowing = registerOpfsAccountSessionHandler(throwingHandler);
+		const unsubHealthy = registerOpfsAccountSessionHandler(healthyHandler);
+		try {
+			expect(() =>
+				dispatchOpfsAccountSessionSync("bus-user", "gw-bus-secret-0001"),
+			).not.toThrow();
+			expect(() => dispatchOpfsAccountSessionLock("bus-user")).not.toThrow();
+			expect(healthyHandler.sync).toHaveBeenCalledWith(
+				"bus-user",
+				"gw-bus-secret-0001",
+			);
+			expect(healthyHandler.lock).toHaveBeenCalledWith("bus-user");
+
+			unsubHealthy();
+			dispatchOpfsAccountSessionSync("bus-user-2", "gw-bus-secret-0002");
+			expect(healthyHandler.sync).toHaveBeenCalledTimes(1);
+		} finally {
+			unsubThrowing();
+			unsubHealthy();
 		}
 	});
 });
