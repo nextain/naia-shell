@@ -84,6 +84,17 @@ describe.skipIf(!mod)("web app tools", () => {
 		expect(WEB_APP_TOOL_NAMES).toContain("get_weather");
 	});
 
+	it("preserves both get_weather and AX dashboard tools without duplicates and excludes get_weather/skill_memory_save from not-yet list", () => {
+		const specs = make().ex.specs();
+		const names = specs.map((s) => s.name);
+		expect(new Set(names).size).toBe(names.length);
+		expect(names).toContain("get_weather");
+		expect(names.some((n) => n.startsWith("skill_ax_"))).toBe(true);
+		const notYet = mod?.WEB_NOT_YET_TOOL_NAMES;
+		expect(notYet?.has("get_weather")).toBe(false);
+		expect(notYet?.has("skill_memory_save")).toBe(false);
+	});
+
 	it("get_weather fetches Open-Meteo via fetchImpl and formats temperature/code", async () => {
 		const fetchMock = vi.fn(
 			async (_url: string, _init?: { signal?: AbortSignal }) => ({
