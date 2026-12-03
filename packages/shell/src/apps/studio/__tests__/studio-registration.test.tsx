@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -68,7 +70,7 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 		try {
 			render(<Center naia={new NoopContextBridge()} />);
 
-			expect(screen.getByTestId("naia-studio-app")).toBeTruthy();
+			expect(await screen.findByTestId("naia-studio-app")).toBeTruthy();
 			const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
 			expect(iframe.src).toContain("/studio?embed=shell");
 
@@ -156,5 +158,20 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 		const manifests = await adapter.listInstalledManifests();
 		expect(manifests.some((m) => m.id === STUDIO_APP_ID)).toBe(false);
 		expect(appRegistry.get(STUDIO_APP_ID)).toBeDefined();
+	});
+
+	it("keeps StudioApp and studio-embedded-apply out of static entry imports via React.lazy", () => {
+		const entrySource = readFileSync(
+			resolve(import.meta.dirname, "../index.tsx"),
+			"utf8",
+		);
+		expect(entrySource).not.toMatch(
+			/^\s*import\s+[\s\S]*?from\s+["'][^"']*components\/StudioApp["']/m,
+		);
+		expect(entrySource).not.toMatch(
+			/^\s*import\s+[\s\S]*?from\s+["'][^"']*lib\/studio-embedded-apply["']/m,
+		);
+		expect(entrySource).toMatch(/lazy\s*\(\s*\(\)\s*=>\s*import\(/);
+		expect(entrySource).toContain("<Suspense");
 	});
 });

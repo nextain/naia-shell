@@ -25,6 +25,13 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		expect(status.tagName).toBe("OUTPUT");
 	});
 
+	it("derives studio environment from window.location.origin when environment prop is omitted", () => {
+		render(<StudioApp locale="ko" />);
+
+		const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+		expect(iframe.src).toBe("https://dev.naia.land/ko/studio?embed=shell");
+	});
+
 	it("applies explicit inline flex layout styles to section, header, and iframe without relying on Tailwind", () => {
 		render(<StudioApp environment="development" locale="ko" />);
 

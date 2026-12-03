@@ -33,6 +33,7 @@ const deferredModules = [
 	"src/components/OnboardingWizard.tsx",
 	"src/components/PermissionModal.tsx",
 	"src/components/SettingsTab.tsx",
+	"src/components/StudioApp.tsx",
 	"src/components/StudioNvaApplyDialog.tsx",
 	"src/components/ToolActivity.tsx",
 	"src/components/UpdateBanner.tsx",
@@ -120,6 +121,14 @@ describe("bundle budget", () => {
 		});
 		expect(
 			report.deferredChunks["src/apps/projects/ProjectsApp.tsx"],
+		).toMatchObject({
+			dynamicallyImported: true,
+			staticallyImported: false,
+			modulePreloaded: false,
+			passed: true,
+		});
+		expect(
+			report.deferredChunks["src/components/StudioApp.tsx"],
 		).toMatchObject({
 			dynamicallyImported: true,
 			staticallyImported: false,
