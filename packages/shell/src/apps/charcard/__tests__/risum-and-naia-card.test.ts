@@ -22,7 +22,12 @@ function encodeUtf8(text: string): Uint8Array {
 function buildBinaryRisum(
 	mainPayload: Uint8Array,
 	assets: Uint8Array[] = [],
-	opts?: { magic?: number; version?: number; omitEof?: boolean; badMarker?: number },
+	opts?: {
+		magic?: number;
+		version?: number;
+		omitEof?: boolean;
+		badMarker?: number;
+	},
 ): Uint8Array {
 	const magic = opts?.magic ?? 0x6f;
 	const version = opts?.version ?? 0x00;
@@ -234,7 +239,9 @@ describe("risum-parser", () => {
 			ok: false,
 			code: "RISUM_TRUNCATED",
 		});
-		const truncatedPayload = new Uint8Array([0x6f, 0x00, 50, 0, 0, 0, 123, 125]);
+		const truncatedPayload = new Uint8Array([
+			0x6f, 0x00, 50, 0, 0, 0, 123, 125,
+		]);
 		expect(parseRisumBytes(truncatedPayload)).toMatchObject({
 			ok: false,
 			code: "RISUM_TRUNCATED",
@@ -251,7 +258,9 @@ describe("risum-parser", () => {
 			ok: false,
 			code: "RISUM_INVALID_JSON",
 		});
-		expect(parseRisumBytes(encodeUtf8('{"description":"no name"}'))).toMatchObject({
+		expect(
+			parseRisumBytes(encodeUtf8('{"description":"no name"}')),
+		).toMatchObject({
 			ok: false,
 			code: "RISUM_INVALID_MODULE",
 		});
@@ -286,7 +295,9 @@ describe("risum-parser", () => {
 		);
 		expect(
 			parseRisumBytes(
-				encodeUtf8(JSON.stringify({ name: "TooManyLore", lorebook: tooManyLore })),
+				encodeUtf8(
+					JSON.stringify({ name: "TooManyLore", lorebook: tooManyLore }),
+				),
 			),
 		).toMatchObject({
 			ok: false,
@@ -309,7 +320,9 @@ describe("risum-parser", () => {
 
 		// Single asset too large (declared in binary asset block header)
 		const mainBytes = encodeUtf8(JSON.stringify({ name: "OversizedAsset" }));
-		const assetTooLargeBin = new Uint8Array(2 + 4 + mainBytes.byteLength + 1 + 4);
+		const assetTooLargeBin = new Uint8Array(
+			2 + 4 + mainBytes.byteLength + 1 + 4,
+		);
 		const view = new DataView(assetTooLargeBin.buffer);
 		assetTooLargeBin[0] = 0x6f;
 		assetTooLargeBin[1] = 0x00;
@@ -540,7 +553,9 @@ describe("naia-card-schema", () => {
 		if (janitor.ok) {
 			expect(janitor.card.meta.source_format).toBe("janitor");
 			expect(janitor.card.meta.name).toBe("Aria");
-			expect(janitor.card.persona.description).toBe("Alchemist in a coastal town");
+			expect(janitor.card.persona.description).toBe(
+				"Alchemist in a coastal town",
+			);
 			expect(janitor.card.persona.scenario).toBe("Rainy market square");
 			expect(janitor.card.persona.first_message).toBe("Care for a tonic?");
 			expect(janitor.card.world.scenes).toHaveLength(1);
@@ -582,7 +597,9 @@ describe("naia-card-schema", () => {
 		if (cai.ok) {
 			expect(cai.card.meta.source_format).toBe("cai_export");
 			expect(cai.card.meta.name).toBe("Kael");
-			expect(cai.card.persona.description).toBe("Keeper of the brass pendulum.");
+			expect(cai.card.persona.description).toBe(
+				"Keeper of the brass pendulum.",
+			);
 			expect(cai.card.persona.first_message).toBe("The gears never stop.");
 			expect(cai.card.persona.example_dialogue).toContain("Always midnight");
 		}
