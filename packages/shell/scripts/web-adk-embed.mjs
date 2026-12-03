@@ -8,6 +8,18 @@ import path from "node:path";
 export const EMBED_SPECIFIER = "@naia-adk/dashboard/embed";
 export const EMBED_CSS_VIRTUAL_ID = "virtual:ax-embed-css";
 
+export const EMBED_FALLBACK_MODULE = [
+	'import { createElement } from "react";',
+	'export const EMBED_TABS = ["docs", "work", "schedule", "decisions"];',
+	'export function AxDashboardEmbed({ className = "" } = {}) {',
+	'  return createElement(',
+	'    "div",',
+	'    { className: `ax-embed ${className}`.trim(), "data-testid": "ax-embed-unavailable" },',
+	'    "AX dashboard embed is unavailable in this standalone desktop build (built without NAIA_WEB_ADK_REPO)."',
+	'  );',
+	'}',
+].join("\n");
+
 export function resolveAdkRepo(env = process.env, repoRoot = process.cwd()) {
 	const configured = env.NAIA_WEB_ADK_REPO?.trim();
 	return path.resolve(configured || path.join(repoRoot, "..", "naia-adk"));
@@ -22,6 +34,30 @@ export function resolveEmbedPaths(adkRepo) {
 		css: path.join(dir, "embed.css"),
 		dashboardPackageJson: path.join(adkRepo, "packages", "dashboard", "package.json"),
 	};
+}
+
+/**
+ * Decide whether the shell build/test should use the built-in AX embed fallback.
+ * - Real embed files present -> false (always use single-source embed).
+ * - Vitest with missing embed -> true (unit tests that do not need naia-adk).
+ * - Web builds (`--mode web`) -> false (fail-closed: web deploys must ship the real embed).
+ * - Explicit `NAIA_WEB_ADK_REPO` with missing files -> false (fail-closed on misconfiguration).
+ * - Standalone desktop builds (`!isWeb`) with `NAIA_WEB_ADK_REPO` unset and sibling `../naia-adk`
+ *   absent (e.g. installer CI, self-trust-gates) -> true.
+ */
+export function shouldUseEmbedFallback({
+	isWeb = false,
+	isVitest = false,
+	env = process.env,
+	embedPaths,
+}) {
+	const embedAvailable =
+		existsSync(embedPaths.entry) && existsSync(embedPaths.css);
+	if (embedAvailable) return false;
+	if (isVitest) return true;
+	if (isWeb) return false;
+	if (env?.NAIA_WEB_ADK_REPO?.trim()) return false;
+	return true;
 }
 
 /** Hoist `@layer` blocks so utilities are not demoted below a host's unlayered CSS. */

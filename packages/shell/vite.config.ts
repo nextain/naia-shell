@@ -18,10 +18,12 @@ import { stampBuiltServiceWorker } from "./scripts/web-sw-version.mjs";
 import { stageWebHostedApps } from "./scripts/web-hosted-apps.mjs";
 import {
 	EMBED_CSS_VIRTUAL_ID,
+	EMBED_FALLBACK_MODULE,
 	EMBED_SPECIFIER,
 	compileEmbedCss,
 	resolveAdkRepo,
 	resolveEmbedPaths,
+	shouldUseEmbedFallback,
 } from "./scripts/web-adk-embed.mjs";
 import { WEB_CSP, createGuestCspMiddleware } from "./src/lib/web-runtime/csp";
 
@@ -80,22 +82,28 @@ function kioskPrivateSlidesPlugin(mode: string, command: string): Plugin {
 // `@naia-adk/dashboard/embed` (from NAIA_WEB_ADK_REPO) is the single source of the AX dashboard UI. Its
 // scoped (.ax-embed, no preflight) Tailwind v4 CSS is compiled at build time and
 // exposed as a string module so only the lazy AxDashboardApp chunk carries it.
-function axEmbedCssPlugin(embedPaths: { entry: string; css: string }, hostSources: string[]): Plugin {
+function axEmbedCssPlugin(
+	embedPaths: { entry: string; css: string },
+	hostSources: string[],
+	useEmbedFallback: boolean,
+): Plugin {
 	const resolvedId = `\0${EMBED_CSS_VIRTUAL_ID}`;
 	const resolvedEmbedStubId = `\0${EMBED_SPECIFIER}`;
-	const useVitestStub = Boolean(process.env.VITEST) && !existsSync(embedPaths.entry);
 	let compiled: Promise<string> | null = null;
 	return {
 		name: "ax-embed-css",
 		resolveId(id: string) {
 			if (id === EMBED_CSS_VIRTUAL_ID) return resolvedId;
-			if (useVitestStub && id === EMBED_SPECIFIER) return resolvedEmbedStubId;
+			if (useEmbedFallback && id === EMBED_SPECIFIER) return resolvedEmbedStubId;
 		},
 		async load(id: string) {
 			if (id === resolvedEmbedStubId) {
-				return 'export const EMBED_TABS = []; export function AxDashboardEmbed() { return null; }';
+				return EMBED_FALLBACK_MODULE;
 			}
 			if (id !== resolvedId) return;
+			if (useEmbedFallback) {
+				return 'export default "";';
+			}
 			compiled ??= compileEmbedCss(embedPaths as never, hostSources);
 			return `export default ${JSON.stringify(await compiled)};`;
 		},
@@ -325,6 +333,12 @@ export default defineConfig(async ({ mode, command }) => {
 		fsAllow.push(agentDir);
 	}
 	const embedPaths = resolveEmbedPaths(resolveAdkRepo(process.env, workspaceRoot));
+	const useEmbedFallback = shouldUseEmbedFallback({
+		isWeb,
+		isVitest: Boolean(process.env.VITEST),
+		env: process.env,
+		embedPaths,
+	});
 	fsAllow.push(embedPaths.adkRepo);
 
 	return {
@@ -333,7 +347,11 @@ export default defineConfig(async ({ mode, command }) => {
 			react(),
 			...(command === "build" && !isWeb ? [desktopPublicAssetsPlugin()] : []),
 			virtualAgentWorkerPlugin(mode),
-			axEmbedCssPlugin(embedPaths, [path.resolve(__dirname, "src/apps/ax-dashboard/*.tsx")]),
+			axEmbedCssPlugin(
+				embedPaths,
+				[path.resolve(__dirname, "src/apps/ax-dashboard/*.tsx")],
+				useEmbedFallback,
+			),
 			kioskPrivateSlidesPlugin(mode, command),
 			...(isWeb ? [
 				webCspPlugin(),
@@ -402,7 +420,7 @@ export default defineConfig(async ({ mode, command }) => {
 			dedupe: ["react", "react-dom", "react-markdown", "remark-gfm"],
 			alias: {
 				"@": "/src",
-				...(!process.env.VITEST || existsSync(embedPaths.entry)
+				...(!useEmbedFallback
 					? { [EMBED_SPECIFIER]: embedPaths.entry }
 					: {}),
 				...(isWeb && agentDir

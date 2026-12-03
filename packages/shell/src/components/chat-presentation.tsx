@@ -1,5 +1,5 @@
 import type { AgentResponseChunk, ChatMessage } from "../lib/types";
-import { extractKioskToolFiles } from "./ToolActivity";
+import { extractKioskToolFiles } from "./kiosk-tool-files";
 
 const normalizeKioskEvidenceFile = (raw: string): string | null => {
 	const trimmed = raw.trim().replace(/^opfs:\/\/naia-adk\//, "");

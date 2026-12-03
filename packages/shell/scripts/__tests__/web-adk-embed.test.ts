@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
 	resolveEmbedPaths,
 	shouldUseEmbedFallback,
 } from "../web-adk-embed.mjs";
+import { extractKioskToolFiles } from "../../src/components/kiosk-tool-files";
 
 const tempDirs: string[] = [];
 
@@ -96,5 +97,29 @@ describe("web-adk-embed fallback policy", () => {
 		expect(EMBED_FALLBACK_MODULE).toContain("export const EMBED_TABS");
 		expect(EMBED_FALLBACK_MODULE).toContain("export function AxDashboardEmbed");
 		expect(EMBED_FALLBACK_MODULE).toContain("ax-embed-unavailable");
+	});
+});
+
+describe("kiosk-tool-files deferred bundle boundary", () => {
+	it("extracts normalized kiosk evidence paths without pulling ToolActivity into chat-presentation", () => {
+		const chatPresentationSrc = readFileSync(
+			path.resolve(__dirname, "../../src/components/chat-presentation.tsx"),
+			"utf8",
+		);
+		expect(chatPresentationSrc).not.toMatch(/from\s+["']\.\/ToolActivity["']/);
+		const mainSrc = readFileSync(
+			path.resolve(__dirname, "../../src/main.tsx"),
+			"utf8",
+		);
+		expect(mainSrc).not.toMatch(/from\s+["']\.\/lib\/web-runtime\/auto-install["']/);
+		expect(
+			extractKioskToolFiles({
+				toolCallId: "t1",
+				toolName: "read_file",
+				status: "success",
+				args: { path: "knowledge/intro.md" },
+				output: "Read AGENTS.md and nextain-ir-public.md",
+			}),
+		).toEqual(["AGENTS.md", "slides/nextain-ir-public.md", "knowledge/intro.md"]);
 	});
 });
