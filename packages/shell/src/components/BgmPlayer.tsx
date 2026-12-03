@@ -55,11 +55,15 @@ import {
 } from "../lib/bgm-playback";
 import { recordRadioDjLabEvent } from "../lib/radio-dj-lab-observer";
 import {
+	advanceBgmFallbackPlaybackId,
 	cancelRadioDjRecovery,
+	clearBgmFallbackCandidates,
 	continueRadioDjRecoveryAfterQueueAdvance,
 	getBgmRecentTracks,
+	popNextBgmFallbackCandidate,
 	recordBgmPlayedTrack,
 	recoverRadioDjPlayback,
+	registerBgmFallbackCandidates,
 	searchWebYoutubeCatalog,
 	WEB_YOUTUBE_CATALOG,
 } from "../lib/bgm-skill";
@@ -776,6 +780,40 @@ export function BgmPlayer({ naia }: Props) {
 		webStartCheckRef.current = null;
 	}
 
+	function tryWebYoutubeFallback(
+		failed: BgmPlaybackSnapshot,
+		reason: "error" | "timeout",
+	): boolean {
+		if (import.meta.env.MODE !== "web") return false;
+		const nextCandidate = popNextBgmFallbackCandidate(
+			failed.playbackId,
+			failedVideoIdsRef.current,
+		);
+		if (!nextCandidate) return false;
+		Logger.info("BgmPlayer", "auto-falling back to next YouTube candidate", {
+			reason,
+			failedPlaybackId: failed.playbackId,
+			failedVideoId: failed.selected.videoId,
+			nextVideoId: nextCandidate.id,
+			nextTitle: nextCandidate.title,
+		});
+		const nextSnapshot = handleYtSelect(
+			{
+				id: nextCandidate.id,
+				title: nextCandidate.title,
+				thumbnail:
+					nextCandidate.thumbnail ??
+					`https://i.ytimg.com/vi/${nextCandidate.id}/hqdefault.jpg`,
+				duration: String(nextCandidate.duration ?? ""),
+				channel: nextCandidate.channel ?? "",
+			},
+			undefined,
+			{ isFallback: true },
+		);
+		advanceBgmFallbackPlaybackId(failed.playbackId, nextSnapshot.playbackId);
+		return true;
+	}
+
 	// The web controls show ■ while the attempt is pending so it can be canceled.
 	// Playback is confirmed separately by the current iframe.
 	function beginWebStartCheck(playbackId: string) {
@@ -797,7 +835,16 @@ export function BgmPlayer({ naia }: Props) {
 			Logger.warn("BgmPlayer", "web YouTube playback never started", {
 				playbackId,
 			});
-			observePlayback("timeout", { playbackId, reason: "youtube_start_timeout" });
+			const timedOut = observePlayback("timeout", {
+				playbackId,
+				reason: "youtube_start_timeout",
+			});
+			if (timedOut) {
+				failedVideoIdsRef.current.add(timedOut.selected.videoId);
+				if (tryWebYoutubeFallback(timedOut, "timeout")) {
+					return;
+				}
+			}
 			setPlaying(false);
 			setVideoLive(false);
 			setYoutubeNotice(t("bgm.webYoutubeNotPlaying"));
@@ -848,6 +895,7 @@ export function BgmPlayer({ naia }: Props) {
 		});
 		if (status === "playing") {
 			clearWebStartCheck();
+			clearBgmFallbackCandidates(next.playbackId);
 			setYoutubeNotice(null);
 			if (observedIframeStateRef.current.playbackId === next.playbackId) {
 				observedIframeStateRef.current.hasPlayed = true;
@@ -1144,10 +1192,6 @@ export function BgmPlayer({ naia }: Props) {
 		eventPlaybackId: string | undefined,
 		reason: string,
 	) {
-		setPlaying(false);
-		if (import.meta.env.MODE === "web") {
-			setYoutubeNotice(t("bgm.webYoutubeNotPlaying"));
-		}
 		if (
 			eventPlaybackId &&
 			lastErroredPlaybackIdRef.current === eventPlaybackId
@@ -1158,11 +1202,27 @@ export function BgmPlayer({ naia }: Props) {
 			playbackId: eventPlaybackId,
 			reason,
 		});
-		if (!errored) return;
+		if (!errored) {
+			setPlaying(false);
+			if (import.meta.env.MODE === "web") {
+				setYoutubeNotice(t("bgm.webYoutubeNotPlaying"));
+			}
+			return;
+		}
 		lastErroredPlaybackIdRef.current = errored.playbackId;
 		pendingNullTerminalRef.current = null;
 		observedIframeStateRef.current.requerySentForPending = false;
 		failedVideoIdsRef.current.add(errored.selected.videoId);
+		if (
+			import.meta.env.MODE === "web" &&
+			tryWebYoutubeFallback(errored, "error")
+		) {
+			return;
+		}
+		setPlaying(false);
+		if (import.meta.env.MODE === "web") {
+			setYoutubeNotice(t("bgm.webYoutubeNotPlaying"));
+		}
 		recoverAfterQueueExhausted(errored, "error");
 	}
 
@@ -1876,6 +1936,7 @@ export function BgmPlayer({ naia }: Props) {
 					setQueueVersion((version) => version + 1);
 				} else if (msg.type === "bgm_youtube_stop") {
 					cancelRadioDjRecovery();
+					clearBgmFallbackCandidates();
 					youtubeHandshakeRef.current.stop();
 					audioRef.current?.pause();
 					setPlaying(false);
@@ -2288,14 +2349,19 @@ export function BgmPlayer({ naia }: Props) {
 
 	// ── Playback helpers ──────────────────────────────────────────────────────
 
-	function handleYtSelect(video: YtVideo, requestedPlaybackId?: string) {
+	function handleYtSelect(
+		video: YtVideo,
+		requestedPlaybackId?: string,
+		options?: { isFallback?: boolean; fallbackCandidates?: readonly YtVideo[] },
+	): BgmPlaybackSnapshot {
 		if (broadcastingRef.current) {
 			setBroadcastNotice(t("broadcast.bgmYoutubeCopyrightNotice"));
 		} else {
 			setBroadcastNotice(null);
 		}
-		if (!requestedPlaybackId) {
+		if (!requestedPlaybackId && !options?.isFallback) {
 			cancelRadioDjRecovery();
+			clearBgmFallbackCandidates();
 			failedVideoIdsRef.current.delete(video.id);
 		}
 		audioRef.current?.pause();
@@ -2323,6 +2389,13 @@ export function BgmPlayer({ naia }: Props) {
 						videoId: resolvedVideo.id,
 						title: resolvedVideo.title,
 					});
+		if (!requestedPlaybackId && !options?.isFallback && options?.fallbackCandidates?.length) {
+			registerBgmFallbackCandidates(
+				snapshot.playbackId,
+				resolvedVideo.id,
+				options.fallbackCandidates,
+			);
+		}
 		resetObservedIframeState(snapshot.playbackId);
 		setPlaybackSnapshot(snapshot);
 		if (import.meta.env.MODE === "web") {
@@ -2352,6 +2425,7 @@ export function BgmPlayer({ naia }: Props) {
 		setBgmVideoUrl(embedUrl);
 		setBackgroundVideoUrl(embedUrl);
 		setBackgroundMediaType("iframe");
+		return snapshot;
 	}
 
 	function sendYtCmd(func: string, args: (number | boolean)[] = []) {
@@ -3074,7 +3148,11 @@ export function BgmPlayer({ naia }: Props) {
 												loading={false}
 												playing={currentYt?.id === v.id && playing}
 												fav={isFav(v.id)}
-												onPlay={() => handleYtSelect(v)}
+												onPlay={() =>
+													handleYtSelect(v, undefined, {
+														fallbackCandidates: searchResults,
+													})
+												}
 												onFav={() => toggleFav(v)}
 												onAdd={() => addToActivePlaylist(ytVideoToLibraryTrack(v))}
 											/>
@@ -3094,7 +3172,11 @@ export function BgmPlayer({ naia }: Props) {
 												loading={false}
 												playing={currentYt?.id === v.id && playing}
 												fav={true}
-												onPlay={() => handleYtSelect(v)}
+												onPlay={() =>
+													handleYtSelect(v, undefined, {
+														fallbackCandidates: favs,
+													})
+												}
 												onFav={() => toggleFav(v)}
 												onAdd={() => addToActivePlaylist(ytVideoToLibraryTrack(v))}
 											/>

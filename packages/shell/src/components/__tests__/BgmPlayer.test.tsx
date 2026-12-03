@@ -2457,7 +2457,8 @@ describe("BgmPlayer AI next on mixed local/YouTube playlists (#671)", () => {
 			expect(useAvatarStore.getState().bgmVideoUrl).toContain("/embed/ok-2");
 			expect(screen.queryByRole("status")).toBeNull();
 
-			// 2nd track confirms playing
+			// 2nd track confirms playing (replace old iframe as React does on src/key change)
+			document.querySelector(".app-bg-iframe")?.remove();
 			attachIframeForCurrentPlayback();
 			confirmCurrentFrame();
 			postYtMessage({ event: "onStateChange", info: 1 });
@@ -2512,6 +2513,7 @@ describe("BgmPlayer AI next on mixed local/YouTube playlists (#671)", () => {
 
 			const attempted: string[] = [bgmPlayback.current()!.selected.videoId];
 			for (let step = 0; step < 4; step++) {
+				document.querySelector(".app-bg-iframe")?.remove();
 				attachIframeForCurrentPlayback();
 				postYtMessage({ event: "onError", info: 150 });
 				const curId = bgmPlayback.current()?.selected.videoId;

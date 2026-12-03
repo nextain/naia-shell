@@ -715,24 +715,81 @@ const WEB_BGM_CATEGORY_MATCHERS: ReadonlyArray<{
 	{ category: "pop", query: "pop hits english top songs", pattern: /(?:팝송|\bpop\b)/i },
 ];
 
+const QUOTED_BGM_PATTERNS: readonly RegExp[] = [
+	/"([^"]+)"/,
+	/“([^”]+)”/,
+	/‘([^’]+)’/,
+	/「([^」]+)」/,
+	/『([^』]+)』/,
+	/(?<![A-Za-z])'((?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))+)'(?![A-Za-z])/,
+];
+
+function extractQuotedBgmQuery(text: string): {
+	quoted: string | null;
+	withoutQuotes: string;
+} {
+	for (const pattern of QUOTED_BGM_PATTERNS) {
+		const match = pattern.exec(text);
+		if (match) {
+			const quoted = match[1].trim();
+			if (quoted) {
+				const withoutQuotes = (
+					text.slice(0, match.index) +
+					" " +
+					text.slice(match.index + match[0].length)
+				)
+					.replace(/\s+/g, " ")
+					.trim();
+				return { quoted, withoutQuotes };
+			}
+		}
+	}
+	return { quoted: null, withoutQuotes: text };
+}
+
+function extractExplicitUnquotedBgmQuery(text: string): string | null {
+	const cleaned = text
+		.replace(/(?:유튜브|유투브|youtube)(?:에서|으로|로|에|를|을|좀)?/gi, " ")
+		.replace(
+			/(?:음악|노래|브금|\bbgm\b|\bmusic\b|\bsongs?\b|\btracks?\b)(?:을|를|이|가|은|는|도|이나|나|좀)?/gi,
+			" ",
+		)
+		.replace(
+			/(?:좀\s*)?(?:틀어\s*(?:줘|주세요|줄래요?|주실래요?|달라|달래요?|봐|보라|보자)?|재생\s*(?:해\s*줘|해줘|해주세요|해\s*줄래요?|해)?|플레이\s*(?:해\s*줘|해줘|해주세요|해)?|켜\s*(?:줘|주세요|줄래요?)?|들려\s*(?:줘|주세요|줄래요?)?|듣고\s*싶(?:어|어요|다|네|네요)?)/gi,
+			" ",
+		)
+		.replace(/\b(?:please\s+)?play\b/gi, " ")
+		.replace(/\bplease\b/gi, " ")
+		.replace(
+			/(?:^|\s)(?:좀|제발|한\s*번|한번|지금|바로|여기|아무|아무거나|아무나|뭐|뭐라도|하나|한\s*곡|추천|추천해\s*줘|추천해줘)(?=\s|$)/gi,
+			" ",
+		)
+		.replace(/^[\s,:;\-을를이가은는]+|[\s,:;\-을를이가은는]+$/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	return cleaned.length >= 2 ? cleaned : null;
+}
+
 export function classifyWebBgmIntent(
 	rawText: string,
 ): Record<string, unknown> | null {
 	const text = rawText.trim();
 	if (!text) return null;
 	const normalized = text.replace(/[.!?~]+$/g, "").trim();
+	const { quoted: quotedQuery, withoutQuotes: controlText } =
+		extractQuotedBgmQuery(normalized);
 
 	const hasMediaNoun =
 		/(?:유튜브|유투브|youtube|음악|노래|브금|\bbgm\b|\bmusic\b)/i.test(
-			normalized,
+			controlText,
 		);
 	const matched = WEB_BGM_CATEGORY_MATCHERS.find(({ pattern }) =>
-		pattern.test(normalized),
+		pattern.test(controlText),
 	);
 
 	if (
 		hasMediaNoun &&
-		/(?:일시\s*정지|잠깐\s*멈춰|\bpause\b)/i.test(normalized)
+		/(?:일시\s*정지|잠깐\s*멈춰|\bpause\b)/i.test(controlText)
 	) {
 		return { action: "pause" };
 	}
@@ -740,7 +797,7 @@ export function classifyWebBgmIntent(
 	if (
 		hasMediaNoun &&
 		/(?:다시\s*틀|이어서?\s*틀|계속\s*틀|다시\s*재생|재개|\bresume\b)/i.test(
-			normalized,
+			controlText,
 		)
 	) {
 		return { action: "resume" };
@@ -749,7 +806,7 @@ export function classifyWebBgmIntent(
 	if (
 		(hasMediaNoun &&
 			/(?:멈춰|멈춤|꺼\s*줘|꺼줘|꺼\b|중지|정지|그만|종료|\bstop\b|\boff\b)/i.test(
-				normalized,
+				controlText,
 			)) ||
 		(bgmPlayback.current()?.status === "playing" &&
 			/^(?:멈춰|멈춰\s*줘|멈춰줘|정지|중지|그만|꺼|꺼\s*줘|꺼줘|stop)$/i.test(
@@ -777,13 +834,33 @@ export function classifyWebBgmIntent(
 
 	const hasPlayVerb =
 		/(?:틀어|재생|플레이|켜\s*줘|켜줘|들려\s*줘|들려줘|듣고\s*싶|\bplay\b)/i.test(
-			normalized,
+			controlText,
 		);
-	if (hasPlayVerb && (hasMediaNoun || Boolean(matched))) {
+	if (hasPlayVerb && (Boolean(quotedQuery) || hasMediaNoun || Boolean(matched))) {
+		if (quotedQuery) {
+			return {
+				action: "play",
+				query: quotedQuery,
+			};
+		}
+		if (matched) {
+			return {
+				action: "play",
+				category: matched.category,
+				query: matched.query,
+			};
+		}
+		const explicitQuery = extractExplicitUnquotedBgmQuery(controlText);
+		if (explicitQuery) {
+			return {
+				action: "play",
+				query: explicitQuery,
+			};
+		}
 		return {
 			action: "play",
-			category: matched?.category ?? "lofi",
-			query: matched?.query ?? "lofi hip hop beats to study relax",
+			category: "lofi",
+			query: "lofi hip hop beats to study relax",
 		};
 	}
 
@@ -948,6 +1025,90 @@ const defaultDeps: BgmSkillDeps = {
 	library: persistedMusicLibrary,
 	recentTracks: getBgmRecentTracks,
 };
+
+export const MAX_WEB_YOUTUBE_FALLBACK_ATTEMPTS = 3;
+
+interface BgmFallbackSession {
+	playbackId: string;
+	candidates: BgmSearchResult[];
+	attemptedIds: Set<string>;
+	attempts: number;
+}
+
+let activeBgmFallbackSession: BgmFallbackSession | null = null;
+
+/** Register bounded fallback candidates for a newly requested YouTube playback. */
+export function registerBgmFallbackCandidates(
+	playbackId: string,
+	selectedVideoId: string,
+	candidates: readonly BgmSearchResult[],
+): void {
+	const deduped: BgmSearchResult[] = [];
+	const seen = new Set<string>([selectedVideoId]);
+	for (const candidate of candidates) {
+		if (!candidate?.id || seen.has(candidate.id)) continue;
+		seen.add(candidate.id);
+		deduped.push(candidate);
+	}
+	if (deduped.length === 0) {
+		activeBgmFallbackSession = null;
+		return;
+	}
+	activeBgmFallbackSession = {
+		playbackId,
+		candidates: deduped,
+		attemptedIds: new Set([selectedVideoId]),
+		attempts: 0,
+	};
+}
+
+/** Clear active YouTube embed fallback candidates (globally or for one playbackId). */
+export function clearBgmFallbackCandidates(playbackId?: string): void {
+	if (!activeBgmFallbackSession) return;
+	if (playbackId && activeBgmFallbackSession.playbackId !== playbackId) return;
+	activeBgmFallbackSession = null;
+}
+
+/**
+ * Pop the next unattempted, non-failed candidate for a failed YouTube playback.
+ * Enforces a hard retry cap so embed failures can never cause an infinite loop.
+ */
+export function popNextBgmFallbackCandidate(
+	failedPlaybackId: string,
+	failedVideoIds?: ReadonlySet<string>,
+	maxAttempts = MAX_WEB_YOUTUBE_FALLBACK_ATTEMPTS,
+): BgmSearchResult | null {
+	const session = activeBgmFallbackSession;
+	if (!session || session.playbackId !== failedPlaybackId) return null;
+	if (session.attempts >= maxAttempts) {
+		activeBgmFallbackSession = null;
+		return null;
+	}
+	while (session.candidates.length > 0) {
+		const next = session.candidates.shift()!;
+		if (
+			session.attemptedIds.has(next.id) ||
+			failedVideoIds?.has(next.id)
+		) {
+			continue;
+		}
+		session.attemptedIds.add(next.id);
+		session.attempts += 1;
+		return next;
+	}
+	activeBgmFallbackSession = null;
+	return null;
+}
+
+/** Keep the active fallback session bound to the newly started fallback playbackId. */
+export function advanceBgmFallbackPlaybackId(
+	previousPlaybackId: string,
+	nextPlaybackId: string,
+): void {
+	if (activeBgmFallbackSession?.playbackId === previousPlaybackId) {
+		activeBgmFallbackSession.playbackId = nextPlaybackId;
+	}
+}
 
 const RADIO_DJ_RECOVERY_SEARCH_LIMIT = 2;
 
@@ -1212,6 +1373,7 @@ async function executeBgmSkillCore(
 	const enqueueTrack = async (
 		track: BgmSearchResult,
 		forceReplace = false,
+		fallbackCandidates: readonly BgmSearchResult[] = [],
 	): Promise<string> => {
 		// Speech activities such as Radio DJ own their current selection. A new
 		// activity request means "change the music now", not "play this later".
@@ -1221,6 +1383,11 @@ async function executeBgmSkillCore(
 				videoId: track.id,
 				title: track.title,
 			});
+			registerBgmFallbackCandidates(
+				playback.playbackId,
+				track.id,
+				fallbackCandidates,
+			);
 			await deps.emitBgm({
 				type: "bgm_youtube_play",
 				playbackId: playback.playbackId,
@@ -1245,6 +1412,11 @@ async function executeBgmSkillCore(
 			title: track.title,
 		});
 		if (result.disposition === "play") {
+			registerBgmFallbackCandidates(
+				result.playback.playbackId,
+				track.id,
+				fallbackCandidates,
+			);
 			await deps.emitBgm({
 				type: "bgm_youtube_play",
 				playbackId: result.playback.playbackId,
@@ -1579,6 +1751,11 @@ async function executeBgmSkillCore(
 				videoId: selected.id,
 				title: selected.title,
 			});
+			registerBgmFallbackCandidates(
+				playback.playbackId,
+				selected.id,
+				candidatePool,
+			);
 			await deps.emitBgm({
 				type: "bgm_youtube_play",
 				playbackId: playback.playbackId,
@@ -1594,7 +1771,7 @@ async function executeBgmSkillCore(
 				(await deps.waitForAck?.(playback.playbackId)) ?? playback;
 			return JSON.stringify(toBgmPlayToolResult(observed));
 		}
-		const output = await enqueueTrack(selected, false);
+		const output = await enqueueTrack(selected, false, results);
 		return output;
 	}
 
@@ -1675,7 +1852,7 @@ async function executeBgmSkillCore(
 		const currentVideoId = deps.playback.current()?.selected.videoId;
 		const selected =
 			favorites.find((track) => track.id !== currentVideoId) ?? favorites[0];
-		return enqueueTrack(selected, true);
+		return enqueueTrack(selected, true, favorites);
 	}
 
 	if (act === "volume") {
@@ -1687,6 +1864,7 @@ async function executeBgmSkillCore(
 	// stop / pause / resume / next / prev — 위젯 리스너 타입 1:1
 	if (act === "stop" || act === "next" || act === "prev") {
 		cancelRadioDjRecovery();
+		clearBgmFallbackCandidates();
 	}
 	if (act === "next" || act === "prev") {
 		const previousPlaybackId = deps.playback.current()?.playbackId;
