@@ -135,9 +135,27 @@ export function StudioApp({
 	return (
 		<section
 			className="flex h-full w-full flex-col bg-neutral-950 text-neutral-100"
+			style={{
+				display: "flex",
+				flexDirection: "column",
+				width: "100%",
+				height: "100%",
+				minHeight: 0,
+				overflow: "hidden",
+			}}
 			data-testid="naia-studio-app"
 		>
-			<header className="flex items-center justify-between gap-3 border-b border-neutral-800 px-4 py-2">
+			<header
+				className="flex items-center justify-between gap-3 border-b border-neutral-800 px-4 py-2"
+				style={{
+					flexShrink: 0,
+					display: "flex",
+					alignItems: "center",
+					justifyContent: "space-between",
+					gap: "12px",
+					padding: "8px 16px",
+				}}
+			>
 				<div className="flex items-center gap-2">
 					<span aria-hidden="true">🎬</span>
 					<h1 className="text-sm font-semibold">나이아 스튜디오</h1>
@@ -159,6 +177,14 @@ export function StudioApp({
 					sandbox={STUDIO_SANDBOX_ATTR}
 					referrerPolicy="strict-origin-when-cross-origin"
 					className="h-full w-full flex-1 border-0"
+					style={{
+						display: "block",
+						width: "100%",
+						height: "100%",
+						flex: "1 1 auto",
+						minHeight: 0,
+						border: 0,
+					}}
 				/>
 			) : (
 				<div className="flex flex-1 items-center justify-center p-6 text-sm text-red-400">
