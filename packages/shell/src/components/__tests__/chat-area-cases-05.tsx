@@ -282,7 +282,7 @@ export function registerChatAreaCases05() {
 
 		await waitFor(() => expect(playAuthoredClip).toHaveBeenCalledTimes(1));
 		// 재생이 시작되기 전에 이미 읽을 수 있어야 한다.
-		expect(screen.getByText("Visible with speech.")).toBeDefined();
+		expect(await screen.findByText("Visible with speech.")).toBeDefined();
 		expect(screen.getByRole("status").getAttribute("data-stage")).toBe(
 			"render",
 		);

@@ -1364,8 +1364,10 @@ describe("ChatArea", () => {
 			request.onChunk({ type: "text", requestId: request.requestId, text });
 		}
 
-		expect(useChatStore.getState().streamingThinking).toBe("private chain");
-		expect(useChatStore.getState().streamingContent).toBe("Final answer.");
+		await waitFor(() => {
+			expect(useChatStore.getState().streamingThinking).toBe("private chain");
+			expect(useChatStore.getState().streamingContent).toBe("Final answer.");
+		});
 		const reasoning = (await screen.findAllByText("private chain")).find(
 			(node) => node.classList.contains("thinking-inline-content"),
 		);
@@ -1439,7 +1441,9 @@ describe("ChatArea", () => {
 			requestId: request.requestId,
 			text: "ture:wave]] [[gesture:nod]] there.",
 		});
-		expect(useChatStore.getState().streamingContent).toBe("Hello there.");
+		await waitFor(() => {
+			expect(useChatStore.getState().streamingContent).toBe("Hello there.");
+		});
 		expect(useChatStore.getState().streamingContent).not.toContain(
 			"[[gesture:",
 		);
@@ -2817,7 +2821,7 @@ describe("ChatArea", () => {
 
 		await waitFor(() => expect(playAuthoredClip).toHaveBeenCalledTimes(1));
 		// 재생이 시작되기 전에 이미 읽을 수 있어야 한다.
-		expect(screen.getByText("Visible with speech.")).toBeDefined();
+		expect(await screen.findByText("Visible with speech.")).toBeDefined();
 		expect(screen.getByRole("status").getAttribute("data-stage")).toBe(
 			"render",
 		);
@@ -3203,7 +3207,7 @@ describe("ChatArea", () => {
 			text: answer,
 		});
 		await waitFor(() => expect(playAuthoredClip).toHaveBeenCalledTimes(1));
-		expect(screen.getByText(answer)).toBeDefined();
+		expect(await screen.findByText(answer)).toBeDefined();
 
 		vi.useFakeTimers();
 		request.onChunk({ type: "finish", requestId: request.requestId });

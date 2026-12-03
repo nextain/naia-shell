@@ -46,8 +46,10 @@ import { listen } from "@tauri-apps/api/event";
 import {
 	Suspense,
 	lazy,
+	memo,
 	useCallback,
 	useEffect,
+	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -134,6 +136,10 @@ import {
 	setCurrentSpeechActivityId,
 	yieldSpeechActivity,
 } from "../lib/chat-service";
+import {
+	type StreamDeltaBatcher,
+	createStreamDeltaBatcher,
+} from "../lib/stream-delta-batcher";
 import {
 	extractCharcardGreeting,
 	getWebCharcardContext,
@@ -278,6 +284,7 @@ import type {
 	AgentResponseChunk,
 	AuditEvent,
 	AuditFilter,
+	ChatMessage,
 	CostEntry,
 	ProviderId,
 	ToolCall,
@@ -285,7 +292,7 @@ import type {
 import { usage } from "../lib/usage-runtime";
 import { filterUserVisibleAssistantText } from "../lib/visible-chat-text";
 import { makeCoreAudioPlayer } from "../lib/voice-core";
-import { AudioQueue } from "../lib/voice/audio-queue";
+import { AudioQueue, unlockAudioContext } from "../lib/voice/audio-queue";
 import {
 	decideSttBargeIn,
 	isLikelySelfEcho,
@@ -418,13 +425,195 @@ const ToolActivity = lazy(() =>
 	})),
 );
 
-function DeferredChatMarkdown({ children }: { children: string }) {
+const DeferredChatMarkdown = memo(function DeferredChatMarkdown({
+	children,
+	isStreaming = false,
+}: {
+	children: string;
+	isStreaming?: boolean;
+}) {
 	return (
 		<Suspense fallback={children as ReactNode}>
-			<ChatMarkdown>{children}</ChatMarkdown>
+			<ChatMarkdown isStreaming={isStreaming}>{children}</ChatMarkdown>
 		</Suspense>
 	);
+});
+
+function safeUnlockAudioContext(): void {
+	try {
+		if (typeof unlockAudioContext === "function") {
+			unlockAudioContext();
+		}
+	} catch {
+		// Partial test mocks of audio-queue may omit unlockAudioContext.
+	}
 }
+
+const NEAR_BOTTOM_THRESHOLD_PX = 80;
+
+interface ChatMessageItemProps {
+	msg: ChatMessage;
+	isKiosk: boolean;
+	showCostBadge: boolean;
+	onRetry: (retryText: string) => void;
+	onOpenKioskEvidence: (evidencePath: string) => void;
+}
+
+const ChatMessageItem = memo(function ChatMessageItem({
+	msg,
+	isKiosk,
+	showCostBadge,
+	onRetry,
+	onOpenKioskEvidence,
+}: ChatMessageItemProps) {
+	const evidenceFiles =
+		isKiosk && msg.role === "assistant" && !msg.failure
+			? resolveKioskEvidenceFiles(msg)
+			: [];
+	const renderedAssistantText = useMemo(() => {
+		if (msg.role !== "assistant" || msg.failure) return "";
+		return extractExpression(
+			msg.cost?.provider === "nextain" &&
+				(msg.cost.model === "naia-omni" || msg.cost.model === "azure-realtime")
+				? formatSavedVoiceCostSummary(msg.content, msg.cost.cost)
+				: msg.content,
+		).cleanText;
+	}, [msg.content, msg.cost, msg.failure, msg.role]);
+
+	return (
+		<div className={`chat-message ${msg.role}`}>
+			{msg.appName && <small>{msg.appName}</small>}
+			{msg.thinking && (
+				<details className="thinking-inline">
+					<summary className="thinking-inline-summary">
+						<span className="thinking-inline-label">
+							💭 {t("chat.thinking") || "Thinking..."}
+						</span>
+						<span className="thinking-inline-preview">
+							{msg.thinking.trim()}
+						</span>
+					</summary>
+					<div className="thinking-inline-content">{msg.thinking}</div>
+				</details>
+			)}
+			<ToolCallsGroup toolCalls={msg.toolCalls} />
+			{msg.failure ? (
+				<ChatErrorNotice
+					detail={msg.failure.detail}
+					onRetry={() => {
+						const retryText = msg.failure?.retryText ?? "";
+						if (retryText) onRetry(retryText);
+					}}
+				/>
+			) : (
+				<div className="message-content">
+					{msg.role === "assistant" ? (
+						// #571 — 음성 상태와 무관하게 본문을 그대로 그린다.
+						<DeferredChatMarkdown>{renderedAssistantText}</DeferredChatMarkdown>
+					) : (
+						msg.content
+					)}
+				</div>
+			)}
+			{msg.role === "assistant" &&
+				(msg.localAnswer || msg.cost?.provider === "webllm") && (
+					<span
+						className="kiosk-local-answer-badge"
+						data-testid="kiosk-local-answer-badge"
+					>
+						{t("hardkoG1a.chat.localReply")}
+					</span>
+				)}
+			{evidenceFiles.length > 0 && (
+				<div className="chat-kiosk-evidence" data-testid="chat-kiosk-evidence">
+					<span className="chat-kiosk-evidence__label">
+						{t("hardkoG1a.chat.evidence")}
+					</span>
+					{evidenceFiles.map((evidencePath) => (
+						<button
+							key={evidencePath}
+							type="button"
+							className="chat-kiosk-evidence__chip"
+							data-evidence-path={evidencePath}
+							onClick={() => onOpenKioskEvidence(evidencePath)}
+						>
+							{evidencePath}
+						</button>
+					))}
+				</div>
+			)}
+			{msg.cost && showCostBadge && (
+				<span className="cost-badge">
+					{formatUsageCost(msg.cost.cost, msg.cost.provider)} ·{" "}
+					{msg.cost.inputTokens + msg.cost.outputTokens} {t("chat.tokens")}
+				</span>
+			)}
+		</div>
+	);
+});
+
+const StreamingAssistantMessage = memo(function StreamingAssistantMessage({
+	onContentChange,
+}: {
+	onContentChange?: () => void;
+}) {
+	const isStreaming = useChatStore((s) => s.isStreaming);
+	const streamingContent = useChatStore((s) => s.streamingContent);
+	const streamingThinking = useChatStore((s) => s.streamingThinking);
+	const streamingToolCalls = useChatStore((s) => s.streamingToolCalls);
+
+	useEffect(() => {
+		if (
+			isStreaming &&
+			(streamingContent || streamingThinking || streamingToolCalls.length > 0)
+		) {
+			onContentChange?.();
+		}
+	}, [
+		isStreaming,
+		streamingContent,
+		streamingThinking,
+		streamingToolCalls.length,
+		onContentChange,
+	]);
+
+	if (
+		!isStreaming ||
+		(!streamingContent &&
+			!streamingThinking &&
+			streamingToolCalls.length === 0)
+	) {
+		return null;
+	}
+
+	return (
+		<div className="chat-message assistant streaming">
+			{streamingThinking && (
+				<details className="thinking-inline">
+					<summary className="thinking-inline-summary">
+						<span className="thinking-inline-label">
+							💭 {t("chat.thinking") || "Thinking..."}
+						</span>
+						<span className="thinking-inline-preview thinking-inline-preview-live">
+							<span>{streamingThinking.trim()}</span>
+						</span>
+					</summary>
+					<div className="thinking-inline-content">{streamingThinking}</div>
+				</details>
+			)}
+			<ToolCallsGroup toolCalls={streamingToolCalls} />
+			{streamingContent ? (
+				<div className="message-content">
+					{/* #571 — 스트리밍 본문도 TTS 큐를 기다리지 않는다. */}
+					<DeferredChatMarkdown isStreaming>
+						{extractExpression(streamingContent).cleanText}
+					</DeferredChatMarkdown>
+					<span className="cursor-blink">▌</span>
+				</div>
+			) : null}
+		</div>
+	);
+});
 
 export function formatChatLiveProgressLabel(
 	tool: Pick<ToolCall, "toolName" | "args"> | null,
@@ -1312,14 +1501,13 @@ export function ChatArea({
 	const messages = useChatStore((s) => s.messages);
 	const isStreaming = useChatStore((s) => s.isStreaming);
 	const characterTransitionPending = useChatStore((s) => s.characterTransitionPending);
-	const streamingContent = useChatStore((s) => s.streamingContent);
-	const streamingThinking = useChatStore((s) => s.streamingThinking);
+	const hasStreamingContent = useChatStore((s) => s.streamingContent.length > 0);
 	const streamingToolCalls = useChatStore((s) => s.streamingToolCalls);
 	const activeRunningTool =
 		[...streamingToolCalls].reverse().find((tc) => tc.status === "running") ??
 		null;
 	const showLiveProgress =
-		(isStreaming && (!streamingContent || Boolean(activeRunningTool))) ||
+		(isStreaming && (!hasStreamingContent || Boolean(activeRunningTool))) ||
 		outputStage === "thinking";
 	const [liveProgressElapsedSec, setLiveProgressElapsedSec] = useState(0);
 	useEffect(() => {
@@ -1387,11 +1575,17 @@ export function ChatArea({
 	}, [messages]);
 	useEffect(() => {
 		if (import.meta.env.VITE_NAIA_E2E_AUTOCHAT !== "1") return;
-		if (streamingContent)
-			Logger.info("ChatArea", "[E2E-AUTOCHAT] streaming", {
-				len: streamingContent.length,
-			});
-	}, [streamingContent]);
+		return useChatStore.subscribe((state, prev) => {
+			if (
+				state.streamingContent &&
+				state.streamingContent !== prev.streamingContent
+			) {
+				Logger.info("ChatArea", "[E2E-AUTOCHAT] streaming", {
+					len: state.streamingContent.length,
+				});
+			}
+		});
+	}, []);
 
 	const setEmotion = useAvatarStore((s) => s.setEmotion);
 
@@ -1417,18 +1611,75 @@ export function ChatArea({
 		// (startup gateway sync 제거됨 2026-06-12 — gateway.json 미사용 죽은 경로. config=naia-settings.)
 	}, []);
 
+	const isNearBottomRef = useRef(true);
+	const scrollFrameRef = useRef<number | null>(null);
+	const streamBatcherRef = useRef<StreamDeltaBatcher | null>(null);
+
+	function getStreamBatcher(): StreamDeltaBatcher {
+		if (!streamBatcherRef.current) {
+			streamBatcherRef.current = createStreamDeltaBatcher({
+				onFlush: ({ text, thinking }) => {
+					if (text && thinking) {
+						useChatStore.setState((s) => {
+							const addRoundBoundary =
+								s.streamingToolBoundaryPending &&
+								s.streamingContent.length > 0 &&
+								!s.streamingContent.endsWith("\n");
+							return {
+								streamingContent:
+									s.streamingContent + (addRoundBoundary ? "\n\n" : "") + text,
+								streamingThinking: s.streamingThinking + thinking,
+								streamingToolBoundaryPending: false,
+							};
+						});
+					} else if (text) {
+						useChatStore.getState().appendStreamChunk(text);
+					} else if (thinking) {
+						useChatStore.getState().appendThinkingChunk(thinking);
+					}
+				},
+			});
+		}
+		return streamBatcherRef.current;
+	}
+
+	const handleMessagesScroll = useCallback(() => {
+		const el = messagesContainerRef.current;
+		if (!el) return;
+		isNearBottomRef.current =
+			el.scrollHeight - el.scrollTop - el.clientHeight <=
+			NEAR_BOTTOM_THRESHOLD_PX;
+	}, []);
+
+	const scheduleScrollToBottomIfNear = useCallback(() => {
+		if (!isNearBottomRef.current) return;
+		if (scrollFrameRef.current !== null) return;
+		const runScroll = () => {
+			scrollFrameRef.current = null;
+			if (!isNearBottomRef.current) return;
+			const el = messagesContainerRef.current;
+			if (el) {
+				el.scrollTop = el.scrollHeight;
+			}
+		};
+		if (typeof requestAnimationFrame === "function") {
+			scrollFrameRef.current = requestAnimationFrame(runScroll);
+		} else {
+			runScroll();
+		}
+	}, []);
+
 	useEffect(() => {
 		const messageAdded = messages.length > prevMessageCountRef.current;
 		prevMessageCountRef.current = messages.length;
 		if (messageAdded && messagesContainerRef.current) {
+			isNearBottomRef.current = true;
 			messagesContainerRef.current.scrollTop =
 				messagesContainerRef.current.scrollHeight;
+			return;
 		}
-		messagesEndRef.current?.scrollIntoView?.({
-			behavior: messageAdded ? "auto" : "smooth",
-			block: "end",
-		});
-	}, [messages, streamingContent, outputStage]);
+		scheduleScrollToBottomIfNear();
+	}, [messages, outputStage, scheduleScrollToBottomIfNear]);
 
 	function isChatRequestActive(): boolean {
 		return (
@@ -1535,6 +1786,7 @@ export function ChatArea({
 				});
 			});
 		}
+		streamBatcherRef.current?.flush();
 		if (store.isStreaming) store.finishStreaming();
 		// Cancellation has no terminal provider chunk, but usage already emitted
 		// for completed tool rounds still belongs to the partial assistant.
@@ -3029,6 +3281,9 @@ export function ChatArea({
 		const rawInput = fromInput ? (inputRef.current?.value ?? input) : overrideText;
 		const text = rawInput.trim();
 		if (!text) return;
+		if (!fromQueue && !isKioskAutoRetry) {
+			safeUnlockAudioContext();
+		}
 		const clearInput = () => {
 			if (!fromInput) return;
 			setInput("");
@@ -4377,12 +4632,13 @@ export function ChatArea({
 		const visible = filterUserVisibleAssistantText(cleanText);
 		if (!visible) return;
 		if (usageUserTurn.current && usageUserTurn.current === usage.choice()?.epoch && usage.choice()?.enabled) { usage.record("chat.reply.first", "text"); usageUserTurn.current = null; }
-		useChatStore.getState().appendStreamChunk(visible);
+		getStreamBatcher().pushText(visible);
 		if (ttsTextSyncRef.current.active) {
 			ttsTextSyncRef.current.canonical += visible;
 		}
 		// Parse emotion from accumulated text (tag may span multiple chunks)
-		const accumulated = useChatStore.getState().streamingContent;
+		const accumulated =
+			useChatStore.getState().streamingContent + getStreamBatcher().peekText();
 		if (accumulated.length <= 30 && accumulated.length >= 4) {
 			const { emotion } = extractExpression(accumulated);
 			if (emotion) setEmotion(emotion);
@@ -4482,7 +4738,7 @@ export function ChatArea({
 	function flushThinkingStream(): void {
 		const tail = thinkingStreamFilterRef.current.flush();
 		if (tail.thinking) {
-			useChatStore.getState().appendThinkingChunk(tail.thinking);
+			getStreamBatcher().pushThinking(tail.thinking);
 		}
 		appendVisibleResponseText(tail.visible);
 	}
@@ -4519,6 +4775,7 @@ export function ChatArea({
 		switch (chunk.type) {
 			case "text": {
 				if (chunk.reset === true) {
+					streamBatcherRef.current?.reset();
 					thinkingStreamFilterRef.current.reset();
 					gestureTriggerStreamRef.current = new GestureTriggerStream(
 						getCameraActions().getGestureActions(),
@@ -4535,13 +4792,13 @@ export function ChatArea({
 				}
 				const separated = thinkingStreamFilterRef.current.push(chunk.text);
 				if (separated.thinking) {
-					store.appendThinkingChunk(separated.thinking);
+					getStreamBatcher().pushThinking(separated.thinking);
 				}
 				appendVisibleResponseText(separated.visible);
 				break;
 			}
 			case "thinking":
-				store.appendThinkingChunk(chunk.text);
+				getStreamBatcher().pushThinking(chunk.text);
 				break;
 			case "audio":
 				// Agent auto-TTS disabled — Shell handles TTS via SentenceChunker.
@@ -4551,9 +4808,11 @@ export function ChatArea({
 				}
 				break;
 			case "tool_use":
+				streamBatcherRef.current?.flush();
 				store.addStreamingToolUse(chunk.toolCallId, chunk.toolName, chunk.args);
 				break;
 			case "tool_result":
+				streamBatcherRef.current?.flush();
 				store.updateStreamingToolResult(
 					chunk.toolCallId,
 					chunk.success,
@@ -4561,6 +4820,7 @@ export function ChatArea({
 				);
 				break;
 			case "approval_request":
+				streamBatcherRef.current?.flush();
 				store.markStreamingToolBoundary();
 				if (isWebMode()) {
 					if (
@@ -4662,13 +4922,15 @@ export function ChatArea({
 				break;
 			}
 			case "usage": {
+				streamBatcherRef.current?.flush();
+				const latestStore = useChatStore.getState();
 				const isEmptyZeroUsage =
 					chunk.inputTokens === 0 &&
 					chunk.outputTokens === 0 &&
 					chunk.cost === 0 &&
-					store.streamingContent.length === 0 &&
-					store.streamingThinking.length === 0 &&
-					store.streamingToolCalls.length === 0;
+					latestStore.streamingContent.length === 0 &&
+					latestStore.streamingThinking.length === 0 &&
+					latestStore.streamingToolCalls.length === 0;
 				// Provider failures emit usage(0) before their terminal error. Finalizing
 				// the empty stream here would commit a blank assistant message, so the
 				// following actionable error could no longer be attached to the turn.
@@ -4692,6 +4954,7 @@ export function ChatArea({
 				kioskAutoRetriedRef.current = false;
 				flushThinkingStream();
 				flushGestureTriggerStream();
+				streamBatcherRef.current?.flush();
 				settleInstalledAppReply(useChatStore.getState().streamingContent);
 				// Flush remaining text to TTS (both pipeline and chat mode)
 				if (sentenceChunkerRef.current) {
@@ -4806,6 +5069,7 @@ export function ChatArea({
 			case "artifact":
 			case "provider_session":
 			case "processing_disclosure":
+				streamBatcherRef.current?.flush();
 				store.appendStreamChunk(formatStructuredAgentChunk(chunk));
 				break;
 			case "error": {
@@ -4828,6 +5092,7 @@ export function ChatArea({
 				}
 				flushThinkingStream();
 				flushGestureTriggerStream();
+				streamBatcherRef.current?.flush();
 				settleInstalledAppReply("", failureDetail);
 				// Flush any partial sentence before finishing. Chat TTS needs the same
 				// terminal behavior as pipeline voice or its mask can remain pending.
@@ -4884,6 +5149,11 @@ export function ChatArea({
 	// Cleanup voice session on unmount
 	useEffect(() => {
 		return () => {
+			streamBatcherRef.current?.reset();
+			if (scrollFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
+				cancelAnimationFrame(scrollFrameRef.current);
+				scrollFrameRef.current = null;
+			}
 			ttsTextSyncRef.current.generation++;
 			sentencePipelineRef.current?.dispose();
 			audioQueueRef.current?.destroy();
@@ -5058,6 +5328,7 @@ export function ChatArea({
 	}
 
 	async function handleVoiceToggle() {
+		safeUnlockAudioContext();
 		usage.record("chat.voice.toggle", "chat");
 		if (voiceMode !== "off") pendingAiGestureActionRef.current = null;
 		// Barge-in: if TTS is playing, stop TTS + cancel stream, stay in voice mode
@@ -6305,12 +6576,30 @@ export function ChatArea({
 		}
 	}
 
-	const visibleMessages = messages.filter(
-		(msg) => {
-			if (msg.role === "user") return !msg.content.startsWith("Read HEARTBEAT.md if it exists");
-			if (msg.role === "assistant") return !/^HEARTBEAT_OK\b/.test(msg.content.trim());
-			return true;
-		},
+	const handleSendRef = useRef(handleSend);
+	handleSendRef.current = handleSend;
+	const handleRetryMessage = useCallback((retryText: string) => {
+		void handleSendRef.current(retryText);
+	}, []);
+	const handleOpenKioskEvidenceRef = useRef(handleOpenKioskEvidenceFile);
+	handleOpenKioskEvidenceRef.current = handleOpenKioskEvidenceFile;
+	const handleOpenKioskEvidenceStable = useCallback((evidencePath: string) => {
+		handleOpenKioskEvidenceRef.current(evidencePath);
+	}, []);
+	const isKiosk = isKioskDemo();
+	const showCostBadge =
+		!isKiosk && provider !== "ollama" && provider !== "vllm";
+
+	const visibleMessages = useMemo(
+		() =>
+			messages.filter((msg) => {
+				if (msg.role === "user")
+					return !msg.content.startsWith("Read HEARTBEAT.md if it exists");
+				if (msg.role === "assistant")
+					return !/^HEARTBEAT_OK\b/.test(msg.content.trim());
+				return true;
+			}),
+		[messages],
 	);
 	const canShowStarters =
 		isWebMode() && !isKioskDemo() && activeTab === "chat" &&
@@ -6589,101 +6878,21 @@ export function ChatArea({
 				<div
 					ref={messagesContainerRef}
 					className="chat-messages"
+					onScroll={handleMessagesScroll}
 					style={{ display: activeTab === "chat" ? "flex" : "none" }}
 				>
 					{webWorkspacePending ? null : (
 						<>
 							{visibleMessages.map((msg) => (
-							<div key={msg.id} className={`chat-message ${msg.role}`}>
-								{msg.appName && <small>{msg.appName}</small>}
-								{msg.thinking && (
-									<details className="thinking-inline">
-										<summary className="thinking-inline-summary">
-											<span className="thinking-inline-label">
-												💭 {t("chat.thinking") || "Thinking..."}
-											</span>
-											<span className="thinking-inline-preview">
-												{msg.thinking.trim()}
-											</span>
-										</summary>
-										<div className="thinking-inline-content">
-											{msg.thinking}
-										</div>
-									</details>
-								)}
-								<ToolCallsGroup toolCalls={msg.toolCalls} />
-								{msg.failure ? (
-									<ChatErrorNotice
-										detail={msg.failure.detail}
-										onRetry={() => {
-											const retryText = msg.failure?.retryText ?? "";
-											if (retryText) handleSend(retryText);
-										}}
-									/>
-								) : (
-									<div className="message-content">
-										{msg.role === "assistant" ? (
-											// #571 — 음성 상태와 무관하게 본문을 그대로 그린다.
-											<DeferredChatMarkdown>
-												{extractExpression(
-													msg.cost?.provider === "nextain" &&
-														(msg.cost.model === "naia-omni" || msg.cost.model === "azure-realtime")
-														? formatSavedVoiceCostSummary(msg.content, msg.cost.cost)
-														: msg.content,
-												).cleanText}
-											</DeferredChatMarkdown>
-										) : (
-											msg.content
-										)}
-									</div>
-								)}
-								{msg.role === "assistant" &&
-									(msg.localAnswer || msg.cost?.provider === "webllm") && (
-										<span
-											className="kiosk-local-answer-badge"
-											data-testid="kiosk-local-answer-badge"
-										>
-											{t("hardkoG1a.chat.localReply")}
-										</span>
-									)}
-								{isKioskDemo() &&
-									msg.role === "assistant" &&
-									!msg.failure &&
-									resolveKioskEvidenceFiles(msg).length > 0 && (
-										<div
-											className="chat-kiosk-evidence"
-											data-testid="chat-kiosk-evidence"
-										>
-											<span className="chat-kiosk-evidence__label">
-												{t("hardkoG1a.chat.evidence")}
-											</span>
-											{resolveKioskEvidenceFiles(msg).map((evidencePath) => (
-												<button
-													key={evidencePath}
-													type="button"
-													className="chat-kiosk-evidence__chip"
-													data-evidence-path={evidencePath}
-													onClick={() =>
-														handleOpenKioskEvidenceFile(evidencePath)
-													}
-												>
-													{evidencePath}
-												</button>
-											))}
-										</div>
-									)}
-								{msg.cost &&
-									!isKioskDemo() &&
-									provider !== "ollama" &&
-									provider !== "vllm" && (
-									<span className="cost-badge">
-										{formatUsageCost(msg.cost.cost, msg.cost.provider)} ·{" "}
-										{msg.cost.inputTokens + msg.cost.outputTokens}{" "}
-										{t("chat.tokens")}
-									</span>
-								)}
-							</div>
-						))}
+								<ChatMessageItem
+									key={msg.id}
+									msg={msg}
+									isKiosk={isKiosk}
+									showCostBadge={showCostBadge}
+									onRetry={handleRetryMessage}
+									onOpenKioskEvidence={handleOpenKioskEvidenceStable}
+								/>
+							))}
 
 					{showStarters && (
 						<div
@@ -6720,38 +6929,9 @@ export function ChatArea({
 					)}
 
 					{/* Streaming content */}
-					{isStreaming &&
-						(Boolean(streamingContent) ||
-							Boolean(streamingThinking) ||
-							streamingToolCalls.length > 0) && (
-							<div className="chat-message assistant streaming">
-								{streamingThinking && (
-									<details className="thinking-inline">
-										<summary className="thinking-inline-summary">
-											<span className="thinking-inline-label">
-												💭 {t("chat.thinking") || "Thinking..."}
-											</span>
-											<span className="thinking-inline-preview thinking-inline-preview-live">
-												<span>{streamingThinking.trim()}</span>
-											</span>
-										</summary>
-										<div className="thinking-inline-content">
-											{streamingThinking}
-										</div>
-									</details>
-								)}
-								<ToolCallsGroup toolCalls={streamingToolCalls} />
-								{streamingContent ? (
-									<div className="message-content">
-										{/* #571 — 스트리밍 본문도 TTS 큐를 기다리지 않는다. */}
-										<DeferredChatMarkdown>
-											{extractExpression(streamingContent).cleanText}
-										</DeferredChatMarkdown>
-										<span className="cursor-blink">▌</span>
-									</div>
-								) : null}
-							</div>
-						)}
+					<StreamingAssistantMessage
+						onContentChange={scheduleScrollToBottomIfNear}
+					/>
 
 					{(outputStage || showLiveProgress) &&
 						(showLiveProgress && !voiceModelPreparing ? (

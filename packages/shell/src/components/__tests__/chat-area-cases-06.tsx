@@ -259,7 +259,7 @@ export function registerChatAreaCases06() {
 			text: answer,
 		});
 		await waitFor(() => expect(playAuthoredClip).toHaveBeenCalledTimes(1));
-		expect(screen.getByText(answer)).toBeDefined();
+		expect(await screen.findByText(answer)).toBeDefined();
 
 		vi.useFakeTimers();
 		request.onChunk({ type: "finish", requestId: request.requestId });

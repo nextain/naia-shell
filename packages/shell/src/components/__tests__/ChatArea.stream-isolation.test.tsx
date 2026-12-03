@@ -5,11 +5,12 @@ import {
 	setupChatAreaTests,
 } from "./chat-area-fixture";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as kioskFlagMod from "../../lib/kiosk-demo/flag";
 import * as audioQueueMod from "../../lib/voice/audio-queue";
 import { useChatStore } from "../../stores/chat";
 import { ChatArea } from "../ChatArea";
+import * as chatMarkdownMod from "../ChatMarkdown";
 
 setupChatAreaTests();
 
@@ -65,49 +66,54 @@ describe("ChatArea P0-5 subscription isolation, memoization, scroll, and audio u
 		vi.restoreAllMocks();
 	});
 
-	it("does not re-render ChatArea root on streaming text/thinking deltas and does not call smooth scrollIntoView", async () => {
+	it("does not re-render ChatArea root or past messages on streaming text/thinking deltas and does not call smooth scrollIntoView", async () => {
 		const scrollIntoViewSpy = vi.fn();
 		Element.prototype.scrollIntoView = scrollIntoViewSpy;
+		const rootRenderProbe = vi.spyOn(kioskFlagMod, "isKioskDemo");
+		const markdownSpy = vi.spyOn(chatMarkdownMod, "stripChatGestureTags");
 
-		let rootRenderCount = 0;
-		const { container } = render(
-			<Profiler
-				id="chat-area-root"
-				onRender={() => {
-					rootRenderCount += 1;
-				}}
-			>
-				<ChatArea />
-			</Profiler>,
-		);
+		const { container } = render(<ChatArea />);
 
 		const requestId = await sendPrompt("스트리밍 테스트");
 
 		// First token transitions hasStreamingContent false -> true (at most 1 root render)
 		await act(async () => {
 			capturedOnChunk?.({ type: "text", requestId, text: "첫 " });
-			await new Promise((r) => setTimeout(r, 30));
 		});
-		const rendersAfterFirstToken = rootRenderCount;
+		await waitFor(() =>
+			expect(
+				container.querySelector(".chat-message.assistant.streaming")?.textContent,
+			).toContain("첫"),
+		);
+		const rootCallsAfterFirstToken = rootRenderProbe.mock.calls.length;
+		const pastMsgMarkdownCallsBefore = markdownSpy.mock.calls.filter(
+			([text]) => typeof text === "string" && text.includes("이전 **마크다운** 답변"),
+		).length;
 		scrollIntoViewSpy.mockClear();
 
-		// Subsequent tokens must NOT re-render ChatArea root or call scrollIntoView({ behavior: "smooth" })
+		// Subsequent tokens must NOT re-render ChatArea root, past messages, or call smooth scrollIntoView
 		for (let i = 0; i < 10; i++) {
 			await act(async () => {
 				capturedOnChunk?.({ type: "text", requestId, text: `토큰${i} ` });
 				capturedOnChunk?.({ type: "thinking", requestId, text: `생각${i} ` });
-				await new Promise((r) => setTimeout(r, 25));
+				await new Promise((r) => setTimeout(r, 20));
 			});
 		}
 
-		expect(rootRenderCount).toBe(rendersAfterFirstToken);
+		await waitFor(() =>
+			expect(
+				container.querySelector(".chat-message.assistant.streaming")?.textContent,
+			).toContain("토큰9"),
+		);
+
+		expect(rootRenderProbe.mock.calls.length).toBe(rootCallsAfterFirstToken);
+		const pastMsgMarkdownCallsAfter = markdownSpy.mock.calls.filter(
+			([text]) => typeof text === "string" && text.includes("이전 **마크다운** 답변"),
+		).length;
+		expect(pastMsgMarkdownCallsAfter).toBe(pastMsgMarkdownCallsBefore);
 		expect(scrollIntoViewSpy).not.toHaveBeenCalledWith(
 			expect.objectContaining({ behavior: "smooth" }),
 		);
-
-		// Streaming content is rendered inside the isolated streaming message bubble
-		const streamingEl = container.querySelector(".chat-message.assistant.streaming");
-		expect(streamingEl?.textContent).toContain("토큰9");
 
 		await act(async () => {
 			capturedOnChunk?.({ type: "finish", requestId });
@@ -138,9 +144,8 @@ describe("ChatArea P0-5 subscription isolation, memoization, scroll, and audio u
 		currentScrollHeight = 2200;
 		await act(async () => {
 			capturedOnChunk?.({ type: "text", requestId, text: "하단 자동 스크롤 토큰" });
-			await new Promise((r) => setTimeout(r, 30));
 		});
-		expect(scroller.scrollTop).toBe(2200);
+		await waitFor(() => expect(scroller.scrollTop).toBe(2200));
 
 		// User scrolls up to read earlier messages
 		scroller.scrollTop = 200;

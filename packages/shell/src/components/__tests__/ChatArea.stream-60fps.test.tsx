@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamDeltaBatcher } from "../../lib/chat-service";
 import { NvaStackedAlphaGL } from "../../lib/avatar/nva-stacked-alpha-gl";

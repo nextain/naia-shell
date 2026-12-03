@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, memo, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../lib/i18n";
 
 type MermaidApi = typeof import("mermaid")["default"];
@@ -61,7 +61,11 @@ function CopyCodeButton({ code }: { code: string }) {
 }
 
 /** Shared safe Mermaid renderer for chat and workspace Markdown. */
-export function MermaidBlock({ code }: { code: string }) {
+export const MermaidBlock = memo(function MermaidBlock({
+	code,
+}: {
+	code: string;
+}) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [error, setError] = useState<string | null>(null);
 	// Bumped by the retry button so the same source is rendered again — a failed
@@ -114,7 +118,7 @@ export function MermaidBlock({ code }: { code: string }) {
 		);
 	}
 	return <div ref={containerRef} className="workspace-editor__mermaid" />;
-}
+});
 
 interface MarkdownCodeBlockProps {
 	className?: string;
@@ -122,14 +126,32 @@ interface MarkdownCodeBlockProps {
 	onOpenWorkspace?: (code: string, language: string) => void;
 }
 
-export function MarkdownCodeBlock({
+export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
 	className,
 	children,
 	onOpenWorkspace,
 }: MarkdownCodeBlockProps) {
 	const language = /language-([\w-]+)/.exec(className ?? "")?.[1] ?? "text";
+	const normalizedLang = language.toLowerCase();
 	const code = String(children).replace(/\n$/, "");
-	if (language.toLowerCase() === "mermaid") return <MermaidBlock code={code} />;
+	const highlightedHtml = useMemo(() => {
+		if (
+			!className ||
+			normalizedLang === "mermaid" ||
+			normalizedLang === "mermaid-pending"
+		) {
+			return "";
+		}
+		return highlightCode(code, language);
+	}, [className, code, language, normalizedLang]);
+	if (normalizedLang === "mermaid") return <MermaidBlock code={code} />;
+	if (normalizedLang === "mermaid-pending") {
+		return (
+			<pre className="markdown-mermaid-pending">
+				<code>{code}</code>
+			</pre>
+		);
+	}
 	// react-markdown also calls this override for inline code.
 	if (!className) return <code>{children}</code>;
 	return (
@@ -154,9 +176,9 @@ export function MarkdownCodeBlock({
 				<code
 					className={className}
 					// biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized syntax-highlight markup
-					dangerouslySetInnerHTML={{ __html: highlightCode(code, language) }}
+					dangerouslySetInnerHTML={{ __html: highlightedHtml }}
 				/>
 			</pre>
 		</details>
 	);
-}
+});
