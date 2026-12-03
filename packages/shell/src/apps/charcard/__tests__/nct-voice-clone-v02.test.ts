@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import * as nctPackage from "../nct-package";
 import {
+	DEFAULT_NCT_VOICE_REF_PATH,
+	MAX_NCT_VOICE_REF_BYTES,
 	NCT_FORMAT_VERSION,
+	type NctAudioPreset,
+	type NctExportEntry,
 	type NctManifestV1,
 	inspectNctPackageBytes,
+	inspectVoiceRefWavBytes,
+	prepareNctExportEntries,
 } from "../nct-package";
 
 const CRC32_TABLE = (() => {
@@ -194,8 +199,7 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 		const res = await inspectNctPackageBytes(zip);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const pkg = res.pkg as unknown as Record<string, unknown>;
-			expect(pkg.voiceClone).toEqual({
+			expect(res.pkg.voiceClone).toEqual({
 				ttsMode: "cloud_preset",
 				hasEmbeddedVoiceRef: false,
 				effectiveTtsMode: "cloud_preset",
@@ -220,12 +224,11 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 		const res = await inspectNctPackageBytes(zip);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const pkg = res.pkg as unknown as Record<string, unknown>;
-			expect(pkg.voiceClone).toMatchObject({
+			expect(res.pkg.voiceClone).toMatchObject({
 				ttsMode: "zero_shot_clone",
 				hasEmbeddedVoiceRef: true,
 				effectiveTtsMode: "zero_shot_clone",
-				voiceRefPath: "audio/voice-ref.wav",
+				voiceRefPath: DEFAULT_NCT_VOICE_REF_PATH,
 				refSha256: hash,
 				fallbackVoice: "ko-KR-dragonhd-01",
 				durationSec: 5,
@@ -242,8 +245,7 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 		const res = await inspectNctPackageBytes(zip);
 		expect(res.ok).toBe(true);
 		if (res.ok) {
-			const pkg = res.pkg as unknown as Record<string, unknown>;
-			expect(pkg.voiceClone).toEqual({
+			expect(res.pkg.voiceClone).toEqual({
 				ttsMode: "zero_shot_clone",
 				hasEmbeddedVoiceRef: false,
 				effectiveTtsMode: "cloud_preset_fallback",
@@ -380,31 +382,16 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 	});
 
 	it("prepareNctExportEntries excludes voice-ref.wav and ref_sha256 by default without mutating inputs, and enforces consent on opt-in", () => {
-		const api = nctPackage as unknown as Record<string, unknown>;
-		expect(typeof api.prepareNctExportEntries).toBe("function");
-		const prepare = api.prepareNctExportEntries as (
-			entries: ReadonlyArray<{ path: string; bytes: Uint8Array }>,
-			audioPreset: Record<string, unknown>,
-			options?: { includeVoiceRef?: boolean },
-		) =>
-			| {
-					ok: true;
-					entries: Array<{ path: string; bytes: Uint8Array }>;
-					audioPreset: Record<string, unknown>;
-					excludedVoiceRef: boolean;
-			  }
-			| { ok: false; code: string; detail?: string };
-
 		const wav = buildPcmWav({ durationSec: 5 });
 		const hash = sha256Hex(wav);
-		const originalEntries = [
+		const originalEntries: NctExportEntry[] = [
 			{ path: "manifest.json", bytes: utf8("{}") },
-			{ path: "audio/voice-ref.wav", bytes: wav },
+			{ path: DEFAULT_NCT_VOICE_REF_PATH, bytes: wav },
 			{ path: "audio/bgm.ogg", bytes: new Uint8Array([1, 2, 3]) },
 		];
-		const originalPreset = {
+		const originalPreset: NctAudioPreset = {
 			tts_mode: "zero_shot_clone",
-			voice_ref_path: "audio/voice-ref.wav",
+			voice_ref_path: DEFAULT_NCT_VOICE_REF_PATH,
 			ref_sha256: hash,
 			fallback_voice: "ko-KR-dragonhd-01",
 			consent_at: "2026-12-04T01:00:00Z",
@@ -412,7 +399,7 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 		};
 
 		// Default: excluded
-		const defaultRes = prepare(originalEntries, originalPreset);
+		const defaultRes = prepareNctExportEntries(originalEntries, originalPreset);
 		expect(defaultRes.ok).toBe(true);
 		if (defaultRes.ok) {
 			expect(defaultRes.excludedVoiceRef).toBe(true);
@@ -428,23 +415,23 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 		// Original inputs remain unmutated
 		expect(originalEntries).toHaveLength(3);
 		expect(originalPreset.ref_sha256).toBe(hash);
-		expect(originalPreset.voice_ref_path).toBe("audio/voice-ref.wav");
+		expect(originalPreset.voice_ref_path).toBe(DEFAULT_NCT_VOICE_REF_PATH);
 
 		// Opt-in with valid consent: included
-		const optInRes = prepare(originalEntries, originalPreset, {
+		const optInRes = prepareNctExportEntries(originalEntries, originalPreset, {
 			includeVoiceRef: true,
 		});
 		expect(optInRes.ok).toBe(true);
 		if (optInRes.ok) {
 			expect(optInRes.excludedVoiceRef).toBe(false);
 			expect(optInRes.entries.map((e) => e.path)).toContain(
-				"audio/voice-ref.wav",
+				DEFAULT_NCT_VOICE_REF_PATH,
 			);
 			expect(optInRes.audioPreset.ref_sha256).toBe(hash);
 		}
 
 		// Opt-in without consent: fail-closed
-		const noConsentRes = prepare(
+		const noConsentRes = prepareNctExportEntries(
 			originalEntries,
 			{
 				tts_mode: "zero_shot_clone",
@@ -456,6 +443,37 @@ describe("nct-package v0.2 zero-shot voice cloning", () => {
 		expect(noConsentRes).toMatchObject({
 			ok: false,
 			code: "NCT_VOICE_REF_MISSING_CONSENT",
+		});
+	});
+
+	it("inspectVoiceRefWavBytes validates 3s~15s duration bounds and size cap directly, and rejects unsafe voice_ref_path", async () => {
+		expect(inspectVoiceRefWavBytes(buildPcmWav({ durationSec: 3 }))).toMatchObject(
+			{ ok: true, info: { sampleRate: 24_000, channels: 1, durationSec: 3 } },
+		);
+		expect(inspectVoiceRefWavBytes(buildPcmWav({ durationSec: 15 }))).toMatchObject(
+			{ ok: true, info: { sampleRate: 24_000, channels: 1, durationSec: 15 } },
+		);
+		expect(
+			inspectVoiceRefWavBytes(new Uint8Array(MAX_NCT_VOICE_REF_BYTES + 1)),
+		).toMatchObject({ ok: false, code: "NCT_VOICE_REF_TOO_LARGE" });
+
+		const unsafeZip = makeNctZip({
+			tts_mode: "zero_shot_clone",
+			voice_ref_path: "../escape.wav",
+			fallback_voice: "ko-KR-dragonhd-01",
+		});
+		expect(await inspectNctPackageBytes(unsafeZip)).toMatchObject({
+			ok: false,
+			code: "NCT_UNSAFE_PATH",
+		});
+
+		const badModeZip = makeNctZip({
+			tts_mode: "invalid_mode",
+			fallback_voice: "ko-KR-dragonhd-01",
+		});
+		expect(await inspectNctPackageBytes(badModeZip)).toMatchObject({
+			ok: false,
+			code: "NCT_INVALID_AUDIO_PRESET",
 		});
 	});
 });
