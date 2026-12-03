@@ -25,34 +25,162 @@ export const MASS_DELETE_COUNT_THRESHOLD = 10;
 export const MASS_DELETE_RATIO_THRESHOLD = 0.2;
 export const SYNC_STATE_DIR = ".naia-sync";
 
-export const PERSONAL_SYNC_ALLOWLIST = [
+export const DEFAULT_SYNC_ROOTS = [
 	"work",
 	"personal/work",
 	"memory-personal.json",
 ] as const;
 
+export const OPTIONAL_SYNC_ROOTS = ["naia-settings", "knowledge"] as const;
+
+export const PERSONAL_SYNC_ALLOWLIST = [
+	...DEFAULT_SYNC_ROOTS,
+	...OPTIONAL_SYNC_ROOTS,
+] as const;
+
+export const SELECTABLE_SYNC_ROOTS = PERSONAL_SYNC_ALLOWLIST;
+
 export type PersonalSyncAllowlistEntry =
 	(typeof PERSONAL_SYNC_ALLOWLIST)[number];
-
-export const DEFAULT_SYNC_ROOTS: readonly string[] = PERSONAL_SYNC_ALLOWLIST;
 
 const PERSONAL_SYNC_ALLOWLIST_SET = new Set<string>(PERSONAL_SYNC_ALLOWLIST);
 const PERSONAL_SYNC_FILE_ROOTS = new Set<string>(["memory-personal.json"]);
 
 const FORBIDDEN_SYNC_SEGMENTS = new Set([
+	".keys",
 	"orgs",
 	"data-private",
 	"conversations",
-	"naia-settings",
 	".ssh",
 	"keys",
 	"secrets",
 ]);
 
+const SENSITIVE_DIR_SEGMENTS = new Set([".keys", "keys", "secrets", ".ssh"]);
+
+const SENSITIVE_EXACT_FILENAMES = new Set([
+	".env",
+	"auth.json",
+	"credentials.json",
+	"tokens.json",
+	"oauth.json",
+	"oauth-tokens.json",
+]);
+
+const SENSITIVE_EXTENSIONS = [
+	".dpapi",
+	".key",
+	".pem",
+	".p12",
+	".pfx",
+	".jwk",
+] as const;
+
+const SENSITIVE_NAME_SUBSTRINGS = [
+	"secret",
+	"apikey",
+	"api-key",
+	"api_key",
+	"credential",
+	"private-key",
+	"private_key",
+] as const;
+
+const SANITIZED_SETTINGS_JSON_PATHS = new Set([
+	"naia-settings/config.json",
+	"naia-settings/llm.json",
+]);
+
+export function isSensitiveSyncPath(relativePath: string): boolean {
+	const segments = relativePath
+		.replace(/\\/g, "/")
+		.split("/")
+		.filter(Boolean);
+	if (segments.length === 0) return false;
+	for (const seg of segments) {
+		if (SENSITIVE_DIR_SEGMENTS.has(seg.toLowerCase())) {
+			return true;
+		}
+	}
+	const base = segments[segments.length - 1].toLowerCase();
+	if (SENSITIVE_EXACT_FILENAMES.has(base)) return true;
+	if (base.startsWith(".env.")) return true;
+	if (base.startsWith("oauth") && base.endsWith(".json")) return true;
+	if (base.startsWith("id_rsa") || base.startsWith("id_ed25519")) return true;
+	for (const ext of SENSITIVE_EXTENSIONS) {
+		if (base.endsWith(ext)) return true;
+	}
+	for (const sub of SENSITIVE_NAME_SUBSTRINGS) {
+		if (base.includes(sub)) return true;
+	}
+	return false;
+}
+
+function isSensitiveSettingsJsonKey(key: string): boolean {
+	const compact = key.toLowerCase().replace(/[-_]/g, "");
+	if (
+		compact.includes("apikey") ||
+		compact.includes("secret") ||
+		compact.includes("password") ||
+		compact.includes("privatekey")
+	) {
+		return true;
+	}
+	if (compact.includes("token")) {
+		if (
+			/(tokens|tokenlimit|tokenbudget|tokencount|tokenwindow)$/.test(compact)
+		) {
+			return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+function stripSensitiveJsonKeys(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value.map((item) => stripSensitiveJsonKeys(item));
+	}
+	if (value !== null && typeof value === "object") {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			if (isSensitiveSettingsJsonKey(k)) continue;
+			out[k] = stripSensitiveJsonKeys(v);
+		}
+		return out;
+	}
+	return value;
+}
+
+export function sanitizeSettingsJsonForUpload(
+	relativePath: string,
+	bytes: Uint8Array,
+): Uint8Array | null {
+	const normalized = relativePath
+		.replace(/\\/g, "/")
+		.replace(/^\/+/, "")
+		.toLowerCase();
+	if (!SANITIZED_SETTINGS_JSON_PATHS.has(normalized)) {
+		return bytes;
+	}
+	try {
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		const parsed: unknown = JSON.parse(text);
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return null;
+		}
+		const sanitized = stripSensitiveJsonKeys(parsed);
+		return new TextEncoder().encode(JSON.stringify(sanitized, null, 2));
+	} catch {
+		return null;
+	}
+}
+
 function hasForbiddenSyncSegment(segments: readonly string[]): boolean {
 	for (const seg of segments) {
-		if (FORBIDDEN_SYNC_SEGMENTS.has(seg)) return true;
-		if (seg.startsWith("org:")) return true;
+		const lower = seg.toLowerCase();
+		if (FORBIDDEN_SYNC_SEGMENTS.has(lower)) return true;
+		if (lower.startsWith("org:")) return true;
 	}
 	return false;
 }
@@ -73,6 +201,7 @@ export function isAllowedPersonalSyncPath(relativePath: string): boolean {
 	}
 	const segments = normalized.split("/");
 	if (hasForbiddenSyncSegment(segments)) return false;
+	if (isSensitiveSyncPath(normalized)) return false;
 	return PERSONAL_SYNC_ALLOWLIST.some((root) =>
 		matchesSyncRoot(normalized, root),
 	);
@@ -81,7 +210,7 @@ export function isAllowedPersonalSyncPath(relativePath: string): boolean {
 export function validateAllowedSyncRoots(
 	rootDirs?: readonly string[],
 ): string[] {
-	const roots = rootDirs ? [...rootDirs] : [...PERSONAL_SYNC_ALLOWLIST];
+	const roots = rootDirs ? [...rootDirs] : [...DEFAULT_SYNC_ROOTS];
 	const validated: string[] = [];
 	for (const rawRoot of roots) {
 		const trimmed = rawRoot.replace(/\/+$/, "");
@@ -112,6 +241,7 @@ const EXCLUDED_SEGMENTS = new Set([
 ]);
 
 export function isExcludedSyncPath(relativePath: string): boolean {
+	if (isSensitiveSyncPath(relativePath)) return true;
 	const segments = relativePath.split("/").filter(Boolean);
 	for (const seg of segments) {
 		if (EXCLUDED_SEGMENTS.has(seg)) return true;
@@ -196,7 +326,7 @@ export async function saveSyncBaseline(
 
 export async function scanLocalFiles(
 	webFs: WebFs,
-	rootDirs: readonly string[] = PERSONAL_SYNC_ALLOWLIST,
+	rootDirs: readonly string[] = DEFAULT_SYNC_ROOTS,
 	signal?: AbortSignal,
 ): Promise<{ files: LocalFileEntry[]; skippedCount: number }> {
 	const validatedRoots = validateAllowedSyncRoots(rootDirs);
@@ -234,10 +364,18 @@ export async function scanLocalFiles(
 					continue;
 				}
 				const safePath = validateSyncRelativePath(childRel);
-				const sha256 = await sha256Hex(bytes);
+				const effectiveBytes = sanitizeSettingsJsonForUpload(safePath, bytes);
+				if (effectiveBytes === null) {
+					console.warn(
+						`[cloud-drive-sync] Skipping malformed settings JSON during scan (fail-closed): ${safePath}`,
+					);
+					skippedCount++;
+					continue;
+				}
+				const sha256 = await sha256Hex(effectiveBytes);
 				files.push({
 					path: safePath,
-					size: bytes.byteLength,
+					size: effectiveBytes.byteLength,
 					sha256,
 				});
 			} else {
@@ -567,20 +705,36 @@ export async function executeSync(params: {
 							.readText(opfsPath)
 							.then((t) => (t === null ? null : new TextEncoder().encode(t)));
 				if (bytes) {
-					const uploaded = await params.adapter.uploadFile(item.path, bytes, {
-						sha256: item.local.sha256,
-						existingId: item.remote?.id,
-						signal: params.signal,
-					});
-					nextEntries[item.path] = {
-						path: item.path,
-						sha256: item.local.sha256,
-						remoteId: uploaded.id,
-						remoteModifiedTime: uploaded.modifiedTime,
-						remoteEtag: uploaded.etag,
-						syncedAt: nowFn().toISOString(),
-					};
-					result.uploaded++;
+					const uploadBytes = sanitizeSettingsJsonForUpload(item.path, bytes);
+					if (uploadBytes === null) {
+						console.warn(
+							`[cloud-drive-sync] Skipping malformed settings JSON during upload (fail-closed): ${item.path}`,
+						);
+						result.skipped++;
+					} else {
+						const uploadSha =
+							uploadBytes === bytes
+								? item.local.sha256
+								: await sha256Hex(uploadBytes);
+						const uploaded = await params.adapter.uploadFile(
+							item.path,
+							uploadBytes,
+							{
+								sha256: uploadSha,
+								existingId: item.remote?.id,
+								signal: params.signal,
+							},
+						);
+						nextEntries[item.path] = {
+							path: item.path,
+							sha256: uploadSha,
+							remoteId: uploaded.id,
+							remoteModifiedTime: uploaded.modifiedTime,
+							remoteEtag: uploaded.etag,
+							syncedAt: nowFn().toISOString(),
+						};
+						result.uploaded++;
+					}
 				}
 			} else if (item.action === "download" && item.remote) {
 				const bytes = await params.adapter.downloadFile(
