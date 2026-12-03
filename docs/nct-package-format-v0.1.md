@@ -1,0 +1,56 @@
+# `.nct` (Naia Character Theme) 통합 번들 포맷 계약 v0.1
+
+- 버전: `0.1`
+- 구현 모듈: `packages/shell/src/apps/charcard/nct-package.ts`
+- 회귀 테스트: `packages/shell/src/apps/charcard/__tests__/nct-package.test.ts`
+
+## 1. 개요
+
+`.nct` (Naia Character Theme)는 캐릭터 AI 카드(`card.json`), 나이아 아바타(`avatar.nva` 또는 원격 `avatar_ref`), 무대 배경(`backgrounds/*`), 음성·BGM 프리셋(`audio/*`), 썸네일(`preview.*`)을 단일 ZIP 아카이브로 묶어 배포·공유하는 선언적 패키지 포맷이다.
+
+```text
+example-character.nct (ZIP archive)
+├── manifest.json          # 필수: 포맷 버전("0.1"), 메타데이터, 아바타 선언/참조, 씬 목록
+├── card.json              # 필수(entry_card 기본값): 캐릭터 카드 JSON (NaiaCharacterCard v1 또는 CCv2/v3)
+├── avatar.nva             # 선택(단, avatar_ref와 둘 중 최소 하나 필수)
+├── backgrounds/           # 선택: 무대 배경 이미지/영상
+│   └── default.webp
+├── audio/                 # 선택: audio-preset.json 및 BGM 리소스
+│   └── audio-preset.json
+└── preview.png            # 선택: 썸네일 (.png/.webp/.jpg)
+```
+
+## 2. 배포 모드별 용량 상한 및 Light/Full 아바타 정책
+
+| 항목 | 앱스토어 배포 모드 (`mode: "store"`, 기본값) | 로컬 직접 공유 모드 (`mode: "local"`) |
+| --- | --- | --- |
+| 압축 `.nct` 크기 상한 | `50 MiB` (`52,428,800` bytes) | `300 MiB` (`314,572,800` bytes) |
+| 전체 압축 해제 크기 상한 | `200 MiB` (`209,715,200` bytes) | `400 MiB` (`419,430,400` bytes) |
+| 내장 아바타 정책 | `speech_tier: "light"` 내장 기본 (`45 MiB` 상한) | `light` / `full` 내장 허용 |
+| Full 발화 아바타 처리 | `avatar_ref` (`https://` + 64-hex `sha256`) 외부 참조 필수 | 내장 또는 `avatar_ref` 모두 허용 |
+
+- `"store"` 모드에서 `avatar_ref` 없이 `avatar.speech_tier === "full"`이거나 내장 아바타 크기가 `45 MiB` (`47,185,920` bytes)를 초과하면 `NCT_STORE_FULL_AVATAR_REQUIRES_REF`로 거부한다.
+
+## 3. 보안 경계 (Fail-Closed)
+
+1. **선언적 데이터 전용 (허용 확장자 화이트리스트)**:
+   - 허용 확장자: `.json`, `.nva`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4`, `.webm`, `.ogg`, `.mp3`, `.wav`
+   - 그 외 확장자(`.js`, `.mjs`, `.cjs`, `.ts`, `.html`, `.htm`, `.svg`, `.wasm`, `.sh`, `.bat`, `.ps1`, `.exe`, `.lua`, 확장자 없음 등)가 하나라도 포함되면 `NCT_DISALLOWED_FILE_TYPE`으로 즉시 거부한다.
+2. **경로 탈출·중복 차단**:
+   - `../`, `\`, 선두 `/`, Windows 드라이브 문자(`C:`), NUL 바이트(`\0`), 잘못된 UTF-8, 중복 경로(대소문자 충돌 포함)를 포함하면 `NCT_UNSAFE_PATH`로 거부한다.
+3. **ZIP 폭탄·변조 차단**:
+   - 엔트리 수 상한 `MAX_NCT_ENTRIES = 2000` (`NCT_TOO_MANY_ENTRIES`)
+   - JSON 엔트리(`manifest.json`, `entry_card`, `audio_preset`) 개별 상한 `8 MiB` (`MAX_NCT_JSON_ENTRY_BYTES`)
+   - 암호화 ZIP(bit 0 / bit 6 / method 99) → `NCT_ENCRYPTED_ZIP`
+   - ZIP64(EOCD locator / sentinel / extra field `0x0001`) → `NCT_ZIP64_NOT_SUPPORTED`
+   - 압축 방식은 Store(`0`)와 Deflate(`8`)만 허용하며, 추출 시 스트리밍 크기 제한 + CRC32 검증을 강제한다(`NCT_DECOMPRESSION_BOMB` / `NCT_CORRUPT_ZIP`).
+4. **원격 참조(`avatar_ref`) 검증**:
+   - `url`은 `https://` 스킴만 허용하고, `sha256`는 64자리 hex 문자열이어야 한다(`NCT_INVALID_AVATAR_REF`).
+5. **참조 무결성 및 오디오 프리셋 검증**:
+   - `manifest.avatar?.path`, `manifest.preview`, `manifest.default_background`, `manifest.audio_preset`, `manifest.scenes[].background`, `manifest.scenes[].bgm`, `audio_preset.bgm_path`가 모두 ZIP 엔트리에 실제 존재해야 한다(`NCT_MISSING_REFERENCED_ENTRY`).
+   - `audio_preset.speech_rate`는 `[0.25, 4.0]`, `bgm_volume`은 `[0, 1]` 범위여야 한다(`NCT_INVALID_AUDIO_PRESET`).
+
+## 4. 공개 API 요약
+
+- `validateNctManifest(raw: unknown)`: `manifest.json` 스키마·필수 필드·`avatar_ref`·아바타 존재 여부 검증.
+- `inspectNctPackageBytes(bytes: Uint8Array, options?: { mode?: "store" | "local" })`: 외부 의존성 없는 순수 JS ZIP Central Directory 파싱, 보안·용량·참조 무결성 검증, `manifest.json` / `entry_card` / `audio_preset` 선택적 추출 및 검증.
