@@ -501,6 +501,34 @@ fn default_state_dir() -> String {
         .to_string()
 }
 
+const BUNDLED_NODE_FILENAME: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
+fn resolve_default_node_bin_in_dir(dir: &std::path::Path) -> Option<String> {
+    let direct = dir.join(BUNDLED_NODE_FILENAME);
+    if direct.is_file() {
+        return Some(direct.to_string_lossy().to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let resources = dir.join("../Resources").join(BUNDLED_NODE_FILENAME);
+        if resources.is_file() {
+            return Some(resources.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn default_node_bin() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(bundled) = resolve_default_node_bin_in_dir(dir) {
+                return bundled;
+            }
+        }
+    }
+    BUNDLED_NODE_FILENAME.to_string()
+}
+
 fn default_entry_script() -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -535,7 +563,7 @@ pub fn naia_bridge_sidecar_start(
         channel,
         node_bin: node_bin
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "node".to_string()),
+            .unwrap_or_else(default_node_bin),
         entry_script: entry_script
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(default_entry_script),
@@ -906,6 +934,28 @@ process.stdin.on("close", shutdown);
             let mut guard = mgr.lock().unwrap();
             guard.stop().expect("stop should succeed");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_default_node_bin_prefers_bundled_binary_in_exe_dir() {
+        let dir = make_temp_dir("bundled-node-present");
+        let bundled = dir.join(BUNDLED_NODE_FILENAME);
+        std::fs::write(&bundled, b"").unwrap();
+
+        let resolved = resolve_default_node_bin_in_dir(&dir);
+        assert_eq!(resolved, Some(bundled.to_string_lossy().to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_default_node_bin_returns_none_when_absent() {
+        let dir = make_temp_dir("bundled-node-absent");
+
+        let resolved = resolve_default_node_bin_in_dir(&dir);
+        assert_eq!(resolved, None);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

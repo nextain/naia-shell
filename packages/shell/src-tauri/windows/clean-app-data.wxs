@@ -15,7 +15,7 @@
     <CustomAction
       Id="NaiaCleanStaleInstallPayload"
       Directory="TARGETDIR"
-      ExeCommand="cmd.exe /D /C cd /D &quot;[INSTALLDIR]&quot; &amp;&amp; for %D in (agent assets bgm-sidecar cascade-loader cascade-runtime herdr voxcpm2-runtime ~) do if exist &quot;%D&quot; rmdir /S /Q &quot;%D&quot;"
+      ExeCommand="cmd.exe /D /C cd /D &quot;[INSTALLDIR]&quot; &amp;&amp; for %D in (agent assets bgm-sidecar cascade-loader cascade-runtime herdr naia-bridge voxcpm2-runtime ~) do if exist &quot;%D&quot; rmdir /S /Q &quot;%D&quot;"
       Execute="deferred"
       Impersonate="no"
       Return="check" />

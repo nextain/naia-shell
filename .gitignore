@@ -68,6 +68,8 @@ packages/shell/src-tauri/binaries/
 packages/shell/src-tauri/agent/
 # 배포 번들용 BGM sidecar 스테이징(prod-hoisted deploy) — 빌드 산출물, 추적 제외
 packages/shell/src-tauri/bgm-sidecar/
+# 배포 번들용 naia-bridge sidecar 스테이징(stage-naia-bridge.mjs) — 빌드 산출물, 추적 제외
+packages/shell/src-tauri/naia-bridge/
 # 배포 번들용 cascade loader 스테이징(stage-cascade-loader.mjs 가 windows-manager loader 동봉) — 빌드 산출물, 추적 제외
 packages/shell/src-tauri/cascade-loader/
 packages/shell/src-tauri/cascade-runtime/

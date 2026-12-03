@@ -30,6 +30,7 @@
   RMDir /r "$INSTDIR\cascade-loader"
   RMDir /r "$INSTDIR\cascade-runtime"
   RMDir /r "$INSTDIR\herdr"
+  RMDir /r "$INSTDIR\naia-bridge"
   RMDir /r "$INSTDIR\voxcpm2-runtime"
   RMDir /r "$INSTDIR\~"
 !macroend
