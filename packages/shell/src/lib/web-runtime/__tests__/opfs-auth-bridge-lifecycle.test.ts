@@ -8,7 +8,14 @@ import {
 	syncAgentWorkerAccountSession,
 	wipeAgentWorkerAccountSession,
 } from "../agent-bridge";
-import { completeWebNaiaLogin, logoutWebSession } from "../web-auth";
+import {
+	WEB_REMOTE_KEY_STORAGE_KEY,
+	WEB_REMOTE_USER_ID_STORAGE_KEY,
+	completeWebNaiaLogin,
+	logoutWebSession,
+	resetPortalSyncGuardForTests,
+	syncWebAuthFromPortalSession,
+} from "../web-auth";
 import { resetWebModelStatusForTests } from "../web-model-status";
 
 class FakeAccountSessionWorker implements WorkerLike {
@@ -58,12 +65,14 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 		localStorage.clear();
 		sessionStorage.clear();
 		resetWebModelStatusForTests();
+		resetPortalSyncGuardForTests();
 		resetAgentWorkerAccountSessionForTests();
 		vi.unstubAllEnvs();
 	});
 
 	afterEach(() => {
 		resetAgentWorkerAccountSessionForTests();
+		resetPortalSyncGuardForTests();
 		localStorage.clear();
 		sessionStorage.clear();
 		vi.unstubAllEnvs();
@@ -222,5 +231,180 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 		await expect(lockAgentWorkerAccountSession()).resolves.toBeUndefined();
 		expect(dumpStorage(localStorage)).not.toContain(rawSecret);
 		expect(dumpStorage(sessionStorage)).not.toContain(rawSecret);
+	});
+
+	it("hydrates persisted login credentials on reload/new-tab when start() runs or syncWebAuthFromPortalSession returns already_authenticated (excluding kiosk)", async () => {
+		// Case A: persisted credentials + syncWebAuthFromPortalSession -> already_authenticated -> bridge.start()
+		localStorage.setItem(
+			WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-persisted-reload-key-0001",
+		);
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-reload-1");
+
+		const syncResult = await syncWebAuthFromPortalSession();
+		expect(syncResult).toEqual({ ok: true, status: "already_authenticated" });
+
+		const worker1 = new FakeAccountSessionWorker();
+		const bridge1 = createAgentBridge({
+			createWorker: () => worker1,
+			emit: () => {},
+		});
+		bridge1.start({ model: null });
+		await Promise.resolve();
+
+		expect(worker1.openAccountSession).toHaveBeenCalledTimes(1);
+		expect(worker1.openAccountSession).toHaveBeenCalledWith(
+			"user-reload-1",
+			"gw-persisted-reload-key-0001",
+		);
+
+		// Case B: persisted credentials -> bridge.start() directly without calling syncWebAuthFromPortalSession
+		resetAgentWorkerAccountSessionForTests();
+		const worker2 = new FakeAccountSessionWorker();
+		const bridge2 = createAgentBridge({
+			createWorker: () => worker2,
+			emit: () => {},
+		});
+		bridge2.start({ model: null });
+		await Promise.resolve();
+
+		expect(worker2.openAccountSession).toHaveBeenCalledTimes(1);
+		expect(worker2.openAccountSession).toHaveBeenCalledWith(
+			"user-reload-1",
+			"gw-persisted-reload-key-0001",
+		);
+
+		// Case C: kiosk demo mode must NOT hydrate persisted credentials into worker
+		resetAgentWorkerAccountSessionForTests();
+		resetPortalSyncGuardForTests();
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+
+		const kioskSync = await syncWebAuthFromPortalSession();
+		expect(kioskSync).toEqual({ ok: true, status: "already_authenticated" });
+
+		const worker3 = new FakeAccountSessionWorker();
+		const bridge3 = createAgentBridge({
+			createWorker: () => worker3,
+			emit: () => {},
+		});
+		bridge3.start({ model: null });
+		await Promise.resolve();
+
+		expect(worker3.openAccountSession).not.toHaveBeenCalled();
+	});
+
+	it("replays pending session on restart(), detaches terminated worker even if recreate throws, and locks all active bridges", async () => {
+		const workers: FakeAccountSessionWorker[] = [];
+		const bridge = createAgentBridge({
+			createWorker: () => {
+				const w = new FakeAccountSessionWorker();
+				workers.push(w);
+				return w;
+			},
+			emit: () => {},
+		});
+		bridge.start({ model: null });
+
+		await syncAgentWorkerAccountSession(
+			"alice@example.com",
+			"gw-restart-secret-0001",
+		);
+		expect(workers[0].openAccountSession).toHaveBeenCalledTimes(1);
+
+		bridge.restart({ model: null });
+		await Promise.resolve();
+
+		expect(workers[0].terminated).toBe(true);
+		expect(workers[1].openAccountSession).toHaveBeenCalledTimes(1);
+		expect(workers[1].openAccountSession).toHaveBeenCalledWith(
+			"alice@example.com",
+			"gw-restart-secret-0001",
+		);
+
+		await lockAgentWorkerAccountSession();
+		expect(workers[0].lockAccountSession).not.toHaveBeenCalled();
+		expect(workers[1].lockAccountSession).toHaveBeenCalledTimes(1);
+
+		// If createWorker throws during restart(), the terminated worker must still be detached
+		resetAgentWorkerAccountSessionForTests();
+		const oldWorker = new FakeAccountSessionWorker();
+		let attempt = 0;
+		const flakyBridge = createAgentBridge({
+			createWorker: () => {
+				attempt += 1;
+				if (attempt === 1) return oldWorker;
+				throw new Error("worker spawn failed");
+			},
+			emit: () => {},
+		});
+		flakyBridge.start({ model: null });
+		expect(() => flakyBridge.restart({ model: null })).toThrow(
+			"worker spawn failed",
+		);
+		await lockAgentWorkerAccountSession();
+		expect(oldWorker.lockAccountSession).not.toHaveBeenCalled();
+
+		// Multiple concurrent bridges all receive lockAccountSession
+		resetAgentWorkerAccountSessionForTests();
+		const multiW1 = new FakeAccountSessionWorker();
+		const multiW2 = new FakeAccountSessionWorker();
+		const multiBridge1 = createAgentBridge({
+			createWorker: () => multiW1,
+			emit: () => {},
+		});
+		const multiBridge2 = createAgentBridge({
+			createWorker: () => multiW2,
+			emit: () => {},
+		});
+		multiBridge1.start({ model: null });
+		multiBridge2.start({ model: null });
+		await lockAgentWorkerAccountSession();
+		expect(multiW1.lockAccountSession).toHaveBeenCalledTimes(1);
+		expect(multiW2.lockAccountSession).toHaveBeenCalledTimes(1);
+	});
+
+	it("locks previous account on account switch and clears pending session on user-less login", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ models: [] }), { status: 200 })),
+		);
+
+		const worker = new FakeAccountSessionWorker();
+		const bridge = createAgentBridge({
+			createWorker: () => worker,
+			emit: () => {},
+		});
+		bridge.start({ model: null });
+
+		await syncAgentWorkerAccountSession(
+			"alice@example.com",
+			"gw-switch-alice-0001",
+		);
+		await syncAgentWorkerAccountSession(
+			"bob@example.com",
+			"gw-switch-bob-0002",
+		);
+
+		expect(worker.lockAccountSession).toHaveBeenCalledTimes(1);
+		expect(worker.lockAccountSession).toHaveBeenCalledWith("alice@example.com");
+		expect(worker.openAccountSession).toHaveBeenCalledTimes(2);
+		expect(worker.openAccountSession).toHaveBeenLastCalledWith(
+			"bob@example.com",
+			"gw-switch-bob-0002",
+		);
+
+		// User-less login must lock previous session and clear pending so a new worker does not re-inject bob
+		await completeWebNaiaLogin("gw-valid-userless-key-0003", undefined);
+		expect(worker.lockAccountSession).toHaveBeenCalledTimes(2);
+
+		const nextWorker = new FakeAccountSessionWorker();
+		const nextBridge = createAgentBridge({
+			createWorker: () => nextWorker,
+			emit: () => {},
+		});
+		nextBridge.start({ model: null });
+		await Promise.resolve();
+		expect(nextWorker.openAccountSession).not.toHaveBeenCalled();
 	});
 });
