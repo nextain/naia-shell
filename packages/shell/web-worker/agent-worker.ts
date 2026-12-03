@@ -52,6 +52,8 @@ import {
 	makeWebSearchExecutor,
 	webSearchToolSpec,
 } from "./web-search-tool";
+import type { EncryptedAccountOpfsStore } from "../src/lib/web-runtime/opfs-encrypted-store";
+import { makeAccountOpfsSessionManager } from "../src/lib/web-runtime/opfs-session-key";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
 import { makeOpfsCompactionStateStore } from "./opfs-compaction-state";
 import { makeOpfsReadFs } from "./opfs-read-fs";
@@ -168,8 +170,155 @@ function getEngine(): Promise<WebLLMEngineLike> {
 
 let connected = false;
 
+const accountSessionManager = isKioskDemo()
+	? null
+	: makeAccountOpfsSessionManager({
+			getRoot: () => navigator.storage.getDirectory() as never,
+			autoMigratePlaintext: true,
+		});
+let activeEncryptedStorePromise: Promise<EncryptedAccountOpfsStore | null> =
+	Promise.resolve(null);
+let accountSessionSeq = 0;
+const getEncryptedStore = (): Promise<EncryptedAccountOpfsStore | null> =>
+	activeEncryptedStorePromise;
+
+function postAccountSessionReady(payload: {
+	action: string;
+	requestId?: string;
+	ok: boolean;
+	wiped?: boolean;
+}): void {
+	const msg: {
+		kind: "account-session-ready";
+		action: string;
+		requestId?: string;
+		ok: boolean;
+		wiped?: boolean;
+	} = {
+		kind: "account-session-ready",
+		action: payload.action,
+		ok: payload.ok,
+	};
+	if (payload.requestId !== undefined) {
+		msg.requestId = payload.requestId;
+	}
+	if (payload.wiped !== undefined) {
+		msg.wiped = payload.wiped;
+	}
+	self.postMessage(msg);
+}
+
 self.addEventListener("message", (event: MessageEvent) => {
 	const data = event.data;
+	if (
+		data &&
+		typeof data === "object" &&
+		data.kind === "naia-agent-account-session"
+	) {
+		const action = typeof data.action === "string" ? data.action : "unknown";
+		const requestId =
+			typeof data.requestId === "string" ? data.requestId : undefined;
+		if (isKioskDemo() || !accountSessionManager) {
+			postAccountSessionReady({ action, requestId, ok: false });
+			return;
+		}
+		if (action === "open") {
+			const accountId =
+				typeof data.accountId === "string" ? data.accountId : null;
+			const secret = typeof data.secret === "string" ? data.secret : "";
+			if (accountId === null || secret.length === 0) {
+				postAccountSessionReady({ action: "open", requestId, ok: false });
+				return;
+			}
+			const seq = ++accountSessionSeq;
+			const openPromise = accountSessionManager.openAccountStore(
+				accountId,
+				secret,
+			);
+			const trackedPromise = openPromise.then(
+				(store) => (accountSessionSeq === seq ? store : null),
+				() => null,
+			);
+			activeEncryptedStorePromise = trackedPromise;
+			void openPromise.then(
+				() => {
+					postAccountSessionReady({ action: "open", requestId, ok: true });
+				},
+				(err: unknown) => {
+					if (accountSessionSeq === seq) {
+						activeEncryptedStorePromise = Promise.resolve(null);
+					}
+					const errName = err instanceof Error ? err.name : "Error";
+					diag.log("OPFS 계정 세션 열기 실패", { errName });
+					postAccountSessionReady({ action: "open", requestId, ok: false });
+				},
+			);
+			return;
+		}
+		if (action === "lock") {
+			accountSessionSeq += 1;
+			activeEncryptedStorePromise = Promise.resolve(null);
+			const accountId =
+				typeof data.accountId === "string" && data.accountId.length > 0
+					? data.accountId
+					: undefined;
+			void Promise.resolve()
+				.then(() =>
+					accountId !== undefined
+						? accountSessionManager.lockAccount(accountId)
+						: accountSessionManager.lockAll(),
+				)
+				.then(
+					() => {
+						postAccountSessionReady({ action: "lock", requestId, ok: true });
+					},
+					(err: unknown) => {
+						const errName = err instanceof Error ? err.name : "Error";
+						diag.log("OPFS 계정 세션 잠금 실패", { errName });
+						postAccountSessionReady({ action: "lock", requestId, ok: false });
+					},
+				);
+			return;
+		}
+		if (action === "wipe") {
+			accountSessionSeq += 1;
+			activeEncryptedStorePromise = Promise.resolve(null);
+			const accountId =
+				typeof data.accountId === "string" ? data.accountId : null;
+			if (accountId === null) {
+				postAccountSessionReady({
+					action: "wipe",
+					requestId,
+					ok: false,
+					wiped: false,
+				});
+				return;
+			}
+			void accountSessionManager.wipeAccount(accountId).then(
+				(wiped) => {
+					postAccountSessionReady({
+						action: "wipe",
+						requestId,
+						ok: true,
+						wiped,
+					});
+				},
+				(err: unknown) => {
+					const errName = err instanceof Error ? err.name : "Error";
+					diag.log("OPFS 계정 세션 초기화 실패", { errName });
+					postAccountSessionReady({
+						action: "wipe",
+						requestId,
+						ok: false,
+						wiped: false,
+					});
+				},
+			);
+			return;
+		}
+		postAccountSessionReady({ action, requestId, ok: false });
+		return;
+	}
 	if (
 		data &&
 		typeof data === "object" &&
@@ -370,6 +519,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 					}),
 					{
 						getRoot: () => navigator.storage.getDirectory() as never,
+						getEncryptedStore,
 					},
 				);
 
@@ -554,7 +704,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const compaction = isKioskDemo()
 			? makeAnchoredBrowserCompaction()
 			: makeAnchoredBrowserCompaction(
-					makeOpfsCompactionStateStore(() => navigator.storage.getDirectory()),
+					makeOpfsCompactionStateStore(() => navigator.storage.getDirectory(), {
+						getEncryptedStore,
+					}),
 				);
 		startBrowserAgent({
 			port: channel.port2,

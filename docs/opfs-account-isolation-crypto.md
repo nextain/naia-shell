@@ -8,15 +8,18 @@
   - `packages/shell/src/lib/web-runtime/opfs-session-key.ts`
   - `packages/shell/web-worker/opfs-compaction-state.ts`
   - `packages/shell/web-worker/web-memory-knowledge-tools.ts`
+  - `packages/shell/web-worker/agent-worker.ts`
+  - `packages/shell/web-worker/create-agent-worker.ts`
 - 테스트 스위트:
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`
   - `packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`
+  - `packages/shell/web-worker/__tests__/agent-worker-account-session.test.ts`
 
 ## 1. 목적 및 범위
 
-공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계), 그리고 웹 워커 Compaction 상태·기억·지식 저장소의 선택적 암호화 백엔드 연결 계약(4단계)을 정의한다.
+공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계), 웹 워커 Compaction 상태·기억·지식 저장소의 선택적 암호화 백엔드 연결 계약(4단계), 그리고 웹 워커 계정 세션 키 제어 메시지(`naia-agent-account-session`) 프로토콜 및 워커 핸들 제어 메서드 계약(5단계)을 정의한다.
 
 ## 2. 계정별 OPFS 디렉터리 격리 레이아웃
 
@@ -168,9 +171,35 @@ makeAccountOpfsSessionManager({
   - 단일 실행기 인스턴스에서 `getEncryptedStore`가 반환하는 스토어 참조가 변경되면(계정 전환 등) 인메모리 캐시를 재로딩하여 계정 간 교차 유출을 차단한다.
   - `getEncryptedStore` 미지정 또는 `null` 반환 시 기존 OPFS 경로를 그대로 유지하며, 복호화 오류(`OpfsCryptoError`)·손상 JSON·스토어 조회 오류 시 크래시 없이 빈 목록(`[]`)으로 안전 폴백한다.
 
-## 9. 회귀 테스트 목록
+## 9. 웹 워커 계정 세션 제어 프로토콜 (`naia-agent-account-session`, 5단계)
 
-### 9.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
+일반 웹 모드(`!isKioskDemo()`)의 `packages/shell/web-worker/agent-worker.ts`에 `makeAccountOpfsSessionManager`를 연결하고, 셸 메인 스레드가 `naia-agent-account-session` 메시지로 계정별 암호화 OPFS 세션을 열기(`open`)·잠금(`lock`)·완전 초기화(`wipe`)할 수 있는 워커 제어 프로토콜을 정의한다. 제어 메시지가 호출되지 않은 기본 상태에서는 `getEncryptedStore() → null`을 유지해 기존 미암호화 동작과 100% 하위 호환된다.
+
+### 9.1 워커 내부 연결 (`packages/shell/web-worker/agent-worker.ts`)
+- 일반 웹 모드(`!isKioskDemo()`)에서 `makeAccountOpfsSessionManager({ getRoot: () => navigator.storage.getDirectory() as never, autoMigratePlaintext: true })` 인스턴스를 생성한다.
+- 활성 스토어 프로미스(`activeEncryptedStorePromise`, 초기값 `Promise.resolve(null)`)를 반환하는 `getEncryptedStore`를 `makeOpfsCompactionStateStore` 및 `withWebMemoryKnowledgeTools` 양쪽에 전달한다.
+- 키오스크 데모 모드(`isKioskDemo()`)에서는 세션 관리자를 생성하지 않으며 모든 `naia-agent-account-session` 요청에 `ok: false` no-op으로 응답한다(OPFS 미사용 원칙 유지).
+
+### 9.2 메시지 규격 (`naia-agent-account-session` → `account-session-ready`)
+
+| `action` | 요청 페이로드 (`kind: "naia-agent-account-session"`) | 동작 | 응답 페이로드 (`kind: "account-session-ready"`) |
+| --- | --- | --- | --- |
+| `"open"` | `{ action: "open", accountId: string, secret: string, requestId?: string }` | `openAccountStore(accountId, secret)` 호출 및 활성 스토어 전환 | `{ kind: "account-session-ready", action: "open", requestId?, ok: boolean }` |
+| `"lock"` | `{ action: "lock", accountId?: string, requestId?: string }` | 활성 스토어를 `null`로 초기화하고 `accountId` 지정 시 `lockAccount(accountId)`, 미지정 시 `lockAll()` 호출 | `{ kind: "account-session-ready", action: "lock", requestId?, ok: boolean }` |
+| `"wipe"` | `{ action: "wipe", accountId: string, requestId?: string }` | 활성 스토어를 `null`로 초기화하고 `wipeAccount(accountId)` 호출 | `{ kind: "account-session-ready", action: "wipe", requestId?, ok: boolean, wiped: boolean }` |
+
+- **시크릿 비노출 원칙**: 요청 `secret` 원문 및 원본 오류 메시지(`err.message`)는 성공·실패 어느 경로에서도 `account-session-ready` 응답이나 `diag` 진단 로그에 절대 포함하지 않는다(오류 시 `err.name` 수준만 기록).
+- **순서 보장(경합 방지)**: 단조 증가 시퀀스 카운터로 이전 `open`이 후속 `lock`/`wipe`/`open` 이후 뒤늦게 활성 스토어를 덮어쓰는 레이스를 차단한다.
+
+### 9.3 워커 핸들 제어 메서드 (`packages/shell/web-worker/create-agent-worker.ts`)
+- `createAgentWorker()`가 반환하는 `Worker` 핸들(`AgentWorkerHandle = Worker & { ... }`)에 다음 메서드를 부착한다(기존 `Worker` 반환 타입·동작 100% 하위 호환):
+  - `openAccountSession(accountId: string, secret: string): Promise<AccountSessionReadyResponse>`
+  - `lockAccountSession(accountId?: string): Promise<AccountSessionReadyResponse>`
+  - `wipeAccountSession(accountId: string): Promise<AccountSessionReadyResponse>`
+
+## 10. 회귀 테스트 목록
+
+### 10.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
 
 1. **계정 스코프 키 결정론·정규화·비노출**: `User@Example.COM`과 `  user@example.com \n`이 동일한 `acct_<32hex>`로 변환되며 이메일 원문이 포함되지 않음 검증.
 2. **미로그인 폴백**: `""`, 공백 문자열, `null`, `undefined`가 `"guest"`로 매핑됨 검증.
@@ -181,7 +210,7 @@ makeAccountOpfsSessionManager({
 7. **Fail-Closed 검증**: 암호문/태그 1바이트 변조, IV 1바이트 변조, 잘못된 키, 잘못된/누락된 AAD, 36바이트 잘린 페이로드, 잘못된 매직, 잘못된 버전 모두 `OpfsCryptoError` throw 검증.
 8. **마이그레이션 판별**: `isEncryptedOpfsPayload`가 평문·빈 버퍼·36B 잘린 버퍼·잘못된 버전에 대해 `false`, 정상 `NAIAENC1` v1 페이로드에 대해 `true` 반환 검증.
 
-### 9.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
+### 10.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
 
 1. **중첩 경로 암복호화 왕복 및 원시 바이트 검증**: `work/sub/note.md` 및 바이너리 쓰기/읽기·`exists`·`deleteFile`, 디스크 원시 바이트가 `NAIAENC1` 암호문이고 평문 문자열이 미포함됨 검증.
 2. **경로 이탈 차단**: `""`, `/`, `../a`, `/abs/a`, `a/../b`, `a\b`, `.`, `..`, `a/./b`, `a//b`, `a/b/`, `a\0b`에 대해 `normalizeScopedRelPath` 및 스토어 메서드 예외 throw 검증.
@@ -190,7 +219,7 @@ makeAccountOpfsSessionManager({
 5. **기존 평문 읽기 및 마이그레이션**: `autoMigratePlaintext: false` 시 평문 유지, `true` 시 평문 반환 + 디스크 `NAIAENC1` 업그레이드 및 후속 복호화 정상 동작, 재저장 실패 시에도 읽기 성공(best-effort) 검증.
 6. **변조·오키·미존재·쓰기 실패 `abort()` 검증**: 변조된 암호문·잘못된 키 시 `OpfsCryptoError` throw, 미존재 파일 시 `null` 반환, 쓰기 실패 시 `writable.abort()` 호출 검증.
 
-### 9.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
+### 10.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
 
 1. **최초 `.salt` 생성·캐시 재사용·`lockAccount`/`lockAll` 후 `.salt` 재사용 복호화**: 최초 `openAccountStore(A, secret)` 시 16바이트 `.salt` 생성 및 파일 암호화 저장, 동일 정규화 계정+동일 시크릿 재호출 시 캐시 재사용, `lockAccount`/`lockAll` 후 재오픈 시 기존 `.salt` 재사용으로 정상 복호화 검증.
 2. **잘못된 시크릿 재오픈 Fail-Closed**: 캐시 활성 상태 및 `lockAccount` 이후 잘못된 시크릿으로 재오픈 시 키 재유도 및 기존 암호문 복호화 `OpfsCryptoError(DECRYPTION_FAILED)` 차단 검증.
@@ -198,9 +227,18 @@ makeAccountOpfsSessionManager({
 4. **동시 `openAccountStore` 레이스 방지**: 쓰기 지연이 있는 환경에서 동시 2회 `openAccountStore(A, secret)` 호출 시 `.salt` 단일 쓰기 공유 및 상호 복호화 검증.
 5. **`wipeAccount(A)` 완전 삭제 및 타 계정 보존**: `wipeAccount(A)` 호출 시 계정 A 메모리 캐시·OPFS 파일·`.salt` 전부 삭제(재호출 `false`) 및 계정 B 데이터·`.salt` 무손상 보존 검증.
 
-### 9.4 4단계 웹 워커 암호화 연결 (`packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`)
+### 10.4 4단계 웹 워커 암호화 연결 (`packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`)
 
 1. **Compaction 상태 `NAIAENC1` 암호화·복원·계정 A/B 격리**: `makeOpfsCompactionStateStore`에 `makeAccountOpfsSessionManager` 기반 `getEncryptedStore` 주입 시 디스크 원시 바이트가 `NAIAENC1` 암호문(평문 미포함, 비암호화 루트 미기록)이고 재로딩 시 동일 `AnchoredCompactionState` 복원 및 계정 A·B 완전 격리 검증.
 2. **Compaction `getEncryptedStore → null` 하위 호환**: `null` 반환 시 기존 미암호화 `.naia/compaction-state.json` 경로 유지 검증.
 3. **기억·지식 7종 스킬 `NAIAENC1` 암호화·복원·계정 A/B 격리**: `withWebMemoryKnowledgeTools`에 `getEncryptedStore` 주입 시 `skill_memory_save`/`skill_knowledge_store`가 `.naia/web-memory.json`·`.naia/web-knowledge-store.json`을 `NAIAENC1` 암호문으로 저장하고 `skill_memory_recall`/`skill_knowledge_search`로 정상 복원되며 계정 A·B 간 교차 유출 0건 검증(단일 인스턴스 동적 계정 전환 포함).
 4. **잘못된 키(`OpfsCryptoError`) 안전 폴백**: 오키 재오픈 시 크래시 없이 `loadState → undefined`, `skill_memory_recall`·`skill_knowledge_search` 빈 결과(`hits: []`) 폴백 검증.
+
+### 10.5 5단계 웹 워커 계정 세션 제어 (`packages/shell/web-worker/__tests__/agent-worker-account-session.test.ts`)
+
+1. **`open` 제어 메시지 및 양쪽 백엔드 연결**: 일반 웹 모드에서 `naia-agent-account-session(action: "open")` 수신 시 `account-session-ready(ok: true)` 응답 및 `makeOpfsCompactionStateStore`·`withWebMemoryKnowledgeTools`로 전달된 `getEncryptedStore()`가 실제 암호화 스토어를 반환함 검증(오픈 전 `null` 하위 호환 포함).
+2. **`lock` 제어 메시지 및 활성 스토어 `null` 초기화**: `action: "lock"`(`accountId` 지정 시 `lockAccount`, 미지정 시 `lockAll`) 호출 후 `getEncryptedStore()`가 `null`로 복귀함 검증.
+3. **`wipe` 제어 메시지**: `action: "wipe"` 호출 시 `wipeAccount(accountId)` 실행, 활성 스토어 `null` 초기화 및 `account-session-ready(ok: true, wiped: true)` 응답 검증.
+4. **키오스크 데모 모드 차단**: `VITE_NAIA_KIOSK_DEMO=1`에서 `action: "open"` 수신 시 세션 관리자 미생성 및 `ok: false` 차단 검증.
+5. **오류 경로 시크릿 비노출**: `openAccountStore` 실패 시(오류 메시지에 시크릿이 포함된 경우 포함) `account-session-ready(ok: false)` 응답 및 모든 `diag` 진단 로그에 `secret` 원문이 절대 노출되지 않음 검증.
+6. **`createAgentWorker()` 제어 메서드**: 반환 `Worker` 핸들이 `openAccountSession`, `lockAccountSession`, `wipeAccountSession`을 노출하며 `naia-agent-account-session` 송신 및 `account-session-ready` 응답 매칭을 수행함 검증.
