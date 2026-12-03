@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { makeOpenAICompatProvider } from "../openai-compat-provider";
+import {
+	buildPromptCacheShard,
+	makeOpenAICompatProvider,
+} from "../openai-compat-provider";
 
 function bodyOf(text: string) {
 	return new ReadableStream<Uint8Array>({
@@ -216,5 +219,47 @@ describe("browser gateway provider", () => {
 		}
 		expect(chunks.filter((c) => c.kind === "toolUse")).toEqual([]);
 		expect(chunks.at(-1)).toEqual({ kind: "finish" });
+	});
+
+	it("P0-3a buildPromptCacheShard incorporates an optional stable session seed and sends prompt_cache_key", async () => {
+		const k1 = await buildPromptCacheShard("deepseek-v4.1-flash", "sys", "seed-a");
+		const k2 = await buildPromptCacheShard("deepseek-v4.1-flash", "sys", "seed-a");
+		const k3 = await buildPromptCacheShard("deepseek-v4.1-flash", "sys", "seed-b");
+		expect(k1).toBe(k2);
+		expect(k1).not.toBe(k3);
+		expect(k1).toMatch(/^agent-[a-f0-9]{64}$/);
+
+		const sse = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+		const fetcher = vi.fn().mockImplementation(async () => ({
+			ok: true,
+			status: 200,
+			body: bodyOf(sse),
+		}));
+		const provider = makeOpenAICompatProvider({
+			baseUrl: "https://gateway.test/v1",
+			apiKey: "test-key",
+			auth: "x-anyllm",
+			promptCacheShard: true,
+			promptCacheSeed: "session-fixed-seed",
+			fetch: fetcher,
+		});
+		for await (const _ of provider.chat(
+			{ provider: "nextain", model: "deepseek-v4.1-flash" },
+			[{ role: "user", content: "turn 1" }],
+			{ systemPrompt: "stable-prefix" },
+		)) {
+			// drain
+		}
+		for await (const _ of provider.chat(
+			{ provider: "nextain", model: "deepseek-v4.1-flash" },
+			[{ role: "user", content: "turn 2" }],
+			{ systemPrompt: "stable-prefix" },
+		)) {
+			// drain
+		}
+		const body1 = JSON.parse(fetcher.mock.calls[0][1].body as string);
+		const body2 = JSON.parse(fetcher.mock.calls[1][1].body as string);
+		expect(body1.prompt_cache_key).toMatch(/^agent-[a-f0-9]{64}$/);
+		expect(body1.prompt_cache_key).toBe(body2.prompt_cache_key);
 	});
 });

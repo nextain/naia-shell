@@ -1,7 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getActiveMediaNodeCountForTests,
+	setBroadcastAudioTapNode,
+	setBroadcastBridgeSnapshot,
+} from "../../broadcast-audio-bridge";
 import {
 	AudioQueue,
 	PcmStreamSource,
+	unlockAudioContext,
 	wavDurationSeconds,
 } from "../audio-queue";
 
@@ -477,5 +483,103 @@ describe("AudioQueue sentence audio clock (NVA SoT 8)", () => {
 		stream.push(new Int16Array(2_400)); // starts at 1.3
 		FakeAudioContext.now = 1.35;
 		expect(clock()).toBeCloseTo(0.15, 6);
+	});
+});
+
+describe("P0-6a mobile TTS audio-queue recovery", () => {
+	afterEach(() => {
+		setBroadcastAudioTapNode(null);
+		setBroadcastBridgeSnapshot({
+			state: "idle",
+			elapsedSeconds: 0,
+			hasStreamKey: false,
+			lastError: null,
+		});
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("unlockAudioContext resumes AudioContext ONLY when state is suspended and sets navigator.audioSession.type='playback'", () => {
+		const resume = vi.fn(async () => {});
+		let currentState: AudioContextState = "suspended";
+		class SuspendedAwareAudioContext {
+			get state() {
+				return currentState;
+			}
+			destination = {};
+			resume = resume;
+		}
+		const audioSession = { type: "ambient" };
+		vi.stubGlobal("window", {
+			AudioContext: SuspendedAwareAudioContext,
+		});
+		vi.stubGlobal("AudioContext", SuspendedAwareAudioContext);
+		vi.stubGlobal("navigator", { audioSession });
+
+		unlockAudioContext();
+		expect(audioSession.type).toBe("playback");
+		expect(resume).toHaveBeenCalled();
+
+		resume.mockClear();
+		currentState = "running";
+		unlockAudioContext();
+		expect(resume).not.toHaveBeenCalled();
+	});
+
+	it("plays <audio> directly without createMediaElementSource when broadcast and VRM metering are inactive", () => {
+		FakeAudio.instances = [];
+		FakeAudio.playImpl = () => Promise.resolve();
+		vi.stubGlobal("Audio", FakeAudio);
+		const createMediaElementSource = vi.fn();
+		vi.stubGlobal(
+			"AudioContext",
+			class {
+				state = "running";
+				destination = {};
+				resume = vi.fn(async () => {});
+				createMediaElementSource = createMediaElementSource;
+			},
+		);
+
+		const queue = new AudioQueue();
+		queue.enqueue("UklGR_DIRECT");
+
+		expect(FakeAudio.instances).toHaveLength(1);
+		expect(FakeAudio.instances[0].play).toHaveBeenCalledTimes(1);
+		expect(createMediaElementSource).not.toHaveBeenCalled();
+	});
+
+	it("attaches to shared AudioContext when broadcast capture is active and cleans up activeMediaNodes on clear()", () => {
+		FakeAudio.instances = [];
+		FakeAudio.playImpl = () => Promise.resolve();
+		vi.stubGlobal("Audio", FakeAudio);
+		const connect = vi.fn();
+		const disconnect = vi.fn();
+		const createMediaElementSource = vi.fn(function (this: unknown) {
+			return { context: this, connect, disconnect };
+		});
+		vi.stubGlobal(
+			"AudioContext",
+			class {
+				state = "running";
+				destination = {};
+				resume = vi.fn(async () => {});
+				createMediaElementSource = createMediaElementSource;
+			},
+		);
+
+		const fakeTap = { kind: "tap" } as unknown as AudioNode;
+		setBroadcastAudioTapNode(fakeTap);
+
+		const queue = new AudioQueue();
+		queue.enqueue("UklGR_BROADCAST");
+
+		expect(createMediaElementSource).toHaveBeenCalledTimes(1);
+		expect(getActiveMediaNodeCountForTests()).toBe(1);
+
+		// Interrupt before ended/error fires — must clean up activeMediaNodes and disconnect!
+		queue.clear();
+		expect(getActiveMediaNodeCountForTests()).toBe(0);
+		expect(disconnect).toHaveBeenCalled();
 	});
 });

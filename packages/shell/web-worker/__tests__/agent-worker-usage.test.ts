@@ -98,4 +98,71 @@ describe.skipIf(import.meta.env.MODE !== "web")("browser worker usage", () => {
 			vi.unstubAllEnvs();
 		}
 	});
+
+	it("P0-3a sends a stable session prompt_cache_key across turns and reuses the nextain provider", async () => {
+		const outer = new MessageChannel();
+		const inner = new MessageChannel();
+		const worker = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+		const notFound = async () => {
+			throw new DOMException("missing", "NotFoundError");
+		};
+		const fetcher = vi.fn<typeof fetch>(async () => responseFor("0.001", false));
+		vi.resetModules();
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		vi.stubGlobal("self", worker);
+		vi.stubGlobal("MessageChannel", function () { return inner; });
+		vi.stubGlobal("navigator", {
+			storage: { getDirectory: async () => ({ getDirectoryHandle: notFound, getFileHandle: notFound }) },
+		});
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			await import("../agent-worker");
+			const messages: Array<{ type: string; requestId: string }> = [];
+			outer.port2.onmessage = ({ data }) => messages.push(JSON.parse(data));
+			worker.dispatchEvent(new MessageEvent("message", {
+				data: { kind: "naia-agent-connect", model: null },
+				ports: [outer.port1],
+			}));
+			const providerCfg = {
+				provider: "nextain",
+				model: "deepseek-v4.1-flash",
+				naiaKey: "test-key",
+				labGatewayUrl: "https://gateway.test",
+			};
+			outer.port2.postMessage(JSON.stringify({
+				type: "chat_request",
+				requestId: "turn-1",
+				provider: providerCfg,
+				messages: [{ role: "user", content: "Hello 1" }],
+			}));
+			await vi.waitFor(() =>
+				expect(messages.some((m) => m.requestId === "turn-1" && m.type === "finish")).toBe(true),
+			);
+			outer.port2.postMessage(JSON.stringify({
+				type: "chat_request",
+				requestId: "turn-2",
+				provider: providerCfg,
+				messages: [
+					{ role: "user", content: "Hello 1" },
+					{ role: "assistant", content: "Hello" },
+					{ role: "user", content: "Hello 2" },
+				],
+			}));
+			await vi.waitFor(() =>
+				expect(messages.some((m) => m.requestId === "turn-2" && m.type === "finish")).toBe(true),
+			);
+			expect(fetcher).toHaveBeenCalledTimes(2);
+			const body1 = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
+			const body2 = JSON.parse(String(fetcher.mock.calls[1][1]?.body));
+			expect(body1.prompt_cache_key).toMatch(/^agent-[a-f0-9]{64}$/);
+			expect(body1.prompt_cache_key).toBe(body2.prompt_cache_key);
+		} finally {
+			outer.port1.close();
+			outer.port2.close();
+			inner.port1.close();
+			inner.port2.close();
+			vi.unstubAllGlobals();
+			vi.unstubAllEnvs();
+		}
+	});
 });

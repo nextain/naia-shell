@@ -1798,4 +1798,102 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 		expect(speak).toHaveBeenCalledTimes(1);
 		expect(spoken[0]?.text).toBe("두 번째 문장입니다.");
 	});
+
+	it("P0-6a requests includeVisemes=true for NVA renderer and consumes inline visemes with 0-RTT (skipping gateway speech-plan upload)", async () => {
+		const alignedSource = vi.fn(async () => null);
+		const playPrepared = vi.fn(async () => true);
+		const prepareSpeechTiming = vi.fn(async () => ({ play: playPrepared }));
+		const playSpeechTiming = vi.fn(async () => true);
+
+		synthesizeMock.mockResolvedValueOnce({
+			audioBase64: "RFJBR09O_MP3",
+			visemes: [
+				{ viseme_id: 0, audio_offset_us: 0, unit: "sil" },
+				{ viseme_id: 1, audio_offset_us: 60_000, unit: "vowel-open" },
+				{ viseme_id: 21, audio_offset_us: 180_000, unit: "closed" },
+			],
+		});
+
+		const { deps, queue } = makeDeps({
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
+			getRenderer: () => ({
+				hasAuthoredClip: () => false,
+				playAuthoredClip: vi.fn(async () => {}),
+				setSpeakingVisual: vi.fn(),
+				canPlaySpeechPlans: () => true,
+				prepareSpeechTiming,
+				playSpeechTiming,
+			}),
+			alignedSpeechPlanSource: alignedSource,
+		});
+
+		const pipeline = createSentenceTtsPipeline(deps);
+		pipeline.sendSentence("안녕하세요.");
+		await flush();
+		await flush();
+
+		expect(synthesizeMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				provider: "nextain",
+				includeVisemes: true,
+			}),
+		);
+		// Must NOT upload audio to POST /v1/studio/speech-plan?wait=true when visemes arrived inline!
+		expect(alignedSource).not.toHaveBeenCalled();
+
+		const callbacks = queue.enqueueOrdered.mock.calls[0][2] as {
+			beforePlayback?: () => Promise<unknown>;
+			onPlaybackStart: (playback: { clock: () => number }) => void;
+		};
+		expect(callbacks.beforePlayback).toBeDefined();
+		await callbacks.beforePlayback?.();
+		expect(prepareSpeechTiming).toHaveBeenCalledTimes(1);
+		const passedPlan = prepareSpeechTiming.mock.calls[0][0] as {
+			version: string;
+			quality_mode: string;
+			events: Array<{ unit: string; start_us: number; end_us: number }>;
+			audio: { duration_us: number };
+		};
+		expect(passedPlan.version).toBe("1");
+		expect(passedPlan.quality_mode).toBe("aligned");
+		expect(passedPlan.events.length).toBeGreaterThan(0);
+		expect(passedPlan.events[0].start_us).toBe(0);
+		expect(passedPlan.events.at(-1)?.end_us).toBe(passedPlan.audio.duration_us);
+	});
+
+	it("P0-6a falls back to gateway alignedSpeechPlanSource when TTS response has no inline visemes", async () => {
+		const alignedSource = vi.fn(async () => null);
+		const prepareSpeechTiming = vi.fn(async () => ({ play: vi.fn(async () => true) }));
+		const playSpeechTiming = vi.fn(async () => true);
+
+		synthesizeMock.mockResolvedValueOnce({
+			audioBase64: "RFJBR09O_NO_VISEMES",
+		});
+
+		const { deps } = makeDeps({
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
+			getRenderer: () => ({
+				hasAuthoredClip: () => false,
+				playAuthoredClip: vi.fn(async () => {}),
+				setSpeakingVisual: vi.fn(),
+				canPlaySpeechPlans: () => true,
+				prepareSpeechTiming,
+				playSpeechTiming,
+			}),
+			alignedSpeechPlanSource: alignedSource,
+		});
+
+		const pipeline = createSentenceTtsPipeline(deps);
+		pipeline.sendSentence("안녕하세요.");
+		await flush();
+		await flush();
+
+		expect(alignedSource).toHaveBeenCalledTimes(1);
+	});
 });

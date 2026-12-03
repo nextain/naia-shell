@@ -165,6 +165,60 @@ describe("synthesizeTts — nextain (gateway)", () => {
 			voice: "ko-KR-Chirp3-HD-Kore",
 			audio_encoding: "MP3",
 		});
+		expect(body.include_visemes).toBeUndefined();
+	});
+
+	it("P0-6a sends include_visemes: true when requested and returns visemes from JSON or X-Azure-Visemes header", async () => {
+		const visemes = [
+			{ viseme_id: 0, audio_offset_us: 0, audio_offset_ms: 0, audio_offset_ticks: 0, unit: "sil" },
+			{ viseme_id: 1, audio_offset_us: 80_000, audio_offset_ms: 80, audio_offset_ticks: 800_000, unit: "vowel-open" },
+		];
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				jsonResponse({ audio_content: WAV_BASE64, cost_usd: 0.001, visemes }),
+			)
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				headers: new Headers({
+					"Content-Type": "audio/wav",
+					"X-Azure-Visemes": JSON.stringify([
+						{ id: 0, us: 0, u: "sil" },
+						{ id: 1, us: 90_000, u: "vowel-open" },
+					]),
+				}),
+				arrayBuffer: async () => WAV_BYTES.slice().buffer,
+			} as unknown as Response);
+		vi.stubGlobal("fetch", fetchMock);
+
+		const jsonRes = await synthesizeTts({
+			text: "안녕하세요",
+			voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			provider: "nextain",
+			naiaKey: "gw-secret",
+			gatewayUrl: "https://api.nextain.io",
+			includeVisemes: true,
+		});
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject({
+			input: "안녕하세요",
+			voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			include_visemes: true,
+		});
+		expect(jsonRes.visemes).toEqual(visemes);
+
+		const binRes = await synthesizeTts({
+			text: "안녕하세요",
+			voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			provider: "nextain",
+			naiaKey: "gw-secret",
+			gatewayUrl: "https://api.nextain.io",
+			includeVisemes: true,
+		});
+		expect(binRes.visemes).toEqual([
+			{ viseme_id: 0, audio_offset_us: 0, unit: "sil" },
+			{ viseme_id: 1, audio_offset_us: 90_000, unit: "vowel-open" },
+		]);
 	});
 
 	it("strips a trailing slash from the gateway URL", async () => {
