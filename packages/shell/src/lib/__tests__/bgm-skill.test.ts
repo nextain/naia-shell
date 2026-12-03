@@ -1418,6 +1418,60 @@ describe("web mode YouTube BGM catalog and intent classification (fix7d)", () =>
 		});
 	});
 
+	it("extracts quoted and explicit song/artist queries instead of defaulting to lofi", () => {
+		expect(classifyWebBgmIntent("'불을 꺼도 돼요' 틀어줘")).toEqual({
+			action: "play",
+			query: "불을 꺼도 돼요",
+		});
+		expect(classifyWebBgmIntent('"밤편지" 노래 틀어줘')).toEqual({
+			action: "play",
+			query: "밤편지",
+		});
+		expect(classifyWebBgmIntent("「불을 꺼도 돼요」 들려줘")).toEqual({
+			action: "play",
+			query: "불을 꺼도 돼요",
+		});
+		expect(classifyWebBgmIntent("'Don't Stop Me Now' 노래 틀어줘")).toEqual({
+			action: "play",
+			query: "Don't Stop Me Now",
+		});
+		expect(classifyWebBgmIntent("'Jazz in Paris' 틀어줘")).toEqual({
+			action: "play",
+			query: "Jazz in Paris",
+		});
+		expect(classifyWebBgmIntent("아이유 밤편지 노래 틀어줘")).toEqual({
+			action: "play",
+			query: "아이유 밤편지",
+		});
+		expect(classifyWebBgmIntent("유튜브에서 아이유 밤편지 틀어줘")).toEqual({
+			action: "play",
+			query: "아이유 밤편지",
+		});
+		// Generic genre/media requests keep existing preset behavior
+		expect(classifyWebBgmIntent("로파이 틀어줘")).toEqual({
+			action: "play",
+			category: "lofi",
+			query: "lofi hip hop beats to study relax",
+		});
+		expect(classifyWebBgmIntent("음악 틀어줘")).toEqual({
+			action: "play",
+			category: "lofi",
+			query: "lofi hip hop beats to study relax",
+		});
+		expect(classifyWebBgmIntent("노래 좀 틀어줘")).toEqual({
+			action: "play",
+			category: "lofi",
+			query: "lofi hip hop beats to study relax",
+		});
+		// Existing control commands and non-music sentences remain intact
+		expect(classifyWebBgmIntent("음악 일시정지")).toEqual({ action: "pause" });
+		expect(classifyWebBgmIntent("음악 다시 틀어줘")).toEqual({ action: "resume" });
+		expect(classifyWebBgmIntent("다음 곡 틀어줘")).toEqual({ action: "next" });
+		expect(classifyWebBgmIntent("이전 곡 틀어줘")).toEqual({ action: "prev" });
+		expect(classifyWebBgmIntent("불 켜줘")).toBeNull();
+		expect(classifyWebBgmIntent("에어컨 틀어줘")).toBeNull();
+	});
+
 	it("searches built-in keyless YouTube catalog and confirms web playback then stops cleanly", async () => {
 		vi.stubEnv("MODE", "web");
 		try {
@@ -1451,6 +1505,45 @@ describe("web mode YouTube BGM catalog and intent classification (fix7d)", () =>
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	it("registers remaining search candidates for bounded fallback without repeating failed videoIds", async () => {
+		const skillMod = (await import("../bgm-skill")) as Record<string, unknown>;
+		const popFallback = skillMod.popNextBgmFallbackCandidate as
+			| ((
+					playbackId: string,
+					failedVideoIds?: ReadonlySet<string>,
+			  ) => BgmSearchResult | null)
+			| undefined;
+		const advanceFallback = skillMod.advanceBgmFallbackPlaybackId as
+			| ((prevId: string, nextId: string) => void)
+			| undefined;
+		expect(typeof popFallback).toBe("function");
+		expect(typeof advanceFallback).toBe("function");
+
+		const { deps } = mkDeps([
+			{ id: "cand-1", title: "불을 꺼도 돼요 (1)" },
+			{ id: "cand-2", title: "불을 꺼도 돼요 (2)" },
+			{ id: "cand-3", title: "불을 꺼도 돼요 (3)" },
+			{ id: "cand-4", title: "불을 꺼도 돼요 (4)" },
+			{ id: "cand-5", title: "불을 꺼도 돼요 (5)" },
+		]);
+		await executeBgmSkill({ action: "play", query: "불을 꺼도 돼요" }, deps);
+		const initialPlaybackId = deps.playback.current()!.playbackId;
+
+		// Skip cand-2 if it was already recorded as failed
+		const failed = new Set(["cand-1", "cand-2"]);
+		const firstFallback = popFallback!(initialPlaybackId, failed);
+		expect(firstFallback?.id).toBe("cand-3");
+		advanceFallback!(initialPlaybackId, "fb-2");
+		const secondFallback = popFallback!("fb-2", failed);
+		expect(secondFallback?.id).toBe("cand-4");
+		advanceFallback!("fb-2", "fb-3");
+		const thirdFallback = popFallback!("fb-3", failed);
+		expect(thirdFallback?.id).toBe("cand-5");
+		advanceFallback!("fb-3", "fb-4");
+		// Exhausted / capped -> returns null (no infinite loop)
+		expect(popFallback!("fb-4", failed)).toBeNull();
 	});
 });
 

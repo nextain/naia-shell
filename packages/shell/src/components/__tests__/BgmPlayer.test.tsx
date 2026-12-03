@@ -2410,6 +2410,124 @@ describe("BgmPlayer AI next on mixed local/YouTube playlists (#671)", () => {
 		postYtMessage({ event: "onStateChange", info: 1 });
 		expect(bgmPlayback.current()?.status).toBe("playing");
 	});
+
+	it("auto-falls back to the next candidate on web YouTube timeout without repeating failed videoIds", async () => {
+		vi.stubEnv("MODE", "web");
+		vi.useFakeTimers();
+		try {
+			const skillMod = (await import("../../lib/bgm-skill")) as Record<
+				string,
+				unknown
+			>;
+			const registerFallback = skillMod.registerBgmFallbackCandidates as
+				| ((
+						playbackId: string,
+						selectedVideoId: string,
+						candidates: Array<{ id: string; title: string }>,
+				  ) => void)
+				| undefined;
+			expect(typeof registerFallback).toBe("function");
+
+			render(<BgmPlayer />);
+			const requested = bgmPlayback.request({
+				videoId: "fail-1",
+				title: "불을 꺼도 돼요 (Embed Blocked)",
+			});
+			registerFallback!(requested.playbackId, "fail-1", [
+				{ id: "fail-1", title: "불을 꺼도 돼요 (Embed Blocked)" },
+				{ id: "ok-2", title: "불을 꺼도 돼요 (Official Audio)" },
+				{ id: "ok-3", title: "불을 꺼도 돼요 (Live)" },
+			]);
+			await act(async () => {
+				bgmCommandHandler()({
+					payload: JSON.stringify({
+						type: "bgm_youtube_play",
+						playbackId: requested.playbackId,
+						videoId: "fail-1",
+						title: "불을 꺼도 돼요 (Embed Blocked)",
+					}),
+				});
+			});
+			attachIframeForCurrentPlayback();
+
+			// 1st track times out -> automatically falls back to ok-2 instead of staying silent
+			act(() => vi.advanceTimersByTime(12_000));
+			expect(bgmPlayback.current()?.selected.videoId).toBe("ok-2");
+			expect(bgmPlayback.current()?.status).toBe("requested");
+			expect(useAvatarStore.getState().bgmVideoUrl).toContain("/embed/ok-2");
+			expect(screen.queryByRole("status")).toBeNull();
+
+			// 2nd track confirms playing
+			attachIframeForCurrentPlayback();
+			confirmCurrentFrame();
+			postYtMessage({ event: "onStateChange", info: 1 });
+			expect(bgmPlayback.current()?.status).toBe("playing");
+			expect(screen.getByTestId("bgm-youtube-now-playing")).toHaveTextContent(
+				"불을 꺼도 돼요 (Official Audio)",
+			);
+		} finally {
+			vi.useRealTimers();
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("auto-falls back on web YouTube iframe onError and stops cleanly after bounded retries", async () => {
+		vi.stubEnv("MODE", "web");
+		try {
+			const skillMod = (await import("../../lib/bgm-skill")) as Record<
+				string,
+				unknown
+			>;
+			const registerFallback = skillMod.registerBgmFallbackCandidates as
+				| ((
+						playbackId: string,
+						selectedVideoId: string,
+						candidates: Array<{ id: string; title: string }>,
+				  ) => void)
+				| undefined;
+			expect(typeof registerFallback).toBe("function");
+
+			render(<BgmPlayer />);
+			const requested = bgmPlayback.request({
+				videoId: "err-1",
+				title: "Track 1",
+			});
+			registerFallback!(requested.playbackId, "err-1", [
+				{ id: "err-1", title: "Track 1" },
+				{ id: "err-2", title: "Track 2" },
+				{ id: "err-3", title: "Track 3" },
+				{ id: "err-4", title: "Track 4" },
+				{ id: "err-5", title: "Track 5 (beyond retry cap)" },
+			]);
+			await act(async () => {
+				bgmCommandHandler()({
+					payload: JSON.stringify({
+						type: "bgm_youtube_play",
+						playbackId: requested.playbackId,
+						videoId: "err-1",
+						title: "Track 1",
+					}),
+				});
+			});
+
+			const attempted: string[] = [bgmPlayback.current()!.selected.videoId];
+			for (let step = 0; step < 4; step++) {
+				attachIframeForCurrentPlayback();
+				postYtMessage({ event: "onError", info: 150 });
+				const curId = bgmPlayback.current()?.selected.videoId;
+				if (curId && !attempted.includes(curId)) {
+					attempted.push(curId);
+				}
+			}
+
+			// Tried initial track + at most 3 fallback candidates, never repeated, never reached err-5
+			expect(attempted).toEqual(["err-1", "err-2", "err-3", "err-4"]);
+			expect(bgmPlayback.current()?.status).toBe("error");
+			expect(screen.getByRole("status")).toHaveClass("bgm-yt-notice");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 });
 
 describe("BgmPlayer local folder playlist loop", () => {
