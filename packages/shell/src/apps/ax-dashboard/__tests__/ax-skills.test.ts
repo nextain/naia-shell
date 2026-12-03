@@ -117,5 +117,28 @@ describe("ax-skills: bundled hangul-documents discovery", () => {
 		expect(block).toContain("SKILL.md");
 		expect(block).toContain(".agents/skills/opfs-skill-01/SKILL.md");
 		expect(block).not.toContain(largeBodyMarker);
+		// Metadata preserved on discovered skills
+		expect(discovered[0]?.source).toBe("bundled");
+		expect(discovered[1]?.source).toBe("opfs");
+		expect(discovered[1]?.path).toBe(".agents/skills/opfs-skill-01/SKILL.md");
+	});
+
+	it("truncates multi-line OPFS skill descriptions to a single line <= 140 chars in the catalog", () => {
+		const longDesc = `${"아주 긴 설명 문장입니다. ".repeat(20)}`;
+		const discovered = discoverWebProjectSkills([
+			{
+				path: ".agents/skills/long-desc/SKILL.md",
+				content: `---\nname: long-desc\ndescription: |\n  ${longDesc}\n  둘째 줄 설명\n---\nSECRET_BODY_DO_NOT_INCLUDE`,
+			},
+		]);
+		const block = buildWebSkillsPromptBlock(discovered);
+		const catalogLine = block
+			.split("\n")
+			.find((line) => line.startsWith("- long-desc "));
+		expect(catalogLine).toBeDefined();
+		const descPart = catalogLine!.split("): ")[1] ?? "";
+		expect(descPart.length).toBeLessThanOrEqual(140);
+		expect(descPart.endsWith("…")).toBe(true);
+		expect(block).not.toContain("SECRET_BODY_DO_NOT_INCLUDE");
 	});
 });

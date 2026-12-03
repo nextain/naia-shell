@@ -23,6 +23,7 @@ import {
 	EMPTY_ADK_SNAPSHOT,
 	buildKioskSystemPromptFromSnapshot,
 	buildWebSystemPromptFromSnapshot,
+	createAdkSkillsCache,
 	extractActiveSlideFromChatRequest,
 	makeSnapshotFs,
 	readAdkSnapshot,
@@ -219,10 +220,12 @@ self.addEventListener("message", (event: MessageEvent) => {
 		let snapshot = EMPTY_ADK_SNAPSHOT;
 		let activeEnableThinking = false;
 		let activeSlideContext: ActiveSlideRequestContext | null = null;
+		const getOpfsRoot = () => navigator.storage.getDirectory();
+		const skillsCache = createAdkSkillsCache();
 		const refresh = async (rawLine: string) => {
 			activeSlideContext = extractActiveSlideFromChatRequest(rawLine);
 			if (kiosk) await (await kiosk).refresh(activeSlideContext);
-			snapshot = await readAdkSnapshot(() => navigator.storage.getDirectory());
+			snapshot = await readAdkSnapshot(getOpfsRoot, { skillsCache });
 			activeEnableThinking = resolveWebChatTurnEnableThinking(
 				rawLine,
 				snapshot.configText,

@@ -14,6 +14,7 @@ export interface ProviderSelect {
   readonly labGatewayUrl?: string;
   readonly enableThinking?: boolean;
   readonly ollamaNumCtx?: number;
+  readonly contextWindow?: number;
 }
 
 /** secret 키 — 도메인이 보유하되 송신 채널만 creds_update 로 분리(F0 stripForAgent 정합). */

@@ -237,8 +237,29 @@ export async function sendApprovalResponse(
 }
 
 const RESPONSE_TIMEOUT_MS = 120_000; // Safety: clean up listener if no finish/error
+export const DEFAULT_NEXTAIN_CONTEXT_WINDOW = 128_000;
+
+function resolveProviderWithContextWindow(
+	provider: ProviderConfig,
+): ProviderConfig {
+	if (
+		provider.provider === "nextain" &&
+		!(
+			typeof provider.contextWindow === "number" &&
+			Number.isFinite(provider.contextWindow) &&
+			provider.contextWindow > 0
+		)
+	) {
+		return {
+			...provider,
+			contextWindow: DEFAULT_NEXTAIN_CONTEXT_WINDOW,
+		};
+	}
+	return provider;
+}
 
 export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
+	const resolvedProvider = resolveProviderWithContextWindow(opts.provider);
 	// new-naia 코어 경유(UC1 텍스트). voice/tts/route 는 미지원(UC2 후속) — 기존 경로가 담당.
 	if (isNewCore()) {
 		return coreChat().sendChatMessage({
@@ -246,7 +267,7 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 			...(opts.attachments !== undefined
 				? { attachments: opts.attachments }
 				: {}),
-			provider: opts.provider,
+			provider: resolvedProvider,
 			history: opts.history,
 			onChunk: opts.onChunk as (c: Record<string, unknown>) => void,
 			requestId: opts.requestId,
@@ -286,7 +307,6 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	const {
 		message,
 		attachments,
-		provider,
 		history,
 		onChunk,
 		requestId,
@@ -312,7 +332,8 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	} = opts;
 
 	// Sanitize provider — strip credential fields. They flow via creds_update.
-	const { apiKey: _apiKey, naiaKey: _naiaKey, ...providerSafe } = provider;
+	const { apiKey: _apiKey, naiaKey: _naiaKey, ...providerSafe } =
+		resolvedProvider;
 
 	const request = {
 		type: "chat_request",

@@ -50,8 +50,37 @@ function isNotFoundOrTypeMismatch(err: unknown): boolean {
 	return false;
 }
 
+export const DEFAULT_SKILLS_CACHE_TTL_MS = 30_000;
+
+export interface AdkSkillsCacheEntry {
+	readonly skills: readonly RawSkillSource[];
+	readonly expiresAt: number;
+}
+
+export interface AdkSkillsCache {
+	entry: AdkSkillsCacheEntry | null;
+}
+
+export function createAdkSkillsCache(): AdkSkillsCache {
+	return { entry: null };
+}
+
+export interface ReadAdkSnapshotOptions {
+	skillsCache?: AdkSkillsCache;
+	skillsCacheTtlMs?: number;
+	now?: () => number;
+	forceRefreshSkills?: boolean;
+}
+
+const defaultSkillsCacheByGetter = new WeakMap<
+	() => Promise<DirLike>,
+	AdkSkillsCacheEntry
+>();
+const defaultSkillsCacheByRoot = new WeakMap<DirLike, AdkSkillsCacheEntry>();
+
 export async function readAdkSnapshot(
 	getRoot: () => Promise<DirLike>,
+	options?: ReadAdkSnapshotOptions,
 ): Promise<AdkSnapshot> {
 	const root = await getRoot();
 	let adkDir: DirLike;
@@ -133,35 +162,64 @@ export async function readAdkSnapshot(
 		projects = null;
 	}
 
-	const skills: RawSkillSource[] = [];
-	try {
-		const agentsDir = await adkDir.getDirectoryHandle(".agents");
-		const skillsDir = await agentsDir.getDirectoryHandle("skills");
-		const skillDirNames: string[] = [];
-		for await (const entry of skillsDir.values()) {
-			if (entry.kind === "directory" && !entry.name.startsWith(".")) {
-				skillDirNames.push(entry.name);
-			}
-		}
-		skillDirNames.sort();
-		for (const dirName of skillDirNames) {
-			try {
-				const skillSubDir = await skillsDir.getDirectoryHandle(dirName);
-				const skillFileHandle = await skillSubDir.getFileHandle("SKILL.md");
-				const file = await skillFileHandle.getFile();
-				skills.push({
-					path: `.agents/skills/${dirName}/SKILL.md`,
-					content: await file.text(),
-				});
-			} catch (err: unknown) {
-				if (!isNotFoundOrTypeMismatch(err)) {
-					throw err;
+	const ttlMs = options?.skillsCacheTtlMs ?? DEFAULT_SKILLS_CACHE_TTL_MS;
+	const nowMs = (options?.now ?? Date.now)();
+	const cachedSkillsEntry =
+		!options?.forceRefreshSkills && ttlMs > 0
+			? options?.skillsCache
+				? options.skillsCache.entry
+				: (defaultSkillsCacheByGetter.get(getRoot) ??
+					defaultSkillsCacheByRoot.get(root) ??
+					null)
+			: null;
+
+	let skills: readonly RawSkillSource[];
+	if (cachedSkillsEntry && nowMs < cachedSkillsEntry.expiresAt) {
+		skills = cachedSkillsEntry.skills;
+	} else {
+		const scanned: RawSkillSource[] = [];
+		try {
+			const agentsDir = await adkDir.getDirectoryHandle(".agents");
+			const skillsDir = await agentsDir.getDirectoryHandle("skills");
+			const skillDirNames: string[] = [];
+			for await (const entry of skillsDir.values()) {
+				if (entry.kind === "directory" && !entry.name.startsWith(".")) {
+					skillDirNames.push(entry.name);
 				}
 			}
+			skillDirNames.sort();
+			for (const dirName of skillDirNames) {
+				try {
+					const skillSubDir = await skillsDir.getDirectoryHandle(dirName);
+					const skillFileHandle = await skillSubDir.getFileHandle("SKILL.md");
+					const file = await skillFileHandle.getFile();
+					scanned.push({
+						path: `.agents/skills/${dirName}/SKILL.md`,
+						content: await file.text(),
+					});
+				} catch (err: unknown) {
+					if (!isNotFoundOrTypeMismatch(err)) {
+						throw err;
+					}
+				}
+			}
+		} catch (err: unknown) {
+			if (!isNotFoundOrTypeMismatch(err)) {
+				throw err;
+			}
 		}
-	} catch (err: unknown) {
-		if (!isNotFoundOrTypeMismatch(err)) {
-			throw err;
+		skills = scanned;
+		if (ttlMs > 0) {
+			const entry: AdkSkillsCacheEntry = {
+				skills,
+				expiresAt: nowMs + ttlMs,
+			};
+			if (options?.skillsCache) {
+				options.skillsCache.entry = entry;
+			} else {
+				defaultSkillsCacheByGetter.set(getRoot, entry);
+				defaultSkillsCacheByRoot.set(root, entry);
+			}
 		}
 	}
 

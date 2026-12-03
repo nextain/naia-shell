@@ -679,17 +679,25 @@ describe("adk-snapshot-fs", () => {
 				async *values() {},
 			});
 
-			const snap1 = await readAdkSnapshot(getRoot);
+			let nowMs = 1_000;
+			const snap1 = await readAdkSnapshot(getRoot, { now: () => nowMs });
 			expect(snap1.skills).toHaveLength(80);
 			expect(snap1.configText).toBe(JSON.stringify({ version: 1 }));
 			expect(skillFileOpenCount).toBe(80);
 
 			// Second turn within TTL: config.json refreshes, OPFS skill files are NOT re-opened
 			configVersion = 2;
-			const snap2 = await readAdkSnapshot(getRoot);
+			nowMs += 10_000;
+			const snap2 = await readAdkSnapshot(getRoot, { now: () => nowMs });
 			expect(snap2.configText).toBe(JSON.stringify({ version: 2 }));
 			expect(snap2.skills).toHaveLength(80);
 			expect(skillFileOpenCount).toBe(80);
+
+			// After TTL expires (>= 30_000ms): skills re-scan triggers
+			nowMs += 25_000;
+			const snap3 = await readAdkSnapshot(getRoot, { now: () => nowMs });
+			expect(snap3.skills).toHaveLength(80);
+			expect(skillFileOpenCount).toBe(160);
 
 			// System prompt stays strictly bounded
 			const prompt = buildWebSystemPromptFromSnapshot(snap2, "기본 페르소나");

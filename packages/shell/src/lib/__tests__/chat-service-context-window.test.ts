@@ -117,4 +117,29 @@ describe("chat-service: nextain provider contextWindow propagation", () => {
 		};
 		expect(payload.provider.contextWindow).toBeUndefined();
 	});
+
+	it("also attaches default contextWindow >= 64_000 for nextain in legacy path", async () => {
+		await sendChatMessage({
+			message: "안녕",
+			provider: {
+				provider: "nextain",
+				model: "gpt-6.1-terra",
+				apiKey: "",
+			},
+			history: [],
+			onChunk: () => {},
+			requestId: "req-nextain-legacy",
+		});
+
+		const chatCall = invokeMock.mock.calls.find(
+			([cmd]) => cmd === "send_to_agent_command",
+		);
+		expect(chatCall).toBeDefined();
+		const payload = JSON.parse(
+			(chatCall?.[1] as { message: string }).message,
+		) as {
+			provider: { contextWindow?: number };
+		};
+		expect(payload.provider.contextWindow).toBeGreaterThanOrEqual(64_000);
+	});
 });

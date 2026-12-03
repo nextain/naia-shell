@@ -65,6 +65,8 @@ export interface ProviderConfig {
 	labGatewayUrl?: string;
 	/** Enable thinking/reasoning output from models that support it. */
 	enableThinking?: boolean;
+	/** Context window token budget for the model (e.g. 128_000 for cloud gateway models). */
+	contextWindow?: number;
 }
 
 // === Chat Messages ===
