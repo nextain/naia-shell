@@ -10,6 +10,17 @@ const WEB_PC_ONLY_NOTICE = mod?.WEB_PC_ONLY_NOTICE ?? "";
 const withWebAppTools = mod?.withWebAppTools as NonNullable<
 	typeof mod
 >["withWebAppTools"];
+const fetchOpenMeteoWeather = (
+	mod as Record<string, unknown> | null
+)?.fetchOpenMeteoWeather as
+	| ((
+			lat: number,
+			lon: number,
+			signal?: AbortSignal,
+			fetchImpl?: unknown,
+			timeoutMs?: number,
+	  ) => Promise<{ tempC: number; code: number }>)
+	| undefined;
 type ToolExecutorPort = ReturnType<typeof withWebAppTools>;
 
 function fakeRoot(initial?: string) {
@@ -51,10 +62,14 @@ const call = (name: string, args: Record<string, unknown> = {}) => ({
 	args,
 });
 
-function make(root = fakeRoot()) {
+function make(
+	root = fakeRoot(),
+	extra?: { fetchImpl?: (...args: unknown[]) => Promise<unknown> },
+) {
 	const ex = withWebAppTools(base, {
 		getRoot: async () => root as never,
 		clock: () => new Date("2026-11-14T04:00:00Z"),
+		...(extra?.fetchImpl ? { fetchImpl: extra.fetchImpl as never } : {}),
 	});
 	return { ex, root };
 }
@@ -62,16 +77,17 @@ function make(root = fakeRoot()) {
 describe.skipIf(!mod)("web app tools", () => {
 	afterEach(() => vi.unstubAllGlobals());
 
-	it("lists the app names only (get_weather excluded, base kept)", () => {
+	it("lists the app names including get_weather and keeps base tools", () => {
 		const names = make()
 			.ex.specs()
 			.map((s) => s.name);
 		for (const n of WEB_APP_TOOL_NAMES) expect(names).toContain(n);
 		expect(names).toContain("read_file");
-		expect(names).not.toContain("get_weather");
+		expect(names).toContain("get_weather");
+		expect(WEB_APP_TOOL_NAMES).toContain("get_weather");
 	});
 
-	it("get_weather answers with the integration notice instead of calling out", async () => {
+	it("get_weather fetches Open-Meteo via fetchImpl and formats temperature/code", async () => {
 		const fetchMock = vi.fn(async () => ({
 			ok: true,
 			status: 200,
@@ -79,13 +95,95 @@ describe.skipIf(!mod)("web app tools", () => {
 				current: { temperature_2m: 12.3, weather_code: 3 },
 			}),
 		}));
-		vi.stubGlobal("fetch", fetchMock);
-		const r = await make().ex.execute(
+		const r = await make(fakeRoot(), { fetchImpl: fetchMock }).ex.execute(
 			call("get_weather", { latitude: 37.5665, longitude: 126.978 }),
 			{},
 		);
-		expect(r.output).toBe(WEB_PC_ONLY_NOTICE);
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect(r.isError).toBeUndefined();
+		expect(r.output).toBe("기온 12.3°C, 코드 3");
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const [calledUrl, calledInit] = fetchMock.mock.calls[0] as [
+			string,
+			{ signal?: AbortSignal } | undefined,
+		];
+		expect(calledUrl).toBe(
+			"https://api.open-meteo.com/v1/forecast?latitude=37.5665&longitude=126.978&current=temperature_2m,weather_code&timezone=auto",
+		);
+		expect(calledInit?.signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it("get_weather returns isError on Open-Meteo HTTP error", async () => {
+		const fetchMock = vi.fn(async () => ({
+			ok: false,
+			status: 503,
+			json: async () => ({}),
+		}));
+		const r = await make(fakeRoot(), { fetchImpl: fetchMock }).ex.execute(
+			call("get_weather", { latitude: 37.5665, longitude: 126.978 }),
+			{},
+		);
+		expect(r.isError).toBe(true);
+		expect(r.output).toContain("503");
+	});
+
+	it("get_weather returns isError on network failure", async () => {
+		const fetchMock = vi.fn(async () => {
+			throw new Error("network down");
+		});
+		const r = await make(fakeRoot(), { fetchImpl: fetchMock }).ex.execute(
+			call("get_weather", { latitude: 37.5665, longitude: 126.978 }),
+			{},
+		);
+		expect(r.isError).toBe(true);
+		expect(r.output).toContain("network down");
+	});
+
+	it("get_weather returns isError on malformed payload or invalid JSON", async () => {
+		const missingFields = vi.fn(async () => ({
+			ok: true,
+			status: 200,
+			json: async () => ({ current: { temperature_2m: null } }),
+		}));
+		const r1 = await make(fakeRoot(), {
+			fetchImpl: missingFields,
+		}).ex.execute(
+			call("get_weather", { latitude: 37.5665, longitude: 126.978 }),
+			{},
+		);
+		expect(r1.isError).toBe(true);
+
+		const badJson = vi.fn(async () => ({
+			ok: true,
+			status: 200,
+			json: async () => {
+				throw new SyntaxError("Unexpected token");
+			},
+		}));
+		const r2 = await make(fakeRoot(), { fetchImpl: badJson }).ex.execute(
+			call("get_weather", { latitude: 37.5665, longitude: 126.978 }),
+			{},
+		);
+		expect(r2.isError).toBe(true);
+	});
+
+	it("fetchOpenMeteoWeather forwards caller AbortSignal", async () => {
+		expect(typeof fetchOpenMeteoWeather).toBe("function");
+		const ac = new AbortController();
+		let forwardedSignal: AbortSignal | undefined;
+		const fetchMock = vi.fn(
+			async (_url: string, init?: { signal?: AbortSignal }) => {
+				forwardedSignal = init?.signal;
+				return new Promise<never>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => {
+						reject(new Error("aborted"));
+					});
+				});
+			},
+		);
+		const p = fetchOpenMeteoWeather!(37.5665, 126.978, ac.signal, fetchMock);
+		ac.abort();
+		await expect(p).rejects.toThrow("aborted");
+		expect(forwardedSignal?.aborted).toBe(true);
 	});
 
 	it("get_time answers with the clock", async () => {
