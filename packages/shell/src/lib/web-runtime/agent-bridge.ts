@@ -23,7 +23,11 @@ import {
 import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { loadConfig } from "../config";
-import { getWebAuthKey, recoverWebAuthOn401 } from "./web-auth";
+import {
+	getWebAuthKey,
+	getWebAuthenticatedUserId,
+	recoverWebAuthOn401,
+} from "./web-auth";
 import {
 	createWebChatEngineRouter,
 	getLocalBridgeAgent,
@@ -166,6 +170,172 @@ export interface WorkerLike {
 		type: string,
 		listener: (ev: MessageEvent | ErrorEvent | unknown) => void,
 	): void;
+	openAccountSession?(
+		accountId: string,
+		secret: string,
+	): Promise<{ ok: boolean } | unknown>;
+	lockAccountSession?(accountId?: string): Promise<{ ok: boolean } | unknown>;
+	wipeAccountSession?(
+		accountId: string,
+	): Promise<{ ok: boolean; wiped?: boolean } | unknown>;
+}
+
+const activeAccountSessionWorkers = new Set<WorkerLike>();
+let pendingAccountSession: { accountId: string; secret: string } | null = null;
+
+function invokeWorkerOpenAccountSessionBestEffort(
+	targetWorker: WorkerLike,
+	accountId: string,
+	secret: string,
+): Promise<void> {
+	if (typeof targetWorker.openAccountSession !== "function") {
+		return Promise.resolve();
+	}
+	try {
+		return Promise.resolve(
+			targetWorker.openAccountSession(accountId, secret),
+		).then(
+			() => undefined,
+			() => undefined,
+		);
+	} catch {
+		return Promise.resolve();
+	}
+}
+
+function invokeWorkerLockAccountSessionBestEffort(
+	targetWorker: WorkerLike,
+	accountId?: string,
+): Promise<void> {
+	if (typeof targetWorker.lockAccountSession !== "function") {
+		return Promise.resolve();
+	}
+	try {
+		return Promise.resolve(
+			accountId !== undefined
+				? targetWorker.lockAccountSession(accountId)
+				: targetWorker.lockAccountSession(),
+		).then(
+			() => undefined,
+			() => undefined,
+		);
+	} catch {
+		return Promise.resolve();
+	}
+}
+
+/**
+ * 웹 로그인으로 확보한 계정 식별자·시크릿을 활성 에이전트 워커의 암호화 OPFS 세션에 동기화한다.
+ * - 워커 미기동 시 인메모리 pending 클로저에만 보관하고, 워커 기동 직후 자동 재실행한다.
+ * - 기존 pending 계정과 다른 계정으로 전환되는 경우 이전 계정 세션을 먼저 잠근다.
+ * - 시크릿 원문은 절대 스토리지/로그에 기록하지 않으며, 실패해도 예외를 전파하지 않는다(best-effort).
+ */
+export async function syncAgentWorkerAccountSession(
+	accountId: string,
+	secret: string,
+): Promise<void> {
+	const normalizedAccountId = typeof accountId === "string" ? accountId.trim() : "";
+	if (!normalizedAccountId || typeof secret !== "string" || secret.length === 0) {
+		return;
+	}
+	const prevAccountId = pendingAccountSession?.accountId;
+	const accountChanged =
+		typeof prevAccountId === "string" &&
+		prevAccountId.length > 0 &&
+		prevAccountId.toLowerCase() !== normalizedAccountId.toLowerCase();
+	pendingAccountSession = { accountId: normalizedAccountId, secret };
+	if (activeAccountSessionWorkers.size === 0) {
+		return;
+	}
+	const targets = Array.from(activeAccountSessionWorkers);
+	await Promise.all(
+		targets.map(async (targetWorker) => {
+			if (accountChanged && prevAccountId) {
+				await invokeWorkerLockAccountSessionBestEffort(
+					targetWorker,
+					prevAccountId,
+				);
+			}
+			await invokeWorkerOpenAccountSessionBestEffort(
+				targetWorker,
+				normalizedAccountId,
+				secret,
+			);
+		}),
+	);
+}
+
+/**
+ * 로그아웃 시 pending 계정 세션을 즉시 폐기하고 활성 워커의 인메모리 AES 키를 잠근다(best-effort).
+ */
+export async function lockAgentWorkerAccountSession(
+	accountId?: string,
+): Promise<void> {
+	pendingAccountSession = null;
+	if (activeAccountSessionWorkers.size === 0) {
+		return;
+	}
+	const targets = Array.from(activeAccountSessionWorkers);
+	await Promise.all(
+		targets.map((targetWorker) =>
+			invokeWorkerLockAccountSessionBestEffort(targetWorker, accountId),
+		),
+	);
+}
+
+/**
+ * 지정 계정의 pending 세션을 정리하고 활성 워커에 해당 계정 OPFS 완전 삭제를 요청한다.
+ * 워커 미기동 또는 오류 시 `false`를 반환한다(best-effort).
+ */
+export async function wipeAgentWorkerAccountSession(
+	accountId: string,
+): Promise<boolean> {
+	const normalizedAccountId = typeof accountId === "string" ? accountId.trim() : "";
+	if (!normalizedAccountId) {
+		return false;
+	}
+	if (
+		pendingAccountSession &&
+		pendingAccountSession.accountId.toLowerCase() ===
+			normalizedAccountId.toLowerCase()
+	) {
+		pendingAccountSession = null;
+	}
+	if (activeAccountSessionWorkers.size === 0) {
+		return false;
+	}
+	const targets = Array.from(activeAccountSessionWorkers);
+	const results = await Promise.all(
+		targets.map(async (targetWorker) => {
+			if (typeof targetWorker.wipeAccountSession !== "function") {
+				return false;
+			}
+			try {
+				const res = await Promise.resolve(
+					targetWorker.wipeAccountSession(normalizedAccountId),
+				);
+				if (typeof res === "boolean") {
+					return res;
+				}
+				if (res && typeof res === "object") {
+					if (typeof (res as { wiped?: unknown }).wiped === "boolean") {
+						return (res as { wiped: boolean }).wiped;
+					}
+					return (res as { ok?: unknown }).ok === true;
+				}
+				return false;
+			} catch {
+				return false;
+			}
+		}),
+	);
+	return results.some(Boolean);
+}
+
+/** 단위 시험용 계정 세션 워커 핸들·pending 상태 초기화. */
+export function resetAgentWorkerAccountSessionForTests(): void {
+	activeAccountSessionWorkers.clear();
+	pendingAccountSession = null;
 }
 
 export interface AgentBridge {
@@ -438,6 +608,7 @@ export function createAgentBridge(deps: {
 		startedModel = opts.model;
 
 		worker = deps.createWorker();
+		activeAccountSessionWorkers.add(worker);
 		const channel = new MessageChannel();
 		channelPort = channel.port1;
 
@@ -760,6 +931,26 @@ export function createAgentBridge(deps: {
 			channel.port2,
 		]);
 
+		if (!pendingAccountSession && !isKioskDemo()) {
+			const persistedUserId = getWebAuthenticatedUserId();
+			const persistedKey = getWebAuthKey();
+			if (persistedUserId && persistedKey) {
+				pendingAccountSession = {
+					accountId: persistedUserId,
+					secret: persistedKey,
+				};
+			}
+		}
+
+		if (pendingAccountSession) {
+			const { accountId, secret } = pendingAccountSession;
+			void invokeWorkerOpenAccountSessionBestEffort(
+				currentWorker,
+				accountId,
+				secret,
+			);
+		}
+
 		while (pendingLines.length > 0) {
 			const line = pendingLines.shift();
 			if (line !== undefined) {
@@ -772,6 +963,9 @@ export function createAgentBridge(deps: {
 		start,
 		restart(opts): void {
 			Logger.debug("WebAgent", "restarting local model", { model: opts.model });
+			if (worker) {
+				activeAccountSessionWorkers.delete(worker);
+			}
 			worker?.terminate?.();
 			worker = null;
 			channelPort?.close();

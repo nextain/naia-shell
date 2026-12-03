@@ -10,16 +10,19 @@
   - `packages/shell/web-worker/web-memory-knowledge-tools.ts`
   - `packages/shell/web-worker/agent-worker.ts`
   - `packages/shell/web-worker/create-agent-worker.ts`
+  - `packages/shell/src/lib/web-runtime/agent-bridge.ts`
+  - `packages/shell/src/lib/web-runtime/web-auth.ts`
 - 테스트 스위트:
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`
   - `packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`
   - `packages/shell/web-worker/__tests__/agent-worker-account-session.test.ts`
+  - `packages/shell/src/lib/web-runtime/__tests__/opfs-auth-bridge-lifecycle.test.ts`
 
 ## 1. 목적 및 범위
 
-공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계), 웹 워커 Compaction 상태·기억·지식 저장소의 선택적 암호화 백엔드 연결 계약(4단계), 그리고 웹 워커 계정 세션 키 제어 메시지(`naia-agent-account-session`) 프로토콜 및 워커 핸들 제어 메서드 계약(5단계)을 정의한다.
+공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계), 웹 워커 Compaction 상태·기억·지식 저장소의 선택적 암호화 백엔드 연결 계약(4단계), 웹 워커 계정 세션 키 제어 메시지(`naia-agent-account-session`) 프로토콜 및 워커 핸들 제어 메서드 계약(5단계), 그리고 웹 로그인·로그아웃(`web-auth.ts`)과 에이전트 워커 브리지(`agent-bridge.ts`)의 수명주기 자동 연동 계약(6단계)을 정의한다.
 
 ## 2. 계정별 OPFS 디렉터리 격리 레이아웃
 
@@ -197,9 +200,34 @@ makeAccountOpfsSessionManager({
   - `lockAccountSession(accountId?: string): Promise<AccountSessionReadyResponse>`
   - `wipeAccountSession(accountId: string): Promise<AccountSessionReadyResponse>`
 
-## 10. 회귀 테스트 목록
+## 10. 웹 로그인·로그아웃 ↔ 워커 브리지 수명주기 연동 (6단계)
 
-### 10.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
+웹 인증(`web-auth.ts`)과 에이전트 워커 브리지(`agent-bridge.ts`)를 5단계 워커 제어 메서드(`openAccountSession`/`lockAccountSession`/`wipeAccountSession`)에 연결하여 로그인·지연 기동·로그아웃·초기화 전 구간의 키 수명주기를 완결한다.
+
+### 10.1 워커 브리지 계정 세션 연동 (`packages/shell/src/lib/web-runtime/agent-bridge.ts`)
+- 모듈 레벨 인메모리 클로저(`activeAccountSessionWorkers` Set, `pendingAccountSession`)만 사용하여 시크릿 원문을 `localStorage`/`sessionStorage`/로그에 절대 기록하지 않는다.
+- 제공 함수:
+  - `syncAgentWorkerAccountSession(accountId: string, secret: string): Promise<void>`:
+    - pending 계정 세션을 인메모리 클로저에 기록하고, 기존 pending 계정과 다른 계정으로 전환되는 경우 활성 워커의 이전 계정 세션을 먼저 `lockAccountSession(prevAccountId)`로 잠근 뒤 `worker.openAccountSession?.(accountId, secret)`을 즉시 호출한다(best-effort, 예외 미전파).
+    - 워커가 로그인 이후 지연 기동(`start()`)되거나 재기동(`restart()`)될 때 pending 세션이 남아 있으면 자동으로 `openAccountSession`을 재실행한다. `restart()` 시 종료되는 이전 워커는 `activeAccountSessionWorkers`에서 즉시 제거한다.
+    - 새로고침·새 탭 등 영속 로그인 자격(`getWebAuthenticatedUserId()` + `getWebAuthKey()`)이 남아 있는 상태에서 `pendingAccountSession`이 비어 있고 키오스크 데모 모드가 아니면 `start()`가 인메모리 pending 세션을 자동 복원하여 `openAccountSession`을 호출한다.
+  - `lockAgentWorkerAccountSession(accountId?: string): Promise<void>`:
+    - pending 계정 세션을 즉시 `null`로 폐기하고, 모든 활성 워커의 `worker.lockAccountSession?.(accountId)`를 호출한다(best-effort).
+  - `wipeAgentWorkerAccountSession(accountId: string): Promise<boolean>`:
+    - pending 세션이 해당 계정이면 제거하고, 활성 워커의 `worker.wipeAccountSession?.(accountId)`를 호출해 삭제 여부를 반환한다(워커 미기동 또는 오류 시 `false`).
+
+### 10.2 웹 로그인·로그아웃 연결 (`packages/shell/src/lib/web-runtime/web-auth.ts`)
+- `completeWebNaiaLogin(naiaKey, naiaUserId, opts)`:
+  - 일반 웹 모드(`!isKioskDemo()`)에서 유효한 `naiaUserId`와 웹 게이트웨이 키가 확보되면 `void syncAgentWorkerAccountSession(nextUserId, naiaKey)`를 best-effort 호출한다(키오스크 데모 모드 제외).
+  - 일반 웹 모드에서 `naiaUserId`가 없는 로그인으로 전환된 경우 `void lockAgentWorkerAccountSession()`으로 이전 pending·워커 세션을 즉시 정리한다.
+- `syncWebAuthFromPortalSession()`:
+  - 기존 인증이 유지되어 `already_authenticated`로 단락 반환될 때도 일반 웹 모드(`!isKioskDemo()`)에서 영속 자격(`getWebAuthenticatedUserId()` + `getWebAuthKey()`)이 있으면 `void syncAgentWorkerAccountSession(...)`을 best-effort 호출한다.
+- `logoutWebSession()`:
+  - 기존 동기 반환 시그니처(`void`)를 유지한 채 `void lockAgentWorkerAccountSession()`을 즉시 호출하여 활성 워커의 인메모리 `AES-256-GCM` 키와 pending 세션을 동시에 폐기한다.
+
+## 11. 회귀 테스트 목록
+
+### 11.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
 
 1. **계정 스코프 키 결정론·정규화·비노출**: `User@Example.COM`과 `  user@example.com \n`이 동일한 `acct_<32hex>`로 변환되며 이메일 원문이 포함되지 않음 검증.
 2. **미로그인 폴백**: `""`, 공백 문자열, `null`, `undefined`가 `"guest"`로 매핑됨 검증.
@@ -210,7 +238,7 @@ makeAccountOpfsSessionManager({
 7. **Fail-Closed 검증**: 암호문/태그 1바이트 변조, IV 1바이트 변조, 잘못된 키, 잘못된/누락된 AAD, 36바이트 잘린 페이로드, 잘못된 매직, 잘못된 버전 모두 `OpfsCryptoError` throw 검증.
 8. **마이그레이션 판별**: `isEncryptedOpfsPayload`가 평문·빈 버퍼·36B 잘린 버퍼·잘못된 버전에 대해 `false`, 정상 `NAIAENC1` v1 페이로드에 대해 `true` 반환 검증.
 
-### 10.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
+### 11.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
 
 1. **중첩 경로 암복호화 왕복 및 원시 바이트 검증**: `work/sub/note.md` 및 바이너리 쓰기/읽기·`exists`·`deleteFile`, 디스크 원시 바이트가 `NAIAENC1` 암호문이고 평문 문자열이 미포함됨 검증.
 2. **경로 이탈 차단**: `""`, `/`, `../a`, `/abs/a`, `a/../b`, `a\b`, `.`, `..`, `a/./b`, `a//b`, `a/b/`, `a\0b`에 대해 `normalizeScopedRelPath` 및 스토어 메서드 예외 throw 검증.
@@ -219,7 +247,7 @@ makeAccountOpfsSessionManager({
 5. **기존 평문 읽기 및 마이그레이션**: `autoMigratePlaintext: false` 시 평문 유지, `true` 시 평문 반환 + 디스크 `NAIAENC1` 업그레이드 및 후속 복호화 정상 동작, 재저장 실패 시에도 읽기 성공(best-effort) 검증.
 6. **변조·오키·미존재·쓰기 실패 `abort()` 검증**: 변조된 암호문·잘못된 키 시 `OpfsCryptoError` throw, 미존재 파일 시 `null` 반환, 쓰기 실패 시 `writable.abort()` 호출 검증.
 
-### 10.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
+### 11.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
 
 1. **최초 `.salt` 생성·캐시 재사용·`lockAccount`/`lockAll` 후 `.salt` 재사용 복호화**: 최초 `openAccountStore(A, secret)` 시 16바이트 `.salt` 생성 및 파일 암호화 저장, 동일 정규화 계정+동일 시크릿 재호출 시 캐시 재사용, `lockAccount`/`lockAll` 후 재오픈 시 기존 `.salt` 재사용으로 정상 복호화 검증.
 2. **잘못된 시크릿 재오픈 Fail-Closed**: 캐시 활성 상태 및 `lockAccount` 이후 잘못된 시크릿으로 재오픈 시 키 재유도 및 기존 암호문 복호화 `OpfsCryptoError(DECRYPTION_FAILED)` 차단 검증.
@@ -227,14 +255,14 @@ makeAccountOpfsSessionManager({
 4. **동시 `openAccountStore` 레이스 방지**: 쓰기 지연이 있는 환경에서 동시 2회 `openAccountStore(A, secret)` 호출 시 `.salt` 단일 쓰기 공유 및 상호 복호화 검증.
 5. **`wipeAccount(A)` 완전 삭제 및 타 계정 보존**: `wipeAccount(A)` 호출 시 계정 A 메모리 캐시·OPFS 파일·`.salt` 전부 삭제(재호출 `false`) 및 계정 B 데이터·`.salt` 무손상 보존 검증.
 
-### 10.4 4단계 웹 워커 암호화 연결 (`packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`)
+### 11.4 4단계 웹 워커 암호화 연결 (`packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`)
 
 1. **Compaction 상태 `NAIAENC1` 암호화·복원·계정 A/B 격리**: `makeOpfsCompactionStateStore`에 `makeAccountOpfsSessionManager` 기반 `getEncryptedStore` 주입 시 디스크 원시 바이트가 `NAIAENC1` 암호문(평문 미포함, 비암호화 루트 미기록)이고 재로딩 시 동일 `AnchoredCompactionState` 복원 및 계정 A·B 완전 격리 검증.
 2. **Compaction `getEncryptedStore → null` 하위 호환**: `null` 반환 시 기존 미암호화 `.naia/compaction-state.json` 경로 유지 검증.
 3. **기억·지식 7종 스킬 `NAIAENC1` 암호화·복원·계정 A/B 격리**: `withWebMemoryKnowledgeTools`에 `getEncryptedStore` 주입 시 `skill_memory_save`/`skill_knowledge_store`가 `.naia/web-memory.json`·`.naia/web-knowledge-store.json`을 `NAIAENC1` 암호문으로 저장하고 `skill_memory_recall`/`skill_knowledge_search`로 정상 복원되며 계정 A·B 간 교차 유출 0건 검증(단일 인스턴스 동적 계정 전환 포함).
 4. **잘못된 키(`OpfsCryptoError`) 안전 폴백**: 오키 재오픈 시 크래시 없이 `loadState → undefined`, `skill_memory_recall`·`skill_knowledge_search` 빈 결과(`hits: []`) 폴백 검증.
 
-### 10.5 5단계 웹 워커 계정 세션 제어 (`packages/shell/web-worker/__tests__/agent-worker-account-session.test.ts`)
+### 11.5 5단계 웹 워커 계정 세션 제어 (`packages/shell/web-worker/__tests__/agent-worker-account-session.test.ts`)
 
 1. **`open` 제어 메시지 및 양쪽 백엔드 연결**: 일반 웹 모드에서 `naia-agent-account-session(action: "open")` 수신 시 `account-session-ready(ok: true)` 응답 및 `makeOpfsCompactionStateStore`·`withWebMemoryKnowledgeTools`로 전달된 `getEncryptedStore()`가 실제 암호화 스토어를 반환함 검증(오픈 전 `null` 하위 호환 포함).
 2. **`lock` 제어 메시지 및 활성 스토어 `null` 초기화**: `action: "lock"`(`accountId` 지정 시 `lockAccount`, 미지정 시 `lockAll`) 호출 후 `getEncryptedStore()`가 `null`로 복귀함 검증.
@@ -242,3 +270,14 @@ makeAccountOpfsSessionManager({
 4. **키오스크 데모 모드 차단**: `VITE_NAIA_KIOSK_DEMO=1`에서 `action: "open"` 수신 시 세션 관리자 미생성 및 `ok: false` 차단 검증.
 5. **오류 경로 시크릿 비노출**: `openAccountStore` 실패 시(오류 메시지에 시크릿이 포함된 경우 포함) `account-session-ready(ok: false)` 응답 및 모든 `diag` 진단 로그에 `secret` 원문이 절대 노출되지 않음 검증.
 6. **`createAgentWorker()` 제어 메서드**: 반환 `Worker` 핸들이 `openAccountSession`, `lockAccountSession`, `wipeAccountSession`을 노출하며 `naia-agent-account-session` 송신 및 `account-session-ready` 응답 매칭을 수행함 검증.
+
+### 11.6 6단계 웹 로그인·로그아웃 ↔ 워커 브리지 수명주기 (`packages/shell/src/lib/web-runtime/__tests__/opfs-auth-bridge-lifecycle.test.ts`)
+
+1. **활성 워커 즉시 동기화**: 활성 워커가 존재할 때 `syncAgentWorkerAccountSession(alice, secret)` 호출 시 `worker.openAccountSession(alice, secret)` 즉시 호출 검증.
+2. **워커 지연 기동 시 pending 자동 재실행**: 워커 기동 전 `syncAgentWorkerAccountSession` 호출 후 `bridge.start()` 실행 시 `worker.openAccountSession` 자동 호출 검증.
+3. **로그인·로그아웃·키오스크 연동**: `completeWebNaiaLogin`이 일반 웹 모드에서만 `openAccountSession`을 호출하고(키오스크 데모 제외), `logoutWebSession()`이 동기 `void` 시그니처를 유지한 채 `worker.lockAccountSession()`을 즉시 호출하며 pending 상태를 비워 후속 워커 기동 시 이전 계정 키가 재주입되지 않음 검증.
+4. **계정 초기화(`wipeAgentWorkerAccountSession`)**: 워커 미기동 시 `false` 반환 및 일치 pending 제거, 활성 워커 존재 시 `worker.wipeAccountSession(alice)` 위임 및 `true` 반환 검증.
+5. **시크릿 스토리지 비노출 및 best-effort 오류 격리**: `syncAgentWorkerAccountSession`·`lockAgentWorkerAccountSession` 호출 및 워커 거부 오류 발생 시 `localStorage`/`sessionStorage`에 시크릿 원문이 저장되지 않고 예외가 전파되지 않음 검증.
+6. **새로고침·새 탭 영속 로그인 복원(키오스크 제외)**: 영속 자격(`naia-remote-key` + `naia-remote-user-id`) 존재 시 `syncWebAuthFromPortalSession()`의 `already_authenticated` 경로 및 직접 `bridge.start()` 경로 모두에서 `worker.openAccountSession`이 자동 호출되며 키오스크 데모 모드에서는 차단됨 검증.
+7. **워커 `restart()` 재실행·종료 워커 분리·복수 브리지 잠금**: `restart()` 시 신규 워커에 pending 세션 자동 재실행 및 종료 워커 분리(`createWorker` 예외 시에도 종료 워커 비호출), 복수 활성 브리지 동시 잠금 검증.
+8. **계정 전환 시 이전 계정 잠금 및 무계정 로그인 정리**: `sync(alice)` → `sync(bob)` 시 `lockAccountSession(alice)` 선행 호출 및 `completeWebNaiaLogin(key, undefined)` 시 이전 세션 잠금·pending 폐기 검증.
