@@ -3,12 +3,17 @@ import { sha256Hex } from "../../../lib/web-runtime/opfs-cloud-backup";
 import { webAdkOpfsPath } from "../../../lib/web-runtime/web-adk-path";
 import type { WebFs } from "../../../lib/web-runtime/web-fs";
 import {
+	DEFAULT_SYNC_ROOTS,
+	OPTIONAL_SYNC_ROOTS,
 	PERSONAL_SYNC_ALLOWLIST,
 	executeSync,
 	isAllowedPersonalSyncPath,
 	isExcludedSyncPath,
+	isSensitiveSyncPath,
 	loadSyncBaseline,
 	planSync,
+	sanitizeSettingsJsonForUpload,
+	scanLocalFiles,
 	validateSyncRelativePath,
 } from "../sync-engine";
 import type { CloudDriveAdapter, RemoteFileEntry } from "../types";
@@ -284,22 +289,45 @@ describe("sync-engine", () => {
 		expect(res.uploaded).toBe(0);
 	});
 
-	it("enforces PERSONAL_SYNC_ALLOWLIST and blocks org/private/conversation/settings/secret paths", async () => {
-		expect(PERSONAL_SYNC_ALLOWLIST).toEqual([
+	it("enforces PERSONAL_SYNC_ALLOWLIST and blocks org/private/conversation/secret paths", async () => {
+		expect(DEFAULT_SYNC_ROOTS).toEqual([
 			"work",
 			"personal/work",
 			"memory-personal.json",
 		]);
+		expect(OPTIONAL_SYNC_ROOTS).toEqual(["naia-settings", "knowledge"]);
+		expect(PERSONAL_SYNC_ALLOWLIST).toEqual([
+			"work",
+			"personal/work",
+			"memory-personal.json",
+			"naia-settings",
+			"knowledge",
+		]);
 
-		// Allowed personal paths
+		// Allowed personal paths (default + opt-in)
 		expect(isAllowedPersonalSyncPath("work/note.md")).toBe(true);
 		expect(isAllowedPersonalSyncPath("personal/work/draft.md")).toBe(true);
 		expect(isAllowedPersonalSyncPath("memory-personal.json")).toBe(true);
+		expect(isAllowedPersonalSyncPath("naia-settings/config.json")).toBe(true);
+		expect(isAllowedPersonalSyncPath("naia-settings/background/bg.png")).toBe(
+			true,
+		);
+		expect(isAllowedPersonalSyncPath("naia-settings/voice/ref.wav")).toBe(true);
+		expect(isAllowedPersonalSyncPath("knowledge/guide.md")).toBe(true);
 
-		// Disallowed org / private / conversation / settings / secret paths
+		// Disallowed org / private / conversation / sensitive secret paths
 		const blockedPaths = [
 			"conversations/c1.json",
-			"naia-settings/config.json",
+			"naia-settings/.keys/k.dpapi",
+			"naia-settings/auth.json",
+			"naia-settings/.env",
+			"naia-settings/.env.local",
+			"naia-settings/tokens.json",
+			"naia-settings/credentials.json",
+			"naia-settings/oauth-tokens.json",
+			"naia-settings/client-secret.json",
+			"naia-settings/private.pem",
+			"naia-settings/id_ed25519",
 			"orgs/nextain/doc.md",
 			"org:nextain/secret.md",
 			"data-private/secret.txt",
@@ -327,7 +355,7 @@ describe("sync-engine", () => {
 		};
 		for (const badRoot of [
 			"conversations",
-			"naia-settings",
+			".keys",
 			"orgs",
 			"orgs/nextain",
 			"org:nextain",
@@ -348,7 +376,7 @@ describe("sync-engine", () => {
 			).toThrow(/sync_disallowed_root/);
 		}
 
-		// planSync filters out disallowed local/remote paths even under default allowlist
+		// planSync filters out disallowed and unselected optional paths under default roots
 		const plan = planSync({
 			provider: "google-drive",
 			direction: "bidirectional",
@@ -377,14 +405,14 @@ describe("sync-engine", () => {
 			"work/ok.md",
 		]);
 
-		// executeSync rejects disallowed rootDirs and never uploads blocked local files
+		// executeSync rejects disallowed rootDirs and never uploads blocked or unselected optional local files
 		const { fs } = createMemoryWebFs();
 		const { adapter, remote } = createMemoryAdapter();
 		await fs.writeBytes(webAdkOpfsPath("work/ok.txt"), "ok");
 		await fs.writeBytes(webAdkOpfsPath("personal/work/p.txt"), "p");
 		await fs.writeBytes(webAdkOpfsPath("memory-personal.json"), '{"k":1}');
 		await fs.writeBytes(webAdkOpfsPath("conversations/c1.json"), "secret-chat");
-		await fs.writeBytes(webAdkOpfsPath("naia-settings/s.json"), "secret-set");
+		await fs.writeBytes(webAdkOpfsPath("naia-settings/s.json"), "opt-in-set");
 		await fs.writeBytes(webAdkOpfsPath("orgs/nextain/doc.md"), "org-doc");
 		await fs.writeBytes(webAdkOpfsPath("data-private/secret.txt"), "private");
 
@@ -408,5 +436,180 @@ describe("sync-engine", () => {
 			"personal/work/p.txt",
 			"work/ok.txt",
 		]);
+	});
+
+	it("syncs opt-in naia-settings files when selected while always blocking sensitive key/credential files", async () => {
+		const { fs } = createMemoryWebFs();
+		const { adapter, remote } = createMemoryAdapter();
+
+		// Safe personal settings files
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/config.json"),
+			JSON.stringify({
+				persona: "naia",
+				voice: { provider: "edge", speed: 1.0 },
+				avatar: "naia-default",
+				maxTokens: 4096,
+				openaiApiKey: "sk-test-must-strip",
+				llmRoles: {
+					main: {
+						model: "gemini-2.5-pro",
+						maxOutputTokens: 8192,
+						api_key: "secret-nested-key",
+					},
+				},
+			}),
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/ui-config.json"),
+			JSON.stringify({ theme: "dark" }),
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/background/my.webp"),
+			new Uint8Array([1, 2, 3, 4]),
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/voice/ref.wav"),
+			new Uint8Array([5, 6, 7, 8]),
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/memory-facts.json"),
+			JSON.stringify({ facts: ["likes coffee"] }),
+		);
+
+		// Sensitive files that must ALWAYS be excluded even when naia-settings is selected
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/.keys/k.dpapi"),
+			"dpapi-blob",
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/auth.json"),
+			'{"accessToken":"tok"}',
+		);
+		await fs.writeBytes(webAdkOpfsPath("naia-settings/.env"), "API_KEY=123");
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/tokens.json"),
+			'{"refresh":"r"}',
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/client-secret.json"),
+			'{"secret":"s"}',
+		);
+		await fs.writeBytes(webAdkOpfsPath("orgs/acme/a.md"), "org-secret");
+		await fs.writeBytes(webAdkOpfsPath("data-private/p.txt"), "private");
+		await fs.writeBytes(webAdkOpfsPath("conversations/c.json"), "chat");
+
+		expect(isSensitiveSyncPath("naia-settings/.keys/k.dpapi")).toBe(true);
+		expect(isSensitiveSyncPath("naia-settings/auth.json")).toBe(true);
+		expect(isSensitiveSyncPath("naia-settings/.env")).toBe(true);
+		expect(isSensitiveSyncPath("naia-settings/tokens.json")).toBe(true);
+		expect(isSensitiveSyncPath("naia-settings/client-secret.json")).toBe(true);
+		expect(isSensitiveSyncPath("naia-settings/config.json")).toBe(false);
+		expect(isExcludedSyncPath("naia-settings/.keys/k.dpapi")).toBe(true);
+		expect(isExcludedSyncPath("naia-settings/auth.json")).toBe(true);
+
+		// Default scan (without naia-settings) skips naia-settings entirely
+		const defaultScan = await scanLocalFiles(fs);
+		expect(defaultScan.files).toHaveLength(0);
+
+		// Opt-in scan with naia-settings includes only safe settings files
+		const optInScan = await scanLocalFiles(fs, ["naia-settings"]);
+		expect(optInScan.files.map((f) => f.path).sort()).toEqual([
+			"naia-settings/background/my.webp",
+			"naia-settings/config.json",
+			"naia-settings/memory-facts.json",
+			"naia-settings/ui-config.json",
+			"naia-settings/voice/ref.wav",
+		]);
+
+		// Execute upload sync with naia-settings opted in
+		const res = await executeSync({
+			adapter,
+			webFs: fs,
+			direction: "upload",
+			rootDirs: ["naia-settings"],
+		});
+		expect(res.uploaded).toBe(5);
+		expect(Array.from(remote.keys()).sort()).toEqual([
+			"naia-settings/background/my.webp",
+			"naia-settings/config.json",
+			"naia-settings/memory-facts.json",
+			"naia-settings/ui-config.json",
+			"naia-settings/voice/ref.wav",
+		]);
+
+		// Verify uploaded config.json was sanitized (no API keys leaked to cloud)
+		const uploadedConfigRaw = remote.get("naia-settings/config.json")?.data;
+		expect(uploadedConfigRaw).toBeDefined();
+		const uploadedConfig = JSON.parse(
+			new TextDecoder().decode(uploadedConfigRaw),
+		);
+		expect(uploadedConfig.openaiApiKey).toBeUndefined();
+		expect(uploadedConfig.llmRoles.main.api_key).toBeUndefined();
+		expect(uploadedConfig.persona).toBe("naia");
+		expect(uploadedConfig.voice).toEqual({ provider: "edge", speed: 1.0 });
+		expect(uploadedConfig.avatar).toBe("naia-default");
+		expect(uploadedConfig.maxTokens).toBe(4096);
+		expect(uploadedConfig.llmRoles.main.model).toBe("gemini-2.5-pro");
+		expect(uploadedConfig.llmRoles.main.maxOutputTokens).toBe(8192);
+	});
+
+	it("sanitizes sensitive keys in naia-settings/config.json and llm.json while preserving token limits and settings", () => {
+		const raw = new TextEncoder().encode(
+			JSON.stringify({
+				persona: "naia",
+				voice: "ko-KR",
+				avatar: "naia",
+				maxTokens: 2048,
+				maxOutputTokens: 4096,
+				tokenLimit: 128000,
+				openaiApiKey: "sk-openai",
+				anthropicApiKey: "sk-ant",
+				geminiApiKey: "AIza-gem",
+				api_key: "raw-key",
+				accessToken: "acc-tok",
+				refresh_token: "ref-tok",
+				clientSecret: "cli-sec",
+				password: "pw",
+				llmRoles: {
+					main: {
+						model: "gemini-2.5-pro",
+						bearerToken: "bearer-123",
+					},
+				},
+			}),
+		);
+
+		const sanitizedBytes = sanitizeSettingsJsonForUpload(
+			"naia-settings/config.json",
+			raw,
+		);
+		const sanitized = JSON.parse(new TextDecoder().decode(sanitizedBytes));
+		expect(sanitized).toEqual({
+			persona: "naia",
+			voice: "ko-KR",
+			avatar: "naia",
+			maxTokens: 2048,
+			maxOutputTokens: 4096,
+			tokenLimit: 128000,
+			llmRoles: {
+				main: {
+					model: "gemini-2.5-pro",
+				},
+			},
+		});
+
+		// llm.json is also sanitized
+		const llmSanitized = JSON.parse(
+			new TextDecoder().decode(
+				sanitizeSettingsJsonForUpload("naia-settings/llm.json", raw),
+			),
+		);
+		expect(llmSanitized.openaiApiKey).toBeUndefined();
+		expect(llmSanitized.maxTokens).toBe(2048);
+
+		// Non-settings JSON is returned unchanged
+		const untouched = sanitizeSettingsJsonForUpload("work/config.json", raw);
+		expect(untouched).toBe(raw);
 	});
 });
