@@ -26,7 +26,11 @@ const BUILTIN_IDS = [
 	"land.naia.ieumoffice",
 	"land.naia.cafelua-tarot",
 ];
-const CATALOG_BUILTIN_IDS = [...BUILTIN_IDS, "land.naia.cloud-drive-sync"];
+const CATALOG_BUILTIN_IDS = [
+	...BUILTIN_IDS,
+	"land.naia.cloud-drive-sync",
+	"land.naia.studio",
+];
 
 function adapterWith(
 	routes: Record<string, () => Response | Promise<Response>>,

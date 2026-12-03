@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+	STUDIO_EMBEDDED_EXPORT_NCT_EVENT,
+} from "../../lib/studio-embedded-apply";
+import { StudioApp } from "../StudioApp";
+
+describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.clearAllMocks();
+	});
+
+	it("renders sandboxed studio iframe and semantic <output> status banner", () => {
+		render(<StudioApp environment="development" locale="ko" />);
+
+		const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+		expect(iframe.src).toBe("https://dev.naia.land/ko/studio?embed=shell");
+		expect(iframe.getAttribute("sandbox")).toContain("allow-scripts");
+		expect(iframe.getAttribute("sandbox")).toContain("allow-same-origin");
+
+		const status = screen.getByRole("status");
+		expect(status.tagName).toBe("OUTPUT");
+	});
+
+	it("ignores postMessage events from untrusted origins", async () => {
+		const enqueueDesktopRequest = vi.fn();
+		const onApplied = vi.fn();
+
+		render(
+			<StudioApp
+				environment="development"
+				applyDeps={{ isWeb: false, enqueueDesktopRequest }}
+				onApplied={onApplied}
+			/>,
+		);
+
+		window.dispatchEvent(
+			new MessageEvent("message", {
+				origin: "https://evil.example",
+				data: {
+					type: STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+					avatarId: "avatar-evil",
+					requestId: "req-evil",
+				},
+			}),
+		);
+
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(enqueueDesktopRequest).not.toHaveBeenCalled();
+		expect(onApplied).not.toHaveBeenCalled();
+	});
+
+	it("handles naia-studio:apply-nva from allowed origin and updates <output> banner", async () => {
+		const enqueueDesktopRequest = vi.fn();
+		const onApplied = vi.fn();
+
+		render(
+			<StudioApp
+				environment="development"
+				applyDeps={{ isWeb: false, enqueueDesktopRequest }}
+				onApplied={onApplied}
+			/>,
+		);
+
+		window.dispatchEvent(
+			new MessageEvent("message", {
+				origin: "https://dev.naia.land",
+				data: {
+					type: STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+					avatarId: "avatar-42",
+					requestId: "req-42",
+					displayName: "Naia Studio Avatar",
+				},
+			}),
+		);
+
+		await waitFor(() => {
+			expect(enqueueDesktopRequest).toHaveBeenCalledWith({
+				requestId: "req-42",
+				avatarId: "avatar-42",
+				environment: "development",
+			});
+		});
+
+		expect(onApplied).toHaveBeenCalledWith(
+			expect.objectContaining({ ok: true, runtime: "desktop" }),
+		);
+		expect(screen.getByRole("status").textContent).toContain(
+			"Naia Studio Avatar",
+		);
+	});
+
+	it("acknowledges reserved naia-studio:export-nct event from allowed origin", async () => {
+		const onExportNctRequested = vi.fn();
+
+		render(
+			<StudioApp
+				environment="production"
+				onExportNctRequested={onExportNctRequested}
+			/>,
+		);
+
+		window.dispatchEvent(
+			new MessageEvent("message", {
+				origin: "https://www.naia.land",
+				data: {
+					type: STUDIO_EMBEDDED_EXPORT_NCT_EVENT,
+					bundleId: "bundle-nct-1",
+					displayName: "Starter NCT",
+				},
+			}),
+		);
+
+		await waitFor(() => {
+			expect(onExportNctRequested).toHaveBeenCalledWith({
+				type: STUDIO_EMBEDDED_EXPORT_NCT_EVENT,
+				bundleId: "bundle-nct-1",
+				displayName: "Starter NCT",
+			});
+		});
+		expect(screen.getByRole("status").textContent).toContain("Starter NCT");
+	});
+
+	it("completes in-flight web apply and invokes latest onApplied even after parent re-renders with new inline callbacks", async () => {
+		const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x01, 0x02]);
+		let resolveFetch!: (response: Response) => void;
+		const fetchImpl = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolveFetch = resolve;
+				}),
+		) as unknown as typeof fetch;
+		const writeOpfsNva = vi.fn(async () => {});
+		const bindWebAvatar = vi.fn(async () => {});
+		const cb1 = vi.fn();
+		const cb2 = vi.fn();
+
+		const { rerender } = render(
+			<StudioApp
+				environment="development"
+				applyDeps={{ isWeb: true, fetchImpl, writeOpfsNva, bindWebAvatar }}
+				onApplied={cb1}
+			/>,
+		);
+
+		window.dispatchEvent(
+			new MessageEvent("message", {
+				origin: "https://dev.naia.land",
+				data: {
+					type: STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+					avatarId: "avatar-rerender",
+					requestId: "req-rerender",
+					downloadUrl:
+						"https://dev.naia.land/api/studio/avatars/avatar-rerender.nva",
+					displayName: "Rerender Avatar",
+				},
+			}),
+		);
+
+		await waitFor(() => {
+			expect(screen.getByRole("status").getAttribute("data-tone")).toBe(
+				"working",
+			);
+		});
+
+		// Parent re-renders with fresh inline applyDeps and onApplied while download is in flight
+		rerender(
+			<StudioApp
+				environment="development"
+				applyDeps={{ isWeb: true, fetchImpl, writeOpfsNva, bindWebAvatar }}
+				onApplied={cb2}
+			/>,
+		);
+
+		resolveFetch(
+			new Response(zipBytes as BodyInit, {
+				status: 200,
+				headers: { "Content-Length": String(zipBytes.byteLength) },
+			}),
+		);
+
+		await waitFor(() => {
+			expect(screen.getByRole("status").getAttribute("data-tone")).toBe(
+				"success",
+			);
+		});
+		expect(writeOpfsNva).toHaveBeenCalledTimes(1);
+		expect(bindWebAvatar).toHaveBeenCalledTimes(1);
+		expect(cb1).not.toHaveBeenCalled();
+		expect(cb2).toHaveBeenCalledTimes(1);
+		expect(cb2).toHaveBeenCalledWith(
+			expect.objectContaining({
+				ok: true,
+				runtime: "web",
+				modelName: "avatar-rerender.nva",
+			}),
+		);
+	});
+});
