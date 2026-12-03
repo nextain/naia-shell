@@ -155,6 +155,7 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 		expect(workers[1].openAccountSession).not.toHaveBeenCalled();
 
 		// Kiosk demo mode must NOT sync account session
+		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
 		await completeWebNaiaLogin("gw-valid-kiosk-key-0002", "user-kiosk-2");
 		expect(workers[1].openAccountSession).not.toHaveBeenCalled();

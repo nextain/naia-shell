@@ -21,6 +21,10 @@ import { Logger } from "../logger";
 import { makeOnboardingSession } from "../onboarding-core";
 import { applyNaiaCloudModelDefaults, effectiveMainRole } from "../slots/model";
 import { getDefaultDragonVoiceForLocale } from "../tts/dragon-voice-defaults";
+import {
+	lockAgentWorkerAccountSession,
+	syncAgentWorkerAccountSession,
+} from "./agent-bridge";
 import { emitWebEvent } from "./event-bus";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { readWebAppInstallId, WEB_APP_INSTALL_PARAM } from "./web-app-install-link";
@@ -462,6 +466,10 @@ export async function completeWebNaiaLogin(
 		useChatStore.getState().newConversation();
 	}
 
+	if (!kiosk && nextUserId) {
+		void syncAgentWorkerAccountSession(nextUserId, naiaKey);
+	}
+
 	emitWebEvent("naia_auth_complete", {
 		naiaKey,
 		...(naiaUserId ? { naiaUserId } : {}),
@@ -678,6 +686,7 @@ export function getWebAuthenticatedUserId(): string | undefined {
 
 /** 로그아웃 단추로만 브라우저 저장소의 로그인 키를 지우고 첫 로그인 화면으로 되돌린다. */
 export function logoutWebSession(): void {
+	void lockAgentWorkerAccountSession();
 	try {
 		if (typeof localStorage !== "undefined") {
 			localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
