@@ -20,9 +20,7 @@ import {
 const SAMPLE_SHA256 =
 	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-function makeCard(
-	overrides?: Partial<NaiaCharacterCard>,
-): NaiaCharacterCard {
+function makeCard(overrides?: Partial<NaiaCharacterCard>): NaiaCharacterCard {
 	return {
 		meta: {
 			schema_version: NAIA_CARD_SCHEMA_VERSION,
@@ -45,30 +43,28 @@ function makeCard(
 		world: {
 			lorebook_entries: [
 				{
-					id: 1,
+					id: "1",
+					name: "별빛 카페",
 					keys: ["별빛 카페"],
 					secondary_keys: [],
 					content: "골목 끝 2층에 있는 아늑한 카페.",
 					comment: "cafe",
 					enabled: true,
 					constant: false,
-					selective: false,
 					insertion_order: 100,
 					priority: 10,
-					position: "before_char",
 				},
 				{
-					id: 2,
+					id: "2",
+					name: "루프탑",
 					keys: ["루프탑"],
 					secondary_keys: [],
 					content: "야경이 보이는 옥상 테라스.",
 					comment: "rooftop",
 					enabled: true,
 					constant: false,
-					selective: false,
 					insertion_order: 100,
 					priority: 10,
-					position: "after_char",
 				},
 			],
 			scenes: [
@@ -384,7 +380,9 @@ describe("nct-stage-bridge", () => {
 			const state = createNctStageState(makePackage(), makeCard());
 			expect(matchSceneByKeywords(state, "")).toBeNull();
 			expect(matchSceneByKeywords(state, "   ")).toBeNull();
-			expect(matchSceneByKeywords(state, "아무 관련 없는 문장입니다")).toBeNull();
+			expect(
+				matchSceneByKeywords(state, "아무 관련 없는 문장입니다"),
+			).toBeNull();
 		});
 
 		it("treats regex metacharacters as plain literal substrings without ReDoS", () => {
