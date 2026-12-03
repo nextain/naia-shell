@@ -1,10 +1,26 @@
-import { type AppDescriptor, appRegistry } from "../../lib/app-registry";
+import { Suspense, lazy } from "react";
+import {
+	type AppCenterProps,
+	type AppDescriptor,
+	appRegistry,
+} from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { TAB_SKILL_DESCRIPTORS } from "../../lib/tab-skills";
 import { useAppStore } from "../../stores/app";
-import { SlidesCenterArea } from "./SlidesCenterArea";
 import slidesIconSvg from "./package-public/icon.svg?raw";
+
+const SlidesCenterArea = lazy(() =>
+	import("./SlidesCenterArea").then((m) => ({ default: m.SlidesCenterArea })),
+);
+
+function DeferredSlidesCenterArea(props: AppCenterProps) {
+	return (
+		<Suspense fallback={null}>
+			<SlidesCenterArea {...props} />
+		</Suspense>
+	);
+}
 
 /** Shell descriptor used when registering the bundled kiosk app. */
 export const NAIA_SLIDES_DESCRIPTOR: AppDescriptor = {
@@ -15,7 +31,7 @@ export const NAIA_SLIDES_DESCRIPTOR: AppDescriptor = {
 	icon: "▣",
 	// 앱 꾸러미와 같은 아이콘(대표님 11/13 "슬라이드는 이걸로").
 	iconSvg: slidesIconSvg,
-	center: SlidesCenterArea,
+	center: DeferredSlidesCenterArea,
 	tools: [
 		{
 			name: "skill_slide_presenter",

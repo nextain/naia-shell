@@ -24,6 +24,7 @@ import {
 	speechBundlePaths,
 } from "./vendor/speech-bundle.js";
 import { SpeechPlayer } from "./vendor/speech-player.js";
+import { RangeSpeechPlayer } from "./range-speech-player";
 import { localMediaUrlApi } from "../../local-media-url";
 import { Logger } from "../../logger";
 import { isWebMode } from "../../web-runtime/web-assets";
@@ -33,6 +34,8 @@ export interface CanonicalSpeechStageConfig {
 	manifest: NvaManifest;
 	/** Reads one bundle-relative asset as bytes. */
 	loadAsset: (path: string) => Promise<Blob>;
+	/** Resolves a bundle-relative asset path to an HTTP URL (used for web-mode 206 Range atlas reads). */
+	resolveAssetUrl?: (path: string) => Promise<string>;
 	/** Mounted decode element; the stage's own media become hidden siblings. */
 	host: HTMLVideoElement;
 	/** Test seam; defaults to the WebGL stacked color/alpha decoder. */
@@ -154,9 +157,15 @@ export class CanonicalSpeechStage {
 			bodyVideo: video(),
 			speechVideos: [video(), video()] as [HTMLVideoElement, HTMLVideoElement],
 		};
+		const atlasPath = this.shouldUseRangeAtlas() ? this.atlasPath() : null;
 		this.player = config.createPlayer
 			? config.createPlayer(options)
-			: new SpeechPlayer(options);
+			: atlasPath && config.resolveAssetUrl
+				? new RangeSpeechPlayer({
+						...options,
+						resolveAtlasUrl: () => config.resolveAssetUrl!(atlasPath),
+					})
+				: new SpeechPlayer(options);
 	}
 
 	/** True while the player is drawing a plan onto `canvas`. */
@@ -365,9 +374,24 @@ export class CanonicalSpeechStage {
 		context.drawImage(video, 0, 0, video.videoWidth, half, dx, dy, dw, dh);
 	}
 
+	private atlasPath(): string | null {
+		return (
+			(this.config.manifest as ManifestWithSpeech).speech_motion?.atlas ?? null
+		);
+	}
+
+	private shouldUseRangeAtlas(): boolean {
+		return Boolean(
+			isWebMode() && this.config.resolveAssetUrl && this.atlasPath(),
+		);
+	}
+
 	private loadAssets(): Promise<Map<string, Blob>> {
 		if (!this.assets) {
-			const paths = canonicalSpeechAssetPaths(this.config.manifest);
+			const atlasPath = this.shouldUseRangeAtlas() ? this.atlasPath() : null;
+			const paths = canonicalSpeechAssetPaths(this.config.manifest).filter(
+				(path) => path !== atlasPath,
+			);
 			this.assets = Promise.all(
 				paths.map(
 					async (path) => [path, await this.config.loadAsset(path)] as const,
