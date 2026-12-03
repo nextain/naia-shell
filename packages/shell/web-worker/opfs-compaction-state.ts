@@ -2,9 +2,11 @@ import type {
 	AnchoredCompactionState,
 	AnchoredHandoffSections,
 } from "@naia-agent/composition/browser-agent.js";
+import type { EncryptedAccountOpfsStore } from "../src/lib/web-runtime/opfs-encrypted-store";
 
 export const COMPACTION_STATE_DIR = ".naia";
 export const COMPACTION_STATE_FILE = "compaction-state.json";
+const COMPACTION_STATE_PATH = `${COMPACTION_STATE_DIR}/${COMPACTION_STATE_FILE}`;
 
 export interface OpfsCompactionWritableLike {
 	write(data: string): Promise<void>;
@@ -35,6 +37,10 @@ export interface OpfsCompactionDirectoryHandleLike {
 export interface OpfsCompactionStateStore {
 	loadState(): Promise<AnchoredCompactionState | undefined>;
 	saveState(state: AnchoredCompactionState): Promise<void>;
+}
+
+export interface OpfsCompactionStateStoreOptions {
+	getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null>;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -126,17 +132,28 @@ function isValidAnchoredCompactionState(
 
 /**
  * OPFS `.naia/compaction-state.json` 영속 저장소.
- * 파일 부재·손상 JSON·스키마 불일치·OPFS 권한/용량 오류 시 예외를 전파하지 않고
- * best-effort(`loadState → undefined`, `saveState → no-op`)로 동작한다.
+ * `opts.getEncryptedStore`가 유효한 `EncryptedAccountOpfsStore`를 반환하면
+ * 계정별 격리 + `AES-256-GCM`(`NAIAENC1`) 암호화 경로로 저장·복원한다.
+ * 미지정 또는 `null` 반환 시 기존 미암호화 OPFS 경로를 사용한다.
+ * 파일 부재·손상 JSON·스키마 불일치·복호화 실패(`OpfsCryptoError`)·OPFS 권한/용량 오류 시
+ * 예외를 전파하지 않고 best-effort(`loadState → undefined`, `saveState → no-op`)로 동작한다.
  */
 export function makeOpfsCompactionStateStore(
 	getRoot: () => Promise<OpfsCompactionDirectoryHandleLike>,
+	opts?: OpfsCompactionStateStoreOptions,
 ): OpfsCompactionStateStore {
 	let writeChain: Promise<void> = Promise.resolve();
 
 	return {
 		async loadState(): Promise<AnchoredCompactionState | undefined> {
 			try {
+				const encryptedStore = await opts?.getEncryptedStore?.();
+				if (encryptedStore) {
+					const raw = await encryptedStore.readText(COMPACTION_STATE_PATH);
+					if (raw === null) return undefined;
+					const parsed: unknown = JSON.parse(raw);
+					return isValidAnchoredCompactionState(parsed) ? parsed : undefined;
+				}
 				const root = await getRoot();
 				const dir = await root.getDirectoryHandle(COMPACTION_STATE_DIR);
 				const handle = await dir.getFileHandle(COMPACTION_STATE_FILE);
@@ -153,6 +170,11 @@ export function makeOpfsCompactionStateStore(
 			const run = async (): Promise<void> => {
 				try {
 					const payload = JSON.stringify(state);
+					const encryptedStore = await opts?.getEncryptedStore?.();
+					if (encryptedStore) {
+						await encryptedStore.writeText(COMPACTION_STATE_PATH, payload);
+						return;
+					}
 					const root = await getRoot();
 					const dir = await root.getDirectoryHandle(COMPACTION_STATE_DIR, {
 						create: true,
@@ -174,7 +196,7 @@ export function makeOpfsCompactionStateStore(
 						throw err;
 					}
 				} catch {
-					// best-effort: never break compaction flow on OPFS/quota/permission errors
+					// best-effort: never break compaction flow on OPFS/quota/permission/crypto errors
 				}
 			};
 			const next = writeChain.then(run, run);

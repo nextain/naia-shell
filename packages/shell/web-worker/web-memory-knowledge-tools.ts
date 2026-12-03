@@ -12,6 +12,7 @@ import {
 } from "@naia-agent/adapters/knowledge-skill.js";
 import type { ToolCall, ToolSpec } from "@naia-agent/domain/chat.js";
 import type { ToolExecutorPort } from "@naia-agent/ports/uc1.js";
+import type { EncryptedAccountOpfsStore } from "../src/lib/web-runtime/opfs-encrypted-store";
 import { WEB_ADK_OPFS_DIR } from "../src/lib/web-runtime/web-adk-path";
 
 export const WEB_MEMORY_FILE = ".naia/web-memory.json";
@@ -233,11 +234,31 @@ function extractSnippet(content: string, query: string, maxLen = 300): string {
 	return best.slice(0, maxLen);
 }
 
+async function resolveEncryptedStore(
+	getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null>,
+): Promise<
+	{ ok: true; store: EncryptedAccountOpfsStore | null } | { ok: false }
+> {
+	if (!getEncryptedStore) {
+		return { ok: true, store: null };
+	}
+	try {
+		const store = await getEncryptedStore();
+		return { ok: true, store: store ?? null };
+	} catch {
+		return { ok: false };
+	}
+}
+
 async function readOpfsText(
 	getRoot: () => Promise<OpfsWebDirectoryHandleLike>,
 	relPath: string,
+	encryptedStore?: EncryptedAccountOpfsStore | null,
 ): Promise<string | null> {
 	try {
+		if (encryptedStore) {
+			return await encryptedStore.readText(relPath);
+		}
 		const parts = relPath.split("/").filter(Boolean);
 		if (parts.length === 0) return null;
 		let dir = await getRoot();
@@ -258,7 +279,12 @@ async function writeOpfsJson(
 	getRoot: () => Promise<OpfsWebDirectoryHandleLike>,
 	relPath: string,
 	payload: unknown,
+	encryptedStore?: EncryptedAccountOpfsStore | null,
 ): Promise<void> {
+	if (encryptedStore) {
+		await encryptedStore.writeText(relPath, JSON.stringify(payload, null, 2));
+		return;
+	}
 	const parts = relPath.split("/").filter(Boolean);
 	if (parts.length === 0) return;
 	let dir = await getRoot();
@@ -455,27 +481,57 @@ function parseKnowledgeEntries(raw: string | null): WebKnowledgeEntry[] {
 
 function makeWebMemoryExecutor(opts: {
 	getRoot: () => Promise<OpfsWebDirectoryHandleLike>;
+	getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null>;
 	now: () => number;
 }): ToolExecutorPort {
 	let records: WebMemoryRecord[] = [];
 	let loaded = false;
+	let loadedStore: EncryptedAccountOpfsStore | null = null;
 	let seq = 0;
 	let writeChain: Promise<void> = Promise.resolve();
 
-	async function ensureLoaded(): Promise<void> {
-		if (loaded) return;
-		const raw = await readOpfsText(opts.getRoot, WEB_MEMORY_FILE);
+	async function ensureLoaded(): Promise<
+		EncryptedAccountOpfsStore | null | undefined
+	> {
+		const resolved = await resolveEncryptedStore(opts.getEncryptedStore);
+		if (!resolved.ok) {
+			records = [];
+			loaded = false;
+			loadedStore = null;
+			return undefined;
+		}
+		if (loaded && loadedStore === resolved.store) {
+			return resolved.store;
+		}
+		const raw = await readOpfsText(
+			opts.getRoot,
+			WEB_MEMORY_FILE,
+			resolved.store,
+		);
 		records = parseMemoryRecords(raw);
 		loaded = true;
+		loadedStore = resolved.store;
+		return resolved.store;
 	}
 
-	function persistRecords(snapshot: readonly WebMemoryRecord[]): Promise<void> {
+	function persistRecords(
+		snapshot: readonly WebMemoryRecord[],
+		encryptedStore: EncryptedAccountOpfsStore | null | undefined,
+	): Promise<void> {
+		if (encryptedStore === undefined) {
+			return writeChain;
+		}
 		writeChain = writeChain
 			.then(() =>
-				writeOpfsJson(opts.getRoot, WEB_MEMORY_FILE, {
-					version: 1,
-					records: snapshot,
-				}),
+				writeOpfsJson(
+					opts.getRoot,
+					WEB_MEMORY_FILE,
+					{
+						version: 1,
+						records: snapshot,
+					},
+					encryptedStore,
+				),
 			)
 			.catch(() => {
 				// Best-effort OPFS persistence
@@ -519,7 +575,7 @@ function makeWebMemoryExecutor(opts: {
 								.map((t) => t.trim())
 						: [];
 
-					await ensureLoaded();
+					const activeStore = await ensureLoaded();
 					const updatedAt = opts.now();
 					seq += 1;
 					const record: WebMemoryRecord = {
@@ -530,7 +586,7 @@ function makeWebMemoryExecutor(opts: {
 						updatedAt,
 					};
 					records = [...records, record];
-					await persistRecords(records);
+					await persistRecords(records, activeStore);
 
 					return {
 						output: JSON.stringify({
@@ -622,29 +678,57 @@ function makeWebMemoryExecutor(opts: {
 
 function makeWebKnowledgeBackend(opts: {
 	getRoot: () => Promise<OpfsWebDirectoryHandleLike>;
+	getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null>;
 	now: () => number;
 }): KnowledgeBackend {
 	let storedEntries: WebKnowledgeEntry[] = [];
 	let loaded = false;
+	let loadedStore: EncryptedAccountOpfsStore | null = null;
 	let seq = 0;
 	let writeChain: Promise<void> = Promise.resolve();
 
-	async function ensureLoaded(): Promise<void> {
-		if (loaded) return;
-		const raw = await readOpfsText(opts.getRoot, WEB_KNOWLEDGE_STORE_FILE);
+	async function ensureLoaded(): Promise<
+		EncryptedAccountOpfsStore | null | undefined
+	> {
+		const resolved = await resolveEncryptedStore(opts.getEncryptedStore);
+		if (!resolved.ok) {
+			storedEntries = [];
+			loaded = false;
+			loadedStore = null;
+			return undefined;
+		}
+		if (loaded && loadedStore === resolved.store) {
+			return resolved.store;
+		}
+		const raw = await readOpfsText(
+			opts.getRoot,
+			WEB_KNOWLEDGE_STORE_FILE,
+			resolved.store,
+		);
 		storedEntries = parseKnowledgeEntries(raw);
 		loaded = true;
+		loadedStore = resolved.store;
+		return resolved.store;
 	}
 
 	function persistEntries(
 		snapshot: readonly WebKnowledgeEntry[],
+		encryptedStore: EncryptedAccountOpfsStore | null | undefined,
 	): Promise<void> {
+		if (encryptedStore === undefined) {
+			return writeChain;
+		}
 		writeChain = writeChain
 			.then(() =>
-				writeOpfsJson(opts.getRoot, WEB_KNOWLEDGE_STORE_FILE, {
-					version: 1,
-					entries: snapshot,
-				}),
+				writeOpfsJson(
+					opts.getRoot,
+					WEB_KNOWLEDGE_STORE_FILE,
+					{
+						version: 1,
+						entries: snapshot,
+					},
+					encryptedStore,
+				),
 			)
 			.catch(() => {
 				// Best-effort OPFS persistence
@@ -791,7 +875,7 @@ function makeWebKnowledgeBackend(opts: {
 		if (!content) {
 			return { ok: false, error: "content must be non-empty string" };
 		}
-		await ensureLoaded();
+		const activeStore = await ensureLoaded();
 		const updatedAt = opts.now();
 		seq += 1;
 		const id = `kb-${updatedAt}-${seq}`;
@@ -808,7 +892,7 @@ function makeWebKnowledgeBackend(opts: {
 			updatedAt,
 		};
 		storedEntries = [...storedEntries, entry];
-		await persistEntries(storedEntries);
+		await persistEntries(storedEntries, activeStore);
 
 		const allDocs = await collectUnifiedDocs();
 		const sourceSet = new Set(allDocs.map((d) => d.sourcePath));
@@ -834,13 +918,22 @@ export function withWebMemoryKnowledgeTools(
 	base: ToolExecutorPort,
 	opts: {
 		getRoot: () => Promise<OpfsWebDirectoryHandleLike>;
+		getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null>;
 		now?: () => number;
 	},
 ): ToolExecutorPort {
 	const now = opts.now ?? (() => Date.now());
-	const memoryExecutor = makeWebMemoryExecutor({ getRoot: opts.getRoot, now });
+	const memoryExecutor = makeWebMemoryExecutor({
+		getRoot: opts.getRoot,
+		getEncryptedStore: opts.getEncryptedStore,
+		now,
+	});
 	const knowledgeExecutor = makeKnowledgeSkillsExecutor({
-		backend: makeWebKnowledgeBackend({ getRoot: opts.getRoot, now }),
+		backend: makeWebKnowledgeBackend({
+			getRoot: opts.getRoot,
+			getEncryptedStore: opts.getEncryptedStore,
+			now,
+		}),
 	});
 	const composite = makeCompositeToolExecutor([
 		base,

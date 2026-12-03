@@ -6,14 +6,17 @@
   - `packages/shell/src/lib/web-runtime/opfs-crypto.ts`
   - `packages/shell/src/lib/web-runtime/opfs-encrypted-store.ts`
   - `packages/shell/src/lib/web-runtime/opfs-session-key.ts`
+  - `packages/shell/web-worker/opfs-compaction-state.ts`
+  - `packages/shell/web-worker/web-memory-knowledge-tools.ts`
 - 테스트 스위트:
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`
+  - `packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`
 
 ## 1. 목적 및 범위
 
-공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계)을 정의한다. 워커/UI 연동(`agent-worker.ts` 등)은 후속 단계에서 본 API를 소비한다.
+공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계), 그리고 웹 워커 Compaction 상태·기억·지식 저장소의 선택적 암호화 백엔드 연결 계약(4단계)을 정의한다.
 
 ## 2. 계정별 OPFS 디렉터리 격리 레이아웃
 
@@ -147,9 +150,27 @@ makeAccountOpfsSessionManager({
 - `lockAll()`: 모든 계정의 인메모리 키·스토어 캐시를 즉시 폐기한다.
 - `wipeAccount(accountId)`: `lockAccount(accountId)`로 메모리 캐시를 폐기하고 진행 중인 open을 정리한 뒤 `clearAccountOpfsScope(root, accountId)`를 호출해 계정 OPFS 파일과 `.salt`를 함께 완전 삭제한다(`[Settings > Reset]` / 공용 PC 로그아웃용).
 
-## 8. 회귀 테스트 목록
+## 8. 웹 워커 Compaction·기억·지식 선택적 암호화 백엔드 연결 (4단계)
 
-### 8.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
+로그인 계정 세션 키가 활성화된 환경에서 웹 워커의 대화 압축 상태 및 개인 기억·지식 저장소를 계정별 격리 + `AES-256-GCM`(`NAIAENC1`) 암호화로 저장·복원하도록 선택적 `getEncryptedStore` 주입 계약을 제공한다(`getEncryptedStore` 미지정 또는 `null` 반환 시 기존 미암호화 OPFS 경로 100% 하위 호환 유지).
+
+### 8.1 Compaction 상태 영속 (`packages/shell/web-worker/opfs-compaction-state.ts`)
+- 시그니처: `makeOpfsCompactionStateStore(getRoot, opts?: { getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null> })`
+- 동작:
+  - `getEncryptedStore`가 유효한 `EncryptedAccountOpfsStore`를 반환하면 `.naia/compaction-state.json`을 `store.readText` / `store.writeText`로 암복호화 저장·복원한다(디스크에 `NAIAENC1` 암호문 저장, 기존 평문은 스토어의 `autoMigratePlaintext` 정책 적용).
+  - `getEncryptedStore`가 미지정이거나 `null`을 반환하면 기존 미암호화 OPFS 경로로 동작한다.
+  - `OpfsCryptoError`(잘못된 키·변조)·손상 JSON·스키마 불일치·OPFS 오류 발생 시 예외를 전파하지 않고 best-effort(`loadState → undefined`, `saveState → no-op`)로 안전 폴백한다.
+
+### 8.2 웹 기억·지식 7종 스킬 (`packages/shell/web-worker/web-memory-knowledge-tools.ts`)
+- 시그니처: `withWebMemoryKnowledgeTools(base, opts)`의 `opts`에 선택 필드 `getEncryptedStore?: () => Promise<EncryptedAccountOpfsStore | null>` 추가.
+- 동작:
+  - 유효한 암호화 스토어가 반환되면 `.naia/web-memory.json` 및 `.naia/web-knowledge-store.json`을 `store.readText` / `store.writeText`로 계정 격리·암호화 저장·조회한다.
+  - 단일 실행기 인스턴스에서 `getEncryptedStore`가 반환하는 스토어 참조가 변경되면(계정 전환 등) 인메모리 캐시를 재로딩하여 계정 간 교차 유출을 차단한다.
+  - `getEncryptedStore` 미지정 또는 `null` 반환 시 기존 OPFS 경로를 그대로 유지하며, 복호화 오류(`OpfsCryptoError`)·손상 JSON·스토어 조회 오류 시 크래시 없이 빈 목록(`[]`)으로 안전 폴백한다.
+
+## 9. 회귀 테스트 목록
+
+### 9.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
 
 1. **계정 스코프 키 결정론·정규화·비노출**: `User@Example.COM`과 `  user@example.com \n`이 동일한 `acct_<32hex>`로 변환되며 이메일 원문이 포함되지 않음 검증.
 2. **미로그인 폴백**: `""`, 공백 문자열, `null`, `undefined`가 `"guest"`로 매핑됨 검증.
@@ -160,7 +181,7 @@ makeAccountOpfsSessionManager({
 7. **Fail-Closed 검증**: 암호문/태그 1바이트 변조, IV 1바이트 변조, 잘못된 키, 잘못된/누락된 AAD, 36바이트 잘린 페이로드, 잘못된 매직, 잘못된 버전 모두 `OpfsCryptoError` throw 검증.
 8. **마이그레이션 판별**: `isEncryptedOpfsPayload`가 평문·빈 버퍼·36B 잘린 버퍼·잘못된 버전에 대해 `false`, 정상 `NAIAENC1` v1 페이로드에 대해 `true` 반환 검증.
 
-### 8.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
+### 9.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
 
 1. **중첩 경로 암복호화 왕복 및 원시 바이트 검증**: `work/sub/note.md` 및 바이너리 쓰기/읽기·`exists`·`deleteFile`, 디스크 원시 바이트가 `NAIAENC1` 암호문이고 평문 문자열이 미포함됨 검증.
 2. **경로 이탈 차단**: `""`, `/`, `../a`, `/abs/a`, `a/../b`, `a\b`, `.`, `..`, `a/./b`, `a//b`, `a/b/`, `a\0b`에 대해 `normalizeScopedRelPath` 및 스토어 메서드 예외 throw 검증.
@@ -169,10 +190,17 @@ makeAccountOpfsSessionManager({
 5. **기존 평문 읽기 및 마이그레이션**: `autoMigratePlaintext: false` 시 평문 유지, `true` 시 평문 반환 + 디스크 `NAIAENC1` 업그레이드 및 후속 복호화 정상 동작, 재저장 실패 시에도 읽기 성공(best-effort) 검증.
 6. **변조·오키·미존재·쓰기 실패 `abort()` 검증**: 변조된 암호문·잘못된 키 시 `OpfsCryptoError` throw, 미존재 파일 시 `null` 반환, 쓰기 실패 시 `writable.abort()` 호출 검증.
 
-### 8.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
+### 9.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
 
 1. **최초 `.salt` 생성·캐시 재사용·`lockAccount`/`lockAll` 후 `.salt` 재사용 복호화**: 최초 `openAccountStore(A, secret)` 시 16바이트 `.salt` 생성 및 파일 암호화 저장, 동일 정규화 계정+동일 시크릿 재호출 시 캐시 재사용, `lockAccount`/`lockAll` 후 재오픈 시 기존 `.salt` 재사용으로 정상 복호화 검증.
 2. **잘못된 시크릿 재오픈 Fail-Closed**: 캐시 활성 상태 및 `lockAccount` 이후 잘못된 시크릿으로 재오픈 시 키 재유도 및 기존 암호문 복호화 `OpfsCryptoError(DECRYPTION_FAILED)` 차단 검증.
 3. **손상된 `.salt` 길이 Fail-Closed 및 쓰기 실패 `abort()`**: 5바이트 손상 `.salt` 존재 시 `getOrCreateAccountSalt` 및 `openAccountStore` 모두 `OpfsCryptoError` throw·기존 파일 미덮어쓰기 확인, `.salt` 쓰기 실패 시 `writable.abort()` 호출 검증.
 4. **동시 `openAccountStore` 레이스 방지**: 쓰기 지연이 있는 환경에서 동시 2회 `openAccountStore(A, secret)` 호출 시 `.salt` 단일 쓰기 공유 및 상호 복호화 검증.
 5. **`wipeAccount(A)` 완전 삭제 및 타 계정 보존**: `wipeAccount(A)` 호출 시 계정 A 메모리 캐시·OPFS 파일·`.salt` 전부 삭제(재호출 `false`) 및 계정 B 데이터·`.salt` 무손상 보존 검증.
+
+### 9.4 4단계 웹 워커 암호화 연결 (`packages/shell/web-worker/__tests__/opfs-worker-encrypted-wiring.test.ts`)
+
+1. **Compaction 상태 `NAIAENC1` 암호화·복원·계정 A/B 격리**: `makeOpfsCompactionStateStore`에 `makeAccountOpfsSessionManager` 기반 `getEncryptedStore` 주입 시 디스크 원시 바이트가 `NAIAENC1` 암호문(평문 미포함, 비암호화 루트 미기록)이고 재로딩 시 동일 `AnchoredCompactionState` 복원 및 계정 A·B 완전 격리 검증.
+2. **Compaction `getEncryptedStore → null` 하위 호환**: `null` 반환 시 기존 미암호화 `.naia/compaction-state.json` 경로 유지 검증.
+3. **기억·지식 7종 스킬 `NAIAENC1` 암호화·복원·계정 A/B 격리**: `withWebMemoryKnowledgeTools`에 `getEncryptedStore` 주입 시 `skill_memory_save`/`skill_knowledge_store`가 `.naia/web-memory.json`·`.naia/web-knowledge-store.json`을 `NAIAENC1` 암호문으로 저장하고 `skill_memory_recall`/`skill_knowledge_search`로 정상 복원되며 계정 A·B 간 교차 유출 0건 검증(단일 인스턴스 동적 계정 전환 포함).
+4. **잘못된 키(`OpfsCryptoError`) 안전 폴백**: 오키 재오픈 시 크래시 없이 `loadState → undefined`, `skill_memory_recall`·`skill_knowledge_search` 빈 결과(`hits: []`) 폴백 검증.
