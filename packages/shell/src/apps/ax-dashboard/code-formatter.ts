@@ -177,6 +177,16 @@ export function formatCss(content: string): string {
 			continue;
 		}
 
+		// Regex literal /pattern/flags
+		if (ch === "/" && canStartRegexLiteral(buf, lines)) {
+			const end = readRegexLiteral(src, i);
+			if (end !== -1) {
+				buf += src.slice(i, end);
+				i = end;
+				continue;
+			}
+		}
+
 		// Line comment // ... (SCSS/Less)
 		if (ch === "/" && next === "/") {
 			const end = src.indexOf("\n", i + 2);
@@ -329,6 +339,72 @@ function readTemplateLiteral(src: string, start: number): number {
 	return src.length;
 }
 
+const JS_REGEX_PRECEDING_KEYWORDS = new Set([
+	"return",
+	"case",
+	"throw",
+	"in",
+	"of",
+	"typeof",
+	"void",
+	"delete",
+	"new",
+	"yield",
+	"await",
+	"else",
+	"do",
+]);
+
+function canStartRegexLiteral(buf: string, lines: string[]): boolean {
+	let prev = buf.trimEnd();
+	if (!prev) {
+		for (let k = lines.length - 1; k >= 0; k--) {
+			const trimmed = lines[k].trimEnd();
+			if (trimmed) {
+				prev = trimmed;
+				break;
+			}
+		}
+	}
+	if (!prev) return true;
+	const lastCh = prev[prev.length - 1];
+	if (/[([,{};:?=!&|^~+\-*%<>]/.test(lastCh)) {
+		return true;
+	}
+	const wordMatch = /(?:^|[^A-Za-z0-9_$])([A-Za-z_$][\w$]*)$/.exec(prev);
+	if (wordMatch) {
+		return JS_REGEX_PRECEDING_KEYWORDS.has(wordMatch[1]);
+	}
+	return false;
+}
+
+function readRegexLiteral(src: string, start: number): number {
+	let i = start + 1;
+	let inCharClass = false;
+	while (i < src.length) {
+		const ch = src[i];
+		if (ch === "\\" && i + 1 < src.length) {
+			if (src[i + 1] === "\n") return -1;
+			i += 2;
+			continue;
+		}
+		if (ch === "\n") return -1;
+		if (ch === "[") {
+			inCharClass = true;
+		} else if (ch === "]") {
+			inCharClass = false;
+		} else if (ch === "/" && !inCharClass) {
+			let j = i + 1;
+			while (j < src.length && /[a-zA-Z]/.test(src[j])) {
+				j += 1;
+			}
+			return j;
+		}
+		i += 1;
+	}
+	return -1;
+}
+
 export function formatJs(content: string): string {
 	const src = content.replace(/\r\n?/g, "\n");
 	const lines: string[] = [];
@@ -376,6 +452,16 @@ export function formatJs(content: string): string {
 				buf = `${buf.trimEnd()} ${comment}`;
 			}
 			continue;
+		}
+
+		// Regex literal /pattern/flags
+		if (ch === "/" && canStartRegexLiteral(buf, lines)) {
+			const end = readRegexLiteral(src, i);
+			if (end !== -1) {
+				buf += src.slice(i, end);
+				i = end;
+				continue;
+			}
 		}
 
 		// String literals
@@ -512,14 +598,32 @@ function tokenizeHtml(src: string): HtmlToken[] {
 	const tokens: HtmlToken[] = [];
 	let i = 0;
 
+	const pushText = (raw: string) => {
+		if (!raw) return;
+		const prev = tokens[tokens.length - 1];
+		if (prev && prev.type === "text") {
+			prev.raw += raw;
+		} else {
+			tokens.push({ type: "text", raw });
+		}
+	};
+
 	while (i < src.length) {
 		const lt = src.indexOf("<", i);
 		if (lt === -1) {
-			tokens.push({ type: "text", raw: src.slice(i) });
+			pushText(src.slice(i));
 			break;
 		}
 		if (lt > i) {
-			tokens.push({ type: "text", raw: src.slice(i, lt) });
+			pushText(src.slice(i, lt));
+		}
+
+		// Only treat '<' as a potential tag/comment/doctype if followed by [a-zA-Z/!]
+		const nextCh = src[lt + 1];
+		if (!nextCh || !/[a-zA-Z/!]/.test(nextCh)) {
+			pushText("<");
+			i = lt + 1;
+			continue;
 		}
 
 		// Comment <!-- ... -->
@@ -542,7 +646,7 @@ function tokenizeHtml(src: string): HtmlToken[] {
 
 		const gt = findTagEnd(src, lt);
 		if (gt === -1) {
-			tokens.push({ type: "text", raw: src.slice(lt) });
+			pushText(src.slice(lt));
 			break;
 		}
 
@@ -561,7 +665,7 @@ function tokenizeHtml(src: string): HtmlToken[] {
 		}
 
 		// Opening tag <tag ...>
-		const openMatch = /^<\s*([a-zA-Z][\w:-]*)/.exec(rawTag);
+		const openMatch = /^<([a-zA-Z][\w:-]*)/.exec(rawTag);
 		if (openMatch) {
 			const tagName = openMatch[1].toLowerCase();
 			const selfClosing = /\/\s*>$/.test(rawTag);
@@ -599,7 +703,7 @@ function tokenizeHtml(src: string): HtmlToken[] {
 		}
 
 		// Fallback literal '<'
-		tokens.push({ type: "text", raw: rawTag });
+		pushText(rawTag);
 		i = gt + 1;
 	}
 
