@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	createBridgeServer,
 	createRelayBridgeClient,
 	hashPairingCode,
 } from "../dist/index.js";
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
 	const opts = {
 		host: "127.0.0.1",
 		port: 3940,
@@ -22,7 +24,8 @@ function parseArgs(argv) {
 		bridgeId: "",
 	};
 
-	for (let i = 0; i < argv.length; i++) {
+	const startIndex = argv[0] === "start" ? 1 : 0;
+	for (let i = startIndex; i < argv.length; i++) {
 		const arg = argv[i];
 		const next = argv[i + 1];
 		switch (arg) {
@@ -167,7 +170,23 @@ async function main() {
 	}
 }
 
-main().catch((err) => {
-	process.stderr.write(`naia-bridge fatal: ${err instanceof Error ? err.message : String(err)}\n`);
-	process.exit(1);
-});
+function isDirectExecution() {
+	if (!process.argv[1]) return false;
+	try {
+		return (
+			fs.realpathSync(path.resolve(process.argv[1])) ===
+			fs.realpathSync(fileURLToPath(import.meta.url))
+		);
+	} catch {
+		return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+	}
+}
+
+if (isDirectExecution()) {
+	main().catch((err) => {
+		process.stderr.write(
+			`naia-bridge fatal: ${err instanceof Error ? err.message : String(err)}\n`,
+		);
+		process.exit(1);
+	});
+}

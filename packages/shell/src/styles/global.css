@@ -13964,3 +13964,176 @@ body.resizing-col * {
 	border-radius: 8px;
 	background: rgba(56, 189, 248, 0.12);
 }
+
+/* Local Bridge Settings Section (Settings > Brain) */
+.local-bridge-settings {
+	min-width: 0;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+.local-bridge-settings .settings-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.local-bridge-settings .settings-row > input {
+	flex: 1 1 160px;
+	min-width: 0;
+}
+
+.local-bridge-step-title {
+	margin: 0 0 8px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	font-weight: 700;
+	color: var(--text-primary);
+}
+
+.local-bridge-step-group {
+	margin-top: 14px;
+	padding-top: 12px;
+	border-top: 1px solid var(--border-color);
+}
+
+.local-bridge-install-guide {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px;
+	border: 1px solid var(--border-color);
+	border-radius: 10px;
+	background: var(--bg-surface);
+	min-width: 0;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+.local-bridge-desktop-card {
+	padding: 10px 12px;
+	border: 1px solid var(--border-color);
+	border-left: 3px solid var(--accent);
+	border-radius: 8px;
+	background: var(--accent-bg);
+	color: var(--text-primary);
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	line-height: 1.5;
+}
+
+.local-bridge-desktop-card a {
+	color: var(--accent);
+	font-weight: 600;
+	text-decoration: underline;
+}
+
+.local-bridge-manual-collapsible {
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--bg-base);
+	overflow: hidden;
+	min-width: 0;
+}
+
+.local-bridge-manual-toggle {
+	width: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 9px 12px;
+	border: 0;
+	background: transparent;
+	color: var(--text-primary);
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	font-weight: 600;
+	text-align: left;
+	cursor: pointer;
+}
+
+.local-bridge-manual-toggle:hover {
+	background: var(--hover-bg);
+}
+
+.local-bridge-manual-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 0 12px 12px;
+	min-width: 0;
+}
+
+.local-bridge-code-block {
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--bg-surface);
+	overflow: hidden;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.local-bridge-code-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border-color);
+	background: var(--bg-surface-2);
+}
+
+.local-bridge-code-lang {
+	font-family: var(--mono);
+	font-size: calc(11px * var(--ui-font-scale, 1));
+	color: var(--text-secondary);
+}
+
+.local-bridge-copy-btn {
+	flex-shrink: 0;
+	padding: 4px 10px;
+	border: 1px solid var(--border-color);
+	border-radius: 6px;
+	background: var(--bg-surface);
+	color: var(--text-primary);
+	font-size: calc(11px * var(--ui-font-scale, 1));
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.local-bridge-copy-btn:hover {
+	background: var(--hover-bg);
+	border-color: var(--accent);
+}
+
+.local-bridge-code-pre {
+	margin: 0;
+	padding: 10px 12px;
+	overflow-x: auto;
+	max-width: 100%;
+	box-sizing: border-box;
+	background: var(--bg-base);
+	color: var(--text-primary);
+	font-family: var(--mono);
+	font-size: calc(11.5px * var(--ui-font-scale, 1));
+	line-height: 1.55;
+	white-space: pre;
+	-webkit-overflow-scrolling: touch;
+}
+
+.local-bridge-code-pre code {
+	font-family: inherit;
+	font-size: inherit;
+	color: inherit;
+	background: transparent;
+}
+
+@media (max-width: 480px) {
+	.local-bridge-install-guide {
+		padding: 10px;
+	}
+
+	.local-bridge-settings .settings-row > button {
+		flex: 1 1 auto;
+	}
+}

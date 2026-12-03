@@ -34,8 +34,12 @@ export interface LocalBridgeSettingsSectionProps {
 type LocalBridgeExecutionMode = "local" | "remote-ssh";
 type LocalAiEngineAdapter = Exclude<LocalBridgeAdapter, "ssh">;
 
-const NPX_QUICK_RUN_CMD = "npx @naia/bridge start";
-const NPM_GLOBAL_INSTALL_CMD = "npm install -g @naia/bridge && naia-bridge start";
+export const MANUAL_BRIDGE_RUN_CMD = [
+	"git clone --depth 1 https://github.com/nextain/naia-shell.git",
+	"cd naia-shell/packages/naia-bridge",
+	"npm install && npm run build",
+	"node ./bin/naia-bridge.mjs",
+].join("\n");
 
 const MAS_SANDBOX_NOTICE =
 	"macOS App Store 샌드박스 환경에서는 터미널에서 naia-bridge를 직접 실행한 뒤 아래 6자리 코드로 연결하세요.";
@@ -81,7 +85,8 @@ export function LocalBridgeSettingsSection({
 		useState<LocalAiEngineAdapter>(() =>
 			config.adapter === "ssh" ? "agy" : config.adapter,
 		);
-	const [copiedKey, setCopiedKey] = useState<"npx" | "npm" | null>(null);
+	const [copiedManual, setCopiedManual] = useState(false);
+	const [manualOpen, setManualOpen] = useState(false);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const executionMode: LocalBridgeExecutionMode =
@@ -158,7 +163,7 @@ export function LocalBridgeSettingsSection({
 				}),
 			);
 			setWebChatEngine("local-bridge");
-			setStatusMessage("Embedded bridge started and paired");
+			setStatusMessage("내장 브리지 시작 및 페어링 완료");
 		} finally {
 			setBusy(false);
 		}
@@ -187,7 +192,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
-			setStatusMessage("Embedded bridge stopped");
+			setStatusMessage("내장 브리지 중지됨");
 		} finally {
 			setBusy(false);
 		}
@@ -200,7 +205,7 @@ export function LocalBridgeSettingsSection({
 			const res = await probeLocalBridge(config.baseUrl, fetchImpl);
 			setHealth(res);
 			if (!res.ok) {
-				setStatusMessage(res.error ?? "Connection failed");
+				setStatusMessage(res.error ?? "연결 실패");
 			}
 		} finally {
 			setBusy(false);
@@ -220,9 +225,9 @@ export function LocalBridgeSettingsSection({
 			if (res.ok) {
 				setPaired(true);
 				setPairCode("");
-				setStatusMessage("Paired");
+				setStatusMessage("페어링 완료");
 			} else {
-				setStatusMessage(res.error ?? "Pairing failed");
+				setStatusMessage(res.error ?? "페어링 실패");
 			}
 		} finally {
 			setBusy(false);
@@ -238,7 +243,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
-			setStatusMessage("Disconnected");
+			setStatusMessage("연결 해제됨");
 		} finally {
 			setBusy(false);
 		}
@@ -261,7 +266,7 @@ export function LocalBridgeSettingsSection({
 		}
 	};
 
-	const handleCopyCommand = async (key: "npx" | "npm", command: string) => {
+	const handleCopyManualCommand = async () => {
 		try {
 			const clipboard =
 				typeof navigator !== "undefined" ? navigator.clipboard : undefined;
@@ -271,13 +276,13 @@ export function LocalBridgeSettingsSection({
 				);
 				return;
 			}
-			await clipboard.writeText(command);
-			setCopiedKey(key);
+			await clipboard.writeText(MANUAL_BRIDGE_RUN_CMD);
+			setCopiedManual(true);
 			if (copyTimerRef.current) {
 				clearTimeout(copyTimerRef.current);
 			}
 			copyTimerRef.current = setTimeout(() => {
-				setCopiedKey((curr) => (curr === key ? null : curr));
+				setCopiedManual(false);
 			}, 2000);
 		} catch {
 			setStatusMessage(
@@ -308,301 +313,354 @@ export function LocalBridgeSettingsSection({
 			data-testid="local-bridge-settings-section"
 		>
 			<div className="settings-section-divider">
-				<span>Local Bridge (Web + Bridge = App)</span>
+				<span>로컬 브리지 (Local Bridge)</span>
 			</div>
-
-			{desktopAvailable && (
-				<div
-					className="settings-field"
-					data-testid="local-bridge-desktop-section"
-				>
-					<div className="settings-row">
-						<button
-							type="button"
-							className="btn-primary"
-							data-testid="local-bridge-desktop-start-btn"
-							disabled={busy || externalLoopbackRequired}
-							onClick={() => void handleDesktopStartAndPair()}
-						>
-							내장 브리지 시작 및 자동 페어링
-						</button>
-						<button
-							type="button"
-							className="btn-secondary"
-							data-testid="local-bridge-desktop-stop-btn"
-							disabled={busy}
-							onClick={() => void handleDesktopStop()}
-						>
-							내장 브리지 중지
-						</button>
-					</div>
-					{externalLoopbackRequired && (
-						<div
-							className="settings-hint"
-							data-testid="local-bridge-mas-notice"
-						>
-							{MAS_SANDBOX_NOTICE}
-						</div>
-					)}
-					{desktopSnapshot?.running && desktopSnapshot.port && (
-						<div
-							className="settings-hint"
-							data-testid="local-bridge-desktop-status"
-						>
-							Embedded sidecar running on{" "}
-							{desktopSnapshot.host ?? "127.0.0.1"}:{desktopSnapshot.port}
-						</div>
-					)}
-				</div>
-			)}
 
 			<div
 				className="settings-field local-bridge-install-guide"
 				data-testid="local-bridge-install-guide"
 			>
-				<div className="settings-hint">
-					<strong>1단계 · 로컬 브리지 설치 및 실행</strong>
+				<div
+					className="local-bridge-step-title"
+					data-testid="local-bridge-step-1"
+				>
+					1단계 · 브리지 실행
 				</div>
-				<div className="settings-row">
-					<code>{NPX_QUICK_RUN_CMD}</code>
-					<button
-						type="button"
-						className="btn-secondary"
-						data-testid="local-bridge-copy-npx-btn"
-						onClick={() => void handleCopyCommand("npx", NPX_QUICK_RUN_CMD)}
-					>
-						{copiedKey === "npx" ? "복사됨" : "복사"}
-					</button>
-				</div>
-				<div className="settings-row">
-					<code>{NPM_GLOBAL_INSTALL_CMD}</code>
-					<button
-						type="button"
-						className="btn-secondary"
-						data-testid="local-bridge-copy-npm-btn"
-						onClick={() =>
-							void handleCopyCommand("npm", NPM_GLOBAL_INSTALL_CMD)
-						}
-					>
-						{copiedKey === "npm" ? "복사됨" : "복사"}
-					</button>
-				</div>
-				{!desktopAvailable && (
+
+				{desktopAvailable ? (
 					<div
-						className="settings-hint"
+						className="settings-field"
+						data-testid="local-bridge-desktop-section"
+					>
+						<div className="settings-row">
+							<button
+								type="button"
+								className="btn-primary"
+								data-testid="local-bridge-desktop-start-btn"
+								disabled={busy || externalLoopbackRequired}
+								onClick={() => void handleDesktopStartAndPair()}
+							>
+								내장 브리지 시작 및 자동 페어링
+							</button>
+							<button
+								type="button"
+								className="btn-secondary"
+								data-testid="local-bridge-desktop-stop-btn"
+								disabled={busy}
+								onClick={() => void handleDesktopStop()}
+							>
+								내장 브리지 중지
+							</button>
+						</div>
+						{externalLoopbackRequired && (
+							<div
+								className="settings-hint"
+								data-testid="local-bridge-mas-notice"
+							>
+								{MAS_SANDBOX_NOTICE}
+							</div>
+						)}
+						{desktopSnapshot?.running && desktopSnapshot.port && (
+							<div
+								className="settings-hint"
+								data-testid="local-bridge-desktop-status"
+							>
+								내장 브리지 실행 중 ({desktopSnapshot.host ?? "127.0.0.1"}:
+								{desktopSnapshot.port})
+							</div>
+						)}
+					</div>
+				) : (
+					<div
+						className="local-bridge-desktop-card"
 						data-testid="local-bridge-desktop-download-note"
 					>
-						데스크톱 Naia 앱에는 자동 페어링 내장 브리지가 포함되어 있어 별도 CLI
-						실행 없이 바로 연결할 수 있습니다.{" "}
-						<a
-							href="https://www.naia.land/download"
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							데스크톱 앱 다운로드
-						</a>
+						<strong>권장: 데스크톱 Naia 앱 내장 브리지 (자동 페어링)</strong>
+						<div>
+							데스크톱 Naia 앱에는 자동 페어링 내장 브리지가 포함되어 있어 별도
+							터미널 실행 없이 바로 연결할 수 있습니다.{" "}
+							<a
+								href="https://www.naia.land/download"
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								데스크톱 앱 다운로드
+							</a>
+						</div>
 					</div>
 				)}
+
+				<div className="local-bridge-manual-collapsible">
+					<button
+						type="button"
+						className="local-bridge-manual-toggle"
+						data-testid="local-bridge-manual-toggle"
+						aria-expanded={manualOpen}
+						aria-controls="local-bridge-manual-panel"
+						onClick={() => setManualOpen((prev) => !prev)}
+					>
+						<span>터미널에서 직접 실행하기 (수동 실행 · Node 22+)</span>
+						<span aria-hidden="true">{manualOpen ? "▾" : "▸"}</span>
+					</button>
+					{manualOpen && (
+						<div
+							id="local-bridge-manual-panel"
+							className="local-bridge-manual-panel"
+							data-testid="local-bridge-manual-panel"
+						>
+							<div className="settings-hint">
+								아래 명령을 터미널에서 실행한 뒤 출력되는 6자리{" "}
+								<strong>Pairing code</strong>를 아래 2단계 입력란에 넣으세요.
+							</div>
+							<div className="local-bridge-code-block">
+								<div className="local-bridge-code-header">
+									<span className="local-bridge-code-lang">
+										Terminal (Node 22+)
+									</span>
+									<button
+										type="button"
+										className="local-bridge-copy-btn"
+										data-testid="local-bridge-copy-manual-btn"
+										onClick={() => void handleCopyManualCommand()}
+									>
+										{copiedManual ? "복사됨" : "복사"}
+									</button>
+								</div>
+								<pre className="local-bridge-code-pre">
+									<code data-testid="local-bridge-manual-cmd">
+										{MANUAL_BRIDGE_RUN_CMD}
+									</code>
+								</pre>
+							</div>
+						</div>
+					)}
+				</div>
+
 				<div className="settings-hint" data-testid="local-bridge-browser-notice">
 					웹 브라우저에서는 Chromium(Chrome/Edge) 또는 Firefox 환경의 로컬
 					연결(127.0.0.1)을 권장합니다.
 				</div>
 			</div>
 
-			<div className="settings-field">
-				<label htmlFor="local-bridge-url">Bridge URL</label>
-				<div className="settings-row">
-					<input
-						id="local-bridge-url"
-						type="text"
-						data-testid="local-bridge-url"
-						value={config.baseUrl}
-						onChange={(e) => updateConfig({ baseUrl: e.target.value })}
-						placeholder="http://127.0.0.1:3940"
-					/>
-					<button
-						type="button"
-						className="btn-secondary"
-						data-testid="local-bridge-probe-btn"
-						disabled={busy}
-						onClick={() => void handleProbe()}
-					>
-						Check Connection
-					</button>
-				</div>
-				{health && (
-					<div
-						className="settings-hint"
-						data-testid="local-bridge-health-status"
-					>
-						{health.ok
-							? `Connected${health.version ? ` (v${health.version})` : ""}`
-							: `Disconnected: ${health.error ?? "unreachable"}`}
-					</div>
-				)}
-				{health?.ok && health.adapters && health.adapters.length > 0 && (
-					<ul
-						className="settings-summary-list"
-						data-testid="local-bridge-adapters-list"
-					>
-						{health.adapters.map((item) => (
-							<li key={item.id}>
-								{item.id}: {item.available ? "ready" : "unavailable"}
-							</li>
-						))}
-					</ul>
-				)}
-			</div>
-
-			<div className="settings-field">
-				<label htmlFor="local-bridge-pair-code">6-Digit Pairing Code</label>
-				<div className="settings-row">
-					<input
-						id="local-bridge-pair-code"
-						type="text"
-						inputMode="numeric"
-						maxLength={6}
-						data-testid="local-bridge-pair-code"
-						value={pairCode}
-						onChange={(e) => setPairCode(e.target.value)}
-						placeholder="123456"
-					/>
-					<button
-						type="button"
-						className="btn-secondary"
-						data-testid="local-bridge-pair-btn"
-						disabled={busy || pairCode.trim().length === 0}
-						onClick={() => void handlePair()}
-					>
-						Pair
-					</button>
-					<button
-						type="button"
-						className="btn-secondary"
-						data-testid="local-bridge-revoke-btn"
-						disabled={busy}
-						onClick={() => void handleRevoke()}
-					>
-						Disconnect / Revoke
-					</button>
-				</div>
-				<div className="settings-hint" data-testid="local-bridge-pair-help">
-					터미널에서 naia-bridge를 실행하면 출력되는 6자리 PIN 코드를 입력하세요.
-					(데스크톱 앱은 위 &apos;내장 브리지 시작&apos;으로 자동 페어링됩니다)
-				</div>
-				<div className="settings-hint" data-testid="local-bridge-pair-status">
-					{paired ? "Paired" : "Not paired"}
-					{statusMessage ? ` · ${statusMessage}` : ""}
-				</div>
-			</div>
-
-			<div className="settings-field settings-toggle-row">
-				<label htmlFor="local-bridge-persist-token">
-					Persist token in localStorage (default: sessionStorage only)
-				</label>
-				<input
-					id="local-bridge-persist-token"
-					type="checkbox"
-					data-testid="local-bridge-persist-token"
-					checked={config.persistToken}
-					onChange={(e) => updateConfig({ persistToken: e.target.checked })}
-				/>
-			</div>
-
-			<div className="settings-field">
-				<label htmlFor="local-bridge-execution-mode">
-					실행 위치 / 연결 방식
-				</label>
-				<select
-					id="local-bridge-execution-mode"
-					data-testid="local-bridge-execution-mode"
-					value={executionMode}
-					onChange={(e) =>
-						handleExecutionModeChange(
-							e.target.value as LocalBridgeExecutionMode,
-						)
-					}
+			<div className="local-bridge-step-group">
+				<div
+					className="local-bridge-step-title"
+					data-testid="local-bridge-step-2"
 				>
-					{EXECUTION_MODE_OPTIONS.map((opt) => (
-						<option key={opt.id} value={opt.id}>
-							{opt.label}
-						</option>
-					))}
-				</select>
+					2단계 · 연결 및 페어링
+				</div>
+
+				<div className="settings-field">
+					<label htmlFor="local-bridge-url">브리지 주소</label>
+					<div className="settings-row">
+						<input
+							id="local-bridge-url"
+							type="text"
+							data-testid="local-bridge-url"
+							value={config.baseUrl}
+							onChange={(e) => updateConfig({ baseUrl: e.target.value })}
+							placeholder="http://127.0.0.1:3940"
+						/>
+						<button
+							type="button"
+							className="btn-secondary"
+							data-testid="local-bridge-probe-btn"
+							disabled={busy}
+							onClick={() => void handleProbe()}
+						>
+							연결 확인
+						</button>
+					</div>
+					{health && (
+						<div
+							className="settings-hint"
+							data-testid="local-bridge-health-status"
+						>
+							{health.ok
+								? `연결됨${health.version ? ` (v${health.version})` : ""}`
+								: `연결되지 않음: ${health.error ?? "응답 없음"}`}
+						</div>
+					)}
+					{health?.ok && health.adapters && health.adapters.length > 0 && (
+						<ul
+							className="settings-summary-list"
+							data-testid="local-bridge-adapters-list"
+						>
+							{health.adapters.map((item) => (
+								<li key={item.id}>
+									{item.id}: {item.available ? "사용 가능" : "미설치"}
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+
+				<div className="settings-field">
+					<label htmlFor="local-bridge-pair-code">6자리 페어링 코드</label>
+					<div className="settings-row">
+						<input
+							id="local-bridge-pair-code"
+							type="text"
+							inputMode="numeric"
+							maxLength={6}
+							data-testid="local-bridge-pair-code"
+							value={pairCode}
+							onChange={(e) => setPairCode(e.target.value)}
+							placeholder="123456"
+						/>
+						<button
+							type="button"
+							className="btn-secondary"
+							data-testid="local-bridge-pair-btn"
+							disabled={busy || pairCode.trim().length === 0}
+							onClick={() => void handlePair()}
+						>
+							연결
+						</button>
+						<button
+							type="button"
+							className="btn-secondary"
+							data-testid="local-bridge-revoke-btn"
+							disabled={busy}
+							onClick={() => void handleRevoke()}
+						>
+							연결 해제
+						</button>
+					</div>
+					<div className="settings-hint" data-testid="local-bridge-pair-help">
+						터미널에서 node ./bin/naia-bridge.mjs를 실행하면 출력되는 6자리
+						Pairing code를 입력하세요. (데스크톱 앱은 위 &apos;내장 브리지
+						시작&apos;으로 자동 페어링됩니다)
+					</div>
+					<div className="settings-hint" data-testid="local-bridge-pair-status">
+						{paired ? "페어링됨" : "미연결"}
+						{statusMessage ? ` · ${statusMessage}` : ""}
+					</div>
+				</div>
+
+				<div className="settings-field settings-toggle-row">
+					<label htmlFor="local-bridge-persist-token">
+						토큰을 localStorage에 유지 (기본값: 현재 탭 sessionStorage만 사용)
+					</label>
+					<input
+						id="local-bridge-persist-token"
+						type="checkbox"
+						data-testid="local-bridge-persist-token"
+						checked={config.persistToken}
+						onChange={(e) => updateConfig({ persistToken: e.target.checked })}
+					/>
+				</div>
 			</div>
 
-			{executionMode === "local" && (
+			<div className="local-bridge-step-group">
+				<div
+					className="local-bridge-step-title"
+					data-testid="local-bridge-step-3"
+				>
+					3단계 · 실행 위치 및 AI 엔진 선택
+				</div>
+
 				<div className="settings-field">
-					<label htmlFor="local-bridge-adapter">AI 에이전트 / 두뇌 엔진</label>
+					<label htmlFor="local-bridge-execution-mode">
+						실행 위치 / 연결 방식
+					</label>
 					<select
-						id="local-bridge-adapter"
-						data-testid="local-bridge-adapter"
-						value={config.adapter}
+						id="local-bridge-execution-mode"
+						data-testid="local-bridge-execution-mode"
+						value={executionMode}
 						onChange={(e) =>
-							handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
+							handleExecutionModeChange(
+								e.target.value as LocalBridgeExecutionMode,
+							)
 						}
 					>
-						{AI_ENGINE_OPTIONS.map((opt) => (
+						{EXECUTION_MODE_OPTIONS.map((opt) => (
 							<option key={opt.id} value={opt.id}>
 								{opt.label}
 							</option>
 						))}
 					</select>
 				</div>
-			)}
 
-			{executionMode === "local" && config.adapter === "local-openai" && (
-				<>
+				{executionMode === "local" && (
 					<div className="settings-field">
-						<label htmlFor="local-bridge-endpoint">Local OpenAI Endpoint</label>
+						<label htmlFor="local-bridge-adapter">
+							AI 에이전트 / 두뇌 엔진
+						</label>
+						<select
+							id="local-bridge-adapter"
+							data-testid="local-bridge-adapter"
+							value={config.adapter}
+							onChange={(e) =>
+								handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
+							}
+						>
+							{AI_ENGINE_OPTIONS.map((opt) => (
+								<option key={opt.id} value={opt.id}>
+									{opt.label}
+								</option>
+							))}
+						</select>
+					</div>
+				)}
+
+				{executionMode === "local" && config.adapter === "local-openai" && (
+					<>
+						<div className="settings-field">
+							<label htmlFor="local-bridge-endpoint">
+								로컬 OpenAI 엔드포인트
+							</label>
+							<input
+								id="local-bridge-endpoint"
+								type="text"
+								data-testid="local-bridge-endpoint"
+								value={config.endpoint ?? ""}
+								onChange={(e) => updateConfig({ endpoint: e.target.value })}
+								placeholder="http://127.0.0.1:11434/v1"
+							/>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="local-bridge-model">모델 이름</label>
+							<input
+								id="local-bridge-model"
+								type="text"
+								data-testid="local-bridge-model"
+								value={config.model ?? ""}
+								onChange={(e) => updateConfig({ model: e.target.value })}
+								placeholder="llama3.2"
+							/>
+						</div>
+					</>
+				)}
+
+				{executionMode === "remote-ssh" && (
+					<div className="settings-field">
+						<label htmlFor="local-bridge-ssh-target">
+							SSH 대상 (user@host)
+						</label>
 						<input
-							id="local-bridge-endpoint"
+							id="local-bridge-ssh-target"
 							type="text"
-							data-testid="local-bridge-endpoint"
-							value={config.endpoint ?? ""}
-							onChange={(e) => updateConfig({ endpoint: e.target.value })}
-							placeholder="http://127.0.0.1:11434/v1"
+							data-testid="local-bridge-ssh-target"
+							value={config.target ?? ""}
+							onChange={(e) => updateConfig({ target: e.target.value })}
+							placeholder="user@host"
 						/>
 					</div>
-					<div className="settings-field">
-						<label htmlFor="local-bridge-model">Model Name</label>
-						<input
-							id="local-bridge-model"
-							type="text"
-							data-testid="local-bridge-model"
-							value={config.model ?? ""}
-							onChange={(e) => updateConfig({ model: e.target.value })}
-							placeholder="llama3.2"
-						/>
-					</div>
-				</>
-			)}
+				)}
 
-			{executionMode === "remote-ssh" && (
-				<div className="settings-field">
-					<label htmlFor="local-bridge-ssh-target">SSH 대상 (user@host)</label>
+				<div className="settings-field settings-toggle-row">
+					<label htmlFor="local-bridge-enable-toggle">
+						로컬 브리지 엔진 사용
+					</label>
 					<input
-						id="local-bridge-ssh-target"
-						type="text"
-						data-testid="local-bridge-ssh-target"
-						value={config.target ?? ""}
-						onChange={(e) => updateConfig({ target: e.target.value })}
-						placeholder="user@host"
+						id="local-bridge-enable-toggle"
+						type="checkbox"
+						data-testid="local-bridge-enable-toggle"
+						checked={enabled}
+						onChange={(e) => handleToggleEngine(e.target.checked)}
 					/>
 				</div>
-			)}
-
-			<div className="settings-field settings-toggle-row">
-				<label htmlFor="local-bridge-enable-toggle">
-					Use Local Bridge Engine
-				</label>
-				<input
-					id="local-bridge-enable-toggle"
-					type="checkbox"
-					data-testid="local-bridge-enable-toggle"
-					checked={enabled}
-					onChange={(e) => handleToggleEngine(e.target.checked)}
-				/>
 			</div>
 		</section>
 	);
