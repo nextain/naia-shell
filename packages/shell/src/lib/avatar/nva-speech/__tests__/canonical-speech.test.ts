@@ -245,6 +245,15 @@ describe("no sound-independent mouth loop in Shell product code (SoT 8)", () => 
 		"volume threshold mouth",
 		"approximate plan",
 	]);
+	// 근거: D17-rev1 2026-12-03 대표님 승인 1578083614690902069
+	// 명시적 경량 발화 스키마·닫힌 입 방지 게이트 파일에 한해 openness/mouthOpenness
+	// 식별자 스캔을 예외 허용한다. 캔버스 입 그리기(drawMouth, .ellipse, bezierCurveTo 등),
+	// aiueo 루프, 음량 임계치, approximate, talking 루프는 이 파일에서도 계속 금지한다.
+	const D17_REV1_OPENNESS_GATE_FILES = new Set([
+		"lib/avatar/nva-speech/speech-tier-schema.ts",
+	]);
+	const DRAWN_MOUTH_CANVAS_FORBIDDEN =
+		/draw[_-]?mouth|mouth[_-]?(shape|path|draw)|\.ellipse\(|quadraticCurveTo|bezierCurveTo/i;
 
 	it("no product line carries an SoT 3 drift trace (volume threshold, drawn mouth, approximate, aiueo, talking loop)", () => {
 		const offenders: string[] = [];
@@ -255,12 +264,36 @@ describe("no sound-independent mouth loop in Shell product code (SoT 8)", () => 
 				.forEach((line, index) => {
 					for (const [label, pattern] of DRIFT) {
 						if (INPUT_SIDE.has(name) && INPUT_SIDE_WAIVED.has(label)) continue;
+						if (
+							label === "drawn mouth" &&
+							D17_REV1_OPENNESS_GATE_FILES.has(name) &&
+							!DRAWN_MOUTH_CANVAS_FORBIDDEN.test(line)
+						) {
+							continue;
+						}
 						if (pattern.test(line))
 							offenders.push(`${name}:${index + 1} ${label}: ${line.trim()}`);
 					}
 				});
 		}
 		expect(offenders).toEqual([]);
+	});
+
+	it("D17-rev1 openness gate waiver keeps drawn-mouth canvas primitives forbidden", () => {
+		const canvasSamples = [
+			"drawMouth(ctx, openness);",
+			"ctx.ellipse(x, y, w, h, 0, 0, 7);",
+			"ctx.quadraticCurveTo(x1, y1, x2, y2);",
+			"ctx.bezierCurveTo(x1, y1, x2, y2, x3, y3);",
+		];
+		for (const sample of canvasSamples) {
+			expect(DRAWN_MOUTH_CANVAS_FORBIDDEN.test(sample), sample).toBe(true);
+		}
+		expect(
+			DRAWN_MOUTH_CANVAS_FORBIDDEN.test(
+				"validateLightMouthOpennessGate(manifest, minOpennessDelta)",
+			),
+		).toBe(false);
 	});
 
 	it("the drift scan catches each forbidden trace", () => {
