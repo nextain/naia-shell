@@ -612,4 +612,96 @@ describe("sync-engine", () => {
 		const untouched = sanitizeSettingsJsonForUpload("work/config.json", raw);
 		expect(untouched).toBe(raw);
 	});
+
+	it("fails closed on malformed settings JSON containing API keys during sanitize, scan, and upload", async () => {
+		const brokenPayload = '{ "apiKey": "sk-secret", broken';
+		const brokenBytes = new TextEncoder().encode(brokenPayload);
+
+		// 1. Pure sanitizer must fail closed (return null, never original bytes)
+		const sanitizedConfig = sanitizeSettingsJsonForUpload(
+			"naia-settings/config.json",
+			brokenBytes,
+		);
+		expect(sanitizedConfig).toBeNull();
+		expect(sanitizedConfig).not.toBe(brokenBytes);
+
+		const sanitizedLlm = sanitizeSettingsJsonForUpload(
+			"naia-settings/llm.json",
+			brokenBytes,
+		);
+		expect(sanitizedLlm).toBeNull();
+
+		// Non-target files still return original bytes reference unchanged
+		const untouchedWork = sanitizeSettingsJsonForUpload(
+			"work/broken.json",
+			brokenBytes,
+		);
+		expect(untouchedWork).toBe(brokenBytes);
+
+		// 2. scanLocalFiles must exclude malformed settings JSON and increment skippedCount
+		const { fs } = createMemoryWebFs();
+		const { adapter, remote } = createMemoryAdapter();
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/config.json"),
+			brokenPayload,
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/llm.json"),
+			brokenPayload,
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/ui-config.json"),
+			JSON.stringify({ theme: "dark" }),
+		);
+
+		const scan = await scanLocalFiles(fs, ["naia-settings"]);
+		expect(scan.files.map((f) => f.path)).toEqual([
+			"naia-settings/ui-config.json",
+		]);
+		expect(scan.skippedCount).toBeGreaterThanOrEqual(2);
+
+		// 3. executeSync must never upload malformed settings JSON to the cloud adapter
+		const res = await executeSync({
+			adapter,
+			webFs: fs,
+			direction: "upload",
+			rootDirs: ["naia-settings"],
+		});
+		expect(res.uploaded).toBe(1);
+		expect(res.skipped).toBeGreaterThanOrEqual(2);
+		expect(remote.has("naia-settings/config.json")).toBe(false);
+		expect(remote.has("naia-settings/llm.json")).toBe(false);
+		expect(remote.has("naia-settings/ui-config.json")).toBe(true);
+
+		// 4. TOCTOU defense: if config.json becomes malformed between scan and upload, executeSync still blocks upload
+		const { fs: toctouFs } = createMemoryWebFs();
+		const { adapter: toctouAdapter, remote: toctouRemote } =
+			createMemoryAdapter();
+		const configOpfsPath = webAdkOpfsPath("naia-settings/config.json");
+		await toctouFs.writeBytes(
+			configOpfsPath,
+			JSON.stringify({ persona: "naia", apiKey: "sk-initial" }),
+		);
+		let configReadCount = 0;
+		const originalReadBytes = toctouFs.readBytes!.bind(toctouFs);
+		toctouFs.readBytes = async (path: string) => {
+			if (path === configOpfsPath) {
+				configReadCount++;
+				if (configReadCount >= 2) {
+					return brokenBytes;
+				}
+			}
+			return originalReadBytes(path);
+		};
+
+		const toctouRes = await executeSync({
+			adapter: toctouAdapter,
+			webFs: toctouFs,
+			direction: "upload",
+			rootDirs: ["naia-settings"],
+		});
+		expect(toctouRes.uploaded).toBe(0);
+		expect(toctouRes.skipped).toBeGreaterThanOrEqual(1);
+		expect(toctouRemote.has("naia-settings/config.json")).toBe(false);
+	});
 });
