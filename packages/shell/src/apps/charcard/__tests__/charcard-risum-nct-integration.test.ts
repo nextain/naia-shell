@@ -16,6 +16,12 @@ import {
 	parseCharacterCardBytes,
 } from "../card-parser";
 import { createMemoryCardStorage } from "../card-store";
+import {
+	CHARCARD_ENGLISH_MESSAGES,
+	CHARCARD_KOREAN_MESSAGES,
+	type CharCardMessageKey,
+	charCardText,
+} from "../locales/messages";
 import { NAIA_CARD_SCHEMA_VERSION } from "../naia-card-schema";
 import { NCT_FORMAT_VERSION } from "../nct-package";
 
@@ -493,5 +499,35 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		expect(screen.getByTestId("charcard-error-panel").textContent).toContain(
 			".nct",
 		);
+	});
+
+	it("advertises .risum/RISUM and .nct/NCT across all 5 EN/KO user-facing guidance and format-error locale keys", () => {
+		const subtitleKeys: CharCardMessageKey[] = [
+			"charcard.subtitle",
+			"charcard.subtitleMemoryOnly",
+		];
+		const extensionHintKeys: CharCardMessageKey[] = [
+			"charcard.importDropHint",
+			"charcard.emptyList",
+			"charcard.error.NOT_PNG_OR_JSON",
+		];
+
+		for (const key of subtitleKeys) {
+			const en = CHARCARD_ENGLISH_MESSAGES[key];
+			const ko = CHARCARD_KOREAN_MESSAGES[key];
+			expect(en).toContain("PNG, JSON, CHARX, RISUM, or NCT");
+			expect(ko).toContain("PNG·JSON·CHARX·RISUM·NCT");
+			expect(charCardText(key, undefined, "en")).toBe(en);
+			expect(charCardText(key, undefined, "ko")).toBe(ko);
+		}
+
+		for (const key of extensionHintKeys) {
+			const en = CHARCARD_ENGLISH_MESSAGES[key];
+			const ko = CHARCARD_KOREAN_MESSAGES[key];
+			expect(en).toContain(".png, .json, .charx, .risum, or .nct");
+			expect(ko).toContain(".png, .json, .charx, .risum, .nct");
+			expect(charCardText(key, undefined, "en")).toBe(en);
+			expect(charCardText(key, undefined, "ko")).toBe(ko);
+		}
 	});
 });

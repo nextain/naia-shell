@@ -6,9 +6,9 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 	"charcard.imageOmitted": "Image not shown because it is too large.",
 	"charcard.title": "Character Card Roleplay",
 	"charcard.subtitle":
-		"Import PNG, JSON, or CHARX character cards (V2/V3) to roleplay with Naia. Saved in this browser; clearing browsing data removes them.",
+		"Import PNG, JSON, CHARX, RISUM, or NCT character cards (V2/V3) to roleplay with Naia. Saved in this browser; clearing browsing data removes them.",
 	"charcard.subtitleMemoryOnly":
-		"Import PNG, JSON, or CHARX character cards (V2/V3) to roleplay with Naia. Starting roleplay sends the card content to your chat model.",
+		"Import PNG, JSON, CHARX, RISUM, or NCT character cards (V2/V3) to roleplay with Naia. Starting roleplay sends the card content to your chat model.",
 	"charcard.createButton": "Create",
 	"charcard.apply": "Apply",
 	"charcard.name": "Character name",
@@ -22,12 +22,12 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 	"charcard.importButton": "Add File",
 	"charcard.importPreparing": "Preparing storage…",
 	"charcard.importDropHint":
-		"Drop a .png, .json, or .charx card file here, or click Import Card",
+		"Drop a .png, .json, .charx, .risum, or .nct card file here, or click Import Card",
 	"charcard.cardListLabel": "Character Cards",
 	"charcard.sampleBadge": "Sample",
 	"charcard.importedBadge": "Imported",
 	"charcard.emptyList":
-		"No character cards yet. Import a .png, .json, or .charx card to start.",
+		"No character cards yet. Import a .png, .json, .charx, .risum, or .nct card to start.",
 	"charcard.memoryOnlyBanner":
 		"Stored for this session only (IndexedDB is unavailable in this environment).",
 	"charcard.activeBanner": "Roleplaying as {name}",
@@ -96,7 +96,7 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 	"charcard.error.CHARX_DECOMPRESSION_BOMB":
 		"The CHARX archive exceeds decompression limits (2,000 entries, 10 MB image, 50 MB total) or has mismatched entry sizes.",
 	"charcard.error.NOT_PNG_OR_JSON":
-		"Unsupported file format. Please select a Character Card PNG (.png), JSON (.json), or CHARX (.charx) file.",
+		"Unsupported file format. Please select a .png, .json, .charx, .risum, or .nct character card file.",
 	"charcard.error.PNG_CORRUPT_CHUNK":
 		"This PNG file has a damaged chunk structure or CRC32 mismatch and cannot be read.",
 	"charcard.error.PNG_NO_CARD_CHUNK":
@@ -129,9 +129,9 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.imageOmitted": "그림이 너무 커서 표시하지 않음",
 	"charcard.title": "캐릭터 카드 설정놀이",
 	"charcard.subtitle":
-		"PNG·JSON·CHARX 캐릭터 카드(V2·V3)로 나이아와 대화해요. 이 브라우저에 저장돼요. 브라우저 기록을 지우면 사라져요.",
+		"PNG·JSON·CHARX·RISUM·NCT 캐릭터 카드(V2·V3)로 나이아와 대화해요. 이 브라우저에 저장돼요. 브라우저 기록을 지우면 사라져요.",
 	"charcard.subtitleMemoryOnly":
-		"PNG·JSON·CHARX 캐릭터 카드(V2·V3)로 나이아와 대화해요. 연기를 시작하면 카드 내용이 대화 모델에 함께 보내져요.",
+		"PNG·JSON·CHARX·RISUM·NCT 캐릭터 카드(V2·V3)로 나이아와 대화해요. 연기를 시작하면 카드 내용이 대화 모델에 함께 보내져요.",
 	"charcard.createButton": "만들기",
 	"charcard.apply": "적용",
 	"charcard.name": "캐릭터 이름",
@@ -145,12 +145,12 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.importButton": "파일 추가",
 	"charcard.importPreparing": "보관함 준비 중…",
 	"charcard.importDropHint":
-		".png, .json, .charx 카드 파일을 여기에 끌어다 놓거나 카드 불러오기를 누르세요",
+		".png, .json, .charx, .risum, .nct 카드 파일을 여기에 끌어다 놓거나 카드 불러오기를 누르세요",
 	"charcard.cardListLabel": "캐릭터 카드 목록",
 	"charcard.sampleBadge": "예시",
 	"charcard.importedBadge": "불러옴",
 	"charcard.emptyList":
-		"아직 카드가 없습니다. .png, .json, .charx 카드를 불러오세요.",
+		"아직 카드가 없습니다. .png, .json, .charx, .risum, .nct 카드를 불러오세요.",
 	"charcard.memoryOnlyBanner":
 		"이번 실행 동안만 보관됩니다 (이 환경에서 IndexedDB를 쓸 수 없습니다).",
 	"charcard.activeBanner": "{name} 연기 중",
@@ -217,7 +217,7 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.error.CHARX_DECOMPRESSION_BOMB":
 		"CHARX 압축 해제 상한(항목 2,000개, 그림 10MB, 전체 50MB)을 넘었거나 선언 크기와 실제 크기가 다릅니다.",
 	"charcard.error.NOT_PNG_OR_JSON":
-		"PNG, JSON 또는 CHARX 캐릭터 카드 파일이 아닙니다. .png, .json, .charx 파일을 골라 주세요.",
+		"PNG, JSON, CHARX, RISUM 또는 NCT 캐릭터 카드 파일이 아닙니다. .png, .json, .charx, .risum, .nct 파일을 골라 주세요.",
 	"charcard.error.PNG_CORRUPT_CHUNK":
 		"PNG 파일의 덩어리(chunk) 길이 또는 CRC32가 손상되어 읽을 수 없습니다.",
 	"charcard.error.PNG_NO_CARD_CHUNK":
