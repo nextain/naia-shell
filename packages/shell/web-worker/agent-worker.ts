@@ -2,7 +2,9 @@
 import { makeKnowledgeSkillsExecutor } from "@naia-agent/adapters/knowledge-skill.js";
 import {
 	BROWSER_READ_TOOL_NAMES,
+	DEFAULT_CONVERSATION_MAX_TOKENS,
 	type WebLLMEngineLike,
+	makeAnchoredBrowserCompaction,
 	makeBrowserReadTools,
 	makePersonaSourceStore,
 	makeWebLLMProvider,
@@ -41,6 +43,7 @@ import {
 	withWebAppTools,
 } from "./web-app-tools";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
+import { makeOpfsCompactionStateStore } from "./opfs-compaction-state";
 import { makeOpfsReadFs } from "./opfs-read-fs";
 
 // YouTube search + iframe load can take a while on a cold kiosk.
@@ -51,6 +54,10 @@ const WEB_SHELL_DELEGATED_AX_TOOLS = new Set([
 	"skill_ax_doc_write",
 	"skill_ax_hwpx_fill",
 ]);
+// Soft compaction trigger at 70% of the 64K conversation token budget (44,800 tokens).
+const WEB_COMPACT_THRESHOLD_TOKENS = Math.floor(
+	DEFAULT_CONVERSATION_MAX_TOKENS * 0.7,
+);
 
 const diag: DiagnosticLog = {
 	log(message: string, ctx?: unknown) {
@@ -455,11 +462,18 @@ self.addEventListener("message", (event: MessageEvent) => {
 			fs: snapshotFs,
 			adkPath: WEB_ADK_PATH,
 		});
+		const compaction = isKioskDemo()
+			? makeAnchoredBrowserCompaction()
+			: makeAnchoredBrowserCompaction(
+					makeOpfsCompactionStateStore(() => navigator.storage.getDirectory()),
+				);
 		startBrowserAgent({
 			port: channel.port2,
 			diag,
 			provider,
 			toolExecutor,
+			compaction,
+			compactThresholdTokens: WEB_COMPACT_THRESHOLD_TOKENS,
 			personaSource: isKioskDemo()
 				? {
 						load() {
