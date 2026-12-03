@@ -6,6 +6,12 @@ export const MAX_NCT_LOCAL_COMPRESSED_BYTES = 300 * 1024 * 1024;
 export const MAX_NCT_LOCAL_UNCOMPRESSED_BYTES = 400 * 1024 * 1024;
 export const MAX_NCT_ENTRIES = 2000;
 export const MAX_NCT_JSON_ENTRY_BYTES = 8 * 1024 * 1024;
+export const MAX_NCT_VOICE_REF_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const NCT_VOICE_REF_SAMPLE_RATE = 24_000;
+export const NCT_VOICE_REF_CHANNELS = 1;
+export const MIN_NCT_VOICE_REF_DURATION_SEC = 3;
+export const MAX_NCT_VOICE_REF_DURATION_SEC = 15;
+export const DEFAULT_NCT_VOICE_REF_PATH = "audio/voice-ref.wav";
 
 export const ALLOWED_NCT_EXTENSIONS: ReadonlySet<string> = new Set([
 	".json",
@@ -23,6 +29,8 @@ export const ALLOWED_NCT_EXTENSIONS: ReadonlySet<string> = new Set([
 
 export type NctDistributionMode = "store" | "local";
 export type NctSpeechTier = "light" | "full";
+export type NctTtsMode = "cloud_preset" | "zero_shot_clone";
+export type NctVoiceConsentScope = "self_voice" | "authorized_third_party";
 
 export interface NctAvatarRef {
 	url: string;
@@ -65,7 +73,54 @@ export interface NctAudioPreset {
 	bgm_path?: string;
 	bgm_volume?: number;
 	bgm_loop?: boolean;
+	// v0.2 zero-shot voice cloning fields (all optional for v0.1 compatibility)
+	tts_mode?: NctTtsMode;
+	voice_ref_path?: string;
+	ref_sha256?: string;
+	fallback_voice?: string;
+	consent_at?: string;
+	consent_scope?: NctVoiceConsentScope;
 }
+
+export interface NctVoiceCloneResolution {
+	ttsMode: NctTtsMode;
+	hasEmbeddedVoiceRef: boolean;
+	effectiveTtsMode: "zero_shot_clone" | "cloud_preset" | "cloud_preset_fallback";
+	voiceRefPath?: string;
+	refSha256?: string;
+	fallbackVoice?: string;
+	durationSec?: number;
+}
+
+export interface InspectedVoiceRefWav {
+	sampleRate: number;
+	channels: number;
+	bitsPerSample: number;
+	dataBytes: number;
+	durationSec: number;
+}
+
+export type VoiceRefWavInspectResult =
+	| { ok: true; info: InspectedVoiceRefWav }
+	| {
+			ok: false;
+			code: "NCT_VOICE_REF_TOO_LARGE" | "NCT_INVALID_VOICE_REF_AUDIO";
+			detail?: string;
+	  };
+
+export interface NctExportEntry {
+	path: string;
+	bytes: Uint8Array;
+}
+
+export type NctExportPrepareResult =
+	| {
+			ok: true;
+			entries: NctExportEntry[];
+			audioPreset: NctAudioPreset;
+			excludedVoiceRef: boolean;
+	  }
+	| { ok: false; code: "NCT_VOICE_REF_MISSING_CONSENT"; detail?: string };
 
 export type NctValidationErrorCode =
 	| "NCT_FILE_TOO_LARGE"
@@ -84,7 +139,11 @@ export type NctValidationErrorCode =
 	| "NCT_MISSING_AVATAR"
 	| "NCT_STORE_FULL_AVATAR_REQUIRES_REF"
 	| "NCT_INVALID_AVATAR_REF"
-	| "NCT_INVALID_AUDIO_PRESET";
+	| "NCT_INVALID_AUDIO_PRESET"
+	| "NCT_VOICE_REF_TOO_LARGE"
+	| "NCT_INVALID_VOICE_REF_AUDIO"
+	| "NCT_VOICE_REF_HASH_MISMATCH"
+	| "NCT_VOICE_REF_MISSING_CONSENT";
 
 export interface NctEntrySummary {
 	path: string;
@@ -97,6 +156,7 @@ export interface InspectedNctPackage {
 	manifest: NctManifestV1;
 	cardRawJson: Record<string, unknown>;
 	audioPreset?: NctAudioPreset;
+	voiceClone?: NctVoiceCloneResolution;
 	entries: NctEntrySummary[];
 	totalCompressedBytes: number;
 	totalDeclaredUncompressedBytes: number;
@@ -120,6 +180,8 @@ interface ZipCentralDirEntry {
 
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+const ISO_8601_TIMESTAMP_RE =
+	/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const CRC32_TABLE = (() => {
 	const table = new Uint32Array(256);
@@ -151,6 +213,247 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isSpeechTier(value: unknown): value is NctSpeechTier {
 	return value === "light" || value === "full";
+}
+
+function isTtsMode(value: unknown): value is NctTtsMode {
+	return value === "cloud_preset" || value === "zero_shot_clone";
+}
+
+function isVoiceConsentScope(value: unknown): value is NctVoiceConsentScope {
+	return value === "self_voice" || value === "authorized_third_party";
+}
+
+function isValidIso8601Timestamp(value: unknown): value is string {
+	if (typeof value !== "string" || !ISO_8601_TIMESTAMP_RE.test(value)) {
+		return false;
+	}
+	const parsed = Date.parse(value);
+	return Number.isFinite(parsed);
+}
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+	const digest = await globalThis.crypto.subtle.digest(
+		"SHA-256",
+		new Uint8Array(bytes),
+	);
+	const out = new Uint8Array(digest);
+	let hex = "";
+	for (let i = 0; i < out.byteLength; i++) {
+		hex += out[i].toString(16).padStart(2, "0");
+	}
+	return hex;
+}
+
+export function inspectVoiceRefWavBytes(
+	bytes: Uint8Array,
+): VoiceRefWavInspectResult {
+	if (bytes.byteLength > MAX_NCT_VOICE_REF_BYTES) {
+		return {
+			ok: false,
+			code: "NCT_VOICE_REF_TOO_LARGE",
+			detail: `voice-ref WAV size ${bytes.byteLength} exceeds ${MAX_NCT_VOICE_REF_BYTES} bytes`,
+		};
+	}
+	if (bytes.byteLength < 44) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: "voice-ref WAV is shorter than 44-byte header",
+		};
+	}
+
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const readFourCC = (offset: number): string =>
+		String.fromCharCode(
+			bytes[offset],
+			bytes[offset + 1],
+			bytes[offset + 2],
+			bytes[offset + 3],
+		);
+
+	if (readFourCC(0) !== "RIFF" || readFourCC(8) !== "WAVE") {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: "voice-ref audio is not a RIFF/WAVE file",
+		};
+	}
+
+	let fmtFound = false;
+	let audioFormat = 0;
+	let channels = 0;
+	let sampleRate = 0;
+	let byteRate = 0;
+	let blockAlign = 0;
+	let bitsPerSample = 0;
+	let dataFound = false;
+	let dataBytes = 0;
+
+	let offset = 12;
+	while (offset + 8 <= bytes.byteLength) {
+		const chunkId = readFourCC(offset);
+		const chunkSize = view.getUint32(offset + 4, true);
+		const chunkDataStart = offset + 8;
+		const chunkDataEnd = chunkDataStart + chunkSize;
+		if (chunkDataEnd > bytes.byteLength) {
+			return {
+				ok: false,
+				code: "NCT_INVALID_VOICE_REF_AUDIO",
+				detail: `truncated WAV chunk '${chunkId}'`,
+			};
+		}
+
+		if (chunkId === "fmt ") {
+			if (chunkSize < 16) {
+				return {
+					ok: false,
+					code: "NCT_INVALID_VOICE_REF_AUDIO",
+					detail: "WAV fmt chunk shorter than 16 bytes",
+				};
+			}
+			fmtFound = true;
+			audioFormat = view.getUint16(chunkDataStart, true);
+			channels = view.getUint16(chunkDataStart + 2, true);
+			sampleRate = view.getUint32(chunkDataStart + 4, true);
+			byteRate = view.getUint32(chunkDataStart + 8, true);
+			blockAlign = view.getUint16(chunkDataStart + 12, true);
+			bitsPerSample = view.getUint16(chunkDataStart + 14, true);
+		} else if (chunkId === "data") {
+			dataFound = true;
+			dataBytes = chunkSize;
+		}
+
+		offset = chunkDataEnd + (chunkSize % 2);
+	}
+
+	if (!fmtFound || !dataFound) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: "WAV missing required fmt or data chunk",
+		};
+	}
+
+	if (audioFormat !== 1) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: `WAV audioFormat must be PCM (1), got ${audioFormat}`,
+		};
+	}
+	if (channels !== NCT_VOICE_REF_CHANNELS) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: `WAV must be mono (${NCT_VOICE_REF_CHANNELS} ch), got ${channels}`,
+		};
+	}
+	if (sampleRate !== NCT_VOICE_REF_SAMPLE_RATE) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: `WAV sampleRate must be ${NCT_VOICE_REF_SAMPLE_RATE} Hz, got ${sampleRate}`,
+		};
+	}
+	if (
+		bitsPerSample !== 8 &&
+		bitsPerSample !== 16 &&
+		bitsPerSample !== 24 &&
+		bitsPerSample !== 32
+	) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: `unsupported PCM bitsPerSample: ${bitsPerSample}`,
+		};
+	}
+
+	const expectedBlockAlign = channels * (bitsPerSample / 8);
+	const expectedByteRate = sampleRate * expectedBlockAlign;
+	if (blockAlign !== expectedBlockAlign || byteRate !== expectedByteRate) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: "inconsistent WAV blockAlign or byteRate",
+		};
+	}
+	if (dataBytes === 0 || dataBytes % expectedBlockAlign !== 0) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: "WAV data chunk empty or misaligned",
+		};
+	}
+
+	const durationSec = dataBytes / expectedByteRate;
+	if (
+		durationSec < MIN_NCT_VOICE_REF_DURATION_SEC ||
+		durationSec > MAX_NCT_VOICE_REF_DURATION_SEC
+	) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_VOICE_REF_AUDIO",
+			detail: `WAV duration ${durationSec.toFixed(2)}s outside [${MIN_NCT_VOICE_REF_DURATION_SEC}, ${MAX_NCT_VOICE_REF_DURATION_SEC}]s`,
+		};
+	}
+
+	return {
+		ok: true,
+		info: {
+			sampleRate,
+			channels,
+			bitsPerSample,
+			dataBytes,
+			durationSec,
+		},
+	};
+}
+
+export function prepareNctExportEntries(
+	entries: readonly NctExportEntry[],
+	audioPreset: NctAudioPreset,
+	options?: { includeVoiceRef?: boolean },
+): NctExportPrepareResult {
+	const includeVoiceRef = options?.includeVoiceRef === true;
+	const refPath = isNonEmptyString(audioPreset.voice_ref_path)
+		? audioPreset.voice_ref_path
+		: DEFAULT_NCT_VOICE_REF_PATH;
+
+	if (includeVoiceRef) {
+		if (
+			!isValidIso8601Timestamp(audioPreset.consent_at) ||
+			!isVoiceConsentScope(audioPreset.consent_scope)
+		) {
+			return {
+				ok: false,
+				code: "NCT_VOICE_REF_MISSING_CONSENT",
+				detail:
+					"including voice-ref.wav in export requires valid consent_at (ISO-8601) and consent_scope",
+			};
+		}
+		return {
+			ok: true,
+			entries: entries.map((entry) => ({ ...entry })),
+			audioPreset: { ...audioPreset },
+			excludedVoiceRef: false,
+		};
+	}
+
+	const targetLower = refPath.toLowerCase();
+	const filteredEntries = entries
+		.filter((entry) => entry.path.toLowerCase() !== targetLower)
+		.map((entry) => ({ ...entry }));
+
+	const sanitizedPreset: NctAudioPreset = { ...audioPreset };
+	delete sanitizedPreset.ref_sha256;
+	delete sanitizedPreset.voice_ref_path;
+
+	return {
+		ok: true,
+		entries: filteredEntries,
+		audioPreset: sanitizedPreset,
+		excludedVoiceRef: true,
+	};
 }
 
 function isUnsafeZipPath(path: string): boolean {
@@ -801,6 +1104,51 @@ function validateAudioPreset(
 		}
 	}
 
+	if (raw.tts_mode !== undefined && !isTtsMode(raw.tts_mode)) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_AUDIO_PRESET",
+			detail: "audio_preset.tts_mode must be 'cloud_preset' or 'zero_shot_clone'",
+		};
+	}
+	if (raw.voice_ref_path !== undefined) {
+		if (!isNonEmptyString(raw.voice_ref_path)) {
+			return {
+				ok: false,
+				code: "NCT_INVALID_AUDIO_PRESET",
+				detail: "audio_preset.voice_ref_path must be a non-empty string",
+			};
+		}
+		if (isUnsafeZipPath(raw.voice_ref_path)) {
+			return {
+				ok: false,
+				code: "NCT_UNSAFE_PATH",
+				detail: "audio_preset.voice_ref_path contains an unsafe path",
+			};
+		}
+	}
+	if (
+		raw.fallback_voice !== undefined &&
+		!isNonEmptyString(raw.fallback_voice)
+	) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_AUDIO_PRESET",
+			detail: "audio_preset.fallback_voice must be a non-empty string",
+		};
+	}
+	if (
+		raw.tts_mode === "zero_shot_clone" &&
+		!isNonEmptyString(raw.fallback_voice)
+	) {
+		return {
+			ok: false,
+			code: "NCT_INVALID_AUDIO_PRESET",
+			detail:
+				"audio_preset.fallback_voice is required when tts_mode is 'zero_shot_clone'",
+		};
+	}
+
 	const preset: NctAudioPreset = {
 		...(raw.voice_id !== undefined ? { voice_id: raw.voice_id } : {}),
 		...(raw.speech_rate !== undefined ? { speech_rate: raw.speech_rate } : {}),
@@ -808,6 +1156,22 @@ function validateAudioPreset(
 		...(raw.bgm_path !== undefined ? { bgm_path: raw.bgm_path } : {}),
 		...(raw.bgm_volume !== undefined ? { bgm_volume: raw.bgm_volume } : {}),
 		...(raw.bgm_loop !== undefined ? { bgm_loop: raw.bgm_loop } : {}),
+		...(raw.tts_mode !== undefined ? { tts_mode: raw.tts_mode } : {}),
+		...(raw.voice_ref_path !== undefined
+			? { voice_ref_path: raw.voice_ref_path }
+			: {}),
+		...(typeof raw.ref_sha256 === "string"
+			? { ref_sha256: raw.ref_sha256 }
+			: {}),
+		...(raw.fallback_voice !== undefined
+			? { fallback_voice: raw.fallback_voice }
+			: {}),
+		...(typeof raw.consent_at === "string"
+			? { consent_at: raw.consent_at }
+			: {}),
+		...(isVoiceConsentScope(raw.consent_scope)
+			? { consent_scope: raw.consent_scope }
+			: {}),
 	};
 
 	return { ok: true, preset };
@@ -1260,8 +1624,9 @@ export async function inspectNctPackageBytes(
 		}
 	}
 
-	// 7. Optional audio_preset extraction & validation
+	// 7. Optional audio_preset extraction, v0.2 voice-clone validation & fallback
 	let audioPreset: NctAudioPreset | undefined;
+	let voiceClone: NctVoiceCloneResolution | undefined;
 	if (manifest.audio_preset !== undefined) {
 		const presetEntry = entryMap.get(manifest.audio_preset);
 		if (!presetEntry) {
@@ -1302,6 +1667,103 @@ export async function inspectNctPackageBytes(
 			return presetValidation;
 		}
 		audioPreset = presetValidation.preset;
+
+		const ttsMode: NctTtsMode = audioPreset.tts_mode ?? "cloud_preset";
+		if (ttsMode === "cloud_preset") {
+			voiceClone = {
+				ttsMode: "cloud_preset",
+				hasEmbeddedVoiceRef: false,
+				effectiveTtsMode: "cloud_preset",
+			};
+		} else {
+			const refPath = audioPreset.voice_ref_path ?? DEFAULT_NCT_VOICE_REF_PATH;
+			const refEntry = entryMap.get(refPath);
+			if (!refEntry) {
+				voiceClone = {
+					ttsMode: "zero_shot_clone",
+					hasEmbeddedVoiceRef: false,
+					effectiveTtsMode: "cloud_preset_fallback",
+					fallbackVoice: audioPreset.fallback_voice,
+				};
+			} else {
+				if (refEntry.uncompressedSize > MAX_NCT_VOICE_REF_BYTES) {
+					return {
+						ok: false,
+						code: "NCT_VOICE_REF_TOO_LARGE",
+						detail: `voice-ref ${refPath} size ${refEntry.uncompressedSize} exceeds ${MAX_NCT_VOICE_REF_BYTES} bytes`,
+					};
+				}
+				if (
+					!isValidIso8601Timestamp(audioPreset.consent_at) ||
+					!isVoiceConsentScope(audioPreset.consent_scope)
+				) {
+					return {
+						ok: false,
+						code: "NCT_VOICE_REF_MISSING_CONSENT",
+						detail:
+							"embedded voice-ref requires valid consent_at (ISO-8601) and consent_scope",
+					};
+				}
+
+				const refExtracted = await extractZipEntry(
+					bytes,
+					view,
+					refEntry,
+					zipBaseOffset,
+					actualCdOffset,
+					MAX_NCT_VOICE_REF_BYTES,
+					maxUncompressedBytes - actualExtractedBytes,
+				);
+				if (!refExtracted.ok) {
+					return refExtracted;
+				}
+				actualExtractedBytes += refExtracted.bytes.byteLength;
+
+				if (refExtracted.bytes.byteLength > MAX_NCT_VOICE_REF_BYTES) {
+					return {
+						ok: false,
+						code: "NCT_VOICE_REF_TOO_LARGE",
+						detail: `voice-ref ${refPath} extracted size ${refExtracted.bytes.byteLength} exceeds ${MAX_NCT_VOICE_REF_BYTES} bytes`,
+					};
+				}
+
+				if (
+					!audioPreset.ref_sha256 ||
+					!SHA256_HEX_RE.test(audioPreset.ref_sha256)
+				) {
+					return {
+						ok: false,
+						code: "NCT_VOICE_REF_HASH_MISMATCH",
+						detail:
+							"embedded voice-ref requires a valid 64-hex ref_sha256 digest",
+					};
+				}
+
+				const actualSha256 = await computeSha256Hex(refExtracted.bytes);
+				if (actualSha256 !== audioPreset.ref_sha256.toLowerCase()) {
+					return {
+						ok: false,
+						code: "NCT_VOICE_REF_HASH_MISMATCH",
+						detail: `voice-ref SHA-256 mismatch: expected ${audioPreset.ref_sha256.toLowerCase()}, got ${actualSha256}`,
+					};
+				}
+
+				const wavCheck = inspectVoiceRefWavBytes(refExtracted.bytes);
+				if (!wavCheck.ok) {
+					return wavCheck;
+				}
+
+				voiceClone = {
+					ttsMode: "zero_shot_clone",
+					hasEmbeddedVoiceRef: true,
+					effectiveTtsMode: "zero_shot_clone",
+					voiceRefPath: refPath,
+					refSha256: actualSha256,
+					fallbackVoice: audioPreset.fallback_voice,
+					durationSec: wavCheck.info.durationSec,
+				};
+			}
+		}
 	}
 
 	return {
@@ -1311,6 +1773,7 @@ export async function inspectNctPackageBytes(
 			manifest,
 			cardRawJson,
 			...(audioPreset !== undefined ? { audioPreset } : {}),
+			...(voiceClone !== undefined ? { voiceClone } : {}),
 			entries,
 			totalCompressedBytes: bytes.byteLength,
 			totalDeclaredUncompressedBytes,

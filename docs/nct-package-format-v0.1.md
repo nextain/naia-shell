@@ -7,7 +7,11 @@
 - 회귀 테스트:
   - `packages/shell/src/apps/charcard/__tests__/nct-package.test.ts`
   - `packages/shell/src/apps/charcard/__tests__/charcard-risum-nct-integration.test.ts`
+<<<<<<< HEAD
   - `packages/shell/src/apps/charcard/__tests__/nct-stage-bridge.test.ts`
+=======
+  - `packages/shell/src/apps/charcard/__tests__/nct-voice-clone-v02.test.ts`
+>>>>>>> d05e8f90ad4302678e4dd04a1517e0b549ea981e
 
 ## 1. 개요
 
@@ -87,3 +91,36 @@ example-character.nct (ZIP archive)
    - `new RegExp`·`eval`·`new Function`·`fetch`를 전혀 사용하지 않고 순수 대소문자 무시 부분 문자열(`toLowerCase().includes(...)`)로 결정적 매칭한다(ReDoS 원천 차단).
 5. **`naia-app:context` 페이로드 빌더 (`buildNctAppContextPayload`)**:
    - `source: "nct-stage"`, 테마 메타데이터, 활성 씬(`id`/`name`/`description`), `personaSummary`, `lorebookEntryCount`, `avatarSpeechTier`, `audioPreset.voice_id`(`voiceId`)를 선언적 객체로 직렬화한다.
+
+## 7. v0.2 제로샷 음성 클로닝 확장 (`audio-preset.json`)
+
+기존 v0.1 `audio-preset.json`과 100% 하위 호환되며, `tts_mode`가 생략되거나 `"cloud_preset"`이면 `voiceClone: { ttsMode: "cloud_preset", hasEmbeddedVoiceRef: false, effectiveTtsMode: "cloud_preset" }`로 해석된다.
+
+### 7.1 확장 필드 (`NctAudioPreset`)
+
+| 필드 | 타입 | 필수 조건 | 설명 |
+| --- | --- | --- | --- |
+| `tts_mode` | `"cloud_preset" \| "zero_shot_clone"` | 선택 (기본 `"cloud_preset"`) | TTS 합성 모드 |
+| `voice_ref_path` | `string` | 선택 (기본 `"audio/voice-ref.wav"`) | 레퍼런스 WAV 엔트리 경로(경로 안전 검사 적용) |
+| `ref_sha256` | `string` (64-hex) | 레퍼런스 WAV 내장 시 필수 | 내장 WAV 바이트의 SHA-256 해시 |
+| `fallback_voice` | `string` | `tts_mode === "zero_shot_clone"` 시 필수 | 레퍼런스 미포함/로컬 미연결 시 자동 폴백 음성 ID |
+| `consent_at` | `string` (ISO-8601) | 레퍼런스 WAV 내장/옵트인 내보내기 시 필수 | 음성 권리 동의 시각 |
+| `consent_scope` | `"self_voice" \| "authorized_third_party"` | 레퍼런스 WAV 내장/옵트인 내보내기 시 필수 | 음성 권리 동의 범위 |
+
+### 7.2 레퍼런스 WAV 검증 및 자동 폴백 (Fail-Closed)
+
+- **내장 레퍼런스 WAV 존재 시 (`inspectVoiceRefWavBytes` + SHA-256 + 동의 검증)**:
+  - 크기 상한: `MAX_NCT_VOICE_REF_BYTES = 2 MiB` 초과 시 `NCT_VOICE_REF_TOO_LARGE`.
+  - 권리 동의: 유효한 ISO-8601 `consent_at` 및 허용된 `consent_scope` 누락/무효 시 `NCT_VOICE_REF_MISSING_CONSENT`.
+  - 무결성: `ref_sha256` 누락/형식 오류 또는 실제 바이트 SHA-256 불일치 시 `NCT_VOICE_REF_HASH_MISMATCH`.
+  - 오디오 규격: RIFF/WAVE PCM(`audioFormat === 1`), mono(`1 ch`), `24000 Hz`, 길이 `3.0 ~ 15.0`초 범위 위반 시 `NCT_INVALID_VOICE_REF_AUDIO`.
+  - 통과 시 `voiceClone.effectiveTtsMode = "zero_shot_clone"`, `hasEmbeddedVoiceRef = true`, `durationSec` 반환.
+- **레퍼런스 WAV 미포함 시 (외부 공유 기본 제외본 수신자)**:
+  - 오류 없이 통과(`ok: true`)하며 `voiceClone = { ttsMode: "zero_shot_clone", hasEmbeddedVoiceRef: false, effectiveTtsMode: "cloud_preset_fallback", fallbackVoice }`로 자동 폴백한다.
+
+### 7.3 외부 공유 기본 제외(옵트인) 내보내기 (`prepareNctExportEntries`)
+
+- **기본값 (`includeVoiceRef` 미지정 또는 `false`)**:
+  - `entries`에서 `voice_ref_path`(기본 `"audio/voice-ref.wav"`) 엔트리를 제거하고, 출력 `audioPreset`에서 `ref_sha256`·`voice_ref_path`를 제거한다(`tts_mode`·`fallback_voice` 유지, `excludedVoiceRef: true`, 원본 배열/객체 불변).
+- **명시적 옵트인 (`includeVoiceRef: true`)**:
+  - `consent_at`과 `consent_scope`가 모두 유효한 경우에만 레퍼런스 음성을 포함하며(`excludedVoiceRef: false`), 누락/무효 시 `{ ok: false, code: "NCT_VOICE_REF_MISSING_CONSENT" }`로 fail-closed 거부한다.
