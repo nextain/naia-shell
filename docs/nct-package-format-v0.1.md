@@ -1,10 +1,13 @@
 # `.nct` (Naia Character Theme) 통합 번들 포맷 계약 v0.1
 
 - 버전: `0.1`
-- 구현 모듈: `packages/shell/src/apps/charcard/nct-package.ts`
+- 구현 모듈:
+  - `packages/shell/src/apps/charcard/nct-package.ts`
+  - `packages/shell/src/apps/charcard/nct-stage-bridge.ts`
 - 회귀 테스트:
   - `packages/shell/src/apps/charcard/__tests__/nct-package.test.ts`
   - `packages/shell/src/apps/charcard/__tests__/charcard-risum-nct-integration.test.ts`
+  - `packages/shell/src/apps/charcard/__tests__/nct-stage-bridge.test.ts`
 
 ## 1. 개요
 
@@ -67,3 +70,20 @@ example-character.nct (ZIP archive)
    - `handleFileImport`는 `.nct` 파일 크기 상한으로 `MAX_NCT_LOCAL_COMPRESSED_BYTES` (`300 MiB`)를 적용한다.
    - 파일 입력 `accept`에 `.nct`를 포함하고, 임포트 성공 시 테마 이름·씬 개수·발화 티어(`light`/`full`) 요약을 비침습 안내 배너(`data-testid="charcard-import-notice"`)로 표시한다.
    - `NCT_PARSE_FAILED`에 대한 한·영 사용자 오류 문구를 제공한다.
+
+## 6. 통합 스테이지·씬 전환 브리지 (`nct-stage-bridge.ts`)
+
+1. **스테이지 에셋 경로 검증 (`isSafeStageAssetPath`)**:
+   - 배경·BGM·내장 아바타 상대 경로에 경로 탈출(`..`), 선두 `/` 또는 `~`, `\`, 드라이브 문자/스킴(`:`), ASCII 제어/NUL 문자, 허용 외 확장자(`.js`, `.html`, `.svg`, `.json`, 확장자 없음 등)가 포함되면 스테이지 바인딩 단계에서도 fail-closed로 차단한다.
+   - 허용 스테이지 에셋 확장자: `.nva`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4`, `.webm`, `.ogg`, `.mp3`, `.wav`.
+2. **초기 스테이지 상태 구성 (`createNctStageState`)**:
+   - `InspectedNctPackage`와 `NaiaCharacterCard`로부터 불변 `NctStageState`를 생성한다.
+   - Light 내장 아바타(`mode: "embedded"`)와 Full 원격 `avatar_ref`(`mode: "remote"`)를 `speechTier`와 함께 바인딩하고, `manifest.scenes` 우선 + `card.world.scenes` 보강(`id` 기준 중복 제거, 설명·미지정 필드 보완)으로 씬 목록을 구성한다.
+3. **수동 씬 전환 (`selectNctScene`)**:
+   - `sceneId` 지정 시 해당 씬의 `backgroundPath`/`bgmPath`로 불변 전환하며, 개별 씬에서 생략된 항목은 패키지 기본값(`defaultBackgroundPath`/`defaultBgmPath`)으로 폴백한다.
+   - `sceneId === null`이면 활성 씬을 해제하고 기본 스테이지로 복귀한다.
+   - 존재하지 않는 `sceneId` 요청 시 상태를 변경하지 않고 `{ ok: false, code: "NCT_SCENE_NOT_FOUND" }`를 반환한다.
+4. **선언적 키워드 씬 매칭 (`matchSceneByKeywords`)**:
+   - `new RegExp`·`eval`·`new Function`·`fetch`를 전혀 사용하지 않고 순수 대소문자 무시 부분 문자열(`toLowerCase().includes(...)`)로 결정적 매칭한다(ReDoS 원천 차단).
+5. **`naia-app:context` 페이로드 빌더 (`buildNctAppContextPayload`)**:
+   - `source: "nct-stage"`, 테마 메타데이터, 활성 씬(`id`/`name`/`description`), `personaSummary`, `lorebookEntryCount`, `avatarSpeechTier`, `audioPreset.voice_id`(`voiceId`)를 선언적 객체로 직렬화한다.
