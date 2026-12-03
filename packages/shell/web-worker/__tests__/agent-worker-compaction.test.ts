@@ -1,0 +1,144 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const startBrowserAgentMock = vi.fn(() => ({ stop: vi.fn() }));
+const makeAnchoredBrowserCompactionMock = vi.fn((opts?: unknown) => ({
+	__mockCompaction: true,
+	opts,
+	compact: vi.fn(async () => ({ recap: "", droppedCount: 0 })),
+}));
+
+vi.mock("@naia-agent/composition/browser-agent.js", () => ({
+	BROWSER_READ_TOOL_NAMES: ["read_file"],
+	DEFAULT_CONVERSATION_MAX_TOKENS: 64_000,
+	makeAnchoredBrowserCompaction: makeAnchoredBrowserCompactionMock,
+	makeBrowserReadTools: vi.fn(() => ({
+		specs: () => [],
+		execute: vi.fn(async () => ({ output: "" })),
+	})),
+	makePersonaSourceStore: vi.fn(() => ({
+		load: () => ({ personaText: "" }),
+	})),
+	makeWebLLMProvider: vi.fn(),
+	makeWorkspaceContextStore: vi.fn(() => ({})),
+	startBrowserAgent: startBrowserAgentMock,
+}));
+
+vi.mock("@naia-agent/adapters/knowledge-skill.js", () => ({
+	makeKnowledgeSkillsExecutor: vi.fn(() => ({
+		specs: () => [],
+		execute: vi.fn(async () => ({ output: "" })),
+	})),
+}));
+
+vi.mock("../web-app-tools", () => ({
+	WEB_APP_TOOL_NAMES: ["get_time"],
+	WEB_TIME_TOOL_NAME: "get_time",
+	makeWebTimeExecutor: vi.fn(() => ({
+		specs: () => [],
+		execute: vi.fn(async () => ({ output: "" })),
+	})),
+	withWebAppTools: vi.fn((base: unknown) => base),
+}));
+
+async function bootAgentWorker(kioskDemo: "0" | "1") {
+	vi.resetModules();
+	startBrowserAgentMock.mockClear();
+	makeAnchoredBrowserCompactionMock.mockClear();
+
+	const outer = new MessageChannel();
+	const inner = new MessageChannel();
+	const worker = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+	const notFound = async () => {
+		throw new DOMException("missing", "NotFoundError");
+	};
+
+	vi.stubEnv("VITE_NAIA_KIOSK_DEMO", kioskDemo);
+	vi.stubGlobal("self", worker);
+	vi.stubGlobal(
+		"MessageChannel",
+		function () {
+			return inner;
+		},
+	);
+	vi.stubGlobal("navigator", {
+		storage: {
+			getDirectory: vi.fn(async () => ({
+				getDirectoryHandle: notFound,
+				getFileHandle: notFound,
+			})),
+		},
+	});
+
+	await import("../agent-worker");
+	worker.dispatchEvent(
+		new MessageEvent("message", {
+			data: { kind: "naia-agent-connect", model: null },
+			ports: [outer.port1],
+		}),
+	);
+
+	return {
+		cleanup() {
+			outer.port1.close();
+			outer.port2.close();
+			inner.port1.close();
+			inner.port2.close();
+		},
+	};
+}
+
+describe("agent-worker compaction wiring", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+	});
+
+	it("passes OPFS-backed compaction and 70% threshold (44,800) to startBrowserAgent in normal mode", async () => {
+		const env = await bootAgentWorker("0");
+		try {
+			expect(makeAnchoredBrowserCompactionMock).toHaveBeenCalledTimes(1);
+			const compactionOpts = makeAnchoredBrowserCompactionMock.mock
+				.calls[0]?.[0] as
+				| { loadState?: unknown; saveState?: unknown }
+				| undefined;
+			expect(compactionOpts).toBeDefined();
+			expect(typeof compactionOpts?.loadState).toBe("function");
+			expect(typeof compactionOpts?.saveState).toBe("function");
+
+			expect(startBrowserAgentMock).toHaveBeenCalledTimes(1);
+			const agentOpts = startBrowserAgentMock.mock.calls[0]?.[0] as
+				| { compaction?: unknown; compactThresholdTokens?: number }
+				| undefined;
+			expect(agentOpts?.compaction).toBe(
+				makeAnchoredBrowserCompactionMock.mock.results[0]?.value,
+			);
+			expect(agentOpts?.compactThresholdTokens).toBe(44_800);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("passes in-memory-only compaction (no OPFS persistence) in kiosk demo mode", async () => {
+		const env = await bootAgentWorker("1");
+		try {
+			expect(makeAnchoredBrowserCompactionMock).toHaveBeenCalledTimes(1);
+			const compactionOpts = makeAnchoredBrowserCompactionMock.mock
+				.calls[0]?.[0] as
+				| { loadState?: unknown; saveState?: unknown }
+				| undefined;
+			expect(compactionOpts?.loadState).toBeUndefined();
+			expect(compactionOpts?.saveState).toBeUndefined();
+
+			expect(startBrowserAgentMock).toHaveBeenCalledTimes(1);
+			const agentOpts = startBrowserAgentMock.mock.calls[0]?.[0] as
+				| { compaction?: unknown; compactThresholdTokens?: number }
+				| undefined;
+			expect(agentOpts?.compaction).toBe(
+				makeAnchoredBrowserCompactionMock.mock.results[0]?.value,
+			);
+			expect(agentOpts?.compactThresholdTokens).toBe(44_800);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
