@@ -16,7 +16,9 @@ import {
 	registerLlmProvider,
 	selectOpenCodeNaiaModel,
 	sortModels,
+	type NaiaModelCatalogMetadata,
 } from "../registry";
+import type { LlmModelMeta } from "../types";
 
 describe("registry — provider registration", () => {
 	it("lists only the Naia account, CLI (skills), and local providers", () => {
@@ -323,15 +325,17 @@ describe("registry — fetchNaiaPricing", () => {
 			...original,
 			models: [
 				...original.models,
-				...claudeIds.map((id) => ({
-					id,
-					label: id,
-					capabilities: ["llm"] as const,
-				})),
+				...claudeIds.map(
+					(id): LlmModelMeta => ({
+						id,
+						label: id,
+						capabilities: ["llm"],
+					}),
+				),
 				{
 					id: "claude-opus-5",
 					label: "claude-opus-5",
-					capabilities: ["llm"] as const,
+					capabilities: ["llm"],
 				},
 			],
 		});
@@ -365,10 +369,10 @@ describe("registry — fetchNaiaPricing", () => {
 				cachePricing: { read: 0.2, write: null },
 			});
 
-			const liveMetadata = new Map(
+			const liveMetadata = new Map<string, NaiaModelCatalogMetadata>(
 				claudeIds.map((id) => [
 					id,
-					{ capabilities: ["llm"] as const, supportsTools: true, operationalStatus: "live" },
+					{ capabilities: ["llm"], supportsTools: true, operationalStatus: "live" },
 				]),
 			);
 			const annotated = applyNaiaModelMetadata(models!, liveMetadata);

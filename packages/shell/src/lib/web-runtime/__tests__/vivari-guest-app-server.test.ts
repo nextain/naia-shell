@@ -177,10 +177,11 @@ describe("vivari guest app server", () => {
 			},
 		});
 		const threadStart = frames(guest.written).find((frame) => frame.method === "thread/start");
-		expect(String(threadStart?.params?.developerInstructions ?? "")).toContain("workspace");
-		expect(String(threadStart?.params?.developerInstructions ?? "")).toContain("approval modal");
-		expect(String(threadStart?.params?.developerInstructions ?? "")).toContain("skill_ax_doc_write");
-		expect(String(threadStart?.params?.developerInstructions ?? "")).toContain("\\${");
+		const threadStartParams = threadStart?.params as Record<string, unknown> | undefined;
+		expect(String(threadStartParams?.developerInstructions ?? "")).toContain("workspace");
+		expect(String(threadStartParams?.developerInstructions ?? "")).toContain("approval modal");
+		expect(String(threadStartParams?.developerInstructions ?? "")).toContain("skill_ax_doc_write");
+		expect(String(threadStartParams?.developerInstructions ?? "")).toContain("\\${");
 		const turnStart = frames(guest.written).find((frame) => frame.method === "turn/start");
 		expect(turnStart?.params).toMatchObject({
 			threadId: "th-1",
