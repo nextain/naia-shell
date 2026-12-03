@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type WorkerLike,
@@ -408,5 +411,47 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 		nextBridge.start({ model: null });
 		await Promise.resolve();
 		expect(nextWorker.openAccountSession).not.toHaveBeenCalled();
+	});
+
+	it("keeps web-auth.ts decoupled from agent-bridge and virtual:naia-agent-worker for standalone builds like naia-slides", () => {
+		const testDir = dirname(fileURLToPath(import.meta.url));
+		const webRuntimeDir = resolve(testDir, "..");
+		const webAuthPath = resolve(webRuntimeDir, "web-auth.ts");
+		const source = readFileSync(webAuthPath, "utf8");
+
+		// web-auth.ts must never statically or dynamically import agent-bridge or virtual:naia-agent-worker
+		expect(source).not.toMatch(
+			/(?:from\s+["'][^"']*agent-bridge[^"']*["']|import\s*\(\s*["'][^"']*agent-bridge[^"']*["']\s*\))/,
+		);
+		expect(source).not.toMatch(/virtual:naia-agent-worker/);
+
+		// Also verify no local module imported by web-auth.ts transitively pulls in agent-bridge or virtual:naia-agent-worker
+		const visited = new Set<string>();
+		const queue = [webAuthPath];
+		const importRe =
+			/(?:import\s+(?:[\s\S]*?\s+from\s+)?|export\s+[\s\S]*?\s+from\s+|import\s*\(\s*)["']([^"']+)["']/g;
+
+		while (queue.length > 0) {
+			const current = queue.shift()!;
+			if (visited.has(current)) continue;
+			visited.add(current);
+			const content = readFileSync(current, "utf8");
+			for (const match of content.matchAll(importRe)) {
+				const spec = match[1];
+				expect(spec).not.toBe("virtual:naia-agent-worker");
+				expect(spec).not.toMatch(/(?:^|\/)agent-bridge(?:\.ts)?$/);
+				if (spec.startsWith("./")) {
+					const candidate = resolve(dirname(current), `${spec}.ts`);
+					if (candidate.startsWith(webRuntimeDir)) {
+						try {
+							readFileSync(candidate, "utf8");
+							queue.push(candidate);
+						} catch {
+							// ignore non-.ts or barrel imports outside direct .ts files
+						}
+					}
+				}
+			}
+		}
 	});
 });
