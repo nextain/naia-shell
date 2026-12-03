@@ -468,6 +468,8 @@ export async function completeWebNaiaLogin(
 
 	if (!kiosk && nextUserId) {
 		void syncAgentWorkerAccountSession(nextUserId, naiaKey);
+	} else if (!kiosk) {
+		void lockAgentWorkerAccountSession();
 	}
 
 	emitWebEvent("naia_auth_complete", {
@@ -794,6 +796,13 @@ export async function syncWebAuthFromPortalSession(opts?: {
 	}
 	if (opts?.force !== true) {
 		if (isWebAuthenticated()) {
+			if (!isKioskDemo()) {
+				const persistedKey = getWebAuthKey();
+				const persistedUserId = getWebAuthenticatedUserId();
+				if (persistedKey && persistedUserId) {
+					void syncAgentWorkerAccountSession(persistedUserId, persistedKey);
+				}
+			}
 			return { ok: true, status: "already_authenticated" };
 		}
 		if (portalSyncAttempted) {

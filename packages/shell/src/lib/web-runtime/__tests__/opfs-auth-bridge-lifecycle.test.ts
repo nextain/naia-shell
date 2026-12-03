@@ -312,7 +312,7 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 		);
 		expect(workers[0].openAccountSession).toHaveBeenCalledTimes(1);
 
-		bridge.restart({ model: null });
+		bridge.restart({ model: "gemma3-1b-it-q4f16_1-MLC" });
 		await Promise.resolve();
 
 		expect(workers[0].terminated).toBe(true);
@@ -339,7 +339,9 @@ describe("opfs auth <-> agent-bridge account session lifecycle", () => {
 			emit: () => {},
 		});
 		flakyBridge.start({ model: null });
-		expect(() => flakyBridge.restart({ model: null })).toThrow(
+		expect(() =>
+			flakyBridge.restart({ model: "gemma3-1b-it-q4f16_1-MLC" }),
+		).toThrow(
 			"worker spawn failed",
 		);
 		await lockAgentWorkerAccountSession();

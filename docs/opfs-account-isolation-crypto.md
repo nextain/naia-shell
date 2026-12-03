@@ -205,19 +205,23 @@ makeAccountOpfsSessionManager({
 웹 인증(`web-auth.ts`)과 에이전트 워커 브리지(`agent-bridge.ts`)를 5단계 워커 제어 메서드(`openAccountSession`/`lockAccountSession`/`wipeAccountSession`)에 연결하여 로그인·지연 기동·로그아웃·초기화 전 구간의 키 수명주기를 완결한다.
 
 ### 10.1 워커 브리지 계정 세션 연동 (`packages/shell/src/lib/web-runtime/agent-bridge.ts`)
-- 모듈 레벨 인메모리 클로저(`activeAccountSessionWorker`, `pendingAccountSession`)만 사용하여 시크릿 원문을 `localStorage`/`sessionStorage`/로그에 절대 기록하지 않는다.
+- 모듈 레벨 인메모리 클로저(`activeAccountSessionWorkers` Set, `pendingAccountSession`)만 사용하여 시크릿 원문을 `localStorage`/`sessionStorage`/로그에 절대 기록하지 않는다.
 - 제공 함수:
   - `syncAgentWorkerAccountSession(accountId: string, secret: string): Promise<void>`:
-    - pending 계정 세션을 인메모리 클로저에 기록하고, 활성 워커가 있으면 `worker.openAccountSession?.(accountId, secret)`을 즉시 호출한다(best-effort, 예외 미전파).
-    - 워커가 로그인 이후 지연 기동(`start()`)되거나 재기동(`restart()`)될 때 pending 세션이 남아 있으면 자동으로 `openAccountSession`을 재실행한다.
+    - pending 계정 세션을 인메모리 클로저에 기록하고, 기존 pending 계정과 다른 계정으로 전환되는 경우 활성 워커의 이전 계정 세션을 먼저 `lockAccountSession(prevAccountId)`로 잠근 뒤 `worker.openAccountSession?.(accountId, secret)`을 즉시 호출한다(best-effort, 예외 미전파).
+    - 워커가 로그인 이후 지연 기동(`start()`)되거나 재기동(`restart()`)될 때 pending 세션이 남아 있으면 자동으로 `openAccountSession`을 재실행한다. `restart()` 시 종료되는 이전 워커는 `activeAccountSessionWorkers`에서 즉시 제거한다.
+    - 새로고침·새 탭 등 영속 로그인 자격(`getWebAuthenticatedUserId()` + `getWebAuthKey()`)이 남아 있는 상태에서 `pendingAccountSession`이 비어 있고 키오스크 데모 모드가 아니면 `start()`가 인메모리 pending 세션을 자동 복원하여 `openAccountSession`을 호출한다.
   - `lockAgentWorkerAccountSession(accountId?: string): Promise<void>`:
-    - pending 계정 세션을 즉시 `null`로 폐기하고, 활성 워커가 있으면 `worker.lockAccountSession?.(accountId)`를 호출한다(best-effort).
+    - pending 계정 세션을 즉시 `null`로 폐기하고, 모든 활성 워커의 `worker.lockAccountSession?.(accountId)`를 호출한다(best-effort).
   - `wipeAgentWorkerAccountSession(accountId: string): Promise<boolean>`:
     - pending 세션이 해당 계정이면 제거하고, 활성 워커의 `worker.wipeAccountSession?.(accountId)`를 호출해 삭제 여부를 반환한다(워커 미기동 또는 오류 시 `false`).
 
 ### 10.2 웹 로그인·로그아웃 연결 (`packages/shell/src/lib/web-runtime/web-auth.ts`)
 - `completeWebNaiaLogin(naiaKey, naiaUserId, opts)`:
   - 일반 웹 모드(`!isKioskDemo()`)에서 유효한 `naiaUserId`와 웹 게이트웨이 키가 확보되면 `void syncAgentWorkerAccountSession(nextUserId, naiaKey)`를 best-effort 호출한다(키오스크 데모 모드 제외).
+  - 일반 웹 모드에서 `naiaUserId`가 없는 로그인으로 전환된 경우 `void lockAgentWorkerAccountSession()`으로 이전 pending·워커 세션을 즉시 정리한다.
+- `syncWebAuthFromPortalSession()`:
+  - 기존 인증이 유지되어 `already_authenticated`로 단락 반환될 때도 일반 웹 모드(`!isKioskDemo()`)에서 영속 자격(`getWebAuthenticatedUserId()` + `getWebAuthKey()`)이 있으면 `void syncAgentWorkerAccountSession(...)`을 best-effort 호출한다.
 - `logoutWebSession()`:
   - 기존 동기 반환 시그니처(`void`)를 유지한 채 `void lockAgentWorkerAccountSession()`을 즉시 호출하여 활성 워커의 인메모리 `AES-256-GCM` 키와 pending 세션을 동시에 폐기한다.
 
@@ -274,3 +278,6 @@ makeAccountOpfsSessionManager({
 3. **로그인·로그아웃·키오스크 연동**: `completeWebNaiaLogin`이 일반 웹 모드에서만 `openAccountSession`을 호출하고(키오스크 데모 제외), `logoutWebSession()`이 동기 `void` 시그니처를 유지한 채 `worker.lockAccountSession()`을 즉시 호출하며 pending 상태를 비워 후속 워커 기동 시 이전 계정 키가 재주입되지 않음 검증.
 4. **계정 초기화(`wipeAgentWorkerAccountSession`)**: 워커 미기동 시 `false` 반환 및 일치 pending 제거, 활성 워커 존재 시 `worker.wipeAccountSession(alice)` 위임 및 `true` 반환 검증.
 5. **시크릿 스토리지 비노출 및 best-effort 오류 격리**: `syncAgentWorkerAccountSession`·`lockAgentWorkerAccountSession` 호출 및 워커 거부 오류 발생 시 `localStorage`/`sessionStorage`에 시크릿 원문이 저장되지 않고 예외가 전파되지 않음 검증.
+6. **새로고침·새 탭 영속 로그인 복원(키오스크 제외)**: 영속 자격(`naia-remote-key` + `naia-remote-user-id`) 존재 시 `syncWebAuthFromPortalSession()`의 `already_authenticated` 경로 및 직접 `bridge.start()` 경로 모두에서 `worker.openAccountSession`이 자동 호출되며 키오스크 데모 모드에서는 차단됨 검증.
+7. **워커 `restart()` 재실행·종료 워커 분리·복수 브리지 잠금**: `restart()` 시 신규 워커에 pending 세션 자동 재실행 및 종료 워커 분리(`createWorker` 예외 시에도 종료 워커 비호출), 복수 활성 브리지 동시 잠금 검증.
+8. **계정 전환 시 이전 계정 잠금 및 무계정 로그인 정리**: `sync(alice)` → `sync(bob)` 시 `lockAccountSession(alice)` 선행 호출 및 `completeWebNaiaLogin(key, undefined)` 시 이전 세션 잠금·pending 폐기 검증.
