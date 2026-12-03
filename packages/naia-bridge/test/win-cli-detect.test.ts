@@ -1,8 +1,15 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { detectAdapters, ExecutionManager, findExecutableInPath } from "../src/adapters.js";
+import {
+	buildSpawnInvocation,
+	detectAdapters,
+	ExecutionManager,
+	findExecutableInPath,
+} from "../src/adapters.js";
 
 describe("findExecutableInPath & detectAdapters Windows PATHEXT / fallback detection", () => {
 	let tmpRoot: string;
@@ -210,5 +217,145 @@ cat
 		expect(errCode).toBeNull();
 		expect(done).toBe(true);
 		expect(output.trim()).toBe("hello-win");
+	});
+
+	it("wraps .cmd and .bat shims with ComSpec /d /s /c and windowsVerbatimArguments on win32", () => {
+		const cmdInv = buildSpawnInvocation(
+			"C:\\Program Files\\nodejs\\agy.cmd",
+			["--model", "gemini-2.5-pro"],
+			{
+				platform: "win32",
+				env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+			},
+		);
+		expect(cmdInv).toEqual({
+			command: "C:\\Windows\\System32\\cmd.exe",
+			args: [
+				"/d",
+				"/s",
+				"/c",
+				'""C:\\Program Files\\nodejs\\agy.cmd" "--model" "gemini-2.5-pro""',
+			],
+			windowsVerbatimArguments: true,
+		});
+
+		const batInv = buildSpawnInvocation("C:\\tools\\codex.BAT", [], {
+			platform: "win32",
+			env: {},
+		});
+		expect(batInv).toEqual({
+			command: "cmd.exe",
+			args: ["/d", "/s", "/c", '""C:\\tools\\codex.BAT""'],
+			windowsVerbatimArguments: true,
+		});
+	});
+
+	it("does not wrap .exe on win32 or .cmd on non-Windows platforms", () => {
+		const winExe = buildSpawnInvocation("C:\\Users\\dev\\.local\\bin\\claude.exe", ["--model", "sonnet"], {
+			platform: "win32",
+			env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+		});
+		expect(winExe).toEqual({
+			command: "C:\\Users\\dev\\.local\\bin\\claude.exe",
+			args: ["--model", "sonnet"],
+		});
+
+		const linuxCmd = buildSpawnInvocation("/usr/local/bin/agy.cmd", ["--model", "pro"], {
+			platform: "linux",
+			env: {},
+		});
+		expect(linuxCmd).toEqual({
+			command: "/usr/local/bin/agy.cmd",
+			args: ["--model", "pro"],
+		});
+	});
+
+	it("spawns agy.cmd via cmd.exe /d /s /c in ExecutionManager.runChatTurn on win32 (avoids CVE-2024-27980 EINVAL)", async () => {
+		const binDir = path.join(tmpRoot, "win bin");
+		await fs.mkdir(binDir, { recursive: true });
+		const agyCmd = path.join(binDir, "agy.cmd");
+		await fs.writeFile(agyCmd, "@echo off\r\n", { mode: 0o644 });
+
+		const spawnCalls: Array<{
+			command: string;
+			args: readonly string[];
+			shell: boolean | string | undefined;
+			windowsVerbatimArguments: boolean | undefined;
+		}> = [];
+
+		// Simulate Windows Node >=20.12.2 / v22 CVE-2024-27980 behavior:
+		// spawning .cmd/.bat directly with shell:false fails with EINVAL.
+		const winSimSpawn = ((
+			command: string,
+			args: readonly string[] = [],
+			options: Record<string, unknown> = {},
+		) => {
+			spawnCalls.push({
+				command,
+				args,
+				shell: options.shell as boolean | string | undefined,
+				windowsVerbatimArguments: options.windowsVerbatimArguments as boolean | undefined,
+			});
+
+			if (/\.(cmd|bat)$/i.test(command) && !options.shell) {
+				const fakeChild = new EventEmitter() as ChildProcess;
+				queueMicrotask(() => {
+					fakeChild.emit("error", new Error("spawn EINVAL"));
+				});
+				return fakeChild;
+			}
+
+			// When properly wrapped with cmd.exe /d /s /c, delegate to /bin/cat to verify stdin->stdout streaming.
+			return spawn("/bin/cat", [], {
+				shell: false,
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		}) as unknown as typeof spawn;
+
+		const mgr = new ExecutionManager({
+			platform: "win32",
+			env: {
+				PATH: binDir,
+				ComSpec: "C:\\Windows\\System32\\cmd.exe",
+			},
+			spawnImpl: winSimSpawn,
+		});
+
+		let output = "";
+		let done = false;
+		let errCode: string | null = null;
+		let errMsg: string | null = null;
+
+		await mgr.runChatTurn(
+			{
+				requestId: "req-win-cmd-1",
+				adapter: "agy",
+				model: "gemini-2.5-pro",
+				prompt: "hello-agy-cmd",
+			},
+			{
+				onDelta: (text) => {
+					output += text;
+				},
+				onDone: () => {
+					done = true;
+				},
+				onError: (code, message) => {
+					errCode = code;
+					errMsg = message;
+				},
+			},
+		);
+
+		expect(errCode, `unexpected error: ${errCode}: ${errMsg}`).toBeNull();
+		expect(done).toBe(true);
+		expect(output.trim()).toBe("hello-agy-cmd");
+		expect(spawnCalls).toHaveLength(1);
+		expect(spawnCalls[0]).toEqual({
+			command: "C:\\Windows\\System32\\cmd.exe",
+			args: ["/d", "/s", "/c", `""${agyCmd}" "--model" "gemini-2.5-pro""`],
+			shell: false,
+			windowsVerbatimArguments: true,
+		});
 	});
 });
