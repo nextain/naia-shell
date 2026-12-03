@@ -5,13 +5,15 @@
   - `packages/shell/src/lib/web-runtime/opfs-account-scope.ts`
   - `packages/shell/src/lib/web-runtime/opfs-crypto.ts`
   - `packages/shell/src/lib/web-runtime/opfs-encrypted-store.ts`
+  - `packages/shell/src/lib/web-runtime/opfs-session-key.ts`
 - 테스트 스위트:
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`
+  - `packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`
 
 ## 1. 목적 및 범위
 
-공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계) 및 상위 서비스용 계정 격리 암호화 파일 스토어 계약(2단계)을 정의한다. 워커/UI 연동(`agent-worker.ts` 등)은 후속 단계에서 본 API를 소비한다.
+공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계), 계정 격리 암호화 파일 스토어 계약(2단계), 계정별 `.salt`·`CryptoKey` 캐시 및 로그아웃/초기화 수명주기를 관리하는 세션 키 수명주기 관리자 계약(3단계)을 정의한다. 워커/UI 연동(`agent-worker.ts` 등)은 후속 단계에서 본 API를 소비한다.
 
 ## 2. 계정별 OPFS 디렉터리 격리 레이아웃
 
@@ -117,9 +119,37 @@ makeEncryptedAccountOpfsStore({
   ```
 - 동일 키를 사용하더라도 한 파일(`a.txt`)의 암호문을 다른 경로(`b.txt`)나 다른 계정 디렉터리(`.naia-accounts/<otherScope>/a.txt`)로 복사해 바꿔치기(ciphertext swap)하면 GCM 인증 태그 검증이 실패하여 `OpfsCryptoError(DECRYPTION_FAILED)`로 즉시 차단된다.
 
-## 7. 회귀 테스트 목록
+## 7. 계정별 OPFS 세션 키 수명주기 관리자 (`opfs-session-key.ts`, 3단계)
 
-### 7.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
+로그인·로그아웃·초기화(`[Settings > Reset]` / 공용 PC 종료) 흐름이 계정별 16바이트 `.salt`, `AES-256-GCM` `CryptoKey`, `EncryptedAccountOpfsStore` 인스턴스를 안전하게 생성·캐시·폐기할 수 있도록 수명주기 관리 계층을 제공한다.
+
+### 7.1 계정별 `.salt` 16바이트 규격 및 Fail-Closed 정책 (`getOrCreateAccountSalt`)
+- 경로: `.naia-accounts/<scopeKey>/.salt` (`OPFS_ACCOUNT_SALT_FILE = ".salt"`, `OPFS_ACCOUNT_SALT_BYTES = 16`).
+- 동작:
+  - `.salt`가 존재하고 길이가 정확히 **16바이트**이면 기존 솔트를 그대로 재사용한다.
+  - `.salt`가 미존재(`NotFoundError`)이면 `crypto.getRandomValues(new Uint8Array(16))`으로 생성한 뒤 `createWritable → write → close`로 영속화한다(쓰기 실패 시 best-effort `writable.abort()` 후 예외 전파).
+  - `.salt`가 존재하지만 길이가 **16바이트가 아니면**(`!== 16`) 임의 재생성으로 기존 암호문을 영구 복구 불가 상태로 덮어쓰지 않고 즉시 `OpfsCryptoError("INVALID_INPUT")`로 **fail-closed** 차단한다.
+
+### 7.2 세션 키 수명주기 API (`makeAccountOpfsSessionManager`)
+```ts
+makeAccountOpfsSessionManager({
+  getRoot: () => Promise<FileSystemDirectoryHandle>,
+  iterations?: number,           // 기본값: OPFS_CRYPTO_DEFAULT_PBKDF2_ITERATIONS (100_000)
+  aadPrefix?: string,            // 기본값: "naia-opfs-v1"
+  autoMigratePlaintext?: boolean // 기본값: false
+})
+```
+- `openAccountStore(accountId, secret)`:
+  - `deriveAccountScopeKey(accountId)` 단위로 인메모리 캐시를 유지하며, 시크릿 원문 대신 `SHA-256` 지문을 비교해 동일 계정+동일 시크릿이면 `CryptoKey`와 스토어를 재사용하고, 다른 시크릿이면 키를 재유도한다.
+  - `getOrCreateAccountSalt` → `deriveOpfsAesKey(secret, salt, iterations)` → `makeEncryptedAccountOpfsStore` 순으로 초기화한다.
+  - 동일 계정의 동시 `openAccountStore` 호출은 계정별 in-flight Promise 공유·직렬화를 통해 `.salt` 생성 레이스를 방지한다.
+- `lockAccount(accountId)`: 해당 계정의 인메모리 키·스토어 캐시를 즉시 폐기하고 세대 카운터를 증가시켜 진행 중이던 open의 뒤늦은 캐시 적재를 차단한다(일반 로그아웃용).
+- `lockAll()`: 모든 계정의 인메모리 키·스토어 캐시를 즉시 폐기한다.
+- `wipeAccount(accountId)`: `lockAccount(accountId)`로 메모리 캐시를 폐기하고 진행 중인 open을 정리한 뒤 `clearAccountOpfsScope(root, accountId)`를 호출해 계정 OPFS 파일과 `.salt`를 함께 완전 삭제한다(`[Settings > Reset]` / 공용 PC 로그아웃용).
+
+## 8. 회귀 테스트 목록
+
+### 8.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
 
 1. **계정 스코프 키 결정론·정규화·비노출**: `User@Example.COM`과 `  user@example.com \n`이 동일한 `acct_<32hex>`로 변환되며 이메일 원문이 포함되지 않음 검증.
 2. **미로그인 폴백**: `""`, 공백 문자열, `null`, `undefined`가 `"guest"`로 매핑됨 검증.
@@ -130,7 +160,7 @@ makeEncryptedAccountOpfsStore({
 7. **Fail-Closed 검증**: 암호문/태그 1바이트 변조, IV 1바이트 변조, 잘못된 키, 잘못된/누락된 AAD, 36바이트 잘린 페이로드, 잘못된 매직, 잘못된 버전 모두 `OpfsCryptoError` throw 검증.
 8. **마이그레이션 판별**: `isEncryptedOpfsPayload`가 평문·빈 버퍼·36B 잘린 버퍼·잘못된 버전에 대해 `false`, 정상 `NAIAENC1` v1 페이로드에 대해 `true` 반환 검증.
 
-### 7.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
+### 8.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
 
 1. **중첩 경로 암복호화 왕복 및 원시 바이트 검증**: `work/sub/note.md` 및 바이너리 쓰기/읽기·`exists`·`deleteFile`, 디스크 원시 바이트가 `NAIAENC1` 암호문이고 평문 문자열이 미포함됨 검증.
 2. **경로 이탈 차단**: `""`, `/`, `../a`, `/abs/a`, `a/../b`, `a\b`, `.`, `..`, `a/./b`, `a//b`, `a/b/`, `a\0b`에 대해 `normalizeScopedRelPath` 및 스토어 메서드 예외 throw 검증.
@@ -138,3 +168,11 @@ makeEncryptedAccountOpfsStore({
 4. **교차 파일·교차 계정 암호문 바꿔치기 차단**: 동일 계정 내 `a.txt`→`b.txt` 및 타 계정 동일 경로로 암호문 복사 시 경로 바인딩 AAD 불일치로 `OpfsCryptoError` fail-closed 차단 검증.
 5. **기존 평문 읽기 및 마이그레이션**: `autoMigratePlaintext: false` 시 평문 유지, `true` 시 평문 반환 + 디스크 `NAIAENC1` 업그레이드 및 후속 복호화 정상 동작, 재저장 실패 시에도 읽기 성공(best-effort) 검증.
 6. **변조·오키·미존재·쓰기 실패 `abort()` 검증**: 변조된 암호문·잘못된 키 시 `OpfsCryptoError` throw, 미존재 파일 시 `null` 반환, 쓰기 실패 시 `writable.abort()` 호출 검증.
+
+### 8.3 3단계 세션 키 수명주기 관리자 (`packages/shell/src/lib/web-runtime/__tests__/opfs-session-key.test.ts`)
+
+1. **최초 `.salt` 생성·캐시 재사용·`lockAccount`/`lockAll` 후 `.salt` 재사용 복호화**: 최초 `openAccountStore(A, secret)` 시 16바이트 `.salt` 생성 및 파일 암호화 저장, 동일 정규화 계정+동일 시크릿 재호출 시 캐시 재사용, `lockAccount`/`lockAll` 후 재오픈 시 기존 `.salt` 재사용으로 정상 복호화 검증.
+2. **잘못된 시크릿 재오픈 Fail-Closed**: 캐시 활성 상태 및 `lockAccount` 이후 잘못된 시크릿으로 재오픈 시 키 재유도 및 기존 암호문 복호화 `OpfsCryptoError(DECRYPTION_FAILED)` 차단 검증.
+3. **손상된 `.salt` 길이 Fail-Closed 및 쓰기 실패 `abort()`**: 5바이트 손상 `.salt` 존재 시 `getOrCreateAccountSalt` 및 `openAccountStore` 모두 `OpfsCryptoError` throw·기존 파일 미덮어쓰기 확인, `.salt` 쓰기 실패 시 `writable.abort()` 호출 검증.
+4. **동시 `openAccountStore` 레이스 방지**: 쓰기 지연이 있는 환경에서 동시 2회 `openAccountStore(A, secret)` 호출 시 `.salt` 단일 쓰기 공유 및 상호 복호화 검증.
+5. **`wipeAccount(A)` 완전 삭제 및 타 계정 보존**: `wipeAccount(A)` 호출 시 계정 A 메모리 캐시·OPFS 파일·`.salt` 전부 삭제(재호출 `false`) 및 계정 B 데이터·`.salt` 무손상 보존 검증.
