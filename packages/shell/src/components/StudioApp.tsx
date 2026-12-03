@@ -39,10 +39,18 @@ export function StudioApp({
 	onExportNctRequested,
 }: StudioAppProps) {
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
+	const applyDepsRef = useRef(applyDeps);
+	const onAppliedRef = useRef(onApplied);
+	const onExportNctRequestedRef = useRef(onExportNctRequested);
+	const activeRequestSeqRef = useRef(0);
 	const [banner, setBanner] = useState<StudioBannerState>({
 		tone: "idle",
 		text: "나이아 스튜디오 준비됨",
 	});
+
+	applyDepsRef.current = applyDeps;
+	onAppliedRef.current = onApplied;
+	onExportNctRequestedRef.current = onExportNctRequested;
 
 	const embedUrl = useMemo(
 		() =>
@@ -63,7 +71,7 @@ export function StudioApp({
 	}, [embedUrl]);
 
 	useEffect(() => {
-		let cancelled = false;
+		let unmounted = false;
 
 		const handleMessage = (event: MessageEvent) => {
 			const frameWindow = iframeRef.current?.contentWindow;
@@ -81,26 +89,29 @@ export function StudioApp({
 			if (!parsed) return;
 
 			if (parsed.type === STUDIO_EMBEDDED_APPLY_NVA_EVENT) {
+				const requestSeq = ++activeRequestSeqRef.current;
 				const label = parsed.displayName ?? parsed.avatarId;
 				setBanner({
 					tone: "working",
 					text: `${label} 적용 중...`,
 				});
-				void dispatchStudioEmbeddedApply(parsed, applyDeps).then((result) => {
-					if (cancelled) return;
-					if (result.ok) {
-						setBanner({
-							tone: "success",
-							text: `${label} 아바타 적용 요청을 처리했습니다.`,
-						});
-					} else {
-						setBanner({
-							tone: "error",
-							text: `${label} 적용 실패: ${result.error}`,
-						});
-					}
-					onApplied?.(result);
-				});
+				void dispatchStudioEmbeddedApply(parsed, applyDepsRef.current).then(
+					(result) => {
+						if (unmounted || requestSeq !== activeRequestSeqRef.current) return;
+						if (result.ok) {
+							setBanner({
+								tone: "success",
+								text: `${label} 아바타 적용 요청을 처리했습니다.`,
+							});
+						} else {
+							setBanner({
+								tone: "error",
+								text: `${label} 적용 실패: ${result.error}`,
+							});
+						}
+						onAppliedRef.current?.(result);
+					},
+				);
 				return;
 			}
 
@@ -110,16 +121,16 @@ export function StudioApp({
 					tone: "success",
 					text: `${label} (.nct) 내보내기 요청을 수신했습니다.`,
 				});
-				onExportNctRequested?.(parsed);
+				onExportNctRequestedRef.current?.(parsed);
 			}
 		};
 
 		window.addEventListener("message", handleMessage);
 		return () => {
-			cancelled = true;
+			unmounted = true;
 			window.removeEventListener("message", handleMessage);
 		};
-	}, [applyDeps, onApplied, onExportNctRequested]);
+	}, []);
 
 	return (
 		<section

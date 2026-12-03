@@ -160,9 +160,11 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 			}),
 		);
 
-		expect(screen.getByRole("status").getAttribute("data-tone")).toBe(
-			"working",
-		);
+		await waitFor(() => {
+			expect(screen.getByRole("status").getAttribute("data-tone")).toBe(
+				"working",
+			);
+		});
 
 		// Parent re-renders with fresh inline applyDeps and onApplied while download is in flight
 		rerender(

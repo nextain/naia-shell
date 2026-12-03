@@ -380,7 +380,9 @@ describe("dispatchStudioEmbeddedApply", () => {
 	});
 
 	it("rejects web downloads whose Content-Length header exceeds the 200 MiB web cap before reading body", async () => {
-		const arrayBufferSpy = vi.fn(async () => makeFakeZipBytes(8).buffer);
+		const arrayBufferSpy = vi.fn(
+			async () => makeFakeZipBytes(8).buffer as ArrayBuffer,
+		);
 		const fetchImpl = vi.fn(async () => {
 			const response = new Response(makeFakeZipBytes(8) as BodyInit, {
 				status: 200,

@@ -43,13 +43,22 @@ export {
 
 export const DEFAULT_WEB_APPS_SANDBOX_ORIGIN = "https://apps-sandbox.naia.land";
 const CLOUD_DRIVE_SYNC_APP_ID = "land.naia.cloud-drive-sync";
+const NAIA_STUDIO_APP_ID = "land.naia.studio";
 
 async function notifyPaidBuiltInAppUnlocked(appId: string): Promise<void> {
-	if (appId !== CLOUD_DRIVE_SYNC_APP_ID) return;
-	const { syncCloudDriveSyncEntitlement } = await import(
-		"../apps/cloud-drive-sync/index"
-	);
-	syncCloudDriveSyncEntitlement(true);
+	if (appId === CLOUD_DRIVE_SYNC_APP_ID) {
+		const { syncCloudDriveSyncEntitlement } = await import(
+			"../apps/cloud-drive-sync/index"
+		);
+		syncCloudDriveSyncEntitlement(true);
+		return;
+	}
+	if (appId === NAIA_STUDIO_APP_ID) {
+		const { ensureBuiltinStudioAppRegistered } = await import(
+			"../apps/studio/index"
+		);
+		ensureBuiltinStudioAppRegistered();
+	}
 }
 const WEB_APP_STORE_CONFIG_FALLBACK: AppConfig = {
 	provider: "nextain",

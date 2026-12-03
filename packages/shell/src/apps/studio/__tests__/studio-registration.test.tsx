@@ -6,7 +6,8 @@ import {
 	appRegistry,
 	shouldMountKeepAliveApp,
 } from "../../../lib/app-registry";
-import { WebAppStoreAdapter } from "../../../lib/app-store-adapter";
+import { WebHttpAppStoreAdapter } from "../../../lib/app-store-adapter";
+import { saveConfig } from "../../../lib/config";
 import {
 	STUDIO_EMBEDDED_APPLY_NVA_EVENT,
 	STUDIO_EMBEDDED_DESKTOP_APPLY_EVENT,
@@ -25,6 +26,7 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 
 	afterEach(() => {
 		cleanup();
+		localStorage.clear();
 		vi.clearAllMocks();
 	});
 
@@ -102,13 +104,31 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 		}
 	});
 
-	it("registers land.naia.studio when unlocked via WebAppStoreAdapter nativeBuiltIn path", async () => {
+	it("registers land.naia.studio when unlocked via WebHttpAppStoreAdapter nativeBuiltIn path", async () => {
+		saveConfig({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			apiKey: "",
+			installedWebApps: [STUDIO_APP_ID],
+		});
 		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
 			const url = String(input);
+			if (url.includes(`/entitlements/${encodeURIComponent(STUDIO_APP_ID)}`)) {
+				return new Response(
+					JSON.stringify({
+						data: {
+							app_id: STUDIO_APP_ID,
+							entitled: true,
+							granted_at_ms: Date.now(),
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
 			if (url.includes("/entitlements")) {
 				return new Response(
 					JSON.stringify({
-						entitlements: [
+						data: [
 							{
 								app_id: STUDIO_APP_ID,
 								entitled: true,
@@ -125,10 +145,11 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 			});
 		}) as unknown as typeof fetch;
 
-		const adapter = new WebAppStoreAdapter({
-			gatewayUrl: "https://api.naia.land",
+		const adapter = new WebHttpAppStoreAdapter({
+			getGatewayUrl: () => "https://api.naia.land",
+			getShellOrigin: () => "https://www.naia.land",
 			fetchImpl,
-			getAuthToken: () => "test-token",
+			getAuthKey: () => "sk-naia-test-key-1234567890",
 			stage1HostedCatalog: true,
 		});
 

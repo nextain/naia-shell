@@ -70,6 +70,7 @@ export interface StudioEmbeddedApplyDeps {
 	enqueueDesktopRequest?: (request: StudioNvaApplyRequest) => void;
 	writeOpfsNva?: (fileName: string, bytes: Uint8Array) => Promise<void>;
 	bindWebAvatar?: (modelName: string) => Promise<void>;
+	maxWebBytes?: number;
 }
 
 export type StudioEmbeddedApplyResult =
@@ -490,13 +491,20 @@ export async function dispatchStudioEmbeddedApply(
 		}
 	}
 
+	const maxWebBytes =
+		typeof deps?.maxWebBytes === "number" &&
+		Number.isFinite(deps.maxWebBytes) &&
+		deps.maxWebBytes > 0
+			? Math.min(deps.maxWebBytes, MAX_WEB_STUDIO_NVA_BYTES)
+			: MAX_WEB_STUDIO_NVA_BYTES;
+
 	const contentLengthHeader = response.headers?.get?.("content-length");
 	if (contentLengthHeader) {
 		const declaredSize = Number(contentLengthHeader);
 		if (
 			!Number.isFinite(declaredSize) ||
 			declaredSize <= 0 ||
-			declaredSize > MAX_WEB_STUDIO_NVA_BYTES
+			declaredSize > maxWebBytes
 		) {
 			return { ok: false, runtime: "web", error: "size_limit_exceeded" };
 		}
@@ -504,7 +512,38 @@ export async function dispatchStudioEmbeddedApply(
 
 	let bytes: Uint8Array;
 	try {
-		bytes = new Uint8Array(await response.arrayBuffer());
+		if (response.body && typeof response.body.getReader === "function") {
+			const reader = response.body.getReader();
+			const chunks: Uint8Array[] = [];
+			let totalBytes = 0;
+			try {
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (!value || value.byteLength === 0) continue;
+					totalBytes += value.byteLength;
+					if (totalBytes > maxWebBytes) {
+						await reader.cancel().catch(() => {});
+						return {
+							ok: false,
+							runtime: "web",
+							error: "size_limit_exceeded",
+						};
+					}
+					chunks.push(value);
+				}
+			} finally {
+				reader.releaseLock();
+			}
+			bytes = new Uint8Array(totalBytes);
+			let offset = 0;
+			for (const chunk of chunks) {
+				bytes.set(chunk, offset);
+				offset += chunk.byteLength;
+			}
+		} else {
+			bytes = new Uint8Array(await response.arrayBuffer());
+		}
 	} catch (error) {
 		return {
 			ok: false,
@@ -513,7 +552,7 @@ export async function dispatchStudioEmbeddedApply(
 		};
 	}
 
-	if (bytes.byteLength === 0 || bytes.byteLength > MAX_WEB_STUDIO_NVA_BYTES) {
+	if (bytes.byteLength === 0 || bytes.byteLength > maxWebBytes) {
 		return { ok: false, runtime: "web", error: "size_limit_exceeded" };
 	}
 	if (!hasValidZipHeader(bytes)) {

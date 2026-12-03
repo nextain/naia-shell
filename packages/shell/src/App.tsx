@@ -128,6 +128,7 @@ import "./apps/ax-dashboard/index"; // register personal local AX dashboard app
 import "./apps/workspace/index"; // register workspace app
 import "./apps/settings/index"; // register settings app
 import "./apps/slides/index"; // register slides app in kiosk demo mode
+import "./apps/studio/index"; // register built-in Naia Studio app
 import {
 	refreshCloudDriveSyncEntitlement,
 	syncCloudDriveSyncEntitlement,
