@@ -86,4 +86,36 @@ describe("ax-skills: bundled hangul-documents discovery", () => {
 		expect(AX_DASHBOARD_DESCRIPTOR.id).toBe("ax-dashboard");
 		expect(AX_DASHBOARD_DESCRIPTOR.icon).toBe("📋");
 	});
+
+	it("caps buildWebSkillsPromptBlock at <= 4,000 chars and omits OPFS skill bodies even with 80 x ~3.8KB (~300KB) OPFS skills", () => {
+		const largeBodyMarker = "UNIQUE_OPFS_BODY_PAYLOAD_DO_NOT_DUMP_";
+		const opfsSkills = Array.from({ length: 80 }, (_, index) => {
+			const name = `opfs-skill-${String(index + 1).padStart(2, "0")}`;
+			const body = `${largeBodyMarker}${index + 1}\n${"상세 절차 본문 텍스트입니다. ".repeat(180)}`;
+			return {
+				path: `.agents/skills/${name}/SKILL.md`,
+				content: `---\nname: ${name}\ndescription: Skill ${index + 1} summary for mobile prompt trim regression\ntools:\n  - read_file\n---\n${body}`,
+			};
+		});
+
+		const totalRawBytes = opfsSkills.reduce(
+			(sum, entry) => sum + Buffer.byteLength(entry.content, "utf8"),
+			0,
+		);
+		expect(totalRawBytes).toBeGreaterThan(280_000);
+
+		const discovered = discoverWebProjectSkills(opfsSkills);
+		expect(discovered.length).toBe(81);
+
+		const block = buildWebSkillsPromptBlock(discovered);
+		expect(block.length).toBeLessThanOrEqual(4_000);
+		// Bundled hangul-documents skill must be preserved
+		expect(block).toContain("hangul-documents");
+		expect(block).toContain("skill_ax_hwp_read");
+		// OPFS skills must appear as compact catalog entries with read_file guidance, never raw body
+		expect(block).toContain("read_file");
+		expect(block).toContain("SKILL.md");
+		expect(block).toContain(".agents/skills/opfs-skill-01/SKILL.md");
+		expect(block).not.toContain(largeBodyMarker);
+	});
 });

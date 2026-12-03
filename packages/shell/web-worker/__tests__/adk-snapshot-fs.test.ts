@@ -570,5 +570,131 @@ describe("adk-snapshot-fs", () => {
 			expect(prompt).toContain("hangul-documents");
 			expect(prompt).toContain("extra-web-skill");
 		});
+
+		it("reuses cached OPFS skills across consecutive turns while keeping config.json fresh, and caps system prompt for 80 large skills", async () => {
+			let configVersion = 1;
+			let skillFileOpenCount = 0;
+			const skillNames = Array.from(
+				{ length: 80 },
+				(_, i) => `heavy-skill-${String(i + 1).padStart(2, "0")}`,
+			);
+			const largeBodyMarker = "HEAVY_SNAPSHOT_SKILL_BODY_";
+
+			const skillDirMap = new Map<string, DirLike>();
+			for (const name of skillNames) {
+				const skillFile: FileLike = {
+					async getFile() {
+						skillFileOpenCount += 1;
+						return {
+							async text() {
+								return `---\nname: ${name}\ndescription: Heavy OPFS skill ${name}\n---\n${largeBodyMarker}${name}\n${"반복 본문 ".repeat(350)}`;
+							},
+						};
+					},
+				};
+				skillDirMap.set(name, {
+					async getDirectoryHandle() {
+						throw new MockNotFoundError();
+					},
+					async getFileHandle(fileName: string) {
+						if (fileName === "SKILL.md") return skillFile;
+						throw new MockNotFoundError();
+					},
+					async *values() {
+						yield { kind: "file", name: "SKILL.md" };
+					},
+				});
+			}
+
+			const skillsDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					const dir = skillDirMap.get(name);
+					if (dir) return dir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					for (const name of skillNames) {
+						yield { kind: "directory", name };
+					}
+				},
+			};
+
+			const agentsDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					if (name === "skills") return skillsDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {
+					yield { kind: "directory", name: "skills" };
+				},
+			};
+
+			const settingsDir: DirLike = {
+				async getDirectoryHandle() {
+					throw new MockNotFoundError();
+				},
+				async getFileHandle(name: string) {
+					if (name === "config.json") {
+						return {
+							async getFile() {
+								return {
+									async text() {
+										return JSON.stringify({ version: configVersion });
+									},
+								};
+							},
+						};
+					}
+					throw new MockNotFoundError();
+				},
+				async *values() {},
+			};
+
+			const adkDir: DirLike = {
+				async getDirectoryHandle(name: string) {
+					if (name === ".agents") return agentsDir;
+					if (name === "naia-settings") return settingsDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {},
+			};
+
+			const getRoot = async (): Promise<DirLike> => ({
+				async getDirectoryHandle(name: string) {
+					if (name === "naia-adk") return adkDir;
+					throw new MockNotFoundError();
+				},
+				async getFileHandle() {
+					throw new MockNotFoundError();
+				},
+				async *values() {},
+			});
+
+			const snap1 = await readAdkSnapshot(getRoot);
+			expect(snap1.skills).toHaveLength(80);
+			expect(snap1.configText).toBe(JSON.stringify({ version: 1 }));
+			expect(skillFileOpenCount).toBe(80);
+
+			// Second turn within TTL: config.json refreshes, OPFS skill files are NOT re-opened
+			configVersion = 2;
+			const snap2 = await readAdkSnapshot(getRoot);
+			expect(snap2.configText).toBe(JSON.stringify({ version: 2 }));
+			expect(snap2.skills).toHaveLength(80);
+			expect(skillFileOpenCount).toBe(80);
+
+			// System prompt stays strictly bounded
+			const prompt = buildWebSystemPromptFromSnapshot(snap2, "기본 페르소나");
+			expect(prompt.length).toBeLessThanOrEqual("기본 페르소나".length + 2 + 4_000);
+			expect(prompt).not.toContain(largeBodyMarker);
+		});
 	});
 });
