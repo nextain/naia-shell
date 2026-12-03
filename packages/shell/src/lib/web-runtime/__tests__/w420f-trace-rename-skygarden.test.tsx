@@ -17,7 +17,7 @@ import {
 	getVivariSessionSnapshot,
 	resetVivariSessionMonitorForTests,
 } from "../vivari-session-monitor";
-import { WEB_BACKGROUND_ASSETS } from "../web-assets";
+import { WEB_BACKGROUND_ASSETS, setWebAssetsModeForTests } from "../web-assets";
 import { createMemoryWebFs } from "../web-fs";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -435,38 +435,50 @@ describe("Wave 4.20f: Rich direct-engine trace, binary-safe rename, Explorer ren
 		});
 	});
 
-	it("5. SettingsTab idle prefetch runs on desktop viewports via requestIdleCallback or 2s setTimeout fallback", async () => {
-		// Ensure desktop viewport
-		Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-		Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
-
+	it("5. SettingsTab idle prefetch runs on native narrow portrait via requestIdleCallback or 2s setTimeout fallback and skips wide desktop (P0-4)", async () => {
 		const settingsMod = (await import("../../../apps/settings/index")) as {
 			scheduleSettingsTabPreload?: (loadFn?: () => Promise<unknown>) => void;
 		};
 		expect(typeof settingsMod.scheduleSettingsTabPreload).toBe("function");
 
-		const loadMock = vi.fn().mockResolvedValue({});
-		const idleMock = vi.fn((cb: () => void) => {
-			cb();
-			return 1;
-		});
-		(window as Window & { requestIdleCallback?: unknown }).requestIdleCallback = idleMock;
-
-		settingsMod.scheduleSettingsTabPreload!(loadMock);
-		expect(idleMock).toHaveBeenCalledTimes(1);
-		expect(loadMock).toHaveBeenCalledTimes(1);
-
-		// Fallback to setTimeout (~2000ms) when requestIdleCallback is unavailable
-		(window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback = undefined;
-		vi.useFakeTimers();
 		try {
-			const loadFallbackMock = vi.fn().mockResolvedValue({});
-			settingsMod.scheduleSettingsTabPreload!(loadFallbackMock);
-			expect(loadFallbackMock).not.toHaveBeenCalled();
-			vi.advanceTimersByTime(2000);
-			expect(loadFallbackMock).toHaveBeenCalledTimes(1);
+			// Wide desktop viewport skips preload under P0-4 cold-boot budget
+			setWebAssetsModeForTests(false);
+			document.documentElement.removeAttribute("data-naia-mobile");
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+			Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+			const desktopMock = vi.fn().mockResolvedValue({});
+			settingsMod.scheduleSettingsTabPreload!(desktopMock);
+			expect(desktopMock).not.toHaveBeenCalled();
+
+			// Native narrow portrait runs requestIdleCallback or 2s setTimeout fallback
+			document.documentElement.setAttribute("data-naia-mobile", "true");
+			const loadMock = vi.fn().mockResolvedValue({});
+			const idleMock = vi.fn((cb: () => void) => {
+				cb();
+				return 1;
+			});
+			(window as Window & { requestIdleCallback?: unknown }).requestIdleCallback = idleMock;
+
+			settingsMod.scheduleSettingsTabPreload!(loadMock);
+			expect(idleMock).toHaveBeenCalledTimes(1);
+			expect(loadMock).toHaveBeenCalledTimes(1);
+
+			// Fallback to setTimeout (~2000ms) when requestIdleCallback is unavailable
+			(window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback = undefined;
+			vi.useFakeTimers();
+			try {
+				const loadFallbackMock = vi.fn().mockResolvedValue({});
+				settingsMod.scheduleSettingsTabPreload!(loadFallbackMock);
+				expect(loadFallbackMock).not.toHaveBeenCalled();
+				vi.advanceTimersByTime(2000);
+				expect(loadFallbackMock).toHaveBeenCalledTimes(1);
+			} finally {
+				vi.useRealTimers();
+			}
 		} finally {
-			vi.useRealTimers();
+			setWebAssetsModeForTests(null);
+			document.documentElement.removeAttribute("data-naia-mobile");
 		}
 	});
 });

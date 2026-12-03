@@ -638,6 +638,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 				manifest: this.config.manifest,
 				host,
 				loadAsset: (path) => this.loadAssetBlob(path),
+				resolveAssetUrl: (path) => this.config.resolveAssetUrl(path),
 			});
 		} catch {
 			return null;

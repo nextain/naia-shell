@@ -213,6 +213,7 @@ appRegistry.register({
 	source: "code",
 	center: DeferredHerdrWorkspaceCenterArea,
 	keepAlive: true, // PTY terminals must not unmount on tab switch
+	deferMountUntilActive: true,
 	tools: WORKSPACE_TOOLS,
 	onActivate: startWorkspaceWatcher,
 	onDeactivate: stopWorkspaceWatcher,

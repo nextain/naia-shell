@@ -74,6 +74,17 @@ import {
 	isWebHtmlDocument,
 } from "./WorkspaceHtmlPreview";
 import { WebVivariTerminalPanel } from "./WebVivariTerminalPanel";
+import {
+	WEB_WORKSPACE_OPEN_FILE_EVENT,
+	clearPendingWebWorkspaceOpenFile,
+	consumePendingWebWorkspaceOpenFile,
+	normalizeKioskWorkspaceFilePath,
+} from "./workspace-open-event";
+export {
+	WEB_WORKSPACE_OPEN_FILE_EVENT,
+	normalizeKioskWorkspaceFilePath,
+	openWebWorkspaceFile,
+} from "./workspace-open-event";
 
 const Editor = lazy(() =>
 	import("./Editor").then((m) => ({ default: m.Editor })),
@@ -83,7 +94,6 @@ type EntriesDirectory = FileSystemDirectoryHandle & {
 	values(): AsyncIterable<FileSystemHandle>;
 };
 
-export const WEB_WORKSPACE_OPEN_FILE_EVENT = "naia-web-workspace-open-file";
 export const NAIA_INSERT_CHAT_PATH_EVENT = "naia:insert-chat-path";
 export const WEB_WORKSPACE_SIDEBAR_WIDTH_KEY = "naia-web-workspace-sidebar-width";
 export const WEB_WORKSPACE_LAST_FILE_KEY = "naia-web-workspace-last-file";
@@ -95,7 +105,6 @@ const DEFAULT_WORK_INDEX_CONTENT = `# 워크스페이스 시작하기
 `;
 const WEB_WORKSPACE_SIDEBAR_MIN_WIDTH = 140;
 const WEB_WORKSPACE_SIDEBAR_MAX_WIDTH = 640;
-let pendingOpenFilePath: string | null = null;
 
 function readStoredLastWorkspaceFile(): string | null {
 	try {
@@ -383,37 +392,6 @@ function extractInternalNaiaDragRelPath(
 		return toWebWorkspaceRelPath(fromText) || null;
 	}
 	return null;
-}
-
-export function normalizeKioskWorkspaceFilePath(rawPath: string): string {
-	let rel = rawPath.trim().replace(/^(?:\.\/|\/+)/, "");
-	if (rel.startsWith(`${WEB_ADK_PATH}/`)) {
-		rel = rel.slice(`${WEB_ADK_PATH}/`.length);
-	} else if (rel.startsWith("naia-adk/")) {
-		rel = rel.slice("naia-adk/".length);
-	}
-	if (rel.startsWith("workspace/")) {
-		rel = rel.slice("workspace/".length);
-	}
-	if (rel.startsWith("naia-adk/")) {
-		rel = rel.slice("naia-adk/".length);
-	}
-	if (rel.startsWith("vibe/") || rel.startsWith("docs/")) {
-		rel = `work/${rel}`;
-	}
-	return `${WEB_ADK_PATH}/${rel}`;
-}
-
-export function openWebWorkspaceFile(rawPath: string): void {
-	const fullPath = normalizeKioskWorkspaceFilePath(rawPath);
-	pendingOpenFilePath = fullPath;
-	if (typeof window !== "undefined") {
-		window.dispatchEvent(
-			new CustomEvent(WEB_WORKSPACE_OPEN_FILE_EVENT, {
-				detail: { path: fullPath },
-			}),
-		);
-	}
 }
 
 // 지나가 실제로 읽는 AGENTS.md 가 탐색기 맨 위·기본 선택이다.
@@ -837,9 +815,8 @@ export default function WebWorkspace() {
 		() => !isMobileWorkspaceViewport(),
 	);
 	const [file, setFile] = useState(() => {
-		if (pendingOpenFilePath) {
-			const next = pendingOpenFilePath;
-			pendingOpenFilePath = null;
+		const next = consumePendingWebWorkspaceOpenFile();
+		if (next) {
 			return next;
 		}
 		return isKioskDemo() ? KIOSK_DEFAULT_FILE : "";
@@ -1009,7 +986,7 @@ export default function WebWorkspace() {
 		const onOpenFile = (event: Event) => {
 			const detail = (event as CustomEvent<{ path?: string }>).detail;
 			if (detail?.path) {
-				pendingOpenFilePath = null;
+				clearPendingWebWorkspaceOpenFile();
 				setFile(detail.path);
 				setTreeRevision((previous) => previous + 1);
 			}

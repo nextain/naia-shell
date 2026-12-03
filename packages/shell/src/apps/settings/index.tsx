@@ -3,6 +3,10 @@ import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
+import {
+	isNarrowPortraitScreen,
+	isWebMode,
+} from "../../lib/web-runtime/web-assets";
 import { useAppStore } from "../../stores/app";
 
 type SettingsComponent = typeof import("../../components/SettingsTab")["SettingsTab"];
@@ -22,13 +26,14 @@ const SETTINGS_PRELOAD_IDLE_TIMEOUT_MS = 3000;
 const SETTINGS_PRELOAD_FALLBACK_DELAY_MS = 2000;
 
 /**
- * 부팅 후 유휴 시점에 SettingsTab 지연 청크를 미리 받아 두어,
- * 채팅 스트리밍 중 설정 탭을 열 때 Suspense 폴백에 걸리지 않도록 한다.
+ * 네이티브 모바일 앱(좁은 세로 화면 && !isWebMode())에서만 유휴 시점에 SettingsTab 지연 청크를 미리 받아 두어,
+ * 넓은 화면(데스크톱/태블릿 가로)과 모바일 웹 브라우저의 초기 콜드 부트 대역폭·메모리를 보호한다.
  */
 export function scheduleSettingsTabPreload(
 	loadFn: () => Promise<unknown> = loadSettingsTabModule,
 ): void {
 	if (typeof window === "undefined") return;
+	if (!isNarrowPortraitScreen() || isWebMode()) return;
 	const trigger = () => {
 		try {
 			void Promise.resolve(loadFn()).catch(() => {});

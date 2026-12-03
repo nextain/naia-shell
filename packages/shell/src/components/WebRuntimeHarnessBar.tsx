@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { openWebWorkspaceFile } from "../apps/workspace/WebWorkspace";
+import { openWebWorkspaceFile } from "../apps/workspace/workspace-open-event";
 import { loadInstalledApps } from "../lib/app-loader";
 import { appRegistry } from "../lib/app-registry";
 import {

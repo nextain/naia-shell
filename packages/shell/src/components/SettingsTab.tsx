@@ -305,7 +305,7 @@ import { useAppStore } from "../stores/app";
 import { useAvatarStore } from "../stores/avatar";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
 import { useChatStore } from "../stores/chat";
-import { clearSavedCamera } from "./AvatarCanvas";
+import { clearSavedCamera } from "../lib/avatar/camera-actions";
 import { DevicePairingSection } from "./DevicePairingSection";
 import { KnowledgeSettingsTab } from "./KnowledgeSettingsTab";
 import {
