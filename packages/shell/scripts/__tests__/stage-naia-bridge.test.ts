@@ -100,6 +100,51 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 
 		expect(workflow).toContain("naia-bridge\\bin\\naia-bridge.mjs");
 		expect(workflow).toContain("verify-naia-bridge-smoke.mjs");
+
+		const stepStart = workflow.indexOf(
+			"- name: Install NSIS and prove bundled Node at runtime",
+		);
+		expect(stepStart).toBeGreaterThan(-1);
+		const nextStepStart = workflow.indexOf("\n      - name:", stepStart + 1);
+		const smokeStep = workflow.slice(
+			stepStart,
+			nextStepStart > -1 ? nextStepStart : undefined,
+		);
+		expect(smokeStep).toContain(
+			'Join-Path $resourceDir "naia-bridge\\bin\\naia-bridge.mjs"',
+		);
+		expect(smokeStep).toContain(
+			"if (-not (Test-Path -LiteralPath $bridgeEntry -PathType Leaf))",
+		);
+		const timeoutMatch = smokeStep.match(
+			/verify-naia-bridge-smoke\.mjs[\s\S]*?--node\s+\(Join-Path\s+\$resourceDir\s+"node\.exe"\)[\s\S]*?--entry\s+\$bridgeEntry[\s\S]*?--timeout-ms\s+(\d+)/,
+		);
+		expect(timeoutMatch).not.toBeNull();
+		expect(Number(timeoutMatch?.[1])).toBeGreaterThanOrEqual(5000);
+		expect(smokeStep).toMatch(
+			/verify-naia-bridge-smoke\.mjs[\s\S]*?if\s*\(\$LASTEXITCODE\s+-ne\s+0\)\s*\{\s*throw\b/,
+		);
+	});
+
+	it("cleans stale naia-bridge directory in NSIS preinstall hook and matches exact store resource targets", () => {
+		const nsh = readFileSync(
+			resolve(SRC_TAURI, "windows/installer-hooks.nsh"),
+			"utf8",
+		);
+		const preinstallMatch = nsh.match(
+			/!macro NSIS_HOOK_PREINSTALL([\s\S]*?)!macroend/,
+		);
+		expect(preinstallMatch).not.toBeNull();
+		expect(preinstallMatch?.[1]).toContain('RMDir /r "$INSTDIR\\naia-bridge"');
+
+		const matrix = readJson(resolve(SRC_TAURI, "platform-matrix.json"));
+		const expectedResources = {
+			"naia-bridge/package.json": "naia-bridge/package.json",
+			"naia-bridge/bin": "naia-bridge/bin",
+			"naia-bridge/dist": "naia-bridge/dist",
+		};
+		expect(matrix.stores.msix.naiaBridgeResources).toEqual(expectedResources);
+		expect(matrix.stores.steam.naiaBridgeResources).toEqual(expectedResources);
 	});
 
 	it("ignores staged packages/shell/src-tauri/naia-bridge/ in .gitignore", () => {
@@ -131,13 +176,23 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		}
 	});
 
-	it("keeps default_entry_script() in naia_bridge_sidecar.rs aligned with staged naia-bridge/bin/naia-bridge.mjs", () => {
+	it("keeps default_entry_script() and default_node_bin() in naia_bridge_sidecar.rs aligned with bundled install layout", () => {
 		const rs = readFileSync(
 			resolve(SRC_TAURI, "src/naia_bridge_sidecar.rs"),
 			"utf8",
 		);
 		expect(rs).toContain(
 			'dir.join("naia-bridge").join("bin").join("naia-bridge.mjs")',
+		);
+		expect(rs).toContain("fn default_node_bin() -> String");
+		expect(rs).toContain(
+			'const BUNDLED_NODE_FILENAME: &str = if cfg!(windows) { "node.exe" } else { "node" };',
+		);
+		expect(rs).toContain("fn resolve_default_node_bin_in_dir(");
+		expect(rs).toContain(".unwrap_or_else(default_node_bin)");
+		expect(rs).not.toContain('.unwrap_or_else(|| "node".to_string())');
+		expect(rs).toContain(
+			"fn resolve_default_node_bin_prefers_bundled_binary_in_exe_dir()",
 		);
 	});
 });

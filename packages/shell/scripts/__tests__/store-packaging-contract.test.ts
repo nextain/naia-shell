@@ -87,21 +87,25 @@ describe("3-store Tauri v2 overlays (MSIX, Steam, MAS)", () => {
 		}
 	});
 
-	it("configures MSIX overlay with Windows store targets and naia-bridge sidecar resources", () => {
+	it("configures MSIX overlay with Windows store targets and staged naia-bridge sidecar resources", () => {
 		const msix = readJson("tauri.conf.msix.json");
 		expect(msix.bundle?.createUpdaterArtifacts).toBe(false);
 		expect(Array.isArray(msix.bundle?.targets)).toBe(true);
-		expect(msix.bundle?.resources).toBeTruthy();
-		const resourceKeys = Object.keys(msix.bundle.resources);
-		expect(resourceKeys.some((k) => k.includes("naia-bridge"))).toBe(true);
+		expect(msix.bundle?.resources).toEqual({
+			"naia-bridge/package.json": "naia-bridge/package.json",
+			"naia-bridge/bin": "naia-bridge/bin",
+			"naia-bridge/dist": "naia-bridge/dist",
+		});
 	});
 
-	it("configures Steam overlay with naia-bridge sidecar resources and disabled updater artifacts", () => {
+	it("configures Steam overlay with staged naia-bridge sidecar resources and disabled updater artifacts", () => {
 		const steam = readJson("tauri.conf.steam.json");
 		expect(steam.bundle?.createUpdaterArtifacts).toBe(false);
-		expect(steam.bundle?.resources).toBeTruthy();
-		const resourceKeys = Object.keys(steam.bundle.resources);
-		expect(resourceKeys.some((k) => k.includes("naia-bridge"))).toBe(true);
+		expect(steam.bundle?.resources).toEqual({
+			"naia-bridge/package.json": "naia-bridge/package.json",
+			"naia-bridge/bin": "naia-bridge/bin",
+			"naia-bridge/dist": "naia-bridge/dist",
+		});
 	});
 
 	it("configures MAS overlay with entitlements.mas.plist and Info.plist", () => {
@@ -179,11 +183,29 @@ describe("platform-matrix.json stores & stage-runtime.mjs --store support", () =
 		});
 		expect(msixConf.bundle.createUpdaterArtifacts).toBe(false);
 		expect(msixConf.bundle.resources["resources/herdr"]).toBeUndefined();
-		expect(
-			Object.keys(msixConf.bundle.resources).some((k) =>
-				k.includes("naia-bridge"),
-			),
-		).toBe(true);
+		expect(msixConf.bundle.resources["naia-bridge/package.json"]).toBe(
+			"naia-bridge/package.json",
+		);
+		expect(msixConf.bundle.resources["naia-bridge/bin"]).toBe("naia-bridge/bin");
+		expect(msixConf.bundle.resources["naia-bridge/dist"]).toBe(
+			"naia-bridge/dist",
+		);
+
+		const steamConf = generateConf(matrix, "win32", {
+			store: "steam",
+			herdrPresent: true,
+		});
+		expect(steamConf.bundle.createUpdaterArtifacts).toBe(false);
+		expect(steamConf.bundle.resources["resources/herdr"]).toBeUndefined();
+		expect(steamConf.bundle.resources["naia-bridge/package.json"]).toBe(
+			"naia-bridge/package.json",
+		);
+		expect(steamConf.bundle.resources["naia-bridge/bin"]).toBe(
+			"naia-bridge/bin",
+		);
+		expect(steamConf.bundle.resources["naia-bridge/dist"]).toBe(
+			"naia-bridge/dist",
+		);
 
 		const masConf = generateConf(matrix, "darwin", {
 			store: "mas",
