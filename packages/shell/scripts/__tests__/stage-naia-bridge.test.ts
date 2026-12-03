@@ -22,7 +22,9 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		const matrix = readJson(resolve(SRC_TAURI, "platform-matrix.json"));
 		expect(matrix.common.staging.naiaBridge).toBe("required");
 		expect(matrix.common.resources["naia-bridge/bin"]).toBe("naia-bridge/bin");
-		expect(matrix.common.resources["naia-bridge/dist"]).toBe("naia-bridge/dist");
+		expect(matrix.common.resources["naia-bridge/dist"]).toBe(
+			"naia-bridge/dist",
+		);
 		expect(matrix.common.resources["naia-bridge/package.json"]).toBe(
 			"naia-bridge/package.json",
 		);
@@ -30,7 +32,9 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		for (const os of ["win32", "linux", "darwin"] as const) {
 			const conf = generateConf(matrix, os, { cascadeLoaderPresent: false });
 			expect(conf.bundle.resources["naia-bridge/bin"]).toBe("naia-bridge/bin");
-			expect(conf.bundle.resources["naia-bridge/dist"]).toBe("naia-bridge/dist");
+			expect(conf.bundle.resources["naia-bridge/dist"]).toBe(
+				"naia-bridge/dist",
+			);
 			expect(conf.bundle.resources["naia-bridge/package.json"]).toBe(
 				"naia-bridge/package.json",
 			);
@@ -87,7 +91,9 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 			"utf8",
 		);
 		const stageIdx = workflow.indexOf("scripts/stage-naia-bridge.mjs");
-		const buildIdx = workflow.indexOf("pnpm -C packages/shell run tauri:build:bundle");
+		const buildIdx = workflow.indexOf(
+			"pnpm -C packages/shell run tauri:build:bundle",
+		);
 		expect(stageIdx).toBeGreaterThan(-1);
 		expect(buildIdx).toBeGreaterThan(-1);
 		expect(stageIdx).toBeLessThan(buildIdx);
@@ -109,7 +115,7 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		const badScript = resolve(tempRoot, "bad.mjs");
 		writeFileSync(
 			badScript,
-			'process.stdout.write(JSON.stringify({ type: "error", host: "0.0.0.0", port: 0, pairingCode: "000000" }) + "\\n"); process.exit(0);\n',
+			'process.stdout.write(JSON.stringify({ type: "error", host: "127.0.0.1", port: 41234, pairingCode: "123456" }) + "\\n"); process.exit(0);\n',
 		);
 		try {
 			await expect(
@@ -119,7 +125,7 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 					stateDir: resolve(tempRoot, "state"),
 					timeoutMs: 5_000,
 				}),
-			).rejects.toThrow(/ready/i);
+			).rejects.toThrow(/type="ready"/);
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });
 		}

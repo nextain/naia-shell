@@ -47,11 +47,15 @@
 			"agent/node_modules": "agent/node_modules",
 			"bgm-sidecar/dist": "bgm-sidecar/dist",
 			"bgm-sidecar/package.json": "bgm-sidecar/package.json",
-			"bgm-sidecar/node_modules": "bgm-sidecar/node_modules"
+			"bgm-sidecar/node_modules": "bgm-sidecar/node_modules",
+			"naia-bridge/bin": "naia-bridge/bin",
+			"naia-bridge/dist": "naia-bridge/dist",
+			"naia-bridge/package.json": "naia-bridge/package.json"
 		},
 		"staging": {
 			"agent": "required",
 			"bgmSidecar": "required",
+			"naiaBridge": "required",
 			"cascadeLoader": "optional",
 			"herdr": "optional"
 		},
@@ -171,6 +175,9 @@
 					"bgm-sidecar/dist/bgm-server-bin.js",
 					"bgm-sidecar/dist/youtube-server.js",
 					"bgm-sidecar/node_modules/youtubei.js/package.json",
+					"naia-bridge/package.json",
+					"naia-bridge/bin/naia-bridge.mjs",
+					"naia-bridge/dist/index.js",
 					"naia-distribution.txt"
 				],
 				"excludedFiles": [
@@ -306,9 +313,9 @@
 			"includeNaiaBridge": true,
 			"naiaBridgeMode": "sidecar",
 			"naiaBridgeResources": {
-				"../../naia-bridge/package.json": "naia-bridge/package.json",
-				"../../naia-bridge/bin/": "naia-bridge/bin/",
-				"../../naia-bridge/dist/": "naia-bridge/dist/"
+				"naia-bridge/package.json": "naia-bridge/package.json",
+				"naia-bridge/bin": "naia-bridge/bin",
+				"naia-bridge/dist": "naia-bridge/dist"
 			}
 		},
 		"steam": {
@@ -320,9 +327,9 @@
 			"includeNaiaBridge": true,
 			"naiaBridgeMode": "sidecar",
 			"naiaBridgeResources": {
-				"../../naia-bridge/package.json": "naia-bridge/package.json",
-				"../../naia-bridge/bin/": "naia-bridge/bin/",
-				"../../naia-bridge/dist/": "naia-bridge/dist/"
+				"naia-bridge/package.json": "naia-bridge/package.json",
+				"naia-bridge/bin": "naia-bridge/bin",
+				"naia-bridge/dist": "naia-bridge/dist"
 			}
 		},
 		"mas": {

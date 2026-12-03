@@ -744,6 +744,11 @@ async function main() {
 			sibling: resolve(SHELL, "../bgm-sidecar"),
 		},
 		{
+			key: "naiaBridge",
+			script: "scripts/stage-naia-bridge.mjs",
+			sibling: resolve(SHELL, "../naia-bridge"),
+		},
+		{
 			key: "cascadeLoader",
 			script: "scripts/stage-cascade-loader.mjs",
 			sibling: CASCADE_LOADER_SIBLING,

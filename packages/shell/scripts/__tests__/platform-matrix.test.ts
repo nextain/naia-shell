@@ -61,10 +61,16 @@ const BGM_RESOURCES = [
 	"bgm-sidecar/package.json",
 	"bgm-sidecar/node_modules",
 ];
+const NAIA_BRIDGE_RESOURCES = [
+	"naia-bridge/bin",
+	"naia-bridge/dist",
+	"naia-bridge/package.json",
+];
 // base 에 있으면 dev/cargo check 가 즉사하는 스테이징 산출 경로 접두(R4 — copy_resources 무조건 실행)
 const STAGING_PREFIXES = [
 	"agent/",
 	"bgm-sidecar/",
+	"naia-bridge/",
 	"resources/",
 	"cascade-loader/",
 	"cascade-runtime/",
@@ -116,6 +122,7 @@ describe("platform-matrix 스키마 (FR-INSTALL.1)", () => {
 		expect(matrix.common.staging).toEqual({
 			agent: "required",
 			bgmSidecar: "required",
+			naiaBridge: "required",
 			cascadeLoader: "optional",
 			herdr: "optional",
 		});
@@ -238,7 +245,7 @@ describe("platform-matrix 스키마 (FR-INSTALL.1)", () => {
 		expect(wix).toContain("WIX_UPGRADE_DETECTED");
 		expect(wix).toContain("cd /D &quot;[INSTALLDIR]&quot;");
 		expect(wix).toContain(
-			"for %D in (agent assets bgm-sidecar cascade-loader cascade-runtime herdr voxcpm2-runtime ~)",
+			"for %D in (agent assets bgm-sidecar cascade-loader cascade-runtime herdr naia-bridge voxcpm2-runtime ~)",
 		);
 		const staleCleanupTarget = wix
 			.match(
@@ -727,6 +734,8 @@ describe("conf 생성 golden (FR-INSTALL.2)", () => {
 		expect(existsSync(resolve(SHELL, "src-tauri", scriptArg))).toBe(true);
 		for (const r of AGENT_RESOURCES) expect(conf.bundle.resources[r]).toBe(r);
 		for (const r of BGM_RESOURCES) expect(conf.bundle.resources[r]).toBe(r);
+		for (const r of NAIA_BRIDGE_RESOURCES)
+			expect(conf.bundle.resources[r]).toBe(r);
 		expect(conf.bundle.resources["resources/node.exe"]).toBe("node.exe");
 		for (const f of WIN_VOSK_DLLS)
 			expect(conf.bundle.resources[`resources/${f}`]).toBe(f);
@@ -1209,6 +1218,9 @@ describe("installer workflow integration contracts", () => {
 				"bgm-sidecar/dist/bgm-server-bin.js",
 				"bgm-sidecar/dist/youtube-server.js",
 				"bgm-sidecar/node_modules/youtubei.js/package.json",
+				"naia-bridge/package.json",
+				"naia-bridge/bin/naia-bridge.mjs",
+				"naia-bridge/dist/index.js",
 				"naia-distribution.txt",
 			],
 			excludedFiles: ["uninstall.exe"],

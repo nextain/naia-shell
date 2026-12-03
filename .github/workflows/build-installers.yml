@@ -204,6 +204,9 @@ jobs:
             fi
           } >> "$GITHUB_ENV"
 
+      - name: Stage naia-bridge sidecar
+        run: node packages/shell/scripts/stage-naia-bridge.mjs
+
       - name: Build installer bundle from platform matrix
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.platform == 'win32' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
@@ -962,6 +965,15 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $resourceDir "node.exe") -PathType Leaf)) {
             throw "Installed bundled node.exe not found: $resourceDir"
+          }
+          $bridgeEntry = Join-Path $resourceDir "naia-bridge\bin\naia-bridge.mjs"
+          if (-not (Test-Path -LiteralPath $bridgeEntry -PathType Leaf)) {
+            throw "Installed naia-bridge entry script not found: $bridgeEntry"
+          }
+          node packages/shell/scripts/verify-naia-bridge-smoke.mjs `
+            --node (Join-Path $resourceDir "node.exe") --entry $bridgeEntry --timeout-ms 30000
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installed naia-bridge runtime smoke failed with exit code $LASTEXITCODE"
           }
           node packages/shell/scripts/verify-installed-smoke.mjs `
             --binary $binary --resource-dir $resourceDir --timeout-ms 120000
