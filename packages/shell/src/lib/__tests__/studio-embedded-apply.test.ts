@@ -341,4 +341,131 @@ describe("dispatchStudioEmbeddedApply", () => {
 		expect(writeOpfsNva).not.toHaveBeenCalled();
 		expect(bindWebAvatar).not.toHaveBeenCalled();
 	});
+
+	it("rejects redirected responses whose final response.url points to an untrusted host", async () => {
+		const zipBytes = makeFakeZipBytes(16);
+		const fetchImpl = vi.fn(async () => {
+			const response = new Response(zipBytes as BodyInit, {
+				status: 200,
+				headers: { "Content-Length": String(zipBytes.byteLength) },
+			});
+			Object.defineProperty(response, "url", {
+				value: "https://evil.example/hijacked.nva",
+				configurable: true,
+			});
+			return response;
+		}) as unknown as typeof fetch;
+		const writeOpfsNva = vi.fn(async () => {});
+		const bindWebAvatar = vi.fn(async () => {});
+
+		const result = await dispatchStudioEmbeddedApply(
+			{
+				type: STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+				avatarId: "avatar-redirect-evil",
+				requestId: "req-redirect-evil",
+				environment: "development",
+				downloadUrl:
+					"https://dev.naia.land/api/studio/avatars/avatar-redirect-evil.nva",
+			},
+			{ isWeb: true, fetchImpl, writeOpfsNva, bindWebAvatar },
+		);
+
+		expect(result).toEqual({
+			ok: false,
+			runtime: "web",
+			error: "untrusted_download_host",
+		});
+		expect(writeOpfsNva).not.toHaveBeenCalled();
+		expect(bindWebAvatar).not.toHaveBeenCalled();
+	});
+
+	it("rejects web downloads whose Content-Length header exceeds the 200 MiB web cap before reading body", async () => {
+		const arrayBufferSpy = vi.fn(async () => makeFakeZipBytes(8).buffer);
+		const fetchImpl = vi.fn(async () => {
+			const response = new Response(makeFakeZipBytes(8) as BodyInit, {
+				status: 200,
+				headers: { "Content-Length": String(400 * 1024 * 1024) },
+			});
+			response.arrayBuffer = arrayBufferSpy;
+			return response;
+		}) as unknown as typeof fetch;
+		const writeOpfsNva = vi.fn(async () => {});
+		const bindWebAvatar = vi.fn(async () => {});
+
+		const result = await dispatchStudioEmbeddedApply(
+			{
+				type: STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+				avatarId: "avatar-oversized-header",
+				requestId: "req-oversized-header",
+				environment: "development",
+				downloadUrl:
+					"https://dev.naia.land/api/studio/avatars/avatar-oversized-header.nva",
+			},
+			{ isWeb: true, fetchImpl, writeOpfsNva, bindWebAvatar },
+		);
+
+		expect(result).toEqual({
+			ok: false,
+			runtime: "web",
+			error: "size_limit_exceeded",
+		});
+		expect(arrayBufferSpy).not.toHaveBeenCalled();
+		expect(writeOpfsNva).not.toHaveBeenCalled();
+		expect(bindWebAvatar).not.toHaveBeenCalled();
+	});
+
+	it("aborts streaming web download when cumulative chunk size exceeds cap without Content-Length", async () => {
+		let pulledChunks = 0;
+		let cancelled = false;
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulledChunks += 1;
+				if (pulledChunks <= 5) {
+					controller.enqueue(
+						pulledChunks === 1
+							? makeFakeZipBytes(6) // 10 bytes
+							: new Uint8Array(10),
+					);
+				} else {
+					controller.close();
+				}
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+		const fetchImpl = vi.fn(
+			async () => new Response(stream, { status: 200 }),
+		) as unknown as typeof fetch;
+		const writeOpfsNva = vi.fn(async () => {});
+		const bindWebAvatar = vi.fn(async () => {});
+
+		const result = await dispatchStudioEmbeddedApply(
+			{
+				type: STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+				avatarId: "avatar-stream-over",
+				requestId: "req-stream-over",
+				environment: "development",
+				downloadUrl:
+					"https://dev.naia.land/api/studio/avatars/avatar-stream-over.nva",
+			},
+			{
+				isWeb: true,
+				fetchImpl,
+				writeOpfsNva,
+				bindWebAvatar,
+				maxWebBytes: 16,
+			},
+		);
+
+		expect(result).toEqual({
+			ok: false,
+			runtime: "web",
+			error: "size_limit_exceeded",
+		});
+		expect(cancelled).toBe(true);
+		expect(pulledChunks).toBeLessThan(5);
+		expect(writeOpfsNva).not.toHaveBeenCalled();
+		expect(bindWebAvatar).not.toHaveBeenCalled();
+	});
 });
