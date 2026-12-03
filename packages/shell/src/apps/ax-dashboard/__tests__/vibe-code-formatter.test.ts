@@ -111,6 +111,23 @@ describe("vibe code-formatter", () => {
 		expect(brokenRes.formatted).toBe(broken);
 	});
 
+	it("preserves <code>, <textarea>, and non-inline <script> blocks without mangling", () => {
+		const html =
+			'<div><code>  const   x = 1;  </code><textarea>  line1\n    line2</textarea><script type="application/json">{"raw":1}</script><script src="bundle.js"></script></div>';
+		const first = formatCode(html, "work/vibe/raw.html");
+		expect(first.formatted).toContain("<code>  const   x = 1;  </code>");
+		expect(first.formatted).toContain(
+			"<textarea>  line1\n    line2</textarea>",
+		);
+		expect(first.formatted).toContain(
+			'<script type="application/json">{"raw":1}</script>',
+		);
+		expect(first.formatted).toContain('<script src="bundle.js"></script>');
+		expect(formatCode(first.formatted, "work/vibe/raw.html").formatted).toBe(
+			first.formatted,
+		);
+	});
+
 	it("returns non-formattable files unchanged", () => {
 		const md = "# Title\n\nParagraph text.";
 		const res = formatCode(md, "work/vibe/README.md");

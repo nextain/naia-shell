@@ -1,5 +1,11 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	detectVibeLanguage,
+	getVibeLanguageExtension,
+} from "../AxVibeCodeEditor";
 import { AxVibePreviewPanel } from "../AxVibePreviewPanel";
 
 afterEach(() => {
@@ -96,5 +102,37 @@ describe("AxVibePreviewPanel code editor & format integration", () => {
 		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
 		const formatBtn = screen.getByTestId("ax-vibe-format-btn");
 		expect(formatBtn).toBeDisabled();
+	});
+
+	it("triggers format on Shift+Alt+F and resolves CodeMirror language extensions for supported files", () => {
+		const onContentChange = vi.fn();
+		renderPanel({
+			name: "short.html",
+			content: "<div><p>hi</p></div>",
+			onContentChange,
+		});
+		fireEvent.click(screen.getByRole("button", { name: "코드 편집" }));
+		const editor = screen.getByLabelText("웹 미리보기 코드 편집기");
+		fireEvent.keyDown(editor, { key: "F", shiftKey: true, altKey: true });
+		expect(onContentChange).toHaveBeenCalledTimes(1);
+		expect(onContentChange.mock.calls[0]?.[0]).toContain("\n");
+
+		for (const file of [
+			"a.html",
+			"a.xml",
+			"a.svg",
+			"a.css",
+			"a.js",
+			"a.tsx",
+			"a.json",
+			"a.md",
+			"a.py",
+			"a.yaml",
+			"a.sh",
+		]) {
+			expect(getVibeLanguageExtension(file)).not.toBeNull();
+		}
+		expect(getVibeLanguageExtension("plain.txt")).toBeNull();
+		expect(detectVibeLanguage("plain.txt")).toBe("plaintext");
 	});
 });

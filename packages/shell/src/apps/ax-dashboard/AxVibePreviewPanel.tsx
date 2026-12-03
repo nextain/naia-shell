@@ -1,6 +1,8 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { getWebBasePath } from "../../lib/web-runtime/web-assets";
+import { AxVibeCodeEditor } from "./AxVibeCodeEditor";
 import { AX_VIBE_DIR, type AxDocEntry, isBinaryAxFileName } from "./ax-store";
+import { formatCode, isFormattableFile } from "./code-formatter";
 import { preparePreviewHtml } from "./preview-csp";
 import {
 	buildPreviewUrl,
@@ -165,6 +167,20 @@ export function AxVibePreviewPanel({
 
 	const selectedName = selectedPath?.split("/").pop() ?? "";
 	const readOnly = isBinaryAxFileName(selectedName);
+	const canFormat =
+		!readOnly &&
+		isOwnerReady &&
+		(mode === "code" || mode === "split") &&
+		isFormattableFile(selectedName);
+
+	function handleFormatCode() {
+		if (!selectedPath || !canFormat) return;
+		const { formatted, changed } = formatCode(content, selectedPath);
+		if (changed) {
+			onContentChange(formatted);
+		}
+	}
+
 	const isHtml =
 		selectedName.toLowerCase().endsWith(".html") ||
 		selectedName.toLowerCase().endsWith(".htm") ||
@@ -574,6 +590,16 @@ export function AxVibePreviewPanel({
 									</button>
 									<button
 										type="button"
+										className="ax-btn"
+										data-testid="ax-vibe-format-btn"
+										title="코드 자동 정렬 (Shift+Alt+F)"
+										disabled={!canFormat}
+										onClick={handleFormatCode}
+									>
+										코드 정렬
+									</button>
+									<button
+										type="button"
 										className="ax-btn ax-btn--primary"
 										disabled={!canSave}
 										onClick={() => void onSave()}
@@ -625,25 +651,33 @@ export function AxVibePreviewPanel({
 									{contentError || "파일을 불러올 수 없습니다."}
 								</div>
 							) : mode === "code" ? (
-								<textarea
-									className="ax-editor-textarea"
-									aria-label="웹 미리보기 코드 편집기"
+								<AxVibeCodeEditor
+									filePath={selectedPath}
+									value={isOwnerReady ? content : ""}
 									placeholder={
 										!isOwnerReady ? "파일을 불러오는 중..." : undefined
 									}
-									value={isOwnerReady ? content : ""}
-									onChange={(e) => onContentChange(e.target.value)}
+									readOnly={!isOwnerReady}
+									onChange={onContentChange}
+									onFormat={handleFormatCode}
+									onSave={() => {
+										if (canSave) void onSave();
+									}}
 								/>
 							) : mode === "split" ? (
 								<div className="ax-vibe-split">
-									<textarea
-										className="ax-editor-textarea"
-										aria-label="웹 미리보기 코드 편집기"
+									<AxVibeCodeEditor
+										filePath={selectedPath}
+										value={isOwnerReady ? content : ""}
 										placeholder={
 											!isOwnerReady ? "파일을 불러오는 중..." : undefined
 										}
-										value={isOwnerReady ? content : ""}
-										onChange={(e) => onContentChange(e.target.value)}
+										readOnly={!isOwnerReady}
+										onChange={onContentChange}
+										onFormat={handleFormatCode}
+										onSave={() => {
+											if (canSave) void onSave();
+										}}
 									/>
 									{renderPreviewPane()}
 								</div>
