@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -116,5 +116,22 @@ describe("Mac Safari notice rendering", () => {
 		const appSource = readFileSync(resolve(__dirname, "../../App.tsx"), "utf8");
 		expect(appSource).toContain("showMacSafariNotice={true}");
 		expect(appSource).not.toContain("showMacSafariNotice={!webAuthenticated}");
+	});
+
+	it("does not use stale Mac-only wording in macSafari.title across any locale", () => {
+		const localesDir = resolve(__dirname, "../../lib/locales");
+		const localeFiles = readdirSync(localesDir).filter((file) =>
+			file.endsWith(".ts"),
+		);
+		expect(localeFiles.length).toBeGreaterThanOrEqual(14);
+		for (const file of localeFiles) {
+			const content = readFileSync(resolve(localesDir, file), "utf8");
+			const match = content.match(/"macSafari\.title":\s*"([^"]+)"/);
+			expect(match, `${file} should define macSafari.title`).not.toBeNull();
+			expect(
+				match?.[1],
+				`${file} should not restrict macSafari.title to Mac`,
+			).not.toContain("On Mac");
+		}
 	});
 });
