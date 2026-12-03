@@ -7,6 +7,8 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listNaiaAssets, toLocalBlobUrl, writeNaiaUiConfig } from "../../lib/adk-store";
 import { onAiInterferenceEvent } from "../../lib/ai-interference";
@@ -2650,5 +2652,117 @@ describe("BgmPlayer mobile BGM toggle & 390x844 layout safety (R10/R36)", () => 
 			Object.defineProperty(window, "innerWidth", { configurable: true, value: prevW });
 			Object.defineProperty(window, "innerHeight", { configurable: true, value: prevH });
 		}
+	});
+});
+
+describe("BgmPlayer mobile web YouTube inline playback, TTS auto-resume, and mobile UI (#900)", () => {
+	afterEach(() => {
+		useAvatarStore.getState().setSpeaking(false);
+		cleanup();
+		document.querySelectorAll(".app-bg-iframe").forEach((el) => el.remove());
+	});
+
+	it("includes playsinline=1 in YouTube embed URLs alongside autoplay=1 and enablejsapi=1", async () => {
+		render(<BgmPlayer />);
+		await startTrack("dQw4w9WgXcQ", "Inline Mobile Test");
+
+		const embedUrl = useAvatarStore.getState().bgmVideoUrl;
+		expect(embedUrl).toContain("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
+		const parsed = new URL(embedUrl);
+		expect(parsed.searchParams.get("autoplay")).toBe("1");
+		expect(parsed.searchParams.get("playsinline")).toBe("1");
+		expect(parsed.searchParams.get("enablejsapi")).toBe("1");
+	});
+
+	it("auto-resumes YouTube BGM via playVideo postMessage when avatar/TTS speaking ends (true -> false)", async () => {
+		render(<BgmPlayer />);
+		await startTrack("v-tts-resume", "TTS Resume Track");
+		const iframe = attachIframeForCurrentPlayback();
+		postYtObjectMessage({ event: "onStateChange", info: 1 });
+
+		const postMessage = vi.spyOn(iframe.contentWindow!, "postMessage");
+		postMessage.mockClear();
+
+		act(() => {
+			useAvatarStore.getState().setSpeaking(true);
+		});
+		expect(postMessage).not.toHaveBeenCalledWith(
+			JSON.stringify({ event: "command", func: "playVideo", args: [] }),
+			"*",
+		);
+
+		act(() => {
+			useAvatarStore.getState().setSpeaking(false);
+		});
+		expect(postMessage).toHaveBeenCalledWith(
+			JSON.stringify({ event: "command", func: "playVideo", args: [] }),
+			"*",
+		);
+	});
+
+	it("does NOT auto-resume YouTube BGM after TTS ends when playback was manually stopped", async () => {
+		const { container } = render(<BgmPlayer />);
+		await startTrack("v-tts-manual-stop", "Manual Stop Track");
+		const iframe = attachIframeForCurrentPlayback();
+		postYtObjectMessage({ event: "onStateChange", info: 1 });
+
+		const playBtn = container.querySelector(".bgm-btn--play") as HTMLButtonElement;
+		expect(playBtn).toBeTruthy();
+		fireEvent.click(playBtn);
+
+		const postMessage = vi.spyOn(iframe.contentWindow!, "postMessage");
+		postMessage.mockClear();
+
+		act(() => {
+			useAvatarStore.getState().setSpeaking(true);
+		});
+		act(() => {
+			useAvatarStore.getState().setSpeaking(false);
+		});
+
+		expect(postMessage).not.toHaveBeenCalledWith(
+			JSON.stringify({ event: "command", func: "playVideo", args: [] }),
+			"*",
+		);
+	});
+
+	it("enlarges mobile BGM player UI, keeps .bgm-track-toggle visible, and removes 96px/72px shrink rules", () => {
+		const globalCss = readFileSync(
+			resolve(__dirname, "../../styles/global.css"),
+			"utf8",
+		);
+		const webModeCss = readFileSync(
+			resolve(__dirname, "../../styles/web-mode.css"),
+			"utf8",
+		);
+
+		// Legacy 96px / 72px narrow shrink must be removed
+		expect(globalCss).not.toMatch(/\.bgm-player\s*\{[^}]*width:\s*96px/);
+		expect(webModeCss).not.toMatch(/\.bgm-player\s*\{[^}]*width:\s*72px/);
+
+		// Mobile <=640px media query must exist for BGM player and drawer typography/touch targets
+		const mobileBgmMatch = globalCss.match(
+			/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.bgm-player[\s\S]*?\.bgm-yt-app[\s\S]*?\n\}/,
+		);
+		expect(mobileBgmMatch).not.toBeNull();
+		const mobileBlock = mobileBgmMatch![0];
+
+		expect(mobileBlock).toMatch(/\.bgm-player\s*\{[^}]*min-width:\s*152px/);
+		expect(mobileBlock).toMatch(/\.bgm-player\s*\{[^}]*min-height:\s*40px/);
+		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*display:\s*inline-flex/);
+		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*font-size:\s*14px/);
+		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*min-height:\s*36px/);
+		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*min-width:\s*36px/);
+		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*min-height:\s*36px/);
+		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*font-size:\s*16px/);
+		expect(mobileBlock).toMatch(/\.bgm-yt-app\s*\{[^}]*max-width:\s*440px/);
+		expect(mobileBlock).toMatch(/\.bgm-yt-row\s*\{[^}]*min-height:\s*44px/);
+
+		// .bgm-track-toggle must not be hidden in @media (max-width: 500px) or web-mode.css mobile rules
+		const media500Blocks = globalCss.match(/@media\s*\(max-width:\s*500px\)\s*\{[\s\S]*?\n\}/g) ?? [];
+		for (const block of media500Blocks) {
+			expect(block).not.toMatch(/\.bgm-track-toggle[\s\S]*?display:\s*none/);
+		}
+		expect(webModeCss).not.toMatch(/\[data-naia-mobile="true"\]\s*\.bgm-track-toggle[\s\S]*?display:\s*none/);
 	});
 });
