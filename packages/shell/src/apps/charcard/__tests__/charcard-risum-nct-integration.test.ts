@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { CharCardApp } from "../CharCardApp";
@@ -61,7 +67,9 @@ function buildBinaryRisum(
 	return out;
 }
 
-function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+function buildStoredZip(
+	entries: Array<{ name: string; data: Uint8Array }>,
+): Uint8Array {
 	const localChunks: Uint8Array[] = [];
 	const cdChunks: Uint8Array[] = [];
 	let localOffset = 0;
@@ -117,7 +125,10 @@ function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uin
 	return concatBytes([...localChunks, cdAll, eocd]);
 }
 
-function buildPngWithCardChunk(keyword: "ccv3" | "chara", cardObj: unknown): Uint8Array {
+function buildPngWithCardChunk(
+	keyword: "ccv3" | "chara",
+	cardObj: unknown,
+): Uint8Array {
 	const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 	const makeChunk = (type: string, data: Uint8Array): Uint8Array => {
 		const out = new Uint8Array(12 + data.byteLength);
@@ -208,7 +219,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		};
 
 		// 1) Binary .risum detected by 0x6f 0x00 magic even without extension
-		const binBytes = buildBinaryRisum(risumPayload, [new Uint8Array([1, 2, 3])]);
+		const binBytes = buildBinaryRisum(risumPayload, [
+			new Uint8Array([1, 2, 3]),
+		]);
 		const binResult = await parseCharacterCardBytes(binBytes, "aurora.bin");
 		expect(binResult.ok).toBe(true);
 		if (!binResult.ok) return;
@@ -218,7 +231,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		expect(binResult.card.name).toBe("Aurora Lore Pack");
 		expect(binResult.card.description).toBe("Northern lights setting");
 		expect(binResult.card.character_book.entries).toHaveLength(1);
-		expect(binResult.naiaCard?.meta.schema_version).toBe(NAIA_CARD_SCHEMA_VERSION);
+		expect(binResult.naiaCard?.meta.schema_version).toBe(
+			NAIA_CARD_SCHEMA_VERSION,
+		);
 		expect(binResult.naiaCard?.meta.source_format).toBe("risum");
 		expect(binResult.strippedExecutableFields).toEqual(
 			expect.arrayContaining([
@@ -228,7 +243,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 			]),
 		);
 		expect(JSON.stringify(binResult.card.rawJson)).not.toContain(secretScript);
-		expect((globalThis as Record<string, unknown>).__risum_pwned).toBeUndefined();
+		expect(
+			(globalThis as Record<string, unknown>).__risum_pwned,
+		).toBeUndefined();
 
 		// 2) JSON .risum detected by .risum extension
 		const jsonBytes = encodeUtf8(JSON.stringify(risumPayload));
@@ -268,7 +285,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		if (!ccv3Res.ok) return;
 		expect(ccv3Res.card.sourceFormat).toBe("nct");
 		expect(ccv3Res.card.name).toBe("Luna Theme");
-		expect(ccv3Res.naiaCard?.meta.schema_version).toBe(NAIA_CARD_SCHEMA_VERSION);
+		expect(ccv3Res.naiaCard?.meta.schema_version).toBe(
+			NAIA_CARD_SCHEMA_VERSION,
+		);
 		expect(ccv3Res.naiaCard?.meta.name).toBe("Luna Theme");
 		expect(ccv3Res.nctPackage?.manifest.name).toBe("Starlight Stage");
 		expect(ccv3Res.nctPackage?.manifest.scenes).toHaveLength(2);
@@ -360,7 +379,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		);
 		expect(jsonRes.ok).toBe(true);
 		if (jsonRes.ok) {
-			expect(jsonRes.naiaCard?.meta.schema_version).toBe(NAIA_CARD_SCHEMA_VERSION);
+			expect(jsonRes.naiaCard?.meta.schema_version).toBe(
+				NAIA_CARD_SCHEMA_VERSION,
+			);
 			expect(jsonRes.naiaCard?.meta.name).toBe("Aria");
 		}
 
@@ -369,7 +390,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		const pngRes = await parseCharacterCardBytes(pngBytes, "aria.png");
 		expect(pngRes.ok).toBe(true);
 		if (pngRes.ok) {
-			expect(pngRes.naiaCard?.meta.schema_version).toBe(NAIA_CARD_SCHEMA_VERSION);
+			expect(pngRes.naiaCard?.meta.schema_version).toBe(
+				NAIA_CARD_SCHEMA_VERSION,
+			);
 			expect(pngRes.naiaCard?.meta.source_format).toBe("ccv3");
 		}
 
@@ -380,7 +403,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		const charxRes = await parseCharacterCardBytes(charxBytes, "aria.charx");
 		expect(charxRes.ok).toBe(true);
 		if (charxRes.ok) {
-			expect(charxRes.naiaCard?.meta.schema_version).toBe(NAIA_CARD_SCHEMA_VERSION);
+			expect(charxRes.naiaCard?.meta.schema_version).toBe(
+				NAIA_CARD_SCHEMA_VERSION,
+			);
 			expect(charxRes.naiaCard?.meta.source_format).toBe("charx");
 		}
 	});
@@ -409,9 +434,13 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 				lua: "print('no-exec')",
 			},
 		});
-		const risumFile = new File([risumBytes], "starlight.risum", {
-			type: "application/octet-stream",
-		});
+		const risumFile = new File(
+			[new Uint8Array(risumBytes)],
+			"starlight.risum",
+			{
+				type: "application/octet-stream",
+			},
+		);
 		fireEvent.change(fileInput, { target: { files: [risumFile] } });
 
 		await waitFor(() => {
@@ -433,7 +462,7 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 				first_mes: "반가워요!",
 			},
 		});
-		const nctFile = new File([nctBytes], "starlight.nct", {
+		const nctFile = new File([new Uint8Array(nctBytes)], "starlight.nct", {
 			type: "application/zip",
 		});
 		fireEvent.change(fileInput, { target: { files: [nctFile] } });
@@ -448,5 +477,21 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		expect(nctNotice.textContent).toContain("Starlight Stage");
 		expect(nctNotice.textContent).toContain("2");
 		expect(nctNotice.textContent).toContain("light");
+
+		// Invalid .nct shows localized NCT_PARSE_FAILED error panel
+		const badNctFile = new File(
+			[new Uint8Array(encodeUtf8("bad"))],
+			"bad.nct",
+			{
+				type: "application/zip",
+			},
+		);
+		fireEvent.change(fileInput, { target: { files: [badNctFile] } });
+		await waitFor(() => {
+			expect(screen.getByTestId("charcard-error-panel")).toBeInTheDocument();
+		});
+		expect(screen.getByTestId("charcard-error-panel").textContent).toContain(
+			".nct",
+		);
 	});
 });

@@ -113,6 +113,14 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 		"This character card is missing a character name ('name' field).",
 	"charcard.error.CONTEXT_TOO_LARGE":
 		"The roleplay context exceeds the 32,000-character shell limit and could not be sent.",
+	"charcard.error.RISUM_PARSE_FAILED":
+		"This .risum module could not be parsed or exceeds safety limits.",
+	"charcard.error.NCT_PARSE_FAILED":
+		"This .nct theme package failed security or schema validation and was rejected.",
+	"charcard.importNoticeRisumStripped":
+		"Isolated {count} executable/script field(s) ({fields}) from this .risum module without running them.",
+	"charcard.importNoticeNctSummary":
+		'Loaded .nct theme "{name}" ({scenes} scenes, {tier} speech tier).',
 } as const;
 
 export type CharCardMessageKey = keyof typeof CHARCARD_ENGLISH_MESSAGES;
@@ -226,6 +234,14 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 		"캐릭터 이름(name) 칸이 비어 있어 카드를 불러올 수 없습니다.",
 	"charcard.error.CONTEXT_TOO_LARGE":
 		"연기 문맥 크기가 셸 상한(32,000자)을 넘어 전달할 수 없습니다.",
+	"charcard.error.RISUM_PARSE_FAILED":
+		".risum 모듈을 해석하지 못했거나 보안·용량 제한을 넘었습니다.",
+	"charcard.error.NCT_PARSE_FAILED":
+		".nct 테마 패키지가 보안 또는 규격 검증을 통과하지 못해 거부되었습니다.",
+	"charcard.importNoticeRisumStripped":
+		".risum 모듈의 실행 가능 필드 {count}건({fields})을 실행하지 않고 격리했습니다.",
+	"charcard.importNoticeNctSummary":
+		'.nct 테마 "{name}"을 불러왔습니다 (씬 {scenes}개, 발화 티어 {tier}).',
 };
 
 export const CHARCARD_MESSAGES_BY_LOCALE: Record<

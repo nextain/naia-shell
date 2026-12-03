@@ -2,7 +2,9 @@
 
 - 버전: `0.1`
 - 구현 모듈: `packages/shell/src/apps/charcard/nct-package.ts`
-- 회귀 테스트: `packages/shell/src/apps/charcard/__tests__/nct-package.test.ts`
+- 회귀 테스트:
+  - `packages/shell/src/apps/charcard/__tests__/nct-package.test.ts`
+  - `packages/shell/src/apps/charcard/__tests__/charcard-risum-nct-integration.test.ts`
 
 ## 1. 개요
 
@@ -54,3 +56,14 @@ example-character.nct (ZIP archive)
 
 - `validateNctManifest(raw: unknown)`: `manifest.json` 스키마·필수 필드·`avatar_ref`·아바타 존재 여부 검증.
 - `inspectNctPackageBytes(bytes: Uint8Array, options?: { mode?: "store" | "local" })`: 외부 의존성 없는 순수 JS ZIP Central Directory 파싱, 보안·용량·참조 무결성 검증, `manifest.json` / `entry_card` / `audio_preset` 선택적 추출 및 검증.
+
+## 5. `land.naia.charcard` 종단 UI 임포트 연결 (`card-parser.ts` · `CharCardApp.tsx`)
+
+1. **`parseCharacterCardBytes(bytes, fileName)`**:
+   - `.nct` 확장자 입력을 `inspectNctPackageBytes(bytes, { mode: "local" })`로 검증한다(로컬 드래그앤드롭/파일 열기 경로, 압축 상한 `300 MiB`).
+   - 검증 실패 시 `{ ok: false, code: "NCT_PARSE_FAILED", detail: res.code }`로 fail-closed 거부한다.
+   - 검증 성공 시 `cardRawJson`을 `NaiaCharacterCard` v1(`meta.schema_version === "1.0"`) 또는 CCv2/CCv3 구조(`parseCharacterCardJsonText(..., "nct")`)로 정규화하여 `card`(`sourceFormat: "nct"`), `naiaCard`, `nctPackage`를 함께 반환한다.
+2. **`CharCardApp.tsx` 및 `locales/messages.ts`**:
+   - `handleFileImport`는 `.nct` 파일 크기 상한으로 `MAX_NCT_LOCAL_COMPRESSED_BYTES` (`300 MiB`)를 적용한다.
+   - 파일 입력 `accept`에 `.nct`를 포함하고, 임포트 성공 시 테마 이름·씬 개수·발화 티어(`light`/`full`) 요약을 비침습 안내 배너(`data-testid="charcard-import-notice"`)로 표시한다.
+   - `NCT_PARSE_FAILED`에 대한 한·영 사용자 오류 문구를 제공한다.

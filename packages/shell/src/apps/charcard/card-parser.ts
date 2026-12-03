@@ -1,4 +1,21 @@
 import { Logger } from "../../lib/logger";
+import {
+	NAIA_CARD_SCHEMA_VERSION,
+	type NaiaCardSourceFormat,
+	type NaiaCharacterCard,
+	normalizeFromCharacterCard,
+	normalizeFromRisumModule,
+	sanitizeRelativePath,
+} from "./naia-card-schema";
+import {
+	type InspectedNctPackage,
+	inspectNctPackageBytes,
+} from "./nct-package";
+import {
+	type StrippedExecutableField,
+	collectStrippedExecutableFields,
+	parseRisumBytes,
+} from "./risum-parser";
 
 const TAG = "CharCardParser";
 
@@ -35,10 +52,12 @@ export type CardParseErrorCode =
 	| "INVALID_JSON"
 	| "UNKNOWN_SPEC"
 	| "INVALID_SPEC_VERSION"
-	| "MISSING_NAME";
+	| "MISSING_NAME"
+	| "RISUM_PARSE_FAILED"
+	| "NCT_PARSE_FAILED";
 
 export type CardSpecVersion = "v1" | "v2" | "v3";
-export type CardSourceFormat = "png" | "json" | "charx";
+export type CardSourceFormat = "png" | "json" | "charx" | "risum" | "nct";
 
 export interface NormalizedLorebookEntry {
 	id: string;
@@ -87,6 +106,9 @@ export type CardParseResult =
 			imageMimeType?: string;
 			imageDimensions?: ImageDimensions | null;
 			imageOmitted?: boolean;
+			naiaCard?: NaiaCharacterCard;
+			strippedExecutableFields?: StrippedExecutableField[];
+			nctPackage?: InspectedNctPackage;
 	  }
 	| { ok: false; code: CardParseErrorCode; detail?: string };
 
@@ -648,11 +670,14 @@ export function createCharacterCardV2(
 	description = "",
 	firstMessage = "",
 ): CardParseResult {
-	return normalizeCardJsonObject({
-		spec: "chara_card_v2",
-		spec_version: "2.0",
-		data: { name, description, first_mes: firstMessage },
-	}, "json");
+	return normalizeCardJsonObject(
+		{
+			spec: "chara_card_v2",
+			spec_version: "2.0",
+			data: { name, description, first_mes: firstMessage },
+		},
+		"json",
+	);
 }
 
 export function parseCharacterCardJsonText(
@@ -1376,6 +1401,183 @@ export function parsePngOrJsonCardBytes(
 	return parseCharacterCardJsonText(cleanText, "json");
 }
 
+const NAIA_SOURCE_FORMATS = new Set<NaiaCardSourceFormat>([
+	"ccv2",
+	"ccv3",
+	"charx",
+	"risum",
+	"agnai",
+	"janitor",
+	"cai_export",
+]);
+
+function isNaiaCharacterCardV1Object(raw: Record<string, unknown>): boolean {
+	return (
+		isPlainRecord(raw.meta) &&
+		raw.meta.schema_version === NAIA_CARD_SCHEMA_VERSION &&
+		isPlainRecord(raw.persona)
+	);
+}
+
+function normalizeNctNaiaCardV1(
+	raw: Record<string, unknown>,
+	nctPackage: InspectedNctPackage,
+): CardParseResult {
+	const meta = raw.meta as Record<string, unknown>;
+	const persona = raw.persona as Record<string, unknown>;
+	const world = isPlainRecord(raw.world) ? raw.world : null;
+	const assets = isPlainRecord(raw.assets) ? raw.assets : null;
+
+	const name = asString(meta.name).trim();
+	if (!name) {
+		return { ok: false, code: "NCT_PARSE_FAILED", detail: "MISSING_NAME" };
+	}
+
+	const bookCheck = normalizeCharacterBook({
+		entries: world?.lorebook_entries,
+	});
+	if (!bookCheck.ok) {
+		return { ok: false, code: "NCT_PARSE_FAILED", detail: bookCheck.code };
+	}
+
+	const rawSourceFormat = asString(meta.source_format) as NaiaCardSourceFormat;
+	const sourceFormat: NaiaCardSourceFormat = NAIA_SOURCE_FORMATS.has(
+		rawSourceFormat,
+	)
+		? rawSourceFormat
+		: "ccv3";
+
+	const rawScenes = Array.isArray(world?.scenes) ? world.scenes : [];
+	const scenes = rawScenes
+		.filter((item): item is Record<string, unknown> => isPlainRecord(item))
+		.map((item, idx) => {
+			const id = asString(item.id).trim() || `scene-${idx + 1}`;
+			const bgRef = sanitizeRelativePath(item.background_ref);
+			const bgmRef = sanitizeRelativePath(item.bgm_ref);
+			return {
+				id,
+				name: asString(item.name).trim() || id,
+				description: asString(item.description),
+				...(bgRef ? { background_ref: bgRef } : {}),
+				...(bgmRef ? { bgm_ref: bgmRef } : {}),
+				trigger_keywords: asStringArray(item.trigger_keywords),
+			};
+		});
+
+	const strippedExecutableFields = collectStrippedExecutableFields(raw);
+
+	const card: NormalizedCharacterCard = {
+		specVersion: "v3",
+		sourceFormat: "nct",
+		name,
+		description: asString(persona.description),
+		personality: asString(persona.personality),
+		scenario: asString(persona.scenario),
+		first_mes: asString(persona.first_message),
+		alternate_greetings: asStringArray(persona.alternate_greetings),
+		mes_example: asString(persona.example_dialogue),
+		system_prompt: asString(persona.system_prompt),
+		post_history_instructions: asString(persona.post_history_instructions),
+		creator: asString(meta.creator),
+		creator_notes: "",
+		tags: asStringArray(meta.tags),
+		character_book: bookCheck.book,
+		rawJson: raw,
+	};
+
+	const rawPortrait = isPlainRecord(assets?.portrait) ? assets.portrait : null;
+	const portraitMime = rawPortrait
+		? asString(rawPortrait.mime_type).trim()
+		: "";
+	const portraitPath = rawPortrait
+		? sanitizeRelativePath(rawPortrait.relative_path)
+		: undefined;
+	const rawExtraMedia = Array.isArray(assets?.extra_media)
+		? assets.extra_media
+		: [];
+	const extraMedia = rawExtraMedia
+		.filter((item): item is Record<string, unknown> => isPlainRecord(item))
+		.flatMap((item, idx) => {
+			const safePath = sanitizeRelativePath(item.relative_path);
+			if (!safePath) return [];
+			const mimeType =
+				asString(item.mime_type).trim() || "application/octet-stream";
+			const rawKind = asString(item.kind);
+			const kind: "image" | "audio" | "video" | "other" =
+				rawKind === "image" ||
+				rawKind === "audio" ||
+				rawKind === "video" ||
+				rawKind === "other"
+					? rawKind
+					: "other";
+			return [
+				{
+					id: asString(item.id).trim() || `media-${idx}`,
+					name: asString(item.name).trim() || safePath,
+					mime_type: mimeType,
+					relative_path: safePath,
+					kind,
+				},
+			];
+		});
+
+	const naiaCard: NaiaCharacterCard = {
+		meta: {
+			schema_version: NAIA_CARD_SCHEMA_VERSION,
+			source_format: sourceFormat,
+			id: asString(meta.id).trim() || nctPackage.manifest.id,
+			name,
+			creator: card.creator,
+			tags: [...card.tags],
+		},
+		persona: {
+			description: card.description,
+			personality: card.personality,
+			scenario: card.scenario,
+			first_message: card.first_mes,
+			alternate_greetings: [...card.alternate_greetings],
+			system_prompt: card.system_prompt,
+			post_history_instructions: card.post_history_instructions,
+			example_dialogue: card.mes_example,
+		},
+		world: {
+			lorebook_entries: card.character_book.entries.map((entry) => ({
+				...entry,
+				keys: [...entry.keys],
+				secondary_keys: [...entry.secondary_keys],
+			})),
+			scenes,
+		},
+		assets: {
+			...(portraitMime
+				? {
+						portrait: {
+							mime_type: portraitMime,
+							...(portraitPath ? { relative_path: portraitPath } : {}),
+							...(typeof rawPortrait?.width === "number"
+								? { width: rawPortrait.width }
+								: {}),
+							...(typeof rawPortrait?.height === "number"
+								? { height: rawPortrait.height }
+								: {}),
+						},
+					}
+				: {}),
+			extra_media: extraMedia,
+		},
+		safety: {
+			stripped_executable_fields: strippedExecutableFields,
+		},
+	};
+
+	return {
+		ok: true,
+		card,
+		naiaCard,
+		nctPackage,
+	};
+}
+
 export async function parseCharacterCardBytes(
 	bytes: Uint8Array,
 	fileName = "",
@@ -1386,6 +1588,91 @@ export async function parseCharacterCardBytes(
 	});
 
 	const lowerName = fileName.trim().toLowerCase();
+
+	if (lowerName.endsWith(".nct")) {
+		const nctRes = await inspectNctPackageBytes(bytes, { mode: "local" });
+		if (!nctRes.ok) {
+			return {
+				ok: false,
+				code: "NCT_PARSE_FAILED",
+				detail: nctRes.code,
+			};
+		}
+		if (isNaiaCharacterCardV1Object(nctRes.pkg.cardRawJson)) {
+			return normalizeNctNaiaCardV1(nctRes.pkg.cardRawJson, nctRes.pkg);
+		}
+		const parsedNctCard = parseCharacterCardJsonText(
+			JSON.stringify(nctRes.pkg.cardRawJson),
+			"nct",
+		);
+		if (!parsedNctCard.ok) {
+			return {
+				ok: false,
+				code: "NCT_PARSE_FAILED",
+				detail: parsedNctCard.code,
+			};
+		}
+		return {
+			ok: true,
+			card: parsedNctCard.card,
+			naiaCard: normalizeFromCharacterCard(parsedNctCard.card),
+			nctPackage: nctRes.pkg,
+		};
+	}
+
+	const isRisum =
+		lowerName.endsWith(".risum") ||
+		(bytes.byteLength >= 2 && bytes[0] === 0x6f && bytes[1] === 0x00);
+	if (isRisum) {
+		const risumRes = parseRisumBytes(bytes);
+		if (!risumRes.ok) {
+			return {
+				ok: false,
+				code: "RISUM_PARSE_FAILED",
+				detail: risumRes.code,
+			};
+		}
+		const naiaCard = normalizeFromRisumModule(risumRes.module);
+		const card: NormalizedCharacterCard = {
+			specVersion: "v3",
+			sourceFormat: "risum",
+			name: risumRes.module.name,
+			description: risumRes.module.description,
+			personality: "",
+			scenario: "",
+			first_mes: "",
+			alternate_greetings: [],
+			mes_example: "",
+			system_prompt: "",
+			post_history_instructions: "",
+			creator: risumRes.module.namespace,
+			creator_notes: "",
+			tags: [],
+			character_book: {
+				name: risumRes.module.name,
+				description: risumRes.module.description,
+				entries: risumRes.module.lorebook,
+			},
+			rawJson: {
+				format: "risum",
+				id: risumRes.module.id,
+				name: risumRes.module.name,
+				description: risumRes.module.description,
+				namespace: risumRes.module.namespace,
+				lowLevelAccessRequested: risumRes.module.lowLevelAccessRequested,
+				lorebookCount: risumRes.module.lorebook.length,
+				assetCount: risumRes.module.assets.length,
+				strippedExecutableFields: risumRes.module.strippedExecutableFields,
+			},
+		};
+		return {
+			ok: true,
+			card,
+			naiaCard,
+			strippedExecutableFields: risumRes.module.strippedExecutableFields,
+		};
+	}
+
 	const isCharx =
 		lowerName.endsWith(".charx") ||
 		startsWithBytes(bytes, ZIP_PK_SIGNATURE) ||
@@ -1395,12 +1682,18 @@ export async function parseCharacterCardBytes(
 			hasPolyglotZipEocd(bytes));
 
 	if (isCharx) {
-		return parseCharxBytes(bytes);
+		const parsed = await parseCharxBytes(bytes);
+		return parsed.ok
+			? { ...parsed, naiaCard: normalizeFromCharacterCard(parsed.card) }
+			: parsed;
 	}
 
 	if (bytes.byteLength > MAX_CARD_FILE_BYTES) {
 		return { ok: false, code: "FILE_TOO_LARGE" };
 	}
 
-	return parsePngOrJsonCardBytes(bytes, fileName);
+	const parsed = parsePngOrJsonCardBytes(bytes, fileName);
+	return parsed.ok
+		? { ...parsed, naiaCard: normalizeFromCharacterCard(parsed.card) }
+		: parsed;
 }

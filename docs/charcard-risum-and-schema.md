@@ -4,12 +4,13 @@
 
 This document defines the declarative `.risum` parser and the unified `NaiaCharacterCard` v1 normalization schema implemented in `packages/shell/src/apps/charcard/`.
 
-- **Non-destructive extension**: Existing `card-parser.ts` (CCv2/CCv3 PNG, JSON, `.charx`) remains unmodified.
-- **New modules**:
+- **End-to-end UI integration**: Connected to `packages/shell/src/apps/charcard/card-parser.ts`, `CharCardApp.tsx`, and `locales/messages.ts` (100% backward-compatible for existing `.png`/`.json`/`.charx` callers).
+- **Modules**:
   - `packages/shell/src/apps/charcard/risum-parser.ts` — Clean-room binary and JSON `.risum` module parser.
   - `packages/shell/src/apps/charcard/naia-card-schema.ts` — Unified `NaiaCharacterCard` v1 schema, external card normalizers, and scene mapping.
-- **Regression test suite**:
+- **Regression test suites**:
   - `packages/shell/src/apps/charcard/__tests__/risum-and-naia-card.test.ts`
+  - `packages/shell/src/apps/charcard/__tests__/charcard-risum-nct-integration.test.ts`
 
 ---
 
@@ -80,3 +81,17 @@ parseRisumBytes(bytes: Uint8Array, options?: ParseRisumOptions): RisumParseResul
      - **Agnai (v2 variant)**: `name`, `description`, `personality`, `scenario`, `first_mes`, `mes_example`, `system_prompt`, `tags`.
      - **Character.AI Official Export**: `character` wrapper or root object with `participant__name` / `name` / `title`, `definition`, `greeting`, `description`, `short_description`.
    - Strips and reports executable fields; returns structured errors (`INVALID_JSON`, `UNSUPPORTED_FORMAT`, `MISSING_NAME`) on invalid inputs.
+
+---
+
+## 5. End-to-End Shell UI Import Wiring (`card-parser.ts` · `CharCardApp.tsx`)
+
+1. **`parseCharacterCardBytes(bytes, fileName)`**:
+   - Routes `.risum` extension or `0x6f 0x00` binary magic to `parseRisumBytes(bytes)`.
+   - On failure, returns `{ ok: false, code: "RISUM_PARSE_FAILED", detail: res.code }`.
+   - On success, produces a `NormalizedCharacterCard` (`sourceFormat: "risum"`, `specVersion: "v3"`, sanitized `rawJson` containing no raw script text) together with `naiaCard` (`normalizeFromRisumModule`) and `strippedExecutableFields`.
+   - Automatically attaches `naiaCard: normalizeFromCharacterCard(parsed.card)` to successful `.png`, `.json`, and `.charx` parse results.
+2. **`CharCardApp.tsx` & `locales/messages.ts`**:
+   - File input `accept` includes `.risum` and `.nct`.
+   - `handleFileImport` enforces `MAX_RISUM_FILE_BYTES` (`50 MiB`) for `.risum` files.
+   - Displays a non-intrusive notice banner (`data-testid="charcard-import-notice"`) reporting isolated executable field counts when `strippedExecutableFields.length > 0`, and localized Korean/English error text for `RISUM_PARSE_FAILED`.

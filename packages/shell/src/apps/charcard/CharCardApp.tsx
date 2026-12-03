@@ -11,8 +11,8 @@ import {
 	readImageDimensions,
 } from "./card-parser";
 import {
-	CardStorageValueTooLargeError,
 	type CardStorageAdapter,
+	CardStorageValueTooLargeError,
 	type StoredCardRecord,
 	createCardStorage,
 	createMemoryCardStorage,
@@ -22,6 +22,7 @@ import {
 	charCardText,
 	resolveCharCardLocale,
 } from "./locales/messages";
+import { MAX_NCT_LOCAL_COMPRESSED_BYTES } from "./nct-package";
 import {
 	type BuildRoleplayPromptResult,
 	MAX_SERIALIZED_CONTEXT_CHARS,
@@ -30,6 +31,7 @@ import {
 	measureSerializedContextLength,
 	replaceCardMacros,
 } from "./prompt-builder";
+import { MAX_RISUM_FILE_BYTES } from "./risum-parser";
 import { getBundledSampleCardRecords } from "./sample-cards";
 import "./charcard.css";
 
@@ -165,9 +167,8 @@ export function CharCardApp({
 
 	const samples = useMemo(() => getBundledSampleCardRecords(), []);
 	const [importedCards, setImportedCards] = useState<StoredCardRecord[]>([]);
-	const [storageMode, setStorageMode] = useState<CardStorageAdapter["mode"]>(
-		"indexeddb",
-	);
+	const [storageMode, setStorageMode] =
+		useState<CardStorageAdapter["mode"]>("indexeddb");
 	const [selectedCardId, setSelectedCardId] = useState<string>(
 		samples[0]?.id ?? "",
 	);
@@ -177,6 +178,7 @@ export function CharCardApp({
 	const [activeResult, setActiveResult] =
 		useState<BuildRoleplayPromptResult | null>(null);
 	const [errorCode, setErrorCode] = useState<CharCardUiErrorCode | null>(null);
+	const [importNotice, setImportNotice] = useState<string | null>(null);
 	const [storageError, setStorageError] = useState<PendingStorageError | null>(
 		null,
 	);
@@ -448,14 +450,18 @@ export function CharCardApp({
 			size: file.size,
 		});
 		setErrorCode(null);
+		setImportNotice(null);
 		setStorageError(null);
 		const lowerName = file.name.trim().toLowerCase();
-		const maxFileBytes =
-			lowerName.endsWith(".charx") ||
-			lowerName.endsWith(".zip") ||
-			file.type === "application/zip"
-				? MAX_CHARX_FILE_BYTES
-				: MAX_CARD_FILE_BYTES;
+		const maxFileBytes = lowerName.endsWith(".nct")
+			? MAX_NCT_LOCAL_COMPRESSED_BYTES
+			: lowerName.endsWith(".risum")
+				? MAX_RISUM_FILE_BYTES
+				: lowerName.endsWith(".charx") ||
+						lowerName.endsWith(".zip") ||
+						file.type === "application/zip"
+					? MAX_CHARX_FILE_BYTES
+					: MAX_CARD_FILE_BYTES;
 		if (file.size > maxFileBytes) {
 			setErrorCode("FILE_TOO_LARGE");
 			return;
@@ -479,7 +485,6 @@ export function CharCardApp({
 			return;
 		}
 
-
 		const imageBlob =
 			result.card.sourceFormat === "png" && !result.imageOmitted
 				? new Blob([new Uint8Array(bytes)], { type: "image/png" })
@@ -488,6 +493,39 @@ export function CharCardApp({
 							type: result.imageMimeType,
 						})
 					: null;
+
+		if (
+			result.card.sourceFormat === "risum" &&
+			result.strippedExecutableFields &&
+			result.strippedExecutableFields.length > 0
+		) {
+			const totalCount = result.strippedExecutableFields.reduce(
+				(sum, item) => sum + item.count,
+				0,
+			);
+			const fields = result.strippedExecutableFields
+				.map((item) => item.field)
+				.join(", ");
+			setImportNotice(
+				msg("charcard.importNoticeRisumStripped", {
+					count: totalCount,
+					fields,
+				}),
+			);
+		} else if (result.card.sourceFormat === "nct" && result.nctPackage) {
+			const manifest = result.nctPackage.manifest;
+			const tier =
+				manifest.avatar?.speech_tier ??
+				manifest.avatar_ref?.speech_tier ??
+				"light";
+			setImportNotice(
+				msg("charcard.importNoticeNctSummary", {
+					name: manifest.name,
+					scenes: manifest.scenes.length,
+					tier,
+				}),
+			);
+		}
 
 		await persistImportedRecord(
 			newStoredCard(result.card, file.name, imageBlob, result.imageOmitted),
@@ -687,7 +725,7 @@ export function CharCardApp({
 					<input
 						ref={fileInputRef}
 						type="file"
-						accept=".png,.json,.charx,image/png,application/json,application/zip"
+						accept=".png,.json,.charx,.risum,.nct,image/png,application/json,application/zip"
 						className="charcard-app__file-input"
 						data-testid="charcard-file-input"
 						onChange={(e) => {
@@ -870,6 +908,14 @@ export function CharCardApp({
 				</aside>
 
 				<main className="charcard-app__detail">
+					{importNotice ? (
+						<output
+							className="charcard-app__notice"
+							data-testid="charcard-import-notice"
+						>
+							{importNotice}
+						</output>
+					) : null}
 					{errorCode ? (
 						<div
 							className="charcard-app__error-panel"
@@ -1048,7 +1094,6 @@ export function CharCardApp({
 								) : null}
 
 								<div className="charcard-app__action-buttons">
-
 									{isCurrentCardActive ? (
 										<button
 											type="button"
