@@ -1,25 +1,28 @@
-import { StudioApp } from "../../components/StudioApp";
+import { Suspense, lazy } from "react";
 import {
 	type AppCenterProps,
 	type AppDescriptor,
 	appRegistry,
 } from "../../lib/app-registry";
-import { resolveStudioEnvironmentFromOrigin } from "../../lib/studio-embedded-apply";
 import { useAppStore } from "../../stores/app";
 
 export const STUDIO_APP_ID = "land.naia.studio";
 
+const LazyStudioApp = lazy(() =>
+	import("../../components/StudioApp").then((m) => ({ default: m.StudioApp })),
+);
+
 function StudioCenterArea(_props: AppCenterProps) {
-	const environment =
-		typeof window !== "undefined" && window.location?.origin
-			? resolveStudioEnvironmentFromOrigin(window.location.origin)
-			: "production";
 	const locale =
 		typeof document !== "undefined" && document.documentElement?.lang
 			? document.documentElement.lang
 			: "ko";
 
-	return <StudioApp environment={environment} locale={locale} />;
+	return (
+		<Suspense fallback={null}>
+			<LazyStudioApp locale={locale} />
+		</Suspense>
+	);
 }
 
 export const NAIA_STUDIO_DESCRIPTOR: AppDescriptor = {

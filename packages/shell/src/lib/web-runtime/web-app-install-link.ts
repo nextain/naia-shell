@@ -1,4 +1,7 @@
-import { isValidStoreAppId, normalizeCanonicalWebAppId } from "../app-catalog";
+import {
+	isValidStoreAppId,
+	normalizeCanonicalWebAppId,
+} from "../app-catalog-ids";
 
 export const WEB_APP_INSTALL_PARAM = "installApp";
 

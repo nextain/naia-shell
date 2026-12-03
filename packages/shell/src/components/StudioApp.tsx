@@ -9,6 +9,7 @@ import {
 	isAllowedStudioOrigin,
 	parseStudioEmbeddedMessage,
 	resolveStudioEmbedUrl,
+	resolveStudioEnvironmentFromOrigin,
 } from "../lib/studio-embedded-apply";
 import type { StudioNvaApplyEnvironment } from "../lib/studio-nva-apply-request";
 
@@ -31,7 +32,7 @@ const STUDIO_SANDBOX_ATTR =
 	"allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
 
 export function StudioApp({
-	environment = "production",
+	environment,
 	locale = "ko",
 	studioOrigin,
 	applyDeps,
@@ -52,14 +53,20 @@ export function StudioApp({
 	onAppliedRef.current = onApplied;
 	onExportNctRequestedRef.current = onExportNctRequested;
 
+	const resolvedEnvironment =
+		environment ??
+		(typeof window !== "undefined" && window.location?.origin
+			? resolveStudioEnvironmentFromOrigin(window.location.origin)
+			: "production");
+
 	const embedUrl = useMemo(
 		() =>
 			resolveStudioEmbedUrl({
-				environment,
+				environment: resolvedEnvironment,
 				locale,
 				baseOrigin: studioOrigin,
 			}),
-		[environment, locale, studioOrigin],
+		[resolvedEnvironment, locale, studioOrigin],
 	);
 
 	const embedOriginAllowed = useMemo(() => {

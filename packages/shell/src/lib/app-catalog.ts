@@ -12,24 +12,21 @@
  * ("Unified web app catalog").
  */
 
+import {
+	VALID_ID_RE,
+	isValidStoreAppId,
+	normalizeCanonicalWebAppId,
+} from "./app-catalog-ids";
 import type { InstalledAppManifest } from "./app-loader";
 import { formatWebCredits } from "./credits";
 
-const VALID_ID_RE = /^[a-z0-9]+(?:\.[a-z0-9-]+)+$/i;
+export { isValidStoreAppId, normalizeCanonicalWebAppId };
+
 const SHORT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
 const LOCALE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
 const SHOWN_VISIBILITY = new Set(["public", "listed", "published", "active"]);
 const PORTAL_STOREFRONT_PATH_RE =
 	/^(?:\/[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)?\/apps\/[^/]+\/?$/i;
-
-export function isValidStoreAppId(appId: string): boolean {
-	return (
-		typeof appId === "string" &&
-		appId.length >= 3 &&
-		appId.length <= 128 &&
-		VALID_ID_RE.test(appId)
-	);
-}
 
 export interface StoreProductSummary {
 	appId: string;
@@ -220,14 +217,6 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 export const STAGE1_HOSTED_BY_ID = new Map(
 	STAGE1_HOSTED_MINI_APPS.map((spec) => [spec.appId, spec]),
 );
-const STAGE1_SHORT_SLUG_TO_ID = new Map(
-	STAGE1_HOSTED_MINI_APPS.map((spec) => [spec.hostedSlug, spec.appId]),
-);
-
-export function normalizeCanonicalWebAppId(rawAppId: string): string {
-	const trimmed = rawAppId.trim();
-	return STAGE1_SHORT_SLUG_TO_ID.get(trimmed) ?? trimmed;
-}
 
 export function parsePriceCredits(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isFinite(value)) {

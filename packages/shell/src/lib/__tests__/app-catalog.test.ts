@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import {
+	STAGE1_HOSTED_MINI_APPS,
 	fetchPortalCatalog,
 	formatStoreProductPrice,
 	isOfferedInLocale,
 	localizeStoreProduct,
+	normalizeCanonicalWebAppId,
 	parsePortalCatalog,
 	portalCatalogUrl,
 	resolvePortalHostedEntryUrl,
@@ -524,5 +526,15 @@ describe("R3 unified web catalog (built-in + gateway + admin)", () => {
 			title: "English Name",
 			description: "한국어 설명",
 		});
+	});
+
+	it("keeps STAGE1_SHORT_SLUG_TO_ID in sync with STAGE1_HOSTED_MINI_APPS without pulling app-catalog into entry install-link parsing", async () => {
+		const { STAGE1_SHORT_SLUG_TO_ID } = await import("../app-catalog-ids");
+		expect(STAGE1_SHORT_SLUG_TO_ID.size).toBe(STAGE1_HOSTED_MINI_APPS.length);
+		for (const spec of STAGE1_HOSTED_MINI_APPS) {
+			expect(STAGE1_SHORT_SLUG_TO_ID.get(spec.hostedSlug)).toBe(spec.appId);
+			expect(normalizeCanonicalWebAppId(spec.hostedSlug)).toBe(spec.appId);
+		}
+		expect(normalizeCanonicalWebAppId("naia-studio")).toBe("land.naia.studio");
 	});
 });
