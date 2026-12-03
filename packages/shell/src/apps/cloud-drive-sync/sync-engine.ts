@@ -155,7 +155,7 @@ function stripSensitiveJsonKeys(value: unknown): unknown {
 export function sanitizeSettingsJsonForUpload(
 	relativePath: string,
 	bytes: Uint8Array,
-): Uint8Array {
+): Uint8Array | null {
 	const normalized = relativePath
 		.replace(/\\/g, "/")
 		.replace(/^\/+/, "")
@@ -164,15 +164,15 @@ export function sanitizeSettingsJsonForUpload(
 		return bytes;
 	}
 	try {
-		const text = new TextDecoder().decode(bytes);
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 		const parsed: unknown = JSON.parse(text);
-		if (parsed === null || typeof parsed !== "object") {
-			return bytes;
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return null;
 		}
 		const sanitized = stripSensitiveJsonKeys(parsed);
 		return new TextEncoder().encode(JSON.stringify(sanitized, null, 2));
 	} catch {
-		return bytes;
+		return null;
 	}
 }
 
@@ -365,6 +365,13 @@ export async function scanLocalFiles(
 				}
 				const safePath = validateSyncRelativePath(childRel);
 				const effectiveBytes = sanitizeSettingsJsonForUpload(safePath, bytes);
+				if (effectiveBytes === null) {
+					console.warn(
+						`[cloud-drive-sync] Skipping malformed settings JSON during scan (fail-closed): ${safePath}`,
+					);
+					skippedCount++;
+					continue;
+				}
 				const sha256 = await sha256Hex(effectiveBytes);
 				files.push({
 					path: safePath,
@@ -699,28 +706,35 @@ export async function executeSync(params: {
 							.then((t) => (t === null ? null : new TextEncoder().encode(t)));
 				if (bytes) {
 					const uploadBytes = sanitizeSettingsJsonForUpload(item.path, bytes);
-					const uploadSha =
-						uploadBytes === bytes
-							? item.local.sha256
-							: await sha256Hex(uploadBytes);
-					const uploaded = await params.adapter.uploadFile(
-						item.path,
-						uploadBytes,
-						{
+					if (uploadBytes === null) {
+						console.warn(
+							`[cloud-drive-sync] Skipping malformed settings JSON during upload (fail-closed): ${item.path}`,
+						);
+						result.skipped++;
+					} else {
+						const uploadSha =
+							uploadBytes === bytes
+								? item.local.sha256
+								: await sha256Hex(uploadBytes);
+						const uploaded = await params.adapter.uploadFile(
+							item.path,
+							uploadBytes,
+							{
+								sha256: uploadSha,
+								existingId: item.remote?.id,
+								signal: params.signal,
+							},
+						);
+						nextEntries[item.path] = {
+							path: item.path,
 							sha256: uploadSha,
-							existingId: item.remote?.id,
-							signal: params.signal,
-						},
-					);
-					nextEntries[item.path] = {
-						path: item.path,
-						sha256: uploadSha,
-						remoteId: uploaded.id,
-						remoteModifiedTime: uploaded.modifiedTime,
-						remoteEtag: uploaded.etag,
-						syncedAt: nowFn().toISOString(),
-					};
-					result.uploaded++;
+							remoteId: uploaded.id,
+							remoteModifiedTime: uploaded.modifiedTime,
+							remoteEtag: uploaded.etag,
+							syncedAt: nowFn().toISOString(),
+						};
+						result.uploaded++;
+					}
 				}
 			} else if (item.action === "download" && item.remote) {
 				const bytes = await params.adapter.downloadFile(

@@ -584,7 +584,10 @@ describe("sync-engine", () => {
 			"naia-settings/config.json",
 			raw,
 		);
-		const sanitized = JSON.parse(new TextDecoder().decode(sanitizedBytes));
+		expect(sanitizedBytes).not.toBeNull();
+		const sanitized = JSON.parse(
+			new TextDecoder().decode(sanitizedBytes ?? undefined),
+		);
 		expect(sanitized).toEqual({
 			persona: "naia",
 			voice: "ko-KR",
@@ -600,10 +603,13 @@ describe("sync-engine", () => {
 		});
 
 		// llm.json is also sanitized
+		const llmSanitizedBytes = sanitizeSettingsJsonForUpload(
+			"naia-settings/llm.json",
+			raw,
+		);
+		expect(llmSanitizedBytes).not.toBeNull();
 		const llmSanitized = JSON.parse(
-			new TextDecoder().decode(
-				sanitizeSettingsJsonForUpload("naia-settings/llm.json", raw),
-			),
+			new TextDecoder().decode(llmSanitizedBytes ?? undefined),
 		);
 		expect(llmSanitized.openaiApiKey).toBeUndefined();
 		expect(llmSanitized.maxTokens).toBe(2048);
