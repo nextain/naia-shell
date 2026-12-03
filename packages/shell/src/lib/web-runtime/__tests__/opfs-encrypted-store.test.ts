@@ -188,23 +188,24 @@ function writeRawMemoryFile(
 		accountsDir = new MemoryDirectoryHandle(".naia-accounts");
 		root.dirs.set(".naia-accounts", accountsDir);
 	}
-	let dir = accountsDir.dirs.get(scopeKey);
+	let dir: MemoryDirectoryHandle | undefined = accountsDir.dirs.get(scopeKey);
 	if (!dir) {
 		dir = new MemoryDirectoryHandle(scopeKey);
 		accountsDir.dirs.set(scopeKey, dir);
 	}
+	let currentDir: MemoryDirectoryHandle = dir;
 	for (const seg of segments.slice(0, -1)) {
-		let next = dir.dirs.get(seg);
+		let next: MemoryDirectoryHandle | undefined = currentDir.dirs.get(seg);
 		if (!next) {
 			next = new MemoryDirectoryHandle(seg);
-			dir.dirs.set(seg, next);
+			currentDir.dirs.set(seg, next);
 		}
-		dir = next;
+		currentDir = next;
 	}
 	const fileName = segments[segments.length - 1];
 	const file = new MemoryFileHandle(fileName);
 	file.data = new Uint8Array(bytes);
-	dir.files.set(fileName, file);
+	currentDir.files.set(fileName, file);
 	return file;
 }
 
@@ -375,7 +376,7 @@ describe("opfs-encrypted-store", () => {
 		writeRawMemoryFile(
 			root,
 			scopeKey,
-			["legacy/keep-plain.txt"],
+			["legacy", "keep-plain.txt"],
 			new TextEncoder().encode(legacyPlaintext),
 		);
 		const storeNoMigrate = makeEncryptedAccountOpfsStore({
@@ -397,7 +398,7 @@ describe("opfs-encrypted-store", () => {
 		writeRawMemoryFile(
 			root,
 			scopeKey,
-			["legacy/upgrade.txt"],
+			["legacy", "upgrade.txt"],
 			new TextEncoder().encode(legacyPlaintext),
 		);
 		const storeMigrate = makeEncryptedAccountOpfsStore({
@@ -423,7 +424,7 @@ describe("opfs-encrypted-store", () => {
 		const failingFile = writeRawMemoryFile(
 			root,
 			scopeKey,
-			["legacy/readonly.txt"],
+			["legacy", "readonly.txt"],
 			new TextEncoder().encode(legacyPlaintext),
 		);
 		failingFile.failCreateWritable = true;

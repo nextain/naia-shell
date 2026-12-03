@@ -4,12 +4,14 @@
 - 대상 모듈:
   - `packages/shell/src/lib/web-runtime/opfs-account-scope.ts`
   - `packages/shell/src/lib/web-runtime/opfs-crypto.ts`
+  - `packages/shell/src/lib/web-runtime/opfs-encrypted-store.ts`
 - 테스트 스위트:
   - `packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`
+  - `packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`
 
 ## 1. 목적 및 범위
 
-공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약을 정의한다. 본 문서는 1단계 공통 코어 모듈 계약을 다루며, 워커/UI 연동(`agent-worker.ts` 등)은 후속 단계에서 본 코어 API를 소비한다.
+공용 PC 및 다중 계정 브라우저 환경에서 사용자별 OPFS 작업공간을 계정 단위로 물리 격리하고, 저장 파일을 표준 WebCrypto `AES-256-GCM`으로 암복호화하는 순수 Web/ES 코어 계약(1단계) 및 상위 서비스용 계정 격리 암호화 파일 스토어 계약(2단계)을 정의한다. 워커/UI 연동(`agent-worker.ts` 등)은 후속 단계에서 본 API를 소비한다.
 
 ## 2. 계정별 OPFS 디렉터리 격리 레이아웃
 
@@ -78,9 +80,46 @@
   3. 바이트 `0..7`이 `"NAIAENC1"`이고 바이트 `8`이 `0x01`
 - 기존 평문 파일(마이그레이션 전 OPFS 데이터)은 `false`로 판별되며, 상위 호출자는 명시적 마이그레이션 경로에서만 평문 읽기 → 암호화 재저장을 수행할 수 있다. `decryptOpfsBytes` 자체는 절대 평문으로 폴백하지 않는다.
 
-## 6. 회귀 테스트 목록
+## 6. 계정 격리 암호화 OPFS 파일 스토어 (`opfs-encrypted-store.ts`, 2단계)
 
-테스트 파일: `packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`
+1단계 코어(`opfs-account-scope.ts`, `opfs-crypto.ts`) 위에 웹 워커·설정·작업공간·Compaction 상태 등 상위 서비스가 직접 호출할 수 있는 파일 스토어 추상화 계층을 제공한다.
+
+### 6.1 경로 정규화 및 이탈 차단 (`normalizeScopedRelPath`)
+- `normalizeScopedRelPath(relPath: string): string[]`:
+  - 상대 경로를 `/` 기준으로 분해하여 안전한 경로 세그먼트 배열을 반환한다.
+  - 빈 문자열, 선행/후행 `/`, 빈 세그먼트(`//`), `.`, `..`, 백슬래시(`\`), 널 바이트(`\0`)를 엄격 차단하고 명시적 `Error`를 throw한다.
+
+### 6.2 스토어 API (`makeEncryptedAccountOpfsStore`)
+```ts
+makeEncryptedAccountOpfsStore({
+  getRoot: () => Promise<FileSystemDirectoryHandle>,
+  accountId?: string | null,
+  key: CryptoKey,
+  aadPrefix?: string,            // 기본값: "naia-opfs-v1"
+  autoMigratePlaintext?: boolean // 기본값: false
+})
+```
+- 모든 파일 접근은 `resolveAccountOpfsRoot(await getRoot(), accountId)` 아래(`.naia-accounts/<scopeKey>/`)로 엄격 제한된다.
+- 제공 메서드:
+  - `writeBytes(relPath, plaintext)` / `writeText(relPath, text)`: 필요한 중간 디렉터리를 생성한 뒤 `encryptOpfsBytes(bytes, key, aad)`로 암호화하여 저장(`createWritable → write → close`, 실패 시 best-effort `abort()`).
+  - `readBytes(relPath)` / `readText(relPath)`:
+    - 파일 또는 상위 디렉터리 부재(`NotFoundError`) 시 `null` 반환.
+    - 디스크 바이트가 `isEncryptedOpfsPayload(raw) === true`이면 `decryptOpfsBytes(raw, key, aad)`로 복호화(변조·오키·암호문 바꿔치기 시 `OpfsCryptoError` throw, 평문 폴백 금지).
+    - 미암호화 평문이면 평문 바이트를 반환하며, `autoMigratePlaintext === true`인 경우 best-effort로 동일 경로에 `NAIAENC1` 암호문으로 재저장한다(재저장 실패가 읽기를 깨지 않음).
+  - `exists(relPath): Promise<boolean>`: 파일 존재 여부 확인(`NotFoundError` 시 `false`).
+  - `deleteFile(relPath): Promise<boolean>`: 파일 삭제(미존재 시 `false`).
+  - `clearAccount(): Promise<boolean>`: `clearAccountOpfsScope`로 해당 계정 스코프 디렉터리만 선택 삭제.
+
+### 6.3 파일별 경로 바인딩 AAD 규격
+- 각 파일의 암호화·복호화 AAD는 아래 UTF-8 바이트 시퀀스로 고정 바인딩된다:
+  ```text
+  UTF-8("${aadPrefix ?? "naia-opfs-v1"}:${scopeKey}:${normalizedRelPath}")
+  ```
+- 동일 키를 사용하더라도 한 파일(`a.txt`)의 암호문을 다른 경로(`b.txt`)나 다른 계정 디렉터리(`.naia-accounts/<otherScope>/a.txt`)로 복사해 바꿔치기(ciphertext swap)하면 GCM 인증 태그 검증이 실패하여 `OpfsCryptoError(DECRYPTION_FAILED)`로 즉시 차단된다.
+
+## 7. 회귀 테스트 목록
+
+### 7.1 1단계 코어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-account-crypto.test.ts`)
 
 1. **계정 스코프 키 결정론·정규화·비노출**: `User@Example.COM`과 `  user@example.com \n`이 동일한 `acct_<32hex>`로 변환되며 이메일 원문이 포함되지 않음 검증.
 2. **미로그인 폴백**: `""`, 공백 문자열, `null`, `undefined`가 `"guest"`로 매핑됨 검증.
@@ -90,3 +129,12 @@
 6. **랜덤 IV 고유성**: 동일 평문 2회 암호화 시 서로 다른 12B IV 및 암호문 생성 검증.
 7. **Fail-Closed 검증**: 암호문/태그 1바이트 변조, IV 1바이트 변조, 잘못된 키, 잘못된/누락된 AAD, 36바이트 잘린 페이로드, 잘못된 매직, 잘못된 버전 모두 `OpfsCryptoError` throw 검증.
 8. **마이그레이션 판별**: `isEncryptedOpfsPayload`가 평문·빈 버퍼·36B 잘린 버퍼·잘못된 버전에 대해 `false`, 정상 `NAIAENC1` v1 페이로드에 대해 `true` 반환 검증.
+
+### 7.2 2단계 파일 스토어 (`packages/shell/src/lib/web-runtime/__tests__/opfs-encrypted-store.test.ts`)
+
+1. **중첩 경로 암복호화 왕복 및 원시 바이트 검증**: `work/sub/note.md` 및 바이너리 쓰기/읽기·`exists`·`deleteFile`, 디스크 원시 바이트가 `NAIAENC1` 암호문이고 평문 문자열이 미포함됨 검증.
+2. **경로 이탈 차단**: `""`, `/`, `../a`, `/abs/a`, `a/../b`, `a\b`, `.`, `..`, `a/./b`, `a//b`, `a/b/`, `a\0b`에 대해 `normalizeScopedRelPath` 및 스토어 메서드 예외 throw 검증.
+3. **계정 A·B 격리 및 `clearAccount()` 선택 삭제**: 계정 A 삭제 시 계정 B 데이터 보존 및 재삭제 `false` 반환 검증.
+4. **교차 파일·교차 계정 암호문 바꿔치기 차단**: 동일 계정 내 `a.txt`→`b.txt` 및 타 계정 동일 경로로 암호문 복사 시 경로 바인딩 AAD 불일치로 `OpfsCryptoError` fail-closed 차단 검증.
+5. **기존 평문 읽기 및 마이그레이션**: `autoMigratePlaintext: false` 시 평문 유지, `true` 시 평문 반환 + 디스크 `NAIAENC1` 업그레이드 및 후속 복호화 정상 동작, 재저장 실패 시에도 읽기 성공(best-effort) 검증.
+6. **변조·오키·미존재·쓰기 실패 `abort()` 검증**: 변조된 암호문·잘못된 키 시 `OpfsCryptoError` throw, 미존재 파일 시 `null` 반환, 쓰기 실패 시 `writable.abort()` 호출 검증.
