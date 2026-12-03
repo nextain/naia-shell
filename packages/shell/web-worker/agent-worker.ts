@@ -247,6 +247,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 
 		// Each engine shares one provider and one generation lock across its turns.
 		const localProviders = new WeakMap<Promise<WebLLMEngineLike>, ProviderPort>();
+		const sessionPromptCacheSeed =
+			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+				? crypto.randomUUID()
+				: `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+		let cachedNextainProvider: { cacheKey: string; provider: ProviderPort } | null = null;
 
 		const provider: ProviderPort = {
 			chat(config, messages, opts) {
@@ -272,14 +277,23 @@ self.addEventListener("message", (event: MessageEvent) => {
 				if (!config.naiaKey)
 					throw new Error("Naia account authentication required");
 				const baseUrl = webGatewayBaseUrl(config.labGatewayUrl);
-				return makeOpenAICompatProvider({
-					baseUrl,
-					apiKey: config.naiaKey,
-					auth: "x-anyllm",
-					supportsTools: true,
-					supportsThinkingLevel: true,
-					echoReasoningContent: true,
-				}).chat(config, messages, opts);
+				const cacheKey = `${baseUrl}\0${config.naiaKey}`;
+				if (!cachedNextainProvider || cachedNextainProvider.cacheKey !== cacheKey) {
+					cachedNextainProvider = {
+						cacheKey,
+						provider: makeOpenAICompatProvider({
+							baseUrl,
+							apiKey: config.naiaKey,
+							auth: "x-anyllm",
+							supportsTools: true,
+							supportsThinkingLevel: true,
+							echoReasoningContent: true,
+							promptCacheShard: true,
+							promptCacheSeed: sessionPromptCacheSeed,
+						}),
+					};
+				}
+				return cachedNextainProvider.provider.chat(config, messages, opts);
 			},
 		};
 

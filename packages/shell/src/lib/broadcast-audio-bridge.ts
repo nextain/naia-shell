@@ -164,6 +164,29 @@ export function attachMediaElementToSharedContext(
 	}
 }
 
+export function hasBroadcastAudioTap(): boolean {
+	return broadcastTapNode !== null || isBroadcastActive();
+}
+
+export function detachMediaElementFromSharedContext(
+	audio: HTMLMediaElement | null | undefined,
+): void {
+	if (!audio) return;
+	const mediaNode = attachedMediaElements.get(audio);
+	if (!mediaNode) return;
+	activeMediaNodes.delete(mediaNode);
+	attachedMediaElements.delete(audio);
+	try {
+		mediaNode.disconnect();
+	} catch {
+		/* ignore */
+	}
+}
+
+export function getActiveMediaNodeCountForTests(): number {
+	return activeMediaNodes.size;
+}
+
 /**
  * Attach or detach the broadcast AudioWorklet tap node.
  * Active only while broadcasting so there is zero worklet overhead when idle.

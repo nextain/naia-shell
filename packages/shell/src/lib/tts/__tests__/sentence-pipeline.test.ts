@@ -1802,7 +1802,9 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 	it("P0-6a requests includeVisemes=true for NVA renderer and consumes inline visemes with 0-RTT (skipping gateway speech-plan upload)", async () => {
 		const alignedSource = vi.fn(async () => null);
 		const playPrepared = vi.fn(async () => true);
-		const prepareSpeechTiming = vi.fn(async () => ({ play: playPrepared }));
+		const prepareSpeechTiming = vi.fn(async (_plan: unknown) => ({
+			play: playPrepared,
+		}));
 		const playSpeechTiming = vi.fn(async () => true);
 
 		synthesizeMock.mockResolvedValueOnce({
@@ -1827,7 +1829,7 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 				prepareSpeechTiming,
 				playSpeechTiming,
 			}),
-			alignedSpeechPlanSource: alignedSource,
+			getAlignedSpeechPlanSource: () => alignedSource,
 		});
 
 		const pipeline = createSentenceTtsPipeline(deps);
@@ -1886,7 +1888,7 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 				prepareSpeechTiming,
 				playSpeechTiming,
 			}),
-			alignedSpeechPlanSource: alignedSource,
+			getAlignedSpeechPlanSource: () => alignedSource,
 		});
 
 		const pipeline = createSentenceTtsPipeline(deps);

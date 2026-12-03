@@ -20,6 +20,7 @@
  * and never reaches here.
  */
 
+import type { SpeechPlan } from "../avatar/nva-speech/speech-timing";
 import { bgmSidecarBaseUrl, ensureBgmSidecar } from "../bgm-sidecar-url";
 import { DEFAULT_LOCAL_VOICE_HOST, type TtsProviderId } from "../config";
 import {
@@ -231,6 +232,16 @@ export interface SynthesizeOpts {
 	 */
 	streamPcm?: boolean;
 	onPcmChunk?: (chunk: Int16Array, sampleRate: number) => void;
+	/** Request Azure Dragon viseme timestamps inline in `/v1/audio/speech` (0-RTT NVA lipsync). */
+	includeVisemes?: boolean;
+}
+
+export interface TtsVisemeEvent {
+	viseme_id: number;
+	audio_offset_us: number;
+	audio_offset_ms?: number;
+	audio_offset_ticks?: number;
+	unit: string;
 }
 
 export interface SynthesizeResult {
@@ -238,6 +249,10 @@ export interface SynthesizeResult {
 	audioBase64: string;
 	/** Server-reported cost in USD (gateway/nextain only; undefined otherwise). */
 	costUsd?: number;
+	/** Inline viseme timeline returned by gateway `/v1/audio/speech` when `include_visemes: true`. */
+	visemes?: TtsVisemeEvent[];
+	/** Pre-built canonical speech plan if returned directly by the gateway. */
+	speechPlan?: SpeechPlan;
 }
 
 /**
@@ -428,6 +443,43 @@ function isAbortError(err: unknown): boolean {
 	);
 }
 
+function parseVisemesHeader(raw: string | null | undefined): TtsVisemeEvent[] | undefined {
+	if (!raw) return undefined;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+		const events: TtsVisemeEvent[] = [];
+		for (const item of parsed) {
+			if (!item || typeof item !== "object") continue;
+			const rec = item as Record<string, unknown>;
+			const visemeId =
+				typeof rec.viseme_id === "number"
+					? rec.viseme_id
+					: typeof rec.id === "number"
+						? rec.id
+						: null;
+			const offsetUs =
+				typeof rec.audio_offset_us === "number"
+					? rec.audio_offset_us
+					: typeof rec.us === "number"
+						? rec.us
+						: null;
+			const unit =
+				typeof rec.unit === "string"
+					? rec.unit
+					: typeof rec.u === "string"
+						? rec.u
+						: null;
+			if (visemeId !== null && offsetUs !== null && unit !== null) {
+				events.push({ viseme_id: visemeId, audio_offset_us: offsetUs, unit });
+			}
+		}
+		return events.length > 0 ? events : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 async function requestNextainSpeech(
 	base: string,
 	opts: SynthesizeOpts,
@@ -443,6 +495,7 @@ async function requestNextainSpeech(
 			input: opts.text,
 			voice,
 			audio_encoding: opts.encoding || "MP3",
+			...(opts.includeVisemes ? { include_visemes: true } : {}),
 		}),
 		signal: opts.signal,
 	});
@@ -466,16 +519,29 @@ async function requestNextainSpeech(
 		if (buf.byteLength === 0) {
 			throw new Error("Naia TTS 오디오를 수신하지 못했습니다.");
 		}
-		return { audioBase64: arrayBufferToBase64(buf) };
+		const visemes = parseVisemesHeader(resp.headers?.get?.("x-azure-visemes"));
+		return {
+			audioBase64: arrayBufferToBase64(buf),
+			...(visemes ? { visemes } : {}),
+		};
 	}
 	const data = (await resp.json()) as {
 		audio_content?: string;
 		cost_usd?: number;
+		visemes?: TtsVisemeEvent[];
+		speech_plan?: SpeechPlan;
 	};
 	if (!data.audio_content) {
 		throw new Error("Naia TTS 오디오를 수신하지 못했습니다.");
 	}
-	return { audioBase64: data.audio_content, costUsd: data.cost_usd };
+	return {
+		audioBase64: data.audio_content,
+		costUsd: data.cost_usd,
+		...(Array.isArray(data.visemes) && data.visemes.length > 0
+			? { visemes: data.visemes }
+			: {}),
+		...(data.speech_plan ? { speechPlan: data.speech_plan } : {}),
+	};
 }
 
 /**

@@ -44,6 +44,11 @@ import {
 	isAlignedPlan,
 	isBrowserTimedPlan,
 } from "../avatar/nva-speech/speech-timing";
+import {
+	SPEECH_UNITS,
+	normalizeShortSpeechEvents,
+	validateSpeechPlan,
+} from "../avatar/nva-speech/vendor/speech-plan.js";
 import type { TtsProviderId } from "../config";
 import { getLocale } from "../i18n";
 import { isKioskDemo } from "../kiosk-demo/flag";
@@ -59,7 +64,7 @@ import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
 import { runKioskVoiceSlot } from "./kiosk-voice-gate";
 import type { LocalVoiceScheduler } from "./local-voice-scheduler";
-import { synthesizeTts } from "./synthesize";
+import { synthesizeTts, type TtsVisemeEvent } from "./synthesize";
 import { ttsTextFilter } from "./text-filter";
 import { isVoiceWarmingHold } from "./warming-hold";
 
@@ -291,6 +296,101 @@ interface AlignedStageCandidate {
 interface PrefetchedStageOwner {
 	id: string;
 	consumed: boolean;
+}
+
+const FROZEN_SPEECH_UNIT_SET = new Set<string>(SPEECH_UNITS);
+const INLINE_VISEME_ZERO_SHA256 = "0".repeat(64);
+const INLINE_VISEME_TAIL_US = 120_000;
+
+/**
+ * Convert Azure Dragon inline viseme timestamps into a canonical NVA
+ * `SpeechPlan` (0-RTT, avoiding POST `/v1/studio/speech-plan?wait=true`).
+ */
+export function buildSpeechPlanFromVisemes(options: {
+	text: string;
+	visemes?: readonly TtsVisemeEvent[];
+	speechPlan?: SpeechPlan;
+	durationSeconds?: number | null;
+}): SpeechPlan | null {
+	if (options.speechPlan && validateSpeechPlan(options.speechPlan).ok) {
+		return options.speechPlan;
+	}
+	const raw = options.visemes;
+	if (!Array.isArray(raw) || raw.length === 0) return null;
+
+	const deduped = new Map<number, string>();
+	for (const item of raw) {
+		if (
+			!item ||
+			typeof item.audio_offset_us !== "number" ||
+			!Number.isFinite(item.audio_offset_us) ||
+			item.audio_offset_us < 0
+		) {
+			continue;
+		}
+		const startUs = Math.round(item.audio_offset_us);
+		const unit = FROZEN_SPEECH_UNIT_SET.has(item.unit) ? item.unit : "sil";
+		deduped.set(startUs, unit);
+	}
+	if (deduped.size === 0) return null;
+
+	const sorted = Array.from(deduped.entries())
+		.sort((a, b) => a[0] - b[0])
+		.map(([start_us, unit]) => ({ start_us, unit }));
+	const lastStart = sorted[sorted.length - 1].start_us;
+	const knownDurationUs =
+		options.durationSeconds != null &&
+		Number.isFinite(options.durationSeconds) &&
+		options.durationSeconds > 0
+			? Math.round(options.durationSeconds * 1_000_000)
+			: null;
+	const durationUs = Math.max(
+		knownDurationUs ?? lastStart + INLINE_VISEME_TAIL_US,
+		lastStart + 80_000,
+	);
+
+	const events: Array<{ unit: string; start_us: number; end_us: number }> = [];
+	if (sorted[0].start_us > 0) {
+		events.push({ unit: "sil", start_us: 0, end_us: sorted[0].start_us });
+	}
+	for (let i = 0; i < sorted.length; i++) {
+		const start_us = sorted[i].start_us;
+		const end_us = i + 1 < sorted.length ? sorted[i + 1].start_us : durationUs;
+		if (end_us > start_us) {
+			events.push({ unit: sorted[i].unit, start_us, end_us });
+		}
+	}
+	if (events.length === 0) return null;
+	const normalized = normalizeShortSpeechEvents(events);
+	const plan: SpeechPlan = {
+		version: "1",
+		text: options.text,
+		quality_mode: "aligned",
+		audio: {
+			sha256: INLINE_VISEME_ZERO_SHA256,
+			duration_us: durationUs,
+		},
+		aligner: {
+			provider: "azure-viseme",
+			version: "1",
+			model_sha256: INLINE_VISEME_ZERO_SHA256,
+		},
+		events: normalized as SpeechPlan["events"],
+	};
+	return validateSpeechPlan(plan).ok ? plan : null;
+}
+
+function shouldRequestInlineVisemes(
+	provider: string,
+	renderer: CascadeSpeechRenderer | null | undefined,
+	skipSpeechPlan: boolean,
+): boolean {
+	return (
+		provider === "nextain" &&
+		!skipSpeechPlan &&
+		Boolean(renderer?.playSpeechTiming) &&
+		renderer?.canPlaySpeechPlans?.() !== false
+	);
 }
 
 export function createSentenceTtsPipeline(
@@ -1055,6 +1155,12 @@ export function createSentenceTtsPipeline(
 				const latestProvider = latestVoiceCfg?.ttsProvider ?? "edge";
 				const config = snapshotPrefetchConfig(latestVoiceCfg, latestProvider);
 				const startedAt = performance.now();
+				const speechRendererForPrefetch = deps.getRenderer();
+				const wantsInlineVisemes = shouldRequestInlineVisemes(
+					latestProvider,
+					speechRendererForPrefetch,
+					false,
+				);
 				const prefetchReq = {
 					text: clean,
 					voice: latestVoiceCfg?.voice,
@@ -1069,10 +1175,11 @@ export function createSentenceTtsPipeline(
 							: undefined,
 					signal: controller.signal,
 					streamPcm: false,
+					...(wantsInlineVisemes ? { includeVisemes: true } : {}),
 				};
 				const synthesize = () => synthesizeTts(prefetchReq);
 				const localScheduler = deps.getScheduler();
-				const { audioBase64, costUsd } =
+				const { audioBase64, costUsd, visemes, speechPlan } =
 					latestProvider === "naia-local-voice" && localScheduler
 						? await localScheduler.schedule(synthesize)
 						: isKioskDemo() && latestProvider === "nextain"
@@ -1087,6 +1194,12 @@ export function createSentenceTtsPipeline(
 				const speechRenderer = deps.getRenderer();
 				const speechLang =
 					typeof document !== "undefined" ? document.documentElement.lang : "";
+				const inlinePlan = buildSpeechPlanFromVisemes({
+					text: clean,
+					visemes,
+					speechPlan,
+					durationSeconds: audioDurationSeconds,
+				});
 				const planRequest = {
 					text: clean,
 					lang: speechLang,
@@ -1097,11 +1210,18 @@ export function createSentenceTtsPipeline(
 					},
 					signal: controller.signal,
 				};
-				const planResult = requestAlignedPlanResult(
-					speechRenderer,
-					planRequest,
-					`prefetch:${id}`,
-				);
+				const planResult = inlinePlan
+					? Promise.resolve<AlignedPlanResolution>({
+							plan: inlinePlan,
+							sha: inlinePlan.audio.sha256?.slice(0, 8) ?? "visemes",
+							arrivalMs: 0,
+							arrivedAt: new Date().toISOString(),
+						})
+					: requestAlignedPlanResult(
+							speechRenderer,
+							planRequest,
+							`prefetch:${id}`,
+						);
 				if (!isCurrent()) return null;
 
 				const ttsCost =
@@ -1739,6 +1859,11 @@ export function createSentenceTtsPipeline(
 				textPreview: clean.slice(0, 30),
 				streaming: Boolean(pcmStream),
 			});
+			const wantsInlineVisemes = shouldRequestInlineVisemes(
+				ttsProviderForCost,
+				deps.getRenderer() ?? cascadeAvatar,
+				skipSpeechPlan,
+			);
 			return synthesizeTts({
 				text: clean,
 				voice: voiceCfg?.voice,
@@ -1750,6 +1875,7 @@ export function createSentenceTtsPipeline(
 				localRefAudioBase64,
 				signal: abort.signal,
 				streamPcm: Boolean(pcmStream),
+				...(wantsInlineVisemes ? { includeVisemes: true } : {}),
 				onPcmChunk: pcmStream
 					? (chunk, rate) => {
 							if (!activeRequests.has(reqId)) return;
@@ -1777,7 +1903,7 @@ export function createSentenceTtsPipeline(
 					? runKioskVoiceSlot(() => synthesize(), abort.signal)
 					: synthesize();
 		synthPromise
-			.then(({ audioBase64, costUsd }) => {
+			.then(({ audioBase64, costUsd, visemes, speechPlan }) => {
 				abortControllers.delete(reqId);
 				if (!activeRequests.has(reqId)) {
 					pcmStream?.fail();
@@ -1855,6 +1981,14 @@ export function createSentenceTtsPipeline(
 						return;
 					}
 					const activeRenderer = deps.getRenderer() ?? cascadeAvatar;
+					const inlinePlan = skipSpeechPlan
+						? null
+						: buildSpeechPlanFromVisemes({
+								text: clean,
+								visemes,
+								speechPlan,
+								durationSeconds: audioDurationSeconds,
+							});
 					const alignedPlan = skipSpeechPlan
 						? null
 						: requestAlignedPlan(
@@ -1869,6 +2003,14 @@ export function createSentenceTtsPipeline(
 									},
 								},
 								seq,
+								inlinePlan
+									? Promise.resolve<AlignedPlanResolution>({
+											plan: inlinePlan,
+											sha: inlinePlan.audio.sha256?.slice(0, 8) ?? "visemes",
+											arrivalMs: 0,
+											arrivedAt: new Date().toISOString(),
+										})
+									: undefined,
 							);
 					queue.enqueueOrdered(seq, audioBase64, {
 						onPlaybackStart: (playback) => {

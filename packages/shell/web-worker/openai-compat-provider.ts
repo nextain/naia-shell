@@ -265,10 +265,13 @@ class ThinkingTagFilter {
 export async function buildPromptCacheShard(
 	model: string,
 	systemPrompt: string | undefined,
+	seed?: string,
 ): Promise<string> {
 	// Hash exact UTF-8 bytes. Normalizing whitespace or Unicode could merge two
 	// prefixes that Azure itself treats as different cache entries.
-	const input = JSON.stringify([model, systemPrompt ?? ""]);
+	const input = seed
+		? JSON.stringify([model, systemPrompt ?? "", seed])
+		: JSON.stringify([model, systemPrompt ?? ""]);
 	const digest = await crypto.subtle.digest(
 		"SHA-256",
 		new TextEncoder().encode(input),
@@ -319,6 +322,7 @@ export function makeOpenAICompatProvider(deps: {
 	echoReasoningContent?: boolean;
 	supportsTools?: boolean;
 	promptCacheShard?: boolean;
+	promptCacheSeed?: string;
 	maxTokens?: number;
 	idleTimeoutMs?: number;
 	fetch?: FetchLike;
@@ -388,6 +392,7 @@ export function makeOpenAICompatProvider(deps: {
 							prompt_cache_key: await buildPromptCacheShard(
 								requestModel,
 								opts.systemPrompt,
+								deps.promptCacheSeed,
 							),
 						}
 					: undefined;

@@ -10,7 +10,9 @@ import type { AudioPlaybackClock } from "../avatar/nva-speech/speech-timing";
 import {
 	attachMediaElementToSharedContext,
 	connectSourceNodeToSharedContext,
+	detachMediaElementFromSharedContext,
 	getSharedAudioContext,
+	hasBroadcastAudioTap,
 } from "../broadcast-audio-bridge";
 import { Logger } from "../logger";
 
@@ -233,9 +235,11 @@ export class AudioQueue {
 		this.nextExpectedSeq = 0;
 		this.clearSpeechMeter();
 		if (this.current) {
-			this.current.pause();
-			this.current.src = "";
+			const interrupted = this.current;
 			this.current = null;
+			interrupted.pause();
+			interrupted.src = "";
+			detachMediaElementFromSharedContext(interrupted);
 		}
 		if (this.currentStream) {
 			this.currentStream.unsubscribe();
@@ -456,8 +460,11 @@ export class AudioQueue {
 		const audio = new Audio(
 			`data:audio/${isWav ? "wav" : "mp3"};base64,${mp3Base64}`,
 		);
-		const source = attachMediaElementToSharedContext(audio, { transient: true });
 		const measure = this.callbacks.measureSpeech?.() === true;
+		const source =
+			measure || hasBroadcastAudioTap()
+				? attachMediaElementToSharedContext(audio, { transient: true })
+				: undefined;
 		const readSpeechLevel =
 			measure && source ? this.createSpeechMeter(source, audio) : undefined;
 		// Apply output device if specified (setSinkId is non-standard, guarded)
@@ -569,9 +576,19 @@ function ensureAudioContext(outputDeviceId?: string): AudioContext {
 export function unlockAudioContext(): void {
 	if (typeof window === "undefined") return;
 	try {
+		const nav = (typeof navigator !== "undefined" ? navigator : undefined) as
+			| (Navigator & { audioSession?: { type?: string } })
+			| undefined;
+		if (nav?.audioSession && nav.audioSession.type !== "playback") {
+			nav.audioSession.type = "playback";
+		}
+	} catch {
+		// best-effort iOS Safari audioSession configuration
+	}
+	try {
 		if (typeof window.AudioContext === "function") {
 			const ctx = getSharedAudioContext();
-			if (ctx.state !== "suspended") {
+			if (ctx.state === "suspended") {
 				void ctx.resume?.()?.catch?.(() => {});
 			}
 		} else {
@@ -580,7 +597,9 @@ export function unlockAudioContext(): void {
 			).webkitAudioContext;
 			if (WebkitCtor) {
 				const ctx = new WebkitCtor();
-				void ctx.resume?.()?.catch?.(() => {});
+				if (ctx.state === "suspended") {
+					void ctx.resume?.()?.catch?.(() => {});
+				}
 			}
 		}
 	} catch {

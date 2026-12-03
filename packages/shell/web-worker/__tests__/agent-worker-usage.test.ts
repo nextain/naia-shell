@@ -151,9 +151,12 @@ describe.skipIf(import.meta.env.MODE !== "web")("browser worker usage", () => {
 			await vi.waitFor(() =>
 				expect(messages.some((m) => m.requestId === "turn-2" && m.type === "finish")).toBe(true),
 			);
-			expect(fetcher).toHaveBeenCalledTimes(2);
-			const body1 = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
-			const body2 = JSON.parse(String(fetcher.mock.calls[1][1]?.body));
+			const chatCalls = fetcher.mock.calls.filter(([url]) =>
+				String(url).includes("/chat/completions"),
+			);
+			expect(chatCalls).toHaveLength(2);
+			const body1 = JSON.parse(String(chatCalls[0][1]?.body));
+			const body2 = JSON.parse(String(chatCalls[1][1]?.body));
 			expect(body1.prompt_cache_key).toMatch(/^agent-[a-f0-9]{64}$/);
 			expect(body1.prompt_cache_key).toBe(body2.prompt_cache_key);
 		} finally {

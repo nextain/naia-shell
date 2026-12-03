@@ -310,7 +310,7 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 		expect(reopenedPrivate.checked).toBe(true);
 	});
 
-	it("3) injects live local clock segment into buildEnvironmentSegments on every direct turn", () => {
+	it("3) injects cache-stable local date segment (without minute HH:MM) into buildEnvironmentSegments on every direct turn", () => {
 		const segments = buildEnvironmentSegments({
 			appContexts: [{ type: "demo-app", data: { active: true } }],
 		});
@@ -322,17 +322,18 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 			expect(firstApp.entries.some((e) => e.type === "demo-app")).toBe(true);
 		}
 
-		// Live local clock entry must be present with YYYY-MM-DD HH:mm + UTC offset + relative schedule hint
+		// Day-stable local date entry must be present with YYYY-MM-DD + UTC offset + get_time hint (no HH:MM)
 		const allAppEntries = segments.flatMap((s) =>
 			s.kind === "app" ? s.entries : [],
 		);
-		const clockEntry = allAppEntries.find((e) => e.type === "Current local time");
-		expect(clockEntry).toBeDefined();
-		const serialized = JSON.stringify(clockEntry?.data ?? "");
+		const dateEntry = allAppEntries.find((e) => e.type === "Current local date");
+		expect(dateEntry).toBeDefined();
+		const serialized = JSON.stringify(dateEntry?.data ?? "");
 		expect(serialized).toMatch(
-			/Current local time: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(.*UTC[+-]\d{2}:\d{2}\)/,
+			/Current local date: \d{4}-\d{2}-\d{2} \(.*UTC[+-]\d{2}:\d{2}\)/,
 		);
-		expect(serialized).toContain("1분 후");
+		expect(serialized).not.toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+		expect(serialized).toContain("get_time");
 	});
 
 	it("4) moves files via internal drag-and-drop onto Folder summary, blocks protected/self drops, and auto-expands parent on '+ 새 폴더'", async () => {
