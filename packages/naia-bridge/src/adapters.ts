@@ -51,6 +51,12 @@ export interface FindExecutableOptions {
 	env?: NodeJS.ProcessEnv;
 }
 
+export interface SpawnInvocation {
+	command: string;
+	args: string[];
+	windowsVerbatimArguments?: boolean;
+}
+
 export interface ExecutionManagerOptions {
 	workspaceAllow?: string[];
 	sshAllow?: string[];
@@ -65,6 +71,7 @@ export interface ExecutionManagerOptions {
 	sshBin?: string;
 	platform?: NodeJS.Platform;
 	env?: NodeJS.ProcessEnv;
+	spawnImpl?: typeof spawn;
 }
 
 const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10MB [M7]
@@ -79,6 +86,34 @@ const LOCAL_OPENAI_CANDIDATES: Array<{ name: string; endpoint: string }> = [
 ];
 
 const DEFAULT_WIN32_PATHEXT = [".EXE", ".CMD", ".BAT", ".COM"];
+const WIN32_CMD_SHIM_RE = /\.(cmd|bat)$/i;
+
+function quoteWin32CmdArg(arg: string): string {
+	const escaped = arg.replace(/"/g, '""');
+	return `"${escaped}"`;
+}
+
+export function buildSpawnInvocation(
+	bin: string,
+	argv: string[],
+	options?: FindExecutableOptions,
+): SpawnInvocation {
+	const platform = options?.platform ?? process.platform;
+	if (platform === "win32" && WIN32_CMD_SHIM_RE.test(bin)) {
+		const env = options?.env ?? process.env;
+		const comspec = getEnvVar(env, "ComSpec", true)?.trim() || "cmd.exe";
+		const innerCommand = [quoteWin32CmdArg(bin), ...argv.map(quoteWin32CmdArg)].join(" ");
+		return {
+			command: comspec,
+			args: ["/d", "/s", "/c", `"${innerCommand}"`],
+			windowsVerbatimArguments: true,
+		};
+	}
+	return {
+		command: bin,
+		args: argv,
+	};
+}
 
 function getEnvVar(
 	env: NodeJS.ProcessEnv,
@@ -184,8 +219,9 @@ export async function findExecutableInPath(
 		return null;
 	}
 
+	const delimiter = options?.platform ? ":" : path.delimiter;
 	const pathEnv = env.PATH ?? "";
-	const dirs = pathEnv.split(":").filter(Boolean);
+	const dirs = pathEnv.split(delimiter).filter(Boolean);
 	for (const dir of dirs) {
 		const candidate = path.join(dir, cmd);
 		if (await isExecutableFile(candidate, fs.constants.X_OK)) {
@@ -308,6 +344,7 @@ export class ExecutionManager {
 	private readonly sshBin: string;
 	private readonly platform?: NodeJS.Platform;
 	private readonly env?: NodeJS.ProcessEnv;
+	private readonly spawnImpl?: typeof spawn;
 
 	private readonly activeControllers = new Map<string, AbortController>();
 
@@ -325,6 +362,7 @@ export class ExecutionManager {
 		this.sshBin = options.sshBin ?? "ssh";
 		this.platform = options.platform;
 		this.env = options.env;
+		this.spawnImpl = options.spawnImpl;
 	}
 
 	activeCount(): number {
@@ -505,9 +543,16 @@ export class ExecutionManager {
 				resolve();
 			};
 
-			const child = spawn(bin, argv, {
+			const effectivePlatform = this.platform ?? process.platform;
+			const invocation = buildSpawnInvocation(bin, argv, {
+				platform: effectivePlatform,
+				env: this.env,
+			});
+			const spawnFn = this.spawnImpl ?? spawn;
+			const child = spawnFn(invocation.command, invocation.args, {
 				shell: false,
-				detached: process.platform !== "win32",
+				detached: effectivePlatform !== "win32",
+				windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 				cwd,
 				stdio: ["pipe", "pipe", "pipe"],
 			});

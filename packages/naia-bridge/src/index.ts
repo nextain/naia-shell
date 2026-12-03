@@ -1,6 +1,7 @@
 export {
 	type AdapterDescriptor,
 	type AdapterId,
+	buildSpawnInvocation,
 	type ChatMessage,
 	type ChatTurnRequest,
 	detectAdapters,
@@ -9,6 +10,7 @@ export {
 	type FindExecutableOptions,
 	findExecutableInPath,
 	type LocalOpenAiCandidate,
+	type SpawnInvocation,
 	type TurnCallbacks,
 } from "./adapters.js";
 export {
