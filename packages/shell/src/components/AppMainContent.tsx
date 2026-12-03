@@ -592,7 +592,7 @@ export function AppMainContent(props: AppMainContentProps) {
 						<div className="avatar-canvas-layer">
 							<Suspense fallback={null}>
 								{avatarProvider === "naia-video-avatar" ? (
-									<Suspense fallback={<AvatarCanvas />}>
+									<Suspense fallback={null}>
 										<VideoAvatarCanvas nvaModel={nvaModel} />
 									</Suspense>
 								) : (

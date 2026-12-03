@@ -19,25 +19,27 @@ function loadSettingsTabModule(): Promise<{ default: SettingsComponent }> {
 	return settingsModulePromise;
 }
 
-if (typeof window !== "undefined") {
-	// 좁은 세로 화면(모바일 웹·모바일 앱 공통)에서는 메뉴에서 설정을 열었을 때 빈 화면으로 멈추지 않도록 유휴 시점에 청크를 미리 받아 둔다.
-	const schedulePreload = () => {
-		if (!isNarrowPortraitScreen()) return;
-		const idle = (
-			window as Window & {
-				requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-			}
-		).requestIdleCallback;
-		if (typeof idle === "function") {
-			idle(() => void loadSettingsTabModule().catch(() => {}), { timeout: 3000 });
-		} else {
-			window.setTimeout(() => void loadSettingsTabModule().catch(() => {}), 1500);
+export function scheduleSettingsTabPreload(): void {
+	if (typeof window === "undefined") return;
+	// 모바일 브라우저(좁은 세로 화면)에서는 초기 콜드 부트 대역폭·메모리 보호를 위해 SettingsTab 프리로드를 건너뛴다.
+	if (isNarrowPortraitScreen()) return;
+	const idle = (
+		window as Window & {
+			requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
 		}
-	};
-	if (document.readyState === "complete") {
-		schedulePreload();
+	).requestIdleCallback;
+	if (typeof idle === "function") {
+		idle(() => void loadSettingsTabModule().catch(() => {}), { timeout: 3000 });
 	} else {
-		window.addEventListener("load", schedulePreload, { once: true });
+		window.setTimeout(() => void loadSettingsTabModule().catch(() => {}), 1500);
+	}
+}
+
+if (typeof window !== "undefined") {
+	if (document.readyState === "complete") {
+		scheduleSettingsTabPreload();
+	} else {
+		window.addEventListener("load", scheduleSettingsTabPreload, { once: true });
 	}
 }
 

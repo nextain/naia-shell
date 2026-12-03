@@ -54,6 +54,16 @@ import {
 	subscribeWebAdkStatus,
 } from "../../lib/web-runtime/web-adk-status";
 import { resolveWorkspaceViewer } from "./viewer-registry";
+import {
+	WEB_WORKSPACE_OPEN_FILE_EVENT,
+	clearPendingWebWorkspaceOpenFile,
+	consumePendingWebWorkspaceOpenFile,
+} from "./workspace-open-event";
+export {
+	WEB_WORKSPACE_OPEN_FILE_EVENT,
+	normalizeKioskWorkspaceFilePath,
+	openWebWorkspaceFile,
+} from "./workspace-open-event";
 
 const Editor = lazy(() =>
 	import("./Editor").then((m) => ({ default: m.Editor })),
@@ -62,29 +72,6 @@ export type { WebWorkspaceEntry } from "../../lib/web-runtime/web-settings-catal
 type EntriesDirectory = FileSystemDirectoryHandle & {
 	values(): AsyncIterable<FileSystemHandle>;
 };
-
-export const WEB_WORKSPACE_OPEN_FILE_EVENT = "naia-web-workspace-open-file";
-let pendingOpenFilePath: string | null = null;
-
-export function normalizeKioskWorkspaceFilePath(rawPath: string): string {
-	const trimmed = rawPath.trim().replace(/^\/+/, "");
-	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
-		return trimmed;
-	}
-	return `${WEB_ADK_PATH}/${trimmed}`;
-}
-
-export function openWebWorkspaceFile(rawPath: string): void {
-	const fullPath = normalizeKioskWorkspaceFilePath(rawPath);
-	pendingOpenFilePath = fullPath;
-	if (typeof window !== "undefined") {
-		window.dispatchEvent(
-			new CustomEvent(WEB_WORKSPACE_OPEN_FILE_EVENT, {
-				detail: { path: fullPath },
-			}),
-		);
-	}
-}
 
 // 지나가 실제로 읽는 AGENTS.md 가 탐색기 맨 위·기본 선택이다.
 const KIOSK_ROOT_ORDER = KIOSK_ADK_ROOT_ORDER;
@@ -423,9 +410,8 @@ export default function WebWorkspace() {
 		() => !isMobileWorkspaceViewport(),
 	);
 	const [file, setFile] = useState(() => {
-		if (pendingOpenFilePath) {
-			const next = pendingOpenFilePath;
-			pendingOpenFilePath = null;
+		const next = consumePendingWebWorkspaceOpenFile();
+		if (next) {
 			return next;
 		}
 		return isKioskDemo() ? KIOSK_DEFAULT_FILE : "";
@@ -455,7 +441,7 @@ export default function WebWorkspace() {
 		const onOpenFile = (event: Event) => {
 			const detail = (event as CustomEvent<{ path?: string }>).detail;
 			if (detail?.path) {
-				pendingOpenFilePath = null;
+				clearPendingWebWorkspaceOpenFile();
 				setFile(detail.path);
 			}
 		};

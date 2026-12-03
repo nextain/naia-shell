@@ -205,14 +205,35 @@ describe("P0-4: bundle slim, Three.js misload guard, and atlas.bin Range mode", 
 		desktopStage.dispose();
 	});
 
-	it("1-3: RangeSpeechPlayer reads atlas.bin slices via HTTP 206 Range without full-file Blob download", async () => {
-		const modPath = "../../avatar/nva-speech/range-speech-player";
-		const { RangeSpeechPlayer } = (await import(/* @vite-ignore */ modPath)) as {
-			RangeSpeechPlayer: new (options: Record<string, unknown>) => {
-				loadAudioClock(input: Record<string, unknown>): Promise<unknown>;
-				dispose(): void;
-			};
-		};
+	it("1-3: RangeSpeechPlayer & SpeechAtlasSource read atlas.bin slices via HTTP 206 Range without full-file Blob download", async () => {
+		const { RangeSpeechPlayer } = await import(
+			"../../avatar/nva-speech/range-speech-player"
+		);
+		const { SpeechAtlasSource } = await import(
+			"../../avatar/nva-speech/vendor/speech-atlas-source.js"
+		);
 		expect(typeof RangeSpeechPlayer).toBe("function");
+
+		const rangeHeaders: string[] = [];
+		const sliceBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+		const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			const headers = init?.headers as Record<string, string> | undefined;
+			const range = headers?.Range ?? "";
+			rangeHeaders.push(range);
+			return {
+				status: 206,
+				headers: new Headers({ "Content-Range": "bytes 0-9/144328142" }),
+				blob: async () => new Blob([sliceBytes]),
+			} as unknown as Response;
+		});
+
+		const source = new SpeechAtlasSource(
+			"https://example.test/nva/naia/speech/atlas.bin",
+			mockFetch as unknown as typeof globalThis.fetch,
+		);
+		const chunk = await source.read(0, 10);
+		expect(rangeHeaders).toEqual(["bytes=0-9"]);
+		expect(chunk.size).toBe(10);
+		expect(source.rangeSupported).toBe(true);
 	});
 });
