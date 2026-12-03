@@ -9,7 +9,7 @@ import {
 	detectAdapters,
 	ExecutionManager,
 	findExecutableInPath,
-} from "../src/adapters.js";
+} from "../src/index.js";
 
 describe("findExecutableInPath & detectAdapters Windows PATHEXT / fallback detection", () => {
 	let tmpRoot: string;
@@ -357,5 +357,87 @@ cat
 			shell: false,
 			windowsVerbatimArguments: true,
 		});
+	});
+
+	it("handles case-insensitive ComSpec, blank ComSpec fallback, and embedded double-quote escaping on win32", () => {
+		const lowerComspec = buildSpawnInvocation("C:\\tools\\agy.cmd", ["--tag", 'a"b'], {
+			platform: "win32",
+			env: { comspec: "  D:\\Custom\\cmd.exe  " },
+		});
+		expect(lowerComspec).toEqual({
+			command: "D:\\Custom\\cmd.exe",
+			args: ["/d", "/s", "/c", '""C:\\tools\\agy.cmd" "--tag" "a""b""'],
+			windowsVerbatimArguments: true,
+		});
+
+		const blankComspec = buildSpawnInvocation("C:\\tools\\codex.bat", [], {
+			platform: "win32",
+			env: { ComSpec: "   " },
+		});
+		expect(blankComspec).toEqual({
+			command: "cmd.exe",
+			args: ["/d", "/s", "/c", '""C:\\tools\\codex.bat""'],
+			windowsVerbatimArguments: true,
+		});
+	});
+
+	it("passes detached:false on win32 and detached:true on linux via index.ts exports", async () => {
+		const binDir = path.join(tmpRoot, "detached-bin");
+		await fs.mkdir(binDir, { recursive: true });
+		await fs.writeFile(path.join(binDir, "agy.cmd"), "@echo off\r\n", { mode: 0o644 });
+		await fs.writeFile(path.join(binDir, "agy"), "#!/bin/sh\n", { mode: 0o755 });
+
+		const captured: Array<{
+			platform: NodeJS.Platform;
+			detached: boolean | undefined;
+			windowsVerbatimArguments: boolean | undefined;
+		}> = [];
+
+		const runForPlatform = async (platform: NodeJS.Platform) => {
+			const mgr = new ExecutionManager({
+				platform,
+				env: { PATH: binDir },
+				spawnImpl: ((
+					_command: string,
+					_args: readonly string[] = [],
+					options: Record<string, unknown> = {},
+				) => {
+					captured.push({
+						platform,
+						detached: options.detached as boolean | undefined,
+						windowsVerbatimArguments: options.windowsVerbatimArguments as boolean | undefined,
+					});
+					return spawn("/bin/cat", [], {
+						shell: false,
+						stdio: ["pipe", "pipe", "pipe"],
+					});
+				}) as unknown as typeof spawn,
+			});
+
+			let done = false;
+			let errCode: string | null = null;
+			await mgr.runChatTurn(
+				{ requestId: `req-detached-${platform}`, adapter: "agy", prompt: "ping" },
+				{
+					onDelta: () => {},
+					onDone: () => {
+						done = true;
+					},
+					onError: (code) => {
+						errCode = code;
+					},
+				},
+			);
+			expect(errCode).toBeNull();
+			expect(done).toBe(true);
+		};
+
+		await runForPlatform("win32");
+		await runForPlatform("linux");
+
+		expect(captured).toEqual([
+			{ platform: "win32", detached: false, windowsVerbatimArguments: true },
+			{ platform: "linux", detached: true, windowsVerbatimArguments: undefined },
+		]);
 	});
 });
