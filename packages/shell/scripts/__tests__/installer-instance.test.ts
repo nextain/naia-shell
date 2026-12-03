@@ -42,4 +42,24 @@ describe("installer instance", () => {
     expect(staging).toContain("...interactiveLaunchEnv(process.env), ...instance.env");
     expect(staging).toContain("Object.assign(conf, installerInstanceConf(");
   });
+  it("uses NAIA_INSTALLER_NAME in the Windows NSIS update verification step instead of hardcoded Naia", () => {
+    const workflow = readFileSync(new URL("../../../../.github/workflows/build-installers.yml", import.meta.url), "utf8");
+    const stepHeader = "- name: Verify NSIS update stops only installed processes";
+    const startIdx = workflow.indexOf(stepHeader);
+    expect(startIdx).toBeGreaterThan(-1);
+    const nextStepIdx = workflow.indexOf("\n      - name:", startIdx + stepHeader.length);
+    const stepBlock = nextStepIdx === -1 ? workflow.slice(startIdx) : workflow.slice(startIdx, nextStepIdx);
+
+    expect(stepBlock).toContain('$resourceDir = Join-Path $env:LOCALAPPDATA "${{ env.NAIA_INSTALLER_NAME }}"');
+    expect(stepBlock).not.toMatch(/Join-Path\s+\$env:LOCALAPPDATA\s+["']Naia["']/i);
+
+    const localAppDataLines = workflow
+      .split("\n")
+      .filter(line => line.includes("Join-Path $env:LOCALAPPDATA"));
+    expect(localAppDataLines.length).toBeGreaterThanOrEqual(3);
+    for (const line of localAppDataLines) {
+      expect(line).toContain('"${{ env.NAIA_INSTALLER_NAME }}"');
+      expect(line).not.toMatch(/Join-Path\s+\$env:LOCALAPPDATA\s+["']Naia["']/i);
+    }
+  });
 });
