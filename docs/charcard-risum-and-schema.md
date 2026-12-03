@@ -93,5 +93,6 @@ parseRisumBytes(bytes: Uint8Array, options?: ParseRisumOptions): RisumParseResul
    - Automatically attaches `naiaCard: normalizeFromCharacterCard(parsed.card)` to successful `.png`, `.json`, and `.charx` parse results.
 2. **`CharCardApp.tsx` & `locales/messages.ts`**:
    - File input `accept` includes `.risum` and `.nct`.
+   - `CHARCARD_ENGLISH_MESSAGES` and `CHARCARD_KOREAN_MESSAGES` advertise `.risum`/`RISUM` and `.nct`/`NCT` alongside `.png`, `.json`, and `.charx` across all 5 user-facing guidance and format-error keys (`charcard.subtitle`, `charcard.subtitleMemoryOnly`, `charcard.importDropHint`, `charcard.emptyList`, `charcard.error.NOT_PNG_OR_JSON`).
    - `handleFileImport` enforces `MAX_RISUM_FILE_BYTES` (`50 MiB`) for `.risum` files.
    - Displays a non-intrusive notice banner (`data-testid="charcard-import-notice"`) reporting isolated executable field counts when `strippedExecutableFields.length > 0`, and localized Korean/English error text for `RISUM_PARSE_FAILED`.

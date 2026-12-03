@@ -16,13 +16,13 @@ import {
 	parseCharacterCardBytes,
 } from "../card-parser";
 import { createMemoryCardStorage } from "../card-store";
-import { NAIA_CARD_SCHEMA_VERSION } from "../naia-card-schema";
 import {
 	CHARCARD_ENGLISH_MESSAGES,
 	CHARCARD_KOREAN_MESSAGES,
 	type CharCardMessageKey,
 	charCardText,
 } from "../locales/messages";
+import { NAIA_CARD_SCHEMA_VERSION } from "../naia-card-schema";
 import { NCT_FORMAT_VERSION } from "../nct-package";
 
 afterEach(() => {
