@@ -529,6 +529,7 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 			"land.naia.ieumoffice",
 			"land.naia.cafelua-tarot",
 			"land.naia.cloud-drive-sync",
+			"land.naia.studio",
 		]);
 
 		const ieum = catalog.find((c) => c.appId === "land.naia.ieumoffice")!;
