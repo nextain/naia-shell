@@ -1,0 +1,166 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { detectAdapters, findExecutableInPath } from "../src/adapters.js";
+
+describe("findExecutableInPath & detectAdapters Windows PATHEXT / fallback detection", () => {
+	let tmpRoot: string;
+
+	beforeEach(async () => {
+		tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "naia-bridge-win-cli-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpRoot, { recursive: true, force: true });
+	});
+
+	it("detects claude.exe, agy.cmd, and codex.cmd in PATH on win32 using default PATHEXT", async () => {
+		const binDir = path.join(tmpRoot, "bin");
+		await fs.mkdir(binDir, { recursive: true });
+		const claudeExe = path.join(binDir, "claude.exe");
+		const agyCmd = path.join(binDir, "agy.cmd");
+		const codexCmd = path.join(binDir, "codex.cmd");
+		await fs.writeFile(claudeExe, "binary", { mode: 0o644 });
+		await fs.writeFile(agyCmd, "@echo off\r\n", { mode: 0o644 });
+		await fs.writeFile(codexCmd, "@echo off\r\n", { mode: 0o644 });
+
+		const env: NodeJS.ProcessEnv = { PATH: binDir };
+
+		expect(await findExecutableInPath("claude", { platform: "win32", env })).toBe(claudeExe);
+		expect(await findExecutableInPath("agy", { platform: "win32", env })).toBe(agyCmd);
+		expect(await findExecutableInPath("codex", { platform: "win32", env })).toBe(codexCmd);
+	});
+
+	it("respects custom PATHEXT order and also matches extensionless files on win32", async () => {
+		const binDir = path.join(tmpRoot, "custom-bin");
+		await fs.mkdir(binDir, { recursive: true });
+		const toolBat = path.join(binDir, "tool.bat");
+		const toolCmd = path.join(binDir, "tool.cmd");
+		const bareTool = path.join(binDir, "baretool");
+		await fs.writeFile(toolBat, "@echo off\r\n", { mode: 0o644 });
+		await fs.writeFile(toolCmd, "@echo off\r\n", { mode: 0o644 });
+		await fs.writeFile(bareTool, "stub", { mode: 0o644 });
+
+		const env: NodeJS.ProcessEnv = {
+			PATH: binDir,
+			PATHEXT: ".BAT;.CMD",
+		};
+
+		expect(await findExecutableInPath("tool", { platform: "win32", env })).toBe(toolBat);
+		expect(await findExecutableInPath("baretool", { platform: "win32", env })).toBe(bareTool);
+	});
+
+	it("falls back to %USERPROFILE%\\.local\\bin and %APPDATA%\\npm when absent from PATH on win32", async () => {
+		const userProfile = path.join(tmpRoot, "user-home");
+		const appData = path.join(tmpRoot, "app-data");
+		const localBin = path.join(userProfile, ".local", "bin");
+		const npmBin = path.join(appData, "npm");
+		await fs.mkdir(localBin, { recursive: true });
+		await fs.mkdir(npmBin, { recursive: true });
+
+		const claudeExe = path.join(localBin, "claude.exe");
+		const codexCmd = path.join(npmBin, "codex.cmd");
+		await fs.writeFile(claudeExe, "binary", { mode: 0o644 });
+		await fs.writeFile(codexCmd, "@echo off\r\n", { mode: 0o644 });
+
+		const env: NodeJS.ProcessEnv = {
+			PATH: path.join(tmpRoot, "empty-dir"),
+			USERPROFILE: userProfile,
+			APPDATA: appData,
+		};
+
+		expect(await findExecutableInPath("claude", { platform: "win32", env })).toBe(claudeExe);
+		expect(await findExecutableInPath("codex", { platform: "win32", env })).toBe(codexCmd);
+	});
+
+	it("ignores directories with matching names or extensions on win32 (no false positives)", async () => {
+		const dir1 = path.join(tmpRoot, "dir1");
+		const dir2 = path.join(tmpRoot, "dir2");
+		await fs.mkdir(path.join(dir1, "claude"), { recursive: true });
+		await fs.mkdir(path.join(dir1, "claude.exe"), { recursive: true });
+		await fs.mkdir(path.join(dir1, "ghost"), { recursive: true });
+		await fs.mkdir(dir2, { recursive: true });
+
+		const realClaude = path.join(dir2, "claude.exe");
+		await fs.writeFile(realClaude, "binary", { mode: 0o644 });
+
+		const env: NodeJS.ProcessEnv = {
+			PATH: `${dir1};${dir2}`,
+		};
+
+		expect(await findExecutableInPath("claude", { platform: "win32", env })).toBe(realClaude);
+		expect(await findExecutableInPath("ghost", { platform: "win32", env })).toBeNull();
+	});
+
+	it("handles case-insensitive env keys and quoted PATH segments on win32", async () => {
+		const binDir = path.join(tmpRoot, "quoted dir");
+		const userProfile = path.join(tmpRoot, "home");
+		const localBin = path.join(userProfile, ".local", "bin");
+		await fs.mkdir(binDir, { recursive: true });
+		await fs.mkdir(localBin, { recursive: true });
+
+		const agyCmd = path.join(binDir, "agy.cmd");
+		const claudeExe = path.join(localBin, "claude.exe");
+		await fs.writeFile(agyCmd, "@echo off\r\n", { mode: 0o644 });
+		await fs.writeFile(claudeExe, "binary", { mode: 0o644 });
+
+		const env: NodeJS.ProcessEnv = {
+			Path: `"${binDir}"`,
+			PathExt: ".CMD;.EXE",
+			UserProfile: userProfile,
+		};
+
+		expect(await findExecutableInPath("agy", { platform: "win32", env })).toBe(agyCmd);
+		expect(await findExecutableInPath("claude", { platform: "win32", env })).toBe(claudeExe);
+	});
+
+	it("reports claude, agy, and codex available in detectAdapters on win32", async () => {
+		const pathBin = path.join(tmpRoot, "path-bin");
+		const userProfile = path.join(tmpRoot, "win-user");
+		const appData = path.join(tmpRoot, "win-appdata");
+		const localBin = path.join(userProfile, ".local", "bin");
+		const npmBin = path.join(appData, "npm");
+		await fs.mkdir(pathBin, { recursive: true });
+		await fs.mkdir(localBin, { recursive: true });
+		await fs.mkdir(npmBin, { recursive: true });
+
+		await fs.writeFile(path.join(localBin, "claude.exe"), "bin", { mode: 0o644 });
+		await fs.writeFile(path.join(pathBin, "agy.cmd"), "@echo off\r\n", { mode: 0o644 });
+		await fs.writeFile(path.join(npmBin, "codex.cmd"), "@echo off\r\n", { mode: 0o644 });
+
+		const adapters = await detectAdapters({
+			platform: "win32",
+			env: {
+				PATH: pathBin,
+				USERPROFILE: userProfile,
+				APPDATA: appData,
+			},
+		});
+
+		const byId = Object.fromEntries(adapters.map((a) => [a.id, a.available]));
+		expect(byId.claude).toBe(true);
+		expect(byId.agy).toBe(true);
+		expect(byId.codex).toBe(true);
+	});
+
+	it("preserves X_OK executable check and rejects directories on non-Windows platforms", async () => {
+		const binDir = path.join(tmpRoot, "posix-bin");
+		await fs.mkdir(binDir, { recursive: true });
+		await fs.mkdir(path.join(binDir, "adir"), { mode: 0o755 });
+
+		const execBin = path.join(binDir, "claude");
+		const nonExecBin = path.join(binDir, "codex");
+		const winOnlyBin = path.join(binDir, "agy.exe");
+		await fs.writeFile(execBin, "#!/bin/sh\n", { mode: 0o755 });
+		await fs.writeFile(nonExecBin, "#!/bin/sh\n", { mode: 0o644 });
+		await fs.writeFile(winOnlyBin, "binary", { mode: 0o755 });
+
+		const env: NodeJS.ProcessEnv = { PATH: binDir };
+
+		expect(await findExecutableInPath("claude", { platform: "linux", env })).toBe(execBin);
+		expect(await findExecutableInPath("codex", { platform: "linux", env })).toBeNull();
+		expect(await findExecutableInPath("agy", { platform: "linux", env })).toBeNull();
+		expect(await findExecutableInPath("adir", { platform: "linux", env })).toBeNull();
+	});
+});
