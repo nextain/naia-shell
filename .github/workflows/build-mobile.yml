@@ -65,19 +65,22 @@ jobs:
       - name: Build root @nextain/naia-os-core declarations
         run: pnpm run build
 
-      - name: Clone required public naia-agent runtime source
+      - name: Clone required public naia-agent and naia-adk web runtime sources
         shell: bash
         run: |
           set -euo pipefail
           git init ../naia-agent
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
-          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
+          git -C ../naia-agent fetch --depth 1 origin b5adafd97024980a083e8dfc23fa8f4272dbb88e
           git -C ../naia-agent checkout --detach FETCH_HEAD
+          git clone --depth 1 https://github.com/nextain/naia-adk.git ../naia-adk
+          pnpm --dir ../naia-adk install --filter @naia-adk/dashboard... --no-frozen-lockfile
 
       - name: Build packages/shell web bundle (dist-web)
         working-directory: packages/shell
         env:
           NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent
+          NAIA_WEB_ADK_REPO: ${{ github.workspace }}/../naia-adk
           VITE_NAIA_INSTANCE: ${{ env.NAIA_MOBILE_INSTANCE }}
           VITE_NAIA_MOBILE_CAPACITOR: "1"
         run: |
