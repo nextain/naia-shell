@@ -40,10 +40,41 @@ export interface CloudDriveSyncAppProps {
 		accessToken: string,
 	) => CloudDriveAdapter;
 	initialAccessToken?: string;
+	defaultClientIds?: Partial<Record<CloudDriveProviderId, string>>;
 }
 
 const DEFAULT_ROOT_DIRS: readonly string[] = DEFAULT_SYNC_ROOTS;
 const SELECTABLE_ROOT_DIRS: readonly string[] = SELECTABLE_SYNC_ROOTS;
+const SUPPORTED_MANUAL_LOCALES = new Set([
+	"ko",
+	"en",
+	"ja",
+	"zh",
+	"es",
+	"fr",
+	"de",
+	"pt",
+	"ru",
+	"ar",
+	"hi",
+	"id",
+	"vi",
+	"bn",
+]);
+
+function resolveManualLocale(): string {
+	const docLang =
+		typeof document !== "undefined"
+			? document.documentElement?.lang?.trim()
+			: "";
+	const navLang =
+		typeof navigator !== "undefined" ? navigator.language?.trim() : "";
+	const raw = docLang || navLang;
+	if (!raw) return "ko";
+	const primary = raw.split(/[-_]/)[0]?.toLowerCase() ?? "";
+	if (!primary) return "ko";
+	return SUPPORTED_MANUAL_LOCALES.has(primary) ? primary : "en";
+}
 
 function formatRootLabel(dir: string): string {
 	if (dir === "memory-personal.json") return dir;
@@ -56,9 +87,17 @@ function formatRootLabel(dir: string): string {
 function getEnvClientId(provider: CloudDriveProviderId): string {
 	const env = (import.meta as { env?: Record<string, string | undefined> }).env;
 	if (provider === "google-drive") {
-		return env?.VITE_GOOGLE_DRIVE_CLIENT_ID ?? "";
+		return (
+			env?.VITE_NAIA_GOOGLE_OAUTH_CLIENT_ID ??
+			env?.VITE_GOOGLE_DRIVE_CLIENT_ID ??
+			""
+		);
 	}
-	return env?.VITE_ONEDRIVE_CLIENT_ID ?? "";
+	return (
+		env?.VITE_NAIA_ONEDRIVE_OAUTH_CLIENT_ID ??
+		env?.VITE_ONEDRIVE_CLIENT_ID ??
+		""
+	);
 }
 
 export function CloudDriveSyncApp({
@@ -67,13 +106,22 @@ export function CloudDriveSyncApp({
 	webFs,
 	adapterFactory,
 	initialAccessToken,
+	defaultClientIds,
 }: CloudDriveSyncAppProps) {
 	const activeBridge = naia ?? bridge;
+	const resolvedDefaultClientIds = useMemo<Record<CloudDriveProviderId, string>>(
+		() => ({
+			"google-drive":
+				defaultClientIds?.["google-drive"] ?? getEnvClientId("google-drive"),
+			onedrive: defaultClientIds?.onedrive ?? getEnvClientId("onedrive"),
+		}),
+		[defaultClientIds],
+	);
 	const [provider, setProvider] = useState<CloudDriveProviderId>("google-drive");
-	const [clientIds, setClientIds] = useState<Record<CloudDriveProviderId, string>>({
-		"google-drive": getEnvClientId("google-drive"),
-		onedrive: getEnvClientId("onedrive"),
-	});
+	const [showGuide, setShowGuide] = useState(false);
+	const [clientIds, setClientIds] = useState<Record<CloudDriveProviderId, string>>(
+		() => ({ ...resolvedDefaultClientIds }),
+	);
 	const [tokens, setTokens] = useState<Record<CloudDriveProviderId, string>>({
 		"google-drive":
 			initialAccessToken ?? loadTokens("google-drive")?.accessToken ?? "",
@@ -111,7 +159,9 @@ export function CloudDriveSyncApp({
 
 	const currentToken = tokens[provider];
 	const currentClientId = clientIds[provider];
+	const hasDefaultClientId = resolvedDefaultClientIds[provider].trim().length > 0;
 	const isConnected = currentToken.trim().length > 0;
+	const manualHref = `/${resolveManualLocale()}/manual/cloud-drive-sync`;
 
 	const resolveAdapter = useCallback(
 		(targetProvider: CloudDriveProviderId): CloudDriveAdapter => {
@@ -350,14 +400,92 @@ export function CloudDriveSyncApp({
 		[plan],
 	);
 
+	const clientIdField = (
+		<label className="cds-label">
+			OAuth Client ID
+			<input
+				type="text"
+				className="cds-input"
+				value={currentClientId}
+				onChange={(e) =>
+					setClientIds((prev) => ({ ...prev, [provider]: e.target.value }))
+				}
+				placeholder={
+					provider === "google-drive"
+						? "Google OAuth Client ID"
+						: "Microsoft Entra Client ID"
+				}
+			/>
+		</label>
+	);
+
+	const oauthActionRow = (
+		<div className="cds-row">
+			<button
+				type="button"
+				className="cds-btn"
+				onClick={handleConnectOAuth}
+				disabled={busy}
+			>
+				OAuth 연결
+			</button>
+			{isConnected && (
+				<button
+					type="button"
+					className="cds-btn secondary"
+					onClick={handleDisconnect}
+					disabled={busy}
+				>
+					연결 해제
+				</button>
+			)}
+		</div>
+	);
+
 	return (
 		<div className="cds-root" data-testid="cloud-drive-sync-app">
 			<header className="cds-header">
 				<h2>클라우드 드라이브 동기화</h2>
-				<span className={`cds-badge ${isConnected ? "connected" : ""}`}>
-					{isConnected ? "연결됨" : "미연결"}
-				</span>
+				<div className="cds-header-actions">
+					<button
+						type="button"
+						className="cds-btn secondary cds-header-btn"
+						data-testid="cds-guide-toggle"
+						aria-expanded={showGuide}
+						onClick={() => setShowGuide((prev) => !prev)}
+					>
+						사용 안내
+					</button>
+					<a
+						className="cds-btn secondary cds-header-btn cds-manual-link"
+						data-testid="cds-manual-link"
+						href={manualHref}
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						상세 매뉴얼
+					</a>
+					<span className={`cds-badge ${isConnected ? "connected" : ""}`}>
+						{isConnected ? "연결됨" : "미연결"}
+					</span>
+				</div>
 			</header>
+
+			{showGuide && (
+				<section
+					className="cds-section cds-guide-panel"
+					data-testid="cds-guide-panel"
+					aria-label="클라우드 드라이브 동기화 사용 안내"
+				>
+					<div className="cds-subtitle">빠른 시작 안내</div>
+					<ol className="cds-guide-steps">
+						<li>Google Drive / OneDrive 제공자 선택</li>
+						<li>OAuth 연결 (또는 액세스 토큰 입력)</li>
+						<li>동기화 대상 프로필·폴더 선택</li>
+						<li>Dry-Run(미리보기) 확인 후 동기화 실행</li>
+					</ol>
+				</section>
+			)}
 
 			<div className="cds-tabs" role="tablist" aria-label="클라우드 프로바이더">
 				<button
@@ -381,52 +509,48 @@ export function CloudDriveSyncApp({
 			</div>
 
 			<section className="cds-section">
-				<label className="cds-label">
-					OAuth Client ID
-					<input
-						type="text"
-						className="cds-input"
-						value={currentClientId}
-						onChange={(e) =>
-							setClientIds((prev) => ({ ...prev, [provider]: e.target.value }))
-						}
-						placeholder={
-							provider === "google-drive"
-								? "Google OAuth Client ID"
-								: "Microsoft Entra Client ID"
-						}
-					/>
-				</label>
-				<label className="cds-label">
-					Access Token (직접 입력 또는 OAuth PKCE)
-					<input
-						type="password"
-						className="cds-input"
-						value={currentToken}
-						onChange={(e) => handleTokenChange(e.target.value)}
-						placeholder="브라우저 메모리 전용 토큰"
-					/>
-				</label>
-				<div className="cds-row">
-					<button
-						type="button"
-						className="cds-btn"
-						onClick={handleConnectOAuth}
-						disabled={busy}
-					>
-						OAuth 연결
-					</button>
-					{isConnected && (
-						<button
-							type="button"
-							className="cds-btn secondary"
-							onClick={handleDisconnect}
-							disabled={busy}
-						>
-							연결 해제
-						</button>
-					)}
-				</div>
+				{hasDefaultClientId ? (
+					<>
+						{oauthActionRow}
+						<label className="cds-label">
+							Access Token (직접 입력 또는 OAuth PKCE)
+							<input
+								type="password"
+								className="cds-input"
+								value={currentToken}
+								onChange={(e) => handleTokenChange(e.target.value)}
+								placeholder="브라우저 메모리 전용 토큰"
+							/>
+						</label>
+						<details className="cds-advanced" data-testid="cds-oauth-advanced">
+							<summary>고급 설정 (Client ID 직접 입력)</summary>
+							<div className="cds-advanced-body">{clientIdField}</div>
+						</details>
+					</>
+				) : (
+					<>
+						<div className="cds-hint" data-testid="cds-oauth-missing-hint">
+							기본 OAuth Client ID가 설정되어 있지 않습니다.{" "}
+							{provider === "google-drive"
+								? "Google Cloud Console"
+								: "Microsoft Entra ID"}
+							에서 발급한 Client ID를 입력하거나 아래에 Access Token을 직접 입력해
+							연결하세요.
+						</div>
+						{clientIdField}
+						<label className="cds-label">
+							Access Token (직접 입력 또는 OAuth PKCE)
+							<input
+								type="password"
+								className="cds-input"
+								value={currentToken}
+								onChange={(e) => handleTokenChange(e.target.value)}
+								placeholder="브라우저 메모리 전용 토큰"
+							/>
+						</label>
+						{oauthActionRow}
+					</>
+				)}
 			</section>
 
 			<section className="cds-section">

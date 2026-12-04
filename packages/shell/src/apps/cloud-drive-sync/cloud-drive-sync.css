@@ -13,11 +13,71 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px;
 }
 
 .cds-header h2 {
 	margin: 0;
 	font-size: 16px;
+}
+
+.cds-header-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.cds-header-btn {
+	padding: 4px 10px;
+	font-size: 12px;
+	line-height: 1.3;
+	text-decoration: none;
+	display: inline-flex;
+	align-items: center;
+}
+
+.cds-guide-panel {
+	background: rgba(30, 58, 138, 0.22);
+	border-color: rgba(96, 165, 250, 0.35);
+}
+
+.cds-guide-steps {
+	margin: 0;
+	padding-left: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	line-height: 1.5;
+}
+
+.cds-advanced {
+	border: 1px solid rgba(148, 163, 184, 0.2);
+	border-radius: 6px;
+	padding: 6px 10px;
+	background: rgba(15, 23, 42, 0.25);
+}
+
+.cds-advanced summary {
+	cursor: pointer;
+	font-size: 12px;
+	opacity: 0.9;
+	user-select: none;
+}
+
+.cds-advanced-body {
+	margin-top: 8px;
+}
+
+.cds-hint {
+	padding: 8px 10px;
+	border-radius: 6px;
+	background: rgba(245, 158, 11, 0.14);
+	border: 1px solid rgba(245, 158, 11, 0.3);
+	color: #fde68a;
+	font-size: 12px;
+	line-height: 1.45;
 }
 
 .cds-badge {

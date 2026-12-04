@@ -6,6 +6,7 @@
 - **대상 파일**:
   - `packages/shell/src/apps/cloud-drive-sync/sync-engine.ts`
   - `packages/shell/src/apps/cloud-drive-sync/CloudDriveSyncApp.tsx`
+  - `packages/shell/src/apps/cloud-drive-sync/cloud-drive-sync.css`
   - `packages/shell/src/apps/cloud-drive-sync/__tests__/sync-engine.test.ts`
   - `packages/shell/src/apps/cloud-drive-sync/__tests__/CloudDriveSyncApp.test.tsx`
 
@@ -45,7 +46,16 @@
   - `naia-settings/config.json` 또는 `naia-settings/llm.json`이 잘못된 UTF-8이거나 깨진 JSON(malformed JSON)이거나 루트가 비-객체(`null`, 원시값, 배열)인 경우 `sanitizeSettingsJsonForUpload`는 원본 바이트를 절대 반환하지 않고 `null`을 반환한다.
   - `scanLocalFiles` 및 `executeSync` 업로드 경로는 `null`을 수신하면 경고 로그(`[cloud-drive-sync] Skipping malformed settings JSON ... (fail-closed)`)만 기록(원본 내용·키 미출력)하고 해당 파일을 스킵(`skippedCount++` / `result.skipped++`)하여 클라우드 어댑터에 업로드되지 않도록 차단한다(스캔-업로드 간 TOCTOU 변조 포함).
 
-## 5. 회귀 테스트 목록 및 실행 명령
+## 5. 인앱 사용 안내 및 OAuth Client ID 고급 설정 UX
+- **인앱 사용 안내 접이식 패널 + 상세 매뉴얼 링크**:
+  - `<header className="cds-header">` 영역에 `사용 안내` 토글 버튼(`data-testid="cds-guide-toggle"`)과 `상세 매뉴얼` 링크(`data-testid="cds-manual-link"`, `target="_blank" rel="noopener noreferrer"`)를 배치한다.
+  - `상세 매뉴얼` 링크 `href`는 현재 로케일(`document.documentElement.lang` → `navigator.language`, 미확인 시 `ko`, 지원 로케일 `ko|en|ja|zh|es|fr|de|pt|ru|ar|hi|id|vi|bn` 외엔 `en`) 기준 상대 경로 `/${lang}/manual/cloud-drive-sync`를 사용한다(절대 도메인 하드코딩 금지).
+  - `사용 안내` 토글 클릭 시 4단계 안내 패널(`data-testid="cds-guide-panel"`)이 열리고 닫힌다: (1) Google Drive / OneDrive 제공자 선택, (2) OAuth 연결 (또는 액세스 토큰 입력), (3) 동기화 대상 프로필·폴더 선택, (4) Dry-Run(미리보기) 확인 후 동기화 실행.
+- **OAuth Client ID 고급 설정 접기 + 미설정 안내**:
+  - 기본 OAuth Client ID(`defaultClientIds` prop 또는 `VITE_NAIA_GOOGLE_OAUTH_CLIENT_ID`/`VITE_GOOGLE_DRIVE_CLIENT_ID`, `VITE_NAIA_ONEDRIVE_OAUTH_CLIENT_ID`/`VITE_ONEDRIVE_CLIENT_ID`)가 설정된 경우 Client ID 입력칸을 `<details data-testid="cds-oauth-advanced">`("고급 설정 (Client ID 직접 입력)") 안으로 접어 두고 `OAuth 연결` 버튼을 상단에 바로 노출한다.
+  - 기본 OAuth Client ID가 미설정(`""`)인 경우 발급/입력 안내 문구(`data-testid="cds-oauth-missing-hint"`)와 함께 Client ID 입력칸을 펼쳐서 표시한다.
+
+## 6. 회귀 테스트 목록 및 실행 명령
 - `packages/shell/src/apps/cloud-drive-sync/__tests__/sync-engine.test.ts` (8건):
   - 금지 경로 제외 및 경로 순회 차단
   - 3-way 양방향 동기화·베이스라인 저장·비파괴 충돌 사본 보존
@@ -55,11 +65,14 @@
   - `naia-settings` 옵트인 선택 시 안전 파일 동기화 및 민감 자격증명 파일 상시 차단
   - `sanitizeSettingsJsonForUpload`의 `config.json`/`llm.json` 민감 키 제거 및 `maxTokens` 등 설정 보존
   - 깨진 JSON + API 키 포함 `naia-settings/config.json`·`llm.json`에 대한 fail-closed(`null` 반환, 스캔 제외, 업로드·TOCTOU 차단, 비-대상 파일 원본 참조 유지)
-- `packages/shell/src/apps/cloud-drive-sync/__tests__/CloudDriveSyncApp.test.tsx` (4건):
+- `packages/shell/src/apps/cloud-drive-sync/__tests__/CloudDriveSyncApp.test.tsx` (7건):
   - 초기 렌더 시 `naia-settings/` 옵트인 체크박스 미선택 상태·민감 키 제외 안내 표시 및 선택 시 동기화 대상 반영 검증
+  - `cds-guide-toggle` 클릭 시 4단계 안내 패널(`cds-guide-panel`) 열림/닫힘 검증
+  - `cds-manual-link` 로케일별 상대 경로(`/${lang}/manual/cloud-drive-sync`) 및 절대 도메인 미하드코딩 검증
+  - 기본 Client ID 설정 시 `cds-oauth-advanced` 접힘 및 미설정 시 `cds-oauth-missing-hint` 노출 검증
 - 기타 `cloud-drive-sync` 스위트(17건): `google-drive-adapter.test.ts` (4건), `onedrive-adapter.test.ts` (3건), `oauth-pkce.test.ts` (5건), `cloud-drive-entitlement.test.ts` (5건)
 - **실행 명령**:
   ```bash
-  pnpm --filter naia-shell exec vitest run src/apps/cloud-drive-sync/__tests__/
-  pnpm --filter naia-shell exec tsc --noEmit
+  pnpm --dir packages/shell exec vitest run src/apps/cloud-drive-sync/__tests__/CloudDriveSyncApp.test.tsx src/apps/cloud-drive-sync/__tests__/cloud-drive-entitlement.test.ts
+  pnpm --dir packages/shell exec tsc --noEmit
   ```
