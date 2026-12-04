@@ -25,11 +25,11 @@ This document defines the declarative `.risum` parser and the unified `NaiaChara
 3. **Local-Only Processing**:
    - No network requests (`fetch`), crawling, or remote loading. Only caller-provided bytes or JSON objects are processed.
 4. **Fail-Closed Resource Limits**:
-   - `MAX_RISUM_FILE_BYTES`: 50 MiB (`52,428,800` bytes)
+   - `MAX_RISUM_FILE_BYTES`: 512 MiB (`536,870,912` bytes, aligned with `MAX_CHARX_FILE_BYTES`)
    - `MAX_RISUM_JSON_BYTES`: 8 MiB (`8,388,608` bytes)
    - `MAX_RISUM_LOREBOOK_ENTRIES`: `1,000`
    - `MAX_RISUM_ASSETS`: `500`
-   - `MAX_RISUM_SINGLE_ASSET_BYTES`: 10 MiB (`10,485,760` bytes)
+   - `MAX_RISUM_SINGLE_ASSET_BYTES`: 10 MiB (`10,485,760` bytes; binary/declared assets exceeding this threshold are safely skipped with a warning and recorded in `skippedOversizedAssets` rather than aborting module import, while truncated/out-of-bounds asset ranges still fail closed with `RISUM_TRUNCATED`)
 5. **Path Traversal Defense**:
    - Relative asset paths (`background_ref`, `bgm_ref`, `portrait.relative_path`, `extra_media[].relative_path`) containing `..`, leading `/` or `~`, `\`, `:`, empty/`.` segments, or ASCII control characters are rejected and omitted.
 
@@ -48,7 +48,7 @@ parseRisumBytes(bytes: Uint8Array, options?: ParseRisumOptions): RisumParseResul
 1. **Binary `.risum`**:
    - Header: `0x6f` (magic) + `0x00` (version; other values fail with `RISUM_UNSUPPORTED_VERSION`) + `uint32LE mainLen` + `mainLen` payload bytes.
    - Optional `options.decodeMainPayload(raw)` hook transforms `mainPayload` before UTF-8 JSON decoding (default: identity). Decoded output is also bounded by `MAX_RISUM_JSON_BYTES`.
-   - Trailing blocks: loop of `0x01` + `uint32LE assetLen` + `assetLen` bytes (skipped/measured, bounded by `MAX_RISUM_ASSETS` and `MAX_RISUM_SINGLE_ASSET_BYTES`), terminated by `0x00` EOF. Unexpected markers fail with `RISUM_INVALID_HEADER`; missing bytes or missing EOF fail with `RISUM_TRUNCATED`.
+   - Trailing blocks: loop of `0x01` + `uint32LE assetLen` + `assetLen` bytes (measured and bounded by `MAX_RISUM_ASSETS`; assets larger than `MAX_RISUM_SINGLE_ASSET_BYTES` have their byte range safely skipped and recorded in `skippedOversizedAssets` while metadata, lorebook, and remaining normal assets are preserved), terminated by `0x00` EOF. Unexpected markers fail with `RISUM_INVALID_HEADER`; missing bytes (`offset + assetLen > bytes.byteLength`) or missing EOF fail with `RISUM_TRUNCATED`.
 2. **JSON `.risum`**:
    - UTF-8 JSON object (optional UTF-8 BOM and leading whitespace allowed), bounded by `MAX_RISUM_JSON_BYTES`.
    - Accepts either `{ type: "risuModule", module: { ... } }` wrapper or a direct module object `{ name, lorebook, ... }`.
@@ -94,5 +94,5 @@ parseRisumBytes(bytes: Uint8Array, options?: ParseRisumOptions): RisumParseResul
 2. **`CharCardApp.tsx` & `locales/messages.ts`**:
    - File input `accept` includes `.risum` and `.nct`.
    - `CHARCARD_ENGLISH_MESSAGES` and `CHARCARD_KOREAN_MESSAGES` advertise `.risum`/`RISUM` and `.nct`/`NCT` alongside `.png`, `.json`, and `.charx` across all 5 user-facing guidance and format-error keys (`charcard.subtitle`, `charcard.subtitleMemoryOnly`, `charcard.importDropHint`, `charcard.emptyList`, `charcard.error.NOT_PNG_OR_JSON`).
-   - `handleFileImport` enforces `MAX_RISUM_FILE_BYTES` (`50 MiB`) for `.risum` files.
+   - `handleFileImport` enforces `MAX_RISUM_FILE_BYTES` (`512 MiB`) for `.risum` files, and `charcard.error.FILE_TOO_LARGE` reports per-format size limits (`PNG/JSON 20MB · CHARX/RISUM 512MB · NCT 300MB`).
    - Displays a non-intrusive notice banner (`data-testid="charcard-import-notice"`) reporting isolated executable field counts when `strippedExecutableFields.length > 0`, and localized Korean/English error text for `RISUM_PARSE_FAILED`.

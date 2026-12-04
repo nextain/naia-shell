@@ -78,7 +78,7 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 	"charcard.errorChooseAnother": "Choose Another File",
 	"charcard.errorDismiss": "Back to Card",
 	"charcard.error.FILE_TOO_LARGE":
-		"This file exceeds the 20 MB size limit. Please choose a smaller PNG, JSON, or CHARX card.",
+		"File exceeds the format size limit (PNG/JSON 20MB · CHARX/RISUM 512MB · NCT 300MB). Please choose a smaller file.",
 	"charcard.error.JSON_TOO_LARGE":
 		"The card JSON data exceeds the 2 MB text limit.",
 	"charcard.error.TOO_MANY_LOREBOOK_ENTRIES":
@@ -215,7 +215,7 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.errorChooseAnother": "다른 파일 고르기",
 	"charcard.errorDismiss": "돌아가기",
 	"charcard.error.FILE_TOO_LARGE":
-		"파일 크기가 20MB 상한을 넘었습니다. 더 작은 PNG, JSON, CHARX 카드를 골라 주세요.",
+		"파일 크기가 형식별 상한을 넘었습니다 (PNG/JSON 20MB · CHARX/RISUM 512MB · NCT 300MB). 더 작은 파일을 골라 주세요.",
 	"charcard.error.JSON_TOO_LARGE":
 		"카드 JSON 글자 길이가 2MB 상한을 넘었습니다.",
 	"charcard.error.TOO_MANY_LOREBOOK_ENTRIES":

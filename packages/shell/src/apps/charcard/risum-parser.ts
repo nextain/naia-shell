@@ -1,6 +1,9 @@
+import { Logger } from "../../lib/logger";
 import type { NormalizedLorebookEntry } from "./card-parser";
 
-export const MAX_RISUM_FILE_BYTES = 50 * 1024 * 1024;
+const TAG = "RisumParser";
+
+export const MAX_RISUM_FILE_BYTES = 512 * 1024 * 1024;
 export const MAX_RISUM_JSON_BYTES = 8 * 1024 * 1024;
 export const MAX_RISUM_LOREBOOK_ENTRIES = 1000;
 export const MAX_RISUM_ASSETS = 500;
@@ -31,6 +34,12 @@ export interface RisumAssetDescriptor {
 	byteLength: number;
 }
 
+export interface RisumSkippedAsset {
+	index: number;
+	name: string;
+	byteLength: number;
+}
+
 export interface ParsedRisumModule {
 	id: string;
 	name: string;
@@ -39,6 +48,7 @@ export interface ParsedRisumModule {
 	lowLevelAccessRequested: boolean;
 	lorebook: NormalizedLorebookEntry[];
 	assets: RisumAssetDescriptor[];
+	skippedOversizedAssets: RisumSkippedAsset[];
 	strippedExecutableFields: StrippedExecutableField[];
 }
 
@@ -270,8 +280,12 @@ function normalizeRisumAssets(
 	rawAssets: unknown,
 	binaryAssetLengths: number[],
 ):
-	| { ok: true; assets: RisumAssetDescriptor[] }
-	| { ok: false; code: "RISUM_TOO_MANY_ASSETS" | "RISUM_ASSET_TOO_LARGE" } {
+	| {
+			ok: true;
+			assets: RisumAssetDescriptor[];
+			skippedOversizedAssets: RisumSkippedAsset[];
+	  }
+	| { ok: false; code: "RISUM_TOO_MANY_ASSETS" } {
 	const metaList = Array.isArray(rawAssets) ? rawAssets : [];
 	const totalCount = Math.max(metaList.length, binaryAssetLengths.length);
 
@@ -280,6 +294,7 @@ function normalizeRisumAssets(
 	}
 
 	const assets: RisumAssetDescriptor[] = [];
+	const skippedOversizedAssets: RisumSkippedAsset[] = [];
 	for (let i = 0; i < totalCount; i++) {
 		const rawMeta = metaList[i];
 		let name = `asset-${i}`;
@@ -307,7 +322,18 @@ function normalizeRisumAssets(
 		}
 
 		if (declaredByteLength > MAX_RISUM_SINGLE_ASSET_BYTES) {
-			return { ok: false, code: "RISUM_ASSET_TOO_LARGE" };
+			Logger.warn(TAG, "skipping oversized .risum asset", {
+				index: i,
+				name,
+				byteLength: declaredByteLength,
+				limit: MAX_RISUM_SINGLE_ASSET_BYTES,
+			});
+			skippedOversizedAssets.push({
+				index: i,
+				name,
+				byteLength: declaredByteLength,
+			});
+			continue;
 		}
 
 		assets.push({
@@ -319,7 +345,7 @@ function normalizeRisumAssets(
 		});
 	}
 
-	return { ok: true, assets };
+	return { ok: true, assets, skippedOversizedAssets };
 }
 
 function stripUtf8BomAndLeadingWhitespace(bytes: Uint8Array): Uint8Array {
@@ -444,13 +470,6 @@ export function parseRisumBytes(
 				}
 				const assetLen = view.getUint32(offset, true);
 				offset += 4;
-				if (assetLen > MAX_RISUM_SINGLE_ASSET_BYTES) {
-					return {
-						ok: false,
-						code: "RISUM_ASSET_TOO_LARGE",
-						detail: `assetLen ${assetLen} exceeds ${MAX_RISUM_SINGLE_ASSET_BYTES}`,
-					};
-				}
 				if (offset + assetLen > bytes.byteLength) {
 					return {
 						ok: false,
@@ -575,6 +594,7 @@ export function parseRisumBytes(
 			lowLevelAccessRequested: moduleObj.lowLevelAccess === true,
 			lorebook: lorebookCheck.entries,
 			assets: assetsCheck.assets,
+			skippedOversizedAssets: assetsCheck.skippedOversizedAssets,
 			strippedExecutableFields,
 		},
 	};
