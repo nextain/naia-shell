@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -214,6 +215,85 @@ describe("Phase 3 Outbound WSS Relay (Protocol, Server, Client, E2E)", () => {
 		expect(bigParsed.ok).toBe(false);
 		if (!bigParsed.ok) {
 			expect(bigParsed.code).toBe("frame_too_large");
+		}
+	});
+
+	it("hashes pairing codes with sha512 (128 hex) by default, supports legacy sha256 (64 hex), and rejects weak/mismatched algorithms", () => {
+		const code = "123456";
+		const defaultHash = hashPairingCode(code);
+		const expectedSha512 = crypto.createHash("sha512").update(code, "utf8").digest("hex");
+		const expectedSha256 = crypto.createHash("sha256").update(code, "utf8").digest("hex");
+
+		expect(defaultHash).toMatch(/^[0-9a-f]{128}$/);
+		expect(defaultHash).toBe(expectedSha512);
+
+		// Accepts sha512 (128 hex) with and without explicit pairingCodeHashAlg
+		const sha512Explicit = parseRelayFrame(
+			JSON.stringify({
+				type: "bridge_register",
+				bridgeId: "pc-sha512-01",
+				pairingCodeHash: defaultHash,
+				pairingCodeHashAlg: "sha512",
+				protocolVersion: 1,
+			}),
+		);
+		expect(sha512Explicit.ok).toBe(true);
+
+		const sha512Implicit = parseRelayFrame(
+			JSON.stringify({
+				type: "bridge_register",
+				bridgeId: "pc-sha512-02",
+				pairingCodeHash: defaultHash,
+				protocolVersion: 1,
+			}),
+		);
+		expect(sha512Implicit.ok).toBe(true);
+
+		// Accepts legacy sha256 (64 hex) for backward compatibility
+		const sha256Legacy = parseRelayFrame(
+			JSON.stringify({
+				type: "bridge_register",
+				bridgeId: "pc-sha256-01",
+				pairingCodeHash: expectedSha256,
+				protocolVersion: 1,
+			}),
+		);
+		expect(sha256Legacy.ok).toBe(true);
+
+		// Rejects disallowed algorithms and mismatched lengths fail-closed
+		for (const badFrame of [
+			{
+				type: "bridge_register",
+				bridgeId: "pc-bad-01",
+				pairingCodeHash: crypto.createHash("md5").update(code, "utf8").digest("hex"),
+				protocolVersion: 1,
+			},
+			{
+				type: "bridge_register",
+				bridgeId: "pc-bad-02",
+				pairingCodeHash: crypto.createHash("sha1").update(code, "utf8").digest("hex"),
+				protocolVersion: 1,
+			},
+			{
+				type: "bridge_register",
+				bridgeId: "pc-bad-03",
+				pairingCodeHash: defaultHash,
+				pairingCodeHashAlg: "md5",
+				protocolVersion: 1,
+			},
+			{
+				type: "bridge_register",
+				bridgeId: "pc-bad-04",
+				pairingCodeHash: expectedSha256,
+				pairingCodeHashAlg: "sha512",
+				protocolVersion: 1,
+			},
+		]) {
+			const res = parseRelayFrame(JSON.stringify(badFrame));
+			expect(res.ok).toBe(false);
+			if (!res.ok) {
+				expect(res.code).toBe("invalid_frame");
+			}
 		}
 	});
 

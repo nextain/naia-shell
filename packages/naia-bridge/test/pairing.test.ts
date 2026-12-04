@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -124,5 +125,179 @@ describe("PairingStore [H3]", () => {
 		const revoked = await reloaded.revokeToken(exchanged.token);
 		expect(revoked).toBe(true);
 		expect(reloaded.verifyToken(exchanged.token).valid).toBe(false);
+	});
+
+	it("stores newly issued tokens and active pairing codes with sha512 (v2) by default and preserves 0o700 dir mode", async () => {
+		const nestedStateDir = path.join(stateDir, "nested-state");
+		const store = await PairingStore.create({ stateDir: nestedStateDir });
+		const { code } = store.generateCode();
+
+		const activeHash = store.getActiveCodeHashHex();
+		expect(activeHash).toMatch(/^[0-9a-f]{128}$/);
+		expect(activeHash).toBe(crypto.createHash("sha512").update(code, "utf8").digest("hex"));
+
+		const exchanged = await store.exchangeCode(code, "127.0.0.1");
+		expect(exchanged.ok).toBe(true);
+		if (!exchanged.ok) return;
+
+		const dirStat = await fs.stat(nestedStateDir);
+		expect(dirStat.mode & 0o777).toBe(0o700);
+
+		const stateFile = path.join(nestedStateDir, "pairings.json");
+		const persisted = JSON.parse(await fs.readFile(stateFile, "utf8")) as {
+			version: number;
+			hashAlg: string;
+			tokens: Array<{ tokenId: string; tokenHashHex: string; hashAlg?: string }>;
+		};
+		expect(persisted.version).toBe(2);
+		expect(persisted.hashAlg).toBe("sha512");
+		expect(persisted.tokens).toHaveLength(1);
+		expect(persisted.tokens[0].hashAlg).toBe("sha512");
+		expect(persisted.tokens[0].tokenHashHex).toMatch(/^[0-9a-f]{128}$/);
+		expect(persisted.tokens[0].tokenHashHex).toBe(
+			crypto.createHash("sha512").update(exchanged.token, "utf8").digest("hex"),
+		);
+
+		const reloaded = await PairingStore.create({ stateDir: nestedStateDir });
+		expect(reloaded.verifyToken(exchanged.token)).toEqual({
+			valid: true,
+			tokenId: exchanged.tokenId,
+		});
+	});
+
+	it("loads and verifies legacy v1 sha256 persisted tokens and preserves them alongside new sha512 tokens", async () => {
+		const now = 1_700_000_000_000;
+		const legacyToken = "legacy-sha256-session-token-0123456789abcdef";
+		const legacyHash = crypto.createHash("sha256").update(legacyToken, "utf8").digest("hex");
+		const stateFile = path.join(stateDir, "pairings.json");
+
+		await fs.writeFile(
+			stateFile,
+			JSON.stringify({
+				version: 1,
+				hashAlg: "sha256",
+				tokens: [
+					{
+						tokenId: "tok-legacy-1",
+						tokenHashHex: legacyHash,
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+					},
+				],
+			}),
+			{ encoding: "utf8", mode: 0o600 },
+		);
+
+		const store = await PairingStore.create({ stateDir, now: () => now });
+		expect(store.pairedCount()).toBe(1);
+		expect(store.verifyToken(legacyToken)).toEqual({
+			valid: true,
+			tokenId: "tok-legacy-1",
+		});
+
+		// Issuing a new sha512 token must preserve the legacy sha256 token until expiry
+		const { code } = store.generateCode();
+		const next = await store.exchangeCode(code, "127.0.0.1");
+		expect(next.ok).toBe(true);
+		if (!next.ok) return;
+
+		const reloaded = await PairingStore.create({ stateDir, now: () => now });
+		expect(reloaded.pairedCount()).toBe(2);
+		expect(reloaded.verifyToken(legacyToken)).toEqual({
+			valid: true,
+			tokenId: "tok-legacy-1",
+		});
+		expect(reloaded.verifyToken(next.token)).toEqual({
+			valid: true,
+			tokenId: next.tokenId,
+		});
+
+		// Revoking the legacy sha256 token works and leaves the sha512 token intact
+		expect(await reloaded.revokeToken(legacyToken)).toBe(true);
+		expect(reloaded.verifyToken(legacyToken).valid).toBe(false);
+		expect(reloaded.verifyToken(next.token).valid).toBe(true);
+	});
+
+	it("fails closed on disallowed hashAlg (md5, sha1, none) or hash-length mismatch when loading state file", async () => {
+		const now = 1_700_000_000_000;
+		const token = "downgrade-probe-token-abcdef";
+		const stateFile = path.join(stateDir, "pairings.json");
+
+		const badCases: Array<{
+			hashAlg: unknown;
+			tokenHashHex: string;
+			version?: number;
+		}> = [
+			{
+				version: 2,
+				hashAlg: "md5",
+				tokenHashHex: crypto.createHash("md5").update(token, "utf8").digest("hex"),
+			},
+			{
+				version: 2,
+				hashAlg: "sha1",
+				tokenHashHex: crypto.createHash("sha1").update(token, "utf8").digest("hex"),
+			},
+			{
+				version: 2,
+				hashAlg: "none",
+				tokenHashHex: token,
+			},
+			{
+				version: 1,
+				hashAlg: undefined,
+				tokenHashHex: crypto.createHash("sha256").update(token, "utf8").digest("hex"),
+			},
+			{
+				// Declared sha512 but 64-hex (sha256 length) hash -> mismatch must fail closed
+				version: 2,
+				hashAlg: "sha512",
+				tokenHashHex: crypto.createHash("sha256").update(token, "utf8").digest("hex"),
+			},
+		];
+
+		for (const bad of badCases) {
+			await fs.writeFile(
+				stateFile,
+				JSON.stringify({
+					version: bad.version ?? 2,
+					...(bad.hashAlg !== undefined ? { hashAlg: bad.hashAlg } : {}),
+					tokens: [
+						{
+							tokenId: "tok-bad",
+							tokenHashHex: bad.tokenHashHex,
+							createdAt: now - 1000,
+							expiresAt: now + 60_000,
+						},
+					],
+				}),
+				{ encoding: "utf8", mode: 0o600 },
+			);
+			const store = await PairingStore.create({ stateDir, now: () => now });
+			expect(store.pairedCount()).toBe(0);
+			expect(store.verifyToken(token).valid).toBe(false);
+		}
+
+		// Per-record disallowed hashAlg inside a valid v2 sha512 file must also be rejected
+		await fs.writeFile(
+			stateFile,
+			JSON.stringify({
+				version: 2,
+				hashAlg: "sha512",
+				tokens: [
+					{
+						tokenId: "tok-bad-record",
+						hashAlg: "sha1",
+						tokenHashHex: crypto.createHash("sha1").update(token, "utf8").digest("hex"),
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+					},
+				],
+			}),
+			{ encoding: "utf8", mode: 0o600 },
+		);
+		const perRecordStore = await PairingStore.create({ stateDir, now: () => now });
+		expect(perRecordStore.pairedCount()).toBe(0);
+		expect(perRecordStore.verifyToken(token).valid).toBe(false);
 	});
 });
