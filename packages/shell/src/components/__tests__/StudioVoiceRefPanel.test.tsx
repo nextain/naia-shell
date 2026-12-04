@@ -275,4 +275,22 @@ describe("StudioVoiceRefPanel", () => {
 		});
 		expect(onDraftChange).toHaveBeenLastCalledWith(null);
 	});
+
+	it("renders user-facing labels without raw markdown backticks and reserves bottom padding", () => {
+		render(<StudioVoiceRefPanel />);
+
+		const panel = screen.getByTestId("studio-voice-ref-panel");
+		expect(panel.textContent).not.toContain("`");
+
+		const shareToggle = screen.getByTestId("voice-ref-share-toggle");
+		const shareLabel = shareToggle.closest("label");
+		expect(shareLabel?.textContent).toContain(".nct");
+		expect(shareLabel?.textContent).toContain("audio/voice-ref.wav");
+		expect(shareLabel?.textContent).not.toContain("`");
+
+		expect(panel.style.boxSizing).toBe("border-box");
+		expect(Number.parseFloat(panel.style.paddingBottom)).toBeGreaterThanOrEqual(
+			20,
+		);
+	});
 });

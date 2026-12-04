@@ -253,4 +253,20 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		fireEvent.click(toggleBtn);
 		expect(screen.queryByTestId("studio-voice-ref-panel")).toBeNull();
 	});
+
+	it("applies scrollable drawer container styles with boxSizing and bottom padding headroom when voice panel is open", () => {
+		render(<StudioApp environment="development" locale="ko" />);
+
+		fireEvent.click(screen.getByTestId("studio-voice-ref-toggle"));
+
+		const drawer = screen.getByTestId("studio-voice-ref-drawer");
+		expect(drawer.style.overflowY).toBe("auto");
+		expect(drawer.style.boxSizing).toBe("border-box");
+		expect(
+			Number.parseFloat(drawer.style.paddingBottom),
+		).toBeGreaterThanOrEqual(20);
+		expect(Number.parseFloat(drawer.style.maxHeight)).toBeGreaterThanOrEqual(
+			55,
+		);
+	});
 });
