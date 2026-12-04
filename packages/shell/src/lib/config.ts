@@ -1333,10 +1333,84 @@ export const DEV_GATEWAY_URL =
 	(import.meta.env.VITE_NAIA_DEV_GATEWAY_URL as string) ||
 	NAIA_INSTANCE_URLS.dev.api;
 
+export interface RuntimeWebBaseUrlOptions {
+	location?: Pick<Location, "protocol" | "hostname" | "origin"> | null;
+	fallback?: string;
+	isTauri?: boolean;
+}
+
+/**
+ * Resolve the Naia web app base URL at runtime.
+ *
+ * - Browser `http:`/`https:` environments (`dev.naia.land`, `www.naia.land`,
+ *   `localhost`, etc.) prioritize `window.location.origin`.
+ * - `<slug>.dev.naia.land` subdomains normalize to `https://dev.naia.land`,
+ *   and `<slug>.naia.land` subdomains (excluding `dev`/`www`) normalize to
+ *   `https://www.naia.land`.
+ * - Non-HTTP / Tauri / jsdom default environments fall back to
+ *   `VITE_NAIA_WEB_BASE_URL || _INSTANCE.web`.
+ */
+export function resolveRuntimeWebBaseUrl(
+	opts?: RuntimeWebBaseUrlOptions,
+): string {
+	const fallback = (
+		opts?.fallback ??
+		((import.meta.env.VITE_NAIA_WEB_BASE_URL as string) || _INSTANCE.web)
+	).replace(/\/+$/u, "");
+
+	const explicitLocation = Boolean(opts && "location" in opts);
+	const hasTauriGlobal =
+		typeof window !== "undefined" &&
+		("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+	const isTauri = opts?.isTauri ?? (explicitLocation ? false : hasTauriGlobal);
+	if (isTauri) return fallback;
+
+	const loc = explicitLocation
+		? opts?.location
+		: typeof window !== "undefined"
+			? window.location
+			: null;
+	if (!loc) return fallback;
+
+	const protocol = (loc.protocol ?? "").toLowerCase();
+	if (protocol !== "http:" && protocol !== "https:") return fallback;
+
+	const origin = (loc.origin ?? "").replace(/\/+$/u, "");
+	if (!origin || origin === "null") return fallback;
+
+	const hostname = (loc.hostname ?? "").toLowerCase();
+	if (!hostname) return fallback;
+	if (hostname === "tauri.localhost" || hostname === "asset.localhost") {
+		return fallback;
+	}
+
+	if (
+		!explicitLocation &&
+		typeof navigator !== "undefined" &&
+		/jsdom/i.test(navigator.userAgent) &&
+		(origin === "http://localhost:3000" || origin === "http://localhost")
+	) {
+		return fallback;
+	}
+
+	if (hostname.endsWith(".dev.naia.land")) {
+		return NAIA_INSTANCE_URLS.dev.web;
+	}
+	if (
+		hostname.endsWith(".naia.land") &&
+		hostname !== "dev.naia.land" &&
+		hostname !== "www.naia.land"
+	) {
+		return NAIA_INSTANCE_URLS.prod.web;
+	}
+
+	return origin;
+}
+
 // Naia web app base (login portal / dashboard / manual).
-// `tauri:dev` → https://dev.naia.land, `tauri:prod` → https://www.naia.land.
-export const NAIA_WEB_BASE_URL =
-	(import.meta.env.VITE_NAIA_WEB_BASE_URL as string) || _INSTANCE.web;
+// Browser HTTP(S) uses runtime origin; Tauri/non-HTTP falls back to
+// `VITE_NAIA_WEB_BASE_URL || _INSTANCE.web` (`tauri:dev` → dev, `tauri:prod` → prod).
+export const NAIA_WEB_BASE_URL = resolveRuntimeWebBaseUrl();
 
 export const DEFAULT_OLLAMA_HOST = "http://localhost:11434";
 // 로컬 GPU 프로파일(llm capability) 선택 시 두뇌 자동 기본값 — wm `llm_main_compact` 와 동형

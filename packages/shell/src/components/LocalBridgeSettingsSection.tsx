@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { NAIA_WEB_BASE_URL } from "../lib/config";
+import { naiaWebUrl } from "../lib/naia-instance-urls";
 import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	type LocalBridgeAdapter,
@@ -380,7 +382,7 @@ export function LocalBridgeSettingsSection({
 							데스크톱 Naia 앱에는 자동 페어링 내장 브리지가 포함되어 있어 별도
 							터미널 실행 없이 바로 연결할 수 있습니다.{" "}
 							<a
-								href="https://www.naia.land/download"
+								href={naiaWebUrl("download", NAIA_WEB_BASE_URL)}
 								target="_blank"
 								rel="noopener noreferrer"
 							>
