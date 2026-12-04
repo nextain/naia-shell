@@ -1551,3 +1551,153 @@ describe("synthesizeTts — naia-local-voice streaming PCM contract", () => {
 		expect(decode(res.audioBase64)).toEqual(WAV);
 	});
 });
+
+describe("synthesizeTts — zeroShotPreset provider boundary & cloud fallback metadata", () => {
+	const ZERO_SHOT_PRESET = {
+		tts_mode: "zero_shot_clone" as const,
+		hasEmbeddedVoiceRef: true,
+		voice_ref_path: "audio/voice-ref.wav",
+		ref_sha256: "a".repeat(64),
+		fallback_voice: "ko-KR-SunHi:DragonHDLatestNeural",
+		referenceAudioBase64: btoa("RIFFtest"),
+		localVoxCpm2BaseUrl: "http://127.0.0.1:22620",
+	};
+
+	it("does NOT bypass naia-local-voice or fall back to cloud gateway when zeroShotPreset is set", async () => {
+		localVoiceFacadeUrlFromReady(
+			JSON.stringify({
+				service: "voxcpm2-tensorrt",
+				capabilities: ["tts"],
+				port: 8910,
+				local_access_token: "d".repeat(64),
+			}),
+		);
+		const WAV = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0x01, 0x02]);
+		const calledUrls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			calledUrls.push(url);
+			if (url.includes(":8910")) {
+				return {
+					ok: true,
+					status: 200,
+					headers: new Headers({ "content-type": "audio/wav" }),
+					arrayBuffer: async () => WAV.buffer.slice(0),
+					json: async () => ({}),
+					text: async () => "",
+				} as unknown as Response;
+			}
+			throw new Error(`Unexpected fetch to ${url}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const res = await synthesizeTts({
+			text: "로컬 전용 테스트",
+			provider: "naia-local-voice",
+			vllmTtsHost: "http://localhost:8910",
+			gatewayUrl: "https://gw.example",
+			naiaKey: "nk-secret",
+			zeroShotPreset: {
+				...ZERO_SHOT_PRESET,
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			},
+		});
+
+		expect(res.audioBase64).toBe(btoa("RIFF\x01\x02"));
+		expect(calledUrls).toEqual(["http://localhost:8910/v1/audio/speech"]);
+		expect(calledUrls.some((u) => u.includes("gw.example"))).toBe(false);
+		expect(calledUrls.some((u) => u.includes(":22620"))).toBe(false);
+	});
+
+	it("does NOT bypass vllm or fall back to cloud gateway when zeroShotPreset is set", async () => {
+		const AUDIO = Uint8Array.from([0x49, 0x44, 0x33, 0x03]);
+		const calledUrls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			calledUrls.push(url);
+			if (url.includes(":8000")) {
+				return {
+					ok: true,
+					status: 200,
+					headers: new Headers({ "content-type": "audio/mpeg" }),
+					arrayBuffer: async () => AUDIO.buffer.slice(0),
+					json: async () => ({}),
+					text: async () => "",
+				} as unknown as Response;
+			}
+			throw new Error(`Unexpected fetch to ${url}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const res = await synthesizeTts({
+			text: "vLLM 로컬 테스트",
+			provider: "vllm",
+			vllmHost: "http://127.0.0.1:8000",
+			gatewayUrl: "https://gw.example",
+			naiaKey: "nk-secret",
+			zeroShotPreset: {
+				...ZERO_SHOT_PRESET,
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			},
+		});
+
+		expect(res.audioBase64).toBe(btoa("ID3\x03"));
+		expect(calledUrls).toEqual(["http://127.0.0.1:8000/v1/audio/speech"]);
+		expect(calledUrls.some((u) => u.includes("gw.example"))).toBe(false);
+		expect(calledUrls.some((u) => u.includes(":22620"))).toBe(false);
+	});
+
+	it("preserves visemes, speechPlan, and costUsd when nextain zeroShotPreset falls back to cloud", async () => {
+		const visemes = [
+			{ viseme_id: 1, audio_offset_us: 10_000, unit: "us" },
+			{ viseme_id: 6, audio_offset_us: 120_000, unit: "us" },
+		];
+		const speechPlan = {
+			version: 1,
+			durationMs: 420,
+			visemes: [],
+		};
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes(":22620/health")) {
+				throw new Error("ECONNREFUSED");
+			}
+			if (url === "https://gw.example/v1/audio/speech") {
+				return {
+					ok: true,
+					status: 200,
+					headers: new Headers({
+						"content-type": "application/json",
+					}),
+					json: async () => ({
+						audio_content: "QUJD",
+						cost_usd: 0.0125,
+						visemes,
+						speech_plan: speechPlan,
+					}),
+					text: async () => "",
+					arrayBuffer: async () => new ArrayBuffer(0),
+				} as unknown as Response;
+			}
+			throw new Error(`Unexpected fetch to ${url}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const res = await synthesizeTts({
+			text: "클라우드 폴백 메타 보존",
+			provider: "nextain",
+			gatewayUrl: "https://gw.example",
+			naiaKey: "nk-test",
+			includeVisemes: true,
+			zeroShotPreset: {
+				...ZERO_SHOT_PRESET,
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			},
+		});
+
+		expect(res.audioBase64).toBe("QUJD");
+		expect(res.costUsd).toBe(0.0125);
+		expect(res.visemes).toEqual(visemes);
+		expect(res.speechPlan).toEqual(speechPlan);
+	});
+});
