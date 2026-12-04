@@ -13,6 +13,8 @@ import type { CloudDriveAdapter, RemoteFileEntry } from "../types";
 
 afterEach(() => {
 	cleanup();
+	document.documentElement.lang = "";
+	vi.restoreAllMocks();
 });
 
 function createMockEnv() {
@@ -212,5 +214,142 @@ describe("CloudDriveSyncApp", () => {
 		await waitFor(() => {
 			expect(screen.getAllByText(/동기화 완료/).length).toBeGreaterThan(0);
 		});
+	});
+
+	it("toggles 4-step in-app usage guide panel via cds-guide-toggle", () => {
+		const { webFs, adapterFactory } = createMockEnv();
+		render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+			/>,
+		);
+
+		const toggleBtn = screen.getByTestId("cds-guide-toggle");
+		expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("cds-guide-panel")).toBeNull();
+
+		// Open guide panel
+		fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+		const panel = screen.getByTestId("cds-guide-panel");
+		expect(panel.textContent).toContain("Google Drive / OneDrive 제공자 선택");
+		expect(panel.textContent).toContain("OAuth 연결 (또는 액세스 토큰 입력)");
+		expect(panel.textContent).toContain("동기화 대상 프로필·폴더 선택");
+		expect(panel.textContent).toContain("Dry-Run(미리보기) 확인 후 동기화 실행");
+
+		// Close guide panel
+		fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("cds-guide-panel")).toBeNull();
+	});
+
+	it("renders cds-manual-link with locale-aware relative path and zero hardcoded naia.land domain", () => {
+		const { webFs, adapterFactory } = createMockEnv();
+
+		// Supported locale from document.documentElement.lang
+		document.documentElement.lang = "ko-KR";
+		const { unmount: unmountKo } = render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+			/>,
+		);
+		const koLink = screen.getByTestId("cds-manual-link") as HTMLAnchorElement;
+		expect(koLink.getAttribute("href")).toBe("/ko/manual/cloud-drive-sync");
+		expect(koLink.getAttribute("href")).not.toContain("naia.land");
+		expect(koLink.getAttribute("target")).toBe("_blank");
+		expect(koLink.getAttribute("rel")).toBe("noopener noreferrer");
+		unmountKo();
+
+		// Another supported locale (ja-JP -> ja)
+		document.documentElement.lang = "ja-JP";
+		const { unmount: unmountJa } = render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+			/>,
+		);
+		expect(
+			screen.getByTestId("cds-manual-link").getAttribute("href"),
+		).toBe("/ja/manual/cloud-drive-sync");
+		unmountJa();
+
+		// Unsupported locale falls back to en
+		document.documentElement.lang = "sv-SE";
+		const { unmount: unmountFallback } = render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+			/>,
+		);
+		expect(
+			screen.getByTestId("cds-manual-link").getAttribute("href"),
+		).toBe("/en/manual/cloud-drive-sync");
+		unmountFallback();
+
+		// Empty lang and empty navigator.language defaults to ko
+		document.documentElement.lang = "";
+		vi.spyOn(window.navigator, "language", "get").mockReturnValue("");
+		render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+			/>,
+		);
+		expect(
+			screen.getByTestId("cds-manual-link").getAttribute("href"),
+		).toBe("/ko/manual/cloud-drive-sync");
+	});
+
+	it("collapses Client ID input into cds-oauth-advanced when default Client ID is set and shows cds-oauth-missing-hint when unset", () => {
+		const { webFs, adapterFactory } = createMockEnv();
+
+		// Configured for Google Drive, unset for OneDrive
+		const { unmount } = render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+				defaultClientIds={{ "google-drive": "google-default-client-id" }}
+			/>,
+		);
+
+		const advanced = screen.getByTestId(
+			"cds-oauth-advanced",
+		) as HTMLDetailsElement;
+		expect(advanced.tagName).toBe("DETAILS");
+		expect(advanced.open).toBe(false);
+		expect(screen.queryByTestId("cds-oauth-missing-hint")).toBeNull();
+		expect(screen.getByRole("button", { name: /OAuth 연결/i })).toBeTruthy();
+
+		// Switch to OneDrive (unset default Client ID)
+		fireEvent.click(screen.getByRole("tab", { name: /OneDrive/i }));
+		expect(screen.queryByTestId("cds-oauth-advanced")).toBeNull();
+		expect(screen.getByTestId("cds-oauth-missing-hint")).toBeTruthy();
+		const oneDriveInput = screen.getByPlaceholderText(
+			"Microsoft Entra Client ID",
+		) as HTMLInputElement;
+		expect(oneDriveInput.value).toBe("");
+		fireEvent.change(oneDriveInput, { target: { value: "custom-od-id" } });
+		expect(oneDriveInput.value).toBe("custom-od-id");
+		unmount();
+
+		// Unset for default Google Drive tab
+		render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={adapterFactory}
+			/>,
+		);
+		expect(screen.queryByTestId("cds-oauth-advanced")).toBeNull();
+		expect(screen.getByTestId("cds-oauth-missing-hint")).toBeTruthy();
+		expect(screen.getByPlaceholderText("Google OAuth Client ID")).toBeTruthy();
 	});
 });
