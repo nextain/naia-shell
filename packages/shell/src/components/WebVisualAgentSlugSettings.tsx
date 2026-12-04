@@ -101,6 +101,9 @@ export default function WebVisualAgentSlugSettings() {
 				if (/^\/app\/[^/]+\/?$/.test(nextUrl.pathname)) {
 					nextUrl.pathname = `/app/${encodeURIComponent(data.slug)}`;
 					nextUrl.searchParams.delete("visualAgent");
+				} else if (/^\/visual-agent\/[^/]+\/?$/.test(nextUrl.pathname)) {
+					nextUrl.pathname = `/visual-agent/${encodeURIComponent(data.slug)}`;
+					nextUrl.searchParams.delete("visualAgent");
 				} else {
 					nextUrl.searchParams.set("visualAgent", data.slug);
 				}
