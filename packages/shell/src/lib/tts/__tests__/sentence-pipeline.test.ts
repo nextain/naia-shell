@@ -2,13 +2,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
 import { Logger } from "../../logger";
-import { setWebAssetsModeForTests } from "../../web-runtime/web-assets";
 import { AudioQueue } from "../../voice/audio-queue";
 import {
 	buildStudioVoiceRefDraft,
 	clearActiveStudioVoiceRefDraft,
 	setActiveStudioVoiceRefDraft,
 } from "../../voice/zero-shot-clone-router";
+import { setWebAssetsModeForTests } from "../../web-runtime/web-assets";
 import { LocalVoiceScheduler } from "../local-voice-scheduler";
 import {
 	ALIGNED_PLAN_WAIT_MS,
@@ -231,10 +231,25 @@ describe("sentence TTS pipeline (FR-VOICE.16 Phase 2b)", () => {
 
 	it("reports browser speech failure to the host", () => {
 		const utterances: Array<{ onerror: (() => void) | null }> = [];
-		vi.stubGlobal("speechSynthesis", { speak: (utterance: { onerror: (() => void) | null }) => utterances.push(utterance), cancel: vi.fn() });
-		vi.stubGlobal("SpeechSynthesisUtterance", class { lang = ""; onstart = null; onend = null; onerror: (() => void) | null = null; });
+		vi.stubGlobal("speechSynthesis", {
+			speak: (utterance: { onerror: (() => void) | null }) =>
+				utterances.push(utterance),
+			cancel: vi.fn(),
+		});
+		vi.stubGlobal(
+			"SpeechSynthesisUtterance",
+			class {
+				lang = "";
+				onstart = null;
+				onend = null;
+				onerror: (() => void) | null = null;
+			},
+		);
 		const onPlaybackFailure = vi.fn();
-		const { deps } = makeDeps({ getVoiceConfig: () => ({ ttsProvider: "browser" }), onPlaybackFailure });
+		const { deps } = makeDeps({
+			getVoiceConfig: () => ({ ttsProvider: "browser" }),
+			onPlaybackFailure,
+		});
 		createSentenceTtsPipeline(deps).sendSentence("Hello.");
 		utterances[0].onerror?.();
 		expect(onPlaybackFailure).toHaveBeenCalledOnce();
@@ -1587,10 +1602,22 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 	});
 
 	it("Direction A: waits for active AudioQueue DragonHD sentence to finish before starting browser speechSynthesis fallback", async () => {
-		const spoken: Array<{ text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }> = [];
-		const speak = vi.fn((utter: { text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }) => {
-			spoken.push(utter);
-		});
+		const spoken: Array<{
+			text: string;
+			onstart: (() => void) | null;
+			onend: (() => void) | null;
+			onerror: (() => void) | null;
+		}> = [];
+		const speak = vi.fn(
+			(utter: {
+				text: string;
+				onstart: (() => void) | null;
+				onend: (() => void) | null;
+				onerror: (() => void) | null;
+			}) => {
+				spoken.push(utter);
+			},
+		);
 		const cancel = vi.fn();
 		vi.stubGlobal("speechSynthesis", { speak, cancel });
 		vi.stubGlobal(
@@ -1609,7 +1636,10 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 			.mockRejectedValueOnce(new Error("nextain 503"));
 
 		const { deps, queue } = makeDeps({
-			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
 		});
 		const pipeline = createSentenceTtsPipeline(deps);
 		pipeline.sendSentence("첫 번째 드래곤 문장입니다.");
@@ -1640,10 +1670,22 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 	});
 
 	it("Direction B: holds AudioQueue DragonHD playback until active browser speechSynthesis utterance finishes", async () => {
-		const spoken: Array<{ text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }> = [];
-		const speak = vi.fn((utter: { text: string; onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null }) => {
-			spoken.push(utter);
-		});
+		const spoken: Array<{
+			text: string;
+			onstart: (() => void) | null;
+			onend: (() => void) | null;
+			onerror: (() => void) | null;
+		}> = [];
+		const speak = vi.fn(
+			(utter: {
+				text: string;
+				onstart: (() => void) | null;
+				onend: (() => void) | null;
+				onerror: (() => void) | null;
+			}) => {
+				spoken.push(utter);
+			},
+		);
 		const cancel = vi.fn();
 		vi.stubGlobal("speechSynthesis", { speak, cancel });
 		vi.stubGlobal(
@@ -1662,7 +1704,10 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 			.mockResolvedValueOnce({ audioBase64: "RFJBR09OMg==" });
 
 		const { deps, queue } = makeDeps({
-			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
 		});
 		const pipeline = createSentenceTtsPipeline(deps);
 
@@ -1683,9 +1728,11 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 		expect(s1Callbacks.beforePlayback).toBeTypeOf("function");
 
 		let gateResolved = false;
-		const gatePromise = Promise.resolve(s1Callbacks.beforePlayback?.()).then(() => {
-			gateResolved = true;
-		});
+		const gatePromise = Promise.resolve(s1Callbacks.beforePlayback?.()).then(
+			() => {
+				gateResolved = true;
+			},
+		);
 		await flush();
 		// DragonHD MUST NOT start while browser speechSynthesis is still speaking!
 		expect(gateResolved).toBe(false);
@@ -1716,7 +1763,10 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 			.mockRejectedValueOnce(new Error("nextain 503"));
 
 		const { deps, queue } = makeDeps({
-			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
 		});
 		const settled1 = vi.fn();
 		const pipeline = createSentenceTtsPipeline(deps);
@@ -1729,7 +1779,9 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 		};
 		s0Callbacks.onPlaybackStart({ clock: () => 0 });
 
-		pipeline.sendSentence("두 번째 문장입니다.", { onSentenceSettled: settled1 });
+		pipeline.sendSentence("두 번째 문장입니다.", {
+			onSentenceSettled: settled1,
+		});
 		await flush();
 		await flush();
 		expect(speak).not.toHaveBeenCalled();
@@ -1745,9 +1797,11 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 
 	it("fast-failing seq+1 browser fallback waits while earlier seq is still synthesizing cloud TTS", async () => {
 		const spoken: Array<{ text: string; onend: (() => void) | null }> = [];
-		const speak = vi.fn((utter: { text: string; onend: (() => void) | null }) => {
-			spoken.push(utter);
-		});
+		const speak = vi.fn(
+			(utter: { text: string; onend: (() => void) | null }) => {
+				spoken.push(utter);
+			},
+		);
 		const cancel = vi.fn();
 		vi.stubGlobal("speechSynthesis", { speak, cancel });
 		vi.stubGlobal(
@@ -1772,7 +1826,10 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 			.mockRejectedValueOnce(new Error("nextain 503"));
 
 		const { deps, queue } = makeDeps({
-			getVoiceConfig: () => ({ ttsProvider: "nextain", voice: "ko-KR-SunHi:DragonHDLatestNeural" }),
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
 		});
 		const pipeline = createSentenceTtsPipeline(deps);
 
@@ -1875,7 +1932,9 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 
 	it("P0-6a falls back to gateway alignedSpeechPlanSource when TTS response has no inline visemes", async () => {
 		const alignedSource = vi.fn(async () => null);
-		const prepareSpeechTiming = vi.fn(async () => ({ play: vi.fn(async () => true) }));
+		const prepareSpeechTiming = vi.fn(async () => ({
+			play: vi.fn(async () => true),
+		}));
 		const playSpeechTiming = vi.fn(async () => true);
 
 		synthesizeMock.mockResolvedValueOnce({

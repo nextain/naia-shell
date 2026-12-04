@@ -12,6 +12,11 @@ import {
 	resolveStudioEnvironmentFromOrigin,
 } from "../lib/studio-embedded-apply";
 import type { StudioNvaApplyEnvironment } from "../lib/studio-nva-apply-request";
+import {
+	type StudioVoiceRefDraft,
+	setActiveStudioVoiceRefDraft,
+} from "../lib/voice/zero-shot-clone-router";
+import { StudioVoiceRefPanel } from "./StudioVoiceRefPanel";
 
 export interface StudioAppProps {
 	environment?: StudioNvaApplyEnvironment;
@@ -20,6 +25,9 @@ export interface StudioAppProps {
 	applyDeps?: StudioEmbeddedApplyDeps;
 	onApplied?: (result: StudioEmbeddedApplyResult) => void;
 	onExportNctRequested?: (message: StudioEmbeddedExportNctMessage) => void;
+	initialVoicePanelOpen?: boolean;
+	fallbackVoice?: string;
+	onVoiceRefDraftChange?: (draft: StudioVoiceRefDraft | null) => void;
 }
 
 type StudioBannerState =
@@ -38,12 +46,17 @@ export function StudioApp({
 	applyDeps,
 	onApplied,
 	onExportNctRequested,
+	initialVoicePanelOpen = false,
+	fallbackVoice,
+	onVoiceRefDraftChange,
 }: StudioAppProps) {
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const applyDepsRef = useRef(applyDeps);
 	const onAppliedRef = useRef(onApplied);
 	const onExportNctRequestedRef = useRef(onExportNctRequested);
+	const onVoiceRefDraftChangeRef = useRef(onVoiceRefDraftChange);
 	const activeRequestSeqRef = useRef(0);
+	const [voicePanelOpen, setVoicePanelOpen] = useState(initialVoicePanelOpen);
 	const [banner, setBanner] = useState<StudioBannerState>({
 		tone: "idle",
 		text: "나이아 스튜디오 준비됨",
@@ -52,6 +65,20 @@ export function StudioApp({
 	applyDepsRef.current = applyDeps;
 	onAppliedRef.current = onApplied;
 	onExportNctRequestedRef.current = onExportNctRequested;
+	onVoiceRefDraftChangeRef.current = onVoiceRefDraftChange;
+
+	const handleVoiceRefDraftChange = (draft: StudioVoiceRefDraft | null) => {
+		setActiveStudioVoiceRefDraft(draft);
+		if (draft) {
+			setBanner({
+				tone: "success",
+				text: draft.includeVoiceRef
+					? "제로샷 레퍼런스 음성 준비됨 (.nct 외부 공유 옵트인)"
+					: "제로샷 레퍼런스 음성 준비됨 (.nct 외부 공유 기본 제외)",
+			});
+		}
+		onVoiceRefDraftChangeRef.current?.(draft);
+	};
 
 	const resolvedEnvironment =
 		environment ??
@@ -167,15 +194,59 @@ export function StudioApp({
 					<span aria-hidden="true">🎬</span>
 					<h1 className="text-sm font-semibold">나이아 스튜디오</h1>
 				</div>
-				<output
-					data-testid="studio-app-status"
-					data-tone={banner.tone}
-					aria-live="polite"
-					className="text-xs text-neutral-300"
+				<div
+					style={{
+						display: "flex",
+						alignItems: "center",
+						gap: "10px",
+					}}
 				>
-					{banner.text}
-				</output>
+					<button
+						type="button"
+						data-testid="studio-voice-ref-toggle"
+						aria-expanded={voicePanelOpen}
+						onClick={() => setVoicePanelOpen((prev) => !prev)}
+						style={{
+							padding: "4px 10px",
+							borderRadius: "6px",
+							border: "1px solid rgba(148, 163, 184, 0.4)",
+							backgroundColor: voicePanelOpen
+								? "rgba(30, 58, 138, 0.65)"
+								: "rgba(30, 41, 59, 0.8)",
+							color: "#e2e8f0",
+							fontSize: "12px",
+							cursor: "pointer",
+						}}
+					>
+						🎙️ 레퍼런스 음성
+					</button>
+					<output
+						data-testid="studio-app-status"
+						data-tone={banner.tone}
+						aria-live="polite"
+						className="text-xs text-neutral-300"
+					>
+						{banner.text}
+					</output>
+				</div>
 			</header>
+			{voicePanelOpen ? (
+				<div
+					style={{
+						flexShrink: 0,
+						padding: "10px 16px",
+						borderBottom: "1px solid rgba(148, 163, 184, 0.25)",
+						backgroundColor: "#090d16",
+						maxHeight: "48%",
+						overflowY: "auto",
+					}}
+				>
+					<StudioVoiceRefPanel
+						fallbackVoice={fallbackVoice}
+						onDraftChange={handleVoiceRefDraftChange}
+					/>
+				</div>
+			) : null}
 			{embedOriginAllowed ? (
 				<iframe
 					ref={iframeRef}

@@ -55,16 +55,20 @@ import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
 import { PcmStreamSource, wavDurationSeconds } from "../voice/audio-queue";
 import {
+	type ZeroShotTtsRoutePreset,
+	getActiveStudioVoiceRefPreset,
+} from "../voice/zero-shot-clone-router";
+import {
+	type VrmLipSyncSource,
 	createAudioVrmLipSync,
 	createBrowserVrmLipSync,
-	type VrmLipSyncSource,
 } from "../vrm/lip-sync";
 import { isWebMode } from "../web-runtime/web-assets";
 import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
 import { runKioskVoiceSlot } from "./kiosk-voice-gate";
 import type { LocalVoiceScheduler } from "./local-voice-scheduler";
-import { synthesizeTts, type TtsVisemeEvent } from "./synthesize";
+import { type TtsVisemeEvent, synthesizeTts } from "./synthesize";
 import { ttsTextFilter } from "./text-filter";
 import { isVoiceWarmingHold } from "./warming-hold";
 
@@ -191,6 +195,14 @@ export interface SentenceTtsPipelineDeps {
 	getAlignedSpeechPlanSource?(): AlignedSpeechPlanSource | null;
 	/** Browser-timed plan port for speechSynthesis (defaults to the registry). */
 	getBrowserSpeechPlanSource?(): BrowserSpeechPlanSource | null;
+	/** Active `.nct` v0.2 zero-shot voice clone preset (defaults to Studio active preset). */
+	getZeroShotPreset?():
+		| (ZeroShotTtsRoutePreset & {
+				referenceAudioBase64?: string;
+				localVoxCpm2BaseUrl?: string;
+				fetchImpl?: typeof fetch;
+		  })
+		| null;
 }
 
 export interface SentenceTtsPipeline {
@@ -257,6 +269,7 @@ interface PrefetchVoiceConfig {
 	vllmHost?: string;
 	vllmTtsHost?: string;
 	localRefAudioBase64: string | null;
+	zeroShotRefSha256: string | null;
 }
 
 interface PrefetchedSpeech {
@@ -761,10 +774,18 @@ export function createSentenceTtsPipeline(
 		if (!keepPreparedStage) cancelRendererPrefetchedStage();
 	}
 
+	function resolveActiveZeroShotPreset() {
+		const candidate = deps.getZeroShotPreset
+			? deps.getZeroShotPreset()
+			: getActiveStudioVoiceRefPreset();
+		return candidate?.tts_mode === "zero_shot_clone" ? candidate : undefined;
+	}
+
 	function snapshotPrefetchConfig(
 		voiceCfg: PipelineVoiceConfig | null,
 		provider: string,
 	): PrefetchVoiceConfig {
+		const zeroShot = resolveActiveZeroShotPreset();
 		return {
 			provider,
 			voice: voiceCfg?.voice,
@@ -774,6 +795,7 @@ export function createSentenceTtsPipeline(
 			vllmTtsHost: voiceCfg?.vllmTtsHost,
 			localRefAudioBase64:
 				provider === "naia-local-voice" ? deps.getLocalRefAudioB64() : null,
+			zeroShotRefSha256: zeroShot?.ref_sha256 ?? null,
 		};
 	}
 
@@ -792,7 +814,8 @@ export function createSentenceTtsPipeline(
 			prepared.gatewayUrl === current.gatewayUrl &&
 			prepared.vllmHost === current.vllmHost &&
 			prepared.vllmTtsHost === current.vllmTtsHost &&
-			prepared.localRefAudioBase64 === current.localRefAudioBase64
+			prepared.localRefAudioBase64 === current.localRefAudioBase64 &&
+			prepared.zeroShotRefSha256 === current.zeroShotRefSha256
 		);
 	}
 
@@ -1161,6 +1184,7 @@ export function createSentenceTtsPipeline(
 					speechRendererForPrefetch,
 					false,
 				);
+				const zeroShotPreset = resolveActiveZeroShotPreset();
 				const prefetchReq = {
 					text: clean,
 					voice: latestVoiceCfg?.voice,
@@ -1173,6 +1197,7 @@ export function createSentenceTtsPipeline(
 						latestProvider === "naia-local-voice"
 							? (config.localRefAudioBase64 ?? undefined)
 							: undefined,
+					...(zeroShotPreset ? { zeroShotPreset } : {}),
 					signal: controller.signal,
 					streamPcm: false,
 					...(wantsInlineVisemes ? { includeVisemes: true } : {}),
@@ -1864,6 +1889,7 @@ export function createSentenceTtsPipeline(
 				deps.getRenderer() ?? cascadeAvatar,
 				skipSpeechPlan,
 			);
+			const zeroShotPreset = resolveActiveZeroShotPreset();
 			return synthesizeTts({
 				text: clean,
 				voice: voiceCfg?.voice,
@@ -1873,6 +1899,7 @@ export function createSentenceTtsPipeline(
 				vllmHost: voiceCfg?.vllmHost,
 				vllmTtsHost: voiceCfg?.vllmTtsHost,
 				localRefAudioBase64,
+				...(zeroShotPreset ? { zeroShotPreset } : {}),
 				signal: abort.signal,
 				streamPcm: Boolean(pcmStream),
 				...(wantsInlineVisemes ? { includeVisemes: true } : {}),

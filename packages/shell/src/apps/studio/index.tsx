@@ -4,6 +4,8 @@ import {
 	type AppDescriptor,
 	appRegistry,
 } from "../../lib/app-registry";
+import { loadConfig } from "../../lib/config";
+import { setActiveStudioVoiceRefDraft } from "../../lib/voice/zero-shot-clone-router";
 import { useAppStore } from "../../stores/app";
 
 export const STUDIO_APP_ID = "land.naia.studio";
@@ -17,10 +19,17 @@ function StudioCenterArea(_props: AppCenterProps) {
 		typeof document !== "undefined" && document.documentElement?.lang
 			? document.documentElement.lang
 			: "ko";
+	const fallbackVoice = loadConfig()?.voice || undefined;
 
 	return (
 		<Suspense fallback={null}>
-			<LazyStudioApp locale={locale} />
+			<LazyStudioApp
+				locale={locale}
+				fallbackVoice={fallbackVoice}
+				onVoiceRefDraftChange={(draft) => {
+					setActiveStudioVoiceRefDraft(draft);
+				}}
+			/>
 		</Suspense>
 	);
 }

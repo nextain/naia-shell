@@ -36,12 +36,13 @@ import {
 	recoverLocalVoiceToken,
 } from "../voice/local-runtime";
 import { applyLocalRefAudio } from "../voice/ref-audio-api";
+import {
+	type ZeroShotTtsRoutePreset,
+	synthesizeZeroShotSpeech,
+} from "../voice/zero-shot-clone-router";
+import { isNarrowPortraitScreen, isWebMode } from "../web-runtime/web-assets";
 import { resolveEdgeVoice } from "./edge-tts";
 import { emitKioskVoiceState } from "./kiosk-voice-gate";
-import {
-	isNarrowPortraitScreen,
-	isWebMode,
-} from "../web-runtime/web-assets";
 
 // Edge neural TTS runs in the bgm/media sidecar (node msedge-tts) — the in-app
 // webview can't do the MS WebSocket handshake (it can't set the required
@@ -234,6 +235,12 @@ export interface SynthesizeOpts {
 	onPcmChunk?: (chunk: Int16Array, sampleRate: number) => void;
 	/** Request Azure Dragon viseme timestamps inline in `/v1/audio/speech` (0-RTT NVA lipsync). */
 	includeVisemes?: boolean;
+	/** Optional `.nct` v0.2 zero-shot voice clone preset (local VoxCPM2 `:22620` -> cloud fallback). */
+	zeroShotPreset?: ZeroShotTtsRoutePreset & {
+		referenceAudioBase64?: string;
+		localVoxCpm2BaseUrl?: string;
+		fetchImpl?: typeof fetch;
+	};
 }
 
 export interface TtsVisemeEvent {
@@ -384,11 +391,7 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 	try {
 		let result: SynthesizeResult;
 		try {
-			result = await requestKioskSpeech(
-				base,
-				opts,
-				KIOSK_DEMO_TTS_VOICE,
-			);
+			result = await requestKioskSpeech(base, opts, KIOSK_DEMO_TTS_VOICE);
 		} catch (err) {
 			if (opts.signal?.aborted || isAbortError(err)) throw err;
 			const isBusy =
@@ -405,16 +408,16 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 					delayMs,
 				});
 			} else {
-				Logger.info("tts", "mobile kiosk voice transient failure; retrying jina once", {
-					delayMs,
-				});
+				Logger.info(
+					"tts",
+					"mobile kiosk voice transient failure; retrying jina once",
+					{
+						delayMs,
+					},
+				);
 			}
 			await waitForKioskRetry(delayMs, opts.signal);
-			result = await requestKioskSpeech(
-				base,
-				opts,
-				KIOSK_DEMO_TTS_VOICE,
-			);
+			result = await requestKioskSpeech(base, opts, KIOSK_DEMO_TTS_VOICE);
 		}
 		await assertDecodableAudio(result.audioBase64);
 		emitKioskVoiceState("ok");
@@ -427,11 +430,7 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 			error: err instanceof Error ? err.message : String(err),
 		});
 		emitKioskVoiceState("fallback");
-		return requestKioskSpeech(
-			base,
-			opts,
-			KIOSK_DEMO_TTS_FALLBACK_VOICE,
-		);
+		return requestKioskSpeech(base, opts, KIOSK_DEMO_TTS_FALLBACK_VOICE);
 	}
 }
 
@@ -443,7 +442,9 @@ function isAbortError(err: unknown): boolean {
 	);
 }
 
-function parseVisemesHeader(raw: string | null | undefined): TtsVisemeEvent[] | undefined {
+function parseVisemesHeader(
+	raw: string | null | undefined,
+): TtsVisemeEvent[] | undefined {
 	if (!raw) return undefined;
 	try {
 		const parsed = JSON.parse(raw) as unknown;
@@ -991,6 +992,40 @@ function pcm16ToWavBase64(
 export async function synthesizeTts(
 	opts: SynthesizeOpts,
 ): Promise<SynthesizeResult> {
+	if (opts.zeroShotPreset) {
+		const { referenceAudioBase64, localVoxCpm2BaseUrl, fetchImpl, ...preset } =
+			opts.zeroShotPreset;
+		const routed = await synthesizeZeroShotSpeech(
+			{
+				text: opts.text,
+				preset,
+				referenceAudioBase64,
+				signal: opts.signal,
+			},
+			{
+				probes: localVoxCpm2BaseUrl
+					? { localBaseUrl: localVoxCpm2BaseUrl }
+					: undefined,
+				fetchImpl,
+				synthesizeCloudFallback: async (voice, text, signal) => {
+					const fallbackOpts: SynthesizeOpts = {
+						...opts,
+						text,
+						voice,
+						signal,
+						zeroShotPreset: undefined,
+					};
+					const cloudResult =
+						opts.provider === "edge"
+							? await synthEdge(fallbackOpts)
+							: await synthNextain(fallbackOpts);
+					return { audioBase64: cloudResult.audioBase64 };
+				},
+			},
+		);
+		return { audioBase64: routed.audioBase64 };
+	}
+
 	switch (opts.provider) {
 		case "nextain":
 			return synthNextain(opts);

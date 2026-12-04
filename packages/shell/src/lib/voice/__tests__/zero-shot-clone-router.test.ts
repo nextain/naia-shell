@@ -517,6 +517,88 @@ describe("synthesizeZeroShotSpeech & synthesizeTts wiring (Finding 2)", () => {
 		clearActiveStudioVoiceRefDraft();
 		expect(getActiveStudioVoiceRefPreset()).toBeNull();
 	});
+
+	it("routes persisted studio voice-ref draft end-to-end to local VoxCPM2 with verified ref_sha256 and fails closed if payload is tampered", async () => {
+		clearActiveStudioVoiceRefDraft();
+		const wav = buildPcmWav({ durationSec: 5 });
+		const built = await buildStudioVoiceRefDraft(wav, {
+			consentConfirmed: true,
+			consentScope: "self_voice",
+			consentAt: "2026-12-04T02:00:00Z",
+			fallbackVoice: "ko-KR-SunHi:DragonHDLatestNeural",
+		});
+		expect(built.ok).toBe(true);
+		if (!built.ok) return;
+
+		setActiveStudioVoiceRefDraft(built.draft);
+		const preset = getActiveStudioVoiceRefPreset();
+		expect(preset).not.toBeNull();
+		if (!preset) return;
+
+		const speechBodies: Array<Record<string, unknown>> = [];
+		const fetchImpl = vi.fn(async (url: string | URL, init?: RequestInit) => {
+			const s = String(url);
+			if (s.endsWith("/health")) {
+				return new Response("ok", { status: 200 });
+			}
+			if (s.endsWith("/v1/audio/speech")) {
+				speechBodies.push(JSON.parse(String(init?.body ?? "{}")));
+				return new Response(new Uint8Array([82, 73, 70, 70]), {
+					status: 200,
+					headers: { "Content-Type": "audio/wav" },
+				});
+			}
+			throw new Error(`unexpected url ${s}`);
+		});
+		const synthesizeCloudFallback = vi.fn().mockResolvedValue({
+			audioBase64: "Q0xPVURfRkFMTEJBQ0s=",
+			mimeType: "audio/mpeg",
+		});
+
+		const localResult = await synthesizeZeroShotSpeech(
+			{
+				text: "최종 정합 로컬 발화",
+				referenceAudioBase64: preset.referenceAudioBase64,
+				preset,
+			},
+			{
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				synthesizeCloudFallback,
+			},
+		);
+
+		expect(localResult.usedTarget).toBe("local_voxcpm2");
+		expect(speechBodies).toHaveLength(1);
+		expect(speechBodies[0]).toMatchObject({
+			input: "최종 정합 로컬 발화",
+			reference_audio_base64: preset.referenceAudioBase64,
+			reference_sha256: built.draft.refSha256,
+		});
+		expect(synthesizeCloudFallback).not.toHaveBeenCalled();
+
+		const tamperedResult = await synthesizeZeroShotSpeech(
+			{
+				text: "변조 차단 확인",
+				referenceAudioBase64: "QUJD",
+				preset,
+			},
+			{
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				synthesizeCloudFallback,
+			},
+		);
+
+		expect(tamperedResult.usedTarget).toBe("cloud_fallback");
+		expect(tamperedResult.route).toMatchObject({
+			target: "cloud_fallback",
+			reason: "reference_audio_sha256_mismatch",
+			voice: "ko-KR-SunHi:DragonHDLatestNeural",
+		});
+		expect(speechBodies).toHaveLength(1);
+		expect(synthesizeCloudFallback).toHaveBeenCalledTimes(1);
+
+		clearActiveStudioVoiceRefDraft();
+	});
 });
 
 describe("normalizeVoiceRefAudioToWav24kMono & silence/clipping quality checks (Finding 3)", () => {
