@@ -270,6 +270,7 @@ describe("Web-mode OPFS uploaded .nva lipsync (CanonicalSpeechStage)", () => {
 			const loadedPaths: string[] = [];
 			const renderer = new PrebakedAvatarRenderer({
 				manifest,
+				locale: "ko",
 				resolveAssetUrl: async (path) =>
 					`opfs://naia-adk/naia-settings/nva-files/alpha-real.nva/${path}`,
 				loadAssetBlob: async (path) => {
@@ -369,6 +370,7 @@ describe("Web-mode OPFS uploaded .nva lipsync (CanonicalSpeechStage)", () => {
 
 			const renderer = new PrebakedAvatarRenderer({
 				manifest,
+				locale: "ko",
 				resolveAssetUrl: async (path) => `/app/nva/naia/${path}`,
 				loadAssetBlob: undefined,
 				idleGestureIntervalMs: 0,

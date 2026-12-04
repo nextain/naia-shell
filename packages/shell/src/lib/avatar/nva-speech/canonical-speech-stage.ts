@@ -24,7 +24,7 @@ import {
 	speechBundlePaths,
 } from "./vendor/speech-bundle.js";
 import { SpeechPlayer } from "./vendor/speech-player.js";
-import { RangeSpeechPlayer } from "./range-speech-player";
+import { RangeSpeechPlayer, isHttpRangeAtlasUrl } from "./range-speech-player";
 import { localMediaUrlApi } from "../../local-media-url";
 import { Logger } from "../../logger";
 import { isWebMode } from "../../web-runtime/web-assets";
@@ -120,6 +120,7 @@ export class CanonicalSpeechStage {
 	private readonly player: SpeechPlayerLike;
 	private readonly media: HTMLMediaElement[] = [];
 	private assets: Promise<Map<string, Blob>> | null = null;
+	private resolvedAtlasUrl: Promise<string | null> | null = null;
 	private assetsLoadedFlag = false;
 	private mode: "aligned" | "browser-timed" | null = null;
 	private generation = 0;
@@ -163,7 +164,15 @@ export class CanonicalSpeechStage {
 			: atlasPath && config.resolveAssetUrl
 				? new RangeSpeechPlayer({
 						...options,
-						resolveAtlasUrl: () => config.resolveAssetUrl!(atlasPath),
+						resolveAtlasUrl: async () => {
+							const url = await this.resolveRangeAtlasUrl();
+							if (!url) {
+								throw new TypeError(
+									"speech atlas URL must be HTTP(S) or relative for Range reads",
+								);
+							}
+							return url;
+						},
 					})
 				: new SpeechPlayer(options);
 	}
@@ -291,6 +300,7 @@ export class CanonicalSpeechStage {
 			element.remove();
 		}
 		this.assets = null;
+		this.resolvedAtlasUrl = null;
 		this.stackedBody?.dispose();
 		this.stackedBody = null;
 	}
@@ -386,20 +396,36 @@ export class CanonicalSpeechStage {
 		);
 	}
 
+	private resolveRangeAtlasUrl(): Promise<string | null> {
+		const atlasPath = this.shouldUseRangeAtlas() ? this.atlasPath() : null;
+		if (!atlasPath || !this.config.resolveAssetUrl) return Promise.resolve(null);
+		if (!this.resolvedAtlasUrl) {
+			this.resolvedAtlasUrl = Promise.resolve()
+				.then(() => this.config.resolveAssetUrl!(atlasPath))
+				.then((url) =>
+					typeof url === "string" && isHttpRangeAtlasUrl(url) ? url : null,
+				)
+				.catch(() => null);
+		}
+		return this.resolvedAtlasUrl;
+	}
+
 	private loadAssets(): Promise<Map<string, Blob>> {
 		if (!this.assets) {
-			const atlasPath = this.shouldUseRangeAtlas() ? this.atlasPath() : null;
-			const paths = canonicalSpeechAssetPaths(this.config.manifest).filter(
-				(path) => path !== atlasPath,
-			);
-			this.assets = Promise.all(
-				paths.map(
-					async (path) => [path, await this.config.loadAsset(path)] as const,
-				),
-			).then((entries) => {
+			this.assets = (async () => {
+				const rangeAtlasUrl = await this.resolveRangeAtlasUrl();
+				const skipAtlasPath = rangeAtlasUrl ? this.atlasPath() : null;
+				const paths = canonicalSpeechAssetPaths(this.config.manifest).filter(
+					(path) => path !== skipAtlasPath,
+				);
+				const entries = await Promise.all(
+					paths.map(
+						async (path) => [path, await this.config.loadAsset(path)] as const,
+					),
+				);
 				if (!this.disposed) this.assetsLoadedFlag = true;
 				return new Map(entries);
-			});
+			})();
 			this.assets.catch(() => {
 				this.assets = null;
 				this.assetsLoadedFlag = false;

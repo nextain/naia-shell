@@ -54,7 +54,9 @@ export async function prewarmWebSpeechAssets(
 		Logger.debug("SpeechAssetPrewarm", "speech asset prewarm skipped on mobile");
 		return;
 	}
-	const segments = nvaModel?.split(/[/\\]/).filter(Boolean) ?? [];
+	// Local/OPFS archive URIs (e.g. opfs://...) are loaded from memory, never prewarmed via HTTP fetch.
+	if (!nvaModel || /^[a-z][a-z0-9+.-]*:/i.test(nvaModel.trim())) return;
+	const segments = nvaModel.split(/[/\\]/).filter(Boolean);
 	const bundleName = segments.at(-1) ?? "";
 	if (
 		!bundleName ||
