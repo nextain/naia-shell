@@ -268,5 +268,6 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		expect(Number.parseFloat(drawer.style.maxHeight)).toBeGreaterThanOrEqual(
 			55,
 		);
+		expect(drawer.textContent).not.toContain("`");
 	});
 });

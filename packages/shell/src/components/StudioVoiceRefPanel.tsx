@@ -366,7 +366,7 @@ export function StudioVoiceRefPanel({
 				display: "flex",
 				flexDirection: "column",
 				gap: "12px",
-				padding: "16px",
+				padding: "16px 16px 20px",
 				borderRadius: "10px",
 				border: "1px solid rgba(148, 163, 184, 0.35)",
 				backgroundColor: "rgba(15, 23, 42, 0.72)",
@@ -680,8 +680,8 @@ export function StudioVoiceRefPanel({
 						style={{ marginTop: "2px", flexShrink: 0 }}
 					/>
 					<span>
-						외부 `.nct` 공유 시 `audio/voice-ref.wav` 포함 (기본 제외 · 권리
-						동의 후 옵트인 가능)
+						외부 .nct 공유 시 audio/voice-ref.wav 포함 (기본 제외 · 권리 동의 후
+						옵트인 가능)
 					</span>
 				</label>
 			</div>
@@ -690,7 +690,9 @@ export function StudioVoiceRefPanel({
 				data-testid="voice-ref-status"
 				style={{
 					display: "block",
+					paddingBottom: "4px",
 					fontSize: "12px",
+					lineHeight: 1.5,
 					color: errorMessage ? "#fca5a5" : "#cbd5e1",
 				}}
 			>

@@ -232,13 +232,15 @@ export function StudioApp({
 			</header>
 			{voicePanelOpen ? (
 				<div
+					data-testid="studio-voice-ref-drawer"
 					style={{
 						flexShrink: 0,
-						padding: "10px 16px",
+						padding: "10px 16px 20px",
 						borderBottom: "1px solid rgba(148, 163, 184, 0.25)",
 						backgroundColor: "#090d16",
-						maxHeight: "48%",
+						maxHeight: "60%",
 						overflowY: "auto",
+						boxSizing: "border-box",
 					}}
 				>
 					<StudioVoiceRefPanel

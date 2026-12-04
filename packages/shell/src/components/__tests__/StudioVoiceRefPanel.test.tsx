@@ -292,5 +292,8 @@ describe("StudioVoiceRefPanel", () => {
 		expect(Number.parseFloat(panel.style.paddingBottom)).toBeGreaterThanOrEqual(
 			20,
 		);
+
+		const status = screen.getByTestId("voice-ref-status");
+		expect(Number.parseFloat(status.style.paddingBottom)).toBeGreaterThan(0);
 	});
 });
