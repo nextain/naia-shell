@@ -665,7 +665,11 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 				manifest: this.config.manifest,
 				host,
 				loadAsset: (path) => this.loadAssetBlob(path),
-				resolveAssetUrl: (path) => this.config.resolveAssetUrl(path),
+				// Only enable HTTP 206 Range atlas streaming when assets are fetched over HTTP
+				// (static web bundles). Local/OPFS archives supply in-memory Blobs via loadAssetBlob.
+				...(this.config.loadAssetBlob
+					? {}
+					: { resolveAssetUrl: (path) => this.config.resolveAssetUrl(path) }),
 			});
 		} catch {
 			return null;

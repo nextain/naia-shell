@@ -35,6 +35,16 @@ import {
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
+/** True only for HTTP(S) or relative URLs that support browser fetch() HTTP 206 Range requests. */
+export function isHttpRangeAtlasUrl(url: string): boolean {
+	const trimmed = url.trim();
+	if (!trimmed) return false;
+	if (/^https?:\/\//i.test(trimmed)) return true;
+	// Reject explicit non-HTTP(S) URI schemes (e.g. opfs://, file://, blob:, data:, asset://).
+	if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+	return true;
+}
+
 export interface RangeSpeechPlayerOptions extends SpeechPlayerOptions {
 	/** Resolves the HTTP URL of `speech/atlas.bin` for HTTP 206 Range slicing. */
 	resolveAtlasUrl: () => Promise<string>;
@@ -375,6 +385,11 @@ export class RangeSpeechPlayer extends SpeechPlayer {
 		const manifest = rawManifest as ManifestLike;
 		const speech = manifest?.speech_motion;
 		if (!speech) throw new Error("NVA has no speech_motion extension");
+		// If the caller already supplied the atlas Blob (e.g. OPFS archive fallback),
+		// let vendored SpeechPlayer verify the full bundle and read from the local Blob.
+		if (assets.get(speech.atlas) instanceof Blob) {
+			return;
+		}
 		const clipFiles = [...new Set([...assets.keys(), speech.atlas])];
 		const manifestValidation = validateManifest(rawManifest, { clipFiles });
 		if (!manifestValidation.ok) {
@@ -407,6 +422,11 @@ export class RangeSpeechPlayer extends SpeechPlayer {
 
 		const atlasUrl = await this.resolveAtlasUrl();
 		this.throwIfDisposed();
+		if (typeof atlasUrl !== "string" || !isHttpRangeAtlasUrl(atlasUrl)) {
+			throw new TypeError(
+				"speech atlas URL must be HTTP(S) or relative for Range reads",
+			);
+		}
 
 		const atlasSource = new VerifiedRangeAtlasSource(
 			atlasUrl,
