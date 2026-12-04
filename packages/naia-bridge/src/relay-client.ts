@@ -4,6 +4,7 @@ import type { PairingStore } from "./pairing.js";
 import {
 	hashPairingCode,
 	MAX_RELAY_FRAME_BYTES,
+	type PairingCodeHashAlg,
 	parseRelayFrame,
 	type RelayFrame,
 	RELAY_PROTOCOL_VERSION,
@@ -135,6 +136,12 @@ export function createRelayBridgeClient(
 			: options.pairingCodeHash ??
 				options.pairingStore.getActiveCodeHashHex() ??
 				hashPairingCode(crypto.randomBytes(16).toString("hex"));
+	const pairingCodeHashAlg: PairingCodeHashAlg | undefined =
+		pairingCodeHash.length === 128
+			? "sha512"
+			: pairingCodeHash.length === 64
+				? "sha256"
+				: undefined;
 
 	let ws: WebSocket | null = null;
 	let closed = false;
@@ -375,6 +382,7 @@ export function createRelayBridgeClient(
 				type: "bridge_register",
 				bridgeId,
 				pairingCodeHash,
+				...(pairingCodeHashAlg !== undefined ? { pairingCodeHashAlg } : {}),
 				protocolVersion: RELAY_PROTOCOL_VERSION,
 			});
 			startHeartbeat();

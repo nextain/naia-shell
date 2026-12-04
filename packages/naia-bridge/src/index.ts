@@ -14,10 +14,14 @@ export {
 	type TurnCallbacks,
 } from "./adapters.js";
 export {
+	DEFAULT_PAIRING_HASH_ALG,
 	type ExchangeErrorCode,
 	type ExchangeResult,
+	isSupportedPairingHashAlg,
+	type PairingHashAlgorithm,
 	PairingStore,
 	type PairingStoreOptions,
+	SUPPORTED_PAIRING_HASH_ALGS,
 } from "./pairing.js";
 export {
 	applyCorsPnaHeaders,
@@ -96,10 +100,13 @@ export {
 	type ChatStreamRequestFrame,
 	type ClientPairFrame,
 	type ClientPairResultFrame,
+	DEFAULT_PAIRING_CODE_HASH_ALG,
 	DisallowedCredentialFieldError,
 	findDisallowedCredentialField,
 	hashPairingCode,
+	isSupportedPairingCodeHashAlg,
 	MAX_RELAY_FRAME_BYTES,
+	type PairingCodeHashAlg,
 	parseRelayFrame,
 	type PingFrame,
 	type PongFrame,
