@@ -170,13 +170,114 @@ function parseOwnerPayload(raw: unknown): SlugOwnerLookupPayload | null {
 	};
 }
 
+export interface SlugGuardLocationLike {
+	hostname?: string;
+	pathname?: string;
+	origin?: string;
+	protocol?: string;
+	host?: string;
+}
+
 export interface VerifyWebSlugOwnershipOptions {
 	fetchImpl?: typeof fetch;
 	gatewayUrl?: string;
 	webBaseUrl?: string;
 	authenticatedUserId?: string | null;
 	authKey?: string | null;
-	location?: { hostname?: string; pathname?: string };
+	location?: SlugGuardLocationLike;
+}
+
+/**
+ * Resolve the portal BFF base URL used for `/api/slug/<slug>` lookups.
+ *
+ * Priority:
+ * 1. Explicit `opts.webBaseUrl` override.
+ * 2. `<slug>.dev.naia.land` -> `https://dev.naia.land`;
+ *    `<slug>.naia.land` (excluding `dev`/`www`) -> `https://www.naia.land`.
+ * 3. Current HTTP/HTTPS origin (`opts.location` or `window.location`), including
+ *    hostname-only test locations such as `{ hostname: "dev.naia.land" }`.
+ * 4. Build-time `NAIA_WEB_BASE_URL` fallback (non-HTTP / Tauri / file / SSR).
+ */
+export function resolveSlugBffBaseUrl(
+	opts?: Pick<VerifyWebSlugOwnershipOptions, "webBaseUrl" | "location">,
+): string {
+	const explicit = opts?.webBaseUrl?.trim();
+	if (explicit) {
+		return explicit.replace(/\/+$/, "");
+	}
+
+	const loc: SlugGuardLocationLike | null =
+		opts?.location ??
+		(typeof window !== "undefined" && window.location
+			? {
+					origin: window.location.origin,
+					protocol: window.location.protocol,
+					host: window.location.host,
+					hostname: window.location.hostname,
+					pathname: window.location.pathname,
+				}
+			: null);
+
+	if (loc) {
+		const rawOrigin = loc.origin?.trim();
+		const hasHttpOrigin =
+			Boolean(rawOrigin) &&
+			rawOrigin !== "null" &&
+			/^https?:\/\//i.test(rawOrigin!);
+
+		let parsedOrigin: URL | null = null;
+		if (hasHttpOrigin && rawOrigin) {
+			try {
+				parsedOrigin = new URL(rawOrigin);
+			} catch {
+				parsedOrigin = null;
+			}
+		}
+
+		const rawProtocol = (
+			loc.protocol?.trim() ||
+			parsedOrigin?.protocol ||
+			""
+		).toLowerCase();
+
+		if (rawProtocol && rawProtocol !== "http:" && rawProtocol !== "https:") {
+			return NAIA_WEB_BASE_URL.replace(/\/+$/, "");
+		}
+
+		const hostname = (loc.hostname?.trim() || parsedOrigin?.hostname || "")
+			.toLowerCase()
+			.replace(/\.$/, "");
+
+		if (hostname) {
+			if (/^[a-z0-9-]+\.dev\.naia\.land$/i.test(hostname)) {
+				return "https://dev.naia.land";
+			}
+			const prodSubMatch = /^([a-z0-9-]+)\.naia\.land$/i.exec(hostname);
+			if (prodSubMatch) {
+				const sub = prodSubMatch[1].toLowerCase();
+				if (sub !== "dev" && sub !== "www") {
+					return "https://www.naia.land";
+				}
+			}
+		}
+
+		if (parsedOrigin) {
+			return parsedOrigin.origin.replace(/\/+$/, "");
+		}
+
+		if (hostname && hostname !== "null") {
+			const protocol =
+				rawProtocol === "http:" || rawProtocol === "https:"
+					? rawProtocol
+					: hostname === "localhost" || hostname === "127.0.0.1"
+						? "http:"
+						: "https:";
+			const hostPart = loc.host?.trim() || hostname;
+			return `${protocol}//${hostPart}`.replace(/\/+$/, "");
+		}
+	}
+
+	return NAIA_WEB_BASE_URL.replace(/\/+$/, "");
 }
 
 /**
@@ -196,10 +297,7 @@ export async function verifyWebSlugOwnership(
 	const slug = extracted;
 	const fetchFn = opts?.fetchImpl ?? ((input, init) => fetch(input, init));
 	const gatewayUrl = (opts?.gatewayUrl ?? LAB_GATEWAY_URL).replace(/\/+$/, "");
-	const webBaseUrl = (opts?.webBaseUrl ?? NAIA_WEB_BASE_URL).replace(
-		/\/+$/,
-		"",
-	);
+	const webBaseUrl = resolveSlugBffBaseUrl(opts);
 	const currentUserId =
 		opts?.authenticatedUserId !== undefined
 			? (opts.authenticatedUserId?.trim() || undefined)
@@ -267,6 +365,16 @@ export async function verifyWebSlugOwnership(
 	}
 
 	if (!currentUserId) {
+		if (owner.isOwner === true) {
+			return {
+				status: "authorized",
+				slug,
+				ownerUserId: owner.userId,
+				...(owner.redirect && owner.slug !== slug
+					? { redirectToSlug: owner.slug }
+					: {}),
+			};
+		}
 		return {
 			status: "login_required",
 			slug,

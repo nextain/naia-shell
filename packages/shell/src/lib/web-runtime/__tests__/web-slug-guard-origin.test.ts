@@ -9,7 +9,10 @@ vi.mock("../../config", async (importOriginal) => {
 });
 
 import { NAIA_WEB_BASE_URL } from "../../config";
-import { verifyWebSlugOwnership } from "../web-slug-guard";
+import {
+	resolveSlugBffBaseUrl,
+	verifyWebSlugOwnership,
+} from "../web-slug-guard";
 
 function jsonResponse(status: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), {
@@ -327,5 +330,27 @@ describe("web-slug-guard BFF origin resolution (dev.naia.land vs prod)", () => {
 
 		expect(calledUrls).toContain(`${expectedBase}/api/slug/alpha`);
 		expect(decision.status).toBe("authorized");
+	});
+
+	it("resolveSlugBffBaseUrl handles localhost HTTP origin and file:/null non-HTTP fallbacks", () => {
+		expect(
+			resolveSlugBffBaseUrl({
+				location: {
+					origin: "http://localhost:5173",
+					protocol: "http:",
+					hostname: "localhost",
+				},
+			}),
+		).toBe("http://localhost:5173");
+
+		expect(
+			resolveSlugBffBaseUrl({
+				location: {
+					origin: "null",
+					protocol: "file:",
+					hostname: "",
+				},
+			}),
+		).toBe(NAIA_WEB_BASE_URL.replace(/\/+$/, ""));
 	});
 });
