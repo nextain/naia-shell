@@ -39,16 +39,40 @@ interface ActivePairingCode {
 	failedAttempts: number;
 }
 
+export const SUPPORTED_PAIRING_HASH_ALGS = ["sha512", "sha256"] as const;
+export type PairingHashAlgorithm = (typeof SUPPORTED_PAIRING_HASH_ALGS)[number];
+export const DEFAULT_PAIRING_HASH_ALG: PairingHashAlgorithm = "sha512";
+
+const PAIRING_HASH_HEX_RE: Record<PairingHashAlgorithm, RegExp> = {
+	sha512: /^[0-9a-f]{128}$/i,
+	sha256: /^[0-9a-f]{64}$/i,
+};
+
+export function isSupportedPairingHashAlg(
+	value: unknown,
+): value is PairingHashAlgorithm {
+	return value === "sha512" || value === "sha256";
+}
+
 interface StoredTokenRecord {
 	tokenId: string;
 	tokenHashHex: string;
+	hashAlg: PairingHashAlgorithm;
 	createdAt: number;
 	expiresAt: number;
 }
 
+interface PersistedTokenRecord {
+	tokenId?: unknown;
+	tokenHashHex?: unknown;
+	hashAlg?: unknown;
+	createdAt?: unknown;
+	expiresAt?: unknown;
+}
+
 interface PersistedPairingFile {
-	version: 1;
-	hashAlg: "sha256";
+	version: 1 | 2;
+	hashAlg: PairingHashAlgorithm;
 	tokens: StoredTokenRecord[];
 }
 
@@ -58,8 +82,14 @@ const DEFAULT_MAX_FAILED_ATTEMPTS = 5;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_RATE_LIMIT_MAX_PER_IP = 5;
 
-function sha256Buffer(value: string): Buffer {
-	return crypto.createHash("sha256").update(value, "utf8").digest();
+function hashBuffer(
+	value: string,
+	alg: PairingHashAlgorithm = DEFAULT_PAIRING_HASH_ALG,
+): Buffer {
+	if (!isSupportedPairingHashAlg(alg)) {
+		throw new Error(`Unsupported pairing hash algorithm: ${String(alg)}`);
+	}
+	return crypto.createHash(alg).update(value, "utf8").digest();
 }
 
 function constantTimeEqualBuffers(a: Buffer, b: Buffer): boolean {
@@ -99,20 +129,44 @@ export class PairingStore {
 		let loaded: StoredTokenRecord[] = [];
 		try {
 			const raw = await fs.readFile(stateFilePath, "utf8");
-			const parsed = JSON.parse(raw) as Partial<PersistedPairingFile>;
-			if (parsed && parsed.version === 1 && Array.isArray(parsed.tokens)) {
+			const parsed = JSON.parse(raw) as {
+				version?: unknown;
+				hashAlg?: unknown;
+				tokens?: unknown;
+			};
+			// Fail-closed: require supported schema version (1 or 2) and whitelisted file-level hashAlg
+			if (
+				parsed &&
+				(parsed.version === 1 || parsed.version === 2) &&
+				isSupportedPairingHashAlg(parsed.hashAlg) &&
+				Array.isArray(parsed.tokens)
+			) {
+				const fileAlg = parsed.hashAlg;
 				const now = nowFn();
-				loaded = parsed.tokens.filter(
-					(item): item is StoredTokenRecord =>
-						typeof item === "object" &&
-						item !== null &&
+				const validated: StoredTokenRecord[] = [];
+				for (const rawItem of parsed.tokens) {
+					if (typeof rawItem !== "object" || rawItem === null) continue;
+					const item = rawItem as PersistedTokenRecord;
+					const recordAlg = item.hashAlg === undefined ? fileAlg : item.hashAlg;
+					if (!isSupportedPairingHashAlg(recordAlg)) continue;
+					if (
 						typeof item.tokenId === "string" &&
 						typeof item.tokenHashHex === "string" &&
-						/^[0-9a-f]{64}$/i.test(item.tokenHashHex) &&
+						PAIRING_HASH_HEX_RE[recordAlg].test(item.tokenHashHex) &&
 						typeof item.createdAt === "number" &&
 						typeof item.expiresAt === "number" &&
-						item.expiresAt > now,
-				);
+						item.expiresAt > now
+					) {
+						validated.push({
+							tokenId: item.tokenId,
+							tokenHashHex: item.tokenHashHex,
+							hashAlg: recordAlg,
+							createdAt: item.createdAt,
+							expiresAt: item.expiresAt,
+						});
+					}
+				}
+				loaded = validated;
 			}
 		} catch {
 			loaded = [];
@@ -124,7 +178,7 @@ export class PairingStore {
 		const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
 		const expiresAt = this.now() + this.codeTtlMs;
 		this.activeCode = {
-			codeHash: sha256Buffer(code),
+			codeHash: hashBuffer(code, DEFAULT_PAIRING_HASH_ALG),
 			expiresAt,
 			failedAttempts: 0,
 		};
@@ -200,7 +254,7 @@ export class PairingStore {
 		}
 
 		const normalized = typeof code === "string" ? code.trim() : "";
-		const candidateHash = sha256Buffer(normalized);
+		const candidateHash = hashBuffer(normalized, DEFAULT_PAIRING_HASH_ALG);
 		const matches =
 			/^\d{6}$/.test(normalized) &&
 			constantTimeEqualBuffers(candidateHash, this.activeCode.codeHash);
@@ -229,13 +283,14 @@ export class PairingStore {
 
 		const token = crypto.randomBytes(32).toString("hex");
 		const tokenId = crypto.randomUUID();
-		const tokenHashHex = sha256Buffer(token).toString("hex");
+		const tokenHashHex = hashBuffer(token, DEFAULT_PAIRING_HASH_ALG).toString("hex");
 		const expiresAt = now + this.tokenTtlMs;
 
 		this.pruneExpiredTokens();
 		this.tokens.push({
 			tokenId,
 			tokenHashHex,
+			hashAlg: DEFAULT_PAIRING_HASH_ALG,
 			createdAt: now,
 			expiresAt,
 		});
@@ -254,9 +309,15 @@ export class PairingStore {
 			return { valid: false };
 		}
 		this.pruneExpiredTokens();
-		const candidateHash = sha256Buffer(token);
+		const candidateHashes: Partial<Record<PairingHashAlgorithm, Buffer>> = {};
 		let matchedId: string | undefined;
 		for (const rec of this.tokens) {
+			if (!isSupportedPairingHashAlg(rec.hashAlg)) continue;
+			let candidateHash = candidateHashes[rec.hashAlg];
+			if (!candidateHash) {
+				candidateHash = hashBuffer(token, rec.hashAlg);
+				candidateHashes[rec.hashAlg] = candidateHash;
+			}
 			const storedHash = Buffer.from(rec.tokenHashHex, "hex");
 			if (constantTimeEqualBuffers(candidateHash, storedHash)) {
 				matchedId = rec.tokenId;
@@ -267,10 +328,17 @@ export class PairingStore {
 
 	async revokeToken(token: string): Promise<boolean> {
 		if (!token || typeof token !== "string") return false;
-		const candidateHash = sha256Buffer(token);
+		const candidateHashes: Partial<Record<PairingHashAlgorithm, Buffer>> = {};
 		let foundIndex = -1;
 		for (let i = 0; i < this.tokens.length; i++) {
-			const storedHash = Buffer.from(this.tokens[i].tokenHashHex, "hex");
+			const rec = this.tokens[i];
+			if (!isSupportedPairingHashAlg(rec.hashAlg)) continue;
+			let candidateHash = candidateHashes[rec.hashAlg];
+			if (!candidateHash) {
+				candidateHash = hashBuffer(token, rec.hashAlg);
+				candidateHashes[rec.hashAlg] = candidateHash;
+			}
+			const storedHash = Buffer.from(rec.tokenHashHex, "hex");
 			if (constantTimeEqualBuffers(candidateHash, storedHash)) {
 				foundIndex = i;
 			}
@@ -284,8 +352,8 @@ export class PairingStore {
 	private async persist(): Promise<void> {
 		await fs.mkdir(this.stateDir, { recursive: true, mode: 0o700 });
 		const payload: PersistedPairingFile = {
-			version: 1,
-			hashAlg: "sha256",
+			version: 2,
+			hashAlg: DEFAULT_PAIRING_HASH_ALG,
 			tokens: this.tokens,
 		};
 		const tmpPath = path.join(

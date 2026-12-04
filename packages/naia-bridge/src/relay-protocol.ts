@@ -9,7 +9,32 @@ export const MAX_RELAY_FRAME_BYTES = 1_048_576;
 export const RELAY_PROTOCOL_VERSION = 1 as const;
 
 export const BRIDGE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+
+/**
+ * Allowed pairing-code hash algorithms for `bridge_register` frames.
+ * - `sha512` (128 hex chars): default per internal PQC/security policy.
+ * - `sha256` (64 hex chars): accepted only for backward compatibility with legacy v1 bridges.
+ */
+export type PairingCodeHashAlg = "sha512" | "sha256";
+export const DEFAULT_PAIRING_CODE_HASH_ALG: PairingCodeHashAlg = "sha512";
+
+const SHA512_HEX_RE = /^[0-9a-f]{128}$/i;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+export function isSupportedPairingCodeHashAlg(
+	value: unknown,
+): value is PairingCodeHashAlg {
+	return value === "sha512" || value === "sha256";
+}
+
+function isValidPairingCodeHash(
+	hash: string,
+	alg?: PairingCodeHashAlg,
+): boolean {
+	if (alg === "sha512") return SHA512_HEX_RE.test(hash);
+	if (alg === "sha256") return SHA256_HEX_RE.test(hash);
+	return SHA512_HEX_RE.test(hash) || SHA256_HEX_RE.test(hash);
+}
 
 const VALID_ADAPTERS = new Set<AdapterId>([
 	"agy",
@@ -57,6 +82,7 @@ export interface BridgeRegisterFrame {
 	type: "bridge_register";
 	bridgeId: string;
 	pairingCodeHash: string;
+	pairingCodeHashAlg?: PairingCodeHashAlg;
 	protocolVersion: 1;
 }
 
@@ -161,8 +187,14 @@ export function validateBridgeId(value: unknown): value is string {
 	return typeof value === "string" && BRIDGE_ID_RE.test(value);
 }
 
-export function hashPairingCode(code: string): string {
-	return crypto.createHash("sha256").update(code, "utf8").digest("hex");
+export function hashPairingCode(
+	code: string,
+	alg: PairingCodeHashAlg = DEFAULT_PAIRING_CODE_HASH_ALG,
+): string {
+	if (!isSupportedPairingCodeHashAlg(alg)) {
+		throw new Error(`Unsupported pairing code hash algorithm: ${String(alg)}`);
+	}
+	return crypto.createHash(alg).update(code, "utf8").digest("hex");
 }
 
 function normalizeFieldKey(key: string): string {
@@ -287,10 +319,21 @@ export function parseRelayFrame(
 	const type = obj.type;
 	switch (type) {
 		case "bridge_register": {
+			const hasAlg = obj.pairingCodeHashAlg !== undefined;
+			if (hasAlg && !isSupportedPairingCodeHashAlg(obj.pairingCodeHashAlg)) {
+				return {
+					ok: false,
+					code: "invalid_frame",
+					message: "Invalid bridge_register frame",
+				};
+			}
+			const declaredAlg = hasAlg
+				? (obj.pairingCodeHashAlg as PairingCodeHashAlg)
+				: undefined;
 			if (
 				!validateBridgeId(obj.bridgeId) ||
 				typeof obj.pairingCodeHash !== "string" ||
-				!SHA256_HEX_RE.test(obj.pairingCodeHash) ||
+				!isValidPairingCodeHash(obj.pairingCodeHash, declaredAlg) ||
 				obj.protocolVersion !== RELAY_PROTOCOL_VERSION ||
 				"pairingCode" in obj ||
 				"code" in obj
@@ -307,6 +350,7 @@ export function parseRelayFrame(
 					type: "bridge_register",
 					bridgeId: obj.bridgeId,
 					pairingCodeHash: obj.pairingCodeHash,
+					...(declaredAlg !== undefined ? { pairingCodeHashAlg: declaredAlg } : {}),
 					protocolVersion: 1,
 				},
 			};
