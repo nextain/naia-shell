@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LocalBridgeSettingsSection } from "../LocalBridgeSettingsSection";
+import {
+	LocalBridgeSettingsSection,
+	MANUAL_BRIDGE_RUN_CMD,
+} from "../LocalBridgeSettingsSection";
 import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
@@ -216,7 +219,8 @@ describe("LocalBridgeSettingsSection", () => {
 		const expectedCmd = [
 			"git clone --depth 1 https://github.com/nextain/naia-shell.git",
 			"cd naia-shell/packages/naia-bridge",
-			"npm install && npm run build",
+			"npm install",
+			"npm run build",
 			"node ./bin/naia-bridge.mjs",
 		].join("\n");
 		const codeEl = screen.getByTestId("local-bridge-manual-cmd");
@@ -240,6 +244,22 @@ describe("LocalBridgeSettingsSection", () => {
 		fireEvent.click(toggleBtn);
 		expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
 		expect(screen.queryByTestId("local-bridge-manual-panel")).toBeNull();
+	});
+
+	it("splits npm install and npm run build onto separate lines without && for Windows PowerShell 5.1 compatibility", () => {
+		render(<LocalBridgeSettingsSection />);
+		fireEvent.click(screen.getByTestId("local-bridge-manual-toggle"));
+
+		const cmdText = screen.getByTestId("local-bridge-manual-cmd").textContent ?? "";
+		const lines = cmdText.split("\n");
+
+		expect(MANUAL_BRIDGE_RUN_CMD).not.toContain("&&");
+		expect(cmdText).not.toContain("&&");
+		expect(lines).toContain("npm install");
+		expect(lines).toContain("npm run build");
+		expect(lines.indexOf("npm install")).toBeLessThan(
+			lines.indexOf("npm run build"),
+		);
 	});
 
 	it("handles missing clipboard API safely when clicking manual copy button", () => {

@@ -19,11 +19,12 @@
 ## 2. 변경 계약
 
 ### 2.1 1단계 · 브리지 실행 안내 카드 (`data-testid="local-bridge-install-guide"`)
-- 미배포 `@naia/bridge` 명령을 전면 제거하고, 실제 로컬 실행이 검증된 소스 실행 명령만 제공한다:
+- 미배포 `@naia/bridge` 명령을 전면 제거하고, Windows PowerShell 5.1/7·CMD·macOS zsh·Linux bash 어디서나 복사·붙여넣기로 바로 실행할 수 있도록 `&&` 없이 줄 단위로 분리된 소스 실행 명령만 제공한다:
   ```bash
   git clone --depth 1 https://github.com/nextain/naia-shell.git
   cd naia-shell/packages/naia-bridge
-  npm install && npm run build
+  npm install
+  npm run build
   node ./bin/naia-bridge.mjs
   ```
 - 웹 환경(`!desktopAvailable`)에서는 데스크톱 Naia 앱 내장 브리지(자동 페어링)를 우선 안내 카드(`local-bridge-desktop-download-note`)로 강조하고, 수동 터미널 실행은 접기/펼치기 패널(`local-bridge-manual-toggle` / `local-bridge-manual-panel`) 내부의 멀티라인 코드 블록(`<pre><code data-testid="local-bridge-manual-cmd">`) + 우상단 원클릭 복사 버튼(`local-bridge-copy-manual-btn`)으로 제공한다.
@@ -51,8 +52,8 @@
 - `parseArgs(argv)`는 첫 번째 인자가 `"start"`인 경우 오류 없이 무시하고 나머지 플래그를 정상 파싱한다(UI에는 실제 검증된 명령만 표시).
 
 ## 3. 회귀 테스트 및 검증 명령
-- `packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx` (7건):
-  - 헬스 프로브 및 브라우저 안내, 6자리 페어링 및 `sessionStorage` 기본 저장, 실행 위치/AI 엔진 2계층 분리 및 `ssh` 배제·복원, 저장된 `adapter="ssh"` 초기 복원, 미배포 `@naia/bridge` 문자열 부재·접기/펼치기·검증된 명령 복사·한국어 라벨·PIN 안내, `navigator.clipboard` 미지원 폴백, 엔진 활성화/해제.
+- `packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx` (8건):
+  - 헬스 프로브 및 브라우저 안내, 6자리 페어링 및 `sessionStorage` 기본 저장, 실행 위치/AI 엔진 2계층 분리 및 `ssh` 배제·복원, 저장된 `adapter="ssh"` 초기 복원, 미배포 `@naia/bridge` 문자열 부재·접기/펼치기·검증된 명령 복사·한국어 라벨·PIN 안내, `&&` 미포함 및 `npm install`/`npm run build` 별도 줄 분리 회귀 검증(Windows PowerShell 5.1 호환), `navigator.clipboard` 미지원 폴백, 엔진 활성화/해제.
 - `packages/shell/src/components/__tests__/LocalBridgeDesktopIpc.test.tsx` (7건):
   - Phase 2d 데스크톱 내장 브리지 자동 시작/페어링/중지/MAS 샌드박스 분기 및 데스크톱 모드에서 웹 전용 다운로드 안내 숨김·2계층 UI 공존 검증.
 - `packages/naia-bridge/test/cli-args.test.ts` (3건):

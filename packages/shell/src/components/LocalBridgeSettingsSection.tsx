@@ -39,7 +39,8 @@ type LocalAiEngineAdapter = Exclude<LocalBridgeAdapter, "ssh">;
 export const MANUAL_BRIDGE_RUN_CMD = [
 	"git clone --depth 1 https://github.com/nextain/naia-shell.git",
 	"cd naia-shell/packages/naia-bridge",
-	"npm install && npm run build",
+	"npm install",
+	"npm run build",
 	"node ./bin/naia-bridge.mjs",
 ].join("\n");
 
