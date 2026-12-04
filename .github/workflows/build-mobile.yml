@@ -102,7 +102,7 @@ jobs:
             @capacitor/cli@6 \
             @capacitor/android@6 \
             @capacitor/app@6 \
-            typescript
+            typescript@5.7.2
           npx cap add android
           npx cap sync android
 
