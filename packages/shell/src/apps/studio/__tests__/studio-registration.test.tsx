@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -15,6 +21,10 @@ import {
 	STUDIO_EMBEDDED_DESKTOP_APPLY_EVENT,
 } from "../../../lib/studio-embedded-apply";
 import {
+	clearActiveStudioVoiceRefDraft,
+	getActiveStudioVoiceRefPreset,
+} from "../../../lib/voice/zero-shot-clone-router";
+import {
 	NAIA_STUDIO_DESCRIPTOR,
 	STUDIO_APP_ID,
 	ensureBuiltinStudioAppRegistered,
@@ -27,6 +37,7 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 	});
 
 	afterEach(() => {
+		clearActiveStudioVoiceRefDraft();
 		cleanup();
 		localStorage.clear();
 		vi.clearAllMocks();
@@ -173,5 +184,66 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 		);
 		expect(entrySource).toMatch(/lazy\s*\(\s*\(\)\s*=>\s*import\(/);
 		expect(entrySource).toContain("<Suspense");
+	});
+
+	it("persists studio voice-ref draft into active zero-shot preset when mounted via StudioCenterArea (Round 2 Finding 1)", async () => {
+		saveConfig({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			apiKey: "",
+			voice: "ko-KR-SunHi:DragonHDLatestNeural",
+		});
+		ensureBuiltinStudioAppRegistered();
+		const descriptor = appRegistry.get(STUDIO_APP_ID);
+		expect(descriptor).toBeDefined();
+		const Center = descriptor!.center;
+
+		render(<Center naia={new NoopContextBridge()} />);
+		expect(await screen.findByTestId("naia-studio-app")).toBeTruthy();
+
+		fireEvent.click(screen.getByTestId("studio-voice-ref-toggle"));
+		expect(screen.getByTestId("studio-voice-ref-panel")).toBeTruthy();
+
+		// Build a valid 24kHz mono 16-bit PCM WAV (4 seconds)
+		const sampleRate = 24_000;
+		const frames = sampleRate * 4;
+		const dataSize = frames * 2;
+		const wav = new Uint8Array(44 + dataSize);
+		const view = new DataView(wav.buffer);
+		wav.set([0x52, 0x49, 0x46, 0x46], 0);
+		view.setUint32(4, 36 + dataSize, true);
+		wav.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+		view.setUint32(16, 16, true);
+		view.setUint16(20, 1, true);
+		view.setUint16(22, 1, true);
+		view.setUint32(24, sampleRate, true);
+		view.setUint32(28, sampleRate * 2, true);
+		view.setUint16(32, 2, true);
+		view.setUint16(34, 16, true);
+		wav.set([0x64, 0x61, 0x74, 0x61], 36);
+		view.setUint32(40, dataSize, true);
+		for (let i = 0; i < frames; i++) {
+			const s = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.25;
+			view.setInt16(44 + i * 2, Math.round(s * 32767), true);
+		}
+		const file = new File([wav], "voice-ref.wav", { type: "audio/wav" });
+		Object.defineProperty(file, "arrayBuffer", {
+			value: async () => wav.buffer.slice(0),
+		});
+
+		fireEvent.change(screen.getByTestId("voice-ref-file-input"), {
+			target: { files: [file] },
+		});
+		fireEvent.click(screen.getByTestId("voice-ref-consent-checkbox"));
+
+		await waitFor(() => {
+			const active = getActiveStudioVoiceRefPreset();
+			expect(active).not.toBeNull();
+			expect(active?.tts_mode).toBe("zero_shot_clone");
+			expect(active?.fallback_voice).toBe("ko-KR-SunHi:DragonHDLatestNeural");
+			expect(active?.referenceAudioBase64).toBe(
+				Buffer.from(wav).toString("base64"),
+			);
+		});
 	});
 });

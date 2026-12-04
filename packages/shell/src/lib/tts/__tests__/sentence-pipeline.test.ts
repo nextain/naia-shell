@@ -4,6 +4,11 @@ import { setLocale } from "../../i18n";
 import { Logger } from "../../logger";
 import { setWebAssetsModeForTests } from "../../web-runtime/web-assets";
 import { AudioQueue } from "../../voice/audio-queue";
+import {
+	buildStudioVoiceRefDraft,
+	clearActiveStudioVoiceRefDraft,
+	setActiveStudioVoiceRefDraft,
+} from "../../voice/zero-shot-clone-router";
 import { LocalVoiceScheduler } from "../local-voice-scheduler";
 import {
 	ALIGNED_PLAN_WAIT_MS,
@@ -48,6 +53,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("sentence TTS pipeline (FR-VOICE.16 Phase 2b)", () => {
 	afterEach(() => {
+		clearActiveStudioVoiceRefDraft();
 		setWebAssetsModeForTests(null);
 		vi.clearAllMocks();
 		vi.unstubAllGlobals();
@@ -477,6 +483,7 @@ describe("sentence TTS pipeline (FR-VOICE.16 Phase 2b)", () => {
 
 describe("sentence TTS pipeline — local voice streaming slot", () => {
 	afterEach(() => {
+		clearActiveStudioVoiceRefDraft();
 		setWebAssetsModeForTests(null);
 		vi.clearAllMocks();
 		vi.unstubAllGlobals();
@@ -1897,5 +1904,65 @@ describe("sentence TTS pipeline — caller playback hold (r13 first greeting)", 
 		await flush();
 
 		expect(alignedSource).toHaveBeenCalledTimes(1);
+	});
+
+	it("passes active studio zero-shot preset to synthesizeTts on real sendSentence path (Round 2 Finding 1)", async () => {
+		const sampleRate = 24_000;
+		const frames = sampleRate * 4;
+		const dataSize = frames * 2;
+		const wav = new Uint8Array(44 + dataSize);
+		const view = new DataView(wav.buffer);
+		wav.set([0x52, 0x49, 0x46, 0x46], 0);
+		view.setUint32(4, 36 + dataSize, true);
+		wav.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+		view.setUint32(16, 16, true);
+		view.setUint16(20, 1, true);
+		view.setUint16(22, 1, true);
+		view.setUint32(24, sampleRate, true);
+		view.setUint32(28, sampleRate * 2, true);
+		view.setUint16(32, 2, true);
+		view.setUint16(34, 16, true);
+		wav.set([0x64, 0x61, 0x74, 0x61], 36);
+		view.setUint32(40, dataSize, true);
+		for (let i = 0; i < frames; i++) {
+			const s = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.25;
+			view.setInt16(44 + i * 2, Math.round(s * 32767), true);
+		}
+
+		const built = await buildStudioVoiceRefDraft(wav, {
+			consentConfirmed: true,
+			consentScope: "self_voice",
+			consentAt: "2026-12-04T02:00:00Z",
+			fallbackVoice: "ko-KR-SunHi:DragonHDLatestNeural",
+		});
+		expect(built.ok).toBe(true);
+		if (!built.ok) return;
+		setActiveStudioVoiceRefDraft(built.draft);
+
+		synthesizeMock.mockResolvedValueOnce({
+			audioBase64: "WkVST19TSE9UX0FVRElP",
+		});
+
+		const { deps } = makeDeps({
+			getVoiceConfig: () => ({
+				ttsProvider: "nextain",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			}),
+		});
+
+		const pipeline = createSentenceTtsPipeline(deps);
+		pipeline.sendSentence("제로샷 프로덕션 경로 테스트입니다.");
+		await flush();
+		await flush();
+
+		expect(synthesizeMock).toHaveBeenCalledTimes(1);
+		const callArgs = synthesizeMock.mock.calls[0][0];
+		expect(callArgs.zeroShotPreset).toMatchObject({
+			tts_mode: "zero_shot_clone",
+			hasEmbeddedVoiceRef: true,
+			ref_sha256: built.draft.refSha256,
+			fallback_voice: "ko-KR-SunHi:DragonHDLatestNeural",
+			referenceAudioBase64: Buffer.from(wav).toString("base64"),
+		});
 	});
 });

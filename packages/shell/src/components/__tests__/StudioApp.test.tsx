@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	STUDIO_EMBEDDED_APPLY_NVA_EVENT,
@@ -235,5 +241,16 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 				modelName: "avatar-rerender.nva",
 			}),
 		);
+	});
+
+	it("mounts StudioVoiceRefPanel when toggled from the studio header (Finding 2)", () => {
+		render(<StudioApp environment="development" locale="ko" />);
+
+		expect(screen.queryByTestId("studio-voice-ref-panel")).toBeNull();
+		const toggleBtn = screen.getByTestId("studio-voice-ref-toggle");
+		fireEvent.click(toggleBtn);
+		expect(screen.getByTestId("studio-voice-ref-panel")).toBeTruthy();
+		fireEvent.click(toggleBtn);
+		expect(screen.queryByTestId("studio-voice-ref-panel")).toBeNull();
 	});
 });
