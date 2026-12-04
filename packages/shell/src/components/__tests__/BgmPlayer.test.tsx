@@ -2810,10 +2810,19 @@ describe("BgmPlayer mobile web YouTube inline playback, TTS auto-resume, and mob
 			JSON.stringify({ event: "command", func: "playVideo", args: [] }),
 			"*",
 		);
+		// Desktop ducks YouTube BGM volume during avatar speaking
+		expect(postMessage).toHaveBeenCalledWith(
+			JSON.stringify({ event: "command", func: "setVolume", args: [6] }),
+			"*",
+		);
 
 		act(() => {
 			useAvatarStore.getState().setSpeaking(false);
 		});
+		expect(postMessage).toHaveBeenCalledWith(
+			JSON.stringify({ event: "command", func: "setVolume", args: [30] }),
+			"*",
+		);
 		expect(postMessage).toHaveBeenCalledWith(
 			JSON.stringify({ event: "command", func: "playVideo", args: [] }),
 			"*",

@@ -383,6 +383,7 @@ export interface WebSpeakingSttHooks {
 	isSpeaking: boolean;
 	pipelineActive: boolean;
 	hasActiveSpeechActivity: boolean;
+	bargeInEnabled?: boolean;
 	clearCooldownTimer: () => void;
 	pauseStt: () => void;
 	scheduleResumeStt: (delayMs: number) => void;
@@ -398,7 +399,12 @@ export function syncWebSttOnSpeakingChange(hooks: WebSpeakingSttHooks): void {
 		hooks.clearCooldownTimer();
 		if (hooks.pipelineActive) {
 			try {
-				if (shouldPauseSttForTts(hooks.hasActiveSpeechActivity)) {
+				if (
+					shouldPauseSttForTts(
+						hooks.hasActiveSpeechActivity,
+						hooks.bargeInEnabled,
+					)
+				) {
 					hooks.pauseStt();
 				}
 			} catch {
@@ -5508,9 +5514,8 @@ export function ChatArea({
 							clearTimeout(sttCooldownTimerRef.current);
 							sttCooldownTimerRef.current = null;
 						}
-						// 일반 TTS는 기존처럼 마이크를 닫아 에코를 차단한다. 선제발화 활동은 사용자가
-						// 언제든 끼어들 수 있어야 하므로 STT를 유지하고 최종 transcript의 자기 에코만
-						// decideSttBargeIn에서 거른다.
+						// Barge-in 활성화 시 일반 대화에서도 STT를 열어 두고 자기 에코만
+						// decideSttBargeIn + isLikelySelfEcho에서 거른다.
 						try {
 							if (
 								shouldPauseSttForTts(activeSpeechActivityRef.current !== null)
@@ -5611,7 +5616,7 @@ export function ChatArea({
 						const ttsActive =
 							ttsPlayingRef.current || Date.now() < ttsCooldownUntilRef.current;
 						const selfEcho =
-							cleanResult.isFinal &&
+							(cleanResult.isFinal || ttsActive) &&
 							isLikelySelfEcho(
 								cleanResult.transcript,
 								sentencePipelineRef.current?.recentTexts() ?? [],
@@ -5620,6 +5625,7 @@ export function ChatArea({
 							isFinal: cleanResult.isFinal,
 							ttsActive,
 							selfEcho,
+							transcript: cleanResult.transcript,
 						});
 						if (bargeIn === "suppress") {
 							Logger.info(

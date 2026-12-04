@@ -44,9 +44,7 @@ export function rmsFromBase64Pcm(b64: string): number {
 
 /** 비교 정규화 — 공백/문장부호 제거 + 소문자화 (한국어는 자모 그대로 비교). */
 function normalizeForEcho(s: string): string {
-	return s
-		.toLowerCase()
-		.replace(/[\s.,!?~…'"“”‘’()\[\]{}<>:;·\-—]/g, "");
+	return s.toLowerCase().replace(/[\s.,!?~…'"“”‘’()\[\]{}<>:;·\-—]/g, "");
 }
 
 /** 문자 bigram Dice 계수 (0~1). 짧은 문자열(<4자)은 **정확 일치**로만 폴백 —
@@ -104,18 +102,29 @@ export function isLikelySelfEcho(
 
 export type SttBargeInDecision = "continue" | "suppress" | "interrupt";
 
+const MIN_PARTIAL_BARGE_IN_CHARS = 3;
+
 export function decideSttBargeIn(input: {
 	readonly isFinal: boolean;
 	readonly ttsActive: boolean;
 	readonly selfEcho: boolean;
+	readonly transcript?: string;
 }): SttBargeInDecision {
 	if (input.selfEcho) return "suppress";
 	if (!input.ttsActive) return "continue";
-	return input.isFinal ? "interrupt" : "suppress";
+	if (input.isFinal) return "interrupt";
+	const normalized = input.transcript ? normalizeForEcho(input.transcript) : "";
+	return normalized.length >= MIN_PARTIAL_BARGE_IN_CHARS
+		? "interrupt"
+		: "suppress";
 }
 
-export function shouldPauseSttForTts(proactiveActivityActive: boolean): boolean {
-	return !proactiveActivityActive;
+export function shouldPauseSttForTts(
+	proactiveActivityActive: boolean,
+	bargeInEnabled = true,
+): boolean {
+	if (proactiveActivityActive || bargeInEnabled) return false;
+	return true;
 }
 
 function base64ToUint8Array(b64: string): Uint8Array {

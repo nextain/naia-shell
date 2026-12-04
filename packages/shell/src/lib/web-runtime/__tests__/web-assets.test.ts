@@ -283,7 +283,7 @@ describe("retired face-crop web backgrounds", () => {
 		expect(pauseStt).not.toHaveBeenCalled();
 		expect(scheduleResumeStt).not.toHaveBeenCalled();
 
-		// Web mode: pauses on speaking start and schedules 800ms resume on speaking end
+		// Web mode: keeps STT open by default for barge-in, pauses only when bargeInEnabled=false
 		setWebAssetsModeForTests(true);
 		syncWebSttOnSpeakingChange({
 			isSpeaking: true,
@@ -294,6 +294,18 @@ describe("retired face-crop web backgrounds", () => {
 			scheduleResumeStt,
 		});
 		expect(clearCooldownTimer).toHaveBeenCalledTimes(1);
+		expect(pauseStt).not.toHaveBeenCalled();
+
+		syncWebSttOnSpeakingChange({
+			isSpeaking: true,
+			pipelineActive: true,
+			hasActiveSpeechActivity: false,
+			bargeInEnabled: false,
+			clearCooldownTimer,
+			pauseStt,
+			scheduleResumeStt,
+		});
+		expect(clearCooldownTimer).toHaveBeenCalledTimes(2);
 		expect(pauseStt).toHaveBeenCalledTimes(1);
 
 		syncWebSttOnSpeakingChange({

@@ -17,7 +17,8 @@ import {
 	removeWebBgmMusic,
 	WebBgmImportError,
 } from "../lib/web-runtime/web-bgm-music";
-import { isWebMode } from "../lib/web-runtime/web-assets";
+import { isMobileWebRuntime, isWebMode } from "../lib/web-runtime/web-assets";
+import { computeBgmVoiceAction } from "../lib/voice-bgm-coordinator";
 import {
 	attachMediaElementToSharedContext,
 	isBroadcastActive,
@@ -532,6 +533,8 @@ export function BgmPlayer({ naia }: Props) {
 	const setBgmPlaying = useAvatarStore((s) => s.setBgmPlaying);
 	const isAvatarSpeaking = useAvatarStore((s) => s.isSpeaking);
 	const wasAvatarSpeakingRef = useRef(isAvatarSpeaking);
+	const pausedForVoiceRef = useRef(false);
+	const duckedForVoiceRef = useRef(false);
 	useEffect(() => {
 		setBgmPlaying(playing ? source : "");
 		return () => setBgmPlaying("");
@@ -2446,18 +2449,80 @@ export function BgmPlayer({ naia }: Props) {
 		return true;
 	}
 
-	// Mobile OS enforces a single audio focus and pauses the YouTube iframe when
-	// TTS/voice speech plays. Resume YouTube playback once speaking finishes
-	// unless the user manually stopped playback (#900).
+	// Coordinate YouTube & local BGM with avatar/TTS speaking:
+	// - Mobile: pause during voice to prevent OS audio-focus conflict, then resume.
+	// - Desktop: duck volume during voice, then restore userVolume (and resume
+	//   YouTube iframe if the browser/OS paused it during TTS, #900).
+	// - Always respect manual stop latch (`manuallyStoppedPlaybackRef`).
 	useEffect(() => {
 		const wasSpeaking = wasAvatarSpeakingRef.current;
 		wasAvatarSpeakingRef.current = isAvatarSpeaking;
+		if (!isAvatarSpeaking && !wasSpeaking) return;
+
+		const isMobile = isMobileWebRuntime();
+		const manuallyStopped = manuallyStoppedPlaybackRef.current !== null;
+		const decision = computeBgmVoiceAction({
+			isPlaying: playing,
+			manuallyStopped,
+			userVolume: volumeRef.current,
+			isAvatarSpeaking,
+			isVoiceListening: false,
+			isMobile,
+			wasPausedForVoice: pausedForVoiceRef.current,
+			wasDuckedForVoice: duckedForVoiceRef.current,
+		});
+
+		if (decision.action === "pause_for_voice") {
+			pausedForVoiceRef.current = true;
+			duckedForVoiceRef.current = false;
+			if (source === "youtube") {
+				sendYtCmd("pauseVideo");
+			} else {
+				audioRef.current?.pause();
+			}
+			return;
+		}
+
+		if (decision.action === "duck") {
+			duckedForVoiceRef.current = true;
+			pausedForVoiceRef.current = false;
+			if (source === "youtube") {
+				sendYtCmd("setVolume", [Math.round(decision.targetVolume * 100)]);
+			} else if (audioRef.current) {
+				audioRef.current.volume = decision.targetVolume;
+			}
+			return;
+		}
+
+		if (decision.action === "resume_after_voice") {
+			pausedForVoiceRef.current = false;
+			if (source === "youtube") {
+				sendYtCmd("playVideo");
+			} else {
+				audioRef.current?.play().catch(() => {});
+			}
+			return;
+		}
+
+		if (decision.action === "restore_volume") {
+			duckedForVoiceRef.current = false;
+			if (source === "youtube") {
+				sendYtCmd("setVolume", [Math.round(decision.targetVolume * 100)]);
+				if (playing && !manuallyStopped) {
+					sendYtCmd("playVideo");
+				}
+			} else if (audioRef.current) {
+				audioRef.current.volume = decision.targetVolume;
+			}
+			return;
+		}
+
 		if (
 			wasSpeaking &&
 			!isAvatarSpeaking &&
 			source === "youtube" &&
 			playing &&
-			manuallyStoppedPlaybackRef.current === null
+			!manuallyStopped
 		) {
 			sendYtCmd("playVideo");
 		}
@@ -2474,6 +2539,8 @@ export function BgmPlayer({ naia }: Props) {
 	function togglePlay() {
 		if (source === "youtube") {
 			if (playing) {
+				pausedForVoiceRef.current = false;
+				duckedForVoiceRef.current = false;
 				manuallyStoppedPlaybackRef.current =
 					bgmPlayback.current()?.playbackId ?? null;
 				clearPlaybackTimeout();
@@ -2538,6 +2605,8 @@ export function BgmPlayer({ naia }: Props) {
 		const audio = audioRef.current;
 		if (!audio) return;
 		if (playing) {
+			pausedForVoiceRef.current = false;
+			duckedForVoiceRef.current = false;
 			audio.pause();
 			audio.currentTime = 0;
 			setPlaying(false);
