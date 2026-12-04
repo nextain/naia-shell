@@ -75,6 +75,7 @@ describe("model-facing tool contract", () => {
 			"skill_appstore_open",
 			"skill_appstore_install",
 			"skill_appstore_uninstall",
+			"submit_bug_report",
 			"delegate_agent",
 		]);
 	});

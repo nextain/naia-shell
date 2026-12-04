@@ -72,6 +72,7 @@ export const MODEL_FACING_TOOL_KEEP_LIST = [
 	"skill_appstore_open",
 	"skill_appstore_install",
 	"skill_appstore_uninstall",
+	"submit_bug_report",
 	"delegate_agent",
 ] as const;
 

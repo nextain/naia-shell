@@ -17,6 +17,7 @@ const ALL_WORKSPACE_OPERATIONS = [
 	"ax_tool",
 	"app_tool",
 	"appstore_tool",
+	"submit_bug_report",
 	"memory_list",
 	"memory_save",
 	"memory_search",
@@ -330,6 +331,20 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 				},
 			},
 			{
+				op: "submit_bug_report",
+				run: async () => {
+					const res = (await handle({
+						operation: "submit_bug_report",
+						summary: "Matrix regression check",
+					})) as { output: string; isError: boolean };
+					expect(res.isError).toBe(false);
+					expect(JSON.parse(res.output)).toMatchObject({
+						ok: false,
+						cancelled: true,
+					});
+				},
+			},
+			{
 				op: "system_info",
 				run: async () => {
 					const res = (await handle({ operation: "system_info" })) as {
@@ -375,7 +390,7 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 			executed.add(item.op);
 		}
 
-		expect(executed.size).toBe(17);
+		expect(executed.size).toBe(ALL_WORKSPACE_OPERATIONS.length);
 		expect([...executed].sort()).toEqual([...ALL_WORKSPACE_OPERATIONS].sort());
 	});
 

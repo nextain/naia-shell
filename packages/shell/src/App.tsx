@@ -2,12 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceAppApi } from "./apps/workspace/types";
 import { AppShellFrame } from "./components/AppShellFrame";
 import { WebAppInstallLink } from "./components/WebAppInstallLink";
 import { WebLoginPromptModal } from "./components/WebLoginPromptModal";
 import { WebLoginScreen } from "./components/WebLoginScreen";
+
+const LazyBugReportConsentHost = lazy(() =>
+	import("./components/BugReportConsentModal").then((m) => ({
+		default: m.BugReportConsentHost,
+	})),
+);
 import { WebSlugOwnerGuard } from "./components/WebSlugOwnerGuard";
 import { useAgentAuthSync } from "./hooks/useAgentAuthSync";
 import {
@@ -1785,6 +1791,9 @@ export function App() {
 				}}
 			/>
 			<WebLoginPromptModal />
+			<Suspense fallback={null}>
+				<LazyBugReportConsentHost />
+			</Suspense>
 			<WebAppInstallLink ready={configHydrated && !showAdkSetup && !showOnboarding} />
 			{globalToast && (
 				<div

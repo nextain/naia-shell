@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Logger } from "../../logger";
+import { createVivariWorkspaceHandler } from "../../web-runtime/vivari-workspace-rpc";
+import { createMemoryWebFs } from "../../web-runtime/web-fs";
 import {
 	MAX_BUG_REPORT_BYTES,
 	MAX_CONVERSATION_TURNS,
 	buildBugReportPayload,
+	collectBugReportDiagnostics,
 	redactSensitiveText,
 	submitBugReport,
 } from "../bug-report";
@@ -75,11 +79,19 @@ describe("bug-report core", () => {
 			const hugeLogLine = "X".repeat(20 * 1024);
 			const payload = buildBugReportPayload({
 				summary: "Oversized diagnostic dump",
-				agent_logs: Array.from({ length: 20 }, (_, i) => `agent-${i}-${hugeLogLine}`),
-				app_logs: Array.from({ length: 20 }, (_, i) => `app-${i}-${hugeLogLine}`),
+				agent_logs: Array.from(
+					{ length: 20 },
+					(_, i) => `agent-${i}-${hugeLogLine}`,
+				),
+				app_logs: Array.from(
+					{ length: 20 },
+					(_, i) => `app-${i}-${hugeLogLine}`,
+				),
 			});
 
-			const bytes = new TextEncoder().encode(JSON.stringify(payload)).byteLength;
+			const bytes = new TextEncoder().encode(
+				JSON.stringify(payload),
+			).byteLength;
 			expect(bytes).toBeLessThanOrEqual(MAX_BUG_REPORT_BYTES);
 		});
 	});
@@ -163,7 +175,9 @@ describe("bug-report-bus consent orchestration", () => {
 		);
 
 		expect(res.ok).toBe(false);
-		expect(res.cancelled).toBe(true);
+		if (!res.ok) {
+			expect(res.cancelled).toBe(true);
+		}
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
@@ -217,6 +231,30 @@ describe("bug-report-bus consent orchestration", () => {
 			reportId: "bug-20261204-ok99",
 			receivedAt: "2026-12-04T04:25:00Z",
 			redactionCount: 1,
+		});
+	});
+
+	it("collects recent Logger entries and wires submit_bug_report through vivari-workspace-rpc", async () => {
+		Logger.clearRecentLogs();
+		Logger.warn("BugReportTest", "simulated audio drop");
+		const diagnostics = await collectBugReportDiagnostics();
+		expect(
+			diagnostics.app_logs?.some((line) =>
+				line.includes("simulated audio drop"),
+			),
+		).toBe(true);
+
+		const fs = createMemoryWebFs();
+		const rpc = createVivariWorkspaceHandler({ fs });
+		// Without mounted consent UI, RPC submit_bug_report fails closed (cancelled: true, isError: false)
+		const res = (await rpc({
+			operation: "submit_bug_report",
+			summary: "RPC cancel check",
+		})) as { output: string; isError: boolean };
+		expect(res.isError).toBe(false);
+		expect(JSON.parse(res.output)).toMatchObject({
+			ok: false,
+			cancelled: true,
 		});
 	});
 });

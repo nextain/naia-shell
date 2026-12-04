@@ -544,6 +544,20 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 				const res = await executeAppStoreTool(tool, toolArgs, deps.appStoreDeps);
 				return { output: res.output, isError: Boolean(res.isError) };
 			}
+			case "submit_bug_report": {
+				const summary =
+					typeof rec.summary === "string" && rec.summary.trim().length > 0
+						? rec.summary.trim()
+						: "User requested bug report";
+				const { requestBugReportWithConsent } = await import(
+					"../diagnostics/bug-report-bus"
+				);
+				const result = await requestBugReportWithConsent({ summary });
+				return {
+					output: JSON.stringify(result),
+					isError: !result.ok && !result.cancelled,
+				};
+			}
 			case "memory_list": {
 				const namespace =
 					typeof rec.namespace === "string" ? rec.namespace : undefined;

@@ -181,6 +181,7 @@ export async function buildVivariCodexDeveloperInstructions(
 			'- Skills: {"operation":"skill_list"} | {"operation":"skill_read","name":"<name>"} (or AGENTS.md, rules/*.md, .agents/context/skills-index.yaml, .agents/skills/<name>/SKILL.md).',
 			`- AX tools: {"operation":"ax_tool","tool":"<name>","args":{...}} (${AX_TOOL_NAMES.join(", ")}).`,
 			`- App Store tools: {"operation":"appstore_tool","tool":"<name>","args":{...}} (${APPSTORE_TOOL_NAMES.join(", ")}). On App Store questions, ALWAYS call skill_appstore_list.`,
+			'- Bug Report: {"operation":"submit_bug_report","summary":"<brief bug summary>"} (collects masked diagnostics and opens explicit user consent modal before sending to gateway).',
 			buildVivariAppAndBgmInstructions(),
 			'- Memory: {"operation":"memory_list"|"memory_search"|"memory_save"|"memory_delete",...}.',
 			'- KB: {"operation":"kb_sources"} | {"operation":"kb_search","query":"...","scope":"workspace","limit":8} | {"operation":"kb_compile","scope":"workspace"}.',

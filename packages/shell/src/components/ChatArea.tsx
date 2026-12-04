@@ -4351,6 +4351,54 @@ export function ChatArea({
 				});
 			return;
 		}
+		if (req.toolName === "submit_bug_report") {
+			if (!req.activityId) {
+				useChatStore
+					.getState()
+					.addStreamingToolUse(req.toolCallId, req.toolName, req.args ?? {});
+			}
+			const summary =
+				typeof req.args?.summary === "string" && req.args.summary.trim().length > 0
+					? req.args.summary.trim()
+					: "User requested bug report";
+			import("../lib/diagnostics/bug-report-bus")
+				.then(({ requestBugReportWithConsent }) =>
+					requestBugReportWithConsent({ summary }),
+				)
+				.then((result) => {
+					const serialized = JSON.stringify(result);
+					if (!req.activityId) {
+						useChatStore
+							.getState()
+							.updateStreamingToolResult(req.toolCallId, result.ok, serialized);
+					}
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						serialized,
+						result.ok,
+						req.activityId,
+					);
+				})
+				.catch((err) => {
+					Logger.warn("ChatArea", "submit_bug_report error", {
+						error: String(err),
+					});
+					if (!req.activityId) {
+						useChatStore
+							.getState()
+							.updateStreamingToolResult(req.toolCallId, false, String(err));
+					}
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						String(err),
+						false,
+						req.activityId,
+					);
+				});
+			return;
+		}
 		if (req.toolName === SKILL_YOUTUBE_BGM.name) {
 			// Activity-owned playback (for example Radio DJ change_vibe) replaces
 			// the current track immediately unless preserveActive is set (autonomous

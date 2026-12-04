@@ -17,6 +17,15 @@ const LEVEL_PRIORITY: Record<LogLevel, number> = {
 };
 
 const currentLevel: LogLevel = "debug";
+const MAX_RECENT_LOGS = 200;
+const recentLogsBuffer: string[] = [];
+
+function recordRecentLog(formatted: string): void {
+	recentLogsBuffer.push(formatted);
+	if (recentLogsBuffer.length > MAX_RECENT_LOGS) {
+		recentLogsBuffer.splice(0, recentLogsBuffer.length - MAX_RECENT_LOGS);
+	}
+}
 
 function shouldLog(level: LogLevel): boolean {
 	// Entry/branch debug logs are DEV-ONLY (logging_principle P1): Vite defines
@@ -51,6 +60,15 @@ function bridgeToRust(level: LogLevel, formatted: string): void {
 
 // biome-ignore lint/complexity/noStaticOnlyClass: Logger is intentionally a static utility
 export class Logger {
+	static getRecentLogs(limit = MAX_RECENT_LOGS): string[] {
+		if (limit <= 0) return [];
+		return recentLogsBuffer.slice(-limit);
+	}
+
+	static clearRecentLogs(): void {
+		recentLogsBuffer.length = 0;
+	}
+
 	static debug(
 		component: string,
 		message: string,
@@ -58,6 +76,7 @@ export class Logger {
 	) {
 		if (!shouldLog("debug")) return;
 		const msg = formatMessage("debug", component, message, data);
+		recordRecentLog(msg);
 		globalThis.console.debug(msg);
 		bridgeToRust("debug", msg);
 	}
@@ -69,6 +88,7 @@ export class Logger {
 	) {
 		if (!shouldLog("info")) return;
 		const msg = formatMessage("info", component, message, data);
+		recordRecentLog(msg);
 		globalThis.console.info(msg);
 		bridgeToRust("info", msg);
 	}
@@ -80,6 +100,7 @@ export class Logger {
 	) {
 		if (!shouldLog("warn")) return;
 		const msg = formatMessage("warn", component, message, data);
+		recordRecentLog(msg);
 		globalThis.console.warn(msg);
 		bridgeToRust("warn", msg);
 	}
@@ -91,6 +112,7 @@ export class Logger {
 	) {
 		if (!shouldLog("error")) return;
 		const msg = formatMessage("error", component, message, data);
+		recordRecentLog(msg);
 		globalThis.console.error(msg);
 		bridgeToRust("error", msg);
 	}
