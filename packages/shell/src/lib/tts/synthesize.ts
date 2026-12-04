@@ -992,7 +992,10 @@ function pcm16ToWavBase64(
 export async function synthesizeTts(
 	opts: SynthesizeOpts,
 ): Promise<SynthesizeResult> {
-	if (opts.zeroShotPreset) {
+	if (
+		opts.zeroShotPreset &&
+		(opts.provider === "nextain" || opts.provider === "edge")
+	) {
 		const { referenceAudioBase64, localVoxCpm2BaseUrl, fetchImpl, ...preset } =
 			opts.zeroShotPreset;
 		const routed = await synthesizeZeroShotSpeech(
@@ -1015,14 +1018,15 @@ export async function synthesizeTts(
 						signal,
 						zeroShotPreset: undefined,
 					};
-					const cloudResult =
-						opts.provider === "edge"
-							? await synthEdge(fallbackOpts)
-							: await synthNextain(fallbackOpts);
-					return { audioBase64: cloudResult.audioBase64 };
+					return opts.provider === "edge"
+						? synthEdge(fallbackOpts)
+						: synthNextain(fallbackOpts);
 				},
 			},
 		);
+		if (routed.cloudResult) {
+			return { ...routed.cloudResult };
+		}
 		return { audioBase64: routed.audioBase64 };
 	}
 

@@ -14,6 +14,7 @@
   - `packages/shell/src/components/__tests__/StudioApp.test.tsx`
   - `packages/shell/src/apps/studio/__tests__/studio-registration.test.tsx`
   - `packages/shell/src/lib/tts/__tests__/sentence-pipeline.test.ts`
+  - `packages/shell/src/lib/tts/__tests__/synthesize.test.ts`
 
 ---
 
@@ -27,7 +28,9 @@
    - `tts_mode === "zero_shot_clone"`이더라도 `hasEmbeddedVoiceRef === true` 또는 비어 있지 않은 `voice_ref_path`/`ref_sha256`가 없으면 fail-closed로 `"cloud_preset"`(`"missing_embedded_voice_ref"`)을 선택한다.
    - `synthesizeZeroShotSpeech()`는 로컬 VoxCPM2(`http://127.0.0.1:22620`) 헬스 정상 시에도 `referenceAudioBase64`가 누락·비어 있거나(`"missing_reference_audio"`), 디코딩된 바이트의 SHA-256이 `preset.ref_sha256`과 불일치하면(`"reference_audio_sha256_mismatch"`) 로컬 엔진을 호출하지 않고 즉시 `"cloud_fallback"`으로 fail-closed 전환한다.
    - 검증 통과 시 `POST /v1/audio/speech`에 `reference_audio_base64`와 검증된 `reference_sha256`을 전달해 발화하며, `/health` 통과 후 `POST /v1/audio/speech`가 실패(HTTP 비-2xx·빈 응답·타임아웃·네트워크 오류)해도 즉시 `"cloud_fallback"`(`"local_voxcpm2_speech_failed"`)로 자동 전환한다.
-   - 셸 표준 TTS 파이프라인(`sentence-pipeline.ts` → `synthesizeTts()`)은 `getActiveStudioVoiceRefPreset()`에 `tts_mode === "zero_shot_clone"` 프리셋이 활성화되어 있으면 `zeroShotPreset`을 전달해 `synthesizeZeroShotSpeech()`로 라우팅하고 클라우드 폴백으로 `synthNextain`/`synthEdge`를 호출한다.
+   - 셸 표준 TTS 파이프라인(`sentence-pipeline.ts` → `synthesizeTts()`)은 `getActiveStudioVoiceRefPreset()`에 `tts_mode === "zero_shot_clone"` 프리셋이 활성화되어 있으면 `zeroShotPreset`을 전달한다.
+   - `synthesizeTts()`는 **클라우드 폴백 가능 provider(`"nextain"`, `"edge"`)일 때만** `zeroShotPreset` 분기(`synthesizeZeroShotSpeech()`)를 타며, 로컬 전용 provider(`"naia-local-voice"`, `"vllm"`)나 미지원 provider는 `zeroShotPreset`을 무시하고 기존 provider switch로 직행해 과금형 클라우드 게이트웨이로 폴백/유출되지 않는다.
+   - 클라우드 폴백 경로가 실행된 경우 `synthesizeZeroShotSpeech()`는 `cloudResult`를 그대로 보존하며, `synthesizeTts()`는 `audioBase64`뿐 아니라 `visemes`·`speechPlan`·`costUsd` 등 `SynthesizeResult` 전체 필드를 손실 없이 반환한다.
 3. **레퍼런스 음성 전처리·품질 검증·권리 동의·기본 제외 (`.nct` v0.2 호환)**:
    - `normalizeVoiceRefAudioToWav24kMono()`는 `.wav`/`.mp3` 업로드 및 마이크 녹음 블롭을 **24kHz mono 16-bit PCM WAV**로 정규화하고, `inspectVoiceRefWavBytes()`로 **3~15초, ≤ 2 MiB** 규격을 검증하며, `analyzeVoiceRefPcmQuality()`로 과다 무음(`NCT_VOICE_REF_SILENT`) 및 피크 클리핑(`NCT_VOICE_REF_CLIPPING`)을 거부한다.
    - `buildStudioVoiceRefDraft()`는 `consentConfirmed !== true`, 잘못된 `consent_scope`, 유효하지 않은 ISO-8601 `consent_at`을 `NCT_VOICE_REF_MISSING_CONSENT`로 fail-closed 거부하고 외부 공유 기본값 `includeVoiceRef: false`를 적용한다.

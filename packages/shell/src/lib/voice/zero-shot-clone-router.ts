@@ -164,21 +164,32 @@ export interface ZeroShotSpeechRequest {
 	speechTimeoutMs?: number;
 }
 
-export interface ZeroShotSpeechDeps {
+export interface ZeroShotCloudFallbackBase {
+	audioBase64: string;
+	mimeType?: string;
+}
+
+export interface ZeroShotSpeechDeps<
+	TCloud extends ZeroShotCloudFallbackBase = ZeroShotCloudFallbackBase,
+> {
 	probes?: ZeroShotTtsRouteProbes;
 	fetchImpl?: typeof fetch;
 	synthesizeCloudFallback: (
 		voice: string,
 		text: string,
 		signal?: AbortSignal,
-	) => Promise<{ audioBase64: string; mimeType?: string }>;
+	) => Promise<TCloud>;
 }
 
-export interface ZeroShotSpeechResult {
+export interface ZeroShotSpeechResult<
+	TCloud extends ZeroShotCloudFallbackBase = ZeroShotCloudFallbackBase,
+> {
 	audioBase64: string;
 	mimeType: string;
 	route: ZeroShotTtsRouteDecision;
 	usedTarget: "local_voxcpm2" | "cloud_preset" | "cloud_fallback";
+	/** Full result returned by `synthesizeCloudFallback` when a cloud path was used. */
+	cloudResult?: TCloud;
 }
 
 export type StudioVoiceRefDraftResult =
@@ -931,10 +942,12 @@ export function clearActiveStudioVoiceRefDraft(): void {
  * 3. If local `/v1/audio/speech` fails (even after `/health` succeeded), automatically
  *    falls back to `deps.synthesizeCloudFallback` (never silent).
  */
-export async function synthesizeZeroShotSpeech(
+export async function synthesizeZeroShotSpeech<
+	TCloud extends ZeroShotCloudFallbackBase = ZeroShotCloudFallbackBase,
+>(
 	request: ZeroShotSpeechRequest,
-	deps: ZeroShotSpeechDeps,
-): Promise<ZeroShotSpeechResult> {
+	deps: ZeroShotSpeechDeps<TCloud>,
+): Promise<ZeroShotSpeechResult<TCloud>> {
 	const fetchFn = deps.fetchImpl ?? deps.probes?.fetchImpl ?? globalThis.fetch;
 	const route = await resolveZeroShotTtsRoute(request.preset, {
 		...deps.probes,
@@ -952,6 +965,7 @@ export async function synthesizeZeroShotSpeech(
 			mimeType: cloud.mimeType ?? "audio/mpeg",
 			route,
 			usedTarget: route.target,
+			cloudResult: cloud,
 		};
 	}
 
@@ -974,6 +988,7 @@ export async function synthesizeZeroShotSpeech(
 			mimeType: cloud.mimeType ?? "audio/mpeg",
 			route: fallbackRoute,
 			usedTarget: "cloud_fallback",
+			cloudResult: cloud,
 		};
 	}
 
@@ -1000,6 +1015,7 @@ export async function synthesizeZeroShotSpeech(
 			mimeType: cloud.mimeType ?? "audio/mpeg",
 			route: fallbackRoute,
 			usedTarget: "cloud_fallback",
+			cloudResult: cloud,
 		};
 	}
 
@@ -1071,6 +1087,7 @@ export async function synthesizeZeroShotSpeech(
 			mimeType: cloud.mimeType ?? "audio/mpeg",
 			route: fallbackRoute,
 			usedTarget: "cloud_fallback",
+			cloudResult: cloud,
 		};
 	} finally {
 		clearTimeout(timer);

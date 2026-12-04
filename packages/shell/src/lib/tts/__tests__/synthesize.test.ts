@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetBgmSidecarBaseUrl } from "../../bgm-sidecar-url";
+import { Logger } from "../../logger";
 import {
 	clearLocalVoiceAccessToken,
 	localVoiceFacadeUrlFromReady,
 } from "../../voice/local-runtime";
-import { resetBgmSidecarBaseUrl } from "../../bgm-sidecar-url";
-import { Logger } from "../../logger";
 import {
-	arrayBufferToBase64,
-	deriveLanguageCode,
 	KIOSK_DEMO_VOICE_TIMEOUT_MS,
 	KIOSK_VOICE_REQUEST_TIMEOUT_MS,
 	LOCAL_VOICE_REQUEST_TIMEOUT_MS,
 	LocalVoiceTimeoutError,
+	arrayBufferToBase64,
+	deriveLanguageCode,
 	synthesizeTts,
 	warmLocalVoice,
 } from "../synthesize";
@@ -170,8 +170,20 @@ describe("synthesizeTts — nextain (gateway)", () => {
 
 	it("P0-6a sends include_visemes: true when requested and returns visemes from JSON or X-Azure-Visemes header", async () => {
 		const visemes = [
-			{ viseme_id: 0, audio_offset_us: 0, audio_offset_ms: 0, audio_offset_ticks: 0, unit: "sil" },
-			{ viseme_id: 1, audio_offset_us: 80_000, audio_offset_ms: 80, audio_offset_ticks: 800_000, unit: "vowel-open" },
+			{
+				viseme_id: 0,
+				audio_offset_us: 0,
+				audio_offset_ms: 0,
+				audio_offset_ticks: 0,
+				unit: "sil",
+			},
+			{
+				viseme_id: 1,
+				audio_offset_us: 80_000,
+				audio_offset_ms: 80,
+				audio_offset_ticks: 800_000,
+				unit: "vowel-open",
+			},
 		];
 		const fetchMock = vi
 			.fn()
@@ -200,11 +212,13 @@ describe("synthesizeTts — nextain (gateway)", () => {
 			gatewayUrl: "https://api.nextain.io",
 			includeVisemes: true,
 		});
-		expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject({
-			input: "안녕하세요",
-			voice: "ko-KR-SunHi:DragonHDLatestNeural",
-			include_visemes: true,
-		});
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject(
+			{
+				input: "안녕하세요",
+				voice: "ko-KR-SunHi:DragonHDLatestNeural",
+				include_visemes: true,
+			},
+		);
 		expect(jsonRes.visemes).toEqual(visemes);
 
 		const binRes = await synthesizeTts({
@@ -585,7 +599,9 @@ describe("synthesizeTts — nextain (gateway)", () => {
 			const slowBody = {
 				ok: true,
 				status: 200,
-				headers: { get: (k: string) => (k === "content-type" ? "audio/wav" : null) },
+				headers: {
+					get: (k: string) => (k === "content-type" ? "audio/wav" : null),
+				},
 				arrayBuffer: () =>
 					new Promise<ArrayBuffer>((_resolve, reject) => {
 						timeout.signal.addEventListener("abort", () =>
@@ -1699,5 +1715,24 @@ describe("synthesizeTts — zeroShotPreset provider boundary & cloud fallback me
 		expect(res.costUsd).toBe(0.0125);
 		expect(res.visemes).toEqual(visemes);
 		expect(res.speechPlan).toEqual(speechPlan);
+	});
+
+	it("rejects unknown providers even when zeroShotPreset is set instead of falling back to nextain", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+
+		await expect(
+			synthesizeTts({
+				text: "미지원 provider 테스트",
+				provider: "unknown-provider" as unknown as "nextain",
+				gatewayUrl: "https://gw.example",
+				naiaKey: "nk-test",
+				zeroShotPreset: {
+					...ZERO_SHOT_PRESET,
+					fetchImpl: fetchMock as unknown as typeof fetch,
+				},
+			}),
+		).rejects.toThrow("지원하지 않는 TTS provider");
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });
