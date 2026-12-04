@@ -579,4 +579,46 @@ describe("CharCardApp UI", () => {
 		expect(charxError).not.toHaveTextContent("20MB");
 		expect(charxError).toHaveTextContent("손상");
 	});
+
+	it("allows 400MB .risum files past UI size pre-check and reports per-format limits (RISUM 512MB) on FILE_TOO_LARGE", async () => {
+		const storage = createMemoryCardStorage();
+		render(<CharCardApp storage={storage} localeOverride="ko" />);
+		await waitFor(() => {
+			expect(screen.getByTestId("charcard-import-button")).not.toBeDisabled();
+		});
+
+		const fileInput = screen.getByTestId("charcard-file-input");
+
+		// 1) 400MB .risum passes UI size pre-check and imports successfully
+		const validRisumJson = JSON.stringify({
+			type: "risuModule",
+			module: {
+				name: "대용량 리수모듈",
+				description: "400MB 테스트",
+				lorebook: [],
+			},
+		});
+		const risum400Mb = new File([validRisumJson], "big-pack.risum", {
+			type: "application/octet-stream",
+		});
+		Object.defineProperty(risum400Mb, "size", { value: 400 * 1024 * 1024 });
+		fireEvent.change(fileInput, { target: { files: [risum400Mb] } });
+		await waitFor(() => {
+			expect(screen.getByTestId("charcard-detail-name")).toHaveTextContent(
+				"대용량 리수모듈",
+			);
+		});
+		expect(screen.queryByTestId("charcard-error-panel")).toBeNull();
+
+		// 2) >512MB .risum is rejected with FILE_TOO_LARGE showing RISUM 512MB limit
+		const risumTooBig = new File([validRisumJson], "too-big.risum", {
+			type: "application/octet-stream",
+		});
+		Object.defineProperty(risumTooBig, "size", { value: 520 * 1024 * 1024 });
+		fireEvent.change(fileInput, { target: { files: [risumTooBig] } });
+		const risumError = await screen.findByTestId("charcard-error-panel");
+		expect(risumError).toHaveTextContent("RISUM 512MB");
+		expect(risumError).toHaveTextContent("PNG/JSON 20MB");
+		expect(risumError).toHaveTextContent("NCT 300MB");
+	});
 });

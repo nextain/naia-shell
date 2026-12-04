@@ -266,9 +266,11 @@ describe("risum-parser", () => {
 		});
 	});
 
-	it("fails closed when exceeding file, JSON, lorebook, asset count, or single asset limits", () => {
-		// File size limit
-		const fakeTooLargeFile = new Uint8Array(MAX_RISUM_FILE_BYTES + 1);
+	it("fails closed when exceeding file, JSON, lorebook, asset count, or truncated asset limits", () => {
+		// File size limit (synthetic byteLength to avoid allocating 512MB+ in test)
+		const fakeTooLargeFile = Object.create(Uint8Array.prototype, {
+			byteLength: { value: MAX_RISUM_FILE_BYTES + 1 },
+		}) as Uint8Array;
 		expect(parseRisumBytes(fakeTooLargeFile)).toMatchObject({
 			ok: false,
 			code: "RISUM_FILE_TOO_LARGE",
@@ -318,23 +320,91 @@ describe("risum-parser", () => {
 			code: "RISUM_TOO_MANY_ASSETS",
 		});
 
-		// Single asset too large (declared in binary asset block header)
-		const mainBytes = encodeUtf8(JSON.stringify({ name: "OversizedAsset" }));
-		const assetTooLargeBin = new Uint8Array(
+		// Truncated oversized asset (declared length exceeds remaining bytes) must fail closed
+		const mainBytes = encodeUtf8(JSON.stringify({ name: "TruncatedOversized" }));
+		const truncatedOversizedBin = new Uint8Array(
 			2 + 4 + mainBytes.byteLength + 1 + 4,
 		);
-		const view = new DataView(assetTooLargeBin.buffer);
-		assetTooLargeBin[0] = 0x6f;
-		assetTooLargeBin[1] = 0x00;
+		const view = new DataView(truncatedOversizedBin.buffer);
+		truncatedOversizedBin[0] = 0x6f;
+		truncatedOversizedBin[1] = 0x00;
 		view.setUint32(2, mainBytes.byteLength, true);
-		assetTooLargeBin.set(mainBytes, 6);
+		truncatedOversizedBin.set(mainBytes, 6);
 		const markerOffset = 6 + mainBytes.byteLength;
-		assetTooLargeBin[markerOffset] = 0x01;
+		truncatedOversizedBin[markerOffset] = 0x01;
 		view.setUint32(markerOffset + 1, MAX_RISUM_SINGLE_ASSET_BYTES + 1, true);
-		expect(parseRisumBytes(assetTooLargeBin)).toMatchObject({
+		expect(parseRisumBytes(truncatedOversizedBin)).toMatchObject({
 			ok: false,
-			code: "RISUM_ASSET_TOO_LARGE",
+			code: "RISUM_TRUNCATED",
 		});
+	});
+
+	it("allows .risum files up to 512MB and safely skips oversized (>10MB) binary assets while keeping metadata, lorebook, and normal assets", () => {
+		expect(MAX_RISUM_FILE_BYTES).toBe(512 * 1024 * 1024);
+
+		const payloadObj = {
+			type: "risuModule",
+			module: {
+				id: "mod-large-01",
+				name: "Large Media Pack",
+				description: "Contains an oversized asset alongside normal assets",
+				namespace: "large.pack",
+				lorebook: [
+					{
+						key: "castle",
+						content: "An ancient stone fortress.",
+					},
+				],
+				assets: [
+					["small_bg", "", "png"],
+					["huge_clip", "", "mp4"],
+					["small_bgm", "", "ogg"],
+				],
+			},
+		};
+		const smallAsset1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+		// > 50MB single asset verifies both >50MB file acceptance and >10MB single asset skip
+		const oversizedAsset = new Uint8Array(51 * 1024 * 1024);
+		const smallAsset2 = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 5, 6]);
+		const bin = buildBinaryRisum(encodeUtf8(JSON.stringify(payloadObj)), [
+			smallAsset1,
+			oversizedAsset,
+			smallAsset2,
+		]);
+
+		const res = parseRisumBytes(bin);
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+
+		expect(res.module.name).toBe("Large Media Pack");
+		expect(res.module.description).toBe(
+			"Contains an oversized asset alongside normal assets",
+		);
+		expect(res.module.lorebook).toHaveLength(1);
+		expect(res.module.lorebook[0].keys).toEqual(["castle"]);
+		expect(res.module.assets).toEqual([
+			{
+				index: 0,
+				name: "small_bg",
+				ext: "png",
+				mimeType: "image/png",
+				byteLength: smallAsset1.byteLength,
+			},
+			{
+				index: 2,
+				name: "small_bgm",
+				ext: "ogg",
+				mimeType: "audio/ogg",
+				byteLength: smallAsset2.byteLength,
+			},
+		]);
+		expect(res.module.skippedOversizedAssets).toEqual([
+			{
+				index: 1,
+				name: "huge_clip",
+				byteLength: oversizedAsset.byteLength,
+			},
+		]);
 	});
 });
 

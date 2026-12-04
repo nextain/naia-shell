@@ -270,4 +270,22 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		);
 		expect(drawer.textContent).not.toContain("`");
 	});
+
+	it("does not render a duplicate '나이아 스튜디오' title inside the app header toolbar", () => {
+		render(<StudioApp environment="development" locale="ko" />);
+
+		const section = screen.getByTestId("naia-studio-app");
+		const header = section.querySelector("header");
+		expect(header).not.toBeNull();
+		expect(header?.querySelector("h1")).toBeNull();
+		expect(
+			screen.queryByRole("heading", { name: /나이아 스튜디오/ }),
+		).toBeNull();
+		expect(header?.textContent).not.toContain("🎬");
+
+		const toggleBtn = screen.getByTestId("studio-voice-ref-toggle");
+		const status = screen.getByTestId("studio-app-status");
+		expect(header?.contains(toggleBtn)).toBe(true);
+		expect(header?.contains(status)).toBe(true);
+	});
 });
