@@ -34,9 +34,7 @@ const VALID_LIGHT_SPEECH = {
 	anchor_box: { x: 140, y: 210, w: 96, h: 64 },
 };
 
-function makeLightManifest(
-	overrides: Partial<NvaManifest> = {},
-): NvaManifest {
+function makeLightManifest(overrides: Partial<NvaManifest> = {}): NvaManifest {
 	return {
 		nva_version: "0.2",
 		canvas: { width: 406, height: 720 },
@@ -136,9 +134,9 @@ describe("Track 1 Light speech manifest parsing & non-fallback contract (D17-rev
 
 	it("hasLightSpeechTier is false for full/omitted bundles even if speech_light is attached", () => {
 		expect(hasLightSpeechTier(makeLightManifest())).toBe(true);
-		expect(
-			hasLightSpeechTier(makeLightManifest({ speech_tier: "full" })),
-		).toBe(false);
+		expect(hasLightSpeechTier(makeLightManifest({ speech_tier: "full" }))).toBe(
+			false,
+		);
 		expect(
 			hasLightSpeechTier(makeLightManifest({ speech_tier: undefined })),
 		).toBe(false);
@@ -204,13 +202,11 @@ describe("LightSpeechStage playback & PrebakedAvatarRenderer integration", () =>
 		} as unknown as CanvasRenderingContext2D;
 
 		const origCreateElement = document.createElement.bind(document);
-		vi.spyOn(document, "createElement").mockImplementation(((
-			tag: string,
-		) => {
+		vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
 			const el = origCreateElement(tag);
 			if (tag === "canvas") {
 				vi.spyOn(el as HTMLCanvasElement, "getContext").mockReturnValue(
-					fakeCtx,
+					fakeCtx as never,
 				);
 			}
 			return el;
@@ -280,7 +276,10 @@ describe("LightSpeechStage playback & PrebakedAvatarRenderer integration", () =>
 		});
 
 		const badPlan = {
-			...makeBrowserTimedPlan([{ unit: "sil", start_us: 0, end_us: 500_000 }], 500_000),
+			...makeBrowserTimedPlan(
+				[{ unit: "sil", start_us: 0, end_us: 500_000 }],
+				500_000,
+			),
 			quality_mode: "invalid-mode" as unknown as "browser-timed",
 		};
 		expect(await stage.start({ plan: badPlan, clock: () => 0 })).toBe(false);
@@ -323,9 +322,47 @@ describe("LightSpeechStage playback & PrebakedAvatarRenderer integration", () =>
 			resolveAssetUrl: async () => "blob:idle",
 			loadAssetBlob: async () => new Blob(["png"], { type: "image/png" }),
 		});
-		fullRenderer.start(document.createElement("video"), document.createElement("canvas"));
+		fullRenderer.start(
+			document.createElement("video"),
+			document.createElement("canvas"),
+		);
 		expect(fullRenderer.speechTier).toBe("full");
 		expect(fullRenderer.canPlaySpeechPlans()).toBe(false);
 		fullRenderer.stop();
+	});
+
+	it("warmAssets loads all 6 frames once and a newer stop/prepare supersedes earlier preparation", async () => {
+		const host = document.createElement("video");
+		const loadAsset = vi.fn(
+			async (path: string) => new Blob([path], { type: "image/png" }),
+		);
+		const stage = new LightSpeechStage({
+			manifest: makeLightManifest(),
+			host,
+			loadAsset,
+			decodeImage: vi.fn(
+				async (_blob, key) =>
+					({ __lightFrameKey: key }) as unknown as CanvasImageSource,
+			),
+			requestFrame: () => 1,
+			cancelFrame: vi.fn(),
+		});
+
+		await stage.warmAssets();
+		expect(stage.assetsLoaded).toBe(true);
+		expect(loadAsset).toHaveBeenCalledTimes(6);
+
+		const plan = makeAlignedPlan(
+			[{ unit: "vowel-open", start_us: 0, end_us: 500_000 }],
+			500_000,
+		);
+		const prepared = await stage.prepare(plan);
+		expect(prepared).toBeTruthy();
+		expect(loadAsset).toHaveBeenCalledTimes(6);
+
+		stage.stop();
+		expect(await prepared?.play(() => 0.1)).toBe(false);
+		expect(stage.speaking).toBe(false);
+		stage.dispose();
 	});
 });

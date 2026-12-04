@@ -314,3 +314,6 @@ export function getSpeechTierBadgeLabel(
 		? "축약 발화 (Light)"
 		: "Light Speech";
 }
+
+export const validateLightTierManifest = validateLightMouthOpennessGate;
+export const assertLightTierManifestValid = assertLightMouthOpennessGate;

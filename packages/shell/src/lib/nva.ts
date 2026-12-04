@@ -6,9 +6,12 @@
 // 브라우저(VideoAvatarCanvas)는 cascade 토킹 모드에서 façade(/load_nva)가 이 번들을 로드해
 // face_bbox 헤드토킹을 렌더한다. cascade `output_cascade/nva_loader.py` 와 필드/파생 로직 parity.
 
-import type {
-	NvaLightSpeechManifest,
-	NvaSpeechTier,
+import {
+	type NvaLightSpeechManifest,
+	type NvaSpeechTier,
+	assertLightTierManifestValid,
+	parseNvaLightSpeechManifest,
+	resolveNvaSpeechTier,
 } from "./avatar/nva-speech/speech-tier-schema";
 
 export interface NvaAnimation {
@@ -280,6 +283,17 @@ export function parseNvaManifest(raw: string): NvaManifest {
 	// 재생 가능한 default idle 클립이 있어야 한다 — 없으면 defaultClipOf 가 throw(빈/무클립/idle부재 거부).
 	// (재정의 규약 = 시작 idle 베이스 필수. cascade 는 idle=None 을 관대히 허용하나 셸 검증 게이트는 요구.)
 	defaultClipOf(manifest);
+	const tier = resolveNvaSpeechTier(manifest);
+	if (tier === "light") {
+		if (manifest.speech_light === undefined) {
+			throw new Error(
+				'Invalid NVA manifest: speech_light is required when speech_tier is "light".',
+			);
+		}
+		const parsedLight = parseNvaLightSpeechManifest(manifest.speech_light);
+		assertLightTierManifestValid(parsedLight);
+		manifest.speech_light = parsedLight;
+	}
 	return manifest;
 }
 
@@ -336,6 +350,11 @@ export function collectNvaManifestClipPaths(manifest: NvaManifest): string[] {
 	)) {
 		pushClip(clipKey);
 		pushClip(stackedClip);
+	}
+	if (manifest.speech_light?.frames) {
+		for (const framePath of Object.values(manifest.speech_light.frames)) {
+			pushClip(framePath);
+		}
 	}
 	return paths;
 }

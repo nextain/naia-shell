@@ -17,6 +17,15 @@ import {
 	CanonicalSpeechStage,
 	hasCanonicalSpeechMotion,
 } from "./nva-speech/canonical-speech-stage";
+import {
+	LightSpeechStage,
+	type SpeechStageLike,
+	hasLightSpeechTier,
+} from "./nva-speech/light-speech-stage";
+import {
+	type NvaSpeechTier,
+	resolveNvaSpeechTier,
+} from "./nva-speech/speech-tier-schema";
 import type {
 	AvatarSpeechTiming,
 	PreparedSpeech,
@@ -65,8 +74,8 @@ interface Config {
 	loadAssetBlob?: (path: string) => Promise<Blob>;
 	/** Optional ordered fallback resolver (e.g. `.stacked.mp4` -> `.mp4` -> `.webm` on WKWebView). */
 	resolveClipCandidates?: (path: string) => Promise<ResolvedNvaClipSource[]>;
-	/** Test seam for the canonical speech stage. */
-	createSpeechStage?: (host: HTMLVideoElement) => CanonicalSpeechStage | null;
+	/** Test seam for the canonical or light speech stage. */
+	createSpeechStage?: (host: HTMLVideoElement) => SpeechStageLike | null;
 	onSpeaking?: (speaking: boolean) => void;
 	createStackedAlpha?: () => StackedAlphaCompositorLike;
 	onPlaybackFailure?: (reason: string) => void;
@@ -147,8 +156,8 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private raf = 0;
 	private running = false;
 	private playbackTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
-	private speechStage: CanonicalSpeechStage | null = null;
-	private prefetchedSpeechStage: CanonicalSpeechStage | null = null;
+	private speechStage: SpeechStageLike | null = null;
+	private prefetchedSpeechStage: SpeechStageLike | null = null;
 	/** Owner of the current prefetch; a superseded prefetch must not cancel a newer one on a reused stage. */
 	private prefetchTicket: object | null = null;
 	/**
@@ -156,7 +165,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	 * SpeechPlayer that verifies and loads the whole bundle again; a reused
 	 * one takes the player's same-bundle path, so standby prepare stays short.
 	 */
-	private spareSpeechStage: CanonicalSpeechStage | null = null;
+	private spareSpeechStage: SpeechStageLike | null = null;
 	private spareSpeechHost: HTMLVideoElement | null = null;
 	private speechKeyColor: string | undefined;
 	private readonly useWebClipBlobs = isWebMode();
@@ -212,6 +221,10 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	get modelId(): string | undefined {
 		return this.config.modelId;
+	}
+
+	get speechTier(): NvaSpeechTier {
+		return resolveNvaSpeechTier(this.config.manifest);
 	}
 
 	start(video: HTMLVideoElement, canvas: HTMLCanvasElement): void {
@@ -589,7 +602,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	/** Stop a stage without dropping its loaded bundle; keep one as the spare. */
 	private retireSpeechStage(
-		stage: CanonicalSpeechStage,
+		stage: SpeechStageLike,
 		host: HTMLVideoElement,
 	): void {
 		if (stage === this.spareSpeechStage) return;
@@ -604,7 +617,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	private takeSpareSpeechStage(
 		host: HTMLVideoElement,
-	): CanonicalSpeechStage | null {
+	): SpeechStageLike | null {
 		const stage = this.spareSpeechStage;
 		if (!stage) return null;
 		if (this.spareSpeechHost !== host) {
@@ -629,9 +642,23 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	private createSpeechStage(
 		host: HTMLVideoElement,
-	): CanonicalSpeechStage | null {
+	): SpeechStageLike | null {
 		if (this.config.createSpeechStage)
 			return this.config.createSpeechStage(host);
+		const tier = resolveNvaSpeechTier(this.config.manifest);
+		if (tier === "light") {
+			if (!hasLightSpeechTier(this.config.manifest)) return null;
+			try {
+				return new LightSpeechStage({
+					manifest: this.config.manifest,
+					host,
+					loadAsset: (path) => this.loadAssetBlob(path),
+				});
+			} catch {
+				return null;
+			}
+		}
+		// D17-rev1: Full bundles NEVER fall back to LightSpeechStage.
 		if (!hasCanonicalSpeechMotion(this.config.manifest)) return null;
 		try {
 			return new CanonicalSpeechStage({

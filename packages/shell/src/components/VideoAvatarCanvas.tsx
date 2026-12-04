@@ -9,6 +9,10 @@ import {
 } from "../lib/avatar/camera-actions";
 import { resolveWebNvaAssetUrl } from "../lib/avatar/nva-speech/speech-asset-prewarm";
 import {
+	getSpeechTierBadgeLabel,
+	resolveNvaSpeechTier,
+} from "../lib/avatar/nva-speech/speech-tier-schema";
+import {
 	createDesktopNvaAssetBlobLoader,
 	isStackedAlphaClipUrl,
 	isWebKitWithoutVp9Alpha,
@@ -699,6 +703,12 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		};
 	}, [video]);
 
+	const speechTier = manifest ? resolveNvaSpeechTier(manifest) : "full";
+	const speechTierBadge =
+		mode === "prebaked" && manifest
+			? getSpeechTierBadgeLabel(speechTier, getLocale())
+			: null;
+
 	return (
 		<div
 			ref={avatarAreaRef}
@@ -706,6 +716,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			data-nva-model={nvaModel ?? ""}
 			data-video-avatar-mode={mode}
 			data-video-avatar-loaded={mode === "prebaked" ? "true" : "false"}
+			data-video-avatar-speech-tier={speechTier}
 			data-video-avatar-error={error}
 			data-video-avatar-dragging={isDragging ? "true" : "false"}
 			data-video-avatar-pan={`${Math.round(pan.x)},${Math.round(pan.y)}`}
@@ -751,6 +762,28 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					visibility: mode === "error" ? "hidden" : "visible",
 				}}
 			/>
+			{speechTierBadge && (
+				<span
+					data-video-avatar-speech-tier-badge={speechTier}
+					style={{
+						position: "absolute",
+						top: 10,
+						right: 10,
+						zIndex: 2,
+						padding: "3px 8px",
+						borderRadius: 999,
+						fontSize: 11,
+						fontWeight: 600,
+						lineHeight: 1.3,
+						background: "rgba(15, 23, 42, 0.78)",
+						color: "#f8fafc",
+						border: "1px solid rgba(148, 163, 184, 0.45)",
+						pointerEvents: "none",
+					}}
+				>
+					{speechTierBadge}
+				</span>
+			)}
 			{mode !== "prebaked" && (
 				<output data-video-avatar-status={mode} aria-live="polite">
 					{mode === "loading"
