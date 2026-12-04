@@ -175,4 +175,75 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			"Unsupported codec",
 		);
 	});
+
+	it("shows the Light speech tier badge for speech_tier='light' bundles and hides it for Full bundles", async () => {
+		const { container: fullContainer, unmount: unmountFull } = render(
+			<VideoAvatarCanvas nvaModel="naia" />,
+		);
+		await vi.waitFor(() =>
+			expect(
+				fullContainer.querySelector("[data-video-avatar]"),
+			).toHaveAttribute("data-video-avatar-loaded", "true"),
+		);
+		expect(
+			fullContainer.querySelector("[data-video-avatar]"),
+		).toHaveAttribute("data-video-avatar-speech-tier", "full");
+		expect(
+			fullContainer.querySelector("[data-video-avatar-speech-tier-badge]"),
+		).toBeNull();
+		unmountFull();
+
+		activeManifest = btoa(
+			JSON.stringify({
+				nva_version: "0.2",
+				canvas: { width: 406, height: 720 },
+				animations: {
+					idle: { clip: "clips/body.webm", loop: true, can_talk: false },
+				},
+				vrm_slots: {
+					profile: {
+						generation_mode: "prebaked_webm_only",
+						default_locale: "ko-KR",
+					},
+					speech: {},
+				},
+				speech_tier: "light",
+				speech_light: {
+					version: 1,
+					frames: {
+						closed: "speech_light/closed.png",
+						a: "speech_light/a.png",
+						i: "speech_light/i.png",
+						u: "speech_light/u.png",
+						e: "speech_light/e.png",
+						o: "speech_light/o.png",
+					},
+					openness_scores: {
+						a: 0.22,
+						i: 0.14,
+						u: 0.13,
+						e: 0.18,
+						o: 0.2,
+					},
+					anchor_box: { x: 120, y: 200, w: 96, h: 64 },
+				},
+			}),
+		);
+		const { container: lightContainer } = render(
+			<VideoAvatarCanvas nvaModel="naia-light" />,
+		);
+		await vi.waitFor(() =>
+			expect(
+				lightContainer.querySelector("[data-video-avatar]"),
+			).toHaveAttribute("data-video-avatar-loaded", "true"),
+		);
+		expect(
+			lightContainer.querySelector("[data-video-avatar]"),
+		).toHaveAttribute("data-video-avatar-speech-tier", "light");
+		const badge = lightContainer.querySelector(
+			'[data-video-avatar-speech-tier-badge="light"]',
+		);
+		expect(badge).toBeTruthy();
+		expect(badge?.textContent).toMatch(/축약 발화 \(Light\)|Light Speech/);
+	});
 });
