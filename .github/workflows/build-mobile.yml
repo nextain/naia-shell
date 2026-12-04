@@ -84,7 +84,7 @@ jobs:
           VITE_NAIA_INSTANCE: ${{ env.NAIA_MOBILE_INSTANCE }}
           VITE_NAIA_MOBILE_CAPACITOR: "1"
         run: |
-          pnpm run build:web
+          ./node_modules/.bin/vite build --mode web --outDir dist-web
           test -f dist-web/index.html
 
       - name: Initialize isolated Capacitor Android project and sync dist-web
