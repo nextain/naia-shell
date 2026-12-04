@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import capacitorConfig from "../../../capacitor.config";
+import capacitorConfig from "../../../../capacitor.config";
 import {
 	MOBILE_OAUTH_REDIRECT_URL,
 	getMobileBridgeTransportPolicy,
@@ -94,9 +94,9 @@ describe("capacitor-runtime", () => {
 		});
 
 		it("returns normalized HTTPS callback URL for valid HTTPS origins in non-native runtime", () => {
-			expect(resolveMobileOAuthRedirectUrl("https://www.naia.land", false)).toBe(
-				"https://www.naia.land/auth/callback",
-			);
+			expect(
+				resolveMobileOAuthRedirectUrl("https://www.naia.land", false),
+			).toBe("https://www.naia.land/auth/callback");
 			expect(
 				resolveMobileOAuthRedirectUrl("https://dev.naia.land/app?foo=1", false),
 			).toBe("https://dev.naia.land/auth/callback");
@@ -128,12 +128,15 @@ describe("capacitor-runtime", () => {
 
 		it("registers and removes backButton listener when Capacitor App plugin is available", async () => {
 			const remove = vi.fn();
-			let registeredCallback: ((event: { canGoBack?: boolean }) => void) | null =
-				null;
-			const addListener = vi.fn((_eventName: string, cb: (event: { canGoBack?: boolean }) => void) => {
-				registeredCallback = cb;
-				return Promise.resolve({ remove });
-			});
+			const holder: {
+				cb: ((event: { canGoBack?: boolean }) => void) | null;
+			} = { cb: null };
+			const addListener = vi.fn(
+				(_eventName: string, cb: (event: { canGoBack?: boolean }) => void) => {
+					holder.cb = cb;
+					return Promise.resolve({ remove });
+				},
+			);
 			const onBack = vi.fn();
 			const cleanup = registerMobileBackButtonHandler(onBack, {
 				Capacitor: {
@@ -141,10 +144,36 @@ describe("capacitor-runtime", () => {
 					Plugins: { App: { addListener } },
 				},
 			});
-			expect(addListener).toHaveBeenCalledWith("backButton", expect.any(Function));
-			registeredCallback?.({ canGoBack: true });
+			expect(addListener).toHaveBeenCalledWith(
+				"backButton",
+				expect.any(Function),
+			);
+			holder.cb?.({ canGoBack: true });
 			expect(onBack).toHaveBeenCalledWith({ canGoBack: true });
 			cleanup();
+			await Promise.resolve();
+			expect(remove).toHaveBeenCalledTimes(1);
+		});
+
+		it("removes listener immediately if cleanup runs before addListener resolves", async () => {
+			const remove = vi.fn();
+			const deferred: {
+				resolve: ((h: { remove: () => void }) => void) | null;
+			} = { resolve: null };
+			const addListener = vi.fn(
+				() =>
+					new Promise<{ remove: () => void }>((resolvePromise) => {
+						deferred.resolve = resolvePromise;
+					}),
+			);
+			const cleanup = registerMobileBackButtonHandler(vi.fn(), {
+				Capacitor: {
+					isNativePlatform: () => true,
+					Plugins: { App: { addListener } },
+				},
+			});
+			cleanup();
+			deferred.resolve?.({ remove });
 			await Promise.resolve();
 			expect(remove).toHaveBeenCalledTimes(1);
 		});
@@ -177,7 +206,9 @@ describe("capacitor.config.ts contract", () => {
 			...Object.keys(pkg.dependencies ?? {}),
 			...Object.keys(pkg.devDependencies ?? {}),
 		];
-		expect(allDeps.filter((name) => name.startsWith("@capacitor/"))).toEqual([]);
+		expect(allDeps.filter((name) => name.startsWith("@capacitor/"))).toEqual(
+			[],
+		);
 	});
 });
 

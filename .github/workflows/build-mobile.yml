@@ -1,0 +1,149 @@
+name: build mobile (android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      instance:
+        description: Target Naia instance for the mobile debug APK
+        required: true
+        type: choice
+        default: dev
+        options:
+          - dev
+          - prod
+
+concurrency:
+  group: build-mobile-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NAIA_MOBILE_INSTANCE: ${{ inputs.instance || 'dev' }}
+      CAPACITOR_STAGE_DIR: /tmp/naia-capacitor-android
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: 10.34.5
+
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.1"
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Clone required public naia-agent runtime source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init ../naia-agent
+          git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
+          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
+          git -C ../naia-agent checkout --detach FETCH_HEAD
+
+      - name: Build packages/shell web bundle (dist-web)
+        working-directory: packages/shell
+        env:
+          NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent
+          VITE_NAIA_INSTANCE: ${{ env.NAIA_MOBILE_INSTANCE }}
+          VITE_NAIA_MOBILE_CAPACITOR: "1"
+        run: |
+          pnpm run build:web
+          test -f dist-web/index.html
+
+      - name: Initialize isolated Capacitor Android project and sync dist-web
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$CAPACITOR_STAGE_DIR"
+          mkdir -p "$CAPACITOR_STAGE_DIR"
+          cp packages/shell/capacitor.config.ts "$CAPACITOR_STAGE_DIR/capacitor.config.ts"
+          cp -R packages/shell/dist-web "$CAPACITOR_STAGE_DIR/dist-web"
+          cd "$CAPACITOR_STAGE_DIR"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund \
+            @capacitor/core@6 \
+            @capacitor/cli@6 \
+            @capacitor/android@6 \
+            @capacitor/app@6 \
+            typescript
+          npx cap add android
+          npx cap sync android
+
+      - name: Register land.naia.app OAuth deep-link intent filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST="$CAPACITOR_STAGE_DIR/android/app/src/main/AndroidManifest.xml"
+          test -f "$MANIFEST"
+          node -e '
+            const fs = require("node:fs");
+            const p = process.argv[1];
+            let xml = fs.readFileSync(p, "utf8");
+            if (!xml.includes("land.naia.app")) {
+              const intent = [
+                "            <intent-filter>",
+                "                <action android:name=\"android.intent.action.VIEW\" />",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />",
+                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
+                "                <data android:scheme=\"land.naia.app\" android:host=\"auth\" android:pathPrefix=\"/callback\" />",
+                "            </intent-filter>",
+                "        </activity>"
+              ].join("\n");
+              xml = xml.replace("</activity>", intent);
+              fs.writeFileSync(p, xml, "utf8");
+            }
+          ' "$MANIFEST"
+
+      - name: Build Android debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CAPACITOR_STAGE_DIR/android"
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Smoke-verify APK size and AndroidManifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW_APK="$CAPACITOR_STAGE_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
+          OUT_DIR="$GITHUB_WORKSPACE/packages/shell/dist-mobile"
+          OUT_APK="$OUT_DIR/Naia-mobile-${NAIA_MOBILE_INSTANCE}-debug.apk"
+          mkdir -p "$OUT_DIR"
+          test -f "$RAW_APK"
+          cp "$RAW_APK" "$OUT_APK"
+          APK_BYTES=$(stat -c%s "$OUT_APK")
+          echo "Built APK: $OUT_APK (${APK_BYTES} bytes)"
+          test "$APK_BYTES" -gt 100000
+          unzip -l "$OUT_APK" | grep -q "AndroidManifest.xml"
+          unzip -l "$OUT_APK" | grep -q "assets/public/index.html"
+
+      - name: Upload Android debug APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Naia-mobile-${{ env.NAIA_MOBILE_INSTANCE }}-debug.apk
+          path: packages/shell/dist-mobile/Naia-mobile-${{ env.NAIA_MOBILE_INSTANCE }}-debug.apk
+          if-no-files-found: error
+          retention-days: 14
