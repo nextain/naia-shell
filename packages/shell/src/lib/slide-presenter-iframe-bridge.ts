@@ -1,3 +1,4 @@
+import { NAIA_WEB_BASE_URL } from "./config";
 import { Logger } from "./logger";
 import {
 	SLIDE_PRESENTER_CANCEL_EVENT,
@@ -36,7 +37,7 @@ function isTrustedOpaqueSlidesFrame(
 			const base =
 				typeof window !== "undefined" && window.location?.href
 					? window.location.href
-					: "https://naia.land/";
+					: `${NAIA_WEB_BASE_URL.replace(/\/+$/u, "")}/`;
 			parsed = new URL(rawSrc, base);
 		} catch {
 			continue;
