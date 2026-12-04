@@ -73,7 +73,7 @@ jobs:
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
           git -C ../naia-agent fetch --depth 1 origin b5adafd97024980a083e8dfc23fa8f4272dbb88e
           git -C ../naia-agent checkout --detach FETCH_HEAD
-          git clone --depth 1 https://github.com/nextain/naia-adk.git ../naia-adk
+          git clone https://github.com/nextain/naia-adk.git ../naia-adk
           pnpm --dir ../naia-adk install --filter @naia-adk/dashboard... --no-frozen-lockfile
 
       - name: Build packages/shell web bundle (dist-web)
