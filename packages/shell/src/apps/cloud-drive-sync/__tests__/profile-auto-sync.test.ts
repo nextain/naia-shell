@@ -109,7 +109,10 @@ function createMemoryAdapter(): {
 	adapter: CloudDriveAdapter;
 	remote: Map<string, { entry: RemoteFileEntry; data: Uint8Array }>;
 } {
-	const remote = new Map<string, { entry: RemoteFileEntry; data: Uint8Array }>();
+	const remote = new Map<
+		string,
+		{ entry: RemoteFileEntry; data: Uint8Array }
+	>();
 	let seq = 1;
 
 	const adapter: CloudDriveAdapter = {
@@ -180,17 +183,20 @@ describe("profile-sync", () => {
 			"alpha\u0000",
 		];
 		for (const raw of invalidIds) {
-			expect(() => sanitizeSyncProfileId(raw), `expected reject: ${raw}`).toThrow();
+			expect(
+				() => sanitizeSyncProfileId(raw),
+				`expected reject: ${raw}`,
+			).toThrow();
 		}
 	});
 
 	it("builds profile remote paths under Apps/Naia/profiles/<profileId>/ and blocks path traversal", () => {
-		expect(
-			buildProfileRemotePath("alpha", "naia-settings/config.json"),
-		).toBe("Apps/Naia/profiles/alpha/naia-settings/config.json");
-		expect(
-			buildProfileRemotePath(undefined, "work/alpha.nct"),
-		).toBe("Apps/Naia/profiles/default/work/alpha.nct");
+		expect(buildProfileRemotePath("alpha", "naia-settings/config.json")).toBe(
+			"Apps/Naia/profiles/alpha/naia-settings/config.json",
+		);
+		expect(buildProfileRemotePath(undefined, "work/alpha.nct")).toBe(
+			"Apps/Naia/profiles/default/work/alpha.nct",
+		);
 
 		const badRelPaths = [
 			"",
@@ -253,6 +259,53 @@ describe("profile-sync", () => {
 		expect(localWins.loser).toBe("remote");
 		expect(localWins.backupRemotePath).toBe(
 			"Apps/Naia/profiles/work/.backups/20261204T043015Z-memory-personal.json",
+		);
+
+		// Deterministic tie-break (equal updatedAt -> local wins) and invalid timestamp fail-closed
+		const tied = resolveProfileSyncConflict(
+			{
+				path: "work/notes.md",
+				updatedAt: "2026-12-04T04:20:00.000Z",
+			},
+			{
+				path: "work/notes.md",
+				updatedAt: "2026-12-04T04:20:00.000Z",
+			},
+			{ profileId: "alpha", now },
+		);
+		expect(tied.winner).toBe("local");
+		expect(tied.loser).toBe("remote");
+
+		expect(() =>
+			resolveProfileSyncConflict(
+				{ path: "work/notes.md", updatedAt: "not-a-date" },
+				{ path: "work/notes.md", updatedAt: "2026-12-04T04:20:00.000Z" },
+				{ profileId: "alpha", now },
+			),
+		).toThrow(/sync_invalid_updated_at/);
+	});
+
+	it("isolates profile-scoped adapter listings and skips .backups snapshots", async () => {
+		const { adapter } = createMemoryAdapter();
+		await adapter.uploadFile(
+			"Apps/Naia/profiles/alpha/work/doc.md",
+			new TextEncoder().encode("alpha"),
+		);
+		await adapter.uploadFile(
+			"Apps/Naia/profiles/alpha/.backups/20261204T043015Z-doc.md",
+			new TextEncoder().encode("backup"),
+		);
+		await adapter.uploadFile(
+			"Apps/Naia/profiles/work/work/other.md",
+			new TextEncoder().encode("work"),
+		);
+
+		const alphaAdapter = createProfileScopedAdapter(adapter, "alpha");
+		const listed = await alphaAdapter.listFiles();
+		expect(listed.map((f) => f.path)).toEqual(["work/doc.md"]);
+
+		expect(() => createProfileScopedAdapter(alphaAdapter, "work")).toThrow(
+			/sync_profile_adapter_mismatch/,
 		);
 	});
 });
@@ -428,9 +481,59 @@ describe("auto-sync-controller", () => {
 		expect(uploadedText).toContain('"theme": "dark"');
 		expect(uploadedText).toContain('"maxTokens": 4096');
 		expect(uploadedText).not.toContain("sk-secret-must-not-upload");
-		expect(
-			remote.has("Apps/Naia/profiles/alpha/naia-settings/llm.json"),
-		).toBe(false);
+		expect(remote.has("Apps/Naia/profiles/alpha/naia-settings/llm.json")).toBe(
+			false,
+		);
+
+		controller.dispose();
+	});
+
+	it("serializes visibilitychange pulls behind an in-flight push and coalesces duplicates", async () => {
+		const doc = createFakeDocument("hidden");
+		const order: string[] = [];
+		let resolvePush!: () => void;
+		const push = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					order.push("push:start");
+					resolvePush = () => {
+						order.push("push:end");
+						resolve();
+					};
+				}),
+		);
+		const pull = vi.fn(async () => {
+			order.push("pull");
+		});
+		const onError = vi.fn();
+
+		const controller = createAutoSyncController({
+			profileId: "alpha",
+			pull,
+			push,
+			pullOnStart: false,
+			documentTarget: doc,
+			onError,
+		});
+
+		controller.start();
+		const pushPromise = controller.flushPush();
+		expect(push).toHaveBeenCalledTimes(1);
+		expect(pull).toHaveBeenCalledTimes(0);
+
+		// Multiple visibilitychange->visible while push is running must queue ONE pull after push finishes
+		doc.setVisibilityState("visible");
+		doc.setVisibilityState("hidden");
+		doc.setVisibilityState("visible");
+		expect(pull).toHaveBeenCalledTimes(0);
+
+		resolvePush();
+		await pushPromise;
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(pull).toHaveBeenCalledTimes(1);
+		expect(order).toEqual(["push:start", "push:end", "pull"]);
+		expect(onError).not.toHaveBeenCalled();
 
 		controller.dispose();
 	});
