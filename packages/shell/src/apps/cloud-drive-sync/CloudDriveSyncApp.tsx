@@ -5,6 +5,7 @@ import { createGoogleDriveAdapter } from "./google-drive-adapter";
 import {
 	buildAuthorizeUrl,
 	clearTokens,
+	exchangeAuthorizationCode,
 	generateCodeChallenge,
 	generateCodeVerifier,
 	loadTokens,
@@ -42,6 +43,18 @@ export interface CloudDriveSyncAppProps {
 	) => CloudDriveAdapter;
 	initialAccessToken?: string;
 	defaultClientIds?: Partial<Record<CloudDriveProviderId, string>>;
+}
+
+const OAUTH_PENDING_STORAGE_KEY = "naia.cloud-drive-sync.oauth.pending";
+const OAUTH_CALLBACK_MESSAGE_TYPE = "naia-cloud-drive-oauth-callback";
+const OAUTH_BROADCAST_CHANNEL = "naia-cloud-drive-oauth";
+
+interface PendingOAuthState {
+	provider: CloudDriveProviderId;
+	state: string;
+	verifier: string;
+	clientId: string;
+	redirectUri: string;
 }
 
 const REMOTE_FOLDER_STORAGE_KEY = "naia-cloud-drive-remote-folders";
@@ -188,6 +201,7 @@ export function CloudDriveSyncApp({
 	const [busy, setBusy] = useState(false);
 	const [statusMessage, setStatusMessage] = useState<string>("");
 	const abortRef = useRef<AbortController | null>(null);
+	const pendingOAuthRef = useRef<PendingOAuthState | null>(null);
 
 	const appendLog = useCallback(
 		(level: SyncLogEntry["level"], message: string, path?: string) => {
@@ -272,17 +286,43 @@ export function CloudDriveSyncApp({
 				typeof window !== "undefined"
 					? `${window.location.origin}/oauth/callback`
 					: "https://localhost/oauth/callback";
+			const pending: PendingOAuthState = {
+				provider,
+				state,
+				verifier,
+				clientId: currentClientId.trim(),
+				redirectUri,
+			};
+			pendingOAuthRef.current = pending;
+			try {
+				if (typeof sessionStorage !== "undefined") {
+					sessionStorage.setItem(
+						OAUTH_PENDING_STORAGE_KEY,
+						JSON.stringify(pending),
+					);
+				}
+			} catch {
+				// ignore sessionStorage failure
+			}
 			const authUrl = buildAuthorizeUrl({
 				provider,
-				clientId: currentClientId.trim(),
+				clientId: pending.clientId,
 				redirectUri,
 				codeChallenge: challenge,
 				state,
+				scope:
+					provider === "onedrive"
+						? "Files.ReadWrite offline_access"
+						: undefined,
 			});
 			appendLog("info", `OAuth PKCE 인증 URL 생성 완료 (${provider})`);
 			setStatusMessage("브라우저 인증 창을 열어 연결을 진행하세요.");
 			if (typeof window !== "undefined" && typeof window.open === "function") {
-				window.open(authUrl, "_blank", "noopener,noreferrer");
+				window.open(
+					authUrl,
+					"naia-cloud-drive-oauth",
+					"width=540,height=680",
+				);
 			}
 		} catch (err) {
 			appendLog(
@@ -291,6 +331,121 @@ export function CloudDriveSyncApp({
 			);
 		}
 	}, [appendLog, currentClientId, provider]);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+
+		const readPending = (): PendingOAuthState | null => {
+			if (pendingOAuthRef.current) return pendingOAuthRef.current;
+			try {
+				const raw = sessionStorage.getItem(OAUTH_PENDING_STORAGE_KEY);
+				if (!raw) return null;
+				return JSON.parse(raw) as PendingOAuthState;
+			} catch {
+				return null;
+			}
+		};
+
+		const clearPending = () => {
+			pendingOAuthRef.current = null;
+			try {
+				sessionStorage.removeItem(OAUTH_PENDING_STORAGE_KEY);
+			} catch {
+				// ignore
+			}
+		};
+
+		const handleCallbackPayload = async (payload: unknown) => {
+			if (!payload || typeof payload !== "object") return;
+			const msg = payload as {
+				type?: unknown;
+				code?: unknown;
+				state?: unknown;
+				error?: unknown;
+				errorDescription?: unknown;
+			};
+			if (msg.type !== OAUTH_CALLBACK_MESSAGE_TYPE) return;
+
+			const pending = readPending();
+			if (!pending) return;
+
+			const returnedState = typeof msg.state === "string" ? msg.state.trim() : "";
+			if (!returnedState || returnedState !== pending.state) {
+				appendLog("error", "OAuth 상태(state) 불일치로 콜백이 거부되었습니다.");
+				setStatusMessage("OAuth 인증 상태가 일치하지 않습니다. 다시 시도해 주세요.");
+				clearPending();
+				return;
+			}
+
+			if (typeof msg.error === "string" && msg.error.trim()) {
+				const desc =
+					typeof msg.errorDescription === "string" && msg.errorDescription.trim()
+						? `${msg.error}: ${msg.errorDescription}`
+						: msg.error;
+				appendLog("error", `OAuth 인증 거부: ${desc}`);
+				setStatusMessage(`OAuth 연결 취소/오류: ${desc}`);
+				clearPending();
+				return;
+			}
+
+			const code = typeof msg.code === "string" ? msg.code.trim() : "";
+			if (!code) return;
+
+			clearPending();
+			setBusy(true);
+			setStatusMessage("OAuth 토큰을 교환하는 중입니다...");
+			try {
+				const tokenSet = await exchangeAuthorizationCode({
+					provider: pending.provider,
+					clientId: pending.clientId,
+					code,
+					codeVerifier: pending.verifier,
+					redirectUri: pending.redirectUri,
+				});
+				saveTokens(pending.provider, tokenSet);
+				setTokens((prev) => ({
+					...prev,
+					[pending.provider]: tokenSet.accessToken,
+				}));
+				setProvider(pending.provider);
+				setStatusMessage("OAuth 연결이 완료되었습니다.");
+				appendLog("info", `OAuth PKCE 연결 완료 (${pending.provider})`);
+			} catch (err) {
+				const errMsg = err instanceof Error ? err.message : String(err);
+				setStatusMessage(`OAuth 토큰 교환 실패: ${errMsg}`);
+				appendLog("error", `OAuth 토큰 교환 실패: ${errMsg}`);
+			} finally {
+				setBusy(false);
+			}
+		};
+
+		const onMessage = (ev: MessageEvent) => {
+			if (ev.origin !== window.location.origin) return;
+			void handleCallbackPayload(ev.data);
+		};
+		window.addEventListener("message", onMessage);
+
+		let channel: BroadcastChannel | null = null;
+		if (typeof BroadcastChannel !== "undefined") {
+			try {
+				channel = new BroadcastChannel(OAUTH_BROADCAST_CHANNEL);
+				channel.onmessage = (ev) => {
+					void handleCallbackPayload(ev.data);
+				};
+			} catch {
+				channel = null;
+			}
+		}
+
+		return () => {
+			window.removeEventListener("message", onMessage);
+			try {
+				channel?.close();
+			} catch {
+				// ignore
+			}
+		};
+	}, [appendLog]);
 
 	const handleDisconnect = useCallback(() => {
 		clearTokens(provider);

@@ -362,8 +362,9 @@ describe("CloudDriveSyncApp", () => {
 				token: string,
 				remoteFolder?: string,
 			) => {
+				void token;
 				void remoteFolder;
-				return adapterFactory(provider, token);
+				return adapterFactory(provider);
 			},
 		);
 
