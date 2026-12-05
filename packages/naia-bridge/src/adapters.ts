@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
 	type DnsLookupFn,
@@ -794,7 +795,7 @@ export function parseAgyModelsOutput(raw: string): AdapterModelOption[] {
 		const segments = rawLine.split("\r");
 		const line = (segments[segments.length - 1] ?? "").trim();
 		if (!line || line.startsWith("Fetching ")) continue;
-		const match = /^([a-zA-Z0-9._:/-]+)\s{2,}(.+)$/.exec(line);
+		const match = /^([a-zA-Z0-9._:/-]+)(?:\t+|\s{2,})(.+)$/.exec(line);
 		if (!match) continue;
 		const id = match[1].trim();
 		const label = match[2].trim();
@@ -912,23 +913,106 @@ export async function listAdapterModels(
 	}
 
 	if (opts.adapter === "claude") {
+		try {
+			const catalogDir = path.join(os.homedir(), ".claude", "cache", "model-catalog");
+			const files = await fs.readdir(catalogDir);
+			const ccFiles = files.filter((f) => f.endsWith("-cc.json"));
+			let latestFile: string | null = null;
+			let latestMtime = -1;
+			for (const file of ccFiles) {
+				const full = path.join(catalogDir, file);
+				const st = await fs.stat(full);
+				if (st.mtimeMs > latestMtime) {
+					latestMtime = st.mtimeMs;
+					latestFile = full;
+				}
+			}
+			if (latestFile) {
+				const raw = await fs.readFile(latestFile, "utf8");
+				const parsed = JSON.parse(raw) as {
+					catalog?: {
+						config?: {
+							models?: Array<{
+								id?: unknown;
+								name?: unknown;
+								section?: unknown;
+							}>;
+						};
+					};
+				};
+				const mainModels = (parsed.catalog?.config?.models ?? [])
+					.filter(
+						(m) =>
+							typeof m?.id === "string" &&
+							m.id.trim().length > 0 &&
+							(m.section === "main" || m.section === undefined),
+					)
+					.map((m) => ({
+						id: String(m.id).trim(),
+						label:
+							typeof m.name === "string" && m.name.trim()
+								? `Claude ${m.name.trim()}`
+								: String(m.id).trim(),
+					}));
+				if (mainModels.length > 0) {
+					return { source: "live", models: mainModels };
+				}
+			}
+		} catch {
+			// fall through to fallback
+		}
 		return {
 			source: "fallback",
 			models: [
-				{ id: "opus", label: "Claude Opus 5.5 (opus)" },
-				{ id: "sonnet", label: "Claude Sonnet 5.5 (sonnet)" },
-				{ id: "haiku", label: "Claude Haiku (haiku)" },
+				{ id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+				{ id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+				{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+				{ id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
 			],
 		};
 	}
 
 	if (opts.adapter === "codex") {
+		try {
+			const cachePath = path.join(os.homedir(), ".codex", "models_cache.json");
+			const raw = await fs.readFile(cachePath, "utf8");
+			const parsed = JSON.parse(raw) as {
+				models?: Array<{
+					slug?: unknown;
+					display_name?: unknown;
+					visibility?: unknown;
+				}>;
+			};
+			const listedModels = (parsed.models ?? [])
+				.filter(
+					(m) =>
+						typeof m?.slug === "string" &&
+						m.slug.trim().length > 0 &&
+						(m.visibility === "list" || m.visibility === undefined),
+				)
+				.map((m) => ({
+					id: String(m.slug).trim(),
+					label:
+						typeof m.display_name === "string" && m.display_name.trim()
+							? m.display_name.trim()
+							: String(m.slug).trim(),
+				}));
+			if (listedModels.length > 0) {
+				return { source: "live", models: listedModels };
+			}
+		} catch {
+			// fall through to fallback
+		}
 		return {
 			source: "fallback",
 			models: [
-				{ id: "gpt-5.4", label: "GPT-5.4" },
-				{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
-				{ id: "o4-mini", label: "o4-mini" },
+				{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
+				{ id: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
+				{ id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+				{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
+				{ id: "gpt-6-astra", label: "GPT-6-Astra" },
+				{ id: "gpt-6-sol", label: "GPT-6-Sol" },
+				{ id: "gpt-6-luna", label: "GPT-6-Luna" },
 			],
 		};
 	}

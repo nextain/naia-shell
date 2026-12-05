@@ -75,8 +75,8 @@ const AI_ENGINE_OPTIONS: Array<{ id: LocalAiEngineAdapter; label: string }> = [
 
 const MODEL_PLACEHOLDERS: Record<LocalAiEngineAdapter, string> = {
 	agy: "직접 입력 (예: gemini-4-neon-high)",
-	claude: "직접 입력 (예: opus / sonnet)",
-	codex: "직접 입력 (예: gpt-5.4 / o4-mini)",
+	claude: "직접 입력 (예: claude-opus-5-5 / claude-fable-5-2)",
+	codex: "직접 입력 (예: gpt-6.2-sol / gpt-6.2-astra)",
 	"local-openai": "직접 입력 (예: Qwen4-35B-A3B-Heretic-Q4_K_M)",
 };
 
@@ -102,15 +102,20 @@ const MODEL_PRESETS: Record<
 	],
 	claude: [
 		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "opus", label: "Claude Opus 5.5 (opus)" },
-		{ value: "sonnet", label: "Claude Sonnet 5.5 (sonnet)" },
-		{ value: "haiku", label: "Claude Haiku (haiku)" },
+		{ value: "claude-opus-5-5", label: "Claude Opus 5.5" },
+		{ value: "claude-fable-5-2", label: "Claude Fable 5.2" },
+		{ value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+		{ value: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
 	],
 	codex: [
 		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "gpt-5.4", label: "GPT-5.4" },
-		{ value: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
-		{ value: "o4-mini", label: "o4-mini" },
+		{ value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
+		{ value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
+		{ value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+		{ value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
+		{ value: "gpt-6-astra", label: "GPT-6-Astra" },
+		{ value: "gpt-6-sol", label: "GPT-6-Sol" },
+		{ value: "gpt-6-luna", label: "GPT-6-Luna" },
 	],
 	"local-openai": [
 		{ value: "", label: "서버 기본 모델 (자동)" },
