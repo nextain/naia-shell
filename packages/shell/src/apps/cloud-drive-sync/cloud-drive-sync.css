@@ -162,6 +162,12 @@
 	gap: 8px;
 }
 
+.cds-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
 .cds-btn {
 	padding: 6px 12px;
 	border-radius: 6px;

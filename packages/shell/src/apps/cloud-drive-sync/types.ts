@@ -2,6 +2,11 @@ export type CloudDriveProviderId = "google-drive" | "onedrive";
 
 export type SyncDirection = "bidirectional" | "upload" | "download";
 
+export type InitialSyncStrategy =
+	| "cloud-canonical"
+	| "local-canonical"
+	| "merge";
+
 export interface RemoteFileEntry {
 	id: string;
 	path: string;
@@ -30,6 +35,7 @@ export interface SyncBaselineEntry {
 export interface SyncBaselineState {
 	version: 1;
 	provider: CloudDriveProviderId;
+	remoteFolder?: string;
 	updatedAt: string;
 	entries: Record<string, SyncBaselineEntry>;
 }
@@ -60,6 +66,9 @@ export interface SyncPlan {
 	massDeleteBlocked: boolean;
 	massDeleteReason?: string;
 	skippedCount: number;
+	initialSyncDetected?: boolean;
+	appliedInitialStrategy?: InitialSyncStrategy;
+	existingRemoteCount?: number;
 }
 
 export interface SyncProgress {

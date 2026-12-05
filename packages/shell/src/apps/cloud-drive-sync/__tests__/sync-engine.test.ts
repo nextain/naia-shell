@@ -710,4 +710,112 @@ describe("sync-engine", () => {
 		expect(toctouRes.skipped).toBeGreaterThanOrEqual(1);
 		expect(toctouRemote.has("naia-settings/config.json")).toBe(false);
 	});
+
+	it("treats existing Cloud ADK folder as canonical on initial sync without polluting cloud with OPFS seed files", async () => {
+		const { fs } = createMemoryWebFs();
+		const { adapter, remote } = createMemoryAdapter();
+
+		// Fresh browser OPFS has default seed files
+		await fs.writeBytes(
+			webAdkOpfsPath("memory-personal.json"),
+			JSON.stringify({ name: "default-opfs-seed" }),
+		);
+		await fs.writeBytes(
+			webAdkOpfsPath("work/welcome-seed.md"),
+			"fresh opfs welcome",
+		);
+
+		// Existing Cloud ADK folder already has real user data
+		await adapter.uploadFile(
+			"memory-personal.json",
+			new TextEncoder().encode(JSON.stringify({ name: "cloud-canonical-luke" })),
+		);
+		await adapter.uploadFile(
+			"work/real-project.md",
+			new TextEncoder().encode("real cloud project"),
+		);
+
+		const res = await executeSync({
+			adapter,
+			webFs: fs,
+			direction: "bidirectional",
+			rootDirs: ["work", "memory-personal.json"],
+			initialSyncStrategy: "cloud-canonical",
+			remoteFolder: "Documents/luke-adk",
+		});
+
+		expect(res.conflicts).toHaveLength(0);
+		expect(res.uploaded).toBe(0);
+		expect(res.downloaded).toBe(2);
+		// Cloud overwrote OPFS memory-personal.json
+		expect(await fs.readText(webAdkOpfsPath("memory-personal.json"))).toContain(
+			"cloud-canonical-luke",
+		);
+		expect(await fs.readText(webAdkOpfsPath("work/real-project.md"))).toBe(
+			"real cloud project",
+		);
+		// Fresh OPFS seed file was NOT uploaded to existing Cloud ADK folder
+		expect(remote.has("work/welcome-seed.md")).toBe(false);
+
+		const baseline = await loadSyncBaseline(fs, "google-drive");
+		expect(baseline.remoteFolder).toBe("Documents/luke-adk");
+	});
+
+	it("uploads OPFS files normally when connecting to a new empty cloud folder even under cloud-canonical strategy", async () => {
+		const { fs } = createMemoryWebFs();
+		const { adapter, remote } = createMemoryAdapter();
+
+		await fs.writeBytes(webAdkOpfsPath("work/init.md"), "new folder init");
+
+		const res = await executeSync({
+			adapter,
+			webFs: fs,
+			direction: "bidirectional",
+			rootDirs: ["work"],
+			initialSyncStrategy: "cloud-canonical",
+			remoteFolder: "NaiaADK-New",
+		});
+
+		expect(res.uploaded).toBe(1);
+		expect(res.downloaded).toBe(0);
+		expect(remote.has("work/init.md")).toBe(true);
+	});
+
+	it("resets baseline when remoteFolder changes so attaching to another existing ADK folder uses cloud-canonical", async () => {
+		const { fs } = createMemoryWebFs();
+		const { adapter } = createMemoryAdapter();
+
+		// First sync against Folder A
+		await fs.writeBytes(webAdkOpfsPath("work/note.md"), "folder-a-note");
+		await executeSync({
+			adapter,
+			webFs: fs,
+			direction: "bidirectional",
+			rootDirs: ["work"],
+			initialSyncStrategy: "cloud-canonical",
+			remoteFolder: "FolderA",
+		});
+
+		// Now switch to Folder B which already has different content for work/note.md
+		const { adapter: adapterB } = createMemoryAdapter();
+		await adapterB.uploadFile(
+			"work/note.md",
+			new TextEncoder().encode("folder-b-canonical"),
+		);
+
+		const resB = await executeSync({
+			adapter: adapterB,
+			webFs: fs,
+			direction: "bidirectional",
+			rootDirs: ["work"],
+			initialSyncStrategy: "cloud-canonical",
+			remoteFolder: "FolderB",
+		});
+
+		expect(resB.conflicts).toHaveLength(0);
+		expect(resB.downloaded).toBe(1);
+		expect(await fs.readText(webAdkOpfsPath("work/note.md"))).toBe(
+			"folder-b-canonical",
+		);
+	});
 });

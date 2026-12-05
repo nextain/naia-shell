@@ -23,6 +23,7 @@ import {
 import type {
 	CloudDriveAdapter,
 	CloudDriveProviderId,
+	InitialSyncStrategy,
 	SyncConflict,
 	SyncDirection,
 	SyncLogEntry,
@@ -192,6 +193,8 @@ export function CloudDriveSyncApp({
 		...DEFAULT_ROOT_DIRS,
 	]);
 	const [direction, setDirection] = useState<SyncDirection>("bidirectional");
+	const [initialSyncStrategy, setInitialSyncStrategy] =
+		useState<InitialSyncStrategy>("cloud-canonical");
 	const [propagateDeletes, setPropagateDeletes] = useState(false);
 	const [plan, setPlan] = useState<SyncPlan | null>(null);
 	const [progress, setProgress] = useState<SyncProgress | null>(null);
@@ -200,6 +203,9 @@ export function CloudDriveSyncApp({
 	const [logs, setLogs] = useState<SyncLogEntry[]>([]);
 	const [busy, setBusy] = useState(false);
 	const [statusMessage, setStatusMessage] = useState<string>("");
+	const [pendingOverwritePaths, setPendingOverwritePaths] = useState<
+		string[] | null
+	>(null);
 	const abortRef = useRef<AbortController | null>(null);
 	const pendingOAuthRef = useRef<PendingOAuthState | null>(null);
 
@@ -461,6 +467,10 @@ export function CloudDriveSyncApp({
 			setStatusMessage("변경 사항을 분석 중입니다...");
 			try {
 				const fs = webFs ?? getWebFs();
+				const safeFolder = sanitizeRemoteFolderPath(
+					remoteFolders[targetProvider] ?? "",
+					DEFAULT_REMOTE_FOLDERS[targetProvider],
+				);
 				const adapter = resolveAdapter(targetProvider);
 				const [scanRes, remoteFiles, baseline] = await Promise.all([
 					scanLocalFiles(fs, selectedRoots),
@@ -475,6 +485,8 @@ export function CloudDriveSyncApp({
 					baseline,
 					rootDirs: selectedRoots,
 					propagateDeletes,
+					initialSyncStrategy,
+					remoteFolder: safeFolder,
 				});
 				setPlan(computed);
 				setStatusMessage(
@@ -497,8 +509,10 @@ export function CloudDriveSyncApp({
 		[
 			appendLog,
 			direction,
+			initialSyncStrategy,
 			propagateDeletes,
 			provider,
+			remoteFolders,
 			resolveAdapter,
 			selectedRoots,
 			webFs,
@@ -508,20 +522,67 @@ export function CloudDriveSyncApp({
 	const runSync = useCallback(
 		async (
 			targetProvider: CloudDriveProviderId = provider,
-		): Promise<SyncResult> => {
+			options?: { confirmedOverwrite?: boolean },
+		): Promise<SyncResult | null> => {
 			const controller = new AbortController();
 			abortRef.current = controller;
 			setBusy(true);
 			setStatusMessage("동기화를 진행 중입니다...");
 			try {
 				const fs = webFs ?? getWebFs();
+				const safeFolder = sanitizeRemoteFolderPath(
+					remoteFolders[targetProvider] ?? "",
+					DEFAULT_REMOTE_FOLDERS[targetProvider],
+				);
 				const adapter = resolveAdapter(targetProvider);
+
+				if (!options?.confirmedOverwrite) {
+					const [scanRes, remoteFiles, baseline] = await Promise.all([
+						scanLocalFiles(fs, selectedRoots, controller.signal),
+						adapter.listFiles(controller.signal),
+						loadSyncBaseline(fs, targetProvider),
+					]);
+					const prePlan = planSync({
+						provider: targetProvider,
+						direction,
+						localFiles: scanRes.files,
+						remoteFiles,
+						baseline,
+						rootDirs: selectedRoots,
+						propagateDeletes,
+						initialSyncStrategy,
+						remoteFolder: safeFolder,
+					});
+					const atRiskPaths = prePlan.items
+						.filter(
+							(item) =>
+								(item.action === "download" && Boolean(item.local)) ||
+								item.action === "delete-local",
+						)
+						.map((item) => item.path);
+					if (atRiskPaths.length > 0) {
+						setPlan(prePlan);
+						setPendingOverwritePaths(atRiskPaths);
+						setStatusMessage(
+							`경고: 로컬 OPFS 파일 ${atRiskPaths.length}건이 클라우드 내용으로 덮어쓰기(또는 삭제)됩니다. 확인 후 진행해 주세요.`,
+						);
+						appendLog(
+							"warn",
+							`OPFS 덮어쓰기 경고 (${atRiskPaths.length}건): 사용자 확인 대기`,
+						);
+						return null;
+					}
+				}
+
+				setPendingOverwritePaths(null);
 				const res = await executeSync({
 					adapter,
 					webFs: fs,
 					direction,
 					rootDirs: selectedRoots,
 					propagateDeletes,
+					initialSyncStrategy,
+					remoteFolder: safeFolder,
 					signal: controller.signal,
 					onProgress: (p) => setProgress(p),
 				});
@@ -548,8 +609,10 @@ export function CloudDriveSyncApp({
 		[
 			appendLog,
 			direction,
+			initialSyncStrategy,
 			propagateDeletes,
 			provider,
+			remoteFolders,
 			resolveAdapter,
 			selectedRoots,
 			webFs,
@@ -607,7 +670,7 @@ export function CloudDriveSyncApp({
 				});
 			}
 			if (action === "sync") {
-				const r = await runSync(provider);
+				const r = await runSync(provider, { confirmedOverwrite: true });
 				return JSON.stringify(r);
 			}
 			return JSON.stringify({ error: `Unsupported action: ${action}` });
@@ -805,8 +868,43 @@ export function CloudDriveSyncApp({
 				</label>
 				<div className="cds-hint" data-testid="cds-remote-folder-hint">
 					지정한 {provider === "onedrive" ? "OneDrive" : "Google Drive"} 폴더가
-					ADK 정본 위치가 됩니다. PC·모바일에서 같은 폴더를 지정하면 그대로
-					이어집니다.
+					ADK 정본 위치가 됩니다. 새 폴더를 지정하면 현재 OPFS로 초기화되고,
+					이미 ADK 파일이 있는 폴더를 지정하면 클라우드를 정본으로 OPFS에
+					반영합니다.
+				</div>
+
+				<div className="cds-subtitle">초기 연결 기준 (기존 ADK 폴더 감지 시)</div>
+				<div
+					className="cds-stack"
+					role="radiogroup"
+					aria-label="초기 연결 기준"
+				>
+					{(
+						[
+							[
+								"cloud-canonical",
+								"클라우드 정본 우선 (권장 · 기존 ADK 폴더가 있으면 클라우드 내용으로 OPFS 덮어쓰기)",
+							],
+							[
+								"local-canonical",
+								"로컬 OPFS 우선 (현재 브라우저 OPFS 내용으로 클라우드 덮어쓰기)",
+							],
+							["merge", "병합 (양쪽 모두 보존 · 충돌 시 사본 생성)"],
+						] as const
+					).map(([val, label]) => (
+						<label key={val} className="cds-radio">
+							<input
+								type="radio"
+								name="initial-sync-strategy"
+								data-testid={`cds-initial-strategy-${val}`}
+								value={val}
+								checked={initialSyncStrategy === val}
+								onChange={() => setInitialSyncStrategy(val)}
+								disabled={busy}
+							/>
+							<span>{label}</span>
+						</label>
+					))}
 				</div>
 
 				<div className="cds-subtitle">동기화 폴더</div>
@@ -893,6 +991,59 @@ export function CloudDriveSyncApp({
 
 			{statusMessage && <div className="cds-status">{statusMessage}</div>}
 
+			{pendingOverwritePaths && pendingOverwritePaths.length > 0 && (
+				<section
+					className="cds-section cds-warning"
+					data-testid="cds-opfs-overwrite-warning"
+					role="alert"
+				>
+					<div className="cds-subtitle">
+						OPFS 덮어쓰기 경고 ({pendingOverwritePaths.length}건)
+					</div>
+					<div>
+						현재 브라우저 OPFS의 기존 파일 {pendingOverwritePaths.length}건이
+						클라우드 정본 내용으로 덮어쓰기(또는 삭제)됩니다. 계속 진행할까요?
+					</div>
+					<ul className="cds-list">
+						{pendingOverwritePaths.slice(0, 5).map((p) => (
+							<li key={p}>
+								<code>{p}</code>
+							</li>
+						))}
+						{pendingOverwritePaths.length > 5 && (
+							<li>외 {pendingOverwritePaths.length - 5}건</li>
+						)}
+					</ul>
+					<div className="cds-row">
+						<button
+							type="button"
+							className="cds-btn danger"
+							data-testid="cds-confirm-overwrite"
+							disabled={busy}
+							onClick={() =>
+								void runSync(provider, { confirmedOverwrite: true })
+							}
+						>
+							클라우드 정본으로 덮어쓰기 (확인)
+						</button>
+						<button
+							type="button"
+							className="cds-btn secondary"
+							data-testid="cds-cancel-overwrite"
+							disabled={busy}
+							onClick={() => {
+								setPendingOverwritePaths(null);
+								setStatusMessage(
+									"동기화를 취소했습니다. 기존 OPFS 내용을 그대로 유지합니다.",
+								);
+							}}
+						>
+							취소 (OPFS 유지)
+						</button>
+					</div>
+				</section>
+			)}
+
 			{progress && busy && (
 				<div className="cds-progress">
 					<span>
@@ -907,6 +1058,20 @@ export function CloudDriveSyncApp({
 					<div className="cds-subtitle">
 						미리보기 결과 ({actionableItems.length}건 변경 예정)
 					</div>
+					{plan.initialSyncDetected && (
+						<div
+							className="cds-hint"
+							data-testid="cds-initial-canonical-banner"
+						>
+							기존 클라우드 ADK 폴더가 감지되었습니다 (원격 파일{" "}
+							{plan.existingRemoteCount ?? 0}건).{" "}
+							{plan.appliedInitialStrategy === "cloud-canonical"
+								? "클라우드를 정본으로 OPFS에 내려받습니다 (로컬 초기 파일은 클라우드에 올리지 않음)."
+								: plan.appliedInitialStrategy === "local-canonical"
+									? "로컬 OPFS를 기준으로 클라우드에 올립니다."
+									: "양쪽 파일을 병합하며 충돌 시 사본을 남깁니다."}
+						</div>
+					)}
 					{plan.massDeleteBlocked && (
 						<div className="cds-warning">{plan.massDeleteReason}</div>
 					)}

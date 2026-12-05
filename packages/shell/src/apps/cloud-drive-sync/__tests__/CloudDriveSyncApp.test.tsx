@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appRegistry, NoopContextBridge } from "../../../lib/app-registry";
+import { webAdkOpfsPath } from "../../../lib/web-runtime/web-adk-path";
 import type { WebFs } from "../../../lib/web-runtime/web-fs";
 import { CloudDriveSyncApp } from "../CloudDriveSyncApp";
 import {
@@ -395,6 +396,56 @@ describe("CloudDriveSyncApp", () => {
 				"Documents/NaiaADK/luke-adk",
 			);
 		});
+		localStorage.clear();
+	});
+
+	it("defaults to cloud-canonical strategy and shows existing ADK folder banner on preview", async () => {
+		localStorage.clear();
+		const { webFs, adapterFactory } = createMockEnv();
+		const existingRemoteAdapter = adapterFactory("onedrive");
+		await existingRemoteAdapter.uploadFile(
+			"work/hello.txt",
+			new TextEncoder().encode("cloud-canonical-version"),
+		);
+
+		render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={() => existingRemoteAdapter}
+				initialAccessToken="tok-canonical-test"
+			/>,
+		);
+
+		const cloudCanonicalRadio = screen.getByTestId(
+			"cds-initial-strategy-cloud-canonical",
+		) as HTMLInputElement;
+		expect(cloudCanonicalRadio.checked).toBe(true);
+
+		fireEvent.click(screen.getByRole("button", { name: /미리보기/i }));
+		await waitFor(() => {
+			expect(screen.getByTestId("cds-initial-canonical-banner")).toBeTruthy();
+		});
+		expect(
+			screen.getByTestId("cds-initial-canonical-banner").textContent,
+		).toContain("기존 클라우드 ADK 폴더가 감지되었습니다");
+		expect(screen.getByText(/\[download\]/)).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: /지금 동기화/i }));
+		await waitFor(() => {
+			expect(screen.getByTestId("cds-opfs-overwrite-warning")).toBeTruthy();
+		});
+		// Local OPFS must remain intact before explicit confirmation
+		expect(await webFs.readText(webAdkOpfsPath("work/hello.txt"))).toBe("hello");
+
+		// Confirm overwrite -> Cloud canonical overwrites OPFS cleanly
+		fireEvent.click(screen.getByTestId("cds-confirm-overwrite"));
+		await waitFor(() => {
+			expect(screen.getAllByText(/내려받기 1, 충돌 0/).length).toBeGreaterThan(0);
+		});
+		expect(await webFs.readText(webAdkOpfsPath("work/hello.txt"))).toBe(
+			"cloud-canonical-version",
+		);
 		localStorage.clear();
 	});
 });

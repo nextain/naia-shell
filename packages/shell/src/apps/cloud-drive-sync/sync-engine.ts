@@ -8,6 +8,7 @@ import {
 import type {
 	CloudDriveAdapter,
 	CloudDriveProviderId,
+	InitialSyncStrategy,
 	LocalFileEntry,
 	RemoteFileEntry,
 	SyncAction,
@@ -423,12 +424,24 @@ export function planSync(params: {
 	rootDirs?: readonly string[];
 	propagateDeletes?: boolean;
 	allowMassDelete?: boolean;
+	initialSyncStrategy?: InitialSyncStrategy;
+	remoteFolder?: string;
 }): SyncPlan {
 	const rootDirs = validateAllowedSyncRoots(params.rootDirs);
 	const propagateDeletes = params.propagateDeletes ?? false;
 	const allowMassDelete = params.allowMassDelete ?? false;
+	const initialSyncStrategy: InitialSyncStrategy =
+		params.initialSyncStrategy ?? "merge";
 	const matchesSelectedRoots = (p: string) =>
 		rootDirs.some((r) => matchesSyncRoot(p, r));
+
+	const folderSwitched =
+		Boolean(params.remoteFolder) &&
+		Boolean(params.baseline.remoteFolder) &&
+		params.baseline.remoteFolder !== params.remoteFolder;
+	const effectiveBaselineEntries = folderSwitched
+		? {}
+		: params.baseline.entries;
 
 	const localMap = new Map<string, LocalFileEntry>();
 	let skippedCount = 0;
@@ -462,10 +475,18 @@ export function planSync(params: {
 	const allPaths = new Set<string>([
 		...localMap.keys(),
 		...remoteMap.keys(),
-		...Object.keys(params.baseline.entries).filter(
+		...Object.keys(effectiveBaselineEntries).filter(
 			(p) => isAllowedPersonalSyncPath(p) && matchesSelectedRoots(p),
 		),
 	]);
+
+	const hasBaseline = Object.keys(effectiveBaselineEntries).length > 0;
+	const existingRemoteCount = remoteMap.size;
+	const initialSyncDetected = !hasBaseline && existingRemoteCount > 0;
+	const appliedInitialStrategy: InitialSyncStrategy | undefined =
+		initialSyncDetected && params.direction === "bidirectional"
+			? initialSyncStrategy
+			: undefined;
 
 	const items: SyncPlanItem[] = [];
 	const counts: Record<SyncAction, number> = {
@@ -480,12 +501,47 @@ export function planSync(params: {
 	for (const path of Array.from(allPaths).sort()) {
 		const local = localMap.get(path);
 		const remote = remoteMap.get(path);
-		const base = params.baseline.entries[path];
+		const base = effectiveBaselineEntries[path];
 
 		let action: SyncAction = "noop";
 		let reason = "in_sync";
 
-		if (params.direction === "upload") {
+		if (appliedInitialStrategy === "cloud-canonical") {
+			// Initial connection to an existing Cloud ADK folder: treat Cloud as canonical.
+			// Overwrite fresh default OPFS with Cloud files and do not upload local-only seed files.
+			if (local && remote) {
+				if (remote.sha256 && local.sha256 === remote.sha256) {
+					action = "noop";
+					reason = "same_hash";
+				} else {
+					action = "download";
+					reason = "initial_cloud_canonical";
+				}
+			} else if (!local && remote) {
+				action = "download";
+				reason = "remote_new";
+			} else if (local && !remote) {
+				action = "noop";
+				reason = "initial_cloud_canonical_skip_local";
+			}
+		} else if (appliedInitialStrategy === "local-canonical") {
+			// Initial connection where user explicitly prefers local OPFS over remote.
+			if (local && remote) {
+				if (remote.sha256 && local.sha256 === remote.sha256) {
+					action = "noop";
+					reason = "same_hash";
+				} else {
+					action = "upload";
+					reason = "initial_local_canonical";
+				}
+			} else if (local && !remote) {
+				action = "upload";
+				reason = "local_new";
+			} else if (!local && remote) {
+				action = "noop";
+				reason = "initial_local_canonical_skip_remote";
+			}
+		} else if (params.direction === "upload") {
 			if (local && !remote) {
 				action = "upload";
 				reason = "local_new";
@@ -590,6 +646,9 @@ export function planSync(params: {
 			? `MASS_DELETE_GUARD: ${deleteCount} deletions (${Math.round(deleteRatio * 100)}%) blocked; set allowMassDelete=true to proceed.`
 			: undefined,
 		skippedCount,
+		initialSyncDetected,
+		appliedInitialStrategy,
+		existingRemoteCount,
 	};
 }
 
@@ -600,6 +659,8 @@ export async function executeSync(params: {
 	rootDirs?: readonly string[];
 	propagateDeletes?: boolean;
 	allowMassDelete?: boolean;
+	initialSyncStrategy?: InitialSyncStrategy;
+	remoteFolder?: string;
 	signal?: AbortSignal;
 	onProgress?: (progress: SyncProgress) => void;
 	now?: () => Date;
@@ -656,6 +717,8 @@ export async function executeSync(params: {
 		rootDirs,
 		propagateDeletes: params.propagateDeletes,
 		allowMassDelete: params.allowMassDelete,
+		initialSyncStrategy: params.initialSyncStrategy,
+		remoteFolder: params.remoteFolder,
 	});
 	result.skipped += plan.skippedCount;
 
@@ -663,7 +726,11 @@ export async function executeSync(params: {
 		throw new Error(plan.massDeleteReason ?? "MASS_DELETE_GUARD");
 	}
 
-	const nextEntries = { ...baseline.entries };
+	const folderSwitched =
+		Boolean(params.remoteFolder) &&
+		Boolean(baseline.remoteFolder) &&
+		baseline.remoteFolder !== params.remoteFolder;
+	const nextEntries = folderSwitched ? {} : { ...baseline.entries };
 	const actionable = plan.items.filter((i) => i.action !== "noop");
 	let completed = 0;
 
@@ -800,6 +867,7 @@ export async function executeSync(params: {
 	await saveSyncBaseline(webFs, {
 		version: 1,
 		provider: params.adapter.id,
+		remoteFolder: params.remoteFolder ?? baseline.remoteFolder,
 		updatedAt: nowFn().toISOString(),
 		entries: nextEntries,
 	});
