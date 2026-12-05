@@ -349,11 +349,25 @@ describe("LocalBridgeSettingsSection", () => {
 		// Duplicate top divider hidden when embedded inside Brain (LLM)
 		expect(screen.queryByText("로컬 브리지 (Local Bridge)")).toBeNull();
 
-		// Model input is immediately visible for default agy adapter
-		const modelInput = screen.getByTestId(
+		// Model preset dropdown is immediately visible for default agy adapter
+		const modelSelect = screen.getByTestId(
 			"local-bridge-model",
+		) as HTMLSelectElement;
+		fireEvent.change(modelSelect, {
+			target: { value: "gemini-3.1-pro" },
+		});
+		expect(JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").model).toBe(
+			"gemini-3.1-pro",
+		);
+
+		// Selecting custom model reveals free-text input
+		fireEvent.change(modelSelect, {
+			target: { value: "__custom__" },
+		});
+		const customInput = screen.getByTestId(
+			"local-bridge-model-custom",
 		) as HTMLInputElement;
-		fireEvent.change(modelInput, {
+		fireEvent.change(customInput, {
 			target: { value: "Qwen4-35B-A3B-Heretic-Q4_K_M" },
 		});
 		expect(JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").model).toBe(
@@ -399,6 +413,7 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(screen.getByTestId("local-bridge-brain-status")).toBeTruthy();
 		expect(screen.getByTestId("local-bridge-adapter")).toBeTruthy();
 		expect(screen.getByTestId("local-bridge-model")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-enable-toggle")).toBeNull();
 		fireEvent.click(screen.getByTestId("local-bridge-open-general-btn"));
 		expect(onOpenGeneral).toHaveBeenCalledTimes(1);
 	});

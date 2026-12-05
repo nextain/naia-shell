@@ -72,10 +72,43 @@ const AI_ENGINE_OPTIONS: Array<{ id: LocalAiEngineAdapter; label: string }> = [
 ];
 
 const MODEL_PLACEHOLDERS: Record<LocalAiEngineAdapter, string> = {
-	agy: "비워두면 agy 기본 모델 사용",
-	claude: "예: claude-sonnet-4-5 (비워두면 기본 모델)",
-	codex: "예: gpt-5-codex (비워두면 기본 모델)",
-	"local-openai": "예: Qwen4-35B-A3B-Heretic-Q4_K_M / llama3.2",
+	agy: "직접 입력 (예: gemini-3.1-pro)",
+	claude: "직접 입력 (예: sonnet / opus)",
+	codex: "직접 입력 (예: gpt-5.4 / o4-mini)",
+	"local-openai": "직접 입력 (예: Qwen4-35B-A3B / llama3.3)",
+};
+
+const CUSTOM_MODEL_SENTINEL = "__custom__";
+
+const MODEL_PRESETS: Record<
+	LocalAiEngineAdapter,
+	Array<{ value: string; label: string }>
+> = {
+	agy: [
+		{ value: "", label: "기본 모델 (자동)" },
+		{ value: "gemini-3.1-pro", label: "Gemini 3.1 Pro" },
+		{ value: "gemini-3-flash", label: "Gemini 3 Flash" },
+		{ value: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+		{ value: "claude-opus-4-6", label: "Claude Opus 4.6" },
+	],
+	claude: [
+		{ value: "", label: "기본 모델 (자동)" },
+		{ value: "sonnet", label: "Claude Sonnet (권장)" },
+		{ value: "opus", label: "Claude Opus" },
+		{ value: "haiku", label: "Claude Haiku" },
+	],
+	codex: [
+		{ value: "", label: "기본 모델 (자동)" },
+		{ value: "gpt-5.4", label: "GPT-5.4" },
+		{ value: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
+		{ value: "o4-mini", label: "o4-mini" },
+	],
+	"local-openai": [
+		{ value: "", label: "서버 기본 모델 (자동)" },
+		{ value: "qwen4-35b-a3b", label: "Qwen4 35B A3B" },
+		{ value: "llama3.3", label: "Llama 3.3" },
+		{ value: "gemma3", label: "Gemma 3" },
+	],
 };
 
 export function LocalBridgeSettingsSection({
@@ -93,6 +126,18 @@ export function LocalBridgeSettingsSection({
 	const [config, setConfig] = useState<LocalBridgeConfig>(() =>
 		loadLocalBridgeConfig(),
 	);
+	const [customModelMode, setCustomModelMode] = useState<boolean>(() => {
+		const initial = loadLocalBridgeConfig();
+		const adapterKey = (
+			initial.adapter === "ssh" ? "agy" : initial.adapter
+		) as LocalAiEngineAdapter;
+		const presets = MODEL_PRESETS[adapterKey] ?? [];
+		const currentModel = (initial.model ?? "").trim();
+		return (
+			currentModel.length > 0 &&
+			!presets.some((item) => item.value === currentModel)
+		);
+	});
 	const [pairCode, setPairCode] = useState("");
 	const [paired, setPaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
@@ -264,6 +309,7 @@ export function LocalBridgeSettingsSection({
 					}),
 				);
 				setWebChatEngine("local-bridge");
+				setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
 				onBridgeActivated?.();
 				setStatusMessage("페어링 완료 · 로컬 브리지 두뇌 활성화됨");
 			} else {
@@ -350,7 +396,8 @@ export function LocalBridgeSettingsSection({
 
 	const handleAiEngineChange = (nextAdapter: LocalAiEngineAdapter) => {
 		setLastLocalAdapter(nextAdapter);
-		updateConfig({ adapter: nextAdapter });
+		setCustomModelMode(false);
+		updateConfig({ adapter: nextAdapter, model: "" });
 	};
 
 	return (
@@ -611,7 +658,7 @@ export function LocalBridgeSettingsSection({
 
 				<div className="settings-field settings-toggle-row">
 					<label htmlFor="local-bridge-persist-token">
-						토큰을 localStorage에 유지 (기본값: 현재 탭 sessionStorage만 사용)
+						브라우저를 닫아도 연결 유지
 					</label>
 					<input
 						id="local-bridge-persist-token"
@@ -631,7 +678,9 @@ export function LocalBridgeSettingsSection({
 					className="local-bridge-step-title"
 					data-testid="local-bridge-step-3"
 				>
-					3단계 · 실행 위치 및 AI 엔진 선택
+					{viewMode === "brain-only"
+						? "실행 위치 및 AI 엔진 선택"
+						: "3단계 · 실행 위치 및 AI 엔진 선택"}
 				</div>
 
 				<div className="settings-field">
@@ -696,18 +745,55 @@ export function LocalBridgeSettingsSection({
 
 						<div className="settings-field">
 							<label htmlFor="local-bridge-model">모델 설정</label>
-							<input
-								id="local-bridge-model"
-								type="text"
-								data-testid="local-bridge-model"
-								value={config.model ?? ""}
-								onChange={(e) => updateConfig({ model: e.target.value })}
-								placeholder={
-									MODEL_PLACEHOLDERS[
-										config.adapter as LocalAiEngineAdapter
-									] ?? "모델 이름"
-								}
-							/>
+							{(() => {
+								const adapterKey = (
+									config.adapter === "ssh" ? "agy" : config.adapter
+								) as LocalAiEngineAdapter;
+								const presets = MODEL_PRESETS[adapterKey] ?? [];
+								const currentVal = (config.model ?? "").trim();
+								const isPreset = presets.some((p) => p.value === currentVal);
+								const selectVal =
+									customModelMode || (currentVal.length > 0 && !isPreset)
+										? CUSTOM_MODEL_SENTINEL
+										: currentVal;
+								return (
+									<>
+										<select
+											id="local-bridge-model"
+											data-testid="local-bridge-model"
+											value={selectVal}
+											onChange={(e) => {
+												const next = e.target.value;
+												if (next === CUSTOM_MODEL_SENTINEL) {
+													setCustomModelMode(true);
+												} else {
+													setCustomModelMode(false);
+													updateConfig({ model: next });
+												}
+											}}
+										>
+											{presets.map((opt) => (
+												<option key={opt.value || "default"} value={opt.value}>
+													{opt.label}
+												</option>
+											))}
+											<option value={CUSTOM_MODEL_SENTINEL}>직접 입력...</option>
+										</select>
+										{selectVal === CUSTOM_MODEL_SENTINEL && (
+											<input
+												id="local-bridge-model-custom"
+												type="text"
+												data-testid="local-bridge-model-custom"
+												value={config.model ?? ""}
+												onChange={(e) => updateConfig({ model: e.target.value })}
+												placeholder={
+													MODEL_PLACEHOLDERS[adapterKey] ?? "모델 이름"
+												}
+											/>
+										)}
+									</>
+								);
+							})()}
 						</div>
 					</>
 				)}
@@ -728,18 +814,20 @@ export function LocalBridgeSettingsSection({
 					</div>
 				)}
 
-				<div className="settings-field settings-toggle-row">
-					<label htmlFor="local-bridge-enable-toggle">
-						로컬 브리지 엔진 사용
-					</label>
-					<input
-						id="local-bridge-enable-toggle"
-						type="checkbox"
-						data-testid="local-bridge-enable-toggle"
-						checked={enabled}
-						onChange={(e) => handleToggleEngine(e.target.checked)}
-					/>
-				</div>
+				{viewMode !== "brain-only" && (
+					<div className="settings-field settings-toggle-row">
+						<label htmlFor="local-bridge-enable-toggle">
+							로컬 브리지 엔진 사용
+						</label>
+						<input
+							id="local-bridge-enable-toggle"
+							type="checkbox"
+							data-testid="local-bridge-enable-toggle"
+							checked={enabled}
+							onChange={(e) => handleToggleEngine(e.target.checked)}
+						/>
+					</div>
+				)}
 			</div>
 			)}
 		</section>
