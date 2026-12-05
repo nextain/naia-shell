@@ -12,15 +12,20 @@ export interface CapacitorBackButtonEvent {
 	canGoBack?: boolean;
 }
 
+export interface CapacitorAppUrlOpenEvent {
+	url?: string;
+}
+
 export interface CapacitorListenerHandle {
 	remove: () => void | Promise<void>;
 }
 
 export interface CapacitorAppPlugin {
 	addListener?: (
-		eventName: "backButton",
-		listener: (event: CapacitorBackButtonEvent) => void,
+		eventName: "backButton" | "appUrlOpen",
+		listener: (event: CapacitorBackButtonEvent & CapacitorAppUrlOpenEvent) => void,
 	) => CapacitorListenerHandle | Promise<CapacitorListenerHandle>;
+	getLaunchUrl?: () => Promise<{ url?: string } | undefined>;
 }
 
 export interface CapacitorGlobal {
@@ -172,6 +177,75 @@ export function registerMobileBackButtonHandler(
 			});
 		} else if (maybeHandle) {
 			resolvedHandle = maybeHandle as CapacitorListenerHandle;
+		}
+	} catch {
+		return () => {};
+	}
+
+	return () => {
+		disposed = true;
+		try {
+			void resolvedHandle?.remove?.();
+		} catch {
+			// Ignore cleanup failures during WebView teardown.
+		}
+	};
+}
+
+/**
+ * Registers a Capacitor `appUrlOpen` deep-link handler (and checks initial
+ * `getLaunchUrl()` for cold starts) when running inside a native Capacitor
+ * runtime. Returns a safe no-op cleanup outside native runtimes.
+ */
+export function registerMobileAppUrlOpenHandler(
+	onUrlOpen: (url: string) => void,
+	win: CapacitorWindowLike | typeof UNSET_WINDOW = UNSET_WINDOW,
+): () => void {
+	const target = resolveTargetWindow(win);
+	if (!isCapacitorNativeRuntime(target)) {
+		return () => {};
+	}
+	const appPlugin = target?.Capacitor?.Plugins?.App;
+	if (typeof appPlugin?.addListener !== "function") {
+		return () => {};
+	}
+
+	let disposed = false;
+	let resolvedHandle: CapacitorListenerHandle | null = null;
+	let lastHandledUrl = "";
+
+	const dispatchOnce = (rawUrl: unknown) => {
+		if (disposed || typeof rawUrl !== "string") return;
+		const trimmed = rawUrl.trim();
+		if (!trimmed || trimmed === lastHandledUrl) return;
+		lastHandledUrl = trimmed;
+		onUrlOpen(trimmed);
+	};
+
+	try {
+		const maybeHandle = appPlugin.addListener("appUrlOpen", (event) => {
+			dispatchOnce(event?.url);
+		});
+		if (
+			maybeHandle &&
+			typeof (maybeHandle as Promise<CapacitorListenerHandle>).then ===
+				"function"
+		) {
+			void (maybeHandle as Promise<CapacitorListenerHandle>).then((handle) => {
+				if (disposed) {
+					void handle?.remove?.();
+				} else {
+					resolvedHandle = handle;
+				}
+			});
+		} else if (maybeHandle) {
+			resolvedHandle = maybeHandle as CapacitorListenerHandle;
+		}
+		if (typeof appPlugin.getLaunchUrl === "function") {
+			void appPlugin
+				.getLaunchUrl()
+				.then((launch) => dispatchOnce(launch?.url))
+				.catch(() => {});
 		}
 	} catch {
 		return () => {};

@@ -1248,3 +1248,43 @@ describe("portal logout reconciliation (Wave 4.16)", () => {
 		}
 	});
 });
+
+describe("Capacitor mobile deep-link OAuth", () => {
+	it("uses land.naia.app://auth/callback on native runtime and consumes deep-link callback URL", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const mod = await import("../web-auth");
+		const win = window as unknown as { Capacitor?: unknown };
+		const prevCap = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+		try {
+			const built = mod.startWebLoginRedirect({
+				lang: "ko",
+				state: "cap-state-123",
+				navigate: () => {},
+			});
+			expect(built.redirectUri).toBe("land.naia.app://auth/callback");
+			expect(built.url).toContain(
+				encodeURIComponent("land.naia.app://auth/callback"),
+			);
+
+			const res = await mod.consumeWebAuthCallbackFromUrl(
+				"land.naia.app://auth/callback#key=gw-mobile-token-999&user_id=usr-mobile-1&onboarding_complete=1&state=cap-state-123",
+			);
+			expect(res.handled).toBe(true);
+			expect(res.ok).toBe(true);
+			expect(mod.isWebAuthenticated()).toBe(true);
+			expect(localStorage.getItem(mod.WEB_REMOTE_KEY_STORAGE_KEY)).toBe(
+				"gw-mobile-token-999",
+			);
+		} finally {
+			if (prevCap === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCap;
+			}
+			localStorage.clear();
+			sessionStorage.clear();
+		}
+	});
+});

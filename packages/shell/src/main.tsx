@@ -76,9 +76,15 @@ if (!isWebMode() && "__TAURI_INTERNALS__" in window) {
 async function bootstrap() {
 	// Complete OAuth's workspace write before App hydrates the browser cache.
 	if (isWebMode() && !isKioskDemo()) {
-		const { bootWebRuntimeAndModel } = await import(
-			"./lib/web-runtime/auto-install"
-		);
+		const [{ bootWebRuntimeAndModel }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
+			await Promise.all([
+				import("./lib/web-runtime/auto-install"),
+				import("./lib/mobile/capacitor-runtime"),
+				import("./lib/web-runtime/web-auth"),
+			]);
+		registerMobileAppUrlOpenHandler((url) => {
+			void consumeWebAuthCallbackFromUrl(url);
+		});
 		await bootWebRuntimeAndModel();
 	}
 	if (!isWebMode() && "__TAURI_INTERNALS__" in window) await bootstrapAdkPath();

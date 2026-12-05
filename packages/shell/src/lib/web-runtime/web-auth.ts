@@ -8,6 +8,10 @@ import {
 	saveConfig,
 } from "../config";
 import { getLocale } from "../i18n";
+import {
+	isCapacitorNativeRuntime,
+	MOBILE_OAUTH_REDIRECT_URL,
+} from "../mobile/capacitor-runtime";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import {
 	clearCachedLabCredits,
@@ -194,8 +198,10 @@ export function buildWebLoginRedirectUrl(opts?: {
 		currentPathname,
 	);
 	const basePath = getWebBasePath(opts?.basePath);
-	const redirectUri =
-		slugMatch && !opts?.basePath
+	const useMobileDeepLink = !opts?.origin && isCapacitorNativeRuntime();
+	const redirectUri = useMobileDeepLink
+		? MOBILE_OAUTH_REDIRECT_URL
+		: slugMatch && !opts?.basePath
 			? `${origin}/visual-agent/${slugMatch[1].toLowerCase()}/auth/callback`
 			: `${origin}${basePath}auth/callback`;
 	const params = new URLSearchParams({
@@ -256,6 +262,13 @@ export function startWebLoginRedirect(opts?: {
 		opts?.navigate ??
 		((targetUrl: string) => {
 			if (typeof window !== "undefined") {
+				if (isCapacitorNativeRuntime()) {
+					const opened = window.open(targetUrl, "_system");
+					if (!opened) {
+						window.location.assign(targetUrl);
+					}
+					return;
+				}
 				window.location.assign(targetUrl);
 			}
 		});
@@ -493,6 +506,30 @@ export interface WebAuthCallbackResult {
  * `/auth/callback` 으로 돌아왔을 때 `#`(hash) 우선·쿼리 폴백으로 `state` 확인 뒤
  * `key`(`code=gw-*` 폴백)·`user_id`를 받아 브라우저 저장소에 저장하고 주소창을 `/` 로 정리한다.
  */
+export async function consumeWebAuthCallbackFromUrl(
+	rawUrl: string,
+): Promise<WebAuthCallbackResult> {
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl.trim());
+	} catch {
+		return { handled: false, ok: false };
+	}
+	const isMobileCallback =
+		parsed.protocol === "land.naia.app:" &&
+		parsed.hostname.toLowerCase() === "auth" &&
+		parsed.pathname.replace(/\/+$/, "") === "/callback";
+	const pathname = isMobileCallback ? "/auth/callback" : parsed.pathname;
+	return consumeWebAuthCallbackFromLocation(
+		{
+			pathname,
+			search: parsed.search,
+			hash: parsed.hash,
+		},
+		() => {},
+	);
+}
+
 export async function consumeWebAuthCallbackFromLocation(
 	loc?: { pathname: string; search: string; hash?: string },
 	replaceUrl?: (cleanUrl: string) => void,
