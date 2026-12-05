@@ -16,6 +16,9 @@ import {
 import { createPortal } from "react-dom";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
+import { isLocalBridgeWebFsActive } from "../../lib/web-runtime/web-fs";
+import { getWebChatEngine } from "../../lib/web-runtime/web-engine-select";
+import { getLocalBridgeToken } from "../../lib/web-runtime/local-bridge-client";
 import { Logger } from "../../lib/logger";
 import { getStoredLayoutOrientation } from "../../lib/ui-preferences";
 import {
@@ -1557,7 +1560,11 @@ export default function WebWorkspace() {
 							data-testid="web-workspace-tab-offline"
 							aria-pressed
 						>
-							{t("webExplorer.offline")}
+							{isLocalBridgeWebFsActive() ||
+							(getWebChatEngine() === "local-bridge" &&
+								Boolean(getLocalBridgeToken()))
+								? "로컬 브릿지 공간 (PC)"
+								: t("webExplorer.offline")}
 						</button>
 					</div>
 					{showImport && (

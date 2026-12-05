@@ -24,9 +24,24 @@ import {
 	type WebDnsLookupFn,
 	WebToolError,
 } from "./web-tools.js";
+import {
+	resolveDefaultWorkspaceDir,
+	WorkspaceFsError,
+	workspaceEnsureDir,
+	workspaceExists,
+	workspaceListEntries,
+	workspaceReadBytes,
+	workspaceRemoveDir,
+	workspaceRemoveFile,
+	workspaceWriteBytes,
+} from "./workspace-fs.js";
 
 export const BRIDGE_VERSION = "0.1.0";
-export const BRIDGE_CAPABILITIES = ["web_search", "web_fetch"] as const;
+export const BRIDGE_CAPABILITIES = [
+	"web_search",
+	"web_fetch",
+	"workspace_fs",
+] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
 const WEB_FETCH_ALLOWED_FIELDS = new Set(["url", "maxChars"]);
@@ -40,11 +55,13 @@ const VALID_ADAPTERS = new Set<AdapterId>([
 ]);
 
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
+const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
 
 export interface BridgeServerOptions extends ExecutionManagerOptions {
 	host?: string;
 	port?: number;
 	stateDir: string;
+	workspaceDir?: string;
 	extraAllowedOrigins?: string[];
 	now?: () => number;
 	leaseManager?: LeaseManager;
@@ -79,13 +96,16 @@ function writeSseEvent(res: ServerResponse, event: string, data: unknown): void 
 	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+function readJsonBody(
+	req: IncomingMessage,
+	maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
 		let total = 0;
 		req.on("data", (chunk: Buffer) => {
 			total += chunk.length;
-			if (total > MAX_JSON_BODY_BYTES) {
+			if (total > maxBytes) {
 				reject(new Error("payload_too_large"));
 				req.destroy();
 				return;
@@ -450,6 +470,111 @@ export async function createBridgeServer(
 				}
 			}
 			return;
+		}
+
+		// Local workspace filesystem endpoints (/v1/fs/*) — Bearer auth + root jail enforced
+		if (pathname.startsWith("/v1/fs/")) {
+			const workspaceRoot = options.workspaceDir ?? resolveDefaultWorkspaceDir();
+			try {
+				if (method === "GET" && pathname === "/v1/fs/read") {
+					const rel = url.searchParams.get("path") ?? "";
+					const buf = workspaceReadBytes(workspaceRoot, rel);
+					if (buf === null) {
+						sendJson(res, 200, { ok: true, found: false });
+					} else {
+						sendJson(res, 200, {
+							ok: true,
+							found: true,
+							dataBase64: buf.toString("base64"),
+						});
+					}
+					return;
+				}
+				if (method === "GET" && pathname === "/v1/fs/exists") {
+					const rel = url.searchParams.get("path") ?? "";
+					sendJson(res, 200, {
+						ok: true,
+						exists: workspaceExists(workspaceRoot, rel),
+					});
+					return;
+				}
+				if (method === "GET" && pathname === "/v1/fs/list") {
+					const rel = url.searchParams.get("path") ?? "";
+					sendJson(res, 200, {
+						ok: true,
+						entries: workspaceListEntries(workspaceRoot, rel),
+					});
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/fs/write") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req, MAX_FS_WRITE_BODY_BYTES);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const rel = typeof body.path === "string" ? body.path : "";
+					let dataBuf: Buffer;
+					if (typeof body.dataBase64 === "string") {
+						dataBuf = Buffer.from(body.dataBase64, "base64");
+					} else if (typeof body.text === "string") {
+						dataBuf = Buffer.from(body.text, "utf8");
+					} else {
+						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
+						return;
+					}
+					workspaceWriteBytes(workspaceRoot, rel, dataBuf);
+					sendJson(res, 200, { ok: true });
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/fs/mkdir") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const rel = typeof body.path === "string" ? body.path : "";
+					workspaceEnsureDir(workspaceRoot, rel);
+					sendJson(res, 200, { ok: true });
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/fs/remove-file") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const rel = typeof body.path === "string" ? body.path : "";
+					workspaceRemoveFile(workspaceRoot, rel);
+					sendJson(res, 200, { ok: true });
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/fs/remove-dir") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const rel = typeof body.path === "string" ? body.path : "";
+					workspaceRemoveDir(workspaceRoot, rel);
+					sendJson(res, 200, { ok: true });
+					return;
+				}
+			} catch (err) {
+				if (err instanceof WorkspaceFsError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 500, { error: "workspace_fs_error", message: "Workspace filesystem operation failed" });
+				}
+				return;
+			}
 		}
 
 		// POST /v1/chat/abort

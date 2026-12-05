@@ -27,6 +27,8 @@ import {
 	setLocalBridgeAgent,
 	setWebChatEngine,
 } from "../lib/web-runtime/web-engine-select";
+import { createLocalBridgeWebFs } from "../lib/web-runtime/local-bridge-fs";
+import { setLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 
 export type LocalBridgeViewMode = "full" | "connection-only" | "brain-only";
 
@@ -187,6 +189,7 @@ export function LocalBridgeSettingsSection({
 				}),
 			);
 			setWebChatEngine("local-bridge");
+			setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
 			onBridgeActivated?.();
 			setStatusMessage("내장 브리지 시작 및 페어링 완료");
 		} finally {
@@ -217,6 +220,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
+			setLocalBridgeWebFs(null);
 			onBridgeDeactivated?.();
 			setStatusMessage("내장 브리지 중지됨");
 		} finally {
@@ -279,6 +283,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
+			setLocalBridgeWebFs(null);
 			onBridgeDeactivated?.();
 			setStatusMessage("연결 해제됨");
 		} finally {
@@ -297,10 +302,12 @@ export function LocalBridgeSettingsSection({
 				}),
 			);
 			setWebChatEngine("local-bridge");
+			setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
 			onBridgeActivated?.();
 		} else {
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
+			setLocalBridgeWebFs(null);
 			onBridgeDeactivated?.();
 		}
 	};

@@ -573,14 +573,24 @@ export function createMemoryWebFs(): WebFs & {
 }
 
 let activeFs: WebFs | null = null;
+let localBridgeFs: WebFs | null = null;
 let testFs: WebFs | null = null;
 
 export function setWebFsForTests(fs: WebFs | null): void {
 	testFs = fs;
 }
 
+export function setLocalBridgeWebFs(fs: WebFs | null): void {
+	localBridgeFs = fs;
+}
+
+export function isLocalBridgeWebFsActive(): boolean {
+	return localBridgeFs !== null;
+}
+
 export function getWebFs(): WebFs {
 	if (testFs) return testFs;
+	if (localBridgeFs) return localBridgeFs;
 	if (!activeFs) {
 		activeFs = createOpfsWebFs(() => navigator.storage.getDirectory());
 	}
