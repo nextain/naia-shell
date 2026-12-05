@@ -3521,8 +3521,8 @@ Verification: `packages/shell/e2e/web-runtime-boot.spec.ts` exercises a clean we
 
 | 상태 | 판정 | 시험 |
 |---|---|---|
-| 기본(로그아웃) | 로그인 안내 보임, 올리기 단추 없음 | `e2e/web-ref-audio-r13.spec.ts` R13 (1280×720, 390×844) |
-| 성공(로그인) | 안내 문구(Naia Omni)와 올리기 단추 보임, 파일을 고르면 `POST /v1/ref-audio` 에 `Bearer` 키와 `ref-audio.b64` base64 RIFF 가 감 | `e2e/web-ref-audio-r13.spec.ts` R13 (게이트웨이는 흉내, 실제 차감 없음) |
+| 기본(로그아웃) | 로그인 안내 보임, 올리기 단추 없음 | `src/components/__tests__/SettingsTab.webRefAudio.test.tsx`, `e2e/web-ref-audio-r13.spec.ts` R13 (1280×720, 390×844) |
+| 성공(로그인) | 안내 문구(Naia Omni)와 올리기 단추 보임, 파일을 고르면 `POST /v1/ref-audio` 에 `Bearer` 키와 `ref-audio.b64` base64 RIFF 가 감 | `src/components/__tests__/SettingsTab.webRefAudio.test.tsx`, `e2e/web-ref-audio-r13.spec.ts` R13 (게이트웨이는 흉내, 실제 차감 없음) |
 | 진행→성공 표시 | 올리기 뒤 "알 수 없는 오류" 없음, 현재 음색 카드가 "내 업로드"로 바뀜 | `e2e/web-ref-audio-r13.spec.ts` R13 |
 | 웹 로컬 사본 | 웹판에서 올리기·불러오기·지우기가 Tauri invoke 를 부르지 않음 | `src/lib/voice/__tests__/ref-audio-api-web-r13.test.ts` R13 |
 | 오류 | 형식·용량·인증·크레딧 부족 오류 문구 | 기존 `src/components/__tests__/RefAudioSection.test.tsx` |
@@ -4155,7 +4155,7 @@ Test Coverage Map (P02)
 | UC-WEB-MAC-SAFARI-CHROME | Safari(macOS·iPadOS·iOS) 방문자 Chrome 안내·로그인 후 유지·닫기 | `mac-safari-notice.test.tsx`, `mac-safari-notice-render.test.tsx`, `e2e/web-mac-safari-chrome.spec.ts`, `web-auth.test.ts` |
 | UC-WEB-MAIN-MODEL-AUTH | 모델 적용 대화 이어가기 | `e2e/web-main-model-r45.spec.ts`, `SettingsTab.test.tsx` |
 | UC-WEB-MAIN-MODEL-LIVE | 메인 모델 즉시 전환 | `e2e/web-main-model-r33.spec.ts`, `web-worker/__tests__/openai-compat-provider.test.ts` |
-| UC-WEB-REF-AUDIO-UPLOAD | 내 목소리 올리기 | `e2e/web-ref-audio-r13.spec.ts`, `src/lib/voice/__tests__/ref-audio-api-web-r13.test.ts`, `RefAudioSection.test.tsx` |
+| UC-WEB-REF-AUDIO-UPLOAD | 내 목소리 올리기 | `SettingsTab.webRefAudio.test.tsx`, `SettingsTab.web-polish.test.tsx`, `e2e/web-ref-audio-r13.spec.ts`, `src/lib/voice/__tests__/ref-audio-api-web-r13.test.ts`, `RefAudioSection.test.tsx` |
 | UC-WEB-SETTINGS-FILES | 설정 파일 목록 보기 | `web-settings-catalog.test.ts`, `e2e/web-settings-files-r32.spec.ts` |
 | UC-WEB-SETTINGS-MUSIC | 올린 음악 목록 보기 | `e2e/web-settings-files-r32.spec.ts`, `web-bgm-music.test.ts`, `web-workspace-path.test.tsx` |
 | UC-WEB-SETTINGS-TABS-THINKING | 좁은 화면 탭 생각 세기 | `SettingsTab.test.tsx`, `i18n-user-facing.test.ts` |
