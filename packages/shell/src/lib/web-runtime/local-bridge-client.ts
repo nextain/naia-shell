@@ -20,6 +20,31 @@ export interface LocalBridgeConfig {
 	target?: string;
 	endpoint?: string;
 	persistToken: boolean;
+	llmGpuIndex?: number;
+	voiceGpuIndex?: number;
+	useLocalBridgeVoice?: boolean;
+}
+
+export interface LocalBridgeGpuInfo {
+	index: number;
+	name: string;
+	memoryTotalMb: number;
+	memoryFreeMb: number;
+	memoryUsedMb: number;
+	utilizationPct: number;
+}
+
+export interface LocalBridgeVoiceEngineStatus {
+	reachable: boolean;
+	ttsReady: boolean;
+	url: string;
+	error?: string;
+}
+
+export interface LocalBridgeHardwareInfo {
+	gpus: LocalBridgeGpuInfo[];
+	gpuCount: number;
+	voiceEngine: LocalBridgeVoiceEngineStatus;
 }
 
 export interface LocalBridgeHealth {
@@ -93,6 +118,15 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 					? parsed.endpoint.trim()
 					: undefined,
 			persistToken,
+			llmGpuIndex:
+				typeof parsed.llmGpuIndex === "number" && Number.isInteger(parsed.llmGpuIndex) && parsed.llmGpuIndex >= 0
+					? parsed.llmGpuIndex
+					: undefined,
+			voiceGpuIndex:
+				typeof parsed.voiceGpuIndex === "number" && Number.isInteger(parsed.voiceGpuIndex) && parsed.voiceGpuIndex >= 0
+					? parsed.voiceGpuIndex
+					: undefined,
+			useLocalBridgeVoice: parsed.useLocalBridgeVoice === true,
 		};
 	} catch {
 		return { ...DEFAULT_CONFIG };
@@ -107,6 +141,15 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 		target: config.target?.trim() || undefined,
 		endpoint: config.endpoint?.trim() || undefined,
 		persistToken: config.persistToken === true,
+		llmGpuIndex:
+			typeof config.llmGpuIndex === "number" && Number.isInteger(config.llmGpuIndex) && config.llmGpuIndex >= 0
+				? config.llmGpuIndex
+				: undefined,
+		voiceGpuIndex:
+			typeof config.voiceGpuIndex === "number" && Number.isInteger(config.voiceGpuIndex) && config.voiceGpuIndex >= 0
+				? config.voiceGpuIndex
+				: undefined,
+		useLocalBridgeVoice: config.useLocalBridgeVoice === true,
 	};
 	try {
 		if (typeof localStorage !== "undefined") {
@@ -695,4 +738,78 @@ export function createLocalBridgeAgent(
 			}
 		},
 	};
+}
+
+export async function fetchLocalBridgeHardware(
+	baseUrl?: string,
+	fetchImpl: typeof fetch = fetch,
+): Promise<LocalBridgeHardwareInfo | null> {
+	const token = getLocalBridgeToken();
+	if (!token) return null;
+	const root = normalizeBaseUrl(baseUrl ?? loadLocalBridgeConfig().baseUrl);
+	try {
+		const res = await fetchImpl(`${root}/v1/hardware`, {
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json",
+			},
+		});
+		if (!res.ok) return null;
+		const data = (await res.json()) as Partial<LocalBridgeHardwareInfo>;
+		const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+		return {
+			gpus,
+			gpuCount: typeof data.gpuCount === "number" ? data.gpuCount : gpus.length,
+			voiceEngine: data.voiceEngine ?? {
+				reachable: false,
+				ttsReady: false,
+				url: "http://127.0.0.1:8910",
+			},
+		};
+	} catch {
+		return null;
+	}
+}
+
+export async function synthesizeViaLocalBridgeVoice(
+	params: {
+		input: string;
+		voice?: string;
+		model?: string;
+		refAudioBase64?: string;
+		refAudioUrl?: string;
+		gpuIndex?: number;
+		signal?: AbortSignal;
+	},
+	opts?: { baseUrl?: string; fetchImpl?: typeof fetch },
+): Promise<Blob> {
+	const token = getLocalBridgeToken();
+	if (!token) {
+		throw new Error("local_bridge_unpaired");
+	}
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
+	const fetchFn = opts?.fetchImpl ?? fetch;
+	const res = await fetchFn(`${root}/v1/voice/speech`, {
+		method: "POST",
+		headers: {
+			Authorization: `Bearer ${token}`,
+			"Content-Type": "application/json",
+		},
+		body: JSON.stringify({
+			input: params.input,
+			voice: params.voice ?? "default",
+			model: params.model ?? "voxcpm2",
+			response_format: "wav",
+			ref_audio_base64: params.refAudioBase64,
+			ref_audio_url: params.refAudioUrl,
+			gpu_index: params.gpuIndex ?? cfg.voiceGpuIndex,
+		}),
+		signal: params.signal,
+	});
+	if (!res.ok) {
+		throw new Error(`local_bridge_voice_http_${res.status}`);
+	}
+	return await res.blob();
 }

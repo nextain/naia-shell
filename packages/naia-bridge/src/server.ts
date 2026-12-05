@@ -9,6 +9,12 @@ import {
 } from "./adapters.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { LeaseManager } from "./lease.js";
+import {
+	detectLocalGpus,
+	type NvidiaSmiRunner,
+	probeLocalVoiceEngine,
+	relayLocalVoiceSpeech,
+} from "./local-hardware.js";
 import { PairingStore } from "./pairing.js";
 import {
 	applyCorsPnaHeaders,
@@ -42,6 +48,8 @@ export const BRIDGE_CAPABILITIES = [
 	"web_search",
 	"web_fetch",
 	"workspace_fs",
+	"local_hardware",
+	"local_voice",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
@@ -69,6 +77,9 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	turnHooks?: TurnMemoryHooks;
 	webFetchImpl?: typeof fetch;
 	dnsLookupImpl?: WebDnsLookupFn;
+	nvidiaSmiRunner?: NvidiaSmiRunner;
+	localVoiceBaseUrl?: string;
+	localVoiceFetchImpl?: typeof fetch;
 }
 
 export interface BridgeServerHandle {
@@ -319,6 +330,76 @@ export async function createBridgeServer(
 				source: listed.source,
 				models: listed.models,
 			});
+			return;
+		}
+
+		// GET /v1/hardware — host GPU inventory + local voice engine (VoxCPM2) readiness
+		if (method === "GET" && pathname === "/v1/hardware") {
+			const [gpus, voiceEngine] = await Promise.all([
+				detectLocalGpus(options.nvidiaSmiRunner),
+				probeLocalVoiceEngine({
+					voiceBaseUrl: options.localVoiceBaseUrl,
+					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
+				}),
+			]);
+			sendJson(res, 200, {
+				gpus,
+				gpuCount: gpus.length,
+				voiceEngine,
+			});
+			return;
+		}
+
+		// POST /v1/voice/speech — relay TTS synthesis to local VoxCPM2 voice engine
+		if (method === "POST" && pathname === "/v1/voice/speech") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req, 16 * 1024 * 1024);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const input = typeof body.input === "string" ? body.input : "";
+			const relayed = await relayLocalVoiceSpeech(
+				{
+					input,
+					voice: typeof body.voice === "string" ? body.voice : undefined,
+					model: typeof body.model === "string" ? body.model : undefined,
+					responseFormat:
+						typeof body.response_format === "string"
+							? body.response_format
+							: undefined,
+					refAudioBase64:
+						typeof body.ref_audio_base64 === "string"
+							? body.ref_audio_base64
+							: undefined,
+					refAudioUrl:
+						typeof body.ref_audio_url === "string"
+							? body.ref_audio_url
+							: undefined,
+					gpuIndex:
+						typeof body.gpu_index === "number" ? body.gpu_index : undefined,
+				},
+				{
+					voiceBaseUrl: options.localVoiceBaseUrl,
+					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
+				},
+			);
+			if (!relayed.ok || !relayed.audioBytes) {
+				sendJson(res, relayed.status, {
+					error: "local_voice_relay_failed",
+					message: relayed.error ?? "Local voice synthesis failed",
+				});
+				return;
+			}
+			if (!res.headersSent) {
+				res.writeHead(200, {
+					"Content-Type": relayed.contentType,
+					"Content-Length": relayed.audioBytes.byteLength,
+					"Cache-Control": "no-store",
+				});
+				res.end(relayed.audioBytes);
+			}
 			return;
 		}
 

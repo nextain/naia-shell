@@ -4,11 +4,10 @@ import {
 	fireEvent,
 	render,
 	screen,
-	waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveConfig, type AppConfig } from "../../lib/config";
-import { setLocale, t } from "../../lib/i18n";
+import { setLocale } from "../../lib/i18n";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { SettingsTab } from "../SettingsTab";
 

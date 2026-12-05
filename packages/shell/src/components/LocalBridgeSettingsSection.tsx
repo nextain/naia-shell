@@ -5,9 +5,11 @@ import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	type LocalBridgeAdapter,
 	type LocalBridgeConfig,
+	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
 	createLocalBridgeAgent,
+	fetchLocalBridgeHardware,
 	fetchLocalBridgeModels,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
@@ -162,6 +164,7 @@ export function LocalBridgeSettingsSection({
 		() => getWebChatEngine() === "local-bridge",
 	);
 	const [health, setHealth] = useState<LocalBridgeHealth | null>(null);
+	const [hardware, setHardware] = useState<LocalBridgeHardwareInfo | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [desktopSnapshot, setDesktopSnapshot] =
@@ -208,6 +211,21 @@ export function LocalBridgeSettingsSection({
 			cancelled = true;
 		};
 	}, [desktopAvailable, desktopIpc]);
+
+	useEffect(() => {
+		if (!paired) {
+			setHardware(null);
+			return;
+		}
+		let cancelled = false;
+		void fetchLocalBridgeHardware(config.baseUrl, fetchImpl).then((hw) => {
+			if (cancelled) return;
+			setHardware(hw);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [paired, config.baseUrl, fetchImpl]);
 
 	useEffect(() => {
 		if (!showBrainEngineSteps || !paired || config.adapter === "ssh") {
@@ -870,6 +888,132 @@ export function LocalBridgeSettingsSection({
 							onChange={(e) => updateConfig({ target: e.target.value })}
 							placeholder="user@host"
 						/>
+					</div>
+				)}
+
+				{paired && hardware && (
+					<div
+						className="settings-field"
+						data-testid="local-bridge-hardware-panel"
+						style={{
+							marginTop: "8px",
+							padding: "10px 12px",
+							borderRadius: "8px",
+							background: "rgba(15, 23, 42, 0.35)",
+							border: "1px solid rgba(148, 163, 184, 0.2)",
+							display: "flex",
+							flexDirection: "column",
+							gap: "8px",
+						}}
+					>
+						<div style={{ fontWeight: 600, fontSize: "12px" }}>
+							호스트 GPU ({hardware.gpuCount}개 감지) · 로컬 음성 (VoxCPM2)
+						</div>
+						{hardware.gpus.length > 0 ? (
+							<ul
+								style={{
+									margin: 0,
+									paddingLeft: "18px",
+									fontSize: "12px",
+									lineHeight: 1.5,
+								}}
+								data-testid="local-bridge-gpu-list"
+							>
+								{hardware.gpus.map((gpu) => (
+									<li key={gpu.index}>
+										GPU {gpu.index}: {gpu.name} (여유{" "}
+										{(gpu.memoryFreeMb / 1024).toFixed(1)} /{" "}
+										{(gpu.memoryTotalMb / 1024).toFixed(1)} GB)
+									</li>
+								))}
+							</ul>
+						) : (
+							<div style={{ fontSize: "12px", opacity: 0.75 }}>
+								NVIDIA GPU 미감지 (CPU / Apple Silicon 모드)
+							</div>
+						)}
+
+						{hardware.gpus.length >= 2 && (
+							<div
+								style={{
+									display: "grid",
+									gridTemplateColumns: "1fr 1fr",
+									gap: "8px",
+								}}
+								data-testid="local-bridge-multi-gpu-selects"
+							>
+								<label style={{ fontSize: "12px" }}>
+									로컬 LLM GPU
+									<select
+										data-testid="local-bridge-llm-gpu-select"
+										value={
+											config.llmGpuIndex !== undefined
+												? String(config.llmGpuIndex)
+												: ""
+										}
+										onChange={(e) =>
+											updateConfig({
+												llmGpuIndex:
+													e.target.value === ""
+														? undefined
+														: Number(e.target.value),
+											})
+										}
+									>
+										<option value="">자동</option>
+										{hardware.gpus.map((g) => (
+											<option key={g.index} value={String(g.index)}>
+												GPU {g.index} ({g.name})
+											</option>
+										))}
+									</select>
+								</label>
+								<label style={{ fontSize: "12px" }}>
+									로컬 음성(VoxCPM2) GPU
+									<select
+										data-testid="local-bridge-voice-gpu-select"
+										value={
+											config.voiceGpuIndex !== undefined
+												? String(config.voiceGpuIndex)
+												: ""
+										}
+										onChange={(e) =>
+											updateConfig({
+												voiceGpuIndex:
+													e.target.value === ""
+														? undefined
+														: Number(e.target.value),
+											})
+										}
+									>
+										<option value="">자동</option>
+										{hardware.gpus.map((g) => (
+											<option key={g.index} value={String(g.index)}>
+												GPU {g.index} ({g.name})
+											</option>
+										))}
+									</select>
+								</label>
+							</div>
+						)}
+
+						<div className="settings-toggle-row" style={{ fontSize: "12px" }}>
+							<label htmlFor="local-bridge-voice-toggle">
+								브리지 경유 로컬 음성(VoxCPM2) 사용{" "}
+								<span style={{ opacity: 0.75 }}>
+									({hardware.voiceEngine.ttsReady ? "실행 중" : "미실행"})
+								</span>
+							</label>
+							<input
+								id="local-bridge-voice-toggle"
+								type="checkbox"
+								data-testid="local-bridge-voice-toggle"
+								checked={config.useLocalBridgeVoice === true}
+								onChange={(e) =>
+									updateConfig({ useLocalBridgeVoice: e.target.checked })
+								}
+							/>
+						</div>
 					</div>
 				)}
 

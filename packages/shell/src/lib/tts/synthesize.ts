@@ -31,6 +31,11 @@ import { isKioskDemo } from "../kiosk-demo/flag";
 import { primeLabCredits, requestWebCreditRefresh } from "../lab-balance";
 import { Logger } from "../logger";
 import {
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+	synthesizeViaLocalBridgeVoice,
+} from "../web-runtime/local-bridge-client";
+import {
 	isOwnLocalVoiceUrl,
 	localVoiceAuthHeaders,
 	recoverLocalVoiceToken,
@@ -381,6 +386,31 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 		throw new Error("게이트웨이 URL이 설정되지 않았습니다.");
 	}
 	if (!isKioskDemo()) {
+		if (isWebMode()) {
+			const bridgeCfg = loadLocalBridgeConfig();
+			if (bridgeCfg.useLocalBridgeVoice && getLocalBridgeToken()) {
+				try {
+					const wavBlob = await synthesizeViaLocalBridgeVoice({
+						input: opts.text,
+						voice: opts.voice || "default",
+						model: "voxcpm2",
+						gpuIndex: bridgeCfg.voiceGpuIndex,
+						signal: opts.signal,
+					});
+					const audioBuf = await wavBlob.arrayBuffer();
+					if (audioBuf.byteLength > 0) {
+						return { audioBase64: arrayBufferToBase64(audioBuf) };
+					}
+				} catch (err) {
+					if (opts.signal?.aborted || isAbortError(err)) throw err;
+					Logger.warn(
+						"tts",
+						"Local bridge VoxCPM2 voice relay failed; falling back to cloud DragonHD",
+						{ error: err instanceof Error ? err.message : String(err) },
+					);
+				}
+			}
+		}
 		return requestNextainSpeech(
 			base,
 			opts,

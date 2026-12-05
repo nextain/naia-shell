@@ -417,4 +417,71 @@ describe("LocalBridgeSettingsSection", () => {
 		fireEvent.click(screen.getByTestId("local-bridge-open-general-btn"));
 		expect(onOpenGeneral).toHaveBeenCalledTimes(1);
 	});
+
+	it("renders host multi-GPU inventory, persists LLM/Voice GPU assignments and local voice toggle", async () => {
+		sessionStorage.setItem("naia-local-bridge-token", "tok-gpu-test");
+		const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/v1/hardware")) {
+				return new Response(
+					JSON.stringify({
+						gpuCount: 2,
+						gpus: [
+							{
+								index: 0,
+								name: "NVIDIA GeForce RTX 3090",
+								memoryTotalMb: 24576,
+								memoryFreeMb: 12288,
+								memoryUsedMb: 12288,
+								utilizationPct: 10,
+							},
+							{
+								index: 1,
+								name: "NVIDIA GeForce RTX 3090",
+								memoryTotalMb: 24576,
+								memoryFreeMb: 20480,
+								memoryUsedMb: 4096,
+								utilizationPct: 0,
+							},
+						],
+						voiceEngine: {
+							reachable: true,
+							ttsReady: true,
+							url: "http://127.0.0.1:8910",
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ models: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}) as unknown as typeof fetch;
+
+		render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-hardware-panel")).toBeTruthy();
+		});
+		expect(screen.getByTestId("local-bridge-gpu-list").textContent).toContain(
+			"NVIDIA GeForce RTX 3090",
+		);
+		expect(screen.getByTestId("local-bridge-multi-gpu-selects")).toBeTruthy();
+
+		fireEvent.change(screen.getByTestId("local-bridge-llm-gpu-select"), {
+			target: { value: "1" },
+		});
+		fireEvent.change(screen.getByTestId("local-bridge-voice-gpu-select"), {
+			target: { value: "0" },
+		});
+		fireEvent.click(screen.getByTestId("local-bridge-voice-toggle"));
+
+		const saved = JSON.parse(
+			localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+		);
+		expect(saved.llmGpuIndex).toBe(1);
+		expect(saved.voiceGpuIndex).toBe(0);
+		expect(saved.useLocalBridgeVoice).toBe(true);
+	});
 });
