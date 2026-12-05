@@ -588,11 +588,16 @@ export function isLocalBridgeWebFsActive(): boolean {
 	return localBridgeFs !== null;
 }
 
-export function getWebFs(): WebFs {
+export function getOpfsWebFs(): WebFs {
 	if (testFs) return testFs;
-	if (localBridgeFs) return localBridgeFs;
 	if (!activeFs) {
 		activeFs = createOpfsWebFs(() => navigator.storage.getDirectory());
 	}
 	return activeFs;
+}
+
+export function getWebFs(): WebFs {
+	if (testFs) return testFs;
+	if (localBridgeFs) return localBridgeFs;
+	return getOpfsWebFs();
 }

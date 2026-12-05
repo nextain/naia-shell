@@ -3,7 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appRegistry, NoopContextBridge } from "../../../lib/app-registry";
 import { webAdkOpfsPath } from "../../../lib/web-runtime/web-adk-path";
-import type { WebFs } from "../../../lib/web-runtime/web-fs";
+import {
+	type WebFs,
+	setLocalBridgeWebFs,
+	setWebFsForTests,
+} from "../../../lib/web-runtime/web-fs";
 import { CloudDriveSyncApp } from "../CloudDriveSyncApp";
 import {
 	CLOUD_DRIVE_SYNC_APP_ID,
@@ -447,5 +451,44 @@ describe("CloudDriveSyncApp", () => {
 			"cloud-canonical-version",
 		);
 		localStorage.clear();
+	});
+
+	it("bypasses mounted localBridgeFs (avoiding local_bridge_fs_http_404) and syncs browser OPFS", async () => {
+		localStorage.clear();
+		const { webFs, adapterFactory } = createMockEnv();
+		const failingBridgeFs: WebFs = {
+			async readText() {
+				throw new Error("local_bridge_fs_http_404");
+			},
+			async writeBytes() {
+				throw new Error("local_bridge_fs_http_404");
+			},
+			async exists() {
+				throw new Error("local_bridge_fs_http_404");
+			},
+			async ensureDir() {
+				throw new Error("local_bridge_fs_http_404");
+			},
+		};
+		setWebFsForTests(webFs);
+		setLocalBridgeWebFs(failingBridgeFs);
+		try {
+			render(
+				<CloudDriveSyncApp
+					bridge={new NoopContextBridge()}
+					adapterFactory={adapterFactory}
+					initialAccessToken="tok-bypass-bridge"
+				/>,
+			);
+			fireEvent.click(screen.getByRole("button", { name: /미리보기/i }));
+			await waitFor(() => {
+				expect(screen.getByText(/work\/hello\.txt/)).toBeTruthy();
+			});
+			expect(screen.queryByText(/local_bridge_fs_http_404/)).toBeNull();
+		} finally {
+			setLocalBridgeWebFs(null);
+			setWebFsForTests(null);
+			localStorage.clear();
+		}
 	});
 });

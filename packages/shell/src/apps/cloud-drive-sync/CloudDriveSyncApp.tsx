@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NaiaContextBridge } from "../../lib/app-registry";
-import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import { type WebFs, getOpfsWebFs } from "../../lib/web-runtime/web-fs";
 import { getWebAuthenticatedUserId } from "../../lib/web-runtime/web-auth";
 import { setBrowserCloudSyncMode } from "./CloudSyncModePrompt";
 import {
@@ -519,7 +519,7 @@ export function CloudDriveSyncApp({
 			setBusy(true);
 			setStatusMessage("변경 사항을 분석 중입니다...");
 			try {
-				const fs = webFs ?? getWebFs();
+				const fs = webFs ?? getOpfsWebFs();
 				const safeFolder = sanitizeRemoteFolderPath(
 					remoteFolders[targetProvider] ?? "",
 					DEFAULT_REMOTE_FOLDERS[targetProvider],
@@ -582,7 +582,7 @@ export function CloudDriveSyncApp({
 			setBusy(true);
 			setStatusMessage("동기화를 진행 중입니다...");
 			try {
-				const fs = webFs ?? getWebFs();
+				const fs = webFs ?? getOpfsWebFs();
 				const safeFolder = sanitizeRemoteFolderPath(
 					remoteFolders[targetProvider] ?? "",
 					DEFAULT_REMOTE_FOLDERS[targetProvider],
