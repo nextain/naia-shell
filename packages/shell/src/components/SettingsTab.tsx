@@ -5256,13 +5256,13 @@ export function SettingsTab() {
 	// R13: 정식 웹판은 Naia 계정에 목소리를 올릴 수 있다(게이트웨이 /v1/ref-audio).
 	// 게이트웨이는 올린 목소리를 Naia Omni 실시간 대화(/v1/realtime)에서만 쓰고
 	// 문장 읽기(/v1/audio/speech)는 쓰지 않으므로, 웹판은 그 사실을 함께 알린다.
-	// MS Personal Voice 4051186 approval pending: hide Voice Reference in Web mode.
-	const webRefAudio = false;
-	const supportsRefAudio =
-		!isWebMode() &&
-		((isSelectedOmni &&
-			(modelIdLower.startsWith("naia-") || provider === "vllm")) ||
-			ttsProvider === "naia-local-voice");
+	const webRefAudio = isWebMode() && !isKioskDemo();
+	const isWebSignedIn = Boolean(naiaKey) || isWebAuthenticated();
+	const supportsRefAudio = isWebMode()
+		? webRefAudio && isWebSignedIn
+		: (isSelectedOmni &&
+				(modelIdLower.startsWith("naia-") || provider === "vllm")) ||
+			ttsProvider === "naia-local-voice";
 	const manualUrl = `${getNaiaWebBaseUrl()}/${locale}/manual`;
 
 	const proactiveSpeechSettings: ProactiveSpeechSettings = {
