@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NaiaContextBridge } from "../../lib/app-registry";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import { getWebAuthenticatedUserId } from "../../lib/web-runtime/web-auth";
+import { setBrowserCloudSyncMode } from "./CloudSyncModePrompt";
 import { createGoogleDriveAdapter } from "./google-drive-adapter";
 import {
 	buildAuthorizeUrl,
@@ -409,6 +411,10 @@ export function CloudDriveSyncApp({
 					redirectUri: pending.redirectUri,
 				});
 				saveTokens(pending.provider, tokenSet);
+				const authUserId = getWebAuthenticatedUserId();
+				if (authUserId) {
+					setBrowserCloudSyncMode(authUserId, "cloud");
+				}
 				setTokens((prev) => ({
 					...prev,
 					[pending.provider]: tokenSet.accessToken,

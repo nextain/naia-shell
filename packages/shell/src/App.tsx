@@ -139,6 +139,7 @@ import {
 	refreshCloudDriveSyncEntitlement,
 	syncCloudDriveSyncEntitlement,
 } from "./apps/cloud-drive-sync/index";
+import { CloudSyncModePrompt } from "./apps/cloud-drive-sync/CloudSyncModePrompt";
 // sample-note app removed — will be replaced by a proper memo app later
 import { useAppStore } from "./stores/app";
 import { useCharcardChatStart } from "./lib/charcard-chat-start";
@@ -1795,6 +1796,9 @@ export function App() {
 				<LazyBugReportConsentHost />
 			</Suspense>
 			<WebAppInstallLink ready={configHydrated && !showAdkSetup && !showOnboarding} />
+			<CloudSyncModePrompt
+				ready={webAuthenticated && configHydrated && !showAdkSetup && !showOnboarding}
+			/>
 			{globalToast && (
 				<div
 					className="workspace-app__idle-toast"
