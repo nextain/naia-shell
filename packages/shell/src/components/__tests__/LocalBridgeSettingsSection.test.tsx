@@ -299,10 +299,17 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 		});
 
-		// Enable local-bridge engine
+		// Pairing automatically activates local-bridge engine
 		const enableToggle = screen.getByTestId(
 			"local-bridge-enable-toggle",
 		) as HTMLInputElement;
+		expect(enableToggle.checked).toBe(true);
+		expect(getWebChatEngine()).toBe("local-bridge");
+		expect(getLocalBridgeAgent()).not.toBeNull();
+
+		// Toggling off and back on works cleanly
+		fireEvent.click(enableToggle);
+		expect(getWebChatEngine()).toBe("direct");
 		fireEvent.click(enableToggle);
 		expect(getWebChatEngine()).toBe("local-bridge");
 		expect(getLocalBridgeAgent()).not.toBeNull();
@@ -326,5 +333,73 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "").not.toContain(
 			"active-token-xyz",
 		);
+	});
+
+	it("exposes model input across all local adapters and fires Brain activation callbacks when embedded", () => {
+		const onActivated = vi.fn();
+		const onDeactivated = vi.fn();
+		render(
+			<LocalBridgeSettingsSection
+				embeddedInBrain
+				onBridgeActivated={onActivated}
+				onBridgeDeactivated={onDeactivated}
+			/>,
+		);
+
+		// Duplicate top divider hidden when embedded inside Brain (LLM)
+		expect(screen.queryByText("로컬 브리지 (Local Bridge)")).toBeNull();
+
+		// Model input is immediately visible for default agy adapter
+		const modelInput = screen.getByTestId(
+			"local-bridge-model",
+		) as HTMLInputElement;
+		fireEvent.change(modelInput, {
+			target: { value: "Qwen4-35B-A3B-Heretic-Q4_K_M" },
+		});
+		expect(JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").model).toBe(
+			"Qwen4-35B-A3B-Heretic-Q4_K_M",
+		);
+
+		// Switching adapter to claude keeps model input visible
+		fireEvent.change(screen.getByTestId("local-bridge-adapter"), {
+			target: { value: "claude" },
+		});
+		expect(screen.getByTestId("local-bridge-model")).toBeTruthy();
+
+		// Toggling engine fires Brain activation/deactivation callbacks
+		const toggle = screen.getByTestId(
+			"local-bridge-enable-toggle",
+		) as HTMLInputElement;
+		fireEvent.click(toggle);
+		expect(onActivated).toHaveBeenCalledTimes(1);
+		fireEvent.click(toggle);
+		expect(onDeactivated).toHaveBeenCalledTimes(1);
+	});
+
+	it("supports connection-only (general tab) and brain-only (brain tab) split view modes", () => {
+		const onOpenGeneral = vi.fn();
+		const { unmount } = render(
+			<LocalBridgeSettingsSection viewMode="connection-only" />,
+		);
+		expect(screen.getByTestId("local-bridge-step-1")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-adapter")).toBeNull();
+		expect(screen.queryByTestId("local-bridge-model")).toBeNull();
+		unmount();
+
+		render(
+			<LocalBridgeSettingsSection
+				embeddedInBrain
+				viewMode="brain-only"
+				onOpenConnectionSettings={onOpenGeneral}
+			/>,
+		);
+		expect(screen.queryByTestId("local-bridge-step-1")).toBeNull();
+		expect(screen.queryByTestId("local-bridge-pair-code")).toBeNull();
+		expect(screen.getByTestId("local-bridge-brain-status")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-adapter")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-model")).toBeTruthy();
+		fireEvent.click(screen.getByTestId("local-bridge-open-general-btn"));
+		expect(onOpenGeneral).toHaveBeenCalledTimes(1);
 	});
 });

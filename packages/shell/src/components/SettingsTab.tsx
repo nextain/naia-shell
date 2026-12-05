@@ -2,6 +2,16 @@ import { mergeCatalogModels } from "../lib/llm/small-model";
 import { defaultSmallModel, defaultThinkingLevel, LOCAL_SMALL_MODEL, smallModelChoices } from "../lib/llm/small-model";
 import { WebPushSettings } from "./WebPushSettings";
 import { LocalBridgeSettingsSection } from "./LocalBridgeSettingsSection";
+import { emitWebEvent } from "../lib/web-runtime/event-bus";
+import {
+	createLocalBridgeAgent,
+	getLocalBridgeToken,
+} from "../lib/web-runtime/local-bridge-client";
+import {
+	getWebChatEngine,
+	setLocalBridgeAgent,
+	setWebChatEngine,
+} from "../lib/web-runtime/web-engine-select";
 import type { EnvironmentAwareness } from "@nextain/naia-os-core/composition";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -1318,6 +1328,9 @@ export function SettingsTab() {
 		"stopping",
 	].includes(ollamaRuntime?.serverState ?? "");
 	const priorOllamaProviderRef = useRef<ProviderId>(provider);
+	const [bridgeBrainSelected, setBridgeBrainSelected] = useState<boolean>(
+		() => getWebChatEngine() === "local-bridge",
+	);
 	const priorOllamaHostRef = useRef(ollamaHost);
 	const [vllmHost, setVllmHost] = useState(
 		existing?.vllmHost ?? DEFAULT_VLLM_HOST,
@@ -5748,6 +5761,13 @@ export function SettingsTab() {
 							{!isKioskDemo() && <WebWorkspaceZipBackupSection />}
 						</div>
 					)}
+					{!isKioskDemo() && (
+						<LocalBridgeSettingsSection
+							viewMode="connection-only"
+							onBridgeActivated={() => setBridgeBrainSelected(true)}
+							onBridgeDeactivated={() => setBridgeBrainSelected(false)}
+						/>
+					)}
 					{!isWebMode() && <BroadcastSettingsSection />}
 				</>
 			)}
@@ -6962,11 +6982,27 @@ export function SettingsTab() {
 						) : (
 							<select
 								id="provider-select"
-								value={provider}
+								value={bridgeBrainSelected ? "local-bridge" : provider}
 								data-usage-event="settings-tab.handle-provider-change-50.select"
-								onChange={(e) =>
-									handleProviderChange(e.target.value as ProviderId)
-								}
+								onChange={(e) => {
+									const nextVal = e.target.value;
+									if (nextVal === "local-bridge") {
+										setBridgeBrainSelected(true);
+										if (getLocalBridgeToken()) {
+											setLocalBridgeAgent(
+												createLocalBridgeAgent({ emit: emitWebEvent }),
+											);
+											setWebChatEngine("local-bridge");
+										}
+										return;
+									}
+									setBridgeBrainSelected(false);
+									if (getWebChatEngine() === "local-bridge") {
+										setLocalBridgeAgent(null);
+										setWebChatEngine("direct");
+									}
+									handleProviderChange(nextVal as ProviderId);
+								}}
 							>
 								{listLlmProviders().map((p) => (
 									<option key={p.id} value={p.id} disabled={p.disabled}>
@@ -6976,6 +7012,9 @@ export function SettingsTab() {
 											: ""}
 									</option>
 								))}
+								<option value="local-bridge">
+									로컬 브릿지 (NAIA Bridge)
+								</option>
 							</select>
 						)}
 
@@ -6987,6 +7026,18 @@ export function SettingsTab() {
 						)}
 					</div>
 
+					{bridgeBrainSelected && !isKioskDemo() && (
+						<LocalBridgeSettingsSection
+							embeddedInBrain
+							viewMode="brain-only"
+							onOpenConnectionSettings={() => setActiveSettingsTab("general")}
+							onBridgeActivated={() => setBridgeBrainSelected(true)}
+							onBridgeDeactivated={() => setBridgeBrainSelected(false)}
+						/>
+					)}
+
+					{!bridgeBrainSelected && (
+						<>
 					{/* API key — shown before model selector so user can enter key first */}
 					{provider === "codex" && (
 						<div className="settings-field" data-testid="codex-readiness">
@@ -8267,8 +8318,8 @@ export function SettingsTab() {
 							/>
 						</div>
 					)}
-
-					{!isKioskDemo() && <LocalBridgeSettingsSection />}
+						</>
+					)}
 
 					{!isWebMode() && (
 						<div className="settings-actions">

@@ -28,9 +28,16 @@ import {
 	setWebChatEngine,
 } from "../lib/web-runtime/web-engine-select";
 
+export type LocalBridgeViewMode = "full" | "connection-only" | "brain-only";
+
 export interface LocalBridgeSettingsSectionProps {
 	fetchImpl?: typeof fetch;
 	desktopIpc?: DesktopBridgeIpcDeps;
+	embeddedInBrain?: boolean;
+	viewMode?: LocalBridgeViewMode;
+	onOpenConnectionSettings?: () => void;
+	onBridgeActivated?: () => void;
+	onBridgeDeactivated?: () => void;
 }
 
 type LocalBridgeExecutionMode = "local" | "remote-ssh";
@@ -62,10 +69,24 @@ const AI_ENGINE_OPTIONS: Array<{ id: LocalAiEngineAdapter; label: string }> = [
 	{ id: "local-openai", label: "로컬 LLM (Ollama / vLLM / LM Studio)" },
 ];
 
+const MODEL_PLACEHOLDERS: Record<LocalAiEngineAdapter, string> = {
+	agy: "비워두면 agy 기본 모델 사용",
+	claude: "예: claude-sonnet-4-5 (비워두면 기본 모델)",
+	codex: "예: gpt-5-codex (비워두면 기본 모델)",
+	"local-openai": "예: Qwen4-35B-A3B-Heretic-Q4_K_M / llama3.2",
+};
+
 export function LocalBridgeSettingsSection({
 	fetchImpl,
 	desktopIpc,
+	embeddedInBrain = false,
+	viewMode = "full",
+	onOpenConnectionSettings,
+	onBridgeActivated,
+	onBridgeDeactivated,
 }: LocalBridgeSettingsSectionProps) {
+	const showConnectionSteps = viewMode !== "brain-only";
+	const showBrainEngineSteps = viewMode !== "connection-only";
 	const desktopAvailable = isDesktopBridgeIpcAvailable(desktopIpc);
 	const [config, setConfig] = useState<LocalBridgeConfig>(() =>
 		loadLocalBridgeConfig(),
@@ -166,6 +187,7 @@ export function LocalBridgeSettingsSection({
 				}),
 			);
 			setWebChatEngine("local-bridge");
+			onBridgeActivated?.();
 			setStatusMessage("내장 브리지 시작 및 페어링 완료");
 		} finally {
 			setBusy(false);
@@ -195,6 +217,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
+			onBridgeDeactivated?.();
 			setStatusMessage("내장 브리지 중지됨");
 		} finally {
 			setBusy(false);
@@ -228,7 +251,17 @@ export function LocalBridgeSettingsSection({
 			if (res.ok) {
 				setPaired(true);
 				setPairCode("");
-				setStatusMessage("페어링 완료");
+				setEnabled(true);
+				saveLocalBridgeConfig(config);
+				setLocalBridgeAgent(
+					createLocalBridgeAgent({
+						emit: emitWebEvent,
+						fetchImpl,
+					}),
+				);
+				setWebChatEngine("local-bridge");
+				onBridgeActivated?.();
+				setStatusMessage("페어링 완료 · 로컬 브리지 두뇌 활성화됨");
 			} else {
 				setStatusMessage(res.error ?? "페어링 실패");
 			}
@@ -246,6 +279,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
+			onBridgeDeactivated?.();
 			setStatusMessage("연결 해제됨");
 		} finally {
 			setBusy(false);
@@ -263,9 +297,11 @@ export function LocalBridgeSettingsSection({
 				}),
 			);
 			setWebChatEngine("local-bridge");
+			onBridgeActivated?.();
 		} else {
 			setLocalBridgeAgent(null);
 			setWebChatEngine("direct");
+			onBridgeDeactivated?.();
 		}
 	};
 
@@ -315,10 +351,35 @@ export function LocalBridgeSettingsSection({
 			className="local-bridge-settings"
 			data-testid="local-bridge-settings-section"
 		>
-			<div className="settings-section-divider">
-				<span>로컬 브리지 (Local Bridge)</span>
-			</div>
+			{!embeddedInBrain && (
+				<div className="settings-section-divider">
+					<span>로컬 브리지 (Local Bridge)</span>
+				</div>
+			)}
 
+			{!showConnectionSteps && (
+				<div className="settings-field" data-testid="local-bridge-brain-status">
+					<div className="settings-row">
+						<span className="settings-hint">
+							브릿지 상태: {paired ? "연결됨 (페어링 완료)" : "미연결"}
+							{config.baseUrl ? ` · ${config.baseUrl}` : ""}
+						</span>
+						{onOpenConnectionSettings && (
+							<button
+								type="button"
+								className="btn-secondary"
+								data-testid="local-bridge-open-general-btn"
+								onClick={onOpenConnectionSettings}
+							>
+								일반 탭에서 브릿지 연결·관리
+							</button>
+						)}
+					</div>
+				</div>
+			)}
+
+			{showConnectionSteps && (
+				<>
 			<div
 				className="settings-field local-bridge-install-guide"
 				data-testid="local-bridge-install-guide"
@@ -554,7 +615,10 @@ export function LocalBridgeSettingsSection({
 					/>
 				</div>
 			</div>
+				</>
+			)}
 
+			{showBrainEngineSteps && (
 			<div className="local-bridge-step-group">
 				<div
 					className="local-bridge-step-title"
@@ -586,51 +650,56 @@ export function LocalBridgeSettingsSection({
 				</div>
 
 				{executionMode === "local" && (
-					<div className="settings-field">
-						<label htmlFor="local-bridge-adapter">
-							AI 에이전트 / 두뇌 엔진
-						</label>
-						<select
-							id="local-bridge-adapter"
-							data-testid="local-bridge-adapter"
-							value={config.adapter}
-							onChange={(e) =>
-								handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
-							}
-						>
-							{AI_ENGINE_OPTIONS.map((opt) => (
-								<option key={opt.id} value={opt.id}>
-									{opt.label}
-								</option>
-							))}
-						</select>
-					</div>
-				)}
-
-				{executionMode === "local" && config.adapter === "local-openai" && (
 					<>
 						<div className="settings-field">
-							<label htmlFor="local-bridge-endpoint">
-								로컬 OpenAI 엔드포인트
+							<label htmlFor="local-bridge-adapter">
+								AI 에이전트 / 두뇌 엔진
 							</label>
-							<input
-								id="local-bridge-endpoint"
-								type="text"
-								data-testid="local-bridge-endpoint"
-								value={config.endpoint ?? ""}
-								onChange={(e) => updateConfig({ endpoint: e.target.value })}
-								placeholder="http://127.0.0.1:11434/v1"
-							/>
+							<select
+								id="local-bridge-adapter"
+								data-testid="local-bridge-adapter"
+								value={config.adapter}
+								onChange={(e) =>
+									handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
+								}
+							>
+								{AI_ENGINE_OPTIONS.map((opt) => (
+									<option key={opt.id} value={opt.id}>
+										{opt.label}
+									</option>
+								))}
+							</select>
 						</div>
+
+						{config.adapter === "local-openai" && (
+							<div className="settings-field">
+								<label htmlFor="local-bridge-endpoint">
+									로컬 OpenAI 엔드포인트
+								</label>
+								<input
+									id="local-bridge-endpoint"
+									type="text"
+									data-testid="local-bridge-endpoint"
+									value={config.endpoint ?? ""}
+									onChange={(e) => updateConfig({ endpoint: e.target.value })}
+									placeholder="http://127.0.0.1:11434/v1"
+								/>
+							</div>
+						)}
+
 						<div className="settings-field">
-							<label htmlFor="local-bridge-model">모델 이름</label>
+							<label htmlFor="local-bridge-model">모델 설정</label>
 							<input
 								id="local-bridge-model"
 								type="text"
 								data-testid="local-bridge-model"
 								value={config.model ?? ""}
 								onChange={(e) => updateConfig({ model: e.target.value })}
-								placeholder="llama3.2"
+								placeholder={
+									MODEL_PLACEHOLDERS[
+										config.adapter as LocalAiEngineAdapter
+									] ?? "모델 이름"
+								}
 							/>
 						</div>
 					</>
@@ -665,6 +734,7 @@ export function LocalBridgeSettingsSection({
 					/>
 				</div>
 			</div>
+			)}
 		</section>
 	);
 }
