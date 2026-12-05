@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	getVivariSessionSnapshot,
+	resetVivariSessionMonitorForTests,
+} from "../vivari-session-monitor";
+import {
 	clearLocalBridgeToken,
 	createLocalBridgeAgent,
 	getLocalBridgeToken,
@@ -210,5 +214,57 @@ describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]"
 		routerReady.sendLine(speechLine);
 		expect(direct.lines).toEqual([speechLine]);
 		expect(localBridge.lines).toEqual([chatLine("lb-ok")]);
+	});
+
+	it("records live status, stderr, TTFT, and completion events in vivari-session-monitor", async () => {
+		resetVivariSessionMonitorForTests();
+		const sseChunks = [
+			'event: status\ndata: {"stage":"accepted","summary":"요청 접수 (claude · sonnet)"}\n\n',
+			'event: stderr\ndata: {"text":"warming up cli"}\n\n',
+			'event: delta\ndata: {"text":"안녕"}\n\n',
+			'event: done\ndata: {}\n\n',
+		];
+		const fetchMock = vi.fn().mockResolvedValue(
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						const enc = new TextEncoder();
+						for (const c of sseChunks) controller.enqueue(enc.encode(c));
+						controller.close();
+					},
+				}),
+				{ status: 200, headers: { "Content-Type": "text/event-stream" } },
+			),
+		);
+
+		const agent = createLocalBridgeAgent({
+			emit: () => {},
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			getToken: () => "tok-live",
+			getConfig: () => ({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "claude",
+				model: "sonnet",
+				persistToken: false,
+			}),
+		});
+
+		agent.sendLine(chatLine("vis-1"));
+		await vi.waitFor(() => {
+			expect(getVivariSessionSnapshot().status).toBe("idle");
+			expect(
+				getVivariSessionSnapshot().events.some(
+					(e) => e.kind === "turn_complete",
+				),
+			).toBe(true);
+		});
+
+		const kinds = getVivariSessionSnapshot().events.map((e) => e.kind);
+		expect(kinds).toContain("turn_start");
+		expect(kinds).toContain("gateway_request");
+		expect(kinds).toContain("command");
+		expect(kinds).toContain("stderr");
+		expect(kinds).toContain("reasoning");
+		expect(kinds).toContain("turn_complete");
 	});
 });

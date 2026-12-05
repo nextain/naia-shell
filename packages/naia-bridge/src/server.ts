@@ -700,10 +700,20 @@ export async function createBridgeServer(
 			res.on("close", onClose);
 
 			let assistantBuffer = "";
+			writeSseEvent(res, "status", {
+				requestId,
+				stage: "accepted",
+				summary: `요청 접수 (${adapter}${model ? ` · ${model}` : ""})`,
+				detail: cwd || endpoint || target || undefined,
+			});
 			try {
 				await executionManager.runChatTurn(
 					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd },
 					{
+						onStatus: (stage, summary, detail) =>
+							writeSseEvent(res, "status", { requestId, stage, summary, detail }),
+						onStderr: (text) =>
+							writeSseEvent(res, "stderr", { requestId, text }),
 						onDelta: (text) => {
 							assistantBuffer += text;
 							writeSseEvent(res, "delta", { requestId, text });

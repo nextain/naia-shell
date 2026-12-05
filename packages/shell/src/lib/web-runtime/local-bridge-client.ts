@@ -1,4 +1,10 @@
 import type { AgentBridge } from "./agent-bridge";
+import {
+	getVivariSessionSnapshot,
+	recordVivariSessionEvent,
+	registerVivariCancelHandler,
+	setVivariSessionState,
+} from "./vivari-session-monitor";
 
 export type LocalBridgeAdapter =
 	| "agy"
@@ -279,7 +285,18 @@ export function createLocalBridgeAgent(
 	): Promise<void> {
 		const cfg = getConfig();
 		const token = getToken();
+		const startedAt = Date.now();
 		if (!token) {
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: "로컬 브릿지 미연결 (페어링 필요)",
+				detail: "설정 > 일반 탭에서 6자리 페어링 코드로 연결해 주세요.",
+			});
+			setVivariSessionState({
+				status: "error",
+				activeRequestId: null,
+				lastEventAt: Date.now(),
+			});
 			emitResponse({
 				type: "error",
 				requestId,
@@ -319,6 +336,24 @@ export function createLocalBridgeAgent(
 		const messages = Array.isArray(parsed.messages) ? parsed.messages : undefined;
 
 		const root = normalizeBaseUrl(cfg.baseUrl);
+		const prevTurnCount = getVivariSessionSnapshot().turnCount;
+		setVivariSessionState({
+			status: "running",
+			activeRequestId: requestId,
+			turnCount: prevTurnCount + 1,
+			startedAt,
+			lastEventAt: startedAt,
+		});
+		registerVivariCancelHandler(() => cancelStream(requestId));
+		recordVivariSessionEvent({
+			kind: "turn_start",
+			summary: `로컬 브릿지 요청 시작 (${adapter}${model ? ` · ${model}` : ""})`,
+			detail: `${root}/v1/chat/stream`,
+		});
+
+		let firstDeltaAt: number | null = null;
+		let totalChars = 0;
+
 		try {
 			const res = await fetchImpl(`${root}/v1/chat/stream`, {
 				method: "POST",
@@ -339,16 +374,60 @@ export function createLocalBridgeAgent(
 			});
 
 			if (!res.ok) {
+				let serverMessage = `Local bridge returned HTTP ${res.status}`;
+				let serverCode =
+					res.status === 401
+						? "local_bridge_unauthorized"
+						: "local_bridge_http_error";
+				try {
+					const errJson = (await res.json()) as {
+						error?: unknown;
+						message?: unknown;
+					};
+					if (typeof errJson.message === "string" && errJson.message.trim()) {
+						serverMessage = errJson.message.trim();
+					}
+					if (typeof errJson.error === "string" && errJson.error.trim()) {
+						serverCode = errJson.error.trim();
+					}
+				} catch {
+					// keep default HTTP status message
+				}
+				recordVivariSessionEvent({
+					kind: "error",
+					summary: `브릿지 HTTP ${res.status} 오류 (${serverCode})`,
+					detail: serverMessage,
+				});
+				setVivariSessionState({
+					status: "error",
+					activeRequestId: null,
+					lastEventAt: Date.now(),
+				});
 				emitResponse({
 					type: "error",
 					requestId,
-					code: res.status === 401 ? "local_bridge_unauthorized" : "local_bridge_http_error",
-					message: `Local bridge returned HTTP ${res.status}`,
+					code: serverCode,
+					message: serverMessage,
 				});
 				return;
 			}
 
+			recordVivariSessionEvent({
+				kind: "gateway_request",
+				summary: `브릿지 스트림 연결됨 (${Date.now() - startedAt}ms)`,
+				detail: `${adapter}${model ? ` / ${model}` : ""}`,
+			});
+
 			if (!res.body) {
+				recordVivariSessionEvent({
+					kind: "turn_complete",
+					summary: "로컬 브릿지 응답 완료 (빈 스트림)",
+				});
+				setVivariSessionState({
+					status: "idle",
+					activeRequestId: null,
+					lastEventAt: Date.now(),
+				});
 				emitResponse({ type: "finish", requestId });
 				return;
 			}
@@ -366,22 +445,79 @@ export function createLocalBridgeAgent(
 				} catch {
 					data = { text: dataStr };
 				}
-				if (eventName === "delta") {
+				if (eventName === "status") {
+					const summary =
+						typeof data.summary === "string" && data.summary.trim()
+							? data.summary.trim()
+							: typeof data.stage === "string"
+								? data.stage
+								: "브릿지 상태 업데이트";
+					const detail =
+						typeof data.detail === "string" && data.detail.trim()
+							? data.detail.trim()
+							: undefined;
+					recordVivariSessionEvent({
+						kind: "command",
+						summary,
+						detail,
+					});
+				} else if (eventName === "stderr") {
+					const text = typeof data.text === "string" ? data.text.trim() : "";
+					if (text.length > 0) {
+						recordVivariSessionEvent({
+							kind: "stderr",
+							summary: text,
+						});
+					}
+				} else if (eventName === "delta") {
 					const text = typeof data.text === "string" ? data.text : "";
 					if (text.length > 0) {
+						if (firstDeltaAt === null) {
+							firstDeltaAt = Date.now();
+							recordVivariSessionEvent({
+								kind: "reasoning",
+								summary: `첫 응답 토큰 수신 (TTFT ${firstDeltaAt - startedAt}ms)`,
+							});
+						}
+						totalChars += text.length;
 						emitResponse({ type: "text", requestId, text });
 					}
 				} else if (eventName === "done") {
 					emittedTerminal = true;
+					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+					recordVivariSessionEvent({
+						kind: "turn_complete",
+						summary: `로컬 브릿지 응답 완료 (${totalChars}자 · ${elapsedSec}초)`,
+					});
+					setVivariSessionState({
+						status: "idle",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
 					emitResponse({ type: "finish", requestId });
 				} else if (eventName === "error") {
 					emittedTerminal = true;
+					const errCode =
+						typeof data.code === "string" ? data.code : "local_bridge_error";
+					const errMessage =
+						typeof data.message === "string"
+							? data.message
+							: "Local bridge error";
+					recordVivariSessionEvent({
+						kind: "error",
+						summary: `[${errCode}] ${errMessage}`,
+						detail: `어댑터=${adapter}${model ? `, 모델=${model}` : ""}`,
+					});
+					setVivariSessionState({
+						status: "error",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
 					emitResponse({
 						type: "error",
 						requestId,
-						code: typeof data.code === "string" ? data.code : "local_bridge_error",
-						message:
-							typeof data.message === "string" ? data.message : "Local bridge error",
+						code: errCode,
+						message: errMessage,
 					});
 				}
 			};
@@ -406,18 +542,51 @@ export function createLocalBridgeAgent(
 			}
 
 			if (!emittedTerminal) {
+				const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+				recordVivariSessionEvent({
+					kind: "turn_complete",
+					summary: `로컬 브릿지 스트림 종료 (${totalChars}자 · ${elapsedSec}초)`,
+				});
+				setVivariSessionState({
+					status: "idle",
+					activeRequestId: null,
+					lastEventAt: Date.now(),
+				});
 				emitResponse({ type: "finish", requestId });
 			}
 		} catch (err) {
-			if (controller.signal.aborted) return;
+			if (controller.signal.aborted) {
+				recordVivariSessionEvent({
+					kind: "stderr",
+					summary: "로컬 브릿지 요청이 취소되었습니다.",
+				});
+				setVivariSessionState({
+					status: "idle",
+					activeRequestId: null,
+					lastEventAt: Date.now(),
+				});
+				return;
+			}
+			const errMsg = err instanceof Error ? err.message : String(err);
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: `브릿지 네트워크 오류: ${errMsg}`,
+				detail: `브릿지 서버(${root})가 실행 중인지 확인해 주세요.`,
+			});
+			setVivariSessionState({
+				status: "error",
+				activeRequestId: null,
+				lastEventAt: Date.now(),
+			});
 			emitResponse({
 				type: "error",
 				requestId,
 				code: "local_bridge_network_error",
-				message: err instanceof Error ? err.message : String(err),
+				message: errMsg,
 			});
 		} finally {
 			activeControllers.delete(requestId);
+			registerVivariCancelHandler(null);
 		}
 	}
 

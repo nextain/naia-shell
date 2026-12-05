@@ -305,7 +305,9 @@ describe("Bridge HTTP server web endpoints & /v1/health capabilities", () => {
 		expect(healthJson.ok).toBe(true);
 		expect(typeof healthJson.version).toBe("string");
 		expect(Array.isArray(healthJson.adapters)).toBe(true);
-		expect(healthJson.capabilities).toEqual(["web_search", "web_fetch"]);
+		expect(healthJson.capabilities).toEqual(
+			expect.arrayContaining(["web_search", "web_fetch", "workspace_fs"]),
+		);
 
 		// Unauthenticated POST /v1/web/search & /v1/web/fetch -> 401
 		const unauthSearch = await fetch(`http://127.0.0.1:${handle.port}/v1/web/search`, {

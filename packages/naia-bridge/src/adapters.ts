@@ -44,6 +44,8 @@ export interface TurnCallbacks {
 	onDelta: (text: string) => void;
 	onDone: () => void;
 	onError: (code: string, message: string) => void;
+	onStatus?: (stage: string, summary: string, detail?: string) => void;
+	onStderr?: (text: string) => void;
 }
 
 export interface FindExecutableOptions {
@@ -557,6 +559,12 @@ export class ExecutionManager {
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 
+			callbacks.onStatus?.(
+				"spawn",
+				`CLI 프로세스 실행 (pid=${child.pid ?? "?"})`,
+				`${invocation.command} ${invocation.args.slice(0, 4).join(" ")}`.trim(),
+			);
+
 			const onAbort = () => {
 				killProcessGroup(child, this.killGraceMs);
 			};
@@ -582,6 +590,10 @@ export class ExecutionManager {
 			child.stderr?.on("data", (chunk: Buffer) => {
 				const text = chunk.toString("utf8");
 				stderrTail = (stderrTail + text).slice(-2048);
+				const trimmed = text.trim();
+				if (trimmed.length > 0 && !finished) {
+					callbacks.onStderr?.(trimmed.slice(0, 500));
+				}
 			});
 
 			child.on("error", (err) => {
@@ -608,6 +620,7 @@ export class ExecutionManager {
 					return;
 				}
 				if (code === 0) {
+					callbacks.onStatus?.("exit", `CLI 종료 (code=0 · ${totalBytes}B)`);
 					finishOnce(() => callbacks.onDone());
 				} else {
 					finishOnce(() =>
@@ -643,6 +656,12 @@ export class ExecutionManager {
 		}
 
 		const targetUrl = new URL("/v1/chat/completions", validated.url);
+		const modelName = req.model ?? "default";
+		callbacks.onStatus?.(
+			"upstream_connect",
+			`로컬 OpenAI 서버 요청 (${modelName})`,
+			targetUrl.toString(),
+		);
 		const messages =
 			Array.isArray(req.messages) && req.messages.length > 0
 				? req.messages
@@ -654,7 +673,7 @@ export class ExecutionManager {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
-					model: req.model ?? "default",
+					model: modelName,
 					messages,
 					stream: true,
 				}),
@@ -683,6 +702,11 @@ export class ExecutionManager {
 			callbacks.onError("upstream_http_error", `Upstream returned HTTP ${res.status}`);
 			return;
 		}
+
+		callbacks.onStatus?.(
+			"upstream_connected",
+			`로컬 LLM 스트림 시작 (HTTP ${res.status})`,
+		);
 
 		if (!res.body) {
 			callbacks.onDone();
