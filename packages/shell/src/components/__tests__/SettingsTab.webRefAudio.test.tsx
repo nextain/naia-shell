@@ -93,7 +93,7 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		vi.clearAllMocks();
 	});
 
-	it("renders RefAudioSection and calls /v1/ref-audio when in Web mode and signed in", async () => {
+	it("hides RefAudioSection in Web mode for ordinary chat (non-omni DragonHD) while Azure Personal Voice is pending approval", () => {
 		setWebAssetsModeForTests(true);
 		localStorage.setItem("naia-remote-key", "web-test-naia-key-20261205");
 		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
@@ -101,32 +101,24 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		render(<SettingsTab />);
 		gotoVoiceTab();
 
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
-		expect(screen.getByTestId("web-ref-audio-notice")).toBeTruthy();
-
-		await waitFor(() => {
-			const refAudioCalls = fetchSpy.mock.calls.filter(([url]) =>
-				String(url).includes("/v1/ref-audio"),
-			);
-			expect(refAudioCalls.length).toBeGreaterThan(0);
-			const [, init] = refAudioCalls[0] as [string, RequestInit | undefined];
-			const headers = init?.headers as Record<string, string> | undefined;
-			expect(headers?.Authorization).toBe("Bearer web-test-naia-key-20261205");
-		});
+		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
+		const refAudioCalls = fetchSpy.mock.calls.filter(([url]) =>
+			String(url).includes("/v1/ref-audio"),
+		);
+		expect(refAudioCalls).toHaveLength(0);
 	});
 
-	it("renders web-ref-audio-login hint and hides RefAudioSection when in Web mode and signed out", () => {
+	it("keeps RefAudioSection hidden in Web mode when signed out", () => {
 		setWebAssetsModeForTests(true);
 		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
 
 		render(<SettingsTab />);
 		gotoVoiceTab();
 
-		const loginHint = screen.getByTestId("web-ref-audio-login");
-		expect(loginHint).toBeTruthy();
-		expect(loginHint.textContent).toContain(t("settings.webRefAudioLogin"));
 		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
+		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
 
