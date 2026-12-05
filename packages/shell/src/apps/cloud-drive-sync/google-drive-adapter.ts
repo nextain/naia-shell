@@ -172,7 +172,16 @@ export function createGoogleDriveAdapter(
 
 	async function ensureRootFolder(signal?: AbortSignal): Promise<string> {
 		if (rootFolderId) return rootFolderId;
-		rootFolderId = await findOrCreateFolder(rootFolderName, null, signal);
+		const segments = rootFolderName
+			.split("/")
+			.map((s) => s.trim())
+			.filter((s) => s.length > 0 && s !== "." && s !== "..");
+		const effectiveSegments = segments.length > 0 ? segments : ["Naia ADK Sync"];
+		let parentId: string | null = null;
+		for (const seg of effectiveSegments) {
+			parentId = await findOrCreateFolder(seg, parentId, signal);
+		}
+		rootFolderId = parentId as string;
 		return rootFolderId;
 	}
 

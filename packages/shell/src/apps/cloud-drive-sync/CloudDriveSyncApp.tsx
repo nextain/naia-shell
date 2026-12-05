@@ -38,9 +38,54 @@ export interface CloudDriveSyncAppProps {
 	adapterFactory?: (
 		provider: CloudDriveProviderId,
 		accessToken: string,
+		remoteFolder?: string,
 	) => CloudDriveAdapter;
 	initialAccessToken?: string;
 	defaultClientIds?: Partial<Record<CloudDriveProviderId, string>>;
+}
+
+const REMOTE_FOLDER_STORAGE_KEY = "naia-cloud-drive-remote-folders";
+const DEFAULT_REMOTE_FOLDERS: Record<CloudDriveProviderId, string> = {
+	"google-drive": "Naia ADK Sync",
+	onedrive: "NaiaADK",
+};
+
+function sanitizeRemoteFolderPath(
+	raw: string,
+	fallback: string,
+): string {
+	const cleaned = raw
+		.replace(/\\/g, "/")
+		.split("/")
+		.map((seg) => seg.trim())
+		.filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
+		.join("/");
+	return cleaned || fallback;
+}
+
+function loadSavedRemoteFolders(): Record<CloudDriveProviderId, string> {
+	const defaults = { ...DEFAULT_REMOTE_FOLDERS };
+	try {
+		if (typeof localStorage === "undefined") return defaults;
+		const raw = localStorage.getItem(REMOTE_FOLDER_STORAGE_KEY);
+		if (!raw) return defaults;
+		const parsed = JSON.parse(raw) as Partial<
+			Record<CloudDriveProviderId, unknown>
+		>;
+		return {
+			"google-drive":
+				typeof parsed["google-drive"] === "string" &&
+				parsed["google-drive"].trim().length > 0
+					? parsed["google-drive"].trim()
+					: defaults["google-drive"],
+			onedrive:
+				typeof parsed.onedrive === "string" && parsed.onedrive.trim().length > 0
+					? parsed.onedrive.trim()
+					: defaults.onedrive,
+		};
+	} catch {
+		return defaults;
+	}
 }
 
 const DEFAULT_ROOT_DIRS: readonly string[] = DEFAULT_SYNC_ROOTS;
@@ -127,6 +172,9 @@ export function CloudDriveSyncApp({
 			initialAccessToken ?? loadTokens("google-drive")?.accessToken ?? "",
 		onedrive: initialAccessToken ?? loadTokens("onedrive")?.accessToken ?? "",
 	});
+	const [remoteFolders, setRemoteFolders] = useState<
+		Record<CloudDriveProviderId, string>
+	>(() => loadSavedRemoteFolders());
 	const [selectedRoots, setSelectedRoots] = useState<string[]>([
 		...DEFAULT_ROOT_DIRS,
 	]);
@@ -159,9 +207,30 @@ export function CloudDriveSyncApp({
 
 	const currentToken = tokens[provider];
 	const currentClientId = clientIds[provider];
+	const currentRemoteFolder = remoteFolders[provider];
 	const hasDefaultClientId = resolvedDefaultClientIds[provider].trim().length > 0;
 	const isConnected = currentToken.trim().length > 0;
 	const manualHref = `/${resolveManualLocale()}/manual/cloud-drive-sync`;
+
+	const handleRemoteFolderChange = useCallback(
+		(nextVal: string) => {
+			setRemoteFolders((prev) => {
+				const updated = { ...prev, [provider]: nextVal };
+				try {
+					if (typeof localStorage !== "undefined") {
+						localStorage.setItem(
+							REMOTE_FOLDER_STORAGE_KEY,
+							JSON.stringify(updated),
+						);
+					}
+				} catch {
+					// ignore storage failure
+				}
+				return updated;
+			});
+		},
+		[provider],
+	);
 
 	const resolveAdapter = useCallback(
 		(targetProvider: CloudDriveProviderId): CloudDriveAdapter => {
@@ -169,19 +238,25 @@ export function CloudDriveSyncApp({
 			if (!token) {
 				throw new Error(`Not connected to ${targetProvider}`);
 			}
+			const safeFolder = sanitizeRemoteFolderPath(
+				remoteFolders[targetProvider] ?? "",
+				DEFAULT_REMOTE_FOLDERS[targetProvider],
+			);
 			if (adapterFactory) {
-				return adapterFactory(targetProvider, token);
+				return adapterFactory(targetProvider, token, safeFolder);
 			}
 			if (targetProvider === "google-drive") {
 				return createGoogleDriveAdapter({
 					getAccessToken: () => token,
+					rootFolderName: safeFolder,
 				});
 			}
 			return createOneDriveAdapter({
 				getAccessToken: () => token,
+				rootSubfolder: safeFolder,
 			});
 		},
-		[adapterFactory, tokens],
+		[adapterFactory, remoteFolders, tokens],
 	);
 
 	const handleConnectOAuth = useCallback(async () => {
@@ -554,6 +629,31 @@ export function CloudDriveSyncApp({
 			</section>
 
 			<section className="cds-section">
+				<div className="cds-subtitle">클라우드 저장 폴더 (정본 경로)</div>
+				<label className="cds-label">
+					{provider === "onedrive"
+						? "OneDrive 동기화 폴더 경로"
+						: "Google Drive 동기화 폴더 경로"}
+					<input
+						type="text"
+						className="cds-input"
+						data-testid="cds-remote-folder-input"
+						value={currentRemoteFolder}
+						onChange={(e) => handleRemoteFolderChange(e.target.value)}
+						placeholder={
+							provider === "onedrive"
+								? "예: NaiaADK 또는 Documents/NaiaADK"
+								: "예: Naia ADK Sync 또는 Naia/luke-adk"
+						}
+						disabled={busy}
+					/>
+				</label>
+				<div className="cds-hint" data-testid="cds-remote-folder-hint">
+					지정한 {provider === "onedrive" ? "OneDrive" : "Google Drive"} 폴더가
+					ADK 정본 위치가 됩니다. PC·모바일에서 같은 폴더를 지정하면 그대로
+					이어집니다.
+				</div>
+
 				<div className="cds-subtitle">동기화 폴더</div>
 				<div className="cds-checkbox-grid">
 					{SELECTABLE_ROOT_DIRS.map((dir) => (

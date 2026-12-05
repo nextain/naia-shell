@@ -352,4 +352,48 @@ describe("CloudDriveSyncApp", () => {
 		expect(screen.getByTestId("cds-oauth-missing-hint")).toBeTruthy();
 		expect(screen.getByPlaceholderText("Google OAuth Client ID")).toBeTruthy();
 	});
+
+	it("persists custom remote folder path per provider and passes sanitized folder to adapterFactory", async () => {
+		localStorage.clear();
+		const { webFs, adapterFactory } = createMockEnv();
+		const spyFactory = vi.fn(
+			(
+				provider: "google-drive" | "onedrive",
+				token: string,
+				remoteFolder?: string,
+			) => {
+				void remoteFolder;
+				return adapterFactory(provider, token);
+			},
+		);
+
+		render(
+			<CloudDriveSyncApp
+				bridge={new NoopContextBridge()}
+				webFs={webFs}
+				adapterFactory={spyFactory}
+				initialAccessToken="tok-folder-test"
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("tab", { name: /OneDrive/i }));
+		const folderInput = screen.getByTestId(
+			"cds-remote-folder-input",
+		) as HTMLInputElement;
+		expect(folderInput.value).toBe("NaiaADK");
+		fireEvent.change(folderInput, {
+			target: { value: "/Documents/../NaiaADK/luke-adk/" },
+		});
+		expect(folderInput.value).toBe("/Documents/../NaiaADK/luke-adk/");
+
+		fireEvent.click(screen.getByRole("button", { name: /미리보기/i }));
+		await vi.waitFor(() => {
+			expect(spyFactory).toHaveBeenCalledWith(
+				"onedrive",
+				"tok-folder-test",
+				"Documents/NaiaADK/luke-adk",
+			);
+		});
+		localStorage.clear();
+	});
 });
