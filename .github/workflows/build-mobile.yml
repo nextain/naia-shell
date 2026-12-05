@@ -83,6 +83,7 @@ jobs:
           NAIA_WEB_ADK_REPO: ${{ github.workspace }}/../naia-adk
           VITE_NAIA_INSTANCE: ${{ env.NAIA_MOBILE_INSTANCE }}
           VITE_NAIA_MOBILE_CAPACITOR: "1"
+          VITE_NAIA_ONEDRIVE_OAUTH_CLIENT_ID: "27e58e5b-9a2b-4eae-b21a-b32b85387941"
         run: |
           ./node_modules/.bin/vite build --mode web --outDir dist-web
           test -f dist-web/index.html
@@ -95,6 +96,7 @@ jobs:
           mkdir -p "$CAPACITOR_STAGE_DIR"
           cp packages/shell/capacitor.config.ts "$CAPACITOR_STAGE_DIR/capacitor.config.ts"
           cp -R packages/shell/dist-web "$CAPACITOR_STAGE_DIR/dist-web"
+          cp -R packages/shell/mobile-assets "$CAPACITOR_STAGE_DIR/assets"
           cd "$CAPACITOR_STAGE_DIR"
           npm init -y >/dev/null
           npm install --no-audit --no-fund \
@@ -102,9 +104,11 @@ jobs:
             @capacitor/cli@6 \
             @capacitor/android@6 \
             @capacitor/app@6 \
+            @capacitor/assets@3 \
             typescript@5.7.2
           npx cap add android
           npx cap sync android
+          npx @capacitor/assets generate --android --iconBackgroundColor '#0b1020' --iconBackgroundColorDark '#0b1020' --splashBackgroundColor '#0b1020' --splashBackgroundColorDark '#0b1020'
 
       - name: Register land.naia.app OAuth deep-link intent filter
         shell: bash
