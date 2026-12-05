@@ -256,6 +256,63 @@ export async function revokeLocalBridge(
 	}
 }
 
+export interface LocalBridgeModelOption {
+	id: string;
+	label: string;
+}
+
+export async function fetchLocalBridgeModels(
+	baseUrl: string,
+	adapter: LocalBridgeAdapter,
+	options?: {
+		endpoint?: string;
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+	},
+): Promise<{
+	ok: boolean;
+	source?: "live" | "fallback";
+	models: LocalBridgeModelOption[];
+}> {
+	const root = normalizeBaseUrl(baseUrl);
+	const activeToken = options?.token ?? getLocalBridgeToken();
+	if (!activeToken) return { ok: false, models: [] };
+	const fetchFn = options?.fetchImpl ?? fetch;
+	const params = new URLSearchParams({ adapter });
+	if (options?.endpoint && options.endpoint.trim()) {
+		params.set("endpoint", options.endpoint.trim());
+	}
+	try {
+		const res = await fetchFn(`${root}/v1/models?${params.toString()}`, {
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${activeToken}`,
+				Accept: "application/json",
+			},
+		});
+		if (!res.ok) return { ok: false, models: [] };
+		const data = (await res.json()) as {
+			source?: "live" | "fallback";
+			models?: Array<{ id?: unknown; label?: unknown }>;
+		};
+		const models: LocalBridgeModelOption[] = (data.models ?? [])
+			.filter(
+				(item): item is { id: string; label?: string } =>
+					typeof item?.id === "string" && item.id.trim().length > 0,
+			)
+			.map((item) => ({
+				id: item.id.trim(),
+				label:
+					typeof item.label === "string" && item.label.trim().length > 0
+						? item.label.trim()
+						: item.id.trim(),
+			}));
+		return { ok: true, source: data.source, models };
+	} catch {
+		return { ok: false, models: [] };
+	}
+}
+
 export interface CreateLocalBridgeAgentDeps {
 	emit: (event: string, payload: string) => void;
 	getConfig?: () => LocalBridgeConfig;

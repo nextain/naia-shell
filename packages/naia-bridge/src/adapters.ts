@@ -769,3 +769,169 @@ export class ExecutionManager {
 		}
 	}
 }
+
+export interface AdapterModelOption {
+	id: string;
+	label: string;
+}
+
+export interface ListAdapterModelsOptions {
+	adapter: AdapterId;
+	endpoint?: string;
+	allowLanOpenAi?: boolean;
+	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	fetchImpl?: typeof fetch;
+	timeoutMs?: number;
+}
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+export function parseAgyModelsOutput(raw: string): AdapterModelOption[] {
+	const cleaned = raw.replace(ANSI_ESCAPE_RE, "");
+	const result: AdapterModelOption[] = [];
+	const seen = new Set<string>();
+	for (const rawLine of cleaned.split(/\r?\n/)) {
+		const segments = rawLine.split("\r");
+		const line = (segments[segments.length - 1] ?? "").trim();
+		if (!line || line.startsWith("Fetching ")) continue;
+		const match = /^([a-zA-Z0-9._:/-]+)\s{2,}(.+)$/.exec(line);
+		if (!match) continue;
+		const id = match[1].trim();
+		const label = match[2].trim();
+		if (!id || seen.has(id)) continue;
+		seen.add(id);
+		result.push({ id, label });
+	}
+	return result;
+}
+
+export async function listAdapterModels(
+	opts: ListAdapterModelsOptions,
+): Promise<{ models: AdapterModelOption[]; source: "live" | "fallback" }> {
+	const timeoutMs = opts.timeoutMs ?? 6000;
+	if (opts.adapter === "agy") {
+		const bin = opts.resolveCliBin
+			? opts.resolveCliBin("agy")
+			: await findExecutableInPath("agy");
+		if (bin) {
+			try {
+				const invocation = buildSpawnInvocation(bin, ["models"]);
+				const stdout = await new Promise<string>((resolve) => {
+					let out = "";
+					const child = spawn(invocation.command, invocation.args, {
+						shell: false,
+						windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+						stdio: ["ignore", "pipe", "ignore"],
+					});
+					const timer = setTimeout(() => {
+						killProcessGroup(child, 500);
+						resolve(out);
+					}, timeoutMs);
+					child.stdout?.on("data", (chunk: Buffer) => {
+						out += chunk.toString("utf8");
+					});
+					child.on("error", () => {
+						clearTimeout(timer);
+						resolve(out);
+					});
+					child.on("close", () => {
+						clearTimeout(timer);
+						resolve(out);
+					});
+				});
+				const parsed = parseAgyModelsOutput(stdout);
+				if (parsed.length > 0) {
+					return { models: parsed, source: "live" };
+				}
+			} catch {
+				// fall through to fallback
+			}
+		}
+		return {
+			source: "fallback",
+			models: [
+				{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+				{ id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+				{ id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+				{ id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+				{ id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+				{ id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+				{ id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+				{ id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+				{ id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+				{ id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+			],
+		};
+	}
+
+	if (opts.adapter === "local-openai") {
+		const rawEndpoint = (opts.endpoint ?? "http://127.0.0.1:11434").trim();
+		const validated = await validateOpenAiEndpoint(rawEndpoint, {
+			allowLanOpenAi: opts.allowLanOpenAi,
+		});
+		if (validated.ok) {
+			try {
+				const targetUrl = new URL("/v1/models", validated.url);
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(), timeoutMs);
+				const fetchFn = opts.fetchImpl ?? fetch;
+				try {
+					const res = await fetchFn(targetUrl.toString(), {
+						method: "GET",
+						redirect: "manual",
+						signal: controller.signal,
+					});
+					if (res.ok) {
+						const body = (await res.json()) as {
+							data?: Array<{ id?: unknown }>;
+						};
+						const models = (body.data ?? [])
+							.map((item) => (typeof item.id === "string" ? item.id.trim() : ""))
+							.filter((id) => id.length > 0)
+							.map((id) => ({ id, label: id }));
+						if (models.length > 0) {
+							return { models, source: "live" };
+						}
+					}
+				} finally {
+					clearTimeout(timer);
+				}
+			} catch {
+				// fall through
+			}
+		}
+		return {
+			source: "fallback",
+			models: [
+				{ id: "Qwen4-35B-A3B-Heretic-Q4_K_M", label: "Qwen4 35B A3B" },
+				{ id: "Inkling-2-Mini-Uncensored", label: "Inkling 2 Mini" },
+				{ id: "llama3.3", label: "Llama 3.3" },
+				{ id: "gemma3", label: "Gemma 3" },
+			],
+		};
+	}
+
+	if (opts.adapter === "claude") {
+		return {
+			source: "fallback",
+			models: [
+				{ id: "opus", label: "Claude Opus 5.5 (opus)" },
+				{ id: "sonnet", label: "Claude Sonnet 5.5 (sonnet)" },
+				{ id: "haiku", label: "Claude Haiku (haiku)" },
+			],
+		};
+	}
+
+	if (opts.adapter === "codex") {
+		return {
+			source: "fallback",
+			models: [
+				{ id: "gpt-5.4", label: "GPT-5.4" },
+				{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
+				{ id: "o4-mini", label: "o4-mini" },
+			],
+		};
+	}
+
+	return { source: "fallback", models: [] };
+}

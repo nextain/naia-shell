@@ -5,6 +5,7 @@ import {
 	detectAdapters,
 	ExecutionManager,
 	type ExecutionManagerOptions,
+	listAdapterModels,
 } from "./adapters.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { LeaseManager } from "./lease.js";
@@ -284,6 +285,39 @@ export async function createBridgeServer(
 			sendJson(res, 200, {
 				adapters,
 				sshTargets: [...sshAllow],
+			});
+			return;
+		}
+
+		// GET /v1/models?adapter=agy|claude|codex|local-openai&endpoint=...
+		if (method === "GET" && pathname === "/v1/models") {
+			const adapterParam = (url.searchParams.get("adapter") ?? "agy").trim();
+			const validAdapters: readonly AdapterId[] = [
+				"agy",
+				"claude",
+				"codex",
+				"local-openai",
+				"ssh",
+			];
+			if (!validAdapters.includes(adapterParam as AdapterId)) {
+				sendJson(res, 400, {
+					error: "invalid_adapter",
+					message: `Unsupported adapter '${adapterParam}'`,
+				});
+				return;
+			}
+			const endpointParam = url.searchParams.get("endpoint") ?? undefined;
+			const listed = await listAdapterModels({
+				adapter: adapterParam as AdapterId,
+				endpoint: endpointParam,
+				allowLanOpenAi: options.allowLanOpenAi,
+				resolveCliBin: options.resolveCliBin,
+				fetchImpl: options.fetchImpl,
+			});
+			sendJson(res, 200, {
+				adapter: adapterParam,
+				source: listed.source,
+				models: listed.models,
 			});
 			return;
 		}

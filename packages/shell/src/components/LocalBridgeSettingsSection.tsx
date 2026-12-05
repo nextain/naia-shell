@@ -6,7 +6,9 @@ import {
 	type LocalBridgeAdapter,
 	type LocalBridgeConfig,
 	type LocalBridgeHealth,
+	type LocalBridgeModelOption,
 	createLocalBridgeAgent,
+	fetchLocalBridgeModels,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	pairLocalBridge,
@@ -72,10 +74,10 @@ const AI_ENGINE_OPTIONS: Array<{ id: LocalAiEngineAdapter; label: string }> = [
 ];
 
 const MODEL_PLACEHOLDERS: Record<LocalAiEngineAdapter, string> = {
-	agy: "직접 입력 (예: gemini-3.1-pro)",
-	claude: "직접 입력 (예: sonnet / opus)",
+	agy: "직접 입력 (예: gemini-4-neon-high)",
+	claude: "직접 입력 (예: opus / sonnet)",
 	codex: "직접 입력 (예: gpt-5.4 / o4-mini)",
-	"local-openai": "직접 입력 (예: Qwen4-35B-A3B / llama3.3)",
+	"local-openai": "직접 입력 (예: Qwen4-35B-A3B-Heretic-Q4_K_M)",
 };
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
@@ -86,16 +88,23 @@ const MODEL_PRESETS: Record<
 > = {
 	agy: [
 		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "gemini-3.1-pro", label: "Gemini 3.1 Pro" },
-		{ value: "gemini-3-flash", label: "Gemini 3 Flash" },
-		{ value: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-		{ value: "claude-opus-4-6", label: "Claude Opus 4.6" },
+		{ value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+		{ value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+		{ value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+		{ value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+		{ value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+		{ value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+		{ value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+		{ value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+		{ value: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+		{ value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+		{ value: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
 	],
 	claude: [
 		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "sonnet", label: "Claude Sonnet (권장)" },
-		{ value: "opus", label: "Claude Opus" },
-		{ value: "haiku", label: "Claude Haiku" },
+		{ value: "opus", label: "Claude Opus 5.5 (opus)" },
+		{ value: "sonnet", label: "Claude Sonnet 5.5 (sonnet)" },
+		{ value: "haiku", label: "Claude Haiku (haiku)" },
 	],
 	codex: [
 		{ value: "", label: "기본 모델 (자동)" },
@@ -105,7 +114,8 @@ const MODEL_PRESETS: Record<
 	],
 	"local-openai": [
 		{ value: "", label: "서버 기본 모델 (자동)" },
-		{ value: "qwen4-35b-a3b", label: "Qwen4 35B A3B" },
+		{ value: "Qwen4-35B-A3B-Heretic-Q4_K_M", label: "Qwen4 35B A3B" },
+		{ value: "Inkling-2-Mini-Uncensored", label: "Inkling 2 Mini" },
 		{ value: "llama3.3", label: "Llama 3.3" },
 		{ value: "gemma3", label: "Gemma 3" },
 	],
@@ -138,6 +148,7 @@ export function LocalBridgeSettingsSection({
 			!presets.some((item) => item.value === currentModel)
 		);
 	});
+	const [liveModels, setLiveModels] = useState<LocalBridgeModelOption[]>([]);
 	const [pairCode, setPairCode] = useState("");
 	const [paired, setPaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
@@ -192,6 +203,35 @@ export function LocalBridgeSettingsSection({
 			cancelled = true;
 		};
 	}, [desktopAvailable, desktopIpc]);
+
+	useEffect(() => {
+		if (!showBrainEngineSteps || !paired || config.adapter === "ssh") {
+			setLiveModels([]);
+			return;
+		}
+		let cancelled = false;
+		void fetchLocalBridgeModels(config.baseUrl, config.adapter, {
+			endpoint: config.endpoint,
+			fetchImpl,
+		}).then((res) => {
+			if (cancelled) return;
+			if (res.ok && res.models.length > 0) {
+				setLiveModels(res.models);
+			} else {
+				setLiveModels([]);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [
+		showBrainEngineSteps,
+		paired,
+		config.baseUrl,
+		config.adapter,
+		config.endpoint,
+		fetchImpl,
+	]);
 
 	const updateConfig = (patch: Partial<LocalBridgeConfig>) => {
 		setConfig((prev) => {
@@ -749,7 +789,21 @@ export function LocalBridgeSettingsSection({
 								const adapterKey = (
 									config.adapter === "ssh" ? "agy" : config.adapter
 								) as LocalAiEngineAdapter;
-								const presets = MODEL_PRESETS[adapterKey] ?? [];
+								const fallbackPresets = MODEL_PRESETS[adapterKey] ?? [];
+								const defaultOpt = fallbackPresets[0] ?? {
+									value: "",
+									label: "기본 모델 (자동)",
+								};
+								const presets =
+									liveModels.length > 0
+										? [
+												defaultOpt,
+												...liveModels.map((m) => ({
+													value: m.id,
+													label: m.label,
+												})),
+											]
+										: fallbackPresets;
 								const currentVal = (config.model ?? "").trim();
 								const isPreset = presets.some((p) => p.value === currentVal);
 								const selectVal =

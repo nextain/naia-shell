@@ -354,10 +354,10 @@ describe("LocalBridgeSettingsSection", () => {
 			"local-bridge-model",
 		) as HTMLSelectElement;
 		fireEvent.change(modelSelect, {
-			target: { value: "gemini-3.1-pro" },
+			target: { value: "gemini-4-neon-high" },
 		});
 		expect(JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").model).toBe(
-			"gemini-3.1-pro",
+			"gemini-4-neon-high",
 		);
 
 		// Selecting custom model reveals free-text input
