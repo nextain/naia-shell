@@ -3,6 +3,12 @@ import type { NaiaContextBridge } from "../../lib/app-registry";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import { getWebAuthenticatedUserId } from "../../lib/web-runtime/web-auth";
 import { setBrowserCloudSyncMode } from "./CloudSyncModePrompt";
+import {
+	applyRemoteBindingToLocal,
+	deleteCloudDriveBinding,
+	fetchCloudDriveBinding,
+	saveCloudDriveBinding,
+} from "./cloud-drive-binding";
 import { createGoogleDriveAdapter } from "./google-drive-adapter";
 import {
 	buildAuthorizeUrl,
@@ -415,6 +421,17 @@ export function CloudDriveSyncApp({
 				if (authUserId) {
 					setBrowserCloudSyncMode(authUserId, "cloud");
 				}
+				const safeFolder = sanitizeRemoteFolderPath(
+					loadSavedRemoteFolders()[pending.provider] ?? "",
+					DEFAULT_REMOTE_FOLDERS[pending.provider],
+				);
+				void saveCloudDriveBinding({
+					provider: pending.provider,
+					remoteFolder: safeFolder,
+					refresh_token: tokenSet.refreshToken,
+					access_token: tokenSet.accessToken,
+					expires_at: tokenSet.expiresAt,
+				});
 				setTokens((prev) => ({
 					...prev,
 					[pending.provider]: tokenSet.accessToken,
@@ -463,9 +480,39 @@ export function CloudDriveSyncApp({
 		clearTokens(provider);
 		setTokens((prev) => ({ ...prev, [provider]: "" }));
 		setPlan(null);
-		setStatusMessage("연결이 해제되었습니다.");
+		void deleteCloudDriveBinding();
+		setStatusMessage("연결이 해제되었습니다 (계정 연동 해제 포함).");
 		appendLog("info", `연결 해제 (${provider})`);
 	}, [appendLog, provider]);
+
+	useEffect(() => {
+		if (initialAccessToken) return;
+		if (loadTokens("google-drive") || loadTokens("onedrive")) return;
+		let alive = true;
+		void fetchCloudDriveBinding().then((res) => {
+			if (!alive || !res || !res.bound) return;
+			applyRemoteBindingToLocal(res);
+			setProvider(res.provider);
+			setRemoteFolders((prev) => ({
+				...prev,
+				[res.provider]: res.remoteFolder,
+			}));
+			setTokens((prev) => ({
+				...prev,
+				[res.provider]: res.access_token,
+			}));
+			setStatusMessage(
+				`계정에 연결된 ${res.provider === "onedrive" ? "OneDrive" : "Google Drive"} (${res.remoteFolder}) 설정을 자동으로 불러왔습니다.`,
+			);
+			appendLog(
+				"info",
+				`계정 클라우드 바인딩 자동 복원 (${res.provider}: ${res.remoteFolder})`,
+			);
+		});
+		return () => {
+			alive = false;
+		};
+	}, [appendLog, initialAccessToken]);
 
 	const runPreview = useCallback(
 		async (targetProvider: CloudDriveProviderId = provider): Promise<SyncPlan> => {
@@ -593,6 +640,16 @@ export function CloudDriveSyncApp({
 					onProgress: (p) => setProgress(p),
 				});
 				setLastResult(res);
+				if (!res.aborted) {
+					const activeToken = tokens[targetProvider];
+					if (activeToken) {
+						void saveCloudDriveBinding({
+							provider: targetProvider,
+							remoteFolder: safeFolder,
+							access_token: activeToken,
+						});
+					}
+				}
 				if (res.conflicts.length > 0) {
 					setConflicts((prev) => [...res.conflicts, ...prev]);
 				}
