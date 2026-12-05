@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 const SETTINGS_TAB_PATH = resolve(__dirname, "../SettingsTab.tsx");
 
 describe("SettingsTab web polish guards (Items 1 & 2)", () => {
-	it("disables Voice Reference in Web mode until MS Personal Voice 4051186 approval completes", () => {
+	it("enables Voice Reference gating in Web mode instead of hardcoding false", () => {
 		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
-		expect(src).toMatch(/const\s+webRefAudio\s*=\s*false\s*;/);
-		expect(src).toMatch(/const\s+supportsRefAudio\s*=\s*!isWebMode\(\)\s*&&/);
+		expect(src).not.toMatch(/const\s+webRefAudio\s*=\s*false\s*;/);
+		expect(src).toMatch(/const\s+webRefAudio\s*=\s*isWebMode\(\)/);
 	});
 
 	it("spans memory-transfer-export full width to eliminate vertical blank gap", () => {
