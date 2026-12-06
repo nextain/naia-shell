@@ -9,6 +9,14 @@ import {
 	validateSessionId,
 } from "./adapters.js";
 import {
+	BrowserCdpError,
+	browserNavigate,
+	browserScreenshot,
+	browserSnapshot,
+	getBrowserStatus,
+	listBrowserTargets,
+} from "./browser-cdp.js";
+import {
 	type ExecAuditEntry,
 	ExecRunnerError,
 	isExecEnabled,
@@ -65,6 +73,7 @@ export const BRIDGE_CAPABILITIES = [
 	"local_voice",
 	"local_exec",
 	"local_llm",
+	"local_browser",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
@@ -99,6 +108,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	allowExec?: boolean;
 	auditLogPath?: string;
 	localLlmProviders?: LocalLlmProviderConfig[];
+	allowBrowser?: boolean;
+	browserCdpUrl?: string;
 }
 
 export interface BridgeServerHandle {
@@ -709,6 +720,77 @@ export async function createBridgeServer(
 					sendJson(res, err.status, { error: err.code, message: err.message });
 				} else {
 					sendJson(res, 500, { error: "workspace_fs_error", message: "Workspace filesystem operation failed" });
+				}
+				return;
+			}
+		}
+
+		// Local browser CDP control endpoints (/v1/browser/*) — opt-in + loopback-only CDP
+		if (pathname.startsWith("/v1/browser/")) {
+			const browserOpts = {
+				allowBrowser: options.allowBrowser,
+				cdpUrl: options.browserCdpUrl,
+				env: options.env,
+				fetchImpl: options.fetchImpl,
+			};
+			try {
+				if (method === "GET" && pathname === "/v1/browser/status") {
+					const status = await getBrowserStatus(browserOpts);
+					sendJson(res, 200, { ok: true, ...status });
+					return;
+				}
+				if (method === "GET" && pathname === "/v1/browser/targets") {
+					const targets = await listBrowserTargets(browserOpts);
+					sendJson(res, 200, {
+						ok: true,
+						targets: targets.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+					});
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/browser/navigate") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const targetUrl = typeof body.url === "string" ? body.url : "";
+					const targetId = typeof body.targetId === "string" ? body.targetId : undefined;
+					const result = await browserNavigate(targetUrl, { ...browserOpts, targetId });
+					sendJson(res, 200, result);
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/browser/snapshot") {
+					let body: Record<string, unknown> = {};
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						// allow empty body
+					}
+					const targetId = typeof body.targetId === "string" ? body.targetId : undefined;
+					const result = await browserSnapshot({ ...browserOpts, targetId });
+					sendJson(res, 200, result);
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/browser/screenshot") {
+					let body: Record<string, unknown> = {};
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						// allow empty body
+					}
+					const targetId = typeof body.targetId === "string" ? body.targetId : undefined;
+					const fullPage = body.fullPage === true;
+					const result = await browserScreenshot({ ...browserOpts, targetId, fullPage });
+					sendJson(res, 200, result);
+					return;
+				}
+			} catch (err) {
+				if (err instanceof BrowserCdpError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 502, { error: "browser_cdp_failed", message: "Local browser CDP request failed" });
 				}
 				return;
 			}

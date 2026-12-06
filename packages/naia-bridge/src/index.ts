@@ -17,6 +17,19 @@ export {
 	validateSessionId,
 } from "./adapters.js";
 export {
+	BrowserCdpError,
+	type BrowserCdpOptions,
+	browserNavigate,
+	browserScreenshot,
+	browserSnapshot,
+	type BrowserTargetInfo,
+	DEFAULT_CDP_URL,
+	getBrowserStatus,
+	isBrowserEnabled,
+	listBrowserTargets,
+	validateNavigationUrl,
+} from "./browser-cdp.js";
+export {
 	DEFAULT_EXEC_TIMEOUT_MS,
 	type ExecAuditEntry,
 	ExecRunnerError,
