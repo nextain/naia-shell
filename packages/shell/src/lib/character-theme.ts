@@ -367,6 +367,8 @@ export interface CharacterThemeBackground {
 	cue?: string;
 }
 
+export type CharacterThemeMode = "assistant" | "roleplay";
+
 export interface CharacterTheme {
 	version: 1;
 	id: string;
@@ -374,6 +376,7 @@ export interface CharacterTheme {
 	nvaModel: string;
 	ttsProvider: NonNullable<AppConfig["ttsProvider"]>;
 	ttsVoice: string;
+	mode?: CharacterThemeMode;
 	backgroundVideo?: string;
 	backgrounds?: CharacterThemeBackground[];
 }
@@ -382,18 +385,29 @@ export function characterCardPatch(
 	card: NormalizedCharacterCard,
 	userName?: string,
 	locale?: string,
+	options?: { stripScenario?: boolean },
 ) {
 	Logger.debug("CharacterTheme", "build card settings", {
 		spec: card.specVersion,
+		stripScenario: Boolean(options?.stripScenario),
 	});
-	const prompt = buildRoleplayPrompt(card, { userName, locale });
+	const effectiveCard: NormalizedCharacterCard = options?.stripScenario
+		? {
+				...card,
+				scenario: "",
+				first_mes: "",
+				alternate_greetings: [],
+				character_book: { ...card.character_book, entries: [] },
+			}
+		: card;
+	const prompt = buildRoleplayPrompt(effectiveCard, { userName, locale });
 	return {
 		patch: {
 			persona: prompt.roleplay,
 			agentName: prompt.character,
 			personaDisabled: false,
 		},
-		greeting: prompt.greeting,
+		greeting: options?.stripScenario ? "" : prompt.greeting,
 		truncated: prompt.truncated,
 	};
 }
@@ -492,6 +506,9 @@ export function readCharacterThemes(value: unknown): CharacterTheme[] {
 				) &&
 				typeof t.ttsVoice === "string" &&
 				t.ttsVoice.length <= 300 &&
+				(t.mode === undefined ||
+					t.mode === "assistant" ||
+					t.mode === "roleplay") &&
 				(t.backgroundVideo === undefined ||
 					(typeof t.backgroundVideo === "string" &&
 						!/[\\/]/.test(t.backgroundVideo))) &&

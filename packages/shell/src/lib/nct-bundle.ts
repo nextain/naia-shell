@@ -296,6 +296,9 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 		}
 	}
 
+	const mode =
+		t.mode === "roleplay" || t.mode === "assistant" ? t.mode : "assistant";
+
 	const theme: CharacterTheme = {
 		version: 1,
 		id: resolvedId.slice(0, 100),
@@ -303,6 +306,7 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 		nvaModel: nva?.modelName ?? nvaModelStem,
 		ttsProvider,
 		ttsVoice,
+		mode,
 		...(defaultBgFile ? { backgroundVideo: defaultBgFile } : {}),
 		...(declaredScenes.length > 0 ? { backgrounds: declaredScenes } : {}),
 	};

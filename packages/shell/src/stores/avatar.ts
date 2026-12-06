@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { isLegacyBundledVrmModel } from "../lib/avatar-presets";
 import { loadConfig } from "../lib/config";
 import type { AmbientBgm } from "../lib/avatar/ambient-idle";
+import type { CharacterThemeBackground } from "../lib/character-theme";
 import type { EmotionName } from "../lib/vrm/expression";
 import type { VrmLipSyncSource } from "../lib/vrm/lip-sync";
 
@@ -13,6 +14,9 @@ interface AvatarState {
 	/** Asset URL (convertFileSrc) for background video. Empty = no video. */
 	backgroundVideoUrl: string;
 	backgroundMediaType: BackgroundMediaType;
+	/** Registered virtual backdrop scenes from the active `.naia` theme. */
+	sceneBackgrounds: CharacterThemeBackground[];
+	activeSceneId: string;
 	/**
 	 * YouTube BGM embed URL. Its own layer above the background, so the user
 	 * can change the background without unmounting the player (music keeps
@@ -40,6 +44,8 @@ interface AvatarState {
 	setBackgroundImage: (path: string) => void;
 	setBackgroundVideoUrl: (url: string) => void;
 	setBackgroundMediaType: (type: BackgroundMediaType) => void;
+	setSceneBackgrounds: (scenes: CharacterThemeBackground[]) => void;
+	setActiveSceneId: (sceneId: string) => void;
 	setBgmVideoUrl: (url: string) => void;
 	setBgmTrackUrl: (url: string) => void;
 	setBgmPlaying: (source: AmbientBgm) => void;
@@ -61,6 +67,8 @@ export const useAvatarStore = create<AvatarState>((set) => ({
 	backgroundImage: getInitialBgImage(),
 	backgroundVideoUrl: "",
 	backgroundMediaType: "",
+	sceneBackgrounds: [],
+	activeSceneId: "",
 	bgmVideoUrl: "",
 	bgmTrackUrl: "",
 	bgmPlaying: "",
@@ -85,6 +93,8 @@ export const useAvatarStore = create<AvatarState>((set) => ({
 	setBackgroundImage: (path) => set({ backgroundImage: path }),
 	setBackgroundVideoUrl: (url) => set({ backgroundVideoUrl: url }),
 	setBackgroundMediaType: (type) => set({ backgroundMediaType: type }),
+	setSceneBackgrounds: (scenes) => set({ sceneBackgrounds: scenes }),
+	setActiveSceneId: (sceneId) => set({ activeSceneId: sceneId }),
 	setBgmVideoUrl: (url) => set({ bgmVideoUrl: url }),
 	setBgmTrackUrl: (url) => set({ bgmTrackUrl: url }),
 	setBgmPlaying: (source) => set({ bgmPlaying: source }),

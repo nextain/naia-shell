@@ -9,6 +9,7 @@ import { isWebMode } from "./web-runtime/web-assets";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-runtime/web-nva-archive";
 
 export const STUDIO_EMBEDDED_APPLY_NVA_EVENT = "naia-studio:apply-nva";
+export const STUDIO_EMBEDDED_EXPORT_NAIA_EVENT = "naia-studio:export-naia";
 export const STUDIO_EMBEDDED_EXPORT_NCT_EVENT = "naia-studio:export-nct";
 export const STUDIO_EMBEDDED_DESKTOP_APPLY_EVENT =
 	"naia-studio-embedded-apply-request";
@@ -48,7 +49,9 @@ export interface StudioEmbeddedApplyNvaMessage {
 }
 
 export interface StudioEmbeddedExportNctMessage {
-	type: typeof STUDIO_EMBEDDED_EXPORT_NCT_EVENT;
+	type:
+		| typeof STUDIO_EMBEDDED_EXPORT_NAIA_EVENT
+		| typeof STUDIO_EMBEDDED_EXPORT_NCT_EVENT;
 	bundleId: string;
 	avatarId?: string;
 	downloadUrl?: string;
@@ -323,7 +326,10 @@ export function parseStudioEmbeddedMessage(event: {
 		};
 	}
 
-	if (type === STUDIO_EMBEDDED_EXPORT_NCT_EVENT) {
+	if (
+		type === STUDIO_EMBEDDED_EXPORT_NAIA_EVENT ||
+		type === STUDIO_EMBEDDED_EXPORT_NCT_EVENT
+	) {
 		if (!isSafeIdentifier(raw.bundleId)) {
 			return null;
 		}
@@ -344,7 +350,7 @@ export function parseStudioEmbeddedMessage(event: {
 				: undefined;
 
 		return {
-			type: STUDIO_EMBEDDED_EXPORT_NCT_EVENT,
+			type,
 			bundleId: raw.bundleId,
 			...(avatarId !== undefined ? { avatarId } : {}),
 			...(downloadUrl !== undefined ? { downloadUrl } : {}),

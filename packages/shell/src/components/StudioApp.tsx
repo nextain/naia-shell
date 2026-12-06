@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { loadWebThemeBackgroundUrl } from "../lib/character-theme";
 import {
 	STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+	STUDIO_EMBEDDED_EXPORT_NAIA_EVENT,
 	STUDIO_EMBEDDED_EXPORT_NCT_EVENT,
 	type StudioEmbeddedApplyDeps,
 	type StudioEmbeddedApplyResult,
 	type StudioEmbeddedExportNctMessage,
 	dispatchStudioEmbeddedApply,
+	dispatchStudioEmbeddedApplyNct,
 	isAllowedStudioOrigin,
 	parseStudioEmbeddedMessage,
 	resolveStudioEmbedUrl,
 	resolveStudioEnvironmentFromOrigin,
 } from "../lib/studio-embedded-apply";
+import { useAvatarStore } from "../stores/avatar";
 import type { StudioNvaApplyEnvironment } from "../lib/studio-nva-apply-request";
 import {
 	type StudioVoiceRefDraft,
@@ -149,12 +153,53 @@ export function StudioApp({
 				return;
 			}
 
-			if (parsed.type === STUDIO_EMBEDDED_EXPORT_NCT_EVENT) {
+			if (
+				parsed.type === STUDIO_EMBEDDED_EXPORT_NAIA_EVENT ||
+				parsed.type === STUDIO_EMBEDDED_EXPORT_NCT_EVENT
+			) {
 				const label = parsed.displayName ?? parsed.bundleId;
-				setBanner({
-					tone: "success",
-					text: `${label} (.nct) 내보내기 요청을 수신했습니다.`,
-				});
+				if (parsed.downloadUrl) {
+					const requestSeq = ++activeRequestSeqRef.current;
+					setBanner({
+						tone: "working",
+						text: `${label} (.naia) 적용 중...`,
+					});
+					void dispatchStudioEmbeddedApplyNct(parsed, {
+						applyWebTheme: async ({ backgroundVideo, backgrounds }) => {
+							const avatarStore = useAvatarStore.getState();
+							if (backgrounds && backgrounds.length > 0) {
+								avatarStore.setSceneBackgrounds(backgrounds);
+								avatarStore.setActiveSceneId(backgrounds[0]?.id ?? "");
+							}
+							if (backgroundVideo) {
+								const bgUrl = await loadWebThemeBackgroundUrl(
+									`opfs://naia-adk/naia-settings/background/${backgroundVideo}`,
+								);
+								if (bgUrl) {
+									avatarStore.setBackgroundVideoUrl(bgUrl);
+								}
+							}
+						},
+					}).then((result) => {
+						if (unmounted || requestSeq !== activeRequestSeqRef.current) return;
+						if (result.ok) {
+							setBanner({
+								tone: "success",
+								text: `${label} (.naia) 캐릭터·배경 적용을 완료했습니다.`,
+							});
+						} else {
+							setBanner({
+								tone: "error",
+								text: `${label} (.naia) 적용 실패: ${result.error}`,
+							});
+						}
+					});
+				} else {
+					setBanner({
+						tone: "success",
+						text: `${label} (.naia) 내보내기 요청을 수신했습니다.`,
+					});
+				}
 				onExportNctRequestedRef.current?.(parsed);
 			}
 		};

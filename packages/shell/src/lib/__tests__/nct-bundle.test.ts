@@ -1,5 +1,6 @@
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
+import { characterCardPatch } from "../character-theme";
 import {
 	buildScenePromptInstruction,
 	extractSceneTag,
@@ -166,5 +167,35 @@ describe("nct-bundle", () => {
 		expect(prompt).toContain("office_day");
 		expect(prompt).toContain("cafe_night");
 		expect(buildScenePromptInstruction([scenes[0]])).toBe("");
+	});
+
+	it("strips roleplay scenario and greeting in assistant mode while preserving character personality", () => {
+		const zip = zipSync({
+			"card.json": strToU8(
+				makeSampleCardJson({
+					naia_theme: {
+						version: 1,
+						id: "jina-assist",
+						mode: "assistant",
+						ttsProvider: "nextain",
+						ttsVoice: "ko-KR-SunHiNeural",
+					},
+				}),
+			),
+			"jina_assist.nva": new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+		});
+		const parsed = parseNctArchive(zip);
+		expect(parsed.theme.mode).toBe("assistant");
+		expect(parsed.characterCard).toBeDefined();
+		const stripped = characterCardPatch(
+			parsed.characterCard!,
+			"Luke",
+			"ko",
+			{ stripScenario: true },
+		);
+		expect(stripped.patch.agentName).toBe("Jina");
+		expect(stripped.patch.persona).toContain("Warm, analytical");
+		expect(stripped.patch.persona).not.toContain("late-night cafe");
+		expect(stripped.greeting).toBe("");
 	});
 });

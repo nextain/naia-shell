@@ -290,7 +290,10 @@ import type {
 	ToolCall,
 } from "../lib/types";
 import { usage } from "../lib/usage-runtime";
-import { filterUserVisibleAssistantText } from "../lib/visible-chat-text";
+import {
+	extractInlineSceneTag,
+	filterUserVisibleAssistantText,
+} from "../lib/visible-chat-text";
 import { makeCoreAudioPlayer } from "../lib/voice-core";
 import { AudioQueue, unlockAudioContext } from "../lib/voice/audio-queue";
 import {
@@ -4683,6 +4686,28 @@ export function ChatArea({
 	}
 
 	function appendCleanVisibleResponseText(cleanText: string): void {
+		const inlineSceneId = extractInlineSceneTag(cleanText);
+		if (inlineSceneId) {
+			const avatarState = useAvatarStore.getState();
+			const matchedScene =
+				avatarState.sceneBackgrounds.find(
+					(bg) => bg.id.toLowerCase() === inlineSceneId.toLowerCase(),
+				) ??
+				avatarState.sceneBackgrounds.find(
+					(bg) => bg.label.toLowerCase() === inlineSceneId.toLowerCase(),
+				);
+			if (matchedScene && matchedScene.id !== avatarState.activeSceneId) {
+				avatarState.setActiveSceneId(matchedScene.id);
+				void import("../lib/character-theme").then(
+					({ loadWebThemeBackgroundUrl }) =>
+						loadWebThemeBackgroundUrl(
+							`opfs://naia-adk/naia-settings/background/${matchedScene.file}`,
+						).then((url) => {
+							if (url) useAvatarStore.getState().setBackgroundVideoUrl(url);
+						}),
+				);
+			}
+		}
 		const visible = filterUserVisibleAssistantText(cleanText);
 		if (!visible) return;
 		if (usageUserTurn.current && usageUserTurn.current === usage.choice()?.epoch && usage.choice()?.enabled) { usage.record("chat.reply.first", "text"); usageUserTurn.current = null; }
