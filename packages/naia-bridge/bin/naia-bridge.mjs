@@ -19,6 +19,9 @@ export function parseArgs(argv) {
 		sshAllow: [],
 		originAllow: [],
 		allowLanOpenAi: false,
+		allowExec: false,
+		allowBrowser: false,
+		browserCdpUrl: "",
 		printReadyJson: false,
 		relayUrl: "",
 		bridgeId: "",
@@ -72,6 +75,18 @@ export function parseArgs(argv) {
 			case "--allow-lan-openai":
 				opts.allowLanOpenAi = true;
 				break;
+			case "--allow-exec":
+				opts.allowExec = true;
+				break;
+			case "--allow-browser":
+				opts.allowBrowser = true;
+				break;
+			case "--browser-cdp-url":
+				if (next !== undefined) {
+					opts.browserCdpUrl = next;
+					i += 1;
+				}
+				break;
 			case "--print-ready-json":
 				opts.printReadyJson = true;
 				break;
@@ -111,6 +126,9 @@ async function main() {
 		sshAllow: opts.sshAllow,
 		extraAllowedOrigins: opts.originAllow,
 		allowLanOpenAi: opts.allowLanOpenAi,
+		allowExec: opts.allowExec,
+		allowBrowser: opts.allowBrowser,
+		...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),
 	});
 
 	let relayClient = null;

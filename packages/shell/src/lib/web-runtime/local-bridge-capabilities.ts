@@ -215,8 +215,22 @@ export async function fetchLocalBridgeLlmProviders(
 			signal: opts?.signal,
 		});
 		if (!res.ok) return [];
-		const data = (await res.json()) as Partial<LocalBridgeLlmProvidersResponse>;
-		return Array.isArray(data.providers) ? data.providers : [];
+		const data = (await res.json()) as {
+			providers?: Array<
+				Partial<LocalBridgeLlmProvider> & { available?: boolean }
+			>;
+		};
+		return Array.isArray(data.providers)
+			? data.providers.map((p) => ({
+					id: typeof p.id === "string" ? p.id : "",
+					name: typeof p.name === "string" ? p.name : String(p.id ?? ""),
+					endpoint: typeof p.endpoint === "string" ? p.endpoint : "",
+					reachable: Boolean(p.available ?? p.reachable),
+					models: Array.isArray(p.models) ? p.models : [],
+					latencyMs:
+						typeof p.latencyMs === "number" ? p.latencyMs : undefined,
+				}))
+			: [];
 	} catch {
 		return [];
 	}
@@ -268,11 +282,13 @@ export async function fetchLocalBridgeBrowserStatus(
 			signal: opts?.signal,
 		});
 		if (!res.ok) return null;
-		const data = (await res.json()) as Partial<LocalBridgeBrowserStatus>;
+		const data = (await res.json()) as Partial<LocalBridgeBrowserStatus> & {
+			connected?: boolean;
+		};
 		return {
 			enabled: Boolean(data.enabled),
 			cdpUrl: typeof data.cdpUrl === "string" ? data.cdpUrl : "",
-			reachable: Boolean(data.reachable),
+			reachable: Boolean(data.connected ?? data.reachable),
 			browser: typeof data.browser === "string" ? data.browser : undefined,
 			protocolVersion:
 				typeof data.protocolVersion === "string"
