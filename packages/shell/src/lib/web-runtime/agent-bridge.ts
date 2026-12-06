@@ -1034,17 +1034,16 @@ export function hydrateLocalBridgeRuntime(
 	if (!token) {
 		return false;
 	}
-	const config = loadLocalBridgeConfig();
 	setLocalBridgeAgent(
 		createLocalBridgeAgent({
-			config,
+			getConfig: loadLocalBridgeConfig,
 			getToken: getLocalBridgeToken,
 			emit,
 		}),
 	);
 	setLocalBridgeWebFs(
 		createLocalBridgeWebFs({
-			baseUrl: config.baseUrl,
+			baseUrl: () => loadLocalBridgeConfig().baseUrl,
 			getToken: getLocalBridgeToken,
 		}),
 	);
