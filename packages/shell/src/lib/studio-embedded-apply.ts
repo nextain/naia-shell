@@ -585,3 +585,192 @@ export async function dispatchStudioEmbeddedApply(
 		byteLength: bytes.byteLength,
 	};
 }
+
+export interface StudioEmbeddedNctApplyResult {
+	ok: boolean;
+	runtime: "web";
+	themeId?: string;
+	modelName?: string;
+	backgroundFiles?: string[];
+	byteLength?: number;
+	error?: string;
+}
+
+export interface StudioEmbeddedNctApplyDeps {
+	fetchFn?: typeof fetch;
+	writeOpfsNva?: (fileName: string, bytes: Uint8Array) => Promise<void>;
+	writeOpfsBackground?: (fileName: string, bytes: Uint8Array) => Promise<void>;
+	bindWebAvatar?: (modelName: string) => Promise<void>;
+	applyWebTheme?: (payload: {
+		themeId: string;
+		name: string;
+		nvaModel: string;
+		backgroundVideo?: string;
+		backgrounds?: Array<{
+			id: string;
+			label: string;
+			file: string;
+			cue?: string;
+		}>;
+	}) => Promise<void>;
+	maxWebBytes?: number;
+}
+
+async function defaultWriteOpfsBackground(
+	fileName: string,
+	bytes: Uint8Array,
+): Promise<void> {
+	if (
+		typeof navigator === "undefined" ||
+		typeof navigator.storage?.getDirectory !== "function"
+	) {
+		throw new Error("opfs_unavailable");
+	}
+	const root = await navigator.storage.getDirectory();
+	const adkDir = await root.getDirectoryHandle("naia-adk", { create: true });
+	const settingsDir = await adkDir.getDirectoryHandle("naia-settings", {
+		create: true,
+	});
+	const bgDir = await settingsDir.getDirectoryHandle("background", {
+		create: true,
+	});
+	const fileHandle = await bgDir.getFileHandle(fileName, { create: true });
+	const writable = await fileHandle.createWritable();
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	try {
+		await writable.write(copy);
+		await writable.close();
+	} catch (error) {
+		await writable.abort?.().catch(() => {});
+		throw error;
+	}
+}
+
+/**
+ * Download, unpack, isolate OPFS background filenames (`<themeId>__<file>`),
+ * and apply a `.nct` (Naia Character Theme) ZIP bundle in web runtime.
+ * Dynamically imports `./nct-bundle` to keep the main entry bundle within budget.
+ */
+export async function dispatchStudioEmbeddedApplyNct(
+	message: StudioEmbeddedExportNctMessage,
+	deps?: StudioEmbeddedNctApplyDeps,
+): Promise<StudioEmbeddedNctApplyResult> {
+	if (!message.downloadUrl) {
+		return { ok: false, runtime: "web", error: "missing_download_url" };
+	}
+	const urlCheck = validateStudioNvaDownloadUrl(message.downloadUrl, {
+		runtime: "web",
+	});
+	if (!urlCheck.ok) {
+		return { ok: false, runtime: "web", error: urlCheck.reason };
+	}
+
+	const fetchFn = deps?.fetchFn ?? fetch;
+	let response: Response;
+	try {
+		response = await fetchFn(urlCheck.url, {
+			method: "GET",
+			credentials: "omit",
+			redirect: "follow",
+		});
+	} catch (error) {
+		return {
+			ok: false,
+			runtime: "web",
+			error: error instanceof Error ? error.message : "download_failed",
+		};
+	}
+	if (!response.ok) {
+		return {
+			ok: false,
+			runtime: "web",
+			error: `download_http_${response.status}`,
+		};
+	}
+
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	const maxBytes = deps?.maxWebBytes ?? 250 * 1024 * 1024;
+	if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+		return { ok: false, runtime: "web", error: "size_limit_exceeded" };
+	}
+	if (!hasValidZipHeader(bytes)) {
+		return { ok: false, runtime: "web", error: "invalid_zip_header" };
+	}
+
+	const { parseNctArchive, scopedNctBackgroundFilename } = await import(
+		"./nct-bundle"
+	);
+	let parsed: ReturnType<typeof parseNctArchive>;
+	try {
+		parsed = parseNctArchive(bytes);
+	} catch (error) {
+		return {
+			ok: false,
+			runtime: "web",
+			error: error instanceof Error ? error.message : "nct_parse_failed",
+		};
+	}
+
+	const nvaWriter = deps?.writeOpfsNva ?? defaultWriteOpfsNva;
+	const bgWriter = deps?.writeOpfsBackground ?? defaultWriteOpfsBackground;
+	const binder = deps?.bindWebAvatar ?? defaultBindWebAvatar;
+
+	try {
+		let boundModel = parsed.theme.nvaModel;
+		if (parsed.nva) {
+			await nvaWriter(parsed.nva.filename, parsed.nva.bytes);
+			await binder(parsed.nva.filename);
+			boundModel = parsed.nva.filename;
+		}
+
+		const writtenBgFiles: string[] = [];
+		const scopedScenes = [];
+		for (const bg of parsed.backgrounds) {
+			const scopedName = scopedNctBackgroundFilename(
+				parsed.theme.id,
+				bg.filename,
+			);
+			await bgWriter(scopedName, bg.bytes);
+			writtenBgFiles.push(scopedName);
+			scopedScenes.push({
+				id: bg.id,
+				label: bg.label,
+				file: scopedName,
+				...(bg.cue ? { cue: bg.cue } : {}),
+			});
+		}
+
+		const defaultScopedBg = parsed.theme.backgroundVideo
+			? scopedNctBackgroundFilename(
+					parsed.theme.id,
+					parsed.theme.backgroundVideo,
+				)
+			: writtenBgFiles[0];
+
+		if (deps?.applyWebTheme) {
+			await deps.applyWebTheme({
+				themeId: parsed.theme.id,
+				name: parsed.theme.name,
+				nvaModel: boundModel,
+				...(defaultScopedBg ? { backgroundVideo: defaultScopedBg } : {}),
+				...(scopedScenes.length > 0 ? { backgrounds: scopedScenes } : {}),
+			});
+		}
+
+		return {
+			ok: true,
+			runtime: "web",
+			themeId: parsed.theme.id,
+			modelName: boundModel,
+			backgroundFiles: writtenBgFiles,
+			byteLength: bytes.byteLength,
+		};
+	} catch (error) {
+		return {
+			ok: false,
+			runtime: "web",
+			error: error instanceof Error ? error.message : "nct_apply_failed",
+		};
+	}
+}

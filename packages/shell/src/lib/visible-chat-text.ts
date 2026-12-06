@@ -36,6 +36,20 @@ export function isToolResultDump(text: string): boolean {
 	}
 }
 
+const INLINE_SCENE_TAG_RE = /\[(?:bg|scene)\s*:\s*([a-zA-Z0-9_-]{1,64})\s*\]/gi;
+
+export function extractInlineSceneTag(text: string): string | null {
+	if (!text) return null;
+	let sceneId: string | null = null;
+	text.replace(INLINE_SCENE_TAG_RE, (_m, id: string) => {
+		sceneId = id.trim();
+		return "";
+	});
+	return sceneId;
+}
+
 export function filterUserVisibleAssistantText(text: string): string {
-	return isToolResultDump(text) ? "" : text;
+	if (isToolResultDump(text)) return "";
+	if (!text.includes("[")) return text;
+	return text.replace(INLINE_SCENE_TAG_RE, "");
 }

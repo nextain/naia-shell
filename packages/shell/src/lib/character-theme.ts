@@ -360,6 +360,13 @@ export function updateNormalizedCard(
 	};
 }
 
+export interface CharacterThemeBackground {
+	id: string;
+	label: string;
+	file: string;
+	cue?: string;
+}
+
 export interface CharacterTheme {
 	version: 1;
 	id: string;
@@ -368,6 +375,7 @@ export interface CharacterTheme {
 	ttsProvider: NonNullable<AppConfig["ttsProvider"]>;
 	ttsVoice: string;
 	backgroundVideo?: string;
+	backgrounds?: CharacterThemeBackground[];
 }
 
 export function characterCardPatch(
@@ -486,7 +494,26 @@ export function readCharacterThemes(value: unknown): CharacterTheme[] {
 				t.ttsVoice.length <= 300 &&
 				(t.backgroundVideo === undefined ||
 					(typeof t.backgroundVideo === "string" &&
-						!/[\\/]/.test(t.backgroundVideo)))
+						!/[\\/]/.test(t.backgroundVideo))) &&
+				(t.backgrounds === undefined ||
+					(Array.isArray(t.backgrounds) &&
+						t.backgrounds.length <= 20 &&
+						t.backgrounds.every(
+							(bg) =>
+								bg &&
+								typeof bg === "object" &&
+								typeof bg.id === "string" &&
+								/^[a-zA-Z0-9_-]{1,64}$/.test(bg.id) &&
+								typeof bg.label === "string" &&
+								bg.label.length > 0 &&
+								bg.label.length <= 80 &&
+								typeof bg.file === "string" &&
+								bg.file.length > 0 &&
+								bg.file.length <= 200 &&
+								!/[\\/]/.test(bg.file) &&
+								(bg.cue === undefined ||
+									(typeof bg.cue === "string" && bg.cue.length <= 160)),
+						)))
 			);
 		})
 		.slice(0, 30);
