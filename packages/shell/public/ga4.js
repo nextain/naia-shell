@@ -42,11 +42,22 @@
 	window.gtag("config", id);
 	const pathname = (loc && loc.pathname) || "/";
 	if (pathname.startsWith("/visual-agent") || pathname.startsWith("/app")) {
+		const isVisualAgent = pathname.startsWith("/visual-agent");
 		window.gtag("event", "visual_agent_open", {
 			page_path: pathname,
-			entry_surface: pathname.startsWith("/visual-agent")
-				? "visual_agent"
-				: "app",
+			entry_surface: isVisualAgent ? "visual_agent" : "app",
 		});
+		if (typeof window.fetch === "function") {
+			window
+				.fetch("/api/telemetry/product", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						event: isVisualAgent ? "visual_agent_open" : "app_open",
+					}),
+					keepalive: true,
+				})
+				.catch(() => {});
+		}
 	}
 })();
