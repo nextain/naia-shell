@@ -19,6 +19,10 @@ import {
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
 import {
+	type LocalBridgeCapabilitiesSnapshot,
+	probeLocalBridgeCapabilities,
+} from "../lib/web-runtime/local-bridge-capabilities";
+import {
 	type DesktopBridgeIpcDeps,
 	type DesktopSidecarSnapshot,
 	autoStartAndPairDesktopBridge,
@@ -165,6 +169,8 @@ export function LocalBridgeSettingsSection({
 	);
 	const [health, setHealth] = useState<LocalBridgeHealth | null>(null);
 	const [hardware, setHardware] = useState<LocalBridgeHardwareInfo | null>(null);
+	const [capabilities, setCapabilities] =
+		useState<LocalBridgeCapabilitiesSnapshot | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [desktopSnapshot, setDesktopSnapshot] =
@@ -215,12 +221,20 @@ export function LocalBridgeSettingsSection({
 	useEffect(() => {
 		if (!paired) {
 			setHardware(null);
+			setCapabilities(null);
 			return;
 		}
 		let cancelled = false;
 		void fetchLocalBridgeHardware(config.baseUrl, fetchImpl).then((hw) => {
 			if (cancelled) return;
 			setHardware(hw);
+		});
+		void probeLocalBridgeCapabilities({
+			baseUrl: config.baseUrl,
+			fetchImpl,
+		}).then((caps) => {
+			if (cancelled) return;
+			setCapabilities(caps);
 		});
 		return () => {
 			cancelled = true;
@@ -717,6 +731,44 @@ export function LocalBridgeSettingsSection({
 						{paired ? "페어링됨" : "미연결"}
 						{statusMessage ? ` · ${statusMessage}` : ""}
 					</div>
+					{paired &&
+						capabilities &&
+						(capabilities.exec ||
+							capabilities.llmProviders.length > 0 ||
+							capabilities.browser) && (
+							<ul
+								className="settings-summary-list"
+								data-testid="local-bridge-capabilities-list"
+							>
+								{capabilities.exec && (
+									<li>
+										로컬 명령 실행(exec):{" "}
+										{capabilities.exec.enabled
+											? `활성${capabilities.exec.workspaceRoot ? ` (${capabilities.exec.workspaceRoot})` : ""}`
+											: "비활성 (--allow-exec 필요)"}
+									</li>
+								)}
+								{capabilities.llmProviders.length > 0 && (
+									<li>
+										로컬 LLM:{" "}
+										{capabilities.llmProviders
+											.filter((p) => p.reachable)
+											.map((p) => `${p.name}(${p.models.length})`)
+											.join(", ") || "감지된 로컬 서버 없음"}
+									</li>
+								)}
+								{capabilities.browser && (
+									<li>
+										브라우저 제어(CDP):{" "}
+										{!capabilities.browser.enabled
+											? "비활성 (--allow-browser 필요)"
+											: capabilities.browser.reachable
+												? `연결됨${capabilities.browser.browser ? ` (${capabilities.browser.browser})` : ""}`
+												: "활성 (브라우저 디버그 포트 미응답)"}
+									</li>
+								)}
+							</ul>
+						)}
 				</div>
 
 				<div className="settings-field settings-toggle-row">
