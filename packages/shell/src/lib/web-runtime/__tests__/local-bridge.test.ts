@@ -4,6 +4,7 @@ import {
 	getVivariSessionSnapshot,
 	resetVivariSessionMonitorForTests,
 } from "../vivari-session-monitor";
+import { hydrateLocalBridgeRuntime } from "../agent-bridge";
 import {
 	clearLocalBridgeToken,
 	createLocalBridgeAgent,
@@ -15,6 +16,7 @@ import {
 	probeLocalBridge,
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
+	setLocalBridgeToken,
 } from "../local-bridge-client";
 import {
 	createWebChatEngineRouter,
@@ -23,6 +25,7 @@ import {
 	setLocalBridgeAgent,
 	setWebChatEngine,
 } from "../web-engine-select";
+import { setLocalBridgeWebFs } from "../web-fs";
 
 function makeBridge() {
 	const lines: string[] = [];
@@ -266,5 +269,25 @@ describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]"
 		expect(kinds).toContain("stderr");
 		expect(kinds).toContain("reasoning");
 		expect(kinds).toContain("turn_complete");
+	});
+
+	it("re-hydrates local bridge agent & web-fs across page navigation when token remains in storage", () => {
+		setLocalBridgeAgent(null);
+		setLocalBridgeWebFs(null);
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "claude",
+			model: "claude-opus-5-5",
+			persistToken: false,
+		});
+		setLocalBridgeToken("tok-survives-nav", false);
+
+		expect(getLocalBridgeAgent()).toBeNull();
+		const hydrated = hydrateLocalBridgeRuntime(() => {});
+		expect(hydrated).toBe(true);
+		expect(getLocalBridgeAgent()).not.toBeNull();
+
+		setLocalBridgeAgent(null);
+		setLocalBridgeWebFs(null);
 	});
 });
