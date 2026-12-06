@@ -18,6 +18,18 @@
 		ad_storage: "denied",
 		ad_user_data: "denied",
 		ad_personalization: "denied",
+		region: [
+			"AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR",
+			"DE", "GR", "HU", "IS", "IE", "IT", "LV", "LI", "LT", "LU",
+			"MT", "NL", "NO", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+			"GB", "CH",
+		],
+	});
+	window.gtag("consent", "default", {
+		analytics_storage: "granted",
+		ad_storage: "denied",
+		ad_user_data: "denied",
+		ad_personalization: "denied",
 	});
 	const doc = window.document;
 	if (doc && !doc.querySelector(`script[src="${src}"]`)) {
@@ -28,4 +40,13 @@
 	}
 	window.gtag("js", new Date());
 	window.gtag("config", id);
+	const pathname = (loc && loc.pathname) || "/";
+	if (pathname.startsWith("/visual-agent") || pathname.startsWith("/app")) {
+		window.gtag("event", "visual_agent_open", {
+			page_path: pathname,
+			entry_surface: pathname.startsWith("/visual-agent")
+				? "visual_agent"
+				: "app",
+		});
+	}
 })();
