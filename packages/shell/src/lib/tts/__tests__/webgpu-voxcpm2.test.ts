@@ -18,7 +18,14 @@ function makeFakeOrtModule() {
 	const runCalls: Array<{ idx: number; feeds: Record<string, unknown> }> = [];
 	const mod = {
 		InferenceSession: {
-			create: vi.fn(async (bytes: Uint8Array) => {
+			create: vi.fn(
+				async (
+					bytes: Uint8Array,
+					_options?: {
+						executionProviders?: string[];
+						externalData?: Array<{ path: string; data: Uint8Array }>;
+					},
+				) => {
 				const idx = created.length;
 				const rec = { bytes, released: false };
 				created.push(rec);
@@ -134,9 +141,14 @@ describe("webgpu-voxcpm2", () => {
 		expect(res.sampleRate).toBe(24_000);
 		expect(res.audioBase64.length).toBeGreaterThan(20);
 		expect(atob(res.audioBase64).startsWith("RIFF")).toBe(true);
-		// encoder + lm + dit + decoder = 4 runs
-		expect(runCalls).toHaveLength(4);
-		expect(runCalls[1]?.feeds).toHaveProperty("prompt_latent");
+		// encoder + textEmbed + baseLm + residualLm + dit + decoder = 6 runs
+		expect(runCalls).toHaveLength(6);
+		expect(runCalls[2]?.feeds).toHaveProperty("prompt_latent");
+		// Verify externalData (.onnx.data) was passed to audio_vae_encoder session
+		const encoderCreateCall = mod.InferenceSession.create.mock.calls.find(
+			([, opts]) => Boolean((opts as { externalData?: unknown[] } | undefined)?.externalData?.length),
+		);
+		expect(encoderCreateCall).toBeDefined();
 	});
 
 	it("routes web nextain TTS through WebGPU VoxCPM2 when enabled, and falls back to Cloud DragonHD on failure", async () => {

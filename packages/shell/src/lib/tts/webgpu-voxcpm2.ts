@@ -24,9 +24,15 @@ export const DEFAULT_WEBGPU_VOXCPM2_ENCODER_URL =
 
 export interface WebGpuVoxCpm2Artifact {
 	id: string;
+	/** Flat file name stored inside OPFS cache directory (no slashes). */
 	fileName: string;
+	/** Remote relative path (e.g. `onnx/base_lm_q4.onnx`) or full URL. */
 	url: string;
 	approxBytes: number;
+	/** `"onnx"` creates an ORT InferenceSession; `"asset"` / `"external-data"` is fetched & cached only. */
+	kind: "onnx" | "asset" | "external-data";
+	/** Optional external weights file name (e.g. `audio_vae_encoder.onnx.data`). */
+	externalDataId?: string;
 	optional?: boolean;
 }
 
@@ -75,7 +81,10 @@ export interface OrtWebGpuModuleLike {
 	InferenceSession: {
 		create(
 			bufferOrUri: Uint8Array | ArrayBuffer | string,
-			options?: { executionProviders?: string[] },
+			options?: {
+				executionProviders?: string[];
+				externalData?: Array<{ path: string; data: Uint8Array }>;
+			},
 		): Promise<OrtInferenceSessionLike>;
 	};
 	Tensor?: new (
@@ -226,32 +235,92 @@ export function buildWebGpuVoxCpm2Artifacts(
 	const base = cfg.modelBaseUrl.replace(/\/+$/, "");
 	const artifacts: WebGpuVoxCpm2Artifact[] = [
 		{
-			id: "lm-q4",
-			fileName: "voxcpm2_lm_q4.onnx",
-			url: `${base}/voxcpm2_lm_q4.onnx`,
-			approxBytes: 980_000_000,
+			id: "config",
+			fileName: "config.json",
+			url: `${base}/config.json`,
+			approxBytes: 4_000,
+			kind: "asset",
 		},
 		{
-			id: "dit-q4c8",
-			fileName: "voxcpm2_dit_q4c8.onnx",
-			url: `${base}/voxcpm2_dit_q4c8.onnx`,
-			approxBytes: 320_000_000,
+			id: "tokenizer",
+			fileName: "tokenizer.json",
+			url: `${base}/tokenizer.json`,
+			approxBytes: 3_900_000,
+			kind: "asset",
 		},
 		{
-			id: "audio-vae-decoder",
-			fileName: "audio_vae_decoder.onnx",
-			url: `${base}/audio_vae_decoder.onnx`,
-			approxBytes: 150_000_000,
+			id: "text-embed",
+			fileName: "text_embed_q4.onnx",
+			url: `${base}/onnx/text_embed_q4.onnx`,
+			approxBytes: 98_600_000,
+			kind: "onnx",
+		},
+		{
+			id: "base-lm",
+			fileName: "base_lm_q4.onnx",
+			url: `${base}/onnx/base_lm_q4.onnx`,
+			approxBytes: 902_500_000,
+			kind: "onnx",
+		},
+		{
+			id: "residual-lm",
+			fileName: "residual_lm_q4.onnx",
+			url: `${base}/onnx/residual_lm_q4.onnx`,
+			approxBytes: 247_800_000,
+			kind: "onnx",
+		},
+		{
+			id: "feat-encoder",
+			fileName: "feat_encoder_q4.onnx",
+			url: `${base}/onnx/feat_encoder_q4.onnx`,
+			approxBytes: 173_500_000,
+			kind: "onnx",
+		},
+		{
+			id: "bridge",
+			fileName: "bridge_q4.onnx",
+			url: `${base}/onnx/bridge_q4.onnx`,
+			approxBytes: 9_650_000,
+			kind: "onnx",
+		},
+		{
+			id: "dit-step",
+			fileName: "dit_step_q4.onnx",
+			url: `${base}/onnx/dit_step_q4.onnx`,
+			approxBytes: 142_600_000,
+			kind: "onnx",
+		},
+		{
+			id: "vae-decoder",
+			fileName: "vae_decoder_q4c8.onnx",
+			url: `${base}/onnx/vae_decoder_q4c8.onnx`,
+			approxBytes: 54_400_000,
+			kind: "onnx",
 		},
 	];
 	if (cfg.useReferenceAudio && cfg.encoderUrl) {
-		artifacts.push({
-			id: "audio-vae-encoder",
-			fileName: "audio_vae_encoder.onnx",
-			url: cfg.encoderUrl,
-			approxBytes: 55_000_000,
-			optional: true,
-		});
+		const encDataUrl = cfg.encoderUrl.endsWith(".onnx")
+			? `${cfg.encoderUrl}.data`
+			: `${cfg.encoderUrl.replace(/\/+$/, "")}/audio_vae_encoder.onnx.data`;
+		artifacts.push(
+			{
+				id: "audio-vae-encoder-data",
+				fileName: "audio_vae_encoder.onnx.data",
+				url: encDataUrl,
+				approxBytes: 201_500_000,
+				kind: "external-data",
+				optional: true,
+			},
+			{
+				id: "audio-vae-encoder",
+				fileName: "audio_vae_encoder.onnx",
+				url: cfg.encoderUrl,
+				approxBytes: 750_000,
+				kind: "onnx",
+				externalDataId: "audio-vae-encoder-data",
+				optional: true,
+			},
+		);
 	}
 	return artifacts;
 }
@@ -492,9 +561,11 @@ export class WebGpuVoxCpm2Runtime {
 
 	isReady(): boolean {
 		return (
-			this.sessions.has("lm-q4") &&
-			this.sessions.has("dit-q4c8") &&
-			this.sessions.has("audio-vae-decoder")
+			this.sessions.has("text-embed") &&
+			this.sessions.has("base-lm") &&
+			this.sessions.has("residual-lm") &&
+			this.sessions.has("dit-step") &&
+			this.sessions.has("vae-decoder")
 		);
 	}
 
@@ -538,6 +609,7 @@ export class WebGpuVoxCpm2Runtime {
 			});
 
 			this.ortModule = await this.ortLoader();
+			const externalDataBuffers = new Map<string, { fileName: string; bytes: Uint8Array }>();
 
 			for (const art of artifacts) {
 				if (opts?.signal?.aborted) {
@@ -557,6 +629,13 @@ export class WebGpuVoxCpm2Runtime {
 						signal: opts?.signal,
 					});
 					loadedSoFar += art.approxBytes;
+					if (art.kind === "external-data") {
+						externalDataBuffers.set(art.id, { fileName: art.fileName, bytes });
+						continue;
+					}
+					if (art.kind === "asset") {
+						continue;
+					}
 					opts?.onProgress?.({
 						phase: "loading",
 						artifactId: art.id,
@@ -565,8 +644,14 @@ export class WebGpuVoxCpm2Runtime {
 						percent: Math.min(99, Math.round((loadedSoFar / totalBytes) * 100)),
 						message: `${art.fileName} WebGPU 세션 초기화 중...`,
 					});
+					const ext = art.externalDataId
+						? externalDataBuffers.get(art.externalDataId)
+						: undefined;
 					const session = await this.ortModule.InferenceSession.create(bytes, {
 						executionProviders: ["webgpu"],
+						...(ext
+							? { externalData: [{ path: ext.fileName, data: ext.bytes }] }
+							: {}),
 					});
 					this.sessions.set(art.id, session);
 				} catch (err) {
@@ -617,10 +702,12 @@ export class WebGpuVoxCpm2Runtime {
 		if (opts.signal?.aborted) {
 			throw new DOMException("Aborted", "AbortError");
 		}
-		const lm = this.sessions.get("lm-q4");
-		const dit = this.sessions.get("dit-q4c8");
-		const decoder = this.sessions.get("audio-vae-decoder");
-		if (!lm || !dit || !decoder) {
+		const textEmbed = this.sessions.get("text-embed");
+		const baseLm = this.sessions.get("base-lm");
+		const residualLm = this.sessions.get("residual-lm");
+		const dit = this.sessions.get("dit-step");
+		const decoder = this.sessions.get("vae-decoder");
+		if (!textEmbed || !baseLm || !residualLm || !dit || !decoder) {
 			throw new Error("WebGPU VoxCPM2 세션이 초기화되지 않았습니다.");
 		}
 
@@ -641,17 +728,27 @@ export class WebGpuVoxCpm2Runtime {
 		}
 
 		const tokens = encodeTextTokens(text);
-		const lmFeeds: Record<string, unknown> = {
+		const embedOut = await textEmbed.run({
 			input_ids: makeTensor("int64", tokens, [1, tokens.length]),
+		});
+		const textHidden = Object.values(embedOut)[0];
+
+		const lmFeeds: Record<string, unknown> = {
+			inputs_embeds: textHidden,
 		};
 		if (promptLatent) {
 			lmFeeds.prompt_latent = promptLatent;
 		}
-		const lmOut = await lm.run(lmFeeds);
-		const lmHidden = Object.values(lmOut)[0];
+		const baseOut = await baseLm.run(lmFeeds);
+		const baseHidden = Object.values(baseOut)[0];
+
+		const resOut = await residualLm.run({
+			hidden_states: baseHidden,
+		});
+		const resHidden = Object.values(resOut)[0];
 
 		const ditOut = await dit.run({
-			conditioning: lmHidden,
+			conditioning: resHidden,
 		});
 		const latent = Object.values(ditOut)[0];
 
