@@ -30,11 +30,19 @@ import {
 	recoverWebAuthOn401,
 } from "./web-auth";
 import {
+	createLocalBridgeAgent,
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+} from "./local-bridge-client";
+import { createLocalBridgeWebFs } from "./local-bridge-fs";
+import {
 	createWebChatEngineRouter,
 	getLocalBridgeAgent,
 	getVivariCodexBridge,
 	getWebChatEngine,
+	setLocalBridgeAgent,
 } from "./web-engine-select";
+import { setLocalBridgeWebFs } from "./web-fs";
 import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
@@ -1016,9 +1024,39 @@ export function getStartableAgentBridge(): StartableAgentBridge {
 	return defaultBridge;
 }
 
+export function hydrateLocalBridgeRuntime(
+	emit: (event: string, payload: string) => void = emitWebEvent,
+): boolean {
+	if (getLocalBridgeAgent()) {
+		return true;
+	}
+	const token = getLocalBridgeToken();
+	if (!token) {
+		return false;
+	}
+	const config = loadLocalBridgeConfig();
+	setLocalBridgeAgent(
+		createLocalBridgeAgent({
+			config,
+			getToken: getLocalBridgeToken,
+			emit,
+		}),
+	);
+	setLocalBridgeWebFs(
+		createLocalBridgeWebFs({
+			baseUrl: config.baseUrl,
+			getToken: getLocalBridgeToken,
+		}),
+	);
+	return true;
+}
+
 export function getAgentBridge(): AgentBridge {
 	if (customBridge) {
 		return customBridge;
+	}
+	if (getWebChatEngine() === "local-bridge") {
+		hydrateLocalBridgeRuntime(emitWebEvent);
 	}
 	if (!engineRouter) {
 		engineRouter = createWebChatEngineRouter({
@@ -1026,7 +1064,12 @@ export function getAgentBridge(): AgentBridge {
 				sendLine: (line) => getStartableAgentBridge().sendLine(line),
 			},
 			getVivari: getVivariCodexBridge,
-			getLocalBridge: getLocalBridgeAgent,
+			getLocalBridge: () => {
+				if (!getLocalBridgeAgent()) {
+					hydrateLocalBridgeRuntime(emitWebEvent);
+				}
+				return getLocalBridgeAgent();
+			},
 			getEngine: getWebChatEngine,
 			emit: emitWebEvent,
 		});
