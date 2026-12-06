@@ -22,7 +22,11 @@
 
 import type { SpeechPlan } from "../avatar/nva-speech/speech-timing";
 import { bgmSidecarBaseUrl, ensureBgmSidecar } from "../bgm-sidecar-url";
-import { DEFAULT_LOCAL_VOICE_HOST, type TtsProviderId } from "../config";
+import {
+	DEFAULT_LOCAL_VOICE_HOST,
+	loadConfig,
+	type TtsProviderId,
+} from "../config";
 import {
 	KIOSK_DEMO_TTS_FALLBACK_VOICE,
 	KIOSK_DEMO_TTS_VOICE,
@@ -48,6 +52,11 @@ import {
 import { isNarrowPortraitScreen, isWebMode } from "../web-runtime/web-assets";
 import { resolveEdgeVoice } from "./edge-tts";
 import { emitKioskVoiceState } from "./kiosk-voice-gate";
+import {
+	checkWebGpuVoxCpm2Eligibility,
+	isWebGpuVoxCpm2Enabled,
+	synthesizeViaWebGpuVoxCpm2,
+} from "./webgpu-voxcpm2";
 
 // Edge neural TTS runs in the bgm/media sidecar (node msedge-tts) — the in-app
 // webview can't do the MS WebSocket handshake (it can't set the required
@@ -408,6 +417,36 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 						"Local bridge VoxCPM2 voice relay failed; falling back to cloud DragonHD",
 						{ error: err instanceof Error ? err.message : String(err) },
 					);
+				}
+			}
+			if (isWebGpuVoxCpm2Enabled()) {
+				const activeLlmProvider = loadConfig()?.provider ?? "";
+				const eligibility = checkWebGpuVoxCpm2Eligibility({
+					activeLlmProvider,
+				});
+				if (eligibility.allowed) {
+					try {
+						const webGpuResult = await synthesizeViaWebGpuVoxCpm2({
+							text: opts.text,
+							referenceAudioBase64: opts.localRefAudioBase64,
+							activeLlmProvider,
+							signal: opts.signal,
+						});
+						if (webGpuResult.audioBase64) {
+							return { audioBase64: webGpuResult.audioBase64 };
+						}
+					} catch (err) {
+						if (opts.signal?.aborted || isAbortError(err)) throw err;
+						Logger.warn(
+							"tts",
+							"Browser WebGPU VoxCPM2 synthesis failed; falling back to cloud DragonHD",
+							{ error: err instanceof Error ? err.message : String(err) },
+						);
+					}
+				} else {
+					Logger.debug("tts", "Skipping WebGPU VoxCPM2 due to eligibility guard", {
+						reason: eligibility.reason,
+					});
 				}
 			}
 		}

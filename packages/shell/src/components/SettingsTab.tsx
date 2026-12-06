@@ -323,6 +323,12 @@ import {
 	RadioDjSettingsCard,
 } from "./ProactiveSpeechSettingsSection";
 import { RefAudioSection } from "./RefAudioSection";
+import { WebGpuVoxCpm2SettingsSection } from "./WebGpuVoxCpm2SettingsSection";
+import {
+	checkWebGpuVoxCpm2Eligibility,
+	enforceWebGpuVoiceVramGuard,
+	isWebGpuVoxCpm2Enabled,
+} from "../lib/tts/webgpu-voxcpm2";
 import { useWebModelStatus } from "./WebModelStatusBar";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
 import { WEB_ADK_PATH } from "../lib/web-runtime/web-adk-path";
@@ -988,6 +994,16 @@ export function SettingsTab() {
 				? savedModel
 				: getDefaultLlmModel(initProvider),
 	);
+	const [webGpuVoxCpm2Enabled, setWebGpuVoxCpm2Enabled] = useState<boolean>(
+		() => isWebGpuVoxCpm2Enabled(),
+	);
+	useEffect(() => {
+		if (isWebMode() && provider === "webllm" && webGpuVoxCpm2Enabled) {
+			void enforceWebGpuVoiceVramGuard("webllm").then((disabled) => {
+				if (disabled) setWebGpuVoxCpm2Enabled(false);
+			});
+		}
+	}, [provider, webGpuVoxCpm2Enabled]);
 	useEffect(() => {
 		if (isWebMode() && provider === "webllm" && webModelStatus.model) {
 			setModel(webModelStatus.model);
@@ -5256,12 +5272,18 @@ export function SettingsTab() {
 	// Gate web voice reference strictly to sessions where it actually takes effect
 	// (Naia Omni realtime). Ordinary web chat uses DragonHD until Azure Personal
 	// Voice (Limited Access) is approved.
+	const webGpuVoiceRefActive =
+		isWebMode() &&
+		!isKioskDemo() &&
+		webGpuVoxCpm2Enabled &&
+		checkWebGpuVoxCpm2Eligibility({ activeLlmProvider: provider }).allowed;
 	const isOmniWebVoice =
 		isSelectedOmni || isOmniModel(provider, activeBrainModel ?? "");
-	const webRefAudio = isWebMode() && !isKioskDemo() && isOmniWebVoice;
+	const webRefAudio =
+		isWebMode() && !isKioskDemo() && (isOmniWebVoice || webGpuVoiceRefActive);
 	const isWebSignedIn = Boolean(naiaKey) || isWebAuthenticated();
 	const supportsRefAudio = isWebMode()
-		? webRefAudio && isWebSignedIn
+		? webGpuVoiceRefActive || (webRefAudio && isWebSignedIn)
 		: (isSelectedOmni &&
 				(modelIdLower.startsWith("naia-") || provider === "vllm")) ||
 			ttsProvider === "naia-local-voice";
@@ -9012,7 +9034,16 @@ export function SettingsTab() {
 						return null;
 					})()}
 
-					{/* Voice Reference (naia-anyllm #31, plan §7) — naia-omni only */}
+					{/* Browser-native VoxCPM2 WebGPU voice engine (mutual exclusion with WebLLM) */}
+					{isWebMode() && !isKioskDemo() && (
+						<WebGpuVoxCpm2SettingsSection
+							activeLlmProvider={provider}
+							enabled={webGpuVoxCpm2Enabled}
+							onEnabledChange={setWebGpuVoxCpm2Enabled}
+						/>
+					)}
+
+					{/* Voice Reference (naia-anyllm #31, plan §7) — naia-omni or WebGPU VoxCPM2 */}
 					{webRefAudio && !supportsRefAudio && (
 						<p className="settings-hint" style={{ gridColumn: "1 / -1" }} data-testid="web-ref-audio-login">
 							{t("settings.webRefAudioLogin")}
