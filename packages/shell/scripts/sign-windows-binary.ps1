@@ -47,6 +47,15 @@ if ($fileName -match '^(node\.exe|vcruntime.*\.dll|msvcp.*\.dll)$') {
   exit 0
 }
 
+# Skip the 30-byte dev placeholder written by build.rs when NAIA_FFMPEG_SIDECAR_SOURCE is unset
+if ($fileName -match '^ffmpeg.*\.exe$') {
+  $firstLine = Get-Content -LiteralPath $fullPath -TotalCount 1 -ErrorAction SilentlyContinue
+  if ($firstLine -and $firstLine.StartsWith("#!naia-ffmpeg-dev-placeholder")) {
+    Write-Host "Skipping non-PE ffmpeg dev placeholder: $fileName"
+    exit 0
+  }
+}
+
 # If the binary is already validly signed, keep the existing signature
 $sig = Get-AuthenticodeSignature -LiteralPath $fullPath
 if ($sig.Status -eq "Valid") {

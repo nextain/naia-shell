@@ -70,6 +70,12 @@ describe("sign-windows-binary (#725)", () => {
 		expect(script).toContain("PSModulePath");
 	});
 
+	it("sign-windows-binary.ps1 skips non-PE ffmpeg dev placeholder written by build.rs", () => {
+		const script = readFileSync(SCRIPT_PATH, "utf8");
+		expect(script).toContain("#!naia-ffmpeg-dev-placeholder");
+		expect(script).toContain("Skipping non-PE ffmpeg dev placeholder");
+	});
+
 	it("neither sign-windows-binary.test.ts nor sign-windows-binary.ps1 contains machine-specific local path", () => {
 		const forbidden = ["alpha", "adk"].join("-");
 		const selfContent = readFileSync(fileURLToPath(import.meta.url), "utf8");
