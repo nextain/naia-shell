@@ -10,7 +10,8 @@ import {
 	validateWorkspaceCwd,
 } from "./security.js";
 
-export type AdapterId = "agy" | "claude" | "codex" | "local-openai" | "ssh";
+export type CliAdapterId = "agy" | "claude" | "codex" | "gemini";
+export type AdapterId = CliAdapterId | "local-openai" | "ssh";
 
 export interface LocalOpenAiCandidate {
 	name: string;
@@ -39,6 +40,8 @@ export interface ChatTurnRequest {
 	target?: string;
 	endpoint?: string;
 	cwd?: string;
+	sessionId?: string;
+	autoApprove?: boolean;
 }
 
 export interface TurnCallbacks {
@@ -64,17 +67,64 @@ export interface ExecutionManagerOptions {
 	workspaceAllow?: string[];
 	sshAllow?: string[];
 	allowLanOpenAi?: boolean;
+	allowAutoApprove?: boolean;
 	maxOutputBytes?: number;
 	maxConcurrency?: number;
 	turnTimeoutMs?: number;
 	killGraceMs?: number;
 	dnsLookup?: DnsLookupFn;
 	fetchImpl?: typeof fetch;
-	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	resolveCliBin?: (adapter: CliAdapterId) => string | null;
 	sshBin?: string;
 	platform?: NodeJS.Platform;
 	env?: NodeJS.ProcessEnv;
 	spawnImpl?: typeof spawn;
+}
+
+const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function validateSessionId(raw: string): boolean {
+	return SESSION_ID_RE.test(raw);
+}
+
+export function buildCliArgv(
+	adapter: CliAdapterId,
+	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove">,
+	options: { allowAutoApprove?: boolean } = {},
+): string[] {
+	const argv: string[] = [];
+	const approveAllowed = Boolean(req.autoApprove && options.allowAutoApprove);
+
+	if (adapter === "claude") {
+		argv.push("-p", "--output-format", "text");
+		if (approveAllowed) {
+			argv.push("--dangerously-skip-permissions");
+		}
+		if (req.sessionId) {
+			argv.push("--resume", req.sessionId);
+		}
+		if (req.model) {
+			argv.push("--model", req.model);
+		}
+		return argv;
+	}
+
+	if (adapter === "codex") {
+		argv.push("exec");
+		if (approveAllowed) {
+			argv.push("--full-auto");
+		}
+		if (req.model) {
+			argv.push("--model", req.model);
+		}
+		return argv;
+	}
+
+	// agy / gemini
+	if (req.model) {
+		argv.push("--model", req.model);
+	}
+	return argv;
 }
 
 const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10MB [M7]
@@ -85,6 +135,7 @@ const DEFAULT_KILL_GRACE_MS = 3_000; // 3 seconds [M7]
 const LOCAL_OPENAI_CANDIDATES: Array<{ name: string; endpoint: string }> = [
 	{ name: "Ollama", endpoint: "http://127.0.0.1:11434" },
 	{ name: "vLLM", endpoint: "http://127.0.0.1:8000" },
+	{ name: "llama.cpp", endpoint: "http://127.0.0.1:8080" },
 	{ name: "LM Studio", endpoint: "http://127.0.0.1:1234" },
 ];
 
@@ -235,7 +286,7 @@ export async function findExecutableInPath(
 }
 
 export async function detectAdapters(options?: {
-	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	resolveCliBin?: (adapter: CliAdapterId) => string | null;
 	sshAllow?: string[];
 	probeEndpoint?: (endpoint: string) => Promise<boolean>;
 	platform?: NodeJS.Platform;
@@ -245,17 +296,18 @@ export async function detectAdapters(options?: {
 		platform: options?.platform,
 		env: options?.env,
 	};
-	const resolveCli = async (id: "agy" | "claude" | "codex"): Promise<boolean> => {
+	const resolveCli = async (id: CliAdapterId): Promise<boolean> => {
 		if (options?.resolveCliBin) {
 			return options.resolveCliBin(id) !== null;
 		}
 		return (await findExecutableInPath(id, findOpts)) !== null;
 	};
 
-	const [hasAgy, hasClaude, hasCodex, hasSsh] = await Promise.all([
+	const [hasAgy, hasClaude, hasCodex, hasGemini, hasSsh] = await Promise.all([
 		resolveCli("agy"),
 		resolveCli("claude"),
 		resolveCli("codex"),
+		resolveCli("gemini"),
 		findExecutableInPath("ssh", findOpts).then((p) => p !== null),
 	]);
 
@@ -271,6 +323,7 @@ export async function detectAdapters(options?: {
 		{ id: "agy", kind: "cli", available: hasAgy },
 		{ id: "claude", kind: "cli", available: hasClaude },
 		{ id: "codex", kind: "cli", available: hasCodex },
+		{ id: "gemini", kind: "cli", available: hasGemini },
 		{ id: "local-openai", kind: "openai", available: true, candidates },
 		{
 			id: "ssh",
@@ -337,13 +390,14 @@ export class ExecutionManager {
 	private readonly workspaceAllow: string[];
 	private readonly sshAllow: string[];
 	private readonly allowLanOpenAi: boolean;
+	private readonly allowAutoApprove: boolean;
 	private readonly maxOutputBytes: number;
 	private readonly maxConcurrency: number;
 	private readonly turnTimeoutMs: number;
 	private readonly killGraceMs: number;
 	private readonly dnsLookup?: DnsLookupFn;
 	private readonly fetchImpl: typeof fetch;
-	private readonly resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	private readonly resolveCliBin?: (adapter: CliAdapterId) => string | null;
 	private readonly sshBin: string;
 	private readonly platform?: NodeJS.Platform;
 	private readonly env?: NodeJS.ProcessEnv;
@@ -355,6 +409,11 @@ export class ExecutionManager {
 		this.workspaceAllow = options.workspaceAllow ?? [];
 		this.sshAllow = options.sshAllow ?? [];
 		this.allowLanOpenAi = options.allowLanOpenAi ?? false;
+		const effectiveEnv = options.env ?? process.env;
+		this.allowAutoApprove =
+			options.allowAutoApprove ??
+			(effectiveEnv.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
+				effectiveEnv.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true");
 		this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
 		this.maxConcurrency = options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
 		this.turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
@@ -404,6 +463,11 @@ export class ExecutionManager {
 
 		if (req.model !== undefined && !validateModelName(req.model)) {
 			callbacks.onError("invalid_model", "Invalid model name");
+			return;
+		}
+
+		if (req.sessionId !== undefined && !validateSessionId(req.sessionId)) {
+			callbacks.onError("invalid_session_id", "Invalid sessionId format");
 			return;
 		}
 
@@ -463,7 +527,7 @@ export class ExecutionManager {
 		callbacks: TurnCallbacks,
 		signal: AbortSignal,
 	): Promise<void> {
-		const adapter = req.adapter as "agy" | "claude" | "codex";
+		const adapter = req.adapter as CliAdapterId;
 		const resolvedBin = this.resolveCliBin
 			? this.resolveCliBin(adapter)
 			: await findExecutableInPath(adapter, {
@@ -476,10 +540,7 @@ export class ExecutionManager {
 		}
 
 		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
-		const argv: string[] = [];
-		if (req.model) {
-			argv.push("--model", req.model);
-		}
+		const argv = buildCliArgv(adapter, req, { allowAutoApprove: this.allowAutoApprove });
 
 		const promptText = buildPromptText(req);
 		await this.spawnAndStream(resolvedBin, argv, promptText, cwd, callbacks, signal);

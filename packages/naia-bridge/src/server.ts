@@ -6,7 +6,14 @@ import {
 	ExecutionManager,
 	type ExecutionManagerOptions,
 	listAdapterModels,
+	validateSessionId,
 } from "./adapters.js";
+import {
+	type ExecAuditEntry,
+	ExecRunnerError,
+	isExecEnabled,
+	runLocalExec,
+} from "./exec-runner.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { LeaseManager } from "./lease.js";
 import {
@@ -50,6 +57,7 @@ export const BRIDGE_CAPABILITIES = [
 	"workspace_fs",
 	"local_hardware",
 	"local_voice",
+	"local_exec",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
@@ -59,6 +67,7 @@ const VALID_ADAPTERS = new Set<AdapterId>([
 	"agy",
 	"claude",
 	"codex",
+	"gemini",
 	"local-openai",
 	"ssh",
 ]);
@@ -80,6 +89,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	nvidiaSmiRunner?: NvidiaSmiRunner;
 	localVoiceBaseUrl?: string;
 	localVoiceFetchImpl?: typeof fetch;
+	allowExec?: boolean;
+	auditLogPath?: string;
 }
 
 export interface BridgeServerHandle {
@@ -90,6 +101,7 @@ export interface BridgeServerHandle {
 	executionManager: ExecutionManager;
 	leaseManager?: LeaseManager;
 	pairingCode: string;
+	execAuditLog: ExecAuditEntry[];
 	close: () => Promise<void>;
 }
 
@@ -173,6 +185,7 @@ export async function createBridgeServer(
 		workspaceAllow,
 		sshAllow,
 		allowLanOpenAi: options.allowLanOpenAi,
+		allowAutoApprove: options.allowAutoApprove,
 		maxOutputBytes: options.maxOutputBytes,
 		maxConcurrency: options.maxConcurrency,
 		turnTimeoutMs: options.turnTimeoutMs,
@@ -182,6 +195,7 @@ export async function createBridgeServer(
 		resolveCliBin: options.resolveCliBin,
 		sshBin: options.sshBin,
 	});
+	const execAuditLog: ExecAuditEntry[] = [];
 
 	let actualPort = requestedPort;
 
@@ -692,6 +706,65 @@ export async function createBridgeServer(
 			}
 		}
 
+		// POST /v1/exec — opt-in local command runner (Bearer auth + workspace cwd jail + audit log)
+		if (method === "POST" && pathname === "/v1/exec") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const connAbort = new AbortController();
+			const onClose = () => {
+				if (!res.writableEnded && !connAbort.signal.aborted) {
+					connAbort.abort("connection_closed");
+				}
+			};
+			res.on("close", onClose);
+			try {
+				const execResult = await runLocalExec(
+					{
+						command: typeof body.command === "string" ? body.command : "",
+						args: body.args as string[] | undefined,
+						cwd: typeof body.cwd === "string" ? body.cwd : undefined,
+						timeoutMs: body.timeoutMs as number | undefined,
+					},
+					{
+						allowExec: options.allowExec,
+						workspaceAllow,
+						workspaceDir: options.workspaceDir,
+						auditLogPath: options.auditLogPath,
+						env: options.env,
+						spawnImpl: options.spawnImpl,
+						signal: connAbort.signal,
+						auditRing: execAuditLog,
+					},
+				);
+				sendJson(res, 200, execResult);
+			} catch (err) {
+				if (err instanceof ExecRunnerError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 500, { error: "exec_failed", message: "Local command execution failed" });
+				}
+			} finally {
+				res.off("close", onClose);
+			}
+			return;
+		}
+
+		// GET /v1/exec/status — inspect opt-in exec flag and recent audit entries
+		if (method === "GET" && pathname === "/v1/exec/status") {
+			sendJson(res, 200, {
+				ok: true,
+				enabled: isExecEnabled({ allowExec: options.allowExec, env: options.env }),
+				recentCount: execAuditLog.length,
+				recent: execAuditLog.slice(-20),
+			});
+			return;
+		}
+
 		// POST /v1/chat/abort
 		if (method === "POST" && pathname === "/v1/chat/abort") {
 			let body: Record<string, unknown>;
@@ -767,6 +840,12 @@ export async function createBridgeServer(
 				? (body.messages as Array<{ role: string; content: string }>)
 				: undefined;
 			const endpoint = typeof body.endpoint === "string" ? body.endpoint : undefined;
+			const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+			if (sessionId !== undefined && !validateSessionId(sessionId)) {
+				sendJson(res, 400, { error: "invalid_session_id", message: "Invalid sessionId format" });
+				return;
+			}
+			const autoApprove = body.autoApprove === true;
 			const memoryNamespace =
 				typeof body.memoryNamespace === "string" ? body.memoryNamespace : undefined;
 
@@ -823,7 +902,7 @@ export async function createBridgeServer(
 			});
 			try {
 				await executionManager.runChatTurn(
-					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd },
+					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd, sessionId, autoApprove },
 					{
 						onStatus: (stage, summary, detail) =>
 							writeSseEvent(res, "status", { requestId, stage, summary, detail }),
@@ -886,6 +965,7 @@ export async function createBridgeServer(
 		executionManager,
 		leaseManager: options.leaseManager,
 		pairingCode,
+		execAuditLog,
 		close: async () => {
 			executionManager.abortAll();
 			await new Promise<void>((resolve) => {

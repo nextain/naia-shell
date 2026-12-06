@@ -1,9 +1,11 @@
 export {
 	type AdapterDescriptor,
 	type AdapterId,
+	buildCliArgv,
 	buildSpawnInvocation,
 	type ChatMessage,
 	type ChatTurnRequest,
+	type CliAdapterId,
 	detectAdapters,
 	ExecutionManager,
 	type ExecutionManagerOptions,
@@ -12,7 +14,20 @@ export {
 	type LocalOpenAiCandidate,
 	type SpawnInvocation,
 	type TurnCallbacks,
+	validateSessionId,
 } from "./adapters.js";
+export {
+	DEFAULT_EXEC_TIMEOUT_MS,
+	type ExecAuditEntry,
+	ExecRunnerError,
+	isExecEnabled,
+	type LocalExecOptions,
+	type LocalExecRequest,
+	type LocalExecResult,
+	MAX_EXEC_STREAM_BYTES,
+	MAX_EXEC_TIMEOUT_MS,
+	runLocalExec,
+} from "./exec-runner.js";
 export {
 	DEFAULT_PAIRING_HASH_ALG,
 	type ExchangeErrorCode,
