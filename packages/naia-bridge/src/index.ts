@@ -29,6 +29,16 @@ export {
 	runLocalExec,
 } from "./exec-runner.js";
 export {
+	discoverLocalLlmProviders,
+	LocalLlmError,
+	type LocalLlmOptions,
+	type LocalLlmProviderConfig,
+	type LocalLlmProviderId,
+	type LocalLlmProviderStatus,
+	proxyLocalLlmChatCompletions,
+	resolveLocalLlmProviders,
+} from "./local-llm.js";
+export {
 	DEFAULT_PAIRING_HASH_ALG,
 	type ExchangeErrorCode,
 	type ExchangeResult,

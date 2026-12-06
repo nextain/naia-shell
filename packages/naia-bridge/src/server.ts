@@ -14,6 +14,12 @@ import {
 	isExecEnabled,
 	runLocalExec,
 } from "./exec-runner.js";
+import {
+	discoverLocalLlmProviders,
+	type LocalLlmProviderConfig,
+	LocalLlmError,
+	proxyLocalLlmChatCompletions,
+} from "./local-llm.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { LeaseManager } from "./lease.js";
 import {
@@ -58,6 +64,7 @@ export const BRIDGE_CAPABILITIES = [
 	"local_hardware",
 	"local_voice",
 	"local_exec",
+	"local_llm",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
@@ -91,6 +98,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	localVoiceFetchImpl?: typeof fetch;
 	allowExec?: boolean;
 	auditLogPath?: string;
+	localLlmProviders?: LocalLlmProviderConfig[];
 }
 
 export interface BridgeServerHandle {
@@ -704,6 +712,56 @@ export async function createBridgeServer(
 				}
 				return;
 			}
+		}
+
+		// GET /v1/llm/providers — auto-discover Ollama / vLLM / llama.cpp / LM Studio + model lists
+		if (method === "GET" && pathname === "/v1/llm/providers") {
+			const providers = await discoverLocalLlmProviders({
+				allowLanOpenAi: options.allowLanOpenAi,
+				dnsLookup: options.dnsLookup,
+				fetchImpl: options.fetchImpl,
+				env: options.env,
+				providers: options.localLlmProviders,
+			});
+			sendJson(res, 200, { ok: true, providers });
+			return;
+		}
+
+		// POST /v1/llm/chat/completions — OpenAI-compatible local LLM proxy (tools + stream supported)
+		if (method === "POST" && pathname === "/v1/llm/chat/completions") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const connAbort = new AbortController();
+			const onClose = () => {
+				if (!res.writableEnded && !connAbort.signal.aborted) {
+					connAbort.abort("connection_closed");
+				}
+			};
+			res.on("close", onClose);
+			try {
+				await proxyLocalLlmChatCompletions(body, res, {
+					allowLanOpenAi: options.allowLanOpenAi,
+					dnsLookup: options.dnsLookup,
+					fetchImpl: options.fetchImpl,
+					env: options.env,
+					providers: options.localLlmProviders,
+					signal: connAbort.signal,
+				});
+			} catch (err) {
+				if (err instanceof LocalLlmError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 502, { error: "local_llm_failed", message: "Local LLM proxy failed" });
+				}
+			} finally {
+				res.off("close", onClose);
+			}
+			return;
 		}
 
 		// POST /v1/exec — opt-in local command runner (Bearer auth + workspace cwd jail + audit log)

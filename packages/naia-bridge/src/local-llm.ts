@@ -1,0 +1,275 @@
+import type { ServerResponse } from "node:http";
+import { type DnsLookupFn, validateOpenAiEndpoint } from "./security.js";
+
+export type LocalLlmProviderId = "ollama" | "vllm" | "llama.cpp" | "lm-studio";
+
+export interface LocalLlmProviderConfig {
+	id: LocalLlmProviderId;
+	name: string;
+	endpoint: string;
+}
+
+export interface LocalLlmProviderStatus {
+	id: LocalLlmProviderId;
+	name: string;
+	endpoint: string;
+	available: boolean;
+	latencyMs: number | null;
+	models: string[];
+}
+
+export interface LocalLlmOptions {
+	allowLanOpenAi?: boolean;
+	dnsLookup?: DnsLookupFn;
+	fetchImpl?: typeof fetch;
+	env?: NodeJS.ProcessEnv;
+	providers?: LocalLlmProviderConfig[];
+	probeTimeoutMs?: number;
+}
+
+export class LocalLlmError extends Error {
+	readonly status: number;
+	readonly code: string;
+
+	constructor(status: number, code: string, message: string) {
+		super(message);
+		this.name = "LocalLlmError";
+		this.status = status;
+		this.code = code;
+	}
+}
+
+export function resolveLocalLlmProviders(
+	env: NodeJS.ProcessEnv = process.env,
+	override?: LocalLlmProviderConfig[],
+): LocalLlmProviderConfig[] {
+	if (override && override.length > 0) {
+		return override;
+	}
+	return [
+		{ id: "ollama", name: "Ollama", endpoint: env.NAIA_BRIDGE_OLLAMA_URL || "http://127.0.0.1:11434" },
+		{ id: "vllm", name: "vLLM", endpoint: env.NAIA_BRIDGE_VLLM_URL || "http://127.0.0.1:8000" },
+		{ id: "llama.cpp", name: "llama.cpp", endpoint: env.NAIA_BRIDGE_LLAMACPP_URL || "http://127.0.0.1:8080" },
+		{ id: "lm-studio", name: "LM Studio", endpoint: env.NAIA_BRIDGE_LMSTUDIO_URL || "http://127.0.0.1:1234" },
+	];
+}
+
+function extractModelIds(payload: unknown): string[] {
+	if (!payload || typeof payload !== "object") return [];
+	const obj = payload as Record<string, unknown>;
+	const seen = new Set<string>();
+	const ids: string[] = [];
+
+	// OpenAI /v1/models format: { data: [{ id: "..." }] }
+	if (Array.isArray(obj.data)) {
+		for (const item of obj.data) {
+			if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+				const id = ((item as { id: string }).id).trim();
+				if (id && !seen.has(id)) {
+					seen.add(id);
+					ids.push(id);
+				}
+			}
+		}
+	}
+
+	// Ollama /api/tags format: { models: [{ name: "..." }] }
+	if (Array.isArray(obj.models)) {
+		for (const item of obj.models) {
+			if (item && typeof item === "object") {
+				const name = (item as { name?: unknown; model?: unknown }).name ?? (item as { model?: unknown }).model;
+				if (typeof name === "string" && name.trim() && !seen.has(name.trim())) {
+					seen.add(name.trim());
+					ids.push(name.trim());
+				}
+			}
+		}
+	}
+
+	return ids;
+}
+
+export async function discoverLocalLlmProviders(
+	options: LocalLlmOptions = {},
+): Promise<LocalLlmProviderStatus[]> {
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const timeoutMs = options.probeTimeoutMs ?? 1500;
+	const configs = resolveLocalLlmProviders(options.env, options.providers);
+
+	return Promise.all(
+		configs.map(async (cfg): Promise<LocalLlmProviderStatus> => {
+			const validated = await validateOpenAiEndpoint(cfg.endpoint, {
+				allowLanOpenAi: options.allowLanOpenAi,
+				dnsLookup: options.dnsLookup,
+			});
+			if (!validated.ok) {
+				return { id: cfg.id, name: cfg.name, endpoint: cfg.endpoint, available: false, latencyMs: null, models: [] };
+			}
+
+			const started = Date.now();
+			const probePaths = cfg.id === "ollama" ? ["/v1/models", "/api/tags"] : ["/v1/models"];
+			for (const p of probePaths) {
+				try {
+					const targetUrl = new URL(p, validated.url).toString();
+					const res = await fetchImpl(targetUrl, {
+						method: "GET",
+						redirect: "manual",
+						signal: AbortSignal.timeout(timeoutMs),
+					});
+					if (res.status >= 300 && res.status < 400) {
+						continue;
+					}
+					if (res.ok) {
+						const json = (await res.json().catch(() => null)) as unknown;
+						return {
+							id: cfg.id,
+							name: cfg.name,
+							endpoint: cfg.endpoint,
+							available: true,
+							latencyMs: Date.now() - started,
+							models: extractModelIds(json),
+						};
+					}
+				} catch {
+					// probe next path or mark unavailable
+				}
+			}
+
+			return {
+				id: cfg.id,
+				name: cfg.name,
+				endpoint: cfg.endpoint,
+				available: false,
+				latencyMs: null,
+				models: [],
+			};
+		}),
+	);
+}
+
+const FORWARDED_COMPLETION_FIELDS = [
+	"model",
+	"messages",
+	"tools",
+	"tool_choice",
+	"temperature",
+	"top_p",
+	"max_tokens",
+	"max_completion_tokens",
+	"stop",
+	"stream",
+	"stream_options",
+	"response_format",
+	"seed",
+] as const;
+
+export async function proxyLocalLlmChatCompletions(
+	body: Record<string, unknown>,
+	res: ServerResponse,
+	options: LocalLlmOptions & { signal?: AbortSignal } = {},
+): Promise<void> {
+	const configs = resolveLocalLlmProviders(options.env, options.providers);
+	let rawEndpoint = typeof body.endpoint === "string" && body.endpoint.trim() ? body.endpoint.trim() : "";
+
+	if (!rawEndpoint && typeof body.provider === "string" && body.provider.trim()) {
+		const matched = configs.find((c) => c.id === body.provider);
+		if (!matched) {
+			throw new LocalLlmError(400, "unknown_provider", `Unknown local LLM provider: ${body.provider}`);
+		}
+		rawEndpoint = matched.endpoint;
+	}
+
+	if (!rawEndpoint) {
+		rawEndpoint = configs[0]?.endpoint ?? "http://127.0.0.1:11434";
+	}
+
+	const validated = await validateOpenAiEndpoint(rawEndpoint, {
+		allowLanOpenAi: options.allowLanOpenAi,
+		dnsLookup: options.dnsLookup,
+	});
+	if (!validated.ok) {
+		throw new LocalLlmError(403, "ssrf_blocked", validated.reason);
+	}
+
+	if (!Array.isArray(body.messages) || body.messages.length === 0) {
+		throw new LocalLlmError(400, "invalid_messages", "messages must be a non-empty array");
+	}
+
+	const upstreamPayload: Record<string, unknown> = {};
+	for (const key of FORWARDED_COMPLETION_FIELDS) {
+		if (body[key] !== undefined) {
+			upstreamPayload[key] = body[key];
+		}
+	}
+	if (typeof upstreamPayload.model !== "string" || !upstreamPayload.model.trim()) {
+		upstreamPayload.model = "default";
+	}
+
+	const isStream = upstreamPayload.stream === true;
+	const targetUrl = new URL("/v1/chat/completions", validated.url).toString();
+	const fetchImpl = options.fetchImpl ?? fetch;
+
+	let upstreamRes: Response;
+	try {
+		upstreamRes = await fetchImpl(targetUrl, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(upstreamPayload),
+			redirect: "manual",
+			signal: options.signal,
+		});
+	} catch (err) {
+		throw new LocalLlmError(
+			502,
+			"upstream_error",
+			err instanceof Error ? err.message : "Failed to reach local LLM server",
+		);
+	}
+
+	if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+		throw new LocalLlmError(403, "redirect_blocked", "HTTP redirects are blocked for local LLM proxy");
+	}
+
+	if (!upstreamRes.ok) {
+		const errText = await upstreamRes.text().catch(() => "");
+		throw new LocalLlmError(
+			upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502,
+			"upstream_http_error",
+			errText.slice(0, 500) || `Upstream returned HTTP ${upstreamRes.status}`,
+		);
+	}
+
+	if (isStream) {
+		res.writeHead(200, {
+			"Content-Type": upstreamRes.headers.get("content-type") || "text/event-stream; charset=utf-8",
+			"Cache-Control": "no-cache, no-transform",
+			Connection: "keep-alive",
+		});
+		if (!upstreamRes.body) {
+			res.end();
+			return;
+		}
+		const reader = upstreamRes.body.getReader();
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (res.writableEnded || res.destroyed) break;
+				res.write(Buffer.from(value));
+			}
+		} finally {
+			reader.releaseLock();
+			if (!res.writableEnded) {
+				res.end();
+			}
+		}
+		return;
+	}
+
+	const rawJson = await upstreamRes.text();
+	res.writeHead(200, {
+		"Content-Type": "application/json; charset=utf-8",
+		"Content-Length": Buffer.byteLength(rawJson, "utf8"),
+	});
+	res.end(rawJson);
+}
