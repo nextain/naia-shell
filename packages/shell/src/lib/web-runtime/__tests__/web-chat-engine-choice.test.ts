@@ -296,4 +296,24 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		expect(getWebChatEngine()).toBe("direct");
 		reset();
 	});
+
+	it("preserves local-bridge across page navigation and hydrates local bridge agent when token exists", async () => {
+		const mod = await import("../web-chat-engine-choice");
+		setWebChatEngine("local-bridge");
+		const restoreLocalBridge = vi.fn(async () => {});
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+
+		const status = await mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			hasLocalBridgeToken: () => true,
+			restoreLocalBridge,
+		});
+
+		expect(status).toBe("ready");
+		expect(getWebChatEngine()).toBe("local-bridge");
+		expect(restoreLocalBridge).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
+	});
 });

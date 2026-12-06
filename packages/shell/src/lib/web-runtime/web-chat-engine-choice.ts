@@ -2,13 +2,53 @@ import {
 	installVivariCodexEngineFromBuild,
 } from "./vivari-codex-assets";
 import {
+	getLocalBridgeAgent,
 	getVivariCodexBridge,
 	getWebChatEngine,
 	isMobileBrowserRuntime,
 	resolveAutoWebChatEngine,
+	setLocalBridgeAgent,
 	setWebChatEngine,
 	type WebChatEngine,
 } from "./web-engine-select";
+
+const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
+
+function readLocalBridgeTokenFast(): string | null {
+	try {
+		if (typeof sessionStorage !== "undefined") {
+			const s = sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+			if (s && s.trim().length > 0) return s.trim();
+		}
+	} catch {
+		// ignore
+	}
+	try {
+		if (typeof localStorage !== "undefined") {
+			const l = localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+			if (l && l.trim().length > 0) return l.trim();
+		}
+	} catch {
+		// ignore
+	}
+	return null;
+}
+
+async function restoreLocalBridgeRuntime(): Promise<void> {
+	const [
+		{ createLocalBridgeAgent },
+		{ emitWebEvent },
+		{ createLocalBridgeWebFs },
+		{ setLocalBridgeWebFs },
+	] = await Promise.all([
+		import("./local-bridge-client"),
+		import("./event-bus"),
+		import("./local-bridge-fs"),
+		import("./web-fs"),
+	]);
+	setLocalBridgeAgent(createLocalBridgeAgent({ emit: emitWebEvent }));
+	setLocalBridgeWebFs(createLocalBridgeWebFs());
+}
 
 export type WebChatEngineSelectStatus = "ready" | "unavailable";
 
@@ -167,6 +207,16 @@ export async function syncWebChatEngineWithStoredChoice(deps?: {
 		if (readStored() === "vivari-codex") store("direct");
 		return "direct";
 	}
+	if (readStored() === "local-bridge") {
+		if (readLocalBridgeTokenFast()) {
+			if (!getLocalBridgeAgent()) {
+				await restoreLocalBridgeRuntime();
+			}
+			return "ready";
+		}
+		store("direct");
+		return "direct";
+	}
 	if (readStored() !== "vivari-codex") return "direct";
 	if (readBridge()) return "ready";
 	return runDedupedInstall({
@@ -187,13 +237,29 @@ export async function syncWebChatEngineWithStoredChoice(deps?: {
 export async function syncWebChatEngineWithAuth(deps?: {
 	install?: InstallChatEngine;
 	resolveEngine?: () => WebChatEngine;
+	readStored?: () => WebChatEngine;
 	store?: (next: WebChatEngine) => void;
 	readBridge?: () => unknown;
 	isMobile?: () => boolean;
+	hasLocalBridgeToken?: () => boolean;
+	restoreLocalBridge?: () => Promise<void>;
 }): Promise<WebChatEngineSyncStatus> {
 	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
 	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
+	const readStored = deps?.readStored ?? getWebChatEngine;
+	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs.
+	if (!isMobile() && readStored() === "local-bridge") {
+		const hasTok = (
+			deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
+		)();
+		if (hasTok) {
+			if (!getLocalBridgeAgent()) {
+				await (deps?.restoreLocalBridge ?? restoreLocalBridgeRuntime)();
+			}
+			return "ready";
+		}
+	}
 	const desired = isMobile()
 		? "direct"
 		: (deps?.resolveEngine ?? (() => resolveAutoWebChatEngine({ isMobile })))();
