@@ -162,6 +162,7 @@ describe("nct-bundle", () => {
 
 		const prompt = buildScenePromptInstruction(scenes);
 		expect(prompt).toContain("[bg:<id>]");
+		expect(prompt).toContain("decorative virtual backdrops");
 		expect(prompt).toContain("office_day");
 		expect(prompt).toContain("cafe_night");
 		expect(buildScenePromptInstruction([scenes[0]])).toBe("");

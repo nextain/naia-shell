@@ -365,7 +365,7 @@ export function buildScenePromptInstruction(
 		bg.cue ? `- ${bg.id} (${bg.label}: ${bg.cue})` : `- ${bg.id} (${bg.label})`,
 	);
 	return [
-		"Available scene backgrounds (switch only when the conversation mood or location changes by prefixing your reply with [bg:<id>]):",
+		"Visual backdrop wallpapers available in the Naia app UI (meta-cognition: these are decorative virtual backdrops, NOT a real physical location or forced roleplay scenario; stay grounded in the user's real context and switch backdrops with [bg:<id>] only when the mood or topic naturally shifts):",
 		...lines,
 	].join("\n");
 }
