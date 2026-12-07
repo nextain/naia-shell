@@ -198,4 +198,51 @@ describe("nct-bundle", () => {
 		expect(stripped.patch.persona).not.toContain("late-night cafe");
 		expect(stripped.greeting).toBe("");
 	});
+
+	it("G9 extracts flat-root voice-ref.wav with durationSec and ignores nested audio/ paths", () => {
+		const fakeWav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00]);
+		const zipFlat = zipSync({
+			"theme.json": strToU8(
+				JSON.stringify({
+					version: 1,
+					id: "luna-voice",
+					name: "루나 보이스 테마",
+					nvaModel: "luna",
+					ttsProvider: "nextain",
+					ttsVoice: "naia-voice:tpl-jina",
+					voiceRef: "voice-ref.wav",
+					voiceRefDurationSec: 8.2,
+				}),
+			),
+			"luna.nva": new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+			"voice-ref.wav": fakeWav,
+		});
+
+		const parsed = parseNctArchive(zipFlat);
+		expect(parsed.voiceRef?.filename).toBe("voice-ref.wav");
+		expect(parsed.voiceRef?.durationSec).toBe(8.2);
+		expect(parsed.voiceRef?.bytes).toEqual(fakeWav);
+		expect(parsed.theme.voiceRef).toBe("voice-ref.wav");
+		expect(parsed.theme.voiceRefDurationSec).toBe(8.2);
+
+		// Nested audio/voice-ref.wav must NOT be accepted as a flat-root voiceRef
+		const zipNested = zipSync({
+			"theme.json": strToU8(
+				JSON.stringify({
+					version: 1,
+					id: "luna-nested",
+					name: "루나 중첩",
+					nvaModel: "luna",
+					ttsProvider: "nextain",
+					ttsVoice: "",
+					voiceRef: "audio/voice-ref.wav",
+				}),
+			),
+			"luna.nva": new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+			"audio/voice-ref.wav": fakeWav,
+		});
+		const parsedNested = parseNctArchive(zipNested);
+		expect(parsedNested.voiceRef).toBeUndefined();
+		expect(parsedNested.theme.voiceRef).toBeUndefined();
+	});
 });

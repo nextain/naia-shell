@@ -10,9 +10,12 @@ import type {
 
 export const MAX_NCT_ARCHIVE_BYTES = 250 * 1024 * 1024;
 export const MAX_NCT_UNZIPPED_BYTES = 350 * 1024 * 1024;
+export const MAX_NCT_VOICE_REF_BYTES = 10 * 1024 * 1024;
+export const MAX_NCT_ENTRIES = 512;
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)$/i;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)$/i;
+const VOICE_REF_EXT_RE = /\.(wav|mp3|ogg|flac|m4a)$/i;
 const SAFE_ENTRY_RE = /^[a-zA-Z0-9._-]+$/;
 const SAFE_SCENE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -25,6 +28,12 @@ export interface ExtractedNctBackground {
 	bytes: Uint8Array;
 }
 
+export interface ExtractedNctVoiceRef {
+	filename: string;
+	bytes: Uint8Array;
+	durationSec?: number;
+}
+
 export interface ParsedNctArchive {
 	theme: CharacterTheme;
 	nva?: {
@@ -34,6 +43,8 @@ export interface ParsedNctArchive {
 	};
 	backgrounds: ExtractedNctBackground[];
 	characterCard?: NormalizedCharacterCard;
+	/** Optional flat-root reference voice clip (e.g. `voice-ref.wav`, 24kHz mono 16-bit PCM WAV). */
+	voiceRef?: ExtractedNctVoiceRef;
 }
 
 function classifyBackgroundMedia(filename: string): "image" | "video" | null {
@@ -49,12 +60,15 @@ function sanitizeZipEntryName(rawName: string): string | null {
 		normalized.endsWith("/") ||
 		normalized.includes("..") ||
 		normalized.includes("\\") ||
-		normalized.startsWith("/")
+		normalized.startsWith("/") ||
+		/[\x00-\x1f\x7f]/.test(normalized)
 	) {
 		return null;
 	}
-	const base = normalized.split("/").pop() ?? "";
-	if (!SAFE_ENTRY_RE.test(base)) return null;
+	const segments = normalized.split("/");
+	if (segments.some((seg) => !seg || !SAFE_ENTRY_RE.test(seg))) {
+		return null;
+	}
 	return normalized;
 }
 
@@ -95,10 +109,15 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 	}
 
 	let totalUnzipped = 0;
+	let entryCount = 0;
 	let rawEntries: Record<string, Uint8Array>;
 	try {
 		rawEntries = unzipSync(zipBytes, {
 			filter(file) {
+				entryCount += 1;
+				if (entryCount > MAX_NCT_ENTRIES) {
+					throw new Error("nct_too_many_entries");
+				}
 				if (!sanitizeZipEntryName(file.name)) {
 					throw new Error("nct_unsafe_entry_path");
 				}
@@ -117,11 +136,15 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 	}
 
 	const byBaseName = new Map<string, Uint8Array>();
+	const flatRootEntries = new Map<string, Uint8Array>();
 	for (const [rawName, bytes] of Object.entries(rawEntries)) {
 		const clean = sanitizeZipEntryName(rawName);
 		if (!clean) continue;
 		const base = clean.split("/").pop() ?? clean;
 		byBaseName.set(base, bytes);
+		if (!clean.includes("/")) {
+			flatRootEntries.set(clean, bytes);
+		}
 	}
 
 	// Optional embedded character card JSON (SillyTavern CCv2/CCv3)
@@ -209,7 +232,8 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 		)
 			? (t.ttsProvider as CharacterTheme["ttsProvider"])
 			: "nextain";
-	const ttsVoice = typeof t.ttsVoice === "string" ? t.ttsVoice.trim() : "";
+	const ttsVoice =
+		typeof t.ttsVoice === "string" ? t.ttsVoice.trim().slice(0, 300) : "";
 
 	// Locate .nva binary
 	let nva: ParsedNctArchive["nva"];
@@ -299,6 +323,42 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 	const mode =
 		t.mode === "roleplay" || t.mode === "assistant" ? t.mode : "assistant";
 
+	// Optional flat-root reference voice file (e.g. "voice-ref.wav").
+	// Directory entries / nested paths are strictly ignored to uphold flat ZIP safety.
+	let voiceRef: ExtractedNctVoiceRef | undefined;
+	const declaredVoiceRef =
+		typeof t.voiceRef === "string" &&
+		t.voiceRef.trim() &&
+		!/[\\/]/.test(t.voiceRef.trim()) &&
+		VOICE_REF_EXT_RE.test(t.voiceRef.trim())
+			? t.voiceRef.trim()
+			: undefined;
+	const voiceRefCandidate =
+		declaredVoiceRef ??
+		(flatRootEntries.has("voice-ref.wav") ? "voice-ref.wav" : undefined);
+	if (voiceRefCandidate) {
+		const refBytes = flatRootEntries.get(voiceRefCandidate);
+		if (
+			refBytes &&
+			refBytes.byteLength > 0 &&
+			refBytes.byteLength <= MAX_NCT_VOICE_REF_BYTES
+		) {
+			const rawDuration = t.voiceRefDurationSec;
+			const durationSec =
+				typeof rawDuration === "number" &&
+				Number.isFinite(rawDuration) &&
+				rawDuration > 0 &&
+				rawDuration <= 60
+					? rawDuration
+					: undefined;
+			voiceRef = {
+				filename: voiceRefCandidate,
+				bytes: refBytes,
+				...(durationSec !== undefined ? { durationSec } : {}),
+			};
+		}
+	}
+
 	const theme: CharacterTheme = {
 		version: 1,
 		id: resolvedId.slice(0, 100),
@@ -309,6 +369,10 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 		mode,
 		...(defaultBgFile ? { backgroundVideo: defaultBgFile } : {}),
 		...(declaredScenes.length > 0 ? { backgrounds: declaredScenes } : {}),
+		...(voiceRef ? { voiceRef: voiceRef.filename } : {}),
+		...(voiceRef?.durationSec !== undefined
+			? { voiceRefDurationSec: voiceRef.durationSec }
+			: {}),
 	};
 
 	return {
@@ -316,6 +380,7 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 		...(nva ? { nva } : {}),
 		backgrounds,
 		...(characterCard ? { characterCard } : {}),
+		...(voiceRef ? { voiceRef } : {}),
 	};
 }
 

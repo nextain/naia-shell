@@ -100,10 +100,53 @@ describe("UC-B2C-026 character settings", () => {
 			readCharacterThemes([
 				theme,
 				{ ...theme, nvaModel: "../escape" },
+				{ ...theme, nvaModel: "bad.exe" },
 				{ ...theme, backgroundVideo: "https://example.org/bg" },
+				{ ...theme, backgroundVideo: "javascript:alert(1)" },
+				{ ...theme, backgroundVideo: "opfs://naia-adk/AGENTS.md" },
 				{ ...theme, ttsProvider: "unknown" },
+				{ ...theme, voiceRef: "https://evil.example.com/voice.wav" },
+				{ ...theme, voiceRef: "opfs://naia-adk/AGENTS.md" },
+				{ ...theme, voiceRef: "../secret.wav" },
+				{ ...theme, voiceRef: "..wav" },
+				{ ...theme, voiceRefDurationSec: 999 },
 			]),
 		).toEqual([theme]);
+	});
+
+	it("G9 accepts valid voiceRef (flat, OPFS voice-ref, trusted naia.land), OPFS .nva nvaModel, and OPFS background refs", () => {
+		const validG9Themes: CharacterTheme[] = [
+			{
+				...theme,
+				id: "g9-flat",
+				nvaModel: "luna_custom.nva",
+				voiceRef: "voice-ref.wav",
+				voiceRefDurationSec: 8.5,
+			},
+			{
+				...theme,
+				id: "g9-opfs",
+				backgroundVideo: "opfs://naia-adk/naia-settings/background/thm__neon.mp4",
+				voiceRef: "opfs://naia-adk/naia-settings/voice-ref/thm__voice-ref.wav",
+				backgrounds: [
+					{
+						id: "neon",
+						label: "네온 라운지",
+						file: "opfs://naia-adk/naia-settings/background/thm__neon.mp4",
+					},
+				],
+			},
+			{
+				...theme,
+				id: "g9-https",
+				voiceRef: "https://www.naia.land/api/studio/themes/thm_1/voice-ref",
+			},
+		];
+		expect(readCharacterThemes(validG9Themes)).toEqual(validG9Themes);
+		expect(themePatch(validG9Themes[0])).toMatchObject({
+			nvaModel: "luna_custom.nva",
+			voiceRefUrl: "voice-ref.wav",
+		});
 	});
 });
 
