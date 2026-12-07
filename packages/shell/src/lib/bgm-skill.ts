@@ -13,6 +13,7 @@
  */
 
 import { emit } from "@tauri-apps/api/event";
+import { isMasWebCore, usesWebAgentCore } from "./web-runtime/web-assets";
 import {
 	type BgmLibraryState,
 	type BgmLibraryTrack,
@@ -948,8 +949,11 @@ export async function searchWebYoutubeLive(
 		? setTimeout(() => controller.abort(), timeoutMs)
 		: undefined;
 	try {
+		const searchBase = isMasWebCore()
+			? "https://www.naia.land/api/yt/search"
+			: "/api/yt/search";
 		const res = await fetchImpl(
-			`/api/yt/search?q=${encodeURIComponent(trimmed)}&max=12`,
+			`${searchBase}?q=${encodeURIComponent(trimmed)}&max=12`,
 			controller ? { signal: controller.signal } : undefined,
 		);
 		if (res.ok) {
@@ -977,7 +981,7 @@ export async function searchWebYoutubeLive(
 }
 
 async function sidecarSearch(query: string): Promise<BgmSearchResult[]> {
-	if (import.meta.env.MODE === "web") {
+	if (usesWebAgentCore()) {
 		return searchWebYoutubeLive(query);
 	}
 	const base = (await ensureBgmSidecar()) || bgmSidecarBaseUrl();
@@ -1001,7 +1005,7 @@ const defaultDeps: BgmSkillDeps = {
 	emitBgm: (payload) => emit("bgm_command", JSON.stringify(payload)),
 	playback: bgmPlayback,
 	waitForAck: (playbackId) => {
-		if (import.meta.env.MODE === "web") {
+		if (usesWebAgentCore()) {
 			const cur = bgmPlayback.current();
 			if (cur && cur.playbackId === playbackId && cur.status === "requested") {
 				bgmPlayback.observe({

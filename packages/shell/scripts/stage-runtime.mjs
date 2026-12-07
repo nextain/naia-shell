@@ -797,6 +797,14 @@ async function main() {
 		store === "msix" ? "msstore" : (store ?? "direct");
 	if (store === "mas") {
 		coreEnv.VITE_NAIA_MAS_WEB_CORE = "1";
+		const resolvedWebAgentDir =
+			process.env.NAIA_WEB_AGENT_DIR?.trim() ||
+			(existsSync(resolve(REPO_ROOT, "../naia-agent"))
+				? resolve(REPO_ROOT, "../naia-agent")
+				: "");
+		if (resolvedWebAgentDir) {
+			coreEnv.NAIA_WEB_AGENT_DIR = resolvedWebAgentDir;
+		}
 	}
 	const pairedAgentRoot =
 		store === "mas" ? null : applyPairedAgentEnv(process.env);

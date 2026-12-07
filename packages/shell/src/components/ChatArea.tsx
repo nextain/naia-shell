@@ -262,6 +262,7 @@ import {
 	isWebSpeechAvailable,
 } from "../lib/stt";
 import {
+	isMasWebCore,
 	isNarrowPortraitScreen,
 	isWebMode,
 	usesWebAgentCore,
@@ -942,7 +943,7 @@ export async function loadOrCreateSession(): Promise<void> {
 
 function getWebVrmLipSyncSink() {
 	if (
-		!isWebMode() ||
+		!usesWebAgentCore() ||
 		resolveShellAvatarSelection(loadConfig()).avatarProvider !== "vrm"
 	) {
 		return null;
@@ -951,7 +952,7 @@ function getWebVrmLipSyncSink() {
 }
 
 function subscribeWebChatConfig(onChange: () => void) {
-	if (import.meta.env.MODE !== "web") return () => {};
+	if (!usesWebAgentCore()) return () => {};
 	window.addEventListener("naia-config-changed", onChange);
 	window.addEventListener("naia-web-auth-changed", onChange);
 	return () => {
@@ -961,7 +962,7 @@ function subscribeWebChatConfig(onChange: () => void) {
 }
 
 function getWebChatProvider() {
-	if (import.meta.env.MODE !== "web") return undefined;
+	if (!usesWebAgentCore()) return undefined;
 	const config = loadConfig();
 	return config ? effectiveMainRole(config).provider : undefined;
 }
@@ -973,13 +974,16 @@ function getWebChatAuthenticated() {
 
 function needsWebCloudRecovery(provider = getWebChatProvider()) {
 	// Browsers without the GPU API start with the cloud provider already selected.
-	return provider === "nextain" && !isKioskDemo() && !readNavigatorGpu() &&
+	return isWebMode() && provider === "nextain" && !isKioskDemo() && !readNavigatorGpu() &&
 		(!isWebAuthenticated() || loadConfig()?.webAutoDefaultModel === true);
 }
 
 function isWebChatSendBlocked() {
-	if (import.meta.env.MODE !== "web") return false;
+	if (!usesWebAgentCore()) return false;
 	const provider = getWebChatProvider();
+	if (isMasWebCore()) {
+		return provider === "webllm" && getWebModelStatus().phase !== "ready";
+	}
 	return needsWebCloudRecovery(provider) ||
 		isWebSendBlocked(getWebModelStatus(), getWebAdkStatus(), provider);
 }
@@ -998,18 +1002,21 @@ export function ChatArea({
 	);
 	const webCloudRecovery = useSyncExternalStore(subscribeWebChatConfig, needsWebCloudRecovery);
 	const webWorkspacePending =
-		import.meta.env.MODE === "web" && webAdkStatus.phase !== "ready";
+		isWebMode() && webAdkStatus.phase !== "ready";
 	const canStartLocalModel =
 		!isKioskDemo() && webProvider === "webllm" && !webWorkspacePending;
 	const webLocalModelError =
-		import.meta.env.MODE === "web" &&
+		usesWebAgentCore() &&
 		!isKioskDemo() &&
 		webProvider === "webllm" &&
 		webModelStatus.phase === "error";
 	const webChatBlocked = webLocalModelError || webCloudRecovery;
 	const webSendBlocked =
-		import.meta.env.MODE === "web" &&
-		(webChatBlocked || isWebSendBlocked(webModelStatus, webAdkStatus, webProvider));
+		usesWebAgentCore() &&
+		(webChatBlocked ||
+			(isMasWebCore()
+				? webProvider === "webllm" && webModelStatus.phase !== "ready"
+				: isWebSendBlocked(webModelStatus, webAdkStatus, webProvider)));
 	const [input, setInput] = useState("");
 	const autoInstallWebAdkStartedRef = useRef(false);
 	useEffect(() => {
@@ -1038,7 +1045,7 @@ export function ChatArea({
 	}, []);
 
 	useEffect(() => {
-		if (!isWebMode() || isKioskDemo()) return;
+		if (!usesWebAgentCore() || isKioskDemo()) return;
 		return startWebChatEngineSync();
 	}, []);
 
@@ -3786,7 +3793,7 @@ export function ChatArea({
 				ready: bgmSkillReady,
 				requestId,
 			});
-			if (!bgmSkillReady && import.meta.env.MODE !== "web") {
+			if (!bgmSkillReady && !usesWebAgentCore()) {
 				throw new Error("skill_youtube_bgm_registration_failed");
 			}
 			// #502 (FR-ENV-ATTENTION.5): 싣기 직전에 관측을 갱신한다.
@@ -7160,7 +7167,7 @@ export function ChatArea({
 									/>
 								))}
 
-							{(import.meta.env.MODE === "web" || isKioskDemo()) &&
+							{(usesWebAgentCore() || isKioskDemo()) &&
 								activeTab === "chat" &&
 								(kioskLocalAnswer ||
 									webProvider === "webllm" ||

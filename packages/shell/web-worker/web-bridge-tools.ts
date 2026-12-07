@@ -682,9 +682,6 @@ export function makeWebBridgeExecutor(
 						summary,
 						expiresAt,
 					};
-					if (typeof rawApproval.approvalCode === "string") {
-						approvalPayload.approvalCode = rawApproval.approvalCode;
-					}
 					if (typeof rawApproval.tool === "string") {
 						approvalPayload.tool = rawApproval.tool;
 					}

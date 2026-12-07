@@ -218,10 +218,47 @@ export function KnowledgeSettingsTab() {
 		setCompiling(true);
 		setError("");
 		try {
-			const { usesWebAgentCore } = await import("../lib/web-runtime/web-assets");
+			const { isMasWebCore, usesWebAgentCore } = await import(
+				"../lib/web-runtime/web-assets"
+			);
 			if (usesWebAgentCore()) {
-				const { compileWorkspaceKb } = await import("../lib/web-runtime/web-kb-bridge");
-				await compileWorkspaceKb();
+				if (isMasWebCore() && adkPath) {
+					const { getWebFs } = await import("../lib/web-runtime/web-fs");
+					const webFs = getWebFs();
+					const nativeFiles = await invoke<string[]>("knowledge_read_sources", {
+						adkPath,
+					}).catch(() => [] as string[]);
+					for (const fileName of nativeFiles) {
+						const content = await invoke<string | null>("adk_read_file", {
+							adkPath,
+							relPath: `knowledge/${fileName}`,
+						}).catch(() => null);
+						if (content != null) {
+							await webFs.writeBytes(
+								`naia-adk/knowledge/${fileName}`,
+								new TextEncoder().encode(content),
+							);
+						}
+					}
+				}
+				const { compileWorkspaceKb } = await import(
+					"../lib/web-runtime/web-kb-bridge"
+				);
+				const compiled = await compileWorkspaceKb({ scope: config.scope });
+				if (isMasWebCore() && adkPath) {
+					const { getWebFs } = await import("../lib/web-runtime/web-fs");
+					const scope = compiled.scope || config.scope || "workspace";
+					const kbContent = await getWebFs().readText(
+						`naia-adk/naia-settings/knowledge/${scope}/kb.json`,
+					);
+					if (kbContent) {
+						await invoke("write_naia_knowledge_kb", {
+							adkPath,
+							scope,
+							content: kbContent,
+						});
+					}
+				}
 			} else {
 				if (!adkPath) return;
 				await invoke("compile_knowledge", { adkPath });

@@ -107,25 +107,34 @@ pub fn memory_save_fact(
         .to_string();
 
     let target = resolve_jailed_path(&adk_path, MEMORY_STORE_REL_PATH)?;
+    let default_store = || {
+        json!({
+            "version": 1,
+            "facts": [],
+            "episodes": [],
+            "skills": [],
+            "reflections": [],
+            "associations": [],
+        })
+    };
     let mut store: Value = if target.exists() {
         let raw = fs::read_to_string(&target).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "version": 1, "facts": [], "episodes": [] }))
+        serde_json::from_str(&raw).unwrap_or_else(|_| default_store())
     } else {
-        json!({ "version": 1, "facts": [], "episodes": [] })
+        default_store()
     };
 
     if !store.is_object() {
-        store = json!({ "version": 1, "facts": [], "episodes": [] });
+        store = default_store();
     }
     let obj = store.as_object_mut().ok_or_else(|| "invalid memory store".to_string())?;
     if !obj.contains_key("version") {
         obj.insert("version".to_string(), json!(1));
     }
-    if !obj.get("facts").map(Value::is_array).unwrap_or(false) {
-        obj.insert("facts".to_string(), json!([]));
-    }
-    if !obj.get("episodes").map(Value::is_array).unwrap_or(false) {
-        obj.insert("episodes".to_string(), json!([]));
+    for key in ["facts", "episodes", "skills", "reflections", "associations"] {
+        if !obj.get(key).map(Value::is_array).unwrap_or(false) {
+            obj.insert(key.to_string(), json!([]));
+        }
     }
 
     let now_ms = now_epoch_ms();
@@ -147,6 +156,7 @@ pub fn memory_save_fact(
         "lastAccessed": now_ms,
         "strength": 1.0,
         "sourceEpisodes": [],
+        "status": "active",
         "namespace": ns,
         "tags": tags.unwrap_or_default(),
     });

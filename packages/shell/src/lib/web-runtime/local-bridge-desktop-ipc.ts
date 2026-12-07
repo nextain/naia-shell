@@ -13,6 +13,7 @@ export interface DesktopSidecarSnapshot {
 	host: string | null;
 	port: number | null;
 	pairingCode: string | null;
+	bridgeId: string | null;
 	error: string | null;
 }
 
@@ -47,6 +48,8 @@ interface RawSidecarSnapshot {
 	port?: unknown;
 	pairingCode?: unknown;
 	pairing_code?: unknown;
+	bridgeId?: unknown;
+	bridge_id?: unknown;
 	error?: unknown;
 }
 
@@ -105,6 +108,12 @@ function normalizeSnapshot(raw: unknown): DesktopSidecarSnapshot {
 			: typeof obj.pairing_code === "string"
 				? obj.pairing_code
 				: null;
+	const rawBridgeId =
+		typeof obj.bridgeId === "string"
+			? obj.bridgeId
+			: typeof obj.bridge_id === "string"
+				? obj.bridge_id
+				: null;
 	return {
 		running: Boolean(obj.running),
 		mode: normalizeMode(obj.mode),
@@ -117,6 +126,8 @@ function normalizeSnapshot(raw: unknown): DesktopSidecarSnapshot {
 				? obj.port
 				: null,
 		pairingCode: rawCode && rawCode.trim().length > 0 ? rawCode.trim() : null,
+		bridgeId:
+			rawBridgeId && rawBridgeId.trim().length > 0 ? rawBridgeId.trim() : null,
 		error:
 			typeof obj.error === "string" && obj.error.trim().length > 0
 				? obj.error.trim()
@@ -229,6 +240,7 @@ export async function autoStartAndPairDesktopBridge(
 		saveLocalBridgeConfig({
 			...loadLocalBridgeConfig(),
 			baseUrl,
+			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
 		});
 		return {
 			ok: true,
@@ -243,6 +255,7 @@ export async function autoStartAndPairDesktopBridge(
 		saveLocalBridgeConfig({
 			...loadLocalBridgeConfig(),
 			baseUrl,
+			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
 		});
 		return {
 			ok: true,

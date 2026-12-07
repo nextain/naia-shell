@@ -75,6 +75,9 @@ if (!isWebMode() && "__TAURI_INTERNALS__" in window) {
 }
 
 async function bootstrap() {
+	// Run bootstrapAdkPath() before starting the MAS worker so any localStorage
+	// reset/hydration completes before worker startup reads cached config.
+	if (!isWebMode() && "__TAURI_INTERNALS__" in window) await bootstrapAdkPath();
 	// Complete OAuth's workspace write before App hydrates the browser cache.
 	// Only pure browser web mode installs the web Tauri IPC shim (installWebRuntime).
 	// MAS builds (VITE_NAIA_MAS_WEB_CORE=1) run inside native Tauri WebView and MUST keep
@@ -102,7 +105,6 @@ async function bootstrap() {
 		});
 		await ensureMasAgentWorkerStarted();
 	}
-	if (!isWebMode() && "__TAURI_INTERNALS__" in window) await bootstrapAdkPath();
 	const { App } = await import("./App");
 	await bootstrapShell({
 		initializeI18n,

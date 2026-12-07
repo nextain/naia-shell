@@ -529,11 +529,79 @@ self.addEventListener("message", (event: MessageEvent) => {
 					if (!localBase || !bridgeCfg?.token) {
 						throw new Error("Local bridge must be paired to use local-openai provider");
 					}
+					const bridgeToken = bridgeCfg.token;
+					const relayUrl =
+						bridgeCfg.transportMode === "relay" ? bridgeCfg.relayUrl : undefined;
+					const bridgeId =
+						bridgeCfg.transportMode === "relay" ? bridgeCfg.bridgeId : undefined;
+					const relayFetch =
+						relayUrl && bridgeId
+							? async (
+									url: string,
+									init: {
+										method: string;
+										headers: Record<string, string>;
+										body: string;
+										signal?: AbortSignal;
+									},
+								) => {
+									const parsed = new URL(url, "http://127.0.0.1");
+									const relay = new WssRelayTransport({
+										relayUrl,
+										bridgeId,
+										bearerToken: bridgeToken,
+									});
+									try {
+										let parsedBody: string | Record<string, unknown> = init.body;
+										try {
+											parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+										} catch {
+											// keep raw string body
+										}
+										const rpcRes = await relay.request(
+											{
+												method: init.method,
+												path: `${parsed.pathname}${parsed.search}`,
+												headers: init.headers,
+												body: parsedBody,
+												token: bridgeToken,
+											},
+											{ signal: init.signal },
+										);
+										const bytes =
+											rpcRes.bodyBytes.byteLength > 0
+												? new Uint8Array(rpcRes.bodyBytes)
+												: rpcRes.bodyJson !== undefined
+													? new TextEncoder().encode(JSON.stringify(rpcRes.bodyJson))
+													: new Uint8Array(0);
+										const stream = new ReadableStream<Uint8Array>({
+											start(controller) {
+												if (bytes.byteLength > 0) {
+													controller.enqueue(bytes);
+												}
+												controller.close();
+											},
+										});
+										return {
+											ok: rpcRes.status >= 200 && rpcRes.status < 300,
+											status: rpcRes.status,
+											statusText:
+												rpcRes.status >= 200 && rpcRes.status < 300
+													? "OK"
+													: `HTTP ${rpcRes.status}`,
+											body: stream,
+										};
+									} finally {
+										relay.close();
+									}
+								}
+							: undefined;
 					const localOpenAi = makeOpenAICompatProvider({
 						baseUrl: localBase,
 						apiKey: bridgeCfg.token,
 						auth: "bearer",
 						supportsTools: true,
+						...(relayFetch ? { fetch: relayFetch } : {}),
 					});
 					return localOpenAi.chat(config, messages, opts);
 				}

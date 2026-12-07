@@ -1470,3 +1470,110 @@ jobs:
             --binary "$APP/Contents/MacOS/naia-shell" \
             --resource-dir "$APP/Contents/Resources" \
             --timeout-ms 120000
+
+  mas:
+    needs: regression-gate
+    if: always() && needs.regression-gate.result != 'failure'
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      NAIA_BUILD_CHANNEL: mas
+      NAIA_STORE_TARGET: mas
+      VITE_NAIA_MAS_WEB_CORE: "1"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Clone paired naia-agent for MAS Web+Bridge bundle and proto
+        run: |
+          git init ../naia-agent
+          git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
+          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
+          git -C ../naia-agent checkout --detach FETCH_HEAD
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.1"
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: "1.97.0"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build macOS App Store (MAS) bundle
+        env:
+          NAIA_BUILD_CHANNEL: mas
+          NAIA_STORE_TARGET: mas
+          VITE_NAIA_MAS_WEB_CORE: "1"
+          NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent
+          NAIA_AGENT_PROTO_DIR: ${{ github.workspace }}/../naia-agent/src/main/adapters/grpc
+        run: node packages/shell/scripts/stage-runtime.mjs --store mas
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: naia-shell-mas${{ github.event_name == 'workflow_dispatch' && inputs.instance == 'dev' && '-dev' || '' }}-${{ github.sha }}
+          path: packages/shell/src-tauri/target/release/bundle/macos/*.app
+          if-no-files-found: error
+          retention-days: 14
+
+  msix:
+    needs: regression-gate
+    if: always() && needs.regression-gate.result != 'failure'
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      NAIA_BUILD_CHANNEL: msstore
+      NAIA_STORE_TARGET: msix
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Clone required public runtime sources
+        run: |
+          git init ../naia-agent
+          git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
+          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
+          git -C ../naia-agent checkout --detach FETCH_HEAD
+          git init ../naia-kb-compiler
+          git -C ../naia-kb-compiler remote add origin https://github.com/nextain/naia-kb-compiler.git
+          git -C ../naia-kb-compiler fetch --depth 1 origin 24f52c14ea906c250304f39d48866c7a47e1b596
+          git -C ../naia-kb-compiler checkout --detach FETCH_HEAD
+          git init ../naia-memory
+          git -C ../naia-memory remote add origin https://github.com/nextain/naia-memory.git
+          git -C ../naia-memory fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").memoryCommit')"
+          git -C ../naia-memory checkout --detach FETCH_HEAD
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.1"
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: "1.97.0"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Stage naia-bridge sidecar
+        run: node packages/shell/scripts/stage-naia-bridge.mjs
+
+      - name: Build Microsoft Store (MSIX) bundle
+        env:
+          NAIA_BUILD_CHANNEL: msstore
+          NAIA_STORE_TARGET: msix
+        run: node packages/shell/scripts/stage-runtime.mjs --store msix
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: naia-shell-msix${{ github.event_name == 'workflow_dispatch' && inputs.instance == 'dev' && '-dev' || '' }}-${{ github.sha }}
+          path: packages/shell/src-tauri/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 14

@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NaiaTool } from "./app-registry";
 import { Logger } from "./logger";
-import { usesWebAgentCore } from "./web-runtime/web-assets";
+import { isMasWebCore, usesWebAgentCore } from "./web-runtime/web-assets";
 import { filterModelFacingTools } from "./model-facing-tools";
 import type {
 	AgentResponseChunk,
@@ -27,20 +27,85 @@ export function isNewCore(): boolean {
 			(window as { __NAIA_NEW_CORE__?: boolean }).__NAIA_NEW_CORE__ === true)
 	);
 }
+async function masSendAgentLine(line: string): Promise<void> {
+	const { getAgentBridge } = await import("./web-runtime/agent-bridge");
+	getAgentBridge().sendLine(line);
+}
+
+async function masAgentInvoke(
+	cmd: string,
+	args?: Record<string, unknown>,
+): Promise<unknown> {
+	if (cmd === "send_to_agent_command") {
+		const message = typeof args?.message === "string" ? args.message : "";
+		if (!message) return null;
+		await masSendAgentLine(message);
+		return null;
+	}
+	if (cmd === "cancel_stream") {
+		const requestId =
+			typeof args?.requestId === "string" ? args.requestId : undefined;
+		await masSendAgentLine(
+			JSON.stringify({ type: "cancel_stream", requestId }),
+		);
+		return null;
+	}
+	return invoke(cmd, args);
+}
+
+async function listenMasWebEvent<T = unknown>(
+	eventName: string,
+	cb: (event: { payload: T }) => void,
+): Promise<() => void> {
+	const {
+		handleEventListen,
+		registerCallback,
+		unregisterCallback,
+		unregisterEventListener,
+	} = await import("./web-runtime/event-bus");
+	const handlerId = registerCallback((data: unknown) => {
+		const ev = data as { payload: T };
+		cb({ payload: ev?.payload });
+	});
+	const eventId = handleEventListen({
+		event: eventName,
+		handler: handlerId,
+	});
+	return () => {
+		unregisterEventListener(eventName, eventId);
+		unregisterCallback(handlerId);
+	};
+}
+
+async function listenAgentResponse<T = string>(
+	cb: (event: { payload: T }) => void,
+): Promise<() => void> {
+	if (isMasWebCore()) {
+		return listenMasWebEvent<T>("agent_response", cb);
+	}
+	return listen<T>("agent_response", cb);
+}
+
 let _coreChat: ReturnType<typeof makeShellChatService> | null = null;
+let _coreChatMas: boolean | null = null;
 function coreChat() {
-	if (!_coreChat)
+	const mas = isMasWebCore();
+	if (!_coreChat || _coreChatMas !== mas) {
+		_coreChatMas = mas;
 		_coreChat = makeShellChatService({
 			// ⚠️ @tauri listen 은 콜백에 Event 객체({event,payload})를 준다. 새 core transport(LiveTransportDeps)
 			// 는 인자를 payload 로 간주 → 여기서 .payload 를 풀어 넘긴다(안 풀면 agent_response 가 unknown 으로
 			// 드롭돼 스트리밍이 영원히 ▌ 에 멈춤 — UC1 E2E 가 잡은 실 버그). invoke 는 시그니처 동일이라 그대로.
 			live: {
-				invoke,
+				invoke: mas ? masAgentInvoke : invoke,
 				listen: (event, cb) =>
-					listen(event, (e) => cb((e as { payload: unknown }).payload)),
+					mas
+						? listenMasWebEvent(event, (e) => cb(e.payload))
+						: listen(event, (e) => cb((e as { payload: unknown }).payload)),
 			},
 			clientId: "shell",
 		});
+	}
 	return _coreChat;
 }
 
@@ -65,6 +130,10 @@ async function safeSendToAgent(
 	adkPath?: string | null,
 ): Promise<boolean> {
 	try {
+		if (isMasWebCore()) {
+			await masSendAgentLine(JSON.stringify(message));
+			return true;
+		}
 		const args: { message: string; adkPath?: string | null } = {
 			message: JSON.stringify(message),
 		};
@@ -380,7 +449,7 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	};
 
 	// Listen for agent responses before sending to avoid race conditions
-	const unlisten = await listen<string>("agent_response", (event) => {
+	const unlisten = await listenAgentResponse<string>((event) => {
 		try {
 			const raw =
 				typeof event.payload === "string"
@@ -409,9 +478,13 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	// UI 안내 하도록 fail 시 throw 유지 — safeSendToAgent 사용 X. Logger.warn
 	// 은 helper 가 처리하지 않고 caller 의 catch 가 surface.
 	try {
-		await invoke("send_to_agent_command", {
-			message: JSON.stringify(request),
-		});
+		if (isMasWebCore()) {
+			await masSendAgentLine(JSON.stringify(request));
+		} else {
+			await invoke("send_to_agent_command", {
+				message: JSON.stringify(request),
+			});
+		}
 	} catch (err) {
 		clearTimeout(timeoutId);
 		unlisten();
@@ -464,7 +537,7 @@ export async function configureSpeechProfile(input: {
 			resolve(ok);
 		};
 		const timeout = setTimeout(() => finish(false), 5_000);
-		unlisten = await listen<string>("agent_response", (event) => {
+		unlisten = await listenAgentResponse<string>((event) => {
 			try {
 				const raw =
 					typeof event.payload === "string"
@@ -510,7 +583,7 @@ export async function yieldSpeechActivity(
 		};
 		let unlisten: (() => void) | undefined;
 		const timeout = setTimeout(() => finish(), 5_000);
-		unlisten = await listen<string>("agent_response", (event) => {
+		unlisten = await listenAgentResponse<string>((event) => {
 			try {
 				const raw =
 					typeof event.payload === "string"
@@ -610,6 +683,12 @@ export async function cancelChat(requestId: string): Promise<void> {
 	}
 	// cancel_stream 은 별 Tauri command — fire-and-forget swallow.
 	try {
+		if (isMasWebCore()) {
+			await masSendAgentLine(
+				JSON.stringify({ type: "cancel_stream", requestId }),
+			);
+			return;
+		}
 		await invoke("cancel_stream", { requestId });
 	} catch (err) {
 		Logger.warn(
@@ -710,7 +789,7 @@ export async function directToolCall(opts: {
 		},
 	);
 
-	const unlisten = await listen<string>("agent_response", (event) => {
+	const unlisten = await listenAgentResponse<string>((event) => {
 		try {
 			const raw =
 				typeof event.payload === "string"
@@ -825,7 +904,7 @@ export async function fetchAgentSkills(
 		rejectPromise = reject;
 	});
 
-	const unlisten = await listen<string>("agent_response", (event) => {
+	const unlisten = await listenAgentResponse<string>((event) => {
 		try {
 			const raw =
 				typeof event.payload === "string"
@@ -894,7 +973,7 @@ async function sendAppSkillsMessage(
 	const promise = new Promise<boolean>((resolve) => {
 		settle = resolve;
 	});
-	const unlisten = await listen<string>("agent_response", (event) => {
+	const unlisten = await listenAgentResponse<string>((event) => {
 		try {
 			const raw =
 				typeof event.payload === "string"
@@ -1035,6 +1114,10 @@ export async function sendAuthUpdateStrict(
 ): Promise<void> {
 	if (isNewCore()) {
 		await coreChat().sendCredsUpdate({ provider: "nextain", naiaKey, adkPath });
+		return;
+	}
+	if (isMasWebCore()) {
+		await masSendAgentLine(JSON.stringify({ type: "auth_update", naiaKey }));
 		return;
 	}
 	const args: { message: string; adkPath?: string | null } = {
