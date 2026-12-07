@@ -442,7 +442,7 @@ function createRelayFetchAdapter(
 	}) as typeof fetch;
 }
 
-function resolveBridgeFetch(
+export function resolveBridgeFetch(
 	fetchImpl: typeof fetch,
 	opts?: {
 		config?: LocalBridgeConfig;
@@ -610,10 +610,25 @@ export async function revokeLocalBridge(
 	baseUrl: string,
 	token?: string,
 	fetchImpl: typeof fetch = fetch,
+	relayOpts?: {
+		transportMode?: "http" | "relay";
+		relayUrl?: string;
+		bridgeId?: string;
+	},
 ): Promise<void> {
 	const root = normalizeBaseUrl(baseUrl);
 	const activeToken = token ?? getLocalBridgeToken();
-	const effectiveFetch = resolveBridgeFetch(fetchImpl, { token: activeToken });
+	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+		token: activeToken,
+		config: relayOpts
+			? {
+					...loadLocalBridgeConfig(),
+					...(relayOpts.transportMode ? { transportMode: relayOpts.transportMode } : {}),
+					...(relayOpts.relayUrl !== undefined ? { relayUrl: relayOpts.relayUrl } : {}),
+					...(relayOpts.bridgeId !== undefined ? { bridgeId: relayOpts.bridgeId } : {}),
+				}
+			: undefined,
+	});
 	try {
 		if (activeToken) {
 			await effectiveFetch(`${root}/v1/pair/revoke`, {
@@ -1252,6 +1267,71 @@ export function createLocalBridgeAgent(
 					},
 					{ signal: controller.signal },
 				);
+				if (rpcRes.status === 202 && !emittedTerminal) {
+					const rawApproval =
+						rpcRes.bodyJson && typeof rpcRes.bodyJson === "object"
+							? (rpcRes.bodyJson as Record<string, unknown>)
+							: {};
+					const approvalId =
+						typeof rawApproval.approvalId === "string" &&
+						rawApproval.approvalId.trim()
+							? rawApproval.approvalId.trim()
+							: typeof rawApproval.challengeId === "string"
+								? rawApproval.challengeId.trim()
+								: "";
+					const summary =
+						typeof rawApproval.summary === "string" && rawApproval.summary.trim()
+							? rawApproval.summary.trim()
+							: "Approval required for local bridge request";
+					if (approvalId && deps.onApprovalRequired) {
+						try {
+							await deps.onApprovalRequired({
+								approvalId,
+								challengeId:
+									typeof rawApproval.challengeId === "string"
+										? rawApproval.challengeId
+										: approvalId,
+								approvalCode:
+									typeof rawApproval.approvalCode === "string"
+										? rawApproval.approvalCode
+										: "",
+								status: "pending",
+								tool:
+									typeof rawApproval.tool === "string"
+										? rawApproval.tool
+										: "local_bridge",
+								summary,
+								riskTier:
+									rawApproval.riskTier === "destructive"
+										? "destructive"
+										: "standard",
+								digest:
+									typeof rawApproval.digest === "string"
+										? rawApproval.digest
+										: "",
+								expiresAt:
+									typeof rawApproval.expiresAt === "number"
+										? rawApproval.expiresAt
+										: 0,
+							});
+						} catch {
+							// Surface approval_required error cleanly below
+						}
+					}
+					emittedTerminal = true;
+					setVivariSessionState({
+						status: "error",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({
+						type: "error",
+						requestId,
+						code: "approval_required",
+						message: approvalId ? `${summary} (${approvalId})` : summary,
+					});
+					return;
+				}
 				if (rpcRes.status >= 400 && !emittedTerminal) {
 					const errJson =
 						rpcRes.bodyJson && typeof rpcRes.bodyJson === "object"

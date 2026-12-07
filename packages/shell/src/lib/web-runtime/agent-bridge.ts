@@ -189,18 +189,26 @@ export interface WorkerLike {
 		accountId: string,
 	): Promise<{ ok: boolean; wiped?: boolean } | unknown>;
 	setLocalBridgeConfig?(
-		config: { baseUrl: string; token: string } | null,
+		config: WorkerLocalBridgeConfig | null,
 	): void;
+}
+
+export interface WorkerLocalBridgeConfig {
+	baseUrl: string;
+	token: string;
+	transportMode?: "http" | "relay";
+	relayUrl?: string;
+	bridgeId?: string;
 }
 
 const activeAccountSessionWorkers = new Set<WorkerLike>();
 let pendingAccountSession: { accountId: string; secret: string } | null = null;
-let pendingBridgeConfig: { baseUrl: string; token: string } | null | undefined =
+let pendingBridgeConfig: WorkerLocalBridgeConfig | null | undefined =
 	undefined;
 
 function pushLocalBridgeConfigToWorker(
 	targetWorker: WorkerLike,
-	config: { baseUrl: string; token: string } | null,
+	config: WorkerLocalBridgeConfig | null,
 ): void {
 	try {
 		if (typeof targetWorker.setLocalBridgeConfig === "function") {
@@ -210,6 +218,9 @@ function pushLocalBridgeConfigToWorker(
 				kind: "naia-agent-bridge-config",
 				baseUrl: config?.baseUrl ?? null,
 				token: config?.token ?? null,
+				transportMode: config?.transportMode ?? "http",
+				relayUrl: config?.relayUrl ?? null,
+				bridgeId: config?.bridgeId ?? null,
 			});
 		}
 	} catch {
@@ -217,30 +228,40 @@ function pushLocalBridgeConfigToWorker(
 	}
 }
 
-function readStoredLocalBridgeWorkerConfig(): {
-	baseUrl: string;
-	token: string;
-} | null {
+function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 	if (isKioskDemo()) return null;
 	const token = getLocalBridgeToken();
 	if (!token) return null;
-	const baseUrl = loadLocalBridgeConfig().baseUrl?.trim();
+	const cfg = loadLocalBridgeConfig();
+	const baseUrl = cfg.baseUrl?.trim();
 	if (!baseUrl) return null;
-	return { baseUrl, token };
+	return {
+		baseUrl,
+		token,
+		transportMode: cfg.transportMode,
+		relayUrl: cfg.relayUrl,
+		bridgeId: cfg.bridgeId,
+	};
 }
 
 /**
- * 페어링된 로컬 브릿지 `{ baseUrl, token }` 설정을 활성 웹 에이전트 워커로 안전하게 전달한다.
+ * 페어링된 로컬 브릿지 `{ baseUrl, token, transportMode?, relayUrl?, bridgeId? }` 설정을 활성 웹 에이전트 워커로 안전하게 전달한다.
  * 토큰 평문은 로그에 기록하지 않으며, 미페어링(`null`) 전달 시 워커의 브릿지 도구를 즉시 비활성화한다.
  */
 export function syncAgentWorkerBridgeConfig(
-	config?: { baseUrl: string; token: string } | null,
+	config?: WorkerLocalBridgeConfig | null,
 ): void {
 	const resolved =
 		config === undefined
 			? readStoredLocalBridgeWorkerConfig()
 			: config && config.baseUrl.trim() && config.token.trim()
-				? { baseUrl: config.baseUrl.trim(), token: config.token.trim() }
+				? {
+						baseUrl: config.baseUrl.trim(),
+						token: config.token.trim(),
+						...(config.transportMode ? { transportMode: config.transportMode } : {}),
+						...(config.relayUrl ? { relayUrl: config.relayUrl } : {}),
+						...(config.bridgeId ? { bridgeId: config.bridgeId } : {}),
+					}
 				: null;
 	pendingBridgeConfig = resolved;
 	for (const targetWorker of activeAccountSessionWorkers) {
@@ -248,10 +269,7 @@ export function syncAgentWorkerBridgeConfig(
 	}
 }
 
-export function getPendingWorkerBridgeConfigForTests(): {
-	baseUrl: string;
-	token: string;
-} | null {
+export function getPendingWorkerBridgeConfigForTests(): WorkerLocalBridgeConfig | null {
 	return pendingBridgeConfig ? { ...pendingBridgeConfig } : null;
 }
 

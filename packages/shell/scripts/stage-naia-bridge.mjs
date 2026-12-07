@@ -3,6 +3,7 @@
  * Stage the workspace `naia-bridge` sidecar (`packages/naia-bridge`) for Tauri
  * desktop installers (`<install_dir>/naia-bridge/bin/naia-bridge.mjs`).
  */
+import { spawnSync } from "node:child_process";
 import {
 	cpSync,
 	existsSync,
@@ -53,17 +54,26 @@ function stagePackagePayload({ sourceDir, targetDir, repoRoot, label, skipBuild 
 	if (hasRuntimeDeps) {
 		console.log(`[stage-naia-bridge] ② deploy ${label} (prod, hoisted) → ${targetDir}`);
 		const pkgName = manifest.name || label;
-		runProjectPnpm(
-			[
-				`--filter=${pkgName}`,
-				"--config.node-linker=hoisted",
-				"deploy",
-				"--prod",
-				"--legacy",
-				targetDir,
-			],
-			repoRoot,
+		const pnpmVerRes = spawnSync("pnpm", ["--version"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+			shell: process.platform === "win32",
+		});
+		const pnpmMajor = Number.parseInt(
+			String(pnpmVerRes.stdout ?? "").trim().split(".")[0] ?? "0",
+			10,
 		);
+		const deployArgs = [
+			`--filter=${pkgName}`,
+			"--config.node-linker=hoisted",
+			"deploy",
+			"--prod",
+		];
+		if (Number.isFinite(pnpmMajor) && pnpmMajor >= 10) {
+			deployArgs.push("--legacy");
+		}
+		deployArgs.push(targetDir);
+		runProjectPnpm(deployArgs, repoRoot);
 	} else {
 		console.log(
 			`[stage-naia-bridge] ② stage zero-dependency ${label} runtime → ${targetDir}`,

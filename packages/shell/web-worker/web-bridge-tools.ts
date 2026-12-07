@@ -4,6 +4,7 @@ import type {
 	ToolSpec,
 } from "@naia-agent/domain/chat.js";
 import type { ToolExecutorPort } from "@naia-agent/ports/uc1.js";
+import { WssRelayTransport } from "../src/lib/wss-relay-transport";
 
 export const WEB_BRIDGE_TOOL_NAMES = [
 	"bridge_exec",
@@ -194,6 +195,9 @@ export const WEB_BRIDGE_TOOL_SPECS: readonly ToolSpec[] = [
 export interface WebBridgeConfig {
 	baseUrl?: string | null;
 	token?: string | null;
+	transportMode?: "http" | "relay";
+	relayUrl?: string | null;
+	bridgeId?: string | null;
 	availableAdapters?: string[];
 }
 
@@ -231,11 +235,26 @@ export function resolveBridgeBaseUrl(
 
 function resolveActiveBridgeAuth(
 	config: WebBridgeConfig | null | undefined,
-): { baseUrl: string; token: string } | null {
+): {
+	baseUrl: string;
+	token: string;
+	transportMode: "http" | "relay";
+	relayUrl?: string;
+	bridgeId?: string;
+} | null {
 	const baseUrl = resolveBridgeBaseUrl(config?.baseUrl);
 	const token = typeof config?.token === "string" ? config.token.trim() : "";
 	if (!baseUrl || !token) return null;
-	return { baseUrl, token };
+	const transportMode = config?.transportMode === "relay" ? "relay" : "http";
+	const relayUrl =
+		typeof config?.relayUrl === "string" && config.relayUrl.trim()
+			? config.relayUrl.trim()
+			: undefined;
+	const bridgeId =
+		typeof config?.bridgeId === "string" && config.bridgeId.trim()
+			? config.bridgeId.trim()
+			: undefined;
+	return { baseUrl, token, transportMode, relayUrl, bridgeId };
 }
 
 function redactToken(text: string, token: string): string {
@@ -572,14 +591,57 @@ export function makeWebBridgeExecutor(
 					headers["Content-Type"] = "application/json";
 				}
 
-				const res = await fetcher(`${auth.baseUrl}${prepared.req.path}`, {
-					method: prepared.req.method,
-					headers,
-					...(prepared.req.method === "POST"
-						? { body: JSON.stringify(prepared.req.body ?? {}) }
-						: {}),
-					signal: controller.signal,
-				});
+				let res: Response;
+				if (
+					!deps.fetchImpl &&
+					auth.transportMode === "relay" &&
+					auth.relayUrl &&
+					auth.bridgeId
+				) {
+					const relay = new WssRelayTransport({
+						relayUrl: auth.relayUrl,
+						bridgeId: auth.bridgeId,
+						token: auth.token,
+					});
+					try {
+						const rpcRes = await relay.request(
+							prepared.req.method,
+							prepared.req.path,
+							{
+								headers,
+								...(prepared.req.method === "POST"
+									? { body: prepared.req.body ?? {} }
+									: {}),
+							},
+							{ signal: controller.signal },
+						);
+						const bodyText =
+							rpcRes.bodyJson !== undefined
+								? JSON.stringify(rpcRes.bodyJson)
+								: (rpcRes.bodyText ?? "");
+						res = new Response(bodyText, {
+							status: rpcRes.status,
+							headers: {
+								"Content-Type":
+									rpcRes.bodyJson !== undefined
+										? "application/json; charset=utf-8"
+										: "text/plain; charset=utf-8",
+								...(rpcRes.headers ?? {}),
+							},
+						});
+					} finally {
+						relay.close();
+					}
+				} else {
+					res = await fetcher(`${auth.baseUrl}${prepared.req.path}`, {
+						method: prepared.req.method,
+						headers,
+						...(prepared.req.method === "POST"
+							? { body: JSON.stringify(prepared.req.body ?? {}) }
+							: {}),
+						signal: controller.signal,
+					});
+				}
 
 				if (res.status === 202) {
 					const rawApproval = (await res.json().catch(() => ({}))) as Record<
@@ -593,6 +655,16 @@ export function makeWebBridgeExecutor(
 							: typeof rawApproval.challengeId === "string"
 								? rawApproval.challengeId.trim()
 								: "";
+					if (!approvalId) {
+						return {
+							output: JSON.stringify({
+								error: "invalid_approval_response",
+								status: 202,
+								message: `${call.name} returned HTTP 202 without approvalId`,
+							}),
+							isError: true,
+						};
+					}
 					const summary =
 						typeof rawApproval.summary === "string" &&
 						rawApproval.summary.trim().length > 0

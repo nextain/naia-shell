@@ -1,6 +1,7 @@
 import {
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
+	resolveBridgeFetch,
 } from "./local-bridge-client";
 import type { WebFs } from "./web-fs";
 import { validateAndSplitPath } from "./web-fs";
@@ -53,13 +54,14 @@ export function createLocalBridgeWebFs(
 		if (!token) {
 			throw new Error("local_bridge_unpaired");
 		}
+		const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
 		const headers: Record<string, string> = {
 			Authorization: `Bearer ${token}`,
 		};
 		if (init?.body) {
 			headers["Content-Type"] = "application/json";
 		}
-		const res = await fetchFn(`${getBaseUrl()}${pathname}`, {
+		const res = await effectiveFetch(`${getBaseUrl()}${pathname}`, {
 			method: init?.method ?? "GET",
 			headers,
 			body: init?.body ? JSON.stringify(init.body) : undefined,

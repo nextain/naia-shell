@@ -3,6 +3,7 @@ import {
 	fetchWithLocalBridgeApproval,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
+	resolveBridgeFetch,
 } from "./local-bridge-client";
 
 export interface LocalBridgeCapabilityClientOptions {
@@ -127,7 +128,7 @@ function resolveAuth(opts?: LocalBridgeCapabilityClientOptions): {
 	return {
 		root: normalizeRoot(opts?.baseUrl),
 		token,
-		fetchFn: opts?.fetchImpl ?? fetch,
+		fetchFn: resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token }),
 	};
 }
 
@@ -137,7 +138,7 @@ export async function fetchLocalBridgeExecStatus(
 	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
 	if (!token) return null;
 	const root = normalizeRoot(opts?.baseUrl);
-	const fetchFn = opts?.fetchImpl ?? fetch;
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token });
 	try {
 		const res = await fetchFn(`${root}/v1/exec/status`, {
 			method: "GET",

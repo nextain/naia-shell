@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { validateOpenAiEndpoint } from "./security.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -127,11 +128,35 @@ export async function detectLocalGpus(
 
 export async function probeLocalVoiceEngine(opts?: {
 	voiceBaseUrl?: string;
+	allowLanVoice?: boolean;
 	fetchImpl?: typeof fetch;
 }): Promise<LocalVoiceEngineStatus> {
 	let url: string;
 	try {
-		url = resolveLocalVoiceBaseUrl(opts?.voiceBaseUrl);
+		const raw = (
+			opts?.voiceBaseUrl ??
+			process.env.NAIA_LOCAL_VOICE_URL ??
+			DEFAULT_LOCAL_VOICE_URL
+		)
+			.trim()
+			.replace(/\/+$/, "");
+		const allowLan =
+			opts?.allowLanVoice === true ||
+			process.env.NAIA_BRIDGE_ALLOW_LAN_VOICE === "1" ||
+			process.env.NAIA_BRIDGE_ALLOW_LAN_VOICE === "true";
+		if (allowLan) {
+			const validated = await validateOpenAiEndpoint(raw, { allowLanOpenAi: true });
+			if (!validated.ok) {
+				throw new Error(validated.reason ?? "local_voice_endpoint_blocked");
+			}
+			url = validated.url.origin;
+		} else {
+			url = resolveLocalVoiceBaseUrl(opts?.voiceBaseUrl);
+			const validated = await validateOpenAiEndpoint(url, { allowLanOpenAi: false });
+			if (!validated.ok) {
+				throw new Error(validated.reason ?? "local_voice_non_loopback_forbidden");
+			}
+		}
 	} catch (err) {
 		return {
 			reachable: false,
@@ -146,8 +171,17 @@ export async function probeLocalVoiceEngine(opts?: {
 	try {
 		const res = await fetchFn(`${url}/health`, {
 			method: "GET",
+			redirect: "manual",
 			signal: controller.signal,
 		});
+		if (res.status >= 300 && res.status < 400) {
+			return {
+				reachable: false,
+				ttsReady: false,
+				url,
+				error: "local_voice_redirect_blocked",
+			};
+		}
 		if (!res.ok) {
 			return {
 				reachable: true,
@@ -182,6 +216,7 @@ export async function relayLocalVoiceSpeech(
 	req: LocalVoiceRelayRequest,
 	opts?: {
 		voiceBaseUrl?: string;
+		allowLanVoice?: boolean;
 		fetchImpl?: typeof fetch;
 	},
 ): Promise<LocalVoiceRelayResponse> {
@@ -196,7 +231,30 @@ export async function relayLocalVoiceSpeech(
 	}
 	let url: string;
 	try {
-		url = resolveLocalVoiceBaseUrl(opts?.voiceBaseUrl);
+		const raw = (
+			opts?.voiceBaseUrl ??
+			process.env.NAIA_LOCAL_VOICE_URL ??
+			DEFAULT_LOCAL_VOICE_URL
+		)
+			.trim()
+			.replace(/\/+$/, "");
+		const allowLan =
+			opts?.allowLanVoice === true ||
+			process.env.NAIA_BRIDGE_ALLOW_LAN_VOICE === "1" ||
+			process.env.NAIA_BRIDGE_ALLOW_LAN_VOICE === "true";
+		if (allowLan) {
+			const validated = await validateOpenAiEndpoint(raw, { allowLanOpenAi: true });
+			if (!validated.ok) {
+				throw new Error(validated.reason ?? "local_voice_endpoint_blocked");
+			}
+			url = validated.url.origin;
+		} else {
+			url = resolveLocalVoiceBaseUrl(opts?.voiceBaseUrl);
+			const validated = await validateOpenAiEndpoint(url, { allowLanOpenAi: false });
+			if (!validated.ok) {
+				throw new Error(validated.reason ?? "local_voice_non_loopback_forbidden");
+			}
+		}
 	} catch (err) {
 		return {
 			ok: false,
@@ -234,8 +292,17 @@ export async function relayLocalVoiceSpeech(
 			method: "POST",
 			headers,
 			body: JSON.stringify(payload),
+			redirect: "manual",
 			signal: controller.signal,
 		});
+		if (res.status >= 300 && res.status < 400) {
+			return {
+				ok: false,
+				status: 403,
+				contentType: "application/json",
+				error: "local_voice_redirect_blocked",
+			};
+		}
 		if (!res.ok) {
 			const errText = await res.text().catch(() => "");
 			return {

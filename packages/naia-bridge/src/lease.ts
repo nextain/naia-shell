@@ -214,14 +214,18 @@ export class LeaseManager {
 		return { released: true };
 	}
 
-	getLeaseStatus(input: { selfOwnerId: string; now?: number }): LeaseStatusResult {
+	getLeaseStatus(input: {
+		selfOwnerId: string;
+		now?: number;
+		remoteAuthority?: boolean;
+	}): LeaseStatusResult {
 		const now = input.now ?? this.nowFn();
 		const existing = this.currentLease;
 		const expired = this.isExpired(existing, now);
 
 		if (expired || !existing) {
 			return {
-				mode: "active",
+				mode: input.remoteAuthority ? "standby" : "active",
 				lease: existing ? { ...existing } : null,
 				expired: true,
 			};
