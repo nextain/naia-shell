@@ -484,4 +484,44 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(saved.voiceGpuIndex).toBe(0);
 		expect(saved.useLocalBridgeVoice).toBe(true);
 	});
+
+	it("renders dynamic adapters from GET /v1/adapters and allows selecting a custom adapter ID (R19-H3)", async () => {
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-dyn-ui");
+		const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({
+					adapters: [
+						{ id: "agy", available: true, displayName: "Antigravity" },
+						{ id: "opencode", available: true, displayName: "OpenCode CLI" },
+						{ id: "local-openai", available: true, displayName: "Local OpenAI" },
+						{ id: "ssh", available: false, displayName: "SSH" },
+					],
+				});
+			}
+			if (url.endsWith("/v1/hardware")) {
+				return jsonResponse({
+					gpus: [],
+					gpuCount: 0,
+					voiceEngine: { reachable: false, ttsReady: false, url: "http://127.0.0.1:8910" },
+				});
+			}
+			return jsonResponse({ models: [], providers: [] });
+		}) as unknown as typeof fetch;
+
+		render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+		await waitFor(() => {
+			const select = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+			const values = Array.from(select.options).map((o) => o.value);
+			expect(values).toContain("opencode");
+			expect(values).not.toContain("ssh");
+		});
+
+		const select = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: "opencode" } });
+		expect(select.value).toBe("opencode");
+		const saved = JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}");
+		expect(saved.adapter).toBe("opencode");
+	});
 });

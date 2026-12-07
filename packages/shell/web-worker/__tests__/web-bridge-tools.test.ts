@@ -267,7 +267,7 @@ describe("web-bridge-tools unit", () => {
 			expect(badExec.isError).toBe(true);
 
 			const badCli = await executor.execute(
-				{ id: "v2", name: "bridge_cli_run", args: { cli: "unknown", prompt: "hi" } },
+				{ id: "v2", name: "bridge_cli_run", args: { cli: "../bad!", prompt: "hi" } },
 				{},
 			);
 			expect(badCli.isError).toBe(true);
@@ -291,6 +291,38 @@ describe("web-bridge-tools unit", () => {
 			expect(badType.isError).toBe(true);
 
 			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		it("accepts dynamic custom CLI adapter IDs without hardcoded enum restriction (R19-H3)", async () => {
+			const cliSpec = WEB_BRIDGE_TOOL_SPECS.find((s) => s.name === "bridge_cli_run");
+			const cliProp = (
+				cliSpec?.parameters as { properties?: { cli?: { enum?: unknown } } }
+			)?.properties?.cli;
+			expect(cliProp?.enum).toBeUndefined();
+
+			const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				expect(String(input)).toBe("http://127.0.0.1:3940/v1/cli/run");
+				expect(JSON.parse(String(init?.body ?? "{}"))).toMatchObject({
+					cli: "opencode",
+					prompt: "refactor module",
+				});
+				return makeJsonResponse(200, { ok: true, output: "done" });
+			});
+			const executor = makeWebBridgeExecutor({
+				getConfig: () => ({ baseUrl: "http://127.0.0.1:3940", token: "tok-dyn" }),
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			});
+
+			const res = await executor.execute(
+				{
+					id: "dyn-cli-1",
+					name: "bridge_cli_run",
+					args: { cli: "opencode", prompt: "refactor module" },
+				},
+				{},
+			);
+			expect(res.isError).toBeFalsy();
+			expect(fetchMock).toHaveBeenCalledTimes(1);
 		});
 	});
 
