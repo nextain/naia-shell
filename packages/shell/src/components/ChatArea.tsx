@@ -264,6 +264,7 @@ import {
 import {
 	isNarrowPortraitScreen,
 	isWebMode,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
 import { estimateSttCost } from "../lib/tts/cost";
@@ -3299,7 +3300,7 @@ export function ChatArea({
 			if (inputRef.current) inputRef.current.value = "";
 		};
 		if (
-			isWebMode() &&
+			usesWebAgentCore() &&
 			fromInput &&
 			!installedAppTurn &&
 			!isKioskAutoRetry &&
@@ -4901,7 +4902,7 @@ export function ChatArea({
 			case "approval_request":
 				streamBatcherRef.current?.flush();
 				store.markStreamingToolBoundary();
-				if (isWebMode()) {
+				if (usesWebAgentCore()) {
 					if (
 						shouldAutoApproveWebOpfsWrite({
 							toolName: chunk.toolName,
@@ -7068,7 +7069,7 @@ export function ChatArea({
 						</>
 					)}
 
-					{isWebMode() && pendingChatApproval && (
+					{usesWebAgentCore() && pendingChatApproval && (
 						<ChatApprovalCard
 							pending={pendingChatApproval}
 							onAllowSession={() => {
@@ -7084,7 +7085,7 @@ export function ChatArea({
 							}}
 						/>
 					)}
-					{isWebMode() && approvalNotice && (
+					{usesWebAgentCore() && approvalNotice && (
 						<div
 							className="chat-approval-notice"
 							data-testid="chat-approval-notice"
@@ -7096,8 +7097,8 @@ export function ChatArea({
 					<div ref={messagesEndRef} />
 				</div>
 
-				{/* Permission Modal (desktop only; web mode uses ChatApprovalCard) */}
-				{!isWebMode() && pendingApproval && (
+				{/* Permission Modal (desktop only; web & MAS web-core use ChatApprovalCard) */}
+				{!usesWebAgentCore() && pendingApproval && (
 					<Suspense fallback={null}>
 						<PermissionModal
 							key={pendingApproval.toolCallId}

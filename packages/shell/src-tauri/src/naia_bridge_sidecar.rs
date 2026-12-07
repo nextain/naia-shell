@@ -32,6 +32,8 @@ pub struct SidecarReadyPayload {
     pub port: u16,
     #[serde(rename = "pairingCode")]
     pub pairing_code: String,
+    #[serde(rename = "bridgeId", default)]
+    pub bridge_id: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub struct SidecarStateSnapshot {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub pairing_code: Option<String>,
+    #[serde(rename = "bridgeId")]
+    pub bridge_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -108,6 +112,7 @@ struct RunningSidecar {
     stdin: Option<ChildStdin>,
     host: String,
     port: u16,
+    bridge_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -213,6 +218,7 @@ fn spawn_and_wait_for_ready(
         stdin,
         host: payload.host.clone(),
         port: payload.port,
+        bridge_id: payload.bridge_id.clone(),
     };
     Ok((running, payload))
 }
@@ -266,6 +272,7 @@ impl NaiaBridgeSidecarManager {
                 host: Some(active.host.clone()),
                 port: Some(active.port),
                 pairing_code: None,
+                bridge_id: active.bridge_id.clone(),
                 error: None,
             }));
         }
@@ -331,6 +338,7 @@ impl NaiaBridgeSidecarManager {
                     host: Some(payload.host),
                     port: Some(payload.port),
                     pairing_code: Some(payload.pairing_code),
+                    bridge_id: payload.bridge_id,
                     error: None,
                 })
             }
@@ -357,6 +365,7 @@ impl NaiaBridgeSidecarManager {
                     host: Some(payload.host),
                     port: Some(payload.port),
                     pairing_code: Some(payload.pairing_code),
+                    bridge_id: payload.bridge_id,
                     error: None,
                 })
             }
@@ -429,6 +438,7 @@ impl NaiaBridgeSidecarManager {
                 host: Some(active.host.clone()),
                 port: Some(active.port),
                 pairing_code: None,
+                bridge_id: active.bridge_id.clone(),
                 error: None,
             };
         }
@@ -445,6 +455,7 @@ impl NaiaBridgeSidecarManager {
             host: None,
             port: None,
             pairing_code: None,
+            bridge_id: None,
             error: self.last_error.clone(),
         }
     }

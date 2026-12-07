@@ -519,6 +519,23 @@ self.addEventListener("message", (event: MessageEvent) => {
 					}
 					return localProvider.chat(config, messages, opts);
 				}
+				if (config.provider === "local-openai") {
+					const bridgeCfg = isKioskDemo() ? null : localBridgeConfig;
+					const localBase =
+						bridgeCfg?.baseUrl
+							? `${bridgeCfg.baseUrl.replace(/\/+$/, "")}/v1/local-llm`
+							: null;
+					if (!localBase || !bridgeCfg?.token) {
+						throw new Error("Local bridge must be paired to use local-openai provider");
+					}
+					const localOpenAi = makeOpenAICompatProvider({
+						baseUrl: localBase,
+						apiKey: bridgeCfg.token,
+						auth: "bearer",
+						supportsTools: true,
+					});
+					return localOpenAi.chat(config, messages, opts);
+				}
 				if (config.provider !== "nextain")
 					throw new Error(`Unsupported web provider: ${config.provider}`);
 				if (!config.naiaKey)
@@ -656,7 +673,37 @@ self.addEventListener("message", (event: MessageEvent) => {
 								WEB_AX_APPROVAL_TOOL_TIMEOUT_MS,
 							)
 						: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
-							? webSearchExecutor.execute(call, opts)
+							? (async () => {
+									if (localBridgeConfig?.baseUrl && localBridgeConfig?.token) {
+										try {
+											const q =
+												typeof (call.args as Record<string, unknown>)?.query === "string"
+													? String((call.args as Record<string, unknown>).query)
+													: "";
+											if (q.trim()) {
+												const res = await fetch(
+													`${localBridgeConfig.baseUrl.replace(/\/+$/, "")}/v1/web/search`,
+													{
+														method: "POST",
+														headers: {
+															Authorization: `Bearer ${localBridgeConfig.token}`,
+															"Content-Type": "application/json",
+														},
+														body: JSON.stringify({ query: q }),
+														signal: opts?.signal,
+													},
+												);
+												if (res.ok) {
+													const text = await res.text();
+													return { output: text, isError: false };
+												}
+											}
+										} catch {
+											// Fallback to webSearchExecutor below
+										}
+									}
+									return webSearchExecutor.execute(call, opts);
+								})()
 							: !isKioskDemo() && WEB_BRIDGE_TOOL_NAME_SET.has(call.name)
 								? webBridgeExecutor.execute(call, opts)
 								: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME

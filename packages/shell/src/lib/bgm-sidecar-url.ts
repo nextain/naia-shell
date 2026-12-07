@@ -32,7 +32,12 @@ function isE2eHarness(): boolean {
 
 /** Ensure the Shell-owned sidecar is alive and return the URL the UI must use. */
 export async function ensureBgmSidecar(): Promise<string> {
-	if (isE2eHarness() || import.meta.env.MODE === "web") {
+	if (
+		isE2eHarness() ||
+		import.meta.env.MODE === "web" ||
+		import.meta.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
+		import.meta.env.VITE_NAIA_MAS_WEB_CORE === "true"
+	) {
 		const base = BGM_SIDECAR_BASE_URL;
 		cachedBase = base;
 		return base;

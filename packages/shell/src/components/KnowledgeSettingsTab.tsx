@@ -215,11 +215,17 @@ export function KnowledgeSettingsTab() {
 
 	const handleCompile = useCallback(async () => {
 		const adkPath = getAdkPath();
-		if (!adkPath) return;
 		setCompiling(true);
 		setError("");
 		try {
-			await invoke("compile_knowledge", { adkPath });
+			const { usesWebAgentCore } = await import("../lib/web-runtime/web-assets");
+			if (usesWebAgentCore()) {
+				const { compileWorkspaceKb } = await import("../lib/web-runtime/web-kb-bridge");
+				await compileWorkspaceKb();
+			} else {
+				if (!adkPath) return;
+				await invoke("compile_knowledge", { adkPath });
+			}
 			await loadStats(config.scope);
 		} catch (err) {
 			const msg = String(err);
