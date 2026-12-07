@@ -7,6 +7,7 @@ import {
 	type BridgeIdentity,
 	generateBridgeIdentity,
 	hashPairingCode,
+	isSafeRpcPath,
 	MAX_RELAY_FRAME_BYTES,
 	MAX_RPC_CHUNK_BYTES,
 	MAX_RPC_PAYLOAD_BYTES,
@@ -22,6 +23,169 @@ import {
 	validateBridgeId,
 } from "./relay-protocol.js";
 import { rejectDisallowedRequestFields, validateWorkspaceCwd } from "./security.js";
+
+export async function executeLocalHttpRpc(
+	req: RelayRpcInvocation,
+	localBaseUrl: string | undefined,
+	fetchImpl: typeof fetch = fetch,
+): Promise<RelayRpcResult> {
+	if (!localBaseUrl) {
+		return {
+			status: 501,
+			body: {
+				error: "rpc_not_configured",
+				message: "Bridge relay client has no localBaseUrl or rpcHandler configured",
+			},
+		};
+	}
+
+	if (!isSafeRpcPath(req.path)) {
+		return {
+			status: 400,
+			body: {
+				error: "invalid_rpc_path",
+				message: "Invalid rpc_request path",
+			},
+		};
+	}
+
+	let baseOrigin: string;
+	let targetUrl: URL;
+	try {
+		baseOrigin = new URL(localBaseUrl).origin;
+		targetUrl = new URL(req.path, localBaseUrl);
+	} catch {
+		return {
+			status: 400,
+			body: {
+				error: "invalid_rpc_path",
+				message: "Invalid rpc_request path",
+			},
+		};
+	}
+
+	if (targetUrl.origin !== baseOrigin) {
+		return {
+			status: 400,
+			body: {
+				error: "invalid_rpc_path",
+				message: "rpc_request path resolves outside local bridge origin",
+			},
+		};
+	}
+
+	const headers: Record<string, string> = {};
+	for (const [k, v] of Object.entries(req.headers)) {
+		const lower = k.toLowerCase();
+		if (lower === "host" || lower === "origin" || lower === "connection") continue;
+		headers[k] = v;
+	}
+	if (req.token) {
+		headers.authorization = `Bearer ${req.token}`;
+	}
+	if (req.body && !headers["content-type"] && !headers["Content-Type"]) {
+		headers["content-type"] = "application/json";
+	}
+
+	const init: RequestInit = {
+		method: req.method,
+		headers,
+		signal: req.signal,
+		redirect: "manual",
+	};
+	if (req.body && req.method !== "GET" && req.method !== "HEAD") {
+		init.body = new Uint8Array(req.body);
+	}
+
+	const res = await fetchImpl(targetUrl.toString(), init);
+	const respHeaders: Record<string, string> = {};
+	res.headers.forEach((v, k) => {
+		respHeaders[k] = v;
+	});
+
+	const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+	if (req.stream && contentType.includes("text/event-stream") && res.body) {
+		const reader = res.body.getReader();
+		const decoder = new TextDecoder();
+		let sseBuf = "";
+		let currentEvent: RpcStreamEventType = "delta";
+		let emittedTerminal = false;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				sseBuf += decoder.decode(value, { stream: true });
+				const lines = sseBuf.split(/\r?\n/);
+				sseBuf = lines.pop() ?? "";
+				for (const line of lines) {
+					if (line.startsWith("event:")) {
+						const ev = line.slice(6).trim();
+						if (
+							ev === "status" ||
+							ev === "stderr" ||
+							ev === "delta" ||
+							ev === "tool" ||
+							ev === "done" ||
+							ev === "error"
+						) {
+							currentEvent = ev;
+						}
+					} else if (line.startsWith("data:")) {
+						const rawData = line.slice(5).trim();
+						let parsedData: unknown = rawData;
+						try {
+							parsedData = JSON.parse(rawData);
+						} catch {
+							// keep raw string
+						}
+						if (currentEvent === "done" || currentEvent === "error") {
+							emittedTerminal = true;
+						}
+						req.emitStreamEvent(currentEvent, parsedData);
+					}
+				}
+			}
+			if (!emittedTerminal) {
+				emittedTerminal = true;
+				req.emitStreamEvent("done", "");
+			}
+		} catch (err) {
+			if (!emittedTerminal) {
+				emittedTerminal = true;
+				const message =
+					err instanceof Error ? err.message : String(err ?? "Upstream SSE stream error");
+				req.emitStreamEvent(
+					"error",
+					JSON.stringify({ code: "upstream_stream_error", message }),
+				);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		return { status: res.status, headers: respHeaders, streamed: true };
+	}
+
+	const arrayBuf = await res.arrayBuffer();
+	const bodyBuf = Buffer.from(arrayBuf);
+	if (contentType.includes("application/json") && bodyBuf.byteLength <= MAX_RPC_CHUNK_BYTES) {
+		try {
+			return {
+				status: res.status,
+				headers: respHeaders,
+				body: JSON.parse(bodyBuf.toString("utf8")),
+				bodyEncoding: "json",
+			};
+		} catch {
+			// fall back to raw buffer
+		}
+	}
+	return {
+		status: res.status,
+		headers: respHeaders,
+		body: bodyBuf,
+		bodyEncoding: "base64",
+	};
+}
 
 export type RelayClientState =
 	| "connecting"
@@ -362,128 +526,8 @@ export function createRelayBridgeClient(
 		});
 	}
 
-	async function executeLocalHttpRpc(req: RelayRpcInvocation): Promise<RelayRpcResult> {
-		if (!options.localBaseUrl) {
-			return {
-				status: 501,
-				body: {
-					error: "rpc_not_configured",
-					message: "Bridge relay client has no localBaseUrl or rpcHandler configured",
-				},
-			};
-		}
-
-		const targetUrl = new URL(req.path, options.localBaseUrl);
-		const headers: Record<string, string> = {};
-		for (const [k, v] of Object.entries(req.headers)) {
-			const lower = k.toLowerCase();
-			if (lower === "host" || lower === "origin" || lower === "connection") continue;
-			headers[k] = v;
-		}
-		if (req.token) {
-			headers.authorization = `Bearer ${req.token}`;
-		}
-		if (req.body && !headers["content-type"] && !headers["Content-Type"]) {
-			headers["content-type"] = "application/json";
-		}
-
-		const init: RequestInit = {
-			method: req.method,
-			headers,
-			signal: req.signal,
-		};
-		if (req.body && req.method !== "GET" && req.method !== "HEAD") {
-			init.body = new Uint8Array(req.body);
-		}
-
-		const res = await fetch(targetUrl.toString(), init);
-		const respHeaders: Record<string, string> = {};
-		res.headers.forEach((v, k) => {
-			respHeaders[k] = v;
-		});
-
-		const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
-		if (req.stream && contentType.includes("text/event-stream") && res.body) {
-			const reader = res.body.getReader();
-			const decoder = new TextDecoder();
-			let sseBuf = "";
-			let currentEvent: RpcStreamEventType = "delta";
-			let emittedTerminal = false;
-			try {
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					sseBuf += decoder.decode(value, { stream: true });
-					const lines = sseBuf.split(/\r?\n/);
-					sseBuf = lines.pop() ?? "";
-					for (const line of lines) {
-						if (line.startsWith("event:")) {
-							const ev = line.slice(6).trim();
-							if (
-								ev === "status" ||
-								ev === "stderr" ||
-								ev === "delta" ||
-								ev === "tool" ||
-								ev === "done" ||
-								ev === "error"
-							) {
-								currentEvent = ev;
-							}
-						} else if (line.startsWith("data:")) {
-							const rawData = line.slice(5).trim();
-							let parsedData: unknown = rawData;
-							try {
-								parsedData = JSON.parse(rawData);
-							} catch {
-								// keep raw string
-							}
-							if (currentEvent === "done" || currentEvent === "error") {
-								emittedTerminal = true;
-							}
-							req.emitStreamEvent(currentEvent, parsedData);
-						}
-					}
-				}
-				if (!emittedTerminal) {
-					emittedTerminal = true;
-					req.emitStreamEvent("done", "");
-				}
-			} catch (err) {
-				if (!emittedTerminal) {
-					emittedTerminal = true;
-					const message =
-						err instanceof Error ? err.message : String(err ?? "Upstream SSE stream error");
-					req.emitStreamEvent(
-						"error",
-						JSON.stringify({ code: "upstream_stream_error", message }),
-					);
-				}
-			} finally {
-				reader.releaseLock();
-			}
-			return { status: res.status, headers: respHeaders, streamed: true };
-		}
-
-		const arrayBuf = await res.arrayBuffer();
-		const bodyBuf = Buffer.from(arrayBuf);
-		if (contentType.includes("application/json") && bodyBuf.byteLength <= MAX_RPC_CHUNK_BYTES) {
-			try {
-				return {
-					status: res.status,
-					headers: respHeaders,
-					body: JSON.parse(bodyBuf.toString("utf8")),
-					bodyEncoding: "json",
-				};
-			} catch {
-				// fall back to raw buffer
-			}
-		}
-		return {
-			status: res.status,
-			headers: respHeaders,
-			body: bodyBuf,
-			bodyEncoding: "base64",
-		};
+	async function executeLocalHttpRpcForClient(req: RelayRpcInvocation): Promise<RelayRpcResult> {
+		return executeLocalHttpRpc(req, options.localBaseUrl);
 	}
 
 	async function dispatchRpcRequest(
@@ -514,7 +558,7 @@ export function createRelayBridgeClient(
 
 			const result = options.rpcHandler
 				? await options.rpcHandler(invocation)
-				: await executeLocalHttpRpc(invocation);
+				: await executeLocalHttpRpcForClient(invocation);
 
 			if (!result.streamed) {
 				sendRpcResponsePayload(
@@ -829,17 +873,10 @@ export function createRelayBridgeClient(
 					});
 					const approvalToken =
 						typeof frame.approvalToken === "string" ? frame.approvalToken.trim() : "";
-					const grantCwd = resolvedCwd ?? "default";
 					const hasGrant = Boolean(
 						options.approvalCoordinator &&
-							((approvalToken &&
-								options.approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
-								options.approvalCoordinator.hasSessionGrant({
-									tokenId,
-									tool: "cli_auto_approve",
-									commandBasename: frame.adapter,
-									cwd: grantCwd,
-								})),
+							approvalToken &&
+							options.approvalCoordinator.consumeApprovalToken(approvalToken, digest),
 					);
 					if (!hasGrant) {
 						sendFrame({

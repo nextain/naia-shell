@@ -18,6 +18,7 @@ import {
 	BridgeApprovalCoordinator,
 	classifyExecRiskTier,
 	computeApprovalDigest,
+	normalizeCommandBasename,
 } from "./approval.js";
 import { AuditLogger } from "./audit-log.js";
 import {
@@ -1331,7 +1332,16 @@ export async function createBridgeServer(
 								? body.tabId
 								: undefined;
 					const selector = typeof body.selector === "string" ? body.selector : undefined;
-					const result = await browserSnapshot({ ...browserOpts, targetId, selector });
+					const maxChars =
+						typeof body.maxChars === "number" && Number.isFinite(body.maxChars)
+							? body.maxChars
+							: undefined;
+					const result = await browserSnapshot({
+						...browserOpts,
+						targetId,
+						selector,
+						maxChars,
+					});
 					recordAudit({
 						event: "browser_snapshot",
 						method,
@@ -1360,7 +1370,14 @@ export async function createBridgeServer(
 								? body.tabId
 								: undefined;
 					const fullPage = body.fullPage === true;
-					const result = await browserScreenshot({ ...browserOpts, targetId, fullPage });
+					const format =
+						body.format === "jpeg" || body.format === "png" ? body.format : undefined;
+					const result = await browserScreenshot({
+						...browserOpts,
+						targetId,
+						fullPage,
+						format,
+					});
 					recordAudit({
 						event: "browser_screenshot",
 						method,
@@ -1509,7 +1526,7 @@ export async function createBridgeServer(
 				const approvalHeader = req.headers["x-naia-approval-token"];
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
-				const cmdBasename = path.basename(execCommand.trim() || "exec");
+				const cmdBasename = normalizeCommandBasename(execCommand) || "exec";
 				const riskTier = classifyExecRiskTier(execCommand, execArgs ?? []);
 				const hasGrant =
 					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
@@ -1703,20 +1720,16 @@ export async function createBridgeServer(
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
 				const grantCwd = cwd ?? "default";
-				const hasGrant =
-					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
-					approvalCoordinator.hasSessionGrant({
-						tokenId,
-						tool: "cli_auto_approve",
-						commandBasename: cli,
-						cwd: grantCwd,
-					});
+				const hasGrant = Boolean(
+					approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest),
+				);
 				if (!hasGrant) {
 					const pending = approvalCoordinator.createApproval({
 						tool: "cli_auto_approve",
 						summary: `CLI ${cli} run with autoApprove`,
 						digest,
 						cwd: grantCwd,
+						riskTier: "destructive",
 						tokenId,
 						commandBasename: cli,
 					});
@@ -2049,20 +2062,16 @@ export async function createBridgeServer(
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
 				const grantCwd = cwd ?? "default";
-				const hasGrant =
-					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
-					approvalCoordinator.hasSessionGrant({
-						tokenId,
-						tool: "cli_auto_approve",
-						commandBasename: adapter,
-						cwd: grantCwd,
-					});
+				const hasGrant = Boolean(
+					approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest),
+				);
 				if (!hasGrant) {
 					const pending = approvalCoordinator.createApproval({
 						tool: "cli_auto_approve",
 						summary: `Chat stream ${adapter} with autoApprove`,
 						digest,
 						cwd: grantCwd,
+						riskTier: "destructive",
 						tokenId,
 						commandBasename: adapter,
 					});

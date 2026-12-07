@@ -153,7 +153,8 @@ process.stdin.on("end", () => {
 		expect(classifyExecRiskTier("git", ["reset", "--hard", "HEAD~1"])).toBe("destructive");
 		expect(classifyExecRiskTier("git", ["clean", "-fd"])).toBe("destructive");
 		expect(classifyExecRiskTier("git", ["status"])).toBe("standard");
-		expect(classifyExecRiskTier("node", ["-v"])).toBe("standard");
+		expect(classifyExecRiskTier("echo", ["hello"])).toBe("standard");
+		expect(classifyExecRiskTier("node", ["-v"])).toBe("destructive");
 
 		// Coordinator blocks session_exact grant for destructive commands
 		const coord = new BridgeApprovalCoordinator();

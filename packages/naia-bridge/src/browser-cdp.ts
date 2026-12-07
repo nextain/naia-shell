@@ -417,14 +417,19 @@ export async function browserNavigate(
 }
 
 export async function browserSnapshot(
-	options: BrowserCdpOptions & { targetId?: string; selector?: string } = {},
+	options: BrowserCdpOptions & { targetId?: string; selector?: string; maxChars?: number } = {},
 ): Promise<{ ok: true; targetId: string; title: string; url: string; text: string }> {
 	assertBrowserEnabled(options);
 	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
+	const rawMaxChars =
+		typeof options.maxChars === "number" && Number.isFinite(options.maxChars)
+			? Math.floor(options.maxChars)
+			: 16_000;
+	const maxChars = Math.min(100_000, Math.max(500, rawMaxChars));
 	const selectorExpr =
 		typeof options.selector === "string" && options.selector.trim()
-			? `(() => { const el = document.querySelector(${JSON.stringify(options.selector.trim())}); return JSON.stringify({ found: Boolean(el), title: document.title || '', url: location.href || '', text: (el ? (el.textContent || '') : '').slice(0, 16000) }); })()`
-			: "JSON.stringify({ found: true, title: document.title || '', url: location.href || '', text: (document.body?.innerText || '').slice(0, 16000) })";
+			? `(() => { const el = document.querySelector(${JSON.stringify(options.selector.trim())}); return JSON.stringify({ found: Boolean(el), title: document.title || '', url: location.href || '', text: (el ? (el.textContent || '') : '').slice(0, ${maxChars}) }); })()`
+			: `JSON.stringify({ found: true, title: document.title || '', url: location.href || '', text: (document.body?.innerText || '').slice(0, ${maxChars}) })`;
 	const result = await sendCdpCommand(wsUrl, "Runtime.evaluate", {
 		expression: selectorExpr,
 		returnByValue: true,
@@ -513,12 +518,23 @@ export async function browserType(
 }
 
 export async function browserScreenshot(
-	options: BrowserCdpOptions & { targetId?: string; fullPage?: boolean } = {},
-): Promise<{ ok: true; targetId: string; format: "png"; dataBase64: string }> {
+	options: BrowserCdpOptions & {
+		targetId?: string;
+		fullPage?: boolean;
+		format?: "png" | "jpeg";
+	} = {},
+): Promise<{
+	ok: true;
+	targetId: string;
+	format: "png" | "jpeg";
+	mimeType: "image/png" | "image/jpeg";
+	dataBase64: string;
+}> {
 	assertBrowserEnabled(options);
 	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
+	const format: "png" | "jpeg" = options.format === "jpeg" ? "jpeg" : "png";
 	const result = await sendCdpCommand(wsUrl, "Page.captureScreenshot", {
-		format: "png",
+		format,
 		captureBeyondViewport: options.fullPage === true,
 	});
 	const data = typeof result.data === "string" ? result.data : "";
@@ -528,7 +544,8 @@ export async function browserScreenshot(
 	return {
 		ok: true,
 		targetId: target.id,
-		format: "png",
+		format,
+		mimeType: format === "jpeg" ? "image/jpeg" : "image/png",
 		dataBase64: data,
 	};
 }

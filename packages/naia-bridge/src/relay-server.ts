@@ -30,6 +30,8 @@ const DEFAULT_RATE_LIMIT_MAX_PER_IP_BRIDGE = 5;
 const DEFAULT_MAX_BRIDGE_PAIR_FAILURES = 5;
 const DEFAULT_MAX_CLIENTS_PER_BRIDGE = 8;
 const DEFAULT_TRUST_PROXY_CIDRS = ["127.0.0.1/32", "::1/128"];
+const DEFAULT_PING_INTERVAL_MS = 30_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 
 export interface RelayServerOptions {
 	host?: string;
@@ -42,6 +44,8 @@ export interface RelayServerOptions {
 	maxBridgePairFailures?: number;
 	maxClientsPerBridge?: number;
 	trustProxyCidrs?: string[];
+	pingIntervalMs?: number;
+	idleTimeoutMs?: number;
 	now?: () => number;
 }
 
@@ -170,6 +174,7 @@ class WsConnection {
 	private fragments: Buffer[] = [];
 	private fragmentBytes = 0;
 	private closed = false;
+	private lastActivityAt: number;
 
 	constructor(
 		private readonly socket: Duplex,
@@ -179,13 +184,23 @@ class WsConnection {
 			onClose: () => void;
 		},
 		initialHead?: Buffer,
+		private readonly nowFn: () => number = () => Date.now(),
 	) {
+		this.lastActivityAt = this.nowFn();
 		this.socket.on("data", (chunk: Buffer) => this.handleData(chunk));
 		this.socket.on("close", () => this.markClosed());
 		this.socket.on("error", () => this.markClosed());
 		if (initialHead && initialHead.length > 0) {
 			this.handleData(initialHead);
 		}
+	}
+
+	getLastActivityAt(): number {
+		return this.lastActivityAt;
+	}
+
+	touchActivity(): void {
+		this.lastActivityAt = this.nowFn();
 	}
 
 	isOpen(): boolean {
@@ -286,12 +301,14 @@ class WsConnection {
 			}
 
 			if (opcode === OPCODE_PING) {
+				this.touchActivity();
 				if (this.isOpen()) {
 					this.socket.write(encodeWsFrame(OPCODE_PONG, unmasked));
 				}
 				continue;
 			}
 			if (opcode === OPCODE_PONG) {
+				this.touchActivity();
 				continue;
 			}
 			if (opcode === OPCODE_CLOSE) {
@@ -326,6 +343,7 @@ class WsConnection {
 						: Buffer.concat(this.fragments);
 				this.fragments = [];
 				this.fragmentBytes = 0;
+				this.touchActivity();
 				this.handlers.onMessage(fullPayload.toString("utf8"));
 			}
 		}
@@ -391,6 +409,8 @@ export async function createRelayServer(
 	const maxClientsPerBridge =
 		options.maxClientsPerBridge ?? DEFAULT_MAX_CLIENTS_PER_BRIDGE;
 	const trustProxyCidrs = options.trustProxyCidrs ?? DEFAULT_TRUST_PROXY_CIDRS;
+	const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+	const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 	const nowFn = options.now ?? (() => Date.now());
 
 	// Ephemeral in-memory routing and security tables only (zero disk persistence)
@@ -847,6 +867,7 @@ export async function createRelayServer(
 				},
 			},
 			head,
+			nowFn,
 		);
 
 		entry.conn = conn;
@@ -1078,6 +1099,7 @@ export async function createRelayServer(
 				},
 			},
 			head,
+			nowFn,
 		);
 
 		entry.conn = conn;
@@ -1130,6 +1152,29 @@ export async function createRelayServer(
 	const actualPort = addr.port;
 	const formattedHost = bindHost.includes(":") ? `[${bindHost}]` : bindHost;
 
+	const heartbeatIntervalMs =
+		pingIntervalMs > 0 ? pingIntervalMs : idleTimeoutMs > 0 ? idleTimeoutMs : 0;
+	let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+	if (heartbeatIntervalMs > 0) {
+		heartbeatTimer = setInterval(() => {
+			const now = nowFn();
+			for (const conn of [...allConnections]) {
+				if (!conn.isOpen()) {
+					allConnections.delete(conn);
+					continue;
+				}
+				if (idleTimeoutMs > 0 && now - conn.getLastActivityAt() >= idleTimeoutMs) {
+					conn.close(1001, "Idle timeout");
+					continue;
+				}
+				if (pingIntervalMs > 0) {
+					conn.sendJson({ type: "ping", ts: now });
+				}
+			}
+		}, heartbeatIntervalMs);
+		heartbeatTimer.unref();
+	}
+
 	return {
 		server,
 		host: bindHost,
@@ -1138,6 +1183,10 @@ export async function createRelayServer(
 		activeBridgeCount: () => bridges.size,
 		activeClientCount: () => clients.size,
 		close: async () => {
+			if (heartbeatTimer) {
+				clearInterval(heartbeatTimer);
+				heartbeatTimer = null;
+			}
 			for (const conn of [...allConnections]) {
 				conn.close(1001, "Server shutting down");
 			}

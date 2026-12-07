@@ -115,9 +115,33 @@ const DESTRUCTIVE_EXECUTABLES = new Set([
 	"su",
 	"doas",
 	"runas",
+	// Scripting interpreters [R12-M1]
+	"python",
+	"python3",
+	"python2",
+	"py",
+	"node",
+	"deno",
+	"bun",
+	"perl",
+	"ruby",
+	"php",
+	"lua",
+	"awk",
+	"osascript",
+	// Network / exec tools [R12-M1]
+	"curl",
+	"wget",
+	"nc",
+	"ncat",
+	"ssh",
+	"scp",
+	"find",
+	"xargs",
+	"env",
 ]);
 
-function normalizeCommandBasename(command: string): string {
+export function normalizeCommandBasename(command: string): string {
 	const trimmed = command.trim();
 	const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
 	const base = (lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed).toLowerCase();
@@ -330,7 +354,7 @@ export class BridgeApprovalCoordinator {
 		const ttl = Math.max(1000, input.ttlMs ?? this.defaultTtlMs);
 		const approvalId = `appr_${crypto.randomBytes(12).toString("hex")}`;
 		const inferredRiskTier: ApprovalRiskTier =
-			input.riskTier === "destructive"
+			input.riskTier === "destructive" || input.tool === "cli_auto_approve"
 				? "destructive"
 				: input.argv && input.argv.length > 0
 					? classifyExecRiskTier(input.argv[0], input.argv.slice(1))
@@ -575,6 +599,9 @@ export class BridgeApprovalCoordinator {
 		commandBasename: string;
 		cwd: string;
 	}): boolean {
+		if (params.tool === "cli_auto_approve") {
+			return false;
+		}
 		return this.sessionGrants.has(
 			this.makeSessionGrantKey(
 				params.tokenId,

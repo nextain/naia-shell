@@ -35,6 +35,21 @@ export function isSupportedBridgeSignatureAlg(
 	return value === "ed25519";
 }
 
+/**
+ * Validates that an `rpc_request.path` is a safe relative path on the local bridge:
+ * must start with `/`, must not start with `//` or `/\`, must not contain `\`,
+ * and must not contain ASCII control characters (`0x00-0x1f`, `0x7f`). [R12-H1]
+ */
+export function isSafeRpcPath(value: unknown): value is string {
+	if (typeof value !== "string" || value.trim().length === 0) return false;
+	if (!value.startsWith("/")) return false;
+	if (value.startsWith("//") || value.startsWith("/\\")) return false;
+	if (value.includes("\\")) return false;
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: explicitly reject ASCII control chars
+	if (/[\x00-\x1f\x7f]/.test(value)) return false;
+	return true;
+}
+
 // ASN.1 SPKI DER prefix for 32-byte raw Ed25519 public key
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
@@ -1233,8 +1248,7 @@ export function parseRelayFrame(
 				!isNonEmptyString(obj.requestId) ||
 				typeof obj.token !== "string" ||
 				!isNonEmptyString(obj.method) ||
-				!isNonEmptyString(obj.path) ||
-				!obj.path.startsWith("/") ||
+				!isSafeRpcPath(obj.path) ||
 				(obj.headers !== undefined && !isStringRecord(obj.headers)) ||
 				(obj.bodyEncoding !== undefined && !isValidBodyEncoding(obj.bodyEncoding)) ||
 				(obj.stream !== undefined && typeof obj.stream !== "boolean")
