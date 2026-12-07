@@ -790,7 +790,7 @@ export function BgmPlayer({ naia }: Props) {
 		failed: BgmPlaybackSnapshot,
 		reason: "error" | "timeout",
 	): boolean {
-		if (import.meta.env.MODE !== "web") return false;
+		if (!usesWebAgentCore()) return false;
 		const nextCandidate = popNextBgmFallbackCandidate(
 			failed.playbackId,
 			failedVideoIdsRef.current,
@@ -1210,7 +1210,7 @@ export function BgmPlayer({ naia }: Props) {
 		});
 		if (!errored) {
 			setPlaying(false);
-			if (import.meta.env.MODE === "web") {
+			if (usesWebAgentCore()) {
 				setYoutubeNotice(t("bgm.webYoutubeNotPlaying"));
 			}
 			return;
@@ -1220,13 +1220,13 @@ export function BgmPlayer({ naia }: Props) {
 		observedIframeStateRef.current.requerySentForPending = false;
 		failedVideoIdsRef.current.add(errored.selected.videoId);
 		if (
-			import.meta.env.MODE === "web" &&
+			usesWebAgentCore() &&
 			tryWebYoutubeFallback(errored, "error")
 		) {
 			return;
 		}
 		setPlaying(false);
-		if (import.meta.env.MODE === "web") {
+		if (usesWebAgentCore()) {
 			setYoutubeNotice(t("bgm.webYoutubeNotPlaying"));
 		}
 		recoverAfterQueueExhausted(errored, "error");
@@ -2404,7 +2404,7 @@ export function BgmPlayer({ naia }: Props) {
 		}
 		resetObservedIframeState(snapshot.playbackId);
 		setPlaybackSnapshot(snapshot);
-		if (import.meta.env.MODE === "web") {
+		if (usesWebAgentCore()) {
 			beginWebStartCheck(snapshot.playbackId);
 		} else {
 			beginPlaybackTimeout(snapshot.playbackId);
@@ -2414,7 +2414,7 @@ export function BgmPlayer({ naia }: Props) {
 		setSource("youtube");
 		// Let the controls cancel a pending attempt. The web background waits for playback.
 		setPlaying(true);
-		setVideoLive(import.meta.env.MODE !== "web");
+		setVideoLive(!usesWebAgentCore());
 		emitAiInterferenceEvent({
 			source: "bgm",
 			action: "music_requested",

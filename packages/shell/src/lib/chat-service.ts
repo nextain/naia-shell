@@ -966,7 +966,7 @@ async function sendAppSkillsMessage(
 	awaitAck: boolean,
 	timeoutMs: number,
 ): Promise<boolean> {
-	if (!awaitAck) return safeSendToAgent(message, opName);
+	if (!awaitAck || isMasWebCore()) return safeSendToAgent(message, opName);
 
 	const requestId = `${opName}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 	let settle!: (ok: boolean) => void;
@@ -1129,6 +1129,13 @@ export async function sendAuthUpdateStrict(
 
 /** Reload persisted settings in the live Agent; failures are caller-visible. */
 export async function reloadAgentSettings(): Promise<void> {
+	if (isMasWebCore()) {
+		const { syncMasAdkSnapshotToWorker } = await import(
+			"./web-runtime/agent-bridge"
+		);
+		await syncMasAdkSnapshotToWorker().catch(() => null);
+		return;
+	}
 	// reload_settings is a gRPC lifecycle RPC, not an AgentRequest wire message.
 	// Sending it through send_to_agent_command is silently ignored by the paired
 	// agent decoder, leaving the clean-install process on its pre-login config
@@ -1150,6 +1157,28 @@ export async function activateNaiaLlm(
 	expectedProvider: string,
 	expectedModel: string,
 ): Promise<NaiaLlmActivation> {
+	if (isMasWebCore()) {
+		const trimmedKey = naiaKey.trim();
+		if (!trimmedKey) {
+			const err = new Error(
+				"PROVIDER_LOGIN_REQUIRED: Naia account authentication required",
+			) as Error & { code?: string };
+			err.code = "PROVIDER_LOGIN_REQUIRED";
+			throw err;
+		}
+		await sendAuthUpdateStrict(trimmedKey);
+		const { syncMasAdkSnapshotToWorker } = await import(
+			"./web-runtime/agent-bridge"
+		);
+		await syncMasAdkSnapshotToWorker().catch(() => null);
+		return {
+			available: true,
+			loaded: true,
+			provider: expectedProvider,
+			model: expectedModel,
+			llm: "naia",
+		};
+	}
 	const result = await invoke<NaiaLlmActivation>("activate_naia_llm", {
 		naiaKey,
 		expectedProvider,

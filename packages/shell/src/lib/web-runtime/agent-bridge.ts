@@ -1,11 +1,12 @@
 import { createAgentWorker } from "virtual:naia-agent-worker";
+import { invoke } from "@tauri-apps/api/core";
 import { useAvatarStore } from "../../stores/avatar";
 import { getStoredLocalSessionId, useChatStore } from "../../stores/chat";
 import { bgmPlayback } from "../bgm-playback";
 import { Logger } from "../logger";
 import { emitWebEvent } from "./event-bus";
 import { registerOpfsAccountSessionHandler } from "./opfs-account-session-bus";
-import { isNarrowPortraitScreen } from "./web-assets";
+import { isMasWebCore, isNarrowPortraitScreen } from "./web-assets";
 import { type WebFs, getWebFs } from "./web-fs";
 import {
 	errorKindFromEngineErrorName,
@@ -23,6 +24,7 @@ import {
 } from "./web-radio-dj";
 import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
 import { isKioskDemo } from "../kiosk-demo/flag";
+import { getAdkPath } from "../adk-store";
 import { loadConfig } from "../config";
 import {
 	getWebAuthKey,
@@ -52,7 +54,7 @@ import {
 	setVivariSessionState,
 } from "./vivari-session-monitor";
 
-const UNAUTHORIZED_ERROR_RE = /\b401\b|unauthorized/i;
+const UNAUTHORIZED_ERROR_RE = /\b401\b|unauthorized|PROVIDER_AUTH_EXPIRED/i;
 const FINISH_PERSIST_TIMEOUT_MS = 1_500;
 const TRACE_PREVIEW_MAX_LEN = 140;
 const TRACE_THINKING_FLUSH_MIN_SENTENCE_LEN = 24;
@@ -202,10 +204,122 @@ export interface WorkerLocalBridgeConfig {
 	bridgeId?: string;
 }
 
+export interface SerializedAdkSnapshot {
+	configText: string | null;
+	rootFiles: string[];
+	projects: { name: string; isDir: boolean }[] | null;
+	agentsText?: string | null;
+	personaText?: string | null;
+	rulesText?: string | null;
+	memoryText?: string | null;
+	skills?: readonly { path: string; content: string }[];
+}
+
 const activeAccountSessionWorkers = new Set<WorkerLike>();
 let pendingAccountSession: { accountId: string; secret: string } | null = null;
 let pendingBridgeConfig: WorkerLocalBridgeConfig | null | undefined =
 	undefined;
+let pendingAdkSnapshot: SerializedAdkSnapshot | null | undefined = undefined;
+
+function pushAdkSnapshotToWorker(
+	targetWorker: WorkerLike,
+	snapshot: SerializedAdkSnapshot | null,
+): void {
+	try {
+		targetWorker.postMessage({
+			kind: "naia-agent-adk-snapshot",
+			snapshot,
+		});
+	} catch {
+		// best-effort
+	}
+}
+
+export async function readNativeMasAdkSnapshot(
+	adkPath: string,
+): Promise<SerializedAdkSnapshot> {
+	const readFileSafe = (relPath: string): Promise<string | null> =>
+		invoke<string | null>("adk_read_file", { adkPath, relPath }).catch(
+			() => null,
+		);
+	const listDirSafe = (relPath?: string): Promise<string[]> =>
+		invoke<string[]>("adk_list_dir", {
+			adkPath,
+			...(relPath !== undefined ? { relPath } : {}),
+		}).catch(() => []);
+
+	const [configText, agentsText, claudeText, rulesText, projectNames, skillNames] =
+		await Promise.all([
+			readFileSafe("naia-settings/config.json"),
+			readFileSafe("AGENTS.md"),
+			readFileSafe("CLAUDE.md"),
+			readFileSafe("rules/response-rules.md"),
+			listDirSafe("projects"),
+			listDirSafe(".agents/skills"),
+		]);
+
+	const rootFiles: string[] = [];
+	if (agentsText !== null) rootFiles.push("AGENTS.md");
+	if (claudeText !== null) rootFiles.push("CLAUDE.md");
+
+	const projects =
+		projectNames.length > 0
+			? projectNames
+					.filter((name) => !name.startsWith("."))
+					.map((name) => ({ name, isDir: true }))
+			: null;
+
+	const skills: { path: string; content: string }[] = [];
+	const filteredSkillDirs = skillNames
+		.filter((name) => !name.startsWith("."))
+		.sort();
+	for (const dirName of filteredSkillDirs) {
+		const content = await readFileSafe(`.agents/skills/${dirName}/SKILL.md`);
+		if (content !== null) {
+			skills.push({
+				path: `.agents/skills/${dirName}/SKILL.md`,
+				content,
+			});
+		}
+	}
+
+	return {
+		configText,
+		rootFiles,
+		projects,
+		agentsText,
+		personaText: null,
+		rulesText,
+		memoryText: null,
+		skills,
+	};
+}
+
+/**
+ * MAS App Sandbox (`isMasWebCore()`)에서 네이티브 `{adkPath}`의 ADK 스냅샷을 읽어
+ * 활성 웹 에이전트 워커에 `naia-agent-adk-snapshot` 메시지로 동기화한다.
+ */
+export async function syncMasAdkSnapshotToWorker(
+	adkPathOverride?: string | null,
+): Promise<SerializedAdkSnapshot | null> {
+	if (!isMasWebCore()) return null;
+	const adkPath = (adkPathOverride ?? getAdkPath())?.trim() ?? "";
+	if (!adkPath) return null;
+	const snapshot = await readNativeMasAdkSnapshot(adkPath);
+	pendingAdkSnapshot = snapshot;
+	for (const targetWorker of activeAccountSessionWorkers) {
+		pushAdkSnapshotToWorker(targetWorker, snapshot);
+	}
+	return snapshot;
+}
+
+export function getPendingAdkSnapshotForTests(): SerializedAdkSnapshot | null {
+	return pendingAdkSnapshot ? { ...pendingAdkSnapshot } : null;
+}
+
+export function resetPendingAdkSnapshotForTests(): void {
+	pendingAdkSnapshot = undefined;
+}
 
 function pushLocalBridgeConfigToWorker(
 	targetWorker: WorkerLike,
@@ -920,8 +1034,31 @@ export function createAgentBridge(deps: {
 									emitFinishOnce();
 								}, persistTimeoutMs);
 								void Promise.resolve()
-									.then(() =>
-										appendWebConversationMessages(
+									.then(async () => {
+										const masAdkPath = isMasWebCore()
+											? getAdkPath()?.trim() ?? ""
+											: "";
+										if (masAdkPath) {
+											const lines = [
+												JSON.stringify({
+													role: "user",
+													content: turn.userContent,
+													timestamp: turn.userTimestamp,
+												}),
+												JSON.stringify({
+													role: "assistant",
+													content: turn.assistantReply,
+													timestamp: now,
+												}),
+											];
+											await invoke("append_conversation_messages", {
+												adkPath: masAdkPath,
+												sessionId: turn.sessionId,
+												lines,
+											});
+											return;
+										}
+										await appendWebConversationMessages(
 											turn.sessionId,
 											[
 												{
@@ -937,8 +1074,8 @@ export function createAgentBridge(deps: {
 											],
 											resolveFs(),
 											turn.conversationsDir,
-										),
-									)
+										);
+									})
 									.catch((err) => {
 										Logger.warn(
 											"WebAgent",
@@ -1065,6 +1202,13 @@ export function createAgentBridge(deps: {
 			if (bridgeConfig) {
 				pushLocalBridgeConfigToWorker(currentWorker, bridgeConfig);
 			}
+		}
+
+		if (isMasWebCore()) {
+			if (pendingAdkSnapshot !== undefined) {
+				pushAdkSnapshotToWorker(currentWorker, pendingAdkSnapshot);
+			}
+			void syncMasAdkSnapshotToWorker().catch(() => {});
 		}
 
 		while (pendingLines.length > 0) {

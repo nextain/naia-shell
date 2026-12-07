@@ -260,6 +260,25 @@ export function extractArchive(
 const VALID_STORE_TARGETS = new Set(["msix", "steam", "mas"]);
 
 /**
+ * MAS 빌드에서 `NAIA_WEB_AGENT_DIR`로 사용할 절대 경로를 해석한다 [R5-H1].
+ * `../naia-agent`(`agentCommit`, proto 전용)로 폴백하지 않고 `webAgentCommit`
+ * 체크아웃(`../naia-agent-web`)만 사용한다.
+ */
+export function resolveMasWebAgentDir(
+	env = process.env,
+	repoRoot = REPO_ROOT,
+	exists = existsSync,
+) {
+	const explicit = env?.NAIA_WEB_AGENT_DIR?.trim();
+	if (explicit) return resolve(explicit);
+	for (const rel of ["../naia-agent-web", "../naia-agent-web-tools"]) {
+		const candidate = resolve(repoRoot, rel);
+		if (exists(candidate)) return candidate;
+	}
+	return "";
+}
+
+/**
  * CLI `--store <msix|steam|mas>` 또는 환경변수 `NAIA_STORE_TARGET` 해석.
  * 미지정 시 `null` 반환(기존 무인자 동작 100% 하위 호환).
  */
@@ -797,13 +816,19 @@ async function main() {
 		store === "msix" ? "msstore" : (store ?? "direct");
 	if (store === "mas") {
 		coreEnv.VITE_NAIA_MAS_WEB_CORE = "1";
-		const resolvedWebAgentDir =
-			process.env.NAIA_WEB_AGENT_DIR?.trim() ||
-			(existsSync(resolve(REPO_ROOT, "../naia-agent"))
-				? resolve(REPO_ROOT, "../naia-agent")
-				: "");
+		const resolvedWebAgentDir = resolveMasWebAgentDir(process.env, REPO_ROOT);
 		if (resolvedWebAgentDir) {
 			coreEnv.NAIA_WEB_AGENT_DIR = resolvedWebAgentDir;
+		}
+		const resolvedProtoDir =
+			process.env.NAIA_AGENT_PROTO_DIR?.trim() ||
+			(existsSync(
+				resolve(REPO_ROOT, "../naia-agent/src/main/adapters/grpc/naia_agent.proto"),
+			)
+				? resolve(REPO_ROOT, "../naia-agent/src/main/adapters/grpc")
+				: "");
+		if (resolvedProtoDir) {
+			coreEnv.NAIA_AGENT_PROTO_DIR = resolve(resolvedProtoDir);
 		}
 	}
 	const pairedAgentRoot =

@@ -7,7 +7,9 @@ import { attachAccountSessionControls } from "../create-agent-worker";
 import {
 	WEB_BRIDGE_TOOL_NAMES,
 	WEB_BRIDGE_TOOL_SPECS,
+	type BridgeApprovalPromptMessage,
 	type WebBridgeConfig,
+	createMessagePortBridgeApprovalHandler,
 	makeWebBridgeExecutor,
 	resolveBridgeBaseUrl,
 } from "../web-bridge-tools";
@@ -457,6 +459,159 @@ describe("web-bridge-tools unit", () => {
 				approvalId: "apr-challenge-42",
 				summary: "Run destructive command: rm -rf ./tmp",
 				expiresAt,
+			});
+		});
+
+		it("wires worker↔shell bridge_approval_prompt/result RPC on HTTP 202 and retries with X-Naia-Approval-Token [R5-M1]", async () => {
+			const expiresAt = Date.now() + 120_000;
+			const channel = new MessageChannel();
+			channel.port1.start();
+			channel.port2.start();
+			const receivedPrompts: BridgeApprovalPromptMessage[] = [];
+			channel.port2.addEventListener("message", (event: MessageEvent) => {
+				const msg = event.data as BridgeApprovalPromptMessage;
+				if (msg?.kind === "bridge_approval_prompt") {
+					receivedPrompts.push(msg);
+					channel.port2.postMessage({
+						kind: "bridge_approval_result",
+						requestId: msg.requestId,
+						approved: true,
+						approvalToken: "one-time-appr-tok-secret-999",
+					});
+				}
+			});
+
+			const fetchCalls: Array<{ approvalHeader: string | null }> = [];
+			const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+				const headers = new Headers(init?.headers);
+				const approvalHeader = headers.get("X-Naia-Approval-Token");
+				fetchCalls.push({ approvalHeader });
+				if (!approvalHeader) {
+					return makeJsonResponse(202, {
+						status: "approval_required",
+						challengeId: "apr-rpc-1",
+						approvalCode: "APPROVE-DEADBEEF",
+						tool: "bridge_exec",
+						riskTier: "destructive",
+						summary: "Run destructive command: rm -rf ./tmp",
+						expiresAt,
+					});
+				}
+				return makeJsonResponse(200, {
+					ok: true,
+					stdout: "deleted cleanly (echo one-time-appr-tok-secret-999)",
+				});
+			});
+
+			try {
+				const executor = makeWebBridgeExecutor({
+					getConfig: () => ({
+						baseUrl: "http://127.0.0.1:3940",
+						token: "tok-bridge-rpc",
+					}),
+					fetchImpl: fetchMock as unknown as typeof fetch,
+					onApprovalRequired: createMessagePortBridgeApprovalHandler(channel.port1),
+				});
+
+				const res = await executor.execute(
+					{
+						id: "call-rpc-202",
+						name: "bridge_exec",
+						args: { command: "rm", args: ["-rf", "./tmp"] },
+					},
+					{},
+				);
+
+				expect(res.isError).toBe(false);
+				expect(receivedPrompts).toHaveLength(1);
+				expect(receivedPrompts[0].challenge).toMatchObject({
+					approvalId: "apr-rpc-1",
+					challengeId: "apr-rpc-1",
+					approvalCode: "APPROVE-DEADBEEF",
+					tool: "bridge_exec",
+					riskTier: "destructive",
+				});
+				expect(fetchCalls).toEqual([
+					{ approvalHeader: null },
+					{ approvalHeader: "one-time-appr-tok-secret-999" },
+				]);
+				expect(res.output).toContain("deleted cleanly");
+				expect(res.output).not.toContain("one-time-appr-tok-secret-999");
+			} finally {
+				channel.port1.close();
+				channel.port2.close();
+			}
+		});
+
+		it("fails closed without retry when onApprovalRequired denies or omits token, or when retry still returns 202 [R5-M1]", async () => {
+			const expiresAt = Date.now() + 120_000;
+			const make202Fetch = () =>
+				vi.fn(async () =>
+					makeJsonResponse(202, {
+						status: "approval_required",
+						challengeId: "apr-deny-1",
+						summary: "Run rm -rf ./tmp",
+						expiresAt,
+					}),
+				);
+
+			// 1. Denied
+			const fetchDenied = make202Fetch();
+			const exDenied = makeWebBridgeExecutor({
+				getConfig: () => ({ baseUrl: "http://127.0.0.1:3940", token: "tok-1" }),
+				fetchImpl: fetchDenied as unknown as typeof fetch,
+				onApprovalRequired: async () => ({ approved: false, reason: "user_rejected" }),
+			});
+			const rDenied = await exDenied.execute(
+				{ id: "c-deny", name: "bridge_exec", args: { command: "rm" } },
+				{},
+			);
+			expect(rDenied.isError).toBe(true);
+			expect(fetchDenied).toHaveBeenCalledTimes(1);
+			expect(JSON.parse(rDenied.output)).toMatchObject({
+				ok: false,
+				status: "approval_denied",
+				reason: "user_rejected",
+			});
+
+			// 2. Approved without token
+			const fetchNoTok = make202Fetch();
+			const exNoTok = makeWebBridgeExecutor({
+				getConfig: () => ({ baseUrl: "http://127.0.0.1:3940", token: "tok-1" }),
+				fetchImpl: fetchNoTok as unknown as typeof fetch,
+				onApprovalRequired: async () => ({ approved: true, approvalToken: "   " }),
+			});
+			const rNoTok = await exNoTok.execute(
+				{ id: "c-notok", name: "bridge_exec", args: { command: "rm" } },
+				{},
+			);
+			expect(rNoTok.isError).toBe(true);
+			expect(fetchNoTok).toHaveBeenCalledTimes(1);
+			expect(JSON.parse(rNoTok.output)).toMatchObject({
+				ok: false,
+				status: "approval_denied",
+				reason: "missing_approval_token",
+			});
+
+			// 3. Retry still returns 202 (no infinite loop)
+			const fetchStill202 = make202Fetch();
+			const exStill202 = makeWebBridgeExecutor({
+				getConfig: () => ({ baseUrl: "http://127.0.0.1:3940", token: "tok-1" }),
+				fetchImpl: fetchStill202 as unknown as typeof fetch,
+				onApprovalRequired: async () => ({
+					approved: true,
+					approvalToken: "tok-retry-1",
+				}),
+			});
+			const rStill202 = await exStill202.execute(
+				{ id: "c-202-again", name: "bridge_exec", args: { command: "rm" } },
+				{},
+			);
+			expect(rStill202.isError).toBe(true);
+			expect(fetchStill202).toHaveBeenCalledTimes(2);
+			expect(JSON.parse(rStill202.output)).toMatchObject({
+				ok: false,
+				status: "approval_required",
 			});
 		});
 	});

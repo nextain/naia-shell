@@ -151,16 +151,23 @@ let masWorkerStarted = false;
 export async function ensureMasAgentWorkerStarted(): Promise<{
 	started: boolean;
 }> {
-	if (masWorkerStarted) return { started: true };
+	if (masWorkerStarted) {
+		const { syncMasAdkSnapshotToWorker } = await import("./agent-bridge");
+		await syncMasAdkSnapshotToWorker().catch(() => null);
+		return { started: true };
+	}
 	masWorkerStarted = true;
 	if (!isKioskDemo()) {
 		registerWebLlmProvider();
 	}
-	const { getStartableAgentBridge } = await import("./agent-bridge");
+	const { getStartableAgentBridge, syncMasAdkSnapshotToWorker } = await import(
+		"./agent-bridge"
+	);
 	const cached = loadConfig();
 	const effectiveProvider = cached?.provider;
 	if (isKioskDemo() || effectiveProvider !== "webllm") {
 		getStartableAgentBridge().start({ model: null });
+		await syncMasAdkSnapshotToWorker().catch(() => null);
 		return { started: true };
 	}
 	let storage: Storage | null = null;
@@ -184,6 +191,7 @@ export async function ensureMasAgentWorkerStarted(): Promise<{
 		buildModel: import.meta.env.VITE_NAIA_WEB_LLM_MODEL,
 		bridge: getStartableAgentBridge(),
 	});
+	await syncMasAdkSnapshotToWorker().catch(() => null);
 	return { started: true };
 }
 

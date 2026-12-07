@@ -22,6 +22,7 @@ import {
 } from "../src/lib/web-runtime/webllm-model";
 import {
 	type ActiveSlideRequestContext,
+	type AdkSnapshot,
 	EMPTY_ADK_SNAPSHOT,
 	buildKioskSystemPromptFromSnapshot,
 	buildWebSystemPromptFromSnapshot,
@@ -177,6 +178,88 @@ function getEngine(): Promise<WebLLMEngineLike> {
 
 let connected = false;
 let localBridgeConfig: WebBridgeConfig | null = null;
+let pushedSnapshot: AdkSnapshot | null = null;
+let onPushedSnapshotChanged: ((next: AdkSnapshot | null) => void) | null = null;
+
+let cachedRelayTransport: {
+	key: string;
+	transport: WssRelayTransport;
+} | null = null;
+
+function closeCachedRelayTransport(): void {
+	if (cachedRelayTransport) {
+		void cachedRelayTransport.transport.close().catch(() => {});
+		cachedRelayTransport = null;
+	}
+}
+
+function getOrCreateRelayTransport(
+	relayUrl: string,
+	bridgeId: string,
+	bearerToken: string,
+): WssRelayTransport {
+	const key = `${relayUrl}\0${bridgeId}\0${bearerToken}`;
+	if (
+		cachedRelayTransport &&
+		cachedRelayTransport.key === key &&
+		cachedRelayTransport.transport.getState() !== "closed"
+	) {
+		return cachedRelayTransport.transport;
+	}
+	closeCachedRelayTransport();
+	const transport = new WssRelayTransport({
+		relayUrl,
+		bridgeId,
+		bearerToken,
+	});
+	cachedRelayTransport = { key, transport };
+	return transport;
+}
+
+function normalizePushedAdkSnapshot(raw: unknown): AdkSnapshot | null {
+	if (!raw || typeof raw !== "object") return null;
+	const rec = raw as Record<string, unknown>;
+	const rawRootFiles = rec.rootFiles;
+	const rootFilesList = Array.isArray(rawRootFiles)
+		? rawRootFiles.filter((item): item is string => typeof item === "string")
+		: rawRootFiles instanceof Set
+			? Array.from(rawRootFiles).filter(
+					(item): item is string => typeof item === "string",
+				)
+			: [];
+	const projects = Array.isArray(rec.projects)
+		? rec.projects
+				.filter(
+					(item): item is { name: string; isDir: boolean } =>
+						!!item &&
+						typeof item === "object" &&
+						typeof (item as { name?: unknown }).name === "string" &&
+						typeof (item as { isDir?: unknown }).isDir === "boolean",
+				)
+				.map((item) => ({ name: item.name, isDir: item.isDir }))
+		: null;
+	const skills = Array.isArray(rec.skills)
+		? rec.skills
+				.filter(
+					(item): item is { path: string; content: string } =>
+						!!item &&
+						typeof item === "object" &&
+						typeof (item as { path?: unknown }).path === "string" &&
+						typeof (item as { content?: unknown }).content === "string",
+				)
+				.map((item) => ({ path: item.path, content: item.content }))
+		: [];
+	return {
+		configText: typeof rec.configText === "string" ? rec.configText : null,
+		rootFiles: new Set(rootFilesList),
+		projects,
+		agentsText: typeof rec.agentsText === "string" ? rec.agentsText : null,
+		personaText: typeof rec.personaText === "string" ? rec.personaText : null,
+		rulesText: typeof rec.rulesText === "string" ? rec.rulesText : null,
+		memoryText: typeof rec.memoryText === "string" ? rec.memoryText : null,
+		skills,
+	};
+}
 
 const accountSessionManager = isKioskDemo()
 	? null
@@ -330,6 +413,15 @@ self.addEventListener("message", (event: MessageEvent) => {
 	if (
 		data &&
 		typeof data === "object" &&
+		data.kind === "naia-agent-adk-snapshot"
+	) {
+		pushedSnapshot = normalizePushedAdkSnapshot(data.snapshot);
+		onPushedSnapshotChanged?.(pushedSnapshot);
+		return;
+	}
+	if (
+		data &&
+		typeof data === "object" &&
 		data.kind === "naia-agent-bridge-config"
 	) {
 		const baseUrl =
@@ -354,6 +446,15 @@ self.addEventListener("message", (event: MessageEvent) => {
 			baseUrl && token
 				? { baseUrl, token, transportMode, relayUrl, bridgeId }
 				: null;
+		const nextRelayKey =
+			localBridgeConfig?.transportMode === "relay" &&
+			localBridgeConfig.relayUrl &&
+			localBridgeConfig.bridgeId
+				? `${localBridgeConfig.relayUrl}\0${localBridgeConfig.bridgeId}\0${localBridgeConfig.token}`
+				: null;
+		if (!nextRelayKey || cachedRelayTransport?.key !== nextRelayKey) {
+			closeCachedRelayTransport();
+		}
 		return;
 	}
 	if (
@@ -420,7 +521,12 @@ self.addEventListener("message", (event: MessageEvent) => {
 			? makeKnowledgeSkillsExecutor().specs()
 			: [];
 		const kiosk = isKioskDemo() ? awaitKioskTools() : null;
-		let snapshot = EMPTY_ADK_SNAPSHOT;
+		let snapshot: AdkSnapshot = pushedSnapshot ?? EMPTY_ADK_SNAPSHOT;
+		onPushedSnapshotChanged = (next) => {
+			if (next) {
+				snapshot = next;
+			}
+		};
 		let activeEnableThinking = false;
 		let activeSlideContext: ActiveSlideRequestContext | null = null;
 		const webSearchConfig: WebSearchConfig = {};
@@ -465,7 +571,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 			}
 			activeSlideContext = extractActiveSlideFromChatRequest(rawLine);
 			if (kiosk) await (await kiosk).refresh(activeSlideContext);
-			snapshot = await readAdkSnapshot(getOpfsRoot, { skillsCache });
+			snapshot = pushedSnapshot
+				? pushedSnapshot
+				: await readAdkSnapshot(getOpfsRoot, { skillsCache });
 			activeEnableThinking = resolveWebChatTurnEnableThinking(
 				rawLine,
 				snapshot.configText,
@@ -546,33 +654,43 @@ self.addEventListener("message", (event: MessageEvent) => {
 									},
 								) => {
 									const parsed = new URL(url, "http://127.0.0.1");
-									const relay = new WssRelayTransport({
+									const relay = getOrCreateRelayTransport(
 										relayUrl,
 										bridgeId,
-										bearerToken: bridgeToken,
-									});
+										bridgeToken,
+									);
+									let parsedBody: string | Record<string, unknown> = init.body;
 									try {
-										let parsedBody: string | Record<string, unknown> = init.body;
-										try {
-											parsedBody = JSON.parse(init.body) as Record<string, unknown>;
-										} catch {
-											// keep raw string body
-										}
-										const rpcRes = await relay.request(
-											{
-												method: init.method,
-												path: `${parsed.pathname}${parsed.search}`,
-												headers: init.headers,
-												body: parsedBody,
-												token: bridgeToken,
-											},
-											{ signal: init.signal },
-										);
+										parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+									} catch {
+										// keep raw string body
+									}
+									const acceptHeader =
+										Object.entries(init.headers).find(
+											([k]) => k.toLowerCase() === "accept",
+										)?.[1] ?? "";
+									const wantsStream =
+										(typeof parsedBody === "object" &&
+											parsedBody !== null &&
+											(parsedBody as Record<string, unknown>).stream === true) ||
+										acceptHeader.toLowerCase().includes("text/event-stream");
+									const rpcReq = {
+										method: init.method,
+										path: `${parsed.pathname}${parsed.search}`,
+										headers: init.headers,
+										body: parsedBody,
+										token: bridgeToken,
+									};
+									const encoder = new TextEncoder();
+									if (!wantsStream) {
+										const rpcRes = await relay.request(rpcReq, {
+											signal: init.signal,
+										});
 										const bytes =
 											rpcRes.bodyBytes.byteLength > 0
 												? new Uint8Array(rpcRes.bodyBytes)
 												: rpcRes.bodyJson !== undefined
-													? new TextEncoder().encode(JSON.stringify(rpcRes.bodyJson))
+													? encoder.encode(JSON.stringify(rpcRes.bodyJson))
 													: new Uint8Array(0);
 										const stream = new ReadableStream<Uint8Array>({
 											start(controller) {
@@ -591,9 +709,149 @@ self.addEventListener("message", (event: MessageEvent) => {
 													: `HTTP ${rpcRes.status}`,
 											body: stream,
 										};
-									} finally {
-										relay.close();
 									}
+
+									let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+										null;
+									let streamClosed = false;
+									let settledResponse = false;
+
+									const closeStreamSafe = () => {
+										if (streamClosed) return;
+										streamClosed = true;
+										try {
+											streamController?.close();
+										} catch {
+											// already closed or errored
+										}
+									};
+									const errorStreamSafe = (err: unknown) => {
+										if (streamClosed) return;
+										streamClosed = true;
+										try {
+											streamController?.error(err);
+										} catch {
+											// already closed or errored
+										}
+									};
+									const enqueueSsePayload = (payload: string) => {
+										if (streamClosed || !streamController) return;
+										streamController.enqueue(
+											encoder.encode(`data: ${payload}\n\n`),
+										);
+									};
+
+									const stream = new ReadableStream<Uint8Array>({
+										start(controller) {
+											streamController = controller;
+										},
+										cancel() {
+											streamClosed = true;
+										},
+									});
+
+									return await new Promise<{
+										ok: boolean;
+										status: number;
+										statusText: string;
+										body: ReadableStream<Uint8Array>;
+									}>((resolve, reject) => {
+										const resolveStreamingOnce = () => {
+											if (settledResponse) return;
+											settledResponse = true;
+											resolve({
+												ok: true,
+												status: 200,
+												statusText: "OK",
+												body: stream,
+											});
+										};
+
+										void relay
+											.requestStream(
+												rpcReq,
+												{
+													onEvent(event, data) {
+														resolveStreamingOnce();
+														if (event === "error") {
+															const errPayload =
+																data && typeof data === "object"
+																	? { error: data }
+																	: {
+																			error: {
+																				message: String(
+																					data ?? "Relay stream error",
+																				),
+																			},
+																		};
+															enqueueSsePayload(JSON.stringify(errPayload));
+															closeStreamSafe();
+															return;
+														}
+														if (event === "done") {
+															if (
+																data &&
+																typeof data === "object" &&
+																("choices" in
+																	(data as Record<string, unknown>) ||
+																	"usage" in
+																		(data as Record<string, unknown>))
+															) {
+																enqueueSsePayload(JSON.stringify(data));
+															}
+															enqueueSsePayload("[DONE]");
+															closeStreamSafe();
+															return;
+														}
+														const payload =
+															typeof data === "string"
+																? data
+																: JSON.stringify(data);
+														enqueueSsePayload(payload);
+														if (payload.trim() === "[DONE]") {
+															closeStreamSafe();
+														}
+													},
+												},
+												{ signal: init.signal },
+											)
+											.then((rpcRes) => {
+												if (!settledResponse) {
+													settledResponse = true;
+													const bytes =
+														rpcRes.bodyBytes.byteLength > 0
+															? new Uint8Array(rpcRes.bodyBytes)
+															: rpcRes.bodyJson !== undefined
+																? encoder.encode(
+																		JSON.stringify(rpcRes.bodyJson),
+																	)
+																: new Uint8Array(0);
+													if (bytes.byteLength > 0) {
+														streamController?.enqueue(bytes);
+													}
+													closeStreamSafe();
+													resolve({
+														ok: rpcRes.status >= 200 && rpcRes.status < 300,
+														status: rpcRes.status,
+														statusText:
+															rpcRes.status >= 200 && rpcRes.status < 300
+																? "OK"
+																: `HTTP ${rpcRes.status}`,
+														body: stream,
+													});
+												} else {
+													closeStreamSafe();
+												}
+											})
+											.catch((err) => {
+												if (!settledResponse) {
+													settledResponse = true;
+													reject(err);
+												} else {
+													errorStreamSafe(err);
+												}
+											});
+									});
 								}
 							: undefined;
 					const localOpenAi = makeOpenAICompatProvider({
@@ -607,8 +865,13 @@ self.addEventListener("message", (event: MessageEvent) => {
 				}
 				if (config.provider !== "nextain")
 					throw new Error(`Unsupported web provider: ${config.provider}`);
-				if (!config.naiaKey)
-					throw new Error("Naia account authentication required");
+				if (!config.naiaKey) {
+					const err = new Error(
+						"PROVIDER_LOGIN_REQUIRED: Naia account authentication required",
+					) as Error & { code?: string };
+					err.code = "PROVIDER_LOGIN_REQUIRED";
+					throw err;
+				}
 				const baseUrl = webGatewayBaseUrl(config.labGatewayUrl);
 				const cacheKey = `${baseUrl}\0${config.naiaKey}`;
 				if (!cachedNextainProvider || cachedNextainProvider.cacheKey !== cacheKey) {
@@ -755,33 +1018,29 @@ self.addEventListener("message", (event: MessageEvent) => {
 													localBridgeConfig.relayUrl &&
 													localBridgeConfig.bridgeId
 												) {
-													const relay = new WssRelayTransport({
-														relayUrl: localBridgeConfig.relayUrl,
-														bridgeId: localBridgeConfig.bridgeId,
-														bearerToken: localBridgeConfig.token,
-													});
-													try {
-														const rpcRes = await relay.request(
-															{
-																method: "POST",
-																path: "/v1/web/search",
-																headers: {
-																	Authorization: `Bearer ${localBridgeConfig.token}`,
-																	"Content-Type": "application/json",
-																},
-																body: { query: q },
+													const relay = getOrCreateRelayTransport(
+														localBridgeConfig.relayUrl,
+														localBridgeConfig.bridgeId,
+														localBridgeConfig.token,
+													);
+													const rpcRes = await relay.request(
+														{
+															method: "POST",
+															path: "/v1/web/search",
+															headers: {
+																Authorization: `Bearer ${localBridgeConfig.token}`,
+																"Content-Type": "application/json",
 															},
-															{ signal: opts?.signal },
-														);
-														if (rpcRes.status >= 200 && rpcRes.status < 300) {
-															const text =
-																rpcRes.bodyJson !== undefined
-																	? JSON.stringify(rpcRes.bodyJson)
-																	: new TextDecoder().decode(rpcRes.bodyBytes);
-															return { output: text, isError: false };
-														}
-													} finally {
-														relay.close();
+															body: { query: q },
+														},
+														{ signal: opts?.signal },
+													);
+													if (rpcRes.status >= 200 && rpcRes.status < 300) {
+														const text =
+															rpcRes.bodyJson !== undefined
+																? JSON.stringify(rpcRes.bodyJson)
+																: new TextDecoder().decode(rpcRes.bodyBytes);
+														return { output: text, isError: false };
 													}
 												} else {
 													const res = await fetch(

@@ -419,14 +419,21 @@ export function makeOpenAICompatProvider(deps: {
 				//    "UV_HANDLE_CLOSING"(async.c) 어설션 크래시를 유발(실 키 round-trip 테스트로 적발 2026-06-26).
 				//    성공 경로는 아래 finally(reader.cancel)가 정리하나, 이 early-throw 는 reader 생성 전이라 누락됐었음.
 				const errText = resp.body ? await readErrorBody(resp.body) : "";
-				throw new Error(
-					formatCompatHttpError(
-						base,
-						resp.status,
-						resp.statusText,
-						extractHttpErrorDetail(errText),
-					),
+				const formatted = formatCompatHttpError(
+					base,
+					resp.status,
+					resp.statusText,
+					extractHttpErrorDetail(errText),
 				);
+				if (resp.status === 401) {
+					const authErr = new Error(
+						`PROVIDER_AUTH_EXPIRED: ${formatted}`,
+					) as Error & { code?: string; status?: number };
+					authErr.code = "PROVIDER_AUTH_EXPIRED";
+					authErr.status = 401;
+					throw authErr;
+				}
+				throw new Error(formatted);
 			}
 			if (!resp.body) throw new Error(emptyStreamMessage);
 

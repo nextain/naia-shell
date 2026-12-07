@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,7 +115,7 @@ pub fn memory_save_fact(
             "episodes": [],
             "skills": [],
             "reflections": [],
-            "associations": [],
+            "associations": {},
         })
     };
     let mut store: Value = if target.exists() {
@@ -131,10 +132,13 @@ pub fn memory_save_fact(
     if !obj.contains_key("version") {
         obj.insert("version".to_string(), json!(1));
     }
-    for key in ["facts", "episodes", "skills", "reflections", "associations"] {
+    for key in ["facts", "episodes", "skills", "reflections"] {
         if !obj.get(key).map(Value::is_array).unwrap_or(false) {
             obj.insert(key.to_string(), json!([]));
         }
+    }
+    if !obj.get("associations").map(Value::is_object).unwrap_or(false) {
+        obj.insert("associations".to_string(), json!({}));
     }
 
     let now_ms = now_epoch_ms();
@@ -305,9 +309,148 @@ pub fn adk_read_file(adk_path: String, rel_path: String) -> Result<Option<String
     fs::read_to_string(&target).map(Some).map_err(|e| e.to_string())
 }
 
+fn collect_knowledge_files_recursive(
+    canonical_jail: &Path,
+    strip_root: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+) {
+    if depth > 16 || !dir.exists() {
+        return;
+    }
+    let Ok(canonical_dir) = fs::canonicalize(dir) else {
+        return;
+    };
+    if !canonical_dir.starts_with(canonical_jail) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&canonical_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(canonical_entry) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canonical_entry.starts_with(canonical_jail) {
+            continue;
+        }
+        if canonical_entry.is_dir() {
+            collect_knowledge_files_recursive(
+                canonical_jail,
+                strip_root,
+                &canonical_entry,
+                depth + 1,
+                out,
+            );
+        } else if canonical_entry.is_file() {
+            let rel = canonical_entry
+                .strip_prefix(strip_root)
+                .or_else(|_| canonical_entry.strip_prefix(canonical_jail));
+            if let Ok(rel_path) = rel {
+                let normalized = rel_path
+                    .components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !normalized.is_empty() {
+                    out.insert(normalized);
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn knowledge_read_sources(adk_path: String) -> Result<Vec<String>, String> {
-    adk_list_dir(adk_path, Some("knowledge".to_string()))
+    let base_target = resolve_jailed_path(&adk_path, ".")?;
+    let canonical_base = fs::canonicalize(&base_target).unwrap_or(base_target);
+    let knowledge_root = resolve_jailed_path(&adk_path, "knowledge")?;
+    let mut files = BTreeSet::new();
+
+    if knowledge_root.exists() {
+        if let Ok(canonical_knowledge) = fs::canonicalize(&knowledge_root) {
+            if canonical_knowledge.starts_with(&canonical_base) {
+                collect_knowledge_files_recursive(
+                    &canonical_base,
+                    &canonical_knowledge,
+                    &canonical_knowledge,
+                    0,
+                    &mut files,
+                );
+            }
+        }
+    }
+
+    // Also inspect `naia-settings/knowledge.json` `sources[]` for configured directories/files.
+    let knowledge_cfg_path = resolve_jailed_path(&adk_path, "naia-settings/knowledge.json")?;
+    if knowledge_cfg_path.exists() {
+        if let Ok(raw) = fs::read_to_string(&knowledge_cfg_path) {
+            if let Ok(cfg) = serde_json::from_str::<Value>(&raw) {
+                if let Some(sources) = cfg.get("sources").and_then(Value::as_array) {
+                    let canonical_knowledge = fs::canonicalize(&knowledge_root).ok();
+                    for source in sources {
+                        let raw_src = source
+                            .as_str()
+                            .or_else(|| source.get("path").and_then(Value::as_str))
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if raw_src.is_empty() {
+                            continue;
+                        }
+                        let src_path = Path::new(raw_src);
+                        let resolved = if src_path.is_absolute() {
+                            fs::canonicalize(src_path).ok()
+                        } else {
+                            resolve_jailed_path(&adk_path, raw_src)
+                                .ok()
+                                .and_then(|p| fs::canonicalize(p).ok())
+                        };
+                        let Some(canonical_src) = resolved else {
+                            continue;
+                        };
+                        if !canonical_src.starts_with(&canonical_base) {
+                            continue;
+                        }
+                        let strip_root: &Path = canonical_knowledge
+                            .as_deref()
+                            .filter(|kr| canonical_src.starts_with(kr))
+                            .unwrap_or(canonical_base.as_path());
+                        if canonical_src.is_dir() {
+                            collect_knowledge_files_recursive(
+                                &canonical_base,
+                                strip_root,
+                                &canonical_src,
+                                0,
+                                &mut files,
+                            );
+                        } else if canonical_src.is_file() {
+                            if let Ok(rel_path) = canonical_src.strip_prefix(strip_root) {
+                                let normalized = rel_path
+                                    .components()
+                                    .filter_map(|c| c.as_os_str().to_str())
+                                    .collect::<Vec<_>>()
+                                    .join("/");
+                                if !normalized.is_empty() {
+                                    files.insert(normalized);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(files.into_iter().collect())
 }
 
 #[tauri::command]

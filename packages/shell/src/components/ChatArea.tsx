@@ -29,9 +29,11 @@ import { getStartableAgentBridge } from "../lib/web-runtime/agent-bridge";
 import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace-rpc";
 import {
 	APPROVAL_CODE_REGEX,
+	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
 	getSharedChatCodeApprovalManager,
 	shouldAutoApproveWebOpfsWrite,
 } from "../lib/web-runtime/chat-code-approval";
+import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import { shouldAutoApproveWebAxWrite } from "../apps/ax-dashboard/ax-store";
 import { ChatApprovalCard } from "./ChatApprovalCard";
 import { startWebModel } from "../lib/web-runtime/model-start";
@@ -952,12 +954,14 @@ function getWebVrmLipSyncSink() {
 }
 
 function subscribeWebChatConfig(onChange: () => void) {
-	if (!usesWebAgentCore()) return () => {};
+	if (isKioskDemo()) return () => {};
 	window.addEventListener("naia-config-changed", onChange);
 	window.addEventListener("naia-web-auth-changed", onChange);
+	window.addEventListener("naia-web-chat-engine-changed", onChange);
 	return () => {
 		window.removeEventListener("naia-config-changed", onChange);
 		window.removeEventListener("naia-web-auth-changed", onChange);
+		window.removeEventListener("naia-web-chat-engine-changed", onChange);
 	};
 }
 
@@ -973,6 +977,7 @@ function getWebChatAuthenticated() {
 }
 
 function needsWebCloudRecovery(provider = getWebChatProvider()) {
+	if (getWebChatEngine() === "local-bridge") return false;
 	// Browsers without the GPU API start with the cloud provider already selected.
 	return isWebMode() && provider === "nextain" && !isKioskDemo() && !readNavigatorGpu() &&
 		(!isWebAuthenticated() || loadConfig()?.webAutoDefaultModel === true);
@@ -980,6 +985,7 @@ function needsWebCloudRecovery(provider = getWebChatProvider()) {
 
 function isWebChatSendBlocked() {
 	if (!usesWebAgentCore()) return false;
+	if (!isKioskDemo() && getWebChatEngine() === "local-bridge") return false;
 	const provider = getWebChatProvider();
 	if (isMasWebCore()) {
 		return provider === "webllm" && getWebModelStatus().phase !== "ready";
@@ -994,24 +1000,33 @@ export function ChatArea({
 }: { variant?: ChatVariant; headerControls?: ReactNode } = {}) {
 	const webModelStatus = useWebModelStatus();
 	const webAdkStatus = useWebAdkStatus();
+	const webChatEngine = useSyncExternalStore(
+		subscribeWebChatConfig,
+		getWebChatEngine,
+		() => "direct",
+	);
+	const isLocalBridgeEngine = webChatEngine === "local-bridge" && !isKioskDemo();
 	const webProvider = useSyncExternalStore(subscribeWebChatConfig, getWebChatProvider);
 	const webAuthenticated = useSyncExternalStore(
 		subscribeWebChatConfig,
 		getWebChatAuthenticated,
 		() => false,
 	);
-	const webCloudRecovery = useSyncExternalStore(subscribeWebChatConfig, needsWebCloudRecovery);
+	const webCloudRecoveryRaw = useSyncExternalStore(subscribeWebChatConfig, needsWebCloudRecovery);
+	const webCloudRecovery = !isLocalBridgeEngine && webCloudRecoveryRaw;
 	const webWorkspacePending =
-		isWebMode() && webAdkStatus.phase !== "ready";
+		!isLocalBridgeEngine && isWebMode() && webAdkStatus.phase !== "ready";
 	const canStartLocalModel =
 		!isKioskDemo() && webProvider === "webllm" && !webWorkspacePending;
 	const webLocalModelError =
+		!isLocalBridgeEngine &&
 		usesWebAgentCore() &&
 		!isKioskDemo() &&
 		webProvider === "webllm" &&
 		webModelStatus.phase === "error";
 	const webChatBlocked = webLocalModelError || webCloudRecovery;
 	const webSendBlocked =
+		!isLocalBridgeEngine &&
 		usesWebAgentCore() &&
 		(webChatBlocked ||
 			(isMasWebCore()
@@ -1045,9 +1060,14 @@ export function ChatArea({
 	}, []);
 
 	useEffect(() => {
-		if (!usesWebAgentCore() || isKioskDemo()) return;
+		if (
+			isKioskDemo() ||
+			(!usesWebAgentCore() && webChatEngine !== "local-bridge")
+		) {
+			return;
+		}
 		return startWebChatEngineSync();
-	}, []);
+	}, [webChatEngine]);
 
 	function startLocalModel(selectedModel?: WebLlmModelId) {
 		const revision = ++localRetryRevision.current;
@@ -3234,7 +3254,7 @@ export function ChatArea({
 	}
 
 	async function handleWebBgmChatTurn(rawText: string): Promise<boolean> {
-		if (import.meta.env.MODE !== "web") return false;
+		if (!usesWebAgentCore()) return false;
 		const bgmArgs = classifyWebBgmIntent(rawText);
 		if (!bgmArgs) return false;
 		const store = useChatStore.getState();
@@ -3306,13 +3326,18 @@ export function ChatArea({
 			setInput("");
 			if (inputRef.current) inputRef.current.value = "";
 		};
+		const activePendingApproval = chatApprovalManager.getActivePending();
+		const canSubmitChatApproval =
+			usesWebAgentCore() ||
+			activePendingApproval?.sessionId === LOCAL_BRIDGE_APPROVAL_SESSION_ID ||
+			APPROVAL_CODE_REGEX.test(text);
 		if (
-			usesWebAgentCore() &&
+			canSubmitChatApproval &&
 			fromInput &&
 			!installedAppTurn &&
 			!isKioskAutoRetry &&
 			!fromQueue &&
-			(chatApprovalManager.getActivePending() !== null ||
+			(activePendingApproval !== null ||
 				APPROVAL_CODE_REGEX.test(text))
 		) {
 			const res = await chatApprovalManager.submitChatTurn({
@@ -3464,7 +3489,7 @@ export function ChatArea({
 		}
 		if (
 			!installedAppTurn &&
-			import.meta.env.MODE === "web" &&
+			usesWebAgentCore() &&
 			classifyWebBgmIntent(text) &&
 			(await handleWebBgmChatTurn(text))
 		) {
@@ -3620,14 +3645,18 @@ export function ChatArea({
 			return;
 		}
 		// 새 core 는 에이전트가 GLM 키를 쥐므로 nextain 로그인 게이트 우회(naiaKey 없어도 전송).
+		// Web/MAS web-core는 브라우저/워커에서 직접 Naia Gateway를 호출하므로 로그인 필수(단, local-bridge 엔진은 제외).
 		if (
-			!isNewCore() &&
+			(!isNewCore() || usesWebAgentCore()) &&
 			!isKioskDemo() &&
 			configuredProvider === "nextain" &&
-			!config?.naiaKey
+			!config?.naiaKey &&
+			getWebChatEngine() !== "local-bridge"
 		) {
 			if (isWebMode()) {
 				openWebLoginPrompt("cloud-llm");
+			} else if (isMasWebCore()) {
+				setShowNoAuthModal(true);
 			}
 			settleInstalledAppReply("", t("apps.loginRequired"));
 			useChatStore.getState().appendStreamChunk(t("apps.loginRequired"));
@@ -5173,8 +5202,33 @@ export function ChatArea({
 				// just a failed message bubble.
 				if (isNaiaAuthWireError(chunk.code)) {
 					const cfg = loadConfig();
-					if (cfg?.provider === "nextain" && cfg.naiaKey) {
-						markNaiaKeyUnauthorized();
+					const errProvider = cfg
+						? (effectiveMainRole(cfg).provider ?? cfg.provider)
+						: undefined;
+					if (errProvider === "nextain") {
+						if (
+							chunk.code === "PROVIDER_AUTH_EXPIRED" ||
+							Boolean(cfg?.naiaKey)
+						) {
+							markNaiaKeyUnauthorized();
+						} else {
+							const authEpoch = localRetryRevision.current;
+							void getNaiaKeySecure()
+								.then((secureKey) => {
+									if (localRetryRevision.current !== authEpoch) return;
+									if (secureKey) {
+										markNaiaKeyUnauthorized();
+									} else if (isMasWebCore()) {
+										setShowNoAuthModal(true);
+									}
+								})
+								.catch(() => {
+									if (localRetryRevision.current !== authEpoch) return;
+									if (isMasWebCore()) {
+										setShowNoAuthModal(true);
+									}
+								});
+						}
 					}
 				}
 				flushThinkingStream();
@@ -7076,23 +7130,30 @@ export function ChatArea({
 						</>
 					)}
 
-					{usesWebAgentCore() && pendingChatApproval && (
-						<ChatApprovalCard
-							pending={pendingChatApproval}
-							onAllowSession={() => {
-								void chatApprovalManager
-									.approveAllInSession(pendingChatApproval.sessionId)
-									.then((res) => {
-										if (res.approved) {
-											setApprovalNotice(
-												"이번 세션의 모든 실행 승인이 자동으로 허용됩니다.",
-											);
-										}
-									});
-							}}
-						/>
-					)}
-					{usesWebAgentCore() && approvalNotice && (
+					{(usesWebAgentCore() ||
+						pendingChatApproval?.sessionId === LOCAL_BRIDGE_APPROVAL_SESSION_ID) &&
+						pendingChatApproval && (
+							<ChatApprovalCard
+								pending={pendingChatApproval}
+								onAllowSession={
+									pendingChatApproval.sessionId ===
+									LOCAL_BRIDGE_APPROVAL_SESSION_ID
+										? undefined
+										: () => {
+												void chatApprovalManager
+													.approveAllInSession(pendingChatApproval.sessionId)
+													.then((res) => {
+														if (res.approved) {
+															setApprovalNotice(
+																"이번 세션의 모든 실행 승인이 자동으로 허용됩니다.",
+															);
+														}
+													});
+											}
+								}
+							/>
+						)}
+					{approvalNotice && (
 						<div
 							className="chat-approval-notice"
 							data-testid="chat-approval-notice"
@@ -7174,7 +7235,7 @@ export function ChatArea({
 									webCloudRecovery) && (
 									<WebModelStatusBar
 										scrollDuringSetup={webWorkspacePending}
-										offerCloudRecovery={!isKioskDemo()}
+										offerCloudRecovery={isWebMode() && !isKioskDemo()}
 										cloudRecoveryOnly={webCloudRecovery}
 										onRetry={canStartLocalModel ? startLocalModel : undefined}
 										onSwitchModel={
@@ -7402,7 +7463,13 @@ export function ChatArea({
 						</span>
 					)}
 					{(isStreaming || outputStage !== null || ttsPlaying) &&
-					!(isWebMode() && pendingChatApproval && input.trim()) ? (
+					!(
+						(usesWebAgentCore() ||
+							pendingChatApproval?.sessionId ===
+								LOCAL_BRIDGE_APPROVAL_SESSION_ID) &&
+						pendingChatApproval &&
+						input.trim()
+					) ? (
 						<button
 							type="button"
 							data-usage-event="chat-area.handle-cancel-streaming-9.click"

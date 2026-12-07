@@ -201,10 +201,116 @@ export interface WebBridgeConfig {
 	availableAdapters?: string[];
 }
 
+export interface WebBridgeApprovalChallenge {
+	approvalId: string;
+	challengeId?: string;
+	approvalCode?: string;
+	tool?: string;
+	summary: string;
+	riskTier?: "standard" | "destructive";
+	expiresAt: number;
+}
+
+export interface WebBridgeApprovalResult {
+	approved: boolean;
+	approvalToken?: string;
+	reason?: string;
+}
+
+export type WebBridgeApprovalHandler = (
+	challenge: WebBridgeApprovalChallenge,
+	opts?: { signal?: AbortSignal },
+) => Promise<WebBridgeApprovalResult>;
+
+export interface BridgeApprovalPromptMessage {
+	kind: "bridge_approval_prompt";
+	requestId: string;
+	challenge: WebBridgeApprovalChallenge;
+}
+
+export interface BridgeApprovalResultMessage {
+	kind: "bridge_approval_result";
+	requestId: string;
+	approved: boolean;
+	approvalToken?: string;
+	reason?: string;
+}
+
+export interface BridgeApprovalRpcPort {
+	postMessage: (message: unknown) => void;
+	addEventListener: (
+		type: "message",
+		listener: (event: MessageEvent) => void,
+	) => void;
+	removeEventListener: (
+		type: "message",
+		listener: (event: MessageEvent) => void,
+	) => void;
+}
+
+/**
+ * Create a worker↔shell approval RPC handler over a MessagePort / worker global
+ * using `bridge_approval_prompt` → `bridge_approval_result` (Spec §2.4).
+ */
+export function createMessagePortBridgeApprovalHandler(
+	port: BridgeApprovalRpcPort,
+): WebBridgeApprovalHandler {
+	let seq = 0;
+	return (challenge, opts) =>
+		new Promise<WebBridgeApprovalResult>((resolve) => {
+			if (opts?.signal?.aborted) {
+				resolve({ approved: false, reason: "cancelled" });
+				return;
+			}
+			const requestId = `bridge-appr-${Date.now()}-${++seq}`;
+			let settled = false;
+			const cleanup = () => {
+				port.removeEventListener("message", onMessage);
+				opts?.signal?.removeEventListener("abort", onAbort);
+			};
+			const finish = (result: WebBridgeApprovalResult) => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolve(result);
+			};
+			const onAbort = () => {
+				finish({ approved: false, reason: "cancelled" });
+			};
+			const onMessage = (event: MessageEvent) => {
+				const data = event.data as Partial<BridgeApprovalResultMessage> | null;
+				if (
+					!data ||
+					data.kind !== "bridge_approval_result" ||
+					data.requestId !== requestId
+				) {
+					return;
+				}
+				finish({
+					approved: data.approved === true,
+					approvalToken:
+						typeof data.approvalToken === "string"
+							? data.approvalToken
+							: undefined,
+					reason: typeof data.reason === "string" ? data.reason : undefined,
+				});
+			};
+			port.addEventListener("message", onMessage);
+			opts?.signal?.addEventListener("abort", onAbort, { once: true });
+			const prompt: BridgeApprovalPromptMessage = {
+				kind: "bridge_approval_prompt",
+				requestId,
+				challenge,
+			};
+			port.postMessage(prompt);
+		});
+}
+
 export interface MakeWebBridgeExecutorDeps {
 	getConfig: () => WebBridgeConfig | null | undefined;
 	fetchImpl?: typeof fetch;
 	timeoutMs?: number;
+	onApprovalRequired?: WebBridgeApprovalHandler;
 }
 
 /**
@@ -573,75 +679,109 @@ export function makeWebBridgeExecutor(
 				return { output: `${call.name} failed (cancelled)`, isError: true };
 			}
 
-			const controller = new AbortController();
-			let timedOut = false;
-			const onOuterAbort = () => controller.abort();
-			opts?.signal?.addEventListener("abort", onOuterAbort, { once: true });
-			const timer = setTimeout(() => {
-				timedOut = true;
-				controller.abort();
-			}, prepared.req.timeoutMs);
+			const sendBridgeRequest = async (
+				extraHeaders?: Record<string, string>,
+			): Promise<{
+				res: Response;
+				timedOut: boolean;
+			}> => {
+				const controller = new AbortController();
+				let timedOut = false;
+				const onOuterAbort = () => controller.abort();
+				opts?.signal?.addEventListener("abort", onOuterAbort, { once: true });
+				const timer = setTimeout(() => {
+					timedOut = true;
+					controller.abort();
+				}, prepared.req.timeoutMs);
+
+				try {
+					const headers: Record<string, string> = {
+						Authorization: `Bearer ${auth.token}`,
+						Accept: "application/json",
+						...(extraHeaders ?? {}),
+					};
+					if (prepared.req.method === "POST") {
+						headers["Content-Type"] = "application/json";
+					}
+
+					let res: Response;
+					if (
+						!deps.fetchImpl &&
+						auth.transportMode === "relay" &&
+						auth.relayUrl &&
+						auth.bridgeId
+					) {
+						const relay = new WssRelayTransport({
+							relayUrl: auth.relayUrl,
+							bridgeId: auth.bridgeId,
+							bearerToken: auth.token,
+						});
+						try {
+							const rpcRes = await relay.request(
+								{
+									method: prepared.req.method,
+									path: prepared.req.path,
+									headers,
+									...(prepared.req.method === "POST"
+										? { body: prepared.req.body ?? {} }
+										: {}),
+								},
+								{ signal: controller.signal },
+							);
+							const bodyText =
+								rpcRes.bodyJson !== undefined
+									? JSON.stringify(rpcRes.bodyJson)
+									: new TextDecoder().decode(rpcRes.bodyBytes);
+							res = new Response(bodyText, {
+								status: rpcRes.status,
+								headers: {
+									"Content-Type":
+										rpcRes.bodyJson !== undefined
+											? "application/json; charset=utf-8"
+											: "text/plain; charset=utf-8",
+									...(rpcRes.headers ?? {}),
+								},
+							});
+						} finally {
+							relay.close();
+						}
+					} else {
+						res = await fetcher(`${auth.baseUrl}${prepared.req.path}`, {
+							method: prepared.req.method,
+							headers,
+							...(prepared.req.method === "POST"
+								? { body: JSON.stringify(prepared.req.body ?? {}) }
+								: {}),
+							signal: controller.signal,
+						});
+					}
+					return { res, timedOut };
+				} catch (err) {
+					if (timedOut) {
+						const timeoutErr = new Error(
+							`${call.name} failed (timeout after ${prepared.req.timeoutMs}ms)`,
+						);
+						(timeoutErr as Error & { isBridgeTimeout?: boolean }).isBridgeTimeout = true;
+						throw timeoutErr;
+					}
+					throw err;
+				} finally {
+					clearTimeout(timer);
+					opts?.signal?.removeEventListener("abort", onOuterAbort);
+				}
+			};
+
+			let approvalTokenUsed = "";
+			const redactSensitive = (text: string): string => {
+				let safe = redactToken(text, auth.token);
+				if (approvalTokenUsed) {
+					safe = redactToken(safe, approvalTokenUsed);
+				}
+				return safe;
+			};
 
 			try {
-				const headers: Record<string, string> = {
-					Authorization: `Bearer ${auth.token}`,
-					Accept: "application/json",
-				};
-				if (prepared.req.method === "POST") {
-					headers["Content-Type"] = "application/json";
-				}
-
-				let res: Response;
-				if (
-					!deps.fetchImpl &&
-					auth.transportMode === "relay" &&
-					auth.relayUrl &&
-					auth.bridgeId
-				) {
-					const relay = new WssRelayTransport({
-						relayUrl: auth.relayUrl,
-						bridgeId: auth.bridgeId,
-						bearerToken: auth.token,
-					});
-					try {
-						const rpcRes = await relay.request(
-							{
-								method: prepared.req.method,
-								path: prepared.req.path,
-								headers,
-								...(prepared.req.method === "POST"
-									? { body: prepared.req.body ?? {} }
-									: {}),
-							},
-							{ signal: controller.signal },
-						);
-						const bodyText =
-							rpcRes.bodyJson !== undefined
-								? JSON.stringify(rpcRes.bodyJson)
-								: new TextDecoder().decode(rpcRes.bodyBytes);
-						res = new Response(bodyText, {
-							status: rpcRes.status,
-							headers: {
-								"Content-Type":
-									rpcRes.bodyJson !== undefined
-										? "application/json; charset=utf-8"
-										: "text/plain; charset=utf-8",
-								...(rpcRes.headers ?? {}),
-							},
-						});
-					} finally {
-						relay.close();
-					}
-				} else {
-					res = await fetcher(`${auth.baseUrl}${prepared.req.path}`, {
-						method: prepared.req.method,
-						headers,
-						...(prepared.req.method === "POST"
-							? { body: JSON.stringify(prepared.req.body ?? {}) }
-							: {}),
-						signal: controller.signal,
-					});
-				}
+				let { res } = await sendBridgeRequest();
 
 				if (res.status === 202) {
 					const rawApproval = (await res.json().catch(() => ({}))) as Record<
@@ -674,27 +814,109 @@ export function makeWebBridgeExecutor(
 						typeof rawApproval.expiresAt === "number"
 							? rawApproval.expiresAt
 							: 0;
-					const approvalPayload: Record<string, unknown> = {
-						ok: false,
-						status: "approval_required",
-						approvalRequired: true,
-						approvalId,
-						summary,
-						expiresAt,
-					};
-					if (typeof rawApproval.tool === "string") {
-						approvalPayload.tool = rawApproval.tool;
-					}
-					if (
+					const riskTier =
 						rawApproval.riskTier === "standard" ||
 						rawApproval.riskTier === "destructive"
-					) {
-						approvalPayload.riskTier = rawApproval.riskTier;
+							? rawApproval.riskTier
+							: undefined;
+					const tool =
+						typeof rawApproval.tool === "string" ? rawApproval.tool : call.name;
+
+					if (deps.onApprovalRequired) {
+						const challenge: WebBridgeApprovalChallenge = {
+							approvalId,
+							...(typeof rawApproval.challengeId === "string" &&
+							rawApproval.challengeId.trim().length > 0
+								? { challengeId: rawApproval.challengeId.trim() }
+								: {}),
+							...(typeof rawApproval.approvalCode === "string" &&
+							rawApproval.approvalCode.trim().length > 0
+								? { approvalCode: rawApproval.approvalCode.trim() }
+								: {}),
+							tool,
+							summary,
+							...(riskTier ? { riskTier } : {}),
+							expiresAt,
+						};
+						const resolution = await deps.onApprovalRequired(challenge, {
+							signal: opts?.signal,
+						});
+						if (!resolution?.approved) {
+							return {
+								output: JSON.stringify(
+									{
+										ok: false,
+										status: "approval_denied",
+										approvalId,
+										reason: resolution?.reason ?? "denied",
+										message: `${call.name} execution was denied by user`,
+									},
+									null,
+									2,
+								),
+								isError: true,
+							};
+						}
+						const approvalToken =
+							typeof resolution.approvalToken === "string"
+								? resolution.approvalToken.trim()
+								: "";
+						if (!approvalToken) {
+							return {
+								output: JSON.stringify(
+									{
+										ok: false,
+										status: "approval_denied",
+										approvalId,
+										reason: "missing_approval_token",
+										message: `${call.name} approval succeeded without a valid approval token`,
+									},
+									null,
+									2,
+								),
+								isError: true,
+							};
+						}
+						approvalTokenUsed = approvalToken;
+						const retried = await sendBridgeRequest({
+							"X-Naia-Approval-Token": approvalToken,
+						});
+						res = retried.res;
+						if (res.status === 202) {
+							return {
+								output: JSON.stringify(
+									{
+										ok: false,
+										status: "approval_required",
+										approvalId,
+										message: `${call.name} still requires approval after token retry`,
+									},
+									null,
+									2,
+								),
+								isError: true,
+							};
+						}
+					} else {
+						const approvalPayload: Record<string, unknown> = {
+							ok: false,
+							status: "approval_required",
+							approvalRequired: true,
+							approvalId,
+							summary,
+							expiresAt,
+						};
+						if (typeof rawApproval.tool === "string") {
+							approvalPayload.tool = rawApproval.tool;
+						}
+						if (riskTier) {
+							approvalPayload.riskTier = riskTier;
+						}
+						return {
+							output: JSON.stringify(approvalPayload, null, 2),
+							isError: false,
+						};
 					}
-					return {
-						output: JSON.stringify(approvalPayload, null, 2),
-						isError: false,
-					};
 				}
 
 				if (!res.ok) {
@@ -717,12 +939,14 @@ export function makeWebBridgeExecutor(
 						// ignore body read error
 					}
 					return {
-						output: formatHttpError(
-							call.name,
-							res.status,
-							errorCode,
-							message,
-							auth.token,
+						output: redactSensitive(
+							formatHttpError(
+								call.name,
+								res.status,
+								errorCode,
+								message,
+								auth.token,
+							),
 						),
 						isError: true,
 					};
@@ -742,13 +966,16 @@ export function makeWebBridgeExecutor(
 					}
 				}
 				return {
-					output: redactToken(output, auth.token),
+					output: redactSensitive(output),
 					isError: false,
 				};
 			} catch (err: unknown) {
-				if (timedOut) {
+				if (
+					err instanceof Error &&
+					(err as Error & { isBridgeTimeout?: boolean }).isBridgeTimeout
+				) {
 					return {
-						output: `${call.name} failed (timeout after ${prepared.req.timeoutMs}ms)`,
+						output: err.message,
 						isError: true,
 					};
 				}
@@ -756,14 +983,11 @@ export function makeWebBridgeExecutor(
 					return { output: `${call.name} failed (cancelled)`, isError: true };
 				}
 				const rawMessage = err instanceof Error ? err.message : String(err);
-				const safeMessage = redactToken(rawMessage, auth.token);
+				const safeMessage = redactSensitive(rawMessage);
 				return {
 					output: `${call.name} failed (로컬 브릿지 네트워크 연결 오류: ${safeMessage || "network error"})`,
 					isError: true,
 				};
-			} finally {
-				clearTimeout(timer);
-				opts?.signal?.removeEventListener("abort", onOuterAbort);
 			}
 		},
 	};

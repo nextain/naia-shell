@@ -12,6 +12,15 @@ import type { WebFs } from "./web-fs";
 
 export const APPROVAL_CODE_REGEX = /\b(APPROVE-[0-9A-F]{8})\b/;
 export const CHAT_APPROVAL_TTL_MS = 300_000;
+export const LOCAL_BRIDGE_APPROVAL_SESSION_ID = "local-bridge";
+
+/**
+ * Spec §2.4 forbids session-wide auto-approval for local-bridge requests so
+ * destructive/high-risk bridge actions always require explicit user confirmation.
+ */
+export function isSessionAutoApprovalForbidden(sessionId: string): boolean {
+	return sessionId === LOCAL_BRIDGE_APPROVAL_SESSION_ID;
+}
 
 const AUTO_APPROVE_WEB_OPFS_TOOLS = new Set<string>([
 	"vivari_workspace_write",
@@ -531,7 +540,10 @@ export function createChatCodeApprovalManager(
 				consumed: false,
 			};
 
-			if (sessionApprovedSessions.has(input.sessionId)) {
+			if (
+				!isSessionAutoApprovalForbidden(input.sessionId) &&
+				sessionApprovedSessions.has(input.sessionId)
+			) {
 				pending.consumed = true;
 				consumedCodes.add(pending.code);
 				void recordDecision(pending, "approved");
@@ -683,6 +695,13 @@ export function createChatCodeApprovalManager(
 
 		async approveAllInSession(sessionId) {
 			const targetSessionId = sessionId ?? active?.pending.sessionId;
+			if (targetSessionId && isSessionAutoApprovalForbidden(targetSessionId)) {
+				return {
+					handled: false,
+					approved: false,
+					reason: "rejected",
+				};
+			}
 			if (targetSessionId) {
 				sessionApprovedSessions.add(targetSessionId);
 			}
@@ -714,7 +733,10 @@ export function createChatCodeApprovalManager(
 		},
 
 		isSessionAutoApproved(sessionId) {
-			return sessionApprovedSessions.has(sessionId);
+			return (
+				!isSessionAutoApprovalForbidden(sessionId) &&
+				sessionApprovedSessions.has(sessionId)
+			);
 		},
 
 		clearSessionAutoApproval(sessionId) {

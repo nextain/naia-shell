@@ -1483,12 +1483,16 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Clone paired naia-agent for MAS Web+Bridge bundle and proto
+      - name: Clone paired naia-agent and naia-agent-web for MAS Web+Bridge bundle and proto
         run: |
           git init ../naia-agent
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
           git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
           git -C ../naia-agent checkout --detach FETCH_HEAD
+          git init ../naia-agent-web
+          git -C ../naia-agent-web remote add origin https://github.com/nextain/naia-agent.git
+          git -C ../naia-agent-web fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").webAgentCommit')"
+          git -C ../naia-agent-web checkout --detach FETCH_HEAD
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
@@ -1510,14 +1514,38 @@ jobs:
           NAIA_BUILD_CHANNEL: mas
           NAIA_STORE_TARGET: mas
           VITE_NAIA_MAS_WEB_CORE: "1"
-          NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent
+          NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent-web
           NAIA_AGENT_PROTO_DIR: ${{ github.workspace }}/../naia-agent/src/main/adapters/grpc
         run: node packages/shell/scripts/stage-runtime.mjs --store mas
+
+      - name: Package macOS App Store (MAS) .pkg installer
+        shell: bash
+        env:
+          MAS_INSTALLER_SIGNING_IDENTITY: ${{ secrets.MAS_INSTALLER_SIGNING_IDENTITY || '' }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="packages/shell/src-tauri/target/release/bundle"
+          APP_PATHS=("$BUNDLE_DIR/macos"/*.app)
+          test "${#APP_PATHS[@]}" -eq 1 && test -d "${APP_PATHS[0]}"
+          APP_PATH="${APP_PATHS[0]}"
+          PRODUCT_NAME="$NAIA_INSTALLER_NAME"
+          VERSION="$(node -p "require('./packages/shell/package.json').version")"
+          PKG_DIR="$BUNDLE_DIR/mas"
+          mkdir -p "$PKG_DIR"
+          PKG_PATH="$PKG_DIR/${PRODUCT_NAME}_${VERSION}_mas.pkg"
+          PRODUCTBUILD_ARGS=(--component "$APP_PATH" /Applications)
+          if [ -n "$MAS_INSTALLER_SIGNING_IDENTITY" ]; then
+            PRODUCTBUILD_ARGS+=(--sign "$MAS_INSTALLER_SIGNING_IDENTITY")
+          fi
+          productbuild "${PRODUCTBUILD_ARGS[@]}" "$PKG_PATH"
+          test -f "$PKG_PATH"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: naia-shell-mas${{ github.event_name == 'workflow_dispatch' && inputs.instance == 'dev' && '-dev' || '' }}-${{ github.sha }}
-          path: packages/shell/src-tauri/target/release/bundle/macos/*.app
+          path: |
+            packages/shell/src-tauri/target/release/bundle/macos/*.app
+            packages/shell/src-tauri/target/release/bundle/mas/*.pkg
           if-no-files-found: error
           retention-days: 14
 

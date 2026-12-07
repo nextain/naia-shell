@@ -1109,7 +1109,7 @@ export function SettingsTab() {
 		"vrm" | "naia-video-avatar"
 	>(
 		existing?.avatarProvider ??
-			(import.meta.env.MODE === "web" ? "vrm" : "naia-video-avatar"),
+			(usesWebAgentCore() ? "vrm" : "naia-video-avatar"),
 	);
 	const [nvaModel, setNvaModel] = useState(existing?.nvaModel ?? "");
 	const [activeBgPath, setActiveBgPath] = useState<string>("");
@@ -1168,7 +1168,7 @@ export function SettingsTab() {
 		};
 	}, []);
 	const [sttProvider, setSttProvider] = useState<SttProviderId>(
-		existing?.sttProvider ?? (isWebMode() ? "web-speech" : ""),
+		existing?.sttProvider ?? (usesWebAgentCore() ? "web-speech" : ""),
 	);
 	const [browserSpeechVoices, setBrowserSpeechVoices] = useState<
 		SpeechSynthesisVoice[]
@@ -1211,7 +1211,7 @@ export function SettingsTab() {
 	}, [activeSettingsTab]);
 	useEffect(() => {
 		if (
-			!isWebMode() ||
+			!usesWebAgentCore() ||
 			typeof window === "undefined" ||
 			!("speechSynthesis" in window)
 		)
@@ -8556,7 +8556,7 @@ export function SettingsTab() {
 								data-testid="stt-provider-section"
 							>
 								<label>{t("settings.sttProvider")}</label>
-								{isWebMode() ? (
+								{usesWebAgentCore() ? (
 									<>
 										<select
 											data-testid="web-stt-provider-select"
@@ -9003,7 +9003,7 @@ export function SettingsTab() {
 
 					{/* TTS Voice picker — dynamic based on provider */}
 					{(() => {
-						if (isWebMode() && ttsProvider === "browser") {
+						if (usesWebAgentCore() && ttsProvider === "browser") {
 							const synthSupported =
 								typeof window !== "undefined" && "speechSynthesis" in window;
 							// R25-v: 현재 언어 목소리를 맨 앞 묶음에, 나머지는 언어별 묶음에 둔다.
