@@ -2,12 +2,21 @@ import crypto from "node:crypto";
 import type { ExecutionManager } from "./adapters.js";
 import type { PairingStore } from "./pairing.js";
 import {
+	type BridgeIdentity,
+	generateBridgeIdentity,
 	hashPairingCode,
 	MAX_RELAY_FRAME_BYTES,
+	MAX_RPC_CHUNK_BYTES,
+	MAX_RPC_PAYLOAD_BYTES,
 	type PairingCodeHashAlg,
 	parseRelayFrame,
 	type RelayFrame,
 	RELAY_PROTOCOL_VERSION,
+	RpcChunkReassembler,
+	type RpcRequestFrame,
+	type RpcStreamEventType,
+	signBridgeChallenge,
+	splitIntoRpcChunks,
 	validateBridgeId,
 } from "./relay-protocol.js";
 import { rejectDisallowedRequestFields } from "./security.js";
@@ -22,13 +31,41 @@ export type EndpointValidatorFn = (
 	endpoint: string,
 ) => Promise<{ ok: true } | { ok: false; reason: string }>;
 
+export interface RelayRpcInvocation {
+	requestId: string;
+	method: string;
+	path: string;
+	headers: Record<string, string>;
+	body?: Buffer;
+	token: string;
+	stream?: boolean;
+	signal: AbortSignal;
+	emitStreamEvent: (event: RpcStreamEventType, data: unknown) => void;
+}
+
+export interface RelayRpcResult {
+	status: number;
+	headers?: Record<string, string>;
+	body?: Buffer | unknown;
+	bodyEncoding?: "json" | "base64";
+	streamed?: boolean;
+}
+
+export type RelayRpcHandler = (
+	req: RelayRpcInvocation,
+) => Promise<RelayRpcResult>;
+
 export interface RelayBridgeClientOptions {
 	relayUrl: string;
-	bridgeId: string;
+	bridgeId?: string;
+	identity?: BridgeIdentity;
 	pairingStore: PairingStore;
 	executionManager: ExecutionManager;
 	pairingCode?: string;
 	pairingCodeHash?: string;
+	localBaseUrl?: string;
+	rpcHandler?: RelayRpcHandler;
+	maxRpcPayloadBytes?: number;
 	validateEndpoint?: EndpointValidatorFn;
 	reconnectDelayMs?: number;
 	heartbeatMs?: number;
@@ -38,8 +75,10 @@ export interface RelayBridgeClientOptions {
 
 export interface RelayBridgeClientHandle {
 	readonly bridgeId: string;
+	readonly identity: BridgeIdentity;
 	readonly ready: Promise<{ bridgeId: string; sessionId: string }>;
 	isConnected: () => boolean;
+	updatePairingCode: (pairingCode: string) => void;
 	close: () => Promise<void>;
 }
 
@@ -107,11 +146,27 @@ function buildBridgeWebSocketUrl(baseUrl: URL, bridgeId: string): string {
 	return target.toString();
 }
 
+function isPublicRpcPath(reqPath: string): boolean {
+	const pathname = reqPath.split("?")[0];
+	return pathname === "/health" || pathname === "/v1/health";
+}
+
+function encodeInlineRpcBody(frame: RpcRequestFrame): Buffer | undefined {
+	if (frame.body === undefined) return undefined;
+	if (frame.bodyEncoding === "base64" && typeof frame.body === "string") {
+		return Buffer.from(frame.body, "base64");
+	}
+	if (typeof frame.body === "string") {
+		return Buffer.from(frame.body, "utf8");
+	}
+	return Buffer.from(JSON.stringify(frame.body), "utf8");
+}
+
 /**
- * Outbound WSS relay bridge client [§5.2 item 4, §9 Phase 3].
+ * Outbound WSS relay bridge client [§2.2, §2.3].
  * Connects outbound from user PC `naia-bridge` to the relay server,
- * handles local PairingStore verification and ExecutionManager streaming,
- * with heartbeat and exponential-backoff reconnection.
+ * authenticates via Ed25519 challenge-response, handles local PairingStore verification,
+ * ExecutionManager streaming, and <=64KB chunked generic RPC tunneling.
  */
 export function createRelayBridgeClient(
 	options: RelayBridgeClientOptions,
@@ -120,23 +175,26 @@ export function createRelayBridgeClient(
 	if (!urlCheck.ok) {
 		throw new Error(urlCheck.reason);
 	}
-	if (!validateBridgeId(options.bridgeId)) {
-		throw new Error(`Invalid bridgeId: ${options.bridgeId}`);
+
+	const identity = options.identity ?? generateBridgeIdentity();
+	const bridgeId = options.bridgeId ?? identity.bridgeId;
+	if (!validateBridgeId(bridgeId)) {
+		throw new Error(`Invalid bridgeId: ${bridgeId}`);
 	}
 
-	const bridgeId = options.bridgeId;
 	const wsUrl = buildBridgeWebSocketUrl(urlCheck.url, bridgeId);
 	const baseReconnectDelayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
 	const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+	const maxRpcPayloadBytes = options.maxRpcPayloadBytes ?? MAX_RPC_PAYLOAD_BYTES;
 	const wsFactory = options.webSocketFactory ?? ((url: string) => new WebSocket(url));
 
-	const pairingCodeHash =
+	let pairingCodeHash =
 		options.pairingCode !== undefined
 			? hashPairingCode(options.pairingCode)
 			: options.pairingCodeHash ??
 				options.pairingStore.getActiveCodeHashHex() ??
 				hashPairingCode(crypto.randomBytes(16).toString("hex"));
-	const pairingCodeHashAlg: PairingCodeHashAlg | undefined =
+	let pairingCodeHashAlg: PairingCodeHashAlg | undefined =
 		pairingCodeHash.length === 128
 			? "sha512"
 			: pairingCodeHash.length === 64
@@ -149,6 +207,13 @@ export function createRelayBridgeClient(
 	let reconnectAttempt = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+	const pendingChunkedRpc = new Map<string, RpcRequestFrame>();
+	const rpcReassembler = new RpcChunkReassembler({
+		maxChunkBytes: MAX_RPC_CHUNK_BYTES,
+		maxTotalBytes: maxRpcPayloadBytes,
+	});
+	const activeRpcAborts = new Map<string, AbortController>();
 
 	let resolveReady!: (value: { bridgeId: string; sessionId: string }) => void;
 	let rejectReady!: (reason?: unknown) => void;
@@ -213,6 +278,246 @@ export function createRelayBridgeClient(
 		reconnectTimer.unref?.();
 	}
 
+	function sendRpcResponsePayload(
+		requestId: string,
+		status: number,
+		headers: Record<string, string> | undefined,
+		body: Buffer | unknown,
+		preferredEncoding?: "json" | "base64",
+	): void {
+		if (body === undefined) {
+			sendFrame({
+				type: "rpc_response",
+				requestId,
+				status,
+				...(headers ? { headers } : {}),
+			});
+			return;
+		}
+
+		const isBuf = Buffer.isBuffer(body);
+		const rawBytes = isBuf
+			? body
+			: typeof body === "string"
+				? Buffer.from(body, "utf8")
+				: Buffer.from(JSON.stringify(body), "utf8");
+
+		if (rawBytes.byteLength > maxRpcPayloadBytes) {
+			sendFrame({
+				type: "rpc_response",
+				requestId,
+				status: 413,
+				body: {
+					error: "payload_too_large",
+					message: `RPC response exceeds maximum size of ${maxRpcPayloadBytes} bytes`,
+				},
+				bodyEncoding: "json",
+			});
+			return;
+		}
+
+		if (rawBytes.byteLength > MAX_RPC_CHUNK_BYTES) {
+			const chunks = splitIntoRpcChunks(requestId, rawBytes, "rpc_response_chunk", {
+				chunkSize: MAX_RPC_CHUNK_BYTES,
+				maxTotalBytes: maxRpcPayloadBytes,
+			});
+			sendFrame({
+				type: "rpc_response",
+				requestId,
+				status,
+				...(headers ? { headers } : {}),
+				bodyEncoding: "chunked",
+			});
+			for (const chunk of chunks) {
+				sendFrame(chunk);
+			}
+			return;
+		}
+
+		if (isBuf || preferredEncoding === "base64") {
+			sendFrame({
+				type: "rpc_response",
+				requestId,
+				status,
+				...(headers ? { headers } : {}),
+				body: rawBytes.toString("base64"),
+				bodyEncoding: "base64",
+			});
+			return;
+		}
+
+		sendFrame({
+			type: "rpc_response",
+			requestId,
+			status,
+			...(headers ? { headers } : {}),
+			body,
+			bodyEncoding: "json",
+		});
+	}
+
+	async function executeLocalHttpRpc(req: RelayRpcInvocation): Promise<RelayRpcResult> {
+		if (!options.localBaseUrl) {
+			return {
+				status: 501,
+				body: {
+					error: "rpc_not_configured",
+					message: "Bridge relay client has no localBaseUrl or rpcHandler configured",
+				},
+			};
+		}
+
+		const targetUrl = new URL(req.path, options.localBaseUrl);
+		const headers: Record<string, string> = {};
+		for (const [k, v] of Object.entries(req.headers)) {
+			const lower = k.toLowerCase();
+			if (lower === "host" || lower === "origin" || lower === "connection") continue;
+			headers[k] = v;
+		}
+		if (req.token) {
+			headers.authorization = `Bearer ${req.token}`;
+		}
+		if (req.body && !headers["content-type"] && !headers["Content-Type"]) {
+			headers["content-type"] = "application/json";
+		}
+
+		const init: RequestInit = {
+			method: req.method,
+			headers,
+			signal: req.signal,
+		};
+		if (req.body && req.method !== "GET" && req.method !== "HEAD") {
+			init.body = new Uint8Array(req.body);
+		}
+
+		const res = await fetch(targetUrl.toString(), init);
+		const respHeaders: Record<string, string> = {};
+		res.headers.forEach((v, k) => {
+			respHeaders[k] = v;
+		});
+
+		const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+		if (req.stream && contentType.includes("text/event-stream") && res.body) {
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			let sseBuf = "";
+			let currentEvent: RpcStreamEventType = "delta";
+			try {
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					sseBuf += decoder.decode(value, { stream: true });
+					const lines = sseBuf.split(/\r?\n/);
+					sseBuf = lines.pop() ?? "";
+					for (const line of lines) {
+						if (line.startsWith("event:")) {
+							const ev = line.slice(6).trim();
+							if (
+								ev === "status" ||
+								ev === "stderr" ||
+								ev === "delta" ||
+								ev === "tool" ||
+								ev === "done" ||
+								ev === "error"
+							) {
+								currentEvent = ev;
+							}
+						} else if (line.startsWith("data:")) {
+							const rawData = line.slice(5).trim();
+							let parsedData: unknown = rawData;
+							try {
+								parsedData = JSON.parse(rawData);
+							} catch {
+								// keep raw string
+							}
+							req.emitStreamEvent(currentEvent, parsedData);
+						}
+					}
+				}
+			} finally {
+				reader.releaseLock();
+			}
+			return { status: res.status, headers: respHeaders, streamed: true };
+		}
+
+		const arrayBuf = await res.arrayBuffer();
+		const bodyBuf = Buffer.from(arrayBuf);
+		if (contentType.includes("application/json") && bodyBuf.byteLength <= MAX_RPC_CHUNK_BYTES) {
+			try {
+				return {
+					status: res.status,
+					headers: respHeaders,
+					body: JSON.parse(bodyBuf.toString("utf8")),
+					bodyEncoding: "json",
+				};
+			} catch {
+				// fall back to raw buffer
+			}
+		}
+		return {
+			status: res.status,
+			headers: respHeaders,
+			body: bodyBuf,
+			bodyEncoding: "base64",
+		};
+	}
+
+	async function dispatchRpcRequest(
+		frame: RpcRequestFrame,
+		bodyBuf?: Buffer,
+	): Promise<void> {
+		const controller = new AbortController();
+		activeRpcAborts.set(frame.requestId, controller);
+		try {
+			const invocation: RelayRpcInvocation = {
+				requestId: frame.requestId,
+				method: frame.method,
+				path: frame.path,
+				headers: frame.headers ?? {},
+				...(bodyBuf !== undefined ? { body: bodyBuf } : {}),
+				token: frame.token,
+				stream: frame.stream,
+				signal: controller.signal,
+				emitStreamEvent: (event, data) => {
+					sendFrame({
+						type: "rpc_chunk",
+						requestId: frame.requestId,
+						event,
+						data,
+					});
+				},
+			};
+
+			const result = options.rpcHandler
+				? await options.rpcHandler(invocation)
+				: await executeLocalHttpRpc(invocation);
+
+			if (!result.streamed) {
+				sendRpcResponsePayload(
+					frame.requestId,
+					result.status,
+					result.headers,
+					result.body,
+					result.bodyEncoding,
+				);
+			}
+		} catch (err) {
+			const aborted = controller.signal.aborted;
+			sendRpcResponsePayload(
+				frame.requestId,
+				aborted ? 499 : 502,
+				undefined,
+				{
+					error: aborted ? "aborted" : "rpc_error",
+					message: err instanceof Error ? err.message : String(err),
+				},
+				"json",
+			);
+		} finally {
+			activeRpcAborts.delete(frame.requestId);
+		}
+	}
+
 	async function handleIncomingMessage(raw: string): Promise<void> {
 		const parsed = parseRelayFrame(raw, MAX_RELAY_FRAME_BYTES);
 		if (!parsed.ok) {
@@ -227,6 +532,28 @@ export function createRelayBridgeClient(
 
 		const frame = parsed.frame;
 		switch (frame.type) {
+			case "bridge_challenge": {
+				const signature = signBridgeChallenge(
+					identity.privateKeyPem,
+					bridgeId,
+					frame.nonce,
+					frame.ts,
+				);
+				sendFrame({
+					type: "bridge_register",
+					bridgeId,
+					publicKey: identity.publicKey,
+					signature,
+					signatureAlg: identity.alg,
+					nonce: frame.nonce,
+					ts: frame.ts,
+					pairingCodeHash,
+					...(pairingCodeHashAlg !== undefined ? { pairingCodeHashAlg } : {}),
+					protocolVersion: RELAY_PROTOCOL_VERSION,
+				});
+				break;
+			}
+
 			case "bridge_registered": {
 				connected = true;
 				reconnectAttempt = 0;
@@ -245,7 +572,9 @@ export function createRelayBridgeClient(
 			}
 
 			case "client_pair": {
-				const clientIpKey = `relay:${frame.clientId ?? "client"}`;
+				const clientIpKey = frame.clientIp
+					? `relay-ip:${frame.clientIp}`
+					: `relay:${frame.clientId ?? "client"}`;
 				const result = await options.pairingStore.exchangeCode(
 					frame.code,
 					clientIpKey,
@@ -263,8 +592,95 @@ export function createRelayBridgeClient(
 						type: "client_pair_result",
 						ok: false,
 						errorCode: result.code,
+						status: result.status,
 						...(frame.clientId !== undefined ? { clientId: frame.clientId } : {}),
 					});
+				}
+				break;
+			}
+
+			case "rpc_request": {
+				if (!isPublicRpcPath(frame.path)) {
+					const auth = options.pairingStore.verifyToken(frame.token);
+					if (!auth.valid) {
+						sendRpcResponsePayload(
+							frame.requestId,
+							401,
+							undefined,
+							{ error: "invalid_token", message: "Invalid or expired bearer token" },
+							"json",
+						);
+						return;
+					}
+				}
+
+				if (frame.bodyEncoding === "chunked") {
+					pendingChunkedRpc.set(frame.requestId, frame);
+					return;
+				}
+
+				const bodyBuf = encodeInlineRpcBody(frame);
+				if (bodyBuf && bodyBuf.byteLength > maxRpcPayloadBytes) {
+					sendRpcResponsePayload(
+						frame.requestId,
+						413,
+						undefined,
+						{ error: "payload_too_large", message: "RPC request payload too large" },
+						"json",
+					);
+					return;
+				}
+				void dispatchRpcRequest(frame, bodyBuf);
+				break;
+			}
+
+			case "rpc_request_chunk": {
+				const pending = pendingChunkedRpc.get(frame.requestId);
+				if (!pending) {
+					rpcReassembler.abort(frame.requestId);
+					sendRpcResponsePayload(
+						frame.requestId,
+						400,
+						undefined,
+						{
+							error: "corrupt_chunk",
+							message: "Received rpc_request_chunk without active chunked rpc_request",
+						},
+						"json",
+					);
+					return;
+				}
+
+				const pushed = rpcReassembler.push(frame);
+				if (!pushed.ok) {
+					pendingChunkedRpc.delete(frame.requestId);
+					sendRpcResponsePayload(
+						frame.requestId,
+						pushed.status,
+						undefined,
+						{ error: pushed.code, message: pushed.message },
+						"json",
+					);
+					return;
+				}
+
+				if (pushed.done) {
+					pendingChunkedRpc.delete(frame.requestId);
+					void dispatchRpcRequest(pending, pushed.data);
+				}
+				break;
+			}
+
+			case "rpc_abort": {
+				const auth = options.pairingStore.verifyToken(frame.token);
+				if (!auth.valid) {
+					return;
+				}
+				pendingChunkedRpc.delete(frame.requestId);
+				rpcReassembler.abort(frame.requestId);
+				const ctrl = activeRpcAborts.get(frame.requestId);
+				if (ctrl) {
+					ctrl.abort();
 				}
 				break;
 			}
@@ -378,13 +794,7 @@ export function createRelayBridgeClient(
 				socket.close();
 				return;
 			}
-			sendFrame({
-				type: "bridge_register",
-				bridgeId,
-				pairingCodeHash,
-				...(pairingCodeHashAlg !== undefined ? { pairingCodeHashAlg } : {}),
-				protocolVersion: RELAY_PROTOCOL_VERSION,
-			});
+			// Wait for `bridge_challenge` from relay server before sending signed `bridge_register`
 			startHeartbeat();
 		});
 
@@ -396,6 +806,12 @@ export function createRelayBridgeClient(
 		socket.addEventListener("close", () => {
 			stopHeartbeat();
 			connected = false;
+			pendingChunkedRpc.clear();
+			rpcReassembler.clear();
+			for (const ctrl of activeRpcAborts.values()) {
+				ctrl.abort();
+			}
+			activeRpcAborts.clear();
 			if (ws === socket) {
 				ws = null;
 			}
@@ -413,8 +829,20 @@ export function createRelayBridgeClient(
 
 	return {
 		bridgeId,
+		identity,
 		ready,
 		isConnected: () => connected,
+		updatePairingCode: (nextCode: string) => {
+			pairingCodeHash = hashPairingCode(nextCode);
+			pairingCodeHashAlg = "sha512";
+			if (connected) {
+				sendFrame({
+					type: "bridge_pairing_update",
+					pairingCodeHash,
+					pairingCodeHashAlg,
+				});
+			}
+		},
 		close: async () => {
 			if (closed) return;
 			closed = true;
@@ -427,6 +855,12 @@ export function createRelayBridgeClient(
 			}
 			stopHeartbeat();
 			options.executionManager.abortAll();
+			for (const ctrl of activeRpcAborts.values()) {
+				ctrl.abort();
+			}
+			activeRpcAborts.clear();
+			pendingChunkedRpc.clear();
+			rpcReassembler.clear();
 
 			const currentSocket = ws;
 			ws = null;
