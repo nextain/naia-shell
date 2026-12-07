@@ -63,7 +63,7 @@ import {
 	createAudioVrmLipSync,
 	createBrowserVrmLipSync,
 } from "../vrm/lip-sync";
-import { isWebMode } from "../web-runtime/web-assets";
+import { usesWebAgentCore } from "../web-runtime/mas-web-core";
 import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
 import { runKioskVoiceSlot } from "./kiosk-voice-gate";
@@ -544,7 +544,10 @@ export function createSentenceTtsPipeline(
 	) => {
 		const aligned = await gatewayAlignedSource(request);
 		if (aligned) return aligned;
-		if ((!isWebMode() && !isKioskDemo()) || request.audio.kind !== "whole") {
+		if (
+			(!usesWebAgentCore() && !isKioskDemo()) ||
+			request.audio.kind !== "whole"
+		) {
 			return null;
 		}
 		const cfg = deps.getVoiceConfig();
@@ -606,14 +609,18 @@ export function createSentenceTtsPipeline(
 		deps.getAlignedSpeechPlanSource
 			? deps.getAlignedSpeechPlanSource()
 			: (getAlignedSpeechPlanSource() ??
-				(deps.getVoiceConfig()?.naiaKey || isWebMode() || isKioskDemo()
+				(deps.getVoiceConfig()?.naiaKey ||
+				usesWebAgentCore() ||
+				isKioskDemo()
 					? defaultGatewayWithUnitsSource
 					: null));
 	const browserSource = () =>
 		deps.getBrowserSpeechPlanSource
 			? deps.getBrowserSpeechPlanSource()
 			: (getBrowserSpeechPlanSource() ??
-				(isWebMode() || isKioskDemo() ? defaultWebBrowserSource : null));
+				(usesWebAgentCore() || isKioskDemo()
+					? defaultWebBrowserSource
+					: null));
 
 	// Strict single-audio-engine mutual exclusion between AudioQueue (cloud/DragonHD)
 	// and browser speechSynthesis: at most ONE engine may produce audio at any instant.
@@ -1611,7 +1618,7 @@ export function createSentenceTtsPipeline(
 				const isCurrentBrowserTurn = () =>
 					browserGeneration === deps.getBrowserTurnGeneration();
 				const utter = new SpeechSynthesisUtterance(clean);
-				if (isWebMode()) {
+				if (usesWebAgentCore()) {
 					const requestedVoice = voiceCfg?.voice?.trim();
 					const voices =
 						typeof window.speechSynthesis.getVoices === "function"

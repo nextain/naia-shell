@@ -23,6 +23,7 @@ import {
 	naiaLaunchMode,
 	resolveNaiaInstance,
 } from "./naia-instance-urls";
+import { usesWebAgentCore } from "./web-runtime/mas-web-core";
 import {
 	isWebMode,
 	normalizeRetiredWebBackgroundInRecord,
@@ -749,7 +750,7 @@ export function loadConfig(): AppConfig | null {
 		// Default STT/TTS provider:
 		// - In web mode: browser built-in SpeechRecognition ("web-speech") and speechSynthesis ("browser").
 		// - On desktop: web-speech on Windows/macOS (Chromium WebView), vosk on Linux (WebKitGTK).
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			if (
 				!config.sttProvider ||
 				config.sttProvider === "vosk" ||

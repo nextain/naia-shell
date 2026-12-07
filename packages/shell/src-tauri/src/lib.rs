@@ -13568,6 +13568,10 @@ mod conversation_io_tests {
 /// Also updates the credentials manifest at `{adk_path}/naia-settings/credentials`.
 #[tauri::command]
 async fn write_agent_key(adk_path: String, env_key: String, value: String) -> Result<(), String> {
+    if !distribution::detect_current_channel().allows_keychain_cli_spawn() {
+        log_verbose("[Naia] MAS App Sandbox: skipping write_agent_key external keychain CLI spawn");
+        return Ok(());
+    }
     let value = zeroize::Zeroizing::new(value);
     #[cfg(not(target_os = "macos"))]
     use std::io::Write as _;
@@ -13718,6 +13722,10 @@ async fn write_agent_key(adk_path: String, env_key: String, value: String) -> Re
 }
 
 async fn remove_agent_key(adk_path: &str, env_key: &str) -> Result<(), String> {
+    if !distribution::detect_current_channel().allows_keychain_cli_spawn() {
+        log_verbose("[Naia] MAS App Sandbox: skipping remove_agent_key external keychain CLI spawn");
+        return Ok(());
+    }
     let settings_dir = std::path::PathBuf::from(adk_path).join("naia-settings");
     #[cfg(target_os = "windows")]
     {
@@ -13907,7 +13915,9 @@ async fn write_naia_path_cache(
             return Ok(());
         };
         let changed = naia_path_cache_changed(&cache_path, &adk_path);
-        if changed {
+        let embedded_agent_allowed =
+            distribution::detect_current_channel().allows_embedded_agent_and_bgm();
+        if changed && embedded_agent_allowed {
             // Reserve before mutating either native or in-memory scope. A
             // debounce rejection must leave the old path/process/cache
             // coherent rather than exposing B while A is still running.
@@ -13927,6 +13937,11 @@ async fn write_naia_path_cache(
         {
             let mut startup_guard = state.startup_messages.lock().unwrap();
             startup_guard.set_scope(&adk_path)?;
+        }
+
+        if !embedded_agent_allowed {
+            log_verbose("[Naia] MAS App Sandbox: skipping agent-core restart in write_naia_path_cache");
+            return Ok(());
         }
 
         // `changed` is based on the native path file. The in-memory cache
@@ -14911,11 +14926,15 @@ pub fn run() {
             // `naia://` 誘몃벑濡??고쉶). ?숈씪 query parameter shape ??
             // process_deep_link_url 洹몃?濡??쒖슜. Best-effort: bind ?ㅽ뙣 ??
             // (port 異⑸룎 ?? 寃쎄퀬留?+ deep-link path 濡쒕쭔 ?숈옉.
-            let oauth_state_clone = state.oauth_state.clone();
-            if let Err(e) =
-                spawn_oauth_callback_server(app_handle.clone(), oauth_state_clone)
-            {
-                log_both(&format!("[Naia] {}", e));
+            if distribution::detect_current_channel().allows_oauth_loopback_server() {
+                let oauth_state_clone = state.oauth_state.clone();
+                if let Err(e) =
+                    spawn_oauth_callback_server(app_handle.clone(), oauth_state_clone)
+                {
+                    log_both(&format!("[Naia] {}", e));
+                }
+            } else {
+                log_both("[Naia] MAS App Sandbox: skipping OAuth loopback callback server (using naia:// deep-link)");
             }
 
             // Register deep-link handler for naia:// URI scheme.
@@ -15239,60 +15258,64 @@ pub fn run() {
                 }
             }
 
-            // #582 S6b: 시작 조정 — 크래시가 남긴 감독자·Chromium 을 marker 로 회수한다 (계약 4.8).
-            crate::ego_host::reap_current_adk();
-            // Then spawn Agent (naia-agent replaces OpenClaw gateway ??handles all tools directly)
-            let agent_spawn = with_discord_lifecycle(&state.discord_lifecycle, || {
-                ensure_agent_relaunch_not_pending(&state)?;
-                let process = spawn_agent_core(
-                    &app_handle,
-                    &audit_db,
-                    &state.discord_quarantined,
-                    &state.discord_pending_reapers,
-                    false,
-                )?;
-                let mut guard = lock_or_recover(&state.agent, "state.agent(setup)");
-                *guard = Some(process);
-                Ok::<(), String>(())
-            });
-            match agent_spawn {
-                Ok(()) => {
-                    log_both("[Naia] agent-core started");
-                    // Emit running:true ??naia-agent is the tool backend after #201
-                    let _ = app_handle.emit(
-                        "gateway_status",
-                        serde_json::json!({ "running": true, "managed": true }),
-                    );
-                }
-                Err(e) => {
-                    log_both(&format!("[Naia] agent-core not available: {}", e));
-                    log_both("[Naia] Running without agent (chat will be unavailable)");
-                }
-            }
-
-            // Spawn YouTube BGM HTTP server (port 18791) ??#335.
-            // Standalone sidecar because the preferred standalone naia-agent
-            // submodule (lib.rs:912-928) lacks startYoutubeServer(), so the
-            // shell BGM player would otherwise get connection-refused on 18791.
-            // Prefer a free port over silently running without BGM (#637).
-            match spawn_youtube_bgm_server(&app_handle) {
-                Ok(process) => {
-                    let port = process.port;
-                    let mut guard =
-                        lock_or_recover(&state.bgm_server, "state.bgm_server(setup)");
+            if distribution::detect_current_channel().allows_embedded_agent_and_bgm() {
+                // #582 S6b: 시작 조정 — 크래시가 남긴 감독자·Chromium 을 marker 로 회수한다 (계약 4.8).
+                crate::ego_host::reap_current_adk();
+                // Then spawn Agent (naia-agent replaces OpenClaw gateway ??handles all tools directly)
+                let agent_spawn = with_discord_lifecycle(&state.discord_lifecycle, || {
+                    ensure_agent_relaunch_not_pending(&state)?;
+                    let process = spawn_agent_core(
+                        &app_handle,
+                        &audit_db,
+                        &state.discord_quarantined,
+                        &state.discord_pending_reapers,
+                        false,
+                    )?;
+                    let mut guard = lock_or_recover(&state.agent, "state.agent(setup)");
                     *guard = Some(process);
-                    let _ = app_handle.emit(
-                        "bgm_server_status",
-                        serde_json::json!({ "ready": true, "port": port }),
-                    );
+                    Ok::<(), String>(())
+                });
+                match agent_spawn {
+                    Ok(()) => {
+                        log_both("[Naia] agent-core started");
+                        // Emit running:true ??naia-agent is the tool backend after #201
+                        let _ = app_handle.emit(
+                            "gateway_status",
+                            serde_json::json!({ "running": true, "managed": true }),
+                        );
+                    }
+                    Err(e) => {
+                        log_both(&format!("[Naia] agent-core not available: {}", e));
+                        log_both("[Naia] Running without agent (chat will be unavailable)");
+                    }
                 }
-                Err(e) => {
-                    log_both(&format!("[Naia] BGM server not available: {}", e));
-                    let _ = app_handle.emit(
-                        "bgm_server_status",
-                        serde_json::json!({ "ready": false, "error": e }),
-                    );
+
+                // Spawn YouTube BGM HTTP server (port 18791) ??#335.
+                // Standalone sidecar because the preferred standalone naia-agent
+                // submodule (lib.rs:912-928) lacks startYoutubeServer(), so the
+                // shell BGM player would otherwise get connection-refused on 18791.
+                // Prefer a free port over silently running without BGM (#637).
+                match spawn_youtube_bgm_server(&app_handle) {
+                    Ok(process) => {
+                        let port = process.port;
+                        let mut guard =
+                            lock_or_recover(&state.bgm_server, "state.bgm_server(setup)");
+                        *guard = Some(process);
+                        let _ = app_handle.emit(
+                            "bgm_server_status",
+                            serde_json::json!({ "ready": true, "port": port }),
+                        );
+                    }
+                    Err(e) => {
+                        log_both(&format!("[Naia] BGM server not available: {}", e));
+                        let _ = app_handle.emit(
+                            "bgm_server_status",
+                            serde_json::json!({ "ready": false, "error": e }),
+                        );
+                    }
                 }
+            } else {
+                log_both("[Naia] MAS App Sandbox: skipping embedded agent-core and BGM sidecar spawn");
             }
 
             Ok(())

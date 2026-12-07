@@ -51,6 +51,10 @@ import {
 import { type Locale, type TranslationKey, getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
+	buildDesktopOAuthLoginParams,
+	isMasWebCore,
+} from "../lib/web-runtime/mas-web-core";
+import {
 	fetchLabBalancePayload,
 	parseLabCredits,
 	primeLabCredits,
@@ -1354,21 +1358,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			const state = await invoke<string>("generate_oauth_state").catch(
 				() => "",
 			);
-			const params = new URLSearchParams({
-				redirect: "desktop",
-				// www.naia.land buildLoginRedirect requires BOTH redirect=desktop
-				// AND app=naia-os (2026-05-28 security gate) — without `app` it
-				// redirects to /dashboard and the desktop callback never fires.
-				app: "naia-os",
-				source: "desktop",
-				// #341 옵션 B — Linux dev:tauri 에서 naia:// scheme OS 미등록
-				// 우회. Rust 측이 127.0.0.1:18792/auth/callback 에서 HTTP 로
-				// 받아 동일한 naia_auth_complete 이벤트 emit. 운영 웹 측이
-				// redirect_uri 받으면 그 URL 로 redirect; 받지 못해도 기존
-				// deep-link path 가 fallback.
-				redirect_uri: OAUTH_CALLBACK_URL,
+			const params = buildDesktopOAuthLoginParams({
+				state,
+				callbackUrl: OAUTH_CALLBACK_URL,
 			});
-			if (state) params.set("state", state);
 			await openUrl(
 				`${getNaiaWebBaseUrl()}/${lang}/login?${params.toString()}`,
 			);
@@ -1557,7 +1550,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			);
 			assertCurrentAdk();
 			// Write naiaKey to OS keychain so standalone naia-agent can read it.
-			if (!web && typeof completedFlat.naiaKey === "string")
+			if (!web && !isMasWebCore() && typeof completedFlat.naiaKey === "string")
 				await writeAgentKeyStrictAtPath(
 					String(completedFlat.provider || "nextain"),
 					"naiaKey",

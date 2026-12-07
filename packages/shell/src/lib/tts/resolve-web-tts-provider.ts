@@ -6,7 +6,7 @@ import {
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 } from "../web-runtime/local-bridge-client";
-import { isWebMode } from "../web-runtime/web-assets";
+import { usesWebAgentCore } from "../web-runtime/mas-web-core";
 import { isValidWebAuthKey } from "../web-runtime/web-auth";
 import { getDefaultDragonVoiceForLocale } from "./dragon-voice-defaults";
 
@@ -98,7 +98,7 @@ export function resolveEffectiveTtsProvider(
 		}
 	}
 
-	if (isWebMode()) {
+	if (usesWebAgentCore()) {
 		if (config.ttsProvider === "browser") {
 			return "browser";
 		}

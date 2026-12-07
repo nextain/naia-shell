@@ -83,6 +83,12 @@ export function setWebAssetsModeForTests(value: boolean | null): void {
 	syncWebModeRootAttribute();
 }
 
+export {
+	isMasWebCore,
+	setMasWebCoreForTests,
+	usesWebAgentCore,
+} from "./mas-web-core";
+
 export type WebBackgroundAssetKind = "image" | "video";
 
 export interface WebBundledAsset {

@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Naia uses the microphone for live voice conversation and speech-to-text input.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Naia uses speech recognition for live voice input and hands-free conversation.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
