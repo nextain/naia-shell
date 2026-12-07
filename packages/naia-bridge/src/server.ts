@@ -105,6 +105,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	extraAllowedOrigins?: string[];
 	now?: () => number;
 	leaseManager?: LeaseManager;
+	remoteAuthority?: boolean;
 	turnHooks?: TurnMemoryHooks;
 	webFetchImpl?: typeof fetch;
 	dnsLookupImpl?: WebDnsLookupFn;
@@ -568,6 +569,7 @@ export async function createBridgeServer(
 				detectLocalGpus(options.nvidiaSmiRunner),
 				probeLocalVoiceEngine({
 					voiceBaseUrl: options.localVoiceBaseUrl,
+					allowLanVoice: options.allowLanVoice,
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
 				}),
 			]);
@@ -611,6 +613,7 @@ export async function createBridgeServer(
 				},
 				{
 					voiceBaseUrl: options.localVoiceBaseUrl,
+					allowLanVoice: options.allowLanVoice,
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
 				},
 			);
@@ -639,7 +642,14 @@ export async function createBridgeServer(
 				return;
 			}
 			const ownerId = url.searchParams.get("ownerId")?.trim() ?? "";
-			const status = options.leaseManager.getLeaseStatus({ selfOwnerId: ownerId });
+			const remoteAuthority =
+				options.remoteAuthority === true ||
+				url.searchParams.get("remoteAuthority") === "1" ||
+				url.searchParams.get("remoteAuthority") === "true";
+			const status = options.leaseManager.getLeaseStatus({
+				selfOwnerId: ownerId,
+				remoteAuthority,
+			});
 			sendJson(res, 200, status);
 			return;
 		}
@@ -823,6 +833,63 @@ export async function createBridgeServer(
 			const workspaceRoot = isAgentFs
 				? (options.agentWorkspaceDir ?? path.join(options.stateDir, "agent-workspace"))
 				: (options.workspaceDir ?? resolveDefaultWorkspaceDir());
+			const checkAgentFsApproval = async (
+				action: string,
+				summary: string,
+				bodyForDigest: Record<string, unknown>,
+				riskTier: "standard" | "destructive" = "standard",
+			): Promise<boolean> => {
+				if (!isAgentFs || options.requireApproval !== true) return true;
+				const digest = computeApprovalDigest({
+					tokenId,
+					method,
+					path: pathname,
+					body: bodyForDigest,
+				});
+				const approvalHeader = req.headers["x-naia-approval-token"];
+				const approvalToken =
+					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
+				const hasGrant =
+					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
+					approvalCoordinator.hasSessionGrant({
+						tokenId,
+						tool: action,
+						commandBasename: action,
+						cwd: workspaceRoot,
+					});
+				if (hasGrant) {
+					return true;
+				}
+				const pending = approvalCoordinator.createApproval({
+					tool: action,
+					summary,
+					digest,
+					cwd: workspaceRoot,
+					riskTier,
+					tokenId,
+					commandBasename: action,
+				});
+				await auditLogger.record({
+					event: "agent_fs_approval_required",
+					method,
+					path: pathname,
+					status: 202,
+					requestId: reqId,
+					detail: { approvalId: pending.approvalId, action },
+				});
+				sendJson(res, 202, {
+					approvalId: pending.approvalId,
+					challengeId: pending.challengeId,
+					approvalCode: pending.approvalCode,
+					status: pending.status,
+					tool: pending.tool,
+					summary: pending.summary,
+					riskTier: pending.riskTier,
+					digest: pending.digest,
+					expiresAt: pending.expiresAt,
+				});
+				return false;
+			};
 			try {
 				if (method === "GET" && fsPath === "/v1/fs/read") {
 					const rel = url.searchParams.get("path") ?? "";
@@ -872,6 +939,15 @@ export async function createBridgeServer(
 						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
 						return;
 					}
+					if (
+						!(await checkAgentFsApproval(
+							"agent_fs_write",
+							`Write agent file ${rel.slice(0, 120)}`,
+							{ path: rel, bytes: dataBuf.byteLength },
+						))
+					) {
+						return;
+					}
 					workspaceWriteBytes(workspaceRoot, rel, dataBuf);
 					sendJson(res, 200, { ok: true });
 					return;
@@ -898,6 +974,16 @@ export async function createBridgeServer(
 						return;
 					}
 					const rel = typeof body.path === "string" ? body.path : "";
+					if (
+						!(await checkAgentFsApproval(
+							"agent_fs_remove_file",
+							`Remove agent file ${rel.slice(0, 120)}`,
+							{ path: rel },
+							"destructive",
+						))
+					) {
+						return;
+					}
 					workspaceRemoveFile(workspaceRoot, rel);
 					sendJson(res, 200, { ok: true });
 					return;
@@ -911,6 +997,16 @@ export async function createBridgeServer(
 						return;
 					}
 					const rel = typeof body.path === "string" ? body.path : "";
+					if (
+						!(await checkAgentFsApproval(
+							"agent_fs_remove_dir",
+							`Remove agent directory ${rel.slice(0, 120)}`,
+							{ path: rel },
+							"destructive",
+						))
+					) {
+						return;
+					}
 					workspaceRemoveDir(workspaceRoot, rel);
 					sendJson(res, 200, { ok: true });
 					return;
@@ -934,7 +1030,7 @@ export async function createBridgeServer(
 				allowLoopback: options.allowBrowserLoopback,
 				allowLan: options.allowBrowserLan,
 				allowLoopbackPorts: options.allowBrowserLoopbackPorts,
-				bridgePort: options.port,
+				bridgePort: actualPort,
 				lookupImpl: options.dnsLookupImpl
 					? async (host: string) =>
 							(await options.dnsLookupImpl!(host)).map((address) => ({ address }))
@@ -956,14 +1052,25 @@ export async function createBridgeServer(
 				const approvalHeader = req.headers["x-naia-approval-token"];
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
-				if (approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) {
+				const grantCwd = browserOpts.cdpUrl || "browser";
+				const hasGrant =
+					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
+					approvalCoordinator.hasSessionGrant({
+						tokenId,
+						tool: action,
+						commandBasename: action,
+						cwd: grantCwd,
+					});
+				if (hasGrant) {
 					return true;
 				}
 				const pending = approvalCoordinator.createApproval({
 					tool: action,
 					summary,
 					digest,
+					cwd: grantCwd,
 					tokenId,
+					commandBasename: action,
 				});
 				await auditLogger.record({
 					event: "browser_approval_required",
@@ -1404,13 +1511,23 @@ export async function createBridgeServer(
 				const approvalHeader = req.headers["x-naia-approval-token"];
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
-				if (!approvalToken || !approvalCoordinator.consumeApprovalToken(approvalToken, digest)) {
+				const grantCwd = cwd ?? "default";
+				const hasGrant =
+					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
+					approvalCoordinator.hasSessionGrant({
+						tokenId,
+						tool: "cli_auto_approve",
+						commandBasename: cli,
+						cwd: grantCwd,
+					});
+				if (!hasGrant) {
 					const pending = approvalCoordinator.createApproval({
 						tool: "cli_auto_approve",
 						summary: `CLI ${cli} run with autoApprove`,
 						digest,
-						cwd,
+						cwd: grantCwd,
 						tokenId,
+						commandBasename: cli,
 					});
 					await auditLogger.record({
 						event: "cli_approval_required",

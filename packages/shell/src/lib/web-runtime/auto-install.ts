@@ -9,7 +9,8 @@ import {
 	isWebLoginRequired,
 	syncWebAuthFromPortalSession,
 } from "./web-auth";
-import { isWebMode } from "./web-assets";
+import { isMasWebCore, isWebMode } from "./web-assets";
+import { registerWebLlmProvider } from "./llm-provider";
 import { getWebFs, type WebFs } from "./web-fs";
 import { setWebAdkStatus } from "./web-adk-status";
 import { Logger } from "../logger";
@@ -99,7 +100,9 @@ export async function bootWebRuntimeAndModel(
 			return () => window.removeEventListener("naia-web-auth-changed", cb);
 		});
 
-	install();
+	if (!isMasWebCore()) {
+		install();
+	}
 	await consumeCallback();
 	if (!authenticated() && isWebMode() && !isKioskDemo()) {
 		const syncPortal =
@@ -136,4 +139,54 @@ export async function bootWebRuntimeAndModel(
 		}
 	});
 	return { startedImmediately: false };
+}
+
+let masWorkerStarted = false;
+
+/**
+ * MAS App Sandbox (`VITE_NAIA_MAS_WEB_CORE=1`) non-hijacking agent worker boot.
+ * Keeps native `window.__TAURI_INTERNALS__` completely intact (NEVER calls `installWebRuntime`)
+ * and boots only the in-webview Web+Bridge agent worker (plus WebLLM registration when selected).
+ */
+export async function ensureMasAgentWorkerStarted(): Promise<{
+	started: boolean;
+}> {
+	if (masWorkerStarted) return { started: true };
+	masWorkerStarted = true;
+	if (!isKioskDemo()) {
+		registerWebLlmProvider();
+	}
+	const { getStartableAgentBridge } = await import("./agent-bridge");
+	const cached = loadConfig();
+	const effectiveProvider = cached?.provider;
+	if (isKioskDemo() || effectiveProvider !== "webllm") {
+		getStartableAgentBridge().start({ model: null });
+		return { started: true };
+	}
+	let storage: Storage | null = null;
+	try {
+		storage = window.localStorage;
+	} catch {
+		storage = null;
+	}
+	const savedModel = isWebLlmModelId(cached?.model) ? cached?.model : undefined;
+	await startWebModel({
+		gpu: readNavigatorGpu(),
+		storage: savedModel
+			? {
+					getItem: (key) =>
+						key === WEB_LLM_MODEL_PREF_KEY
+							? savedModel
+							: (storage?.getItem(key) ?? null),
+				}
+			: storage,
+		engineKind: import.meta.env.VITE_NAIA_WEB_LLM,
+		buildModel: import.meta.env.VITE_NAIA_WEB_LLM_MODEL,
+		bridge: getStartableAgentBridge(),
+	});
+	return { started: true };
+}
+
+export function resetMasAgentWorkerStartedForTests(): void {
+	masWorkerStarted = false;
 }

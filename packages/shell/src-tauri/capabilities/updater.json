@@ -1,9 +1,0 @@
-{
-	"$schema": "../gen/schemas/desktop-schema.json",
-	"identifier": "updater-direct",
-	"description": "Updater capability for direct (non-store) desktop builds only",
-	"windows": ["main"],
-	"permissions": [
-		"updater:default"
-	]
-}

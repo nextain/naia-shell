@@ -60,6 +60,7 @@ import {
 } from "./web-search-tool";
 import type { EncryptedAccountOpfsStore } from "../src/lib/web-runtime/opfs-encrypted-store";
 import { makeAccountOpfsSessionManager } from "../src/lib/web-runtime/opfs-session-key";
+import { WssRelayTransport } from "../src/lib/wss-relay-transport";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
 import { makeOpfsCompactionStateStore } from "./opfs-compaction-state";
 import { makeOpfsReadFs } from "./opfs-read-fs";
@@ -523,7 +524,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 					const bridgeCfg = isKioskDemo() ? null : localBridgeConfig;
 					const localBase =
 						bridgeCfg?.baseUrl
-							? `${bridgeCfg.baseUrl.replace(/\/+$/, "")}/v1/local-llm`
+							? `${bridgeCfg.baseUrl.replace(/\/+$/, "")}/v1/llm`
 							: null;
 					if (!localBase || !bridgeCfg?.token) {
 						throw new Error("Local bridge must be paired to use local-openai provider");
@@ -681,21 +682,56 @@ self.addEventListener("message", (event: MessageEvent) => {
 													? String((call.args as Record<string, unknown>).query)
 													: "";
 											if (q.trim()) {
-												const res = await fetch(
-													`${localBridgeConfig.baseUrl.replace(/\/+$/, "")}/v1/web/search`,
-													{
-														method: "POST",
-														headers: {
-															Authorization: `Bearer ${localBridgeConfig.token}`,
-															"Content-Type": "application/json",
+												if (
+													localBridgeConfig.transportMode === "relay" &&
+													localBridgeConfig.relayUrl &&
+													localBridgeConfig.bridgeId
+												) {
+													const relay = new WssRelayTransport({
+														relayUrl: localBridgeConfig.relayUrl,
+														bridgeId: localBridgeConfig.bridgeId,
+														bearerToken: localBridgeConfig.token,
+													});
+													try {
+														const rpcRes = await relay.request(
+															{
+																method: "POST",
+																path: "/v1/web/search",
+																headers: {
+																	Authorization: `Bearer ${localBridgeConfig.token}`,
+																	"Content-Type": "application/json",
+																},
+																body: { query: q },
+															},
+															{ signal: opts?.signal },
+														);
+														if (rpcRes.status >= 200 && rpcRes.status < 300) {
+															const text =
+																rpcRes.bodyJson !== undefined
+																	? JSON.stringify(rpcRes.bodyJson)
+																	: new TextDecoder().decode(rpcRes.bodyBytes);
+															return { output: text, isError: false };
+														}
+													} finally {
+														relay.close();
+													}
+												} else {
+													const res = await fetch(
+														`${localBridgeConfig.baseUrl.replace(/\/+$/, "")}/v1/web/search`,
+														{
+															method: "POST",
+															headers: {
+																Authorization: `Bearer ${localBridgeConfig.token}`,
+																"Content-Type": "application/json",
+															},
+															body: JSON.stringify({ query: q }),
+															signal: opts?.signal,
 														},
-														body: JSON.stringify({ query: q }),
-														signal: opts?.signal,
-													},
-												);
-												if (res.ok) {
-													const text = await res.text();
-													return { output: text, isError: false };
+													);
+													if (res.ok) {
+														const text = await res.text();
+														return { output: text, isError: false };
+													}
 												}
 											}
 										} catch {

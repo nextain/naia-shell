@@ -3,8 +3,47 @@
 //! All filesystem operations enforce a strict relative-path jail inside `adk_path`.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static FACT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const MEMORY_STORE_REL_PATH: &str = "naia-settings/memory/store.json";
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn is_valid_knowledge_scope(scope: &str) -> bool {
+    let trimmed = scope.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return false;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return false;
+    }
+    !trimmed.ends_with(['.', ' '])
+}
+
+fn atomic_write_file(target: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let seq = FACT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    if let Err(rename_err) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        fs::write(target, content).map_err(|e| format!("{rename_err}; fallback write failed: {e}"))?;
+    }
+    Ok(())
+}
 
 fn resolve_jailed_path(adk_path: &str, rel_path: &str) -> Result<PathBuf, String> {
     let base = Path::new(adk_path);
@@ -44,27 +83,175 @@ pub struct NaiaBridgeConfigPayload {
 }
 
 #[tauri::command]
-pub fn memory_save_fact(adk_path: String, fact: String, namespace: Option<String>) -> Result<String, String> {
-    let ns = namespace.unwrap_or_else(|| "default".to_string());
-    let safe_ns: String = ns
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+pub fn memory_save_fact(
+    adk_path: String,
+    content: Option<String>,
+    fact: Option<String>,
+    namespace: Option<String>,
+    tags: Option<Vec<String>>,
+    topics: Option<Vec<String>>,
+    entities: Option<Vec<String>>,
+    importance: Option<f64>,
+) -> Result<Value, String> {
+    let raw_content = content.or(fact).unwrap_or_default();
+    let trimmed_content = raw_content.trim();
+    if trimmed_content.is_empty() {
+        return Err("fact content is required".to_string());
+    }
+
+    let ns = namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("personal")
+        .to_string();
+
+    let target = resolve_jailed_path(&adk_path, MEMORY_STORE_REL_PATH)?;
+    let mut store: Value = if target.exists() {
+        let raw = fs::read_to_string(&target).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "version": 1, "facts": [], "episodes": [] }))
+    } else {
+        json!({ "version": 1, "facts": [], "episodes": [] })
+    };
+
+    if !store.is_object() {
+        store = json!({ "version": 1, "facts": [], "episodes": [] });
+    }
+    let obj = store.as_object_mut().ok_or_else(|| "invalid memory store".to_string())?;
+    if !obj.contains_key("version") {
+        obj.insert("version".to_string(), json!(1));
+    }
+    if !obj.get("facts").map(Value::is_array).unwrap_or(false) {
+        obj.insert("facts".to_string(), json!([]));
+    }
+    if !obj.get("episodes").map(Value::is_array).unwrap_or(false) {
+        obj.insert("episodes".to_string(), json!([]));
+    }
+
+    let now_ms = now_epoch_ms();
+    let seq = FACT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = format!("fact-{now_ms}-{seq}");
+    let resolved_topics = topics.or(tags.clone()).unwrap_or_default();
+    let resolved_entities = entities.unwrap_or_default();
+    let resolved_importance = importance.unwrap_or(1.0).clamp(0.0, 1.0);
+
+    let record = json!({
+        "id": id,
+        "content": trimmed_content,
+        "entities": resolved_entities,
+        "topics": resolved_topics,
+        "createdAt": now_ms,
+        "updatedAt": now_ms,
+        "importance": resolved_importance,
+        "recallCount": 0,
+        "lastAccessed": now_ms,
+        "strength": 1.0,
+        "sourceEpisodes": [],
+        "namespace": ns,
+        "tags": tags.unwrap_or_default(),
+    });
+
+    if let Some(facts) = obj.get_mut("facts").and_then(Value::as_array_mut) {
+        facts.push(record.clone());
+    }
+
+    let serialized = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
+    atomic_write_file(&target, &serialized)?;
+    Ok(record)
+}
+
+#[tauri::command]
+pub fn memory_search_facts(
+    adk_path: String,
+    query: Option<String>,
+    limit: Option<usize>,
+    namespace: Option<String>,
+) -> Result<Vec<Value>, String> {
+    let target = resolve_jailed_path(&adk_path, MEMORY_STORE_REL_PATH)?;
+    if !target.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(&target).map_err(|e| e.to_string())?;
+    let store: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let Some(facts) = store.get("facts").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+
+    let target_ns = namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let query_lower = query.unwrap_or_default().trim().to_lowercase();
+    let query_tokens: Vec<&str> = query_lower.split_whitespace().collect();
+    let max_results = limit.unwrap_or(20).min(200);
+
+    let mut matches: Vec<Value> = facts
+        .iter()
+        .filter(|item| {
+            if let Some(ns) = target_ns {
+                let item_ns = item
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("personal");
+                if !item_ns.eq_ignore_ascii_case(ns) {
+                    return false;
+                }
+            }
+            if query_tokens.is_empty() {
+                return true;
+            }
+            let content = item
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            let topics_text = item
+                .get("topics")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_lowercase()
+                })
+                .unwrap_or_default();
+            let entities_text = item
+                .get("entities")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_lowercase()
+                })
+                .unwrap_or_default();
+            let haystack = format!("{content} {topics_text} {entities_text}");
+            query_tokens.iter().all(|tok| haystack.contains(tok))
+        })
+        .cloned()
         .collect();
-    let filename = format!(
-        "memory/facts/{}.md",
-        if safe_ns.is_empty() { "default" } else { &safe_ns }
-    );
-    let target = resolve_jailed_path(&adk_path, &filename)?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+
+    matches.truncate(max_results);
+    Ok(matches)
+}
+
+#[tauri::command]
+pub fn write_naia_knowledge_kb(
+    adk_path: String,
+    scope: String,
+    content: String,
+) -> Result<String, String> {
+    if !is_valid_knowledge_scope(&scope) {
+        return Err("invalid scope".to_string());
     }
-    let mut existing = fs::read_to_string(&target).unwrap_or_default();
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        existing.push('\n');
-    }
-    existing.push_str(&format!("- {}\n", fact.trim()));
-    fs::write(&target, existing).map_err(|e| e.to_string())?;
-    Ok(filename)
+    let rel_path = format!("naia-settings/knowledge/{}/kb.json", scope.trim());
+    let target = resolve_jailed_path(&adk_path, &rel_path)?;
+    atomic_write_file(&target, &content)?;
+    Ok(rel_path)
 }
 
 #[tauri::command]

@@ -11,9 +11,9 @@ import { isKioskDemo } from "./lib/kiosk-demo/flag";
 import { Logger } from "./lib/logger";
 import {
 	getWebBasePath,
+	isMasWebCore,
 	isWebMode,
 	syncWebModeRootAttribute,
-	usesWebAgentCore,
 } from "./lib/web-runtime/web-assets";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
@@ -76,8 +76,10 @@ if (!isWebMode() && "__TAURI_INTERNALS__" in window) {
 
 async function bootstrap() {
 	// Complete OAuth's workspace write before App hydrates the browser cache.
-	// MAS builds (VITE_NAIA_MAS_WEB_CORE=1) also run the in-webview Web+Bridge agent core.
-	if (usesWebAgentCore() && !isKioskDemo()) {
+	// Only pure browser web mode installs the web Tauri IPC shim (installWebRuntime).
+	// MAS builds (VITE_NAIA_MAS_WEB_CORE=1) run inside native Tauri WebView and MUST keep
+	// window.__TAURI_INTERNALS__ intact while booting only the in-webview Web+Bridge worker.
+	if (isWebMode() && !isKioskDemo()) {
 		const [{ bootWebRuntimeAndModel }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
 			await Promise.all([
 				import("./lib/web-runtime/auto-install"),
@@ -88,6 +90,17 @@ async function bootstrap() {
 			void consumeWebAuthCallbackFromUrl(url);
 		});
 		await bootWebRuntimeAndModel();
+	} else if (isMasWebCore() && !isKioskDemo()) {
+		const [{ ensureMasAgentWorkerStarted }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
+			await Promise.all([
+				import("./lib/web-runtime/auto-install"),
+				import("./lib/mobile/capacitor-runtime"),
+				import("./lib/web-runtime/web-auth"),
+			]);
+		registerMobileAppUrlOpenHandler((url) => {
+			void consumeWebAuthCallbackFromUrl(url);
+		});
+		await ensureMasAgentWorkerStarted();
 	}
 	if (!isWebMode() && "__TAURI_INTERNALS__" in window) await bootstrapAdkPath();
 	const { App } = await import("./App");

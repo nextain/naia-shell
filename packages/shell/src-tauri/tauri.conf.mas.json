@@ -8,8 +8,5 @@
 			"infoPlist": "Info.plist",
 			"entitlements": "entitlements.mas.plist"
 		}
-	},
-	"plugins": {
-		"updater": null
 	}
 }

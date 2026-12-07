@@ -81,10 +81,42 @@ describe("B-FIX-3 Regression Suite (relay health, lease standby, agent-fs isolat
 				"Content-Type": "application/json",
 			};
 
-			// Write to /v1/agent/fs/write -> must NOT appear in user /v1/fs/read
-			const writeAgent = await fetch(`${base}/v1/agent/fs/write`, {
+			// Write to /v1/agent/fs/write -> requires 202 approval when requireApproval is true
+			const writeAgentPending = await fetch(`${base}/v1/agent/fs/write`, {
 				method: "POST",
 				headers: authHeaders,
+				body: JSON.stringify({ path: "secret.txt", text: "agent-only" }),
+			});
+			expect(writeAgentPending.status).toBe(202);
+			const writePendingJson = (await writeAgentPending.json()) as {
+				approvalId?: string;
+				approvalCode?: string;
+			};
+			expect(typeof writePendingJson.approvalId).toBe("string");
+			expect(writePendingJson.approvalId!.length).toBeGreaterThan(0);
+
+			// Approve the agent FS write and retry with X-Naia-Approval-Token
+			const decideRes = await fetch(
+				`${base}/v1/approvals/${writePendingJson.approvalId}/decision`,
+				{
+					method: "POST",
+					headers: authHeaders,
+					body: JSON.stringify({
+						decision: "approve",
+						approvalCode: writePendingJson.approvalCode,
+					}),
+				},
+			);
+			expect(decideRes.status).toBe(200);
+			const decideJson = (await decideRes.json()) as { approvalToken?: string };
+			expect(typeof decideJson.approvalToken).toBe("string");
+
+			const writeAgent = await fetch(`${base}/v1/agent/fs/write`, {
+				method: "POST",
+				headers: {
+					...authHeaders,
+					"X-Naia-Approval-Token": decideJson.approvalToken!,
+				},
 				body: JSON.stringify({ path: "secret.txt", text: "agent-only" }),
 			});
 			expect(writeAgent.status).toBe(200);

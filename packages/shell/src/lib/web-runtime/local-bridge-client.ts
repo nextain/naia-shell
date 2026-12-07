@@ -1239,34 +1239,39 @@ export function createLocalBridgeAgent(
 					summary: `릴레이 브릿지 스트림 연결됨 (${Date.now() - startedAt}ms)`,
 					detail: `${adapter}${model ? ` / ${model}` : ""}`,
 				});
-				const rpcRes = await transport.requestStream(
-					{
-						method: "POST",
-						path: "/v1/chat/stream",
-						headers: { "Content-Type": "application/json" },
-						body: {
-							requestId,
-							adapter,
-							model,
-							target,
-							endpoint,
-							prompt,
-							messages,
+				const runRelayStream = (approvalToken?: string) =>
+					transport.requestStream(
+						{
+							method: "POST",
+							path: "/v1/chat/stream",
+							headers: {
+								"Content-Type": "application/json",
+								...(approvalToken ? { "X-Naia-Approval-Token": approvalToken } : {}),
+							},
+							body: {
+								requestId,
+								adapter,
+								model,
+								target,
+								endpoint,
+								prompt,
+								messages,
+							},
+							token,
+							stream: true,
 						},
-						token,
-						stream: true,
-					},
-					{
-						onEvent: (eventName, eventData) => {
-							const dataStr =
-								typeof eventData === "string"
-									? eventData
-									: JSON.stringify(eventData ?? {});
-							handleEvent(eventName, dataStr);
+						{
+							onEvent: (eventName, eventData) => {
+								const dataStr =
+									typeof eventData === "string"
+										? eventData
+										: JSON.stringify(eventData ?? {});
+								handleEvent(eventName, dataStr);
+							},
 						},
-					},
-					{ signal: controller.signal },
-				);
+						{ signal: controller.signal },
+					);
+				let rpcRes = await runRelayStream();
 				if (rpcRes.status === 202 && !emittedTerminal) {
 					const rawApproval =
 						rpcRes.bodyJson && typeof rpcRes.bodyJson === "object"
@@ -1283,9 +1288,10 @@ export function createLocalBridgeAgent(
 						typeof rawApproval.summary === "string" && rawApproval.summary.trim()
 							? rawApproval.summary.trim()
 							: "Approval required for local bridge request";
+					let retried = false;
 					if (approvalId && deps.onApprovalRequired) {
 						try {
-							await deps.onApprovalRequired({
+							const resolution = await deps.onApprovalRequired({
 								approvalId,
 								challengeId:
 									typeof rawApproval.challengeId === "string"
@@ -1314,23 +1320,30 @@ export function createLocalBridgeAgent(
 										? rawApproval.expiresAt
 										: 0,
 							});
+							const retryToken = resolution?.approvalToken?.trim();
+							if (resolution?.approved && retryToken) {
+								retried = true;
+								rpcRes = await runRelayStream(retryToken);
+							}
 						} catch {
 							// Surface approval_required error cleanly below
 						}
 					}
-					emittedTerminal = true;
-					setVivariSessionState({
-						status: "error",
-						activeRequestId: null,
-						lastEventAt: Date.now(),
-					});
-					emitResponse({
-						type: "error",
-						requestId,
-						code: "approval_required",
-						message: approvalId ? `${summary} (${approvalId})` : summary,
-					});
-					return;
+					if ((!retried || rpcRes.status === 202) && !emittedTerminal) {
+						emittedTerminal = true;
+						setVivariSessionState({
+							status: "error",
+							activeRequestId: null,
+							lastEventAt: Date.now(),
+						});
+						emitResponse({
+							type: "error",
+							requestId,
+							code: "approval_required",
+							message: approvalId ? `${summary} (${approvalId})` : summary,
+						});
+						return;
+					}
 				}
 				if (rpcRes.status >= 400 && !emittedTerminal) {
 					const errJson =

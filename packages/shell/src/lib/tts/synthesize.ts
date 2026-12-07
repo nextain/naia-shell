@@ -49,7 +49,7 @@ import {
 	type ZeroShotTtsRoutePreset,
 	synthesizeZeroShotSpeech,
 } from "../voice/zero-shot-clone-router";
-import { isNarrowPortraitScreen, isWebMode } from "../web-runtime/web-assets";
+import { isNarrowPortraitScreen, usesWebAgentCore } from "../web-runtime/web-assets";
 import { resolveEdgeVoice } from "./edge-tts";
 import { emitKioskVoiceState } from "./kiosk-voice-gate";
 import {
@@ -397,7 +397,7 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 		throw new Error("게이트웨이 URL이 설정되지 않았습니다.");
 	}
 	if (!isKioskDemo()) {
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			const bridgeCfg = loadLocalBridgeConfig();
 			if (
 				!opts.skipBridgeVoice &&
@@ -576,7 +576,7 @@ async function requestNextainSpeech(
 		signal: opts.signal,
 	});
 	if (!resp.ok) {
-		if (resp.status === 402 && isWebMode() && !isKioskDemo()) {
+		if (resp.status === 402 && usesWebAgentCore() && !isKioskDemo()) {
 			primeLabCredits(0);
 			requestWebCreditRefresh();
 		}
@@ -586,7 +586,7 @@ async function requestNextainSpeech(
 			resp.headers?.get?.("Retry-After") ?? null,
 		);
 	}
-	if (isWebMode() && !isKioskDemo()) {
+	if (usesWebAgentCore() && !isKioskDemo()) {
 		requestWebCreditRefresh();
 	}
 	const contentType = resp.headers?.get?.("content-type")?.toLowerCase() ?? "";
