@@ -4,9 +4,14 @@ import {
 	getVivariSessionSnapshot,
 	resetVivariSessionMonitorForTests,
 } from "../vivari-session-monitor";
-import { hydrateLocalBridgeRuntime } from "../agent-bridge";
+import {
+	getPendingWorkerBridgeConfigForTests,
+	hydrateLocalBridgeRuntime,
+	syncAgentWorkerBridgeConfig,
+} from "../agent-bridge";
 import {
 	clearLocalBridgeToken,
+	consumeLocalBridgeHashDiscovery,
 	createLocalBridgeAgent,
 	getLocalBridgeToken,
 	LOCAL_BRIDGE_CONFIG_KEY,
@@ -289,5 +294,109 @@ describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]"
 
 		setLocalBridgeAgent(null);
 		setLocalBridgeWebFs(null);
+	});
+
+	it("[R17-M1] threads llmGpuIndex through hydrateLocalBridgeRuntime and syncAgentWorkerBridgeConfig", () => {
+		setLocalBridgeAgent(null);
+		setLocalBridgeWebFs(null);
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "local-openai",
+			persistToken: false,
+			llmGpuIndex: 2,
+			transportMode: "relay",
+			relayUrl: "wss://relay.naia.land",
+			bridgeId: "br_gpu",
+		});
+		setLocalBridgeToken("tok-gpu-1", false);
+
+		expect(hydrateLocalBridgeRuntime(() => {})).toBe(true);
+		expect(getPendingWorkerBridgeConfigForTests()).toMatchObject({
+			baseUrl: "http://127.0.0.1:3940",
+			token: "tok-gpu-1",
+			transportMode: "relay",
+			relayUrl: "wss://relay.naia.land",
+			bridgeId: "br_gpu",
+			llmGpuIndex: 2,
+		});
+
+		syncAgentWorkerBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			token: "tok-gpu-2",
+			llmGpuIndex: 0,
+		});
+		expect(getPendingWorkerBridgeConfigForTests()).toMatchObject({
+			baseUrl: "http://127.0.0.1:3940",
+			token: "tok-gpu-2",
+			llmGpuIndex: 0,
+		});
+
+		syncAgentWorkerBridgeConfig(null);
+		setLocalBridgeAgent(null);
+		setLocalBridgeWebFs(null);
+	});
+
+	it("[R17-M3] consumeLocalBridgeHashDiscovery parses #relay/#bridge/#code and scrubs hash via history.replaceState", () => {
+		const replaceState = vi.fn();
+		const fakeWin = {
+			location: {
+				pathname: "/app",
+				search: "?tab=settings",
+				hash: "#relay=wss%3A%2F%2Frelay.naia.land&bridge=br_abc123&code=987654",
+			},
+			history: { replaceState },
+		} as unknown as Window;
+
+		const discovered = consumeLocalBridgeHashDiscovery(fakeWin);
+		expect(discovered).toEqual({
+			relayUrl: "wss://relay.naia.land",
+			bridgeId: "br_abc123",
+			pairingCode: "987654",
+		});
+		expect(replaceState).toHaveBeenCalledTimes(1);
+		expect(replaceState).toHaveBeenCalledWith(null, "", "/app?tab=settings");
+
+		// Supports #naia-bridge?relay=... format
+		const replaceState2 = vi.fn();
+		const fakeWin2 = {
+			location: {
+				pathname: "/ko/studio",
+				search: "",
+				hash: "#naia-bridge?relay=ws://127.0.0.1:8787&bridge=br_local&code=112233",
+			},
+			history: { replaceState: replaceState2 },
+		} as unknown as Window;
+
+		expect(consumeLocalBridgeHashDiscovery(fakeWin2)).toEqual({
+			relayUrl: "ws://127.0.0.1:8787",
+			bridgeId: "br_local",
+			pairingCode: "112233",
+		});
+		expect(replaceState2).toHaveBeenCalledWith(null, "", "/ko/studio");
+
+		// Ignores unrelated hashes and invalid relay schemes without calling replaceState
+		const replaceState3 = vi.fn();
+		const fakeWin3 = {
+			location: {
+				pathname: "/app",
+				search: "",
+				hash: "#section-general",
+			},
+			history: { replaceState: replaceState3 },
+		} as unknown as Window;
+		expect(consumeLocalBridgeHashDiscovery(fakeWin3)).toBeNull();
+		expect(replaceState3).not.toHaveBeenCalled();
+
+		const replaceState4 = vi.fn();
+		const fakeWin4 = {
+			location: {
+				pathname: "/app",
+				search: "",
+				hash: "#relay=javascript:alert(1)",
+			},
+			history: { replaceState: replaceState4 },
+		} as unknown as Window;
+		expect(consumeLocalBridgeHashDiscovery(fakeWin4)).toBeNull();
+		expect(replaceState4).not.toHaveBeenCalled();
 	});
 });

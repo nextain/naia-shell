@@ -3652,9 +3652,16 @@ export function ChatArea({
 		const mainRole = config ? effectiveMainRole(config) : {};
 		const configuredProvider = mainRole.provider ?? config?.provider;
 		const configuredModel = mainRole.model ?? config?.model;
+		const isLocalBridgeTurn =
+			getWebChatEngine() === "local-bridge" && !isKioskDemo();
 		// FR-LLM-LOGOUT.2: 제공자가 없으면 보내지 않고 세 갈래 안내를 답변 자리에 보인다.
 		// 채팅 저장소의 기본 제공자로 대신 보내면 지원하지 않는 곳으로 나갈 수 있다.
-		if (config && (!configuredProvider || (installedAppTurn && !configuredModel))) {
+		// [R17-H1] local-bridge 턴은 페어링된 로컬 브릿지 어댑터가 LLM을 담당하므로 우회한다.
+		if (
+			!isLocalBridgeTurn &&
+			config &&
+			(!configuredProvider || (installedAppTurn && !configuredModel))
+		) {
 			settleInstalledAppReply("", t("chat.noLlm"));
 			useChatStore.getState().appendStreamChunk(t("chat.noLlm"));
 			useChatStore.getState().finishStreaming();
@@ -3692,6 +3699,7 @@ export function ChatArea({
 		// 모델셋팅 슬라이스). 여기에 !isNewCore() 가드를 걸면 omni 모델 텍스트가 새 core 로 잘못 흘러
 		// uc1-new-core "omni → realtime 우회" 계약을 깬다(라이브 검증서 회귀로 적발, 2026-06-12).
 		if (
+			!isLocalBridgeTurn &&
 			configuredProvider === "nextain" &&
 			configuredModel &&
 			isOmniModel(configuredProvider, configuredModel)
@@ -3839,7 +3847,7 @@ export function ChatArea({
 				ready: bgmSkillReady,
 				requestId,
 			});
-			if (!bgmSkillReady && !usesWebAgentCore()) {
+			if (!bgmSkillReady && !usesWebAgentCore() && !isLocalBridgeTurn) {
 				throw new Error("skill_youtube_bgm_registration_failed");
 			}
 			// #502 (FR-ENV-ATTENTION.5): 싣기 직전에 관측을 갱신한다.
@@ -3877,11 +3885,12 @@ export function ChatArea({
 				config.enableTools === true
 					? await modelToolBoundary.resolve()
 					: undefined;
-			if (activeProvider === "ollama") {
+			if (!isLocalBridgeTurn && activeProvider === "ollama") {
 				await assertOllamaChatAdmitted(config.ollamaHost);
 			}
 			let ollamaNumCtx: number | undefined;
 			if (
+				!isLocalBridgeTurn &&
 				activeProvider === "ollama" &&
 				isManagedOllamaHost(config.ollamaHost)
 			) {

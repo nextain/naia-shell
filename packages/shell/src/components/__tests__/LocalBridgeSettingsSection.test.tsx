@@ -646,4 +646,39 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 		});
 	});
+
+	it("[R17-M3] pre-fills relay config and pairing code from URL hash fragment and immediately scrubs hash", async () => {
+		window.history.replaceState(
+			null,
+			"",
+			"/settings#relay=wss%3A%2F%2Frelay.naia.land&bridge=br_deep123&code=778899",
+		);
+		expect(window.location.hash).toContain("code=778899");
+
+		render(<LocalBridgeSettingsSection />);
+
+		await waitFor(() => {
+			expect(window.location.hash).toBe("");
+		});
+
+		const transportSelect = screen.getByTestId(
+			"local-bridge-transport-mode",
+		) as HTMLSelectElement;
+		expect(transportSelect.value).toBe("relay");
+
+		const relayUrlInput = screen.getByTestId(
+			"local-bridge-relay-url",
+		) as HTMLInputElement;
+		expect(relayUrlInput.value).toBe("wss://relay.naia.land");
+
+		const bridgeIdInput = screen.getByTestId(
+			"local-bridge-bridge-id",
+		) as HTMLInputElement;
+		expect(bridgeIdInput.value).toBe("br_deep123");
+
+		const pairCodeInput = screen.getByTestId(
+			"local-bridge-pair-code",
+		) as HTMLInputElement;
+		expect(pairCodeInput.value).toBe("778899");
+	});
 });

@@ -1840,3 +1840,61 @@ export async function synthesizeViaLocalBridgeVoice(
 	}
 	return await res.blob();
 }
+
+export interface LocalBridgeHashDiscovery {
+	relayUrl?: string;
+	bridgeId?: string;
+	pairingCode?: string;
+}
+
+/**
+ * [R17-M3] URL `#fragment` 딥링크(`#relay=...&bridge=...&code=...` 또는 `#naia-bridge?relay=...`)를
+ * 파싱하고, 페어링 코드·릴레이 파라미터가 브라우저 히스토리에 남지 않도록 즉시 `history.replaceState`로 제거한다.
+ */
+export function consumeLocalBridgeHashDiscovery(
+	win?: Window,
+): LocalBridgeHashDiscovery | null {
+	const targetWin = win ?? (typeof window !== "undefined" ? window : undefined);
+	if (!targetWin?.location) return null;
+	const rawHash = targetWin.location.hash ?? "";
+	if (!rawHash || rawHash === "#") return null;
+
+	let paramString = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+	if (!paramString) return null;
+
+	const qIdx = paramString.indexOf("?");
+	if (qIdx >= 0) {
+		paramString = paramString.slice(qIdx + 1);
+	}
+	if (!paramString || !paramString.includes("=")) return null;
+
+	const params = new URLSearchParams(paramString);
+	const rawRelay = params.get("relay")?.trim();
+	const rawBridge = params.get("bridge")?.trim();
+	const rawCode = params.get("code")?.trim();
+
+	const relayUrl =
+		rawRelay && /^wss?:\/\//i.test(rawRelay) ? rawRelay : undefined;
+	const bridgeId = rawBridge && rawBridge.length > 0 ? rawBridge : undefined;
+	const pairingCode = rawCode && rawCode.length > 0 ? rawCode : undefined;
+
+	if (!relayUrl && !bridgeId && !pairingCode) {
+		return null;
+	}
+
+	try {
+		targetWin.history?.replaceState?.(
+			null,
+			"",
+			`${targetWin.location.pathname ?? ""}${targetWin.location.search ?? ""}`,
+		);
+	} catch {
+		// ignore restricted history environments
+	}
+
+	return {
+		...(relayUrl ? { relayUrl } : {}),
+		...(bridgeId ? { bridgeId } : {}),
+		...(pairingCode ? { pairingCode } : {}),
+	};
+}

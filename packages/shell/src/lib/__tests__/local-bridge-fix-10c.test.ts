@@ -330,4 +330,47 @@ describe("B-FIX-10C regressions ([H3], [H4], [M1], [L1])", () => {
 			expect(spy).toHaveBeenCalledWith({ persistToken: false });
 		});
 	});
+
+	describe("[R17-H1] ChatArea isLocalBridgeTurn turn-gate bypasses", () => {
+		it("evaluates isLocalBridgeTurn true only when engine is local-bridge and not kiosk demo", () => {
+			const computeIsLocalBridgeTurn = (kiosk: boolean) =>
+				getWebChatEngine() === "local-bridge" && !kiosk;
+
+			setWebChatEngine("direct");
+			expect(computeIsLocalBridgeTurn(false)).toBe(false);
+			expect(computeIsLocalBridgeTurn(true)).toBe(false);
+
+			setWebChatEngine("vivari-codex");
+			expect(computeIsLocalBridgeTurn(false)).toBe(false);
+
+			setWebChatEngine("local-bridge");
+			expect(computeIsLocalBridgeTurn(false)).toBe(true);
+			expect(computeIsLocalBridgeTurn(true)).toBe(false);
+		});
+
+		it("guards chat.noLlm, isOmniModel, skill_youtube_bgm_registration_failed, and Ollama admission/catalog gates with !isLocalBridgeTurn in ChatArea.tsx", () => {
+			const chatAreaSource = readFileSync(
+				resolve(__dirname, "../../components/ChatArea.tsx"),
+				"utf8",
+			);
+			expect(chatAreaSource).toContain(
+				'const isLocalBridgeTurn =\n\t\t\tgetWebChatEngine() === "local-bridge" && !isKioskDemo();',
+			);
+			expect(chatAreaSource).toMatch(
+				/if\s*\(\s*!isLocalBridgeTurn\s*&&\s*config\s*&&\s*\(!configuredProvider/,
+			);
+			expect(chatAreaSource).toMatch(
+				/if\s*\(\s*!isLocalBridgeTurn\s*&&\s*configuredProvider === "nextain"\s*&&\s*configuredModel\s*&&\s*isOmniModel\(configuredProvider, configuredModel\)/,
+			);
+			expect(chatAreaSource).toContain(
+				"if (!bgmSkillReady && !usesWebAgentCore() && !isLocalBridgeTurn)",
+			);
+			expect(chatAreaSource).toContain(
+				'if (!isLocalBridgeTurn && activeProvider === "ollama") {',
+			);
+			expect(chatAreaSource).toMatch(
+				/if\s*\(\s*!isLocalBridgeTurn\s*&&\s*activeProvider === "ollama"\s*&&\s*isManagedOllamaHost\(config\.ollamaHost\)/,
+			);
+		});
+	});
 });

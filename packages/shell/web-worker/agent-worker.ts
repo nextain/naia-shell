@@ -606,9 +606,15 @@ self.addEventListener("message", (event: MessageEvent) => {
 			typeof data.bridgeId === "string" && data.bridgeId.trim()
 				? data.bridgeId.trim()
 				: undefined;
+		const llmGpuIndex =
+			typeof data.llmGpuIndex === "number" &&
+			Number.isInteger(data.llmGpuIndex) &&
+			data.llmGpuIndex >= 0
+				? data.llmGpuIndex
+				: undefined;
 		localBridgeConfig =
 			baseUrl && token
-				? { baseUrl, token, transportMode, relayUrl, bridgeId }
+				? { baseUrl, token, transportMode, relayUrl, bridgeId, llmGpuIndex }
 				: null;
 		const nextRelayKey =
 			localBridgeConfig?.transportMode === "relay" &&
@@ -1026,12 +1032,52 @@ self.addEventListener("message", (event: MessageEvent) => {
 									});
 								}
 							: undefined;
+					const llmGpuIndex =
+						typeof bridgeCfg.llmGpuIndex === "number" &&
+						Number.isInteger(bridgeCfg.llmGpuIndex) &&
+						bridgeCfg.llmGpuIndex >= 0
+							? bridgeCfg.llmGpuIndex
+							: undefined;
+					const baseFetch =
+						relayFetch ??
+						(globalThis.fetch as unknown as NonNullable<typeof relayFetch>);
+					const localFetch =
+						llmGpuIndex !== undefined
+							? async (
+									url: string,
+									init: {
+										method: string;
+										headers: Record<string, string>;
+										body: string;
+										signal?: AbortSignal;
+									},
+								) => {
+									let nextBody = init.body;
+									try {
+										const parsed = JSON.parse(init.body) as Record<
+											string,
+											unknown
+										>;
+										if (
+											parsed &&
+											typeof parsed === "object" &&
+											!Array.isArray(parsed)
+										) {
+											parsed.gpuIndex = llmGpuIndex;
+											nextBody = JSON.stringify(parsed);
+										}
+									} catch {
+										// keep original body
+									}
+									return baseFetch(url, { ...init, body: nextBody });
+								}
+							: relayFetch;
 					const localOpenAi = makeOpenAICompatProvider({
 						baseUrl: localBase,
 						apiKey: bridgeCfg.token,
 						auth: "bearer",
 						supportsTools: true,
-						...(relayFetch ? { fetch: relayFetch } : {}),
+						...(localFetch ? { fetch: localFetch } : {}),
 					});
 					return localOpenAi.chat(config, messages, opts);
 				}

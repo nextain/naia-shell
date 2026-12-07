@@ -194,4 +194,31 @@ describe("local-bridge-capabilities (Phase 1-3 client)", () => {
 		expect(await fetchLocalBridgeLlmProviders({ ...baseOpts, fetchImpl })).toEqual([]);
 		expect(await fetchLocalBridgeBrowserStatus({ ...baseOpts, fetchImpl })).toBeNull();
 	});
+
+	it("[R17-M1] forwards gpuIndex in chatLocalBridgeLlm payload when defined and omits when undefined", async () => {
+		const capturedBodies: Array<Record<string, unknown>> = [];
+		const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return jsonResponse({ id: "chatcmpl-gpu", choices: [] });
+		}) as unknown as typeof fetch;
+
+		await chatLocalBridgeLlm(
+			{
+				model: "qwen3:8b",
+				messages: [{ role: "user", content: "hi" }],
+				gpuIndex: 1,
+			},
+			{ ...baseOpts, fetchImpl },
+		);
+		await chatLocalBridgeLlm(
+			{
+				model: "qwen3:8b",
+				messages: [{ role: "user", content: "hi" }],
+			},
+			{ ...baseOpts, fetchImpl },
+		);
+
+		expect(capturedBodies[0]?.gpuIndex).toBe(1);
+		expect("gpuIndex" in (capturedBodies[1] ?? {})).toBe(false);
+	});
 });

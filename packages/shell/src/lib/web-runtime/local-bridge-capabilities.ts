@@ -74,6 +74,7 @@ export interface LocalBridgeLlmChatRequest {
 	temperature?: number;
 	max_tokens?: number;
 	stream?: boolean;
+	gpuIndex?: number;
 }
 
 export interface LocalBridgeBrowserStatus {
@@ -259,6 +260,12 @@ export async function chatLocalBridgeLlm(
 		);
 	}
 	const { root, token, fetchFn } = resolveAuth(opts);
+	const payload: Record<string, unknown> = { ...req, stream: false };
+	if (typeof req.gpuIndex === "number") {
+		payload.gpuIndex = req.gpuIndex;
+	} else {
+		delete payload.gpuIndex;
+	}
 	const res = await fetchFn(`${root}/v1/llm/chat/completions`, {
 		method: "POST",
 		headers: {
@@ -266,7 +273,7 @@ export async function chatLocalBridgeLlm(
 			"Content-Type": "application/json",
 			Accept: "application/json",
 		},
-		body: JSON.stringify({ ...req, stream: false }),
+		body: JSON.stringify(payload),
 		signal: opts?.signal,
 	});
 	if (!res.ok) {

@@ -10,6 +10,7 @@ import {
 	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
+	consumeLocalBridgeHashDiscovery,
 	fetchLocalBridgeAdapters,
 	fetchLocalBridgeHardware,
 	fetchLocalBridgeModels,
@@ -38,6 +39,7 @@ import {
 	setDesktopLocalBridgeConfig,
 	stopDesktopSidecar,
 } from "../lib/web-runtime/local-bridge-desktop-ipc";
+import { syncAgentWorkerBridgeConfig } from "../lib/web-runtime/agent-bridge";
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 
 export type LocalBridgeViewMode = "full" | "connection-only" | "brain-only";
@@ -208,6 +210,26 @@ export function LocalBridgeSettingsSection({
 
 	const executionMode: LocalBridgeExecutionMode =
 		config.adapter === "ssh" ? "remote-ssh" : "local";
+
+	useEffect(() => {
+		const discovered = consumeLocalBridgeHashDiscovery();
+		if (!discovered) return;
+		if (discovered.relayUrl || discovered.bridgeId) {
+			setConfig((prev) => {
+				const next: LocalBridgeConfig = {
+					...prev,
+					transportMode: "relay",
+					...(discovered.relayUrl ? { relayUrl: discovered.relayUrl } : {}),
+					...(discovered.bridgeId ? { bridgeId: discovered.bridgeId } : {}),
+				};
+				saveLocalBridgeConfig(next);
+				return next;
+			});
+		}
+		if (discovered.pairingCode) {
+			setPairCode(discovered.pairingCode);
+		}
+	}, []);
 
 	useEffect(() => {
 		return () => {
@@ -1268,14 +1290,17 @@ export function LocalBridgeSettingsSection({
 												? String(config.llmGpuIndex)
 												: ""
 										}
-										onChange={(e) =>
+										onChange={(e) => {
 											updateConfig({
 												llmGpuIndex:
 													e.target.value === ""
 														? undefined
 														: Number(e.target.value),
-											})
-										}
+											});
+											if (paired) {
+												syncAgentWorkerBridgeConfig();
+											}
+										}}
 									>
 										<option value="">자동</option>
 										{hardware.gpus.map((g) => (

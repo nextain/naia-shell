@@ -208,6 +208,7 @@ export interface WorkerLocalBridgeConfig {
 	transportMode?: "http" | "relay";
 	relayUrl?: string;
 	bridgeId?: string;
+	llmGpuIndex?: number | null;
 }
 
 export interface SerializedAdkSnapshot {
@@ -356,6 +357,12 @@ function pushLocalBridgeConfigToWorker(
 		if (typeof targetWorker.setLocalBridgeConfig === "function") {
 			targetWorker.setLocalBridgeConfig(config);
 		} else {
+			const llmGpuIndex =
+				typeof config?.llmGpuIndex === "number" &&
+				Number.isInteger(config.llmGpuIndex) &&
+				config.llmGpuIndex >= 0
+					? config.llmGpuIndex
+					: null;
 			targetWorker.postMessage({
 				kind: "naia-agent-bridge-config",
 				baseUrl: config?.baseUrl ?? null,
@@ -363,6 +370,7 @@ function pushLocalBridgeConfigToWorker(
 				transportMode: config?.transportMode ?? "http",
 				relayUrl: config?.relayUrl ?? null,
 				bridgeId: config?.bridgeId ?? null,
+				llmGpuIndex,
 			});
 		}
 	} catch {
@@ -377,6 +385,12 @@ function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 	const cfg = loadLocalBridgeConfig();
 	const baseUrl = cfg.baseUrl?.trim();
 	if (!baseUrl) return null;
+	const llmGpuIndex =
+		typeof cfg.llmGpuIndex === "number" &&
+		Number.isInteger(cfg.llmGpuIndex) &&
+		cfg.llmGpuIndex >= 0
+			? cfg.llmGpuIndex
+			: undefined;
 	return cfg.transportMode === "relay"
 		? {
 				baseUrl,
@@ -384,10 +398,12 @@ function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 				transportMode: cfg.transportMode,
 				...(cfg.relayUrl ? { relayUrl: cfg.relayUrl } : {}),
 				...(cfg.bridgeId ? { bridgeId: cfg.bridgeId } : {}),
+				...(llmGpuIndex !== undefined ? { llmGpuIndex } : {}),
 			}
 		: {
 				baseUrl,
 				token,
+				...(llmGpuIndex !== undefined ? { llmGpuIndex } : {}),
 			};
 }
 
@@ -414,6 +430,11 @@ export function syncAgentWorkerBridgeConfig(
 						...(config.transportMode ? { transportMode: config.transportMode } : {}),
 						...(config.relayUrl ? { relayUrl: config.relayUrl } : {}),
 						...(config.bridgeId ? { bridgeId: config.bridgeId } : {}),
+						...(typeof config.llmGpuIndex === "number" &&
+						Number.isInteger(config.llmGpuIndex) &&
+						config.llmGpuIndex >= 0
+							? { llmGpuIndex: config.llmGpuIndex }
+							: {}),
 					}
 				: null;
 	if (resolved) {
@@ -1630,6 +1651,12 @@ export function hydrateLocalBridgeRuntime(
 		);
 	}
 	const cfg = loadLocalBridgeConfig();
+	const llmGpuIndex =
+		typeof cfg.llmGpuIndex === "number" &&
+		Number.isInteger(cfg.llmGpuIndex) &&
+		cfg.llmGpuIndex >= 0
+			? cfg.llmGpuIndex
+			: undefined;
 	syncAgentWorkerBridgeConfig(
 		cfg.transportMode === "relay"
 			? {
@@ -1638,10 +1665,12 @@ export function hydrateLocalBridgeRuntime(
 					transportMode: cfg.transportMode,
 					...(cfg.relayUrl ? { relayUrl: cfg.relayUrl } : {}),
 					...(cfg.bridgeId ? { bridgeId: cfg.bridgeId } : {}),
+					...(llmGpuIndex !== undefined ? { llmGpuIndex } : {}),
 				}
 			: {
 					baseUrl: cfg.baseUrl,
 					token,
+					...(llmGpuIndex !== undefined ? { llmGpuIndex } : {}),
 				},
 	);
 	return true;

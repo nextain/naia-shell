@@ -198,6 +198,7 @@ export interface WebBridgeConfig {
 	transportMode?: "http" | "relay";
 	relayUrl?: string | null;
 	bridgeId?: string | null;
+	llmGpuIndex?: number | null;
 	availableAdapters?: string[];
 }
 
