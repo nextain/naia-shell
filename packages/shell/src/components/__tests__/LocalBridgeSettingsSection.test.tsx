@@ -524,4 +524,36 @@ describe("LocalBridgeSettingsSection", () => {
 		const saved = JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}");
 		expect(saved.adapter).toBe("opencode");
 	});
+
+	it("supports switching transportMode to relay and persisting relayUrl and bridgeId", () => {
+		render(<LocalBridgeSettingsSection />);
+
+		const modeSelect = screen.getByTestId(
+			"local-bridge-transport-mode",
+		) as HTMLSelectElement;
+		expect(modeSelect.value).toBe("http");
+
+		fireEvent.change(modeSelect, { target: { value: "relay" } });
+
+		const relayUrlInput = screen.getByTestId(
+			"local-bridge-relay-url",
+		) as HTMLInputElement;
+		const bridgeIdInput = screen.getByTestId(
+			"local-bridge-bridge-id",
+		) as HTMLInputElement;
+
+		fireEvent.change(relayUrlInput, {
+			target: { value: "wss://api.naia.land/relay" },
+		});
+		fireEvent.change(bridgeIdInput, {
+			target: { value: "br_relayui123456" },
+		});
+
+		const saved = JSON.parse(
+			localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+		) as Record<string, unknown>;
+		expect(saved.transportMode).toBe("relay");
+		expect(saved.relayUrl).toBe("wss://api.naia.land/relay");
+		expect(saved.bridgeId).toBe("br_relayui123456");
+	});
 });

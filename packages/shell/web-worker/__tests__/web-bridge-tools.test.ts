@@ -425,6 +425,40 @@ describe("web-bridge-tools unit", () => {
 				});
 			}
 		});
+
+		it("returns structured approval_required result (not generic error) on HTTP 202 Accepted", async () => {
+			const expiresAt = Date.now() + 120_000;
+			const fetchMock = vi.fn(async () =>
+				makeJsonResponse(202, {
+					status: "approval_required",
+					challengeId: "apr-challenge-42",
+					summary: "Run destructive command: rm -rf ./tmp",
+					expiresAt,
+				}),
+			);
+
+			const executor = makeWebBridgeExecutor({
+				getConfig: () => ({
+					baseUrl: "http://127.0.0.1:3940",
+					token: "tok-bridge-202",
+				}),
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			});
+
+			const res = await executor.execute(
+				{ id: "call-202", name: "bridge_exec", args: { command: "rm", args: ["-rf", "./tmp"] } },
+				{},
+			);
+			expect(res.isError).toBe(false);
+			const parsed = JSON.parse(res.output) as Record<string, unknown>;
+			expect(parsed).toMatchObject({
+				ok: false,
+				approvalRequired: true,
+				approvalId: "apr-challenge-42",
+				summary: "Run destructive command: rm -rf ./tmp",
+				expiresAt,
+			});
+		});
 	});
 });
 
