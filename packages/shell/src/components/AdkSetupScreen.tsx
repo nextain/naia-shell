@@ -14,6 +14,7 @@ import {
 import { LAB_GATEWAY_URL, NAIA_WEB_BASE_URL, saveConfigSecure } from "../lib/config";
 import { type TranslationKey, getLocale, t } from "../lib/i18n";
 import { OAUTH_CALLBACK_URL } from "../lib/oauth-callback-url";
+import { buildDesktopOAuthLoginParams } from "../lib/web-runtime/mas-web-core";
 import { applyNaiaSlotDefaults } from "../lib/slots/model";
 import { fetchGatewayModelCatalog } from "../lib/llm/registry";
 
@@ -377,13 +378,10 @@ export function AdkSetupScreen({ onComplete }: AdkSetupScreenProps) {
 			const state = await invoke<string>("generate_oauth_state").catch(
 				() => "",
 			);
-			const params = new URLSearchParams({
-				redirect: "desktop",
-				app: "naia-os",
-				source: "desktop",
-				redirect_uri: OAUTH_CALLBACK_URL,
+			const params = buildDesktopOAuthLoginParams({
+				state,
+				callbackUrl: OAUTH_CALLBACK_URL,
 			});
-			if (state) params.set("state", state);
 			await openUrl(
 				`${getNaiaWebBaseUrl()}/${lang}/login?${params.toString()}`,
 			);

@@ -54,6 +54,31 @@ impl Channel {
     pub fn supports_builtin_updater(self) -> bool {
         matches!(self, Channel::Standard)
     }
+
+    /// Whether this distribution channel may bind the local OAuth loopback callback server
+    /// (`127.0.0.1:18792`) [R20-H1].
+    ///
+    /// Mac App Store App Sandbox omits `com.apple.security.network.server`, so binding a
+    /// loopback HTTP listener fails with `EPERM`; MAS relies on `naia://` deep-links instead.
+    pub fn allows_oauth_loopback_server(self) -> bool {
+        !matches!(self, Channel::MacAppStore)
+    }
+
+    /// Whether this distribution channel may spawn embedded native sidecars
+    /// (`naia-agent` core, YouTube BGM sidecar, `ego-host` reaper) [R5-C1, R10-C1].
+    ///
+    /// MAS uses the in-WebView Web+Bridge agent core and excludes bundled Node/sidecar binaries.
+    pub fn allows_embedded_agent_and_bgm(self) -> bool {
+        !matches!(self, Channel::MacAppStore)
+    }
+
+    /// Whether this distribution channel may spawn external OS keychain CLIs
+    /// (`/usr/bin/security`, `secret-tool`, PowerShell) for `write_agent_key` / `remove_agent_key` [R16-H3].
+    ///
+    /// MAS App Sandbox forbids spawning `/usr/bin/security`; credentials use `secure_store_set` + `creds_update`.
+    pub fn allows_keychain_cli_spawn(self) -> bool {
+        !matches!(self, Channel::MacAppStore)
+    }
 }
 
 /// `install_dir` 아래 표시 파일이 있거나 `steam_app_id_env` 가 Steam App ID 면 해당 채널 판정.
@@ -302,6 +327,18 @@ mod tests {
         assert!(!Channel::Msix.supports_builtin_updater());
         assert!(!Channel::MacAppStore.supports_builtin_updater());
         assert!(!Channel::Unknown.supports_builtin_updater());
+    }
+
+    #[test]
+    fn channel_mas_app_sandbox_restriction_matrix() {
+        for allowed in [Channel::Standard, Channel::Steam, Channel::Msix, Channel::Unknown] {
+            assert!(allowed.allows_oauth_loopback_server());
+            assert!(allowed.allows_embedded_agent_and_bgm());
+            assert!(allowed.allows_keychain_cli_spawn());
+        }
+        assert!(!Channel::MacAppStore.allows_oauth_loopback_server());
+        assert!(!Channel::MacAppStore.allows_embedded_agent_and_bgm());
+        assert!(!Channel::MacAppStore.allows_keychain_cli_spawn());
     }
 
     #[test]

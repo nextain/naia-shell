@@ -51,7 +51,23 @@
 ### 2.4 `naia-bridge` CLI `start` 호환 (`packages/naia-bridge/bin/naia-bridge.mjs`)
 - `parseArgs(argv)`는 첫 번째 인자가 `"start"`인 경우 오류 없이 무시하고 나머지 플래그를 정상 파싱한다(UI에는 실제 검증된 명령만 표시).
 
+### 2.5 MAS App Sandbox 격리 및 Web+Bridge 런타임 계약 (`B-P2-1`)
+- **App Sandbox 권한·프로세스 격리**:
+  - `entitlements.mas.plist`에 `com.apple.security.files.bookmarks.app-scope = true`를 선언하고 `com.apple.security.network.server`는 포함하지 않는다.
+  - `Info.plist`에 `NSSpeechRecognitionUsageDescription`을 선언한다.
+  - `Channel::MacAppStore`에서는 `spawn_oauth_callback_server()`(`127.0.0.1:18792`), `spawn_agent_core()`, `spawn_youtube_bgm_server()`, `write_agent_key`/`remove_agent_key`의 외부 키체인 CLI(`security`) 스폰을 스킵한다.
+  - `AdkSetupScreen`/`OnboardingWizard`/`SettingsTab`은 `buildDesktopOAuthLoginParams()`를 통해 `isMasWebCore()` 시 `redirect_uri`를 생략해 `naia://auth?...` 딥링크로 복귀한다.
+- **`isMasWebCore()` / `usesWebAgentCore()` 및 NVA 립싱크·TTS 폴백**:
+  - `resolveEffectiveTtsProvider()`는 MAS에서 `"edge"` 폴백을 금지하고 `"naia-local-bridge"` → `"nextain"` → `"browser"` 순으로 결정한다.
+  - `sentence-pipeline.ts`는 `usesWebAgentCore()`로 MAS NVA 아바타가 `"browser"` 및 `"naia-local-bridge"` 전체 오디오에서 정상 립싱크되도록 보장한다.
+- **WebLLM CSP 지시어 병합**:
+  - `stage-runtime.mjs` `mergeCspDirectives()`가 기본 `tauri.conf.json` CSP를 보존한 채 `script-src`에 `'wasm-unsafe-eval'`, `connect-src`에 `https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://*.hf.co`를 추가하고, `mergeInstallerInstanceConf()`로 `app.security` 덮어쓰기를 방지한다.
+
 ## 3. 회귀 테스트 및 검증 명령
+- `packages/shell/scripts/__tests__/store-packaging-contract.test.ts` (16건):
+  - `entitlements.mas.plist` security-scoped bookmark 및 `network.server` 부재, `Info.plist` `NSSpeechRecognitionUsageDescription`, `stage-runtime.mjs` MAS WebLLM CSP 지시어 병합·`mergeInstallerInstanceConf` 깊은 병합, `distribution.rs`/`lib.rs` MAS App Sandbox 가드 검증.
+- `packages/shell/src/lib/tts/__tests__/mas-runtime-isolation.test.ts` (5건):
+  - `isMasWebCore()`/`usesWebAgentCore()` 판별, `buildDesktopOAuthLoginParams()` MAS `redirect_uri` 생략, MAS TTS 폴백 순서(`naia-local-bridge` → `nextain` → `browser`, `edge` 금지), MAS `"browser"` 및 `"naia-local-bridge"` NVA 립싱크 검증.
 - `packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx` (8건):
   - 헬스 프로브 및 브라우저 안내, 6자리 페어링 및 `sessionStorage` 기본 저장, 실행 위치/AI 엔진 2계층 분리 및 `ssh` 배제·복원, 저장된 `adapter="ssh"` 초기 복원, 미배포 `@naia/bridge` 문자열 부재·접기/펼치기·검증된 명령 복사·한국어 라벨·PIN 안내, `&&` 미포함 및 `npm install`/`npm run build` 별도 줄 분리 회귀 검증(Windows PowerShell 5.1 호환), `navigator.clipboard` 미지원 폴백, 엔진 활성화/해제.
 - `packages/shell/src/components/__tests__/LocalBridgeDesktopIpc.test.tsx` (7건):

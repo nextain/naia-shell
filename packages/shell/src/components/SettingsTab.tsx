@@ -59,6 +59,10 @@ import { effectiveAvatarProviderFromConfig } from "../lib/avatar/nva-gate";
 import { setBroadcastBridgeSnapshot } from "../lib/broadcast-audio-bridge";
 import { detectGpuVramGb } from "../lib/capabilities/gpu";
 import {
+	buildDesktopOAuthLoginParams,
+	isMasWebCore,
+} from "../lib/web-runtime/mas-web-core";
+import {
 	getMediaFormatBadge,
 	isRetiredWebBackground,
 	isWebMode,
@@ -3125,19 +3129,10 @@ export function SettingsTab() {
 			const state = await invoke<string>("generate_oauth_state").catch(
 				() => "",
 			);
-			const params = new URLSearchParams({
-				redirect: "desktop",
-				// www.naia.land buildLoginRedirect requires BOTH redirect=desktop
-				// AND app=naia-os (2026-05-28 security gate) — without `app` it
-				// redirects to /dashboard and the desktop callback never fires.
-				app: "naia-os",
-				source: "desktop",
-				// #341 옵션 B — Linux dev:tauri 의 naia:// 미등록 우회.
-				// 운영 웹 측이 redirect_uri 받으면 그 URL 로 redirect;
-				// 받지 못해도 기존 deep-link path 가 fallback.
-				redirect_uri: OAUTH_CALLBACK_URL,
+			const params = buildDesktopOAuthLoginParams({
+				state,
+				callbackUrl: OAUTH_CALLBACK_URL,
 			});
-			if (state) params.set("state", state);
 			Logger.info("SettingsTab", "[lab-login] opening system browser");
 			await openUrl(
 				`${getNaiaWebBaseUrl()}/${locale}/login?${params.toString()}`,
@@ -3383,12 +3378,14 @@ export function SettingsTab() {
 						capturedSecureStorePath,
 					);
 					assertCurrentAdk();
-					await writeAgentKeyStrictAtPath(
-						"nextain",
-						"naiaKey",
-						nextNaiaKey,
-						sourceAdkPath,
-					);
+					if (!isMasWebCore()) {
+						await writeAgentKeyStrictAtPath(
+							"nextain",
+							"naiaKey",
+							nextNaiaKey,
+							sourceAdkPath,
+						);
+					}
 					assertCurrentAdk();
 					saveConfig(nextConfig);
 					assertCurrentAdk();

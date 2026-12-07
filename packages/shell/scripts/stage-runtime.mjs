@@ -293,6 +293,76 @@ export function resolveStoreTarget(
 }
 
 /**
+ * MAS WebLLM 구동을 위해 기본 `tauri.conf.json` CSP에 지시어 단위로 추가할 토큰 [R8-H1].
+ */
+export const MAS_WEBLLM_CSP_ADDITIONS = {
+	"script-src": ["'wasm-unsafe-eval'"],
+	"connect-src": [
+		"https://raw.githubusercontent.com",
+		"https://huggingface.co",
+		"https://*.huggingface.co",
+		"https://*.hf.co",
+	],
+};
+
+/**
+ * 기본 CSP 문자열을 지시어 단위로 파싱해 기존 토큰을 보존한 채 추가 토큰을 중복 없이 병합한다 [R8-H1].
+ */
+export function mergeCspDirectives(baseCsp, additions) {
+	const order = [];
+	const directives = new Map();
+	for (const rawPart of String(baseCsp ?? "").split(";")) {
+		const trimmed = rawPart.trim();
+		if (!trimmed) continue;
+		const [name, ...tokens] = trimmed.split(/\s+/);
+		if (!name) continue;
+		if (!directives.has(name)) {
+			order.push(name);
+			directives.set(name, []);
+		}
+		const bucket = directives.get(name);
+		for (const token of tokens) {
+			if (!bucket.includes(token)) bucket.push(token);
+		}
+	}
+	for (const [name, tokens] of Object.entries(additions ?? {})) {
+		if (!directives.has(name)) {
+			order.push(name);
+			directives.set(name, []);
+		}
+		const bucket = directives.get(name);
+		for (const token of tokens) {
+			if (!bucket.includes(token)) bucket.push(token);
+		}
+	}
+	return order
+		.map((name) => {
+			const tokens = directives.get(name);
+			return tokens.length > 0 ? `${name} ${tokens.join(" ")}` : name;
+		})
+		.join("; ");
+}
+
+/**
+ * `installerInstanceConf()` 결과를 `conf`에 깊은 병합해 `conf.app.security` (`csp`/`capabilities`)가
+ * `NAIA_INSTALLER_INSTANCE=dev`의 `app.windows` 오버레이로 덮어씌워지지 않도록 보존한다 [R12-H4].
+ */
+export function mergeInstallerInstanceConf(conf, instanceConf) {
+	if (!instanceConf || typeof instanceConf !== "object") return conf;
+	const merged = { ...conf, ...instanceConf };
+	if (conf?.app || instanceConf?.app) {
+		merged.app = { ...(conf?.app ?? {}), ...(instanceConf?.app ?? {}) };
+		if (conf?.app?.security || instanceConf?.app?.security) {
+			merged.app.security = {
+				...(conf?.app?.security ?? {}),
+				...(instanceConf?.app?.security ?? {}),
+			};
+		}
+	}
+	return merged;
+}
+
+/**
  * 스토어 빌드 시 base tauri.conf.json 에서 `plugins.updater`를 null-삭제 없이 제거한 사본 생성 [H6].
  */
 export function stripUpdaterPluginForStore(baseConf, disableBuiltinUpdater = true) {
@@ -312,6 +382,7 @@ export function generateConf(
 		voxcpm2RuntimePresent = false,
 		createUpdaterArtifacts,
 		store = null,
+		baseCsp,
 	} = {},
 ) {
 	const row = matrix.os[platform];
@@ -356,7 +427,20 @@ export function generateConf(
 		bundle.macOS = { ...(bundle.macOS ?? {}), ...storeProfile.macOS };
 	}
 	if (row.icon) bundle.icon = [...row.icon];
-	return { bundle };
+	const generated = { bundle };
+	if (store === "mas") {
+		const resolvedBaseCsp =
+			baseCsp ??
+			JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8"))
+				?.app?.security?.csp ??
+			"";
+		generated.app = {
+			security: {
+				csp: mergeCspDirectives(resolvedBaseCsp, MAS_WEBLLM_CSP_ADDITIONS),
+			},
+		};
+	}
+	return generated;
 }
 
 /**
@@ -834,16 +918,19 @@ async function main() {
 	const baseConfForInstance = storeProfile?.disableBuiltinUpdater
 		? stripUpdaterPluginForStore(rawBaseConf, true)
 		: rawBaseConf;
-	Object.assign(conf, installerInstanceConf(baseConfForInstance, instance));
+	const mergedConf = mergeInstallerInstanceConf(
+		conf,
+		installerInstanceConf(baseConfForInstance, instance),
+	);
 	if (storeProfile?.disableBuiltinUpdater && baseConfForInstance.plugins) {
-		conf.plugins = baseConfForInstance.plugins;
+		mergedConf.plugins = baseConfForInstance.plugins;
 	}
 	if (unsignedUpdaterValidation) {
 		console.warn(
 			"[stage-runtime] UNSIGNED local validation: updater signatures are intentionally disabled; these artifacts are not release eligible",
 		);
 	}
-	writeFileSync(GENERATED_CONF, `${JSON.stringify(conf, null, "\t")}\n`);
+	writeFileSync(GENERATED_CONF, `${JSON.stringify(mergedConf, null, "\t")}\n`);
 	console.log(`[stage-runtime] ④ conf 생성 → ${GENERATED_CONF}`);
 
 	console.log("[stage-runtime] ⑤ core build");
