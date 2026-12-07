@@ -65,9 +65,17 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 				"bin/naia-bridge.mjs",
 				"dist/index.js",
 				"package.json",
+				"naia-mcp/bin/naia-mcp.mjs",
+				"naia-mcp/dist/index.js",
+				"naia-mcp/package.json",
 			]) {
 				expect(existsSync(resolve(stageDir, rel))).toBe(true);
 			}
+
+			const stagedBridgePkg = readJson(resolve(stageDir, "package.json"));
+			const stagedMcpPkg = readJson(resolve(stageDir, "naia-mcp/package.json"));
+			expect(stagedBridgePkg.private).toBe(false);
+			expect(stagedMcpPkg.private).toBe(false);
 
 			const result = await verifyNaiaBridgeSmoke({
 				nodeBin: process.execPath,
