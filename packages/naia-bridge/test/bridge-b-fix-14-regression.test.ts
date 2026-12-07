@@ -549,4 +549,40 @@ describe("B-FIX-14 Regression Suite ([R12-H1], [R12-M1], [Journey4], [R12-L1], [
 		expect(closeEv.code).toBe(1001);
 		expect(relayServer.activeBridgeCount()).toBe(0);
 	});
+
+	it("[R13-M1] classifies git config/pack/exec overrides, docker run/exec/cp/compose, versioned interpreters, and wrapper runners as destructive", () => {
+		const destructiveCases: Array<[string, string[]]> = [
+			["git", ["-c", "core.sshCommand=id", "fetch"]],
+			["git", ["-c=core.sshCommand=id", "status"]],
+			["git", ["--config-env=core.sshCommand=ENV_VAR", "fetch"]],
+			["git", ["--upload-pack=id", "ls-remote", "origin"]],
+			["git", ["--receive-pack=id", "push", "origin"]],
+			["git", ["--exec=id", "rebase", "HEAD~1"]],
+			["docker", ["run", "--rm", "alpine", "id"]],
+			["docker", ["exec", "-it", "ctr", "sh"]],
+			["docker", ["cp", "ctr:/etc/passwd", "."]],
+			["docker", ["compose", "up"]],
+			["python3.12", ["-c", "print(1)"]],
+			["node22", ["-e", "console.log(1)"]],
+			["perl5.38", ["-e", "1"]],
+			["ruby3.3", ["-e", "1"]],
+			["php8.3", ["-r", "1;"]],
+			["npx", ["tsx", "script.ts"]],
+			["timeout", ["5", "sh", "-c", "id"]],
+			["nohup", ["sh", "-c", "id"]],
+			["nice", ["sh", "-c", "id"]],
+			["stdbuf", ["-o0", "id"]],
+			["setsid", ["id"]],
+		];
+		for (const [cmd, args] of destructiveCases) {
+			expect(
+				classifyExecRiskTier(cmd, args),
+				`expected ${cmd} ${args.join(" ")} to be destructive`,
+			).toBe("destructive");
+		}
+
+		// Harmless git -C <dir> status and docker ps remain standard
+		expect(classifyExecRiskTier("git", ["-C", "/tmp/repo", "status"])).toBe("standard");
+		expect(classifyExecRiskTier("docker", ["ps"])).toBe("standard");
+	});
 });

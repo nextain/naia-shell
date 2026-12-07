@@ -1,7 +1,7 @@
 {
 	"bundle": {
 		"createUpdaterArtifacts": false,
-		"targets": ["msix"],
+		"targets": ["msi"],
 		"publisher": "Nextain Inc.",
 		"resources": {
 			"naia-bridge/package.json": "naia-bridge/package.json",

@@ -412,8 +412,11 @@ describe("B-FIX-12 Round 10 Regression Suite ([R10-H2], [R10-M1], [R10-M2], [R10
 			]),
 		).toBe("destructive");
 		expect(classifyExecRiskTier("git", ["-C", "/tmp/repo", "status"])).toBe("standard");
+		expect(
+			classifyExecRiskTier("git", ["-C", "/tmp/repo", "reset", "--soft", "HEAD~1"]),
+		).toBe("standard");
 		expect(classifyExecRiskTier("git", ["-c", "k=v", "reset", "--soft", "HEAD~1"])).toBe(
-			"standard",
+			"destructive",
 		);
 	});
 });

@@ -253,15 +253,20 @@ export async function chatLocalBridgeLlm(
 	req: LocalBridgeLlmChatRequest,
 	opts?: LocalBridgeCapabilityClientOptions,
 ): Promise<Record<string, unknown>> {
+	if (req.stream) {
+		throw new Error(
+			"chatLocalBridgeLlm does not support stream: true; use an SSE reader or set stream: false",
+		);
+	}
 	const { root, token, fetchFn } = resolveAuth(opts);
 	const res = await fetchFn(`${root}/v1/llm/chat/completions`, {
 		method: "POST",
 		headers: {
 			Authorization: `Bearer ${token}`,
 			"Content-Type": "application/json",
-			Accept: req.stream ? "text/event-stream" : "application/json",
+			Accept: "application/json",
 		},
-		body: JSON.stringify({ ...req, stream: Boolean(req.stream) }),
+		body: JSON.stringify({ ...req, stream: false }),
 		signal: opts?.signal,
 	});
 	if (!res.ok) {

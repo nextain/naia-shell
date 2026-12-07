@@ -139,7 +139,17 @@ const DESTRUCTIVE_EXECUTABLES = new Set([
 	"find",
 	"xargs",
 	"env",
+	// Command wrappers / package runners [R13-M1]
+	"npx",
+	"timeout",
+	"nohup",
+	"nice",
+	"stdbuf",
+	"setsid",
 ]);
+
+const VERSIONED_INTERPRETER_RE =
+	/^(python\d*(\.\d+)*|node\d*|perl\d*(\.\d+)*|ruby\d*(\.\d+)*|php\d*(\.\d+)*)$/;
 
 export function normalizeCommandBasename(command: string): string {
 	const trimmed = command.trim();
@@ -216,13 +226,35 @@ export function classifyExecRiskTier(
 ): ApprovalRiskTier {
 	const base = normalizeCommandBasename(command);
 	if (!base) return "destructive";
-	if (DESTRUCTIVE_EXECUTABLES.has(base) || base.startsWith("mkfs.")) {
+	if (
+		DESTRUCTIVE_EXECUTABLES.has(base) ||
+		VERSIONED_INTERPRETER_RE.test(base) ||
+		base.startsWith("mkfs.")
+	) {
 		return "destructive";
 	}
 
 	const safeArgs = args.map((a) => (typeof a === "string" ? a.trim() : ""));
 	const lowerArgs = safeArgs.map((a) => a.toLowerCase());
 	if (base === "git") {
+		if (
+			safeArgs.some((a) => {
+				if (a === "-c" || a.startsWith("-c=")) return true;
+				const lower = a.toLowerCase();
+				return (
+					lower === "--config-env" ||
+					lower.startsWith("--config-env=") ||
+					lower === "--upload-pack" ||
+					lower.startsWith("--upload-pack=") ||
+					lower === "--receive-pack" ||
+					lower.startsWith("--receive-pack=") ||
+					lower === "--exec" ||
+					lower.startsWith("--exec=")
+				);
+			})
+		) {
+			return "destructive";
+		}
 		const { sub, restArgs, restLowerArgs } = findSubcommand(
 			safeArgs,
 			GIT_GLOBAL_VALUE_FLAGS,
@@ -270,7 +302,16 @@ export function classifyExecRiskTier(
 
 	if (base === "docker") {
 		const { sub } = findSubcommand(safeArgs, DOCKER_GLOBAL_VALUE_FLAGS);
-		if (sub === "rm" || sub === "rmi" || sub === "prune" || sub === "system") {
+		if (
+			sub === "rm" ||
+			sub === "rmi" ||
+			sub === "prune" ||
+			sub === "system" ||
+			sub === "run" ||
+			sub === "exec" ||
+			sub === "cp" ||
+			sub === "compose"
+		) {
 			return "destructive";
 		}
 	}

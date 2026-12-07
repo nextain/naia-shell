@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static FACT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MEMORY_STORE_REL_PATH: &str = "naia-settings/memory/store.json";
+const MAX_CONV_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 #[cfg(any(target_os = "macos", test))]
 const MAS_BOOKMARKS_FILE: &str = "mas-adk-bookmarks.json";
 
@@ -894,14 +895,35 @@ pub fn append_conversation_messages(
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut existing = fs::read_to_string(&target).unwrap_or_default();
+    let mut payload = String::new();
     for line in &lines {
-        existing.push_str(line);
+        payload.push_str(line);
         if !line.ends_with('\n') {
-            existing.push('\n');
+            payload.push('\n');
         }
     }
-    fs::write(&target, existing).map_err(|e| e.to_string())?;
+    let existing_len = match fs::metadata(&target) {
+        Ok(meta) => usize::try_from(meta.len()).unwrap_or(usize::MAX),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => return Err(err.to_string()),
+    };
+    if existing_len.saturating_add(payload.len()) > MAX_CONV_BYTES {
+        return Err(format!(
+            "conversation file exceeds max size ({MAX_CONV_BYTES} bytes)"
+        ));
+    }
+    let mut existing = match fs::read_to_string(&target) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.to_string()),
+    };
+    if existing.len().saturating_add(payload.len()) > MAX_CONV_BYTES {
+        return Err(format!(
+            "conversation file exceeds max size ({MAX_CONV_BYTES} bytes)"
+        ));
+    }
+    existing.push_str(&payload);
+    atomic_write_file(&target, &existing)?;
     Ok(lines.len())
 }
 
@@ -1504,5 +1526,34 @@ mod tests {
 
         fs::remove_dir_all(&adk).unwrap();
         fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn append_conversation_messages_enforces_max_conv_bytes_and_writes_atomically() {
+        let adk = temp_dir("conv_cap");
+        let adk_str = adk.to_string_lossy().to_string();
+
+        let count = append_conversation_messages(
+            adk_str.clone(),
+            "sess-1".to_string(),
+            vec!["{\"role\":\"user\",\"text\":\"hi\"}".to_string()],
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+
+        let oversized = "x".repeat(MAX_CONV_BYTES);
+        let err = append_conversation_messages(
+            adk_str.clone(),
+            "sess-1".to_string(),
+            vec![oversized],
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds max size"));
+
+        // Existing content must remain intact after rejected oversized append
+        let saved = fs::read_to_string(adk.join("conversations/sess-1.jsonl")).unwrap();
+        assert_eq!(saved, "{\"role\":\"user\",\"text\":\"hi\"}\n");
+
+        fs::remove_dir_all(&adk).unwrap();
     }
 }

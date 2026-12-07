@@ -5301,9 +5301,16 @@ export function SettingsTab() {
 					: t("settings.slot.notSet");
 			case "tts":
 				if (usesWebAgentCore()) {
-					return ttsProvider === "browser"
-						? t("webSpeech.synthesisProvider")
-						: "Naia Cloud TTS";
+					if (ttsProvider === "browser") {
+						return t("webSpeech.synthesisProvider");
+					}
+					if (ttsProvider === "naia-local-bridge") {
+						return (
+							getTtsProviderMeta("naia-local-bridge")?.name ??
+							"NAIA Local Bridge TTS"
+						);
+					}
+					return "Naia Cloud TTS";
 				}
 				return slotSnapshot.tts.provider
 					? String(slotSnapshot.tts.provider)

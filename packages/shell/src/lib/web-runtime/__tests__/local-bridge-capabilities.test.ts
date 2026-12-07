@@ -142,6 +142,17 @@ describe("local-bridge-capabilities (Phase 1-3 client)", () => {
 			{ ...baseOpts, fetchImpl },
 		);
 		expect(res.id).toBe("chatcmpl-1");
+
+		await expect(
+			chatLocalBridgeLlm(
+				{
+					model: "qwen3:8b",
+					messages: [{ role: "user", content: "hi" }],
+					stream: true,
+				},
+				{ ...baseOpts, fetchImpl },
+			),
+		).rejects.toThrow(/stream: true/);
 	});
 
 	it("calls browser targets, navigate, snapshot, and screenshot endpoints", async () => {

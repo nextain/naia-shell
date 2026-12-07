@@ -312,10 +312,11 @@
 		"msix": {
 			"overlay": "tauri.conf.msix.json",
 			"platforms": ["win32"],
-			"targets": ["msix"],
+			"targets": ["msi"],
 			"createUpdaterArtifacts": false,
 			"disableBuiltinUpdater": true,
 			"includeHerdr": false,
+			"includeVoxcpm2Runtime": false,
 			"includeNaiaBridge": true,
 			"naiaBridgeMode": "sidecar",
 			"naiaBridgeResources": {

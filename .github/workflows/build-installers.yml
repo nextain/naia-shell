@@ -1593,15 +1593,22 @@ jobs:
       - name: Stage naia-bridge sidecar
         run: node packages/shell/scripts/stage-naia-bridge.mjs
 
-      - name: Build Microsoft Store (MSIX) bundle
+      - name: Build Microsoft Store (MSIX) MSI input bundle
         env:
           NAIA_BUILD_CHANNEL: msstore
           NAIA_STORE_TARGET: msix
         run: node packages/shell/scripts/stage-runtime.mjs --store msix
 
+      - name: Verify MSI bundle output for MSIX packaging
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem -Path packages/shell/src-tauri/target/release/bundle/msi -Filter *.msi -ErrorAction SilentlyContinue
+          if (-not $msi) { throw "Expected .msi bundle output for Microsoft Store (MSIX) packaging" }
+          $msi | Select-Object Name, Length
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: naia-shell-msix${{ github.event_name == 'workflow_dispatch' && inputs.instance == 'dev' && '-dev' || '' }}-${{ github.sha }}
-          path: packages/shell/src-tauri/target/release/bundle/**
+          path: packages/shell/src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
           retention-days: 14

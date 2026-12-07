@@ -7,6 +7,7 @@ import {
 	mergeCspDirectives,
 	mergeInstallerInstanceConf,
 	resolveStoreTarget,
+	shouldSkipVoxcpm2RuntimeForStore,
 	stripUpdaterPluginForStore,
 } from "../stage-runtime.mjs";
 
@@ -109,15 +110,31 @@ describe("3-store Tauri v2 overlays (MSIX, Steam, MAS)", () => {
 		}
 	});
 
-	it("configures MSIX overlay with Windows store targets and staged naia-bridge sidecar resources", () => {
+	it("configures MSIX overlay with valid Tauri Windows bundle targets and staged naia-bridge sidecar resources [R13-H1]", () => {
 		const msix = readJson("tauri.conf.msix.json");
 		expect(msix.bundle?.createUpdaterArtifacts).toBe(false);
-		expect(Array.isArray(msix.bundle?.targets)).toBe(true);
+		expect(msix.bundle?.targets).toEqual(["msi"]);
 		expect(msix.bundle?.resources).toEqual({
 			"naia-bridge/package.json": "naia-bridge/package.json",
 			"naia-bridge/bin": "naia-bridge/bin",
 			"naia-bridge/dist": "naia-bridge/dist",
 		});
+
+		const tauriSchema = JSON.parse(
+			readFileSync(
+				resolve(SHELL, "node_modules/@tauri-apps/cli/config.schema.json"),
+				"utf8",
+			),
+		);
+		const allowedBundleTargets = new Set<string>(
+			(tauriSchema.definitions?.BundleType?.oneOf ?? []).flatMap(
+				(entry: { enum?: string[] }) => entry.enum ?? [],
+			),
+		);
+		expect(allowedBundleTargets.size).toBeGreaterThan(0);
+		for (const target of msix.bundle?.targets ?? []) {
+			expect(allowedBundleTargets.has(target)).toBe(true);
+		}
 	});
 
 	it("configures Steam overlay with staged naia-bridge sidecar resources and disabled updater artifacts", () => {
@@ -289,8 +306,48 @@ describe("platform-matrix.json stores & stage-runtime.mjs --store support", () =
 			expect(profile.includeNaiaBridge).toBe(true);
 		}
 		expect(matrix.stores.msix.naiaBridgeMode).toBe("sidecar");
+		expect(matrix.stores.msix.targets).toEqual(["msi"]);
+		expect(matrix.stores.msix.includeVoxcpm2Runtime).toBe(false);
 		expect(matrix.stores.steam.naiaBridgeMode).toBe("sidecar");
 		expect(matrix.stores.mas.naiaBridgeMode).toBe("external-loopback");
+	});
+
+	it("skips required voxcpm2Runtime TRT archive for msix when sibling dir is not provided and emits schema-valid bundle.targets [R13-H1]", () => {
+		const matrix = readJson("platform-matrix.json");
+		expect(
+			shouldSkipVoxcpm2RuntimeForStore("msix", matrix.stores.msix, ""),
+		).toBe(true);
+		expect(
+			shouldSkipVoxcpm2RuntimeForStore(
+				"msix",
+				matrix.stores.msix,
+				"/opt/voxcpm2-trt",
+			),
+		).toBe(false);
+		expect(
+			shouldSkipVoxcpm2RuntimeForStore("mas", matrix.stores.mas, "/opt/voxcpm2-trt"),
+		).toBe(true);
+		expect(shouldSkipVoxcpm2RuntimeForStore(null, null, "")).toBe(false);
+
+		const tauriSchema = JSON.parse(
+			readFileSync(
+				resolve(SHELL, "node_modules/@tauri-apps/cli/config.schema.json"),
+				"utf8",
+			),
+		);
+		const allowedBundleTargets = new Set<string>(
+			(tauriSchema.definitions?.BundleType?.oneOf ?? []).flatMap(
+				(entry: { enum?: string[] }) => entry.enum ?? [],
+			),
+		);
+		const msixConf = generateConf(matrix, "win32", {
+			store: "msix",
+			herdrPresent: true,
+		});
+		expect(msixConf.bundle.targets).toEqual(["msi"]);
+		for (const target of msixConf.bundle.targets) {
+			expect(allowedBundleTargets.has(target)).toBe(true);
+		}
 	});
 
 	it("parses --store CLI flag and NAIA_STORE_TARGET env var and rejects unknown targets", () => {

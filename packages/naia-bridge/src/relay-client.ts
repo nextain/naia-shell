@@ -884,7 +884,7 @@ export function createRelayBridgeClient(
 							requestId: frame.requestId,
 							code: "approval_required",
 							message:
-								"autoApprove requires an approved token or session grant when --require-approval is enabled",
+								"autoApprove requires an approved token when --require-approval is enabled",
 						});
 						return;
 					}

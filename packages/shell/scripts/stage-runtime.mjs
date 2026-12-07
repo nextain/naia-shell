@@ -278,6 +278,21 @@ export function resolveMasWebAgentDir(
 	return "";
 }
 
+export function shouldSkipVoxcpm2RuntimeForStore(
+	store,
+	storeProfile,
+	siblingDir = "",
+) {
+	if (store === "mas") return true;
+	if (
+		(store === "msix" || storeProfile?.includeVoxcpm2Runtime === false) &&
+		!siblingDir
+	) {
+		return true;
+	}
+	return false;
+}
+
 /**
  * CLI `--store <msix|steam|mas>` 또는 환경변수 `NAIA_STORE_TARGET` 해석.
  * 미지정 시 `null` 반환(기존 무인자 동작 100% 하위 호환).
@@ -967,6 +982,15 @@ async function main() {
 		if (unit.key === "herdr" && storeProfile?.includeHerdr === false) {
 			console.log(
 				`[stage-runtime] ③ herdr skip — store=${store} 프로파일에서 Herdr 배제`,
+			);
+			continue;
+		}
+		if (
+			unit.key === "voxcpm2Runtime" &&
+			shouldSkipVoxcpm2RuntimeForStore(store, storeProfile, unit.sibling)
+		) {
+			console.log(
+				`[stage-runtime] ③ voxcpm2Runtime skip — store=${store} 프로파일에서 TRT 아카이브 미제공 시 배제`,
 			);
 			continue;
 		}
