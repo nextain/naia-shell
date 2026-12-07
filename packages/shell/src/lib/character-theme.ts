@@ -33,6 +33,10 @@ const BUNDLED_WEB_BACKGROUND_FILENAMES: readonly string[] = [
 	"naia-sky-garden.webp",
 ];
 
+export function isBundledWebBackgroundFilename(name: string): boolean {
+	return BUNDLED_WEB_BACKGROUND_FILENAMES.includes(name);
+}
+
 export function encodeUtf8Base64(text: string): string {
 	const bytes = new TextEncoder().encode(text);
 	let binary = "";
@@ -379,6 +383,9 @@ export interface CharacterTheme {
 	mode?: CharacterThemeMode;
 	backgroundVideo?: string;
 	backgrounds?: CharacterThemeBackground[];
+	/** Flat root reference audio filename (e.g. "voice-ref.wav"), OPFS path, or trusted naia.land URL. */
+	voiceRef?: string;
+	voiceRefDurationSec?: number;
 }
 
 export function characterCardPatch(
@@ -422,6 +429,7 @@ export function themePatch(theme: CharacterTheme) {
 		ttsProvider: theme.ttsProvider,
 		ttsVoice: theme.ttsVoice,
 		backgroundVideo: theme.backgroundVideo,
+		...(theme.voiceRef ? { voiceRefUrl: theme.voiceRef } : {}),
 	};
 }
 
@@ -485,6 +493,81 @@ export async function loadWebThemeBackgroundUrl(
 	return resolved.url;
 }
 
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const SAFE_BARE_ASSET_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/;
+const SAFE_VOICE_REF_FILE_RE =
+	/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,119}\.(wav|mp3|ogg|flac|m4a)$/i;
+const SAFE_NVA_MODEL_RE = /^[a-zA-Z0-9_-]{1,96}(?:\.nva)?$/i;
+
+export function isSafeThemeBackgroundRef(value: string): boolean {
+	if (
+		!value ||
+		value.length > 300 ||
+		hasParentDirectorySegment(value) ||
+		value.includes("\\") ||
+		CONTROL_CHAR_RE.test(value)
+	) {
+		return false;
+	}
+	if (!value.includes("/")) {
+		return SAFE_BARE_ASSET_RE.test(value) && !value.includes("..");
+	}
+	if (!value.startsWith(`${WEB_ADK_PATH}/`)) return false;
+	const parts = value.slice(WEB_ADK_PATH.length + 1).split("/");
+	if (
+		parts.length !== 3 ||
+		parts[0] !== "naia-settings" ||
+		parts[1] !== "background"
+	) {
+		return false;
+	}
+	const leaf = parts[2] ?? "";
+	return SAFE_BARE_ASSET_RE.test(leaf) && !leaf.includes("..");
+}
+
+export function isSafeThemeVoiceRef(value: string): boolean {
+	if (
+		!value ||
+		value.length > 300 ||
+		hasParentDirectorySegment(value) ||
+		value.includes("\\") ||
+		CONTROL_CHAR_RE.test(value) ||
+		/\s/.test(value)
+	) {
+		return false;
+	}
+	if (!value.includes("/")) {
+		return SAFE_VOICE_REF_FILE_RE.test(value) && !value.includes("..");
+	}
+	if (value.startsWith(`${WEB_ADK_PATH}/`)) {
+		const parts = value.slice(WEB_ADK_PATH.length + 1).split("/");
+		if (
+			parts.length === 3 &&
+			parts[0] === "naia-settings" &&
+			parts[1] === "voice-ref"
+		) {
+			const leaf = parts[2] ?? "";
+			return SAFE_VOICE_REF_FILE_RE.test(leaf) && !leaf.includes("..");
+		}
+		return false;
+	}
+	try {
+		const parsed = new URL(value);
+		if (parsed.protocol !== "https:") return false;
+		if (parsed.username || parsed.password) return false;
+		if (
+			parsed.hostname !== "naia.land" &&
+			!parsed.hostname.endsWith(".naia.land")
+		) {
+			return false;
+		}
+		if (/(%2f|%5c|\.\.)/i.test(parsed.pathname)) return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Revalidate persisted shell preferences; never turn arbitrary JSON into config. */
 export function readCharacterThemes(value: unknown): CharacterTheme[] {
 	if (!Array.isArray(value)) return [];
@@ -500,7 +583,7 @@ export function readCharacterThemes(value: unknown): CharacterTheme[] {
 				t.name.length > 0 &&
 				t.name.length <= 80 &&
 				typeof t.nvaModel === "string" &&
-				/^[a-zA-Z0-9_-]+$/.test(t.nvaModel) &&
+				SAFE_NVA_MODEL_RE.test(t.nvaModel) &&
 				["edge", "nextain", "naia-local-voice", "browser", "vllm"].includes(
 					t.ttsProvider,
 				) &&
@@ -511,7 +594,15 @@ export function readCharacterThemes(value: unknown): CharacterTheme[] {
 					t.mode === "roleplay") &&
 				(t.backgroundVideo === undefined ||
 					(typeof t.backgroundVideo === "string" &&
-						!/[\\/]/.test(t.backgroundVideo))) &&
+						isSafeThemeBackgroundRef(t.backgroundVideo))) &&
+				(t.voiceRef === undefined ||
+					(typeof t.voiceRef === "string" &&
+						isSafeThemeVoiceRef(t.voiceRef))) &&
+				(t.voiceRefDurationSec === undefined ||
+					(typeof t.voiceRefDurationSec === "number" &&
+						Number.isFinite(t.voiceRefDurationSec) &&
+						t.voiceRefDurationSec > 0 &&
+						t.voiceRefDurationSec <= 60)) &&
 				(t.backgrounds === undefined ||
 					(Array.isArray(t.backgrounds) &&
 						t.backgrounds.length <= 20 &&
@@ -526,8 +617,8 @@ export function readCharacterThemes(value: unknown): CharacterTheme[] {
 								bg.label.length <= 80 &&
 								typeof bg.file === "string" &&
 								bg.file.length > 0 &&
-								bg.file.length <= 200 &&
-								!/[\\/]/.test(bg.file) &&
+								bg.file.length <= 300 &&
+								isSafeThemeBackgroundRef(bg.file) &&
 								(bg.cue === undefined ||
 									(typeof bg.cue === "string" && bg.cue.length <= 160)),
 						)))

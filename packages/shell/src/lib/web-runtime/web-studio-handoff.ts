@@ -7,17 +7,30 @@ import { useAppStore } from "../../stores/app";
 import { useChatStore } from "../../stores/chat";
 import { writeNaiaConfig } from "../adk-store";
 import {
+	CARD_LIBRARY_MAX_BYTES,
+	type CharacterTheme,
+	type CharacterThemeBackground,
+	type CharacterThemeMode,
 	type SavedCharacterCard,
 	characterCardPatch,
 	encodeUtf8Base64,
+	isBundledWebBackgroundFilename,
+	isSafeThemeBackgroundRef,
 	mergeCharacterCard,
 	readCharacterLibrary,
+	readCharacterThemes,
 } from "../character-theme";
 import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { getLocale } from "../i18n";
 import { Logger } from "../logger";
+import { MAX_NCT_VOICE_REF_BYTES } from "../nct-bundle";
+import { WEB_ADK_PATH } from "./web-adk-path";
 import { WEB_LLM_MODEL_ID } from "./webllm-model";
 import { WEB_NVA_ASSETS } from "./web-assets";
+import {
+	importWebSettingsAsset,
+	isWebSettingsAssetImportSupported,
+} from "./web-settings-assets";
 
 export const STUDIO_PENDING_CHARACTER_STORAGE_KEY =
 	"naia-web-pending-character-card";
@@ -38,10 +51,30 @@ const STUDIO_CANONICAL_NVA_ALIASES: Readonly<Record<string, string>> = {
 	"av-def-minho-anime": "minho-anime",
 };
 
+function isLoopbackHost(hostname: string): boolean {
+	return hostname === "localhost" || hostname === "127.0.0.1";
+}
+
+function isLoopbackOrigin(origin: string | undefined): boolean {
+	if (!origin) return false;
+	try {
+		return isLoopbackHost(new URL(origin).hostname);
+	} catch {
+		return false;
+	}
+}
+
 function isTrustedCharacterHandoffUrl(
 	rawUrl: string,
 	shellOrigin?: string,
 ): URL | null {
+	if (
+		!rawUrl ||
+		rawUrl.includes("\\") ||
+		/[\x00-\x1f\x7f]/.test(rawUrl)
+	) {
+		return null;
+	}
 	try {
 		const base =
 			shellOrigin ||
@@ -49,16 +82,18 @@ function isTrustedCharacterHandoffUrl(
 				? window.location.origin
 				: "https://dev.naia.land");
 		const parsed = new URL(rawUrl, base);
-		const isLoopback =
-			parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-		if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+		if (parsed.username || parsed.password) return null;
+		if (/(%2f|%5c|\.\.)/i.test(parsed.pathname)) return null;
+		const allowLoopback = isLoopbackOrigin(base);
+		const isLoopback = isLoopbackHost(parsed.hostname);
+		if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback && allowLoopback)) {
 			return null;
 		}
 		if (shellOrigin && parsed.origin === shellOrigin) return parsed;
 		if (
 			parsed.hostname === "naia.land" ||
 			parsed.hostname.endsWith(".naia.land") ||
-			isLoopback
+			(isLoopback && allowLoopback)
 		) {
 			return parsed;
 		}
@@ -66,6 +101,50 @@ function isTrustedCharacterHandoffUrl(
 	} catch {
 		return null;
 	}
+}
+
+const MAX_REMOTE_CARD_BYTES = 5 * 1024 * 1024;
+
+async function readBoundedResponseBytes(
+	res: Response,
+	maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+	const rawLen = res.headers?.get?.("content-length");
+	if (rawLen) {
+		const declared = Number(rawLen);
+		if (Number.isFinite(declared) && declared > maxBytes) {
+			return null;
+		}
+	}
+	if (res.body && typeof res.body.getReader === "function") {
+		const reader = res.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value) continue;
+				total += value.byteLength;
+				if (total > maxBytes) {
+					await reader.cancel().catch(() => {});
+					return null;
+				}
+				chunks.push(value);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return merged;
+	}
+	const bytes = new Uint8Array(await res.arrayBuffer());
+	return bytes.byteLength <= maxBytes ? bytes : null;
 }
 
 export function decodeBase64UrlToBytes(input: string): Uint8Array | null {
@@ -104,12 +183,31 @@ function safeCardIdFromName(name: string): string {
 	return `studio-${slug || "card"}-${suffix}`;
 }
 
+export interface StudioHandoffBackground {
+	id: string;
+	label: string;
+	url?: string;
+	bundled?: boolean;
+	mediaType?: "image" | "video";
+	isDefault?: boolean;
+	cue?: string;
+}
+
+export type StudioApplyMode = "add_slot" | "replace";
+
 export interface StudioCardAvatarHint {
 	nvaModel?: string;
+	nvaUrl?: string;
 	ttsVoice?: string;
 	/** 스튜디오가 보냈지만 셸 음성 합성이 못 쓰는 목소리(예: user-voice:). */
 	unsupportedVoice?: string;
+	voiceRefUrl?: string;
 	backgroundVideo?: string;
+	backgrounds?: StudioHandoffBackground[];
+	applyMode?: StudioApplyMode;
+	themeId?: string;
+	showcaseId?: string;
+	mode?: CharacterThemeMode;
 }
 
 /**
@@ -129,8 +227,17 @@ export function normalizeStudioVoiceId(raw: string): string | undefined {
 	return undefined;
 }
 
+function sanitizeSafeIdentifier(raw: unknown, maxLen = 64): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const safe = trimmed.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, maxLen);
+	return safe || undefined;
+}
+
 export function extractStudioCardExtensions(
 	card: NormalizedCharacterCard,
+	shellOrigin?: string,
 ): StudioCardAvatarHint {
 	const raw = card.rawJson ?? {};
 	const data =
@@ -148,6 +255,29 @@ export function extractStudioCardExtensions(
 			: {};
 
 	const hint: StudioCardAvatarHint = {};
+
+	const rawApplyMode = studio.apply_mode ?? studio.applyMode;
+	if (rawApplyMode === "add_slot" || rawApplyMode === "replace") {
+		hint.applyMode = rawApplyMode;
+	}
+	const themeId = sanitizeSafeIdentifier(studio.theme_id ?? studio.themeId, 100);
+	if (themeId) hint.themeId = themeId;
+	const showcaseId = sanitizeSafeIdentifier(
+		studio.showcase_id ?? studio.showcaseId,
+		100,
+	);
+	if (showcaseId) hint.showcaseId = showcaseId;
+	if (studio.mode === "assistant" || studio.mode === "roleplay") {
+		hint.mode = studio.mode;
+	}
+
+	const rawNvaUrl = studio.nva_url ?? studio.nvaUrl;
+	if (typeof rawNvaUrl === "string" && rawNvaUrl.trim()) {
+		const trustedNva = isTrustedCharacterHandoffUrl(rawNvaUrl.trim(), shellOrigin);
+		if (trustedNva) {
+			hint.nvaUrl = trustedNva.toString();
+		}
+	}
 
 	const nvaCandidates = [
 		studio.nva_url,
@@ -184,6 +314,17 @@ export function extractStudioCardExtensions(
 		}
 	}
 
+	const rawVoiceRefUrl = studio.voice_ref_url ?? studio.voiceRefUrl;
+	if (typeof rawVoiceRefUrl === "string" && rawVoiceRefUrl.trim()) {
+		const trustedVoiceRef = isTrustedCharacterHandoffUrl(
+			rawVoiceRefUrl.trim(),
+			shellOrigin,
+		);
+		if (trustedVoiceRef) {
+			hint.voiceRefUrl = trustedVoiceRef.toString();
+		}
+	}
+
 	const voiceCandidates = [
 		studio.tts_voice,
 		studio.ttsVoice,
@@ -195,7 +336,7 @@ export function extractStudioCardExtensions(
 		if (typeof v !== "string" || v.trim().length === 0) continue;
 		const voice = normalizeStudioVoiceId(v);
 		if (voice) hint.ttsVoice = voice;
-		else hint.unsupportedVoice = v.trim();
+		else if (!hint.voiceRefUrl) hint.unsupportedVoice = v.trim();
 		break;
 	}
 
@@ -211,36 +352,459 @@ export function extractStudioCardExtensions(
 		}
 	}
 
+	if (Array.isArray(studio.backgrounds)) {
+		const parsedBgs: StudioHandoffBackground[] = [];
+		for (let i = 0; i < Math.min(studio.backgrounds.length, 20); i++) {
+			const item = studio.backgrounds[i];
+			if (!item || typeof item !== "object") continue;
+			const rec = item as Record<string, unknown>;
+			const rawId = typeof rec.id === "string" ? rec.id.trim() : "";
+			if (!rawId || rawId.includes("..") || rawId.includes("\\")) continue;
+			const label =
+				typeof rec.label === "string" && rec.label.trim()
+					? rec.label.trim().slice(0, 80)
+					: rawId.slice(0, 80);
+			const bundled = rec.bundled === true;
+			const mediaType =
+				rec.mediaType === "video" || rec.mediaType === "image"
+					? rec.mediaType
+					: undefined;
+			const isDefault = rec.isDefault === true;
+			const cue =
+				typeof rec.cue === "string" && rec.cue.trim()
+					? rec.cue.trim().slice(0, 160)
+					: undefined;
+			let trustedUrl: string | undefined;
+			if (!bundled && typeof rec.url === "string" && rec.url.trim()) {
+				const parsedUrl = isTrustedCharacterHandoffUrl(rec.url.trim(), shellOrigin);
+				if (parsedUrl) trustedUrl = parsedUrl.toString();
+			}
+			parsedBgs.push({
+				id: rawId,
+				label,
+				...(trustedUrl ? { url: trustedUrl } : {}),
+				...(bundled ? { bundled: true } : {}),
+				...(mediaType ? { mediaType } : {}),
+				...(isDefault ? { isDefault: true } : {}),
+				...(cue ? { cue } : {}),
+			});
+		}
+		if (parsedBgs.length > 0) {
+			hint.backgrounds = parsedBgs;
+			if (!hint.backgroundVideo) {
+				const defBg = parsedBgs.find((bg) => bg.isDefault) ?? parsedBgs[0];
+				if (defBg?.bundled && isBundledWebBackgroundFilename(defBg.id)) {
+					hint.backgroundVideo = defBg.id;
+				}
+			}
+		}
+	}
+
 	return hint;
+}
+
+const MAX_REMOTE_HANDOFF_BG_BYTES = 50 * 1024 * 1024;
+const MAX_REMOTE_HANDOFF_NVA_BYTES = 200 * 1024 * 1024;
+const SAFE_NVA_MODEL_RE = /^[a-zA-Z0-9_-]{1,96}(?:\.nva)?$/i;
+
+function guessBackgroundExt(url: string, mediaType?: "image" | "video"): string {
+	const pathLeaf = url.split("?")[0]?.split("/").pop()?.toLowerCase() ?? "";
+	const match = pathLeaf.match(/\.(mp4|webm|mov|png|jpe?g|webp|gif|avif)$/);
+	if (match) return match[1];
+	return mediaType === "video" ? "mp4" : "webp";
+}
+
+function guessVoiceRefExt(url: string): string {
+	const pathLeaf = url.split("?")[0]?.split("/").pop()?.toLowerCase() ?? "";
+	const match = pathLeaf.match(/\.(wav|mp3|ogg|flac|m4a)$/);
+	return match ? match[1] : "wav";
+}
+
+function makeUniqueSlotId(base: string, existingIds: ReadonlySet<string>): string {
+	if (!existingIds.has(base)) return base;
+	for (let i = 0; i < 8; i++) {
+		const candidate = `${base.slice(0, 88)}-${Math.random().toString(36).slice(2, 8)}`;
+		if (!existingIds.has(candidate)) return candidate;
+	}
+	return `${base.slice(0, 80)}-${Date.now().toString(36)}`;
+}
+
+async function writeVoiceRefToOpfs(
+	filename: string,
+	bytes: Uint8Array,
+): Promise<string> {
+	const root = await navigator.storage.getDirectory();
+	let dir = await root.getDirectoryHandle("naia-adk", { create: true });
+	dir = await dir.getDirectoryHandle("naia-settings", { create: true });
+	dir = await dir.getDirectoryHandle("voice-ref", { create: true });
+	const handle = await dir.getFileHandle(filename, { create: true });
+	const writable = await handle.createWritable();
+	try {
+		await writable.write(bytes as unknown as BufferSource);
+	} finally {
+		await writable.close();
+	}
+	return `${WEB_ADK_PATH}/naia-settings/voice-ref/${filename}`;
+}
+
+function enforceCardLibraryBudget(
+	cards: SavedCharacterCard[],
+	activeCard: SavedCharacterCard,
+): SavedCharacterCard[] {
+	// Keep activeCard at the end, cap at 30 items
+	let list = [...cards.filter((c) => c.id !== activeCard.id), activeCard].slice(-30);
+	// Evict oldest non-active entries while total serialized size exceeds CARD_LIBRARY_MAX_BYTES
+	while (list.length > 1 && JSON.stringify(list).length > CARD_LIBRARY_MAX_BYTES) {
+		list = list.slice(1);
+	}
+	// If the single active card itself exceeds the budget (e.g. giant PNG base64), fall back to compact JSON base64
+	if (JSON.stringify(list).length > CARD_LIBRARY_MAX_BYTES) {
+		const compactActive: SavedCharacterCard = {
+			...activeCard,
+			sourceBase64: encodeUtf8Base64(JSON.stringify(activeCard.rawJson)),
+		};
+		list = [compactActive];
+	}
+	return list;
+}
+
+async function cacheRemoteStudioAssetsToOpfs(
+	hint: StudioCardAvatarHint,
+	themePrefix: string,
+	fetchFn?: typeof fetch,
+	shellOrigin?: string,
+): Promise<{
+	cachedBackgrounds: Map<string, string>;
+	cachedLegacyBackground?: string;
+	cachedNvaModel?: string;
+	cachedVoiceRef?: string;
+}> {
+	const cachedBackgrounds = new Map<string, string>();
+	if (!fetchFn || !isWebSettingsAssetImportSupported()) {
+		return { cachedBackgrounds };
+	}
+
+	const usedBgNames = new Set<string>();
+	if (hint.backgrounds?.length) {
+		for (let i = 0; i < hint.backgrounds.length; i++) {
+			const bg = hint.backgrounds[i];
+			if (bg.bundled || !bg.url) continue;
+			const trusted = isTrustedCharacterHandoffUrl(bg.url, shellOrigin);
+			if (!trusted) continue;
+			try {
+				const res = await fetchFn(trusted.toString(), {
+					credentials: trusted.origin === shellOrigin ? "include" : "omit",
+				});
+				if (!res.ok) continue;
+				if (res.url && !isTrustedCharacterHandoffUrl(res.url, shellOrigin)) {
+					continue;
+				}
+				const bytes = await readBoundedResponseBytes(
+					res,
+					MAX_REMOTE_HANDOFF_BG_BYTES,
+				);
+				if (!bytes || bytes.byteLength === 0) continue;
+				const ext = guessBackgroundExt(trusted.pathname, bg.mediaType);
+				const baseSafeId = sanitizeSafeIdentifier(bg.id, 40) ?? `bg_${i + 1}`;
+				const uniqueSafeId = usedBgNames.has(baseSafeId)
+					? `${baseSafeId}_${i + 1}`
+					: baseSafeId;
+				usedBgNames.add(uniqueSafeId);
+				const filename = `${themePrefix}__${uniqueSafeId}.${ext}`;
+				const isVideo =
+					bg.mediaType === "video" ||
+					ext === "mp4" ||
+					ext === "webm" ||
+					ext === "mov";
+				const mime = isVideo
+					? `video/${ext === "mov" ? "quicktime" : ext}`
+					: `image/${ext === "jpg" ? "jpeg" : ext}`;
+				const file = new File([bytes], filename, { type: mime });
+				const opfsPath = await importWebSettingsAsset("background", file);
+				cachedBackgrounds.set(bg.id, opfsPath);
+			} catch (err) {
+				Logger.warn("StudioHandoff", "remote background OPFS cache skipped", {
+					id: bg.id,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	}
+
+	// Legacy single remote `background_video` URL (without backgrounds[])
+	let cachedLegacyBackground: string | undefined;
+	if (
+		!hint.backgrounds?.length &&
+		hint.backgroundVideo &&
+		/^https?:\/\//i.test(hint.backgroundVideo)
+	) {
+		const trustedBg = isTrustedCharacterHandoffUrl(
+			hint.backgroundVideo,
+			shellOrigin,
+		);
+		if (trustedBg) {
+			try {
+				const res = await fetchFn(trustedBg.toString(), {
+					credentials: trustedBg.origin === shellOrigin ? "include" : "omit",
+				});
+				if (
+					res.ok &&
+					(!res.url || isTrustedCharacterHandoffUrl(res.url, shellOrigin))
+				) {
+					const bytes = await readBoundedResponseBytes(
+						res,
+						MAX_REMOTE_HANDOFF_BG_BYTES,
+					);
+					if (bytes && bytes.byteLength > 0) {
+						const ext = guessBackgroundExt(trustedBg.pathname);
+						const isVideo = ext === "mp4" || ext === "webm" || ext === "mov";
+						const mime = isVideo
+							? `video/${ext === "mov" ? "quicktime" : ext}`
+							: `image/${ext === "jpg" ? "jpeg" : ext}`;
+						const file = new File([bytes], `${themePrefix}__bg.${ext}`, {
+							type: mime,
+						});
+						cachedLegacyBackground = await importWebSettingsAsset(
+							"background",
+							file,
+						);
+					}
+				}
+			} catch (err) {
+				Logger.warn("StudioHandoff", "legacy remote background cache skipped", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	}
+
+	let cachedNvaModel: string | undefined;
+	if (hint.nvaUrl) {
+		const trustedNva = isTrustedCharacterHandoffUrl(hint.nvaUrl, shellOrigin);
+		if (trustedNva) {
+			try {
+				const res = await fetchFn(trustedNva.toString(), {
+					credentials: trustedNva.origin === shellOrigin ? "include" : "omit",
+				});
+				if (
+					res.ok &&
+					(!res.url || isTrustedCharacterHandoffUrl(res.url, shellOrigin))
+				) {
+					const bytes = await readBoundedResponseBytes(
+						res,
+						MAX_REMOTE_HANDOFF_NVA_BYTES,
+					);
+					if (bytes && bytes.byteLength > 0) {
+						const nvaFile = new File([bytes], `${themePrefix}.nva`, {
+							type: "application/octet-stream",
+						});
+						const opfsNvaPath = await importWebSettingsAsset(
+							"nva-files",
+							nvaFile,
+						);
+						cachedNvaModel = opfsNvaPath.split("/").pop() ?? `${themePrefix}.nva`;
+					}
+				}
+			} catch (err) {
+				Logger.warn("StudioHandoff", "remote NVA OPFS cache skipped", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	}
+
+	let cachedVoiceRef: string | undefined;
+	if (hint.voiceRefUrl) {
+		const trustedVoice = isTrustedCharacterHandoffUrl(
+			hint.voiceRefUrl,
+			shellOrigin,
+		);
+		if (trustedVoice) {
+			try {
+				const res = await fetchFn(trustedVoice.toString(), {
+					credentials: trustedVoice.origin === shellOrigin ? "include" : "omit",
+				});
+				if (
+					res.ok &&
+					(!res.url || isTrustedCharacterHandoffUrl(res.url, shellOrigin))
+				) {
+					const bytes = await readBoundedResponseBytes(
+						res,
+						MAX_NCT_VOICE_REF_BYTES,
+					);
+					if (bytes && bytes.byteLength > 0) {
+						const ext = guessVoiceRefExt(trustedVoice.pathname);
+						const filename = `${themePrefix}__voice-ref.${ext}`;
+						cachedVoiceRef = await writeVoiceRefToOpfs(filename, bytes);
+					}
+				}
+			} catch (err) {
+				Logger.warn("StudioHandoff", "remote voice_ref OPFS cache skipped", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	}
+
+	return {
+		cachedBackgrounds,
+		cachedLegacyBackground,
+		cachedNvaModel,
+		cachedVoiceRef,
+	};
+}
+
+export interface ApplyStudioCardOptions {
+	fetchImpl?: typeof fetch;
+	shellOrigin?: string;
 }
 
 export async function applyNormalizedCharacterCardToWebShell(
 	card: NormalizedCharacterCard,
 	sourceBase64?: string,
 	sourceName = "studio-character.json",
-): Promise<{ cardId: string; name: string; greeting: string }> {
+	options?: ApplyStudioCardOptions,
+): Promise<{
+	cardId: string;
+	name: string;
+	greeting: string;
+	themeId?: string;
+	applyMode?: StudioApplyMode;
+}> {
 	const existing = loadConfig();
 	const locale = getLocale();
+	const studioHint = extractStudioCardExtensions(card, options?.shellOrigin);
 	const { patch, greeting } = characterCardPatch(
 		card,
 		existing?.userName,
 		locale,
+		studioHint.mode === "assistant" ? { stripScenario: true } : undefined,
 	);
-	const studioHint = extractStudioCardExtensions(card);
 	const currentLibrary = readCharacterLibrary(
 		existing?.uiPreferences?.b2cCardLibrary,
 	);
+	const existingCardIds = new Set(currentLibrary.map((c) => c.id));
+	const freshCardId = makeUniqueSlotId(safeCardIdFromName(card.name), existingCardIds);
+
+	const themePrefix =
+		sanitizeSafeIdentifier(studioHint.themeId ?? card.name, 36) ?? "studio";
+	const {
+		cachedBackgrounds,
+		cachedLegacyBackground,
+		cachedNvaModel,
+		cachedVoiceRef,
+	} = await cacheRemoteStudioAssetsToOpfs(
+		studioHint,
+		themePrefix,
+		options?.fetchImpl,
+		options?.shellOrigin,
+	);
+
+	// Resolve effective background & theme scenes from cached OPFS or validated bundled filenames
+	const resolvedScenes: CharacterThemeBackground[] = [];
+	const usedSceneIds = new Set<string>();
+	let resolvedDefaultBg = cachedLegacyBackground ?? studioHint.backgroundVideo;
+	if (studioHint.backgrounds?.length) {
+		for (let i = 0; i < studioHint.backgrounds.length; i++) {
+			const bg = studioHint.backgrounds[i];
+			const cachedOpfs = cachedBackgrounds.get(bg.id);
+			const fileRef =
+				cachedOpfs ??
+				(bg.bundled && isBundledWebBackgroundFilename(bg.id)
+					? bg.id
+					: undefined);
+			if (!fileRef) continue;
+			const baseSceneId =
+				sanitizeSafeIdentifier(bg.id, 56) ?? `scene_${i + 1}`;
+			const uniqueSceneId = usedSceneIds.has(baseSceneId)
+				? `${baseSceneId}_${i + 1}`
+				: baseSceneId;
+			usedSceneIds.add(uniqueSceneId);
+			resolvedScenes.push({
+				id: uniqueSceneId,
+				label: bg.label,
+				file: fileRef,
+				...(bg.cue ? { cue: bg.cue } : {}),
+			});
+			if (bg.isDefault) {
+				resolvedDefaultBg = fileRef;
+			}
+		}
+		if (!resolvedDefaultBg && resolvedScenes[0]) {
+			resolvedDefaultBg = resolvedScenes[0].file;
+		}
+	}
+
+	const safeThemeDefaultBg =
+		resolvedDefaultBg && isSafeThemeBackgroundRef(resolvedDefaultBg)
+			? resolvedDefaultBg
+			: undefined;
+	const effectiveNvaModel = cachedNvaModel ?? studioHint.nvaModel;
+	const effectiveVoiceRef = cachedVoiceRef ?? studioHint.voiceRefUrl;
+	const isAddSlot = studioHint.applyMode === "add_slot";
+
+	// Build & append CharacterTheme when apply_mode === "add_slot" or themeId is supplied
+	let nextThemes: CharacterTheme[] | undefined;
+	let createdThemeId: string | undefined;
+	if (isAddSlot || studioHint.themeId) {
+		const currentThemes = readCharacterThemes(existing?.uiPreferences?.b2cNvaThemes);
+		const existingThemeIds = new Set(currentThemes.map((t) => t.id));
+		const baseThemeId = studioHint.themeId ?? `studio-theme-${themePrefix}`;
+		createdThemeId = isAddSlot
+			? makeUniqueSlotId(baseThemeId, existingThemeIds)
+			: baseThemeId;
+		const themeNvaModel =
+			effectiveNvaModel && SAFE_NVA_MODEL_RE.test(effectiveNvaModel)
+				? effectiveNvaModel
+				: "naia";
+		const newTheme: CharacterTheme = {
+			version: 1,
+			id: createdThemeId,
+			name: card.name.slice(0, 80) || "Studio Theme",
+			nvaModel: themeNvaModel,
+			ttsProvider: studioHint.ttsVoice ? "nextain" : existing?.ttsProvider ?? "nextain",
+			ttsVoice: studioHint.ttsVoice ?? "",
+			...(studioHint.mode ? { mode: studioHint.mode } : {}),
+			...(safeThemeDefaultBg ? { backgroundVideo: safeThemeDefaultBg } : {}),
+			...(resolvedScenes.length > 0 ? { backgrounds: resolvedScenes } : {}),
+			...(effectiveVoiceRef ? { voiceRef: effectiveVoiceRef } : {}),
+		};
+		const validNewTheme = readCharacterThemes([newTheme])[0];
+		if (validNewTheme) {
+			const baseThemes = isAddSlot
+				? currentThemes.slice(-29)
+				: currentThemes.filter((t) => t.id !== validNewTheme.id).slice(-29);
+			nextThemes = [...baseThemes, validNewTheme];
+		} else {
+			createdThemeId = undefined;
+		}
+	}
+
 	const incomingSaved: SavedCharacterCard = {
 		version: 1,
-		id: safeCardIdFromName(card.name),
+		id: freshCardId,
 		name: card.name,
 		rawJson: card.rawJson,
 		greeting,
 		sourceName,
 		sourceBase64:
 			sourceBase64 || encodeUtf8Base64(JSON.stringify(card.rawJson)),
+		...(createdThemeId ? { themeId: createdThemeId } : {}),
 	};
-	const merged = mergeCharacterCard(currentLibrary, incomingSaved);
+
+	// Non-overwriting `apply_mode: "add_slot"`: always append as a new slot and
+	// preserve all existing saved characters in b2cCardLibrary within the 2MB/30-card budget.
+	const rawMerged = isAddSlot
+		? {
+				card: incomingSaved,
+				cards: [...currentLibrary, incomingSaved],
+			}
+		: mergeCharacterCard(currentLibrary, incomingSaved);
+	const budgetedCards = enforceCardLibraryBudget(rawMerged.cards, rawMerged.card);
+	const merged = {
+		card: budgetedCards[budgetedCards.length - 1] ?? rawMerged.card,
+		cards: budgetedCards,
+	};
 
 	const nextConfig: AppConfig = {
 		provider: existing?.provider || "webllm",
@@ -249,10 +813,10 @@ export async function applyNormalizedCharacterCardToWebShell(
 		...(existing ?? {}),
 		...patch,
 		onboardingComplete: true,
-		...(studioHint.nvaModel
+		...(effectiveNvaModel
 			? {
 					avatarProvider: "naia-video-avatar" as const,
-					nvaModel: studioHint.nvaModel,
+					nvaModel: effectiveNvaModel,
 				}
 			: {}),
 		...(studioHint.ttsVoice
@@ -262,20 +826,28 @@ export async function applyNormalizedCharacterCardToWebShell(
 					ttsEnabled: existing?.ttsEnabled ?? true,
 				}
 			: {}),
-		...(studioHint.backgroundVideo
-			? { backgroundVideo: studioHint.backgroundVideo }
+		...(effectiveVoiceRef ? { voiceRefUrl: effectiveVoiceRef } : {}),
+		...(safeThemeDefaultBg
+			? { backgroundVideo: safeThemeDefaultBg }
 			: {}),
 		uiPreferences: {
 			...(existing?.uiPreferences ?? {}),
 			b2cCardLibrary: merged.cards,
 			b2cActiveCardId: merged.card.id,
+			...(nextThemes ? { b2cNvaThemes: nextThemes } : {}),
 		},
 	};
 
 	// 캐릭터는 바뀌는데 카드에 쓸 수 있는 목소리가 없으면 앞 캐릭터 목소리를 남기지
 	// 않는다 — 기본 목소리(언어·캐릭터 기준)로 돌아간다.
-	if (!studioHint.ttsVoice && (studioHint.nvaModel || studioHint.unsupportedVoice)) {
+	if (
+		!studioHint.ttsVoice &&
+		(effectiveNvaModel || studioHint.unsupportedVoice || effectiveVoiceRef)
+	) {
 		delete nextConfig.ttsVoice;
+	}
+	if (!effectiveVoiceRef) {
+		delete nextConfig.voiceRefUrl;
 	}
 	if (studioHint.unsupportedVoice) {
 		Logger.warn("StudioHandoff", "studio voice not usable for shell TTS", {
@@ -308,7 +880,13 @@ export async function applyNormalizedCharacterCardToWebShell(
 		window.dispatchEvent(new CustomEvent("naia-config-changed"));
 	}
 
-	return { cardId: merged.card.id, name: card.name, greeting };
+	return {
+		cardId: merged.card.id,
+		name: card.name,
+		greeting,
+		...(createdThemeId ? { themeId: createdThemeId } : {}),
+		...(studioHint.applyMode ? { applyMode: studioHint.applyMode } : {}),
+	};
 }
 
 export interface ConsumeStudioHandoffOptions {
@@ -321,6 +899,8 @@ export interface ConsumeStudioHandoffResult {
 	handled: boolean;
 	ok: boolean;
 	characterName?: string;
+	themeId?: string;
+	applyMode?: StudioApplyMode;
 	error?: string;
 }
 
@@ -395,8 +975,15 @@ export async function consumePendingStudioCharacterCard(
 				parsed.card,
 				encodeUtf8Base64(pendingJsonText),
 				"studio-handoff.json",
+				{ fetchImpl: fetchFn, shellOrigin: loc?.origin },
 			);
-			return { handled: true, ok: true, characterName: applied.name };
+			return {
+				handled: true,
+				ok: true,
+				characterName: applied.name,
+				...(applied.themeId ? { themeId: applied.themeId } : {}),
+				...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+			};
 		}
 		Logger.warn("StudioHandoff", "localStorage card parse failed; trying URL param", {
 			error: parsed.code,
@@ -432,12 +1019,29 @@ export async function consumePendingStudioCharacterCard(
 						error: `handoff_http_${res.status}`,
 					};
 				}
+				if (res.url && !isTrustedCharacterHandoffUrl(res.url, loc?.origin)) {
+					return {
+						handled: true,
+						ok: false,
+						error: "untrusted_character_handoff_url",
+					};
+				}
 				const contentType =
 					res.headers?.get?.("content-type")?.toLowerCase() ?? "";
+				const bodyBytes = await readBoundedResponseBytes(
+					res,
+					MAX_REMOTE_CARD_BYTES,
+				);
+				if (!bodyBytes) {
+					return {
+						handled: true,
+						ok: false,
+						error: "handoff_payload_too_large",
+					};
+				}
 				if (contentType.includes("image/png")) {
-					const bytes = new Uint8Array(await res.arrayBuffer());
 					const parsedPng = await parseCharacterCardBytes(
-						bytes,
+						bodyBytes,
 						"studio-card.png",
 					);
 					if (!parsedPng.ok) {
@@ -445,12 +1049,19 @@ export async function consumePendingStudioCharacterCard(
 					}
 					const applied = await applyNormalizedCharacterCardToWebShell(
 						parsedPng.card,
-						bytesToBase64(bytes),
+						bytesToBase64(bodyBytes),
 						"studio-card.png",
+						{ fetchImpl: fetchFn, shellOrigin: loc?.origin },
 					);
-					return { handled: true, ok: true, characterName: applied.name };
+					return {
+						handled: true,
+						ok: true,
+						characterName: applied.name,
+						...(applied.themeId ? { themeId: applied.themeId } : {}),
+						...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+					};
 				}
-				const rawBody = await res.text();
+				const rawBody = new TextDecoder().decode(bodyBytes);
 				// Support either raw card JSON or `{ card: {...} }` / `{ data: {...} }` envelope
 				let candidateJson = rawBody;
 				try {
@@ -475,8 +1086,15 @@ export async function consumePendingStudioCharacterCard(
 					parsedJson.card,
 					encodeUtf8Base64(candidateJson),
 					"studio-handoff.json",
+					{ fetchImpl: fetchFn, shellOrigin: loc?.origin },
 				);
-				return { handled: true, ok: true, characterName: applied.name };
+				return {
+					handled: true,
+					ok: true,
+					characterName: applied.name,
+					...(applied.themeId ? { themeId: applied.themeId } : {}),
+					...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+				};
 			} catch (err) {
 				return {
 					handled: true,
@@ -508,8 +1126,15 @@ export async function consumePendingStudioCharacterCard(
 			parsed.card,
 			bytesToBase64(decodedBytes),
 			isPng ? "character.png" : "character.json",
+			{ fetchImpl: fetchFn, shellOrigin: loc?.origin },
 		);
-		return { handled: true, ok: true, characterName: applied.name };
+		return {
+			handled: true,
+			ok: true,
+			characterName: applied.name,
+			...(applied.themeId ? { themeId: applied.themeId } : {}),
+			...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+		};
 	}
 
 	return { handled: true, ok: false, error: "invalid_pending_character_card" };
