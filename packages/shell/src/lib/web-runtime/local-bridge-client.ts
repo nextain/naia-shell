@@ -4,6 +4,10 @@ import {
 	type WssRpcResponse,
 } from "../wss-relay-transport";
 import {
+	type ChatCodeApprovalManager,
+	getSharedChatCodeApprovalManager,
+} from "./chat-code-approval";
+import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
 	registerVivariCancelHandler,
@@ -987,6 +991,85 @@ export async function fetchWithLocalBridgeApproval(
 		throw new LocalBridgeApprovalRequiredError(retryChallenge);
 	}
 	return retryRes;
+}
+
+export interface DefaultBridgeApprovalHandlerOptions {
+	baseUrl?: string;
+	token?: string | null;
+	fetchImpl?: typeof fetch;
+	onStatus?: (message: string) => void;
+	approvalManager?: ChatCodeApprovalManager;
+	signal?: AbortSignal;
+}
+
+/**
+ * Default HITL approval handler for `202 Accepted` bridge approval challenges.
+ * Coordinates with the shared ChatCodeApprovalManager UI so the user explicitly
+ * approves or denies the challenge, then submits the decision to
+ * `POST /v1/approvals/:id/decision` and returns the issued `approvalToken`.
+ */
+export function createDefaultBridgeApprovalHandler(
+	opts?: DefaultBridgeApprovalHandlerOptions,
+): LocalBridgeApprovalHandler {
+	return async (challenge) => {
+		if (!challenge.approvalId) {
+			return { approved: false };
+		}
+		opts?.onStatus?.(`승인 필요: ${challenge.summary}`);
+		const manager = opts?.approvalManager ?? getSharedChatCodeApprovalManager();
+		const now = Date.now();
+		const ttlMs =
+			challenge.expiresAt > now
+				? Math.max(1_000, challenge.expiresAt - now)
+				: undefined;
+		const { decision } = await manager.requestApproval({
+			sessionId: "local-bridge",
+			requestId: challenge.approvalId,
+			toolCallId: challenge.challengeId ?? challenge.approvalId,
+			toolName: challenge.tool ?? "local_bridge",
+			target: challenge.summary,
+			args: {
+				approvalId: challenge.approvalId,
+				tool: challenge.tool ?? "local_bridge",
+				riskTier: challenge.riskTier ?? "standard",
+				summary: challenge.summary,
+			},
+			summary: challenge.summary,
+			ttlMs,
+		});
+		const outcome = await decision;
+		try {
+			const decisionRes = await decideLocalBridgeApproval(
+				challenge.approvalId,
+				{
+					decision: outcome.approved ? "approve" : "deny",
+					...(outcome.approved && challenge.approvalCode
+						? { approvalCode: challenge.approvalCode }
+						: {}),
+					scope: "once",
+				},
+				{
+					baseUrl: opts?.baseUrl,
+					token: opts?.token,
+					fetchImpl: opts?.fetchImpl,
+					signal: opts?.signal,
+				},
+			);
+			if (outcome.approved && decisionRes.ok && decisionRes.approved) {
+				opts?.onStatus?.(`승인 완료: ${challenge.summary}`);
+				return {
+					approved: true,
+					approvalToken: decisionRes.approvalToken,
+					scope: "once",
+					approvalCode: challenge.approvalCode,
+				};
+			}
+		} catch {
+			// Fall through to fail-closed denial below
+		}
+		opts?.onStatus?.(`승인 거부됨: ${challenge.summary}`);
+		return { approved: false };
+	};
 }
 
 export async function fetchLocalBridgeModels(

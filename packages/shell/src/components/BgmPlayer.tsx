@@ -17,7 +17,7 @@ import {
 	removeWebBgmMusic,
 	WebBgmImportError,
 } from "../lib/web-runtime/web-bgm-music";
-import { isMobileWebRuntime, usesWebAgentCore } from "../lib/web-runtime/web-assets";
+import { isMasWebCore, isMobileWebRuntime, usesWebAgentCore } from "../lib/web-runtime/web-assets";
 import { computeBgmVoiceAction } from "../lib/voice-bgm-coordinator";
 import {
 	attachMediaElementToSharedContext,
@@ -106,8 +106,11 @@ async function ytSearch(query: string): Promise<YtVideo[]> {
 			? setTimeout(() => controller.abort(), WEB_YT_SEARCH_TIMEOUT_MS)
 			: undefined;
 		try {
+			const searchBase = isMasWebCore()
+				? "https://www.naia.land/api/yt/search"
+				: "/api/yt/search";
 			const res = await fetch(
-				`/api/yt/search?q=${encodeURIComponent(query)}&max=12`,
+				`${searchBase}?q=${encodeURIComponent(query)}&max=12`,
 				controller ? { signal: controller.signal } : undefined,
 			);
 			if (res.ok) {
@@ -1993,7 +1996,7 @@ export function BgmPlayer({ naia }: Props) {
 					if (
 						currentYtRef.current &&
 						(!iframe ||
-							(import.meta.env.MODE === "web" &&
+							(usesWebAgentCore() &&
 								(current?.status === "timeout" || current?.status === "error")))
 					) {
 						handleYtSelect(currentYtRef.current);
@@ -2005,7 +2008,7 @@ export function BgmPlayer({ naia }: Props) {
 							"*",
 						);
 						if (
-							import.meta.env.MODE === "web" &&
+							usesWebAgentCore() &&
 							iframe?.contentWindow &&
 							current
 						) {

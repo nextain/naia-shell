@@ -375,9 +375,9 @@ export function makeOpenAICompatProvider(deps: {
 					thinkingLevelBody = { reasoning_effort: "high" };
 				} else if (
 					level === "low" || level === "high" ||
-					(level === "max" && requestModel === "gpt-6-luna")
+					((level as string) === "max" && requestModel === "gpt-6-luna")
 				) {
-					thinkingLevelBody = { reasoning_effort: level };
+					thinkingLevelBody = { reasoning_effort: level as "low" | "high" | "max" };
 				}
 			}
 			const noThinkBody =

@@ -1819,13 +1819,23 @@ export async function createBridgeServer(
 				const approvalHeader = req.headers["x-naia-approval-token"];
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
-				if (!approvalToken || !approvalCoordinator.consumeApprovalToken(approvalToken, digest)) {
+				const grantCwd = cwd ?? "default";
+				const hasGrant =
+					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
+					approvalCoordinator.hasSessionGrant({
+						tokenId,
+						tool: "cli_auto_approve",
+						commandBasename: adapter,
+						cwd: grantCwd,
+					});
+				if (!hasGrant) {
 					const pending = approvalCoordinator.createApproval({
 						tool: "cli_auto_approve",
 						summary: `Chat stream ${adapter} with autoApprove`,
 						digest,
-						cwd,
+						cwd: grantCwd,
 						tokenId,
+						commandBasename: adapter,
 					});
 					await auditLogger.record({
 						event: "chat_approval_required",

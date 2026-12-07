@@ -172,20 +172,42 @@ fn main() {
         }
     }
 
+    println!("cargo:rerun-if-env-changed=NAIA_BUILD_CHANNEL");
+    println!("cargo:rerun-if-env-changed=NAIA_WEB_AGENT_DIR");
     println!("cargo:rerun-if-env-changed=NAIA_AGENT_PROTO_DIR");
     println!("cargo:rerun-if-env-changed=NAIA_AGENT_SCRIPT");
-    let agent_script = PathBuf::from(env::var("NAIA_AGENT_SCRIPT").expect(
-        "NAIA_AGENT_SCRIPT must point to the paired naia-agent scripts/builds/agent-stdio-entry.mjs",
-    ));
-    if !agent_script.is_file() {
-        panic!(
-            "NAIA_AGENT_SCRIPT not found at {} (set it to the paired agent-stdio-entry.mjs)",
-            agent_script.display()
-        );
+    let is_mas_channel = env::var("NAIA_BUILD_CHANNEL").as_deref() == Ok("mas");
+    let agent_script: Option<PathBuf> = match env::var("NAIA_AGENT_SCRIPT") {
+        Ok(val) if !val.trim().is_empty() => Some(PathBuf::from(val)),
+        _ if is_mas_channel => None,
+        _ => panic!(
+            "NAIA_AGENT_SCRIPT must point to the paired naia-agent scripts/builds/agent-stdio-entry.mjs"
+        ),
+    };
+    if let Some(ref script) = agent_script {
+        if !script.is_file() {
+            panic!(
+                "NAIA_AGENT_SCRIPT not found at {} (set it to the paired agent-stdio-entry.mjs)",
+                script.display()
+            );
+        }
     }
-    let proto_dir = PathBuf::from(env::var("NAIA_AGENT_PROTO_DIR").expect(
-        "NAIA_AGENT_PROTO_DIR must point to the paired naia-agent/src/main/adapters/grpc directory",
-    ));
+    let proto_dir = match env::var("NAIA_AGENT_PROTO_DIR") {
+        Ok(val) if !val.trim().is_empty() => PathBuf::from(val),
+        _ if is_mas_channel => {
+            if let Ok(web_agent_dir) = env::var("NAIA_WEB_AGENT_DIR") {
+                PathBuf::from(web_agent_dir).join("src/main/adapters/grpc")
+            } else {
+                PathBuf::from(
+                    env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"),
+                )
+                .join("../../../naia-agent/src/main/adapters/grpc")
+            }
+        }
+        _ => panic!(
+            "NAIA_AGENT_PROTO_DIR must point to the paired naia-agent/src/main/adapters/grpc directory"
+        ),
+    };
     let proto = proto_dir.join("naia_agent.proto");
     if !proto.is_file() {
         panic!(
@@ -216,29 +238,47 @@ fn main() {
         );
     }
     let proto_root = git_root_for_path(&proto_dir);
-    let script_root = git_root_for_path(&agent_script);
-    if proto_root != script_root {
-        panic!(
-            "NAIA_AGENT_SCRIPT and NAIA_AGENT_PROTO_DIR must come from the same checkout: {script_root} != {proto_root}"
-        );
-    }
     let proto_root_path = PathBuf::from(&proto_root);
     let expected_agent_script = proto_root_path.join("scripts/builds/agent-stdio-entry.mjs");
-    let paired_agent_script = canonical_string(&expected_agent_script);
-    register_paired_checkout_rerun_inputs(&proto_root_path, &proto, &expected_agent_script);
-    if canonical_string(&agent_script) != paired_agent_script {
-        panic!(
-            "NAIA_AGENT_SCRIPT must be scripts/builds/agent-stdio-entry.mjs from the paired checkout; got {}",
-            agent_script.display()
+    if let Some(ref script) = agent_script {
+        let script_root = git_root_for_path(script);
+        if proto_root != script_root {
+            panic!(
+                "NAIA_AGENT_SCRIPT and NAIA_AGENT_PROTO_DIR must come from the same checkout: {script_root} != {proto_root}"
+            );
+        }
+        let paired_agent_script = canonical_string(&expected_agent_script);
+        register_paired_checkout_rerun_inputs(&proto_root_path, &proto, &expected_agent_script);
+        if canonical_string(script) != paired_agent_script {
+            panic!(
+                "NAIA_AGENT_SCRIPT must be scripts/builds/agent-stdio-entry.mjs from the paired checkout; got {}",
+                script.display()
+            );
+        }
+        let paired_agent_script_sha256 = format!(
+            "{:x}",
+            Sha256::digest(
+                std::fs::read(&expected_agent_script)
+                    .expect("failed to read paired agent entrypoint for hashing")
+            )
         );
-    }
-    let paired_agent_script_sha256 = format!(
-        "{:x}",
-        Sha256::digest(
-            std::fs::read(&expected_agent_script)
-                .expect("failed to read paired agent entrypoint for hashing")
+        let agent_script_dirty = git_output(
+            &proto_root_path,
+            &[
+                "status",
+                "--porcelain",
+                "--",
+                "scripts/builds/agent-stdio-entry.mjs",
+            ],
         )
-    );
+        .map_or(true, |output| !output.is_empty());
+        if agent_script_dirty {
+            panic!("NAIA_AGENT_SCRIPT paired agent-stdio-entry.mjs must be clean");
+        }
+        println!("cargo:rustc-env=NAIA_AGENT_PAIRED_SCRIPT={paired_agent_script}");
+        println!("cargo:rustc-env=NAIA_AGENT_PAIRED_SCRIPT_SHA256={paired_agent_script_sha256}");
+        println!("cargo:warning=NAIA_AGENT_SCRIPT_DIRTY={agent_script_dirty}");
+    }
     let expected_proto_dir = proto_root_path.join("src/main/adapters/grpc");
     if canonical_string(&proto_dir) != canonical_string(&expected_proto_dir) {
         panic!(
@@ -266,19 +306,6 @@ fn main() {
     if proto_dirty {
         panic!("NAIA_AGENT_PROTO_DIR paired naia_agent.proto must be clean");
     }
-    let agent_script_dirty = git_output(
-        &proto_root_path,
-        &[
-            "status",
-            "--porcelain",
-            "--",
-            "scripts/builds/agent-stdio-entry.mjs",
-        ],
-    )
-    .map_or(true, |output| !output.is_empty());
-    if agent_script_dirty {
-        panic!("NAIA_AGENT_SCRIPT paired agent-stdio-entry.mjs must be clean");
-    }
     // Twin of the JS isCleanCheckout guards in stage-runtime.mjs /
     // tauri-with-mode.mjs: ignore request-contract crash-recovery leases under
     // .agents/session-contracts/.recovery/. That directory is a pure runtime
@@ -299,15 +326,12 @@ fn main() {
         panic!("paired naia-agent checkout must be clean");
     }
     println!("cargo:rustc-env=NAIA_AGENT_PAIRED_ROOT={proto_root}");
-    println!("cargo:rustc-env=NAIA_AGENT_PAIRED_SCRIPT={paired_agent_script}");
     println!("cargo:rustc-env=NAIA_AGENT_REQUIRED_COMMIT={required_agent_commit}");
     println!("cargo:rustc-env=NAIA_AGENT_PAIRED_PROTO_SHA256={proto_sha256}");
-    println!("cargo:rustc-env=NAIA_AGENT_PAIRED_SCRIPT_SHA256={paired_agent_script_sha256}");
     println!("cargo:warning=NAIA_AGENT_REQUIRED_COMMIT={required_agent_commit}");
     println!("cargo:warning=NAIA_AGENT_PAIRED_COMMIT={agent_commit}");
     println!("cargo:warning=NAIA_AGENT_PROTO_SHA256={proto_sha256}");
     println!("cargo:warning=NAIA_AGENT_PAIRED_DIRTY={proto_dirty}");
-    println!("cargo:warning=NAIA_AGENT_SCRIPT_DIRTY={agent_script_dirty}");
     println!("cargo:warning=NAIA_AGENT_CHECKOUT_DIRTY={checkout_dirty}");
     std::env::set_var(
         "PROTOC",

@@ -192,12 +192,16 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		expect(rs).toContain(
 			'dir.join("naia-bridge").join("bin").join("naia-bridge.mjs")',
 		);
-		expect(rs).toContain("fn default_node_bin() -> String");
+		expect(rs).toContain(
+			"fn default_node_bin(resource_dir: Option<&std::path::Path>) -> String",
+		);
 		expect(rs).toContain(
 			'const BUNDLED_NODE_FILENAME: &str = if cfg!(windows) { "node.exe" } else { "node" };',
 		);
 		expect(rs).toContain("fn resolve_default_node_bin_in_dir(");
-		expect(rs).toContain(".unwrap_or_else(default_node_bin)");
+		expect(rs).toContain(
+			".unwrap_or_else(|| default_node_bin(resource_dir.as_deref()))",
+		);
 		expect(rs).not.toContain('.unwrap_or_else(|| "node".to_string())');
 		expect(rs).toContain(
 			"fn resolve_default_node_bin_prefers_bundled_binary_in_exe_dir()",

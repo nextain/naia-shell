@@ -61,6 +61,7 @@ import { isKioskDemo } from "./lib/kiosk-demo/flag";
 import {
 	WEB_DEFAULT_BACKGROUND,
 	WEB_DEFAULT_VRM,
+	isMasWebCore,
 	isWebMode,
 } from "./lib/web-runtime/web-assets";
 import { resolveWebBackgroundSelection } from "./lib/web-runtime/web-settings-assets";
@@ -1483,8 +1484,12 @@ export function App() {
 	useEffect(() => {
 		if (showOnboarding || !configHydrated) return;
 		let active = true;
-		if (isOnboardingComplete()) {
-			startupUpdateCheckRef.current ??= checkForUpdate();
+		if (isOnboardingComplete() && !isMasWebCore()) {
+			startupUpdateCheckRef.current ??= invoke<boolean>(
+				"naia_builtin_updater_allowed",
+			)
+				.catch(() => false)
+				.then((allowed) => (allowed ? checkForUpdate() : null));
 			startupUpdateCheckRef.current
 				.then((info) => {
 					if (!active || !info) return;

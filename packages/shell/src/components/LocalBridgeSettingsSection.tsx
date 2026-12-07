@@ -9,6 +9,7 @@ import {
 	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
+	createDefaultBridgeApprovalHandler,
 	createLocalBridgeAgent,
 	fetchLocalBridgeAdapters,
 	fetchLocalBridgeHardware,
@@ -319,6 +320,7 @@ export function LocalBridgeSettingsSection({
 			const nextConfig: LocalBridgeConfig = {
 				...config,
 				baseUrl: res.baseUrl,
+				...(res.snapshot.bridgeId ? { bridgeId: res.snapshot.bridgeId } : {}),
 			};
 			setConfig(nextConfig);
 			saveLocalBridgeConfig(nextConfig);
@@ -329,10 +331,11 @@ export function LocalBridgeSettingsSection({
 				createLocalBridgeAgent({
 					emit: emitWebEvent,
 					fetchImpl,
-					onApprovalRequired: async (challenge) => {
-						setStatusMessage(`승인 필요: ${challenge.summary}`);
-						return null;
-					},
+					onApprovalRequired: createDefaultBridgeApprovalHandler({
+						baseUrl: res.baseUrl,
+						fetchImpl,
+						onStatus: setStatusMessage,
+					}),
 				}),
 			);
 			setWebChatEngine("local-bridge");
@@ -423,6 +426,11 @@ export function LocalBridgeSettingsSection({
 					createLocalBridgeAgent({
 						emit: emitWebEvent,
 						fetchImpl,
+						onApprovalRequired: createDefaultBridgeApprovalHandler({
+							baseUrl: config.baseUrl,
+							fetchImpl,
+							onStatus: setStatusMessage,
+						}),
 					}),
 				);
 				setWebChatEngine("local-bridge");
@@ -467,10 +475,11 @@ export function LocalBridgeSettingsSection({
 				createLocalBridgeAgent({
 					emit: emitWebEvent,
 					fetchImpl,
-					onApprovalRequired: async (challenge) => {
-						setStatusMessage(`승인 필요: ${challenge.summary}`);
-						return null;
-					},
+					onApprovalRequired: createDefaultBridgeApprovalHandler({
+						baseUrl: config.baseUrl,
+						fetchImpl,
+						onStatus: setStatusMessage,
+					}),
 				}),
 			);
 			setWebChatEngine("local-bridge");

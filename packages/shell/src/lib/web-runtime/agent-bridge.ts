@@ -30,6 +30,7 @@ import {
 	recoverWebAuthOn401,
 } from "./web-auth";
 import {
+	createDefaultBridgeApprovalHandler,
 	createLocalBridgeAgent,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
@@ -1139,6 +1140,7 @@ export function hydrateLocalBridgeRuntime(
 				getConfig: loadLocalBridgeConfig,
 				getToken: getLocalBridgeToken,
 				emit,
+				onApprovalRequired: createDefaultBridgeApprovalHandler(),
 			}),
 		);
 		setLocalBridgeWebFs(

@@ -10682,7 +10682,8 @@ export function AboutSection() {
 }
 
 function VersionFooter() {
-	const webMode = isWebMode();
+	const webAgentCore = usesWebAgentCore();
+	const [updaterAllowed, setUpdaterAllowed] = useState(false);
 	const [appVersion, setAppVersion] = useState("");
 	const [updateStatus, setUpdateStatus] = useState<
 		"idle" | "checking" | "upToDate" | "available" | "failed"
@@ -10694,9 +10695,17 @@ function VersionFooter() {
 			.then(({ getVersion }) => getVersion())
 			.then(setAppVersion)
 			.catch(() => {});
-	}, []);
+		if (!webAgentCore) {
+			invoke<boolean>("naia_builtin_updater_allowed")
+				.then((allowed) => setUpdaterAllowed(Boolean(allowed)))
+				.catch(() => setUpdaterAllowed(false));
+		}
+	}, [webAgentCore]);
+
+	const canUseBuiltinUpdater = !webAgentCore && updaterAllowed;
 
 	const handleCheckUpdate = async () => {
+		if (!canUseBuiltinUpdater) return;
 		setUpdateStatus("checking");
 		try {
 			const info = await checkForUpdate();
@@ -10712,7 +10721,7 @@ function VersionFooter() {
 	};
 
 	const handleInstall = async () => {
-		if (!updateInfo) return;
+		if (!canUseBuiltinUpdater || !updateInfo) return;
 		try {
 			await updateInfo.installFn();
 		} catch {
@@ -10725,7 +10734,7 @@ function VersionFooter() {
 			<span className="version-footer-text">
 				{t("update.version")} {appVersion || "—"}
 			</span>
-			{!webMode && updateStatus === "idle" && (
+			{canUseBuiltinUpdater && updateStatus === "idle" && (
 				<button
 					type="button"
 					className="version-footer-btn"
@@ -10735,13 +10744,13 @@ function VersionFooter() {
 					{t("update.checkNow")}
 				</button>
 			)}
-			{!webMode && updateStatus === "checking" && (
+			{canUseBuiltinUpdater && updateStatus === "checking" && (
 				<span className="version-footer-status">{t("update.checking")}</span>
 			)}
-			{!webMode && updateStatus === "upToDate" && (
+			{canUseBuiltinUpdater && updateStatus === "upToDate" && (
 				<span className="version-footer-status">{t("update.upToDate")}</span>
 			)}
-			{!webMode && updateStatus === "available" && updateInfo && (
+			{canUseBuiltinUpdater && updateStatus === "available" && updateInfo && (
 				<button
 					type="button"
 					className="version-footer-btn"
@@ -10751,7 +10760,7 @@ function VersionFooter() {
 					{t("update.now")} ({updateInfo.version})
 				</button>
 			)}
-			{!webMode && updateStatus === "failed" && (
+			{canUseBuiltinUpdater && updateStatus === "failed" && (
 				<span className="version-footer-status">{t("update.failed")}</span>
 			)}
 		</div>

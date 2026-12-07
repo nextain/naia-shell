@@ -36,7 +36,7 @@ function readLocalBridgeTokenFast(): string | null {
 
 async function restoreLocalBridgeRuntime(): Promise<void> {
 	const [
-		{ createLocalBridgeAgent },
+		{ createDefaultBridgeApprovalHandler, createLocalBridgeAgent },
 		{ emitWebEvent },
 		{ createLocalBridgeWebFs },
 		{ setLocalBridgeWebFs },
@@ -46,7 +46,12 @@ async function restoreLocalBridgeRuntime(): Promise<void> {
 		import("./local-bridge-fs"),
 		import("./web-fs"),
 	]);
-	setLocalBridgeAgent(createLocalBridgeAgent({ emit: emitWebEvent }));
+	setLocalBridgeAgent(
+		createLocalBridgeAgent({
+			emit: emitWebEvent,
+			onApprovalRequired: createDefaultBridgeApprovalHandler(),
+		}),
+	);
 	setLocalBridgeWebFs(createLocalBridgeWebFs());
 }
 

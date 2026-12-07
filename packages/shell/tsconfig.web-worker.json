@@ -16,5 +16,6 @@
     "web-worker/**/*.ts",
     "src/lib/web-runtime/webllm-model.ts",
     "src/lib/web-runtime/web-adk-path.ts"
-  ]
+  ],
+  "exclude": ["web-worker/__tests__/**"]
 }

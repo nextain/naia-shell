@@ -161,7 +161,6 @@ const FORWARDED_COMPLETION_FIELDS = [
 	"stream_options",
 	"response_format",
 	"seed",
-	"gpuIndex",
 ] as const;
 
 export function resolveGpuUrlFromEnv(

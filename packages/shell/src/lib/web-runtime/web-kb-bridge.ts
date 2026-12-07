@@ -121,11 +121,9 @@ function emitKbUpdated(detail: {
 	sources: number;
 	cards: number;
 }): void {
-	if (
-		typeof window !== "undefined" &&
-		typeof window.dispatchEvent === "function"
-	) {
-		window.dispatchEvent(
+	const g = globalThis as { dispatchEvent?: (ev: Event) => boolean };
+	if (typeof g.dispatchEvent === "function") {
+		g.dispatchEvent(
 			new CustomEvent(WEB_KB_UPDATED_EVENT, { detail }),
 		);
 	}
