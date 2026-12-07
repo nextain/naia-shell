@@ -1,9 +1,16 @@
 {
   "name": "@nextain/naia-bridge",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
   "type": "module",
   "description": "Local bridge daemon for naia-shell (subscription CLI, local-openai, SSH)",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
   "engines": {
     "node": ">=22"
   },
@@ -11,7 +18,11 @@
     "naia-bridge": "./bin/naia-bridge.mjs"
   },
   "exports": {
-    ".": "./dist/index.js"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

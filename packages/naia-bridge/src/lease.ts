@@ -17,6 +17,7 @@ export interface LeaseRecord {
 
 export interface LeaseManagerOptions {
 	stateDir: string;
+	fileName?: string;
 	defaultTtlMs?: number;
 	now?: () => number;
 }
@@ -70,7 +71,7 @@ export class LeaseManager {
 	private currentLease: LeaseRecord | null;
 
 	private constructor(options: LeaseManagerOptions, initialLease: LeaseRecord | null) {
-		this.filePath = path.join(options.stateDir, "alpha-lease.json");
+		this.filePath = path.join(options.stateDir, options.fileName ?? "alpha-lease.json");
 		this.defaultTtlMs = options.defaultTtlMs ?? DEFAULT_LEASE_TTL_MS;
 		this.nowFn = options.now ?? (() => Date.now());
 		this.currentLease = initialLease;
@@ -78,7 +79,7 @@ export class LeaseManager {
 
 	static async create(options: LeaseManagerOptions): Promise<LeaseManager> {
 		await fs.mkdir(options.stateDir, { recursive: true, mode: 0o700 });
-		const filePath = path.join(options.stateDir, "alpha-lease.json");
+		const filePath = path.join(options.stateDir, options.fileName ?? "alpha-lease.json");
 		let initialLease: LeaseRecord | null = null;
 		try {
 			const raw = await fs.readFile(filePath, "utf8");

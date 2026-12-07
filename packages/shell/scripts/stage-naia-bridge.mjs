@@ -18,49 +18,41 @@ import { runProjectPnpm } from "./package-manager.mjs";
 const SHELL = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(SHELL, "../..");
 const DEFAULT_SOURCE = resolve(REPO_ROOT, "packages/naia-bridge");
+const DEFAULT_MCP_SOURCE = resolve(REPO_ROOT, "packages/naia-mcp");
 const DEFAULT_STAGE = resolve(SHELL, "src-tauri/naia-bridge");
 
 const REQUIRED_STAGED_FILES = [
 	"bin/naia-bridge.mjs",
 	"dist/index.js",
 	"package.json",
+	"naia-mcp/bin/naia-mcp.mjs",
+	"naia-mcp/dist/index.js",
+	"naia-mcp/package.json",
 ];
 
-/**
- * Build and stage `packages/naia-bridge` into `stageDir`.
- * Pure path parameters allow unit tests to stage into a temporary directory.
- */
-export function stageNaiaBridge({
-	sourceDir = DEFAULT_SOURCE,
-	stageDir = DEFAULT_STAGE,
-	repoRoot = REPO_ROOT,
-	skipBuild = false,
-} = {}) {
+function stagePackagePayload({ sourceDir, targetDir, repoRoot, label, skipBuild }) {
 	if (!existsSync(sourceDir)) {
-		throw new Error(`[stage-naia-bridge] package 없음: ${sourceDir}`);
+		throw new Error(`[stage-naia-bridge] ${label} package 없음: ${sourceDir}`);
 	}
 
 	const pkgJsonPath = resolve(sourceDir, "package.json");
 	if (!existsSync(pkgJsonPath)) {
-		throw new Error(`[stage-naia-bridge] package.json 없음: ${pkgJsonPath}`);
+		throw new Error(`[stage-naia-bridge] ${label} package.json 없음: ${pkgJsonPath}`);
 	}
 	const manifest = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
 	const hasRuntimeDeps =
 		manifest.dependencies && Object.keys(manifest.dependencies).length > 0;
 
 	if (!skipBuild) {
-		console.log("[stage-naia-bridge] ① build");
+		console.log(`[stage-naia-bridge] ① build ${label}`);
 		runProjectPnpm(["run", "build"], sourceDir);
 	}
 
-	if (existsSync(stageDir)) {
-		rmSync(stageDir, { recursive: true, force: true });
-	}
-	mkdirSync(stageDir, { recursive: true });
+	mkdirSync(targetDir, { recursive: true });
 
 	if (hasRuntimeDeps) {
-		console.log(`[stage-naia-bridge] ② deploy (prod, hoisted) → ${stageDir}`);
-		const pkgName = manifest.name || "@nextain/naia-bridge";
+		console.log(`[stage-naia-bridge] ② deploy ${label} (prod, hoisted) → ${targetDir}`);
+		const pkgName = manifest.name || label;
 		runProjectPnpm(
 			[
 				`--filter=${pkgName}`,
@@ -68,23 +60,57 @@ export function stageNaiaBridge({
 				"deploy",
 				"--prod",
 				"--legacy",
-				stageDir,
+				targetDir,
 			],
 			repoRoot,
 		);
 	} else {
 		console.log(
-			`[stage-naia-bridge] ② stage zero-dependency runtime → ${stageDir}`,
+			`[stage-naia-bridge] ② stage zero-dependency ${label} runtime → ${targetDir}`,
 		);
-		cpSync(pkgJsonPath, resolve(stageDir, "package.json"));
+		cpSync(pkgJsonPath, resolve(targetDir, "package.json"));
 	}
 
 	// Ensure bin/ and gitignored dist/ are always present in the staged payload.
-	cpSync(resolve(sourceDir, "bin"), resolve(stageDir, "bin"), {
+	cpSync(resolve(sourceDir, "bin"), resolve(targetDir, "bin"), {
 		recursive: true,
 	});
-	cpSync(resolve(sourceDir, "dist"), resolve(stageDir, "dist"), {
+	cpSync(resolve(sourceDir, "dist"), resolve(targetDir, "dist"), {
 		recursive: true,
+	});
+}
+
+/**
+ * Build and stage `packages/naia-bridge` and `packages/naia-mcp` into `stageDir`.
+ * Pure path parameters allow unit tests to stage into a temporary directory.
+ */
+export function stageNaiaBridge({
+	sourceDir = DEFAULT_SOURCE,
+	mcpSourceDir,
+	stageDir = DEFAULT_STAGE,
+	repoRoot = REPO_ROOT,
+	skipBuild = false,
+} = {}) {
+	const resolvedMcpSourceDir = mcpSourceDir ?? resolve(repoRoot, "packages/naia-mcp");
+	if (existsSync(stageDir)) {
+		rmSync(stageDir, { recursive: true, force: true });
+	}
+
+	stagePackagePayload({
+		sourceDir,
+		targetDir: stageDir,
+		repoRoot,
+		label: "@nextain/naia-bridge",
+		skipBuild,
+	});
+
+	const mcpStageDir = resolve(stageDir, "naia-mcp");
+	stagePackagePayload({
+		sourceDir: resolvedMcpSourceDir,
+		targetDir: mcpStageDir,
+		repoRoot,
+		label: "@nextain/naia-mcp",
+		skipBuild,
 	});
 
 	for (const relPath of REQUIRED_STAGED_FILES) {
@@ -96,7 +122,7 @@ export function stageNaiaBridge({
 	}
 
 	console.log(`[stage-naia-bridge] ✅ 스테이징 완료: ${stageDir}`);
-	return { stageDir, requiredFiles: [...REQUIRED_STAGED_FILES] };
+	return { stageDir, mcpStageDir, requiredFiles: [...REQUIRED_STAGED_FILES] };
 }
 
 function safeRealpath(p) {

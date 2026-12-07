@@ -357,10 +357,10 @@ describe("NAIA Bridge full E2E lifecycle (pair, adapters, lease, 202 approval ex
 			.trim()
 			.split("\n")
 			.filter((l) => l.length > 0)
-			.map((l) => JSON.parse(l) as { event: string });
+			.map((l) => JSON.parse(l) as { event: string; status?: number });
 		expect(lines.some((e) => e.event === "exec_approval_required")).toBe(true);
 		expect(lines.some((e) => e.event === "approval_decision")).toBe(true);
-		expect(lines.some((e) => e.event === "exec_completed")).toBe(true);
+		expect(lines.some((e) => e.event === "exec" && e.status === 200)).toBe(true);
 		// Bearer token and approval token must never leak verbatim into audit.jsonl
 		expect(auditRaw).not.toContain(token);
 		expect(auditRaw).not.toContain(resolved.approvalToken);

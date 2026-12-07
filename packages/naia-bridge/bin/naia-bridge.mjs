@@ -6,8 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	createBridgeServer,
+	createFileMemoryStore,
 	createRelayBridgeClient,
+	createTurnMemoryHooks,
 	hashPairingCode,
+	LeaseManager,
 	loadOrCreateBridgeIdentity,
 } from "../dist/index.js";
 
@@ -127,6 +130,13 @@ export function parseArgs(argv) {
 
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
+	const leaseManager = await LeaseManager.create({
+		stateDir: opts.stateDir,
+		fileName: "lease.json",
+	});
+	const turnHooks = createTurnMemoryHooks({
+		memoryStore: createFileMemoryStore({ stateDir: opts.stateDir }),
+	});
 	const handle = await createBridgeServer({
 		host: opts.host,
 		port: opts.port,
@@ -139,6 +149,8 @@ async function main() {
 		requireApproval: opts.requireApproval,
 		allowExec: opts.allowExec,
 		allowBrowser: opts.allowBrowser,
+		leaseManager,
+		turnHooks,
 		...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),
 	});
 

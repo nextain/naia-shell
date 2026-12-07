@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { ChatMessage } from "./adapters.js";
 
 const DEFAULT_MAX_INJECT_CHARS = 1_200;
@@ -129,6 +132,117 @@ function extractTurnSummary(userText: string, assistantText: string): string | n
 	const a = assistantText.trim();
 	if (!u && !a) return null;
 	return `Q: ${u.slice(0, 200)} / A: ${a.slice(0, 300)}`.trim();
+}
+
+export interface FileMemoryStoreOptions {
+	stateDir: string;
+	defaultNamespace?: string;
+	now?: () => number;
+}
+
+interface PersistedMemoryFile {
+	version: 1;
+	namespace: string;
+	entries: MemoryStoreRecordLike[];
+}
+
+function sanitizeNamespaceFile(namespace: string): string {
+	const cleaned = namespace.replace(/[^a-zA-Z0-9_-]/g, "_");
+	return cleaned || "personal";
+}
+
+function tokenizeText(text: string): string[] {
+	return text
+		.toLowerCase()
+		.split(/[^\p{L}\p{N}_-]+/u)
+		.filter((t) => t.length > 0);
+}
+
+async function atomicWriteMemoryJson(filePath: string, payload: PersistedMemoryFile): Promise<void> {
+	const dir = path.dirname(filePath);
+	await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+	const tmpPath = `${filePath}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+	await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+		encoding: "utf8",
+		mode: 0o600,
+	});
+	await fs.chmod(tmpPath, 0o600);
+	await fs.rename(tmpPath, filePath);
+}
+
+export function createFileMemoryStore(options: FileMemoryStoreOptions): MemoryStoreLike {
+	const memoryDir = path.join(options.stateDir, "memory");
+	const defaultNamespace = options.defaultNamespace ?? "personal";
+	const nowFn = options.now ?? (() => Date.now());
+
+	const fileForNamespace = (ns: string) =>
+		path.join(memoryDir, `${sanitizeNamespaceFile(ns)}.json`);
+
+	const loadEntries = async (ns: string): Promise<MemoryStoreRecordLike[]> => {
+		try {
+			const raw = await fs.readFile(fileForNamespace(ns), "utf8");
+			const parsed = JSON.parse(raw) as Partial<PersistedMemoryFile>;
+			if (parsed && parsed.version === 1 && Array.isArray(parsed.entries)) {
+				return parsed.entries;
+			}
+			return [];
+		} catch {
+			return [];
+		}
+	};
+
+	return {
+		async saveMemory(input) {
+			const namespace = input.namespace ?? defaultNamespace;
+			const entries = await loadEntries(namespace);
+			const now = nowFn();
+			const record: MemoryStoreRecordLike = {
+				id: `mem-${crypto.randomBytes(8).toString("hex")}`,
+				namespace,
+				content: input.content,
+				tags: input.tags ?? [],
+				...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
+				createdAt: now,
+				updatedAt: now,
+			};
+			entries.push(record);
+			await atomicWriteMemoryJson(fileForNamespace(namespace), {
+				version: 1,
+				namespace,
+				entries,
+			});
+			return record;
+		},
+
+		async searchMemory(input) {
+			const namespace = input.namespace ?? defaultNamespace;
+			const limit = input.limit ?? 5;
+			const entries = await loadEntries(namespace);
+			const queryTokens = tokenizeText(input.query);
+			if (queryTokens.length === 0 || entries.length === 0) {
+				return [];
+			}
+
+			const scored: Array<MemoryStoreRecordLike & { score: number }> = [];
+			for (const entry of entries) {
+				const haystack = `${entry.content} ${entry.tags.join(" ")}`.toLowerCase();
+				let matches = 0;
+				for (const tok of queryTokens) {
+					if (haystack.includes(tok)) {
+						matches += 1;
+					}
+				}
+				if (matches > 0) {
+					scored.push({
+						...entry,
+						score: matches / queryTokens.length,
+					});
+				}
+			}
+			scored.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+			return scored.slice(0, limit);
+		},
+	};
 }
 
 export function createTurnMemoryHooks(options: TurnMemoryHooksOptions): TurnMemoryHooks {
