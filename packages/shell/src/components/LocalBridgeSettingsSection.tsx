@@ -349,12 +349,14 @@ export function LocalBridgeSettingsSection({
 		fetchImpl,
 	]);
 
-	const updateConfig = (patch: Partial<LocalBridgeConfig>) => {
-		setConfig((prev) => {
-			const next: LocalBridgeConfig = { ...prev, ...patch };
-			saveLocalBridgeConfig(next);
-			return next;
-		});
+	const updateConfig = (patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
+		const next: LocalBridgeConfig = {
+			...loadLocalBridgeConfig(),
+			...patch,
+		};
+		saveLocalBridgeConfig(next);
+		setConfig((prev) => ({ ...prev, ...patch }));
+		return next;
 	};
 
 	const parseWorkspaceAllowList = (raw: string): string[] =>
@@ -1291,14 +1293,35 @@ export function LocalBridgeSettingsSection({
 												: ""
 										}
 										onChange={(e) => {
-											updateConfig({
-												llmGpuIndex:
-													e.target.value === ""
-														? undefined
-														: Number(e.target.value),
+											const nextGpuIndex =
+												e.target.value === ""
+													? undefined
+													: Number(e.target.value);
+											const next = updateConfig({
+												llmGpuIndex: nextGpuIndex,
 											});
 											if (paired) {
-												syncAgentWorkerBridgeConfig();
+												const token = getLocalBridgeToken();
+												if (token && next.baseUrl.trim()) {
+													syncAgentWorkerBridgeConfig({
+														baseUrl: next.baseUrl,
+														token,
+														...(next.transportMode === "relay"
+															? {
+																	transportMode: next.transportMode,
+																	...(next.relayUrl
+																		? { relayUrl: next.relayUrl }
+																		: {}),
+																	...(next.bridgeId
+																		? { bridgeId: next.bridgeId }
+																		: {}),
+																}
+															: {}),
+														llmGpuIndex: nextGpuIndex,
+													});
+												} else {
+													syncAgentWorkerBridgeConfig();
+												}
 											}
 										}}
 									>

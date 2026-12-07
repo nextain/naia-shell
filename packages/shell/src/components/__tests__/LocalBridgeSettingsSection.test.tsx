@@ -6,6 +6,9 @@ import {
 	MANUAL_BRIDGE_RUN_CMD,
 } from "../LocalBridgeSettingsSection";
 import {
+	getPendingWorkerBridgeConfigForTests,
+} from "../../lib/web-runtime/agent-bridge";
+import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
@@ -461,6 +464,8 @@ describe("LocalBridgeSettingsSection", () => {
 		fireEvent.change(screen.getByTestId("local-bridge-llm-gpu-select"), {
 			target: { value: "1" },
 		});
+		// [R18-M1] Worker bridge config must reflect new llmGpuIndex synchronously without stale React 18 batching reads
+		expect(getPendingWorkerBridgeConfigForTests()?.llmGpuIndex).toBe(1);
 		fireEvent.change(screen.getByTestId("local-bridge-voice-gpu-select"), {
 			target: { value: "0" },
 		});
@@ -472,6 +477,12 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(saved.llmGpuIndex).toBe(1);
 		expect(saved.voiceGpuIndex).toBe(0);
 		expect(saved.useLocalBridgeVoice).toBe(true);
+
+		// Resetting back to auto ("") immediately clears llmGpuIndex in pending worker config
+		fireEvent.change(screen.getByTestId("local-bridge-llm-gpu-select"), {
+			target: { value: "" },
+		});
+		expect(getPendingWorkerBridgeConfigForTests()?.llmGpuIndex).toBeUndefined();
 	});
 
 	it("renders dynamic adapters from GET /v1/adapters and allows selecting a custom adapter ID (R19-H3)", async () => {

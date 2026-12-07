@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getVivariSessionSnapshot,
@@ -10,6 +12,7 @@ import {
 	syncAgentWorkerBridgeConfig,
 } from "../agent-bridge";
 import {
+	bootstrapLocalBridgeHashDiscovery,
 	clearLocalBridgeToken,
 	consumeLocalBridgeHashDiscovery,
 	createLocalBridgeAgent,
@@ -22,6 +25,7 @@ import {
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
+	takePendingLocalBridgeHashDiscovery,
 } from "../local-bridge-client";
 import {
 	createWebChatEngineRouter,
@@ -398,5 +402,63 @@ describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]"
 		} as unknown as Window;
 		expect(consumeLocalBridgeHashDiscovery(fakeWin4)).toBeNull();
 		expect(replaceState4).not.toHaveBeenCalled();
+	});
+
+	it("[R19-M1 / R18-M2] bootstrapLocalBridgeHashDiscovery scrubs #code= at boot and lets Settings consume it later from memory", () => {
+		// Ensure clean state
+		takePendingLocalBridgeHashDiscovery();
+
+		const replaceState = vi.fn();
+		const bootWin = {
+			location: {
+				pathname: "/app",
+				search: "",
+				hash: "#relay=wss%3A%2F%2Frelay.naia.land&bridge=br_boot01&code=654321",
+			},
+			history: { replaceState },
+		} as unknown as Window;
+
+		const bootDiscovered = bootstrapLocalBridgeHashDiscovery(bootWin);
+		expect(bootDiscovered).toEqual({
+			relayUrl: "wss://relay.naia.land",
+			bridgeId: "br_boot01",
+			pairingCode: "654321",
+		});
+		// Scrubbed immediately at boot via history.replaceState
+		expect(replaceState).toHaveBeenCalledTimes(1);
+		expect(replaceState).toHaveBeenCalledWith(null, "", "/app");
+		// Never persisted to localStorage or sessionStorage
+		expect(localStorage.length).toBe(0);
+		expect(sessionStorage.length).toBe(0);
+
+		// Later, when Settings mounts, window.location.hash is already empty
+		const laterWin = {
+			location: {
+				pathname: "/app",
+				search: "",
+				hash: "",
+			},
+			history: { replaceState: vi.fn() },
+		} as unknown as Window;
+
+		expect(consumeLocalBridgeHashDiscovery(laterWin)).toEqual({
+			relayUrl: "wss://relay.naia.land",
+			bridgeId: "br_boot01",
+			pairingCode: "654321",
+		});
+		// Drained once; subsequent call returns null
+		expect(consumeLocalBridgeHashDiscovery(laterWin)).toBeNull();
+
+		// Verify main.tsx invokes bootstrapLocalBridgeHashDiscovery() before network/worker boot
+		const mainSrc = readFileSync(
+			resolve(__dirname, "../../../main.tsx"),
+			"utf8",
+		);
+		const bootCallIdx = mainSrc.indexOf("bootstrapLocalBridgeHashDiscovery()");
+		const webRuntimeIdx = mainSrc.indexOf("bootWebRuntimeAndModel()");
+		const masWorkerIdx = mainSrc.indexOf("ensureMasAgentWorkerStarted()");
+		expect(bootCallIdx).toBeGreaterThan(-1);
+		expect(webRuntimeIdx).toBeGreaterThan(bootCallIdx);
+		expect(masWorkerIdx).toBeGreaterThan(bootCallIdx);
 	});
 });

@@ -507,4 +507,110 @@ describe("B-FIX-10B: [C3] local-bridge-fs 202 approval fail-closed & [C5] MAS bi
 		expect(allUris).toContain("knowledge/local-guide.md");
 		expect(allUris.some((u) => u.includes("knowledge/external"))).toBe(false);
 	});
+
+	it("[R19-H1] agent-worker routes skill_memory_search, skill_kb_compile, and skill_kb_search through MAS native IPCs when masNativeAdk is true", async () => {
+		const workerSrc = readFileSync(
+			resolve(__dirname, "../../../web-worker/agent-worker.ts"),
+			"utf8",
+		);
+		expect(workerSrc).toContain("MAS_EXTRA_MEMORY_KNOWLEDGE_TOOL_NAMES");
+		expect(workerSrc).toContain('"skill_memory_search"');
+		expect(workerSrc).toContain('"skill_kb_compile"');
+		expect(workerSrc).toContain('"skill_kb_search"');
+		expect(workerSrc).toContain("MAS_MEMORY_KNOWLEDGE_TOOL_NAME_SET.has(call.name)");
+		expect(workerSrc).toContain('if (call.name === "skill_memory_search")');
+		expect(workerSrc).toContain('if (call.name === "skill_kb_compile")');
+		expect(workerSrc).toContain('if (call.name === "skill_kb_search")');
+
+		// Verify agent-bridge handles all MAS native RPCs required by these 3 tools
+		const { createAgentBridge } = await import("../web-runtime/agent-bridge");
+		invokeMock.mockImplementation(
+			async (cmd: string, args?: Record<string, unknown>) => {
+				expect(args?.adkPath).toBe("/Users/test/naia-adk");
+				if (cmd === "memory_search_facts") {
+					return [
+						{
+							id: "fact-1",
+							namespace: args?.namespace ?? "personal",
+							content: "Prefer concise status reports",
+							tags: ["style"],
+							updatedAt: 1700000000000,
+						},
+					];
+				}
+				if (cmd === "knowledge_read_sources") {
+					return ["knowledge/guide.md"];
+				}
+				if (cmd === "adk_read_file") {
+					if (args?.relPath === "knowledge/guide.md") {
+						return "# Guide\n\nMAS native KB search and compile test.";
+					}
+					return null;
+				}
+				if (cmd === "write_naia_knowledge_kb") {
+					return `naia-settings/knowledge/${String(args?.scope)}/kb.json`;
+				}
+				return null;
+			},
+		);
+
+		let workerPort: MessagePort | null = null;
+		const fakeWorker = {
+			postMessage(_msg: unknown, transfer?: Transferable[]) {
+				if (transfer?.[0]) {
+					workerPort = transfer[0] as MessagePort;
+				}
+			},
+			addEventListener: vi.fn(),
+			terminate: vi.fn(),
+		};
+
+		const bridge = createAgentBridge({
+			createWorker: () => fakeWorker,
+			emit: vi.fn(),
+		});
+		bridge.start({ model: null });
+		expect(workerPort).not.toBeNull();
+
+		const sendRpc = (
+			requestId: string,
+			method: string,
+			params: Record<string, unknown>,
+		) =>
+			new Promise<Record<string, unknown>>((resolvePromise) => {
+				const onMsg = (ev: MessageEvent) => {
+					const data = ev.data as Record<string, unknown>;
+					if (data?.kind === "mas_adk_rpc_res" && data.requestId === requestId) {
+						workerPort!.removeEventListener("message", onMsg);
+						resolvePromise(data);
+					}
+				};
+				workerPort!.addEventListener("message", onMsg);
+				workerPort!.start?.();
+				workerPort!.postMessage({
+					kind: "mas_adk_rpc_req",
+					requestId,
+					method,
+					params,
+				});
+			});
+
+		const memRes = await sendRpc("r19h1-mem", "memory_search_facts", {
+			query: "status",
+			limit: 10,
+		});
+		expect(memRes.ok).toBe(true);
+		expect(Array.isArray(memRes.result)).toBe(true);
+
+		const srcRes = await sendRpc("r19h1-src", "knowledge_read_sources", {});
+		expect(srcRes.ok).toBe(true);
+		expect(srcRes.result).toEqual(["knowledge/guide.md"]);
+
+		const kbRes = await sendRpc("r19h1-kb", "write_naia_knowledge_kb", {
+			scope: "workspace",
+			content: JSON.stringify({ version: 1, scope: "workspace", kb: { cards: [] } }),
+		});
+		expect(kbRes.ok).toBe(true);
+		expect(kbRes.result).toBe("naia-settings/knowledge/workspace/kb.json");
+	});
 });

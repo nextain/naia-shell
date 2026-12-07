@@ -236,9 +236,16 @@ function masBase64ToBytes(b64: string): Uint8Array {
 	return out;
 }
 
-const WEB_MEMORY_KNOWLEDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(
-	WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
-);
+const MAS_EXTRA_MEMORY_KNOWLEDGE_TOOL_NAMES = [
+	"skill_memory_search",
+	"skill_kb_compile",
+	"skill_kb_search",
+] as const;
+
+const MAS_MEMORY_KNOWLEDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set([
+	...WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
+	...MAS_EXTRA_MEMORY_KNOWLEDGE_TOOL_NAMES,
+]);
 const MAS_ADK_RPC_TIMEOUT_MS = 30_000;
 
 function patchAuthErrorWireCode(rawLine: string): string {
@@ -1974,6 +1981,212 @@ self.addEventListener("message", (event: MessageEvent) => {
 					};
 				}
 
+				if (call.name === "skill_memory_search") {
+					const args =
+						call.args && typeof call.args === "object" && !Array.isArray(call.args)
+							? (call.args as Record<string, unknown>)
+							: null;
+					if (!args || typeof args.query !== "string" || !args.query.trim()) {
+						return { output: "Error: query is required", isError: true };
+					}
+					const query = args.query.trim();
+					const limit =
+						typeof args.limit === "number" &&
+						Number.isFinite(args.limit) &&
+						args.limit > 0
+							? Math.min(Math.floor(args.limit), 50)
+							: 10;
+					const namespace =
+						typeof args.namespace === "string" && args.namespace.trim()
+							? args.namespace.trim()
+							: undefined;
+					const kind =
+						typeof args.kind === "string" && args.kind.trim()
+							? args.kind.trim()
+							: undefined;
+					const tags = Array.isArray(args.tags)
+						? args.tags
+								.filter(
+									(t): t is string => typeof t === "string" && t.trim() !== "",
+								)
+								.map((t) => t.trim())
+						: undefined;
+					const sourcePath =
+						typeof args.sourcePath === "string" && args.sourcePath.trim()
+							? args.sourcePath.trim()
+							: undefined;
+					const facts = await callMasAdkRpc<Array<Record<string, unknown>>>(
+						"memory_search_facts",
+						{
+							query,
+							...(namespace ? { namespace } : {}),
+							limit,
+						},
+						opts?.signal,
+					);
+					const hits = (Array.isArray(facts) ? facts : [])
+						.map((f) => ({
+							id: typeof f.id === "string" ? f.id : "",
+							namespace:
+								typeof f.namespace === "string"
+									? f.namespace
+									: (namespace ?? "personal"),
+							content: typeof f.content === "string" ? f.content : "",
+							text: typeof f.content === "string" ? f.content : "",
+							tags: Array.isArray(f.tags)
+								? f.tags.filter((t): t is string => typeof t === "string")
+								: [],
+							...(typeof f.kind === "string" ? { kind: f.kind } : {}),
+							...(typeof f.sourcePath === "string"
+								? { sourcePath: f.sourcePath }
+								: {}),
+							updatedAt: typeof f.updatedAt === "number" ? f.updatedAt : 0,
+						}))
+						.filter((hit) => {
+							if (kind && hit.kind !== kind) return false;
+							if (sourcePath && hit.sourcePath !== sourcePath) return false;
+							if (
+								tags &&
+								tags.length > 0 &&
+								!tags.every((t) => hit.tags.includes(t))
+							) {
+								return false;
+							}
+							return true;
+						})
+						.slice(0, limit);
+					return {
+						output: JSON.stringify({ count: hits.length, hits }, null, 2),
+					};
+				}
+
+				if (call.name === "skill_kb_compile") {
+					const args =
+						call.args && typeof call.args === "object" && !Array.isArray(call.args)
+							? (call.args as Record<string, unknown>)
+							: {};
+					const rawScope =
+						typeof args.scope === "string" && args.scope.trim()
+							? args.scope.trim()
+							: undefined;
+					if (
+						rawScope &&
+						(rawScope.includes("/") ||
+							rawScope.includes("\\") ||
+							rawScope.includes(".."))
+					) {
+						return { output: "Error: invalid_kb_scope", isError: true };
+					}
+					const scope = rawScope ?? (await resolveNativeMasKnowledgeScope());
+					const allDocs = await collectNativeMasKnowledgeDocs(opts?.signal);
+					const graphData = buildMasKnowledgeGraph(allDocs);
+					const kbEnvelope = {
+						version: 1,
+						scope,
+						compiledAt: new Date().toISOString(),
+						kb: {
+							scope,
+							updatedAt: Date.now(),
+							cards: allDocs.map((doc) => ({
+								id: doc.id,
+								title: doc.title,
+								summary: doc.content.slice(0, 300),
+								status: "compiled",
+								sourcePath: doc.sourcePath,
+								sourceUris: [doc.sourceUri],
+							})),
+							entities: graphData.nodes.map((node) => ({
+								id: node.id,
+								name: node.label,
+								type: node.type,
+							})),
+							relations: graphData.edges.map((edge) => ({
+								from: edge.from,
+								to: edge.to,
+								type: edge.type,
+								weight: edge.weight,
+							})),
+						},
+					};
+					await callMasAdkRpc<string>(
+						"write_naia_knowledge_kb",
+						{
+							scope,
+							content: JSON.stringify(kbEnvelope, null, 2),
+						},
+						opts?.signal,
+					);
+					return {
+						output: JSON.stringify(
+							{
+								ok: true,
+								scope,
+								sources: allDocs.length,
+								cards: kbEnvelope.kb.cards.length,
+							},
+							null,
+							2,
+						),
+					};
+				}
+
+				if (call.name === "skill_kb_search") {
+					const args =
+						call.args && typeof call.args === "object" && !Array.isArray(call.args)
+							? (call.args as Record<string, unknown>)
+							: null;
+					if (!args || typeof args.query !== "string" || !args.query.trim()) {
+						return { output: "Error: query is required", isError: true };
+					}
+					const query = args.query.trim();
+					const rawScope =
+						typeof args.scope === "string" && args.scope.trim()
+							? args.scope.trim()
+							: undefined;
+					if (
+						rawScope &&
+						(rawScope.includes("/") ||
+							rawScope.includes("\\") ||
+							rawScope.includes(".."))
+					) {
+						return { output: "Error: invalid_kb_scope", isError: true };
+					}
+					const scope = rawScope ?? (await resolveNativeMasKnowledgeScope());
+					const limit =
+						typeof args.limit === "number" &&
+						Number.isFinite(args.limit) &&
+						args.limit > 0
+							? Math.min(Math.floor(args.limit), 50)
+							: 8;
+					const docs = await collectNativeMasKnowledgeDocs(opts?.signal);
+					const hits = docs
+						.map((doc) => ({
+							doc,
+							score: scoreMasMatch(query, `${doc.title}\n${doc.content}`),
+						}))
+						.filter((item) => item.score > 0)
+						.sort((a, b) => b.score - a.score)
+						.slice(0, limit)
+						.map(({ doc, score }) => ({
+							id: doc.id,
+							title: doc.title,
+							snippet: extractMasSnippet(doc.content, query),
+							score,
+							sourceUris: [doc.sourceUri],
+						}));
+					return {
+						output: JSON.stringify(
+							{
+								scope,
+								totalCards: docs.length,
+								hits,
+							},
+							null,
+							2,
+						),
+					};
+				}
+
 				return await masKnowledgeExecutor.execute(call, opts);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
@@ -2059,7 +2272,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 								? webBridgeExecutor.execute(call, opts)
 								: !isKioskDemo() &&
 									  masNativeAdk &&
-									  WEB_MEMORY_KNOWLEDGE_TOOL_NAME_SET.has(call.name)
+									  MAS_MEMORY_KNOWLEDGE_TOOL_NAME_SET.has(call.name)
 									? executeMasMemoryKnowledgeTool(call, opts)
 									: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
 										? kioskTime.execute(call, opts)

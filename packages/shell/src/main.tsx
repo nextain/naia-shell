@@ -15,11 +15,14 @@ import {
 	isWebMode,
 	syncWebModeRootAttribute,
 } from "./lib/web-runtime/web-assets";
+import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-client";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
 import "./styles/web-mode.css";
 
 syncWebModeRootAttribute();
+// [R19-M1 / R18-M2] Scrub #relay/#bridge/#code= from location.hash before any network requests or worker boot.
+bootstrapLocalBridgeHashDiscovery();
 
 if (import.meta.env.MODE === "web") {
 	const slug = readVisualAgentSlugFromLocation(window.location);

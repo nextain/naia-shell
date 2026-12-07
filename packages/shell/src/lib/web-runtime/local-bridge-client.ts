@@ -1847,11 +1847,9 @@ export interface LocalBridgeHashDiscovery {
 	pairingCode?: string;
 }
 
-/**
- * [R17-M3] URL `#fragment` 딥링크(`#relay=...&bridge=...&code=...` 또는 `#naia-bridge?relay=...`)를
- * 파싱하고, 페어링 코드·릴레이 파라미터가 브라우저 히스토리에 남지 않도록 즉시 `history.replaceState`로 제거한다.
- */
-export function consumeLocalBridgeHashDiscovery(
+let pendingHashDiscovery: LocalBridgeHashDiscovery | null = null;
+
+function parseAndScrubLocalBridgeHash(
 	win?: Window,
 ): LocalBridgeHashDiscovery | null {
 	const targetWin = win ?? (typeof window !== "undefined" ? window : undefined);
@@ -1897,4 +1895,43 @@ export function consumeLocalBridgeHashDiscovery(
 		...(bridgeId ? { bridgeId } : {}),
 		...(pairingCode ? { pairingCode } : {}),
 	};
+}
+
+/**
+ * [R19-M1 / R18-M2] 앱 부트스트랩 최상단(네트워크 요청·워커 기동 이전)에 호출하여
+ * `#relay`/`#bridge`/`#code=` 해시를 즉시 `history.replaceState`로 제거하고
+ * 인메모리 슬롯에만 임시 보관한다.
+ */
+export function bootstrapLocalBridgeHashDiscovery(
+	win?: Window,
+): LocalBridgeHashDiscovery | null {
+	const discovered = parseAndScrubLocalBridgeHash(win);
+	if (discovered) {
+		pendingHashDiscovery = discovered;
+	}
+	return discovered;
+}
+
+/**
+ * [R19-M1 / R18-M2] 부트 시 캡처된 인메모리 해시 디스커버리를 꺼내고 슬롯을 비운다.
+ */
+export function takePendingLocalBridgeHashDiscovery(): LocalBridgeHashDiscovery | null {
+	const cached = pendingHashDiscovery;
+	pendingHashDiscovery = null;
+	return cached;
+}
+
+/**
+ * [R17-M3][R19-M1] URL `#fragment` 딥링크(`#relay=...&bridge=...&code=...` 또는 `#naia-bridge?relay=...`)를
+ * 파싱·스크럽하며, 라이브 해시가 이미 부트 시 스크럽된 경우 인메모리 대기 슬롯에서 회수한다.
+ */
+export function consumeLocalBridgeHashDiscovery(
+	win?: Window,
+): LocalBridgeHashDiscovery | null {
+	const live = parseAndScrubLocalBridgeHash(win);
+	if (live) {
+		pendingHashDiscovery = null;
+		return live;
+	}
+	return takePendingLocalBridgeHashDiscovery();
 }
