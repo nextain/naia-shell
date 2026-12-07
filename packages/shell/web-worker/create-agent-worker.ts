@@ -6,6 +6,11 @@ export interface AccountSessionReadyResponse {
 	wiped?: boolean;
 }
 
+export interface LocalBridgeWorkerConfig {
+	baseUrl: string;
+	token: string;
+}
+
 export type AgentWorkerHandle = Worker & {
 	openAccountSession(
 		accountId: string,
@@ -13,6 +18,7 @@ export type AgentWorkerHandle = Worker & {
 	): Promise<AccountSessionReadyResponse>;
 	lockAccountSession(accountId?: string): Promise<AccountSessionReadyResponse>;
 	wipeAccountSession(accountId: string): Promise<AccountSessionReadyResponse>;
+	setLocalBridgeConfig(config: LocalBridgeWorkerConfig | null): void;
 };
 
 const ACCOUNT_SESSION_TIMEOUT_MS = 15_000;
@@ -109,6 +115,13 @@ export function attachAccountSessionControls(
 			return sendAccountSessionCommand(worker, {
 				action: "wipe",
 				accountId,
+			});
+		},
+		setLocalBridgeConfig(config: LocalBridgeWorkerConfig | null) {
+			worker.postMessage({
+				kind: "naia-agent-bridge-config",
+				baseUrl: config?.baseUrl ?? null,
+				token: config?.token ?? null,
 			});
 		},
 	});

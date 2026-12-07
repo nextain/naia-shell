@@ -18,6 +18,9 @@ declare module "virtual:naia-agent-worker" {
 		wipeAccountSession?: (
 			accountId: string,
 		) => Promise<AccountSessionReadyResponse>;
+		setLocalBridgeConfig?: (
+			config: { baseUrl: string; token: string } | null,
+		) => void;
 	};
 
 	export function createAgentWorker(): AgentWorkerHandle;

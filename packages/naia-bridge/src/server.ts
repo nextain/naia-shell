@@ -10,9 +10,11 @@ import {
 } from "./adapters.js";
 import {
 	BrowserCdpError,
+	browserClick,
 	browserNavigate,
 	browserScreenshot,
 	browserSnapshot,
+	browserType,
 	getBrowserStatus,
 	listBrowserTargets,
 } from "./browser-cdp.js";
@@ -739,11 +741,16 @@ export async function createBridgeServer(
 					sendJson(res, 200, { ok: true, ...status });
 					return;
 				}
-				if (method === "GET" && pathname === "/v1/browser/targets") {
+				if (
+					method === "GET" &&
+					(pathname === "/v1/browser/targets" || pathname === "/v1/browser/tabs")
+				) {
 					const targets = await listBrowserTargets(browserOpts);
+					const items = targets.map((t) => ({ id: t.id, title: t.title, url: t.url }));
 					sendJson(res, 200, {
 						ok: true,
-						targets: targets.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+						targets: items,
+						tabs: items,
 					});
 					return;
 				}
@@ -756,20 +763,73 @@ export async function createBridgeServer(
 						return;
 					}
 					const targetUrl = typeof body.url === "string" ? body.url : "";
-					const targetId = typeof body.targetId === "string" ? body.targetId : undefined;
+					const targetId =
+						typeof body.targetId === "string"
+							? body.targetId
+							: typeof body.tabId === "string"
+								? body.tabId
+								: undefined;
 					const result = await browserNavigate(targetUrl, { ...browserOpts, targetId });
 					sendJson(res, 200, result);
 					return;
 				}
-				if (method === "POST" && pathname === "/v1/browser/snapshot") {
+				if (method === "POST" && pathname === "/v1/browser/click") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const selector = typeof body.selector === "string" ? body.selector : "";
+					const targetId =
+						typeof body.targetId === "string"
+							? body.targetId
+							: typeof body.tabId === "string"
+								? body.tabId
+								: undefined;
+					const result = await browserClick(selector, { ...browserOpts, targetId });
+					sendJson(res, 200, result);
+					return;
+				}
+				if (method === "POST" && pathname === "/v1/browser/type") {
+					let body: Record<string, unknown>;
+					try {
+						body = await readJsonBody(req);
+					} catch {
+						sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+						return;
+					}
+					const selector = typeof body.selector === "string" ? body.selector : "";
+					const text = typeof body.text === "string" ? body.text : "";
+					const targetId =
+						typeof body.targetId === "string"
+							? body.targetId
+							: typeof body.tabId === "string"
+								? body.tabId
+								: undefined;
+					const result = await browserType(selector, text, { ...browserOpts, targetId });
+					sendJson(res, 200, result);
+					return;
+				}
+				if (
+					method === "POST" &&
+					(pathname === "/v1/browser/snapshot" || pathname === "/v1/browser/read")
+				) {
 					let body: Record<string, unknown> = {};
 					try {
 						body = await readJsonBody(req);
 					} catch {
 						// allow empty body
 					}
-					const targetId = typeof body.targetId === "string" ? body.targetId : undefined;
-					const result = await browserSnapshot({ ...browserOpts, targetId });
+					const targetId =
+						typeof body.targetId === "string"
+							? body.targetId
+							: typeof body.tabId === "string"
+								? body.tabId
+								: undefined;
+					const selector = typeof body.selector === "string" ? body.selector : undefined;
+					const result = await browserSnapshot({ ...browserOpts, targetId, selector });
 					sendJson(res, 200, result);
 					return;
 				}
@@ -780,7 +840,12 @@ export async function createBridgeServer(
 					} catch {
 						// allow empty body
 					}
-					const targetId = typeof body.targetId === "string" ? body.targetId : undefined;
+					const targetId =
+						typeof body.targetId === "string"
+							? body.targetId
+							: typeof body.tabId === "string"
+								? body.tabId
+								: undefined;
 					const fullPage = body.fullPage === true;
 					const result = await browserScreenshot({ ...browserOpts, targetId, fullPage });
 					sendJson(res, 200, result);
@@ -902,6 +967,95 @@ export async function createBridgeServer(
 				recentCount: execAuditLog.length,
 				recent: execAuditLog.slice(-20),
 			});
+			return;
+		}
+
+		// POST /v1/cli/run — non-streaming JSON delegate to local CLI adapters (claude|codex|gemini|agy)
+		if (method === "POST" && pathname === "/v1/cli/run") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const disallowed = rejectDisallowedRequestFields(body);
+			if (disallowed) {
+				sendJson(res, 400, { error: "disallowed_field", message: disallowed });
+				return;
+			}
+			const cli = typeof body.cli === "string" ? body.cli.trim() : "";
+			const allowedCliAdapters = new Set<AdapterId>(["claude", "codex", "gemini", "agy"]);
+			if (!allowedCliAdapters.has(cli as AdapterId)) {
+				sendJson(res, 400, {
+					error: "invalid_cli",
+					message: "cli must be one of claude, codex, gemini, agy",
+				});
+				return;
+			}
+			const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+			if (!prompt) {
+				sendJson(res, 400, { error: "missing_prompt", message: "prompt is required" });
+				return;
+			}
+			const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
+			if (cwd !== undefined && !validateWorkspaceCwd(cwd, workspaceAllow)) {
+				sendJson(res, 403, {
+					error: "cwd_outside_workspace",
+					message: "Requested cwd is outside allowed workspace directories",
+				});
+				return;
+			}
+			const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+			if (sessionId !== undefined && !validateSessionId(sessionId)) {
+				sendJson(res, 400, { error: "invalid_session_id", message: "Invalid sessionId format" });
+				return;
+			}
+			const requestId = crypto.randomUUID();
+			const connAbort = new AbortController();
+			const onClose = () => {
+				if (!res.writableEnded && !connAbort.signal.aborted) {
+					connAbort.abort("connection_closed");
+				}
+			};
+			res.on("close", onClose);
+			let output = "";
+			let stderr = "";
+			let errInfo: { code: string; message: string } | null = null;
+			try {
+				await executionManager.runChatTurn(
+					{
+						requestId,
+						adapter: cli as AdapterId,
+						prompt,
+						cwd,
+						sessionId,
+						autoApprove: body.autoApprove === true,
+					},
+					{
+						onStatus: () => {},
+						onStderr: (text) => {
+							stderr += text;
+						},
+						onDelta: (text) => {
+							output += text;
+						},
+						onDone: () => {},
+						onError: (code, message) => {
+							errInfo = { code, message };
+						},
+					},
+					connAbort.signal,
+				);
+			} finally {
+				res.off("close", onClose);
+			}
+			if (errInfo) {
+				const err = errInfo as { code: string; message: string };
+				sendJson(res, 502, { ok: false, error: err.code, message: err.message, output, stderr });
+				return;
+			}
+			sendJson(res, 200, { ok: true, cli, output, stderr, ...(sessionId ? { sessionId } : {}) });
 			return;
 		}
 

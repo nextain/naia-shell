@@ -605,6 +605,22 @@ describe("web-bridge-tools real naia-bridge E2E", () => {
 			);
 			expect(browserRes.isError).toBe(true);
 			expect(browserRes.output).toMatch(/browser_disabled|--allow-browser/);
+
+			// 4. CLI run workspace escape guard (403 cwd_outside_workspace)
+			const cliEscapedRes = await executor.execute(
+				{
+					id: "e2e-4",
+					name: "bridge_cli_run",
+					args: {
+						cli: "claude",
+						prompt: "hello",
+						cwd: path.parse(workspaceDir).root,
+					},
+				},
+				{},
+			);
+			expect(cliEscapedRes.isError).toBe(true);
+			expect(cliEscapedRes.output).toMatch(/cwd_outside_workspace|워크스페이스/);
 		} finally {
 			await handle.close();
 		}

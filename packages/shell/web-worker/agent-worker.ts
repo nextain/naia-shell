@@ -47,6 +47,12 @@ import {
 	withWebMemoryKnowledgeTools,
 } from "./web-memory-knowledge-tools";
 import {
+	WEB_BRIDGE_TOOL_NAMES,
+	WEB_BRIDGE_TOOL_NAME_SET,
+	type WebBridgeConfig,
+	makeWebBridgeExecutor,
+} from "./web-bridge-tools";
+import {
 	WEB_SEARCH_TOOL_NAME,
 	type WebSearchConfig,
 	makeWebSearchExecutor,
@@ -169,6 +175,7 @@ function getEngine(): Promise<WebLLMEngineLike> {
 }
 
 let connected = false;
+let localBridgeConfig: WebBridgeConfig | null = null;
 
 const accountSessionManager = isKioskDemo()
 	? null
@@ -322,6 +329,22 @@ self.addEventListener("message", (event: MessageEvent) => {
 	if (
 		data &&
 		typeof data === "object" &&
+		data.kind === "naia-agent-bridge-config"
+	) {
+		const baseUrl =
+			typeof data.baseUrl === "string" && data.baseUrl.trim()
+				? data.baseUrl.trim()
+				: null;
+		const token =
+			typeof data.token === "string" && data.token.trim()
+				? data.token.trim()
+				: null;
+		localBridgeConfig = baseUrl && token ? { baseUrl, token } : null;
+		return;
+	}
+	if (
+		data &&
+		typeof data === "object" &&
 		data.kind === "naia-agent-select-model"
 	) {
 		if (data.model === null) {
@@ -448,6 +471,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 					...WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
 					SKILL_YOUTUBE_BGM.name,
 					WEB_SEARCH_TOOL_NAME,
+					...WEB_BRIDGE_TOOL_NAMES,
 				];
 
 		// Each engine shares one provider and one generation lock across its turns.
@@ -603,6 +627,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const webSearchExecutor = makeWebSearchExecutor({
 			getConfig: () => webSearchConfig,
 		});
+		const webBridgeExecutor = makeWebBridgeExecutor({
+			getConfig: () => (isKioskDemo() ? null : localBridgeConfig),
+		});
 		const withWebBgm = (
 			execute: typeof baseToolExecutor.execute,
 		): typeof baseToolExecutor.execute =>
@@ -617,9 +644,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 							)
 						: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
 							? webSearchExecutor.execute(call, opts)
-							: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
-								? kioskTime.execute(call, opts)
-								: execute(call, opts);
+							: !isKioskDemo() && WEB_BRIDGE_TOOL_NAME_SET.has(call.name)
+								? webBridgeExecutor.execute(call, opts)
+								: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
+									? kioskTime.execute(call, opts)
+									: execute(call, opts);
 
 		const toolExecutor = isKioskDemo()
 			? {
@@ -638,6 +667,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 						...baseToolExecutor.specs(),
 						webBgmToolSpec,
 						webSearchToolSpec,
+						...webBridgeExecutor.specs(),
 					],
 					execute: withWebBgm(baseToolExecutor.execute),
 				};

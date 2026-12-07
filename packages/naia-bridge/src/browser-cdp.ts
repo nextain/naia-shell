@@ -233,24 +233,30 @@ export async function browserNavigate(
 }
 
 export async function browserSnapshot(
-	options: BrowserCdpOptions & { targetId?: string } = {},
+	options: BrowserCdpOptions & { targetId?: string; selector?: string } = {},
 ): Promise<{ ok: true; targetId: string; title: string; url: string; text: string }> {
 	assertBrowserEnabled(options);
 	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
+	const selectorExpr =
+		typeof options.selector === "string" && options.selector.trim()
+			? `(() => { const el = document.querySelector(${JSON.stringify(options.selector.trim())}); return JSON.stringify({ found: Boolean(el), title: document.title || '', url: location.href || '', text: (el ? (el.textContent || '') : '').slice(0, 16000) }); })()`
+			: "JSON.stringify({ found: true, title: document.title || '', url: location.href || '', text: (document.body?.innerText || '').slice(0, 16000) })";
 	const result = await sendCdpCommand(wsUrl, "Runtime.evaluate", {
-		expression:
-			"JSON.stringify({ title: document.title || '', url: location.href || '', text: (document.body?.innerText || '').slice(0, 16000) })",
+		expression: selectorExpr,
 		returnByValue: true,
 	});
 	const valueStr =
 		result.result && typeof result.result === "object"
 			? String((result.result as { value?: unknown }).value ?? "{}")
 			: "{}";
-	let parsed: { title?: string; url?: string; text?: string } = {};
+	let parsed: { found?: boolean; title?: string; url?: string; text?: string } = {};
 	try {
-		parsed = JSON.parse(valueStr) as { title?: string; url?: string; text?: string };
+		parsed = JSON.parse(valueStr) as { found?: boolean; title?: string; url?: string; text?: string };
 	} catch {
 		parsed = {};
+	}
+	if (options.selector?.trim() && parsed.found === false) {
+		throw new BrowserCdpError(404, "selector_not_found", `Element not found for selector: ${options.selector.trim()}`);
 	}
 	return {
 		ok: true,
@@ -259,6 +265,67 @@ export async function browserSnapshot(
 		url: parsed.url ?? target.url,
 		text: parsed.text ?? "",
 	};
+}
+
+export async function browserClick(
+	selector: string,
+	options: BrowserCdpOptions & { targetId?: string } = {},
+): Promise<{ ok: true; targetId: string; selector: string }> {
+	assertBrowserEnabled(options);
+	const trimmed = selector.trim();
+	if (!trimmed) {
+		throw new BrowserCdpError(400, "invalid_selector", "selector is required");
+	}
+	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
+	const result = await sendCdpCommand(wsUrl, "Runtime.evaluate", {
+		expression: `(() => { const el = document.querySelector(${JSON.stringify(trimmed)}); if (!el) return JSON.stringify({ clicked: false }); el.click(); return JSON.stringify({ clicked: true }); })()`,
+		returnByValue: true,
+	});
+	const valueStr =
+		result.result && typeof result.result === "object"
+			? String((result.result as { value?: unknown }).value ?? "{}")
+			: "{}";
+	let parsed: { clicked?: boolean } = {};
+	try {
+		parsed = JSON.parse(valueStr) as { clicked?: boolean };
+	} catch {
+		parsed = {};
+	}
+	if (!parsed.clicked) {
+		throw new BrowserCdpError(404, "selector_not_found", `Element not found for selector: ${trimmed}`);
+	}
+	return { ok: true, targetId: target.id, selector: trimmed };
+}
+
+export async function browserType(
+	selector: string,
+	text: string,
+	options: BrowserCdpOptions & { targetId?: string } = {},
+): Promise<{ ok: true; targetId: string; selector: string; length: number }> {
+	assertBrowserEnabled(options);
+	const trimmed = selector.trim();
+	if (!trimmed) {
+		throw new BrowserCdpError(400, "invalid_selector", "selector is required");
+	}
+	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
+	const result = await sendCdpCommand(wsUrl, "Runtime.evaluate", {
+		expression: `(() => { const el = document.querySelector(${JSON.stringify(trimmed)}); if (!el) return JSON.stringify({ typed: false }); el.focus(); if ('value' in el) { el.value = ${JSON.stringify(text)}; } else { el.textContent = ${JSON.stringify(text)}; } el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return JSON.stringify({ typed: true }); })()`,
+		returnByValue: true,
+	});
+	const valueStr =
+		result.result && typeof result.result === "object"
+			? String((result.result as { value?: unknown }).value ?? "{}")
+			: "{}";
+	let parsed: { typed?: boolean } = {};
+	try {
+		parsed = JSON.parse(valueStr) as { typed?: boolean };
+	} catch {
+		parsed = {};
+	}
+	if (!parsed.typed) {
+		throw new BrowserCdpError(404, "selector_not_found", `Element not found for selector: ${trimmed}`);
+	}
+	return { ok: true, targetId: target.id, selector: trimmed, length: text.length };
 }
 
 export async function browserScreenshot(
