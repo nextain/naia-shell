@@ -174,6 +174,28 @@ export function createFileMemoryStore(options: FileMemoryStoreOptions): MemorySt
 	const memoryDir = path.join(options.stateDir, "memory");
 	const defaultNamespace = options.defaultNamespace ?? "personal";
 	const nowFn = options.now ?? (() => Date.now());
+	const namespaceLocks = new Map<string, Promise<void>>();
+
+	const withNamespaceLock = async <T>(ns: string, fn: () => Promise<T>): Promise<T> => {
+		const lockKey = sanitizeNamespaceFile(ns);
+		const previous = namespaceLocks.get(lockKey) ?? Promise.resolve();
+		let release!: () => void;
+		const current = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const tail = previous.then(() => current);
+		namespaceLocks.set(lockKey, tail);
+
+		await previous;
+		try {
+			return await fn();
+		} finally {
+			release();
+			if (namespaceLocks.get(lockKey) === tail) {
+				namespaceLocks.delete(lockKey);
+			}
+		}
+	};
 
 	const fileForNamespace = (ns: string) =>
 		path.join(memoryDir, `${sanitizeNamespaceFile(ns)}.json`);
@@ -194,24 +216,26 @@ export function createFileMemoryStore(options: FileMemoryStoreOptions): MemorySt
 	return {
 		async saveMemory(input) {
 			const namespace = input.namespace ?? defaultNamespace;
-			const entries = await loadEntries(namespace);
-			const now = nowFn();
-			const record: MemoryStoreRecordLike = {
-				id: `mem-${crypto.randomBytes(8).toString("hex")}`,
-				namespace,
-				content: input.content,
-				tags: input.tags ?? [],
-				...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
-				createdAt: now,
-				updatedAt: now,
-			};
-			entries.push(record);
-			await atomicWriteMemoryJson(fileForNamespace(namespace), {
-				version: 1,
-				namespace,
-				entries,
+			return withNamespaceLock(namespace, async () => {
+				const entries = await loadEntries(namespace);
+				const now = nowFn();
+				const record: MemoryStoreRecordLike = {
+					id: `mem-${crypto.randomBytes(8).toString("hex")}`,
+					namespace,
+					content: input.content,
+					tags: input.tags ?? [],
+					...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
+					createdAt: now,
+					updatedAt: now,
+				};
+				entries.push(record);
+				await atomicWriteMemoryJson(fileForNamespace(namespace), {
+					version: 1,
+					namespace,
+					entries,
+				});
+				return record;
 			});
-			return record;
 		},
 
 		async searchMemory(input) {

@@ -581,6 +581,53 @@ export function makeWebBridgeExecutor(
 					signal: controller.signal,
 				});
 
+				if (res.status === 202) {
+					const rawApproval = (await res.json().catch(() => ({}))) as Record<
+						string,
+						unknown
+					>;
+					const approvalId =
+						typeof rawApproval.approvalId === "string" &&
+						rawApproval.approvalId.trim().length > 0
+							? rawApproval.approvalId.trim()
+							: typeof rawApproval.challengeId === "string"
+								? rawApproval.challengeId.trim()
+								: "";
+					const summary =
+						typeof rawApproval.summary === "string" &&
+						rawApproval.summary.trim().length > 0
+							? rawApproval.summary.trim()
+							: `${call.name} requires user approval`;
+					const expiresAt =
+						typeof rawApproval.expiresAt === "number"
+							? rawApproval.expiresAt
+							: 0;
+					const approvalPayload: Record<string, unknown> = {
+						ok: false,
+						status: "approval_required",
+						approvalRequired: true,
+						approvalId,
+						summary,
+						expiresAt,
+					};
+					if (typeof rawApproval.approvalCode === "string") {
+						approvalPayload.approvalCode = rawApproval.approvalCode;
+					}
+					if (typeof rawApproval.tool === "string") {
+						approvalPayload.tool = rawApproval.tool;
+					}
+					if (
+						rawApproval.riskTier === "standard" ||
+						rawApproval.riskTier === "destructive"
+					) {
+						approvalPayload.riskTier = rawApproval.riskTier;
+					}
+					return {
+						output: JSON.stringify(approvalPayload, null, 2),
+						isError: false,
+					};
+				}
+
 				if (!res.ok) {
 					let errorCode = "";
 					let message = "";

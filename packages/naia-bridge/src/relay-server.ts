@@ -438,7 +438,18 @@ export async function createRelayServer(
 		return count;
 	}
 
-	const server = http.createServer((_req, res) => {
+	const server = http.createServer((req, res) => {
+		if (req.method === "GET" && (req.url === "/health" || req.url === "/relay/health")) {
+			res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+			res.end(
+				JSON.stringify({
+					ok: true,
+					service: "naia-relay",
+					bridges: bridges.size,
+				}),
+			);
+			return;
+		}
 		res.writeHead(426, { "Content-Type": "application/json; charset=utf-8" });
 		res.end(JSON.stringify({ error: "upgrade_required" }));
 	});
