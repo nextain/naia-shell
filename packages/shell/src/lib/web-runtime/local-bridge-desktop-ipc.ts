@@ -1,6 +1,8 @@
 import {
 	getLocalBridgeToken,
+	loadLocalBridgeConfig,
 	pairLocalBridge,
+	saveLocalBridgeConfig,
 } from "./local-bridge-client";
 
 export type DesktopSidecarMode = "embedded" | "external-loopback" | "stopped";
@@ -224,6 +226,10 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		const token = getLocalBridgeToken() ?? "";
+		saveLocalBridgeConfig({
+			...loadLocalBridgeConfig(),
+			baseUrl,
+		});
 		return {
 			ok: true,
 			baseUrl,
@@ -234,6 +240,10 @@ export async function autoStartAndPairDesktopBridge(
 
 	const existingToken = getLocalBridgeToken();
 	if (existingToken) {
+		saveLocalBridgeConfig({
+			...loadLocalBridgeConfig(),
+			baseUrl,
+		});
 		return {
 			ok: true,
 			baseUrl,

@@ -152,6 +152,11 @@ export async function selectWebChatEngine(
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	const store = deps?.store ?? setWebChatEngine;
 	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
+	if (engine === "local-bridge") {
+		invalidateAndDispose();
+		store("local-bridge");
+		return "ready";
+	}
 	if (engine !== "vivari-codex") {
 		invalidateAndDispose();
 		store("direct");
@@ -197,24 +202,29 @@ export async function syncWebChatEngineWithStoredChoice(deps?: {
 	store?: (next: WebChatEngine) => void;
 	readBridge?: () => unknown;
 	isMobile?: () => boolean;
+	hasLocalBridgeToken?: () => boolean;
+	restoreLocalBridge?: () => Promise<void>;
 }): Promise<WebChatEngineSyncStatus> {
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
 	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
-	if (isMobile()) {
-		invalidateAndDispose();
-		if (readStored() === "vivari-codex") store("direct");
-		return "direct";
-	}
 	if (readStored() === "local-bridge") {
-		if (readLocalBridgeTokenFast()) {
+		const hasTok = (
+			deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
+		)();
+		if (hasTok) {
 			if (!getLocalBridgeAgent()) {
-				await restoreLocalBridgeRuntime();
+				await (deps?.restoreLocalBridge ?? restoreLocalBridgeRuntime)();
 			}
 			return "ready";
 		}
 		store("direct");
+		return "direct";
+	}
+	if (isMobile()) {
+		invalidateAndDispose();
+		if (readStored() === "vivari-codex") store("direct");
 		return "direct";
 	}
 	if (readStored() !== "vivari-codex") return "direct";
@@ -248,8 +258,8 @@ export async function syncWebChatEngineWithAuth(deps?: {
 	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
 	const readStored = deps?.readStored ?? getWebChatEngine;
-	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs.
-	if (!isMobile() && readStored() === "local-bridge") {
+	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs (desktop & mobile).
+	if (readStored() === "local-bridge") {
 		const hasTok = (
 			deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
 		)();

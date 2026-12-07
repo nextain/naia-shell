@@ -1,4 +1,6 @@
 import {
+	type LocalBridgeApprovalHandler,
+	fetchWithLocalBridgeApproval,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 } from "./local-bridge-client";
@@ -8,6 +10,8 @@ export interface LocalBridgeCapabilityClientOptions {
 	token?: string | null;
 	fetchImpl?: typeof fetch;
 	signal?: AbortSignal;
+	approvalToken?: string;
+	onApprovalRequired?: LocalBridgeApprovalHandler;
 }
 
 export interface LocalBridgeExecStatus {
@@ -167,16 +171,24 @@ export async function runLocalBridgeExec(
 	opts?: LocalBridgeCapabilityClientOptions,
 ): Promise<LocalBridgeExecResult> {
 	const { root, token, fetchFn } = resolveAuth(opts);
-	const res = await fetchFn(`${root}/v1/exec`, {
-		method: "POST",
-		headers: {
-			Authorization: `Bearer ${token}`,
-			"Content-Type": "application/json",
-			Accept: "application/json",
+	const res = await fetchWithLocalBridgeApproval(
+		`${root}/v1/exec`,
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: JSON.stringify(req),
+			signal: opts?.signal,
 		},
-		body: JSON.stringify(req),
-		signal: opts?.signal,
-	});
+		{
+			fetchImpl: fetchFn,
+			approvalToken: opts?.approvalToken,
+			onApprovalRequired: opts?.onApprovalRequired,
+		},
+	);
 	const data = (await res.json().catch(() => ({}))) as Partial<
 		LocalBridgeExecResult & { message?: string }
 	>;
@@ -325,16 +337,24 @@ export async function navigateLocalBridgeBrowser(
 	opts?: LocalBridgeCapabilityClientOptions,
 ): Promise<{ ok: boolean; url?: string; targetId?: string }> {
 	const { root, token, fetchFn } = resolveAuth(opts);
-	const res = await fetchFn(`${root}/v1/browser/navigate`, {
-		method: "POST",
-		headers: {
-			Authorization: `Bearer ${token}`,
-			"Content-Type": "application/json",
-			Accept: "application/json",
+	const res = await fetchWithLocalBridgeApproval(
+		`${root}/v1/browser/navigate`,
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: JSON.stringify(req),
+			signal: opts?.signal,
 		},
-		body: JSON.stringify(req),
-		signal: opts?.signal,
-	});
+		{
+			fetchImpl: fetchFn,
+			approvalToken: opts?.approvalToken,
+			onApprovalRequired: opts?.onApprovalRequired,
+		},
+	);
 	const data = (await res.json().catch(() => ({}))) as {
 		ok?: boolean;
 		url?: string;
@@ -347,6 +367,107 @@ export async function navigateLocalBridgeBrowser(
 		);
 	}
 	return { ok: Boolean(data.ok ?? true), url: data.url, targetId: data.targetId };
+}
+
+export async function clickLocalBridgeBrowser(
+	req: { selector: string; targetId?: string },
+	opts?: LocalBridgeCapabilityClientOptions,
+): Promise<{ ok: boolean }> {
+	const { root, token, fetchFn } = resolveAuth(opts);
+	const res = await fetchWithLocalBridgeApproval(
+		`${root}/v1/browser/click`,
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: JSON.stringify(req),
+			signal: opts?.signal,
+		},
+		{
+			fetchImpl: fetchFn,
+			approvalToken: opts?.approvalToken,
+			onApprovalRequired: opts?.onApprovalRequired,
+		},
+	);
+	const data = (await res.json().catch(() => ({}))) as {
+		ok?: boolean;
+		error?: string;
+	};
+	if (!res.ok) {
+		throw new Error(
+			data.error ?? `local_bridge_browser_click_http_${res.status}`,
+		);
+	}
+	return { ok: Boolean(data.ok ?? true) };
+}
+
+export async function typeLocalBridgeBrowser(
+	req: { selector: string; text: string; targetId?: string },
+	opts?: LocalBridgeCapabilityClientOptions,
+): Promise<{ ok: boolean }> {
+	const { root, token, fetchFn } = resolveAuth(opts);
+	const res = await fetchWithLocalBridgeApproval(
+		`${root}/v1/browser/type`,
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: JSON.stringify(req),
+			signal: opts?.signal,
+		},
+		{
+			fetchImpl: fetchFn,
+			approvalToken: opts?.approvalToken,
+			onApprovalRequired: opts?.onApprovalRequired,
+		},
+	);
+	const data = (await res.json().catch(() => ({}))) as {
+		ok?: boolean;
+		error?: string;
+	};
+	if (!res.ok) {
+		throw new Error(
+			data.error ?? `local_bridge_browser_type_http_${res.status}`,
+		);
+	}
+	return { ok: Boolean(data.ok ?? true) };
+}
+
+export async function readLocalBridgeBrowser(
+	req?: { selector?: string; targetId?: string; maxChars?: number },
+	opts?: LocalBridgeCapabilityClientOptions,
+): Promise<LocalBridgeBrowserSnapshot> {
+	const { root, token, fetchFn } = resolveAuth(opts);
+	const res = await fetchFn(`${root}/v1/browser/read`, {
+		method: "POST",
+		headers: {
+			Authorization: `Bearer ${token}`,
+			"Content-Type": "application/json",
+			Accept: "application/json",
+		},
+		body: JSON.stringify(req ?? {}),
+		signal: opts?.signal,
+	});
+	const data = (await res.json().catch(() => ({}))) as Partial<
+		LocalBridgeBrowserSnapshot & { error?: string }
+	>;
+	if (!res.ok) {
+		throw new Error(
+			data.error ?? `local_bridge_browser_read_http_${res.status}`,
+		);
+	}
+	return {
+		title: typeof data.title === "string" ? data.title : "",
+		url: typeof data.url === "string" ? data.url : "",
+		text: typeof data.text === "string" ? data.text : "",
+		links: Array.isArray(data.links) ? data.links : undefined,
+	};
 }
 
 export async function snapshotLocalBridgeBrowser(

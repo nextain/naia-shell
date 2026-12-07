@@ -113,7 +113,7 @@ describe("B-P0-2 shell client contract regressions", () => {
 		});
 
 		it("forwards dynamic custom adapter ID in createLocalBridgeAgent /v1/chat/stream request", async () => {
-			let sentBody: Record<string, unknown> | null = null;
+			let sentBody: Record<string, unknown> = {};
 			const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 				sentBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
 				const encoder = new TextEncoder();
@@ -152,7 +152,7 @@ describe("B-P0-2 shell client contract regressions", () => {
 			await vi.waitFor(() => {
 				expect(emitted.some((e) => e.type === "finish")).toBe(true);
 			});
-			expect(sentBody?.adapter).toBe("aider");
+			expect(sentBody.adapter).toBe("aider");
 		});
 	});
 
@@ -301,7 +301,7 @@ describe("B-P0-2 shell client contract regressions", () => {
 						expect(challenge.summary).toBe("Execute rm (-rf build)");
 						return { approved: true, approvalToken: "aprtok-999" };
 					},
-				} as Record<string, unknown>,
+				},
 			);
 			expect(execAttempts).toBe(2);
 			expect(res.ok).toBe(true);
@@ -320,7 +320,7 @@ describe("B-P0-2 shell client contract regressions", () => {
 			const storedStatus = await syncWebChatEngineWithStoredChoice({
 				isMobile: () => true,
 				restoreLocalBridge,
-			} as Record<string, unknown>);
+			});
 			expect(storedStatus).toBe("ready");
 			expect(getWebChatEngine()).toBe("local-bridge");
 

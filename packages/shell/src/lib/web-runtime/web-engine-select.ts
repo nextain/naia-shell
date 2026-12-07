@@ -111,6 +111,13 @@ export function setWebChatEngine(engine: WebChatEngine): void {
 					? "local-bridge"
 					: "direct";
 		localStorage.setItem(WEB_CHAT_ENGINE_STORAGE_KEY, normalized);
+		if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+			window.dispatchEvent(
+				new CustomEvent("naia-web-chat-engine-changed", {
+					detail: { engine: normalized },
+				}),
+			);
+		}
 	} catch {
 		// ignore storage errors
 	}

@@ -4,11 +4,13 @@ import { naiaWebUrl } from "../lib/naia-instance-urls";
 import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	type LocalBridgeAdapter,
+	type LocalBridgeAdapterInfo,
 	type LocalBridgeConfig,
 	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
 	createLocalBridgeAgent,
+	fetchLocalBridgeAdapters,
 	fetchLocalBridgeHardware,
 	fetchLocalBridgeModels,
 	getLocalBridgeToken,
@@ -18,6 +20,7 @@ import {
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
+import { syncAgentWorkerBridgeConfig } from "../lib/web-runtime/agent-bridge";
 import {
 	type LocalBridgeCapabilitiesSnapshot,
 	probeLocalBridgeCapabilities,
@@ -51,7 +54,7 @@ export interface LocalBridgeSettingsSectionProps {
 }
 
 type LocalBridgeExecutionMode = "local" | "remote-ssh";
-type LocalAiEngineAdapter = Exclude<LocalBridgeAdapter, "ssh">;
+type LocalAiEngineAdapter = LocalBridgeAdapter;
 
 export const MANUAL_BRIDGE_RUN_CMD = [
 	"git clone --depth 1 https://github.com/nextain/naia-shell.git",
@@ -72,14 +75,22 @@ const EXECUTION_MODE_OPTIONS: Array<{
 	{ id: "remote-ssh", label: "원격 서버 (SSH)" },
 ];
 
-const AI_ENGINE_OPTIONS: Array<{ id: LocalAiEngineAdapter; label: string }> = [
+const DEFAULT_AI_ENGINE_OPTIONS: Array<{ id: string; label: string }> = [
 	{ id: "agy", label: "Antigravity (agy)" },
 	{ id: "claude", label: "Claude Code (claude)" },
 	{ id: "codex", label: "Codex (codex)" },
 	{ id: "local-openai", label: "로컬 LLM (Ollama / vLLM / LM Studio)" },
 ];
 
-const MODEL_PLACEHOLDERS: Record<LocalAiEngineAdapter, string> = {
+const BUILTIN_ENGINE_LABELS: Record<string, string> = {
+	agy: "Antigravity (agy)",
+	claude: "Claude Code (claude)",
+	codex: "Codex (codex)",
+	gemini: "Gemini CLI (gemini)",
+	"local-openai": "로컬 LLM (Ollama / vLLM / LM Studio)",
+};
+
+const MODEL_PLACEHOLDERS: Record<string, string> = {
 	agy: "직접 입력 (예: gemini-4-neon-high)",
 	claude: "직접 입력 (예: claude-opus-5-5 / claude-fable-5-2)",
 	codex: "직접 입력 (예: gpt-6.2-sol / gpt-6.2-astra)",
@@ -89,7 +100,7 @@ const MODEL_PLACEHOLDERS: Record<LocalAiEngineAdapter, string> = {
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
 const MODEL_PRESETS: Record<
-	LocalAiEngineAdapter,
+	string,
 	Array<{ value: string; label: string }>
 > = {
 	agy: [
@@ -160,6 +171,9 @@ export function LocalBridgeSettingsSection({
 		);
 	});
 	const [liveModels, setLiveModels] = useState<LocalBridgeModelOption[]>([]);
+	const [dynamicAdapters, setDynamicAdapters] = useState<
+		LocalBridgeAdapterInfo[]
+	>([]);
 	const [pairCode, setPairCode] = useState("");
 	const [paired, setPaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
@@ -222,6 +236,7 @@ export function LocalBridgeSettingsSection({
 		if (!paired) {
 			setHardware(null);
 			setCapabilities(null);
+			setDynamicAdapters([]);
 			return;
 		}
 		let cancelled = false;
@@ -235,6 +250,12 @@ export function LocalBridgeSettingsSection({
 		}).then((caps) => {
 			if (cancelled) return;
 			setCapabilities(caps);
+		});
+		void fetchLocalBridgeAdapters(config.baseUrl, { fetchImpl }).then((res) => {
+			if (cancelled) return;
+			if (res.ok && res.adapters.length > 0) {
+				setDynamicAdapters(res.adapters);
+			}
 		});
 		return () => {
 			cancelled = true;
@@ -312,6 +333,7 @@ export function LocalBridgeSettingsSection({
 			);
 			setWebChatEngine("local-bridge");
 			setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
+			syncAgentWorkerBridgeConfig();
 			onBridgeActivated?.();
 			setStatusMessage("내장 브리지 시작 및 페어링 완료");
 		} finally {
@@ -356,6 +378,9 @@ export function LocalBridgeSettingsSection({
 		try {
 			const res = await probeLocalBridge(config.baseUrl, fetchImpl);
 			setHealth(res);
+			if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
+				setDynamicAdapters(res.adapters);
+			}
 			if (!res.ok) {
 				setStatusMessage(res.error ?? "연결 실패");
 			}
@@ -426,6 +451,7 @@ export function LocalBridgeSettingsSection({
 			);
 			setWebChatEngine("local-bridge");
 			setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
+			syncAgentWorkerBridgeConfig();
 			onBridgeActivated?.();
 		} else {
 			setLocalBridgeAgent(null);
@@ -834,11 +860,39 @@ export function LocalBridgeSettingsSection({
 									handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
 								}
 							>
-								{AI_ENGINE_OPTIONS.map((opt) => (
-									<option key={opt.id} value={opt.id}>
-										{opt.label}
-									</option>
-								))}
+								{(() => {
+									const baseOptions =
+										dynamicAdapters.length > 0
+											? dynamicAdapters
+													.filter((a) => a.id !== "ssh")
+													.map((a) => ({
+														id: a.id,
+														label:
+															BUILTIN_ENGINE_LABELS[a.id] ??
+															(a.displayName
+																? `${a.displayName} (${a.id})`
+																: a.id),
+													}))
+											: DEFAULT_AI_ENGINE_OPTIONS;
+									const options =
+										config.adapter !== "ssh" &&
+										!baseOptions.some((o) => o.id === config.adapter)
+											? [
+													...baseOptions,
+													{
+														id: config.adapter,
+														label:
+															BUILTIN_ENGINE_LABELS[config.adapter] ??
+															config.adapter,
+													},
+												]
+											: baseOptions;
+									return options.map((opt) => (
+										<option key={opt.id} value={opt.id}>
+											{opt.label}
+										</option>
+									));
+								})()}
 							</select>
 						</div>
 

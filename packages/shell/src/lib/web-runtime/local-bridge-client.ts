@@ -6,12 +6,110 @@ import {
 	setVivariSessionState,
 } from "./vivari-session-monitor";
 
-export type LocalBridgeAdapter =
-	| "agy"
-	| "claude"
-	| "codex"
-	| "local-openai"
-	| "ssh";
+export type LocalBridgeAdapter = string;
+
+export const BUILTIN_ADAPTER_IDS = [
+	"agy",
+	"claude",
+	"codex",
+	"gemini",
+	"local-openai",
+	"ssh",
+] as const;
+
+export const ADAPTER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export function isValidLocalBridgeAdapterId(id: unknown): id is string {
+	return typeof id === "string" && ADAPTER_ID_PATTERN.test(id.trim());
+}
+
+export interface LocalBridgeAdapterInfo {
+	id: string;
+	available: boolean;
+	displayName?: string;
+	source?: string;
+	kind?: string;
+	binary?: string;
+}
+
+export type LocalBridgeApprovalStatus =
+	| "pending"
+	| "approved"
+	| "denied"
+	| "cancelled"
+	| "expired";
+
+export interface LocalBridgeApprovalChallenge {
+	approvalId: string;
+	challengeId?: string;
+	approvalCode?: string;
+	status: LocalBridgeApprovalStatus | string;
+	tool?: string;
+	summary: string;
+	riskTier?: "standard" | "destructive";
+	digest?: string;
+	expiresAt: number;
+}
+
+export interface LocalBridgeApprovalRecord {
+	approvalId: string;
+	challengeId?: string;
+	status: LocalBridgeApprovalStatus;
+	tool?: string;
+	summary?: string;
+	riskTier?: "standard" | "destructive";
+	createdAt?: number;
+	expiresAt: number;
+	resolvedAt?: number;
+	decision?: "approve" | "deny";
+}
+
+export interface LocalBridgeApprovalDecisionRequest {
+	decision: "approve" | "deny";
+	approvalCode?: string;
+	scope?: "once" | "session_exact";
+}
+
+export interface LocalBridgeApprovalDecisionResult {
+	ok: boolean;
+	approvalId: string;
+	status: LocalBridgeApprovalStatus | string;
+	approved: boolean;
+	approvalToken?: string;
+	error?: string;
+}
+
+export interface LocalBridgeApprovalCancelResult {
+	ok: boolean;
+	approvalId: string;
+	status: LocalBridgeApprovalStatus | string;
+	error?: string;
+}
+
+export interface LocalBridgeApprovalResolution {
+	approved: boolean;
+	approvalToken?: string;
+	scope?: "once" | "session_exact";
+	approvalCode?: string;
+}
+
+export type LocalBridgeApprovalHandler = (
+	challenge: LocalBridgeApprovalChallenge,
+) => Promise<LocalBridgeApprovalResolution | null>;
+
+export class LocalBridgeApprovalRequiredError extends Error {
+	readonly challenge: LocalBridgeApprovalChallenge;
+	readonly code = "approval_required";
+
+	constructor(challenge: LocalBridgeApprovalChallenge, message?: string) {
+		super(
+			message ??
+				`Local bridge approval required (${challenge.approvalId}): ${challenge.summary}`,
+		);
+		this.name = "LocalBridgeApprovalRequiredError";
+		this.challenge = challenge;
+	}
+}
 
 export interface LocalBridgeConfig {
 	baseUrl: string;
@@ -50,7 +148,7 @@ export interface LocalBridgeHardwareInfo {
 export interface LocalBridgeHealth {
 	ok: boolean;
 	version?: string;
-	adapters?: Array<{ id: string; available: boolean }>;
+	adapters?: LocalBridgeAdapterInfo[];
 	pairedCount?: number;
 	requiresPairing?: boolean;
 	error?: string;
@@ -66,13 +164,14 @@ export interface PairResult {
 export const LOCAL_BRIDGE_CONFIG_KEY = "naia-local-bridge-config";
 export const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
 
-const VALID_ADAPTERS = new Set<LocalBridgeAdapter>([
-	"agy",
-	"claude",
-	"codex",
-	"local-openai",
-	"ssh",
-]);
+const tokenClearedListeners = new Set<() => void>();
+
+export function onLocalBridgeTokenCleared(listener: () => void): () => void {
+	tokenClearedListeners.add(listener);
+	return () => {
+		tokenClearedListeners.delete(listener);
+	};
+}
 
 const DEFAULT_CONFIG: LocalBridgeConfig = {
 	baseUrl: "http://127.0.0.1:3940",
@@ -102,11 +201,9 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 			typeof parsed.baseUrl === "string" && parsed.baseUrl.trim().length > 0
 				? normalizeBaseUrl(parsed.baseUrl)
 				: DEFAULT_CONFIG.baseUrl;
-		const adapter: LocalBridgeAdapter =
-			typeof parsed.adapter === "string" &&
-			VALID_ADAPTERS.has(parsed.adapter as LocalBridgeAdapter)
-				? (parsed.adapter as LocalBridgeAdapter)
-				: DEFAULT_CONFIG.adapter;
+		const adapter: LocalBridgeAdapter = isValidLocalBridgeAdapterId(parsed.adapter)
+			? parsed.adapter.trim()
+			: DEFAULT_CONFIG.adapter;
 		const persistToken = parsed.persistToken === true;
 		return {
 			baseUrl,
@@ -136,7 +233,9 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 	const sanitized: LocalBridgeConfig = {
 		baseUrl: normalizeBaseUrl(config.baseUrl),
-		adapter: VALID_ADAPTERS.has(config.adapter) ? config.adapter : DEFAULT_CONFIG.adapter,
+		adapter: isValidLocalBridgeAdapterId(config.adapter)
+			? config.adapter.trim()
+			: DEFAULT_CONFIG.adapter,
 		model: config.model?.trim() || undefined,
 		target: config.target?.trim() || undefined,
 		endpoint: config.endpoint?.trim() || undefined,
@@ -212,6 +311,13 @@ export function clearLocalBridgeToken(): void {
 		}
 	} catch {
 		// ignore
+	}
+	for (const listener of tokenClearedListeners) {
+		try {
+			listener();
+		} catch {
+			// ignore listener errors
+		}
 	}
 }
 
@@ -304,6 +410,338 @@ export interface LocalBridgeModelOption {
 	label: string;
 }
 
+export async function fetchLocalBridgeAdapters(
+	baseUrl?: string,
+	options?: {
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+		signal?: AbortSignal;
+	},
+): Promise<{
+	ok: boolean;
+	adapters: LocalBridgeAdapterInfo[];
+	sshTargets?: string[];
+}> {
+	const root = normalizeBaseUrl(baseUrl ?? loadLocalBridgeConfig().baseUrl);
+	const activeToken =
+		options?.token !== undefined ? options.token : getLocalBridgeToken();
+	if (!activeToken) return { ok: false, adapters: [] };
+	const fetchFn = options?.fetchImpl ?? fetch;
+	try {
+		const res = await fetchFn(`${root}/v1/adapters`, {
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${activeToken}`,
+				Accept: "application/json",
+			},
+			signal: options?.signal,
+		});
+		if (!res.ok) return { ok: false, adapters: [] };
+		const data = (await res.json()) as {
+			adapters?: Array<Partial<LocalBridgeAdapterInfo>>;
+			sshTargets?: unknown;
+		};
+		const adapters: LocalBridgeAdapterInfo[] = (
+			Array.isArray(data.adapters) ? data.adapters : []
+		)
+			.filter(
+				(item): item is Partial<LocalBridgeAdapterInfo> & { id: string } =>
+					isValidLocalBridgeAdapterId(item?.id),
+			)
+			.map((item) => ({
+				id: item.id.trim(),
+				available: Boolean(item.available),
+				displayName:
+					typeof item.displayName === "string" && item.displayName.trim()
+						? item.displayName.trim()
+						: undefined,
+				source:
+					typeof item.source === "string" && item.source.trim()
+						? item.source.trim()
+						: undefined,
+				kind:
+					typeof item.kind === "string" && item.kind.trim()
+						? item.kind.trim()
+						: undefined,
+				binary:
+					typeof item.binary === "string" && item.binary.trim()
+						? item.binary.trim()
+						: undefined,
+			}));
+		const sshTargets = Array.isArray(data.sshTargets)
+			? data.sshTargets.filter((t): t is string => typeof t === "string")
+			: undefined;
+		return { ok: true, adapters, sshTargets };
+	} catch {
+		return { ok: false, adapters: [] };
+	}
+}
+
+export interface LocalBridgeApprovalClientOptions {
+	baseUrl?: string;
+	token?: string | null;
+	fetchImpl?: typeof fetch;
+	signal?: AbortSignal;
+}
+
+function resolveApprovalAuth(opts?: LocalBridgeApprovalClientOptions): {
+	root: string;
+	token: string;
+	fetchFn: typeof fetch;
+} {
+	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	if (!token) {
+		throw new Error("local_bridge_unpaired");
+	}
+	return {
+		root: normalizeBaseUrl(opts?.baseUrl ?? loadLocalBridgeConfig().baseUrl),
+		token,
+		fetchFn: opts?.fetchImpl ?? fetch,
+	};
+}
+
+export async function getLocalBridgeApproval(
+	approvalId: string,
+	opts?: LocalBridgeApprovalClientOptions,
+): Promise<LocalBridgeApprovalRecord> {
+	const { root, token, fetchFn } = resolveApprovalAuth(opts);
+	const res = await fetchFn(
+		`${root}/v1/approvals/${encodeURIComponent(approvalId)}`,
+		{
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json",
+			},
+			signal: opts?.signal,
+		},
+	);
+	const data = (await res.json().catch(() => ({}))) as Partial<
+		LocalBridgeApprovalRecord & { error?: string; message?: string }
+	>;
+	if (!res.ok) {
+		throw new Error(
+			data.error ?? data.message ?? `local_bridge_approval_http_${res.status}`,
+		);
+	}
+	return {
+		approvalId:
+			typeof data.approvalId === "string" ? data.approvalId : approvalId,
+		challengeId:
+			typeof data.challengeId === "string" ? data.challengeId : undefined,
+		status: (data.status as LocalBridgeApprovalStatus) ?? "pending",
+		tool: typeof data.tool === "string" ? data.tool : undefined,
+		summary: typeof data.summary === "string" ? data.summary : undefined,
+		riskTier:
+			data.riskTier === "standard" || data.riskTier === "destructive"
+				? data.riskTier
+				: undefined,
+		createdAt: typeof data.createdAt === "number" ? data.createdAt : undefined,
+		expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : 0,
+		resolvedAt:
+			typeof data.resolvedAt === "number" ? data.resolvedAt : undefined,
+		decision:
+			data.decision === "approve" || data.decision === "deny"
+				? data.decision
+				: undefined,
+	};
+}
+
+export async function decideLocalBridgeApproval(
+	approvalId: string,
+	req: LocalBridgeApprovalDecisionRequest,
+	opts?: LocalBridgeApprovalClientOptions,
+): Promise<LocalBridgeApprovalDecisionResult> {
+	const { root, token, fetchFn } = resolveApprovalAuth(opts);
+	const res = await fetchFn(
+		`${root}/v1/approvals/${encodeURIComponent(approvalId)}/decision`,
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: JSON.stringify(req),
+			signal: opts?.signal,
+		},
+	);
+	const data = (await res.json().catch(() => ({}))) as Partial<
+		LocalBridgeApprovalDecisionResult
+	>;
+	return {
+		ok: res.ok && Boolean(data.ok),
+		approvalId:
+			typeof data.approvalId === "string" ? data.approvalId : approvalId,
+		status: typeof data.status === "string" ? data.status : "pending",
+		approved: Boolean(data.approved),
+		approvalToken:
+			typeof data.approvalToken === "string" ? data.approvalToken : undefined,
+		error: typeof data.error === "string" ? data.error : undefined,
+	};
+}
+
+export async function cancelLocalBridgeApproval(
+	approvalId: string,
+	opts?: LocalBridgeApprovalClientOptions,
+): Promise<LocalBridgeApprovalCancelResult> {
+	const { root, token, fetchFn } = resolveApprovalAuth(opts);
+	const res = await fetchFn(
+		`${root}/v1/approvals/${encodeURIComponent(approvalId)}/cancel`,
+		{
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json",
+			},
+			signal: opts?.signal,
+		},
+	);
+	const data = (await res.json().catch(() => ({}))) as Partial<
+		LocalBridgeApprovalCancelResult
+	>;
+	return {
+		ok: res.ok && Boolean(data.ok),
+		approvalId:
+			typeof data.approvalId === "string" ? data.approvalId : approvalId,
+		status: typeof data.status === "string" ? data.status : "cancelled",
+		error: typeof data.error === "string" ? data.error : undefined,
+	};
+}
+
+export async function pollLocalBridgeApproval(
+	approvalId: string,
+	opts?: LocalBridgeApprovalClientOptions & {
+		intervalMs?: number;
+		timeoutMs?: number;
+	},
+): Promise<LocalBridgeApprovalRecord> {
+	const intervalMs = Math.max(1, opts?.intervalMs ?? 500);
+	const timeoutMs = Math.max(1, opts?.timeoutMs ?? 120_000);
+	const deadline = Date.now() + timeoutMs;
+
+	while (true) {
+		if (opts?.signal?.aborted) {
+			throw new Error("local_bridge_approval_aborted");
+		}
+		const record = await getLocalBridgeApproval(approvalId, opts);
+		if (record.status !== "pending") {
+			return record;
+		}
+		if (Date.now() >= deadline) {
+			return { ...record, status: "expired" };
+		}
+		await new Promise<void>((resolve, reject) => {
+			const onAbort = () => {
+				clearTimeout(timer);
+				reject(new Error("local_bridge_approval_aborted"));
+			};
+			const timer = setTimeout(() => {
+				opts?.signal?.removeEventListener("abort", onAbort);
+				resolve();
+			}, Math.min(intervalMs, Math.max(1, deadline - Date.now())));
+			opts?.signal?.addEventListener("abort", onAbort, { once: true });
+		});
+	}
+}
+
+function parseApprovalChallenge(raw: unknown): LocalBridgeApprovalChallenge {
+	const obj =
+		raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	return {
+		approvalId:
+			typeof obj.approvalId === "string"
+				? obj.approvalId
+				: typeof obj.challengeId === "string"
+					? obj.challengeId
+					: "",
+		challengeId:
+			typeof obj.challengeId === "string" ? obj.challengeId : undefined,
+		approvalCode:
+			typeof obj.approvalCode === "string" ? obj.approvalCode : undefined,
+		status: typeof obj.status === "string" ? obj.status : "pending",
+		tool: typeof obj.tool === "string" ? obj.tool : undefined,
+		summary:
+			typeof obj.summary === "string" ? obj.summary : "Bridge approval required",
+		riskTier:
+			obj.riskTier === "standard" || obj.riskTier === "destructive"
+				? obj.riskTier
+				: undefined,
+		digest: typeof obj.digest === "string" ? obj.digest : undefined,
+		expiresAt: typeof obj.expiresAt === "number" ? obj.expiresAt : 0,
+	};
+}
+
+function mergeApprovalHeader(
+	baseHeaders: HeadersInit | undefined,
+	approvalToken?: string,
+): HeadersInit | undefined {
+	const trimmed = approvalToken?.trim();
+	if (!trimmed) return baseHeaders;
+	if (baseHeaders instanceof Headers) {
+		const next = new Headers(baseHeaders);
+		next.set("X-Naia-Approval-Token", trimmed);
+		return next;
+	}
+	if (Array.isArray(baseHeaders)) {
+		return [...baseHeaders, ["X-Naia-Approval-Token", trimmed]];
+	}
+	return {
+		...(baseHeaders ?? {}),
+		"X-Naia-Approval-Token": trimmed,
+	};
+}
+
+/**
+ * Executes a local-bridge HTTP request and handles `202 Accepted` approval
+ * challenges BEFORE callers inspect `res.ok`, optionally invoking
+ * `onApprovalRequired` and retrying once with `X-Naia-Approval-Token`.
+ */
+export async function fetchWithLocalBridgeApproval(
+	url: string,
+	init: RequestInit,
+	opts?: {
+		fetchImpl?: typeof fetch;
+		approvalToken?: string;
+		onApprovalRequired?: LocalBridgeApprovalHandler;
+	},
+): Promise<Response> {
+	const fetchFn = opts?.fetchImpl ?? fetch;
+	const firstRes = await fetchFn(url, {
+		...init,
+		headers: mergeApprovalHeader(init.headers, opts?.approvalToken),
+	});
+	if (firstRes.status !== 202) {
+		return firstRes;
+	}
+
+	const rawChallenge = await firstRes.json().catch(() => ({}));
+	const challenge = parseApprovalChallenge(rawChallenge);
+	if (!opts?.onApprovalRequired) {
+		throw new LocalBridgeApprovalRequiredError(challenge);
+	}
+
+	const resolution = await opts.onApprovalRequired(challenge);
+	if (!resolution || !resolution.approved) {
+		throw new LocalBridgeApprovalRequiredError(
+			challenge,
+			`Local bridge approval denied (${challenge.approvalId})`,
+		);
+	}
+
+	const retryRes = await fetchFn(url, {
+		...init,
+		headers: mergeApprovalHeader(init.headers, resolution.approvalToken),
+	});
+	if (retryRes.status === 202) {
+		const retryChallenge = parseApprovalChallenge(
+			await retryRes.json().catch(() => ({})),
+		);
+		throw new LocalBridgeApprovalRequiredError(retryChallenge);
+	}
+	return retryRes;
+}
+
 export async function fetchLocalBridgeModels(
 	baseUrl: string,
 	adapter: LocalBridgeAdapter,
@@ -361,6 +799,7 @@ export interface CreateLocalBridgeAgentDeps {
 	getConfig?: () => LocalBridgeConfig;
 	getToken?: () => string | null;
 	fetchImpl?: typeof fetch;
+	onApprovalRequired?: LocalBridgeApprovalHandler;
 }
 
 /**
@@ -409,11 +848,9 @@ export function createLocalBridgeAgent(
 		const controller = new AbortController();
 		activeControllers.set(requestId, controller);
 
-		const adapter =
-			typeof parsed.adapter === "string" &&
-			VALID_ADAPTERS.has(parsed.adapter as LocalBridgeAdapter)
-				? (parsed.adapter as LocalBridgeAdapter)
-				: cfg.adapter;
+		const adapter = isValidLocalBridgeAdapterId(parsed.adapter)
+			? parsed.adapter.trim()
+			: cfg.adapter;
 		const model =
 			typeof parsed.model === "string" && parsed.model.trim()
 				? parsed.model.trim()
@@ -455,23 +892,30 @@ export function createLocalBridgeAgent(
 		let totalChars = 0;
 
 		try {
-			const res = await fetchImpl(`${root}/v1/chat/stream`, {
-				method: "POST",
-				headers: {
-					Authorization: `Bearer ${token}`,
-					"Content-Type": "application/json",
+			const res = await fetchWithLocalBridgeApproval(
+				`${root}/v1/chat/stream`,
+				{
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${token}`,
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						requestId,
+						adapter,
+						model,
+						target,
+						endpoint,
+						prompt,
+						messages,
+					}),
+					signal: controller.signal,
 				},
-				body: JSON.stringify({
-					requestId,
-					adapter,
-					model,
-					target,
-					endpoint,
-					prompt,
-					messages,
-				}),
-				signal: controller.signal,
-			});
+				{
+					fetchImpl,
+					onApprovalRequired: deps.onApprovalRequired,
+				},
+			);
 
 			if (!res.ok) {
 				let serverMessage = `Local bridge returned HTTP ${res.status}`;

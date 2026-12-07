@@ -33,6 +33,7 @@ import {
 	createLocalBridgeAgent,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
+	onLocalBridgeTokenCleared,
 } from "./local-bridge-client";
 import { createLocalBridgeWebFs } from "./local-bridge-fs";
 import {
@@ -246,6 +247,17 @@ export function syncAgentWorkerBridgeConfig(
 		pushLocalBridgeConfigToWorker(targetWorker, resolved);
 	}
 }
+
+export function getPendingWorkerBridgeConfigForTests(): {
+	baseUrl: string;
+	token: string;
+} | null {
+	return pendingBridgeConfig ? { ...pendingBridgeConfig } : null;
+}
+
+onLocalBridgeTokenCleared(() => {
+	syncAgentWorkerBridgeConfig(null);
+});
 
 function invokeWorkerOpenAccountSessionBestEffort(
 	targetWorker: WorkerLike,
@@ -1093,26 +1105,26 @@ export function getStartableAgentBridge(): StartableAgentBridge {
 export function hydrateLocalBridgeRuntime(
 	emit: (event: string, payload: string) => void = emitWebEvent,
 ): boolean {
-	if (getLocalBridgeAgent()) {
-		return true;
-	}
 	const token = getLocalBridgeToken();
 	if (!token) {
+		syncAgentWorkerBridgeConfig(null);
 		return false;
 	}
-	setLocalBridgeAgent(
-		createLocalBridgeAgent({
-			getConfig: loadLocalBridgeConfig,
-			getToken: getLocalBridgeToken,
-			emit,
-		}),
-	);
-	setLocalBridgeWebFs(
-		createLocalBridgeWebFs({
-			baseUrl: () => loadLocalBridgeConfig().baseUrl,
-			getToken: getLocalBridgeToken,
-		}),
-	);
+	if (!getLocalBridgeAgent()) {
+		setLocalBridgeAgent(
+			createLocalBridgeAgent({
+				getConfig: loadLocalBridgeConfig,
+				getToken: getLocalBridgeToken,
+				emit,
+			}),
+		);
+		setLocalBridgeWebFs(
+			createLocalBridgeWebFs({
+				baseUrl: () => loadLocalBridgeConfig().baseUrl,
+				getToken: getLocalBridgeToken,
+			}),
+		);
+	}
 	syncAgentWorkerBridgeConfig({
 		baseUrl: loadLocalBridgeConfig().baseUrl,
 		token,
@@ -1124,6 +1136,8 @@ export function getAgentBridge(): AgentBridge {
 	if (customBridge) {
 		return customBridge;
 	}
+	// BG-C5: Always sync stored local-bridge config to worker regardless of direct vs local-bridge engine.
+	syncAgentWorkerBridgeConfig();
 	if (getWebChatEngine() === "local-bridge") {
 		hydrateLocalBridgeRuntime(emitWebEvent);
 	}

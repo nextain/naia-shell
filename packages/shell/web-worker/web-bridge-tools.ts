@@ -22,7 +22,7 @@ export const WEB_BRIDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(
 	WEB_BRIDGE_TOOL_NAMES,
 );
 
-const ALLOWED_BRIDGE_CLIS = new Set(["claude", "codex", "gemini", "agy"]);
+const BRIDGE_CLI_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export const WEB_BRIDGE_DEFAULT_TIMEOUT_MS = 60_000;
 export const WEB_BRIDGE_CLI_TIMEOUT_MS = 120_000;
@@ -68,8 +68,8 @@ export const WEB_BRIDGE_TOOL_SPECS: readonly ToolSpec[] = [
 			properties: {
 				cli: {
 					type: "string",
-					enum: ["claude", "codex", "gemini", "agy"],
-					description: "실행할 로컬 CLI 어댑터 (claude | codex | gemini | agy).",
+					description:
+						"실행할 로컬 CLI 어댑터 ID (naia-bridge /v1/adapters에 등록된 어댑터, 예: claude, codex, gemini, agy, 커스텀 어댑터).",
 				},
 				prompt: {
 					type: "string",
@@ -194,6 +194,7 @@ export const WEB_BRIDGE_TOOL_SPECS: readonly ToolSpec[] = [
 export interface WebBridgeConfig {
 	baseUrl?: string | null;
 	token?: string | null;
+	availableAdapters?: string[];
 }
 
 export interface MakeWebBridgeExecutorDeps {
@@ -336,11 +337,11 @@ function prepareBridgeRequest(
 
 		case "bridge_cli_run": {
 			const cli = typeof args.cli === "string" ? args.cli.trim() : "";
-			if (!ALLOWED_BRIDGE_CLIS.has(cli)) {
+			if (!BRIDGE_CLI_ID_PATTERN.test(cli)) {
 				return {
 					ok: false,
 					error:
-						"bridge_cli_run failed: cli must be one of claude, codex, gemini, agy",
+						"bridge_cli_run failed: cli must be a valid adapter ID matching /^[a-z0-9][a-z0-9_-]{0,63}$/",
 				};
 			}
 			const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
