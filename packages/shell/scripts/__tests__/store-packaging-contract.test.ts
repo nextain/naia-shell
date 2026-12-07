@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
 	generateConf,
+	mergeCspDirectives,
+	mergeInstallerInstanceConf,
 	resolveStoreTarget,
 	stripUpdaterPluginForStore,
 } from "../stage-runtime.mjs";
@@ -134,16 +136,124 @@ describe("MAS entitlements.mas.plist & Info.plist local networking [H6]", () => 
 		expect(content).toMatch(
 			/<key>com\.apple\.security\.files\.user-selected\.read-write<\/key>\s*<true\/>/,
 		);
+		expect(content).toMatch(
+			/<key>com\.apple\.security\.files\.bookmarks\.app-scope<\/key>\s*<true\/>/,
+		);
+		expect(content).not.toContain("com.apple.security.network.server");
 		expect(content).not.toContain("com.apple.security.cs.allow-jit");
 		expect(content).not.toContain(
 			"com.apple.security.cs.allow-unsigned-executable-memory",
 		);
 	});
 
-	it("enables NSAllowsLocalNetworking in Info.plist for loopback naia-bridge access", () => {
+	it("enables NSAllowsLocalNetworking and NSSpeechRecognitionUsageDescription in Info.plist", () => {
 		const infoPlist = readFileSync(resolve(SRC_TAURI, "Info.plist"), "utf8");
 		expect(infoPlist).toContain("<key>NSAppTransportSecurity</key>");
 		expect(infoPlist).toMatch(/<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
+		expect(infoPlist).toMatch(
+			/<key>NSSpeechRecognitionUsageDescription<\/key>\s*<string>[^<]+<\/string>/,
+		);
+	});
+});
+
+describe("B-P2-1 MAS WebLLM CSP directive merge and deep installer instance merge [R8-H1, R12-H4]", () => {
+	it("merges WebLLM CSP tokens per directive without clobbering base tauri.conf.json directives", () => {
+		const baseConf = readJson("tauri.conf.json");
+		const baseCsp: string = baseConf.app?.security?.csp ?? "";
+		const matrix = readJson("platform-matrix.json");
+
+		const masConf = generateConf(matrix, "darwin", {
+			store: "mas",
+			herdrPresent: true,
+		});
+		const masCsp: string = masConf.app?.security?.csp ?? "";
+		expect(masCsp.length).toBeGreaterThan(0);
+
+		const scriptTokens = parseCspDirective(masCsp, "script-src");
+		expect(scriptTokens).toContain("'self'");
+		expect(scriptTokens).toContain("'unsafe-inline'");
+		expect(scriptTokens).toContain("'wasm-unsafe-eval'");
+
+		const connectTokens = parseCspDirective(masCsp, "connect-src");
+		for (const preserved of [
+			"http://127.0.0.1:*",
+			"https://www.naia.land",
+			"wss://api.naia.land",
+		]) {
+			expect(connectTokens).toContain(preserved);
+		}
+		for (const added of [
+			"https://raw.githubusercontent.com",
+			"https://huggingface.co",
+			"https://*.huggingface.co",
+			"https://*.hf.co",
+		]) {
+			expect(connectTokens).toContain(added);
+		}
+
+		// Other directives from base tauri.conf.json must remain intact
+		expect(parseCspDirective(masCsp, "default-src")).toEqual(
+			parseCspDirective(baseCsp, "default-src"),
+		);
+		expect(parseCspDirective(masCsp, "frame-src")).toEqual(
+			parseCspDirective(baseCsp, "frame-src"),
+		);
+		expect(parseCspDirective(masCsp, "media-src")).toEqual(
+			parseCspDirective(baseCsp, "media-src"),
+		);
+	});
+
+	it("deduplicates tokens in mergeCspDirectives and preserves app.security.csp across dev installerInstanceConf", () => {
+		const merged = mergeCspDirectives(
+			"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'",
+			{
+				"script-src": ["'wasm-unsafe-eval'"],
+				"connect-src": ["https://huggingface.co"],
+			},
+		);
+		const scriptTokens = parseCspDirective(merged, "script-src");
+		expect(scriptTokens.filter((t) => t === "'wasm-unsafe-eval'")).toHaveLength(
+			1,
+		);
+		expect(parseCspDirective(merged, "connect-src")).toContain(
+			"https://huggingface.co",
+		);
+
+		const confWithSecurity = {
+			bundle: { createUpdaterArtifacts: false },
+			app: {
+				security: {
+					csp: merged,
+				},
+			},
+		};
+		const devInstanceConf = {
+			productName: "Naia-dev",
+			app: {
+				windows: [{ title: "Naia-dev" }],
+			},
+		};
+		const combined = mergeInstallerInstanceConf(
+			confWithSecurity,
+			devInstanceConf,
+		);
+		expect(combined.productName).toBe("Naia-dev");
+		expect(combined.app.windows).toEqual([{ title: "Naia-dev" }]);
+		expect(combined.app.security.csp).toBe(merged);
+	});
+
+	it("guards MAS App Sandbox in lib.rs: skips OAuth loopback server, embedded agent/BGM spawn, and security CLI [R16-H3, R20-H1]", () => {
+		const libRs = readFileSync(resolve(SRC_TAURI, "src/lib.rs"), "utf8");
+		const distRs = readFileSync(
+			resolve(SRC_TAURI, "src/distribution.rs"),
+			"utf8",
+		);
+		expect(distRs).toContain("pub fn allows_oauth_loopback_server");
+		expect(distRs).toContain("pub fn allows_embedded_agent_and_bgm");
+		expect(distRs).toContain("pub fn allows_keychain_cli_spawn");
+		expect(libRs).toContain("allows_oauth_loopback_server()");
+		expect(libRs).toContain("allows_embedded_agent_and_bgm()");
+		expect(libRs).toContain("allows_keychain_cli_spawn()");
 	});
 });
 
