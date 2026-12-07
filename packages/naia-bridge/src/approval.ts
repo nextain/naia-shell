@@ -78,6 +78,126 @@ interface IssuedApprovalToken {
 	used: boolean;
 }
 
+const DESTRUCTIVE_EXECUTABLES = new Set([
+	"rm",
+	"rmdir",
+	"del",
+	"erase",
+	"rd",
+	"shred",
+	"wipefs",
+	"dd",
+	"mkfs",
+	"fdisk",
+	"parted",
+	"diskpart",
+	"format",
+	"chmod",
+	"chown",
+	"kill",
+	"killall",
+	"pkill",
+	"shutdown",
+	"reboot",
+	"halt",
+	"poweroff",
+	"sh",
+	"bash",
+	"zsh",
+	"dash",
+	"fish",
+	"ksh",
+	"csh",
+	"cmd",
+	"powershell",
+	"pwsh",
+	"sudo",
+	"su",
+	"doas",
+	"runas",
+]);
+
+function normalizeCommandBasename(command: string): string {
+	const trimmed = command.trim();
+	const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+	const base = (lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed).toLowerCase();
+	return base.replace(/\.(exe|cmd|bat|ps1|sh)$/i, "");
+}
+
+/**
+ * Classifies a command + argv into `"destructive"` vs `"standard"` risk tier.
+ * Destructive commands (file/disk deletion, shell interpreters, privilege escalation,
+ * force git push/reset/clean, etc.) are never eligible for `session_exact` grant reuse.
+ */
+export function classifyExecRiskTier(
+	command: string,
+	args: readonly string[] = [],
+): ApprovalRiskTier {
+	const base = normalizeCommandBasename(command);
+	if (!base) return "destructive";
+	if (DESTRUCTIVE_EXECUTABLES.has(base) || base.startsWith("mkfs.")) {
+		return "destructive";
+	}
+
+	const lowerArgs = args.map((a) => a.trim().toLowerCase());
+	if (base === "git") {
+		const sub = lowerArgs.find((a) => !a.startsWith("-"));
+		if (sub === "push") {
+			if (
+				lowerArgs.some(
+					(a) =>
+						a === "--force" ||
+						a === "-f" ||
+						a === "--force-with-lease" ||
+						a === "--delete" ||
+						a.startsWith("+") ||
+						a.startsWith(":"),
+				)
+			) {
+				return "destructive";
+			}
+		}
+		if (sub === "reset" && lowerArgs.some((a) => a === "--hard" || a === "--merge")) {
+			return "destructive";
+		}
+		if (
+			sub === "clean" &&
+			lowerArgs.some((a) => a === "--force" || /^-[a-z]*f[a-z]*$/.test(a))
+		) {
+			return "destructive";
+		}
+		if (sub === "branch" && args.some((a) => a.trim() === "-D")) {
+			return "destructive";
+		}
+		if (
+			(sub === "checkout" || sub === "restore") &&
+			lowerArgs.some((a) => a === "--force" || a === "-f")
+		) {
+			return "destructive";
+		}
+		if (sub === "filter-branch") {
+			return "destructive";
+		}
+	}
+
+	if (base === "docker") {
+		const sub = lowerArgs.find((a) => !a.startsWith("-"));
+		if (sub === "rm" || sub === "rmi" || sub === "prune" || sub === "system") {
+			return "destructive";
+		}
+	}
+
+	if (base === "kubectl" && lowerArgs.includes("delete")) {
+		return "destructive";
+	}
+
+	if (base === "terraform" && lowerArgs.includes("destroy")) {
+		return "destructive";
+	}
+
+	return "standard";
+}
+
 function generateApprovalCode(): string {
 	return `APPROVE-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 }
@@ -145,6 +265,14 @@ export class BridgeApprovalCoordinator {
 		const nowMs = this.now();
 		const ttl = Math.max(1000, input.ttlMs ?? this.defaultTtlMs);
 		const approvalId = `appr_${crypto.randomBytes(12).toString("hex")}`;
+		const inferredRiskTier: ApprovalRiskTier =
+			input.riskTier === "destructive"
+				? "destructive"
+				: input.argv && input.argv.length > 0
+					? classifyExecRiskTier(input.argv[0], input.argv.slice(1))
+					: input.commandBasename
+						? classifyExecRiskTier(input.commandBasename, [])
+						: (input.riskTier ?? "standard");
 		const record: ApprovalRecord = {
 			approvalId,
 			challengeId: approvalId,
@@ -155,7 +283,7 @@ export class BridgeApprovalCoordinator {
 			digest: input.digest,
 			cwd: input.cwd,
 			argv: input.argv,
-			riskTier: input.riskTier ?? "standard",
+			riskTier: inferredRiskTier,
 			createdAt: nowMs,
 			expiresAt: nowMs + ttl,
 			tokenId: input.tokenId,
@@ -198,7 +326,31 @@ export class BridgeApprovalCoordinator {
 			};
 		}
 
-		if (
+		if (input.decision === "approve") {
+			if (
+				typeof input.approvalCode !== "string" ||
+				input.approvalCode.trim().length === 0
+			) {
+				return {
+					ok: false,
+					approvalId,
+					status: record.status,
+					approved: false,
+					error: "approval_code_required",
+					httpStatus: 400,
+				};
+			}
+			if (input.approvalCode !== record.approvalCode) {
+				return {
+					ok: false,
+					approvalId,
+					status: record.status,
+					approved: false,
+					error: "invalid_approval_code",
+					httpStatus: 400,
+				};
+			}
+		} else if (
 			input.approvalCode !== undefined &&
 			input.approvalCode !== record.approvalCode
 		) {

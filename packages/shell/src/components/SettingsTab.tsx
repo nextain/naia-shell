@@ -1026,7 +1026,7 @@ export function SettingsTab() {
 			(getLlmProvider(initProvider)?.models.some((m) => m.id === savedModel) ??
 				false));
 	const [model, setModel] = useState(
-		isWebMode() && initProvider === "webllm" && webModelStatus.model
+		usesWebAgentCore() && initProvider === "webllm" && webModelStatus.model
 			? webModelStatus.model
 			: modelValid
 				? savedModel
@@ -1036,14 +1036,14 @@ export function SettingsTab() {
 		() => isWebGpuVoxCpm2Enabled(),
 	);
 	useEffect(() => {
-		if (isWebMode() && provider === "webllm" && webGpuVoxCpm2Enabled) {
+		if (usesWebAgentCore() && provider === "webllm" && webGpuVoxCpm2Enabled) {
 			void enforceWebGpuVoiceVramGuard("webllm").then((disabled) => {
 				if (disabled) setWebGpuVoxCpm2Enabled(false);
 			});
 		}
 	}, [provider, webGpuVoxCpm2Enabled]);
 	useEffect(() => {
-		if (isWebMode() && provider === "webllm" && webModelStatus.model) {
+		if (usesWebAgentCore() && provider === "webllm" && webModelStatus.model) {
 			setModel(webModelStatus.model);
 		}
 	}, [provider, webModelStatus.model]);
@@ -1064,7 +1064,7 @@ export function SettingsTab() {
 			if (!mainRole.provider) return;
 			const nextProvider = mainRole.provider as ProviderId;
 			setProvider(nextProvider);
-			if (isWebMode() && nextProvider === "webllm") {
+			if (usesWebAgentCore() && nextProvider === "webllm") {
 				const runtimeModel = getWebModelStatus().model;
 				setModel(
 					runtimeModel ||
@@ -1125,7 +1125,7 @@ export function SettingsTab() {
 		normalizeLocalPath(existing?.backgroundImage ?? ""),
 	);
 	const defaultVoiceForProvider = getDefaultTtsVoiceForAvatar(
-		existing?.ttsProvider ?? "edge",
+		existing?.ttsProvider ?? (usesWebAgentCore() ? "browser" : "edge"),
 		existing?.vrmModel,
 	);
 	const [ttsVoice, setTtsVoice] = useState(
@@ -1133,7 +1133,7 @@ export function SettingsTab() {
 			? existing?.ttsProvider === "browser"
 				? (existing?.ttsVoice ?? "")
 				: KIOSK_DEMO_TTS_VOICE
-			: existing?.ttsVoice ?? (isWebMode() ? "" : defaultVoiceForProvider),
+			: existing?.ttsVoice ?? (usesWebAgentCore() ? "" : defaultVoiceForProvider),
 	);
 	// 웹판 Naia Cloud 기본 목소리: 키오스크는 지나, 일반 웹판은 드래곤 HD 첫 목소리(온보딩과 같음).
 	const webCloudVoice = isKioskDemo()
@@ -4886,14 +4886,14 @@ export function SettingsTab() {
 		const defaultVrm = DEFAULT_AVATAR_MODEL;
 		const savedAvatarProvider: AppConfig["avatarProvider"] = avatarProvider;
 		const savedModelId =
-			isWebMode() && provider === "webllm" && webModelStatus.model
+			usesWebAgentCore() && provider === "webllm" && webModelStatus.model
 				? webModelStatus.model
 				: model;
 		let newConfig: AppConfig = {
 			...existing,
 			provider,
 			model: savedModelId,
-			webAutoDefaultModel: isWebMode() ? false : existing?.webAutoDefaultModel,
+			webAutoDefaultModel: usesWebAgentCore() ? false : existing?.webAutoDefaultModel,
 			modelSortMode,
 			apiKey: isNextainProvider ? "" : resolvedApiKey,
 			naiaKey: naiaKey || undefined,
@@ -5111,13 +5111,13 @@ export function SettingsTab() {
 	}
 
 	const activeBrainModel =
-		isWebMode() && provider === "webllm" && webModelStatus.model
+		usesWebAgentCore() && provider === "webllm" && webModelStatus.model
 			? webModelStatus.model
 			: model;
 	const providerModels = useMemo<LlmModelMeta[]>(() => {
 		const base = dynamicModels[provider] ?? [];
 		if (base.length > 0) return base;
-		if (isWebMode() && provider === "webllm") {
+		if (usesWebAgentCore() && provider === "webllm") {
 			return (
 				getLlmProvider("webllm")?.models ??
 				WEB_LLM_MODEL_IDS.map((id) => ({
@@ -5300,7 +5300,7 @@ export function SettingsTab() {
 					? String(slotSnapshot.stt.provider)
 					: t("settings.slot.notSet");
 			case "tts":
-				if (isWebMode()) {
+				if (usesWebAgentCore()) {
 					return ttsProvider === "browser"
 						? t("webSpeech.synthesisProvider")
 						: "Naia Cloud TTS";
@@ -5786,7 +5786,7 @@ export function SettingsTab() {
 								{workspaceRoot}
 							</code>
 							{/* WO-03: Hide reset controls without an app restart path. */}
-							{import.meta.env.MODE === "web" ? null : adkRestartRequired ? (
+							{usesWebAgentCore() ? null : adkRestartRequired ? (
 								<div
 									className="settings-error"
 									role="alertdialog"
@@ -6493,7 +6493,7 @@ export function SettingsTab() {
 														const sourceAdkPath = getAdkPath();
 														const sourceSecureStorePath = getSecureStorePath();
 														if (!sourceAdkPath) {
-															if (isWebMode()) {
+															if (usesWebAgentCore()) {
 																logoutWebSession();
 																setNaiaKeyState("");
 																setNaiaUserIdState("");
@@ -6502,25 +6502,29 @@ export function SettingsTab() {
 															}
 															return;
 														}
-														try {
-															await stopOpenCodeProjectAgentSessions();
-														} catch (error) {
-															Logger.warn(
-																"Settings",
-																"Naia logout stopped before changing credentials",
-																{
-																	reason:
-																		error instanceof Error
-																			? error.message
-																			: "stop_failed",
-																},
-															);
-															setError(t("settings.saveFailed"));
-															return;
+														if (!usesWebAgentCore()) {
+															try {
+																await stopOpenCodeProjectAgentSessions();
+															} catch (error) {
+																Logger.warn(
+																	"Settings",
+																	"Naia logout stopped before changing credentials",
+																	{
+																		reason:
+																			error instanceof Error
+																				? error.message
+																				: "stop_failed",
+																	},
+																);
+																setError(t("settings.saveFailed"));
+																return;
+															}
 														}
 														try {
 															clearLocalVoiceAccessToken();
-															await invoke("stop_voxcpm2");
+															if (!usesWebAgentCore()) {
+																await invoke("stop_voxcpm2");
+															}
 														} catch {
 															/* already stopped */
 														}
@@ -6569,7 +6573,9 @@ export function SettingsTab() {
 																model: loggedOutLlm.model,
 																ttsProvider:
 																	current.ttsProvider === "nextain"
-																		? "edge"
+																		? usesWebAgentCore()
+																			? "browser"
+																			: "edge"
 																		: current.ttsProvider,
 																sttProvider:
 																	current.sttProvider === "nextain"
@@ -6604,7 +6610,7 @@ export function SettingsTab() {
 															await sendAuthUpdateStrict("", sourceAdkPath);
 															await reloadAgentSettings();
 														}
-														if (isWebMode()) {
+														if (usesWebAgentCore()) {
 															logoutWebSession();
 														}
 													}}
@@ -6627,7 +6633,7 @@ export function SettingsTab() {
 											className="voice-preview-btn lab-disconnect-btn"
 											data-usage-event="settings-tab.set-show-lab-disconnect-42.click"
 											onClick={async () => {
-												if (isWebMode()) {
+												if (usesWebAgentCore()) {
 													const hasFiles = await hasUserOpfsFiles().catch(
 														() => false,
 													);
@@ -6642,7 +6648,7 @@ export function SettingsTab() {
 											{t("settings.labDisconnect")}
 										</button>
 									) : null}
-									{isWebMode() && !isKioskDemo() && (
+									{usesWebAgentCore() && !isKioskDemo() && (
 										<WebLogoutBackupModal
 											open={showWebLogoutBackupModal}
 											onClose={() => setShowWebLogoutBackupModal(false)}
@@ -6673,7 +6679,9 @@ export function SettingsTab() {
 														...current,
 														ttsProvider:
 															current.ttsProvider === "nextain"
-																? "edge"
+																? usesWebAgentCore()
+																	? "browser"
+																	: "edge"
 																: current.ttsProvider,
 														sttProvider:
 															current.sttProvider === "nextain"
@@ -8062,7 +8070,7 @@ export function SettingsTab() {
 							</div>
 						)}
 					</div>
-					{!isWebMode() && (
+					{!usesWebAgentCore() && (
 						<div className="settings-field">
 							<label htmlFor="small-model-select">{t("settings.smallModel")}</label>
 							{isKioskDemo() ? (
@@ -8086,7 +8094,7 @@ export function SettingsTab() {
 												provider: selectedProvider, model: selectedModel,
 												...(smallRole.provider === selectedProvider && smallRole.baseUrl ? { baseUrl: smallRole.baseUrl } : selectedProvider === "ollama" ? { baseUrl: ollamaHost } : selectedProvider === "vllm" ? { baseUrl: vllmHost } : {}),
 												...(smallRole.provider === selectedProvider && smallRole.credentialRef ? { credentialRef: smallRole.credentialRef } : {}),
-												...(selectedProvider === "nextain" && (isWebMode() || /luna/i.test(selectedModel)) ? { thinkingLevel: "low" as const } : {}),
+												...(selectedProvider === "nextain" && (usesWebAgentCore() || /luna/i.test(selectedModel)) ? { thinkingLevel: "low" as const } : {}),
 											};
 											setSmallRole(choice);
 											const current = loadConfig();
@@ -8097,15 +8105,15 @@ export function SettingsTab() {
 											}
 										}}>
 										<option value="__inherit__">{t("settings.smallModelInherit")}</option>
-										{!smallRole.inherit && smallRole.provider && smallRole.model && !smallModelChoices(dynamicModels[smallRole.provider] ?? []).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini").some(m => m.id === smallRole.model) && !(smallRole.provider === "ollama" && smallRole.model === LOCAL_SMALL_MODEL && !isWebMode()) && <option value={JSON.stringify([smallRole.provider, smallRole.model])}>{smallRole.provider}: {smallRole.model}</option>}
-										{Object.entries(dynamicModels).filter(([id]) => id === "nextain" || (!isWebMode() && ["ollama", "vllm", "codex", "grok", "claude-code-cli"].includes(id))).map(([id, models]) => <optgroup key={id} label={getLlmProvider(id)?.name ?? id}>
-											{(id === "nextain" && isWebMode()
+										{!smallRole.inherit && smallRole.provider && smallRole.model && !smallModelChoices(dynamicModels[smallRole.provider] ?? []).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini").some(m => m.id === smallRole.model) && !(smallRole.provider === "ollama" && smallRole.model === LOCAL_SMALL_MODEL && !usesWebAgentCore()) && <option value={JSON.stringify([smallRole.provider, smallRole.model])}>{smallRole.provider}: {smallRole.model}</option>}
+										{Object.entries(dynamicModels).filter(([id]) => id === "nextain" || (!usesWebAgentCore() && ["ollama", "vllm", "codex", "grok", "claude-code-cli"].includes(id))).map(([id, models]) => <optgroup key={id} label={getLlmProvider(id)?.name ?? id}>
+											{(id === "nextain" && usesWebAgentCore()
 											? ["deepseek-v4.1-flash", "gpt-6-luna"]
 												.map((wanted) => smallModelChoices(models).find((candidate) => candidate.id === wanted))
 												.filter((candidate): candidate is LlmModelMeta => Boolean(candidate))
 											: sortModels(smallModelChoices(models).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini"), smallSortMode)).map(m => <option key={m.id} value={JSON.stringify([id, m.id])}>{m.label}</option>)}
 										</optgroup>)}
-										{!isWebMode() && !(dynamicModels.ollama ?? []).some(m => m.id === LOCAL_SMALL_MODEL) && <option value={JSON.stringify(["ollama", LOCAL_SMALL_MODEL])}>Qwen 3.5 4B ({t("settings.smallModelLocal")})</option>}
+										{!usesWebAgentCore() && !(dynamicModels.ollama ?? []).some(m => m.id === LOCAL_SMALL_MODEL) && <option value={JSON.stringify(["ollama", LOCAL_SMALL_MODEL])}>Qwen 3.5 4B ({t("settings.smallModelLocal")})</option>}
 									</select>
 								</>
 							)}
@@ -8115,7 +8123,7 @@ export function SettingsTab() {
 									return meta ? formatModelLabel(meta, t) : `${smallRole.provider ?? ""}: ${smallRole.model ?? ""}`;
 								})()}
 							</div>
-							{!isWebMode() && <div className="settings-hint">{t("settings.smallModelLocalHint")}</div>}
+							{!usesWebAgentCore() && <div className="settings-hint">{t("settings.smallModelLocalHint")}</div>}
 						</div>
 					)}
 					</div>
@@ -8246,7 +8254,7 @@ export function SettingsTab() {
 									marginTop: "4px",
 								}}
 							>
-								{isWebMode() && provider === "webllm"
+								{usesWebAgentCore() && provider === "webllm"
 									? (["off", "on"] as const).map((webStage) => {
 											const isOff = webStage === "off";
 											const active = isOff
@@ -9110,7 +9118,7 @@ export function SettingsTab() {
 								: (providerMeta?.voices ?? []);
 						if (voiceList.length > 0) {
 							const showSelectedVoice =
-								isWebMode() &&
+								usesWebAgentCore() &&
 								!isKioskDemo() &&
 								ttsProvider === "nextain" &&
 								ttsVoice !== "" &&

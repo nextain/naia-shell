@@ -232,19 +232,40 @@ export function KnowledgeSettingsTab() {
 				"../lib/web-runtime/web-assets"
 			);
 			if (usesWebAgentCore()) {
-				if (isMasWebCore() && adkPath) {
-					const { getWebFs } = await import("../lib/web-runtime/web-fs");
-					const webFs = getWebFs();
+				if (isMasWebCore()) {
+					if (!adkPath) return;
+					const [
+						{ compile },
+						{ IngestAdapter },
+						{ MarkdownExtractAdapter },
+						{ Bm25RetrievalAdapter },
+						{ MemoryStoreAdapter },
+						{ isSensitiveMemoryPath, maskMemorySecret },
+					] = await Promise.all([
+						import("../lib/kiosk-demo/kb-compiler/core/compile"),
+						import("../lib/kiosk-demo/kb-compiler/adapters/ingest/text"),
+						import("../lib/kiosk-demo/kb-compiler/adapters/extract/markdown"),
+						import("../lib/kiosk-demo/kb-compiler/adapters/retrieval/bm25"),
+						import("../lib/kiosk-demo/kb-compiler/adapters/store/memory"),
+						import("../lib/web-runtime/web-memory-store"),
+					]);
 					const nativeFiles = await invoke<string[]>("knowledge_read_sources", {
 						adkPath,
 					}).catch(() => [] as string[]);
+					const inputs: Array<{
+						kind: "text";
+						uri: string;
+						title: string;
+						text: string;
+					}> = [];
+					const seen = new Set<string>();
 					for (const rawFileName of nativeFiles) {
 						const trimmedRaw = rawFileName.trim().replace(/\\/g, "/");
 						const isAbs = trimmedRaw.startsWith("/");
 						const normalized = isAbs
 							? trimmedRaw
 							: trimmedRaw.replace(/^\.\/+/, "").replace(/^\/+/, "");
-						if (!normalized) continue;
+						if (!normalized || seen.has(normalized)) continue;
 						let resolvedRelPath = normalized;
 						let content: string | null = null;
 						if (isAbs || normalized.startsWith("knowledge/")) {
@@ -278,37 +299,51 @@ export function KnowledgeSettingsTab() {
 								}).catch(() => null);
 							}
 						}
-						if (content != null) {
-							const stagedPath = isAbs
-								? `naia-adk/knowledge/external/${resolvedRelPath.replace(/^\/+/, "")}`
-								: resolvedRelPath.startsWith("knowledge/") ||
-									  resolvedRelPath.startsWith("work/")
-									? `naia-adk/${resolvedRelPath}`
-									: `naia-adk/knowledge/${resolvedRelPath}`;
-							await webFs.writeBytes(
-								stagedPath,
-								new TextEncoder().encode(content),
-							);
-						}
-					}
-				}
-				const { compileWorkspaceKb } = await import(
-					"../lib/web-runtime/web-kb-bridge"
-				);
-				const compiled = await compileWorkspaceKb({ scope: config.scope });
-				if (isMasWebCore() && adkPath) {
-					const { getWebFs } = await import("../lib/web-runtime/web-fs");
-					const scope = compiled.scope || config.scope || "workspace";
-					const kbContent = await getWebFs().readText(
-						`naia-adk/naia-settings/knowledge/${scope}/kb.json`,
-					);
-					if (kbContent) {
-						await invoke("write_naia_knowledge_kb", {
-							adkPath,
-							scope,
-							content: kbContent,
+						if (content == null || !content.trim()) continue;
+						if (!isAbs && isSensitiveMemoryPath(resolvedRelPath)) continue;
+						seen.add(normalized);
+						const text = maskMemorySecret(content);
+						const title =
+							text.match(/^#\s+(.+)/m)?.[1]?.trim() ||
+							resolvedRelPath.split("/").pop() ||
+							resolvedRelPath;
+						inputs.push({
+							kind: "text",
+							uri: resolvedRelPath,
+							title,
+							text,
 						});
 					}
+					const result = await compile(
+						{ sources: inputs },
+						{
+							ingest: new IngestAdapter(),
+							extract: new MarkdownExtractAdapter(),
+							retrieval: new Bm25RetrievalAdapter(),
+							store: new MemoryStoreAdapter(),
+						},
+					);
+					const scope = config.scope?.trim() || "default";
+					const kbJson = JSON.stringify(
+						{
+							version: 1,
+							scope,
+							compiledAt: new Date().toISOString(),
+							kb: result.kb,
+						},
+						null,
+						2,
+					);
+					await invoke("write_naia_knowledge_kb", {
+						adkPath,
+						scope,
+						content: kbJson,
+					});
+				} else {
+					const { compileWorkspaceKb } = await import(
+						"../lib/web-runtime/web-kb-bridge"
+					);
+					await compileWorkspaceKb({ scope: config.scope });
 				}
 			} else {
 				if (!adkPath) return;

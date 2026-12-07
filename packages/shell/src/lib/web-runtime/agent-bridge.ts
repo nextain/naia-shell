@@ -234,6 +234,10 @@ const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
 	"write_naia_knowledge_kb",
 	"adk_read_file",
 	"adk_write_file",
+	"adk_read_file_base64",
+	"adk_write_file_base64",
+	"adk_remove_file",
+	"adk_remove_dir",
 	"adk_list_dir",
 ]);
 
@@ -604,6 +608,7 @@ export function createAgentBridge(deps: {
 	let startedModel: string | null = null;
 	let readyModel: WebLlmModelId | null = null;
 	const pendingLines: string[] = [];
+	const pendingCredsByProvider = new Map<string, string>();
 	const activeTurns = new Map<
 		string,
 		{
@@ -730,6 +735,7 @@ export function createAgentBridge(deps: {
 		try {
 			const parsed = JSON.parse(line) as {
 				type?: unknown;
+				provider?: unknown;
 				requestId?: unknown;
 				sessionId?: unknown;
 				messages?: unknown;
@@ -737,6 +743,14 @@ export function createAgentBridge(deps: {
 				prompt?: unknown;
 			};
 			if (!parsed || typeof parsed !== "object") return;
+			if (parsed.type === "creds_update") {
+				const providerKey =
+					typeof parsed.provider === "string" && parsed.provider.trim().length > 0
+						? parsed.provider.trim()
+						: "__default__";
+				pendingCredsByProvider.set(providerKey, line);
+				return;
+			}
 			// Radio DJ filler lines must not be persisted as conversation turns.
 			if (
 				typeof parsed.requestId === "string" &&
@@ -824,7 +838,10 @@ export function createAgentBridge(deps: {
 		}
 	}
 
-	function start(opts: { model: string | null }): void {
+	function start(
+		opts: { model: string | null },
+		replayCachedCreds = false,
+	): void {
 		if (started) {
 			if (readyModel && readyModel === opts.model) {
 				setWebModelStatus({ phase: "ready", model: readyModel, progress: 1 });
@@ -1152,13 +1169,16 @@ export function createAgentBridge(deps: {
 											getWebAuthKey() ?? loadConfig()?.naiaKey?.trim();
 										try {
 											if (freshKey) {
-												channelPort.postMessage(
-													JSON.stringify({
-														type: "creds_update",
-														provider: "nextain",
-														naiaKey: freshKey,
-													}),
+												const refreshedCredsLine = JSON.stringify({
+													type: "creds_update",
+													provider: "nextain",
+													naiaKey: freshKey,
+												});
+												pendingCredsByProvider.set(
+													"nextain",
+													refreshedCredsLine,
 												);
+												channelPort.postMessage(refreshedCredsLine);
 											}
 											channelPort.postMessage(turn.outgoingLine);
 											return;
@@ -1429,6 +1449,12 @@ export function createAgentBridge(deps: {
 			void syncMasAdkSnapshotToWorker().catch(() => {});
 		}
 
+		if (replayCachedCreds && pendingCredsByProvider.size > 0) {
+			for (const credsLine of pendingCredsByProvider.values()) {
+				channelPort.postMessage(credsLine);
+			}
+		}
+
 		while (pendingLines.length > 0) {
 			const line = pendingLines.shift();
 			if (line !== undefined) {
@@ -1451,7 +1477,7 @@ export function createAgentBridge(deps: {
 			started = false;
 			startedModel = null;
 			readyModel = null;
-			start(opts);
+			start(opts, true);
 		},
 		sendLine(line: string): void {
 			if (ackSpeechProfileLine(line)) return;

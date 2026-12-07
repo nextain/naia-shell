@@ -51,13 +51,33 @@ describe("B-P0-1 BridgeApprovalCoordinator & 202 Approval State Machine", () => 
 		expect(req1.status).toBe("pending");
 		expect(req1.expiresAt).toBe(nowMs + 5_000);
 
-		const dec1 = coordinator.decide(req1.approvalId, { decision: "approve" });
+		// Approving without approvalCode or with wrong approvalCode is rejected
+		const missingCode = coordinator.decide(req1.approvalId, { decision: "approve" });
+		expect(missingCode.ok).toBe(false);
+		expect(missingCode.httpStatus).toBe(400);
+		expect(missingCode.error).toBe("approval_code_required");
+
+		const wrongCode = coordinator.decide(req1.approvalId, {
+			decision: "approve",
+			approvalCode: "APPROVE-00000000",
+		});
+		expect(wrongCode.ok).toBe(false);
+		expect(wrongCode.httpStatus).toBe(400);
+		expect(wrongCode.error).toBe("invalid_approval_code");
+
+		const dec1 = coordinator.decide(req1.approvalId, {
+			decision: "approve",
+			approvalCode: req1.approvalCode,
+		});
 		expect(dec1.ok).toBe(true);
 		expect(dec1.status).toBe("approved");
 		expect(typeof dec1.approvalToken).toBe("string");
 
 		// Idempotent re-approve returns same approved status & token
-		const dec1Again = coordinator.decide(req1.approvalId, { decision: "approve" });
+		const dec1Again = coordinator.decide(req1.approvalId, {
+			decision: "approve",
+			approvalCode: req1.approvalCode,
+		});
 		expect(dec1Again.ok).toBe(true);
 		expect(dec1Again.status).toBe("approved");
 		expect(dec1Again.approvalToken).toBe(dec1.approvalToken);
@@ -86,7 +106,12 @@ describe("B-P0-1 BridgeApprovalCoordinator & 202 Approval State Machine", () => 
 		const dec2 = coordinator.decide(req2.approvalId, { decision: "deny" });
 		expect(dec2.ok).toBe(true);
 		expect(dec2.status).toBe("denied");
-		expect(coordinator.decide(req2.approvalId, { decision: "approve" }).ok).toBe(false);
+		expect(
+			coordinator.decide(req2.approvalId, {
+				decision: "approve",
+				approvalCode: req2.approvalCode,
+			}).ok,
+		).toBe(false);
 
 		// 3. pending -> expired via TTL
 		const req3 = coordinator.createApproval({
@@ -96,7 +121,10 @@ describe("B-P0-1 BridgeApprovalCoordinator & 202 Approval State Machine", () => 
 		});
 		nowMs += 6_000;
 		expect(coordinator.get(req3.approvalId)?.status).toBe("expired");
-		const decExpired = coordinator.decide(req3.approvalId, { decision: "approve" });
+		const decExpired = coordinator.decide(req3.approvalId, {
+			decision: "approve",
+			approvalCode: req3.approvalCode,
+		});
 		expect(decExpired.ok).toBe(false);
 		expect(decExpired.status).toBe("expired");
 
@@ -112,7 +140,12 @@ describe("B-P0-1 BridgeApprovalCoordinator & 202 Approval State Machine", () => 
 		const cancel2 = coordinator.cancel(req4.approvalId);
 		expect(cancel2.ok).toBe(true);
 		expect(cancel2.status).toBe("canceled");
-		expect(coordinator.decide(req4.approvalId, { decision: "approve" }).ok).toBe(false);
+		expect(
+			coordinator.decide(req4.approvalId, {
+				decision: "approve",
+				approvalCode: req4.approvalCode,
+			}).ok,
+		).toBe(false);
 	});
 
 	it("gates high-risk /v1/exec with 202 Accepted and supports GET/decision/cancel HTTP endpoints", async () => {
@@ -141,11 +174,13 @@ describe("B-P0-1 BridgeApprovalCoordinator & 202 Approval State Machine", () => 
 		expect(res202.status).toBe(202);
 		const pending = (await res202.json()) as {
 			approvalId: string;
+			approvalCode: string;
 			status: string;
 			expiresAt: number;
 			summary: string;
 		};
 		expect(pending.approvalId).toBeTruthy();
+		expect(pending.approvalCode).toMatch(/^APPROVE-/);
 		expect(pending.status).toBe("pending");
 		expect(pending.expiresAt).toBeGreaterThan(Date.now());
 		expect(pending.summary).toBeTruthy();
@@ -160,13 +195,13 @@ describe("B-P0-1 BridgeApprovalCoordinator & 202 Approval State Machine", () => 
 		expect(getJson.approvalId).toBe(pending.approvalId);
 		expect(getJson.status).toBe("pending");
 
-		// 3. POST /v1/approvals/:id/decision approves and issues approvalToken
+		// 3. POST /v1/approvals/:id/decision approves (with mandatory approvalCode) and issues approvalToken
 		const approveRes = await fetch(
 			`http://127.0.0.1:${handle.port}/v1/approvals/${pending.approvalId}/decision`,
 			{
 				method: "POST",
 				headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-				body: JSON.stringify({ decision: "approve" }),
+				body: JSON.stringify({ decision: "approve", approvalCode: pending.approvalCode }),
 			},
 		);
 		expect(approveRes.status).toBe(200);

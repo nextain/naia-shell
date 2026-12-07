@@ -231,7 +231,7 @@ describe("WebModelStatusBar", () => {
 		expect(fetchBalance).toHaveBeenCalledTimes(2);
 	});
 
-	it("applies the cloud default model with xhigh thinking on switch", async () => {
+	it("applies the cloud default model with high thinking on switch", async () => {
 		localStorage.setItem(webAuth.WEB_REMOTE_KEY_STORAGE_KEY, "fixture-account-key");
 		vi.spyOn(labBalance, "fetchLabBalancePayload").mockResolvedValue({ credits: 6 });
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "webllm", model: WEB_LLM_FALLBACK_F32 }));
@@ -244,8 +244,8 @@ describe("WebModelStatusBar", () => {
 		await waitFor(() => {
 			expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles?.main).toMatchObject({
 				provider: "nextain",
-				model: "deepseek-v4.1-flash",
-				thinkingLevel: "xhigh",
+				model: "gpt-6-luna",
+				thinkingLevel: "high",
 			});
 		});
 	});

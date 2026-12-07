@@ -150,6 +150,8 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 			"naia-bridge/package.json": "naia-bridge/package.json",
 			"naia-bridge/bin": "naia-bridge/bin",
 			"naia-bridge/dist": "naia-bridge/dist",
+			"naia-bridge/naia-mcp": "naia-bridge/naia-mcp",
+			"naia-bridge/node_modules": "naia-bridge/node_modules",
 		};
 		expect(matrix.stores.msix.naiaBridgeResources).toEqual(expectedResources);
 		expect(matrix.stores.steam.naiaBridgeResources).toEqual(expectedResources);

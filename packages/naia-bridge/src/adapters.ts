@@ -1,8 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CliAdapterRegistry, createBuiltinCliPresets } from "./adapter-registry.js";
+import { fileURLToPath } from "node:url";
+import {
+	CliAdapterRegistry,
+	type CliInvocationOptions,
+	createBuiltinCliPresets,
+} from "./adapter-registry.js";
 import {
 	type DnsLookupFn,
 	validateModelName,
@@ -88,6 +94,48 @@ export interface ExecutionManagerOptions {
 	platform?: NodeJS.Platform;
 	env?: NodeJS.ProcessEnv;
 	spawnImpl?: typeof spawn;
+	mcpEntrypoint?: string | null;
+	mcpStateDir?: string;
+}
+
+const DEFAULT_PACKAGE_ROOT = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"..",
+);
+
+/**
+ * Resolves the `@nextain/naia-mcp` stdio server entrypoint across staged desktop,
+ * hoisted `node_modules`, and monorepo sibling layouts. Returns `null` if absent.
+ */
+export async function resolveNaiaMcpEntrypoint(options?: {
+	searchRoots?: string[];
+}): Promise<string | null> {
+	const roots =
+		options?.searchRoots && options.searchRoots.length > 0
+			? options.searchRoots
+			: [DEFAULT_PACKAGE_ROOT];
+	const relativeCandidates = [
+		"naia-mcp/bin/naia-mcp.mjs",
+		"node_modules/@nextain/naia-mcp/bin/naia-mcp.mjs",
+		"../naia-mcp/bin/naia-mcp.mjs",
+		"naia-mcp/dist/index.js",
+		"node_modules/@nextain/naia-mcp/dist/index.js",
+		"../naia-mcp/dist/index.js",
+	];
+	for (const root of roots) {
+		for (const rel of relativeCandidates) {
+			const candidate = path.resolve(root, rel);
+			try {
+				const stat = await fs.stat(candidate);
+				if (stat.isFile()) {
+					return candidate;
+				}
+			} catch {
+				// try next candidate
+			}
+		}
+	}
+	return null;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -111,7 +159,7 @@ function getBuiltinPresetMap() {
 export function buildCliArgv(
 	adapter: CliAdapterId,
 	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove">,
-	options: { allowAutoApprove?: boolean } = {},
+	options: CliInvocationOptions = {},
 ): string[] {
 	const preset = getBuiltinPresetMap().get(adapter);
 	if (preset) {
@@ -394,6 +442,8 @@ export class ExecutionManager {
 	private readonly platform?: NodeJS.Platform;
 	private readonly env?: NodeJS.ProcessEnv;
 	private readonly spawnImpl?: typeof spawn;
+	private readonly mcpEntrypoint?: string | null;
+	private readonly mcpStateDir?: string;
 
 	private readonly activeControllers = new Map<string, AbortController>();
 
@@ -418,6 +468,8 @@ export class ExecutionManager {
 		this.platform = options.platform;
 		this.env = options.env;
 		this.spawnImpl = options.spawnImpl;
+		this.mcpEntrypoint = options.mcpEntrypoint;
+		this.mcpStateDir = options.mcpStateDir;
 	}
 
 	activeCount(): number {
@@ -537,23 +589,78 @@ export class ExecutionManager {
 			return;
 		}
 
+		// [C1] Inject @nextain/naia-mcp server config for MCP-capable CLI adapters
+		let mcpEntry: string | null = null;
+		let tmpMcpConfigPath: string | null = null;
+		const invocationOpts: CliInvocationOptions = {
+			allowAutoApprove: this.allowAutoApprove,
+		};
+		if (adapter.capabilities?.mcp === true && this.mcpEntrypoint !== null) {
+			mcpEntry =
+				typeof this.mcpEntrypoint === "string"
+					? this.mcpEntrypoint.trim() || null
+					: await resolveNaiaMcpEntrypoint();
+			if (mcpEntry) {
+				const mcpServerCommand = process.execPath;
+				const mcpServerArgs = [mcpEntry];
+				if (this.mcpStateDir) {
+					mcpServerArgs.push("--state-dir", this.mcpStateDir);
+				}
+				for (const ws of this.workspaceAllow) {
+					mcpServerArgs.push("--workspace-allow", ws);
+				}
+				if (adapter.id === "codex") {
+					invocationOpts.mcpServerCommand = mcpServerCommand;
+					invocationOpts.mcpServerArgs = mcpServerArgs;
+				} else {
+					tmpMcpConfigPath = path.join(
+						os.tmpdir(),
+						`naia-mcp-cfg-${process.pid}-${crypto.randomUUID()}.json`,
+					);
+					await fs.writeFile(
+						tmpMcpConfigPath,
+						JSON.stringify({
+							mcpServers: {
+								naia: {
+									command: mcpServerCommand,
+									args: mcpServerArgs,
+								},
+							},
+						}),
+						{ encoding: "utf8", mode: 0o600 },
+					);
+					invocationOpts.mcpConfigPath = tmpMcpConfigPath;
+				}
+			}
+		}
+
 		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
-		const argv = adapter.buildInvocation(req, { allowAutoApprove: this.allowAutoApprove });
+		const argv = adapter.buildInvocation(req, invocationOpts);
 
 		const promptText = buildPromptText(req);
 		const stdinPayload = adapter.encodeStdin(promptText);
-		const childEnv = adapter.envAllow
+		const childEnv: NodeJS.ProcessEnv = adapter.envAllow
 			? Object.fromEntries(
 					adapter.envAllow
 						.map((k) => [k, (this.env ?? process.env)[k]])
 						.filter(([, v]) => v !== undefined),
 				)
-			: undefined;
+			: {};
+		if (mcpEntry) {
+			childEnv.NAIA_MCP_ENTRY = mcpEntry;
+		}
+		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 
-		await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
-			extractSessionId: adapter.extractSessionId,
-			extraEnv: childEnv,
-		});
+		try {
+			await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
+				extractSessionId: adapter.extractSessionId,
+				extraEnv,
+			});
+		} finally {
+			if (tmpMcpConfigPath) {
+				await fs.unlink(tmpMcpConfigPath).catch(() => {});
+			}
+		}
 	}
 
 	private async runSsh(

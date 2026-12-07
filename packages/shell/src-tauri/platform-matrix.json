@@ -50,7 +50,9 @@
 			"bgm-sidecar/node_modules": "bgm-sidecar/node_modules",
 			"naia-bridge/bin": "naia-bridge/bin",
 			"naia-bridge/dist": "naia-bridge/dist",
-			"naia-bridge/package.json": "naia-bridge/package.json"
+			"naia-bridge/package.json": "naia-bridge/package.json",
+			"naia-bridge/naia-mcp": "naia-bridge/naia-mcp",
+			"naia-bridge/node_modules": "naia-bridge/node_modules"
 		},
 		"staging": {
 			"agent": "required",
@@ -178,6 +180,10 @@
 					"naia-bridge/package.json",
 					"naia-bridge/bin/naia-bridge.mjs",
 					"naia-bridge/dist/index.js",
+					"naia-bridge/naia-mcp/package.json",
+					"naia-bridge/naia-mcp/bin/naia-mcp.mjs",
+					"naia-bridge/naia-mcp/dist/index.js",
+					"naia-bridge/node_modules/@nextain/naia-mcp/package.json",
 					"naia-distribution.txt"
 				],
 				"excludedFiles": [
@@ -315,7 +321,9 @@
 			"naiaBridgeResources": {
 				"naia-bridge/package.json": "naia-bridge/package.json",
 				"naia-bridge/bin": "naia-bridge/bin",
-				"naia-bridge/dist": "naia-bridge/dist"
+				"naia-bridge/dist": "naia-bridge/dist",
+				"naia-bridge/naia-mcp": "naia-bridge/naia-mcp",
+				"naia-bridge/node_modules": "naia-bridge/node_modules"
 			}
 		},
 		"steam": {
@@ -329,7 +337,9 @@
 			"naiaBridgeResources": {
 				"naia-bridge/package.json": "naia-bridge/package.json",
 				"naia-bridge/bin": "naia-bridge/bin",
-				"naia-bridge/dist": "naia-bridge/dist"
+				"naia-bridge/dist": "naia-bridge/dist",
+				"naia-bridge/naia-mcp": "naia-bridge/naia-mcp",
+				"naia-bridge/node_modules": "naia-bridge/node_modules"
 			}
 		},
 		"mas": {

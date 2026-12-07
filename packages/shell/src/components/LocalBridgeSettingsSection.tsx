@@ -782,7 +782,7 @@ export function LocalBridgeSettingsSection({
 						</button>
 					</div>
 					<div className="settings-hint" data-testid="local-bridge-pair-help">
-						터미널에서 node ./bin/naia-bridge.mjs를 실행하면 출력되는 6자리
+						터미널에서 npx @nextain/naia-bridge를 실행하면 출력되는 6자리
 						Pairing code를 입력하세요. (데스크톱 앱은 위 &apos;내장 브리지
 						시작&apos;으로 자동 페어링됩니다)
 					</div>

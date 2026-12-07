@@ -36,7 +36,7 @@ fn is_valid_knowledge_scope(scope: &str) -> bool {
     !trimmed.ends_with(['.', ' '])
 }
 
-fn atomic_write_file(target: &Path, content: &str) -> Result<(), String> {
+fn atomic_write_bytes(target: &Path, content: &[u8]) -> Result<(), String> {
     let parent = target
         .parent()
         .ok_or_else(|| "target path has no parent directory".to_string())?;
@@ -53,6 +53,10 @@ fn atomic_write_file(target: &Path, content: &str) -> Result<(), String> {
         fs::write(target, content).map_err(|e| format!("{rename_err}; fallback write failed: {e}"))?;
     }
     Ok(())
+}
+
+fn atomic_write_file(target: &Path, content: &str) -> Result<(), String> {
+    atomic_write_bytes(target, content.as_bytes())
 }
 
 fn resolve_jailed_path(adk_path: &str, rel_path: &str) -> Result<PathBuf, String> {
@@ -494,6 +498,93 @@ pub fn adk_write_file(adk_path: String, rel_path: String, content: String) -> Re
     let target = resolve_jailed_path(&adk_path, trimmed)?;
     atomic_write_file(&target, &content)?;
     Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn adk_read_file_base64(adk_path: String, rel_path: String) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err("invalid file path".to_string());
+    }
+    let target = resolve_jailed_path(&adk_path, trimmed)?;
+    if !target.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+    Ok(Some(base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+pub fn adk_write_file_base64(
+    adk_path: String,
+    rel_path: String,
+    data_base64: String,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err("invalid file path".to_string());
+    }
+    let target = resolve_jailed_path(&adk_path, trimmed)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .map_err(|e| format!("invalid base64 payload: {e}"))?;
+    atomic_write_bytes(&target, &bytes)?;
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn adk_remove_file(adk_path: String, rel_path: String) -> Result<bool, String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err("invalid file path".to_string());
+    }
+    let canonical_base = resolve_jailed_path(&adk_path, ".")?;
+    let target = resolve_jailed_path(&adk_path, trimmed)?;
+    if target == canonical_base {
+        return Err("cannot remove ADK root".to_string());
+    }
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.is_dir() {
+        return Err("path is a directory".to_string());
+    }
+    fs::remove_file(&target).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn adk_remove_dir(adk_path: String, rel_path: String) -> Result<bool, String> {
+    let trimmed = rel_path.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed == "." {
+        return Err("cannot remove ADK root".to_string());
+    }
+    let canonical_base = resolve_jailed_path(&adk_path, ".")?;
+    let target = resolve_jailed_path(&adk_path, trimmed)?;
+    if target == canonical_base {
+        return Err("cannot remove ADK root".to_string());
+    }
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("symlink escape forbidden".to_string());
+    }
+    if !meta.is_dir() {
+        return Err("path is not a directory".to_string());
+    }
+    let canonical_target = fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    if !canonical_target.starts_with(&canonical_base) || canonical_target == canonical_base {
+        return Err("symlink escape forbidden".to_string());
+    }
+    fs::remove_dir_all(&canonical_target).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1323,5 +1414,95 @@ mod tests {
         fs::remove_dir_all(&adk).unwrap();
         fs::remove_dir_all(&ext_allowed).unwrap();
         fs::remove_dir_all(&ext_denied).unwrap();
+    }
+
+    #[test]
+    fn adk_binary_base64_roundtrip_and_remove_jail() {
+        use base64::Engine as _;
+        let adk = temp_dir("bin_and_rm");
+        let outside = temp_dir("bin_outside");
+        let adk_str = adk.to_string_lossy().to_string();
+
+        // Arbitrary binary bytes (ZIP/XLSX/HWPX magic + invalid UTF-8 sequences)
+        let raw_bytes: Vec<u8> = vec![0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00, 0x80, 0x9f, 0xc0];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_bytes);
+
+        let written = adk_write_file_base64(
+            adk_str.clone(),
+            "work/report.xlsx".to_string(),
+            encoded.clone(),
+        )
+        .unwrap();
+        assert_eq!(written, "work/report.xlsx");
+
+        let read_back = adk_read_file_base64(adk_str.clone(), "work/report.xlsx".to_string())
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_back, encoded);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&read_back)
+            .unwrap();
+        assert_eq!(decoded, raw_bytes);
+
+        // Missing file returns Ok(None)
+        assert_eq!(
+            adk_read_file_base64(adk_str.clone(), "work/missing.xlsx".to_string()).unwrap(),
+            None
+        );
+
+        // Reject root deletion & path traversal
+        assert!(adk_remove_dir(adk_str.clone(), "".to_string()).is_err());
+        assert!(adk_remove_dir(adk_str.clone(), ".".to_string()).is_err());
+        assert!(adk_remove_dir(adk_str.clone(), "../".to_string()).is_err());
+        assert!(adk_remove_file(adk_str.clone(), ".".to_string()).is_err());
+        assert!(adk_remove_file(adk_str.clone(), "../escape.bin".to_string()).is_err());
+
+        // Reject symlink escape on unix
+        #[cfg(unix)]
+        {
+            fs::write(outside.join("secret.bin"), b"secret").unwrap();
+            std::os::unix::fs::symlink(&outside, adk.join("escape_link")).unwrap();
+            assert!(adk_read_file_base64(
+                adk_str.clone(),
+                "escape_link/secret.bin".to_string()
+            )
+            .is_err());
+            assert!(adk_write_file_base64(
+                adk_str.clone(),
+                "escape_link/pwn.bin".to_string(),
+                encoded.clone(),
+            )
+            .is_err());
+            assert!(adk_remove_dir(adk_str.clone(), "escape_link".to_string()).is_err());
+            assert!(adk_remove_file(adk_str.clone(), "escape_link/secret.bin".to_string()).is_err());
+            // Ensure outside directory is untouched
+            assert!(outside.join("secret.bin").exists());
+        }
+
+        // Remove file & idempotent second remove
+        assert_eq!(
+            adk_remove_file(adk_str.clone(), "work/report.xlsx".to_string()).unwrap(),
+            true
+        );
+        assert!(!adk.join("work/report.xlsx").exists());
+        assert_eq!(
+            adk_remove_file(adk_str.clone(), "work/report.xlsx".to_string()).unwrap(),
+            false
+        );
+
+        // Remove nested dir & idempotent second remove
+        adk_write_file_base64(adk_str.clone(), "work/sub/a.bin".to_string(), encoded).unwrap();
+        assert_eq!(
+            adk_remove_dir(adk_str.clone(), "work".to_string()).unwrap(),
+            true
+        );
+        assert!(!adk.join("work").exists());
+        assert_eq!(
+            adk_remove_dir(adk_str.clone(), "work".to_string()).unwrap(),
+            false
+        );
+
+        fs::remove_dir_all(&adk).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }

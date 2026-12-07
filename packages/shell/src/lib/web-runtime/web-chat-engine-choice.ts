@@ -9,7 +9,6 @@ import {
 	getWebChatEngine,
 	isMobileBrowserRuntime,
 	resolveAutoWebChatEngine,
-	setLocalBridgeAgent,
 	setWebChatEngine,
 	type WebChatEngine,
 } from "./web-engine-select";
@@ -36,25 +35,11 @@ function readLocalBridgeTokenFast(): string | null {
 	return null;
 }
 
-async function restoreLocalBridgeRuntime(): Promise<void> {
-	const [
-		{ createDefaultBridgeApprovalHandler, createLocalBridgeAgent },
-		{ emitWebEvent },
-		{ createLocalBridgeWebFs },
-		{ setLocalBridgeWebFs },
-	] = await Promise.all([
-		import("./local-bridge-client"),
-		import("./event-bus"),
-		import("./local-bridge-fs"),
-		import("./web-fs"),
-	]);
-	setLocalBridgeAgent(
-		createLocalBridgeAgent({
-			emit: emitWebEvent,
-			onApprovalRequired: createDefaultBridgeApprovalHandler(),
-		}),
+async function restoreLocalBridgeRuntime(baseUrl?: string): Promise<void> {
+	const { activateLocalBridgeEngine } = await import(
+		"./local-bridge-lifecycle"
 	);
-	setLocalBridgeWebFs(createLocalBridgeWebFs());
+	activateLocalBridgeEngine(baseUrl ? { baseUrl } : undefined);
 }
 
 export type WebChatEngineSelectStatus = "ready" | "unavailable";
@@ -99,17 +84,33 @@ export interface LocalBridgeHydrateDeps {
 	hasLocalBridgeToken?: () => boolean;
 	restoreLocalBridge?: () => Promise<void>;
 	canAutoStartDesktopBridge?: () => boolean;
+	probeLocalBridgeHealth?: () => Promise<{ ok: boolean; baseUrl?: string }>;
 	autoStartDesktopBridge?: () => Promise<{ ok: boolean; baseUrl?: string }>;
 	activateLocalBridge?: (opts?: { baseUrl?: string }) => void | Promise<void>;
 }
 
+async function activateHydratedLocalBridge(
+	deps: LocalBridgeHydrateDeps | undefined,
+	baseUrl?: string,
+): Promise<void> {
+	if (deps?.activateLocalBridge) {
+		await deps.activateLocalBridge(baseUrl ? { baseUrl } : undefined);
+	} else if (deps?.restoreLocalBridge) {
+		await deps.restoreLocalBridge();
+	} else {
+		await restoreLocalBridgeRuntime(baseUrl);
+	}
+}
+
 /**
- * 저장된 `local-bridge` 선택을 복원한다 [R7-H3].
- * - 세션/로컬 스토리지에 토큰이 있으면 즉시 브릿지 에이전트·WebFS를 복원한다.
- * - 토큰이 없더라도 비-MAS 데스크톱(Tauri IPC 가용)에서는 기본 `persistToken: false`로
- *   재기동 시 세션 토큰이 비어 있을 수 있으므로, 곧바로 `direct`로 지우지 않고
- *   내장 사이드카 자동 시작·페어링(`autoStartAndPairDesktopBridge`) + `activateLocalBridgeEngine()`
- *   복원을 먼저 시도한다. 실제 실패한 경우에만 `"fallback"`을 반환해 호출부가 `direct`로 폴백한다.
+ * 저장된 `local-bridge` 선택을 복원한다 [R7-H3][R8-H3].
+ * - 웹/MAS 환경에서는 세션/로컬 스토리지에 토큰이 있으면 즉시 브릿지 에이전트·WebFS·워커 설정을 복원한다.
+ * - 비-MAS 데스크톱(Tauri IPC 가용)에서는 `persistToken: true`로 토큰이 남아 있더라도
+ *   이전 세션의 `--port 0` 사이드카가 종료되었을 수 있으므로 곧바로 `"ready"`를 단정하지 않고
+ *   `/health` 프로브로 도달 가능성을 확인한다.
+ *   - 도달 가능하면 `activateLocalBridgeEngine({ baseUrl })`로 에이전트·WebFS·워커 설정을 동기화한다.
+ *   - 도달 불가하거나 토큰이 없으면 `autoStartAndPairDesktopBridge()` + `activateLocalBridgeEngine({ baseUrl })`로
+ *     내장 사이드카를 재기동·재페어링하고, 실제 실패한 경우에만 `"fallback"`을 반환해 호출부가 `direct`로 폴백한다.
  */
 async function hydrateStoredLocalBridge(
 	readStored: () => WebChatEngine,
@@ -118,16 +119,16 @@ async function hydrateStoredLocalBridge(
 	const hasTok = (
 		deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
 	)();
-	if (hasTok) {
-		if (!getLocalBridgeAgent()) {
-			await (deps?.restoreLocalBridge ?? restoreLocalBridgeRuntime)();
-		}
-		return "ready";
-	}
 	const canAutoStart = (
 		deps?.canAutoStartDesktopBridge ??
 		(() => !isWebMode() && !isMasWebCore() && isDesktopBridgeIpcAvailable())
 	)();
+	if (hasTok && !canAutoStart) {
+		if (!getLocalBridgeAgent()) {
+			await activateHydratedLocalBridge(deps);
+		}
+		return "ready";
+	}
 	if (!canAutoStart) {
 		return "fallback";
 	}
@@ -140,6 +141,31 @@ async function hydrateStoredLocalBridge(
 	const myEpoch = installEpoch;
 	const promise = (async (): Promise<"ready" | "fallback"> => {
 		try {
+			if (hasTok) {
+				const probeHealth =
+					deps?.probeLocalBridgeHealth ??
+					(async () => {
+						const { loadLocalBridgeConfig, probeLocalBridge } = await import(
+							"./local-bridge-client"
+						);
+						const baseUrl = loadLocalBridgeConfig().baseUrl;
+						const health = await probeLocalBridge(baseUrl);
+						return { ok: Boolean(health?.ok), baseUrl };
+					});
+				let probeRes: { ok: boolean; baseUrl?: string } = { ok: false };
+				try {
+					probeRes = await probeHealth();
+				} catch {
+					probeRes = { ok: false };
+				}
+				if (myEpoch !== installEpoch || readStored() !== "local-bridge") {
+					return "fallback";
+				}
+				if (probeRes.ok) {
+					await activateHydratedLocalBridge(deps, probeRes.baseUrl);
+					return "ready";
+				}
+			}
 			const autoStart =
 				deps?.autoStartDesktopBridge ??
 				(async () => {
@@ -153,20 +179,7 @@ async function hydrateStoredLocalBridge(
 				return "fallback";
 			}
 			if (res.ok) {
-				if (deps?.activateLocalBridge) {
-					await deps.activateLocalBridge(
-						res.baseUrl ? { baseUrl: res.baseUrl } : undefined,
-					);
-				} else if (deps?.restoreLocalBridge) {
-					await deps.restoreLocalBridge();
-				} else {
-					const { activateLocalBridgeEngine } = await import(
-						"./local-bridge-lifecycle"
-					);
-					activateLocalBridgeEngine(
-						res.baseUrl ? { baseUrl: res.baseUrl } : undefined,
-					);
-				}
+				await activateHydratedLocalBridge(deps, res.baseUrl);
 				return "ready";
 			}
 			return "fallback";

@@ -1,4 +1,7 @@
 import {
+	type LocalBridgeApprovalHandler,
+	createDefaultBridgeApprovalHandler,
+	fetchWithLocalBridgeApproval,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	resolveBridgeFetch,
@@ -10,6 +13,7 @@ export interface LocalBridgeWebFsOptions {
 	baseUrl?: () => string;
 	getToken?: () => string | null;
 	fetchImpl?: typeof fetch;
+	onApprovalRequired?: LocalBridgeApprovalHandler;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -61,11 +65,29 @@ export function createLocalBridgeWebFs(
 		if (init?.body) {
 			headers["Content-Type"] = "application/json";
 		}
-		const res = await effectiveFetch(`${getBaseUrl()}${pathname}`, {
-			method: init?.method ?? "GET",
+		const method = init?.method ?? "GET";
+		const url = `${getBaseUrl()}${pathname}`;
+		const reqInit: RequestInit = {
+			method,
 			headers,
 			body: init?.body ? JSON.stringify(init.body) : undefined,
-		});
+		};
+		const res =
+			method === "POST"
+				? await fetchWithLocalBridgeApproval(url, reqInit, {
+						fetchImpl: effectiveFetch,
+						onApprovalRequired:
+							opts.onApprovalRequired ??
+							createDefaultBridgeApprovalHandler({
+								baseUrl: getBaseUrl(),
+								token,
+								fetchImpl: effectiveFetch,
+							}),
+					})
+				: await effectiveFetch(url, reqInit);
+		if (res.status === 202) {
+			throw new Error("local_bridge_fs_approval_required");
+		}
 		if (!res.ok) {
 			throw new Error(`local_bridge_fs_http_${res.status}`);
 		}

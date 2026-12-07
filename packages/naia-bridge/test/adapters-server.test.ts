@@ -61,6 +61,8 @@ process.stdin.on("end", () => {
 			host: "127.0.0.1",
 			port: 0,
 			stateDir,
+			workspaceAllow: [stateDir],
+			mcpEntrypoint: null,
 			resolveCliBin: (adapter) => (adapter === "agy" ? mockCli : null),
 		});
 		const token = await pairAndGetToken(handle.port, handle.pairingCode);
@@ -158,6 +160,7 @@ for (let i = 0; i < 64; i++) process.stdout.write(chunk);
 			host: "127.0.0.1",
 			port: 0,
 			stateDir,
+			workspaceAllow: [stateDir],
 			maxOutputBytes: 16 * 1024, // 16KB cap for fast test (default is 10MB)
 			maxConcurrency: 2,
 			resolveCliBin: (adapter) =>

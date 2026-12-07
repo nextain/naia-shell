@@ -14,6 +14,13 @@ import {
 	loadOrCreateBridgeIdentity,
 } from "../dist/index.js";
 
+export function formatHostForUrl(host) {
+	if (typeof host === "string" && host.includes(":") && !host.startsWith("[")) {
+		return `[${host}]`;
+	}
+	return host;
+}
+
 export function parseArgs(argv) {
 	const opts = {
 		host: "127.0.0.1",
@@ -25,7 +32,7 @@ export function parseArgs(argv) {
 		allowLanOpenAi: false,
 		allowLanVoice: false,
 		allowNonLoopbackBind: false,
-		requireApproval: false,
+		requireApproval: true,
 		allowExec: false,
 		allowBrowser: false,
 		allowBrowserLoopbackPorts: [],
@@ -92,6 +99,9 @@ export function parseArgs(argv) {
 				break;
 			case "--require-approval":
 				opts.requireApproval = true;
+				break;
+			case "--no-require-approval":
+				opts.requireApproval = false;
 				break;
 			case "--allow-exec":
 				opts.allowExec = true;
@@ -185,6 +195,7 @@ async function main() {
 		...(opts.adaptersConfig ? { adaptersConfigPath: opts.adaptersConfig } : {}),
 	});
 
+	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
 	let relayClient = null;
 	if (opts.relayUrl) {
 		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
@@ -195,8 +206,9 @@ async function main() {
 			identity,
 			pairingStore: handle.pairingStore,
 			executionManager: handle.executionManager,
+			turnHooks,
 			pairingCodeHash: hashPairingCode(handle.pairingCode),
-			localBaseUrl: `http://${handle.host}:${handle.port}`,
+			localBaseUrl: baseUrl,
 		});
 		if (!opts.printReadyJson) {
 			process.stderr.write(
@@ -217,7 +229,7 @@ async function main() {
 		);
 	} else {
 		process.stderr.write(
-			`naia-bridge listening on http://${handle.host}:${handle.port}\n`,
+			`naia-bridge listening on ${baseUrl}\n`,
 		);
 		process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
 	}

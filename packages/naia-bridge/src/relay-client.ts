@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import type { ExecutionManager } from "./adapters.js";
+import { type ExecutionManager, validateSessionId } from "./adapters.js";
+import type { TurnMemoryHooks } from "./hooks.js";
 import type { PairingStore } from "./pairing.js";
 import {
 	type BridgeIdentity,
@@ -61,6 +62,7 @@ export interface RelayBridgeClientOptions {
 	identity?: BridgeIdentity;
 	pairingStore: PairingStore;
 	executionManager: ExecutionManager;
+	turnHooks?: TurnMemoryHooks;
 	pairingCode?: string;
 	pairingCodeHash?: string;
 	localBaseUrl?: string;
@@ -697,9 +699,18 @@ export function createRelayBridgeClient(
 					return;
 				}
 
-				const disallowed = rejectDisallowedRequestFields(
-					frame as unknown as Record<string, unknown>,
-				);
+				const rawObj = (() => {
+					try {
+						const parsedRaw = JSON.parse(raw);
+						return parsedRaw && typeof parsedRaw === "object" && !Array.isArray(parsedRaw)
+							? (parsedRaw as Record<string, unknown>)
+							: null;
+					} catch {
+						return null;
+					}
+				})();
+				const frameRecord = frame as unknown as Record<string, unknown>;
+				const disallowed = rejectDisallowedRequestFields(rawObj ?? frameRecord);
 				if (disallowed) {
 					sendFrame({
 						type: "chat_error",
@@ -723,6 +734,64 @@ export function createRelayBridgeClient(
 					}
 				}
 
+				const rawSessionId =
+					typeof frameRecord.sessionId === "string"
+						? frameRecord.sessionId.trim()
+						: typeof rawObj?.sessionId === "string"
+							? rawObj.sessionId.trim()
+							: undefined;
+				const sessionId = rawSessionId && rawSessionId.length > 0 ? rawSessionId : undefined;
+				if (sessionId !== undefined && !validateSessionId(sessionId)) {
+					sendFrame({
+						type: "chat_error",
+						requestId: frame.requestId,
+						code: "invalid_session_id",
+						message: "Invalid sessionId format",
+					});
+					return;
+				}
+				const autoApprove =
+					frameRecord.autoApprove === true || rawObj?.autoApprove === true;
+				const memoryNamespace =
+					typeof frameRecord.memoryNamespace === "string"
+						? frameRecord.memoryNamespace
+						: typeof rawObj?.memoryNamespace === "string"
+							? rawObj.memoryNamespace
+							: undefined;
+
+				let prompt = frame.prompt;
+				let messages = frame.messages;
+				const originalUserText = (() => {
+					if (Array.isArray(messages)) {
+						for (let i = messages.length - 1; i >= 0; i--) {
+							if (messages[i]?.role === "user" && typeof messages[i]?.content === "string") {
+								return messages[i].content;
+							}
+						}
+					}
+					return prompt ?? "";
+				})();
+
+				if (options.turnHooks) {
+					try {
+						const before = await options.turnHooks.beforeTurn({
+							messages,
+							prompt,
+							namespace: memoryNamespace,
+						});
+						if (messages !== undefined) {
+							messages = before.messages;
+						} else if (before.prompt !== undefined) {
+							prompt = before.prompt;
+						}
+					} catch (err) {
+						console.error("[naia-bridge] relay turnHook failed:", err);
+					}
+				}
+
+				let extractedSessionId = sessionId;
+				let assistantBuffer = "";
+
 				// Run turn concurrently so multiple requests can multiplex over the relay
 				void options.executionManager.runChatTurn(
 					{
@@ -731,12 +800,42 @@ export function createRelayBridgeClient(
 						model: frame.model,
 						target: frame.target,
 						endpoint: frame.endpoint,
-						messages: frame.messages,
-						prompt: frame.prompt,
+						messages,
+						prompt,
 						cwd: frame.cwd,
+						sessionId,
+						autoApprove,
 					},
 					{
+						onStatus: (stage, summary, detail) => {
+							sendFrame({
+								type: "rpc_chunk",
+								requestId: frame.requestId,
+								event: "status",
+								data: {
+									requestId: frame.requestId,
+									stage,
+									summary,
+									...(detail !== undefined ? { detail } : {}),
+								},
+							});
+						},
+						onStderr: (text) => {
+							sendFrame({
+								type: "rpc_chunk",
+								requestId: frame.requestId,
+								event: "stderr",
+								data: {
+									requestId: frame.requestId,
+									text,
+								},
+							});
+						},
+						onSessionId: (sid) => {
+							extractedSessionId = sid;
+						},
 						onDelta: (text) => {
+							assistantBuffer += text;
 							sendFrame({
 								type: "chat_delta",
 								requestId: frame.requestId,
@@ -747,7 +846,20 @@ export function createRelayBridgeClient(
 							sendFrame({
 								type: "chat_done",
 								requestId: frame.requestId,
-							});
+								...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+							} as RelayFrame);
+							if (options.turnHooks) {
+								void options.turnHooks
+									.afterTurn({
+										userText: originalUserText,
+										assistantText: assistantBuffer,
+										namespace: memoryNamespace,
+										sourcePath: frame.cwd,
+									})
+									.catch((err) => {
+										console.error("[naia-bridge] relay turnHook failed:", err);
+									});
+							}
 						},
 						onError: (code, message) => {
 							sendFrame({

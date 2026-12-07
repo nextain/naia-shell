@@ -62,6 +62,7 @@ describe("B-FIX-3 Regression Suite (relay health, lease standby, agent-fs isolat
 			host: "127.0.0.1",
 			port: 0,
 			stateDir,
+			workspaceAllow: [userWs, agentWs],
 			workspaceDir: userWs,
 			agentWorkspaceDir: agentWs,
 			allowBrowser: true,

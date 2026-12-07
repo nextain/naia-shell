@@ -211,7 +211,29 @@ type MasAdkRpcMethod =
 	| "write_naia_knowledge_kb"
 	| "adk_read_file"
 	| "adk_write_file"
+	| "adk_read_file_base64"
+	| "adk_write_file_base64"
+	| "adk_remove_file"
+	| "adk_remove_dir"
 	| "adk_list_dir";
+
+function masBytesToBase64(bytes: Uint8Array): string {
+	let binary = "";
+	const chunkSize = 0x8000;
+	for (let i = 0; i < bytes.length; i += chunkSize) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+	}
+	return btoa(binary);
+}
+
+function masBase64ToBytes(b64: string): Uint8Array {
+	const binary = atob(b64);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		out[i] = binary.charCodeAt(i);
+	}
+	return out;
+}
 
 const WEB_MEMORY_KNOWLEDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(
 	WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
@@ -1202,40 +1224,68 @@ self.addEventListener("message", (event: MessageEvent) => {
 		};
 
 		const makeMasAdkDirectoryHandle = (prefix: readonly string[] = []) => {
-			const makeFileHandle = (fileRelPath: string, initialContent?: string) => ({
+			const makeFileHandle = (fileRelPath: string, initialBase64?: string) => ({
 				kind: "file" as const,
 				name: fileRelPath.split("/").pop() ?? fileRelPath,
 				async getFile() {
-					const content =
-						initialContent !== undefined
-							? initialContent
-							: await callMasAdkRpc<string | null>("adk_read_file", {
+					const b64 =
+						initialBase64 !== undefined
+							? initialBase64
+							: await callMasAdkRpc<string | null>("adk_read_file_base64", {
 									relPath: fileRelPath,
 								});
-					if (typeof content !== "string") {
+					if (typeof b64 !== "string") {
 						throw makeNotFoundError(fileRelPath);
 					}
-					const bytes = new TextEncoder().encode(content);
+					const bytes = masBase64ToBytes(b64);
 					return {
 						size: bytes.byteLength,
-						text: async () => content,
-						arrayBuffer: async () => bytes.buffer,
+						text: async () => new TextDecoder().decode(bytes),
+						arrayBuffer: async () =>
+							bytes.buffer.slice(
+								bytes.byteOffset,
+								bytes.byteOffset + bytes.byteLength,
+							),
 					};
 				},
 				async createWritable() {
-					const chunks: string[] = [];
+					const chunks: Uint8Array[] = [];
+					const textChunks: string[] = [];
+					let hasBinary = false;
 					return {
-						async write(data: string | Blob) {
+						async write(data: string | Blob | Uint8Array | ArrayBuffer) {
 							if (typeof data === "string") {
+								textChunks.push(data);
+								chunks.push(new TextEncoder().encode(data));
+							} else if (data instanceof Uint8Array) {
+								hasBinary = true;
 								chunks.push(data);
+							} else if (data instanceof ArrayBuffer) {
+								hasBinary = true;
+								chunks.push(new Uint8Array(data));
 							} else {
-								chunks.push(await data.text());
+								hasBinary = true;
+								chunks.push(new Uint8Array(await data.arrayBuffer()));
 							}
 						},
 						async close() {
-							await callMasAdkRpc("adk_write_file", {
+							if (!hasBinary) {
+								await callMasAdkRpc("adk_write_file", {
+									relPath: fileRelPath,
+									content: textChunks.join(""),
+								});
+								return;
+							}
+							const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+							const merged = new Uint8Array(total);
+							let offset = 0;
+							for (const c of chunks) {
+								merged.set(c, offset);
+								offset += c.byteLength;
+							}
+							await callMasAdkRpc("adk_write_file_base64", {
 								relPath: fileRelPath,
-								content: chunks.join(""),
+								dataBase64: masBytesToBase64(merged),
 							});
 						},
 					};
@@ -1270,19 +1320,53 @@ self.addEventListener("message", (event: MessageEvent) => {
 				async getFileHandle(name: string, opts?: { create?: boolean }) {
 					const fileRelPath = [...prefix, name].join("/");
 					if (!opts?.create) {
-						const content = await callMasAdkRpc<string | null>(
-							"adk_read_file",
+						const b64 = await callMasAdkRpc<string | null>(
+							"adk_read_file_base64",
 							{ relPath: fileRelPath },
 						).catch(() => null);
-						if (typeof content !== "string") {
+						if (typeof b64 !== "string") {
 							throw makeNotFoundError(fileRelPath);
 						}
-						return makeFileHandle(fileRelPath, content);
+						return makeFileHandle(fileRelPath, b64);
 					}
 					return makeFileHandle(fileRelPath);
 				},
-				async removeEntry(_name: string, _opts?: { recursive?: boolean }) {
-					// Native MAS ADK jail is read/write only (no recursive delete RPC).
+				async removeEntry(name: string, opts?: { recursive?: boolean }) {
+					const targetRelPath = [...prefix, name].join("/");
+					if (!targetRelPath) {
+						throw new Error("cannot remove ADK root");
+					}
+					if (opts?.recursive) {
+						try {
+							await callMasAdkRpc("adk_remove_dir", {
+								relPath: targetRelPath,
+							});
+							return;
+						} catch (err) {
+							const msg = err instanceof Error ? err.message : String(err);
+							if (!msg.includes("not a directory")) {
+								throw err;
+							}
+						}
+						await callMasAdkRpc("adk_remove_file", {
+							relPath: targetRelPath,
+						});
+						return;
+					}
+					try {
+						await callMasAdkRpc("adk_remove_file", {
+							relPath: targetRelPath,
+						});
+					} catch (err) {
+						const msg = err instanceof Error ? err.message : String(err);
+						if (msg.includes("is a directory")) {
+							await callMasAdkRpc("adk_remove_dir", {
+								relPath: targetRelPath,
+							});
+							return;
+						}
+						throw err;
+					}
 				},
 				async *keys(): AsyncIterable<string> {
 					const relPath = prefix.join("/");

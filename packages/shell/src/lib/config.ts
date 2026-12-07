@@ -860,7 +860,7 @@ export function isReadyToChat(): boolean {
 		config.provider === "grok" ||
 		config.provider === "ollama" ||
 		config.provider === "vllm" ||
-		(isWebMode() && config.provider === "webllm");
+		(usesWebAgentCore() && config.provider === "webllm");
 	return noKeyNeeded || !!config.apiKey || !!config.naiaKey;
 }
 

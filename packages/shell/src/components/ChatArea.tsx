@@ -3793,7 +3793,7 @@ export function ChatArea({
 		// The active local engine can differ from the workspace preference.
 		const runningWebModel = getWebModelStatus();
 		const savedModel =
-			(isWebMode() && activeProvider === "webllm" && runningWebModel.phase === "ready"
+			(usesWebAgentCore() && activeProvider === "webllm" && runningWebModel.phase === "ready"
 				? runningWebModel.model
 				: configuredModel) ||
 			getDefaultLlmModel(activeProvider) ||
@@ -7258,7 +7258,7 @@ export function ChatArea({
 									webCloudRecovery) && (
 									<WebModelStatusBar
 										scrollDuringSetup={webWorkspacePending}
-										offerCloudRecovery={isWebMode() && !isKioskDemo()}
+										offerCloudRecovery={usesWebAgentCore() && !isKioskDemo()}
 										cloudRecoveryOnly={webCloudRecovery}
 										onRetry={canStartLocalModel ? startLocalModel : undefined}
 										onSwitchModel={

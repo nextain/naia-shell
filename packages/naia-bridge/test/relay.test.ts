@@ -462,7 +462,10 @@ describe("Phase 3 Outbound WSS Relay (Protocol, Server, Client, E2E)", () => {
 				prompt: "SLOW_ABORT_TEST",
 			}),
 		);
-		const firstDelta = await clientInbox.next();
+		let firstDelta = await clientInbox.next();
+		while (firstDelta.type === "rpc_chunk" && firstDelta.event === "status") {
+			firstDelta = await clientInbox.next();
+		}
 		expect(firstDelta.type).toBe("chat_delta");
 
 		clientWs.send(

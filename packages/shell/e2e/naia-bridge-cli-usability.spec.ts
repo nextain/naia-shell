@@ -460,8 +460,11 @@ test.describe("NAIA Bridge + Real Web Shell CLI Usability E2E", () => {
 		expect(adapterIds).toContain("mock-cli");
 		expect(adapterIds).toContain("mock-cli-alt");
 
-		// 2. Verify workspace FS read/write inside temp workspace and fail-closed path escape rejection
-		const fsCheck = await page.evaluate(async (baseUrl) => {
+		// 2. Verify workspace FS read/write inside temp workspace (with 202 approval UX!) and fail-closed path escape rejection
+		const fsApprovalCard = page.getByTestId("chat-approval-card");
+		const fsApprovalCodeEl = page.getByTestId("chat-approval-code");
+		const fsChatInput = page.locator(".naia-chat-area .chat-input");
+		const fsCheckPromise = page.evaluate(async (baseUrl) => {
 			const fsMod = await import("/src/lib/web-runtime/local-bridge-fs.ts");
 			const clientMod = await import(
 				"/src/lib/web-runtime/local-bridge-client.ts"
@@ -485,6 +488,15 @@ test.describe("NAIA Bridge + Real Web Shell CLI Usability E2E", () => {
 				escapeStatus: escapeRes.status,
 			};
 		}, bridge.baseUrl);
+
+		// Under --require-approval, writing a workspace file must trigger <ChatApprovalCard />
+		await expect(fsApprovalCard).toBeVisible({ timeout: 15_000 });
+		const fsApproveCode = (await fsApprovalCodeEl.textContent())?.trim() ?? "";
+		expect(fsApproveCode).toMatch(/^APPROVE-[A-Z0-9]+$/);
+		await fsChatInput.fill(fsApproveCode);
+		await fsChatInput.press("Enter");
+		const fsCheck = await fsCheckPromise;
+		await expect(fsApprovalCard).toHaveCount(0, { timeout: 10_000 });
 
 		expect(fsCheck.seedText).toBe("WORKSPACE_SEED_ALPHA_2026");
 		expect(fsCheck.readBack).toBe("BRIDGE_FS_WRITE_OK");

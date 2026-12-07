@@ -65,6 +65,8 @@ const NAIA_BRIDGE_RESOURCES = [
 	"naia-bridge/bin",
 	"naia-bridge/dist",
 	"naia-bridge/package.json",
+	"naia-bridge/naia-mcp",
+	"naia-bridge/node_modules",
 ];
 // base 에 있으면 dev/cargo check 가 즉사하는 스테이징 산출 경로 접두(R4 — copy_resources 무조건 실행)
 const STAGING_PREFIXES = [
@@ -1221,6 +1223,10 @@ describe("installer workflow integration contracts", () => {
 				"naia-bridge/package.json",
 				"naia-bridge/bin/naia-bridge.mjs",
 				"naia-bridge/dist/index.js",
+				"naia-bridge/naia-mcp/package.json",
+				"naia-bridge/naia-mcp/bin/naia-mcp.mjs",
+				"naia-bridge/naia-mcp/dist/index.js",
+				"naia-bridge/node_modules/@nextain/naia-mcp/package.json",
 				"naia-distribution.txt",
 			],
 			excludedFiles: ["uninstall.exe"],

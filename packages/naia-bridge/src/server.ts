@@ -16,6 +16,7 @@ import {
 	type ApprovalDecision,
 	type ApprovalScope,
 	BridgeApprovalCoordinator,
+	classifyExecRiskTier,
 	computeApprovalDigest,
 } from "./approval.js";
 import { AuditLogger } from "./audit-log.js";
@@ -286,6 +287,8 @@ export async function createBridgeServer(
 		platform: options.platform,
 		env: options.env,
 		spawnImpl: options.spawnImpl,
+		mcpEntrypoint: options.mcpEntrypoint,
+		mcpStateDir: options.mcpStateDir ?? options.stateDir,
 	});
 	const execAuditLog: ExecAuditEntry[] = [];
 
@@ -338,7 +341,9 @@ export async function createBridgeServer(
 
 		let url: URL;
 		try {
-			url = new URL(req.url ?? "/", `http://${bindHost}:${actualPort}`);
+			const urlHost =
+				bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost;
+			url = new URL(req.url ?? "/", `http://${urlHost}:${actualPort}`);
 		} catch {
 			sendJson(res, 400, { error: "invalid_url", message: "Malformed request URL" });
 			return;
@@ -850,17 +855,24 @@ export async function createBridgeServer(
 		// Local workspace filesystem endpoints (/v1/fs/*) & isolated agent filesystem (/v1/agent/fs/*) — Bearer auth + root jail enforced
 		if (pathname.startsWith("/v1/fs/") || pathname.startsWith("/v1/agent/fs/")) {
 			const isAgentFs = pathname.startsWith("/v1/agent/fs/");
+			if (isAgentFs && workspaceAllow.length === 0) {
+				sendJson(res, 403, {
+					error: "workspace_not_configured",
+					message: "No workspace directories are configured (--workspace-allow is required)",
+				});
+				return;
+			}
 			const fsPath = isAgentFs ? `/v1${pathname.slice("/v1/agent".length)}` : pathname;
 			const workspaceRoot = isAgentFs
 				? (options.agentWorkspaceDir ?? path.join(options.stateDir, "agent-workspace"))
 				: (options.workspaceDir ?? resolveDefaultWorkspaceDir());
-			const checkAgentFsApproval = async (
+			const checkFsApproval = async (
 				action: string,
 				summary: string,
 				bodyForDigest: Record<string, unknown>,
 				riskTier: "standard" | "destructive" = "standard",
 			): Promise<boolean> => {
-				if (!isAgentFs || options.requireApproval !== true) return true;
+				if (options.requireApproval !== true) return true;
 				const digest = computeApprovalDigest({
 					tokenId,
 					method,
@@ -872,12 +884,13 @@ export async function createBridgeServer(
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
 				const hasGrant =
 					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
-					approvalCoordinator.hasSessionGrant({
-						tokenId,
-						tool: action,
-						commandBasename: action,
-						cwd: workspaceRoot,
-					});
+					(riskTier !== "destructive" &&
+						approvalCoordinator.hasSessionGrant({
+							tokenId,
+							tool: action,
+							commandBasename: action,
+							cwd: workspaceRoot,
+						}));
 				if (hasGrant) {
 					return true;
 				}
@@ -891,7 +904,7 @@ export async function createBridgeServer(
 					commandBasename: action,
 				});
 				await auditLogger.record({
-					event: "agent_fs_approval_required",
+					event: isAgentFs ? "agent_fs_approval_required" : "fs_approval_required",
 					method,
 					path: pathname,
 					status: 202,
@@ -960,16 +973,33 @@ export async function createBridgeServer(
 						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
 						return;
 					}
+					const normalizedRel = rel.replace(/\\/g, "/").replace(/^\.\/+/, "");
+					const isShellInternalStateWrite =
+						!isAgentFs &&
+						!normalizedRel.includes("..") &&
+						(normalizedRel.startsWith("naia-adk/.ax/") ||
+							normalizedRel.startsWith("naia-adk/conversations/") ||
+							normalizedRel.startsWith("naia-adk/naia-settings/") ||
+							normalizedRel.startsWith("naia-settings/"));
 					if (
-						!(await checkAgentFsApproval(
-							"agent_fs_write",
-							`Write agent file ${rel.slice(0, 120)}`,
+						!isShellInternalStateWrite &&
+						!(await checkFsApproval(
+							isAgentFs ? "agent_fs_write" : "fs_write",
+							`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
 							{ path: rel, bytes: dataBuf.byteLength },
 						))
 					) {
 						return;
 					}
 					workspaceWriteBytes(workspaceRoot, rel, dataBuf);
+					recordAudit({
+						event: isAgentFs ? "agent_fs_write" : "fs_write",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { path: rel, bytes: dataBuf.byteLength },
+					});
 					sendJson(res, 200, { ok: true });
 					return;
 				}
@@ -996,9 +1026,9 @@ export async function createBridgeServer(
 					}
 					const rel = typeof body.path === "string" ? body.path : "";
 					if (
-						!(await checkAgentFsApproval(
-							"agent_fs_remove_file",
-							`Remove agent file ${rel.slice(0, 120)}`,
+						!(await checkFsApproval(
+							isAgentFs ? "agent_fs_remove_file" : "fs_remove_file",
+							`Remove ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
 							{ path: rel },
 							"destructive",
 						))
@@ -1006,6 +1036,14 @@ export async function createBridgeServer(
 						return;
 					}
 					workspaceRemoveFile(workspaceRoot, rel);
+					recordAudit({
+						event: isAgentFs ? "agent_fs_remove_file" : "fs_remove_file",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { path: rel },
+					});
 					sendJson(res, 200, { ok: true });
 					return;
 				}
@@ -1019,9 +1057,9 @@ export async function createBridgeServer(
 					}
 					const rel = typeof body.path === "string" ? body.path : "";
 					if (
-						!(await checkAgentFsApproval(
-							"agent_fs_remove_dir",
-							`Remove agent directory ${rel.slice(0, 120)}`,
+						!(await checkFsApproval(
+							isAgentFs ? "agent_fs_remove_dir" : "fs_remove_dir",
+							`Remove ${isAgentFs ? "agent " : ""}directory ${rel.slice(0, 120)}`,
 							{ path: rel },
 							"destructive",
 						))
@@ -1029,10 +1067,34 @@ export async function createBridgeServer(
 						return;
 					}
 					workspaceRemoveDir(workspaceRoot, rel);
+					recordAudit({
+						event: isAgentFs ? "agent_fs_remove_dir" : "fs_remove_dir",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { path: rel },
+					});
 					sendJson(res, 200, { ok: true });
 					return;
 				}
 			} catch (err) {
+				const errStatus = err instanceof WorkspaceFsError ? err.status : 500;
+				const errCode = err instanceof WorkspaceFsError ? err.code : "workspace_fs_error";
+				if (
+					fsPath === "/v1/fs/write" ||
+					fsPath === "/v1/fs/remove-file" ||
+					fsPath === "/v1/fs/remove-dir"
+				) {
+					recordAudit({
+						event: isAgentFs ? "agent_fs_error" : "fs_error",
+						method,
+						path: pathname,
+						status: errStatus,
+						requestId: reqId,
+						detail: { error: errCode },
+					});
+				}
 				if (err instanceof WorkspaceFsError) {
 					sendJson(res, err.status, { error: err.code, message: err.message });
 				} else {
@@ -1158,6 +1220,14 @@ export async function createBridgeServer(
 						return;
 					}
 					const result = await browserNavigate(targetUrl, { ...browserOpts, targetId });
+					recordAudit({
+						event: "browser_navigate",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { url: targetUrl, ...(targetId ? { targetId } : {}) },
+					});
 					sendJson(res, 200, result);
 					return;
 				}
@@ -1186,6 +1256,14 @@ export async function createBridgeServer(
 						return;
 					}
 					const result = await browserClick(selector, { ...browserOpts, targetId });
+					recordAudit({
+						event: "browser_click",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { selector, ...(targetId ? { targetId } : {}) },
+					});
 					sendJson(res, 200, result);
 					return;
 				}
@@ -1215,6 +1293,18 @@ export async function createBridgeServer(
 						return;
 					}
 					const result = await browserType(selector, text, { ...browserOpts, targetId });
+					recordAudit({
+						event: "browser_type",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: {
+							selector,
+							textLength: text.length,
+							...(targetId ? { targetId } : {}),
+						},
+					});
 					sendJson(res, 200, result);
 					return;
 				}
@@ -1236,6 +1326,17 @@ export async function createBridgeServer(
 								: undefined;
 					const selector = typeof body.selector === "string" ? body.selector : undefined;
 					const result = await browserSnapshot({ ...browserOpts, targetId, selector });
+					recordAudit({
+						event: "browser_snapshot",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: {
+							...(targetId ? { targetId } : {}),
+							...(selector ? { selector } : {}),
+						},
+					});
 					sendJson(res, 200, result);
 					return;
 				}
@@ -1254,10 +1355,28 @@ export async function createBridgeServer(
 								: undefined;
 					const fullPage = body.fullPage === true;
 					const result = await browserScreenshot({ ...browserOpts, targetId, fullPage });
+					recordAudit({
+						event: "browser_screenshot",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { fullPage, ...(targetId ? { targetId } : {}) },
+					});
 					sendJson(res, 200, result);
 					return;
 				}
 			} catch (err) {
+				const errStatus = err instanceof BrowserCdpError ? err.status : 502;
+				const errCode = err instanceof BrowserCdpError ? err.code : "browser_cdp_failed";
+				recordAudit({
+					event: "browser_error",
+					method,
+					path: pathname,
+					status: errStatus,
+					requestId: reqId,
+					detail: { error: errCode },
+				});
 				if (err instanceof BrowserCdpError) {
 					sendJson(res, err.status, { error: err.code, message: err.message });
 				} else {
@@ -1351,9 +1470,11 @@ export async function createBridgeServer(
 				const approvalToken =
 					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
 				const cmdBasename = path.basename(execCommand.trim() || "exec");
+				const riskTier = classifyExecRiskTier(execCommand, execArgs ?? []);
 				const hasGrant =
 					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
-					(execCwd &&
+					(riskTier !== "destructive" &&
+						execCwd &&
 						approvalCoordinator.hasSessionGrant({
 							tokenId,
 							tool: "local_exec",
@@ -1367,6 +1488,7 @@ export async function createBridgeServer(
 						digest,
 						cwd: execCwd,
 						argv: [execCommand, ...(execArgs ?? [])],
+						riskTier,
 						tokenId,
 						commandBasename: cmdBasename,
 					});
@@ -1498,6 +1620,13 @@ export async function createBridgeServer(
 			const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
 			if (!prompt) {
 				sendJson(res, 400, { error: "missing_prompt", message: "prompt is required" });
+				return;
+			}
+			if (workspaceAllow.length === 0) {
+				sendJson(res, 403, {
+					error: "workspace_not_configured",
+					message: "No workspace directories are configured (--workspace-allow is required)",
+				});
 				return;
 			}
 			const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
@@ -1791,6 +1920,18 @@ export async function createBridgeServer(
 				return;
 			}
 
+			if (
+				adapter !== "local-openai" &&
+				adapter !== "ssh" &&
+				workspaceAllow.length === 0
+			) {
+				sendJson(res, 403, {
+					error: "workspace_not_configured",
+					message: "No workspace directories are configured (--workspace-allow is required)",
+				});
+				return;
+			}
+
 			const model = typeof body.model === "string" ? body.model : undefined;
 			if (model !== undefined && !validateModelName(model)) {
 				sendJson(res, 400, { error: "invalid_model", message: "Invalid model name" });
@@ -1799,7 +1940,7 @@ export async function createBridgeServer(
 
 			const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
 			if (cwd !== undefined && !validateWorkspaceCwd(cwd, workspaceAllow)) {
-				sendJson(res, 400, {
+				sendJson(res, 403, {
 					error: "invalid_cwd",
 					message: "Workspace cwd is not in --workspace-allow",
 				});
@@ -1935,6 +2076,7 @@ export async function createBridgeServer(
 				detail: cwd || endpoint || target || undefined,
 			});
 			let extractedSessionId = sessionId;
+			let chatErrorCode: string | null = null;
 			try {
 				await executionManager.runChatTurn(
 					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd, sessionId, autoApprove },
@@ -1969,13 +2111,30 @@ export async function createBridgeServer(
 									});
 							}
 						},
-						onError: (code, message) =>
-							writeSseEvent(res, "error", { requestId, code, message }),
+						onError: (code, message) => {
+							chatErrorCode = code;
+							writeSseEvent(res, "error", { requestId, code, message });
+						},
 					},
 					connAbort.signal,
 				);
 			} finally {
 				res.off("close", onClose);
+				recordAudit({
+					event: chatErrorCode ? "chat_stream_error" : "chat_stream",
+					method,
+					path: pathname,
+					status: chatErrorCode ? 502 : 200,
+					requestId: reqId,
+					detail: {
+						turnRequestId: requestId,
+						adapter,
+						...(model ? { model } : {}),
+						...(cwd ? { cwd } : {}),
+						...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+						...(chatErrorCode ? { error: chatErrorCode } : {}),
+					},
+				});
 				if (!res.writableEnded) {
 					res.end();
 				}

@@ -14,6 +14,13 @@ export interface CliInvocationRequest {
 	autoApprove?: boolean;
 }
 
+export interface CliInvocationOptions {
+	allowAutoApprove?: boolean;
+	mcpConfigPath?: string;
+	mcpServerCommand?: string;
+	mcpServerArgs?: string[];
+}
+
 export interface CliAgentAdapterCapabilities {
 	streaming?: boolean;
 	resume?: boolean;
@@ -33,7 +40,7 @@ export interface CliAgentAdapter {
 	detectBinary(options?: FindExecutableOptions): Promise<string | null>;
 	buildInvocation(
 		req: CliInvocationRequest,
-		options?: { allowAutoApprove?: boolean },
+		options?: CliInvocationOptions,
 	): string[];
 	encodeStdin(prompt: string): string;
 	extractSessionId?(line: string): string | null;
@@ -242,6 +249,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			if (req.autoApprove && options.allowAutoApprove) {
 				argv.push("--dangerously-skip-permissions");
 			}
+			if (options.mcpConfigPath) {
+				argv.push("--mcp-config", options.mcpConfigPath);
+			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
 			return argv;
@@ -265,6 +275,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			if (req.autoApprove && options.allowAutoApprove) {
 				argv.push("--dangerously-skip-permissions");
 			}
+			if (options.mcpConfigPath) {
+				argv.push("--mcp-config", options.mcpConfigPath);
+			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
 			return argv;
@@ -285,11 +298,26 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		detectBinary: (opts) => resolveCommandBinary("codex", opts),
 		buildInvocation: (req, options = {}) => {
 			const approveAllowed = Boolean(req.autoApprove && options.allowAutoApprove);
+			const pushMcpArgs = (argv: string[]) => {
+				if (options.mcpServerCommand) {
+					argv.push(
+						"-c",
+						`mcp_servers.naia.command=${JSON.stringify(options.mcpServerCommand)}`,
+					);
+					if (options.mcpServerArgs && options.mcpServerArgs.length > 0) {
+						argv.push(
+							"-c",
+							`mcp_servers.naia.args=${JSON.stringify(options.mcpServerArgs)}`,
+						);
+					}
+				}
+			};
 			if (req.sessionId) {
 				const argv = ["exec", "resume", "--json", "--skip-git-repo-check"];
 				if (approveAllowed) {
 					argv.push("-c", 'approval_policy="never"');
 				}
+				pushMcpArgs(argv);
 				if (req.model) argv.push("-m", req.model);
 				argv.push(req.sessionId, "-");
 				return argv;
@@ -298,6 +326,7 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			if (approveAllowed) {
 				argv.push("-s", "workspace-write", "--approve-for-me");
 			}
+			pushMcpArgs(argv);
 			if (req.model) argv.push("-m", req.model);
 			argv.push("-");
 			return argv;

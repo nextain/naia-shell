@@ -425,7 +425,7 @@ function persistedMusicLibrary(): BgmLibraryState {
 
 /** 사이드카 검색 — BgmPlayer.ytSearch 동형 표면(GET /yt/search?q=&max=). */
 function shouldWaitForPlayAck(): boolean {
-	if (import.meta.env.MODE === "web") return false;
+	if (usesWebAgentCore()) return false;
 	return typeof window === "undefined" || !("__E2E_OUTBOUND__" in window);
 }
 
@@ -1401,7 +1401,7 @@ async function executeBgmSkillCore(
 			});
 			const observed =
 				(await deps.waitForAck?.(playback.playbackId)) ??
-				(import.meta.env.MODE === "web"
+				(usesWebAgentCore()
 					? deps.playback.observe({
 							playbackId: playback.playbackId,
 							sequence: playback.sequence + 1,
@@ -1430,7 +1430,7 @@ async function executeBgmSkillCore(
 			});
 			const observed =
 				(await deps.waitForAck?.(result.playback.playbackId)) ??
-				(import.meta.env.MODE === "web"
+				(usesWebAgentCore()
 					? deps.playback.observe({
 							playbackId: result.playback.playbackId,
 							sequence: result.playback.sequence + 1,
@@ -1912,7 +1912,7 @@ async function executeBgmSkillCore(
 	}
 	const eventType = `bgm_youtube_${act}`;
 	await deps.emitBgm({ type: eventType });
-	if (import.meta.env.MODE === "web") {
+	if (usesWebAgentCore()) {
 		const cur = deps.playback.current();
 		if (act === "stop" && cur && cur.status !== "ended") {
 			deps.playback.clearQueue();

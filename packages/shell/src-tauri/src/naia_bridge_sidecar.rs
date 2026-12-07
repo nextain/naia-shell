@@ -134,6 +134,7 @@ fn spawn_and_wait_for_ready(
         "--port",
         "0",
         "--print-ready-json",
+        "--require-approval",
         "--state-dir",
         cfg.state_dir.as_str(),
     ];

@@ -299,8 +299,54 @@ describe("NAIA Bridge full E2E lifecycle (pair, adapters, lease, 202 approval ex
 		}
 		const writeResp = await inbox.next();
 		expect(writeResp.type).toBe("rpc_response");
-		if (writeResp.type === "rpc_response") {
-			expect(writeResp.status).toBe(200);
+		if (writeResp.type !== "rpc_response") {
+			throw new Error("Expected rpc_response for /v1/fs/write");
+		}
+		// [C2] /v1/fs/write is gated by 202 approval when requireApproval: true
+		expect(writeResp.status).toBe(202);
+		const fsPending = writeResp.body as { approvalId: string; approvalCode: string };
+		expect(fsPending.approvalId).toBeTruthy();
+		expect(fsPending.approvalCode).toMatch(/^APPROVE-/);
+
+		const fsApproveRes = await fetch(
+			`${baseUrl}/v1/approvals/${fsPending.approvalId}/decision`,
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					decision: "approve",
+					approvalCode: fsPending.approvalCode,
+				}),
+			},
+		);
+		expect(fsApproveRes.status).toBe(200);
+		const fsApproveJson = (await fsApproveRes.json()) as { approvalToken: string };
+
+		const retryChunks = splitIntoRpcChunks("e2e-write-1-approved", writeBuf, "rpc_request_chunk");
+		clientWs.send(
+			JSON.stringify({
+				type: "rpc_request",
+				requestId: "e2e-write-1-approved",
+				token,
+				method: "POST",
+				path: "/v1/fs/write",
+				headers: {
+					"content-type": "application/json",
+					"x-naia-approval-token": fsApproveJson.approvalToken,
+				},
+				bodyEncoding: "chunked",
+			}),
+		);
+		for (const chunk of retryChunks) {
+			clientWs.send(JSON.stringify(chunk));
+		}
+		const writeApprovedResp = await inbox.next();
+		expect(writeApprovedResp.type).toBe("rpc_response");
+		if (writeApprovedResp.type === "rpc_response") {
+			expect(writeApprovedResp.status).toBe(200);
 		}
 
 		clientWs.send(

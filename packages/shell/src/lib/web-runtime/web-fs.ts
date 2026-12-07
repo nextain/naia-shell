@@ -614,9 +614,28 @@ function toMasAdkRelPath(path: string): string {
 	return segs.join("/");
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+	let binary = "";
+	const chunkSize = 0x8000;
+	for (let i = 0; i < bytes.length; i += chunkSize) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+	}
+	return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+	const binary = atob(b64);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		out[i] = binary.charCodeAt(i);
+	}
+	return out;
+}
+
 /**
  * WebFs adapter backed by native MAS App Sandbox `{adkPath}` via Tauri `mas_adk_ipc`
- * (`adk_read_file`, `adk_write_file`, `adk_list_dir`).
+ * (`adk_read_file`, `adk_write_file`, `adk_read_file_base64`, `adk_write_file_base64`,
+ * `adk_remove_file`, `adk_remove_dir`, `adk_list_dir`).
  */
 export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 	const invokeCmd =
@@ -649,9 +668,15 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 		},
 
 		async readBytes(path: string): Promise<Uint8Array | null> {
-			const text = await fs.readText(path);
-			if (text === null) return null;
-			return new TextEncoder().encode(text);
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) return null;
+			const adkPath = resolveAdkPath();
+			const b64 = await invokeCmd<string | null>("adk_read_file_base64", {
+				adkPath,
+				relPath,
+			});
+			if (typeof b64 !== "string") return null;
+			return base64ToBytes(b64);
 		},
 
 		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
@@ -661,13 +686,19 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 				throw new Error(`web_fs_invalid_path:${path}`);
 			}
 			const adkPath = resolveAdkPath();
-			const content =
-				typeof data === "string" ? data : new TextDecoder().decode(data);
-			await invokeCmd("adk_write_file", {
-				adkPath,
-				relPath,
-				content,
-			});
+			if (typeof data === "string") {
+				await invokeCmd("adk_write_file", {
+					adkPath,
+					relPath,
+					content: data,
+				});
+			} else {
+				await invokeCmd("adk_write_file_base64", {
+					adkPath,
+					relPath,
+					dataBase64: bytesToBase64(data),
+				});
+			}
 			emitWebFsMutation(segs.join("/"), "write", fs);
 		},
 
@@ -715,6 +746,34 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 			} catch {
 				return [];
 			}
+		},
+
+		async removeFile(path: string): Promise<void> {
+			const segs = validateAndSplitPath(path);
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) {
+				throw new Error(`web_fs_invalid_path:${path}`);
+			}
+			const adkPath = resolveAdkPath();
+			await invokeCmd("adk_remove_file", {
+				adkPath,
+				relPath,
+			});
+			emitWebFsMutation(segs.join("/"), "remove_file", fs);
+		},
+
+		async removeDir(path: string): Promise<void> {
+			const segs = validateAndSplitPath(path);
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) {
+				throw new Error(`web_fs_invalid_path:${path}`);
+			}
+			const adkPath = resolveAdkPath();
+			await invokeCmd("adk_remove_dir", {
+				adkPath,
+				relPath,
+			});
+			emitWebFsMutation(segs.join("/"), "remove_dir", fs);
 		},
 	};
 	return fs;

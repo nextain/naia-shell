@@ -318,6 +318,7 @@ cat
 				PATH: binDir,
 				ComSpec: "C:\\Windows\\System32\\cmd.exe",
 			},
+			mcpEntrypoint: null,
 			spawnImpl: winSimSpawn,
 		});
 
