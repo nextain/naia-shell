@@ -601,13 +601,13 @@ export function makeWebBridgeExecutor(
 					const relay = new WssRelayTransport({
 						relayUrl: auth.relayUrl,
 						bridgeId: auth.bridgeId,
-						token: auth.token,
+						bearerToken: auth.token,
 					});
 					try {
 						const rpcRes = await relay.request(
-							prepared.req.method,
-							prepared.req.path,
 							{
+								method: prepared.req.method,
+								path: prepared.req.path,
 								headers,
 								...(prepared.req.method === "POST"
 									? { body: prepared.req.body ?? {} }
@@ -618,7 +618,7 @@ export function makeWebBridgeExecutor(
 						const bodyText =
 							rpcRes.bodyJson !== undefined
 								? JSON.stringify(rpcRes.bodyJson)
-								: (rpcRes.bodyText ?? "");
+								: new TextDecoder().decode(rpcRes.bodyBytes);
 						res = new Response(bodyText, {
 							status: rpcRes.status,
 							headers: {

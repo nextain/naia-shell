@@ -217,7 +217,7 @@ export async function fetchLocalBridgeLlmProviders(
 	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
 	if (!token) return [];
 	const root = normalizeRoot(opts?.baseUrl);
-	const fetchFn = opts?.fetchImpl ?? fetch;
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token });
 	try {
 		const res = await fetchFn(`${root}/v1/llm/providers`, {
 			method: "GET",
@@ -284,7 +284,7 @@ export async function fetchLocalBridgeBrowserStatus(
 	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
 	if (!token) return null;
 	const root = normalizeRoot(opts?.baseUrl);
-	const fetchFn = opts?.fetchImpl ?? fetch;
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token });
 	try {
 		const res = await fetchFn(`${root}/v1/browser/status`, {
 			method: "GET",

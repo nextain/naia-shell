@@ -5963,7 +5963,7 @@ fn get_distribution_channel() -> String {
 /// Whether the built-in Tauri updater is allowed for the current distribution channel [H6].
 #[tauri::command]
 fn naia_builtin_updater_allowed() -> bool {
-    distribution::current_channel_supports_builtin_updater()
+    cfg!(feature = "builtin-updater") && distribution::current_channel_supports_builtin_updater()
 }
 
 #[cfg(test)]
@@ -14585,27 +14585,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_stt::init());
 
-    // Flatpak and store channels (MAS/MS Store/Steam/Play Store) manage their own updates.
-    // Enforce 3-layer guard (compile-time Cargo feature + NAIA_BUILD_CHANNEL + runtime check).
-    #[cfg(feature = "builtin-updater")]
-    {
-        let build_channel = option_env!("NAIA_BUILD_CHANNEL").unwrap_or("direct");
-        let is_store_channel = matches!(
-            build_channel,
-            "mas" | "msstore" | "steam" | "playstore" | "flatpak"
-        );
-        if !is_store_channel
-            && !is_flatpak
-            && !debug_e2e_enabled()
-            && !development_instance_enabled()
-        {
-            builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
-        }
-    }
-    #[cfg(feature = "webdriver-e2e")]
-    {
-        builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-    }
     #[cfg(feature = "webdriver-e2e")]
     let mut context = tauri::generate_context!("tauri.e2e.conf.json");
     #[cfg(feature = "webdriver-e2e")]
@@ -14626,6 +14605,30 @@ pub fn run() {
     }
     #[cfg(not(feature = "webdriver-e2e"))]
     let context = tauri::generate_context!();
+
+    // Flatpak and store channels (MAS/MS Store/Steam/Play Store) manage their own updates.
+    // Enforce 3-layer guard (compile-time Cargo feature + NAIA_BUILD_CHANNEL + config/runtime check).
+    #[cfg(feature = "builtin-updater")]
+    {
+        let build_channel = option_env!("NAIA_BUILD_CHANNEL").unwrap_or("direct");
+        let is_store_channel = matches!(
+            build_channel,
+            "mas" | "msix" | "msstore" | "steam" | "playstore" | "flatpak"
+        );
+        let updater_configured = context.config().plugins.0.contains_key("updater");
+        if updater_configured
+            && !is_store_channel
+            && !is_flatpak
+            && !debug_e2e_enabled()
+            && !development_instance_enabled()
+        {
+            builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        }
+    }
+    #[cfg(feature = "webdriver-e2e")]
+    {
+        builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    }
 
     builder.manage(AppState {
             agent: Mutex::new(None),
@@ -14702,6 +14705,8 @@ pub fn run() {
             naia_bridge_sidecar::naia_bridge_sidecar_start,
             naia_bridge_sidecar::naia_bridge_sidecar_stop,
             mas_adk_ipc::memory_save_fact,
+            mas_adk_ipc::memory_search_facts,
+            mas_adk_ipc::write_naia_knowledge_kb,
             mas_adk_ipc::knowledge_store_markdown,
             mas_adk_ipc::adk_list_dir,
             mas_adk_ipc::adk_read_file,

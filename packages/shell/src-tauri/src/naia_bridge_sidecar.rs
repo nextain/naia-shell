@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 use crate::distribution::{self, Channel};
 
@@ -519,6 +520,10 @@ fn resolve_default_node_bin_in_dir(dir: &std::path::Path) -> Option<String> {
     if direct.is_file() {
         return Some(direct.to_string_lossy().to_string());
     }
+    let nested = dir.join("resources").join(BUNDLED_NODE_FILENAME);
+    if nested.is_file() {
+        return Some(nested.to_string_lossy().to_string());
+    }
     #[cfg(target_os = "macos")]
     {
         let resources = dir.join("../Resources").join(BUNDLED_NODE_FILENAME);
@@ -529,7 +534,12 @@ fn resolve_default_node_bin_in_dir(dir: &std::path::Path) -> Option<String> {
     None
 }
 
-fn default_node_bin() -> String {
+fn default_node_bin(resource_dir: Option<&std::path::Path>) -> String {
+    if let Some(res_dir) = resource_dir {
+        if let Some(bundled) = resolve_default_node_bin_in_dir(res_dir) {
+            return bundled;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             if let Some(bundled) = resolve_default_node_bin_in_dir(dir) {
@@ -540,12 +550,43 @@ fn default_node_bin() -> String {
     BUNDLED_NODE_FILENAME.to_string()
 }
 
-fn default_entry_script() -> String {
+fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> {
+    let direct = dir.join("naia-bridge").join("bin").join("naia-bridge.mjs");
+    if direct.is_file() {
+        return Some(direct.to_string_lossy().to_string());
+    }
+    let nested = dir
+        .join("resources")
+        .join("naia-bridge")
+        .join("bin")
+        .join("naia-bridge.mjs");
+    if nested.is_file() {
+        return Some(nested.to_string_lossy().to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let resources = dir
+            .join("../Resources")
+            .join("naia-bridge")
+            .join("bin")
+            .join("naia-bridge.mjs");
+        if resources.is_file() {
+            return Some(resources.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn default_entry_script(resource_dir: Option<&std::path::Path>) -> String {
+    if let Some(res_dir) = resource_dir {
+        if let Some(bundled) = resolve_default_entry_script_in_dir(res_dir) {
+            return bundled;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let bundled = dir.join("naia-bridge").join("bin").join("naia-bridge.mjs");
-            if bundled.is_file() {
-                return bundled.to_string_lossy().to_string();
+            if let Some(bundled) = resolve_default_entry_script_in_dir(dir) {
+                return bundled;
             }
         }
     }
@@ -565,19 +606,21 @@ pub fn naia_bridge_sidecar_status() -> SidecarStateSnapshot {
 
 #[tauri::command]
 pub fn naia_bridge_sidecar_start(
+    app: tauri::AppHandle,
     node_bin: Option<String>,
     entry_script: Option<String>,
     state_dir: Option<String>,
 ) -> Result<SidecarStateSnapshot, String> {
     let channel = distribution::detect_current_channel();
+    let resource_dir = app.path().resource_dir().ok();
     let cfg = SidecarLaunchConfig {
         channel,
         node_bin: node_bin
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(default_node_bin),
+            .unwrap_or_else(|| default_node_bin(resource_dir.as_deref())),
         entry_script: entry_script
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(default_entry_script),
+            .unwrap_or_else(|| default_entry_script(resource_dir.as_deref())),
         state_dir: state_dir
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(default_state_dir),

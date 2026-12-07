@@ -235,13 +235,18 @@ function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 	const cfg = loadLocalBridgeConfig();
 	const baseUrl = cfg.baseUrl?.trim();
 	if (!baseUrl) return null;
-	return {
-		baseUrl,
-		token,
-		transportMode: cfg.transportMode,
-		relayUrl: cfg.relayUrl,
-		bridgeId: cfg.bridgeId,
-	};
+	return cfg.transportMode === "relay"
+		? {
+				baseUrl,
+				token,
+				transportMode: cfg.transportMode,
+				...(cfg.relayUrl ? { relayUrl: cfg.relayUrl } : {}),
+				...(cfg.bridgeId ? { bridgeId: cfg.bridgeId } : {}),
+			}
+		: {
+				baseUrl,
+				token,
+			};
 }
 
 /**
@@ -1143,10 +1148,21 @@ export function hydrateLocalBridgeRuntime(
 			}),
 		);
 	}
-	syncAgentWorkerBridgeConfig({
-		baseUrl: loadLocalBridgeConfig().baseUrl,
-		token,
-	});
+	const cfg = loadLocalBridgeConfig();
+	syncAgentWorkerBridgeConfig(
+		cfg.transportMode === "relay"
+			? {
+					baseUrl: cfg.baseUrl,
+					token,
+					transportMode: cfg.transportMode,
+					...(cfg.relayUrl ? { relayUrl: cfg.relayUrl } : {}),
+					...(cfg.bridgeId ? { bridgeId: cfg.bridgeId } : {}),
+				}
+			: {
+					baseUrl: cfg.baseUrl,
+					token,
+				},
+	);
 	return true;
 }
 

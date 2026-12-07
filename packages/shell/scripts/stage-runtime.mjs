@@ -429,7 +429,22 @@ export function generateConf(
 	}
 	if (row.icon) bundle.icon = [...row.icon];
 	const generated = { bundle };
-	if (store === "mas") {
+	if (store === null) {
+		generated.app = {
+			security: {
+				capabilities: [
+					"default",
+					{
+						identifier: "updater-direct",
+						description:
+							"Updater capability for direct (non-store) desktop builds only",
+						windows: ["main"],
+						permissions: ["updater:default"],
+					},
+				],
+			},
+		};
+	} else if (store === "mas") {
 		const resolvedBaseCsp =
 			baseCsp ??
 			JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8"))
@@ -778,7 +793,13 @@ async function main() {
 		console.log(`[stage-runtime] store target=${store}`);
 	}
 	const coreEnv = installerCoreEnv();
-	const pairedAgentRoot = applyPairedAgentEnv(process.env);
+	coreEnv.NAIA_BUILD_CHANNEL =
+		store === "msix" ? "msstore" : (store ?? "direct");
+	if (store === "mas") {
+		coreEnv.VITE_NAIA_MAS_WEB_CORE = "1";
+	}
+	const pairedAgentRoot =
+		store === "mas" ? null : applyPairedAgentEnv(process.env);
 	const unsignedUpdaterValidation =
 		process.env.NAIA_UNSIGNED_UPDATER_BUILD === "1";
 	if (unsignedUpdaterValidation && process.env.CI === "true") {
@@ -814,7 +835,13 @@ async function main() {
 		);
 	}
 
-	await prepareRuntime(matrix, platform, arch);
+	if (store === "mas") {
+		console.log(
+			"[stage-runtime] ①② node/MSVC runtime provisioning skip — store=mas uses in-WebView Web+Bridge core",
+		);
+	} else {
+		await prepareRuntime(matrix, platform, arch);
+	}
 
 	// ③ 스테이징 — 정책은 매트릭스 staging 필드가 소유(P1-R1: 하드코딩이면 매트릭스가 장식이 됨)
 	const stagingUnits = [
@@ -874,6 +901,17 @@ async function main() {
 	let herdrPresent = false;
 	let voxcpm2RuntimePresent = false;
 	for (const unit of stagingUnits) {
+		if (
+			store === "mas" &&
+			["agent", "bgmSidecar", "naiaBridge", "herdr", "cascadeLoader", "voxcpm2Runtime"].includes(
+				unit.key,
+			)
+		) {
+			console.log(
+				`[stage-runtime] ③ ${unit.key} skip — store=mas 프로파일에서 네이티브 사이드카 배제`,
+			);
+			continue;
+		}
 		if (unit.key === "herdr" && storeProfile?.includeHerdr === false) {
 			console.log(
 				`[stage-runtime] ③ herdr skip — store=${store} 프로파일에서 Herdr 배제`,
@@ -901,12 +939,14 @@ async function main() {
 		if (unit.key === "voxcpm2Runtime") voxcpm2RuntimePresent = true;
 	}
 
-	for (const relativePath of matrix.os[platform].wrappedStaticExecutables) {
-		console.log(`[stage-runtime] ③ 정적 실행 파일 래핑: ${relativePath}`);
-		wrapStaticExecutableForBundle(SRC_TAURI, relativePath);
-	}
+	if (store !== "mas") {
+		for (const relativePath of matrix.os[platform].wrappedStaticExecutables) {
+			console.log(`[stage-runtime] ③ 정적 실행 파일 래핑: ${relativePath}`);
+			wrapStaticExecutableForBundle(SRC_TAURI, relativePath);
+		}
 
-	invalidateVoskBuildCache(matrix, platform);
+		invalidateVoskBuildCache(matrix, platform);
+	}
 
 	const conf = generateConf(matrix, platform, {
 		cascadeLoaderPresent,
@@ -950,6 +990,7 @@ async function main() {
 	});
 	const tauriBuildCommand =
 		"pnpm exec tauri build --verbose --config src-tauri/tauri.conf.generated.json" +
+		(store === null ? " --features builtin-updater" : "") +
 		(process.env.NAIA_TAURI_NO_BUNDLE === "1" ? " --no-bundle" : "");
 	run(tauriBuildCommand, SHELL, tauriBuildEnv);
 }

@@ -23,10 +23,12 @@ export function parseArgs(argv) {
 		sshAllow: [],
 		originAllow: [],
 		allowLanOpenAi: false,
+		allowLanVoice: false,
 		allowNonLoopbackBind: false,
 		requireApproval: false,
 		allowExec: false,
 		allowBrowser: false,
+		allowBrowserLoopbackPorts: [],
 		browserCdpUrl: "",
 		printReadyJson: false,
 		relayUrl: "",
@@ -81,6 +83,9 @@ export function parseArgs(argv) {
 			case "--allow-lan-openai":
 				opts.allowLanOpenAi = true;
 				break;
+			case "--allow-lan-voice":
+				opts.allowLanVoice = true;
+				break;
 			case "--allow-non-loopback-bind":
 				opts.allowNonLoopbackBind = true;
 				break;
@@ -92,6 +97,20 @@ export function parseArgs(argv) {
 				break;
 			case "--allow-browser":
 				opts.allowBrowser = true;
+				break;
+			case "--allow-browser-loopback-ports":
+				if (next !== undefined) {
+					for (const part of next.split(",")) {
+						const trimmed = part.trim();
+						if (!trimmed) continue;
+						const parsed = Number(trimmed);
+						if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+							throw new Error(`Invalid --allow-browser-loopback-ports value: ${next}`);
+						}
+						opts.allowBrowserLoopbackPorts.push(parsed);
+					}
+					i += 1;
+				}
 				break;
 			case "--browser-cdp-url":
 				if (next !== undefined) {
@@ -145,10 +164,14 @@ async function main() {
 		sshAllow: opts.sshAllow,
 		extraAllowedOrigins: opts.originAllow,
 		allowLanOpenAi: opts.allowLanOpenAi,
+		allowLanVoice: opts.allowLanVoice,
 		allowNonLoopbackBind: opts.allowNonLoopbackBind,
 		requireApproval: opts.requireApproval,
 		allowExec: opts.allowExec,
 		allowBrowser: opts.allowBrowser,
+		...(opts.allowBrowserLoopbackPorts.length > 0
+			? { allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts }
+			: {}),
 		leaseManager,
 		turnHooks,
 		...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),

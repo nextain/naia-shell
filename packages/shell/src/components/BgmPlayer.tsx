@@ -17,7 +17,7 @@ import {
 	removeWebBgmMusic,
 	WebBgmImportError,
 } from "../lib/web-runtime/web-bgm-music";
-import { isMobileWebRuntime, isWebMode } from "../lib/web-runtime/web-assets";
+import { isMobileWebRuntime, usesWebAgentCore } from "../lib/web-runtime/web-assets";
 import { computeBgmVoiceAction } from "../lib/voice-bgm-coordinator";
 import {
 	attachMediaElementToSharedContext,
@@ -99,7 +99,7 @@ interface YtVideo {
 const WEB_YT_SEARCH_TIMEOUT_MS = 8000;
 
 async function ytSearch(query: string): Promise<YtVideo[]> {
-	if (import.meta.env.MODE === "web") {
+	if (usesWebAgentCore()) {
 		const controller =
 			typeof AbortController === "function" ? new AbortController() : undefined;
 		const timer = controller
@@ -452,7 +452,7 @@ export function BgmPlayer({ naia }: Props) {
 		error: boolean;
 	} | null>(null);
 	const localFileInputRef = useRef<HTMLInputElement | null>(null);
-	const webLocalImport = isWebMode() && isWebBgmImportSupported();
+	const webLocalImport = usesWebAgentCore() && isWebBgmImportSupported();
 
 	useEffect(() => {
 		void localReload;
