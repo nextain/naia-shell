@@ -311,4 +311,101 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 		}
 		expect(bridgeObservedAbort).toBe(true);
 	});
+
+	it("[R10-H1] slides inactivity timeout on incoming rpc_chunk frames so active streams outlive timeoutMs", async () => {
+		const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-wss-slide-"));
+		cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+		const relayServer = await createRelayServer({ host: "127.0.0.1", port: 0 });
+		cleanups.push(() => relayServer.close());
+
+		const bridgeServer = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir: path.join(tmpDir, "bridge-state"),
+		});
+		cleanups.push(() => bridgeServer.close());
+
+		const identity = generateBridgeIdentity();
+		const bridgeId = deriveBridgeIdFromPublicKey(identity.publicKey);
+		const bridgeClient = createRelayBridgeClient({
+			relayUrl: relayServer.url,
+			bridgeId,
+			identity,
+			pairingStore: bridgeServer.pairingStore,
+			executionManager: bridgeServer.executionManager,
+			pairingCode: bridgeServer.pairingCode,
+			rpcHandler: async (req) => {
+				if (req.path === "/v1/slow-stream") {
+					// Emit 5 delta chunks spaced 45ms apart (~225ms total > 110ms timeoutMs)
+					for (let i = 0; i < 5; i++) {
+						await new Promise((r) => setTimeout(r, 45));
+						req.emitStreamEvent("delta", { index: i });
+					}
+					await new Promise((r) => setTimeout(r, 45));
+					req.emitStreamEvent("done", { completed: true });
+					return { status: 200, streamed: true };
+				}
+				if (req.path === "/v1/stalled-stream") {
+					// Emit 1 chunk then stall forever so inactivity timeout triggers
+					req.emitStreamEvent("delta", { index: 0 });
+					return await new Promise((resolve) => {
+						req.signal.addEventListener(
+							"abort",
+							() => resolve({ status: 499, body: { error: "aborted" }, bodyEncoding: "json" }),
+							{ once: true },
+						);
+					});
+				}
+				return { status: 404, body: { error: "not_found" }, bodyEncoding: "json" };
+			},
+		});
+		cleanups.push(() => bridgeClient.close());
+		await bridgeClient.ready;
+
+		const transport = new WssRelayTransport({
+			relayUrl: relayServer.url,
+			bridgeId,
+			heartbeatIntervalMs: 10_000,
+		});
+		cleanups.push(() => transport.close());
+		await transport.connect();
+		const pairRes = await transport.pair(bridgeServer.pairingCode);
+		expect(pairRes.ok).toBe(true);
+
+		const receivedEvents: Array<{ event: string; data: unknown }> = [];
+		const streamRes = await transport.requestStream(
+			{ method: "POST", path: "/v1/slow-stream", body: { stream: true } },
+			{
+				onEvent(event, data) {
+					receivedEvents.push({ event, data });
+				},
+			},
+			{ timeoutMs: 110 },
+		);
+		expect(streamRes.status).toBe(200);
+		expect(receivedEvents).toEqual([
+			{ event: "delta", data: { index: 0 } },
+			{ event: "delta", data: { index: 1 } },
+			{ event: "delta", data: { index: 2 } },
+			{ event: "delta", data: { index: 3 } },
+			{ event: "delta", data: { index: 4 } },
+			{ event: "done", data: { completed: true } },
+		]);
+
+		// Verify a genuinely stalled stream still times out after inactivity
+		const stalledEvents: Array<{ event: string; data: unknown }> = [];
+		await expect(
+			transport.requestStream(
+				{ method: "POST", path: "/v1/stalled-stream", body: { stream: true } },
+				{
+					onEvent(event, data) {
+						stalledEvents.push({ event, data });
+					},
+				},
+				{ timeoutMs: 100 },
+			),
+		).rejects.toMatchObject({ code: "timeout" });
+		expect(stalledEvents).toHaveLength(1);
+	});
 });

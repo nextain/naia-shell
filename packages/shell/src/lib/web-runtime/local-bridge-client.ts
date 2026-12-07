@@ -398,6 +398,7 @@ function createRelayFetchAdapter(
 	bridgeId: string,
 	opts?: {
 		token?: string | null;
+		timeoutMs?: number;
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): typeof fetch {
@@ -440,7 +441,7 @@ function createRelayFetchAdapter(
 				body,
 				token: authToken,
 			},
-			{ signal: init?.signal ?? undefined },
+			{ signal: init?.signal ?? undefined, timeoutMs: opts?.timeoutMs ?? 95_000 },
 		);
 		return relayResponseToFetchResponse(rpcRes);
 	}) as typeof fetch;
@@ -451,6 +452,7 @@ export function resolveBridgeFetch(
 	opts?: {
 		config?: LocalBridgeConfig;
 		token?: string | null;
+		timeoutMs?: number;
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): typeof fetch {
@@ -458,6 +460,7 @@ export function resolveBridgeFetch(
 	if (isRelayModeConfig(cfg)) {
 		return createRelayFetchAdapter(cfg.relayUrl, cfg.bridgeId, {
 			token: opts?.token,
+			timeoutMs: opts?.timeoutMs,
 			webSocketFactory: opts?.webSocketFactory,
 		});
 	}
@@ -1382,7 +1385,7 @@ export function createLocalBridgeAgent(
 								handleEvent(eventName, dataStr);
 							},
 						},
-						{ signal: controller.signal },
+						{ signal: controller.signal, timeoutMs: 300_000 },
 					);
 				let rpcRes = await runRelayStream();
 				if (rpcRes.status === 202 && !emittedTerminal) {

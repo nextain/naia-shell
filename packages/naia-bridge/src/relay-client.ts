@@ -408,6 +408,7 @@ export function createRelayBridgeClient(
 			const decoder = new TextDecoder();
 			let sseBuf = "";
 			let currentEvent: RpcStreamEventType = "delta";
+			let emittedTerminal = false;
 			try {
 				while (true) {
 					const { done, value } = await reader.read();
@@ -436,9 +437,26 @@ export function createRelayBridgeClient(
 							} catch {
 								// keep raw string
 							}
+							if (currentEvent === "done" || currentEvent === "error") {
+								emittedTerminal = true;
+							}
 							req.emitStreamEvent(currentEvent, parsedData);
 						}
 					}
+				}
+				if (!emittedTerminal) {
+					emittedTerminal = true;
+					req.emitStreamEvent("done", "");
+				}
+			} catch (err) {
+				if (!emittedTerminal) {
+					emittedTerminal = true;
+					const message =
+						err instanceof Error ? err.message : String(err ?? "Upstream SSE stream error");
+					req.emitStreamEvent(
+						"error",
+						JSON.stringify({ code: "upstream_stream_error", message }),
+					);
 				}
 			} finally {
 				reader.releaseLock();

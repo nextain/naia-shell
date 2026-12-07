@@ -856,6 +856,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 									if (!wantsStream) {
 										const rpcRes = await relay.request(rpcReq, {
 											signal: init.signal,
+											timeoutMs: 300_000,
 										});
 										const bytes =
 											rpcRes.bodyBytes.byteLength > 0
@@ -984,7 +985,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 														}
 													},
 												},
-												{ signal: init.signal },
+												{ signal: init.signal, timeoutMs: 300_000 },
 											)
 											.then((rpcRes) => {
 												if (!settledResponse) {
@@ -1974,7 +1975,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 															},
 															body: { query: q },
 														},
-														{ signal: opts?.signal },
+														{ signal: opts?.signal, timeoutMs: 95_000 },
 													);
 													if (rpcRes.status >= 200 && rpcRes.status < 300) {
 														const text =

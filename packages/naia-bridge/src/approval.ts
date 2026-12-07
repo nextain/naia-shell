@@ -182,7 +182,7 @@ export function classifyExecRiskTier(
 	}
 
 	if (base === "docker") {
-		const sub = lowerArgs.find((a) => !a.startsWith("-"));
+		const sub = lowerArgs.find((a) => a.length > 0 && !a.startsWith("-")) ?? "";
 		if (sub === "rm" || sub === "rmi" || sub === "prune" || sub === "system") {
 			return "destructive";
 		}

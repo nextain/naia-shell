@@ -871,7 +871,7 @@ export async function createBridgeServer(
 			const fsPath = isAgentFs ? `/v1${pathname.slice("/v1/agent".length)}` : pathname;
 			const workspaceRoot = isAgentFs
 				? (options.agentWorkspaceDir ?? path.join(options.stateDir, "agent-workspace"))
-				: (options.workspaceDir ?? resolveDefaultWorkspaceDir());
+				: (options.workspaceDir ?? resolveDefaultWorkspaceDir(options.stateDir));
 			const checkFsApproval = async (
 				action: string,
 				summary: string,
@@ -1469,7 +1469,31 @@ export async function createBridgeServer(
 			}
 			const execCommand = typeof body.command === "string" ? body.command : "";
 			const execArgs = Array.isArray(body.args) ? (body.args as string[]) : undefined;
-			const execCwd = typeof body.cwd === "string" ? body.cwd : undefined;
+			const rawExecCwd =
+				typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined;
+
+			// Validate workspace & cwd BEFORE computing approval digest or issuing 202
+			let execCwd: string | undefined = rawExecCwd;
+			if (isExecEnabled({ allowExec: options.allowExec, env: options.env })) {
+				if (workspaceAllow.length === 0) {
+					sendJson(res, 403, {
+						error: "workspace_not_configured",
+						message:
+							"No allowed workspace directories configured (--workspace-allow is required for /v1/exec)",
+					});
+					return;
+				}
+				const candidateCwd = rawExecCwd ?? workspaceAllow[0];
+				const validatedExecCwd = validateWorkspaceCwd(candidateCwd, workspaceAllow);
+				if (!validatedExecCwd) {
+					sendJson(res, 403, {
+						error: "cwd_outside_workspace",
+						message: "Requested cwd is outside allowed workspace directories",
+					});
+					return;
+				}
+				execCwd = validatedExecCwd;
+			}
 
 			// High-risk 202 Human-in-the-Loop approval gate when requireApproval is active
 			if (

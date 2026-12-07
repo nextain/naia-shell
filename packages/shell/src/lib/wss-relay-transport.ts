@@ -220,6 +220,7 @@ interface PendingRpcResponse {
 	resolve: (res: WssRpcResponse) => void;
 	reject: (err: Error) => void;
 	timer: ReturnType<typeof setTimeout>;
+	resetTimer?: () => void;
 	cleanupAbort?: () => void;
 	streamCallbacks?: WssRpcStreamCallbacks;
 	// Chunked response header state
@@ -620,6 +621,18 @@ export class WssRelayTransport {
 		}
 
 		return new Promise<WssRpcResponse>((resolve, reject) => {
+			const onTimeout = () => {
+				this.pendingRpcs.delete(requestId);
+				pending.cleanupAbort?.();
+				try {
+					if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+						this.sendRawJson({ type: "rpc_abort", requestId, token });
+					}
+				} catch {
+					// ignore
+				}
+				reject(new WssRelayTransportError("timeout", `RPC request ${requestId} timed out`));
+			};
 			const pending: PendingRpcResponse = {
 				requestId,
 				token,
@@ -635,18 +648,11 @@ export class WssRelayTransport {
 					this.pendingRpcs.delete(requestId);
 					reject(err);
 				},
-				timer: setTimeout(() => {
-					this.pendingRpcs.delete(requestId);
-					pending.cleanupAbort?.();
-					try {
-						if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-							this.sendRawJson({ type: "rpc_abort", requestId, token });
-						}
-					} catch {
-						// ignore
-					}
-					reject(new WssRelayTransportError("timeout", `RPC request ${requestId} timed out`));
-				}, timeoutMs),
+				timer: setTimeout(onTimeout, timeoutMs),
+				resetTimer: () => {
+					clearTimeout(pending.timer);
+					pending.timer = setTimeout(onTimeout, timeoutMs);
+				},
 				streamCallbacks,
 				receivedCount: 0,
 				totalBytes: 0,
@@ -979,6 +985,9 @@ export class WssRelayTransport {
 				const pending = this.pendingRpcs.get(requestId);
 				if (!pending) return;
 				const ev = parsed.event as WssRpcStreamEventType;
+				if (ev !== "done" && ev !== "error") {
+					pending.resetTimer?.();
+				}
 				pending.streamCallbacks?.onEvent(ev, parsed.data);
 				if (ev === "done" || ev === "error") {
 					pending.resolve({

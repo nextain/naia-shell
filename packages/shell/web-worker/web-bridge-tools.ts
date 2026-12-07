@@ -726,7 +726,7 @@ export function makeWebBridgeExecutor(
 										? { body: prepared.req.body ?? {} }
 										: {}),
 								},
-								{ signal: controller.signal },
+								{ signal: controller.signal, timeoutMs: prepared.req.timeoutMs },
 							);
 							const bodyText =
 								rpcRes.bodyJson !== undefined
