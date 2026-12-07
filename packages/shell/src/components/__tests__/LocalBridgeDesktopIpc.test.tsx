@@ -72,15 +72,40 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		});
 
 		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			expect(String(input)).toBe("http://127.0.0.1:43123/v1/pair/exchange");
-			expect(init?.method).toBe("POST");
-			const parsed = JSON.parse(String(init?.body ?? "{}")) as { code?: string };
-			expect(parsed.code).toBe(rawPairingCode);
-			return jsonResponse({
-				token: "desktop-session-token-abc",
-				tokenId: "tok-desktop-1",
-				expiresAt: Date.now() + 86_400_000,
-			});
+			const url = String(input);
+			if (url === "http://127.0.0.1:43123/v1/pair/exchange") {
+				expect(init?.method).toBe("POST");
+				const parsed = JSON.parse(String(init?.body ?? "{}")) as { code?: string };
+				expect(parsed.code).toBe(rawPairingCode);
+				return jsonResponse({
+					token: "desktop-session-token-abc",
+					tokenId: "tok-desktop-1",
+					expiresAt: Date.now() + 86_400_000,
+				});
+			}
+			if (url === "http://127.0.0.1:43123/v1/hardware") {
+				return jsonResponse({
+					gpus: [],
+					gpuCount: 0,
+					voiceEngine: { reachable: false, ttsReady: false, url: "http://127.0.0.1:8910" },
+				});
+			}
+			if (url === "http://127.0.0.1:43123/v1/exec/status") {
+				return jsonResponse({ enabled: false });
+			}
+			if (url === "http://127.0.0.1:43123/v1/llm/providers") {
+				return jsonResponse({ providers: [] });
+			}
+			if (url === "http://127.0.0.1:43123/v1/browser/status") {
+				return jsonResponse({ enabled: false, connected: false, targetCount: 0 });
+			}
+			if (url === "http://127.0.0.1:43123/v1/adapters") {
+				return jsonResponse({ adapters: [{ id: "agy", available: true }] });
+			}
+			if (url.startsWith("http://127.0.0.1:43123/v1/models")) {
+				return jsonResponse({ models: [] });
+			}
+			throw new Error(`unexpected fetch URL: ${url}`);
 		});
 
 		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -105,7 +130,20 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		});
 		expect(getLocalBridgeAgent()).not.toBeNull();
 		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", undefined);
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const calledUrls = fetchMock.mock.calls.map(([url]) => String(url));
+		expect(
+			calledUrls.filter((u) => u === "http://127.0.0.1:43123/v1/pair/exchange"),
+		).toHaveLength(1);
+		expect(calledUrls).toEqual(
+			expect.arrayContaining([
+				"http://127.0.0.1:43123/v1/pair/exchange",
+				"http://127.0.0.1:43123/v1/hardware",
+				"http://127.0.0.1:43123/v1/exec/status",
+				"http://127.0.0.1:43123/v1/llm/providers",
+				"http://127.0.0.1:43123/v1/browser/status",
+				"http://127.0.0.1:43123/v1/adapters",
+			]),
+		);
 
 		// URL updated to ephemeral loopback port
 		const urlInput = screen.getByTestId("local-bridge-url") as HTMLInputElement;

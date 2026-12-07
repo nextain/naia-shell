@@ -1,3 +1,4 @@
+import net from "node:net";
 import { validateOpenAiEndpoint } from "./security.js";
 
 export const DEFAULT_CDP_URL = "http://127.0.0.1:9222";
@@ -17,9 +18,16 @@ export class BrowserCdpError extends Error {
 
 export interface BrowserCdpOptions {
 	allowBrowser?: boolean;
+	allowLoopback?: boolean;
+	allowLan?: boolean;
 	cdpUrl?: string;
 	env?: NodeJS.ProcessEnv;
 	fetchImpl?: typeof fetch;
+}
+
+export interface ValidateNavigationUrlOptions {
+	allowLoopback?: boolean;
+	allowLan?: boolean;
 }
 
 export interface BrowserTargetInfo {
@@ -65,7 +73,56 @@ function assertBrowserEnabled(options: BrowserCdpOptions): void {
 	}
 }
 
-export function validateNavigationUrl(rawUrl: string): string {
+type IpClassification = "public" | "loopback" | "lan" | "always_blocked";
+
+function classifyIpv4(ip: string): IpClassification {
+	const parts = ip.split(".").map((n) => Number(n));
+	if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+		return "always_blocked";
+	}
+	const [a, b] = parts;
+	if (a === 0) return "always_blocked"; // 0.0.0.0/8 unspecified
+	if (a === 169 && b === 254) return "always_blocked"; // 169.254.0.0/16 link-local / cloud metadata
+	if (a >= 224) return "always_blocked"; // multicast & reserved
+	if (a === 127) return "loopback"; // 127.0.0.0/8 loopback
+	if (a === 10) return "lan"; // 10.0.0.0/8 RFC1918
+	if (a === 172 && b >= 16 && b <= 31) return "lan"; // 172.16.0.0/12 RFC1918
+	if (a === 192 && b === 168) return "lan"; // 192.168.0.0/16 RFC1918
+	if (a === 100 && b >= 64 && b <= 127) return "lan"; // 100.64.0.0/10 CGNAT
+	return "public";
+}
+
+function classifyIp(rawAddress: string): IpClassification {
+	const addr = rawAddress.trim().toLowerCase().replace(/^\[|\]$/g, "");
+	const family = net.isIP(addr);
+	if (family === 4) {
+		return classifyIpv4(addr);
+	}
+	if (family === 6) {
+		const v4MappedDotted = addr.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+		if (v4MappedDotted) {
+			return classifyIpv4(v4MappedDotted[1]);
+		}
+		const v4MappedHex = addr.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+		if (v4MappedHex) {
+			const hi = Number.parseInt(v4MappedHex[1], 16);
+			const lo = Number.parseInt(v4MappedHex[2], 16);
+			return classifyIpv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+		}
+		if (addr === "::" || addr === "0:0:0:0:0:0:0:0") return "always_blocked";
+		if (addr === "::1" || addr === "0:0:0:0:0:0:0:1") return "loopback";
+		if (/^fe[89ab][0-9a-f]:/i.test(addr)) return "always_blocked"; // fe80::/10 link-local
+		if (/^f[cd][0-9a-f]{2}:/i.test(addr)) return "lan"; // fc00::/7 ULA
+		if (addr.startsWith("ff")) return "always_blocked"; // ff00::/8 multicast
+		return "public";
+	}
+	return "always_blocked";
+}
+
+export function validateNavigationUrl(
+	rawUrl: string,
+	options: ValidateNavigationUrlOptions = {},
+): string {
 	let parsed: URL;
 	try {
 		parsed = new URL(rawUrl);
@@ -75,6 +132,52 @@ export function validateNavigationUrl(rawUrl: string): string {
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
 		throw new BrowserCdpError(400, "disallowed_protocol", "Only http:// and https:// URLs are allowed");
 	}
+	if (parsed.username || parsed.password) {
+		throw new BrowserCdpError(400, "invalid_url", "Credentials in navigation URL are forbidden");
+	}
+
+	const hostname = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+	if (!hostname) {
+		throw new BrowserCdpError(400, "invalid_url", "Missing navigation hostname");
+	}
+
+	if (hostname === "metadata.google.internal" || hostname === "metadata.goog") {
+		throw new BrowserCdpError(403, "ssrf_blocked", `Blocked metadata hostname: ${hostname}`);
+	}
+
+	if (
+		hostname === "localhost" ||
+		hostname.endsWith(".localhost") ||
+		hostname === "localhost.localdomain" ||
+		hostname === "ip6-localhost" ||
+		hostname === "ip6-loopback"
+	) {
+		if (!options.allowLoopback) {
+			throw new BrowserCdpError(403, "ssrf_blocked", `Loopback navigation URL blocked: ${hostname}`);
+		}
+		return parsed.toString();
+	}
+
+	if (hostname.endsWith(".local")) {
+		if (!options.allowLan) {
+			throw new BrowserCdpError(403, "ssrf_blocked", `Local network navigation URL blocked: ${hostname}`);
+		}
+		return parsed.toString();
+	}
+
+	if (net.isIP(hostname) !== 0) {
+		const kind = classifyIp(hostname);
+		if (kind === "always_blocked") {
+			throw new BrowserCdpError(403, "ssrf_blocked", `Blocked IP address: ${hostname}`);
+		}
+		if (kind === "loopback" && !options.allowLoopback) {
+			throw new BrowserCdpError(403, "ssrf_blocked", `Loopback IP address blocked: ${hostname}`);
+		}
+		if (kind === "lan" && !options.allowLan) {
+			throw new BrowserCdpError(403, "ssrf_blocked", `Private/LAN IP address blocked: ${hostname}`);
+		}
+	}
+
 	return parsed.toString();
 }
 
@@ -221,7 +324,10 @@ export async function browserNavigate(
 	options: BrowserCdpOptions & { targetId?: string } = {},
 ): Promise<{ ok: true; targetId: string; url: string; frameId?: string }> {
 	assertBrowserEnabled(options);
-	const safeUrl = validateNavigationUrl(rawUrl);
+	const safeUrl = validateNavigationUrl(rawUrl, {
+		allowLoopback: options.allowLoopback,
+		allowLan: options.allowLan,
+	});
 	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
 	const result = await sendCdpCommand(wsUrl, "Page.navigate", { url: safeUrl });
 	return {

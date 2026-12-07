@@ -1,5 +1,9 @@
 import type { AgentBridge } from "./agent-bridge";
 import {
+	WssRelayTransport,
+	type WssRpcResponse,
+} from "../wss-relay-transport";
+import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
 	registerVivariCancelHandler,
@@ -121,6 +125,9 @@ export interface LocalBridgeConfig {
 	llmGpuIndex?: number;
 	voiceGpuIndex?: number;
 	useLocalBridgeVoice?: boolean;
+	transportMode?: "http" | "relay";
+	relayUrl?: string;
+	bridgeId?: string;
 }
 
 export interface LocalBridgeGpuInfo {
@@ -224,6 +231,15 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 					? parsed.voiceGpuIndex
 					: undefined,
 			useLocalBridgeVoice: parsed.useLocalBridgeVoice === true,
+			transportMode: parsed.transportMode === "relay" ? "relay" : "http",
+			relayUrl:
+				typeof parsed.relayUrl === "string" && parsed.relayUrl.trim()
+					? parsed.relayUrl.trim()
+					: undefined,
+			bridgeId:
+				typeof parsed.bridgeId === "string" && parsed.bridgeId.trim()
+					? parsed.bridgeId.trim()
+					: undefined,
 		};
 	} catch {
 		return { ...DEFAULT_CONFIG };
@@ -249,6 +265,9 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 				? config.voiceGpuIndex
 				: undefined,
 		useLocalBridgeVoice: config.useLocalBridgeVoice === true,
+		transportMode: config.transportMode === "relay" ? "relay" : "http",
+		relayUrl: config.relayUrl?.trim() || undefined,
+		bridgeId: config.bridgeId?.trim() || undefined,
 	};
 	try {
 		if (typeof localStorage !== "undefined") {
@@ -297,7 +316,152 @@ export function setLocalBridgeToken(token: string, persistToken = false): void {
 	}
 }
 
+let cachedRelayTransport: WssRelayTransport | null = null;
+let cachedRelayKey: string | null = null;
+
+export function resetLocalBridgeRelayTransport(): void {
+	if (cachedRelayTransport) {
+		try {
+			cachedRelayTransport.close();
+		} catch {
+			// ignore close error
+		}
+		cachedRelayTransport = null;
+		cachedRelayKey = null;
+	}
+}
+
+function isRelayModeConfig(
+	cfg: Pick<LocalBridgeConfig, "transportMode" | "relayUrl" | "bridgeId">,
+): cfg is { transportMode: "relay"; relayUrl: string; bridgeId: string } {
+	return (
+		cfg.transportMode === "relay" &&
+		typeof cfg.relayUrl === "string" &&
+		cfg.relayUrl.trim().length > 0 &&
+		typeof cfg.bridgeId === "string" &&
+		cfg.bridgeId.trim().length > 0
+	);
+}
+
+async function getConnectedRelayTransport(
+	relayUrl: string,
+	bridgeId: string,
+	opts?: {
+		token?: string | null;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): Promise<WssRelayTransport> {
+	const trimmedUrl = relayUrl.trim();
+	const trimmedId = bridgeId.trim();
+	const key = `${trimmedUrl}|${trimmedId}|${opts?.webSocketFactory ? "custom" : "default"}`;
+	if (!cachedRelayTransport || cachedRelayKey !== key || cachedRelayTransport.getState() === "closed") {
+		resetLocalBridgeRelayTransport();
+		cachedRelayTransport = new WssRelayTransport({
+			relayUrl: trimmedUrl,
+			bridgeId: trimmedId,
+			bearerToken: opts?.token ?? undefined,
+			autoReconnect: !opts?.webSocketFactory,
+			webSocketFactory: opts?.webSocketFactory,
+		});
+		cachedRelayKey = key;
+	}
+	if (opts?.token) {
+		cachedRelayTransport.setBearerToken(opts.token);
+	}
+	await cachedRelayTransport.connect();
+	return cachedRelayTransport;
+}
+
+function relayResponseToFetchResponse(rpcRes: WssRpcResponse): Response {
+	const headers = new Headers(rpcRes.headers);
+	const body =
+		rpcRes.bodyBytes.byteLength > 0
+			? new Uint8Array(rpcRes.bodyBytes)
+			: rpcRes.bodyJson !== undefined
+				? JSON.stringify(rpcRes.bodyJson)
+				: null;
+	if (body !== null && !headers.has("content-type") && rpcRes.bodyJson !== undefined) {
+		headers.set("content-type", "application/json");
+	}
+	return new Response(body, {
+		status: rpcRes.status,
+		headers,
+	});
+}
+
+function createRelayFetchAdapter(
+	relayUrl: string,
+	bridgeId: string,
+	opts?: {
+		token?: string | null;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): typeof fetch {
+	return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+		const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+		const parsed = new URL(rawUrl, "http://127.0.0.1");
+		const pathWithQuery = `${parsed.pathname}${parsed.search}`;
+		const method = (init?.method ?? "GET").toUpperCase();
+		const headersObj: Record<string, string> = {};
+		let authToken = opts?.token ?? getLocalBridgeToken() ?? undefined;
+		if (init?.headers) {
+			const h = new Headers(init.headers);
+			h.forEach((value, key) => {
+				if (key.toLowerCase() === "authorization" && value.startsWith("Bearer ")) {
+					authToken = value.slice(7).trim();
+				} else {
+					headersObj[key] = value;
+				}
+			});
+		}
+		let body: Uint8Array | string | Record<string, unknown> | undefined;
+		if (typeof init?.body === "string") {
+			try {
+				body = JSON.parse(init.body) as Record<string, unknown>;
+			} catch {
+				body = init.body;
+			}
+		} else if (init?.body instanceof Uint8Array) {
+			body = init.body;
+		}
+		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
+			token: authToken,
+			webSocketFactory: opts?.webSocketFactory,
+		});
+		const rpcRes = await transport.request(
+			{
+				method,
+				path: pathWithQuery,
+				headers: headersObj,
+				body,
+				token: authToken,
+			},
+			{ signal: init?.signal ?? undefined },
+		);
+		return relayResponseToFetchResponse(rpcRes);
+	}) as typeof fetch;
+}
+
+function resolveBridgeFetch(
+	fetchImpl: typeof fetch,
+	opts?: {
+		config?: LocalBridgeConfig;
+		token?: string | null;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): typeof fetch {
+	const cfg = opts?.config ?? loadLocalBridgeConfig();
+	if (isRelayModeConfig(cfg)) {
+		return createRelayFetchAdapter(cfg.relayUrl, cfg.bridgeId, {
+			token: opts?.token,
+			webSocketFactory: opts?.webSocketFactory,
+		});
+	}
+	return fetchImpl;
+}
+
 export function clearLocalBridgeToken(): void {
+	resetLocalBridgeRelayTransport();
 	try {
 		if (typeof sessionStorage !== "undefined") {
 			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
@@ -324,10 +488,27 @@ export function clearLocalBridgeToken(): void {
 export async function probeLocalBridge(
 	baseUrl: string,
 	fetchImpl: typeof fetch = fetch,
+	options?: {
+		transportMode?: "http" | "relay";
+		relayUrl?: string;
+		bridgeId?: string;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
 ): Promise<LocalBridgeHealth> {
 	const root = normalizeBaseUrl(baseUrl);
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg: LocalBridgeConfig = {
+		...cfg,
+		transportMode: options?.transportMode ?? cfg.transportMode,
+		relayUrl: options?.relayUrl ?? cfg.relayUrl,
+		bridgeId: options?.bridgeId ?? cfg.bridgeId,
+	};
+	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+		config: effectiveCfg,
+		webSocketFactory: options?.webSocketFactory,
+	});
 	try {
-		const res = await fetchImpl(`${root}/health`, { method: "GET" });
+		const res = await effectiveFetch(`${root}/health`, { method: "GET" });
 		if (!res.ok) {
 			return { ok: false, error: `HTTP ${res.status}` };
 		}
@@ -344,11 +525,54 @@ export async function probeLocalBridge(
 export async function pairLocalBridge(
 	baseUrl: string,
 	code: string,
-	options?: { persistToken?: boolean; fetchImpl?: typeof fetch },
+	options?: {
+		persistToken?: boolean;
+		fetchImpl?: typeof fetch;
+		transportMode?: "http" | "relay";
+		relayUrl?: string;
+		bridgeId?: string;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
 ): Promise<PairResult> {
 	const root = normalizeBaseUrl(baseUrl);
 	const fetchImpl = options?.fetchImpl ?? fetch;
-	const persistToken = options?.persistToken ?? loadLocalBridgeConfig().persistToken;
+	const cfg = loadLocalBridgeConfig();
+	const persistToken = options?.persistToken ?? cfg.persistToken;
+	const effectiveCfg: LocalBridgeConfig = {
+		...cfg,
+		transportMode: options?.transportMode ?? cfg.transportMode,
+		relayUrl: options?.relayUrl ?? cfg.relayUrl,
+		bridgeId: options?.bridgeId ?? cfg.bridgeId,
+	};
+
+	if (isRelayModeConfig(effectiveCfg)) {
+		try {
+			const transport = await getConnectedRelayTransport(
+				effectiveCfg.relayUrl,
+				effectiveCfg.bridgeId,
+				{ webSocketFactory: options?.webSocketFactory },
+			);
+			const pairRes = await transport.pair(code.trim());
+			if (!pairRes.ok || !pairRes.token) {
+				return {
+					ok: false,
+					error: pairRes.ok ? "empty_token" : pairRes.errorCode,
+				};
+			}
+			setLocalBridgeToken(pairRes.token, persistToken);
+			transport.setBearerToken(pairRes.token);
+			return {
+				ok: true,
+				expiresAt: pairRes.expiresAt,
+			};
+		} catch (err) {
+			return {
+				ok: false,
+				error: err instanceof Error ? err.message : String(err),
+			};
+		}
+	}
+
 	try {
 		const res = await fetchImpl(`${root}/v1/pair/exchange`, {
 			method: "POST",
@@ -389,9 +613,10 @@ export async function revokeLocalBridge(
 ): Promise<void> {
 	const root = normalizeBaseUrl(baseUrl);
 	const activeToken = token ?? getLocalBridgeToken();
+	const effectiveFetch = resolveBridgeFetch(fetchImpl, { token: activeToken });
 	try {
 		if (activeToken) {
-			await fetchImpl(`${root}/v1/pair/revoke`, {
+			await effectiveFetch(`${root}/v1/pair/revoke`, {
 				method: "POST",
 				headers: {
 					Authorization: `Bearer ${activeToken}`,
@@ -416,17 +641,23 @@ export async function fetchLocalBridgeAdapters(
 		token?: string | null;
 		fetchImpl?: typeof fetch;
 		signal?: AbortSignal;
+		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<{
 	ok: boolean;
 	adapters: LocalBridgeAdapterInfo[];
 	sshTargets?: string[];
 }> {
-	const root = normalizeBaseUrl(baseUrl ?? loadLocalBridgeConfig().baseUrl);
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
 	const activeToken =
 		options?.token !== undefined ? options.token : getLocalBridgeToken();
 	if (!activeToken) return { ok: false, adapters: [] };
-	const fetchFn = options?.fetchImpl ?? fetch;
+	const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
+		config: cfg,
+		token: activeToken,
+		webSocketFactory: options?.webSocketFactory,
+	});
 	try {
 		const res = await fetchFn(`${root}/v1/adapters`, {
 			method: "GET",
@@ -493,10 +724,11 @@ function resolveApprovalAuth(opts?: LocalBridgeApprovalClientOptions): {
 	if (!token) {
 		throw new Error("local_bridge_unpaired");
 	}
+	const cfg = loadLocalBridgeConfig();
 	return {
-		root: normalizeBaseUrl(opts?.baseUrl ?? loadLocalBridgeConfig().baseUrl),
+		root: normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl),
 		token,
-		fetchFn: opts?.fetchImpl ?? fetch,
+		fetchFn: resolveBridgeFetch(opts?.fetchImpl ?? fetch, { config: cfg, token }),
 	};
 }
 
@@ -758,7 +990,9 @@ export async function fetchLocalBridgeModels(
 	const root = normalizeBaseUrl(baseUrl);
 	const activeToken = options?.token ?? getLocalBridgeToken();
 	if (!activeToken) return { ok: false, models: [] };
-	const fetchFn = options?.fetchImpl ?? fetch;
+	const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
+		token: activeToken,
+	});
 	const params = new URLSearchParams({ adapter });
 	if (options?.endpoint && options.endpoint.trim()) {
 		params.set("endpoint", options.endpoint.trim());
@@ -799,6 +1033,7 @@ export interface CreateLocalBridgeAgentDeps {
 	getConfig?: () => LocalBridgeConfig;
 	getToken?: () => string | null;
 	fetchImpl?: typeof fetch;
+	webSocketFactory?: (url: string) => WebSocket;
 	onApprovalRequired?: LocalBridgeApprovalHandler;
 }
 
@@ -892,6 +1127,176 @@ export function createLocalBridgeAgent(
 		let totalChars = 0;
 
 		try {
+			let emittedTerminal = false;
+
+			const handleEvent = (eventName: string, dataStr: string) => {
+				let data: Record<string, unknown> = {};
+				try {
+					data = JSON.parse(dataStr) as Record<string, unknown>;
+				} catch {
+					data = { text: dataStr };
+				}
+				if (eventName === "status") {
+					const summary =
+						typeof data.summary === "string" && data.summary.trim()
+							? data.summary.trim()
+							: typeof data.stage === "string"
+								? data.stage
+								: "브릿지 상태 업데이트";
+					const detail =
+						typeof data.detail === "string" && data.detail.trim()
+							? data.detail.trim()
+							: undefined;
+					recordVivariSessionEvent({
+						kind: "command",
+						summary,
+						detail,
+					});
+				} else if (eventName === "stderr") {
+					const text = typeof data.text === "string" ? data.text.trim() : "";
+					if (text.length > 0) {
+						recordVivariSessionEvent({
+							kind: "stderr",
+							summary: text,
+						});
+					}
+				} else if (eventName === "delta") {
+					const text = typeof data.text === "string" ? data.text : "";
+					if (text.length > 0) {
+						if (firstDeltaAt === null) {
+							firstDeltaAt = Date.now();
+							recordVivariSessionEvent({
+								kind: "reasoning",
+								summary: `첫 응답 토큰 수신 (TTFT ${firstDeltaAt - startedAt}ms)`,
+							});
+						}
+						totalChars += text.length;
+						emitResponse({ type: "text", requestId, text });
+					}
+				} else if (eventName === "done") {
+					emittedTerminal = true;
+					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+					recordVivariSessionEvent({
+						kind: "turn_complete",
+						summary: `로컬 브릿지 응답 완료 (${totalChars}자 · ${elapsedSec}초)`,
+					});
+					setVivariSessionState({
+						status: "idle",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({ type: "finish", requestId });
+				} else if (eventName === "error") {
+					emittedTerminal = true;
+					const errCode =
+						typeof data.code === "string" ? data.code : "local_bridge_error";
+					const errMessage =
+						typeof data.message === "string"
+							? data.message
+							: "Local bridge error";
+					recordVivariSessionEvent({
+						kind: "error",
+						summary: `[${errCode}] ${errMessage}`,
+						detail: `어댑터=${adapter}${model ? `, 모델=${model}` : ""}`,
+					});
+					setVivariSessionState({
+						status: "error",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({
+						type: "error",
+						requestId,
+						code: errCode,
+						message: errMessage,
+					});
+				}
+			};
+
+			if (isRelayModeConfig(cfg)) {
+				const transport = await getConnectedRelayTransport(
+					cfg.relayUrl,
+					cfg.bridgeId,
+					{ token, webSocketFactory: deps.webSocketFactory },
+				);
+				recordVivariSessionEvent({
+					kind: "gateway_request",
+					summary: `릴레이 브릿지 스트림 연결됨 (${Date.now() - startedAt}ms)`,
+					detail: `${adapter}${model ? ` / ${model}` : ""}`,
+				});
+				const rpcRes = await transport.requestStream(
+					{
+						method: "POST",
+						path: "/v1/chat/stream",
+						headers: { "Content-Type": "application/json" },
+						body: {
+							requestId,
+							adapter,
+							model,
+							target,
+							endpoint,
+							prompt,
+							messages,
+						},
+						token,
+						stream: true,
+					},
+					{
+						onEvent: (eventName, eventData) => {
+							const dataStr =
+								typeof eventData === "string"
+									? eventData
+									: JSON.stringify(eventData ?? {});
+							handleEvent(eventName, dataStr);
+						},
+					},
+					{ signal: controller.signal },
+				);
+				if (rpcRes.status >= 400 && !emittedTerminal) {
+					const errJson =
+						rpcRes.bodyJson && typeof rpcRes.bodyJson === "object"
+							? (rpcRes.bodyJson as { error?: unknown; message?: unknown })
+							: {};
+					const serverCode =
+						typeof errJson.error === "string" && errJson.error.trim()
+							? errJson.error.trim()
+							: rpcRes.status === 401
+								? "local_bridge_unauthorized"
+								: "local_bridge_http_error";
+					const serverMessage =
+						typeof errJson.message === "string" && errJson.message.trim()
+							? errJson.message.trim()
+							: `Local bridge returned HTTP ${rpcRes.status}`;
+					emittedTerminal = true;
+					setVivariSessionState({
+						status: "error",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({
+						type: "error",
+						requestId,
+						code: serverCode,
+						message: serverMessage,
+					});
+					return;
+				}
+				if (!emittedTerminal) {
+					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+					recordVivariSessionEvent({
+						kind: "turn_complete",
+						summary: `릴레이 브릿지 스트림 종료 (${totalChars}자 · ${elapsedSec}초)`,
+					});
+					setVivariSessionState({
+						status: "idle",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({ type: "finish", requestId });
+				}
+				return;
+			}
+
 			const res = await fetchWithLocalBridgeApproval(
 				`${root}/v1/chat/stream`,
 				{
@@ -980,91 +1385,6 @@ export function createLocalBridgeAgent(
 			const decoder = new TextDecoder();
 			let buffer = "";
 			let currentEvent = "message";
-			let emittedTerminal = false;
-
-			const handleEvent = (eventName: string, dataStr: string) => {
-				let data: Record<string, unknown> = {};
-				try {
-					data = JSON.parse(dataStr) as Record<string, unknown>;
-				} catch {
-					data = { text: dataStr };
-				}
-				if (eventName === "status") {
-					const summary =
-						typeof data.summary === "string" && data.summary.trim()
-							? data.summary.trim()
-							: typeof data.stage === "string"
-								? data.stage
-								: "브릿지 상태 업데이트";
-					const detail =
-						typeof data.detail === "string" && data.detail.trim()
-							? data.detail.trim()
-							: undefined;
-					recordVivariSessionEvent({
-						kind: "command",
-						summary,
-						detail,
-					});
-				} else if (eventName === "stderr") {
-					const text = typeof data.text === "string" ? data.text.trim() : "";
-					if (text.length > 0) {
-						recordVivariSessionEvent({
-							kind: "stderr",
-							summary: text,
-						});
-					}
-				} else if (eventName === "delta") {
-					const text = typeof data.text === "string" ? data.text : "";
-					if (text.length > 0) {
-						if (firstDeltaAt === null) {
-							firstDeltaAt = Date.now();
-							recordVivariSessionEvent({
-								kind: "reasoning",
-								summary: `첫 응답 토큰 수신 (TTFT ${firstDeltaAt - startedAt}ms)`,
-							});
-						}
-						totalChars += text.length;
-						emitResponse({ type: "text", requestId, text });
-					}
-				} else if (eventName === "done") {
-					emittedTerminal = true;
-					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-					recordVivariSessionEvent({
-						kind: "turn_complete",
-						summary: `로컬 브릿지 응답 완료 (${totalChars}자 · ${elapsedSec}초)`,
-					});
-					setVivariSessionState({
-						status: "idle",
-						activeRequestId: null,
-						lastEventAt: Date.now(),
-					});
-					emitResponse({ type: "finish", requestId });
-				} else if (eventName === "error") {
-					emittedTerminal = true;
-					const errCode =
-						typeof data.code === "string" ? data.code : "local_bridge_error";
-					const errMessage =
-						typeof data.message === "string"
-							? data.message
-							: "Local bridge error";
-					recordVivariSessionEvent({
-						kind: "error",
-						summary: `[${errCode}] ${errMessage}`,
-						detail: `어댑터=${adapter}${model ? `, 모델=${model}` : ""}`,
-					});
-					setVivariSessionState({
-						status: "error",
-						activeRequestId: null,
-						lastEventAt: Date.now(),
-					});
-					emitResponse({
-						type: "error",
-						requestId,
-						code: errCode,
-						message: errMessage,
-					});
-				}
-			};
 
 			while (true) {
 				const { done, value } = await reader.read();
@@ -1144,7 +1464,12 @@ export function createLocalBridgeAgent(
 		const token = getToken();
 		if (!token) return;
 		const root = normalizeBaseUrl(cfg.baseUrl);
-		void fetchImpl(`${root}/v1/chat/abort`, {
+		const abortFetch = resolveBridgeFetch(fetchImpl, {
+			config: cfg,
+			token,
+			webSocketFactory: deps.webSocketFactory,
+		});
+		void abortFetch(`${root}/v1/chat/abort`, {
 			method: "POST",
 			headers: {
 				Authorization: `Bearer ${token}`,
@@ -1190,9 +1515,11 @@ export async function fetchLocalBridgeHardware(
 ): Promise<LocalBridgeHardwareInfo | null> {
 	const token = getLocalBridgeToken();
 	if (!token) return null;
-	const root = normalizeBaseUrl(baseUrl ?? loadLocalBridgeConfig().baseUrl);
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
+	const effectiveFetch = resolveBridgeFetch(fetchImpl, { config: cfg, token });
 	try {
-		const res = await fetchImpl(`${root}/v1/hardware`, {
+		const res = await effectiveFetch(`${root}/v1/hardware`, {
 			method: "GET",
 			headers: {
 				Authorization: `Bearer ${token}`,
@@ -1234,7 +1561,7 @@ export async function synthesizeViaLocalBridgeVoice(
 	}
 	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
-	const fetchFn = opts?.fetchImpl ?? fetch;
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { config: cfg, token });
 	const res = await fetchFn(`${root}/v1/voice/speech`, {
 		method: "POST",
 		headers: {

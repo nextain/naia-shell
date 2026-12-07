@@ -66,6 +66,7 @@ export {
 	getBrowserStatus,
 	isBrowserEnabled,
 	listBrowserTargets,
+	type ValidateNavigationUrlOptions,
 	validateNavigationUrl,
 } from "./browser-cdp.js";
 export {

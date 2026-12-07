@@ -15,7 +15,11 @@
     "node": ">=22"
   },
   "bin": {
-    "naia-bridge": "./bin/naia-bridge.mjs"
+    "naia-bridge": "./bin/naia-bridge.mjs",
+    "naia-relay": "./bin/naia-relay.mjs"
+  },
+  "dependencies": {
+    "@nextain/naia-mcp": "workspace:*"
   },
   "exports": {
     ".": {

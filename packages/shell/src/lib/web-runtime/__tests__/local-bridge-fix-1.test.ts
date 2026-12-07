@@ -105,7 +105,7 @@ describe("B-FIX-1 WssRelayTransport runtime wiring in local-bridge-client", () =
 			const ws = new MockRelayWebSocket(url, (sock, frame) => {
 				if (frame.type === "client_pair") {
 					sock.emitMessage({
-						type: "pair_result",
+						type: "client_pair_result",
 						ok: true,
 						token: "relay-paired-token-xyz",
 						expiresAt: Date.now() + 60_000,

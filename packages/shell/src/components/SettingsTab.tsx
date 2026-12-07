@@ -6,6 +6,7 @@ import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	createLocalBridgeAgent,
 	getLocalBridgeToken,
+	onLocalBridgeTokenCleared,
 } from "../lib/web-runtime/local-bridge-client";
 import {
 	getWebChatEngine,
@@ -61,6 +62,7 @@ import { detectGpuVramGb } from "../lib/capabilities/gpu";
 import {
 	buildDesktopOAuthLoginParams,
 	isMasWebCore,
+	usesWebAgentCore,
 } from "../lib/web-runtime/mas-web-core";
 import {
 	getMediaFormatBadge,
@@ -881,6 +883,39 @@ async function openNvaAvatarCreator(): Promise<void> {
 	}
 }
 
+export function getWebSettingsTtsProviderOptions(params: {
+	bridgePaired: boolean;
+	currentProvider?: TtsProviderId;
+}): TtsProviderId[] {
+	const options: TtsProviderId[] = ["nextain", "browser"];
+	if (params.bridgePaired || params.currentProvider === "naia-local-bridge") {
+		options.push("naia-local-bridge");
+	}
+	return options;
+}
+
+export function resolveSettingsTabTtsProvider(params: {
+	configured?: TtsProviderId;
+	webAgentCore: boolean;
+	kioskDemo: boolean;
+	fallback?: TtsProviderId;
+}): TtsProviderId {
+	if (params.kioskDemo) {
+		return params.configured === "browser" ? "browser" : "nextain";
+	}
+	if (params.webAgentCore) {
+		if (
+			params.configured === "nextain" ||
+			params.configured === "naia-local-bridge" ||
+			params.configured === "browser"
+		) {
+			return params.configured;
+		}
+		return "browser";
+	}
+	return params.configured ?? params.fallback ?? "edge";
+}
+
 export function SettingsTab() {
 	const localeHydrating = useSyncExternalStore(
 		subscribeNaiaConfigHydration,
@@ -1110,17 +1145,28 @@ export function SettingsTab() {
 	// 읽는다. 여기에만 두면 카드가 "미설정" 이라 적는 동안 이 드롭다운은 Edge 를
 	// 보여 준다(#575). 웹판은 브라우저 내장 합성("browser")과 Naia Cloud TTS("nextain")
 	// 둘 중 하나다. 키오스크 시연판은 nextain, 일반 웹판은 browser 가 기본이다.
-	const [ttsProvider, setTtsProvider] = useState<TtsProviderId>(
-		isKioskDemo()
-			? existing?.ttsProvider === "browser"
-				? "browser"
-				: "nextain"
-			: isWebMode()
-				? existing?.ttsProvider === "nextain"
-					? "nextain"
-					: "browser"
-				: effectiveTtsProvider((existing ?? {}) as AppConfig),
+	const [ttsProvider, setTtsProvider] = useState<TtsProviderId>(() =>
+		resolveSettingsTabTtsProvider({
+			configured: existing?.ttsProvider,
+			webAgentCore: usesWebAgentCore(),
+			kioskDemo: isKioskDemo(),
+			fallback: effectiveTtsProvider((existing ?? {}) as AppConfig),
+		}),
 	);
+	const [bridgePaired, setBridgePaired] = useState<boolean>(() =>
+		Boolean(getLocalBridgeToken()),
+	);
+	useEffect(() => {
+		const refreshBridgePaired = () => {
+			setBridgePaired(Boolean(getLocalBridgeToken()));
+		};
+		const unsubCleared = onLocalBridgeTokenCleared(refreshBridgePaired);
+		window.addEventListener("naia-config-changed", refreshBridgePaired);
+		return () => {
+			unsubCleared();
+			window.removeEventListener("naia-config-changed", refreshBridgePaired);
+		};
+	}, []);
 	const [sttProvider, setSttProvider] = useState<SttProviderId>(
 		existing?.sttProvider ?? (isWebMode() ? "web-speech" : ""),
 	);
@@ -1212,8 +1258,14 @@ export function SettingsTab() {
 			if (cfg?.backgroundVideo !== undefined) {
 				setBackgroundVideoFilename(cfg.backgroundVideo);
 			}
-			if (cfg && isWebMode() && !isKioskDemo()) {
-				setTtsProvider(cfg.ttsProvider === "nextain" ? "nextain" : "browser");
+			if (cfg && usesWebAgentCore() && !isKioskDemo()) {
+				setTtsProvider(
+					resolveSettingsTabTtsProvider({
+						configured: cfg.ttsProvider,
+						webAgentCore: true,
+						kioskDemo: false,
+					}),
+				);
 				setTtsVoice(cfg.ttsVoice ?? "");
 			}
 		};
@@ -1605,11 +1657,17 @@ export function SettingsTab() {
 				? false
 				: cfg.localVoiceEnabled,
 			ttsEnabled: shouldNormalizeBlockedLocal ? false : cfg.ttsEnabled,
-			ttsProvider: shouldNormalizeBlockedLocal ? "edge" : cfg.ttsProvider,
+			ttsProvider: shouldNormalizeBlockedLocal
+				? usesWebAgentCore()
+					? "browser"
+					: "edge"
+				: cfg.ttsProvider,
 			...restoreMigrationNotice,
 		};
 		saveConfig(fallbackConfig);
-		setTtsProvider(fallbackConfig.ttsProvider ?? "edge");
+		setTtsProvider(
+			fallbackConfig.ttsProvider ?? (usesWebAgentCore() ? "browser" : "edge"),
+		);
 		setTtsEnabled(fallbackConfig.ttsEnabled === true);
 		setVllmTtsHost(fallbackConfig.vllmTtsHost ?? DEFAULT_LOCAL_VOICE_HOST);
 		setCascadeRunning(false);
@@ -1741,7 +1799,9 @@ export function SettingsTab() {
 				);
 				// Restore the in-memory and persisted selection before reporting failure.
 				saveConfig(cfg);
-				setTtsProvider(cfg.ttsProvider ?? "edge");
+				setTtsProvider(
+					cfg.ttsProvider ?? (usesWebAgentCore() ? "browser" : "edge"),
+				);
 				setTtsEnabled(cfg.ttsEnabled === true);
 				setVllmTtsHost(cfg.vllmTtsHost ?? DEFAULT_LOCAL_VOICE_HOST);
 				try {
@@ -5271,8 +5331,14 @@ export function SettingsTab() {
 					ttsProvider: "nextain" as const,
 					ttsVoice: KIOSK_DEMO_TTS_VOICE,
 				}
-			: isWebMode()
-				? { ...rawNext, ttsProvider: "browser" as const }
+			: usesWebAgentCore()
+				? {
+						...rawNext,
+						ttsProvider:
+							current.ttsProvider === "naia-local-bridge"
+								? ("naia-local-bridge" as const)
+								: ("browser" as const),
+					}
 				: rawNext;
 		saveConfig(next);
 		void writeNaiaConfig(next as unknown as Record<string, unknown>);
@@ -5281,8 +5347,12 @@ export function SettingsTab() {
 		if (isKioskDemo()) {
 			setTtsProvider("nextain");
 			setTtsVoice(KIOSK_DEMO_TTS_VOICE);
-		} else if (isWebMode()) {
-			setTtsProvider("browser");
+		} else if (usesWebAgentCore()) {
+			setTtsProvider(
+				next.ttsProvider === "naia-local-bridge"
+					? "naia-local-bridge"
+					: "browser",
+			);
 		}
 		// 보조·기억 역할 편집기는 제거됨(에픽 #589) — main 슬롯만 스테이징에 반영한다.
 		if (next.memoryEmbeddingProvider)
@@ -6764,24 +6834,30 @@ export function SettingsTab() {
 											)}
 											{group.id === "voice" && (
 												<>
-													{isWebMode() ? (
+													{usesWebAgentCore() ? (
 														<select
 															data-testid="profile-tts-provider"
 															aria-label={t("settings.ttsProvider")}
-															value={
-																ttsProvider === "browser"
-																	? "browser"
-																	: "nextain"
-															}
+															value={resolveSettingsTabTtsProvider({
+																configured: ttsProvider,
+																webAgentCore: true,
+																kioskDemo: isKioskDemo(),
+															})}
 															onChange={(event) => {
-																const next = (
-																	event.target.value === "browser"
-																		? "browser"
-																		: "nextain"
-																) as TtsProviderId;
+																const rawVal = event.target.value;
+																const next: TtsProviderId =
+																	rawVal === "naia-local-bridge"
+																		? "naia-local-bridge"
+																		: rawVal === "browser"
+																			? "browser"
+																			: "nextain";
 																setTtsProvider(next);
 																const nextVoice =
-																	next === "nextain" ? webCloudVoice : "";
+																	next === "nextain"
+																		? webCloudVoice
+																		: next === "naia-local-bridge"
+																			? "default"
+																			: "";
 																setTtsVoice(nextVoice);
 																persistConfig({
 																	ttsProvider: next,
@@ -6793,6 +6869,15 @@ export function SettingsTab() {
 															<option value="browser">
 																{t("webSpeech.synthesisProvider")}
 															</option>
+															{getWebSettingsTtsProviderOptions({
+																bridgePaired,
+																currentProvider: ttsProvider,
+															}).includes("naia-local-bridge") && (
+																<option value="naia-local-bridge">
+																	{getTtsProviderMeta("naia-local-bridge")
+																		?.name ?? "Naia Local Bridge Voice"}
+																</option>
+															)}
 														</select>
 													) : (
 														<>
@@ -8619,30 +8704,50 @@ export function SettingsTab() {
 						<label htmlFor="tts-provider-select">
 							{t("settings.ttsProvider")}
 						</label>
-						{isWebMode() ? (
+						{usesWebAgentCore() ? (
 							<>
-							<select
-								id="tts-provider-select"
-								data-testid="gateway-tts-provider"
-								value={ttsProvider === "browser" ? "browser" : "nextain"}
-								data-usage-event="settings-tab.select-profile-tts-provider-75.select"
-								onChange={(e) => {
-									const next = (
-										e.target.value === "browser" ? "browser" : "nextain"
-									) as TtsProviderId;
-									setTtsProvider(next);
-									const nextVoice =
-										next === "nextain" ? webCloudVoice : "";
-									setTtsVoice(nextVoice);
-									persistConfig({ ttsProvider: next, ttsVoice: nextVoice });
-								}}
-							>
-								<option value="nextain">Naia Cloud TTS</option>
-								<option value="browser">
-									{t("webSpeech.synthesisProvider")}
-
-								</option>
-							</select>
+								<select
+									id="tts-provider-select"
+									data-testid="gateway-tts-provider"
+									value={resolveSettingsTabTtsProvider({
+										configured: ttsProvider,
+										webAgentCore: true,
+										kioskDemo: isKioskDemo(),
+									})}
+									data-usage-event="settings-tab.select-profile-tts-provider-75.select"
+									onChange={(e) => {
+										const rawVal = e.target.value;
+										const next: TtsProviderId =
+											rawVal === "naia-local-bridge"
+												? "naia-local-bridge"
+												: rawVal === "browser"
+													? "browser"
+													: "nextain";
+										setTtsProvider(next);
+										const nextVoice =
+											next === "nextain"
+												? webCloudVoice
+												: next === "naia-local-bridge"
+													? "default"
+													: "";
+										setTtsVoice(nextVoice);
+										persistConfig({ ttsProvider: next, ttsVoice: nextVoice });
+									}}
+								>
+									<option value="nextain">Naia Cloud TTS</option>
+									<option value="browser">
+										{t("webSpeech.synthesisProvider")}
+									</option>
+									{getWebSettingsTtsProviderOptions({
+										bridgePaired,
+										currentProvider: ttsProvider,
+									}).includes("naia-local-bridge") && (
+										<option value="naia-local-bridge">
+											{getTtsProviderMeta("naia-local-bridge")?.name ??
+												"Naia Local Bridge Voice"}
+										</option>
+									)}
+								</select>
 								{ttsProvider === "browser" &&
 									(typeof window === "undefined" ||
 									!("speechSynthesis" in window)) && (

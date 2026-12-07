@@ -146,8 +146,12 @@ export function validateWssRelayUrl(
 
 function buildClientWebSocketUrl(baseUrl: URL, bridgeId: string): string {
 	const target = new URL(baseUrl.toString());
-	if (!target.pathname.endsWith("/relay/client")) {
-		const trimmed = target.pathname.replace(/\/+$/, "");
+	const trimmed = target.pathname.replace(/\/+$/, "");
+	if (trimmed.endsWith("/relay/client")) {
+		target.pathname = trimmed;
+	} else if (trimmed.endsWith("/relay")) {
+		target.pathname = `${trimmed}/client`;
+	} else {
 		target.pathname = `${trimmed}/relay/client`;
 	}
 	target.searchParams.set("bridgeId", bridgeId);

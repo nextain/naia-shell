@@ -376,7 +376,11 @@ export function LocalBridgeSettingsSection({
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			const res = await probeLocalBridge(config.baseUrl, fetchImpl);
+			const res = await probeLocalBridge(config.baseUrl, fetchImpl, {
+				transportMode: config.transportMode,
+				relayUrl: config.relayUrl,
+				bridgeId: config.bridgeId,
+			});
 			setHealth(res);
 			if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
 				setDynamicAdapters(res.adapters);
@@ -398,6 +402,9 @@ export function LocalBridgeSettingsSection({
 			const res = await pairLocalBridge(config.baseUrl, trimmed, {
 				persistToken: config.persistToken,
 				fetchImpl,
+				transportMode: config.transportMode,
+				relayUrl: config.relayUrl,
+				bridgeId: config.bridgeId,
 			});
 			if (res.ok) {
 				setPaired(true);
@@ -670,6 +677,51 @@ export function LocalBridgeSettingsSection({
 				>
 					2단계 · 연결 및 페어링
 				</div>
+
+				<div className="settings-field">
+					<label htmlFor="local-bridge-transport-mode">연결 방식</label>
+					<select
+						id="local-bridge-transport-mode"
+						data-testid="local-bridge-transport-mode"
+						value={config.transportMode === "relay" ? "relay" : "http"}
+						onChange={(e) =>
+							updateConfig({
+								transportMode:
+									e.target.value === "relay" ? "relay" : "http",
+							})
+						}
+					>
+						<option value="http">로컬 HTTP (127.0.0.1)</option>
+						<option value="relay">원격 WSS 릴레이</option>
+					</select>
+				</div>
+
+				{config.transportMode === "relay" && (
+					<>
+						<div className="settings-field">
+							<label htmlFor="local-bridge-relay-url">릴레이 주소 (WSS)</label>
+							<input
+								id="local-bridge-relay-url"
+								type="text"
+								data-testid="local-bridge-relay-url"
+								value={config.relayUrl ?? ""}
+								onChange={(e) => updateConfig({ relayUrl: e.target.value })}
+								placeholder="wss://api.naia.land/relay"
+							/>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="local-bridge-bridge-id">브리지 ID</label>
+							<input
+								id="local-bridge-bridge-id"
+								type="text"
+								data-testid="local-bridge-bridge-id"
+								value={config.bridgeId ?? ""}
+								onChange={(e) => updateConfig({ bridgeId: e.target.value })}
+								placeholder="br_..."
+							/>
+						</div>
+					</>
+				)}
 
 				<div className="settings-field">
 					<label htmlFor="local-bridge-url">브리지 주소</label>
