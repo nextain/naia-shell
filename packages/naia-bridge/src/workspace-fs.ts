@@ -14,7 +14,10 @@ export class WorkspaceFsError extends Error {
 	}
 }
 
-export function resolveDefaultWorkspaceDir(): string {
+export function resolveDefaultWorkspaceDir(stateDir?: string): string {
+	if (stateDir && stateDir.trim()) {
+		return path.join(path.resolve(stateDir), "workspace");
+	}
 	const fromEnv = process.env.NAIA_BRIDGE_WORKSPACE?.trim();
 	if (fromEnv) return path.resolve(fromEnv);
 	return path.join(os.homedir(), "naia-workspace");

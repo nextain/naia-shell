@@ -1,6 +1,7 @@
 export {
 	type AdapterDescriptor,
 	type AdapterId,
+	type BuiltinCliAdapterId,
 	buildCliArgv,
 	buildSpawnInvocation,
 	type ChatMessage,
@@ -16,6 +17,44 @@ export {
 	type TurnCallbacks,
 	validateSessionId,
 } from "./adapters.js";
+export {
+	ADAPTER_ID_RE,
+	type CliAdapterRegistryOptions,
+	CliAdapterRegistry,
+	type CliAgentAdapter,
+	type CliAgentAdapterCapabilities,
+	type CliInvocationRequest,
+	type CliOutputFormat,
+	type CliStdinMode,
+	createBuiltinCliPresets,
+	createDeclarativeCliAdapter,
+	type DeclarativeCliAdapterConfig,
+	type DetectedCliAdapterDescriptor,
+	validateAdapterId,
+} from "./adapter-registry.js";
+export {
+	type ApprovalCancelResult,
+	type ApprovalDecision,
+	type ApprovalDecisionInput,
+	type ApprovalDecisionResult,
+	type ApprovalRecord,
+	type ApprovalRiskTier,
+	type ApprovalScope,
+	type ApprovalStatus,
+	BridgeApprovalCoordinator,
+	type BridgeApprovalCoordinatorOptions,
+	computeApprovalDigest,
+	type CreateApprovalInput,
+	DEFAULT_APPROVAL_TOKEN_TTL_MS,
+	DEFAULT_APPROVAL_TTL_MS,
+} from "./approval.js";
+export {
+	type AuditLogEntry,
+	AuditLogger,
+	type AuditLoggerOptions,
+	redactSecrets,
+	redactSecretString,
+} from "./audit-log.js";
 export {
 	BrowserCdpError,
 	type BrowserCdpOptions,
@@ -64,6 +103,7 @@ export {
 export {
 	applyCorsPnaHeaders,
 	type DnsLookupFn,
+	isLoopbackBindHost,
 	type OpenAiValidationOptions,
 	rejectDisallowedRequestFields,
 	validateHostHeader,

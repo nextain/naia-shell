@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
+import { CliAdapterRegistry } from "./adapter-registry.js";
 import {
 	type AdapterId,
 	detectAdapters,
@@ -8,6 +10,13 @@ import {
 	listAdapterModels,
 	validateSessionId,
 } from "./adapters.js";
+import {
+	type ApprovalDecision,
+	type ApprovalScope,
+	BridgeApprovalCoordinator,
+	computeApprovalDigest,
+} from "./approval.js";
+import { AuditLogger } from "./audit-log.js";
 import {
 	BrowserCdpError,
 	browserClick,
@@ -41,6 +50,7 @@ import {
 import { PairingStore } from "./pairing.js";
 import {
 	applyCorsPnaHeaders,
+	isLoopbackBindHost,
 	rejectDisallowedRequestFields,
 	validateHostHeader,
 	validateModelName,
@@ -81,14 +91,7 @@ export const BRIDGE_CAPABILITIES = [
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
 const WEB_FETCH_ALLOWED_FIELDS = new Set(["url", "maxChars"]);
 
-const VALID_ADAPTERS = new Set<AdapterId>([
-	"agy",
-	"claude",
-	"codex",
-	"gemini",
-	"local-openai",
-	"ssh",
-]);
+const BUILTIN_NON_CLI_ADAPTERS = new Set<string>(["local-openai", "ssh"]);
 
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
 const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
@@ -96,6 +99,7 @@ const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file wri
 export interface BridgeServerOptions extends ExecutionManagerOptions {
 	host?: string;
 	port?: number;
+	allowNonLoopbackBind?: boolean;
 	stateDir: string;
 	workspaceDir?: string;
 	extraAllowedOrigins?: string[];
@@ -108,7 +112,10 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	localVoiceBaseUrl?: string;
 	localVoiceFetchImpl?: typeof fetch;
 	allowExec?: boolean;
+	requireApproval?: boolean;
+	approvalCoordinator?: BridgeApprovalCoordinator;
 	auditLogPath?: string;
+	auditLogger?: AuditLogger;
 	localLlmProviders?: LocalLlmProviderConfig[];
 	allowBrowser?: boolean;
 	browserCdpUrl?: string;
@@ -120,6 +127,9 @@ export interface BridgeServerHandle {
 	port: number;
 	pairingStore: PairingStore;
 	executionManager: ExecutionManager;
+	adapterRegistry: CliAdapterRegistry;
+	approvalCoordinator: BridgeApprovalCoordinator;
+	auditLogger: AuditLogger;
 	leaseManager?: LeaseManager;
 	pairingCode: string;
 	execAuditLog: ExecAuditEntry[];
@@ -139,6 +149,11 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 function writeSseEvent(res: ServerResponse, event: string, data: unknown): void {
 	if (res.writableEnded || res.destroyed) return;
 	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function writeNdjsonEvent(res: ServerResponse, event: string, data: unknown): void {
+	if (res.writableEnded || res.destroyed) return;
+	res.write(`${JSON.stringify({ event, data })}\n`);
 }
 
 function readJsonBody(
@@ -191,6 +206,17 @@ export async function createBridgeServer(
 	options: BridgeServerOptions,
 ): Promise<BridgeServerHandle> {
 	const bindHost = options.host ?? "127.0.0.1";
+	const env = options.env ?? process.env;
+	const allowNonLoopback =
+		options.allowNonLoopbackBind === true ||
+		env.NAIA_BRIDGE_ALLOW_NON_LOOPBACK_BIND === "1" ||
+		env.NAIA_BRIDGE_ALLOW_NON_LOOPBACK_BIND === "true";
+	if (!isLoopbackBindHost(bindHost) && !allowNonLoopback) {
+		throw new Error(
+			`Non-loopback bind host '${bindHost}' is forbidden by default; set allowNonLoopbackBind or --allow-non-loopback-bind to override`,
+		);
+	}
+
 	const requestedPort = options.port ?? 3940;
 	const sshAllow = options.sshAllow ?? [];
 	const workspaceAllow = options.workspaceAllow ?? [];
@@ -201,6 +227,20 @@ export async function createBridgeServer(
 		now: options.now,
 	});
 	const { code: pairingCode } = pairingStore.generateCode();
+
+	const adapterRegistry = options.adapterRegistry ?? new CliAdapterRegistry();
+	await adapterRegistry.loadFromFile(path.join(options.stateDir, "cli-adapters.json"));
+
+	const approvalCoordinator =
+		options.approvalCoordinator ??
+		new BridgeApprovalCoordinator({ now: options.now });
+
+	const auditLogger =
+		options.auditLogger ??
+		new AuditLogger({
+			stateDir: options.stateDir,
+			now: options.now,
+		});
 
 	const executionManager = new ExecutionManager({
 		workspaceAllow,
@@ -214,7 +254,11 @@ export async function createBridgeServer(
 		dnsLookup: options.dnsLookup,
 		fetchImpl: options.fetchImpl,
 		resolveCliBin: options.resolveCliBin,
+		adapterRegistry,
 		sshBin: options.sshBin,
+		platform: options.platform,
+		env: options.env,
+		spawnImpl: options.spawnImpl,
 	});
 	const execAuditLog: ExecAuditEntry[] = [];
 
@@ -224,7 +268,24 @@ export async function createBridgeServer(
 		void handleRequest(req, res);
 	});
 
+	const recordAudit = (entry: {
+		event: string;
+		method: string;
+		path: string;
+		status: number;
+		requestId?: string;
+		detail?: unknown;
+	}): void => {
+		void auditLogger.record(entry).catch(() => {});
+	};
+
+	const isKnownAdapter = (id: string): boolean =>
+		adapterRegistry.has(id) || BUILTIN_NON_CLI_ADAPTERS.has(id);
+
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const reqId = crypto.randomUUID();
+		res.setHeader("X-Request-Id", reqId);
+
 		// [H1] Strict Host header check (DNS rebinding defense)
 		if (!validateHostHeader(req.headers.host, bindHost, actualPort)) {
 			sendJson(res, 403, { error: "forbidden_host", message: "Invalid Host header" });
@@ -271,6 +332,7 @@ export async function createBridgeServer(
 		if (method === "GET" && (pathname === "/health" || pathname === "/v1/health")) {
 			const adapters = await detectAdapters({
 				resolveCliBin: options.resolveCliBin,
+				adapterRegistry,
 				sshAllow,
 			});
 			sendJson(res, 200, {
@@ -285,7 +347,7 @@ export async function createBridgeServer(
 		}
 
 		// Public: POST /v1/pair/exchange
-		if (method === "POST" && pathname === "/v1/pair/exchange") {
+		if (method === "POST" && (pathname === "/v1/pair/exchange" || pathname === "/v1/pair")) {
 			let body: Record<string, unknown>;
 			try {
 				body = await readJsonBody(req);
@@ -297,9 +359,25 @@ export async function createBridgeServer(
 			const clientIp = req.socket.remoteAddress ?? "unknown";
 			const result = await pairingStore.exchangeCode(code, clientIp);
 			if (!result.ok) {
+				await auditLogger.record({
+					event: "pair_exchange_failed",
+					method,
+					path: pathname,
+					status: result.status,
+					requestId: reqId,
+					detail: { clientIp, error: result.code, code },
+				});
 				sendJson(res, result.status, { error: result.code, message: result.message });
 				return;
 			}
+			await auditLogger.record({
+				event: "pair_exchange_ok",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: { clientIp, tokenId: result.tokenId, token: result.token, code },
+			});
 			sendJson(res, 200, {
 				token: result.token,
 				tokenId: result.tokenId,
@@ -310,22 +388,140 @@ export async function createBridgeServer(
 
 		// All remaining endpoints require Authorization: Bearer [H1, H2, H3]
 		const bearer = extractBearerToken(req);
-		if (!bearer || !pairingStore.verifyToken(bearer).valid) {
+		const verifiedToken = bearer ? pairingStore.verifyToken(bearer) : { valid: false };
+		if (!bearer || !verifiedToken.valid) {
 			sendJson(res, 401, { error: "unauthorized", message: "Valid Bearer token required" });
 			return;
 		}
+		const tokenId = verifiedToken.tokenId ?? "paired";
 
 		// POST /v1/pair/revoke
 		if (method === "POST" && pathname === "/v1/pair/revoke") {
 			await pairingStore.revokeToken(bearer);
+			recordAudit({
+				event: "pair_revoke",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: { tokenId },
+			});
 			sendJson(res, 200, { ok: true });
 			return;
 		}
 
-		// GET /v1/adapters
-		if (method === "GET" && pathname === "/v1/adapters") {
+		// Approvals state machine endpoints: GET /v1/approvals/:id, POST /v1/approvals/:id/{decision,resolve,cancel}
+		const approvalMatch = /^\/v1\/approvals\/([A-Za-z0-9_-]+)(?:\/(decision|resolve|cancel))?$/.exec(
+			pathname,
+		);
+		if (approvalMatch) {
+			const approvalId = approvalMatch[1];
+			const action = approvalMatch[2];
+			if (method === "GET" && !action) {
+				const record = approvalCoordinator.get(approvalId);
+				if (!record) {
+					sendJson(res, 404, { error: "approval_not_found", message: "Approval not found" });
+					return;
+				}
+				sendJson(res, 200, {
+					approvalId: record.approvalId,
+					challengeId: record.challengeId,
+					status: record.status,
+					tool: record.tool,
+					summary: record.summary,
+					riskTier: record.riskTier,
+					createdAt: record.createdAt,
+					expiresAt: record.expiresAt,
+					...(record.resolvedAt !== undefined ? { resolvedAt: record.resolvedAt } : {}),
+					...(record.decision ? { decision: record.decision } : {}),
+				});
+				return;
+			}
+			if (method === "POST" && (action === "decision" || action === "resolve")) {
+				let body: Record<string, unknown>;
+				try {
+					body = await readJsonBody(req);
+				} catch {
+					sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+					return;
+				}
+				const decision = body.decision as ApprovalDecision;
+				const approvalCode =
+					typeof body.approvalCode === "string" ? body.approvalCode : undefined;
+				const scope =
+					body.scope === "once" || body.scope === "session_exact"
+						? (body.scope as ApprovalScope)
+						: undefined;
+				const result = approvalCoordinator.decide(approvalId, {
+					decision,
+					approvalCode,
+					scope,
+				});
+				recordAudit({
+					event: "approval_decision",
+					method,
+					path: pathname,
+					status: result.httpStatus,
+					requestId: reqId,
+					detail: {
+						approvalId,
+						decision,
+						status: result.status,
+						approved: result.approved,
+						approvalToken: result.approvalToken,
+					},
+				});
+				if (!result.ok) {
+					sendJson(res, result.httpStatus, {
+						ok: false,
+						error: result.error ?? "approval_decision_failed",
+						status: result.status,
+						approvalId,
+					});
+					return;
+				}
+				sendJson(res, 200, {
+					ok: true,
+					approvalId: result.approvalId,
+					status: result.status,
+					approved: result.approved,
+					...(result.approvalToken ? { approvalToken: result.approvalToken } : {}),
+				});
+				return;
+			}
+			if (method === "POST" && action === "cancel") {
+				const result = approvalCoordinator.cancel(approvalId);
+				recordAudit({
+					event: "approval_cancel",
+					method,
+					path: pathname,
+					status: result.httpStatus,
+					requestId: reqId,
+					detail: { approvalId, status: result.status },
+				});
+				if (!result.ok) {
+					sendJson(res, result.httpStatus, {
+						ok: false,
+						error: result.error ?? "approval_cancel_failed",
+						status: result.status,
+						approvalId,
+					});
+					return;
+				}
+				sendJson(res, 200, {
+					ok: true,
+					approvalId: result.approvalId,
+					status: result.status,
+				});
+				return;
+			}
+		}
+
+		// GET /v1/adapters (and alias GET /v1/cli/adapters)
+		if (method === "GET" && (pathname === "/v1/adapters" || pathname === "/v1/cli/adapters")) {
 			const adapters = await detectAdapters({
 				resolveCliBin: options.resolveCliBin,
+				adapterRegistry,
 				sshAllow,
 			});
 			sendJson(res, 200, {
@@ -335,17 +531,10 @@ export async function createBridgeServer(
 			return;
 		}
 
-		// GET /v1/models?adapter=agy|claude|codex|local-openai&endpoint=...
+		// GET /v1/models?adapter=<id>&endpoint=...
 		if (method === "GET" && pathname === "/v1/models") {
 			const adapterParam = (url.searchParams.get("adapter") ?? "agy").trim();
-			const validAdapters: readonly AdapterId[] = [
-				"agy",
-				"claude",
-				"codex",
-				"local-openai",
-				"ssh",
-			];
-			if (!validAdapters.includes(adapterParam as AdapterId)) {
+			if (!isKnownAdapter(adapterParam)) {
 				sendJson(res, 400, {
 					error: "invalid_adapter",
 					message: `Unsupported adapter '${adapterParam}'`,
@@ -911,7 +1100,7 @@ export async function createBridgeServer(
 			return;
 		}
 
-		// POST /v1/exec — opt-in local command runner (Bearer auth + workspace cwd jail + audit log)
+		// POST /v1/exec — opt-in local command runner (Bearer auth + workspace cwd jail + 202 approval + audit log)
 		if (method === "POST" && pathname === "/v1/exec") {
 			let body: Record<string, unknown>;
 			try {
@@ -920,6 +1109,79 @@ export async function createBridgeServer(
 				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
 				return;
 			}
+			const disallowed = rejectDisallowedRequestFields(body);
+			if (disallowed) {
+				sendJson(res, 400, { error: "disallowed_field", message: disallowed });
+				return;
+			}
+
+			const execCommand = typeof body.command === "string" ? body.command : "";
+			const execArgs = Array.isArray(body.args) ? (body.args as string[]) : undefined;
+			const execCwd = typeof body.cwd === "string" ? body.cwd : undefined;
+
+			// High-risk 202 Human-in-the-Loop approval gate when requireApproval is active
+			if (
+				options.requireApproval === true &&
+				isExecEnabled({ allowExec: options.allowExec, env: options.env })
+			) {
+				const digest = computeApprovalDigest({
+					tokenId,
+					method,
+					path: pathname,
+					body: { command: execCommand, args: execArgs ?? [], cwd: execCwd ?? "" },
+				});
+				const approvalHeader = req.headers["x-naia-approval-token"];
+				const approvalToken =
+					typeof approvalHeader === "string" ? approvalHeader.trim() : "";
+				const cmdBasename = path.basename(execCommand.trim() || "exec");
+				const hasGrant =
+					(approvalToken && approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
+					(execCwd &&
+						approvalCoordinator.hasSessionGrant({
+							tokenId,
+							tool: "local_exec",
+							commandBasename: cmdBasename,
+							cwd: execCwd,
+						}));
+				if (!hasGrant) {
+					const pending = approvalCoordinator.createApproval({
+						tool: "local_exec",
+						summary: `Execute ${cmdBasename}${execArgs?.length ? ` (${execArgs.length} args)` : ""}`,
+						digest,
+						cwd: execCwd,
+						argv: [execCommand, ...(execArgs ?? [])],
+						tokenId,
+						commandBasename: cmdBasename,
+					});
+					await auditLogger.record({
+						event: "exec_approval_required",
+						method,
+						path: pathname,
+						status: 202,
+						requestId: reqId,
+						detail: {
+							approvalId: pending.approvalId,
+							command: cmdBasename,
+							cwd: execCwd,
+							authorization: req.headers.authorization,
+							"x-naia-approval-token": approvalToken,
+						},
+					});
+					sendJson(res, 202, {
+						approvalId: pending.approvalId,
+						challengeId: pending.challengeId,
+						approvalCode: pending.approvalCode,
+						status: pending.status,
+						tool: pending.tool,
+						summary: pending.summary,
+						riskTier: pending.riskTier,
+						digest: pending.digest,
+						expiresAt: pending.expiresAt,
+					});
+					return;
+				}
+			}
+
 			const connAbort = new AbortController();
 			const onClose = () => {
 				if (!res.writableEnded && !connAbort.signal.aborted) {
@@ -930,9 +1192,9 @@ export async function createBridgeServer(
 			try {
 				const execResult = await runLocalExec(
 					{
-						command: typeof body.command === "string" ? body.command : "",
-						args: body.args as string[] | undefined,
-						cwd: typeof body.cwd === "string" ? body.cwd : undefined,
+						command: execCommand,
+						args: execArgs,
+						cwd: execCwd,
 						timeoutMs: body.timeoutMs as number | undefined,
 					},
 					{
@@ -944,11 +1206,35 @@ export async function createBridgeServer(
 						spawnImpl: options.spawnImpl,
 						signal: connAbort.signal,
 						auditRing: execAuditLog,
+						killGraceMs: options.killGraceMs,
+						platform: options.platform,
 					},
 				);
+				await auditLogger.record({
+					event: "exec",
+					method,
+					path: pathname,
+					status: 200,
+					requestId: reqId,
+					detail: {
+						command: path.basename(execCommand),
+						cwd: execResult.cwd,
+						exitCode: execResult.exitCode,
+						timedOut: execResult.timedOut,
+						authorization: req.headers.authorization,
+					},
+				});
 				sendJson(res, 200, execResult);
 			} catch (err) {
 				if (err instanceof ExecRunnerError) {
+					await auditLogger.record({
+						event: "exec_error",
+						method,
+						path: pathname,
+						status: err.status,
+						requestId: reqId,
+						detail: { error: err.code, command: path.basename(execCommand) },
+					});
 					sendJson(res, err.status, { error: err.code, message: err.message });
 				} else {
 					sendJson(res, 500, { error: "exec_failed", message: "Local command execution failed" });
@@ -970,7 +1256,7 @@ export async function createBridgeServer(
 			return;
 		}
 
-		// POST /v1/cli/run — non-streaming JSON delegate to local CLI adapters (claude|codex|gemini|agy)
+		// POST /v1/cli/run — dynamic CliAdapterRegistry delegate (JSON, SSE, or NDJSON streaming; stdin-only prompt)
 		if (method === "POST" && pathname === "/v1/cli/run") {
 			let body: Record<string, unknown>;
 			try {
@@ -985,11 +1271,10 @@ export async function createBridgeServer(
 				return;
 			}
 			const cli = typeof body.cli === "string" ? body.cli.trim() : "";
-			const allowedCliAdapters = new Set<AdapterId>(["claude", "codex", "gemini", "agy"]);
-			if (!allowedCliAdapters.has(cli as AdapterId)) {
+			if (!cli || !adapterRegistry.has(cli)) {
 				sendJson(res, 400, {
 					error: "invalid_cli",
-					message: "cli must be one of claude, codex, gemini, agy",
+					message: `CLI adapter '${cli}' is not registered`,
 				});
 				return;
 			}
@@ -1011,7 +1296,19 @@ export async function createBridgeServer(
 				sendJson(res, 400, { error: "invalid_session_id", message: "Invalid sessionId format" });
 				return;
 			}
-			const requestId = crypto.randomUUID();
+			const model = typeof body.model === "string" ? body.model : undefined;
+			if (model !== undefined && !validateModelName(model)) {
+				sendJson(res, 400, { error: "invalid_model", message: "Invalid model name" });
+				return;
+			}
+			const runId =
+				typeof body.runId === "string" && body.runId.trim().length > 0
+					? body.runId.trim()
+					: crypto.randomUUID();
+			const accept = String(req.headers.accept ?? "").toLowerCase();
+			const streamSse = accept.includes("text/event-stream");
+			const streamNdjson = !streamSse && accept.includes("application/x-ndjson");
+
 			const connAbort = new AbortController();
 			const onClose = () => {
 				if (!res.writableEnded && !connAbort.signal.aborted) {
@@ -1019,15 +1316,76 @@ export async function createBridgeServer(
 				}
 			};
 			res.on("close", onClose);
+
+			let extractedSessionId = sessionId;
+
+			if (streamSse || streamNdjson) {
+				const emit = streamSse
+					? (event: string, data: unknown) => writeSseEvent(res, event, data)
+					: (event: string, data: unknown) => writeNdjsonEvent(res, event, data);
+				res.writeHead(200, {
+					"Content-Type": streamSse
+						? "text/event-stream; charset=utf-8"
+						: "application/x-ndjson; charset=utf-8",
+					"Cache-Control": "no-cache, no-transform",
+					Connection: "keep-alive",
+				});
+				emit("status", { runId, cli, stage: "accepted" });
+				try {
+					await executionManager.runChatTurn(
+						{
+							requestId: runId,
+							adapter: cli as AdapterId,
+							prompt,
+							model,
+							cwd,
+							sessionId,
+							autoApprove: body.autoApprove === true,
+						},
+						{
+							onStatus: (stage, summary, detail) =>
+								emit("status", { runId, stage, summary, detail }),
+							onStderr: (text) => emit("stderr", { runId, text }),
+							onDelta: (text) => emit("delta", { runId, text }),
+							onSessionId: (sid) => {
+								extractedSessionId = sid;
+							},
+							onDone: () =>
+								emit("done", {
+									runId,
+									...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+								}),
+							onError: (code, message) => emit("error", { runId, code, message }),
+						},
+						connAbort.signal,
+					);
+				} finally {
+					res.off("close", onClose);
+					recordAudit({
+						event: "cli_run",
+						method,
+						path: pathname,
+						status: 200,
+						requestId: reqId,
+						detail: { runId, cli, stream: streamSse ? "sse" : "ndjson", cwd },
+					});
+					if (!res.writableEnded) {
+						res.end();
+					}
+				}
+				return;
+			}
+
 			let output = "";
 			let stderr = "";
 			let errInfo: { code: string; message: string } | null = null;
 			try {
 				await executionManager.runChatTurn(
 					{
-						requestId,
+						requestId: runId,
 						adapter: cli as AdapterId,
 						prompt,
+						model,
 						cwd,
 						sessionId,
 						autoApprove: body.autoApprove === true,
@@ -1039,6 +1397,9 @@ export async function createBridgeServer(
 						},
 						onDelta: (text) => {
 							output += text;
+						},
+						onSessionId: (sid) => {
+							extractedSessionId = sid;
 						},
 						onDone: () => {},
 						onError: (code, message) => {
@@ -1052,10 +1413,72 @@ export async function createBridgeServer(
 			}
 			if (errInfo) {
 				const err = errInfo as { code: string; message: string };
-				sendJson(res, 502, { ok: false, error: err.code, message: err.message, output, stderr });
+				recordAudit({
+					event: "cli_run_error",
+					method,
+					path: pathname,
+					status: 502,
+					requestId: reqId,
+					detail: { runId, cli, error: err.code },
+				});
+				sendJson(res, 502, {
+					ok: false,
+					runId,
+					error: err.code,
+					message: err.message,
+					output,
+					stderr,
+				});
 				return;
 			}
-			sendJson(res, 200, { ok: true, cli, output, stderr, ...(sessionId ? { sessionId } : {}) });
+			recordAudit({
+				event: "cli_run",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: { runId, cli, cwd },
+			});
+			sendJson(res, 200, {
+				ok: true,
+				runId,
+				cli,
+				output,
+				stderr,
+				...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+			});
+			return;
+		}
+
+		// POST /v1/cli/cancel — terminate a running CLI invocation by runId
+		if (method === "POST" && pathname === "/v1/cli/cancel") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const runId =
+				typeof body.runId === "string" && body.runId.trim()
+					? body.runId.trim()
+					: typeof body.requestId === "string"
+						? body.requestId.trim()
+						: "";
+			if (!runId) {
+				sendJson(res, 400, { error: "missing_run_id", message: "runId is required" });
+				return;
+			}
+			const canceled = executionManager.abort(runId);
+			recordAudit({
+				event: "cli_cancel",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: { runId, canceled },
+			});
+			sendJson(res, 200, { ok: true, runId, canceled });
 			return;
 		}
 
@@ -1096,7 +1519,7 @@ export async function createBridgeServer(
 			}
 
 			const adapter = typeof body.adapter === "string" ? (body.adapter as AdapterId) : null;
-			if (!adapter || !VALID_ADAPTERS.has(adapter)) {
+			if (!adapter || !isKnownAdapter(adapter)) {
 				sendJson(res, 400, { error: "invalid_adapter", message: "Unsupported adapter" });
 				return;
 			}
@@ -1257,6 +1680,9 @@ export async function createBridgeServer(
 		port: actualPort,
 		pairingStore,
 		executionManager,
+		adapterRegistry,
+		approvalCoordinator,
+		auditLogger,
 		leaseManager: options.leaseManager,
 		pairingCode,
 		execAuditLog,
@@ -1265,6 +1691,7 @@ export async function createBridgeServer(
 			await new Promise<void>((resolve) => {
 				server.close(() => resolve());
 			});
+			await auditLogger.flush();
 		},
 	};
 }

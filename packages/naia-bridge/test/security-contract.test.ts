@@ -242,8 +242,9 @@ describe("B-P0-1 Security & Boundary Contract", () => {
 		const script = `
 			const { spawn } = require("node:child_process");
 			const fs = require("node:fs");
-			const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+			const gc = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(0), 5000); setInterval(() => {}, 1000)"], { stdio: "ignore" });
 			fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));
+			setTimeout(() => process.exit(0), 5000);
 			setInterval(() => {}, 1000);
 		`;
 

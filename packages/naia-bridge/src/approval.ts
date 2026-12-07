@@ -1,0 +1,380 @@
+import crypto from "node:crypto";
+
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "canceled";
+export type ApprovalDecision = "approve" | "deny";
+export type ApprovalRiskTier = "standard" | "destructive";
+export type ApprovalScope = "once" | "session_exact";
+
+export const DEFAULT_APPROVAL_TTL_MS = 120_000;
+export const DEFAULT_APPROVAL_TOKEN_TTL_MS = 120_000;
+
+export interface CreateApprovalInput {
+	tool: string;
+	summary: string;
+	digest: string;
+	cwd?: string;
+	argv?: string[];
+	riskTier?: ApprovalRiskTier;
+	ttlMs?: number;
+	tokenId?: string;
+	commandBasename?: string;
+}
+
+export interface ApprovalRecord {
+	approvalId: string;
+	challengeId: string;
+	approvalCode: string;
+	status: ApprovalStatus;
+	tool: string;
+	summary: string;
+	digest: string;
+	cwd?: string;
+	argv?: string[];
+	riskTier: ApprovalRiskTier;
+	createdAt: number;
+	expiresAt: number;
+	resolvedAt?: number;
+	decision?: ApprovalDecision;
+	scope?: ApprovalScope;
+	tokenId?: string;
+	commandBasename?: string;
+}
+
+export interface ApprovalDecisionInput {
+	decision: ApprovalDecision;
+	approvalCode?: string;
+	scope?: ApprovalScope;
+}
+
+export interface ApprovalDecisionResult {
+	ok: boolean;
+	approvalId: string;
+	status: ApprovalStatus;
+	approved: boolean;
+	approvalToken?: string;
+	error?: string;
+	httpStatus: number;
+}
+
+export interface ApprovalCancelResult {
+	ok: boolean;
+	approvalId: string;
+	status: ApprovalStatus;
+	error?: string;
+	httpStatus: number;
+}
+
+export interface BridgeApprovalCoordinatorOptions {
+	now?: () => number;
+	defaultTtlMs?: number;
+	tokenTtlMs?: number;
+	maxRecords?: number;
+}
+
+interface IssuedApprovalToken {
+	approvalId: string;
+	digest: string;
+	expiresAt: number;
+	used: boolean;
+}
+
+function generateApprovalCode(): string {
+	return `APPROVE-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+}
+
+export function computeApprovalDigest(parts: {
+	tokenId: string;
+	method: string;
+	path: string;
+	body: unknown;
+}): string {
+	const canonical = JSON.stringify({
+		tokenId: parts.tokenId,
+		method: parts.method.toUpperCase(),
+		path: parts.path,
+		body: parts.body,
+	});
+	return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+/**
+ * Human-in-the-Loop `202 Accepted` approval state machine.
+ * Enforces monotonic state transitions: `pending -> approved | denied | expired | canceled`,
+ * TTL expiration, idempotency for repeated identical decisions/cancels, and
+ * digest-bound single-use approval tokens.
+ */
+export class BridgeApprovalCoordinator {
+	private readonly now: () => number;
+	private readonly defaultTtlMs: number;
+	private readonly tokenTtlMs: number;
+	private readonly maxRecords: number;
+	private readonly records = new Map<string, ApprovalRecord>();
+	private readonly approvalTokens = new Map<string, IssuedApprovalToken>();
+	private readonly tokenByApprovalId = new Map<string, string>();
+	private readonly sessionGrants = new Set<string>();
+
+	constructor(options: BridgeApprovalCoordinatorOptions = {}) {
+		this.now = options.now ?? (() => Date.now());
+		this.defaultTtlMs = options.defaultTtlMs ?? DEFAULT_APPROVAL_TTL_MS;
+		this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_APPROVAL_TOKEN_TTL_MS;
+		this.maxRecords = options.maxRecords ?? 500;
+	}
+
+	private refreshExpiration(record: ApprovalRecord): void {
+		if (record.status === "pending" && this.now() >= record.expiresAt) {
+			record.status = "expired";
+			record.resolvedAt = record.expiresAt;
+		}
+	}
+
+	private pruneIfNeeded(): void {
+		if (this.records.size < this.maxRecords) return;
+		const oldestKey = this.records.keys().next().value;
+		if (oldestKey) {
+			this.records.delete(oldestKey);
+			const tok = this.tokenByApprovalId.get(oldestKey);
+			if (tok) {
+				this.approvalTokens.delete(tok);
+				this.tokenByApprovalId.delete(oldestKey);
+			}
+		}
+	}
+
+	createApproval(input: CreateApprovalInput): ApprovalRecord {
+		this.pruneIfNeeded();
+		const nowMs = this.now();
+		const ttl = Math.max(1000, input.ttlMs ?? this.defaultTtlMs);
+		const approvalId = `appr_${crypto.randomBytes(12).toString("hex")}`;
+		const record: ApprovalRecord = {
+			approvalId,
+			challengeId: approvalId,
+			approvalCode: generateApprovalCode(),
+			status: "pending",
+			tool: input.tool,
+			summary: input.summary,
+			digest: input.digest,
+			cwd: input.cwd,
+			argv: input.argv,
+			riskTier: input.riskTier ?? "standard",
+			createdAt: nowMs,
+			expiresAt: nowMs + ttl,
+			tokenId: input.tokenId,
+			commandBasename: input.commandBasename,
+		};
+		this.records.set(approvalId, record);
+		return { ...record };
+	}
+
+	get(approvalId: string): ApprovalRecord | null {
+		const record = this.records.get(approvalId);
+		if (!record) return null;
+		this.refreshExpiration(record);
+		return { ...record };
+	}
+
+	decide(approvalId: string, input: ApprovalDecisionInput): ApprovalDecisionResult {
+		const record = this.records.get(approvalId);
+		if (!record) {
+			return {
+				ok: false,
+				approvalId,
+				status: "expired",
+				approved: false,
+				error: "approval_not_found",
+				httpStatus: 404,
+			};
+		}
+
+		this.refreshExpiration(record);
+
+		if (input.decision !== "approve" && input.decision !== "deny") {
+			return {
+				ok: false,
+				approvalId,
+				status: record.status,
+				approved: false,
+				error: "invalid_decision",
+				httpStatus: 400,
+			};
+		}
+
+		if (
+			input.approvalCode !== undefined &&
+			input.approvalCode !== record.approvalCode
+		) {
+			return {
+				ok: false,
+				approvalId,
+				status: record.status,
+				approved: false,
+				error: "invalid_approval_code",
+				httpStatus: 400,
+			};
+		}
+
+		// Monotonic transition & idempotency check
+		if (record.status !== "pending") {
+			if (
+				(record.status === "approved" && input.decision === "approve") ||
+				(record.status === "denied" && input.decision === "deny")
+			) {
+				const existingToken =
+					record.status === "approved"
+						? this.tokenByApprovalId.get(approvalId)
+						: undefined;
+				return {
+					ok: true,
+					approvalId,
+					status: record.status,
+					approved: record.status === "approved",
+					...(existingToken ? { approvalToken: existingToken } : {}),
+					httpStatus: 200,
+				};
+			}
+			return {
+				ok: false,
+				approvalId,
+				status: record.status,
+				approved: false,
+				error: `approval_already_${record.status}`,
+				httpStatus: 409,
+			};
+		}
+
+		const nowMs = this.now();
+		record.decision = input.decision;
+		record.resolvedAt = nowMs;
+		record.scope = input.scope ?? "once";
+
+		if (input.decision === "deny") {
+			record.status = "denied";
+			return {
+				ok: true,
+				approvalId,
+				status: "denied",
+				approved: false,
+				httpStatus: 200,
+			};
+		}
+
+		record.status = "approved";
+		const approvalToken = `nat_${crypto.randomBytes(24).toString("base64url")}`;
+		this.approvalTokens.set(approvalToken, {
+			approvalId,
+			digest: record.digest,
+			expiresAt: nowMs + this.tokenTtlMs,
+			used: false,
+		});
+		this.tokenByApprovalId.set(approvalId, approvalToken);
+
+		if (
+			record.scope === "session_exact" &&
+			record.riskTier !== "destructive" &&
+			record.tokenId &&
+			record.commandBasename &&
+			record.cwd
+		) {
+			this.sessionGrants.add(
+				this.makeSessionGrantKey(
+					record.tokenId,
+					record.tool,
+					record.commandBasename,
+					record.cwd,
+				),
+			);
+		}
+
+		return {
+			ok: true,
+			approvalId,
+			status: "approved",
+			approved: true,
+			approvalToken,
+			httpStatus: 200,
+		};
+	}
+
+	cancel(approvalId: string): ApprovalCancelResult {
+		const record = this.records.get(approvalId);
+		if (!record) {
+			return {
+				ok: false,
+				approvalId,
+				status: "expired",
+				error: "approval_not_found",
+				httpStatus: 404,
+			};
+		}
+
+		this.refreshExpiration(record);
+
+		if (record.status === "canceled") {
+			return {
+				ok: true,
+				approvalId,
+				status: "canceled",
+				httpStatus: 200,
+			};
+		}
+
+		if (record.status !== "pending") {
+			return {
+				ok: false,
+				approvalId,
+				status: record.status,
+				error: `approval_already_${record.status}`,
+				httpStatus: 409,
+			};
+		}
+
+		record.status = "canceled";
+		record.resolvedAt = this.now();
+		return {
+			ok: true,
+			approvalId,
+			status: "canceled",
+			httpStatus: 200,
+		};
+	}
+
+	consumeApprovalToken(token: string, expectedDigest: string): boolean {
+		if (!token || typeof token !== "string") return false;
+		const entry = this.approvalTokens.get(token);
+		if (!entry) return false;
+		if (entry.used || this.now() >= entry.expiresAt) {
+			this.approvalTokens.delete(token);
+			return false;
+		}
+		if (entry.digest !== expectedDigest) {
+			return false;
+		}
+		entry.used = true;
+		this.approvalTokens.delete(token);
+		return true;
+	}
+
+	hasSessionGrant(params: {
+		tokenId: string;
+		tool: string;
+		commandBasename: string;
+		cwd: string;
+	}): boolean {
+		return this.sessionGrants.has(
+			this.makeSessionGrantKey(
+				params.tokenId,
+				params.tool,
+				params.commandBasename,
+				params.cwd,
+			),
+		);
+	}
+
+	private makeSessionGrantKey(
+		tokenId: string,
+		tool: string,
+		commandBasename: string,
+		cwd: string,
+	): string {
+		return `${tokenId}\0${tool}\0${commandBasename}\0${cwd}`;
+	}
+}

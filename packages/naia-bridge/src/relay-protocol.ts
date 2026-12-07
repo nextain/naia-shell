@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { validateAdapterId } from "./adapter-registry.js";
 import type { AdapterId, ChatMessage } from "./adapters.js";
 
 /**
@@ -36,13 +37,9 @@ function isValidPairingCodeHash(
 	return SHA512_HEX_RE.test(hash) || SHA256_HEX_RE.test(hash);
 }
 
-const VALID_ADAPTERS = new Set<AdapterId>([
-	"agy",
-	"claude",
-	"codex",
-	"local-openai",
-	"ssh",
-]);
+function isValidRelayAdapter(adapter: unknown): adapter is AdapterId {
+	return typeof adapter === "string" && validateAdapterId(adapter);
+}
 
 /**
  * [§3.2] Normalized keys that are strictly forbidden in any relay frame
@@ -429,7 +426,7 @@ export function parseRelayFrame(
 				!isNonEmptyString(obj.requestId) ||
 				typeof obj.bearerToken !== "string" ||
 				typeof obj.adapter !== "string" ||
-				!VALID_ADAPTERS.has(obj.adapter as AdapterId) ||
+				!isValidRelayAdapter(obj.adapter) ||
 				!isOptionalString(obj.model) ||
 				!isOptionalString(obj.target) ||
 				!isOptionalString(obj.endpoint) ||

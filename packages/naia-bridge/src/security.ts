@@ -1,4 +1,5 @@
 import dns from "node:dns/promises";
+import fs from "node:fs";
 import type { ServerResponse } from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -19,7 +20,7 @@ function escapeRegex(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function isLoopbackBindHost(bindHost: string): boolean {
+export function isLoopbackBindHost(bindHost: string): boolean {
 	const normalized = bindHost.trim().toLowerCase();
 	return (
 		normalized === "127.0.0.1" ||
@@ -55,9 +56,28 @@ export function validateHostHeader(
 	return false;
 }
 
+const EXACT_ALLOWED_ORIGINS = new Set<string>([
+	"tauri://localhost",
+	"http://tauri.localhost",
+	"https://tauri.localhost",
+	"https://localhost",
+	"https://www.naia.land",
+	"https://dev.naia.land",
+]);
+
+function collectExtraAllowedOrigins(extraAllowedOrigins: string[]): string[] {
+	const fromEnv = (process.env.NAIA_BRIDGE_ALLOWED_ORIGINS ?? "")
+		.split(",")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	return [...extraAllowedOrigins.map((s) => s.trim()).filter(Boolean), ...fromEnv];
+}
+
 /**
- * [H1] Strict Origin parsing via `new URL()` (protocol + hostname exact match).
- * Prefix matches such as `http://localhost.evil.com` are rejected.
+ * [H1] Strict Origin validation (raw exact-match first for non-standard schemes like
+ * `tauri://localhost` where WHATWG `new URL(...).origin === "null"`, then strict
+ * `new URL()` protocol + hostname matching). Prefix matches such as
+ * `http://localhost.evil.com` are rejected fail-closed.
  */
 export function validateOriginHeader(
 	originHeader: string | undefined,
@@ -66,8 +86,19 @@ export function validateOriginHeader(
 	if (originHeader === undefined) {
 		return { allowed: true, origin: null };
 	}
-	if (typeof originHeader !== "string" || originHeader === "null") {
+	if (typeof originHeader !== "string" || originHeader.length === 0 || originHeader === "null") {
 		return { allowed: false, origin: null };
+	}
+
+	// Pre-check exact-match allowlist BEFORE new URL() to defeat WHATWG
+	// new URL("tauri://localhost").origin === "null" and enforce exact portless https://localhost
+	if (EXACT_ALLOWED_ORIGINS.has(originHeader)) {
+		return { allowed: true, origin: originHeader };
+	}
+
+	const allExtra = collectExtraAllowedOrigins(extraAllowedOrigins);
+	if (allExtra.includes(originHeader)) {
+		return { allowed: true, origin: originHeader };
 	}
 
 	let parsed: URL;
@@ -83,9 +114,6 @@ export function validateOriginHeader(
 	const proto = parsed.protocol;
 	const host = parsed.hostname.toLowerCase();
 
-	if (proto === "https:" && (host === "www.naia.land" || host === "dev.naia.land")) {
-		return { allowed: true, origin: parsed.origin };
-	}
 	if (
 		proto === "http:" &&
 		(host === "localhost" || host === "127.0.0.1" || host === "[::1]")
@@ -93,9 +121,10 @@ export function validateOriginHeader(
 		return { allowed: true, origin: parsed.origin };
 	}
 
-	for (const rawAllowed of extraAllowedOrigins) {
+	for (const rawAllowed of allExtra) {
 		try {
 			const allowedUrl = new URL(rawAllowed);
+			if (allowedUrl.origin === "null") continue;
 			const portMatches = allowedUrl.port === "" || allowedUrl.port === parsed.port;
 			if (
 				allowedUrl.protocol === proto &&
@@ -124,7 +153,10 @@ export function applyCorsPnaHeaders(
 	if (allowedOrigin) {
 		res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
 		res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-		res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+		res.setHeader(
+			"Access-Control-Allow-Headers",
+			"Content-Type, Authorization, X-Naia-Approval-Token",
+		);
 		res.setHeader("Access-Control-Allow-Private-Network", "true");
 	}
 }
@@ -263,18 +295,45 @@ export function validateSshTarget(target: string, sshAllow: string[]): boolean {
 	return sshAllow.includes(target);
 }
 
+function resolveRealPathWithMissingTail(targetPath: string): string | null {
+	const resolved = path.resolve(targetPath);
+	const tailSegments: string[] = [];
+	let probe = resolved;
+	while (true) {
+		try {
+			const realProbe = fs.realpathSync(probe);
+			return tailSegments.length > 0
+				? path.resolve(realProbe, ...tailSegments.reverse())
+				: realProbe;
+		} catch (err: unknown) {
+			const code = (err as NodeJS.ErrnoException)?.code;
+			if (code !== "ENOENT" && code !== "ENOTDIR") {
+				return null;
+			}
+			const parent = path.dirname(probe);
+			if (parent === probe) return null;
+			tailSegments.push(path.basename(probe));
+			probe = parent;
+		}
+	}
+}
+
 /**
- * [H4] Workspace cwd validation against --workspace-allow roots.
+ * [H4] Workspace cwd validation against --workspace-allow roots using fs.realpathSync
+ * to prevent symlink escapes outside allowed roots.
  */
 export function validateWorkspaceCwd(cwd: string, workspaceAllow: string[]): string | null {
 	if (typeof cwd !== "string" || cwd.trim().length === 0) return null;
 	if (workspaceAllow.length === 0) return null;
-	const resolvedCwd = path.resolve(cwd);
+	const realCwd = resolveRealPathWithMissingTail(cwd);
+	if (!realCwd) return null;
 	for (const root of workspaceAllow) {
-		const resolvedRoot = path.resolve(root);
-		const rel = path.relative(resolvedRoot, resolvedCwd);
+		if (typeof root !== "string" || root.trim().length === 0) continue;
+		const realRoot = resolveRealPathWithMissingTail(root);
+		if (!realRoot) continue;
+		const rel = path.relative(realRoot, realCwd);
 		if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
-			return resolvedCwd;
+			return realCwd;
 		}
 	}
 	return null;

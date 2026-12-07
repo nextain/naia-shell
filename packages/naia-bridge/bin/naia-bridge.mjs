@@ -19,6 +19,8 @@ export function parseArgs(argv) {
 		sshAllow: [],
 		originAllow: [],
 		allowLanOpenAi: false,
+		allowNonLoopbackBind: false,
+		requireApproval: false,
 		allowExec: false,
 		allowBrowser: false,
 		browserCdpUrl: "",
@@ -75,6 +77,12 @@ export function parseArgs(argv) {
 			case "--allow-lan-openai":
 				opts.allowLanOpenAi = true;
 				break;
+			case "--allow-non-loopback-bind":
+				opts.allowNonLoopbackBind = true;
+				break;
+			case "--require-approval":
+				opts.requireApproval = true;
+				break;
 			case "--allow-exec":
 				opts.allowExec = true;
 				break;
@@ -126,6 +134,8 @@ async function main() {
 		sshAllow: opts.sshAllow,
 		extraAllowedOrigins: opts.originAllow,
 		allowLanOpenAi: opts.allowLanOpenAi,
+		allowNonLoopbackBind: opts.allowNonLoopbackBind,
+		requireApproval: opts.requireApproval,
 		allowExec: opts.allowExec,
 		allowBrowser: opts.allowBrowser,
 		...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),

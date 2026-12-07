@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { CliAdapterRegistry } from "./adapter-registry.js";
 import {
 	type DnsLookupFn,
 	validateModelName,
@@ -10,7 +11,8 @@ import {
 	validateWorkspaceCwd,
 } from "./security.js";
 
-export type CliAdapterId = "agy" | "claude" | "codex" | "gemini";
+export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "gemini";
+export type CliAdapterId = BuiltinCliAdapterId | (string & {});
 export type AdapterId = CliAdapterId | "local-openai" | "ssh";
 
 export interface LocalOpenAiCandidate {
@@ -21,8 +23,13 @@ export interface LocalOpenAiCandidate {
 
 export interface AdapterDescriptor {
 	id: AdapterId;
+	label?: string;
 	kind: "cli" | "openai" | "ssh";
 	available: boolean;
+	command?: string;
+	stdinMode?: string;
+	outputFormat?: string;
+	builtin?: boolean;
 	candidates?: LocalOpenAiCandidate[];
 }
 
@@ -50,6 +57,7 @@ export interface TurnCallbacks {
 	onError: (code: string, message: string) => void;
 	onStatus?: (stage: string, summary: string, detail?: string) => void;
 	onStderr?: (text: string) => void;
+	onSessionId?: (sessionId: string) => void;
 }
 
 export interface FindExecutableOptions {
@@ -75,6 +83,7 @@ export interface ExecutionManagerOptions {
 	dnsLookup?: DnsLookupFn;
 	fetchImpl?: typeof fetch;
 	resolveCliBin?: (adapter: CliAdapterId) => string | null;
+	adapterRegistry?: CliAdapterRegistry;
 	sshBin?: string;
 	platform?: NodeJS.Platform;
 	env?: NodeJS.ProcessEnv;
@@ -287,6 +296,7 @@ export async function findExecutableInPath(
 
 export async function detectAdapters(options?: {
 	resolveCliBin?: (adapter: CliAdapterId) => string | null;
+	adapterRegistry?: CliAdapterRegistry;
 	sshAllow?: string[];
 	probeEndpoint?: (endpoint: string) => Promise<boolean>;
 	platform?: NodeJS.Platform;
@@ -296,37 +306,30 @@ export async function detectAdapters(options?: {
 		platform: options?.platform,
 		env: options?.env,
 	};
-	const resolveCli = async (id: CliAdapterId): Promise<boolean> => {
-		if (options?.resolveCliBin) {
-			return options.resolveCliBin(id) !== null;
-		}
-		return (await findExecutableInPath(id, findOpts)) !== null;
-	};
+	const registry = options?.adapterRegistry ?? new CliAdapterRegistry();
 
-	const [hasAgy, hasClaude, hasCodex, hasGemini, hasSsh] = await Promise.all([
-		resolveCli("agy"),
-		resolveCli("claude"),
-		resolveCli("codex"),
-		resolveCli("gemini"),
+	const [cliDescriptors, hasSsh, candidates] = await Promise.all([
+		registry.detectAll({
+			resolveCliBin: options?.resolveCliBin,
+			platform: options?.platform,
+			env: options?.env,
+		}),
 		findExecutableInPath("ssh", findOpts).then((p) => p !== null),
+		Promise.all(
+			LOCAL_OPENAI_CANDIDATES.map(async (c) => ({
+				name: c.name,
+				endpoint: c.endpoint,
+				available: options?.probeEndpoint ? await options.probeEndpoint(c.endpoint) : false,
+			})),
+		),
 	]);
 
-	const candidates: LocalOpenAiCandidate[] = await Promise.all(
-		LOCAL_OPENAI_CANDIDATES.map(async (c) => ({
-			name: c.name,
-			endpoint: c.endpoint,
-			available: options?.probeEndpoint ? await options.probeEndpoint(c.endpoint) : false,
-		})),
-	);
-
 	return [
-		{ id: "agy", kind: "cli", available: hasAgy },
-		{ id: "claude", kind: "cli", available: hasClaude },
-		{ id: "codex", kind: "cli", available: hasCodex },
-		{ id: "gemini", kind: "cli", available: hasGemini },
-		{ id: "local-openai", kind: "openai", available: true, candidates },
+		...cliDescriptors,
+		{ id: "local-openai", label: "Local OpenAI", kind: "openai", available: true, candidates },
 		{
 			id: "ssh",
+			label: "SSH",
 			kind: "ssh",
 			available: hasSsh && (options?.sshAllow?.length ?? 0) > 0,
 		},
@@ -398,6 +401,7 @@ export class ExecutionManager {
 	private readonly dnsLookup?: DnsLookupFn;
 	private readonly fetchImpl: typeof fetch;
 	private readonly resolveCliBin?: (adapter: CliAdapterId) => string | null;
+	private readonly adapterRegistry: CliAdapterRegistry;
 	private readonly sshBin: string;
 	private readonly platform?: NodeJS.Platform;
 	private readonly env?: NodeJS.ProcessEnv;
@@ -421,6 +425,7 @@ export class ExecutionManager {
 		this.dnsLookup = options.dnsLookup;
 		this.fetchImpl = options.fetchImpl ?? fetch;
 		this.resolveCliBin = options.resolveCliBin;
+		this.adapterRegistry = options.adapterRegistry ?? new CliAdapterRegistry();
 		this.sshBin = options.sshBin ?? "ssh";
 		this.platform = options.platform;
 		this.env = options.env;
@@ -527,23 +532,40 @@ export class ExecutionManager {
 		callbacks: TurnCallbacks,
 		signal: AbortSignal,
 	): Promise<void> {
-		const adapter = req.adapter as CliAdapterId;
+		const adapterId = req.adapter as CliAdapterId;
+		const adapter = this.adapterRegistry.get(adapterId);
+		if (!adapter) {
+			callbacks.onError("invalid_adapter", `CLI adapter '${adapterId}' is not registered`);
+			return;
+		}
 		const resolvedBin = this.resolveCliBin
-			? this.resolveCliBin(adapter)
-			: await findExecutableInPath(adapter, {
+			? this.resolveCliBin(adapter.id)
+			: await adapter.detectBinary({
 					platform: this.platform,
 					env: this.env,
 				});
 		if (!resolvedBin) {
-			callbacks.onError("adapter_unavailable", `CLI binary '${adapter}' not found`);
+			callbacks.onError("adapter_unavailable", `CLI binary '${adapter.command}' not found`);
 			return;
 		}
 
 		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
-		const argv = buildCliArgv(adapter, req, { allowAutoApprove: this.allowAutoApprove });
+		const argv = adapter.buildInvocation(req, { allowAutoApprove: this.allowAutoApprove });
 
 		const promptText = buildPromptText(req);
-		await this.spawnAndStream(resolvedBin, argv, promptText, cwd, callbacks, signal);
+		const stdinPayload = adapter.encodeStdin(promptText);
+		const childEnv = adapter.envAllow
+			? Object.fromEntries(
+					adapter.envAllow
+						.map((k) => [k, (this.env ?? process.env)[k]])
+						.filter(([, v]) => v !== undefined),
+				)
+			: undefined;
+
+		await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
+			extractSessionId: adapter.extractSessionId,
+			extraEnv: childEnv,
+		});
 	}
 
 	private async runSsh(
@@ -587,6 +609,10 @@ export class ExecutionManager {
 		cwd: string | undefined,
 		callbacks: TurnCallbacks,
 		signal: AbortSignal,
+		extra?: {
+			extractSessionId?: (line: string) => string | null;
+			extraEnv?: NodeJS.ProcessEnv;
+		},
 	): Promise<void> {
 		return new Promise<void>((resolve) => {
 			if (signal.aborted) {
@@ -599,6 +625,7 @@ export class ExecutionManager {
 			let totalBytes = 0;
 			let exceededLimit = false;
 			let stderrTail = "";
+			let lineBuf = "";
 
 			const finishOnce = (fn: () => void) => {
 				if (finished) return;
@@ -613,11 +640,15 @@ export class ExecutionManager {
 				env: this.env,
 			});
 			const spawnFn = this.spawnImpl ?? spawn;
+			const spawnEnv = extra?.extraEnv
+				? { ...process.env, ...extra.extraEnv }
+				: undefined;
 			const child = spawnFn(invocation.command, invocation.args, {
 				shell: false,
 				detached: effectivePlatform !== "win32",
 				windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 				cwd,
+				...(spawnEnv ? { env: spawnEnv } : {}),
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 
@@ -646,7 +677,17 @@ export class ExecutionManager {
 					);
 					return;
 				}
-				callbacks.onDelta(chunk.toString("utf8"));
+				const text = chunk.toString("utf8");
+				if (extra?.extractSessionId && callbacks.onSessionId) {
+					lineBuf += text;
+					const lines = lineBuf.split(/\r?\n/);
+					lineBuf = lines.pop() ?? "";
+					for (const line of lines) {
+						const sid = extra.extractSessionId(line);
+						if (sid) callbacks.onSessionId(sid);
+					}
+				}
+				callbacks.onDelta(text);
 			});
 
 			child.stderr?.on("data", (chunk: Buffer) => {
@@ -694,6 +735,9 @@ export class ExecutionManager {
 				}
 			});
 
+			child.stdin?.on("error", () => {
+				// ignore EPIPE if child exits before reading full stdin
+			});
 			try {
 				child.stdin?.end(stdinPayload, "utf8");
 			} catch {
@@ -841,7 +885,7 @@ export interface ListAdapterModelsOptions {
 	adapter: AdapterId;
 	endpoint?: string;
 	allowLanOpenAi?: boolean;
-	resolveCliBin?: (adapter: "agy" | "claude" | "codex") => string | null;
+	resolveCliBin?: (adapter: CliAdapterId) => string | null;
 	fetchImpl?: typeof fetch;
 	timeoutMs?: number;
 }

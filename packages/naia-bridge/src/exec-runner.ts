@@ -2,7 +2,6 @@ import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validateWorkspaceCwd } from "./security.js";
-import { resolveDefaultWorkspaceDir } from "./workspace-fs.js";
 
 export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
 export const MAX_EXEC_TIMEOUT_MS = 600_000;
@@ -61,6 +60,8 @@ export interface LocalExecOptions {
 	spawnImpl?: typeof spawn;
 	signal?: AbortSignal;
 	auditRing?: ExecAuditEntry[];
+	killGraceMs?: number;
+	platform?: NodeJS.Platform;
 }
 
 const COMMAND_CONTROL_RE = /[\x00-\x1f\x7f]/;
@@ -73,20 +74,49 @@ export function isExecEnabled(options: { allowExec?: boolean; env?: NodeJS.Proce
 	return env.NAIA_BRIDGE_ALLOW_EXEC === "1" || env.NAIA_BRIDGE_ALLOW_EXEC === "true";
 }
 
-function killExecChild(child: ChildProcess, graceMs = 2000): void {
-	if (!child.pid) return;
-	try {
-		child.kill("SIGTERM");
-	} catch {
+function killExecChild(
+	child: ChildProcess,
+	graceMs = 3000,
+	platform: NodeJS.Platform = process.platform,
+): void {
+	const pid = child.pid;
+	if (!pid) return;
+
+	if (platform === "win32") {
+		try {
+			spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+				shell: false,
+				stdio: "ignore",
+			});
+		} catch {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// already exited
+			}
+		}
 		return;
 	}
-	const timer = setTimeout(() => {
+
+	try {
+		process.kill(-pid, "SIGTERM");
+	} catch {
 		try {
-			if (child.exitCode === null && child.signalCode === null) {
-				child.kill("SIGKILL");
-			}
+			child.kill("SIGTERM");
 		} catch {
-			// already exited
+			return;
+		}
+	}
+	const timer = setTimeout(() => {
+		if (child.exitCode !== null || child.signalCode !== null) return;
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// already exited
+			}
 		}
 	}, graceMs);
 	timer.unref();
@@ -121,20 +151,21 @@ export async function runLocalExec(
 		args.push(item);
 	}
 
-	const allowedRoots =
-		options.workspaceAllow && options.workspaceAllow.length > 0
-			? options.workspaceAllow
-			: [options.workspaceDir ?? resolveDefaultWorkspaceDir()];
+	const allowedRoots = (options.workspaceAllow ?? []).filter(
+		(root) => typeof root === "string" && root.trim().length > 0,
+	);
+	if (allowedRoots.length === 0) {
+		throw new ExecRunnerError(
+			403,
+			"workspace_not_configured",
+			"No allowed workspace directories configured (--workspace-allow is required for /v1/exec)",
+		);
+	}
 
 	const requestedCwd =
 		typeof req.cwd === "string" && req.cwd.trim() ? req.cwd.trim() : allowedRoots[0];
 
-	// Ensure default workspace root exists if using the default
-	if (!req.cwd) {
-		await fs.mkdir(allowedRoots[0], { recursive: true });
-	}
-
-	const resolvedCwd = await validateWorkspaceCwd(requestedCwd, allowedRoots);
+	const resolvedCwd = validateWorkspaceCwd(requestedCwd, allowedRoots);
 	if (!resolvedCwd) {
 		throw new ExecRunnerError(
 			403,
@@ -152,6 +183,8 @@ export async function runLocalExec(
 	}
 
 	const spawnFn = options.spawnImpl ?? spawn;
+	const effectivePlatform = options.platform ?? process.platform;
+	const killGraceMs = options.killGraceMs ?? 3000;
 	const startedAt = Date.now();
 
 	const result = await new Promise<LocalExecResult>((resolve) => {
@@ -165,6 +198,7 @@ export async function runLocalExec(
 
 		const child = spawnFn(command, args, {
 			shell: false,
+			detached: effectivePlatform !== "win32",
 			cwd: resolvedCwd,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -191,7 +225,7 @@ export async function runLocalExec(
 		};
 
 		const onAbort = () => {
-			killExecChild(child);
+			killExecChild(child, killGraceMs, effectivePlatform);
 		};
 		if (options.signal) {
 			if (options.signal.aborted) {
@@ -203,7 +237,7 @@ export async function runLocalExec(
 
 		const timer = setTimeout(() => {
 			timedOut = true;
-			killExecChild(child);
+			killExecChild(child, killGraceMs, effectivePlatform);
 		}, timeoutMs);
 		timer.unref();
 
@@ -270,8 +304,9 @@ export async function runLocalExec(
 	const auditPath = options.auditLogPath ?? (options.env ?? process.env).NAIA_BRIDGE_AUDIT_LOG;
 	if (auditPath) {
 		try {
-			await fs.mkdir(path.dirname(auditPath), { recursive: true });
+			await fs.mkdir(path.dirname(auditPath), { recursive: true, mode: 0o700 });
 			await fs.appendFile(auditPath, `${JSON.stringify(auditEntry)}\n`, { mode: 0o600 });
+			await fs.chmod(auditPath, 0o600);
 		} catch {
 			// Best-effort audit file append; ring buffer still retains entry
 		}
