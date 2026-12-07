@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "लोकल ब्रिज अनुरोध रद्द कर दिया गया।",
 	"localBridge.networkErrorSummary": "ब्रिज नेटवर्क त्रुटि: {error}",
 	"localBridge.networkErrorDetail": "जांचें कि ब्रिज सर्वर ({url}) चल रहा है।",
+	"localBridge.desktopWorkspaceAllow": "अनुमत वर्कस्पेस निर्देशिका",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "डिफ़ॉल्ट वर्कस्पेस के लिए खाली छोड़ें (एकाधिक पथ कॉमा से अलग करें)",
+	"localBridge.desktopAllowExec": "स्थानीय कमांड निष्पादन की अनुमति दें (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "स्थानीय ब्राउज़र नियंत्रण की अनुमति दें (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "इस सत्र में सभी निष्पादन स्वीकृतियाँ स्वचालित रूप से अनुमत होंगी।",
 } as const;

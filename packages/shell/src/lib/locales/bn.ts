@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "লোকাল ব্রিজ অনুরোধ বাতিল করা হয়েছে।",
 	"localBridge.networkErrorSummary": "ব্রিজ নেটওয়ার্ক ত্রুটি: {error}",
 	"localBridge.networkErrorDetail": "ব্রিজ সার্ভার ({url}) চলছে কিনা পরীক্ষা করুন।",
+	"localBridge.desktopWorkspaceAllow": "অনুমোদিত ওয়ার্কস্পেস ডিরেক্টরি",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "ডিফল্ট ওয়ার্কস্পেস ব্যবহার করতে খালি রাখুন (একাধিক পথ কমা দিয়ে আলাদা করুন)",
+	"localBridge.desktopAllowExec": "লোকাল কমান্ড চালানোর অনুমতি দিন (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "লোকাল ব্রাউজার নিয়ন্ত্রণের অনুমতি দিন (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "এই সেশনের সমস্ত এক্সিকিউশন অনুমোদন স্বয়ংক্রিয়ভাবে অনুমোদিত হবে।",
 } as const;

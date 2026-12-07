@@ -2003,6 +2003,10 @@ const englishCore = {
 	"localBridge.requestCancelled": "Local bridge request was cancelled.",
 	"localBridge.networkErrorSummary": "Bridge network error: {error}",
 	"localBridge.networkErrorDetail": "Check that the bridge server ({url}) is running.",
+	"localBridge.desktopWorkspaceAllow": "Allowed workspace directory",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "Leave blank to use default workspace (comma-separated for multiple)",
+	"localBridge.desktopAllowExec": "Allow local command execution (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "Allow local browser control (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "All execution approvals in this session will be allowed automatically.",
 } as const;
 

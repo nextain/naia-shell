@@ -105,12 +105,39 @@ fn resolve_jailed_path(adk_path: &str, rel_path: &str) -> Result<PathBuf, String
     Ok(target)
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct NaiaBridgeConfigPayload {
     pub base_url: Option<String>,
     pub transport_mode: Option<String>,
     pub relay_url: Option<String>,
     pub bridge_id: Option<String>,
+    #[serde(default)]
+    pub workspace_allow: Vec<String>,
+    #[serde(default)]
+    pub allow_exec: bool,
+    #[serde(default)]
+    pub allow_browser: bool,
+}
+
+fn normalize_rel_for_policy(rel_path: &str) -> String {
+    let replaced = rel_path.trim().replace('\\', "/");
+    let parts: Vec<&str> = replaced
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    parts.join("/").to_ascii_lowercase()
+}
+
+fn is_protected_knowledge_config_file(rel_path: &str) -> bool {
+    let norm = normalize_rel_for_policy(rel_path);
+    norm == "naia-settings/knowledge.json" || norm.ends_with("/naia-settings/knowledge.json")
+}
+
+fn is_protected_knowledge_config_dir(rel_path: &str) -> bool {
+    let norm = normalize_rel_for_policy(rel_path);
+    norm == "naia-settings"
+        || norm.ends_with("/naia-settings")
+        || is_protected_knowledge_config_file(rel_path)
 }
 
 #[tauri::command]
@@ -496,6 +523,9 @@ pub fn adk_write_file(adk_path: String, rel_path: String, content: String) -> Re
     if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
         return Err("invalid file path".to_string());
     }
+    if is_protected_knowledge_config_file(trimmed) {
+        return Err("naia-settings/knowledge.json is read-only for ADK file IPC".to_string());
+    }
     let target = resolve_jailed_path(&adk_path, trimmed)?;
     atomic_write_file(&target, &content)?;
     Ok(trimmed.to_string())
@@ -527,6 +557,9 @@ pub fn adk_write_file_base64(
     if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
         return Err("invalid file path".to_string());
     }
+    if is_protected_knowledge_config_file(trimmed) {
+        return Err("naia-settings/knowledge.json is read-only for ADK file IPC".to_string());
+    }
     let target = resolve_jailed_path(&adk_path, trimmed)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.trim())
@@ -540,6 +573,9 @@ pub fn adk_remove_file(adk_path: String, rel_path: String) -> Result<bool, Strin
     let trimmed = rel_path.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed.ends_with('/') || trimmed.ends_with('\\') {
         return Err("invalid file path".to_string());
+    }
+    if is_protected_knowledge_config_file(trimmed) {
+        return Err("naia-settings/knowledge.json is read-only for ADK file IPC".to_string());
     }
     let canonical_base = resolve_jailed_path(&adk_path, ".")?;
     let target = resolve_jailed_path(&adk_path, trimmed)?;
@@ -563,6 +599,9 @@ pub fn adk_remove_dir(adk_path: String, rel_path: String) -> Result<bool, String
     let trimmed = rel_path.trim().trim_end_matches(['/', '\\']);
     if trimmed.is_empty() || trimmed == "." {
         return Err("cannot remove ADK root".to_string());
+    }
+    if is_protected_knowledge_config_dir(trimmed) {
+        return Err("naia-settings/knowledge.json is read-only for ADK file IPC".to_string());
     }
     let canonical_base = resolve_jailed_path(&adk_path, ".")?;
     let target = resolve_jailed_path(&adk_path, trimmed)?;
@@ -1553,6 +1592,77 @@ mod tests {
         // Existing content must remain intact after rejected oversized append
         let saved = fs::read_to_string(adk.join("conversations/sess-1.jsonl")).unwrap();
         assert_eq!(saved, "{\"role\":\"user\",\"text\":\"hi\"}\n");
+
+        fs::remove_dir_all(&adk).unwrap();
+    }
+
+    #[test]
+    fn adk_file_ipc_rejects_knowledge_json_mutation() {
+        use base64::Engine as _;
+        let adk = temp_dir("protect_kb_cfg");
+        let adk_str = adk.to_string_lossy().to_string();
+        fs::create_dir_all(adk.join("naia-settings")).unwrap();
+        fs::write(adk.join("naia-settings/knowledge.json"), r#"{"sources":[]}"#).unwrap();
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b"{}");
+        for variant in [
+            "naia-settings/knowledge.json",
+            "./naia-settings/knowledge.json",
+            "NAIA-SETTINGS\\Knowledge.JSON",
+            "naia-settings//knowledge.json",
+        ] {
+            assert!(
+                adk_write_file(adk_str.clone(), variant.to_string(), "{}".to_string()).is_err(),
+                "adk_write_file must reject {variant}"
+            );
+            assert!(
+                adk_write_file_base64(adk_str.clone(), variant.to_string(), b64.clone()).is_err(),
+                "adk_write_file_base64 must reject {variant}"
+            );
+            assert!(
+                adk_remove_file(adk_str.clone(), variant.to_string()).is_err(),
+                "adk_remove_file must reject {variant}"
+            );
+        }
+        assert!(adk_remove_dir(adk_str.clone(), "naia-settings".to_string()).is_err());
+        assert_eq!(
+            fs::read_to_string(adk.join("naia-settings/knowledge.json")).unwrap(),
+            r#"{"sources":[]}"#
+        );
+
+        fs::remove_dir_all(&adk).unwrap();
+    }
+
+    #[test]
+    fn naia_bridge_config_roundtrip_and_legacy_defaults() {
+        let adk = temp_dir("bridge_cfg");
+        let adk_str = adk.to_string_lossy().to_string();
+
+        // Legacy JSON without new fields deserializes with safe defaults
+        fs::write(
+            adk.join(".naia-bridge-config.json"),
+            r#"{"base_url":"http://127.0.0.1:3940","transport_mode":"http"}"#,
+        )
+        .unwrap();
+        let legacy = naia_bridge_get_config(adk_str.clone()).unwrap();
+        assert_eq!(legacy.base_url.as_deref(), Some("http://127.0.0.1:3940"));
+        assert!(legacy.workspace_allow.is_empty());
+        assert!(!legacy.allow_exec);
+        assert!(!legacy.allow_browser);
+
+        // Full payload roundtrips cleanly
+        let updated = NaiaBridgeConfigPayload {
+            base_url: Some("http://127.0.0.1:41234".to_string()),
+            transport_mode: Some("relay".to_string()),
+            relay_url: Some("wss://api.naia.land/relay".to_string()),
+            bridge_id: Some("br_test1234".to_string()),
+            workspace_allow: vec!["/tmp/ws".to_string()],
+            allow_exec: true,
+            allow_browser: true,
+        };
+        assert!(naia_bridge_set_config(adk_str.clone(), updated.clone()).unwrap());
+        let reloaded = naia_bridge_get_config(adk_str).unwrap();
+        assert_eq!(reloaded, updated);
 
         fs::remove_dir_all(&adk).unwrap();
     }

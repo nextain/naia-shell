@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getAdkPath } from "../lib/adk-store";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
 import { t } from "../lib/i18n";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
@@ -31,8 +32,10 @@ import {
 	type DesktopBridgeIpcDeps,
 	type DesktopSidecarSnapshot,
 	autoStartAndPairDesktopBridge,
+	getDesktopLocalBridgeConfig,
 	getDesktopSidecarStatus,
 	isDesktopBridgeIpcAvailable,
+	setDesktopLocalBridgeConfig,
 	stopDesktopSidecar,
 } from "../lib/web-runtime/local-bridge-desktop-ipc";
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
@@ -190,6 +193,9 @@ export function LocalBridgeSettingsSection({
 	const [busy, setBusy] = useState(false);
 	const [desktopSnapshot, setDesktopSnapshot] =
 		useState<DesktopSidecarSnapshot | null>(null);
+	const [desktopWorkspaceAllow, setDesktopWorkspaceAllow] = useState("");
+	const [desktopAllowExec, setDesktopAllowExec] = useState(false);
+	const [desktopAllowBrowser, setDesktopAllowBrowser] = useState(false);
 	const [externalLoopbackRequired, setExternalLoopbackRequired] =
 		useState(false);
 	const [lastLocalAdapter, setLastLocalAdapter] =
@@ -228,6 +234,19 @@ export function LocalBridgeSettingsSection({
 			.catch(() => {
 				// Ignore initial status probe errors; user can retry via start button
 			});
+		const adkPath = getAdkPath()?.trim() ?? "";
+		if (adkPath) {
+			void getDesktopLocalBridgeConfig(adkPath, desktopIpc)
+				.then((desktopCfg) => {
+					if (cancelled) return;
+					setDesktopWorkspaceAllow(desktopCfg.workspace_allow.join(", "));
+					setDesktopAllowExec(desktopCfg.allow_exec);
+					setDesktopAllowBrowser(desktopCfg.allow_browser);
+				})
+				.catch(() => {
+					// Ignore initial config hydration errors
+				});
+		}
 		return () => {
 			cancelled = true;
 		};
@@ -300,6 +319,37 @@ export function LocalBridgeSettingsSection({
 		});
 	};
 
+	const parseWorkspaceAllowList = (raw: string): string[] =>
+		raw
+			.split(/[,\n]/)
+			.map((s) => s.trim())
+			.filter((s) => s.length > 0);
+
+	const persistDesktopPermissions = (
+		nextWorkspaceAllowText: string,
+		nextAllowExec: boolean,
+		nextAllowBrowser: boolean,
+	) => {
+		if (!desktopAvailable) return;
+		const adkPath = getAdkPath()?.trim() ?? "";
+		if (!adkPath) return;
+		void setDesktopLocalBridgeConfig(
+			adkPath,
+			{
+				base_url: config.baseUrl || null,
+				transport_mode: config.transportMode ?? "http",
+				relay_url: config.relayUrl ?? null,
+				bridge_id: config.bridgeId ?? null,
+				workspace_allow: parseWorkspaceAllowList(nextWorkspaceAllowText),
+				allow_exec: nextAllowExec,
+				allow_browser: nextAllowBrowser,
+			},
+			desktopIpc,
+		).catch(() => {
+			// Best-effort persistence
+		});
+	};
+
 	const handleDesktopStartAndPair = async () => {
 		if (!desktopAvailable || externalLoopbackRequired) return;
 		setBusy(true);
@@ -309,6 +359,13 @@ export function LocalBridgeSettingsSection({
 				...desktopIpc,
 				fetchImpl,
 				persistToken: config.persistToken,
+				workspaceAllow: parseWorkspaceAllowList(desktopWorkspaceAllow),
+				allowExec: desktopAllowExec,
+				allowBrowser: desktopAllowBrowser,
+				relayUrl:
+					config.transportMode === "relay" && config.relayUrl?.trim()
+						? config.relayUrl.trim()
+						: undefined,
 			});
 			if (!res.ok) {
 				if (res.externalLoopbackRequired) {
@@ -573,6 +630,66 @@ export function LocalBridgeSettingsSection({
 								내장 브리지 중지
 							</button>
 						</div>
+						{!externalLoopbackRequired && (
+							<div
+								className="settings-field"
+								data-testid="local-bridge-desktop-permissions"
+							>
+								<label htmlFor="local-bridge-desktop-workspace-allow">
+									{t("localBridge.desktopWorkspaceAllow")}
+								</label>
+								<input
+									id="local-bridge-desktop-workspace-allow"
+									type="text"
+									data-testid="local-bridge-desktop-workspace-allow"
+									value={desktopWorkspaceAllow}
+									placeholder={t("localBridge.desktopWorkspaceAllowPlaceholder")}
+									onChange={(e) => {
+										const next = e.target.value;
+										setDesktopWorkspaceAllow(next);
+										persistDesktopPermissions(
+											next,
+											desktopAllowExec,
+											desktopAllowBrowser,
+										);
+									}}
+								/>
+								<label className="settings-checkbox-row">
+									<input
+										type="checkbox"
+										data-testid="local-bridge-desktop-allow-exec"
+										checked={desktopAllowExec}
+										onChange={(e) => {
+											const next = e.target.checked;
+											setDesktopAllowExec(next);
+											persistDesktopPermissions(
+												desktopWorkspaceAllow,
+												next,
+												desktopAllowBrowser,
+											);
+										}}
+									/>
+									<span>{t("localBridge.desktopAllowExec")}</span>
+								</label>
+								<label className="settings-checkbox-row">
+									<input
+										type="checkbox"
+										data-testid="local-bridge-desktop-allow-browser"
+										checked={desktopAllowBrowser}
+										onChange={(e) => {
+											const next = e.target.checked;
+											setDesktopAllowBrowser(next);
+											persistDesktopPermissions(
+												desktopWorkspaceAllow,
+												desktopAllowExec,
+												next,
+											);
+										}}
+									/>
+									<span>{t("localBridge.desktopAllowBrowser")}</span>
+								</label>
+							</div>
+						)}
 						{externalLoopbackRequired && (
 							<div
 								className="settings-hint"

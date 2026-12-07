@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "Запрос к локальному мосту отменён.",
 	"localBridge.networkErrorSummary": "Сетевая ошибка моста: {error}",
 	"localBridge.networkErrorDetail": "Проверьте, запущен ли сервер моста ({url}).",
+	"localBridge.desktopWorkspaceAllow": "Разрешённый каталог рабочей области",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "Оставьте пустым для каталога по умолчанию (несколько через запятую)",
+	"localBridge.desktopAllowExec": "Разрешить выполнение локальных команд (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "Разрешить управление локальным браузером (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "Все разрешения на выполнение в этой сессии будут предоставляться автоматически.",
 } as const;

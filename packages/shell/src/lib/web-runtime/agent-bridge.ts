@@ -38,6 +38,7 @@ import {
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
+	onLocalBridgeTokenSet,
 } from "./local-bridge-client";
 import {
 	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
@@ -390,6 +391,12 @@ function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 			};
 }
 
+let localBridgeExplicitlyDeactivated = false;
+
+export function setLocalBridgeExplicitlyDeactivated(deactivated: boolean): void {
+	localBridgeExplicitlyDeactivated = deactivated;
+}
+
 /**
  * 페어링된 로컬 브릿지 `{ baseUrl, token, transportMode?, relayUrl?, bridgeId? }` 설정을 활성 웹 에이전트 워커로 안전하게 전달한다.
  * 토큰 평문은 로그에 기록하지 않으며, 미페어링(`null`) 전달 시 워커의 브릿지 도구를 즉시 비활성화한다.
@@ -409,6 +416,9 @@ export function syncAgentWorkerBridgeConfig(
 						...(config.bridgeId ? { bridgeId: config.bridgeId } : {}),
 					}
 				: null;
+	if (resolved) {
+		localBridgeExplicitlyDeactivated = false;
+	}
 	pendingBridgeConfig = resolved;
 	for (const targetWorker of activeAccountSessionWorkers) {
 		pushLocalBridgeConfigToWorker(targetWorker, resolved);
@@ -421,6 +431,10 @@ export function getPendingWorkerBridgeConfigForTests(): WorkerLocalBridgeConfig 
 
 onLocalBridgeTokenCleared(() => {
 	syncAgentWorkerBridgeConfig(null);
+});
+
+onLocalBridgeTokenSet(() => {
+	localBridgeExplicitlyDeactivated = false;
 });
 
 function invokeWorkerOpenAccountSessionBestEffort(
@@ -915,6 +929,42 @@ export function createAgentBridge(deps: {
 								error: "adkPath is not configured",
 							});
 							return;
+						}
+						if (
+							method === "adk_write_file" ||
+							method === "adk_write_file_base64" ||
+							method === "adk_remove_file" ||
+							method === "adk_remove_dir"
+						) {
+							const rawRel =
+								typeof rawParams.relPath === "string"
+									? rawParams.relPath
+									: typeof rawParams.rel_path === "string"
+										? rawParams.rel_path
+										: "";
+							const normalizedRel = rawRel
+								.trim()
+								.replace(/\\/g, "/")
+								.split("/")
+								.filter((seg) => seg.length > 0 && seg !== ".")
+								.join("/")
+								.toLowerCase();
+							const targetsKnowledgeConfig =
+								normalizedRel === "naia-settings/knowledge.json" ||
+								normalizedRel.endsWith("/naia-settings/knowledge.json") ||
+								(method === "adk_remove_dir" &&
+									(normalizedRel === "naia-settings" ||
+										normalizedRel.endsWith("/naia-settings")));
+							if (targetsKnowledgeConfig) {
+								reply({
+									kind: "mas_adk_rpc_res",
+									requestId,
+									ok: false,
+									error:
+										"mutation of naia-settings/knowledge.json is forbidden via worker RPC",
+								});
+								return;
+							}
 						}
 						try {
 							const invokeArgs = {
@@ -1601,10 +1651,12 @@ export function getAgentBridge(): AgentBridge {
 	if (customBridge) {
 		return customBridge;
 	}
-	// BG-C5: Always sync stored local-bridge config to worker regardless of direct vs local-bridge engine.
-	syncAgentWorkerBridgeConfig();
 	if (getWebChatEngine() === "local-bridge") {
+		localBridgeExplicitlyDeactivated = false;
 		hydrateLocalBridgeRuntime(emitWebEvent);
+	} else if (!localBridgeExplicitlyDeactivated) {
+		// BG-C5: Sync stored local-bridge config to worker unless explicitly deactivated [R14-M2].
+		syncAgentWorkerBridgeConfig();
 	}
 	if (!engineRouter) {
 		engineRouter = createWebChatEngineRouter({

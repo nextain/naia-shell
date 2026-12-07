@@ -177,11 +177,19 @@ export const LOCAL_BRIDGE_CONFIG_KEY = "naia-local-bridge-config";
 export const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
 
 const tokenClearedListeners = new Set<() => void>();
+const tokenSetListeners = new Set<() => void>();
 
 export function onLocalBridgeTokenCleared(listener: () => void): () => void {
 	tokenClearedListeners.add(listener);
 	return () => {
 		tokenClearedListeners.delete(listener);
+	};
+}
+
+export function onLocalBridgeTokenSet(listener: () => void): () => void {
+	tokenSetListeners.add(listener);
+	return () => {
+		tokenSetListeners.delete(listener);
 	};
 }
 
@@ -318,6 +326,13 @@ export function setLocalBridgeToken(token: string, persistToken = false): void {
 		}
 	} catch {
 		// ignore storage errors
+	}
+	for (const listener of tokenSetListeners) {
+		try {
+			listener();
+		} catch {
+			// ignore listener error
+		}
 	}
 }
 

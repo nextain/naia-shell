@@ -17,6 +17,26 @@ export interface DesktopSidecarSnapshot {
 	error: string | null;
 }
 
+export interface DesktopLocalBridgeConfig {
+	base_url?: string | null;
+	transport_mode?: string | null;
+	relay_url?: string | null;
+	bridge_id?: string | null;
+	workspace_allow: string[];
+	allow_exec: boolean;
+	allow_browser: boolean;
+}
+
+export interface DesktopSidecarStartOptions {
+	nodeBin?: string;
+	entryScript?: string;
+	stateDir?: string;
+	workspaceAllow?: string[];
+	allowExec?: boolean;
+	allowBrowser?: boolean;
+	relayUrl?: string;
+}
+
 export type DesktopIpcInvoke = (
 	cmd: string,
 	args?: Record<string, unknown>,
@@ -26,6 +46,10 @@ export interface DesktopBridgeIpcDeps {
 	invokeFn?: DesktopIpcInvoke;
 	fetchImpl?: typeof fetch;
 	persistToken?: boolean;
+	workspaceAllow?: string[];
+	allowExec?: boolean;
+	allowBrowser?: boolean;
+	relayUrl?: string;
 }
 
 export type AutoStartAndPairResult =
@@ -77,28 +101,91 @@ export function isDesktopBridgeIpcAvailable(
 type SidecarIpcCommand =
 	| "naia_bridge_sidecar_status"
 	| "naia_bridge_sidecar_start"
-	| "naia_bridge_sidecar_stop";
+	| "naia_bridge_sidecar_stop"
+	| "naia_bridge_get_config"
+	| "naia_bridge_set_config";
 
 async function invokeSidecarCommand(
 	cmd: SidecarIpcCommand,
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
+	args?: Record<string, unknown>,
 ): Promise<unknown> {
 	if (typeof deps?.invokeFn === "function") {
-		return deps.invokeFn(cmd, undefined);
+		return deps.invokeFn(cmd, args);
 	}
 	const win = getTauriWindow();
 	if (typeof win?.__TAURI_INTERNALS__?.invoke === "function") {
-		return win.__TAURI_INTERNALS__.invoke(cmd, undefined);
+		return win.__TAURI_INTERNALS__.invoke(cmd, args);
 	}
 	const mod = await import("@tauri-apps/api/core");
 	switch (cmd) {
 		case "naia_bridge_sidecar_status":
-			return mod.invoke("naia_bridge_sidecar_status", undefined);
+			return mod.invoke("naia_bridge_sidecar_status", args);
 		case "naia_bridge_sidecar_start":
-			return mod.invoke("naia_bridge_sidecar_start", undefined);
+			return mod.invoke("naia_bridge_sidecar_start", args);
 		case "naia_bridge_sidecar_stop":
-			return mod.invoke("naia_bridge_sidecar_stop", undefined);
+			return mod.invoke("naia_bridge_sidecar_stop", args);
+		case "naia_bridge_get_config":
+			return mod.invoke("naia_bridge_get_config", args);
+		case "naia_bridge_set_config":
+			return mod.invoke("naia_bridge_set_config", args);
 	}
+}
+
+function normalizeDesktopBridgeConfig(raw: unknown): DesktopLocalBridgeConfig {
+	const obj =
+		raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const rawWorkspaces = Array.isArray(obj.workspace_allow)
+		? obj.workspace_allow
+		: Array.isArray(obj.workspaceAllow)
+			? obj.workspaceAllow
+			: [];
+	const workspaceAllow = rawWorkspaces
+		.filter((v): v is string => typeof v === "string")
+		.map((v) => v.trim())
+		.filter((v) => v.length > 0);
+	return {
+		base_url: typeof obj.base_url === "string" ? obj.base_url : null,
+		transport_mode:
+			typeof obj.transport_mode === "string" ? obj.transport_mode : null,
+		relay_url: typeof obj.relay_url === "string" ? obj.relay_url : null,
+		bridge_id: typeof obj.bridge_id === "string" ? obj.bridge_id : null,
+		workspace_allow: workspaceAllow,
+		allow_exec: Boolean(obj.allow_exec ?? obj.allowExec),
+		allow_browser: Boolean(obj.allow_browser ?? obj.allowBrowser),
+	};
+}
+
+export async function getDesktopLocalBridgeConfig(
+	adkPath: string,
+	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
+): Promise<DesktopLocalBridgeConfig> {
+	const raw = await invokeSidecarCommand("naia_bridge_get_config", deps, {
+		adkPath,
+	});
+	return normalizeDesktopBridgeConfig(raw);
+}
+
+export async function setDesktopLocalBridgeConfig(
+	adkPath: string,
+	config: DesktopLocalBridgeConfig,
+	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
+): Promise<boolean> {
+	const res = await invokeSidecarCommand("naia_bridge_set_config", deps, {
+		adkPath,
+		config: {
+			base_url: config.base_url ?? null,
+			transport_mode: config.transport_mode ?? null,
+			relay_url: config.relay_url ?? null,
+			bridge_id: config.bridge_id ?? null,
+			workspace_allow: config.workspace_allow
+				.map((s) => s.trim())
+				.filter((s) => s.length > 0),
+			allow_exec: Boolean(config.allow_exec),
+			allow_browser: Boolean(config.allow_browser),
+		},
+	});
+	return Boolean(res);
 }
 
 function normalizeMode(raw: unknown): DesktopSidecarMode {
@@ -176,12 +263,53 @@ export async function getDesktopSidecarStatus(
 	return normalizeSnapshot(raw);
 }
 
+function buildSidecarStartArgs(
+	startOpts?: DesktopSidecarStartOptions,
+): Record<string, unknown> | undefined {
+	if (!startOpts) return undefined;
+	const args: Record<string, unknown> = {};
+	if (startOpts.nodeBin && startOpts.nodeBin.trim()) {
+		args.nodeBin = startOpts.nodeBin.trim();
+	}
+	if (startOpts.entryScript && startOpts.entryScript.trim()) {
+		args.entryScript = startOpts.entryScript.trim();
+	}
+	if (startOpts.stateDir && startOpts.stateDir.trim()) {
+		args.stateDir = startOpts.stateDir.trim();
+	}
+	if (Array.isArray(startOpts.workspaceAllow)) {
+		const cleaned = startOpts.workspaceAllow
+			.map((s) => s.trim())
+			.filter((s) => s.length > 0);
+		if (cleaned.length > 0) {
+			args.workspaceAllow = cleaned;
+		}
+	}
+	if (typeof startOpts.allowExec === "boolean") {
+		args.allowExec = startOpts.allowExec;
+	}
+	if (typeof startOpts.allowBrowser === "boolean") {
+		args.allowBrowser = startOpts.allowBrowser;
+	}
+	if (typeof startOpts.relayUrl === "string" && startOpts.relayUrl.trim()) {
+		args.relayUrl = startOpts.relayUrl.trim();
+	}
+	return Object.keys(args).length > 0 ? args : undefined;
+}
+
 export async function startDesktopSidecar(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
+	startOpts?: DesktopSidecarStartOptions,
 ): Promise<DesktopSidecarSnapshot> {
-	const raw = await invokeSidecarCommand("naia_bridge_sidecar_start", deps);
+	const raw = await invokeSidecarCommand(
+		"naia_bridge_sidecar_start",
+		deps,
+		buildSidecarStartArgs(startOpts),
+	);
 	return normalizeSnapshot(raw);
 }
+
+export const startDesktopLocalBridgeSidecar = startDesktopSidecar;
 
 export async function stopDesktopSidecar(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
@@ -200,7 +328,12 @@ export async function autoStartAndPairDesktopBridge(
 ): Promise<AutoStartAndPairResult> {
 	let snapshot: DesktopSidecarSnapshot;
 	try {
-		snapshot = await startDesktopSidecar(deps);
+		snapshot = await startDesktopLocalBridgeSidecar(deps, {
+			workspaceAllow: deps?.workspaceAllow,
+			allowExec: deps?.allowExec,
+			allowBrowser: deps?.allowBrowser,
+			relayUrl: deps?.relayUrl,
+		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		const isExternalLoopback = message.includes("external_loopback_required");

@@ -2246,5 +2246,9 @@ export default {
 	"localBridge.requestCancelled": "로컬 브릿지 요청이 취소되었습니다.",
 	"localBridge.networkErrorSummary": "브릿지 네트워크 오류: {error}",
 	"localBridge.networkErrorDetail": "브릿지 서버({url})가 실행 중인지 확인해 주세요.",
+	"localBridge.desktopWorkspaceAllow": "허용 워크스페이스 디렉터리",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "비워 두면 기본 워크스페이스 사용 (여러 경로는 쉼표로 구분)",
+	"localBridge.desktopAllowExec": "로컬 명령 실행 허용 (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "로컬 브라우저 제어 허용 (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "이번 세션의 모든 실행 승인이 자동으로 허용됩니다.",
 } as const;

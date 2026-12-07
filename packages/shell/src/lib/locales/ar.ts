@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "تم إلغاء طلب الجسر المحلي.",
 	"localBridge.networkErrorSummary": "خطأ في شبكة الجسر: {error}",
 	"localBridge.networkErrorDetail": "تأكد من تشغيل خادم الجسر ({url}).",
+	"localBridge.desktopWorkspaceAllow": "مجلد مساحة العمل المسموح به",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "اتركه فارغاً لمساحة العمل الافتراضية (افصل بين المسارات بفاصلة)",
+	"localBridge.desktopAllowExec": "السماح بتنفيذ الأوامر المحلية (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "السماح بالتحكم في المتصفح المحلي (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "سيتم السماح تلقائيًا بجميع موافقات التنفيذ في هذه الجلسة.",
 } as const;

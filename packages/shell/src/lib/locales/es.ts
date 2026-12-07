@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "Se canceló la solicitud del puente local.",
 	"localBridge.networkErrorSummary": "Error de red del puente: {error}",
 	"localBridge.networkErrorDetail": "Comprueba que el servidor del puente ({url}) esté en ejecución.",
+	"localBridge.desktopWorkspaceAllow": "Directorio de espacio de trabajo permitido",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "Déjalo vacío para usar el espacio predeterminado (separa varios con comas)",
+	"localBridge.desktopAllowExec": "Permitir ejecución de comandos locales (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "Permitir control del navegador local (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "Todas las aprobaciones de ejecución de esta sesión se permitirán automáticamente.",
 } as const;

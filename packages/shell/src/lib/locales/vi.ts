@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "Yêu cầu cầu nối cục bộ đã bị hủy.",
 	"localBridge.networkErrorSummary": "Lỗi mạng cầu nối: {error}",
 	"localBridge.networkErrorDetail": "Kiểm tra xem máy chủ cầu nối ({url}) có đang chạy không.",
+	"localBridge.desktopWorkspaceAllow": "Thư mục không gian làm việc được phép",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "Để trống để dùng mặc định (phân tách nhiều đường dẫn bằng dấu phẩy)",
+	"localBridge.desktopAllowExec": "Cho phép chạy lệnh cục bộ (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "Cho phép điều khiển trình duyệt cục bộ (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "Tất cả phê duyệt thực thi trong phiên này sẽ được tự động cho phép.",
 } as const;

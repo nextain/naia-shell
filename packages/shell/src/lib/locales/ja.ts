@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "ローカルブリッジ要求がキャンセルされました。",
 	"localBridge.networkErrorSummary": "ブリッジネットワークエラー: {error}",
 	"localBridge.networkErrorDetail": "ブリッジサーバー ({url}) が実行中か確認してください。",
+	"localBridge.desktopWorkspaceAllow": "許可されたワークスペースディレクトリ",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "空欄の場合は既定のワークスペースを使用（複数指定はカンマ区切り）",
+	"localBridge.desktopAllowExec": "ローカルコマンド実行を許可 (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "ローカルブラウザ制御を許可 (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "このセッション内のすべての実行承認が自動的に許可されます。",
 } as const;

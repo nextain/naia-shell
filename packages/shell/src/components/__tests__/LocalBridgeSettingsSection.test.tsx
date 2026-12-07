@@ -545,4 +545,105 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(saved.relayUrl).toBe("wss://api.naia.land/relay");
 		expect(saved.bridgeId).toBe("br_relayui123456");
 	});
+
+	it("[R14-H1] hydrates, persists, and forwards desktop embedded sidecar permission flags", async () => {
+		localStorage.setItem("naia-adk-path", "/tmp/test-adk-r14");
+
+		const invokeFn = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "stopped",
+					host: null,
+					port: null,
+					pairingCode: null,
+					bridgeId: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_get_config") {
+				return {
+					base_url: "http://127.0.0.1:3940",
+					transport_mode: "http",
+					relay_url: null,
+					bridge_id: null,
+					workspace_allow: ["/tmp/existing-ws"],
+					allow_exec: true,
+					allow_browser: false,
+				};
+			}
+			if (cmd === "naia_bridge_set_config") {
+				return true;
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 49999,
+					pairingCode: "123456",
+					bridgeId: "br_r14test",
+					error: null,
+				};
+			}
+			return args ?? null;
+		});
+
+		const fetchMock = vi.fn(async () =>
+			jsonResponse({ token: "r14-tok", tokenId: "t-r14" }),
+		) as unknown as typeof fetch;
+
+		render(
+			<LocalBridgeSettingsSection
+				desktopIpc={{ invokeFn }}
+				fetchImpl={fetchMock}
+			/>,
+		);
+
+		const wsInput = (await screen.findByTestId(
+			"local-bridge-desktop-workspace-allow",
+		)) as HTMLInputElement;
+		const execBox = screen.getByTestId(
+			"local-bridge-desktop-allow-exec",
+		) as HTMLInputElement;
+		const browserBox = screen.getByTestId(
+			"local-bridge-desktop-allow-browser",
+		) as HTMLInputElement;
+
+		await waitFor(() => {
+			expect(wsInput.value).toBe("/tmp/existing-ws");
+			expect(execBox.checked).toBe(true);
+			expect(browserBox.checked).toBe(false);
+		});
+
+		fireEvent.change(wsInput, { target: { value: "/tmp/ws-1, /tmp/ws-2" } });
+		fireEvent.click(browserBox);
+
+		await waitFor(() => {
+			expect(invokeFn).toHaveBeenCalledWith(
+				"naia_bridge_set_config",
+				expect.objectContaining({
+					adkPath: "/tmp/test-adk-r14",
+					config: expect.objectContaining({
+						workspace_allow: ["/tmp/ws-1", "/tmp/ws-2"],
+						allow_exec: true,
+						allow_browser: true,
+					}),
+				}),
+			);
+		});
+
+		fireEvent.click(screen.getByTestId("local-bridge-desktop-start-btn"));
+
+		await waitFor(() => {
+			expect(invokeFn).toHaveBeenCalledWith(
+				"naia_bridge_sidecar_start",
+				expect.objectContaining({
+					workspaceAllow: ["/tmp/ws-1", "/tmp/ws-2"],
+					allowExec: true,
+					allowBrowser: true,
+				}),
+			);
+		});
+	});
 });

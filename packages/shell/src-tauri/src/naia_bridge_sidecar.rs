@@ -56,6 +56,10 @@ pub struct SidecarLaunchConfig {
     pub entry_script: String,
     pub state_dir: String,
     pub ready_timeout: Duration,
+    pub workspace_allow: Option<Vec<String>>,
+    pub allow_exec: Option<bool>,
+    pub allow_browser: Option<bool>,
+    pub relay_url: Option<String>,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -124,24 +128,73 @@ pub struct NaiaBridgeSidecarManager {
     start_generation: u64,
 }
 
+fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> {
+    let mut argv = vec![
+        cfg.entry_script.clone(),
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        "0".to_string(),
+        "--print-ready-json".to_string(),
+        "--require-approval".to_string(),
+        "--state-dir".to_string(),
+        cfg.state_dir.clone(),
+    ];
+
+    let mut workspaces: Vec<String> = cfg
+        .workspace_allow
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    if workspaces.is_empty() {
+        let default_workspace = PathBuf::from(&cfg.state_dir).join("workspace");
+        std::fs::create_dir_all(&default_workspace).map_err(|err| {
+            format!(
+                "failed to create default naia-bridge workspace directory: {err}"
+            )
+        })?;
+        workspaces.push(default_workspace.to_string_lossy().to_string());
+    }
+
+    for dir in workspaces {
+        argv.push("--workspace-allow".to_string());
+        argv.push(dir);
+    }
+
+    if cfg.allow_exec == Some(true) {
+        argv.push("--allow-exec".to_string());
+    }
+
+    if cfg.allow_browser == Some(true) {
+        argv.push("--allow-browser".to_string());
+    }
+
+    if let Some(relay) = cfg
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        argv.push("--relay-url".to_string());
+        argv.push(relay.to_string());
+    }
+
+    Ok(argv)
+}
+
 fn spawn_and_wait_for_ready(
     cfg: &SidecarLaunchConfig,
 ) -> Result<(RunningSidecar, SidecarReadyPayload), String> {
-    let argv = [
-        cfg.entry_script.as_str(),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "0",
-        "--print-ready-json",
-        "--require-approval",
-        "--state-dir",
-        cfg.state_dir.as_str(),
-    ];
+    let argv = build_sidecar_argv(cfg)?;
 
     let mut command = Command::new(&cfg.node_bin);
     command
-        .args(argv)
+        .args(&argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -611,6 +664,10 @@ pub fn naia_bridge_sidecar_start(
     node_bin: Option<String>,
     entry_script: Option<String>,
     state_dir: Option<String>,
+    workspace_allow: Option<Vec<String>>,
+    allow_exec: Option<bool>,
+    allow_browser: Option<bool>,
+    relay_url: Option<String>,
 ) -> Result<SidecarStateSnapshot, String> {
     let channel = distribution::detect_current_channel();
     let resource_dir = app.path().resource_dir().ok();
@@ -626,6 +683,10 @@ pub fn naia_bridge_sidecar_start(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(default_state_dir),
         ready_timeout: DEFAULT_READY_TIMEOUT,
+        workspace_allow,
+        allow_exec,
+        allow_browser,
+        relay_url,
     };
     NaiaBridgeSidecarManager::start_locked(global_sidecar(), cfg)
 }
@@ -787,6 +848,10 @@ process.stdin.on("close", shutdown);
                 entry_script: script.to_string_lossy().to_string(),
                 state_dir: dir.join("state").to_string_lossy().to_string(),
                 ready_timeout: DEFAULT_READY_TIMEOUT,
+                workspace_allow: None,
+                allow_exec: None,
+                allow_browser: None,
+                relay_url: None,
             })
             .expect_err("MAS channel must not spawn embedded sidecar");
 
@@ -814,6 +879,10 @@ process.stdin.on("close", shutdown);
             entry_script: entry.to_string_lossy().to_string(),
             state_dir: state_dir.to_string_lossy().to_string(),
             ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
         };
 
         let mut mgr = NaiaBridgeSidecarManager::new();
@@ -879,6 +948,10 @@ process.stdin.on("close", shutdown);
                     entry_script: entry.to_string_lossy().to_string(),
                     state_dir: state_dir.to_string_lossy().to_string(),
                     ready_timeout: DEFAULT_READY_TIMEOUT,
+                    workspace_allow: None,
+                    allow_exec: None,
+                    allow_browser: None,
+                    relay_url: None,
                 })
                 .expect("MSIX channel should start embedded sidecar");
             assert!(started.running);
@@ -908,6 +981,10 @@ process.stdin.on("close", shutdown);
                 entry_script: bad_script.to_string_lossy().to_string(),
                 state_dir: dir.join("state").to_string_lossy().to_string(),
                 ready_timeout: Duration::from_secs(2),
+                workspace_allow: None,
+                allow_exec: None,
+                allow_browser: None,
+                relay_url: None,
             })
             .expect_err("premature exit must fail start");
         assert!(!err.is_empty());
@@ -956,6 +1033,10 @@ process.stdin.on("close", shutdown);
             entry_script: slow_script.to_string_lossy().to_string(),
             state_dir: dir.join("state").to_string_lossy().to_string(),
             ready_timeout: Duration::from_secs(5),
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
         };
 
         let start_handle = thread::spawn(move || {
@@ -1010,6 +1091,87 @@ process.stdin.on("close", shutdown);
 
         let resolved = resolve_default_node_bin_in_dir(&dir);
         assert_eq!(resolved, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_sidecar_argv_defaults_workspace_and_forwards_optional_flags() {
+        let dir = make_temp_dir("argv-flags");
+        let state_dir = dir.join("state");
+
+        // 1. Default config creates state_dir/workspace and omits opt-in flags.
+        let default_cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: state_dir.to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+        };
+        let default_argv = build_sidecar_argv(&default_cfg).expect("default argv should build");
+        let expected_ws = state_dir.join("workspace");
+        assert!(expected_ws.is_dir(), "default workspace dir must be created");
+        let ws_idx = default_argv
+            .iter()
+            .position(|a| a == "--workspace-allow")
+            .expect("--workspace-allow must be present");
+        assert_eq!(
+            default_argv.get(ws_idx + 1).map(String::as_str),
+            Some(expected_ws.to_string_lossy().as_ref())
+        );
+        assert!(!default_argv.contains(&"--allow-exec".to_string()));
+        assert!(!default_argv.contains(&"--allow-browser".to_string()));
+        assert!(!default_argv.contains(&"--relay-url".to_string()));
+
+        // 2. Explicit flags are forwarded in order, skipping blank entries.
+        let full_cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: state_dir.to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: Some(vec![
+                " /tmp/ws-a ".to_string(),
+                "".to_string(),
+                "/tmp/ws-b".to_string(),
+            ]),
+            allow_exec: Some(true),
+            allow_browser: Some(true),
+            relay_url: Some(" wss://api.naia.land/relay ".to_string()),
+        };
+        let full_argv = build_sidecar_argv(&full_cfg).expect("full argv should build");
+        let ws_pairs: Vec<&str> = full_argv
+            .windows(2)
+            .filter_map(|w| (w[0] == "--workspace-allow").then_some(w[1].as_str()))
+            .collect();
+        assert_eq!(ws_pairs, vec!["/tmp/ws-a", "/tmp/ws-b"]);
+        assert!(full_argv.contains(&"--allow-exec".to_string()));
+        assert!(full_argv.contains(&"--allow-browser".to_string()));
+        let relay_idx = full_argv
+            .iter()
+            .position(|a| a == "--relay-url")
+            .expect("--relay-url must be present");
+        assert_eq!(
+            full_argv.get(relay_idx + 1).map(String::as_str),
+            Some("wss://api.naia.land/relay")
+        );
+
+        // 3. Explicit false / blank relay_url are omitted.
+        let disabled_cfg = SidecarLaunchConfig {
+            workspace_allow: Some(vec!["/tmp/ws-a".to_string()]),
+            allow_exec: Some(false),
+            allow_browser: Some(false),
+            relay_url: Some("   ".to_string()),
+            ..full_cfg
+        };
+        let disabled_argv = build_sidecar_argv(&disabled_cfg).expect("disabled argv should build");
+        assert!(!disabled_argv.contains(&"--allow-exec".to_string()));
+        assert!(!disabled_argv.contains(&"--allow-browser".to_string()));
+        assert!(!disabled_argv.contains(&"--relay-url".to_string()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { syncWebSttOnSpeakingChange } from "../../components/ChatArea";
-import { getPendingWorkerBridgeConfigForTests } from "../web-runtime/agent-bridge";
+import {
+	getAgentBridge,
+	getPendingWorkerBridgeConfigForTests,
+} from "../web-runtime/agent-bridge";
 import { emitWebEvent, resetEventBus } from "../web-runtime/event-bus";
 import {
 	clearLocalBridgeToken,
@@ -77,7 +80,23 @@ describe("B-FIX-8C local-bridge lifecycle, web event bus, and MAS web-agent-core
 			expect(getWebChatEngine()).toBe("direct");
 			// Worker bridge config MUST be cleared even though token remains stored
 			expect(getPendingWorkerBridgeConfigForTests()).toBeNull();
-			expect(engineChanges).toEqual(["local-bridge", "direct"]);
+			// [R14-M2] Calling getAgentBridge() after explicit deactivation must NOT re-hydrate pendingBridgeConfig
+			getAgentBridge();
+			expect(getPendingWorkerBridgeConfigForTests()).toBeNull();
+			// Re-activating restores pendingBridgeConfig
+			activateLocalBridgeEngine();
+			expect(getPendingWorkerBridgeConfigForTests()).toEqual({
+				baseUrl: "http://127.0.0.1:41901",
+				token: "tok-8c-test",
+			});
+			deactivateLocalBridgeEngine();
+			expect(getPendingWorkerBridgeConfigForTests()).toBeNull();
+			expect(engineChanges).toEqual([
+				"local-bridge",
+				"direct",
+				"local-bridge",
+				"direct",
+			]);
 		} finally {
 			window.removeEventListener(
 				"naia-web-chat-engine-changed",

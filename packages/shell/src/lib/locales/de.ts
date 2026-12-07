@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "Lokale Bridge-Anfrage wurde abgebrochen.",
 	"localBridge.networkErrorSummary": "Bridge-Netzwerkfehler: {error}",
 	"localBridge.networkErrorDetail": "Prüfen Sie, ob der Bridge-Server ({url}) läuft.",
+	"localBridge.desktopWorkspaceAllow": "Zugelassenes Arbeitsverzeichnis",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "Leer lassen für Standardverzeichnis (mehrere Pfade mit Komma trennen)",
+	"localBridge.desktopAllowExec": "Lokale Befehlsausführung erlauben (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "Lokale Browsersteuerung erlauben (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "Alle Ausführungsgenehmigungen in dieser Sitzung werden automatisch erteilt.",
 } as const;

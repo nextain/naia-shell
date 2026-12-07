@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "Permintaan bridge lokal dibatalkan.",
 	"localBridge.networkErrorSummary": "Kesalahan jaringan bridge: {error}",
 	"localBridge.networkErrorDetail": "Pastikan server bridge ({url}) sedang berjalan.",
+	"localBridge.desktopWorkspaceAllow": "Direktori ruang kerja yang diizinkan",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "Biarkan kosong untuk ruang kerja default (pisahkan beberapa dengan koma)",
+	"localBridge.desktopAllowExec": "Izinkan eksekusi perintah lokal (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "Izinkan kontrol browser lokal (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "Semua persetujuan eksekusi pada sesi ini akan diizinkan secara otomatis.",
 } as const;

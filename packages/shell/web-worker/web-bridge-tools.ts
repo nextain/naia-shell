@@ -635,9 +635,50 @@ export function makeWebBridgeExecutor(
 			? deps.timeoutMs
 			: undefined;
 
+	let cachedRelay: { key: string; transport: WssRelayTransport } | null = null;
+
+	const closeCachedRelay = (): void => {
+		if (!cachedRelay) return;
+		try {
+			cachedRelay.transport.close();
+		} catch {
+			// ignore close errors
+		}
+		cachedRelay = null;
+	};
+
+	const getOrCreateRelay = (
+		relayUrl: string,
+		bridgeId: string,
+		token: string,
+	): WssRelayTransport => {
+		const key = `${relayUrl}\0${bridgeId}\0${token}`;
+		if (cachedRelay) {
+			const state = cachedRelay.transport.getState();
+			if (
+				cachedRelay.key === key &&
+				state !== "closed" &&
+				state !== "disconnected"
+			) {
+				return cachedRelay.transport;
+			}
+			closeCachedRelay();
+		}
+		const transport = new WssRelayTransport({
+			relayUrl,
+			bridgeId,
+			bearerToken: token,
+		});
+		cachedRelay = { key, transport };
+		return transport;
+	};
+
 	return {
 		specs: () => {
 			const auth = resolveActiveBridgeAuth(deps.getConfig());
+			if (!auth || auth.transportMode !== "relay") {
+				closeCachedRelay();
+			}
 			return auth ? [...WEB_BRIDGE_TOOL_SPECS] : [];
 		},
 
@@ -655,6 +696,7 @@ export function makeWebBridgeExecutor(
 			// Fail-closed: never call the bridge without a valid baseUrl and Bearer token.
 			const auth = resolveActiveBridgeAuth(deps.getConfig());
 			if (!auth) {
+				closeCachedRelay();
 				return {
 					output:
 						"로컬 브릿지(naia-bridge)가 페어링되어 있지 않습니다. 설정에서 로컬 브릿지를 연결하고 페어링 토큰을 발급한 뒤 다시 시도해 주세요. (local_bridge_unpaired)",
@@ -711,11 +753,11 @@ export function makeWebBridgeExecutor(
 						auth.relayUrl &&
 						auth.bridgeId
 					) {
-						const relay = new WssRelayTransport({
-							relayUrl: auth.relayUrl,
-							bridgeId: auth.bridgeId,
-							bearerToken: auth.token,
-						});
+						const relay = getOrCreateRelay(
+							auth.relayUrl,
+							auth.bridgeId,
+							auth.token,
+						);
 						try {
 							const rpcRes = await relay.request(
 								{
@@ -742,10 +784,15 @@ export function makeWebBridgeExecutor(
 									...(rpcRes.headers ?? {}),
 								},
 							});
-						} finally {
-							relay.close();
+						} catch (relayErr) {
+							const state = relay.getState();
+							if (state === "closed" || state === "disconnected") {
+								closeCachedRelay();
+							}
+							throw relayErr;
 						}
 					} else {
+						closeCachedRelay();
 						res = await fetcher(`${auth.baseUrl}${prepared.req.path}`, {
 							method: prepared.req.method,
 							headers,

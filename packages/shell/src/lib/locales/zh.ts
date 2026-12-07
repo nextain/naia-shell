@@ -2217,5 +2217,9 @@ export default {
 	"localBridge.requestCancelled": "本地桥接请求已取消。",
 	"localBridge.networkErrorSummary": "桥接网络错误: {error}",
 	"localBridge.networkErrorDetail": "请检查桥接服务器 ({url}) 是否正在运行。",
+	"localBridge.desktopWorkspaceAllow": "允许的工作区目录",
+	"localBridge.desktopWorkspaceAllowPlaceholder": "留空则使用默认工作区（多个路径用逗号分隔）",
+	"localBridge.desktopAllowExec": "允许执行本地命令 (--allow-exec)",
+	"localBridge.desktopAllowBrowser": "允许控制本地浏览器 (--allow-browser)",
 	"chat.approval.sessionAutoAllowed": "本会话中的所有执行批准将自动允许。",
 } as const;

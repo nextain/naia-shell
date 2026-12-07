@@ -1,4 +1,7 @@
-import { syncAgentWorkerBridgeConfig } from "./agent-bridge";
+import {
+	setLocalBridgeExplicitlyDeactivated,
+	syncAgentWorkerBridgeConfig,
+} from "./agent-bridge";
 import {
 	emitWebEvent,
 	handleEventListen,
@@ -47,6 +50,7 @@ export function activateLocalBridgeEngine(
 	);
 	setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl: opts.fetchImpl }));
 	setWebChatEngine("local-bridge");
+	setLocalBridgeExplicitlyDeactivated(false);
 	syncAgentWorkerBridgeConfig();
 }
 
@@ -61,6 +65,7 @@ export function deactivateLocalBridgeEngine(
 	setLocalBridgeAgent(null);
 	setLocalBridgeWebFs(null);
 	setWebChatEngine(fallbackEngine);
+	setLocalBridgeExplicitlyDeactivated(true);
 	syncAgentWorkerBridgeConfig(null);
 }
 
