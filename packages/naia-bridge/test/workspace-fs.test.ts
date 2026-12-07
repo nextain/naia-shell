@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
+import { WorkspaceFsError, workspaceWriteBytes } from "../src/workspace-fs.js";
 
 describe("naia-bridge /v1/fs/* workspace filesystem API", () => {
 	let handle: BridgeServerHandle | null = null;
@@ -117,5 +118,59 @@ describe("naia-bridge /v1/fs/* workspace filesystem API", () => {
 		});
 		expect(rmDir.status).toBe(200);
 		expect(fs.existsSync(path.join(workspaceDir, "work"))).toBe(false);
+	});
+
+	it("rejects dangling symlink writes (single-hop and multi-hop) without creating outside files [R6-M3]", async () => {
+		const stateDir = makeTmpDir("naia-bridge-state-");
+		const workspaceDir = makeTmpDir("naia-bridge-ws-");
+		const outsideDir = makeTmpDir("naia-bridge-outside-");
+		const outsideFile = path.join(outsideDir, "outside-file.txt");
+		const outsideHopFile = path.join(outsideDir, "outside-hop.txt");
+
+		fs.mkdirSync(path.join(workspaceDir, "sub"), { recursive: true });
+		fs.symlinkSync(outsideFile, path.join(workspaceDir, "sub", "link"));
+		// Multi-hop dangling symlink: sub/hop1 -> hop2 -> outsideHopFile
+		fs.symlinkSync(outsideHopFile, path.join(workspaceDir, "sub", "hop2"));
+		fs.symlinkSync("hop2", path.join(workspaceDir, "sub", "hop1"));
+
+		// Direct workspaceWriteBytes must reject with 403 symlink_escape_forbidden
+		expect(() =>
+			workspaceWriteBytes(workspaceDir, "sub/link", Buffer.from("escaped")),
+		).toThrow(WorkspaceFsError);
+		expect(fs.existsSync(outsideFile)).toBe(false);
+
+		expect(() =>
+			workspaceWriteBytes(workspaceDir, "sub/hop1", Buffer.from("escaped-hop")),
+		).toThrow(WorkspaceFsError);
+		expect(fs.existsSync(outsideHopFile)).toBe(false);
+
+		// Also verify over HTTP /v1/fs/write
+		const srv = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			workspaceDir,
+		});
+		handle = srv;
+		const baseUrl = `http://127.0.0.1:${srv.port}`;
+		const pairRes = await fetch(`${baseUrl}/v1/pair/exchange`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ code: srv.pairingCode }),
+		});
+		const { token } = (await pairRes.json()) as { token: string };
+		const writeRes = await fetch(`${baseUrl}/v1/fs/write`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				path: "sub/link",
+				dataBase64: Buffer.from("escaped-http").toString("base64"),
+			}),
+		});
+		expect(writeRes.status).toBe(403);
+		expect(fs.existsSync(outsideFile)).toBe(false);
 	});
 });

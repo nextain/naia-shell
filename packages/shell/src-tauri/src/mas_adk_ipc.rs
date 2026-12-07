@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(any(target_os = "macos", test))]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -13,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static FACT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MEMORY_STORE_REL_PATH: &str = "naia-settings/memory/store.json";
+#[cfg(any(target_os = "macos", test))]
+const MAS_BOOKMARKS_FILE: &str = "mas-adk-bookmarks.json";
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -33,11 +37,16 @@ fn is_valid_knowledge_scope(scope: &str) -> bool {
 }
 
 fn atomic_write_file(target: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| "target path has no parent directory".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let seq = FACT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = target.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp, content).map_err(|e| e.to_string())?;
     if let Err(rename_err) = fs::rename(&tmp, target) {
         let _ = fs::remove_file(&tmp);
@@ -67,10 +76,26 @@ fn resolve_jailed_path(adk_path: &str, rel_path: &str) -> Result<PathBuf, String
         })
         .map_err(|e| format!("failed to resolve adk_path: {e}"))?;
     let target = canonical_base.join(rel);
-    if let Ok(existing) = fs::canonicalize(&target) {
-        if !existing.starts_with(&canonical_base) {
-            return Err("symlink escape forbidden".to_string());
+    let mut probe = target.as_path();
+    while probe != canonical_base {
+        if let Ok(meta) = fs::symlink_metadata(probe) {
+            if meta.file_type().is_symlink() {
+                match fs::canonicalize(probe) {
+                    Ok(existing) if existing.starts_with(&canonical_base) => break,
+                    _ => return Err("symlink escape forbidden".to_string()),
+                }
+            }
+            if let Ok(existing) = fs::canonicalize(probe) {
+                if !existing.starts_with(&canonical_base) {
+                    return Err("symlink escape forbidden".to_string());
+                }
+            }
+            break;
         }
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        probe = parent;
     }
     Ok(target)
 }
@@ -268,14 +293,72 @@ pub fn write_naia_knowledge_kb(
     Ok(rel_path)
 }
 
+fn collect_allowed_knowledge_dirs(adk_path: &str, canonical_base: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![canonical_base.join("knowledge")];
+
+    if let Ok(cfg_path) = resolve_jailed_path(adk_path, "naia-settings/knowledge.json") {
+        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+            if let Ok(cfg) = serde_json::from_str::<Value>(&raw) {
+                if let Some(sources) = cfg.get("sources").and_then(Value::as_array) {
+                    for source in sources {
+                        let raw_src = source
+                            .as_str()
+                            .or_else(|| source.get("path").and_then(Value::as_str))
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if raw_src.is_empty() {
+                            continue;
+                        }
+                        let src_path = Path::new(raw_src);
+                        let resolved = if src_path.is_absolute() {
+                            fs::canonicalize(src_path).ok()
+                        } else {
+                            resolve_jailed_path(adk_path, raw_src)
+                                .ok()
+                                .map(|p| fs::canonicalize(&p).unwrap_or(p))
+                        };
+                        let Some(candidate_dir) = resolved else {
+                            continue;
+                        };
+                        if !candidate_dir.starts_with(canonical_base) || candidate_dir == canonical_base {
+                            continue;
+                        }
+                        if candidate_dir.is_file() {
+                            continue;
+                        }
+                        if !dirs.contains(&candidate_dir) {
+                            dirs.push(candidate_dir);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    dirs
+}
+
 #[tauri::command]
 pub fn knowledge_store_markdown(adk_path: String, rel_path: String, markdown: String) -> Result<String, String> {
-    let target = resolve_jailed_path(&adk_path, &rel_path)?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err("invalid knowledge markdown path".to_string());
     }
-    fs::write(&target, markdown).map_err(|e| e.to_string())?;
-    Ok(rel_path)
+    let base_target = resolve_jailed_path(&adk_path, ".")?;
+    let canonical_base = fs::canonicalize(&base_target).unwrap_or(base_target);
+    let target = resolve_jailed_path(&adk_path, trimmed)?;
+    let allowed_dirs = collect_allowed_knowledge_dirs(&adk_path, &canonical_base);
+    let within_kb = allowed_dirs
+        .iter()
+        .any(|dir| target.starts_with(dir) && target != *dir);
+    if !within_kb {
+        return Err(
+            "knowledge_store_markdown path must be inside knowledge/ or a configured knowledge.json source directory"
+                .to_string(),
+        );
+    }
+    atomic_write_file(&target, &markdown)?;
+    Ok(trimmed.to_string())
 }
 
 #[tauri::command]
@@ -496,6 +579,400 @@ pub fn naia_bridge_get_config(adk_path: String) -> Result<NaiaBridgeConfigPayloa
 pub fn naia_bridge_set_config(adk_path: String, config: NaiaBridgeConfigPayload) -> Result<bool, String> {
     let target = resolve_jailed_path(&adk_path, ".naia-bridge-config.json")?;
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    fs::write(&target, json).map_err(|e| e.to_string())?;
+    atomic_write_file(&target, &json)?;
     Ok(true)
+}
+
+/* ───────── MAS macOS Security-Scoped Bookmarks [R6-C6] ───────── */
+
+#[cfg(target_os = "macos")]
+fn bookmark_store_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager as _;
+    let dir = app_handle
+        .path()
+        .app_data_dir()
+        .or_else(|_| app_handle.path().app_config_dir())
+        .map_err(|e| format!("failed to resolve app data dir for bookmarks: {e}"))?;
+    Ok(dir.join(MAS_BOOKMARKS_FILE))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn load_bookmark_store(path: &Path) -> BTreeMap<String, String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, String>>(&raw).unwrap_or_default()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn save_bookmark_store(path: &Path, store: &BTreeMap<String, String>) -> Result<(), String> {
+    let serialized = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    atomic_write_file(path, &serialized)
+}
+
+#[cfg(target_os = "macos")]
+mod macos_bookmarks {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::path::Path;
+    use std::ptr;
+    use std::sync::{Mutex, OnceLock};
+
+    type CFTypeRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+    type CFURLRef = *const c_void;
+    type CFDataRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFArrayRef = *const c_void;
+    type CFErrorRef = *mut c_void;
+    type CFIndex = isize;
+    type CFOptionFlags = usize;
+    type Boolean = u8;
+    type CFURLPathStyle = CFIndex;
+    type CFStringEncoding = u32;
+
+    const K_CF_URL_POSIX_PATH_STYLE: CFURLPathStyle = 0;
+    const K_CF_STRING_ENCODING_UTF8: CFStringEncoding = 0x0800_0100;
+    const K_CF_URL_BOOKMARK_CREATION_WITH_SECURITY_SCOPE: CFOptionFlags = 1 << 11;
+    const K_CF_URL_BOOKMARK_RESOLUTION_WITH_SECURITY_SCOPE: CFOptionFlags = 1 << 10;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: CFTypeRef);
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: CFIndex,
+            encoding: CFStringEncoding,
+            is_external_representation: Boolean,
+        ) -> CFStringRef;
+        fn CFURLCreateWithFileSystemPath(
+            allocator: CFAllocatorRef,
+            file_path: CFStringRef,
+            path_style: CFURLPathStyle,
+            is_directory: Boolean,
+        ) -> CFURLRef;
+        fn CFURLCreateBookmarkData(
+            allocator: CFAllocatorRef,
+            url: CFURLRef,
+            options: CFOptionFlags,
+            resource_properties_to_include: CFArrayRef,
+            relative_to_url: CFURLRef,
+            error: *mut CFErrorRef,
+        ) -> CFDataRef;
+        fn CFDataGetLength(the_data: CFDataRef) -> CFIndex;
+        fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
+        fn CFDataCreate(
+            allocator: CFAllocatorRef,
+            bytes: *const u8,
+            length: CFIndex,
+        ) -> CFDataRef;
+        fn CFURLCreateByResolvingBookmarkData(
+            allocator: CFAllocatorRef,
+            bookmark: CFDataRef,
+            options: CFOptionFlags,
+            relative_to_url: CFURLRef,
+            resource_properties_to_include: CFArrayRef,
+            is_stale: *mut Boolean,
+            error: *mut CFErrorRef,
+        ) -> CFURLRef;
+        fn CFURLStartAccessingSecurityScopedResource(url: CFURLRef) -> Boolean;
+        fn CFURLStopAccessingSecurityScopedResource(url: CFURLRef);
+    }
+
+    static ACTIVE_URLS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+    fn active_urls() -> &'static Mutex<HashMap<String, usize>> {
+        ACTIVE_URLS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn bookmark_data_from_cfurl(url: CFURLRef) -> Result<Vec<u8>, String> {
+        unsafe {
+            let mut err: CFErrorRef = ptr::null_mut();
+            let data = CFURLCreateBookmarkData(
+                ptr::null(),
+                url,
+                K_CF_URL_BOOKMARK_CREATION_WITH_SECURITY_SCOPE,
+                ptr::null(),
+                ptr::null(),
+                &mut err,
+            );
+            if !err.is_null() {
+                CFRelease(err as CFTypeRef);
+            }
+            if data.is_null() {
+                return Err("CFURLCreateBookmarkData returned null".to_string());
+            }
+            let len = CFDataGetLength(data);
+            let ptr_bytes = CFDataGetBytePtr(data);
+            let bytes = if len > 0 && !ptr_bytes.is_null() {
+                std::slice::from_raw_parts(ptr_bytes, len as usize).to_vec()
+            } else {
+                Vec::new()
+            };
+            CFRelease(data as CFTypeRef);
+            if bytes.is_empty() {
+                return Err("CFURLCreateBookmarkData produced empty bookmark".to_string());
+            }
+            Ok(bytes)
+        }
+    }
+
+    pub fn create_security_scoped_bookmark(path: &Path) -> Result<Vec<u8>, String> {
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| "path is not valid UTF-8".to_string())?;
+        let is_dir: Boolean = if path.is_dir() { 1 } else { 0 };
+        unsafe {
+            let cf_str = CFStringCreateWithBytes(
+                ptr::null(),
+                path_str.as_ptr(),
+                path_str.len() as CFIndex,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            );
+            if cf_str.is_null() {
+                return Err("CFStringCreateWithBytes returned null".to_string());
+            }
+            let cf_url = CFURLCreateWithFileSystemPath(
+                ptr::null(),
+                cf_str,
+                K_CF_URL_POSIX_PATH_STYLE,
+                is_dir,
+            );
+            CFRelease(cf_str as CFTypeRef);
+            if cf_url.is_null() {
+                return Err("CFURLCreateWithFileSystemPath returned null".to_string());
+            }
+            let result = bookmark_data_from_cfurl(cf_url);
+            CFRelease(cf_url as CFTypeRef);
+            result
+        }
+    }
+
+    pub fn resolve_and_start_security_scoped_bookmark(
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, String> {
+        unsafe {
+            let cf_data = CFDataCreate(ptr::null(), bytes.as_ptr(), bytes.len() as CFIndex);
+            if cf_data.is_null() {
+                return Err("CFDataCreate returned null".to_string());
+            }
+            let mut is_stale: Boolean = 0;
+            let mut err: CFErrorRef = ptr::null_mut();
+            let cf_url = CFURLCreateByResolvingBookmarkData(
+                ptr::null(),
+                cf_data,
+                K_CF_URL_BOOKMARK_RESOLUTION_WITH_SECURITY_SCOPE,
+                ptr::null(),
+                ptr::null(),
+                &mut is_stale,
+                &mut err,
+            );
+            CFRelease(cf_data as CFTypeRef);
+            if !err.is_null() {
+                CFRelease(err as CFTypeRef);
+            }
+            if cf_url.is_null() {
+                return Err("CFURLCreateByResolvingBookmarkData returned null".to_string());
+            }
+            let started = CFURLStartAccessingSecurityScopedResource(cf_url);
+            if started == 0 {
+                CFRelease(cf_url as CFTypeRef);
+                return Err("CFURLStartAccessingSecurityScopedResource returned false".to_string());
+            }
+            let refreshed = if is_stale != 0 {
+                bookmark_data_from_cfurl(cf_url).ok()
+            } else {
+                None
+            };
+            if let Ok(mut guard) = active_urls().lock() {
+                if let Some(prev) = guard.insert(key.to_string(), cf_url as usize) {
+                    let prev_url = prev as CFURLRef;
+                    CFURLStopAccessingSecurityScopedResource(prev_url);
+                    CFRelease(prev_url as CFTypeRef);
+                }
+            } else {
+                CFURLStopAccessingSecurityScopedResource(cf_url);
+                CFRelease(cf_url as CFTypeRef);
+                return Err("active bookmark mutex poisoned".to_string());
+            }
+            Ok(refreshed)
+        }
+    }
+}
+
+pub fn persist_mas_adk_bookmark(
+    app_handle: &tauri::AppHandle,
+    adk_path: &str,
+) -> Result<bool, String> {
+    let trimmed = adk_path.trim();
+    if trimmed.is_empty() {
+        return Err("adk_path is empty".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use base64::Engine as _;
+        let path = Path::new(trimmed);
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let bytes = macos_bookmarks::create_security_scoped_bookmark(&canonical)?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let store_path = bookmark_store_path(app_handle)?;
+        let mut store = load_bookmark_store(&store_path);
+        store.insert(canonical.to_string_lossy().to_string(), encoded);
+        save_bookmark_store(&store_path, &store)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app_handle, trimmed);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn save_mas_adk_bookmark(
+    app_handle: tauri::AppHandle,
+    adk_path: String,
+) -> Result<bool, String> {
+    persist_mas_adk_bookmark(&app_handle, &adk_path)
+}
+
+pub fn restore_mas_adk_bookmarks(app_handle: &tauri::AppHandle) -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        use base64::Engine as _;
+        let Ok(store_path) = bookmark_store_path(app_handle) else {
+            return 0;
+        };
+        let mut store = load_bookmark_store(&store_path);
+        if store.is_empty() {
+            return 0;
+        }
+        let mut restored = 0usize;
+        let mut updates: Vec<(String, String)> = Vec::new();
+        for (key, b64) in &store {
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else {
+                continue;
+            };
+            if let Ok(refreshed) = macos_bookmarks::resolve_and_start_security_scoped_bookmark(key, &bytes) {
+                restored += 1;
+                if let Some(new_bytes) = refreshed {
+                    updates.push((
+                        key.clone(),
+                        base64::engine::general_purpose::STANDARD.encode(new_bytes),
+                    ));
+                }
+            }
+        }
+        if !updates.is_empty() {
+            for (k, v) in updates {
+                store.insert(k, v);
+            }
+            let _ = save_bookmark_store(&store_path, &store);
+        }
+        restored
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app_handle;
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "naia-mas-adk-ipc-{}-{}-{}",
+            tag,
+            std::process::id(),
+            FACT_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn knowledge_store_markdown_enforces_kb_boundaries() {
+        let adk = temp_dir("kb_boundary");
+        let adk_str = adk.to_string_lossy().to_string();
+
+        // Allowed: inside knowledge/
+        let ok_res = knowledge_store_markdown(
+            adk_str.clone(),
+            "knowledge/notes/hello.md".to_string(),
+            "# Hello".to_string(),
+        );
+        assert_eq!(ok_res.unwrap(), "knowledge/notes/hello.md");
+        assert_eq!(
+            fs::read_to_string(adk.join("knowledge/notes/hello.md")).unwrap(),
+            "# Hello"
+        );
+
+        // Rejected: arbitrary paths outside knowledge/
+        for forbidden in [
+            "SOUL.md",
+            "naia-settings/memory/store.json",
+            ".naia-bridge-config.json",
+            "knowledge",
+            "knowledge/../escape.md",
+        ] {
+            let err = knowledge_store_markdown(
+                adk_str.clone(),
+                forbidden.to_string(),
+                "bad".to_string(),
+            );
+            assert!(err.is_err(), "expected {forbidden} to be rejected");
+        }
+
+        // Allowed: explicitly listed knowledge.json sources[] directory
+        fs::create_dir_all(adk.join("naia-settings")).unwrap();
+        fs::write(
+            adk.join("naia-settings/knowledge.json"),
+            r#"{"sources": ["docs", {"path": "wiki"}, "."]}"#,
+        )
+        .unwrap();
+
+        assert!(knowledge_store_markdown(
+            adk_str.clone(),
+            "docs/guide.md".to_string(),
+            "# Guide".to_string(),
+        )
+        .is_ok());
+        assert!(knowledge_store_markdown(
+            adk_str.clone(),
+            "wiki/index.md".to_string(),
+            "# Wiki".to_string(),
+        )
+        .is_ok());
+        // "." in sources[] must NOT open the ADK root
+        assert!(knowledge_store_markdown(
+            adk_str.clone(),
+            "SOUL.md".to_string(),
+            "nope".to_string(),
+        )
+        .is_err());
+
+        fs::remove_dir_all(&adk).unwrap();
+    }
+
+    #[test]
+    fn bookmark_store_persists_and_reloads_atomically() {
+        let dir = temp_dir("bookmarks");
+        let store_path = dir.join(MAS_BOOKMARKS_FILE);
+        assert!(load_bookmark_store(&store_path).is_empty());
+
+        let mut store = BTreeMap::new();
+        store.insert("/Users/test/naia-adk".to_string(), "Ym9va21hcms=".to_string());
+        save_bookmark_store(&store_path, &store).unwrap();
+
+        let reloaded = load_bookmark_store(&store_path);
+        assert_eq!(reloaded, store);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

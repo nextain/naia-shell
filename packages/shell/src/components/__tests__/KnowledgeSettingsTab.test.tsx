@@ -385,4 +385,66 @@ describe("KnowledgeSettingsTab (FR-KB-OS.5~8 — 설정 지식 탭 관리)", () 
 			vi.unstubAllEnvs();
 		}
 	});
+
+	it("[R6-H4] MAS 모드 컴파일: knowledge_read_sources 경로에 이미 knowledge/ 또는 외부 상대경로가 있으면 중복 knowledge/를 붙이지 않는다", async () => {
+		vi.stubEnv("VITE_NAIA_MAS_WEB_CORE", "1");
+		const memFs = createMemoryWebFs();
+		setWebFsForTests(memFs);
+		const readRelPaths: string[] = [];
+		mockInvoke.mockImplementation(
+			async (cmd: string, args?: Record<string, unknown>) => {
+				if (cmd === "read_naia_knowledge_config") {
+					return JSON.stringify({
+						version: 1,
+						scope: "workspace",
+						sources: [{ path: "/adk/docs" }],
+					});
+				}
+				if (cmd === "read_naia_knowledge_kb") return "";
+				if (cmd === "knowledge_read_sources") {
+					return ["knowledge/prefixed.md", "docs/external.md", "plain.md"];
+				}
+				if (cmd === "adk_read_file") {
+					const relPath = String(args?.relPath ?? "");
+					readRelPaths.push(relPath);
+					if (relPath === "knowledge/prefixed.md") {
+						return "# Prefixed\nPrefixed content";
+					}
+					if (relPath === "docs/external.md") {
+						return "# External\nExternal source content";
+					}
+					if (relPath === "knowledge/plain.md") {
+						return "# Plain\nPlain knowledge content";
+					}
+					return null;
+				}
+				if (cmd === "write_naia_knowledge_kb") return "naia-settings/knowledge/workspace/kb.json";
+				return undefined;
+			},
+		);
+
+		try {
+			render(<KnowledgeSettingsTab />);
+			await waitFor(() =>
+				expect(
+					(screen.getByTestId("knowledge-compile") as HTMLButtonElement).disabled,
+				).toBe(false),
+			);
+			fireEvent.click(screen.getByTestId("knowledge-compile"));
+			await waitFor(() =>
+				expect(mockInvoke).toHaveBeenCalledWith(
+					"write_naia_knowledge_kb",
+					expect.objectContaining({ adkPath: "/adk", scope: "workspace" }),
+				),
+			);
+			expect(readRelPaths).toContain("knowledge/prefixed.md");
+			expect(readRelPaths).toContain("docs/external.md");
+			expect(readRelPaths).toContain("knowledge/plain.md");
+			expect(readRelPaths).not.toContain("knowledge/knowledge/prefixed.md");
+			expect(readRelPaths).not.toContain("knowledge/docs/external.md");
+		} finally {
+			setWebFsForTests(null);
+			vi.unstubAllEnvs();
+		}
+	});
 });

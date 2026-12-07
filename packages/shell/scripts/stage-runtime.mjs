@@ -382,6 +382,19 @@ export function mergeInstallerInstanceConf(conf, instanceConf) {
 }
 
 /**
+ * Direct (non-store) builds only: `plugins.updater` configuration [R6-M5].
+ * Kept out of base `tauri.conf.json` so store overlays (MAS, MSIX, Steam)
+ * never inherit `plugins.updater` through RFC 7386 JSON Merge Patch.
+ */
+export const DIRECT_UPDATER_PLUGIN_CONFIG = {
+	endpoints: [
+		"https://github.com/nextain/naia-shell/releases/latest/download/latest.json",
+	],
+	pubkey:
+		"dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYyMEYyM0RCNjgxMUUzNEMKUldSTTR4Rm8yeU1QOGpib1NhclN5MTVGZzdmUlEwRHZmYk9VdHcvNEJIVzV4T3Y5R3pSUEdPT0IK",
+};
+
+/**
  * 스토어 빌드 시 base tauri.conf.json 에서 `plugins.updater`를 null-삭제 없이 제거한 사본 생성 [H6].
  */
 export function stripUpdaterPluginForStore(baseConf, disableBuiltinUpdater = true) {
@@ -439,7 +452,10 @@ export function generateConf(
 			row.createUpdaterArtifacts ??
 			matrix.common.createUpdaterArtifacts,
 		targets: storeProfile?.targets ? [...storeProfile.targets] : [...row.targets],
-		resources: store === "mas" ? {} : resources,
+		// MAS sets `resources: []` (array) so RFC 7386 JSON Merge Patch and Tauri CLI
+		// `merge_patches` both replace base `bundle.resources` (`../../ego-host/*`) wholesale
+		// without needing null-deletion keys [R6-C5].
+		resources: store === "mas" ? [] : resources,
 		...(store === "mas" ? { externalBin: [] } : {}),
 		...installer,
 	};
@@ -449,6 +465,9 @@ export function generateConf(
 	if (row.icon) bundle.icon = [...row.icon];
 	const generated = { bundle };
 	if (store === null) {
+		generated.plugins = {
+			updater: structuredClone(DIRECT_UPDATER_PLUGIN_CONFIG),
+		};
 		generated.app = {
 			security: {
 				capabilities: [

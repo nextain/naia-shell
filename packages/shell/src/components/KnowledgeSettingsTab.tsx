@@ -228,14 +228,54 @@ export function KnowledgeSettingsTab() {
 					const nativeFiles = await invoke<string[]>("knowledge_read_sources", {
 						adkPath,
 					}).catch(() => [] as string[]);
-					for (const fileName of nativeFiles) {
-						const content = await invoke<string | null>("adk_read_file", {
-							adkPath,
-							relPath: `knowledge/${fileName}`,
-						}).catch(() => null);
+					for (const rawFileName of nativeFiles) {
+						const normalized = rawFileName
+							.trim()
+							.replace(/\\/g, "/")
+							.replace(/^\.\/+/, "")
+							.replace(/^\/+/, "");
+						if (!normalized) continue;
+						let resolvedRelPath = normalized;
+						let content: string | null = null;
+						if (normalized.startsWith("knowledge/")) {
+							content = await invoke<string | null>("adk_read_file", {
+								adkPath,
+								relPath: normalized,
+							}).catch(() => null);
+						} else if (normalized.includes("/")) {
+							content = await invoke<string | null>("adk_read_file", {
+								adkPath,
+								relPath: normalized,
+							}).catch(() => null);
+							if (content == null) {
+								resolvedRelPath = `knowledge/${normalized}`;
+								content = await invoke<string | null>("adk_read_file", {
+									adkPath,
+									relPath: resolvedRelPath,
+								}).catch(() => null);
+							}
+						} else {
+							resolvedRelPath = `knowledge/${normalized}`;
+							content = await invoke<string | null>("adk_read_file", {
+								adkPath,
+								relPath: resolvedRelPath,
+							}).catch(() => null);
+							if (content == null) {
+								resolvedRelPath = normalized;
+								content = await invoke<string | null>("adk_read_file", {
+									adkPath,
+									relPath: resolvedRelPath,
+								}).catch(() => null);
+							}
+						}
 						if (content != null) {
+							const stagedPath =
+								resolvedRelPath.startsWith("knowledge/") ||
+								resolvedRelPath.startsWith("work/")
+									? `naia-adk/${resolvedRelPath}`
+									: `naia-adk/knowledge/${resolvedRelPath}`;
 							await webFs.writeBytes(
-								`naia-adk/knowledge/${fileName}`,
+								stagedPath,
 								new TextEncoder().encode(content),
 							);
 						}

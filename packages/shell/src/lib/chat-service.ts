@@ -9,7 +9,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NaiaTool } from "./app-registry";
 import { Logger } from "./logger";
-import { isMasWebCore, usesWebAgentCore } from "./web-runtime/web-assets";
+import { isMasWebCore, isWebMode, usesWebAgentCore } from "./web-runtime/web-assets";
+import { getWebChatEngine } from "./web-runtime/web-engine-select";
 import { filterModelFacingTools } from "./model-facing-tools";
 import type {
 	AgentResponseChunk,
@@ -17,11 +18,18 @@ import type {
 	ProviderConfig,
 } from "./types";
 
+export function usesBridgeChatCore(): boolean {
+	return (
+		isMasWebCore() || (!isWebMode() && getWebChatEngine() === "local-bridge")
+	);
+}
+
 // 빌드타임 env(prod/dev) OR 런타임 window 플래그(E2E 가 addInitScript 로 주입). ⚠️ *호출 시점*에
 // 평가(함수) — 모듈-const 스냅샷은 import 후 주입된 플래그를 놓침(codex 2-clean 지적). 둘 다 없으면 기존 경로.
 export function isNewCore(): boolean {
 	return (
 		usesWebAgentCore() ||
+		usesBridgeChatCore() ||
 		import.meta.env?.VITE_NAIA_NEW_CORE === "1" ||
 		(typeof window !== "undefined" &&
 			(window as { __NAIA_NEW_CORE__?: boolean }).__NAIA_NEW_CORE__ === true)
@@ -80,26 +88,26 @@ async function listenMasWebEvent<T = unknown>(
 async function listenAgentResponse<T = string>(
 	cb: (event: { payload: T }) => void,
 ): Promise<() => void> {
-	if (isMasWebCore()) {
+	if (usesBridgeChatCore()) {
 		return listenMasWebEvent<T>("agent_response", cb);
 	}
 	return listen<T>("agent_response", cb);
 }
 
 let _coreChat: ReturnType<typeof makeShellChatService> | null = null;
-let _coreChatMas: boolean | null = null;
+let _coreChatBridge: boolean | null = null;
 function coreChat() {
-	const mas = isMasWebCore();
-	if (!_coreChat || _coreChatMas !== mas) {
-		_coreChatMas = mas;
+	const useBridge = usesBridgeChatCore();
+	if (!_coreChat || _coreChatBridge !== useBridge) {
+		_coreChatBridge = useBridge;
 		_coreChat = makeShellChatService({
 			// ⚠️ @tauri listen 은 콜백에 Event 객체({event,payload})를 준다. 새 core transport(LiveTransportDeps)
 			// 는 인자를 payload 로 간주 → 여기서 .payload 를 풀어 넘긴다(안 풀면 agent_response 가 unknown 으로
 			// 드롭돼 스트리밍이 영원히 ▌ 에 멈춤 — UC1 E2E 가 잡은 실 버그). invoke 는 시그니처 동일이라 그대로.
 			live: {
-				invoke: mas ? masAgentInvoke : invoke,
+				invoke: useBridge ? masAgentInvoke : invoke,
 				listen: (event, cb) =>
-					mas
+					useBridge
 						? listenMasWebEvent(event, (e) => cb(e.payload))
 						: listen(event, (e) => cb((e as { payload: unknown }).payload)),
 			},
@@ -130,7 +138,7 @@ async function safeSendToAgent(
 	adkPath?: string | null,
 ): Promise<boolean> {
 	try {
-		if (isMasWebCore()) {
+		if (usesBridgeChatCore()) {
 			await masSendAgentLine(JSON.stringify(message));
 			return true;
 		}
@@ -478,7 +486,7 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	// UI 안내 하도록 fail 시 throw 유지 — safeSendToAgent 사용 X. Logger.warn
 	// 은 helper 가 처리하지 않고 caller 의 catch 가 surface.
 	try {
-		if (isMasWebCore()) {
+		if (usesBridgeChatCore()) {
 			await masSendAgentLine(JSON.stringify(request));
 		} else {
 			await invoke("send_to_agent_command", {
@@ -683,7 +691,7 @@ export async function cancelChat(requestId: string): Promise<void> {
 	}
 	// cancel_stream 은 별 Tauri command — fire-and-forget swallow.
 	try {
-		if (isMasWebCore()) {
+		if (usesBridgeChatCore()) {
 			await masSendAgentLine(
 				JSON.stringify({ type: "cancel_stream", requestId }),
 			);
@@ -966,7 +974,7 @@ async function sendAppSkillsMessage(
 	awaitAck: boolean,
 	timeoutMs: number,
 ): Promise<boolean> {
-	if (!awaitAck || isMasWebCore()) return safeSendToAgent(message, opName);
+	if (!awaitAck || usesBridgeChatCore()) return safeSendToAgent(message, opName);
 
 	const requestId = `${opName}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 	let settle!: (ok: boolean) => void;
@@ -1117,7 +1125,9 @@ export async function sendAuthUpdateStrict(
 		return;
 	}
 	if (isMasWebCore()) {
-		await masSendAgentLine(JSON.stringify({ type: "auth_update", naiaKey }));
+		await masSendAgentLine(
+			JSON.stringify({ type: "creds_update", provider: "nextain", naiaKey }),
+		);
 		return;
 	}
 	const args: { message: string; adkPath?: string | null } = {

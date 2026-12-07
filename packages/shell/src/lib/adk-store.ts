@@ -16,6 +16,7 @@ import {
 	WEB_BACKGROUND_ASSETS,
 	WEB_NVA_ASSETS,
 	WEB_VRM_ASSETS,
+	isMasWebCore,
 	isWebMode,
 	resolveWebPublicAssetUrl,
 } from "./web-runtime/web-assets";
@@ -1073,6 +1074,13 @@ export class AgentSettingsReloadError extends Error {
 
 /** Native returns available:false when no Agent is running; that is normal. */
 export async function reloadAgentSettings(): Promise<void> {
+	if (isMasWebCore()) {
+		const { syncMasAdkSnapshotToWorker } = await import(
+			"./web-runtime/agent-bridge"
+		);
+		await syncMasAdkSnapshotToWorker().catch(() => null);
+		return;
+	}
 	try {
 		const result = await invoke<{ available?: boolean }>(
 			"reload_agent_settings",

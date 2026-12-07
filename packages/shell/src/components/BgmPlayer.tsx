@@ -17,7 +17,13 @@ import {
 	removeWebBgmMusic,
 	WebBgmImportError,
 } from "../lib/web-runtime/web-bgm-music";
-import { isMasWebCore, isMobileWebRuntime, usesWebAgentCore } from "../lib/web-runtime/web-assets";
+import {
+	isMasWebCore,
+	isMobileWebRuntime,
+	isWebMode,
+	usesWebAgentCore,
+} from "../lib/web-runtime/web-assets";
+import { subscribeWebEvent } from "../lib/web-runtime/local-bridge-lifecycle";
 import { computeBgmVoiceAction } from "../lib/voice-bgm-coordinator";
 import {
 	attachMediaElementToSharedContext,
@@ -2063,11 +2069,18 @@ export function BgmPlayer({ naia }: Props) {
 		};
 		// bgm_command is the Shell-owned path. Keep agent_response for native
 		// Rust/legacy producers during the compatibility period.
+		// [R6-H7] In MAS / desktop local-bridge mode, Tauri listen() does not receive
+		// in-app emitWebEvent("agent_response", ...), so subscribe to the web event bus
+		// alongside Tauri listen() and clean up both unsubscribers on unmount.
 		const unlistenPs = [
 			listen<string>("bgm_command", handleBgmEvent),
 			listen<string>("agent_response", handleBgmEvent),
 		];
+		const unsubWebAgentResponse = !isWebMode()
+			? subscribeWebEvent<string>("agent_response", handleBgmEvent)
+			: null;
 		return () => {
+			unsubWebAgentResponse?.();
 			Promise.all(unlistenPs).then((unlisteners) => {
 				for (const unlisten of unlisteners) unlisten();
 			});

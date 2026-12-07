@@ -34,6 +34,25 @@ function hasNullValue(value: unknown): boolean {
 	return false;
 }
 
+/** RFC 7386 JSON Merge Patch matching Tauri v2 `--config` merge semantics. */
+function mergePatch(target: unknown, patch: unknown): unknown {
+	if (patch === null || typeof patch !== "object" || Array.isArray(patch)) {
+		return structuredClone(patch);
+	}
+	const result: Record<string, unknown> =
+		target !== null && typeof target === "object" && !Array.isArray(target)
+			? structuredClone(target as Record<string, unknown>)
+			: {};
+	for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+		if (value === null) {
+			delete result[key];
+		} else {
+			result[key] = mergePatch(result[key], value);
+		}
+	}
+	return result;
+}
+
 describe("Phase 2a H6 security hardening in tauri.conf.json", () => {
 	it("removes overly broad $HOME/** from assetProtocol.scope.allow while preserving scoped paths", () => {
 		const conf = readJson("tauri.conf.json");
@@ -327,13 +346,73 @@ describe("platform-matrix.json stores & stage-runtime.mjs --store support", () =
 		expect(masConf.bundle.macOS?.entitlements).toBe("entitlements.mas.plist");
 	});
 
-	it("removes plugins.updater when preparing store config without null-deletion", () => {
+	it("keeps plugins.updater out of base tauri.conf.json and prevents RFC 7386 merge leaks for MAS/MSIX/Steam [R6-C5, R6-M5]", () => {
 		const base = readJson("tauri.conf.json");
-		expect(base.plugins?.updater).toBeTruthy();
-		const stripped = stripUpdaterPluginForStore(base, true);
+		const matrix = readJson("platform-matrix.json");
+		const masOverlay = readJson("tauri.conf.mas.json");
+
+		// Base config must not carry plugins.updater so store configs never inherit it
+		expect(base.plugins?.updater).toBeUndefined();
+		expect(base.plugins?.["deep-link"]).toBeTruthy();
+
+		// stripUpdaterPluginForStore still removes plugins.updater cleanly if present
+		const syntheticWithUpdater = {
+			...structuredClone(base),
+			plugins: {
+				...structuredClone(base.plugins),
+				updater: { endpoints: ["https://example.com/latest.json"], pubkey: "abc" },
+			},
+		};
+		const stripped = stripUpdaterPluginForStore(syntheticWithUpdater, true);
 		expect(stripped.plugins?.updater).toBeUndefined();
 		expect(stripped.plugins?.["deep-link"]).toEqual(base.plugins["deep-link"]);
 		expect(hasNullValue(stripped)).toBe(false);
+
+		// MAS: RFC 7386 merge with base has ZERO ego-host resources and ZERO plugins.updater
+		const masConf = generateConf(matrix, "darwin", {
+			store: "mas",
+			herdrPresent: true,
+		});
+		const masMerged = mergePatch(base, masConf) as Record<string, any>;
+		expect(masMerged.bundle.resources).toEqual([]);
+		expect(JSON.stringify(masMerged.bundle.resources)).not.toContain("ego-host");
+		expect(masMerged.plugins?.updater).toBeUndefined();
+		expect(masMerged.plugins?.["deep-link"]).toEqual(base.plugins["deep-link"]);
+
+		const masOverlayMerged = mergePatch(base, masOverlay) as Record<string, any>;
+		expect(masOverlayMerged.bundle.resources).toEqual([]);
+		expect(JSON.stringify(masOverlayMerged.bundle.resources)).not.toContain(
+			"ego-host",
+		);
+		expect(masOverlayMerged.plugins?.updater).toBeUndefined();
+
+		// MSIX & Steam: RFC 7386 merge with base has ZERO plugins.updater
+		for (const [platform, store] of [
+			["win32", "msix"],
+			["win32", "steam"],
+		] as const) {
+			const storeConf = generateConf(matrix, platform, {
+				store,
+				herdrPresent: true,
+			});
+			const storeMerged = mergePatch(base, storeConf) as Record<string, any>;
+			expect(storeMerged.plugins?.updater).toBeUndefined();
+			expect(storeMerged.plugins?.["deep-link"]).toEqual(
+				base.plugins["deep-link"],
+			);
+		}
+
+		// Direct build: RFC 7386 merge includes plugins.updater AND preserves base ego-host resources
+		const directConf = generateConf(matrix, "win32", {
+			store: null,
+			herdrPresent: true,
+		});
+		const directMerged = mergePatch(base, directConf) as Record<string, any>;
+		expect(directMerged.plugins?.updater?.endpoints?.length).toBeGreaterThan(0);
+		expect(directMerged.plugins?.updater?.pubkey).toBeTruthy();
+		expect(directMerged.bundle.resources["../../ego-host/package.json"]).toBe(
+			"ego-host/package.json",
+		);
 	});
 });
 

@@ -269,6 +269,7 @@ import {
 	isWebMode,
 	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
+import { subscribeWebEvent } from "../lib/web-runtime/local-bridge-lifecycle";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
 import { estimateSttCost } from "../lib/tts/cost";
 import { LocalVoiceScheduler } from "../lib/tts/local-voice-scheduler";
@@ -397,11 +398,11 @@ export interface WebSpeakingSttHooks {
 }
 
 /**
- * 웹판 브라우저 TTS 발화 시작·종료 시에만 마이크(Web Speech STT)를 일시 정지·재개한다.
- * 데스크톱(`!isWebMode()`)에서는 기준 동작(`4f06f040`)과 같게 아무 동작도 하지 않는다.
+ * 웹판·MAS 브라우저 TTS 발화 시작·종료 시에만 마이크(Web Speech STT)를 일시 정지·재개한다.
+ * 일반 데스크톱(`!usesWebAgentCore()`)에서는 기준 동작(`4f06f040`)과 같게 아무 동작도 하지 않는다.
  */
 export function syncWebSttOnSpeakingChange(hooks: WebSpeakingSttHooks): void {
-	if (!isWebMode()) return;
+	if (!usesWebAgentCore()) return;
 	if (hooks.isSpeaking) {
 		hooks.clearCooldownTimer();
 		if (hooks.pipelineActive) {
@@ -1792,7 +1793,11 @@ export function ChatArea({
 
 	function handleCancelStreaming() {
 		pendingAiGestureActionRef.current = null;
-		if (isWebMode()) {
+		if (
+			chatApprovalManager.getActivePending() !== null ||
+			usesWebAgentCore() ||
+			getWebChatEngine() === "local-bridge"
+		) {
 			void chatApprovalManager.cancelPending("cancelled");
 		}
 		const store = useChatStore.getState();
@@ -2853,7 +2858,7 @@ export function ChatArea({
 			"naia-proactive-profile-configured",
 			acceptConfiguredProfile,
 		);
-		void listen<string>("agent_response", (event) => {
+		const handleProactiveAgentResponse = (event: { payload: string }) => {
 			let chunk: Record<string, unknown>;
 			try {
 				const raw =
@@ -3008,13 +3013,25 @@ export function ChatArea({
 					);
 				}
 			}
-		}).then((off) => {
-			if (disposed) off();
-			else unlisten = off;
-		});
+		};
+		void listen<string>("agent_response", handleProactiveAgentResponse).then(
+			(off) => {
+				if (disposed) off();
+				else unlisten = off;
+			},
+		);
+		// [R6-H7] In MAS / desktop local-bridge mode, Tauri listen() does not receive
+		// in-app emitWebEvent("agent_response", ...), so subscribe alongside Tauri listen().
+		const unsubWebAgentResponse = !isWebMode()
+			? subscribeWebEvent<string>(
+					"agent_response",
+					handleProactiveAgentResponse,
+				)
+			: null;
 		return () => {
 			disposed = true;
 			unlisten?.();
+			unsubWebAgentResponse?.();
 			window.removeEventListener(
 				"naia-proactive-profile-changing",
 				retireActiveSpeech,
@@ -4576,7 +4593,7 @@ export function ChatArea({
 		const isAxTool = (AX_TOOL_NAMES as readonly string[]).includes(req.toolName);
 		const runTool = () => {
 			const execPromise =
-				isWebMode() && isAxTool
+				usesWebAgentCore() && isAxTool
 					? import("../apps/ax-dashboard/ax-tools").then(
 							async ({ executeAxTool }) => {
 								const res = await executeAxTool(req.toolName, req.args);
@@ -4632,7 +4649,7 @@ export function ChatArea({
 		};
 
 		if (
-			isWebMode() &&
+			usesWebAgentCore() &&
 			(req.toolName === "skill_ax_doc_write" ||
 				req.toolName === "skill_ax_hwpx_fill") &&
 			!shouldAutoApproveWebAxWrite(req.toolName, req.args)
@@ -4709,7 +4726,11 @@ export function ChatArea({
 	}
 
 	function dispatchAppControl(req: { action: string; appId?: string }) {
-		if (isWebMode() && req.action === "switch" && req.appId === "browser") {
+		if (
+			usesWebAgentCore() &&
+			req.action === "switch" &&
+			req.appId === "browser"
+		) {
 			return;
 		}
 		const { setActiveApp } = useAppStore.getState();
@@ -5119,7 +5140,7 @@ export function ChatArea({
 				break;
 			}
 			case "gateway_approval_request":
-				if (isWebMode()) {
+				if (usesWebAgentCore()) {
 					setApprovalNotice(null);
 					const sessionId = store.sessionId ?? store.localSessionId;
 					void chatApprovalManager
@@ -5421,8 +5442,8 @@ export function ChatArea({
 		sttBufferRef.current = "";
 		setSttPartial("");
 		setSttState("idle");
-		// 웹판 STT 는 브라우저 SpeechRecognition 뿐이라 Tauri STT 플러그인 정지는 부르지 않는다(R26).
-		if (!isWebMode()) sttStop().catch(() => {});
+		// 웹판·MAS STT 는 브라우저 SpeechRecognition 뿐이라 Tauri STT 플러그인 정지는 부르지 않는다(R26).
+		if (!usesWebAgentCore()) sttStop().catch(() => {});
 	}
 
 	function handleWebSpeechSttError(err: {
@@ -5434,8 +5455,10 @@ export function ChatArea({
 			code: err.code,
 			message: err.message,
 		});
-		// R26: 웹판은 마이크 권한·장치·연결 오류를 원래 코드 대신 고치는 방법으로 보인다.
-		const hintKey = isWebMode() ? webSpeechErrorMessageKey(err.code) : null;
+		// R26: 웹판·MAS는 마이크 권한·장치·연결 오류를 원래 코드 대신 고치는 방법으로 보인다.
+		const hintKey = usesWebAgentCore()
+			? webSpeechErrorMessageKey(err.code)
+			: null;
 		const detail = hintKey
 			? t(hintKey)
 			: [err.code, err.message?.trim()]
@@ -5560,7 +5583,7 @@ export function ChatArea({
 				const sttProviderMeta = getSttProvider(config.sttProvider || "");
 				const needsModel = sttProviderMeta?.engineType === "tauri";
 				if (
-					!isWebMode() &&
+					!usesWebAgentCore() &&
 					!isAsrModel &&
 					(!config.sttProvider || (needsModel && !config.sttModel))
 				) {
@@ -5644,7 +5667,7 @@ export function ChatArea({
 				sentencePipelineRef.current?.rearmLocalVoiceNotice();
 				const resolvedSessionNaiaKey =
 					config.naiaKey ||
-					(isWebMode() && typeof localStorage !== "undefined"
+					(usesWebAgentCore() && typeof localStorage !== "undefined"
 						? localStorage.getItem("naia-remote-key")?.trim() || undefined
 						: undefined);
 				const effectiveSessionTtsProvider = resolveEffectiveTtsProvider(
@@ -5670,7 +5693,7 @@ export function ChatArea({
 				setSttState("initializing");
 				try {
 					const sttLang = localeToSttLanguage(getLocale());
-					const sttEngine = isWebMode()
+					const sttEngine = usesWebAgentCore()
 						? "web-speech"
 						: isAsrModel
 							? "vllm"
@@ -5838,7 +5861,7 @@ export function ChatArea({
 						// 웹판 브라우저는 음악·멈춤 때도 빈 결과를 내므로 빈 결과 검사(#615, WebView2 용)를 끈다.
 						const session = createWebSpeechSttSession(
 							sttLang,
-							webSpeechSttOptions(isWebMode()),
+							webSpeechSttOptions(usesWebAgentCore()),
 						);
 						let webSpeechError = false;
 						const cleanupResult = session.onResult(handleSttResult);
@@ -7393,15 +7416,15 @@ export function ChatArea({
 						disabled={
 							voiceMode === "connecting" ||
 							(webLocalModelError && voiceMode === "off") ||
-							(isWebMode() && !isWebSpeechAvailable())
+							(usesWebAgentCore() && !isWebSpeechAvailable())
 						}
 						aria-label={
-							isWebMode() && !isWebSpeechAvailable()
+							usesWebAgentCore() && !isWebSpeechAvailable()
 								? t("webSpeech.recognitionUnsupported")
 								: undefined
 						}
 						title={
-							isWebMode() && !isWebSpeechAvailable()
+							usesWebAgentCore() && !isWebSpeechAvailable()
 								? t("webSpeech.recognitionUnsupported")
 								: voiceMode === "off"
 									? t("chat.voiceStart")

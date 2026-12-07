@@ -56,6 +56,7 @@ import { createVrmMouthController } from "../lib/vrm/lip-sync";
 import {
 	isWebMode,
 	resolveWebPublicAssetUrl,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import { readWebSettingsAssetBlob } from "../lib/web-runtime/web-settings-assets";
 import { useAvatarStore } from "../stores/avatar";
@@ -620,7 +621,7 @@ export function AvatarCanvas() {
 
 				// Resolve blink expression name for VRM 0.0/1.0 compat
 				if (vrm.expressionManager) {
-					if (isWebMode()) {
+					if (usesWebAgentCore()) {
 						mouth = createVrmMouthController(vrm.expressionManager);
 					}
 					const resolve = buildExpressionResolver(

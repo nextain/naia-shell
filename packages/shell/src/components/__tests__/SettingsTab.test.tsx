@@ -264,7 +264,7 @@ describe("web provider switch persistence", () => {
 			gotoSettingsTab("brain");
 
 			const main = document.getElementById("provider-select") as HTMLSelectElement;
-			expect([...main.options].map((option) => option.value).sort()).toEqual(["nextain", "webllm"]);
+			expect([...main.options].map((option) => option.value).sort()).toEqual(["local-bridge", "nextain", "webllm"]);
 			expect(screen.queryByTestId("small-model-select")).toBeNull();
 			expect(screen.queryByTestId("small-model-single")).toBeNull();
 			expect(screen.queryByTestId("small-model-selected-label")).toBeNull();
@@ -6624,7 +6624,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"settings-bg-select",
 		)) as HTMLSelectElement;
 		await waitFor(() => {
-			expect(bgSelect.options.length).toBe(9); // None + 8 catalog entries
+			expect(bgSelect.options.length).toBe(10); // None + 9 catalog entries
 		});
 		const labels = Array.from(bgSelect.options)
 			.slice(1)
@@ -6633,6 +6633,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"가을 사무실 [MP4]",
 			"별빛 호수 [MP4]",
 			"비 오는 작업실 [MP4]",
+			"하늘 정원 [MP4]",
 			"가을 사무실 [WEBP]",
 			"별빛 호수 [WEBP]",
 			"비 오는 작업실 [WEBP]",
@@ -7519,7 +7520,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			"settings-bg-select",
 		)) as HTMLSelectElement;
 		await waitFor(() => {
-			expect(select.options.length).toBe(9 + userFiles.length);
+			expect(select.options.length).toBe(10 + userFiles.length);
 		});
 		return { root, bg, select };
 	}
@@ -7601,7 +7602,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		const del = await screen.findByTestId("settings-bg-web-delete");
 		fireEvent.click(del);
 		await waitFor(() => {
-			expect(select.options.length).toBe(9);
+			expect(select.options.length).toBe(10);
 		});
 		expect(
 			Array.from(select.options).some((opt) => opt.value === user),

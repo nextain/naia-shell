@@ -13940,6 +13940,12 @@ async fn write_naia_path_cache(
             startup_guard.set_scope(&adk_path)?;
         }
 
+        if let Err(err) = mas_adk_ipc::persist_mas_adk_bookmark(&app_handle, &adk_path) {
+            log_verbose(&format!(
+                "[Naia] MAS security-scoped bookmark save skipped/failed: {err}"
+            ));
+        }
+
         if !embedded_agent_allowed {
             log_verbose("[Naia] MAS App Sandbox: skipping agent-core restart in write_naia_path_cache");
             return Ok(());
@@ -14714,6 +14720,7 @@ pub fn run() {
             mas_adk_ipc::append_conversation_messages,
             mas_adk_ipc::naia_bridge_get_config,
             mas_adk_ipc::naia_bridge_set_config,
+            mas_adk_ipc::save_mas_adk_bookmark,
             list_audio_output_devices,
             detect_gpu_vram,
             generate_oauth_state,
@@ -14941,6 +14948,14 @@ pub fn run() {
                 .map_err(|e| -> Box<dyn std::error::Error> { format!("Failed to init audit DB: {}", e).into() })?;
             app.manage(AuditState { db: audit_db.clone() });
             log_verbose(&format!("[Naia] Audit DB initialized at: {}", audit_db_path.display()));
+
+            // Restore macOS App Sandbox security-scoped bookmarks for persisted ADK folders [R6-C6].
+            let restored_bookmarks = mas_adk_ipc::restore_mas_adk_bookmarks(&app_handle);
+            if restored_bookmarks > 0 {
+                log_both(&format!(
+                    "[Naia] Restored {restored_bookmarks} macOS security-scoped ADK bookmark(s)"
+                ));
+            }
 
             // Memory: Agent MemorySystem owns <ADK>/naia-settings/memory/store.json.
             // Shell reads that store via memory::get_all_agent_facts(); no separate SQLite DB is needed.

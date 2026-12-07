@@ -29,10 +29,114 @@ function ensureRootDir(rootDir: string): string {
 	return fs.realpathSync(absRoot);
 }
 
+function isWithinRoot(candidate: string, realRoot: string): boolean {
+	return candidate === realRoot || candidate.startsWith(`${realRoot}${path.sep}`);
+}
+
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * Resolves a symlink path (including dangling symlinks and multi-hop chains)
+ * and rejects any hop whose resolved destination escapes `realRoot` [R6-M3].
+ */
+function resolveSymlinkInsideRoot(linkPath: string, realRoot: string): string {
+	let current = linkPath;
+	for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop++) {
+		try {
+			const real = fs.realpathSync(current);
+			if (!isWithinRoot(real, realRoot)) {
+				throw new WorkspaceFsError(
+					403,
+					"symlink_escape_forbidden",
+					"Symlink escapes workspace root",
+				);
+			}
+			return real;
+		} catch (err: unknown) {
+			if (err instanceof WorkspaceFsError) throw err;
+			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+		}
+
+		// Target does not exist (dangling symlink or missing child under symlink)
+		let lst: fs.Stats | null = null;
+		try {
+			lst = fs.lstatSync(current);
+		} catch (err: unknown) {
+			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+		}
+
+		if (lst?.isSymbolicLink()) {
+			const rawTarget = fs.readlinkSync(current);
+			const parentReal = fs.realpathSync(path.dirname(current));
+			const next = path.resolve(parentReal, rawTarget);
+			if (!isWithinRoot(next, realRoot)) {
+				throw new WorkspaceFsError(
+					403,
+					"symlink_escape_forbidden",
+					"Symlink escapes workspace root",
+				);
+			}
+			current = next;
+			continue;
+		}
+
+		// `current` itself does not exist: verify deepest existing ancestor stays within `realRoot`
+		let probe = path.dirname(current);
+		const tail: string[] = [path.basename(current)];
+		while (probe !== realRoot && probe !== path.dirname(probe)) {
+			try {
+				const probeStat = fs.lstatSync(probe);
+				if (probeStat.isSymbolicLink()) {
+					const resolvedProbe = resolveSymlinkInsideRoot(probe, realRoot);
+					const combined = path.resolve(resolvedProbe, ...tail.reverse());
+					if (!isWithinRoot(combined, realRoot)) {
+						throw new WorkspaceFsError(
+							403,
+							"symlink_escape_forbidden",
+							"Symlink escapes workspace root",
+						);
+					}
+					return combined;
+				}
+				const realProbe = fs.realpathSync(probe);
+				const combined = path.resolve(realProbe, ...tail.reverse());
+				if (!isWithinRoot(combined, realRoot)) {
+					throw new WorkspaceFsError(
+						403,
+						"symlink_escape_forbidden",
+						"Symlink escapes workspace root",
+					);
+				}
+				return combined;
+			} catch (err: unknown) {
+				if (err instanceof WorkspaceFsError) throw err;
+				if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+			}
+			tail.push(path.basename(probe));
+			probe = path.dirname(probe);
+		}
+
+		if (!isWithinRoot(current, realRoot)) {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Symlink escapes workspace root",
+			);
+		}
+		return current;
+	}
+
+	throw new WorkspaceFsError(
+		403,
+		"symlink_escape_forbidden",
+		"Too many symlink levels",
+	);
+}
+
 /**
  * Validates a relative POSIX path and resolves it strictly inside `rootDir`,
  * rejecting traversal (`..`), absolute paths, drive prefixes, null bytes,
- * and symlink escapes outside the workspace root.
+ * and symlink escapes (including dangling symlinks) outside the workspace root.
  */
 export function resolveSafeWorkspacePath(
 	rootDir: string,
@@ -59,23 +163,26 @@ export function resolveSafeWorkspacePath(
 	}
 
 	const candidate = path.resolve(realRoot, ...segs);
-	if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${path.sep}`)) {
+	if (!isWithinRoot(candidate, realRoot)) {
 		throw new WorkspaceFsError(403, "path_outside_workspace", "Path escapes workspace root");
 	}
 
-	// Verify deepest existing ancestor does not symlink outside workspace root
-	let probe = candidate;
-	while (probe !== realRoot) {
-		if (fs.existsSync(probe)) {
-			const realProbe = fs.realpathSync(probe);
-			if (realProbe !== realRoot && !realProbe.startsWith(`${realRoot}${path.sep}`)) {
-				throw new WorkspaceFsError(403, "symlink_escape_forbidden", "Symlink escapes workspace root");
+	// Walk every segment with lstatSync so dangling symlinks cannot bypass containment [R6-M3]
+	let current = realRoot;
+	for (const seg of segs) {
+		current = path.join(current, seg);
+		let lst: fs.Stats;
+		try {
+			lst = fs.lstatSync(current);
+		} catch (err: unknown) {
+			if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+				break;
 			}
-			break;
+			throw err;
 		}
-		const parent = path.dirname(probe);
-		if (parent === probe) break;
-		probe = parent;
+		if (lst.isSymbolicLink()) {
+			current = resolveSymlinkInsideRoot(current, realRoot);
+		}
 	}
 
 	return candidate;
@@ -99,10 +206,44 @@ export function workspaceWriteBytes(rootDir: string, relPath: string, data: Buff
 	// Re-verify parent realpath after mkdir
 	const realRoot = ensureRootDir(rootDir);
 	const realParent = fs.realpathSync(path.dirname(target));
-	if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${path.sep}`)) {
+	if (!isWithinRoot(realParent, realRoot)) {
 		throw new WorkspaceFsError(403, "symlink_escape_forbidden", "Parent escapes workspace root");
 	}
-	fs.writeFileSync(target, data);
+	// Reject writing through any symlink (including dangling symlinks) [R6-M3]
+	try {
+		const lst = fs.lstatSync(target);
+		if (lst.isSymbolicLink()) {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Writing through symlinks is forbidden",
+			);
+		}
+	} catch (err: unknown) {
+		if (err instanceof WorkspaceFsError) throw err;
+		if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+	}
+	const noFollowFlag = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+	const flags =
+		fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollowFlag;
+	let fd: number;
+	try {
+		fd = fs.openSync(target, flags, 0o666);
+	} catch (err: unknown) {
+		if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Writing through symlinks is forbidden",
+			);
+		}
+		throw err;
+	}
+	try {
+		fs.writeFileSync(fd, data);
+	} finally {
+		fs.closeSync(fd);
+	}
 }
 
 export function workspaceExists(rootDir: string, relPath: string): boolean {

@@ -732,7 +732,7 @@ describe("createAgentBridge 401 auth recovery and 1-shot chat replay", () => {
 		expect(chatAttempts).toBe(2);
 		expect(workerReceived).toEqual([
 			chatLine,
-			JSON.stringify({ type: "auth_update", naiaKey: "gw-fresh-recovered-chat-key" }),
+			JSON.stringify({ type: "creds_update", provider: "nextain", naiaKey: "gw-fresh-recovered-chat-key" }),
 			chatLine,
 		]);
 		const emittedTypes = emitted.map((e) => JSON.parse(String(e.payload)).type);

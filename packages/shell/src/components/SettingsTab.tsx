@@ -2,17 +2,15 @@ import { mergeCatalogModels } from "../lib/llm/small-model";
 import { defaultSmallModel, defaultThinkingLevel, LOCAL_SMALL_MODEL, smallModelChoices } from "../lib/llm/small-model";
 import { WebPushSettings } from "./WebPushSettings";
 import { LocalBridgeSettingsSection } from "./LocalBridgeSettingsSection";
-import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
-	createLocalBridgeAgent,
 	getLocalBridgeToken,
 	onLocalBridgeTokenCleared,
 } from "../lib/web-runtime/local-bridge-client";
 import {
-	getWebChatEngine,
-	setLocalBridgeAgent,
-	setWebChatEngine,
-} from "../lib/web-runtime/web-engine-select";
+	activateLocalBridgeEngine,
+	deactivateLocalBridgeEngine,
+} from "../lib/web-runtime/local-bridge-lifecycle";
+import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import type { EnvironmentAwareness } from "@nextain/naia-os-core/composition";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -965,7 +963,7 @@ export function SettingsTab() {
 		const roles = readConfiguredLlmRoles(config);
 		const role = roles.sub?.inherit === "memory" ? roles.memory : roles.sub;
 		if (
-			isWebMode() &&
+			usesWebAgentCore() &&
 			role?.provider &&
 			!WEB_SUPPORTED_LLM_PROVIDER_IDS.some((id) => id === role.provider)
 		) {
@@ -1404,6 +1402,18 @@ export function SettingsTab() {
 	const [bridgeBrainSelected, setBridgeBrainSelected] = useState<boolean>(
 		() => getWebChatEngine() === "local-bridge",
 	);
+	useEffect(() => {
+		const syncBridgeSelection = () => {
+			setBridgeBrainSelected(getWebChatEngine() === "local-bridge");
+		};
+		window.addEventListener("naia-web-chat-engine-changed", syncBridgeSelection);
+		return () => {
+			window.removeEventListener(
+				"naia-web-chat-engine-changed",
+				syncBridgeSelection,
+			);
+		};
+	}, []);
 	const priorOllamaHostRef = useRef(ollamaHost);
 	const [vllmHost, setVllmHost] = useState(
 		existing?.vllmHost ?? DEFAULT_VLLM_HOST,
@@ -3541,7 +3551,7 @@ export function SettingsTab() {
 		const cfg = loadConfig();
 		if (cfg) {
 			saveConfig({ ...cfg, vrmModel: normalized || undefined });
-			if (isWebMode()) {
+			if (usesWebAgentCore()) {
 				void writeNaiaUiConfig({ vrmModel: normalized || undefined });
 			}
 		}
@@ -4620,7 +4630,7 @@ export function SettingsTab() {
 
 			const effectiveNaiaKey =
 				naiaKey ||
-				(isWebMode() && typeof localStorage !== "undefined"
+				(usesWebAgentCore() && typeof localStorage !== "undefined"
 					? localStorage.getItem("naia-remote-key")?.trim() ?? ""
 					: "");
 
@@ -7133,17 +7143,13 @@ export function SettingsTab() {
 									if (nextVal === "local-bridge") {
 										setBridgeBrainSelected(true);
 										if (getLocalBridgeToken()) {
-											setLocalBridgeAgent(
-												createLocalBridgeAgent({ emit: emitWebEvent }),
-											);
-											setWebChatEngine("local-bridge");
+											activateLocalBridgeEngine();
 										}
 										return;
 									}
 									setBridgeBrainSelected(false);
 									if (getWebChatEngine() === "local-bridge") {
-										setLocalBridgeAgent(null);
-										setWebChatEngine("direct");
+										deactivateLocalBridgeEngine();
 									}
 									handleProviderChange(nextVal as ProviderId);
 								}}

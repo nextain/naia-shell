@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
-import { emitWebEvent } from "../lib/web-runtime/event-bus";
 import {
 	type LocalBridgeAdapter,
 	type LocalBridgeAdapterInfo,
@@ -9,8 +8,6 @@ import {
 	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
-	createDefaultBridgeApprovalHandler,
-	createLocalBridgeAgent,
 	fetchLocalBridgeAdapters,
 	fetchLocalBridgeHardware,
 	fetchLocalBridgeModels,
@@ -21,7 +18,10 @@ import {
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
-import { syncAgentWorkerBridgeConfig } from "../lib/web-runtime/agent-bridge";
+import {
+	activateLocalBridgeEngine,
+	deactivateLocalBridgeEngine,
+} from "../lib/web-runtime/local-bridge-lifecycle";
 import {
 	type LocalBridgeCapabilitiesSnapshot,
 	probeLocalBridgeCapabilities,
@@ -34,13 +34,7 @@ import {
 	isDesktopBridgeIpcAvailable,
 	stopDesktopSidecar,
 } from "../lib/web-runtime/local-bridge-desktop-ipc";
-import {
-	getWebChatEngine,
-	setLocalBridgeAgent,
-	setWebChatEngine,
-} from "../lib/web-runtime/web-engine-select";
-import { createLocalBridgeWebFs } from "../lib/web-runtime/local-bridge-fs";
-import { setLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
+import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 
 export type LocalBridgeViewMode = "full" | "connection-only" | "brain-only";
 
@@ -327,20 +321,11 @@ export function LocalBridgeSettingsSection({
 			setDesktopSnapshot(res.snapshot);
 			setPaired(true);
 			setEnabled(true);
-			setLocalBridgeAgent(
-				createLocalBridgeAgent({
-					emit: emitWebEvent,
-					fetchImpl,
-					onApprovalRequired: createDefaultBridgeApprovalHandler({
-						baseUrl: res.baseUrl,
-						fetchImpl,
-						onStatus: setStatusMessage,
-					}),
-				}),
-			);
-			setWebChatEngine("local-bridge");
-			setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
-			syncAgentWorkerBridgeConfig();
+			activateLocalBridgeEngine({
+				baseUrl: res.baseUrl,
+				fetchImpl,
+				onStatus: setStatusMessage,
+			});
 			onBridgeActivated?.();
 			setStatusMessage("내장 브리지 시작 및 페어링 완료");
 		} finally {
@@ -373,9 +358,7 @@ export function LocalBridgeSettingsSection({
 			);
 			setPaired(false);
 			setEnabled(false);
-			setLocalBridgeAgent(null);
-			setWebChatEngine("direct");
-			setLocalBridgeWebFs(null);
+			deactivateLocalBridgeEngine();
 			onBridgeDeactivated?.();
 			setStatusMessage("내장 브리지 중지됨");
 		} finally {
@@ -422,20 +405,11 @@ export function LocalBridgeSettingsSection({
 				setPairCode("");
 				setEnabled(true);
 				saveLocalBridgeConfig(config);
-				setLocalBridgeAgent(
-					createLocalBridgeAgent({
-						emit: emitWebEvent,
-						fetchImpl,
-						onApprovalRequired: createDefaultBridgeApprovalHandler({
-							baseUrl: config.baseUrl,
-							fetchImpl,
-							onStatus: setStatusMessage,
-						}),
-					}),
-				);
-				setWebChatEngine("local-bridge");
-				setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
-				syncAgentWorkerBridgeConfig();
+				activateLocalBridgeEngine({
+					baseUrl: config.baseUrl,
+					fetchImpl,
+					onStatus: setStatusMessage,
+				});
 				onBridgeActivated?.();
 				setStatusMessage("페어링 완료 · 로컬 브리지 두뇌 활성화됨");
 			} else {
@@ -457,9 +431,7 @@ export function LocalBridgeSettingsSection({
 			});
 			setPaired(false);
 			setEnabled(false);
-			setLocalBridgeAgent(null);
-			setWebChatEngine("direct");
-			setLocalBridgeWebFs(null);
+			deactivateLocalBridgeEngine();
 			onBridgeDeactivated?.();
 			setStatusMessage("연결 해제됨");
 		} finally {
@@ -471,25 +443,14 @@ export function LocalBridgeSettingsSection({
 		setEnabled(nextEnabled);
 		if (nextEnabled) {
 			saveLocalBridgeConfig(config);
-			setLocalBridgeAgent(
-				createLocalBridgeAgent({
-					emit: emitWebEvent,
-					fetchImpl,
-					onApprovalRequired: createDefaultBridgeApprovalHandler({
-						baseUrl: config.baseUrl,
-						fetchImpl,
-						onStatus: setStatusMessage,
-					}),
-				}),
-			);
-			setWebChatEngine("local-bridge");
-			setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
-			syncAgentWorkerBridgeConfig();
+			activateLocalBridgeEngine({
+				baseUrl: config.baseUrl,
+				fetchImpl,
+				onStatus: setStatusMessage,
+			});
 			onBridgeActivated?.();
 		} else {
-			setLocalBridgeAgent(null);
-			setWebChatEngine("direct");
-			setLocalBridgeWebFs(null);
+			deactivateLocalBridgeEngine();
 			onBridgeDeactivated?.();
 		}
 	};

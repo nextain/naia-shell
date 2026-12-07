@@ -2,7 +2,7 @@
 	"bundle": {
 		"createUpdaterArtifacts": false,
 		"externalBin": [],
-		"resources": {},
+		"resources": [],
 		"targets": ["app"],
 		"macOS": {
 			"infoPlist": "Info.plist",

@@ -34,10 +34,15 @@ import {
 import {
 	createDefaultBridgeApprovalHandler,
 	createLocalBridgeAgent,
+	decideLocalBridgeApproval,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
 } from "./local-bridge-client";
+import {
+	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+	getSharedChatCodeApprovalManager,
+} from "./chat-code-approval";
 import { createLocalBridgeWebFs } from "./local-bridge-fs";
 import {
 	createWebChatEngineRouter,
@@ -221,6 +226,15 @@ let pendingBridgeConfig: WorkerLocalBridgeConfig | null | undefined =
 	undefined;
 let pendingAdkSnapshot: SerializedAdkSnapshot | null | undefined = undefined;
 
+const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
+	"memory_save_fact",
+	"memory_search_facts",
+	"knowledge_store_markdown",
+	"knowledge_read_sources",
+	"adk_read_file",
+	"adk_list_dir",
+]);
+
 function pushAdkSnapshotToWorker(
 	targetWorker: WorkerLike,
 	snapshot: SerializedAdkSnapshot | null,
@@ -229,6 +243,7 @@ function pushAdkSnapshotToWorker(
 		targetWorker.postMessage({
 			kind: "naia-agent-adk-snapshot",
 			snapshot,
+			masNativeAdk: isMasWebCore(),
 		});
 	} catch {
 		// best-effort
@@ -833,6 +848,196 @@ export function createAgentBridge(deps: {
 		channelPort = channel.port1;
 
 		channel.port1.onmessage = (event: MessageEvent) => {
+			if (event.data && typeof event.data === "object") {
+				const rpcMsg = event.data as Record<string, unknown>;
+				const activePort = channel.port1;
+				if (
+					rpcMsg.kind === "mas_adk_rpc_req" &&
+					typeof rpcMsg.requestId === "string"
+				) {
+					const requestId = rpcMsg.requestId;
+					const method =
+						typeof rpcMsg.method === "string" ? rpcMsg.method : "";
+					const rawParams =
+						rpcMsg.params &&
+						typeof rpcMsg.params === "object" &&
+						!Array.isArray(rpcMsg.params)
+							? (rpcMsg.params as Record<string, unknown>)
+							: {};
+					void (async () => {
+						const reply = (payload: Record<string, unknown>) => {
+							if (channelPort !== activePort) return;
+							try {
+								activePort.postMessage(payload);
+							} catch {
+								// port closed
+							}
+						};
+						if (!MAS_ADK_RPC_ALLOWED_METHODS.has(method)) {
+							reply({
+								kind: "mas_adk_rpc_res",
+								requestId,
+								ok: false,
+								error: `unsupported MAS ADK RPC method: ${method}`,
+							});
+							return;
+						}
+						const adkPath = getAdkPath()?.trim() ?? "";
+						if (!adkPath) {
+							reply({
+								kind: "mas_adk_rpc_res",
+								requestId,
+								ok: false,
+								error: "adkPath is not configured",
+							});
+							return;
+						}
+						try {
+							const result = await invoke(method, {
+								...rawParams,
+								adkPath,
+							});
+							reply({
+								kind: "mas_adk_rpc_res",
+								requestId,
+								ok: true,
+								result,
+							});
+						} catch (err) {
+							reply({
+								kind: "mas_adk_rpc_res",
+								requestId,
+								ok: false,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						}
+					})();
+					return;
+				}
+				if (
+					rpcMsg.kind === "bridge_approval_prompt" &&
+					typeof rpcMsg.requestId === "string"
+				) {
+					const requestId = rpcMsg.requestId;
+					const rawChallenge =
+						rpcMsg.challenge &&
+						typeof rpcMsg.challenge === "object" &&
+						!Array.isArray(rpcMsg.challenge)
+							? (rpcMsg.challenge as Record<string, unknown>)
+							: null;
+					void (async () => {
+						const reply = (payload: {
+							kind: "bridge_approval_result";
+							requestId: string;
+							approved: boolean;
+							approvalToken?: string;
+							reason?: string;
+						}) => {
+							if (channelPort !== activePort) return;
+							try {
+								activePort.postMessage(payload);
+							} catch {
+								// port closed
+							}
+						};
+						const approvalId =
+							typeof rawChallenge?.approvalId === "string" &&
+							rawChallenge.approvalId.trim().length > 0
+								? rawChallenge.approvalId.trim()
+								: "";
+						if (!approvalId) {
+							reply({
+								kind: "bridge_approval_result",
+								requestId,
+								approved: false,
+								reason: "invalid_challenge",
+							});
+							return;
+						}
+						const challengeId =
+							typeof rawChallenge?.challengeId === "string" &&
+							rawChallenge.challengeId.trim().length > 0
+								? rawChallenge.challengeId.trim()
+								: approvalId;
+						const approvalCode =
+							typeof rawChallenge?.approvalCode === "string" &&
+							rawChallenge.approvalCode.trim().length > 0
+								? rawChallenge.approvalCode.trim()
+								: undefined;
+						const tool =
+							typeof rawChallenge?.tool === "string" &&
+							rawChallenge.tool.trim().length > 0
+								? rawChallenge.tool.trim()
+								: "local_bridge";
+						const summary =
+							typeof rawChallenge?.summary === "string" &&
+							rawChallenge.summary.trim().length > 0
+								? rawChallenge.summary.trim()
+								: `${tool} requires user approval`;
+						const riskTier =
+							rawChallenge?.riskTier === "destructive"
+								? "destructive"
+								: "standard";
+						const expiresAt =
+							typeof rawChallenge?.expiresAt === "number"
+								? rawChallenge.expiresAt
+								: 0;
+						try {
+							const chatApprovalManager = getSharedChatCodeApprovalManager();
+							const now = Date.now();
+							const ttlMs =
+								expiresAt > now ? Math.max(1_000, expiresAt - now) : undefined;
+							const { decision } = await chatApprovalManager.requestApproval({
+								sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+								requestId: approvalId,
+								toolCallId: challengeId,
+								toolName: tool,
+								target: summary,
+								args: {
+									approvalId,
+									tool,
+									riskTier,
+									summary,
+								},
+								summary,
+								ttlMs,
+							});
+							const outcome = await decision;
+							const decisionRes = await decideLocalBridgeApproval(approvalId, {
+								decision: outcome.approved ? "approve" : "deny",
+								...(outcome.approved && approvalCode ? { approvalCode } : {}),
+								scope: "once",
+							});
+							if (outcome.approved && decisionRes.ok && decisionRes.approved) {
+								reply({
+									kind: "bridge_approval_result",
+									requestId,
+									approved: true,
+									approvalToken: decisionRes.approvalToken,
+								});
+								return;
+							}
+							reply({
+								kind: "bridge_approval_result",
+								requestId,
+								approved: false,
+								reason: outcome.approved
+									? "decision_rejected"
+									: (outcome.reason ?? "denied"),
+							});
+						} catch {
+							reply({
+								kind: "bridge_approval_result",
+								requestId,
+								approved: false,
+								reason: "approval_error",
+							});
+						}
+					})();
+					return;
+				}
+				return;
+			}
 			if (typeof event.data !== "string") return;
 			const rawLine = event.data;
 			try {
@@ -942,7 +1147,8 @@ export function createAgentBridge(deps: {
 											if (freshKey) {
 												channelPort.postMessage(
 													JSON.stringify({
-														type: "auth_update",
+														type: "creds_update",
+														provider: "nextain",
 														naiaKey: freshKey,
 													}),
 												);
@@ -1170,9 +1376,14 @@ export function createAgentBridge(deps: {
 			});
 		});
 
-		worker.postMessage({ kind: "naia-agent-connect", model: opts.model }, [
-			channel.port2,
-		]);
+		worker.postMessage(
+			{
+				kind: "naia-agent-connect",
+				model: opts.model,
+				...(isMasWebCore() ? { masNativeAdk: true } : {}),
+			},
+			[channel.port2],
+		);
 
 		if (!pendingAccountSession && !isKioskDemo()) {
 			const persistedUserId = getWebAuthenticatedUserId();

@@ -1,5 +1,16 @@
 /// <reference lib="webworker" />
-import { makeKnowledgeSkillsExecutor } from "@naia-agent/adapters/knowledge-skill.js";
+import {
+	type KnowledgeAskResult,
+	type KnowledgeBackend,
+	type KnowledgeGraphData,
+	type KnowledgeGraphEdge,
+	type KnowledgeGraphNode,
+	type KnowledgeScopeInfo,
+	type KnowledgeSearchHit,
+	type KnowledgeStoreResult,
+	makeKnowledgeSkillsExecutor,
+} from "@naia-agent/adapters/knowledge-skill.js";
+import type { ToolCall, ToolExecutionResult } from "@naia-agent/domain/chat.js";
 import {
 	BROWSER_READ_TOOL_NAMES,
 	DEFAULT_CONVERSATION_MAX_TOKENS,
@@ -51,6 +62,7 @@ import {
 	WEB_BRIDGE_TOOL_NAMES,
 	WEB_BRIDGE_TOOL_NAME_SET,
 	type WebBridgeConfig,
+	createMessagePortBridgeApprovalHandler,
 	makeWebBridgeExecutor,
 } from "./web-bridge-tools";
 import {
@@ -179,7 +191,122 @@ function getEngine(): Promise<WebLLMEngineLike> {
 let connected = false;
 let localBridgeConfig: WebBridgeConfig | null = null;
 let pushedSnapshot: AdkSnapshot | null = null;
+let masNativeAdk = false;
 let onPushedSnapshotChanged: ((next: AdkSnapshot | null) => void) | null = null;
+
+type MasAdkRpcMethod =
+	| "memory_save_fact"
+	| "memory_search_facts"
+	| "knowledge_store_markdown"
+	| "knowledge_read_sources"
+	| "adk_read_file"
+	| "adk_list_dir";
+
+const WEB_MEMORY_KNOWLEDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(
+	WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
+);
+const MAS_ADK_RPC_TIMEOUT_MS = 30_000;
+
+function patchAuthErrorWireCode(rawLine: string): string {
+	if (
+		!rawLine.includes("PROVIDER_LOGIN_REQUIRED") &&
+		!rawLine.includes("PROVIDER_AUTH_EXPIRED")
+	) {
+		return rawLine;
+	}
+	try {
+		const parsed = JSON.parse(rawLine) as Record<string, unknown>;
+		if (parsed && typeof parsed === "object" && parsed.type === "error") {
+			if (
+				parsed.code === undefined ||
+				parsed.code === null ||
+				parsed.code === ""
+			) {
+				const combined = [parsed.message, parsed.error, parsed.text]
+					.filter((v): v is string => typeof v === "string")
+					.join(" ");
+				if (combined.includes("PROVIDER_LOGIN_REQUIRED")) {
+					parsed.code = "PROVIDER_LOGIN_REQUIRED";
+					return JSON.stringify(parsed);
+				}
+				if (combined.includes("PROVIDER_AUTH_EXPIRED")) {
+					parsed.code = "PROVIDER_AUTH_EXPIRED";
+					return JSON.stringify(parsed);
+				}
+			}
+		}
+	} catch {
+		// non-JSON line
+	}
+	return rawLine;
+}
+
+function tokenizeMasText(text: string): string[] {
+	const matches = text.toLowerCase().trim().match(/[\p{L}\p{N}]+/gu);
+	if (!matches) return [];
+	return Array.from(new Set(matches));
+}
+
+function scoreMasMatch(query: string, haystack: string): number {
+	const normQuery = query.toLowerCase().trim();
+	const normHay = haystack.toLowerCase().trim();
+	if (!normQuery || !normHay) return 0;
+	let score = normHay.includes(normQuery) ? 10 : 0;
+	const qTokens = tokenizeMasText(normQuery);
+	if (qTokens.length === 0) return score;
+	const hTokens = tokenizeMasText(normHay);
+	const hSet = new Set(hTokens);
+	let matched = 0;
+	for (const tok of qTokens) {
+		if (hSet.has(tok)) {
+			score += 4;
+			matched += 1;
+		} else if (normHay.includes(tok)) {
+			score += 2.5;
+			matched += 1;
+		} else if (
+			tok.length >= 2 &&
+			hTokens.some((h) => h.length >= 2 && tok.includes(h))
+		) {
+			score += 1.5;
+			matched += 1;
+		}
+	}
+	if (matched === 0 && score === 0) return 0;
+	return Math.round((score + matched / qTokens.length) * 100) / 100;
+}
+
+function extractMasSnippet(content: string, query: string, maxLen = 300): string {
+	const lines = content
+		.split(/\r?\n|(?<=[.!?。])\s+/)
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0 && !/^#{1,6}\s/.test(l));
+	if (lines.length === 0) return content.trim().slice(0, maxLen);
+	let best = lines[0];
+	let bestScore = -1;
+	for (const line of lines) {
+		const s = scoreMasMatch(query, line);
+		if (s > bestScore) {
+			bestScore = s;
+			best = line;
+		}
+	}
+	return best.slice(0, maxLen);
+}
+
+function sanitizeMasKnowledgeRelPath(rawPath: string | undefined, fallbackId: string): string {
+	const trimmed = typeof rawPath === "string" ? rawPath.trim().replace(/\\/g, "/") : "";
+	const cleaned = trimmed.replace(/^\/+/, "");
+	if (
+		cleaned &&
+		!cleaned.includes("..") &&
+		/\.md$/i.test(cleaned)
+	) {
+		return cleaned.startsWith("knowledge/") ? cleaned : `knowledge/${cleaned}`;
+	}
+	const safeSlug = fallbackId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || `note-${Date.now()}`;
+	return `knowledge/${safeSlug}.md`;
+}
 
 let cachedRelayTransport: {
 	key: string;
@@ -415,6 +542,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 		typeof data === "object" &&
 		data.kind === "naia-agent-adk-snapshot"
 	) {
+		if (typeof data.masNativeAdk === "boolean") {
+			masNativeAdk = data.masNativeAdk;
+		}
 		pushedSnapshot = normalizePushedAdkSnapshot(data.snapshot);
 		onPushedSnapshotChanged?.(pushedSnapshot);
 		return;
@@ -491,6 +621,10 @@ self.addEventListener("message", (event: MessageEvent) => {
 		if (!port) {
 			diag.log("naia-agent-connect에 MessagePort 누락");
 			return;
+		}
+
+		if (typeof data.masNativeAdk === "boolean") {
+			masNativeAdk = data.masNativeAdk;
 		}
 
 		if (data.model === undefined) {
@@ -991,7 +1125,455 @@ self.addEventListener("message", (event: MessageEvent) => {
 		});
 		const webBridgeExecutor = makeWebBridgeExecutor({
 			getConfig: () => (isKioskDemo() ? null : localBridgeConfig),
+			onApprovalRequired: createMessagePortBridgeApprovalHandler(port),
 		});
+
+		let masRpcSeq = 0;
+		const callMasAdkRpc = <T = unknown>(
+			method: MasAdkRpcMethod,
+			params: Record<string, unknown>,
+			signal?: AbortSignal,
+		): Promise<T> =>
+			new Promise<T>((resolve, reject) => {
+				if (signal?.aborted) {
+					reject(new Error("cancelled"));
+					return;
+				}
+				const requestId = `mas-adk-rpc-${Date.now()}-${++masRpcSeq}`;
+				let settled = false;
+				const cleanup = () => {
+					clearTimeout(timer);
+					port.removeEventListener("message", onMessage);
+					signal?.removeEventListener("abort", onAbort);
+				};
+				const finishOk = (value: T) => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					resolve(value);
+				};
+				const finishErr = (err: Error) => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					reject(err);
+				};
+				const onAbort = () => finishErr(new Error("cancelled"));
+				const onMessage = (ev: MessageEvent) => {
+					const msg = ev.data as {
+						kind?: unknown;
+						requestId?: unknown;
+						ok?: unknown;
+						result?: unknown;
+						error?: unknown;
+					} | null;
+					if (
+						!msg ||
+						typeof msg !== "object" ||
+						msg.kind !== "mas_adk_rpc_res" ||
+						msg.requestId !== requestId
+					) {
+						return;
+					}
+					if (msg.ok === true) {
+						finishOk(msg.result as T);
+					} else {
+						finishErr(
+							new Error(
+								typeof msg.error === "string" && msg.error.trim()
+									? msg.error
+									: `${method} failed`,
+							),
+						);
+					}
+				};
+				const timer = setTimeout(
+					() => finishErr(new Error(`MAS ADK RPC timeout: ${method}`)),
+					MAS_ADK_RPC_TIMEOUT_MS,
+				);
+				port.addEventListener("message", onMessage);
+				signal?.addEventListener("abort", onAbort, { once: true });
+				port.postMessage({
+					kind: "mas_adk_rpc_req",
+					requestId,
+					method,
+					params,
+				});
+			});
+
+		interface NativeMasKnowledgeDoc {
+			id: string;
+			title: string;
+			content: string;
+			sourcePath: string;
+			sourceUri: string;
+			updatedAt: number;
+		}
+
+		const collectNativeMasKnowledgeDocs = async (
+			signal?: AbortSignal,
+		): Promise<NativeMasKnowledgeDoc[]> => {
+			let relFiles = await callMasAdkRpc<string[]>(
+				"knowledge_read_sources",
+				{},
+				signal,
+			).catch(() => [] as string[]);
+			if (!Array.isArray(relFiles) || relFiles.length === 0) {
+				const dirEntries = await callMasAdkRpc<string[]>(
+					"adk_list_dir",
+					{ relPath: "knowledge" },
+					signal,
+				).catch(() => [] as string[]);
+				relFiles = Array.isArray(dirEntries)
+					? dirEntries.filter((n) => typeof n === "string" && /\.md$/i.test(n))
+					: [];
+			}
+			const docs: NativeMasKnowledgeDoc[] = [];
+			const seen = new Set<string>();
+			for (const rawFile of relFiles) {
+				if (typeof rawFile !== "string") continue;
+				const normalized = rawFile.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+				if (!normalized || seen.has(normalized)) continue;
+				let relPath = normalized;
+				let content: string | null = null;
+				if (normalized.startsWith("knowledge/")) {
+					content = await callMasAdkRpc<string | null>(
+						"adk_read_file",
+						{ relPath: normalized },
+						signal,
+					).catch(() => null);
+				} else if (normalized.includes("/")) {
+					content = await callMasAdkRpc<string | null>(
+						"adk_read_file",
+						{ relPath: normalized },
+						signal,
+					).catch(() => null);
+					if (content === null) {
+						relPath = `knowledge/${normalized}`;
+						content = await callMasAdkRpc<string | null>(
+							"adk_read_file",
+							{ relPath },
+							signal,
+						).catch(() => null);
+					}
+				} else {
+					relPath = `knowledge/${normalized}`;
+					content = await callMasAdkRpc<string | null>(
+						"adk_read_file",
+						{ relPath },
+						signal,
+					).catch(() => null);
+					if (content === null) {
+						relPath = normalized;
+						content = await callMasAdkRpc<string | null>(
+							"adk_read_file",
+							{ relPath },
+							signal,
+						).catch(() => null);
+					}
+				}
+				if (typeof content !== "string" || !content.trim()) continue;
+				seen.add(normalized);
+				const trimmed = content.trim();
+				const heading = trimmed.match(/^#\s+(.+)/m)?.[1]?.trim();
+				const baseName = relPath.split("/").pop() ?? relPath;
+				const title = heading || baseName.replace(/\.md$/i, "");
+				const sourceDir = relPath.includes("/")
+					? relPath.slice(0, relPath.lastIndexOf("/"))
+					: ".";
+				docs.push({
+					id: `native:${relPath}`,
+					title,
+					content: trimmed,
+					sourcePath: sourceDir,
+					sourceUri: relPath,
+					updatedAt: 0,
+				});
+			}
+			return docs;
+		};
+
+		const masKnowledgeBackend: KnowledgeBackend = {
+			async search(query: string, k = 5): Promise<KnowledgeSearchHit[]> {
+				const docs = await collectNativeMasKnowledgeDocs();
+				return docs
+					.map((doc) => ({
+						doc,
+						score: scoreMasMatch(query, `${doc.title}\n${doc.content}`),
+					}))
+					.filter((item) => item.score > 0)
+					.sort((a, b) => b.score - a.score)
+					.slice(0, k)
+					.map(({ doc, score }) => ({
+						title: doc.title,
+						snippet: extractMasSnippet(doc.content, query),
+						score,
+						sourceUris: [doc.sourceUri],
+					}));
+			},
+			async ask(query: string): Promise<KnowledgeAskResult> {
+				const hits = await masKnowledgeBackend.search(query, 5);
+				if (hits.length === 0) {
+					return {
+						abstained: true,
+						answer: "관련 지식 근거를 찾지 못했습니다.",
+						sources: [],
+					};
+				}
+				return {
+					abstained: false,
+					answer: hits[0].snippet,
+					sources: hits.slice(0, 3).map((h) => ({
+						title: h.title,
+						sourceUris: h.sourceUris,
+					})),
+				};
+			},
+			async scope(): Promise<KnowledgeScopeInfo> {
+				const docs = await collectNativeMasKnowledgeDocs();
+				const counts = new Map<string, number>();
+				for (const doc of docs) {
+					counts.set(doc.sourcePath, (counts.get(doc.sourcePath) ?? 0) + 1);
+				}
+				return {
+					scope: "native-adk",
+					sources: [...counts.entries()].map(([path, cardCount]) => ({
+						path,
+						cardCount,
+					})),
+					totalCards: docs.length,
+					otherCards: 0,
+				};
+			},
+			async graph(): Promise<KnowledgeGraphData> {
+				const docs = await collectNativeMasKnowledgeDocs();
+				if (docs.length === 0) {
+					return { nodes: [], edges: [], communityCount: 0 };
+				}
+				const sourceCommunities = new Map<string, number>();
+				const docTokens = new Map<string, Set<string>>();
+				for (const doc of docs) {
+					if (!sourceCommunities.has(doc.sourcePath)) {
+						sourceCommunities.set(doc.sourcePath, sourceCommunities.size);
+					}
+					docTokens.set(
+						doc.id,
+						new Set(
+							tokenizeMasText(`${doc.title} ${doc.content}`).filter(
+								(t) => t.length >= 2,
+							),
+						),
+					);
+				}
+				const edges: KnowledgeGraphEdge[] = [];
+				const degMap = new Map<string, number>();
+				for (let i = 0; i < docs.length; i++) {
+					for (let j = i + 1; j < docs.length; j++) {
+						const a = docs[i];
+						const b = docs[j];
+						const toksA = docTokens.get(a.id);
+						const toksB = docTokens.get(b.id);
+						let shared = 0;
+						if (toksA && toksB) {
+							for (const t of toksA) {
+								if (toksB.has(t)) shared += 1;
+							}
+						}
+						if (shared > 0 || a.sourcePath === b.sourcePath) {
+							edges.push({
+								from: a.id,
+								to: b.id,
+								type:
+									a.sourcePath === b.sourcePath ? "same_source" : "related",
+								weight: Math.max(1, shared),
+							});
+							degMap.set(a.id, (degMap.get(a.id) ?? 0) + 1);
+							degMap.set(b.id, (degMap.get(b.id) ?? 0) + 1);
+						}
+					}
+				}
+				const nodes: KnowledgeGraphNode[] = docs.map((doc) => ({
+					id: doc.id,
+					label: doc.title,
+					type: "document",
+					deg: degMap.get(doc.id) ?? 0,
+					community: sourceCommunities.get(doc.sourcePath) ?? 0,
+				}));
+				return {
+					nodes,
+					edges,
+					communityCount: sourceCommunities.size,
+				};
+			},
+			async store(input: {
+				content: string;
+				title?: string;
+				sourcePath?: string;
+			}): Promise<KnowledgeStoreResult> {
+				const content = input.content.trim();
+				if (!content) {
+					return { ok: false, error: "content must be non-empty string" };
+				}
+				const title = input.title?.trim();
+				const markdown =
+					title && !/^#\s+/.test(content) ? `# ${title}\n\n${content}` : content;
+				const relPath = sanitizeMasKnowledgeRelPath(
+					input.sourcePath,
+					title || `kb-${Date.now()}`,
+				);
+				const savedPath = await callMasAdkRpc<string>(
+					"knowledge_store_markdown",
+					{ relPath, markdown },
+				);
+				const allDocs = await collectNativeMasKnowledgeDocs();
+				const sourceSet = new Set(allDocs.map((d) => d.sourcePath));
+				return {
+					ok: true,
+					file: typeof savedPath === "string" && savedPath ? savedPath : relPath,
+					cardCount: allDocs.length,
+					sourceCount: sourceSet.size,
+				};
+			},
+		};
+
+		const masKnowledgeExecutor = makeKnowledgeSkillsExecutor({
+			backend: masKnowledgeBackend,
+		});
+
+		const executeMasMemoryKnowledgeTool = async (
+			call: ToolCall,
+			opts: Parameters<typeof baseToolExecutor.execute>[1],
+		): Promise<ToolExecutionResult> => {
+			try {
+				if (call.name === "skill_memory_save") {
+					const args =
+						call.args && typeof call.args === "object" && !Array.isArray(call.args)
+							? (call.args as Record<string, unknown>)
+							: null;
+					if (!args) {
+						return { output: "args must be object", isError: true };
+					}
+					const rawText =
+						typeof args.text === "string"
+							? args.text
+							: typeof args.fact === "string"
+								? args.fact
+								: typeof args.content === "string"
+									? args.content
+									: "";
+					const text = rawText.trim();
+					if (!text) {
+						return {
+							output: "text must be a non-empty string",
+							isError: true,
+						};
+					}
+					const namespace =
+						typeof args.namespace === "string" && args.namespace.trim()
+							? args.namespace.trim()
+							: "personal";
+					const tags = Array.isArray(args.tags)
+						? args.tags
+								.filter(
+									(t): t is string => typeof t === "string" && t.trim() !== "",
+								)
+								.map((t) => t.trim())
+						: [];
+					const record = await callMasAdkRpc<Record<string, unknown>>(
+						"memory_save_fact",
+						{
+							content: text,
+							namespace,
+							tags,
+						},
+						opts?.signal,
+					);
+					return {
+						output: JSON.stringify({
+							ok: true,
+							id: typeof record?.id === "string" ? record.id : `fact-${Date.now()}`,
+							namespace:
+								typeof record?.namespace === "string"
+									? record.namespace
+									: namespace,
+							text:
+								typeof record?.content === "string" ? record.content : text,
+							tags: Array.isArray(record?.tags) ? record.tags : tags,
+							updatedAt:
+								typeof record?.updatedAt === "number"
+									? record.updatedAt
+									: Date.now(),
+						}),
+					};
+				}
+
+				if (call.name === "skill_memory_recall") {
+					const args =
+						call.args && typeof call.args === "object" && !Array.isArray(call.args)
+							? (call.args as Record<string, unknown>)
+							: null;
+					if (!args) {
+						return { output: "args must be object", isError: true };
+					}
+					const rawQuery = args.query;
+					if (typeof rawQuery !== "string" || !rawQuery.trim()) {
+						return {
+							output: "query must be a non-empty string",
+							isError: true,
+						};
+					}
+					const query = rawQuery.trim();
+					const namespace =
+						typeof args.namespace === "string" && args.namespace.trim()
+							? args.namespace.trim()
+							: "personal";
+					const rawLimit = args.limit ?? args.k;
+					let limit = 5;
+					if (rawLimit !== undefined) {
+						if (
+							typeof rawLimit !== "number" ||
+							!Number.isInteger(rawLimit) ||
+							rawLimit <= 0
+						) {
+							return {
+								output: "limit must be a positive integer",
+								isError: true,
+							};
+						}
+						limit = Math.min(rawLimit, 50);
+					}
+					const facts = await callMasAdkRpc<Array<Record<string, unknown>>>(
+						"memory_search_facts",
+						{ query, namespace, limit },
+						opts?.signal,
+					);
+					const hits = (Array.isArray(facts) ? facts : []).map((f) => ({
+						id: typeof f.id === "string" ? f.id : "",
+						namespace:
+							typeof f.namespace === "string" ? f.namespace : namespace,
+						text: typeof f.content === "string" ? f.content : "",
+						tags: Array.isArray(f.tags)
+							? f.tags.filter((t): t is string => typeof t === "string")
+							: [],
+						updatedAt: typeof f.updatedAt === "number" ? f.updatedAt : 0,
+					}));
+					const empty = hits.length === 0;
+					return {
+						output: JSON.stringify({
+							namespace,
+							hits,
+							empty,
+							...(empty ? { message: "No memories matched." } : {}),
+						}),
+					};
+				}
+
+				return await masKnowledgeExecutor.execute(call, opts);
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				return { output: msg, isError: true };
+			}
+		};
 		const withWebBgm = (
 			execute: typeof baseToolExecutor.execute,
 		): typeof baseToolExecutor.execute =>
@@ -1069,9 +1651,13 @@ self.addEventListener("message", (event: MessageEvent) => {
 								})()
 							: !isKioskDemo() && WEB_BRIDGE_TOOL_NAME_SET.has(call.name)
 								? webBridgeExecutor.execute(call, opts)
-								: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
-									? kioskTime.execute(call, opts)
-									: execute(call, opts);
+								: !isKioskDemo() &&
+									  masNativeAdk &&
+									  WEB_MEMORY_KNOWLEDGE_TOOL_NAME_SET.has(call.name)
+									? executeMasMemoryKnowledgeTool(call, opts)
+									: isKioskDemo() && call.name === WEB_TIME_TOOL_NAME
+										? kioskTime.execute(call, opts)
+										: execute(call, opts);
 
 		const toolExecutor = isKioskDemo()
 			? {
@@ -1140,8 +1726,53 @@ self.addEventListener("message", (event: MessageEvent) => {
 		});
 
 		const channel = new MessageChannel();
+		const relayListenerMap = new WeakMap<
+			(event: { data: unknown }) => void,
+			(event: MessageEvent) => void
+		>();
+		const relayOuterPort = {
+			postMessage(data: unknown) {
+				if (typeof data === "string") {
+					port.postMessage(patchAuthErrorWireCode(data));
+					return;
+				}
+				port.postMessage(data);
+			},
+			addEventListener(
+				type: "message",
+				listener: (event: { data: unknown }) => void,
+			) {
+				const wrapped = (event: MessageEvent) => {
+					const payload = event.data as { kind?: unknown } | null;
+					if (
+						payload &&
+						typeof payload === "object" &&
+						(payload.kind === "bridge_approval_result" ||
+							payload.kind === "mas_adk_rpc_res")
+					) {
+						return;
+					}
+					listener(event);
+				};
+				relayListenerMap.set(listener, wrapped);
+				port.addEventListener(type, wrapped);
+			},
+			removeEventListener(
+				type: "message",
+				listener: (event: { data: unknown }) => void,
+			) {
+				const wrapped = relayListenerMap.get(listener);
+				if (wrapped) {
+					relayListenerMap.delete(listener);
+					port.removeEventListener(type, wrapped);
+				}
+			},
+			start() {
+				port.start();
+			},
+		};
 		relayAgentPort({
-			outer: port,
+			outer: relayOuterPort,
 			inner: channel.port1,
 			beforeChatRequest: refresh,
 			diag,

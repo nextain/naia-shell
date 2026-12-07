@@ -169,10 +169,43 @@ pub fn collect_distribution_inputs() -> (Option<std::path::PathBuf>, Option<Stri
     (std::env::current_exe().ok(), std::env::var("SteamAppId").ok())
 }
 
+/// 컴파일 타임 빌드 채널(`NAIA_BUILD_CHANNEL`)과 런타임 신호(`SteamAppId`,
+/// `naia-distribution.txt`)를 결합해 배포 채널을 판정한다 [R6-C1].
+///
+/// 스토어 전용 빌드(`mas`, `msstore`/`msix`, `steam`)는 `naia-distribution.txt`가
+/// 누락되더라도 `Channel::Standard`로 폴백하지 않는다.
+/// `direct`/`standard` 빌드는 Steam 데포 재패키징 시 런타임 표지(`naia-distribution.txt`
+/// 또는 `SteamAppId`)로 `Channel::Steam` 승격을 허용한다.
+pub fn detect_channel_from_inputs(
+    install_dir: Option<&Path>,
+    steam_app_id_env: Option<&str>,
+    build_channel: Option<&str>,
+) -> Channel {
+    if let Some(raw) = build_channel.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.eq_ignore_ascii_case("mas") {
+            return Channel::MacAppStore;
+        }
+        if raw.eq_ignore_ascii_case("msstore") || raw.eq_ignore_ascii_case("msix") {
+            return Channel::Msix;
+        }
+        if raw.eq_ignore_ascii_case("steam") {
+            return Channel::Steam;
+        }
+        if !raw.eq_ignore_ascii_case("standard") && !raw.eq_ignore_ascii_case("direct") {
+            return Channel::Unknown;
+        }
+    }
+    detect_channel(install_dir, steam_app_id_env)
+}
+
 pub fn detect_current_channel() -> Channel {
     let (exe_path, env) = collect_distribution_inputs();
     let install_dir = exe_path.as_deref().and_then(Path::parent);
-    detect_channel(install_dir, env.as_deref())
+    detect_channel_from_inputs(
+        install_dir,
+        env.as_deref(),
+        option_env!("NAIA_BUILD_CHANNEL"),
+    )
 }
 
 pub fn current_channel_supports_builtin_updater() -> bool {
@@ -379,6 +412,73 @@ mod tests {
             let _guard = set_test_distribution_inputs(Some(sub.join("naia-shell")), None);
             assert!(!current_channel_supports_builtin_updater());
         }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detect_channel_from_inputs_honors_compile_time_build_channel() {
+        let dir = temp_dir("build_channel");
+
+        // Compile-time MAS must not fall back to Standard when marker file is absent
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("mas")),
+            Channel::MacAppStore
+        );
+        assert_eq!(
+            detect_channel_from_inputs(None, None, Some(" MAS ")),
+            Channel::MacAppStore
+        );
+
+        // Compile-time MSIX / msstore must not fall back to Standard when marker file is absent
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("msix")),
+            Channel::Msix
+        );
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("msstore")),
+            Channel::Msix
+        );
+        assert_eq!(
+            detect_channel_from_inputs(None, None, Some("MSIX")),
+            Channel::Msix
+        );
+
+        // Compile-time Steam
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("steam")),
+            Channel::Steam
+        );
+
+        // Compile-time direct / standard falls through to runtime detection
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("direct")),
+            Channel::Standard
+        );
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("standard")),
+            Channel::Standard
+        );
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), Some(STEAM_APP_ID), Some("direct")),
+            Channel::Steam
+        );
+
+        // None build_channel behaves identically to runtime detect_channel
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, None),
+            Channel::Standard
+        );
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), Some(STEAM_APP_ID), None),
+            Channel::Steam
+        );
+
+        // Unknown non-empty build_channel fails closed
+        assert_eq!(
+            detect_channel_from_inputs(Some(&dir), None, Some("bogus")),
+            Channel::Unknown
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
