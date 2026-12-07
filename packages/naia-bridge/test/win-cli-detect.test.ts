@@ -185,6 +185,7 @@ cat
 		);
 
 		const mgr = new ExecutionManager({
+			workspaceAllow: [tmpRoot],
 			platform: "win32",
 			env: {
 				PATH: path.join(tmpRoot, "empty"),
@@ -313,6 +314,7 @@ cat
 		}) as unknown as typeof spawn;
 
 		const mgr = new ExecutionManager({
+			workspaceAllow: [tmpRoot],
 			platform: "win32",
 			env: {
 				PATH: binDir,
@@ -404,6 +406,7 @@ cat
 
 		const runForPlatform = async (platform: NodeJS.Platform) => {
 			const mgr = new ExecutionManager({
+				workspaceAllow: [tmpRoot],
 				platform,
 				env: { PATH: binDir },
 				spawnImpl: ((

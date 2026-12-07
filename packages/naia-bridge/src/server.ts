@@ -295,7 +295,13 @@ export async function createBridgeServer(
 	let actualPort = requestedPort;
 
 	const server = http.createServer((req, res) => {
-		void handleRequest(req, res);
+		void handleRequest(req, res).catch(() => {
+			if (!res.headersSent) {
+				sendJson(res, 500, { error: "internal_error", message: "Internal bridge error" });
+			} else if (!res.writableEnded) {
+				res.end();
+			}
+		});
 	});
 
 	const recordAudit = (entry: {
@@ -1451,6 +1457,16 @@ export async function createBridgeServer(
 				return;
 			}
 
+			if (
+				body.args !== undefined &&
+				(!Array.isArray(body.args) || !body.args.every((a) => typeof a === "string"))
+			) {
+				sendJson(res, 400, {
+					error: "invalid_args",
+					message: "args must be an array of strings",
+				});
+				return;
+			}
 			const execCommand = typeof body.command === "string" ? body.command : "";
 			const execArgs = Array.isArray(body.args) ? (body.args as string[]) : undefined;
 			const execCwd = typeof body.cwd === "string" ? body.cwd : undefined;
@@ -1629,8 +1645,9 @@ export async function createBridgeServer(
 				});
 				return;
 			}
-			const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
-			if (cwd !== undefined && !validateWorkspaceCwd(cwd, workspaceAllow)) {
+			const rawCwd = typeof body.cwd === "string" ? body.cwd : workspaceAllow[0];
+			const cwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
+			if (!cwd) {
 				sendJson(res, 403, {
 					error: "cwd_outside_workspace",
 					message: "Requested cwd is outside allowed workspace directories",
@@ -1656,7 +1673,7 @@ export async function createBridgeServer(
 					tokenId,
 					method,
 					path: pathname,
-					body: { cli, prompt, cwd: cwd ?? "", autoApprove: true },
+					body: { cli, prompt, model: model ?? "", cwd: cwd ?? "", autoApprove: true },
 				});
 				const approvalHeader = req.headers["x-naia-approval-token"];
 				const approvalToken =
@@ -1938,13 +1955,24 @@ export async function createBridgeServer(
 				return;
 			}
 
-			const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
-			if (cwd !== undefined && !validateWorkspaceCwd(cwd, workspaceAllow)) {
-				sendJson(res, 403, {
-					error: "invalid_cwd",
-					message: "Workspace cwd is not in --workspace-allow",
-				});
-				return;
+			const isCliAdapter = adapter !== "local-openai" && adapter !== "ssh";
+			const rawCwd =
+				typeof body.cwd === "string"
+					? body.cwd
+					: isCliAdapter
+						? workspaceAllow[0]
+						: undefined;
+			let cwd: string | undefined;
+			if (rawCwd !== undefined) {
+				const validatedCwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
+				if (!validatedCwd) {
+					sendJson(res, 403, {
+						error: "invalid_cwd",
+						message: "Workspace cwd is not in --workspace-allow",
+					});
+					return;
+				}
+				cwd = validatedCwd;
 			}
 
 			const target = typeof body.target === "string" ? body.target : undefined;
@@ -1972,11 +2000,26 @@ export async function createBridgeServer(
 			}
 			const autoApprove = body.autoApprove === true;
 			if (options.requireApproval === true && autoApprove) {
+				const normalizedMessages = Array.isArray(messages)
+					? messages.map((m) => ({
+							role: typeof m?.role === "string" ? m.role : "",
+							content: typeof m?.content === "string" ? m.content : "",
+						}))
+					: [];
 				const digest = computeApprovalDigest({
 					tokenId,
 					method,
 					path: pathname,
-					body: { adapter, prompt: prompt ?? "", cwd: cwd ?? "", autoApprove: true },
+					body: {
+						adapter,
+						prompt: prompt ?? "",
+						messages: normalizedMessages,
+						model: model ?? "",
+						target: target ?? "",
+						endpoint: endpoint ?? "",
+						cwd: cwd ?? "",
+						autoApprove: true,
+					},
 				});
 				const approvalHeader = req.headers["x-naia-approval-token"];
 				const approvalToken =

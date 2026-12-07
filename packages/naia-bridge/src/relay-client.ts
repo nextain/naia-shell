@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { type ExecutionManager, validateSessionId } from "./adapters.js";
+import { type BridgeApprovalCoordinator, computeApprovalDigest } from "./approval.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { PairingStore } from "./pairing.js";
 import {
@@ -20,7 +21,7 @@ import {
 	splitIntoRpcChunks,
 	validateBridgeId,
 } from "./relay-protocol.js";
-import { rejectDisallowedRequestFields } from "./security.js";
+import { rejectDisallowedRequestFields, validateWorkspaceCwd } from "./security.js";
 
 export type RelayClientState =
 	| "connecting"
@@ -63,6 +64,9 @@ export interface RelayBridgeClientOptions {
 	pairingStore: PairingStore;
 	executionManager: ExecutionManager;
 	turnHooks?: TurnMemoryHooks;
+	workspaceAllow?: string[];
+	requireApproval?: boolean;
+	approvalCoordinator?: BridgeApprovalCoordinator;
 	pairingCode?: string;
 	pairingCodeHash?: string;
 	localBaseUrl?: string;
@@ -735,11 +739,7 @@ export function createRelayBridgeClient(
 				}
 
 				const rawSessionId =
-					typeof frameRecord.sessionId === "string"
-						? frameRecord.sessionId.trim()
-						: typeof rawObj?.sessionId === "string"
-							? rawObj.sessionId.trim()
-							: undefined;
+					typeof frame.sessionId === "string" ? frame.sessionId.trim() : undefined;
 				const sessionId = rawSessionId && rawSessionId.length > 0 ? rawSessionId : undefined;
 				if (sessionId !== undefined && !validateSessionId(sessionId)) {
 					sendFrame({
@@ -750,14 +750,90 @@ export function createRelayBridgeClient(
 					});
 					return;
 				}
-				const autoApprove =
-					frameRecord.autoApprove === true || rawObj?.autoApprove === true;
+				const autoApprove = frame.autoApprove === true;
 				const memoryNamespace =
-					typeof frameRecord.memoryNamespace === "string"
-						? frameRecord.memoryNamespace
-						: typeof rawObj?.memoryNamespace === "string"
-							? rawObj.memoryNamespace
+					typeof frame.memoryNamespace === "string" ? frame.memoryNamespace : undefined;
+
+				const isCliAdapter = frame.adapter !== "local-openai" && frame.adapter !== "ssh";
+				const workspaceAllow = options.workspaceAllow ?? [];
+				if (isCliAdapter && workspaceAllow.length === 0) {
+					sendFrame({
+						type: "chat_error",
+						requestId: frame.requestId,
+						code: "workspace_not_configured",
+						message: "No workspace directories are configured (--workspace-allow is required)",
+					});
+					return;
+				}
+				const rawCwd =
+					frame.cwd !== undefined
+						? frame.cwd
+						: isCliAdapter
+							? workspaceAllow[0]
 							: undefined;
+				let resolvedCwd: string | undefined;
+				if (rawCwd !== undefined) {
+					const validatedCwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
+					if (!validatedCwd) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "invalid_cwd",
+							message: "Workspace cwd is not in --workspace-allow",
+						});
+						return;
+					}
+					resolvedCwd = validatedCwd;
+				}
+
+				if (options.requireApproval === true && autoApprove) {
+					const tokenId = auth.tokenId ?? "relay";
+					const normalizedMessages = Array.isArray(frame.messages)
+						? frame.messages.map((m) => ({
+								role: typeof m?.role === "string" ? m.role : "",
+								content: typeof m?.content === "string" ? m.content : "",
+							}))
+						: [];
+					const digest = computeApprovalDigest({
+						tokenId,
+						method: "POST",
+						path: "/v1/chat/stream",
+						body: {
+							adapter: frame.adapter,
+							prompt: frame.prompt ?? "",
+							messages: normalizedMessages,
+							model: frame.model ?? "",
+							target: frame.target ?? "",
+							endpoint: frame.endpoint ?? "",
+							cwd: resolvedCwd ?? "",
+							autoApprove: true,
+						},
+					});
+					const approvalToken =
+						typeof frame.approvalToken === "string" ? frame.approvalToken.trim() : "";
+					const grantCwd = resolvedCwd ?? "default";
+					const hasGrant = Boolean(
+						options.approvalCoordinator &&
+							((approvalToken &&
+								options.approvalCoordinator.consumeApprovalToken(approvalToken, digest)) ||
+								options.approvalCoordinator.hasSessionGrant({
+									tokenId,
+									tool: "cli_auto_approve",
+									commandBasename: frame.adapter,
+									cwd: grantCwd,
+								})),
+					);
+					if (!hasGrant) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "approval_required",
+							message:
+								"autoApprove requires an approved token or session grant when --require-approval is enabled",
+						});
+						return;
+					}
+				}
 
 				let prompt = frame.prompt;
 				let messages = frame.messages;
@@ -802,7 +878,7 @@ export function createRelayBridgeClient(
 						endpoint: frame.endpoint,
 						messages,
 						prompt,
-						cwd: frame.cwd,
+						cwd: resolvedCwd,
 						sessionId,
 						autoApprove,
 					},
@@ -847,14 +923,14 @@ export function createRelayBridgeClient(
 								type: "chat_done",
 								requestId: frame.requestId,
 								...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
-							} as RelayFrame);
+							});
 							if (options.turnHooks) {
 								void options.turnHooks
 									.afterTurn({
 										userText: originalUserText,
 										assistantText: assistantBuffer,
 										namespace: memoryNamespace,
-										sourcePath: frame.cwd,
+										sourcePath: resolvedCwd,
 									})
 									.catch((err) => {
 										console.error("[naia-bridge] relay turnHook failed:", err);

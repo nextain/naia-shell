@@ -242,15 +242,12 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "ndjson",
 		outputFormat: "jsonl",
 		builtin: true,
-		capabilities: { streaming: true, resume: true, mcp: true },
+		capabilities: { streaming: true, resume: true, mcp: false },
 		detectBinary: (opts) => resolveCommandBinary("agy", opts),
 		buildInvocation: (req, options = {}) => {
 			const argv = ["--input-format", "stream-json", "--output-format", "stream-json"];
 			if (req.autoApprove && options.allowAutoApprove) {
 				argv.push("--dangerously-skip-permissions");
-			}
-			if (options.mcpConfigPath) {
-				argv.push("--mcp-config", options.mcpConfigPath);
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);

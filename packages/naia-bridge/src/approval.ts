@@ -139,9 +139,10 @@ export function classifyExecRiskTier(
 		return "destructive";
 	}
 
-	const lowerArgs = args.map((a) => a.trim().toLowerCase());
+	const safeArgs = args.map((a) => (typeof a === "string" ? a.trim() : ""));
+	const lowerArgs = safeArgs.map((a) => a.toLowerCase());
 	if (base === "git") {
-		const sub = lowerArgs.find((a) => !a.startsWith("-"));
+		const sub = lowerArgs.find((a) => a.length > 0 && !a.startsWith("-"));
 		if (sub === "push") {
 			if (
 				lowerArgs.some(
@@ -166,7 +167,7 @@ export function classifyExecRiskTier(
 		) {
 			return "destructive";
 		}
-		if (sub === "branch" && args.some((a) => a.trim() === "-D")) {
+		if (sub === "branch" && safeArgs.some((a) => a === "-D")) {
 			return "destructive";
 		}
 		if (

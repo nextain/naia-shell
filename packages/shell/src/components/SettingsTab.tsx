@@ -8230,7 +8230,7 @@ export function SettingsTab() {
 						)}
 
 					</div>
-					{!isWebMode() && enableTools && <DevicePairingSection />}
+					{!usesWebAgentCore() && enableTools && <DevicePairingSection />}
 					<div className="settings-field" data-testid="thinking-level-section">
 						<label id="thinking-level-label">
 							{t("settings.thinkingLevel")}

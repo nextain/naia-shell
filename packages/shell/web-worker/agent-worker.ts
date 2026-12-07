@@ -38,6 +38,7 @@ import {
 import {
 	type ActiveSlideRequestContext,
 	type AdkSnapshot,
+	type DirLike,
 	EMPTY_ADK_SNAPSHOT,
 	buildKioskSystemPromptFromSnapshot,
 	buildWebSystemPromptFromSnapshot,
@@ -718,7 +719,10 @@ self.addEventListener("message", (event: MessageEvent) => {
 						: undefined;
 			if (nextApiKey) webSearchConfig.apiKey = nextApiKey;
 		};
-		const getOpfsRoot = () => navigator.storage.getDirectory();
+		const getAdkRoot = async (): Promise<DirLike> =>
+			masNativeAdk
+				? (makeMasAdkDirectoryHandle() as unknown as DirLike)
+				: navigator.storage.getDirectory();
 		const skillsCache = createAdkSkillsCache();
 		const refresh = async (rawLine: string) => {
 			try {
@@ -740,7 +744,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 			if (kiosk) await (await kiosk).refresh(activeSlideContext);
 			snapshot = pushedSnapshot
 				? pushedSnapshot
-				: await readAdkSnapshot(getOpfsRoot, { skillsCache });
+				: await readAdkSnapshot(getAdkRoot, { skillsCache });
 			activeEnableThinking = resolveWebChatTurnEnableThinking(
 				rawLine,
 				snapshot.configText,

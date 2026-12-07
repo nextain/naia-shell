@@ -255,6 +255,7 @@ describe("ChatArea approval code hardening", () => {
 	});
 
 	it("#2 skill_ax_doc_write replies denied when requestApproval throws", async () => {
+		localStorage.setItem("naia-ax-strict-approval", "true");
 		const manager = getSharedChatCodeApprovalManager();
 		approvalSpy = vi
 			.spyOn(manager, "requestApproval")

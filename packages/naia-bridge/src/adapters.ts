@@ -516,9 +516,24 @@ export class ExecutionManager {
 			return;
 		}
 
+		const isCliAdapter = req.adapter !== "local-openai" && req.adapter !== "ssh";
 		let resolvedCwd: string | undefined;
 		if (req.cwd !== undefined) {
 			const validated = validateWorkspaceCwd(req.cwd, this.workspaceAllow);
+			if (!validated) {
+				callbacks.onError("invalid_cwd", "Workspace path is not in --workspace-allow");
+				return;
+			}
+			resolvedCwd = validated;
+		} else if (isCliAdapter) {
+			if (this.workspaceAllow.length === 0) {
+				callbacks.onError(
+					"workspace_not_configured",
+					"No workspace directories are configured (--workspace-allow is required)",
+				);
+				return;
+			}
+			const validated = validateWorkspaceCwd(this.workspaceAllow[0], this.workspaceAllow);
 			if (!validated) {
 				callbacks.onError("invalid_cwd", "Workspace path is not in --workspace-allow");
 				return;
@@ -555,7 +570,7 @@ export class ExecutionManager {
 			} else if (req.adapter === "ssh") {
 				await this.runSsh(req, callbacks, controller.signal);
 			} else {
-				await this.runCli(req, resolvedCwd, callbacks, controller.signal);
+				await this.runCli(req, resolvedCwd as string, callbacks, controller.signal);
 			}
 		} finally {
 			clearTimeout(timeout);
@@ -568,7 +583,7 @@ export class ExecutionManager {
 
 	private async runCli(
 		req: ChatTurnRequest,
-		cwd: string | undefined,
+		cwd: string,
 		callbacks: TurnCallbacks,
 		signal: AbortSignal,
 	): Promise<void> {

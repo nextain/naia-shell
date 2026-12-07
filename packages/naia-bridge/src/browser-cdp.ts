@@ -325,7 +325,12 @@ async function resolveTargetWsUrl(options: BrowserCdpOptions, targetId?: string)
 		throw new BrowserCdpError(404, "target_not_found", "No inspectable browser page target found");
 	}
 	const wsParsed = new URL(target.webSocketDebuggerUrl);
-	if (wsParsed.hostname !== "127.0.0.1" && wsParsed.hostname !== "localhost" && wsParsed.hostname !== "::1") {
+	if (
+		wsParsed.hostname !== "127.0.0.1" &&
+		wsParsed.hostname !== "localhost" &&
+		wsParsed.hostname !== "::1" &&
+		wsParsed.hostname !== "[::1]"
+	) {
 		throw new BrowserCdpError(403, "cdp_ws_blocked", "CDP WebSocket URL must be loopback");
 	}
 	return { target, wsUrl: target.webSocketDebuggerUrl };

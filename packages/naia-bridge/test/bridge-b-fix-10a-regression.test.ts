@@ -413,6 +413,7 @@ process.stdin.on("end", () => {
 			pairingStore,
 			executionManager,
 			turnHooks,
+			workspaceAllow: [workspaceDir],
 			heartbeatMs: 0,
 			webSocketFactory: () => fakeWs,
 		});

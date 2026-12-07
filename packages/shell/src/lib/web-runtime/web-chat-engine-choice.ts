@@ -169,10 +169,14 @@ async function hydrateStoredLocalBridge(
 			const autoStart =
 				deps?.autoStartDesktopBridge ??
 				(async () => {
-					const { autoStartAndPairDesktopBridge } = await import(
-						"./local-bridge-desktop-ipc"
-					);
-					return autoStartAndPairDesktopBridge();
+					const [{ loadLocalBridgeConfig }, { autoStartAndPairDesktopBridge }] =
+						await Promise.all([
+							import("./local-bridge-client"),
+							import("./local-bridge-desktop-ipc"),
+						]);
+					return autoStartAndPairDesktopBridge({
+						persistToken: loadLocalBridgeConfig().persistToken,
+					});
 				});
 			const res = await autoStart();
 			if (myEpoch !== installEpoch || readStored() !== "local-bridge") {

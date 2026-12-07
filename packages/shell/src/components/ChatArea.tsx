@@ -7258,7 +7258,7 @@ export function ChatArea({
 									webCloudRecovery) && (
 									<WebModelStatusBar
 										scrollDuringSetup={webWorkspacePending}
-										offerCloudRecovery={usesWebAgentCore() && !isKioskDemo()}
+										offerCloudRecovery={isWebMode() && !isKioskDemo()}
 										cloudRecoveryOnly={webCloudRecovery}
 										onRetry={canStartLocalModel ? startLocalModel : undefined}
 										onSwitchModel={

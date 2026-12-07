@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +9,13 @@ import { createBgmPlaybackPort } from "../bgm-playback";
 import { executeBgmSkill } from "../bgm-skill";
 import { browserHostTools } from "../browser-host-skill";
 import { isReadyToChat } from "../config";
+import {
+	loadLocalBridgeConfig,
+	saveLocalBridgeConfig,
+} from "../web-runtime/local-bridge-client";
+import * as desktopBridgeIpc from "../web-runtime/local-bridge-desktop-ipc";
 import { setMasWebCoreForTests } from "../web-runtime/mas-web-core";
+import { usesWebAgentCore } from "../web-runtime/web-assets";
 import {
 	forgetInstalledChatEngineForTests,
 	syncWebChatEngineWithAuth,
@@ -221,6 +229,105 @@ describe("B-FIX-10C regressions ([H3], [H4], [M1], [L1])", () => {
 			const help = screen.getByTestId("local-bridge-pair-help");
 			expect(help.textContent).toContain("npx @nextain/naia-bridge");
 			expect(help.textContent).not.toContain("node ./bin/naia-bridge.mjs");
+		});
+	});
+
+	describe("[R9-H5] DevicePairingSection MAS gating", () => {
+		it("gates DevicePairingSection on !usesWebAgentCore() so MAS does not mount it or invoke device_list", () => {
+			const settingsTabSrc = readFileSync(
+				resolve(__dirname, "../../components/SettingsTab.tsx"),
+				"utf8",
+			);
+			expect(settingsTabSrc).toContain(
+				"{!usesWebAgentCore() && enableTools && <DevicePairingSection />}",
+			);
+			expect(settingsTabSrc).not.toContain(
+				"{!isWebMode() && enableTools && <DevicePairingSection />}",
+			);
+
+			setMasWebCoreForTests(true);
+			expect(usesWebAgentCore()).toBe(true);
+			setMasWebCoreForTests(false);
+			expect(usesWebAgentCore()).toBe(false);
+		});
+	});
+
+	describe("[R9-M2] hydrateStoredLocalBridge preserves persistToken on desktop auto-start fallback", () => {
+		it("passes persistToken: true to autoStartAndPairDesktopBridge when persisted config has persistToken: true", async () => {
+			setWebChatEngine("local-bridge");
+			saveLocalBridgeConfig({
+				...loadLocalBridgeConfig(),
+				baseUrl: "http://127.0.0.1:41234",
+				persistToken: true,
+			});
+			const spy = vi
+				.spyOn(desktopBridgeIpc, "autoStartAndPairDesktopBridge")
+				.mockResolvedValue({
+					ok: true,
+					baseUrl: "http://127.0.0.1:54321",
+					token: "repaired-token",
+					snapshot: {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 54321,
+						pairingCode: null,
+						bridgeId: "bridge-1",
+						error: null,
+					},
+				});
+			const activateLocalBridge = vi.fn();
+
+			const status = await syncWebChatEngineWithStoredChoice({
+				hasLocalBridgeToken: () => true,
+				canAutoStartDesktopBridge: () => true,
+				probeLocalBridgeHealth: async () => ({ ok: false }),
+				activateLocalBridge,
+			});
+
+			expect(status).toBe("ready");
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy).toHaveBeenCalledWith({ persistToken: true });
+			expect(activateLocalBridge).toHaveBeenCalledWith({
+				baseUrl: "http://127.0.0.1:54321",
+			});
+		});
+
+		it("passes persistToken: false when persisted config has persistToken: false", async () => {
+			setWebChatEngine("local-bridge");
+			saveLocalBridgeConfig({
+				...loadLocalBridgeConfig(),
+				baseUrl: "http://127.0.0.1:41234",
+				persistToken: false,
+			});
+			const spy = vi
+				.spyOn(desktopBridgeIpc, "autoStartAndPairDesktopBridge")
+				.mockResolvedValue({
+					ok: true,
+					baseUrl: "http://127.0.0.1:54322",
+					token: "session-token",
+					snapshot: {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 54322,
+						pairingCode: null,
+						bridgeId: "bridge-2",
+						error: null,
+					},
+				});
+			const activateLocalBridge = vi.fn();
+
+			const status = await syncWebChatEngineWithStoredChoice({
+				hasLocalBridgeToken: () => true,
+				canAutoStartDesktopBridge: () => true,
+				probeLocalBridgeHealth: async () => ({ ok: false }),
+				activateLocalBridge,
+			});
+
+			expect(status).toBe("ready");
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy).toHaveBeenCalledWith({ persistToken: false });
 		});
 	});
 });

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validateAdapterId } from "./adapter-registry.js";
-import type { AdapterId, ChatMessage } from "./adapters.js";
+import { type AdapterId, type ChatMessage, validateSessionId } from "./adapters.js";
 
 /**
  * Maximum allowed relay frame size in UTF-8 bytes (1 MiB).
@@ -358,6 +358,10 @@ export interface ChatStreamRequestFrame {
 	messages?: ChatMessage[];
 	prompt?: string;
 	cwd?: string;
+	sessionId?: string;
+	autoApprove?: boolean;
+	memoryNamespace?: string;
+	approvalToken?: string;
 }
 
 export interface ChatDeltaFrame {
@@ -369,6 +373,7 @@ export interface ChatDeltaFrame {
 export interface ChatDoneFrame {
 	type: "chat_done";
 	requestId: string;
+	sessionId?: string;
 }
 
 export interface ChatErrorFrame {
@@ -1100,6 +1105,11 @@ export function parseRelayFrame(
 				!isOptionalString(obj.endpoint) ||
 				!isOptionalString(obj.prompt) ||
 				!isOptionalString(obj.cwd) ||
+				!isOptionalString(obj.sessionId) ||
+				(obj.sessionId !== undefined && !validateSessionId(obj.sessionId)) ||
+				(obj.autoApprove !== undefined && typeof obj.autoApprove !== "boolean") ||
+				!isOptionalString(obj.memoryNamespace) ||
+				!isOptionalString(obj.approvalToken) ||
 				(obj.messages !== undefined && !isValidMessages(obj.messages))
 			) {
 				return {
@@ -1122,6 +1132,10 @@ export function parseRelayFrame(
 					...(obj.messages !== undefined ? { messages: obj.messages } : {}),
 					...(obj.prompt !== undefined ? { prompt: obj.prompt } : {}),
 					...(obj.cwd !== undefined ? { cwd: obj.cwd } : {}),
+					...(obj.sessionId !== undefined ? { sessionId: obj.sessionId } : {}),
+					...(obj.autoApprove !== undefined ? { autoApprove: obj.autoApprove } : {}),
+					...(obj.memoryNamespace !== undefined ? { memoryNamespace: obj.memoryNamespace } : {}),
+					...(obj.approvalToken !== undefined ? { approvalToken: obj.approvalToken } : {}),
 				},
 			};
 		}
@@ -1146,7 +1160,11 @@ export function parseRelayFrame(
 		}
 
 		case "chat_done": {
-			if (!isNonEmptyString(obj.requestId)) {
+			if (
+				!isNonEmptyString(obj.requestId) ||
+				!isOptionalString(obj.sessionId) ||
+				(obj.sessionId !== undefined && !validateSessionId(obj.sessionId))
+			) {
 				return {
 					ok: false,
 					code: "invalid_frame",
@@ -1159,6 +1177,7 @@ export function parseRelayFrame(
 				frame: {
 					type: "chat_done",
 					requestId: obj.requestId,
+					...(obj.sessionId !== undefined ? { sessionId: obj.sessionId } : {}),
 				},
 			};
 		}

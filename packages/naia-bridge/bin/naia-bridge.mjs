@@ -207,6 +207,9 @@ async function main() {
 			pairingStore: handle.pairingStore,
 			executionManager: handle.executionManager,
 			turnHooks,
+			workspaceAllow: opts.workspaceAllow,
+			requireApproval: opts.requireApproval,
+			approvalCoordinator: handle.approvalCoordinator,
 			pairingCodeHash: hashPairingCode(handle.pairingCode),
 			localBaseUrl: baseUrl,
 		});
