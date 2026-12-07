@@ -161,7 +161,7 @@ function webAdkPlugin(): Plugin {
 }
 
 
-function virtualAgentWorkerPlugin(mode: string): Plugin {
+function virtualAgentWorkerPlugin(useWebAgentCore: boolean): Plugin {
 	const virtualId = "virtual:naia-agent-worker";
 	const resolvedVirtualId = `\0${virtualId}`;
 
@@ -169,7 +169,7 @@ function virtualAgentWorkerPlugin(mode: string): Plugin {
 		name: "virtual-naia-agent-worker",
 		resolveId(id: string) {
 			if (id === virtualId) {
-				if (mode === "web") {
+				if (useWebAgentCore) {
 					return workerPath;
 				}
 				return resolvedVirtualId;
@@ -314,14 +314,18 @@ const port = readPositiveIntegerEnv("PLAYWRIGHT_PORT", 1420, { max: 65534 });
 
 export default defineConfig(async ({ mode, command }) => {
 	const isWeb = mode === "web";
+	const isMasWebCore =
+		process.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
+		process.env.VITE_NAIA_MAS_WEB_CORE === "true";
+	const useWebAgentCore = isWeb || isMasWebCore;
 	let revision = "unknown";
 	try {
 		revision = execFileSync("git", ["rev-parse", "--short=8", "HEAD"], { cwd: __dirname, encoding: "utf8" }).trim();
 	} catch { /* source archives may not include git metadata */ }
-	if (isWeb && !process.env.VITE_NAIA_WEB_LLM) {
+	if (useWebAgentCore && !process.env.VITE_NAIA_WEB_LLM) {
 		process.env.VITE_NAIA_WEB_LLM = "webllm";
 	}
-	const agentDir = isWeb ? resolveWebAgentDir(process.env) : null;
+	const agentDir = useWebAgentCore ? resolveWebAgentDir(process.env) : null;
 	const workspaceRoot = searchForWorkspaceRoot(process.cwd());
 	const fsAllow = [workspaceRoot];
 	try {
@@ -346,7 +350,7 @@ export default defineConfig(async ({ mode, command }) => {
 		plugins: [
 			react(),
 			...(command === "build" && !isWeb ? [desktopPublicAssetsPlugin()] : []),
-			virtualAgentWorkerPlugin(mode),
+			virtualAgentWorkerPlugin(useWebAgentCore),
 			axEmbedCssPlugin(
 				embedPaths,
 				[path.resolve(__dirname, "src/apps/ax-dashboard/*.tsx")],
@@ -423,23 +427,27 @@ export default defineConfig(async ({ mode, command }) => {
 				...(!useEmbedFallback
 					? { [EMBED_SPECIFIER]: embedPaths.entry }
 					: {}),
-				...(isWeb && agentDir
+				...(useWebAgentCore && agentDir
 					? {
 							"@naia-agent": path.join(agentDir, "src/main"),
 						}
 					: {}),
 			},
 		},
-		...(isWeb
+		...(useWebAgentCore
 			? {
 					worker: {
 						format: "es" as const,
 					},
-					preview: {
-						headers: {
-							"Content-Security-Policy": WEB_CSP,
-						},
-					},
+					...(isWeb
+						? {
+								preview: {
+									headers: {
+										"Content-Security-Policy": WEB_CSP,
+									},
+								},
+							}
+						: {}),
 				}
 			: {}),
 	};

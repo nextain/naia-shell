@@ -1,5 +1,6 @@
 {
   "agentCommit": "bfa2aa956fc356b50f853c03316faf1b773d0f9e",
+  "webAgentCommit": "b5adafd97024980a083e8dfc23fa8f4272dbb88e",
   "protoSha256": "6fb0b1f9b249e41fc16c7a0f673bbb2a82f52cb7c0977773bf03e9e297e2b175",
   "memoryCommit": "ab1f8002d31bffacf4779760eda727cc57a658a8",
   "memoryVersion": "0.1.4"

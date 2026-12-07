@@ -1,10 +1,15 @@
 {
 	"bundle": {
 		"createUpdaterArtifacts": false,
+		"externalBin": [],
+		"resources": {},
 		"targets": ["app"],
 		"macOS": {
 			"infoPlist": "Info.plist",
 			"entitlements": "entitlements.mas.plist"
 		}
+	},
+	"plugins": {
+		"updater": null
 	}
 }

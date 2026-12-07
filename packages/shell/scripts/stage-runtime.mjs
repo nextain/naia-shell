@@ -420,7 +420,8 @@ export function generateConf(
 			row.createUpdaterArtifacts ??
 			matrix.common.createUpdaterArtifacts,
 		targets: storeProfile?.targets ? [...storeProfile.targets] : [...row.targets],
-		resources,
+		resources: store === "mas" ? {} : resources,
+		...(store === "mas" ? { externalBin: [] } : {}),
 		...installer,
 	};
 	if (storeProfile?.macOS) {

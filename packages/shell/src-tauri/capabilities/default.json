@@ -34,7 +34,6 @@
 		"deep-link:default",
 		"process:default",
 		"store:default",
-		"stt:default",
-		"updater:default"
+		"stt:default"
 	]
 }

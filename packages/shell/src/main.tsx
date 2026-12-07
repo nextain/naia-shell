@@ -13,6 +13,7 @@ import {
 	getWebBasePath,
 	isWebMode,
 	syncWebModeRootAttribute,
+	usesWebAgentCore,
 } from "./lib/web-runtime/web-assets";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
@@ -75,7 +76,8 @@ if (!isWebMode() && "__TAURI_INTERNALS__" in window) {
 
 async function bootstrap() {
 	// Complete OAuth's workspace write before App hydrates the browser cache.
-	if (isWebMode() && !isKioskDemo()) {
+	// MAS builds (VITE_NAIA_MAS_WEB_CORE=1) also run the in-webview Web+Bridge agent core.
+	if (usesWebAgentCore() && !isKioskDemo()) {
 		const [{ bootWebRuntimeAndModel }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
 			await Promise.all([
 				import("./lib/web-runtime/auto-install"),

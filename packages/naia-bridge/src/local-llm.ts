@@ -161,7 +161,33 @@ const FORWARDED_COMPLETION_FIELDS = [
 	"stream_options",
 	"response_format",
 	"seed",
+	"gpuIndex",
 ] as const;
+
+export function resolveGpuUrlFromEnv(
+	gpuIndex: number,
+	env: NodeJS.ProcessEnv = process.env,
+): string | null {
+	const raw = env.NAIA_LOCAL_LLM_GPU_URLS?.trim();
+	if (!raw || !Number.isInteger(gpuIndex) || gpuIndex < 0) return null;
+	if (raw.startsWith("{")) {
+		try {
+			const parsed = JSON.parse(raw) as Record<string, unknown>;
+			const val = parsed[String(gpuIndex)];
+			return typeof val === "string" && val.trim() ? val.trim() : null;
+		} catch {
+			return null;
+		}
+	}
+	for (const entry of raw.split(",")) {
+		const eq = entry.indexOf("=");
+		if (eq <= 0) continue;
+		const k = entry.slice(0, eq).trim();
+		const v = entry.slice(eq + 1).trim();
+		if (k === String(gpuIndex) && v) return v;
+	}
+	return null;
+}
 
 export async function proxyLocalLlmChatCompletions(
 	body: Record<string, unknown>,
@@ -170,6 +196,18 @@ export async function proxyLocalLlmChatCompletions(
 ): Promise<void> {
 	const configs = resolveLocalLlmProviders(options.env, options.providers);
 	let rawEndpoint = typeof body.endpoint === "string" && body.endpoint.trim() ? body.endpoint.trim() : "";
+
+	if (
+		!rawEndpoint &&
+		typeof body.gpuIndex === "number" &&
+		Number.isInteger(body.gpuIndex) &&
+		body.gpuIndex >= 0
+	) {
+		const gpuUrl = resolveGpuUrlFromEnv(body.gpuIndex, options.env);
+		if (gpuUrl) {
+			rawEndpoint = gpuUrl;
+		}
+	}
 
 	if (!rawEndpoint && typeof body.provider === "string" && body.provider.trim()) {
 		const matched = configs.find((c) => c.id === body.provider);

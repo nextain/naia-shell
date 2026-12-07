@@ -199,8 +199,19 @@ export function measureBundle({
 		entryGzipBytes: gzipSync(entry).byteLength,
 		distBytes: directoryBytes(distDirectory),
 	};
+	const isMasWebCore =
+		process.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
+		process.env.VITE_NAIA_MAS_WEB_CORE === "true";
+	const effectiveBudget = {
+		entryRawBytes: budget.entryRawBytes,
+		entryGzipBytes: budget.entryGzipBytes,
+		distBytes:
+			isMasWebCore && Number.isSafeInteger(budget.masDistBytes) && budget.masDistBytes > 0
+				? budget.masDistBytes
+				: budget.distBytes,
+	};
 	const checks = Object.fromEntries(
-		Object.entries(budget).map(([name, limit]) => [
+		Object.entries(effectiveBudget).map(([name, limit]) => [
 			name,
 			{
 				actual: measurements[name],

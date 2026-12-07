@@ -24,6 +24,7 @@ mod ego_host;
 mod ego_host_bridge;
 mod herdr;
 mod memory;
+mod mas_adk_ipc;
 mod naia_bridge_sidecar;
 mod ollama_runtime;
 mod platform;
@@ -14584,10 +14585,22 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_stt::init());
 
-    // Flatpak manages its own updates; skip updater plugin in Flatpak builds.
-    // The isolated dev instance must never self-update either (#425).
-    if !is_flatpak && !debug_e2e_enabled() && !development_instance_enabled() {
-        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    // Flatpak and store channels (MAS/MS Store/Steam/Play Store) manage their own updates.
+    // Enforce 3-layer guard (compile-time Cargo feature + NAIA_BUILD_CHANNEL + runtime check).
+    #[cfg(feature = "builtin-updater")]
+    {
+        let build_channel = option_env!("NAIA_BUILD_CHANNEL").unwrap_or("direct");
+        let is_store_channel = matches!(
+            build_channel,
+            "mas" | "msstore" | "steam" | "playstore" | "flatpak"
+        );
+        if !is_store_channel
+            && !is_flatpak
+            && !debug_e2e_enabled()
+            && !development_instance_enabled()
+        {
+            builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        }
     }
     #[cfg(feature = "webdriver-e2e")]
     {
@@ -14688,6 +14701,14 @@ pub fn run() {
             naia_bridge_sidecar::naia_bridge_sidecar_status,
             naia_bridge_sidecar::naia_bridge_sidecar_start,
             naia_bridge_sidecar::naia_bridge_sidecar_stop,
+            mas_adk_ipc::memory_save_fact,
+            mas_adk_ipc::knowledge_store_markdown,
+            mas_adk_ipc::adk_list_dir,
+            mas_adk_ipc::adk_read_file,
+            mas_adk_ipc::knowledge_read_sources,
+            mas_adk_ipc::append_conversation_messages,
+            mas_adk_ipc::naia_bridge_get_config,
+            mas_adk_ipc::naia_bridge_set_config,
             list_audio_output_devices,
             detect_gpu_vram,
             generate_oauth_state,
