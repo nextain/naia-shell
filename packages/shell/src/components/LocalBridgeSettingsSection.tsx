@@ -242,6 +242,22 @@ export function LocalBridgeSettingsSection({
 					setDesktopWorkspaceAllow(desktopCfg.workspace_allow.join(", "));
 					setDesktopAllowExec(desktopCfg.allow_exec);
 					setDesktopAllowBrowser(desktopCfg.allow_browser);
+					if (desktopCfg.relay_url || desktopCfg.transport_mode === "relay") {
+						setConfig((prev) => {
+							const next: LocalBridgeConfig = {
+								...prev,
+								...(desktopCfg.transport_mode === "relay" ||
+								desktopCfg.transport_mode === "http"
+									? { transportMode: desktopCfg.transport_mode }
+									: {}),
+								...(desktopCfg.relay_url
+									? { relayUrl: desktopCfg.relay_url }
+									: {}),
+							};
+							saveLocalBridgeConfig(next);
+							return next;
+						});
+					}
 				})
 				.catch(() => {
 					// Ignore initial config hydration errors
@@ -329,17 +345,22 @@ export function LocalBridgeSettingsSection({
 		nextWorkspaceAllowText: string,
 		nextAllowExec: boolean,
 		nextAllowBrowser: boolean,
+		configOverrides?: Partial<LocalBridgeConfig>,
 	) => {
 		if (!desktopAvailable) return;
 		const adkPath = getAdkPath()?.trim() ?? "";
 		if (!adkPath) return;
+		const effectiveConfig: LocalBridgeConfig = {
+			...config,
+			...configOverrides,
+		};
 		void setDesktopLocalBridgeConfig(
 			adkPath,
 			{
-				base_url: config.baseUrl || null,
-				transport_mode: config.transportMode ?? "http",
-				relay_url: config.relayUrl ?? null,
-				bridge_id: config.bridgeId ?? null,
+				base_url: effectiveConfig.baseUrl || null,
+				transport_mode: effectiveConfig.transportMode ?? "http",
+				relay_url: effectiveConfig.relayUrl?.trim() || null,
+				bridge_id: effectiveConfig.bridgeId?.trim() || null,
 				workspace_allow: parseWorkspaceAllowList(nextWorkspaceAllowText),
 				allow_exec: nextAllowExec,
 				allow_browser: nextAllowBrowser,
@@ -365,7 +386,7 @@ export function LocalBridgeSettingsSection({
 				relayUrl:
 					config.transportMode === "relay" && config.relayUrl?.trim()
 						? config.relayUrl.trim()
-						: undefined,
+						: "",
 			});
 			if (!res.ok) {
 				if (res.externalLoopbackRequired) {
@@ -796,12 +817,18 @@ export function LocalBridgeSettingsSection({
 						id="local-bridge-transport-mode"
 						data-testid="local-bridge-transport-mode"
 						value={config.transportMode === "relay" ? "relay" : "http"}
-						onChange={(e) =>
+						onChange={(e) => {
+							const nextMode = e.target.value === "relay" ? "relay" : "http";
 							updateConfig({
-								transportMode:
-									e.target.value === "relay" ? "relay" : "http",
-							})
-						}
+								transportMode: nextMode,
+							});
+							persistDesktopPermissions(
+								desktopWorkspaceAllow,
+								desktopAllowExec,
+								desktopAllowBrowser,
+								{ transportMode: nextMode },
+							);
+						}}
 					>
 						<option value="http">{t("localBridge.transportHttp")}</option>
 						<option value="relay">{t("localBridge.transportRelay")}</option>
@@ -819,7 +846,16 @@ export function LocalBridgeSettingsSection({
 								type="text"
 								data-testid="local-bridge-relay-url"
 								value={config.relayUrl ?? ""}
-								onChange={(e) => updateConfig({ relayUrl: e.target.value })}
+								onChange={(e) => {
+									const nextRelayUrl = e.target.value;
+									updateConfig({ relayUrl: nextRelayUrl });
+									persistDesktopPermissions(
+										desktopWorkspaceAllow,
+										desktopAllowExec,
+										desktopAllowBrowser,
+										{ relayUrl: nextRelayUrl },
+									);
+								}}
 								placeholder="wss://api.naia.land/relay"
 							/>
 						</div>
@@ -832,7 +868,16 @@ export function LocalBridgeSettingsSection({
 								type="text"
 								data-testid="local-bridge-bridge-id"
 								value={config.bridgeId ?? ""}
-								onChange={(e) => updateConfig({ bridgeId: e.target.value })}
+								onChange={(e) => {
+									const nextBridgeId = e.target.value;
+									updateConfig({ bridgeId: nextBridgeId });
+									persistDesktopPermissions(
+										desktopWorkspaceAllow,
+										desktopAllowExec,
+										desktopAllowBrowser,
+										{ bridgeId: nextBridgeId },
+									);
+								}}
 								placeholder="br_..."
 							/>
 						</div>

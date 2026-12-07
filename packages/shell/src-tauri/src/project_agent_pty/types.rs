@@ -67,6 +67,7 @@ pub(super) const CODING_APPS: &[CodingAppSpec] = &[
 ];
 
 const DISALLOWED_CUSTOM_APP_IDS: &[&str] = &[
+    // Shells & privilege/env wrappers
     "sh",
     "bash",
     "zsh",
@@ -83,8 +84,59 @@ const DISALLOWED_CUSTOM_APP_IDS: &[&str] = &[
     "wsl",
     "sudo",
     "su",
+    "doas",
     "env",
+    // Scripting interpreters & runtimes
+    "python",
+    "python3",
+    "python2",
+    "py",
+    "node",
+    "deno",
+    "bun",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "awk",
+    "osascript",
+    "busybox",
+    // Multiplexers & network/exec tools
+    "tmux",
+    "screen",
+    "git",
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "ssh",
+    "scp",
+    "find",
+    "xargs",
+    "npx",
+    "timeout",
+    "nohup",
+    "nice",
 ];
+
+const DISALLOWED_VERSIONED_INTERPRETER_PREFIXES: &[&str] = &[
+    "python",
+    "node",
+    "perl",
+    "ruby",
+    "php",
+];
+
+fn is_versioned_interpreter(app_id: &str) -> bool {
+    DISALLOWED_VERSIONED_INTERPRETER_PREFIXES.iter().any(|prefix| {
+        match app_id.strip_prefix(prefix) {
+            Some(suffix) if !suffix.is_empty() => {
+                suffix.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            }
+            _ => false,
+        }
+    })
+}
 
 fn is_valid_custom_app_id(app_id: &str) -> bool {
     if app_id.is_empty() || app_id.len() > 64 {
@@ -100,7 +152,7 @@ fn is_valid_custom_app_id(app_id: &str) -> bool {
     {
         return false;
     }
-    !DISALLOWED_CUSTOM_APP_IDS.contains(&app_id)
+    !DISALLOWED_CUSTOM_APP_IDS.contains(&app_id) && !is_versioned_interpreter(app_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1150,5 +1202,59 @@ mod tests {
     fn project_agent_lookup_error_preserves_missing_and_mismatch_codes() {
         assert_eq!(project_session_lookup_error(false), "session_missing");
         assert_eq!(project_session_lookup_error(true), "session_mismatch");
+    }
+
+    #[test]
+    fn custom_app_id_blocks_interpreters_network_tools_and_versioned_prefixes() {
+        for blocked in [
+            "python",
+            "python3",
+            "python2",
+            "python312",
+            "py",
+            "node",
+            "node22",
+            "deno",
+            "bun",
+            "ruby",
+            "ruby3",
+            "perl",
+            "perl5",
+            "php",
+            "php8",
+            "lua",
+            "awk",
+            "osascript",
+            "busybox",
+            "tmux",
+            "screen",
+            "git",
+            "doas",
+            "curl",
+            "wget",
+            "nc",
+            "ncat",
+            "ssh",
+            "scp",
+            "find",
+            "xargs",
+            "npx",
+            "timeout",
+            "nohup",
+            "nice",
+        ] {
+            assert!(
+                !is_valid_custom_app_id(blocked),
+                "expected custom app id '{blocked}' to be rejected"
+            );
+        }
+
+        // Legitimate coding agent IDs remain allowed.
+        for allowed in ["aider", "goose", "cline-cli", "my_agent_2"] {
+            assert!(
+                is_valid_custom_app_id(allowed),
+                "expected custom app id '{allowed}' to be allowed"
+            );
+        }
     }
 }

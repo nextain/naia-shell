@@ -129,7 +129,10 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			expect(getWebChatEngine()).toBe("local-bridge");
 		});
 		expect(getLocalBridgeAgent()).not.toBeNull();
-		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", undefined);
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", {
+			allowExec: false,
+			allowBrowser: false,
+		});
 		const calledUrls = fetchMock.mock.calls.map(([url]) => String(url));
 		expect(
 			calledUrls.filter((u) => u === "http://127.0.0.1:43123/v1/pair/exchange"),
@@ -396,5 +399,109 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		expect(screen.queryByTestId("local-bridge-desktop-download-note")).toBeNull();
 		expect(screen.getByTestId("local-bridge-execution-mode")).toBeTruthy();
 		expect(screen.getByTestId("local-bridge-install-guide")).toBeTruthy();
+	});
+
+	it("hydrates persisted desktop bridge permissions and relayUrl on restart when omitted from opts [R15-H1]", async () => {
+		localStorage.setItem("naia-adk-path", "/tmp/naia-adk-r15");
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_get_config") {
+				return {
+					base_url: "http://127.0.0.1:43123",
+					transport_mode: "relay",
+					relay_url: "wss://api.naia.land/relay",
+					bridge_id: "br_saved_1",
+					workspace_allow: ["/tmp/ws-alpha", "/tmp/ws-beta"],
+					allow_exec: true,
+					allow_browser: true,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 44123,
+					pairing_code: "654321",
+					bridge_id: "br_saved_1",
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			expect(String(input)).toBe("http://127.0.0.1:44123/v1/pair/exchange");
+			return jsonResponse({
+				token: "hydrated-tok-1",
+				tokenId: "tok-h1",
+				expiresAt: Date.now() + 86_400_000,
+			});
+		});
+
+		const result = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+
+		expect(result.ok).toBe(true);
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_get_config", {
+			adkPath: "/tmp/naia-adk-r15",
+		});
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", {
+			workspaceAllow: ["/tmp/ws-alpha", "/tmp/ws-beta"],
+			allowExec: true,
+			allowBrowser: true,
+			relayUrl: "wss://api.naia.land/relay",
+		});
+	});
+
+	it("forces HTTP loopback pairing in autoStartAndPairDesktopBridge even when localStorage transportMode is relay [R15-M2]", async () => {
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: false,
+				transportMode: "relay",
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_relay_1",
+			}),
+		);
+
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 45123,
+					pairing_code: "112233",
+					bridge_id: "br_relay_1",
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			expect(String(input)).toBe("http://127.0.0.1:45123/v1/pair/exchange");
+			expect(init?.method).toBe("POST");
+			return jsonResponse({
+				token: "loopback-pair-tok",
+				tokenId: "tok-lb-1",
+				expiresAt: Date.now() + 86_400_000,
+			});
+		});
+
+		const result = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+
+		expect(result.ok).toBe(true);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", {
+			relayUrl: "wss://api.naia.land/relay",
+		});
 	});
 });

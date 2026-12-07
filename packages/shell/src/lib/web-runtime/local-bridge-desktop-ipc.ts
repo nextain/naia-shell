@@ -46,6 +46,7 @@ export interface DesktopBridgeIpcDeps {
 	invokeFn?: DesktopIpcInvoke;
 	fetchImpl?: typeof fetch;
 	persistToken?: boolean;
+	adkPath?: string;
 	workspaceAllow?: string[];
 	allowExec?: boolean;
 	allowBrowser?: boolean;
@@ -317,6 +318,25 @@ export async function stopDesktopSidecar(
 	await invokeSidecarCommand("naia_bridge_sidecar_stop", deps);
 }
 
+function resolveDesktopAdkPath(
+	deps?: Pick<DesktopBridgeIpcDeps, "adkPath">,
+): string {
+	if (typeof deps?.adkPath === "string" && deps.adkPath.trim()) {
+		return deps.adkPath.trim();
+	}
+	if (typeof localStorage !== "undefined") {
+		try {
+			const stored = localStorage.getItem("naia-adk-path");
+			if (stored && stored.trim()) {
+				return stored.trim();
+			}
+		} catch {
+			// Ignore storage access errors
+		}
+	}
+	return "";
+}
+
 /**
  * Starts the embedded `naia-bridge` sidecar via Tauri IPC and immediately
  * exchanges the ephemeral 6-digit pairing code for a Bearer token [H3, H6, M8].
@@ -326,13 +346,59 @@ export async function stopDesktopSidecar(
 export async function autoStartAndPairDesktopBridge(
 	deps?: DesktopBridgeIpcDeps,
 ): Promise<AutoStartAndPairResult> {
+	let workspaceAllow = deps?.workspaceAllow;
+	let allowExec = deps?.allowExec;
+	let allowBrowser = deps?.allowBrowser;
+	let relayUrl = deps?.relayUrl;
+
+	const needsHydration =
+		workspaceAllow === undefined ||
+		allowExec === undefined ||
+		allowBrowser === undefined ||
+		relayUrl === undefined;
+
+	if (needsHydration) {
+		const adkPath = resolveDesktopAdkPath(deps);
+		if (adkPath) {
+			try {
+				const persisted = await getDesktopLocalBridgeConfig(adkPath, deps);
+				if (workspaceAllow === undefined && persisted.workspace_allow.length > 0) {
+					workspaceAllow = persisted.workspace_allow;
+				}
+				if (allowExec === undefined) {
+					allowExec = persisted.allow_exec;
+				}
+				if (allowBrowser === undefined) {
+					allowBrowser = persisted.allow_browser;
+				}
+				if (relayUrl === undefined) {
+					const persistedRelay =
+						persisted.transport_mode === "relay" || persisted.transport_mode == null
+							? persisted.relay_url?.trim()
+							: undefined;
+					if (persistedRelay) {
+						relayUrl = persistedRelay;
+					}
+				}
+			} catch {
+				// Best-effort hydration; ignore if unavailable or web mode
+			}
+		}
+		if (relayUrl === undefined) {
+			const webCfg = loadLocalBridgeConfig();
+			if (webCfg.transportMode === "relay" && webCfg.relayUrl?.trim()) {
+				relayUrl = webCfg.relayUrl.trim();
+			}
+		}
+	}
+
 	let snapshot: DesktopSidecarSnapshot;
 	try {
 		snapshot = await startDesktopLocalBridgeSidecar(deps, {
-			workspaceAllow: deps?.workspaceAllow,
-			allowExec: deps?.allowExec,
-			allowBrowser: deps?.allowBrowser,
-			relayUrl: deps?.relayUrl,
+			workspaceAllow,
+			allowExec,
+			allowBrowser,
+			relayUrl,
 		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -371,6 +437,7 @@ export async function autoStartAndPairDesktopBridge(
 		const pairRes = await pairLocalBridge(baseUrl, snapshot.pairingCode, {
 			persistToken: deps?.persistToken ?? false,
 			fetchImpl: deps?.fetchImpl,
+			transportMode: "http",
 		});
 		if (!pairRes.ok) {
 			return {

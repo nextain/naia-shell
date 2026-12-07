@@ -112,12 +112,49 @@ pub fn parse_ready_json(line: &str) -> Result<SidecarReadyPayload, String> {
     Ok(payload)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EffectiveSidecarFlags {
+    workspace_allow: Vec<String>,
+    allow_exec: bool,
+    allow_browser: bool,
+    relay_url: Option<String>,
+}
+
+impl EffectiveSidecarFlags {
+    fn from_config(cfg: &SidecarLaunchConfig) -> Self {
+        let workspace_allow = cfg
+            .workspace_allow
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let allow_exec = cfg.allow_exec == Some(true);
+        let allow_browser = cfg.allow_browser == Some(true);
+        let relay_url = cfg
+            .relay_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        Self {
+            workspace_allow,
+            allow_exec,
+            allow_browser,
+            relay_url,
+        }
+    }
+}
+
 struct RunningSidecar {
     child: Child,
     stdin: Option<ChildStdin>,
     host: String,
     port: u16,
     bridge_id: Option<String>,
+    flags: EffectiveSidecarFlags,
 }
 
 #[derive(Default)]
@@ -274,6 +311,7 @@ fn spawn_and_wait_for_ready(
         host: payload.host.clone(),
         port: payload.port,
         bridge_id: payload.bridge_id.clone(),
+        flags: EffectiveSidecarFlags::from_config(cfg),
     };
     Ok((running, payload))
 }
@@ -320,16 +358,26 @@ impl NaiaBridgeSidecarManager {
         }
 
         self.refresh_running();
-        if let Some(active) = &self.running {
-            return Ok(Some(SidecarStateSnapshot {
-                running: true,
-                mode: "embedded".to_string(),
-                host: Some(active.host.clone()),
-                port: Some(active.port),
-                pairing_code: None,
-                bridge_id: active.bridge_id.clone(),
-                error: None,
-            }));
+        let requested_flags = EffectiveSidecarFlags::from_config(cfg);
+        let needs_restart = if let Some(active) = &self.running {
+            if active.flags == requested_flags {
+                return Ok(Some(SidecarStateSnapshot {
+                    running: true,
+                    mode: "embedded".to_string(),
+                    host: Some(active.host.clone()),
+                    port: Some(active.port),
+                    pairing_code: None,
+                    bridge_id: active.bridge_id.clone(),
+                    error: None,
+                }));
+            }
+            true
+        } else {
+            false
+        };
+        if needs_restart {
+            // Requested launch flags changed; stop the running sidecar so a fresh one spawns [R15-M2].
+            self.stop()?;
         }
 
         if self.starting {
@@ -1173,6 +1221,61 @@ process.stdin.on("close", shutdown);
         assert!(!disabled_argv.contains(&"--allow-browser".to_string()));
         assert!(!disabled_argv.contains(&"--relay-url".to_string()));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_restarts_running_sidecar_when_launch_flags_change() {
+        let dir = make_temp_dir("config-change-restart");
+        let state_dir = dir.join("state");
+        let entry = resolve_or_create_node_entry(&dir);
+
+        let mut mgr = NaiaBridgeSidecarManager::new();
+        let base_cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: entry.to_string_lossy().to_string(),
+            state_dir: state_dir.to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: None,
+            allow_exec: Some(false),
+            allow_browser: Some(false),
+            relay_url: None,
+        };
+
+        let first = mgr
+            .start(base_cfg.clone())
+            .expect("initial start must succeed");
+        assert!(first.running);
+        let first_pid = mgr.active_pid().expect("first PID must be present");
+
+        // Changing allow_exec / relay_url must stop the old process and spawn a fresh one.
+        let updated_cfg = SidecarLaunchConfig {
+            allow_exec: Some(true),
+            relay_url: Some("wss://api.naia.land/relay".to_string()),
+            ..base_cfg
+        };
+        let restarted = mgr
+            .start(updated_cfg)
+            .expect("start with updated flags must restart sidecar");
+        assert!(restarted.running);
+        assert!(
+            restarted.pairing_code.is_some(),
+            "restarted sidecar must emit a fresh pairing code"
+        );
+        let second_pid = mgr.active_pid().expect("second PID must be present");
+        assert_ne!(
+            first_pid, second_pid,
+            "config-change restart must spawn a new sidecar process"
+        );
+
+        #[cfg(unix)]
+        {
+            let old_alive = unsafe { libc::kill(first_pid as libc::pid_t, 0) == 0 };
+            assert!(!old_alive, "previous sidecar PID {first_pid} must be terminated");
+        }
+
+        mgr.stop().expect("stop should cleanly terminate restarted sidecar");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

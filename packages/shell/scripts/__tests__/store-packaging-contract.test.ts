@@ -118,6 +118,8 @@ describe("3-store Tauri v2 overlays (MSIX, Steam, MAS)", () => {
 			"naia-bridge/package.json": "naia-bridge/package.json",
 			"naia-bridge/bin": "naia-bridge/bin",
 			"naia-bridge/dist": "naia-bridge/dist",
+			"naia-bridge/naia-mcp": "naia-bridge/naia-mcp",
+			"naia-bridge/node_modules": "naia-bridge/node_modules",
 		});
 
 		const tauriSchema = JSON.parse(
@@ -144,6 +146,8 @@ describe("3-store Tauri v2 overlays (MSIX, Steam, MAS)", () => {
 			"naia-bridge/package.json": "naia-bridge/package.json",
 			"naia-bridge/bin": "naia-bridge/bin",
 			"naia-bridge/dist": "naia-bridge/dist",
+			"naia-bridge/naia-mcp": "naia-bridge/naia-mcp",
+			"naia-bridge/node_modules": "naia-bridge/node_modules",
 		});
 	});
 
