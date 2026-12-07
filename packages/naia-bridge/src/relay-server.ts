@@ -445,7 +445,6 @@ export async function createRelayServer(
 				JSON.stringify({
 					ok: true,
 					service: "naia-relay",
-					bridges: bridges.size,
 				}),
 			);
 			return;

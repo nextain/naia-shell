@@ -339,7 +339,20 @@ self.addEventListener("message", (event: MessageEvent) => {
 			typeof data.token === "string" && data.token.trim()
 				? data.token.trim()
 				: null;
-		localBridgeConfig = baseUrl && token ? { baseUrl, token } : null;
+		const transportMode =
+			data.transportMode === "relay" ? ("relay" as const) : ("http" as const);
+		const relayUrl =
+			typeof data.relayUrl === "string" && data.relayUrl.trim()
+				? data.relayUrl.trim()
+				: undefined;
+		const bridgeId =
+			typeof data.bridgeId === "string" && data.bridgeId.trim()
+				? data.bridgeId.trim()
+				: undefined;
+		localBridgeConfig =
+			baseUrl && token
+				? { baseUrl, token, transportMode, relayUrl, bridgeId }
+				: null;
 		return;
 	}
 	if (

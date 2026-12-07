@@ -329,6 +329,10 @@ export function LocalBridgeSettingsSection({
 				createLocalBridgeAgent({
 					emit: emitWebEvent,
 					fetchImpl,
+					onApprovalRequired: async (challenge) => {
+						setStatusMessage(`승인 필요: ${challenge.summary}`);
+						return null;
+					},
 				}),
 			);
 			setWebChatEngine("local-bridge");
@@ -346,7 +350,11 @@ export function LocalBridgeSettingsSection({
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl);
+			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl, {
+				transportMode: config.transportMode,
+				relayUrl: config.relayUrl,
+				bridgeId: config.bridgeId,
+			});
 			await stopDesktopSidecar(desktopIpc);
 			setDesktopSnapshot((prev) =>
 				prev
@@ -419,6 +427,7 @@ export function LocalBridgeSettingsSection({
 				);
 				setWebChatEngine("local-bridge");
 				setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl }));
+				syncAgentWorkerBridgeConfig();
 				onBridgeActivated?.();
 				setStatusMessage("페어링 완료 · 로컬 브리지 두뇌 활성화됨");
 			} else {
@@ -433,7 +442,11 @@ export function LocalBridgeSettingsSection({
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl);
+			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl, {
+				transportMode: config.transportMode,
+				relayUrl: config.relayUrl,
+				bridgeId: config.bridgeId,
+			});
 			setPaired(false);
 			setEnabled(false);
 			setLocalBridgeAgent(null);
@@ -454,6 +467,10 @@ export function LocalBridgeSettingsSection({
 				createLocalBridgeAgent({
 					emit: emitWebEvent,
 					fetchImpl,
+					onApprovalRequired: async (challenge) => {
+						setStatusMessage(`승인 필요: ${challenge.summary}`);
+						return null;
+					},
 				}),
 			);
 			setWebChatEngine("local-bridge");

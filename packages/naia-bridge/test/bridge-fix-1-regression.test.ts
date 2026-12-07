@@ -53,7 +53,7 @@ describe("B-FIX-1 regression: hooks mutex, browser-cdp SSRF, naia-relay CLI, pac
 		}
 	});
 
-	it("blocks cloud metadata, loopback, link-local, and RFC1918/ULA SSRF URLs in validateNavigationUrl()", () => {
+	it("blocks cloud metadata, loopback, link-local, DNS rebinding, bridge port, and RFC1918/ULA SSRF URLs in validateNavigationUrl()", async () => {
 		const blockedUrls = [
 			"http://169.254.169.254/latest/meta-data/",
 			"http://10.0.0.1/admin",
@@ -69,27 +69,47 @@ describe("B-FIX-1 regression: hooks mutex, browser-cdp SSRF, naia-relay CLI, pac
 			"http://[::ffff:169.254.169.254]/",
 		];
 
+		const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+		const rebindingLookup = async () => [{ address: "169.254.169.254", family: 4 }];
+		const loopbackLookup = async () => [{ address: "127.0.0.1", family: 4 }];
+
 		for (const url of blockedUrls) {
-			expect(() => validateNavigationUrl(url)).toThrow(BrowserCdpError);
+			await expect(validateNavigationUrl(url)).rejects.toThrow(BrowserCdpError);
 		}
 
-		// Public URLs are allowed
-		expect(validateNavigationUrl("https://example.com/docs")).toBe("https://example.com/docs");
+		// DNS rebinding / CNAME to cloud metadata or loopback is blocked
+		await expect(
+			validateNavigationUrl("http://attacker.example/steal", { lookupImpl: rebindingLookup }),
+		).rejects.toThrow(BrowserCdpError);
+		await expect(
+			validateNavigationUrl("http://rebind.example/local", { lookupImpl: loopbackLookup }),
+		).rejects.toThrow(BrowserCdpError);
 
-		// Explicit opt-in for loopback / LAN
-		expect(validateNavigationUrl("http://127.0.0.1:5173/", { allowLoopback: true })).toBe(
-			"http://127.0.0.1:5173/",
-		);
-		expect(validateNavigationUrl("http://192.168.1.50:8080/", { allowLan: true })).toBe(
-			"http://192.168.1.50:8080/",
-		);
+		// Bridge's own port (3940) stays blocked even when allowLoopback is true
+		await expect(
+			validateNavigationUrl("http://127.0.0.1:3940/v1/exec", { allowLoopback: true }),
+		).rejects.toThrow(BrowserCdpError);
+
+		// Public URLs are allowed when DNS resolves to public IP
+		await expect(
+			validateNavigationUrl("https://example.com/docs", { lookupImpl: publicLookup }),
+		).resolves.toBe("https://example.com/docs");
+
+		// Explicit opt-in for loopback / LAN (non-bridge port)
+		await expect(
+			validateNavigationUrl("http://127.0.0.1:5173/", { allowLoopback: true }),
+		).resolves.toBe("http://127.0.0.1:5173/");
+		await expect(
+			validateNavigationUrl("http://192.168.1.50:8080/", { allowLan: true }),
+		).resolves.toBe("http://192.168.1.50:8080/");
+
 		// Cloud metadata stays blocked even with allowLan/allowLoopback
-		expect(() =>
+		await expect(
 			validateNavigationUrl("http://169.254.169.254/latest/meta-data/", {
 				allowLoopback: true,
 				allowLan: true,
 			}),
-		).toThrow(BrowserCdpError);
+		).rejects.toThrow(BrowserCdpError);
 	});
 
 	it("declares @nextain/naia-mcp dependency and naia-relay bin in package.json", async () => {

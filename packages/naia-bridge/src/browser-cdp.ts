@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import net from "node:net";
 import { validateOpenAiEndpoint } from "./security.js";
 
@@ -20,14 +21,25 @@ export interface BrowserCdpOptions {
 	allowBrowser?: boolean;
 	allowLoopback?: boolean;
 	allowLan?: boolean;
+	allowLoopbackPorts?: number[];
+	bridgePort?: number;
+	lookupImpl?: NavigationDnsLookup;
 	cdpUrl?: string;
 	env?: NodeJS.ProcessEnv;
 	fetchImpl?: typeof fetch;
 }
 
+export type NavigationDnsLookup = (
+	hostname: string,
+	options: { all: true },
+) => Promise<Array<{ address: string; family?: number }>>;
+
 export interface ValidateNavigationUrlOptions {
 	allowLoopback?: boolean;
 	allowLan?: boolean;
+	allowLoopbackPorts?: number[];
+	bridgePort?: number;
+	lookupImpl?: NavigationDnsLookup;
 }
 
 export interface BrowserTargetInfo {
@@ -119,10 +131,60 @@ function classifyIp(rawAddress: string): IpClassification {
 	return "always_blocked";
 }
 
-export function validateNavigationUrl(
+function assertLoopbackPortAllowed(
+	parsed: URL,
+	options: ValidateNavigationUrlOptions,
+): void {
+	const effectivePort = parsed.port
+		? Number.parseInt(parsed.port, 10)
+		: parsed.protocol === "https:"
+			? 443
+			: 80;
+	const bridgePort = options.bridgePort ?? 3940;
+	if (effectivePort === bridgePort) {
+		throw new BrowserCdpError(
+			403,
+			"ssrf_blocked",
+			`Navigation to bridge port ${bridgePort} is forbidden`,
+		);
+	}
+	if (
+		Array.isArray(options.allowLoopbackPorts) &&
+		options.allowLoopbackPorts.length > 0 &&
+		!options.allowLoopbackPorts.includes(effectivePort)
+	) {
+		throw new BrowserCdpError(
+			403,
+			"ssrf_blocked",
+			`Loopback port ${effectivePort} is not in allowLoopbackPorts`,
+		);
+	}
+}
+
+function assertIpAllowed(
+	ip: string,
+	parsed: URL,
+	options: ValidateNavigationUrlOptions,
+): void {
+	const kind = classifyIp(ip);
+	if (kind === "always_blocked") {
+		throw new BrowserCdpError(403, "ssrf_blocked", `Blocked IP address: ${ip}`);
+	}
+	if (kind === "loopback") {
+		if (!options.allowLoopback) {
+			throw new BrowserCdpError(403, "ssrf_blocked", `Loopback IP address blocked: ${ip}`);
+		}
+		assertLoopbackPortAllowed(parsed, options);
+	}
+	if (kind === "lan" && !options.allowLan) {
+		throw new BrowserCdpError(403, "ssrf_blocked", `Private/LAN IP address blocked: ${ip}`);
+	}
+}
+
+export async function validateNavigationUrl(
 	rawUrl: string,
 	options: ValidateNavigationUrlOptions = {},
-): string {
+): Promise<string> {
 	let parsed: URL;
 	try {
 		parsed = new URL(rawUrl);
@@ -155,6 +217,7 @@ export function validateNavigationUrl(
 		if (!options.allowLoopback) {
 			throw new BrowserCdpError(403, "ssrf_blocked", `Loopback navigation URL blocked: ${hostname}`);
 		}
+		assertLoopbackPortAllowed(parsed, options);
 		return parsed.toString();
 	}
 
@@ -166,16 +229,23 @@ export function validateNavigationUrl(
 	}
 
 	if (net.isIP(hostname) !== 0) {
-		const kind = classifyIp(hostname);
-		if (kind === "always_blocked") {
-			throw new BrowserCdpError(403, "ssrf_blocked", `Blocked IP address: ${hostname}`);
-		}
-		if (kind === "loopback" && !options.allowLoopback) {
-			throw new BrowserCdpError(403, "ssrf_blocked", `Loopback IP address blocked: ${hostname}`);
-		}
-		if (kind === "lan" && !options.allowLan) {
-			throw new BrowserCdpError(403, "ssrf_blocked", `Private/LAN IP address blocked: ${hostname}`);
-		}
+		assertIpAllowed(hostname, parsed, options);
+		return parsed.toString();
+	}
+
+	// Resolve hostname via DNS to prevent DNS-rebinding / CNAME SSRF bypasses (Spec §2.6).
+	const lookup = options.lookupImpl ?? ((host, opts) => dns.lookup(host, opts));
+	let resolved: Array<{ address: string; family?: number }>;
+	try {
+		resolved = await lookup(hostname, { all: true });
+	} catch {
+		throw new BrowserCdpError(403, "ssrf_blocked", `Failed to resolve navigation hostname: ${hostname}`);
+	}
+	if (!Array.isArray(resolved) || resolved.length === 0) {
+		throw new BrowserCdpError(403, "ssrf_blocked", `No DNS records for navigation hostname: ${hostname}`);
+	}
+	for (const entry of resolved) {
+		assertIpAllowed(entry.address, parsed, options);
 	}
 
 	return parsed.toString();
@@ -324,9 +394,12 @@ export async function browserNavigate(
 	options: BrowserCdpOptions & { targetId?: string } = {},
 ): Promise<{ ok: true; targetId: string; url: string; frameId?: string }> {
 	assertBrowserEnabled(options);
-	const safeUrl = validateNavigationUrl(rawUrl, {
+	const safeUrl = await validateNavigationUrl(rawUrl, {
 		allowLoopback: options.allowLoopback,
 		allowLan: options.allowLan,
+		allowLoopbackPorts: options.allowLoopbackPorts,
+		bridgePort: options.bridgePort,
+		lookupImpl: options.lookupImpl,
 	});
 	const { target, wsUrl } = await resolveTargetWsUrl(options, options.targetId);
 	const result = await sendCdpCommand(wsUrl, "Page.navigate", { url: safeUrl });
