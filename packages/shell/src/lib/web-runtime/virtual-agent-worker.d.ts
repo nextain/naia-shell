@@ -7,6 +7,14 @@ declare module "virtual:naia-agent-worker" {
 		wiped?: boolean;
 	}
 
+	export interface LocalBridgeWorkerConfig {
+		baseUrl: string;
+		token: string;
+		transportMode?: "http" | "relay";
+		relayUrl?: string | null;
+		bridgeId?: string | null;
+	}
+
 	export type AgentWorkerHandle = Worker & {
 		openAccountSession?: (
 			accountId: string,
@@ -19,7 +27,7 @@ declare module "virtual:naia-agent-worker" {
 			accountId: string,
 		) => Promise<AccountSessionReadyResponse>;
 		setLocalBridgeConfig?: (
-			config: { baseUrl: string; token: string } | null,
+			config: LocalBridgeWorkerConfig | null,
 		) => void;
 	};
 

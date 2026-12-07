@@ -4296,7 +4296,7 @@ export function ChatArea({
 		// boundary even for tools that do not expose a streaming tool-call row.
 		useChatStore.getState().markStreamingToolBoundary();
 		if (
-			isWebMode() &&
+			usesWebAgentCore() &&
 			(req.toolName.startsWith("skill_browser_") ||
 				isBrowserHostTool(req.toolName))
 		) {

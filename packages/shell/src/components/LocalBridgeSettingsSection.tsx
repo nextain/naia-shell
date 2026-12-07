@@ -51,13 +51,7 @@ export interface LocalBridgeSettingsSectionProps {
 type LocalBridgeExecutionMode = "local" | "remote-ssh";
 type LocalAiEngineAdapter = LocalBridgeAdapter;
 
-export const MANUAL_BRIDGE_RUN_CMD = [
-	"git clone --depth 1 https://github.com/nextain/naia-shell.git",
-	"cd naia-shell/packages/naia-bridge",
-	"npm install",
-	"npm run build",
-	"node ./bin/naia-bridge.mjs",
-].join("\n");
+export const MANUAL_BRIDGE_RUN_CMD = "npx @nextain/naia-bridge";
 
 const MAS_SANDBOX_NOTICE =
 	"macOS App Store 샌드박스 환경에서는 터미널에서 naia-bridge를 직접 실행한 뒤 아래 6자리 코드로 연결하세요.";

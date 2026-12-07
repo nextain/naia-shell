@@ -1146,6 +1146,8 @@ export function createLocalBridgeAgent(
 	const getToken = deps.getToken ?? getLocalBridgeToken;
 	const fetchImpl = deps.fetchImpl ?? fetch;
 	const activeControllers = new Map<string, AbortController>();
+	const sessionIdsByAdapter = new Map<string, string>();
+	let lastTokenForSessions: string | null = null;
 
 	const emitResponse = (payload: Record<string, unknown>) => {
 		deps.emit("agent_response", JSON.stringify(payload));
@@ -1159,6 +1161,8 @@ export function createLocalBridgeAgent(
 		const token = getToken();
 		const startedAt = Date.now();
 		if (!token) {
+			sessionIdsByAdapter.clear();
+			lastTokenForSessions = null;
 			recordVivariSessionEvent({
 				kind: "error",
 				summary: "로컬 브릿지 미연결 (페어링 필요)",
@@ -1196,6 +1200,25 @@ export function createLocalBridgeAgent(
 			typeof parsed.endpoint === "string" && parsed.endpoint.trim()
 				? parsed.endpoint.trim()
 				: cfg.endpoint;
+
+		if (token !== lastTokenForSessions) {
+			sessionIdsByAdapter.clear();
+			lastTokenForSessions = token;
+		}
+		const shellSessionId =
+			typeof parsed.sessionId === "string" && parsed.sessionId.trim().length > 0
+				? parsed.sessionId.trim()
+				: "default";
+		const sessionScopeKey = `${adapter}::${shellSessionId}`;
+		if (parsed.newConversation === true || parsed.resetSession === true) {
+			sessionIdsByAdapter.delete(sessionScopeKey);
+		}
+		const explicitBridgeSessionId =
+			typeof parsed.bridgeSessionId === "string" && parsed.bridgeSessionId.trim().length > 0
+				? parsed.bridgeSessionId.trim()
+				: undefined;
+		const sessionId =
+			explicitBridgeSessionId ?? sessionIdsByAdapter.get(sessionScopeKey);
 
 		const prompt =
 			typeof parsed.prompt === "string"
@@ -1273,6 +1296,12 @@ export function createLocalBridgeAgent(
 					}
 				} else if (eventName === "done") {
 					emittedTerminal = true;
+					if (
+						typeof data.sessionId === "string" &&
+						data.sessionId.trim().length > 0
+					) {
+						sessionIdsByAdapter.set(sessionScopeKey, data.sessionId.trim());
+					}
 					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 					recordVivariSessionEvent({
 						kind: "turn_complete",
@@ -1339,6 +1368,7 @@ export function createLocalBridgeAgent(
 								endpoint,
 								prompt,
 								messages,
+								...(sessionId ? { sessionId } : {}),
 							},
 							token,
 							stream: true,
@@ -1489,6 +1519,7 @@ export function createLocalBridgeAgent(
 						endpoint,
 						prompt,
 						messages,
+						...(sessionId ? { sessionId } : {}),
 					}),
 					signal: controller.signal,
 				},
@@ -1680,6 +1711,8 @@ export function createLocalBridgeAgent(
 				void runStream(requestId, parsed);
 			} else if (type === "cancel_stream" && requestId) {
 				cancelStream(requestId);
+			} else if (type === "reset_session" || type === "clear_history") {
+				sessionIdsByAdapter.clear();
 			}
 		},
 	};

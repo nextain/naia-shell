@@ -27,6 +27,7 @@ import {
 	isWebAuthenticated,
 	startWebLoginRedirect,
 } from "../lib/web-runtime/web-auth";
+import { usesWebAgentCore } from "../lib/web-runtime/web-assets";
 import {
 	fallbackModelFor,
 	getWebModelStatus,
@@ -45,10 +46,15 @@ import {
 // 데스크톱 번들에 모델 이름을 넣지 않기 위해 형 단언 사용
 const DESKTOP_MODEL_STATUS = { phase: "ready", progress: 1 } as unknown as WebModelStatus;
 
-export const useWebModelStatus: () => WebModelStatus =
-	import.meta.env.MODE === "web" || import.meta.env.MODE === "test"
-		? () => useSyncExternalStore(subscribeWebModelStatus, getWebModelStatus)
-		: () => DESKTOP_MODEL_STATUS;
+export function useWebModelStatus(): WebModelStatus {
+	const live = useSyncExternalStore(
+		subscribeWebModelStatus,
+		getWebModelStatus,
+	);
+	return usesWebAgentCore() || import.meta.env.MODE === "test"
+		? live
+		: DESKTOP_MODEL_STATUS;
+}
 
 const READY_NOTICE_MS = 4000;
 type CloudCreditsStatus = "login" | "checking" | "available" | "empty" | "unavailable" | "expired";

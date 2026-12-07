@@ -14716,6 +14716,7 @@ pub fn run() {
             mas_adk_ipc::knowledge_store_markdown,
             mas_adk_ipc::adk_list_dir,
             mas_adk_ipc::adk_read_file,
+            mas_adk_ipc::adk_write_file,
             mas_adk_ipc::knowledge_read_sources,
             mas_adk_ipc::append_conversation_messages,
             mas_adk_ipc::naia_bridge_get_config,

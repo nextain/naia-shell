@@ -248,4 +248,129 @@ setInterval(() => { process.stdout.write("tick\\n"); }, 50);
 		expect(slowText).toContain("event: error");
 		expect(slowText).toContain("aborted");
 	});
+
+	it("[R7-M1] supports --adapters-config CLI flag and explicit adaptersConfigPath override", async () => {
+		const { parseArgs } = await import("../bin/naia-bridge.mjs");
+		const parsed = parseArgs([
+			"start",
+			"--state-dir",
+			stateDir,
+			"--adapters-config",
+			"/tmp/custom-adapters.json",
+		]);
+		expect(parsed.adaptersConfig).toBe("/tmp/custom-adapters.json");
+
+		const customCli = path.join(binDir, "explicit-cli.mjs");
+		await fs.writeFile(
+			customCli,
+			"#!/usr/bin/env node\nprocess.stdout.write('ok\\n');\n",
+			{ mode: 0o755 },
+		);
+		const explicitFile = path.join(workspaceDir, "my-adapters.json");
+		await fs.writeFile(
+			explicitFile,
+			JSON.stringify({
+				adapters: [
+					{
+						id: "explicit-flag-cli",
+						label: "Explicit Flag CLI",
+						command: customCli,
+						args: [],
+						stdinMode: "text",
+						outputFormat: "text",
+					},
+				],
+			}),
+		);
+		// Put a different adapter in stateDir/cli-adapters.json to verify explicit flag wins.
+		await fs.writeFile(
+			path.join(stateDir, "cli-adapters.json"),
+			JSON.stringify({
+				adapters: [
+					{
+						id: "state-dir-cli",
+						label: "State Dir CLI",
+						command: customCli,
+						args: [],
+						stdinMode: "text",
+						outputFormat: "text",
+					},
+				],
+			}),
+		);
+
+		handle = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			adaptersConfigPath: explicitFile,
+			workspaceAllow: [workspaceDir],
+		});
+		const token = await pairAndGetToken(handle.port, handle.pairingCode);
+		const res = await fetch(`http://127.0.0.1:${handle.port}/v1/adapters`, {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		expect(res.status).toBe(200);
+		const json = (await res.json()) as {
+			adapters: Array<{ id: string; available: boolean }>;
+		};
+		expect(json.adapters).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: "explicit-flag-cli", available: true }),
+			]),
+		);
+		expect(json.adapters.some((a) => a.id === "state-dir-cli")).toBe(false);
+	});
+
+	it("[R7-M1] falls back to ~/.naia/adapters.json when neither adaptersConfigPath nor stateDir/cli-adapters.json exists", async () => {
+		const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), "naia-bridge-home-"));
+		try {
+			const fallbackCli = path.join(binDir, "home-fallback-cli.mjs");
+			await fs.writeFile(
+				fallbackCli,
+				"#!/usr/bin/env node\nprocess.stdout.write('ok\\n');\n",
+				{ mode: 0o755 },
+			);
+			const naiaDir = path.join(fakeHome, ".naia");
+			await fs.mkdir(naiaDir, { recursive: true });
+			await fs.writeFile(
+				path.join(naiaDir, "adapters.json"),
+				JSON.stringify({
+					adapters: [
+						{
+							id: "home-fallback-cli",
+							label: "Home Fallback CLI",
+							command: fallbackCli,
+							args: [],
+							stdinMode: "text",
+							outputFormat: "text",
+						},
+					],
+				}),
+			);
+
+			handle = await createBridgeServer({
+				host: "127.0.0.1",
+				port: 0,
+				stateDir,
+				workspaceAllow: [workspaceDir],
+				env: { ...process.env, HOME: fakeHome },
+			});
+			const token = await pairAndGetToken(handle.port, handle.pairingCode);
+			const res = await fetch(`http://127.0.0.1:${handle.port}/v1/adapters`, {
+				headers: { Authorization: `Bearer ${token}` },
+			});
+			expect(res.status).toBe(200);
+			const json = (await res.json()) as {
+				adapters: Array<{ id: string; available: boolean }>;
+			};
+			expect(json.adapters).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ id: "home-fallback-cli", available: true }),
+				]),
+			);
+		} finally {
+			await fs.rm(fakeHome, { recursive: true, force: true });
+		}
+	});
 });

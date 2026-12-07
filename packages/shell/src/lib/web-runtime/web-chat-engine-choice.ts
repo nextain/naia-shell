@@ -1,3 +1,5 @@
+import { isDesktopBridgeIpcAvailable } from "./local-bridge-desktop-ipc";
+import { isMasWebCore, isWebMode } from "./web-assets";
 import {
 	installVivariCodexEngineFromBuild,
 } from "./vivari-codex-assets";
@@ -71,20 +73,113 @@ let inFlightInstall: {
 	epoch: number;
 	promise: Promise<WebChatEngineSyncStatus>;
 } | null = null;
+let inFlightDesktopBridgeHydrate: {
+	epoch: number;
+	promise: Promise<"ready" | "fallback">;
+} | null = null;
 
 /** 단위 시험이 설치 손잡이와 in-flight 잠금을 버릴 때만 쓴다. */
 export function forgetInstalledChatEngineForTests(): void {
 	installedDispose = null;
 	inFlightInstall = null;
+	inFlightDesktopBridgeHydrate = null;
 	installEpoch = 0;
 }
 
 function invalidateAndDispose(): void {
 	installEpoch += 1;
 	inFlightInstall = null;
+	inFlightDesktopBridgeHydrate = null;
 	const previous = installedDispose;
 	installedDispose = null;
 	previous?.();
+}
+
+export interface LocalBridgeHydrateDeps {
+	hasLocalBridgeToken?: () => boolean;
+	restoreLocalBridge?: () => Promise<void>;
+	canAutoStartDesktopBridge?: () => boolean;
+	autoStartDesktopBridge?: () => Promise<{ ok: boolean; baseUrl?: string }>;
+	activateLocalBridge?: (opts?: { baseUrl?: string }) => void | Promise<void>;
+}
+
+/**
+ * 저장된 `local-bridge` 선택을 복원한다 [R7-H3].
+ * - 세션/로컬 스토리지에 토큰이 있으면 즉시 브릿지 에이전트·WebFS를 복원한다.
+ * - 토큰이 없더라도 비-MAS 데스크톱(Tauri IPC 가용)에서는 기본 `persistToken: false`로
+ *   재기동 시 세션 토큰이 비어 있을 수 있으므로, 곧바로 `direct`로 지우지 않고
+ *   내장 사이드카 자동 시작·페어링(`autoStartAndPairDesktopBridge`) + `activateLocalBridgeEngine()`
+ *   복원을 먼저 시도한다. 실제 실패한 경우에만 `"fallback"`을 반환해 호출부가 `direct`로 폴백한다.
+ */
+async function hydrateStoredLocalBridge(
+	readStored: () => WebChatEngine,
+	deps?: LocalBridgeHydrateDeps,
+): Promise<"ready" | "fallback"> {
+	const hasTok = (
+		deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
+	)();
+	if (hasTok) {
+		if (!getLocalBridgeAgent()) {
+			await (deps?.restoreLocalBridge ?? restoreLocalBridgeRuntime)();
+		}
+		return "ready";
+	}
+	const canAutoStart = (
+		deps?.canAutoStartDesktopBridge ??
+		(() => !isWebMode() && !isMasWebCore() && isDesktopBridgeIpcAvailable())
+	)();
+	if (!canAutoStart) {
+		return "fallback";
+	}
+	if (
+		inFlightDesktopBridgeHydrate &&
+		inFlightDesktopBridgeHydrate.epoch === installEpoch
+	) {
+		return inFlightDesktopBridgeHydrate.promise;
+	}
+	const myEpoch = installEpoch;
+	const promise = (async (): Promise<"ready" | "fallback"> => {
+		try {
+			const autoStart =
+				deps?.autoStartDesktopBridge ??
+				(async () => {
+					const { autoStartAndPairDesktopBridge } = await import(
+						"./local-bridge-desktop-ipc"
+					);
+					return autoStartAndPairDesktopBridge();
+				});
+			const res = await autoStart();
+			if (myEpoch !== installEpoch || readStored() !== "local-bridge") {
+				return "fallback";
+			}
+			if (res.ok) {
+				if (deps?.activateLocalBridge) {
+					await deps.activateLocalBridge(
+						res.baseUrl ? { baseUrl: res.baseUrl } : undefined,
+					);
+				} else if (deps?.restoreLocalBridge) {
+					await deps.restoreLocalBridge();
+				} else {
+					const { activateLocalBridgeEngine } = await import(
+						"./local-bridge-lifecycle"
+					);
+					activateLocalBridgeEngine(
+						res.baseUrl ? { baseUrl: res.baseUrl } : undefined,
+					);
+				}
+				return "ready";
+			}
+			return "fallback";
+		} catch {
+			return "fallback";
+		} finally {
+			if (inFlightDesktopBridgeHydrate?.epoch === myEpoch) {
+				inFlightDesktopBridgeHydrate = null;
+			}
+		}
+	})();
+	inFlightDesktopBridgeHydrate = { epoch: myEpoch, promise };
+	return promise;
 }
 
 function runDedupedInstall(opts: {
@@ -201,30 +296,27 @@ export async function selectWebChatEngine(
  * 브리지가 없으면(부팅·로그인·재시작 직후) 설치를 시도한다.
  * 모바일 런타임에서는 저장값이 vivari-codex여도 설치하지 않고 direct로 정리한다.
  */
-export async function syncWebChatEngineWithStoredChoice(deps?: {
-	install?: InstallChatEngine;
-	readStored?: () => WebChatEngine;
-	store?: (next: WebChatEngine) => void;
-	readBridge?: () => unknown;
-	isMobile?: () => boolean;
-	hasLocalBridgeToken?: () => boolean;
-	restoreLocalBridge?: () => Promise<void>;
-}): Promise<WebChatEngineSyncStatus> {
+export async function syncWebChatEngineWithStoredChoice(
+	deps?: {
+		install?: InstallChatEngine;
+		readStored?: () => WebChatEngine;
+		store?: (next: WebChatEngine) => void;
+		readBridge?: () => unknown;
+		isMobile?: () => boolean;
+	} & LocalBridgeHydrateDeps,
+): Promise<WebChatEngineSyncStatus> {
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
 	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
 	if (readStored() === "local-bridge") {
-		const hasTok = (
-			deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
-		)();
-		if (hasTok) {
-			if (!getLocalBridgeAgent()) {
-				await (deps?.restoreLocalBridge ?? restoreLocalBridgeRuntime)();
-			}
+		const hydrated = await hydrateStoredLocalBridge(readStored, deps);
+		if (hydrated === "ready") {
 			return "ready";
 		}
-		store("direct");
+		if (readStored() === "local-bridge") {
+			store("direct");
+		}
 		return "direct";
 	}
 	if (isMobile()) {
@@ -249,29 +341,24 @@ export async function syncWebChatEngineWithStoredChoice(deps?: {
  * - 자산 누락·비격리 환경에서는 오류 알림 없이 조용히 `direct` 로 폴백한다.
  * - 로그아웃 또는 로컬/비클라우드 전환 시 설치된 Vivari 브리지를 정리하고 `direct` 로 되돌린다.
  */
-export async function syncWebChatEngineWithAuth(deps?: {
-	install?: InstallChatEngine;
-	resolveEngine?: () => WebChatEngine;
-	readStored?: () => WebChatEngine;
-	store?: (next: WebChatEngine) => void;
-	readBridge?: () => unknown;
-	isMobile?: () => boolean;
-	hasLocalBridgeToken?: () => boolean;
-	restoreLocalBridge?: () => Promise<void>;
-}): Promise<WebChatEngineSyncStatus> {
+export async function syncWebChatEngineWithAuth(
+	deps?: {
+		install?: InstallChatEngine;
+		resolveEngine?: () => WebChatEngine;
+		readStored?: () => WebChatEngine;
+		store?: (next: WebChatEngine) => void;
+		readBridge?: () => unknown;
+		isMobile?: () => boolean;
+	} & LocalBridgeHydrateDeps,
+): Promise<WebChatEngineSyncStatus> {
 	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
 	const store = deps?.store ?? setWebChatEngine;
 	const readBridge = deps?.readBridge ?? getVivariCodexBridge;
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs (desktop & mobile).
 	if (readStored() === "local-bridge") {
-		const hasTok = (
-			deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
-		)();
-		if (hasTok) {
-			if (!getLocalBridgeAgent()) {
-				await (deps?.restoreLocalBridge ?? restoreLocalBridgeRuntime)();
-			}
+		const hydrated = await hydrateStoredLocalBridge(readStored, deps);
+		if (hydrated === "ready") {
 			return "ready";
 		}
 	}

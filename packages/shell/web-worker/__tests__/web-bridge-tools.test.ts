@@ -637,12 +637,18 @@ describe("web-bridge-tools worker wiring", () => {
 			kind: "naia-agent-bridge-config",
 			baseUrl: "http://127.0.0.1:3940",
 			token: "tok-worker-1",
+			transportMode: "http",
+			relayUrl: null,
+			bridgeId: null,
 		});
 		handle.setLocalBridgeConfig(null);
 		expect(postMessage).toHaveBeenLastCalledWith({
 			kind: "naia-agent-bridge-config",
 			baseUrl: null,
 			token: null,
+			transportMode: "http",
+			relayUrl: null,
+			bridgeId: null,
 		});
 	});
 

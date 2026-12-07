@@ -20,7 +20,7 @@ import {
 } from "../lib/knowledge-config";
 import { graphFromKbJson, type KnowledgeGraph } from "../lib/knowledge-result";
 import { Logger } from "../lib/logger";
-import { isWebMode } from "../lib/web-runtime/web-assets";
+import { isMasWebCore, isWebMode } from "../lib/web-runtime/web-assets";
 import {
 	WEB_KB_UPDATED_EVENT,
 	type WorkspaceKbSource,
@@ -203,6 +203,16 @@ export function KnowledgeSettingsTab() {
 			title: t("settings.knowledgeAddFolderTitle"),
 		});
 		if (!selected || typeof selected !== "string") return;
+		if (isMasWebCore()) {
+			try {
+				await invoke("save_mas_adk_bookmark", { adkPath: selected });
+			} catch (err) {
+				Logger.warn("KnowledgeSettings", "Failed to save MAS folder bookmark", {
+					path: selected,
+					error: String(err),
+				});
+			}
+		}
 		await persist(addSource(config, selected));
 	}, [config, persist]);
 
@@ -229,15 +239,15 @@ export function KnowledgeSettingsTab() {
 						adkPath,
 					}).catch(() => [] as string[]);
 					for (const rawFileName of nativeFiles) {
-						const normalized = rawFileName
-							.trim()
-							.replace(/\\/g, "/")
-							.replace(/^\.\/+/, "")
-							.replace(/^\/+/, "");
+						const trimmedRaw = rawFileName.trim().replace(/\\/g, "/");
+						const isAbs = trimmedRaw.startsWith("/");
+						const normalized = isAbs
+							? trimmedRaw
+							: trimmedRaw.replace(/^\.\/+/, "").replace(/^\/+/, "");
 						if (!normalized) continue;
 						let resolvedRelPath = normalized;
 						let content: string | null = null;
-						if (normalized.startsWith("knowledge/")) {
+						if (isAbs || normalized.startsWith("knowledge/")) {
 							content = await invoke<string | null>("adk_read_file", {
 								adkPath,
 								relPath: normalized,
@@ -269,9 +279,10 @@ export function KnowledgeSettingsTab() {
 							}
 						}
 						if (content != null) {
-							const stagedPath =
-								resolvedRelPath.startsWith("knowledge/") ||
-								resolvedRelPath.startsWith("work/")
+							const stagedPath = isAbs
+								? `naia-adk/knowledge/external/${resolvedRelPath.replace(/^\/+/, "")}`
+								: resolvedRelPath.startsWith("knowledge/") ||
+									  resolvedRelPath.startsWith("work/")
 									? `naia-adk/${resolvedRelPath}`
 									: `naia-adk/knowledge/${resolvedRelPath}`;
 							await webFs.writeBytes(

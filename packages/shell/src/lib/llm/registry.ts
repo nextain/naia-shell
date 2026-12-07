@@ -5,7 +5,7 @@ import {
 } from "../config-seed";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { MODEL_CAPABILITY_VALUES, type ModelCapability } from "../types.js";
-import { isWebMode } from "../web-runtime/web-assets";
+import { usesWebAgentCore } from "../web-runtime/web-assets";
 import type {
 	LlmModelMeta,
 	LlmProviderMeta,
@@ -56,7 +56,7 @@ export function listLlmProviders(): LlmProviderMeta[] {
 		const i = PROVIDER_DISPLAY_ORDER.indexOf(id);
 		return i < 0 ? PROVIDER_DISPLAY_ORDER.length : i;
 	};
-	const web = isWebMode();
+	const web = usesWebAgentCore();
 	return Array.from(providers.values())
 		.filter(
 			(p) =>

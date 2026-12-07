@@ -12,7 +12,11 @@ import {
 } from "@naia-agent/adapters/knowledge-skill.js";
 import type { ToolCall, ToolExecutionResult } from "@naia-agent/domain/chat.js";
 import {
+	type AnchoredCompactionState,
 	BROWSER_READ_TOOL_NAMES,
+	type BrowserReadEntry,
+	type BrowserReadFs,
+	type BrowserReadStat,
 	DEFAULT_CONVERSATION_MAX_TOKENS,
 	type WebLLMEngineLike,
 	makeAnchoredBrowserCompaction,
@@ -75,7 +79,12 @@ import type { EncryptedAccountOpfsStore } from "../src/lib/web-runtime/opfs-encr
 import { makeAccountOpfsSessionManager } from "../src/lib/web-runtime/opfs-session-key";
 import { WssRelayTransport } from "../src/lib/wss-relay-transport";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
-import { makeOpfsCompactionStateStore } from "./opfs-compaction-state";
+import {
+	COMPACTION_STATE_DIR,
+	COMPACTION_STATE_FILE,
+	type OpfsCompactionStateStore,
+	makeOpfsCompactionStateStore,
+} from "./opfs-compaction-state";
 import { makeOpfsReadFs } from "./opfs-read-fs";
 
 // YouTube search + iframe load can take a while on a cold kiosk.
@@ -199,7 +208,9 @@ type MasAdkRpcMethod =
 	| "memory_search_facts"
 	| "knowledge_store_markdown"
 	| "knowledge_read_sources"
+	| "write_naia_knowledge_kb"
 	| "adk_read_file"
+	| "adk_write_file"
 	| "adk_list_dir";
 
 const WEB_MEMORY_KNOWLEDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(
@@ -1027,15 +1038,284 @@ self.addEventListener("message", (event: MessageEvent) => {
 			},
 		};
 
+		let masRpcSeq = 0;
+		const callMasAdkRpc = <T = unknown>(
+			method: MasAdkRpcMethod,
+			params: Record<string, unknown>,
+			signal?: AbortSignal,
+		): Promise<T> =>
+			new Promise<T>((resolve, reject) => {
+				if (signal?.aborted) {
+					reject(new Error("cancelled"));
+					return;
+				}
+				const requestId = `mas-adk-rpc-${Date.now()}-${++masRpcSeq}`;
+				let settled = false;
+				const cleanup = () => {
+					clearTimeout(timer);
+					port.removeEventListener("message", onMessage);
+					signal?.removeEventListener("abort", onAbort);
+				};
+				const finishOk = (value: T) => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					resolve(value);
+				};
+				const finishErr = (err: Error) => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					reject(err);
+				};
+				const onAbort = () => finishErr(new Error("cancelled"));
+				const onMessage = (ev: MessageEvent) => {
+					const msg = ev.data as {
+						kind?: unknown;
+						requestId?: unknown;
+						ok?: unknown;
+						result?: unknown;
+						error?: unknown;
+					} | null;
+					if (
+						!msg ||
+						typeof msg !== "object" ||
+						msg.kind !== "mas_adk_rpc_res" ||
+						msg.requestId !== requestId
+					) {
+						return;
+					}
+					if (msg.ok === true) {
+						finishOk(msg.result as T);
+					} else {
+						finishErr(
+							new Error(
+								typeof msg.error === "string" && msg.error.trim()
+									? msg.error
+									: `${method} failed`,
+							),
+						);
+					}
+				};
+				const timer = setTimeout(
+					() => finishErr(new Error(`MAS ADK RPC timeout: ${method}`)),
+					MAS_ADK_RPC_TIMEOUT_MS,
+				);
+				port.addEventListener("message", onMessage);
+				signal?.addEventListener("abort", onAbort, { once: true });
+				port.postMessage({
+					kind: "mas_adk_rpc_req",
+					requestId,
+					method,
+					params,
+				});
+			});
+
+		const makeNotFoundError = (path: string) =>
+			Object.assign(new Error(`Not found: ${path}`), { name: "NotFoundError" });
+
+		const masReadFs: BrowserReadFs = {
+			async stat(segments: readonly string[]): Promise<BrowserReadStat> {
+				if (segments.length === 0) {
+					return { kind: "directory" };
+				}
+				const relPath = segments.join("/");
+				try {
+					const content = await callMasAdkRpc<string | null>("adk_read_file", {
+						relPath,
+					});
+					if (typeof content === "string") {
+						return {
+							kind: "file",
+							size: new TextEncoder().encode(content).byteLength,
+						};
+					}
+				} catch {
+					// Directory or unreadable file — check parent directory listing below.
+				}
+				const leaf = segments[segments.length - 1];
+				const parentRel = segments.slice(0, -1).join("/");
+				try {
+					const entries = await callMasAdkRpc<string[]>(
+						"adk_list_dir",
+						parentRel ? { relPath: parentRel } : {},
+					);
+					if (Array.isArray(entries) && entries.includes(leaf)) {
+						return { kind: "directory" };
+					}
+				} catch {
+					// parent missing
+				}
+				return null;
+			},
+			async list(segments: readonly string[]): Promise<readonly BrowserReadEntry[]> {
+				const relPath = segments.join("/");
+				const entries = await callMasAdkRpc<string[]>(
+					"adk_list_dir",
+					relPath ? { relPath } : {},
+				);
+				if (!Array.isArray(entries)) return [];
+				const results: BrowserReadEntry[] = await Promise.all(
+					entries.map(async (name) => {
+						const childRel = relPath ? `${relPath}/${name}` : name;
+						try {
+							const content = await callMasAdkRpc<string | null>(
+								"adk_read_file",
+								{ relPath: childRel },
+							);
+							if (typeof content === "string") {
+								return { name, kind: "file" as const };
+							}
+						} catch {
+							// treat as directory
+						}
+						return { name, kind: "directory" as const };
+					}),
+				);
+				return results;
+			},
+			async readText(segments: readonly string[]): Promise<string> {
+				if (segments.length === 0) {
+					throw new Error("readText called with empty segments");
+				}
+				const relPath = segments.join("/");
+				const content = await callMasAdkRpc<string | null>("adk_read_file", {
+					relPath,
+				});
+				if (typeof content !== "string") {
+					throw makeNotFoundError(relPath);
+				}
+				return content;
+			},
+		};
+
+		const opfsReadFs = makeOpfsReadFs(() => navigator.storage.getDirectory());
+		const browserReadFs: BrowserReadFs = {
+			stat: (segments) =>
+				masNativeAdk ? masReadFs.stat(segments) : opfsReadFs.stat(segments),
+			list: (segments) =>
+				masNativeAdk ? masReadFs.list(segments) : opfsReadFs.list(segments),
+			readText: (segments) =>
+				masNativeAdk
+					? masReadFs.readText(segments)
+					: opfsReadFs.readText(segments),
+		};
+
+		const makeMasAdkDirectoryHandle = (prefix: readonly string[] = []) => {
+			const makeFileHandle = (fileRelPath: string, initialContent?: string) => ({
+				kind: "file" as const,
+				name: fileRelPath.split("/").pop() ?? fileRelPath,
+				async getFile() {
+					const content =
+						initialContent !== undefined
+							? initialContent
+							: await callMasAdkRpc<string | null>("adk_read_file", {
+									relPath: fileRelPath,
+								});
+					if (typeof content !== "string") {
+						throw makeNotFoundError(fileRelPath);
+					}
+					const bytes = new TextEncoder().encode(content);
+					return {
+						size: bytes.byteLength,
+						text: async () => content,
+						arrayBuffer: async () => bytes.buffer,
+					};
+				},
+				async createWritable() {
+					const chunks: string[] = [];
+					return {
+						async write(data: string | Blob) {
+							if (typeof data === "string") {
+								chunks.push(data);
+							} else {
+								chunks.push(await data.text());
+							}
+						},
+						async close() {
+							await callMasAdkRpc("adk_write_file", {
+								relPath: fileRelPath,
+								content: chunks.join(""),
+							});
+						},
+					};
+				},
+			});
+
+			const dirHandle = {
+				kind: "directory" as const,
+				name: prefix[prefix.length - 1] ?? "",
+				async getDirectoryHandle(
+					name: string,
+					opts?: { create?: boolean },
+				): Promise<unknown> {
+					// Map OPFS-prefixed `naia-adk/...` onto the native `{adkPath}` root.
+					if (prefix.length === 0 && name === "naia-adk") {
+						return makeMasAdkDirectoryHandle([]);
+					}
+					const parentRel = prefix.join("/");
+					if (!opts?.create) {
+						const entries = await callMasAdkRpc<string[]>(
+							"adk_list_dir",
+							parentRel ? { relPath: parentRel } : {},
+						).catch(() => [] as string[]);
+						if (!Array.isArray(entries) || !entries.includes(name)) {
+							throw makeNotFoundError(
+								parentRel ? `${parentRel}/${name}` : name,
+							);
+						}
+					}
+					return makeMasAdkDirectoryHandle([...prefix, name]);
+				},
+				async getFileHandle(name: string, opts?: { create?: boolean }) {
+					const fileRelPath = [...prefix, name].join("/");
+					if (!opts?.create) {
+						const content = await callMasAdkRpc<string | null>(
+							"adk_read_file",
+							{ relPath: fileRelPath },
+						).catch(() => null);
+						if (typeof content !== "string") {
+							throw makeNotFoundError(fileRelPath);
+						}
+						return makeFileHandle(fileRelPath, content);
+					}
+					return makeFileHandle(fileRelPath);
+				},
+				async removeEntry(_name: string, _opts?: { recursive?: boolean }) {
+					// Native MAS ADK jail is read/write only (no recursive delete RPC).
+				},
+				async *keys(): AsyncIterable<string> {
+					const relPath = prefix.join("/");
+					const entries = await callMasAdkRpc<string[]>(
+						"adk_list_dir",
+						relPath ? { relPath } : {},
+					).catch(() => [] as string[]);
+					for (const entry of Array.isArray(entries) ? entries : []) {
+						yield entry;
+					}
+				},
+				async *values(): AsyncIterable<{ kind: "file" | "directory"; name: string }> {
+					const listed = await masReadFs.list(prefix);
+					for (const entry of listed) {
+						yield entry;
+					}
+				},
+			};
+			return dirHandle;
+		};
+
 		const browserReadTools = makeBrowserReadTools({
-			fs: makeOpfsReadFs(() => navigator.storage.getDirectory()),
+			fs: browserReadFs,
 		});
-		// get_time / memo_* + OPFS memory & knowledge skills. Kiosk stays read-only.
+		// get_time / memo_* + OPFS (or native MAS ADK) memory & knowledge skills. Kiosk stays read-only.
 		const baseToolExecutor = isKioskDemo()
 			? browserReadTools
 			: withWebMemoryKnowledgeTools(
 					withWebAppTools(browserReadTools, {
-						getRoot: () => navigator.storage.getDirectory() as never,
+						getRoot: async () =>
+							masNativeAdk
+								? (makeMasAdkDirectoryHandle() as never)
+								: (navigator.storage.getDirectory() as never),
 					}),
 					{
 						getRoot: () => navigator.storage.getDirectory() as never,
@@ -1128,79 +1408,6 @@ self.addEventListener("message", (event: MessageEvent) => {
 			onApprovalRequired: createMessagePortBridgeApprovalHandler(port),
 		});
 
-		let masRpcSeq = 0;
-		const callMasAdkRpc = <T = unknown>(
-			method: MasAdkRpcMethod,
-			params: Record<string, unknown>,
-			signal?: AbortSignal,
-		): Promise<T> =>
-			new Promise<T>((resolve, reject) => {
-				if (signal?.aborted) {
-					reject(new Error("cancelled"));
-					return;
-				}
-				const requestId = `mas-adk-rpc-${Date.now()}-${++masRpcSeq}`;
-				let settled = false;
-				const cleanup = () => {
-					clearTimeout(timer);
-					port.removeEventListener("message", onMessage);
-					signal?.removeEventListener("abort", onAbort);
-				};
-				const finishOk = (value: T) => {
-					if (settled) return;
-					settled = true;
-					cleanup();
-					resolve(value);
-				};
-				const finishErr = (err: Error) => {
-					if (settled) return;
-					settled = true;
-					cleanup();
-					reject(err);
-				};
-				const onAbort = () => finishErr(new Error("cancelled"));
-				const onMessage = (ev: MessageEvent) => {
-					const msg = ev.data as {
-						kind?: unknown;
-						requestId?: unknown;
-						ok?: unknown;
-						result?: unknown;
-						error?: unknown;
-					} | null;
-					if (
-						!msg ||
-						typeof msg !== "object" ||
-						msg.kind !== "mas_adk_rpc_res" ||
-						msg.requestId !== requestId
-					) {
-						return;
-					}
-					if (msg.ok === true) {
-						finishOk(msg.result as T);
-					} else {
-						finishErr(
-							new Error(
-								typeof msg.error === "string" && msg.error.trim()
-									? msg.error
-									: `${method} failed`,
-							),
-						);
-					}
-				};
-				const timer = setTimeout(
-					() => finishErr(new Error(`MAS ADK RPC timeout: ${method}`)),
-					MAS_ADK_RPC_TIMEOUT_MS,
-				);
-				port.addEventListener("message", onMessage);
-				signal?.addEventListener("abort", onAbort, { once: true });
-				port.postMessage({
-					kind: "mas_adk_rpc_req",
-					requestId,
-					method,
-					params,
-				});
-			});
-
 		interface NativeMasKnowledgeDoc {
 			id: string;
 			title: string;
@@ -1232,11 +1439,15 @@ self.addEventListener("message", (event: MessageEvent) => {
 			const seen = new Set<string>();
 			for (const rawFile of relFiles) {
 				if (typeof rawFile !== "string") continue;
-				const normalized = rawFile.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+				const trimmedRaw = rawFile.trim().replace(/\\/g, "/");
+				const isAbs = trimmedRaw.startsWith("/");
+				const normalized = isAbs
+					? trimmedRaw
+					: trimmedRaw.replace(/^\.\/+/, "").replace(/^\/+/, "");
 				if (!normalized || seen.has(normalized)) continue;
 				let relPath = normalized;
 				let content: string | null = null;
-				if (normalized.startsWith("knowledge/")) {
+				if (isAbs || normalized.startsWith("knowledge/")) {
 					content = await callMasAdkRpc<string | null>(
 						"adk_read_file",
 						{ relPath: normalized },
@@ -1293,6 +1504,90 @@ self.addEventListener("message", (event: MessageEvent) => {
 			return docs;
 		};
 
+		const buildMasKnowledgeGraph = (
+			docs: readonly NativeMasKnowledgeDoc[],
+		): KnowledgeGraphData => {
+			if (docs.length === 0) {
+				return { nodes: [], edges: [], communityCount: 0 };
+			}
+			const sourceCommunities = new Map<string, number>();
+			const docTokens = new Map<string, Set<string>>();
+			for (const doc of docs) {
+				if (!sourceCommunities.has(doc.sourcePath)) {
+					sourceCommunities.set(doc.sourcePath, sourceCommunities.size);
+				}
+				docTokens.set(
+					doc.id,
+					new Set(
+						tokenizeMasText(`${doc.title} ${doc.content}`).filter(
+							(t) => t.length >= 2,
+						),
+					),
+				);
+			}
+			const edges: KnowledgeGraphEdge[] = [];
+			const degMap = new Map<string, number>();
+			for (let i = 0; i < docs.length; i++) {
+				for (let j = i + 1; j < docs.length; j++) {
+					const a = docs[i];
+					const b = docs[j];
+					const toksA = docTokens.get(a.id);
+					const toksB = docTokens.get(b.id);
+					let shared = 0;
+					if (toksA && toksB) {
+						for (const t of toksA) {
+							if (toksB.has(t)) shared += 1;
+						}
+					}
+					if (shared > 0 || a.sourcePath === b.sourcePath) {
+						edges.push({
+							from: a.id,
+							to: b.id,
+							type: a.sourcePath === b.sourcePath ? "same_source" : "related",
+							weight: Math.max(1, shared),
+						});
+						degMap.set(a.id, (degMap.get(a.id) ?? 0) + 1);
+						degMap.set(b.id, (degMap.get(b.id) ?? 0) + 1);
+					}
+				}
+			}
+			const nodes: KnowledgeGraphNode[] = docs.map((doc) => ({
+				id: doc.id,
+				label: doc.title,
+				type: "document",
+				deg: degMap.get(doc.id) ?? 0,
+				community: sourceCommunities.get(doc.sourcePath) ?? 0,
+			}));
+			return {
+				nodes,
+				edges,
+				communityCount: sourceCommunities.size,
+			};
+		};
+
+		const resolveNativeMasKnowledgeScope = async (): Promise<string> => {
+			try {
+				const rawCfg = await callMasAdkRpc<string | null>("adk_read_file", {
+					relPath: "naia-settings/knowledge.json",
+				});
+				if (typeof rawCfg === "string" && rawCfg.trim()) {
+					const parsed = JSON.parse(rawCfg) as { scope?: unknown };
+					if (
+						typeof parsed?.scope === "string" &&
+						parsed.scope.trim() &&
+						!parsed.scope.includes("/") &&
+						!parsed.scope.includes("\\") &&
+						!parsed.scope.includes("..")
+					) {
+						return parsed.scope.trim();
+					}
+				}
+			} catch {
+				// fallback to default scope
+			}
+			return "default";
+		};
+
 		const masKnowledgeBackend: KnowledgeBackend = {
 			async search(query: string, k = 5): Promise<KnowledgeSearchHit[]> {
 				const docs = await collectNativeMasKnowledgeDocs();
@@ -1336,7 +1631,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 					counts.set(doc.sourcePath, (counts.get(doc.sourcePath) ?? 0) + 1);
 				}
 				return {
-					scope: "native-adk",
+					scope: await resolveNativeMasKnowledgeScope(),
 					sources: [...counts.entries()].map(([path, cardCount]) => ({
 						path,
 						cardCount,
@@ -1347,63 +1642,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 			},
 			async graph(): Promise<KnowledgeGraphData> {
 				const docs = await collectNativeMasKnowledgeDocs();
-				if (docs.length === 0) {
-					return { nodes: [], edges: [], communityCount: 0 };
-				}
-				const sourceCommunities = new Map<string, number>();
-				const docTokens = new Map<string, Set<string>>();
-				for (const doc of docs) {
-					if (!sourceCommunities.has(doc.sourcePath)) {
-						sourceCommunities.set(doc.sourcePath, sourceCommunities.size);
-					}
-					docTokens.set(
-						doc.id,
-						new Set(
-							tokenizeMasText(`${doc.title} ${doc.content}`).filter(
-								(t) => t.length >= 2,
-							),
-						),
-					);
-				}
-				const edges: KnowledgeGraphEdge[] = [];
-				const degMap = new Map<string, number>();
-				for (let i = 0; i < docs.length; i++) {
-					for (let j = i + 1; j < docs.length; j++) {
-						const a = docs[i];
-						const b = docs[j];
-						const toksA = docTokens.get(a.id);
-						const toksB = docTokens.get(b.id);
-						let shared = 0;
-						if (toksA && toksB) {
-							for (const t of toksA) {
-								if (toksB.has(t)) shared += 1;
-							}
-						}
-						if (shared > 0 || a.sourcePath === b.sourcePath) {
-							edges.push({
-								from: a.id,
-								to: b.id,
-								type:
-									a.sourcePath === b.sourcePath ? "same_source" : "related",
-								weight: Math.max(1, shared),
-							});
-							degMap.set(a.id, (degMap.get(a.id) ?? 0) + 1);
-							degMap.set(b.id, (degMap.get(b.id) ?? 0) + 1);
-						}
-					}
-				}
-				const nodes: KnowledgeGraphNode[] = docs.map((doc) => ({
-					id: doc.id,
-					label: doc.title,
-					type: "document",
-					deg: degMap.get(doc.id) ?? 0,
-					community: sourceCommunities.get(doc.sourcePath) ?? 0,
-				}));
-				return {
-					nodes,
-					edges,
-					communityCount: sourceCommunities.size,
-				};
+				return buildMasKnowledgeGraph(docs);
 			},
 			async store(input: {
 				content: string;
@@ -1426,6 +1665,38 @@ self.addEventListener("message", (event: MessageEvent) => {
 					{ relPath, markdown },
 				);
 				const allDocs = await collectNativeMasKnowledgeDocs();
+				const scope = await resolveNativeMasKnowledgeScope();
+				const graphData = buildMasKnowledgeGraph(allDocs);
+				const kbEnvelope = {
+					version: 1,
+					kb: {
+						scope,
+						updatedAt: Date.now(),
+						cards: allDocs.map((doc) => ({
+							id: doc.id,
+							title: doc.title,
+							summary: doc.content.slice(0, 300),
+							status: "compiled",
+							sourcePath: doc.sourcePath,
+							sourceUris: [doc.sourceUri],
+						})),
+						entities: graphData.nodes.map((node) => ({
+							id: node.id,
+							name: node.label,
+							type: node.type,
+						})),
+						relations: graphData.edges.map((edge) => ({
+							from: edge.from,
+							to: edge.to,
+							type: edge.type,
+							weight: edge.weight,
+						})),
+					},
+				};
+				await callMasAdkRpc<string>("write_naia_knowledge_kb", {
+					scope,
+					content: JSON.stringify(kbEnvelope, null, 2),
+				});
 				const sourceSet = new Set(allDocs.map((d) => d.sourcePath));
 				return {
 					ok: true,
@@ -1785,13 +2056,63 @@ self.addEventListener("message", (event: MessageEvent) => {
 			fs: snapshotFs,
 			adkPath: WEB_ADK_PATH,
 		});
+		const opfsCompactionStateStore = makeOpfsCompactionStateStore(
+			() => navigator.storage.getDirectory(),
+			{ getEncryptedStore },
+		);
+		const masCompactionStateRelPath = `${COMPACTION_STATE_DIR}/${COMPACTION_STATE_FILE}`;
+		let masCompactionWriteChain: Promise<void> = Promise.resolve();
+		const compactionStateStore: OpfsCompactionStateStore = {
+			async loadState(): Promise<AnchoredCompactionState | undefined> {
+				if (!masNativeAdk) {
+					return opfsCompactionStateStore.loadState();
+				}
+				try {
+					const raw = await callMasAdkRpc<string | null>("adk_read_file", {
+						relPath: masCompactionStateRelPath,
+					});
+					if (typeof raw !== "string" || !raw.trim()) return undefined;
+					const parsed = JSON.parse(raw) as AnchoredCompactionState;
+					if (
+						!parsed ||
+						typeof parsed !== "object" ||
+						parsed.version !== 1 ||
+						typeof parsed.lastRecap !== "string" ||
+						typeof parsed.compactedCount !== "number" ||
+						typeof parsed.updatedAt !== "number"
+					) {
+						return undefined;
+					}
+					return parsed;
+				} catch {
+					return undefined;
+				}
+			},
+			saveState(state: AnchoredCompactionState): Promise<void> {
+				if (!masNativeAdk) {
+					return opfsCompactionStateStore.saveState(state);
+				}
+				const run = async () => {
+					try {
+						await callMasAdkRpc("adk_write_file", {
+							relPath: masCompactionStateRelPath,
+							content: JSON.stringify(state),
+						});
+					} catch {
+						// best-effort: never break compaction flow on native write errors
+					}
+				};
+				const next = masCompactionWriteChain.then(run, run);
+				masCompactionWriteChain = next.then(
+					() => undefined,
+					() => undefined,
+				);
+				return next;
+			},
+		};
 		const compaction = isKioskDemo()
 			? makeAnchoredBrowserCompaction()
-			: makeAnchoredBrowserCompaction(
-					makeOpfsCompactionStateStore(() => navigator.storage.getDirectory(), {
-						getEncryptedStore,
-					}),
-				);
+			: makeAnchoredBrowserCompaction(compactionStateStore);
 		startBrowserAgent({
 			port: channel.port2,
 			diag,

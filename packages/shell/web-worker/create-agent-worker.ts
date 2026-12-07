@@ -9,6 +9,9 @@ export interface AccountSessionReadyResponse {
 export interface LocalBridgeWorkerConfig {
 	baseUrl: string;
 	token: string;
+	transportMode?: "http" | "relay";
+	relayUrl?: string | null;
+	bridgeId?: string | null;
 }
 
 export type AgentWorkerHandle = Worker & {
@@ -122,6 +125,9 @@ export function attachAccountSessionControls(
 				kind: "naia-agent-bridge-config",
 				baseUrl: config?.baseUrl ?? null,
 				token: config?.token ?? null,
+				transportMode: config?.transportMode ?? "http",
+				relayUrl: config?.relayUrl ?? null,
+				bridgeId: config?.bridgeId ?? null,
 			});
 		},
 	});

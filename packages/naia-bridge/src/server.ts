@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { CliAdapterRegistry } from "./adapter-registry.js";
 import {
@@ -125,6 +127,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	allowBrowserLoopbackPorts?: number[];
 	browserCdpUrl?: string;
 	agentWorkspaceDir?: string;
+	adaptersConfigPath?: string;
 }
 
 export interface BridgeServerHandle {
@@ -235,7 +238,25 @@ export async function createBridgeServer(
 	const { code: pairingCode } = pairingStore.generateCode();
 
 	const adapterRegistry = options.adapterRegistry ?? new CliAdapterRegistry();
-	await adapterRegistry.loadFromFile(path.join(options.stateDir, "cli-adapters.json"));
+	const explicitAdaptersConfig = options.adaptersConfigPath?.trim();
+	const stateAdaptersConfig = path.join(options.stateDir, "cli-adapters.json");
+	const homeDir = env.HOME || env.USERPROFILE || os.homedir();
+	const homeAdaptersConfig = path.join(homeDir, ".naia", "adapters.json");
+	if (explicitAdaptersConfig) {
+		await adapterRegistry.loadFromFile(explicitAdaptersConfig);
+	} else {
+		let loadedFromState = false;
+		try {
+			await fs.access(stateAdaptersConfig);
+			await adapterRegistry.loadFromFile(stateAdaptersConfig);
+			loadedFromState = true;
+		} catch {
+			// Fall back to ~/.naia/adapters.json (Spec §2.5)
+		}
+		if (!loadedFromState) {
+			await adapterRegistry.loadFromFile(homeAdaptersConfig);
+		}
+	}
 
 	const approvalCoordinator =
 		options.approvalCoordinator ??

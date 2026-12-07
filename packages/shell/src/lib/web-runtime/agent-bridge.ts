@@ -7,7 +7,7 @@ import { Logger } from "../logger";
 import { emitWebEvent } from "./event-bus";
 import { registerOpfsAccountSessionHandler } from "./opfs-account-session-bus";
 import { isMasWebCore, isNarrowPortraitScreen } from "./web-assets";
-import { type WebFs, getWebFs } from "./web-fs";
+import { type WebFs, getWebFs, registerMasAdkWebFsRuntime } from "./web-fs";
 import {
 	errorKindFromEngineErrorName,
 	getWebModelStatus,
@@ -231,9 +231,16 @@ const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
 	"memory_search_facts",
 	"knowledge_store_markdown",
 	"knowledge_read_sources",
+	"write_naia_knowledge_kb",
 	"adk_read_file",
+	"adk_write_file",
 	"adk_list_dir",
 ]);
+
+registerMasAdkWebFsRuntime({
+	isMasWebCore,
+	getAdkPath,
+});
 
 function pushAdkSnapshotToWorker(
 	targetWorker: WorkerLike,

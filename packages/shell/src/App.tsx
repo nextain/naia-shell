@@ -63,6 +63,7 @@ import {
 	WEB_DEFAULT_VRM,
 	isMasWebCore,
 	isWebMode,
+	usesWebAgentCore,
 } from "./lib/web-runtime/web-assets";
 import { resolveWebBackgroundSelection } from "./lib/web-runtime/web-settings-assets";
 import {
@@ -935,7 +936,7 @@ export function App() {
 		}
 		const all = appRegistry.list();
 		for (const descriptor of all) {
-			if (isWebMode() && descriptor.id === "browser") continue;
+			if (usesWebAgentCore() && descriptor.id === "browser") continue;
 			if (
 				descriptor.keepAlive &&
 				!descriptor.deferMountUntilActive &&

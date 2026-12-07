@@ -216,19 +216,12 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
 		expect(screen.getByTestId("local-bridge-manual-panel")).toBeTruthy();
 
-		const expectedCmd = [
-			"git clone --depth 1 https://github.com/nextain/naia-shell.git",
-			"cd naia-shell/packages/naia-bridge",
-			"npm install",
-			"npm run build",
-			"node ./bin/naia-bridge.mjs",
-		].join("\n");
+		const expectedCmd = "npx @nextain/naia-bridge";
 		const codeEl = screen.getByTestId("local-bridge-manual-cmd");
 		expect(codeEl.textContent).toBe(expectedCmd);
 
 		// 6-digit PIN onboarding help mentions actual script & Pairing code
 		const pinHelp = screen.getByTestId("local-bridge-pair-help");
-		expect(pinHelp.textContent).toContain("node ./bin/naia-bridge.mjs");
 		expect(pinHelp.textContent).toContain("Pairing code");
 		expect(pinHelp.textContent).toContain("내장 브리지 시작");
 
@@ -246,20 +239,16 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(screen.queryByTestId("local-bridge-manual-panel")).toBeNull();
 	});
 
-	it("splits npm install and npm run build onto separate lines without && for Windows PowerShell 5.1 compatibility", () => {
+	it("uses single-command npx @nextain/naia-bridge without && for Windows PowerShell 5.1 compatibility", () => {
 		render(<LocalBridgeSettingsSection />);
 		fireEvent.click(screen.getByTestId("local-bridge-manual-toggle"));
 
 		const cmdText = screen.getByTestId("local-bridge-manual-cmd").textContent ?? "";
-		const lines = cmdText.split("\n");
 
+		expect(MANUAL_BRIDGE_RUN_CMD).toBe("npx @nextain/naia-bridge");
 		expect(MANUAL_BRIDGE_RUN_CMD).not.toContain("&&");
 		expect(cmdText).not.toContain("&&");
-		expect(lines).toContain("npm install");
-		expect(lines).toContain("npm run build");
-		expect(lines.indexOf("npm install")).toBeLessThan(
-			lines.indexOf("npm run build"),
-		);
+		expect(cmdText).toBe("npx @nextain/naia-bridge");
 	});
 
 	it("handles missing clipboard API safely when clicking manual copy button", () => {

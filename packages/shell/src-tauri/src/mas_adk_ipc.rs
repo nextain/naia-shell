@@ -293,6 +293,45 @@ pub fn write_naia_knowledge_kb(
     Ok(rel_path)
 }
 
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn resolve_jailed_target_under(canonical_root: &Path, candidate: &Path) -> Result<PathBuf, String> {
+    if has_parent_dir_component(candidate) {
+        return Err("path traversal forbidden".to_string());
+    }
+    if !candidate.starts_with(canonical_root) {
+        return Err("path outside allowed root".to_string());
+    }
+    let mut probe = candidate;
+    while probe != canonical_root {
+        if let Ok(meta) = fs::symlink_metadata(probe) {
+            if meta.file_type().is_symlink() {
+                match fs::canonicalize(probe) {
+                    Ok(existing) if existing.starts_with(canonical_root) => break,
+                    _ => return Err("symlink escape forbidden".to_string()),
+                }
+            }
+            if let Ok(existing) = fs::canonicalize(probe) {
+                if !existing.starts_with(canonical_root) {
+                    return Err("symlink escape forbidden".to_string());
+                }
+            }
+            break;
+        }
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        probe = parent;
+    }
+    Ok(candidate.to_path_buf())
+}
+
+fn normalize_abs_path_string(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 fn collect_allowed_knowledge_dirs(adk_path: &str, canonical_base: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![canonical_base.join("knowledge")];
 
@@ -310,6 +349,9 @@ fn collect_allowed_knowledge_dirs(adk_path: &str, canonical_base: &Path) -> Vec<
                             continue;
                         }
                         let src_path = Path::new(raw_src);
+                        if has_parent_dir_component(src_path) {
+                            continue;
+                        }
                         let resolved = if src_path.is_absolute() {
                             fs::canonicalize(src_path).ok()
                         } else {
@@ -320,7 +362,10 @@ fn collect_allowed_knowledge_dirs(adk_path: &str, canonical_base: &Path) -> Vec<
                         let Some(candidate_dir) = resolved else {
                             continue;
                         };
-                        if !candidate_dir.starts_with(canonical_base) || candidate_dir == canonical_base {
+                        if candidate_dir == canonical_base || candidate_dir.parent().is_none() {
+                            continue;
+                        }
+                        if !src_path.is_absolute() && !candidate_dir.starts_with(canonical_base) {
                             continue;
                         }
                         if candidate_dir.is_file() {
@@ -338,26 +383,116 @@ fn collect_allowed_knowledge_dirs(adk_path: &str, canonical_base: &Path) -> Vec<
     dirs
 }
 
+fn collect_allowed_knowledge_files(adk_path: &str, canonical_base: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Ok(cfg_path) = resolve_jailed_path(adk_path, "naia-settings/knowledge.json") {
+        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+            if let Ok(cfg) = serde_json::from_str::<Value>(&raw) {
+                if let Some(sources) = cfg.get("sources").and_then(Value::as_array) {
+                    for source in sources {
+                        let raw_src = source
+                            .as_str()
+                            .or_else(|| source.get("path").and_then(Value::as_str))
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if raw_src.is_empty() {
+                            continue;
+                        }
+                        let src_path = Path::new(raw_src);
+                        if has_parent_dir_component(src_path) {
+                            continue;
+                        }
+                        let resolved = if src_path.is_absolute() {
+                            fs::canonicalize(src_path).ok()
+                        } else {
+                            resolve_jailed_path(adk_path, raw_src)
+                                .ok()
+                                .and_then(|p| fs::canonicalize(p).ok())
+                        };
+                        let Some(candidate_file) = resolved else {
+                            continue;
+                        };
+                        if !src_path.is_absolute() && !candidate_file.starts_with(canonical_base) {
+                            continue;
+                        }
+                        if candidate_file.is_file() && !files.contains(&candidate_file) {
+                            files.push(candidate_file);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
 #[tauri::command]
 pub fn knowledge_store_markdown(adk_path: String, rel_path: String, markdown: String) -> Result<String, String> {
     let trimmed = rel_path.trim();
     if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
         return Err("invalid knowledge markdown path".to_string());
     }
+    let path_obj = Path::new(trimmed);
+    if has_parent_dir_component(path_obj) {
+        return Err("path traversal forbidden".to_string());
+    }
     let base_target = resolve_jailed_path(&adk_path, ".")?;
     let canonical_base = fs::canonicalize(&base_target).unwrap_or(base_target);
-    let target = resolve_jailed_path(&adk_path, trimmed)?;
     let allowed_dirs = collect_allowed_knowledge_dirs(&adk_path, &canonical_base);
-    let within_kb = allowed_dirs
-        .iter()
-        .any(|dir| target.starts_with(dir) && target != *dir);
-    if !within_kb {
-        return Err(
+
+    let target = if path_obj.is_absolute() {
+        let mut matched: Option<PathBuf> = None;
+        for dir in &allowed_dirs {
+            let candidate = if let Some(parent) = path_obj.parent() {
+                if let Ok(canon_parent) = fs::canonicalize(parent) {
+                    if let Some(fname) = path_obj.file_name() {
+                        canon_parent.join(fname)
+                    } else {
+                        path_obj.to_path_buf()
+                    }
+                } else {
+                    path_obj.to_path_buf()
+                }
+            } else {
+                path_obj.to_path_buf()
+            };
+            if let Ok(jailed) = resolve_jailed_target_under(dir, &candidate) {
+                if jailed != *dir {
+                    matched = Some(jailed);
+                    break;
+                }
+            }
+        }
+        matched.ok_or_else(|| {
             "knowledge_store_markdown path must be inside knowledge/ or a configured knowledge.json source directory"
-                .to_string(),
-        );
-    }
+                .to_string()
+        })?
+    } else {
+        let jailed = resolve_jailed_path(&adk_path, trimmed)?;
+        let within_kb = allowed_dirs
+            .iter()
+            .any(|dir| jailed.starts_with(dir) && jailed != *dir);
+        if !within_kb {
+            return Err(
+                "knowledge_store_markdown path must be inside knowledge/ or a configured knowledge.json source directory"
+                    .to_string(),
+            );
+        }
+        jailed
+    };
+
     atomic_write_file(&target, &markdown)?;
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn adk_write_file(adk_path: String, rel_path: String, content: String) -> Result<String, String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err("invalid file path".to_string());
+    }
+    let target = resolve_jailed_path(&adk_path, trimmed)?;
+    atomic_write_file(&target, &content)?;
     Ok(trimmed.to_string())
 }
 
@@ -385,11 +520,106 @@ pub fn adk_list_dir(adk_path: String, rel_path: Option<String>) -> Result<Vec<St
 
 #[tauri::command]
 pub fn adk_read_file(adk_path: String, rel_path: String) -> Result<Option<String>, String> {
+    let path_obj = Path::new(&rel_path);
+    if path_obj.is_absolute() {
+        if has_parent_dir_component(path_obj) {
+            return Err("path traversal forbidden".to_string());
+        }
+        let base_target = resolve_jailed_path(&adk_path, ".")?;
+        let canonical_base = fs::canonicalize(&base_target).unwrap_or(base_target);
+        let allowed_dirs = collect_allowed_knowledge_dirs(&adk_path, &canonical_base);
+        let allowed_files = collect_allowed_knowledge_files(&adk_path, &canonical_base);
+
+        let canonical_opt = fs::canonicalize(path_obj).ok();
+        let matched_target = if let Some(ref canon) = canonical_opt {
+            if allowed_files.iter().any(|f| f == canon)
+                || allowed_dirs
+                    .iter()
+                    .any(|dir| canon.starts_with(dir) && canon != dir)
+            {
+                Some(canon.clone())
+            } else {
+                None
+            }
+        } else {
+            // File does not exist yet: still verify parent is inside an allowed dir
+            let candidate = path_obj
+                .parent()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .and_then(|cp| path_obj.file_name().map(|f| cp.join(f)))
+                .unwrap_or_else(|| path_obj.to_path_buf());
+            allowed_dirs
+                .iter()
+                .find_map(|dir| {
+                    resolve_jailed_target_under(dir, &candidate)
+                        .ok()
+                        .filter(|p| p != dir)
+                })
+        };
+
+        let Some(target) = matched_target else {
+            return Err("path outside allowed knowledge sources".to_string());
+        };
+        if !target.exists() {
+            return Ok(None);
+        }
+        return fs::read_to_string(&target).map(Some).map_err(|e| e.to_string());
+    }
+
     let target = resolve_jailed_path(&adk_path, &rel_path)?;
     if !target.exists() {
         return Ok(None);
     }
     fs::read_to_string(&target).map(Some).map_err(|e| e.to_string())
+}
+
+fn collect_external_knowledge_files_recursive(
+    canonical_jail: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+) {
+    if depth > 16 || !dir.exists() {
+        return;
+    }
+    let Ok(canonical_dir) = fs::canonicalize(dir) else {
+        return;
+    };
+    if !canonical_dir.starts_with(canonical_jail) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&canonical_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(canonical_entry) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canonical_entry.starts_with(canonical_jail) {
+            continue;
+        }
+        if canonical_entry.is_dir() {
+            collect_external_knowledge_files_recursive(
+                canonical_jail,
+                &canonical_entry,
+                depth + 1,
+                out,
+            );
+        } else if canonical_entry.is_file() {
+            let normalized = normalize_abs_path_string(&canonical_entry);
+            if !normalized.is_empty() {
+                out.insert(normalized);
+            }
+        }
+    }
 }
 
 fn collect_knowledge_files_recursive(
@@ -490,6 +720,9 @@ pub fn knowledge_read_sources(adk_path: String) -> Result<Vec<String>, String> {
                             continue;
                         }
                         let src_path = Path::new(raw_src);
+                        if has_parent_dir_component(src_path) {
+                            continue;
+                        }
                         let resolved = if src_path.is_absolute() {
                             fs::canonicalize(src_path).ok()
                         } else {
@@ -500,28 +733,44 @@ pub fn knowledge_read_sources(adk_path: String) -> Result<Vec<String>, String> {
                         let Some(canonical_src) = resolved else {
                             continue;
                         };
-                        if !canonical_src.starts_with(&canonical_base) {
+                        if canonical_src == canonical_base || canonical_src.parent().is_none() {
                             continue;
                         }
-                        let strip_root: &Path = canonical_knowledge
-                            .as_deref()
-                            .filter(|kr| canonical_src.starts_with(kr))
-                            .unwrap_or(canonical_base.as_path());
-                        if canonical_src.is_dir() {
-                            collect_knowledge_files_recursive(
-                                &canonical_base,
-                                strip_root,
-                                &canonical_src,
-                                0,
-                                &mut files,
-                            );
-                        } else if canonical_src.is_file() {
-                            if let Ok(rel_path) = canonical_src.strip_prefix(strip_root) {
-                                let normalized = rel_path
-                                    .components()
-                                    .filter_map(|c| c.as_os_str().to_str())
-                                    .collect::<Vec<_>>()
-                                    .join("/");
+                        if canonical_src.starts_with(&canonical_base) {
+                            let strip_root: &Path = canonical_knowledge
+                                .as_deref()
+                                .filter(|kr| canonical_src.starts_with(kr))
+                                .unwrap_or(canonical_base.as_path());
+                            if canonical_src.is_dir() {
+                                collect_knowledge_files_recursive(
+                                    &canonical_base,
+                                    strip_root,
+                                    &canonical_src,
+                                    0,
+                                    &mut files,
+                                );
+                            } else if canonical_src.is_file() {
+                                if let Ok(rel_path) = canonical_src.strip_prefix(strip_root) {
+                                    let normalized = rel_path
+                                        .components()
+                                        .filter_map(|c| c.as_os_str().to_str())
+                                        .collect::<Vec<_>>()
+                                        .join("/");
+                                    if !normalized.is_empty() {
+                                        files.insert(normalized);
+                                    }
+                                }
+                            }
+                        } else if src_path.is_absolute() {
+                            if canonical_src.is_dir() {
+                                collect_external_knowledge_files_recursive(
+                                    &canonical_src,
+                                    &canonical_src,
+                                    0,
+                                    &mut files,
+                                );
+                            } else if canonical_src.is_file() {
+                                let normalized = normalize_abs_path_string(&canonical_src);
                                 if !normalized.is_empty() {
                                     files.insert(normalized);
                                 }
@@ -974,5 +1223,105 @@ mod tests {
         assert_eq!(reloaded, store);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn adk_write_file_jails_writes_inside_adk_path() {
+        let adk = temp_dir("adk_write");
+        let adk_str = adk.to_string_lossy().to_string();
+
+        let res = adk_write_file(
+            adk_str.clone(),
+            ".naia/compaction-state.json".to_string(),
+            r#"{"version":1}"#.to_string(),
+        );
+        assert_eq!(res.unwrap(), ".naia/compaction-state.json");
+        assert_eq!(
+            fs::read_to_string(adk.join(".naia/compaction-state.json")).unwrap(),
+            r#"{"version":1}"#
+        );
+
+        assert!(adk_write_file(
+            adk_str.clone(),
+            "../escape.txt".to_string(),
+            "bad".to_string(),
+        )
+        .is_err());
+        assert!(adk_write_file(
+            adk_str.clone(),
+            "/tmp/escape.txt".to_string(),
+            "bad".to_string(),
+        )
+        .is_err());
+
+        fs::remove_dir_all(&adk).unwrap();
+    }
+
+    #[test]
+    fn external_configured_knowledge_dir_is_permitted_while_unconfigured_is_rejected() {
+        let adk = temp_dir("ext_kb_adk");
+        let ext_allowed = temp_dir("ext_kb_allowed");
+        let ext_denied = temp_dir("ext_kb_denied");
+
+        fs::write(ext_allowed.join("note.md"), "# External Note").unwrap();
+        fs::write(ext_denied.join("secret.md"), "# Secret").unwrap();
+
+        let adk_str = adk.to_string_lossy().to_string();
+        let ext_allowed_canon = fs::canonicalize(&ext_allowed).unwrap();
+        let ext_denied_canon = fs::canonicalize(&ext_denied).unwrap();
+
+        fs::create_dir_all(adk.join("naia-settings")).unwrap();
+        fs::write(
+            adk.join("naia-settings/knowledge.json"),
+            json!({
+                "version": 1,
+                "scope": "default",
+                "sources": [{ "path": ext_allowed_canon.to_string_lossy() }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // 1. knowledge_read_sources includes external configured file
+        let sources = knowledge_read_sources(adk_str.clone()).unwrap();
+        let expected_note = normalize_abs_path_string(&ext_allowed_canon.join("note.md"));
+        assert!(
+            sources.contains(&expected_note),
+            "expected {expected_note} in {sources:?}"
+        );
+
+        // 2. adk_read_file allows reading external configured file, rejects unconfigured & traversal
+        let content = adk_read_file(adk_str.clone(), expected_note.clone()).unwrap();
+        assert_eq!(content.as_deref(), Some("# External Note"));
+
+        let denied_file = normalize_abs_path_string(&ext_denied_canon.join("secret.md"));
+        assert!(adk_read_file(adk_str.clone(), denied_file).is_err());
+
+        let traversal_file = format!(
+            "{}/../{}/secret.md",
+            normalize_abs_path_string(&ext_allowed_canon),
+            ext_denied_canon.file_name().unwrap().to_string_lossy()
+        );
+        assert!(adk_read_file(adk_str.clone(), traversal_file).is_err());
+
+        // 3. knowledge_store_markdown allows writing into external configured dir, rejects unconfigured
+        let new_ext_note = normalize_abs_path_string(&ext_allowed_canon.join("added.md"));
+        assert!(knowledge_store_markdown(
+            adk_str.clone(),
+            new_ext_note.clone(),
+            "# Added".to_string(),
+        )
+        .is_ok());
+        assert_eq!(
+            fs::read_to_string(ext_allowed_canon.join("added.md")).unwrap(),
+            "# Added"
+        );
+
+        let denied_write = normalize_abs_path_string(&ext_denied_canon.join("bad.md"));
+        assert!(knowledge_store_markdown(adk_str, denied_write, "nope".to_string()).is_err());
+
+        fs::remove_dir_all(&adk).unwrap();
+        fs::remove_dir_all(&ext_allowed).unwrap();
+        fs::remove_dir_all(&ext_denied).unwrap();
     }
 }

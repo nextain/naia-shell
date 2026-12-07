@@ -33,6 +33,7 @@ export function parseArgs(argv) {
 		printReadyJson: false,
 		relayUrl: "",
 		bridgeId: "",
+		adaptersConfig: "",
 	};
 
 	const startIndex = argv[0] === "start" ? 1 : 0;
@@ -133,6 +134,12 @@ export function parseArgs(argv) {
 					i += 1;
 				}
 				break;
+			case "--adapters-config":
+				if (next !== undefined) {
+					opts.adaptersConfig = next;
+					i += 1;
+				}
+				break;
 			default:
 				throw new Error(`Unknown argument: ${arg}`);
 		}
@@ -175,6 +182,7 @@ async function main() {
 		leaseManager,
 		turnHooks,
 		...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),
+		...(opts.adaptersConfig ? { adaptersConfigPath: opts.adaptersConfig } : {}),
 	});
 
 	let relayClient = null;

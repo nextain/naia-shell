@@ -4224,7 +4224,7 @@ export function SettingsTab() {
 		if (isKioskDemo()) {
 			return;
 		}
-		if (isWebMode() && isNaiaConfigHydrationPending()) {
+		if (usesWebAgentCore() && isNaiaConfigHydrationPending()) {
 			setError(t("settings.saveFailed"));
 			return;
 		}
@@ -4249,7 +4249,7 @@ export function SettingsTab() {
 			id !== "ollama"
 				? getDefaultLlmModel(id)
 				: ((loadConfig()?.model as string | undefined) ?? "");
-		if (isWebMode() && id !== provider) {
+		if (usesWebAgentCore() && id !== provider) {
 			try {
 				if (provider === "nextain" && model)
 					localStorage.setItem("naia-web-nextain-model", model);
@@ -4277,10 +4277,10 @@ export function SettingsTab() {
 			{ provider: id, model: selectedModel },
 			loadConfig() ?? undefined,
 		);
-		if (isWebMode()) provSel.webAutoDefaultModel = false;
+		if (usesWebAgentCore()) provSel.webAutoDefaultModel = false;
 		setThinkingLevel(resolveThinkingLevel(provSel));
 		if (
-			isWebMode() &&
+			usesWebAgentCore() &&
 			id !== provider &&
 			(id === "webllm" || provider === "webllm")
 		) {
@@ -7861,11 +7861,11 @@ export function SettingsTab() {
 									if (e.target.value === "__custom__") return;
 									ollamaPullSelectionRevisionRef.current += 1;
 									const nextModel = e.target.value;
-									if (isWebMode() && isNaiaConfigHydrationPending()) {
+									if (usesWebAgentCore() && isNaiaConfigHydrationPending()) {
 										setError(t("settings.saveFailed"));
 										return;
 									}
-									if (isWebMode() && provider === "webllm" && isWebLlmModelId(nextModel)) {
+									if (usesWebAgentCore() && provider === "webllm" && isWebLlmModelId(nextModel)) {
 										const storage = typeof localStorage !== "undefined" ? localStorage : null;
 										const previousWebModel = resolvePreviousWebLlmModel(
 											storage,
@@ -7942,8 +7942,8 @@ export function SettingsTab() {
 											persistedConfig ?? undefined,
 										);
 										setThinkingLevel(resolveThinkingLevel(nextSel));
-										if (isWebMode()) nextSel.webAutoDefaultModel = false;
-										if (isWebMode() && provider === "webllm" && isWebLlmModelId(nextModel)) {
+										if (usesWebAgentCore()) nextSel.webAutoDefaultModel = false;
+										if (usesWebAgentCore() && provider === "webllm" && isWebLlmModelId(nextModel)) {
 											void applyWebMainModel(nextSel, nextModel);
 										} else {
 											saveConfig(nextSel);
@@ -8003,13 +8003,13 @@ export function SettingsTab() {
 								</span>
 							) : provider === "nextain" ? (
 								t("settings.pricingUnavailable")
-							) : isWebMode() && provider === "webllm" ? (
+							) : usesWebAgentCore() && provider === "webllm" ? (
 								formatWebLlmModelLabel(activeBrainModel)
 							) : (
 								(selectedModelMeta?.label ?? activeBrainModel)
 							)}
 						</div>
-						{isWebMode() && provider === "webllm" && pendingWebModelSwitch && (
+						{usesWebAgentCore() && provider === "webllm" && pendingWebModelSwitch && (
 							<div
 								className="settings-hint"
 								data-testid="web-model-switch-confirm"
@@ -8052,7 +8052,7 @@ export function SettingsTab() {
 								</div>
 							</div>
 						)}
-						{isWebMode() && provider === "webllm" && (
+						{usesWebAgentCore() && provider === "webllm" && (
 							<div
 								className="settings-hint"
 								data-testid="web-model-multimodal-notice"

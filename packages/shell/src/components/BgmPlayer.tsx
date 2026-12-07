@@ -1876,7 +1876,7 @@ export function BgmPlayer({ naia }: Props) {
 	const [nowPlayingCardHovered, setNowPlayingCardHovered] = useState(false);
 	const [nowPlayingCardFocused, setNowPlayingCardFocused] = useState(false);
 	const nowPlayingCardKey =
-		import.meta.env.MODE === "web" &&
+		usesWebAgentCore() &&
 		playing &&
 		source === "youtube" &&
 		playbackSnapshot?.status === "playing"
@@ -1989,7 +1989,7 @@ export function BgmPlayer({ naia }: Props) {
 						JSON.stringify({ event: "command", func: "pauseVideo", args: [] }),
 						"*",
 					);
-					if (import.meta.env.MODE === "web") {
+					if (usesWebAgentCore()) {
 						clearWebStartCheck();
 						setPlaying(false);
 						observePlayback("paused");
@@ -2225,7 +2225,7 @@ export function BgmPlayer({ naia }: Props) {
 				status: pending.status,
 			});
 			const catalogItem =
-				import.meta.env.MODE === "web"
+				usesWebAgentCore()
 					? searchWebYoutubeCatalog(pending.selected.videoId)[0]
 					: undefined;
 			const video: YtVideo = {
@@ -2233,7 +2233,7 @@ export function BgmPlayer({ naia }: Props) {
 				title: pending.selected.title || catalogItem?.title || "",
 				thumbnail:
 					catalogItem?.thumbnail ||
-					(import.meta.env.MODE === "web"
+					(usesWebAgentCore()
 						? `https://i.ytimg.com/vi/${pending.selected.videoId}/hqdefault.jpg`
 						: ""),
 				duration: String(catalogItem?.duration ?? ""),
@@ -2243,7 +2243,7 @@ export function BgmPlayer({ naia }: Props) {
 			setCurrentYt(video);
 			lastYtRef.current = video;
 			setSource("youtube");
-			if (import.meta.env.MODE === "web") {
+			if (usesWebAgentCore()) {
 				const shouldPlay = pending.status !== "paused";
 				setPlaying(shouldPlay);
 				setVideoLive(pending.status === "playing");
@@ -2385,7 +2385,7 @@ export function BgmPlayer({ naia }: Props) {
 		}
 		audioRef.current?.pause();
 		const catalogItem =
-			import.meta.env.MODE === "web"
+			usesWebAgentCore()
 				? searchWebYoutubeCatalog(video.id)[0]
 				: undefined;
 		const resolvedVideo: YtVideo = {
@@ -2394,7 +2394,7 @@ export function BgmPlayer({ naia }: Props) {
 			thumbnail:
 				video.thumbnail ||
 				catalogItem?.thumbnail ||
-				(import.meta.env.MODE === "web"
+				(usesWebAgentCore()
 					? `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`
 					: ""),
 			duration: String(video.duration || catalogItem?.duration || ""),
@@ -2564,7 +2564,7 @@ export function BgmPlayer({ naia }: Props) {
 				pendingNullTerminalRef.current = null;
 				observedIframeStateRef.current.requerySentForPending = false;
 				youtubeHandshakeRef.current.stop();
-				if (sendYtCmd("stopVideo") || import.meta.env.MODE === "web") {
+				if (sendYtCmd("stopVideo") || usesWebAgentCore()) {
 					// iframe 이벤트가 늦거나 누락돼도 버튼이 다시 재생 상태로
 					// 즉시 바뀌도록 사용자 의도를 낙관적으로 반영한다.
 					setPlaying(false);
@@ -2584,12 +2584,12 @@ export function BgmPlayer({ naia }: Props) {
 					const resume = pickYoutubeStartTrack(currentYt, lastYtRef.current);
 					if (resume) {
 						handleYtSelect(resume);
-					} else if (!playNext() && import.meta.env.MODE === "web") {
+					} else if (!playNext() && usesWebAgentCore()) {
 						const first = webCatalogStartTrack(WEB_YOUTUBE_CATALOG);
 						if (first) handleYtSelect(first);
 					}
 				} else if (
-					import.meta.env.MODE === "web" &&
+					usesWebAgentCore() &&
 					currentYt &&
 					(current?.status === "timeout" ||
 						current?.status === "error" ||
@@ -2607,7 +2607,7 @@ export function BgmPlayer({ naia }: Props) {
 					// button can never leave "stopped" again (#614).
 					manuallyStoppedPlaybackRef.current = null;
 					if (sendYtCmd("playVideo")) {
-						if (import.meta.env.MODE === "web" && current) {
+						if (usesWebAgentCore() && current) {
 							beginWebResume(current);
 						} else {
 							setPlaying(true);

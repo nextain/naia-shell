@@ -1,3 +1,4 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Logger } from "../logger";
 
 export type WebFsMutationKind = "write" | "remove_file" | "remove_dir";
@@ -572,9 +573,169 @@ export function createMemoryWebFs(): WebFs & {
 	return fs;
 }
 
+export interface MasAdkWebFsRuntime {
+	isMasWebCore: () => boolean;
+	getAdkPath: () => string | null;
+}
+
+export interface MasAdkWebFsOptions {
+	invoke?: <T = unknown>(
+		cmd: string,
+		args?: Record<string, unknown>,
+	) => Promise<T>;
+	getAdkPath?: () => string | null;
+}
+
 let activeFs: WebFs | null = null;
 let localBridgeFs: WebFs | null = null;
+let masAdkFs: WebFs | null = null;
+let masAdkRuntime: MasAdkWebFsRuntime | null = null;
 let testFs: WebFs | null = null;
+
+function readFallbackAdkPath(): string | null {
+	try {
+		const storage = (
+			globalThis as {
+				localStorage?: { getItem?: (key: string) => string | null };
+			}
+		).localStorage;
+		const val = storage?.getItem?.("naia-adk-path");
+		return typeof val === "string" && val.trim() ? val.trim() : null;
+	} catch {
+		return null;
+	}
+}
+
+function toMasAdkRelPath(path: string): string {
+	const segs = validateAndSplitPath(path);
+	if (segs[0] === "naia-adk") {
+		return segs.slice(1).join("/");
+	}
+	return segs.join("/");
+}
+
+/**
+ * WebFs adapter backed by native MAS App Sandbox `{adkPath}` via Tauri `mas_adk_ipc`
+ * (`adk_read_file`, `adk_write_file`, `adk_list_dir`).
+ */
+export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
+	const invokeCmd =
+		opts.invoke ??
+		(<T = unknown>(cmd: string, args?: Record<string, unknown>) =>
+			tauriInvoke<T>(cmd, args));
+	const resolveAdkPath = (): string => {
+		const raw = (
+			opts.getAdkPath?.() ??
+			masAdkRuntime?.getAdkPath() ??
+			readFallbackAdkPath() ??
+			""
+		).trim();
+		if (!raw) {
+			throw new Error("mas_adk_path_not_configured");
+		}
+		return raw;
+	};
+
+	const fs: WebFs = {
+		async readText(path: string): Promise<string | null> {
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) return null;
+			const adkPath = resolveAdkPath();
+			const result = await invokeCmd<string | null>("adk_read_file", {
+				adkPath,
+				relPath,
+			});
+			return typeof result === "string" ? result : null;
+		},
+
+		async readBytes(path: string): Promise<Uint8Array | null> {
+			const text = await fs.readText(path);
+			if (text === null) return null;
+			return new TextEncoder().encode(text);
+		},
+
+		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
+			const segs = validateAndSplitPath(path);
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) {
+				throw new Error(`web_fs_invalid_path:${path}`);
+			}
+			const adkPath = resolveAdkPath();
+			const content =
+				typeof data === "string" ? data : new TextDecoder().decode(data);
+			await invokeCmd("adk_write_file", {
+				adkPath,
+				relPath,
+				content,
+			});
+			emitWebFsMutation(segs.join("/"), "write", fs);
+		},
+
+		async exists(path: string): Promise<boolean> {
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) return true;
+			const adkPath = resolveAdkPath();
+			try {
+				const content = await invokeCmd<string | null>("adk_read_file", {
+					adkPath,
+					relPath,
+				});
+				if (typeof content === "string") return true;
+			} catch {
+				// Directory or unreadable file — check parent listing below.
+			}
+			const segs = relPath.split("/");
+			const leaf = segs[segs.length - 1];
+			const parentRel = segs.slice(0, -1).join("/");
+			try {
+				const entries = await invokeCmd<string[]>("adk_list_dir", {
+					adkPath,
+					...(parentRel ? { relPath: parentRel } : {}),
+				});
+				return Array.isArray(entries) && entries.includes(leaf);
+			} catch {
+				return false;
+			}
+		},
+
+		async ensureDir(path: string): Promise<void> {
+			validateAndSplitPath(path);
+			// adk_write_file creates parent directories atomically on write.
+		},
+
+		async listEntries(path: string): Promise<string[]> {
+			const relPath = toMasAdkRelPath(path);
+			const adkPath = resolveAdkPath();
+			try {
+				const entries = await invokeCmd<string[]>("adk_list_dir", {
+					adkPath,
+					...(relPath ? { relPath } : {}),
+				});
+				return Array.isArray(entries) ? [...entries].sort() : [];
+			} catch {
+				return [];
+			}
+		},
+	};
+	return fs;
+}
+
+export function registerMasAdkWebFsRuntime(
+	runtime: MasAdkWebFsRuntime | null,
+): void {
+	masAdkRuntime = runtime;
+	masAdkFs = null;
+}
+
+export function isMasAdkWebFsActive(): boolean {
+	if (masAdkRuntime) {
+		return masAdkRuntime.isMasWebCore();
+	}
+	return (
+		import.meta.env?.MODE !== "web" &&
+		import.meta.env?.VITE_NAIA_MAS_WEB_CORE === "1"
+	);
+}
 
 export function setWebFsForTests(fs: WebFs | null): void {
 	testFs = fs;
@@ -599,5 +760,11 @@ export function getOpfsWebFs(): WebFs {
 export function getWebFs(): WebFs {
 	if (testFs) return testFs;
 	if (localBridgeFs) return localBridgeFs;
+	if (isMasAdkWebFsActive()) {
+		if (!masAdkFs) {
+			masAdkFs = createMasAdkWebFs();
+		}
+		return masAdkFs;
+	}
 	return getOpfsWebFs();
 }
