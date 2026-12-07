@@ -8,6 +8,7 @@ import {
 	createBridgeServer,
 	createRelayBridgeClient,
 	hashPairingCode,
+	loadOrCreateBridgeIdentity,
 } from "../dist/index.js";
 
 export function parseArgs(argv) {
@@ -143,14 +144,16 @@ async function main() {
 
 	let relayClient = null;
 	if (opts.relayUrl) {
-		const bridgeId =
-			opts.bridgeId || `bridge-${crypto.randomBytes(6).toString("hex")}`;
+		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
+		const bridgeId = opts.bridgeId || identity.bridgeId;
 		relayClient = createRelayBridgeClient({
 			relayUrl: opts.relayUrl,
 			bridgeId,
+			identity,
 			pairingStore: handle.pairingStore,
 			executionManager: handle.executionManager,
 			pairingCodeHash: hashPairingCode(handle.pairingCode),
+			localBaseUrl: `http://${handle.host}:${handle.port}`,
 		});
 		if (!opts.printReadyJson) {
 			process.stderr.write(

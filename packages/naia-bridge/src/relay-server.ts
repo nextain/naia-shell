@@ -1,11 +1,17 @@
 import crypto from "node:crypto";
 import http, { type IncomingMessage } from "node:http";
+import net from "node:net";
 import type { Duplex } from "node:stream";
 import {
+	DEFAULT_BRIDGE_SIGNATURE_ALG,
+	deriveBridgeIdFromPublicKey,
+	hashPairingCode,
 	MAX_RELAY_FRAME_BYTES,
+	type PairingCodeHashAlg,
 	parseRelayFrame,
 	type RelayFrame,
 	validateBridgeId,
+	verifyBridgeChallengeSignature,
 } from "./relay-protocol.js";
 import { validateOriginHeader } from "./security.js";
 
@@ -18,11 +24,25 @@ const OPCODE_CLOSE = 0x8;
 const OPCODE_PING = 0x9;
 const OPCODE_PONG = 0xa;
 
+const DEFAULT_CHALLENGE_TTL_MS = 30_000;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_RATE_LIMIT_MAX_PER_IP_BRIDGE = 5;
+const DEFAULT_MAX_BRIDGE_PAIR_FAILURES = 5;
+const DEFAULT_MAX_CLIENTS_PER_BRIDGE = 8;
+const DEFAULT_TRUST_PROXY_CIDRS = ["127.0.0.1/32", "::1/128"];
+
 export interface RelayServerOptions {
 	host?: string;
 	port?: number;
 	extraAllowedOrigins?: string[];
 	maxFrameBytes?: number;
+	challengeTtlMs?: number;
+	rateLimitWindowMs?: number;
+	rateLimitMaxPerIpBridge?: number;
+	maxBridgePairFailures?: number;
+	maxClientsPerBridge?: number;
+	trustProxyCidrs?: string[];
+	now?: () => number;
 }
 
 export interface RelayServerHandle {
@@ -33,6 +53,90 @@ export interface RelayServerHandle {
 	activeBridgeCount: () => number;
 	activeClientCount: () => number;
 	close: () => Promise<void>;
+}
+
+function normalizeIp(raw: string | undefined): string {
+	if (!raw) return "unknown";
+	const trimmed = raw.trim().toLowerCase().replace(/^\[|\]$/g, "");
+	const v4Mapped = trimmed.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+	if (v4Mapped) return v4Mapped[1];
+	return trimmed || "unknown";
+}
+
+function ipv4ToInt(ip: string): number | null {
+	const parts = ip.split(".");
+	if (parts.length !== 4) return null;
+	let out = 0;
+	for (const p of parts) {
+		const n = Number(p);
+		if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+		out = ((out << 8) | n) >>> 0;
+	}
+	return out;
+}
+
+function ipMatchesCidr(rawIp: string, cidr: string): boolean {
+	const ip = normalizeIp(rawIp);
+	const [rawNet, rawPrefix] = cidr.trim().split("/");
+	const netIp = normalizeIp(rawNet);
+	if (net.isIP(ip) === 4 && net.isIP(netIp) === 4) {
+		const ipInt = ipv4ToInt(ip);
+		const netInt = ipv4ToInt(netIp);
+		if (ipInt === null || netInt === null) return false;
+		const prefix = rawPrefix === undefined ? 32 : Number(rawPrefix);
+		if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
+		if (prefix === 0) return true;
+		const mask = (0xffffffff << (32 - prefix)) >>> 0;
+		return (ipInt & mask) === (netInt & mask);
+	}
+	if (net.isIP(ip) === 6 && net.isIP(netIp) === 6) {
+		const prefix = rawPrefix === undefined ? 128 : Number(rawPrefix);
+		if (prefix === 128) return ip === netIp;
+		if (prefix === 0) return true;
+	}
+	return ip === netIp;
+}
+
+function isTrustedProxy(ip: string, trustedCidrs: string[]): boolean {
+	return trustedCidrs.some((cidr) => ipMatchesCidr(ip, cidr));
+}
+
+function extractClientIp(req: IncomingMessage, trustedCidrs: string[]): string {
+	const remoteIp = normalizeIp(req.socket.remoteAddress);
+	if (!isTrustedProxy(remoteIp, trustedCidrs)) {
+		return remoteIp;
+	}
+	const xRealIp = req.headers["x-real-ip"];
+	if (typeof xRealIp === "string" && xRealIp.trim().length > 0) {
+		const candidate = normalizeIp(xRealIp);
+		if (net.isIP(candidate) !== 0) {
+			return candidate;
+		}
+	}
+	const xff = req.headers["x-forwarded-for"];
+	if (typeof xff === "string" && xff.trim().length > 0) {
+		const parts = xff
+			.split(",")
+			.map((s) => normalizeIp(s))
+			.filter((s) => net.isIP(s) !== 0);
+		for (let i = parts.length - 1; i >= 0; i--) {
+			if (!isTrustedProxy(parts[i], trustedCidrs)) {
+				return parts[i];
+			}
+		}
+		if (parts.length > 0) {
+			return parts[0];
+		}
+	}
+	return remoteIp;
+}
+
+function constantTimeEqualHex(a: string, b: string): boolean {
+	if (a.length !== b.length) return false;
+	const bufA = Buffer.from(a, "hex");
+	const bufB = Buffer.from(b, "hex");
+	if (bufA.length !== bufB.length || bufA.length === 0) return false;
+	return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
@@ -233,13 +337,28 @@ interface BridgeEntry {
 	sessionId: string;
 	conn: WsConnection;
 	registered: boolean;
+	publicKey: string;
+	pairingCodeHash: string;
+	pairingCodeHashAlg: PairingCodeHashAlg;
+}
+
+interface BridgePairSecurityState {
+	pairingCodeHash: string;
+	consecutiveFailures: number;
+	lockedOut: boolean;
 }
 
 interface ClientEntry {
 	clientId: string;
 	bridgeId: string;
+	clientIp: string;
 	conn: WsConnection;
 	requestIds: Set<string>;
+}
+
+interface PendingRequestRoute {
+	clientId: string;
+	kind: "chat" | "rpc";
 }
 
 function rejectHttpUpgrade(socket: Duplex, statusCode: number, reason: string): void {
@@ -252,8 +371,9 @@ function rejectHttpUpgrade(socket: Duplex, statusCode: number, reason: string): 
 }
 
 /**
- * Lightweight, zero-dependency RFC 6455 stateless WSS/WS relay server [§3.2, §9 Phase 3].
- * Keeps only ephemeral in-memory socket mappings; writes zero tokens, transcripts, or credentials to disk.
+ * Lightweight, zero-dependency RFC 6455 stateless WSS/WS relay server [§2.2, §2.3].
+ * Enforces Ed25519 challenge-response ownership, pairingCodeHash verification,
+ * sliding-window rate limiting, and <=64KB chunked RPC routing in memory only.
  */
 export async function createRelayServer(
 	options: RelayServerOptions = {},
@@ -262,12 +382,61 @@ export async function createRelayServer(
 	const requestedPort = options.port ?? 0;
 	const extraAllowedOrigins = options.extraAllowedOrigins ?? [];
 	const maxFrameBytes = options.maxFrameBytes ?? MAX_RELAY_FRAME_BYTES;
+	const challengeTtlMs = options.challengeTtlMs ?? DEFAULT_CHALLENGE_TTL_MS;
+	const rateLimitWindowMs = options.rateLimitWindowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS;
+	const rateLimitMaxPerIpBridge =
+		options.rateLimitMaxPerIpBridge ?? DEFAULT_RATE_LIMIT_MAX_PER_IP_BRIDGE;
+	const maxBridgePairFailures =
+		options.maxBridgePairFailures ?? DEFAULT_MAX_BRIDGE_PAIR_FAILURES;
+	const maxClientsPerBridge =
+		options.maxClientsPerBridge ?? DEFAULT_MAX_CLIENTS_PER_BRIDGE;
+	const trustProxyCidrs = options.trustProxyCidrs ?? DEFAULT_TRUST_PROXY_CIDRS;
+	const nowFn = options.now ?? (() => Date.now());
 
-	// Ephemeral in-memory routing tables only (deleted immediately on disconnect)
+	// Ephemeral in-memory routing and security tables only (zero disk persistence)
 	const bridges = new Map<string, BridgeEntry>();
+	const bridgeOwners = new Map<string, string>(); // bridgeId -> pinned raw32 base64url Ed25519 pubkey
+	const bridgePairStates = new Map<string, BridgePairSecurityState>();
+	const pairRateLimits = new Map<string, number[]>(); // `${clientIp}|${bridgeId}` -> timestamps
+	const consumedNonces = new Map<string, number>(); // nonce -> expiresAt
 	const clients = new Map<string, ClientEntry>();
-	const requestToClient = new Map<string, string>();
+	const requestToClient = new Map<string, PendingRequestRoute>();
 	const allConnections = new Set<WsConnection>();
+
+	function pruneConsumedNonces(now: number): void {
+		for (const [nonce, exp] of consumedNonces.entries()) {
+			if (exp <= now) {
+				consumedNonces.delete(nonce);
+			}
+		}
+	}
+
+	function checkAndRecordPairRateLimit(
+		clientIp: string,
+		bridgeId: string,
+		now: number,
+	): { allowed: true } | { allowed: false; retryAfterMs: number } {
+		const key = `${clientIp}|${bridgeId}`;
+		const cutoff = now - rateLimitWindowMs;
+		const existing = pairRateLimits.get(key) ?? [];
+		const recent = existing.filter((ts) => ts > cutoff);
+		if (recent.length >= rateLimitMaxPerIpBridge) {
+			pairRateLimits.set(key, recent);
+			const retryAfterMs = Math.max(1, recent[0] + rateLimitWindowMs - now);
+			return { allowed: false, retryAfterMs };
+		}
+		recent.push(now);
+		pairRateLimits.set(key, recent);
+		return { allowed: true };
+	}
+
+	function countClientsForBridge(bridgeId: string): number {
+		let count = 0;
+		for (const client of clients.values()) {
+			if (client.bridgeId === bridgeId) count += 1;
+		}
+		return count;
+	}
 
 	const server = http.createServer((_req, res) => {
 		res.writeHead(426, { "Content-Type": "application/json; charset=utf-8" });
@@ -332,10 +501,11 @@ export async function createRelayServer(
 			].join("\r\n"),
 		);
 
+		const clientIp = extractClientIp(req, trustProxyCidrs);
 		if (pathname === "/relay/bridge") {
 			handleBridgeConnection(bridgeId, socket, head);
 		} else {
-			handleClientConnection(bridgeId, socket, head);
+			handleClientConnection(bridgeId, clientIp, socket, head);
 		}
 	});
 
@@ -345,11 +515,18 @@ export async function createRelayServer(
 		head: Buffer,
 	): void {
 		const sessionId = crypto.randomUUID();
+		const challengeNonce = crypto.randomBytes(32).toString("hex");
+		const challengeTs = nowFn();
+		let challengeUsed = false;
+
 		const entry: BridgeEntry = {
 			bridgeId,
 			sessionId,
 			conn: null as unknown as WsConnection,
 			registered: false,
+			publicKey: "",
+			pairingCodeHash: "",
+			pairingCodeHashAlg: "sha512",
 		};
 
 		const conn = new WsConnection(
@@ -382,6 +559,9 @@ export async function createRelayServer(
 					}
 
 					if (frame.type === "bridge_register") {
+						const now = nowFn();
+						pruneConsumedNonces(now);
+
 						if (frame.bridgeId !== bridgeId) {
 							conn.sendJson({
 								type: "chat_error",
@@ -392,10 +572,134 @@ export async function createRelayServer(
 							conn.close(1008, "bridgeId mismatch");
 							return;
 						}
+
+						// [BG-C1] Mandatory Ed25519 challenge-response verification (fail-closed)
+						if (
+							!frame.publicKey ||
+							!frame.signature ||
+							!frame.nonce ||
+							frame.ts === undefined
+						) {
+							conn.sendJson({
+								type: "chat_error",
+								requestId: "register",
+								code: "bridge_auth_required",
+								message: "Ed25519 challenge-response signature is required",
+							});
+							conn.close(1008, "bridge_auth_required");
+							return;
+						}
+
+						if (
+							challengeUsed ||
+							frame.nonce !== challengeNonce ||
+							frame.ts !== challengeTs ||
+							consumedNonces.has(frame.nonce)
+						) {
+							conn.sendJson({
+								type: "chat_error",
+								requestId: "register",
+								code: "challenge_replay",
+								message: "Invalid or replayed challenge nonce",
+							});
+							conn.close(1008, "challenge_replay");
+							return;
+						}
+
+						if (now - challengeTs > challengeTtlMs || now - challengeTs < -5_000) {
+							conn.sendJson({
+								type: "chat_error",
+								requestId: "register",
+								code: "challenge_expired",
+								message: "Bridge challenge expired",
+							});
+							conn.close(1008, "challenge_expired");
+							return;
+						}
+
+						challengeUsed = true;
+						consumedNonces.set(frame.nonce, now + challengeTtlMs);
+
+						// Verify publicKey ownership of bridgeId
+						if (bridgeId.startsWith("br_")) {
+							let derivedId: string;
+							try {
+								derivedId = deriveBridgeIdFromPublicKey(frame.publicKey);
+							} catch {
+								conn.sendJson({
+									type: "chat_error",
+									requestId: "register",
+									code: "invalid_public_key",
+									message: "Invalid Ed25519 public key",
+								});
+								conn.close(1008, "invalid_public_key");
+								return;
+							}
+							if (derivedId !== bridgeId) {
+								conn.sendJson({
+									type: "chat_error",
+									requestId: "register",
+									code: "public_key_mismatch",
+									message: "publicKey does not derive requested bridgeId",
+								});
+								conn.close(1008, "public_key_mismatch");
+								return;
+							}
+						} else {
+							const pinnedOwner = bridgeOwners.get(bridgeId);
+							if (pinnedOwner && pinnedOwner !== frame.publicKey) {
+								conn.sendJson({
+									type: "chat_error",
+									requestId: "register",
+									code: "unauthorized_bridge_owner",
+									message: "bridgeId is owned by another Ed25519 identity",
+								});
+								conn.close(1008, "unauthorized_bridge_owner");
+								return;
+							}
+						}
+
+						const sigOk = verifyBridgeChallengeSignature(
+							frame.publicKey,
+							bridgeId,
+							frame.nonce,
+							frame.ts,
+							frame.signature,
+							frame.signatureAlg ?? DEFAULT_BRIDGE_SIGNATURE_ALG,
+						);
+						if (!sigOk) {
+							conn.sendJson({
+								type: "chat_error",
+								requestId: "register",
+								code: "invalid_signature",
+								message: "Ed25519 challenge signature verification failed",
+							});
+							conn.close(1008, "invalid_signature");
+							return;
+						}
+
+						// Authenticated owner verified: pin owner and register/replace safely
+						bridgeOwners.set(bridgeId, frame.publicKey);
+						const hashAlg: PairingCodeHashAlg =
+							frame.pairingCodeHashAlg ??
+							(frame.pairingCodeHash.length === 128 ? "sha512" : "sha256");
+
+						const prevPairState = bridgePairStates.get(bridgeId);
+						if (!prevPairState || prevPairState.pairingCodeHash !== frame.pairingCodeHash) {
+							bridgePairStates.set(bridgeId, {
+								pairingCodeHash: frame.pairingCodeHash,
+								consecutiveFailures: 0,
+								lockedOut: false,
+							});
+						}
+
 						const prev = bridges.get(bridgeId);
 						if (prev && prev.conn !== conn) {
-							prev.conn.close(1000, "Replaced by new bridge connection");
+							prev.conn.close(1000, "Replaced by authenticated bridge connection");
 						}
+						entry.publicKey = frame.publicKey;
+						entry.pairingCodeHash = frame.pairingCodeHash;
+						entry.pairingCodeHashAlg = hashAlg;
 						entry.registered = true;
 						bridges.set(bridgeId, entry);
 						conn.sendJson({
@@ -411,7 +715,21 @@ export async function createRelayServer(
 							type: "chat_error",
 							requestId: "register",
 							code: "not_registered",
-							message: "Bridge must send bridge_register first",
+							message: "Bridge must complete Ed25519 bridge_register first",
+						});
+						return;
+					}
+
+					if (frame.type === "bridge_pairing_update") {
+						const hashAlg: PairingCodeHashAlg =
+							frame.pairingCodeHashAlg ??
+							(frame.pairingCodeHash.length === 128 ? "sha512" : "sha256");
+						entry.pairingCodeHash = frame.pairingCodeHash;
+						entry.pairingCodeHashAlg = hashAlg;
+						bridgePairStates.set(bridgeId, {
+							pairingCodeHash: frame.pairingCodeHash,
+							consecutiveFailures: 0,
+							lockedOut: false,
 						});
 						return;
 					}
@@ -431,13 +749,55 @@ export async function createRelayServer(
 						frame.type === "chat_done" ||
 						frame.type === "chat_error"
 					) {
-						const clientId = requestToClient.get(frame.requestId);
-						if (!clientId) return;
-						const client = clients.get(clientId);
+						const route = requestToClient.get(frame.requestId);
+						if (!route) return;
+						const client = clients.get(route.clientId);
 						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
 							client.conn.sendJson(frame);
 						}
 						if (frame.type === "chat_done" || frame.type === "chat_error") {
+							requestToClient.delete(frame.requestId);
+							client?.requestIds.delete(frame.requestId);
+						}
+						return;
+					}
+
+					if (frame.type === "rpc_response") {
+						const route = requestToClient.get(frame.requestId);
+						if (!route) return;
+						const client = clients.get(route.clientId);
+						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
+							client.conn.sendJson(frame);
+						}
+						if (frame.bodyEncoding !== "chunked") {
+							requestToClient.delete(frame.requestId);
+							client?.requestIds.delete(frame.requestId);
+						}
+						return;
+					}
+
+					if (frame.type === "rpc_response_chunk") {
+						const route = requestToClient.get(frame.requestId);
+						if (!route) return;
+						const client = clients.get(route.clientId);
+						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
+							client.conn.sendJson(frame);
+						}
+						if (frame.eof === true || frame.chunk_index === frame.chunk_total - 1) {
+							requestToClient.delete(frame.requestId);
+							client?.requestIds.delete(frame.requestId);
+						}
+						return;
+					}
+
+					if (frame.type === "rpc_chunk") {
+						const route = requestToClient.get(frame.requestId);
+						if (!route) return;
+						const client = clients.get(route.clientId);
+						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
+							client.conn.sendJson(frame);
+						}
+						if (frame.event === "done" || frame.event === "error") {
 							requestToClient.delete(frame.requestId);
 							client?.requestIds.delete(frame.requestId);
 						}
@@ -452,13 +812,24 @@ export async function createRelayServer(
 						for (const client of clients.values()) {
 							if (client.bridgeId !== bridgeId) continue;
 							for (const reqId of client.requestIds) {
+								const route = requestToClient.get(reqId);
 								requestToClient.delete(reqId);
-								client.conn.sendJson({
-									type: "chat_error",
-									requestId: reqId,
-									code: "bridge_offline",
-									message: "Bridge disconnected",
-								});
+								if (route?.kind === "rpc") {
+									client.conn.sendJson({
+										type: "rpc_response",
+										requestId: reqId,
+										status: 503,
+										body: { error: "bridge_offline", message: "Bridge disconnected" },
+										bodyEncoding: "json",
+									});
+								} else {
+									client.conn.sendJson({
+										type: "chat_error",
+										requestId: reqId,
+										code: "bridge_offline",
+										message: "Bridge disconnected",
+									});
+								}
 							}
 							client.requestIds.clear();
 						}
@@ -470,10 +841,18 @@ export async function createRelayServer(
 
 		entry.conn = conn;
 		allConnections.add(conn);
+
+		// Immediately issue one-time Ed25519 challenge upon upgrade
+		conn.sendJson({
+			type: "bridge_challenge",
+			nonce: challengeNonce,
+			ts: challengeTs,
+		});
 	}
 
 	function handleClientConnection(
 		bridgeId: string,
+		clientIp: string,
 		socket: Duplex,
 		head: Buffer,
 	): void {
@@ -481,6 +860,7 @@ export async function createRelayServer(
 		const entry: ClientEntry = {
 			clientId,
 			bridgeId,
+			clientIp,
 			conn: null as unknown as WsConnection,
 			requestIds: new Set<string>(),
 		};
@@ -521,6 +901,19 @@ export async function createRelayServer(
 								type: "client_pair_result",
 								ok: false,
 								errorCode: "bridge_offline",
+								status: 503,
+							});
+						} else if (
+							frame.type === "rpc_request" ||
+							frame.type === "rpc_request_chunk" ||
+							frame.type === "rpc_abort"
+						) {
+							conn.sendJson({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 503,
+								body: { error: "bridge_offline", message: "Bridge is offline" },
+								bodyEncoding: "json",
 							});
 						} else if (
 							frame.type === "chat_stream_request" ||
@@ -542,18 +935,86 @@ export async function createRelayServer(
 								type: "client_pair_result",
 								ok: false,
 								errorCode: "invalid_bridge_id",
+								status: 400,
 							});
 							return;
 						}
+
+						const now = nowFn();
+						const rl = checkAndRecordPairRateLimit(clientIp, bridgeId, now);
+						if (!rl.allowed) {
+							conn.sendJson({
+								type: "client_pair_result",
+								ok: false,
+								errorCode: "rate_limited",
+								status: 429,
+								retryAfterMs: rl.retryAfterMs,
+							});
+							conn.close(4429, "rate_limited");
+							return;
+						}
+
+						let pairState = bridgePairStates.get(bridgeId);
+						if (!pairState) {
+							pairState = {
+								pairingCodeHash: bridge.pairingCodeHash,
+								consecutiveFailures: 0,
+								lockedOut: false,
+							};
+							bridgePairStates.set(bridgeId, pairState);
+						}
+
+						if (pairState.lockedOut) {
+							conn.sendJson({
+								type: "client_pair_result",
+								ok: false,
+								errorCode: "code_locked_out",
+								status: 403,
+							});
+							return;
+						}
+
+						// Verify pairingCodeHash directly at the relay before forwarding to bridge
+						const candidateHash = hashPairingCode(
+							frame.code.trim(),
+							bridge.pairingCodeHashAlg,
+						);
+						const hashMatches = constantTimeEqualHex(
+							candidateHash,
+							bridge.pairingCodeHash,
+						);
+						if (!hashMatches) {
+							pairState.consecutiveFailures += 1;
+							if (pairState.consecutiveFailures >= maxBridgePairFailures) {
+								pairState.lockedOut = true;
+								conn.sendJson({
+									type: "client_pair_result",
+									ok: false,
+									errorCode: "code_locked_out",
+									status: 403,
+								});
+							} else {
+								conn.sendJson({
+									type: "client_pair_result",
+									ok: false,
+									errorCode: "invalid_code",
+									status: 401,
+								});
+							}
+							return;
+						}
+
+						pairState.consecutiveFailures = 0;
 						bridge.conn.sendJson({
 							...frame,
 							clientId,
+							clientIp,
 						});
 						return;
 					}
 
 					if (frame.type === "chat_stream_request") {
-						requestToClient.set(frame.requestId, clientId);
+						requestToClient.set(frame.requestId, { clientId, kind: "chat" });
 						entry.requestIds.add(frame.requestId);
 						bridge.conn.sendJson(frame);
 						return;
@@ -561,6 +1022,40 @@ export async function createRelayServer(
 
 					if (frame.type === "chat_abort") {
 						bridge.conn.sendJson(frame);
+						return;
+					}
+
+					if (frame.type === "rpc_request") {
+						requestToClient.set(frame.requestId, { clientId, kind: "rpc" });
+						entry.requestIds.add(frame.requestId);
+						bridge.conn.sendJson(frame);
+						return;
+					}
+
+					if (frame.type === "rpc_request_chunk") {
+						const route = requestToClient.get(frame.requestId);
+						if (!route || route.clientId !== clientId || route.kind !== "rpc") {
+							conn.sendJson({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 400,
+								body: {
+									error: "corrupt_chunk",
+									message: "Chunk received without active rpc_request",
+								},
+								bodyEncoding: "json",
+							});
+							return;
+						}
+						bridge.conn.sendJson(frame);
+						return;
+					}
+
+					if (frame.type === "rpc_abort") {
+						const route = requestToClient.get(frame.requestId);
+						if (route && route.clientId === clientId && route.kind === "rpc") {
+							bridge.conn.sendJson(frame);
+						}
 					}
 				},
 				onClose: () => {
@@ -587,6 +1082,17 @@ export async function createRelayServer(
 				message: `Bridge '${bridgeId}' is offline`,
 			});
 			conn.close(1000, "bridge_offline");
+			return;
+		}
+
+		if (countClientsForBridge(bridgeId) >= maxClientsPerBridge) {
+			conn.sendJson({
+				type: "chat_error",
+				requestId: "connection",
+				code: "too_many_clients",
+				message: `Bridge '${bridgeId}' reached max concurrent clients (${maxClientsPerBridge})`,
+			});
+			conn.close(1013, "too_many_clients");
 			return;
 		}
 
@@ -627,6 +1133,10 @@ export async function createRelayServer(
 			}
 			allConnections.clear();
 			bridges.clear();
+			bridgeOwners.clear();
+			bridgePairStates.clear();
+			pairRateLimits.clear();
+			consumedNonces.clear();
 			clients.clear();
 			requestToClient.clear();
 			await new Promise<void>((resolve) => {

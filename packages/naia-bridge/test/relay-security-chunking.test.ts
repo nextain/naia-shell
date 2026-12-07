@@ -448,7 +448,7 @@ describe("B-P1-1 WSS Relay Security (Ed25519, pairingCodeHash, Rate Limit) & <=6
 		// 2. Large chunked RPC write: POST /v1/fs/write (>150KB payload split into <=64KB chunks)
 		const bigContent = "N".repeat(150 * 1024);
 		const writeBodyBuf = Buffer.from(
-			JSON.stringify({ path: "large-test.txt", content: bigContent }),
+			JSON.stringify({ path: "large-test.txt", text: bigContent }),
 			"utf8",
 		);
 		const writeChunks = splitIntoRpcChunks("rpc-fs-write-1", writeBodyBuf, "rpc_request_chunk");
@@ -504,8 +504,14 @@ describe("B-P1-1 WSS Relay Security (Ed25519, pairingCodeHash, Rate Limit) & <=6
 				readBody = pushed.data;
 			}
 		}
-		const readJson = JSON.parse(readBody.toString("utf8")) as { content: string };
-		expect(readJson.content).toBe(bigContent);
+		const readJson = JSON.parse(readBody.toString("utf8")) as {
+			ok: boolean;
+			found: boolean;
+			dataBase64: string;
+		};
+		expect(readJson.ok).toBe(true);
+		expect(readJson.found).toBe(true);
+		expect(Buffer.from(readJson.dataBase64, "base64").toString("utf8")).toBe(bigContent);
 
 		// 4. Oversized chunked request (>256KB) -> 413 payload_too_large WITHOUT dropping bridge socket
 		const tooBigBuf = Buffer.alloc(300 * 1024, 0x41);
