@@ -866,7 +866,9 @@
     },
     "packages/shell/src/lib/web-runtime/web-app-install-link.ts": {
       "layer": "adapters",
-      "uc": ["UC-WEB-APP-CATALOG"],
+      "uc": [
+        "UC-WEB-APP-CATALOG"
+      ],
       "contract": "docs/requirements.md#웹판-공식-앱스토어와-관리자-등록-앱-r3r4-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/web-auth.ts": {
@@ -887,7 +889,9 @@
     },
     "packages/shell/src/lib/web-runtime/web-login-prompt.ts": {
       "layer": "adapters",
-      "uc": ["UC-WEB-APP-CATALOG"],
+      "uc": [
+        "UC-WEB-APP-CATALOG"
+      ],
       "contract": "docs/requirements.md#웹판-공식-앱스토어와-관리자-등록-앱-r3r4-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/web-model-status.ts": {
@@ -900,7 +904,9 @@
     },
     "packages/shell/src/lib/web-runtime/visual-agent-slug.ts": {
       "layer": "adapters",
-      "uc": ["UC-WEB-VISUAL-AGENT-SLUG"],
+      "uc": [
+        "UC-WEB-VISUAL-AGENT-SLUG"
+      ],
       "contract": "docs/requirements.md#웹판-비주얼-에이전트-공개-주소-r39-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/web-nva-archive.ts": {
@@ -913,22 +919,30 @@
     },
     "packages/shell/src/lib/web-runtime/web-settings-assets.ts": {
       "layer": "adapters",
-      "uc": ["UC-WEB-SETTINGS-FILES"],
+      "uc": [
+        "UC-WEB-SETTINGS-FILES"
+      ],
       "contract": "docs/requirements.md#웹판-adk-파일-목록의-naia-settings-r32-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/web-settings-catalog.ts": {
       "layer": "adapters",
-      "uc": ["UC-WEB-SETTINGS-FILES"],
+      "uc": [
+        "UC-WEB-SETTINGS-FILES"
+      ],
       "contract": "docs/requirements.md#웹판-adk-파일-목록의-naia-settings-r32-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/web-slug-guard.ts": {
       "layer": "adapters",
-      "uc": ["UC-WEB-VISUAL-AGENT-SLUG"],
+      "uc": [
+        "UC-WEB-VISUAL-AGENT-SLUG"
+      ],
       "contract": "docs/requirements.md#웹판-비주얼-에이전트-공개-주소-r39-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/__tests__/web-stage1-features.test.tsx": {
       "layer": "adapters",
-      "uc": ["UC-WEB-VISUAL-AGENT-SLUG"],
+      "uc": [
+        "UC-WEB-VISUAL-AGENT-SLUG"
+      ],
       "contract": "docs/requirements.md#웹판-비주얼-에이전트-공개-주소-r39-2026-11-20"
     },
     "packages/shell/src/lib/web-runtime/web-storage-persist.ts": {
@@ -1019,6 +1033,398 @@
         "UC-WEB-STUDIO-VOICE-APPLY"
       ],
       "contract": "docs/progress/web-ir-kiosk-824/contracts/contract-web-runtime-web-studio-handoff.md"
+    },
+    "packages/shell/src/lib/web-runtime/chat-code-approval.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/local-bridge-capabilities.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/local-bridge-client.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/local-bridge-desktop-ipc.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/local-bridge-fs.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/local-bridge-lifecycle.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/mas-web-core.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-MAS-WEB-CORE"
+      ],
+      "contract": "docs/progress/macos-universal-launch-readiness.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-chat-engine-choice.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-engine-select.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/web-worker/web-bridge-tools.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-LOCAL-BRIDGE"
+      ],
+      "contract": "docs/naia-shell-bridge-ux.md"
+    },
+    "packages/shell/web-worker/web-memory-knowledge-tools.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-MEMORY-KNOWLEDGE"
+      ],
+      "contract": "docs/web-memory-knowledge-skills.md"
+    },
+    "packages/shell/web-worker/opfs-compaction-state.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-COMPACTION-OPFS"
+      ],
+      "contract": "docs/web-compaction-opfs.md"
+    },
+    "packages/shell/web-worker/web-search-tool.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-SEARCH-TOOL"
+      ],
+      "contract": "docs/web-search-tool.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-kb-bridge.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-MEMORY-KNOWLEDGE"
+      ],
+      "contract": "docs/web-memory-knowledge-skills.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-memory-store.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-MEMORY-KNOWLEDGE"
+      ],
+      "contract": "docs/web-memory-knowledge-skills.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-opfs-zip-backup.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-ZIP-BACKUP"
+      ],
+      "contract": "docs/web-zip-backup.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-account-scope.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-account-session-bus.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-cloud-backup-api.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-cloud-backup.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-crypto.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-encrypted-store.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/opfs-session-key.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-OPFS-ACCOUNT-CRYPTO"
+      ],
+      "contract": "docs/opfs-account-isolation-crypto.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-adk-skills.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-codex-assets.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-codex-engine.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-codex-responses.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-codex-wiring.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-git.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-guest-app-server.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-guest-assets.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-mount.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-preview-bridge.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-session-monitor.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-terminal-runtime.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/vivari-workspace-rpc.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/agent-runtime-brand.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-agent-logs.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/logging.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-appstore-tools.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-APP-CATALOG"
+      ],
+      "contract": "docs/app-store-protocol.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-coupon.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-onboarding-guard.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC12"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/web-reset.ts": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/vivari-terminal-cd.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w418-app-clock-ux.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420a-codex-trace-office-reminder.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-SOLAR-WORKSPACE-RPC"
+      ],
+      "contract": "docs/naia-shell-solar-workspace-rpc.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420b-merge-working-btn-publish.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420c-opfs-root-and-slug-copy.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-VISUAL-AGENT-SLUG"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420e-chat-jump-and-history.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420f-trace-rename-skygarden.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420g-publish-clock-dnd.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420h-gesture-alarm-onboard-copy.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420i-yt-search-charcard.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/w420j-android-nva-decode.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/web-ceo-qa-store-term.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-APP-CATALOG"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/web-wave4-polish.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/requirements.md"
+    },
+    "packages/shell/src/lib/web-runtime/__tests__/webllm-model-upgrade.test.tsx": {
+      "layer": "adapters",
+      "uc": [
+        "UC-WEB-KIOSK-S3"
+      ],
+      "contract": "docs/progress/web-ir-kiosk-824/contracts/contract-web-runtime-webllm-model.md"
     }
   },
   "scan_dirs": [

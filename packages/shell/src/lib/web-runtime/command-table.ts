@@ -246,8 +246,28 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandClassification>> = {
 	write_agent_key: "desktop-only",
 	write_jeonju_course_target: "desktop-only",
 	write_naia_knowledge_config: "web",
+	write_naia_knowledge_kb: "desktop-only",
 	write_naia_ref_audio: "desktop-only",
 	write_slots_manifest: "desktop-only",
+
+	// MAS ADK IPC & desktop bridge sidecar commands
+	adk_list_dir: "desktop-only",
+	adk_read_file: "desktop-only",
+	adk_read_file_base64: "desktop-only",
+	adk_remove_dir: "desktop-only",
+	adk_remove_file: "desktop-only",
+	adk_write_file: "desktop-only",
+	adk_write_file_base64: "desktop-only",
+	append_conversation_messages: "desktop-only",
+	knowledge_read_sources: "desktop-only",
+	knowledge_store_markdown: "desktop-only",
+	naia_bridge_get_config: "desktop-only",
+	naia_bridge_set_config: "desktop-only",
+	naia_bridge_sidecar_start: "desktop-only",
+	naia_bridge_sidecar_status: "desktop-only",
+	naia_bridge_sidecar_stop: "desktop-only",
+	naia_builtin_updater_allowed: "desktop-only",
+	save_mas_adk_bookmark: "desktop-only",
 	write_temp_text: "desktop-only",
 };
 

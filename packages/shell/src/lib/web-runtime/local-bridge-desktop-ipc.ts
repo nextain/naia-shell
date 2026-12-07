@@ -74,18 +74,31 @@ export function isDesktopBridgeIpcAvailable(
 	return Boolean(win && win.__TAURI_INTERNALS__);
 }
 
-async function resolveInvoke(
+type SidecarIpcCommand =
+	| "naia_bridge_sidecar_status"
+	| "naia_bridge_sidecar_start"
+	| "naia_bridge_sidecar_stop";
+
+async function invokeSidecarCommand(
+	cmd: SidecarIpcCommand,
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
-): Promise<DesktopIpcInvoke> {
+): Promise<unknown> {
 	if (typeof deps?.invokeFn === "function") {
-		return deps.invokeFn;
+		return deps.invokeFn(cmd, undefined);
 	}
 	const win = getTauriWindow();
 	if (typeof win?.__TAURI_INTERNALS__?.invoke === "function") {
-		return (cmd, args) => win.__TAURI_INTERNALS__!.invoke!(cmd, args);
+		return win.__TAURI_INTERNALS__.invoke(cmd, undefined);
 	}
 	const mod = await import("@tauri-apps/api/core");
-	return (cmd, args) => mod.invoke(cmd, args);
+	switch (cmd) {
+		case "naia_bridge_sidecar_status":
+			return mod.invoke("naia_bridge_sidecar_status", undefined);
+		case "naia_bridge_sidecar_start":
+			return mod.invoke("naia_bridge_sidecar_start", undefined);
+		case "naia_bridge_sidecar_stop":
+			return mod.invoke("naia_bridge_sidecar_stop", undefined);
+	}
 }
 
 function normalizeMode(raw: unknown): DesktopSidecarMode {
@@ -159,24 +172,21 @@ function formatLoopbackBaseUrl(host: string, port: number): string {
 export async function getDesktopSidecarStatus(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
 ): Promise<DesktopSidecarSnapshot> {
-	const invokeFn = await resolveInvoke(deps);
-	const raw = await invokeFn("naia_bridge_sidecar_status", undefined);
+	const raw = await invokeSidecarCommand("naia_bridge_sidecar_status", deps);
 	return normalizeSnapshot(raw);
 }
 
 export async function startDesktopSidecar(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
 ): Promise<DesktopSidecarSnapshot> {
-	const invokeFn = await resolveInvoke(deps);
-	const raw = await invokeFn("naia_bridge_sidecar_start", undefined);
+	const raw = await invokeSidecarCommand("naia_bridge_sidecar_start", deps);
 	return normalizeSnapshot(raw);
 }
 
 export async function stopDesktopSidecar(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
 ): Promise<void> {
-	const invokeFn = await resolveInvoke(deps);
-	await invokeFn("naia_bridge_sidecar_stop", undefined);
+	await invokeSidecarCommand("naia_bridge_sidecar_stop", deps);
 }
 
 /**

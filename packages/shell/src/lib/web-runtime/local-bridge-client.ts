@@ -1,4 +1,5 @@
 import type { AgentBridge } from "./agent-bridge";
+import { t } from "../i18n";
 import {
 	WssRelayTransport,
 	type WssRpcResponse,
@@ -1018,7 +1019,9 @@ export function createDefaultBridgeApprovalHandler(
 		if (!challenge.approvalId) {
 			return { approved: false };
 		}
-		opts?.onStatus?.(`승인 필요: ${challenge.summary}`);
+		opts?.onStatus?.(
+			t("localBridge.approvalRequired", { summary: challenge.summary }),
+		);
 		const manager = opts?.approvalManager ?? getSharedChatCodeApprovalManager();
 		const now = Date.now();
 		const ttlMs =
@@ -1059,7 +1062,9 @@ export function createDefaultBridgeApprovalHandler(
 				},
 			);
 			if (outcome.approved && decisionRes.ok && decisionRes.approved) {
-				opts?.onStatus?.(`승인 완료: ${challenge.summary}`);
+				opts?.onStatus?.(
+					t("localBridge.approvalApproved", { summary: challenge.summary }),
+				);
 				return {
 					approved: true,
 					approvalToken: decisionRes.approvalToken,
@@ -1070,7 +1075,9 @@ export function createDefaultBridgeApprovalHandler(
 		} catch {
 			// Fall through to fail-closed denial below
 		}
-		opts?.onStatus?.(`승인 거부됨: ${challenge.summary}`);
+		opts?.onStatus?.(
+			t("localBridge.approvalDenied", { summary: challenge.summary }),
+		);
 		return { approved: false };
 	};
 }
@@ -1168,8 +1175,8 @@ export function createLocalBridgeAgent(
 			lastTokenForSessions = null;
 			recordVivariSessionEvent({
 				kind: "error",
-				summary: "로컬 브릿지 미연결 (페어링 필요)",
-				detail: "설정 > 일반 탭에서 6자리 페어링 코드로 연결해 주세요.",
+				summary: t("localBridge.unpairedSummary"),
+				detail: t("localBridge.unpairedDetail"),
 			});
 			setVivariSessionState({
 				status: "error",
@@ -1243,7 +1250,9 @@ export function createLocalBridgeAgent(
 		registerVivariCancelHandler(() => cancelStream(requestId));
 		recordVivariSessionEvent({
 			kind: "turn_start",
-			summary: `로컬 브릿지 요청 시작 (${adapter}${model ? ` · ${model}` : ""})`,
+			summary: t("localBridge.requestStarted", {
+				target: `${adapter}${model ? ` · ${model}` : ""}`,
+			}),
 			detail: `${root}/v1/chat/stream`,
 		});
 
@@ -1266,7 +1275,7 @@ export function createLocalBridgeAgent(
 							? data.summary.trim()
 							: typeof data.stage === "string"
 								? data.stage
-								: "브릿지 상태 업데이트";
+								: t("localBridge.statusUpdate");
 					const detail =
 						typeof data.detail === "string" && data.detail.trim()
 							? data.detail.trim()
@@ -1291,7 +1300,9 @@ export function createLocalBridgeAgent(
 							firstDeltaAt = Date.now();
 							recordVivariSessionEvent({
 								kind: "reasoning",
-								summary: `첫 응답 토큰 수신 (TTFT ${firstDeltaAt - startedAt}ms)`,
+								summary: t("localBridge.firstTokenReceived", {
+									ms: firstDeltaAt - startedAt,
+								}),
 							});
 						}
 						totalChars += text.length;
@@ -1308,7 +1319,10 @@ export function createLocalBridgeAgent(
 					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 					recordVivariSessionEvent({
 						kind: "turn_complete",
-						summary: `로컬 브릿지 응답 완료 (${totalChars}자 · ${elapsedSec}초)`,
+						summary: t("localBridge.responseComplete", {
+							chars: totalChars,
+							sec: elapsedSec,
+						}),
 					});
 					setVivariSessionState({
 						status: "idle",
@@ -1327,7 +1341,9 @@ export function createLocalBridgeAgent(
 					recordVivariSessionEvent({
 						kind: "error",
 						summary: `[${errCode}] ${errMessage}`,
-						detail: `어댑터=${adapter}${model ? `, 모델=${model}` : ""}`,
+						detail: model
+							? t("localBridge.errorDetailAdapterModel", { adapter, model })
+							: t("localBridge.errorDetailAdapter", { adapter }),
 					});
 					setVivariSessionState({
 						status: "error",
@@ -1351,7 +1367,9 @@ export function createLocalBridgeAgent(
 				);
 				recordVivariSessionEvent({
 					kind: "gateway_request",
-					summary: `릴레이 브릿지 스트림 연결됨 (${Date.now() - startedAt}ms)`,
+					summary: t("localBridge.relayStreamConnected", {
+						ms: Date.now() - startedAt,
+					}),
 					detail: `${adapter}${model ? ` / ${model}` : ""}`,
 				});
 				const runRelayStream = (approvalToken?: string) =>
@@ -1494,7 +1512,10 @@ export function createLocalBridgeAgent(
 					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 					recordVivariSessionEvent({
 						kind: "turn_complete",
-						summary: `릴레이 브릿지 스트림 종료 (${totalChars}자 · ${elapsedSec}초)`,
+						summary: t("localBridge.relayStreamClosed", {
+							chars: totalChars,
+							sec: elapsedSec,
+						}),
 					});
 					setVivariSessionState({
 						status: "idle",
@@ -1554,7 +1575,10 @@ export function createLocalBridgeAgent(
 				}
 				recordVivariSessionEvent({
 					kind: "error",
-					summary: `브릿지 HTTP ${res.status} 오류 (${serverCode})`,
+					summary: t("localBridge.httpErrorSummary", {
+						status: res.status,
+						code: serverCode,
+					}),
 					detail: serverMessage,
 				});
 				setVivariSessionState({
@@ -1573,14 +1597,16 @@ export function createLocalBridgeAgent(
 
 			recordVivariSessionEvent({
 				kind: "gateway_request",
-				summary: `브릿지 스트림 연결됨 (${Date.now() - startedAt}ms)`,
+				summary: t("localBridge.streamConnected", {
+					ms: Date.now() - startedAt,
+				}),
 				detail: `${adapter}${model ? ` / ${model}` : ""}`,
 			});
 
 			if (!res.body) {
 				recordVivariSessionEvent({
 					kind: "turn_complete",
-					summary: "로컬 브릿지 응답 완료 (빈 스트림)",
+					summary: t("localBridge.emptyStreamComplete"),
 				});
 				setVivariSessionState({
 					status: "idle",
@@ -1619,7 +1645,10 @@ export function createLocalBridgeAgent(
 				const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
 				recordVivariSessionEvent({
 					kind: "turn_complete",
-					summary: `로컬 브릿지 스트림 종료 (${totalChars}자 · ${elapsedSec}초)`,
+					summary: t("localBridge.streamClosed", {
+						chars: totalChars,
+						sec: elapsedSec,
+					}),
 				});
 				setVivariSessionState({
 					status: "idle",
@@ -1632,7 +1661,7 @@ export function createLocalBridgeAgent(
 			if (controller.signal.aborted) {
 				recordVivariSessionEvent({
 					kind: "stderr",
-					summary: "로컬 브릿지 요청이 취소되었습니다.",
+					summary: t("localBridge.requestCancelled"),
 				});
 				setVivariSessionState({
 					status: "idle",
@@ -1644,8 +1673,8 @@ export function createLocalBridgeAgent(
 			const errMsg = err instanceof Error ? err.message : String(err);
 			recordVivariSessionEvent({
 				kind: "error",
-				summary: `브릿지 네트워크 오류: ${errMsg}`,
-				detail: `브릿지 서버(${root})가 실행 중인지 확인해 주세요.`,
+				summary: t("localBridge.networkErrorSummary", { error: errMsg }),
+				detail: t("localBridge.networkErrorDetail", { url: root }),
 			});
 			setVivariSessionState({
 				status: "error",

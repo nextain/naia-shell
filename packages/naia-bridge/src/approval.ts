@@ -124,6 +124,63 @@ function normalizeCommandBasename(command: string): string {
 	return base.replace(/\.(exe|cmd|bat|ps1|sh)$/i, "");
 }
 
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+	"-C",
+	"-c",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--config-env",
+]);
+
+const DOCKER_GLOBAL_VALUE_FLAGS = new Set([
+	"-H",
+	"--host",
+	"--context",
+	"-c",
+	"--config",
+	"-l",
+	"--log-level",
+	"--tlscacert",
+	"--tlscert",
+	"--tlskey",
+]);
+
+function findSubcommand(
+	safeArgs: readonly string[],
+	valueFlags: ReadonlySet<string>,
+): { sub: string; restArgs: string[]; restLowerArgs: string[] } {
+	for (let i = 0; i < safeArgs.length; i++) {
+		const arg = safeArgs[i];
+		if (!arg) continue;
+		if (arg === "--") {
+			const next = safeArgs[i + 1] ?? "";
+			const rest = safeArgs.slice(i + 2);
+			return {
+				sub: next.toLowerCase(),
+				restArgs: rest,
+				restLowerArgs: rest.map((a) => a.toLowerCase()),
+			};
+		}
+		if (arg.startsWith("-")) {
+			if (
+				!arg.includes("=") &&
+				(valueFlags.has(arg) || valueFlags.has(arg.toLowerCase()))
+			) {
+				i += 1;
+			}
+			continue;
+		}
+		const rest = safeArgs.slice(i + 1);
+		return {
+			sub: arg.toLowerCase(),
+			restArgs: rest,
+			restLowerArgs: rest.map((a) => a.toLowerCase()),
+		};
+	}
+	return { sub: "", restArgs: [], restLowerArgs: [] };
+}
+
 /**
  * Classifies a command + argv into `"destructive"` vs `"standard"` risk tier.
  * Destructive commands (file/disk deletion, shell interpreters, privilege escalation,
@@ -142,10 +199,13 @@ export function classifyExecRiskTier(
 	const safeArgs = args.map((a) => (typeof a === "string" ? a.trim() : ""));
 	const lowerArgs = safeArgs.map((a) => a.toLowerCase());
 	if (base === "git") {
-		const sub = lowerArgs.find((a) => a.length > 0 && !a.startsWith("-"));
+		const { sub, restArgs, restLowerArgs } = findSubcommand(
+			safeArgs,
+			GIT_GLOBAL_VALUE_FLAGS,
+		);
 		if (sub === "push") {
 			if (
-				lowerArgs.some(
+				restLowerArgs.some(
 					(a) =>
 						a === "--force" ||
 						a === "-f" ||
@@ -158,21 +218,24 @@ export function classifyExecRiskTier(
 				return "destructive";
 			}
 		}
-		if (sub === "reset" && lowerArgs.some((a) => a === "--hard" || a === "--merge")) {
+		if (
+			sub === "reset" &&
+			restLowerArgs.some((a) => a === "--hard" || a === "--merge")
+		) {
 			return "destructive";
 		}
 		if (
 			sub === "clean" &&
-			lowerArgs.some((a) => a === "--force" || /^-[a-z]*f[a-z]*$/.test(a))
+			restLowerArgs.some((a) => a === "--force" || /^-[a-z]*f[a-z]*$/.test(a))
 		) {
 			return "destructive";
 		}
-		if (sub === "branch" && safeArgs.some((a) => a === "-D")) {
+		if (sub === "branch" && restArgs.some((a) => a === "-D")) {
 			return "destructive";
 		}
 		if (
 			(sub === "checkout" || sub === "restore") &&
-			lowerArgs.some((a) => a === "--force" || a === "-f")
+			restLowerArgs.some((a) => a === "--force" || a === "-f")
 		) {
 			return "destructive";
 		}
@@ -182,7 +245,7 @@ export function classifyExecRiskTier(
 	}
 
 	if (base === "docker") {
-		const sub = lowerArgs.find((a) => a.length > 0 && !a.startsWith("-")) ?? "";
+		const { sub } = findSubcommand(safeArgs, DOCKER_GLOBAL_VALUE_FLAGS);
 		if (sub === "rm" || sub === "rmi" || sub === "prune" || sub === "system") {
 			return "destructive";
 		}

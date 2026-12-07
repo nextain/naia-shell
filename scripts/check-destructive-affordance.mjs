@@ -234,6 +234,22 @@ const ACKNOWLEDGED = new Map([
 		"packages/shell/src/lib/app-store-adapter.ts:app_remove_installed",
 		"AppBar 의 handleRemoveApp·handleCtxRemoveApp 가 source 가 installed 인 앱에 한해 globalThis.confirm(t(\"apps.removeConfirm\")) 확인 뒤에만 removeInstalledApp 을 부른다. 확인이 AppBar 에, 실행이 app-loader·어댑터를 거친 invoke 에 있어 이 검사기의 추적 범위를 벗어난다",
 	],
+	[
+		"packages/shell/src/lib/web-runtime/web-fs.ts:adk_remove_file",
+		"MAS App Sandbox WebFs 어댑터의 저수준 removeFile 구현이다. 삭제 확인은 상위 UI 호출부(대화 삭제·설정 초기화 등)에서 수행되며 Rust mas_adk_ipc 가 adkPath 내부로 경로를 제한한다. 확인과 실행이 WebFs 인터페이스를 사이에 두고 분리되어 이 검사기의 추적 범위를 벗어난다",
+	],
+	[
+		"packages/shell/src/lib/web-runtime/web-fs.ts:adk_remove_dir",
+		"MAS App Sandbox WebFs 어댑터의 저수준 removeDir 구현이다. 삭제 확인은 상위 UI 호출부(설정 초기화·작업공간 정리 등)에서 수행되며 Rust mas_adk_ipc 가 adkPath 내부로 경로를 제한한다. 확인과 실행이 WebFs 인터페이스를 사이에 두고 분리되어 이 검사기의 추적 범위를 벗어난다",
+	],
+	[
+		"packages/shell/src/lib/web-runtime/agent-bridge.ts:adk_remove_file",
+		"MAS App Sandbox 워커 RPC 브리지(mas_adk_rpc_req)에서 adkPath 내부 파일 삭제를 중계한다. 에이전트 실행 승인은 ChatApprovalCard / bridge_approval_prompt 경계에서 별도 비동기 메시지로 처리되고 Rust mas_adk_ipc 가 adkPath 밖 경로를 거절한다",
+	],
+	[
+		"packages/shell/src/lib/web-runtime/agent-bridge.ts:adk_remove_dir",
+		"MAS App Sandbox 워커 RPC 브리지(mas_adk_rpc_req)에서 adkPath 내부 디렉터리 삭제를 중계한다. 에이전트 실행 승인은 ChatApprovalCard / bridge_approval_prompt 경계에서 별도 비동기 메시지로 처리되고 Rust mas_adk_ipc 가 adkPath 밖 경로를 거절한다",
+	],
 ]);
 
 function tracked(dir, extension) {

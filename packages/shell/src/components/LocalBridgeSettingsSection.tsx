@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
+import { t } from "../lib/i18n";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
 import {
 	type LocalBridgeAdapter,
@@ -64,20 +65,31 @@ const EXECUTION_MODE_OPTIONS: Array<{
 	{ id: "remote-ssh", label: "원격 서버 (SSH)" },
 ];
 
-const DEFAULT_AI_ENGINE_OPTIONS: Array<{ id: string; label: string }> = [
-	{ id: "agy", label: "Antigravity (agy)" },
-	{ id: "claude", label: "Claude Code (claude)" },
-	{ id: "codex", label: "Codex (codex)" },
-	{ id: "local-openai", label: "로컬 LLM (Ollama / vLLM / LM Studio)" },
-];
+function getDefaultAiEngineOptions(): Array<{ id: string; label: string }> {
+	return [
+		{ id: "agy", label: "Antigravity (agy)" },
+		{ id: "claude", label: "Claude Code (claude)" },
+		{ id: "codex", label: "Codex (codex)" },
+		{ id: "local-openai", label: t("localBridge.localLlmEngine") },
+	];
+}
 
-const BUILTIN_ENGINE_LABELS: Record<string, string> = {
-	agy: "Antigravity (agy)",
-	claude: "Claude Code (claude)",
-	codex: "Codex (codex)",
-	gemini: "Gemini CLI (gemini)",
-	"local-openai": "로컬 LLM (Ollama / vLLM / LM Studio)",
-};
+function getBuiltinEngineLabel(id: string): string | undefined {
+	switch (id) {
+		case "agy":
+			return "Antigravity (agy)";
+		case "claude":
+			return "Claude Code (claude)";
+		case "codex":
+			return "Codex (codex)";
+		case "gemini":
+			return "Gemini CLI (gemini)";
+		case "local-openai":
+			return t("localBridge.localLlmEngine");
+		default:
+			return undefined;
+	}
+}
 
 const MODEL_PLACEHOLDERS: Record<string, string> = {
 	agy: "직접 입력 (예: gemini-4-neon-high)",
@@ -660,7 +672,9 @@ export function LocalBridgeSettingsSection({
 				</div>
 
 				<div className="settings-field">
-					<label htmlFor="local-bridge-transport-mode">연결 방식</label>
+					<label htmlFor="local-bridge-transport-mode">
+						{t("localBridge.transportMode")}
+					</label>
 					<select
 						id="local-bridge-transport-mode"
 						data-testid="local-bridge-transport-mode"
@@ -672,15 +686,17 @@ export function LocalBridgeSettingsSection({
 							})
 						}
 					>
-						<option value="http">로컬 HTTP (127.0.0.1)</option>
-						<option value="relay">원격 WSS 릴레이</option>
+						<option value="http">{t("localBridge.transportHttp")}</option>
+						<option value="relay">{t("localBridge.transportRelay")}</option>
 					</select>
 				</div>
 
 				{config.transportMode === "relay" && (
 					<>
 						<div className="settings-field">
-							<label htmlFor="local-bridge-relay-url">릴레이 주소 (WSS)</label>
+							<label htmlFor="local-bridge-relay-url">
+								{t("localBridge.relayUrl")}
+							</label>
 							<input
 								id="local-bridge-relay-url"
 								type="text"
@@ -691,7 +707,9 @@ export function LocalBridgeSettingsSection({
 							/>
 						</div>
 						<div className="settings-field">
-							<label htmlFor="local-bridge-bridge-id">브리지 ID</label>
+							<label htmlFor="local-bridge-bridge-id">
+								{t("localBridge.bridgeId")}
+							</label>
 							<input
 								id="local-bridge-bridge-id"
 								type="text"
@@ -782,9 +800,7 @@ export function LocalBridgeSettingsSection({
 						</button>
 					</div>
 					<div className="settings-hint" data-testid="local-bridge-pair-help">
-						터미널에서 npx @nextain/naia-bridge를 실행하면 출력되는 6자리
-						Pairing code를 입력하세요. (데스크톱 앱은 위 &apos;내장 브리지
-						시작&apos;으로 자동 페어링됩니다)
+						{t("localBridge.pairHelp")}
 					</div>
 					<div className="settings-hint" data-testid="local-bridge-pair-status">
 						{paired ? "페어링됨" : "미연결"}
@@ -901,12 +917,12 @@ export function LocalBridgeSettingsSection({
 													.map((a) => ({
 														id: a.id,
 														label:
-															BUILTIN_ENGINE_LABELS[a.id] ??
+															getBuiltinEngineLabel(a.id) ??
 															(a.displayName
 																? `${a.displayName} (${a.id})`
 																: a.id),
 													}))
-											: DEFAULT_AI_ENGINE_OPTIONS;
+											: getDefaultAiEngineOptions();
 									const options =
 										config.adapter !== "ssh" &&
 										!baseOptions.some((o) => o.id === config.adapter)
@@ -915,7 +931,7 @@ export function LocalBridgeSettingsSection({
 													{
 														id: config.adapter,
 														label:
-															BUILTIN_ENGINE_LABELS[config.adapter] ??
+															getBuiltinEngineLabel(config.adapter) ??
 															config.adapter,
 													},
 												]

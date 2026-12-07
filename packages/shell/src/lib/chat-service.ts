@@ -44,21 +44,24 @@ async function masAgentInvoke(
 	cmd: string,
 	args?: Record<string, unknown>,
 ): Promise<unknown> {
-	if (cmd === "send_to_agent_command") {
-		const message = typeof args?.message === "string" ? args.message : "";
-		if (!message) return null;
-		await masSendAgentLine(message);
-		return null;
+	switch (cmd) {
+		case "send_to_agent_command": {
+			const message = typeof args?.message === "string" ? args.message : "";
+			if (!message) return null;
+			await masSendAgentLine(message);
+			return null;
+		}
+		case "cancel_stream": {
+			const requestId =
+				typeof args?.requestId === "string" ? args.requestId : undefined;
+			await masSendAgentLine(
+				JSON.stringify({ type: "cancel_stream", requestId }),
+			);
+			return null;
+		}
+		default:
+			throw new Error(`Unsupported bridge chat invoke command: ${cmd}`);
 	}
-	if (cmd === "cancel_stream") {
-		const requestId =
-			typeof args?.requestId === "string" ? args.requestId : undefined;
-		await masSendAgentLine(
-			JSON.stringify({ type: "cancel_stream", requestId }),
-		);
-		return null;
-	}
-	return invoke(cmd, args);
 }
 
 async function listenMasWebEvent<T = unknown>(

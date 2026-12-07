@@ -917,10 +917,51 @@ export function createAgentBridge(deps: {
 							return;
 						}
 						try {
-							const result = await invoke(method, {
+							const invokeArgs = {
 								...rawParams,
 								adkPath,
-							});
+							};
+							let result: unknown;
+							switch (method) {
+								case "memory_save_fact":
+									result = await invoke("memory_save_fact", invokeArgs);
+									break;
+								case "memory_search_facts":
+									result = await invoke("memory_search_facts", invokeArgs);
+									break;
+								case "knowledge_store_markdown":
+									result = await invoke("knowledge_store_markdown", invokeArgs);
+									break;
+								case "knowledge_read_sources":
+									result = await invoke("knowledge_read_sources", invokeArgs);
+									break;
+								case "write_naia_knowledge_kb":
+									result = await invoke("write_naia_knowledge_kb", invokeArgs);
+									break;
+								case "adk_read_file":
+									result = await invoke("adk_read_file", invokeArgs);
+									break;
+								case "adk_write_file":
+									result = await invoke("adk_write_file", invokeArgs);
+									break;
+								case "adk_read_file_base64":
+									result = await invoke("adk_read_file_base64", invokeArgs);
+									break;
+								case "adk_write_file_base64":
+									result = await invoke("adk_write_file_base64", invokeArgs);
+									break;
+								case "adk_remove_file":
+									result = await invoke("adk_remove_file", invokeArgs);
+									break;
+								case "adk_remove_dir":
+									result = await invoke("adk_remove_dir", invokeArgs);
+									break;
+								case "adk_list_dir":
+									result = await invoke("adk_list_dir", invokeArgs);
+									break;
+								default:
+									throw new Error(`unsupported MAS ADK RPC method: ${method}`);
+							}
 							reply({
 								kind: "mas_adk_rpc_res",
 								requestId,

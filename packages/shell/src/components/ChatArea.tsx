@@ -7168,7 +7168,7 @@ export function ChatArea({
 													.then((res) => {
 														if (res.approved) {
 															setApprovalNotice(
-																"이번 세션의 모든 실행 승인이 자동으로 허용됩니다.",
+																t("chat.approval.sessionAutoAllowed"),
 															);
 														}
 													});

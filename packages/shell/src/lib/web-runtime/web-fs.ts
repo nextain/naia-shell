@@ -640,8 +640,26 @@ function base64ToBytes(b64: string): Uint8Array {
 export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 	const invokeCmd =
 		opts.invoke ??
-		(<T = unknown>(cmd: string, args?: Record<string, unknown>) =>
-			tauriInvoke<T>(cmd, args));
+		(<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+			switch (cmd) {
+				case "adk_read_file":
+					return tauriInvoke<T>("adk_read_file", args);
+				case "adk_read_file_base64":
+					return tauriInvoke<T>("adk_read_file_base64", args);
+				case "adk_write_file":
+					return tauriInvoke<T>("adk_write_file", args);
+				case "adk_write_file_base64":
+					return tauriInvoke<T>("adk_write_file_base64", args);
+				case "adk_list_dir":
+					return tauriInvoke<T>("adk_list_dir", args);
+				case "adk_remove_file":
+					return tauriInvoke<T>("adk_remove_file", args);
+				case "adk_remove_dir":
+					return tauriInvoke<T>("adk_remove_dir", args);
+				default:
+					return Promise.reject(new Error(`unsupported_mas_adk_cmd:${cmd}`));
+			}
+		});
 	const resolveAdkPath = (): string => {
 		const raw = (
 			opts.getAdkPath?.() ??

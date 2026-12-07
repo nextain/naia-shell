@@ -355,4 +355,65 @@ describe("B-FIX-12 Round 10 Regression Suite ([R10-H2], [R10-M1], [R10-M2], [R10
 		expect(classifyExecRiskTier("docker", ["", "--debug", "rmi", "img"])).toBe("destructive");
 		expect(classifyExecRiskTier("docker", ["", "ps"])).toBe("standard");
 	});
+
+	it("[R11-L2] handles value-taking global flags before subcommands for docker and git", () => {
+		expect(classifyExecRiskTier("docker", ["-H", "tcp://127.0.0.1:2375", "rm", "c1"])).toBe(
+			"destructive",
+		);
+		expect(classifyExecRiskTier("docker", ["--host", "unix:///var/run/docker.sock", "rmi", "img"])).toBe(
+			"destructive",
+		);
+		expect(classifyExecRiskTier("docker", ["--context", "prod", "system", "prune", "-af"])).toBe(
+			"destructive",
+		);
+		expect(classifyExecRiskTier("docker", ["-c", "prod", "-l", "debug", "prune"])).toBe(
+			"destructive",
+		);
+		expect(
+			classifyExecRiskTier("docker", [
+				"--config",
+				"/tmp/dcfg",
+				"--log-level",
+				"warn",
+				"--tlscacert",
+				"ca.pem",
+				"--tlscert",
+				"cert.pem",
+				"--tlskey",
+				"key.pem",
+				"rm",
+				"-f",
+				"c1",
+			]),
+		).toBe("destructive");
+		expect(classifyExecRiskTier("docker", ["-H", "tcp://127.0.0.1:2375", "ps"])).toBe("standard");
+
+		expect(classifyExecRiskTier("git", ["-c", "k=v", "reset", "--hard"])).toBe("destructive");
+		expect(classifyExecRiskTier("git", ["-C", "/tmp/repo", "push", "--force"])).toBe("destructive");
+		expect(
+			classifyExecRiskTier("git", [
+				"--git-dir",
+				"/tmp/repo/.git",
+				"--work-tree",
+				"/tmp/repo",
+				"clean",
+				"-fd",
+			]),
+		).toBe("destructive");
+		expect(
+			classifyExecRiskTier("git", [
+				"--namespace",
+				"ns",
+				"--config-env",
+				"foo=BAR",
+				"branch",
+				"-D",
+				"old",
+			]),
+		).toBe("destructive");
+		expect(classifyExecRiskTier("git", ["-C", "/tmp/repo", "status"])).toBe("standard");
+		expect(classifyExecRiskTier("git", ["-c", "k=v", "reset", "--soft", "HEAD~1"])).toBe(
+			"standard",
+		);
+	});
 });

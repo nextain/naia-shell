@@ -223,7 +223,7 @@ describe("LocalBridgeSettingsSection", () => {
 		// 6-digit PIN onboarding help mentions actual script & Pairing code
 		const pinHelp = screen.getByTestId("local-bridge-pair-help");
 		expect(pinHelp.textContent).toContain("Pairing code");
-		expect(pinHelp.textContent).toContain("내장 브리지 시작");
+		expect(pinHelp.textContent).toMatch(/Start built-in bridge|내장 브리지 시작/i);
 
 		// Click one-click copy button for verified manual command
 		const copyManualBtn = screen.getByTestId("local-bridge-copy-manual-btn");
