@@ -29,11 +29,43 @@ import {
 	restoreOriginalCard,
 	updateNormalizedCard,
 } from "../lib/character-theme";
-import { loadConfig, saveConfig, type AppConfig } from "../lib/config";
+import {
+	NAIA_WEB_BASE_URL,
+	loadConfig,
+	saveConfig,
+	type AppConfig,
+} from "../lib/config";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
-import { WEB_DEFAULT_VRM, WEB_VRM_ASSETS, isWebMode, resolveWebPublicAssetUrl } from "../lib/web-runtime/web-assets";
+import { naiaWebUrl } from "../lib/naia-instance-urls";
+import {
+	WEB_DEFAULT_VRM,
+	WEB_VRM_ASSETS,
+	isWebMode,
+	resolveWebPublicAssetUrl,
+} from "../lib/web-runtime/web-assets";
+import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
+import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
+
+export function buildStudioThemeCreateUrl(
+	card?: NormalizedCharacterCard | null,
+): string {
+	const base = naiaWebUrl(`${getLocale()}/studio/nva/create`, NAIA_WEB_BASE_URL);
+	const params = new URLSearchParams({
+		source: "shell",
+		format: "naia",
+	});
+	const name = card?.name?.trim();
+	if (name) {
+		params.set("personaName", name.slice(0, 80));
+	}
+	const summary = (card?.description || card?.personality || "").trim();
+	if (summary) {
+		params.set("personaSummary", summary.slice(0, 240));
+	}
+	return `${base}?${params.toString()}`;
+}
 
 const CHARACTER_CARD_SOURCES = [
 	{ name: "RisuRealm", href: "https://realm.risuai.net/" },
@@ -1013,6 +1045,66 @@ export function CharacterThemeSettings({
 			)}
 			<h3>{t("characterTheme.themesTitle")}</h3>
 			<p className="settings-hint">{t("characterTheme.themesHint")}</p>
+			<div
+				className="character-theme-studio-cta"
+				data-testid="character-theme-studio-cta"
+				style={{
+					marginBottom: 12,
+					padding: "10px 12px",
+					borderRadius: 10,
+					border: "1px solid rgba(96, 165, 250, 0.35)",
+					background: "rgba(59, 130, 246, 0.08)",
+					display: "flex",
+					flexDirection: "column",
+					gap: 8,
+				}}
+			>
+				<p style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+					{getLocale() === "ko"
+						? card?.name
+							? `‘${card.name}’ 페르소나 카드를 나이아 스튜디오로 바로 넘겨 나이아 비디오 아바타(.nva)·목소리·배경이 담긴 나이아 캐릭터 테마(.naia)로 확장할 수 있어요.`
+							: "카드만 적용하는 데서 그치지 않고, 나이아 스튜디오에서 나이아 비디오 아바타(.nva)·목소리·배경을 묶은 나이아 캐릭터 테마(.naia)를 끊김 없이 제작할 수 있어요."
+						: card?.name
+							? `Send “${card.name}” straight to Naia Studio to expand it into a Naia Character Theme (.naia) with a Naia Video Avatar (.nva), voice, and stage background.`
+							: "Go beyond text persona cards—create a full Naia Character Theme (.naia) with a Naia Video Avatar (.nva), voice, and background seamlessly in Naia Studio."}
+				</p>
+				<div>
+					<button
+						type="button"
+						className="settings-save-btn"
+						data-testid="character-theme-open-studio-btn"
+						onClick={() => {
+							if (isWebMode() && !isKioskDemo() && !isWebAuthenticated()) {
+								openWebLoginPrompt("studio");
+								return;
+							}
+							const url = buildStudioThemeCreateUrl(card);
+							Logger.debug("CharacterThemeSettings", "Opening Naia Studio for .naia theme", { url });
+							if (isWebMode()) {
+								if (typeof window !== "undefined" && typeof window.open === "function") {
+									window.open(url, "_blank", "noopener,noreferrer");
+								}
+								return;
+							}
+							void import("@tauri-apps/plugin-opener")
+								.then(({ openUrl }) => openUrl(url))
+								.catch((err) => {
+									Logger.warn("CharacterThemeSettings", "Failed to open Studio theme URL", {
+										error: String(err),
+									});
+								});
+						}}
+					>
+						{getLocale() === "ko"
+							? card?.name
+								? `‘${card.name}’ 스튜디오에서 .naia 테마 만들기 ↗`
+								: "나이아 스튜디오에서 .naia 테마 만들기 ↗"
+							: card?.name
+								? `Create .naia theme for “${card.name}” in Studio ↗`
+								: "Create .naia theme in Naia Studio ↗"}
+					</button>
+				</div>
+			</div>
 			<label htmlFor="character-theme-name">
 				{t("characterTheme.themeName")}
 			</label>

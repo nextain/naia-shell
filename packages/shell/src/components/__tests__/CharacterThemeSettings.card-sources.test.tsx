@@ -20,7 +20,10 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 import type { AppConfig } from "../../lib/config";
 import { setLocale } from "../../lib/i18n";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
-import { CharacterThemeSettings } from "../CharacterThemeSettings";
+import {
+	CharacterThemeSettings,
+	buildStudioThemeCreateUrl,
+} from "../CharacterThemeSettings";
 
 const EXPECTED_SOURCES = [
 	{ name: "RisuRealm", href: "https://realm.risuai.net/" },
@@ -111,5 +114,28 @@ describe("CharacterThemeSettings recommended character card sources", () => {
 		const webLink = within(webSources).getByRole("link", { name: /Chub\.ai/ });
 		fireEvent.click(webLink);
 		expect(mockOpenUrl).not.toHaveBeenCalled();
+	});
+
+	it("renders seamless Naia Studio .naia theme CTA and builds studio deep-link with persona context", async () => {
+		renderCharacterThemeSettings();
+
+		const cta = screen.getByTestId("character-theme-studio-cta");
+		expect(cta).toBeInTheDocument();
+		expect(cta.textContent).toContain(".naia");
+		expect(cta.textContent).toContain(".nva");
+		expect(
+			screen.getByTestId("character-theme-open-studio-btn"),
+		).toBeInTheDocument();
+
+		const studioUrl = buildStudioThemeCreateUrl({
+			name: "Luna",
+			description: "Calm AI strategist",
+			personality: "",
+		} as Parameters<typeof buildStudioThemeCreateUrl>[0]);
+		expect(studioUrl).toContain("/ko/studio/nva/create?");
+		expect(studioUrl).toContain("source=shell");
+		expect(studioUrl).toContain("format=naia");
+		expect(studioUrl).toContain("personaName=Luna");
+		expect(studioUrl).toContain("personaSummary=Calm+AI+strategist");
 	});
 });
