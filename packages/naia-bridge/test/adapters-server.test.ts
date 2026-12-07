@@ -50,7 +50,8 @@ let stdin = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { stdin += c; });
 process.stdin.on("end", () => {
-  process.stdout.write("ECHO:" + stdin.trim());
+  const parsed = JSON.parse(stdin.trim());
+  process.stdout.write("ECHO:" + parsed.message.content);
 });
 `,
 			{ mode: 0o755 },

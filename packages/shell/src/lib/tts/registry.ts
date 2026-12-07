@@ -419,3 +419,17 @@ registerTtsProviderMeta({
 	// ("기본음색 + 미리듣기")을 띄우지 않는다. ttsVoice 는 SettingsTab 이 "default" 로 설정
 	// (synthVllm 이 voice 미지정 시 "default" 사용 — VoxCPM2 가 ref audio 로 음색 결정).
 });
+
+// ── Naia Local Bridge Voice (paired NAIA Bridge /v1/voice/speech) ──
+
+registerTtsProviderMeta({
+	id: "naia-local-bridge",
+	name: "Naia Local Bridge Voice",
+	description:
+		"Local GPU voice synthesis via paired NAIA Bridge (/v1/voice/speech). Free, no cloud credits required.",
+	requiresApiKey: false,
+	isFree: true,
+	isClientSide: false,
+	isLocal: true,
+	pricing: "Free (bridge)",
+});

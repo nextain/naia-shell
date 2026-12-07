@@ -255,6 +255,8 @@ export interface SynthesizeOpts {
 		localVoxCpm2BaseUrl?: string;
 		fetchImpl?: typeof fetch;
 	};
+	/** When true, skips the inline local-bridge voice shortcut inside `synthNextain` (prevents fallback loops). */
+	skipBridgeVoice?: boolean;
 }
 
 export interface TtsVisemeEvent {
@@ -397,7 +399,11 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 	if (!isKioskDemo()) {
 		if (isWebMode()) {
 			const bridgeCfg = loadLocalBridgeConfig();
-			if (bridgeCfg.useLocalBridgeVoice && getLocalBridgeToken()) {
+			if (
+				!opts.skipBridgeVoice &&
+				bridgeCfg.useLocalBridgeVoice &&
+				getLocalBridgeToken()
+			) {
 				try {
 					const wavBlob = await synthesizeViaLocalBridgeVoice({
 						input: opts.text,
@@ -1099,7 +1105,28 @@ export async function synthesizeTts(
 		return { audioBase64: routed.audioBase64 };
 	}
 
+/** naia-local-bridge → paired NAIA Bridge `POST /v1/voice/speech` (keyless, desktop & web). */
+async function synthNaiaLocalBridge(
+	opts: SynthesizeOpts,
+): Promise<SynthesizeResult> {
+	const bridgeCfg = loadLocalBridgeConfig();
+	const wavBlob = await synthesizeViaLocalBridgeVoice({
+		input: opts.text,
+		voice: opts.voice || "default",
+		model: "voxcpm2",
+		gpuIndex: bridgeCfg.voiceGpuIndex,
+		signal: opts.signal,
+	});
+	const audioBuf = await wavBlob.arrayBuffer();
+	if (audioBuf.byteLength === 0) {
+		throw new Error("Local bridge voice returned empty audio");
+	}
+	return { audioBase64: arrayBufferToBase64(audioBuf) };
+}
+
 	switch (opts.provider) {
+		case "naia-local-bridge":
+			return synthNaiaLocalBridge(opts);
 		case "nextain":
 			return synthNextain(opts);
 		case "vllm":

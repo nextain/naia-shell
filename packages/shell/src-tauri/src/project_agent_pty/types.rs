@@ -8,48 +8,100 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum CodingApp {
     Claude,
     Codex,
     Muse,
     OpenCode,
+    Agy,
+    Custom(String),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CodingAppSpec {
-    pub(super) app: CodingApp,
     pub(super) app_id: &'static str,
     pub(super) executable: &'static str,
     pub(super) argv: &'static [&'static str],
 }
 
+impl CodingAppSpec {
+    pub(super) fn to_coding_app(&self) -> CodingApp {
+        match self.app_id {
+            "claude" => CodingApp::Claude,
+            "codex" => CodingApp::Codex,
+            "muse" => CodingApp::Muse,
+            "opencode" => CodingApp::OpenCode,
+            "agy" => CodingApp::Agy,
+            other => CodingApp::Custom(other.to_owned()),
+        }
+    }
+}
+
 pub(super) const CODING_APPS: &[CodingAppSpec] = &[
     CodingAppSpec {
-        app: CodingApp::Claude,
         app_id: "claude",
         executable: "claude",
         argv: &[],
     },
     CodingAppSpec {
-        app: CodingApp::Codex,
         app_id: "codex",
         executable: "codex",
         argv: &[],
     },
     CodingAppSpec {
-        app: CodingApp::Muse,
         app_id: "muse",
         executable: "muse",
         argv: &[],
     },
     CodingAppSpec {
-        app: CodingApp::OpenCode,
         app_id: "opencode",
         executable: "opencode",
         argv: &[],
     },
+    CodingAppSpec {
+        app_id: "agy",
+        executable: "agy",
+        argv: &[],
+    },
 ];
+
+const DISALLOWED_CUSTOM_APP_IDS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "csh",
+    "tcsh",
+    "ksh",
+    "dash",
+    "ash",
+    "shell",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "wsl",
+    "sudo",
+    "su",
+    "env",
+];
+
+fn is_valid_custom_app_id(app_id: &str) -> bool {
+    if app_id.is_empty() || app_id.len() > 64 {
+        return false;
+    }
+    let bytes = app_id.as_bytes();
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+    {
+        return false;
+    }
+    !DISALLOWED_CUSTOM_APP_IDS.contains(&app_id)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectAgentKey {
@@ -128,49 +180,57 @@ impl CodingApp {
             "[project_agent_pty::CodingApp::parse] enter app_id={}",
             safe_app_id_for_log(app_id)
         ));
-        CODING_APPS
-            .iter()
-            .find(|spec| spec.app_id == app_id)
-            .map(|spec| spec.app)
-            .ok_or_else(|| {
+        match app_id {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "muse" => Ok(Self::Muse),
+            "opencode" => Ok(Self::OpenCode),
+            "agy" => Ok(Self::Agy),
+            other if is_valid_custom_app_id(other) => Ok(Self::Custom(other.to_owned())),
+            _ => {
                 crate::log_verbose(
                     "[project_agent_pty::CodingApp::parse] branch=reject_unknown_app_id",
                 );
-                "agent_invalid".to_owned()
-            })
+                Err("agent_invalid".to_owned())
+            }
+        }
     }
 
-    pub(super) fn spec(self) -> &'static CodingAppSpec {
-        crate::log_verbose(&format!(
-            "[project_agent_pty::CodingApp::spec] enter app_id={}",
-            self.app_id()
-        ));
-        CODING_APPS
-            .iter()
-            .find(|spec| spec.app == self)
-            .expect("all coding app IDs have a fixed specification")
+    pub(super) fn app_id(&self) -> &str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Muse => "muse",
+            Self::OpenCode => "opencode",
+            Self::Agy => "agy",
+            Self::Custom(id) => id.as_str(),
+        }
     }
 
-    pub(super) fn app_id(self) -> &'static str {
-        crate::log_verbose("[project_agent_pty::CodingApp::app_id] enter");
+    pub(super) fn executable(&self) -> &str {
+        self.app_id()
+    }
+
+    pub(super) fn argv(&self) -> &'static [&'static str] {
         CODING_APPS
             .iter()
-            .find(|spec| spec.app == self)
-            .map(|spec| spec.app_id)
-            .unwrap_or("<invalid>")
+            .find(|spec| spec.app_id == self.app_id())
+            .map(|spec| spec.argv)
+            .unwrap_or(&[])
     }
 }
 
 pub(super) fn safe_app_id_for_log(app_id: &str) -> &str {
+    let valid = CODING_APPS.iter().any(|spec| spec.app_id == app_id)
+        || is_valid_custom_app_id(app_id);
     crate::log_verbose(&format!(
-        "[project_agent_pty::safe_app_id_for_log] enter app_id_valid={}",
-        CODING_APPS.iter().any(|spec| spec.app_id == app_id)
+        "[project_agent_pty::safe_app_id_for_log] enter app_id_valid={valid}",
     ));
-    CODING_APPS
-        .iter()
-        .find(|spec| spec.app_id == app_id)
-        .map(|spec| spec.app_id)
-        .unwrap_or("<invalid>")
+    if valid {
+        app_id
+    } else {
+        "<invalid>"
+    }
 }
 
 pub(super) fn project_agent_session(
@@ -179,10 +239,10 @@ pub(super) fn project_agent_session(
 ) -> ProjectAgentSession {
     crate::log_verbose(&format!(
         "[project_agent_pty::project_agent_session] enter app_id={} running=true",
-        key.app.spec().app_id
+        key.app.app_id()
     ));
     ProjectAgentSession {
-        app_id: key.app.spec().app_id.to_owned(),
+        app_id: key.app.app_id().to_owned(),
         project_path: display_path(&key.project_path),
         pty_id: handle.pty_id.clone(),
         running: true,
@@ -264,7 +324,7 @@ pub(super) enum AgentLaunch {
 }
 
 pub(super) fn find_agent_executable(
-    app: CodingApp,
+    app: &CodingApp,
     path_value: Option<&OsStr>,
 ) -> Option<AgentLaunch> {
     let rules = if cfg!(windows) {
@@ -276,14 +336,15 @@ pub(super) fn find_agent_executable(
 }
 
 pub(super) fn find_agent_launch(
-    app: CodingApp,
+    app: &CodingApp,
     path_value: Option<&OsStr>,
     rules: ExecutableRules,
 ) -> Option<AgentLaunch> {
-    let spec = app.spec();
+    let app_id = app.app_id();
+    let executable = app.executable();
     crate::log_verbose(&format!(
         "[project_agent_pty::find_agent_launch] enter app_id={} path_supplied={} rules={rules:?}",
-        spec.app_id,
+        app_id,
         path_value.is_some()
     ));
     let Some(path_value) = path_value else {
@@ -293,12 +354,12 @@ pub(super) fn find_agent_launch(
     for directory in std::env::split_paths(path_value) {
         match rules {
             ExecutableRules::Unix => {
-                let candidate = directory.join(spec.executable);
+                let candidate = directory.join(executable);
                 if is_direct_executable(&candidate) {
                     if let Ok(canonical) = dunce::canonicalize(candidate) {
                         crate::log_verbose(&format!(
                             "[project_agent_pty::find_agent_launch] branch=found_unix_direct app_id={}",
-                            spec.app_id
+                            app_id
                         ));
                         return Some(AgentLaunch::Direct(canonical));
                     }
@@ -306,21 +367,21 @@ pub(super) fn find_agent_launch(
             }
             ExecutableRules::Windows => {
                 for extension in ["exe", "com", "cmd", "bat"] {
-                    let candidate = directory.join(format!("{}.{}", spec.executable, extension));
+                    let candidate = directory.join(format!("{}.{}", executable, extension));
                     if is_windows_executable_file(&candidate) {
                         if let Ok(canonical) = dunce::canonicalize(candidate) {
                             let launch = match extension {
                                 "exe" | "com" => {
                                     crate::log_verbose(&format!(
                                         "[project_agent_pty::find_agent_launch] branch=found_windows_direct app_id={} ext={extension}",
-                                        spec.app_id
+                                        app_id
                                     ));
                                     AgentLaunch::Direct(canonical)
                                 }
                                 "cmd" | "bat" => {
                                     crate::log_verbose(&format!(
                                         "[project_agent_pty::find_agent_launch] branch=found_windows_batch app_id={} ext={extension}",
-                                        spec.app_id
+                                        app_id
                                     ));
                                     AgentLaunch::WindowsBatch(canonical)
                                 }
@@ -335,7 +396,7 @@ pub(super) fn find_agent_launch(
     }
     crate::log_verbose(&format!(
         "[project_agent_pty::find_agent_launch] branch=not_found app_id={}",
-        spec.app_id
+        app_id
     ));
     None
 }
@@ -554,7 +615,7 @@ pub(super) fn find_project_agent_handle<'a>(
         .any(|other| other.project_path == key.project_path);
     crate::log_verbose(&format!(
         "[project_agent_pty::find_project_agent_handle] branch=session_not_found app_id={} other_app_for_project={exists_for_project}",
-        key.app.spec().app_id
+        key.app.app_id()
     ));
     Err(project_session_lookup_error(exists_for_project).to_owned())
 }
@@ -584,7 +645,7 @@ pub(super) fn find_project_agent_handle_mut<'a>(
         .any(|other| other.project_path == key.project_path);
     crate::log_verbose(&format!(
         "[project_agent_pty::find_project_agent_handle_mut] branch=session_not_found app_id={} other_app_for_project={exists_for_project}",
-        key.app.spec().app_id
+        key.app.app_id()
     ));
     Err(project_session_lookup_error(exists_for_project).to_owned())
 }
@@ -624,7 +685,7 @@ pub(super) fn emit_or_buffer_project_agent_output(
         return;
     }
     let event = ProjectAgentOutputEvent {
-        app_id: key.app.spec().app_id.to_owned(),
+        app_id: key.app.app_id().to_owned(),
         project_path: display_path(&key.project_path),
         pty_id: pty_id.to_owned(),
         data,
@@ -646,8 +707,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_agent_pty_fixed_mapping_accepts_only_four_ids() {
-        assert_eq!(CODING_APPS.len(), 4);
+    fn project_agent_pty_builtin_presets_and_custom_coding_app() {
+        assert_eq!(CODING_APPS.len(), 5);
         let identities = CODING_APPS
             .iter()
             .map(|spec| (spec.app_id, spec.executable, spec.argv))
@@ -659,10 +720,23 @@ mod tests {
                 ("codex", "codex", &[][..]),
                 ("muse", "muse", &[][..]),
                 ("opencode", "opencode", &[][..]),
+                ("agy", "agy", &[][..]),
             ]
         );
+        assert_eq!(CodingApp::parse("agy"), Ok(CodingApp::Agy));
+        assert_eq!(
+            CodingApp::parse("aider"),
+            Ok(CodingApp::Custom("aider".to_owned()))
+        );
+        let custom = CodingApp::parse("my-cli_2").unwrap();
+        assert_eq!(custom.app_id(), "my-cli_2");
+        assert_eq!(custom.executable(), "my-cli_2");
+        assert!(custom.argv().is_empty());
         assert!(CodingApp::parse("claude; echo unsafe").is_err());
         assert!(CodingApp::parse("shell").is_err());
+        assert!(CodingApp::parse("bash").is_err());
+        assert!(CodingApp::parse("../evil").is_err());
+        assert!(CodingApp::parse("").is_err());
     }
 
     #[test]
@@ -700,7 +774,7 @@ mod tests {
             .map(AgentLaunch::Direct);
         assert_eq!(
             find_agent_launch(
-                CodingApp::Claude,
+                &CodingApp::Claude,
                 Some(temp.path().as_os_str()),
                 ExecutableRules::Unix
             ),
@@ -708,18 +782,35 @@ mod tests {
         );
         #[cfg(unix)]
         assert_eq!(
-            find_agent_executable(CodingApp::Claude, Some(temp.path().as_os_str())),
+            find_agent_executable(&CodingApp::Claude, Some(temp.path().as_os_str())),
             expected
         );
         assert_eq!(
             find_agent_launch(
-                CodingApp::Codex,
+                &CodingApp::Codex,
                 Some(temp.path().as_os_str()),
                 ExecutableRules::Unix
             ),
             None
         );
-        assert_eq!(find_agent_executable(CodingApp::Muse, None), None);
+        assert_eq!(find_agent_executable(&CodingApp::Muse, None), None);
+        let aider_path = temp.path().join("aider");
+        std::fs::write(&aider_path, "custom cli executable").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&aider_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(
+            find_agent_launch(
+                &CodingApp::Custom("aider".to_owned()),
+                Some(temp.path().as_os_str()),
+                ExecutableRules::Unix
+            ),
+            dunce::canonicalize(&aider_path)
+                .ok()
+                .map(AgentLaunch::Direct)
+        );
     }
 
     #[test]
@@ -736,7 +827,7 @@ mod tests {
 
         assert_eq!(
             find_agent_launch(
-                CodingApp::OpenCode,
+                &CodingApp::OpenCode,
                 Some(temp.path().as_os_str()),
                 ExecutableRules::Windows
             ),
@@ -748,7 +839,7 @@ mod tests {
 
         assert_eq!(
             find_agent_launch(
-                CodingApp::OpenCode,
+                &CodingApp::OpenCode,
                 Some(temp.path().as_os_str()),
                 ExecutableRules::Windows
             ),
@@ -776,7 +867,7 @@ mod tests {
         std::fs::write(&same_cmd, "cmd").unwrap();
         assert_eq!(
             find_agent_launch(
-                CodingApp::Codex,
+                &CodingApp::Codex,
                 Some(same_dir.as_os_str()),
                 ExecutableRules::Windows
             ),
@@ -790,7 +881,7 @@ mod tests {
         let joined = std::env::join_paths([&front_dir, &back_dir]).unwrap();
         assert_eq!(
             find_agent_launch(
-                CodingApp::Codex,
+                &CodingApp::Codex,
                 Some(joined.as_os_str()),
                 ExecutableRules::Windows
             ),
@@ -803,7 +894,7 @@ mod tests {
         std::fs::write(&muse_bat, "@echo off\r\n").unwrap();
         assert_eq!(
             find_agent_launch(
-                CodingApp::Muse,
+                &CodingApp::Muse,
                 Some(bat_dir.as_os_str()),
                 ExecutableRules::Windows
             ),

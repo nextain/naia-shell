@@ -43,7 +43,8 @@ describe("NAIA Bridge Phase 1: CLI relay flags, sessionId, and opt-in /v1/exec",
 		expect(buildCliArgv("claude", { model: "sonnet", sessionId: "sess_01-a", autoApprove: true }, { allowAutoApprove: false })).toEqual([
 			"-p",
 			"--output-format",
-			"text",
+			"stream-json",
+			"--verbose",
 			"--resume",
 			"sess_01-a",
 			"--model",
@@ -52,15 +53,39 @@ describe("NAIA Bridge Phase 1: CLI relay flags, sessionId, and opt-in /v1/exec",
 		expect(buildCliArgv("claude", { autoApprove: true }, { allowAutoApprove: true })).toContain(
 			"--dangerously-skip-permissions",
 		);
-		expect(buildCliArgv("codex", { autoApprove: true }, { allowAutoApprove: false })).toEqual(["exec"]);
+		expect(buildCliArgv("codex", { autoApprove: true }, { allowAutoApprove: false })).toEqual([
+			"exec",
+			"--json",
+			"--skip-git-repo-check",
+			"-",
+		]);
 		expect(buildCliArgv("codex", { autoApprove: true, model: "gpt-5" }, { allowAutoApprove: true })).toEqual([
 			"exec",
-			"--full-auto",
-			"--model",
+			"--json",
+			"--skip-git-repo-check",
+			"-s",
+			"workspace-write",
+			"--approve-for-me",
+			"-m",
 			"gpt-5",
+			"-",
 		]);
-		expect(buildCliArgv("agy", { model: "gemini-pro" })).toEqual(["--model", "gemini-pro"]);
-		expect(buildCliArgv("gemini", { model: "gemini-2.5" })).toEqual(["--model", "gemini-2.5"]);
+		expect(buildCliArgv("agy", { model: "gemini-pro" })).toEqual([
+			"--input-format",
+			"stream-json",
+			"--output-format",
+			"stream-json",
+			"--model",
+			"gemini-pro",
+		]);
+		expect(buildCliArgv("gemini", { model: "gemini-2.5" })).toEqual([
+			"-p",
+			"",
+			"--output-format",
+			"stream-json",
+			"--model",
+			"gemini-2.5",
+		]);
 	});
 
 	it("validates sessionId strictly to block flag/shell injection", () => {

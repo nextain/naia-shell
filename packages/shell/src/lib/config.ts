@@ -249,6 +249,7 @@ export type TtsProviderId =
 	| "nextain"
 	| "vllm"
 	| "naia-local-voice"
+	| "naia-local-bridge"
 	/** @deprecated #603 tombstone — stripped on load, not registered */
 	| "google"
 	| "openai"
@@ -757,14 +758,15 @@ export function loadConfig(): AppConfig | null {
 			) {
 				config.sttProvider = "web-speech";
 			}
-			// Web keeps two engines: browser speechSynthesis or Naia Cloud ("nextain",
-			// the DragonHD voices picked in onboarding). Anything else needs a desktop host.
+			// Web keeps browser speechSynthesis, Naia Cloud ("nextain"), or paired
+			// NAIA Local Bridge voice ("naia-local-bridge"). Anything else needs a desktop host.
 			if (!config.ttsProvider) {
 				config.ttsProvider = isKioskDemo() ? "nextain" : "browser";
 			} else if (
 				!isKioskDemo() &&
 				config.ttsProvider !== "browser" &&
-				config.ttsProvider !== "nextain"
+				config.ttsProvider !== "nextain" &&
+				config.ttsProvider !== "naia-local-bridge"
 			) {
 				config.ttsProvider = "browser";
 			}

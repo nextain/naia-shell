@@ -1617,6 +1617,7 @@ export async function createBridgeServer(
 				summary: `요청 접수 (${adapter}${model ? ` · ${model}` : ""})`,
 				detail: cwd || endpoint || target || undefined,
 			});
+			let extractedSessionId = sessionId;
 			try {
 				await executionManager.runChatTurn(
 					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd, sessionId, autoApprove },
@@ -1625,12 +1626,18 @@ export async function createBridgeServer(
 							writeSseEvent(res, "status", { requestId, stage, summary, detail }),
 						onStderr: (text) =>
 							writeSseEvent(res, "stderr", { requestId, text }),
+						onSessionId: (sid) => {
+							extractedSessionId = sid;
+						},
 						onDelta: (text) => {
 							assistantBuffer += text;
 							writeSseEvent(res, "delta", { requestId, text });
 						},
 						onDone: () => {
-							writeSseEvent(res, "done", { requestId });
+							writeSseEvent(res, "done", {
+								requestId,
+								...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+							});
 							if (options.turnHooks) {
 								void options.turnHooks
 									.afterTurn({

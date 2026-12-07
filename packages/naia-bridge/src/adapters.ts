@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CliAdapterRegistry } from "./adapter-registry.js";
+import { CliAdapterRegistry, createBuiltinCliPresets } from "./adapter-registry.js";
 import {
 	type DnsLookupFn,
 	validateModelName,
@@ -11,7 +11,7 @@ import {
 	validateWorkspaceCwd,
 } from "./security.js";
 
-export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "gemini";
+export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "gemini" | "opencode";
 export type CliAdapterId = BuiltinCliAdapterId | (string & {});
 export type AdapterId = CliAdapterId | "local-openai" | "ssh";
 
@@ -96,40 +96,28 @@ export function validateSessionId(raw: string): boolean {
 	return SESSION_ID_RE.test(raw);
 }
 
+let cachedBuiltinPresetMap: Map<string, ReturnType<typeof createBuiltinCliPresets>[number]> | null =
+	null;
+
+function getBuiltinPresetMap() {
+	if (!cachedBuiltinPresetMap) {
+		cachedBuiltinPresetMap = new Map(
+			createBuiltinCliPresets().map((preset) => [preset.id, preset]),
+		);
+	}
+	return cachedBuiltinPresetMap;
+}
+
 export function buildCliArgv(
 	adapter: CliAdapterId,
 	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove">,
 	options: { allowAutoApprove?: boolean } = {},
 ): string[] {
+	const preset = getBuiltinPresetMap().get(adapter);
+	if (preset) {
+		return preset.buildInvocation(req, options);
+	}
 	const argv: string[] = [];
-	const approveAllowed = Boolean(req.autoApprove && options.allowAutoApprove);
-
-	if (adapter === "claude") {
-		argv.push("-p", "--output-format", "text");
-		if (approveAllowed) {
-			argv.push("--dangerously-skip-permissions");
-		}
-		if (req.sessionId) {
-			argv.push("--resume", req.sessionId);
-		}
-		if (req.model) {
-			argv.push("--model", req.model);
-		}
-		return argv;
-	}
-
-	if (adapter === "codex") {
-		argv.push("exec");
-		if (approveAllowed) {
-			argv.push("--full-auto");
-		}
-		if (req.model) {
-			argv.push("--model", req.model);
-		}
-		return argv;
-	}
-
-	// agy / gemini
 	if (req.model) {
 		argv.push("--model", req.model);
 	}
@@ -723,6 +711,11 @@ export class ExecutionManager {
 					return;
 				}
 				if (code === 0) {
+					if (extra?.extractSessionId && callbacks.onSessionId && lineBuf.trim().length > 0) {
+						const sid = extra.extractSessionId(lineBuf);
+						if (sid) callbacks.onSessionId(sid);
+						lineBuf = "";
+					}
 					callbacks.onStatus?.("exit", `CLI 종료 (code=0 · ${totalBytes}B)`);
 					finishOnce(() => callbacks.onDone());
 				} else {

@@ -68,6 +68,7 @@ import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
 import { runKioskVoiceSlot } from "./kiosk-voice-gate";
 import type { LocalVoiceScheduler } from "./local-voice-scheduler";
+import { resolveEffectiveTtsProvider } from "./resolve-web-tts-provider";
 import { type TtsVisemeEvent, synthesizeTts } from "./synthesize";
 import { ttsTextFilter } from "./text-filter";
 import { isVoiceWarmingHold } from "./warming-hold";
@@ -1890,7 +1891,7 @@ export function createSentenceTtsPipeline(
 				skipSpeechPlan,
 			);
 			const zeroShotPreset = resolveActiveZeroShotPreset();
-			return synthesizeTts({
+			const baseSynthPromise = synthesizeTts({
 				text: clean,
 				voice: voiceCfg?.voice,
 				provider: ttsProviderForCost as TtsProviderId,
@@ -1919,6 +1920,53 @@ export function createSentenceTtsPipeline(
 							}
 						}
 					: undefined,
+			});
+			if (ttsProviderForCost !== "naia-local-bridge") {
+				return baseSynthPromise;
+			}
+			return baseSynthPromise.catch((bridgeErr) => {
+				if (abort.signal.aborted || !activeRequests.has(reqId) || isVoiceWarmingHold()) {
+					throw bridgeErr;
+				}
+				const fallbackProvider = resolveEffectiveTtsProvider(
+					{ ttsProvider: voiceCfg?.ttsProvider as TtsProviderId | undefined },
+					voiceCfg?.naiaKey,
+					{ ignoreBridge: true },
+				);
+				if (
+					fallbackProvider === "naia-local-bridge" ||
+					getTtsProviderMeta(fallbackProvider)?.isClientSide
+				) {
+					// Client-side ("browser") fallback is handled directly by .catch -> speakViaBrowserAfterHold()
+					throw bridgeErr;
+				}
+				Logger.warn(
+					TAG,
+					"naia-local-bridge TTS failed; falling back to non-bridge provider",
+					{
+						fallbackProvider,
+						error: String(bridgeErr),
+					},
+				);
+				return synthesizeTts({
+					text: clean,
+					voice: voiceCfg?.voice,
+					provider: fallbackProvider,
+					naiaKey: voiceCfg?.naiaKey,
+					gatewayUrl: voiceCfg?.gatewayUrl,
+					vllmHost: voiceCfg?.vllmHost,
+					vllmTtsHost: voiceCfg?.vllmTtsHost,
+					localRefAudioBase64,
+					signal: abort.signal,
+					skipBridgeVoice: true,
+					...(shouldRequestInlineVisemes(
+						fallbackProvider,
+						deps.getRenderer() ?? cascadeAvatar,
+						skipSpeechPlan,
+					)
+						? { includeVisemes: true }
+						: {}),
+				});
 			});
 		};
 		// 6GB GPU: serialize local voice requests through the admission scheduler

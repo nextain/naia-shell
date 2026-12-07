@@ -294,6 +294,7 @@ import {
 	groupTtsVoicesForLocale,
 	listTtsProviderMetas,
 } from "../lib/tts/registry";
+import { resolveEffectiveTtsProvider } from "../lib/tts/resolve-web-tts-provider";
 import { synthesizeTts } from "../lib/tts/synthesize";
 import type { TtsVoiceMeta } from "../lib/tts/types";
 import type { ModelCapability, ProviderId } from "../lib/types";
@@ -4528,6 +4529,28 @@ export function SettingsTab() {
 		return t("settings.voicePreviewText");
 	}
 
+	function speakBrowserPreview(previewText: string, voiceId?: string): void {
+		if (
+			typeof window === "undefined" ||
+			!("speechSynthesis" in window) ||
+			typeof SpeechSynthesisUtterance === "undefined"
+		) {
+			throw new Error(t("webSpeech.synthesisUnsupported"));
+		}
+		window.speechSynthesis.cancel();
+		const utter = new SpeechSynthesisUtterance(previewText);
+		if (voiceId && typeof window.speechSynthesis.getVoices === "function") {
+			const matched = window.speechSynthesis
+				.getVoices()
+				.find((v) => v.voiceURI === voiceId || v.name === voiceId);
+			if (matched) {
+				utter.voice = matched;
+				if (matched.lang) utter.lang = matched.lang;
+			}
+		}
+		window.speechSynthesis.speak(utter);
+	}
+
 	async function handleVoicePreview() {
 		if (isPreviewing) return;
 		setError("");
@@ -4538,39 +4561,27 @@ export function SettingsTab() {
 			);
 			const isOmni = modelMeta?.capabilities.includes("omni") ?? false;
 
+			const effectiveNaiaKey =
+				naiaKey ||
+				(isWebMode() && typeof localStorage !== "undefined"
+					? localStorage.getItem("naia-remote-key")?.trim() ?? ""
+					: "");
+
 			// Resolve the effective TTS provider / voice / credentials, then
 			// synthesize shell-side (#363). The agent's skill_tts was never a real
 			// synthesizer, so preview routes through the same path as live voice.
-			if (isWebMode() && ttsProvider === "browser") {
-				if (
-					typeof window === "undefined" ||
-					!("speechSynthesis" in window) ||
-					typeof SpeechSynthesisUtterance === "undefined"
-				) {
-					throw new Error(t("webSpeech.synthesisUnsupported"));
-				}
-				window.speechSynthesis.cancel();
-				const utter = new SpeechSynthesisUtterance(getPreviewText(ttsVoice));
-				if (
-					ttsVoice &&
-					typeof window.speechSynthesis.getVoices === "function"
-				) {
-					const matched = window.speechSynthesis
-						.getVoices()
-						.find((v) => v.voiceURI === ttsVoice || v.name === ttsVoice);
-					if (matched) {
-						utter.voice = matched;
-						if (matched.lang) utter.lang = matched.lang;
-					}
-				}
-				window.speechSynthesis.speak(utter);
-				return;
-			}
+			const resolvedProvider = resolveEffectiveTtsProvider(
+				{ ttsProvider },
+				effectiveNaiaKey || undefined,
+			);
 
 			let synthProvider: TtsProviderId;
 			let synthVoice: string | undefined;
 
-			if (isOmni && provider === "nextain") {
+			if (resolvedProvider === "naia-local-bridge") {
+				synthProvider = "naia-local-bridge";
+				synthVoice = ttsVoice;
+			} else if (isOmni && provider === "nextain") {
 				const voiceName = voice || getDefaultVoiceForAvatar(existing?.vrmModel);
 				synthProvider = "nextain";
 				synthVoice = isKioskDemo()
@@ -4579,18 +4590,18 @@ export function SettingsTab() {
 						? "ko-KR-Hyunsu:DragonHDLatestNeural"
 						: "ko-KR-SunHi:DragonHDLatestNeural";
 			} else {
-				synthProvider = (ttsProvider || "edge") as TtsProviderId;
+				synthProvider = resolvedProvider;
 				synthVoice =
 					isKioskDemo() && synthProvider === "nextain"
 						? KIOSK_DEMO_TTS_VOICE
 						: ttsVoice;
 			}
 
-			const effectiveNaiaKey =
-				naiaKey ||
-				(isWebMode() && typeof localStorage !== "undefined"
-					? localStorage.getItem("naia-remote-key")?.trim() ?? ""
-					: "");
+			if (synthProvider === "browser") {
+				speakBrowserPreview(getPreviewText(synthVoice), synthVoice);
+				return;
+			}
+
 			if (synthProvider === "nextain" && !effectiveNaiaKey) {
 				setError(t("settings.ttsPreviewLoginRequired"));
 				return;
@@ -4609,17 +4620,44 @@ export function SettingsTab() {
 				const audio = new Audio(`data:audio/${audioMime};base64,${audioBase64}`);
 				await audio.play();
 			} catch (synthErr) {
+				if (synthProvider === "naia-local-bridge") {
+					const fallbackProvider = resolveEffectiveTtsProvider(
+						{ ttsProvider },
+						effectiveNaiaKey || undefined,
+						{ ignoreBridge: true },
+					);
+					if (fallbackProvider === "browser") {
+						speakBrowserPreview(getPreviewText(synthVoice), synthVoice);
+						return;
+					}
+					if (
+						fallbackProvider !== "naia-local-bridge" &&
+						(fallbackProvider !== "nextain" || Boolean(effectiveNaiaKey))
+					) {
+						const { audioBase64 } = await synthesizeTts({
+							text: getPreviewText(synthVoice),
+							voice: synthVoice,
+							provider: fallbackProvider,
+							naiaKey: effectiveNaiaKey || undefined,
+							gatewayUrl: LAB_GATEWAY_URL,
+							vllmHost: existing?.vllmHost,
+							skipBridgeVoice: true,
+						});
+						const audioMime = audioBase64.startsWith("UklGR") ? "wav" : "mp3";
+						const audio = new Audio(
+							`data:audio/${audioMime};base64,${audioBase64}`,
+						);
+						await audio.play();
+						return;
+					}
+				}
 				if (
 					isKioskDemo() &&
 					typeof window !== "undefined" &&
 					"speechSynthesis" in window &&
 					typeof SpeechSynthesisUtterance !== "undefined"
 				) {
-					window.speechSynthesis.cancel();
-					const utter = new SpeechSynthesisUtterance(
-						getPreviewText(synthVoice),
-					);
-					window.speechSynthesis.speak(utter);
+					speakBrowserPreview(getPreviewText(synthVoice), synthVoice);
 					return;
 				}
 				throw synthErr;

@@ -349,11 +349,19 @@ cat
 
 		expect(errCode, `unexpected error: ${errCode}: ${errMsg}`).toBeNull();
 		expect(done).toBe(true);
-		expect(output.trim()).toBe("hello-agy-cmd");
+		expect(JSON.parse(output.trim())).toEqual({
+			event: "user",
+			message: { content: "hello-agy-cmd" },
+		});
 		expect(spawnCalls).toHaveLength(1);
 		expect(spawnCalls[0]).toEqual({
 			command: "C:\\Windows\\System32\\cmd.exe",
-			args: ["/d", "/s", "/c", `""${agyCmd}" "--model" "gemini-2.5-pro""`],
+			args: [
+				"/d",
+				"/s",
+				"/c",
+				`""${agyCmd}" "--input-format" "stream-json" "--output-format" "stream-json" "--model" "gemini-2.5-pro""`,
+			],
 			shell: false,
 			windowsVerbatimArguments: true,
 		});

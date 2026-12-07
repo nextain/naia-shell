@@ -2,6 +2,10 @@ import type { AppConfig, TtsProviderId } from "../config";
 import { getLocale } from "../i18n";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { readCachedLabCredits } from "../lab-balance";
+import {
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+} from "../web-runtime/local-bridge-client";
 import { isWebMode } from "../web-runtime/web-assets";
 import { isValidWebAuthKey } from "../web-runtime/web-auth";
 import { getDefaultDragonVoiceForLocale } from "./dragon-voice-defaults";
@@ -55,6 +59,10 @@ export interface ResolveEffectiveTtsProviderOptions {
 	 * falls back to `"browser"` so zero-credit web sessions still speak without HTTP 402 errors.
 	 */
 	knownCredits?: number | null;
+	/**
+	 * When true, excludes `"naia-local-bridge"` so failure fallbacks never loop back to the bridge.
+	 */
+	ignoreBridge?: boolean;
 }
 
 /**
@@ -78,6 +86,18 @@ export function resolveEffectiveTtsProvider(
 		return config.ttsProvider || "nextain";
 	}
 
+	if (!opts?.ignoreBridge) {
+		const bridgeCfg = loadLocalBridgeConfig();
+		const hasBridgeToken = Boolean(getLocalBridgeToken());
+		if (
+			hasBridgeToken &&
+			(bridgeCfg.useLocalBridgeVoice ||
+				config.ttsProvider === "naia-local-bridge")
+		) {
+			return "naia-local-bridge";
+		}
+	}
+
 	if (isWebMode()) {
 		if (config.ttsProvider === "browser") {
 			return "browser";
@@ -94,6 +114,10 @@ export function resolveEffectiveTtsProvider(
 			return "browser";
 		}
 		return "nextain";
+	}
+
+	if (config.ttsProvider === "naia-local-bridge") {
+		return "edge";
 	}
 
 	return config.ttsProvider || "edge";

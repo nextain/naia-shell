@@ -198,16 +198,16 @@ fn build_opencode_naia_environment(
 
 fn apply_project_agent_naia_environment(
     command: &mut portable_pty::CommandBuilder,
-    coding_app: CodingApp,
+    coding_app: &CodingApp,
     environment: &OpenCodeNaiaEnvironment,
 ) -> bool {
     crate::log_verbose(&format!(
         "[project_agent_pty::apply_project_agent_naia_environment] enter app_id={}",
-        coding_app.spec().app_id
+        coding_app.app_id()
     ));
     command.env_remove(OPENCODE_NAIA_KEY_ENV);
     command.env_remove(OPENCODE_CONFIG_ENV);
-    if coding_app != CodingApp::OpenCode {
+    if *coding_app != CodingApp::OpenCode {
         crate::log_verbose(
             "[project_agent_pty::apply_project_agent_naia_environment] branch=non_opencode_environment_removed",
         );
@@ -249,7 +249,7 @@ pub(crate) fn resolve_project_agent_start_target(
         error
     })?;
     let resolved = resolve_project_checkout(authority, adapter_root, project_path)?;
-    let key = project_agent_key(&resolved.project_path, coding_app)?;
+    let key = project_agent_key(&resolved.project_path, coding_app.clone())?;
     let checkout_key = project_checkout_reset_key(&resolved.checkout_path)?;
     Ok(ResolvedProjectAgentStartTarget {
         coding_app,
@@ -267,14 +267,14 @@ pub(crate) fn check_project_agent_start_in_state(
     if state.resetting_checkouts.contains(checkout_key) {
         crate::log_verbose(&format!(
             "[project_agent_pty::project_agent_pty_start] branch=reject_class_reset_in_progress app_id={}",
-            key.app.spec().app_id
+            key.app.app_id()
         ));
         return Err("class_reset_in_progress".to_owned());
     }
     if let Some(handle) = state.sessions.get(key) {
         crate::log_verbose(&format!(
             "[project_agent_pty::project_agent_pty_start] branch=reuse_existing app_id={}",
-            key.app.spec().app_id
+            key.app.app_id()
         ));
         return Ok(Some(project_agent_session(key, handle)));
     }
@@ -305,7 +305,7 @@ pub fn project_agent_availability() -> Vec<ProjectAgentAvailability> {
         .iter()
         .map(|spec| ProjectAgentAvailability {
             app_id: spec.app_id.to_owned(),
-            available: find_agent_executable(spec.app, path.as_deref()).is_some(),
+            available: find_agent_executable(&spec.to_coding_app(), path.as_deref()).is_some(),
         })
         .collect::<Vec<_>>();
     crate::log_verbose(&format!(
@@ -338,17 +338,17 @@ pub async fn project_agent_pty_start(
     let key = target.key;
     let checkout_key = target.checkout_key;
     let path_value = std::env::var_os("PATH");
-    let launch = find_agent_executable(coding_app, path_value.as_deref()).ok_or_else(|| {
+    let launch = find_agent_executable(&coding_app, path_value.as_deref()).ok_or_else(|| {
         crate::log_verbose(&format!(
             "[project_agent_pty::project_agent_pty_start] branch=agent_not_available app_id={}",
-            coding_app.spec().app_id
+            coding_app.app_id()
         ));
         "agent_unavailable".to_owned()
     })?;
     let checkout_path = target.checkout_path;
     let system_root = std::env::var_os("SystemRoot");
     let registry = Arc::clone(&registry);
-    let session_app_id = coding_app.spec().app_id.to_owned();
+    let session_app_id = coding_app.app_id().to_owned();
     tokio::task::spawn_blocking(move || -> Result<ProjectAgentSession, String> {
         let opencode_naia = if coding_app == CodingApp::OpenCode {
             let credential = crate::read_secure_naia_credential(&app);
@@ -368,7 +368,7 @@ pub async fn project_agent_pty_start(
         };
         let mut command = build_agent_command(
             &launch,
-            coding_app.spec().argv,
+            coding_app.argv(),
             &checkout_path,
             path_value.as_deref(),
             system_root.as_deref(),
@@ -381,7 +381,7 @@ pub async fn project_agent_pty_start(
         })?;
         let naia_login_required = apply_project_agent_naia_environment(
             &mut command,
-            coding_app,
+            &coding_app,
             &opencode_naia,
         );
 
@@ -480,7 +480,7 @@ pub async fn project_agent_pty_start(
         std::thread::spawn(move || {
             crate::log_verbose(&format!(
                 "[project_agent_pty::project_agent_output_reader] enter app_id={}",
-                reader_key.app.spec().app_id
+                reader_key.app.app_id()
             ));
             let mut bytes = [0u8; 4096];
             let mut reader = reader;
@@ -539,7 +539,7 @@ pub async fn project_agent_pty_start(
                     exit_code.is_some()
                 ));
                 let event = ProjectAgentExitEvent {
-                    app_id: wait_key.app.spec().app_id.to_owned(),
+                    app_id: wait_key.app.app_id().to_owned(),
                     project_path: display_path(&wait_key.project_path),
                     pty_id: wait_pty_id,
                     exit_code,
@@ -590,7 +590,7 @@ pub fn project_agent_pty_attach(
         ));
         error
     })?;
-    let key = project_agent_key(&authorized_path, coding_app)?;
+    let key = project_agent_key(&authorized_path, coding_app.clone())?;
     let mut state = registry.lock().unwrap();
     let handle = find_project_agent_handle_mut(&mut state, &key)?;
     handle.output_attached = true;
@@ -610,7 +610,7 @@ pub fn project_agent_pty_attach(
     }
     crate::log_verbose(&format!(
         "[project_agent_pty::project_agent_pty_attach] branch=attached app_id={} backlog_replayed={}",
-        coding_app.spec().app_id,
+        coding_app.app_id(),
         backlog_replayed
     ));
     Ok(session)
@@ -960,7 +960,7 @@ mod tests {
             command.env(OPENCODE_CONFIG_ENV, "parent-test-config");
             assert!(!apply_project_agent_naia_environment(
                 &mut command,
-                CodingApp::OpenCode,
+                &CodingApp::OpenCode,
                 &environment,
             ));
 
@@ -994,7 +994,7 @@ mod tests {
             no_key_command.env(OPENCODE_CONFIG_ENV, "parent-test-config");
             assert!(apply_project_agent_naia_environment(
                 &mut no_key_command,
-                CodingApp::OpenCode,
+                &CodingApp::OpenCode,
                 &no_key_environment,
             ));
             assert!(no_key_command.get_env(OPENCODE_NAIA_KEY_ENV).is_none());

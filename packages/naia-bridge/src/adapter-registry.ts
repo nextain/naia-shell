@@ -48,12 +48,14 @@ export interface DeclarativeCliAdapterConfig {
 	args?: string[];
 	argsTemplate?: string[];
 	resumeArgs?: string[];
+	resumeArgsTemplate?: string[];
 	stdinMode?: CliStdinMode;
 	inputMode?: "stdin-text" | "stdin-ndjson" | "none";
 	outputFormat?: CliOutputFormat;
 	outputMode?: CliOutputFormat;
 	envAllow?: string[];
 	sessionIdFields?: string[];
+	sessionIdJsonPath?: string;
 }
 
 export interface DetectedCliAdapterDescriptor {
@@ -93,19 +95,50 @@ async function resolveCommandBinary(
 	return findExecutableInPath(command, options);
 }
 
+function readNestedString(obj: Record<string, unknown>, dotPath: string): string | null {
+	let current: unknown = obj;
+	for (const segment of dotPath.split(".")) {
+		if (!segment || !current || typeof current !== "object" || Array.isArray(current)) {
+			return null;
+		}
+		current = (current as Record<string, unknown>)[segment];
+	}
+	return typeof current === "string" && current.trim().length > 0 ? current.trim() : null;
+}
+
 function defaultExtractSessionId(
 	line: string,
-	fields: readonly string[] = ["session_id", "sessionId", "thread_id", "conversation_id"],
+	fields: readonly string[] = [
+		"session_id",
+		"sessionId",
+		"sessionID",
+		"thread_id",
+		"conversation_id",
+	],
+	jsonPath?: string,
 ): string | null {
 	const trimmed = line.trim();
 	if (!trimmed.startsWith("{")) return null;
 	try {
 		const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+		if (jsonPath) {
+			const nested = readNestedString(parsed, jsonPath);
+			if (nested) return nested;
+		}
 		for (const field of fields) {
 			const val = parsed[field];
 			if (typeof val === "string" && val.trim().length > 0) {
 				return val.trim();
 			}
+		}
+		for (const fallbackPath of [
+			"session.id",
+			"data.session_id",
+			"data.thread_id",
+			"data.conversation_id",
+		]) {
+			const nested = readNestedString(parsed, fallbackPath);
+			if (nested) return nested;
 		}
 	} catch {
 		// not JSON
@@ -136,7 +169,7 @@ export function createDeclarativeCliAdapter(
 	if (!Array.isArray(rawArgs) || rawArgs.some((a) => typeof a !== "string" || CONTROL_CHAR_RE.test(a))) {
 		throw new Error(`Invalid args for CLI adapter '${id}'`);
 	}
-	const rawResumeArgs = config.resumeArgs;
+	const rawResumeArgs = config.resumeArgs ?? config.resumeArgsTemplate;
 	if (
 		rawResumeArgs !== undefined &&
 		(!Array.isArray(rawResumeArgs) ||
@@ -160,6 +193,10 @@ export function createDeclarativeCliAdapter(
 	const baseArgs = [...rawArgs];
 	const resumeArgs = rawResumeArgs ? [...rawResumeArgs] : undefined;
 	const sessionIdFields = config.sessionIdFields;
+	const sessionIdJsonPath =
+		typeof config.sessionIdJsonPath === "string" && config.sessionIdJsonPath.trim().length > 0
+			? config.sessionIdJsonPath.trim()
+			: undefined;
 
 	return {
 		id,
@@ -185,7 +222,7 @@ export function createDeclarativeCliAdapter(
 			);
 		},
 		encodeStdin: (prompt) => encodePromptForMode(prompt, stdinMode),
-		extractSessionId: (line) => defaultExtractSessionId(line, sessionIdFields),
+		extractSessionId: (line) => defaultExtractSessionId(line, sessionIdFields, sessionIdJsonPath),
 	};
 }
 
@@ -194,19 +231,22 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		id: "agy",
 		label: "Antigravity CLI",
 		command: "agy",
-		args: [],
-		stdinMode: "text",
-		outputFormat: "text",
+		args: ["--input-format", "stream-json", "--output-format", "stream-json"],
+		stdinMode: "ndjson",
+		outputFormat: "jsonl",
 		builtin: true,
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("agy", opts),
-		buildInvocation: (req) => {
-			const argv: string[] = [];
-			if (req.model) argv.push("--model", req.model);
+		buildInvocation: (req, options = {}) => {
+			const argv = ["--input-format", "stream-json", "--output-format", "stream-json"];
+			if (req.autoApprove && options.allowAutoApprove) {
+				argv.push("--dangerously-skip-permissions");
+			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
+			if (req.model) argv.push("--model", req.model);
 			return argv;
 		},
-		encodeStdin: (prompt) => prompt,
+		encodeStdin: (prompt) => encodePromptForMode(prompt, "ndjson"),
 		extractSessionId: (line) => defaultExtractSessionId(line),
 	};
 
@@ -214,14 +254,14 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		id: "claude",
 		label: "Claude Code CLI",
 		command: "claude",
-		args: ["-p", "--output-format", "text"],
+		args: ["-p", "--output-format", "stream-json", "--verbose"],
 		stdinMode: "text",
-		outputFormat: "text",
+		outputFormat: "jsonl",
 		builtin: true,
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("claude", opts),
 		buildInvocation: (req, options = {}) => {
-			const argv = ["-p", "--output-format", "text"];
+			const argv = ["-p", "--output-format", "stream-json", "--verbose"];
 			if (req.autoApprove && options.allowAutoApprove) {
 				argv.push("--dangerously-skip-permissions");
 			}
@@ -237,18 +277,29 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		id: "codex",
 		label: "Codex CLI",
 		command: "codex",
-		args: ["exec"],
+		args: ["exec", "--json", "--skip-git-repo-check", "-"],
 		stdinMode: "text",
-		outputFormat: "text",
+		outputFormat: "jsonl",
 		builtin: true,
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("codex", opts),
 		buildInvocation: (req, options = {}) => {
-			const argv = ["exec"];
-			if (req.autoApprove && options.allowAutoApprove) {
-				argv.push("--full-auto");
+			const approveAllowed = Boolean(req.autoApprove && options.allowAutoApprove);
+			if (req.sessionId) {
+				const argv = ["exec", "resume", "--json", "--skip-git-repo-check"];
+				if (approveAllowed) {
+					argv.push("-c", 'approval_policy="never"');
+				}
+				if (req.model) argv.push("-m", req.model);
+				argv.push(req.sessionId, "-");
+				return argv;
 			}
-			if (req.model) argv.push("--model", req.model);
+			const argv = ["exec", "--json", "--skip-git-repo-check"];
+			if (approveAllowed) {
+				argv.push("-s", "workspace-write", "--approve-for-me");
+			}
+			if (req.model) argv.push("-m", req.model);
+			argv.push("-");
 			return argv;
 		},
 		encodeStdin: (prompt) => prompt,
@@ -259,14 +310,15 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		id: "gemini",
 		label: "Gemini CLI",
 		command: "gemini",
-		args: [],
+		args: ["-p", "", "--output-format", "stream-json"],
 		stdinMode: "text",
-		outputFormat: "text",
+		outputFormat: "jsonl",
 		builtin: true,
 		capabilities: { streaming: true, resume: true, mcp: false },
 		detectBinary: (opts) => resolveCommandBinary("gemini", opts),
 		buildInvocation: (req) => {
-			const argv: string[] = [];
+			const argv = ["-p", "", "--output-format", "stream-json"];
+			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
 			return argv;
 		},
@@ -274,7 +326,27 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		extractSessionId: (line) => defaultExtractSessionId(line),
 	};
 
-	return [agy, claude, codex, gemini];
+	const opencode: CliAgentAdapter = {
+		id: "opencode",
+		label: "OpenCode CLI",
+		command: "opencode",
+		args: ["run", "--format", "json"],
+		stdinMode: "text",
+		outputFormat: "jsonl",
+		builtin: true,
+		capabilities: { streaming: true, resume: true, mcp: false },
+		detectBinary: (opts) => resolveCommandBinary("opencode", opts),
+		buildInvocation: (req) => {
+			const argv = ["run", "--format", "json"];
+			if (req.sessionId) argv.push("--session", req.sessionId);
+			if (req.model) argv.push("--model", req.model);
+			return argv;
+		},
+		encodeStdin: (prompt) => prompt,
+		extractSessionId: (line) => defaultExtractSessionId(line),
+	};
+
+	return [agy, claude, codex, gemini, opencode];
 }
 
 export interface CliAdapterRegistryOptions {
