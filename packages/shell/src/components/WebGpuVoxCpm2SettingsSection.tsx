@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { t } from "../lib/i18n";
 import {
 	type WebGpuVoxCpm2CacheStatus,
 	type WebGpuVoxCpm2Progress,
@@ -32,6 +33,11 @@ export function WebGpuVoxCpm2SettingsSection({
 	const [error, setError] = useState<string | null>(null);
 
 	const eligibility = checkWebGpuVoxCpm2Eligibility({ activeLlmProvider });
+	const eligibilityMessage = !eligibility.allowed
+		? eligibility.reason === "webllm-vram-conflict"
+			? t("settings.browserVoice.vramConflict")
+			: t("settings.browserVoice.unsupported")
+		: "";
 
 	const refreshCache = useCallback(async () => {
 		const status = await getWebGpuVoxCpm2CacheStatus();
@@ -45,7 +51,7 @@ export function WebGpuVoxCpm2SettingsSection({
 	const handleToggle = async (nextEnabled: boolean) => {
 		setError(null);
 		if (nextEnabled && !eligibility.allowed) {
-			setError(eligibility.message || "WebGPU VoxCPM2를 활성화할 수 없습니다.");
+			setError(eligibilityMessage || t("settings.browserVoice.enableError"));
 			return;
 		}
 		saveWebGpuVoxCpm2Config({ enabled: nextEnabled });
@@ -108,9 +114,7 @@ export function WebGpuVoxCpm2SettingsSection({
 					disabled={!eligibility.allowed || busy}
 					onChange={(e) => void handleToggle(e.target.checked)}
 				/>
-				<span>
-					브라우저 내장 음성 합성 (VoxCPM2 WebGPU · ~1.5 GB · 목소리 클로닝 지원)
-				</span>
+				<span>{t("settings.browserVoice.toggleLabel")}</span>
 			</label>
 
 			{!eligibility.allowed && (
@@ -123,7 +127,7 @@ export function WebGpuVoxCpm2SettingsSection({
 					}
 					style={{ color: "var(--warning, #d97706)", marginTop: 4 }}
 				>
-					{eligibility.message}
+					{eligibilityMessage}
 				</p>
 			)}
 
@@ -137,9 +141,12 @@ export function WebGpuVoxCpm2SettingsSection({
 					}}
 				>
 					<p className="settings-hint" style={{ margin: 0 }}>
-						별도 앱 설치 없이 브라우저 WebGPU에서 직접 VoxCPM2 음성을 합성합니다.
+						{t("settings.browserVoice.description")}
 						{cacheStatus?.supported
-							? ` (OPFS 캐시: ${formatMb(cacheStatus.cachedBytes)} / ~${formatMb(cacheStatus.totalExpectedBytes)})`
+							? ` ${t("settings.browserVoice.cacheStatus", {
+									cached: formatMb(cacheStatus.cachedBytes),
+									total: formatMb(cacheStatus.totalExpectedBytes),
+								})}`
 							: ""}
 					</p>
 					<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -151,7 +158,9 @@ export function WebGpuVoxCpm2SettingsSection({
 							disabled={busy}
 							onClick={() => void handlePreload()}
 						>
-							{busy ? "준비 중..." : "모델 미리 받기 (~1.5 GB)"}
+							{busy
+								? t("settings.browserVoice.preparing")
+								: t("settings.browserVoice.preloadButton")}
 						</button>
 						<button
 							type="button"
@@ -161,7 +170,7 @@ export function WebGpuVoxCpm2SettingsSection({
 							disabled={busy}
 							onClick={() => void handleClearCache()}
 						>
-							캐시 비우기
+							{t("settings.browserVoice.clearCache")}
 						</button>
 					</div>
 					{progress && (
@@ -175,8 +184,7 @@ export function WebGpuVoxCpm2SettingsSection({
 					)}
 					{cfg.useReferenceAudio && (
 						<p className="settings-hint" style={{ margin: 0 }}>
-							아래 목소리 레퍼런스에서 원하는 음성을 등록하면 WebGPU VoxCPM2에
-							적용됩니다.
+							{t("settings.browserVoice.refAudioHint")}
 						</p>
 					)}
 				</div>

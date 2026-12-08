@@ -52,14 +52,12 @@ for (const viewport of WEB_BGM_VIEWPORTS) {
 		await expect(page.getByTestId("web-ref-audio-login")).toBeVisible();
 		await expect(page.getByTestId("ref-audio-file-button")).toHaveCount(0);
 
-		// 로그인(가짜 키): 올리기와 "어디에 쓰이는지" 안내가 보인다.
+		// 로그인(가짜 키): 올리기 UI가 보이고, 낡은 Cloud TTS 미지원 안내는 표시되지 않는다.
 		await page.evaluate((key) => localStorage.setItem("naia-remote-key", key), FAKE_KEY);
 		await page.reload();
 		await expect.poll(() => page.evaluate(() => window.__NAIA_WEB_ADK_STATUS__?.().phase), { timeout: 120_000 }).toBe("ready");
 		await openVoiceSettings(page);
-		const notice = page.getByTestId("web-ref-audio-notice");
-		await expect(notice).toBeVisible();
-		await expect(notice).toContainText("Naia Omni");
+		await expect(page.getByTestId("web-ref-audio-notice")).toHaveCount(0);
 		const fileButton = page.getByTestId("ref-audio-file-button");
 		await fileButton.scrollIntoViewIfNeeded();
 		await expect(fileButton).toBeVisible();
@@ -73,7 +71,7 @@ for (const viewport of WEB_BGM_VIEWPORTS) {
 		// 올리기 뒤 Tauri 전용 로컬 사본 때문에 오류로 끝나지 않고, 현재 음색이 바뀐다.
 		await expect(page.getByText("설정된 음색 없음")).toHaveCount(0, { timeout: 15_000 });
 		await expect(page.getByText("알 수 없는 오류")).toHaveCount(0);
-		await notice.scrollIntoViewIfNeeded();
+		await fileButton.scrollIntoViewIfNeeded();
 		if (SHOTS) await page.screenshot({ path: `${SHOTS}/R13-${viewport.width}.png` });
 		await context.close();
 	});

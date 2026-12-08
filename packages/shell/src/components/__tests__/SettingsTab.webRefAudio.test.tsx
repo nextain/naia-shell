@@ -194,5 +194,8 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		fireEvent.click(toggle);
 		expect(toggle.checked).toBe(true);
 		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
+		const sectionText = screen.getByTestId("webgpu-voxcpm2-section").textContent ?? "";
+		expect(sectionText).not.toMatch(/VoxCPM2|WebGPU|OPFS/i);
 	});
 });

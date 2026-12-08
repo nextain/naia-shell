@@ -9210,11 +9210,6 @@ export function SettingsTab() {
 							{t("settings.webRefAudioLogin")}
 						</p>
 					)}
-					{supportsRefAudio && webRefAudio && !isSelectedOmni && (
-						<p className="settings-hint" style={{ gridColumn: "1 / -1" }} data-testid="web-ref-audio-notice">
-							{t("settings.webRefAudioNotice")}
-						</p>
-					)}
 					{supportsRefAudio && (
 						<RefAudioSection
 							ensureLocalVoiceReady={ensureLocalVoiceReady}

@@ -4,6 +4,7 @@ import { shouldIncludeDesktopPublicAsset } from "./src/lib/avatar/desktop-public
 
 export { shouldIncludeDesktopPublicAsset };
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -29,6 +30,11 @@ import { WEB_CSP, createGuestCspMiddleware } from "./src/lib/web-runtime/csp";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
+const ortWebGpuExternWasmEntry = path.join(
+	path.dirname(require.resolve("onnxruntime-web/webgpu")),
+	"ort.webgpu.min.mjs",
+);
 const workerPath = path.resolve(__dirname, "web-worker/create-agent-worker.ts");
 
 // 회사 소개 슬라이드 그림은 비밀번호를 거치는 시연판에서만 내보낸다. 일반 웹판 산출물에서는 지운다.
@@ -439,6 +445,13 @@ export default defineConfig(async ({ mode, command }) => {
 			dedupe: ["react", "react-dom", "react-markdown", "remark-gfm"],
 			alias: {
 				"@": "/src",
+				// Use the external-wasm WebGPU build (~70 KB) instead of the default
+				// bundle that embeds a `new URL("ort-wasm-simd-threaded.asyncify.wasm",
+				// import.meta.url)` reference, which would otherwise emit a 28.7 MB
+				// .wasm asset into dist/ (blowing bundle-budget.json) and dist-web/.
+				// The JS glue is served from 'self' via ?url and the .wasm binary is
+				// fetched lazily when the user enables browser-native voice synthesis.
+				"onnxruntime-web/webgpu": ortWebGpuExternWasmEntry,
 				...(!useEmbedFallback
 					? { [EMBED_SPECIFIER]: embedPaths.entry }
 					: {}),

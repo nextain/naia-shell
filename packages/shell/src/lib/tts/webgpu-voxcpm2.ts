@@ -78,6 +78,11 @@ export interface OrtInferenceSessionLike {
 }
 
 export interface OrtWebGpuModuleLike {
+	env?: {
+		wasm?: {
+			wasmPaths?: string | { mjs?: string; wasm?: string };
+		};
+	};
 	InferenceSession: {
 		create(
 			bufferOrUri: Uint8Array | ArrayBuffer | string,
@@ -193,7 +198,7 @@ export function checkWebGpuVoxCpm2Eligibility(opts: {
 			allowed: false,
 			reason: "webgpu-unsupported",
 			message:
-				"이 브라우저는 WebGPU를 지원하지 않아 내장 VoxCPM2를 사용할 수 없습니다.",
+				"이 브라우저는 기기 내 음성 합성을 지원하지 않습니다. 최신 Chrome 또는 Edge에서 사용해 주세요.",
 		};
 	}
 	const provider = (opts.activeLlmProvider ?? "").trim().toLowerCase();
@@ -202,7 +207,7 @@ export function checkWebGpuVoxCpm2Eligibility(opts: {
 			allowed: false,
 			reason: "webllm-vram-conflict",
 			message:
-				"브라우저 내장 WebLLM과 WebGPU VoxCPM2는 단일 GPU VRAM 경합을 막기 위해 동시에 사용할 수 없습니다. 클라우드 LLM 또는 NAIA Bridge로 전환한 뒤 활성화하세요.",
+				"브라우저 내장 AI 모델과 브라우저 내장 음성은 그래픽 메모리 충돌을 막기 위해 동시에 사용할 수 없습니다. 클라우드 AI 또는 NAIA Bridge로 전환한 뒤 활성화하세요.",
 		};
 	}
 	return { allowed: true };
@@ -455,24 +460,43 @@ async function readOrDownloadArtifact(
 	return buf;
 }
 
+const DEFAULT_ORT_WEBGPU_WASM_URL =
+	"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm";
+
 /**
- * Dynamically loads `onnxruntime-web/webgpu` at runtime without adding it to
- * the static entry bundle.
+ * Dynamically loads `onnxruntime-web/webgpu` at runtime in a lazy deferred
+ * chunk without adding it to the static entry bundle.
+ *
+ * Uses the external-wasm build (aliased in vite.config.ts) with the JS glue
+ * served from `'self'` (`?url`, CSP-compliant) and the ~28 MB `.wasm` binary
+ * fetched lazily from CDN (or `VITE_NAIA_ORT_WEBGPU_WASM_URL`) so `dist/` and
+ * `dist-web/` stay within bundle size budgets.
  */
 async function defaultLoadOrtWebGpu(): Promise<OrtWebGpuModuleLike> {
-	const specifier = "onnxruntime-web/webgpu";
-	// Vite ignores dynamic specifiers constructed via variable so bundle-budget
-	// stays clean even when onnxruntime-web is loaded lazily or via importmap.
-	const mod = (await import(/* @vite-ignore */ specifier)) as unknown as
+	const mod = (await import("onnxruntime-web/webgpu")) as unknown as
 		| OrtWebGpuModuleLike
 		| { default?: OrtWebGpuModuleLike };
-	if ("InferenceSession" in mod && mod.InferenceSession) {
-		return mod;
+	const ort =
+		"InferenceSession" in mod && mod.InferenceSession
+			? mod
+			: "default" in mod && mod.default?.InferenceSession
+				? mod.default
+				: null;
+	if (!ort) {
+		throw new Error("브라우저 음성 런타임을 불러올 수 없습니다.");
 	}
-	if ("default" in mod && mod.default?.InferenceSession) {
-		return mod.default;
+	if (ort.env?.wasm && !ort.env.wasm.wasmPaths) {
+		const mjsMod = await import(
+			"onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url"
+		);
+		ort.env.wasm.wasmPaths = {
+			mjs: mjsMod.default,
+			wasm:
+				envOverride("VITE_NAIA_ORT_WEBGPU_WASM_URL") ||
+				DEFAULT_ORT_WEBGPU_WASM_URL,
+		};
 	}
-	throw new Error("onnxruntime-web/webgpu 모듈을 로드할 수 없습니다.");
+	return ort;
 }
 
 function encodeFloat32PcmToWavBase64(
@@ -580,7 +604,7 @@ export class WebGpuVoxCpm2Runtime {
 			webLlmRunning: opts?.webLlmRunning,
 		});
 		if (!eligibility.allowed) {
-			throw new Error(eligibility.message || "WebGPU VoxCPM2를 사용할 수 없습니다.");
+			throw new Error(eligibility.message || "브라우저 내장 음성을 사용할 수 없습니다.");
 		}
 		if (this.isReady()) {
 			opts?.onProgress?.({
@@ -588,7 +612,7 @@ export class WebGpuVoxCpm2Runtime {
 				loadedBytes: 1,
 				totalBytes: 1,
 				percent: 100,
-				message: "WebGPU VoxCPM2 준비 완료",
+				message: "브라우저 내장 음성 준비 완료",
 			});
 			return;
 		}
@@ -605,7 +629,7 @@ export class WebGpuVoxCpm2Runtime {
 				loadedBytes: 0,
 				totalBytes,
 				percent: 0,
-				message: "WebGPU 런타임 확인 중...",
+				message: "음성 런타임 확인 중...",
 			});
 
 			this.ortModule = await this.ortLoader();
@@ -642,7 +666,7 @@ export class WebGpuVoxCpm2Runtime {
 						loadedBytes: loadedSoFar,
 						totalBytes,
 						percent: Math.min(99, Math.round((loadedSoFar / totalBytes) * 100)),
-						message: `${art.fileName} WebGPU 세션 초기화 중...`,
+						message: "음성 엔진 초기화 중...",
 					});
 					const ext = art.externalDataId
 						? externalDataBuffers.get(art.externalDataId)
@@ -672,7 +696,7 @@ export class WebGpuVoxCpm2Runtime {
 				loadedBytes: totalBytes,
 				totalBytes,
 				percent: 100,
-				message: "WebGPU VoxCPM2 준비 완료",
+				message: "브라우저 내장 음성 준비 완료",
 			});
 		})();
 
@@ -708,7 +732,7 @@ export class WebGpuVoxCpm2Runtime {
 		const dit = this.sessions.get("dit-step");
 		const decoder = this.sessions.get("vae-decoder");
 		if (!textEmbed || !baseLm || !residualLm || !dit || !decoder) {
-			throw new Error("WebGPU VoxCPM2 세션이 초기화되지 않았습니다.");
+			throw new Error("브라우저 내장 음성 엔진이 초기화되지 않았습니다.");
 		}
 
 		const makeTensor = (
@@ -757,7 +781,7 @@ export class WebGpuVoxCpm2Runtime {
 		});
 		const audioOut = Object.values(decOut)[0];
 		if (!audioOut || !audioOut.data || audioOut.data.length === 0) {
-			throw new Error("WebGPU VoxCPM2 디코더가 빈 오디오를 반환했습니다.");
+			throw new Error("브라우저 내장 음성 합성이 빈 오디오를 반환했습니다.");
 		}
 
 		return {
