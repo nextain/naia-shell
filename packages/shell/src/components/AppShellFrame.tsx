@@ -141,7 +141,6 @@ export function AppShellFrame({
 			referrerPolicy="origin"
 			sandbox="allow-scripts allow-same-origin allow-presentation"
 			title="BGM"
-			style={{ zIndex: 1 }}
 		/>
 	) : null;
 

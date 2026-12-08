@@ -3,6 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getAdkPath, readLocalBlob, toLocalBlobUrl } from "../lib/adk-store";
 import { selectAmbientIdle } from "../lib/avatar/ambient-idle";
 import {
+	avatarSmoothingQuality,
+	isMobileAvatarMode,
+} from "../lib/avatar/avatar-perf";
+import {
 	clearCameraActions,
 	getCameraActions,
 	registerCameraActions,
@@ -96,8 +100,9 @@ function normalizeNvaZoom(value: unknown, fallback = 1): number {
 }
 function resolveAvatarDpr(): number {
 	const raw = typeof window !== "undefined" ? window.devicePixelRatio : 1;
+	const maxDpr = isMobileAvatarMode() ? 1.5 : 2;
 	return typeof raw === "number" && Number.isFinite(raw) && raw > 0
-		? Math.min(2, Math.max(1, raw))
+		? Math.min(maxDpr, Math.max(1, raw))
 		: 1;
 }
 export function syncAvatarCanvasBufferSize(
@@ -129,7 +134,7 @@ export function syncAvatarCanvasBufferSize(
 	const ctx = canvas.getContext("2d", { alpha: true });
 	if (ctx) {
 		ctx.imageSmoothingEnabled = true;
-		ctx.imageSmoothingQuality = "high";
+		ctx.imageSmoothingQuality = avatarSmoothingQuality();
 	}
 	return { width: nextW, height: nextH, dpr };
 }

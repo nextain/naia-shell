@@ -4,6 +4,10 @@
 //   상태 = idle | speaking | gesturing. barge-in(발화 중단)·gesture preempt(끼어들기 후 복귀)·전환 race 처리.
 //   nva-core derive 로 idle/talk/gesture 키를 뽑는다(정본 규칙 = mirror 가드). 클립 URL 은 resolveClip 주입.
 
+import {
+	MOBILE_MIN_FRAME_INTERVAL_MS,
+	isMobileAvatarMode,
+} from "./avatar-perf";
 import { type NvaManifest, derive } from "./nva-core";
 import { NvaHeadOverlay } from "./nva-head-overlay";
 import {
@@ -72,6 +76,7 @@ export class NvaLayeredPlayer {
 
 	private _state: PlayerState = "idle";
 	private raf = 0;
+	private removeVisibilityListener: (() => void) | null = null;
 	private running = false;
 	private epoch = 0; // 전환 race 가드(비동기 로드가 뒤늦게 반영되는 것 차단)
 	private framesDrawn = 0;
@@ -196,6 +201,8 @@ export class NvaLayeredPlayer {
 	/** 전체 정지 + 리소스 해제. */
 	stop(): void {
 		this.running = false;
+		this.removeVisibilityListener?.();
+		this.removeVisibilityListener = null;
 		if (this.raf) cancelAnimationFrame(this.raf);
 		this.raf = 0;
 		this.epoch++;
@@ -365,84 +372,141 @@ export class NvaLayeredPlayer {
 	private startLoop(): void {
 		if (this.running) return;
 		this.running = true;
-		const draw = () => {
+		let lastDrawAt = 0;
+		let lastVideo: HTMLVideoElement | null = null;
+		let lastVideoTime = -1;
+		let lastW = 0;
+		let lastH = 0;
+
+		const draw = (timestamp?: number) => {
 			if (!this.running) return;
+			if (typeof document !== "undefined" && document.hidden) {
+				this.raf = 0;
+				return;
+			}
+			const now =
+				typeof timestamp === "number" && Number.isFinite(timestamp)
+					? timestamp
+					: performance.now();
+			if (
+				isMobileAvatarMode() &&
+				lastDrawAt > 0 &&
+				now - lastDrawAt < MOBILE_MIN_FRAME_INTERVAL_MS
+			) {
+				this.raf = requestAnimationFrame(draw);
+				return;
+			}
 			const v = this.front;
 			if (v.readyState >= 2) {
-				const rect = containRect(
-					this.canvas.width,
-					this.canvas.height,
-					v.videoWidth,
-					v.videoHeight,
-				);
-				if (rect.dw > 0 && rect.dh > 0) {
-					const motionSpec = this.motionSpec;
-					const offscreen = motionSpec
-						? this.ensureOffscreen(this.canvas.width, this.canvas.height)
-						: null;
-					const drawTarget = offscreen ? offscreen.ctx : this.ctx;
+				const motionSpec = this.motionSpec;
+				const sameStaticFrame =
+					!motionSpec &&
+					this._state !== "speaking" &&
+					v === lastVideo &&
+					v.currentTime === lastVideoTime &&
+					this.canvas.width === lastW &&
+					this.canvas.height === lastH;
+				if (!sameStaticFrame) {
+					const rect = containRect(
+						this.canvas.width,
+						this.canvas.height,
+						v.videoWidth,
+						v.videoHeight,
+					);
+					if (rect.dw > 0 && rect.dh > 0) {
+						const offscreen = motionSpec
+							? this.ensureOffscreen(this.canvas.width, this.canvas.height)
+							: null;
+						const drawTarget = offscreen ? offscreen.ctx : this.ctx;
 
-					if (offscreen) {
-						offscreen.ctx.clearRect(
-							0,
-							0,
-							this.canvas.width,
-							this.canvas.height,
-						);
-					} else {
-						this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-					}
-
-					drawTarget.drawImage(v, rect.dx, rect.dy, rect.dw, rect.dh);
-					this.framesDrawn += 1;
-					// 발화 중 head 오버레이 합성(speak.face_bbox 기준).
-					const speakAnim = this.talkKey
-						? this.manifest.animations?.[this.talkKey]
-						: undefined;
-					const bbox = speakAnim?.face_bbox;
-					if (
-						this.overlay &&
-						this.head &&
-						this._state === "speaking" &&
-						bbox &&
-						this.head.video.readyState >= 2
-					) {
-						try {
-							const trackFrame = this.headTrack
-								? headTrackFrameAt(this.headTrack, v.currentTime)
-								: null;
-							this.overlay.draw(
-								drawTarget,
-								this.head.video,
-								bbox,
-								rect,
-								{
-									scale: this.opts.headScale,
-									offsetX: this.opts.headOffsetX,
-									offsetY: this.opts.headOffsetY,
-									smoothing: this.opts.headSmoothing,
-								},
-								trackFrame,
+						if (offscreen) {
+							offscreen.ctx.clearRect(
+								0,
+								0,
+								this.canvas.width,
+								this.canvas.height,
 							);
-						} catch {
-							/* 오버레이 예외 격리(렌더 루프 유지) */
+						} else {
+							this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 						}
-					}
 
-					if (offscreen) {
-						this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-						drawWithMotion(
-							this.ctx,
-							offscreen.canvas,
-							rect,
-							motionSpec,
-							performance.now(),
-						);
+						drawTarget.drawImage(v, rect.dx, rect.dy, rect.dw, rect.dh);
+						this.framesDrawn += 1;
+						// 발화 중 head 오버레이 합성(speak.face_bbox 기준).
+						const speakAnim = this.talkKey
+							? this.manifest.animations?.[this.talkKey]
+							: undefined;
+						const bbox = speakAnim?.face_bbox;
+						if (
+							this.overlay &&
+							this.head &&
+							this._state === "speaking" &&
+							bbox &&
+							this.head.video.readyState >= 2
+						) {
+							try {
+								const trackFrame = this.headTrack
+									? headTrackFrameAt(this.headTrack, v.currentTime)
+									: null;
+								this.overlay.draw(
+									drawTarget,
+									this.head.video,
+									bbox,
+									rect,
+									{
+										scale: this.opts.headScale,
+										offsetX: this.opts.headOffsetX,
+										offsetY: this.opts.headOffsetY,
+										smoothing: this.opts.headSmoothing,
+									},
+									trackFrame,
+								);
+							} catch {
+								/* 오버레이 예외 격리(렌더 루프 유지) */
+							}
+						}
+
+						if (offscreen) {
+							this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+							drawWithMotion(
+								this.ctx,
+								offscreen.canvas,
+								rect,
+								motionSpec,
+								performance.now(),
+							);
+						}
+						lastDrawAt = now;
+						lastVideo = v;
+						lastVideoTime = v.currentTime;
+						lastW = this.canvas.width;
+						lastH = this.canvas.height;
 					}
 				}
 			}
 			this.raf = requestAnimationFrame(draw);
 		};
-		this.raf = requestAnimationFrame(draw);
+		if (typeof document !== "undefined") {
+			const onVisibilityChange = () => {
+				if (!this.running) return;
+				if (document.hidden) {
+					if (this.raf) {
+						cancelAnimationFrame(this.raf);
+						this.raf = 0;
+					}
+				} else if (!this.raf) {
+					lastDrawAt = 0;
+					lastVideoTime = -1;
+					this.raf = requestAnimationFrame(draw);
+				}
+			};
+			document.addEventListener("visibilitychange", onVisibilityChange);
+			this.removeVisibilityListener = () => {
+				document.removeEventListener("visibilitychange", onVisibilityChange);
+			};
+		}
+		if (typeof document === "undefined" || !document.hidden) {
+			this.raf = requestAnimationFrame(draw);
+		}
 	}
 }

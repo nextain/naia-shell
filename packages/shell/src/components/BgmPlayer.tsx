@@ -85,6 +85,7 @@ import type { NaiaContextBridge } from "../lib/app-registry";
 import {
 	UI_PREFERENCE_KEYS,
 	patchUiPreferences,
+	useEffectiveLayoutOrientation,
 	useUiPreference,
 } from "../lib/ui-preferences";
 import { useAvatarStore } from "../stores/avatar";
@@ -344,6 +345,12 @@ const YT_APP_H_DEFAULT = 360;
 /** R36: 웹판 "재생 중" 카드가 새 곡 시작 뒤 떠 있는 시간. */
 export const WEB_NOW_PLAYING_CARD_MS = 4_000;
 const YT_APP_H_MIN = 200;
+const DRAWER_HANDLE_DRAG_THRESHOLD_PX = 12;
+
+function maybeAttachLocalAudioToBroadcastContext(audio: HTMLAudioElement | null) {
+	if (!audio || isWebMode()) return;
+	attachMediaElementToSharedContext(audio);
+}
 const YT_APP_H_MAX = 700;
 // Marquee kicks in when track label exceeds this character count
 const MARQUEE_THRESHOLD = 22;
@@ -645,6 +652,108 @@ export function BgmPlayer({ naia }: Props) {
 		};
 	}, []);
 	const [appTab, setAppTab] = useState<AppTab>("youtube");
+	const layoutOrientation = useEffectiveLayoutOrientation();
+	const [mobileAttr, setMobileAttr] = useState(
+		() =>
+			typeof document !== "undefined" &&
+			document.documentElement.dataset.naiaMobile === "true",
+	);
+	useEffect(() => {
+		const syncMobileAttr = () => {
+			setMobileAttr(document.documentElement.dataset.naiaMobile === "true");
+		};
+		syncMobileAttr();
+		window.addEventListener("resize", syncMobileAttr);
+		window.addEventListener("orientationchange", syncMobileAttr);
+		return () => {
+			window.removeEventListener("resize", syncMobileAttr);
+			window.removeEventListener("orientationchange", syncMobileAttr);
+		};
+	}, []);
+	const isMobileOrPortrait = mobileAttr || layoutOrientation === "portrait";
+	const isMobileOrPortraitRef = useRef(isMobileOrPortrait);
+	isMobileOrPortraitRef.current = isMobileOrPortrait;
+	const mobileYtSlotRef = useRef<HTMLDivElement | null>(null);
+	const mobileYtDockMode: "panel" | "mini" | null =
+		isMobileOrPortrait && Boolean(bgmVideoUrl)
+			? appExpanded && appTab === "youtube"
+				? "panel"
+				: "mini"
+			: null;
+	const mobilePanelMinHeight =
+		typeof window !== "undefined"
+			? Math.min(460, Math.max(360, window.innerHeight - 140))
+			: 440;
+	const effectiveYtAppHeight =
+		mobileYtDockMode === "panel"
+			? Math.max(ytAppHeight, mobilePanelMinHeight)
+			: ytAppHeight;
+
+	useEffect(() => {
+		if (!appExpanded) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+				setAppExpanded(false);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown, { capture: true });
+		return () => {
+			window.removeEventListener("keydown", onKeyDown, { capture: true });
+		};
+	}, [appExpanded]);
+
+	useEffect(() => {
+		const root = document.documentElement;
+		const clearVars = () => {
+			root.style.removeProperty("--bgm-mobile-yt-top");
+			root.style.removeProperty("--bgm-mobile-yt-left");
+			root.style.removeProperty("--bgm-mobile-yt-width");
+			root.style.removeProperty("--bgm-mobile-yt-height");
+		};
+		if (!mobileYtDockMode) {
+			delete root.dataset.bgmMobileYtDocked;
+			clearVars();
+			return;
+		}
+		root.dataset.bgmMobileYtDocked = mobileYtDockMode;
+		if (mobileYtDockMode !== "panel") {
+			clearVars();
+			return () => {
+				delete root.dataset.bgmMobileYtDocked;
+				clearVars();
+			};
+		}
+		const syncSlotRect = () => {
+			const slot = mobileYtSlotRef.current;
+			if (!slot) return;
+			const rect = slot.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return;
+			root.style.setProperty("--bgm-mobile-yt-top", `${Math.round(rect.top)}px`);
+			root.style.setProperty("--bgm-mobile-yt-left", `${Math.round(rect.left)}px`);
+			root.style.setProperty("--bgm-mobile-yt-width", `${Math.round(rect.width)}px`);
+			root.style.setProperty("--bgm-mobile-yt-height", `${Math.round(rect.height)}px`);
+		};
+		syncSlotRect();
+		const rafId = window.requestAnimationFrame(syncSlotRect);
+		let ro: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== "undefined" && mobileYtSlotRef.current) {
+			ro = new ResizeObserver(syncSlotRect);
+			ro.observe(mobileYtSlotRef.current);
+		}
+		window.addEventListener("resize", syncSlotRect);
+		window.addEventListener("orientationchange", syncSlotRect);
+		return () => {
+			window.cancelAnimationFrame(rafId);
+			ro?.disconnect();
+			window.removeEventListener("resize", syncSlotRect);
+			window.removeEventListener("orientationchange", syncSlotRect);
+			delete root.dataset.bgmMobileYtDocked;
+			clearVars();
+		};
+	}, [mobileYtDockMode, appExpanded, appTab, bgmVideoUrl, effectiveYtAppHeight, appPos, isMobileOrPortrait]);
+
 	const broadcastBridge = useBroadcastBridge();
 	const broadcasting = isBroadcastActive(broadcastBridge.state);
 	const broadcastingRef = useRef(broadcasting);
@@ -655,9 +764,7 @@ export function BgmPlayer({ naia }: Props) {
 	const webStartCheckRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
-		if (audioRef.current) {
-			attachMediaElementToSharedContext(audioRef.current);
-		}
+		maybeAttachLocalAudioToBroadcastContext(audioRef.current);
 	}, []);
 
 	useEffect(() => {
@@ -851,6 +958,12 @@ export function BgmPlayer({ naia }: Props) {
 				playbackId,
 				reason: "youtube_start_timeout",
 			});
+			if (isMobileOrPortraitRef.current) {
+				setPlaying(false);
+				setVideoLive(false);
+				setYoutubeNotice(t("bgm.mobileTapToPlay"));
+				return;
+			}
 			if (timedOut) {
 				failedVideoIdsRef.current.add(timedOut.selected.videoId);
 				if (tryWebYoutubeFallback(timedOut, "timeout")) {
@@ -2552,6 +2665,24 @@ export function BgmPlayer({ naia }: Props) {
 		beginWebStartCheck(current.playbackId);
 	}
 
+	function stopAndDismissMobileYoutube() {
+		pausedForVoiceRef.current = false;
+		duckedForVoiceRef.current = false;
+		manuallyStoppedPlaybackRef.current =
+			bgmPlayback.current()?.playbackId ?? null;
+		clearPlaybackTimeout();
+		clearWebStartCheck();
+		pendingNullTerminalRef.current = null;
+		observedIframeStateRef.current.requerySentForPending = false;
+		youtubeHandshakeRef.current.stop();
+		sendYtCmd("stopVideo");
+		setPlaying(false);
+		setVideoLive(false);
+		setYoutubeNotice(null);
+		observePlayback("paused");
+		setBgmVideoUrl("");
+	}
+
 	function togglePlay() {
 		if (source === "youtube") {
 			if (playing) {
@@ -2570,6 +2701,9 @@ export function BgmPlayer({ naia }: Props) {
 					setPlaying(false);
 					setVideoLive(false);
 					observePlayback("paused");
+					if (isMobileOrPortraitRef.current) {
+						setBgmVideoUrl("");
+					}
 				}
 			} else {
 				const iframe = document.querySelector(
@@ -2630,7 +2764,7 @@ export function BgmPlayer({ naia }: Props) {
 			if (localTracks.length > 0 && !audio.src) {
 				audio.src = localTracks[localIndex];
 			}
-			attachMediaElementToSharedContext(audio);
+			maybeAttachLocalAudioToBroadcastContext(audio);
 			audio
 				.play()
 				.then(() => setPlaying(true))
@@ -2676,7 +2810,7 @@ export function BgmPlayer({ naia }: Props) {
 			return;
 		}
 		audio.src = tracks[idx];
-		attachMediaElementToSharedContext(audio);
+		maybeAttachLocalAudioToBroadcastContext(audio);
 		void audio
 			.play()
 			.then(() => {
@@ -3031,22 +3165,31 @@ export function BgmPlayer({ naia }: Props) {
 			{/* ── Unified BGM app — always in DOM when anchor ready, hidden via CSS ── */}
 			{appPos &&
 				createPortal(
-					<div
-						className={`bgm-yt-app${appExpanded ? "" : " bgm-yt-app--hidden"}`}
-						// R28: the collapsed panel is invisible (opacity 0, scaleY 0) but
-						// stays mounted; keep its ~30 controls (e.g. the captions
-						// checkbox) out of the Tab order and the accessibility tree
-						// until the user opens it.
-						{...(appExpanded ? {} : { inert: "", "aria-hidden": true })}
-						style={{
-							position: "fixed",
-							top: appPos.top,
-							left: appPos.left,
-							maxWidth: "calc(100vw - 16px)",
-							zIndex: 10001,
-							height: ytAppHeight,
-						}}
-					>
+					<>
+						{appExpanded && (
+							<div
+								className="bgm-yt-backdrop"
+								data-testid="bgm-backdrop"
+								aria-hidden="true"
+								onClick={() => setAppExpanded(false)}
+							/>
+						)}
+						<div
+							className={`bgm-yt-app${appExpanded ? "" : " bgm-yt-app--hidden"}`}
+							// R28: the collapsed panel is invisible (opacity 0, scaleY 0) but
+							// stays mounted; keep its ~30 controls (e.g. the captions
+							// checkbox) out of the Tab order and the accessibility tree
+							// until the user opens it.
+							{...(appExpanded ? {} : { inert: "", "aria-hidden": true })}
+							style={{
+								position: "fixed",
+								top: appPos.top,
+								left: appPos.left,
+								maxWidth: "calc(100vw - 16px)",
+								zIndex: 10001,
+								height: effectiveYtAppHeight,
+							}}
+						>
 						{/* Mode tab header */}
 						<div className="bgm-app-header">
 							<div className="bgm-app-tabs">
@@ -3081,6 +3224,7 @@ export function BgmPlayer({ naia }: Props) {
 								data-usage-event="bgm-player.set-app-expanded-11.click"
 								onClick={() => setAppExpanded(false)}
 								title={t("bgm.close")}
+								aria-label={t("bgm.close")}
 							>
 								✕
 							</button>
@@ -3141,6 +3285,13 @@ export function BgmPlayer({ naia }: Props) {
 										{t("bgm.showCaptions")}
 									</label>
 								</div>
+								{mobileYtDockMode === "panel" && (
+									<div
+										ref={mobileYtSlotRef}
+										className="bgm-mobile-yt-slot"
+										data-testid="bgm-mobile-yt-slot"
+									/>
+								)}
 								<div className="bgm-yt-tabs">
 									<button
 										type="button"
@@ -3417,18 +3568,18 @@ export function BgmPlayer({ naia }: Props) {
 							title={t("bgm.drawerTitle")}
 							onPointerDown={(e) => {
 								e.currentTarget.setPointerCapture(e.pointerId);
-									handleDragRef.current = {
-										startY: e.clientY,
-										startH: ytAppHeight,
-										moved: false,
-									};
-								dragHeightRef.current = ytAppHeight;
+								handleDragRef.current = {
+									startY: e.clientY,
+									startH: effectiveYtAppHeight,
+									moved: false,
+								};
+								dragHeightRef.current = effectiveYtAppHeight;
 							}}
 							onPointerMove={(e) => {
 								const ref = handleDragRef.current;
 								if (!ref) return;
 								const delta = e.clientY - ref.startY;
-								if (!ref.moved && Math.abs(delta) > 4) ref.moved = true;
+								if (!ref.moved && Math.abs(delta) > DRAWER_HANDLE_DRAG_THRESHOLD_PX) ref.moved = true;
 								if (ref.moved) {
 									const next = Math.max(
 										YT_APP_H_MIN,
@@ -3454,6 +3605,52 @@ export function BgmPlayer({ naia }: Props) {
 							<span className="bgm-yt-drawer-handle__bar" />
 							<span className="bgm-yt-drawer-handle__arrow">▲</span>
 						</button>
+					</div>
+					</>,
+					document.body,
+				)}
+			{mobileYtDockMode === "mini" &&
+				!appExpanded &&
+				!settingsOpen &&
+				!(nowPlayingCardKey && currentYt && nowPlayingCardShown) &&
+				createPortal(
+					<div
+						className="bgm-mobile-mini-bar"
+						data-testid="bgm-mobile-mini-bar"
+						role="region"
+						aria-label={t("hardkoG1a.bgm.youtubePlayingAria")}
+					>
+						<div
+							className="bgm-mobile-mini-bar__title"
+							title={currentYt?.title || "YouTube"}
+						>
+							{currentYt?.title || "YouTube"}
+						</div>
+						<div className="bgm-mobile-mini-bar__actions">
+							<button
+								type="button"
+								className="bgm-mobile-mini-bar__btn"
+								data-testid="bgm-mobile-mini-open"
+								onClick={() => {
+									setAppTab("youtube");
+									setAppExpanded(true);
+								}}
+								title={t("bgm.appToggleTitle")}
+								aria-label={t("bgm.appToggleTitle")}
+							>
+								♫
+							</button>
+							<button
+								type="button"
+								className="bgm-mobile-mini-bar__btn bgm-mobile-mini-bar__btn--stop"
+								data-testid="bgm-mobile-mini-stop"
+								onClick={stopAndDismissMobileYoutube}
+								title={t("bgm.stop")}
+								aria-label={t("bgm.stop")}
+							>
+								■
+							</button>
+						</div>
 					</div>,
 					document.body,
 				)}
@@ -3516,7 +3713,7 @@ export function BgmPlayer({ naia }: Props) {
 								type="button"
 								className="bgm-web-now-playing__btn bgm-web-now-playing__btn--stop"
 								data-testid="bgm-web-stop-btn"
-								onClick={togglePlay}
+								onClick={isMobileOrPortrait ? stopAndDismissMobileYoutube : togglePlay}
 								title={t("bgm.stop")}
 								aria-label={t("bgm.stop")}
 							>

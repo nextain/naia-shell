@@ -1,5 +1,10 @@
 import { Logger } from "../logger";
 import { type NvaManifest, defaultClipOf, findPrebakedSpeech } from "../nva";
+import {
+	MOBILE_MIN_FRAME_INTERVAL_MS,
+	avatarSmoothingQuality,
+	isMobileAvatarMode,
+} from "./avatar-perf";
 import type {
 	AvatarPlaybackOptions,
 	AvatarSpeechRenderer,
@@ -154,6 +159,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private assetBlobCache = new Map<string, Promise<Blob>>();
 	private tail = Promise.resolve();
 	private raf = 0;
+	private removeVisibilityListener: (() => void) | null = null;
 	private running = false;
 	private playbackTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
 	private speechStage: SpeechStageLike | null = null;
@@ -234,7 +240,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		this.ctx = canvas.getContext("2d", { alpha: true });
 		if (this.ctx) {
 			this.ctx.imageSmoothingEnabled = true;
-			this.ctx.imageSmoothingQuality = "high";
+			this.ctx.imageSmoothingQuality = avatarSmoothingQuality();
 		}
 		this.disposeSpareSpeechStage();
 		this.speechStage = this.createSpeechStage(video);
@@ -1395,7 +1401,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		}
 		if (!this.offscreenCtx) return null;
 		this.offscreenCtx.imageSmoothingEnabled = true;
-		this.offscreenCtx.imageSmoothingQuality = "high";
+		this.offscreenCtx.imageSmoothingQuality = avatarSmoothingQuality();
 		return { canvas: this.offscreenCanvas, ctx: this.offscreenCtx };
 	}
 
@@ -1403,8 +1409,34 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private startDrawLoop(): void {
 		if (this.running) return;
 		this.running = true;
-		const draw = () => {
+		let lastDrawAt = 0;
+		let lastVideo: HTMLVideoElement | null = null;
+		let lastVideoTime = -1;
+		let lastClipUrl = "";
+		let lastW = 0;
+		let lastH = 0;
+		let lastZoom = Number.NaN;
+		let lastKeyColor: string | null | undefined = null;
+		let lastStackedAlphaFailed = false;
+
+		const draw = (timestamp?: number) => {
 			if (!this.running) return;
+			if (typeof document !== "undefined" && document.hidden) {
+				this.raf = 0;
+				return;
+			}
+			const now =
+				typeof timestamp === "number" && Number.isFinite(timestamp)
+					? timestamp
+					: performance.now();
+			if (
+				isMobileAvatarMode() &&
+				lastDrawAt > 0 &&
+				now - lastDrawAt < MOBILE_MIN_FRAME_INTERVAL_MS
+			) {
+				this.raf = requestAnimationFrame(draw);
+				return;
+			}
 			const stage = this.speechStage?.speaking ? this.speechStage : null;
 			const video = this.video;
 			const source: HTMLVideoElement | HTMLCanvasElement | null = stage
@@ -1430,6 +1462,8 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			const sourceHeight = isStacked
 				? Math.max(1, Math.floor(rawHeight / 2))
 				: rawHeight;
+			const keyColor = stage ? this.speechKeyColor : this.currentKeyColor;
+			const baseMotion = this.motionSpec;
 			if (
 				source &&
 				canvas &&
@@ -1438,175 +1472,219 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 				sourceWidth > 0 &&
 				sourceHeight > 0
 			) {
-				const rect = containRect(
-					canvas.width,
-					canvas.height,
-					sourceWidth,
-					sourceHeight,
-				);
-				ctx.imageSmoothingEnabled = true;
-				ctx.imageSmoothingQuality = "high";
-				ctx.clearRect(0, 0, canvas.width, canvas.height);
-				if (rect.dw > 0 && rect.dh > 0) {
-					const keyColor = stage ? this.speechKeyColor : this.currentKeyColor;
-					const baseMotion = this.motionSpec;
-					const motionSpec: MotionSpec | null =
-						baseMotion && this.activeGesture
-							? {
-									...baseMotion,
-									breath: baseMotion.breath,
-									breath_period_s: Math.max(
-										1.5,
-										Math.min(baseMotion.breath_period_s, 2.2),
-									),
-									sway_deg: Math.min(
-										2.4,
-										Math.max(baseMotion.sway_deg * 1.8, 1.6),
-									),
-									sway_period_s: Math.max(
-										2.0,
-										Math.min(baseMotion.sway_period_s, 2.6),
-									),
-								}
-							: baseMotion;
-					const offscreen = motionSpec
-						? this.ensureOffscreen(canvas.width, canvas.height)
-						: null;
-					const drawTarget = offscreen ? offscreen.ctx : ctx;
-					drawTarget.imageSmoothingEnabled = true;
-					drawTarget.imageSmoothingQuality = "high";
+				const sameStaticFrame =
+					!stage &&
+					!baseMotion &&
+					video === lastVideo &&
+					video !== null &&
+					video.currentTime === lastVideoTime &&
+					clipUrl === lastClipUrl &&
+					canvas.width === lastW &&
+					canvas.height === lastH &&
+					this.zoom === lastZoom &&
+					keyColor === lastKeyColor &&
+					this.stackedAlphaFailed === lastStackedAlphaFailed;
+				if (!sameStaticFrame) {
+					const smoothingQuality = avatarSmoothingQuality();
+					const rect = containRect(
+						canvas.width,
+						canvas.height,
+						sourceWidth,
+						sourceHeight,
+					);
+					ctx.imageSmoothingEnabled = true;
+					ctx.imageSmoothingQuality = smoothingQuality;
+					ctx.clearRect(0, 0, canvas.width, canvas.height);
+					if (rect.dw > 0 && rect.dh > 0) {
+						const motionSpec: MotionSpec | null =
+							baseMotion && this.activeGesture
+								? {
+										...baseMotion,
+										breath: baseMotion.breath,
+										breath_period_s: Math.max(
+											1.5,
+											Math.min(baseMotion.breath_period_s, 2.2),
+										),
+										sway_deg: Math.min(
+											2.4,
+											Math.max(baseMotion.sway_deg * 1.8, 1.6),
+										),
+										sway_period_s: Math.max(
+											2.0,
+											Math.min(baseMotion.sway_period_s, 2.6),
+										),
+									}
+								: baseMotion;
+						const offscreen = motionSpec
+							? this.ensureOffscreen(canvas.width, canvas.height)
+							: null;
+						const drawTarget = offscreen ? offscreen.ctx : ctx;
+						drawTarget.imageSmoothingEnabled = true;
+						drawTarget.imageSmoothingQuality = smoothingQuality;
 
-					if (offscreen) {
-						offscreen.ctx.clearRect(0, 0, canvas.width, canvas.height);
-					}
-
-					const applyDirectZoom = !offscreen && Math.abs(this.zoom - 1) > 1e-4;
-					if (applyDirectZoom) {
-						ctx.save?.();
-						// 위 가장자리를 기준으로 키운다: 가운데 기준이면 확대할 때 머리가 캔버스 위로 잘린다(11/13).
-						ctx.translate?.(canvas.width / 2, 0);
-						ctx.scale?.(this.zoom, this.zoom);
-						ctx.translate?.(-canvas.width / 2, 0);
-					}
-
-					let drew = false;
-if (isStacked && video) {
-						if (!this.stackedAlphaFailed) {
-							try {
-								if (!this.stackedAlpha) {
-									this.stackedAlpha = this.config.createStackedAlpha
-										? this.config.createStackedAlpha()
-										: new NvaStackedAlphaGL();
-								}
-								if (!this.stackedAlpha.draw(video)) {
-									throw new Error("stacked-alpha context lost");
-								}
-								drawTarget.drawImage(
-									this.stackedAlpha.canvas,
-									rect.dx,
-									rect.dy,
-									rect.dw,
-									rect.dh,
-								);
-								drew = true;
-							} catch (error) {
-								this.stackedAlphaFailed = true;
-								this.stackedAlpha?.dispose();
-								this.stackedAlpha = null;
-								Logger.warn(
-									"PrebakedAvatarRenderer",
-									"stacked-alpha WebGL failed; drawing top half only",
-									{ error: String(error) },
-								);
-							}
+						if (offscreen) {
+							offscreen.ctx.clearRect(0, 0, canvas.width, canvas.height);
 						}
-						if (!drew) {
-							drawTarget.drawImage(
-								video,
-								0,
-								0,
-								sourceWidth,
-								sourceHeight,
-								rect.dx,
-								rect.dy,
-								rect.dw,
-								rect.dh,
-							);
-							drew = true;
-						}
-					} else if (keyColor && !this.keyerFailed) {
-						try {
-							if (!this.keyer)
-								this.keyer = new NvaChromakeyGL({
-									mode: "chromakey",
-									keyColor,
-								});
-							else this.keyer.setParams({ mode: "chromakey", keyColor });
-							const keyed = this.keyer.process(source, sourceWidth, sourceHeight);
-							drawTarget.drawImage(keyed, rect.dx, rect.dy, rect.dw, rect.dh);
-							drew = true;
-						} catch {
-							// WebGL2 unavailable or context lost — fall back to a plain
-							// (possibly opaque-backdrop) draw rather than a blank canvas.
-							this.keyerFailed = true;
-						}
-					} else if (
-						this.config.manifest.background?.type === "transparent" &&
-						!this.keyerFailed
-					) {
-						try {
-							if (!this.keyer)
-								this.keyer = new NvaChromakeyGL({ mode: "alpha-repair" });
-							else this.keyer.setParams({ mode: "alpha-repair" });
-							const repaired = this.keyer.process(
-								source,
-								sourceWidth,
-								sourceHeight,
-							);
-							drawTarget.drawImage(
-								repaired,
-								rect.dx,
-								rect.dy,
-								rect.dw,
-								rect.dh,
-							);
-							drew = true;
-						} catch {
-							this.keyerFailed = true;
-						}
-					}
-					if (!drew)
-						drawTarget.drawImage(source, rect.dx, rect.dy, rect.dw, rect.dh);
 
-					if (applyDirectZoom) {
-						ctx.restore?.();
-					}
-
-					if (offscreen) {
-						const applyMotionZoom = Math.abs(this.zoom - 1) > 1e-4;
-						if (applyMotionZoom) {
+						const applyDirectZoom = !offscreen && Math.abs(this.zoom - 1) > 1e-4;
+						if (applyDirectZoom) {
 							ctx.save?.();
 							// 위 가장자리를 기준으로 키운다: 가운데 기준이면 확대할 때 머리가 캔버스 위로 잘린다(11/13).
 							ctx.translate?.(canvas.width / 2, 0);
 							ctx.scale?.(this.zoom, this.zoom);
 							ctx.translate?.(-canvas.width / 2, 0);
 						}
-						drawWithMotion(
-							ctx,
-							offscreen.canvas,
-							rect,
-							motionSpec,
-							performance.now(),
-						);
-						if (applyMotionZoom) {
+
+						let drew = false;
+						if (isStacked && video) {
+							if (!this.stackedAlphaFailed) {
+								try {
+									if (!this.stackedAlpha) {
+										this.stackedAlpha = this.config.createStackedAlpha
+											? this.config.createStackedAlpha()
+											: new NvaStackedAlphaGL();
+									}
+									if (!this.stackedAlpha.draw(video)) {
+										throw new Error("stacked-alpha context lost");
+									}
+									drawTarget.drawImage(
+										this.stackedAlpha.canvas,
+										rect.dx,
+										rect.dy,
+										rect.dw,
+										rect.dh,
+									);
+									drew = true;
+								} catch (error) {
+									this.stackedAlphaFailed = true;
+									lastVideoTime = -1;
+									this.stackedAlpha?.dispose();
+									this.stackedAlpha = null;
+									Logger.warn(
+										"PrebakedAvatarRenderer",
+										"stacked-alpha WebGL failed; drawing top half only",
+										{ error: String(error) },
+									);
+								}
+							}
+							if (!drew) {
+								drawTarget.drawImage(
+									video,
+									0,
+									0,
+									sourceWidth,
+									sourceHeight,
+									rect.dx,
+									rect.dy,
+									rect.dw,
+									rect.dh,
+								);
+								drew = true;
+							}
+						} else if (keyColor && !this.keyerFailed) {
+							try {
+								if (!this.keyer)
+									this.keyer = new NvaChromakeyGL({
+										mode: "chromakey",
+										keyColor,
+									});
+								else this.keyer.setParams({ mode: "chromakey", keyColor });
+								const keyed = this.keyer.process(source, sourceWidth, sourceHeight);
+								drawTarget.drawImage(keyed, rect.dx, rect.dy, rect.dw, rect.dh);
+								drew = true;
+							} catch {
+								// WebGL2 unavailable or context lost — fall back to a plain
+								// (possibly opaque-backdrop) draw rather than a blank canvas.
+								this.keyerFailed = true;
+							}
+						} else if (
+							this.config.manifest.background?.type === "transparent" &&
+							!this.keyerFailed
+						) {
+							try {
+								if (!this.keyer)
+									this.keyer = new NvaChromakeyGL({ mode: "alpha-repair" });
+								else this.keyer.setParams({ mode: "alpha-repair" });
+								const repaired = this.keyer.process(
+									source,
+									sourceWidth,
+									sourceHeight,
+								);
+								drawTarget.drawImage(
+									repaired,
+									rect.dx,
+									rect.dy,
+									rect.dw,
+									rect.dh,
+								);
+								drew = true;
+							} catch {
+								this.keyerFailed = true;
+							}
+						}
+						if (!drew)
+							drawTarget.drawImage(source, rect.dx, rect.dy, rect.dw, rect.dh);
+
+						if (applyDirectZoom) {
 							ctx.restore?.();
 						}
+
+						if (offscreen) {
+							const applyMotionZoom = Math.abs(this.zoom - 1) > 1e-4;
+							if (applyMotionZoom) {
+								ctx.save?.();
+								// 위 가장자리를 기준으로 키운다: 가운데 기준이면 확대할 때 머리가 캔버스 위로 잘린다(11/13).
+								ctx.translate?.(canvas.width / 2, 0);
+								ctx.scale?.(this.zoom, this.zoom);
+								ctx.translate?.(-canvas.width / 2, 0);
+							}
+							drawWithMotion(
+								ctx,
+								offscreen.canvas,
+								rect,
+								motionSpec,
+								performance.now(),
+							);
+							if (applyMotionZoom) {
+								ctx.restore?.();
+							}
+						}
 					}
+					lastDrawAt = now;
+					lastVideo = stage ? null : video;
+					lastVideoTime = stage || !video ? -1 : video.currentTime;
+					lastClipUrl = clipUrl;
+					lastW = canvas.width;
+					lastH = canvas.height;
+					lastZoom = this.zoom;
+					lastKeyColor = keyColor;
+					lastStackedAlphaFailed = this.stackedAlphaFailed;
 				}
 			}
 			this.raf = requestAnimationFrame(draw);
 		};
-		this.raf = requestAnimationFrame(draw);
+		if (typeof document !== "undefined") {
+			const onVisibilityChange = () => {
+				if (!this.running) return;
+				if (document.hidden) {
+					if (this.raf) {
+						cancelAnimationFrame(this.raf);
+						this.raf = 0;
+					}
+				} else if (!this.raf) {
+					lastDrawAt = 0;
+					lastVideoTime = -1;
+					this.raf = requestAnimationFrame(draw);
+				}
+			};
+			document.addEventListener("visibilitychange", onVisibilityChange);
+			this.removeVisibilityListener = () => {
+				document.removeEventListener("visibilitychange", onVisibilityChange);
+			};
+		}
+		if (typeof document === "undefined" || !document.hidden) {
+			this.raf = requestAnimationFrame(draw);
+		}
 	}
 
 	private clearPlaybackTimers(): void {
@@ -1632,6 +1710,8 @@ if (isStacked && video) {
 		this.clearPlaybackTimers();
 		this.removeWebLoopErrorListener?.();
 		this.running = false;
+		this.removeVisibilityListener?.();
+		this.removeVisibilityListener = null;
 		this.stopIdleGestureLoop();
 		if (this.raf) cancelAnimationFrame(this.raf);
 		this.raf = 0;

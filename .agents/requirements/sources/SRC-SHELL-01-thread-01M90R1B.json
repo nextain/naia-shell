@@ -1,0 +1,72 @@
+{
+  "schema": "SRC-SHELL-01",
+  "source_channel": "ch-01m8zaxqsrnavcmhse98g1sgng",
+  "source_thread_root": "01M90R1BQG9149YK00ZF0ZRC53",
+  "origin_file": "/data/alpha-scratch/shell-mobile-overhaul/ORIGIN.md",
+  "baseline_commit": "5c8b792c52c76acd1f58d8b8a8f6aaac1a9a10e6",
+  "extracted_at_utc": "2026-12-08T04:16:00Z",
+  "obligations": [
+    {
+      "id": "OBL-01",
+      "source_msg_id": "01M99WW0BC67KDFVNNX9SNC4B8",
+      "verbatim_quote": "@알파 운용 모바일 버전에서 음악플레이가 제대로 안되는것 같던데",
+      "requirement": "Fix production mobile web music playback (both YouTube BGM embed and local <audio> BGM) so playback starts reliably on mobile Safari/Chrome without being blocked by 1x1 hidden iframe rules, opacity:0/pointer-events:none gates, or unnecessary AudioContext hijacking.",
+      "priority": "P0"
+    },
+    {
+      "id": "OBL-02",
+      "source_msg_id": "01M99WWCE3TTJW3EN0VY1HH089",
+      "verbatim_quote": "그리고 플레이어를 열면 닫기도 힘들었어",
+      "requirement": "Make closing the expanded music player effortless on both mobile and desktop: add outside-tap backdrop close, Escape key close, high-contrast >=44x44px mobile close button (with aria-label), and generous bottom drawer handle tap tolerance (12px vs 4px) while preserving drag-to-resize.",
+      "priority": "P0"
+    },
+    {
+      "id": "OBL-03",
+      "source_msg_id": "01M99WWKRGVS63KXN8YV14QY5Z",
+      "verbatim_quote": "속도도 좀 느려보이고",
+      "requirement": "Eliminate perceived sluggishness in boot time and runtime rendering, including serial boot waterfall and uncapped avatar canvas redraw overhead.",
+      "priority": "P1"
+    },
+    {
+      "id": "OBL-04",
+      "source_msg_id": "01M99WWX01ZPWJRYDBF9SPCHKE",
+      "verbatim_quote": "웹버전 전체적으로 속도와 성능 개선이 가능할지 리뷰해봐",
+      "requirement": "Perform a code-evidenced performance overhaul across the entire web build: boot parallelization, avatar renderer throttling & visibility pause, Service Worker PerformanceObserver message filtering/dedup, and safe Vite vendor chunk splitting that preserves bundle-budget and slides/charcard builds.",
+      "priority": "P1"
+    },
+    {
+      "id": "OBL-05",
+      "source_msg_id": "01M99WX1HC95XFQD28RVHEQK46",
+      "verbatim_quote": "특히 모바일쪽",
+      "requirement": "Prioritize mobile-specific GPU/CPU/battery optimizations: mobile 30fps avatar draw cap with lip-sync/motion dirty-state safety, mobile DPR cap (<=1.5) & medium imageSmoothingQuality, and replacing heavy mobile backdrop-filter blur layers with high-contrast solid/translucent surfaces.",
+      "priority": "P1"
+    },
+    {
+      "id": "OBL-06",
+      "source_msg_id": "01M99XEFCNJH8QRT73FS5ZSG38",
+      "verbatim_quote": "원인과 개선안 확실해 ? 2회 클린까지 리뷰 해",
+      "requirement": "Verify every root cause and remediation directly against origin/main (5c8b792) code, eliminate assumptions/edge-case regressions, and pass 2x consecutive clean independent adversarial reviews on the root-cause analysis and development plan.",
+      "priority": "P0"
+    },
+    {
+      "id": "OBL-07",
+      "source_msg_id": "01M99XEPM4SEFA4DPZ7ASFMD7G",
+      "verbatim_quote": "그리고 그다음 프로세스로 진행해",
+      "requirement": "After 2x clean plan review, proceed through the standard engineering process: clean root-cause implementation (no hacky patches / 땜빵 금지), unit tests, real-browser Playwright E2E (desktop + mobile viewport with screenshots), and 2x consecutive clean independent code reviews.",
+      "priority": "P0"
+    },
+    {
+      "id": "OBL-08",
+      "source_msg_id": "01M98NCNVKESSEJEZGV63KD3PN",
+      "related_source_msg_ids": [
+        "01M981RP0CMCHFTM9ETWK08TDP",
+        "01M98NCHCG18KY5F81BQMT6WG6",
+        "01M98NCNVKESSEJEZGV63KD3PN",
+        "01M98SESM6DHW10DMQACGP81Z9"
+      ],
+      "verbatim_quote": "대신 떔빵은 안돼",
+      "requirement": "Follow standing channel quality & process directives (PROC-01..PROC-04): after 2x clean plan review, document/register and execute standard development process, keep iterating until clean, prioritize 100% real-world usability, and use zero superficial workarounds (preserve desktop background YouTube mode, desktop & MAS Tauri broadcast audio tap, lip-sync & procedural motion smoothness, auth/localStorage ordering, bundle-budget manifest invariants, and slides/charcard builds).",
+      "priority": "P0"
+    }
+  ]
+}

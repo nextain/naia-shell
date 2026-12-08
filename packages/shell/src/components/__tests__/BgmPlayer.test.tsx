@@ -32,6 +32,7 @@ vi.mock("../../lib/adk-store", () => ({
 	writeNaiaUiConfig: vi.fn().mockResolvedValue(true),
 	listNaiaAssets: vi.fn().mockResolvedValue([]),
 	toLocalBlobUrl: vi.fn().mockResolvedValue("blob:mock"),
+	registerMasAdkSnapshotSync: vi.fn(),
 }));
 vi.mock("../../lib/bgm-sidecar-url", () => ({
 	ensureBgmSidecar: vi.fn().mockResolvedValue("http://localhost:18791"),

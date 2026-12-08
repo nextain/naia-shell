@@ -1841,6 +1841,7 @@ export function ChatArea({
 	// ESC key to cancel streaming
 	useEffect(() => {
 		function onKeyDown(e: KeyboardEvent) {
+			if (e.defaultPrevented) return;
 			if (
 				e.key === "Escape" &&
 				(useChatStore.getState().isStreaming ||

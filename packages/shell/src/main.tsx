@@ -5,7 +5,7 @@ import { setCodingWorkersAdapterFactory } from "./apps/workspace/coding-workers-
 import { tauriCodingWorkersAdapter } from "./apps/workspace/coding-workers-tauri";
 import { bootstrapAdkPath } from "./lib/adk-store";
 import { UsageConsentGate } from "./components/UsageConsentGate";
-import { bootstrapShell } from "./lib/bootstrap-shell";
+import { runPhasedBootstrap } from "./lib/bootstrap-shell";
 import { initializeI18n } from "./lib/i18n";
 import { isKioskDemo } from "./lib/kiosk-demo/flag";
 import { Logger } from "./lib/logger";
@@ -34,6 +34,11 @@ if (import.meta.env.MODE === "web") {
 
 if (import.meta.env.MODE === "web" && "serviceWorker" in navigator) {
 	const swBasePath = getWebBasePath();
+	const normalizedSwBase = swBasePath.endsWith("/") ? swBasePath : `${swBasePath}/`;
+	const escapedSwBase = normalizedSwBase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const swAssetPathRe = new RegExp(
+		`^${escapedSwBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?)$`,
+	);
 	void navigator.serviceWorker
 		.register(`${swBasePath}sw.js`, {
 			scope: swBasePath,
@@ -42,19 +47,38 @@ if (import.meta.env.MODE === "web" && "serviceWorker" in navigator) {
 		.then(async (reg) => {
 			await reg.update().catch(() => {});
 			await navigator.serviceWorker.ready;
+			const sentAssetUrls = new Set<string>();
 			const cacheAssets = (entries: PerformanceEntry[]) => {
 				if (reg.installing || reg.waiting) return;
 				const worker = navigator.serviceWorker.controller;
 				if (!worker || worker.state !== "activated") return;
+				const newUrls: string[] = [];
+				for (const entry of entries) {
+					try {
+						const parsed = new URL(entry.name, window.location.origin);
+						if (parsed.origin !== window.location.origin) continue;
+						if (parsed.search) continue;
+						if (!swAssetPathRe.test(parsed.pathname)) continue;
+						if (sentAssetUrls.has(parsed.href)) continue;
+						sentAssetUrls.add(parsed.href);
+						newUrls.push(parsed.href);
+					} catch {
+						// Ignore malformed resource entry names.
+					}
+				}
+				if (newUrls.length === 0) return;
 				worker.postMessage({
 					type: "CACHE_PUBLIC_ASSETS",
-					urls: entries.map((entry) => entry.name),
+					urls: newUrls,
 				});
 			};
 			const flushEntries = () =>
 				cacheAssets(performance.getEntriesByType("resource"));
 			flushEntries();
-			navigator.serviceWorker.addEventListener("controllerchange", flushEntries);
+			navigator.serviceWorker.addEventListener("controllerchange", () => {
+				sentAssetUrls.clear();
+				flushEntries();
+			});
 			if (typeof PerformanceObserver !== "undefined") {
 				new PerformanceObserver((list) => cacheAssets(list.getEntries())).observe({ type: "resource" });
 			}
@@ -78,40 +102,51 @@ if (!isWebMode() && "__TAURI_INTERNALS__" in window) {
 }
 
 async function bootstrap() {
-	// Run bootstrapAdkPath() before starting the MAS worker so any localStorage
-	// reset/hydration completes before worker startup reads cached config.
-	if (!isWebMode() && "__TAURI_INTERNALS__" in window) await bootstrapAdkPath();
-	// Complete OAuth's workspace write before App hydrates the browser cache.
-	// Only pure browser web mode installs the web Tauri IPC shim (installWebRuntime).
-	// MAS builds (VITE_NAIA_MAS_WEB_CORE=1) run inside native Tauri WebView and MUST keep
-	// window.__TAURI_INTERNALS__ intact while booting only the in-webview Web+Bridge worker.
-	if (isWebMode() && !isKioskDemo()) {
-		const [{ bootWebRuntimeAndModel }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
-			await Promise.all([
-				import("./lib/web-runtime/auto-install"),
-				import("./lib/mobile/capacitor-runtime"),
-				import("./lib/web-runtime/web-auth"),
-			]);
-		registerMobileAppUrlOpenHandler((url) => {
-			void consumeWebAuthCallbackFromUrl(url);
-		});
-		await bootWebRuntimeAndModel();
-	} else if (isMasWebCore() && !isKioskDemo()) {
-		const [{ ensureMasAgentWorkerStarted }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
-			await Promise.all([
-				import("./lib/web-runtime/auto-install"),
-				import("./lib/mobile/capacitor-runtime"),
-				import("./lib/web-runtime/web-auth"),
-			]);
-		registerMobileAppUrlOpenHandler((url) => {
-			void consumeWebAuthCallbackFromUrl(url);
-		});
-		await ensureMasAgentWorkerStarted();
-	}
-	const { App } = await import("./App");
-	await bootstrapShell({
+	let webAutoInstall: typeof import("./lib/web-runtime/auto-install") | null = null;
+	await runPhasedBootstrap({
+		prepareRuntime: async () => {
+			// Phase A: complete localStorage/config normalization before App or i18n reads naia-config.
+			if (!isWebMode() && "__TAURI_INTERNALS__" in window) {
+				await bootstrapAdkPath();
+			}
+			if (isWebMode() && !isKioskDemo()) {
+				const [autoInstall, { installWebRuntime }, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
+					await Promise.all([
+						import("./lib/web-runtime/auto-install"),
+						import("./lib/web-runtime/install"),
+						import("./lib/mobile/capacitor-runtime"),
+						import("./lib/web-runtime/web-auth"),
+					]);
+				webAutoInstall = autoInstall;
+				registerMobileAppUrlOpenHandler((url) => {
+					void consumeWebAuthCallbackFromUrl(url);
+				});
+				installWebRuntime();
+			} else if (isMasWebCore() && !isKioskDemo()) {
+				const [autoInstall, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
+					await Promise.all([
+						import("./lib/web-runtime/auto-install"),
+						import("./lib/mobile/capacitor-runtime"),
+						import("./lib/web-runtime/web-auth"),
+					]);
+				webAutoInstall = autoInstall;
+				registerMobileAppUrlOpenHandler((url) => {
+					void consumeWebAuthCallbackFromUrl(url);
+				});
+			}
+		},
+		bootRuntimeAsync: async () => {
+			if (isWebMode() && !isKioskDemo() && webAutoInstall) {
+				await webAutoInstall.bootWebRuntimeAndModel({
+					installRuntime: () => {},
+				});
+			} else if (isMasWebCore() && !isKioskDemo() && webAutoInstall) {
+				await webAutoInstall.ensureMasAgentWorkerStarted();
+			}
+		},
+		loadApp: () => import("./App").then((m) => m.App),
 		initializeI18n,
-		renderApp: () => {
+		renderApp: (App) => {
 			// biome-ignore lint/style/noNonNullAssertion: root element always exists
 			createRoot(document.getElementById("root")!).render(
 				<StrictMode>

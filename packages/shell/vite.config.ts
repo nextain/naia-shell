@@ -371,6 +371,21 @@ export default defineConfig(async ({ mode, command }) => {
 			// surfaces stay behind dynamic imports instead of merely producing a
 			// similarly named output file.
 			manifest: true,
+			rollupOptions: {
+				output: {
+					manualChunks(id) {
+						if (!id.includes("node_modules")) return;
+						if (
+							id.includes("/node_modules/react/") ||
+							id.includes("/node_modules/react-dom/") ||
+							id.includes("/node_modules/scheduler/") ||
+							id.includes("/node_modules/zustand/")
+						) {
+							return "vendor-react";
+						}
+					},
+				},
+			},
 		},
 		define: {
 			__USAGE_VERSION__: JSON.stringify(packageJson.version),

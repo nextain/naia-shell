@@ -1,0 +1,99 @@
+contract_id: REQ-SHELL-01
+title: naia-shell Mobile Music Player & Web/Mobile Performance Overhaul
+source_ref: /data/alpha-scratch/shell-mobile-overhaul/SRC-SHELL-01-thread-01M90R1B.json
+origin_ref: /data/alpha-scratch/shell-mobile-overhaul/ORIGIN.md
+baseline_commit: 5c8b792c52c76acd1f58d8b8a8f6aaac1a9a10e6
+branch: feat/mobile-music-perf
+
+requirements:
+  - id: REQ-P0-1
+    title: Mobile YouTube BGM Visible & Interactive Playback
+    priority: P0
+    obligations: [OBL-01, OBL-08]
+    acceptance_criteria:
+      - "On mobile (`[data-naia-mobile=\"true\"]`) and portrait (`[data-layout-orientation=\"portrait\"]`), `.app-bg-iframe` is NEVER shrunk to 1x1px, opacity:0, or pointer-events:none while a YouTube track is active, even when `html[data-bgm-youtube-background=\"hidden\"]` is set."
+      - "`.app-bg-iframe` remains a single mounted iframe in `AppShellFrame.tsx` (never reparented/unmounted on panel toggle, tab switch, or background change, preserving `AppShellFrame.test.tsx` and all 12 `document.querySelector(\".app-bg-iframe\")` sites)."
+      - "Mobile/portrait detection in `BgmPlayer.tsx` is reactive using `useEffectiveLayoutOrientation()` + window `resize`/`orientationchange` listeners."
+      - "On mobile/portrait, `.bgm-yt-app` disables `scaleY(0) -> scaleY(1)` transform animation (opacity-only transition) so `getBoundingClientRect()` is never distorted; when `appExpanded && appTab === \"youtube\" && Boolean(bgmVideoUrl)`, `.bgm-mobile-yt-slot` renders inside `.bgm-yt-app` with safe minimum panel height (`>= 360px`, clamped to viewport) and syncs `.app-bg-iframe` (`>= 200x113px`, `z-index: 10002`, `opacity: 1`, `pointer-events: auto`) immediately upon track selection (even before `data-bgm-youtube-live=\"true\"`)."
+      - "When collapsed (`!appExpanded`) or viewing Local/Playlists tab (`appTab !== \"youtube\"`) while YouTube is active on mobile/portrait, `.app-bg-iframe` docks as a compact `200x113px` mini-player above the collapsed chat sheet (`bottom: calc(var(--mobile-viewport-bottom, 0px) + 116px); right: 8px; z-index: 15`) without obstructing NAIA's face or chat input, paired with a persistent 1-tap mini control bar (`.bgm-mobile-mini-bar`, Open `♫` + Stop/Dismiss `■`) docked in the top-right pill slot (`top: max(8px, env(safe-area-inset-top)); right: 54px; z-index: 14`, matching `.bgm-web-now-playing` and hidden only while `appExpanded`, Settings/Workspace/Slides overlay, or `.bgm-web-now-playing` toast is visible) so users always have a 1-tap Open/Stop control across collapsed, half, and expanded sheet states."
+      - "When `[data-mobile-sheet=\"half\"]` or `[data-mobile-sheet=\"expanded\"]` is active, the collapsed mini-player drops behind `.naia-overlay` (`z-index: 1; pointer-events: none;`) so it NEVER blocks chat messages or chat input while keeping audio alive and keeping the top-right `.bgm-mobile-mini-bar` accessible."
+      - "On mobile/portrait, `youtube_start_timeout` does NOT infinitely cycle fallback tracks when autoplay is awaiting user tap; instead it keeps the visible iframe mounted and displays a clear tap-to-play hint."
+      - "Desktop landscape background YouTube mode (`opacity: 0` until `data-bgm-youtube-live=\"true\"`, `data-bgm-youtube-background=\"hidden\"` toggle, `pointer-events: none`, `z-index: 1`) is 100% preserved."
+      - "Switching from YouTube to a local track or stopping playback unmounts `.app-bg-iframe` (`bgmVideoUrl === \"\"`) and cleans up mobile dock state."
+    verification:
+      - "Unit tests: `BgmPlayer.test.tsx`, `AppShellFrame.test.tsx`"
+      - "Real-browser Playwright E2E (mobile 390x844 + iPhone SE 375x667 + desktop 1280x800): verify iframe bounding box >=200x113 (and >=240x135 in panel), computed opacity === \"1\", pointer-events === \"auto\", z-index === 10002 when panel open, no reload on panel close or tab switch, mini-player does not block chat input or half/expanded chat sheet on 375x667, persistent top-right mini stop/reopen bar works across collapsed/half/expanded states after toast fades, clean unmount on stop/local switch, and screenshots."
+
+  - id: REQ-P0-2
+    title: Web Mode Local AudioContext Bypass (Broadcast-Safe)
+    priority: P0
+    obligations: [OBL-01, OBL-08]
+    acceptance_criteria:
+      - "In pure browser web mode (`isWebMode() === true`), `BgmPlayer.tsx` NEVER calls `attachMediaElementToSharedContext(audio)` at any of the 3 call sites (mount effect line 659, `togglePlay` line 2633, `playLocalAt` line 2679)."
+      - "Local `<audio>` volume (`audio.volume = volume`), play/pause, ducking, and track switching continue to work natively in web mode without suspended `AudioContext` muting."
+      - "On both standard desktop Tauri and MAS desktop Tauri (`!isWebMode()`), local BGM AudioContext lifecycle remains 100% unchanged from `origin/main`, preserving live broadcast AudioWorklet tap."
+    verification:
+      - "Unit tests: `BgmPlayer.test.tsx` verifying `attachMediaElementToSharedContext` is NOT called when `isWebMode()` is true, and IS called when `!isWebMode()` (including MAS desktop Tauri where `usesWebAgentCore()` is true)."
+      - "Real-browser Playwright E2E (mobile viewport): verify local audio plays natively without creating/routing through `MediaElementAudioSourceNode`."
+
+  - id: REQ-P0-3
+    title: Effortless Music Player Close UX (Mobile & Desktop)
+    priority: P0
+    obligations: [OBL-02, OBL-08]
+    acceptance_criteria:
+      - "Clicking/tapping outside the expanded `.bgm-yt-app` panel hits a portal backdrop (`z-index: 10000`, mounted only while `appExpanded === true`) that closes the panel without triggering clicks on elements behind it or blocking interaction/scroll inside `.bgm-yt-app`."
+      - "Pressing `Escape` while `appExpanded === true` closes the panel via a capture-phase listener (`capture: true`, `e.preventDefault(); e.stopImmediatePropagation()`) plus a defensive `if (e.defaultPrevented) return;` guard in `ChatArea.tsx:1845` so active chat streaming/TTS is NEVER canceled; listener is cleanly removed when closed or unmounted."
+      - "`.bgm-app-close` (`✕`) has high-contrast styling (`color >= 0.85` alpha + visible button surface), `aria-label={t(\"bgm.close\")}`, and `>= 44x44px` hit target on mobile/portrait (`[data-naia-mobile=\"true\"]`, `[data-layout-orientation=\"portrait\"]`, and `@media (max-width: 640px)`)."
+      - "Bottom drawer handle (`.bgm-yt-drawer-handle`) treats pointer travel `<= 12px` as a tap-to-close (up from `4px`), while drags `> 12px` smoothly resize panel height and persist preference."
+    verification:
+      - "Unit tests: `BgmPlayer.test.tsx` (backdrop click, Escape key, close button aria-label, 10px tap closes vs 20px drag resizes)."
+      - "Real-browser Playwright E2E (mobile 390x844 + desktop 1280x800): verify close button bounding box >=44x44 on mobile, backdrop tap closes panel without clicking underlying UI, Escape closes panel without canceling active chat streaming, 8px jitter tap on handle closes panel, 30px drag resizes panel, and screenshots."
+
+  - id: REQ-P1-1
+    title: Avatar Canvas & Video Throttling (Lip-Sync & Motion Safe)
+    priority: P1
+    obligations: [OBL-03, OBL-04, OBL-05, OBL-08]
+    acceptance_criteria:
+      - "`prebaked-renderer.ts`, `nva-layered-player.ts`, and `nva-base-renderer.ts` pause their `requestAnimationFrame` loops immediately when `document.hidden === true` and cleanly resume with a forced fresh redraw when `visibilitychange` returns to visible (listener cleaned up on `stop()`/`dispose()`)."
+      - "On mobile (`[data-naia-mobile=\"true\"]`), avatar draw loops cap draw cadence to ~30fps (`minFrameIntervalMs = 30` to avoid 60Hz harmonic drop to 20fps)."
+      - "Pure video redraws (when `stage === null && motionSpec === null` in `prebaked-renderer.ts`, or idle/non-motion in `nva-layered-player.ts` / `nva-base-renderer.ts`) skip duplicate canvas composites when video `currentTime`, source element, clip URL, zoom, and canvas dimensions are unchanged."
+      - "Lip-sync (`stage !== null` in `prebaked-renderer.ts`, or `head.video` during speaking in `nva-layered-player.ts`) and procedural motion (`motionSpec !== null`) NEVER freeze due to video-frame skip (dirty-state aware)."
+      - "`VideoAvatarCanvas.tsx` caps mobile DPR at `1.5` (desktop stays `<= 2.0`), and mobile uses `imageSmoothingQuality = \"medium\"` (desktop stays `\"high\"`) across `VideoAvatarCanvas.tsx`, `prebaked-renderer.ts`, AND `nva-procedural-motion.ts:337`."
+    verification:
+      - "Unit tests: `prebaked-renderer.test.ts`, `nva-layered-player.test.ts`, `VideoAvatarCanvas.web.test.tsx` covering hidden pause/resume, 30fps mobile throttle, same-frame skip vs lip-sync/motion redraw, and mobile DPR <=1.5."
+      - "Real-browser Playwright E2E (mobile viewport): verify RAF draw count throttles under ~35fps on mobile, drops to 0 when visibility is hidden, and resumes cleanly."
+
+  - id: REQ-P1-2
+    title: Boot Waterfall Parallelization (Auth-Race-Free)
+    priority: P1
+    obligations: [OBL-03, OBL-04, OBL-08]
+    acceptance_criteria:
+      - "In web mode (`isWebMode() && !isKioskDemo()`), synchronous `installWebRuntime()` executes FIRST (0ms, completing `localStorage[\"naia-config\"]` seeding & `normalizeRetiredWebBackgroundInRecord`), and ONLY THEN `import(\"./App\")` and `initializeI18n()` start concurrently with the async web boot waterfall (`consumeWebAuthCallbackFromLocation()` + `syncWebAuthFromPortalSession()` + `checkWebAdkStartup()`)."
+      - "In desktop/MAS mode (`!isWebMode() && \"__TAURI_INTERNALS__\" in window`), `await bootstrapAdkPath()` completes FIRST before `import(\"./App\")` and `initializeI18n()` start concurrently with `ensureMasAgentWorkerStarted()`."
+      - "`createRoot(...).render(<App />)` STILL waits for ALL of: runtime/auth boot, `import(\"./App\")`, and `initializeI18n()` to resolve — guaranteeing zero auth/session/localStorage/Tauri-shim race conditions."
+      - "`bootstrapShell` receives the already-in-flight `i18nPromise` so `initializeI18n()` is never invoked twice."
+    verification:
+      - "Unit tests: bootstrap test verifying `installWebRuntime()` / `bootstrapAdkPath()` `localStorage` normalization completes BEFORE `initializeI18n()` and `App` store initialization read `naia-config`, while `import(\"./App\")` and `initializeI18n()` begin before `syncWebAuthFromPortalSession` resolves and `renderApp` executes strictly after all settle."
+      - "Real-browser Playwright E2E: verify clean boot with delayed `/api/auth/session` (no flash of wrong auth state, chunk fetched in parallel with session request)."
+
+  - id: REQ-P2-1
+    title: Mobile Backdrop-Filter Lightening, SW Messaging Filter & Safe Vendor Chunk Split
+    priority: P2
+    obligations: [OBL-04, OBL-05, OBL-08]
+    acceptance_criteria:
+      - "On mobile (`[data-naia-mobile=\"true\"]`), heavy `backdrop-filter: blur(...)` layers over the live avatar (in `web-mode.css` / `global.css`) are replaced with `backdrop-filter: none; -webkit-backdrop-filter: none;` paired with high-contrast opaque/high-alpha dark backgrounds (`rgba(8, 14, 28, 0.94)` etc.) so legibility is preserved and GPU composite load drops."
+      - "In `main.tsx`, `PerformanceObserver` / `flushEntries` filters resource URLs to same-origin, query-free, fingerprinted static assets matching `sw.js` (`assets/...-(hash).(js|mjs|css|woff|woff2)`), deduplicates via `Set<string>`, clears `sentAssetUrls` on `controllerchange` before `flushEntries()`, and skips `worker.postMessage` when no new cacheable assets exist."
+      - "In `vite.config.ts`, `manualChunks` splits only core entry vendor libraries (`react`, `react-dom`, `scheduler`, `zustand`) into `vendor-react`, keeping all `REQUIRED_DEFERRED_MODULES` deferred so `pnpm run build`, `pnpm run bundle:check`, `pnpm run build:web`, `pnpm run build:slides`, and `pnpm run build:charcard` all pass cleanly."
+    verification:
+      - "Build & budget verification: `pnpm run build`, `pnpm run bundle:check`, `pnpm run build:web`, `pnpm run build:slides`, `pnpm run build:charcard`."
+      - "Real-browser Playwright E2E (mobile viewport): verify `getComputedStyle(el).backdropFilter === \"none\"` on mobile HUD/panels, zero redundant SW `CACHE_PUBLIC_ASSETS` posts for API/cross-origin fetches, and visual legibility screenshots."
+
+  - id: REQ-PROC-01
+    title: Dual 2x Consecutive Clean Adversarial Reviews & Real-Browser E2E Gate
+    priority: P0
+    obligations: [OBL-06, OBL-07]
+    acceptance_criteria:
+      - "Phase 1 Plan (`ROOT-CAUSE-AND-DEV-PLAN.md` + `ORIGIN.md` + `SRC` + `REQ`) passes 2x consecutive clean independent adversarial reviews (0 CRITICAL, 0 HIGH)."
+      - "Phase 2 Implementation passes unit tests, builds (`build`, `build:web`, `build:slides`, `bundle:check`), real-browser Playwright E2E (desktop + mobile with screenshots), and 2x consecutive clean independent adversarial code reviews (0 CRITICAL, 0 HIGH)."
+    verification:
+      - "Independent reviewer audit reports + Playwright E2E artifacts."

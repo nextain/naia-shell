@@ -13,6 +13,7 @@
 //    - headTrackFrameAt: currentTime 기준 현재 프레임 선택
 //    - applyHeadTrackToRect: faceBboxToRect 결과에 위치 이동/중심 기준 회전/스케일 적용
 
+import { avatarSmoothingQuality } from "./avatar-perf";
 import { type NvaManifest, derive } from "./nva-core";
 
 export interface MotionSpec {
@@ -334,7 +335,7 @@ export function drawWithMotion(
 ): void {
 	if (rect.dw <= 0 || rect.dh <= 0) return;
 	target.imageSmoothingEnabled = true;
-	target.imageSmoothingQuality = "high";
+	target.imageSmoothingQuality = avatarSmoothingQuality();
 
 	if (!spec || isReducedMotion()) {
 		target.drawImage(

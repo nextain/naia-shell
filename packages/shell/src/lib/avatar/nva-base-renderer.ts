@@ -4,6 +4,11 @@
 //   (정본 editor.html compose() 의 base drawImage 에 대응. 단 stretch 대신 contain-fit + drawRect 노출로
 //    face_bbox 매핑의 letterbox/pillarbox 오프셋을 정확히 잡는다 = 설계 face_bbox 정합 요건.)
 
+import {
+	MOBILE_MIN_FRAME_INTERVAL_MS,
+	isMobileAvatarMode,
+} from "./avatar-perf";
+
 /** base 클립이 실제로 그려진 canvas 내 사각형(px). face_bbox → 픽셀 매핑 기준. */
 export interface DrawRect {
 	dx: number;
@@ -29,6 +34,7 @@ export class NvaBaseRenderer {
 	private readonly ctx: CanvasRenderingContext2D;
 	private readonly video: HTMLVideoElement;
 	private raf = 0;
+	private removeVisibilityListener: (() => void) | null = null;
 	private running = false;
 	private framesDrawn = 0;
 	private playToken = 0; // play() 재진입 가드(경쟁하는 로드 중 stale resolve 무시)
@@ -133,31 +139,85 @@ export class NvaBaseRenderer {
 	private start(): void {
 		if (this.running) return;
 		this.running = true;
-		const draw = () => {
+		let lastDrawAt = 0;
+		let lastVideoTime = -1;
+		let lastW = 0;
+		let lastH = 0;
+		const draw = (timestamp?: number) => {
 			if (!this.running) return;
+			if (typeof document !== "undefined" && document.hidden) {
+				this.raf = 0;
+				return;
+			}
+			const now =
+				typeof timestamp === "number" && Number.isFinite(timestamp)
+					? timestamp
+					: performance.now();
+			if (
+				isMobileAvatarMode() &&
+				lastDrawAt > 0 &&
+				now - lastDrawAt < MOBILE_MIN_FRAME_INTERVAL_MS
+			) {
+				this.raf = requestAnimationFrame(draw);
+				return;
+			}
 			if (this.video.readyState >= 2) {
-				const r = this.computeRect();
-				if (r.dw > 0 && r.dh > 0) {
-					this._drawRect = r;
-					this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); // 투명 유지
-					this.ctx.drawImage(this.video, r.dx, r.dy, r.dw, r.dh); // 알파 보존
-					this.framesDrawn += 1;
-					try {
-						this.onFrameHook?.(r, this.video);
-					} catch {
-						/* 훅 예외가 렌더 루프를 죽이지 않게 격리 */
+				const sameStaticFrame =
+					!this.onFrameHook &&
+					this.video.currentTime === lastVideoTime &&
+					this.canvas.width === lastW &&
+					this.canvas.height === lastH;
+				if (!sameStaticFrame) {
+					const r = this.computeRect();
+					if (r.dw > 0 && r.dh > 0) {
+						this._drawRect = r;
+						this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height); // 투명 유지
+						this.ctx.drawImage(this.video, r.dx, r.dy, r.dw, r.dh); // 알파 보존
+						this.framesDrawn += 1;
+						lastDrawAt = now;
+						lastVideoTime = this.video.currentTime;
+						lastW = this.canvas.width;
+						lastH = this.canvas.height;
+						try {
+							this.onFrameHook?.(r, this.video);
+						} catch {
+							/* 훅 예외가 렌더 루프를 죽이지 않게 격리 */
+						}
 					}
 				}
 			}
 			this.raf = requestAnimationFrame(draw);
 		};
-		this.raf = requestAnimationFrame(draw);
+		if (typeof document !== "undefined") {
+			const onVisibilityChange = () => {
+				if (!this.running) return;
+				if (document.hidden) {
+					if (this.raf) {
+						cancelAnimationFrame(this.raf);
+						this.raf = 0;
+					}
+				} else if (!this.raf) {
+					lastDrawAt = 0;
+					lastVideoTime = -1;
+					this.raf = requestAnimationFrame(draw);
+				}
+			};
+			document.addEventListener("visibilitychange", onVisibilityChange);
+			this.removeVisibilityListener = () => {
+				document.removeEventListener("visibilitychange", onVisibilityChange);
+			};
+		}
+		if (typeof document === "undefined" || !document.hidden) {
+			this.raf = requestAnimationFrame(draw);
+		}
 	}
 
 	/** 렌더 정지 + 비디오 일시정지 + 종료 리스너 해제(리소스 정리). 진행 중 play() 도 무효화. */
 	stop(): void {
 		this.playToken += 1; // 로드 대기 중인 play() 가 뒤늦게 start() 하지 않게 무효화
 		this.running = false;
+		this.removeVisibilityListener?.();
+		this.removeVisibilityListener = null;
 		if (this.raf) cancelAnimationFrame(this.raf);
 		this.raf = 0;
 		this.video.removeEventListener("ended", this.onVideoEnded);
