@@ -4,6 +4,7 @@ import {
 	parseCharacterCardJsonText,
 } from "../../apps/charcard/card-parser";
 import { useAppStore } from "../../stores/app";
+import { useAvatarStore } from "../../stores/avatar";
 import { useChatStore } from "../../stores/chat";
 import { writeNaiaConfig } from "../adk-store";
 import {
@@ -24,9 +25,11 @@ import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { getLocale } from "../i18n";
 import { Logger } from "../logger";
 import { MAX_NCT_VOICE_REF_BYTES } from "../nct-bundle";
+import { patchUiPreferences } from "../ui-preferences";
 import { WEB_ADK_PATH } from "./web-adk-path";
 import { WEB_LLM_MODEL_ID } from "./webllm-model";
 import { WEB_NVA_ASSETS } from "./web-assets";
+import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-nva-archive";
 import {
 	importWebSettingsAsset,
 	isWebSettingsAssetImportSupported,
@@ -37,14 +40,19 @@ export const STUDIO_PENDING_CHARACTER_STORAGE_KEY =
 
 const STUDIO_CANONICAL_NVA_ALIASES: Readonly<Record<string, string>> = {
 	naia: "naia",
+	"naia-original": "naia",
 	"naia-anime": "naia",
 	"av-def-naia": "naia",
+	"av-def-naia-original": "naia",
+	"av-def-naia-anime": "naia",
 	jina: "jina",
+	"av-def-jina": "jina",
 	"jina-original": "jina",
 	"av-def-jina-original": "jina",
 	"jina-anime": "jina-anime",
 	"av-def-jina-anime": "jina-anime",
 	minho: "minho",
+	"av-def-minho": "minho",
 	"minho-original": "minho",
 	"av-def-minho-original": "minho",
 	"minho-anime": "minho-anime",
@@ -364,7 +372,8 @@ export function extractStudioCardExtensions(
 				typeof rec.label === "string" && rec.label.trim()
 					? rec.label.trim().slice(0, 80)
 					: rawId.slice(0, 80);
-			const bundled = rec.bundled === true;
+			const isShellBundled =
+				rec.bundled === true && isBundledWebBackgroundFilename(rawId);
 			const mediaType =
 				rec.mediaType === "video" || rec.mediaType === "image"
 					? rec.mediaType
@@ -375,7 +384,7 @@ export function extractStudioCardExtensions(
 					? rec.cue.trim().slice(0, 160)
 					: undefined;
 			let trustedUrl: string | undefined;
-			if (!bundled && typeof rec.url === "string" && rec.url.trim()) {
+			if (!isShellBundled && typeof rec.url === "string" && rec.url.trim()) {
 				const parsedUrl = isTrustedCharacterHandoffUrl(rec.url.trim(), shellOrigin);
 				if (parsedUrl) trustedUrl = parsedUrl.toString();
 			}
@@ -383,7 +392,7 @@ export function extractStudioCardExtensions(
 				id: rawId,
 				label,
 				...(trustedUrl ? { url: trustedUrl } : {}),
-				...(bundled ? { bundled: true } : {}),
+				...(isShellBundled ? { bundled: true } : {}),
 				...(mediaType ? { mediaType } : {}),
 				...(isDefault ? { isDefault: true } : {}),
 				...(cue ? { cue } : {}),
@@ -407,11 +416,35 @@ const MAX_REMOTE_HANDOFF_BG_BYTES = 50 * 1024 * 1024;
 const MAX_REMOTE_HANDOFF_NVA_BYTES = 200 * 1024 * 1024;
 const SAFE_NVA_MODEL_RE = /^[a-zA-Z0-9_-]{1,96}(?:\.nva)?$/i;
 
-function guessBackgroundExt(url: string, mediaType?: "image" | "video"): string {
+function guessBackgroundExt(
+	url: string,
+	mediaType?: "image" | "video",
+	contentType?: string | null,
+): string {
 	const pathLeaf = url.split("?")[0]?.split("/").pop()?.toLowerCase() ?? "";
 	const match = pathLeaf.match(/\.(mp4|webm|mov|png|jpe?g|webp|gif|avif)$/);
 	if (match) return match[1];
-	return mediaType === "video" ? "mp4" : "webp";
+	const ct = (contentType ?? "").split(";")[0]?.trim().toLowerCase();
+	switch (ct) {
+		case "image/png":
+			return "png";
+		case "image/jpeg":
+			return "jpg";
+		case "image/webp":
+			return "webp";
+		case "image/gif":
+			return "gif";
+		case "image/avif":
+			return "avif";
+		case "video/mp4":
+			return "mp4";
+		case "video/webm":
+			return "webm";
+		case "video/quicktime":
+			return "mov";
+		default:
+			return mediaType === "video" ? "mp4" : "webp";
+	}
 }
 
 function guessVoiceRefExt(url: string): string {
@@ -483,20 +516,27 @@ async function cacheRemoteStudioAssetsToOpfs(
 	if (!fetchFn || !isWebSettingsAssetImportSupported()) {
 		return { cachedBackgrounds };
 	}
+	const effectiveShellOrigin =
+		shellOrigin ||
+		(typeof window !== "undefined" ? window.location.origin : undefined);
 
 	const usedBgNames = new Set<string>();
 	if (hint.backgrounds?.length) {
 		for (let i = 0; i < hint.backgrounds.length; i++) {
 			const bg = hint.backgrounds[i];
 			if (bg.bundled || !bg.url) continue;
-			const trusted = isTrustedCharacterHandoffUrl(bg.url, shellOrigin);
+			const trusted = isTrustedCharacterHandoffUrl(bg.url, effectiveShellOrigin);
 			if (!trusted) continue;
 			try {
 				const res = await fetchFn(trusted.toString(), {
-					credentials: trusted.origin === shellOrigin ? "include" : "omit",
+					credentials:
+						trusted.origin === effectiveShellOrigin ? "include" : "omit",
 				});
 				if (!res.ok) continue;
-				if (res.url && !isTrustedCharacterHandoffUrl(res.url, shellOrigin)) {
+				if (
+					res.url &&
+					!isTrustedCharacterHandoffUrl(res.url, effectiveShellOrigin)
+				) {
 					continue;
 				}
 				const bytes = await readBoundedResponseBytes(
@@ -504,7 +544,11 @@ async function cacheRemoteStudioAssetsToOpfs(
 					MAX_REMOTE_HANDOFF_BG_BYTES,
 				);
 				if (!bytes || bytes.byteLength === 0) continue;
-				const ext = guessBackgroundExt(trusted.pathname, bg.mediaType);
+				const ext = guessBackgroundExt(
+					trusted.pathname,
+					bg.mediaType,
+					res.headers?.get?.("content-type"),
+				);
 				const baseSafeId = sanitizeSafeIdentifier(bg.id, 40) ?? `bg_${i + 1}`;
 				const uniqueSafeId = usedBgNames.has(baseSafeId)
 					? `${baseSafeId}_${i + 1}`
@@ -531,32 +575,39 @@ async function cacheRemoteStudioAssetsToOpfs(
 		}
 	}
 
-	// Legacy single remote `background_video` URL (without backgrounds[])
+	// Legacy single remote or same-origin relative `background_video` URL (without backgrounds[])
 	let cachedLegacyBackground: string | undefined;
 	if (
 		!hint.backgrounds?.length &&
 		hint.backgroundVideo &&
-		/^https?:\/\//i.test(hint.backgroundVideo)
+		(/^https?:\/\//i.test(hint.backgroundVideo) ||
+			hint.backgroundVideo.startsWith("/"))
 	) {
 		const trustedBg = isTrustedCharacterHandoffUrl(
 			hint.backgroundVideo,
-			shellOrigin,
+			effectiveShellOrigin,
 		);
 		if (trustedBg) {
 			try {
 				const res = await fetchFn(trustedBg.toString(), {
-					credentials: trustedBg.origin === shellOrigin ? "include" : "omit",
+					credentials:
+						trustedBg.origin === effectiveShellOrigin ? "include" : "omit",
 				});
 				if (
 					res.ok &&
-					(!res.url || isTrustedCharacterHandoffUrl(res.url, shellOrigin))
+					(!res.url ||
+						isTrustedCharacterHandoffUrl(res.url, effectiveShellOrigin))
 				) {
 					const bytes = await readBoundedResponseBytes(
 						res,
 						MAX_REMOTE_HANDOFF_BG_BYTES,
 					);
 					if (bytes && bytes.byteLength > 0) {
-						const ext = guessBackgroundExt(trustedBg.pathname);
+						const ext = guessBackgroundExt(
+							trustedBg.pathname,
+							undefined,
+							res.headers?.get?.("content-type"),
+						);
 						const isVideo = ext === "mp4" || ext === "webm" || ext === "mov";
 						const mime = isVideo
 							? `video/${ext === "mov" ? "quicktime" : ext}`
@@ -580,15 +631,20 @@ async function cacheRemoteStudioAssetsToOpfs(
 
 	let cachedNvaModel: string | undefined;
 	if (hint.nvaUrl) {
-		const trustedNva = isTrustedCharacterHandoffUrl(hint.nvaUrl, shellOrigin);
+		const trustedNva = isTrustedCharacterHandoffUrl(
+			hint.nvaUrl,
+			effectiveShellOrigin,
+		);
 		if (trustedNva) {
 			try {
 				const res = await fetchFn(trustedNva.toString(), {
-					credentials: trustedNva.origin === shellOrigin ? "include" : "omit",
+					credentials:
+						trustedNva.origin === effectiveShellOrigin ? "include" : "omit",
 				});
 				if (
 					res.ok &&
-					(!res.url || isTrustedCharacterHandoffUrl(res.url, shellOrigin))
+					(!res.url ||
+						isTrustedCharacterHandoffUrl(res.url, effectiveShellOrigin))
 				) {
 					const bytes = await readBoundedResponseBytes(
 						res,
@@ -617,16 +673,18 @@ async function cacheRemoteStudioAssetsToOpfs(
 	if (hint.voiceRefUrl) {
 		const trustedVoice = isTrustedCharacterHandoffUrl(
 			hint.voiceRefUrl,
-			shellOrigin,
+			effectiveShellOrigin,
 		);
 		if (trustedVoice) {
 			try {
 				const res = await fetchFn(trustedVoice.toString(), {
-					credentials: trustedVoice.origin === shellOrigin ? "include" : "omit",
+					credentials:
+						trustedVoice.origin === effectiveShellOrigin ? "include" : "omit",
 				});
 				if (
 					res.ok &&
-					(!res.url || isTrustedCharacterHandoffUrl(res.url, shellOrigin))
+					(!res.url ||
+						isTrustedCharacterHandoffUrl(res.url, effectiveShellOrigin))
 				) {
 					const bytes = await readBoundedResponseBytes(
 						res,
@@ -747,7 +805,9 @@ export async function applyNormalizedCharacterCardToWebShell(
 	let nextThemes: CharacterTheme[] | undefined;
 	let createdThemeId: string | undefined;
 	if (isAddSlot || studioHint.themeId) {
-		const currentThemes = readCharacterThemes(existing?.uiPreferences?.b2cNvaThemes);
+		const currentThemes = readCharacterThemes(
+			existing?.uiPreferences?.b2cNvaThemes,
+		);
 		const existingThemeIds = new Set(currentThemes.map((t) => t.id));
 		const baseThemeId = studioHint.themeId ?? `studio-theme-${themePrefix}`;
 		createdThemeId = isAddSlot
@@ -849,6 +909,9 @@ export async function applyNormalizedCharacterCardToWebShell(
 	if (!effectiveVoiceRef) {
 		delete nextConfig.voiceRefUrl;
 	}
+	if (safeThemeDefaultBg) {
+		delete nextConfig.backgroundImage;
+	}
 	if (studioHint.unsupportedVoice) {
 		Logger.warn("StudioHandoff", "studio voice not usable for shell TTS", {
 			voice: studioHint.unsupportedVoice,
@@ -859,8 +922,31 @@ export async function applyNormalizedCharacterCardToWebShell(
 	if (nextConfig.ttsEnabled !== undefined) {
 		useAppStore.getState().setTtsEnabled(nextConfig.ttsEnabled);
 	}
+	if (resolvedScenes.length > 0) {
+		const avatarStore = useAvatarStore.getState();
+		avatarStore.setSceneBackgrounds(resolvedScenes);
+		const activeScene =
+			resolvedScenes.find((s) => s.file === safeThemeDefaultBg) ??
+			resolvedScenes[0];
+		avatarStore.setActiveSceneId(activeScene?.id ?? "");
+	}
+	const uiPrefPatch: Record<string, unknown> = {
+		...(existing?.uiPreferences ?? {}),
+		b2cCardLibrary: merged.cards,
+		b2cActiveCardId: merged.card.id,
+		...(nextThemes ? { b2cNvaThemes: nextThemes } : {}),
+	};
 	try {
-		await writeNaiaConfig(nextConfig as unknown as Record<string, unknown>);
+		await patchUiPreferences(uiPrefPatch);
+	} catch (err) {
+		Logger.warn("StudioHandoff", "uiPreferences persistence skipped", {
+			error: String(err),
+		});
+	}
+	try {
+		await writeNaiaConfig(
+			(loadConfig() ?? nextConfig) as unknown as Record<string, unknown>,
+		);
 	} catch (err) {
 		Logger.warn("StudioHandoff", "OPFS config write skipped", {
 			error: String(err),
@@ -877,6 +963,13 @@ export async function applyNormalizedCharacterCardToWebShell(
 	}
 
 	if (typeof window !== "undefined") {
+		if (
+			cachedBackgrounds.size > 0 ||
+			cachedLegacyBackground ||
+			cachedNvaModel
+		) {
+			window.dispatchEvent(new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT));
+		}
 		window.dispatchEvent(new CustomEvent("naia-config-changed"));
 	}
 

@@ -1062,7 +1062,6 @@ export function App() {
 						if (cancelled || getAdkPath() !== adkPath) return;
 						configHydratedRef.current = true;
 						completeNaiaConfigHydration();
-						setConfigHydrated(true);
 						// Preserve the locale detected from the OS/browser as the new
 						// onboarding seed. The wizard's eventual complete config write
 						// persists it; never write a partial config snapshot here.
@@ -1088,6 +1087,7 @@ export function App() {
 							canPersist: true,
 						});
 						if (cancelled || getAdkPath() !== adkPath) return;
+						setConfigHydrated(true);
 						setShowOnboarding(shouldOnboardCleanBoot);
 					}
 					if (cancelled || getAdkPath() !== adkPath) return;
@@ -1170,7 +1170,6 @@ export function App() {
 				}
 				configHydratedRef.current = true;
 				completeNaiaConfigHydration();
-				setConfigHydrated(true);
 				if (detectedLocaleConfig && adkPath) {
 					try {
 						await writeNaiaConfigAtPath(detectedLocaleConfig, adkPath);
@@ -1182,12 +1181,15 @@ export function App() {
 					}
 				}
 				// Run legacy migration only after the complete config snapshot is
-				// safely cached and the ADK write gate is open.
+				// safely cached and the ADK write gate is open, and strictly before
+				// `setConfigHydrated(true)` so post-hydration consumers (such as
+				// Studio handoff) never race against `hydrateUiPreferences`.
 				await hydrateUiPreferences(uiConfig, {
 					adkPath,
 					canPersist: true,
 				});
 				if (cancelled || getAdkPath() !== adkPath) return;
+				setConfigHydrated(true);
 				setLocaleHydrated(true);
 				// Re-run the gateway-mode sync now that the file value is in cache
 				// (the immediate sync on mount was gated off until this point).
@@ -1692,6 +1694,17 @@ export function App() {
 			if (res.ok && res.characterName) {
 				setShowOnboarding(false);
 				setAppTitle(res.characterName);
+				void restoreStartupBackground({
+					isCancelled: () => cancelled,
+					setBackgroundMediaType,
+					setBackgroundVideoUrl,
+					onFallback: (info) =>
+						showGlobalToast(
+							info.reason && info.reason !== "not-found"
+								? `${t("settings.webAssetMissing")} (${info.reason})`
+								: t("settings.webAssetMissing"),
+						),
+				});
 				showGlobalToast(
 					t("appShell.characterCardApplied", { name: res.characterName }),
 				);
@@ -1711,7 +1724,12 @@ export function App() {
 			cancelled = true;
 			window.removeEventListener("storage", onStorage);
 		};
-	}, [configHydrated, showGlobalToast]);
+	}, [
+		configHydrated,
+		setBackgroundMediaType,
+		setBackgroundVideoUrl,
+		showGlobalToast,
+	]);
 
 	// The persisted two-way preference controls chat placement across apps.
 	const uiMode = showOnboarding
