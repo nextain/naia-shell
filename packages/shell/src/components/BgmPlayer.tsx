@@ -8,7 +8,7 @@ import {
 	extractYoutubeIframeVideoId,
 	YOUTUBE_WIDGET_LISTENING_MESSAGE,
 } from "../lib/bgm-observation-diagnosis";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listNaiaAssets, toLocalBlobUrl } from "../lib/adk-store";
 import {
@@ -658,9 +658,13 @@ export function BgmPlayer({ naia }: Props) {
 			typeof document !== "undefined" &&
 			document.documentElement.dataset.naiaMobile === "true",
 	);
+	const [viewportHeight, setViewportHeight] = useState(() =>
+		typeof window !== "undefined" ? window.innerHeight : 844,
+	);
 	useEffect(() => {
 		const syncMobileAttr = () => {
 			setMobileAttr(document.documentElement.dataset.naiaMobile === "true");
+			setViewportHeight(window.innerHeight);
 		};
 		syncMobileAttr();
 		window.addEventListener("resize", syncMobileAttr);
@@ -680,14 +684,20 @@ export function BgmPlayer({ naia }: Props) {
 				? "panel"
 				: "mini"
 			: null;
-	const mobilePanelMinHeight =
-		typeof window !== "undefined"
-			? Math.min(460, Math.max(260, window.innerHeight - 100))
-			: 440;
+	const mobilePanelMinHeight = Math.min(460, Math.max(260, viewportHeight - 100));
 	const effectiveYtAppHeight =
 		mobileYtDockMode === "panel"
 			? Math.max(ytAppHeight, mobilePanelMinHeight)
 			: ytAppHeight;
+
+	const broadcastBridge = useBroadcastBridge();
+	const broadcasting = isBroadcastActive(broadcastBridge.state);
+	const broadcastingRef = useRef(broadcasting);
+	broadcastingRef.current = broadcasting;
+	const [broadcastNotice, setBroadcastNotice] = useState<string | null>(null);
+	// R31 — web only: YouTube refused or never started the requested song.
+	const [youtubeNotice, setYoutubeNotice] = useState<string | null>(null);
+	const webStartCheckRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
 		if (!appExpanded) return;
@@ -704,7 +714,7 @@ export function BgmPlayer({ naia }: Props) {
 		};
 	}, [appExpanded]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const root = document.documentElement;
 		const clearVars = () => {
 			root.style.removeProperty("--bgm-mobile-yt-top");
@@ -752,16 +762,19 @@ export function BgmPlayer({ naia }: Props) {
 			delete root.dataset.bgmMobileYtDocked;
 			clearVars();
 		};
-	}, [mobileYtDockMode, appExpanded, appTab, bgmVideoUrl, effectiveYtAppHeight, appPos, isMobileOrPortrait]);
-
-	const broadcastBridge = useBroadcastBridge();
-	const broadcasting = isBroadcastActive(broadcastBridge.state);
-	const broadcastingRef = useRef(broadcasting);
-	broadcastingRef.current = broadcasting;
-	const [broadcastNotice, setBroadcastNotice] = useState<string | null>(null);
-	// R31 — web only: YouTube refused or never started the requested song.
-	const [youtubeNotice, setYoutubeNotice] = useState<string | null>(null);
-	const webStartCheckRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	}, [
+		mobileYtDockMode,
+		appExpanded,
+		appTab,
+		bgmVideoUrl,
+		effectiveYtAppHeight,
+		appPos,
+		isMobileOrPortrait,
+		youtubeNotice,
+		playing,
+		broadcastNotice,
+		viewportHeight,
+	]);
 
 	useEffect(() => {
 		maybeAttachLocalAudioToBroadcastContext(audioRef.current);

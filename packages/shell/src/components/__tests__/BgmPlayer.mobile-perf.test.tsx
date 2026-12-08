@@ -222,7 +222,22 @@ describe("BgmPlayer mobile music player & close UX (WP-1, WP-2, WP-3)", () => {
 			const initialUrl = useAvatarStore.getState().bgmVideoUrl;
 			expect(initialUrl).toContain("youtube-nocookie.com/embed/");
 
-			// Advance past PLAYBACK_TIMEOUT_MS (12_000ms) -> mobile shows tap-to-play hint inside panel without switching track
+			const slot = screen.getByTestId("bgm-mobile-yt-slot");
+			let slotTop = 180;
+			vi.spyOn(slot, "getBoundingClientRect").mockImplementation(() => ({
+				top: slotTop,
+				left: 16,
+				width: 320,
+				height: 150,
+				right: 336,
+				bottom: slotTop + 150,
+				x: 16,
+				y: slotTop,
+				toJSON: () => {},
+			}));
+
+			// Simulate notice pushing the slot down by 50px when youtube_start_timeout fires
+			slotTop = 230;
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(12_500);
 			});
@@ -230,6 +245,10 @@ describe("BgmPlayer mobile music player & close UX (WP-1, WP-2, WP-3)", () => {
 			const notice = screen.getByTestId("bgm-youtube-panel-notice");
 			expect(panel.contains(notice)).toBe(true);
 			expect(useAvatarStore.getState().bgmVideoUrl).toBe(initialUrl);
+			// Verify --bgm-mobile-yt-top re-synced immediately when youtubeNotice mounted
+			expect(
+				document.documentElement.style.getPropertyValue("--bgm-mobile-yt-top"),
+			).toBe("230px");
 		} finally {
 			vi.useRealTimers();
 		}

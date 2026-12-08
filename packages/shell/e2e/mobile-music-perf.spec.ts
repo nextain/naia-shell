@@ -178,6 +178,23 @@ test.describe("Real Web Mode: Mobile Music Player & Performance Overhaul (REQ-SH
 			)
 			.toBe("panel");
 
+		// Wait for real 12s mobile youtube_start_timeout -> notice mounts above slot AND iframe re-syncs below notice (zero overlap)
+		const panelNotice = page.locator('[data-testid="bgm-youtube-panel-notice"]');
+		await expect(panelNotice).toBeVisible({ timeout: 18_000 });
+		const noticeVsIframe = await page.evaluate(() => {
+			const noticeEl = document.querySelector('[data-testid="bgm-youtube-panel-notice"]');
+			const iframeEl = document.querySelector(".app-bg-iframe");
+			if (!noticeEl || !iframeEl) return null;
+			return {
+				noticeBottom: noticeEl.getBoundingClientRect().bottom,
+				iframeTop: iframeEl.getBoundingClientRect().top,
+			};
+		});
+		expect(noticeVsIframe).not.toBeNull();
+		expect(noticeVsIframe!.iframeTop).toBeGreaterThanOrEqual(
+			Math.floor(noticeVsIframe!.noticeBottom),
+		);
+
 		await page.screenshot({ path: `${SHOTS_DIR}/mobile-bgm-close-ux.png` });
 
 		// REQ-P0-3: Escape closes BGM in capture phase and NEVER bubbles to ChatArea streaming cancel
