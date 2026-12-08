@@ -438,7 +438,7 @@ async function readOrDownloadArtifact(
 	const resp = await opts.fetchImpl(artifact.url, { signal: opts.signal });
 	if (!resp.ok) {
 		throw new Error(
-			`WebGPU VoxCPM2 모델 다운로드 실패 (${artifact.fileName}: HTTP ${resp.status})`,
+			`브라우저 내장 음성 모델 다운로드 실패 (${artifact.fileName}: HTTP ${resp.status})`,
 		);
 	}
 	const buf = new Uint8Array(await resp.arrayBuffer());
