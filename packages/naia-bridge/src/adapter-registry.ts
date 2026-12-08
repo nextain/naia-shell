@@ -143,6 +143,8 @@ function defaultExtractSessionId(
 			"data.session_id",
 			"data.thread_id",
 			"data.conversation_id",
+			"step_update.conversation_id",
+			"result.conversation_id",
 		]) {
 			const nested = readNestedString(parsed, fallbackPath);
 			if (nested) return nested;

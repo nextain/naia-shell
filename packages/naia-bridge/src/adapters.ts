@@ -384,6 +384,160 @@ function buildPromptText(req: ChatTurnRequest): string {
 	return "";
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function summarizeAgyToolDetail(toolInfo: Record<string, unknown> | null): string | undefined {
+	if (!toolInfo) return undefined;
+	const params = isPlainObject(toolInfo.parameters) ? toolInfo.parameters : null;
+	if (!params) return undefined;
+	for (const key of ["CommandLine", "Path", "TargetFile", "Query", "Url", "SearchPath"]) {
+		const val = params[key];
+		if (typeof val === "string" && val.trim().length > 0) {
+			const trimmed = val.trim();
+			return trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed;
+		}
+	}
+	return undefined;
+}
+
+export interface JsonlLineParser {
+	feedLine: (line: string, hasNewline: boolean) => void;
+}
+
+export function createAgyJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	let emittedAssistantText = false;
+
+	return {
+		feedLine(line: string, hasNewline: boolean): void {
+			const trimmed = line.trim();
+			if (trimmed.length === 0) {
+				return;
+			}
+			if (!trimmed.startsWith("{")) {
+				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				return;
+			}
+
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(trimmed);
+			} catch {
+				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				return;
+			}
+
+			if (!isPlainObject(parsed) || typeof parsed.event !== "string") {
+				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				return;
+			}
+
+			const eventName = parsed.event;
+			if (eventName === "init") {
+				const initObj = isPlainObject(parsed.init) ? parsed.init : null;
+				const cwd =
+					typeof initObj?.cwd === "string" && initObj.cwd.trim().length > 0
+						? initObj.cwd.trim()
+						: undefined;
+				callbacks.onStatus?.("init", "세션 초기화 (agy)", cwd);
+				return;
+			}
+
+			if (eventName === "step_update") {
+				const step = isPlainObject(parsed.step_update)
+					? parsed.step_update
+					: isPlainObject(parsed.step)
+						? parsed.step
+						: null;
+				if (!step) return;
+
+				if (typeof step.text_delta === "string" && step.text_delta.length > 0) {
+					emittedAssistantText = true;
+					callbacks.onDelta(step.text_delta);
+					return;
+				}
+
+				const stepType =
+					typeof step.step_type === "string"
+						? step.step_type
+						: typeof step.type === "string"
+							? step.type
+							: "";
+				if (stepType === "tool") {
+					const toolInfo = isPlainObject(step.tool_info) ? step.tool_info : null;
+					const toolName =
+						typeof step.tool_name === "string" && step.tool_name.trim().length > 0
+							? step.tool_name.trim()
+							: typeof toolInfo?.name === "string" && toolInfo.name.trim().length > 0
+								? toolInfo.name.trim()
+								: "tool";
+					const detail = summarizeAgyToolDetail(toolInfo);
+					const state = typeof step.state === "string" ? step.state.toUpperCase() : "";
+					if (state === "ACTIVE") {
+						callbacks.onStatus?.("tool", `도구 실행: ${toolName}`, detail);
+					} else if (state === "DONE") {
+						const dur =
+							typeof step.duration_seconds === "number" && Number.isFinite(step.duration_seconds)
+								? ` (${step.duration_seconds.toFixed(1)}s)`
+								: "";
+						callbacks.onStatus?.("tool_done", `도구 완료: ${toolName}${dur}`, detail);
+					} else if (state) {
+						callbacks.onStatus?.("tool", `도구 상태: ${toolName} (${state})`, detail);
+					}
+				}
+				return;
+			}
+
+			if (eventName === "result") {
+				const resObj = isPlainObject(parsed.result) ? parsed.result : parsed;
+				const responseText =
+					typeof resObj.response === "string"
+						? resObj.response
+						: typeof parsed.response === "string"
+							? parsed.response
+							: "";
+				if (!emittedAssistantText && responseText.length > 0) {
+					emittedAssistantText = true;
+					callbacks.onDelta(responseText);
+				}
+				const status = typeof resObj.status === "string" ? resObj.status.trim() : "";
+				if (status && status.toUpperCase() !== "SUCCESS") {
+					const errDetail =
+						typeof resObj.error === "string" && resObj.error.trim().length > 0
+							? resObj.error.trim().slice(0, 200)
+							: undefined;
+					callbacks.onStatus?.("result", `결과 상태: ${status}`, errDetail);
+				}
+				return;
+			}
+
+			if (eventName === "error") {
+				const errMsg =
+					typeof parsed.message === "string" && parsed.message.trim().length > 0
+						? parsed.message.trim()
+						: typeof parsed.error === "string" && parsed.error.trim().length > 0
+							? parsed.error.trim()
+							: isPlainObject(parsed.error) &&
+									typeof parsed.error.message === "string" &&
+									parsed.error.message.trim().length > 0
+								? parsed.error.message.trim()
+								: "";
+				callbacks.onStatus?.(
+					"error",
+					errMsg ? `CLI 오류: ${errMsg.slice(0, 160)}` : "CLI 오류",
+				);
+				return;
+			}
+
+			// Unrecognized JSON event: pass through unchanged for backward compatibility
+			callbacks.onDelta(hasNewline ? `${line}\n` : line);
+		},
+	};
+}
+
 function killProcessGroup(child: ChildProcess, graceMs: number): void {
 	const pid = child.pid;
 	if (!pid) return;
@@ -666,9 +820,15 @@ export class ExecutionManager {
 		}
 		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 
+		const jsonlParser =
+			adapter.id === "agy" && adapter.outputFormat === "jsonl"
+				? createAgyJsonlLineParser(callbacks)
+				: undefined;
+
 		try {
 			await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
 				extractSessionId: adapter.extractSessionId,
+				onJsonlLine: jsonlParser ? (line, hasNewline) => jsonlParser.feedLine(line, hasNewline) : undefined,
 				extraEnv,
 			});
 		} finally {
@@ -721,6 +881,7 @@ export class ExecutionManager {
 		signal: AbortSignal,
 		extra?: {
 			extractSessionId?: (line: string) => string | null;
+			onJsonlLine?: (line: string, hasNewline: boolean) => void;
 			extraEnv?: NodeJS.ProcessEnv;
 		},
 	): Promise<void> {
@@ -788,6 +949,19 @@ export class ExecutionManager {
 					return;
 				}
 				const text = chunk.toString("utf8");
+				if (extra?.onJsonlLine) {
+					lineBuf += text;
+					const lines = lineBuf.split(/\r?\n/);
+					lineBuf = lines.pop() ?? "";
+					for (const line of lines) {
+						if (extra.extractSessionId && callbacks.onSessionId) {
+							const sid = extra.extractSessionId(line);
+							if (sid) callbacks.onSessionId(sid);
+						}
+						extra.onJsonlLine(line, true);
+					}
+					return;
+				}
 				if (extra?.extractSessionId && callbacks.onSessionId) {
 					lineBuf += text;
 					const lines = lineBuf.split(/\r?\n/);
@@ -833,9 +1007,12 @@ export class ExecutionManager {
 					return;
 				}
 				if (code === 0) {
-					if (extra?.extractSessionId && callbacks.onSessionId && lineBuf.trim().length > 0) {
-						const sid = extra.extractSessionId(lineBuf);
-						if (sid) callbacks.onSessionId(sid);
+					if (lineBuf.length > 0) {
+						if (extra?.extractSessionId && callbacks.onSessionId && lineBuf.trim().length > 0) {
+							const sid = extra.extractSessionId(lineBuf);
+							if (sid) callbacks.onSessionId(sid);
+						}
+						extra?.onJsonlLine?.(lineBuf, false);
 						lineBuf = "";
 					}
 					callbacks.onStatus?.("exit", `CLI 종료 (code=0 · ${totalBytes}B)`);

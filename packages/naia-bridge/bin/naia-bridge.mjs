@@ -21,8 +21,43 @@ export function formatHostForUrl(host) {
 	return host;
 }
 
-export function parseArgs(argv) {
+export function formatHelpText() {
+	return [
+		"Usage: naia-bridge [start] [options]",
+		"",
+		"Options:",
+		"  --host <host>                        Bind host (default: 127.0.0.1)",
+		"  --port <port>                        Bind port (default: 3940, 0 for ephemeral)",
+		"  --state-dir <dir>                    State directory path",
+		"  --workspace-allow <dir>              Allowed workspace directory (repeatable)",
+		"  --ssh-allow <target>                 Allowed SSH target (repeatable)",
+		"  --origin-allow <origin>              Extra allowed CORS origin (repeatable)",
+		"  --allow-lan-openai                   Allow non-loopback local-openai endpoints",
+		"  --allow-lan-voice                    Allow non-loopback local voice endpoints",
+		"  --allow-non-loopback-bind            Allow binding to non-loopback host",
+		"  --require-approval                   Require approval for gated actions (default)",
+		"  --no-require-approval                Disable approval requirement",
+		"  --allow-auto-approve                 Allow CLI auto-approve flags when requested",
+		"                                       (env: NAIA_BRIDGE_ALLOW_AUTO_APPROVE=1)",
+		"  --allow-exec                         Enable local command execution tool",
+		"  --allow-browser                      Enable local browser CDP tool",
+		"  --allow-browser-loopback-ports <csv> Allowed loopback ports for browser tool",
+		"  --browser-cdp-url <url>              Chrome/Chromium CDP endpoint URL",
+		"  --print-ready-json                   Print ready JSON line to stdout (sidecar mode)",
+		"  --relay-url <url>                    Outbound relay WebSocket URL",
+		"  --bridge-id <id>                     Explicit bridge ID for relay mode",
+		"  --adapters-config <path>             Path to declarative CLI adapters JSON",
+		"  -h, --help                           Show this help message and exit",
+		"",
+	].join("\n");
+}
+
+export function parseArgs(argv, env = process.env) {
+	const envAllowAutoApprove =
+		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
+		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
 	const opts = {
+		help: false,
 		host: "127.0.0.1",
 		port: 3940,
 		stateDir: "",
@@ -33,6 +68,7 @@ export function parseArgs(argv) {
 		allowLanVoice: false,
 		allowNonLoopbackBind: false,
 		requireApproval: true,
+		allowAutoApprove: envAllowAutoApprove,
 		allowExec: false,
 		allowBrowser: false,
 		allowBrowserLoopbackPorts: [],
@@ -97,11 +133,18 @@ export function parseArgs(argv) {
 			case "--allow-non-loopback-bind":
 				opts.allowNonLoopbackBind = true;
 				break;
+			case "-h":
+			case "--help":
+				opts.help = true;
+				break;
 			case "--require-approval":
 				opts.requireApproval = true;
 				break;
 			case "--no-require-approval":
 				opts.requireApproval = false;
+				break;
+			case "--allow-auto-approve":
+				opts.allowAutoApprove = true;
 				break;
 			case "--allow-exec":
 				opts.allowExec = true;
@@ -166,6 +209,10 @@ export function parseArgs(argv) {
 
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
+	if (opts.help) {
+		process.stdout.write(formatHelpText());
+		return;
+	}
 	const leaseManager = await LeaseManager.create({
 		stateDir: opts.stateDir,
 		fileName: "lease.json",
@@ -184,6 +231,7 @@ async function main() {
 		allowLanVoice: opts.allowLanVoice,
 		allowNonLoopbackBind: opts.allowNonLoopbackBind,
 		requireApproval: opts.requireApproval,
+		allowAutoApprove: opts.allowAutoApprove,
 		allowExec: opts.allowExec,
 		allowBrowser: opts.allowBrowser,
 		...(opts.allowBrowserLoopbackPorts.length > 0
