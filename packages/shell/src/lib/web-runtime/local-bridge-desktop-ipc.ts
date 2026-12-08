@@ -4,6 +4,7 @@ import {
 	pairLocalBridge,
 	saveLocalBridgeConfig,
 } from "./local-bridge-client";
+import { isWebMode } from "./web-assets";
 
 export type DesktopSidecarMode = "embedded" | "external-loopback" | "stopped";
 
@@ -92,6 +93,9 @@ function getTauriWindow(): TauriInternalsWindow | null {
 export function isDesktopBridgeIpcAvailable(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
 ): boolean {
+	if (isWebMode()) {
+		return false;
+	}
 	if (typeof deps?.invokeFn === "function") {
 		return true;
 	}

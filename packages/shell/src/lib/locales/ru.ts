@@ -2227,6 +2227,7 @@ export default {
 	"localBridge.requestCancelled": "Запрос к локальному мосту отменён.",
 	"localBridge.networkErrorSummary": "Сетевая ошибка моста: {error}",
 	"localBridge.networkErrorDetail": "Проверьте, запущен ли сервер моста ({url}).",
+	"localBridge.lnaErrorGuidance": "Не удалось подключиться к локальному мосту ({url}). В Chrome 142+ разрешите доступ к локальной сети (Local Network Access) в настройках сайта и убедитесь, что naia-bridge запущен локально.",
 	"localBridge.desktopWorkspaceAllow": "Разрешённый каталог рабочей области",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Оставьте пустым для каталога по умолчанию (несколько через запятую)",
 	"localBridge.desktopAllowExec": "Разрешить выполнение локальных команд (--allow-exec)",

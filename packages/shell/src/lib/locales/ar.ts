@@ -2227,6 +2227,7 @@ export default {
 	"localBridge.requestCancelled": "تم إلغاء طلب الجسر المحلي.",
 	"localBridge.networkErrorSummary": "خطأ في شبكة الجسر: {error}",
 	"localBridge.networkErrorDetail": "تأكد من تشغيل خادم الجسر ({url}).",
+	"localBridge.lnaErrorGuidance": "تعذر الاتصال بالجسر المحلي ({url}). في Chrome 142+، اسمح بإذن الوصول إلى الشبكة المحلية (Local Network Access) لهذا الموقع من إعدادات الموقع وتأكد من تشغيل naia-bridge محليًا.",
 	"localBridge.desktopWorkspaceAllow": "مجلد مساحة العمل المسموح به",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "اتركه فارغاً لمساحة العمل الافتراضية (افصل بين المسارات بفاصلة)",
 	"localBridge.desktopAllowExec": "السماح بتنفيذ الأوامر المحلية (--allow-exec)",

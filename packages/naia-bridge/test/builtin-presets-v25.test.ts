@@ -110,6 +110,8 @@ describe("B-P1-2 §2.5 Builtin CLI Presets (agy/claude/codex/gemini/opencode) & 
 			"exec",
 			"--json",
 			"--skip-git-repo-check",
+			"-s",
+			"workspace-write",
 			"-",
 		]);
 		const codexNewApprove = codex?.buildInvocation(
@@ -120,13 +122,13 @@ describe("B-P1-2 §2.5 Builtin CLI Presets (agy/claude/codex/gemini/opencode) & 
 			"exec",
 			"--json",
 			"--skip-git-repo-check",
-			"-s",
-			"workspace-write",
 			"--approve-for-me",
 			"-m",
 			"gpt-5",
 			"-",
 		]);
+		expect(codexNewApprove).not.toContain("-s");
+		expect(codexNewApprove).not.toContain("--sandbox");
 		expect(codexNewApprove).not.toContain("--full-auto");
 
 		const codexResume = codex?.buildInvocation(

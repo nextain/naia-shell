@@ -355,7 +355,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			}
 			const argv = ["exec", "--json", "--skip-git-repo-check"];
 			if (approveAllowed) {
-				argv.push("-s", "workspace-write", "--approve-for-me");
+				argv.push("--approve-for-me");
+			} else {
+				argv.push("-s", "workspace-write");
 			}
 			pushMcpArgs(argv);
 			if (req.model) argv.push("-m", req.model);

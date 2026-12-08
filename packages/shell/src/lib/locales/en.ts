@@ -2003,6 +2003,7 @@ const englishCore = {
 	"localBridge.requestCancelled": "Local bridge request was cancelled.",
 	"localBridge.networkErrorSummary": "Bridge network error: {error}",
 	"localBridge.networkErrorDetail": "Check that the bridge server ({url}) is running.",
+	"localBridge.lnaErrorGuidance": "Cannot connect to the local bridge ({url}). In Chrome 142+, allow the 'Local Network Access' permission for this site in the address bar site settings, and verify that naia-bridge is running locally.",
 	"localBridge.desktopWorkspaceAllow": "Allowed workspace directory",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Leave blank to use default workspace (comma-separated for multiple)",
 	"localBridge.desktopAllowExec": "Allow local command execution (--allow-exec)",

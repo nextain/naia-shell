@@ -2227,6 +2227,7 @@ export default {
 	"localBridge.requestCancelled": "Lokale Bridge-Anfrage wurde abgebrochen.",
 	"localBridge.networkErrorSummary": "Bridge-Netzwerkfehler: {error}",
 	"localBridge.networkErrorDetail": "Prüfen Sie, ob der Bridge-Server ({url}) läuft.",
+	"localBridge.lnaErrorGuidance": "Verbindung zur lokalen Bridge ({url}) fehlgeschlagen. Erlauben Sie in Chrome 142+ die Berechtigung 'Zugriff auf lokales Netzwerk' (Local Network Access) in den Website-Einstellungen und prüfen Sie, ob naia-bridge lokal läuft.",
 	"localBridge.desktopWorkspaceAllow": "Zugelassenes Arbeitsverzeichnis",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Leer lassen für Standardverzeichnis (mehrere Pfade mit Komma trennen)",
 	"localBridge.desktopAllowExec": "Lokale Befehlsausführung erlauben (--allow-exec)",

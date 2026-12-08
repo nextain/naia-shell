@@ -14,6 +14,7 @@ import {
 	registerVivariCancelHandler,
 	setVivariSessionState,
 } from "./vivari-session-monitor";
+import { isWebMode } from "./web-assets";
 
 export type LocalBridgeAdapter = string;
 
@@ -508,6 +509,49 @@ export function clearLocalBridgeToken(): void {
 	}
 }
 
+function isLoopbackTargetUrl(targetUrl: string): boolean {
+	try {
+		const parsed = new URL(targetUrl);
+		const host = parsed.hostname.toLowerCase();
+		return (
+			host === "localhost" ||
+			host === "::1" ||
+			host === "[::1]" ||
+			host.startsWith("127.")
+		);
+	} catch {
+		return false;
+	}
+}
+
+export function isWebLocalNetworkAccessError(
+	err: unknown,
+	targetUrl: string,
+): boolean {
+	const isBrowserWeb =
+		isWebMode() ||
+		(typeof window !== "undefined" &&
+			window.location?.protocol === "https:" &&
+			!("__TAURI_INTERNALS__" in window));
+	if (!isBrowserWeb) return false;
+	if (!isLoopbackTargetUrl(targetUrl)) return false;
+	if (err instanceof TypeError) return true;
+	const msg = err instanceof Error ? err.message : String(err);
+	return /failed to fetch|load failed|networkerror|network request failed/i.test(
+		msg,
+	);
+}
+
+export function formatLocalBridgeFetchError(
+	err: unknown,
+	targetUrl: string,
+): string {
+	if (isWebLocalNetworkAccessError(err, targetUrl)) {
+		return t("localBridge.lnaErrorGuidance", { url: targetUrl });
+	}
+	return err instanceof Error ? err.message : String(err);
+}
+
 export async function probeLocalBridge(
 	baseUrl: string,
 	fetchImpl: typeof fetch = fetch,
@@ -540,7 +584,7 @@ export async function probeLocalBridge(
 	} catch (err) {
 		return {
 			ok: false,
-			error: err instanceof Error ? err.message : String(err),
+			error: formatLocalBridgeFetchError(err, root),
 		};
 	}
 }
@@ -624,7 +668,7 @@ export async function pairLocalBridge(
 	} catch (err) {
 		return {
 			ok: false,
-			error: err instanceof Error ? err.message : String(err),
+			error: formatLocalBridgeFetchError(err, root),
 		};
 	}
 }
@@ -1685,11 +1729,14 @@ export function createLocalBridgeAgent(
 				});
 				return;
 			}
-			const errMsg = err instanceof Error ? err.message : String(err);
+			const isLnaError = isWebLocalNetworkAccessError(err, root);
+			const errMsg = formatLocalBridgeFetchError(err, root);
 			recordVivariSessionEvent({
 				kind: "error",
 				summary: t("localBridge.networkErrorSummary", { error: errMsg }),
-				detail: t("localBridge.networkErrorDetail", { url: root }),
+				detail: isLnaError
+					? errMsg
+					: t("localBridge.networkErrorDetail", { url: root }),
 			});
 			setVivariSessionState({
 				status: "error",

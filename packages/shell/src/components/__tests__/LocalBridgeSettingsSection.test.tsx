@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../../lib/i18n";
 import {
 	LocalBridgeSettingsSection,
 	MANUAL_BRIDGE_RUN_CMD,
@@ -12,7 +13,11 @@ import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
+	formatLocalBridgeFetchError,
+	pairLocalBridge,
+	probeLocalBridge,
 } from "../../lib/web-runtime/local-bridge-client";
+import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import {
 	getLocalBridgeAgent,
 	getWebChatEngine,
@@ -36,9 +41,13 @@ describe("LocalBridgeSettingsSection", () => {
 		setWebChatEngine("direct");
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		cleanup();
 		vi.restoreAllMocks();
+		setWebAssetsModeForTests(null);
+		await setLocale("en");
+		delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
+			.__TAURI_INTERNALS__;
 	});
 
 	it("probes bridge health and displays available adapters", async () => {
@@ -691,5 +700,80 @@ describe("LocalBridgeSettingsSection", () => {
 			"local-bridge-pair-code",
 		) as HTMLInputElement;
 		expect(pairCodeInput.value).toBe("778899");
+	});
+
+	it("shows Chrome 142+ Local Network Access guidance on fetch TypeError in web mode", async () => {
+		setWebAssetsModeForTests(true);
+		const failingFetch = vi.fn(async () => {
+			throw new TypeError("Failed to fetch");
+		}) as unknown as typeof fetch;
+
+		// English locale check
+		await setLocale("en");
+		const probeResEn = await probeLocalBridge(
+			"http://127.0.0.1:3940",
+			failingFetch,
+		);
+		expect(probeResEn.ok).toBe(false);
+		expect(probeResEn.error).toContain("Chrome 142+");
+		expect(probeResEn.error).toContain("Local Network Access");
+		expect(probeResEn.error).toContain("naia-bridge");
+
+		// Korean locale check
+		await setLocale("ko");
+		const pairResKo = await pairLocalBridge("http://127.0.0.1:3940", "123456", {
+			fetchImpl: failingFetch,
+		});
+		expect(pairResKo.ok).toBe(false);
+		expect(pairResKo.error).toContain("Chrome 142");
+		expect(pairResKo.error).toContain("로컬 네트워크 액세스");
+		expect(pairResKo.error).toContain("naia-bridge");
+
+		render(<LocalBridgeSettingsSection fetchImpl={failingFetch} />);
+		fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+
+		await waitFor(() => {
+			const status = screen.getByTestId("local-bridge-pair-status");
+			expect(status.textContent).toContain("Chrome 142");
+			expect(status.textContent).toContain("로컬 네트워크 액세스");
+		});
+
+		// In non-web desktop mode, raw error message is preserved
+		setWebAssetsModeForTests(false);
+		expect(
+			formatLocalBridgeFetchError(
+				new TypeError("Failed to fetch"),
+				"http://127.0.0.1:3940",
+			),
+		).toBe("Failed to fetch");
+	});
+
+	it("hides desktop-only local-bridge-desktop-start-btn in web mode even when __TAURI_INTERNALS__ shim exists, and renders it in desktop mode", () => {
+		// Web mode with shimmed __TAURI_INTERNALS__ (as installed by installWebRuntime)
+		setWebAssetsModeForTests(true);
+		(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+			invoke: vi.fn(async () => {
+				throw new Error("desktop_only:naia_bridge_sidecar_start");
+			}),
+		};
+
+		const { unmount } = render(<LocalBridgeSettingsSection />);
+		expect(
+			screen.queryByTestId("local-bridge-desktop-start-btn"),
+		).toBeNull();
+		expect(
+			screen.getByTestId("local-bridge-desktop-download-note"),
+		).toBeTruthy();
+		unmount();
+
+		// Desktop mode with native __TAURI_INTERNALS__
+		setWebAssetsModeForTests(false);
+		render(<LocalBridgeSettingsSection />);
+		expect(
+			screen.getByTestId("local-bridge-desktop-start-btn"),
+		).toBeTruthy();
+		expect(
+			screen.queryByTestId("local-bridge-desktop-download-note"),
+		).toBeNull();
 	});
 });

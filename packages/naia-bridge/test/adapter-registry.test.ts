@@ -373,4 +373,27 @@ setInterval(() => { process.stdout.write("tick\\n"); }, 50);
 			await fs.rm(fakeHome, { recursive: true, force: true });
 		}
 	});
+
+	it("codex buildInvocation does not combine mutually exclusive -s/--sandbox with --approve-for-me", () => {
+		const registry = new CliAdapterRegistry();
+		const codex = registry.get("codex");
+		expect(codex).toBeDefined();
+
+		const argvNoApprove = codex!.buildInvocation(
+			{ autoApprove: false },
+			{ allowAutoApprove: true },
+		);
+		expect(argvNoApprove).toContain("-s");
+		expect(argvNoApprove).toContain("workspace-write");
+		expect(argvNoApprove).not.toContain("--approve-for-me");
+
+		const argvAutoApprove = codex!.buildInvocation(
+			{ autoApprove: true },
+			{ allowAutoApprove: true },
+		);
+		expect(argvAutoApprove).toContain("--approve-for-me");
+		expect(argvAutoApprove).not.toContain("-s");
+		expect(argvAutoApprove).not.toContain("--sandbox");
+		expect(argvAutoApprove).not.toContain("workspace-write");
+	});
 });
