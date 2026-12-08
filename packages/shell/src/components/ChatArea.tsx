@@ -514,6 +514,10 @@ const ChatMessageItem = memo(function ChatMessageItem({
 			{msg.failure ? (
 				<ChatErrorNotice
 					detail={msg.failure.detail}
+					authRequired={msg.failure.authRequired}
+					onLogin={() =>
+						openWebLoginPrompt("cloud-llm", { reauthenticate: true })
+					}
 					onRetry={() => {
 						const retryText = msg.failure?.retryText ?? "";
 						if (retryText) onRetry(retryText);
@@ -852,12 +856,43 @@ export const modelToolBoundary = makeModelToolBoundary({
 function ChatErrorNotice({
 	detail,
 	onRetry,
+	authRequired,
+	onLogin,
 }: {
 	/** 원문 오류. 접힌 영역에만 둔다. */
 	detail: string;
 	/** 같은 입력을 다시 보낸다. */
 	onRetry: () => void;
+	/** 로그인 만료·미인증 오류인 경우 원문 오류 대신 로그인 안내와 로그인 버튼을 보여준다. */
+	authRequired?: boolean;
+	/** 로그인 유도 동작. */
+	onLogin?: () => void;
 }) {
+	if (authRequired) {
+		return (
+			<div
+				className="chat-error-notice chat-error-notice--auth"
+				role="alert"
+				data-testid="chat-auth-error-notice"
+			>
+				<p className="chat-error-notice__lead">
+					{t("loginPrompt.reasonCloudLlm")}
+				</p>
+				<button
+					type="button"
+					className="chat-error-notice__retry chat-error-notice__login"
+					data-testid="chat-auth-error-login-cta"
+					data-usage-event="chat-area.on-auth-login.click"
+					onClick={
+						onLogin ??
+						(() => openWebLoginPrompt("cloud-llm", { reauthenticate: true }))
+					}
+				>
+					{t("loginPrompt.loginCta")}
+				</button>
+			</div>
+		);
+	}
 	return (
 		<div className="chat-error-notice" role="alert">
 			<p className="chat-error-notice__lead">{t("chat.answerFailed.lead")}</p>
@@ -4019,14 +4054,33 @@ export function ChatArea({
 		} catch (err) {
 			const errStr = String(err);
 			settleInstalledAppReply("", errStr);
-			if (errStr.includes("Naia provider requires")) {
+			const isWebNaiaAuthErr =
+				isWebMode() &&
+				!isKioskDemo() &&
+				(errStr.includes("Naia provider requires") ||
+					(activeProvider === "nextain" &&
+						/\b(?:PROVIDER_LOGIN_REQUIRED|PROVIDER_AUTH_EXPIRED|401)\b|invalid api key|unauthorized/i.test(
+							errStr,
+						)));
+			if (isWebNaiaAuthErr) {
 				finishStreamingWithVoiceTail();
 				finishLocalVoicePrebuffer();
-				if (isWebMode() && !isKioskDemo()) {
-					openWebLoginPrompt("cloud-llm");
-				} else {
-					setShowNoAuthModal(true);
-				}
+				markNaiaKeyUnauthorized();
+				openWebLoginPrompt("cloud-llm", { reauthenticate: true });
+				useChatStore.getState().addMessage({
+					role: "assistant",
+					content: "",
+					failure: {
+						detail: errStr,
+						retryText: lastSentTextRef.current,
+						authRequired: true,
+					},
+				});
+				completeCurrentRequest(requestId);
+			} else if (errStr.includes("Naia provider requires")) {
+				finishStreamingWithVoiceTail();
+				finishLocalVoicePrebuffer();
+				setShowNoAuthModal(true);
 				completeCurrentRequest(requestId);
 			} else {
 				if (
@@ -5231,35 +5285,42 @@ export function ChatArea({
 				// wire codes. Flip the account to a re-login state the same way a
 				// balance-endpoint 401 does, instead of leaving it "connected" with
 				// just a failed message bubble.
-				if (isNaiaAuthWireError(chunk.code)) {
-					const cfg = loadConfig();
-					const errProvider = cfg
-						? (effectiveMainRole(cfg).provider ?? cfg.provider)
-						: undefined;
-					if (errProvider === "nextain") {
-						if (
-							chunk.code === "PROVIDER_AUTH_EXPIRED" ||
-							Boolean(cfg?.naiaKey)
-						) {
-							markNaiaKeyUnauthorized();
-						} else {
-							const authEpoch = localRetryRevision.current;
-							void getNaiaKeySecure()
-								.then((secureKey) => {
-									if (localRetryRevision.current !== authEpoch) return;
-									if (secureKey) {
-										markNaiaKeyUnauthorized();
-									} else if (isMasWebCore()) {
-										setShowNoAuthModal(true);
-									}
-								})
-								.catch(() => {
-									if (localRetryRevision.current !== authEpoch) return;
-									if (isMasWebCore()) {
-										setShowNoAuthModal(true);
-									}
-								});
-						}
+				const cfg = loadConfig();
+				const errProvider = cfg
+					? (effectiveMainRole(cfg).provider ?? cfg.provider)
+					: activeProvider;
+				const isNaiaAuthError =
+					errProvider === "nextain" &&
+					!isKioskDemo() &&
+					(isNaiaAuthWireError(chunk.code) ||
+						/\b401\b|invalid api key|unauthorized/i.test(chunk.message ?? ""));
+				const webAuthFailure = isNaiaAuthError && isWebMode();
+				if (webAuthFailure) {
+					markNaiaKeyUnauthorized();
+					openWebLoginPrompt("cloud-llm", { reauthenticate: true });
+				} else if (isNaiaAuthError) {
+					if (
+						chunk.code === "PROVIDER_AUTH_EXPIRED" ||
+						Boolean(cfg?.naiaKey)
+					) {
+						markNaiaKeyUnauthorized();
+					} else {
+						const authEpoch = localRetryRevision.current;
+						void getNaiaKeySecure()
+							.then((secureKey) => {
+								if (localRetryRevision.current !== authEpoch) return;
+								if (secureKey) {
+									markNaiaKeyUnauthorized();
+								} else if (isMasWebCore()) {
+									setShowNoAuthModal(true);
+								}
+							})
+							.catch(() => {
+								if (localRetryRevision.current !== authEpoch) return;
+								if (isMasWebCore()) {
+									setShowNoAuthModal(true);
+								}
+							});
 					}
 				}
 				flushThinkingStream();
@@ -5296,6 +5357,7 @@ export function ChatArea({
 					failure: {
 						detail: failureDetail,
 						retryText: lastSentTextRef.current,
+						...(webAuthFailure ? { authRequired: true } : {}),
 					},
 				});
 				finishLocalVoicePrebuffer();

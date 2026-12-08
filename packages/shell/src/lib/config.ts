@@ -1326,10 +1326,88 @@ const _INSTANCE_MODE = naiaLaunchMode({
 });
 const _INSTANCE = resolveNaiaInstance(_INSTANCE_MODE);
 
-export const LAB_GATEWAY_URL =
-	_INSTANCE_MODE === "dev"
-		? (import.meta.env.VITE_NAIA_DEV_GATEWAY_URL as string) || _INSTANCE.api
-		: (import.meta.env.VITE_NAIA_GATEWAY_URL as string) || _INSTANCE.api;
+export interface RuntimeGatewayUrlOptions {
+	location?: Pick<Location, "protocol" | "hostname" | "origin"> | null;
+	isTauri?: boolean;
+	isWeb?: boolean;
+	instanceMode?: "dev" | "prod";
+	devGatewayUrl?: string;
+	gatewayUrl?: string;
+}
+
+function isCanonicalProdGatewayUrl(url: string): boolean {
+	const normalized = url.trim().replace(/\/+$/u, "").toLowerCase();
+	return (
+		normalized === NAIA_INSTANCE_URLS.prod.api.toLowerCase() ||
+		normalized === "https://api.naia.land"
+	);
+}
+
+/**
+ * Resolve the Naia any-llm gateway URL at runtime.
+ *
+ * - Browser HTTP(S) non-Tauri sessions on `dev.naia.land` or `*.dev.naia.land`
+ *   always resolve to the dev gateway (`VITE_NAIA_DEV_GATEWAY_URL` or
+ *   `https://api-dev.naia.land`) even when the web bundle was built without
+ *   `VITE_NAIA_USE_DEV_GATEWAY=1` or with a prod `VITE_NAIA_GATEWAY_URL`.
+ * - Desktop Tauri and prod `www.naia.land` / `*.naia.land` sessions preserve
+ *   build-time `_INSTANCE_MODE` / env resolution identically.
+ */
+export function resolveRuntimeGatewayUrl(
+	opts?: RuntimeGatewayUrlOptions,
+): string {
+	const devGatewayUrl = (
+		opts?.devGatewayUrl ??
+		(import.meta.env.VITE_NAIA_DEV_GATEWAY_URL as string | undefined) ??
+		""
+	)
+		.trim()
+		.replace(/\/+$/u, "");
+	const gatewayUrl = (
+		opts?.gatewayUrl ??
+		(import.meta.env.VITE_NAIA_GATEWAY_URL as string | undefined) ??
+		""
+	)
+		.trim()
+		.replace(/\/+$/u, "");
+
+	const isWeb = opts?.isWeb ?? isWebMode();
+	const explicitLocation = Boolean(opts && "location" in opts);
+	const hasTauriGlobal =
+		!isWeb &&
+		typeof window !== "undefined" &&
+		("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+	const isTauri = opts?.isTauri ?? (explicitLocation ? false : hasTauriGlobal);
+
+	if (!isTauri) {
+		const loc = explicitLocation
+			? opts?.location
+			: typeof window !== "undefined"
+				? window.location
+				: null;
+		const protocol = (loc?.protocol ?? "").toLowerCase();
+		const hostname = (loc?.hostname ?? "").toLowerCase();
+		const isHttpBrowser = protocol === "http:" || protocol === "https:";
+		if (
+			isHttpBrowser &&
+			(hostname === "dev.naia.land" || hostname.endsWith(".dev.naia.land"))
+		) {
+			if (devGatewayUrl) return devGatewayUrl;
+			if (gatewayUrl && !isCanonicalProdGatewayUrl(gatewayUrl)) {
+				return gatewayUrl;
+			}
+			return NAIA_INSTANCE_URLS.dev.api;
+		}
+	}
+
+	const mode = opts?.instanceMode ?? _INSTANCE_MODE;
+	const instance = resolveNaiaInstance(mode);
+	return mode === "dev"
+		? devGatewayUrl || instance.api
+		: gatewayUrl || instance.api;
+}
+
+export const LAB_GATEWAY_URL = resolveRuntimeGatewayUrl();
 
 /** Dev-only gateway URL (always the canonical dev API, regardless of mode). */
 export const DEV_GATEWAY_URL =
@@ -1363,6 +1441,7 @@ export function resolveRuntimeWebBaseUrl(
 
 	const explicitLocation = Boolean(opts && "location" in opts);
 	const hasTauriGlobal =
+		!isWebMode() &&
 		typeof window !== "undefined" &&
 		("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
 	const isTauri = opts?.isTauri ?? (explicitLocation ? false : hasTauriGlobal);

@@ -105,7 +105,7 @@ export interface ChatMessage {
 	 * 사용자 말로 된 안내와 재시도 버튼으로 그려진다. `detail` 은 접힌 영역에
 	 * 두는 원문이고, `retryText` 는 같은 입력을 다시 보내기 위한 사용자 발화다.
 	 */
-	failure?: { detail: string; retryText: string };
+	failure?: { detail: string; retryText: string; authRequired?: boolean };
 }
 
 // === Agent Protocol (stdin/stdout JSON lines) ===

@@ -5,8 +5,10 @@ import {
 	CONFIG_STORAGE_KEY,
 	LAB_GATEWAY_URL,
 	loadConfig,
+	resolveRuntimeWebBaseUrl,
 	saveConfig,
 } from "../config";
+import { NAIA_INSTANCE_URLS } from "../naia-instance-urls";
 import { getLocale } from "../i18n";
 import {
 	isCapacitorNativeRuntime,
@@ -96,11 +98,28 @@ export function setWebLoginRequiredForTests(value: boolean | null): void {
 
 /**
  * 웹판 로그인 기준 주소.
- * 우선순위: `envOverride` → `VITE_NAIA_WEB_LOGIN_BASE` → `VITE_NAIA_WEB_BASE_URL` → 정식 서비스 기본값(`https://naia.land`).
+ * 우선순위: `envOverride` → 런타임 `dev.naia.land` 호스트 → `VITE_NAIA_WEB_LOGIN_BASE` → `VITE_NAIA_WEB_BASE_URL` → 런타임 `*.naia.land` 호스트 → 정식 서비스 기본값(`https://naia.land`).
  */
 export function getWebLoginBaseUrl(envOverride?: string): string {
+	const explicitOverride = envOverride?.trim().replace(/\/+$/, "");
+	if (explicitOverride && explicitOverride.length > 0) {
+		return explicitOverride;
+	}
+
+	const runtimeHost =
+		typeof window !== "undefined"
+			? (window.location?.hostname ?? "").toLowerCase()
+			: "";
+	if (
+		runtimeHost === "dev.naia.land" ||
+		runtimeHost.endsWith(".dev.naia.land")
+	) {
+		return resolveRuntimeWebBaseUrl({
+			fallback: NAIA_INSTANCE_URLS.dev.web,
+		});
+	}
+
 	const candidates = [
-		envOverride,
 		import.meta.env.VITE_NAIA_WEB_LOGIN_BASE as string | undefined,
 		import.meta.env.VITE_NAIA_WEB_BASE_URL as string | undefined,
 	];
@@ -110,6 +129,16 @@ export function getWebLoginBaseUrl(envOverride?: string): string {
 			return trimmed;
 		}
 	}
+
+	if (
+		runtimeHost === "www.naia.land" ||
+		runtimeHost.endsWith(".naia.land")
+	) {
+		return resolveRuntimeWebBaseUrl({
+			fallback: DEFAULT_WEB_LOGIN_BASE_URL,
+		});
+	}
+
 	return DEFAULT_WEB_LOGIN_BASE_URL;
 }
 
