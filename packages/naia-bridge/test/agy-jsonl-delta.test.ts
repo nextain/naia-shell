@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defaultExtractSessionId } from "../src/adapter-registry.js";
-import { createAgyJsonlLineParser, validateSessionId } from "../src/adapters.js";
+import {
+	createAgyJsonlLineParser,
+	sanitizeTelemetryText,
+	validateSessionId,
+} from "../src/adapters.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
 
 // Real `agy --input-format stream-json --output-format stream-json` NDJSON fixture
@@ -965,5 +969,201 @@ process.stdin.on("end", () => {
 		expect(combined).toContain("Bearer [REDACTED]");
 		expect(combined).toContain("https://[REDACTED]@internal.example.com/api");
 		expect(combined).toContain("[REDACTED_KEY]");
+	});
+
+	it("avoids ReDoS and query-param over-redaction in sanitizeTelemetryText (HIGH-1, LOW-4)", () => {
+		const t0 = performance.now();
+		const res1 = sanitizeTelemetryText("a".repeat(200_000), 200);
+		const elapsed1 = performance.now() - t0;
+		expect(elapsed1).toBeLessThan(100);
+		expect(res1.length).toBe(201); // 200 chars + ellipsis
+
+		const t1 = performance.now();
+		const res2 = sanitizeTelemetryText(`http://${"a".repeat(200_000)}`, 200);
+		const elapsed2 = performance.now() - t1;
+		expect(elapsed2).toBeLessThan(100);
+		expect(res2.startsWith("http://aaaa")).toBe(true);
+
+		expect(sanitizeTelemetryText("https://api.example.com?email=alice@example.com", 200)).toBe(
+			"https://api.example.com?email=alice@example.com",
+		);
+		expect(sanitizeTelemetryText("https://alice:p@ss@host/v1", 200)).toBe(
+			"https://[REDACTED]@host/v1",
+		);
+	});
+
+	it("line-buffers chunk-split stderr so secrets split across chunks never leak (MEDIUM-1)", async () => {
+		const mockSplitStderr = path.join(binDir, "mock-split-stderr.mjs");
+		await fs.writeFile(
+			mockSplitStderr,
+			`#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => {
+  const chunks = [
+    "https://alice:hunter",
+    "2@internal.example.com\\nAuthorization: Bea",
+    "rer secret_tok_123456\\n",
+    "tail https://bob:pw",
+    "99@db.internal.local"
+  ];
+  let idx = 0;
+  function writeNext() {
+    if (idx >= chunks.length) {
+      process.exitCode = 1;
+      return;
+    }
+    process.stderr.write(chunks[idx++]);
+    setTimeout(writeNext, 5);
+  }
+  writeNext();
+});
+`,
+			{ mode: 0o755 },
+		);
+
+		handle = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			workspaceAllow: [workspaceDir],
+			resolveCliBin: (id) => (id === "agy" ? mockSplitStderr : null),
+		});
+		const token = await pairAndGetToken(handle.port, handle.pairingCode);
+
+		const res = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				requestId: "req-stderr-split",
+				adapter: "agy",
+				prompt: "hi",
+				cwd: workspaceDir,
+			}),
+		});
+		expect(res.status).toBe(200);
+		const events = parseSseEvents(await res.text());
+		const stderrTexts = events
+			.filter((e) => e.event === "stderr")
+			.map((e) => String(e.data.text ?? ""));
+		const errEvent = events.find((e) => e.event === "error");
+		const allOutput = [...stderrTexts, String(errEvent?.data.message ?? "")].join("\n");
+
+		expect(stderrTexts.length).toBe(3);
+		expect(allOutput).not.toContain("alice:hunter2");
+		expect(allOutput).not.toContain("hunter2");
+		expect(allOutput).not.toContain("secret_tok_123456");
+		expect(allOutput).not.toContain("bob:pw99");
+		expect(allOutput).toContain("https://[REDACTED]@internal.example.com");
+		expect(allOutput).toContain("Authorization: Bearer [REDACTED]");
+		expect(allOutput).toContain("https://[REDACTED]@db.internal.local");
+		expect(errEvent?.data.code).toBe("process_exited_nonzero");
+	});
+
+	it("does not leak truncated JSON to onDelta while keeping plain text passthrough (LOW-1)", () => {
+		const deltas: string[] = [];
+		const statuses: Array<{ stage: string; summary: string; detail?: string }> = [];
+		const parser = createAgyJsonlLineParser({
+			onDelta: (text) => deltas.push(text),
+			onStatus: (stage, summary, detail) => statuses.push({ stage, summary, detail }),
+		});
+
+		parser.feedLine(
+			'{"event":"step_update","step_update":{"step_type":"thought","text_delta":"secret truncated',
+			false,
+		);
+		parser.feedLine("plain non-json text", true);
+
+		expect(deltas).toEqual(["plain non-json text\n"]);
+		expect(deltas.join("")).not.toContain("secret truncated");
+		expect(statuses.some((s) => s.stage === "parse_warning")).toBe(true);
+	});
+
+	it("fails closed on oversized non-JSON line in agy JSONL mode (LOW-2)", async () => {
+		const mockOversizedPlain = path.join(binDir, "mock-oversized-plain.mjs");
+		await fs.writeFile(
+			mockOversizedPlain,
+			`#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => {
+  const payload = "X".repeat(600 * 1024) + "\\n";
+  process.stdout.write(payload);
+});
+`,
+			{ mode: 0o755 },
+		);
+
+		handle = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			workspaceAllow: [workspaceDir],
+			resolveCliBin: (id) => (id === "agy" ? mockOversizedPlain : null),
+		});
+		const token = await pairAndGetToken(handle.port, handle.pairingCode);
+
+		const res = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				requestId: "req-oversized-plain",
+				adapter: "agy",
+				prompt: "hi",
+				cwd: workspaceDir,
+			}),
+		});
+		expect(res.status).toBe(200);
+		const events = parseSseEvents(await res.text());
+		expect(events.find((e) => e.event === "done")).toBeUndefined();
+		const errEvent = events.find((e) => e.event === "error");
+		expect(errEvent?.data.code).toBe("cli_error");
+		expect(String(errEvent?.data.message ?? "")).toContain("exceeded maximum line buffer size");
+	});
+
+	it("checks top-level result status/error fallbacks and step.conversation_id (LOW-3)", () => {
+		const protocolErrors: string[] = [];
+		const parser1 = createAgyJsonlLineParser({
+			onDelta: () => {},
+			onProtocolError: (msg) => protocolErrors.push(msg),
+		});
+		parser1.feedLine(
+			JSON.stringify({
+				event: "result",
+				status: "FAILED",
+				result: { response: "" },
+			}),
+			true,
+		);
+		expect(protocolErrors[0]).toContain("FAILED");
+		expect(parser1.getError()).toContain("FAILED");
+
+		const parser2 = createAgyJsonlLineParser({
+			onDelta: () => {},
+		});
+		parser2.feedLine(
+			JSON.stringify({
+				event: "result",
+				error: "Top-level error string",
+				result: {},
+			}),
+			true,
+		);
+		expect(parser2.getError()).toContain("Top-level error string");
+
+		expect(
+			defaultExtractSessionId(
+				JSON.stringify({
+					event: "step_update",
+					step: { conversation_id: "conv-alt-step-1" },
+				}),
+			),
+		).toBe("conv-alt-step-1");
+		expect(
+			defaultExtractSessionId(
+				JSON.stringify({
+					event: "other_event",
+					step: { conversation_id: "should-not-match" },
+				}),
+			),
+		).toBeNull();
 	});
 });

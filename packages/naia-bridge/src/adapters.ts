@@ -393,13 +393,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 const ANSI_ESCAPE_RE =
 	/(?:\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])|\x9b[0-?]*[ -/]*[@-~])/g;
-const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s]+@/g;
+const URL_USERINFO_RE =
+	/(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/)[^/\s?#,"'<>]+@/g;
 const TELEMETRY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]+/g;
 const MAX_LINE_BUFFER_CHARS = 512 * 1024;
+const MAX_STDERR_LINE_BUF_CHARS = 4096;
 
-function sanitizeTelemetryText(input: string, maxLen?: number): string {
+export function sanitizeTelemetryText(input: string, maxLen?: number): string {
+	const bound = Math.max((maxLen ?? 0) * 4, 4096);
+	const bounded = input.length > bound ? input.slice(0, bound) : input;
 	const cleaned = redactSecretString(
-		input.replace(ANSI_ESCAPE_RE, "").replace(URL_USERINFO_RE, "$1[REDACTED]@"),
+		bounded.replace(ANSI_ESCAPE_RE, "").replace(URL_USERINFO_RE, "$1[REDACTED]@"),
 	)
 		.replace(TELEMETRY_CONTROL_CHAR_RE, " ")
 		.trim();
@@ -472,7 +476,7 @@ export function createAgyJsonlLineParser(
 			try {
 				parsed = JSON.parse(trimmed);
 			} catch {
-				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				callbacks.onStatus?.("parse_warning", "불완전한 CLI JSON 출력 무시");
 				return;
 			}
 
@@ -576,15 +580,25 @@ export function createAgyJsonlLineParser(
 					emittedAssistantText = true;
 					callbacks.onDelta(responseText);
 				}
-				const status = typeof resObj.status === "string" ? resObj.status.trim() : "";
+				const status =
+					typeof resObj.status === "string" && resObj.status.trim().length > 0
+						? resObj.status.trim()
+						: typeof parsed.status === "string"
+							? parsed.status.trim()
+							: "";
 				const hasStatusError = status.length > 0 && status.toUpperCase() !== "SUCCESS";
 				const hasErrorFlag = resObj.is_error === true || parsed.is_error === true;
-				const hasErrorField =
+				const hasResErrorField =
 					resObj.error !== undefined &&
 					resObj.error !== null &&
 					resObj.error !== false &&
 					resObj.error !== "";
-				if (hasStatusError || hasErrorFlag || hasErrorField) {
+				const hasTopErrorField =
+					parsed.error !== undefined &&
+					parsed.error !== null &&
+					parsed.error !== false &&
+					parsed.error !== "";
+				if (hasStatusError || hasErrorFlag || hasResErrorField || hasTopErrorField) {
 					const cleanStatus = status ? sanitizeTelemetryText(status, 60) : "ERROR";
 					const rawErr =
 						extractErrorMessage(resObj.error) ||
@@ -983,6 +997,7 @@ export class ExecutionManager {
 			let totalBytes = 0;
 			let exceededLimit = false;
 			let stderrTail = "";
+			let stderrLineBuf = "";
 			let lineBuf = "";
 			let lineSearchOffset = 0;
 			let oversizedLineActive = false;
@@ -1034,10 +1049,8 @@ export class ExecutionManager {
 				lineSearchOffset = lineBuf.length;
 				if (lineBuf.length > MAX_LINE_BUFFER_CHARS) {
 					if (extra?.onJsonlLine) {
-						if (lineBuf.trimStart().startsWith("{")) {
-							oversizedJsonlError ??=
-								"CLI JSONL output line exceeded maximum line buffer size";
-						}
+						oversizedJsonlError ??=
+							"CLI JSONL output line exceeded maximum line buffer size";
 						oversizedLineActive = true;
 						lineBuf = "";
 						lineSearchOffset = 0;
@@ -1111,15 +1124,41 @@ export class ExecutionManager {
 				}
 			});
 
+			const emitStderrLine = (rawLine: string) => {
+				const sanitized = sanitizeTelemetryText(rawLine, 500);
+				if (sanitized.length === 0) return;
+				stderrTail = (stderrTail ? `${stderrTail}\n${sanitized}` : sanitized).slice(-2048);
+				if (!finished) {
+					callbacks.onStderr?.(sanitized);
+				}
+			};
+
+			const feedStderrBuffer = (text: string) => {
+				if (text.length === 0) return;
+				stderrLineBuf += text;
+				while (true) {
+					const nlIdx = stderrLineBuf.indexOf("\n");
+					if (nlIdx !== -1) {
+						const lineEnd =
+							nlIdx > 0 && stderrLineBuf.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+						const line = stderrLineBuf.slice(0, lineEnd);
+						stderrLineBuf = stderrLineBuf.slice(nlIdx + 1);
+						emitStderrLine(line);
+						continue;
+					}
+					if (stderrLineBuf.length >= MAX_STDERR_LINE_BUF_CHARS) {
+						const chunk = stderrLineBuf.slice(0, MAX_STDERR_LINE_BUF_CHARS);
+						stderrLineBuf = stderrLineBuf.slice(MAX_STDERR_LINE_BUF_CHARS);
+						emitStderrLine(chunk);
+						continue;
+					}
+					break;
+				}
+			};
+
 			child.stderr?.on("data", (chunk: Buffer) => {
 				const text = stderrDecoder.decode(chunk, { stream: true });
-				stderrTail = (stderrTail + text).slice(-2048);
-				if (!finished) {
-					const sanitized = sanitizeTelemetryText(text, 500);
-					if (sanitized.length > 0) {
-						callbacks.onStderr?.(sanitized);
-					}
-				}
+				feedStderrBuffer(text);
 			});
 
 			child.on("error", (err) => {
@@ -1158,13 +1197,14 @@ export class ExecutionManager {
 				}
 				const trailingStderr = stderrDecoder.decode();
 				if (trailingStderr.length > 0) {
-					stderrTail = (stderrTail + trailingStderr).slice(-2048);
-					if (!finished) {
-						const sanitized = sanitizeTelemetryText(trailingStderr, 500);
-						if (sanitized.length > 0) {
-							callbacks.onStderr?.(sanitized);
-						}
-					}
+					feedStderrBuffer(trailingStderr);
+				}
+				if (stderrLineBuf.length > 0) {
+					const finalStderrLine = stderrLineBuf.endsWith("\r")
+						? stderrLineBuf.slice(0, -1)
+						: stderrLineBuf;
+					stderrLineBuf = "";
+					emitStderrLine(finalStderrLine);
 				}
 				if (useLineBuffer && !oversizedLineActive && lineBuf.length > 0) {
 					const finalLine = lineBuf.endsWith("\r") ? lineBuf.slice(0, -1) : lineBuf;

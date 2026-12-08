@@ -171,10 +171,10 @@ export function defaultExtractSessionId(
 		}
 		const eventName = Object.hasOwn(record, "event") ? record.event : undefined;
 		if (eventName === "step_update") {
-			const nested = normalizeValidSessionId(
-				readNestedString(record, "step_update.conversation_id"),
-			);
-			if (nested) return nested;
+			for (const stepPath of ["step_update.conversation_id", "step.conversation_id"]) {
+				const nested = normalizeValidSessionId(readNestedString(record, stepPath));
+				if (nested) return nested;
+			}
 		} else if (eventName === "result") {
 			const nested = normalizeValidSessionId(
 				readNestedString(record, "result.conversation_id"),
