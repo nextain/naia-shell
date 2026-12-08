@@ -682,7 +682,7 @@ export function BgmPlayer({ naia }: Props) {
 			: null;
 	const mobilePanelMinHeight =
 		typeof window !== "undefined"
-			? Math.min(460, Math.max(360, window.innerHeight - 140))
+			? Math.min(460, Math.max(260, window.innerHeight - 100))
 			: 440;
 	const effectiveYtAppHeight =
 		mobileYtDockMode === "panel"
@@ -3285,6 +3285,15 @@ export function BgmPlayer({ naia }: Props) {
 										{t("bgm.showCaptions")}
 									</label>
 								</div>
+								{youtubeNotice && !playing && (
+									<div
+										className="bgm-yt-status bgm-yt-status--mobile-hint"
+										data-testid="bgm-youtube-panel-notice"
+										role="status"
+									>
+										{youtubeNotice}
+									</div>
+								)}
 								{mobileYtDockMode === "panel" && (
 									<div
 										ref={mobileYtSlotRef}

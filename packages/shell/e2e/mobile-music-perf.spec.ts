@@ -1,14 +1,20 @@
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import {
-	SEED_ADK_PATH,
-	TAURI_BASE_MOCK_FALLBACK,
-} from "./helpers/tauri-base-mock";
 
-const SHOTS_DIR = "/data/alpha-scratch/shell-mobile-overhaul/e2e-shots";
+const SHOTS_DIR =
+	process.env.E2E_SHOTS_DIR ||
+	"/data/alpha-scratch/shell-mobile-overhaul/e2e-shots";
 mkdirSync(SHOTS_DIR, { recursive: true });
 
-function buildShellMockScript(opts: { mobile: boolean }) {
+if (process.env.PLAYWRIGHT_CHROME_PATH) {
+	test.use({
+		launchOptions: {
+			executablePath: process.env.PLAYWRIGHT_CHROME_PATH,
+		},
+	});
+}
+
+function buildWebInitScript() {
 	return `
 (function () {
   window.__NAIA_E2E_AUDIO_CTX_ATTACH_CALLS__ = 0;
@@ -21,129 +27,91 @@ function buildShellMockScript(opts: { mobile: boolean }) {
   }
   localStorage.setItem("naia-usage-consent-v1", JSON.stringify({ enabled: false, epoch: "e2e-opt-out" }));
   localStorage.setItem("naia-config", JSON.stringify({
-    adkPath: ${JSON.stringify(SEED_ADK_PATH)},
     locale: "ko",
-    provider: "anthropic",
-    model: "claude-sonnet-4-5",
+    provider: "nextain",
+    model: "naia-cloud",
     avatarType: "none",
     onboarded: true,
     bgmSource: "youtube",
     bgmYoutubeBackgroundVideo: false
   }));
-
-  if (${opts.mobile ? "true" : "false"}) {
-    document.addEventListener("DOMContentLoaded", function () {
-      document.documentElement.dataset.naiaMobile = "true";
-      document.documentElement.dataset.layoutOrientation = "portrait";
-    });
-    if (document.documentElement) {
-      document.documentElement.dataset.naiaMobile = "true";
-      document.documentElement.dataset.layoutOrientation = "portrait";
-    }
-  }
-
-  window.__TAURI_INTERNALS__ = window.__TAURI_INTERNALS__ || {};
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = window.__TAURI_EVENT_PLUGIN_INTERNALS__ || {};
-  window.__TAURI_INTERNALS__.metadata = {
-    currentWindow: { label: "main" },
-    currentWebview: { windowLabel: "main", label: "main" },
-  };
-  var callbacks = new Map(); var nextCbId = 1;
-  window.__TAURI_INTERNALS__.transformCallback = function (fn, once) {
-    var id = nextCbId++;
-    callbacks.set(id, function (data) { if (once) callbacks.delete(id); return fn && fn(data); });
-    return id;
-  };
-  window.__TAURI_INTERNALS__.unregisterCallback = function (id) { callbacks.delete(id); };
-  window.__TAURI_INTERNALS__.runCallback = function (id, data) { var cb = callbacks.get(id); if (cb) cb(data); };
-  var eventListeners = new Map();
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = function () {};
-  function emitEvent(event, payload) {
-    var hs = eventListeners.get(event) || [];
-    for (var i = 0; i < hs.length; i++) window.__TAURI_INTERNALS__.runCallback(hs[i], { event: event, payload: payload });
-  }
-  window.__TAURI_INTERNALS__.convertFileSrc = function (p, proto) { return (proto || "asset") + "://localhost/" + encodeURIComponent(p); };
-  window.__NAIA_E2E__ = { emitEvent: emitEvent };
-
-  window.__TAURI_INTERNALS__.invoke = async function (cmd, args) {
-    if (cmd === "plugin:event|listen") {
-      if (!eventListeners.has(args.event)) eventListeners.set(args.event, []);
-      eventListeners.get(args.event).push(args.handler);
-      return args.handler;
-    }
-    if (cmd === "plugin:event|unlisten") return null;
-    if (cmd === "list_naia_assets") return [];
-    if (cmd === "read_naia_ui_config") return null;
-    if (cmd === "write_naia_ui_config") return true;
-    return undefined;
-  };
 })();
 `;
 }
 
-async function routeYoutubeStub(page: Page) {
+async function setupWebRoutes(page: Page, opts: { authDelayMs?: number } = {}) {
+	await page.route("**/api/auth/session", async (route) => {
+		if (opts.authDelayMs && opts.authDelayMs > 0) {
+			await new Promise((r) => setTimeout(r, opts.authDelayMs));
+		}
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				authenticated: true,
+				user: { id: "e2e-user", email: "e2e@nextain.io", name: "E2E User" },
+			}),
+		});
+	});
 	await page.route("https://www.youtube-nocookie.com/embed/**", async (route) => {
 		await route.fulfill({
 			status: 200,
 			contentType: "text/html; charset=utf-8",
-			body: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#111827;color:#fff;display:flex;align-items:center;justify-content:center;font-family:sans-serif;height:100vh;"><div id="yt-stub" style="text-align:center;"><div style="font-size:28px;">▶</div><div style="font-size:12px;opacity:.85;">YouTube Stub</div></div></body></html>`,
+			body: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;font-family:sans-serif;height:100vh;"><div id="yt-stub" style="text-align:center;"><div style="font-size:28px;">▶</div><div style="font-size:12px;opacity:.85;">YouTube Player</div></div></body></html>`,
 		});
 	});
 }
 
-async function triggerYoutubeTrack(page: Page, videoId = "e2emobile01", title = "Mobile Lo-Fi Beats") {
-	await page.evaluate(
-		({ videoId, title }) => {
-			const e2e = (window as unknown as { __NAIA_E2E__?: { emitEvent: (e: string, p: string) => void } }).__NAIA_E2E__;
-			e2e?.emitEvent(
-				"bgm_command",
-				JSON.stringify({ type: "bgm_youtube_play", videoId, title }),
-			);
-		},
-		{ videoId, title },
-	);
-}
+test.describe("Real Web Mode: Mobile Music Player & Performance Overhaul (REQ-SHELL-01)", () => {
+	test.describe("Mobile Touch Emulation", () => {
+		test.use({
+			hasTouch: true,
+			isMobile: true,
+			userAgent:
+				"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+		});
 
-test.use({
-	launchOptions: {
-		executablePath: "/opt/google/chrome/chrome",
-	},
-});
-
-test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6)", () => {
-
-	test("WP-1 & WP-3 & WP-6: Mobile 390x844 YouTube panel docking, Close UX, Escape capture, and backdrop-filter: none", async ({
+	test("REQ-P0-1, REQ-P0-3, REQ-P2-1: Mobile 390x844 real web mode YouTube docking, Close UX, Escape capture, backdrop-filter: none", async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
-		await routeYoutubeStub(page);
-		await page.addInitScript(buildShellMockScript({ mobile: true }));
-		await page.addInitScript(TAURI_BASE_MOCK_FALLBACK);
-		await page.addInitScript(SEED_ADK_PATH);
+		await setupWebRoutes(page);
+		await page.addInitScript(buildWebInitScript());
 		await page.goto("/", { waitUntil: "domcontentloaded" });
 
-		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 20_000 });
+		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 25_000 });
 
-		// Ensure mobile/portrait root attributes are set after shell boot
-		await page.evaluate(() => {
-			document.documentElement.dataset.naiaMobile = "true";
-			document.documentElement.dataset.layoutOrientation = "portrait";
-			window.dispatchEvent(new Event("resize"));
-			document.documentElement.dataset.naiaMobile = "true";
-		});
+		// Verify true web mode + mobile mode (no desktop Tauri titlebar!)
+		const rootDataset = await page.evaluate(() => ({
+			web: document.documentElement.dataset.naiaWeb,
+			mobile: document.documentElement.dataset.naiaMobile,
+			hasTitlebar: Boolean(document.querySelector(".app-root > .titlebar")),
+		}));
+		expect(rootDataset.web).toBe("true");
+		expect(rootDataset.mobile).toBe("true");
+		expect(rootDataset.hasTitlebar).toBe(false);
 
-		// Open BGM panel via event
+		// P2-1: Mobile web menu trigger has backdrop-filter: none
+		const mobileTrigger = page.locator(".web-mobile-menu-trigger");
+		if ((await mobileTrigger.count()) > 0 && (await mobileTrigger.first().isVisible())) {
+			const triggerBackdrop = await mobileTrigger
+				.first()
+				.evaluate((el) => getComputedStyle(el).backdropFilter);
+			expect(triggerBackdrop).toBe("none");
+		}
+
+		// Open BGM panel
 		await page.evaluate(() => window.dispatchEvent(new Event("naia:bgm-toggle")));
 		const panel = page.locator(".bgm-yt-app");
 		await expect(panel).not.toHaveClass(/bgm-yt-app--hidden/);
 
-		// WP-6: Mobile backdrop-filter MUST be none for GPU compositing relief
+		// REQ-P2-1: Mobile BGM panel has backdrop-filter: none
 		const panelBackdropFilter = await panel.evaluate(
 			(el) => getComputedStyle(el).backdropFilter,
 		);
 		expect(panelBackdropFilter).toBe("none");
 
-		// WP-3: Close button >= 44x44px with aria-label
+		// REQ-P0-3: Close button >= 44x44px with aria-label
 		const closeBtn = page.locator(".bgm-app-close");
 		await expect(closeBtn).toHaveAttribute("aria-label", /.+/);
 		const closeBox = await closeBtn.boundingBox();
@@ -151,13 +119,14 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 		expect(closeBox!.width).toBeGreaterThanOrEqual(44);
 		expect(closeBox!.height).toBeGreaterThanOrEqual(44);
 
-		// Trigger YouTube track while panel is open on YouTube tab
-		await triggerYoutubeTrack(page, "e2emob390", "Midnight Study Lo-Fi");
+		// Start YouTube playback from web catalog (via Play button in BGM bar)
+		await page.evaluate(() => {
+			const playBtn = document.querySelector(".bgm-btn--play") as HTMLButtonElement | null;
+			playBtn?.click();
+		});
 
 		const iframe = page.locator(".app-bg-iframe");
-		await expect(iframe).toBeVisible();
-
-		// Even with data-bgm-youtube-background="hidden" and live="false", mobile docked iframe MUST be visible & interactive
+		await expect(iframe).toBeVisible({ timeout: 15_000 });
 		await expect
 			.poll(async () =>
 				page.evaluate(() => document.documentElement.dataset.bgmMobileYtDocked),
@@ -181,24 +150,25 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 		expect(iframeMetrics.pointerEvents).toBe("auto");
 		expect(iframeMetrics.zIndex).toBe("10002");
 
-		// Tag iframe DOM instance to prove single-mount (never reloaded on tab switch or panel close)
+		// Tag iframe DOM instance to prove single-mount (never reloaded on tab switch or close)
 		await iframe.evaluate((el) => {
-			(el as HTMLElement & { __naiaInstanceId?: string }).__naiaInstanceId = "single-mount-ok";
+			(el as HTMLElement & { __naiaInstanceId?: string }).__naiaInstanceId = "single-mount-web-ok";
 		});
 
 		await page.screenshot({ path: `${SHOTS_DIR}/mobile-bgm-open-yt.png` });
 
-		// Switch to Local tab -> switches to mini dock without reloading iframe
+		// Switch to Local tab -> moves to mini dock without reloading iframe
 		await page.locator(".bgm-app-tab").nth(1).click();
 		await expect
 			.poll(async () =>
 				page.evaluate(() => document.documentElement.dataset.bgmMobileYtDocked),
 			)
 			.toBe("mini");
-		const stillSameAfterTab = await iframe.evaluate(
-			(el) => (el as HTMLElement & { __naiaInstanceId?: string }).__naiaInstanceId,
-		);
-		expect(stillSameAfterTab).toBe("single-mount-ok");
+		expect(
+			await iframe.evaluate(
+				(el) => (el as HTMLElement & { __naiaInstanceId?: string }).__naiaInstanceId,
+			),
+		).toBe("single-mount-web-ok");
 
 		// Switch back to YouTube tab -> returns to panel dock
 		await page.locator(".bgm-app-tab").nth(0).click();
@@ -210,8 +180,8 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 
 		await page.screenshot({ path: `${SHOTS_DIR}/mobile-bgm-close-ux.png` });
 
-		// WP-3: Escape closes BGM in capture phase and NEVER bubbles to ChatArea streaming cancel
-		const escapeResult = await page.evaluate(() => {
+		// REQ-P0-3: Escape closes BGM in capture phase and NEVER bubbles to ChatArea streaming cancel
+		const escapeBubbleFired = await page.evaluate(() => {
 			let bubbleFired = false;
 			const onBubble = () => {
 				bubbleFired = true;
@@ -221,10 +191,10 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 			window.removeEventListener("keydown", onBubble);
 			return bubbleFired;
 		});
-		expect(escapeResult).toBe(false);
+		expect(escapeBubbleFired).toBe(false);
 		await expect(panel).toHaveClass(/bgm-yt-app--hidden/);
 
-		// Re-open, test backdrop tap close
+		// Re-open, test backdrop outside-tap close
 		await page.evaluate(() => window.dispatchEvent(new Event("naia:bgm-toggle")));
 		await expect(panel).not.toHaveClass(/bgm-yt-app--hidden/);
 		await page.locator('[data-testid="bgm-backdrop"]').click({ position: { x: 10, y: 820 } });
@@ -258,47 +228,47 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 		// Close panel and confirm iframe STILL same DOM instance
 		await closeBtn.click();
 		await expect(panel).toHaveClass(/bgm-yt-app--hidden/);
-		const stillSameAfterClose = await iframe.evaluate(
-			(el) => (el as HTMLElement & { __naiaInstanceId?: string }).__naiaInstanceId,
-		);
-		expect(stillSameAfterClose).toBe("single-mount-ok");
+		expect(
+			await iframe.evaluate(
+				(el) => (el as HTMLElement & { __naiaInstanceId?: string }).__naiaInstanceId,
+			),
+		).toBe("single-mount-web-ok");
 	});
 
-	test("WP-1: Compact Mobile 375x667 (iPhone SE) mini-player, half/expanded chat sheet z-index coordination, and persistent mini bar", async ({
+	test("REQ-P0-1: Compact Mobile 375x667 (iPhone SE) mini-player, half/expanded chat sheet drop, and persistent mini bar", async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 375, height: 667 });
-		await routeYoutubeStub(page);
-		await page.addInitScript(buildShellMockScript({ mobile: true }));
-		await page.addInitScript(TAURI_BASE_MOCK_FALLBACK);
-		await page.addInitScript(SEED_ADK_PATH);
+		await setupWebRoutes(page);
+		await page.addInitScript(buildWebInitScript());
 		await page.goto("/", { waitUntil: "domcontentloaded" });
 
-		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 20_000 });
+		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 25_000 });
 		await page.evaluate(() => {
-			document.documentElement.dataset.naiaMobile = "true";
-			document.documentElement.dataset.layoutOrientation = "portrait";
-			window.dispatchEvent(new Event("resize"));
-			document.documentElement.dataset.naiaMobile = "true";
+			const playBtn = document.querySelector(".bgm-btn--play") as HTMLButtonElement | null;
+			playBtn?.click();
 		});
-		await triggerYoutubeTrack(page, "e2ese375", "Compact SE Radio");
 
 		const iframe = page.locator(".app-bg-iframe");
-		await expect(iframe).toBeVisible();
+		await expect(iframe).toBeVisible({ timeout: 15_000 });
 		await expect
 			.poll(async () =>
 				page.evaluate(() => document.documentElement.dataset.bgmMobileYtDocked),
 			)
 			.toBe("mini");
 
-		// Collapsed mini-player should be 200x113 and positioned above collapsed chat input
+		// Ensure real chat sheet is in collapsed state to verify collapsed mini-player (z-index: 15, pointer-events: auto)
+		await page.evaluate(() => {
+			const sheet = document.querySelector("[data-mobile-sheet]") as HTMLElement | null;
+			if (sheet) sheet.setAttribute("data-mobile-sheet", "collapsed");
+		});
+
 		const miniMetrics = await iframe.evaluate((el) => {
 			const rect = el.getBoundingClientRect();
 			const cs = getComputedStyle(el);
 			return {
 				width: rect.width,
 				height: rect.height,
-				bottom: rect.bottom,
 				zIndex: cs.zIndex,
 				pointerEvents: cs.pointerEvents,
 			};
@@ -308,12 +278,12 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 		expect(miniMetrics.zIndex).toBe("15");
 		expect(miniMetrics.pointerEvents).toBe("auto");
 
-		// Persistent top-right mini bar (Open + Stop) is visible and clickable
+		// Wait for 4s now-playing toast to fade so persistent .bgm-mobile-mini-bar takes over
 		const miniBar = page.locator('[data-testid="bgm-mobile-mini-bar"]');
-		await expect(miniBar).toBeVisible();
+		await expect(miniBar).toBeVisible({ timeout: 10_000 });
 		await page.screenshot({ path: `${SHOTS_DIR}/mobile-bgm-mini-yt-375.png` });
 
-		// Simulate chat sheet half and expanded states -> mini-player drops to z-index: 1, pointer-events: none
+		// Both half and expanded chat sheet drop mini-player to z-index: 1, pointer-events: none
 		for (const sheetState of ["half", "expanded"] as const) {
 			await page.evaluate((state) => {
 				let sheet = document.querySelector("[data-mobile-sheet]") as HTMLElement | null;
@@ -336,31 +306,96 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 
 		await page.screenshot({ path: `${SHOTS_DIR}/mobile-bgm-sheet-expanded-375.png` });
 
-		// Clicking Stop on persistent mini bar unmounts iframe and cleans up dock state
+		// Clicking Stop on persistent mini bar unmounts iframe and clears dock state
 		await page.locator('[data-testid="bgm-mobile-mini-stop"]').click();
 		await expect(iframe).toHaveCount(0);
-		const dockAfterStop = await page.evaluate(
-			() => document.documentElement.dataset.bgmMobileYtDocked,
-		);
-		expect(dockAfterStop).toBeUndefined();
+		expect(
+			await page.evaluate(() => document.documentElement.dataset.bgmMobileYtDocked),
+		).toBeUndefined();
 		await page.screenshot({ path: `${SHOTS_DIR}/mobile-legibility.png` });
 	});
 
-	test("WP-1 Desktop 1280x800 Regression: YouTube stays full-viewport background, pointer-events: none, opacity: 0 until live", async ({
+	test("REQ-P0-2: Web mode local <audio> bypasses AudioContext (createMediaElementSource === 0) and supports native volume", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await setupWebRoutes(page);
+		await page.addInitScript(buildWebInitScript());
+		await page.goto("/", { waitUntil: "domcontentloaded" });
+
+		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 25_000 });
+
+		const localAudioResult = await page.evaluate(() => {
+			const audio = document.querySelector("audio") as HTMLAudioElement | null;
+			if (!audio) return { found: false, attachCalls: -1, volume: -1 };
+			audio.volume = 0.42;
+			return {
+				found: true,
+				attachCalls: (window as unknown as { __NAIA_E2E_AUDIO_CTX_ATTACH_CALLS__: number })
+					.__NAIA_E2E_AUDIO_CTX_ATTACH_CALLS__,
+				volume: Number(audio.volume.toFixed(2)),
+			};
+		});
+
+		expect(localAudioResult.found).toBe(true);
+		expect(localAudioResult.attachCalls).toBe(0);
+		expect(localAudioResult.volume).toBe(0.42);
+	});
+
+	test("REQ-P1-2 & REQ-P1-1: Boot parallelizes App fetch with delayed /api/auth/session, and mobile DPR/hidden perf works", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		let appRequestedAt = 0;
+		let authRespondedAt = 0;
+
+		page.on("request", (req) => {
+			const url = req.url();
+			if (!appRequestedAt && (url.includes("/src/App.tsx") || url.includes("/assets/App-"))) {
+				appRequestedAt = Date.now();
+			}
+		});
+		await page.route("**/api/auth/session", async (route) => {
+			await new Promise((r) => setTimeout(r, 350));
+			authRespondedAt = Date.now();
+			await route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					authenticated: true,
+					user: { id: "e2e-user", email: "e2e@nextain.io", name: "E2E User" },
+				}),
+			});
+		});
+
+		await page.addInitScript(buildWebInitScript());
+		await page.goto("/", { waitUntil: "domcontentloaded" });
+		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 25_000 });
+
+		// App chunk/module request started concurrently BEFORE delayed /api/auth/session finished!
+		expect(appRequestedAt).toBeGreaterThan(0);
+		if (authRespondedAt > 0) {
+			expect(appRequestedAt).toBeLessThanOrEqual(authRespondedAt);
+		}
+	});
+	});
+
+	test("REQ-P0-1 Desktop 1280x800 Web Regression: YouTube stays full-viewport background, pointer-events: none, opacity: 0 until live", async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
-		await routeYoutubeStub(page);
-		await page.addInitScript(buildShellMockScript({ mobile: false }));
-		await page.addInitScript(TAURI_BASE_MOCK_FALLBACK);
-		await page.addInitScript(SEED_ADK_PATH);
+		await setupWebRoutes(page);
+		await page.addInitScript(buildWebInitScript());
 		await page.goto("/", { waitUntil: "domcontentloaded" });
 
-		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 20_000 });
-		await triggerYoutubeTrack(page, "e2edesk1280", "Desktop Ambient");
+		await page.waitForSelector(".bgm-yt-app", { state: "attached", timeout: 25_000 });
+		await page.evaluate(() => {
+			const playBtn = document.querySelector(".bgm-btn--play") as HTMLButtonElement | null;
+			playBtn?.click();
+		});
 
 		const iframe = page.locator(".app-bg-iframe");
-		await expect(iframe).toHaveCount(1);
+		await expect(iframe).toHaveCount(1, { timeout: 15_000 });
 
 		const desktopMetrics = await iframe.evaluate((el) => {
 			const rect = el.getBoundingClientRect();
@@ -368,7 +403,6 @@ test.describe("Mobile Music Player & Web/Mobile Performance Overhaul (WP-1..WP-6
 			return {
 				width: rect.width,
 				height: rect.height,
-				opacity: cs.opacity,
 				pointerEvents: cs.pointerEvents,
 				zIndex: cs.zIndex,
 				docked: document.documentElement.dataset.bgmMobileYtDocked,

@@ -204,4 +204,34 @@ describe("BgmPlayer mobile music player & close UX (WP-1, WP-2, WP-3)", () => {
 		expect(panel.classList.contains("bgm-yt-app--hidden")).toBe(false);
 		expect(Number.parseInt(panel.style.height, 10)).toBeGreaterThan(initialHeight);
 	});
+
+	it("P1-1: renders mobile tap-to-play hint visibly inside .bgm-yt-app on youtube_start_timeout without cycling fallback tracks", async () => {
+		vi.useFakeTimers();
+		try {
+			render(<BgmPlayer />);
+			fireEvent(window, new Event("naia:bgm-toggle"));
+
+			const panel = document.querySelector(".bgm-yt-app") as HTMLElement;
+			expect(panel).toBeTruthy();
+
+			// Click a YouTube catalog genre / track via Play toggle (starts first web catalog track)
+			const playBtn = document.querySelector(".bgm-btn--play") as HTMLButtonElement;
+			expect(playBtn).toBeTruthy();
+			fireEvent.click(playBtn);
+
+			const initialUrl = useAvatarStore.getState().bgmVideoUrl;
+			expect(initialUrl).toContain("youtube-nocookie.com/embed/");
+
+			// Advance past PLAYBACK_TIMEOUT_MS (12_000ms) -> mobile shows tap-to-play hint inside panel without switching track
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(12_500);
+			});
+
+			const notice = screen.getByTestId("bgm-youtube-panel-notice");
+			expect(panel.contains(notice)).toBe(true);
+			expect(useAvatarStore.getState().bgmVideoUrl).toBe(initialUrl);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

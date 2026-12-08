@@ -7297,6 +7297,18 @@ body.resizing-row {
 	line-height: 1.5;
 }
 
+.bgm-yt-status--mobile-hint {
+	color: #fde68a;
+	background: rgba(120, 53, 15, 0.35);
+	border: 1px solid rgba(251, 191, 36, 0.35);
+	border-radius: 6px;
+	margin: 4px 8px;
+	padding: 6px 10px;
+	font-size: calc(0.76rem * var(--ui-font-scale, 1));
+	line-height: 1.4;
+	flex-shrink: 0;
+}
+
 .bgm-yt-row {
 	display: flex;
 	align-items: center;

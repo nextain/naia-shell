@@ -2845,6 +2845,8 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 [data-naia-mobile="true"] .bgm-mobile-mini-bar,
 [data-naia-mobile="true"] .mobile-menu-trigger,
 [data-naia-mobile="true"] .mobile-menu-panel,
+[data-naia-mobile="true"] .web-mobile-menu-trigger,
+[data-naia-mobile="true"] .web-mobile-menu-list,
 [data-naia-mobile="true"] .web-login-gate-card,
 [data-naia-mobile="true"] .web-credit-badge,
 [data-naia-mobile="true"] .settings-panel,

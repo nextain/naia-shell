@@ -1633,6 +1633,7 @@ export default {
 	"bgm.webNoTracks": "Noch keine Musik. Hinzugefügte Dateien bleiben nur in diesem Browser.",
 	"bgm.webUploadDone": "{count} Datei(en) hinzugefügt.",
 	"bgm.webYoutubeNotPlaying": "YouTube hat diesen Titel nicht gestartet. Drücke gleich noch einmal ▶ oder wähle einen anderen Titel.",
+	"bgm.mobileTapToPlay": "Autoplay ist auf Mobilgeräten blockiert. Tippe im YouTube-Player auf ▶, um die Wiedergabe zu starten.",
 	"bgm.webUploadNotAudio": "Nur Audiodateien (mp3, m4a, ogg, wav, flac) sind möglich.",
 	"bgm.webUploadTooLarge": "Die Datei ist größer als 200 MB.",
 	"bgm.webUploadQuota": "Nicht genug Browser-Speicher.",
