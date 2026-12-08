@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { type FindExecutableOptions, findExecutableInPath } from "./adapters.js";
+import {
+	type FindExecutableOptions,
+	findExecutableInPath,
+	validateSessionId,
+} from "./adapters.js";
 
 export const ADAPTER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -105,7 +109,13 @@ async function resolveCommandBinary(
 function readNestedString(obj: Record<string, unknown>, dotPath: string): string | null {
 	let current: unknown = obj;
 	for (const segment of dotPath.split(".")) {
-		if (!segment || !current || typeof current !== "object" || Array.isArray(current)) {
+		if (
+			!segment ||
+			!current ||
+			typeof current !== "object" ||
+			Array.isArray(current) ||
+			!Object.hasOwn(current, segment)
+		) {
 			return null;
 		}
 		current = (current as Record<string, unknown>)[segment];
@@ -113,7 +123,13 @@ function readNestedString(obj: Record<string, unknown>, dotPath: string): string
 	return typeof current === "string" && current.trim().length > 0 ? current.trim() : null;
 }
 
-function defaultExtractSessionId(
+function normalizeValidSessionId(candidate: string | null): string | null {
+	if (!candidate) return null;
+	const trimmed = candidate.trim();
+	return validateSessionId(trimmed) ? trimmed : null;
+}
+
+export function defaultExtractSessionId(
 	line: string,
 	fields: readonly string[] = [
 		"session_id",
@@ -127,15 +143,21 @@ function defaultExtractSessionId(
 	const trimmed = line.trim();
 	if (!trimmed.startsWith("{")) return null;
 	try {
-		const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+		const parsed = JSON.parse(trimmed) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return null;
+		}
+		const record = parsed as Record<string, unknown>;
 		if (jsonPath) {
-			const nested = readNestedString(parsed, jsonPath);
+			const nested = normalizeValidSessionId(readNestedString(record, jsonPath));
 			if (nested) return nested;
 		}
 		for (const field of fields) {
-			const val = parsed[field];
-			if (typeof val === "string" && val.trim().length > 0) {
-				return val.trim();
+			if (!Object.hasOwn(record, field)) continue;
+			const val = record[field];
+			if (typeof val === "string") {
+				const valid = normalizeValidSessionId(val);
+				if (valid) return valid;
 			}
 		}
 		for (const fallbackPath of [
@@ -143,10 +165,20 @@ function defaultExtractSessionId(
 			"data.session_id",
 			"data.thread_id",
 			"data.conversation_id",
-			"step_update.conversation_id",
-			"result.conversation_id",
 		]) {
-			const nested = readNestedString(parsed, fallbackPath);
+			const nested = normalizeValidSessionId(readNestedString(record, fallbackPath));
+			if (nested) return nested;
+		}
+		const eventName = Object.hasOwn(record, "event") ? record.event : undefined;
+		if (eventName === "step_update") {
+			const nested = normalizeValidSessionId(
+				readNestedString(record, "step_update.conversation_id"),
+			);
+			if (nested) return nested;
+		} else if (eventName === "result") {
+			const nested = normalizeValidSessionId(
+				readNestedString(record, "result.conversation_id"),
+			);
 			if (nested) return nested;
 		}
 	} catch {

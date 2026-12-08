@@ -9,6 +9,7 @@ import {
 	type CliInvocationOptions,
 	createBuiltinCliPresets,
 } from "./adapter-registry.js";
+import { redactSecretString } from "./audit-log.js";
 import {
 	type DnsLookupFn,
 	validateModelName,
@@ -141,7 +142,7 @@ export async function resolveNaiaMcpEntrypoint(options?: {
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 export function validateSessionId(raw: string): boolean {
-	return SESSION_ID_RE.test(raw);
+	return !raw.startsWith("-") && SESSION_ID_RE.test(raw);
 }
 
 let cachedBuiltinPresetMap: Map<string, ReturnType<typeof createBuiltinCliPresets>[number]> | null =
@@ -388,6 +389,38 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const ANSI_ESCAPE_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~])/g;
+const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+@)/g;
+const TELEMETRY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]+/g;
+const MAX_LINE_BUFFER_CHARS = 512 * 1024;
+
+function sanitizeTelemetryText(input: string, maxLen?: number): string {
+	const cleaned = redactSecretString(
+		input.replace(ANSI_ESCAPE_RE, "").replace(URL_USERINFO_RE, "$1[REDACTED]@"),
+	)
+		.replace(TELEMETRY_CONTROL_CHAR_RE, " ")
+		.trim();
+	if (maxLen !== undefined && cleaned.length > maxLen) {
+		return `${cleaned.slice(0, maxLen)}…`;
+	}
+	return cleaned;
+}
+
+function extractErrorMessage(errVal: unknown): string {
+	if (typeof errVal === "string" && errVal.trim().length > 0) {
+		return errVal.trim();
+	}
+	if (isPlainObject(errVal)) {
+		if (typeof errVal.message === "string" && errVal.message.trim().length > 0) {
+			return errVal.message.trim();
+		}
+		if (typeof errVal.error === "string" && errVal.error.trim().length > 0) {
+			return errVal.error.trim();
+		}
+	}
+	return "";
+}
+
 function summarizeAgyToolDetail(toolInfo: Record<string, unknown> | null): string | undefined {
 	if (!toolInfo) return undefined;
 	const params = isPlainObject(toolInfo.parameters) ? toolInfo.parameters : null;
@@ -395,8 +428,10 @@ function summarizeAgyToolDetail(toolInfo: Record<string, unknown> | null): strin
 	for (const key of ["CommandLine", "Path", "TargetFile", "Query", "Url", "SearchPath"]) {
 		const val = params[key];
 		if (typeof val === "string" && val.trim().length > 0) {
-			const trimmed = val.trim();
-			return trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed;
+			const cleaned = sanitizeTelemetryText(val, 140);
+			if (cleaned.length > 0) {
+				return cleaned;
+			}
 		}
 	}
 	return undefined;
@@ -404,14 +439,22 @@ function summarizeAgyToolDetail(toolInfo: Record<string, unknown> | null): strin
 
 export interface JsonlLineParser {
 	feedLine: (line: string, hasNewline: boolean) => void;
+	getError?: () => string | null;
 }
 
 export function createAgyJsonlLineParser(
-	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus"> & {
+		onProtocolError?: (message: string) => void;
+	},
 ): JsonlLineParser {
 	let emittedAssistantText = false;
+	let emittedThinkingStatus = false;
+	let lastProtocolError: string | null = null;
 
 	return {
+		getError(): string | null {
+			return lastProtocolError;
+		},
 		feedLine(line: string, hasNewline: boolean): void {
 			const trimmed = line.trim();
 			if (trimmed.length === 0) {
@@ -437,10 +480,11 @@ export function createAgyJsonlLineParser(
 
 			const eventName = parsed.event;
 			if (eventName === "init") {
+				emittedThinkingStatus = false;
 				const initObj = isPlainObject(parsed.init) ? parsed.init : null;
 				const cwd =
 					typeof initObj?.cwd === "string" && initObj.cwd.trim().length > 0
-						? initObj.cwd.trim()
+						? sanitizeTelemetryText(initObj.cwd, 200) || undefined
 						: undefined;
 				callbacks.onStatus?.("init", "세션 초기화 (agy)", cwd);
 				return;
@@ -454,28 +498,44 @@ export function createAgyJsonlLineParser(
 						: null;
 				if (!step) return;
 
-				if (typeof step.text_delta === "string" && step.text_delta.length > 0) {
-					emittedAssistantText = true;
-					callbacks.onDelta(step.text_delta);
+				const stepType =
+					typeof step.step_type === "string"
+						? step.step_type.trim().toLowerCase()
+						: typeof step.type === "string"
+							? step.type.trim().toLowerCase()
+							: "";
+
+				if (stepType === "thought" || stepType === "thinking" || stepType === "reasoning") {
+					if (
+						!emittedThinkingStatus &&
+						typeof step.text_delta === "string" &&
+						step.text_delta.trim().length > 0
+					) {
+						emittedThinkingStatus = true;
+						callbacks.onStatus?.("thinking", "생각 중...");
+					}
 					return;
 				}
 
-				const stepType =
-					typeof step.step_type === "string"
-						? step.step_type
-						: typeof step.type === "string"
-							? step.type
-							: "";
+				if (stepType === "user_input") {
+					return;
+				}
+
 				if (stepType === "tool") {
+					emittedThinkingStatus = false;
 					const toolInfo = isPlainObject(step.tool_info) ? step.tool_info : null;
-					const toolName =
+					const rawToolName =
 						typeof step.tool_name === "string" && step.tool_name.trim().length > 0
-							? step.tool_name.trim()
+							? step.tool_name
 							: typeof toolInfo?.name === "string" && toolInfo.name.trim().length > 0
-								? toolInfo.name.trim()
+								? toolInfo.name
 								: "tool";
+					const toolName = sanitizeTelemetryText(rawToolName, 80) || "tool";
 					const detail = summarizeAgyToolDetail(toolInfo);
-					const state = typeof step.state === "string" ? step.state.toUpperCase() : "";
+					const state =
+						typeof step.state === "string"
+							? sanitizeTelemetryText(step.state, 40).toUpperCase()
+							: "";
 					if (state === "ACTIVE") {
 						callbacks.onStatus?.("tool", `도구 실행: ${toolName}`, detail);
 					} else if (state === "DONE") {
@@ -487,11 +547,20 @@ export function createAgyJsonlLineParser(
 					} else if (state) {
 						callbacks.onStatus?.("tool", `도구 상태: ${toolName} (${state})`, detail);
 					}
+					return;
+				}
+
+				if (typeof step.text_delta === "string" && step.text_delta.length > 0) {
+					emittedThinkingStatus = false;
+					emittedAssistantText = true;
+					callbacks.onDelta(step.text_delta);
+					return;
 				}
 				return;
 			}
 
 			if (eventName === "result") {
+				emittedThinkingStatus = false;
 				const resObj = isPlainObject(parsed.result) ? parsed.result : parsed;
 				const responseText =
 					typeof resObj.response === "string"
@@ -505,30 +574,34 @@ export function createAgyJsonlLineParser(
 				}
 				const status = typeof resObj.status === "string" ? resObj.status.trim() : "";
 				if (status && status.toUpperCase() !== "SUCCESS") {
-					const errDetail =
-						typeof resObj.error === "string" && resObj.error.trim().length > 0
-							? resObj.error.trim().slice(0, 200)
-							: undefined;
-					callbacks.onStatus?.("result", `결과 상태: ${status}`, errDetail);
+					const cleanStatus = sanitizeTelemetryText(status, 60);
+					const rawErr =
+						extractErrorMessage(resObj.error) ||
+						extractErrorMessage(resObj.message) ||
+						extractErrorMessage(parsed.error);
+					const errDetail = rawErr ? sanitizeTelemetryText(rawErr, 200) : undefined;
+					callbacks.onStatus?.("result", `결과 상태: ${cleanStatus}`, errDetail);
+					const errorSummary = errDetail
+						? `${cleanStatus}: ${errDetail}`
+						: `CLI returned status ${cleanStatus}`;
+					lastProtocolError = errorSummary;
+					callbacks.onProtocolError?.(errorSummary);
 				}
 				return;
 			}
 
 			if (eventName === "error") {
-				const errMsg =
-					typeof parsed.message === "string" && parsed.message.trim().length > 0
-						? parsed.message.trim()
-						: typeof parsed.error === "string" && parsed.error.trim().length > 0
-							? parsed.error.trim()
-							: isPlainObject(parsed.error) &&
-									typeof parsed.error.message === "string" &&
-									parsed.error.message.trim().length > 0
-								? parsed.error.message.trim()
-								: "";
+				emittedThinkingStatus = false;
+				const rawErr =
+					extractErrorMessage(parsed.message) || extractErrorMessage(parsed.error);
+				const cleanErr = rawErr ? sanitizeTelemetryText(rawErr, 200) : "";
 				callbacks.onStatus?.(
 					"error",
-					errMsg ? `CLI 오류: ${errMsg.slice(0, 160)}` : "CLI 오류",
+					cleanErr ? `CLI 오류: ${cleanErr.slice(0, 160)}` : "CLI 오류",
 				);
+				const errorSummary = cleanErr || "CLI emitted error event";
+				lastProtocolError = errorSummary;
+				callbacks.onProtocolError?.(errorSummary);
 				return;
 			}
 
@@ -829,6 +902,7 @@ export class ExecutionManager {
 			await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
 				extractSessionId: adapter.extractSessionId,
 				onJsonlLine: jsonlParser ? (line, hasNewline) => jsonlParser.feedLine(line, hasNewline) : undefined,
+				getProtocolError: jsonlParser?.getError,
 				extraEnv,
 			});
 		} finally {
@@ -882,6 +956,7 @@ export class ExecutionManager {
 		extra?: {
 			extractSessionId?: (line: string) => string | null;
 			onJsonlLine?: (line: string, hasNewline: boolean) => void;
+			getProtocolError?: () => string | null;
 			extraEnv?: NodeJS.ProcessEnv;
 		},
 	): Promise<void> {
@@ -897,6 +972,51 @@ export class ExecutionManager {
 			let exceededLimit = false;
 			let stderrTail = "";
 			let lineBuf = "";
+			let lineSearchOffset = 0;
+			const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
+			const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
+			const useLineBuffer = Boolean(
+				extra?.onJsonlLine || (extra?.extractSessionId && callbacks.onSessionId),
+			);
+
+			const dispatchLine = (line: string, hasNewline: boolean) => {
+				if (extra?.extractSessionId && callbacks.onSessionId && line.trim().length > 0) {
+					const sid = extra.extractSessionId(line);
+					if (sid && validateSessionId(sid)) {
+						callbacks.onSessionId(sid);
+					}
+				}
+				extra?.onJsonlLine?.(line, hasNewline);
+			};
+
+			const feedLineBuffer = (text: string) => {
+				if (text.length === 0) return;
+				lineBuf += text;
+				let lineStart = 0;
+				let searchPos = lineSearchOffset;
+				while (true) {
+					const nlIdx = lineBuf.indexOf("\n", searchPos);
+					if (nlIdx === -1) break;
+					const lineEnd =
+						nlIdx > lineStart && lineBuf.charCodeAt(nlIdx - 1) === 13
+							? nlIdx - 1
+							: nlIdx;
+					const line = lineBuf.slice(lineStart, lineEnd);
+					lineStart = nlIdx + 1;
+					searchPos = lineStart;
+					dispatchLine(line, true);
+				}
+				if (lineStart > 0) {
+					lineBuf = lineBuf.slice(lineStart);
+				}
+				lineSearchOffset = lineBuf.length;
+				if (lineBuf.length > MAX_LINE_BUFFER_CHARS) {
+					const oversized = lineBuf.slice(0, MAX_LINE_BUFFER_CHARS);
+					lineBuf = "";
+					lineSearchOffset = 0;
+					dispatchLine(oversized, false);
+				}
+			};
 
 			const finishOnce = (fn: () => void) => {
 				if (finished) return;
@@ -948,34 +1068,17 @@ export class ExecutionManager {
 					);
 					return;
 				}
-				const text = chunk.toString("utf8");
-				if (extra?.onJsonlLine) {
-					lineBuf += text;
-					const lines = lineBuf.split(/\r?\n/);
-					lineBuf = lines.pop() ?? "";
-					for (const line of lines) {
-						if (extra.extractSessionId && callbacks.onSessionId) {
-							const sid = extra.extractSessionId(line);
-							if (sid) callbacks.onSessionId(sid);
-						}
-						extra.onJsonlLine(line, true);
-					}
-					return;
+				const text = stdoutDecoder.decode(chunk, { stream: true });
+				if (useLineBuffer) {
+					feedLineBuffer(text);
 				}
-				if (extra?.extractSessionId && callbacks.onSessionId) {
-					lineBuf += text;
-					const lines = lineBuf.split(/\r?\n/);
-					lineBuf = lines.pop() ?? "";
-					for (const line of lines) {
-						const sid = extra.extractSessionId(line);
-						if (sid) callbacks.onSessionId(sid);
-					}
+				if (!extra?.onJsonlLine && text.length > 0) {
+					callbacks.onDelta(text);
 				}
-				callbacks.onDelta(text);
 			});
 
 			child.stderr?.on("data", (chunk: Buffer) => {
-				const text = chunk.toString("utf8");
+				const text = stderrDecoder.decode(chunk, { stream: true });
 				stderrTail = (stderrTail + text).slice(-2048);
 				const trimmed = text.trim();
 				if (trimmed.length > 0 && !finished) {
@@ -1006,22 +1109,49 @@ export class ExecutionManager {
 					);
 					return;
 				}
+
+				const trailingStdout = stdoutDecoder.decode();
+				if (trailingStdout.length > 0) {
+					if (useLineBuffer) {
+						feedLineBuffer(trailingStdout);
+					}
+					if (!extra?.onJsonlLine) {
+						callbacks.onDelta(trailingStdout);
+					}
+				}
+				const trailingStderr = stderrDecoder.decode();
+				if (trailingStderr.length > 0) {
+					stderrTail = (stderrTail + trailingStderr).slice(-2048);
+					const trimmed = trailingStderr.trim();
+					if (trimmed.length > 0 && !finished) {
+						callbacks.onStderr?.(trimmed.slice(0, 500));
+					}
+				}
+				if (useLineBuffer && lineBuf.length > 0) {
+					const finalLine = lineBuf.endsWith("\r") ? lineBuf.slice(0, -1) : lineBuf;
+					lineBuf = "";
+					lineSearchOffset = 0;
+					dispatchLine(finalLine, false);
+				}
+
+				const protocolError = extra?.getProtocolError?.() ?? null;
 				if (code === 0) {
-					if (lineBuf.length > 0) {
-						if (extra?.extractSessionId && callbacks.onSessionId && lineBuf.trim().length > 0) {
-							const sid = extra.extractSessionId(lineBuf);
-							if (sid) callbacks.onSessionId(sid);
-						}
-						extra?.onJsonlLine?.(lineBuf, false);
-						lineBuf = "";
+					if (protocolError) {
+						callbacks.onStatus?.("exit", `CLI 오류 종료 (code=0 · ${totalBytes}B)`);
+						finishOnce(() => callbacks.onError("cli_error", protocolError));
+						return;
 					}
 					callbacks.onStatus?.("exit", `CLI 종료 (code=0 · ${totalBytes}B)`);
 					finishOnce(() => callbacks.onDone());
 				} else {
+					const rawErr =
+						stderrTail.trim() ||
+						protocolError ||
+						`Process exited with code ${String(code)}`;
 					finishOnce(() =>
 						callbacks.onError(
 							"process_exited_nonzero",
-							stderrTail.trim() || `Process exited with code ${String(code)}`,
+							sanitizeTelemetryText(rawErr, 500),
 						),
 					);
 				}
@@ -1181,8 +1311,6 @@ export interface ListAdapterModelsOptions {
 	fetchImpl?: typeof fetch;
 	timeoutMs?: number;
 }
-
-const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export function parseAgyModelsOutput(raw: string): AdapterModelOption[] {
 	const cleaned = raw.replace(ANSI_ESCAPE_RE, "");

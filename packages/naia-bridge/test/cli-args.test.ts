@@ -69,11 +69,13 @@ describe("naia-bridge CLI parseArgs", () => {
 			"--port",
 			"0",
 			"--print-ready-json",
+			"--allow-auto-approve",
 			"--workspace-allow",
 			"/tmp/demo",
 		]);
 		expect(optsWithFlags.port).toBe(0);
 		expect(optsWithFlags.printReadyJson).toBe(true);
+		expect(optsWithFlags.allowAutoApprove).toBe(true);
 		expect(optsWithFlags.workspaceAllow).toEqual(["/tmp/demo"]);
 	});
 
