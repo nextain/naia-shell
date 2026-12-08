@@ -667,10 +667,42 @@ process.stdin.on("end", () => {
 		expect(detail).toContain("Bearer [REDACTED]");
 		expect(detail).toContain("https://[REDACTED]@api.example.com");
 		expect(detail).toContain("[REDACTED_KEY]");
+
+		// LOW-5: C1 control chars, 8-bit CSI (\x9b), and greedy URL userinfo with '@' in password
+		parser.feedLine(
+			JSON.stringify({
+				event: "step_update",
+				step_update: {
+					step_type: "tool",
+					state: "ACTIVE",
+					tool_name: "fetch",
+					tool_info: {
+						parameters: {
+							Url: "\x9b31mhttps://alice:p@ss@api.example.com/v1\x9b0m\x85next",
+						},
+					},
+				},
+			}),
+			true,
+		);
+		const detail2 = statuses[2]?.detail ?? "";
+		expect(detail2).toBe("https://[REDACTED]@api.example.com/v1 next");
+		expect(detail2).not.toContain("p@ss");
+		expect(detail2).not.toContain("alice");
+		expect(detail2).not.toContain("\x9b");
+		expect(detail2).not.toContain("\x85");
 	});
 
-	it("validates extracted sessionIds (rejects spaces, >128 chars, leading '-', unscoped paths, prototype keys)", () => {
+	it("validates extracted sessionIds (rejects spaces, >128 chars, leading '-', '.', '..', non-strings, unscoped paths, prototype keys)", () => {
 		expect(validateSessionId("--dangerously-skip-permissions")).toBe(false);
+		expect(validateSessionId(".")).toBe(false);
+		expect(validateSessionId("..")).toBe(false);
+		expect(validateSessionId(null as unknown as string)).toBe(false);
+		expect(validateSessionId(undefined as unknown as string)).toBe(false);
+		expect(validateSessionId(123 as unknown as string)).toBe(false);
+		expect(validateSessionId({} as unknown as string)).toBe(false);
+		expect(defaultExtractSessionId(JSON.stringify({ session_id: "." }))).toBeNull();
+		expect(defaultExtractSessionId(JSON.stringify({ session_id: ".." }))).toBeNull();
 		expect(defaultExtractSessionId(JSON.stringify({ session_id: "valid-sess_01.ok" }))).toBe(
 			"valid-sess_01.ok",
 		);
@@ -716,5 +748,222 @@ process.stdin.on("end", () => {
 		).toBeNull();
 		// Prototype properties must not be read
 		expect(defaultExtractSessionId(JSON.stringify({}), ["toString", "constructor"])).toBeNull();
+	});
+
+	it("handles empty step_type fallback to step.type and result is_error / error without status", () => {
+		const deltas: string[] = [];
+		const protocolErrors: string[] = [];
+		const parser = createAgyJsonlLineParser({
+			onDelta: (text) => deltas.push(text),
+			onProtocolError: (msg) => protocolErrors.push(msg),
+		});
+
+		// Empty step_type should fall back to step.type ("thought") and not leak to onDelta
+		parser.feedLine(
+			JSON.stringify({
+				event: "step_update",
+				step_update: { step_type: "  ", type: "thought", text_delta: "hidden thought" },
+			}),
+			true,
+		);
+		expect(deltas).toEqual([]);
+
+		// result with is_error: true and omitted status + top-level parsed.message fallback
+		parser.feedLine(
+			JSON.stringify({
+				event: "result",
+				message: "Top-level failure reason",
+				result: { is_error: true },
+			}),
+			true,
+		);
+		expect(protocolErrors[0]).toContain("Top-level failure reason");
+		expect(parser.getError()).toContain("Top-level failure reason");
+
+		// result with error field and omitted status
+		const parser2 = createAgyJsonlLineParser({
+			onDelta: () => {},
+		});
+		parser2.feedLine(
+			JSON.stringify({
+				event: "result",
+				result: { error: { message: "Implicit error without status" } },
+			}),
+			true,
+		);
+		expect(parser2.getError()).toContain("Implicit error without status");
+	});
+
+	it("does not leak >512 KiB chunked thought event to onDelta and never silently succeeds on >512 KiB error event", async () => {
+		const mockOversizedThought = path.join(binDir, "mock-oversized-thought.mjs");
+		await fs.writeFile(
+			mockOversizedThought,
+			`#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => {
+  const bigThought = JSON.stringify({
+    event: "step_update",
+    step_update: {
+      step_type: "thought",
+      text_delta: "SECRET_THOUGHT_" + "x".repeat(600 * 1024),
+    },
+  });
+  const afterLine = JSON.stringify({
+    event: "step_update",
+    step_update: {
+      step_type: "agent_response",
+      text_delta: "Safe answer after oversized line",
+    },
+  });
+  const payload = bigThought + "\\n" + afterLine + "\\n";
+  // Split into 200 KiB chunks so lineBuf exceeds 512 KiB before '\\n' arrives
+  const chunkSize = 200 * 1024;
+  let offset = 0;
+  function writeNext() {
+    if (offset >= payload.length) return;
+    process.stdout.write(payload.slice(offset, offset + chunkSize));
+    offset += chunkSize;
+    if (offset < payload.length) setTimeout(writeNext, 2);
+  }
+  writeNext();
+});
+`,
+			{ mode: 0o755 },
+		);
+
+		const mockOversizedError = path.join(binDir, "mock-oversized-error.mjs");
+		await fs.writeFile(
+			mockOversizedError,
+			`#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => {
+  const bigError = JSON.stringify({
+    event: "error",
+    message: "FATAL_" + "e".repeat(600 * 1024),
+  }) + "\\n";
+  const chunkSize = 200 * 1024;
+  let offset = 0;
+  function writeNext() {
+    if (offset >= bigError.length) return;
+    process.stdout.write(bigError.slice(offset, offset + chunkSize));
+    offset += chunkSize;
+    if (offset < bigError.length) setTimeout(writeNext, 2);
+  }
+  writeNext();
+});
+`,
+			{ mode: 0o755 },
+		);
+
+		let activeMock = mockOversizedThought;
+		handle = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			workspaceAllow: [workspaceDir],
+			resolveCliBin: (id) => (id === "agy" ? activeMock : null),
+		});
+		const token = await pairAndGetToken(handle.port, handle.pairingCode);
+
+		// (a) Oversized thought event must NEVER leak to onDelta, and subsequent line parses normally
+		const resThought = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				requestId: "req-oversized-thought",
+				adapter: "agy",
+				prompt: "think",
+				cwd: workspaceDir,
+			}),
+		});
+		expect(resThought.status).toBe(200);
+		const thoughtEvents = parseSseEvents(await resThought.text());
+		const thoughtDeltas = thoughtEvents
+			.filter((e) => e.event === "delta")
+			.map((e) => String(e.data.text ?? ""))
+			.join("");
+		expect(thoughtDeltas).not.toContain("SECRET_THOUGHT_");
+		expect(thoughtDeltas).not.toContain('"step_update"');
+		expect(thoughtDeltas).toBe("Safe answer after oversized line");
+		expect(thoughtEvents.find((e) => e.event === "done")).toBeUndefined();
+		const thoughtErr = thoughtEvents.find((e) => e.event === "error");
+		expect(thoughtErr?.data.code).toBe("cli_error");
+		expect(String(thoughtErr?.data.message ?? "")).toContain("exceeded maximum line buffer size");
+
+		// (b) Oversized error event exiting 0 must NEVER silently return onDone()
+		activeMock = mockOversizedError;
+		const resErr = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				requestId: "req-oversized-error",
+				adapter: "agy",
+				prompt: "fail",
+				cwd: workspaceDir,
+			}),
+		});
+		expect(resErr.status).toBe(200);
+		const errEvents = parseSseEvents(await resErr.text());
+		expect(errEvents.find((e) => e.event === "done")).toBeUndefined();
+		const errPayload = errEvents.find((e) => e.event === "error");
+		expect(errPayload?.data.code).toBe("cli_error");
+		expect(String(errPayload?.data.message ?? "")).toContain("exceeded maximum line buffer size");
+	});
+
+	it("sanitizes live and trailing onStderr telemetry (redacts URL userinfo, Bearer tokens, API keys, and ANSI escapes)", async () => {
+		const mockStderr = path.join(binDir, "mock-stderr-sanitize.mjs");
+		await fs.writeFile(
+			mockStderr,
+			`#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => {
+  // Pure ANSI chunk should be skipped after sanitization
+  process.stderr.write("\\x1b[31m   \\x1b[0m");
+  setTimeout(() => {
+    process.stderr.write(
+      "\\x1b[33mWARN\\x1b[0m \\x9b31mcurl\\x9b0m -H 'Authorization: Bearer tok_secret_999999' https://bob:p@ssword@internal.example.com/api?key=sk-live-secretkey1234567890\\n"
+    );
+    process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "ok" } }) + "\\n");
+  }, 5);
+});
+`,
+			{ mode: 0o755 },
+		);
+
+		handle = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir,
+			workspaceAllow: [workspaceDir],
+			resolveCliBin: (id) => (id === "agy" ? mockStderr : null),
+		});
+		const token = await pairAndGetToken(handle.port, handle.pairingCode);
+
+		const res = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				requestId: "req-stderr-sanitize",
+				adapter: "agy",
+				prompt: "hi",
+				cwd: workspaceDir,
+			}),
+		});
+		expect(res.status).toBe(200);
+		const events = parseSseEvents(await res.text());
+		const stderrEvents = events
+			.filter((e) => e.event === "stderr")
+			.map((e) => String(e.data.text ?? ""));
+		expect(stderrEvents.length).toBe(1);
+		const combined = stderrEvents.join("\n");
+		expect(combined).not.toContain("tok_secret_999999");
+		expect(combined).not.toContain("bob:p@ssword");
+		expect(combined).not.toContain("p@ssword");
+		expect(combined).not.toContain("sk-live-secretkey1234567890");
+		expect(combined).not.toContain("\x1b");
+		expect(combined).not.toContain("\x9b");
+		expect(combined).toContain("Bearer [REDACTED]");
+		expect(combined).toContain("https://[REDACTED]@internal.example.com/api");
+		expect(combined).toContain("[REDACTED_KEY]");
 	});
 });

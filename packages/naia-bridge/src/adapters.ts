@@ -142,6 +142,8 @@ export async function resolveNaiaMcpEntrypoint(options?: {
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 export function validateSessionId(raw: string): boolean {
+	if (typeof raw !== "string") return false;
+	if (raw === "." || raw === "..") return false;
 	return !raw.startsWith("-") && SESSION_ID_RE.test(raw);
 }
 
@@ -389,9 +391,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-const ANSI_ESCAPE_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~])/g;
-const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+@)/g;
-const TELEMETRY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]+/g;
+const ANSI_ESCAPE_RE =
+	/(?:\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])|\x9b[0-?]*[ -/]*[@-~])/g;
+const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s]+@/g;
+const TELEMETRY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]+/g;
 const MAX_LINE_BUFFER_CHARS = 512 * 1024;
 
 function sanitizeTelemetryText(input: string, maxLen?: number): string {
@@ -498,12 +501,13 @@ export function createAgyJsonlLineParser(
 						: null;
 				if (!step) return;
 
-				const stepType =
-					typeof step.step_type === "string"
-						? step.step_type.trim().toLowerCase()
+				const rawStepType =
+					typeof step.step_type === "string" && step.step_type.trim().length > 0
+						? step.step_type
 						: typeof step.type === "string"
-							? step.type.trim().toLowerCase()
+							? step.type
 							: "";
+				const stepType = rawStepType.trim().toLowerCase();
 
 				if (stepType === "thought" || stepType === "thinking" || stepType === "reasoning") {
 					if (
@@ -573,12 +577,20 @@ export function createAgyJsonlLineParser(
 					callbacks.onDelta(responseText);
 				}
 				const status = typeof resObj.status === "string" ? resObj.status.trim() : "";
-				if (status && status.toUpperCase() !== "SUCCESS") {
-					const cleanStatus = sanitizeTelemetryText(status, 60);
+				const hasStatusError = status.length > 0 && status.toUpperCase() !== "SUCCESS";
+				const hasErrorFlag = resObj.is_error === true || parsed.is_error === true;
+				const hasErrorField =
+					resObj.error !== undefined &&
+					resObj.error !== null &&
+					resObj.error !== false &&
+					resObj.error !== "";
+				if (hasStatusError || hasErrorFlag || hasErrorField) {
+					const cleanStatus = status ? sanitizeTelemetryText(status, 60) : "ERROR";
 					const rawErr =
 						extractErrorMessage(resObj.error) ||
 						extractErrorMessage(resObj.message) ||
-						extractErrorMessage(parsed.error);
+						extractErrorMessage(parsed.error) ||
+						extractErrorMessage(parsed.message);
 					const errDetail = rawErr ? sanitizeTelemetryText(rawErr, 200) : undefined;
 					callbacks.onStatus?.("result", `결과 상태: ${cleanStatus}`, errDetail);
 					const errorSummary = errDetail
@@ -973,6 +985,8 @@ export class ExecutionManager {
 			let stderrTail = "";
 			let lineBuf = "";
 			let lineSearchOffset = 0;
+			let oversizedLineActive = false;
+			let oversizedJsonlError: string | null = null;
 			const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
 			const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
 			const useLineBuffer = Boolean(
@@ -991,7 +1005,15 @@ export class ExecutionManager {
 
 			const feedLineBuffer = (text: string) => {
 				if (text.length === 0) return;
-				lineBuf += text;
+				let remaining = text;
+				if (oversizedLineActive) {
+					const nlIdx = remaining.indexOf("\n");
+					if (nlIdx === -1) return;
+					oversizedLineActive = false;
+					remaining = remaining.slice(nlIdx + 1);
+					if (remaining.length === 0) return;
+				}
+				lineBuf += remaining;
 				let lineStart = 0;
 				let searchPos = lineSearchOffset;
 				while (true) {
@@ -1011,10 +1033,22 @@ export class ExecutionManager {
 				}
 				lineSearchOffset = lineBuf.length;
 				if (lineBuf.length > MAX_LINE_BUFFER_CHARS) {
-					const oversized = lineBuf.slice(0, MAX_LINE_BUFFER_CHARS);
-					lineBuf = "";
-					lineSearchOffset = 0;
-					dispatchLine(oversized, false);
+					if (extra?.onJsonlLine) {
+						if (lineBuf.trimStart().startsWith("{")) {
+							oversizedJsonlError ??=
+								"CLI JSONL output line exceeded maximum line buffer size";
+						}
+						oversizedLineActive = true;
+						lineBuf = "";
+						lineSearchOffset = 0;
+					} else {
+						while (lineBuf.length > MAX_LINE_BUFFER_CHARS) {
+							const oversized = lineBuf.slice(0, MAX_LINE_BUFFER_CHARS);
+							lineBuf = lineBuf.slice(MAX_LINE_BUFFER_CHARS);
+							dispatchLine(oversized, false);
+						}
+						lineSearchOffset = lineBuf.length;
+					}
 				}
 			};
 
@@ -1080,9 +1114,11 @@ export class ExecutionManager {
 			child.stderr?.on("data", (chunk: Buffer) => {
 				const text = stderrDecoder.decode(chunk, { stream: true });
 				stderrTail = (stderrTail + text).slice(-2048);
-				const trimmed = text.trim();
-				if (trimmed.length > 0 && !finished) {
-					callbacks.onStderr?.(trimmed.slice(0, 500));
+				if (!finished) {
+					const sanitized = sanitizeTelemetryText(text, 500);
+					if (sanitized.length > 0) {
+						callbacks.onStderr?.(sanitized);
+					}
 				}
 			});
 
@@ -1095,6 +1131,7 @@ export class ExecutionManager {
 
 			child.on("close", (code) => {
 				signal.removeEventListener("abort", onAbort);
+				if (finished) return;
 				if (exceededLimit) {
 					finishOnce(() => {});
 					return;
@@ -1122,19 +1159,21 @@ export class ExecutionManager {
 				const trailingStderr = stderrDecoder.decode();
 				if (trailingStderr.length > 0) {
 					stderrTail = (stderrTail + trailingStderr).slice(-2048);
-					const trimmed = trailingStderr.trim();
-					if (trimmed.length > 0 && !finished) {
-						callbacks.onStderr?.(trimmed.slice(0, 500));
+					if (!finished) {
+						const sanitized = sanitizeTelemetryText(trailingStderr, 500);
+						if (sanitized.length > 0) {
+							callbacks.onStderr?.(sanitized);
+						}
 					}
 				}
-				if (useLineBuffer && lineBuf.length > 0) {
+				if (useLineBuffer && !oversizedLineActive && lineBuf.length > 0) {
 					const finalLine = lineBuf.endsWith("\r") ? lineBuf.slice(0, -1) : lineBuf;
 					lineBuf = "";
 					lineSearchOffset = 0;
 					dispatchLine(finalLine, false);
 				}
 
-				const protocolError = extra?.getProtocolError?.() ?? null;
+				const protocolError = extra?.getProtocolError?.() ?? oversizedJsonlError;
 				if (code === 0) {
 					if (protocolError) {
 						callbacks.onStatus?.("exit", `CLI 오류 종료 (code=0 · ${totalBytes}B)`);
