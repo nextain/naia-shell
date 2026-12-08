@@ -208,7 +208,7 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(screen.getByLabelText("6자리 페어링 코드")).toBeTruthy();
 		expect(screen.getByTestId("local-bridge-pair-btn").textContent).toBe("연결");
 		expect(screen.getByTestId("local-bridge-revoke-btn").textContent).toBe("연결 해제");
-		expect(screen.getByLabelText("로컬 브리지 엔진 사용")).toBeTruthy();
+		expect(screen.getByLabelText("로컬 브릿지 엔진 사용")).toBeTruthy();
 
 		// Collapsible manual terminal guide (closed by default, toggles open/closed)
 		const toggleBtn = screen.getByTestId("local-bridge-manual-toggle");
@@ -339,7 +339,7 @@ describe("LocalBridgeSettingsSection", () => {
 		);
 
 		// Duplicate top divider hidden when embedded inside Brain (LLM)
-		expect(screen.queryByText("로컬 브리지 (Local Bridge)")).toBeNull();
+		expect(screen.queryByText("로컬 브릿지 (NAIA Bridge)")).toBeNull();
 
 		// Model preset dropdown is immediately visible for default agy adapter
 		const modelSelect = screen.getByTestId(

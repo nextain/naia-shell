@@ -519,7 +519,7 @@ export function LocalBridgeSettingsSection({
 					onStatus: setStatusMessage,
 				});
 				onBridgeActivated?.();
-				setStatusMessage("페어링 완료 · 로컬 브리지 두뇌 활성화됨");
+				setStatusMessage("페어링 완료 · 로컬 브릿지 두뇌 활성화됨");
 			} else {
 				setStatusMessage(res.error ?? "페어링 실패");
 			}
@@ -612,7 +612,7 @@ export function LocalBridgeSettingsSection({
 		>
 			{!embeddedInBrain && (
 				<div className="settings-section-divider">
-					<span>로컬 브리지 (Local Bridge)</span>
+					<span>로컬 브릿지 (NAIA Bridge)</span>
 				</div>
 			)}
 
@@ -1385,7 +1385,7 @@ export function LocalBridgeSettingsSection({
 				{viewMode !== "brain-only" && (
 					<div className="settings-field settings-toggle-row">
 						<label htmlFor="local-bridge-enable-toggle">
-							로컬 브리지 엔진 사용
+							로컬 브릿지 엔진 사용
 						</label>
 						<input
 							id="local-bridge-enable-toggle"

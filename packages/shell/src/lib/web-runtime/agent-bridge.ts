@@ -24,7 +24,7 @@ import {
 } from "./web-radio-dj";
 import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
 import { isKioskDemo } from "../kiosk-demo/flag";
-import { getAdkPath } from "../adk-store";
+import { getAdkPath, registerMasAdkSnapshotSync } from "../adk-store";
 import { loadConfig } from "../config";
 import {
 	getWebAuthKey,
@@ -340,6 +340,8 @@ export async function syncMasAdkSnapshotToWorker(
 	}
 	return snapshot;
 }
+
+registerMasAdkSnapshotSync(syncMasAdkSnapshotToWorker);
 
 export function getPendingAdkSnapshotForTests(): SerializedAdkSnapshot | null {
 	return pendingAdkSnapshot ? { ...pendingAdkSnapshot } : null;

@@ -1072,13 +1072,25 @@ export class AgentSettingsReloadError extends Error {
 	}
 }
 
+let masAdkSnapshotSyncHandler: (() => Promise<unknown>) | null = null;
+
+/**
+ * Decoupled registration hook so `agent-bridge.ts` can register MAS ADK snapshot
+ * synchronization without `adk-store.ts` importing `agent-bridge.ts` (which pulls
+ * `virtual:naia-agent-worker` into standalone builds such as `naia-slides`).
+ */
+export function registerMasAdkSnapshotSync(
+	handler: (() => Promise<unknown>) | null,
+): void {
+	masAdkSnapshotSyncHandler = handler;
+}
+
 /** Native returns available:false when no Agent is running; that is normal. */
 export async function reloadAgentSettings(): Promise<void> {
 	if (isMasWebCore()) {
-		const { syncMasAdkSnapshotToWorker } = await import(
-			"./web-runtime/agent-bridge"
-		);
-		await syncMasAdkSnapshotToWorker().catch(() => null);
+		if (masAdkSnapshotSyncHandler) {
+			await masAdkSnapshotSyncHandler().catch(() => null);
+		}
 		return;
 	}
 	try {
