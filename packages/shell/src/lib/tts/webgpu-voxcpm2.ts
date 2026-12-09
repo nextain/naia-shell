@@ -12,6 +12,7 @@
  */
 
 import { Logger } from "../logger";
+import { emitModelDownloadEvent } from "../telemetry/ui-click-tracker";
 
 export const WEBGPU_VOXCPM2_CONFIG_KEY = "naia-webgpu-voxcpm2-config";
 export const WEBGPU_VOXCPM2_OPFS_DIR = "naia-webgpu-voxcpm2";
@@ -697,6 +698,10 @@ export class WebGpuVoxCpm2Runtime {
 				totalBytes,
 				percent: 100,
 				message: "브라우저 내장 음성 준비 완료",
+			});
+			emitModelDownloadEvent({
+				category: "local_tts",
+				model_id: "voxcpm2-webgpu-onnx",
 			});
 		})();
 

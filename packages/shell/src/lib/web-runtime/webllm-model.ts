@@ -149,9 +149,18 @@ export function readWebLlmProfilePreference(
 	return "auto";
 }
 
-export function getSafeLocalStorage(): Storage | null {
+export interface WebLlmStorageLike {
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+	removeItem(key: string): void;
+}
+
+export function getSafeLocalStorage(): WebLlmStorageLike | null {
 	try {
-		return typeof localStorage !== "undefined" ? localStorage : null;
+		const storage = (
+			globalThis as { localStorage?: WebLlmStorageLike }
+		).localStorage;
+		return storage ?? null;
 	} catch {
 		return null;
 	}

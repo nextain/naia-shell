@@ -117,6 +117,7 @@ import {
 import { getLocale, setLocale, t } from "./lib/i18n";
 import { startIframeBridge } from "./lib/iframe-bridge";
 import { Logger } from "./lib/logger";
+import { installUiClickTracker } from "./lib/telemetry/ui-click-tracker";
 import { startSlidePresenterIframeBridge } from "./lib/slide-presenter-iframe-bridge";
 import {
 	type UpdateInfo,
@@ -408,6 +409,8 @@ export function App() {
 			? "checking"
 			: { status: "none" },
 	);
+
+	useEffect(() => installUiClickTracker(), []);
 
 	useEffect(() => {
 		if (!isWebMode()) return;

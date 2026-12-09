@@ -4,6 +4,7 @@ import { useAvatarStore } from "../../stores/avatar";
 import { getStoredLocalSessionId, useChatStore } from "../../stores/chat";
 import { bgmPlayback } from "../bgm-playback";
 import { Logger } from "../logger";
+import { emitModelDownloadEvent } from "../telemetry/ui-click-tracker";
 import { emitWebEvent } from "./event-bus";
 import { registerOpfsAccountSessionHandler } from "./opfs-account-session-bus";
 import { isMasWebCore, isNarrowPortraitScreen } from "./web-assets";
@@ -1555,6 +1556,10 @@ export function createAgentBridge(deps: {
 							? data.profile
 							: startedProfile,
 						contextWindow: readyCtx,
+					});
+					emitModelDownloadEvent({
+						category: "webllm",
+						model_id: data.model,
 					});
 				} else if (!isWebLlmModelId(data.model)) {
 					Logger.error("WebAgent", "unknown model in engine-ready", {
