@@ -160,3 +160,12 @@ xvfb-run pnpm test:e2e:tauri # 실 Tauri 바이너리 e2e-tauri/ (wdio+tauri-dri
 ```
 .agents/context/agents-rules.json  >  AGENTS.md (이 파일)  >  기타
 ```
+
+## 전역 버튼 클릭 텔레메트리 · 모델 다운로드 통계 표준 (2026-12-09 확정)
+- 정본 설계서: `/data/shared-launch-20261209/admin-stats-and-click-telemetry-spec-20261209.md`
+1. 모든 신규·수정 버튼/CTA에는 `data-track-id="<surface>.<screen>.<action>"` 속성을 부여한다.
+2. 루트 레이아웃은 공통 전역 클릭 위임 수집기(`useUiClickTelemetry` / `installUiClickTracker`)를 1회 마운트해 미태깅 버튼도 자동 집계한다.
+3. 클릭 텔레메트리는 `sendBeacon` 배치(10건/5초/`pagehide`)로 `POST /v1/telemetry/ui-events`에 비동기 전송하며 UI를 블로킹하지 않는다.
+4. 채팅 본문·이메일·토큰·입력값 등 PII는 절대 `track_id`/`label`에 포함하지 않는다.
+5. 신규 모델·배포물 추가 시 `@알파` 모델 카탈로그 스키마(`webllm`/`local_tts`/`hf_weights`/`client_release`)에 등록한다.
+6. PR/작업 완료 시 신규 주요 CTA의 `data-track-id` 누락 여부를 체크리스트로 확인한다.
