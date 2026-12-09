@@ -3,6 +3,7 @@ import {
 	WEB_LLM_MODEL_ID,
 	writeCachedWebLlmModel,
 	type WebLlmModelId,
+	type WebLlmProfile,
 } from "./webllm-model";
 import { getWebAdkStatus, type WebAdkStatus } from "./web-adk-status";
 
@@ -22,6 +23,8 @@ export interface WebGpuAdapterSummary {
 export interface WebModelStatus {
 	phase: WebModelPhase;
 	model: WebLlmModelId;
+	profile?: WebLlmProfile;
+	contextWindow?: number;
 	progress: number; // 0..1
 	adapter?: WebGpuAdapterSummary;
 	shaderF16?: boolean;

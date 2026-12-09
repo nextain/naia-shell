@@ -37,7 +37,7 @@ import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import { shouldAutoApproveWebAxWrite } from "../apps/ax-dashboard/ax-store";
 import { ChatApprovalCard } from "./ChatApprovalCard";
 import { startWebModel } from "../lib/web-runtime/model-start";
-import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
+import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, getSafeLocalStorage, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
 import {
 	checkWebGpu,
 	readNavigatorGpu,
@@ -1127,15 +1127,20 @@ export function ChatArea({
 			(!selectedModel || getWebModelStatus().model === model);
 		const pending = startWebModel({
 			gpu: readNavigatorGpu(),
-			storage: null,
+			storage: getSafeLocalStorage(),
 			engineKind: import.meta.env.VITE_NAIA_WEB_LLM,
 			buildModel: import.meta.env.VITE_NAIA_WEB_LLM_MODEL,
 			preferredModel: model,
 			isCurrent,
 			bridge: {
-				start: ({ model: next }) => {
-					if (next && !switchingReadyModel) bridge.restart({ model: next });
-					else bridge.start({ model: next });
+				start: ({ model: next, profile, contextWindow }) => {
+					const opts = {
+						...(profile !== undefined ? { profile } : {}),
+						...(contextWindow !== undefined ? { contextWindow } : {}),
+					};
+					if (next && !switchingReadyModel)
+						bridge.restart({ model: next, ...opts });
+					else bridge.start({ model: next, ...opts });
 				},
 			},
 		});
@@ -3170,7 +3175,7 @@ export function ChatArea({
 		}
 		await startWebModel({
 			gpu,
-			storage: typeof localStorage !== "undefined" ? localStorage : null,
+			storage: getSafeLocalStorage(),
 			engineKind: import.meta.env.VITE_NAIA_WEB_LLM,
 			buildModel: import.meta.env.VITE_NAIA_WEB_LLM_MODEL,
 			bridge: getStartableAgentBridge(),

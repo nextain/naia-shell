@@ -4,6 +4,11 @@ export interface WebGpuAdapterSummary {
 	description: string;
 }
 
+export interface WebGpuAdapterLimits {
+	maxBufferSize?: number;
+	maxStorageBufferBindingSize?: number;
+}
+
 export interface GpuAdapterLike {
 	features: {
 		has(name: string): boolean;
@@ -12,6 +17,10 @@ export interface GpuAdapterLike {
 		vendor?: string;
 		architecture?: string;
 		description?: string;
+	};
+	limits?: {
+		readonly maxBufferSize?: number;
+		readonly maxStorageBufferBindingSize?: number;
 	};
 }
 
@@ -40,7 +49,12 @@ export function readNavigatorGpu(): GpuLike | undefined {
 export async function checkWebGpu(
 	gpu: GpuLike | undefined,
 ): Promise<
-	| { ok: true; adapter: WebGpuAdapterSummary; shaderF16: boolean }
+	| {
+			ok: true;
+			adapter: WebGpuAdapterSummary;
+			shaderF16: boolean;
+			limits?: WebGpuAdapterLimits;
+	  }
 	| { ok: false; message: string }
 > {
 	if (!gpu) {
@@ -73,7 +87,36 @@ export async function checkWebGpu(
 			architecture: info?.architecture ?? "",
 			description: info?.description ?? "",
 		};
-		return { ok: true, adapter: summary, shaderF16 };
+		let limits: WebGpuAdapterLimits | undefined;
+		try {
+			const rawLimits = adapter.limits;
+			if (rawLimits) {
+				const maxBufferSize =
+					typeof rawLimits.maxBufferSize === "number"
+						? rawLimits.maxBufferSize
+						: undefined;
+				const maxStorageBufferBindingSize =
+					typeof rawLimits.maxStorageBufferBindingSize === "number"
+						? rawLimits.maxStorageBufferBindingSize
+						: undefined;
+				if (
+					maxBufferSize !== undefined ||
+					maxStorageBufferBindingSize !== undefined
+				) {
+					limits = {
+						...(maxBufferSize !== undefined ? { maxBufferSize } : {}),
+						...(maxStorageBufferBindingSize !== undefined
+							? { maxStorageBufferBindingSize }
+							: {}),
+					};
+				}
+			}
+		} catch {
+			limits = undefined;
+		}
+		return limits
+			? { ok: true, adapter: summary, shaderF16, limits }
+			: { ok: true, adapter: summary, shaderF16 };
 	} catch (err: unknown) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, message };

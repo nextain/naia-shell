@@ -10,7 +10,11 @@ import {
 	type KnowledgeStoreResult,
 	makeKnowledgeSkillsExecutor,
 } from "@naia-agent/adapters/knowledge-skill.js";
-import type { ToolCall, ToolExecutionResult } from "@naia-agent/domain/chat.js";
+import type {
+	ChatMessage,
+	ToolCall,
+	ToolExecutionResult,
+} from "@naia-agent/domain/chat.js";
 import {
 	type AnchoredCompactionState,
 	BROWSER_READ_TOOL_NAMES,
@@ -31,9 +35,13 @@ import { isKioskDemo } from "../src/lib/kiosk-demo/flag";
 import { SKILL_YOUTUBE_BGM } from "../src/lib/bgm-skill-spec";
 import { WEB_ADK_PATH } from "../src/lib/web-runtime/web-adk-path";
 import {
+	WEB_LLM_DEFAULT_PROFILE,
 	WEB_LLM_MODEL_ID,
 	type WebLlmModelId,
+	type WebLlmProfile,
+	contextWindowForWebLlmProfile,
 	isWebLlmModelId,
+	isWebLlmProfile,
 } from "../src/lib/web-runtime/webllm-model";
 import {
 	type ActiveSlideRequestContext,
@@ -87,6 +95,15 @@ import {
 	makeOpfsCompactionStateStore,
 } from "./opfs-compaction-state";
 import { makeOpfsReadFs } from "./opfs-read-fs";
+import {
+	OPFS_WORK_WRITE_TOOL_NAMES,
+	withOpfsWorkWriteTools,
+} from "./opfs-work-write-tools";
+import {
+	computeWebLlmCompactionThreshold,
+	estimateWebLlmMessagesTokens,
+	trimMessagesForWebLlmContext,
+} from "./webllm-context-budget";
 
 // YouTube search + iframe load can take a while on a cold kiosk.
 const WEB_APP_TOOL_TIMEOUT_MS = 60_000;
@@ -136,8 +153,33 @@ const diag: DiagnosticLog = {
 	},
 };
 
+type UnloadableWebLLMEngine = WebLLMEngineLike & {
+	unload?: () => Promise<void> | void;
+};
+
 let engineRevision = 0;
-async function loadEngine(model: WebLlmModelId): Promise<WebLLMEngineLike> {
+let engineLifecycleChain: Promise<void> = Promise.resolve();
+
+async function unloadEngineSafe(
+	prevPromise: Promise<WebLLMEngineLike> | null,
+): Promise<void> {
+	if (!prevPromise) return;
+	try {
+		const prev = (await prevPromise) as UnloadableWebLLMEngine;
+		if (typeof prev?.unload === "function") {
+			await prev.unload();
+		}
+	} catch {
+		// Best-effort cleanup: ignore load or unload errors from previous engine.
+	}
+}
+
+function loadEngine(
+	model: WebLlmModelId,
+	contextWindow: number,
+	profile: WebLlmProfile,
+	prevPromise: Promise<WebLLMEngineLike> | null,
+): Promise<WebLLMEngineLike> {
 	const revision = ++engineRevision;
 	const startTime = performance.now();
 	let lastReportedProgress = -1;
@@ -146,54 +188,115 @@ async function loadEngine(model: WebLlmModelId): Promise<WebLLMEngineLike> {
 			self.postMessage({
 				kind: "engine-ready",
 				model,
+				profile,
+				contextWindow,
 				elapsedMs: Math.round(performance.now() - startTime),
 			});
 		}
 	};
-	diag.debug?.("Loading browser model", { model });
-	try {
-		if (import.meta.env.VITE_NAIA_WEB_LLM === "fake") {
-			const { makeFakeWebLLMEngine } = await import("./fake-engine");
-			const engine = makeFakeWebLLMEngine();
-			reportReady();
-			return engine;
+
+	const run = async (): Promise<WebLLMEngineLike> => {
+		await unloadEngineSafe(prevPromise);
+		if (revision !== engineRevision) {
+			throw new Error("webllm-superseded");
 		}
-		if (
-			!import.meta.env.VITE_NAIA_WEB_LLM ||
-			import.meta.env.VITE_NAIA_WEB_LLM === "webllm"
-		) {
-			const { createWebLLMEngine } = await import("./webllm-engine");
-			const engine = await createWebLLMEngine(model, (p) => {
-				if (revision !== engineRevision) return;
-				if (p.progress - lastReportedProgress >= 0.05 || p.progress === 1) {
-					lastReportedProgress = p.progress;
-					self.postMessage({ kind: "engine-progress", progress: p.progress, text: p.text });
+		diag.debug?.("Loading browser model", { model, profile, contextWindow });
+		try {
+			let engine: WebLLMEngineLike;
+			if (import.meta.env.VITE_NAIA_WEB_LLM === "fake") {
+				const { makeFakeWebLLMEngine } = await import("./fake-engine");
+				engine = makeFakeWebLLMEngine();
+			} else if (
+				!import.meta.env.VITE_NAIA_WEB_LLM ||
+				import.meta.env.VITE_NAIA_WEB_LLM === "webllm"
+			) {
+				const { createWebLLMEngine } = await import("./webllm-engine");
+				engine = await createWebLLMEngine(
+					model,
+					(p) => {
+						if (revision !== engineRevision) return;
+						if (p.progress - lastReportedProgress >= 0.05 || p.progress === 1) {
+							lastReportedProgress = p.progress;
+							self.postMessage({
+								kind: "engine-progress",
+								progress: p.progress,
+								text: p.text,
+							});
+						}
+					},
+					{ contextWindow },
+				);
+			} else {
+				throw new Error(
+					`알 수 없는 VITE_NAIA_WEB_LLM: ${import.meta.env.VITE_NAIA_WEB_LLM}`,
+				);
+			}
+			if (revision !== engineRevision) {
+				const unloadable = engine as UnloadableWebLLMEngine;
+				if (typeof unloadable.unload === "function") {
+					await Promise.resolve(unloadable.unload()).catch(() => {});
 				}
-			});
+				throw new Error("webllm-superseded");
+			}
 			reportReady();
 			return engine;
+		} catch (err: unknown) {
+			const message = err instanceof Error ? err.message : String(err);
+			const name = err instanceof Error ? err.name : "Error";
+			if (revision === engineRevision) {
+				self.postMessage({ kind: "engine-error", name, message });
+			}
+			throw err;
 		}
-		throw new Error(
-			`알 수 없는 VITE_NAIA_WEB_LLM: ${import.meta.env.VITE_NAIA_WEB_LLM}`,
-		);
-	} catch (err: unknown) {
-		const message = err instanceof Error ? err.message : String(err);
-		const name = err instanceof Error ? err.name : "Error";
-		if (revision === engineRevision) {
-			self.postMessage({ kind: "engine-error", name, message });
-		}
-		throw err;
-	}
+	};
+
+	const next = engineLifecycleChain.then(run, run);
+	engineLifecycleChain = next.then(
+		() => undefined,
+		() => undefined,
+	);
+	return next;
 }
 
 let selectedModel: WebLlmModelId | null = null;
+let selectedProfile: WebLlmProfile = WEB_LLM_DEFAULT_PROFILE;
+let selectedContextWindow: number = contextWindowForWebLlmProfile(
+	WEB_LLM_DEFAULT_PROFILE,
+);
 let enginePromise: Promise<WebLLMEngineLike> | null = null;
+let pendingUnloadPromise: Promise<WebLLMEngineLike> | null = null;
+
+function resolveWorkerProfileAndContext(data: {
+	profile?: unknown;
+	contextWindow?: unknown;
+}): { profile: WebLlmProfile; contextWindow: number } {
+	const profile: WebLlmProfile = isWebLlmProfile(data.profile)
+		? data.profile
+		: data.contextWindow === 4096
+			? "safe-6gb"
+			: WEB_LLM_DEFAULT_PROFILE;
+	const contextWindow =
+		typeof data.contextWindow === "number" &&
+		Number.isFinite(data.contextWindow) &&
+		data.contextWindow >= 1024
+			? Math.floor(data.contextWindow)
+			: contextWindowForWebLlmProfile(profile);
+	return { profile, contextWindow };
+}
+
 function getEngine(): Promise<WebLLMEngineLike> {
 	if (!selectedModel) {
 		return Promise.reject(new Error("webllm-not-started"));
 	}
 	if (!enginePromise) {
-		enginePromise = loadEngine(selectedModel);
+		const prev = pendingUnloadPromise;
+		pendingUnloadPromise = null;
+		enginePromise = loadEngine(
+			selectedModel,
+			selectedContextWindow,
+			selectedProfile,
+			prev,
+		);
 	}
 	return enginePromise;
 }
@@ -642,10 +745,28 @@ self.addEventListener("message", (event: MessageEvent) => {
 		if (data.model === null) {
 			engineRevision += 1;
 			selectedModel = null;
+			const prev = enginePromise ?? pendingUnloadPromise;
 			enginePromise = null;
+			pendingUnloadPromise = null;
+			if (prev) {
+				engineLifecycleChain = engineLifecycleChain.then(
+					() => unloadEngineSafe(prev),
+					() => unloadEngineSafe(prev),
+				);
+			}
 		} else if (typeof data.model === "string" && isWebLlmModelId(data.model)) {
-			if (selectedModel !== data.model) {
+			const resolved = resolveWorkerProfileAndContext(data);
+			if (
+				selectedModel !== data.model ||
+				selectedContextWindow !== resolved.contextWindow ||
+				selectedProfile !== resolved.profile
+			) {
+				if (enginePromise) {
+					pendingUnloadPromise = enginePromise;
+				}
 				selectedModel = data.model;
+				selectedProfile = resolved.profile;
+				selectedContextWindow = resolved.contextWindow;
 				enginePromise = null;
 			}
 			getEngine().catch(() => {});
@@ -692,6 +813,10 @@ self.addEventListener("message", (event: MessageEvent) => {
 		} else {
 			selectedModel = null;
 		}
+
+		const resolvedConnect = resolveWorkerProfileAndContext(data);
+		selectedProfile = resolvedConnect.profile;
+		selectedContextWindow = resolvedConnect.contextWindow;
 
 		if (selectedModel) {
 			// Warm-up only: a failure is already reported to the UI as engine-error.
@@ -773,6 +898,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 				]
 			: [
 					...BROWSER_READ_TOOL_NAMES,
+					...OPFS_WORK_WRITE_TOOL_NAMES,
 					...WEB_APP_TOOL_NAMES,
 					...WEB_MEMORY_KNOWLEDGE_TOOL_NAMES,
 					SKILL_YOUTUBE_BGM.name,
@@ -782,6 +908,8 @@ self.addEventListener("message", (event: MessageEvent) => {
 
 		// Each engine shares one provider and one generation lock across its turns.
 		const localProviders = new WeakMap<Promise<WebLLMEngineLike>, ProviderPort>();
+		let activeCompaction: ReturnType<typeof makeAnchoredBrowserCompaction> | null =
+			null;
 		const sessionPromptCacheSeed =
 			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 				? crypto.randomUUID()
@@ -810,7 +938,52 @@ self.addEventListener("message", (event: MessageEvent) => {
 						});
 						localProviders.set(engine, localProvider);
 					}
-					return localProvider.chat(config, messages, opts);
+					const activeWindow = selectedContextWindow;
+					const webllmThreshold = computeWebLlmCompactionThreshold(activeWindow);
+					const resolvedLocalProvider = localProvider;
+					return (async function* () {
+						let candidateMessages: readonly ChatMessage[] = messages;
+						if (
+							activeCompaction &&
+							estimateWebLlmMessagesTokens(messages) > webllmThreshold
+						) {
+							const systemMsgs = messages.filter((m) => m.role === "system");
+							const nonSystemMsgs = messages.filter((m) => m.role !== "system");
+							if (nonSystemMsgs.length > 2) {
+								try {
+									const compacted = await activeCompaction.compact({
+										sessionId: sessionPromptCacheSeed,
+										keepTail: 2,
+										targetTokens: webllmThreshold,
+										messages: nonSystemMsgs,
+									});
+									if (
+										compacted &&
+										typeof compacted.recap === "string" &&
+										compacted.recap.trim().length > 0 &&
+										compacted.droppedCount > 0
+									) {
+										const keptTail = nonSystemMsgs.slice(compacted.droppedCount);
+										candidateMessages = [
+											...systemMsgs,
+											{
+												role: "system",
+												content: `[이전 대화 요약]\n${compacted.recap.trim()}`,
+											} as ChatMessage,
+											...keptTail,
+										];
+									}
+								} catch {
+									// Fall through to deterministic context-budget trimming.
+								}
+							}
+						}
+						const trimmedMessages = trimMessagesForWebLlmContext(
+							candidateMessages,
+							activeWindow,
+						);
+						yield* resolvedLocalProvider.chat(config, trimmedMessages, opts);
+					})();
 				}
 				if (config.provider === "local-openai") {
 					const bridgeCfg = isKioskDemo() ? null : localBridgeConfig;
@@ -1452,16 +1625,24 @@ self.addEventListener("message", (event: MessageEvent) => {
 		// get_time / memo_* + OPFS (or native MAS ADK) memory & knowledge skills. Kiosk stays read-only.
 		const baseToolExecutor = isKioskDemo()
 			? browserReadTools
-			: withWebMemoryKnowledgeTools(
-					withWebAppTools(browserReadTools, {
+			: withOpfsWorkWriteTools(
+					withWebMemoryKnowledgeTools(
+						withWebAppTools(browserReadTools, {
+							getRoot: async () =>
+								masNativeAdk
+									? (makeMasAdkDirectoryHandle() as never)
+									: (navigator.storage.getDirectory() as never),
+						}),
+						{
+							getRoot: () => navigator.storage.getDirectory() as never,
+							getEncryptedStore,
+						},
+					),
+					{
 						getRoot: async () =>
 							masNativeAdk
 								? (makeMasAdkDirectoryHandle() as never)
 								: (navigator.storage.getDirectory() as never),
-					}),
-					{
-						getRoot: () => navigator.storage.getDirectory() as never,
-						getEncryptedStore,
 					},
 				);
 
@@ -2461,6 +2642,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const compaction = isKioskDemo()
 			? makeAnchoredBrowserCompaction()
 			: makeAnchoredBrowserCompaction(compactionStateStore);
+		activeCompaction = compaction;
 		startBrowserAgent({
 			port: channel.port2,
 			diag,

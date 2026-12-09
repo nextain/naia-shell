@@ -115,10 +115,15 @@ import {
 	WEB_LLM_MODEL_PREF_KEY,
 	evictWebLlmModelCache,
 	formatWebLlmModelLabel,
+	getSafeLocalStorage,
 	isWebLlmModelId,
+	isWebLlmProfile,
+	readWebLlmProfilePreference,
 	resolvePreviousWebLlmModel,
 	writeCachedWebLlmModel,
+	writeWebLlmProfilePreference,
 	type WebLlmModelId,
+	type WebLlmProfile,
 } from "../lib/web-runtime/webllm-model";
 import { isWebSpeechAvailable } from "../lib/stt";
 import { resolveWebConversationsDir } from "../lib/web-runtime/web-workspace-commands";
@@ -3239,6 +3244,9 @@ export function SettingsTab() {
 		nextSel: AppConfig;
 	} | null>(null);
 	const [evictingWebModel, setEvictingWebModel] = useState(false);
+	const [webLlmProfilePref, setWebLlmProfilePref] = useState<
+		WebLlmProfile | "auto"
+	>(() => readWebLlmProfilePreference(getSafeLocalStorage()));
 
 	useEffect(() => {
 		if (!isWebMode()) return;
@@ -4217,6 +4225,43 @@ export function SettingsTab() {
 			setError(t("settings.saveFailed"));
 		} finally {
 			setEvictingWebModel(false);
+		}
+	}
+
+	async function handleWebLlmProfileChange(nextValue: string) {
+		const nextPref: WebLlmProfile | "auto" = isWebLlmProfile(nextValue)
+			? nextValue
+			: "auto";
+		const storage = getSafeLocalStorage();
+		writeWebLlmProfilePreference(storage, nextPref);
+		setWebLlmProfilePref(nextPref);
+		if (!usesWebAgentCore() || provider !== "webllm") return;
+		const revision = ++webModelSelectionRevision.current;
+		const isCurrent = () => revision === webModelSelectionRevision.current;
+		try {
+			const [{ startWebModel }, { getStartableAgentBridge }] = await Promise.all([
+				import("../lib/web-runtime/model-start"),
+				import("../lib/web-runtime/agent-bridge"),
+			]);
+			if (!isCurrent()) return;
+			const activeModel = isWebLlmModelId(model) ? model : undefined;
+			await startWebModel({
+				gpu: readNavigatorGpu(),
+				storage,
+				engineKind: import.meta.env.VITE_NAIA_WEB_LLM,
+				buildModel: import.meta.env.VITE_NAIA_WEB_LLM_MODEL,
+				preferredModel: activeModel,
+				preferredProfile: nextPref === "auto" ? undefined : nextPref,
+				isCurrent,
+				bridge: getStartableAgentBridge(),
+			});
+		} catch (error) {
+			if (!isCurrent()) return;
+			Logger.warn("SettingsTab", "WebLLM profile switch failed", {
+				profile: nextPref,
+				error: String(error),
+			});
+			setError(t("settings.saveFailed"));
 		}
 	}
 
@@ -8064,6 +8109,38 @@ export function SettingsTab() {
 									>
 										{t("webModel.cacheEvictCancelBtn")}
 									</button>
+								</div>
+							</div>
+						)}
+						{usesWebAgentCore() && provider === "webllm" && (
+							<div
+								style={{ marginTop: 10 }}
+								data-testid="web-llm-profile-selector"
+							>
+								<label
+									htmlFor="web-llm-profile-select"
+									style={{ display: "block", marginBottom: 4 }}
+								>
+									{t("webModel.profileLabel")}
+								</label>
+								<select
+									id="web-llm-profile-select"
+									data-testid="web-llm-profile-select"
+									value={webLlmProfilePref}
+									onChange={(event) => {
+										void handleWebLlmProfileChange(event.target.value);
+									}}
+								>
+									<option value="auto">{t("webModel.profileAuto")}</option>
+									<option value="safe-6gb">
+										{t("webModel.profileSafe6gb")}
+									</option>
+									<option value="standard-8gb">
+										{t("webModel.profileStandard8gb")}
+									</option>
+								</select>
+								<div className="settings-hint" style={{ marginTop: 4 }}>
+									{t("webModel.profileHint")}
 								</div>
 							</div>
 						)}

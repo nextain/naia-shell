@@ -22,7 +22,14 @@ import {
 	createWebRadioDj,
 	generateDjLineViaChat,
 } from "./web-radio-dj";
-import { isWebLlmModelId, type WebLlmModelId } from "./webllm-model";
+import {
+	WEB_LLM_DEFAULT_PROFILE,
+	contextWindowForWebLlmProfile,
+	isWebLlmModelId,
+	isWebLlmProfile,
+	type WebLlmModelId,
+	type WebLlmProfile,
+} from "./webllm-model";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { getAdkPath, registerMasAdkSnapshotSync } from "../adk-store";
 import { loadConfig } from "../config";
@@ -626,8 +633,16 @@ export interface AgentBridge {
 }
 
 export interface StartableAgentBridge extends AgentBridge {
-	start(opts: { model: string | null }): void;
-	restart(opts: { model: WebLlmModelId }): void;
+	start(opts: {
+		model: string | null;
+		profile?: WebLlmProfile;
+		contextWindow?: number;
+	}): void;
+	restart(opts: {
+		model: WebLlmModelId;
+		profile?: WebLlmProfile;
+		contextWindow?: number;
+	}): void;
 }
 
 export function createAgentBridge(deps: {
@@ -643,7 +658,12 @@ export function createAgentBridge(deps: {
 	let channelPort: MessagePort | null = null;
 	let started = false;
 	let startedModel: string | null = null;
+	let startedProfile: WebLlmProfile = WEB_LLM_DEFAULT_PROFILE;
+	let startedContextWindow: number = contextWindowForWebLlmProfile(
+		WEB_LLM_DEFAULT_PROFILE,
+	);
 	let readyModel: WebLlmModelId | null = null;
+	let readyContextWindow: number | null = null;
 	const pendingLines: string[] = [];
 	const pendingCredsByProvider = new Map<string, string>();
 	const activeTurns = new Map<
@@ -875,25 +895,65 @@ export function createAgentBridge(deps: {
 		}
 	}
 
+	function resolveRequestedContextWindow(opts: {
+		profile?: WebLlmProfile;
+		contextWindow?: number;
+	}): { profile: WebLlmProfile; contextWindow: number } {
+		const profile = isWebLlmProfile(opts.profile)
+			? opts.profile
+			: WEB_LLM_DEFAULT_PROFILE;
+		const contextWindow =
+			typeof opts.contextWindow === "number" &&
+			Number.isFinite(opts.contextWindow) &&
+			opts.contextWindow >= 1024
+				? Math.floor(opts.contextWindow)
+				: contextWindowForWebLlmProfile(profile);
+		return { profile, contextWindow };
+	}
+
 	function start(
-		opts: { model: string | null },
+		opts: {
+			model: string | null;
+			profile?: WebLlmProfile;
+			contextWindow?: number;
+		},
 		replayCachedCreds = false,
 	): void {
+		const resolved = resolveRequestedContextWindow(opts);
 		if (started) {
-			if (readyModel && readyModel === opts.model) {
-				setWebModelStatus({ phase: "ready", model: readyModel, progress: 1 });
+			if (
+				readyModel &&
+				readyModel === opts.model &&
+				(readyContextWindow === null ||
+					readyContextWindow === resolved.contextWindow)
+			) {
+				setWebModelStatus({
+					phase: "ready",
+					model: readyModel,
+					profile: startedProfile,
+					contextWindow: startedContextWindow,
+					progress: 1,
+				});
 				return;
 			}
 			if (
 				worker &&
-				startedModel !== opts.model &&
+				(startedModel !== opts.model ||
+					startedContextWindow !== resolved.contextWindow) &&
 				(opts.model === null || isWebLlmModelId(opts.model))
 			) {
 				startedModel = opts.model;
+				startedProfile = resolved.profile;
+				startedContextWindow = resolved.contextWindow;
 				readyModel = null;
+				readyContextWindow = null;
 				worker.postMessage({
 					kind: "naia-agent-select-model",
 					model: opts.model,
+					...(opts.profile !== undefined ? { profile: opts.profile } : {}),
+					...(opts.contextWindow !== undefined
+						? { contextWindow: opts.contextWindow }
+						: {}),
 				});
 				return;
 			}
@@ -902,6 +962,8 @@ export function createAgentBridge(deps: {
 		}
 		started = true;
 		startedModel = opts.model;
+		startedProfile = resolved.profile;
+		startedContextWindow = resolved.contextWindow;
 
 		worker = deps.createWorker();
 		activeAccountSessionWorkers.add(worker);
@@ -1475,11 +1537,24 @@ export function createAgentBridge(deps: {
 					elapsedMs: data.elapsedMs,
 				});
 				if (data.model === startedModel && isWebLlmModelId(data.model)) {
+					const readyCtx =
+						typeof data.contextWindow === "number" &&
+						Number.isFinite(data.contextWindow)
+							? data.contextWindow
+							: startedContextWindow;
+					if (readyCtx !== startedContextWindow) {
+						return;
+					}
 					readyModel = data.model;
+					readyContextWindow = readyCtx;
 					setWebModelStatus({
 						phase: "ready",
 						progress: 1,
 						model: data.model,
+						profile: isWebLlmProfile(data.profile)
+							? data.profile
+							: startedProfile,
+						contextWindow: readyCtx,
 					});
 				} else if (!isWebLlmModelId(data.model)) {
 					Logger.error("WebAgent", "unknown model in engine-ready", {
@@ -1521,6 +1596,10 @@ export function createAgentBridge(deps: {
 			{
 				kind: "naia-agent-connect",
 				model: opts.model,
+				...(opts.profile !== undefined ? { profile: opts.profile } : {}),
+				...(opts.contextWindow !== undefined
+					? { contextWindow: opts.contextWindow }
+					: {}),
 				...(isMasWebCore() ? { masNativeAdk: true } : {}),
 			},
 			[channel.port2],
@@ -1590,7 +1669,12 @@ export function createAgentBridge(deps: {
 			channelPort = null;
 			started = false;
 			startedModel = null;
+			startedProfile = WEB_LLM_DEFAULT_PROFILE;
+			startedContextWindow = contextWindowForWebLlmProfile(
+				WEB_LLM_DEFAULT_PROFILE,
+			);
 			readyModel = null;
+			readyContextWindow = null;
 			start(opts, true);
 		},
 		sendLine(line: string): void {

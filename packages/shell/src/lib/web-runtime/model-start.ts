@@ -1,15 +1,25 @@
 import { Logger } from "../logger";
 import { checkWebGpu, type GpuLike } from "./webgpu-check";
 import {
+	contextWindowForWebLlmProfile,
 	evictWebLlmModelCache,
 	isWebLlmModelId,
 	modelNeedsShaderF16,
 	readWebLlmModelChoice,
+	readWebLlmProfileChoice,
 	resolvePreviousWebLlmModel,
+	WEB_LLM_DEFAULT_PROFILE,
 	WEB_LLM_FALLBACK_F32,
 	type WebLlmModelId,
+	type WebLlmProfile,
 } from "./webllm-model";
 import { setWebModelStatus } from "./web-model-status";
+
+export interface StartWebModelBridgeOpts {
+	model: WebLlmModelId | null;
+	profile?: WebLlmProfile;
+	contextWindow?: number;
+}
 
 export async function startWebModel(deps: {
 	gpu: GpuLike | undefined;
@@ -17,8 +27,9 @@ export async function startWebModel(deps: {
 	engineKind: string | undefined;
 	buildModel?: string;
 	preferredModel?: WebLlmModelId;
+	preferredProfile?: WebLlmProfile;
 	isCurrent?: () => boolean;
-	bridge: { start(opts: { model: WebLlmModelId | null }): void };
+	bridge: { start(opts: StartWebModelBridgeOpts): void };
 }): Promise<void> {
 	try {
 		if (deps.buildModel !== undefined && !isWebLlmModelId(deps.buildModel)) {
@@ -33,8 +44,30 @@ export async function startWebModel(deps: {
 		setWebModelStatus({ phase: "checking", model, progress: 0 });
 
 		if (deps.engineKind === "fake") {
-			setWebModelStatus({ phase: "loading", progress: 0 });
-			deps.bridge.start({ model });
+			const fakeProfileChoice = deps.preferredProfile
+				? { profile: deps.preferredProfile, explicit: true }
+				: readWebLlmProfileChoice(deps.storage, null);
+			const fakeContextWindow = contextWindowForWebLlmProfile(
+				fakeProfileChoice.profile,
+			);
+			const includeProfile =
+				fakeProfileChoice.explicit ||
+				fakeProfileChoice.profile !== WEB_LLM_DEFAULT_PROFILE;
+			setWebModelStatus({
+				phase: "loading",
+				progress: 0,
+				profile: fakeProfileChoice.profile,
+				contextWindow: fakeContextWindow,
+			});
+			deps.bridge.start(
+				includeProfile
+					? {
+							model,
+							profile: fakeProfileChoice.profile,
+							contextWindow: fakeContextWindow,
+						}
+					: { model },
+			);
 			return;
 		}
 
@@ -68,6 +101,21 @@ export async function startWebModel(deps: {
 			}
 		}
 
+		const profileChoice = deps.preferredProfile
+			? { profile: deps.preferredProfile, explicit: true }
+			: readWebLlmProfileChoice(deps.storage, result.limits);
+		const profile = profileChoice.profile;
+		const contextWindow = contextWindowForWebLlmProfile(profile);
+		const includeProfile =
+			profileChoice.explicit || profile !== WEB_LLM_DEFAULT_PROFILE;
+
+		if (profile === "safe-6gb" && !profileChoice.explicit) {
+			Logger.info("WebModel", "auto-selected safe-6gb profile from WebGPU limits", {
+				contextWindow,
+				limits: result.limits,
+			});
+		}
+
 		const previousModel = resolvePreviousWebLlmModel(deps.storage);
 		if (previousModel && previousModel !== model) {
 			Logger.info("WebModel", "evicting previous cached model before start", {
@@ -81,11 +129,15 @@ export async function startWebModel(deps: {
 		setWebModelStatus({
 			phase: "loading",
 			model,
+			profile,
+			contextWindow,
 			progress: 0,
 			adapter: result.adapter,
 			shaderF16: result.shaderF16,
 		});
-		deps.bridge.start({ model });
+		deps.bridge.start(
+			includeProfile ? { model, profile, contextWindow } : { model },
+		);
 	} catch (err: unknown) {
 		if (deps.isCurrent && !deps.isCurrent()) return;
 		const errorMessage = err instanceof Error ? err.message : String(err);

@@ -39,6 +39,142 @@ export function modelNeedsShaderF16(id: WebLlmModelId): boolean {
 
 export const WEB_LLM_MODEL_PREF_KEY = "naia-web-llm-model";
 export const WEB_LLM_CACHED_MODEL_KEY = "naia-web-llm-cached-model";
+export const WEB_LLM_PROFILE_PREF_KEY = "naia-web-llm-profile";
+
+export const WEB_LLM_PROFILES = ["safe-6gb", "standard-8gb"] as const;
+export type WebLlmProfile = (typeof WEB_LLM_PROFILES)[number];
+export const WEB_LLM_DEFAULT_PROFILE: WebLlmProfile = "standard-8gb";
+
+export const WEB_LLM_SAFE_6GB_CONTEXT_WINDOW = 4096;
+export const WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW = 8192;
+
+// WebGPU adapters on 6GB / constrained GPUs commonly expose maxBufferSize <= 1 GiB
+// or maxStorageBufferBindingSize <= 512 MiB. Falling back to 4096 ctx (~3.87 GB VRAM)
+// avoids WebGPU device-lost OOMs on 6GB laptops while keeping 8192 ctx on 8GB+ GPUs.
+export const WEB_LLM_SAFE_6GB_MAX_BUFFER_BYTES = 1_073_741_824;
+export const WEB_LLM_SAFE_6GB_MAX_STORAGE_BINDING_BYTES = 536_870_912;
+
+export interface WebLlmProfileSpec {
+	readonly id: WebLlmProfile;
+	readonly model: WebLlmModelId;
+	readonly contextWindow: number;
+	readonly approxVramGb: string;
+}
+
+export const WEB_LLM_PROFILE_SPECS: Record<WebLlmProfile, WebLlmProfileSpec> = {
+	"safe-6gb": {
+		id: "safe-6gb",
+		model: WEB_LLM_MODEL_ID,
+		contextWindow: WEB_LLM_SAFE_6GB_CONTEXT_WINDOW,
+		approxVramGb: "~3.87 GB",
+	},
+	"standard-8gb": {
+		id: "standard-8gb",
+		model: WEB_LLM_MODEL_ID,
+		contextWindow: WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW,
+		approxVramGb: "~4.4–4.8 GB",
+	},
+};
+
+export interface WebGpuAdapterLimitsLike {
+	readonly maxBufferSize?: number;
+	readonly maxStorageBufferBindingSize?: number;
+}
+
+export function isWebLlmProfile(value: unknown): value is WebLlmProfile {
+	return (
+		typeof value === "string" &&
+		(WEB_LLM_PROFILES as readonly string[]).includes(value)
+	);
+}
+
+export function contextWindowForWebLlmProfile(profile: WebLlmProfile): number {
+	return WEB_LLM_PROFILE_SPECS[profile].contextWindow;
+}
+
+export function detectWebLlmProfileFromAdapter(
+	limits?: WebGpuAdapterLimitsLike | null,
+): WebLlmProfile {
+	if (!limits) return WEB_LLM_DEFAULT_PROFILE;
+	if (
+		typeof limits.maxBufferSize === "number" &&
+		Number.isFinite(limits.maxBufferSize) &&
+		limits.maxBufferSize > 0 &&
+		limits.maxBufferSize <= WEB_LLM_SAFE_6GB_MAX_BUFFER_BYTES
+	) {
+		return "safe-6gb";
+	}
+	if (
+		typeof limits.maxStorageBufferBindingSize === "number" &&
+		Number.isFinite(limits.maxStorageBufferBindingSize) &&
+		limits.maxStorageBufferBindingSize > 0 &&
+		limits.maxStorageBufferBindingSize <=
+			WEB_LLM_SAFE_6GB_MAX_STORAGE_BINDING_BYTES
+	) {
+		return "safe-6gb";
+	}
+	return WEB_LLM_DEFAULT_PROFILE;
+}
+
+export function readWebLlmProfileChoice(
+	storage: { getItem(key: string): string | null } | null,
+	limits?: WebGpuAdapterLimitsLike | null,
+): { profile: WebLlmProfile; explicit: boolean } {
+	if (storage) {
+		try {
+			const saved = storage.getItem(WEB_LLM_PROFILE_PREF_KEY);
+			if (isWebLlmProfile(saved)) {
+				return { profile: saved, explicit: true };
+			}
+		} catch {
+			// Ignore storage read failures and fall back to adapter detection.
+		}
+	}
+	return {
+		profile: detectWebLlmProfileFromAdapter(limits),
+		explicit: false,
+	};
+}
+
+export function readWebLlmProfilePreference(
+	storage: { getItem(key: string): string | null } | null,
+): WebLlmProfile | "auto" {
+	if (!storage) return "auto";
+	try {
+		const saved = storage.getItem(WEB_LLM_PROFILE_PREF_KEY);
+		if (isWebLlmProfile(saved)) return saved;
+	} catch {
+		// ignore
+	}
+	return "auto";
+}
+
+export function getSafeLocalStorage(): Storage | null {
+	try {
+		return typeof localStorage !== "undefined" ? localStorage : null;
+	} catch {
+		return null;
+	}
+}
+
+export function writeWebLlmProfilePreference(
+	storage: {
+		setItem(key: string, value: string): void;
+		removeItem(key: string): void;
+	} | null,
+	preference: WebLlmProfile | "auto",
+): void {
+	if (!storage) return;
+	try {
+		if (preference === "auto") {
+			storage.removeItem(WEB_LLM_PROFILE_PREF_KEY);
+		} else {
+			storage.setItem(WEB_LLM_PROFILE_PREF_KEY, preference);
+		}
+	} catch {
+		// ignore storage write failures
+	}
+}
 
 export function readWebLlmModelChoice(
 	storage: { getItem(key: string): string | null } | null,
@@ -240,6 +376,15 @@ export const LEGACY_WEB_LLM_MODEL_LABELS: Record<LegacyWebLlmModelId, string> = 
 	"Qwen3-4B-q4f16_1-MLC": "Qwen3 4B (4bit f16)",
 	"Qwen3-4B-q4f32_1-MLC": "Qwen3 4B (4bit f32)",
 };
+
+export const WEB_LLM_PROFILE_LABELS: Record<WebLlmProfile, string> = {
+	"safe-6gb": "6GB 안전 프로파일 (4096 ctx · ~3.87 GB VRAM)",
+	"standard-8gb": "8GB 기본 프로파일 (8192 ctx · ~4.4–4.8 GB VRAM)",
+};
+
+export function formatWebLlmProfileLabel(profile: WebLlmProfile): string {
+	return WEB_LLM_PROFILE_LABELS[profile];
+}
 
 export function formatWebLlmModelLabel(modelId: string): string {
 	if (isWebLlmModelId(modelId)) return WEB_LLM_MODEL_LABELS[modelId];

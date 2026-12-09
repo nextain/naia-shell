@@ -167,4 +167,9 @@ export default {
 	"webModel.cacheEvictConfirmBtn": "Delete & Switch",
 	"webModel.cacheEvictCancelBtn": "Cancel",
 	"webModel.multimodalUpcoming": "Multimodal features such as image input will be supported in the Web Shell in a future update.",
+	"webModel.profileLabel": "WebGPU memory profile",
+	"webModel.profileAuto": "Auto-detect (GPU limits)",
+	"webModel.profileSafe6gb": "6GB Safe Profile (4096 ctx · ~3.87 GB VRAM)",
+	"webModel.profileStandard8gb": "8GB Standard Profile (8192 ctx · ~4.4–4.8 GB VRAM)",
+	"webModel.profileHint": "Switch to 6GB Safe Profile (4096 ctx) on 6GB GPUs to prevent WebGPU out-of-memory errors.",
 } as const;
