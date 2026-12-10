@@ -189,6 +189,24 @@ describe("shouldMigrateNextainModel (#248 follow-up migration)", () => {
 		}
 	});
 
+	it("retires the four Claude ids from nextain even if the gateway still lists them", async () => {
+		const { shouldMigrateNextainModel, RETIRED_NEXTAIN_MODEL_IDS } =
+			await import("../registry.js");
+		for (const id of [
+			"claude-haiku-5-5",
+			"claude-sonnet-5-5",
+			"claude-opus-5-5",
+			"claude-fable-5-2",
+		]) {
+			expect(RETIRED_NEXTAIN_MODEL_IDS.has(id)).toBe(true);
+			expect(
+				shouldMigrateNextainModel("nextain", id, new Set([id, "deepseek-v4.1-flash"])),
+			).toEqual({ migrate: true, to: "deepseek-v4.1-flash" });
+			// claude-code-cli (local CLI) is not a nextain provider and stays untouched
+			expect(shouldMigrateNextainModel("claude-code-cli", id).migrate).toBe(false);
+		}
+	});
+
 	it("does NOT migrate non-nextain providers (scoped to nextain only)", async () => {
 		const { shouldMigrateNextainModel } = await import("../registry.js");
 		expect(shouldMigrateNextainModel("codex", "gpt-5.6-sol").migrate).toBe(
