@@ -436,7 +436,7 @@ export interface ResolvedCardRole {
  * 없거나 `personaDisabled`이면 null — 호출자는 사용자 페르소나로 돌아간다.
  */
 export function resolveCardRole(
-	config: AppConfig | null | undefined,
+	config: Partial<AppConfig> | null | undefined,
 	userName?: string,
 	locale?: string,
 ): ResolvedCardRole | null {
@@ -466,7 +466,7 @@ export const CARD_PERSONA_CARD_ID_KEY = "b2cCardPersonaCardId" as const;
  * 카드 역할을 쓰고, 아니면 사용자 `persona`를 쓴다.
  */
 export function resolveEffectivePersonaForConfig(
-	config: AppConfig | null | undefined,
+	config: Partial<AppConfig> | null | undefined,
 	userName?: string,
 	locale?: string,
 ): EffectivePersona {

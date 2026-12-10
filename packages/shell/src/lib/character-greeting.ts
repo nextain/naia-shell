@@ -4,7 +4,7 @@ import { Logger } from "./logger";
 
 /** The parsed/normalized card stays lazy-loaded with Settings, outside the chat bundle. */
 export function activeCharacterCard(
-	config: AppConfig | null | undefined,
+	config: Partial<AppConfig> | null | undefined,
 ): SavedCharacterCard | undefined {
 	if (!config || config.personaDisabled) return undefined;
 	const cards = config.uiPreferences?.b2cCardLibrary;
