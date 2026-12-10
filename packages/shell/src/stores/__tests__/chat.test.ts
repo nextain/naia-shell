@@ -466,4 +466,27 @@ describe("R27 chat session id in a sandboxed (opaque-origin) frame", () => {
 			if (original) Object.defineProperty(window, "sessionStorage", original);
 		}
 	});
+
+	it("(ㄴ) newConversation opens with the saved user greeting verbatim (no card)", () => {
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "gemini",
+				model: "m",
+				apiKey: "",
+				persona: "p",
+				uiPreferences: {
+					b2cPersonaFields: { greeting: "저장한 첫 인사말 그대로" },
+				},
+			}),
+		);
+		useChatStore.getState().newConversation();
+		const msgs = useChatStore.getState().messages;
+		expect(msgs).toHaveLength(1);
+		expect(msgs[0].role).toBe("assistant");
+		expect(msgs[0].content).toBe("저장한 첫 인사말 그대로");
+		localStorage.removeItem("naia-config");
+		useChatStore.getState().newConversation();
+		expect(useChatStore.getState().messages).toEqual([]);
+	});
 });

@@ -7242,6 +7242,64 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		vi.unstubAllEnvs();
 	});
 
+	it("persona tab: per-field form saves assembled persona + preserved fields + greeting; example button fills; legacy text stays in advanced box", async () => {
+		mockInvoke.mockResolvedValue([]);
+		setWebAssetsModeForTests(true);
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+		const { buildKioskDemoConfigSeed } = await import("../../lib/config-seed");
+		const seed = await buildKioskDemoConfigSeed();
+		const legacyText = "옛날에 직접 쓴 긴 글 LEGACY-LONG";
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				...seed,
+				persona: legacyText,
+				uiPreferences: {
+					...((seed as { uiPreferences?: Record<string, unknown> })
+						.uiPreferences ?? {}),
+					b2cActiveCardId: undefined,
+					b2cUserPersona: undefined,
+				},
+			}),
+		);
+		render(<SettingsTab />);
+		gotoSettingsTab("persona");
+
+		// legacy long text is not erased: it sits in the advanced box
+		expect(document.getElementById("persona-input")).toHaveValue(legacyText);
+		expect(screen.getByTestId("persona-advanced")).toBeInTheDocument();
+
+		const set = (id: string, value: string) => {
+			const el = screen.getByTestId(id);
+			fireEvent.change(el, { target: { value } });
+			fireEvent.blur(el);
+		};
+		set("persona-field-personality", "차분한 비서");
+		set("persona-field-tone", "짧게");
+		set("persona-field-rules", "욕설 금지\n반말 금지");
+		set("persona-field-greeting", "안녕하세요 저장된 인사");
+		const saved = JSON.parse(localStorage.getItem("naia-config")!);
+		expect(saved.persona).toContain("차분한 비서");
+		expect(saved.persona).toContain("- 욕설 금지");
+		expect(saved.persona).toContain(legacyText);
+		expect(saved.uiPreferences.b2cPersonaFields.greeting).toBe(
+			"안녕하세요 저장된 인사",
+		);
+		expect(document.getElementById("persona-input")).toHaveValue(legacyText);
+
+		// example button fills empty-state fields with the default assistant example
+		fireEvent.click(screen.getByTestId("persona-example-btn"));
+		expect(screen.getByTestId("persona-field-greeting")).not.toHaveValue(
+			"안녕하세요 저장된 인사",
+		);
+		expect(
+			(screen.getByTestId("persona-field-personality") as HTMLTextAreaElement)
+				.value.length,
+		).toBeGreaterThan(5);
+		vi.unstubAllEnvs();
+	});
+
 	it("R8: unlocks Memory and Skills tabs in kiosk demo, keeps Radio DJ + web skills without CLI detection, and shows naia-memory integration banner on Memory tab with options and apply buttons hidden", async () => {
 		const { resetWarnedCommands } = await import(
 			"../../lib/web-runtime/router"
