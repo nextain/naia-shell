@@ -741,6 +741,16 @@ export interface ClaudeJsonlLineParser extends JsonlLineParser {
 
 const MAX_CLAUDE_PARSE_WARNINGS = 3;
 
+// Frame kinds the claude parser knowingly drops (never bubbled). The status
+// record shows only these known kinds (or a narrow [a-z_]{1,32} token);
+// any other `type` string is reported as "unknown".
+const KNOWN_CLAUDE_DROPPED_FRAME_TYPES: ReadonlySet<string> = new Set([
+	"user",
+	"tool_result",
+	"rate_limit_event",
+	"stream_event",
+]);
+
 export function createClaudeStreamJsonLineParser(
 	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus"> & {
 		onProtocolError?: (message: string) => void;
@@ -862,9 +872,15 @@ export function createClaudeStreamJsonLineParser(
 				return;
 			}
 			// Typed frames we do not render (user/tool_result, rate_limit_event,
-			// stream_event, ...): never bubble; record only the frame kind,
-			// never the frame contents (paths/payloads).
-			warnThrottled(`Claude ${sanitizeTelemetryText(frameType, 40)} 프레임 무시`);
+			// stream_event, ...): never bubble; record only a safe frame-kind
+			// label, never the frame contents (paths/payloads). Only known kinds
+			// or [a-z_]{1,32} tokens are shown; anything else is "unknown" so a
+			// hostile type string can never reach the status text.
+			const frameLabel =
+				KNOWN_CLAUDE_DROPPED_FRAME_TYPES.has(frameType) || /^[a-z_]{1,32}$/.test(frameType)
+					? sanitizeTelemetryText(frameType, 40)
+					: "unknown";
+			warnThrottled(`Claude ${frameLabel} 프레임 무시`);
 		},
 	};
 }

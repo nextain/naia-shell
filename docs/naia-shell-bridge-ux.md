@@ -73,7 +73,7 @@
   - `tool_use`·`tool_result` 블록 원문은 말풍선 글로 내보내지 않는다. `TurnCallbacks`에 CLI 도구·승인 이벤트 채널이 없으므로 도구 호출은 `tool`·`tool_done` 짧은 상태 표시로만 둔다(도구 인자·경로 미포함).
   - `result` 프레임의 비용 칸(`total_cost_usd` 등)·`usage`는 말풍선 글로 내보내지 않는다. `is_error: true`면 프로토콜 오류로 기록하고 `adapter_auth_required` 판별에 쓴다.
   - `result` 프레임이 오면 턴이 끝난 것으로 본다. 그 뒤의 `assistant` 델타는 버리고, 자식이 결과 뒤에도 종료하지 않으면 10초 유예(`RESULT_LINGER_GRACE_MS`) 후 회수한다. 그래도 끝나지 않으면 기존 턴 상한(`turnTimeoutMs`, 기본 5분)이 턴을 `turn_timeout` 실패로 끝내고 안내를 보내 다음 요청이 막히지 않게 한다.
-  - JSON으로 해석되지 않는 줄(일반 prose)과 깨진 JSON 조각, 타입 없는 JSON, 처리하지 않는 종류의 타입 프레임(`user`/`tool_result`, `rate_limit_event`, `stream_event` 등)은 모두 말풍선에 내보내지 않고 버린 뒤 `parse_warning` 상태 기록만 남긴다. `tool_result` 내용과 경로는 상태에도 넣지 않는다. 다른 어댑터(`agy` 등)의 통과 규칙은 바꾸지 않으며, 기존 prose 에코 시험(`bridge-b-fix-10a/11a`·`win-cli-detect`)은 `text-runner` 어댑터(일반 러너 경로, `packages/naia-bridge/test/text-runner-adapter.ts`)로 옮겨 원래 검사 내용을 그대로 지킨다.
+  - JSON으로 해석되지 않는 줄(일반 prose)과 깨진 JSON 조각, 타입 없는 JSON, 처리하지 않는 종류의 타입 프레임(`user`/`tool_result`, `rate_limit_event`, `stream_event` 등)은 모두 말풍선에 내보내지 않고 버린 뒤 `parse_warning` 상태 기록만 남긴다. `tool_result` 내용과 경로는 상태에도 넣지 않는다. 미처리 타입 프레임의 상태 문구에는 알려진 종류(`user`·`tool_result`·`rate_limit_event`·`stream_event`) 또는 `[a-z_]{1,32}`에 맞는 종류 이름만 넣고, 그 밖은 `unknown`으로 적는다. 다른 어댑터(`agy` 등)의 통과 규칙은 바꾸지 않으며, 기존 prose 에코 시험(`bridge-b-fix-10a/11a`·`win-cli-detect`)은 `text-runner` 어댑터(일반 러너 경로, `packages/naia-bridge/test/text-runner-adapter.ts`)로 옮겨 원래 검사 내용을 그대로 지킨다.
 - **셸 음성 읽기 범위**:
   - 브리지 턴의 음성 읽기는 말풍선 글(= 위 규칙의 `assistant` 텍스트)만 읽는다. 원문 JSON·상태 표시·오류 문구는 읽지 않는다(오류는 `#572` 규칙대로 말풍선에도 올리지 않는다).
   - 직접 HTTP SSE 턴에도 상한을 둔다(`CreateLocalBridgeAgentDeps.streamTimeoutMs`, 기본 300초). 상한이 지나면 SSE 리더를 직접 취소하고 서버 측 중단을 요청한 뒤 `turn_timeout` 오류(`localBridge.guidance.turnTimeout`)를 내보내 스트리밍 상태를 확정 종료한다. 중계(relay) 경로는 기존 `requestStream` 300초 타임아웃이 종료를 보장한다.
@@ -90,8 +90,8 @@
   - Phase 2d 데스크톱 내장 브리지 자동 시작/페어링/중지/MAS 샌드박스 분기 및 데스크톱 모드에서 웹 전용 다운로드 안내 숨김·2계층 UI 공존 검증.
 - `packages/naia-bridge/test/cli-args.test.ts` (3건):
   - `parseArgs` 기본값, 선두 `start` 인자 호환, 알 수 없는 인자/비선두 `start` 거부 검증.
-- `packages/naia-bridge/test/claude-stream-json.test.ts` (10건, 기존 6건 + 4건):
-  - `assistant` 텍스트만 델타로(`hook_started`·`total_cost_usd`·내부 경로·원문 JSON이 말풍선에 없음), 도구 호출은 짧은 상태 표시로, 깨진 JSON·비-JSON prose·타입 없는 JSON은 버리고 `parse_warning` 기록, `result is_error` 프로토콜 오류, `result` 뒤 델타 억제(턴 종료), 가짜 claude 바이너리 SSE 종단 검증, `hook_started` 뒤 정체 턴의 `turn_timeout` 종료, 미처리 종류 프레임(`user`/`tool_result` 가짜 내부 경로 포함·`rate_limit_event`·`stream_event`)과 prose 경고 줄의 말풍선 델타 0건(신규 4건).
+- `packages/naia-bridge/test/claude-stream-json.test.ts` (13건, 기존 6건 + 7건):
+  - `assistant` 텍스트만 델타로(`hook_started`·`total_cost_usd`·내부 경로·원문 JSON이 말풍선에 없음), 도구 호출은 짧은 상태 표시로, 깨진 JSON·비-JSON prose·타입 없는 JSON은 버리고 `parse_warning` 기록, `result is_error` 프로토콜 오류, `result` 뒤 델타 억제(턴 종료), 가짜 claude 바이너리 SSE 종단 검증, `hook_started` 뒤 정체 턴의 `turn_timeout` 종료, 미처리 종류 프레임(`user`/`tool_result` 가짜 내부 경로 포함·`rate_limit_event`·`stream_event`)과 prose 경고 줄의 말풍선 델타 0건(기존 4건), 타입 없는 JSON·문자열이 아닌 타입 JSON의 델타 0건, 경로 형태 종류 문자열의 `unknown` 상태 표기(신규 3건). 상태 누출 검사는 객체 배열을 `join`하지 않고 전체 글(`JSON.stringify`)로 확인한다.
 - `packages/naia-bridge/test/text-runner-adapter.ts` (신규 헬퍼, 일반 러너 경로):
   - `text-runner` 어댑터(`claude` 형상 복사·`outputFormat: "text"`, 파서 미부착으로 원문 그대로 통과). 기존 prose 에코 시험(`bridge-b-fix-10a` [C1]·[H1]·[H2], `bridge-b-fix-11a` 라운드트립·[R9-H3], `win-cli-detect` win32 폴백)을 `claude`에서 옮겨 원래 검사 내용(argv·stdin·세션·승인·감사·cwd)을 그대로 지킨다.
 - `packages/shell/src/lib/web-runtime/__tests__/local-bridge-turn-timeout.test.ts` (1건):
