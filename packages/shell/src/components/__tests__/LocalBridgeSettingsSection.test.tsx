@@ -263,6 +263,22 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(cmdText).toBe("npx @nextain/naia-bridge");
 	});
 
+	it("shows sudo-less EACCES fallback for macOS/Linux and keeps Windows guidance", () => {
+		render(<LocalBridgeSettingsSection />);
+		fireEvent.click(screen.getByTestId("local-bridge-manual-toggle"));
+
+		const note = screen.getByTestId("local-bridge-npm-permission-note");
+		expect(note.textContent).toContain("EACCES");
+		expect(note.textContent).toContain("--prefix");
+		expect(note.textContent).toContain("sudo 없이");
+		expect(note.textContent).toMatch(/Windows.*그대로/);
+
+		// Windows path stays a single npx command without &&
+		expect(screen.getByTestId("local-bridge-manual-cmd").textContent).toBe(
+			"npx @nextain/naia-bridge",
+		);
+	});
+
 	it("handles missing clipboard API safely when clicking manual copy button", () => {
 		Object.defineProperty(navigator, "clipboard", {
 			value: undefined,
