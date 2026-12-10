@@ -267,6 +267,65 @@ describe("claude stream-json over /v1/chat/stream (fake claude binary)", () => {
 		expect(events.some((e) => e.event === "done")).toBe(true);
 	});
 
+describe("claude unhandled frames never reach the bubble (fx1: drop + record only)", () => {
+	function collect(lines: string[]) {
+		const deltas: string[] = [];
+		const statuses: Array<{ stage: string; summary: string; detail?: string }> = [];
+		const parser = createClaudeStreamJsonLineParser({
+			onDelta: (text) => deltas.push(text),
+			onStatus: (stage, summary, detail) => statuses.push({ stage, summary, detail }),
+		});
+		for (const line of lines) parser.feedLine(line, true);
+		return { deltas, statuses };
+	}
+
+	it("user/tool_result frame with a fake internal path emits 0 deltas and leaks no path", () => {
+		const frame = JSON.stringify({
+			type: "user",
+			message: {
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "toolu_fx1red",
+						content: "FAKE-CONTENT of /fake-home/fx1user/secret-agents-rules.json",
+					},
+				],
+			},
+			session_id: "sess_fx1red",
+		});
+		const { deltas, statuses } = collect([frame]);
+		expect(deltas).toEqual([]);
+		expect(statuses.join("|")).not.toContain("fake-home");
+		expect(statuses.join("|")).not.toContain("secret-agents-rules");
+	});
+
+	it("rate_limit_event frame emits 0 deltas", () => {
+		const frame = JSON.stringify({
+			type: "rate_limit_event",
+			rate_limit_info: { status: "allowed" },
+			session_id: "sess_fx1red",
+		});
+		const { deltas } = collect([frame]);
+		expect(deltas).toEqual([]);
+	});
+
+	it("stream_event frame emits 0 deltas", () => {
+		const frame = JSON.stringify({
+			type: "stream_event",
+			event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } },
+		});
+		const { deltas } = collect([frame]);
+		expect(deltas).toEqual([]);
+	});
+
+	it("non-JSON prose warning line emits 0 deltas", () => {
+		const { deltas, statuses } = collect(["Warning: something internal at /fake-home/fx1user"]);
+		expect(deltas).toEqual([]);
+		expect(statuses.join("|")).not.toContain("fake-home");
+	});
+});
+
 	it("a turn stuck after hook_started ends with turn_timeout (next request is not blocked)", async () => {
 		const startedAt = Date.now();
 		const { status, events } = await pairAndStream(
