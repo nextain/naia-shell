@@ -31,16 +31,26 @@ describe("classifyCliAuthFailure is anchored to auth wording, stdout is ignored"
 		for (const d of [stateDir, wsDir, binDir]) await fs.rm(d, { recursive: true, force: true });
 	});
 
-	it("reviewer false positives stay false", () => {
+	it("known non-auth errors stay false (word boundaries: max_tokens/access/session/auth alone)", () => {
 		expect(classifyCliAuthFailure("Error: max_tokens value is invalid for this model")).toBe(false);
 		expect(classifyCliAuthFailure("API Error: prompt token count exceeds limit; request invalid")).toBe(
 			false,
 		);
+		expect(classifyCliAuthFailure("Cannot access property of undefined")).toBe(false);
+		expect(classifyCliAuthFailure("session ended unexpectedly")).toBe(false);
 		expect(classifyCliAuthFailure("To publish, run npm login first.")).toBe(false);
+		// Reviewer probes: auth-ish substring + token + failure must not match without boundaries.
+		expect(classifyCliAuthFailure("Cannot access model: max_tokens value is invalid")).toBe(false);
+		expect(classifyCliAuthFailure("Error: session max_tokens value is invalid")).toBe(false);
+		expect(classifyCliAuthFailure("Error: authorship token limit invalid")).toBe(false);
 	});
 
-	it("model output on stdout alone is not an auth failure", () => {
+	it("bare auth wording classifies as auth failure (unit, no server I/O)", () => {
 		expect(classifyCliAuthFailure("Invalid API key")).toBe(true);
+		expect(classifyCliAuthFailure("authentication_error")).toBe(true);
+		expect(classifyCliAuthFailure("OAuth token has expired")).toBe(true);
+		expect(classifyCliAuthFailure("Please run /login")).toBe(true);
+		expect(classifyCliAuthFailure("Run `claude /login` to authenticate")).toBe(true);
 		expect(classifyCliAuthFailure("rate limit exceeded")).toBe(false);
 	});
 
