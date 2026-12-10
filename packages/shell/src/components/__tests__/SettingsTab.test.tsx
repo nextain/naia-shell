@@ -7300,6 +7300,98 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		vi.unstubAllEnvs();
 	});
 
+	async function renderPersonaTab(locale: "ko" | "en") {
+		mockInvoke.mockResolvedValue([]);
+		setWebAssetsModeForTests(true);
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+		const { buildKioskDemoConfigSeed } = await import("../../lib/config-seed");
+		const seed = await buildKioskDemoConfigSeed();
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				...seed,
+				locale,
+				persona: "",
+				uiPreferences: {
+					...((seed as { uiPreferences?: Record<string, unknown> })
+						.uiPreferences ?? {}),
+					b2cActiveCardId: undefined,
+					b2cUserPersona: undefined,
+				},
+			}),
+		);
+		await setLocale(locale);
+		render(<SettingsTab />);
+		gotoSettingsTab("persona");
+	}
+
+	it("persona tab (ko): AI fields come first, user name + honorific sit in their own group after them, and speech-style options carry no English tail", async () => {
+		await renderPersonaTab("ko");
+		const aiGroup = screen.getByTestId("persona-group-ai");
+		const userGroup = screen.getByTestId("persona-group-user");
+		for (const id of [
+			"persona-field-name",
+			"persona-field-personality",
+			"settings-speech-style",
+			"persona-field-tone",
+			"persona-field-rules",
+			"persona-field-greeting",
+		]) {
+			expect(aiGroup.contains(screen.getByTestId(id))).toBe(true);
+		}
+		expect(userGroup.contains(screen.getByTestId("persona-user-name"))).toBe(true);
+		expect(userGroup.contains(screen.getByTestId("persona-honorific"))).toBe(true);
+		expect(
+			aiGroup.compareDocumentPosition(userGroup) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		const options = Array.from(
+			screen.getByTestId("settings-speech-style").querySelectorAll("option"),
+		).map((o) => o.textContent);
+		expect(options).toEqual(["반말", "존댓말"]);
+		expect(screen.getByTestId("persona-field-tone").parentElement).toHaveTextContent(
+			"위에서 존댓말·반말을 고른 뒤",
+		);
+		vi.unstubAllEnvs();
+	});
+
+	it("persona tab (en): no speech-style select, so the tone hint never points at a choice above", async () => {
+		await renderPersonaTab("en");
+		expect(screen.queryByTestId("settings-speech-style")).toBeNull();
+		const hint = screen.getByTestId("persona-field-tone").parentElement!;
+		expect(hint.textContent).not.toMatch(/above/i);
+		expect(hint.textContent).not.toMatch(/polite or casual/i);
+		vi.unstubAllEnvs();
+	});
+
+	it("persona tab: leaving a field shows a short saved notice; a failed save shows an error instead", async () => {
+		await renderPersonaTab("ko");
+		expect(screen.queryByTestId("persona-save-status")).toBeNull();
+		const el = screen.getByTestId("persona-field-personality");
+		fireEvent.change(el, { target: { value: "차분한 비서" } });
+		fireEvent.blur(el);
+		const status = screen.getByTestId("persona-save-status");
+		expect(status).toHaveAttribute("role", "status");
+		expect(status).toHaveTextContent("저장됨");
+		expect(screen.queryByTestId("persona-save-error")).toBeNull();
+
+		const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+			throw new Error("quota");
+		});
+		try {
+			fireEvent.change(el, { target: { value: "다른 성격" } });
+			fireEvent.blur(el);
+			const err = screen.getByTestId("persona-save-error");
+			expect(err).toHaveAttribute("role", "alert");
+			expect(err).toHaveTextContent("저장하지 못했습니다");
+			expect(screen.queryByTestId("persona-save-status")).toBeNull();
+		} finally {
+			spy.mockRestore();
+		}
+		vi.unstubAllEnvs();
+	});
+
 	it("R8: unlocks Memory and Skills tabs in kiosk demo, keeps Radio DJ + web skills without CLI detection, and shows naia-memory integration banner on Memory tab with options and apply buttons hidden", async () => {
 		const { resetWarnedCommands } = await import(
 			"../../lib/web-runtime/router"
