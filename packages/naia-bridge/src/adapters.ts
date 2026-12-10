@@ -399,6 +399,29 @@ const TELEMETRY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]+/g;
 const MAX_LINE_BUFFER_CHARS = 512 * 1024;
 const MAX_STDERR_LINE_BUF_CHARS = 4096;
 
+const CLI_AUTH_FAILURE_RES: RegExp[] = [
+	/\b401\b[^\n]{0,40}unauthori[sz]ed/i,
+	/unauthori[sz]ed[^\n]{0,40}\b401\b/i,
+	/authentication[_ ]error/i,
+	/invalid (?:api key|x-api-key|authentication|credentials)/i,
+	/not (?:logged|signed) in/i,
+	/please (?:run|re-?run|log ?in|sign in)[^\n]{0,30}(?:\/login|\blogin\b)/i,
+	/(?:oauth |access |refresh |auth(?:entication)? )?token[^\n]{0,30}(?:expired|invalid|revoked)/i,
+	/(?:login|session|credentials?)[^\n]{0,20}(?:expired|required)/i,
+	/(?:run|use)[^\n]{0,20}`?\/?(?:\w+ )?(?:auth )?login`?/i,
+];
+
+/** True when CLI stderr/JSONL text indicates an expired, missing or rejected login. */
+export function classifyCliAuthFailure(text: string): boolean {
+	if (typeof text !== "string" || text.length === 0) return false;
+	return CLI_AUTH_FAILURE_RES.some((re) => re.test(text));
+}
+
+/** Ko/en guidance for an auth failure. Never includes raw CLI output (may carry secrets). */
+export function buildAuthRequiredMessage(label: string, command: string): string {
+	return `${label} 로그인이 만료됐습니다. 터미널에서 \`${command} login\` 을 다시 해 주세요. / ${label} login expired or missing. Run \`${command} login\` in a terminal.`;
+}
+
 export function sanitizeTelemetryText(input: string, maxLen?: number): string {
 	const bound = Math.max((maxLen ?? 0) * 4, 4096);
 	const bounded = input.length > bound ? input.slice(0, bound) : input;
@@ -699,6 +722,25 @@ export class ExecutionManager {
 	private readonly mcpStateDir?: string;
 
 	private readonly activeControllers = new Map<string, AbortController>();
+	private readonly authState = new Map<string, "ok" | "expired">();
+
+	/** Last observed login state of a CLI adapter ("unknown" until a turn has run). */
+	getAuthState(adapterId: string): "ok" | "expired" | "unknown" {
+		return this.authState.get(adapterId) ?? "unknown";
+	}
+
+	/**
+	 * Preflight: false when `adapterId` is a CLI adapter whose executable cannot be found.
+	 * Non-CLI adapters (local-openai, ssh) and unknown ids return true (checked elsewhere).
+	 */
+	async isCliAdapterAvailable(adapterId: string): Promise<boolean> {
+		const adapter = this.adapterRegistry.get(adapterId as CliAdapterId);
+		if (!adapter) return true;
+		const resolved = this.resolveCliBin
+			? this.resolveCliBin(adapter.id)
+			: await adapter.detectBinary({ platform: this.platform, env: this.env });
+		return resolved !== null;
+	}
 
 	constructor(options: ExecutionManagerOptions = {}) {
 		this.workspaceAllow = options.workspaceAllow ?? [];
@@ -930,6 +972,7 @@ export class ExecutionManager {
 				onJsonlLine: jsonlParser ? (line, hasNewline) => jsonlParser.feedLine(line, hasNewline) : undefined,
 				getProtocolError: jsonlParser?.getError,
 				extraEnv,
+				authInfo: { id: adapter.id, label: adapter.label ?? adapter.id, command: adapter.command },
 			});
 		} finally {
 			if (tmpMcpConfigPath) {
@@ -984,6 +1027,7 @@ export class ExecutionManager {
 			onJsonlLine?: (line: string, hasNewline: boolean) => void;
 			getProtocolError?: () => string | null;
 			extraEnv?: NodeJS.ProcessEnv;
+			authInfo?: { id: string; label: string; command: string };
 		},
 	): Promise<void> {
 		return new Promise<void>((resolve) => {
@@ -997,6 +1041,7 @@ export class ExecutionManager {
 			let totalBytes = 0;
 			let exceededLimit = false;
 			let stderrTail = "";
+			let stdoutTail = "";
 			let stderrLineBuf = "";
 			let lineBuf = "";
 			let lineSearchOffset = 0;
@@ -1116,6 +1161,7 @@ export class ExecutionManager {
 					return;
 				}
 				const text = stdoutDecoder.decode(chunk, { stream: true });
+				stdoutTail = (stdoutTail + text).slice(-2048);
 				if (useLineBuffer) {
 					feedLineBuffer(text);
 				}
@@ -1220,8 +1266,18 @@ export class ExecutionManager {
 						finishOnce(() => callbacks.onError("cli_error", protocolError));
 						return;
 					}
+					if (extra?.authInfo) this.authState.set(extra.authInfo.id, "ok");
 					callbacks.onStatus?.("exit", `CLI 종료 (code=0 · ${totalBytes}B)`);
 					finishOnce(() => callbacks.onDone());
+				} else if (
+					extra?.authInfo &&
+					classifyCliAuthFailure(`${stderrTail}\n${stdoutTail}\n${protocolError ?? ""}`)
+				) {
+					this.authState.set(extra.authInfo.id, "expired");
+					const { label, command } = extra.authInfo;
+					finishOnce(() =>
+						callbacks.onError("adapter_auth_required", buildAuthRequiredMessage(label, command)),
+					);
 				} else {
 					const rawErr =
 						stderrTail.trim() ||

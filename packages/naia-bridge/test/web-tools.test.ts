@@ -289,6 +289,7 @@ describe("Bridge HTTP server web endpoints & /v1/health capabilities", () => {
 			host: "127.0.0.1",
 			port: 0,
 			stateDir,
+			workspaceAllow: [stateDir],
 			webFetchImpl: mockWebFetch,
 			dnsLookupImpl: async () => ["93.184.216.34"],
 		});

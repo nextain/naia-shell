@@ -374,13 +374,19 @@ export async function createBridgeServer(
 				adapterRegistry,
 				sshAllow,
 			});
+			const workspaceReady = workspaceAllow.length > 0;
 			sendJson(res, 200, {
 				ok: true,
 				version: BRIDGE_VERSION,
 				adapters: adapters.map((a) => ({ id: a.id, available: a.available })),
 				pairedCount: pairingStore.pairedCount(),
 				requiresPairing: pairingStore.pairedCount() === 0,
-				capabilities: [...BRIDGE_CAPABILITIES],
+				capabilities: BRIDGE_CAPABILITIES.filter(
+					(c) => workspaceReady || c !== "workspace_fs",
+				),
+				workspaceAllow: { count: workspaceAllow.length, first: workspaceAllow[0] ?? null },
+				ready: workspaceReady,
+				...(workspaceReady ? {} : { reasons: ["workspace_not_configured"] }),
 			});
 			return;
 		}
@@ -564,7 +570,9 @@ export async function createBridgeServer(
 				sshAllow,
 			});
 			sendJson(res, 200, {
-				adapters,
+				adapters: adapters.map((a) =>
+					a.kind === "cli" ? { ...a, auth: executionManager.getAuthState(a.id) } : a,
+				),
 				sshTargets: [...sshAllow],
 			});
 			return;
@@ -2036,6 +2044,14 @@ export async function createBridgeServer(
 				return;
 			}
 			const autoApprove = body.autoApprove === true;
+			// Fail fast on a missing CLI before asking the user for approval.
+			if (isCliAdapter && !(await executionManager.isCliAdapterAvailable(adapter))) {
+				sendJson(res, 424, {
+					error: "adapter_unavailable",
+					message: `CLI adapter '${adapter}' is not installed on this device`,
+				});
+				return;
+			}
 			if (options.requireApproval === true && autoApprove) {
 				const normalizedMessages = Array.isArray(messages)
 					? messages.map((m) => ({

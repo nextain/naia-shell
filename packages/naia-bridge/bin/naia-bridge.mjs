@@ -10,6 +10,7 @@ import {
 	createRelayBridgeClient,
 	createTurnMemoryHooks,
 	hashPairingCode,
+	resolveEffectiveWorkspaceAllow,
 	LeaseManager,
 	loadOrCreateBridgeIdentity,
 } from "../dist/index.js";
@@ -29,7 +30,7 @@ export function formatHelpText() {
 		"  --host <host>                        Bind host (default: 127.0.0.1)",
 		"  --port <port>                        Bind port (default: 3940, 0 for ephemeral)",
 		"  --state-dir <dir>                    State directory path",
-		"  --workspace-allow <dir>              Allowed workspace directory (repeatable)",
+		"  --workspace-allow <dir>              Allowed workspace directory (repeatable; default: Documents/Naia)",
 		"  --ssh-allow <target>                 Allowed SSH target (repeatable)",
 		"  --origin-allow <origin>              Extra allowed CORS origin (repeatable)",
 		"  --allow-lan-openai                   Allow non-loopback local-openai endpoints",
@@ -220,6 +221,9 @@ async function main() {
 	const turnHooks = createTurnMemoryHooks({
 		memoryStore: createFileMemoryStore({ stateDir: opts.stateDir }),
 	});
+	// R14: without --workspace-allow, use (and create) the default Documents/Naia folder.
+	const ws = resolveEffectiveWorkspaceAllow(opts.workspaceAllow);
+	opts.workspaceAllow = ws.workspaceAllow;
 	const handle = await createBridgeServer({
 		host: opts.host,
 		port: opts.port,
@@ -275,6 +279,11 @@ async function main() {
 				host: handle.host,
 				port: handle.port,
 				pairingCode: handle.pairingCode,
+				workspace: {
+					count: opts.workspaceAllow.length,
+					first: opts.workspaceAllow[0] ?? null,
+					source: ws.source,
+				},
 				...(relayClient ? { bridgeId: relayClient.bridgeId } : {}),
 			})}\n`,
 		);
@@ -282,6 +291,7 @@ async function main() {
 		process.stderr.write(
 			`naia-bridge listening on ${baseUrl}\n`,
 		);
+		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
 		process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
 	}
 

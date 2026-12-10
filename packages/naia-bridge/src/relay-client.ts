@@ -827,6 +827,18 @@ export function createRelayBridgeClient(
 					});
 					return;
 				}
+				if (
+					isCliAdapter &&
+					!(await options.executionManager.isCliAdapterAvailable(String(frame.adapter)))
+				) {
+					sendFrame({
+						type: "chat_error",
+						requestId: frame.requestId,
+						code: "adapter_unavailable",
+						message: `CLI adapter '${String(frame.adapter)}' is not installed on this device`,
+					});
+					return;
+				}
 				const rawCwd =
 					frame.cwd !== undefined
 						? frame.cwd

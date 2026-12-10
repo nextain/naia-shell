@@ -1,4 +1,10 @@
 export {
+	type DefaultWorkspaceOptions,
+	ensureDefaultWorkspace,
+	resolveDefaultWorkspaceRoot,
+	resolveEffectiveWorkspaceAllow,
+} from "./default-workspace.js";
+export {
 	type AdapterDescriptor,
 	type AdapterId,
 	type BuiltinCliAdapterId,
@@ -7,6 +13,8 @@ export {
 	type ChatMessage,
 	type ChatTurnRequest,
 	type CliAdapterId,
+	buildAuthRequiredMessage,
+	classifyCliAuthFailure,
 	detectAdapters,
 	ExecutionManager,
 	type ExecutionManagerOptions,
