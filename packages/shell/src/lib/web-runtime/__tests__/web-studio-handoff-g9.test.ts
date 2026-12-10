@@ -133,9 +133,14 @@ describe("G9 Studio / Showcase -> Web Shell v2 handoff", () => {
 		);
 		expect(cfg?.ttsVoice).toBeUndefined();
 		expect(themes[0]?.mode).toBe("assistant");
-		// Assistant mode strips roleplay scenario while preserving personality
-		expect(cfg?.persona).toContain("차분하고 다정한 성격");
-		expect(cfg?.persona).not.toContain("비 오는 밤 카페 시나리오");
+		// Assistant mode strips roleplay scenario while preserving personality.
+		// The card role lives in the separate card-persona value; the user
+		// persona field stays untouched.
+		expect(cfg?.uiPreferences?.b2cCardPersona).toContain("차분하고 다정한 성격");
+		expect(cfg?.uiPreferences?.b2cCardPersona).not.toContain(
+			"비 오는 밤 카페 시나리오",
+		);
+		expect(cfg?.persona).toBeUndefined();
 
 		// Untrusted voice_ref_url, loopback SSRF under https origin, and untrusted background URL must be dropped
 		const untrustedHint = extractStudioCardExtensions(

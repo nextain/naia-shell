@@ -439,7 +439,7 @@ describe("CharCardApp UI", () => {
 		render(
 			<CharCardApp storage={{ ...storage, saveCard }} localeOverride="en" />,
 		);
-		const create = screen.getByRole("button", { name: "Create" });
+		const create = screen.getByRole("button", { name: "New card" });
 		await waitFor(() => expect(create).toBeEnabled());
 		fireEvent.click(create);
 		fireEvent.change(screen.getByLabelText("Character name"), {
@@ -451,7 +451,7 @@ describe("CharCardApp UI", () => {
 		const save = screen.getByRole("button", { name: "Save card" });
 		fireEvent.click(save);
 		expect(screen.getByText("Adding card…")).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Add File" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: "Import file" })).toBeDisabled();
 		expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
 		fireEvent.click(save);
 		expect(saveCard).toHaveBeenCalledTimes(1);
