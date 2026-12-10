@@ -179,3 +179,43 @@ export function personaLooksCardDerived(
 			candidate.trim() === text,
 	);
 }
+
+// ── 저장 경로 계약 (리뷰 1·4·6) ──────────────────────────────────────
+// 코어·웹 워커는 config.json `persona`/`agentName`만 읽는다. 그래서 카드가 켜져
+// 있으면 그 두 칸에 "지금 쓰는 값"(카드 역할·카드 이름)을 쓰고, 사용자가 쓴
+// 값은 uiPreferences 아래 보존 키에 둔다. 페르소나 탭 입력 칸은 보존 값을
+// 보여 주고, 카드 해제·삭제 때 보존 값을 config.json 으로 되돌린다.
+
+export const USER_PERSONA_KEY = "b2cUserPersona" as const;
+export const USER_AGENT_NAME_KEY = "b2cUserAgentName" as const;
+
+export interface PersonaStoreConfig {
+	persona?: string;
+	agentName?: string;
+	personaDisabled?: boolean;
+	uiPreferences?: Record<string, unknown>;
+}
+
+// TODO(red): 구현 전 자리표시. 시험이 먼저 실패해야 한다.
+export function readUserPersona(cfg: PersonaStoreConfig): string | undefined {
+	return cfg.persona;
+}
+
+export function syncEffectivePersona<T extends PersonaStoreConfig>(
+	cfg: T,
+	_opts?: { userPersona?: string },
+): T {
+	return cfg;
+}
+
+export function applyCardToConfig<T extends PersonaStoreConfig>(
+	cfg: T,
+	patch: Partial<PersonaStoreConfig>,
+	_cardRole: { id: string; persona: string } | null,
+): T {
+	return { ...cfg, ...patch };
+}
+
+export function releaseCardFromConfig<T extends PersonaStoreConfig>(cfg: T): T {
+	return cfg;
+}
