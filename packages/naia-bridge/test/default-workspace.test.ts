@@ -119,4 +119,26 @@ describe("R14 default workspace", () => {
 			child.stdin.end();
 		}
 	});
+
+	it("parent Documents keeps default mode while Naia is 0o700", () => {
+		const home = makeTmp("naia-home-");
+		const res = ensureDefaultWorkspace({ platform: "linux", homedir: home, env: {} });
+		const parent = path.dirname(res.path);
+		const expectedParentMode = 0o777 & ~process.umask();
+		expect(fs.statSync(parent).mode & 0o777).toBe(expectedParentMode);
+		expect(fs.statSync(res.path).mode & 0o777).toBe(0o700);
+	});
+
+	it("Naia path blocked by a file stops startup with a directory-cause error", () => {
+		const home = makeTmp("naia-home-");
+		const docs = path.join(home, "Documents");
+		fs.mkdirSync(docs, { recursive: true });
+		fs.writeFileSync(path.join(docs, "Naia"), "not a directory");
+		expect(() => ensureDefaultWorkspace({ platform: "linux", homedir: home, env: {} })).toThrow(
+			/not a directory/i,
+		);
+		expect(() =>
+			resolveEffectiveWorkspaceAllow([], { platform: "linux", homedir: home, env: {} }),
+		).toThrow(/not a directory/i);
+	});
 });
