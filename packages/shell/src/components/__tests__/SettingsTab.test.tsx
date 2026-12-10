@@ -7194,6 +7194,54 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		vi.unstubAllEnvs();
 	});
 
+	it("persona tab: legacy card-overwritten persona shows badge + reset-to-default button, which restores DEFAULT_PERSONA only on click", async () => {
+		mockInvoke.mockResolvedValue([]);
+		setWebAssetsModeForTests(true);
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+		const { buildKioskDemoConfigSeed } = await import("../../lib/config-seed");
+		const { resolveCardRole } = await import("../../lib/character-theme");
+		const { DEFAULT_PERSONA } = await import("../../lib/persona");
+		const seed = await buildKioskDemoConfigSeed();
+		const cardRole = resolveCardRole(
+			seed as never,
+			(seed as { userName?: string }).userName,
+			(seed as { locale?: string }).locale as never,
+		)?.roleplay;
+		expect(cardRole).toBeTruthy();
+		// Legacy state: persona already overwritten by the card text, no preserved user text.
+		const legacy = {
+			...seed,
+			persona: cardRole,
+			uiPreferences: {
+				...((seed as { uiPreferences?: Record<string, unknown> })
+					.uiPreferences ?? {}),
+				b2cUserPersona: undefined,
+			},
+		};
+		localStorage.setItem("naia-config", JSON.stringify(legacy));
+
+		render(<SettingsTab />);
+		gotoSettingsTab("persona");
+
+		expect(screen.getByTestId("persona-card-derived-badge")).toBeInTheDocument();
+		// Nothing is erased before the click.
+		expect(document.getElementById("persona-input")).toHaveValue(cardRole);
+		expect(JSON.parse(localStorage.getItem("naia-config")!).persona).toBe(
+			cardRole,
+		);
+
+		fireEvent.click(screen.getByTestId("persona-reset-default-btn"));
+		expect(document.getElementById("persona-input")).toHaveValue(DEFAULT_PERSONA);
+		expect(screen.queryByTestId("persona-card-derived-badge")).toBeNull();
+		// The card is still active, so config.json persona keeps the card role for core
+		// chat, while the preserved user persona becomes the default persona.
+		const saved = JSON.parse(localStorage.getItem("naia-config")!);
+		expect(saved.uiPreferences.b2cUserPersona).toBe(DEFAULT_PERSONA);
+
+		vi.unstubAllEnvs();
+	});
+
 	it("R8: unlocks Memory and Skills tabs in kiosk demo, keeps Radio DJ + web skills without CLI detection, and shows naia-memory integration banner on Memory tab with options and apply buttons hidden", async () => {
 		const { resetWarnedCommands } = await import(
 			"../../lib/web-runtime/router"
