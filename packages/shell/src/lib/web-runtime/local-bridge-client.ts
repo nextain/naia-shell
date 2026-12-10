@@ -1203,6 +1203,8 @@ export interface CreateLocalBridgeAgentDeps {
 	fetchImpl?: typeof fetch;
 	webSocketFactory?: (url: string) => WebSocket;
 	onApprovalRequired?: LocalBridgeApprovalHandler;
+	/** Upper bound for one direct-HTTP SSE turn (default 300_000). Fires a turn_timeout error. */
+	streamTimeoutMs?: number;
 }
 
 /**
@@ -1318,9 +1320,34 @@ export function createLocalBridgeAgent(
 
 		let firstDeltaAt: number | null = null;
 		let totalChars = 0;
+		let streamTimer: ReturnType<typeof setTimeout> | null = null;
+		let streamTimedOut = false;
+		let emittedTerminal = false;
+		let sseReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+		const emitTurnTimeout = () => {
+			if (emittedTerminal) return;
+			emittedTerminal = true;
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: t("localBridge.turnTimeout"),
+			});
+			setVivariSessionState({
+				status: "error",
+				activeRequestId: null,
+				lastEventAt: Date.now(),
+			});
+			const timeoutGuidance = localBridgeErrorGuidance("turn_timeout", { adapter });
+			emitResponse({
+				type: "error",
+				requestId,
+				code: "turn_timeout",
+				message: timeoutGuidance ?? t("localBridge.turnTimeout"),
+			});
+		};
 
 		try {
-			let emittedTerminal = false;
+			emittedTerminal = false;
 
 			const handleEvent = (eventName: string, dataStr: string) => {
 				let data: Record<string, unknown> = {};
@@ -1590,6 +1617,28 @@ export function createLocalBridgeAgent(
 				return;
 			}
 
+			// Hard upper bound for the direct-HTTP SSE turn (relay already has
+			// requestStream timeoutMs): a bridge that never ends its response
+			// must still release streaming state so the next request proceeds.
+			const streamTimeoutMs = Math.max(1, deps.streamTimeoutMs ?? 300_000);
+			streamTimedOut = false;
+			streamTimer = setTimeout(() => {
+				if (emittedTerminal) return;
+				streamTimedOut = true;
+				// Aborting the fetch alone does not release an already
+				// acquired SSE reader, so cancel it directly; the loop exit
+				// (or the catch below) converts the timeout into error.
+				try {
+					void sseReader?.cancel("turn_timeout");
+				} catch {
+					// ignore; abort below still releases the fetch
+				}
+				// Best-effort server-side abort so the bridge can reap the CLI
+				// child now; the catch below turns our own abort into error.
+				cancelStream(requestId);
+			}, streamTimeoutMs);
+			(streamTimer as unknown as { unref?: () => void }).unref?.();
+
 			const res = await fetchWithLocalBridgeApproval(
 				`${root}/v1/chat/stream`,
 				{
@@ -1683,7 +1732,8 @@ export function createLocalBridgeAgent(
 				return;
 			}
 
-			const reader = res.body.getReader();
+			sseReader = res.body.getReader();
+			const reader = sseReader;
 			const decoder = new TextDecoder();
 			let buffer = "";
 			let currentEvent = "message";
@@ -1708,23 +1758,31 @@ export function createLocalBridgeAgent(
 			}
 
 			if (!emittedTerminal) {
-				const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-				recordVivariSessionEvent({
-					kind: "turn_complete",
-					summary: t("localBridge.streamClosed", {
-						chars: totalChars,
-						sec: elapsedSec,
-					}),
-				});
-				setVivariSessionState({
-					status: "idle",
-					activeRequestId: null,
-					lastEventAt: Date.now(),
-				});
-				emitResponse({ type: "finish", requestId });
+				if (streamTimedOut) {
+					emitTurnTimeout();
+				} else {
+					const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+					recordVivariSessionEvent({
+						kind: "turn_complete",
+						summary: t("localBridge.streamClosed", {
+							chars: totalChars,
+							sec: elapsedSec,
+						}),
+					});
+					setVivariSessionState({
+						status: "idle",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({ type: "finish", requestId });
+				}
 			}
 		} catch (err) {
 			if (controller.signal.aborted) {
+				if (streamTimedOut) {
+					emitTurnTimeout();
+					return;
+				}
 				recordVivariSessionEvent({
 					kind: "stderr",
 					summary: t("localBridge.requestCancelled"),
@@ -1757,6 +1815,10 @@ export function createLocalBridgeAgent(
 				message: errMsg,
 			});
 		} finally {
+			if (streamTimer) {
+				clearTimeout(streamTimer);
+				streamTimer = null;
+			}
 			activeControllers.delete(requestId);
 			registerVivariCancelHandler(null);
 		}

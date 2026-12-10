@@ -1243,6 +1243,14 @@ export function LocalBridgeSettingsSection({
 					</div>
 				)}
 
+				<div
+					className="settings-field"
+					data-testid="local-bridge-tts-cost-note"
+					style={{ fontSize: "12px", opacity: 0.85 }}
+				>
+					브리지 대화의 음성 읽기는 게이트웨이 TTS로 처리되어 크레딧이 차감될 수 있습니다.
+				</div>
+
 				{paired && hardware && (
 					<div
 						className="settings-field"

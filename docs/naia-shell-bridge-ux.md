@@ -64,6 +64,21 @@
 - **WebLLM CSP 지시어 병합**:
   - `stage-runtime.mjs` `mergeCspDirectives()`가 기본 `tauri.conf.json` CSP를 보존한 채 `script-src`에 `'wasm-unsafe-eval'`, `connect-src`에 `https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://*.hf.co`를 추가하고, `mergeInstallerInstanceConf()`로 `app.security` 덮어쓰기를 방지한다.
 
+### 2.6 Claude stream-json 프레임 처리 · 턴 종료 · 음성 읽기 범위 (브리지–셸)
+
+- **근거**: `claude` 어댑터 실행 인자(`-p --output-format stream-json --verbose`, `packages/naia-bridge/src/adapter-registry.ts`)와 지나 dev 시험 3-2·3-3·3-4(원문 JSON 말풍선 노출·내부 경로 평문·게이트웨이 TTS 원문 낭독 과금·`hook_started` 뒤 턴 미종료).
+- **프레임 종류별 해석** (`packages/naia-bridge/src/adapters.ts` `createClaudeStreamJsonLineParser`, `agy` 파서와 같은 해석-알수없음-통과 규칙):
+  - 사용자에게 보이는 글(말풍선·TTS 입력)은 `assistant` 프레임 `message.content[]`의 `text` 블록뿐이다.
+  - `system`(`hook_started`·`hook_response`·`init` 등) 프레임은 말풍선 글로 내보내지 않는다. `init`은 내부 경로(`cwd`·`memory_paths` 등) 없이 `init` 상태 표시만, `hook_started`는 훅 이름만의 짧은 `hook` 상태 표시만 낸다.
+  - `tool_use`·`tool_result` 블록 원문은 말풍선 글로 내보내지 않는다. `TurnCallbacks`에 CLI 도구·승인 이벤트 채널이 없으므로 도구 호출은 `tool`·`tool_done` 짧은 상태 표시로만 둔다(도구 인자·경로 미포함).
+  - `result` 프레임의 비용 칸(`total_cost_usd` 등)·`usage`는 말풍선 글로 내보내지 않는다. `is_error: true`면 프로토콜 오류로 기록하고 `adapter_auth_required` 판별에 쓴다.
+  - `result` 프레임이 오면 턴이 끝난 것으로 본다. 그 뒤의 `assistant` 델타는 버리고, 자식이 결과 뒤에도 종료하지 않으면 10초 유예(`RESULT_LINGER_GRACE_MS`) 후 회수한다. 그래도 끝나지 않으면 기존 턴 상한(`turnTimeoutMs`, 기본 5분)이 턴을 `turn_timeout` 실패로 끝내고 안내를 보내 다음 요청이 막히지 않게 한다.
+  - `{`로 시작하나 JSON으로 해석되지 않는 깨진 줄은 버리고 `parse_warning` 상태 기록만 남긴다. 그 밖의 비-프로토콜 바이트(일반 prose·외부 JSON)는 `agy`와 같이 그대로 통과시킨다(기존 `bridge-b-fix-10a/11a`·`win-cli-detect`의 일반 러너 계약 유지).
+- **셸 음성 읽기 범위**:
+  - 브리지 턴의 음성 읽기는 말풍선 글(= 위 규칙의 `assistant` 텍스트)만 읽는다. 원문 JSON·상태 표시·오류 문구는 읽지 않는다(오류는 `#572` 규칙대로 말풍선에도 올리지 않는다).
+  - 직접 HTTP SSE 턴에도 상한을 둔다(`CreateLocalBridgeAgentDeps.streamTimeoutMs`, 기본 300초). 상한이 지나면 SSE 리더를 직접 취소하고 서버 측 중단을 요청한 뒤 `turn_timeout` 오류(`localBridge.guidance.turnTimeout`)를 내보내 스트리밍 상태를 확정 종료한다. 중계(relay) 경로는 기존 `requestStream` 300초 타임아웃이 종료를 보장한다.
+  - 브리지 대화의 음성 읽기가 게이트웨이 TTS로 처리되어 크레딧이 차감될 수 있다는 점을 설정의 로컬 브리지 칸(`data-testid="local-bridge-tts-cost-note"`, 2.3과 같은 그룹)에 한 줄 알린다.
+
 ## 3. 회귀 테스트 및 검증 명령
 - `packages/shell/scripts/__tests__/store-packaging-contract.test.ts` (16건):
   - `entitlements.mas.plist` security-scoped bookmark 및 `network.server` 부재, `Info.plist` `NSSpeechRecognitionUsageDescription`, `stage-runtime.mjs` MAS WebLLM CSP 지시어 병합·`mergeInstallerInstanceConf` 깊은 병합, `distribution.rs`/`lib.rs` MAS App Sandbox 가드 검증.
@@ -75,6 +90,12 @@
   - Phase 2d 데스크톱 내장 브리지 자동 시작/페어링/중지/MAS 샌드박스 분기 및 데스크톱 모드에서 웹 전용 다운로드 안내 숨김·2계층 UI 공존 검증.
 - `packages/naia-bridge/test/cli-args.test.ts` (3건):
   - `parseArgs` 기본값, 선두 `start` 인자 호환, 알 수 없는 인자/비선두 `start` 거부 검증.
+- `packages/naia-bridge/test/claude-stream-json.test.ts` (6건):
+  - `assistant` 텍스트만 델타로(`hook_started`·`total_cost_usd`·내부 경로·원문 JSON이 말풍선에 없음), 도구 호출은 짧은 상태 표시로, 깨진 JSON은 버리고 `parse_warning` 기록, `result is_error` 프로토콜 오류, `result` 뒤 델타 억제(턴 종료), 가짜 claude 바이너리 SSE 종단 검증, `hook_started` 뒤 정체 턴의 `turn_timeout` 종료.
+- `packages/shell/src/lib/web-runtime/__tests__/local-bridge-turn-timeout.test.ts` (1건):
+  - 끝나지 않는 직접 HTTP SSE 스트림이 상한에 `turn_timeout` 오류로 확정 종료(다음 요청 차단 없음).
+- `packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx` (19건, 기존 18건 + 1건):
+  - 브리지 대화 음성 읽기 크레딧 차감 안내(`local-bridge-tts-cost-note`) 1건 추가.
 - 실행 명령:
   ```bash
   cd packages/shell && ./node_modules/.bin/vitest run \

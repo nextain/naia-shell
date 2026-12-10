@@ -15,6 +15,8 @@ export function localBridgeErrorGuidance(
 			return t("localBridge.guidance.workspaceNotConfigured");
 		case "invalid_cwd":
 			return t("localBridge.guidance.invalidCwd");
+		case "turn_timeout":
+			return t("localBridge.guidance.turnTimeout", { adapter });
 		default:
 			return null;
 	}

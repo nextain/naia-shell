@@ -179,6 +179,10 @@ const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10MB [M7]
 const DEFAULT_MAX_CONCURRENCY = 4; // [M7]
 const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes [M7]
 const DEFAULT_KILL_GRACE_MS = 3_000; // 3 seconds [M7]
+// Grace after a claude `result` frame before a lingering child is reaped:
+// the result frame already ends the turn, so a child that outlives it only
+// blocks the next request.
+const RESULT_LINGER_GRACE_MS = 10_000; // 10 seconds
 
 const LOCAL_OPENAI_CANDIDATES: Array<{ name: string; endpoint: string }> = [
 	{ name: "Ollama", endpoint: "http://127.0.0.1:11434" },
@@ -719,6 +723,148 @@ export function createAgyJsonlLineParser(
 	};
 }
 
+/**
+ * Parser for `claude -p --output-format stream-json --verbose` stdout.
+ *
+ * Only `assistant` text blocks become chat deltas (the bubble / TTS stream).
+ * `system` frames (hook_started, hook_response, init, ...), `tool_use` /
+ * `tool_result` blocks, `result` cost/usage fields and non-JSON lines are
+ * never emitted as deltas: tool activity degrades to a short `onStatus`
+ * notice (there is no CLI tool/approval event channel in TurnCallbacks) and
+ * unparseable lines are dropped with a throttled `parse_warning` status.
+ * A `result` frame marks the turn complete (`hasCompletedResult`).
+ */
+export interface ClaudeJsonlLineParser extends JsonlLineParser {
+	hasCompletedResult: () => boolean;
+}
+
+const MAX_CLAUDE_PARSE_WARNINGS = 3;
+
+export function createClaudeStreamJsonLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus"> & {
+		onProtocolError?: (message: string) => void;
+	},
+): ClaudeJsonlLineParser {
+	let lastProtocolError: string | null = null;
+	let sawResult = false;
+	let emittedAssistantText = false;
+	let parseWarnings = 0;
+
+	const warnThrottled = (summary: string) => {
+		if (parseWarnings >= MAX_CLAUDE_PARSE_WARNINGS) return;
+		parseWarnings += 1;
+		callbacks.onStatus?.("parse_warning", summary);
+	};
+
+	const emitAssistantContent = (content: unknown) => {
+		// The result frame ends the turn; ignore anything streamed after it.
+		if (sawResult) return;
+		if (typeof content === "string") {
+			if (content.length > 0) {
+				emittedAssistantText = true;
+				callbacks.onDelta(content);
+			}
+			return;
+		}
+		if (!Array.isArray(content)) return;
+		for (const block of content) {
+			if (!isPlainObject(block)) continue;
+			const kind = typeof block["type"] === "string" ? (block["type"] as string) : "";
+			if (kind === "text") {
+				const text = typeof block["text"] === "string" ? (block["text"] as string) : "";
+				if (text.length > 0) {
+					emittedAssistantText = true;
+					callbacks.onDelta(text);
+				}
+			} else if (kind === "tool_use") {
+				const rawName = typeof block["name"] === "string" ? block["name"] : "";
+				const name = rawName.trim().length > 0 ? sanitizeTelemetryText(rawName, 80) : "tool";
+				callbacks.onStatus?.("tool", `도구 실행: ${name}`);
+			} else if (kind === "tool_result") {
+				callbacks.onStatus?.("tool_done", "도구 결과");
+			}
+		}
+	};
+
+	return {
+		getError(): string | null {
+			return lastProtocolError;
+		},
+		hasCompletedResult(): boolean {
+			return sawResult;
+		},
+		feedLine(line: string, hasNewline: boolean): void {
+			const trimmed = line.trim();
+			if (trimmed.length === 0) return;
+			// Non-protocol bytes pass through unchanged (same backward-compat
+			// rule as the agy parser): the bridge is a generic CLI runner and
+			// existing turns rely on foreign JSON/prose reaching the client.
+			if (!trimmed.startsWith("{")) {
+				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				return;
+			}
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(trimmed);
+			} catch {
+				// A truncated JSON fragment can never be bubble text: drop it
+				// and keep only the parse record.
+				warnThrottled("불완전한 Claude JSON 출력 무시");
+				return;
+			}
+			if (!isPlainObject(parsed) || typeof parsed["type"] !== "string") {
+				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				return;
+			}
+			const frameType = parsed["type"] as string;
+			if (frameType === "system") {
+				const subtype =
+					typeof parsed["subtype"] === "string" ? (parsed["subtype"] as string) : "";
+				// Never bubble internal paths (cwd, memory_paths) or hook payloads.
+				if (subtype === "init") {
+					callbacks.onStatus?.("init", "Claude 세션 준비 중");
+				} else if (subtype === "hook_started") {
+					const rawHook =
+						typeof parsed["hook_name"] === "string" ? (parsed["hook_name"] as string) : "";
+					const hook = rawHook.trim().length > 0 ? sanitizeTelemetryText(rawHook, 80) : "hook";
+					callbacks.onStatus?.("hook", `Claude 훅 실행 중: ${hook}`);
+				}
+				return;
+			}
+			if (frameType === "assistant") {
+				const message = parsed["message"];
+				emitAssistantContent(isPlainObject(message) ? message["content"] : undefined);
+				return;
+			}
+			if (frameType === "result") {
+				sawResult = true;
+				// Fallback like the agy parser: when no assistant text streamed yet,
+				// the final result text is the answer (suppressed for error results).
+				const resultText =
+					typeof parsed["result"] === "string" ? (parsed["result"] as string) : "";
+				if (!emittedAssistantText && resultText.length > 0 && parsed["is_error"] !== true) {
+					emittedAssistantText = true;
+					callbacks.onDelta(resultText);
+				}
+				if (parsed["is_error"] === true) {
+					const rawErr =
+						extractErrorMessage(parsed["result"]) ||
+						extractErrorMessage(parsed["message"]) ||
+						extractErrorMessage(parsed["error"]);
+					const errorSummary = rawErr
+						? sanitizeTelemetryText(rawErr, 200)
+						: "CLI returned an error result";
+					lastProtocolError = errorSummary;
+					callbacks.onStatus?.("result", "결과 상태: ERROR", errorSummary);
+					callbacks.onProtocolError?.(errorSummary);
+				}
+				return;
+			}
+			callbacks.onDelta(hasNewline ? `${line}\n` : line);
+		},
+	};
+}
+
 function killProcessGroup(child: ChildProcess, graceMs: number): void {
 	const pid = child.pid;
 	if (!pid) return;
@@ -1023,6 +1169,12 @@ export class ExecutionManager {
 		const jsonlParser =
 			adapter.id === "agy" && adapter.outputFormat === "jsonl"
 				? createAgyJsonlLineParser(callbacks)
+				: adapter.id === "claude" && adapter.outputFormat === "jsonl"
+					? createClaudeStreamJsonLineParser(callbacks)
+					: undefined;
+		const claudeParser =
+			jsonlParser !== undefined && adapter.id === "claude"
+				? (jsonlParser as ClaudeJsonlLineParser)
 				: undefined;
 
 		try {
@@ -1030,6 +1182,7 @@ export class ExecutionManager {
 				extractSessionId: adapter.extractSessionId,
 				onJsonlLine: jsonlParser ? (line, hasNewline) => jsonlParser.feedLine(line, hasNewline) : undefined,
 				getProtocolError: jsonlParser?.getError,
+				getTurnComplete: claudeParser ? () => claudeParser.hasCompletedResult() : undefined,
 				extraEnv,
 				authInfo: { id: adapter.id, label: adapter.label ?? adapter.id, command: adapter.command },
 			});
@@ -1085,6 +1238,7 @@ export class ExecutionManager {
 			extractSessionId?: (line: string) => string | null;
 			onJsonlLine?: (line: string, hasNewline: boolean) => void;
 			getProtocolError?: () => string | null;
+			getTurnComplete?: () => boolean;
 			extraEnv?: NodeJS.ProcessEnv;
 			authInfo?: { id: string; label: string; command: string };
 		},
@@ -1106,6 +1260,7 @@ export class ExecutionManager {
 			let lineSearchOffset = 0;
 			let oversizedLineActive = false;
 			let oversizedJsonlError: string | null = null;
+			let resultLingerTimer: NodeJS.Timeout | null = null;
 			const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
 			const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
 			const useLineBuffer = Boolean(
@@ -1172,6 +1327,10 @@ export class ExecutionManager {
 			const finishOnce = (fn: () => void) => {
 				if (finished) return;
 				finished = true;
+				if (resultLingerTimer) {
+					clearTimeout(resultLingerTimer);
+					resultLingerTimer = null;
+				}
 				fn();
 				resolve();
 			};
@@ -1229,6 +1388,15 @@ export class ExecutionManager {
 				}
 				if (!extra?.onJsonlLine && text.length > 0) {
 					callbacks.onDelta(text);
+				}
+				// A claude `result` frame ends the turn at the protocol level.
+				// If the child lingers afterwards, reap it so the turn (and the
+				// next request) does not wait for process exit or turn_timeout.
+				if (!resultLingerTimer && extra?.getTurnComplete?.() === true) {
+					resultLingerTimer = setTimeout(() => {
+						if (!finished) killProcessGroup(child, this.killGraceMs);
+					}, RESULT_LINGER_GRACE_MS);
+					resultLingerTimer.unref();
 				}
 			});
 
@@ -1326,7 +1494,11 @@ export class ExecutionManager {
 					stdoutTail + stdoutDecoder.decode(),
 				);
 				const authSignal = `${stderrTail}\n${protocolError ?? ""}\n${stdoutError ?? ""}`;
-				if (code === 0) {
+				// A claude `result` frame already ended the turn cleanly; a
+				// nonzero exit from the linger reap must not fail it.
+				const cleanTurnComplete =
+					extra?.getTurnComplete?.() === true && !protocolError;
+				if (code === 0 || cleanTurnComplete) {
 					if (protocolError) {
 						callbacks.onStatus?.("exit", `CLI 오류 종료 (code=0 · ${totalBytes}B)`);
 						finishOnce(() => callbacks.onError("cli_error", protocolError));
