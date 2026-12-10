@@ -269,6 +269,11 @@ import {
 } from "../lib/ollama-thinking-status";
 import { DEFAULT_PERSONA, FORMALITY_LOCALES } from "../lib/persona";
 import {
+	composePersona,
+	readPersonaFields,
+	withPersonaFields,
+} from "../lib/persona-fields";
+import {
 	themePatch,
 	loadWebThemeBackgroundUrl,
 	probeThemeMedia,
@@ -1320,8 +1325,23 @@ export function SettingsTab() {
 			cancelled = true;
 		};
 	}, [provider]);
+	const initialFields = existing ? readPersonaFields(existing) : undefined;
+	// "직접 쓰기(고급)" 칸. 항목을 한 번도 저장하지 않은 옛 사용자는 긴 글이 여기에 그대로 보인다.
 	const [persona, setPersona] = useState(
-		(existing ? readUserPersona(existing) : undefined) ?? DEFAULT_PERSONA,
+		initialFields
+			? initialFields.direct
+			: ((existing ? readUserPersona(existing) : undefined) ?? DEFAULT_PERSONA),
+	);
+	const [personaPersonality, setPersonaPersonality] = useState(
+		initialFields?.personality ?? "",
+	);
+	const [personaTone, setPersonaTone] = useState(initialFields?.tone ?? "");
+	const [personaRules, setPersonaRules] = useState(initialFields?.rules ?? "");
+	const [personaGreeting, setPersonaGreeting] = useState(
+		initialFields?.greeting ?? "",
+	);
+	const [personaAdvancedOpen, setPersonaAdvancedOpen] = useState(
+		!initialFields && persona.trim() !== DEFAULT_PERSONA.trim(),
 	);
 	// 저장이 화면에 반영됐는지 한 줄로 알린다.
 	const [personaSavedAt, setPersonaSavedAt] = useState("");
@@ -4876,7 +4896,18 @@ export function SettingsTab() {
 		if (merged.agentName) setAgentName(merged.agentName);
 		if (merged.honorific !== undefined) setHonorific(merged.honorific ?? "");
 		if (merged.speechStyle) setSpeechStyle(merged.speechStyle);
-		if (merged.persona) setPersona(readUserPersona(merged) ?? DEFAULT_PERSONA);
+		if (merged.persona) {
+			const mergedFields = readPersonaFields(merged);
+			setPersona(
+				mergedFields
+					? mergedFields.direct
+					: (readUserPersona(merged) ?? DEFAULT_PERSONA),
+			);
+			setPersonaPersonality(mergedFields?.personality ?? "");
+			setPersonaTone(mergedFields?.tone ?? "");
+			setPersonaRules(mergedFields?.rules ?? "");
+			setPersonaGreeting(mergedFields?.greeting ?? "");
+		}
 		if (merged.locale) setLocaleState(merged.locale);
 		if (merged.theme) setTheme(merged.theme);
 		if (merged.sttProvider) setSttProvider(merged.sttProvider);
@@ -4894,6 +4925,10 @@ export function SettingsTab() {
 		honorific?: string;
 		speechStyle?: string;
 		persona?: string;
+		personality?: string;
+		tone?: string;
+		rules?: string;
+		greeting?: string;
 		personaDisabled?: boolean;
 	}) {
 		const cfg = loadConfig();
@@ -4903,12 +4938,22 @@ export function SettingsTab() {
 			hour: "2-digit",
 			minute: "2-digit",
 		});
+		const fieldValues = {
+			personality: overrides?.personality ?? personaPersonality,
+			tone: overrides?.tone ?? personaTone,
+			rules: overrides?.rules ?? personaRules,
+			greeting: overrides?.greeting ?? personaGreeting,
+			direct: overrides?.persona ?? persona,
+		};
+		const nameValue = (overrides?.agentName ?? agentName).trim();
 		const draft = {
-			agentName: (overrides?.agentName ?? agentName).trim() || undefined,
+			agentName: nameValue || undefined,
 			userName: (overrides?.userName ?? userName).trim() || undefined,
 			honorific: (overrides?.honorific ?? honorific).trim() || undefined,
 			speechStyle: overrides?.speechStyle ?? speechStyle,
-			persona: (overrides?.persona ?? persona).trim() || undefined,
+			persona:
+				composePersona({ ...fieldValues, agentName: nameValue }).trim() ||
+				undefined,
 			uiPreferences: ((cfg.uiPreferences ?? {}) as Record<string, unknown>),
 		};
 		// 끄면 성격에 해당하는 것을 파일에서 비운다. 값을 남겨두면 코어가
@@ -4933,11 +4978,28 @@ export function SettingsTab() {
 			return;
 		}
 		const restored = restorePersonaAfterEnable({ ...draft, personaDisabled: false });
+		// 끄기 전 백업에서 되돌아온 값이면 보존해 둔 항목 값으로 다시 맞춘다.
+		const fromBackup = (restored.persona ?? "") !== (draft.persona ?? "");
+		if (fromBackup) {
+			const kept = readPersonaFields(cfg);
+			if (kept) Object.assign(fieldValues, kept);
+			else {
+				fieldValues.personality = "";
+				fieldValues.tone = "";
+				fieldValues.rules = "";
+				fieldValues.direct = restored.persona ?? "";
+			}
+			restored.persona =
+				composePersona({
+					...fieldValues,
+					agentName: restored.agentName ?? "",
+				}).trim() || undefined;
+		}
 		// config.json persona 는 "지금 쓰는 값"(카드가 켜져 있으면 카드 역할),
-		// 입력 칸 값은 보존 키에 둔다.
-		const updated = syncEffectivePersona(
+		// 입력 칸 값(항목별 값 + 조립 글)은 보존 키에 둔다.
+		const updated = withPersonaFields(
 			{ ...cfg, ...restored },
-			{ userPersona: restored.persona ?? "" },
+			{ ...fieldValues, agentName: restored.agentName ?? "" },
 		);
 		saveConfig(updated);
 		void writeNaiaConfig(updated as unknown as Record<string, unknown>);
@@ -4946,8 +5008,25 @@ export function SettingsTab() {
 		setUserName(restored.userName ?? "");
 		setHonorific(restored.honorific ?? "");
 		if (restored.speechStyle) setSpeechStyle(restored.speechStyle);
-		setPersona(restored.persona ?? "");
+		setPersona(fieldValues.direct);
+		setPersonaPersonality(fieldValues.personality);
+		setPersonaTone(fieldValues.tone);
+		setPersonaRules(fieldValues.rules);
+		setPersonaGreeting(fieldValues.greeting);
 		setPersonaSavedAt(stamp);
+	}
+
+	/** 항목들을 조립한 글. 기본 페르소나 글 그대로면 비운다(저장하지 않는다). */
+	function assembledPersonaForSave(): string | undefined {
+		const composed = composePersona({
+			agentName: agentName.trim(),
+			personality: personaPersonality,
+			tone: personaTone,
+			rules: personaRules,
+			greeting: personaGreeting,
+			direct: persona,
+		}).trim();
+		return composed && composed !== DEFAULT_PERSONA.trim() ? composed : undefined;
 	}
 
 	async function handleSave() {
@@ -5012,8 +5091,7 @@ export function SettingsTab() {
 					? KIOSK_DEMO_TTS_VOICE
 					: ttsVoice,
 			ttsProvider,
-			persona:
-				persona.trim() !== DEFAULT_PERSONA.trim() ? persona.trim() : undefined,
+			persona: assembledPersonaForSave() || undefined,
 			userName: userName.trim() || undefined,
 			agentName: agentName.trim() || undefined,
 			honorific: honorific.trim() || undefined,
@@ -5078,19 +5156,29 @@ export function SettingsTab() {
 		};
 		// 전체 저장도 카드 규칙을 지킨다: 입력 칸 값은 보존 키로, config.json
 		// persona 는 카드가 켜져 있으면 카드 역할로 쓴다.
-		newConfig = syncEffectivePersona(
-			{
-				...newConfig,
-				personaDisabled,
-				uiPreferences: (loadConfig() ?? existing)?.uiPreferences,
-			},
-			personaDisabled
-				? undefined
-				: {
-						userPersona:
-							persona.trim() !== DEFAULT_PERSONA.trim() ? persona.trim() : "",
-					},
-		);
+		const personaBase = {
+			...newConfig,
+			personaDisabled,
+			uiPreferences: (loadConfig() ?? existing)?.uiPreferences,
+		};
+		newConfig = personaDisabled
+			? syncEffectivePersona(personaBase)
+			: withPersonaFields(personaBase, {
+					agentName: agentName.trim(),
+					personality: personaPersonality,
+					tone: personaTone,
+					rules: personaRules,
+					greeting: personaGreeting,
+					direct: persona,
+				});
+		if (!personaDisabled) {
+			// 기본 글만 있으면 보존 키도 비운다(예전 동작과 같다).
+			const kept = (assembledPersonaForSave() ?? "").trim();
+			newConfig.uiPreferences = {
+				...newConfig.uiPreferences,
+				b2cUserPersona: kept,
+			};
+		}
 		const persistedConfig = loadConfig() ?? existing;
 		const persistedMainRole = persistedConfig
 			? readConfiguredLlmRoles(persistedConfig).main
@@ -6324,108 +6412,211 @@ export function SettingsTab() {
 						{t("settings.personaDisabledHint")}
 					</div>
 
-					<div className="settings-field">
-						<label>{t("settings.agentName")}</label>
-						<input
-							type="text"
-							className="settings-input"
-							value={agentName}
-							disabled={personaDisabled}
-							onChange={(e) => setAgentName(e.target.value)}
-							onBlur={(e) => savePersonaFields({ agentName: e.target.value })}
-							placeholder="Naia"
-						/>
-					</div>
-					<div className="settings-field">
-						<label>{t("settings.userName")}</label>
-						<input
-							type="text"
-							className="settings-input"
-							value={userName}
-							disabled={personaDisabled}
-							onChange={(e) => setUserName(e.target.value)}
-							onBlur={(e) => savePersonaFields({ userName: e.target.value })}
-						/>
-					</div>
-					{FORMALITY_LOCALES.has(locale) && (
-						<>
-							<div className="settings-field">
-								<label>{t("settings.honorific")}</label>
-								<input
-									type="text"
-									className="settings-input"
-									value={honorific}
-									disabled={personaDisabled}
-									onChange={(e) => setHonorific(e.target.value)}
-									onBlur={(e) =>
-										savePersonaFields({ honorific: e.target.value })
-									}
-									placeholder={t("onboard.speechStyle.honorificPlaceholder")}
-								/>
-							</div>
-							<div className="settings-field">
-								<label>{t("settings.speechStyle")}</label>
-								<select
-									className="settings-select"
-									data-testid="settings-speech-style"
-									value={speechStyle}
-									disabled={personaDisabled}
-									data-usage-event="settings-tab.set-speech-style-33.select"
-									onChange={(e) => {
-										setSpeechStyle(e.target.value);
-										savePersonaFields({ speechStyle: e.target.value });
-									}}
-								>
-									<option value="casual">
-										{t("onboard.speechStyle.casual")} (Casual)
-									</option>
-									<option value="formal">
-										{t("onboard.speechStyle.formal")} (Formal)
-									</option>
-								</select>
-							</div>
-						</>
-					)}
-
-					<div className="settings-field">
-						<label htmlFor="persona-input">{t("settings.persona")}</label>
-						{personaLooksCardDerived(persona, [
-							resolveCardRole(loadConfig() ?? existing ?? null, userName, locale)
-								?.roleplay,
-						]) && !personaDisabled && (
-							<span
-								className="settings-hint"
-								data-testid="persona-card-derived-badge"
-							>
-								{t("settings.personaCardDerived")}
-							</span>
-						)}
-						{personaLooksCardDerived(persona, [
-							resolveCardRole(loadConfig() ?? existing ?? null, userName, locale)
-								?.roleplay,
-						]) && !personaDisabled && (
+					<div className="settings-persona-form" data-testid="persona-form">
+						<div className="settings-field">
 							<button
 								type="button"
 								className="settings-save-btn"
-								data-testid="persona-reset-default-btn"
+								data-testid="persona-example-btn"
+								disabled={personaDisabled}
 								onClick={() => {
-									setPersona(DEFAULT_PERSONA);
-									savePersonaFields({ persona: DEFAULT_PERSONA });
+									const ex = {
+										agentName: t("settings.personaExampleName"),
+										personality: t("settings.personaExamplePersonality"),
+										tone: t("settings.personaExampleTone"),
+										rules: t("settings.personaExampleRules"),
+										greeting: t("settings.personaExampleGreeting"),
+									};
+									setAgentName(ex.agentName);
+									setPersonaPersonality(ex.personality);
+									setPersonaTone(ex.tone);
+									setPersonaRules(ex.rules);
+									setPersonaGreeting(ex.greeting);
+									savePersonaFields(ex);
 								}}
 							>
-								{t("settings.personaResetDefault")}
+								{t("settings.personaExampleBtn")}
 							</button>
+							<div className="settings-hint">
+								{t("settings.personaExampleHint")}
+							</div>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="persona-field-name">{t("settings.agentName")}</label>
+							<input
+								id="persona-field-name"
+								data-testid="persona-field-name"
+								type="text"
+								className="settings-input"
+								value={agentName}
+								disabled={personaDisabled}
+								onChange={(e) => setAgentName(e.target.value)}
+								onBlur={(e) => savePersonaFields({ agentName: e.target.value })}
+								placeholder={t("settings.personaNamePlaceholder")}
+							/>
+							<div className="settings-hint">{t("settings.personaNameHint")}</div>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="persona-field-personality">{t("settings.personaPersonality")}</label>
+							<textarea
+								id="persona-field-personality"
+								data-testid="persona-field-personality"
+								className="settings-persona-textarea"
+								value={personaPersonality}
+								placeholder={t("settings.personaPersonalityPlaceholder")}
+								rows={2}
+								disabled={personaDisabled}
+								onChange={(e) => setPersonaPersonality(e.target.value)}
+								onBlur={(e) => savePersonaFields({ personality: e.target.value })}
+							/>
+							<div className="settings-hint">{t("settings.personaPersonalityHint")}</div>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="persona-user-name">{t("settings.userName")}</label>
+							<input
+								id="persona-user-name"
+								type="text"
+								className="settings-input"
+								value={userName}
+								disabled={personaDisabled}
+								onChange={(e) => setUserName(e.target.value)}
+								onBlur={(e) => savePersonaFields({ userName: e.target.value })}
+							/>
+						</div>
+						{FORMALITY_LOCALES.has(locale) && (
+							<>
+								<div className="settings-field">
+									<label>{t("settings.honorific")}</label>
+									<input
+										type="text"
+										className="settings-input"
+										value={honorific}
+										disabled={personaDisabled}
+										onChange={(e) => setHonorific(e.target.value)}
+										onBlur={(e) =>
+											savePersonaFields({ honorific: e.target.value })
+										}
+										placeholder={t("onboard.speechStyle.honorificPlaceholder")}
+									/>
+								</div>
+								<div className="settings-field">
+									<label>{t("settings.speechStyle")}</label>
+									<select
+										className="settings-select"
+										data-testid="settings-speech-style"
+										value={speechStyle}
+										disabled={personaDisabled}
+										data-usage-event="settings-tab.set-speech-style-33.select"
+										onChange={(e) => {
+											setSpeechStyle(e.target.value);
+											savePersonaFields({ speechStyle: e.target.value });
+										}}
+									>
+										<option value="casual">
+											{t("onboard.speechStyle.casual")} (Casual)
+										</option>
+										<option value="formal">
+											{t("onboard.speechStyle.formal")} (Formal)
+										</option>
+									</select>
+								</div>
+							</>
 						)}
-						<textarea
-							id="persona-input"
-							className="settings-persona-textarea"
-							value={persona}
-							onChange={(e) => setPersona(e.target.value)}
-							onBlur={(e) => savePersonaFields({ persona: e.target.value })}
-							rows={6}
-							disabled={personaDisabled}
-						/>
-						<div className="settings-hint">{t("settings.personaHint")}</div>
+
+						<div className="settings-field">
+							<label htmlFor="persona-field-tone">{t("settings.personaTone")}</label>
+							<textarea
+								id="persona-field-tone"
+								data-testid="persona-field-tone"
+								className="settings-persona-textarea"
+								value={personaTone}
+								placeholder={t("settings.personaTonePlaceholder")}
+								rows={2}
+								disabled={personaDisabled}
+								onChange={(e) => setPersonaTone(e.target.value)}
+								onBlur={(e) => savePersonaFields({ tone: e.target.value })}
+							/>
+							<div className="settings-hint">{t("settings.personaToneHint")}</div>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="persona-field-rules">{t("settings.personaRules")}</label>
+							<textarea
+								id="persona-field-rules"
+								data-testid="persona-field-rules"
+								className="settings-persona-textarea"
+								value={personaRules}
+								placeholder={t("settings.personaRulesPlaceholder")}
+								rows={4}
+								disabled={personaDisabled}
+								onChange={(e) => setPersonaRules(e.target.value)}
+								onBlur={(e) => savePersonaFields({ rules: e.target.value })}
+							/>
+							<div className="settings-hint">{t("settings.personaRulesHint")}</div>
+						</div>
+						<div className="settings-field">
+							<label htmlFor="persona-field-greeting">{t("settings.personaGreeting")}</label>
+							<textarea
+								id="persona-field-greeting"
+								data-testid="persona-field-greeting"
+								className="settings-persona-textarea"
+								value={personaGreeting}
+								placeholder={t("settings.personaGreetingPlaceholder")}
+								rows={3}
+								disabled={personaDisabled}
+								onChange={(e) => setPersonaGreeting(e.target.value)}
+								onBlur={(e) => savePersonaFields({ greeting: e.target.value })}
+							/>
+							<div className="settings-hint">{t("settings.personaGreetingHint")}</div>
+						</div>
+						<details
+							className="settings-persona-advanced"
+							data-testid="persona-advanced"
+							open={personaAdvancedOpen}
+							onToggle={(e) => setPersonaAdvancedOpen(e.currentTarget.open)}
+						>
+							<summary>{t("settings.personaAdvanced")}</summary>
+								<div className="settings-field">
+									<label htmlFor="persona-input">{t("settings.personaDirect")}</label>
+									{personaLooksCardDerived(persona, [
+										resolveCardRole(loadConfig() ?? existing ?? null, userName, locale)
+											?.roleplay,
+									]) && !personaDisabled && (
+										<span
+											className="settings-hint"
+											data-testid="persona-card-derived-badge"
+										>
+											{t("settings.personaCardDerived")}
+										</span>
+									)}
+									{personaLooksCardDerived(persona, [
+										resolveCardRole(loadConfig() ?? existing ?? null, userName, locale)
+											?.roleplay,
+									]) && !personaDisabled && (
+										<button
+											type="button"
+											className="settings-save-btn"
+											data-testid="persona-reset-default-btn"
+											onClick={() => {
+												setPersona(DEFAULT_PERSONA);
+												savePersonaFields({ persona: DEFAULT_PERSONA });
+											}}
+										>
+											{t("settings.personaResetDefault")}
+										</button>
+									)}
+									<textarea
+										id="persona-input"
+										className="settings-persona-textarea"
+										value={persona}
+										onChange={(e) => setPersona(e.target.value)}
+										onBlur={(e) => savePersonaFields({ persona: e.target.value })}
+										rows={6}
+										disabled={personaDisabled}
+									/>
+									<div className="settings-hint">{t("settings.personaHint")}</div>
+								</div>
+
+						</details>
 						{personaSavedAt && (
 							<div className="settings-hint" data-testid="persona-saved-at">
 								{t("settings.personaSavedAt", { time: personaSavedAt })}

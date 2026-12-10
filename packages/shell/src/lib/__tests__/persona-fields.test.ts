@@ -53,7 +53,7 @@ describe("persona-fields", () => {
 		const saved = withPersonaFields({}, FIELDS);
 		const withCard = applyCardToConfig(
 			saved as never,
-			{},
+			{ uiPreferences: { b2cActiveCardId: "c1" } },
 			{ id: "c1", persona: "CARD ROLE" },
 		) as typeof saved;
 		expect(withCard.persona).toBe("CARD ROLE");

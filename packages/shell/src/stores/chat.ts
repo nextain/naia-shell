@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { resolveKioskEvidenceFiles } from "../components/chat-presentation";
 import { isKioskLocalAnswerEnabled } from "../lib/config-seed";
 import { isNaiaAccountProvider } from "../lib/credits";
-import { cardGreeting } from "../lib/character-greeting";
+import { newConversationGreeting } from "../lib/persona-fields";
 import { loadConfig } from "../lib/config";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
@@ -544,7 +544,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 		set({ pendingApproval: null });
 	},
 
-	newConversation: (greeting = cardGreeting(loadConfig())) => {
+	newConversation: (greeting = newConversationGreeting(loadConfig())) => {
 		// If approval was pending and browser is active, re-show WebView2 before clearing
 		if (
 			get().pendingApproval &&

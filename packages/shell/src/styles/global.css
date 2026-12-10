@@ -3224,6 +3224,7 @@ body.resizing-row {
 	margin-top: 12px;
 }
 
+.settings-tab > .settings-persona-form,
 .settings-tab > .settings-field:has(.settings-persona-textarea),
 .settings-tab > .settings-field:has(.settings-hint + .settings-reset-btn),
 .settings-tab > .settings-toggle-row,
@@ -14163,4 +14164,34 @@ body.resizing-col * {
 	.local-bridge-settings .settings-row > button {
 		flex: 1 1 auto;
 	}
+}
+
+/* Persona tab: per-field form. Stacked full-width fields so nothing is clipped at 390px. */
+.settings-persona-form {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.settings-persona-form .settings-field {
+	min-width: 0;
+}
+
+.settings-persona-form .settings-input,
+.settings-persona-form .settings-select,
+.settings-persona-form .settings-persona-textarea {
+	width: 100%;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+.settings-persona-form .settings-persona-textarea {
+	min-height: 0;
+}
+
+.settings-persona-advanced > summary {
+	cursor: pointer;
+	margin-bottom: 8px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	color: var(--cream-dim, var(--cream));
 }
