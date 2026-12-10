@@ -6,11 +6,17 @@ import { createClaudeStreamJsonLineParser } from "../src/adapters.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
 
 // Fixtures modeled on real evidence (paths/account values redacted):
-// - /home/nextain/work/alpha-alpha-bridge-expired-macinst-1211/tmp/2070-claude-expired-stdout.jsonl
+// - 2070 실기기 claude 만료 출력 JSONL
 //   (system hook_started/hook_response/init, assistant text+tool_use, result success w/ total_cost_usd)
-// - /home/nextain/work/jina-tier1-e2e-r2-20261211-fx2/bridge/state-fx2c (3-2 BYO: raw hook JSON in bubble)
-// - same/state-fx2d (3-3: hook_started then 480s stall, no turn end)
+// - 지나 3-2 시험 감사 기록 state-fx2c (3-2 BYO: raw hook JSON in bubble)
+// - 지나 3-3 시험 감사 기록 state-fx2d (3-3: hook_started then 480s stall, no turn end)
 // Internal paths (C:\Users\..., agents-rules.json) and ids are replaced with REDACTED.
+// Statuses are objects: join() would give "[object Object]" and hide leaks.
+// Stringify the whole record (summary + detail) before asserting absence.
+function statusText(statuses: Array<{ stage: string; summary: string; detail?: string }>): string {
+	return JSON.stringify(statuses);
+}
+
 const HOOK_STARTED = JSON.stringify({
 	type: "system",
 	subtype: "hook_started",
@@ -134,7 +140,7 @@ describe("claude stream-json frame parsing (bridge -> shell bubble)", () => {
 		expect(joined).not.toContain('"type"');
 		// tool_use becomes a short status, never bubble text
 		expect(statuses.some((s) => s.stage === "tool" && s.summary.includes("Write"))).toBe(true);
-		expect(statuses.join("|")).not.toContain("[REDACTED]");
+		expect(statusText(statuses)).not.toContain("[REDACTED]");
 		// result frame ends the turn
 		expect(parser.hasCompletedResult()).toBe(true);
 	});
@@ -298,8 +304,8 @@ describe("claude unhandled frames never reach the bubble (fx1: drop + record onl
 		});
 		const { deltas, statuses } = collect([frame]);
 		expect(deltas).toEqual([]);
-		expect(statuses.join("|")).not.toContain("fake-home");
-		expect(statuses.join("|")).not.toContain("secret-agents-rules");
+		expect(statusText(statuses)).not.toContain("fake-home");
+		expect(statusText(statuses)).not.toContain("secret-agents-rules");
 	});
 
 	it("rate_limit_event frame emits 0 deltas", () => {
@@ -321,10 +327,32 @@ describe("claude unhandled frames never reach the bubble (fx1: drop + record onl
 		expect(deltas).toEqual([]);
 	});
 
+	it("untyped JSON (no type field) emits 0 deltas", () => {
+		const { deltas, statuses } = collect(['{"foo":1}']);
+		expect(deltas).toEqual([]);
+		expect(statuses.some((s) => s.stage === "parse_warning")).toBe(true);
+	});
+
+	it("non-string type JSON emits 0 deltas", () => {
+		const { deltas, statuses } = collect(['{"type":123}']);
+		expect(deltas).toEqual([]);
+		expect(statuses.some((s) => s.stage === "parse_warning")).toBe(true);
+	});
+
+	it("frame-type string carrying a path is shown as unknown, never the path (probe Q2)", () => {
+		const frame = JSON.stringify({ type: "/home/secret/agents-rules.json" });
+		const { deltas, statuses } = collect([frame]);
+		expect(deltas).toEqual([]);
+		const text = statusText(statuses);
+		expect(text).not.toContain("/home/secret");
+		expect(text).not.toContain("agents-rules");
+		expect(text).toContain("unknown");
+	});
+
 	it("non-JSON prose warning line emits 0 deltas", () => {
 		const { deltas, statuses } = collect(["Warning: something internal at /fake-home/fx1user"]);
 		expect(deltas).toEqual([]);
-		expect(statuses.join("|")).not.toContain("fake-home");
+		expect(statusText(statuses)).not.toContain("fake-home");
 	});
 });
 
