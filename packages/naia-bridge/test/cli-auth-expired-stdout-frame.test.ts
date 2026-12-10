@@ -81,6 +81,52 @@ describe("expired claude login visible only in stdout JSONL error frames (2070)"
 		expect(String(found)).toContain("Failed to authenticate");
 	});
 
+	it("normal success result frames never count as errors (no false auth)", () => {
+		const okLine = JSON.stringify({
+			type: "result",
+			is_error: false,
+			result: "hello world, your token usage is fine",
+		});
+		expect(extractCliStdoutErrorFrame(`${okLine}\n`)).toBeNull();
+		expect(
+			extractCliStdoutErrorFrame(
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"see /login docs"}]}}\n${okLine}\n`,
+			),
+		).toBeNull();
+	});
+
+	it("assistant error frame alone (killed before result) still yields auth text", async () => {
+		// Assistant frame carries error:"authentication_failed" (code first by key order);
+		// the classifier matches this code, so auth guidance still fires.
+		expect(extractCliStdoutErrorFrame(`${REAL_ASSISTANT_LINE}\n`)).toContain(
+			"authentication_failed",
+		);
+		const bin = path.join(binDir, "claude");
+		await fs.writeFile(
+			bin,
+			`#!/bin/sh\ncat >/dev/null\necho '${REAL_ASSISTANT_LINE}'\nexit 1\n`,
+			{ mode: 0o755 },
+		);
+		handle = await createBridgeServer({
+			stateDir,
+			port: 0,
+			workspaceAllow: [wsDir],
+			mcpEntrypoint: null,
+			resolveCliBin: (id) => (id === "claude" ? bin : null),
+		});
+		const token = await pair(handle.port, handle.pairingCode);
+		const res = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/stream`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ adapter: "claude", prompt: "hi" }),
+		});
+		const text = await res.text();
+		expect(text).toContain("adapter_auth_required");
+	});
+
 	it("other tools' login wording still stays non-auth", () => {
 		expect(classifyCliAuthFailure("Run npm login to authenticate")).toBe(false);
 		expect(classifyCliAuthFailure("use docker login to authenticate")).toBe(false);
