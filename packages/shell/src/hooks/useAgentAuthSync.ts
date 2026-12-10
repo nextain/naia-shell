@@ -16,6 +16,7 @@ import {
 import {
 	fetchNaiaModelMetadata,
 	gatewayServedModelIds,
+	RETIRED_NEXTAIN_MODEL_IDS,
 	shouldMigrateNextainModel,
 } from "../lib/llm/registry";
 import { Logger } from "../lib/logger";
@@ -62,13 +63,23 @@ export function useAgentAuthSync(
 		// or structured choice has no reliable provenance and must be preserved.
 		const allowMigration = preMigrate?.webAutoDefaultModel === true;
 		const main = preMigrate?.llmRoles?.main;
+		// A retired id is always migrated: the gateway rejects it, so the user's
+		// explicit choice (webAutoDefaultModel=false / structured main) is already broken.
+		const mainRetired = Boolean(
+			main && !main.inherit && main.provider === "nextain" &&
+				RETIRED_NEXTAIN_MODEL_IDS.has(main.model),
+		);
+		const flatRetired =
+			preMigrate?.provider === "nextain" &&
+			RETIRED_NEXTAIN_MODEL_IDS.has(preMigrate.model);
 		let migration: Promise<void> = Promise.resolve();
 		if (
-			allowMigration && main &&
+			main &&
 			!main.inherit &&
 			main.provider === "nextain" &&
-			main.model === "gpt-6.1-terra"
+			((allowMigration && main.model === "gpt-6.1-terra") || mainRetired)
 		) {
+			const sourceModel = main.model;
 			migration = (async () => {
 				const sourceAdkPath = getAdkPath();
 				const metadata = await fetchNaiaModelMetadata(LAB_GATEWAY_URL).catch(
@@ -79,9 +90,9 @@ export function useAgentAuthSync(
 				if (
 					getAdkPath() !== sourceAdkPath ||
 					!current ||
-					(isWebMode() && current.webAutoDefaultModel !== true) ||
+					(isWebMode() && current.webAutoDefaultModel !== true && !mainRetired) ||
 					role?.provider !== "nextain" ||
-					role.model !== "gpt-6.1-terra"
+					role.model !== sourceModel
 				)
 					return;
 				const decision = shouldMigrateNextainModel(
@@ -103,7 +114,7 @@ export function useAgentAuthSync(
 				}
 			})();
 		}
-		if (preMigrate && allowMigration) {
+		if (preMigrate && (allowMigration || flatRetired)) {
 			const decision = hasExplicitStructuredMainModel(preMigrate)
 				? { migrate: false as const }
 				: shouldMigrateNextainModel(preMigrate.provider, preMigrate.model);
@@ -124,7 +135,7 @@ export function useAgentAuthSync(
 					const current = loadConfig();
 					if (
 						!current ||
-						(isWebMode() && current.webAutoDefaultModel !== true) ||
+						(isWebMode() && current.webAutoDefaultModel !== true && !flatRetired) ||
 						current.provider !== preMigrate.provider ||
 						current.model !== preMigrate.model ||
 						hasExplicitStructuredMainModel(current)
