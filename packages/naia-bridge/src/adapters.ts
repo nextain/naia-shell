@@ -405,10 +405,10 @@ const CLI_AUTH_FAILURE_RES: RegExp[] = [
 	/\bauthentication[_ ]error\b/i,
 	/\binvalid\b[^\n]{0,10}\b(?:api[ -]?key|x-api-key|authentication|credentials?)\b/i,
 	/\bnot (?:logged|signed) in\b/i,
-	/\bplease (?:run|re-?run|log ?in|sign in)\b[^\n]{0,30}(?:\/login|\blogin\b)/i,
+	/\bplease (?:run|re-?run|log ?in|sign in)\b[^\n]{0,30}(?:\/login\b|\b(?:claude|codex|gemini)\s+\/?login\b)/i,
 	/\b(?:oauth|access|refresh|auth(?:entication)?|api[ -]?key|session|credentials?)\b[^\n]{0,40}\btoken\b[^\n]{0,40}\b(?:expired|invalid|revoked)\b/i,
-	/\b(?:login|session|credentials?)\b[^\n]{0,20}\b(?:expired|required)\b/i,
-	/(?:run|use)\b[^\n]{0,20}\blogin\b[^\n]{0,30}\bauthenticat/i,
+	/\b(?:login|credentials?)\b[^\n]{0,20}\b(?:expired|required)\b/i,
+	/(?:run|use)\b[^\n]{0,20}(?:\/login\b|\b(?:claude|codex|gemini)\s+\/?login\b)[^\n]{0,30}\bauthenticat/i,
 	/로그인[^\n]{0,20}만료/,
 ];
 
