@@ -436,3 +436,68 @@ describe("useAgentAuthSync — web auth-change live key sync", () => {
 		expect(mocks.sendAuthUpdate).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("useAgentAuthSync — retired Claude ids migrate regardless of provenance", () => {
+	const served = () =>
+		new Map([["gpt-5.6-luna", { capabilities: ["llm"], operationalStatus: "live" }]]);
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.isWebMode.mockReturnValue(true);
+		mocks.getAdkPath.mockReturnValue(null);
+		mocks.loadConfigWithSecrets.mockResolvedValue(null);
+		mocks.fetchNaiaModelMetadata.mockResolvedValue(served());
+	});
+
+	it("IT-SM-06 migrates an explicitly chosen flat claude id (webAutoDefaultModel=false)", async () => {
+		mocks.loadConfig.mockReturnValue({
+			provider: "nextain",
+			model: "claude-opus-5-5",
+			webAutoDefaultModel: false,
+		});
+		renderHook(() => useAgentAuthSync(false, false, true));
+		await vi.waitFor(() =>
+			expect(mocks.writeNaiaConfigAtPath).toHaveBeenCalledWith(
+				expect.objectContaining({ model: "gpt-5.6-luna" }),
+				null,
+			),
+		);
+		expect(mocks.saveConfig).toHaveBeenCalledWith(
+			expect.objectContaining({ model: "gpt-5.6-luna" }),
+		);
+	});
+
+	it("IT-SM-07 migrates an explicit structured main claude id", async () => {
+		const config = {
+			provider: "nextain",
+			model: "claude-sonnet-5-5",
+			llmRoles: {
+				main: { provider: "nextain", model: "claude-sonnet-5-5", inherit: false },
+			},
+		};
+		mocks.loadConfig.mockReturnValue(config);
+		renderHook(() => useAgentAuthSync(false, false, true));
+		await vi.waitFor(() =>
+			expect(mocks.saveConfig).toHaveBeenCalledWith(
+				expect.objectContaining({
+					model: "gpt-5.6-luna",
+					llmRoles: expect.objectContaining({
+						main: expect.objectContaining({ model: "gpt-5.6-luna" }),
+					}),
+				}),
+			),
+		);
+	});
+
+	it("IT-SM-08 still preserves an explicit non-retired structured choice", async () => {
+		mocks.loadConfig.mockReturnValue({
+			provider: "nextain",
+			model: "gemini-3.7-flash",
+			llmRoles: {
+				main: { provider: "nextain", model: "gemini-3.7-flash", inherit: false },
+			},
+		});
+		renderHook(() => useAgentAuthSync(false, false, true));
+		await vi.waitFor(() => expect(mocks.loadConfigWithSecrets).toHaveBeenCalled());
+		expect(mocks.saveConfig).not.toHaveBeenCalled();
+	});
+});
