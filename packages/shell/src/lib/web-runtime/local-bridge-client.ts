@@ -1,5 +1,6 @@
 import type { AgentBridge } from "./agent-bridge";
 import { t } from "../i18n";
+import { localBridgeErrorGuidance } from "./local-bridge-error-guidance";
 import {
 	WssRelayTransport,
 	type WssRpcResponse,
@@ -1393,10 +1394,13 @@ export function createLocalBridgeAgent(
 					emittedTerminal = true;
 					const errCode =
 						typeof data.code === "string" ? data.code : "local_bridge_error";
-					const errMessage =
+					const rawErrMessage =
 						typeof data.message === "string"
 							? data.message
 							: "Local bridge error";
+					// R9: localized guidance first; the raw bridge text stays as detail.
+					const guidance = localBridgeErrorGuidance(errCode, { adapter });
+					const errMessage = guidance ? `${guidance}\n(${rawErrMessage})` : rawErrMessage;
 					recordVivariSessionEvent({
 						kind: "error",
 						summary: `[${errCode}] ${errMessage}`,
