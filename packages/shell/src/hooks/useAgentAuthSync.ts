@@ -67,7 +67,7 @@ export function useAgentAuthSync(
 		// explicit choice (webAutoDefaultModel=false / structured main) is already broken.
 		const mainRetired = Boolean(
 			main && !main.inherit && main.provider === "nextain" &&
-				RETIRED_NEXTAIN_MODEL_IDS.has(main.model),
+				typeof main.model === "string" && RETIRED_NEXTAIN_MODEL_IDS.has(main.model),
 		);
 		const flatRetired =
 			preMigrate?.provider === "nextain" &&
@@ -92,6 +92,7 @@ export function useAgentAuthSync(
 					!current ||
 					(isWebMode() && current.webAutoDefaultModel !== true && !mainRetired) ||
 					role?.provider !== "nextain" ||
+					!role.model ||
 					role.model !== sourceModel
 				)
 					return;
