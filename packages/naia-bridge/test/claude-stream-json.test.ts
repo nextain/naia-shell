@@ -139,7 +139,7 @@ describe("claude stream-json frame parsing (bridge -> shell bubble)", () => {
 		expect(parser.hasCompletedResult()).toBe(true);
 	});
 
-	it("drops truncated JSON fragments with a parse warning, but passes prose through (generic runner contract)", () => {
+	it("drops truncated JSON fragments and non-JSON prose with a parse warning (claude: drop + record)", () => {
 		const deltas: string[] = [];
 		const statuses: Array<{ stage: string; summary: string }> = [];
 		const parser = createClaudeStreamJsonLineParser({
@@ -151,7 +151,9 @@ describe("claude stream-json frame parsing (bridge -> shell bubble)", () => {
 		parser.feedLine("Bare prose line from a chatty CLI wrapper", true);
 		parser.feedLine(ASSISTANT_TEXT, true);
 
-		expect(deltas).toEqual(["Bare prose line from a chatty CLI wrapper\n", "자기소개 파일을 만들었어요."]);
+		// Prose echo turns moved to the generic text-runner adapter (which keeps
+		// the passthrough rule); claude bubbles only assistant text.
+		expect(deltas).toEqual(["자기소개 파일을 만들었어요."]);
 		expect(statuses.some((s) => s.stage === "parse_warning")).toBe(true);
 	});
 

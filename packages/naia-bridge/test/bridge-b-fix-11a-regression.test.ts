@@ -18,6 +18,7 @@ import { createRelayBridgeClient } from "../src/relay-client.js";
 import { generateBridgeIdentity, parseRelayFrame } from "../src/relay-protocol.js";
 import { createRelayServer } from "../src/relay-server.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
+import { TEXT_RUNNER_ADAPTER_ID, createRegistryWithTextRunner } from "./text-runner-adapter.js";
 
 async function pairAndGetToken(port: number, pairingCode: string): Promise<string> {
 	const res = await fetch(`http://127.0.0.1:${port}/v1/pair/exchange`, {
@@ -253,7 +254,8 @@ process.stdin.on("end", () => {
 			workspaceAllow: [workspaceDir],
 			allowAutoApprove: true,
 			mcpEntrypoint: null,
-			resolveCliBin: (id) => (id === "claude" ? mockCli : null),
+			adapterRegistry: createRegistryWithTextRunner(),
+			resolveCliBin: (id) => (id === TEXT_RUNNER_ADAPTER_ID ? mockCli : null),
 		});
 
 		const observedNamespaces: Array<string | undefined> = [];
@@ -315,7 +317,7 @@ process.stdin.on("end", () => {
 				type: "chat_stream_request",
 				requestId: "req-blocked-approve",
 				bearerToken,
-				adapter: "claude",
+				adapter: TEXT_RUNNER_ADAPTER_ID,
 				prompt: "need approval",
 				autoApprove: true,
 			}),
@@ -332,7 +334,7 @@ process.stdin.on("end", () => {
 			method: "POST",
 			path: "/v1/chat/stream",
 			body: {
-				adapter: "claude",
+				adapter: TEXT_RUNNER_ADAPTER_ID,
 				prompt: "approved turn",
 				messages: [],
 				model: "",
@@ -362,7 +364,7 @@ process.stdin.on("end", () => {
 				type: "chat_stream_request",
 				requestId: "req-approved-rt",
 				bearerToken,
-				adapter: "claude",
+				adapter: TEXT_RUNNER_ADAPTER_ID,
 				prompt: "approved turn",
 				sessionId: "sess_in_42",
 				memoryNamespace: "ns-alpha",
@@ -471,7 +473,8 @@ process.stdin.on("end", () => {
 			stateDir,
 			workspaceAllow: [workspaceDir],
 			mcpEntrypoint: null,
-			resolveCliBin: (id) => (id === "claude" ? mockCli : null),
+			adapterRegistry: createRegistryWithTextRunner(),
+			resolveCliBin: (id) => (id === TEXT_RUNNER_ADAPTER_ID ? mockCli : null),
 		});
 		const token = await pairAndGetToken(handle.port, handle.pairingCode);
 		const base = `http://127.0.0.1:${handle.port}`;
@@ -483,7 +486,7 @@ process.stdin.on("end", () => {
 		const cliRes = await fetch(`${base}/v1/cli/run`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ cli: "claude", prompt: "check cwd" }),
+			body: JSON.stringify({ cli: TEXT_RUNNER_ADAPTER_ID, prompt: "check cwd" }),
 		});
 		expect(cliRes.status).toBe(200);
 		expect(await cliRes.text()).toContain(`CWD=${realWsDir}`);
@@ -491,7 +494,7 @@ process.stdin.on("end", () => {
 		const chatRes = await fetch(`${base}/v1/chat/stream`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ adapter: "claude", prompt: "check cwd" }),
+			body: JSON.stringify({ adapter: TEXT_RUNNER_ADAPTER_ID, prompt: "check cwd" }),
 		});
 		expect(chatRes.status).toBe(200);
 		expect(await chatRes.text()).toContain(`CWD=${realWsDir}`);

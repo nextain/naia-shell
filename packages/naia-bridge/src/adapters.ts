@@ -726,12 +726,13 @@ export function createAgyJsonlLineParser(
 /**
  * Parser for `claude -p --output-format stream-json --verbose` stdout.
  *
- * Only `assistant` text blocks become chat deltas (the bubble / TTS stream).
- * `system` frames (hook_started, hook_response, init, ...), `tool_use` /
- * `tool_result` blocks, `result` cost/usage fields and non-JSON lines are
- * never emitted as deltas: tool activity degrades to a short `onStatus`
- * notice (there is no CLI tool/approval event channel in TurnCallbacks) and
- * unparseable lines are dropped with a throttled `parse_warning` status.
+ * Only `assistant` text blocks (and the `result` fallback text when no
+ * assistant text streamed yet) become chat deltas (the bubble / TTS stream).
+ * Every other line — non-JSON prose, truncated JSON, untyped JSON, and typed
+ * frames we do not render (`user`/`tool_result`, `rate_limit_event`,
+ * `stream_event`, ...) — is dropped and only recorded as a throttled
+ * `parse_warning` status. Frame contents (tool results, paths, payloads) are
+ * never copied into deltas or statuses.
  * A `result` frame marks the turn complete (`hasCompletedResult`).
  */
 export interface ClaudeJsonlLineParser extends JsonlLineParser {
@@ -793,14 +794,14 @@ export function createClaudeStreamJsonLineParser(
 		hasCompletedResult(): boolean {
 			return sawResult;
 		},
-		feedLine(line: string, hasNewline: boolean): void {
+		feedLine(line: string, _hasNewline: boolean): void {
 			const trimmed = line.trim();
 			if (trimmed.length === 0) return;
-			// Non-protocol bytes pass through unchanged (same backward-compat
-			// rule as the agy parser): the bridge is a generic CLI runner and
-			// existing turns rely on foreign JSON/prose reaching the client.
+			// Non-protocol bytes are never bubble text for claude: drop them
+			// and keep only a throttled record. Prose-echo turns moved to the
+			// generic text-runner adapter, which keeps the passthrough rule.
 			if (!trimmed.startsWith("{")) {
-				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				warnThrottled("Claude 비-JSON 출력 무시");
 				return;
 			}
 			let parsed: unknown;
@@ -813,7 +814,7 @@ export function createClaudeStreamJsonLineParser(
 				return;
 			}
 			if (!isPlainObject(parsed) || typeof parsed["type"] !== "string") {
-				callbacks.onDelta(hasNewline ? `${line}\n` : line);
+				warnThrottled("Claude 알 수 없는 프레임 무시");
 				return;
 			}
 			const frameType = parsed["type"] as string;
@@ -860,7 +861,10 @@ export function createClaudeStreamJsonLineParser(
 				}
 				return;
 			}
-			callbacks.onDelta(hasNewline ? `${line}\n` : line);
+			// Typed frames we do not render (user/tool_result, rate_limit_event,
+			// stream_event, ...): never bubble; record only the frame kind,
+			// never the frame contents (paths/payloads).
+			warnThrottled(`Claude ${sanitizeTelemetryText(frameType, 40)} 프레임 무시`);
 		},
 	};
 }

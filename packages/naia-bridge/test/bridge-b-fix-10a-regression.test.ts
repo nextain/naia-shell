@@ -9,6 +9,7 @@ import { PairingStore } from "../src/pairing.js";
 import { createRelayBridgeClient } from "../src/relay-client.js";
 import { generateBridgeIdentity } from "../src/relay-protocol.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
+import { TEXT_RUNNER_ADAPTER_ID, createRegistryWithTextRunner } from "./text-runner-adapter.js";
 
 async function pairAndGetToken(port: number, pairingCode: string): Promise<string> {
 	const res = await fetch(`http://127.0.0.1:${port}/v1/pair/exchange`, {
@@ -43,7 +44,7 @@ describe("B-FIX-10A Regression Suite ([C1], [C2], [C4], [H1], [H2])", () => {
 		await fs.rm(binDir, { recursive: true, force: true });
 	});
 
-	it("[C1] resolves @nextain/naia-mcp and injects MCP config + NAIA_MCP_ENTRY for claude and codex", async () => {
+	it("[C1] resolves @nextain/naia-mcp and injects MCP config + NAIA_MCP_ENTRY for text-runner (claude-shaped) and codex", async () => {
 		const resolved = await resolveNaiaMcpEntrypoint();
 		expect(resolved).toBeTruthy();
 		expect(resolved).toMatch(/naia-mcp/);
@@ -75,13 +76,15 @@ process.stdin.on("end", () => {
 		const mgr = new ExecutionManager({
 			workspaceAllow: [workspaceDir],
 			mcpStateDir: stateDir,
-			resolveCliBin: (id) => (id === "claude" || id === "codex" || id === "gemini" ? inspectBin : null),
+			adapterRegistry: createRegistryWithTextRunner(),
+			resolveCliBin: (id) =>
+				(id === TEXT_RUNNER_ADAPTER_ID || id === "codex" || id === "gemini" ? inspectBin : null),
 		});
 
-		// 1. claude gets --mcp-config <tmpJson> + NAIA_MCP_ENTRY, and tmpJson is cleaned up after exit
+		// 1. text-runner (claude-shaped invocation) gets --mcp-config <tmpJson> + NAIA_MCP_ENTRY, and tmpJson is cleaned up after exit
 		let claudeOut = "";
 		await mgr.runChatTurn(
-			{ requestId: "mcp-claude-1", adapter: "claude", prompt: "hi", cwd: workspaceDir },
+			{ requestId: "mcp-claude-1", adapter: TEXT_RUNNER_ADAPTER_ID, prompt: "hi", cwd: workspaceDir },
 			{
 				onDelta: (t) => {
 					claudeOut += t;
@@ -370,7 +373,8 @@ process.stdin.on("end", () => {
 			workspaceAllow: [workspaceDir],
 			allowAutoApprove: true,
 			mcpEntrypoint: null,
-			resolveCliBin: (id) => (id === "claude" ? mockCli : null),
+			adapterRegistry: createRegistryWithTextRunner(),
+			resolveCliBin: (id) => (id === TEXT_RUNNER_ADAPTER_ID ? mockCli : null),
 		});
 
 		const afterTurnCalls: Array<{ userText: string; assistantText: string }> = [];
@@ -427,7 +431,7 @@ process.stdin.on("end", () => {
 					type: "chat_stream_request",
 					requestId: "relay-h1-1",
 					bearerToken,
-					adapter: "claude",
+					adapter: TEXT_RUNNER_ADAPTER_ID,
 					prompt: "hello relay",
 					cwd: workspaceDir,
 					sessionId: "sess_prev_1",
@@ -501,7 +505,8 @@ process.stdin.on("end", () => { process.stdout.write("audit-ok"); });
 			requireApproval: false,
 			allowBrowser: false,
 			mcpEntrypoint: null,
-			resolveCliBin: (id) => (id === "claude" ? mockCli : null),
+			adapterRegistry: createRegistryWithTextRunner(),
+			resolveCliBin: (id) => (id === TEXT_RUNNER_ADAPTER_ID ? mockCli : null),
 		});
 		const token = await pairAndGetToken(handle.port, handle.pairingCode);
 		const base = `http://127.0.0.1:${handle.port}`;
@@ -554,7 +559,7 @@ process.stdin.on("end", () => { process.stdout.write("audit-ok"); });
 		const chatRes = await fetch(`${base}/v1/chat/stream`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ adapter: "claude", prompt: "audit me", cwd: workspaceDir }),
+			body: JSON.stringify({ adapter: TEXT_RUNNER_ADAPTER_ID, prompt: "audit me", cwd: workspaceDir }),
 		});
 		expect(chatRes.status).toBe(200);
 		expect(await chatRes.text()).toContain("audit-ok");

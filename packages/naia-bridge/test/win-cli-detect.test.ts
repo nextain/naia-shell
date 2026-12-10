@@ -10,6 +10,7 @@ import {
 	ExecutionManager,
 	findExecutableInPath,
 } from "../src/index.js";
+import { TEXT_RUNNER_ADAPTER_ID, createRegistryWithTextRunner } from "./text-runner-adapter.js";
 
 describe("findExecutableInPath & detectAdapters Windows PATHEXT / fallback detection", () => {
 	let tmpRoot: string;
@@ -187,6 +188,7 @@ cat
 		const mgr = new ExecutionManager({
 			workspaceAllow: [tmpRoot],
 			platform: "win32",
+			adapterRegistry: createRegistryWithTextRunner(),
 			env: {
 				PATH: path.join(tmpRoot, "empty"),
 				USERPROFILE: userProfile,
@@ -199,7 +201,7 @@ cat
 		await mgr.runChatTurn(
 			{
 				requestId: "req-win-fallback-1",
-				adapter: "claude",
+				adapter: TEXT_RUNNER_ADAPTER_ID,
 				prompt: "hello-win",
 			},
 			{
