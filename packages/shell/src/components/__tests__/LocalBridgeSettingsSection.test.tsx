@@ -792,4 +792,11 @@ describe("LocalBridgeSettingsSection", () => {
 			screen.queryByTestId("local-bridge-desktop-download-note"),
 		).toBeNull();
 	});
+
+	it("discloses bridge-turn voice-reading credit cost in the local-bridge section (2.3)", async () => {
+		render(<LocalBridgeSettingsSection />);
+		const note = screen.getByTestId("local-bridge-tts-cost-note");
+		expect(note.textContent).toMatch(/크레딧/);
+		expect(note.textContent).toMatch(/음성|TTS/);
+	});
 });
