@@ -196,26 +196,115 @@ export interface PersonaStoreConfig {
 	uiPreferences?: Record<string, unknown>;
 }
 
-// TODO(red): 구현 전 자리표시. 시험이 먼저 실패해야 한다.
+type Prefs = Record<string, unknown>;
+
+const CARD_KEYS = ["b2cCardPersona", "b2cCardPersonaCardId"] as const;
+
+function str(v: unknown): string | undefined {
+	return typeof v === "string" ? v : undefined;
+}
+
+function activeCardRole(cfg: PersonaStoreConfig): string | undefined {
+	if (cfg.personaDisabled) return undefined;
+	const prefs = cfg.uiPreferences ?? {};
+	const activeId = str(prefs.b2cActiveCardId);
+	const role = (str(prefs.b2cCardPersona) ?? "").trim();
+	const linkedId = str(prefs.b2cCardPersonaCardId);
+	if (!activeId || !role) return undefined;
+	if (linkedId && linkedId !== activeId) return undefined;
+	return role;
+}
+
+/** 입력 칸에 보여 줄 사용자 페르소나. 보존 키가 있으면 그 값, 없으면 `persona`. */
 export function readUserPersona(cfg: PersonaStoreConfig): string | undefined {
+	const kept = str(cfg.uiPreferences?.[USER_PERSONA_KEY]);
+	if (kept !== undefined) return kept.trim() || undefined;
 	return cfg.persona;
 }
 
+/**
+ * config.json 에 쓸 `persona` 를 "지금 쓰는 값"으로 맞춘다. 카드 역할이 켜져
+ * 있으면 `persona` 가 카드 역할이 되고, 사용자 글은 보존 키에 남는다.
+ * `opts.userPersona` 는 사용자가 방금 입력한 값(빈 문자열 = 기본값).
+ */
 export function syncEffectivePersona<T extends PersonaStoreConfig>(
 	cfg: T,
-	_opts?: { userPersona?: string },
+	opts?: { userPersona?: string },
 ): T {
-	return cfg;
+	const prefs: Prefs = { ...(cfg.uiPreferences ?? {}) };
+	const role = activeCardRole(cfg);
+	if (opts?.userPersona !== undefined) {
+		prefs[USER_PERSONA_KEY] = opts.userPersona.trim();
+	} else if (str(prefs[USER_PERSONA_KEY]) === undefined) {
+		const current = (cfg.persona ?? "").trim();
+		if (!role || (current && current !== role)) prefs[USER_PERSONA_KEY] = current;
+		else prefs[USER_PERSONA_KEY] = "";
+	}
+	return {
+		...cfg,
+		persona: role ?? cfg.persona,
+		uiPreferences: prefs,
+	};
 }
 
+/**
+ * 카드 적용: 적용 전 사용자 이름·페르소나를 보존 키에 한 번 담고, 카드의
+ * 이름과 역할을 config.json 값으로 쓴다. 이미 카드가 켜져 있으면(카드 교체)
+ * 먼저 담아 둔 원본을 유지한다. `patch.persona` 는 무시한다.
+ */
 export function applyCardToConfig<T extends PersonaStoreConfig>(
 	cfg: T,
 	patch: Partial<PersonaStoreConfig>,
-	_cardRole: { id: string; persona: string } | null,
+	cardRole: { id: string; persona: string } | null,
 ): T {
-	return { ...cfg, ...patch };
+	const prior: Prefs = { ...(cfg.uiPreferences ?? {}) };
+	const backup = readBackup(prior);
+	if (str(prior[USER_AGENT_NAME_KEY]) === undefined && !str(prior.b2cActiveCardId)) {
+		prior[USER_AGENT_NAME_KEY] = (cfg.agentName ?? "").trim();
+	}
+	if (str(prior[USER_PERSONA_KEY]) === undefined && !str(prior.b2cActiveCardId)) {
+		prior[USER_PERSONA_KEY] = (cfg.persona ?? backup?.persona ?? "").trim();
+	}
+	const rest = withoutPersonaOverwrite(patch);
+	const prefs: Prefs = { ...prior, ...(rest.uiPreferences ?? {}) };
+	if (cardRole) {
+		prefs[CARD_KEYS[0]] = cardRole.persona;
+		prefs[CARD_KEYS[1]] = cardRole.id;
+	} else {
+		delete prefs[CARD_KEYS[0]];
+		delete prefs[CARD_KEYS[1]];
+	}
+	return syncEffectivePersona({
+		...cfg,
+		...rest,
+		personaDisabled: false,
+		uiPreferences: prefs,
+	} as T);
 }
 
+/**
+ * 카드 해제·삭제: 카드 키를 지우고 config.json `persona`/`agentName` 을
+ * 보존해 둔 사용자 값으로 되돌린다. 옛 설정(보존 키 없음)에서 `persona` 가
+ * 카드 역할 글 그대로면 기본 페르소나로 돌아간다(카드 글을 남기지 않는다).
+ */
 export function releaseCardFromConfig<T extends PersonaStoreConfig>(cfg: T): T {
-	return cfg;
+	const prefs: Prefs = { ...(cfg.uiPreferences ?? {}) };
+	const cardRole = (str(prefs.b2cCardPersona) ?? "").trim();
+	const keptPersona = str(prefs[USER_PERSONA_KEY]);
+	const keptName = str(prefs[USER_AGENT_NAME_KEY]);
+	delete prefs.b2cActiveCardId;
+	delete prefs[CARD_KEYS[0]];
+	delete prefs[CARD_KEYS[1]];
+	delete prefs[USER_AGENT_NAME_KEY];
+	let persona = cfg.persona;
+	if (!cfg.personaDisabled) {
+		if (keptPersona !== undefined) persona = keptPersona.trim() || undefined;
+		else if (cardRole && (persona ?? "").trim() === cardRole) persona = undefined;
+	}
+	return {
+		...cfg,
+		persona,
+		agentName: keptName !== undefined ? keptName || undefined : cfg.agentName,
+		uiPreferences: prefs,
+	};
 }

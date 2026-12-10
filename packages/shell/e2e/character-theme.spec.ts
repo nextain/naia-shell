@@ -351,8 +351,21 @@ for (const width of [274, 1100, 360]) {
 			path: test.info().outputPath(`card-import-${width}.png`),
 			fullPage: true,
 		});
-		await expect(page.locator("#persona-input")).toHaveValue(/A kind gardener/);
-		await expect(page.locator("#persona-input")).toHaveValue(/Flowers bloom/);
+		// The input keeps the user's own persona; the card role goes to the
+		// persona that core and the web worker read (config persona).
+		await expect(page.locator("#persona-input")).not.toHaveValue(
+			/A kind gardener/,
+		);
+		await expect(page.locator("#persona-input")).not.toHaveValue(
+			/Flowers bloom/,
+		);
+		const cardCfg = await page.evaluate(() =>
+			JSON.parse(localStorage.getItem("naia-config")!),
+		);
+		expect(cardCfg.persona).toMatch(/A kind gardener/);
+		expect(cardCfg.persona).toMatch(/Flowers bloom/);
+		expect(typeof cardCfg.uiPreferences.b2cUserPersona).toBe("string");
+		expect(cardCfg.uiPreferences.b2cUserPersona).not.toMatch(/Flowers bloom/);
 		await section
 			.getByLabel("Theme name", { exact: true })
 			.fill("Garden theme");

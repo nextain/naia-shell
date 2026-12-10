@@ -333,6 +333,9 @@ export async function buildKioskDemoConfigSeed(): Promise<SeedableShellConfig> {
 			b2cActiveCardId: KIOSK_JINA_CARD_ID,
 			b2cCardPersona: jinaCardPatch.patch.persona,
 			b2cCardPersonaCardId: KIOSK_JINA_CARD_ID,
+			// 시연판은 사용자 값이 없다. 해제하면 기본 비서로 돌아간다.
+			b2cUserPersona: "",
+			b2cUserAgentName: "",
 			b2cNvaThemes: [KIOSK_JINA_THEME],
 			b2cGreetingAutoplay: true,
 		},

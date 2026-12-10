@@ -12,6 +12,7 @@ vi.mock("../secure-store", () => ({
 	SECRET_KEYS: ["apiKey", "naiaKey", "memoryLlmApiKey"],
 }));
 
+import { DEFAULT_PERSONA } from "../persona";
 import { setAdkPath, writeNaiaConfig } from "../adk-store";
 import {
 	CARD_PERSONA_CARD_ID_KEY,
@@ -149,5 +150,24 @@ describe("card persona store contract (real write path)", () => {
 			},
 		};
 		expect(releaseCardFromConfig(legacy).persona).toBeUndefined();
+	});
+
+	it("reset-to-default on a legacy card-derived persona: key holds default, disk keeps card role, release gives default", () => {
+		const legacy = {
+			persona: ROLE,
+			agentName: "달빛사서",
+			uiPreferences: {
+				b2cActiveCardId: "c1",
+				[CARD_PERSONA_KEY]: ROLE,
+				[CARD_PERSONA_CARD_ID_KEY]: "c1",
+			},
+		};
+		// 버튼 전: 아무것도 지우지 않는다(입력 칸이 옛 카드 글을 그대로 보여 줌).
+		expect(readUserPersona(legacy)).toBe(ROLE);
+		// 버튼 뒤: savePersonaFields({ persona: DEFAULT_PERSONA }) 와 같은 호출.
+		const reset = syncEffectivePersona(legacy, { userPersona: DEFAULT_PERSONA });
+		expect(reset.persona).toBe(ROLE);
+		expect(readUserPersona(reset)).toBe(DEFAULT_PERSONA.trim());
+		expect(releaseCardFromConfig(reset).persona).toBe(DEFAULT_PERSONA.trim());
 	});
 });

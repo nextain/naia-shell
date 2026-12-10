@@ -371,6 +371,7 @@ const englishCore = {
 	"settings.persona": "Persona (personality)",
 	"settings.personaSavedAt": "Saved {time}",
 	"settings.personaCardDerived": "This text came from a card. It is kept as is.",
+	"settings.personaResetDefault": "Reset to default persona",
 	"settings.personaHint": "Customize name, personality, speech style, behavior. Emotion tags are added automatically.",
 	"settings.ttsEnabled": "Enable Speaking",
 	"settings.ttsProvider": "Speaking Provider (TTS)",

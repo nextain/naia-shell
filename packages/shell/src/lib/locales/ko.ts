@@ -381,6 +381,7 @@ export default {
 	"settings.persona": "페르소나(성격)",
 	"settings.personaSavedAt": "저장됨 {time}",
 	"settings.personaCardDerived": "카드에서 온 글입니다. 지우지 않고 그대로 둡니다.",
+	"settings.personaResetDefault": "기본 페르소나로 되돌리기",
 	"settings.personaHint": "이름, 성격, 말투, 행동 등을 자유롭게 설정하세요. 감정 태그는 자동 추가됩니다.",
 	"settings.ttsEnabled": "말하기 활성화",
 	"settings.ttsProvider": "말하기 프로바이더 (TTS)",

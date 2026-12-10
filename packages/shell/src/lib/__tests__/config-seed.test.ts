@@ -83,6 +83,17 @@ describe("config-seed (FR-VOICE.15)", () => {
 		expect(await buildKioskDemoConfigSeed()).toEqual({});
 	});
 
+	it("kiosk seed writes card role to persona and releases back to the default assistant", async () => {
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+		const seed = await buildKioskDemoConfigSeed();
+		const prefs = seed.uiPreferences as Record<string, unknown>;
+		expect(seed.persona).toBe(prefs.b2cCardPersona);
+		expect(prefs.b2cUserPersona).toBe("");
+		const { releaseCardFromConfig } = await import("../effective-persona");
+		expect(releaseCardFromConfig(seed as never).persona).toBeUndefined();
+	});
+
 	it("pins environmentAwareness to off and environmentTerminalInput to false in kiosk seed and applyKioskDemoMainModel while preserving them when kiosk is off", async () => {
 		expect(KIOSK_DEMO_ENVIRONMENT_AWARENESS).toBe("off");
 		expect(KIOSK_DEMO_ENVIRONMENT_TERMINAL_INPUT).toBe(false);

@@ -23,7 +23,10 @@ import {
 	readCharacterLibrary,
 	readCharacterThemes,
 } from "../character-theme";
-import { withoutPersonaOverwrite } from "../effective-persona";
+import {
+	applyCardToConfig,
+	withoutPersonaOverwrite,
+} from "../effective-persona";
 import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { getLocale } from "../i18n";
 import { Logger } from "../logger";
@@ -871,7 +874,25 @@ export async function applyNormalizedCharacterCardToWebShell(
 
 	// 스튜디오 카드 적용도 사용자 페르소나 칸을 덮어쓰지 않는다. 카드
 	// 역할은 별도 값에 두고, 기존 페르소나 값은 그대로 보존한다.
-	const cardStripped = withoutPersonaOverwrite(patch);
+	// config.json 의 persona·agentName 은 코어·웹 워커가 읽으므로 카드 값을 쓰고,
+	// 적용 전 사용자 값은 보존 키에 담는다(applyCardToConfig).
+	const appliedCard = applyCardToConfig(
+		{
+			persona: existing?.persona,
+			agentName: existing?.agentName,
+			personaDisabled: existing?.personaDisabled,
+			uiPreferences: existing?.uiPreferences,
+		},
+		{
+			agentName: patch.agentName,
+			uiPreferences: { ...(nextThemes ? { b2cNvaThemes: nextThemes } : {}) },
+		},
+		patch.persona ? { id: merged.card.id, persona: patch.persona } : null,
+	);
+	const cardStripped = {
+		...withoutPersonaOverwrite(patch),
+		persona: appliedCard.persona,
+	};
 	const nextConfig: AppConfig = {
 		provider: existing?.provider || "webllm",
 		model: existing?.model || WEB_LLM_MODEL_ID,
@@ -897,7 +918,7 @@ export async function applyNormalizedCharacterCardToWebShell(
 			? { backgroundVideo: safeThemeDefaultBg }
 			: {}),
 		uiPreferences: {
-			...(existing?.uiPreferences ?? {}),
+			...(appliedCard.uiPreferences ?? {}),
 			b2cCardLibrary: merged.cards,
 			b2cActiveCardId: merged.card.id,
 			[CARD_PERSONA_KEY]: patch.persona,
@@ -939,7 +960,7 @@ export async function applyNormalizedCharacterCardToWebShell(
 		avatarStore.setActiveSceneId(activeScene?.id ?? "");
 	}
 	const uiPrefPatch: Record<string, unknown> = {
-		...(existing?.uiPreferences ?? {}),
+		...(appliedCard.uiPreferences ?? {}),
 		b2cCardLibrary: merged.cards,
 		b2cActiveCardId: merged.card.id,
 		[CARD_PERSONA_KEY]: patch.persona,

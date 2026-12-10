@@ -274,12 +274,14 @@ import {
 	probeThemeMedia,
 	resolveWebThemeBackground,
 	resolveCardRole,
-	CARD_PERSONA_CARD_ID_KEY,
-	CARD_PERSONA_KEY,
 	type CharacterTheme,
 } from "../lib/character-theme";
 import {
+	applyCardToConfig,
 	backupPersonaForDisable,
+	readUserPersona,
+	releaseCardFromConfig,
+	syncEffectivePersona,
 	personaLooksCardDerived,
 	restorePersonaAfterEnable,
 	withoutPersonaOverwrite,
@@ -1318,7 +1320,9 @@ export function SettingsTab() {
 			cancelled = true;
 		};
 	}, [provider]);
-	const [persona, setPersona] = useState(existing?.persona ?? DEFAULT_PERSONA);
+	const [persona, setPersona] = useState(
+		(existing ? readUserPersona(existing) : undefined) ?? DEFAULT_PERSONA,
+	);
 	// 저장이 화면에 반영됐는지 한 줄로 알린다.
 	const [personaSavedAt, setPersonaSavedAt] = useState("");
 	const [personaDisabled, setPersonaDisabled] = useState(
@@ -4872,7 +4876,7 @@ export function SettingsTab() {
 		if (merged.agentName) setAgentName(merged.agentName);
 		if (merged.honorific !== undefined) setHonorific(merged.honorific ?? "");
 		if (merged.speechStyle) setSpeechStyle(merged.speechStyle);
-		if (merged.persona) setPersona(merged.persona ?? DEFAULT_PERSONA);
+		if (merged.persona) setPersona(readUserPersona(merged) ?? DEFAULT_PERSONA);
 		if (merged.locale) setLocaleState(merged.locale);
 		if (merged.theme) setTheme(merged.theme);
 		if (merged.sttProvider) setSttProvider(merged.sttProvider);
@@ -4913,7 +4917,11 @@ export function SettingsTab() {
 		// 이전 값은 별도 값에 백업해 두었다가 다시 켤 때 되돌린다.
 		if (disabled) {
 			const backed = backupPersonaForDisable({ ...draft, personaDisabled: false });
-			const updated = { ...cfg, ...backed };
+			// 사용자 글은 보존 키에도 남긴다(config.json persona 는 비운다).
+			const updated = syncEffectivePersona(
+				{ ...cfg, ...backed },
+				{ userPersona: draft.persona ?? "" },
+			);
 			saveConfig(updated);
 			void writeNaiaConfig(updated as unknown as Record<string, unknown>);
 			// 화면 값도 비운다. 저장 버튼이 낡은 값으로 되살리지 않게 한다.
@@ -4925,7 +4933,12 @@ export function SettingsTab() {
 			return;
 		}
 		const restored = restorePersonaAfterEnable({ ...draft, personaDisabled: false });
-		const updated = { ...cfg, ...restored };
+		// config.json persona 는 "지금 쓰는 값"(카드가 켜져 있으면 카드 역할),
+		// 입력 칸 값은 보존 키에 둔다.
+		const updated = syncEffectivePersona(
+			{ ...cfg, ...restored },
+			{ userPersona: restored.persona ?? "" },
+		);
 		saveConfig(updated);
 		void writeNaiaConfig(updated as unknown as Record<string, unknown>);
 		// 백업에서 돌아온 값이면 화면에도 반영한다.
@@ -5063,6 +5076,21 @@ export function SettingsTab() {
 			qdrantApiKey:
 				memoryAdapter === "qdrant" ? qdrantApiKey || undefined : undefined,
 		};
+		// 전체 저장도 카드 규칙을 지킨다: 입력 칸 값은 보존 키로, config.json
+		// persona 는 카드가 켜져 있으면 카드 역할로 쓴다.
+		newConfig = syncEffectivePersona(
+			{
+				...newConfig,
+				personaDisabled,
+				uiPreferences: (loadConfig() ?? existing)?.uiPreferences,
+			},
+			personaDisabled
+				? undefined
+				: {
+						userPersona:
+							persona.trim() !== DEFAULT_PERSONA.trim() ? persona.trim() : "",
+					},
+		);
 		const persistedConfig = loadConfig() ?? existing;
 		const persistedMainRole = persistedConfig
 			? readConfiguredLlmRoles(persistedConfig).main
@@ -6270,7 +6298,7 @@ export function SettingsTab() {
 			)}
 			{activeSettingsTab === "persona" && (
 				<>
-					{/* 기본 페르소나(이름·호칭·성격) → 캐릭터 카드(접힘) → 테마(접힘) */}
+					{/* order: default persona (name, honorific, tone) → character card → theme */}
 					<div className="settings-section-divider">
 						<span>{t("settings.personaSection")}</span>
 					</div>
@@ -6372,6 +6400,22 @@ export function SettingsTab() {
 								{t("settings.personaCardDerived")}
 							</span>
 						)}
+						{personaLooksCardDerived(persona, [
+							resolveCardRole(loadConfig() ?? existing ?? null, userName, locale)
+								?.roleplay,
+						]) && !personaDisabled && (
+							<button
+								type="button"
+								className="settings-save-btn"
+								data-testid="persona-reset-default-btn"
+								onClick={() => {
+									setPersona(DEFAULT_PERSONA);
+									savePersonaFields({ persona: DEFAULT_PERSONA });
+								}}
+							>
+								{t("settings.personaResetDefault")}
+							</button>
+						)}
 						<textarea
 							id="persona-input"
 							className="settings-persona-textarea"
@@ -6403,30 +6447,36 @@ export function SettingsTab() {
 								backgroundVideo: backgroundVideoFilename,
 							}}
 							onCard={async (patch, theme, cardRole) => {
-								// 카드 적용은 사용자 페르소나 칸을 덮어쓰지 않는다.
-								// 카드 역할은 별도 값(b2cCardPersona)에만 둔다.
-								// 이름·personaDisabled는 기존 계약대로 카드 값을 쓴다.
-								const rest = withoutPersonaOverwrite(patch);
-								const basePrefs =
-									(rest.uiPreferences as Record<string, unknown> | undefined) ??
-									{};
-								const uiPreferences = {
-									...basePrefs,
-									...(cardRole
-										? {
-												[CARD_PERSONA_KEY]: cardRole.persona,
-												[CARD_PERSONA_CARD_ID_KEY]: cardRole.id,
-											}
-										: {
-												[CARD_PERSONA_KEY]: undefined,
-												[CARD_PERSONA_CARD_ID_KEY]: undefined,
-											}),
+								// 카드 적용: config.json persona·agentName 은 카드 값(코어·웹 워커가
+								// 읽는다), 사용자 글·이름은 보존 키에 둔다.
+								const applied = applyCardToConfig(
+									{ ...(loadConfig() ?? existing) },
+									patch,
+									cardRole ?? null,
+								);
+								const next = {
+									...withoutPersonaOverwrite(patch),
+									persona: applied.persona,
+									personaDisabled: false,
+									uiPreferences: applied.uiPreferences,
 								};
-								const next = { ...rest, personaDisabled: false, uiPreferences };
 								if (theme) await applyCharacterTheme(theme, next);
 								else await persistCharacterSettings(next);
 								setAgentName(patch.agentName ?? "");
+								setPersona(readUserPersona(applied) ?? DEFAULT_PERSONA);
 								setPersonaDisabled(false);
+							}}
+							onRelease={async () => {
+								const released = releaseCardFromConfig({
+									...(loadConfig() ?? existing),
+								} as AppConfig);
+								await persistCharacterSettings({
+									persona: released.persona,
+									agentName: released.agentName,
+									uiPreferences: released.uiPreferences,
+								});
+								setAgentName(released.agentName ?? "");
+								setPersona(readUserPersona(released) ?? DEFAULT_PERSONA);
 							}}
 							onCardEdit={(patch, _cardRole) => {
 								// 카드 편집 중에도 사용자 페르소나 값은 그대로 둔다.
@@ -6434,6 +6484,12 @@ export function SettingsTab() {
 								if (patch.agentName !== undefined)
 									setAgentName(patch.agentName);
 								setPersonaDisabled(false);
+								// 고친 카드 역할이 config.json 에도 들어가게 저장한다.
+								const saved = loadConfig();
+								if (saved)
+									void writeNaiaConfig(
+										saved as unknown as Record<string, unknown>,
+									);
 							}}
 							onOpenAvatarTab={() => setActiveSettingsTab("avatar")}
 							onTheme={applyCharacterTheme}

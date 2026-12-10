@@ -31,7 +31,10 @@ import {
 	restoreOriginalCard,
 	updateNormalizedCard,
 } from "../lib/character-theme";
-import { withoutPersonaOverwrite } from "../lib/effective-persona";
+import {
+	syncEffectivePersona,
+	withoutPersonaOverwrite,
+} from "../lib/effective-persona";
 import { parseNaiaThemeImport } from "../lib/naia-theme-import";
 import {
 	NAIA_WEB_BASE_URL,
@@ -94,6 +97,8 @@ interface Props {
 		patch: Partial<AppConfig>,
 		cardRole?: AppliedCardRole | null,
 	) => void;
+	/** 카드 해제·삭제: config.json persona·agentName 을 사용자 값으로 되돌린다. */
+	onRelease?: () => Promise<void>;
 	onTheme: (theme: CharacterTheme) => Promise<void>;
 	onSaveThemes: (themes: CharacterTheme[]) => Promise<void>;
 	onPreferences: (patch: Record<string, unknown>) => Promise<void>;
@@ -105,6 +110,7 @@ export function CharacterThemeSettings({
 	currentTheme,
 	onCard,
 	onCardEdit,
+	onRelease,
 	onTheme,
 	onSaveThemes,
 	onPreferences,
@@ -261,9 +267,16 @@ export function CharacterThemeSettings({
 				[CARD_PERSONA_KEY]: nextPreview.patch.persona,
 				[CARD_PERSONA_CARD_ID_KEY]: cardId,
 			};
-			const patch: Partial<AppConfig> = {
+			// 카드 글을 고쳐도 config.json persona 는 새 카드 역할로 맞춘다.
+			const synced = syncEffectivePersona({
+				...currentCfg,
 				...withoutPersonaOverwrite(nextPreview.patch),
 				uiPreferences: nextUiPrefs,
+			} as AppConfig);
+			const patch: Partial<AppConfig> = {
+				...withoutPersonaOverwrite(nextPreview.patch),
+				persona: synced.persona,
+				uiPreferences: synced.uiPreferences,
 			};
 			saveConfig({
 				...currentCfg,
@@ -632,9 +645,10 @@ export function CharacterThemeSettings({
 							const next = library.filter((c) => c.id !== cardId);
 							const deletingActive =
 								loadConfig()?.uiPreferences?.b2cActiveCardId === cardId;
+							// 삭제한 카드로 계속 말하지 않는다. 사용자 페르소나·이름으로 돌아간다.
+							if (deletingActive) await onRelease?.();
 							await onPreferences({
 								b2cCardLibrary: next,
-								// 삭제한 카드로 계속 말하지 않는다. 사용자 페르소나로 돌아간다.
 								...(deletingActive
 									? {
 											b2cActiveCardId: undefined,
@@ -662,11 +676,13 @@ export function CharacterThemeSettings({
 						data-testid="charcard-release-btn"
 						onClick={() =>
 							void run(async () => {
-								await onPreferences({
-									b2cActiveCardId: undefined,
-									[CARD_PERSONA_KEY]: undefined,
-									[CARD_PERSONA_CARD_ID_KEY]: undefined,
-								});
+								if (onRelease) await onRelease();
+								else
+									await onPreferences({
+										b2cActiveCardId: undefined,
+										[CARD_PERSONA_KEY]: undefined,
+										[CARD_PERSONA_CARD_ID_KEY]: undefined,
+									});
 								setCardId("");
 								setCard(null);
 								setOriginalCard(null);
