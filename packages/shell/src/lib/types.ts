@@ -309,7 +309,12 @@ export type AgentResponseChunk =
 			type: "error";
 			requestId: string;
 			message: string;
-			code?: import("./wire-errors").WireErrorCode;
+			// Local-bridge error chunks carry adapter/server codes outside
+			// WireErrorCode ("adapter_auth_required", "turn_timeout",
+			// arbitrary serverCode strings via Record<string, unknown>
+			// emitResponse). Keep the known literals for completion, accept
+			// any runtime string, and leave WIRE_ERROR_CODES/KEYS untouched.
+			code?: import("./wire-errors").WireErrorCode | (string & {});
 	  };
 
 // === Skill Manifest (from ~/.naia/skills/{name}/skill.json) ===
