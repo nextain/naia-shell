@@ -514,6 +514,22 @@ function extractErrorMessage(errVal: unknown): string {
 	return "";
 }
 
+/**
+ * Protocol error signal on a claude `assistant` frame, if any. Returns the
+ * short error detail, `""` when the frame is flagged but carries no usable
+ * detail, or `null` for an ordinary answer frame. Gated only on protocol
+ * flags (`error` field, `is_error` / `is_api_error_message`) — never on the
+ * message wording, so model prose mentioning logins or tokens is unaffected.
+ */
+export function extractClaudeAssistantError(frame: Record<string, unknown>): string | null {
+	const isErrorFlag = frame["is_error"] === true || frame["is_api_error_message"] === true;
+	const errVal = frame["error"];
+	const hasErrorField =
+		errVal !== undefined && errVal !== null && errVal !== false && errVal !== "";
+	if (!isErrorFlag && !hasErrorField) return null;
+	return extractErrorMessage(errVal);
+}
+
 function summarizeAgyToolDetail(toolInfo: Record<string, unknown> | null): string | undefined {
 	if (!toolInfo) return undefined;
 	const params = isPlainObject(toolInfo.parameters) ? toolInfo.parameters : null;
@@ -728,12 +744,15 @@ export function createAgyJsonlLineParser(
  *
  * Only `assistant` text blocks (and the `result` fallback text when no
  * assistant text streamed yet) become chat deltas (the bubble / TTS stream).
- * Every other line — non-JSON prose, truncated JSON, untyped JSON, and typed
+ * Every other line — non-JSON prose, truncated JSON, untyped JSON, typed
  * frames we do not render (`user`/`tool_result`, `rate_limit_event`,
- * `stream_event`, ...) — is dropped and only recorded as a throttled
- * `parse_warning` status. Frame contents (tool results, paths, payloads) are
- * never copied into deltas or statuses.
- * A `result` frame marks the turn complete (`hasCompletedResult`).
+ * `stream_event`, ...), and `assistant` frames that carry protocol error
+ * flags (the CLI reporting its own failure, e.g. expired login) — is
+ * dropped and only recorded as a status. Frame contents (tool results,
+ * paths, payloads) are never copied into deltas or statuses.
+ * A `result` frame marks the turn complete (`hasCompletedResult`). The
+ * `result` frame's error flag stays the terminal authority for the turn;
+ * assistant-frame error flags only suppress streaming of the failure prose.
  */
 export interface ClaudeJsonlLineParser extends JsonlLineParser {
 	hasCompletedResult: () => boolean;
@@ -843,6 +862,29 @@ export function createClaudeStreamJsonLineParser(
 				return;
 			}
 			if (frameType === "assistant") {
+				// An assistant frame carrying protocol error flags is the
+				// CLI reporting its own failure (e.g. expired login), never
+				// answer text: drop it so the failure prose never reaches
+				// the bubble or the TTS stream. Only protocol flags gate
+				// this — never the message wording. The terminal result
+				// frame stays authoritative for the turn.
+				const assistantError = extractClaudeAssistantError(parsed);
+				if (assistantError !== null) {
+					const errDetail =
+						assistantError.length > 0
+							? sanitizeTelemetryText(assistantError, 200)
+							: "CLI returned an error result";
+					lastProtocolError = errDetail;
+					callbacks.onStatus?.(
+						"error",
+						errDetail === "CLI returned an error result"
+							? "CLI 오류"
+							: `CLI 오류: ${errDetail.slice(0, 160)}`,
+						errDetail,
+					);
+					callbacks.onProtocolError?.(errDetail);
+					return;
+				}
 				const message = parsed["message"];
 				emitAssistantContent(isPlainObject(message) ? message["content"] : undefined);
 				return;

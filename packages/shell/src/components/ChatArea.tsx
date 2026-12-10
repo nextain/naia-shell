@@ -5333,9 +5333,29 @@ export function ChatArea({
 				flushGestureTriggerStream();
 				streamBatcherRef.current?.flush();
 				settleInstalledAppReply("", failureDetail);
-				// Flush any partial sentence before finishing. Chat TTS needs the same
-				// terminal behavior as pipeline voice or its mask can remain pending.
-				if (sentenceChunkerRef.current) {
+				// Local-bridge auth terminal errors (expired login, missing
+				// binary) never had an answer: drop any streamed error prose
+				// instead of committing it as the reply, and never hand it
+				// to TTS — the mac missing-binary path behaves the same
+				// (failure card only, 0 spoken). #572's preserve-partial
+				// rule keeps applying to all other errors below.
+				const isBridgeAuthTerminalError =
+					chunk.code === "adapter_auth_required" ||
+					chunk.code === "adapter_unavailable";
+				if (isBridgeAuthTerminalError) {
+					sentenceChunkerRef.current?.clear();
+					if (!pipelineActiveRef.current) sentenceChunkerRef.current = null;
+					ttsTextSyncRef.current.canonical = "";
+					useChatStore.setState({
+						isStreaming: false,
+						streamingContent: "",
+						streamingThinking: "",
+						streamingToolCalls: [],
+						streamingToolBoundaryPending: false,
+					});
+				} else if (sentenceChunkerRef.current) {
+					// Flush any partial sentence before finishing. Chat TTS needs the same
+					// terminal behavior as pipeline voice or its mask can remain pending.
 					const remaining = sentenceChunkerRef.current.flush();
 					if (remaining) {
 						Logger.info("ChatArea", "Pipeline voice flush on error", {
@@ -5347,6 +5367,7 @@ export function ChatArea({
 				}
 				// #572 — 원시 오류를 답변 자리에 흘리지 않는다. 지금까지 온 본문이
 				// 있으면 그대로 보존하고, 실패는 재시도를 낀 별도 알림으로 세운다.
+				// (브리지 인증 종료 오류는 위에서 비웠으므로 커밋할 본문이 없다.)
 				finishStreamingWithVoiceTail();
 				if (isKioskDemo()) {
 					finishLocalVoicePrebuffer();
