@@ -120,3 +120,9 @@
 - 만료 때 CLI 가 오류 글을 `assistant` 프레임으로 내보내도, 그 프레임에 프로토콜 오류 표시(`error` 필드·`is_error`·`is_api_error_message`)가 있으면 파서가 답 글 델타로 내보내지 않고 버린다. 문구(영어 원문) 일치는 쓰지 않으며, 턴의 종료 판정은 `result` 프레임의 오류 표시가 그대로 맡는다.
 - 셸은 `adapter_auth_required`·`adapter_unavailable` 로 끝난 턴에서 이미 흘러나온 오류 글을 말풍선 본문에 남기지 않고(자세한 내용에만 원래 실패 카드 문구가 보인다) 음성 읽기(TTS)로 보내지 않는다. 미설치 경로와 같은 카드-only·0회 읽기 동작이다. 그 밖의 오류는 부분 본문 보존(#572) 규칙을 그대로 둔다.
 - 회귀 시험: `packages/naia-bridge/test/claude-auth-error-bubble.test.ts` (4건: 오류 assistant 프레임 델타 0건·오류 result 뒤 델타 0건·SSE 영어 델타 0건·정상 턴 통과), `packages/shell/src/components/__tests__/ChatArea.bridge-auth-error.test.tsx` (3건: 말풍선 본문 한국어·영어 원문은 자세한 내용에만·실패 턴 TTS 0건·정상 턴 답변+읽기).
+
+## error 조각 code 타입 계약 (셸)
+
+- `AgentResponseChunk` error 조각의 `code` 는 `WireErrorCode | (string & {})` 이다(`packages/shell/src/lib/types.ts`). 브리지가 실제로 넣는 값 — `adapter_auth_required`·`adapter_unavailable`·`turn_timeout`·`local_bridge_unpaired` 등 고정 코드와 서버 HTTP error 본문·SSE `data.code` 에서 온 임의 문자열(`serverCode`) — 이 그대로 도착하기 때문이다. emit 측은 `Record<string, unknown>` 으로 보내므로 닫힌 합집합은 다음 새 코드에 다시 깨진다.
+- `WIRE_ERROR_CODES`·`KEYS` 번역 표는 바꾸지 않는다. 브리지 코드는 `isWireErrorCode` 에서 거짓이므로 `wireErrorMessage` 는 기존 `legacyMessage` 폴백을 그대로 탄다.
+- 회귀 시험: `packages/shell/src/lib/__tests__/agent-error-chunk-code.test.ts` (3건: 실제 브리지 코드 11종 대입·`WireErrorCode` 24종 대입·비-와이어 판정+폴백). `packages/shell` `tsc -b --force` 가 타입 판정을 강제하므로, 새 코드가 닫힌 합집합으로 회귀하면 이 시험 파일이 컴파일 단계에서 먼저 깨진다.
