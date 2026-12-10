@@ -43,6 +43,14 @@ describe("classifyCliAuthFailure is anchored to auth wording, stdout is ignored"
 		expect(classifyCliAuthFailure("Cannot access model: max_tokens value is invalid")).toBe(false);
 		expect(classifyCliAuthFailure("Error: session max_tokens value is invalid")).toBe(false);
 		expect(classifyCliAuthFailure("Error: authorship token limit invalid")).toBe(false);
+		// fx1 finding 1: other tools' login guidance is not CLI auth (needs /login or claude|codex|gemini login).
+		expect(classifyCliAuthFailure("Run npm login to authenticate")).toBe(false);
+		expect(classifyCliAuthFailure("Use npm login to authenticate with the registry")).toBe(false);
+		expect(classifyCliAuthFailure("use docker login to authenticate")).toBe(false);
+		expect(classifyCliAuthFailure("Please run npm login")).toBe(false);
+		// fx1 finding 2: lone session + expired/required is not auth (session only counts as X token Y).
+		expect(classifyCliAuthFailure("Error: session id required")).toBe(false);
+		expect(classifyCliAuthFailure("session expired, reload page")).toBe(false);
 	});
 
 	it("bare auth wording classifies as auth failure (unit, no server I/O)", () => {
@@ -51,6 +59,9 @@ describe("classifyCliAuthFailure is anchored to auth wording, stdout is ignored"
 		expect(classifyCliAuthFailure("OAuth token has expired")).toBe(true);
 		expect(classifyCliAuthFailure("Please run /login")).toBe(true);
 		expect(classifyCliAuthFailure("Run `claude /login` to authenticate")).toBe(true);
+		// fx1: CLI-name login guidance stays true (guards against over-tightening finding-1 fix).
+		expect(classifyCliAuthFailure("Run `codex login` to authenticate")).toBe(true);
+		expect(classifyCliAuthFailure("Please run `gemini login`")).toBe(true);
 		expect(classifyCliAuthFailure("rate limit exceeded")).toBe(false);
 	});
 
