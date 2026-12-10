@@ -815,6 +815,17 @@ export function LocalBridgeSettingsSection({
 									</code>
 								</pre>
 							</div>
+							<div
+								className="settings-hint"
+								data-testid="local-bridge-npm-permission-note"
+							>
+								macOS·Linux에서 전역 설치(npm i -g) 시 권한 오류(EACCES)가
+								나면 sudo 없이 이렇게 설치하세요:{" "}
+								<code>npm i -g --prefix ~/.local naia-bridge.tgz</code> 뒤{" "}
+								<code>export PATH=&quot;$HOME/.local/bin:$PATH&quot;</code>{" "}
+								(zsh는 ~/.zshrc에 추가). Windows는 기존 안내 그대로
+								사용하세요.
+							</div>
 						</div>
 					)}
 				</div>

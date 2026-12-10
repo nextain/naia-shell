@@ -402,7 +402,9 @@ const MAX_STDERR_LINE_BUF_CHARS = 4096;
 const CLI_AUTH_FAILURE_RES: RegExp[] = [
 	/\b401\b[^\n]{0,40}\bunauthori[sz]ed\b/i,
 	/\bunauthori[sz]ed\b[^\n]{0,40}\b401\b/i,
-	/\bauthentication[_ ]error\b/i,
+	/\bauthentication[_ ](?:error|failed)\b/i,
+	/\bfailed to authenticat\w*\b/i,
+	/\boauth\b[^\n]{0,40}\bexpired\b/i,
 	/\binvalid\b[^\n]{0,10}\b(?:api[ -]?key|x-api-key|authentication|credentials?)\b/i,
 	/\bnot (?:logged|signed) in\b/i,
 	/\bplease (?:run|re-?run|log ?in|sign in)\b[^\n]{0,30}(?:\/login\b|\b(?:claude|codex|gemini)\s+\/?login\b)/i,
@@ -416,6 +418,62 @@ const CLI_AUTH_FAILURE_RES: RegExp[] = [
 export function classifyCliAuthFailure(text: string): boolean {
 	if (typeof text !== "string" || text.length === 0) return false;
 	return CLI_AUTH_FAILURE_RES.some((re) => re.test(text));
+}
+
+const MAX_STDOUT_TAIL_CHARS = 8192;
+const MAX_STDOUT_ERROR_SCAN_LINES = 30;
+
+/**
+ * Extract a short summary from structured CLI stdout JSONL error frames
+ * (e.g. claude `{"type":"result","is_error":true,...}`). Raw stdout prose is
+ * never returned: only frames shaped like a CLI protocol error qualify, so
+ * model output mentioning tokens or logins cannot trigger auth guidance.
+ */
+export function extractCliStdoutErrorFrame(text: string): string | null {
+	if (typeof text !== "string" || text.length === 0) return null;
+	const lines = text.split("\n").slice(-MAX_STDOUT_ERROR_SCAN_LINES);
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const trimmed = lines[i].trim();
+		if (trimmed.length === 0 || !trimmed.startsWith("{")) continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(trimmed);
+		} catch {
+			continue;
+		}
+		if (!isPlainObject(parsed)) continue;
+		const frameType =
+			typeof parsed["type"] === "string" ? (parsed["type"] as string) : "";
+		const isErrorFlag = parsed["is_error"] === true;
+		const errVal = parsed["error"];
+		const hasErrorField =
+			(errVal !== undefined && errVal !== null && errVal !== false && errVal !== "") ||
+			frameType === "error";
+		if (!isErrorFlag && !hasErrorField) continue;
+		for (const key of ["result", "message", "error", "text"] as const) {
+			const msg = extractErrorMessage(parsed[key]);
+			if (msg) return sanitizeTelemetryText(msg, 300);
+		}
+		const message = parsed["message"];
+		if (isPlainObject(message)) {
+			const content = message["content"];
+			if (typeof content === "string" && content.trim().length > 0) {
+				return sanitizeTelemetryText(content.trim(), 300);
+			}
+			if (Array.isArray(content)) {
+				for (const part of content) {
+					if (
+						isPlainObject(part) &&
+						typeof part["text"] === "string" &&
+						(part["text"] as string).trim().length > 0
+					) {
+						return sanitizeTelemetryText((part["text"] as string).trim(), 300);
+					}
+				}
+			}
+		}
+	}
+	return null;
 }
 
 /** Ko/en guidance for an auth failure. Never includes raw CLI output (may carry secrets). */
@@ -1042,6 +1100,7 @@ export class ExecutionManager {
 			let totalBytes = 0;
 			let exceededLimit = false;
 			let stderrTail = "";
+			let stdoutTail = "";
 			let stderrLineBuf = "";
 			let lineBuf = "";
 			let lineSearchOffset = 0;
@@ -1161,6 +1220,10 @@ export class ExecutionManager {
 					return;
 				}
 				const text = stdoutDecoder.decode(chunk, { stream: true });
+				stdoutTail += text;
+				if (stdoutTail.length > MAX_STDOUT_TAIL_CHARS) {
+					stdoutTail = stdoutTail.slice(-MAX_STDOUT_TAIL_CHARS);
+				}
 				if (useLineBuffer) {
 					feedLineBuffer(text);
 				}
@@ -1259,6 +1322,10 @@ export class ExecutionManager {
 				}
 
 				const protocolError = extra?.getProtocolError?.() ?? oversizedJsonlError;
+				const stdoutError = extractCliStdoutErrorFrame(
+					stdoutTail + stdoutDecoder.decode(),
+				);
+				const authSignal = `${stderrTail}\n${protocolError ?? ""}\n${stdoutError ?? ""}`;
 				if (code === 0) {
 					if (protocolError) {
 						callbacks.onStatus?.("exit", `CLI 오류 종료 (code=0 · ${totalBytes}B)`);
@@ -1270,9 +1337,10 @@ export class ExecutionManager {
 					finishOnce(() => callbacks.onDone());
 				} else if (
 					extra?.authInfo &&
-					// Auth is judged from stderr and JSONL error frames only;
-					// stdout carries model output and must not trigger adapter_auth_required.
-					classifyCliAuthFailure(`${stderrTail}\n${protocolError ?? ""}`)
+					// Auth is judged from stderr, JSONL error frames, and structured
+					// stdout error frames only; raw stdout prose must not trigger
+					// adapter_auth_required.
+					classifyCliAuthFailure(authSignal)
 				) {
 					this.authState.set(extra.authInfo.id, "expired");
 					const { label, command } = extra.authInfo;
@@ -1280,10 +1348,13 @@ export class ExecutionManager {
 						callbacks.onError("adapter_auth_required", buildAuthRequiredMessage(label, command)),
 					);
 				} else {
+					const detailParts = [stderrTail.trim(), stdoutError ?? "", protocolError ?? ""].filter(
+						(part) => part.length > 0,
+					);
 					const rawErr =
-						stderrTail.trim() ||
-						protocolError ||
-						`Process exited with code ${String(code)}`;
+						detailParts.length > 0
+							? `Process exited with code ${String(code)} · ${detailParts.join(" · ").slice(0, 400)}`
+							: `Process exited with code ${String(code)}`;
 					finishOnce(() =>
 						callbacks.onError(
 							"process_exited_nonzero",

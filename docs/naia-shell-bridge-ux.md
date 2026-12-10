@@ -31,6 +31,7 @@
 - 복사 성공 시 버튼 텍스트를 `복사됨`으로 2초간 표시하며, `navigator.clipboard.writeText`가 없거나 실패해도 예외를 던지지 않고 안내 메시지로 안전하게 폴백한다.
 - 전용 CSS(`.local-bridge-install-guide`, `.local-bridge-code-block`, `.local-bridge-code-pre` 등)로 다크/라이트 테마 대비와 375px 모바일 폭 가로 스크롤 안전성을 보장한다.
 - 기존 테스트 호환을 위해 `data-testid="local-bridge-browser-notice"`를 유지하며 한국어 브라우저 권장 안내(Chromium/Firefox)를 표시한다.
+- macOS·Linux 전역 설치 권한 오류(EACCES) 대응: 수동 패널에 `data-testid="local-bridge-npm-permission-note"` 로 sudo 없는 대안을 안내한다(`npm i -g --prefix ~/.local <tgz>` + `export PATH="$HOME/.local/bin:$PATH"`, 2026-12-10 맥 실물 검증: 내려받기 sha256 일치·설치 종료값 0·`--help` 0·`start --print-ready-json` ready 확인 후 임시 파일 정리). Windows 안내는 그대로 둔다.
 
 ### 2.2 2단계 · 연결 및 페어링 & 한국어 라벨 통일 (`data-testid="local-bridge-step-2"`)
 - 영문 라벨(`Bridge URL`, `Check Connection`, `6-Digit Pairing Code`, `Pair`, `Disconnect`, `Connected`/`Disconnected`, `Use Local Bridge Engine`)을 한국어(`브리지 주소`, `연결 확인`, `6자리 페어링 코드`, `연결`, `연결 해제`, `연결됨`/`연결되지 않음`, `로컬 브리지 엔진 사용`)로 일관 정리한다(기존 `data-testid` 100% 유지).
@@ -87,6 +88,6 @@
 - `--workspace-allow` 가 없으면 브리지가 기본 작업 폴더를 만들어 허용 목록에 넣는다. Windows 는 OS 가 알려 주는 문서 폴더 아래 `Naia`(OneDrive 이동 포함), macOS·Linux 는 `~/Documents/Naia`(권한 0700). 옵션을 주면 그 값만 쓴다. 심링크 탈출 검사(realpath)는 기본 폴더에도 같다.
 - ready JSON 의 `workspace {count, first, source}` 와 `/v1/health` 의 `workspaceAllow {count, first}`, `ready`, `reasons` 로 현재 작업 폴더를 보인다. 작업 폴더가 없으면 `capabilities` 에서 `workspace_fs` 를 뺀다.
 - CLI 어댑터가 로그인 만료·미로그인·401 로 끝나면 `adapter_auth_required` (한국어·영어 안내, 비밀 값 미포함)를 돌려준다. `/v1/adapters` 의 `auth` 는 `ok|expired|unknown`.
-- 인증 실패 판별은 stderr 와 JSONL 오류 프레임만 보고 stdout 모델 출력은 보지 않으며, 낱말 경계(`\b`)를 둬 `max_tokens` 안의 `token`·단독 `access`·`session`·`auth` 에는 걸리지 않고 인증 낱말(auth/oauth/api key/credential/login/`authentication_error`/401·로그인)과 실패 낱말(invalid/expired/required/unauthorized/만료)이 같이 있을 때만 인정한다. `run/use … /login … authenticate`·`Please run /login`·`claude|codex|gemini login` 같은 CLI 로그인 안내는 참으로 보되, `npm/docker login` 같은 다른 도구 문장과 단독 `session … expired/required`(`session` 은 `X token … expired/invalid/revoked` 형태일 때만 인정)는 제외한다.
+- 인증 실패 판별은 stderr·JSONL 오류 프레임·구조화된 stdout 오류 프레임(`is_error`/`error`형 JSONL만 추출, 원문 prose 제외)만 보고 stdout 모델 출력은 보지 않으며, 낱말 경계(`\b`)를 둬 `max_tokens` 안의 `token`·단독 `access`·`session`·`auth` 에는 걸리지 않고 인증 낱말(auth/oauth/api key/credential/login/`authentication_error`·`authentication_failed`/`failed to authenticate`·`oauth … expired`/401·로그인)과 실패 낱말(invalid/expired/required/unauthorized/만료)이 같이 있을 때만 인정한다. `run/use … /login … authenticate`·`Please run /login`·`claude|codex|gemini login` 같은 CLI 로그인 안내는 참으로 보되, `npm/docker login` 같은 다른 도구 문장과 단독 `session … expired/required`(`session` 은 `X token … expired/invalid/revoked` 형태일 때만 인정)는 제외한다. 인증 실패가 아니면 종료값과 stderr 마지막 줄·구조화 stdout 오류 요약을 자세한 내용에 함께 보인다.
 - CLI 실행 파일이 없으면 승인 요청 전에 `adapter_unavailable` 로 바로 돌려준다(HTTP 424, relay 는 `chat_error`).
 - 셸 실패 카드는 `localBridgeErrorGuidance` 로 위 코드를 한국어·영어 안내로 보인다.
