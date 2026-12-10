@@ -60,6 +60,7 @@ describe("classifyCliAuthFailure is anchored to auth wording, stdout is ignored"
 		});
 		handle = await createBridgeServer({
 			stateDir,
+			port: 0,
 			workspaceAllow: [wsDir],
 			mcpEntrypoint: null,
 			resolveCliBin: (id) => (id === "claude" ? bin : null),

@@ -1649,11 +1649,14 @@ export function createLocalBridgeAgent(
 					activeRequestId: null,
 					lastEventAt: Date.now(),
 				});
+				// R9: localized guidance first; the raw bridge text stays as detail.
+				const guidance = localBridgeErrorGuidance(serverCode, { adapter });
+				const message = guidance ? `${guidance}\n(${serverMessage})` : serverMessage;
 				emitResponse({
 					type: "error",
 					requestId,
 					code: serverCode,
-					message: serverMessage,
+					message,
 				});
 				return;
 			}

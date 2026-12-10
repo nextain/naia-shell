@@ -87,5 +87,6 @@
 - `--workspace-allow` 가 없으면 브리지가 기본 작업 폴더를 만들어 허용 목록에 넣는다. Windows 는 OS 가 알려 주는 문서 폴더 아래 `Naia`(OneDrive 이동 포함), macOS·Linux 는 `~/Documents/Naia`(권한 0700). 옵션을 주면 그 값만 쓴다. 심링크 탈출 검사(realpath)는 기본 폴더에도 같다.
 - ready JSON 의 `workspace {count, first, source}` 와 `/v1/health` 의 `workspaceAllow {count, first}`, `ready`, `reasons` 로 현재 작업 폴더를 보인다. 작업 폴더가 없으면 `capabilities` 에서 `workspace_fs` 를 뺀다.
 - CLI 어댑터가 로그인 만료·미로그인·401 로 끝나면 `adapter_auth_required` (한국어·영어 안내, 비밀 값 미포함)를 돌려준다. `/v1/adapters` 의 `auth` 는 `ok|expired|unknown`.
+- 인증 실패 판별은 stderr 와 JSONL 오류 프레임만 보고 stdout 모델 출력은 보지 않으며, `token…invalid`·`run/use…login` 같은 맨 표현은 auth·oauth·api key·로그인 만료 낱말과 묶일 때만 인정한다.
 - CLI 실행 파일이 없으면 승인 요청 전에 `adapter_unavailable` 로 바로 돌려준다(HTTP 424, relay 는 `chat_error`).
 - 셸 실패 카드는 `localBridgeErrorGuidance` 로 위 코드를 한국어·영어 안내로 보인다.

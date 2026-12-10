@@ -406,9 +406,8 @@ const CLI_AUTH_FAILURE_RES: RegExp[] = [
 	/invalid (?:api key|x-api-key|authentication|credentials)/i,
 	/not (?:logged|signed) in/i,
 	/please (?:run|re-?run|log ?in|sign in)[^\n]{0,30}(?:\/login|\blogin\b)/i,
-	/(?:oauth |access |refresh |auth(?:entication)? )?token[^\n]{0,30}(?:expired|invalid|revoked)/i,
+	/(?:oauth|access|refresh|auth(?:entication)?|api[ -]?key|session|credential)[^\n]{0,40}token[^\n]{0,40}(?:expired|invalid|revoked)/i,
 	/(?:login|session|credentials?)[^\n]{0,20}(?:expired|required)/i,
-	/(?:run|use)[^\n]{0,20}`?\/?(?:\w+ )?(?:auth )?login`?/i,
 ];
 
 /** True when CLI stderr/JSONL text indicates an expired, missing or rejected login. */
@@ -1041,7 +1040,6 @@ export class ExecutionManager {
 			let totalBytes = 0;
 			let exceededLimit = false;
 			let stderrTail = "";
-			let stdoutTail = "";
 			let stderrLineBuf = "";
 			let lineBuf = "";
 			let lineSearchOffset = 0;
@@ -1161,7 +1159,6 @@ export class ExecutionManager {
 					return;
 				}
 				const text = stdoutDecoder.decode(chunk, { stream: true });
-				stdoutTail = (stdoutTail + text).slice(-2048);
 				if (useLineBuffer) {
 					feedLineBuffer(text);
 				}
@@ -1271,7 +1268,9 @@ export class ExecutionManager {
 					finishOnce(() => callbacks.onDone());
 				} else if (
 					extra?.authInfo &&
-					classifyCliAuthFailure(`${stderrTail}\n${stdoutTail}\n${protocolError ?? ""}`)
+					// Auth is judged from stderr and JSONL error frames only;
+					// stdout carries model output and must not trigger adapter_auth_required.
+					classifyCliAuthFailure(`${stderrTail}\n${protocolError ?? ""}`)
 				) {
 					this.authState.set(extra.authInfo.id, "expired");
 					const { label, command } = extra.authInfo;

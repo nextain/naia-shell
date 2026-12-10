@@ -40,14 +40,40 @@ export function resolveDefaultWorkspaceRoot(opts: DefaultWorkspaceOptions = {}):
 	return path.posix.join(home, "Documents", DEFAULT_DIR_NAME);
 }
 
+function isDirectoryVisible(dirPath: string): boolean {
+	try {
+		return fs.statSync(dirPath).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+function notDirectoryError(root: string, cause: string): Error {
+	return new Error(
+		`Default workspace is not a directory: ${root} (${cause}). ` +
+			`Remove or move that file so the bridge can create its workspace folder.`,
+	);
+}
+
 export function ensureDefaultWorkspace(opts: DefaultWorkspaceOptions = {}): {
 	path: string;
 	created: boolean;
 } {
 	const root = resolveDefaultWorkspaceRoot(opts);
-	const existed = fs.existsSync(root);
-	fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-	return { path: root, created: !existed };
+	if (fs.existsSync(root)) {
+		if (!isDirectoryVisible(root)) throw notDirectoryError(root, "EEXIST");
+		return { path: root, created: false };
+	}
+	// Parent (e.g. ~/Documents) keeps the default mode; only Naia itself is 0700.
+	fs.mkdirSync(path.dirname(root), { recursive: true });
+	try {
+		fs.mkdirSync(root, { mode: 0o700 });
+	} catch (err) {
+		if (isDirectoryVisible(root)) return { path: root, created: false };
+		const code = (err as NodeJS.ErrnoException)?.code ?? "mkdir failed";
+		throw notDirectoryError(root, code);
+	}
+	return { path: root, created: true };
 }
 
 /** Explicit --workspace-allow values win as-is; otherwise create and use the default folder. */
