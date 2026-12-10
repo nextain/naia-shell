@@ -7536,7 +7536,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 				"utf8",
 			);
 			expect(webModeCss).toMatch(
-				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-bar\s*\{[^}]*margin-right:\s*44px;[^}]*flex-wrap:\s*wrap;/s,
+				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-bar\s*\{[^}]*margin-right:\s*44px;[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/s,
 			);
 			expect(webModeCss).toMatch(
 				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-btn\s*\{[^}]*padding:\s*8px 6px;[^}]*font-size:\s*12px;/s,
