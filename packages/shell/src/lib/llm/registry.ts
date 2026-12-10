@@ -114,7 +114,8 @@ export function getDefaultLlmModel(providerId: string): string {
  * Naia-account ids that were deliberately retired from the `nextain` provider.
  * They move to the default even when the gateway still serves them:
  * #670 trimmed the picker to four cheap models (FR-NAIA-AZURE.1), and #603
- * removed the Naia Google live path.
+ * removed the Naia Google live path. Claude was removed from the Naia gateway
+ * on 2026-12-10 (Azure marketplace billing), so users who picked one move too.
  */
 export const RETIRED_NEXTAIN_MODEL_IDS: ReadonlySet<string> = new Set([
 	"gemini-3.1-flash-lite",
@@ -127,6 +128,10 @@ export const RETIRED_NEXTAIN_MODEL_IDS: ReadonlySet<string> = new Set([
 	"azure-realtime",
 	"naia-0.9-omni-24g",
 	"gemini-2.5-flash-live",
+	"claude-haiku-5-5",
+	"claude-sonnet-5-5",
+	"claude-opus-5-5",
+	"claude-fable-5-2",
 ]);
 
 /**
