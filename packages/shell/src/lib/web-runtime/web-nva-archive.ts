@@ -308,18 +308,19 @@ export function parseWebNvaZipBytes(
 	};
 }
 
-const NVA_VIDEO_EXTENSIONS = new Set(["webm", "mp4"]);
+const NVA_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
 
-function isNvaVideoPath(path: string): boolean {
-	return NVA_VIDEO_EXTENSIONS.has(path.split(".").pop()?.toLowerCase() ?? "");
+function isNvaImagePath(path: string): boolean {
+	return NVA_IMAGE_EXTENSIONS.has(path.split(".").pop()?.toLowerCase() ?? "");
 }
 
 /**
  * Validate every video clip the renderer must play before accepting the archive.
- * Only webm/mp4 entries are opened as video. Image entries (speech_light frames)
- * are already checked for presence by `parseWebNvaZipBytes`, and stacked_alpha
- * alternates are optional (the webm is used when they cannot be opened), so
- * neither can reject the archive here.
+ * Every non-image entry is opened as video (fail closed: an unknown extension
+ * such as .mov that the browser cannot open rejects the archive). Image entries
+ * (png/jpg/jpeg/webp speech_light frames) are already checked for presence by
+ * `parseWebNvaZipBytes`, and stacked_alpha alternates are optional (the webm is
+ * used when they cannot be opened), so neither can reject the archive here.
  */
 export async function probeWebNvaArchiveDecodable(
 	archive: LoadedWebNvaArchive,
@@ -331,7 +332,7 @@ export async function probeWebNvaArchiveDecodable(
 	});
 	const clips = new Set(
 		required.map(normalizeArchiveEntryPath).filter(
-			(path): path is string => path === null || isNvaVideoPath(path),
+			(path): path is string => path === null || !isNvaImagePath(path),
 		),
 	);
 	if (clips.size === 0) return false;
