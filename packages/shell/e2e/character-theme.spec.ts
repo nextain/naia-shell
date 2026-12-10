@@ -163,10 +163,16 @@ for (const width of [274, 1100, 360]) {
 		}
 		// Open actual Shell settings, then its persona tab.
 		const settingsEntry = page.locator(".app-bar-settings");
+		// The app bar button is only visible at wide widths; toggle width to click.
+		const clickSettingsEntry = async () => {
+			await page.setViewportSize({ width: 1100, height: 900 });
+			await settingsEntry.click();
+			await page.setViewportSize({ width, height: 900 });
+		};
 		const entryBounds = await settingsEntry.boundingBox();
 		expect(entryBounds!.x).toBeGreaterThanOrEqual(0);
 		expect(entryBounds!.x + entryBounds!.width).toBeLessThanOrEqual(width);
-		await settingsEntry.click();
+		await clickSettingsEntry();
 		const settings = page.locator(".content-app__slot--active");
 		await expect(settings.locator(".settings-tab")).toBeVisible();
 		await expect
@@ -180,8 +186,11 @@ for (const width of [274, 1100, 360]) {
 				await settings.evaluate((el) => el.contains(document.activeElement)),
 			).toBe(true);
 		}
+		// Focus can only return to the app bar button while it is visible.
+		await page.setViewportSize({ width: 1100, height: 900 });
 		await page.keyboard.press("Escape");
 		await expect(settingsEntry).toBeFocused();
+		await page.setViewportSize({ width, height: 900 });
 		await expect
 			.poll(() =>
 				page
@@ -195,7 +204,7 @@ for (const width of [274, 1100, 360]) {
 					),
 			)
 			.toBe(true);
-		await settingsEntry.click();
+		await clickSettingsEntry();
 		const personaTab = page.locator('[data-settings-tab="persona"]');
 		await expect
 			.poll(async () => {
@@ -208,11 +217,20 @@ for (const width of [274, 1100, 360]) {
 		await page.keyboard.press("Enter");
 		await page.setViewportSize({ width, height: 900 });
 		const section = page.getByRole("region", {
-			name: "Character cards and NVA themes",
+			name: "Character cards & Naia Character Themes (.naia)",
 		});
+		// Card and theme blocks are collapsed <details> by default.
+		const openBlocks = async () => {
+			for (const id of ["character-card-section", "character-theme-section"]) {
+				const block = section.getByTestId(id);
+				if (!(await block.evaluate((el) => (el as HTMLDetailsElement).open)))
+					await block.locator("summary").click();
+			}
+		};
+		await openBlocks();
 		await expect(section.getByText("No card selected.")).toBeVisible();
 		const autoplay = section.getByRole("checkbox", {
-			name: "Read first greeting aloud",
+			name: "Read card greeting aloud",
 			exact: false,
 		});
 		await autoplay.uncheck();
@@ -258,7 +276,7 @@ for (const width of [274, 1100, 360]) {
 			),
 		});
 		await expect(
-			section.getByText("Welcome to my garden", { exact: true }),
+			section.locator("p", { hasText: "Welcome to my garden" }),
 		).toBeVisible();
 		const apply = section.getByRole("button", {
 			name: "Apply card",
@@ -366,6 +384,7 @@ for (const width of [274, 1100, 360]) {
 		expect(cardCfg.persona).toMatch(/Flowers bloom/);
 		expect(typeof cardCfg.uiPreferences.b2cUserPersona).toBe("string");
 		expect(cardCfg.uiPreferences.b2cUserPersona).not.toMatch(/Flowers bloom/);
+		await openBlocks();
 		await section
 			.getByLabel("Theme name", { exact: true })
 			.fill("Garden theme");
@@ -515,7 +534,10 @@ for (const width of [274, 1100, 360]) {
 			.selectOption(linked.uiPreferences.b2cCardLibrary[0].id);
 		await apply.click();
 		await expect(section.getByRole("status")).toContainText("Card applied");
+		// The app bar is hidden at the narrowest widths; toggle it at 1100px.
+		await page.setViewportSize({ width: 1100, height: 900 });
 		await page.locator(".app-bar-settings").click();
+		await page.setViewportSize({ width, height: 900 });
 		await expect(page.locator(".chat-app")).toContainText(
 			"Welcome to my garden",
 		);
@@ -529,6 +551,7 @@ for (const width of [274, 1100, 360]) {
 		await page.locator(".app-bar-settings").click();
 		await page.locator('[data-settings-tab="persona"]').click();
 		await page.setViewportSize({ width, height: 900 });
+		await openBlocks();
 		await expect(
 			section.getByLabel("Card library", { exact: true }).locator("option"),
 		).toHaveCount(3);
@@ -536,7 +559,7 @@ for (const width of [274, 1100, 360]) {
 			.getByLabel("Card library", { exact: true })
 			.selectOption(linked.uiPreferences.b2cCardLibrary[0].id);
 		await expect(
-			section.getByText("Welcome to my garden", { exact: true }),
+			section.locator("p", { hasText: "Welcome to my garden" }),
 		).toBeVisible();
 		const saved = await page.evaluate(() =>
 			JSON.parse(localStorage.getItem("naia-config")!),
