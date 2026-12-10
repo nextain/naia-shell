@@ -12,6 +12,14 @@ import {
 import { parseNaiaThemeImport } from "../naia-theme-import";
 import { buildSystemPrompt } from "../persona";
 import { nvaFailureReason } from "../web-runtime/web-nva-reasons";
+import {
+	CARD_PERSONA_CARD_ID_KEY,
+	CARD_PERSONA_KEY,
+	encodeUtf8Base64,
+	resolveCardRole,
+	resolveEffectivePersonaForConfig,
+} from "../character-theme";
+import type { AppConfig } from "../config";
 
 function sampleRoleplay(): string {
 	const parsed = parseCharacterCardJsonText(
@@ -196,6 +204,76 @@ describe("persona fix RED: .naia import validates like saved themes", () => {
 		const result = parseNaiaThemeImport("not json{{{", readCharacterThemes);
 		expect(result.themes).toHaveLength(0);
 		expect(result.reasons).toContain("invalid_json");
+	});
+});
+
+describe("persona fix: stored card role drives the prompt, user text stays", () => {
+	function cardConfig(role: string | undefined): AppConfig {
+		const rawJson = {
+			spec: "chara_card_v2",
+			spec_version: "2.0",
+			data: {
+				name: "달빛사서",
+				description: "달빛 도서관의 사서",
+				personality: "조용하고 신중함",
+				scenario: "야간 개관일",
+				first_mes: "어서 오세요.",
+			},
+		};
+		const json = JSON.stringify(rawJson);
+		return {
+			provider: "nextain",
+			model: "test-model",
+			apiKey: "",
+			persona: "내 성격은 그대로",
+			userName: "길동",
+			locale: "ko",
+			uiPreferences: {
+				b2cCardLibrary: [
+					{
+						version: 1,
+						id: "card-1",
+						name: "달빛사서",
+						rawJson,
+						greeting: "어서 오세요.",
+						sourceName: "card.json",
+						sourceBase64: encodeUtf8Base64(json),
+					},
+				],
+				b2cActiveCardId: "card-1",
+				...(role === undefined
+					? {}
+					: {
+							[CARD_PERSONA_KEY]: role,
+							[CARD_PERSONA_CARD_ID_KEY]: "card-1",
+						}),
+			},
+		} as AppConfig;
+	}
+
+	it("resolves the stored card role without touching user persona", () => {
+		const role = resolveCardRole(cardConfig(undefined), "길동", "ko");
+		expect(role?.cardId).toBe("card-1");
+		expect(role?.roleplay).toContain("달빛사서");
+		const cfg = cardConfig(role?.roleplay);
+		const eff = resolveEffectivePersonaForConfig(cfg, "길동", "ko");
+		expect(eff.fromCard).toBe(true);
+		expect(eff.personaDisabled).toBe(false);
+		const prompt = buildSystemPrompt(eff.persona, { userName: "길동" }, false);
+		expect(prompt).toContain("달빛사서");
+		expect(cfg.persona).toBe("내 성격은 그대로");
+	});
+
+	it("falls back to user persona when the stored role is gone", () => {
+		const eff = resolveEffectivePersonaForConfig(
+			cardConfig(undefined),
+			"길동",
+			"ko",
+		);
+		expect(eff.fromCard).toBe(false);
+		const prompt = buildSystemPrompt(eff.persona, { userName: "길동" }, false);
+		expect(prompt).toContain("내 성격은 그대로");
+		expect(prompt).not.toContain("달빛 도서관의 사서");
 	});
 });
 

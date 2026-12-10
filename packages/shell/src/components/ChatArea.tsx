@@ -147,6 +147,7 @@ import {
 	getWebCharcardContext,
 } from "../lib/charcard-chat-start";
 import { activeCharacterCard } from "../lib/character-greeting";
+import { resolveEffectivePersonaForConfig } from "../lib/character-theme";
 import {
 	type AppConfig,
 	DEFAULT_NAIA_LOCAL_URL,
@@ -6078,10 +6079,15 @@ export function ChatArea({
 
 			const memoryCtx = await buildMemoryContext();
 			const gestureActions = getCameraActions().getGestureActions();
+			const effective = resolveEffectivePersonaForConfig(
+				config,
+				config.userName,
+				config.locale,
+			);
 			const systemPrompt = buildSystemPrompt(
-				config.persona,
+				effective.persona,
 				{ ...memoryCtx, avatarGestures: gestureActions },
-				config.personaDisabled,
+				effective.personaDisabled,
 			);
 
 			// Collect active app tools to pass to the voice session

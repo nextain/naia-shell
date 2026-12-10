@@ -1,5 +1,6 @@
 import { activeCharacterCard } from "../character-greeting";
 import { type AppConfig, loadConfig } from "../config";
+import { resolveEffectivePersonaForConfig } from "../character-theme";
 import { buildSystemPrompt } from "../persona";
 import { selectPromptAppContexts, useAppStore } from "../../stores/app";
 import { useChatStore } from "../../stores/chat";
@@ -79,8 +80,13 @@ export function buildVivariCodexBaseInstructions(
 	const cfg = config === undefined ? loadConfig() : config;
 	if (!cfg || cfg.personaDisabled === true) return null;
 	const agentName = cfg.agentName?.trim() || "나이아";
+	const effective = resolveEffectivePersonaForConfig(
+		cfg,
+		cfg.userName,
+		cfg.locale,
+	);
 	const systemPrompt = buildSystemPrompt(
-		cfg.persona,
+		effective.persona,
 		{
 			agentName,
 			userName: cfg.userName?.trim() || undefined,
@@ -88,7 +94,7 @@ export function buildVivariCodexBaseInstructions(
 			speechStyle: cfg.speechStyle?.trim() || undefined,
 			locale: cfg.locale?.trim() || undefined,
 		},
-		false,
+		effective.personaDisabled,
 	);
 	const identityGuard = [
 		`You are ${agentName}, the user's personal AI assistant.`,

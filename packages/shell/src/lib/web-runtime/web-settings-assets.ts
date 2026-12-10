@@ -25,6 +25,8 @@ import {
 	getWebWorkspaceFile,
 	importWebWorkspaceFile,
 } from "./web-workspace-files";
+import type { TranslationKey } from "../locales/keys";
+import { nvaFailureReason, nvaMissingClipPath } from "./web-nva-reasons";
 import {
 	MAX_WEB_NVA_ARCHIVE_BYTES,
 	WEB_NVA_FILES_DIR,
@@ -516,6 +518,40 @@ export async function importWebSettingsAsset(
 			"write_failed",
 			error instanceof Error ? error.message : String(error),
 		);
+	}
+}
+
+/**
+ * `.nva` 가져오기 실패를 원인별 문구로 푼다. 파서·검증이 남기는 메시지
+ * (`web-nva-archive.ts` file:line 기준 — `parseWebNvaZipBytes`의
+ * `nva_invalid_zip`·`nva_missing_manifest`·`nva_missing_clip`,
+ * `probeWebNvaArchiveDecodable` 실패 시 `nva_clip_unplayable`)를
+ * 화면 문구 키로 바꾼다. 목록에 안 생긴 이유를 그대로 알린다.
+ */
+export function webNvaImportErrorInfo(error: unknown): {
+	key: TranslationKey;
+	params?: Record<string, string | number>;
+} {
+	const message =
+		error instanceof WebSettingsAssetImportError
+			? (error.message ?? error.code)
+			: error instanceof Error
+				? error.message
+				: String(error ?? "");
+	switch (nvaFailureReason(message)) {
+		case "not_zip":
+			return { key: "settings.webAssetNvaNotZip" };
+		case "missing_manifest":
+			return { key: "settings.webAssetNvaNoManifest" };
+		case "missing_clip":
+			return {
+				key: "settings.webAssetNvaMissingClip",
+				params: { clip: nvaMissingClipPath(message) || "manifest.json" },
+			};
+		case "too_large":
+			return { key: "settings.webAssetTooLarge" };
+		default:
+			return { key: "settings.webAssetInvalidNva" };
 	}
 }
 

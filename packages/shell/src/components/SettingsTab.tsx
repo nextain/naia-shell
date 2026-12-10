@@ -273,8 +273,17 @@ import {
 	loadWebThemeBackgroundUrl,
 	probeThemeMedia,
 	resolveWebThemeBackground,
+	resolveCardRole,
+	CARD_PERSONA_CARD_ID_KEY,
+	CARD_PERSONA_KEY,
 	type CharacterTheme,
 } from "../lib/character-theme";
+import {
+	backupPersonaForDisable,
+	personaLooksCardDerived,
+	restorePersonaAfterEnable,
+	withoutCardOverwrite,
+} from "../lib/effective-persona";
 import { CharacterThemeSettings } from "./CharacterThemeSettings";
 import {
 	type ProactiveSpeechSettings,
@@ -351,6 +360,7 @@ import {
 	removeWebSettingsAsset,
 	resolveWebBackgroundSelection,
 	resolveWebNvaSelection,
+	webNvaImportErrorInfo,
 } from "../lib/web-runtime/web-settings-assets";
 import { listWebUploadedNvaModels } from "../lib/web-runtime/web-nva-archive";
 
@@ -1309,6 +1319,8 @@ export function SettingsTab() {
 		};
 	}, [provider]);
 	const [persona, setPersona] = useState(existing?.persona ?? DEFAULT_PERSONA);
+	// 저장이 화면에 반영됐는지 한 줄로 알린다.
+	const [personaSavedAt, setPersonaSavedAt] = useState("");
 	const [personaDisabled, setPersonaDisabled] = useState(
 		existing?.personaDisabled ?? false,
 	);
@@ -3784,7 +3796,14 @@ export function SettingsTab() {
 				name: file.name,
 				code,
 			});
-			setError(t(webAssetErrorKey(code)));
+			// `.nva`는 어디서 멈췄는지 원인별로 알린다. 목록에 안 생긴 이유를
+			// 그대로 보여준다.
+			if (kind === "nva-files" && code === "invalid_nva") {
+				const info = webNvaImportErrorInfo(error);
+				setError(info.params ? t(info.key, info.params) : t(info.key));
+			} else {
+				setError(t(webAssetErrorKey(code)));
+			}
 		} finally {
 			setWebAssetBusy(null);
 		}
@@ -4876,30 +4895,46 @@ export function SettingsTab() {
 		const cfg = loadConfig();
 		if (!cfg) return;
 		const disabled = overrides?.personaDisabled ?? personaDisabled;
+		const stamp = new Date().toLocaleTimeString([], {
+			hour: "2-digit",
+			minute: "2-digit",
+		});
+		const draft = {
+			agentName: (overrides?.agentName ?? agentName).trim() || undefined,
+			userName: (overrides?.userName ?? userName).trim() || undefined,
+			honorific: (overrides?.honorific ?? honorific).trim() || undefined,
+			speechStyle: overrides?.speechStyle ?? speechStyle,
+			persona: (overrides?.persona ?? persona).trim() || undefined,
+			uiPreferences: ((cfg.uiPreferences ?? {}) as Record<string, unknown>),
+		};
 		// 끄면 성격에 해당하는 것을 파일에서 비운다. 값을 남겨두면 코어가
 		// config.json 에서 그대로 조립해 프롬프트에 넣는다 — 셸에서만 끄는 것으로는
 		// 부족하다. 에이전트는 페르소나가 없으면 아무것도 붙이지 않는다.
-		const updated = disabled
-			? {
-					...cfg,
-					personaDisabled: true,
-					agentName: (overrides?.agentName ?? agentName).trim() || undefined,
-					userName: undefined,
-					honorific: undefined,
-					speechStyle: undefined,
-					persona: undefined,
-				}
-			: {
-					...cfg,
-					personaDisabled: undefined,
-					agentName: (overrides?.agentName ?? agentName).trim() || undefined,
-					userName: (overrides?.userName ?? userName).trim() || undefined,
-					honorific: (overrides?.honorific ?? honorific).trim() || undefined,
-					speechStyle: overrides?.speechStyle ?? speechStyle,
-					persona: (overrides?.persona ?? persona).trim() || undefined,
-				};
+		// 이전 값은 별도 값에 백업해 두었다가 다시 켤 때 되돌린다.
+		if (disabled) {
+			const backed = backupPersonaForDisable({ ...draft, personaDisabled: false });
+			const updated = { ...cfg, ...backed };
+			saveConfig(updated);
+			void writeNaiaConfig(updated as unknown as Record<string, unknown>);
+			// 화면 값도 비운다. 저장 버튼이 낡은 값으로 되살리지 않게 한다.
+			setUserName("");
+			setHonorific("");
+			setSpeechStyle("casual");
+			setPersona("");
+			setPersonaSavedAt(stamp);
+			return;
+		}
+		const restored = restorePersonaAfterEnable({ ...draft, personaDisabled: false });
+		const updated = { ...cfg, ...restored };
 		saveConfig(updated);
 		void writeNaiaConfig(updated as unknown as Record<string, unknown>);
+		// 백업에서 돌아온 값이면 화면에도 반영한다.
+		setAgentName(restored.agentName ?? "");
+		setUserName(restored.userName ?? "");
+		setHonorific(restored.honorific ?? "");
+		if (restored.speechStyle) setSpeechStyle(restored.speechStyle);
+		setPersona(restored.persona ?? "");
+		setPersonaSavedAt(stamp);
 	}
 
 	async function handleSave() {
@@ -6235,49 +6270,7 @@ export function SettingsTab() {
 			)}
 			{activeSettingsTab === "persona" && (
 				<>
-					<Suspense fallback={null}>
-						<CharacterThemeSettings
-							key={getAdkPath()}
-							config={loadConfig() ?? existing!}
-							currentTheme={{
-								nvaModel:
-									avatarProvider === "naia-video-avatar"
-										? (nvaModel || DEFAULT_NVA_MODEL).split(/[/\\]/).pop()!
-										: "",
-								ttsProvider,
-								ttsVoice,
-								backgroundVideo: backgroundVideoFilename,
-							}}
-							onCard={async (patch, theme) => {
-								if (theme) await applyCharacterTheme(theme, patch);
-								else await persistCharacterSettings(patch);
-								setPersona(patch.persona ?? "");
-								setAgentName(patch.agentName ?? "");
-								setPersonaDisabled(false);
-							}}
-							onCardEdit={(patch) => {
-								if (patch.persona !== undefined) setPersona(patch.persona);
-								if (patch.agentName !== undefined)
-									setAgentName(patch.agentName);
-								setPersonaDisabled(false);
-							}}
-							onTheme={applyCharacterTheme}
-							onPreferences={async (patch) => {
-								await persistCharacterSettings({
-									uiPreferences: { ...loadConfig()?.uiPreferences, ...patch },
-								});
-							}}
-							onSaveThemes={async (themes) => {
-								await persistCharacterSettings({
-									uiPreferences: {
-										...loadConfig()?.uiPreferences,
-										b2cNvaThemes: themes,
-									},
-								});
-							}}
-						/>
-					</Suspense>
-
+					{/* 기본 페르소나(이름·호칭·성격) → 캐릭터 카드(접힘) → 테마(접힘) */}
 					<div className="settings-section-divider">
 						<span>{t("settings.personaSection")}</span>
 					</div>
@@ -6368,6 +6361,17 @@ export function SettingsTab() {
 
 					<div className="settings-field">
 						<label htmlFor="persona-input">{t("settings.persona")}</label>
+						{personaLooksCardDerived(persona, [
+							resolveCardRole(loadConfig() ?? existing ?? null, userName, locale)
+								?.roleplay,
+						]) && !personaDisabled && (
+							<span
+								className="settings-hint"
+								data-testid="persona-card-derived-badge"
+							>
+								{t("settings.personaCardDerived")}
+							</span>
+						)}
 						<textarea
 							id="persona-input"
 							className="settings-persona-textarea"
@@ -6378,7 +6382,73 @@ export function SettingsTab() {
 							disabled={personaDisabled}
 						/>
 						<div className="settings-hint">{t("settings.personaHint")}</div>
+						{personaSavedAt && (
+							<div className="settings-hint" data-testid="persona-saved-at">
+								{t("settings.personaSavedAt", { time: personaSavedAt })}
+							</div>
+						)}
 					</div>
+
+					<Suspense fallback={null}>
+						<CharacterThemeSettings
+							key={getAdkPath()}
+							config={loadConfig() ?? existing!}
+							currentTheme={{
+								nvaModel:
+									avatarProvider === "naia-video-avatar"
+										? (nvaModel || DEFAULT_NVA_MODEL).split(/[/\\]/).pop()!
+										: "",
+								ttsProvider,
+								ttsVoice,
+								backgroundVideo: backgroundVideoFilename,
+							}}
+							onCard={async (patch, theme, cardRole) => {
+								// 카드 적용은 사용자 페르소나 칸을 덮어쓰지 않는다.
+								// 카드 역할은 별도 값(b2cCardPersona)에만 둔다.
+								const rest = withoutCardOverwrite(patch);
+								const basePrefs =
+									(rest.uiPreferences as Record<string, unknown> | undefined) ??
+									{};
+								const uiPreferences = {
+									...basePrefs,
+									...(cardRole
+										? {
+												[CARD_PERSONA_KEY]: cardRole.persona,
+												[CARD_PERSONA_CARD_ID_KEY]: cardRole.id,
+											}
+										: {
+												[CARD_PERSONA_KEY]: undefined,
+												[CARD_PERSONA_CARD_ID_KEY]: undefined,
+											}),
+								};
+								const next = { ...rest, personaDisabled: false, uiPreferences };
+								if (theme) await applyCharacterTheme(theme, next);
+								else await persistCharacterSettings(next);
+								setPersonaDisabled(false);
+							}}
+							onCardEdit={(_patch, _cardRole) => {
+								// 카드 편집 중에도 사용자 페르소나 값은 그대로 둔다.
+								void _patch;
+								void _cardRole;
+								setPersonaDisabled(false);
+							}}
+							onOpenAvatarTab={() => setActiveSettingsTab("avatar")}
+							onTheme={applyCharacterTheme}
+							onPreferences={async (patch) => {
+								await persistCharacterSettings({
+									uiPreferences: { ...loadConfig()?.uiPreferences, ...patch },
+								});
+							}}
+							onSaveThemes={async (themes) => {
+								await persistCharacterSettings({
+									uiPreferences: {
+										...loadConfig()?.uiPreferences,
+										b2cNvaThemes: themes,
+									},
+								});
+							}}
+						/>
+					</Suspense>
 				</>
 			)}
 			{activeSettingsTab === "profile" && (

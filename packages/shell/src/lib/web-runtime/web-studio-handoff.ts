@@ -9,6 +9,8 @@ import { useChatStore } from "../../stores/chat";
 import { writeNaiaConfig } from "../adk-store";
 import {
 	CARD_LIBRARY_MAX_BYTES,
+	CARD_PERSONA_CARD_ID_KEY,
+	CARD_PERSONA_KEY,
 	type CharacterTheme,
 	type CharacterThemeBackground,
 	type CharacterThemeMode,
@@ -21,6 +23,7 @@ import {
 	readCharacterLibrary,
 	readCharacterThemes,
 } from "../character-theme";
+import { withoutCardOverwrite } from "../effective-persona";
 import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { getLocale } from "../i18n";
 import { Logger } from "../logger";
@@ -866,12 +869,15 @@ export async function applyNormalizedCharacterCardToWebShell(
 		cards: budgetedCards,
 	};
 
+	// 스튜디오 카드 적용도 사용자 페르소나 칸을 덮어쓰지 않는다. 카드
+	// 역할은 별도 값에 두고, 기존 페르소나 값은 그대로 보존한다.
+	const cardStripped = withoutCardOverwrite(patch);
 	const nextConfig: AppConfig = {
 		provider: existing?.provider || "webllm",
 		model: existing?.model || WEB_LLM_MODEL_ID,
 		apiKey: existing?.apiKey ?? "",
 		...(existing ?? {}),
-		...patch,
+		...cardStripped,
 		onboardingComplete: true,
 		...(effectiveNvaModel
 			? {
@@ -894,6 +900,8 @@ export async function applyNormalizedCharacterCardToWebShell(
 			...(existing?.uiPreferences ?? {}),
 			b2cCardLibrary: merged.cards,
 			b2cActiveCardId: merged.card.id,
+			[CARD_PERSONA_KEY]: patch.persona,
+			[CARD_PERSONA_CARD_ID_KEY]: merged.card.id,
 			...(nextThemes ? { b2cNvaThemes: nextThemes } : {}),
 		},
 	};
@@ -934,6 +942,8 @@ export async function applyNormalizedCharacterCardToWebShell(
 		...(existing?.uiPreferences ?? {}),
 		b2cCardLibrary: merged.cards,
 		b2cActiveCardId: merged.card.id,
+		[CARD_PERSONA_KEY]: patch.persona,
+		[CARD_PERSONA_CARD_ID_KEY]: merged.card.id,
 		...(nextThemes ? { b2cNvaThemes: nextThemes } : {}),
 	};
 	try {

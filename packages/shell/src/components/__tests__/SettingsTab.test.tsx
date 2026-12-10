@@ -7148,9 +7148,23 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		).toHaveTextContent("카드에서 바꿈");
 		expect(screen.getByTestId("card-revert-original-btn")).not.toBeDisabled();
 
-		// Verify edited values enter the actual conversation system prompt
+		// Verify edited values enter the actual conversation system prompt.
+		// Card edits refresh the separate card role, never the user persona field.
+		const { resolveEffectivePersonaForConfig } = await import(
+			"../../lib/character-theme"
+		);
 		const updatedCfg = JSON.parse(localStorage.getItem("naia-config")!);
-		const promptAfterEdit = buildSystemPrompt(updatedCfg.persona, updatedCfg);
+		const effAfterEdit = resolveEffectivePersonaForConfig(
+			updatedCfg,
+			updatedCfg.userName,
+			updatedCfg.locale,
+		);
+		expect(effAfterEdit.fromCard).toBe(true);
+		const promptAfterEdit = buildSystemPrompt(
+			effAfterEdit.persona,
+			updatedCfg,
+			effAfterEdit.personaDisabled,
+		);
 		expect(promptAfterEdit).toContain("고친 성격: 명랑하고 씩씩한 안내원");
 		expect(promptAfterEdit).toContain("고친 상황: 미래형 전시관 로비");
 
@@ -7162,9 +7176,15 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		expect(screen.getByTestId("card-revert-original-btn")).toBeDisabled();
 
 		const revertedCfg = JSON.parse(localStorage.getItem("naia-config")!);
-		const promptAfterRevert = buildSystemPrompt(
-			revertedCfg.persona,
+		const effAfterRevert = resolveEffectivePersonaForConfig(
 			revertedCfg,
+			revertedCfg.userName,
+			revertedCfg.locale,
+		);
+		const promptAfterRevert = buildSystemPrompt(
+			effAfterRevert.persona,
+			revertedCfg,
+			effAfterRevert.personaDisabled,
 		);
 		expect(promptAfterRevert).not.toContain(
 			"고친 성격: 명랑하고 씩씩한 안내원",

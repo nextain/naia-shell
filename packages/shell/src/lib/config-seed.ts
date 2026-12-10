@@ -331,6 +331,8 @@ export async function buildKioskDemoConfigSeed(): Promise<SeedableShellConfig> {
 		uiPreferences: {
 			b2cCardLibrary: [KIOSK_JINA_SAVED_CARD],
 			b2cActiveCardId: KIOSK_JINA_CARD_ID,
+			b2cCardPersona: jinaCardPatch.patch.persona,
+			b2cCardPersonaCardId: KIOSK_JINA_CARD_ID,
 			b2cNvaThemes: [KIOSK_JINA_THEME],
 			b2cGreetingAutoplay: true,
 		},

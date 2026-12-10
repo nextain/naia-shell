@@ -8,7 +8,12 @@ import {
 	type NormalizedLorebookEntry,
 } from "../apps/charcard/card-parser";
 import { buildRoleplayPrompt } from "../apps/charcard/prompt-builder";
+import { activeCharacterCard } from "./character-greeting";
 import type { AppConfig } from "./config";
+import {
+	type EffectivePersona,
+	resolveEffectivePersona,
+} from "./effective-persona";
 import { JINA_CARD_KO } from "./locales/hardko-g1a-fixed-ko";
 import { Logger } from "./logger";
 import { KIOSK_DEMO_GREETING } from "./persona";
@@ -417,6 +422,74 @@ export function characterCardPatch(
 		greeting: options?.stripScenario ? "" : prompt.greeting,
 		truncated: prompt.truncated,
 	};
+}
+
+export interface ResolvedCardRole {
+	cardId: string;
+	cardName: string;
+	roleplay: string;
+	greeting: string;
+}
+
+/**
+ * 켜진 카드의 역할 문구를 푼다. 사용자 `persona`는 읽지 않는다. 카드가
+ * 없거나 `personaDisabled`이면 null — 호출자는 사용자 페르소나로 돌아간다.
+ */
+export function resolveCardRole(
+	config: AppConfig | null | undefined,
+	userName?: string,
+	locale?: string,
+): ResolvedCardRole | null {
+	const saved = activeCharacterCard(config);
+	if (!saved) return null;
+	let card;
+	try {
+		card = libraryCard(saved);
+	} catch {
+		return null;
+	}
+	const prompt = buildRoleplayPrompt(card, { userName, locale });
+	return {
+		cardId: saved.id,
+		cardName: card.name,
+		roleplay: prompt.roleplay,
+		greeting: prompt.greeting,
+	};
+}
+
+/** 카드 역할 별도 값 키. 사용자 `persona` 칸은 건드리지 않는다. */
+export const CARD_PERSONA_KEY = "b2cCardPersona" as const;
+export const CARD_PERSONA_CARD_ID_KEY = "b2cCardPersonaCardId" as const;
+
+/**
+ * 설정에서 프롬프트용 페르소나를 고른다. 카드가 켜져 있으면 별도 값의
+ * 카드 역할을 쓰고, 아니면 사용자 `persona`를 쓴다.
+ */
+export function resolveEffectivePersonaForConfig(
+	config: AppConfig | null | undefined,
+	userName?: string,
+	locale?: string,
+): EffectivePersona {
+	const prefs = config?.uiPreferences;
+	const stored =
+		typeof prefs?.[CARD_PERSONA_KEY] === "string"
+			? (prefs[CARD_PERSONA_KEY] as string)
+			: undefined;
+	const storedCardId =
+		typeof prefs?.[CARD_PERSONA_CARD_ID_KEY] === "string"
+			? (prefs[CARD_PERSONA_CARD_ID_KEY] as string)
+			: undefined;
+	const activeId =
+		typeof prefs?.b2cActiveCardId === "string" ? prefs.b2cActiveCardId : undefined;
+	const role = resolveCardRole(config, userName, locale);
+	return resolveEffectivePersona({
+		persona: config?.persona,
+		personaDisabled: config?.personaDisabled,
+		cardActive: !!role,
+		cardPersona: stored,
+		cardPersonaCardId: storedCardId,
+		activeCardId: activeId,
+	});
 }
 
 export function themePatch(theme: CharacterTheme) {

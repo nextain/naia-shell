@@ -14,6 +14,8 @@ import {
 	type CharacterTheme,
 	type SavedCharacterCard,
 	CARD_LIBRARY_MAX_BYTES,
+	CARD_PERSONA_CARD_ID_KEY,
+	CARD_PERSONA_KEY,
 	KIOSK_JINA_CARD_ID,
 	KIOSK_JINA_SAVED_CARD,
 	KIOSK_JINA_THEME,
@@ -29,6 +31,8 @@ import {
 	restoreOriginalCard,
 	updateNormalizedCard,
 } from "../lib/character-theme";
+import { withoutCardOverwrite } from "../lib/effective-persona";
+import { parseNaiaThemeImport } from "../lib/naia-theme-import";
 import {
 	NAIA_WEB_BASE_URL,
 	loadConfig,
@@ -73,14 +77,27 @@ const CHARACTER_CARD_SOURCES = [
 	{ name: "Chub.ai", href: "https://chub.ai/" },
 ] as const;
 
+export interface AppliedCardRole {
+	id: string;
+	persona: string;
+}
+
 interface Props {
 	config: AppConfig;
 	currentTheme: Omit<CharacterTheme, "id" | "name" | "version">;
-	onCard: (patch: Partial<AppConfig>, theme?: CharacterTheme) => Promise<void>;
-	onCardEdit?: (patch: Partial<AppConfig>) => void;
+	onCard: (
+		patch: Partial<AppConfig>,
+		theme?: CharacterTheme,
+		cardRole?: AppliedCardRole | null,
+	) => Promise<void>;
+	onCardEdit?: (
+		patch: Partial<AppConfig>,
+		cardRole?: AppliedCardRole | null,
+	) => void;
 	onTheme: (theme: CharacterTheme) => Promise<void>;
 	onSaveThemes: (themes: CharacterTheme[]) => Promise<void>;
 	onPreferences: (patch: Record<string, unknown>) => Promise<void>;
+	onOpenAvatarTab?: () => void;
 }
 
 export function CharacterThemeSettings({
@@ -91,6 +108,7 @@ export function CharacterThemeSettings({
 	onTheme,
 	onSaveThemes,
 	onPreferences,
+	onOpenAvatarTab,
 }: Props) {
 	const streaming = useChatStore((state) => state.isStreaming);
 	const webCards = isWebMode() && !isKioskDemo();
@@ -153,6 +171,22 @@ export function CharacterThemeSettings({
 		return parsed;
 	});
 	const [themeId, setThemeId] = useState(initialCard?.themeId ?? "");
+	// 기본 페르소나 → 캐릭터 카드(접힘) → 테마(접힘) 순서. 첫 사용자는 펼치지 않는다.
+	const [cardOpen, setCardOpen] = useState(false);
+	const [themeOpen, setThemeOpen] = useState(false);
+	const themeFileInputRef = useRef<HTMLInputElement>(null);
+	const themeSectionRef = useRef<HTMLDetailsElement>(null);
+
+	function openThemeSection() {
+		setThemeOpen(true);
+		// details가 열린 뒤에 이동한다.
+		requestAnimationFrame(() => {
+			themeSectionRef.current?.scrollIntoView({
+				behavior: "smooth",
+				block: "start",
+			});
+		});
+	}
 	const preview = card
 		? characterCardPatch(card, config?.userName, getLocale())
 		: null;
@@ -217,21 +251,28 @@ export function CharacterThemeSettings({
 			({ provider: "nextain", model: "gpt-5.6-luna", apiKey: "" } as AppConfig);
 		const activeId =
 			currentCfg?.uiPreferences?.b2cActiveCardId ?? initialActiveId;
+		// 카드 편집 중에도 사용자 페르소나 칸은 그대로 둔다. 활성 카드의
+		// 역할만 별도 값으로 갱신한다.
 		if (cardId && cardId === activeId) {
 			const nextUiPrefs = {
 				...currentCfg?.uiPreferences,
 				b2cCardLibrary: nextLibrary,
 				b2cActiveCardId: cardId,
+				[CARD_PERSONA_KEY]: nextPreview.patch.persona,
+				[CARD_PERSONA_CARD_ID_KEY]: cardId,
 			};
 			const patch: Partial<AppConfig> = {
-				...nextPreview.patch,
+				...withoutCardOverwrite(nextPreview.patch),
 				uiPreferences: nextUiPrefs,
 			};
 			saveConfig({
 				...currentCfg,
 				...patch,
 			});
-			onCardEdit?.(patch);
+			onCardEdit?.(patch, {
+				id: cardId,
+				persona: nextPreview.patch.persona,
+			});
 		}
 		void baseOriginal;
 	}
@@ -288,6 +329,63 @@ export function CharacterThemeSettings({
 		}
 	}
 
+	// `.naia` 테마 파일 가져오기. 형식 정의가 따로 없어 "현재 테마 저장"이
+	// 만드는 `CharacterTheme` JSON을 기준으로 읽는다. 검증은 저장 목록과
+	// 같은 `readCharacterThemes`이므로, 걸러진 항목은 무엇이 빠졌는지 알린다.
+	async function importThemeFile(file: File | null) {
+		if (!file) return;
+		await run(async () => {
+			const text = await file.text();
+			const withIds = (value: unknown): unknown[] => {
+				const list = Array.isArray(value) ? value : [value];
+				return list.map((item) =>
+					item && typeof item === "object" && !Array.isArray(item) &&
+						(typeof (item as Record<string, unknown>).id !== "string" ||
+							!((item as Record<string, unknown>).id as string).trim())
+						? { ...(item as Record<string, unknown>), id: crypto.randomUUID() }
+						: item,
+				);
+			};
+			const { themes: imported, skipped, reasons } = parseNaiaThemeImport(
+				text,
+				(value) => readCharacterThemes(withIds(value)),
+			);
+			if (imported.length === 0) {
+				setError(
+					reasons.includes("invalid_json")
+						? t("characterTheme.naiaImportInvalid")
+						: t("characterTheme.naiaImportEmpty"),
+				);
+				return;
+			}
+			const merged = [...themes];
+			const seen = new Set(merged.map((theme) => theme.id));
+			let added = 0;
+			let dropped = 0;
+			for (const theme of imported) {
+				if (merged.length >= 30 || seen.has(theme.id)) {
+					dropped += 1;
+					continue;
+				}
+				seen.add(theme.id);
+				merged.push(theme);
+				added += 1;
+			}
+			const totalSkipped = skipped + dropped;
+			if (added === 0) {
+				setError(t("characterTheme.naiaImportEmpty"));
+				return;
+			}
+			await onSaveThemes(merged);
+			setThemes(merged);
+			setStatus(
+				totalSkipped > 0
+					? t("characterTheme.naiaImportPartial", { added, skipped: totalSkipped })
+					: t("characterTheme.naiaImportOk", { added }),
+			);
+		});
+	}
+
 	async function applyCard() {
 		if (!card || !preview) return;
 		if (useChatStore.getState().isStreaming) throw new Error("chat in progress");
@@ -310,14 +408,15 @@ export function CharacterThemeSettings({
 		const selectedTheme = themes.find((theme) => theme.id === saved.themeId);
 		useChatStore.setState({ characterTransitionPending: true });
 		try {
+			// 사용자 페르소나 칸은 덮어쓰지 않는다. 카드 역할은 별도 값으로만 둔다.
 			await onCard({
-				...preview.patch,
+				...withoutCardOverwrite(preview.patch),
 				uiPreferences: {
 					...loadConfig()?.uiPreferences,
 					b2cCardLibrary: next,
 					b2cActiveCardId: saved.id,
 				},
-			}, selectedTheme);
+			}, selectedTheme, { id: saved.id, persona: preview.patch.persona });
 			setLibrary(next);
 			setCardId(saved.id);
 			if (!source.sourceBase64) {
@@ -380,7 +479,16 @@ export function CharacterThemeSettings({
 			aria-label={t("characterTheme.sectionLabel")}
 			style={{ minWidth: 0, gridColumn: "1 / -1", overflowWrap: "anywhere" }}
 		>
-			<h3>{t("characterTheme.cardsTitle")}</h3>
+			<details
+				data-testid="character-card-section"
+				open={cardOpen}
+				onToggle={(event) => setCardOpen(event.currentTarget.open)}
+			>
+				<summary>
+					<h3 style={{ display: "inline" }}>
+						{t("characterTheme.cardsTitle")}
+					</h3>
+				</summary>
 			{webCards && (
 				<div className="character-card-actions" aria-busy={busy}>
 					<button
@@ -522,10 +630,17 @@ export function CharacterThemeSettings({
 					onClick={() =>
 						void run(async () => {
 							const next = library.filter((c) => c.id !== cardId);
+							const deletingActive =
+								loadConfig()?.uiPreferences?.b2cActiveCardId === cardId;
 							await onPreferences({
 								b2cCardLibrary: next,
-								...(loadConfig()?.uiPreferences?.b2cActiveCardId === cardId
-									? { b2cActiveCardId: undefined }
+								// 삭제한 카드로 계속 말하지 않는다. 사용자 페르소나로 돌아간다.
+								...(deletingActive
+									? {
+											b2cActiveCardId: undefined,
+											[CARD_PERSONA_KEY]: undefined,
+											[CARD_PERSONA_CARD_ID_KEY]: undefined,
+										}
 									: {}),
 							});
 							setLibrary(next);
@@ -539,6 +654,29 @@ export function CharacterThemeSettings({
 					{t("characterTheme.deleteCard")}
 				</button>
 			)}
+			{typeof loadConfig()?.uiPreferences?.b2cActiveCardId === "string" &&
+				loadConfig()?.uiPreferences?.b2cActiveCardId !== "" && (
+					<button
+						type="button"
+						disabled={busy}
+						data-testid="charcard-release-btn"
+						onClick={() =>
+							void run(async () => {
+								await onPreferences({
+									b2cActiveCardId: undefined,
+									[CARD_PERSONA_KEY]: undefined,
+									[CARD_PERSONA_CARD_ID_KEY]: undefined,
+								});
+								setCardId("");
+								setCard(null);
+								setOriginalCard(null);
+								setStatus(t("characterTheme.cardReleased"));
+							})
+						}
+					>
+						{t("characterTheme.releaseCard")}
+					</button>
+				)}
 			{!webCards && (
 				<>
 					<label htmlFor="character-card-file">{t("characterTheme.importCard")}</label>
@@ -1043,7 +1181,30 @@ export function CharacterThemeSettings({
 					{!webCards && applyButton}
 				</div>
 			)}
-			<h3>{t("characterTheme.themesTitle")}</h3>
+				<p className="settings-hint" data-testid="charcard-face-note">
+					{t("characterTheme.faceNote")}{" "}
+					<button
+						type="button"
+						className="voice-preview-btn"
+						disabled={busy}
+						onClick={openThemeSection}
+					>
+						{t("characterTheme.openThemeSection")}
+					</button>
+				</p>
+			</details>
+			<details
+				ref={themeSectionRef}
+				id="character-theme-section"
+				data-testid="character-theme-section"
+				open={themeOpen}
+				onToggle={(event) => setThemeOpen(event.currentTarget.open)}
+			>
+				<summary>
+					<h3 style={{ display: "inline" }}>
+						{t("characterTheme.themesTitle")}
+					</h3>
+				</summary>
 			<p className="settings-hint">{t("characterTheme.themesHint")}</p>
 			<div
 				className="character-theme-studio-cta"
@@ -1141,9 +1302,43 @@ export function CharacterThemeSettings({
 				}
 			>
 				{t("characterTheme.saveTheme")}
+			</button>{" "}
+			<button
+				type="button"
+				className="voice-preview-btn"
+				data-testid="character-theme-naia-import-btn"
+				disabled={busy || themes.length >= 30}
+				onClick={() => themeFileInputRef.current?.click()}
+			>
+				{t("characterTheme.naiaImport")}
 			</button>
+			<input
+				ref={themeFileInputRef}
+				type="file"
+				accept=".naia,.json,application/json"
+				hidden
+				data-testid="character-theme-naia-file-input"
+				onChange={(event) => {
+					const file = event.target.files?.[0] ?? null;
+					event.target.value = "";
+					if (!file) return;
+					void importThemeFile(file);
+				}}
+			/>
 			{themes.length === 0 ? (
-				<p>{t("characterTheme.noThemes")}</p>
+				<p>
+					{t("characterTheme.noThemes")}{" "}
+					{onOpenAvatarTab && (
+						<button
+							type="button"
+							className="voice-preview-btn"
+							disabled={busy}
+							onClick={onOpenAvatarTab}
+						>
+							{t("characterTheme.goAvatar")}
+						</button>
+					)}
+				</p>
 			) : (
 				<>
 					<label htmlFor="character-theme-select">
@@ -1240,6 +1435,7 @@ export function CharacterThemeSettings({
 			)}
 			{!webCards && status && <output style={{ display: "block" }}>{status}</output>}
 			{!webCards && error && <p role="alert">{error}</p>}
+			</details>
 		</section>
 	);
 }
