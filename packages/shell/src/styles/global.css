@@ -14195,3 +14195,35 @@ body.resizing-col * {
 	font-size: calc(12px * var(--ui-font-scale, 1));
 	color: var(--cream-dim, var(--cream));
 }
+
+/* Persona tab: AI side / user side groups, spacing under the "persona off" hint, save notice. */
+.settings-persona-form {
+	margin-top: 16px;
+}
+
+.settings-persona-group {
+	margin-bottom: 8px;
+}
+
+.settings-persona-group-title {
+	margin: 4px 0 10px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	font-weight: 600;
+	color: var(--latte);
+}
+
+.settings-persona-group + .settings-persona-group {
+	margin-top: 16px;
+	border-top: 1px solid var(--espresso-light);
+	padding-top: 12px;
+}
+
+.settings-persona-save-notice {
+	margin-top: 8px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	color: var(--cream-dim, var(--cream));
+}
+
+.settings-persona-save-notice--error {
+	color: #ff6b6b;
+}

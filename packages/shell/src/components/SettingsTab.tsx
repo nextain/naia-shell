@@ -936,6 +936,19 @@ export function resolveSettingsTabTtsProvider(params: {
 	return params.configured ?? params.fallback ?? "edge";
 }
 
+type PersonaSaveOverrides = {
+	agentName?: string;
+	userName?: string;
+	honorific?: string;
+	speechStyle?: string;
+	persona?: string;
+	personality?: string;
+	tone?: string;
+	rules?: string;
+	greeting?: string;
+	personaDisabled?: boolean;
+};
+
 export function SettingsTab() {
 	const localeHydrating = useSyncExternalStore(
 		subscribeNaiaConfigHydration,
@@ -1345,6 +1358,7 @@ export function SettingsTab() {
 	);
 	// 저장이 화면에 반영됐는지 한 줄로 알린다.
 	const [personaSavedAt, setPersonaSavedAt] = useState("");
+	const [personaSaveError, setPersonaSaveError] = useState(false);
 	const [personaDisabled, setPersonaDisabled] = useState(
 		existing?.personaDisabled ?? false,
 	);
@@ -4919,18 +4933,21 @@ export function SettingsTab() {
 		setSyncDialogOnlineConfig(null);
 	}
 
-	function savePersonaFields(overrides?: {
-		agentName?: string;
-		userName?: string;
-		honorific?: string;
-		speechStyle?: string;
-		persona?: string;
-		personality?: string;
-		tone?: string;
-		rules?: string;
-		greeting?: string;
-		personaDisabled?: boolean;
-	}) {
+	function savePersonaFields(overrides?: PersonaSaveOverrides) {
+		try {
+			savePersonaFieldsUnsafe(overrides);
+		} catch {
+			setPersonaSavedAt("");
+			setPersonaSaveError(true);
+		}
+	}
+
+	function savePersonaFieldsUnsafe(overrides?: PersonaSaveOverrides) {
+		setPersonaSaveError(false);
+		const failAsync = () => {
+			setPersonaSavedAt("");
+			setPersonaSaveError(true);
+		};
 		const cfg = loadConfig();
 		if (!cfg) return;
 		const disabled = overrides?.personaDisabled ?? personaDisabled;
@@ -4968,7 +4985,7 @@ export function SettingsTab() {
 				{ userPersona: draft.persona ?? "" },
 			);
 			saveConfig(updated);
-			void writeNaiaConfig(updated as unknown as Record<string, unknown>);
+			writeNaiaConfig(updated as unknown as Record<string, unknown>).catch(failAsync);
 			// 화면 값도 비운다. 저장 버튼이 낡은 값으로 되살리지 않게 한다.
 			setUserName("");
 			setHonorific("");
@@ -5002,7 +5019,7 @@ export function SettingsTab() {
 			{ ...fieldValues, agentName: restored.agentName ?? "" },
 		);
 		saveConfig(updated);
-		void writeNaiaConfig(updated as unknown as Record<string, unknown>);
+		writeNaiaConfig(updated as unknown as Record<string, unknown>).catch(failAsync);
 		// 백업에서 돌아온 값이면 화면에도 반영한다.
 		setAgentName(restored.agentName ?? "");
 		setUserName(restored.userName ?? "");
@@ -6441,6 +6458,10 @@ export function SettingsTab() {
 								{t("settings.personaExampleHint")}
 							</div>
 						</div>
+						<div className="settings-persona-group" data-testid="persona-group-ai">
+							<div className="settings-persona-group-title">
+								{t("settings.personaAiSection")}
+							</div>
 						<div className="settings-field">
 							<label htmlFor="persona-field-name">{t("settings.agentName")}</label>
 							<input
@@ -6471,56 +6492,28 @@ export function SettingsTab() {
 							/>
 							<div className="settings-hint">{t("settings.personaPersonalityHint")}</div>
 						</div>
-						<div className="settings-field">
-							<label htmlFor="persona-user-name">{t("settings.userName")}</label>
-							<input
-								id="persona-user-name"
-								type="text"
-								className="settings-input"
-								value={userName}
-								disabled={personaDisabled}
-								onChange={(e) => setUserName(e.target.value)}
-								onBlur={(e) => savePersonaFields({ userName: e.target.value })}
-							/>
-						</div>
 						{FORMALITY_LOCALES.has(locale) && (
-							<>
-								<div className="settings-field">
-									<label>{t("settings.honorific")}</label>
-									<input
-										type="text"
-										className="settings-input"
-										value={honorific}
-										disabled={personaDisabled}
-										onChange={(e) => setHonorific(e.target.value)}
-										onBlur={(e) =>
-											savePersonaFields({ honorific: e.target.value })
-										}
-										placeholder={t("onboard.speechStyle.honorificPlaceholder")}
-									/>
-								</div>
-								<div className="settings-field">
-									<label>{t("settings.speechStyle")}</label>
-									<select
-										className="settings-select"
-										data-testid="settings-speech-style"
-										value={speechStyle}
-										disabled={personaDisabled}
-										data-usage-event="settings-tab.set-speech-style-33.select"
-										onChange={(e) => {
-											setSpeechStyle(e.target.value);
-											savePersonaFields({ speechStyle: e.target.value });
-										}}
-									>
-										<option value="casual">
-											{t("onboard.speechStyle.casual")} (Casual)
-										</option>
-										<option value="formal">
-											{t("onboard.speechStyle.formal")} (Formal)
-										</option>
-									</select>
-								</div>
-							</>
+						<div className="settings-field">
+							<label>{t("settings.speechStyle")}</label>
+							<select
+								className="settings-select"
+								data-testid="settings-speech-style"
+								value={speechStyle}
+								disabled={personaDisabled}
+								data-usage-event="settings-tab.set-speech-style-33.select"
+								onChange={(e) => {
+									setSpeechStyle(e.target.value);
+									savePersonaFields({ speechStyle: e.target.value });
+								}}
+							>
+								<option value="casual">
+									{t("onboard.speechStyle.casual")}
+								</option>
+								<option value="formal">
+									{t("onboard.speechStyle.formal")}
+								</option>
+							</select>
+						</div>
 						)}
 
 						<div className="settings-field">
@@ -6536,7 +6529,13 @@ export function SettingsTab() {
 								onChange={(e) => setPersonaTone(e.target.value)}
 								onBlur={(e) => savePersonaFields({ tone: e.target.value })}
 							/>
-							<div className="settings-hint">{t("settings.personaToneHint")}</div>
+							<div className="settings-hint">
+								{t(
+									FORMALITY_LOCALES.has(locale)
+										? "settings.personaToneHint"
+										: "settings.personaToneHintPlain",
+								)}
+							</div>
 						</div>
 						<div className="settings-field">
 							<label htmlFor="persona-field-rules">{t("settings.personaRules")}</label>
@@ -6567,6 +6566,43 @@ export function SettingsTab() {
 								onBlur={(e) => savePersonaFields({ greeting: e.target.value })}
 							/>
 							<div className="settings-hint">{t("settings.personaGreetingHint")}</div>
+						</div>
+						</div>
+						<div className="settings-persona-group" data-testid="persona-group-user">
+							<div className="settings-persona-group-title">
+								{t("settings.personaUserSection")}
+							</div>
+						<div className="settings-field">
+							<label htmlFor="persona-user-name">{t("settings.userName")}</label>
+							<input
+								id="persona-user-name"
+								data-testid="persona-user-name"
+								type="text"
+								className="settings-input"
+								value={userName}
+								disabled={personaDisabled}
+								onChange={(e) => setUserName(e.target.value)}
+								onBlur={(e) => savePersonaFields({ userName: e.target.value })}
+							/>
+						</div>
+						{FORMALITY_LOCALES.has(locale) && (
+						<div className="settings-field">
+							<label htmlFor="persona-honorific">{t("settings.honorific")}</label>
+							<input
+								id="persona-honorific"
+								data-testid="persona-honorific"
+								type="text"
+								className="settings-input"
+								value={honorific}
+								disabled={personaDisabled}
+								onChange={(e) => setHonorific(e.target.value)}
+								onBlur={(e) =>
+									savePersonaFields({ honorific: e.target.value })
+								}
+								placeholder={t("onboard.speechStyle.honorificPlaceholder")}
+							/>
+						</div>
+						)}
 						</div>
 						<details
 							className="settings-persona-advanced"
@@ -6617,10 +6653,24 @@ export function SettingsTab() {
 								</div>
 
 						</details>
-						{personaSavedAt && (
-							<div className="settings-hint" data-testid="persona-saved-at">
-								{t("settings.personaSavedAt", { time: personaSavedAt })}
+						{personaSaveError ? (
+							<div
+								className="settings-persona-save-notice settings-persona-save-notice--error"
+								role="alert"
+								data-testid="persona-save-error"
+							>
+								{t("settings.personaSaveError")}
 							</div>
+						) : (
+							personaSavedAt && (
+								<div
+									className="settings-persona-save-notice"
+									role="status"
+									data-testid="persona-save-status"
+								>
+									{t("settings.personaSaved")}
+								</div>
+							)
 						)}
 					</div>
 
