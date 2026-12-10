@@ -114,3 +114,9 @@
 - 인증 실패 판별은 stderr·JSONL 오류 프레임·구조화된 stdout 오류 프레임(`is_error`/`error`형 JSONL만 추출, 원문 prose 제외)만 보고 stdout 모델 출력은 보지 않으며, 낱말 경계(`\b`)를 둬 `max_tokens` 안의 `token`·단독 `access`·`session`·`auth` 에는 걸리지 않고 인증 낱말(auth/oauth/api key/credential/login/`authentication_error`·`authentication_failed`/`failed to authenticate`·`oauth … expired`/401·로그인)과 실패 낱말(invalid/expired/required/unauthorized/만료)이 같이 있을 때만 인정한다. `run/use … /login … authenticate`·`Please run /login`·`claude|codex|gemini login` 같은 CLI 로그인 안내는 참으로 보되, `npm/docker login` 같은 다른 도구 문장과 단독 `session … expired/required`(`session` 은 `X token … expired/invalid/revoked` 형태일 때만 인정)는 제외한다. 인증 실패가 아니면 종료값과 stderr 마지막 줄·구조화 stdout 오류 요약을 자세한 내용에 함께 보인다.
 - CLI 실행 파일이 없으면 승인 요청 전에 `adapter_unavailable` 로 바로 돌려준다(HTTP 424, relay 는 `chat_error`).
 - 셸 실패 카드는 `localBridgeErrorGuidance` 로 위 코드를 한국어·영어 안내로 보인다.
+
+## 인증 실패 턴의 말풍선·음성 읽기 (브리지+셸)
+
+- 만료 때 CLI 가 오류 글을 `assistant` 프레임으로 내보내도, 그 프레임에 프로토콜 오류 표시(`error` 필드·`is_error`·`is_api_error_message`)가 있으면 파서가 답 글 델타로 내보내지 않고 버린다. 문구(영어 원문) 일치는 쓰지 않으며, 턴의 종료 판정은 `result` 프레임의 오류 표시가 그대로 맡는다.
+- 셸은 `adapter_auth_required`·`adapter_unavailable` 로 끝난 턴에서 이미 흘러나온 오류 글을 말풍선 본문에 남기지 않고(자세한 내용에만 원래 실패 카드 문구가 보인다) 음성 읽기(TTS)로 보내지 않는다. 미설치 경로와 같은 카드-only·0회 읽기 동작이다. 그 밖의 오류는 부분 본문 보존(#572) 규칙을 그대로 둔다.
+- 회귀 시험: `packages/naia-bridge/test/claude-auth-error-bubble.test.ts` (4건: 오류 assistant 프레임 델타 0건·오류 result 뒤 델타 0건·SSE 영어 델타 0건·정상 턴 통과), `packages/shell/src/components/__tests__/ChatArea.bridge-auth-error.test.tsx` (3건: 말풍선 본문 한국어·영어 원문은 자세한 내용에만·실패 턴 TTS 0건·정상 턴 답변+읽기).
