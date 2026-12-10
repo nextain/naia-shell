@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { PersonaStoreConfig } from "../effective-persona";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reconcileExplicitLocalProfile } from "../config";
 import {
@@ -91,7 +92,7 @@ describe("config-seed (FR-VOICE.15)", () => {
 		expect(seed.persona).toBe(prefs.b2cCardPersona);
 		expect(prefs.b2cUserPersona).toBe("");
 		const { releaseCardFromConfig } = await import("../effective-persona");
-		expect(releaseCardFromConfig(seed as never).persona).toBeUndefined();
+		expect(releaseCardFromConfig(seed as PersonaStoreConfig).persona).toBeUndefined();
 	});
 
 	it("pins environmentAwareness to off and environmentTerminalInput to false in kiosk seed and applyKioskDemoMainModel while preserving them when kiosk is off", async () => {
