@@ -2058,6 +2058,7 @@ const englishCore = {
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Leave blank to use default workspace (comma-separated for multiple)",
 	"localBridge.desktopAllowExec": "Allow local command execution (--allow-exec)",
 	"localBridge.desktopAllowBrowser": "Allow local browser control (--allow-browser)",
+	"localBridge.manualApprovalNote": "Coding/browsing needs write/browser approval. Add --allow-exec for local command execution and --allow-browser for local browser control to the bridge start command. (e.g. npx @nextain/naia-bridge --allow-exec --allow-browser)",
 	"chat.approval.sessionAutoAllowed": "All execution approvals in this session will be allowed automatically.",
 } as const;
 

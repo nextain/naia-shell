@@ -826,6 +826,12 @@ export function LocalBridgeSettingsSection({
 								(zsh는 ~/.zshrc에 추가). Windows는 기존 안내 그대로
 								사용하세요.
 							</div>
+							<div
+								className="settings-hint"
+								data-testid="local-bridge-manual-approval-note"
+							>
+								{t("localBridge.manualApprovalNote")}
+							</div>
 						</div>
 					)}
 				</div>

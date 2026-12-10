@@ -53,7 +53,12 @@ describe("bridge 202 approval handler (web card chain)", () => {
 		const calls: Array<{ url: string; init?: RequestInit }> = [];
 		const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 			calls.push({ url, init });
-			if (url.endsWith("/v1/chat/stream") && !init?.headers) {
+			const headers = init?.headers as Record<string, string> | undefined;
+			const sentToken =
+				typeof headers?.["X-Naia-Approval-Token"] === "string"
+					? headers["X-Naia-Approval-Token"]
+					: "";
+			if (url.endsWith("/v1/chat/stream") && !sentToken) {
 				return jsonResponse({
 					approvalId: "appr-web-1",
 					challengeId: "ch-web-1",
@@ -77,14 +82,17 @@ describe("bridge 202 approval handler (web card chain)", () => {
 			return jsonResponse({ ok: true, reply: "done" });
 		});
 
+		const handlerOpts = {
+			baseUrl: "http://127.0.0.1:3940",
+			token: "tok-test",
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		};
 		const pending = fetchWithLocalBridgeApproval(
 			"http://127.0.0.1:3940/v1/chat/stream",
 			{ method: "POST", headers: {}, body: "{}" },
 			{
 				fetchImpl: fetchMock as unknown as typeof fetch,
-				onApprovalRequired: createDefaultBridgeApprovalHandler({
-					fetchImpl: fetchMock as unknown as typeof fetch,
-				}),
+				onApprovalRequired: createDefaultBridgeApprovalHandler(handlerOpts),
 			},
 		);
 		const manager = getSharedChatCodeApprovalManager();
@@ -125,6 +133,8 @@ describe("bridge 202 approval handler (web card chain)", () => {
 		});
 
 		const handler = createDefaultBridgeApprovalHandler({
+			baseUrl: "http://127.0.0.1:3940",
+			token: "tok-test",
 			fetchImpl: fetchMock as unknown as typeof fetch,
 		});
 		const decided = handler(challenge(Date.now() + 60_000));
@@ -163,6 +173,8 @@ describe("bridge 202 approval handler (web card chain)", () => {
 		});
 
 		const handler = createDefaultBridgeApprovalHandler({
+			baseUrl: "http://127.0.0.1:3940",
+			token: "tok-test",
 			fetchImpl: fetchMock as unknown as typeof fetch,
 		});
 		const resolution = await handler(challenge(Date.now() + 40));

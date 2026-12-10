@@ -119,6 +119,7 @@ describe("ChatArea mid-turn follow-up send (bridge follow-up loss)", () => {
 				model: "gemini-2.5-flash",
 			}),
 		);
+		localStorage.setItem("naia-adk-path", "/tmp/chat-area-test-adk");
 		setWebAssetsModeForTests(false);
 	});
 
@@ -133,6 +134,7 @@ describe("ChatArea mid-turn follow-up send (bridge follow-up loss)", () => {
 		vi.mocked(cancelChat).mockClear();
 		setWebAssetsModeForTests(null);
 		localStorage.removeItem("naia-config");
+		localStorage.removeItem("naia-adk-path");
 		useChatStore.setState(useChatStore.getInitialState());
 	});
 

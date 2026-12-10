@@ -7596,7 +7596,7 @@ export function ChatArea({
 								LOCAL_BRIDGE_APPROVAL_SESSION_ID) &&
 						pendingChatApproval &&
 						input.trim()
-					) ? (
+					) && (
 						<button
 							type="button"
 							data-usage-event="chat-area.handle-cancel-streaming-9.click"
@@ -7608,22 +7608,24 @@ export function ChatArea({
 						>
 							■
 						</button>
-					) : (
-						<button
-							type="button"
-							data-usage-event="chat-area.handle-send-10.click"
-							onPointerDown={(e) => e.preventDefault()}
-							onMouseDown={(e) => e.preventDefault()}
-							onClick={() => handleSend()}
-							disabled={
-								!input.trim() || webSendBlocked || characterTransitionPending
-							}
-							aria-describedby={webSendBlocked ? "web-model-status" : undefined}
-							className="chat-send-btn"
-						>
-							↑
-						</button>
 					)}
+				{/* Mid-turn follow-ups queue via handleSend (messageQueue) instead of
+				    dying on a missing send target: the send button stays mounted
+				    while streaming so a click reaches handleSend. */}
+				<button
+					type="button"
+					data-usage-event="chat-area.handle-send-10.click"
+					onPointerDown={(e) => e.preventDefault()}
+					onMouseDown={(e) => e.preventDefault()}
+					onClick={() => handleSend()}
+					disabled={
+						!input.trim() || webSendBlocked || characterTransitionPending
+					}
+					aria-describedby={webSendBlocked ? "web-model-status" : undefined}
+					className="chat-send-btn"
+				>
+					↑
+				</button>
 				</div>
 			</div>
 			{showNoAuthModal && (
