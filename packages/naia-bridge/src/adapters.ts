@@ -400,14 +400,16 @@ const MAX_LINE_BUFFER_CHARS = 512 * 1024;
 const MAX_STDERR_LINE_BUF_CHARS = 4096;
 
 const CLI_AUTH_FAILURE_RES: RegExp[] = [
-	/\b401\b[^\n]{0,40}unauthori[sz]ed/i,
-	/unauthori[sz]ed[^\n]{0,40}\b401\b/i,
-	/authentication[_ ]error/i,
-	/invalid (?:api key|x-api-key|authentication|credentials)/i,
-	/not (?:logged|signed) in/i,
-	/please (?:run|re-?run|log ?in|sign in)[^\n]{0,30}(?:\/login|\blogin\b)/i,
-	/(?:oauth|access|refresh|auth(?:entication)?|api[ -]?key|session|credential)[^\n]{0,40}token[^\n]{0,40}(?:expired|invalid|revoked)/i,
-	/(?:login|session|credentials?)[^\n]{0,20}(?:expired|required)/i,
+	/\b401\b[^\n]{0,40}\bunauthori[sz]ed\b/i,
+	/\bunauthori[sz]ed\b[^\n]{0,40}\b401\b/i,
+	/\bauthentication[_ ]error\b/i,
+	/\binvalid\b[^\n]{0,10}\b(?:api[ -]?key|x-api-key|authentication|credentials?)\b/i,
+	/\bnot (?:logged|signed) in\b/i,
+	/\bplease (?:run|re-?run|log ?in|sign in)\b[^\n]{0,30}(?:\/login|\blogin\b)/i,
+	/\b(?:oauth|access|refresh|auth(?:entication)?|api[ -]?key|session|credentials?)\b[^\n]{0,40}\btoken\b[^\n]{0,40}\b(?:expired|invalid|revoked)\b/i,
+	/\b(?:login|session|credentials?)\b[^\n]{0,20}\b(?:expired|required)\b/i,
+	/(?:run|use)\b[^\n]{0,20}\blogin\b[^\n]{0,30}\bauthenticat/i,
+	/로그인[^\n]{0,20}만료/,
 ];
 
 /** True when CLI stderr/JSONL text indicates an expired, missing or rejected login. */
