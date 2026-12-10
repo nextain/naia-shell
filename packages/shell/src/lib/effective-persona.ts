@@ -59,18 +59,17 @@ export function resolveEffectivePersona(
 }
 
 /**
- * 카드 적용 페이로드에서 사용자 페르소나 칸을 지운다. 카드 적용·편집·해제
- * 경로는 이 함수를 거쳐 `persona`·`agentName`·`personaDisabled`를 파일에
- * 쓰지 않는다. `uiPreferences`(라이브러리·활성 카드·카드 역할)는 유지한다.
+ * 카드 적용 페이로드에서 사용자 페르소나 칸(`persona`)만 지운다. 카드
+ * 적용·편집·해제 경로는 이 함수를 거쳐 `persona`를 파일에 쓰지 않는다.
+ * `agentName`·`personaDisabled`(카드 켜짐)과 `uiPreferences`(라이브러리·
+ * 활성 카드·카드 역할)는 기존 계약대로 유지한다.
  */
-export function withoutCardOverwrite<T extends object>(
+export function withoutPersonaOverwrite<T extends object>(
 	patch: T,
-): Omit<T, "persona" | "agentName" | "personaDisabled"> {
+): Omit<T, "persona"> {
 	const clone: Record<string, unknown> = { ...(patch as Record<string, unknown>) };
 	delete clone.persona;
-	delete clone.agentName;
-	delete clone.personaDisabled;
-	return clone as Omit<T, "persona" | "agentName" | "personaDisabled">;
+	return clone as Omit<T, "persona">;
 }
 
 export const PERSONA_BACKUP_KEY = "b2cPersonaBackup" as const;

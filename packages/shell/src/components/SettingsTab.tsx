@@ -282,7 +282,7 @@ import {
 	backupPersonaForDisable,
 	personaLooksCardDerived,
 	restorePersonaAfterEnable,
-	withoutCardOverwrite,
+	withoutPersonaOverwrite,
 } from "../lib/effective-persona";
 import { CharacterThemeSettings } from "./CharacterThemeSettings";
 import {
@@ -6405,7 +6405,8 @@ export function SettingsTab() {
 							onCard={async (patch, theme, cardRole) => {
 								// 카드 적용은 사용자 페르소나 칸을 덮어쓰지 않는다.
 								// 카드 역할은 별도 값(b2cCardPersona)에만 둔다.
-								const rest = withoutCardOverwrite(patch);
+								// 이름·personaDisabled는 기존 계약대로 카드 값을 쓴다.
+								const rest = withoutPersonaOverwrite(patch);
 								const basePrefs =
 									(rest.uiPreferences as Record<string, unknown> | undefined) ??
 									{};
@@ -6424,12 +6425,14 @@ export function SettingsTab() {
 								const next = { ...rest, personaDisabled: false, uiPreferences };
 								if (theme) await applyCharacterTheme(theme, next);
 								else await persistCharacterSettings(next);
+								setAgentName(patch.agentName ?? "");
 								setPersonaDisabled(false);
 							}}
-							onCardEdit={(_patch, _cardRole) => {
+							onCardEdit={(patch, _cardRole) => {
 								// 카드 편집 중에도 사용자 페르소나 값은 그대로 둔다.
-								void _patch;
 								void _cardRole;
+								if (patch.agentName !== undefined)
+									setAgentName(patch.agentName);
 								setPersonaDisabled(false);
 							}}
 							onOpenAvatarTab={() => setActiveSettingsTab("avatar")}

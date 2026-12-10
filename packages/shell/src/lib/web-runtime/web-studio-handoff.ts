@@ -23,7 +23,7 @@ import {
 	readCharacterLibrary,
 	readCharacterThemes,
 } from "../character-theme";
-import { withoutCardOverwrite } from "../effective-persona";
+import { withoutPersonaOverwrite } from "../effective-persona";
 import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { getLocale } from "../i18n";
 import { Logger } from "../logger";
@@ -871,7 +871,7 @@ export async function applyNormalizedCharacterCardToWebShell(
 
 	// 스튜디오 카드 적용도 사용자 페르소나 칸을 덮어쓰지 않는다. 카드
 	// 역할은 별도 값에 두고, 기존 페르소나 값은 그대로 보존한다.
-	const cardStripped = withoutCardOverwrite(patch);
+	const cardStripped = withoutPersonaOverwrite(patch);
 	const nextConfig: AppConfig = {
 		provider: existing?.provider || "webllm",
 		model: existing?.model || WEB_LLM_MODEL_ID,

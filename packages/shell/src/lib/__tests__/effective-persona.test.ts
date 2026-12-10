@@ -7,7 +7,7 @@ import {
 	personaLooksCardDerived,
 	resolveEffectivePersona,
 	restorePersonaAfterEnable,
-	withoutCardOverwrite,
+	withoutPersonaOverwrite,
 } from "../effective-persona";
 import { parseNaiaThemeImport } from "../naia-theme-import";
 import { buildSystemPrompt } from "../persona";
@@ -108,7 +108,7 @@ describe("persona fix RED: card role must not destroy user persona", () => {
 		);
 	});
 
-	it("card apply payload never carries persona fields", () => {
+	it("card apply payload never carries the persona field", () => {
 		const parsed = parseCharacterCardJsonText(
 			JSON.stringify({
 				spec: "chara_card_v2",
@@ -121,13 +121,13 @@ describe("persona fix RED: card role must not destroy user persona", () => {
 		if (!parsed.ok) return;
 		const { patch } = characterCardPatch(parsed.card, "루크", "ko");
 		expect(patch.persona.length).toBeGreaterThan(0);
-		const stripped = withoutCardOverwrite({
+		const stripped = withoutPersonaOverwrite({
 			...patch,
 			uiPreferences: { b2cActiveCardId: "card-1" },
 		});
 		expect("persona" in stripped).toBe(false);
-		expect("agentName" in stripped).toBe(false);
-		expect("personaDisabled" in stripped).toBe(false);
+		expect(stripped.agentName).toBe(patch.agentName);
+		expect(stripped.personaDisabled).toBe(false);
 		expect(
 			(stripped.uiPreferences as Record<string, unknown>).b2cActiveCardId,
 		).toBe("card-1");

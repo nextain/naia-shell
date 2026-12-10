@@ -31,7 +31,7 @@ import {
 	restoreOriginalCard,
 	updateNormalizedCard,
 } from "../lib/character-theme";
-import { withoutCardOverwrite } from "../lib/effective-persona";
+import { withoutPersonaOverwrite } from "../lib/effective-persona";
 import { parseNaiaThemeImport } from "../lib/naia-theme-import";
 import {
 	NAIA_WEB_BASE_URL,
@@ -262,7 +262,7 @@ export function CharacterThemeSettings({
 				[CARD_PERSONA_CARD_ID_KEY]: cardId,
 			};
 			const patch: Partial<AppConfig> = {
-				...withoutCardOverwrite(nextPreview.patch),
+				...withoutPersonaOverwrite(nextPreview.patch),
 				uiPreferences: nextUiPrefs,
 			};
 			saveConfig({
@@ -410,7 +410,7 @@ export function CharacterThemeSettings({
 		try {
 			// 사용자 페르소나 칸은 덮어쓰지 않는다. 카드 역할은 별도 값으로만 둔다.
 			await onCard({
-				...withoutCardOverwrite(preview.patch),
+				...withoutPersonaOverwrite(preview.patch),
 				uiPreferences: {
 					...loadConfig()?.uiPreferences,
 					b2cCardLibrary: next,
