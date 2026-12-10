@@ -579,3 +579,120 @@ describe("web-settings-assets review fixes (fx1)", () => {
 		expect(WebSettingsAssetImportError).toBeDefined();
 	});
 });
+
+describe("web-settings-assets light-tier NVA import", () => {
+	const FRAME_KEYS = ["closed", "a", "i", "u", "e", "o"] as const;
+
+	function buildLightNvaZipBytes(
+		opts: { omitFrame?: string; withStacked?: boolean } = {},
+	): Uint8Array<ArrayBuffer> {
+		const withStacked = opts.withStacked ?? true;
+		const frames = Object.fromEntries(
+			FRAME_KEYS.map((key) => [key, `speech_light/${key}.png`]),
+		);
+		const manifest = {
+			nva_version: "0.2",
+			canvas: { width: 720, height: 1280 },
+			animations: {
+				idle: { clip: "clips/idle.webm", loop: true, can_talk: false },
+			},
+			...(withStacked
+				? {
+						stacked_alpha: {
+							layout: "color-top-alpha-bottom",
+							clips: { "clips/idle.webm": "clips/idle.stacked.mp4" },
+						},
+					}
+				: {}),
+			speech_tier: "light",
+			speech_light: {
+				version: 1,
+				frames,
+				openness_scores: { a: 0.7256, i: 0.47, u: 0.5987, e: 0.5787, o: 0.687 },
+				anchor_box: { x: 302, y: 281, w: 115, h: 102 },
+			},
+		};
+		const entries: Record<string, Uint8Array> = {
+			"manifest.json": strToU8(JSON.stringify(manifest)),
+			"clips/idle.webm": strToU8("webm-idle-bytes"),
+		};
+		if (withStacked) entries["clips/idle.stacked.mp4"] = strToU8("mp4-bytes");
+		for (const key of FRAME_KEYS) {
+			if (`speech_light/${key}.png` === opts.omitFrame) continue;
+			entries[`speech_light/${key}.png`] = tinyPngBytes();
+		}
+		return new Uint8Array(zipSync(entries));
+	}
+
+	/** 실제 브라우저처럼 webm 만 열 수 있고 mp4·png 는 video 로 못 연다. */
+	function stubWebmOnlyVideo(webmOutcome: "loadeddata" | "error" = "loadeddata") {
+		vi.stubGlobal("URL", class extends URL {
+			static override createObjectURL = vi.fn(() => "blob:light-test");
+			static override revokeObjectURL = vi.fn();
+		});
+		vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockImplementation(
+			(type: string) => (type === "video/webm" ? "probably" : ""),
+		);
+		vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(
+			function (this: HTMLMediaElement) {
+				queueMicrotask(() => this.dispatchEvent(new Event(webmOutcome)));
+			},
+		);
+	}
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("imports a light-tier NVA whose speech_light frames are PNG images", async () => {
+		stubOpfs();
+		stubWebmOnlyVideo();
+		await expect(
+			importWebSettingsAsset(
+				"nva-files",
+				new File([buildLightNvaZipBytes({ withStacked: false })], "light.nva"),
+			),
+		).resolves.toBe(`${WEB_NVA_FILES_DIR}/light.nva`);
+	});
+
+	it("imports when the browser cannot open the stacked mp4 alternates but webm opens", async () => {
+		stubOpfs();
+		stubWebmOnlyVideo();
+		await expect(
+			importWebSettingsAsset(
+				"nva-files",
+				new File([buildLightNvaZipBytes()], "light-stacked.nva"),
+			),
+		).resolves.toBe(`${WEB_NVA_FILES_DIR}/light-stacked.nva`);
+	});
+
+	it("still rejects a light-tier NVA whose required webm is damaged", async () => {
+		const root = stubOpfs();
+		stubWebmOnlyVideo("error");
+		await expect(
+			importWebSettingsAsset(
+				"nva-files",
+				new File([buildLightNvaZipBytes()], "light-bad-webm.nva"),
+			),
+		).rejects.toMatchObject({ code: "invalid_nva" });
+		expect(root.dirs.has("naia-adk")).toBe(false);
+	});
+
+	it("fails with missing_clip when a speech_light frame image is absent from the ZIP", async () => {
+		stubOpfs();
+		stubWebmOnlyVideo();
+		await expect(
+			importWebSettingsAsset(
+				"nva-files",
+				new File(
+					[buildLightNvaZipBytes({ omitFrame: "speech_light/o.png" })],
+					"light-missing-frame.nva",
+				),
+			),
+		).rejects.toMatchObject({
+			code: "invalid_nva",
+			message: expect.stringContaining("nva_missing_clip:speech_light/o.png"),
+		});
+	});
+});
