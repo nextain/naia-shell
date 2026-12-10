@@ -584,7 +584,7 @@ describe("web-settings-assets light-tier NVA import", () => {
 	const FRAME_KEYS = ["closed", "a", "i", "u", "e", "o"] as const;
 
 	function buildLightNvaZipBytes(
-		opts: { omitFrame?: string; withStacked?: boolean } = {},
+		opts: { omitFrame?: string; withStacked?: boolean; extraClip?: string } = {},
 	): Uint8Array<ArrayBuffer> {
 		const withStacked = opts.withStacked ?? true;
 		const frames = Object.fromEntries(
@@ -595,6 +595,9 @@ describe("web-settings-assets light-tier NVA import", () => {
 			canvas: { width: 720, height: 1280 },
 			animations: {
 				idle: { clip: "clips/idle.webm", loop: true, can_talk: false },
+				...(opts.extraClip
+					? { wave: { clip: opts.extraClip, loop: false, can_talk: false } }
+					: {}),
 			},
 			...(withStacked
 				? {
@@ -616,6 +619,7 @@ describe("web-settings-assets light-tier NVA import", () => {
 			"manifest.json": strToU8(JSON.stringify(manifest)),
 			"clips/idle.webm": strToU8("webm-idle-bytes"),
 		};
+		if (opts.extraClip) entries[opts.extraClip] = strToU8("mov-bytes");
 		if (withStacked) entries["clips/idle.stacked.mp4"] = strToU8("mp4-bytes");
 		for (const key of FRAME_KEYS) {
 			if (`speech_light/${key}.png` === opts.omitFrame) continue;
@@ -674,6 +678,21 @@ describe("web-settings-assets light-tier NVA import", () => {
 			importWebSettingsAsset(
 				"nva-files",
 				new File([buildLightNvaZipBytes()], "light-bad-webm.nva"),
+			),
+		).rejects.toMatchObject({ code: "invalid_nva" });
+		expect(root.dirs.has("naia-adk")).toBe(false);
+	});
+
+	it("rejects a light-tier NVA whose required clip is a video the browser cannot open (.mov)", async () => {
+		const root = stubOpfs();
+		stubWebmOnlyVideo();
+		await expect(
+			importWebSettingsAsset(
+				"nva-files",
+				new File(
+					[buildLightNvaZipBytes({ withStacked: false, extraClip: "clips/wave.mov" })],
+					"light-bad-mov.nva",
+				),
 			),
 		).rejects.toMatchObject({ code: "invalid_nva" });
 		expect(root.dirs.has("naia-adk")).toBe(false);
