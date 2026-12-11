@@ -121,6 +121,12 @@
 - 셸은 `adapter_auth_required`·`adapter_unavailable` 로 끝난 턴에서 이미 흘러나온 오류 글을 말풍선 본문에 남기지 않고(자세한 내용에만 원래 실패 카드 문구가 보인다) 음성 읽기(TTS)로 보내지 않는다. 미설치 경로와 같은 카드-only·0회 읽기 동작이다. 그 밖의 오류는 부분 본문 보존(#572) 규칙을 그대로 둔다.
 - 회귀 시험: `packages/naia-bridge/test/claude-auth-error-bubble.test.ts` (4건: 오류 assistant 프레임 델타 0건·오류 result 뒤 델타 0건·SSE 영어 델타 0건·정상 턴 통과), `packages/shell/src/components/__tests__/ChatArea.bridge-auth-error.test.tsx` (3건: 말풍선 본문 한국어·영어 원문은 자세한 내용에만·실패 턴 TTS 0건·정상 턴 답변+읽기).
 
+## 모델 미확정 턴의 안내 (셸)
+
+- 저장된 모델이 없고 공급자 기본 모델도 비어 있으면, 셸은 하드코딩된 최후 모델 이름으로 요청을 보내지 않고 턴을 끝낸다. `ChatArea.tsx` 전송 경로의 두 최후 폴백을 삭제하고, `resolvedModel` 이 비면 요청 전에 안내 말풍선(번역 키 `chat.noModel`, 14개 로케일 표에 같은 키)을 띄우고 끝낸다. 공급자 기본 모델이 있는 보통 경로는 그대로 그 모델로 보낸다.
+- 이 안내는 음성으로 읽지 않는다. 로그인 필요 안내와 같은 조기 종료 방식에 인증 실패 턴의 문장 청커 우회를 더해 TTS에 넘기지 않는다(브리지 auth-terminal TTS 계약).
+- 회귀 시험: `packages/shell/src/components/__tests__/ChatArea.no-model-fallback.test.tsx` (3건: 미확정 시 무요청+안내+TTS 0건·저장된 모델 그대로 전송·공급자 기본 모델로 전송).
+
 ## error 조각 code 타입 계약 (셸)
 
 - `AgentResponseChunk` error 조각의 `code` 는 `WireErrorCode | (string & {})` 이다(`packages/shell/src/lib/types.ts`). 브리지가 실제로 넣는 값 — `adapter_auth_required`·`adapter_unavailable`·`turn_timeout`·`local_bridge_unpaired` 등 고정 코드와 서버 HTTP error 본문·SSE `data.code` 에서 온 임의 문자열(`serverCode`) — 이 그대로 도착하기 때문이다. emit 측은 `Record<string, unknown>` 으로 보내므로 닫힌 합집합은 다음 새 코드에 다시 깨진다.

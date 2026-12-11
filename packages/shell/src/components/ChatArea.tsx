@@ -3842,12 +3842,13 @@ export function ChatArea({
 		// Skip validation for providers with dynamic models (e.g. Ollama — empty static model list).
 		// The active local engine can differ from the workspace preference.
 		const runningWebModel = getWebModelStatus();
+		// No hardcoded last-resort model name: when nothing is saved and the
+		// provider has no default, the turn ends with guidance below.
 		const savedModel =
 			(usesWebAgentCore() && activeProvider === "webllm" && runningWebModel.phase === "ready"
 				? runningWebModel.model
 				: configuredModel) ||
-			getDefaultLlmModel(activeProvider) ||
-			"gemini-2.5-flash";
+			getDefaultLlmModel(activeProvider);
 		const providerMeta = getLlmProvider(activeProvider);
 		const hasDynamicModels = providerMeta && providerMeta.models.length === 0;
 		// The gateway catalog is populated asynchronously, so a model selected
@@ -3865,9 +3866,25 @@ export function ChatArea({
 			!providerMeta ||
 			hasDynamicModels ||
 			providerMeta.models.some((m) => m.id === savedModel);
-		const resolvedModel =
-			(modelIsValid ? savedModel : getDefaultLlmModel(activeProvider)) ||
-			"gemini-2.5-flash";
+		const resolvedModel = modelIsValid
+			? savedModel
+			: getDefaultLlmModel(activeProvider);
+		if (!resolvedModel) {
+			// Neither a saved model nor a provider default exists: never send
+			// with a hardcoded name. Show guidance in the reply slot and end
+			// the turn. Like the login-required notice, this bypasses the
+			// sentence chunker so it is never read aloud (bridge
+			// auth-terminal TTS contract).
+			sentenceChunkerRef.current?.clear();
+			if (!pipelineActiveRef.current) sentenceChunkerRef.current = null;
+			ttsTextSyncRef.current.canonical = "";
+			const noModelNotice = t("chat.noModel");
+			settleInstalledAppReply("", noModelNotice);
+			useChatStore.getState().appendStreamChunk(noModelNotice);
+			useChatStore.getState().finishStreaming();
+			completeCurrentRequest(requestId);
+			return;
+		}
 		if (!modelIsValid) {
 			Logger.warn("ChatArea", "Model not valid for provider — using default", {
 				provider: activeProvider,
