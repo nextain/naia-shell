@@ -51,6 +51,10 @@ describe("claude argv carries the permission-prompt hook settings (라)", () => 
 		expect(argv[argv.indexOf("--settings") + 1]).toBe("/tmp/naia-perm-1.json");
 		expect(argv).not.toContain("--dangerously-skip-permissions");
 		expect(argv.join(" ")).not.toContain("bypassPermissions");
+		// Fail-closed pin (finding #4): never loosen the default -p permission
+		// mode, so a silent/missing hook can only fall back to deny, not allow.
+		expect(argv.join(" ")).not.toContain("--permission-mode");
+		expect(argv.join(" ")).not.toContain("acceptEdits");
 	});
 
 	it("leaves codex argv untouched (no --settings)", () => {
@@ -87,6 +91,7 @@ describe("hook settings + gating decide without asking when disabled (나·다)"
 		expect(JSON.stringify(settings)).toContain("perm-tok-1");
 		// Explicit decisions only; claude must not silently allow gated tools.
 		expect(JSON.stringify(settings)).not.toContain("--dangerously-skip-permissions");
+		expect(JSON.stringify(settings)).not.toContain("--permission-mode");
 	});
 
 	it("classifies hook tool names into exec/browser/other", () => {
@@ -154,7 +159,14 @@ describe("bridge permission round-trip: hook call -> SSE approval_request -> dec
 			handle = null;
 		}
 		if (stateDir) {
-			await fs.rm(stateDir, { recursive: true, force: true });
+			// Retry: under suite load the fake-claude child may still hold
+			// the directory briefly after handle.close() (finding #3).
+			await fs.rm(stateDir, {
+				recursive: true,
+				force: true,
+				maxRetries: 5,
+				retryDelay: 100,
+			});
 			stateDir = "";
 		}
 	});

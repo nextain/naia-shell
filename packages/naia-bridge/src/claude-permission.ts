@@ -8,7 +8,12 @@
  * entries invoke the bundled helper (`bin/naia-claude-permission.mjs`).
  * The helper asks the bridge over loopback with a per-turn token; the bridge
  * creates an approval and emits an SSE `approval_request` chunk the shell
- * already renders as a card. Timeout / disconnect / turn-cancel = deny.
+ * already renders as a card. Timeout / disconnect / turn-cancel observed by
+ * the helper prints deny (fail-closed). A Claude-side hook timeout or a hook
+ * child that fails to start is non-blocking in Claude Code, so then there is
+ * no helper output and Claude falls back to its own default `-p` permission
+ * flow (deny for gated tools, as before the bridge; finding #4). claude argv
+ * never sets `--permission-mode`, so that fallback cannot become allow.
  *
  * This module is pure (no I/O): settings-shape builders, hook tool
  * classification, and the local gating decision. Server re-validates every
@@ -222,16 +227,20 @@ export function buildClaudePermissionHelperCommand(options: {
 }
 
 /**
- * Default runnable helper for PreToolUse hook commands: the compiled file in
- * this package's `dist/`. No existence gate here (the file appears after
- * build); the hook child failing to start is a deny, never an allow.
+ * Default runnable helper for PreToolUse hook commands: the bundled entry
+ * script `bin/naia-claude-permission.mjs` (it imports the compiled file in
+ * this package's `dist/`). The bare `dist/claude-permission-helper.js`
+ * module must NOT be used here: it is a library with no stdin entrypoint,
+ * so running it directly stays silent and Claude falls back to its own
+ * default `-p` permission flow (the original silent deny, finding #1).
+ * No existence gate here (both files appear after build/packaging).
  */
 export function defaultClaudePermissionHelperPath(): string {
 	const packageRoot = path.resolve(
 		path.dirname(fileURLToPath(import.meta.url)),
 		"..",
 	);
-	return path.join(packageRoot, "dist", "claude-permission-helper.js");
+	return path.join(packageRoot, "bin", "naia-claude-permission.mjs");
 }
 
 export function formatHookAllow(): string {

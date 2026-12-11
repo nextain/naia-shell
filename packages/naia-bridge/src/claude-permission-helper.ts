@@ -6,7 +6,11 @@
  * local gates (fail-closed without asking), asks the bridge over loopback for
  * gated tools, long-polls for the shell decision, and prints a PreToolUse
  * allow/deny JSON document to stdout (exit 0 in all cases: deny is a
- * decision, not a crash). Any error, timeout, or missing decision = deny.
+ * decision, not a crash). Any error, timeout, or missing decision observed
+ * by this helper prints deny. (A hook timeout enforced by Claude Code itself
+ * kills this process, so no output is printed then; that case is non-blocking
+ * in Claude Code and falls back to its default permission flow — see
+ * `claude-permission.ts`, finding #4.)
  */
 import {
 	classifyClaudeHookTool,
