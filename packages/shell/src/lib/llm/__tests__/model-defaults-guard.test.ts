@@ -8,18 +8,20 @@
  * hcx- / qwen / voxcpm / whisper / omni / azure-realtime).
  *
  * Blessed locations (literals allowed):
- * - packages/shell/src/lib/llm/model-defaults.ts (TS single source of truth)
- * - packages/shell/src-tauri/src/model_defaults.rs (Rust single module)
+ * - packages/shell/src/lib/llm/model-defaults.ts (TS single source of truth,
+ *   including WebLLM in-browser chat ids and voice live/TTS defaults)
+ * - packages/shell/src-tauri/src/model_defaults.rs (Rust single module,
+ *   including STT whisper ids)
  * - packages/naia-bridge/src/model-defaults.ts (bridge single config)
- * - packages/shell/src/components/ChatArea.tsx (whole file: owned by
- *   alpha-shell-chat-fallback-1211; holds its 2 fallback lines plus
- *   voice-domain lines outside this task's scope — remove after merge)
+ * - packages/shell/src/components/ChatArea.tsx lines 3850/3870 only (owned by
+ *   alpha-shell-chat-fallback-1211; remove after merge)
  *
- * Out of scope (voice/STT engine wiring, not chat defaults): shell
- * voice/, stt/, tts/ dirs, webllm-model.ts, Rust stt_models.rs and
- * voice_cache.rs. Rust #[cfg(test)] modules and #[test] fns are tests
- * (inventory 다 classification). Test files, __tests__, i18n locales,
- * docs, comments, and dynamic template literals are excluded too.
+ * Narrow file-scoped exemptions (with reason inline): ChatArea voice-domain
+ * lines owned by the parallel worker (follow-up after merge), the UC1 harness
+ * fixture model, and a Rust checkpoint dir path. Rust #[cfg(test)] modules
+ * and #[test] fns are tests (inventory 다 classification). Test files,
+ * __tests__, i18n locales, docs, comments, and dynamic template literals are
+ * excluded too.
  *
  * Literals that match the family regex but provably are NOT model names
  * (Tauri IPC names, testids, CSS classes, i18n keys, capability tokens,
@@ -74,19 +76,16 @@ const CENTRAL_FILES = new Set([
 	"packages/shell/src/lib/llm/model-defaults.ts",
 	"packages/shell/src-tauri/src/model_defaults.rs",
 	"packages/naia-bridge/src/model-defaults.ts",
-	// Owned by parallel worker alpha-shell-chat-fallback-1211 — remove after merge.
-	"packages/shell/src/components/ChatArea.tsx",
 ]);
 
-/** Voice/STT engine wiring: model ids here are engine wiring, not chat defaults. */
-const VOICE_DOMAIN_PATHS = [
-	"packages/shell/src/lib/voice/",
-	"packages/shell/src/lib/stt/",
-	"packages/shell/src/lib/tts/",
-	"packages/shell/src/lib/web-runtime/webllm-model.ts",
-	"packages/shell/src-tauri/src/stt_models.rs",
-	"packages/shell/src-tauri/src/voice_cache.rs",
-];
+/**
+ * ChatArea fallback lines owned by parallel worker
+ * alpha-shell-chat-fallback-1211 — remove after merge.
+ * Only these two lines (literal + line key) are exempt.
+ */
+const CHAT_AREA_FALLBACK_LINES = new Set([3850, 3870]);
+const CHAT_AREA_PATH = "packages/shell/src/components/ChatArea.tsx";
+const CHAT_AREA_FALLBACK_LITERAL = "gemini-2.5-flash";
 
 /**
  * Quoted literals matching the family regex but provably NOT model names.
@@ -102,6 +101,7 @@ const NON_MODEL_GLOBAL = new Set(
 		"azure-voice-live",
 		"claude-code-cli",
 		"claude-code",
+		"llama.cpp",
 		// capability / engine tokens + substring-match operands (not literals)
 		"omni",
 		"whisper",
@@ -213,10 +213,21 @@ const NON_MODEL_FILE_SCOPED = new Set([
 	// voice-domain live-migration writes (S-scope 밖 voice wiring)
 	"packages/shell/src/lib/config.ts::azure-realtime",
 	"packages/shell/src/lib/web-runtime/local-bridge-client.ts::voxcpm2",
+	// ChatArea voice-domain lines owned by parallel worker
+	// alpha-shell-chat-fallback-1211 (follow-up after merge; see RESULT #2)
+	"packages/shell/src/components/ChatArea.tsx::azure-realtime",
+	"packages/shell/src/components/ChatArea.tsx::naia-0.9-omni-24g",
+	"packages/shell/src/components/ChatArea.tsx::huihui_ai/qwen3.5-abliterated:",
+	// UC1 trace harness fixture (ollama model input, not a product default)
+	"scripts/builds/uc1-trace-harness.mjs::gemma4",
+	// Rust checkpoint dir path, not a model id
+	"packages/shell/src-tauri/src/voice_cache.rs::checkpoints/voxcpm2_trt",
 ]);
 
+// Note: `llama`/`gemma` use \b so the `ollama` provider id (which contains
+// `llama`) is not flagged; only real llama/gemma model ids match.
 const FAMILY_RE =
-	/(gpt-|claude-|deepseek-|solar-|motif-|grok-|gemini-|qwen|voxcpm|whisper|hcx-|azure-realtime|\bhaiku\b|omni)/i;
+	/(gpt-|claude-|deepseek-|solar-|motif-|grok-|gemini-|qwen|voxcpm|whisper|hcx-|azure-realtime|\bhaiku\b|\bgemma|\bllama|omni)/i;
 
 /** Strip // and block comments while respecting string literals. */
 function stripComments(source: string): string {
@@ -323,7 +334,7 @@ function isExcludedPath(rel: string): boolean {
 	if (rel.includes("/locales/")) return true;
 	if (/(^|\.)test\.(m?[jt]s|[jt]sx?)$/.test(rel)) return true;
 	if (/\.spec\.(m?[jt]s|[jt]sx?)$/.test(rel)) return true;
-	return VOICE_DOMAIN_PATHS.some((p) => rel === p || rel.startsWith(p));
+	return false;
 }
 
 /** Structural non-models: model ids never look like these. */
@@ -363,6 +374,12 @@ function scanForModelLiterals(): Violation[] {
 					const literal = m[1] ?? m[2] ?? m[3] ?? "";
 					if (!literal || isStructuralNonModel(literal)) continue;
 					if (!FAMILY_RE.test(literal)) continue;
+					if (
+						rel === CHAT_AREA_PATH &&
+						literal === CHAT_AREA_FALLBACK_LITERAL &&
+						CHAT_AREA_FALLBACK_LINES.has(n + 1)
+					)
+						continue;
 					if (NON_MODEL_GLOBAL.has(literal.toLowerCase())) continue;
 					if (NON_MODEL_CASE_SENSITIVE.has(literal)) continue;
 					if (NON_MODEL_FILE_SCOPED.has(`${rel}::${literal}`)) continue;
@@ -395,6 +412,16 @@ describe("model-defaults guard", () => {
 			"gemini-3.5-flash-lite",
 		);
 		expect(modelDefaults.MIRROR_TRANSLATE_DEFAULT_MODEL).toBe("haiku");
+		// Finding #1: WebLLM in-browser chat ids live in the central file.
+		expect(modelDefaults.WEB_LLM_MODEL_ID).toBe("Qwen3.5-4B-q4f16_1-MLC");
+		expect(modelDefaults.WEB_LLM_FALLBACK_F32).toBe("Qwen3.5-4B-q4f32_1-MLC");
+		expect(modelDefaults.WEB_LLM_GEMMA_MODEL_ID).toBe(
+			"gemma3-1b-it-q4f16_1-MLC",
+		);
+		// Finding #1: voice live/TTS defaults live in the central file.
+		expect(modelDefaults.AZURE_REALTIME_VOICE_MODEL_ID).toBe("azure-realtime");
+		expect(modelDefaults.NAIA_OMNI_VOICE_MODEL_ID).toBe("naia-0.9-omni-24g");
+		expect(modelDefaults.VOXCPM2_TTS_MODEL_ID).toBe("voxcpm2");
 	});
 
 	it("holds every model-name literal in the central files", () => {
