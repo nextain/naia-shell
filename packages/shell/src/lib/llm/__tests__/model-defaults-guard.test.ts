@@ -78,14 +78,7 @@ const CENTRAL_FILES = new Set([
 	"packages/naia-bridge/src/model-defaults.ts",
 ]);
 
-/**
- * ChatArea fallback lines owned by parallel worker
- * alpha-shell-chat-fallback-1211 — remove after merge.
- * Only these two lines (literal + line key) are exempt.
- */
-const CHAT_AREA_FALLBACK_LINES = new Set([3850, 3870]);
 const CHAT_AREA_PATH = "packages/shell/src/components/ChatArea.tsx";
-const CHAT_AREA_FALLBACK_LITERAL = "gemini-2.5-flash";
 /**
  * ChatArea voice-domain lines owned by parallel worker
  * alpha-shell-chat-fallback-1211 — remove after merge (review finding #2:
@@ -94,10 +87,10 @@ const CHAT_AREA_FALLBACK_LITERAL = "gemini-2.5-flash";
  */
 const CHAT_AREA_VOICE_EXEMPT = new Map<number, string>([
 	[492, "azure-realtime"],
-	[5485, "azure-realtime"],
-	[6508, "azure-realtime"],
-	[6495, "naia-0.9-omni-24g"],
-	[3940, "huihui_ai/qwen3.5-abliterated:"],
+	[5502, "azure-realtime"],
+	[6525, "azure-realtime"],
+	[6512, "naia-0.9-omni-24g"],
+	[3957, "huihui_ai/qwen3.5-abliterated:"],
 ]);
 
 /**
@@ -379,12 +372,6 @@ function scanForModelLiterals(): Violation[] {
 					const literal = m[1] ?? m[2] ?? m[3] ?? "";
 					if (!literal || isStructuralNonModel(literal)) continue;
 					if (!FAMILY_RE.test(literal)) continue;
-					if (
-						rel === CHAT_AREA_PATH &&
-						literal === CHAT_AREA_FALLBACK_LITERAL &&
-						CHAT_AREA_FALLBACK_LINES.has(n + 1)
-					)
-						continue;
 					if (
 						rel === CHAT_AREA_PATH &&
 						CHAT_AREA_VOICE_EXEMPT.get(n + 1) === literal
