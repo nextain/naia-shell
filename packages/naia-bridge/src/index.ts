@@ -31,6 +31,7 @@ export {
 	CliAdapterRegistry,
 	type CliAgentAdapter,
 	type CliAgentAdapterCapabilities,
+	type CliInvocationOptions,
 	type CliInvocationRequest,
 	type CliOutputFormat,
 	type CliStdinMode,
@@ -40,6 +41,25 @@ export {
 	type DetectedCliAdapterDescriptor,
 	validateAdapterId,
 } from "./adapter-registry.js";
+export {
+	buildClaudePermissionHelperCommand,
+	buildClaudePermissionSettings,
+	type ClaudeApprovalEventPayload,
+	type ClaudeHookAction,
+	type ClaudeHookToolClass,
+	type ClaudeHookToolInput,
+	type ClaudeHookVerdict,
+	classifyClaudeHookTool,
+	type ClaudePermissionPolicy,
+	type ClaudePermissionSettingsOptions,
+	CLAUDE_PERMISSION_HOOK_MATCHERS,
+	decideClaudeHookAction,
+	defaultClaudePermissionHelperPath,
+	formatHookAllow,
+	formatHookDeny,
+	isPathInsideWorkspaceAllow,
+} from "./claude-permission.js";
+export { runClaudePermissionHelper } from "./claude-permission-helper.js";
 export {
 	type ApprovalCancelResult,
 	type ApprovalDecision,

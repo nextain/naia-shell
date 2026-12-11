@@ -9,7 +9,13 @@ import {
 	type CliInvocationOptions,
 	createBuiltinCliPresets,
 } from "./adapter-registry.js";
+import type { BridgeApprovalCoordinator } from "./approval.js";
 import { redactSecretString } from "./audit-log.js";
+import {
+	buildClaudePermissionHelperCommand,
+	buildClaudePermissionSettings,
+	type ClaudeApprovalEventPayload,
+} from "./claude-permission.js";
 import {
 	type DnsLookupFn,
 	validateModelName,
@@ -65,6 +71,12 @@ export interface TurnCallbacks {
 	onStatus?: (stage: string, summary: string, detail?: string) => void;
 	onStderr?: (text: string) => void;
 	onSessionId?: (sessionId: string) => void;
+	/**
+	 * Claude permission-prompt bridge (alpha-bridge-cli-approval-1211): fired
+	 * when the per-turn PreToolUse helper asks for a decision. The server
+	 * turns this into an SSE `approval_request` chunk for the shell card.
+	 */
+	onApprovalRequest?: (payload: ClaudeApprovalEventPayload) => void;
 }
 
 export interface FindExecutableOptions {
@@ -97,6 +109,17 @@ export interface ExecutionManagerOptions {
 	spawnImpl?: typeof spawn;
 	mcpEntrypoint?: string | null;
 	mcpStateDir?: string;
+	/**
+	 * Claude permission-prompt bridge (alpha-bridge-cli-approval-1211).
+	 * allowExec gates Write/Edit/Bash delegation; allowBrowser gates
+	 * WebFetch/WebSearch. When off, the hook helper denies immediately with
+	 * Korean guidance (no card, no bypass flags ever).
+	 */
+	allowExec?: boolean;
+	allowBrowser?: boolean;
+	approvalCoordinator?: BridgeApprovalCoordinator;
+	claudePermissionHelperPath?: string;
+	permissionHookTimeoutMs?: number;
 }
 
 const DEFAULT_PACKAGE_ROOT = path.resolve(
@@ -987,6 +1010,15 @@ export class ExecutionManager {
 	private readonly spawnImpl?: typeof spawn;
 	private readonly mcpEntrypoint?: string | null;
 	private readonly mcpStateDir?: string;
+	private readonly allowExec: boolean;
+	private readonly allowBrowser: boolean;
+	private readonly approvalCoordinator?: BridgeApprovalCoordinator;
+	private readonly claudePermissionHelperPath?: string;
+	private readonly permissionHookTimeoutMs: number;
+	private loopbackBaseUrl: string | null = null;
+	private readonly permissionTokens = new Map<string, { requestId: string; expiresAt: number }>();
+	private readonly approvalListeners = new Map<string, (payload: ClaudeApprovalEventPayload) => void>();
+	private readonly pendingPermissionApprovals = new Map<string, Set<string>>();
 
 	private readonly activeControllers = new Map<string, AbortController>();
 	private readonly authState = new Map<string, "ok" | "expired">();
@@ -1032,6 +1064,108 @@ export class ExecutionManager {
 		this.spawnImpl = options.spawnImpl;
 		this.mcpEntrypoint = options.mcpEntrypoint;
 		this.mcpStateDir = options.mcpStateDir;
+		// Same precedence as isExecEnabled/isBrowserEnabled (explicit flag, else env).
+		this.allowExec =
+			typeof options.allowExec === "boolean"
+				? options.allowExec
+				: effectiveEnv.NAIA_BRIDGE_ALLOW_EXEC === "1" ||
+					effectiveEnv.NAIA_BRIDGE_ALLOW_EXEC === "true";
+		this.allowBrowser =
+			typeof options.allowBrowser === "boolean"
+				? options.allowBrowser
+				: effectiveEnv.NAIA_BRIDGE_ALLOW_BROWSER === "1" ||
+					effectiveEnv.NAIA_BRIDGE_ALLOW_BROWSER === "true";
+		this.approvalCoordinator = options.approvalCoordinator;
+		this.claudePermissionHelperPath = options.claudePermissionHelperPath;
+		this.permissionHookTimeoutMs =
+			options.permissionHookTimeoutMs ?? options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+	}
+
+	/**
+	 * Loopback base URL of this bridge (set by the server after listen).
+	 * Passed to the claude permission helper so it can reach the bridge.
+	 */
+	setLoopbackBaseUrl(url: string | null): void {
+		this.loopbackBaseUrl = url;
+	}
+
+	/** Mint a per-turn permission token (loopback + single turn binding). */
+	mintPermissionToken(requestId: string): string {
+		this.prunePermissionTokens();
+		const token = crypto.randomUUID();
+		this.permissionTokens.set(token, {
+			requestId,
+			expiresAt: Date.now() + this.turnTimeoutMs + this.killGraceMs,
+		});
+		return token;
+	}
+
+	/** Resolve a per-turn permission token without consuming it (multi-tool turns). */
+	resolvePermissionToken(token: string): string | null {
+		const entry = this.permissionTokens.get(token);
+		if (!entry) return null;
+		if (Date.now() >= entry.expiresAt) {
+			this.permissionTokens.delete(token);
+			return null;
+		}
+		return entry.requestId;
+	}
+
+	private prunePermissionTokens(): void {
+		const now = Date.now();
+		for (const [token, entry] of this.permissionTokens) {
+			if (now >= entry.expiresAt) this.permissionTokens.delete(token);
+		}
+	}
+
+	private invalidateRequestTokens(requestId: string): void {
+		for (const [token, entry] of this.permissionTokens) {
+			if (entry.requestId === requestId) this.permissionTokens.delete(token);
+		}
+	}
+
+	registerApprovalListener(
+		requestId: string,
+		listener: (payload: ClaudeApprovalEventPayload) => void,
+	): void {
+		this.approvalListeners.set(requestId, listener);
+	}
+
+	unregisterApprovalListener(requestId: string): void {
+		this.approvalListeners.delete(requestId);
+	}
+
+	emitPermissionApprovalRequest(
+		requestId: string,
+		payload: Omit<ClaudeApprovalEventPayload, "requestId">,
+	): boolean {
+		const listener = this.approvalListeners.get(requestId);
+		if (!listener) return false;
+		listener({ ...payload, requestId });
+		return true;
+	}
+
+	trackPermissionApproval(requestId: string, approvalId: string): void {
+		let set = this.pendingPermissionApprovals.get(requestId);
+		if (!set) {
+			set = new Set();
+			this.pendingPermissionApprovals.set(requestId, set);
+		}
+		set.add(approvalId);
+	}
+
+	/** Fail-closed: cancel approvals that never got a decision when the turn ends. */
+	cancelPendingPermissionApprovals(requestId: string): void {
+		const set = this.pendingPermissionApprovals.get(requestId);
+		this.pendingPermissionApprovals.delete(requestId);
+		if (!set || !this.approvalCoordinator) return;
+		for (const approvalId of set) {
+			try {
+				this.approvalCoordinator.cancel(approvalId);
+			} catch {
+				// best effort
+			}
+		}
 	}
 
 	activeCount(): number {
@@ -1126,6 +1260,9 @@ export class ExecutionManager {
 		}, this.turnTimeoutMs);
 		timeout.unref();
 
+		if (callbacks.onApprovalRequest) {
+			this.registerApprovalListener(req.requestId, callbacks.onApprovalRequest);
+		}
 		try {
 			if (req.adapter === "local-openai") {
 				await this.runLocalOpenAi(req, callbacks, controller.signal);
@@ -1140,6 +1277,10 @@ export class ExecutionManager {
 				externalSignal.removeEventListener("abort", onExternalAbort);
 			}
 			this.activeControllers.delete(req.requestId);
+			// Fail-closed: no more decisions after the turn ends.
+			this.unregisterApprovalListener(req.requestId);
+			this.cancelPendingPermissionApprovals(req.requestId);
+			this.invalidateRequestTokens(req.requestId);
 		}
 	}
 
@@ -1172,6 +1313,39 @@ export class ExecutionManager {
 		const invocationOpts: CliInvocationOptions = {
 			allowAutoApprove: this.allowAutoApprove,
 		};
+
+		// Claude permission-prompt bridge (alpha-bridge-cli-approval-1211):
+		// per-turn PreToolUse hook settings (0600, deleted after the turn).
+		// Never combined with bypass flags; codex argv is untouched.
+		let tmpPermissionSettingsPath: string | null = null;
+		let permissionToken: string | null = null;
+		if (
+			adapter.id === "claude" &&
+			this.loopbackBaseUrl &&
+			this.claudePermissionHelperPath
+		) {
+			permissionToken = this.mintPermissionToken(req.requestId);
+			const helperCommand = buildClaudePermissionHelperCommand({
+				nodePath: process.execPath,
+				helperPath: this.claudePermissionHelperPath,
+				permissionToken,
+			});
+			tmpPermissionSettingsPath = path.join(
+				os.tmpdir(),
+				`naia-claude-perm-${process.pid}-${crypto.randomUUID()}.json`,
+			);
+			await fs.writeFile(
+				tmpPermissionSettingsPath,
+				JSON.stringify(
+					buildClaudePermissionSettings({
+						helperCommand,
+						hookTimeoutSec: Math.max(1, Math.ceil(this.permissionHookTimeoutMs / 1000)),
+					}),
+				),
+				{ encoding: "utf8", mode: 0o600 },
+			);
+			invocationOpts.permissionSettingsPath = tmpPermissionSettingsPath;
+		}
 		if (adapter.capabilities?.mcp === true && this.mcpEntrypoint !== null) {
 			mcpEntry =
 				typeof this.mcpEntrypoint === "string"
@@ -1226,6 +1400,13 @@ export class ExecutionManager {
 		if (mcpEntry) {
 			childEnv.NAIA_MCP_ENTRY = mcpEntry;
 		}
+		if (permissionToken && this.loopbackBaseUrl) {
+			childEnv.NAIA_PERMISSION_TOKEN = permissionToken;
+			childEnv.NAIA_BRIDGE_URL = this.loopbackBaseUrl;
+			childEnv.NAIA_WORKSPACES = JSON.stringify(this.workspaceAllow);
+			if (this.allowExec) childEnv.NAIA_ALLOW_EXEC = "1";
+			if (this.allowBrowser) childEnv.NAIA_ALLOW_BROWSER = "1";
+		}
 		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 
 		const jsonlParser =
@@ -1251,6 +1432,9 @@ export class ExecutionManager {
 		} finally {
 			if (tmpMcpConfigPath) {
 				await fs.unlink(tmpMcpConfigPath).catch(() => {});
+			}
+			if (tmpPermissionSettingsPath) {
+				await fs.unlink(tmpPermissionSettingsPath).catch(() => {});
 			}
 		}
 	}

@@ -1380,6 +1380,53 @@ export function createLocalBridgeAgent(
 							summary: text,
 						});
 					}
+				} else if (eventName === "approval_request") {
+					// Claude permission-prompt bridge (alpha-bridge-cli-approval-1211):
+					// mid-turn hook approval -> shared web card via the same
+					// onApprovalRequired chain as the 202 path. Fire-and-forget:
+					// the bridge helper observes the posted decision. Fail-closed
+					// on handler errors (the helper denies on timeout anyway).
+					const approvalId =
+						typeof data.approvalId === "string" ? data.approvalId.trim() : "";
+					if (approvalId && deps.onApprovalRequired) {
+						const challenge = {
+							approvalId,
+							challengeId:
+								typeof data.challengeId === "string" && data.challengeId.trim()
+									? data.challengeId.trim()
+									: approvalId,
+							approvalCode:
+								typeof data.approvalCode === "string" ? data.approvalCode : "",
+							status: "pending" as const,
+							tool:
+								typeof data.tool === "string" && data.tool.trim()
+									? data.tool.trim()
+									: "local_bridge",
+							summary:
+								typeof data.summary === "string" && data.summary.trim()
+									? data.summary.trim()
+									: "Approval required for local bridge request",
+							riskTier: (data.riskTier === "destructive"
+								? "destructive"
+								: "standard") as "destructive" | "standard",
+							digest: "",
+							expiresAt:
+								typeof data.expiresAt === "number" ? data.expiresAt : 0,
+						};
+						recordVivariSessionEvent({
+							kind: "command",
+							summary: t("localBridge.approvalRequired", {
+								summary: challenge.summary,
+							}),
+						});
+						void (async () => {
+							try {
+								await deps.onApprovalRequired!(challenge);
+							} catch {
+								// fail-closed on the bridge side; nothing to emit here
+							}
+						})();
+					}
 				} else if (eventName === "delta") {
 					const text = typeof data.text === "string" ? data.text : "";
 					if (text.length > 0) {

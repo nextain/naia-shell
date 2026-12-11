@@ -23,6 +23,13 @@ export interface CliInvocationOptions {
 	mcpConfigPath?: string;
 	mcpServerCommand?: string;
 	mcpServerArgs?: string[];
+	/**
+	 * Claude permission-prompt hook settings file (alpha-bridge-cli-approval-1211).
+	 * When set, the claude adapter appends `--settings <path>` whose
+	 * PreToolUse hooks route gated tools to the bridge approval card.
+	 * Never combined with `--dangerously-skip-permissions`.
+	 */
+	permissionSettingsPath?: string;
 }
 
 export interface CliAgentAdapterCapabilities {
@@ -308,6 +315,11 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			}
 			if (options.mcpConfigPath) {
 				argv.push("--mcp-config", options.mcpConfigPath);
+			}
+			// Permission prompts are delegated to the bridge approval card via
+			// a per-turn PreToolUse hook settings file (no bypass flags ever).
+			if (options.permissionSettingsPath) {
+				argv.push("--settings", options.permissionSettingsPath);
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);

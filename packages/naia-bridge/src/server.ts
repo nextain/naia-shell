@@ -20,9 +20,15 @@ import {
 	computeApprovalDigest,
 	normalizeCommandBasename,
 } from "./approval.js";
-import { AuditLogger } from "./audit-log.js";
+import {
+	classifyClaudeHookTool,
+	defaultClaudePermissionHelperPath,
+	isPathInsideWorkspaceAllow,
+} from "./claude-permission.js";
+import { AuditLogger, redactSecretString } from "./audit-log.js";
 import {
 	BrowserCdpError,
+	isBrowserEnabled,
 	browserClick,
 	browserNavigate,
 	browserScreenshot,
@@ -99,6 +105,60 @@ const BUILTIN_NON_CLI_ADAPTERS = new Set<string>(["local-openai", "ssh"]);
 
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
 const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
+
+function isLoopbackRemoteAddress(addr: string | undefined): boolean {
+	if (!addr) return false;
+	const normalized = addr.trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "::ffff:127.0.0.1"
+	);
+}
+
+/**
+ * Strict file containment for the claude permission bridge: resolves the
+ * nearest existing ancestor (new files do not exist yet) and the allowed
+ * roots with realpath so a symlink inside the workspace cannot escape it.
+ */
+async function isFileInsideWorkspaceAllow(
+	filePath: string,
+	workspaceAllow: string[],
+): Promise<boolean> {
+	let dir = path.resolve(filePath);
+	for (let depth = 0; depth < 32; depth++) {
+		try {
+			const realDir = await fs.realpath(dir);
+			const rest = path.relative(dir, path.resolve(filePath));
+			const realFile = path.join(realDir, rest);
+			for (const root of workspaceAllow) {
+				if (typeof root !== "string" || root.trim().length === 0) continue;
+				let realRoot = "";
+				try {
+					realRoot = await fs.realpath(root.trim());
+				} catch {
+					continue;
+				}
+				if (realFile === realRoot || realFile.startsWith(realRoot + path.sep)) {
+					return true;
+				}
+			}
+			return false;
+		} catch {
+			const parent = path.dirname(dir);
+			if (parent === dir) return false;
+			dir = parent;
+		}
+	}
+	return false;
+}
+
+function asTrimmedString(value: unknown, max = 500): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (trimmed.length === 0) return null;
+	return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
+}
 
 export interface BridgeServerOptions extends ExecutionManagerOptions {
 	host?: string;
@@ -290,6 +350,12 @@ export async function createBridgeServer(
 		spawnImpl: options.spawnImpl,
 		mcpEntrypoint: options.mcpEntrypoint,
 		mcpStateDir: options.mcpStateDir ?? options.stateDir,
+		allowExec: options.allowExec,
+		allowBrowser: options.allowBrowser,
+		approvalCoordinator,
+		claudePermissionHelperPath:
+			options.claudePermissionHelperPath ?? defaultClaudePermissionHelperPath(),
+		permissionHookTimeoutMs: options.permissionHookTimeoutMs,
 	});
 	const execAuditLog: ExecAuditEntry[] = [];
 
@@ -427,6 +493,166 @@ export async function createBridgeServer(
 				token: result.token,
 				tokenId: result.tokenId,
 				expiresAt: result.expiresAt,
+			});
+			return;
+		}
+
+		// Internal: claude PreToolUse helper (loopback-only + per-turn token).
+		// Never uses the paired Bearer; a leaked helper token is single-turn
+		// and loopback-bound, and every gated tool is re-validated here.
+		if (
+			(method === "POST" && pathname === "/v1/internal/claude-permission/request") ||
+			(method === "GET" && pathname === "/v1/internal/claude-permission/status")
+		) {
+			if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) {
+				sendJson(res, 403, { error: "forbidden", message: "Loopback only" });
+				return;
+			}
+			const permHeader = req.headers["x-naia-permission-token"];
+			const permToken = typeof permHeader === "string" ? permHeader.trim() : "";
+			const permRequestId = permToken
+				? executionManager.resolvePermissionToken(permToken)
+				: null;
+			if (!permRequestId) {
+				sendJson(res, 401, {
+					error: "unauthorized",
+					message: "Invalid permission token",
+				});
+				return;
+			}
+			if (method === "GET") {
+				let approvalId: string | null = null;
+				try {
+					const url = new URL(req.url ?? "", "http://127.0.0.1");
+					approvalId = asTrimmedString(url.searchParams.get("approvalId"), 128);
+				} catch {
+					approvalId = null;
+				}
+				const record = approvalId ? approvalCoordinator.get(approvalId) : null;
+				if (!record || record.tokenId !== `claude-perm:${permRequestId}`) {
+					sendJson(res, 404, {
+						error: "approval_not_found",
+						message: "Approval not found",
+					});
+					return;
+				}
+				sendJson(res, 200, { approvalId: record.approvalId, status: record.status });
+				return;
+			}
+			let permBody: Record<string, unknown>;
+			try {
+				permBody = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const toolName = asTrimmedString(permBody.toolName, 64) ?? "";
+			const toolClass = classifyClaudeHookTool(toolName);
+			const summary = asTrimmedString(permBody.summary, 500) ?? `${toolName} 승인 요청`;
+			const filePath = asTrimmedString(permBody.filePath, 1024);
+			const command = asTrimmedString(permBody.command, 1024);
+
+			// Server-side re-gating: helper gating is advisory, this is enforcing.
+			let gateReason: string | null = null;
+			if (!toolName || toolClass === "other") {
+				gateReason = "승인할 수 없는 도구입니다.";
+			} else if (
+				toolClass === "exec" &&
+				!isExecEnabled({ allowExec: options.allowExec, env: options.env })
+			) {
+				gateReason =
+					"로컬 명령 실행이 꺼져 있습니다. " +
+					"쓰기·명령을 쓰려면 --allow-exec 로 브리지를 다시 실행하세요.";
+			} else if (
+				toolClass === "browser" &&
+				!isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env })
+			) {
+				gateReason =
+					"로컬 브라우저 제어가 꺼져 있습니다. " +
+					"웹 가져오기를 쓰려면 --allow-browser 로 브리지를 다시 실행하세요.";
+			} else if (filePath) {
+				const lexicalOk = isPathInsideWorkspaceAllow(filePath, workspaceAllow);
+				const strictOk =
+					lexicalOk && (await isFileInsideWorkspaceAllow(filePath, workspaceAllow));
+				if (!strictOk) {
+					gateReason =
+						"작업 폴더 밖에는 쓸 수 없습니다. " +
+						"브리지 작업 폴더 안의 경로로 다시 시도하세요.";
+				}
+			}
+			if (gateReason) {
+				await recordAudit({
+					event: "claude_permission_denied",
+					method,
+					path: pathname,
+					status: 200,
+					requestId: reqId,
+					detail: { tool: toolName, turnRequestId: permRequestId },
+				});
+				sendJson(res, 200, { denied: true, reason: gateReason });
+				return;
+			}
+
+			let riskTier: "standard" | "destructive" = "standard";
+			if (toolClass === "exec" && command) {
+				const firstToken = command.split(/\s+/)[0] ?? "";
+				if (classifyExecRiskTier(normalizeCommandBasename(firstToken)) === "destructive") {
+					riskTier = "destructive";
+				}
+			}
+			const pending = approvalCoordinator.createApproval({
+				tool: `claude:${toolName}`,
+				summary: redactSecretString(summary),
+				digest: computeApprovalDigest({
+					tokenId: `claude-perm:${permRequestId}`,
+					method: "HOOK",
+					path: pathname,
+					body: { toolName, filePath, command, summary },
+				}),
+				cwd: workspaceAllow[0],
+				riskTier,
+				tokenId: `claude-perm:${permRequestId}`,
+			});
+			executionManager.trackPermissionApproval(permRequestId, pending.approvalId);
+			const delivered = executionManager.emitPermissionApprovalRequest(permRequestId, {
+				approvalId: pending.approvalId,
+				challengeId: pending.challengeId,
+				approvalCode: pending.approvalCode,
+				tool: pending.tool,
+				summary: pending.summary,
+				riskTier: pending.riskTier,
+				expiresAt: pending.expiresAt,
+			});
+			await recordAudit({
+				event: "claude_permission_request",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: {
+					approvalId: pending.approvalId,
+					tool: pending.tool,
+					turnRequestId: permRequestId,
+				},
+			});
+			if (!delivered) {
+				// Turn already ended: fail closed, leave nothing pending.
+				approvalCoordinator.cancel(pending.approvalId);
+				sendJson(res, 200, {
+					denied: true,
+					reason: "대화 턴이 이미 끝났습니다. 다시 시도하세요.",
+				});
+				return;
+			}
+			sendJson(res, 200, {
+				approvalId: pending.approvalId,
+				challengeId: pending.challengeId,
+				approvalCode: pending.approvalCode,
+				status: pending.status,
+				tool: pending.tool,
+				summary: pending.summary,
+				riskTier: pending.riskTier,
+				expiresAt: pending.expiresAt,
 			});
 			return;
 		}
@@ -2180,6 +2406,17 @@ export async function createBridgeServer(
 						onSessionId: (sid) => {
 							extractedSessionId = sid;
 						},
+					onApprovalRequest: (payload) =>
+						writeSseEvent(res, "approval_request", {
+							requestId,
+							approvalId: payload.approvalId,
+							challengeId: payload.challengeId,
+							approvalCode: payload.approvalCode,
+							tool: payload.tool,
+							summary: payload.summary,
+							riskTier: payload.riskTier,
+							expiresAt: payload.expiresAt,
+						}),
 						onDelta: (text) => {
 							assistantBuffer += text;
 							writeSseEvent(res, "delta", { requestId, text });
@@ -2248,6 +2485,10 @@ export async function createBridgeServer(
 			resolve();
 		});
 	});
+
+	// Claude permission-prompt bridge: the helper reaches the bridge over loopback.
+	const loopbackHost = bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost;
+	executionManager.setLoopbackBaseUrl(`http://${loopbackHost}:${actualPort}`);
 
 	return {
 		server,

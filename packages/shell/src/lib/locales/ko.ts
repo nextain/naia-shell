@@ -2316,6 +2316,6 @@ export default {
 	"localBridge.desktopWorkspaceAllowPlaceholder": "비워 두면 기본 워크스페이스 사용 (여러 경로는 쉼표로 구분)",
 	"localBridge.desktopAllowExec": "로컬 명령 실행 허용 (--allow-exec)",
 	"localBridge.desktopAllowBrowser": "로컬 브라우저 제어 허용 (--allow-browser)",
-	"localBridge.manualApprovalNote": "코딩·브라우징을 시키려면 쓰기·브라우저 승인이 필요합니다. 로컬 명령 실행은 --allow-exec, 로컬 브라우저 제어는 --allow-browser를 브리지 실행 명령에 덧붙이세요. (예: npx @nextain/naia-bridge --allow-exec --allow-browser)",
+	"localBridge.manualApprovalNote": "코딩·브라우징을 시키려면 쓰기·브라우저 승인이 필요합니다. 로컬 명령 실행은 --allow-exec, 로컬 브라우저 제어는 --allow-browser를 브리지 실행 명령에 덧붙이세요. (예: npx @nextain/naia-bridge --allow-exec --allow-browser) 승인 요청은 채팅 중 카드로 표시됩니다.",
 	"chat.approval.sessionAutoAllowed": "이번 세션의 모든 실행 승인이 자동으로 허용됩니다.",
 } as const;

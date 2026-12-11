@@ -141,4 +141,7 @@
   - `packages/shell/src/components/__tests__/ChatArea.bridge-midturn-send.test.tsx` (2건): 스트리밍 중 `↑` 유지·취소 병존, 후속 글 대기열 적재 및 앞 턴 종료 뒤 전송.
   - `packages/shell/src/lib/web-runtime/__tests__/local-bridge-web-approval.test.ts` (3건): 202 → 카드 세션(`local-bridge`) → 승인 시 `decision: "approve"`+`approvalToken` 재시도, `취소` 시 `decision: "deny"`, 만료 시 거부로 닫힘.
   - `packages/shell/src/components/__tests__/LocalBridgeSettingsSection.exec-browser-note.test.tsx` (2건): 수동 패널의 `--allow-exec`·`--allow-browser` 안내(한·영).
-- **CLI 내부 거부 제안** (이번 범위 밖): CLI 도구 권한(`Write`·`WebFetch` 등) 거부가 셸에 닿으려면 브리지가 CLI 권한 위임(`--permission-prompt-tool`형)을 받아 SSE 승인 이벤트로 올리고 셸이 카드로 잇는 별도 설계가 필요하다. 승인 우회(`--dangerously-skip-permissions` 상시)는 하지 않는다.
+- **CLI 권한 위임 → 카드 다리** (alpha-bridge-cli-approval-1211에서 연결): 설치된 Claude Code(2.1.310)에는 `--permission-prompt-tool` 플래그가 없어(`claude --help` 313줄에 없음) 문서화된 PreToolUse 훅 채널로 위임한다. 브리지는 claude 실행에만 `--settings <턴별 임시파일>` 을 붙이고(우회 플래그·codex 인자는 손대지 않음), 훅 명령(동봉 헬퍼)이 루프백+실행별 새 토큰으로 승인 건을 만든다. 진행 중 채팅 SSE에 셸이 이미 아는 `approval_request` 조각을 내보내 카드가 뜨고, 결정이 돌아오면 훅이 허용/거부를 claude에 돌려준다. `--allow-exec` 미설정 시 쓰기·명령, `--allow-browser` 미설정 시 웹 가져오기는 묻지 않고 즉시 거부되며 거부 사유에 `--allow-exec`·`--allow-browser` 한국어 안내가 들어가 셸 실패 말풍선(자세한 내용)에 보인다. 쓰기는 작업 폴더 안만 승인 대상이고 밖은 거부한다. 시간 초과·셸 끊김·턴 취소는 거부(fail-closed)이며, 턴 종료 시 미결정 건은 브리지가 취소한다. `"세션 모두 허용"`은 로컬 브리지 세션에 계속 미노출이다.
+- **회귀 시험**:
+  - `packages/naia-bridge/test/claude-permission-prompt.test.ts` (10건): claude argv `--settings` 포함·우회 플래그 부재·codex 불변, 훅 설정 모양, 도구 분류, 미설정 시 즉시 거부+한국어 안내, 작업 폴더 밖 거부·안 쓰기 승인 후보, 훅 호출→SSE `approval_request`→승인 결정 확인.
+  - `packages/shell/src/lib/web-runtime/__tests__/local-bridge-cli-permission-sse.test.ts` (2건): 턴 중 `approval_request` SSE→승인 체인 호출·턴 유지, 비정상 조각 무시·턴 유지.
