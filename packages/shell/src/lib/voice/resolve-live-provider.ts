@@ -1,3 +1,4 @@
+import { AZURE_REALTIME_VOICE_MODEL_ID } from "../llm/model-defaults";
 import type { LiveProviderId } from "./types";
 
 /** Resolve live VoiceSession adapter. Removed (#603): gemini-live / openai-realtime / naia. */
@@ -10,7 +11,8 @@ export function resolveLiveProvider(opts: {
 	const model = opts.model ?? "";
 	if (
 		opts.isOmni &&
-		(model === "azure-realtime" || model.startsWith("azure-realtime"))
+		(model === AZURE_REALTIME_VOICE_MODEL_ID ||
+			model.startsWith(AZURE_REALTIME_VOICE_MODEL_ID))
 	) {
 		return "azure-voice-live";
 	}

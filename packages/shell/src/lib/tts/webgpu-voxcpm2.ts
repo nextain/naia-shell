@@ -11,6 +11,7 @@
  *   (`danyalmalik/VoxCPM2-ONNX-WebGPU` ~1.45 GB + `audio_vae_encoder.onnx`).
  */
 
+import { WEBGPU_VOXCPM2_MODEL_ID } from "../llm/model-defaults";
 import { Logger } from "../logger";
 import { emitModelDownloadEvent } from "../telemetry/ui-click-tracker";
 
@@ -701,7 +702,7 @@ export class WebGpuVoxCpm2Runtime {
 			});
 			emitModelDownloadEvent({
 				category: "local_tts",
-				model_id: "voxcpm2-webgpu-onnx",
+				model_id: WEBGPU_VOXCPM2_MODEL_ID,
 			});
 		})();
 

@@ -1,21 +1,28 @@
-export const WEB_LLM_MODEL_ID = "Qwen3.5-4B-q4f16_1-MLC";
-export const WEB_LLM_FALLBACK_F32 = "Qwen3.5-4B-q4f32_1-MLC";
-export const WEB_LLM_GEMMA_MODEL_ID = "gemma3-1b-it-q4f16_1-MLC";
-
-export const WEB_LLM_MODEL_IDS = [
-	WEB_LLM_MODEL_ID,
+import {
+	LEGACY_WEB_LLM_MODEL_IDS,
+	LEGACY_WEB_LLM_MODEL_LABELS,
 	WEB_LLM_FALLBACK_F32,
 	WEB_LLM_GEMMA_MODEL_ID,
-] as const;
+	WEB_LLM_MODEL_ID,
+	WEB_LLM_MODEL_IDS,
+	WEB_LLM_MODEL_LABELS,
+	type LegacyWebLlmModelId,
+	type WebLlmModelId,
+} from "../llm/model-defaults";
 
-export type WebLlmModelId = (typeof WEB_LLM_MODEL_IDS)[number];
-
-export const LEGACY_WEB_LLM_MODEL_IDS = [
-	"Qwen3-4B-q4f16_1-MLC",
-	"Qwen3-4B-q4f32_1-MLC",
-] as const;
-
-export type LegacyWebLlmModelId = (typeof LEGACY_WEB_LLM_MODEL_IDS)[number];
+export {
+	LEGACY_WEB_LLM_MODEL_IDS,
+	LEGACY_WEB_LLM_MODEL_LABELS,
+	WEB_LLM_FALLBACK_F32,
+	WEB_LLM_GEMMA_MODEL_ID,
+	WEB_LLM_MODEL_ID,
+	WEB_LLM_MODEL_IDS,
+	WEB_LLM_MODEL_LABELS,
+};
+export type {
+	LegacyWebLlmModelId,
+	WebLlmModelId,
+} from "../llm/model-defaults";
 
 export function isWebLlmModelId(value: unknown): value is WebLlmModelId {
 	return (
@@ -374,17 +381,6 @@ export async function evictWebLlmModelCache(
 		? { deletedViaWebLlm, deletedCacheEntries, errors }
 		: { deletedViaWebLlm, deletedCacheEntries };
 }
-
-export const WEB_LLM_MODEL_LABELS: Record<WebLlmModelId, string> = {
-	"Qwen3.5-4B-q4f16_1-MLC": "Qwen3.5 4B (4bit f16)",
-	"Qwen3.5-4B-q4f32_1-MLC": "Qwen3.5 4B (4bit f32)",
-	"gemma3-1b-it-q4f16_1-MLC": "Gemma 3 1B (4bit f16)",
-};
-
-export const LEGACY_WEB_LLM_MODEL_LABELS: Record<LegacyWebLlmModelId, string> = {
-	"Qwen3-4B-q4f16_1-MLC": "Qwen3 4B (4bit f16)",
-	"Qwen3-4B-q4f32_1-MLC": "Qwen3 4B (4bit f32)",
-};
 
 export const WEB_LLM_PROFILE_LABELS: Record<WebLlmProfile, string> = {
 	"safe-6gb": "6GB 안전 프로파일 (4096 ctx · ~3.87 GB VRAM)",

@@ -3,6 +3,10 @@
 //! Provides a unified catalog of offline STT models (Vosk, Whisper)
 //! with download/delete/status commands exposed to the frontend.
 
+use crate::model_defaults::{
+    STT_WHISPER_BASE, STT_WHISPER_LARGE_V3, STT_WHISPER_MEDIUM, STT_WHISPER_SMALL,
+    STT_WHISPER_TINY,
+};
 use futures_util::StreamExt;
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -185,7 +189,7 @@ fn build_catalog() -> Vec<SttModelInfo> {
         // ── Whisper models ──
         SttModelInfo {
             engine: "whisper".into(),
-            model_id: "whisper-tiny".into(),
+            model_id: STT_WHISPER_TINY.into(),
             model_name: "Whisper Tiny".into(),
             language: "multilingual".into(),
             size_mb: 75,
@@ -202,7 +206,7 @@ fn build_catalog() -> Vec<SttModelInfo> {
         },
         SttModelInfo {
             engine: "whisper".into(),
-            model_id: "whisper-base".into(),
+            model_id: STT_WHISPER_BASE.into(),
             model_name: "Whisper Base".into(),
             language: "multilingual".into(),
             size_mb: 142,
@@ -219,7 +223,7 @@ fn build_catalog() -> Vec<SttModelInfo> {
         },
         SttModelInfo {
             engine: "whisper".into(),
-            model_id: "whisper-small".into(),
+            model_id: STT_WHISPER_SMALL.into(),
             model_name: "Whisper Small".into(),
             language: "multilingual".into(),
             size_mb: 466,
@@ -236,7 +240,7 @@ fn build_catalog() -> Vec<SttModelInfo> {
         },
         SttModelInfo {
             engine: "whisper".into(),
-            model_id: "whisper-medium".into(),
+            model_id: STT_WHISPER_MEDIUM.into(),
             model_name: "Whisper Medium".into(),
             language: "multilingual".into(),
             size_mb: 1500,
@@ -253,7 +257,7 @@ fn build_catalog() -> Vec<SttModelInfo> {
         },
         SttModelInfo {
             engine: "whisper".into(),
-            model_id: "whisper-large-v3".into(),
+            model_id: STT_WHISPER_LARGE_V3.into(),
             model_name: "Whisper Large v3".into(),
             language: "multilingual".into(),
             size_mb: 3000,

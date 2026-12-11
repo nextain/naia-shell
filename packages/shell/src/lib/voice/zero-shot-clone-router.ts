@@ -10,6 +10,7 @@ import {
 	prepareNctExportEntries,
 } from "../../apps/charcard/nct-package";
 import { getDefaultDragonVoiceForLocale } from "../tts/dragon-voice-defaults";
+import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
 import { encodeWav } from "./ref-audio";
 
 export const DEFAULT_LOCAL_VOXCPM2_BASE_URL = "http://127.0.0.1:22620";
@@ -1040,7 +1041,7 @@ export async function synthesizeZeroShotSpeech<
 			throw new Error("fetch is unavailable for local VoxCPM2 speech request");
 		}
 		const payload: Record<string, unknown> = {
-			model: "voxcpm2",
+			model: VOXCPM2_TTS_MODEL_ID,
 			input: request.text,
 			response_format: "wav",
 			reference_audio_base64: refAudioB64,

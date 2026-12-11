@@ -53,6 +53,14 @@ pub(crate) const QWEN_MODEL_SPECS: &[(
 
 pub(crate) const QWEN_DEFAULT_MODEL_TAG: &str = "huihui_ai/qwen3.5-abliterated:4B";
 
+// ─── STT whisper model ids (review finding #1) ────────────────────────────
+// Moved verbatim from stt_models.rs. Values unchanged.
+pub(crate) const STT_WHISPER_TINY: &str = "whisper-tiny";
+pub(crate) const STT_WHISPER_BASE: &str = "whisper-base";
+pub(crate) const STT_WHISPER_SMALL: &str = "whisper-small";
+pub(crate) const STT_WHISPER_MEDIUM: &str = "whisper-medium";
+pub(crate) const STT_WHISPER_LARGE_V3: &str = "whisper-large-v3";
+
 // ─── opencode naia provider fallback + limits (S11) ─────────────────────────
 pub(crate) const OPENCODE_NAIA_FALLBACK_MODEL: &str = "deepseek-v4-flash";
 

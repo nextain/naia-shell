@@ -2,6 +2,7 @@
  * Azure Voice Live via any-llm `/v1/voice-live`.
  * First client message is gateway setup; later messages are Azure Realtime events.
  */
+import { AZURE_REALTIME_VOICE_MODEL_ID } from "../llm/model-defaults";
 import { Logger } from "../logger";
 import type {
 	AzureVoiceLiveConfig,
@@ -51,7 +52,7 @@ export function createAzureVoiceLiveSession(): VoiceSession {
 						JSON.stringify({
 							setup: {
 								apiKey: azure.naiaKey,
-								model: azure.model ?? "azure-realtime",
+								model: azure.model ?? AZURE_REALTIME_VOICE_MODEL_ID,
 								voice: azure.voice ?? "sunhi",
 								systemInstruction: azure.systemInstruction ?? "",
 							},

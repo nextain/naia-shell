@@ -26,6 +26,7 @@
  *     {"type": "response.cancelled"}
  *     {"type": "error", "error": "..."}
  */
+import { NAIA_OMNI_VOICE_MODEL_ID } from "../llm/model-defaults";
 import { Logger } from "../logger";
 import { emotionTagsToChatText } from "./emotion-tags";
 import {
@@ -47,7 +48,7 @@ const INITIAL_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 
 const DEFAULT_SERVER_URL = "http://localhost:8000";
-const DEFAULT_MODEL = "naia-0.9-omni-24g";
+const DEFAULT_MODEL = NAIA_OMNI_VOICE_MODEL_ID;
 const GATEWAY_REALTIME_PATH = "/v1/realtime";
 
 /** PCM capture rate (Hz) sent on the wire. Server INPUT_SR default = 24000. */

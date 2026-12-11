@@ -402,3 +402,44 @@ export const ADAPTER_MODEL_PRESETS: Readonly<
 // the gemini-CLI default moves to the living `gemini-3.5-flash-lite` tier.
 export const MIRROR_TRANSLATE_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const MIRROR_TRANSLATE_DEFAULT_MODEL = "haiku";
+
+// ─── WebLLM in-browser chat ids (review finding #1) ───────────────────────
+// Moved verbatim from lib/web-runtime/webllm-model.ts. Values unchanged;
+// that module now re-exports these names so existing imports keep working.
+export const WEB_LLM_MODEL_ID = "Qwen3.5-4B-q4f16_1-MLC";
+export const WEB_LLM_FALLBACK_F32 = "Qwen3.5-4B-q4f32_1-MLC";
+export const WEB_LLM_GEMMA_MODEL_ID = "gemma3-1b-it-q4f16_1-MLC";
+
+export const WEB_LLM_MODEL_IDS = [
+	WEB_LLM_MODEL_ID,
+	WEB_LLM_FALLBACK_F32,
+	WEB_LLM_GEMMA_MODEL_ID,
+] as const;
+
+export type WebLlmModelId = (typeof WEB_LLM_MODEL_IDS)[number];
+
+export const LEGACY_WEB_LLM_MODEL_IDS = [
+	"Qwen3-4B-q4f16_1-MLC",
+	"Qwen3-4B-q4f32_1-MLC",
+] as const;
+
+export type LegacyWebLlmModelId = (typeof LEGACY_WEB_LLM_MODEL_IDS)[number];
+
+export const WEB_LLM_MODEL_LABELS: Record<WebLlmModelId, string> = {
+	[WEB_LLM_MODEL_ID]: "Qwen3.5 4B (4bit f16)",
+	[WEB_LLM_FALLBACK_F32]: "Qwen3.5 4B (4bit f32)",
+	[WEB_LLM_GEMMA_MODEL_ID]: "Gemma 3 1B (4bit f16)",
+};
+
+export const LEGACY_WEB_LLM_MODEL_LABELS: Record<LegacyWebLlmModelId, string> = {
+	[LEGACY_WEB_LLM_MODEL_IDS[0]]: "Qwen3 4B (4bit f16)",
+	[LEGACY_WEB_LLM_MODEL_IDS[1]]: "Qwen3 4B (4bit f32)",
+};
+
+// ─── Voice live/TTS defaults (review finding #1) ─────────────────────────
+// Moved verbatim from voice/TTS modules. Values unchanged; importers must
+// reference these names instead of repeating the id strings.
+export const AZURE_REALTIME_VOICE_MODEL_ID = "azure-realtime";
+export const NAIA_OMNI_VOICE_MODEL_ID = "naia-0.9-omni-24g";
+export const VOXCPM2_TTS_MODEL_ID = "voxcpm2";
+export const WEBGPU_VOXCPM2_MODEL_ID = "voxcpm2-webgpu-onnx";

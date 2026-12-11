@@ -33,6 +33,7 @@ import {
 } from "../config-seed";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { primeLabCredits, requestWebCreditRefresh } from "../lab-balance";
+import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
 import { Logger } from "../logger";
 import {
 	getLocalBridgeToken,
@@ -178,7 +179,7 @@ export async function warmLocalVoice(opts: {
 						"Content-Type": "application/json",
 					},
 					body: JSON.stringify({
-						model: "voxcpm2",
+						model: VOXCPM2_TTS_MODEL_ID,
 						// Medium-length text: very short inputs are the runaway trigger,
 						// and the warm-up should walk the same cache path as a real
 						// sentence.
@@ -408,7 +409,7 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 					const wavBlob = await synthesizeViaLocalBridgeVoice({
 						input: opts.text,
 						voice: opts.voice || "default",
-						model: "voxcpm2",
+						model: VOXCPM2_TTS_MODEL_ID,
 						gpuIndex: bridgeCfg.voiceGpuIndex,
 						signal: opts.signal,
 					});
@@ -818,7 +819,7 @@ async function synthNaiaLocalVoice(
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					model: "voxcpm2",
+					model: VOXCPM2_TTS_MODEL_ID,
 					input: opts.text,
 					// RefAudioSection stores a preset URL in voiceRefUrl. ChatArea resolves
 					// it to this facade palette id; keep it intact all the way to :8910.
@@ -1113,7 +1114,7 @@ async function synthNaiaLocalBridge(
 	const wavBlob = await synthesizeViaLocalBridgeVoice({
 		input: opts.text,
 		voice: opts.voice || "default",
-		model: "voxcpm2",
+		model: VOXCPM2_TTS_MODEL_ID,
 		gpuIndex: bridgeCfg.voiceGpuIndex,
 		signal: opts.signal,
 	});
