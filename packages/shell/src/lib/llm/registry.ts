@@ -1,8 +1,25 @@
 import {
-	KIOSK_DEMO_LLM_MODEL,
 	isKioskLocalAnswerEnabled,
 	resolveKioskDemoMainModel,
 } from "../config-seed";
+import {
+	CLAUDE_CODE_DEFAULT_MODEL,
+	CLAUDE_CODE_MODELS,
+	CODEX_DEFAULT_MODEL,
+	CODEX_MODELS,
+	GROK_DEFAULT_MODEL,
+	GROK_MODELS,
+	KIOSK_MIGRATION_FALLBACK_ORDER,
+	LEGACY_TERRA_MODEL_ID,
+	NAIA_GENERAL_CHAT_RECOMMENDATION,
+	NAIA_MODEL_DISPLAY_LABELS,
+	NAIA_PRODUCT_ORDER,
+	NEXTAIN_CHAT_MODELS,
+	NEXTAIN_DEFAULT_MODEL,
+	NEXTAIN_MIGRATION_FALLBACK_ORDER,
+	OPENCODE_NAIA_FALLBACK_MODEL,
+	RETIRED_NEXTAIN_MODEL_IDS,
+} from "./model-defaults";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { MODEL_CAPABILITY_VALUES, type ModelCapability } from "../types.js";
 import { usesWebAgentCore } from "../web-runtime/web-assets";
@@ -117,22 +134,7 @@ export function getDefaultLlmModel(providerId: string): string {
  * removed the Naia Google live path. Claude was removed from the Naia gateway
  * on 2026-12-10 (Azure marketplace billing), so users who picked one move too.
  */
-export const RETIRED_NEXTAIN_MODEL_IDS: ReadonlySet<string> = new Set([
-	"gemini-3.1-flash-lite",
-	"grok-4.3",
-	"HCX-007",
-	"HCX-DASH-002",
-	"gpt-5.6-sol",
-	"claude-opus-5",
-	"gemini-3.5-flash",
-	"azure-realtime",
-	"naia-0.9-omni-24g",
-	"gemini-2.5-flash-live",
-	"claude-haiku-5-5",
-	"claude-sonnet-5-5",
-	"claude-opus-5-5",
-	"claude-fable-5-2",
-]);
+export { RETIRED_NEXTAIN_MODEL_IDS };
 
 /**
  * Bare ids the Naia gateway currently serves, from `fetchNaiaModelMetadata`.
@@ -170,7 +172,7 @@ export function shouldMigrateNextainModel(
 	if (providerId !== "nextain") return { migrate: false };
 	const provider = providers.get(providerId);
 	if (!provider) return { migrate: false };
-	const isTerra = modelId === "gpt-6.1-terra";
+	const isTerra = modelId === LEGACY_TERRA_MODEL_ID;
 	const retired = RETIRED_NEXTAIN_MODEL_IDS.has(modelId);
 	if (!isTerra && !retired && provider.models.some((m) => m.id === modelId))
 		return { migrate: false };
@@ -182,15 +184,8 @@ export function shouldMigrateNextainModel(
 	)
 		return { migrate: false };
 	const fallbackCandidates = isKioskDemo()
-		? [KIOSK_DEMO_LLM_MODEL, "deepseek-v4-pro", "deepseek-v4-flash"]
-		: [
-				"deepseek-v4.1-flash",
-				"gpt-6.1-terra",
-				"gpt-6-luna",
-				KIOSK_DEMO_LLM_MODEL,
-				"deepseek-v4-pro",
-				"deepseek-v4-flash",
-			];
+		? KIOSK_MIGRATION_FALLBACK_ORDER
+		: NEXTAIN_MIGRATION_FALLBACK_ORDER;
 	const fallback = fallbackCandidates.find(
 		(id) => id !== modelId && gatewayServed.has(id),
 	);
@@ -409,7 +404,7 @@ export interface NaiaModelCatalogMetadata {
 	operationalStatus?: string;
 }
 
-export const OPENCODE_NAIA_FALLBACK_MODEL = "deepseek-v4-flash";
+export { OPENCODE_NAIA_FALLBACK_MODEL };
 
 let cachedNaiaModelMetadata: ReadonlyMap<
 	string,
@@ -492,21 +487,6 @@ export async function fetchNaiaModelMetadata(
 		return null;
 	}
 }
-
-const NAIA_MODEL_DISPLAY_LABELS: Readonly<Record<string, string>> = {
-	"gpt-6-luna": "GPT-6 Luna",
-	"gpt-6.1-terra": "GPT-6.1 Terra",
-	"gpt-6.2-sol": "GPT-6.2 Sol",
-	"gpt-6.2-astra": "GPT-6.2 Astra",
-	"claude-haiku-5-5": "Claude Haiku 5.5",
-	"claude-sonnet-5-5": "Claude Sonnet 5.5",
-	"claude-opus-5-5": "Claude Opus 5.5",
-	"claude-fable-5-2": "Claude Fable 5.2",
-	"deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
-	"deepseek-v4-pro": "DeepSeek V4 Pro",
-	"grok-4.7": "Grok 4.7",
-	"solar-pro4": "Solar Pro 4",
-};
 
 /** Return a friendly UI label for gateway-served Naia models. */
 export function getNaiaModelDisplayLabel(modelId: string): string {
@@ -645,37 +625,6 @@ export function applyCapabilityOverrides(
 // https://artificialanalysis.ai/models/deepseek-v4-flash . Tiered alongside
 // deepseek-v4-pro rather than the lighter gemini-3.1-flash-lite/gpt-5.6-luna tier.
 // Product recommendation order; the remaining models keep catalog order.
-const NAIA_PRODUCT_ORDER: Readonly<Record<string, number>> = {
-	"deepseek-v4.1-flash": 1,
-	"gpt-6.1-terra": 2,
-	"gpt-6-luna": 3,
-	"solar-pro4": 4,
-	[KIOSK_DEMO_LLM_MODEL]: 5,
-	"motif-3": 6,
-};
-
-const NAIA_GENERAL_CHAT_RECOMMENDATION: Readonly<Record<string, number>> = {
-	"gpt-5.6-sol": 1,
-	"gemini-3.7-flash": 1,
-	"gemini-3.1-pro-preview": 1,
-	"grok-4.3": 2,
-	"deepseek-v4-pro": 2,
-	"deepseek-v4-flash": 2,
-	"gemini-3.6-flash": 2,
-	"gemini-3.5-flash": 2,
-	"solar-pro4": 2,
-	"motif-3": 3,
-	"HCX-007": 2,
-	[KIOSK_DEMO_LLM_MODEL]: 3,
-	"solar-mini": 3,
-	"HCX-DASH-002": 3,
-	"gemini-3.5-flash-lite": 3,
-	"gemini-3.1-flash-lite": 3,
-	"azure-realtime": 4,
-	"naia-0.9-omni-24g": 5,
-	"claude-opus-5": 5,
-};
-
 /** General-chat cost estimate: three uncached input tokens per output token. */
 export function getModelPriceScore(model: LlmModelMeta): number {
 	return model.pricing
@@ -747,80 +696,12 @@ registerLlmProvider({
 	descKey: "onboard.lab.description",
 	requiresApiKey: false,
 	requiresNaiaKey: true,
-	defaultModel: "gpt-6-luna",
+	defaultModel: NEXTAIN_DEFAULT_MODEL,
 	// #670: Naia-account / nextain picker is the affordable hosted chat lineup.
 	// Codex ChatGPT models stay on the codex provider below. Retired ids
 	// migrate via shouldMigrateNextainModel and other gateway-served ids are
 	// kept (#707).
-	models: [
-		{
-			id: "deepseek-v4.1-flash",
-			label: "DeepSeek V4.1 Flash",
-			capabilities: ["llm"],
-			supportsTools: true,
-			pricing: [0.33, 1.32],
-			cachePricing: { read: 0.0066, write: null },
-		},
-		{
-			id: "gpt-6.1-terra",
-			label: "GPT-6.1 Terra",
-			capabilities: ["llm"],
-		},
-		{
-			id: "gpt-6-luna",
-			label: "GPT-6 Luna",
-			capabilities: ["llm"],
-			supportsTools: true,
-			pricing: [0.11, 0.55],
-		},
-		{
-			// Gateway routes/prices this model and advertises verified tool calling.
-			// Keep the offline fallback aligned so a transient catalog outage cannot
-			// silently strip Shell skills from the default model.
-			id: "deepseek-v4-flash",
-			label: "DeepSeek V4 Flash",
-			capabilities: ["llm"],
-			supportsTools: true,
-			upstreamProvider: "unknown",
-			lifecycle: "unknown",
-		},
-		{
-			// Korean domestic. Tool calling verified against the Upstage
-			// deployment and wired through the gateway (naia-anyllm#64).
-			id: "solar-pro4",
-			label: "Solar Pro 4",
-			capabilities: ["llm"],
-			supportsTools: true,
-			upstreamProvider: "unknown",
-			lifecycle: "unknown",
-		},
-		{
-			id: "solar-mini",
-			label: "Solar Mini",
-			capabilities: ["llm"],
-			supportsTools: true,
-			upstreamProvider: "unknown",
-			lifecycle: "unknown",
-		},
-		{
-			// Motif 3 CBT. Two live probes returned structured tool_calls in 9/10
-			// then 10/10 requests (requested-function matches: 8/10 then 9/10).
-			id: "motif-3",
-			label: "Motif 3",
-			capabilities: ["llm"],
-			supportsTools: true,
-			upstreamProvider: "unknown",
-			lifecycle: "unknown",
-		},
-		{
-			id: KIOSK_DEMO_LLM_MODEL,
-			label: "Naia Luna",
-			capabilities: ["llm"],
-			supportsTools: true,
-			upstreamProvider: "unknown",
-			lifecycle: "unknown",
-		},
-	],
+	models: NEXTAIN_CHAT_MODELS,
 });
 
 registerLlmProvider({
@@ -830,22 +711,8 @@ registerLlmProvider({
 	descKey: "provider.claudeCodeCli.desc",
 	requiresApiKey: false,
 	supportedRoles: ["expert", "main", "sub"],
-	defaultModel: "claude-sonnet-5",
-	models: [
-		{ id: "claude-fable-5", label: "Claude Fable 5", capabilities: ["llm"] },
-		{ id: "claude-opus-4-8", label: "Claude Opus 4.8", capabilities: ["llm"] },
-		{ id: "claude-sonnet-5", label: "Claude Sonnet 5", capabilities: ["llm"] },
-		{
-			id: "claude-sonnet-4-6",
-			label: "Claude Sonnet 4.6",
-			capabilities: ["llm"],
-		},
-		{
-			id: "claude-haiku-4-5-20251001",
-			label: "Claude Haiku 4.5",
-			capabilities: ["llm"],
-		},
-	],
+	defaultModel: CLAUDE_CODE_DEFAULT_MODEL,
+	models: CLAUDE_CODE_MODELS,
 });
 
 registerLlmProvider({
@@ -857,21 +724,8 @@ registerLlmProvider({
 	supportedRoles: ["expert", "main", "sub"],
 	// Codex CLI + ChatGPT 계정 라인업: gpt-5.6 sol/terra/luna + gpt-5.5.
 	// gpt-5.4 는 ChatGPT 연동 Codex가 거절한다(invalid_request_error).
-	defaultModel: "gpt-5.6-sol",
-	models: [
-		{ id: "gpt-5.6-sol", label: "GPT-5.6 Sol (Codex)", capabilities: ["llm"] },
-		{
-			id: "gpt-5.6-terra",
-			label: "GPT-5.6 Terra (Codex)",
-			capabilities: ["llm"],
-		},
-		{
-			id: KIOSK_DEMO_LLM_MODEL,
-			label: "GPT-5.6 Luna (Codex)",
-			capabilities: ["llm"],
-		},
-		{ id: "gpt-5.5", label: "GPT-5.5 (Codex)", capabilities: ["llm"] },
-	],
+	defaultModel: CODEX_DEFAULT_MODEL,
+	models: CODEX_MODELS,
 });
 
 registerLlmProvider({
@@ -881,11 +735,8 @@ registerLlmProvider({
 	descKey: "provider.grok.desc",
 	requiresApiKey: false,
 	supportedRoles: ["expert", "main", "sub"],
-	defaultModel: "grok-4.6",
-	models: [
-		{ id: "grok-4.6", label: "Grok 4.6", capabilities: ["llm"] },
-		{ id: "grok-4.5", label: "Grok 4.5", capabilities: ["llm"] },
-	],
+	defaultModel: GROK_DEFAULT_MODEL,
+	models: GROK_MODELS,
 });
 
 registerLlmProvider({

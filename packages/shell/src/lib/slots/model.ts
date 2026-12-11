@@ -12,6 +12,7 @@ import {
 	writeConfiguredLlmRole,
 } from "../llm/roles";
 import { defaultMainModel, defaultSmallModel, fallbackNaiaMainModel } from "../llm/small-model";
+import { SLOT_MAIN_DEFAULT, SLOT_SUB_DEFAULT } from "../llm/model-defaults";
 import type { LlmModelMeta } from "../llm/types";
 import type { ProviderId } from "../types";
 
@@ -296,8 +297,8 @@ export type NaiaDefaultSlots = Pick<
 >;
 /** memory role default = Naia gpt-5.4-nano (#692); a directly chosen memory role is kept. */
 export const NAIA_SLOT_DEFAULTS: NaiaDefaultSlots = {
-	main: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "high" },
-	sub: { provider: "nextain", model: "gpt-6-luna", thinkingLevel: "low" },
+	main: { ...SLOT_MAIN_DEFAULT },
+	sub: { ...SLOT_SUB_DEFAULT },
 	// 기본 임베딩 = 다국어 e5 (한국어 우선 정책, 2026-07-15 루크 승인 "e5 추가 + 기본값으로").
 	// 영어 전용 MiniLM(80MB)보다 무겁지만(~1.1GB, CPU 동작) 한국어 회상 품질이 기준.
 	embedding: { provider: "offline", model: "multilingual-e5-large" },

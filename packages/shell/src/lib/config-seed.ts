@@ -51,17 +51,16 @@ export function buildSeedShellConfig(
 }
 
 export const KIOSK_DEMO_LLM_PROVIDER = "nextain" as const;
-export const KIOSK_DEMO_LLM_MODEL = "gpt-5.6-luna" as const;
+import {
+	KIOSK_DEMO_LLM_FALLBACK_MODELS,
+	KIOSK_DEMO_LLM_MODEL,
+} from "./llm/model-defaults";
+
+export { KIOSK_DEMO_LLM_FALLBACK_MODELS, KIOSK_DEMO_LLM_MODEL };
 export const KIOSK_DEMO_THINKING_LEVEL = "low" as const;
 export const KIOSK_DEMO_ENABLE_TOOLS = true as const;
 export const KIOSK_DEMO_ENVIRONMENT_AWARENESS = "off" as const;
 export const KIOSK_DEMO_ENVIRONMENT_TERMINAL_INPUT = false as const;
-export const KIOSK_DEMO_LLM_FALLBACK_MODELS = [
-	"deepseek-v4-pro",
-	"deepseek-v4-flash",
-	"solar-pro4",
-	"solar-mini",
-] as const;
 export const KIOSK_DEMO_TTS_PROVIDER = "nextain" as const;
 // 지나 고유 목소리: 키오스크 nva/jina/manifest.json 의 meta.voice.id 와 같은 값이다.
 export const KIOSK_DEMO_TTS_VOICE = "naia-voice:tpl-jina" as const;

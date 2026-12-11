@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { resolveVoiceModel } from "./model-defaults.js";
 import { validateOpenAiEndpoint } from "./security.js";
 
 const execFileAsync = promisify(execFile);
@@ -273,7 +274,7 @@ export async function relayLocalVoiceSpeech(
 		headers["X-Naia-Gpu-Index"] = String(req.gpuIndex);
 	}
 	const payload: Record<string, unknown> = {
-		model: req.model?.trim() || "voxcpm2",
+		model: resolveVoiceModel(req.model),
 		input,
 		voice: req.voice?.trim() || "default",
 		response_format: req.responseFormat?.trim() || "wav",

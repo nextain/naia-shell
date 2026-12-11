@@ -2,10 +2,9 @@ import type { AppConfig, LlmRoleConfig, LlmRoleId } from "../config";
 import { readConfiguredLlmRoles, writeConfiguredLlmRole } from "./roles";
 
 /** Naia account default for the small (memory) LLM — Luke 2026-09-22, billed to the Naia account. */
-export const NAIA_SMALL_LLM_DEFAULT = {
-	provider: "nextain",
-	model: "gpt-5.4-nano",
-} as const;
+import { NAIA_SMALL_LLM_DEFAULT } from "./model-defaults";
+
+export { NAIA_SMALL_LLM_DEFAULT };
 
 export type SmallLlmChoice = "naia" | "ollama" | "vllm" | "other" | "none";
 

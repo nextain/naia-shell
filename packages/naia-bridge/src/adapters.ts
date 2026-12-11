@@ -12,6 +12,12 @@ import {
 import type { BridgeApprovalCoordinator } from "./approval.js";
 import { redactSecretString } from "./audit-log.js";
 import {
+	AGY_FALLBACK_MODELS,
+	CLAUDE_FALLBACK_MODELS,
+	CODEX_FALLBACK_MODELS,
+	LOCAL_OPENAI_FALLBACK_MODELS,
+} from "./model-defaults.js";
+import {
 	buildClaudePermissionHelperCommand,
 	buildClaudePermissionSettings,
 	type ClaudeApprovalEventPayload,
@@ -2000,18 +2006,7 @@ export async function listAdapterModels(
 		}
 		return {
 			source: "fallback",
-			models: [
-				{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
-				{ id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
-				{ id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
-				{ id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
-				{ id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
-				{ id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
-				{ id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
-				{ id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
-				{ id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
-				{ id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
-			],
+			models: [...AGY_FALLBACK_MODELS],
 		};
 	}
 
@@ -2053,12 +2048,7 @@ export async function listAdapterModels(
 		}
 		return {
 			source: "fallback",
-			models: [
-				{ id: "Qwen4-35B-A3B-Heretic-Q4_K_M", label: "Qwen4 35B A3B" },
-				{ id: "Inkling-2-Mini-Uncensored", label: "Inkling 2 Mini" },
-				{ id: "llama3.3", label: "Llama 3.3" },
-				{ id: "gemma3", label: "Gemma 3" },
-			],
+			models: [...LOCAL_OPENAI_FALLBACK_MODELS],
 		};
 	}
 
@@ -2113,12 +2103,7 @@ export async function listAdapterModels(
 		}
 		return {
 			source: "fallback",
-			models: [
-				{ id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-				{ id: "claude-fable-5-2", label: "Claude Fable 5.2" },
-				{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-				{ id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
-			],
+			models: [...CLAUDE_FALLBACK_MODELS],
 		};
 	}
 
@@ -2155,15 +2140,7 @@ export async function listAdapterModels(
 		}
 		return {
 			source: "fallback",
-			models: [
-				{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
-				{ id: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
-				{ id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-				{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
-				{ id: "gpt-6-astra", label: "GPT-6-Astra" },
-				{ id: "gpt-6-sol", label: "GPT-6-Sol" },
-				{ id: "gpt-6-luna", label: "GPT-6-Luna" },
-			],
+			models: [...CODEX_FALLBACK_MODELS],
 		};
 	}
 

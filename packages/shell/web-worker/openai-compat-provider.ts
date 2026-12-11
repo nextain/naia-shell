@@ -8,6 +8,10 @@ import type {
 	ChatMessage,
 	ProviderChunk,
 } from "@naia-agent/domain/chat.js";
+import {
+	LEGACY_HIGH_EFFORT_MODEL_IDS,
+	MAX_THINKING_MODEL_ID,
+} from "../src/lib/llm/model-defaults";
 
 type FetchLike = (
 	url: string,
@@ -371,11 +375,11 @@ export function makeOpenAICompatProvider(deps: {
 			let thinkingLevelBody: { reasoning_effort: "low" | "high" | "max" } | undefined;
 			if (deps.supportsThinkingLevel) {
 				const level = config.thinkingLevel;
-				if (requestModel === "gpt-6.1-terra" || requestModel === "gpt-5.6-luna") {
+				if (LEGACY_HIGH_EFFORT_MODEL_IDS.includes(requestModel)) {
 					thinkingLevelBody = { reasoning_effort: "high" };
 				} else if (
 					level === "low" || level === "high" ||
-					((level as string) === "max" && requestModel === "gpt-6-luna")
+					((level as string) === "max" && requestModel === MAX_THINKING_MODEL_ID)
 				) {
 					thinkingLevelBody = { reasoning_effort: level as "low" | "high" | "max" };
 				}

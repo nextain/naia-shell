@@ -6,7 +6,7 @@
  *   LLM = 현재 CLI 의 sub(라이트) 모델. 단일 CLI 환경(claude/codex/gemini) 가정 — 별도 gateway/Vertex 직타 안 함.
  *     기본: claude 코드 환경이면 `claude -p --model haiku`. env 로 변경:
  *       MIRROR_LLM_CLI=claude|codex|gemini  (기본 claude)
- *       MIRROR_SUB_MODEL=<라이트 모델>       (기본 haiku / gemini=gemini-3.1-flash-lite / codex=계정 모델)
+ *       MIRROR_SUB_MODEL=<라이트 모델>       (기본 haiku / gemini=중앙 자료 MIRROR_TRANSLATE_GEMINI_MODEL / codex=계정 모델)
  *     (나중 naia-agent 가 다중 CLI·다중 key 로 셋팅 시 이 어댑터를 그 라우터로 교체.)
  *   트리거 = cron 또는 PostToolUse(async) hook.
  *   번역 지침에 "신조어·불친절한 약자 금지, 평이한 용어, 기술용어 (영문) 병기"를 넣어 M13-term과 정합.
@@ -20,6 +20,43 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { spawnSync } from "child_process";
+import { fileURLToPath } from "node:url";
+
+// 모델 기본값은 packages/shell/src/lib/llm/model-defaults.ts 가 단일 소유.
+// 이 스크립트는 하드코딩 없이 그 파일을 읽는다 (퇴역: gemini-3.1-flash-lite →
+// MIRROR_TRANSLATE_GEMINI_MODEL).
+const MODEL_DEFAULTS_PATH = path.join(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"..",
+	"packages",
+	"shell",
+	"src",
+	"lib",
+	"llm",
+	"model-defaults.ts",
+);
+
+function readModelDefault(name) {
+	const src = fs.readFileSync(MODEL_DEFAULTS_PATH, "utf8");
+	const m = src.match(new RegExp(`export const ${name} = "([^"]+)"`));
+	if (!m) throw new Error(`model default ${name} 없음 (${MODEL_DEFAULTS_PATH})`);
+	return m[1];
+}
+
+let mirrorDefaultsCache = null;
+
+/** 기본 라이트 모델: env 우선, 없으면 중앙 자료 파일 값. 테스트 대상. */
+export function resolveMirrorDefaultModel(
+	cli = process.env.MIRROR_LLM_CLI || "claude",
+	env = process.env,
+) {
+	if (env.MIRROR_SUB_MODEL) return env.MIRROR_SUB_MODEL;
+	mirrorDefaultsCache ??= {
+		gemini: readModelDefault("MIRROR_TRANSLATE_GEMINI_MODEL"),
+		fallback: readModelDefault("MIRROR_TRANSLATE_DEFAULT_MODEL"),
+	};
+	return cli === "gemini" ? mirrorDefaultsCache.gemini : mirrorDefaultsCache.fallback;
+}
 
 export function mapToUsers(agentsRel) {
 	const rel = String(agentsRel).replace(/\\/g, "/");
@@ -82,7 +119,7 @@ export function validateTranslation(out, srcContent) {
 
 export function translateViaLightCLI(content, spawnFn = spawnSync) {
 	const cli = process.env.MIRROR_LLM_CLI || "claude";
-	const model = process.env.MIRROR_SUB_MODEL || (cli === "gemini" ? "gemini-3.1-flash-lite" : "haiku");
+	const model = resolveMirrorDefaultModel(cli);
 	const prompt =
 		"다음 AI 컨텍스트 파일을 사람이 읽기 쉬운 한국어 마크다운으로 번역·정리하라. " +
 		"신조어·불친절한 약자 금지, 평이한 용어, 기술용어는 (영문) 병기, 원문 의미 보존. " +

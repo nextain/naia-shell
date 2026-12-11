@@ -57,13 +57,9 @@ const RETIRED_LIVE_PROVIDERS = new Set([
 	"gemini-live",
 	"openai-realtime",
 ]);
-const RETIRED_LIVE_MODELS = new Set([
-	"gemini-2.5-flash-live",
-	"gemini-live-2.5-flash-native-audio",
-	"gemini-2.5-flash-native-audio-preview-12-2025",
-	"gpt-4o-realtime",
-	"gpt-4o-mini-realtime-preview",
-]);
+import { RETIRED_LIVE_MODELS } from "./llm/model-defaults";
+
+export { RETIRED_LIVE_MODELS };
 
 function legacyVoiceIsMale(voice: unknown): boolean {
 	return (

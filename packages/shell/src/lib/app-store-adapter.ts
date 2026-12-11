@@ -21,6 +21,7 @@ import {
 	saveConfig,
 } from "./config";
 import { getLocale } from "./i18n";
+import { APP_STORE_FALLBACK_LLM } from "./llm/model-defaults";
 import { markNaiaKeyUnauthorized } from "./lab-balance";
 import { isWebMode } from "./web-runtime/web-assets";
 import {
@@ -61,8 +62,7 @@ async function notifyPaidBuiltInAppUnlocked(appId: string): Promise<void> {
 	}
 }
 const WEB_APP_STORE_CONFIG_FALLBACK: AppConfig = {
-	provider: "nextain",
-	model: "gpt-6.1-terra",
+	...APP_STORE_FALLBACK_LLM,
 	apiKey: "",
 };
 

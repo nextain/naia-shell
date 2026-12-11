@@ -19,6 +19,7 @@ import {
 	RETIRED_NEXTAIN_MODEL_IDS,
 	shouldMigrateNextainModel,
 } from "../lib/llm/registry";
+import { LEGACY_TERRA_MODEL_ID } from "../lib/llm/model-defaults";
 import { Logger } from "../lib/logger";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 
@@ -77,7 +78,7 @@ export function useAgentAuthSync(
 			main &&
 			!main.inherit &&
 			main.provider === "nextain" &&
-			((allowMigration && main.model === "gpt-6.1-terra") || mainRetired)
+			((allowMigration && main.model === LEGACY_TERRA_MODEL_ID) || mainRetired)
 		) {
 			const sourceModel = main.model;
 			migration = (async () => {

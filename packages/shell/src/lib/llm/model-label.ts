@@ -1,4 +1,5 @@
 import { formatCreditsFromUsd, formatWebCreditsFromUsd } from "../credits.js";
+import { COST_SAVING_MODEL_IDS } from "./model-defaults";
 import type { LlmModelMeta } from "./types";
 import type { TranslationKey } from "../i18n";
 import { isWebMode } from "../web-runtime/web-assets";
@@ -15,7 +16,7 @@ export function formatModelPrice(usd: number, translate?: (key: TranslationKey) 
 export function formatModelLabel(model: LlmModelMeta, tFn?: (key: TranslationKey) => string): string {
 	const isAsr = model.capabilities.includes("asr");
 	let label = isAsr ? `${model.label} (ASR)` : model.label;
-	if (model.id === "gpt-5.6-luna" || model.id === "solar-mini") {
+	if ((COST_SAVING_MODEL_IDS as readonly string[]).includes(model.id)) {
 		label += ` (${tFn ? tFn("settings.modelCostSaving") : "Cost saving"})`;
 	}
 	const id = model.id.toLowerCase();

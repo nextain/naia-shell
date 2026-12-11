@@ -7,13 +7,22 @@ import {
 import { isKioskDemo } from "../kiosk-demo/flag";
 import type { LlmModelMeta } from "./types";
 import {
+	LOCAL_SMALL_MODEL,
+	MAX_THINKING_MODEL_ID,
+	SMALL_MODEL_PREFERENCE,
+	SMALL_MODEL_PREFERENCE_DEFAULT,
+	SMALL_MODEL_PREFERENCE_KIOSK,
+	SOLAR_MINI_MODEL_ID,
+	THINKING_LEVEL_BY_MODEL,
+} from "./model-defaults";
+import {
 	fetchNaiaModelMetadata,
 	gatewayServedModelIds,
 	getDefaultLlmModel,
 	sortModels,
 } from "./registry";
 
-export const LOCAL_SMALL_MODEL = "huihui_ai/qwen3.5-abliterated:4B";
+export { LOCAL_SMALL_MODEL };
 
 export function smallModelChoices(models: readonly LlmModelMeta[]): LlmModelMeta[] {
  return models.filter(model => !/nano/i.test(model.id) && !model.comingSoon && !model.capabilities.includes("asr"));
@@ -25,15 +34,13 @@ export function defaultSmallModel(models: readonly LlmModelMeta[]): LlmRoleConfi
 		return kiosk ? { provider: "nextain", model: kiosk.id, thinkingLevel: KIOSK_DEMO_THINKING_LEVEL } : { inherit: "main" };
 	}
 	const choices = smallModelChoices(models);
-	const preferred = ["gpt-6-luna", "deepseek-v4.1-flash", "gpt-5.6-luna"];
+	const preferred = SMALL_MODEL_PREFERENCE;
 	const selected = preferred.map(id => choices.find(model => model.id.toLowerCase() === id)).find((model): model is LlmModelMeta => Boolean(model));
 	return selected ? { provider: "nextain", model: selected.id, thinkingLevel: "low" } : { inherit: "main" };
 }
 
 export function defaultThinkingLevel(modelId: string): "high" | "xhigh" | "max" | undefined {
-	if (modelId === "gpt-6-luna") return "high";
-	if (modelId === "deepseek-v4.1-flash" || modelId === "gpt-6.1-terra") return "xhigh";
-	return undefined;
+	return THINKING_LEVEL_BY_MODEL[modelId];
 }
 
 /** The registered default is the offline fallback when the gateway list is unavailable. */
@@ -62,15 +69,17 @@ export function defaultMainModel(models: readonly LlmModelMeta[]): LlmRoleConfig
 		const selected = eligible.find((model) => model.id.toLowerCase() === target);
 		if (selected) return { provider: "nextain", model: selected.id, thinkingLevel: KIOSK_DEMO_THINKING_LEVEL };
 	}
-	const choices = eligible.filter((model) => model.id !== "solar-mini");
+	const choices = eligible.filter(
+		(model) => model.id !== SOLAR_MINI_MODEL_ID,
+	);
 	const preferred = kiosk
-		? ["deepseek-v4.1-flash", "gpt-6.1-terra", "gpt-6-luna", "solar-pro4"]
-		: ["gpt-6-luna", "deepseek-v4.1-flash", "gpt-6.1-terra", "solar-pro4"];
+		? SMALL_MODEL_PREFERENCE_KIOSK
+		: SMALL_MODEL_PREFERENCE_DEFAULT;
 	const first = preferred
 		.map((id) => choices.find((model) => model.id === id))
 		.find((model) => model !== undefined) ?? sortModels(choices, "recommended")[0];
 	if (!first) return undefined;
-	const thinkingLevel = kiosk && first.id === "gpt-6-luna" ? "max" : defaultThinkingLevel(first.id);
+	const thinkingLevel = kiosk && first.id === MAX_THINKING_MODEL_ID ? "max" : defaultThinkingLevel(first.id);
 	return { provider: "nextain", model: first.id, ...(thinkingLevel ? { thinkingLevel } : {}) };
 }
 

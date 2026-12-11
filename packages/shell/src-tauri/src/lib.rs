@@ -25,6 +25,7 @@ mod ego_host_bridge;
 mod herdr;
 mod memory;
 mod mas_adk_ipc;
+pub(crate) mod model_defaults;
 mod naia_bridge_sidecar;
 mod ollama_runtime;
 mod platform;

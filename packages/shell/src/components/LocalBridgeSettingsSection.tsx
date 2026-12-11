@@ -96,58 +96,12 @@ function getBuiltinEngineLabel(id: string): string | undefined {
 	}
 }
 
-const MODEL_PLACEHOLDERS: Record<string, string> = {
-	agy: "직접 입력 (예: gemini-4-neon-high)",
-	claude: "직접 입력 (예: claude-opus-5-5 / claude-fable-5-2)",
-	codex: "직접 입력 (예: gpt-6.2-sol / gpt-6.2-astra)",
-	"local-openai": "직접 입력 (예: Qwen4-35B-A3B-Heretic-Q4_K_M)",
-};
+import {
+	ADAPTER_MODEL_PLACEHOLDERS as MODEL_PLACEHOLDERS,
+	ADAPTER_MODEL_PRESETS as MODEL_PRESETS,
+} from "../lib/llm/model-defaults";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
-
-const MODEL_PRESETS: Record<
-	string,
-	Array<{ value: string; label: string }>
-> = {
-	agy: [
-		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
-		{ value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
-		{ value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
-		{ value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
-		{ value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
-		{ value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
-		{ value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
-		{ value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
-		{ value: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
-		{ value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
-		{ value: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
-	],
-	claude: [
-		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "claude-opus-5-5", label: "Claude Opus 5.5" },
-		{ value: "claude-fable-5-2", label: "Claude Fable 5.2" },
-		{ value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-		{ value: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
-	],
-	codex: [
-		{ value: "", label: "기본 모델 (자동)" },
-		{ value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
-		{ value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
-		{ value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-		{ value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
-		{ value: "gpt-6-astra", label: "GPT-6-Astra" },
-		{ value: "gpt-6-sol", label: "GPT-6-Sol" },
-		{ value: "gpt-6-luna", label: "GPT-6-Luna" },
-	],
-	"local-openai": [
-		{ value: "", label: "서버 기본 모델 (자동)" },
-		{ value: "Qwen4-35B-A3B-Heretic-Q4_K_M", label: "Qwen4 35B A3B" },
-		{ value: "Inkling-2-Mini-Uncensored", label: "Inkling 2 Mini" },
-		{ value: "llama3.3", label: "Llama 3.3" },
-		{ value: "gemma3", label: "Gemma 3" },
-	],
-};
 
 export function LocalBridgeSettingsSection({
 	fetchImpl,

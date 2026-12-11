@@ -1,5 +1,6 @@
 import { mergeCatalogModels } from "../lib/llm/small-model";
 import { defaultSmallModel, defaultThinkingLevel, LOCAL_SMALL_MODEL, smallModelChoices } from "../lib/llm/small-model";
+import { SMALL_MODEL_WEB_PREFERENCE, SOLAR_MINI_MODEL_ID } from "../lib/llm/model-defaults";
 import { WebPushSettings } from "./WebPushSettings";
 import { LocalBridgeSettingsSection } from "./LocalBridgeSettingsSection";
 import {
@@ -8401,7 +8402,7 @@ export function SettingsTab() {
 									<option value="__custom__">{t("settings.currentModel", { model: activeBrainModel, asr: isSelectedAsr ? " 🎤" : "" })}</option>
 								) : null}
 								{displayedProviderModels
-									.filter((m) => !m.capabilities.includes("asr") && (modelSortMode !== "recommended" || (!/nano/i.test(m.id) && m.id !== "solar-mini") || m.id === activeBrainModel))
+									.filter((m) => !m.capabilities.includes("asr") && (modelSortMode !== "recommended" || (!/nano/i.test(m.id) && m.id !== SOLAR_MINI_MODEL_ID) || m.id === activeBrainModel))
 									.map((m) => (
 										<option key={m.id} value={m.id}>
 											{m.label}
@@ -8559,13 +8560,13 @@ export function SettingsTab() {
 											}
 										}}>
 										<option value="__inherit__">{t("settings.smallModelInherit")}</option>
-										{!smallRole.inherit && smallRole.provider && smallRole.model && !smallModelChoices(dynamicModels[smallRole.provider] ?? []).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini").some(m => m.id === smallRole.model) && !(smallRole.provider === "ollama" && smallRole.model === LOCAL_SMALL_MODEL && !usesWebAgentCore()) && <option value={JSON.stringify([smallRole.provider, smallRole.model])}>{smallRole.provider}: {smallRole.model}</option>}
+										{!smallRole.inherit && smallRole.provider && smallRole.model && !smallModelChoices(dynamicModels[smallRole.provider] ?? []).filter(m => smallSortMode !== "recommended" || m.id !== SOLAR_MINI_MODEL_ID).some(m => m.id === smallRole.model) && !(smallRole.provider === "ollama" && smallRole.model === LOCAL_SMALL_MODEL && !usesWebAgentCore()) && <option value={JSON.stringify([smallRole.provider, smallRole.model])}>{smallRole.provider}: {smallRole.model}</option>}
 										{Object.entries(dynamicModels).filter(([id]) => id === "nextain" || (!usesWebAgentCore() && ["ollama", "vllm", "codex", "grok", "claude-code-cli"].includes(id))).map(([id, models]) => <optgroup key={id} label={getLlmProvider(id)?.name ?? id}>
 											{(id === "nextain" && usesWebAgentCore()
-											? ["deepseek-v4.1-flash", "gpt-6-luna"]
+											? [...SMALL_MODEL_WEB_PREFERENCE]
 												.map((wanted) => smallModelChoices(models).find((candidate) => candidate.id === wanted))
 												.filter((candidate): candidate is LlmModelMeta => Boolean(candidate))
-											: sortModels(smallModelChoices(models).filter(m => smallSortMode !== "recommended" || m.id !== "solar-mini"), smallSortMode)).map(m => <option key={m.id} value={JSON.stringify([id, m.id])}>{m.label}</option>)}
+											: sortModels(smallModelChoices(models).filter(m => smallSortMode !== "recommended" || m.id !== SOLAR_MINI_MODEL_ID), smallSortMode)).map(m => <option key={m.id} value={JSON.stringify([id, m.id])}>{m.label}</option>)}
 										</optgroup>)}
 										{!usesWebAgentCore() && !(dynamicModels.ollama ?? []).some(m => m.id === LOCAL_SMALL_MODEL) && <option value={JSON.stringify(["ollama", LOCAL_SMALL_MODEL])}>Qwen 3.5 4B ({t("settings.smallModelLocal")})</option>}
 									</select>

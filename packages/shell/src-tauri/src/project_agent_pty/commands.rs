@@ -18,47 +18,10 @@ use super::types::{
     CODING_APPS, PROJECT_AGENT_SESSION_COUNTER,
 };
 
-const OPENCODE_NAIA_FALLBACK_MODEL: &str = "deepseek-v4-flash";
+use crate::model_defaults::{OPENCODE_NAIA_FALLBACK_MODEL, OPENCODE_NAIA_MODEL_LIMITS};
+
 const OPENCODE_NAIA_KEY_ENV: &str = "NAIA_GATEWAY_KEY";
 const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
-
-#[derive(Clone, Copy)]
-struct OpenCodeNaiaModelLimit {
-    id: &'static str,
-    name: &'static str,
-    context: u64,
-    output: u64,
-}
-
-// The gateway catalog currently exposes capabilities and status, not token
-// limits. DeepSeek publishes its limit; the other Naia aliases use conservative
-// per-model defaults until the catalog gains authoritative limit fields.
-const OPENCODE_NAIA_MODEL_LIMITS: &[OpenCodeNaiaModelLimit] = &[
-    OpenCodeNaiaModelLimit {
-        id: "deepseek-v4-flash",
-        name: "DeepSeek V4 Flash",
-        context: 1_048_576,
-        output: 32_768,
-    },
-    OpenCodeNaiaModelLimit {
-        id: "solar-pro4",
-        name: "Solar Pro 4",
-        context: 131_072,
-        output: 8_192,
-    },
-    OpenCodeNaiaModelLimit {
-        id: "solar-mini",
-        name: "Solar Mini",
-        context: 131_072,
-        output: 8_192,
-    },
-    OpenCodeNaiaModelLimit {
-        id: "gpt-5.6-luna",
-        name: "Naia Luna",
-        context: 131_072,
-        output: 8_192,
-    },
-];
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct OpenCodeNaiaEnvironment {

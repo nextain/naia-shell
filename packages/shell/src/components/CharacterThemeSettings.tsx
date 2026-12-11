@@ -43,6 +43,7 @@ import {
 	type AppConfig,
 } from "../lib/config";
 import { getLocale, t } from "../lib/i18n";
+import { THEME_PREVIEW_FALLBACK_LLM } from "../lib/llm/model-defaults";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { Logger } from "../lib/logger";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
@@ -254,7 +255,7 @@ export function CharacterThemeSettings({
 		const currentCfg =
 			loadConfig() ??
 			config ??
-			({ provider: "nextain", model: "gpt-5.6-luna", apiKey: "" } as AppConfig);
+			({ ...THEME_PREVIEW_FALLBACK_LLM, apiKey: "" } as AppConfig);
 		const activeId =
 			currentCfg?.uiPreferences?.b2cActiveCardId ?? initialActiveId;
 		// 카드 편집 중에도 사용자 페르소나 칸은 그대로 둔다. 활성 카드의

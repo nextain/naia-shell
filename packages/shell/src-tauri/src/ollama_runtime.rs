@@ -461,54 +461,16 @@ fn qwen_model_policy_for_app(app: &AppHandle) -> QwenModelPolicy {
 }
 
 fn qwen_model_policy_with_store(model_store: Option<PathBuf>) -> QwenModelPolicy {
+    use crate::model_defaults::QWEN_MODEL_SPECS;
     let model_page = |tag: &'static str| format!("https://ollama.com/{tag}");
-    let candidates = [
-        (
-            "0.8B",
-            "huihui_ai/qwen3.5-abliterated:0.8B",
-            "1.0 GB",
-            "Q8_0",
-            "0.8B",
-        ),
-        (
-            "2B",
-            "huihui_ai/qwen3.5-abliterated:2B",
-            "1.9 GB",
-            "Q4_K_M",
-            "2B",
-        ),
-        (
-            "4B",
-            "huihui_ai/qwen3.5-abliterated:4B",
-            "3.3 GB",
-            "Q4_K_M",
-            "4B",
-        ),
-        (
-            "9b",
-            "huihui_ai/qwen3.5-abliterated:9b",
-            "6.6 GB",
-            "Q4_K_M",
-            "9B",
-        ),
-    ]
-    .into_iter()
+    let candidates = QWEN_MODEL_SPECS
+    .iter()
     .map(
-        |(size, tag, published_size, quantization, parameter_size)| {
+        |&(_size, tag, published_size, quantization, parameter_size, id, display_name)| {
             let published_size_bytes = decimal_gb_bytes(published_size);
             QwenModelCandidate {
-                id: match size {
-                    "0.8B" => "qwen35-abliterated-08b",
-                    "2B" => "qwen35-abliterated-2b",
-                    "4B" => "qwen35-abliterated-4b",
-                    _ => "qwen35-abliterated-9b",
-                },
-                display_name: match size {
-                    "0.8B" => "Qwen 3.5 Abliterated 0.8B",
-                    "2B" => "Qwen 3.5 Abliterated 2B",
-                    "4B" => "Qwen 3.5 Abliterated 4B",
-                    _ => "Qwen 3.5 Abliterated 9B",
-                },
+                id,
+                display_name,
                 tag,
                 published_size,
                 published_size_bytes,
@@ -526,7 +488,9 @@ fn qwen_model_policy_with_store(model_store: Option<PathBuf>) -> QwenModelPolicy
     .collect();
     QwenModelPolicy {
         candidates,
-        default_model_tag: Some("huihui_ai/qwen3.5-abliterated:4B".to_string()),
+        default_model_tag: Some(
+            crate::model_defaults::QWEN_DEFAULT_MODEL_TAG.to_string(),
+        ),
         context_default_tokens: Some(8192),
         pull_start_policy: Some("user_confirmed_exact_tag".to_string()),
         model_store_override: model_store.map(|path| path.to_string_lossy().into_owned()),
