@@ -126,3 +126,19 @@
 - `AgentResponseChunk` error 조각의 `code` 는 `WireErrorCode | (string & {})` 이다(`packages/shell/src/lib/types.ts`). 브리지가 실제로 넣는 값 — `adapter_auth_required`·`adapter_unavailable`·`turn_timeout`·`local_bridge_unpaired` 등 고정 코드와 서버 HTTP error 본문·SSE `data.code` 에서 온 임의 문자열(`serverCode`) — 이 그대로 도착하기 때문이다. emit 측은 `Record<string, unknown>` 으로 보내므로 닫힌 합집합은 다음 새 코드에 다시 깨진다.
 - `WIRE_ERROR_CODES`·`KEYS` 번역 표는 바꾸지 않는다. 브리지 코드는 `isWireErrorCode` 에서 거짓이므로 `wireErrorMessage` 는 기존 `legacyMessage` 폴백을 그대로 탄다.
 - 회귀 시험: `packages/shell/src/lib/__tests__/agent-error-chunk-code.test.ts` (3건: 실제 브리지 코드 11종 대입·`WireErrorCode` 24종 대입·비-와이어 판정+폴백). `packages/shell` `tsc -b --force` 가 타입 판정을 강제하므로, 새 코드가 닫힌 합집합으로 회귀하면 이 시험 파일이 컴파일 단계에서 먼저 깨진다.
+
+## 웹 승인 흐름 (브리지 승인 요청 → 승인 카드)
+
+- **원인 확정** (지나 tier1-e2e-r3 3-3·3-4, dev 웹 9544e4b4): 로컬 브리지 턴에서 파일 쓰기·브라우저 조작이 CLI 내부 권한으로 거부되어 300초 뒤 실패했다. 브리지 채팅 SSE는 `status`·`stderr`·`delta`·`done`·`error`만 내보내고(`packages/naia-bridge/src/server.ts` 채팅 스트림), CLI 실행(`ExecutionManager.runCli`, `packages/naia-bridge/src/adapters.ts`)에는 셸로 권한 요청을 올리는 채널이 없다. 따라서 `approval_request` 조각도 202 승인도 오지 않아 어떤 승인 UI도 뜰 수 없었다. 셸 `approval_request` 처리의 데스크톱 분기(`packages/shell/src/components/ChatArea.tsx` `setPendingApproval` → 데스크톱 전용 `PermissionModal`)는 웹(`usesWebAgentCore() === true`)에서 닿지 않는 가지이며, 웹 분기는 승인 관리자로 간다(아래).
+- **웹 승인 경로** (이미 연결되어 있으며, 새 승인 창을 만들지 않는다):
+  - 에이전트 조각 `approval_request`·`gateway_approval_request` → 웹 분기에서 공유 승인 관리자(`getSharedChatCodeApprovalManager`) `requestApproval` → `ChatApprovalCard`(`data-testid="chat-approval-card"`, 코드 직접 입력 방식). 허용은 `verifyBeforeExecute` 검증 뒤 `sendApprovalResponse(..., "once")`, 거부·만료는 `"reject"`.
+  - 브리지 직접 HTTP 202 승인(`fetchWithLocalBridgeApproval`·`createDefaultBridgeApprovalHandler`, `packages/shell/src/lib/web-runtime/local-bridge-client.ts`)과 MAS 워커 `bridge_approval_prompt`(`packages/shell/src/lib/web-runtime/agent-bridge.ts`) → 세션 `LOCAL_BRIDGE_APPROVAL_SESSION_ID`(`"local-bridge"`)로 같은 카드에 오른다. 허용은 `POST /v1/approvals/:id/decision`(`decision: "approve"`, `scope: "once"`, 승인 코드 포함) 뒤 발급된 `approvalToken`으로 1회 재시도하고, 거부·만료는 `decision: "deny"` 로 끝난다(카드에 머무르지 않고 실패로 닫힌다).
+  - `"세션 모두 허용"`(`approveAllInSession`)은 로컬 브리지 세션에서 보이지 않게 둔다(`isSessionAutoApprovalForbidden` + 카드 `onAllowSession` 미노출). 데스크톱 비-브리지 승인은 기존처럼 `PermissionModal`이 맡는다.
+- **수동 실행 안내**: 수동 패널(`data-testid="local-bridge-manual-panel"`)에 `data-testid="local-bridge-manual-approval-note"` 로 `--allow-exec`(로컬 명령 실행)·`--allow-browser`(로컬 브라우저 제어) 두 선택과 뜻을 알린다(한·영 번역 키 `localBridge.manualApprovalNote`, `packages/shell/src/lib/locales/ko.ts`·`en.ts`). 데스크톱 체크박스(`localBridge.desktopAllowExec`·`desktopAllowBrowser`) 문구 방식을 따른다.
+- **턴 진행 중 후속 글**: 스트리밍·TTS 중에도 `↑` 전송 버튼을 유지하고 `■` 취소 버튼을 함께 둔다(`ChatArea.tsx` 전송/취소 블록). 버튼이 사라져 클릭이 허사로 끝나고 입력이 다음 `fill`에 덮여 사라지던 손실을 막고, 진행 중 글은 기존 대기열(`messageQueue`, `scheduleNextQueuedMessage`)로 차례대로 보낸다. Enter 키 경로는 그대로 둔다.
+- **회귀 시험**:
+  - `packages/shell/src/components/__tests__/ChatArea.bridge-web-approval.test.tsx` (5건): 웹에서 승인 카드 표시·도구/대상/코드, 코드 입력 승인(`once`), `거부+코드` 거부(`reject`), 데스크톱 `PermissionModal` 표시·카드 미표시·`pendingApproval` 설정, 로컬 브리지 세션의 세션-전체-허용 미노출.
+  - `packages/shell/src/components/__tests__/ChatArea.bridge-midturn-send.test.tsx` (2건): 스트리밍 중 `↑` 유지·취소 병존, 후속 글 대기열 적재 및 앞 턴 종료 뒤 전송.
+  - `packages/shell/src/lib/web-runtime/__tests__/local-bridge-web-approval.test.ts` (3건): 202 → 카드 세션(`local-bridge`) → 승인 시 `decision: "approve"`+`approvalToken` 재시도, `취소` 시 `decision: "deny"`, 만료 시 거부로 닫힘.
+  - `packages/shell/src/components/__tests__/LocalBridgeSettingsSection.exec-browser-note.test.tsx` (2건): 수동 패널의 `--allow-exec`·`--allow-browser` 안내(한·영).
+- **CLI 내부 거부 제안** (이번 범위 밖): CLI 도구 권한(`Write`·`WebFetch` 등) 거부가 셸에 닿으려면 브리지가 CLI 권한 위임(`--permission-prompt-tool`형)을 받아 SSE 승인 이벤트로 올리고 셸이 카드로 잇는 별도 설계가 필요하다. 승인 우회(`--dangerously-skip-permissions` 상시)는 하지 않는다.
