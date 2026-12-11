@@ -66,7 +66,7 @@
 
 ### 2.6 Claude stream-json 프레임 처리 · 턴 종료 · 음성 읽기 범위 (브리지–셸)
 
-- **근거**: `claude` 어댑터 실행 인자(`-p --output-format stream-json --verbose`, `packages/naia-bridge/src/adapter-registry.ts`)와 지나 dev 시험 3-2·3-3·3-4(원문 JSON 말풍선 노출·내부 경로 평문·게이트웨이 TTS 원문 낭독 과금·`hook_started` 뒤 턴 미종료).
+- **근거**: `claude` 어댑터 실행 인자(`-p --output-format stream-json --verbose`, `packages/naia-bridge/src/adapter-registry.ts`)와 dev 웹 시험 3-2·3-3·3-4(원문 JSON 말풍선 노출·내부 경로 평문·게이트웨이 TTS 원문 낭독 과금·`hook_started` 뒤 턴 미종료).
 - **프레임 종류별 해석** (`packages/naia-bridge/src/adapters.ts` `createClaudeStreamJsonLineParser`, claude는 `assistant` 텍스트만 말풍선에 내보내고 나머지는 상태나 기록만 남긴다 — 73행 약속과 일치):
   - 사용자에게 보이는 글(말풍선·TTS 입력)은 `assistant` 프레임 `message.content[]`의 `text` 블록뿐이다.
   - `system`(`hook_started`·`hook_response`·`init` 등) 프레임은 말풍선 글로 내보내지 않는다. `init`은 내부 경로(`cwd`·`memory_paths` 등) 없이 `init` 상태 표시만, `hook_started`는 훅 이름만의 짧은 `hook` 상태 표시만 낸다.
@@ -129,7 +129,7 @@
 
 ## 웹 승인 흐름 (브리지 승인 요청 → 승인 카드)
 
-- **원인 확정** (지나 tier1-e2e-r3 3-3·3-4, dev 웹 9544e4b4): 로컬 브리지 턴에서 파일 쓰기·브라우저 조작이 CLI 내부 권한으로 거부되어 300초 뒤 실패했다. 브리지 채팅 SSE는 `status`·`stderr`·`delta`·`done`·`error`만 내보내고(`packages/naia-bridge/src/server.ts` 채팅 스트림), CLI 실행(`ExecutionManager.runCli`, `packages/naia-bridge/src/adapters.ts`)에는 셸로 권한 요청을 올리는 채널이 없다. 따라서 `approval_request` 조각도 202 승인도 오지 않아 어떤 승인 UI도 뜰 수 없었다. 셸 `approval_request` 처리의 데스크톱 분기(`packages/shell/src/components/ChatArea.tsx` `setPendingApproval` → 데스크톱 전용 `PermissionModal`)는 웹(`usesWebAgentCore() === true`)에서 닿지 않는 가지이며, 웹 분기는 승인 관리자로 간다(아래).
+- **원인 확정** (dev web e2e run (cases 3-3/3-4), dev 웹 9544e4b4): 로컬 브리지 턴에서 파일 쓰기·브라우저 조작이 CLI 내부 권한으로 거부되어 300초 뒤 실패했다. 브리지 채팅 SSE는 `status`·`stderr`·`delta`·`done`·`error`만 내보내고(`packages/naia-bridge/src/server.ts` 채팅 스트림), CLI 실행(`ExecutionManager.runCli`, `packages/naia-bridge/src/adapters.ts`)에는 셸로 권한 요청을 올리는 채널이 없다. 따라서 `approval_request` 조각도 202 승인도 오지 않아 어떤 승인 UI도 뜰 수 없었다. 셸 `approval_request` 처리의 데스크톱 분기(`packages/shell/src/components/ChatArea.tsx` `setPendingApproval` → 데스크톱 전용 `PermissionModal`)는 웹(`usesWebAgentCore() === true`)에서 닿지 않는 가지이며, 웹 분기는 승인 관리자로 간다(아래).
 - **웹 승인 경로** (이미 연결되어 있으며, 새 승인 창을 만들지 않는다):
   - 에이전트 조각 `approval_request`·`gateway_approval_request` → 웹 분기에서 공유 승인 관리자(`getSharedChatCodeApprovalManager`) `requestApproval` → `ChatApprovalCard`(`data-testid="chat-approval-card"`, 코드 직접 입력 방식). 허용은 `verifyBeforeExecute` 검증 뒤 `sendApprovalResponse(..., "once")`, 거부·만료는 `"reject"`.
   - 브리지 직접 HTTP 202 승인(`fetchWithLocalBridgeApproval`·`createDefaultBridgeApprovalHandler`, `packages/shell/src/lib/web-runtime/local-bridge-client.ts`)과 MAS 워커 `bridge_approval_prompt`(`packages/shell/src/lib/web-runtime/agent-bridge.ts`) → 세션 `LOCAL_BRIDGE_APPROVAL_SESSION_ID`(`"local-bridge"`)로 같은 카드에 오른다. 허용은 `POST /v1/approvals/:id/decision`(`decision: "approve"`, `scope: "once"`, 승인 코드 포함) 뒤 발급된 `approvalToken`으로 1회 재시도하고, 거부·만료는 `decision: "deny"` 로 끝난다(카드에 머무르지 않고 실패로 닫힌다).

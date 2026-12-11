@@ -1,7 +1,7 @@
 /**
  * alpha-bridge-cli-approval-1211 RED (2): claude CLI permission prompt bridge.
  *
- * Background (jina tier1-e2e-r3 3-3/3-4): `claude -p` runs with no permission
+ * Background (dev web e2e run, cases 3-3/3-4): `claude -p` runs with no permission
  * delegation, so Write/WebFetch die silently inside the CLI and the shell
  * never sees an approval request. Installed CLI is Claude Code 2.1.310, whose
  * `claude --help` (313 lines) has NO `--permission-prompt-tool` flag

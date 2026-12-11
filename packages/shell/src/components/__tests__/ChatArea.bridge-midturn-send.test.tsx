@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * alpha-bridge-web-approval-1211 (4가): mid-turn follow-up must not vanish.
- * jina-tier1-e2e-r3: 3 sends -> 2 reached the bridge. R33b was typed and the
- * send (^) button clicked while the R33 turn was still streaming, but the
+ * 3 sends -> 2 reached the bridge. A follow-up message was typed and the
+ * send (^) button clicked while the previous turn was still streaming, but the
  * streaming UI swaps the ^ send button for the ■ cancel button, so the
  * click hit no target and the text was overwritten by the next fill.
  */
