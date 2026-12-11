@@ -149,7 +149,7 @@ describe("bridge 202 approval handler (web card chain)", () => {
 		expect(submitted.handled).toBe(true);
 		expect(submitted.approved).toBe(false);
 		const resolution = await decided;
-		expect(resolution.approved).toBe(false);
+		expect(resolution).toMatchObject({ approved: false });
 
 		const decisionCall = calls.find((c) =>
 			c.url.includes("/v1/approvals/appr-web-1/decision"),
@@ -178,7 +178,7 @@ describe("bridge 202 approval handler (web card chain)", () => {
 			fetchImpl: fetchMock as unknown as typeof fetch,
 		});
 		const resolution = await handler(challenge(Date.now() + 40));
-		expect(resolution.approved).toBe(false);
+		expect(resolution).toMatchObject({ approved: false });
 		const decisionCall = calls.find((c) =>
 			c.url.includes("/v1/approvals/appr-web-1/decision"),
 		);
