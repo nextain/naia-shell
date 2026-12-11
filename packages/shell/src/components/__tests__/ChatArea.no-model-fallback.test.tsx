@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendChatMessage } from "../../lib/chat-service";
+import { getDefaultLlmModel } from "../../lib/llm";
 import type { AgentResponseChunk } from "../../lib/types";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { useChatStore } from "../../stores/chat";
@@ -158,9 +159,10 @@ describe("ChatArea no-model fallback (no saved model, no provider default)", () 
 	});
 
 	it("sends no request and shows guidance when neither saved nor default model exists", async () => {
-		// "gemini" has no registry entry, so getDefaultLlmModel() is "" here:
-		// neither a saved model nor a provider default exists.
-		setConfig({ apiKey: "test-key", provider: "gemini", ttsEnabled: true });
+		// "unknown-provider" has no registry entry, so getDefaultLlmModel()
+		// is "" here: neither a saved model nor a provider default exists.
+		// Neutral ids on purpose — no real model name may appear here.
+		setConfig({ apiKey: "test-key", provider: "unknown-provider", ttsEnabled: true });
 		await sendPromptWithoutModel("안녕 나이아");
 		expect(vi.mocked(sendChatMessage)).not.toHaveBeenCalled();
 		expect(capturedCalls.length).toBe(0);
@@ -172,8 +174,8 @@ describe("ChatArea no-model fallback (no saved model, no provider default)", () 
 	it("still sends with the saved model when one is configured", async () => {
 		setConfig({
 			apiKey: "test-key",
-			provider: "gemini",
-			model: "gemini-2.5-flash",
+			provider: "unknown-provider",
+			model: "test-saved-model-1",
 			ttsEnabled: true,
 		});
 		render(<ChatArea />);
@@ -181,18 +183,22 @@ describe("ChatArea no-model fallback (no saved model, no provider default)", () 
 		fireEvent.change(input, { target: { value: "자기소개해 줘" } });
 		fireEvent.keyDown(input, { key: "Enter" });
 		await waitFor(() => expect(capturedCalls.length).toBe(1));
-		expect(capturedCalls[0]!.provider.model).toBe("gemini-2.5-flash");
+		expect(capturedCalls[0]!.provider.model).toBe("test-saved-model-1");
 	});
 
 	it("still sends with the provider default when no model is saved", async () => {
 		// claude-code-cli ships a registry default, so the ordinary path
-		// must keep resolving it when nothing is saved.
+		// must keep resolving it when nothing is saved. The expected value
+		// is read live from the registry — no model name is spelled out here.
 		setConfig({ apiKey: "test-key", provider: "claude-code-cli" });
 		render(<ChatArea />);
 		const input = screen.getByPlaceholderText(/메시지|message/i);
 		fireEvent.change(input, { target: { value: "안녕 나이아" } });
 		fireEvent.keyDown(input, { key: "Enter" });
 		await waitFor(() => expect(capturedCalls.length).toBe(1));
-		expect(capturedCalls[0]!.provider.model).toBe("claude-sonnet-5");
+		expect(capturedCalls[0]!.provider.model).toBe(
+			getDefaultLlmModel("claude-code-cli"),
+		);
+		expect(capturedCalls[0]!.provider.model.length).toBeGreaterThan(0);
 	});
 });
