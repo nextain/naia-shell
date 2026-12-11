@@ -86,6 +86,19 @@ const CENTRAL_FILES = new Set([
 const CHAT_AREA_FALLBACK_LINES = new Set([3850, 3870]);
 const CHAT_AREA_PATH = "packages/shell/src/components/ChatArea.tsx";
 const CHAT_AREA_FALLBACK_LITERAL = "gemini-2.5-flash";
+/**
+ * ChatArea voice-domain lines owned by parallel worker
+ * alpha-shell-chat-fallback-1211 — remove after merge (review finding #2:
+ * file-scoped exemptions were too wide, so these are keyed by line+literal;
+ * a new literal on any other ChatArea line still fails the guard).
+ */
+const CHAT_AREA_VOICE_EXEMPT = new Map<number, string>([
+	[492, "azure-realtime"],
+	[5485, "azure-realtime"],
+	[6508, "azure-realtime"],
+	[6495, "naia-0.9-omni-24g"],
+	[3940, "huihui_ai/qwen3.5-abliterated:"],
+]);
 
 /**
  * Quoted literals matching the family regex but provably NOT model names.
@@ -210,14 +223,6 @@ const NON_MODEL_FILE_SCOPED = new Set([
 	"packages/shell/src-tauri/src/platform/windows.rs::voxcpm2",
 	"packages/shell/src-tauri/src/lib.rs::voxcpm2",
 	"packages/shell/src-tauri/src/voice_cache.rs::voxcpm2",
-	// voice-domain live-migration writes (S-scope 밖 voice wiring)
-	"packages/shell/src/lib/config.ts::azure-realtime",
-	"packages/shell/src/lib/web-runtime/local-bridge-client.ts::voxcpm2",
-	// ChatArea voice-domain lines owned by parallel worker
-	// alpha-shell-chat-fallback-1211 (follow-up after merge; see RESULT #2)
-	"packages/shell/src/components/ChatArea.tsx::azure-realtime",
-	"packages/shell/src/components/ChatArea.tsx::naia-0.9-omni-24g",
-	"packages/shell/src/components/ChatArea.tsx::huihui_ai/qwen3.5-abliterated:",
 	// UC1 trace harness fixture (ollama model input, not a product default)
 	"scripts/builds/uc1-trace-harness.mjs::gemma4",
 	// Rust checkpoint dir path, not a model id
@@ -378,6 +383,11 @@ function scanForModelLiterals(): Violation[] {
 						rel === CHAT_AREA_PATH &&
 						literal === CHAT_AREA_FALLBACK_LITERAL &&
 						CHAT_AREA_FALLBACK_LINES.has(n + 1)
+					)
+						continue;
+					if (
+						rel === CHAT_AREA_PATH &&
+						CHAT_AREA_VOICE_EXEMPT.get(n + 1) === literal
 					)
 						continue;
 					if (NON_MODEL_GLOBAL.has(literal.toLowerCase())) continue;
