@@ -16,6 +16,7 @@ import {
 	setVivariSessionState,
 } from "./vivari-session-monitor";
 import { isWebMode } from "./web-assets";
+import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
 
 export type LocalBridgeAdapter = string;
 
@@ -1990,7 +1991,7 @@ export async function synthesizeViaLocalBridgeVoice(
 		body: JSON.stringify({
 			input: params.input,
 			voice: params.voice ?? "default",
-			model: params.model ?? "voxcpm2",
+			model: params.model ?? VOXCPM2_TTS_MODEL_ID,
 			response_format: "wav",
 			ref_audio_base64: params.refAudioBase64,
 			ref_audio_url: params.refAudioUrl,

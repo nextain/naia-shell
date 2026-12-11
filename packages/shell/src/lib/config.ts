@@ -57,7 +57,10 @@ const RETIRED_LIVE_PROVIDERS = new Set([
 	"gemini-live",
 	"openai-realtime",
 ]);
-import { RETIRED_LIVE_MODELS } from "./llm/model-defaults";
+import {
+	RETIRED_LIVE_MODELS,
+	AZURE_REALTIME_VOICE_MODEL_ID,
+} from "./llm/model-defaults";
 
 export { RETIRED_LIVE_MODELS };
 
@@ -134,13 +137,13 @@ export function normalizeRetiredVoiceConfig(config: AppConfig): {
 	if (typeof legacyLiveProvider === "string") {
 		if (RETIRED_LIVE_PROVIDERS.has(legacyLiveProvider)) {
 			raw.provider = "nextain";
-			raw.model = "azure-realtime";
+			raw.model = AZURE_REALTIME_VOICE_MODEL_ID;
 			raw.voice = azureVoiceForLegacy(legacyLiveVoice);
 		} else if (legacyLiveProvider === "edge-tts") {
 			raw.ttsProvider = raw.ttsProvider || "edge";
 		} else if (legacyLiveProvider !== "naia-omni") {
 			raw.provider = "nextain";
-			raw.model = "azure-realtime";
+			raw.model = AZURE_REALTIME_VOICE_MODEL_ID;
 			raw.voice = azureVoiceForLegacy(legacyLiveVoice);
 		}
 		changed = true;
@@ -148,7 +151,7 @@ export function normalizeRetiredVoiceConfig(config: AppConfig): {
 
 	if (typeof raw.model === "string" && RETIRED_LIVE_MODELS.has(raw.model)) {
 		raw.provider = "nextain";
-		raw.model = "azure-realtime";
+		raw.model = AZURE_REALTIME_VOICE_MODEL_ID;
 		raw.voice = azureVoiceForLegacy(raw.voice);
 		changed = true;
 	}
