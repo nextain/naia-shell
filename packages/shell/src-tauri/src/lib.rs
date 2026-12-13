@@ -12418,6 +12418,14 @@ fn unique_dest(dir: &std::path::Path, name: &str, ext: &str) -> std::path::PathB
 
 /// Extract a .nva ZIP archive to `dest` directory.
 ///
+/// `C:/...` style drive prefixes. `enclosed_name()` only rejects Unix
+/// `RootDir`/`ParentDir` components, so on non-Windows targets a drive prefix
+/// parses as ordinary components and must be refused explicitly.
+fn has_drive_prefix(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Security: every entry name must pass `entry.enclosed_name()` (same pattern
 /// as the ADK zip fetch and bundle import paths). Absolute paths (`/...`),
 /// drive prefixes (`C:/...`), and parent escapes (`..`) reject the whole
@@ -12430,6 +12438,12 @@ fn extract_nva_archive<R: std::io::Read + std::io::Seek>(
     let mut safe_names: Vec<std::path::PathBuf> = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        if has_drive_prefix(entry.name()) {
+            return Err(format!(
+                "Refusing unsafe .nva entry: {}",
+                entry.name()
+            ));
+        }
         match entry.enclosed_name() {
             Some(relative) => safe_names.push(relative.to_path_buf()),
             None => {
@@ -14288,6 +14302,7 @@ fn import_naia_theme_nva(
     filename: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    reject_unsafe_theme_filename(filename)?;
     let lower = filename.to_lowercase();
     let stem_raw = lower
         .strip_suffix(".nva")
@@ -14309,6 +14324,7 @@ fn import_naia_theme_background(
     filename: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    reject_unsafe_theme_filename(filename)?;
     let lower = filename.to_lowercase();
     let (stem_raw, ext) = lower
         .rsplit_once('.')
@@ -14335,6 +14351,7 @@ fn import_naia_theme_voice_ref(
     filename: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    reject_unsafe_theme_filename(filename)?;
     validate_theme_voice_ref_filename(filename)?;
     let lower = filename.to_lowercase();
     let (stem_raw, ext) = lower
