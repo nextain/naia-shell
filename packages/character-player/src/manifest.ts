@@ -2,11 +2,12 @@
  * `.naia` theme bundle manifest, v1 single source.
  *
  * Mirrors the portal `naia-package.ts` bundle contract: a `.naia` ZIP holds
- * `manifest.json`, `avatar.nva` (or another `*.nva`), `backgrounds/*`,
- * an optional flat-root `voice-ref.*`, and an optional
- * `character-card.json` / `persona` card file. Persona and scenario text
- * never enter the shell theme; they travel the separate `characterCard`
- * path (`characterCardPatch` / `applyCardToConfig`).
+ * `theme.json` (portal) or `manifest.json` (legacy), `<stem>.nva` (or
+ * another `*.nva`), flat-root or `backgrounds/*` backgrounds, an optional
+ * flat-root `voice-ref.*`, and an optional `card.json` (with
+ * `extensions.naia_theme`) / `character-card.json` / `persona` card file.
+ * Persona and scenario text never enter the shell theme; they travel the
+ * separate `characterCard` path (`characterCardPatch` / `applyCardToConfig`).
  */
 
 export const NAIA_THEME_MANIFEST_VERSION = 1 as const;
@@ -14,6 +15,13 @@ export const NAIA_THEME_MANIFEST_VERSION = 1 as const;
 export type NaiaThemeMode = "assistant" | "roleplay";
 
 export type NaiaVoiceMode = "none" | "base" | "my" | "ref";
+
+export type NaiaPortalTtsProvider =
+  | "edge"
+  | "nextain"
+  | "naia-local-voice"
+  | "browser"
+  | "vllm";
 
 export interface NaiaThemeBackgroundDecl {
   id: string;
@@ -29,6 +37,16 @@ export interface NaiaThemeManifest {
   mode?: NaiaThemeMode;
   /** Avatar archive filename inside the bundle (default `avatar.nva`). */
   avatar?: string;
+  /**
+   * Portal `theme.json` avatar stem (no extension), e.g. `luna_portal` for
+   * `<stem>.nva`. Present in every real `.naia` from `buildNaiaPackageZip`;
+   * legacy `manifest.json` bundles carry `avatar` instead.
+   */
+  nvaModel?: string;
+  /** Portal `theme.json` TTS provider (mirrors the shell `CharacterTheme`). */
+  ttsProvider?: NaiaPortalTtsProvider;
+  /** Portal `theme.json` TTS voice (may be `""`). */
+  ttsVoice?: string;
   backgrounds?: NaiaThemeBackgroundDecl[];
   /** Default background file (must be one of `backgrounds[].file`). */
   backgroundVideo?: string;
@@ -103,6 +121,35 @@ export function readNaiaThemeManifest(value: unknown): NaiaThemeManifest {
       throw new Error("naia_invalid_manifest_avatar");
     }
     manifest.avatar = avatar;
+  }
+
+  if (raw.nvaModel !== undefined) {
+    const nvaModel = cleanText(raw.nvaModel, 96);
+    if (!nvaModel || !isBareFilename(nvaModel)) {
+      throw new Error("naia_invalid_manifest_nva_model");
+    }
+    manifest.nvaModel = nvaModel.replace(/\.nva$/i, "") || nvaModel;
+  }
+
+  if (raw.ttsProvider !== undefined) {
+    if (
+      raw.ttsProvider !== "edge" &&
+      raw.ttsProvider !== "nextain" &&
+      raw.ttsProvider !== "naia-local-voice" &&
+      raw.ttsProvider !== "browser" &&
+      raw.ttsProvider !== "vllm"
+    ) {
+      throw new Error("naia_invalid_manifest_tts_provider");
+    }
+    manifest.ttsProvider = raw.ttsProvider;
+  }
+
+  if (raw.ttsVoice !== undefined) {
+    const ttsVoice = cleanText(raw.ttsVoice, 300);
+    if (raw.ttsVoice !== "" && !ttsVoice) {
+      throw new Error("naia_invalid_manifest_tts_voice");
+    }
+    manifest.ttsVoice = ttsVoice ?? "";
   }
 
   if (raw.backgrounds !== undefined) {

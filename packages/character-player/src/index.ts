@@ -5,6 +5,7 @@ export {
   type NaiaThemeBackgroundDecl,
   type NaiaThemeManifest,
   type NaiaThemeMode,
+  type NaiaPortalTtsProvider,
   type NaiaVoiceMode,
 } from "./manifest.js";
 export {

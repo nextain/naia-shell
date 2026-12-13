@@ -51,6 +51,14 @@ export interface MappedShellTheme {
 
 const SAFE_NVA_MODEL_RE = /^[a-zA-Z0-9_-]{1,96}(?:\.nva)?$/i;
 
+const KNOWN_TTS_PROVIDERS: ReadonlySet<string> = new Set([
+  "edge",
+  "nextain",
+  "naia-local-voice",
+  "browser",
+  "vllm",
+]);
+
 function nvaModelStem(nvaFilename: string, fallbackId: string): string {
   const stem = nvaFilename.replace(/\.nva$/i, "");
   if (stem && SAFE_NVA_MODEL_RE.test(stem)) return stem;
@@ -73,7 +81,16 @@ export function mapNaiaManifestToShellTheme(
   },
 ): MappedShellTheme {
   const scope = options?.scopedFile ?? ((file: string) => file);
-  const nvaFilename = options?.nvaFilename ?? manifest.avatar ?? "avatar.nva";
+  // Portal `theme.json` carries the avatar as a bare `nvaModel` stem (no
+  // `avatar` field); prefer it over the legacy default when the caller does
+  // not pin an explicit bundle filename.
+  const portalNvaFile = manifest.nvaModel
+    ? manifest.nvaModel.toLowerCase().endsWith(".nva")
+      ? manifest.nvaModel
+      : `${manifest.nvaModel}.nva`
+    : undefined;
+  const nvaFilename =
+    options?.nvaFilename ?? portalNvaFile ?? manifest.avatar ?? "avatar.nva";
 
   const backgrounds: ShellThemeBackground[] | undefined =
     manifest.backgrounds && manifest.backgrounds.length > 0
@@ -90,9 +107,21 @@ export function mapNaiaManifestToShellTheme(
       ? scope(manifest.backgroundVideo)
       : backgrounds?.[0]?.file;
 
+  // Portal `theme.json` states the provider/voice directly (no `voiceMode`);
+  // preserve them verbatim. Legacy `manifest.json` bundles keep the old
+  // `voiceMode: "none"` → `browser`/`""` rule, else `voiceId` passthrough.
+  const portalProvider =
+    manifest.ttsProvider && KNOWN_TTS_PROVIDERS.has(manifest.ttsProvider)
+      ? (manifest.ttsProvider as ShellTtsProvider)
+      : undefined;
   const voiceNone = manifest.voiceMode === "none";
-  const ttsProvider: ShellTtsProvider = voiceNone ? "browser" : "nextain";
-  const ttsVoice = voiceNone ? "" : (manifest.voiceId ?? "");
+  const ttsProvider: ShellTtsProvider =
+    portalProvider ?? (voiceNone ? "browser" : "nextain");
+  const ttsVoice = portalProvider
+    ? (manifest.ttsVoice ?? "")
+    : voiceNone
+      ? ""
+      : (manifest.voiceId ?? "");
 
   const theme: ShellThemeFields = {
     version: 1,

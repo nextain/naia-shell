@@ -1,8 +1,9 @@
 /**
  * `.naia` ZIP bundle parser (portal `naia-package.ts` contract).
  *
- * Layout: `manifest.json`, `avatar.nva` (or another `*.nva`),
- * `backgrounds/*`, optional flat-root `voice-ref.*`, optional
+ * Layout: `theme.json` (portal) or `manifest.json` (legacy), `<stem>.nva`
+ * (or another `*.nva`), flat-root or `backgrounds/*` backgrounds, optional
+ * flat-root `voice-ref.*`, optional `card.json` (with `extensions.naia_theme`),
  * `character-card.json` / `persona` card file.
  */
 
@@ -98,6 +99,51 @@ function classifyBackgroundMedia(filename: string): NaiaBackgroundMediaType | nu
   return null;
 }
 
+/**
+ * Last-resort manifest source: portal `card.json` embeds the exact theme
+ * under `data.extensions.naia_theme` (or top-level `extensions.naia_theme`).
+ * Returns the validated manifest, or throws `naia_missing_manifest`.
+ */
+function readEmbeddedCardThemeManifest(
+  byBaseName: Map<string, Uint8Array>,
+): NaiaThemeManifest {
+  for (const name of ["card.json", "character-card.json", "persona.json"]) {
+    const bytes = byBaseName.get(name);
+    if (!bytes || bytes.byteLength === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(strFromU8(bytes));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const root = parsed as Record<string, unknown>;
+    const data =
+      root.data && typeof root.data === "object" && !Array.isArray(root.data)
+        ? (root.data as Record<string, unknown>)
+        : root;
+    const extensions =
+      data.extensions &&
+      typeof data.extensions === "object" &&
+      !Array.isArray(data.extensions)
+        ? (data.extensions as Record<string, unknown>)
+        : undefined;
+    const embedded = extensions?.naia_theme;
+    if (!embedded || typeof embedded !== "object" || Array.isArray(embedded)) {
+      continue;
+    }
+    try {
+      return readNaiaThemeManifest(embedded);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("naia_")) {
+        throw error;
+      }
+      throw new Error("naia_invalid_manifest_json");
+    }
+  }
+  throw new Error("naia_missing_manifest");
+}
+
 function deriveSceneId(filename: string, index: number): string {
   const stem = filename
     .replace(/\.[^.]+$/, "")
@@ -158,21 +204,39 @@ export function parseNaiaZipBundle(zipBytes: Uint8Array): NaiaZipBundle {
     if (!clean.includes("/")) flatRoot.set(clean, bytes);
   }
 
-  const manifestBytes = byPath.get("manifest.json") ?? flatRoot.get("manifest.json");
-  if (!manifestBytes) throw new Error("naia_missing_manifest");
+  // Portal `buildNaiaPackageZip` writes `theme.json` (never `manifest.json`);
+  // legacy bundles write `manifest.json`. A bare `card.json` can also carry
+  // the theme under `data.extensions.naia_theme` / `extensions.naia_theme`.
+  const manifestBytes =
+    byPath.get("manifest.json") ??
+    flatRoot.get("manifest.json") ??
+    byPath.get("theme.json") ??
+    flatRoot.get("theme.json");
   let manifest: NaiaThemeManifest;
-  try {
-    manifest = readNaiaThemeManifest(JSON.parse(strFromU8(manifestBytes)));
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("naia_")) {
-      throw error;
+  if (manifestBytes) {
+    try {
+      manifest = readNaiaThemeManifest(JSON.parse(strFromU8(manifestBytes)));
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("naia_")) {
+        throw error;
+      }
+      throw new Error("naia_invalid_manifest_json");
     }
-    throw new Error("naia_invalid_manifest_json");
+  } else {
+    manifest = readEmbeddedCardThemeManifest(byBaseName);
   }
 
   const declaredAvatar = manifest.avatar?.trim();
+  const declaredStem = manifest.nvaModel?.trim();
+  const declaredStemFile =
+    declaredStem && !declaredStem.toLowerCase().endsWith(".nva")
+      ? `${declaredStem}.nva`
+      : declaredStem;
   const nvaFilename =
     (declaredAvatar && byBaseName.has(declaredAvatar) ? declaredAvatar : undefined) ??
+    (declaredStemFile && byBaseName.has(declaredStemFile)
+      ? declaredStemFile
+      : undefined) ??
     (byBaseName.has("avatar.nva") ? "avatar.nva" : undefined) ??
     Array.from(byBaseName.keys()).find((name) => NVA_EXT_RE.test(name));
   const nvaBytes = nvaFilename ? byBaseName.get(nvaFilename) : undefined;
@@ -253,6 +317,7 @@ export function parseNaiaZipBundle(zipBytes: Uint8Array): NaiaZipBundle {
   const cardFilename =
     (declaredCard && byBaseName.has(declaredCard) ? declaredCard : undefined) ??
     (byBaseName.has("character-card.json") ? "character-card.json" : undefined) ??
+    (byBaseName.has("card.json") ? "card.json" : undefined) ??
     (byBaseName.has("persona.json") ? "persona.json" : undefined) ??
     (flatRoot.has("persona") ? "persona" : undefined);
   if (cardFilename) {

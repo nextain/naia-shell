@@ -44,6 +44,20 @@ type StudioBannerState =
 const STUDIO_SANDBOX_ATTR =
 	"allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
 
+/**
+ * Persist an embedded `.naia`/`.nct` voice ref as the live voice config and
+ * notify active voice sessions (`ChatArea` listens for `naia:voice-ref-url`).
+ * `RefAudioSection` dispatches the same event; without it a live session
+ * keeps the stale voice until reconnect.
+ */
+export function applyStudioEmbeddedVoiceRefUrl(voiceRef: string): void {
+	const existing = loadConfig();
+	if (existing) {
+		saveConfig({ ...existing, voiceRefUrl: voiceRef });
+	}
+	window.dispatchEvent(new CustomEvent("naia:voice-ref-url", { detail: voiceRef }));
+}
+
 export function StudioApp({
 	environment,
 	locale = "ko",
@@ -189,10 +203,7 @@ export function StudioApp({
 							// `voiceRefDurationSec` stays on the saved `CharacterTheme`
 							// record (settings import flow); there is no live slot.
 							if (voiceRef) {
-								const existing = loadConfig();
-								if (existing) {
-									saveConfig({ ...existing, voiceRefUrl: voiceRef });
-								}
+								applyStudioEmbeddedVoiceRefUrl(voiceRef);
 							}
 						},
 					}).then((result) => {

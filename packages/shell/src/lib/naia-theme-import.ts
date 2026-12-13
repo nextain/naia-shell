@@ -163,6 +163,23 @@ export async function importNaiaZipAssetsViaTauri(
 }
 
 /**
+ * 데스크톱 활성 테마 `voiceRef` 조회: Rust `read_naia_theme_voice_ref`로
+ * `naia-settings/voice-ref/<filename>` 바이트를 읽는다. 경로 탈출·이상
+ * 파일명 거부는 Rust 측(`SAFE_VOICE_REF_FILE_RE` 동등 검증)이 수행하며,
+ * 거부는 그대로 호출자에게 전파된다.
+ */
+export async function readNaiaThemeVoiceRefViaTauri(
+	filename: string,
+	opts: { adkPath: string; invoke: TauriNaiaInvoke },
+): Promise<Uint8Array> {
+	const bytes = await opts.invoke<number[]>("read_naia_theme_voice_ref", {
+		adkPath: opts.adkPath,
+		filename,
+	});
+	return Uint8Array.from(bytes);
+}
+
+/**
  * `.naia` ZIP 바이트를 `CharacterTheme` 호환 값으로 푼다.
  * 매직 불일치·파서 거부는 `naia_*` 에러로 던진다.
  */
@@ -205,8 +222,11 @@ export async function parseNaiaZipImport(
 					},
 				}
 			: {}),
-		...(mapped.characterCardFilename
-			? { characterCardFilename: mapped.characterCardFilename }
+		...(mapped.characterCardFilename ?? bundle.characterCard
+			? {
+					characterCardFilename:
+						mapped.characterCardFilename ?? bundle.characterCard!.filename,
+				}
 			: {}),
 		...(bundle.characterCard
 			? { characterCardData: bundle.characterCard.data }

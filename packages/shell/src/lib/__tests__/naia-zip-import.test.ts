@@ -133,6 +133,55 @@ describe("web .naia ZIP import (dispatchStudioEmbeddedApplyNct)", () => {
 		expect(parsed.theme.ttsProvider).toBe("browser");
 		expect(parsed.theme.ttsVoice).toBe("");
 	});
+
+	it("parses the exact portal buildNaiaPackageZip layout (theme.json + flat root + card.json)", async () => {
+		const manifest = {
+			version: 1,
+			id: "luna_portal",
+			name: "Luna Portal",
+			mode: "assistant",
+			nvaModel: "luna_portal",
+			ttsProvider: "edge",
+			ttsVoice: "en-US-AriaNeural",
+			backgroundVideo: "space_1.webp",
+			backgrounds: [
+				{ id: "space_1", label: "Space 1", file: "space_1.webp" },
+			],
+			voiceRef: "voice-ref.wav",
+			voiceRefDurationSec: 12.5,
+		};
+		const bytes = zipSync({
+			"luna_portal.nva": new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 9]),
+			"space_1.webp": new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+			"voice-ref.wav": new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00]),
+			"theme.json": strToU8(JSON.stringify(manifest)),
+			"card.json": strToU8(
+				JSON.stringify({
+					data: { extensions: { naia_theme: manifest } },
+				}),
+			),
+		});
+		const parsed = await parseNaiaZipImport(bytes);
+		expect(parsed.theme.id).toBe("luna_portal");
+		expect(parsed.theme.nvaModel).toBe("luna_portal");
+		expect(parsed.theme.ttsProvider).toBe("edge");
+		expect(parsed.theme.ttsVoice).toBe("en-US-AriaNeural");
+		expect(parsed.nvaFilename).toBe("luna_portal.nva");
+		expect(parsed.voiceRef?.filename).toBe("voice-ref.wav");
+		expect(parsed.characterCardFilename).toBe("card.json");
+	});
+
+	it("reports the actual card filename when the manifest declares none", async () => {
+		const bytes = zipSync({
+			"manifest.json": strToU8(naiaManifest()),
+			"avatar.nva": new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]),
+			"backgrounds/library.webp": new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+			"card.json": strToU8(JSON.stringify({ name: "Luna Voice" })),
+		});
+		const parsed = await parseNaiaZipImport(bytes);
+		expect(parsed.characterCardFilename).toBe("card.json");
+		expect(parsed.characterCardData).toMatchObject({ name: "Luna Voice" });
+	});
 });
 
 describe("legacy JSON theme import compatibility", () => {

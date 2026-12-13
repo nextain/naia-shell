@@ -522,6 +522,10 @@ export function CharacterThemeSettings({
 		const merged = [...themes, theme];
 		await onSaveThemes(merged);
 		setThemes(merged);
+		// A freshly imported `.naia` is selected and applied immediately so
+		// the avatar/background/voice take effect (manual apply flow parity).
+		setThemeId(theme.id);
+		await onTheme(theme);
 		setStatus(t("characterTheme.naiaImportOk", { added: 1 }));
 	}
 
