@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadWebThemeBackgroundUrl } from "../lib/character-theme";
+import { loadConfig, saveConfig } from "../lib/config";
 import {
 	STUDIO_EMBEDDED_APPLY_NVA_EVENT,
 	STUDIO_EMBEDDED_EXPORT_NAIA_EVENT,
@@ -165,7 +166,11 @@ export function StudioApp({
 						text: `${label} (.naia) 적용 중...`,
 					});
 					void dispatchStudioEmbeddedApplyNct(parsed, {
-						applyWebTheme: async ({ backgroundVideo, backgrounds }) => {
+						applyWebTheme: async ({
+						backgroundVideo,
+						backgrounds,
+						voiceRef,
+					}) => {
 							const avatarStore = useAvatarStore.getState();
 							if (backgrounds && backgrounds.length > 0) {
 								avatarStore.setSceneBackgrounds(backgrounds);
@@ -177,6 +182,16 @@ export function StudioApp({
 								);
 								if (bgUrl) {
 									avatarStore.setBackgroundVideoUrl(bgUrl);
+								}
+							}
+							// Embedded `.naia`/`.nct` voice refs apply to live voice
+							// config like `themePatch` (`voiceRef` -> `voiceRefUrl`).
+							// `voiceRefDurationSec` stays on the saved `CharacterTheme`
+							// record (settings import flow); there is no live slot.
+							if (voiceRef) {
+								const existing = loadConfig();
+								if (existing) {
+									saveConfig({ ...existing, voiceRefUrl: voiceRef });
 								}
 							}
 						},

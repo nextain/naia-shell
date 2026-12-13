@@ -1,3 +1,4 @@
+import { isSafeThemeVoiceRef } from "./character-theme";
 import { loadConfig, saveConfig } from "./config";
 import {
 	type StudioNvaApplyEnvironment,
@@ -598,6 +599,8 @@ export interface StudioEmbeddedNctApplyResult {
 	themeId?: string;
 	modelName?: string;
 	backgroundFiles?: string[];
+	voiceRef?: string;
+	voiceRefDurationSec?: number;
 	byteLength?: number;
 	error?: string;
 }
@@ -606,6 +609,7 @@ export interface StudioEmbeddedNctApplyDeps {
 	fetchFn?: typeof fetch;
 	writeOpfsNva?: (fileName: string, bytes: Uint8Array) => Promise<void>;
 	writeOpfsBackground?: (fileName: string, bytes: Uint8Array) => Promise<void>;
+	writeOpfsVoiceRef?: (fileName: string, bytes: Uint8Array) => Promise<string>;
 	bindWebAvatar?: (modelName: string) => Promise<void>;
 	applyWebTheme?: (payload: {
 		themeId: string;
@@ -618,8 +622,47 @@ export interface StudioEmbeddedNctApplyDeps {
 			file: string;
 			cue?: string;
 		}>;
+		voiceRef?: string;
+		voiceRefDurationSec?: number;
 	}) => Promise<void>;
 	maxWebBytes?: number;
+}
+
+async function defaultWriteOpfsVoiceRef(
+	fileName: string,
+	bytes: Uint8Array,
+): Promise<string> {
+	const { writeVoiceRefToOpfs } = await import(
+		"./web-runtime/web-studio-handoff"
+	);
+	return writeVoiceRefToOpfs(fileName, bytes);
+}
+
+const VOICE_REF_EXT_RE = /\.(wav|mp3|ogg|flac|m4a)$/i;
+
+/**
+ * Theme-scoped reference voice filename (`<theme-id>__voice-ref.<ext>`),
+ * mirroring `web-studio-handoff.ts` remote cache naming. Returns null when
+ * the source filename or theme id cannot be made safe.
+ */
+export function scopedVoiceRefFilename(
+	themeId: string,
+	sourceFilename: string,
+): string | null {
+	const ext = sourceFilename.split(".").pop()?.toLowerCase() ?? "";
+	if (!ext || !VOICE_REF_EXT_RE.test(`.${ext}`)) return null;
+	const safeTheme = themeId
+		.replace(/[^a-zA-Z0-9_-]+/g, "_")
+		.replace(/^_+|_+$/g, "")
+		.slice(0, 48);
+	if (!safeTheme) return null;
+	const leaf = sourceFilename.split(/[\\/]/).pop() ?? sourceFilename;
+	if (!leaf || leaf.includes("..")) return null;
+	if (leaf.startsWith(`${safeTheme}__`)) {
+		return isSafeThemeVoiceRef(leaf) ? leaf : null;
+	}
+	const scoped = `${safeTheme}__voice-ref.${ext}`;
+	return isSafeThemeVoiceRef(scoped) ? scoped : null;
 }
 
 async function defaultWriteOpfsBackground(
@@ -710,12 +753,58 @@ export async function dispatchStudioEmbeddedApplyNct(
 	let parsed: ReturnType<typeof parseNctArchive>;
 	try {
 		parsed = parseNctArchive(bytes);
-	} catch (error) {
-		return {
-			ok: false,
-			runtime: "web",
-			error: error instanceof Error ? error.message : "nct_parse_failed",
-		};
+	} catch (nctError) {
+		// Fall back to `.naia` manifest.json bundles (portal `naia-package.ts`
+		// contract) and normalize them to the `.nct` parsed shape.
+		try {
+			const { parseNaiaZipBundle, mapNaiaManifestToShellTheme } =
+				await import("@naia/character-player");
+			const bundle = parseNaiaZipBundle(bytes);
+			const mapped = mapNaiaManifestToShellTheme(bundle.manifest, {
+				nvaFilename: bundle.nvaFilename,
+			});
+			parsed = {
+				theme: {
+					...mapped.theme,
+					nvaModel: mapped.theme.nvaModel,
+				},
+				...(bundle.nvaBytes.byteLength > 0
+					? {
+							nva: {
+								filename: bundle.nvaFilename,
+								modelName: mapped.theme.nvaModel,
+								bytes: bundle.nvaBytes,
+							},
+						}
+					: {}),
+				backgrounds: bundle.backgrounds.map((bg) => ({
+					id: bg.id,
+					label: bg.label,
+					...(bg.cue ? { cue: bg.cue } : {}),
+					filename: bg.file,
+					mediaType: bg.mediaType,
+					bytes: bg.bytes,
+				})),
+				...(bundle.voiceRef
+					? {
+							voiceRef: {
+								filename: bundle.voiceRef.filename,
+								bytes: bundle.voiceRef.bytes,
+								...(bundle.voiceRef.durationSec !== undefined
+									? { durationSec: bundle.voiceRef.durationSec }
+									: {}),
+							},
+						}
+					: {}),
+			};
+		} catch {
+			return {
+				ok: false,
+				runtime: "web",
+				error:
+					nctError instanceof Error ? nctError.message : "nct_parse_failed",
+			};
+		}
 	}
 
 	const nvaWriter = deps?.writeOpfsNva ?? defaultWriteOpfsNva;
@@ -754,6 +843,23 @@ export async function dispatchStudioEmbeddedApplyNct(
 				)
 			: writtenBgFiles[0];
 
+		let appliedVoiceRef: string | undefined;
+		let appliedVoiceRefDurationSec: number | undefined;
+		if (parsed.voiceRef) {
+			const scopedVoiceFile = scopedVoiceRefFilename(
+				parsed.theme.id,
+				parsed.voiceRef.filename,
+			);
+			if (scopedVoiceFile) {
+				const voiceWriter = deps?.writeOpfsVoiceRef ?? defaultWriteOpfsVoiceRef;
+				appliedVoiceRef = await voiceWriter(
+					scopedVoiceFile,
+					parsed.voiceRef.bytes,
+				);
+				appliedVoiceRefDurationSec = parsed.voiceRef.durationSec;
+			}
+		}
+
 		if (deps?.applyWebTheme) {
 			await deps.applyWebTheme({
 				themeId: parsed.theme.id,
@@ -761,6 +867,10 @@ export async function dispatchStudioEmbeddedApplyNct(
 				nvaModel: boundModel,
 				...(defaultScopedBg ? { backgroundVideo: defaultScopedBg } : {}),
 				...(scopedScenes.length > 0 ? { backgrounds: scopedScenes } : {}),
+				...(appliedVoiceRef ? { voiceRef: appliedVoiceRef } : {}),
+				...(appliedVoiceRefDurationSec !== undefined
+					? { voiceRefDurationSec: appliedVoiceRefDurationSec }
+					: {}),
 			});
 		}
 
@@ -770,6 +880,10 @@ export async function dispatchStudioEmbeddedApplyNct(
 			themeId: parsed.theme.id,
 			modelName: boundModel,
 			backgroundFiles: writtenBgFiles,
+			...(appliedVoiceRef ? { voiceRef: appliedVoiceRef } : {}),
+			...(appliedVoiceRefDurationSec !== undefined
+				? { voiceRefDurationSec: appliedVoiceRefDurationSec }
+				: {}),
 			byteLength: bytes.byteLength,
 		};
 	} catch (error) {

@@ -343,13 +343,24 @@ export function CharacterThemeSettings({
 		}
 	}
 
-	// `.naia` 테마 파일 가져오기. 형식 정의가 따로 없어 "현재 테마 저장"이
-	// 만드는 `CharacterTheme` JSON을 기준으로 읽는다. 검증은 저장 목록과
-	// 같은 `readCharacterThemes`이므로, 걸러진 항목은 무엇이 빠졌는지 알린다.
+	// `.naia` 테마 파일 가져오기 (웹·데스크톱 이중 흐름).
+	// ZIP 매직(`PK\x03\x04`)이면 `@naia/character-player` 단일 원본 파서로
+	// 풀어 웹은 OPFS(`nva-files`·`background`·`voice-ref/`)에, 데스크톱은
+	// `import_naia_theme_asset` IPC(`nva`·`background`·`voice-ref`)에 적재한
+	// 뒤 반환된 실제 파일명으로 `CharacterTheme`을 저장한다. 그 외 바이트는
+	// 레거시 JSON(`CharacterTheme`)으로 기존 그대로 읽는다(100% 하위 호환).
+	// 카드가 들어 있으면 보관함에 넣기만 하고 자동 적용하지 않으므로 사용자
+	// 기본 `persona`를 덮어쓰지 않는다.
 	async function importThemeFile(file: File | null) {
 		if (!file) return;
 		await run(async () => {
-			const text = await file.text();
+			const bytes = new Uint8Array(await file.arrayBuffer());
+			const { hasNaiaZipMagic } = await import("../lib/naia-theme-import");
+			if (hasNaiaZipMagic(bytes)) {
+				await importNaiaZipBundle(bytes);
+				return;
+			}
+			const text = new TextDecoder().decode(bytes);
 			const withIds = (value: unknown): unknown[] => {
 				const list = Array.isArray(value) ? value : [value];
 				return list.map((item) =>
@@ -398,6 +409,120 @@ export function CharacterThemeSettings({
 					: t("characterTheme.naiaImportOk", { added }),
 			);
 		});
+	}
+
+	async function importNaiaZipBundle(bytes: Uint8Array) {
+		const { parseNaiaZipImport, buildNaiaZipCharacterTheme } = await import(
+			"../lib/naia-theme-import"
+		);
+		const parsed = await parseNaiaZipImport(bytes);
+		if (themes.length >= 30) {
+			setError(t("characterTheme.naiaImportEmpty"));
+			return;
+		}
+		const seenIds = new Set(themes.map((theme) => theme.id));
+		const themeId = seenIds.has(parsed.theme.id)
+			? crypto.randomUUID()
+			: parsed.theme.id;
+		let stored: {
+			nvaModel: string;
+			backgroundFiles: string[];
+			voiceRef?: string;
+		};
+		if (!isWebMode()) {
+			const { importNaiaZipAssetsViaTauri } = await import(
+				"../lib/naia-theme-import"
+			);
+			const { invoke } = await import("@tauri-apps/api/core");
+			const { getAdkPath } = await import("../lib/adk-store");
+			const adkPath = getAdkPath();
+			if (!adkPath) throw new Error("adk path missing");
+			stored = await importNaiaZipAssetsViaTauri(parsed, {
+				adkPath,
+				invoke,
+			});
+		} else {
+			const { scopedNctBackgroundFilename } = await import(
+				"../lib/nct-bundle"
+			);
+			const { scopedVoiceRefFilename } = await import(
+				"../lib/studio-embedded-apply"
+			);
+			const { importWebSettingsAsset } = await import(
+				"../lib/web-runtime/web-settings-assets"
+			);
+			const { writeVoiceRefToOpfs } = await import(
+				"../lib/web-runtime/web-studio-handoff"
+			);
+			const nvaOpfs = await importWebSettingsAsset(
+				"nva-files",
+				new File([new Uint8Array(parsed.nvaBytes)], parsed.nvaFilename, {
+					type: "application/octet-stream",
+				}),
+			);
+			const backgroundFiles: string[] = [];
+			for (const bg of parsed.backgrounds) {
+				const scoped = scopedNctBackgroundFilename(themeId, bg.file);
+				const mime = bg.mediaType === "video" ? "video/mp4" : "image/webp";
+				await importWebSettingsAsset(
+					"background",
+					new File([new Uint8Array(bg.bytes)], scoped, { type: mime }),
+				);
+				backgroundFiles.push(scoped);
+			}
+			let voiceRef: string | undefined;
+			if (parsed.voiceRef) {
+				const scopedVoice = scopedVoiceRefFilename(
+					themeId,
+					parsed.voiceRef.filename,
+				);
+				if (!scopedVoice) throw new Error("invalid voice ref");
+				voiceRef = await writeVoiceRefToOpfs(scopedVoice, parsed.voiceRef.bytes);
+			}
+			stored = {
+				nvaModel: nvaOpfs.split("/").pop() ?? parsed.nvaFilename,
+				backgroundFiles,
+				...(voiceRef ? { voiceRef } : {}),
+			};
+		}
+		const theme = buildNaiaZipCharacterTheme(parsed, { themeId, ...stored });
+		if (readCharacterThemes([theme]).length !== 1) {
+			throw new Error("invalid theme");
+		}
+		if (parsed.characterCardData && typeof parsed.characterCardData === "object") {
+			try {
+				const cardBytes = new TextEncoder().encode(
+					JSON.stringify(parsed.characterCardData),
+				);
+				const cardParsed = await parseCharacterCardBytes(
+					cardBytes,
+					parsed.characterCardFilename ?? "character-card.json",
+				);
+				if (cardParsed.ok) {
+					let binary = "";
+					for (const byte of cardBytes) binary += String.fromCharCode(byte);
+					const incoming: SavedCharacterCard = {
+						version: 1,
+						id: crypto.randomUUID(),
+						name: cardParsed.card.name,
+						rawJson: cardParsed.card.rawJson,
+						greeting: cardParsed.card.first_mes,
+						sourceName: parsed.characterCardFilename ?? "character-card.json",
+						sourceBase64: btoa(binary),
+						themeId,
+					};
+					const mergedCards = mergeCharacterCard(library, incoming).cards;
+					setLibrary(mergedCards);
+					await onPreferences({ b2cCardLibrary: mergedCards });
+				}
+			} catch {
+				// 카드 보관 실패는 테마 저장을 막지 않는다.
+			}
+		}
+		const merged = [...themes, theme];
+		await onSaveThemes(merged);
+		setThemes(merged);
+		setStatus(t("characterTheme.naiaImportOk", { added: 1 }));
 	}
 
 	async function applyCard() {

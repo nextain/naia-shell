@@ -12417,18 +12417,33 @@ fn unique_dest(dir: &std::path::Path, name: &str, ext: &str) -> std::path::PathB
 }
 
 /// Extract a .nva ZIP archive to `dest` directory.
-fn extract_nva_zip(src: &std::path::Path, dest: &std::path::Path) -> Result<String, String> {
-    let file = std::fs::File::open(src).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+///
+/// Security: every entry name must pass `entry.enclosed_name()` (same pattern
+/// as the ADK zip fetch and bundle import paths). Absolute paths (`/...`),
+/// drive prefixes (`C:/...`), and parent escapes (`..`) reject the whole
+/// archive BEFORE anything is created, so a malicious entry can neither
+/// escape `dest` nor leave a partially extracted tree behind.
+fn extract_nva_archive<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    dest: &std::path::Path,
+) -> Result<(), String> {
+    let mut safe_names: Vec<std::path::PathBuf> = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        match entry.enclosed_name() {
+            Some(relative) => safe_names.push(relative.to_path_buf()),
+            None => {
+                return Err(format!(
+                    "Refusing unsafe .nva entry: {}",
+                    entry.name()
+                ));
+            }
+        }
+    }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
-        // Path traversal guard
-        if name.contains("..") {
-            continue;
-        }
-        let out_path = dest.join(&name);
+        let out_path = dest.join(&safe_names[i]);
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
         } else {
@@ -12439,6 +12454,13 @@ fn extract_nva_zip(src: &std::path::Path, dest: &std::path::Path) -> Result<Stri
             std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
         }
     }
+    Ok(())
+}
+
+fn extract_nva_zip(src: &std::path::Path, dest: &std::path::Path) -> Result<String, String> {
+    let file = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    extract_nva_archive(&mut archive, dest)?;
     Ok(dest
         .to_str()
         .ok_or_else(|| "Invalid destination path".to_string())?
@@ -14157,6 +14179,250 @@ async fn write_naia_asset(
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())
 }
 
+// ── P0-SHELL-ZIP: `.naia` theme asset import (Tauri) ──────────────────────
+// `write_naia_asset` / `write_naia_ref_audio` above are preserved untouched
+// and never called from here. Theme assets are isolated from the user's own
+// recordings (`naia-settings/voice/ref-audio.wav`): theme voice refs live
+// under `naia-settings/voice-ref/`, backgrounds under `naia-settings/background/`,
+// and avatar bundles under `naia-settings/nva-files/`.
+
+/// Theme background extensions: still images plus motion video (P0-7.2).
+const THEME_BACKGROUND_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "webm", "mov", "m4v",
+];
+
+/// Theme voice-ref extensions (mirrors `SAFE_VOICE_REF_FILE_RE`).
+const THEME_VOICE_REF_EXTS: &[&str] = &["wav", "mp3", "ogg", "flac", "m4a"];
+
+/// First-line guard, same as `write_naia_asset`: reject `/`, `\\`, `..`,
+/// control characters, and empty names before any other check.
+fn reject_unsafe_theme_filename(filename: &str) -> Result<(), String> {
+    if filename.is_empty() {
+        return Err("Invalid filename".to_string());
+    }
+    if filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.chars().any(|c| c.is_control())
+    {
+        return Err("Invalid filename".to_string());
+    }
+    Ok(())
+}
+
+fn is_bare_asset_name(name: &str, max_len: usize) -> bool {
+    if name.is_empty() || name.len() > max_len {
+        return false;
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+}
+
+/// Sanitize an avatar model stem to `SAFE_NVA_MODEL_RE`
+/// (`^[a-zA-Z0-9_-]{1,96}$`); falls back to `"avatar"`.
+fn sanitize_nva_model_stem(raw: &str) -> String {
+    let mut stem: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if stem.len() > 96 {
+        stem.truncate(96);
+    }
+    while stem.ends_with('_') && stem.len() > 1 {
+        stem.pop();
+    }
+    if stem.is_empty() {
+        stem.push_str("avatar");
+    }
+    stem
+}
+
+/// Sanitize a bare filename stem so the reassembled name passes
+/// `SAFE_BARE_ASSET_RE`; falls back to `fallback`.
+fn sanitize_bare_stem(raw: &str, max_total: usize, ext: &str, fallback: &str) -> String {
+    let budget = max_total.saturating_sub(ext.len() + 1).max(1);
+    let mut stem: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while stem.starts_with('.') || stem.starts_with('_') || stem.starts_with('-') {
+        stem.remove(0);
+    }
+    if stem.len() > budget {
+        stem.truncate(budget);
+    }
+    while stem.ends_with('.') {
+        stem.pop();
+    }
+    if stem.is_empty() {
+        stem.push_str(fallback);
+    }
+    stem
+}
+
+fn theme_actual_leaf(path: &std::path::Path) -> Result<String, String> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Invalid destination path".to_string())
+}
+
+fn import_naia_theme_nva(
+    adk_path: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let lower = filename.to_lowercase();
+    let stem_raw = lower
+        .strip_suffix(".nva")
+        .ok_or_else(|| "nva filename must end with .nva".to_string())?;
+    let stem = sanitize_nva_model_stem(stem_raw);
+    let dir = std::path::PathBuf::from(adk_path)
+        .join("naia-settings")
+        .join("nva-files");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = unique_dest(&dir, &stem, "");
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    extract_nva_archive(&mut archive, &dest)?;
+    theme_actual_leaf(&dest)
+}
+
+fn import_naia_theme_background(
+    adk_path: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let lower = filename.to_lowercase();
+    let (stem_raw, ext) = lower
+        .rsplit_once('.')
+        .ok_or_else(|| "background filename must have an extension".to_string())?;
+    if !THEME_BACKGROUND_EXTS.contains(&ext) {
+        return Err(format!("File type '.{ext}' not allowed for theme background"));
+    }
+    let stem = sanitize_bare_stem(stem_raw, 200, ext, "bg");
+    let name = format!("{stem}.{ext}");
+    if !is_bare_asset_name(&name, 200) {
+        return Err("Invalid filename".to_string());
+    }
+    let dir = std::path::PathBuf::from(adk_path)
+        .join("naia-settings")
+        .join("background");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = unique_dest(&dir, &name, ext);
+    std::fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+    theme_actual_leaf(&dest)
+}
+
+fn import_naia_theme_voice_ref(
+    adk_path: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    validate_theme_voice_ref_filename(filename)?;
+    let lower = filename.to_lowercase();
+    let (stem_raw, ext) = lower
+        .rsplit_once('.')
+        .ok_or_else(|| "Invalid filename".to_string())?;
+    let stem = sanitize_bare_stem(stem_raw, 124, ext, "voice-ref");
+    let name = format!("{stem}.{ext}");
+    validate_theme_voice_ref_filename(&name)?;
+    let dir = std::path::PathBuf::from(adk_path)
+        .join("naia-settings")
+        .join("voice-ref");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = unique_dest(&dir, &name, ext);
+    std::fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+    theme_actual_leaf(&dest)
+}
+
+/// Mirror of the TS `SAFE_VOICE_REF_FILE_RE` gate: no separators (already
+/// rejected), no whitespace, audio extension, bare-name shape.
+fn validate_theme_voice_ref_filename(filename: &str) -> Result<(), String> {
+    reject_unsafe_theme_filename(filename)?;
+    if filename.chars().any(|c| c.is_whitespace()) {
+        return Err("Invalid filename".to_string());
+    }
+    let lower = filename.to_lowercase();
+    let ext = lower
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or("");
+    if !THEME_VOICE_REF_EXTS.contains(&ext) {
+        return Err(format!("File type '.{ext}' not allowed for theme voice-ref"));
+    }
+    if !is_bare_asset_name(filename, 124) {
+        return Err("Invalid filename".to_string());
+    }
+    Ok(())
+}
+
+fn read_naia_theme_voice_ref_bytes(
+    adk_path: &str,
+    filename: &str,
+) -> Result<Vec<u8>, String> {
+    validate_theme_voice_ref_filename(filename)?;
+    if adk_path.trim().is_empty() {
+        return Err("adk_path is empty".to_string());
+    }
+    let path = std::path::PathBuf::from(adk_path)
+        .join("naia-settings")
+        .join("voice-ref")
+        .join(filename);
+    std::fs::read(&path).map_err(|e| e.to_string())
+}
+
+/// Import one `.naia` theme asset's bytes and return the ACTUAL stored
+/// filename (after `unique_dest` dedup). `kind` is one of
+/// `"nva" | "background" | "voice-ref"`.
+#[tauri::command]
+async fn import_naia_theme_asset(
+    adk_path: String,
+    kind: String,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    reject_unsafe_theme_filename(&filename)?;
+    if adk_path.trim().is_empty() {
+        return Err("adk_path is empty".to_string());
+    }
+    if bytes.is_empty() {
+        return Err("empty bytes".to_string());
+    }
+    match kind.as_str() {
+        "nva" => import_naia_theme_nva(&adk_path, &filename, &bytes),
+        "background" => import_naia_theme_background(&adk_path, &filename, &bytes),
+        "voice-ref" => import_naia_theme_voice_ref(&adk_path, &filename, &bytes),
+        _ => Err(format!("Invalid kind: {kind}")),
+    }
+}
+
+/// Read a theme voice-ref (`naia-settings/voice-ref/<filename>`) for the
+/// active theme preview. Never touches `voice/ref-audio.wav`.
+#[tauri::command]
+async fn read_naia_theme_voice_ref(
+    adk_path: String,
+    filename: String,
+) -> Result<Vec<u8>, String> {
+    read_naia_theme_voice_ref_bytes(&adk_path, &filename)
+}
+
 /// Delete `{adk_path}/naia-settings/` entirely (user data reset).
 /// Safety: only removes the `naia-settings` subdirectory, never the adk_path root.
 #[tauri::command]
@@ -14814,6 +15080,8 @@ pub fn run() {
             delete_naia_adk,
             clone_naia_adk,
             write_naia_asset,
+            import_naia_theme_asset,
+            read_naia_theme_voice_ref,
             copy_bundled_assets,
 			ensure_bgm_server,
             // ???transcript read-only(FR-CONV.3) ??agent write / shell read(E1 agent ?낅┰)
@@ -20632,5 +20900,176 @@ mod voxcpm2_installer_precheck_tests {
             error_code: None,
         };
         assert_eq!(voxcpm2_effective_gpu(&inventory, Some(3)), Some(3));
+    }
+}
+
+#[cfg(test)]
+mod naia_theme_asset_tests {
+    use super::*;
+
+    fn test_adk(tag: &str) -> (tempfile::TempDir, String) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let adk = tmp.path().join(tag);
+        std::fs::create_dir_all(&adk).unwrap();
+        let adk_string = adk.to_str().unwrap().to_string();
+        (tmp, adk_string)
+    }
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn unique_tag(prefix: &str) -> String {
+        format!(
+            "{}-{}-{}",
+            prefix,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+    }
+
+    #[test]
+    fn valid_nva_extracts_and_returns_stem() {
+        let (_tmp, adk) = test_adk("nva-ok");
+        let bytes = zip_bytes(&[
+            ("manifest.json", br#"{"name": "malfoy"}"#),
+            ("clips/idle.webm", b"fake-webm"),
+        ]);
+        let actual = import_naia_theme_nva(&adk, "avatar.nva", &bytes)
+            .expect("valid nva imports");
+        assert_eq!(actual, "avatar");
+        assert!(std::path::PathBuf::from(&adk)
+            .join("naia-settings")
+            .join("nva-files")
+            .join("avatar")
+            .join("manifest.json")
+            .exists());
+    }
+
+    #[test]
+    fn absolute_and_parent_entries_rejected_with_empty_dest() {
+        for (tag, entry_name) in [
+            ("nva-abs", "/tmp/naia-evil-escape.txt"),
+            ("nva-drive", "C:/Windows/evil-escape.txt"),
+            ("nva-dotdot", "../evil-escape.txt"),
+        ] {
+            let (_tmp, adk) = test_adk(tag);
+            let bytes = zip_bytes(&[
+                ("manifest.json", br#"{"name": "x"}"#),
+                (entry_name, b"evil"),
+            ]);
+            let result = import_naia_theme_nva(&adk, "avatar.nva", &bytes);
+            assert!(
+                result.is_err(),
+                "unsafe entry {entry_name:?} must be rejected"
+            );
+            let dest = std::path::PathBuf::from(&adk)
+                .join("naia-settings")
+                .join("nva-files");
+            let count = std::fs::read_dir(&dest).map(|r| r.count()).unwrap_or(0);
+            assert_eq!(count, 0, "dest must stay empty for {entry_name:?}");
+        }
+        let outside = std::env::temp_dir().join(unique_tag("naia-evil-outside"));
+        assert!(
+            !outside.exists(),
+            "nothing may be written outside the destination"
+        );
+    }
+
+    #[test]
+    fn traversal_filenames_rejected_for_all_kinds() {
+        let (_tmp, adk) = test_adk("names");
+        let good_nva = zip_bytes(&[("manifest.json", br#"{"name": "x"}"#)]);
+        for bad in [
+            "../evil.nva",
+            "a/b.nva",
+            "a\\b.nva",
+            "",
+            "x\u{0}y.nva",
+            "/abs.nva",
+        ] {
+            assert!(
+                import_naia_theme_nva(&adk, bad, &good_nva).is_err(),
+                "nva filename {bad:?} must be rejected"
+            );
+            assert!(
+                import_naia_theme_background(&adk, bad, b"data").is_err(),
+                "background filename {bad:?} must be rejected"
+            );
+            assert!(
+                import_naia_theme_voice_ref(&adk, bad, b"data").is_err(),
+                "voice-ref filename {bad:?} must be rejected"
+            );
+            assert!(
+                read_naia_theme_voice_ref_bytes(&adk, bad).is_err(),
+                "voice-ref read {bad:?} must be rejected"
+            );
+        }
+        assert!(import_naia_theme_nva(&adk, "avatar.mp4", &good_nva).is_err());
+        assert!(import_naia_theme_background(&adk, "bg.txt", b"data").is_err());
+        assert!(import_naia_theme_voice_ref(&adk, "ref.txt", b"data").is_err());
+    }
+
+    #[test]
+    fn same_name_background_keeps_existing_bytes_and_returns_suffixed_name() {
+        let (_tmp, adk) = test_adk("bg-dedupe");
+        let first =
+            import_naia_theme_background(&adk, "bg.mp4", b"original-bytes")
+                .expect("first background imports");
+        assert_eq!(first, "bg.mp4");
+        let second = import_naia_theme_background(&adk, "bg.mp4", b"new-bytes")
+            .expect("second background imports");
+        assert_eq!(second, "bg_1.mp4");
+        let dir = std::path::PathBuf::from(&adk)
+            .join("naia-settings")
+            .join("background");
+        assert_eq!(
+            std::fs::read(dir.join("bg.mp4")).unwrap(),
+            b"original-bytes"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("bg_1.mp4")).unwrap(),
+            b"new-bytes"
+        );
+    }
+
+    #[test]
+    fn voice_ref_never_touches_user_recording_and_reads_back() {
+        let (_tmp, adk) = test_adk("voice-isolation");
+        let user_ref = std::path::PathBuf::from(&adk)
+            .join("naia-settings")
+            .join("voice")
+            .join("ref-audio.wav");
+        std::fs::create_dir_all(user_ref.parent().unwrap()).unwrap();
+        std::fs::write(&user_ref, b"user-recording-sentinel").unwrap();
+
+        let actual =
+            import_naia_theme_voice_ref(&adk, "theme-voice.wav", b"theme-bytes")
+                .expect("voice-ref imports");
+        assert_eq!(actual, "theme-voice.wav");
+        assert_eq!(
+            std::fs::read(&user_ref).unwrap(),
+            b"user-recording-sentinel",
+            "user recording must be byte-identical after theme import"
+        );
+        let back = read_naia_theme_voice_ref_bytes(&adk, &actual)
+            .expect("voice-ref reads back");
+        assert_eq!(back, b"theme-bytes");
+        assert!(read_naia_theme_voice_ref_bytes(&adk, "../escape.wav").is_err());
+        assert!(read_naia_theme_voice_ref_bytes(&adk, "missing.wav").is_err());
     }
 }

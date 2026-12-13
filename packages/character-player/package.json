@@ -1,0 +1,32 @@
+{
+  "name": "@naia/character-player",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Naia single interactive viewer core — P0 minimal: .naia theme ZIP single-source schema, parser, and shell-theme mapper",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "fflate": "0.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

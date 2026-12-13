@@ -468,7 +468,7 @@ function makeUniqueSlotId(base: string, existingIds: ReadonlySet<string>): strin
 	return `${base.slice(0, 80)}-${Date.now().toString(36)}`;
 }
 
-async function writeVoiceRefToOpfs(
+export async function writeVoiceRefToOpfs(
 	filename: string,
 	bytes: Uint8Array,
 ): Promise<string> {
