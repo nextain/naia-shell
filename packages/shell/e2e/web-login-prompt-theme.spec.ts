@@ -94,7 +94,7 @@ async function openAccountPrompt(page: Page) {
 		await page.getByTestId("web-login-free-credits-btn").click();
 	}
 	const card = await expectLoginPrompt(page);
-	await expect(card).toContainText("Google 또는 Discord 계정으로");
+	await expect(card).toContainText("Google 계정으로");
 	return card;
 }
 
