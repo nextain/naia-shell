@@ -122,3 +122,7 @@ packages/shell/src/lib/kiosk-demo/slides/ir-deck-private.generated.json
 packages/shell/src/lib/kiosk-demo/slides/ir-deck-private.generated.json.partial
 # Session-contract recovery leases are runtime state and record host names.
 .agents/session-contracts/.recovery/
+# Root node_modules symlink for offline test runs (points at a sibling
+# worktree's install; no network install). `node_modules/` alone does not
+# match a symlink, so anchor it explicitly.
+/node_modules
