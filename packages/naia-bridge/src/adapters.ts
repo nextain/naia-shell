@@ -123,6 +123,8 @@ export interface ExecutionManagerOptions {
 	 */
 	allowExec?: boolean;
 	allowBrowser?: boolean;
+	/** Visible-browser CDP endpoint relayed to CLI children (item 3). */
+	browserCdpUrl?: string;
 	approvalCoordinator?: BridgeApprovalCoordinator;
 	claudePermissionHelperPath?: string;
 	permissionHookTimeoutMs?: number;
@@ -1018,6 +1020,7 @@ export class ExecutionManager {
 	private readonly mcpStateDir?: string;
 	private readonly allowExec: boolean;
 	private readonly allowBrowser: boolean;
+	private readonly browserCdpUrl?: string;
 	private readonly approvalCoordinator?: BridgeApprovalCoordinator;
 	private readonly claudePermissionHelperPath?: string;
 	private readonly permissionHookTimeoutMs: number;
@@ -1081,6 +1084,9 @@ export class ExecutionManager {
 				? options.allowBrowser
 				: effectiveEnv.NAIA_BRIDGE_ALLOW_BROWSER === "1" ||
 					effectiveEnv.NAIA_BRIDGE_ALLOW_BROWSER === "true";
+		const explicitCdpUrl = options.browserCdpUrl?.trim();
+		this.browserCdpUrl =
+			explicitCdpUrl && explicitCdpUrl.length > 0 ? explicitCdpUrl : undefined;
 		this.approvalCoordinator = options.approvalCoordinator;
 		this.claudePermissionHelperPath = options.claudePermissionHelperPath;
 		this.permissionHookTimeoutMs =
@@ -1366,6 +1372,10 @@ export class ExecutionManager {
 				for (const ws of this.workspaceAllow) {
 					mcpServerArgs.push("--workspace-allow", ws);
 				}
+				// Item 3: expose the visible-browser tool only with --allow-browser.
+				if (this.allowBrowser) {
+					mcpServerArgs.push("--allow-browser");
+				}
 				if (adapter.id === "codex") {
 					invocationOpts.mcpServerCommand = mcpServerCommand;
 					invocationOpts.mcpServerArgs = mcpServerArgs;
@@ -1391,6 +1401,14 @@ export class ExecutionManager {
 			}
 		}
 
+		// Item 3 (review #2): with --allow-browser the claude preset allows
+		// `mcp__naia__browser_open` through Claude's own `-p` permission flow
+		// and appends model guidance; the single approval gate stays inside
+		// naia-mcp. Off stays byte-identical to before.
+		if (adapter.id === "claude" && this.allowBrowser) {
+			invocationOpts.allowBrowser = true;
+		}
+
 		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
 		const argv = adapter.buildInvocation(req, invocationOpts);
 
@@ -1412,6 +1430,9 @@ export class ExecutionManager {
 			childEnv.NAIA_WORKSPACES = JSON.stringify(this.workspaceAllow);
 			if (this.allowExec) childEnv.NAIA_ALLOW_EXEC = "1";
 			if (this.allowBrowser) childEnv.NAIA_ALLOW_BROWSER = "1";
+			if (this.allowBrowser && this.browserCdpUrl) {
+				childEnv.NAIA_BRIDGE_CDP_URL = this.browserCdpUrl;
+			}
 		}
 		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 

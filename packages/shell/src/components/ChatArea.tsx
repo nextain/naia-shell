@@ -1816,6 +1816,14 @@ export function ChatArea({
 			return;
 		}
 
+		// r4-fx1 §6: a finished/aborted/timed-out turn must not leak its
+		// undecided approval cards into the next turn. Scope the cleanup to
+		// this turn so a newer turn's cards are never touched.
+		if (requestId) {
+			void chatApprovalManager.cancelTurn(requestId, "cancelled");
+			useChatStore.getState().dismissTurnApprovals(requestId);
+		}
+
 		currentRequestId.current = null;
 		if (
 			!useChatStore.getState().isStreaming &&
@@ -3404,6 +3412,14 @@ export function ChatArea({
 				text,
 			});
 			if (res.handled || chatApprovalManager.getActivePending() !== null) {
+				// A plain follow-up typed while an approval card is pending is
+				// not an approval attempt: keep it in the queue (stepC R41)
+				// instead of dropping it. It is sent after the turn settles.
+				if (!res.handled) {
+					useChatStore.getState().enqueueMessage(text);
+					clearInput();
+					return;
+				}
 				clearInput();
 				useChatStore.getState().addMessage({ role: "user", content: text });
 				if (res.approved) {
@@ -3416,6 +3432,8 @@ export function ChatArea({
 					setApprovalNotice("승인 코드가 만료되어 실행이 취소되었습니다.");
 				} else if (res.reason === "already_consumed") {
 					setApprovalNotice("이미 사용된 승인 코드입니다.");
+				} else if (res.reason === "cancelled") {
+					setApprovalNotice("승인이 취소되어 실행이 중단되었습니다.");
 				} else {
 					setApprovalNotice(
 						"승인 코드가 일치하지 않습니다. 표시된 코드를 정확히 입력하세요.",
@@ -5063,6 +5081,7 @@ export function ChatArea({
 						.requestApproval({
 							sessionId,
 							requestId: chunk.requestId,
+							turnRequestId: chunk.requestId,
 							toolCallId: chunk.toolCallId,
 							toolName: chunk.toolName,
 							target:
@@ -5111,6 +5130,7 @@ export function ChatArea({
 				} else {
 					store.setPendingApproval({
 						requestId: chunk.requestId,
+						turnRequestId: chunk.requestId,
 						toolCallId: chunk.toolCallId,
 						toolName: chunk.toolName,
 						args: chunk.args,
@@ -5234,6 +5254,7 @@ export function ChatArea({
 						.requestApproval({
 							sessionId,
 							requestId: chunk.requestId,
+							turnRequestId: chunk.requestId,
 							toolCallId: chunk.toolCallId,
 							toolName: chunk.toolName,
 							target: `Gateway: ${chunk.toolName}`,
@@ -5270,6 +5291,7 @@ export function ChatArea({
 					// Gateway-originated approval — treat like local approval
 					store.setPendingApproval({
 						requestId: chunk.requestId,
+						turnRequestId: chunk.requestId,
 						toolCallId: chunk.toolCallId,
 						toolName: chunk.toolName,
 						args: chunk.args,

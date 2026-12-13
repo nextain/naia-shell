@@ -27,6 +27,8 @@ function requestBrowserVisibilitySync() {
 
 export interface PendingApproval {
 	requestId: string;
+	/** Owning turn (SSE requestId). Used to dismiss stale cards on turn end. */
+	turnRequestId?: string;
 	toolCallId: string;
 	toolName: string;
 	args: Record<string, unknown>;
@@ -108,8 +110,11 @@ interface ChatState {
 	/** Add a cost entry not attached to any message (e.g. STT). Shown in CostDashboard breakdown. */
 	addSessionCostEntry: (entry: CostEntry) => void;
 	setProvider: (provider: ProviderId) => void;
+	/** Entries queued behind the head (`pendingApproval`, shown in PermissionModal). */
+	pendingApprovalQueue: PendingApproval[];
 	setPendingApproval: (approval: PendingApproval) => void;
 	clearPendingApproval: () => void;
+	dismissTurnApprovals: (turnRequestId: string) => void;
 	newConversation: (greeting?: string | null) => void;
 	enqueueMessage: (text: string) => void;
 	dequeueMessage: () => string | undefined;
@@ -217,6 +222,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 	totalSessionCostNaia: 0,
 	sessionCostEntries: [],
 	pendingApproval: null,
+	pendingApprovalQueue: [],
 	messageQueue: [],
 
 	setSessionId: (id) => set({ sessionId: id }),
@@ -446,6 +452,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 			streamingThinking: "",
 			streamingToolCalls: [],
 			pendingApproval: null,
+			pendingApprovalQueue: [],
 			messages: [
 				...s.messages,
 				{
@@ -530,7 +537,26 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 		if (useAppStore.getState().activeApp === "browser") {
 			invoke("browser_wv_hide").catch(() => {});
 		}
-		set({ pendingApproval: approval });
+		const { pendingApproval: head, pendingApprovalQueue: queue } = get();
+		if (!head) {
+			set({ pendingApproval: approval, pendingApprovalQueue: queue });
+			return;
+		}
+		// Same tool call re-announced: refresh the entry in place instead of
+		// duplicating it. Otherwise keep FIFO order behind the head (r4).
+		const replaceInQueue = (list: PendingApproval[]): PendingApproval[] =>
+			list.map((entry) =>
+				entry.toolCallId === approval.toolCallId ? approval : entry,
+			);
+		if (head.toolCallId === approval.toolCallId) {
+			set({ pendingApproval: approval, pendingApprovalQueue: queue });
+			return;
+		}
+		if (queue.some((entry) => entry.toolCallId === approval.toolCallId)) {
+			set({ pendingApproval: head, pendingApprovalQueue: replaceInQueue(queue) });
+			return;
+		}
+		set({ pendingApproval: head, pendingApprovalQueue: [...queue, approval] });
 	},
 
 	clearPendingApproval: () => {
@@ -541,7 +567,22 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 		) {
 			requestBrowserVisibilitySync();
 		}
-		set({ pendingApproval: null });
+		const [next, ...rest] = get().pendingApprovalQueue;
+		set({ pendingApproval: next ?? null, pendingApprovalQueue: rest });
+	},
+
+	dismissTurnApprovals: (turnRequestId) => {
+		const { pendingApproval: head, pendingApprovalQueue: queue } = get();
+		const kept = queue.filter(
+			(entry) => entry.turnRequestId !== turnRequestId,
+		);
+		if (head && head.turnRequestId === turnRequestId) {
+			set({ pendingApproval: kept[0] ?? null, pendingApprovalQueue: kept.slice(1) });
+			return;
+		}
+		if (kept.length !== queue.length) {
+			set({ pendingApproval: head, pendingApprovalQueue: kept });
+		}
 	},
 
 	newConversation: (greeting = newConversationGreeting(loadConfig())) => {
@@ -576,6 +617,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 			totalSessionCostNaia: 0,
 			sessionCostEntries: [],
 			pendingApproval: null,
+			pendingApprovalQueue: [],
 			messageQueue: [],
 		});
 	},

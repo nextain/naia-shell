@@ -208,7 +208,7 @@ app/       use case orchestration — ports만 (※ shell 경계 자체가 아�
 | 슬라이스 | 뇌(agent) 측 | 육체(shell) 측 | 포트 |
 |---|---|---|---|
 | app (제3환경) | app-tool-executor.ts(install)·`앱별 스킬 맵`·tool 라우팅(`pending…ToolCalls`)·protocol app 타입 | apps/ UI·browser/pty(rust) 렌더 | **EnvironmentPort.app-surface**(구 AppPort: app_tool_call↔result) |
-| avatar (표현) | embodiment-neutral 의도 *emit*(speak/emote(valence)/attend…); affect 서비스가 valence 제공 | apps/avatar VRM(AvatarCanvas/VrmPreview)가 의도→표정·gesture 매핑 | **ExpressionPort** (3D↔robot swap) |
+| avatar (표현) | embodiment-neutral 의도 *emit*(speak/emote(valence)/attend…); affect 서비스가 valence 제공 | apps/avatar VRM(AvatarCanvas)이 의도→표정·gesture 매핑 | **ExpressionPort** (3D↔robot swap) |
 | **body action (행위, 예약 C8)** | action use case(C3 소유)가 비표현 행위 의도 emit | (현 desktop=없음) → robot=액추에이터 어댑터 | **ActionPort** (표현중심 편향 방지 placeholder) |
 
 **이식 제외 (rejected)**: `voice-server/`(py minicpm-o 브리지) = 죽음 확정(증거 = 미해결 Q3). 커버리지 manifest `rejected`. · 음성 *인터페이스*(마이크 캡처·재생·ref녹음)·아바타 렌더·앱 UI = shell body 잔류(core 슬라이스 아님).

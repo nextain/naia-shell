@@ -30,6 +30,14 @@ export interface CliInvocationOptions {
 	 * Never combined with `--dangerously-skip-permissions`.
 	 */
 	permissionSettingsPath?: string;
+	/**
+	 * Visible-browser control (item 3). When true, the claude preset allows
+	 * `mcp__naia__browser_open` through Claude's own `-p` permission flow and
+	 * nudges the model toward it. The single approval gate stays inside
+	 * naia-mcp (bridge approval card); the PreToolUse hook matchers are
+	 * intentionally NOT extended, avoiding a double prompt.
+	 */
+	allowBrowser?: boolean;
 }
 
 export interface CliAgentAdapterCapabilities {
@@ -274,6 +282,21 @@ export function createDeclarativeCliAdapter(
 	};
 }
 
+/**
+ * MCP tool name for visible-browser control as seen by the claude CLI
+ * (`mcpServers.naia` config key + `browser_open` tool).
+ */
+export const CLAUDE_BROWSER_MCP_TOOL = "mcp__naia__browser_open";
+
+/**
+ * Model guidance appended only with --allow-browser: prefer the approved
+ * `browser_open` tool over a Bash headless-Chrome workaround.
+ */
+export const CLAUDE_BROWSER_SYSTEM_PROMPT =
+	"When the user asks to show or operate a page in their visible browser, " +
+	"use the naia browser_open tool instead of launching a headless browser via Bash. " +
+	"Every browser_open call requires explicit user approval first.";
+
 export function createBuiltinCliPresets(): CliAgentAdapter[] {
 	const agy: CliAgentAdapter = {
 		id: "agy",
@@ -320,6 +343,15 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			// a per-turn PreToolUse hook settings file (no bypass flags ever).
 			if (options.permissionSettingsPath) {
 				argv.push("--settings", options.permissionSettingsPath);
+			}
+			// Visible-browser control (item 3, review #2): let the MCP
+			// `browser_open` tool through Claude's own `-p` permission flow so
+			// the call reaches naia-mcp, whose bridge approval card stays the
+			// single user gate, and tell the model to prefer it over a Bash
+			// headless-Chrome workaround.
+			if (options.allowBrowser === true) {
+				argv.push("--allowedTools", CLAUDE_BROWSER_MCP_TOOL);
+				argv.push("--append-system-prompt", CLAUDE_BROWSER_SYSTEM_PROMPT);
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);

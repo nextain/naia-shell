@@ -61,6 +61,8 @@ export interface LocalBridgeApprovalChallenge {
 	riskTier?: "standard" | "destructive";
 	digest?: string;
 	expiresAt: number;
+	/** Owning bridge turn (SSE requestId). Used for per-turn isolation. */
+	turnRequestId?: string;
 }
 
 export interface LocalBridgeApprovalRecord {
@@ -1092,6 +1094,7 @@ export function createDefaultBridgeApprovalHandler(
 		const { decision } = await manager.requestApproval({
 			sessionId: "local-bridge",
 			requestId: challenge.approvalId,
+			...(challenge.turnRequestId ? { turnRequestId: challenge.turnRequestId } : {}),
 			toolCallId: challenge.challengeId ?? challenge.approvalId,
 			toolName: challenge.tool ?? "local_bridge",
 			target: challenge.summary,
@@ -1392,6 +1395,7 @@ export function createLocalBridgeAgent(
 					if (approvalId && deps.onApprovalRequired) {
 						const challenge = {
 							approvalId,
+							turnRequestId: requestId,
 							challengeId:
 								typeof data.challengeId === "string" && data.challengeId.trim()
 									? data.challengeId.trim()

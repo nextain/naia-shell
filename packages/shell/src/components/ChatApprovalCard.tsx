@@ -93,6 +93,16 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 					<dd data-testid="chat-approval-tool">{pending.toolName}</dd>
 				</div>
 				<div>
+					<dt>요청</dt>
+					<dd data-testid="chat-approval-request">{pending.requestId}</dd>
+				</div>
+				<div>
+					<dt>턴</dt>
+					<dd data-testid="chat-approval-turn">
+						{pending.turnRequestId ?? pending.sessionId}
+					</dd>
+				</div>
+				<div>
 					<dt>대상</dt>
 					<dd data-testid="chat-approval-target">{pending.target}</dd>
 				</div>

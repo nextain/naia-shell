@@ -1,7 +1,6 @@
 // nva-core — naia-video-avatar `src/main/nva-core.js` (v0.2) 의 **벤더 포팅**(TS).
 //   정본 SoT = projects/naia-video-avatar/src/main/nva-core.js. 크로스레포 import 대신 필요한 순수
 //   로직만 복사(0 의존). ⚠️정본 변경 시 이 파일도 동기화(derive/animKind 규칙은 cascade 로더와 동일 계약).
-//   naia-shell 레이어드 플레이어(NvaLayeredPlayer)가 base 애니(idle/talk/gesture) 유도에 사용.
 
 /** face_bbox = [x,y,l] 정사각(정규화) 또는 [x,y,w,h] 직사각. 립싱크 헤드 크롭/오버레이 위치. */
 export type FaceBbox = number[];

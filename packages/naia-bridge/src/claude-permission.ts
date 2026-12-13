@@ -62,6 +62,18 @@ export interface ClaudeApprovalEventPayload {
 
 const EXEC_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash"]);
 const BROWSER_TOOLS = new Set(["WebFetch", "WebSearch"]);
+/**
+ * Visible-browser control tools exposed to the model through the bundled MCP
+ * server when the bridge runs with --allow-browser (item 3). They drive the
+ * user's visible browser via loopback CDP and always go through the bridge
+ * approval card — never silently allowed, never a headless bypass.
+ */
+const BROWSER_CONTROL_TOOLS = new Set([
+	"browser_open",
+	"browser_navigate",
+	"browser_snapshot",
+	"browser_screenshot",
+]);
 const FILE_TOOLS = new Set(["Write", "Edit", "NotebookEdit"]);
 
 export const CLAUDE_PERMISSION_HOOK_MATCHERS = [
@@ -69,9 +81,24 @@ export const CLAUDE_PERMISSION_HOOK_MATCHERS = [
 	"WebFetch|WebSearch",
 ] as const;
 
+/**
+ * MCP servers surface as `mcp__<server>__<tool>` in hook payloads; the bridge
+ * gate cares about the leaf tool name.
+ */
+export function stripMcpToolPrefix(toolName: string): string {
+	const marker = "__";
+	const last = toolName.lastIndexOf(marker);
+	if (toolName.startsWith("mcp__") && last > "mcp__".length) {
+		return toolName.slice(last + marker.length);
+	}
+	return toolName;
+}
+
 export function classifyClaudeHookTool(toolName: string): ClaudeHookToolClass {
-	if (EXEC_TOOLS.has(toolName)) return "exec";
-	if (BROWSER_TOOLS.has(toolName)) return "browser";
+	const leaf = stripMcpToolPrefix(toolName);
+	if (EXEC_TOOLS.has(leaf)) return "exec";
+	if (BROWSER_TOOLS.has(leaf)) return "browser";
+	if (BROWSER_CONTROL_TOOLS.has(leaf)) return "browser";
 	return "other";
 }
 
@@ -107,7 +134,7 @@ export function decideClaudeHookAction(
 	input: ClaudeHookToolInput,
 	policy: ClaudePermissionPolicy,
 ): ClaudeHookAction {
-	const toolName = input.toolName;
+	const toolName = stripMcpToolPrefix(input.toolName);
 	const toolClass = classifyClaudeHookTool(toolName);
 	const toolInput = input.toolInput ?? {};
 
@@ -126,13 +153,18 @@ export function decideClaudeHookAction(
 		};
 	}
 	if (toolClass === "browser" && !policy.allowBrowser) {
+		const isControl = BROWSER_CONTROL_TOOLS.has(toolName);
 		return {
 			verdict: "deny",
 			toolClass,
-			summary: `${toolName} 가져오기 거부됨 (로컬 브라우저 제어 꺼짐)`,
+			summary: isControl
+				? `${toolName} 거부됨 (가시 브라우저 제어 꺼짐)`
+				: `${toolName} 가져오기 거부됨 (로컬 브라우저 제어 꺼짐)`,
 			reason:
 				"로컬 브라우저 제어가 꺼져 있습니다. " +
-				"웹 가져오기를 쓰려면 --allow-browser 로 브리지를 다시 실행하세요.",
+				(isControl
+					? "가시 브라우저 조종을 쓰려면 --allow-browser 로 브리지를 다시 실행하세요."
+					: "웹 가져오기를 쓰려면 --allow-browser 로 브리지를 다시 실행하세요."),
 		};
 	}
 

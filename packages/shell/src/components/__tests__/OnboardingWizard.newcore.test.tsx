@@ -96,11 +96,7 @@ vi.mock("../../lib/i18n", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../lib/i18n")>();
 	return { ...actual, getLocale: () => "ko" as any };
 });
-vi.mock("../VrmPreview", () => ({
-	VrmPreview: ({ modelPath }: { modelPath: string }) => (
-		<div data-testid="vrm-preview" data-model={modelPath} />
-	),
-}));
+
 
 import { OnboardingWizard } from "../OnboardingWizard";
 

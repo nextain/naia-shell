@@ -101,12 +101,6 @@ vi.mock("../../lib/i18n", async (importOriginal) => {
 	return { ...actual, getLocale: () => "ko" as const };
 });
 
-vi.mock("../VrmPreview", () => ({
-	VrmPreview: ({ modelPath }: { modelPath: string }) => (
-		<div data-testid="vrm-preview" data-model={modelPath} />
-	),
-}));
-
 import { setLocale } from "../../lib/i18n";
 import {
 	WEB_NVA_ASSETS,

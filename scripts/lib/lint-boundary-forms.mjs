@@ -149,11 +149,6 @@ export const LINT_BOUNDARY_EXCEPTIONS = [
 		reason: "간접 eval `(0, eval)(src)` — 전역 스코프 평가의 유일한 표기이고, eval 안쪽은 모든 게이트가 보증 밖으로 선언한 자리다",
 	},
 	{
-		file: "packages/shell/e2e/nva-p4-layered-player.spec.ts",
-		form: "comma-operator",
-		reason: "간접 eval `(0, eval)(src)` — 전역 스코프 평가의 유일한 표기이고, eval 안쪽은 모든 게이트가 보증 밖으로 선언한 자리다",
-	},
-	{
 		file: "packages/shell/e2e/nva-p5-alpha-yang.spec.ts",
 		form: "comma-operator",
 		reason: "간접 eval `(0, eval)(src)` — 전역 스코프 평가의 유일한 표기이고, eval 안쪽은 모든 게이트가 보증 밖으로 선언한 자리다",

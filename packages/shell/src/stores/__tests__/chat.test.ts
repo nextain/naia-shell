@@ -467,6 +467,37 @@ describe("R27 chat session id in a sandboxed (opaque-origin) frame", () => {
 		}
 	});
 
+	it("desktop approval queue: concurrent cards are kept, head decides first", () => {
+		const store = useChatStore.getState();
+		const card = (tc: string, turn: string) => ({
+			requestId: turn,
+			turnRequestId: turn,
+			toolCallId: tc,
+			toolName: "execute_command",
+			args: { command: tc },
+			tier: 2,
+			description: tc,
+		});
+		store.setPendingApproval(card("tc-1", "turn-1"));
+		store.setPendingApproval(card("tc-2", "turn-1"));
+		store.setPendingApproval(card("tc-3", "turn-2"));
+		// Same tool call re-announced: refreshed in place, not duplicated.
+		store.setPendingApproval(card("tc-2", "turn-1"));
+		expect(useChatStore.getState().pendingApproval?.toolCallId).toBe("tc-1");
+		expect(
+			useChatStore.getState().pendingApprovalQueue.map((c) => c.toolCallId),
+		).toEqual(["tc-2", "tc-3"]);
+		// Deciding the head promotes the next card instead of losing it.
+		useChatStore.getState().clearPendingApproval();
+		expect(useChatStore.getState().pendingApproval?.toolCallId).toBe("tc-2");
+		// Turn-scoped dismissal removes only that turn's cards.
+		useChatStore.getState().dismissTurnApprovals("turn-1");
+		expect(useChatStore.getState().pendingApproval?.toolCallId).toBe("tc-3");
+		expect(useChatStore.getState().pendingApprovalQueue).toEqual([]);
+		useChatStore.getState().dismissTurnApprovals("turn-2");
+		expect(useChatStore.getState().pendingApproval).toBeNull();
+	});
+
 	it("(ㄴ) newConversation opens with the saved user greeting verbatim (no card)", () => {
 		localStorage.setItem(
 			"naia-config",

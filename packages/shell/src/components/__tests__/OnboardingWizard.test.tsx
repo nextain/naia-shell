@@ -118,13 +118,6 @@ vi.mock("../../lib/i18n", async (importOriginal) => {
 	return { ...actual, getLocale: () => "ko" as any };
 });
 
-// Mock VrmPreview (Three.js doesn't work in jsdom)
-vi.mock("../VrmPreview", () => ({
-	VrmPreview: ({ modelPath }: { modelPath: string }) => (
-		<div data-testid="vrm-preview" data-model={modelPath} />
-	),
-}));
-
 import { useAppStore } from "../../stores/app";
 import { fetchGatewayModelCatalog } from "../../lib/llm/registry";
 import { readConfiguredLlmRoles } from "../../lib/llm/roles";

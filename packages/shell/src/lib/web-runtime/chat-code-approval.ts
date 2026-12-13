@@ -265,6 +265,8 @@ export interface PendingChatApproval {
 	id: string;
 	sessionId: string;
 	requestId: string;
+	/** Owning turn (bridge/SSE requestId). Used for per-turn isolation. */
+	turnRequestId?: string;
 	toolCallId: string;
 	toolName: string;
 	target: string;
@@ -293,6 +295,8 @@ export interface ChatTurnSubmissionResult {
 export interface ChatCodeApprovalRequestInput {
 	sessionId: string;
 	requestId: string;
+	/** Owning turn (bridge/SSE requestId). Entries are isolated per turn. */
+	turnRequestId?: string;
 	toolCallId: string;
 	toolName: string;
 	target?: string;
@@ -426,6 +430,9 @@ export interface ChatCodeApprovalManager {
 		actualArgs: Record<string, unknown>,
 	) => Promise<{ valid: true } | { valid: false; reason: ChatApprovalRejectReason }>;
 	cancelPending: (reason?: ChatApprovalRejectReason) => Promise<void>;
+	cancelSession: (sessionId: string, reason?: ChatApprovalRejectReason) => Promise<void>;
+	cancelTurn: (turnRequestId: string, reason?: ChatApprovalRejectReason) => Promise<void>;
+	getPendingApprovals: () => PendingChatApproval[];
 	getActivePending: () => PendingChatApproval | null;
 	subscribe: (listener: (pending: PendingChatApproval | null) => void) => () => void;
 }
@@ -439,13 +446,23 @@ export function createChatCodeApprovalManager(
 		(<T,>(_name: string, fn: () => Promise<T>) => withAxWriteLock(fn));
 	const notifyChange = deps.notifyChange ?? notifyAxWorkspaceChanged;
 
-	let active: InternalEntry | null = null;
+	// FIFO queue: concurrent approvals are kept side by side (r4 burst) so a
+	// new request never auto-denies an undecided one. The head is displayed.
+	const entries: InternalEntry[] = [];
 	const consumedCodes = new Set<string>();
+	// Latest non-approval settle reason per code, so a late response to an
+	// expired/rejected/cancelled entry reports the true reason (not a generic
+	// mismatch). Approved replays stay "already_consumed" via consumedCodes.
+	const settleReasons = new Map<string, ChatApprovalRejectReason>();
 	const sessionApprovedSessions = new Set<string>();
 	const listeners = new Set<(pending: PendingChatApproval | null) => void>();
 
+	function head(): InternalEntry | null {
+		return entries.find((entry) => !entry.settled) ?? null;
+	}
+
 	function emitState(): void {
-		const current = active && !active.pending.consumed ? active.pending : null;
+		const current = head()?.pending ?? null;
 		for (const listener of listeners) {
 			try {
 				listener(current);
@@ -488,12 +505,18 @@ export function createChatCodeApprovalManager(
 		entry.settled = true;
 		entry.pending.consumed = true;
 		consumedCodes.add(entry.pending.code);
+		if (!outcome.approved) {
+			settleReasons.set(entry.pending.code, outcome.reason);
+		} else {
+			settleReasons.delete(entry.pending.code);
+		}
 		if (entry.timer !== null) {
 			clearTimeout(entry.timer);
 			entry.timer = null;
 		}
-		if (active === entry) {
-			active = null;
+		const index = entries.indexOf(entry);
+		if (index >= 0) {
+			entries.splice(index, 1);
 		}
 		emitState();
 		await recordDecision(entry.pending, verdict);
@@ -502,13 +525,7 @@ export function createChatCodeApprovalManager(
 
 	return {
 		async requestApproval(input) {
-			if (active && !active.settled) {
-				await settleEntry(
-					active,
-					{ approved: false, reason: "cancelled" },
-					"rejected",
-				);
-			}
+			// Queue, never preempt: concurrent approvals stay decidable (r4).
 			const createdAt = clock();
 			const ttlMs = input.ttlMs ?? CHAT_APPROVAL_TTL_MS;
 			const expiresAt = createdAt + ttlMs;
@@ -526,6 +543,7 @@ export function createChatCodeApprovalManager(
 				id: `appr-${nonceHex.slice(0, 12)}`,
 				sessionId: input.sessionId,
 				requestId: input.requestId,
+				...(input.turnRequestId ? { turnRequestId: input.turnRequestId } : {}),
 				toolCallId: input.toolCallId,
 				toolName: input.toolName,
 				target,
@@ -567,7 +585,7 @@ export function createChatCodeApprovalManager(
 
 			if (ttlMs > 0 && Number.isFinite(ttlMs)) {
 				entry.timer = setTimeout(() => {
-					if (!entry.settled && active === entry) {
+					if (!entry.settled) {
 						void settleEntry(
 							entry,
 							{ approved: false, reason: "expired" },
@@ -577,7 +595,7 @@ export function createChatCodeApprovalManager(
 				}, ttlMs + 50);
 			}
 
-			active = entry;
+			entries.push(entry);
 			emitState();
 			return { pending, decision };
 		},
@@ -594,9 +612,11 @@ export function createChatCodeApprovalManager(
 
 			const codeMatch = APPROVAL_CODE_REGEX.exec(text);
 			const matchedCode = codeMatch?.[1];
+			const now = clock();
 
-			// Fail-Closed Rule #3: Single-Use replay check even when no active pending exists
-			if (!active || active.settled) {
+			// Fail-Closed Rule #3: Single-Use replay check even when no pending exists.
+			// Also expire every overdue entry so a stale head never blocks the queue.
+			if (head() === null) {
 				if (matchedCode && consumedCodes.has(matchedCode)) {
 					return {
 						handled: true,
@@ -610,17 +630,16 @@ export function createChatCodeApprovalManager(
 					reason: "no_pending_approval",
 				};
 			}
-
-			const entry = active;
-			const now = clock();
-
-			// Fail-Closed Rule #5a: Expiration check
-			if (now > entry.pending.expiresAt) {
-				await settleEntry(
-					entry,
-					{ approved: false, reason: "expired" },
-					"expired",
-				);
+			for (const queued of [...entries]) {
+				if (!queued.settled && now > queued.pending.expiresAt) {
+					await settleEntry(
+						queued,
+						{ approved: false, reason: "expired" },
+						"expired",
+					);
+				}
+			}
+			if (head() === null) {
 				return {
 					handled: true,
 					approved: false,
@@ -628,73 +647,87 @@ export function createChatCodeApprovalManager(
 				};
 			}
 
-			// Fail-Closed Rule #5b: Explicit rejection ("거부 APPROVE-XXXXXXXX" or "취소")
-			const rejectIntent = extractRejectIntent(text);
-			if (rejectIntent.isReject) {
-				if (!rejectIntent.code || rejectIntent.code === entry.pending.code) {
-					await settleEntry(
-						entry,
-						{ approved: false, reason: "rejected" },
-						"rejected",
-					);
+			const findByCode = (code: string): InternalEntry | null =>
+				entries.find((entry) => !entry.settled && entry.pending.code === code) ??
+				null;
+
+			// Fail-Closed Rule #2: Exact match & word boundary (any queued entry).
+			if (matchedCode && !extractRejectIntent(text).isReject) {
+				const entry = findByCode(matchedCode);
+				if (!entry) {
+					const lateReason = settleReasons.get(matchedCode);
+					if (lateReason) {
+						return {
+							handled: true,
+							approved: false,
+							reason: lateReason,
+						};
+					}
+					if (consumedCodes.has(matchedCode)) {
+						return {
+							handled: true,
+							approved: false,
+							reason: "already_consumed",
+						};
+					}
 					return {
 						handled: true,
 						approved: false,
-						reason: "rejected",
+						reason: "code_mismatch",
 					};
 				}
+				// Fail-Closed Rule #3: Atomic single-use consumption BEFORE resolving.
+				if (entry.pending.consumed) {
+					return {
+						handled: true,
+						approved: false,
+						reason: "already_consumed",
+					};
+				}
+				await settleEntry(
+					entry,
+					{ approved: true, approval: entry.pending },
+					"approved",
+				);
 				return {
 					handled: true,
-					approved: false,
-					reason: "code_mismatch",
+					approved: true,
+					approval: entry.pending,
 				};
 			}
 
-			// Fail-Closed Rule #2: Exact match & word boundary
-			if (!matchedCode) {
-				return {
-					handled: false,
-					approved: false,
-					reason: "code_mismatch",
-				};
-			}
-			if (consumedCodes.has(matchedCode) && matchedCode !== entry.pending.code) {
+			// Fail-Closed Rule #5b: Explicit rejection ("거부 APPROVE-XXXXXXXX" or "취소")
+			const rejectIntent = extractRejectIntent(text);
+			if (rejectIntent.isReject) {
+				const target = rejectIntent.code ? findByCode(rejectIntent.code) : head();
+				if (!target) {
+					return {
+						handled: true,
+						approved: false,
+						reason: "code_mismatch",
+					};
+				}
+				await settleEntry(
+					target,
+					{ approved: false, reason: "rejected" },
+					"rejected",
+				);
 				return {
 					handled: true,
 					approved: false,
-					reason: "already_consumed",
-				};
-			}
-			if (matchedCode !== entry.pending.code) {
-				return {
-					handled: true,
-					approved: false,
-					reason: "code_mismatch",
+					reason: "rejected",
 				};
 			}
 
-			// Fail-Closed Rule #3: Atomic single-use consumption BEFORE resolving/executing
-			if (entry.pending.consumed) {
-				return {
-					handled: true,
-					approved: false,
-					reason: "already_consumed",
-				};
-			}
-			await settleEntry(
-				entry,
-				{ approved: true, approval: entry.pending },
-				"approved",
-			);
 			return {
-				handled: true,
-				approved: true,
-				approval: entry.pending,
+				handled: false,
+				approved: false,
+				reason: "code_mismatch",
 			};
 		},
 
 		async approveAllInSession(sessionId) {
-			const targetSessionId = sessionId ?? active?.pending.sessionId;
+			const targetSessionId = sessionId ?? head()?.pending.sessionId;
 			if (targetSessionId && isSessionAutoApprovalForbidden(targetSessionId)) {
 				return {
 					handled: false,
@@ -705,30 +738,29 @@ export function createChatCodeApprovalManager(
 			if (targetSessionId) {
 				sessionApprovedSessions.add(targetSessionId);
 			}
-			if (!active || active.settled) {
-				return {
-					handled: false,
-					approved: false,
-					reason: "no_pending_approval",
-				};
-			}
-			if (targetSessionId && active.pending.sessionId !== targetSessionId) {
-				return {
-					handled: false,
-					approved: false,
-					reason: "no_pending_approval",
-				};
-			}
-			const entry = active;
-			await settleEntry(
-				entry,
-				{ approved: true, approval: entry.pending },
-				"approved",
+			const targets = entries.filter(
+				(entry) =>
+					!entry.settled &&
+					(!targetSessionId || entry.pending.sessionId === targetSessionId),
 			);
+			if (targets.length === 0) {
+				return {
+					handled: false,
+					approved: false,
+					reason: "no_pending_approval",
+				};
+			}
+			for (const entry of targets) {
+				await settleEntry(
+					entry,
+					{ approved: true, approval: entry.pending },
+					"approved",
+				);
+			}
 			return {
 				handled: true,
 				approved: true,
-				approval: entry.pending,
+				approval: targets[targets.length - 1].pending,
 			};
 		},
 
@@ -764,19 +796,47 @@ export function createChatCodeApprovalManager(
 		},
 
 		async cancelPending(reason = "cancelled") {
-			if (active && !active.settled) {
-				await settleEntry(
-					active,
-					{ approved: false, reason },
-					reason === "expired" ? "expired" : "rejected",
-				);
+			for (const entry of [...entries]) {
+				if (!entry.settled) {
+					await settleEntry(
+						entry,
+						{ approved: false, reason },
+						reason === "expired" ? "expired" : "rejected",
+					);
+				}
 			}
 		},
 
+		async cancelSession(sessionId: string, reason: ChatApprovalRejectReason = "cancelled") {
+			for (const entry of [...entries]) {
+				if (!entry.settled && entry.pending.sessionId === sessionId) {
+					await settleEntry(
+						entry,
+						{ approved: false, reason },
+						reason === "expired" ? "expired" : "rejected",
+					);
+				}
+			}
+		},
+
+		async cancelTurn(turnRequestId: string, reason: ChatApprovalRejectReason = "cancelled") {
+			for (const entry of [...entries]) {
+				if (!entry.settled && entry.pending.turnRequestId === turnRequestId) {
+					await settleEntry(
+						entry,
+						{ approved: false, reason },
+						reason === "expired" ? "expired" : "rejected",
+					);
+				}
+			}
+		},
+
+		getPendingApprovals() {
+			return entries.filter((entry) => !entry.settled).map((entry) => entry.pending);
+		},
+
 		getActivePending() {
-			return active && !active.settled && !active.pending.consumed
-				? active.pending
-				: null;
+			return head()?.pending ?? null;
 		},
 
 		subscribe(listener) {

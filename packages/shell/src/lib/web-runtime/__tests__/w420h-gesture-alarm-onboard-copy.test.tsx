@@ -80,12 +80,6 @@ vi.mock("../../i18n", async (importOriginal) => {
 	return { ...actual, getLocale: () => "ko" as const };
 });
 
-vi.mock("../../../components/VrmPreview", () => ({
-	VrmPreview: ({ modelPath }: { modelPath: string }) => (
-		<div data-testid="vrm-preview" data-model={modelPath} />
-	),
-}));
-
 import { startAxReminderWatcher } from "../../../apps/ax-dashboard/ax-reminder-runner";
 import { executeAxTool } from "../../../apps/ax-dashboard/ax-tools";
 import { ChatMarkdown } from "../../../components/ChatMarkdown";

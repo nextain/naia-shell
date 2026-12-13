@@ -55,6 +55,39 @@ describe("ChatApprovalCard (Fail-Closed #5: no click-to-approve path)", () => {
 		}
 	});
 
+describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it("shows a short request id and the owning turn", () => {
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "claude:WebFetch",
+					target: "https://example.com/education",
+					args: { url: "https://example.com/education" },
+					turnRequestId: "turn-S4C-77",
+				}}
+			/>,
+		);
+		expect(screen.getByTestId("chat-approval-request").textContent ?? "").toContain(
+			"req-1",
+		);
+		expect(screen.getByTestId("chat-approval-turn").textContent ?? "").toContain(
+			"turn-S4C-77",
+		);
+	});
+
+	it("falls back to the session id when no turn is bound", () => {
+		render(<ChatApprovalCard pending={{ ...samplePending }} />);
+		expect(screen.getByTestId("chat-approval-turn").textContent ?? "").toContain(
+			"sess-1",
+		);
+	});
+});
+
 	it("renders a clear Korean/English action description and exact file path", () => {
 		render(
 			<ChatApprovalCard

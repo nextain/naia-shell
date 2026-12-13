@@ -352,6 +352,7 @@ export async function createBridgeServer(
 		mcpStateDir: options.mcpStateDir ?? options.stateDir,
 		allowExec: options.allowExec,
 		allowBrowser: options.allowBrowser,
+		browserCdpUrl: options.browserCdpUrl,
 		approvalCoordinator,
 		claudePermissionHelperPath:
 			options.claudePermissionHelperPath ?? defaultClaudePermissionHelperPath(),

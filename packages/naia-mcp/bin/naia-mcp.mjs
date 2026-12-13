@@ -9,6 +9,7 @@ function parseArgs(argv) {
 		stateDir: "",
 		workspaceAllow: [],
 		defaultNamespace: "personal",
+		allowBrowser: false,
 	};
 
 	for (let i = 0; i < argv.length; i++) {
@@ -29,6 +30,9 @@ function parseArgs(argv) {
 				if (next === undefined) throw new Error("--default-namespace requires a value");
 				opts.defaultNamespace = next;
 				i += 1;
+				break;
+			case "--allow-browser":
+				opts.allowBrowser = true;
 				break;
 			default:
 				throw new Error(`Unknown argument: ${arg}`);
@@ -62,6 +66,7 @@ async function main() {
 		kbStore,
 		axStore,
 		defaultNamespace: opts.defaultNamespace,
+		browser: { allowBrowser: opts.allowBrowser },
 	});
 
 	const rl = readline.createInterface({
