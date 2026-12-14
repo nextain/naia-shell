@@ -151,22 +151,7 @@ describe("B-P1-2 §2.5 Builtin CLI Presets (agy/claude/codex/gemini/opencode) & 
 		expect(codexResume).not.toContain("--full-auto");
 
 		// gemini (opt-in): -p "" --output-format stream-json + --resume + --model
-		const gemini = registry.get("gemini");
-		expect(gemini).toBeDefined();
-		expect(gemini?.stdinMode).toBe("text");
-		expect(gemini?.outputFormat).toBe("jsonl");
-		expect(
-			gemini?.buildInvocation({ model: "gemini-2.5", sessionId: "gem-sess-1" }),
-		).toEqual([
-			"-p",
-			"",
-			"--output-format",
-			"stream-json",
-			"--resume",
-			"gem-sess-1",
-			"--model",
-			"gemini-2.5",
-		]);
+		expect(registry.get("gemini")).toBeUndefined();
 
 		// opencode builtin preset
 		const opencode = registry.get("opencode");
@@ -193,9 +178,7 @@ describe("B-P1-2 §2.5 Builtin CLI Presets (agy/claude/codex/gemini/opencode) & 
 		expect(buildCliArgv("codex", { sessionId: "thr_1" })).toEqual(
 			codex?.buildInvocation({ sessionId: "thr_1" }),
 		);
-		expect(buildCliArgv("gemini", { sessionId: "g_1" })).toEqual(
-			gemini?.buildInvocation({ sessionId: "g_1" }),
-		);
+		expect(() => buildCliArgv("gemini", { sessionId: "g_1" })).toThrow();
 		expect(buildCliArgv("opencode", { sessionId: "oc_1" })).toEqual(
 			opencode?.buildInvocation({ sessionId: "oc_1" }),
 		);
