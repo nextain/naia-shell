@@ -1,5 +1,9 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { AgentBridge } from "./agent-bridge";
+import { getAdkPath } from "../adk-store";
 import { t } from "../i18n";
+import { Logger } from "../logger";
+import { getStoredLocalSessionId, useChatStore } from "../../stores/chat";
 import { localBridgeErrorGuidance } from "./local-bridge-error-guidance";
 import {
 	WssRelayTransport,
@@ -15,8 +19,145 @@ import {
 	registerVivariCancelHandler,
 	setVivariSessionState,
 } from "./vivari-session-monitor";
-import { isWebMode } from "./web-assets";
+import { isMasWebCore, isWebMode } from "./web-assets";
+import {
+	type WebFs,
+	getOpfsWebFs,
+	getWebFs,
+	isLocalBridgeWebFsActive,
+} from "./web-fs";
+import {
+	appendWebConversationMessages,
+	resolveWebConversationsDir,
+	safeSessionBase,
+} from "./web-workspace-commands";
 import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
+
+const FINISH_PERSIST_TIMEOUT_MS = 1_500;
+
+function extractLocalBridgeUserContent(parsed: Record<string, unknown>): string {
+	if (Array.isArray(parsed.messages)) {
+		for (let i = parsed.messages.length - 1; i >= 0; i--) {
+			const msg = parsed.messages[i] as {
+				role?: unknown;
+				content?: unknown;
+			} | null;
+			if (msg && msg.role === "user" && typeof msg.content === "string") {
+				return msg.content;
+			}
+		}
+	}
+	if (typeof parsed.message === "string") return parsed.message;
+	if (typeof parsed.prompt === "string") return parsed.prompt;
+	return "";
+}
+
+async function readPersistedBridgeSessionId(
+	shellSessionId: string,
+	adapter: string,
+	fs: WebFs,
+	conversationsDir: string,
+): Promise<string | undefined> {
+	try {
+		const filePath = `${conversationsDir}/${safeSessionBase(shellSessionId)}.jsonl`;
+		const raw = await fs.readText(filePath);
+		if (!raw) return undefined;
+		const lines = raw.split(/\r?\n/);
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const trimmed = lines[i]?.trim();
+			if (!trimmed) continue;
+			try {
+				const entry = JSON.parse(trimmed) as {
+					bridgeSessionId?: unknown;
+					bridgeAdapter?: unknown;
+				};
+				if (
+					typeof entry.bridgeSessionId === "string" &&
+					entry.bridgeSessionId.trim().length > 0 &&
+					(typeof entry.bridgeAdapter !== "string" ||
+						entry.bridgeAdapter.trim().length === 0 ||
+						entry.bridgeAdapter === adapter)
+				) {
+					return entry.bridgeSessionId.trim();
+				}
+			} catch {
+				// Ignore malformed JSONL line
+			}
+		}
+	} catch {
+		// Never block or fail a bridge request if OPFS lookup is unavailable
+	}
+	return undefined;
+}
+
+async function persistLocalBridgeTurn(opts: {
+	shellSessionId: string;
+	conversationsDir: string;
+	userContent: string;
+	userTimestamp: number;
+	assistantReply: string;
+	replyTimestamp: number;
+	bridgeSessionId?: string;
+	bridgeAdapter: string;
+	fs: WebFs;
+	appendConversationMessages?: typeof appendWebConversationMessages;
+	hasCustomPersistence: boolean;
+}): Promise<void> {
+	const bridgeSessionId =
+		typeof opts.bridgeSessionId === "string" &&
+		opts.bridgeSessionId.trim().length > 0
+			? opts.bridgeSessionId.trim()
+			: undefined;
+	const masAdkPath =
+		!opts.hasCustomPersistence && isMasWebCore()
+			? getAdkPath()?.trim() ?? ""
+			: "";
+	if (masAdkPath) {
+		const lines = [
+			JSON.stringify({
+				role: "user",
+				content: opts.userContent,
+				timestamp: opts.userTimestamp,
+			}),
+			JSON.stringify({
+				role: "assistant",
+				content: opts.assistantReply,
+				timestamp: opts.replyTimestamp,
+				...(bridgeSessionId
+					? { bridgeSessionId, bridgeAdapter: opts.bridgeAdapter }
+					: {}),
+			}),
+		];
+		await invoke("append_conversation_messages", {
+			adkPath: masAdkPath,
+			sessionId: opts.shellSessionId,
+			lines,
+		});
+		return;
+	}
+	const persist =
+		opts.appendConversationMessages ?? appendWebConversationMessages;
+	await persist(
+		opts.shellSessionId,
+		[
+			{
+				role: "user",
+				content: opts.userContent,
+				timestamp: opts.userTimestamp,
+			},
+			{
+				role: "assistant",
+				content: opts.assistantReply,
+				timestamp: opts.replyTimestamp,
+				...(bridgeSessionId
+					? { bridgeSessionId, bridgeAdapter: opts.bridgeAdapter }
+					: {}),
+			},
+		],
+		opts.fs,
+		opts.conversationsDir,
+	);
+}
 
 export type LocalBridgeAdapter = string;
 
@@ -1209,6 +1350,12 @@ export interface CreateLocalBridgeAgentDeps {
 	onApprovalRequired?: LocalBridgeApprovalHandler;
 	/** Upper bound for one direct-HTTP SSE turn (default 300_000). Fires a turn_timeout error. */
 	streamTimeoutMs?: number;
+	/** Optional WebFs override for persisting completed turns to conversations/. */
+	getFs?: () => WebFs;
+	/** Optional conversation persistence override for deterministic unit tests. */
+	appendConversationMessages?: typeof appendWebConversationMessages;
+	/** Optional conversations directory resolver override. */
+	resolveConversationsDir?: () => string;
 }
 
 /**
@@ -1221,6 +1368,14 @@ export function createLocalBridgeAgent(
 	const getConfig = deps.getConfig ?? loadLocalBridgeConfig;
 	const getToken = deps.getToken ?? getLocalBridgeToken;
 	const fetchImpl = deps.fetchImpl ?? fetch;
+	const resolveConversationFs = () =>
+		deps.getFs
+			? deps.getFs()
+			: isLocalBridgeWebFsActive()
+				? getOpfsWebFs()
+				: getWebFs();
+	const resolveConversationsDirFn =
+		deps.resolveConversationsDir ?? resolveWebConversationsDir;
 	const activeControllers = new Map<string, AbortController>();
 	const sessionIdsByAdapter = new Map<string, string>();
 	let lastTokenForSessions: string | null = null;
@@ -1281,20 +1436,43 @@ export function createLocalBridgeAgent(
 			sessionIdsByAdapter.clear();
 			lastTokenForSessions = token;
 		}
-		const shellSessionId =
+		const explicitShellSessionId =
 			typeof parsed.sessionId === "string" && parsed.sessionId.trim().length > 0
 				? parsed.sessionId.trim()
-				: "default";
+				: "";
+		const shellSessionId =
+			explicitShellSessionId.length > 0
+				? explicitShellSessionId
+				: getStoredLocalSessionId() ||
+					useChatStore.getState().localSessionId ||
+					"default";
 		const sessionScopeKey = `${adapter}::${shellSessionId}`;
-		if (parsed.newConversation === true || parsed.resetSession === true) {
+		const resettingSession =
+			parsed.newConversation === true || parsed.resetSession === true;
+		if (resettingSession) {
 			sessionIdsByAdapter.delete(sessionScopeKey);
 		}
 		const explicitBridgeSessionId =
 			typeof parsed.bridgeSessionId === "string" && parsed.bridgeSessionId.trim().length > 0
 				? parsed.bridgeSessionId.trim()
 				: undefined;
-		const sessionId =
+		let sessionId =
 			explicitBridgeSessionId ?? sessionIdsByAdapter.get(sessionScopeKey);
+		const conversationsDir = resolveConversationsDirFn();
+		const userContent = extractLocalBridgeUserContent(parsed);
+		const userTimestamp = startedAt;
+		if (!sessionId && !resettingSession && shellSessionId !== "default") {
+			const restoredSessionId = await readPersistedBridgeSessionId(
+				shellSessionId,
+				adapter,
+				resolveConversationFs(),
+				conversationsDir,
+			);
+			if (restoredSessionId) {
+				sessionId = restoredSessionId;
+				sessionIdsByAdapter.set(sessionScopeKey, restoredSessionId);
+			}
+		}
 
 		const prompt =
 			typeof parsed.prompt === "string"
@@ -1324,10 +1502,73 @@ export function createLocalBridgeAgent(
 
 		let firstDeltaAt: number | null = null;
 		let totalChars = 0;
+		let assistantReply = "";
 		let streamTimer: ReturnType<typeof setTimeout> | null = null;
 		let streamTimedOut = false;
 		let emittedTerminal = false;
+		let persistedTurn = false;
 		let sseReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+		const finishTurnAndEmit = () => {
+			if (emittedTerminal) return;
+			emittedTerminal = true;
+			const shouldPersist =
+				!persistedTurn &&
+				userContent.trim().length > 0 &&
+				assistantReply.trim().length > 0;
+			if (!shouldPersist) {
+				emitResponse({ type: "finish", requestId });
+				return;
+			}
+			persistedTurn = true;
+			const replyTimestamp = Math.max(Date.now(), userTimestamp);
+			const activeBridgeSessionId =
+				sessionIdsByAdapter.get(sessionScopeKey) ?? sessionId;
+			let finishEmitted = false;
+			let persistTimer: ReturnType<typeof setTimeout> | null = null;
+			const emitFinishOnce = () => {
+				if (finishEmitted) return;
+				finishEmitted = true;
+				if (persistTimer !== null) {
+					clearTimeout(persistTimer);
+					persistTimer = null;
+				}
+				emitResponse({ type: "finish", requestId });
+			};
+			persistTimer = setTimeout(() => {
+				Logger.warn(
+					"LocalBridge",
+					"conversation persistence timed out; emitting finish without blocking",
+					{ requestId, timeoutMs: FINISH_PERSIST_TIMEOUT_MS },
+				);
+				emitFinishOnce();
+			}, FINISH_PERSIST_TIMEOUT_MS);
+			(persistTimer as unknown as { unref?: () => void }).unref?.();
+
+			void persistLocalBridgeTurn({
+				shellSessionId,
+				conversationsDir,
+				userContent,
+				userTimestamp,
+				assistantReply,
+				replyTimestamp,
+				bridgeSessionId: activeBridgeSessionId,
+				bridgeAdapter: adapter,
+				fs: resolveConversationFs(),
+				appendConversationMessages: deps.appendConversationMessages,
+				hasCustomPersistence: Boolean(
+					deps.appendConversationMessages || deps.getFs,
+				),
+			})
+				.catch((err) => {
+					Logger.warn("LocalBridge", "failed to persist conversation turn", {
+						error: String(err),
+					});
+				})
+				.finally(() => {
+					emitFinishOnce();
+				});
+		};
 
 		const emitTurnTimeout = () => {
 			if (emittedTerminal) return;
@@ -1433,6 +1674,9 @@ export function createLocalBridgeAgent(
 						})();
 					}
 				} else if (eventName === "delta") {
+					if (data.reset === true) {
+						assistantReply = "";
+					}
 					const text = typeof data.text === "string" ? data.text : "";
 					if (text.length > 0) {
 						if (firstDeltaAt === null) {
@@ -1445,10 +1689,11 @@ export function createLocalBridgeAgent(
 							});
 						}
 						totalChars += text.length;
+						assistantReply += text;
 						emitResponse({ type: "text", requestId, text });
 					}
 				} else if (eventName === "done") {
-					emittedTerminal = true;
+					if (emittedTerminal) return;
 					if (
 						typeof data.sessionId === "string" &&
 						data.sessionId.trim().length > 0
@@ -1468,7 +1713,7 @@ export function createLocalBridgeAgent(
 						activeRequestId: null,
 						lastEventAt: Date.now(),
 					});
-					emitResponse({ type: "finish", requestId });
+					finishTurnAndEmit();
 				} else if (eventName === "error") {
 					emittedTerminal = true;
 					const errCode =
@@ -1664,7 +1909,7 @@ export function createLocalBridgeAgent(
 						activeRequestId: null,
 						lastEventAt: Date.now(),
 					});
-					emitResponse({ type: "finish", requestId });
+					finishTurnAndEmit();
 				}
 				return;
 			}
@@ -1780,7 +2025,7 @@ export function createLocalBridgeAgent(
 					activeRequestId: null,
 					lastEventAt: Date.now(),
 				});
-				emitResponse({ type: "finish", requestId });
+				finishTurnAndEmit();
 				return;
 			}
 
@@ -1826,7 +2071,7 @@ export function createLocalBridgeAgent(
 						activeRequestId: null,
 						lastEventAt: Date.now(),
 					});
-					emitResponse({ type: "finish", requestId });
+					finishTurnAndEmit();
 				}
 			}
 		} catch (err) {

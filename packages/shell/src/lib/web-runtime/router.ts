@@ -14,7 +14,7 @@ import {
 	handleEventListen,
 	handleEventUnlisten,
 } from "./event-bus";
-import { getWebFs } from "./web-fs";
+import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { handleWebKnowledgeCommand } from "./web-kb-bridge";
 import {
@@ -385,16 +385,21 @@ export async function routeCommand(
 			return handleWebKnowledgeCommand(cmd, args, getWebFs());
 		}
 		if (
+			cmd === "list_conversations" ||
+			cmd === "read_conversation" ||
+			cmd === "delete_conversation"
+		) {
+			const convFs = isLocalBridgeWebFsActive() ? getOpfsWebFs() : getWebFs();
+			return handleWebWorkspaceCommand(cmd, args, convFs);
+		}
+		if (
 			cmd === "read_naia_config" ||
 			cmd === "write_naia_config" ||
 			cmd === "read_naia_ui_config" ||
 			cmd === "write_naia_ui_config" ||
 			cmd === "write_naia_path_cache" ||
 			cmd === "reload_agent_settings" ||
-			cmd === "reset_naia_config_files" ||
-			cmd === "list_conversations" ||
-			cmd === "read_conversation" ||
-			cmd === "delete_conversation"
+			cmd === "reset_naia_config_files"
 		) {
 			return handleWebWorkspaceCommand(cmd, args, getWebFs());
 		}

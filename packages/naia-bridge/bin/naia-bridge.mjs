@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	BRIDGE_VERSION,
 	createBridgeServer,
 	createFileMemoryStore,
 	createRelayBridgeClient,
@@ -276,6 +277,7 @@ async function main() {
 		process.stdout.write(
 			`${JSON.stringify({
 				type: "ready",
+				version: BRIDGE_VERSION,
 				host: handle.host,
 				port: handle.port,
 				pairingCode: handle.pairingCode,
@@ -289,7 +291,7 @@ async function main() {
 		);
 	} else {
 		process.stderr.write(
-			`naia-bridge listening on ${baseUrl}\n`,
+			`naia-bridge v${BRIDGE_VERSION} listening on ${baseUrl}\n`,
 		);
 		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
 		process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);

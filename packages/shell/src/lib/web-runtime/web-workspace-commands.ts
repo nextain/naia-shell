@@ -55,6 +55,8 @@ export interface WebConversationEntry {
 	role: "user" | "assistant";
 	content: string;
 	timestamp: number;
+	bridgeSessionId?: string;
+	bridgeAdapter?: string;
 }
 
 let conversationWriteTail: Promise<void> = Promise.resolve();
@@ -102,6 +104,14 @@ export function appendWebConversationMessages(
 				role: entry.role,
 				content: entry.content,
 				timestamp: entry.timestamp,
+				...(typeof entry.bridgeSessionId === "string" &&
+				entry.bridgeSessionId.trim().length > 0
+					? { bridgeSessionId: entry.bridgeSessionId.trim() }
+					: {}),
+				...(typeof entry.bridgeAdapter === "string" &&
+				entry.bridgeAdapter.trim().length > 0
+					? { bridgeAdapter: entry.bridgeAdapter.trim() }
+					: {}),
 			}),
 		)
 		.join("\n");

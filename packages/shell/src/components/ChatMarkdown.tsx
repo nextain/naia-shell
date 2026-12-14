@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { type ReactNode, memo, useMemo } from "react";
-import Markdown from "react-markdown";
+import { type ReactNode, memo, useMemo, useState } from "react";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { notifyAxWorkspaceChanged } from "../apps/ax-dashboard/ax-store";
@@ -13,6 +13,122 @@ import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 
 const FILE_PATH_RE =
 	/(?<![/\w])(\/[\w\-\.\/]+\.(?:html?|png|jpe?g|gif|webp|csv|json|log|pdf|tsx|ts|jsx|js|rs|py|md|yaml|yml|sh|toml)(?![.\w]))/;
+
+const LOCAL_PATH_HREF_PREFIX = "naia-local-path:";
+// Strip ASCII whitespace and control characters before checking dangerous schemes (e.g. "java\tscript:").
+// biome-ignore lint/suspicious/noControlCharactersInRegex: deliberate sanitization of obfuscated URI schemes
+const CONTROL_AND_SPACE_RE = /[\u0000-\u0020]+/g;
+const DANGEROUS_SCHEME_RE = /^(?:javascript|data|vbscript):/i;
+const SAFE_EXTERNAL_URL_RE = /^(?:https?:\/\/|mailto:)/i;
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:(?:[\\/]|%5[cC]|%2[fF])/;
+const PROTOCOL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+
+async function copyLocalPathToClipboard(path: string): Promise<boolean> {
+	try {
+		if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(path);
+			return true;
+		}
+	} catch {
+		// Clipboard API may be unavailable or denied; never throw from click handler.
+	}
+	return false;
+}
+
+function decodeLocalPathHref(href: string): string {
+	const encoded = href.slice(LOCAL_PATH_HREF_PREFIX.length);
+	try {
+		return decodeURIComponent(encoded);
+	} catch {
+		return encoded;
+	}
+}
+
+/**
+ * Custom URL transform for ChatMarkdown that preserves http(s), mailto, # anchors,
+ * and web workspace `/work/*` paths while blocking dangerous schemes and wrapping
+ * unopenable local host paths (`file://`, Windows drives, Unix paths, relative paths)
+ * so they never render `<a href="">` or trigger SPA page reloads.
+ */
+export function chatMarkdownUrlTransform(url: string, key?: string): string {
+	if (key && key !== "href") {
+		return defaultUrlTransform(url);
+	}
+	const trimmed = url.trim();
+	if (!trimmed) return "";
+
+	const compact = trimmed.replace(CONTROL_AND_SPACE_RE, "");
+	if (DANGEROUS_SCHEME_RE.test(compact)) {
+		return "";
+	}
+
+	if (trimmed.startsWith("#")) {
+		return trimmed;
+	}
+
+	if (SAFE_EXTERNAL_URL_RE.test(trimmed)) {
+		return trimmed;
+	}
+
+	if (extractWebWorkspacePathFromHref(trimmed)) {
+		return trimmed;
+	}
+
+	if (
+		/^file:/i.test(trimmed) ||
+		WINDOWS_DRIVE_PATH_RE.test(trimmed) ||
+		trimmed.startsWith("/")
+	) {
+		let localDisplay = trimmed;
+		if (WINDOWS_DRIVE_PATH_RE.test(trimmed)) {
+			try {
+				localDisplay = decodeURIComponent(trimmed);
+			} catch {
+				localDisplay = trimmed.replace(/%5[cC]/g, "\\").replace(/%2[fF]/g, "/");
+			}
+		}
+		return `${LOCAL_PATH_HREF_PREFIX}${encodeURIComponent(localDisplay)}`;
+	}
+
+	// Reject any other unknown URI scheme (tel:, ftp:, custom:, etc.)
+	if (PROTOCOL_SCHEME_RE.test(compact)) {
+		return "";
+	}
+
+	// Remaining non-URL relative file paths (./..., ../..., filename.ext)
+	return `${LOCAL_PATH_HREF_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+function LocalPathLinkButton({
+	localPath,
+	children,
+}: {
+	localPath: string;
+	children: ReactNode;
+}) {
+	const [copied, setCopied] = useState(false);
+	return (
+		<button
+			type="button"
+			className="chat-file-deeplink"
+			data-copied={copied ? "true" : undefined}
+			title={
+				copied
+					? `경로 복사됨: ${localPath}`
+					: `열 수 없는 로컬 경로 (클릭하여 복사): ${localPath}`
+			}
+			onClick={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				void copyLocalPathToClipboard(localPath).then((ok) => {
+					if (ok) setCopied(true);
+				});
+			}}
+		>
+			{children}
+		</button>
+	);
+}
 
 const INLINE_WORKSPACE_PREFIXES = ["work/", "projects/", "ax/"] as const;
 const INLINE_FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
@@ -219,9 +335,27 @@ function processFilePaths(text: string): ReactNode[] {
 
 const components: Components = {
 	a({ href, children, ...props }) {
-		if (isWebMode()) {
-			const workPath = extractWebWorkspacePathFromHref(href);
-			if (workPath) {
+		if (typeof href === "string" && href.startsWith(LOCAL_PATH_HREF_PREFIX)) {
+			const localPath = decodeLocalPathHref(href);
+			return (
+				<LocalPathLinkButton localPath={localPath}>
+					{children}
+				</LocalPathLinkButton>
+			);
+		}
+		if (!href || !href.trim()) {
+			return (
+				<span
+					className="chat-blocked-link"
+					title="안전하지 않은 링크가 차단되었습니다"
+				>
+					{children}
+				</span>
+			);
+		}
+		const workPath = extractWebWorkspacePathFromHref(href);
+		if (workPath) {
+			if (isWebMode()) {
 				return (
 					<a
 						{...props}
@@ -235,18 +369,35 @@ const components: Components = {
 					</a>
 				);
 			}
+			return (
+				<LocalPathLinkButton localPath={href}>
+					{children}
+				</LocalPathLinkButton>
+			);
 		}
-		const isExternal = typeof href === "string" && /^https?:\/\//i.test(href);
+		if (SAFE_EXTERNAL_URL_RE.test(href)) {
+			return (
+				<a
+					{...props}
+					href={href}
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					{children}
+				</a>
+			);
+		}
+		if (href.startsWith("#")) {
+			return (
+				<a {...props} href={href}>
+					{children}
+				</a>
+			);
+		}
 		return (
-			<a
-				{...props}
-				href={href}
-				{...(isExternal
-					? { target: "_blank", rel: "noopener noreferrer" }
-					: {})}
-			>
+			<LocalPathLinkButton localPath={href}>
 				{children}
-			</a>
+			</LocalPathLinkButton>
 		);
 	},
 	code: ({ className, children }) => {
@@ -403,6 +554,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 		<Markdown
 			remarkPlugins={REMARK_PLUGINS}
 			skipHtml
+			urlTransform={chatMarkdownUrlTransform}
 			components={components}
 		>
 			{normalized}
