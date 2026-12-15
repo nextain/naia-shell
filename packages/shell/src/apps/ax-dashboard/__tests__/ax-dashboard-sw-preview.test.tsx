@@ -130,7 +130,7 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			"utf8",
 		);
 		expect(sw).toContain('sandbox="allow-scripts allow-forms allow-popups"');
-		const lessonMatch = sw.match(/id=\\"lesson\\"[^>]*>/);
+		const lessonMatch = sw.match(/id="lesson"[^>]*>/);
 		expect(lessonMatch?.[0] ?? "").toContain("allow-forms");
 		expect(lessonMatch?.[0] ?? "").toContain("allow-popups");
 		expect(lessonMatch?.[0] ?? "").not.toContain("allow-same-origin");

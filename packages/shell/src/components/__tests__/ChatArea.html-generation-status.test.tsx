@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveConfig } from "../../lib/config";
 import { setLocale } from "../../lib/i18n";
 import { useChatStore } from "../../stores/chat";
-import { isHtmlGenerationActive } from "../ChatArea";
+import { StreamingAssistantMessage, isHtmlGenerationActive } from "../ChatArea";
 
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn().mockResolvedValue(null),
@@ -16,21 +16,24 @@ vi.mock("@tauri-apps/api/event", () => ({
 	listen: vi.fn().mockResolvedValue(() => {}),
 	emit: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("../../lib/web-runtime/web-assets", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../lib/web-runtime/web-assets")>();
-	return {
-		...actual,
-		isWebMode: () => true,
-	};
-});
-
-import { ChatArea } from "../ChatArea";
 
 const CHATAREA_PATH = resolve(import.meta.dirname, "../ChatArea.tsx");
 
 function tool(name: string, path: string, status: "running" | "success" | "error") {
 	return { toolName: name, args: { path }, status };
+}
+
+function setStreamingState(
+	toolCalls: Array<{ toolCallId: string; toolName: string; args: { path: string }; status: "running" | "success" | "error" }>,
+	streamingContent = "",
+) {
+	useChatStore.setState({
+		messages: [],
+		isStreaming: true,
+		streamingContent,
+		streamingThinking: "",
+		streamingToolCalls: toolCalls,
+	});
 }
 
 describe("chat html generation status", () => {
@@ -84,20 +87,10 @@ describe("chat html generation status", () => {
 	});
 
 	it("mounts the real status notice with the exact wording while an html write is running", () => {
-		useChatStore.setState({
-			isStreaming: true,
-			streamingContent: "",
-			streamingThinking: "",
-			streamingToolCalls: [
-				{
-					toolCallId: "tc-html-1",
-					toolName: "write",
-					args: { path: "work/vibe/lesson.html" },
-					status: "running",
-				},
-			],
-		});
-		render(<ChatArea />);
+		setStreamingState([
+			{ toolCallId: "tc-html-1", toolName: "write", args: { path: "work/vibe/lesson.html" }, status: "running" },
+		]);
+		render(<StreamingAssistantMessage />);
 		const status = screen.getByTestId("html-generation-status");
 		expect(status).toBeInTheDocument();
 		expect(status).toHaveTextContent(
@@ -105,31 +98,17 @@ describe("chat html generation status", () => {
 		);
 	});
 
-	it("unmounts the real status notice when the html write completes or no html is streaming", () => {
-		useChatStore.setState({
-			isStreaming: true,
-			streamingContent: "",
-			streamingThinking: "",
-			streamingToolCalls: [
-				{
-					toolCallId: "tc-html-2",
-					toolName: "write",
-					args: { path: "work/vibe/lesson.html" },
-					status: "success",
-					output: "ok",
-				},
-			],
-		});
-		render(<ChatArea />);
+	it("unmounts the real status notice when the html write completes", () => {
+		setStreamingState([
+			{ toolCallId: "tc-html-2", toolName: "write", args: { path: "work/vibe/lesson.html" }, status: "success" },
+		]);
+		render(<StreamingAssistantMessage />);
 		expect(screen.queryByTestId("html-generation-status")).toBeNull();
-		cleanup();
-		useChatStore.setState({
-			isStreaming: true,
-			streamingContent: "plain text reply",
-			streamingThinking: "",
-			streamingToolCalls: [],
-		});
-		render(<ChatArea />);
+	});
+
+	it("unmounts the real status notice when no html is streaming", () => {
+		setStreamingState([], "plain text reply");
+		render(<StreamingAssistantMessage />);
 		expect(screen.queryByTestId("html-generation-status")).toBeNull();
 	});
 });

@@ -477,7 +477,7 @@ export function AxVibePreviewPanel({
 							src={swPreviewUrl}
 							fallbackDoc={fallbackDoc}
 							frameKey={`${previewToken}-${swPreviewSeq}`}
-							sandbox="allow-scripts allow-same-origin"
+							sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
 							previewState={swState}
 							hidden={swState !== "ready"}
 							onLoad={(event) => handleSwFrameLoad(swFrameRequestId, event)}

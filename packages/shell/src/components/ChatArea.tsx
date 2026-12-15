@@ -607,7 +607,7 @@ export function isHtmlGenerationActive(
 	return lower.includes("<!doctype html") || lower.includes("<html");
 }
 
-const StreamingAssistantMessage = memo(function StreamingAssistantMessage({
+export const StreamingAssistantMessage = memo(function StreamingAssistantMessage({
 	onContentChange,
 }: {
 	onContentChange?: () => void;

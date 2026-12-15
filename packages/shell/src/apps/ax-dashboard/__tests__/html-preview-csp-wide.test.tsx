@@ -82,7 +82,7 @@ describe("RED: html preview wide CSP + fullscreen + html status", () => {
 		expect(sw).toContain('referrerpolicy="origin"');
 		expect(sw).toContain('"referrer-policy": "origin"');
 		expect(sw).not.toContain('"referrer-policy": "no-referrer"');
-		const lessonMatch = sw.match(/id=\\"lesson\\"[^>]*>/);
+		const lessonMatch = sw.match(/id="lesson"[^>]*>/);
 		expect(lessonMatch?.[0] ?? "").not.toContain("allow-same-origin");
 	});
 
