@@ -129,8 +129,11 @@ describe("vivari-adk-skills", () => {
 		expect(instructions).toContain("kb_search");
 		expect(instructions).toContain("- doc-writer: Writes polished docs");
 		expect(instructions).toContain("Core instruction:");
-		// AGENTS.md excerpt is capped at 4000 chars
-		expect(instructions.length).toBeLessThan(9000);
+		// AGENTS.md excerpt is capped at 4000 chars; the prompt budget was
+		// raised 9000 -> 9500 for the required 1215 publish guidance
+		// (relative-path + single-file + skill_ax_page_publish rules), which
+		// alone adds ~400 chars to the base developer instructions.
+		expect(instructions.length).toBeLessThan(9500);
 	});
 
 	it("is safe on empty OPFS", async () => {

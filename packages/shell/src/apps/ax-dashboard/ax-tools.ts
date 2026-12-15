@@ -43,6 +43,12 @@ import {
 	withAxWriteLock,
 	writeAxDoc,
 } from "./ax-store";
+import {
+	type StaticPageDeployFile,
+	deployStaticPage,
+	encodeBytesToBase64,
+	suggestPageSlug,
+} from "../workspace/staticPagesApi";
 
 export {
 	AX_DASHBOARD_TOOLS,
@@ -210,10 +216,215 @@ function parseSlidesArg(raw: unknown): AxPptxSlideInput[] | null {
 	return slides;
 }
 
+export interface AxPagePublishDeps {
+	fs?: WebFs;
+	clock?: () => Date;
+	deployStaticPageImpl?: typeof deployStaticPage;
+}
+
+const AX_PAGE_PUBLISH_MAX_FILE_BYTES = 512 * 1024;
+const AX_PAGE_PUBLISH_MAX_TOTAL_BYTES = 5 * 1024 * 1024;
+const AX_PAGE_PUBLISH_MAX_FILES = 200;
+
+/**
+ * Workspace roots a static page may be published from. `vibe/` and `docs/`
+ * are normalized to `work/vibe/` / `work/docs/` by `validateAxRelativePath`,
+ * so listing all four keeps the intent explicit while `ax/` stays excluded.
+ */
+export const AX_PAGE_PUBLISH_ALLOWED_PREFIXES = [
+	"work",
+	"vibe",
+	"docs",
+	"projects",
+] as const;
+
+function isValidPageSlug(raw: string): boolean {
+	return /^[a-z0-9-]{1,48}$/.test(raw);
+}
+
+async function collectAxPublishDirFiles(
+	webFs: WebFs,
+	hostDirPath: string,
+	relPrefix: string,
+	out: Array<{ path: string; bytes: Uint8Array }>,
+): Promise<void> {
+	let childNames: string[] | null = null;
+	if (typeof webFs.listEntries === "function") {
+		try {
+			childNames = await webFs.listEntries.call(webFs, hostDirPath);
+		} catch {
+			childNames = [];
+		}
+	} else if (typeof webFs.listItems === "function") {
+		const items = await webFs.listItems.call(webFs, hostDirPath);
+		childNames = items
+			.filter((item) => item.kind === "file")
+			.map((item) => item.name);
+		const subDirs = items
+			.filter((item) => item.kind === "directory")
+			.map((item) => item.name)
+			.sort();
+		for (const dirName of subDirs) {
+			if (!dirName || dirName.startsWith(".")) continue;
+			await collectAxPublishDirFiles(
+				webFs,
+				`${hostDirPath}/${dirName}`,
+				relPrefix ? `${relPrefix}/${dirName}` : dirName,
+				out,
+			);
+		}
+	}
+	if (childNames === null) return;
+	const sorted = [...childNames].sort();
+	for (const name of sorted) {
+		if (!name || name.startsWith(".")) continue;
+		const childHostPath = `${hostDirPath}/${name}`;
+		const childRelPath = relPrefix ? `${relPrefix}/${name}` : name;
+		const readBytes = webFs.readBytes;
+		const bytes =
+			typeof readBytes === "function"
+				? await readBytes.call(webFs, childHostPath)
+				: null;
+		if (bytes !== null) {
+			out.push({ path: childRelPath, bytes });
+			continue;
+		}
+		try {
+			if (await webFs.exists(childHostPath)) {
+				await collectAxPublishDirFiles(
+					webFs,
+					childHostPath,
+					childRelPath,
+					out,
+				);
+			}
+		} catch {
+			// Unreadable entries are skipped; an empty result fails below.
+		}
+	}
+}
+
+async function collectAxPublishSourceFiles(
+	webFs: WebFs,
+	safeRelPath: string,
+): Promise<Array<{ path: string; bytes: Uint8Array }>> {
+	const hostPath = webAdkOpfsPath(safeRelPath);
+	const readBytes = webFs.readBytes;
+	if (typeof readBytes !== "function") {
+		throw new Error("ax_publish_unavailable: binary OPFS readBytes is unavailable");
+	}
+	const direct = await readBytes.call(webFs, hostPath);
+	if (direct !== null) {
+		const leaf = safeRelPath.split("/").filter(Boolean).pop() ?? "index.html";
+		const deployPath = /\.html?$/i.test(leaf) ? "index.html" : leaf;
+		return [{ path: deployPath, bytes: direct }];
+	}
+	let isDir = false;
+	try {
+		isDir = await webFs.exists(hostPath);
+	} catch {
+		isDir = false;
+	}
+	if (!isDir) {
+		throw new Error(`ax_publish_not_found: ${safeRelPath}`);
+	}
+	const out: Array<{ path: string; bytes: Uint8Array }> = [];
+	await collectAxPublishDirFiles(webFs, hostPath, "", out);
+	return out;
+}
+
+export interface AxPagePublishPreview {
+	safeSource: string;
+	pageSlug: string;
+	title?: string;
+	visibility: "private" | "public";
+	files: StaticPageDeployFile[];
+	totalBytes: number;
+}
+
+/**
+ * Validate `skill_ax_page_publish` args and collect deploy files without
+ * deploying. Used by `executeAxTool` and by the public-visibility approval
+ * gate in `vivari-workspace-rpc.ts` to describe the pending publish.
+ */
+export async function previewAxPagePublish(
+	args: Record<string, unknown>,
+	fs?: WebFs,
+): Promise<AxPagePublishPreview> {
+	const rawSource =
+		typeof args.source_path === "string"
+			? args.source_path
+			: typeof args.sourcePath === "string"
+				? args.sourcePath
+				: undefined;
+	if (!rawSource || !rawSource.trim()) {
+		throw new Error("source_path is required");
+	}
+	const safeSource = validateAxRelativePath(rawSource, {
+		allowedPrefixes: [...AX_PAGE_PUBLISH_ALLOWED_PREFIXES],
+	});
+	if (
+		args.visibility !== undefined &&
+		args.visibility !== "private" &&
+		args.visibility !== "public"
+	) {
+		throw new Error('visibility must be "private" or "public"');
+	}
+	const visibility = args.visibility === "public" ? "public" : "private";
+	const rawSlug =
+		typeof args.page_slug === "string"
+			? args.page_slug.trim()
+			: typeof args.pageSlug === "string"
+				? args.pageSlug.trim()
+				: "";
+	if (rawSlug && !isValidPageSlug(rawSlug)) {
+		throw new Error(
+			"page_slug must use 1-48 lowercase letters, digits, or hyphens",
+		);
+	}
+	const pageSlug = rawSlug || suggestPageSlug(safeSource);
+	const title =
+		typeof args.title === "string" && args.title.trim()
+			? args.title.trim()
+			: undefined;
+	const webFs = fs ?? getWebFs();
+	const collected = await collectAxPublishSourceFiles(webFs, safeSource);
+	if (collected.length === 0) {
+		throw new Error(
+			`ax_publish_empty: no deployable files under ${safeSource}`,
+		);
+	}
+	if (collected.length > AX_PAGE_PUBLISH_MAX_FILES) {
+		throw new Error(
+			`ax_publish_too_many_files: ${collected.length} files exceed the ${AX_PAGE_PUBLISH_MAX_FILES} file limit`,
+		);
+	}
+	let totalBytes = 0;
+	const files: StaticPageDeployFile[] = [];
+	for (const file of collected) {
+		if (file.bytes.byteLength > AX_PAGE_PUBLISH_MAX_FILE_BYTES) {
+			throw new Error(
+				`ax_publish_file_too_large: ${file.path} exceeds the 512KB single-file limit`,
+			);
+		}
+		totalBytes += file.bytes.byteLength;
+		files.push({
+			path: file.path,
+			content_base64: encodeBytesToBase64(file.bytes),
+		});
+	}
+	if (totalBytes > AX_PAGE_PUBLISH_MAX_TOTAL_BYTES) {
+		throw new Error(
+			"ax_publish_total_too_large: total size exceeds the 5MB deploy limit",
+		);
+	}
+	return { safeSource, pageSlug, title, visibility, files, totalBytes };
+}
+
 export async function executeAxTool(
 	toolName: string,
 	args: Record<string, unknown>,
-	deps?: { fs?: WebFs; clock?: () => Date },
+	deps?: AxPagePublishDeps,
 ): Promise<{ output: string; isError?: boolean }> {
 	const fs = deps?.fs;
 	const now = deps?.clock ? deps.clock() : new Date();
@@ -861,6 +1072,41 @@ export async function executeAxTool(
 					fs,
 				);
 				return { output: JSON.stringify(result, null, 2) };
+			}
+			case "skill_ax_page_publish": {
+				let preview: AxPagePublishPreview;
+				try {
+					preview = await previewAxPagePublish(args, fs);
+				} catch (err) {
+					return {
+						output: `Error: ${err instanceof Error ? err.message : String(err)}`,
+						isError: true,
+					};
+				}
+				const deploy = deps?.deployStaticPageImpl ?? deployStaticPage;
+				const deployed = await deploy({
+					page_slug: preview.pageSlug,
+					...(preview.title ? { title: preview.title } : {}),
+					visibility: preview.visibility,
+					files: preview.files,
+				});
+				return {
+					output: JSON.stringify(
+						{
+							ok: true,
+							source_path: preview.safeSource,
+							page_slug: deployed.page_slug,
+							title: deployed.title,
+							visibility: deployed.visibility,
+							public_url: deployed.public_url,
+							private_url: deployed.private_url,
+							file_count: deployed.file_count,
+							total_bytes: deployed.total_bytes,
+						},
+						null,
+						2,
+					),
+				};
 			}
 			default:
 				return { output: `Unknown AX tool: ${toolName}`, isError: true };

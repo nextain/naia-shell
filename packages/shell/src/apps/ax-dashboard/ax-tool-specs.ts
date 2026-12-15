@@ -30,6 +30,7 @@ export const AX_TOOL_NAMES = [
 	"skill_memory_search",
 	"skill_kb_compile",
 	"skill_kb_search",
+	"skill_ax_page_publish",
 ] as const;
 
 export type AxToolName = (typeof AX_TOOL_NAMES)[number];
@@ -574,6 +575,38 @@ export const AX_DASHBOARD_TOOLS: AxToolDescriptor[] = [
 			required: ["query"],
 		},
 		tier: 0,
+	},
+	{
+		name: "skill_ax_page_publish",
+		description:
+			"Deploy a workspace file or folder (work/, vibe/, docs/, projects/) as a static page. Returns the real public_url/private_url — never invent a page URL. visibility private (default) deploys a token-gated link immediately; visibility public publishes a world-readable page and always requires explicit user approval.",
+		parameters: {
+			type: "object",
+			properties: {
+				source_path: {
+					type: "string",
+					description:
+						"Workspace-relative file or folder to deploy (e.g. vibe/mokpo-map or work/vibe/index.html; a leading /workspace/ prefix is normalized). Only work/, vibe/, docs/, projects/ are allowed; path traversal (..) is rejected.",
+				},
+				page_slug: {
+					type: "string",
+					description:
+						"Optional page address slug (lowercase letters, digits, hyphens). Auto-generated from source_path when omitted.",
+				},
+				title: {
+					type: "string",
+					description: "Optional page title",
+				},
+				visibility: {
+					type: "string",
+					enum: ["private", "public"],
+					description:
+						"private (default): token-gated link. public: world-readable page, always requires explicit user approval.",
+				},
+			},
+			required: ["source_path"],
+		},
+		tier: 1,
 	},
 ];
 

@@ -1,4 +1,9 @@
-import { AX_TOOL_NAMES, executeAxTool } from "../../apps/ax-dashboard/ax-tools";
+import {
+	AX_TOOL_NAMES,
+	executeAxTool,
+	previewAxPagePublish,
+} from "../../apps/ax-dashboard/ax-tools";
+import type { deployStaticPage } from "../../apps/workspace/staticPagesApi";
 import { useAppStore } from "../../stores/app";
 import { getBridgeForApp } from "../active-bridge";
 import {
@@ -107,6 +112,7 @@ const AX_WRITE_TOOLS = new Set<string>([
 	"skill_ax_schedule_upsert",
 	"skill_ax_schedule_complete",
 	"skill_ax_schedule_delete",
+	"skill_ax_page_publish",
 ]);
 
 interface WorkspaceChange {
@@ -138,6 +144,7 @@ export interface WorkspaceRpcDeps {
 	terminalTimeoutMs?: number;
 	apiKey?: string;
 	appStoreDeps?: AppStoreToolDeps;
+	deployStaticPageImpl?: typeof deployStaticPage;
 	executeBgm?: (args: Record<string, unknown>) => Promise<string>;
 	registry?: Pick<typeof appRegistry, "get" | "list">;
 	dispatchAppTool?: (
@@ -421,10 +428,77 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 			});
 		});
 
+	async function executePagePublishChecked(
+		toolArgs: Record<string, unknown>,
+	): Promise<{ output: string; isError: boolean }> {
+		let preview: Awaited<ReturnType<typeof previewAxPagePublish>>;
+		try {
+			preview = await previewAxPagePublish(toolArgs, fs);
+		} catch (err) {
+			return {
+				output: `Error: ${err instanceof Error ? err.message : String(err)}`,
+				isError: true,
+			};
+		}
+		const toolDeps = {
+			fs,
+			deployStaticPageImpl: deps.deployStaticPageImpl,
+		};
+		if (preview.visibility !== "public") {
+			// Private deploys mint a token-gated link only: run immediately
+			// without a public-visibility approval.
+			const res = await executeAxTool(
+				"skill_ax_page_publish",
+				toolArgs,
+				toolDeps,
+			);
+			return { output: res.output, isError: Boolean(res.isError) };
+		}
+		// Public pages are world-readable: ALWAYS require explicit user
+		// approval here. This path never consults session auto-approval, and
+		// `skill_ax_page_publish` must never be added to
+		// AUTO_APPROVE_AX_WRITE_TARGETS, so the chat layer cannot bypass it.
+		const topFiles = preview.files.slice(0, 8).map((file) => file.path);
+		const summary = [
+			"공개 페이지 게시 승인 요청",
+			`대상 경로: ${preview.safeSource}`,
+			"공개 범위: public — 누구나 접근 가능한 공개 페이지",
+			`예정 슬러그/URL: https://p.naia.land/.../${preview.pageSlug}`,
+			`포함 파일: ${preview.files.length}개 (${topFiles.join(", ")})${preview.files.length > topFiles.length ? " 외" : ""} · 합계 ${preview.totalBytes} bytes`,
+		].join("\n");
+		try {
+			const res = await runApprovedAction(
+				{ scope: "ax", path: "skill_ax_page_publish" },
+				{ content: summary },
+				() =>
+					executeAxTool("skill_ax_page_publish", toolArgs, toolDeps),
+			);
+			return { output: res.output, isError: Boolean(res.isError) };
+		} catch (err) {
+			if (err instanceof Error && err.message === WRITE_DENIED) {
+				// The user refused or cancelled: the gateway is never called.
+				return {
+					output: JSON.stringify({
+						ok: false,
+						publish_cancelled_by_user: true,
+						source_path: preview.safeSource,
+						page_slug: preview.pageSlug,
+						visibility: "public",
+					}),
+					isError: true,
+				};
+			}
+			throw err;
+		}
+	}
+
 	async function executeAxToolChecked(
 		tool: string,
 		toolArgs: Record<string, unknown>,
 	): Promise<{ output: string; isError: boolean }> {
+		if (tool === "skill_ax_page_publish") {
+			return executePagePublishChecked(toolArgs);
+		}
 		if (AX_WRITE_TOOLS.has(tool)) {
 			// Do NOT acquire outer WRITE_LOCK here: executeAxTool / ax-store.ts
 			// already serializes OPFS writes via withAxWriteLock("naia-ax-opfs-write").

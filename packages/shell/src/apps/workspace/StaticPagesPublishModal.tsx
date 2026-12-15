@@ -23,6 +23,8 @@ export interface StaticPagesPublishModalProps {
 	open: boolean;
 	onClose: () => void;
 	initialSourcePath?: string;
+	/** When true, `initialSourcePath` names a folder to deploy (not a file). */
+	initialSourceIsDir?: boolean;
 	readDeployFiles: (
 		sourcePath: string,
 	) => Promise<StaticPagesDeploySourceFile[]>;
@@ -61,6 +63,7 @@ export function StaticPagesPublishModal({
 	open,
 	onClose,
 	initialSourcePath,
+	initialSourceIsDir = false,
 	readDeployFiles,
 	gatewayUrl,
 	apiKey,
@@ -72,11 +75,17 @@ export function StaticPagesPublishModal({
 	const parentFolderPath = hasParentFolder
 		? normalizedInitialSource.slice(0, normalizedInitialSource.lastIndexOf("/"))
 		: normalizedInitialSource;
+	// A folder source deploys the folder itself, not its parent folder.
+	const folderTargetPath = initialSourceIsDir
+		? normalizedInitialSource
+		: parentFolderPath;
 	const [pageSlug, setPageSlug] = useState(() =>
 		suggestPageSlug(initialSourcePath ?? ""),
 	);
 	const [title, setTitle] = useState("");
-	const [deployScope, setDeployScope] = useState<"file" | "folder">("file");
+	const [deployScope, setDeployScope] = useState<"file" | "folder">(
+		initialSourceIsDir ? "folder" : "file",
+	);
 	const [visibility, setVisibility] =
 		useState<StaticPageVisibility>("private");
 	const [listData, setListData] = useState<StaticPagesListResponse | null>(
@@ -112,17 +121,17 @@ export function StaticPagesPublishModal({
 	useEffect(() => {
 		if (!open) return;
 		setPageSlug(suggestPageSlug(initialSourcePath ?? ""));
-		setDeployScope("file");
+		setDeployScope(initialSourceIsDir ? "folder" : "file");
 		setVisibility("private");
 		setErrorMessage(null);
 		setDeployedPage(null);
 		setCopiedTarget(null);
 		void refreshList();
-	}, [open, initialSourcePath, refreshList]);
+	}, [open, initialSourcePath, initialSourceIsDir, refreshList]);
 
 	const effectiveSourcePath =
-		deployScope === "folder" && hasParentFolder && parentFolderPath
-			? parentFolderPath
+		deployScope === "folder" && folderTargetPath
+			? folderTargetPath
 			: (initialSourcePath ?? "");
 
 	if (!open) return null;
@@ -334,38 +343,49 @@ export function StaticPagesPublishModal({
 					</div>
 				)}
 
-				{hasParentFolder && (
+				{(initialSourceIsDir || hasParentFolder) && (
 					<fieldset style={{ border: "none", padding: 0, margin: 0 }}>
 						<legend style={{ marginBottom: "6px" }}>배포 범위</legend>
-						<div style={{ display: "flex", gap: "12px" }}>
-							<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-								<input
-									type="radio"
-									name="static-pages-deploy-scope"
-									value="file"
-									checked={deployScope === "file"}
-									onChange={() => setDeployScope("file")}
-									data-testid="static-pages-scope-file"
-								/>
-								현재 파일만
-							</label>
-							<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-								<input
-									type="radio"
-									name="static-pages-deploy-scope"
-									value="folder"
-									checked={deployScope === "folder"}
-									onChange={() => setDeployScope("folder")}
-									data-testid="static-pages-scope-folder"
-								/>
-								이 폴더 전체
-							</label>
-						</div>
-						<small style={{ opacity: 0.75 }}>
-							{deployScope === "folder"
-								? `폴더 배포: ${parentFolderPath}`
-								: `파일 배포: ${initialSourcePath}`}
-						</small>
+						{initialSourceIsDir ? (
+							<div
+								data-testid="static-pages-scope-folder-only"
+								style={{ fontSize: "13px" }}
+							>
+								폴더 전체 배포: <code>{folderTargetPath}</code>
+							</div>
+						) : (
+							<div style={{ display: "flex", gap: "12px" }}>
+								<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+									<input
+										type="radio"
+										name="static-pages-deploy-scope"
+										value="file"
+										checked={deployScope === "file"}
+										onChange={() => setDeployScope("file")}
+										data-testid="static-pages-scope-file"
+									/>
+									현재 파일만
+								</label>
+								<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+									<input
+										type="radio"
+										name="static-pages-deploy-scope"
+										value="folder"
+										checked={deployScope === "folder"}
+										onChange={() => setDeployScope("folder")}
+										data-testid="static-pages-scope-folder"
+									/>
+									이 폴더 전체
+								</label>
+							</div>
+						)}
+						{!initialSourceIsDir && (
+							<small style={{ opacity: 0.75 }}>
+								{deployScope === "folder"
+									? `폴더 배포: ${folderTargetPath}`
+									: `파일 배포: ${initialSourcePath}`}
+							</small>
+						)}
 					</fieldset>
 				)}
 

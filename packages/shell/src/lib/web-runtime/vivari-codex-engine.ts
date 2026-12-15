@@ -388,7 +388,9 @@ export interface VivariCodexEngineDeps {
 }
 
 export const VIVARI_DEVELOPER_INSTRUCTIONS =
-	"You run inside a sandboxed browser workspace. The only shared folders are /workspace/docs (documents) and /workspace/vibe (small web apps). Read and write files only under those two folders. Run code only through the provided code tool. For interactive HTML/Leaflet maps, avoid tile.openstreetmap.org (403 in sandbox) and cartocdn.com (API key required); default to Esri World Street Map (https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}) with maxNativeZoom: 13.";
+	"You run inside a sandboxed browser workspace. The only shared folders are /workspace/docs (documents) and /workspace/vibe (small web apps). Read and write files only under those two folders. Run code only through the provided code tool. For interactive HTML/Leaflet maps, avoid tile.openstreetmap.org (403 in sandbox) and cartocdn.com (API key required); default to Esri World Street Map (https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}) with maxNativeZoom: 13. " +
+	"Multi-file web projects under /workspace/vibe/<project>/ use index.html as the entry with ./-relative refs only (./sub.html, ./styles.css, ./app.js, ./assets/...), never /workspace/... absolute paths; otherwise ship one self-contained HTML file. " +
+	"Never invent a fake public URL (e.g. https://vibe.naia.land/...): call skill_ax_page_publish and share only its returned URL.";
 
 const RESERVED_SPECIALIZED_TOOLS = new Set<string>([
 	...AX_TOOL_NAMES,

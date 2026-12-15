@@ -260,6 +260,22 @@ function validateNewFolderName(rawName: string): string | null {
 	return name;
 }
 
+function validateNewFileName(rawName: string): string | null {
+	const name = rawName.trim();
+	if (
+		!name ||
+		name === "." ||
+		name === ".." ||
+		name.startsWith(".") ||
+		name.includes("/") ||
+		name.includes("\\") ||
+		name.includes("\0")
+	) {
+		return null;
+	}
+	return name;
+}
+
 function validateRenameEntryName(rawName: string, atRoot: boolean): string | null {
 	const name = rawName.trim();
 	if (
@@ -879,6 +895,12 @@ export default function WebWorkspace() {
 	const [isDragOver, setIsDragOver] = useState(false);
 	const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
 	const [newFolderName, setNewFolderName] = useState("");
+	const [newFileParent, setNewFileParent] = useState<string | null>(null);
+	const [newFileName, setNewFileName] = useState("");
+	const newFileInputRef = useRef<HTMLInputElement>(null);
+	const newFolderInputRef = useRef<HTMLInputElement>(null);
+	const moveDestInputRef = useRef<HTMLInputElement>(null);
+	const renameInputRef = useRef<HTMLInputElement>(null);
 	const [moveEntry, setMoveEntry] = useState<{
 		relPath: string;
 		isDir: boolean;
@@ -924,7 +946,7 @@ export default function WebWorkspace() {
 	) => {
 		if (!relPath) return;
 		const MENU_WIDTH = 200;
-		const MENU_HEIGHT = 132;
+		const MENU_HEIGHT = 240;
 		const MARGIN = 8;
 		const vw = typeof window !== "undefined" ? window.innerWidth : 0;
 		const vh = typeof window !== "undefined" ? window.innerHeight : 0;
@@ -937,6 +959,7 @@ export default function WebWorkspace() {
 	const showImport = !isKioskDemo();
 	const [publishOpen, setPublishOpen] = useState(false);
 	const [publishSourcePathOverride, setPublishSourcePathOverride] = useState<string | null>(null);
+	const [publishSourceIsDir, setPublishSourceIsDir] = useState(false);
 	const [forceExpandTarget, setForceExpandTarget] = useState<{
 		path: string;
 		seq: number;
@@ -1017,6 +1040,39 @@ export default function WebWorkspace() {
 	useEffect(() => {
 		if (noteOpen) noteInput.current?.focus();
 	}, [noteOpen]);
+	useEffect(() => {
+		if (newFileParent !== null) newFileInputRef.current?.focus();
+	}, [newFileParent]);
+	useEffect(() => {
+		if (newFolderParent !== null) newFolderInputRef.current?.focus();
+	}, [newFolderParent]);
+	useEffect(() => {
+		if (moveEntry) moveDestInputRef.current?.focus();
+	}, [moveEntry]);
+	useEffect(() => {
+		if (!renameEntry) return;
+		const input = renameInputRef.current;
+		if (input) {
+			input.focus();
+			const dot = renameTargetName.lastIndexOf(".");
+			try {
+				input.setSelectionRange(0, dot > 0 ? dot : renameTargetName.length);
+			} catch {
+				input.select();
+			}
+		}
+	}, [renameEntry, renameTargetName]);
+	const closeWorkspaceDialogs = useCallback(() => {
+		setNewFileParent(null);
+		setNewFileName("");
+		setNewFolderParent(null);
+		setNewFolderName("");
+		setMoveEntry(null);
+		setMoveDestFolder("");
+		setRenameEntry(null);
+		setRenameTargetName("");
+		setWorkspaceActionError(null);
+	}, []);
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const onOpenFile = (event: Event) => {
@@ -1289,6 +1345,60 @@ export default function WebWorkspace() {
 			return;
 		}
 		void saveWorkspaceFiles(importTarget, [new File([note], WORK_NOTE_NAME)], true);
+	}
+
+	async function createWorkspaceFile(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (isKioskDemo() || (!root && !isLocalBridgeWebFsActive()) || newFileParent === null) return;
+		const validName = validateNewFileName(newFileName);
+		if (!validName) {
+			setWorkspaceActionError("올바른 파일 이름을 입력해 주세요.");
+			return;
+		}
+		if (newFileParent === "" && PROTECTED_WORKSPACE_ROOT_FILES.has(validName)) {
+			setWorkspaceActionError("보호된 파일 이름은 사용할 수 없습니다.");
+			return;
+		}
+		const newRelPath = newFileParent ? `${newFileParent}/${validName}` : validName;
+		try {
+			if (isLocalBridgeWebFsActive()) {
+				const existing = await getWebFs().readBytes?.(newRelPath);
+				if (existing !== null && existing !== undefined) {
+					setWorkspaceActionError("같은 이름의 파일 또는 폴더가 이미 있습니다.");
+					return;
+				}
+				await getWebFs().writeBytes(newRelPath, new Uint8Array());
+			} else {
+				let parentDir: FileSystemDirectoryHandle = root!;
+				const parentSegments = newFileParent.split("/").filter(Boolean);
+				for (const segment of parentSegments) parentDir = await parentDir.getDirectoryHandle(segment, { create: true });
+				if (await opfsChildExists(parentDir, validName)) {
+					setWorkspaceActionError("같은 이름의 파일 또는 폴더가 이미 있습니다.");
+					return;
+				}
+				const fileHandle = await parentDir.getFileHandle(validName, { create: true });
+				const writable = await fileHandle.createWritable();
+				await writable.write("");
+				await writable.close();
+			}
+			notifyWorkspaceKbMutation(`naia-adk/${newRelPath}`);
+			const createdParentRel = newFileParent;
+			setNewFileParent(null);
+			setNewFileName("");
+			setWorkspaceActionError(null);
+			if (createdParentRel) {
+				requestExpandFolder(createdParentRel);
+			}
+			setTreeRevision((previous) => previous + 1);
+			setFile(`${WEB_ADK_PATH}/${newRelPath}`);
+		} catch (cause) {
+			Logger.warn("WebWorkspace", "create file failed", {
+				parent: newFileParent,
+				name: validName,
+				error: String(cause),
+			});
+			setWorkspaceActionError("파일을 생성하지 못했습니다.");
+		}
 	}
 
 	async function createWorkspaceFolder(event: FormEvent<HTMLFormElement>) {
@@ -1704,6 +1814,45 @@ export default function WebWorkspace() {
 								</button>
 								<button
 									type="button"
+									data-testid="web-workspace-new-file"
+									title="새 파일"
+									aria-label="새 파일"
+									disabled={!root || saving || noteOpen}
+									onClick={() => {
+										const defaultParent = importTarget
+											? toWebWorkspaceRelPath(importTarget.path)
+											: "work";
+										setNewFolderParent(null);
+										setNewFolderName("");
+										setMoveEntry(null);
+										setMoveDestFolder("");
+										setRenameEntry(null);
+										setRenameTargetName("");
+										setWorkspaceActionError(null);
+										setNewFileParent(defaultParent);
+										setNewFileName("");
+									}}
+								>
+									<svg
+										width="16"
+										height="16"
+										viewBox="0 0 16 16"
+										fill="none"
+										stroke="currentColor"
+										strokeWidth="1.5"
+										strokeLinecap="round"
+										strokeLinejoin="round"
+										aria-hidden="true"
+									>
+										<path d="M4 1.5h5.5L13 5v10.5H4V1.5Z" />
+										<path d="M9.5 1.5V5H13" />
+										<path d="M8 8v4" />
+										<path d="M6 10h4" />
+									</svg>
+									<span className="web-sr-only">새 파일</span>
+								</button>
+								<button
+									type="button"
 									data-testid="web-workspace-new-folder"
 									title="새 폴더"
 									aria-label="새 폴더"
@@ -1712,7 +1861,12 @@ export default function WebWorkspace() {
 										const defaultParent = importTarget
 											? toWebWorkspaceRelPath(importTarget.path)
 											: "work";
+										setNewFileParent(null);
+										setNewFileName("");
 										setMoveEntry(null);
+										setMoveDestFolder("");
+										setRenameEntry(null);
+										setRenameTargetName("");
 										setWorkspaceActionError(null);
 										setNewFolderParent(defaultParent);
 										setNewFolderName("");
@@ -1744,6 +1898,7 @@ export default function WebWorkspace() {
 										disabled={!root || saving}
 										onClick={() => {
 											setPublishSourcePathOverride(null);
+											setPublishSourceIsDir(false);
 											setPublishOpen(true);
 										}}
 									>
@@ -1766,102 +1921,13 @@ export default function WebWorkspace() {
 									</button>
 								)}
 							</div>
-							{newFolderParent !== null && (
-								<form
-									data-testid="web-workspace-new-folder-form"
-									onSubmit={(e) => void createWorkspaceFolder(e)}
-									style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}
-								>
-									<small>{newFolderParent ? `${newFolderParent}/` : "/"}</small>
-									<input
-										type="text"
-										data-testid="web-workspace-new-folder-input"
-										placeholder="새 폴더 이름"
-										value={newFolderName}
-										onChange={(e) => setNewFolderName(e.currentTarget.value)}
-									/>
-									<div style={{ display: "flex", gap: 4 }}>
-										<button type="submit" data-testid="web-workspace-new-folder-submit">
-											생성
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												setNewFolderParent(null);
-												setNewFolderName("");
-												setWorkspaceActionError(null);
-											}}
-										>
-											{t("settings.cancel")}
-										</button>
-									</div>
-								</form>
-							)}
-							{moveEntry && (
-								<form
-									data-testid="web-workspace-move-form"
-									onSubmit={(e) => void submitMoveWorkspaceEntry(e)}
-									style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}
-								>
-									<small>이동: {moveEntry.relPath}</small>
-									<input
-										type="text"
-										data-testid="web-workspace-move-dest-input"
-										placeholder="대상 폴더 (예: work/docs, 빈 칸=루트)"
-										value={moveDestFolder}
-										onChange={(e) => setMoveDestFolder(e.currentTarget.value)}
-									/>
-									<div style={{ display: "flex", gap: 4 }}>
-										<button type="submit" data-testid="web-workspace-move-submit">
-											이동 확인
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												setMoveEntry(null);
-												setMoveDestFolder("");
-												setWorkspaceActionError(null);
-											}}
-										>
-											{t("settings.cancel")}
-										</button>
-									</div>
-								</form>
-							)}
-							{renameEntry && (
-								<form
-									data-testid="web-workspace-rename-form"
-									onSubmit={(e) => void submitRenameWorkspaceEntry(e)}
-									style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}
-								>
-									<small>이름 변경: {renameEntry.relPath}</small>
-									<input
-										type="text"
-										data-testid="web-workspace-rename-input"
-										placeholder="새 이름"
-										value={renameTargetName}
-										onChange={(e) => setRenameTargetName(e.currentTarget.value)}
-									/>
-									<div style={{ display: "flex", gap: 4 }}>
-										<button type="submit" data-testid="web-workspace-rename-submit">
-											변경 확인
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												setRenameEntry(null);
-												setRenameTargetName("");
-												setWorkspaceActionError(null);
-											}}
-										>
-											{t("settings.cancel")}
-										</button>
-									</div>
-								</form>
-							)}
-							{workspaceActionError && (
-								<p role="alert">{workspaceActionError}</p>
-							)}
+							{workspaceActionError &&
+								newFileParent === null &&
+								newFolderParent === null &&
+								!moveEntry &&
+								!renameEntry && (
+									<p role="alert">{workspaceActionError}</p>
+								)}
 							{importExtensions && !importError && (
 								<p>{t("webExplorer.importType", importTypes)}</p>
 							)}
@@ -2010,6 +2076,7 @@ export default function WebWorkspace() {
 									data-testid="web-workspace-viewer-publish-page"
 									onClick={() => {
 										setPublishSourcePathOverride(null);
+										setPublishSourceIsDir(false);
 										setPublishOpen(true);
 									}}
 								>
@@ -2026,8 +2093,11 @@ export default function WebWorkspace() {
 											const rel = toWebWorkspaceRelPath(file);
 											const leaf = rel.split("/").filter(Boolean).pop() ?? "";
 											setExplorerOpen(true);
+											setNewFileParent(null);
+											setNewFileName("");
 											setNewFolderParent(null);
 											setMoveEntry(null);
+											setMoveDestFolder("");
 											setWorkspaceActionError(null);
 											setRenameEntry({ relPath: rel, isDir: false });
 											setRenameTargetName(leaf);
@@ -2104,8 +2174,10 @@ export default function WebWorkspace() {
 					onClose={() => {
 						setPublishOpen(false);
 						setPublishSourcePathOverride(null);
+						setPublishSourceIsDir(false);
 					}}
 					initialSourcePath={publishSourcePathOverride ?? selectedRelPath}
+					initialSourceIsDir={publishSourceIsDir}
 					readDeployFiles={readOpfsDeployFiles}
 				/>
 			)}
@@ -2160,20 +2232,61 @@ export default function WebWorkspace() {
 							대화에 넣기
 						</button>
 						{!isKioskDemo() && contextMenu.isDir && (
-							<button
-								type="button"
-								role="menuitem"
-								onClick={() => {
-									const target = contextMenu;
-									setContextMenu(null);
-									setMoveEntry(null);
-									setWorkspaceActionError(null);
-									setNewFolderParent(target.relPath);
-									setNewFolderName("");
-								}}
-							>
-								새 폴더
-							</button>
+							<>
+								<button
+									type="button"
+									role="menuitem"
+									data-testid="web-workspace-context-new-file"
+									onClick={() => {
+										const target = contextMenu;
+										setContextMenu(null);
+										setNewFolderParent(null);
+										setNewFolderName("");
+										setMoveEntry(null);
+										setMoveDestFolder("");
+										setRenameEntry(null);
+										setRenameTargetName("");
+										setWorkspaceActionError(null);
+										setNewFileParent(target.relPath);
+										setNewFileName("");
+									}}
+								>
+									새 파일
+								</button>
+								<button
+									type="button"
+									role="menuitem"
+									data-testid="web-workspace-context-publish-folder"
+									onClick={() => {
+										const target = contextMenu;
+										setContextMenu(null);
+										setPublishSourcePathOverride(target.relPath);
+										setPublishSourceIsDir(true);
+										setPublishOpen(true);
+									}}
+								>
+									이 폴더 페이지 게시
+								</button>
+								<button
+									type="button"
+									role="menuitem"
+									onClick={() => {
+										const target = contextMenu;
+										setContextMenu(null);
+										setNewFileParent(null);
+										setNewFileName("");
+										setMoveEntry(null);
+										setMoveDestFolder("");
+										setRenameEntry(null);
+										setRenameTargetName("");
+										setWorkspaceActionError(null);
+										setNewFolderParent(target.relPath);
+										setNewFolderName("");
+									}}
+								>
+									새 폴더
+								</button>
+							</>
 						)}
 						{!isKioskDemo() &&
 							!PROTECTED_WORKSPACE_ROOT_FILES.has(contextMenu.relPath) && (
@@ -2183,8 +2296,11 @@ export default function WebWorkspace() {
 									onClick={() => {
 										const target = contextMenu;
 										setContextMenu(null);
+										setNewFileParent(null);
+										setNewFileName("");
 										setNewFolderParent(null);
 										setMoveEntry(null);
+										setMoveDestFolder("");
 										setWorkspaceActionError(null);
 										const leaf = target.relPath.split("/").filter(Boolean).pop() ?? "";
 										setRenameEntry({ relPath: target.relPath, isDir: target.isDir });
@@ -2202,8 +2318,11 @@ export default function WebWorkspace() {
 									onClick={() => {
 										const target = contextMenu;
 										setContextMenu(null);
+										setNewFileParent(null);
+										setNewFileName("");
 										setNewFolderParent(null);
 										setRenameEntry(null);
+										setRenameTargetName("");
 										setWorkspaceActionError(null);
 										const parentRel = target.relPath.includes("/")
 											? target.relPath.slice(0, target.relPath.lastIndexOf("/"))
@@ -2233,6 +2352,74 @@ export default function WebWorkspace() {
 					</div>,
 					document.body,
 				)}
+			{newFileParent !== null && typeof document !== "undefined" && createPortal(
+				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
+					<div role="dialog" aria-modal="true" aria-label="새 파일" data-testid="web-workspace-new-file-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
+						<h2 style={{ margin: 0, fontSize: "15px" }}>새 파일</h2>
+						<form data-testid="web-workspace-new-file-form" onSubmit={(event) => void createWorkspaceFile(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+							<small>{newFileParent ? `${newFileParent}/` : "/"}</small>
+							<input ref={newFileInputRef} type="text" data-testid="web-workspace-new-file-input" placeholder="파일 이름 (예: memo.md)" value={newFileName} onChange={(event) => setNewFileName(event.currentTarget.value)} />
+							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+								<button type="submit" data-testid="web-workspace-new-file-submit">생성</button>
+							</div>
+							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+						</form>
+					</div>
+				</div>,
+				document.body,
+			)}
+			{newFolderParent !== null && typeof document !== "undefined" && createPortal(
+				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
+					<div role="dialog" aria-modal="true" aria-label="새 폴더" data-testid="web-workspace-new-folder-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
+						<h2 style={{ margin: 0, fontSize: "15px" }}>새 폴더</h2>
+						<form data-testid="web-workspace-new-folder-form" onSubmit={(event) => void createWorkspaceFolder(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+							<small>{newFolderParent ? `${newFolderParent}/` : "/"}</small>
+							<input ref={newFolderInputRef} type="text" data-testid="web-workspace-new-folder-input" placeholder="새 폴더 이름" value={newFolderName} onChange={(event) => setNewFolderName(event.currentTarget.value)} />
+							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+								<button type="submit" data-testid="web-workspace-new-folder-submit">생성</button>
+							</div>
+							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+						</form>
+					</div>
+				</div>,
+				document.body,
+			)}
+			{moveEntry && typeof document !== "undefined" && createPortal(
+				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
+					<div role="dialog" aria-modal="true" aria-label="이동" data-testid="web-workspace-move-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
+						<h2 style={{ margin: 0, fontSize: "15px" }}>이동</h2>
+						<form data-testid="web-workspace-move-form" onSubmit={(event) => void submitMoveWorkspaceEntry(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+							<small>이동: {moveEntry.relPath}</small>
+							<input ref={moveDestInputRef} type="text" data-testid="web-workspace-move-dest-input" placeholder="대상 폴더 (예: work/docs, 빈 칸=루트)" value={moveDestFolder} onChange={(event) => setMoveDestFolder(event.currentTarget.value)} />
+							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+								<button type="submit" data-testid="web-workspace-move-submit">이동 확인</button>
+							</div>
+							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+						</form>
+					</div>
+				</div>,
+				document.body,
+			)}
+			{renameEntry && typeof document !== "undefined" && createPortal(
+				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
+					<div role="dialog" aria-modal="true" aria-label="이름 변경" data-testid="web-workspace-rename-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
+						<h2 style={{ margin: 0, fontSize: "15px" }}>이름 변경</h2>
+						<form data-testid="web-workspace-rename-form" onSubmit={(event) => void submitRenameWorkspaceEntry(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+							<small>이름 변경: {renameEntry.relPath}</small>
+							<input ref={renameInputRef} type="text" data-testid="web-workspace-rename-input" placeholder="새 이름" value={renameTargetName} onChange={(event) => setRenameTargetName(event.currentTarget.value)} />
+							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+								<button type="submit" data-testid="web-workspace-rename-submit">변경 확인</button>
+							</div>
+							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+						</form>
+					</div>
+				</div>,
+				document.body,
+			)}
 		</div>
 	);
 }
