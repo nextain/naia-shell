@@ -42,6 +42,39 @@ describe("review RED — explicit stop wins over selfEcho", () => {
 	});
 });
 
+describe("fx2 RED — delayed selfEcho is suppressed when ttsActive is false", () => {
+	it("지연 도착 final selfEcho(ttsActive false)는 suppress한다", () => {
+		expect(
+			decideSttBargeIn({
+				isFinal: true,
+				ttsActive: false,
+				selfEcho: true,
+			}),
+		).toBe("suppress");
+	});
+
+	it("ttsActive false + 비에코 final은 continue한다", () => {
+		expect(
+			decideSttBargeIn({
+				isFinal: true,
+				ttsActive: false,
+				selfEcho: false,
+			}),
+		).toBe("continue");
+	});
+
+	it("ttsActive true면 명시 중단어가 selfEcho보다 우선한다", () => {
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: true,
+				stopPhrase: true,
+			}),
+		).toBe("interrupt");
+	});
+});
+
 describe("review RED — partial candidate survives whitespace jitter", () => {
 	it("오늘 날씨 → 오늘날씨 알려줘 공백 변화에도 안정화 카운트를 유지한다", () => {
 		const first = trackPartialBargeInCandidate(null, "오늘 날씨", 1000);

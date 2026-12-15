@@ -69,4 +69,13 @@ describe("WebStarterCards — 로그인 후 빈 우측 데스크톱 스타터", 
 		expect(onDismiss).toHaveBeenCalledTimes(1);
 		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
 	});
+
+	it("section을 .web-starter-cards-stage 래퍼로 감싸 중앙 정렬한다", () => {
+		const { container } = render(<WebStarterCards />);
+		const stage = container.querySelector(".web-starter-cards-stage");
+		expect(stage).toBeTruthy();
+		expect(
+			stage?.querySelector(":scope > section.web-starter-cards"),
+		).toBeTruthy();
+	});
 });
