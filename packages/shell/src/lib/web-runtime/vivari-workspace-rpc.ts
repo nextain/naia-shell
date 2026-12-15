@@ -27,6 +27,17 @@ import {
 } from "./vivari-adk-skills";
 import { createVivariMountHost, resolveVivariMountPath } from "./vivari-mount";
 import { WEB_ADK_OPFS_DIR } from "./web-adk-path";
+import { recordVivariSessionEvent } from "./vivari-session-monitor";
+import type {
+	TerminalExecEvent,
+	TerminalExecRunResult,
+	WebFetchResult,
+} from "./vivari-terminal-service";
+import {
+	createTerminalExecScheduler,
+	executeTerminalExec,
+	executeWebFetch,
+} from "./vivari-terminal-service";
 import { type WebFs, getWebFs } from "./web-fs";
 import {
 	type WorkspaceKbHit,
@@ -118,6 +129,13 @@ export interface WorkspaceRpcDeps {
 	signal?: AbortSignal;
 	fetch?: typeof fetch;
 	webSearchUrl?: string;
+	webFetchUrl?: string;
+	runTerminalCommand?: (
+		command: string,
+		options: { cwd: string; signal?: AbortSignal },
+	) => Promise<TerminalExecRunResult>;
+	onTerminalExecEvent?: (event: TerminalExecEvent) => void;
+	terminalTimeoutMs?: number;
 	apiKey?: string;
 	appStoreDeps?: AppStoreToolDeps;
 	executeBgm?: (args: Record<string, unknown>) => Promise<string>;
@@ -173,6 +191,16 @@ export interface WorkspaceWebSearchResult {
 	error?: string;
 }
 
+export type WorkspaceWebFetchResult = WebFetchResult;
+
+export interface WorkspaceTerminalExecResult {
+	output: string;
+	isError: boolean;
+	cwd: string;
+	durationMs: number;
+	truncated: boolean;
+}
+
 type WorkspaceResult =
 	| { base64: string | null; text?: string | null }
 	| { text: string | null }
@@ -181,6 +209,8 @@ type WorkspaceResult =
 	| { skills: AdkSkillSummary[] }
 	| { skill: AdkSkillDocument | null }
 	| { output: string; isError: boolean }
+	| WorkspaceWebFetchResult
+	| WorkspaceTerminalExecResult
 	| { facts: WebMemoryFact[] }
 	| { fact: WebMemoryFact }
 	| { deleted: boolean }
@@ -283,6 +313,35 @@ function findRegisteredAppTool(
 	return null;
 }
 
+function formatTerminalClockHms(timestampMs: number): string {
+	const d = new Date(timestampMs);
+	const hh = String(d.getHours()).padStart(2, "0");
+	const mi = String(d.getMinutes()).padStart(2, "0");
+	const ss = String(d.getSeconds()).padStart(2, "0");
+	return `${hh}:${mi}:${ss}`;
+}
+
+function defaultTerminalExecLogger(event: TerminalExecEvent): void {
+	const clock = formatTerminalClockHms(event.timestamp);
+	try {
+		if (event.phase === "start") {
+			recordVivariSessionEvent({
+				kind: "command",
+				summary: `[${clock}] $ ${event.command}`,
+				timestamp: event.timestamp,
+			});
+			return;
+		}
+		recordVivariSessionEvent({
+			kind: event.isError ? "error" : "tool_result",
+			summary: `[${clock}] terminal_exec ${event.isError ? "failed" : "done"} (${event.command})`,
+			timestamp: event.timestamp,
+		});
+	} catch {
+		// Session logging must never break the terminal result path.
+	}
+}
+
 /** Each operation reads or writes the shell's OPFS through the existing path map. */
 export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 	const fs = deps.fs ?? getWebFs();
@@ -290,6 +349,33 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 	const withLock = deps.withLock ?? defaultLock;
 	const notify = deps.notify ?? broadcast;
 	const authorizeWrite = deps.authorizeWrite;
+	const scheduleTerminalExec = createTerminalExecScheduler();
+	const logTerminalExec = deps.onTerminalExecEvent ?? defaultTerminalExecLogger;
+	const runTerminalExec =
+		deps.runTerminalCommand ??
+		(async (
+			command: string,
+			options: { cwd: string; signal?: AbortSignal },
+		): Promise<TerminalExecRunResult> => {
+			const { runVivariTerminalCommand } = await import(
+				"./vivari-codex-engine"
+			);
+			const result = await runVivariTerminalCommand(command, {
+				fs,
+				cwd: options.cwd,
+				signal: options.signal,
+				fetchFn: deps.fetch,
+				webFetchUrl: deps.webFetchUrl,
+				authorizeWrite: authorizeWrite
+					? async (change, payload) => authorizeWrite(change, payload)
+					: undefined,
+			});
+			return {
+				output: result.output,
+				isError: result.isError,
+				cwd: result.cwd,
+			};
+		});
 	const executeBgm =
 		deps.executeBgm ?? ((args: Record<string, unknown>) => executeBgmSkill(args));
 	const registry = deps.registry ?? appRegistry;
@@ -755,6 +841,28 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 						error: error instanceof Error ? error.message : String(error),
 					};
 				}
+			}
+			case "web_fetch": {
+				const fetcher = deps.fetch ?? globalThis.fetch;
+				return executeWebFetch({
+					url: rec.url,
+					maxChars: rec.maxChars,
+					webFetchUrl: deps.webFetchUrl,
+					fetchFn: fetcher,
+					signal: deps.signal,
+				});
+			}
+			case "terminal_exec": {
+				return scheduleTerminalExec(() =>
+					executeTerminalExec({
+						command: rec.command,
+						cwd: rec.cwd,
+						timeoutMs: rec.timeoutMs ?? deps.terminalTimeoutMs,
+						signal: deps.signal,
+						run: runTerminalExec,
+						onEvent: logTerminalExec,
+					}),
+				);
 			}
 			default:
 				break;

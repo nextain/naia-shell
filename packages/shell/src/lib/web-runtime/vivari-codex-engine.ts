@@ -15,6 +15,13 @@ import {
 } from "./vivari-mount";
 import { buildVivariPreviewUrl } from "./vivari-preview-bridge";
 import {
+	executeWebFetch,
+	normalizeTerminalWorkspacePath,
+	resolveTerminalGuestPath,
+	runBuiltinDownloadCommand,
+	type TerminalWriteApproval,
+} from "./vivari-terminal-service";
+import {
 	SERVE_SCRIPT_PATH,
 	STATIC_SERVE_SCRIPT,
 } from "./vivari-terminal-runtime";
@@ -1925,6 +1932,9 @@ export interface VivariTerminalCommandDeps {
 	onOutput?: (chunk: string) => void;
 	fetchFn?: typeof fetch;
 	openVibe?: (path: string) => void;
+	signal?: AbortSignal;
+	authorizeWrite?: TerminalWriteApproval;
+	webFetchUrl?: string;
 }
 
 const VIVARI_TERM_EVAL_PATH = "/tmp/vivari-term-eval.js";
@@ -1937,56 +1947,6 @@ export interface VivariTerminalCommandResult {
 	attachedSessionId?: string;
 	cwd?: string;
 	previewUrl?: string;
-}
-
-function normalizeTerminalWorkspacePath(
-	rawPath: string,
-	cwd: string,
-): { ok: true; path: string } | { ok: false; error: string } {
-	const trimmed = rawPath.trim();
-	if (trimmed.includes("\\") || trimmed.includes("\0")) {
-		return { ok: false, error: `Invalid path: ${trimmed}` };
-	}
-	if (!trimmed || trimmed === "~") {
-		return { ok: true, path: "/workspace" };
-	}
-	const combined = trimmed.startsWith("/")
-		? trimmed
-		: `${cwd.replace(/\/+$/, "")}/${trimmed}`;
-	const rawSegments = combined.split("/");
-	const resolved: string[] = [];
-	for (const seg of rawSegments) {
-		if (!seg || seg === ".") continue;
-		if (seg === "..") {
-			if (resolved.length === 0) {
-				return {
-					ok: false,
-					error: `Path escapes /workspace: ${trimmed}`,
-				};
-			}
-			resolved.pop();
-			continue;
-		}
-		resolved.push(seg);
-	}
-	const normalized = `/${resolved.join("/")}`;
-	if (normalized !== "/workspace" && !normalized.startsWith("/workspace/")) {
-		return {
-			ok: false,
-			error: `Path must stay within /workspace: ${trimmed}`,
-		};
-	}
-	return { ok: true, path: normalized };
-}
-
-function resolveTerminalGuestPath(rawPath: string, cwd: string): string {
-	const trimmed = rawPath.trim();
-	if (!trimmed || trimmed === ".") return cwd;
-	const normalized = normalizeTerminalWorkspacePath(trimmed, cwd);
-	if (normalized.ok) return normalized.path;
-	if (trimmed.startsWith("/")) return trimmed;
-	const base = cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
-	return `${base}/${trimmed}`;
 }
 
 export async function runVivariTerminalCommand(
@@ -2008,7 +1968,7 @@ export async function runVivariTerminalCommand(
 	if (cmd === "help") {
 		return {
 			output: [
-				"Available workspace commands:",
+				"Web built-in commands (run without the Vivari Linux VM):",
 				"  help                         Show this help",
 				"  clear                        Clear terminal output",
 				"  pwd                          Print working directory",
@@ -2016,6 +1976,13 @@ export async function runVivariTerminalCommand(
 				"  ls [path]                    List /workspace mounts or files",
 				"  cat <path>                   Read a mounted workspace file",
 				"  write <path> <text>          Write text to a mounted workspace file",
+				"  curl <url>                   Fetch a web page as text (only -L allowed)",
+				"  wget <url> [-O <path>]       Print a web page or save it under /workspace",
+				"  doctor [--fix]               Check core ADK entries or restore missing files",
+				`  sessions                     List ${AGENT_RUNTIME_NAME} and shell sessions`,
+				`  attach <id>                  Focus a session in the ${AGENT_RUNTIME_NAME} monitor`,
+				`  status | ps                  Show live ${AGENT_RUNTIME_NAME} status & recent events`,
+				"Vivari Linux VM commands (need a booted runtime; run 'boot' first):",
 				"  boot                         Boot Vivari Linux VM runtime",
 				"  serve [dir] [port]           Start static HTTP server (default: cwd, port 3000)",
 				"  ports                        List active forwarded localhost ports",
@@ -2023,10 +1990,6 @@ export async function runVivariTerminalCommand(
 				"  jobs                         List background processes",
 				"  kill <pid>                   Stop a background process",
 				"  git <init|status|add|commit|log|diff|branch|checkout|remote|clone|push|pull|config>",
-				"  doctor [--fix]               Check core ADK entries or restore missing files",
-				`  sessions                     List ${AGENT_RUNTIME_NAME} and shell sessions`,
-				`  attach <id>                  Focus a session in the ${AGENT_RUNTIME_NAME} monitor`,
-				`  status | ps                  Show live ${AGENT_RUNTIME_NAME} status & recent events`,
 				"  Linux shell                  sh, node, npm, npx, pnpm, python3, pip, tsc, mkdir, rm, ...",
 			].join("\n"),
 		};
@@ -2294,6 +2257,26 @@ export async function runVivariTerminalCommand(
 			return { output: `Wrote ${text.length} bytes to ${target}` };
 		}
 
+		// Built-in web fetch: curl/wget run without the Vivari Linux VM.
+		if (cmd === "curl" || cmd === "wget") {
+			return runBuiltinDownloadCommand({
+				program: cmd,
+				args: rest,
+				webFetch: (url, maxChars, fetchSignal) =>
+					executeWebFetch({
+						url,
+						maxChars,
+						webFetchUrl: deps?.webFetchUrl,
+						fetchFn: deps?.fetchFn,
+						signal: fetchSignal ?? deps?.signal,
+					}),
+				fs,
+				cwd,
+				authorizeWrite: deps?.authorizeWrite,
+				signal: deps?.signal,
+			});
+		}
+
 		// Fast builtin `cd` for simple workspace paths without booting Vivari VM
 		if (cmd === "cd" && !hasShellOperator) {
 			if (!rest || rest === "~" || rest === "/workspace" || rest === "/workspace/") {
@@ -2343,6 +2326,7 @@ export async function runVivariTerminalCommand(
 			const result = await deps.guest.execShell(trimmed, {
 				cwd,
 				onOutput: deps.onOutput,
+				signal: deps.signal,
 			});
 			const parts = [result.stdout, result.stderr]
 				.map((s) => s.trimEnd())
@@ -2446,7 +2430,7 @@ export async function runVivariTerminalCommand(
 	}
 
 	return {
-		output: `Unknown command: ${cmd}. Type 'help' for available commands.`,
+		output: `Unknown command: ${cmd}. This web terminal does not run general OS packages directly. Type 'help' for the supported list, or use the built-in 'curl <url>' / 'wget <url> [-O <path>]' web fetch commands.`,
 		isError: true,
 	};
 }

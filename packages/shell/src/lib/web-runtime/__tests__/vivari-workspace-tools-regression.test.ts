@@ -27,6 +27,8 @@ const ALL_WORKSPACE_OPERATIONS = [
 	"kb_search",
 	"system_info",
 	"web_search",
+	"web_fetch",
+	"terminal_exec",
 ] as const;
 
 type WorkspaceOperationName = (typeof ALL_WORKSPACE_OPERATIONS)[number];
@@ -55,7 +57,7 @@ function createMemoryStorage(): Storage {
 	};
 }
 
-describe("vivari-workspace-rpc full 17-tool regression matrix (1577523608430055538)", () => {
+describe("vivari-workspace-rpc full 19-tool regression matrix (1577523608430055538)", () => {
 	let fs: ReturnType<typeof createMemoryWebFs>;
 
 	beforeEach(async () => {
@@ -383,6 +385,46 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 					);
 				},
 			},
+			{
+				op: "web_fetch",
+				run: async () => {
+					const res = (await handle({
+						operation: "web_fetch",
+						url: "https://example.test/matrix-page",
+					})) as {
+						ok: boolean;
+						untrusted: boolean;
+						source: string;
+						error?: string;
+					};
+					expect(res.untrusted).toBe(true);
+					expect(res.source).toBe("external_web");
+					expect(mockFetch).toHaveBeenCalledWith(
+						"/api/tools/web-fetch",
+						expect.objectContaining({ method: "POST" }),
+					);
+				},
+			},
+			{
+				op: "terminal_exec",
+				run: async () => {
+					const res = (await handle({
+						operation: "terminal_exec",
+						command: "pwd",
+					})) as {
+						output: string;
+						isError: boolean;
+						cwd: string;
+						durationMs: number;
+						truncated: boolean;
+					};
+					expect(res.isError).toBe(false);
+					expect(res.output).toBe("/workspace");
+					expect(res.cwd).toBe("/workspace");
+					expect(typeof res.durationMs).toBe("number");
+					expect(res.truncated).toBe(false);
+				},
+			},
 		];
 
 		for (const item of matrix) {
@@ -481,7 +523,7 @@ describe("vivari-workspace-rpc full 17-tool regression matrix (15775236084300555
 			Array.from(rpcSrc.matchAll(/case\s+"([a-z0-9_]+)"\s*:/g), (m) => m[1]),
 		);
 
-		// Every RPC case must be covered by the 17-operation matrix
+		// Every RPC case must be covered by the 19-operation matrix
 		expect([...rpcCases].sort()).toEqual([...ALL_WORKSPACE_OPERATIONS].sort());
 
 		// Every {"operation":"..."} declared in vivari-adk-skills.ts must exist in RPC

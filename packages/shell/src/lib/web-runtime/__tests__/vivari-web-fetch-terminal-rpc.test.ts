@@ -85,7 +85,10 @@ describe("track2 web_fetch workspace RPC", () => {
 			url: "https://example.org/a",
 		})) as Record<string, unknown>;
 		expect(fetchMock).toHaveBeenCalledOnce();
-		const [fetchUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		const [fetchUrl, init] = fetchMock.mock.calls[0] as unknown as [
+			string,
+			RequestInit,
+		];
 		expect(fetchUrl).toBe("/api/tools/web-fetch");
 		expect(init.method).toBe("POST");
 		expect(init.credentials).toBe("same-origin");
@@ -190,7 +193,7 @@ describe("track2 web_fetch workspace RPC", () => {
 	});
 
 	it("honors a relative custom endpoint and rejects absolute bypass endpoints", async () => {
-		const fetchMock = vi.fn(async () =>
+		const fetchMock = vi.fn(async (_url: unknown, _init?: unknown) =>
 			bffJson({ ok: true, text: "t", finalUrl: "https://example.org/" }),
 		);
 		const handle = createVivariWorkspaceHandler({
@@ -239,7 +242,7 @@ describe("track2 terminal_exec workspace RPC", () => {
 				cwd: opts.cwd,
 			}),
 			onTerminalExecEvent: (event) => {
-				events.push(event as Record<string, unknown>);
+				events.push(event as unknown as Record<string, unknown>);
 			},
 		});
 		const result = (await handle({
