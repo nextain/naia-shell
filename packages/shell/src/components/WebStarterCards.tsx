@@ -62,74 +62,76 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 	};
 
 	return (
-		<section
-			className="web-starter-cards"
-			data-testid="web-starter-cards"
-			aria-label={t("webStarterCards.title")}
-		>
-			<div className="web-starter-cards__header">
-				<div className="web-starter-cards__heading">
-					<h2 className="web-starter-cards__title">
-						{t("webStarterCards.title")}
-					</h2>
-					<p className="web-starter-cards__subtitle">
-						{t("webStarterCards.subtitle")}
-					</p>
+		<div className="web-starter-cards-stage">
+			<section
+				className="web-starter-cards"
+				data-testid="web-starter-cards"
+				aria-label={t("webStarterCards.title")}
+			>
+				<div className="web-starter-cards__header">
+					<div className="web-starter-cards__heading">
+						<h2 className="web-starter-cards__title">
+							{t("webStarterCards.title")}
+						</h2>
+						<p className="web-starter-cards__subtitle">
+							{t("webStarterCards.subtitle")}
+						</p>
+					</div>
+					<button
+						type="button"
+						className="web-starter-cards__close"
+						data-testid="web-starter-cards-close"
+						data-track-id="web.desktop.starter-dismiss"
+						aria-label={t("webStarterCards.dismiss")}
+						title={t("webStarterCards.dismiss")}
+						onClick={dismiss}
+					>
+						×
+					</button>
 				</div>
-				<button
-					type="button"
-					className="web-starter-cards__close"
-					data-testid="web-starter-cards-close"
-					data-track-id="web.desktop.starter-dismiss"
-					aria-label={t("webStarterCards.dismiss")}
-					title={t("webStarterCards.dismiss")}
-					onClick={dismiss}
-				>
-					×
-				</button>
-			</div>
-			<div className="web-starter-cards__grid">
-				<button
-					type="button"
-					className="web-starter-cards__card"
-					data-testid="web-starter-create-page"
-					data-track-id="web.desktop.starter-create-page"
-					onClick={sendPrompt}
-				>
-					<strong>{t("webStarterCards.createPage")}</strong>
-					<span>{t("webStarterCards.createPageDesc")}</span>
-				</button>
-				<button
-					type="button"
-					className="web-starter-cards__card"
-					data-testid="web-starter-open-workspace"
-					data-track-id="web.desktop.starter-open-workspace"
-					onClick={openWorkspace}
-				>
-					<strong>{t("webStarterCards.openWorkspace")}</strong>
-					<span>{t("webStarterCards.openWorkspaceDesc")}</span>
-				</button>
-				<button
-					type="button"
-					className="web-starter-cards__card"
-					data-testid="web-starter-open-character"
-					data-track-id="web.desktop.starter-open-character"
-					onClick={openCharacter}
-				>
-					<strong>{t("webStarterCards.openCharacter")}</strong>
-					<span>{t("webStarterCards.openCharacterDesc")}</span>
-				</button>
-				<button
-					type="button"
-					className="web-starter-cards__card"
-					data-testid="web-starter-open-bridge"
-					data-track-id="web.desktop.starter-open-bridge"
-					onClick={openBridge}
-				>
-					<strong>{t("webStarterCards.openBridge")}</strong>
-					<span>{t("webStarterCards.openBridgeDesc")}</span>
-				</button>
-			</div>
-		</section>
+				<div className="web-starter-cards__grid">
+					<button
+						type="button"
+						className="web-starter-cards__card"
+						data-testid="web-starter-create-page"
+						data-track-id="web.desktop.starter-create-page"
+						onClick={sendPrompt}
+					>
+						<strong>{t("webStarterCards.createPage")}</strong>
+						<span>{t("webStarterCards.createPageDesc")}</span>
+					</button>
+					<button
+						type="button"
+						className="web-starter-cards__card"
+						data-testid="web-starter-open-workspace"
+						data-track-id="web.desktop.starter-open-workspace"
+						onClick={openWorkspace}
+					>
+						<strong>{t("webStarterCards.openWorkspace")}</strong>
+						<span>{t("webStarterCards.openWorkspaceDesc")}</span>
+					</button>
+					<button
+						type="button"
+						className="web-starter-cards__card"
+						data-testid="web-starter-open-character"
+						data-track-id="web.desktop.starter-open-character"
+						onClick={openCharacter}
+					>
+						<strong>{t("webStarterCards.openCharacter")}</strong>
+						<span>{t("webStarterCards.openCharacterDesc")}</span>
+					</button>
+					<button
+						type="button"
+						className="web-starter-cards__card"
+						data-testid="web-starter-open-bridge"
+						data-track-id="web.desktop.starter-open-bridge"
+						onClick={openBridge}
+					>
+						<strong>{t("webStarterCards.openBridge")}</strong>
+						<span>{t("webStarterCards.openBridgeDesc")}</span>
+					</button>
+				</div>
+			</section>
+		</div>
 	);
 }

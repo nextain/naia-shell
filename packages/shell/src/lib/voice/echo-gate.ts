@@ -236,7 +236,7 @@ export interface BargeInContext {
 export function decideSttBargeIn(
 	input: BargeInContext,
 ): SttBargeInDecision {
-	if (!input.ttsActive) return "continue";
+	if (!input.ttsActive) return input.selfEcho ? "suppress" : "continue";
 	// 하프듀플렉스(운전자 선택): TTS 중에는 명시 중단어·final까지 보류하고
 	// TTS가 끝난 뒤 정상 STT로 받는다. STT 자체 정지는 shouldPauseSttForTts 쪽.
 	if (input.bargeInEnabled === false) return "suppress";
