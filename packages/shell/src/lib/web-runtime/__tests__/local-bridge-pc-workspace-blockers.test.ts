@@ -5,7 +5,7 @@ import { createLocalBridgeWebFs } from "../local-bridge-fs";
 import { getWebWorkspaceFile } from "../web-workspace-files";
 import { writeWebAdkFile } from "../web-adk-edit";
 import * as webFsModule from "../web-fs";
-import * as bridgeFsModule from "../local-bridge-fs";
+import { normalizeBridgeWorkspaceRel } from "../local-bridge-fs";
 import { WEB_ADK_PATH } from "../web-adk-path";
 
 const webFsAny = webFsModule as unknown as {
@@ -14,11 +14,11 @@ const webFsAny = webFsModule as unknown as {
 		listener: (fs: unknown) => void,
 	) => () => void;
 };
-const bridgeFsAny = bridgeFsModule as unknown as {
-	normalizeBridgeWorkspaceRel?: (raw: unknown) => string | null;
-};
+const normalize = normalizeBridgeWorkspaceRel;
 
-function makeBridge(fetchImpl: (input: RequestInfo | URL) => Promise<Response>) {
+function makeBridge(
+	fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+) {
 	return createLocalBridgeWebFs({
 		baseUrl: () => "http://bridge",
 		getToken: () => "token",
@@ -33,6 +33,8 @@ afterEach(() => {
 
 describe("BLOCKER #1: bridge root listing queries empty path", () => {
 	it("queries /v1/fs/list?path= (empty) for the workspace root", async () => {
+		const normalizeFn: unknown = normalizeBridgeWorkspaceRel;
+		expect(typeof normalizeFn).toBe("function");
 		const paths: Array<string | null> = [];
 		const fs = makeBridge(async (input) => {
 			const url = new URL(String(input));
@@ -170,11 +172,9 @@ describe("BLOCKER #2: bridge read/write across the PC workspace root", () => {
 		await expect(
 			writeWebAdkFile(`${WEB_ADK_PATH}/../secret`, "x"),
 		).rejects.toThrow("web_workspace_write_not_allowed");
-		const normalize = bridgeFsAny.normalizeBridgeWorkspaceRel;
-		expect(typeof normalize).toBe("function");
-		expect(normalize?.("../escape.md")).toBeNull();
+		expect(normalize("../escape.md")).toBeNull();
 		expect(normalize?.("/etc/passwd")).toBeNull();
-		expect(normalize?.("")).toBeNull();
+		expect(normalize?.("")).toBe("");
 		expect(normalize?.("a\0b")).toBeNull();
 		expect(normalize?.("docs/note.md")).toBe("docs/note.md");
 		expect(normalize?.("README.md")).toBe("README.md");

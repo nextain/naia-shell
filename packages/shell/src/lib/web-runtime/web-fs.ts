@@ -819,8 +819,35 @@ export function setWebFsForTests(fs: WebFs | null): void {
 	testFs = fs;
 }
 
+export type LocalBridgeWebFsListener = (fs: WebFs | null) => void;
+
+const localBridgeWebFsListeners = new Set<LocalBridgeWebFsListener>();
+
+/**
+ * Subscribe to local bridge connect/disconnect transitions. The listener
+ * runs on every `setLocalBridgeWebFs` call so views (e.g. `WebWorkspace`)
+ * can reactively switch between Bridge and OPFS filesystems. Kept minimal
+ * (listener set only, no DOM events) so the boot entry chunk keeps its
+ * gzip budget.
+ */
+export function subscribeLocalBridgeWebFs(
+	listener: LocalBridgeWebFsListener,
+): () => void {
+	localBridgeWebFsListeners.add(listener);
+	return () => {
+		localBridgeWebFsListeners.delete(listener);
+	};
+}
+
 export function setLocalBridgeWebFs(fs: WebFs | null): void {
 	localBridgeFs = fs;
+	for (const listener of [...localBridgeWebFsListeners]) {
+		try {
+			listener(fs);
+		} catch {
+			// Listener failures must never break filesystem switching.
+		}
+	}
 }
 
 export function isLocalBridgeWebFsActive(): boolean {

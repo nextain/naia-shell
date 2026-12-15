@@ -38,9 +38,14 @@ export async function writeWebAdkFile(
 	fs: WebFs = getWebFs(),
 ): Promise<void> {
 	if (isLocalBridgeWebFsActive()) {
-		const prefix = "opfs://naia-adk/";
-		const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path.startsWith("naia-adk/") ? path.slice("naia-adk/".length) : path;
-		if (!relative || !/^(?:work|projects)\//.test(relative) || relative.split("/").some((part) => !part || part === "." || part === ".." || part.includes("\\"))) {
+		// Bridge mode addresses the PC workspace root directly: any safe
+		// workspace-relative path under the `--workspace-allow` root is
+		// writable. Traversal, absolute, and control-character paths stay
+		// blocked. The normalizer stays in the lazy bridge chunk so the boot
+		// entry chunk keeps its gzip budget.
+		const { normalizeBridgeWorkspaceRel } = await import("./local-bridge-fs");
+		const relative = normalizeBridgeWorkspaceRel(path);
+		if (relative === null || relative === "") {
 			throw new Error("web_workspace_write_not_allowed");
 		}
 		const bytes = new TextEncoder().encode(content);

@@ -15,7 +15,11 @@ import {
 	handleEventUnlisten,
 } from "./event-bus";
 import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
-import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
+import {
+	WEB_ADK_OPFS_DIR,
+	WEB_ADK_PATH,
+	webAdkOpfsPath,
+} from "./web-adk-path";
 import { handleWebKnowledgeCommand } from "./web-kb-bridge";
 import {
 	deleteWebMemoryFact,
@@ -78,11 +82,26 @@ async function listWebWorkspaceDirEntries(rawParent: unknown): Promise<
 	const fs = getWebFs();
 	const { opfsPath, displayPrefix } = normalizeWebListParent(rawParent);
 	if (isLocalBridgeWebFsActive() && fs.listItems) {
-		const rel = rawParent === WEB_ADK_PATH || rawParent === WEB_ADK_OPFS_DIR || !rawParent || rawParent === "/" ? "workspace" : String(rawParent ?? "").replace(/^\/+/, "").replace(/^opfs:\/\/naia-adk\//, "").replace(/^naia-adk\//, "");
+		// Bridge mode addresses the PC workspace root directly: an empty root
+		// queries `/v1/fs/list?path=` (no `workspace/` mapping or prefix),
+		// mirroring the server contract
+		// `resolveSafeWorkspacePath(rootDir, "", { allowRoot: true })`.
+		// The normalizer stays in the lazy bridge chunk so the boot entry
+		// chunk keeps its gzip budget.
+		const { normalizeBridgeWorkspaceRel } = await import("./local-bridge-fs");
+		const rel = normalizeBridgeWorkspaceRel(
+			rawParent === WEB_ADK_PATH ||
+				rawParent === WEB_ADK_OPFS_DIR ||
+				!rawParent ||
+				rawParent === "/"
+				? ""
+				: rawParent,
+		);
+		if (rel === null) throw new Error("web_workspace_invalid_path");
 		const items = await fs.listItems(rel);
 		return items.filter((item) => !item.name.startsWith(".")).map((item) => ({
 			name: item.name,
-			path: `${rel || ""}${rel ? "/" : ""}${item.name}`,
+			path: rel ? `${WEB_ADK_PATH}/${rel}/${item.name}` : `${WEB_ADK_PATH}/${item.name}`,
 			is_dir: item.kind === "directory",
 		})).sort((a, b) => a.is_dir === b.is_dir ? a.name.localeCompare(b.name) : a.is_dir ? -1 : 1);
 	}

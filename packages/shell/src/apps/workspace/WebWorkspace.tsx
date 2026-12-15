@@ -16,7 +16,10 @@ import {
 import { createPortal } from "react-dom";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
-import { isLocalBridgeWebFsActive } from "../../lib/web-runtime/web-fs";
+import {
+	isLocalBridgeWebFsActive,
+	subscribeLocalBridgeWebFs,
+} from "../../lib/web-runtime/web-fs";
 import { getWebChatEngine } from "../../lib/web-runtime/web-engine-select";
 import { getLocalBridgeToken } from "../../lib/web-runtime/local-bridge-client";
 import { Logger } from "../../lib/logger";
@@ -82,6 +85,7 @@ import {
 	clearPendingWebWorkspaceOpenFile,
 	consumePendingWebWorkspaceOpenFile,
 	normalizeKioskWorkspaceFilePath,
+	resolveBridgeAutoOpenRelPath,
 } from "./workspace-open-event";
 export {
 	WEB_WORKSPACE_OPEN_FILE_EVENT,
@@ -950,7 +954,23 @@ export default function WebWorkspace() {
 		: importTarget
 			? toWebWorkspaceRelPath(importTarget.path)
 			: "work";
-	const bridgeActive = isLocalBridgeWebFsActive();
+	// Reactively follow bridge connect/disconnect so the explorer switches
+	// between the Bridge FS and OPFS without remounting.
+	const bridgeActive = useSyncExternalStore(
+		subscribeLocalBridgeWebFs,
+		isLocalBridgeWebFsActive,
+		isLocalBridgeWebFsActive,
+	);
+	const prevBridgeActiveRef = useRef(bridgeActive);
+	useEffect(() => {
+		if (prevBridgeActiveRef.current === bridgeActive) return;
+		// A connect/disconnect transition re-arms auto-open (each mode
+		// restores its own last file) and forces the whole tree to reload
+		// so nested folders drop the other mode's handles.
+		prevBridgeActiveRef.current = bridgeActive;
+		hasAutoOpenedRef.current = false;
+		setTreeRevision((previous) => previous + 1);
+	}, [bridgeActive]);
 	const readOpfsDeployFiles = useCallback(
 		async (sourcePath: string): Promise<StaticPagesDeploySourceFile[]> => {
 		let baseRoot = root;
@@ -1038,6 +1058,17 @@ export default function WebWorkspace() {
 	}, []);
 	useEffect(() => {
 		let active = true;
+		if (bridgeActive) {
+			// Bridge mode lists the PC workspace through `getWebFs()`; there
+			// is no OPFS root. Clearing here (instead of leaving the previous
+			// OPFS handle) keeps connect/disconnect transitions consistent.
+			// Tree reloads are driven by the bridge-transition effect above.
+			setRoot(null);
+			setError(false);
+			return () => {
+				active = false;
+			};
+		}
 		void Promise.resolve()
 			.then(async () => {
 				if (isKioskDemo()) {
@@ -1047,7 +1078,6 @@ export default function WebWorkspace() {
 					await ensureKioskAdkBundle(fs).catch(() => {});
 					await seedKioskSlidesWorkspace(fs).catch(() => {});
 				}
-				if (isLocalBridgeWebFsActive()) return null;
 				return navigator.storage.getDirectory();
 			})
 			.then((dir) => dir ? dir.getDirectoryHandle("naia-adk", { create: true }) : null)
@@ -1063,7 +1093,7 @@ export default function WebWorkspace() {
 		return () => {
 			active = false;
 		};
-	}, [status.phase]);
+	}, [status.phase, bridgeActive]);
 	useEffect(() => {
 		if (!isKioskDemo() && file) {
 			writeStoredLastWorkspaceFile(file);
@@ -1071,15 +1101,23 @@ export default function WebWorkspace() {
 	}, [file]);
 	useEffect(() => {
 		if (isKioskDemo() || hasAutoOpenedRef.current) return;
-		if (isLocalBridgeWebFsActive()) {
+		if (bridgeActive) {
 			hasAutoOpenedRef.current = true;
 			if (file) return;
 			let active = true;
 			void (async () => {
-				const stored = readStoredLastWorkspaceFile();
-				const path = stored ? `work/${stored.replace(/^work\//, "")}` : "work/index.md";
-				if (await getWebFs().exists(path)) {
-					if (active) setFile(`${WEB_ADK_PATH}/${path}`);
+				// Never force a `work/` prefix or corrupt `opfs://...` stored
+				// values: resolve the stored last file against the PC root.
+				const rel = resolveBridgeAutoOpenRelPath(
+					readStoredLastWorkspaceFile(),
+				);
+				if (!rel) return;
+				try {
+					if (await getWebFs().exists(rel)) {
+						if (active) setFile(`${WEB_ADK_PATH}/${rel}`);
+					}
+				} catch {
+					// A missing or unreadable PC file leaves the explorer open.
 				}
 			})();
 			return () => { active = false; };
@@ -1110,7 +1148,7 @@ export default function WebWorkspace() {
 		return () => {
 			active = false;
 		};
-	}, [root, file]);
+	}, [root, file, bridgeActive]);
 	function handleResizerPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
 		event.preventDefault();
 		const container = workspaceRef.current;
@@ -1848,7 +1886,7 @@ export default function WebWorkspace() {
 						<code data-testid="web-workspace-path">{WEB_ADK_PATH}</code>
 					)}
 					{error && <p role="alert">{t("webExplorer.readFailed")}</p>}
-					{root && (
+					{(root || bridgeActive) && (
 						<Directory
 							key={status.phase}
 							dir={root}
@@ -1867,7 +1905,7 @@ export default function WebWorkspace() {
 							}
 							onEntryContextMenu={handleEntryContextMenu}
 							onDropInternalEntry={
-								showImport && root
+								showImport && (root || bridgeActive)
 									? (sourceRelPath, targetFolderRelPath) => {
 											void moveWorkspaceEntryByRelPath(
 												sourceRelPath,

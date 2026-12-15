@@ -6,9 +6,9 @@ import {
 	loadLocalBridgeConfig,
 	resolveBridgeFetch,
 } from "./local-bridge-client";
-import { WEB_ADK_PATH } from "./web-adk-path";
+import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
 import type { WebFs } from "./web-fs";
-import { getWebFs, validateAndSplitPath } from "./web-fs";
+import { getWebFs } from "./web-fs";
 
 export interface LocalBridgeWebFsOptions {
 	baseUrl?: () => string;
@@ -33,6 +33,79 @@ function base64ToBytes(b64: string): Uint8Array {
 		out[i] = binary.charCodeAt(i);
 	}
 	return out;
+}
+
+/**
+ * Normalize an OPFS-style or plain path to a `naia-bridge` workspace-relative
+ * path. Kept in this lazy chunk (outside the boot entry) so the entry chunk
+ * stays within its gzip budget.
+ * `""`, `"/"`, `opfs://naia-adk`, and `naia-adk` address the workspace root
+ * (returned as `""`, mirroring the bridge server contract
+ * `resolveSafeWorkspacePath(rootDir, "", { allowRoot: true })`).
+ * `opfs://naia-adk/<rel>` and `naia-adk/<rel>` strip the logical root prefix.
+ * Returns `null` for unsafe paths: absolute paths, `..` traversal, empty
+ * segments, backslashes, control characters, and NUL.
+ */
+export function normalizeBridgeWorkspaceRel(raw: unknown): string | null {
+	if (typeof raw !== "string") return null;
+	const trimmed = raw.trim();
+	// The empty root path addresses the workspace root.
+	if (!trimmed) return "";
+	if (
+		trimmed === "/" ||
+		trimmed === WEB_ADK_PATH ||
+		trimmed === WEB_ADK_OPFS_DIR
+	) {
+		return "";
+	}
+	let rel = trimmed;
+	if (rel.startsWith(`${WEB_ADK_PATH}/`)) {
+		rel = rel.slice(WEB_ADK_PATH.length + 1);
+	} else if (rel.startsWith(`${WEB_ADK_OPFS_DIR}/`)) {
+		rel = rel.slice(WEB_ADK_OPFS_DIR.length + 1);
+	}
+	if (!rel) return "";
+	if (rel.startsWith("/")) return null;
+	for (const ch of rel) {
+		const code = ch.charCodeAt(0);
+		if (ch === "\\" || code <= 0x1f || code === 0x7f) return null;
+	}
+	const segs = rel.split("/");
+	for (const seg of segs) {
+		if (!seg || seg === "." || seg === "..") return null;
+	}
+	return segs.join("/");
+}
+
+/**
+ * Resolve a file path against the bridge workspace root. Empty (root),
+ * absolute, traversal, and control-character paths are rejected, mirroring
+ * the `naia-bridge` server contract (`resolveSafeWorkspacePath` without
+ * `allowRoot`).
+ */
+function normBridgeFilePath(path: string): string {
+	const norm = normalizeBridgeWorkspaceRel(path);
+	if (norm === null || norm === "") {
+		throw new Error(`web_fs_invalid_path:${String(path)}`);
+	}
+	return norm;
+}
+
+/**
+ * Resolve a directory path against the bridge workspace root. The workspace
+ * root itself (`""`) is allowed, mirroring the server contract
+ * `resolveSafeWorkspacePath(rootDir, "", { allowRoot: true })`.
+ */
+function normBridgeDirPath(path: string): string {
+	if (typeof path !== "string") {
+		throw new Error(`web_fs_invalid_path:${String(path)}`);
+	}
+	if (!path.trim() || path.trim() === "/") return "";
+	const norm = normalizeBridgeWorkspaceRel(path);
+	if (norm === null) {
+		throw new Error(`web_fs_invalid_path:${String(path)}`);
+	}
+	return norm;
 }
 
 /**
@@ -97,7 +170,7 @@ export function createLocalBridgeWebFs(
 
 	return {
 		async readText(path: string): Promise<string | null> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeFilePath(path);
 			const res = await callBridge<{ found: boolean; dataBase64?: string }>(
 				`/v1/fs/read?path=${encodeURIComponent(norm)}`,
 			);
@@ -106,7 +179,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async readBytes(path: string): Promise<Uint8Array | null> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeFilePath(path);
 			const res = await callBridge<{ found: boolean; dataBase64?: string }>(
 				`/v1/fs/read?path=${encodeURIComponent(norm)}`,
 			);
@@ -115,7 +188,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeFilePath(path);
 			const bytes =
 				typeof data === "string" ? new TextEncoder().encode(data) : data;
 			await callBridge<{ ok: boolean }>("/v1/fs/write", {
@@ -125,7 +198,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async exists(path: string): Promise<boolean> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeDirPath(path);
 			const res = await callBridge<{ exists: boolean }>(
 				`/v1/fs/exists?path=${encodeURIComponent(norm)}`,
 			);
@@ -133,7 +206,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async ensureDir(path: string): Promise<void> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeDirPath(path);
 			await callBridge<{ ok: boolean }>("/v1/fs/mkdir", {
 				method: "POST",
 				body: { path: norm },
@@ -141,7 +214,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async listEntries(path: string): Promise<string[]> {
-			const norm = path.trim() ? validateAndSplitPath(path).join("/") : "workspace";
+			const norm = normBridgeDirPath(path);
 			const res = await callBridge<{ entries?: string[]; items?: Array<{ name: string; kind: "file" | "directory" }> }>(
 				`/v1/fs/list?path=${encodeURIComponent(norm)}`,
 			);
@@ -149,7 +222,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async listItems(path: string): Promise<Array<{ name: string; kind: "file" | "directory" }>> {
-			const norm = path.trim() ? validateAndSplitPath(path).join("/") : "workspace";
+			const norm = normBridgeDirPath(path);
 			const res = await callBridge<{ items?: Array<{ name: string; kind: "file" | "directory" }> }>(
 				`/v1/fs/list?path=${encodeURIComponent(norm)}`,
 			);
@@ -157,7 +230,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async removeFile(path: string): Promise<void> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeFilePath(path);
 			await callBridge<{ ok: boolean }>("/v1/fs/remove-file", {
 				method: "POST",
 				body: { path: norm },
@@ -165,7 +238,7 @@ export function createLocalBridgeWebFs(
 		},
 
 		async removeDir(path: string): Promise<void> {
-			const norm = validateAndSplitPath(path).join("/");
+			const norm = normBridgeFilePath(path);
 			await callBridge<{ ok: boolean }>("/v1/fs/remove-dir", {
 				method: "POST",
 				body: { path: norm },
@@ -177,21 +250,17 @@ export function createLocalBridgeWebFs(
 /**
  * Bridge-mode workspace file read for previews: resolves an OPFS-style
  * `opfs://naia-adk/...` path against the PC workspace root without the
- * `naia-adk/` prefix. Only `work/` and `projects/` are servable.
+ * `naia-adk/` prefix. Any safe workspace-relative path under the
+ * `--workspace-allow` root is servable; traversal, absolute, and
+ * control-character paths are rejected.
  * Lives outside the boot entry chunk; callers load it lazily.
  */
 export async function readBridgeWorkspaceFile(path: string): Promise<File> {
-	const prefix = `${WEB_ADK_PATH}/`;
-	const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path;
-	const parts = relative.split("/");
-	if (
-		!/^(?:work|projects)\//.test(relative) ||
-		parts.some(
-			(part) => !part || part === "." || part === ".." || part.includes("\\"),
-		)
-	) {
+	const relative = normalizeBridgeWorkspaceRel(path);
+	if (relative === null || relative === "") {
 		throw new Error("web_workspace_invalid_path");
 	}
+	const parts = relative.split("/");
 	const bytes = await getWebFs().readBytes?.(relative);
 	if (!bytes) throw new DOMException("File not found", "NotFoundError");
 	const buffer = new ArrayBuffer(bytes.byteLength);
