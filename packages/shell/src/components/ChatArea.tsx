@@ -5901,6 +5901,7 @@ export function ChatArea({
 							isLikelySelfEcho(
 								cleanResult.transcript,
 								sentencePipelineRef.current?.recentTexts() ?? [],
+								{ isFinal: cleanResult.isFinal, ttsActive },
 							);
 						// Phase2: 비에코 partial은 후보로 묶어 안정화 증거를 잰다.
 						// 수락된 final은 새 발화이므로 후보를 리셋한다.

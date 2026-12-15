@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { decideSttBargeIn, isLikelySelfEcho } from "../echo-gate";
 
-// Wave2 Phase 2 차량 블루투스 에코 자가 바지인 방어 RED 계약.
-// 설계 정본 naia-shell-speaker-id-design-20261215.md 1절:
+// Wave2 Phase 2 차량 블루투스 에코 자가 바지인 방어 계약.
 // - TTS 재생/쿨다운 중 3~7자 partial 자가 에코 판별 보강
 // - 4자 이상 query bigram containment >= 0.80 (최소 3 bigram)
 // - 확인어/중단어 보호, 첫 불안정 partial 대기 vs 450ms/2회 안정화 중단.

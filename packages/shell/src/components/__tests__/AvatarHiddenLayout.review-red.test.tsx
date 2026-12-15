@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
@@ -52,7 +54,18 @@ vi.mock("../VideoAvatarCanvas", () => ({
 	VideoAvatarCanvas: () => <div data-testid="mock-video-avatar-canvas" />,
 }));
 
-import webModeCss from "../../styles/web-mode.css?raw";
+function loadWebModeCss(): string {
+	const candidates = [
+		join(process.cwd(), "src/styles/web-mode.css"),
+		join(process.cwd(), "packages/shell/src/styles/web-mode.css"),
+	];
+	for (const candidate of candidates) {
+		if (existsSync(candidate)) return readFileSync(candidate, "utf8");
+	}
+	throw new Error("web-mode.css not found from cwd " + process.cwd());
+}
+
+const webModeCss = loadWebModeCss();
 
 function baseProps() {
 	return {

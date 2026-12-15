@@ -138,18 +138,40 @@ function bigramDice(a: string, b: string): number {
 	return (2 * inter) / (a.length - 1 + (b.length - 1));
 }
 
+/** isLikelySelfEcho 호출 옵션 — partial/final 정책 분리용. */
+export interface SelfEchoOptions {
+	/** Dice 임계값 (기본 0.6). 숫자 3인자 호출과 동일. */
+	threshold?: number;
+	/** true면 final 전체문장 정책, false/미지정이면 partial 정책. */
+	isFinal?: boolean;
+	/** false면 TTS 비활성으로 보고 짧은 partial 규칙을 적용하지 않는다. */
+	ttsActive?: boolean;
+}
+
 /**
  * STT transcript 가 최근 TTS 발화의 에코인지 판정.
  * - 전체 문장 유사도(Dice ≥ threshold) 또는 **부분 에코**(transcript 가 발화문 안에
  *   그대로 포함 — 문장 꼬리만 잡히는 전형) 를 에코로 본다.
  * - threshold 0.6: 실사용에서 사용자 자연발화가 직전 나이아 문장과 60% 이상 겹칠
  *   가능성은 낮고, AEC 잔향 에코는 대부분 0.8+ 로 잡힌다(보수적 기본).
+ * - partial/final 분리: 3~7자 부분일치 + query bigram containment(≥0.80)는
+ *   TTS 재생/쿨다운 중 partial 입력에만 적용하고, final 입력은 기존 8자 이상
+ *   substring + Dice 전체문장 정책을 유지한다. TTS 종료 후 사용자의 짧은 정상
+ *   발화("오늘 날씨"·"행사 안내"·"알려줘")가 에코로 오판·폐기되지 않게 한다.
+ * - 3인자 하위 호환: 숫자면 threshold 로 해석하고 partial 정책(TTS 활성 가정).
  */
 export function isLikelySelfEcho(
 	transcript: string,
 	recentTtsTexts: readonly string[],
-	threshold = 0.6,
+	thresholdOrOpts: number | SelfEchoOptions = 0.6,
 ): boolean {
+	const opts: SelfEchoOptions =
+		typeof thresholdOrOpts === "number"
+			? { threshold: thresholdOrOpts }
+			: thresholdOrOpts;
+	const threshold = opts.threshold ?? 0.6;
+	const isFinal = opts.isFinal ?? false;
+	const ttsActive = opts.ttsActive ?? true;
 	const t = normalizeForEcho(transcript);
 	// ★짧은 입력은 에코 판정에서 제외(2026-07-15 리뷰): "좋아/네/그래/알겠어" 같은 정상
 	//   확인 답변은 나이아 질문 문장("...좋아하세요?") 안에 부분일치로 들어가 삼켜졌다.
@@ -157,8 +179,15 @@ export function isLikelySelfEcho(
 	//   자가 에코 후보로 본다 — A2DP 지연·잔향으로 꼬리만 늦게 잡히는 전형.
 	//   다만 짧은 확인어/명시 중단어는 그 자체로 에코가 아니게 먼저 보호한다.
 	const MIN_SUBSTRING_ECHO = 3;
+	// final 전체문장 정책의 부분일치 하한 — 짧은 정상 발화 오판 방지.
+	const MIN_FINAL_SUBSTRING_ECHO = 8;
 	// 쿼리 bigram containment 임계값: 4자 이상 쿼리에서만, 최소 3 bigram.
 	const CONTAINMENT_ECHO_THRESHOLD = 0.8;
+	// 짧은 부분일치·containment는 TTS 재생/쿨다운 중 partial 입력에만 적용.
+	const useShortPartialPolicy = !isFinal && ttsActive;
+	const minSubstring = useShortPartialPolicy
+		? MIN_SUBSTRING_ECHO
+		: MIN_FINAL_SUBSTRING_ECHO;
 	if (t.length < 2) return false;
 	if (ACK_PHRASES.has(t) || STOP_PHRASES.has(t)) return false;
 	// 최근 TTS 발화 최대 4문장 기준. 20초 윈도우는 호출자가 recentTtsTexts를
@@ -168,10 +197,11 @@ export function isLikelySelfEcho(
 		const s = normalizeForEcho(spoken);
 		if (!s) continue;
 		// 부분 에코(문장 꼬리·토막): 확인어/중단어가 아닐 때만.
-		if (t.length >= MIN_SUBSTRING_ECHO && s.includes(t)) return true;
+		if (t.length >= minSubstring && s.includes(t)) return true;
 		if (bigramDice(t, s) >= threshold) return true;
-		// STT 오인식으로 substring이 끊긴 짧은 partial 보강.
+		// STT 오인식으로 substring이 끊긴 짧은 partial 보강 (partial 정책에서만).
 		if (
+			useShortPartialPolicy &&
 			t.length >= 4 &&
 			queryBigramContainment(t, s) >= CONTAINMENT_ECHO_THRESHOLD
 		)
@@ -206,7 +236,6 @@ export interface BargeInContext {
 export function decideSttBargeIn(
 	input: BargeInContext,
 ): SttBargeInDecision {
-	if (input.selfEcho) return "suppress";
 	if (!input.ttsActive) return "continue";
 	// 하프듀플렉스(운전자 선택): TTS 중에는 명시 중단어·final까지 보류하고
 	// TTS가 끝난 뒤 정상 STT로 받는다. STT 자체 정지는 shouldPauseSttForTts 쪽.
@@ -217,6 +246,7 @@ export function decideSttBargeIn(
 		input.stopPhrase === true ||
 		(normalized.length >= 2 && STOP_PHRASES.has(normalized));
 	if (explicitStop) return "interrupt";
+	if (input.selfEcho) return "suppress";
 	if (input.isFinal) return "interrupt";
 	if (normalized.length < MIN_PARTIAL_BARGE_IN_CHARS) return "suppress";
 	// 일반 비에코 partial(3자 이상): 안정화 증거가 있어야 끼어든다.
@@ -246,15 +276,21 @@ export function trackPartialBargeInCandidate(
 	transcript: string,
 	nowMs: number,
 ): PartialBargeInCandidate {
-	if (
-		prev !== null &&
-		(transcript === prev.text || transcript.startsWith(prev.text))
-	) {
-		return {
-			text: transcript,
-			firstSeenAtMs: prev.firstSeenAtMs,
-			repeatCount: prev.repeatCount + 1,
-		};
+	// STT 공백·문장부호 변동("오늘 날씨" → "오늘날씨 알려줘")에도 후보가
+	// 초기화되지 않도록 정규화 기준으로 동일·성장 prefix를 판정한다.
+	const normalized = normalizeForEcho(transcript);
+	if (prev !== null && normalized.length > 0) {
+		const prevNormalized = normalizeForEcho(prev.text);
+		if (
+			normalized === prevNormalized ||
+			normalized.startsWith(prevNormalized)
+		) {
+			return {
+				text: transcript,
+				firstSeenAtMs: prev.firstSeenAtMs,
+				repeatCount: prev.repeatCount + 1,
+			};
+		}
 	}
 	return { text: transcript, firstSeenAtMs: nowMs, repeatCount: 1 };
 }

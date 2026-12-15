@@ -1722,6 +1722,20 @@ body.resizing-col .naia-work-rail::before {
 	box-shadow: none;
 }
 
+/* Avatar hidden: chat column fills the whole left panel (no empty gap above).
+   The fixed inline height is not applied in this state, so this rule owns the
+   fill; restoring the avatar brings back the stored chatHeight (one-click). */
+.naia-chat-area[data-avatar-visible="false"] {
+	top: 0;
+}
+
+.naia-chat-area[data-avatar-visible="false"]
+	.naia-chat-wrapper:not(.naia-chat-wrapper--hidden) {
+	flex: 1 1 auto;
+	height: auto;
+	min-height: 0;
+}
+
 /* Right content app — glassmorphism game-window style */
 .content-app {
 	flex: 1;

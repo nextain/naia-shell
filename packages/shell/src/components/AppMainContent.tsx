@@ -722,7 +722,11 @@ export function AppMainContent(props: AppMainContentProps) {
 						</div>
 					)}
 					<div className="naia-overlay">
-						<div className="naia-chat-area" data-mobile-sheet={mobileSheet}>
+						<div
+							className="naia-chat-area"
+							data-mobile-sheet={mobileSheet}
+							data-avatar-visible={avatarVisible ? "true" : "false"}
+						>
 							<button
 								type="button"
 								className="web-mobile-sheet-handle"
@@ -1004,9 +1008,10 @@ export function AppMainContent(props: AppMainContentProps) {
 							{kioskDemo && <KioskVoiceNotice />}
 							<div
 								className={`naia-chat-wrapper${chatVisible ? "" : " naia-chat-wrapper--hidden"}`}
+								data-avatar-visible={avatarVisible ? "true" : "false"}
 								data-chat-user-sized={chatUserSized ? "true" : undefined}
 								style={
-									chatVisible && chatVariant !== "rail"
+									chatVisible && chatVariant !== "rail" && avatarVisible
 										? { height: chatHeight }
 										: undefined
 								}
