@@ -48,6 +48,7 @@ export function WebLoginPromptModal() {
 
 	useEffect(() => {
 		if (!enabled || !prompt) return;
+		if (isWebAuthenticated() && !prompt.reauthenticate) return;
 		if (!isWebMode() || isKioskDemo()) return;
 		void import("../lib/telemetry/funnel-telemetry")
 			.then(({ trackFunnelEvent }) =>

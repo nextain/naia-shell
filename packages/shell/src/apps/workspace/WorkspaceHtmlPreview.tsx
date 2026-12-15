@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { isKioskDemo } from "../../lib/kiosk-demo/flag";
-import { isWebMode } from "../../lib/web-runtime/web-assets";
 import { getWebWorkspaceFile } from "../../lib/web-runtime/web-workspace-files";
 import { AxVibePreviewPanel } from "../ax-dashboard/AxVibePreviewPanel";
 import "../ax-dashboard/ax-dashboard.css";
@@ -56,28 +54,9 @@ export function WorkspaceHtmlPreview({
 	const [error, setError] = useState<string | null>(null);
 	const contentRef = useRef(content);
 	contentRef.current = content;
-	const firedPreviewRef = useRef(new Set<string>());
 
-	useEffect(() => {
-		if (status !== "ready") return;
-		if (!isWebMode() || isKioskDemo()) return;
-		if (firedPreviewRef.current.has(relPath)) return;
-		firedPreviewRef.current.add(relPath);
-		void import("../../lib/telemetry/funnel-telemetry")
-			.then(({ markFirstInSession, trackFunnelEvent }) =>
-				trackFunnelEvent(
-					"funnel_preview_opened",
-					{
-						artifact_kind: "html",
-						is_first_in_session: markFirstInSession(
-							"naia_funnel_preview_opened_v1",
-						),
-					},
-					{},
-				),
-			)
-			.catch(() => {});
-	}, [status, relPath]);
+	// funnel_preview_opened has a single source of truth in AxVibePreviewPanel
+	// below; emitting here as well would double-count every workspace preview.
 
 	useEffect(() => {
 		let cancelled = false;

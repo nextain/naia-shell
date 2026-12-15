@@ -1,3 +1,4 @@
+import { loadConfig } from "../config";
 import { getLocale } from "../i18n";
 import {
 	containsPii,
@@ -6,6 +7,8 @@ import {
 	resolveTelemetryScreen,
 	resolveTelemetrySurface,
 } from "./ui-click-tracker";
+import { isWebMode } from "../web-runtime/web-assets";
+import { isWebAuthenticated } from "../web-runtime/web-auth";
 
 export const FUNNEL_EVENTS = [
 	"funnel_signup_start",
@@ -142,6 +145,15 @@ function buildFunnelLabel(
 	return trimmed.slice(0, MAX_LABEL_LEN);
 }
 
+function resolveDefaultIsAuthed(): boolean {
+	try {
+		if (isWebMode()) return isWebAuthenticated();
+		return Boolean(loadConfig()?.gatewayToken?.trim());
+	} catch {
+		return false;
+	}
+}
+
 function isSameOriginEndpoint(endpoint: string): boolean {
 	if (endpoint.startsWith("/") && !endpoint.startsWith("//")) return true;
 	try {
@@ -267,7 +279,7 @@ export function trackFunnelEvent(
 						screen,
 						label: buildFunnelLabel(sanitized),
 						session_id: sessionId,
-						is_authed: options.isAuthed ?? false,
+						is_authed: options.isAuthed ?? resolveDefaultIsAuthed(),
 						locale: resolveFunnelLocale(options, sanitized),
 						ts: Date.now(),
 					},
