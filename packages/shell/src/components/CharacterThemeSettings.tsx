@@ -161,6 +161,9 @@ export function CharacterThemeSettings({
 	const [greetingAutoplay, setGreetingAutoplay] = useState(
 		config?.uiPreferences?.b2cGreetingAutoplay !== false,
 	);
+	const [includeScenario, setIncludeScenario] = useState(
+		config?.uiPreferences?.b2cIncludeScenario !== false,
+	);
 	const [busy, setBusy] = useState(false);
 	const busyRef = useRef(false);
 	const [error, setError] = useState("");
@@ -682,6 +685,27 @@ export function CharacterThemeSettings({
 					}}
 				/>
 				{t("characterTheme.greetingAutoplay")}
+			</label>
+			<label>
+				<input
+					type="checkbox"
+					checked={includeScenario}
+					disabled={busy}
+					data-testid="charcard-include-scenario"
+					onChange={(event) => {
+						const enabled = event.target.checked;
+						setIncludeScenario(enabled);
+						void run(async () => {
+							try {
+								await onPreferences({ b2cIncludeScenario: enabled });
+							} catch (error) {
+								setIncludeScenario(!enabled);
+								throw error;
+							}
+						});
+					}}
+				/>
+				{t("characterTheme.includeScenario")}
 			</label>
 			<p className="settings-hint">{t("characterTheme.cardHint")}</p>
 			{webCards ? (

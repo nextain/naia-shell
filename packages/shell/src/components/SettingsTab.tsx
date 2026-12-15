@@ -1314,7 +1314,7 @@ export function SettingsTab() {
 	const [sttDownloadProgress, setSttDownloadProgress] = useState(0);
 
 	const [ttsEnabled, setTtsEnabledState] = useState(
-		existing?.ttsEnabled ?? false,
+		existing?.ttsEnabled ?? true,
 	);
 	// One setter owns both surfaces. The previous pair of opposing effects could
 	// leave Settings off while the persisted profile and voice runtime were on.

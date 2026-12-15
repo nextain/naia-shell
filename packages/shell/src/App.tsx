@@ -89,6 +89,15 @@ import {
 	STUDIO_PENDING_CHARACTER_STORAGE_KEY,
 	consumePendingStudioCharacterCard,
 } from "./lib/web-runtime/web-studio-handoff";
+import {
+	getWebModelStatus,
+	shouldAutoFallbackToCloudProvider,
+	subscribeWebModelStatus,
+} from "./lib/web-runtime/web-model-status";
+import {
+	readCharacterLibrary,
+	readCharacterThemes,
+} from "./lib/character-theme";
 import { sendAppSkills, sendAppSkillsClear } from "./lib/chat-service";
 import {
 	addAllowedTool,
@@ -366,7 +375,7 @@ export function App() {
 				model: e2eModel,
 				apiKey: "",
 				locale: "ko",
-				ttsEnabled: false,
+				ttsEnabled: true,
 				onboardingComplete: true,
 				workspaceRoot: e2eAdkPath,
 			}),
@@ -833,10 +842,11 @@ export function App() {
 	const { activeApp, toggleAiInterferenceEnabled, setTtsEnabled } =
 		useAppStore();
 
-	// Initialise ttsEnabled from persisted config on mount
+	// Initialise ttsEnabled from persisted config on mount (fresh installs
+	// default to ON; only an explicit stored `false` stays off).
 	useEffect(() => {
 		const cfg = loadConfig();
-		if (cfg?.ttsEnabled !== undefined) setTtsEnabled(cfg.ttsEnabled);
+		setTtsEnabled(cfg?.ttsEnabled ?? true);
 	}, [setTtsEnabled]);
 
 	// Sync app tools with agent on app switch, and call lifecycle hooks
@@ -1163,9 +1173,9 @@ export function App() {
 					// The mount-time migration can only see the pre-hydration render cache.
 					migrateSpeechStyleValues();
 					// The file snapshot is authoritative after async hydration. Keep the
-					// quick TTS control aligned with it, including an explicit false or
-					// an omitted value (which means the default is off).
-					setTtsEnabled(reconciled.ttsEnabled === true);
+					// quick TTS control aligned with it: an explicit false stays off,
+					// an omitted value means the default (on).
+					setTtsEnabled(reconciled.ttsEnabled ?? true);
 					// The ADK file is authoritative after hydration. In particular, this
 					// clears a stale onboarding overlay that was selected from an empty or
 					// older render cache during the initial mount.
@@ -1697,6 +1707,28 @@ export function App() {
 			if (res.ok && res.characterName) {
 				setShowOnboarding(false);
 				setAppTitle(res.characterName);
+				// The handoff applied a new character: switch the live avatar
+				// state immediately instead of leaving the previous character
+				// (or the default) on screen until the next config sync tick.
+				const completedConfig = loadConfig();
+				const nextNvaModel = res.nvaModel ?? completedConfig?.nvaModel;
+				const nextProvider =
+					res.avatarProvider ?? completedConfig?.avatarProvider;
+				if (nextNvaModel) setNvaModel(nextNvaModel);
+				if (
+					nextProvider === "vrm" ||
+					nextProvider === "naia-video-avatar"
+				) {
+					setAvatarProvider(nextProvider);
+				}
+				setTtsEnabled(
+					res.ttsEnabled ?? completedConfig?.ttsEnabled ?? true,
+				);
+				if (res.nvaCacheFailed) {
+					Logger.warn("App", "studio handoff NVA cache failed", {
+						characterName: res.characterName,
+					});
+				}
 				void restoreStartupBackground({
 					isCancelled: () => cancelled,
 					setBackgroundMediaType,
@@ -1729,10 +1761,87 @@ export function App() {
 		};
 	}, [
 		configHydrated,
+		setAvatarProvider,
 		setBackgroundMediaType,
 		setBackgroundVideoUrl,
+		setNvaModel,
+		setTtsEnabled,
 		showGlobalToast,
 	]);
+
+	// Restore the active theme scene backgrounds on boot/refresh so the avatar
+	// layer matches the saved theme even before any new handoff arrives.
+	useEffect(() => {
+		if (!configHydrated) return;
+		try {
+			const cfg = loadConfig();
+			const themes = readCharacterThemes(cfg?.uiPreferences?.b2cNvaThemes);
+			if (themes.length === 0) return;
+			const cards = readCharacterLibrary(cfg?.uiPreferences?.b2cCardLibrary);
+			const activeCard = cards.find(
+				(c) => c.id === cfg?.uiPreferences?.b2cActiveCardId,
+			);
+			const activeTheme =
+				themes.find((t) => t.id === activeCard?.themeId) ??
+				themes.find((t) => t.nvaModel === cfg?.nvaModel) ??
+				themes.find((t) => (t.backgrounds?.length ?? 0) > 0);
+			const scenes = activeTheme?.backgrounds ?? [];
+			if (scenes.length === 0) return;
+			const store = useAvatarStore.getState();
+			store.setSceneBackgrounds(scenes);
+			if (!scenes.some((s) => s.id === store.activeSceneId)) {
+				const def =
+					scenes.find((s) => s.file === activeTheme?.backgroundVideo) ??
+					scenes[0];
+				if (def) store.setActiveSceneId(def.id);
+			}
+		} catch (error) {
+			Logger.warn("App", "theme scene restore skipped", {
+				error: String(error),
+			});
+		}
+	}, [configHydrated]);
+
+	// Logged-in web users hitting `no-webgpu` on the on-device provider switch
+	// to the cloud provider automatically instead of stranding on the error wall.
+	// Guests keep the manual login/cloud-recovery guidance.
+	useEffect(() => {
+		if (!isWebMode() || isKioskDemo() || !configHydrated) return;
+		const autoCloudFallbackRef = { current: false };
+		const tryAutoCloudFallback = () => {
+			if (autoCloudFallbackRef.current) return;
+			if (!isWebAuthenticated()) return;
+			const cfg = loadConfig();
+			if (!cfg || cfg.provider !== "webllm") return;
+			const status = getWebModelStatus();
+			if (
+				!shouldAutoFallbackToCloudProvider({
+					provider: cfg.provider,
+					errorKind: status.errorKind,
+					isAuthenticated: true,
+				})
+			) {
+				return;
+			}
+			autoCloudFallbackRef.current = true;
+			saveConfig({ ...cfg, provider: "nextain" });
+			window.dispatchEvent(new CustomEvent("naia-config-changed"));
+			showGlobalToast(t("appShell.autoCloudFallback"));
+			Logger.info("App", "auto cloud fallback after no-webgpu", {});
+		};
+		tryAutoCloudFallback();
+		const offStatus = subscribeWebModelStatus(tryAutoCloudFallback);
+		window.addEventListener("naia-web-auth-changed", tryAutoCloudFallback);
+		window.addEventListener("naia-config-changed", tryAutoCloudFallback);
+		return () => {
+			offStatus();
+			window.removeEventListener(
+				"naia-web-auth-changed",
+				tryAutoCloudFallback,
+			);
+			window.removeEventListener("naia-config-changed", tryAutoCloudFallback);
+		};
+	}, [configHydrated, showGlobalToast]);
 
 	// The persisted two-way preference controls chat placement across apps.
 	const uiMode = showOnboarding

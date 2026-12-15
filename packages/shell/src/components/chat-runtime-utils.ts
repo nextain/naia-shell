@@ -1,5 +1,6 @@
 import { attachMediaElementToSharedContext } from "../lib/broadcast-audio-bridge";
 import { activeCharacterCard } from "../lib/character-greeting";
+import { buildThemeScenePromptContext } from "../lib/character-theme";
 import { loadConfig } from "../lib/config";
 import { environmentSession } from "../lib/environment-skill";
 import { getLocale } from "../lib/i18n";
@@ -127,6 +128,28 @@ export function buildEnvironmentSegments(
 	now: Date = new Date(),
 ): EnvironmentSegment[] {
 	const segments: EnvironmentSegment[] = [{ kind: "avatarEmotion" }];
+	// Active theme scenes (2+): let the model switch backgrounds with an
+	// inline `[scene:<id>]` tag. Single-scene themes need no announcement.
+	const sceneBackgrounds = useAvatarStore.getState().sceneBackgrounds;
+	const sceneContext = buildThemeScenePromptContext(sceneBackgrounds);
+	if (sceneContext) {
+		segments.push({
+			kind: "app",
+			entries: [
+				{
+					type: "Theme background scenes",
+					data: {
+						scenes: sceneBackgrounds.map((scene) => ({
+							id: scene.id,
+							label: scene.label,
+							...(scene.cue ? { cue: scene.cue } : {}),
+						})),
+						instructions: sceneContext,
+					},
+				},
+			],
+		});
+	}
 	if (memoryContext.appContexts?.length) {
 		segments.push({
 			kind: "app",

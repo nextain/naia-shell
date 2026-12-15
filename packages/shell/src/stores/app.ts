@@ -193,7 +193,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 		set({ aiInterferenceEnabled: enabled }),
 	toggleAiInterferenceEnabled: () =>
 		set((s) => ({ aiInterferenceEnabled: !s.aiInterferenceEnabled })),
-	ttsEnabled: false,
+	ttsEnabled: true,
 	setTtsEnabled: (enabled) => set({ ttsEnabled: enabled }),
 	toggleTtsEnabled: () => set((s) => ({ ttsEnabled: !s.ttsEnabled })),
 }));

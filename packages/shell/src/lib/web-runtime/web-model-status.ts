@@ -106,6 +106,23 @@ export function fallbackModelFor(status: WebModelStatus): WebLlmModelId | null {
 	return null;
 }
 
+/**
+ * Logged-in web users must not strand on the `no-webgpu` error wall: when
+ * the on-device provider cannot start, fall back to the cloud provider
+ * automatically. Guests keep the manual login/cloud-recovery guidance.
+ */
+export function shouldAutoFallbackToCloudProvider(args: {
+	provider?: string;
+	errorKind?: WebModelErrorKind;
+	isAuthenticated: boolean;
+}): boolean {
+	return (
+		args.provider === "webllm" &&
+		args.errorKind === "no-webgpu" &&
+		args.isAuthenticated === true
+	);
+}
+
 export function errorKindFromEngineErrorName(
 	name: string | undefined,
 ): WebModelErrorKind {

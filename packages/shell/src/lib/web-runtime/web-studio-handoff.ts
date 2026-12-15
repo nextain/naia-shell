@@ -197,6 +197,47 @@ function safeCardIdFromName(name: string): string {
 	return `studio-${slug || "card"}-${suffix}`;
 }
 
+function shortHash8(input: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < input.length; i++) {
+		hash ^= input.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Same-origin Studio file downloads (`/api/studio/.../download`) must carry
+ * `?inline=1` so the response streams inline instead of bouncing to external
+ * storage (302 → CORS failure or untrusted-redirect rejection).
+ */
+export function ensureStudioDownloadInlineParam(url: URL): URL {
+	if (!/\/api\/studio\//i.test(url.pathname)) return url;
+	if (!/\/download(?:\/|$)/i.test(url.pathname)) return url;
+	if (url.searchParams.has("inline")) return url;
+	const next = new URL(url.toString());
+	next.searchParams.set("inline", "1");
+	return next;
+}
+
+/**
+ * Deterministic OPFS filename prefix for one Studio theme. A safe ASCII
+ * theme id is kept verbatim; anything else (e.g. a Korean card name, which
+ * would collapse to bare `"studio"` and collide) becomes `studio-<hash8>`
+ * derived from the card name + remote asset URL.
+ */
+export function studioThemePrefix(hint: {
+	themeId?: string;
+	assetId?: string;
+	nvaUrl?: string;
+}, cardName: string): string {
+	const safeThemeId = hint.themeId
+		? sanitizeSafeIdentifier(hint.themeId, 36)
+		: undefined;
+	if (safeThemeId) return safeThemeId;
+	return `studio-${shortHash8(`${cardName}|${hint.nvaUrl ?? ""}|${hint.assetId ?? ""}`)}`;
+}
+
 export interface StudioHandoffBackground {
 	id: string;
 	label: string;
@@ -220,6 +261,7 @@ export interface StudioCardAvatarHint {
 	backgrounds?: StudioHandoffBackground[];
 	applyMode?: StudioApplyMode;
 	themeId?: string;
+	assetId?: string;
 	showcaseId?: string;
 	mode?: CharacterThemeMode;
 }
@@ -281,6 +323,11 @@ export function extractStudioCardExtensions(
 		100,
 	);
 	if (showcaseId) hint.showcaseId = showcaseId;
+	const assetId = sanitizeSafeIdentifier(
+		studio.asset_id ?? studio.assetId,
+		100,
+	);
+	if (assetId) hint.assetId = assetId;
 	if (studio.mode === "assistant" || studio.mode === "roleplay") {
 		hint.mode = studio.mode;
 	}
@@ -517,10 +564,11 @@ async function cacheRemoteStudioAssetsToOpfs(
 	cachedLegacyBackground?: string;
 	cachedNvaModel?: string;
 	cachedVoiceRef?: string;
+	nvaCacheFailed: boolean;
 }> {
 	const cachedBackgrounds = new Map<string, string>();
 	if (!fetchFn || !isWebSettingsAssetImportSupported()) {
-		return { cachedBackgrounds };
+		return { cachedBackgrounds, nvaCacheFailed: !!hint.nvaUrl };
 	}
 	const effectiveShellOrigin =
 		shellOrigin ||
@@ -534,7 +582,8 @@ async function cacheRemoteStudioAssetsToOpfs(
 			const trusted = isTrustedCharacterHandoffUrl(bg.url, effectiveShellOrigin);
 			if (!trusted) continue;
 			try {
-				const res = await fetchFn(trusted.toString(), {
+				const inlineBg = ensureStudioDownloadInlineParam(trusted);
+				const res = await fetchFn(inlineBg.toString(), {
 					credentials:
 						trusted.origin === effectiveShellOrigin ? "include" : "omit",
 				});
@@ -595,7 +644,8 @@ async function cacheRemoteStudioAssetsToOpfs(
 		);
 		if (trustedBg) {
 			try {
-				const res = await fetchFn(trustedBg.toString(), {
+				const inlineBg = ensureStudioDownloadInlineParam(trustedBg);
+				const res = await fetchFn(inlineBg.toString(), {
 					credentials:
 						trustedBg.origin === effectiveShellOrigin ? "include" : "omit",
 				});
@@ -643,7 +693,8 @@ async function cacheRemoteStudioAssetsToOpfs(
 		);
 		if (trustedNva) {
 			try {
-				const res = await fetchFn(trustedNva.toString(), {
+				const inlineNva = ensureStudioDownloadInlineParam(trustedNva);
+				const res = await fetchFn(inlineNva.toString(), {
 					credentials:
 						trustedNva.origin === effectiveShellOrigin ? "include" : "omit",
 				});
@@ -683,7 +734,8 @@ async function cacheRemoteStudioAssetsToOpfs(
 		);
 		if (trustedVoice) {
 			try {
-				const res = await fetchFn(trustedVoice.toString(), {
+				const inlineVoice = ensureStudioDownloadInlineParam(trustedVoice);
+				const res = await fetchFn(inlineVoice.toString(), {
 					credentials:
 						trustedVoice.origin === effectiveShellOrigin ? "include" : "omit",
 				});
@@ -710,11 +762,15 @@ async function cacheRemoteStudioAssetsToOpfs(
 		}
 	}
 
+	// A requested remote `.nva` that never made it into OPFS must surface as a
+	// warning — never as a silent stick on the previous character.
+	const nvaCacheFailed = !!hint.nvaUrl && !cachedNvaModel;
 	return {
 		cachedBackgrounds,
 		cachedLegacyBackground,
 		cachedNvaModel,
 		cachedVoiceRef,
+		nvaCacheFailed,
 	};
 }
 
@@ -723,18 +779,46 @@ export interface ApplyStudioCardOptions {
 	shellOrigin?: string;
 }
 
-export async function applyNormalizedCharacterCardToWebShell(
-	card: NormalizedCharacterCard,
-	sourceBase64?: string,
-	sourceName = "studio-character.json",
-	options?: ApplyStudioCardOptions,
-): Promise<{
+export interface AppliedStudioCardResult {
 	cardId: string;
 	name: string;
 	greeting: string;
 	themeId?: string;
 	applyMode?: StudioApplyMode;
-}> {
+	nvaModel?: string;
+	avatarProvider?: "vrm" | "naia-video-avatar";
+	ttsEnabled?: boolean;
+	nvaCacheFailed?: boolean;
+}
+
+function appliedStudioResult(applied: AppliedStudioCardResult): {
+	themeId?: string;
+	applyMode?: StudioApplyMode;
+	nvaModel?: string;
+	avatarProvider?: "vrm" | "naia-video-avatar";
+	ttsEnabled?: boolean;
+	nvaCacheFailed?: boolean;
+} {
+	return {
+		...(applied.themeId ? { themeId: applied.themeId } : {}),
+		...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+		...(applied.nvaModel ? { nvaModel: applied.nvaModel } : {}),
+		...(applied.avatarProvider
+			? { avatarProvider: applied.avatarProvider }
+			: {}),
+		...(applied.ttsEnabled !== undefined
+			? { ttsEnabled: applied.ttsEnabled }
+			: {}),
+		...(applied.nvaCacheFailed ? { nvaCacheFailed: true as const } : {}),
+	};
+}
+
+export async function applyNormalizedCharacterCardToWebShell(
+	card: NormalizedCharacterCard,
+	sourceBase64?: string,
+	sourceName = "studio-character.json",
+	options?: ApplyStudioCardOptions,
+): Promise<AppliedStudioCardResult> {
 	const existing = loadConfig();
 	const locale = getLocale();
 	const studioHint = extractStudioCardExtensions(card, options?.shellOrigin);
@@ -748,15 +832,29 @@ export async function applyNormalizedCharacterCardToWebShell(
 		existing?.uiPreferences?.b2cCardLibrary,
 	);
 	const existingCardIds = new Set(currentLibrary.map((c) => c.id));
-	const freshCardId = makeUniqueSlotId(safeCardIdFromName(card.name), existingCardIds);
+	const isAddSlot = studioHint.applyMode === "add_slot";
+	// Same Studio origin re-applied in `add_slot` mode refreshes the existing
+	// slot in place instead of piling up duplicates. Distinct characters or
+	// themes still land in their own slots.
+	const sameStudioSlot = isAddSlot
+		? ((studioHint.themeId
+				? currentLibrary.find((c) => c.themeId === studioHint.themeId)
+				: undefined) ??
+			currentLibrary.find(
+				(c) => c.name === card.name && c.sourceName === sourceName,
+			))
+		: undefined;
+	const freshCardId = sameStudioSlot
+		? sameStudioSlot.id
+		: makeUniqueSlotId(safeCardIdFromName(card.name), existingCardIds);
 
-	const themePrefix =
-		sanitizeSafeIdentifier(studioHint.themeId ?? card.name, 36) ?? "studio";
+	const themePrefix = studioThemePrefix(studioHint, card.name);
 	const {
 		cachedBackgrounds,
 		cachedLegacyBackground,
 		cachedNvaModel,
 		cachedVoiceRef,
+		nvaCacheFailed,
 	} = await cacheRemoteStudioAssetsToOpfs(
 		studioHint,
 		themePrefix,
@@ -805,7 +903,6 @@ export async function applyNormalizedCharacterCardToWebShell(
 			: undefined;
 	const effectiveNvaModel = cachedNvaModel ?? studioHint.nvaModel;
 	const effectiveVoiceRef = cachedVoiceRef ?? studioHint.voiceRefUrl;
-	const isAddSlot = studioHint.applyMode === "add_slot";
 
 	// Build & append CharacterTheme when apply_mode === "add_slot" or themeId is supplied
 	let nextThemes: CharacterTheme[] | undefined;
@@ -816,9 +913,10 @@ export async function applyNormalizedCharacterCardToWebShell(
 		);
 		const existingThemeIds = new Set(currentThemes.map((t) => t.id));
 		const baseThemeId = studioHint.themeId ?? `studio-theme-${themePrefix}`;
-		createdThemeId = isAddSlot
-			? makeUniqueSlotId(baseThemeId, existingThemeIds)
-			: baseThemeId;
+		createdThemeId =
+			sameStudioSlot?.themeId ??
+			studioHint.themeId ??
+			makeUniqueSlotId(baseThemeId, existingThemeIds);
 		const themeNvaModel =
 			effectiveNvaModel && SAFE_NVA_MODEL_RE.test(effectiveNvaModel)
 				? effectiveNvaModel
@@ -837,9 +935,9 @@ export async function applyNormalizedCharacterCardToWebShell(
 		};
 		const validNewTheme = readCharacterThemes([newTheme])[0];
 		if (validNewTheme) {
-			const baseThemes = isAddSlot
-				? currentThemes.slice(-29)
-				: currentThemes.filter((t) => t.id !== validNewTheme.id).slice(-29);
+			const baseThemes = currentThemes
+				.filter((t) => t.id !== validNewTheme.id)
+				.slice(-29);
 			nextThemes = [...baseThemes, validNewTheme];
 		} else {
 			createdThemeId = undefined;
@@ -858,13 +956,21 @@ export async function applyNormalizedCharacterCardToWebShell(
 		...(createdThemeId ? { themeId: createdThemeId } : {}),
 	};
 
-	// Non-overwriting `apply_mode: "add_slot"`: always append as a new slot and
-	// preserve all existing saved characters in b2cCardLibrary within the 2MB/30-card budget.
+	// Non-overwriting `apply_mode: "add_slot"`: append a new slot, except a
+	// same-origin re-apply refreshes its slot in place. Either way all saved
+	// characters stay within the 2MB/30-card budget.
 	const rawMerged = isAddSlot
-		? {
-				card: incomingSaved,
-				cards: [...currentLibrary, incomingSaved],
-			}
+		? sameStudioSlot
+			? {
+					card: incomingSaved,
+					cards: currentLibrary.map((c) =>
+						c.id === sameStudioSlot.id ? incomingSaved : c,
+					),
+				}
+			: {
+					card: incomingSaved,
+					cards: [...currentLibrary, incomingSaved],
+				}
 		: mergeCharacterCard(currentLibrary, incomingSaved);
 	const budgetedCards = enforceCardLibraryBudget(rawMerged.cards, rawMerged.card);
 	const merged = {
@@ -894,12 +1000,13 @@ export async function applyNormalizedCharacterCardToWebShell(
 		persona: appliedCard.persona,
 	};
 	const nextConfig: AppConfig = {
-		provider: existing?.provider || "webllm",
 		model: existing?.model || WEB_LLM_MODEL_ID,
 		apiKey: existing?.apiKey ?? "",
 		...(existing ?? {}),
 		...cardStripped,
+		provider: existing?.provider || "nextain",
 		onboardingComplete: true,
+		ttsEnabled: existing?.ttsEnabled ?? true,
 		...(effectiveNvaModel
 			? {
 					avatarProvider: "naia-video-avatar" as const,
@@ -910,7 +1017,6 @@ export async function applyNormalizedCharacterCardToWebShell(
 			? {
 					ttsProvider: "nextain" as const,
 					ttsVoice: studioHint.ttsVoice,
-					ttsEnabled: existing?.ttsEnabled ?? true,
 				}
 			: {}),
 		...(effectiveVoiceRef ? { voiceRefUrl: effectiveVoiceRef } : {}),
@@ -1010,6 +1116,14 @@ export async function applyNormalizedCharacterCardToWebShell(
 		greeting,
 		...(createdThemeId ? { themeId: createdThemeId } : {}),
 		...(studioHint.applyMode ? { applyMode: studioHint.applyMode } : {}),
+		...(effectiveNvaModel
+			? {
+					nvaModel: effectiveNvaModel,
+					avatarProvider: "naia-video-avatar" as const,
+				}
+			: {}),
+		ttsEnabled: nextConfig.ttsEnabled,
+		...(nvaCacheFailed ? { nvaCacheFailed: true as const } : {}),
 	};
 }
 
@@ -1025,6 +1139,10 @@ export interface ConsumeStudioHandoffResult {
 	characterName?: string;
 	themeId?: string;
 	applyMode?: StudioApplyMode;
+	nvaModel?: string;
+	avatarProvider?: "vrm" | "naia-video-avatar";
+	ttsEnabled?: boolean;
+	nvaCacheFailed?: boolean;
 	error?: string;
 }
 
@@ -1105,8 +1223,7 @@ export async function consumePendingStudioCharacterCard(
 				handled: true,
 				ok: true,
 				characterName: applied.name,
-				...(applied.themeId ? { themeId: applied.themeId } : {}),
-				...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+				...appliedStudioResult(applied),
 			};
 		}
 		Logger.warn("StudioHandoff", "localStorage card parse failed; trying URL param", {
@@ -1181,8 +1298,7 @@ export async function consumePendingStudioCharacterCard(
 						handled: true,
 						ok: true,
 						characterName: applied.name,
-						...(applied.themeId ? { themeId: applied.themeId } : {}),
-						...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+						...appliedStudioResult(applied),
 					};
 				}
 				const rawBody = new TextDecoder().decode(bodyBytes);
@@ -1216,8 +1332,7 @@ export async function consumePendingStudioCharacterCard(
 					handled: true,
 					ok: true,
 					characterName: applied.name,
-					...(applied.themeId ? { themeId: applied.themeId } : {}),
-					...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+					...appliedStudioResult(applied),
 				};
 			} catch (err) {
 				return {
@@ -1256,8 +1371,7 @@ export async function consumePendingStudioCharacterCard(
 			handled: true,
 			ok: true,
 			characterName: applied.name,
-			...(applied.themeId ? { themeId: applied.themeId } : {}),
-			...(applied.applyMode ? { applyMode: applied.applyMode } : {}),
+			...appliedStudioResult(applied),
 		};
 	}
 

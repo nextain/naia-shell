@@ -45,7 +45,7 @@ describe("G9 Studio / Showcase -> Web Shell v2 handoff", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("apply_mode: add_slot creates a new card & theme slot without overwriting existing slots", async () => {
+	it("apply_mode: add_slot creates a new card & theme slot for distinct characters", async () => {
 		// 1) Existing user character slot
 		const firstCard = makeV2HandoffCard("지나", {
 			apply_mode: "add_slot",
@@ -61,6 +61,12 @@ describe("G9 Studio / Showcase -> Web Shell v2 handoff", () => {
 					isDefault: true,
 				},
 			],
+		});
+		const secondCard = makeV2HandoffCard("미호", {
+			apply_mode: "add_slot",
+			theme_id: "thm-miho",
+			avatar_id: "av-def-minho",
+			voice_id: "tpl-minho",
 		});
 		localStorage.setItem(
 			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
@@ -82,20 +88,19 @@ describe("G9 Studio / Showcase -> Web Shell v2 handoff", () => {
 		expect(themes1).toHaveLength(1);
 		expect(cfg1?.backgroundVideo).toBe("naia-autumn-office-live.mp4");
 
-		// 2) Adding another character (or even the exact same card again) with add_slot MUST NOT overwrite slot 1
+		// 2) Adding a distinct character with add_slot appends a new slot
 		localStorage.setItem(
 			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
-			JSON.stringify(firstCard),
+			JSON.stringify(secondCard),
 		);
 		const res2 = await consumePendingStudioCharacterCard();
 		expect(res2).toMatchObject({
 			handled: true,
 			ok: true,
-			characterName: "지나",
+			characterName: "미호",
 			applyMode: "add_slot",
 		});
-		expect(res2.themeId).toBeDefined();
-		expect(res2.themeId).not.toBe("thm-jina");
+		expect(res2.themeId).toBe("thm-miho");
 
 		const cfg2 = loadConfig();
 		const cards2 = readCharacterLibrary(cfg2?.uiPreferences?.b2cCardLibrary);
@@ -105,6 +110,31 @@ describe("G9 Studio / Showcase -> Web Shell v2 handoff", () => {
 		expect(cards2[0]?.id).toBe(cards1[0]?.id);
 		expect(cards2[1]?.id).not.toBe(cards1[0]?.id);
 		expect(cfg2?.uiPreferences?.b2cActiveCardId).toBe(cards2[1]?.id);
+
+		// 3) Re-applying the exact same Studio origin refreshes its slot in
+		// place instead of piling up duplicates.
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(firstCard),
+		);
+		const res3 = await consumePendingStudioCharacterCard();
+		expect(res3).toMatchObject({
+			handled: true,
+			ok: true,
+			characterName: "지나",
+			applyMode: "add_slot",
+		});
+		expect(res3.themeId).toBe("thm-jina");
+
+		const cfg3 = loadConfig();
+		const cards3 = readCharacterLibrary(cfg3?.uiPreferences?.b2cCardLibrary);
+		const themes3 = readCharacterThemes(cfg3?.uiPreferences?.b2cNvaThemes);
+		expect(cards3).toHaveLength(2);
+		expect(themes3).toHaveLength(2);
+		expect(cards3.find((c) => c.name === "지나")?.id).toBe(
+			cards1[0]?.id,
+		);
+		expect(cfg3?.uiPreferences?.b2cActiveCardId).toBe(cards3.find((c) => c.name === "지나")?.id);
 	});
 
 	it("preserves trusted voice_ref_url with user-voice: and rejects untrusted third-party URLs", async () => {

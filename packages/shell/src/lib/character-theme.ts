@@ -448,6 +448,17 @@ export function resolveCardRole(
 	} catch {
 		return null;
 	}
+	if (config?.uiPreferences?.b2cIncludeScenario === false) {
+		const stripped = characterCardPatch(card, userName, locale, {
+			stripScenario: true,
+		});
+		return {
+			cardId: saved.id,
+			cardName: card.name,
+			roleplay: stripped.patch.persona,
+			greeting: stripped.greeting,
+		};
+	}
 	const prompt = buildRoleplayPrompt(card, { userName, locale });
 	return {
 		cardId: saved.id,
@@ -482,11 +493,12 @@ export function resolveEffectivePersonaForConfig(
 	const activeId =
 		typeof prefs?.b2cActiveCardId === "string" ? prefs.b2cActiveCardId : undefined;
 	const role = resolveCardRole(config, userName, locale);
+	const includeScenario = prefs?.b2cIncludeScenario !== false;
 	return resolveEffectivePersona({
 		persona: config?.persona,
 		personaDisabled: config?.personaDisabled,
 		cardActive: !!role,
-		cardPersona: stored,
+		cardPersona: includeScenario ? stored : (role?.roleplay ?? stored),
 		cardPersonaCardId: storedCardId,
 		activeCardId: activeId,
 	});
@@ -504,6 +516,49 @@ export function themePatch(theme: CharacterTheme) {
 		backgroundVideo: theme.backgroundVideo,
 		...(theme.voiceRef ? { voiceRefUrl: theme.voiceRef } : {}),
 	};
+}
+
+/**
+ * Resolve a theme scene file to a `loadWebThemeBackgroundUrl` input without
+ * doubling the OPFS prefix. Values that already start with `opfs://` (cached
+ * remote scenes) pass through untouched; bundled filenames resolve through
+ * the stock background loader.
+ */
+export function toSceneBackgroundLoadRef(file: string): string {
+	const trimmed = file.trim();
+	const bgPrefix = `${WEB_ADK_PATH}/naia-settings/background/`;
+	if (trimmed.startsWith(bgPrefix)) {
+		const rest = trimmed.slice(bgPrefix.length);
+		if (rest.startsWith("opfs://")) return rest;
+		return trimmed;
+	}
+	return trimmed;
+}
+
+export interface ThemeScenePromptEntry {
+	id: string;
+	label: string;
+	cue?: string;
+}
+
+/**
+ * Short system-context note listing the active theme backgrounds. Returns
+ * `undefined` for 0–1 scenes (nothing to switch between). The model switches
+ * with an inline `[scene:<id>]` tag, which the visible-chat filter hides.
+ */
+export function buildThemeScenePromptContext(
+	scenes: readonly ThemeScenePromptEntry[],
+): string | undefined {
+	if (!scenes || scenes.length < 2) return undefined;
+	const lines = scenes.map((scene) => {
+		const cue = scene.cue?.trim() ? ` — ${scene.cue.trim()}` : "";
+		return `- ${scene.id} (${scene.label})${cue}: switch with [scene:${scene.id}]`;
+	});
+	return [
+		"Theme backgrounds available in this conversation:",
+		...lines,
+		"To change the background, include a single [scene:<id>] tag in the reply; keep the tag out of the visible prose.",
+	].join("\n");
 }
 
 export function resolveWebThemeBackground(

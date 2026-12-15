@@ -147,7 +147,10 @@ import {
 	getWebCharcardContext,
 } from "../lib/charcard-chat-start";
 import { activeCharacterCard } from "../lib/character-greeting";
-import { resolveEffectivePersonaForConfig } from "../lib/character-theme";
+import {
+	buildThemeScenePromptContext,
+	resolveEffectivePersonaForConfig,
+} from "../lib/character-theme";
 import {
 	type AppConfig,
 	DEFAULT_NAIA_LOCAL_URL,
@@ -4934,9 +4937,9 @@ export function ChatArea({
 			if (matchedScene && matchedScene.id !== avatarState.activeSceneId) {
 				avatarState.setActiveSceneId(matchedScene.id);
 				void import("../lib/character-theme").then(
-					({ loadWebThemeBackgroundUrl }) =>
+					({ loadWebThemeBackgroundUrl, toSceneBackgroundLoadRef }) =>
 						loadWebThemeBackgroundUrl(
-							`opfs://naia-adk/naia-settings/background/${matchedScene.file}`,
+							toSceneBackgroundLoadRef(matchedScene.file),
 						).then((url) => {
 							if (url) useAvatarStore.getState().setBackgroundVideoUrl(url);
 						}),
@@ -6291,10 +6294,18 @@ export function ChatArea({
 
 			// Append tool usage instructions to system prompt so the model
 			// knows to call the tools instead of saying they're unavailable.
-			const voiceSystemPrompt =
-				voiceTools.length > 0
-					? `${systemPrompt}\n\nAvailable tools (call them proactively when the user asks):\n${voiceTools.map((t) => `- ${t.name}: ${t.description}`).join("\n")}`
-					: systemPrompt;
+			const themeSceneContext = buildThemeScenePromptContext(
+				useAvatarStore.getState().sceneBackgrounds,
+			);
+			const voiceSystemPrompt = [
+				systemPrompt,
+				...(themeSceneContext ? [themeSceneContext] : []),
+				...(voiceTools.length > 0
+					? [
+							`Available tools (call them proactively when the user asks):\n${voiceTools.map((t) => `- ${t.name}: ${t.description}`).join("\n")}`,
+						]
+					: []),
+			].join("\n\n");
 
 			// Create voice session via provider factory
 			// 이 통화의 식별자. 통화가 켠 지켜보기에만 이 표가 붙고, 통화가 끝날 때 그 표가

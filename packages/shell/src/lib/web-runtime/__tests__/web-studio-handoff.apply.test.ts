@@ -419,7 +419,7 @@ describe("Studio -> Web Shell handoff apply fixes (1A/1B/1C)", () => {
 
 		expect(res).toMatchObject({ handled: true, ok: true, themeId: "thm-sky" });
 		expect(mockFetch).toHaveBeenCalledWith(
-			"https://www.naia.land/api/studio/backdrops/bg_99/download",
+			"https://www.naia.land/api/studio/backdrops/bg_99/download?inline=1",
 			{ credentials: "include" },
 		);
 		expect(importedFiles[0]?.name).toBe("thm-sky__bg.png");

@@ -2444,8 +2444,11 @@ describe("SettingsTab", () => {
 		expect(
 			screen.queryByText("STT model download and selection required."),
 		).toBeNull();
-		fireEvent.click(document.getElementById("tts-toggle") as HTMLInputElement);
+		// Persisted `true` is honored on mount (voice defaults ON): the ready
+		// notice shows without toggling. Toggling off hides it again.
 		expect(screen.getByText("Voice chat ready!")).toBeInTheDocument();
+		fireEvent.click(document.getElementById("tts-toggle") as HTMLInputElement);
+		expect(screen.queryByText("Voice chat ready!")).toBeNull();
 	});
 
 	it("still requires a local model for offline STT providers", async () => {
