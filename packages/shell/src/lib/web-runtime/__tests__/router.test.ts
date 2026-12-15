@@ -26,7 +26,7 @@ describe("router", () => {
 		});
 		expect(naiaConfig).toBe(
 			JSON.stringify(
-				{ ...INITIAL_WEB_WORKSPACE_CONFIG, NAIA_LOCALE: "en" },
+				{ ...INITIAL_WEB_WORKSPACE_CONFIG, thinkingLevel: "high", NAIA_LOCALE: "en" },
 				null,
 				2,
 			),

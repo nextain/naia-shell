@@ -131,7 +131,7 @@ describe("LocalBridgeSettingsSection", () => {
 
 		// AI engine dropdown must list ONLY LLM/CLI engines and NEVER ssh
 		const optionValues = Array.from(adapterSelect.options).map((o) => o.value);
-		expect(optionValues).toEqual(["agy", "claude", "codex", "local-openai"]);
+		expect(optionValues).toEqual(["agy", "claude", "codex", "opencode", "local-openai"]);
 		expect(optionValues).not.toContain("ssh");
 
 		fireEvent.change(adapterSelect, { target: { value: "local-openai" } });
@@ -390,6 +390,12 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}").model).toBe(
 			"Qwen4-35B-A3B-Heretic-Q4_K_M",
 		);
+		fireEvent.change(screen.getByTestId("local-bridge-adapter"), { target: { value: "opencode" } });
+		const openCodeModel = screen.getByTestId("local-bridge-model") as HTMLSelectElement;
+		expect(openCodeModel.options[0]?.textContent).toBe("OpenCode 기본 설정 이용");
+		expect(openCodeModel.options[0]?.value).toBe("");
+		fireEvent.change(openCodeModel, { target: { value: "__custom__" } });
+		expect(screen.getByTestId("local-bridge-model-custom")).toBeInTheDocument();
 
 		// Switching adapter to claude keeps model input visible
 		fireEvent.change(screen.getByTestId("local-bridge-adapter"), {

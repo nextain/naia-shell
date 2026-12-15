@@ -165,7 +165,7 @@ export const BUILTIN_ADAPTER_IDS = [
 	"agy",
 	"claude",
 	"codex",
-	"gemini",
+	"opencode",
 	"local-openai",
 	"ssh",
 ] as const;

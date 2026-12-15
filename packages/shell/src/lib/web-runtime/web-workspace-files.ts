@@ -7,6 +7,7 @@ import {
 	webSettingsImportExtensions,
 } from "./web-settings-catalog";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-nva-archive";
+import { isLocalBridgeWebFsActive } from "./web-fs";
 
 export const WEB_WORKSPACE_IMPORT_ROOT = `${WEB_ADK_PATH}/work`;
 const STAGING_DIRECTORY = "naia-workspace-import-staging";
@@ -43,6 +44,11 @@ export async function getWebWorkspaceFile(
 	path: string,
 	options?: { allowBundledFallback?: boolean },
 ): Promise<File> {
+	if (isLocalBridgeWebFsActive()) {
+		// Bridge readers live outside the boot entry chunk: load them lazily.
+		const { readBridgeWorkspaceFile } = await import("./local-bridge-fs");
+		return readBridgeWorkspaceFile(path);
+	}
 	if (!path.startsWith(`${WEB_ADK_PATH}/`))
 		throw new Error("web_workspace_invalid_path");
 	const parts = splitWebAdkPath(path);

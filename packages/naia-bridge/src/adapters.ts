@@ -30,7 +30,7 @@ import {
 	validateWorkspaceCwd,
 } from "./security.js";
 
-export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "gemini" | "opencode";
+export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "opencode";
 export type CliAdapterId = BuiltinCliAdapterId | (string & {});
 export type AdapterId = CliAdapterId | "local-openai" | "ssh";
 
@@ -580,6 +580,60 @@ function summarizeAgyToolDetail(toolInfo: Record<string, unknown> | null): strin
 export interface JsonlLineParser {
 	feedLine: (line: string, hasNewline: boolean) => void;
 	getError?: () => string | null;
+}
+
+function createAssistantOnlyJsonlParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+	extract: (frame: Record<string, unknown>) => string[],
+): JsonlLineParser {
+	return {
+		feedLine(line: string, _hasNewline: boolean): void {
+			const trimmed = line.trim();
+			if (!trimmed) return;
+			if (!trimmed.startsWith("{")) {
+				callbacks.onStatus?.("parse_warning", "CLI 비-JSON 출력 무시");
+				return;
+			}
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(trimmed);
+			} catch {
+				callbacks.onStatus?.("parse_warning", "불완전한 CLI JSON 출력 무시");
+				return;
+			}
+			if (!isPlainObject(parsed)) return;
+			for (const text of extract(parsed)) {
+				if (text) callbacks.onDelta(text);
+			}
+		},
+	};
+}
+
+export function createCodexJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
+		if (frame.type !== "item.completed" || !isPlainObject(frame.item)) return [];
+		const item = frame.item;
+		return item.type === "agent_message" && typeof item.text === "string"
+			? [item.text]
+			: [];
+	});
+}
+
+export function createOpencodeJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
+		const type = typeof frame.type === "string" ? frame.type : "";
+		if (type === "text-delta" || type === "text.delta") {
+			const delta = typeof frame.delta === "string" ? frame.delta : frame.text;
+			return typeof delta === "string" ? [delta] : [];
+		}
+		if (type !== "text") return [];
+		if (isPlainObject(frame.part) && frame.part.type === "text" && typeof frame.part.text === "string") return [frame.part.text];
+		return typeof frame.text === "string" ? [frame.text] : [];
+	});
 }
 
 export function createAgyJsonlLineParser(
@@ -1437,11 +1491,17 @@ export class ExecutionManager {
 		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 
 		const jsonlParser =
-			adapter.id === "agy" && adapter.outputFormat === "jsonl"
-				? createAgyJsonlLineParser(callbacks)
-				: adapter.id === "claude" && adapter.outputFormat === "jsonl"
-					? createClaudeStreamJsonLineParser(callbacks)
-					: undefined;
+			adapter.outputFormat !== "jsonl"
+				? undefined
+				: adapter.id === "agy"
+					? createAgyJsonlLineParser(callbacks)
+					: adapter.id === "claude"
+						? createClaudeStreamJsonLineParser(callbacks)
+						: adapter.id === "codex"
+							? createCodexJsonlLineParser(callbacks)
+							: adapter.id === "opencode"
+								? createOpencodeJsonlLineParser(callbacks)
+								: undefined;
 		const claudeParser =
 			jsonlParser !== undefined && adapter.id === "claude"
 				? (jsonlParser as ClaudeJsonlLineParser)

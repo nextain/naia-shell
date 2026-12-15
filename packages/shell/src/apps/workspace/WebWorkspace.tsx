@@ -485,15 +485,22 @@ export function Directory({
 		(async () => {
 			try {
 				const found: WebWorkspaceEntry[] = [];
-				if (dir) {
+				if (isLocalBridgeWebFsActive()) {
+					const items = await getWebFs().listItems?.(toWebWorkspaceRelPath(path));
+					for (const item of items ?? []) {
+						if (isVisibleWebWorkspaceEntry(item.name, path)) found.push(item);
+					}
+				} else if (dir) {
 					for await (const entry of (dir as EntriesDirectory).values()) {
 						if (!isVisibleWebWorkspaceEntry(entry.name, path)) continue;
 						found.push({ name: entry.name, kind: entry.kind });
 					}
 				}
-				const merged = isKioskDemo()
-					? found
-					: mergeWebBundledSettingsEntries(path, found);
+				// Bridge mode lists the real PC workspace: never inject OPFS bundle entries.
+				const merged =
+					isKioskDemo() || isLocalBridgeWebFsActive()
+						? found
+						: mergeWebBundledSettingsEntries(path, found);
 				const sorted = sortWebWorkspaceEntries(merged, path);
 				if (active) {
 					setEntries(sorted);
@@ -621,7 +628,9 @@ function Folder({
 		let active = true;
 		void (async () => {
 			try {
-				const handle = parent ? await parent.getDirectoryHandle(name) : null;
+				const handle = isLocalBridgeWebFsActive()
+					? null
+					: parent ? await parent.getDirectoryHandle(name) : null;
 				if (active) {
 					setDir(handle);
 					setError(false);
@@ -941,9 +950,13 @@ export default function WebWorkspace() {
 		: importTarget
 			? toWebWorkspaceRelPath(importTarget.path)
 			: "work";
+	const bridgeActive = isLocalBridgeWebFsActive();
 	const readOpfsDeployFiles = useCallback(
 		async (sourcePath: string): Promise<StaticPagesDeploySourceFile[]> => {
-			let baseRoot = root;
+		let baseRoot = root;
+		if (isLocalBridgeWebFsActive()) {
+			throw new Error("web_workspace_publish_unavailable");
+		}
 			if (!baseRoot) {
 				const storageRoot = await navigator.storage.getDirectory();
 				baseRoot = await storageRoot.getDirectoryHandle("naia-adk", {
@@ -954,7 +967,7 @@ export default function WebWorkspace() {
 		},
 		[root],
 	);
-	const importAvailable = Boolean(root && navigator.locks?.request);
+	const importAvailable = !bridgeActive && Boolean(root && navigator.locks?.request);
 	const canWriteNote = showImport && importAvailable && !!importTarget && !importExtensions;
 	const noteOpen = note !== null;
 	const saving = importStatus === "saving";
@@ -1034,9 +1047,10 @@ export default function WebWorkspace() {
 					await ensureKioskAdkBundle(fs).catch(() => {});
 					await seedKioskSlidesWorkspace(fs).catch(() => {});
 				}
+				if (isLocalBridgeWebFsActive()) return null;
 				return navigator.storage.getDirectory();
 			})
-			.then((dir) => dir.getDirectoryHandle("naia-adk", { create: true }))
+			.then((dir) => dir ? dir.getDirectoryHandle("naia-adk", { create: true }) : null)
 			.then((dir) => {
 				if (active) {
 					setRoot(dir);
@@ -1056,7 +1070,21 @@ export default function WebWorkspace() {
 		}
 	}, [file]);
 	useEffect(() => {
-		if (isKioskDemo() || !root || hasAutoOpenedRef.current) return;
+		if (isKioskDemo() || hasAutoOpenedRef.current) return;
+		if (isLocalBridgeWebFsActive()) {
+			hasAutoOpenedRef.current = true;
+			if (file) return;
+			let active = true;
+			void (async () => {
+				const stored = readStoredLastWorkspaceFile();
+				const path = stored ? `work/${stored.replace(/^work\//, "")}` : "work/index.md";
+				if (await getWebFs().exists(path)) {
+					if (active) setFile(`${WEB_ADK_PATH}/${path}`);
+				}
+			})();
+			return () => { active = false; };
+		}
+		if (!root) return;
 		hasAutoOpenedRef.current = true;
 		if (file) return;
 		let active = true;
@@ -1227,19 +1255,21 @@ export default function WebWorkspace() {
 
 	async function createWorkspaceFolder(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (isKioskDemo() || !root || newFolderParent === null) return;
+		if (isKioskDemo() || (!root && !isLocalBridgeWebFsActive()) || newFolderParent === null) return;
 		const validName = validateNewFolderName(newFolderName);
 		if (!validName) {
 			setWorkspaceActionError("올바른 폴더 이름을 입력해 주세요.");
 			return;
 		}
 		try {
-			let parentDir: FileSystemDirectoryHandle = root;
-			const parentSegments = newFolderParent.split("/").filter(Boolean);
-			for (const segment of parentSegments) {
-				parentDir = await parentDir.getDirectoryHandle(segment, { create: true });
+			if (isLocalBridgeWebFsActive()) {
+				await getWebFs().ensureDir([newFolderParent, validName].filter(Boolean).join("/"));
+			} else {
+				let parentDir: FileSystemDirectoryHandle = root!;
+				const parentSegments = newFolderParent.split("/").filter(Boolean);
+				for (const segment of parentSegments) parentDir = await parentDir.getDirectoryHandle(segment, { create: true });
+				await parentDir.getDirectoryHandle(validName, { create: true });
 			}
-			await parentDir.getDirectoryHandle(validName, { create: true });
 			const createdParentRel = newFolderParent;
 			setNewFolderParent(null);
 			setNewFolderName("");
@@ -1263,7 +1293,7 @@ export default function WebWorkspace() {
 		rawTargetFolderRel: string,
 		knownIsDir?: boolean,
 	): Promise<boolean> {
-		if (isKioskDemo() || !root) return false;
+		if (isKioskDemo() || (!root && !isLocalBridgeWebFsActive())) return false;
 		const sourceRelPath = toWebWorkspaceRelPath(rawSourceRelPath);
 		if (!sourceRelPath) return false;
 		if (PROTECTED_WORKSPACE_ROOT_FILES.has(sourceRelPath)) {
@@ -1285,12 +1315,23 @@ export default function WebWorkspace() {
 			setWorkspaceActionError(null);
 			return true;
 		}
+		let isDir = knownIsDir;
 		try {
-			let srcParentDir: FileSystemDirectoryHandle = root;
+			if (isLocalBridgeWebFsActive()) {
+				if (isDir === undefined) isDir = !(await getWebFs().readBytes?.(sourceRelPath));
+				if (isDir) return false;
+				const source = await getWebFs().readBytes?.(sourceRelPath);
+				if (!source) return false;
+				if (targetFolderRel) await getWebFs().ensureDir(targetFolderRel);
+				await getWebFs().writeBytes(destRelPath, source);
+				await getWebFs().removeFile?.(sourceRelPath);
+				setTreeRevision((previous) => previous + 1);
+				return true;
+			}
+			let srcParentDir: FileSystemDirectoryHandle = root!;
 			for (const seg of sourceParts) {
 				srcParentDir = await srcParentDir.getDirectoryHandle(seg);
 			}
-			let isDir = knownIsDir;
 			if (isDir === undefined) {
 				try {
 					await srcParentDir.getDirectoryHandle(leafName);
@@ -1309,7 +1350,7 @@ export default function WebWorkspace() {
 				);
 				return false;
 			}
-			let destParentDir: FileSystemDirectoryHandle = root;
+			let destParentDir: FileSystemDirectoryHandle = root!;
 			if (targetFolderRel) {
 				for (const seg of targetFolderRel.split("/")) {
 					destParentDir = await destParentDir.getDirectoryHandle(seg, {
@@ -1364,7 +1405,7 @@ export default function WebWorkspace() {
 
 	async function submitMoveWorkspaceEntry(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (isKioskDemo() || !root || !moveEntry) return;
+		if (isKioskDemo() || (!root && !isLocalBridgeWebFsActive()) || !moveEntry) return;
 		const ok = await moveWorkspaceEntryByRelPath(
 			moveEntry.relPath,
 			moveDestFolder,
@@ -1378,7 +1419,7 @@ export default function WebWorkspace() {
 
 	async function submitRenameWorkspaceEntry(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (isKioskDemo() || !root || !renameEntry) return;
+		if (isKioskDemo() || (!root && !isLocalBridgeWebFsActive()) || !renameEntry) return;
 		const { relPath: sourceRelPath, isDir } = renameEntry;
 		if (PROTECTED_WORKSPACE_ROOT_FILES.has(sourceRelPath)) {
 			setWorkspaceActionError("보호된 파일은 이름을 변경할 수 없습니다.");
@@ -1402,7 +1443,14 @@ export default function WebWorkspace() {
 		const destRelPath =
 			sourceParts.length > 0 ? `${sourceParts.join("/")}/${validName}` : validName;
 		try {
-			let parentDir: FileSystemDirectoryHandle = root;
+			if (isLocalBridgeWebFsActive()) {
+				const bytes = isDir ? null : await getWebFs().readBytes?.(sourceRelPath);
+				if (!bytes || isDir) return;
+				await getWebFs().writeBytes(destRelPath, bytes);
+				await getWebFs().removeFile?.(sourceRelPath);
+				setRenameEntry(null); setTreeRevision((previous) => previous + 1); return;
+			}
+			let parentDir: FileSystemDirectoryHandle = root!;
 			for (const seg of sourceParts) {
 				parentDir = await parentDir.getDirectoryHandle(seg);
 			}
@@ -1453,7 +1501,7 @@ export default function WebWorkspace() {
 	}
 
 	async function deleteWorkspaceEntry(relPath: string, isDir: boolean) {
-		if (isKioskDemo() || !root || PROTECTED_WORKSPACE_ROOT_FILES.has(relPath)) {
+		if (isKioskDemo() || (!root && !isLocalBridgeWebFsActive()) || PROTECTED_WORKSPACE_ROOT_FILES.has(relPath)) {
 			return;
 		}
 		const confirmed = window.confirm(`${relPath}을(를) 삭제하시겠습니까?`);
@@ -1463,7 +1511,12 @@ export default function WebWorkspace() {
 		const leafName = parts.pop();
 		if (!leafName) return;
 		try {
-			let parentDir: FileSystemDirectoryHandle = root;
+			if (isLocalBridgeWebFsActive()) {
+				if (isDir) await getWebFs().removeDir?.(relPath); else await getWebFs().removeFile?.(relPath);
+				if (file === `${WEB_ADK_PATH}/${relPath}`) setFile("");
+				setTreeRevision((previous) => previous + 1); return;
+			}
+			let parentDir: FileSystemDirectoryHandle = root!;
 			for (const segment of parts) {
 				parentDir = await parentDir.getDirectoryHandle(segment);
 			}

@@ -455,7 +455,8 @@ describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]"
 			"utf8",
 		);
 		const bootCallIdx = mainSrc.indexOf("bootstrapLocalBridgeHashDiscovery()");
-		const webRuntimeIdx = mainSrc.indexOf("bootWebRuntimeAndModel()");
+		// main.tsx invokes it as webAutoInstall.bootWebRuntimeAndModel({ ... }).
+		const webRuntimeIdx = mainSrc.indexOf("bootWebRuntimeAndModel(");
 		const masWorkerIdx = mainSrc.indexOf("ensureMasAgentWorkerStarted()");
 		expect(bootCallIdx).toBeGreaterThan(-1);
 		expect(webRuntimeIdx).toBeGreaterThan(bootCallIdx);

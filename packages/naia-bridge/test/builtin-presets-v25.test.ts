@@ -178,7 +178,7 @@ describe("B-P1-2 §2.5 Builtin CLI Presets (agy/claude/codex/gemini/opencode) & 
 		expect(buildCliArgv("codex", { sessionId: "thr_1" })).toEqual(
 			codex?.buildInvocation({ sessionId: "thr_1" }),
 		);
-		expect(() => buildCliArgv("gemini", { sessionId: "g_1" })).toThrow();
+		expect(buildCliArgv("gemini", { sessionId: "g_1" })).toEqual([]);
 		expect(buildCliArgv("opencode", { sessionId: "oc_1" })).toEqual(
 			opencode?.buildInvocation({ sessionId: "oc_1" }),
 		);
@@ -230,7 +230,7 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { stdin += c; });
 process.stdin.on("end", () => {
   process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "thr_live_88" }) + "\\n");
-  process.stdout.write(JSON.stringify({ type: "message", text: "ARGS:" + JSON.stringify(process.argv.slice(2)) + " STDIN:" + stdin.trim() }));
+  process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "ARGS:" + JSON.stringify(process.argv.slice(2)) + " STDIN:" + stdin.trim() } }));
 });
 `,
 			{ mode: 0o755 },

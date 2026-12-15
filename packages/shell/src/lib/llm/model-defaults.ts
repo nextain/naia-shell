@@ -344,6 +344,7 @@ export const ADAPTER_MODEL_PLACEHOLDERS: Readonly<Record<string, string>> = {
 	agy: "직접 입력 (예: gemini-4-neon-high)",
 	claude: "직접 입력 (예: claude-opus-5-5 / claude-fable-5-2)",
 	codex: "직접 입력 (예: gpt-6.2-sol / gpt-6.2-astra)",
+	opencode: "직접 입력 (예: provider/model)",
 	"local-openai": "직접 입력 (예: Qwen4-35B-A3B-Heretic-Q4_K_M)",
 };
 
@@ -386,6 +387,7 @@ export const ADAPTER_MODEL_PRESETS: Readonly<
 		{ value: "gpt-6-sol", label: "GPT-6-Sol" },
 		{ value: "gpt-6-luna", label: "GPT-6-Luna" },
 	],
+	opencode: [{ value: "", label: "OpenCode 기본 설정 이용" }],
 	"local-openai": [
 		{ value: "", label: "서버 기본 모델 (자동)" },
 		{ value: "Qwen4-35B-A3B-Heretic-Q4_K_M", label: "Qwen4 35B A3B" },

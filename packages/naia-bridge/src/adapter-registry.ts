@@ -412,26 +412,6 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		extractSessionId: (line) => defaultExtractSessionId(line),
 	};
 
-	const gemini: CliAgentAdapter = {
-		id: "gemini",
-		label: "Gemini CLI",
-		command: "gemini",
-		args: ["-p", "", "--output-format", "stream-json"],
-		stdinMode: "text",
-		outputFormat: "jsonl",
-		builtin: true,
-		capabilities: { streaming: true, resume: true, mcp: false },
-		detectBinary: (opts) => resolveCommandBinary("gemini", opts),
-		buildInvocation: (req) => {
-			const argv = ["-p", "", "--output-format", "stream-json"];
-			if (req.sessionId) argv.push("--resume", req.sessionId);
-			if (req.model) argv.push("--model", req.model);
-			return argv;
-		},
-		encodeStdin: (prompt) => prompt,
-		extractSessionId: (line) => defaultExtractSessionId(line),
-	};
-
 	const opencode: CliAgentAdapter = {
 		id: "opencode",
 		label: "OpenCode CLI",
@@ -452,7 +432,7 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		extractSessionId: (line) => defaultExtractSessionId(line),
 	};
 
-	return [agy, claude, codex, gemini, opencode];
+	return [agy, claude, codex, opencode];
 }
 
 export interface CliAdapterRegistryOptions {

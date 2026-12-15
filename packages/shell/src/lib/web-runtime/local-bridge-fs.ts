@@ -6,8 +6,9 @@ import {
 	loadLocalBridgeConfig,
 	resolveBridgeFetch,
 } from "./local-bridge-client";
+import { WEB_ADK_PATH } from "./web-adk-path";
 import type { WebFs } from "./web-fs";
-import { validateAndSplitPath } from "./web-fs";
+import { getWebFs, validateAndSplitPath } from "./web-fs";
 
 export interface LocalBridgeWebFsOptions {
 	baseUrl?: () => string;
@@ -140,11 +141,19 @@ export function createLocalBridgeWebFs(
 		},
 
 		async listEntries(path: string): Promise<string[]> {
-			const norm = path.trim() ? validateAndSplitPath(path).join("/") : "";
-			const res = await callBridge<{ entries?: string[] }>(
+			const norm = path.trim() ? validateAndSplitPath(path).join("/") : "workspace";
+			const res = await callBridge<{ entries?: string[]; items?: Array<{ name: string; kind: "file" | "directory" }> }>(
 				`/v1/fs/list?path=${encodeURIComponent(norm)}`,
 			);
 			return Array.isArray(res.entries) ? res.entries : [];
+		},
+
+		async listItems(path: string): Promise<Array<{ name: string; kind: "file" | "directory" }>> {
+			const norm = path.trim() ? validateAndSplitPath(path).join("/") : "workspace";
+			const res = await callBridge<{ items?: Array<{ name: string; kind: "file" | "directory" }> }>(
+				`/v1/fs/list?path=${encodeURIComponent(norm)}`,
+			);
+			return Array.isArray(res.items) ? res.items : [];
 		},
 
 		async removeFile(path: string): Promise<void> {
@@ -163,4 +172,29 @@ export function createLocalBridgeWebFs(
 			});
 		},
 	};
+}
+
+/**
+ * Bridge-mode workspace file read for previews: resolves an OPFS-style
+ * `opfs://naia-adk/...` path against the PC workspace root without the
+ * `naia-adk/` prefix. Only `work/` and `projects/` are servable.
+ * Lives outside the boot entry chunk; callers load it lazily.
+ */
+export async function readBridgeWorkspaceFile(path: string): Promise<File> {
+	const prefix = `${WEB_ADK_PATH}/`;
+	const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path;
+	const parts = relative.split("/");
+	if (
+		!/^(?:work|projects)\//.test(relative) ||
+		parts.some(
+			(part) => !part || part === "." || part === ".." || part.includes("\\"),
+		)
+	) {
+		throw new Error("web_workspace_invalid_path");
+	}
+	const bytes = await getWebFs().readBytes?.(relative);
+	if (!bytes) throw new DOMException("File not found", "NotFoundError");
+	const buffer = new ArrayBuffer(bytes.byteLength);
+	new Uint8Array(buffer).set(bytes);
+	return new File([buffer], parts[parts.length - 1]);
 }

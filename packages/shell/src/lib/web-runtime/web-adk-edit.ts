@@ -7,7 +7,7 @@ import {
 	splitWebAdkPath,
 } from "./web-adk-policy";
 import { provisionWebAdk } from "./web-adk";
-import { getWebFs } from "./web-fs";
+import { getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 import type { WebFs } from "./web-fs";
 
 /** 방문자가 고친 내용을 OPFS 에 저장한다. 허용 목록 경로·크기 상한을 어기면 던진다. */
@@ -37,6 +37,17 @@ export async function writeWebAdkFile(
 	content: string,
 	fs: WebFs = getWebFs(),
 ): Promise<void> {
+	if (isLocalBridgeWebFsActive()) {
+		const prefix = "opfs://naia-adk/";
+		const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path.startsWith("naia-adk/") ? path.slice("naia-adk/".length) : path;
+		if (!relative || !/^(?:work|projects)\//.test(relative) || relative.split("/").some((part) => !part || part === "." || part === ".." || part.includes("\\"))) {
+			throw new Error("web_workspace_write_not_allowed");
+		}
+		const bytes = new TextEncoder().encode(content);
+		if (bytes.byteLength > WEB_ADK_EDIT_MAX_BYTES) throw new Error("web_workspace_file_too_large");
+		await fs.writeBytes(relative, bytes);
+		return;
+	}
 	if (isKioskDemo()) {
 		await writeKioskAdkFile(path, content, fs);
 		return;

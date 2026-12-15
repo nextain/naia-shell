@@ -7,7 +7,7 @@ import { notifyAxWorkspaceChanged } from "../apps/ax-dashboard/ax-store";
 import { openWebWorkspaceFile } from "../apps/workspace/WebWorkspace";
 import { appRegistry } from "../lib/app-registry";
 import { isWebMode } from "../lib/web-runtime/web-assets";
-import { getWebFs } from "../lib/web-runtime/web-fs";
+import { getWebFs, isLocalBridgeWebFsActive } from "../lib/web-runtime/web-fs";
 import { useAppStore } from "../stores/app";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 
@@ -252,7 +252,71 @@ function openFileInWorkspace(path: string): void {
 }
 
 function openWebWorkspaceWorkPath(normalizedWorkPath: string): void {
-	openFileInWorkspace(`naia-adk/${normalizedWorkPath}`);
+	openFileInWorkspace(isLocalBridgeWebFsActive() ? normalizedWorkPath : `naia-adk/${normalizedWorkPath}`);
+}
+
+/**
+ * Bridge-mode path opener: workspace-relative paths (./foo.ts, sub/bar.md,
+ * docs/note.md) resolve against the PC workspace root as-is — the OPFS
+ * docs/→work/docs/ alias rewrite never applies here. Unopenable external
+ * local paths (file://, D:/..., ../...) fall back to clipboard copy.
+ */
+export function extractBridgeWorkspaceRelPath(raw: string | undefined): string | null {
+	if (!raw) return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	let pathPart = trimmed.split(/[?#]/, 1)[0] ?? "";
+	if (/^https?:\/\//i.test(trimmed)) {
+		let url: URL;
+		try {
+			url = new URL(trimmed);
+		} catch {
+			return null;
+		}
+		const host = url.hostname.toLowerCase();
+		const sameOrigin =
+			typeof window !== "undefined" &&
+			window.location?.origin &&
+			url.origin === window.location.origin;
+		if (host !== "naia.land" && !host.endsWith(".naia.land") && !sameOrigin) {
+			return null;
+		}
+		pathPart = url.pathname;
+	} else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+		return null;
+	}
+	let rel = pathPart.replace(/^(?:\.\/|\/+)/, "");
+	try {
+		rel = decodeURIComponent(rel);
+	} catch {
+		return null;
+	}
+	if (rel.startsWith("naia-adk/")) rel = rel.slice("naia-adk/".length);
+	if (rel.startsWith("workspace/")) rel = rel.slice("workspace/".length);
+	if (
+		!rel ||
+		rel.includes("\\") ||
+		rel.includes("\0") ||
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in paths
+		/[\x00-\x1f\x7f<>:"|?*;]/.test(rel) ||
+		rel.split("/").some((part) => !part || part === "." || part === "..")
+	) {
+		return null;
+	}
+	return rel;
+}
+
+async function tryOpenBridgeRelativePath(raw: string): Promise<boolean> {
+	if (!isLocalBridgeWebFsActive()) return false;
+	const path = extractBridgeWorkspaceRelPath(raw);
+	if (!path) return false;
+	try {
+		if (!(await getWebFs().exists(path))) return false;
+		openFileInWorkspace(path);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 const CODE_FILE_EXTENSIONS: Record<string, string> = {
@@ -286,6 +350,17 @@ async function openCodeInWorkspace(
 		const isHtml = extension === "html";
 		const scope = isHtml ? "vibe" : "docs";
 		const relPath = `work/${scope}/naia-code-${Date.now()}.${extension}`;
+		// Bridge mode writes straight to the PC workspace root: no naia-adk/ prefix.
+		if (isLocalBridgeWebFsActive()) {
+			await getWebFs().writeBytes(relPath, code);
+			notifyAxWorkspaceChanged({
+				scope,
+				action: "write",
+				path: relPath,
+			});
+			openFileInWorkspace(relPath);
+			return;
+		}
 		const opfsPath = `naia-adk/${relPath}`;
 		await getWebFs().writeBytes(opfsPath, code);
 		notifyAxWorkspaceChanged({
@@ -317,6 +392,12 @@ function processFilePaths(text: string): ReactNode[] {
 				data-usage-event="chat-markdown.open-file-in-workspace-1.click"
 				onClick={() => {
 					if (isWebMode()) {
+						if (isLocalBridgeWebFsActive()) {
+							void tryOpenBridgeRelativePath(part).then((opened) => {
+								if (!opened) void copyLocalPathToClipboard(part);
+							});
+							return;
+						}
 						const workPath = extractWebWorkspacePathFromHref(part);
 						if (workPath) {
 							openWebWorkspaceWorkPath(workPath);
@@ -337,6 +418,31 @@ const components: Components = {
 	a({ href, children, ...props }) {
 		if (typeof href === "string" && href.startsWith(LOCAL_PATH_HREF_PREFIX)) {
 			const localPath = decodeLocalPathHref(href);
+			// Bridge mode: a chat path that resolves under the PC workspace
+			// opens in the viewer; anything else stays a safe clipboard copy.
+			if (
+				isWebMode() &&
+				isLocalBridgeWebFsActive() &&
+				extractBridgeWorkspaceRelPath(localPath)
+			) {
+				return (
+					<button
+						type="button"
+						className="chat-file-deeplink"
+						data-usage-event="chat-markdown.open-file-in-workspace-1.click"
+						title={`워크스페이스에서 열기: ${localPath}`}
+						onClick={(event) => {
+							event.preventDefault();
+							event.stopPropagation();
+							void tryOpenBridgeRelativePath(localPath).then((opened) => {
+								if (!opened) void copyLocalPathToClipboard(localPath);
+							});
+						}}
+					>
+						{children}
+					</button>
+				);
+			}
 			return (
 				<LocalPathLinkButton localPath={localPath}>
 					{children}
@@ -356,6 +462,26 @@ const components: Components = {
 		const workPath = extractWebWorkspacePathFromHref(href);
 		if (workPath) {
 			if (isWebMode()) {
+				// Bridge mode resolves the raw href against the PC workspace
+				// root without the OPFS docs/→work/docs/ alias rewrite.
+				if (isLocalBridgeWebFsActive()) {
+					const bridgeRel =
+						extractBridgeWorkspaceRelPath(href) ?? workPath;
+					return (
+						<a
+							{...props}
+							href={href}
+							onClick={(event) => {
+								event.preventDefault();
+								void tryOpenBridgeRelativePath(bridgeRel).then((opened) => {
+									if (!opened) void copyLocalPathToClipboard(href);
+								});
+							}}
+						>
+							{children}
+						</a>
+					);
+				}
 				return (
 					<a
 						{...props}
@@ -409,9 +535,48 @@ const components: Components = {
 							children.every((c) => typeof c === "string")
 						? children.join("")
 						: null;
-			const inlinePath = rawInline
-				? extractWebWorkspacePathFromInlineCode(rawInline)
-				: null;
+			// Bridge mode resolves the raw inline path against the PC
+			// workspace root without the OPFS docs/→work/docs/ alias rewrite.
+			if (isLocalBridgeWebFsActive() && rawInline) {
+				const bridgeRel = extractBridgeWorkspaceRelPath(rawInline);
+				const lastSeg = bridgeRel?.split("/").pop() ?? "";
+				const looksLikeFile =
+					!!bridgeRel &&
+					/\.[\dA-Za-z]{1,10}$/.test(lastSeg) &&
+					lastSeg.lastIndexOf(".") > 0;
+				if (bridgeRel && looksLikeFile) {
+					return (
+						<button
+							type="button"
+							className="chat-file-deeplink"
+							data-usage-event="chat-markdown.open-file-in-workspace-1.click"
+							style={{
+								background: "none",
+								border: "none",
+								padding: 0,
+								margin: 0,
+								font: "inherit",
+								color: "inherit",
+								cursor: "pointer",
+								display: "inline",
+								textAlign: "left",
+							}}
+							onClick={() => {
+								void tryOpenBridgeRelativePath(bridgeRel).then((opened) => {
+									if (!opened) void copyLocalPathToClipboard(rawInline);
+								});
+							}}
+							title="파일 탐색기에서 열기"
+						>
+							<code style={{ cursor: "pointer" }}>{children}</code>
+						</button>
+					);
+				}
+			}
+			const inlinePath =
+				!isLocalBridgeWebFsActive() && rawInline
+					? extractWebWorkspacePathFromInlineCode(rawInline)
+					: null;
 			if (inlinePath) {
 				return (
 					<button

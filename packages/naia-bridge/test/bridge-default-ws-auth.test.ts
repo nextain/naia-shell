@@ -71,10 +71,9 @@ describe("R4/R2/R3 bridge status, auth failure, adapter preflight", () => {
 		});
 		const { adapters } = (await res.json()) as { adapters: Array<{ id: string; available: boolean; auth?: string }> };
 		const claude = adapters.find((a) => a.id === "claude");
-		const gemini = adapters.find((a) => a.id === "gemini");
 		expect(claude?.available).toBe(true);
 		expect(["ok", "expired", "unknown"]).toContain(claude?.auth);
-		expect(gemini?.available).toBe(false);
+		expect(adapters.some((a) => a.id === "gemini")).toBe(false);
 	});
 
 	it("missing CLI adapter returns adapter_unavailable before any approval request is created", async () => {

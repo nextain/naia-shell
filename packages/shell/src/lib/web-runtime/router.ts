@@ -77,6 +77,15 @@ async function listWebWorkspaceDirEntries(rawParent: unknown): Promise<
 > {
 	const fs = getWebFs();
 	const { opfsPath, displayPrefix } = normalizeWebListParent(rawParent);
+	if (isLocalBridgeWebFsActive() && fs.listItems) {
+		const rel = rawParent === WEB_ADK_PATH || rawParent === WEB_ADK_OPFS_DIR || !rawParent || rawParent === "/" ? "workspace" : String(rawParent ?? "").replace(/^\/+/, "").replace(/^opfs:\/\/naia-adk\//, "").replace(/^naia-adk\//, "");
+		const items = await fs.listItems(rel);
+		return items.filter((item) => !item.name.startsWith(".")).map((item) => ({
+			name: item.name,
+			path: `${rel || ""}${rel ? "/" : ""}${item.name}`,
+			is_dir: item.kind === "directory",
+		})).sort((a, b) => a.is_dir === b.is_dir ? a.name.localeCompare(b.name) : a.is_dir ? -1 : 1);
+	}
 	const names = ((await fs.listEntries?.(opfsPath)) ?? []).filter(
 		(name) => !name.startsWith("."),
 	);

@@ -37,6 +37,8 @@ import {
 	useUiPreference,
 } from "../../lib/ui-preferences";
 import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
+import { isLocalBridgeWebFsActive } from "../../lib/web-runtime/web-fs";
+import { getWebFs } from "../../lib/web-runtime/web-fs";
 import {
 	getWebAdkStatus,
 	subscribeWebAdkStatus,
@@ -436,9 +438,16 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 		setLoadError(null);
 		const load = async () => {
 			if (isMarkdownFile(thisPath)) {
-				const size = await invoke<number>("workspace_file_size", {
-					path: thisPath,
-				});
+				if (isLocalBridgeWebFsActive()) {
+					const relative = thisPath.replace(/^opfs:\/\/naia-adk\//, "");
+					const text = await getWebFs().readText(relative);
+					if (text === null) throw new Error("web_workspace_file_not_found");
+					if (new TextEncoder().encode(text).byteLength > 5 * 1024 * 1024) {
+						throw new Error(t("g1b.editorMarkdownLimit"));
+					}
+					return text;
+				}
+				const size = await invoke<number>("workspace_file_size", { path: thisPath });
 				if (typeof size === "number" && size > 5 * 1024 * 1024) {
 					throw new Error(t("g1b.editorMarkdownLimit"));
 				}
@@ -500,7 +509,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 			setSaving(true);
 			setSaveError("");
 			try {
-				await invoke("workspace_write_file", { path: filePath, content: text });
+				if (isLocalBridgeWebFsActive()) {
+					await getWebFs().writeBytes(filePath.replace(/^opfs:\/\/naia-adk\//, ""), text);
+				} else {
+					await invoke("workspace_write_file", { path: filePath, content: text });
+				}
 				Logger.info("Editor", "File saved", { path: filePath });
 			} catch (e) {
 				setSaveError(String(e));

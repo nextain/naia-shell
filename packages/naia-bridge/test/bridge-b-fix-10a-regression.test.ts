@@ -9,6 +9,7 @@ import { PairingStore } from "../src/pairing.js";
 import { createRelayBridgeClient } from "../src/relay-client.js";
 import { generateBridgeIdentity } from "../src/relay-protocol.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
+import { createBuiltinCliPresets } from "../src/adapter-registry.js";
 import { TEXT_RUNNER_ADAPTER_ID, createRegistryWithTextRunner } from "./text-runner-adapter.js";
 
 async function pairAndGetToken(port: number, pairingCode: string): Promise<string> {
@@ -60,7 +61,9 @@ let mcpConfig = null;
 if (mcpIdx >= 0 && args[mcpIdx + 1]) {
   mcpConfig = JSON.parse(fs.readFileSync(args[mcpIdx + 1], "utf8"));
 }
-process.stdin.resume();
+let stdin = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { stdin += chunk; });
 process.stdin.on("end", () => {
   process.stdout.write(JSON.stringify({
     args,
@@ -73,12 +76,16 @@ process.stdin.on("end", () => {
 			{ mode: 0o755 },
 		);
 
+		const codexPreset = createBuiltinCliPresets().find((preset) => preset.id === "codex");
+		if (!codexPreset) throw new Error("builtin codex preset missing");
+		const registry = createRegistryWithTextRunner();
+		registry.register({ ...codexPreset, outputFormat: "text" });
 		const mgr = new ExecutionManager({
 			workspaceAllow: [workspaceDir],
 			mcpStateDir: stateDir,
-			adapterRegistry: createRegistryWithTextRunner(),
+			adapterRegistry: registry,
 			resolveCliBin: (id) =>
-				(id === TEXT_RUNNER_ADAPTER_ID || id === "codex" || id === "gemini" ? inspectBin : null),
+				(id === TEXT_RUNNER_ADAPTER_ID || id === "codex" ? inspectBin : null),
 		});
 
 		// 1. text-runner (claude-shaped invocation) gets --mcp-config <tmpJson> + NAIA_MCP_ENTRY, and tmpJson is cleaned up after exit
@@ -129,23 +136,13 @@ process.stdin.on("end", () => {
 		expect(codexInfo.args[codexInfo.args.length - 1]).toBe("-");
 		expect(codexInfo.envEntry).toBe(resolved);
 
-		// 3. gemini (capabilities.mcp === false) does NOT get MCP injection
-		let geminiOut = "";
+		// Retired CLI IDs are rejected rather than falling back to generic argv.
+		const retiredErrors: string[] = [];
 		await mgr.runChatTurn(
-			{ requestId: "mcp-gemini-1", adapter: "gemini", prompt: "hi", cwd: workspaceDir },
-			{
-				onDelta: (t) => {
-					geminiOut += t;
-				},
-				onDone: () => {},
-				onError: (c, m) => {
-					throw new Error(`${c}: ${m}`);
-				},
-			},
+			{ requestId: "retired-cli-1", adapter: "gemini", prompt: "hi", cwd: workspaceDir },
+			{ onDelta: () => {}, onDone: () => {}, onError: (code) => retiredErrors.push(code) },
 		);
-		const geminiInfo = JSON.parse(geminiOut) as { args: string[]; envEntry: string | null };
-		expect(geminiInfo.args).not.toContain("--mcp-config");
-		expect(geminiInfo.envEntry).toBeNull();
+		expect(retiredErrors).toContain("invalid_adapter");
 	});
 
 	it("[C2] gates /v1/fs/{write,remove-file,remove-dir} with 202 approval and blocks session_exact on destructive exec", async () => {
@@ -490,7 +487,9 @@ process.stdin.on("end", () => {
 		await fs.writeFile(
 			mockCli,
 			`#!/usr/bin/env node
-process.stdin.resume();
+let stdin = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { stdin += chunk; });
 process.stdin.on("end", () => { process.stdout.write("audit-ok"); });
 `,
 			{ mode: 0o755 },

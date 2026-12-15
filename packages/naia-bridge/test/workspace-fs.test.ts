@@ -86,9 +86,11 @@ describe("naia-bridge /v1/fs/* workspace filesystem API", () => {
 		const listRes = await fetch(`${baseUrl}/v1/fs/list?path=work/docs`, {
 			headers: auth,
 		});
-		expect(((await listRes.json()) as { entries: string[] }).entries).toEqual([
+		const listJson = (await listRes.json()) as { entries: string[]; items: Array<{ name: string; kind: string }> };
+		expect(listJson.entries).toEqual([
 			"hello.txt",
 		]);
+		expect(listJson.items).toContainEqual({ name: "hello.txt", kind: "file" });
 
 		// 4. Security: path traversal must be rejected (403)
 		const travRes = await fetch(

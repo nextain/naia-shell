@@ -42,6 +42,7 @@ export interface WebFs {
 	ensureDir(path: string): Promise<void>;
 	/** 디렉토리 직속 항목 이름 목록. 디렉토리가 없으면 빈 배열. */
 	listEntries?(path: string): Promise<string[]>;
+	listItems?(path: string): Promise<Array<{ name: string; kind: "file" | "directory" }>>;
 	/** 파일 삭제. 이미 없으면 무시. */
 	removeFile?(path: string): Promise<void>;
 	/** 디렉토리를 안의 것까지 삭제. 이미 없으면 무시. */

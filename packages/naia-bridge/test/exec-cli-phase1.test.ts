@@ -39,7 +39,7 @@ describe("NAIA Bridge Phase 1: CLI relay flags, sessionId, and opt-in /v1/exec",
 		await fs.rm(outsideDir, { recursive: true, force: true });
 	});
 
-	it("builds safe headless CLI argv for claude/codex/agy/gemini with opt-in autoApprove and sessionId", () => {
+	it("builds safe headless CLI argv for claude/codex/agy with opt-in autoApprove and sessionId", () => {
 		expect(buildCliArgv("claude", { model: "sonnet", sessionId: "sess_01-a", autoApprove: true }, { allowAutoApprove: false })).toEqual([
 			"-p",
 			"--output-format",
@@ -78,14 +78,7 @@ describe("NAIA Bridge Phase 1: CLI relay flags, sessionId, and opt-in /v1/exec",
 			"--model",
 			"gemini-pro",
 		]);
-		expect(buildCliArgv("gemini", { model: "gemini-2.5" })).toEqual([
-			"-p",
-			"",
-			"--output-format",
-			"stream-json",
-			"--model",
-			"gemini-2.5",
-		]);
+		expect(buildCliArgv("gemini", { model: "gemini-2.5" })).toEqual(["--model", "gemini-2.5"]);
 	});
 
 	it("validates sessionId strictly to block flag/shell injection", () => {
@@ -96,13 +89,12 @@ describe("NAIA Bridge Phase 1: CLI relay flags, sessionId, and opt-in /v1/exec",
 		expect(validateSessionId("a".repeat(129))).toBe(false);
 	});
 
-	it("detects gemini CLI and llama.cpp local-openai candidate", async () => {
+	it("omits Gemini CLI and detects llama.cpp local-openai candidate", async () => {
 		const adapters = await detectAdapters({
-			resolveCliBin: (id) => (id === "gemini" || id === "claude" ? `/usr/bin/${id}` : null),
+			resolveCliBin: (id) => (id === "agy" || id === "claude" ? `/usr/bin/${id}` : null),
 			probeEndpoint: async (ep) => ep.includes("8080"),
 		});
-		const gemini = adapters.find((a) => a.id === "gemini");
-		expect(gemini?.available).toBe(true);
+		expect(adapters.some((a) => a.id === "gemini")).toBe(false);
 		const localOpenAi = adapters.find((a) => a.id === "local-openai");
 		const llamaCpp = localOpenAi?.candidates?.find((c) => c.name === "llama.cpp");
 		expect(llamaCpp).toEqual({ name: "llama.cpp", endpoint: "http://127.0.0.1:8080", available: true });

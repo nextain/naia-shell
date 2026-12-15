@@ -75,6 +75,7 @@ function getDefaultAiEngineOptions(): Array<{ id: string; label: string }> {
 		{ id: "agy", label: "Antigravity (agy)" },
 		{ id: "claude", label: "Claude Code (claude)" },
 		{ id: "codex", label: "Codex (codex)" },
+		{ id: "opencode", label: "OpenCode (opencode)" },
 		{ id: "local-openai", label: t("localBridge.localLlmEngine") },
 	];
 }
@@ -87,8 +88,8 @@ function getBuiltinEngineLabel(id: string): string | undefined {
 			return "Claude Code (claude)";
 		case "codex":
 			return "Codex (codex)";
-		case "gemini":
-			return "Gemini CLI (gemini)";
+		case "opencode":
+			return "OpenCode (opencode)";
 		case "local-openai":
 			return t("localBridge.localLlmEngine");
 		default:
@@ -1124,10 +1125,13 @@ export function LocalBridgeSettingsSection({
 								const adapterKey = (
 									config.adapter === "ssh" ? "agy" : config.adapter
 								) as LocalAiEngineAdapter;
-								const fallbackPresets = MODEL_PRESETS[adapterKey] ?? [];
-								const defaultOpt = fallbackPresets[0] ?? {
+					const fallbackPresets = MODEL_PRESETS[adapterKey] ?? [];
+					const defaultOpt = fallbackPresets.find((preset) => preset.value === "") ?? {
 									value: "",
-									label: "기본 모델 (자동)",
+						label:
+							adapterKey === "opencode"
+								? "OpenCode 기본 설정 이용"
+								: "기본 모델 (자동)",
 								};
 								const presets =
 									liveModels.length > 0
@@ -1138,7 +1142,10 @@ export function LocalBridgeSettingsSection({
 													label: m.label,
 												})),
 											]
-										: fallbackPresets;
+						: [
+							defaultOpt,
+							...fallbackPresets.filter((preset) => preset.value !== ""),
+						];
 								const currentVal = (config.model ?? "").trim();
 								const isPreset = presets.some((p) => p.value === currentVal);
 								const selectVal =

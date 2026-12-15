@@ -268,6 +268,26 @@ export function workspaceListEntries(rootDir: string, relPath: string): string[]
 	}
 }
 
+export function workspaceListItems(
+	rootDir: string,
+	relPath: string,
+): Array<{ name: string; kind: "file" | "directory" }> {
+	const target = resolveSafeWorkspacePath(rootDir, relPath, { allowRoot: true });
+	try {
+		if (!fs.statSync(target).isDirectory()) return [];
+		return fs.readdirSync(target, { withFileTypes: true })
+			.filter((entry) => entry.isFile() || entry.isDirectory())
+			.map((entry) => ({
+				name: entry.name,
+				kind: entry.isDirectory() ? "directory" as const : "file" as const,
+			}))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	} catch (err: unknown) {
+		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+		throw err;
+	}
+}
+
 export function workspaceRemoveFile(rootDir: string, relPath: string): void {
 	const target = resolveSafeWorkspacePath(rootDir, relPath);
 	try {

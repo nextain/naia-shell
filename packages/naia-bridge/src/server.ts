@@ -79,7 +79,7 @@ import {
 	WorkspaceFsError,
 	workspaceEnsureDir,
 	workspaceExists,
-	workspaceListEntries,
+	workspaceListItems,
 	workspaceReadBytes,
 	workspaceRemoveDir,
 	workspaceRemoveFile,
@@ -1191,9 +1191,11 @@ export async function createBridgeServer(
 				}
 				if (method === "GET" && fsPath === "/v1/fs/list") {
 					const rel = url.searchParams.get("path") ?? "";
+					const items = workspaceListItems(workspaceRoot, rel);
 					sendJson(res, 200, {
 						ok: true,
-						entries: workspaceListEntries(workspaceRoot, rel),
+						entries: items.map((item) => item.name),
+						items,
 					});
 					return;
 				}

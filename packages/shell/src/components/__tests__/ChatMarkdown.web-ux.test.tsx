@@ -24,11 +24,14 @@ vi.mock("../../lib/web-runtime/web-assets", async (importOriginal) => {
 	};
 });
 
-vi.mock("../../lib/web-runtime/web-fs", () => ({
-	getWebFs: () => ({
-		writeBytes: writeBytesMock,
-	}),
-}));
+vi.mock("../../lib/web-runtime/web-fs", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../lib/web-runtime/web-fs")>();
+	return {
+		...actual,
+		getWebFs: () => ({ writeBytes: writeBytesMock }),
+	};
+});
 
 vi.mock("../../apps/ax-dashboard/ax-store", async (importOriginal) => {
 	const actual =

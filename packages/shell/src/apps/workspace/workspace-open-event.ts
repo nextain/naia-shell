@@ -1,4 +1,5 @@
 import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
+import { isLocalBridgeWebFsActive } from "../../lib/web-runtime/web-fs";
 
 export const WEB_WORKSPACE_OPEN_FILE_EVENT = "naia-web-workspace-open-file";
 let pendingOpenFilePath: string | null = null;
@@ -16,8 +17,12 @@ export function normalizeKioskWorkspaceFilePath(rawPath: string): string {
 	if (rel.startsWith("naia-adk/")) {
 		rel = rel.slice("naia-adk/".length);
 	}
-	if (rel.startsWith("vibe/") || rel.startsWith("docs/")) {
-		rel = `work/${rel}`;
+	// Bridge mode addresses the PC workspace root directly: keep docs//vibe/
+	// as-is instead of rewriting to the OPFS work/ aliases.
+	if (!isLocalBridgeWebFsActive()) {
+		if (rel.startsWith("vibe/") || rel.startsWith("docs/")) {
+			rel = `work/${rel}`;
+		}
 	}
 	return `${WEB_ADK_PATH}/${rel}`;
 }
