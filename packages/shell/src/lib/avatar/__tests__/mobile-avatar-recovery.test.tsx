@@ -205,6 +205,44 @@ describe("VideoAvatarCanvas error auto-recovery (RED)", () => {
 		expect(startSpy).toHaveBeenCalledTimes(3);
 		startSpy.mockRestore();
 	});
+
+	it("(f) consumes a single recovery attempt for one mobile tap (pointerdown + touchstart)", async () => {
+		const { VideoAvatarCanvas } = await import("../../../components/VideoAvatarCanvas");
+		// Slow decoder failure: the recovery remount commits "prebaked"
+		// before failing, so the error effect re-subscribes and the
+		// remaining budget is observable via a foreground return.
+		vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
+			() =>
+				new Promise<never>((_, reject) =>
+					setTimeout(() => reject(new Error("decoder failed")), 100),
+				),
+		);
+		const startSpy = vi.spyOn(PrebakedAvatarRenderer.prototype, "start");
+		const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+		const modeOf = () =>
+			container
+				.querySelector("[data-video-avatar]")
+				?.getAttribute("data-video-avatar-mode");
+		await vi.waitFor(() => expect(modeOf()).toBe("error"));
+		expect(startSpy).toHaveBeenCalledTimes(1);
+
+		setDocumentHidden(false);
+		// A single mobile tap fires pointerdown + touchstart back-to-back
+		// before React's effect cleanup runs: only one attempt may be spent.
+		document.dispatchEvent(new Event("pointerdown"));
+		document.dispatchEvent(new Event("touchstart"));
+		await vi.waitFor(() => expect(startSpy).toHaveBeenCalledTimes(2));
+
+		// The remount commits before the slow failure lands, then fails back
+		// to error with a fresh per-cycle guard.
+		await vi.waitFor(() => expect(modeOf()).toBe("prebaked"));
+		await vi.waitFor(() => expect(modeOf()).toBe("error"));
+
+		// One attempt must remain for the foreground return.
+		document.dispatchEvent(new Event("visibilitychange"));
+		await vi.waitFor(() => expect(startSpy).toHaveBeenCalledTimes(3));
+		startSpy.mockRestore();
+	});
 });
 
 describe("deleted OPFS theme background fallback (RED)", () => {
@@ -262,5 +300,69 @@ describe("deleted OPFS theme background fallback (RED)", () => {
 		await expect(load(user, [])).resolves.toBe(
 			`/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`,
 		);
+	});
+
+	it("(g) rejects an unlisted OPFS path when the caller passes a non-empty allowlist", async () => {
+		const mod = (await import("../../character-theme")) as Record<string, unknown>;
+		const load = mod.loadWebThemeBackgroundUrl as (
+			requested: string | undefined,
+			extra: readonly string[],
+		) => Promise<string>;
+		vi.stubGlobal(
+			"URL",
+			class extends URL {
+				static createObjectURL = vi.fn(() => "blob:allowlist-probe");
+				static revokeObjectURL = vi.fn();
+			},
+		);
+		const fileHandle = (name: string) => ({
+			getFile: async () =>
+				new File(["background-bytes"], name, { type: "image/png" }),
+		});
+		const background = {
+			kind: "directory",
+			name: "background",
+			getFileHandle: async (name: string) => fileHandle(name),
+		};
+		const settings = {
+			kind: "directory",
+			name: "naia-settings",
+			getDirectoryHandle: async (part: string) => {
+				if (part !== "background")
+					throw new DOMException("missing", "NotFoundError");
+				return background;
+			},
+		};
+		const adk = {
+			kind: "directory",
+			name: "naia-adk",
+			getDirectoryHandle: async (sub: string) => {
+				if (sub !== "naia-settings")
+					throw new DOMException("missing", "NotFoundError");
+				return settings;
+			},
+		};
+		const root = {
+			kind: "directory",
+			name: "",
+			getDirectoryHandle: async (part: string) => {
+				if (part !== "naia-adk")
+					throw new DOMException("missing", "NotFoundError");
+				return adk;
+			},
+		};
+		vi.stubGlobal("navigator", {
+			storage: { getDirectory: async () => root },
+		});
+		const listed = "opfs://naia-adk/naia-settings/background/listed.png";
+		const unlisted = "opfs://naia-adk/naia-settings/background/unlisted.png";
+		// Explicit non-empty allowlist: the unlisted path must fall back even
+		// though its OPFS file exists.
+		await expect(load(unlisted, [listed])).resolves.toBe(
+			`/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`,
+		);
+		// The listed entry and the default empty allowlist still resolve.
+		await expect(load(listed, [listed])).resolves.toBe("blob:allowlist-probe");
+		await expect(load(unlisted, [])).resolves.toBe("blob:allowlist-probe");
 	});
 });

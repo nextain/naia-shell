@@ -282,6 +282,32 @@ describe("PrebakedAvatarRenderer", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("defers a hidden-tab desktop loop failure to foreground return instead of reporting it", async () => {
+		Object.defineProperty(document, "hidden", {
+			value: true,
+			configurable: true,
+		});
+		const failure = vi.fn();
+		const renderer = new PrebakedAvatarRenderer({
+			manifest: baseManifest(),
+			locale: "ko-KR",
+			resolveAssetUrl: async (p) => `blob:${p}`,
+			onPlaybackFailure: failure,
+		});
+		const video = makeVideo();
+		vi.mocked(video.play).mockRejectedValue(
+			new DOMException("play() failed", "NotAllowedError"),
+		);
+		renderer.start(video, document.createElement("canvas"));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(failure).not.toHaveBeenCalled();
+		renderer.stop();
+		Object.defineProperty(document, "hidden", {
+			value: false,
+			configurable: true,
+		});
+	});
+
 	it("records decoder state without source paths and reports failure", async () => {
 		const warn = vi.spyOn(Logger, "warn");
 		const failure = vi.fn();
