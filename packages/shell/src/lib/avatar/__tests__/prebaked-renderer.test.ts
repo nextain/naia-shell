@@ -16,6 +16,16 @@ import {
 	containRect,
 } from "../prebaked-renderer";
 
+// Foreground contract: genuine playback/decoder errors fail fast only when the
+// tab is visible. jsdom defaults document.hidden to true, so pin foreground
+// for the pre-existing suites (background deferral is covered separately).
+beforeEach(() => {
+	Object.defineProperty(document, "hidden", {
+		value: false,
+		configurable: true,
+	});
+});
+
 describe("containRect", () => {
 	it("letterboxes a portrait source inside a wider target", () => {
 		const rect = containRect(200, 100, 100, 200);

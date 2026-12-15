@@ -160,6 +160,9 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	const setLoaded = useAvatarStore((state) => state.setLoaded);
 	const [mode, setMode] = useState<Mode>("loading");
 	const [error, setError] = useState("");
+	// Foreground/touch auto-recovery while mode === "error": at most 2 remounts.
+	const [recoveryTick, setRecoveryTick] = useState(0);
+	const recoveryAttemptRef = useRef(0);
 	const [manifest, setManifest] = useState<NvaManifest | null>(null);
 	const [bundleDir, setBundleDir] = useState("");
 	const [webArchive, setWebArchive] = useState<LoadedWebNvaArchive | null>(
@@ -496,6 +499,21 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	}, [canvas, manifest]);
 
 	useEffect(() => {
+		recoveryAttemptRef.current = 0;
+	}, [nvaModel, manifest]);
+
+	// Successful playback clears the recovery budget: only a renderer that
+	// stays healthy past the stability window earns fresh retries, so the
+	// transient "prebaked" set synchronously on every remount cannot reset it.
+	useEffect(() => {
+		if (mode !== "prebaked") return;
+		const timer = setTimeout(() => {
+			recoveryAttemptRef.current = 0;
+		}, 2000);
+		return () => clearTimeout(timer);
+	}, [mode]);
+
+	useEffect(() => {
 		if (!video || !canvas || !manifest || !bundleDir) return;
 		syncAvatarCanvasBufferSize(canvas, manifest, zoomRef.current);
 		const urls = new Map<string, string>();
@@ -687,7 +705,35 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			for (const url of urls.values())
 				if (url.startsWith("blob:")) URL.revokeObjectURL(url);
 		};
-	}, [video, canvas, manifest, bundleDir, webArchive, nvaModel, setLoaded]);
+	}, [video, canvas, manifest, bundleDir, webArchive, nvaModel, setLoaded, recoveryTick]);
+
+	// While playback failed (mode === "error"), a foreground return or user
+	// gesture retries the renderer by remounting — at most twice, so a truly
+	// broken bundle cannot loop forever.
+	useEffect(() => {
+		if (mode !== "error") return;
+		const tryRecover = () => {
+			if (recoveryAttemptRef.current >= 2) return;
+			recoveryAttemptRef.current += 1;
+			setRecoveryTick((n) => n + 1);
+		};
+		const onForeground = () => {
+			if (typeof document !== "undefined" && !document.hidden) tryRecover();
+		};
+		const onGesture = () => {
+			tryRecover();
+		};
+		document.addEventListener("visibilitychange", onForeground);
+		window.addEventListener("pageshow", onForeground);
+		document.addEventListener("pointerdown", onGesture);
+		document.addEventListener("touchstart", onGesture);
+		return () => {
+			document.removeEventListener("visibilitychange", onForeground);
+			window.removeEventListener("pageshow", onForeground);
+			document.removeEventListener("pointerdown", onGesture);
+			document.removeEventListener("touchstart", onGesture);
+		};
+	}, [mode]);
 
 	useEffect(() => {
 		if (!video) return;

@@ -160,6 +160,14 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private tail = Promise.resolve();
 	private raf = 0;
 	private removeVisibilityListener: (() => void) | null = null;
+	private removePageShowListener: (() => void) | null = null;
+	/**
+	 * Holds a clip/decoder failure that fired while the tab was hidden (mobile
+	 * browsers release the hardware decoder in the background). The failure is
+	 * deferred instead of reported, and the idle clip restarts on foreground
+	 * return.
+	 */
+	private pendingForegroundRecovery = false;
 	private running = false;
 	private playbackTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
 	private speechStage: SpeechStageLike | null = null;
@@ -190,6 +198,17 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	private failMedia(reason: string): void {
 		if (this.disposed || this.mediaFailed) return;
+		if (typeof document !== "undefined" && document.hidden === true) {
+			// Background tab: the OS may have released the hardware decoder
+			// (mobile). Hold the failure and recover on foreground return
+			// instead of ending the avatar permanently.
+			this.pendingForegroundRecovery = true;
+			Logger.warn("PrebakedAvatarRenderer", "media fallback deferred to foreground", {
+				reason,
+				...this.mediaDiagnostics(this.video),
+			});
+			return;
+		}
 		this.mediaFailed = true;
 		Logger.warn("PrebakedAvatarRenderer", "media fallback", {
 			reason,
@@ -1664,6 +1683,24 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			this.raf = requestAnimationFrame(draw);
 		};
 		if (typeof document !== "undefined") {
+			const resumeForegroundPlayback = () => {
+				if (!this.running || this.disposed) return;
+				if (
+					this.pendingForegroundRecovery ||
+					this.video?.error ||
+					this.video?.readyState === 0
+				) {
+					this.pendingForegroundRecovery = false;
+					void this.playIdle();
+				} else if (this.video && this.video.src && this.video.paused) {
+					// Mobile browsers pause the <video> in the background; resume it.
+					try {
+						void this.video.play()?.catch(() => {});
+					} catch {
+						// Synchronous play() throw: the next clip cycle resumes playback.
+					}
+				}
+			};
 			const onVisibilityChange = () => {
 				if (!this.running) return;
 				if (document.hidden) {
@@ -1671,16 +1708,28 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 						cancelAnimationFrame(this.raf);
 						this.raf = 0;
 					}
-				} else if (!this.raf) {
-					lastDrawAt = 0;
-					lastVideoTime = -1;
-					this.raf = requestAnimationFrame(draw);
+				} else {
+					resumeForegroundPlayback();
+					if (!this.raf) {
+						lastDrawAt = 0;
+						lastVideoTime = -1;
+						this.raf = requestAnimationFrame(draw);
+					}
 				}
+			};
+			const onPageShow = () => {
+				onVisibilityChange();
 			};
 			document.addEventListener("visibilitychange", onVisibilityChange);
 			this.removeVisibilityListener = () => {
 				document.removeEventListener("visibilitychange", onVisibilityChange);
 			};
+			if (typeof window !== "undefined") {
+				window.addEventListener("pageshow", onPageShow);
+				this.removePageShowListener = () => {
+					window.removeEventListener("pageshow", onPageShow);
+				};
+			}
 		}
 		if (typeof document === "undefined" || !document.hidden) {
 			this.raf = requestAnimationFrame(draw);
@@ -1712,6 +1761,8 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		this.running = false;
 		this.removeVisibilityListener?.();
 		this.removeVisibilityListener = null;
+		this.removePageShowListener?.();
+		this.removePageShowListener = null;
 		this.stopIdleGestureLoop();
 		if (this.raf) cancelAnimationFrame(this.raf);
 		this.raf = 0;

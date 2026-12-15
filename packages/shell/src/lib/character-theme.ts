@@ -625,8 +625,14 @@ export async function loadWebThemeBackgroundUrl(
 		effectivePaths,
 	);
 	if (resolved.url.startsWith(`${WEB_ADK_PATH}/`)) {
-		const blob = await readWebSettingsAssetBlob(resolved.url);
-		return URL.createObjectURL(blob);
+		try {
+			const blob = await readWebSettingsAssetBlob(resolved.url);
+			return URL.createObjectURL(blob);
+		} catch {
+			// The OPFS file was deleted after the scene was cached: fall back to
+			// the default background instead of rejecting the background switch.
+			return `/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`;
+		}
 	}
 	return resolved.url;
 }

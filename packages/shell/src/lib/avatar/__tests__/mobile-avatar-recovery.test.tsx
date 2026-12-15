@@ -53,7 +53,6 @@ function makeWebVideo(): HTMLVideoElement {
 }
 
 describe("mobile avatar foreground recovery (RED)", () => {
-	const idleUrl = "/app/nva/naia/clips/idle.webm";
 	let renderer: PrebakedAvatarRenderer;
 	let video: HTMLVideoElement;
 	let onPlaybackFailure: (reason: string) => void;
@@ -121,7 +120,6 @@ describe("mobile avatar foreground recovery (RED)", () => {
 		// Hardware decoder released while the tab is hidden: error must be held.
 		setDocumentHidden(true);
 		vi.mocked(video.play).mockRejectedValueOnce(new Error("decoder released"));
-		vi.mocked(video.play).mockRejectedValueOnce(new Error("decoder released"));
 		video.dispatchEvent(new Event("error"));
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(onPlaybackFailure).not.toHaveBeenCalled();
@@ -131,7 +129,7 @@ describe("mobile avatar foreground recovery (RED)", () => {
 		setDocumentHidden(false);
 		document.dispatchEvent(new Event("visibilitychange"));
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(video.play.mock.calls.length).toBeGreaterThan(2);
+		expect(vi.mocked(video.play).mock.calls.length).toBeGreaterThan(2);
 		expect(onPlaybackFailure).not.toHaveBeenCalled();
 	});
 

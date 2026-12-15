@@ -5029,7 +5029,7 @@ export function ChatArea({
 					},
 				).then((url) => {
 					if (url) useAvatarStore.getState().setBackgroundVideoUrl(url);
-				});
+				}).catch(() => {});
 			}
 		}
 		const visible = filterUserVisibleAssistantText(cleanText);
