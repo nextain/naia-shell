@@ -63,9 +63,47 @@ export class StaticPagesApiError extends Error {
 
 const MAX_SLUG_LENGTH = 48;
 
+// Revised Romanization tables for Hangul syllables (U+AC00-U+D7A3). No external package.
+const CHOSEONG_ROMAN = [
+	"g", "kk", "n", "d", "tt", "r", "m", "b", "pp",
+	"s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h",
+];
+const JUNGSEONG_ROMAN = [
+	"a", "ae", "ya", "yae", "eo", "e", "yeo", "ye",
+	"o", "wa", "wae", "oe", "yo", "u", "wo", "we",
+	"wi", "yu", "eu", "ui", "i",
+];
+const JONGSEONG_ROMAN = [
+	"", "k", "k", "k", "n", "n", "n", "t",
+	"l", "k", "m", "l", "l", "l", "l", "l",
+	"m", "p", "p", "t", "t", "ng", "t", "t",
+	"k", "t", "p", "t",
+];
+
+function romanizeHangulText(text: string): string {
+	let out = "";
+	for (const ch of text) {
+		const code = ch.charCodeAt(0);
+		if (code < 0xac00 || code > 0xd7a3) {
+			out += ch;
+			continue;
+		}
+		const sIndex = code - 0xac00;
+		const cho = Math.floor(sIndex / (21 * 28));
+		const jung = Math.floor((sIndex % (21 * 28)) / 28);
+		const jong = sIndex % 28;
+		out +=
+			(CHOSEONG_ROMAN[cho] ?? "") +
+			(JUNGSEONG_ROMAN[jung] ?? "") +
+			(JONGSEONG_ROMAN[jong] ?? "");
+	}
+	return out;
+}
+
 /**
  * 경로에서 안전한 페이지 슬러그를 추천한다.
- * 예: `pages/class-board/index.html` -> `class-board`, `pages/report.html` -> `report`.
+ * 예: `pages/class-board/index.html` -> `class-board`, `pages/report.html` -> `report`,
+ * `pages/목포_보물찾기.html` -> `mokpo-bomulchatgi`.
  */
 export function suggestPageSlug(sourcePath: string): string {
 	const normalized = sourcePath
@@ -87,7 +125,7 @@ export function suggestPageSlug(sourcePath: string): string {
 		candidate = stem;
 	}
 
-	const slug = candidate
+	const slug = romanizeHangulText(candidate)
 		.toLowerCase()
 		.replace(/[^a-z0-9-]+/g, "-")
 		.replace(/-+/g, "-")

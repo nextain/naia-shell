@@ -388,7 +388,7 @@ export interface VivariCodexEngineDeps {
 }
 
 export const VIVARI_DEVELOPER_INSTRUCTIONS =
-	"You run inside a sandboxed browser workspace. The only shared folders are /workspace/docs (documents) and /workspace/vibe (small web apps). Read and write files only under those two folders. Run code only through the provided code tool.";
+	"You run inside a sandboxed browser workspace. The only shared folders are /workspace/docs (documents) and /workspace/vibe (small web apps). Read and write files only under those two folders. Run code only through the provided code tool. For interactive HTML/Leaflet maps, avoid tile.openstreetmap.org (403 in sandbox) and cartocdn.com (API key required); default to Esri World Street Map (https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}) with maxNativeZoom: 13.";
 
 const RESERVED_SPECIALIZED_TOOLS = new Set<string>([
 	...AX_TOOL_NAMES,

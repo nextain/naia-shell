@@ -48,8 +48,10 @@ describe("staticPagesApi helpers", () => {
 		expect(suggestPageSlug("pages/class-board/index.html")).toBe("class-board");
 		expect(suggestPageSlug("pages/report.html")).toBe("report");
 		expect(suggestPageSlug("pages/My App_2026/")).toBe("my-app-2026");
-		expect(suggestPageSlug("pages/수업 자료 (1).html")).toBe("1");
-		expect(suggestPageSlug("pages/한글만.html")).toBe("page");
+		expect(suggestPageSlug("1")).toBe("1");
+		expect(suggestPageSlug("pages/수업 자료 (1).html")).toBe("sueop-jaryo-1");
+		expect(suggestPageSlug("pages/한글만.html")).toBe("hangeulman");
+		expect(suggestPageSlug("pages/목포_보물찾기.html")).toBe("mokpo-bomulchatgi");
 		expect(suggestPageSlug("")).toBe("page");
 		expect(suggestPageSlug("pages/index.html")).toBe("page");
 	});

@@ -37,6 +37,8 @@ interface AxVibePreviewPanelProps {
 	contentError?: string | null;
 	content: string;
 	dirty: boolean;
+	hideSidebar?: boolean;
+	onReload?: () => void | Promise<void>;
 	onSelectFile: (path: string) => void;
 	onContentChange: (value: string) => void;
 	onSave: () => Promise<void>;
@@ -128,6 +130,8 @@ export function AxVibePreviewPanel({
 	contentError = null,
 	content,
 	dirty,
+	hideSidebar = false,
+	onReload,
 	onSelectFile,
 	onContentChange,
 	onSave,
@@ -143,6 +147,7 @@ export function AxVibePreviewPanel({
 	const [newFileName, setNewFileName] = useState("");
 	const [isFullscreen, setIsFullscreen] = useState(false);
 	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+	const [viewportMode, setViewportMode] = useState<"pc" | "mobile">("pc");
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 
 	useEffect(() => {
@@ -535,6 +540,7 @@ export function AxVibePreviewPanel({
 					: undefined
 			}
 		>
+			{!hideSidebar && (
 			<aside
 				className={`ax-sidebar${sidebarCollapsed ? " ax-sidebar--collapsed" : ""}`}
 				data-collapsed={sidebarCollapsed ? "true" : "false"}
@@ -603,6 +609,7 @@ export function AxVibePreviewPanel({
 					)}
 				</div>
 			</aside>
+			)}
 
 			<section className="ax-main">
 				{selectedPath ? (
@@ -615,6 +622,7 @@ export function AxVibePreviewPanel({
 							</div>
 
 							<div className="ax-dashboard__actions">
+								{!hideSidebar && (
 								<button
 									type="button"
 									className="ax-btn"
@@ -624,15 +632,7 @@ export function AxVibePreviewPanel({
 								>
 									{sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"}
 								</button>
-								<button
-									type="button"
-									className="ax-btn"
-									data-testid="ax-vibe-fullscreen-toggle"
-									aria-pressed={isFullscreen}
-									onClick={() => setIsFullscreen((v) => !v)}
-								>
-									{isFullscreen ? "원래 크기" : "전체 화면"}
-								</button>
+								)}
 								{!readOnly && (
 									<>
 									<button
@@ -708,6 +708,36 @@ export function AxVibePreviewPanel({
 								>
 									삭제
 								</button>
+								{onReload && (
+								<button
+									type="button"
+									className="ax-btn"
+									data-testid="ax-vibe-reload-btn"
+									onClick={() => void onReload()}
+								>
+									새로고침
+								</button>
+								)}
+								<button
+									type="button"
+									className={`ax-btn${viewportMode === "mobile" ? " ax-btn--primary" : ""}`}
+									data-testid="ax-vibe-viewport-toggle"
+									aria-pressed={viewportMode === "mobile"}
+									onClick={() =>
+										setViewportMode((v) => (v === "mobile" ? "pc" : "mobile"))
+									}
+								>
+									{viewportMode === "mobile" ? "PC 보기" : "모바일 (390px)"}
+								</button>
+								<button
+									type="button"
+									className={`ax-btn${isFullscreen ? " ax-btn--primary ax-vibe-fullscreen-toggle--active" : ""}`}
+									data-testid="ax-vibe-fullscreen-toggle"
+									aria-pressed={isFullscreen}
+									onClick={() => setIsFullscreen((v) => !v)}
+								>
+									{isFullscreen ? "원래 화면 (ESC)" : "전체 화면"}
+								</button>
 							</div>
 						</div>
 
@@ -747,10 +777,22 @@ export function AxVibePreviewPanel({
 											if (canSave) void onSave();
 										}}
 									/>
-									{renderPreviewPane()}
+									<div
+										className={`ax-vibe-preview-viewport${viewportMode === "mobile" ? " ax-vibe-preview-viewport--mobile" : ""}`}
+										data-testid="ax-vibe-preview-viewport"
+										data-viewport={viewportMode}
+									>
+										{renderPreviewPane()}
+									</div>
 								</div>
 							) : (
-								renderPreviewPane()
+								<div
+									className={`ax-vibe-preview-viewport${viewportMode === "mobile" ? " ax-vibe-preview-viewport--mobile" : ""}`}
+									data-testid="ax-vibe-preview-viewport"
+									data-viewport={viewportMode}
+								>
+									{renderPreviewPane()}
+								</div>
 							)}
 						</div>
 					</>

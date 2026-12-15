@@ -117,7 +117,7 @@ describe("RED: html preview wide CSP + fullscreen + html status", () => {
 		fireEvent.click(toggle);
 		expect(panel).toHaveAttribute("data-fullscreen", "true");
 		expect(panel.className).toContain("ax-vibe-fullscreen");
-		expect(screen.getByTestId("ax-vibe-fullscreen-toggle")).toHaveTextContent("원래 크기");
+		expect(screen.getByTestId("ax-vibe-fullscreen-toggle")).toHaveTextContent("원래 화면 (ESC)");
 		fireEvent.keyDown(window, { key: "Escape" });
 		expect(panel).toHaveAttribute("data-fullscreen", "false");
 		expect(panel.className).not.toContain("ax-vibe-fullscreen");

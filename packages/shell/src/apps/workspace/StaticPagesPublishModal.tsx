@@ -66,10 +66,17 @@ export function StaticPagesPublishModal({
 	apiKey,
 	fetchImpl,
 }: StaticPagesPublishModalProps) {
+	const rawInitialSource = (initialSourcePath ?? "").trim();
+	const normalizedInitialSource = rawInitialSource.replace(/\/+$/, "");
+	const hasParentFolder = normalizedInitialSource.includes("/");
+	const parentFolderPath = hasParentFolder
+		? normalizedInitialSource.slice(0, normalizedInitialSource.lastIndexOf("/"))
+		: normalizedInitialSource;
 	const [pageSlug, setPageSlug] = useState(() =>
 		suggestPageSlug(initialSourcePath ?? ""),
 	);
 	const [title, setTitle] = useState("");
+	const [deployScope, setDeployScope] = useState<"file" | "folder">("file");
 	const [visibility, setVisibility] =
 		useState<StaticPageVisibility>("private");
 	const [listData, setListData] = useState<StaticPagesListResponse | null>(
@@ -105,12 +112,18 @@ export function StaticPagesPublishModal({
 	useEffect(() => {
 		if (!open) return;
 		setPageSlug(suggestPageSlug(initialSourcePath ?? ""));
+		setDeployScope("file");
 		setVisibility("private");
 		setErrorMessage(null);
 		setDeployedPage(null);
 		setCopiedTarget(null);
 		void refreshList();
 	}, [open, initialSourcePath, refreshList]);
+
+	const effectiveSourcePath =
+		deployScope === "folder" && hasParentFolder && parentFolderPath
+			? parentFolderPath
+			: (initialSourcePath ?? "");
 
 	if (!open) return null;
 
@@ -157,7 +170,7 @@ export function StaticPagesPublishModal({
 		setErrorMessage(null);
 		setDeploying(true);
 		try {
-			const sourceFiles = await readDeployFiles(initialSourcePath ?? "");
+			const sourceFiles = await readDeployFiles(effectiveSourcePath);
 			if (!sourceFiles || sourceFiles.length === 0) {
 				setErrorMessage("배포할 파일이 없습니다.");
 				trackPublishFailed(new Error("no files to deploy"));
@@ -319,6 +332,41 @@ export function StaticPagesPublishModal({
 					<div data-testid="static-pages-source-path" style={{ fontSize: "13px", opacity: 0.85 }}>
 						대상 경로: <code>{initialSourcePath}</code>
 					</div>
+				)}
+
+				{hasParentFolder && (
+					<fieldset style={{ border: "none", padding: 0, margin: 0 }}>
+						<legend style={{ marginBottom: "6px" }}>배포 범위</legend>
+						<div style={{ display: "flex", gap: "12px" }}>
+							<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+								<input
+									type="radio"
+									name="static-pages-deploy-scope"
+									value="file"
+									checked={deployScope === "file"}
+									onChange={() => setDeployScope("file")}
+									data-testid="static-pages-scope-file"
+								/>
+								현재 파일만
+							</label>
+							<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+								<input
+									type="radio"
+									name="static-pages-deploy-scope"
+									value="folder"
+									checked={deployScope === "folder"}
+									onChange={() => setDeployScope("folder")}
+									data-testid="static-pages-scope-folder"
+								/>
+								이 폴더 전체
+							</label>
+						</div>
+						<small style={{ opacity: 0.75 }}>
+							{deployScope === "folder"
+								? `폴더 배포: ${parentFolderPath}`
+								: `파일 배포: ${initialSourcePath}`}
+						</small>
+					</fieldset>
 				)}
 
 				<div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
