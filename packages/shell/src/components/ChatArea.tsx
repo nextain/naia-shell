@@ -4860,9 +4860,14 @@ export function ChatArea({
 		const runTool = () => {
 			const execPromise =
 				usesWebAgentCore() && isAxTool
-					? import("../apps/ax-dashboard/ax-tools").then(
-							async ({ executeAxTool }) => {
-								const res = await executeAxTool(req.toolName, req.args);
+					? Promise.all([
+							import("../apps/ax-dashboard/ax-tools"),
+							import("../apps/workspace/staticPagesApi"),
+						]).then(
+							async ([{ executeAxTool }, { deployStaticPage }]) => {
+								const res = await executeAxTool(req.toolName, req.args, {
+									deployStaticPageImpl: deployStaticPage,
+								});
 								if (res.isError) {
 									throw new Error(res.output);
 								}

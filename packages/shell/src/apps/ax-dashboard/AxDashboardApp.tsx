@@ -22,6 +22,7 @@ import {
 	subscribeAxWorkspaceChanges,
 } from "./ax-store";
 import { AX_TOOL_NAMES, executeAxTool } from "./ax-tools";
+import { deployStaticPage } from "../workspace/staticPagesApi";
 import { AxDocClassroomActions } from "./AxDocExtra";
 import {
 	createOpfsEmbedAdapter,
@@ -121,7 +122,9 @@ export default function AxDashboardApp({ naia }: AppCenterProps) {
 	useEffect(() => {
 		const unsubs = AX_TOOL_NAMES.map((toolName) =>
 			naia.onToolCall(toolName, async (args) => {
-				const result = await executeAxTool(toolName, args);
+				const result = await executeAxTool(toolName, args, {
+					deployStaticPageImpl: deployStaticPage,
+				});
 				if (result.isError) throw new Error(result.output);
 				return result.output;
 			}),
