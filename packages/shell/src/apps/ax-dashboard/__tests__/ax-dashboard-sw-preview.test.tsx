@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	NoopContextBridge,
@@ -111,13 +113,27 @@ describe("AxDashboardApp vibe preview service-worker route", () => {
 			);
 		});
 		const iframe = screen.getByTestId("ax-vibe-iframe");
-		// Same-origin outer frame so the worker serves its navigation; the
-		// lesson itself stays one level down in an opaque srcdoc frame.
+		// Same-origin outer frame so the worker serves its navigation, but it
+		// must still pass allow-forms/allow-popups down to #lesson (nested
+		// sandbox inheritance); the lesson itself stays one level down in an
+		// opaque frame without allow-same-origin.
 		expect(iframe).toHaveAttribute(
 			"sandbox",
-			"allow-scripts allow-same-origin",
+			"allow-scripts allow-same-origin allow-forms allow-popups",
 		);
 		expect(iframe).not.toHaveAttribute("srcdoc");
+	});
+
+	it("keeps the inner #lesson frame opaque (forms/popups allowed, no same-origin)", () => {
+		const sw = readFileSync(
+			resolve(import.meta.dirname, "../../../../public/sw.js"),
+			"utf8",
+		);
+		expect(sw).toContain('sandbox="allow-scripts allow-forms allow-popups"');
+		const lessonMatch = sw.match(/id=\\"lesson\\"[^>]*>/);
+		expect(lessonMatch?.[0] ?? "").toContain("allow-forms");
+		expect(lessonMatch?.[0] ?? "").toContain("allow-popups");
+		expect(lessonMatch?.[0] ?? "").not.toContain("allow-same-origin");
 	});
 
 	it("shows a retry action instead of a silent blocked frame when handoff fails", async () => {

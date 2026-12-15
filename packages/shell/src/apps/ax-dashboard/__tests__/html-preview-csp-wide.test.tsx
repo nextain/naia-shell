@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -105,5 +105,40 @@ describe("RED: html preview wide CSP + fullscreen + html status", () => {
 		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => {} });
 		renderPanel();
 		expect(screen.getByTestId("ax-vibe-fullscreen-toggle")).toBeInTheDocument();
+	});
+
+	it("RED-5: clicking the fullscreen toggle enters fullscreen and Escape exits it", () => {
+		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => {} });
+		renderPanel();
+		const panel = screen.getByTestId("ax-vibe-panel");
+		expect(panel).toHaveAttribute("data-fullscreen", "false");
+		const toggle = screen.getByTestId("ax-vibe-fullscreen-toggle");
+		expect(toggle).toHaveTextContent("전체 화면");
+		fireEvent.click(toggle);
+		expect(panel).toHaveAttribute("data-fullscreen", "true");
+		expect(panel.className).toContain("ax-vibe-fullscreen");
+		expect(screen.getByTestId("ax-vibe-fullscreen-toggle")).toHaveTextContent("원래 크기");
+		fireEvent.keyDown(window, { key: "Escape" });
+		expect(panel).toHaveAttribute("data-fullscreen", "false");
+		expect(panel.className).not.toContain("ax-vibe-fullscreen");
+		expect(screen.getByTestId("ax-vibe-fullscreen-toggle")).toHaveTextContent("전체 화면");
+	});
+
+	it("RED-6: clicking the sidebar toggle collapses and re-expands the sidebar", () => {
+		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => {} });
+		const { container } = renderPanel();
+		const aside = container.querySelector("aside");
+		expect(aside).not.toBeNull();
+		expect(aside).toHaveAttribute("data-collapsed", "false");
+		const toggle = screen.getByTestId("ax-vibe-sidebar-toggle");
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		fireEvent.click(toggle);
+		expect(aside).toHaveAttribute("data-collapsed", "true");
+		expect(toggle).toHaveAttribute("aria-expanded", "false");
+		expect(toggle).toHaveTextContent("사이드바 펼치기");
+		fireEvent.click(toggle);
+		expect(aside).toHaveAttribute("data-collapsed", "false");
+		expect(toggle).toHaveAttribute("aria-expanded", "true");
+		expect(toggle).toHaveTextContent("사이드바 접기");
 	});
 });
