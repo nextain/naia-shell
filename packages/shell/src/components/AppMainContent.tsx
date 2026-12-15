@@ -23,8 +23,10 @@ import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
 	getStoredChatHeightRatio,
+	setStoredAvatarVisible,
 	setStoredChatHeightRatio,
 	syncLayoutOrientationAttribute,
+	useAvatarVisible,
 	useEffectiveLayoutOrientation,
 } from "../lib/ui-preferences";
 import type { UpdateInfo } from "../lib/updater";
@@ -49,6 +51,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { KioskVoiceNotice } from "./KioskVoiceNotice";
 import { TitleBar } from "./TitleBar";
 import { toggleWebCharacterCard } from "./WebRuntimeHarnessBar";
+import { WebStarterCards } from "./WebStarterCards";
 import {
 	WebWelcomeGuide,
 	shouldShowWebWelcomeGuide,
@@ -300,6 +303,16 @@ export function AppMainContent(props: AppMainContentProps) {
 		webAuthenticated,
 		webWorkspacePhase,
 	});
+	const avatarVisible = useAvatarVisible();
+	// 로그인 후 빈 우측 데스크톱: 앱을 열면 자동 숨고 닫기로 접을 수 있다.
+	const showStarterCards =
+		webMode &&
+		!kioskDemo &&
+		!showSplash &&
+		!showOnboarding &&
+		!isNarrowMobile &&
+		activeApp === null &&
+		!showWelcomeGuide;
 	const avatarCornerTrigger = (
 		<button
 			type="button"
@@ -535,6 +548,17 @@ export function AppMainContent(props: AppMainContentProps) {
 												: "ai.proactiveStart",
 										).split(":")[0]}
 									</button>
+									<button
+										type="button"
+										data-testid="toggle-avatar-visibility-mobile"
+										aria-pressed={avatarVisible}
+										onClick={() => {
+											setStoredAvatarVisible(!avatarVisible);
+											setMobileMenu(false);
+										}}
+									>
+										{t(avatarVisible ? "ai.avatarHide" : "ai.avatarShow")}
+									</button>
 
 									{(["ai.avatarZoomIn", "ai.avatarZoomOut"] as const).map(
 										(key) => (
@@ -656,7 +680,7 @@ export function AppMainContent(props: AppMainContentProps) {
 							)}
 						</div>
 					)}
-					{!import.meta.env.VITE_NAIA_E2E_NO_AVATAR && (
+					{avatarVisible && !import.meta.env.VITE_NAIA_E2E_NO_AVATAR && (
 						<div className="avatar-canvas-layer">
 							{charcardStageAvatar ? (
 								<div
@@ -1071,6 +1095,7 @@ export function AppMainContent(props: AppMainContentProps) {
 										onDismiss={() => setWelcomeGuideDismissed(true)}
 									/>
 								)}
+								{showStarterCards && <WebStarterCards />}
 								<div
 									className={`content-app${!activeApp ? " content-app--hidden" : ""}${showAppTitlebar ? " content-app--with-titlebar" : ""}`}
 								>

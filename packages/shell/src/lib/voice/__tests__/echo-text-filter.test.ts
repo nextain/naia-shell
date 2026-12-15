@@ -88,6 +88,44 @@ describe("decideSttBargeIn — TTS 중 실제 사용자 발화 우선", () => {
 			decideSttBargeIn({ isFinal: true, ttsActive: false, selfEcho: false }),
 		).toBe("continue");
 	});
+
+	it("Phase2 안정화 계약: 첫 partial 대기, 450ms/2회 반복 중단, 중단어 즉시 중단", () => {
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: false,
+				transcript: "오늘날씨알려줘",
+			}),
+		).toBe("suppress");
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: false,
+				transcript: "오늘날씨알려줘",
+				partialStableMs: 450,
+			}),
+		).toBe("interrupt");
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: false,
+				transcript: "오늘날씨알려줘",
+				partialRepeatCount: 2,
+			}),
+		).toBe("interrupt");
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: false,
+				transcript: "그만",
+				stopPhrase: true,
+			}),
+		).toBe("interrupt");
+	});
 });
 
 describe("microphone pause policy", () => {

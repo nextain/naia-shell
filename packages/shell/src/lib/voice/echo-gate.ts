@@ -47,6 +47,73 @@ function normalizeForEcho(s: string): string {
 	return s.toLowerCase().replace(/[\s.,!?~…'"“”‘’()\[\]{}<>:;·\-—]/g, "");
 }
 
+/**
+ * 짧은 확인어 — 그 자체로는 절대 에코가 아니다. TTS 문장 안에 겹쳐도
+ * 사용자 집중 확인으로 보존하고, 바지인 판정은 안정화 경로에 맡긴다.
+ */
+const ACK_PHRASES: ReadonlySet<string> = new Set([
+	"네",
+	"예",
+	"응",
+	"좋아",
+	"좋아요",
+	"그래",
+	"알겠어",
+]);
+
+/**
+ * 명시 중단어 — 에코 판정보다 우선한다. TTS 문장과 겹쳐도 에코로
+ * 삼키지 않고, 바지인 판정이 즉시 끼어들게 한다.
+ */
+const STOP_PHRASES: ReadonlySet<string> = new Set([
+	"멈춰",
+	"그만",
+	"잠깐",
+	"중지",
+	"취소",
+]);
+
+/** 정규화된 정확한 일치로 짧은 확인어인지 판정한다. */
+export function isAcknowledgmentText(raw: string): boolean {
+	return ACK_PHRASES.has(normalizeForEcho(raw));
+}
+
+/** 정규화된 정확한 일치로 명시 중단어인지 판정한다. */
+export function isStopPhraseText(raw: string): boolean {
+	return STOP_PHRASES.has(normalizeForEcho(raw));
+}
+
+/**
+ * 쿼리 bigram containment (공유 쿼리 bigram 수 / 전체 쿼리 bigram 수).
+ * STT 오인식이 섞여 substring이 끊긴 짧은 partial이 긴 TTS 발화와 겹칠 때,
+ * 대칭 Dice가 과소평가하는 겹침을 잡는다. 0~1, 쿼리가 2자 미만이면 0.
+ */
+export function queryBigramContainment(
+	query: string,
+	reference: string,
+): number {
+	const q = normalizeForEcho(query);
+	const r = normalizeForEcho(reference);
+	if (q.length < 2 || r.length < 2) return 0;
+	const count = (s: string): Map<string, number> => {
+		const m = new Map<string, number>();
+		for (let i = 0; i < s.length - 1; i++) {
+			const g = s.slice(i, i + 2);
+			m.set(g, (m.get(g) ?? 0) + 1);
+		}
+		return m;
+	};
+	const queryGrams = count(q);
+	const refGrams = count(r);
+	let shared = 0;
+	let total = 0;
+	for (const [g, c] of queryGrams) {
+		total += c;
+		shared += Math.min(c, refGrams.get(g) ?? 0);
+	}
+	return total === 0 ? 0 : shared / total;
+}
+
 /** 문자 bigram Dice 계수 (0~1). 짧은 문자열(<4자)은 **정확 일치**로만 폴백 —
  *  substring 폴백은 짧은 정상 답변("좋아")을 긴 문장("피자좋아하세요") 안에 포함된다는
  *  이유로 에코 오판하게 만든다(2026-07-15 리뷰). 부분일치 판정은 상위 isLikelySelfEcho 의
@@ -86,16 +153,29 @@ export function isLikelySelfEcho(
 	const t = normalizeForEcho(transcript);
 	// ★짧은 입력은 에코 판정에서 제외(2026-07-15 리뷰): "좋아/네/그래/알겠어" 같은 정상
 	//   확인 답변은 나이아 질문 문장("...좋아하세요?") 안에 부분일치로 들어가 삼켜졌다.
-	//   부분일치(substring) 에코는 **충분히 긴** 꼬리(≥8자)에만 적용하고, 그보다 짧으면
-	//   전체 문장 유사도(Dice)로만 판정 — 짧은 사용자 발화가 절대 안 먹히게 한다.
-	const MIN_SUBSTRING_ECHO = 8;
+	// Phase2(차량 블루투스 자가 에코 방어): 3~7자 partial도 TTS 재생/쿨다운 중에는
+	//   자가 에코 후보로 본다 — A2DP 지연·잔향으로 꼬리만 늦게 잡히는 전형.
+	//   다만 짧은 확인어/명시 중단어는 그 자체로 에코가 아니게 먼저 보호한다.
+	const MIN_SUBSTRING_ECHO = 3;
+	// 쿼리 bigram containment 임계값: 4자 이상 쿼리에서만, 최소 3 bigram.
+	const CONTAINMENT_ECHO_THRESHOLD = 0.8;
 	if (t.length < 2) return false;
-	for (const spoken of recentTtsTexts) {
+	if (ACK_PHRASES.has(t) || STOP_PHRASES.has(t)) return false;
+	// 최근 TTS 발화 최대 4문장 기준. 20초 윈도우는 호출자가 recentTtsTexts를
+	// 자르는 쪽에서 보장한다(sentence-pipeline 최근 발화 링이 그 역할을 한다).
+	const recent = recentTtsTexts.slice(-4);
+	for (const spoken of recent) {
 		const s = normalizeForEcho(spoken);
 		if (!s) continue;
-		// 부분 에코(문장 꼬리)는 길이가 충분할 때만 — 짧은 정상 답변 오탐 방지.
+		// 부분 에코(문장 꼬리·토막): 확인어/중단어가 아닐 때만.
 		if (t.length >= MIN_SUBSTRING_ECHO && s.includes(t)) return true;
 		if (bigramDice(t, s) >= threshold) return true;
+		// STT 오인식으로 substring이 끊긴 짧은 partial 보강.
+		if (
+			t.length >= 4 &&
+			queryBigramContainment(t, s) >= CONTAINMENT_ECHO_THRESHOLD
+		)
+			return true;
 	}
 	return false;
 }
@@ -103,20 +183,80 @@ export function isLikelySelfEcho(
 export type SttBargeInDecision = "continue" | "suppress" | "interrupt";
 
 const MIN_PARTIAL_BARGE_IN_CHARS = 3;
+/** 일반 비에코 partial이 끼어들기 위해 필요한 최소 안정 노출 시간(ms). */
+const PARTIAL_STABLE_MS = 450;
+/** 일반 비에코 partial이 끼어들기 위해 필요한 최소 반복 관측 횟수. */
+const PARTIAL_REPEAT_COUNT = 2;
 
-export function decideSttBargeIn(input: {
+export interface BargeInContext {
 	readonly isFinal: boolean;
 	readonly ttsActive: boolean;
 	readonly selfEcho: boolean;
 	readonly transcript?: string;
-}): SttBargeInDecision {
+	/** 기본 true(핸즈프리). false면 TTS 중 끼어들기를 모두 보류한다(하프듀플렉스). */
+	readonly bargeInEnabled?: boolean;
+	/** 같은 partial 후보가 관측된 누적 시간(ms). ChatArea 후보 추적기가 넣는다. */
+	readonly partialStableMs?: number;
+	/** 같은 partial 후보의 반복 관측 횟수. 동일·성장 prefix는 한 후보로 센다. */
+	readonly partialRepeatCount?: number;
+	/** 호출자가 명시 중단어를 직접 감지했으면 true. transcript 자동 판정도 병행한다. */
+	readonly stopPhrase?: boolean;
+}
+
+export function decideSttBargeIn(
+	input: BargeInContext,
+): SttBargeInDecision {
 	if (input.selfEcho) return "suppress";
 	if (!input.ttsActive) return "continue";
-	if (input.isFinal) return "interrupt";
+	// 하프듀플렉스(운전자 선택): TTS 중에는 명시 중단어·final까지 보류하고
+	// TTS가 끝난 뒤 정상 STT로 받는다. STT 자체 정지는 shouldPauseSttForTts 쪽.
+	if (input.bargeInEnabled === false) return "suppress";
 	const normalized = input.transcript ? normalizeForEcho(input.transcript) : "";
-	return normalized.length >= MIN_PARTIAL_BARGE_IN_CHARS
-		? "interrupt"
-		: "suppress";
+	// 명시 중단어(2자 이상)는 에코 여부와 무관하게 즉시 끼어든다.
+	const explicitStop =
+		input.stopPhrase === true ||
+		(normalized.length >= 2 && STOP_PHRASES.has(normalized));
+	if (explicitStop) return "interrupt";
+	if (input.isFinal) return "interrupt";
+	if (normalized.length < MIN_PARTIAL_BARGE_IN_CHARS) return "suppress";
+	// 일반 비에코 partial(3자 이상): 안정화 증거가 있어야 끼어든다.
+	// 첫 불안정 partial 1회는 대기한다(차량 A2DP 에코 오발화 방지).
+	const stableMs = input.partialStableMs ?? 0;
+	const repeatCount = input.partialRepeatCount ?? 0;
+	if (stableMs >= PARTIAL_STABLE_MS || repeatCount >= PARTIAL_REPEAT_COUNT)
+		return "interrupt";
+	return "suppress";
+}
+
+/** TTS 턴 범위의 메모리 전용 partial 후보. PCM이 아니라 텍스트만 둔다. */
+export interface PartialBargeInCandidate {
+	readonly text: string;
+	readonly firstSeenAtMs: number;
+	readonly repeatCount: number;
+}
+
+/**
+ * 순수 후보 추적기(타이머 없음 — 시각은 호출자가 넣는다).
+ * 동일 업데이트·성장 prefix(잠 → 잠깐 → 잠깐만)는 한 후보로 묶고,
+ * 무관 텍스트는 새 후보로 리셋한다. ChatArea ref가 TTS 턴 종료·새 발화·
+ * 수락된 final·언마운트 때 리셋한다.
+ */
+export function trackPartialBargeInCandidate(
+	prev: PartialBargeInCandidate | null,
+	transcript: string,
+	nowMs: number,
+): PartialBargeInCandidate {
+	if (
+		prev !== null &&
+		(transcript === prev.text || transcript.startsWith(prev.text))
+	) {
+		return {
+			text: transcript,
+			firstSeenAtMs: prev.firstSeenAtMs,
+			repeatCount: prev.repeatCount + 1,
+		};
+	}
+	return { text: transcript, firstSeenAtMs: nowMs, repeatCount: 1 };
 }
 
 export function shouldPauseSttForTts(

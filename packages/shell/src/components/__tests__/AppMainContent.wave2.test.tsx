@@ -141,12 +141,11 @@ describe("AppMainContent wave2 — avatar visibility + starter cards", () => {
 		).not.toBeNull();
 	});
 
-	it("아바타 보이기 기본값에서는 스테이지를 그대로 둔다", () => {
+	it("아바타 보이기 기본값에서는 스테이지를 그대로 둔다", async () => {
 		setStoredAvatarVisible(true);
-		const { container } = render(<AppMainContent {...baseProps()} />);
-		expect(
-			container.querySelector('[data-testid="mock-avatar-canvas"]'),
-		).not.toBeNull();
+		render(<AppMainContent {...baseProps()} />);
+		// AvatarCanvas는 lazy 로딩이라 비동기로 뜬다.
+		expect(await screen.findByTestId("mock-avatar-canvas")).toBeTruthy();
 	});
 
 	it("빈 우측 데스크톱에 스타터 카드 그리드를 보여준다", () => {

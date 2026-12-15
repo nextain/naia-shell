@@ -67,13 +67,14 @@ describe("decideSttBargeIn — partial & final barge-in with echo guard", () => 
 		).toBe("interrupt");
 	});
 
-	it("interrupts TTS on non-echo partial transcripts with >=3 normalized characters", () => {
+	it("interrupts TTS on stable non-echo partial transcripts (>=3 chars + 450ms or 2 repeats)", () => {
 		expect(
 			decideSttBargeIn({
 				isFinal: false,
 				ttsActive: true,
 				selfEcho: false,
 				transcript: "잠깐만",
+				partialStableMs: 450,
 			}),
 		).toBe("interrupt");
 		expect(
@@ -82,17 +83,37 @@ describe("decideSttBargeIn — partial & final barge-in with echo guard", () => 
 				ttsActive: true,
 				selfEcho: false,
 				transcript: "잠깐만요! 멈춰줘",
+				partialRepeatCount: 2,
 			}),
 		).toBe("interrupt");
+		// Phase2: 첫 불안정 partial 1회는 대기한다(차량 A2DP 에코 오발화 방지).
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: false,
+				transcript: "잠깐만",
+			}),
+		).toBe("suppress");
 	});
 
-	it("suppresses short (<3 normalized chars) or empty partial transcripts during TTS", () => {
+	it("suppresses short (<3 normalized chars, stop phrases excepted) or empty partial transcripts during TTS", () => {
+		// 명시 중단어 "잠깐"(2자)은 partial이어도 즉시 끼어든다.
 		expect(
 			decideSttBargeIn({
 				isFinal: false,
 				ttsActive: true,
 				selfEcho: false,
 				transcript: "잠깐",
+			}),
+		).toBe("interrupt");
+		// 중단어가 아닌 1~2자 partial은 대기한다.
+		expect(
+			decideSttBargeIn({
+				isFinal: false,
+				ttsActive: true,
+				selfEcho: false,
+				transcript: "저기",
 			}),
 		).toBe("suppress");
 		expect(

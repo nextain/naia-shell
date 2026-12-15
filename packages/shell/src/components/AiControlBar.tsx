@@ -17,7 +17,9 @@ import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 import {
 	getStoredLayoutOrientation,
+	setStoredAvatarVisible,
 	toggleLayoutOrientation,
+	useAvatarVisible,
 	useEffectiveLayoutOrientation,
 } from "../lib/ui-preferences";
 import { formatShortcutTextForPlatform } from "../lib/platform-shortcuts";
@@ -72,6 +74,10 @@ export function AiControlBar({
 	});
 	const broadcastBridge = useBroadcastBridge();
 	const broadcastActive = isBroadcastActive(broadcastBridge.state);
+	const avatarVisible = useAvatarVisible();
+	const avatarToggleLabel = avatarVisible
+		? t("ai.avatarHide")
+		: t("ai.avatarShow");
 
 	useEffect(() => {
 		let disposed = false;
@@ -313,6 +319,28 @@ export function AiControlBar({
 				>
 					{proactiveTitle}
 				</span>
+			</button>
+
+			<button
+				type="button"
+				data-testid="toggle-avatar-visibility"
+				className={`bgm-ai-toggle bgm-ai-toggle--icon${avatarVisible ? " bgm-ai-toggle--active" : ""}`}
+				data-usage-event="ai-control-bar.toggle-avatar-visibility.click"
+				data-track-id="shell.avatar.toggle-visibility"
+				onClick={() => setStoredAvatarVisible(!avatarVisible)}
+				aria-pressed={avatarVisible}
+				aria-label={avatarToggleLabel}
+				title={avatarToggleLabel}
+			>
+				<svg
+					className="bgm-ai-toggle__icon"
+					viewBox="0 0 24 24"
+					aria-hidden="true"
+				>
+					<circle cx="12" cy="8" r="4" />
+					<path d="M5 20c0-3.87 3.13-7 7-7s7 3.13 7 7" />
+					{!avatarVisible && <path data-off-slash="true" d="M3 3l18 18" />}
+				</svg>
 			</button>
 
 			{!kioskDemo && !isWebMode() && (

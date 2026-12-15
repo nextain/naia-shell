@@ -305,7 +305,10 @@ import { AudioQueue, unlockAudioContext } from "../lib/voice/audio-queue";
 import {
 	decideSttBargeIn,
 	isLikelySelfEcho,
+	isStopPhraseText,
 	shouldPauseSttForTts,
+	trackPartialBargeInCandidate,
+	type PartialBargeInCandidate,
 } from "../lib/voice/echo-gate";
 import {
 	type AppContextBridge,
@@ -1375,6 +1378,15 @@ export function ChatArea({
 	const sttCleanupRef = useRef<(() => void)[]>([]);
 	const sttDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const sttBufferRef = useRef("");
+	// Phase2 차량 블루투스 자가 에코 방어: TTS 턴 범위의 메모리 전용 partial 후보.
+	// 동일·성장 prefix는 한 후보로 묶고 안정화 증거(450ms/2회)로만 끼어든다.
+	// TTS 턴 종료·새 발화·수락된 final·언마운트 때 리셋한다(PCM 없음, 텍스트만).
+	const sttBargeInCandidateRef = useRef<PartialBargeInCandidate | null>(null);
+	function resetSttBargeInCandidate(): void {
+		sttBargeInCandidateRef.current = null;
+	}
+	// Phase2 후보는 메모리 전용 — 언마운트 때 버린다.
+	useEffect(() => () => resetSttBargeInCandidate(), []);
 	const ttsPlayingRef = useRef(false);
 	const ttsCooldownUntilRef = useRef(0);
 	// 자기발화(에코) 방어 (2026-07-15 루크): ① 재생 중 마이크 정지(캡처 차단 — 1차)
@@ -2164,6 +2176,7 @@ export function ChatArea({
 	}
 
 	function interruptTts(preservePrefetchId?: string): void {
+		resetSttBargeInCandidate();
 		pendingAiGestureActionRef.current = null;
 		settleSlidePresenterSpeech("cancelled");
 		const queuedPrefetch = queuedSlidePrefetchRef.current;
@@ -2221,6 +2234,19 @@ export function ChatArea({
 			window.removeEventListener("naia:tts-enabled-change", onTtsEnabledChange);
 	}, []);
 
+	// WebStarterCards 프롬프트 프리필 — 빈 우측 데스크톱 스타터가 채워 달라는
+	// 실행 문구를 입력창에 넣고 포커스를 준다. 전송은 사용자가 누른다.
+	useEffect(() => {
+		const onStarterPrompt = (event: Event) => {
+			const prompt = (event as CustomEvent<{ prompt?: unknown }>).detail?.prompt;
+			if (typeof prompt !== "string" || !prompt.trim()) return;
+			setInput(prompt);
+			inputRef.current?.focus();
+		};
+		window.addEventListener("naia:starter-prompt", onStarterPrompt);
+		return () => window.removeEventListener("naia:starter-prompt", onStarterPrompt);
+	}, []);
+
 	function finishLocalVoicePrebuffer(): void {
 		localVoiceSchedulerRef.current?.finishStream();
 	}
@@ -2257,6 +2283,7 @@ export function ChatArea({
 	}
 
 	function beginTtsTextSync(): void {
+		resetSttBargeInCandidate();
 		clearVoiceTailTimer();
 		const sync = ttsTextSyncRef.current;
 		sync.generation++;
@@ -2482,6 +2509,8 @@ export function ChatArea({
 					useAvatarStore.getState().setSpeaking(false);
 					ttsPlayingRef.current = false;
 					setTtsPlaying(false);
+					// Phase2: TTS 턴 종료 — 꼬리 쿨다운은 새 후보로 판단한다.
+					resetSttBargeInCandidate();
 					useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
 					settleAvatarEmotionIfIdle();
 				},
@@ -5554,6 +5583,7 @@ export function ChatArea({
 	/** Clean up pipeline voice resources. */
 	function cleanupPipeline(): void {
 		pipelineActiveRef.current = false;
+		resetSttBargeInCandidate();
 		// 자기발화 방어 훅/기록 해제 (세션 밖 재개 방지 + 다음 세션 오탐 방지).
 		sttPauseRef.current = null;
 		sttResumeRef.current = null;
@@ -5778,6 +5808,8 @@ export function ChatArea({
 						ttsPlayingRef.current = false;
 						setTtsPlaying(false);
 						useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
+						// Phase2: TTS 턴 종료 — 꼬리 쿨다운은 새 후보로 판단한다.
+						resetSttBargeInCandidate();
 						// Cooldown: suppress STT for 1.5s after TTS ends
 						// to prevent mic echo from final TTS audio
 						ttsCooldownUntilRef.current = Date.now() + 800;
@@ -5861,20 +5893,41 @@ export function ChatArea({
 						});
 						if (!pipelineActiveRef.current) return;
 
+						const nowMs = Date.now();
 						const ttsActive =
-							ttsPlayingRef.current || Date.now() < ttsCooldownUntilRef.current;
+							ttsPlayingRef.current || nowMs < ttsCooldownUntilRef.current;
 						const selfEcho =
 							(cleanResult.isFinal || ttsActive) &&
 							isLikelySelfEcho(
 								cleanResult.transcript,
 								sentencePipelineRef.current?.recentTexts() ?? [],
 							);
+						// Phase2: 비에코 partial은 후보로 묶어 안정화 증거를 잰다.
+						// 수락된 final은 새 발화이므로 후보를 리셋한다.
+						let partialStableMs: number | undefined;
+						let partialRepeatCount: number | undefined;
+						if (!cleanResult.isFinal && ttsActive && !selfEcho) {
+							const next = trackPartialBargeInCandidate(
+								sttBargeInCandidateRef.current,
+								cleanResult.transcript,
+								nowMs,
+							);
+							sttBargeInCandidateRef.current = next;
+							partialStableMs = nowMs - next.firstSeenAtMs;
+							partialRepeatCount = next.repeatCount;
+						} else if (cleanResult.isFinal) {
+							resetSttBargeInCandidate();
+						}
 						const bargeIn = decideSttBargeIn({
 							isFinal: cleanResult.isFinal,
 							ttsActive,
 							selfEcho,
 							transcript: cleanResult.transcript,
+							partialStableMs,
+							partialRepeatCount,
+							stopPhrase: isStopPhraseText(cleanResult.transcript),
 						});
+						if (bargeIn === "interrupt") resetSttBargeInCandidate();
 						if (bargeIn === "suppress") {
 							Logger.info(
 								"ChatArea",

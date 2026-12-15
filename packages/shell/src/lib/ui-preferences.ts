@@ -14,6 +14,7 @@ export const UI_PREFERENCE_KEYS = {
 	avatarControlsExpanded: "avatarControlsExpanded",
 	browserToolPerms: "browserToolPerms",
 	browserToolbarCollapsed: "browserToolbarCollapsed",
+	avatarVisible: "avatarVisible",
 	editorZoom: "editorZoom",
 	classifiedDirs: "classifiedDirs",
 	readAnnouncementIds: "readAnnouncementIds",
@@ -27,6 +28,7 @@ export type LayoutOrientation = "landscape" | "portrait";
 export const LAYOUT_ORIENTATION_STORAGE_KEY = "naia-layout-orientation";
 export const CHAT_HEIGHT_RATIO_STORAGE_KEY = "naia-chat-height-ratio";
 export const NAIA_WIDTH_STORAGE_KEY = "naia-layout-width";
+export const AVATAR_VISIBLE_STORAGE_KEY = "naia-avatar-visible";
 
 export function isLayoutOrientation(
 	value: unknown,
@@ -336,6 +338,7 @@ export function resetUiPreferencesForTests(): void {
 	removeStorage(LAYOUT_ORIENTATION_STORAGE_KEY);
 	removeStorage(CHAT_HEIGHT_RATIO_STORAGE_KEY);
 	removeStorage(NAIA_WIDTH_STORAGE_KEY);
+	removeStorage(AVATAR_VISIBLE_STORAGE_KEY);
 	if (typeof document !== "undefined" && document.documentElement) {
 		document.documentElement.removeAttribute("data-layout-orientation");
 	}
@@ -369,6 +372,46 @@ export function setStoredChatHeightRatio(ratio: number | null): void {
 	const clamped = Math.max(0.25, Math.min(0.88, Number(ratio.toFixed(4))));
 	writeStorage(CHAT_HEIGHT_RATIO_STORAGE_KEY, String(clamped));
 	void patchUiPreferences({ [UI_PREFERENCE_KEYS.chatHeightRatio]: clamped });
+}
+
+/**
+ * 캐릭터 아바타 스테이지 표시 여부. 기본 true(보이기). localStorage 영속 +
+ * ADK uiPreferences에도 합쳐 두어 기기·프로필 따라간다. 저장소 접근 실패는
+ * 보이기(true)로 폴백해 음성/채팅/작업공간이 절대 안 잠기게 한다.
+ */
+export function getStoredAvatarVisible(): boolean {
+	const fromPref = snapshot[UI_PREFERENCE_KEYS.avatarVisible];
+	if (typeof fromPref === "boolean") return fromPref;
+	const fromStorage = readStorage(AVATAR_VISIBLE_STORAGE_KEY);
+	if (fromStorage === "1" || fromStorage === "true") return true;
+	if (fromStorage === "0" || fromStorage === "false") return false;
+	const fromConfig = loadConfig()?.uiPreferences?.[
+		UI_PREFERENCE_KEYS.avatarVisible
+	];
+	if (typeof fromConfig === "boolean") return fromConfig;
+	return true;
+}
+
+export function setStoredAvatarVisible(visible: boolean): void {
+	writeStorage(AVATAR_VISIBLE_STORAGE_KEY, visible ? "1" : "0");
+	void patchUiPreferences({ [UI_PREFERENCE_KEYS.avatarVisible]: visible });
+	if (typeof window !== "undefined") {
+		window.dispatchEvent(
+			new CustomEvent("naia:avatar-visibility-change", {
+				detail: { visible },
+			}),
+		);
+	}
+}
+
+/** 스냅샷 구독형 아바타 표시 여부. 저장소 미기입이면 보이기(true). */
+export function useAvatarVisible(): boolean {
+	const stored = useUiPreference<boolean | undefined>(
+		UI_PREFERENCE_KEYS.avatarVisible,
+		undefined,
+	);
+	if (typeof stored === "boolean") return stored;
+	return getStoredAvatarVisible();
 }
 
 export function getStoredNaiaWidth(): number | null {
