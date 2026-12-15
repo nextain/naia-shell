@@ -45,10 +45,12 @@ import {
 } from "./ax-store";
 import {
 	type StaticPageDeployFile,
-	deployStaticPage,
+	type StaticPageDeployInput,
+	type StaticPageItem,
+	type StaticPagesApiOptions,
 	encodeBytesToBase64,
 	suggestPageSlug,
-} from "../workspace/staticPagesApi";
+} from "../workspace/staticPagesUtils";
 
 export {
 	AX_DASHBOARD_TOOLS,
@@ -219,7 +221,10 @@ function parseSlidesArg(raw: unknown): AxPptxSlideInput[] | null {
 export interface AxPagePublishDeps {
 	fs?: WebFs;
 	clock?: () => Date;
-	deployStaticPageImpl?: typeof deployStaticPage;
+	deployStaticPageImpl?: (
+		input: StaticPageDeployInput,
+		options?: StaticPagesApiOptions,
+	) => Promise<StaticPageItem>;
 }
 
 const AX_PAGE_PUBLISH_MAX_FILE_BYTES = 512 * 1024;
@@ -1083,7 +1088,14 @@ export async function executeAxTool(
 						isError: true,
 					};
 				}
-				const deploy = deps?.deployStaticPageImpl ?? deployStaticPage;
+				const deploy = deps?.deployStaticPageImpl;
+				if (!deploy) {
+					return {
+						output:
+							"Error: static page deploy is unavailable in this runtime (deployStaticPageImpl was not injected)",
+						isError: true,
+					};
+				}
 				const deployed = await deploy({
 					page_slug: preview.pageSlug,
 					...(preview.title ? { title: preview.title } : {}),

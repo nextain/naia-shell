@@ -3,7 +3,7 @@ import {
 	executeAxTool,
 	previewAxPagePublish,
 } from "../../apps/ax-dashboard/ax-tools";
-import type { deployStaticPage } from "../../apps/workspace/staticPagesApi";
+import { deployStaticPage } from "../../apps/workspace/staticPagesApi";
 import { useAppStore } from "../../stores/app";
 import { getBridgeForApp } from "../active-bridge";
 import {
@@ -442,7 +442,7 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 		}
 		const toolDeps = {
 			fs,
-			deployStaticPageImpl: deps.deployStaticPageImpl,
+			deployStaticPageImpl: deps.deployStaticPageImpl ?? deployStaticPage,
 		};
 		if (preview.visibility !== "public") {
 			// Private deploys mint a token-gated link only: run immediately
