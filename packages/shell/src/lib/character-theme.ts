@@ -784,6 +784,8 @@ export interface SavedCharacterCard {
 	themeId?: string;
 	assetId?: string;
 	nvaUrl?: string;
+	showcaseId?: string;
+	nvaModel?: string;
 }
 /** Compare exact source bytes: equivalent to content hashing without collisions
  * or a WebCrypto dependency in offline WebViews. Filenames are not identity. */
@@ -843,7 +845,15 @@ export function readCharacterLibrary(value: unknown): SavedCharacterCard[] {
 			!/^[A-Za-z0-9+/]*={0,2}$/.test(c.sourceBase64) ||
 			(c.themeId !== undefined && typeof c.themeId !== "string") ||
 			(c.assetId !== undefined && typeof c.assetId !== "string") ||
-			(c.nvaUrl !== undefined && typeof c.nvaUrl !== "string")
+			(c.nvaUrl !== undefined && typeof c.nvaUrl !== "string") ||
+			(c.showcaseId !== undefined &&
+				(typeof c.showcaseId !== "string" ||
+					c.showcaseId.length === 0 ||
+					c.showcaseId.length > 100)) ||
+			(c.nvaModel !== undefined &&
+				(typeof c.nvaModel !== "string" ||
+					c.nvaModel.length === 0 ||
+					c.nvaModel.length > 300))
 		)
 			return false;
 		const parsed = parseCharacterCardJsonText(

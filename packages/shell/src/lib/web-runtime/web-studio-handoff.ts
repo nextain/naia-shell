@@ -866,26 +866,6 @@ export async function applyNormalizedCharacterCardToWebShell(
 	);
 	const existingCardIds = new Set(currentLibrary.map((c) => c.id));
 	const isAddSlot = studioHint.applyMode === "add_slot";
-	// Same Studio origin re-applied in `add_slot` mode refreshes the existing
-	// slot in place instead of piling up duplicates. Distinct characters or
-	// themes still land in their own slots.
-	const sameStudioSlot = isAddSlot
-		? ((studioHint.themeId
-				? currentLibrary.find((c) => c.themeId === studioHint.themeId)
-				: undefined) ??
-			(studioHint.assetId
-				? currentLibrary.find((c) => c.assetId === studioHint.assetId)
-				: undefined) ??
-			(studioHint.nvaUrl
-				? currentLibrary.find((c) => c.nvaUrl === studioHint.nvaUrl)
-				: undefined) ??
-			currentLibrary.find(
-				(c) => c.name === card.name && c.sourceName === sourceName,
-			))
-		: undefined;
-	const freshCardId = sameStudioSlot
-		? sameStudioSlot.id
-		: makeUniqueSlotId(safeCardIdFromName(card.name), existingCardIds);
 
 	const themePrefix = studioThemePrefix(studioHint, card.name);
 	const {
@@ -943,6 +923,39 @@ export async function applyNormalizedCharacterCardToWebShell(
 	const effectiveNvaModel = cachedNvaModel ?? studioHint.nvaModel;
 	const effectiveVoiceRef = cachedVoiceRef ?? studioHint.voiceRefUrl;
 
+	// Re-applying the same Studio origin refreshes its slot in place instead
+	// of piling up duplicates — regardless of `apply_mode`. Distinct
+	// characters or themes still land in their own slots.
+	const normalizedCardName = card.name.trim().toLowerCase();
+	const sameStudioSlot =
+		(studioHint.showcaseId
+			? currentLibrary.find((c) => c.showcaseId === studioHint.showcaseId)
+			: undefined) ??
+		(studioHint.themeId
+			? currentLibrary.find((c) => c.themeId === studioHint.themeId)
+			: undefined) ??
+		(studioHint.assetId
+			? currentLibrary.find((c) => c.assetId === studioHint.assetId)
+			: undefined) ??
+		(studioHint.nvaUrl
+			? currentLibrary.find((c) => c.nvaUrl === studioHint.nvaUrl)
+			: undefined) ??
+		(normalizedCardName
+			? currentLibrary.find(
+					(c) =>
+						typeof c.name === "string" &&
+						c.name.trim().toLowerCase() === normalizedCardName,
+				)
+			: undefined) ??
+		(!studioHint.themeId && effectiveNvaModel
+			? currentLibrary.find(
+					(c) => !c.themeId && c.nvaModel === effectiveNvaModel,
+				)
+			: undefined);
+	const freshCardId = sameStudioSlot
+		? sameStudioSlot.id
+		: makeUniqueSlotId(safeCardIdFromName(card.name), existingCardIds);
+
 	// Build & append CharacterTheme when apply_mode === "add_slot" or themeId is supplied
 	let nextThemes: CharacterTheme[] | undefined;
 	let createdThemeId: string | undefined;
@@ -952,18 +965,29 @@ export async function applyNormalizedCharacterCardToWebShell(
 		);
 		const existingThemeIds = new Set(currentThemes.map((t) => t.id));
 		const baseThemeId = studioHint.themeId ?? `studio-theme-${themePrefix}`;
-		createdThemeId =
-			sameStudioSlot?.themeId ??
-			studioHint.themeId ??
-			makeUniqueSlotId(baseThemeId, existingThemeIds);
 		const themeNvaModel =
 			effectiveNvaModel && SAFE_NVA_MODEL_RE.test(effectiveNvaModel)
 				? effectiveNvaModel
 				: "naia";
+		const newThemeName = card.name.slice(0, 80) || "Studio Theme";
+		if (sameStudioSlot?.themeId) {
+			createdThemeId = sameStudioSlot.themeId;
+		} else if (studioHint.themeId) {
+			createdThemeId = studioHint.themeId;
+		} else if (existingThemeIds.has(baseThemeId)) {
+			createdThemeId = baseThemeId;
+		} else {
+			const sameNameModelTheme = currentThemes.find(
+				(t) => t.name === newThemeName && t.nvaModel === themeNvaModel,
+			);
+			createdThemeId =
+				sameNameModelTheme?.id ??
+				makeUniqueSlotId(baseThemeId, existingThemeIds);
+		}
 		const newTheme: CharacterTheme = {
 			version: 1,
 			id: createdThemeId,
-			name: card.name.slice(0, 80) || "Studio Theme",
+			name: newThemeName,
 			nvaModel: themeNvaModel,
 			ttsProvider: studioHint.ttsVoice ? "nextain" : existing?.ttsProvider ?? "nextain",
 			ttsVoice: studioHint.ttsVoice ?? "",
@@ -995,24 +1019,31 @@ export async function applyNormalizedCharacterCardToWebShell(
 		...(createdThemeId ? { themeId: createdThemeId } : {}),
 		...(studioHint.assetId ? { assetId: studioHint.assetId } : {}),
 		...(studioHint.nvaUrl ? { nvaUrl: studioHint.nvaUrl } : {}),
+		...(studioHint.showcaseId ? { showcaseId: studioHint.showcaseId } : {}),
+		...(effectiveNvaModel ? { nvaModel: effectiveNvaModel } : {}),
 	};
 
 	// Non-overwriting `apply_mode: "add_slot"`: append a new slot, except a
-	// same-origin re-apply refreshes its slot in place. Either way all saved
-	// characters stay within the 2MB/30-card budget.
-	const rawMerged = isAddSlot
-		? sameStudioSlot
+	// same-origin re-apply refreshes its slot in place. A same-origin match
+	// without `add_slot` also refreshes its slot in place instead of piling
+	// up a duplicate. Either way all saved characters stay within the
+	// 2MB/30-card budget.
+	const sameSlotMerged = sameStudioSlot
+		? {
+				card: incomingSaved,
+				cards: currentLibrary.map((c) =>
+					c.id === sameStudioSlot.id ? incomingSaved : c,
+				),
+			}
+		: undefined;
+	const rawMerged =
+		sameSlotMerged ??
+		(isAddSlot
 			? {
-					card: incomingSaved,
-					cards: currentLibrary.map((c) =>
-						c.id === sameStudioSlot.id ? incomingSaved : c,
-					),
-				}
-			: {
 					card: incomingSaved,
 					cards: [...currentLibrary, incomingSaved],
 				}
-		: mergeCharacterCard(currentLibrary, incomingSaved);
+			: mergeCharacterCard(currentLibrary, incomingSaved));
 	const budgetedCards = enforceCardLibraryBudget(rawMerged.cards, rawMerged.card);
 	const merged = {
 		card: budgetedCards[budgetedCards.length - 1] ?? rawMerged.card,
