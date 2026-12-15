@@ -27,6 +27,7 @@ import {
 	shouldUseEmbedFallback,
 } from "./scripts/web-adk-embed.mjs";
 import { WEB_CSP, createGuestCspMiddleware } from "./src/lib/web-runtime/csp";
+import { injectNaiaClarityMeta } from "./src/lib/web-runtime/clarity";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -195,7 +196,8 @@ function webCspPlugin(): Plugin {
 		apply: "build",
 		transformIndexHtml(html: string) {
 			const meta = `<meta http-equiv="Content-Security-Policy" content="${WEB_CSP}">`;
-			return html.replace("<head>", `<head>\n    ${meta}`);
+			const withCsp = html.replace("<head>", `<head>\n    ${meta}`);
+			return injectNaiaClarityMeta(withCsp, process.env);
 		},
 	};
 }

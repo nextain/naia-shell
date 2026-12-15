@@ -46,6 +46,28 @@ export function WebLoginPromptModal() {
 		};
 	}, [enabled]);
 
+	useEffect(() => {
+		if (!enabled || !prompt) return;
+		if (!isWebMode() || isKioskDemo()) return;
+		void import("../lib/telemetry/funnel-telemetry")
+			.then(({ trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_credit_notice_shown",
+					{
+						variant: "welcome_free_credit",
+						credit_bucket: "0",
+						surface: "web_app",
+						locale: getLocale(),
+					},
+					{
+						oncePerSessionKey:
+							"naia_funnel_credit_notice_v1:welcome_free_credit",
+					},
+				),
+			)
+			.catch(() => {});
+	}, [enabled, prompt]);
+
 	if (!enabled || !prompt || (isWebAuthenticated() && !prompt.reauthenticate)) return null;
 
 	const { reason } = prompt;
@@ -53,10 +75,35 @@ export function WebLoginPromptModal() {
 	const gpuAvailable = Boolean(readNavigatorGpu());
 
 	const handleLogin = () => {
+		if (isWebMode() && !isKioskDemo()) {
+			void import("../lib/telemetry/funnel-telemetry")
+				.then(({ trackFunnelEvent }) =>
+					trackFunnelEvent(
+						"funnel_signup_start",
+						{ method: "other", entry_from: "app", reason, locale },
+						{},
+					),
+				)
+				.catch(() => {});
+		}
 		startWebLoginRedirect({ lang: locale });
 	};
 
+	const trackLocalFallbackCta = () => {
+		if (!isWebMode() || isKioskDemo()) return;
+		void import("../lib/telemetry/funnel-telemetry")
+			.then(({ trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_credit_notice_cta",
+					{ action: "local_model", variant: "welcome_free_credit" },
+					{},
+				),
+			)
+			.catch(() => {});
+	};
+
 	const handleDismiss = (switchToLocal: boolean) => {
+		if (switchToLocal) trackLocalFallbackCta();
 		markWebLoginPromptDismissedToday();
 		if (switchToLocal && gpuAvailable) {
 			const existing = loadConfig();
@@ -91,6 +138,7 @@ export function WebLoginPromptModal() {
 		>
 			<section
 				className="sync-dialog-card web-login-prompt"
+				data-clarity-unmask="true"
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="web-login-prompt-title"
@@ -113,6 +161,7 @@ export function WebLoginPromptModal() {
 					<button
 						type="button"
 						data-testid="web-login-prompt-submit"
+						data-track-id="web_app.onboarding.signup_cta"
 						onClick={handleLogin}
 					>
 						{t("loginPrompt.loginCta")}
@@ -122,6 +171,7 @@ export function WebLoginPromptModal() {
 							type="button"
 							className="web-login-prompt__local"
 							data-testid="web-login-prompt-continue-local"
+							data-track-id="web_app.credit.local_fallback"
 							onClick={() => handleDismiss(true)}
 						>
 							{t("loginPrompt.continueLocal")}

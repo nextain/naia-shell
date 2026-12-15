@@ -422,6 +422,22 @@ export function App() {
 	useEffect(() => installUiClickTracker(), []);
 
 	useEffect(() => {
+		if (!isWebMode() || isKioskDemo() || !webAuthenticated) return;
+		void import("./lib/telemetry/funnel-telemetry")
+			.then(({ trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_first_login",
+					{ method: "unknown", locale: getLocale() },
+					{
+						oncePerBrowserKey: "naia_funnel_first_login_v1",
+						isAuthed: true,
+					},
+				),
+			)
+			.catch(() => {});
+	}, [webAuthenticated]);
+
+	useEffect(() => {
 		if (!isWebMode()) return;
 		let alive = true;
 		const checkSlug = async () => {

@@ -1,5 +1,5 @@
 export const WEB_CSP =
-	"script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com; worker-src 'self'; frame-src 'self' https://apps-sandbox.naia.land https://dev.naia.land https://naia.land https://www.naia.land https://www.youtube.com https://www.youtube-nocookie.com; img-src 'self' blob: data: https://*.naia.land https://naia.land https://i.ytimg.com https://*.ytimg.com https://www.google-analytics.com https://*.google-analytics.com https://*.googletagmanager.com; object-src 'none'; base-uri 'self'";
+	"script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com https://www.clarity.ms https://scripts.clarity.ms; worker-src 'self'; frame-src 'self' https://apps-sandbox.naia.land https://naia.land https://www.naia.land https://www.youtube.com https://www.youtube-nocookie.com; img-src 'self' blob: data: https://*.naia.land https://naia.land https://i.ytimg.com https://*.ytimg.com https://www.google-analytics.com https://*.google-analytics.com https://*.googletagmanager.com https://*.clarity.ms https://c.bing.com; object-src 'none'; base-uri 'self'";
 
 export const WEB_GUEST_CSP = WEB_CSP.replace(
 	"'wasm-unsafe-eval'",

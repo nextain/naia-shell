@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { isKioskDemo } from "../../lib/kiosk-demo/flag";
+import { isWebMode } from "../../lib/web-runtime/web-assets";
 import {
 	type StaticPageItem,
 	type StaticPagesApiOptions,
@@ -135,6 +137,22 @@ export function StaticPagesPublishModal({
 		}
 	};
 
+	const trackPublishFailed = (err: unknown) => {
+		if (!isWebMode() || isKioskDemo()) return;
+		void import("../../lib/telemetry/funnel-telemetry")
+			.then(({ classifyPublishErrorCode, trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_publish_failed",
+					{
+						artifact_kind: "site",
+						error_code: classifyPublishErrorCode(err),
+					},
+					{ isAuthed: true },
+				),
+			)
+			.catch(() => {});
+	};
+
 	const handleDeploy = async () => {
 		setErrorMessage(null);
 		setDeploying(true);
@@ -142,6 +160,7 @@ export function StaticPagesPublishModal({
 			const sourceFiles = await readDeployFiles(initialSourcePath ?? "");
 			if (!sourceFiles || sourceFiles.length === 0) {
 				setErrorMessage("배포할 파일이 없습니다.");
+				trackPublishFailed(new Error("no files to deploy"));
 				return;
 			}
 			const files = sourceFiles.map((file) => ({
@@ -158,11 +177,29 @@ export function StaticPagesPublishModal({
 				apiOptions(),
 			);
 			setDeployedPage(result);
+			if (isWebMode() && !isKioskDemo()) {
+				void import("../../lib/telemetry/funnel-telemetry")
+					.then(({ markFirstInSession, trackFunnelEvent }) =>
+						trackFunnelEvent(
+							"funnel_publish_completed",
+							{
+								artifact_kind: "site",
+								visibility,
+								is_first_in_session: markFirstInSession(
+									"naia_funnel_publish_completed_v1",
+								),
+							},
+							{ isAuthed: true },
+						),
+					)
+					.catch(() => {});
+			}
 			await refreshList();
 		} catch (err) {
 			setErrorMessage(
 				err instanceof Error ? err.message : "배포 중 오류가 발생했습니다.",
 			);
+			trackPublishFailed(err);
 		} finally {
 			setDeploying(false);
 		}
@@ -344,6 +381,7 @@ export function StaticPagesPublishModal({
 							disabled={deploying}
 							onClick={() => void handleDeploy()}
 							data-testid="static-pages-deploy-button"
+							data-track-id="web_app.publish.deploy"
 						>
 							{deploying ? "배포 중..." : "배포"}
 						</button>

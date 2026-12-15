@@ -5688,7 +5688,7 @@ export function SettingsTab() {
 		sttProvider === "vosk" || sttProvider === "whisper";
 
 	return (
-		<div className="settings-tab">
+		<div className="settings-tab" data-clarity-mask="true">
 			{activeSettingsTab === "general" && <UsageSettings />}
 			<div className="settings-tab-bar">
 				<button

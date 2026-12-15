@@ -2282,16 +2282,64 @@ export function ChatArea({
 
 	// WebStarterCards 프롬프트 프리필 — 빈 우측 데스크톱 스타터가 채워 달라는
 	// 실행 문구를 입력창에 넣고 포커스를 준다. 전송은 사용자가 누른다.
+	const funnelStarterRef = useRef(false);
+
 	useEffect(() => {
 		const onStarterPrompt = (event: Event) => {
 			const prompt = (event as CustomEvent<{ prompt?: unknown }>).detail?.prompt;
 			if (typeof prompt !== "string" || !prompt.trim()) return;
+			funnelStarterRef.current = true;
 			setInput(prompt);
 			inputRef.current?.focus();
 		};
 		window.addEventListener("naia:starter-prompt", onStarterPrompt);
 		return () => window.removeEventListener("naia:starter-prompt", onStarterPrompt);
 	}, []);
+
+	useEffect(() => {
+		if (!isWebMode() || isKioskDemo() || activeTab !== "chat") return;
+		const activeWebProvider = installedAppProvider || "webllm";
+		if (activeWebProvider !== "nextain") return;
+		if (!webAuthenticated && webCreditBalance === null) return;
+		if (cloudCreditNoticeDismissed) return;
+		if (
+			messages.some((m) => m.role === "assistant" && m.cost?.provider === "nextain")
+		) {
+			return;
+		}
+		const bucket =
+			webCreditBalance === null
+				? "normal"
+				: webCreditBalance <= 0
+					? "0"
+					: webCreditBalance < 50
+						? "low"
+						: "normal";
+		void import("../lib/telemetry/funnel-telemetry")
+			.then(({ trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_credit_notice_shown",
+					{
+						variant: "welcome_free_credit",
+						credit_bucket: bucket,
+						surface: "web_app",
+						locale: getLocale(),
+					},
+					{
+						oncePerSessionKey:
+							"naia_funnel_credit_notice_v1:welcome_free_credit",
+					},
+				),
+			)
+			.catch(() => {});
+	}, [
+		activeTab,
+		installedAppProvider,
+		webAuthenticated,
+		webCreditBalance,
+		cloudCreditNoticeDismissed,
+		messages,
+	]);
 
 	function finishLocalVoicePrebuffer(): void {
 		localVoiceSchedulerRef.current?.finishStream();
@@ -3460,6 +3508,44 @@ export function ChatArea({
 		const rawInput = fromInput ? (inputRef.current?.value ?? input) : overrideText;
 		const text = rawInput.trim();
 		if (!text) return;
+		if (
+			isWebMode() &&
+			!isKioskDemo() &&
+			!isKioskAutoRetry &&
+			!installedAppTurn &&
+			!fromQueue &&
+			text !== KOREAN_E2E_GREETING
+		) {
+			const viaStarter = funnelStarterRef.current;
+			funnelStarterRef.current = false;
+			const funnelInputMode = viaStarter
+				? "starter_card"
+				: voiceMode !== "off"
+					? "voice"
+					: "text";
+			const funnelModelKind =
+				webProvider === "nextain"
+					? "cloud"
+					: webProvider === "webllm"
+						? "webllm"
+						: "local";
+			const funnelHasWorkspace = webAdkStatus.phase === "ready";
+			const funnelLocale = getLocale();
+			void import("../lib/telemetry/funnel-telemetry")
+				.then(({ trackFunnelEvent }) =>
+					trackFunnelEvent(
+						"funnel_first_prompt_sent",
+						{
+							input_mode: funnelInputMode,
+							model_kind: funnelModelKind,
+							has_workspace: funnelHasWorkspace,
+							locale: funnelLocale,
+						},
+						{ oncePerSessionKey: "naia_funnel_first_prompt_v1" },
+					),
+				)
+				.catch(() => {});
+		}
 		if (!fromQueue && !isKioskAutoRetry) {
 			safeUnlockAudioContext();
 		}
@@ -7293,6 +7379,7 @@ export function ChatArea({
 				<div
 					ref={messagesContainerRef}
 					className="chat-messages"
+					data-clarity-mask="true"
 					onScroll={handleMessagesScroll}
 					style={{ display: activeTab === "chat" ? "flex" : "none" }}
 				>
@@ -7314,6 +7401,7 @@ export function ChatArea({
 							className="web-chat-starters"
 							role="group"
 							aria-labelledby="web-chat-intro"
+							data-clarity-unmask="true"
 						>
 							<p id="web-chat-intro">
 								{t("chat.webStarterIntro", { name: starterName })}
@@ -7326,12 +7414,14 @@ export function ChatArea({
 											key={key}
 											type="button"
 											disabled={startersDisabled}
+											data-track-id="web_app.chat.starter_card"
 											aria-describedby={webSendBlocked ? "web-model-status" : undefined}
 											onClick={(event) => {
 												if (sendingRef.current || isChatRequestActive()) return;
 												if (event.detail === 0) {
 													inputRef.current?.focus({ preventScroll: true });
 												}
+												funnelStarterRef.current = true;
 												void handleSend(message);
 											}}
 										>
@@ -7522,6 +7612,7 @@ export function ChatArea({
 								<div
 									className="web-option1-signup-cta"
 									data-testid="web-option1-signup-cta"
+									data-clarity-unmask="true"
 									role="status"
 								>
 									<div className="web-option1-signup-cta__copy">
@@ -7532,6 +7623,7 @@ export function ChatArea({
 										type="button"
 										className="web-option1-signup-cta__btn"
 										data-testid="web-option1-signup-btn"
+										data-track-id="web_app.onboarding.signup_cta"
 										onClick={() => openWebLoginPrompt("cloud-llm")}
 									>
 										{t("webLogin.signInAndStart")}
@@ -7568,6 +7660,7 @@ export function ChatArea({
 												className="web-chat-billing-notice"
 												data-testid="web-chat-billing-notice"
 												data-billing-mode="cloud"
+												data-clarity-unmask="true"
 												role="status"
 											>
 												<span>{noticeText}</span>
@@ -7584,6 +7677,20 @@ export function ChatArea({
 														);
 														markWebCloudCreditNoticeDismissed();
 														setCloudCreditNoticeDismissed(true);
+														if (isWebMode() && !isKioskDemo()) {
+															void import("../lib/telemetry/funnel-telemetry")
+																.then(({ trackFunnelEvent }) =>
+																	trackFunnelEvent(
+																		"funnel_credit_notice_cta",
+																		{
+																			action: "dismiss",
+																			variant: "welcome_free_credit",
+																		},
+																		{},
+																	),
+																)
+																.catch(() => {});
+														}
 													}}
 												>
 													×
@@ -7601,6 +7708,7 @@ export function ChatArea({
 												className="web-chat-billing-notice web-chat-billing-notice--local"
 												data-testid="web-chat-billing-notice"
 												data-billing-mode="local"
+												data-clarity-unmask="true"
 												role="status"
 											>
 												<span>{t("webCredit.localFree")}</span>
@@ -7632,6 +7740,7 @@ export function ChatArea({
 				{/* Input (chat tab only) */}
 				<div
 					className={`chat-input-bar${chatDropActive ? " chat-input-bar--drop-active" : ""}`}
+					data-clarity-mask="true"
 					style={{ display: activeTab === "chat" ? "flex" : "none" }}
 					onDragOver={(e) => {
 						const types = Array.from(e.dataTransfer?.types ?? []);
@@ -7762,6 +7871,7 @@ export function ChatArea({
 				<button
 					type="button"
 					data-usage-event="chat-area.handle-send-10.click"
+					data-track-id="web_app.chat.send_prompt"
 					onPointerDown={(e) => e.preventDefault()}
 					onMouseDown={(e) => e.preventDefault()}
 					onClick={() => handleSend()}

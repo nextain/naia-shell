@@ -66,6 +66,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 			<section
 				className="web-starter-cards"
 				data-testid="web-starter-cards"
+				data-clarity-unmask="true"
 				aria-label={t("webStarterCards.title")}
 			>
 				<div className="web-starter-cards__header">
@@ -94,7 +95,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 						type="button"
 						className="web-starter-cards__card"
 						data-testid="web-starter-create-page"
-						data-track-id="web.desktop.starter-create-page"
+					data-track-id="web_app.chat.starter_card"
 						onClick={sendPrompt}
 					>
 						<strong>{t("webStarterCards.createPage")}</strong>
@@ -104,7 +105,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 						type="button"
 						className="web-starter-cards__card"
 						data-testid="web-starter-open-workspace"
-						data-track-id="web.desktop.starter-open-workspace"
+					data-track-id="web_app.chat.starter_card"
 						onClick={openWorkspace}
 					>
 						<strong>{t("webStarterCards.openWorkspace")}</strong>
@@ -114,7 +115,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 						type="button"
 						className="web-starter-cards__card"
 						data-testid="web-starter-open-character"
-						data-track-id="web.desktop.starter-open-character"
+					data-track-id="web_app.chat.starter_card"
 						onClick={openCharacter}
 					>
 						<strong>{t("webStarterCards.openCharacter")}</strong>
@@ -124,7 +125,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 						type="button"
 						className="web-starter-cards__card"
 						data-testid="web-starter-open-bridge"
-						data-track-id="web.desktop.starter-open-bridge"
+					data-track-id="web_app.chat.starter_card"
 						onClick={openBridge}
 					>
 						<strong>{t("webStarterCards.openBridge")}</strong>

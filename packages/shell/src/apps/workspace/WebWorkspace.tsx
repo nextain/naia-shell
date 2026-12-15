@@ -1619,6 +1619,7 @@ export default function WebWorkspace() {
 				<aside
 					className={`herdr-workspace__files web-workspace-tree${isDragOver ? " web-workspace-tree--drag-over" : ""}`}
 					data-testid="web-workspace-tree"
+					data-clarity-mask="true"
 					data-drag-over={isDragOver ? "true" : "false"}
 					onDragOver={handleExplorerDragOver}
 					onDragLeave={handleExplorerDragLeave}
@@ -1932,7 +1933,11 @@ export default function WebWorkspace() {
 							onMouseDown={handleResizerMouseDown}
 						/>
 					)}
-					<main className="web-workspace-viewer" data-testid="web-workspace-viewer">
+					<main
+					className="web-workspace-viewer"
+					data-testid="web-workspace-viewer"
+					data-clarity-mask="true"
+				>
 						{note !== null ? (
 							<form className="web-workspace-note" onSubmit={handleSaveNote}>
 								<label>

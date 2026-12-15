@@ -189,6 +189,50 @@ export function WebCreditChip() {
 		openNaiaWeb("dashboard");
 	}, []);
 
+	const trackCreditCta = useCallback((action: string) => {
+		if (!isWebMode() || isKioskDemo()) return;
+		void import("../lib/telemetry/funnel-telemetry")
+			.then(({ trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_credit_notice_cta",
+					{ action, variant: "zero_credit_block" },
+					{ isAuthed: true },
+				),
+			)
+			.catch(() => {});
+	}, []);
+
+
+
+	const emptyNoticeVisible =
+		enabled &&
+		balance !== null &&
+		webCreditLevel(balance) === "empty" &&
+		!emptyDismissed;
+
+	useEffect(() => {
+		if (!emptyNoticeVisible) return;
+		if (!isWebMode() || isKioskDemo()) return;
+		void import("../lib/telemetry/funnel-telemetry")
+			.then(({ trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_credit_notice_shown",
+					{
+						variant: "zero_credit_block",
+						credit_bucket: "0",
+						surface: "web_app",
+						locale: getLocale(),
+					},
+					{
+						oncePerSessionKey:
+							"naia_funnel_credit_notice_v1:zero_credit_block",
+						isAuthed: true,
+					},
+				),
+			)
+			.catch(() => {});
+	}, [emptyNoticeVisible]);
+
 	if (!enabled || balance === null) return null;
 	const level = webCreditLevel(balance);
 	const showEmptyNotice = level === "empty" && !emptyDismissed;
@@ -196,12 +240,17 @@ export function WebCreditChip() {
 		<button
 			type="button"
 			className={showEmptyNotice ? "web-credit__primary" : undefined}
-			onClick={() => openNaiaWeb("billing")}
+			data-track-id="web_app.credit.topup_cta"
+			onClick={() => {
+				trackCreditCta("topup");
+				openNaiaWeb("billing");
+			}}
 		>
 			{t("cost.labCharge")}
 		</button>
 	);
 	const continueLocal = () => {
+		trackCreditCta("local_model");
 		setEmptyDismissed(true);
 		try {
 			const existing =
@@ -272,19 +321,33 @@ export function WebCreditChip() {
 					className="web-credit__panel web-credit__panel--empty"
 					aria-label={t("webCredit.title")}
 				>
-					<div className="web-credit__empty" role="alert">
+					<div
+						className="web-credit__empty"
+						role="alert"
+						data-clarity-unmask="true"
+					>
 						<p>
 							<strong>{t("webCredit.emptyTitle")}</strong>{" "}
 							{t("webCredit.emptyBody")}
 						</p>
 						<div className="web-credit__actions">
 							{hasWebGpu() && (
-								<button type="button" onClick={continueLocal}>
+								<button
+									type="button"
+									data-track-id="web_app.credit.local_fallback"
+									onClick={continueLocal}
+								>
 									{t("webCredit.continueLocal")}
 								</button>
 							)}
 							{chargeButton}
-							<button type="button" onClick={() => setEmptyDismissed(true)}>
+							<button
+								type="button"
+								onClick={() => {
+									trackCreditCta("dismiss");
+									setEmptyDismissed(true);
+								}}
+							>
 								{t("webCredit.dismiss")}
 							</button>
 						</div>

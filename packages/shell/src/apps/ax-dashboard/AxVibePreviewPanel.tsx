@@ -1,5 +1,6 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
-import { getWebBasePath } from "../../lib/web-runtime/web-assets";
+import { getWebBasePath, isWebMode } from "../../lib/web-runtime/web-assets";
+import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { AxVibeCodeEditor } from "./AxVibeCodeEditor";
 import { AX_VIBE_DIR, type AxDocEntry, isBinaryAxFileName } from "./ax-store";
 import { formatCode, isFormattableFile } from "./code-formatter";
@@ -158,6 +159,28 @@ export function AxVibePreviewPanel({
 		(contentOwnerPath === undefined || contentOwnerPath === selectedPath) &&
 		contentStatus === "ready";
 	const canSave = dirty && isOwnerReady;
+	const firedPreviewForRef = useRef<string | null>(null);
+
+	useEffect(() => {
+		if (!isOwnerReady || selectedPath === null) return;
+		if (!isWebMode() || isKioskDemo()) return;
+		if (firedPreviewForRef.current === selectedPath) return;
+		firedPreviewForRef.current = selectedPath;
+		void import("../../lib/telemetry/funnel-telemetry")
+			.then(({ markFirstInSession, trackFunnelEvent }) =>
+				trackFunnelEvent(
+					"funnel_preview_opened",
+					{
+						artifact_kind: "html",
+						is_first_in_session: markFirstInSession(
+							"naia_funnel_preview_opened_v1",
+						),
+					},
+					{},
+				),
+			)
+			.catch(() => {});
+	}, [isOwnerReady, selectedPath]);
 
 	async function handleCreateSubmit(e: React.FormEvent) {
 		e.preventDefault();

@@ -5,14 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const funnelMocks = vi.hoisted(() => ({
 	track: vi.fn(),
 	markFirst: vi.fn(() => true),
-	classify: vi.fn(() => "deploy_failed"),
+	classify: vi.fn((err: unknown) =>
+		String(
+			(err as Error)?.message ?? String(err ?? ""),
+		).includes("no files")
+			? "empty_files"
+			: "deploy_failed",
+	),
 }));
 
 vi.mock("../funnel-telemetry", () => ({
-	trackFunnelEvent: (...args: unknown[]) => funnelMocks.track(...args),
-	markFirstInSession: (...args: unknown[]) => funnelMocks.markFirst(...args),
-	classifyPublishErrorCode: (...args: unknown[]) =>
-		funnelMocks.classify(...args),
+	trackFunnelEvent: funnelMocks.track,
+	markFirstInSession: funnelMocks.markFirst,
+	classifyPublishErrorCode: funnelMocks.classify,
 }));
 
 vi.mock("../../web-runtime/web-assets", () => ({
@@ -36,40 +41,40 @@ const creditMocks = vi.hoisted(() => ({
 	open: vi.fn(),
 }));
 
-vi.mock("../../lib/config", () => ({
+vi.mock("../../config", () => ({
 	LAB_GATEWAY_URL: "https://gw.test",
 	NAIA_WEB_BASE_URL: "https://naia.land",
 	getNaiaKeySecure: async () => "naia_key",
 }));
 
-vi.mock("../../lib/distribution", () => ({
+vi.mock("../../distribution", () => ({
 	usePaymentLinksHidden: () => false,
 }));
 
-vi.mock("../../lib/i18n", () => ({
+vi.mock("../../i18n", () => ({
 	getLocale: () => "ko",
 	t: (k: string) => k,
 }));
 
-vi.mock("../../lib/lab-balance", async (orig) => ({
-	...(await orig<typeof import("../../lib/lab-balance")>()),
+vi.mock("../../lab-balance", async (orig) => ({
+	...(await orig()),
 	fetchLabBalancePayload: (...a: unknown[]) => creditMocks.fetchBalance(...a),
 }));
 
-vi.mock("../../stores/app", () => ({
+vi.mock("../../../stores/app", () => ({
 	useAppStore: (sel: (s: { setActiveApp: unknown }) => unknown) =>
 		sel({ setActiveApp: creditMocks.setActiveApp }),
 }));
 
-vi.mock("../../components/WebRuntimeHarnessBar", () => ({
+vi.mock("../../../components/WebRuntimeHarnessBar", () => ({
 	toggleWebCharacterCard: vi.fn(),
 }));
 
-import { WebLoginPromptModal } from "../../components/WebLoginPromptModal";
-import { WebCreditChip } from "../../components/WebCreditChip";
-import { WebStarterCards } from "../../components/WebStarterCards";
-import { WorkspaceHtmlPreview } from "../../apps/workspace/WorkspaceHtmlPreview";
-import { StaticPagesPublishModal } from "../../apps/workspace/StaticPagesPublishModal";
+import { WebLoginPromptModal } from "../../../components/WebLoginPromptModal";
+import { WebCreditChip } from "../../../components/WebCreditChip";
+import { WebStarterCards } from "../../../components/WebStarterCards";
+import { WorkspaceHtmlPreview } from "../../../apps/workspace/WorkspaceHtmlPreview";
+import { StaticPagesPublishModal } from "../../../apps/workspace/StaticPagesPublishModal";
 
 vi.mock("../../web-runtime/web-login-prompt", () => ({
 	onWebLoginPrompt: (cb: (d: unknown) => void) => {
@@ -80,7 +85,7 @@ vi.mock("../../web-runtime/web-login-prompt", () => ({
 }));
 
 vi.mock("../../web-runtime/webgpu-check", () => ({
-	readNavigatorGpu: () => null,
+	readNavigatorGpu: () => ({}) as unknown as GPU,
 }));
 
 vi.mock("../../web-runtime/webllm-model", () => ({
@@ -99,11 +104,11 @@ vi.mock("../../web-runtime/web-workspace-files", () => ({
 	getWebWorkspaceFile: async () => new Blob(["<h1>hi</h1>"], { type: "text/html" }),
 }));
 
-vi.mock("../../apps/workspace/WebWorkspace", () => ({
+vi.mock("../../../apps/workspace/WebWorkspace", () => ({
 	toWebWorkspaceRelPath: (p: string) => p.replace(/^\//, ""),
 }));
 
-vi.mock("../../apps/ax-dashboard/AxVibePreviewPanel", () => ({
+vi.mock("../../../apps/ax-dashboard/AxVibePreviewPanel", () => ({
 	AxVibePreviewPanel: (props: { selectedPath?: string | null }) => (
 		<div data-testid="ax-vibe-preview-stub">{props.selectedPath}</div>
 	),
@@ -114,7 +119,6 @@ beforeEach(() => {
 	funnelMocks.markFirst.mockReset();
 	funnelMocks.markFirst.mockReturnValue(true);
 	funnelMocks.classify.mockReset();
-	funnelMocks.classify.mockReturnValue("deploy_failed");
 	creditMocks.fetchBalance.mockReset();
 	creditMocks.setActiveApp.mockReset();
 	creditMocks.fetchBalance.mockResolvedValue({ credits: 0 });
@@ -147,11 +151,13 @@ describe("Track B — login prompt funnel", () => {
 			);
 		});
 		fireEvent.click(submit);
-		expect(funnelMocks.track).toHaveBeenCalledWith(
-			"funnel_signup_start",
-			expect.objectContaining({ entry_from: "app" }),
-			expect.anything(),
-		);
+		await waitFor(() => {
+			expect(funnelMocks.track).toHaveBeenCalledWith(
+				"funnel_signup_start",
+				expect.objectContaining({ entry_from: "app" }),
+				expect.anything(),
+			);
+		});
 	});
 
 	it("tags the local fallback with the credit fallback track id", async () => {
@@ -190,11 +196,13 @@ describe("Track B — credit chip funnel", () => {
 		expect(trackIds).toContain("web_app.credit.topup_cta");
 		const dismissBtn = buttons[buttons.length - 1];
 		fireEvent.click(dismissBtn);
-		expect(funnelMocks.track).toHaveBeenCalledWith(
-			"funnel_credit_notice_cta",
-			expect.objectContaining({ action: "dismiss" }),
-			expect.anything(),
-		);
+		await waitFor(() => {
+			expect(funnelMocks.track).toHaveBeenCalledWith(
+				"funnel_credit_notice_cta",
+				expect.objectContaining({ action: "dismiss" }),
+				expect.anything(),
+			);
+		});
 	});
 });
 
@@ -231,7 +239,7 @@ describe("Track B — preview + publish funnel", () => {
 	});
 
 	it("tags the deploy button and fires publish_completed on success", async () => {
-		const fetchImpl = vi.fn(async (url: unknown, init?: RequestInit) => {
+		const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
 			const method = (init?.method ?? "GET").toUpperCase();
 			if (method === "POST") {
 				return new Response(
@@ -270,6 +278,7 @@ describe("Track B — preview + publish funnel", () => {
 					{ path: "demo.html", bytes: new Uint8Array([1, 2, 3]) },
 				]}
 				gatewayUrl="https://gw.test"
+				apiKey="test-key"
 				fetchImpl={fetchImpl as unknown as typeof fetch}
 			/>,
 		);
@@ -307,6 +316,7 @@ describe("Track B — preview + publish funnel", () => {
 				initialSourcePath="/demo.html"
 				readDeployFiles={async () => []}
 				gatewayUrl="https://gw.test"
+				apiKey="test-key"
 				fetchImpl={fetchImpl as unknown as typeof fetch}
 			/>,
 		);

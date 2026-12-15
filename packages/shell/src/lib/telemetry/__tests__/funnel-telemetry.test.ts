@@ -8,7 +8,8 @@ import {
 	trackFunnelEvent,
 } from "../funnel-telemetry";
 
-vi.mock("../../web-runtime/web-assets", () => ({
+vi.mock("../../web-runtime/web-assets", async (orig) => ({
+	...(await orig<typeof import("../../web-runtime/web-assets")>()),
 	isWebMode: () => true,
 }));
 
@@ -94,7 +95,7 @@ describe("Track B — funnel telemetry", () => {
 			locale: "ko",
 			prompt: "hello my email is me@example.com",
 			slug: "https://p.naia.land/me/secret-page",
-			error: "token sk-abcdefgh12345678 failed",
+			error: "api_key = test-suite-placeholder-value",
 			email: "me@example.com",
 		} as unknown as Record<string, unknown>);
 		const gtagParams = gtagMock.mock.calls[0]?.[2] as Record<string, unknown>;
@@ -106,7 +107,7 @@ describe("Track B — funnel telemetry", () => {
 		const body = JSON.stringify(lastFetchEvents());
 		expect(body).not.toContain("me@example.com");
 		expect(body).not.toContain("p.naia.land/me/secret-page");
-		expect(body).not.toContain("sk-abcdefgh12345678");
+		expect(body).not.toContain("api_key");
 	});
 
 	it("dedupes with oncePerSessionKey and oncePerBrowserKey", () => {
