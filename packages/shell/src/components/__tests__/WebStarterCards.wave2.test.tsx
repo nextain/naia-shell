@@ -62,6 +62,22 @@ describe("WebStarterCards — 로그인 후 빈 우측 데스크톱 스타터", 
 		expect(onOpenBridge).toHaveBeenCalledTimes(1);
 	});
 
+	it("네 카드의 data-track-id가 각 진입점 고유값을 유지한다", () => {
+		render(<WebStarterCards />);
+		expect(
+			screen.getByTestId("web-starter-create-page").getAttribute("data-track-id"),
+		).toBe("web.desktop.starter-create-page");
+		expect(
+			screen.getByTestId("web-starter-open-workspace").getAttribute("data-track-id"),
+		).toBe("web.desktop.starter-open-workspace");
+		expect(
+			screen.getByTestId("web-starter-open-character").getAttribute("data-track-id"),
+		).toBe("web.desktop.starter-open-character");
+		expect(
+			screen.getByTestId("web-starter-open-bridge").getAttribute("data-track-id"),
+		).toBe("web.desktop.starter-open-bridge");
+	});
+
 	it("닫기 버튼은 onDismiss를 호출하고 그리드를 숨긴다", () => {
 		const onDismiss = vi.fn();
 		render(<WebStarterCards onDismiss={onDismiss} />);

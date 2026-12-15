@@ -8,9 +8,28 @@ import {
 	trackFunnelEvent,
 } from "../funnel-telemetry";
 
+const funnelAuthState = vi.hoisted(() => ({
+	webMode: true,
+	authed: false,
+	gatewayToken: "",
+}));
+
 vi.mock("../../web-runtime/web-assets", async (orig) => ({
 	...(await orig<typeof import("../../web-runtime/web-assets")>()),
-	isWebMode: () => true,
+	isWebMode: () => funnelAuthState.webMode,
+}));
+
+vi.mock("../../web-runtime/web-auth", async (orig) => ({
+	...(await orig<typeof import("../../web-runtime/web-auth")>()),
+	isWebAuthenticated: () => funnelAuthState.authed,
+}));
+
+vi.mock("../../config", async (orig) => ({
+	...(await orig<typeof import("../../config")>()),
+	loadConfig: () =>
+		funnelAuthState.gatewayToken
+			? { gatewayToken: funnelAuthState.gatewayToken }
+			: {},
 }));
 
 interface CapturedEvent {
@@ -36,6 +55,9 @@ describe("Track B — funnel telemetry", () => {
 
 	beforeEach(() => {
 		vi.useFakeTimers();
+		funnelAuthState.webMode = true;
+		funnelAuthState.authed = false;
+		funnelAuthState.gatewayToken = "";
 		resetFunnelTelemetryForTests();
 		sessionStorage.clear();
 		localStorage.clear();
@@ -157,6 +179,43 @@ describe("Track B — funnel telemetry", () => {
 	it("marks first-in-session only once", () => {
 		expect(markFirstInSession("naia_funnel_preview_opened_v1")).toBe(true);
 		expect(markFirstInSession("naia_funnel_preview_opened_v1")).toBe(false);
+	});
+
+	it("defaults is_authed to the web auth state when omitted", () => {
+		funnelAuthState.webMode = true;
+		funnelAuthState.authed = true;
+		trackFunnelEvent("funnel_first_prompt_sent", { input_mode: "text" });
+		expect(lastFetchEvents()[0]?.is_authed).toBe(true);
+
+		resetFunnelTelemetryForTests();
+		vi.mocked(fetch).mockClear();
+		funnelAuthState.authed = false;
+		trackFunnelEvent("funnel_first_prompt_sent", { input_mode: "text" });
+		expect(lastFetchEvents()[0]?.is_authed).toBe(false);
+	});
+
+	it("defaults is_authed to the desktop gateway token when omitted", () => {
+		funnelAuthState.webMode = false;
+		funnelAuthState.gatewayToken = "desk-token";
+		trackFunnelEvent("funnel_first_prompt_sent", { input_mode: "text" });
+		expect(lastFetchEvents()[0]?.is_authed).toBe(true);
+
+		resetFunnelTelemetryForTests();
+		vi.mocked(fetch).mockClear();
+		funnelAuthState.gatewayToken = "";
+		trackFunnelEvent("funnel_first_prompt_sent", { input_mode: "text" });
+		expect(lastFetchEvents()[0]?.is_authed).toBe(false);
+	});
+
+	it("keeps an explicit isAuthed option over the dynamic default", () => {
+		funnelAuthState.webMode = true;
+		funnelAuthState.authed = true;
+		trackFunnelEvent(
+			"funnel_first_prompt_sent",
+			{ input_mode: "text" },
+			{ isAuthed: false },
+		);
+		expect(lastFetchEvents()[0]?.is_authed).toBe(false);
 	});
 
 	it("never throws when storage, gtag, or fetch is broken", () => {

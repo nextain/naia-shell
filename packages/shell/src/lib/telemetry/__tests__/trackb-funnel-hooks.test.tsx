@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const testState = vi.hoisted(() => ({
+	authed: false,
+	kiosk: false,
+}));
 
 const funnelMocks = vi.hoisted(() => ({
 	track: vi.fn(),
@@ -26,11 +31,11 @@ vi.mock("../../web-runtime/web-assets", () => ({
 }));
 
 vi.mock("../../kiosk-demo/flag", () => ({
-	isKioskDemo: () => false,
+	isKioskDemo: () => testState.kiosk,
 }));
 
 vi.mock("../../web-runtime/web-auth", () => ({
-	isWebAuthenticated: () => false,
+	isWebAuthenticated: () => testState.authed,
 	startWebLoginRedirect: vi.fn(),
 	recoverWebAuthOn401: async () => false,
 }));
@@ -108,13 +113,9 @@ vi.mock("../../../apps/workspace/WebWorkspace", () => ({
 	toWebWorkspaceRelPath: (p: string) => p.replace(/^\//, ""),
 }));
 
-vi.mock("../../../apps/ax-dashboard/AxVibePreviewPanel", () => ({
-	AxVibePreviewPanel: (props: { selectedPath?: string | null }) => (
-		<div data-testid="ax-vibe-preview-stub">{props.selectedPath}</div>
-	),
-}));
-
 beforeEach(() => {
+	testState.authed = false;
+	testState.kiosk = false;
 	funnelMocks.track.mockReset();
 	funnelMocks.markFirst.mockReset();
 	funnelMocks.markFirst.mockReturnValue(true);
@@ -169,6 +170,50 @@ describe("Track B — login prompt funnel", () => {
 			);
 		}
 	});
+
+	it("renders nothing and fires no credit notice for an authed user", async () => {
+		testState.authed = true;
+		render(<WebLoginPromptModal />);
+		expect(
+			screen.queryByTestId("web-login-prompt-overlay"),
+		).toBeNull();
+		expect(funnelMocks.track).not.toHaveBeenCalledWith(
+			"funnel_credit_notice_shown",
+			expect.anything(),
+			expect.anything(),
+		);
+		expect(
+			sessionStorage.getItem("naia_funnel_credit_notice_v1:welcome_free_credit"),
+		).toBeNull();
+	});
+
+	it("does not refire the credit notice for a stale prompt after login", async () => {
+		testState.authed = false;
+		const view = render(<WebLoginPromptModal />);
+		await screen.findByTestId("web-login-prompt-submit");
+		await waitFor(() => {
+			expect(funnelMocks.track).toHaveBeenCalledWith(
+				"funnel_credit_notice_shown",
+				expect.objectContaining({ variant: "welcome_free_credit" }),
+				expect.anything(),
+			);
+		});
+		funnelMocks.track.mockClear();
+		// The user logs in elsewhere; the stored prompt is now stale and the
+		// modal renders null, so the funnel effect must stay silent on re-run.
+		testState.authed = true;
+		view.rerender(<WebLoginPromptModal />);
+		expect(screen.queryByTestId("web-login-prompt-card")).toBeNull();
+		testState.kiosk = true;
+		view.rerender(<WebLoginPromptModal />);
+		testState.kiosk = false;
+		view.rerender(<WebLoginPromptModal />);
+		// Flush the dynamic funnel-telemetry import before asserting absence.
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		expect(funnelMocks.track).not.toHaveBeenCalled();
+	});
 });
 
 describe("Track B — credit chip funnel", () => {
@@ -207,28 +252,29 @@ describe("Track B — credit chip funnel", () => {
 });
 
 describe("Track B — starter cards funnel surface", () => {
-	it("unmasks the starter grid and tags starter cards for chat funnel", () => {
+	it("unmasks the starter grid and keeps one distinct track id per card", () => {
 		render(<WebStarterCards />);
 		const grid = screen.getByTestId("web-starter-cards");
 		expect(grid.className).toContain("web-starter-cards");
 		expect(grid.getAttribute("data-clarity-unmask")).toBe("true");
-		for (const id of [
-			"web-starter-create-page",
-			"web-starter-open-workspace",
-			"web-starter-open-character",
-			"web-starter-open-bridge",
-		]) {
-			expect(screen.getByTestId(id).getAttribute("data-track-id")).toBe(
-				"web_app.chat.starter_card",
+		const expected: Record<string, string> = {
+			"web-starter-create-page": "web.desktop.starter-create-page",
+			"web-starter-open-workspace": "web.desktop.starter-open-workspace",
+			"web-starter-open-character": "web.desktop.starter-open-character",
+			"web-starter-open-bridge": "web.desktop.starter-open-bridge",
+		};
+		for (const [testId, trackId] of Object.entries(expected)) {
+			expect(screen.getByTestId(testId).getAttribute("data-track-id")).toBe(
+				trackId,
 			);
 		}
 	});
 });
 
 describe("Track B — preview + publish funnel", () => {
-	it("fires preview_opened when the html preview renders", async () => {
+	it("fires preview_opened exactly once when the html preview renders", async () => {
 		render(<WorkspaceHtmlPreview path="/hello.html" />);
-		await screen.findByTestId("ax-vibe-preview-stub");
+		await screen.findByTestId("ax-vibe-panel");
 		await waitFor(() => {
 			expect(funnelMocks.track).toHaveBeenCalledWith(
 				"funnel_preview_opened",
@@ -236,6 +282,18 @@ describe("Track B — preview + publish funnel", () => {
 				expect.anything(),
 			);
 		});
+		// Let any duplicate emission from the same render cycle flush.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const previewCalls = funnelMocks.track.mock.calls.filter(
+			(call) => call[0] === "funnel_preview_opened",
+		);
+		expect(previewCalls).toHaveLength(1);
+		expect(previewCalls[0]?.[1]).toEqual(
+			expect.objectContaining({
+				artifact_kind: "html",
+				is_first_in_session: true,
+			}),
+		);
 	});
 
 	it("tags the deploy button and fires publish_completed on success", async () => {
