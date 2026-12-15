@@ -980,13 +980,31 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 							video.removeEventListener("error", onAsyncMediaError);
 							this.cancelLoopErrorWatcher = null;
 						};
+					} else {
+						// Async decode failures after loop start (released hardware
+						// decoder, corrupt frames): report diagnostics and fail the
+						// media like the web clip path instead of stalling silently.
+						const onAsyncMediaError = () => {
+							if (this.video !== video || this.disposed) return;
+							Logger.warn(
+								"PrebakedAvatarRenderer",
+								"decoder error",
+								this.mediaDiagnostics(video),
+							);
+							this.failMedia("NVA decoder error");
+						};
+						video.addEventListener("error", onAsyncMediaError, { once: true });
+						this.cancelLoopErrorWatcher = () => {
+							video.removeEventListener("error", onAsyncMediaError);
+							this.cancelLoopErrorWatcher = null;
+						};
 					}
 					let stallTimer: ReturnType<typeof setTimeout> | null = null;
 					const stall = new Promise<never>((_, reject) => {
 						const timer = setTimeout(() => {
 							this.playbackTimers.delete(timer);
 							stallTimer = null;
-							reject(new Error(`NVA decoder stall (${effectivePath})`));
+							reject(new Error("NVA playback start timeout"));
 						}, NVA_DECODER_START_TIMEOUT_MS);
 						stallTimer = timer;
 						this.playbackTimers.set(timer, () => {
@@ -1055,6 +1073,27 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 					expectedGeneration !== this.generation
 				) {
 					return;
+				}
+				if (err instanceof DOMException && err.name === "AbortError") {
+					// Pause/load raced a pending play(): the interrupting action owns
+					// the surface (web path `cancel()` parity) — stay silent.
+					return;
+				}
+				if (loop && i + 1 >= sources.length) {
+					// Last loop candidate: surface the foreground contract instead
+					// of a raw platform rejection so the avatar fails visibly. An
+					// exhausted fallback chain keeps its terminal diagnosis, and
+					// authored (non-platform) errors keep their message.
+					if (
+						err instanceof Error &&
+						err.message === "NVA playback start timeout"
+					) {
+						this.failMedia("NVA playback start timeout");
+					} else if (i === 0 && err instanceof DOMException) {
+						this.failMedia("NVA playback rejected");
+					} else if (i === 0) {
+						this.failMedia(err instanceof Error ? err.message : String(err));
+					}
 				}
 				if (i + 1 < sources.length) {
 					Logger.warn(
