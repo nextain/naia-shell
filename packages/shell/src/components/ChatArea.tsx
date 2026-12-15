@@ -4937,13 +4937,13 @@ export function ChatArea({
 			if (matchedScene && matchedScene.id !== avatarState.activeSceneId) {
 				avatarState.setActiveSceneId(matchedScene.id);
 				void import("../lib/character-theme").then(
-					({ loadWebThemeBackgroundUrl, toSceneBackgroundLoadRef }) =>
-						loadWebThemeBackgroundUrl(
-							toSceneBackgroundLoadRef(matchedScene.file),
-						).then((url) => {
-							if (url) useAvatarStore.getState().setBackgroundVideoUrl(url);
-						}),
-				);
+					({ loadWebThemeBackgroundUrl, toSceneBackgroundLoadRef }) => {
+						const sceneRef = toSceneBackgroundLoadRef(matchedScene.file);
+						return loadWebThemeBackgroundUrl(sceneRef, [sceneRef]);
+					},
+				).then((url) => {
+					if (url) useAvatarStore.getState().setBackgroundVideoUrl(url);
+				});
 			}
 		}
 		const visible = filterUserVisibleAssistantText(cleanText);

@@ -7,6 +7,7 @@ import { useAppStore } from "../../stores/app";
 import { useAvatarStore } from "../../stores/avatar";
 import { useChatStore } from "../../stores/chat";
 import { writeNaiaConfig } from "../adk-store";
+import { NEXTAIN_DEFAULT_MODEL } from "../llm/model-defaults";
 import {
 	CARD_LIBRARY_MAX_BYTES,
 	CARD_PERSONA_CARD_ID_KEY,
@@ -791,6 +792,38 @@ export interface AppliedStudioCardResult {
 	nvaCacheFailed?: boolean;
 }
 
+export interface StudioHandoffLiveState {
+	nvaModel?: string;
+	avatarProvider?: "vrm" | "naia-video-avatar";
+	ttsEnabled: boolean;
+}
+
+/**
+ * Resolve the live avatar/TTS state a Studio handoff applies on top of the
+ * persisted config. Unknown avatar providers never reach the avatar setter
+ * and `ttsEnabled` always resolves to a concrete value.
+ */
+export function resolveStudioHandoffLiveState(
+	res: Pick<
+		AppliedStudioCardResult,
+		"nvaModel" | "avatarProvider" | "ttsEnabled"
+	>,
+	completedConfig?: Pick<
+		AppConfig,
+		"nvaModel" | "avatarProvider" | "ttsEnabled"
+	> | null,
+): StudioHandoffLiveState {
+	const nextNvaModel = res.nvaModel ?? completedConfig?.nvaModel;
+	const nextProvider = res.avatarProvider ?? completedConfig?.avatarProvider;
+	return {
+		...(nextNvaModel ? { nvaModel: nextNvaModel } : {}),
+		...(nextProvider === "vrm" || nextProvider === "naia-video-avatar"
+			? { avatarProvider: nextProvider }
+			: {}),
+		ttsEnabled: res.ttsEnabled ?? completedConfig?.ttsEnabled ?? true,
+	};
+}
+
 function appliedStudioResult(applied: AppliedStudioCardResult): {
 	themeId?: string;
 	applyMode?: StudioApplyMode;
@@ -839,6 +872,12 @@ export async function applyNormalizedCharacterCardToWebShell(
 	const sameStudioSlot = isAddSlot
 		? ((studioHint.themeId
 				? currentLibrary.find((c) => c.themeId === studioHint.themeId)
+				: undefined) ??
+			(studioHint.assetId
+				? currentLibrary.find((c) => c.assetId === studioHint.assetId)
+				: undefined) ??
+			(studioHint.nvaUrl
+				? currentLibrary.find((c) => c.nvaUrl === studioHint.nvaUrl)
 				: undefined) ??
 			currentLibrary.find(
 				(c) => c.name === card.name && c.sourceName === sourceName,
@@ -954,6 +993,8 @@ export async function applyNormalizedCharacterCardToWebShell(
 		sourceBase64:
 			sourceBase64 || encodeUtf8Base64(JSON.stringify(card.rawJson)),
 		...(createdThemeId ? { themeId: createdThemeId } : {}),
+		...(studioHint.assetId ? { assetId: studioHint.assetId } : {}),
+		...(studioHint.nvaUrl ? { nvaUrl: studioHint.nvaUrl } : {}),
 	};
 
 	// Non-overwriting `apply_mode: "add_slot"`: append a new slot, except a
@@ -999,12 +1040,16 @@ export async function applyNormalizedCharacterCardToWebShell(
 		...withoutPersonaOverwrite(patch),
 		persona: appliedCard.persona,
 	};
+	const nextProvider = existing?.provider || "nextain";
+	const nextModel =
+		existing?.model ||
+		(existing?.provider === "webllm" ? WEB_LLM_MODEL_ID : NEXTAIN_DEFAULT_MODEL);
 	const nextConfig: AppConfig = {
-		model: existing?.model || WEB_LLM_MODEL_ID,
 		apiKey: existing?.apiKey ?? "",
 		...(existing ?? {}),
 		...cardStripped,
-		provider: existing?.provider || "nextain",
+		provider: nextProvider,
+		model: nextModel,
 		onboardingComplete: true,
 		ttsEnabled: existing?.ttsEnabled ?? true,
 		...(effectiveNvaModel

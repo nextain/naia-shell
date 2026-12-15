@@ -1717,6 +1717,18 @@ export function getStartableAgentBridge(): StartableAgentBridge {
 	return defaultBridge;
 }
 
+/**
+ * Restart the errored web agent session without a pinned model so the next
+ * turn re-resolves it (logged-in `no-webgpu` auto cloud fallback recovery).
+ * The bridge is injectable so tests can pass a fake without a worker.
+ */
+export function restartAgentBridgeSession(
+	bridge: StartableAgentBridge = getStartableAgentBridge(),
+): void {
+	Logger.debug("WebAgent", "restarting agent session without pinned model", {});
+	bridge.start({ model: null });
+}
+
 export function hydrateLocalBridgeRuntime(
 	emit: (event: string, payload: string) => void = emitWebEvent,
 ): boolean {

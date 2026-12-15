@@ -10,17 +10,7 @@ import { resetUiPreferencesForTests } from "../../ui-preferences";
 import { setWebAssetsModeForTests } from "../web-assets";
 import * as webSettingsAssets from "../web-settings-assets";
 import { WEB_LLM_MODEL_ID } from "../webllm-model";
-
-const { bridgeStartMock } = vi.hoisted(() => ({
-	bridgeStartMock: vi.fn(),
-}));
-
-vi.mock("../agent-bridge", () => ({
-	getStartableAgentBridge: () => ({
-		start: bridgeStartMock,
-		sendLine: vi.fn(),
-	}),
-}));
+import { restartAgentBridgeSession } from "../agent-bridge";
 import {
 	STUDIO_PENDING_CHARACTER_STORAGE_KEY,
 	consumePendingStudioCharacterCard,
@@ -552,7 +542,7 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 	});
 
 	it("W3-7a: no-webgpu fallback predicate follows the effective main role", async () => {
-		const mod = await import("../web-auth");
+		const mod = await import("../web-cloud-fallback");
 		const fn = (mod as unknown as Record<string, unknown>)
 			.shouldAutoCloudFallbackAfterNoWebgpu;
 		expect(typeof fn).toBe("function");
@@ -602,18 +592,21 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 	});
 
 	it("W3-7b: no-webgpu fallback persists cloud defaults and restarts the bridge", async () => {
-		bridgeStartMock.mockClear();
+		const restartMock = vi.fn();
 		const writeSpy = vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
 		vi.stubGlobal(
 			"fetch",
 			vi.fn().mockRejectedValue(new Error("gateway offline")),
 		);
 		try {
-			const mod = await import("../web-auth");
+			const mod = await import("../web-cloud-fallback");
 			const fn = (mod as unknown as Record<string, unknown>)
 				.applyNoWebgpuCloudFallback;
 			expect(typeof fn).toBe("function");
-			const apply = fn as (cfg: AppConfig) => Promise<AppConfig>;
+			const apply = fn as (
+				cfg: AppConfig,
+				opts?: { restartAgentBridge?: () => void },
+			) => Promise<AppConfig>;
 			saveConfig({
 				provider: "webllm",
 				model: WEB_LLM_MODEL_ID,
@@ -621,21 +614,23 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 			} as AppConfig);
 			const before = loadConfig();
 			expect(before).not.toBeNull();
-			const next = await apply(before as AppConfig);
+			const next = await apply(before as AppConfig, {
+				restartAgentBridge: restartMock,
+			});
 			expect(next.provider).toBe("nextain");
 			expect(next.model).not.toBe(WEB_LLM_MODEL_ID);
 			expect(effectiveMainRole(next).provider).toBe("nextain");
 			expect(effectiveMainRole(next).model).not.toBe(WEB_LLM_MODEL_ID);
 			expect(loadConfig()?.provider).toBe("nextain");
 			expect(writeSpy).toHaveBeenCalled();
-			expect(bridgeStartMock).toHaveBeenCalledWith({ model: null });
+			expect(restartMock).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.unstubAllGlobals();
 		}
 	});
 
 	it("W3-7c: no-webgpu fallback adopts the served catalog model when reachable", async () => {
-		bridgeStartMock.mockClear();
+		const restartMock = vi.fn();
 		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
 		vi.stubGlobal(
 			"fetch",
@@ -651,27 +646,42 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 				),
 		);
 		try {
-			const mod = await import("../web-auth");
+			const mod = await import("../web-cloud-fallback");
 			const apply = (
 				mod as unknown as Record<string, unknown>
-			).applyNoWebgpuCloudFallback as (cfg: AppConfig) => Promise<AppConfig>;
+			).applyNoWebgpuCloudFallback as (
+				cfg: AppConfig,
+				opts?: { restartAgentBridge?: () => void },
+			) => Promise<AppConfig>;
 			expect(typeof apply).toBe("function");
 			saveConfig({
 				provider: "webllm",
 				model: WEB_LLM_MODEL_ID,
 				apiKey: "",
 			} as AppConfig);
-			const next = await apply(loadConfig() as AppConfig);
+			const next = await apply(loadConfig() as AppConfig, {
+				restartAgentBridge: restartMock,
+			});
 			expect(next.provider).toBe("nextain");
 			expect(next.model).toBe("test-cloud-7");
 			expect(effectiveMainRole(next)).toMatchObject({
 				provider: "nextain",
 				model: "test-cloud-7",
 			});
-			expect(bridgeStartMock).toHaveBeenCalledWith({ model: null });
+			expect(restartMock).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it("W3-7d: bridge session restart starts with no pinned model", () => {
+		expect(typeof restartAgentBridgeSession).toBe("function");
+		const startMock = vi.fn();
+		restartAgentBridgeSession({
+			start: startMock,
+			sendLine: vi.fn(),
+		} as unknown as Parameters<typeof restartAgentBridgeSession>[0]);
+		expect(startMock).toHaveBeenCalledWith({ model: null });
 	});
 
 	it("W3-4a: opfs:// scene file is not double-prefixed for the background loader", async () => {

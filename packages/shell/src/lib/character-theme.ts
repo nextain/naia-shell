@@ -610,9 +610,19 @@ export async function loadWebThemeBackgroundUrl(
 	requestedBackground: string | undefined,
 	extraAssetPaths: readonly string[] = [],
 ): Promise<string> {
+	const trimmed =
+		typeof requestedBackground === "string" ? requestedBackground.trim() : "";
+	// A cached OPFS scene ref is self-describing: allow it to resolve against
+	// itself so a bare [scene:<id>] switch loads the real blob URL instead of
+	// falling back to the default background when the caller passes no list.
+	const effectivePaths =
+		trimmed.startsWith(`${WEB_ADK_PATH}/`) &&
+		!extraAssetPaths.includes(trimmed)
+			? [...extraAssetPaths, trimmed]
+			: extraAssetPaths;
 	const resolved = resolveWebThemeBackground(
 		requestedBackground,
-		extraAssetPaths,
+		effectivePaths,
 	);
 	if (resolved.url.startsWith(`${WEB_ADK_PATH}/`)) {
 		const blob = await readWebSettingsAssetBlob(resolved.url);
@@ -765,6 +775,8 @@ export interface SavedCharacterCard {
 	sourceName: string;
 	sourceBase64: string;
 	themeId?: string;
+	assetId?: string;
+	nvaUrl?: string;
 }
 /** Compare exact source bytes: equivalent to content hashing without collisions
  * or a WebCrypto dependency in offline WebViews. Filenames are not identity. */
@@ -822,7 +834,9 @@ export function readCharacterLibrary(value: unknown): SavedCharacterCard[] {
 			typeof c.sourceName !== "string" ||
 			typeof c.sourceBase64 !== "string" ||
 			!/^[A-Za-z0-9+/]*={0,2}$/.test(c.sourceBase64) ||
-			(c.themeId !== undefined && typeof c.themeId !== "string")
+			(c.themeId !== undefined && typeof c.themeId !== "string") ||
+			(c.assetId !== undefined && typeof c.assetId !== "string") ||
+			(c.nvaUrl !== undefined && typeof c.nvaUrl !== "string")
 		)
 			return false;
 		const parsed = parseCharacterCardJsonText(

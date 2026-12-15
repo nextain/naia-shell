@@ -88,10 +88,10 @@ import {
 import {
 	STUDIO_PENDING_CHARACTER_STORAGE_KEY,
 	consumePendingStudioCharacterCard,
+	resolveStudioHandoffLiveState,
 } from "./lib/web-runtime/web-studio-handoff";
 import {
 	getWebModelStatus,
-	shouldAutoFallbackToCloudProvider,
 	subscribeWebModelStatus,
 } from "./lib/web-runtime/web-model-status";
 import {
@@ -1710,20 +1710,10 @@ export function App() {
 				// The handoff applied a new character: switch the live avatar
 				// state immediately instead of leaving the previous character
 				// (or the default) on screen until the next config sync tick.
-				const completedConfig = loadConfig();
-				const nextNvaModel = res.nvaModel ?? completedConfig?.nvaModel;
-				const nextProvider =
-					res.avatarProvider ?? completedConfig?.avatarProvider;
-				if (nextNvaModel) setNvaModel(nextNvaModel);
-				if (
-					nextProvider === "vrm" ||
-					nextProvider === "naia-video-avatar"
-				) {
-					setAvatarProvider(nextProvider);
-				}
-				setTtsEnabled(
-					res.ttsEnabled ?? completedConfig?.ttsEnabled ?? true,
-				);
+				const live = resolveStudioHandoffLiveState(res, loadConfig());
+				if (live.nvaModel) setNvaModel(live.nvaModel);
+				if (live.avatarProvider) setAvatarProvider(live.avatarProvider);
+				setTtsEnabled(live.ttsEnabled);
 				if (res.nvaCacheFailed) {
 					Logger.warn("App", "studio handoff NVA cache failed", {
 						characterName: res.characterName,
@@ -1812,22 +1802,38 @@ export function App() {
 			if (autoCloudFallbackRef.current) return;
 			if (!isWebAuthenticated()) return;
 			const cfg = loadConfig();
-			if (!cfg || cfg.provider !== "webllm") return;
+			if (!cfg) return;
 			const status = getWebModelStatus();
-			if (
-				!shouldAutoFallbackToCloudProvider({
-					provider: cfg.provider,
-					errorKind: status.errorKind,
-					isAuthenticated: true,
-				})
-			) {
-				return;
-			}
+			if (status.errorKind !== "no-webgpu") return;
 			autoCloudFallbackRef.current = true;
-			saveConfig({ ...cfg, provider: "nextain" });
-			window.dispatchEvent(new CustomEvent("naia-config-changed"));
-			showGlobalToast(t("appShell.autoCloudFallback"));
-			Logger.info("App", "auto cloud fallback after no-webgpu", {});
+			void import("./lib/web-runtime/web-cloud-fallback").then(
+				({
+					shouldAutoCloudFallbackAfterNoWebgpu,
+					applyNoWebgpuCloudFallback,
+				}) => {
+					if (!shouldAutoCloudFallbackAfterNoWebgpu(cfg, status.errorKind)) {
+						autoCloudFallbackRef.current = false;
+						return;
+					}
+					return applyNoWebgpuCloudFallback(cfg, {
+						restartAgentBridge: async () => {
+							const { restartAgentBridgeSession } = await import(
+								"./lib/web-runtime/agent-bridge"
+							);
+							restartAgentBridgeSession();
+						},
+					}).then(() => {
+						window.dispatchEvent(new CustomEvent("naia-config-changed"));
+						showGlobalToast(t("appShell.autoCloudFallback"));
+						Logger.info("App", "auto cloud fallback after no-webgpu", {});
+					});
+				},
+			).catch((error) => {
+				autoCloudFallbackRef.current = false;
+				Logger.warn("App", "auto cloud fallback after no-webgpu failed", {
+					error: String(error),
+				});
+			});
 		};
 		tryAutoCloudFallback();
 		const offStatus = subscribeWebModelStatus(tryAutoCloudFallback);
