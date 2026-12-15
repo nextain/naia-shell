@@ -574,6 +574,39 @@ const ChatMessageItem = memo(function ChatMessageItem({
 	);
 });
 
+export function isHtmlGenerationActive(
+	toolCalls: Pick<ToolCall, "toolName" | "args" | "status">[] | undefined,
+	streamingContent: string,
+): boolean {
+	if (toolCalls) {
+		for (const tc of toolCalls) {
+			if (tc.status !== "running") continue;
+			const name = tc.toolName.trim().toLowerCase();
+			const rawPath =
+				typeof tc.args?.path === "string"
+					? tc.args.path.toLowerCase()
+					: typeof tc.args?.file === "string"
+						? tc.args.file.toLowerCase()
+						: "";
+			const isWriteTool =
+				name === "write" ||
+				name === "vivari_workspace_write" ||
+				name === "skill_ax_doc_write";
+			if (
+				isWriteTool &&
+				(rawPath.endsWith(".html") ||
+					rawPath.endsWith(".htm") ||
+					rawPath.includes("/vibe/") ||
+					rawPath.startsWith("vibe/"))
+			) {
+				return true;
+			}
+		}
+	}
+	const lower = streamingContent.toLowerCase();
+	return lower.includes("<!doctype html") || lower.includes("<html");
+}
+
 const StreamingAssistantMessage = memo(function StreamingAssistantMessage({
 	onContentChange,
 }: {
@@ -624,6 +657,16 @@ const StreamingAssistantMessage = memo(function StreamingAssistantMessage({
 				</details>
 			)}
 			<ToolCallsGroup toolCalls={streamingToolCalls} />
+			{isHtmlGenerationActive(streamingToolCalls, streamingContent) && (
+				<div
+					className="chat-html-generation-status"
+					data-testid="html-generation-status"
+					role="status"
+					aria-live="polite"
+				>
+					HTML 페이지를 만들고 있습니다 (보통 30초~1분 정도 걸립니다)...
+				</div>
+			)}
 			{streamingContent ? (
 				<div className="message-content">
 					{/* #571 — 스트리밍 본문도 TTS 큐를 기다리지 않는다. */}

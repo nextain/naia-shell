@@ -65,17 +65,27 @@ describe("sw.js ax preview route (rv finding 1)", () => {
 		const body = (await responded?.text()) ?? "";
 		// The wrapper keeps the lesson opaque one level down: same-origin outer
 		// frame (so the worker sees its navigation) with a nested srcdoc frame.
-		expect(body).toContain('sandbox="allow-scripts"');
+		expect(body).toContain('sandbox="allow-scripts allow-forms allow-popups"');
+		expect(body).toContain('referrerpolicy="origin"');
+		expect(body).not.toContain("allow-same-origin");
 		expect(body).toContain("d.srcdoc=");
 		const lessonJson = body.match(/d\.srcdoc=(.*?);}\)\(\);<\/script>/)?.[1];
 		expect(lessonJson).toBeTypeOf("string");
 		expect(JSON.parse(lessonJson as string)).toBe("<h1>hi</h1>");
 		const csp = responded?.headers.get("content-security-policy") ?? "";
-		expect(csp).toContain("script-src 'unsafe-inline'");
-		expect(csp).toContain("connect-src 'none'");
+		expect(csp).toContain("script-src 'unsafe-inline' https:");
+		expect(csp).toContain("connect-src https:");
+		expect(csp).not.toContain("http:");
+		for (const directive of [
+			"frame-src 'none'",
+			"object-src 'none'",
+			"form-action 'none'",
+		]) {
+			expect(csp).toContain(directive);
+		}
 		expect(responded?.headers.get("x-content-type-options")).toBe("nosniff");
 		expect(responded?.headers.get("cache-control")).toBe("no-store");
-		expect(responded?.headers.get("referrer-policy")).toBe("no-referrer");
+		expect(responded?.headers.get("referrer-policy")).toBe("origin");
 		expect(responded?.headers.get("cross-origin-embedder-policy")).toBe(
 			"credentialless",
 		);

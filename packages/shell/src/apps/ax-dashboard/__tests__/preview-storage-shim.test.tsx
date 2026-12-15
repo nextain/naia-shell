@@ -46,7 +46,7 @@ describe("AxVibePreviewPanel safe in-memory localStorage/sessionStorage shim", (
 		vi.unstubAllGlobals();
 	});
 
-	it("keeps sandbox='allow-scripts' (no allow-same-origin) and injects storage shim in desktop srcdoc preview", () => {
+	it("keeps lesson sandbox without allow-same-origin and injects storage shim in desktop srcdoc preview", () => {
 		vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => {} });
 		const html =
 			'<!DOCTYPE html><html><head><title>체험학습</title></head><body><script>localStorage.setItem("k","v")</script></body></html>';
@@ -54,8 +54,9 @@ describe("AxVibePreviewPanel safe in-memory localStorage/sessionStorage shim", (
 
 		const iframe = screen.getByTestId("ax-vibe-iframe");
 		const sandbox = iframe.getAttribute("sandbox") ?? "";
-		expect(sandbox).toBe("allow-scripts");
+		expect(sandbox).toBe("allow-scripts allow-forms allow-popups");
 		expect(sandbox).not.toContain("allow-same-origin");
+		expect(iframe.getAttribute("referrerpolicy")).toBe("origin");
 
 		const srcdoc = iframe.getAttribute("srcdoc") ?? "";
 		const shimCode = extractShimScript(srcdoc);
@@ -69,7 +70,7 @@ describe("AxVibePreviewPanel safe in-memory localStorage/sessionStorage shim", (
 		expect(doc.head.firstElementChild).toBe(cspMeta);
 	});
 
-	it("keeps sandbox='allow-scripts' (no allow-same-origin) and injects storage shim in dev blob preview", async () => {
+	it("keeps lesson sandbox without allow-same-origin and injects storage shim in dev blob preview", async () => {
 		const capturedBlobs: Blob[] = [];
 		const origCreateObjectURL = URL.createObjectURL;
 		const origRevokeObjectURL = URL.revokeObjectURL;
@@ -82,8 +83,9 @@ describe("AxVibePreviewPanel safe in-memory localStorage/sessionStorage shim", (
 			renderPanel("<h1>현장학습</h1><script>localStorage.getItem('a')</script>");
 			const iframe = screen.getByTestId("ax-vibe-iframe");
 			const sandbox = iframe.getAttribute("sandbox") ?? "";
-			expect(sandbox).toBe("allow-scripts");
+			expect(sandbox).toBe("allow-scripts allow-forms allow-popups");
 			expect(sandbox).not.toContain("allow-same-origin");
+			expect(iframe.getAttribute("referrerpolicy")).toBe("origin");
 
 			expect(capturedBlobs).toHaveLength(1);
 			const blobHtml = await capturedBlobs[0].text();

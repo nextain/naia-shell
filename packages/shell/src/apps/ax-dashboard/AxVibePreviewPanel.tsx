@@ -73,6 +73,7 @@ function PreviewFrame({
 				title={title}
 				src={src}
 				sandbox={sandbox}
+				referrerPolicy="origin"
 				hidden={hidden}
 				data-preview-state={previewState}
 				onLoad={onLoad}
@@ -85,7 +86,8 @@ function PreviewFrame({
 		<iframe
 			title={title}
 			srcDoc={fallbackDoc}
-			sandbox="allow-scripts"
+			sandbox="allow-scripts allow-forms allow-popups"
+			referrerPolicy="origin"
 			className="ax-vibe-iframe"
 			data-testid="ax-vibe-iframe"
 		/>
@@ -138,7 +140,18 @@ export function AxVibePreviewPanel({
 	const [mode, setMode] = useState<"preview" | "code" | "split">("preview");
 	const [creating, setCreating] = useState(false);
 	const [newFileName, setNewFileName] = useState("");
+	const [isFullscreen, setIsFullscreen] = useState(false);
+	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+	useEffect(() => {
+		if (!isFullscreen) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setIsFullscreen(false);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [isFullscreen]);
 
 	const isOwnerReady =
 		selectedPath !== null &&
@@ -190,8 +203,9 @@ export function AxVibePreviewPanel({
 	// so lesson inline scripts would stay blocked in the production web build.
 	// In the web build the document is handed to the service worker, which serves
 	// it as a normal same-origin subframe with its own isolating CSP response
-	// header; sandbox="allow-scripts" without allow-same-origin keeps the frame
-	// opaque so it cannot touch the parent frame. Dev/test builds (no shell CSP)
+	// header; sandbox="allow-scripts allow-forms allow-popups" without
+	// allow-same-origin keeps the frame opaque so it cannot touch the parent
+	// frame. Dev/test builds (no shell CSP)
 	// keep the blob URL path.
 	const previewDoc = useMemo(
 		() =>
@@ -482,14 +496,27 @@ export function AxVibePreviewPanel({
 				title={`미리보기: ${selectedName}`}
 				src={previewUrl}
 				fallbackDoc={fallbackDoc}
-				sandbox="allow-scripts"
+				sandbox="allow-scripts allow-forms allow-popups"
 			/>
 		);
 	};
 
 	return (
-		<div className="ax-split" data-testid="ax-vibe-panel">
-			<aside className="ax-sidebar">
+		<div
+			className={`ax-split${isFullscreen ? " ax-vibe-fullscreen" : ""}`}
+			data-testid="ax-vibe-panel"
+			data-fullscreen={isFullscreen ? "true" : "false"}
+			style={
+				isFullscreen
+					? { position: "fixed", inset: 0, zIndex: 90, background: "var(--bg-primary, #11131a)" }
+					: undefined
+			}
+		>
+			<aside
+				className={`ax-sidebar${sidebarCollapsed ? " ax-sidebar--collapsed" : ""}`}
+				data-collapsed={sidebarCollapsed ? "true" : "false"}
+				style={sidebarCollapsed ? { display: "none" } : undefined}
+			>
 				<div className="ax-sidebar__controls">
 					<div className="ax-sidebar__row">
 						<button
@@ -565,6 +592,24 @@ export function AxVibePreviewPanel({
 							</div>
 
 							<div className="ax-dashboard__actions">
+								<button
+									type="button"
+									className="ax-btn"
+									data-testid="ax-vibe-sidebar-toggle"
+									aria-expanded={!sidebarCollapsed}
+									onClick={() => setSidebarCollapsed((v) => !v)}
+								>
+									{sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"}
+								</button>
+								<button
+									type="button"
+									className="ax-btn"
+									data-testid="ax-vibe-fullscreen-toggle"
+									aria-pressed={isFullscreen}
+									onClick={() => setIsFullscreen((v) => !v)}
+								>
+									{isFullscreen ? "원래 크기" : "전체 화면"}
+								</button>
 								{!readOnly && (
 									<>
 									<button

@@ -13,13 +13,21 @@ function getHeadCspMetas(doc: Document): HTMLMetaElement[] {
 }
 
 describe("preview-csp (lesson preview isolation)", () => {
-	it("allows inline lesson scripts but blocks every network channel", () => {
-		expect(PREVIEW_CSP).toContain("script-src 'unsafe-inline'");
-		expect(PREVIEW_CSP).not.toContain("http");
+	it("allows read-only https: assets while keeping dangerous channels blocked", () => {
+		expect(PREVIEW_CSP).toContain("script-src 'unsafe-inline' https:");
+		expect(PREVIEW_CSP).toContain("style-src 'unsafe-inline' https:");
+		expect(PREVIEW_CSP).toContain("img-src https: data: blob:");
+		expect(PREVIEW_CSP).toContain("media-src https: data: blob:");
+		expect(PREVIEW_CSP).toContain("font-src https: data:");
+		expect(PREVIEW_CSP).toContain("connect-src https:");
+		expect(PREVIEW_CSP).not.toContain("http:");
+		expect(PREVIEW_CSP).not.toContain("allow-same-origin");
 		for (const directive of [
-			"connect-src 'none'",
 			"frame-src 'none'",
+			"child-src 'none'",
 			"object-src 'none'",
+			"base-uri 'none'",
+			"form-action 'none'",
 		]) {
 			expect(PREVIEW_CSP).toContain(directive);
 		}

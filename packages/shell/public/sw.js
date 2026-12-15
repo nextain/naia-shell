@@ -16,9 +16,9 @@ const htmlAssetRe = new RegExp(`(?:src|href)=["'](${escapedBase}assets\\/[A-Za-z
  * WEB_CSP and its inline scripts would stay blocked in the web build.
  * Policy source of truth: src/apps/ax-dashboard/preview-csp.ts PREVIEW_CSP. */
 const AX_PREVIEW_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-  "img-src data: blob:; media-src data: blob:; font-src data:; " +
-  "connect-src 'none'; frame-src 'none'; child-src 'none'; " +
+  "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; " +
+  "img-src https: data: blob:; media-src https: data: blob:; font-src https: data:; " +
+  "connect-src https:; frame-src 'none'; child-src 'none'; " +
   "object-src 'none'; base-uri 'none'; form-action 'none'";
 const AX_PREVIEW_ROUTE = "__ax_preview/";
 const AX_PREVIEW_TOKEN_RE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -126,7 +126,7 @@ function buildAxPreviewWrapper(html) {
   return (
     "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
     '<body style="margin:0">' +
-    '<iframe id="lesson" sandbox="allow-scripts" style="border:0;width:100%;height:100vh" title="lesson"></iframe>' +
+    '<iframe id="lesson" sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="origin" style="border:0;width:100%;height:100vh" title="lesson"></iframe>' +
     "<script>(function(){var d=document.getElementById('lesson');d.srcdoc=" +
     escapeLessonForWrapper(html) +
     ";})();</script>" +
@@ -156,7 +156,7 @@ function serveAxPreview(url) {
       "content-security-policy": AX_PREVIEW_CSP,
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
+      "referrer-policy": "origin",
       "cross-origin-embedder-policy": "credentialless",
       "cross-origin-resource-policy": "same-origin",
     },

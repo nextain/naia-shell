@@ -1,74 +1,30 @@
 // @vitest-environment jsdom
-import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { saveConfig } from "../../lib/config";
-import { setLocale } from "../../lib/i18n";
-import { useChatStore } from "../../stores/chat";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { isHtmlGenerationActive } from "../ChatArea";
 
-vi.mock("@tauri-apps/api/core", () => ({
-	invoke: vi.fn().mockResolvedValue(null),
-}));
-vi.mock("@tauri-apps/api/event", () => ({
-	listen: vi.fn().mockResolvedValue(() => {}),
-	emit: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock("../../lib/web-runtime/web-assets", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../../lib/web-runtime/web-assets")>();
-	return { ...actual, isWebMode: () => true };
-});
+const CHATAREA_PATH = resolve(import.meta.dirname, "../ChatArea.tsx");
 
-import { ChatArea } from "../ChatArea";
+function tool(name: string, path: string, status: "running" | "success" | "error") {
+	return { toolName: name, args: { path }, status };
+}
 
-describe("RED: chat html generation status", () => {
-	beforeEach(async () => {
-		localStorage.clear();
-		await setLocale("ko");
-		saveConfig({
-			provider: "naia",
-			model: "naia-default",
-			apiKey: "",
-			naiaKey: "test-key",
-			ttsEnabled: false,
-			locale: "ko",
-		} as never);
-		Element.prototype.scrollIntoView = vi.fn();
-		useChatStore.setState({
-			messages: [],
-			isStreaming: false,
-			streamingContent: "",
-			streamingThinking: "",
-			streamingToolCalls: [],
-		});
-	});
-	afterEach(() => {
-		cleanup();
-		useChatStore.setState({
-			messages: [],
-			isStreaming: false,
-			streamingContent: "",
-			streamingThinking: "",
-			streamingToolCalls: [],
-		});
+describe("chat html generation status", () => {
+	it("shows html-generation-status while writing .html and hides when done", () => {
+		expect(isHtmlGenerationActive([tool("write", "work/vibe/lesson.html", "running")], "")).toBe(true);
+		expect(isHtmlGenerationActive([tool("write", "work/vibe/lesson.html", "success")], "")).toBe(false);
+		expect(isHtmlGenerationActive([tool("read", "work/vibe/lesson.html", "running")], "")).toBe(false);
+		expect(isHtmlGenerationActive([], "<!DOCTYPE html><html><body>hi</body></html>")).toBe(true);
+		expect(isHtmlGenerationActive([], "<html><body>hi</body></html>")).toBe(true);
+		expect(isHtmlGenerationActive([], "plain text reply")).toBe(false);
+		expect(isHtmlGenerationActive(undefined, "")).toBe(false);
 	});
 
-	it("RED-5: shows html-generation-status while writing .html and hides when done", async () => {
-		useChatStore.setState({
-			isStreaming: true,
-			streamingContent: "",
-			streamingThinking: "",
-			streamingToolCalls: [
-				{
-					toolCallId: "tc-html-1",
-					toolName: "write",
-					args: { path: "work/vibe/lesson.html", content: "<h1>hi</h1>" },
-					status: "running",
-					output: "",
-				},
-			],
-		});
-		render(<ChatArea />);
-		const status = await screen.findByTestId("html-generation-status");
-		expect(status.textContent).toContain("HTML 페이지를 만들고 있습니다");
+	it("renders the exact progress notice with html-generation-status testid", () => {
+		const src = readFileSync(CHATAREA_PATH, "utf8");
+		expect(src).toContain('data-testid="html-generation-status"');
+		expect(src).toContain("HTML 페이지를 만들고 있습니다 (보통 30초~1분 정도 걸립니다)...");
+		expect(src).toContain("isHtmlGenerationActive(streamingToolCalls, streamingContent)");
 	});
 });

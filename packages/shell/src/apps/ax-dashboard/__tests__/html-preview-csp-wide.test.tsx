@@ -31,7 +31,7 @@ function renderPanel(content = "<!doctype html><html><body><h1>hi</h1></body></h
 			onCreateHtml={async () => {}}
 			onUploadFile={async () => {}}
 			onDownloadFile={async () => {}}
-			onDeleteFile={() => {}}
+			onDeleteFile={async () => {}}
 			onRequestEditWithNaia={() => {}}
 		/>,
 	);
@@ -61,7 +61,23 @@ describe("RED: html preview wide CSP + fullscreen + html status", () => {
 
 	it("RED-2: sw.js AX_PREVIEW_CSP matches PREVIEW_CSP, wrapper sandbox + referrerpolicy origin, header origin", () => {
 		const sw = readFileSync(SW_PATH, "utf8");
-		expect(sw).toContain(EXPECTED_CSP);
+		const m = sw.match(/const AX_PREVIEW_CSP\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*\+\s*)*(?:"(?:[^"\\]|\\.)*"))/);
+		expect(m?.[1]).toBeTruthy();
+		const parts = Array.from(m![1].matchAll(/"(?:[^"\\]|\\.)*"/g), (x) => JSON.parse(x[0]) as string);
+		expect(parts.length).toBeGreaterThan(1);
+		const axCsp = parts.join("");
+		expect(axCsp).toBe(PREVIEW_CSP);
+		expect(axCsp).toBe(EXPECTED_CSP);
+		for (const frag of [
+			"script-src 'unsafe-inline' https:;",
+			"style-src 'unsafe-inline' https:;",
+			"img-src https: data: blob:;",
+			"media-src https: data: blob:;",
+			"font-src https: data:;",
+			"connect-src https:;",
+		]) {
+			expect(sw).toContain(frag);
+		}
 		expect(sw).toContain('sandbox="allow-scripts allow-forms allow-popups"');
 		expect(sw).toContain('referrerpolicy="origin"');
 		expect(sw).toContain('"referrer-policy": "origin"');

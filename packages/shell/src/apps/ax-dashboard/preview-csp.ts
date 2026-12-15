@@ -2,17 +2,21 @@
  * Lesson preview isolation policy.
  *
  * The shell keeps its own strict `WEB_CSP` (no `unsafe-inline`), which a
- * `srcdoc` frame inherits — so lesson inline scripts (e.g. the class price
- * filter) cannot run in the production web build. Instead the preview panel
- * renders each document as an opaque-origin `blob:` URL inside
- * `sandbox="allow-scripts"` (no `allow-same-origin`, so the lesson cannot
- * touch the parent frame) and injects this document-local policy, which
- * allows only inline lesson JS/CSS while cutting every network channel.
+ * `srcdoc` frame inherits — so lesson inline scripts cannot run in the
+ * production web build. Instead the preview panel renders each document as
+ * an opaque-origin `blob:` URL or service-worker subframe inside
+ * `sandbox="allow-scripts allow-forms allow-popups"` (no `allow-same-origin`
+ * on the lesson frame, so the lesson cannot touch the parent frame) and
+ * injects this document-local policy, which allows inline lesson JS/CSS plus
+ * read-only `https:` assets (CDN, map tiles, fonts) while keeping active
+ * channels (`frame`/`object`/`base-uri`/`form-action`) blocked. Plain `http:`
+ * stays blocked; `frame-src`/`object-src`/`base-uri`/`form-action` stay
+ * `'none'`. Must stay byte-identical to `AX_PREVIEW_CSP` in `public/sw.js`.
  */
 export const PREVIEW_CSP =
-	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-	"img-src data: blob:; media-src data: blob:; font-src data:; " +
-	"connect-src 'none'; frame-src 'none'; child-src 'none'; " +
+	"default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; " +
+	"img-src https: data: blob:; media-src https: data: blob:; font-src https: data:; " +
+	"connect-src https:; frame-src 'none'; child-src 'none'; " +
 	"object-src 'none'; base-uri 'none'; form-action 'none'";
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`;
