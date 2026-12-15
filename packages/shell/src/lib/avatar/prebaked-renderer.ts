@@ -1110,6 +1110,14 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		}
 
 		if (loop) {
+			// Background tab: failMedia() already held the failure for a
+			// foreground return (pendingForegroundRecovery) — reporting here
+			// would fail the avatar permanently.
+			if (this.pendingForegroundRecovery) {
+				throw lastError instanceof Error
+					? lastError
+					: new Error(String(lastError));
+			}
 			this.reportPlaybackFailure(lastError);
 		}
 		throw lastError instanceof Error ? lastError : new Error(String(lastError));

@@ -712,7 +712,10 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	// broken bundle cannot loop forever.
 	useEffect(() => {
 		if (mode !== "error") return;
+		let triggered = false;
 		const tryRecover = () => {
+			if (triggered) return;
+			triggered = true;
 			if (recoveryAttemptRef.current >= 2) return;
 			recoveryAttemptRef.current += 1;
 			setRecoveryTick((n) => n + 1);

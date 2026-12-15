@@ -616,6 +616,7 @@ export async function loadWebThemeBackgroundUrl(
 	// itself so a bare [scene:<id>] switch loads the real blob URL instead of
 	// falling back to the default background when the caller passes no list.
 	const effectivePaths =
+		extraAssetPaths.length === 0 &&
 		trimmed.startsWith(`${WEB_ADK_PATH}/`) &&
 		!extraAssetPaths.includes(trimmed)
 			? [...extraAssetPaths, trimmed]
