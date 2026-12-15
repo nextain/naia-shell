@@ -260,14 +260,18 @@ describe("Wave 4.19: WebWorkspace default open, HTML viewer, folder create & mov
 		});
 	});
 
-	it("renders AxVibePreviewPanel with sandbox='allow-scripts' when selecting an .html file", async () => {
+	it("renders AxVibePreviewPanel with lesson sandbox (no allow-same-origin) when selecting an .html file", async () => {
 		setupOpfs();
 		window.localStorage.setItem(LAST_FILE_KEY, "work/docs/demo.html");
 		render(<WebWorkspace />);
 
 		const iframe = await screen.findByTestId("ax-vibe-iframe");
 		expect(iframe).toBeInTheDocument();
-		expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+		expect(iframe.getAttribute("sandbox")).toBe(
+			"allow-scripts allow-forms allow-popups",
+		);
+		expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+		expect(iframe.getAttribute("referrerpolicy")).toBe("origin");
 		expect(screen.queryByTestId("mock-workspace-editor")).toBeNull();
 	});
 
