@@ -1,13 +1,26 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAppStore } from "../../../stores/app";
 import { useAvatarStore } from "../../../stores/avatar";
 import * as adkStore from "../../adk-store";
 import { type AppConfig, loadConfig, saveConfig } from "../../config";
+import { NEXTAIN_DEFAULT_MODEL } from "../../llm/model-defaults";
+import { effectiveMainRole } from "../../slots/model";
 import { resetUiPreferencesForTests } from "../../ui-preferences";
 import { setWebAssetsModeForTests } from "../web-assets";
 import * as webSettingsAssets from "../web-settings-assets";
+import { WEB_LLM_MODEL_ID } from "../webllm-model";
+
+const { bridgeStartMock } = vi.hoisted(() => ({
+	bridgeStartMock: vi.fn(),
+}));
+
+vi.mock("../agent-bridge", () => ({
+	getStartableAgentBridge: () => ({
+		start: bridgeStartMock,
+		sendLine: vi.fn(),
+	}),
+}));
 import {
 	STUDIO_PENDING_CHARACTER_STORAGE_KEY,
 	consumePendingStudioCharacterCard,
@@ -221,22 +234,170 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 		expect(typeof r.ttsEnabled).toBe("boolean");
 	});
 
-	it("W3-1e: App.tsx handoff handler syncs nvaModel/avatarProvider/ttsEnabled state immediately", () => {
-		const appSource = readFileSync(resolve(__dirname, "../../../App.tsx"), "utf8");
-		const handlerIdx = appSource.indexOf("consumePendingStudioCharacterCard()");
-		expect(handlerIdx).toBeGreaterThan(0);
-		const window_ = appSource.slice(handlerIdx, handlerIdx + 2200);
-		expect(window_).toContain("setNvaModel");
-		expect(window_).toContain("setAvatarProvider");
-		expect(window_).toContain("setTtsEnabled");
+	it("W3-1e: handoff live-state resolver syncs nvaModel/avatarProvider/ttsEnabled", async () => {
+		const mod = await import("../web-studio-handoff");
+		const fn = (mod as unknown as Record<string, unknown>)
+			.resolveStudioHandoffLiveState;
+		expect(typeof fn).toBe("function");
+		const resolveLiveState = fn as (
+			res: {
+				nvaModel?: string;
+				avatarProvider?: string;
+				ttsEnabled?: boolean;
+			},
+			completedConfig?: {
+				nvaModel?: string;
+				avatarProvider?: string;
+				ttsEnabled?: boolean;
+			} | null,
+		) => {
+			nvaModel?: string;
+			avatarProvider?: "vrm" | "naia-video-avatar";
+			ttsEnabled: boolean;
+		};
+		expect(
+			resolveLiveState(
+				{
+					nvaModel: "jina",
+					avatarProvider: "naia-video-avatar",
+					ttsEnabled: true,
+				},
+				{ nvaModel: "naia", avatarProvider: "vrm", ttsEnabled: false },
+			),
+		).toEqual({
+			nvaModel: "jina",
+			avatarProvider: "naia-video-avatar",
+			ttsEnabled: true,
+		});
+		const gated = resolveLiveState({ avatarProvider: "webgpu" }, null);
+		expect(gated.avatarProvider).toBeUndefined();
+		expect(gated.nvaModel).toBeUndefined();
+		expect(gated.ttsEnabled).toBe(true);
+		expect(
+			resolveLiveState(
+				{},
+				{ nvaModel: "naia", avatarProvider: "vrm", ttsEnabled: false },
+			),
+		).toEqual({
+			nvaModel: "naia",
+			avatarProvider: "vrm",
+			ttsEnabled: false,
+		});
+	});
+
+	it("W3-1f: re-applying the same studio assetId without themeId updates in place", async () => {
+		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
+		saveConfig({
+			provider: "webllm",
+			model: "test-model",
+			apiKey: "",
+		} as AppConfig);
+		const loc = {
+			pathname: "/app",
+			search: "",
+			hash: "",
+			origin: "https://www.naia.land",
+		};
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(
+				makeStudioCard("WaveThree", {
+					apply_mode: "add_slot",
+					asset_id: "asset-dedupe-1",
+					avatar_id: "av-def-jina",
+				}),
+			),
+		);
+		await consumePendingStudioCharacterCard({ location: loc });
+		const afterFirst = loadConfig();
+		const firstCount = (
+			(afterFirst?.uiPreferences?.b2cCardLibrary as unknown[] | undefined) ??
+			[]
+		).length;
+		expect(firstCount).toBe(1);
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(
+				makeStudioCard("WaveThree Renamed", {
+					apply_mode: "add_slot",
+					asset_id: "asset-dedupe-1",
+					avatar_id: "av-def-jina",
+				}),
+			),
+		);
+		await consumePendingStudioCharacterCard({ location: loc });
+		const afterSecond = loadConfig();
+		const secondCount = (
+			(afterSecond?.uiPreferences?.b2cCardLibrary as unknown[] | undefined) ??
+			[]
+		).length;
+		expect(secondCount).toBe(firstCount);
+	});
+
+	it("W3-1g: re-applying the same studio nvaUrl without themeId updates in place", async () => {
+		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
+		vi.spyOn(
+			webSettingsAssets,
+			"isWebSettingsAssetImportSupported",
+		).mockReturnValue(true);
+		vi.spyOn(webSettingsAssets, "importWebSettingsAsset").mockResolvedValue(
+			"opfs://naia-adk/naia-settings/nva-files/studio-abc12345.nva",
+		);
+		const mockFetch = vi.fn().mockResolvedValue(
+			new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+				status: 200,
+			}),
+		);
+		saveConfig({
+			provider: "webllm",
+			model: "test-model",
+			apiKey: "",
+		} as AppConfig);
+		const loc = {
+			pathname: "/app",
+			search: "",
+			hash: "",
+			origin: "https://www.naia.land",
+		};
+		const fetchOpts = {
+			fetchImpl: mockFetch as unknown as typeof fetch,
+			location: loc,
+		};
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(
+				makeStudioCard("WaveThree", {
+					apply_mode: "add_slot",
+					nva_url: "https://www.naia.land/api/studio/avatars/av_42/download",
+				}),
+			),
+		);
+		await consumePendingStudioCharacterCard(fetchOpts);
+		const afterFirst = loadConfig();
+		const firstCount = (
+			(afterFirst?.uiPreferences?.b2cCardLibrary as unknown[] | undefined) ??
+			[]
+		).length;
+		expect(firstCount).toBe(1);
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(
+				makeStudioCard("WaveThree Renamed", {
+					apply_mode: "add_slot",
+					nva_url: "https://www.naia.land/api/studio/avatars/av_42/download",
+				}),
+			),
+		);
+		await consumePendingStudioCharacterCard(fetchOpts);
+		const afterSecond = loadConfig();
+		const secondCount = (
+			(afterSecond?.uiPreferences?.b2cCardLibrary as unknown[] | undefined) ??
+			[]
+		).length;
+		expect(secondCount).toBe(firstCount);
 	});
 
 	it("W3-2: TTS defaults to true for fresh config but explicit false is respected", async () => {
-		const appStoreSource = readFileSync(
-			resolve(__dirname, "../../../stores/app.ts"),
-			"utf8",
-		);
-		expect(appStoreSource).toContain("ttsEnabled: true");
 		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
 		saveConfig({ provider: "webllm", model: "m", apiKey: "" } as AppConfig);
 		localStorage.setItem(
@@ -258,6 +419,7 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 			},
 		});
 		expect(loadConfig()?.ttsEnabled).toBe(true);
+		expect(useAppStore.getState().ttsEnabled).toBe(true);
 		saveConfig({
 			provider: "webllm",
 			model: "m",
@@ -283,6 +445,7 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 			},
 		});
 		expect(loadConfig()?.ttsEnabled).toBe(false);
+		expect(useAppStore.getState().ttsEnabled).toBe(false);
 	});
 
 	it("W3-3a: empty existing provider defaults to nextain (not hard webllm)", async () => {
@@ -309,6 +472,63 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 		expect(loadConfig()?.provider).toBe("nextain");
 	});
 
+	it("W3-3c: fresh handoff config pairs nextain provider with a cloud model", async () => {
+		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
+		saveConfig({ provider: "", model: "", apiKey: "" } as unknown as AppConfig);
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(
+				makeStudioCard("WaveThree", {
+					apply_mode: "add_slot",
+					theme_id: "thm-prov-model",
+					avatar_id: "av-def-jina",
+				}),
+			),
+		);
+		await consumePendingStudioCharacterCard({
+			location: {
+				pathname: "/app",
+				search: "",
+				hash: "",
+				origin: "https://www.naia.land",
+			},
+		});
+		const cfg = loadConfig();
+		expect(cfg?.provider).toBe("nextain");
+		expect(cfg?.model).toBe(NEXTAIN_DEFAULT_MODEL);
+		expect(cfg?.model).not.toBe(WEB_LLM_MODEL_ID);
+	});
+
+	it("W3-3d: explicit webllm provider keeps the on-device model default", async () => {
+		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
+		saveConfig({
+			provider: "webllm",
+			model: "",
+			apiKey: "",
+		} as unknown as AppConfig);
+		localStorage.setItem(
+			STUDIO_PENDING_CHARACTER_STORAGE_KEY,
+			JSON.stringify(
+				makeStudioCard("WaveThree", {
+					apply_mode: "add_slot",
+					theme_id: "thm-prov-webllm",
+					avatar_id: "av-def-jina",
+				}),
+			),
+		);
+		await consumePendingStudioCharacterCard({
+			location: {
+				pathname: "/app",
+				search: "",
+				hash: "",
+				origin: "https://www.naia.land",
+			},
+		});
+		const cfg = loadConfig();
+		expect(cfg?.provider).toBe("webllm");
+		expect(cfg?.model).toBe(WEB_LLM_MODEL_ID);
+	});
+
 	it("W3-3b: logged-in no-webgpu auto-falls back to cloud provider", async () => {
 		const mod = await import("../web-model-status");
 		const fn = (
@@ -331,6 +551,129 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 		).toBe(false);
 	});
 
+	it("W3-7a: no-webgpu fallback predicate follows the effective main role", async () => {
+		const mod = await import("../web-auth");
+		const fn = (mod as unknown as Record<string, unknown>)
+			.shouldAutoCloudFallbackAfterNoWebgpu;
+		expect(typeof fn).toBe("function");
+		const should = fn as (
+			cfg: AppConfig | null,
+			errorKind?: string,
+		) => boolean;
+		expect(
+			should(
+				{ provider: "webllm", model: WEB_LLM_MODEL_ID, apiKey: "" } as AppConfig,
+				"no-webgpu",
+			),
+		).toBe(true);
+		expect(
+			should(
+				{
+					provider: "nextain",
+					model: NEXTAIN_DEFAULT_MODEL,
+					apiKey: "",
+					llmRoles: {
+						main: { provider: "webllm", model: WEB_LLM_MODEL_ID },
+					},
+				} as unknown as AppConfig,
+				"no-webgpu",
+			),
+		).toBe(true);
+		expect(
+			should(
+				{
+					provider: "webllm",
+					model: WEB_LLM_MODEL_ID,
+					apiKey: "",
+					llmRoles: {
+						main: { provider: "nextain", model: NEXTAIN_DEFAULT_MODEL },
+					},
+				} as unknown as AppConfig,
+				"no-webgpu",
+			),
+		).toBe(false);
+		expect(
+			should(
+				{ provider: "webllm", model: WEB_LLM_MODEL_ID, apiKey: "" } as AppConfig,
+				"load-failed",
+			),
+		).toBe(false);
+		expect(should(null, "no-webgpu")).toBe(false);
+	});
+
+	it("W3-7b: no-webgpu fallback persists cloud defaults and restarts the bridge", async () => {
+		bridgeStartMock.mockClear();
+		const writeSpy = vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockRejectedValue(new Error("gateway offline")),
+		);
+		try {
+			const mod = await import("../web-auth");
+			const fn = (mod as unknown as Record<string, unknown>)
+				.applyNoWebgpuCloudFallback;
+			expect(typeof fn).toBe("function");
+			const apply = fn as (cfg: AppConfig) => Promise<AppConfig>;
+			saveConfig({
+				provider: "webllm",
+				model: WEB_LLM_MODEL_ID,
+				apiKey: "",
+			} as AppConfig);
+			const before = loadConfig();
+			expect(before).not.toBeNull();
+			const next = await apply(before as AppConfig);
+			expect(next.provider).toBe("nextain");
+			expect(next.model).not.toBe(WEB_LLM_MODEL_ID);
+			expect(effectiveMainRole(next).provider).toBe("nextain");
+			expect(effectiveMainRole(next).model).not.toBe(WEB_LLM_MODEL_ID);
+			expect(loadConfig()?.provider).toBe("nextain");
+			expect(writeSpy).toHaveBeenCalled();
+			expect(bridgeStartMock).toHaveBeenCalledWith({ model: null });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("W3-7c: no-webgpu fallback adopts the served catalog model when reachable", async () => {
+		bridgeStartMock.mockClear();
+		vi.spyOn(adkStore, "writeNaiaConfig").mockResolvedValue();
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(
+					new Response(
+						JSON.stringify([
+							{ model_key: "test-cloud-7", capabilities: ["llm"] },
+						]),
+						{ status: 200 },
+					),
+				),
+		);
+		try {
+			const mod = await import("../web-auth");
+			const apply = (
+				mod as unknown as Record<string, unknown>
+			).applyNoWebgpuCloudFallback as (cfg: AppConfig) => Promise<AppConfig>;
+			expect(typeof apply).toBe("function");
+			saveConfig({
+				provider: "webllm",
+				model: WEB_LLM_MODEL_ID,
+				apiKey: "",
+			} as AppConfig);
+			const next = await apply(loadConfig() as AppConfig);
+			expect(next.provider).toBe("nextain");
+			expect(next.model).toBe("test-cloud-7");
+			expect(effectiveMainRole(next)).toMatchObject({
+				provider: "nextain",
+				model: "test-cloud-7",
+			});
+			expect(bridgeStartMock).toHaveBeenCalledWith({ model: null });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("W3-4a: opfs:// scene file is not double-prefixed for the background loader", async () => {
 		const mod = await import("../../character-theme");
 		const fn = (mod as unknown as Record<string, unknown>)
@@ -340,6 +683,33 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 			"opfs://naia-adk/naia-settings/background/cozy-room.mp4",
 		);
 		expect(ref).toBe("opfs://naia-adk/naia-settings/background/cozy-room.mp4");
+	});
+
+	it("W3-6: loadWebThemeBackgroundUrl resolves a cached OPFS scene to a blob URL", async () => {
+		const mod = await import("../../character-theme");
+		const fn = (mod as unknown as Record<string, unknown>)
+			.loadWebThemeBackgroundUrl;
+		expect(typeof fn).toBe("function");
+		const load = fn as (
+			requested: string,
+			extra?: readonly string[],
+		) => Promise<string>;
+		const readSpy = vi
+			.spyOn(webSettingsAssets, "readWebSettingsAssetBlob")
+			.mockResolvedValue(new Blob(["scene-bytes"], { type: "video/mp4" }));
+		const originalCreateObjectURL = URL.createObjectURL;
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(
+			() => "blob:opfs-scene1",
+		);
+		try {
+			const sceneRef = "opfs://naia-adk/naia-settings/background/scene1.mp4";
+			const url = await load(sceneRef);
+			expect(readSpy).toHaveBeenCalledWith(sceneRef);
+			expect(url).toBe("blob:opfs-scene1");
+			expect(url).not.toContain("/backgrounds/");
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+		}
 	});
 
 	it("W3-4b: multi-background theme prompt context advertises [scene:<id>] tags", async () => {
