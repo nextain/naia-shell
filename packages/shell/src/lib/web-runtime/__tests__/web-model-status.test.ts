@@ -3,6 +3,7 @@ import {
 	errorKindFromEngineErrorName,
 	fallbackModelFor,
 	getWebModelStatus,
+	isNetworkCacheEngineError,
 	isWebSendBlocked,
 	resetWebModelStatusForTests,
 	setWebModelStatus,
@@ -204,5 +205,43 @@ describe("web-model-status", () => {
 			"load-failed",
 		);
 		expect(errorKindFromEngineErrorName(undefined)).toBe("load-failed");
+	});
+
+	it("keeps network/cache download failures as load-failed, never device errors", () => {
+		expect(errorKindFromEngineErrorName("NetworkCacheError")).toBe(
+			"load-failed",
+		);
+		expect(
+			errorKindFromEngineErrorName(
+				"Error",
+				"Failed to execute 'add' on 'Cache': Cache.add() encountered a network error",
+			),
+		).toBe("load-failed");
+	});
+
+	it("distinguishes network/cache engine errors from device failures", () => {
+		expect(isNetworkCacheEngineError("NetworkCacheError")).toBe(true);
+		expect(
+			isNetworkCacheEngineError(
+				"Error",
+				"Failed to execute 'add' on 'Cache': Cache.add() encountered a network error",
+			),
+		).toBe(true);
+		expect(
+			isNetworkCacheEngineError(
+				undefined,
+				"fetch failed for https://huggingface.co params_shard_0.bin",
+			),
+		).toBe(true);
+		expect(
+			isNetworkCacheEngineError("WebGPUNotAvailableError", "no WebGPU"),
+		).toBe(false);
+		expect(
+			isNetworkCacheEngineError(
+				"Error",
+				"WebGPU device lost during inference",
+			),
+		).toBe(false);
+		expect(isNetworkCacheEngineError(undefined, undefined)).toBe(false);
 	});
 });

@@ -157,6 +157,78 @@ describe("WebGPU local model upgrade (Qwen3.5-4B + Gemma + 10GB single-cache evi
 		expect(localStorage.getItem(cachedKey)).toBeNull();
 	});
 
+	it("evictWebLlmModelCache clears both the Cache Storage and IndexedDB backends", async () => {
+		const evictFn = (
+			webllmModel as Record<string, unknown>
+		).evictWebLlmModelCache as (
+			modelId: string,
+			deps?: {
+				deleteModelAllInfoInCache?: (
+					id: string,
+					appConfig?: unknown,
+				) => Promise<void>;
+				caches?: CacheStorage | null;
+				storage?: Pick<Storage, "getItem" | "removeItem"> | null;
+			},
+		) => Promise<{ deletedViaWebLlm: boolean; deletedCacheEntries: number }>;
+
+		const deleteAllSpy = vi.fn(async (_id: string, _appConfig?: unknown) => {});
+		const result = await evictFn!("Qwen3.5-4B-q4f16_1-MLC", {
+			deleteModelAllInfoInCache: deleteAllSpy,
+			caches: null,
+			storage: null,
+		});
+
+		expect(result.deletedViaWebLlm).toBe(true);
+		expect(deleteAllSpy).toHaveBeenCalledTimes(2);
+		expect(deleteAllSpy).toHaveBeenNthCalledWith(
+			1,
+			"Qwen3.5-4B-q4f16_1-MLC",
+		);
+		expect(deleteAllSpy).toHaveBeenNthCalledWith(
+			2,
+			"Qwen3.5-4B-q4f16_1-MLC",
+			expect.objectContaining({ cacheBackend: "indexeddb" }),
+		);
+	});
+
+	it("evictWebLlmModelCache still reports Cache Storage cleanup when the IndexedDB pass fails", async () => {
+		const evictFn = (
+			webllmModel as Record<string, unknown>
+		).evictWebLlmModelCache as (
+			modelId: string,
+			deps?: {
+				deleteModelAllInfoInCache?: (
+					id: string,
+					appConfig?: unknown,
+				) => Promise<void>;
+				caches?: CacheStorage | null;
+				storage?: Pick<Storage, "getItem" | "removeItem"> | null;
+			},
+		) => Promise<{
+			deletedViaWebLlm: boolean;
+			deletedCacheEntries: number;
+			errors?: string[];
+		}>;
+
+		const deleteAllSpy = vi.fn(
+			async (_id: string, appConfig?: unknown) => {
+				if (appConfig !== undefined) {
+					throw new Error("indexeddb unavailable");
+				}
+			},
+		);
+		const result = await evictFn!("Qwen3.5-4B-q4f16_1-MLC", {
+			deleteModelAllInfoInCache: deleteAllSpy,
+			caches: null,
+			storage: null,
+		});
+
+		expect(result.deletedViaWebLlm).toBe(true);
+		expect(deleteAllSpy).toHaveBeenCalledTimes(2);
+		expect(result.errors).toEqual(["indexeddb unavailable"]);
+	});
+
 	it("shows 10GB cache-eviction warning on WebGPU model switch; cancel keeps old model, confirm evicts old cache and loads new model", async () => {
 		registerWebLlmProvider();
 		const oldModel = "Qwen3.5-4B-q4f16_1-MLC";

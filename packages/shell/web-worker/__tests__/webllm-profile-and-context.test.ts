@@ -22,10 +22,18 @@ import {
 	type WorkerLike,
 } from "../../src/lib/web-runtime/agent-bridge";
 import {
+	buildWebLlmToolsPromptText,
+	compactToolsForWebLlmContext,
 	computeWebLlmCompactionThreshold,
-	estimateWebLlmMessageTokens,
 	estimateWebLlmMessagesTokens,
+	estimateWebLlmMessageTokens,
+	estimateWebLlmTextTokens,
+	estimateWebLlmToolsPromptTokens,
+	filterWebLlmToolsForPrompt,
+	isWebLlmCacheNetworkError,
+	resolveMaxWebLlmToolTokens,
 	trimMessagesForWebLlmContext,
+	WEB_LLM_NETWORK_CACHE_ERROR_NAME,
 } from "../webllm-context-budget";
 import { checkWebGpu } from "../../src/lib/web-runtime/webgpu-check";
 
@@ -50,6 +58,10 @@ const createMLCEngineMock = vi.fn(
 
 vi.mock("@mlc-ai/web-llm", () => ({
 	CreateMLCEngine: createMLCEngineMock,
+	prebuiltAppConfig: {
+		cacheBackend: "cache",
+		model_list: [{ model: "mock-model-entry" }],
+	},
 }));
 
 const startBrowserAgentMock = vi.fn((_opts?: unknown) => ({ stop: vi.fn() }));
@@ -566,5 +578,435 @@ describe("WebLLM 6GB safe profile vs 8GB standard profile", () => {
 		);
 		expect(tokens8k).toBeLessThanOrEqual(8192 - 1536);
 		expect(trimmed8k.length).toBeGreaterThan(trimmed4k.length);
+	});
+});
+
+const P0_ALLOWED_TOOL_NAMES = [
+	"read_file",
+	"write_file",
+	"edit_file",
+	"get_time",
+	"skill_memory_recall",
+	"skill_youtube_bgm",
+	"web_search",
+	"bridge_exec",
+	"bridge_cli_run",
+	"bridge_browser_tabs",
+	"bridge_browser_navigate",
+	"bridge_browser_click",
+	"bridge_browser_type",
+	"bridge_browser_read",
+	"bridge_browser_screenshot",
+];
+
+function makeLargeToolSpec(name: string, seed: number) {
+	return {
+		name,
+		description:
+			`도구 ${seed}번 설명: 웹 환경에서 파일을 읽고 쓰는 작업을 수행합니다. ` +
+			"이 도구는 웹 환경에서 파일을 읽고 쓰는 작업을 수행합니다. ".repeat(28) +
+			`추가 안내 문장 ${seed}번. `.repeat(12),
+		parameters: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description: "파일 경로입니다. ".repeat(18),
+				},
+				content: {
+					type: "string",
+					description: "파일 내용입니다. ".repeat(18),
+				},
+				encoding: {
+					type: "string",
+					description: "인코딩 옵션입니다. ".repeat(10),
+				},
+				recursive: {
+					type: "boolean",
+					description: "하위 항목 포함 여부입니다. ".repeat(10),
+				},
+			},
+			required: ["path"],
+		},
+	};
+}
+
+function makeP0Tools(count: number) {
+	return Array.from({ length: count }, (_, i) =>
+		makeLargeToolSpec(P0_ALLOWED_TOOL_NAMES[i % 6]!, i),
+	);
+}
+
+function makeP0Messages() {
+	return [
+		{ role: "system", content: "시스템 프롬프트 기본 지시사항입니다. ".repeat(300) },
+		{ role: "user", content: "안녕 나이아! 오늘 기분 어때?" },
+	] as unknown as Parameters<typeof trimMessagesForWebLlmContext>[0];
+}
+
+describe("P0: enableTools <tools> block stays within 4096/8192 windows", () => {
+	it("unbudgeted 22 large tool schemas + 2.3k system prompt overflow 8192 (the reported 8482 bug)", () => {
+		const tools = makeP0Tools(22);
+		const messages = makeP0Messages();
+		const toolsTokens = estimateWebLlmToolsPromptTokens(
+			tools,
+			P0_ALLOWED_TOOL_NAMES,
+		);
+		expect(toolsTokens).toBeGreaterThan(4000);
+		const total = estimateWebLlmMessagesTokens(messages) + toolsTokens;
+		expect(total).toBeGreaterThan(8192 - 1536);
+	});
+
+	it("compact + reservedExtraTokens keeps messages + <tools> within 4096 and 8192", () => {
+		const tools = makeP0Tools(22);
+		const messages = makeP0Messages();
+		for (const contextWindow of [4096, 8192]) {
+			const reserveOutputTokens =
+				contextWindow === 8192 ? 1536 : 1024;
+			const maxToolTokens = resolveMaxWebLlmToolTokens(contextWindow);
+			const budgeted = compactToolsForWebLlmContext(
+				tools,
+				P0_ALLOWED_TOOL_NAMES,
+				maxToolTokens,
+			);
+			expect(budgeted.length).toBeGreaterThan(0);
+			const toolsTokens = estimateWebLlmToolsPromptTokens(
+				budgeted,
+				P0_ALLOWED_TOOL_NAMES,
+			);
+			expect(toolsTokens).toBeLessThanOrEqual(maxToolTokens);
+			const trimmed = trimMessagesForWebLlmContext(messages, contextWindow, {
+				reservedExtraTokens: toolsTokens,
+			});
+			const total =
+				estimateWebLlmMessagesTokens(trimmed) + toolsTokens;
+			expect(total).toBeLessThanOrEqual(
+				contextWindow - reserveOutputTokens,
+			);
+			expect(trimmed[trimmed.length - 1]?.role).toBe("user");
+		}
+	});
+
+	it("resolveMaxWebLlmToolTokens caps the tool share per window", () => {
+		expect(resolveMaxWebLlmToolTokens(8192)).toBe(1800);
+		expect(resolveMaxWebLlmToolTokens(4096)).toBeLessThanOrEqual(800);
+		expect(resolveMaxWebLlmToolTokens(4096)).toBeGreaterThan(0);
+	});
+
+	it("compact keeps order/priority, filters unknown tools, and preserves required params", () => {
+		const tools = makeP0Tools(6);
+		const maxFit = estimateWebLlmToolsPromptTokens(
+			tools,
+			P0_ALLOWED_TOOL_NAMES,
+		);
+		const kept = compactToolsForWebLlmContext(
+			tools,
+			P0_ALLOWED_TOOL_NAMES,
+			maxFit,
+		);
+		expect(kept.map((t) => t.name)).toEqual(
+			tools.map((t) => t.name),
+		);
+
+		const withUnknown = [
+			...tools,
+			{ name: "evil_tool", description: "x".repeat(500), parameters: {} },
+		];
+		const filtered = compactToolsForWebLlmContext(
+			withUnknown,
+			P0_ALLOWED_TOOL_NAMES,
+			maxFit * 2,
+		);
+		expect(filtered.some((t) => t.name === "evil_tool")).toBe(false);
+		expect(
+			compactToolsForWebLlmContext(tools, [], maxFit * 2),
+		).toEqual([]);
+		expect(compactToolsForWebLlmContext(tools, P0_ALLOWED_TOOL_NAMES, 0)).toEqual(
+			[],
+		);
+
+		const tiny = compactToolsForWebLlmContext(
+			tools,
+			P0_ALLOWED_TOOL_NAMES,
+			600,
+		);
+		expect(tiny.length).toBeGreaterThan(0);
+		expect(tiny.length).toBeLessThan(tools.length);
+		const originalNames = tools.map((t) => t.name);
+		expect(tiny.map((t) => t.name)).toEqual(
+			originalNames.slice(0, tiny.length),
+		);
+		for (const tool of tiny) {
+			const params = tool.parameters as {
+				properties?: Record<string, unknown>;
+				required?: unknown;
+			} | null;
+			if (params && typeof params === "object" && params.properties) {
+				expect(
+					(params.required as string[]).every((r) => r in params.properties!),
+				).toBe(true);
+			}
+		}
+	});
+
+	it("estimate matches the exact provider <tools> text plus headroom", () => {
+		const tools = makeP0Tools(3);
+		const text = buildWebLlmToolsPromptText(tools, P0_ALLOWED_TOOL_NAMES);
+		expect(text).toContain("<tools>");
+		expect(text).toContain("</tools>");
+		for (const tool of tools) {
+			expect(text).toContain(`"name":"${tool.name}"`);
+		}
+		expect(estimateWebLlmToolsPromptTokens(tools, P0_ALLOWED_TOOL_NAMES)).toBe(
+			estimateWebLlmTextTokens(text) + 64,
+		);
+		expect(
+			estimateWebLlmToolsPromptTokens(
+				[{ name: "nope_unknown_xyz", description: "d", parameters: {} }],
+				P0_ALLOWED_TOOL_NAMES,
+			),
+		).toBe(0);
+		expect(filterWebLlmToolsForPrompt(undefined, P0_ALLOWED_TOOL_NAMES)).toEqual(
+			[],
+		);
+	});
+
+	it("reservedExtraTokens shrinks the message budget", () => {
+		const messages = makeP0Messages();
+		const plain = trimMessagesForWebLlmContext(messages, 4096);
+		const reserved = trimMessagesForWebLlmContext(messages, 4096, {
+			reservedExtraTokens: 2000,
+		});
+		expect(estimateWebLlmMessagesTokens(reserved)).toBeLessThanOrEqual(
+			estimateWebLlmMessagesTokens(plain),
+		);
+		expect(estimateWebLlmMessagesTokens(reserved)).toBeLessThanOrEqual(
+			4096 - 1024 - 2000,
+		);
+	});
+});
+
+describe("P1: CreateMLCEngine Cache.add retry + IndexedDB fallback", () => {
+	const cacheAddError = () =>
+		new Error(
+			"Failed to execute 'add' on 'Cache': Cache.add() encountered a network error",
+		);
+
+	it("classifies cache/network failures, never device failures", () => {
+		expect(isWebLlmCacheNetworkError(cacheAddError())).toBe(true);
+		expect(
+			isWebLlmCacheNetworkError(
+				"fetch failed for https://huggingface.co/.../params_shard_0.bin",
+			),
+		).toBe(true);
+		expect(
+			isWebLlmCacheNetworkError(
+				Object.assign(new Error("WebGPU is not available"), {
+					name: "WebGPUNotAvailableError",
+				}),
+			),
+		).toBe(false);
+		expect(
+			isWebLlmCacheNetworkError("ShaderF16SupportError: no f16"),
+		).toBe(false);
+		expect(isWebLlmCacheNetworkError(undefined)).toBe(false);
+		expect(
+			isWebLlmCacheNetworkError(
+				`Error: ${"a".repeat(10)} Cache.add() failed but WebGPU device lost`,
+			),
+		).toBe(false);
+	});
+
+	it("succeeds after one transient Cache.add failure without appConfig", async () => {
+		const { createWebLLMEngine } = await import("../webllm-engine");
+		createMLCEngineMock.mockClear();
+		createMLCEngineMock
+			.mockRejectedValueOnce(cacheAddError())
+			.mockResolvedValueOnce({ fake: "engine-retry" });
+
+		const engine = await createWebLLMEngine(
+			"Qwen3.5-4B-q4f32_1-MLC",
+			() => {},
+			{ contextWindow: 8192 },
+		);
+		expect(engine).toEqual({ fake: "engine-retry" });
+		expect(createMLCEngineMock).toHaveBeenCalledTimes(2);
+		for (const call of createMLCEngineMock.mock.calls) {
+			expect(call[1]).not.toHaveProperty("appConfig");
+			expect(call[2]).toEqual({ context_window_size: 8192 });
+		}
+	});
+
+	it("falls back to an IndexedDB appConfig when Cache.add keeps failing", async () => {
+		const { createWebLLMEngine } = await import("../webllm-engine");
+		createMLCEngineMock.mockClear();
+		createMLCEngineMock
+			.mockRejectedValueOnce(cacheAddError())
+			.mockRejectedValueOnce(cacheAddError())
+			.mockResolvedValueOnce({ fake: "engine-idb" });
+
+		const engine = await createWebLLMEngine(
+			"Qwen3.5-4B-q4f32_1-MLC",
+			() => {},
+			{ contextWindow: 8192 },
+		);
+		expect(engine).toEqual({ fake: "engine-idb" });
+		expect(createMLCEngineMock).toHaveBeenCalledTimes(3);
+		const fallbackConfig = createMLCEngineMock.mock.calls[2]?.[1] as {
+			appConfig?: { cacheBackend?: string; model_list?: unknown };
+		};
+		expect(fallbackConfig?.appConfig?.cacheBackend).toBe("indexeddb");
+		expect(fallbackConfig?.appConfig?.model_list).toEqual([
+			{ model: "mock-model-entry" },
+		]);
+		expect(createMLCEngineMock.mock.calls[2]?.[2]).toEqual({
+			context_window_size: 8192,
+		});
+	});
+
+	it("never retries device-unsupported errors", async () => {
+		const { createWebLLMEngine } = await import("../webllm-engine");
+		createMLCEngineMock.mockClear();
+		const gpuError = Object.assign(
+			new Error("WebGPU is not available on this device"),
+			{ name: "WebGPUNotAvailableError" },
+		);
+		createMLCEngineMock.mockRejectedValueOnce(gpuError);
+
+		await expect(
+			createWebLLMEngine("Qwen3.5-4B-q4f16_1-MLC", () => {}, {
+				contextWindow: 4096,
+			}),
+		).rejects.toBe(gpuError);
+		expect(createMLCEngineMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("throws a NetworkCacheError when every attempt fails", async () => {
+		const { createWebLLMEngine } = await import("../webllm-engine");
+		createMLCEngineMock.mockClear();
+		createMLCEngineMock
+			.mockRejectedValueOnce(cacheAddError())
+			.mockRejectedValueOnce(cacheAddError())
+			.mockRejectedValueOnce(cacheAddError());
+
+		const failure = await createWebLLMEngine(
+			"Qwen3.5-4B-q4f32_1-MLC",
+			() => {},
+			{ contextWindow: 8192 },
+		).catch((err: unknown) => err as Error);
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure.name).toBe(WEB_LLM_NETWORK_CACHE_ERROR_NAME);
+		expect(failure.message).toContain("Cache.add()");
+		expect(createMLCEngineMock).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe("P0: agent-worker webllm branch budgets opts.tools before the provider call", () => {
+	it("passes compacted tools and reserved trimming so messages + tools fit 8192", async () => {
+		vi.resetModules();
+		createMLCEngineMock.mockClear();
+		startBrowserAgentMock.mockClear();
+		makeWebLLMProviderMock.mockClear();
+		compactMock.mockClear();
+
+		const outer = new MessageChannel();
+		const inner = new MessageChannel();
+		const worker = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+		const notFound = async () => {
+			throw new DOMException("missing", "NotFoundError");
+		};
+
+		vi.stubEnv("MODE", "web");
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		vi.stubEnv("VITE_NAIA_WEB_LLM", "webllm");
+		vi.stubGlobal("self", worker);
+		vi.stubGlobal(
+			"MessageChannel",
+			function () {
+				return inner;
+			},
+		);
+		vi.stubGlobal("navigator", {
+			storage: {
+				getDirectory: vi.fn(async () => ({
+					getDirectoryHandle: notFound,
+					getFileHandle: notFound,
+				})),
+			},
+		});
+
+		try {
+			await import("../agent-worker");
+			worker.dispatchEvent(
+				new MessageEvent("message", {
+					data: {
+						kind: "naia-agent-connect",
+						model: WEB_LLM_MODEL_ID,
+						profile: "standard-8gb",
+						contextWindow: 8192,
+					},
+					ports: [outer.port1],
+				}),
+			);
+
+			await vi.waitFor(() => {
+				expect(createMLCEngineMock).toHaveBeenCalledTimes(1);
+			});
+
+			const agentOpts = startBrowserAgentMock.mock.calls[0]?.[0] as
+				| {
+						provider: {
+							chat: (
+								config: { provider: string; model: string },
+								messages: unknown[],
+								opts?: unknown,
+							) => AsyncIterable<unknown>;
+						};
+				  }
+				| undefined;
+			expect(agentOpts?.provider).toBeDefined();
+
+			const tools = makeP0Tools(22);
+			const messages = makeP0Messages();
+			const stream = agentOpts!.provider.chat(
+				{ provider: "webllm", model: WEB_LLM_MODEL_ID },
+				messages,
+				{ tools },
+			);
+			for await (const _chunk of stream) {
+				// consume stream
+			}
+
+			const providerInstance = makeWebLLMProviderMock.mock.results[0]
+				?.value as
+				| { chat: ReturnType<typeof vi.fn> }
+				| undefined;
+			expect(providerInstance?.chat).toBeDefined();
+			const [passedConfig, passedMessages, passedOpts] =
+				providerInstance!.chat.mock.calls[0] ?? [];
+			expect(passedConfig).toMatchObject({ provider: "webllm" });
+			const budgetedTools = (
+				passedOpts as {
+					tools?: Array<{ name: string }>;
+				}
+			)?.tools;
+			expect(Array.isArray(budgetedTools)).toBe(true);
+			expect(budgetedTools!.length).toBeGreaterThan(0);
+			expect(budgetedTools!.length).toBeLessThan(tools.length);
+			const toolsTokens = estimateWebLlmToolsPromptTokens(
+				budgetedTools as Parameters<typeof compactToolsForWebLlmContext>[0],
+				P0_ALLOWED_TOOL_NAMES,
+			);
+			const total =
+				estimateWebLlmMessagesTokens(
+					passedMessages as Parameters<typeof estimateWebLlmMessagesTokens>[0],
+				) + toolsTokens;
+			expect(total).toBeLessThanOrEqual(8192 - 1536);
+		} finally {
+			outer.port1.close();
+			outer.port2.close();
+			inner.port1.close();
+			inner.port2.close();
+		}
 	});
 });

@@ -1573,7 +1573,7 @@ export function createAgentBridge(deps: {
 				});
 				setWebModelStatus({
 					phase: "error",
-					errorKind: errorKindFromEngineErrorName(data.name),
+					errorKind: errorKindFromEngineErrorName(data.name, data.message),
 					errorMessage:
 						typeof data.message === "string"
 							? data.message

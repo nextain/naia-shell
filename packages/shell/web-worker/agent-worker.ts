@@ -30,7 +30,11 @@ import {
 	makeWorkspaceContextStore,
 	startBrowserAgent,
 } from "@naia-agent/composition/browser-agent.js";
-import type { DiagnosticLog, ProviderPort } from "@naia-agent/ports/uc1.js";
+import type {
+	DiagnosticLog,
+	ProviderChatOpts,
+	ProviderPort,
+} from "@naia-agent/ports/uc1.js";
 import { isKioskDemo } from "../src/lib/kiosk-demo/flag";
 import { SKILL_YOUTUBE_BGM } from "../src/lib/bgm-skill-spec";
 import { WEB_ADK_PATH } from "../src/lib/web-runtime/web-adk-path";
@@ -100,9 +104,13 @@ import {
 	withOpfsWorkWriteTools,
 } from "./opfs-work-write-tools";
 import {
+	compactToolsForWebLlmContext,
 	computeWebLlmCompactionThreshold,
 	estimateWebLlmMessagesTokens,
+	estimateWebLlmToolsPromptTokens,
+	resolveMaxWebLlmToolTokens,
 	trimMessagesForWebLlmContext,
+	type WebLlmToolSpecLike,
 } from "./webllm-context-budget";
 
 // YouTube search + iframe load can take a while on a cold kiosk.
@@ -978,11 +986,45 @@ self.addEventListener("message", (event: MessageEvent) => {
 								}
 							}
 						}
+						// The provider appends opts.tools as a `<tools>` block AFTER
+						// trimming, so budget that block first: compress the tool
+						// schemas to the window's tool budget, reserve their exact
+						// token cost, then trim messages into the remainder. Keeps
+						// messages + <tools> within the window on turn 1, where
+						// the old code overflowed (8482 > 8192) 100% of the time.
+						const rawTools = (
+							opts as { tools?: unknown } | undefined
+						)?.tools;
+						let budgetedOpts = opts;
+						let reservedExtraTokens = 0;
+						if (Array.isArray(rawTools) && rawTools.length > 0) {
+							const maxToolTokens =
+								resolveMaxWebLlmToolTokens(activeWindow);
+							const budgetedTools = compactToolsForWebLlmContext(
+								rawTools as WebLlmToolSpecLike[],
+								localToolNames,
+								maxToolTokens,
+							);
+							reservedExtraTokens =
+								estimateWebLlmToolsPromptTokens(
+									budgetedTools,
+									localToolNames,
+								);
+							budgetedOpts = {
+								...(opts as ProviderChatOpts),
+								tools: budgetedTools as unknown as ProviderChatOpts["tools"],
+							};
+						}
 						const trimmedMessages = trimMessagesForWebLlmContext(
 							candidateMessages,
 							activeWindow,
+							{ reservedExtraTokens },
 						);
-						yield* resolvedLocalProvider.chat(config, trimmedMessages, opts);
+						yield* resolvedLocalProvider.chat(
+							config,
+							trimmedMessages,
+							budgetedOpts,
+						);
 					})();
 				}
 				if (config.provider === "local-openai") {

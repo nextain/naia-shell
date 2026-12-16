@@ -7,6 +7,71 @@ const MIN_CONTEXT_WINDOW = 1024;
 const MIN_INPUT_BUDGET = 512;
 const TOOLS_BLOCK_RE = /<tools>[\s\S]*?<\/tools>/g;
 
+/**
+ * Single tool spec shape mirrored from the agent core
+ * (`naia-agent/.../adapters/webllm-provider.ts` `ToolSpec`): the provider only
+ * serializes `name`/`description`/`parameters`, so budgeting needs no more.
+ */
+export interface WebLlmToolSpecLike {
+	readonly name: string;
+	readonly description?: unknown;
+	readonly parameters?: unknown;
+}
+
+/**
+ * Exact wrapper mirrored from `makeWebLLMProvider` (`webllm-provider.ts`):
+ * the provider appends one `<tools>...</tools>` block built as
+ * `JSON.stringify({ type: "function", function: { name, description, parameters } })`
+ * per active tool inside this template. Any drift here underestimates the real
+ * prompt, so `WEB_LLM_TOOLS_DRIFT_HEADROOM_TOKENS` covers small template drift.
+ */
+const WEB_LLM_TOOLS_PROMPT_TEMPLATE_HEAD = `# Tools
+
+You may call one or more functions to assist with the user specification.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+`;
+const WEB_LLM_TOOLS_PROMPT_TEMPLATE_TAIL = `
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call>
+
+Always reply in the same language as the user's latest message, even when the files or tool results you read are in another language.`;
+const WEB_LLM_TOOLS_DRIFT_HEADROOM_TOKENS = 64;
+
+const WEB_LLM_TOOL_DESCRIPTION_SUMMARY_CHARS = 160;
+const WEB_LLM_TOOL_PARAMETERS_SUMMARY_CHARS = 400;
+
+function normalizeWebLlmContextWindow(
+	contextWindow: number = WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW,
+): number {
+	return Number.isFinite(contextWindow) &&
+		contextWindow >= MIN_CONTEXT_WINDOW
+		? Math.floor(contextWindow)
+		: WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW;
+}
+
+function resolveWebLlmReserveOutputTokens(
+	effectiveWindow: number,
+	override?: number,
+): number {
+	if (
+		override !== undefined &&
+		Number.isFinite(override) &&
+		override >= 0
+	) {
+		return Math.floor(override);
+	}
+	return Math.min(
+		1536,
+		Math.max(512, Math.floor(effectiveWindow * 0.25)),
+	);
+}
+
 function extractMessageText(message: ChatMessage): string {
 	const raw = (message as { content?: unknown }).content;
 	if (typeof raw === "string") return raw;
@@ -106,14 +171,254 @@ export function estimateWebLlmMessagesTokens(
 	return total;
 }
 
+function safeJsonStringify(value: unknown): string {
+	try {
+		const text = JSON.stringify(value);
+		return typeof text === "string" ? text : String(value);
+	} catch {
+		return String(value);
+	}
+}
+
+function summarizeToolText(value: unknown, maxChars: number): string {
+	const raw = typeof value === "string" ? value : safeJsonStringify(value);
+	const firstLine = raw.split("\n")[0]?.trim() ?? "";
+	if (firstLine.length <= maxChars) return firstLine;
+	return `${firstLine.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+/**
+ * Mirrors `makeWebLLMProvider` tool filtering exactly: only `opts.tools`
+ * entries whose `name` is in the provider's `toolNames` allowlist reach the
+ * `<tools>` block. A missing allowlist keeps every well-formed spec; an empty
+ * allowlist injects no tools (same as the provider).
+ */
+export function filterWebLlmToolsForPrompt(
+	tools: readonly WebLlmToolSpecLike[] | undefined | null,
+	allowedToolNames?: readonly string[] | null,
+): WebLlmToolSpecLike[] {
+	if (!Array.isArray(tools)) return [];
+	const cleaned = tools.filter(
+		(tool): tool is WebLlmToolSpecLike =>
+			!!tool &&
+			typeof tool === "object" &&
+			typeof (tool as { name?: unknown }).name === "string" &&
+			(tool as { name: string }).name.length > 0,
+	);
+	if (allowedToolNames === undefined || allowedToolNames === null) {
+		return cleaned;
+	}
+	if (allowedToolNames.length === 0) return [];
+	const allowed = new Set(allowedToolNames);
+	return cleaned.filter((tool) => allowed.has(tool.name));
+}
+
+function buildWebLlmToolLine(tool: WebLlmToolSpecLike): string {
+	return safeJsonStringify({
+		type: "function",
+		function: {
+			name: tool.name,
+			description: tool.description,
+			parameters: tool.parameters,
+		},
+	});
+}
+
+/**
+ * Rebuilds the exact `<tools>` system prompt the provider appends, so the
+ * token estimate below matches the real WebLLM engine call. Returns `""`
+ * when no tool survives filtering (the provider then injects nothing).
+ */
+export function buildWebLlmToolsPromptText(
+	tools: readonly WebLlmToolSpecLike[] | undefined | null,
+	allowedToolNames?: readonly string[] | null,
+): string {
+	const active = filterWebLlmToolsForPrompt(tools, allowedToolNames);
+	if (active.length === 0) return "";
+	const toolLines = active.map(buildWebLlmToolLine).join("\n");
+	return `${WEB_LLM_TOOLS_PROMPT_TEMPLATE_HEAD}${toolLines}${WEB_LLM_TOOLS_PROMPT_TEMPLATE_TAIL}`;
+}
+
+/**
+ * Conservative token estimate of the provider's post-trim `<tools>` block:
+ * exact rebuilt prompt text plus headroom for small template drift. Counts 0
+ * when no tool survives filtering (nothing is injected then).
+ */
+export function estimateWebLlmToolsPromptTokens(
+	tools: readonly WebLlmToolSpecLike[] | undefined | null,
+	allowedToolNames?: readonly string[] | null,
+): number {
+	const text = buildWebLlmToolsPromptText(tools, allowedToolNames);
+	if (!text) return 0;
+	return (
+		estimateWebLlmTextTokens(text) + WEB_LLM_TOOLS_DRIFT_HEADROOM_TOKENS
+	);
+}
+
+/**
+ * Tool-prompt budget for a WebLLM turn: at most ~35% of the input budget on
+ * 8192+ windows (capped at 1800 tokens) and ~25% on 4096 windows (capped at
+ * 800 tokens). Keeps the `<tools>` block from crowding out history when many
+ * large tool schemas are registered.
+ */
+export function resolveMaxWebLlmToolTokens(
+	contextWindow: number = WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW,
+	reserveOutputTokens?: number,
+): number {
+	const effectiveWindow = normalizeWebLlmContextWindow(contextWindow);
+	const reserve = resolveWebLlmReserveOutputTokens(
+		effectiveWindow,
+		reserveOutputTokens,
+	);
+	const inputBudget = Math.max(
+		MIN_INPUT_BUDGET,
+		effectiveWindow - reserve,
+	);
+	if (effectiveWindow >= WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW) {
+		return Math.min(1800, Math.floor(inputBudget * 0.35));
+	}
+	return Math.min(800, Math.floor(inputBudget * 0.25));
+}
+
+function summarizeToolParametersForPrompt(parameters: unknown): unknown {
+	if (parameters === undefined || parameters === null) return parameters;
+	if (typeof parameters === "string") {
+		return summarizeToolText(
+			parameters,
+			WEB_LLM_TOOL_PARAMETERS_SUMMARY_CHARS,
+		);
+	}
+	if (typeof parameters !== "object" || Array.isArray(parameters)) {
+		return summarizeToolText(
+			safeJsonStringify(parameters),
+			WEB_LLM_TOOL_PARAMETERS_SUMMARY_CHARS,
+		);
+	}
+	const record = parameters as Record<string, unknown>;
+	const properties = record.properties;
+	if (
+		!properties ||
+		typeof properties !== "object" ||
+		Array.isArray(properties)
+	) {
+		return summarizeToolText(
+			safeJsonStringify(parameters),
+			WEB_LLM_TOOL_PARAMETERS_SUMMARY_CHARS,
+		);
+	}
+	// Keep every property name + scalar type (calls stay valid) but drop
+	// per-property descriptions, examples, and nested schemas.
+	const keptProperties: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(
+		properties as Record<string, unknown>,
+	)) {
+		if (value && typeof value === "object" && !Array.isArray(value)) {
+			const nested = value as Record<string, unknown>;
+			keptProperties[key] =
+				typeof nested.type === "string" ? { type: nested.type } : {};
+		} else {
+			keptProperties[key] = {};
+		}
+	}
+	const summarized: Record<string, unknown> = {
+		...record,
+		properties: keptProperties,
+	};
+	if (Array.isArray(record.required)) {
+		summarized.required = record.required.filter(
+			(entry): entry is string =>
+				typeof entry === "string" && entry in keptProperties,
+		);
+	}
+	return summarized;
+}
+
+function summarizeToolForWebLlmContext(
+	tool: WebLlmToolSpecLike,
+): WebLlmToolSpecLike {
+	return {
+		...tool,
+		description: summarizeToolText(
+			tool.description,
+			WEB_LLM_TOOL_DESCRIPTION_SUMMARY_CHARS,
+		),
+		parameters: summarizeToolParametersForPrompt(tool.parameters),
+	};
+}
+
+/**
+ * Compresses the provider's `<tools>` block to `maxToolTokens`: first every
+ * tool description/parameters shrink to a one-line summary (names, types, and
+ * required lists stay complete so calls keep working), then — still over
+ * budget — lowest-priority (trailing) tools are dropped until it fits. Never
+ * exceeds the budget, even if that means returning no tools.
+ */
+export function compactToolsForWebLlmContext(
+	tools: readonly WebLlmToolSpecLike[] | undefined | null,
+	allowedToolNames?: readonly string[] | null,
+	maxToolTokens = 0,
+): WebLlmToolSpecLike[] {
+	const filtered = filterWebLlmToolsForPrompt(tools, allowedToolNames);
+	if (filtered.length === 0 || maxToolTokens <= 0) return [];
+	if (estimateWebLlmToolsPromptTokens(filtered) <= maxToolTokens) {
+		return [...filtered];
+	}
+	const summarized = filtered.map(summarizeToolForWebLlmContext);
+	if (estimateWebLlmToolsPromptTokens(summarized) <= maxToolTokens) {
+		return summarized;
+	}
+	const kept = [...summarized];
+	while (
+		kept.length > 1 &&
+		estimateWebLlmToolsPromptTokens(kept) > maxToolTokens
+	) {
+		kept.pop();
+	}
+	if (estimateWebLlmToolsPromptTokens(kept) <= maxToolTokens) {
+		return kept;
+	}
+	return [];
+}
+
+/**
+ * Names a retry-exhausted model-download failure (`Cache.add()` / network),
+ * so the UI reports a network/cache retry instead of device-unsupported.
+ */
+export const WEB_LLM_NETWORK_CACHE_ERROR_NAME = "NetworkCacheError";
+
+function mentionsWebGpuFailure(message: string): boolean {
+	return /webgpu|shader[\s-]?f-?16|device[\s-]?lost|gpu[\s-]?adapter|gpurequestadapter/i.test(
+		message,
+	);
+}
+
+function mentionsCacheOrNetworkFailure(message: string): boolean {
+	return /cache\.add|network(?:[\s-]?error|[\s-]?request[\s-]?failed)?|failed to (?:execute 'add'|fetch)|fetch failed|network request failed|cannot fetch|econn(?:reset|refused|aborted)?|etimedout|enotfound|err_(?:network|connection|name|aborted|timed_out)|http\/1\.1['"]? (?:502|503|504)|status (?:502|503|504)|too many redirects|redirect|xethub|huggingface/i.test(
+		message,
+	);
+}
+
+/**
+ * True for download/cache failures worth retrying with an IndexedDB-cache
+ * fallback (`Cache.add() encountered a network error`, fetch/redirect
+ * failures, 5xx). Never true for WebGPU/device-unsupported failures, which
+ * must surface as device errors, not network retries.
+ */
+export function isWebLlmCacheNetworkError(value: unknown): boolean {
+	if (value === undefined || value === null) return false;
+	const message =
+		value instanceof Error
+			? `${value.name}: ${value.message}`
+			: String(value);
+	if (!message || message.trim().length === 0) return false;
+	if (mentionsWebGpuFailure(message)) return false;
+	return mentionsCacheOrNetworkFailure(message);
+}
+
 export function computeWebLlmCompactionThreshold(
 	contextWindow: number = WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW,
 ): number {
-	const effectiveWindow =
-		Number.isFinite(contextWindow) && contextWindow >= MIN_CONTEXT_WINDOW
-			? Math.floor(contextWindow)
-			: WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW;
-	return Math.floor(effectiveWindow * 0.7);
+	return Math.floor(normalizeWebLlmContextWindow(contextWindow) * 0.7);
 }
 
 function truncatePlainTextToTokenBudget(
@@ -386,27 +691,27 @@ function fitSingleGroupToBudget(
 export function trimMessagesForWebLlmContext(
 	messages: readonly ChatMessage[],
 	contextWindow: number = WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW,
-	options?: { reserveOutputTokens?: number },
+	options?: { reserveOutputTokens?: number; reservedExtraTokens?: number },
 ): ChatMessage[] {
 	if (messages.length === 0) return [];
 
-	const effectiveWindow =
-		Number.isFinite(contextWindow) && contextWindow >= MIN_CONTEXT_WINDOW
-			? Math.floor(contextWindow)
-			: WEB_LLM_STANDARD_8GB_CONTEXT_WINDOW;
-	const defaultReserve = Math.min(
-		1536,
-		Math.max(512, Math.floor(effectiveWindow * 0.25)),
+	const effectiveWindow = normalizeWebLlmContextWindow(contextWindow);
+	const reserveOutputTokens = resolveWebLlmReserveOutputTokens(
+		effectiveWindow,
+		options?.reserveOutputTokens,
 	);
-	const reserveOutputTokens =
-		options?.reserveOutputTokens !== undefined &&
-		Number.isFinite(options.reserveOutputTokens) &&
-		options.reserveOutputTokens >= 0
-			? Math.floor(options.reserveOutputTokens)
-			: defaultReserve;
+	// Tokens the provider appends after trimming (the `<tools>` block): shrink
+	// the message budget by the same amount so messages + tools never exceed
+	// the context window at the real engine call.
+	const reservedExtraTokens =
+		options?.reservedExtraTokens !== undefined &&
+		Number.isFinite(options.reservedExtraTokens) &&
+		options.reservedExtraTokens > 0
+			? Math.floor(options.reservedExtraTokens)
+			: 0;
 	const inputBudget = Math.max(
 		MIN_INPUT_BUDGET,
-		effectiveWindow - reserveOutputTokens,
+		effectiveWindow - reserveOutputTokens - reservedExtraTokens,
 	);
 
 	// Fast path: everything fits within budget AND there are no orphan leading tool messages.

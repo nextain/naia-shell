@@ -286,7 +286,10 @@ export function clearCachedWebLlmModel(
 }
 
 export interface EvictWebLlmCacheDeps {
-	deleteModelAllInfoInCache?: (modelId: string) => Promise<void>;
+	deleteModelAllInfoInCache?: (
+		modelId: string,
+		appConfig?: unknown,
+	) => Promise<void>;
 	caches?: CacheStorage | null;
 	storage?: { getItem(key: string): string | null; removeItem(key: string): void } | null;
 }
@@ -317,11 +320,35 @@ export async function evictWebLlmModelCache(
 		if (deps?.deleteModelAllInfoInCache) {
 			await deps.deleteModelAllInfoInCache(modelId);
 			deletedViaWebLlm = true;
+			// The IndexedDB-cache fallback (`cacheBackend: "indexeddb"`, see
+			// web-worker/webllm-engine.ts) keeps shards outside Cache Storage,
+			// so clear that backend too.
+			try {
+				await deps.deleteModelAllInfoInCache(modelId, {
+					cacheBackend: "indexeddb",
+				});
+			} catch (idbErr) {
+				errors.push(
+					idbErr instanceof Error ? idbErr.message : String(idbErr),
+				);
+			}
 		} else {
 			const webllm = await import("@mlc-ai/web-llm");
 			if (typeof webllm.deleteModelAllInfoInCache === "function") {
 				await webllm.deleteModelAllInfoInCache(modelId);
 				deletedViaWebLlm = true;
+				// Same IndexedDB-backend cleanup for the real cache helper.
+				try {
+					const idbAppConfig = {
+						...webllm.prebuiltAppConfig,
+						cacheBackend: "indexeddb" as const,
+					};
+					await webllm.deleteModelAllInfoInCache(modelId, idbAppConfig);
+				} catch (idbErr) {
+					errors.push(
+						idbErr instanceof Error ? idbErr.message : String(idbErr),
+					);
+				}
 			}
 		}
 	} catch (err) {

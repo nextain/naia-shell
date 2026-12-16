@@ -123,8 +123,29 @@ export function shouldAutoFallbackToCloudProvider(args: {
 	);
 }
 
+/**
+ * True for retry-exhausted model-download failures: the worker tags the
+ * engine-error as `NetworkCacheError` (see web-worker/webllm-engine.ts), and
+ * raw download errors match the same cache/network classifier. Either way the
+ * failure is a network/cache retry case — never a device-unsupported case.
+ */
+export function isNetworkCacheEngineError(
+	name: string | undefined,
+	message?: unknown,
+): boolean {
+	if (name === "NetworkCacheError") return true;
+	if (typeof message !== "string" || message.trim().length === 0) {
+		return false;
+	}
+	if (/webgpu|shader[\s-]?f-?16|device[\s-]?lost/i.test(message)) return false;
+	return /cache\.add|network|failed to (?:execute 'add'|fetch)|fetch failed|cannot fetch|econn|etimedout|enotfound|err_(?:network|connection|aborted|timed_out)| 502| 503| 504|redirect|xethub|huggingface/i.test(
+		message,
+	);
+}
+
 export function errorKindFromEngineErrorName(
 	name: string | undefined,
+	message?: unknown,
 ): WebModelErrorKind {
 	if (name === "WebGPUNotAvailableError" || name === "WebGPUNotFoundError") {
 		return "no-webgpu";
@@ -134,6 +155,11 @@ export function errorKindFromEngineErrorName(
 	}
 	if (name === "DeviceLostError") {
 		return "device-lost";
+	}
+	// Network/cache download failures (incl. the worker's `NetworkCacheError`)
+	// stay `load-failed` with a retry hint — never a device-unsupported error.
+	if (isNetworkCacheEngineError(name, message)) {
+		return "load-failed";
 	}
 	return "load-failed";
 }
