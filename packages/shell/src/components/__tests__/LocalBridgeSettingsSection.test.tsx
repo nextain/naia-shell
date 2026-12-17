@@ -86,12 +86,12 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(adapterList.textContent).toContain("claude");
 	});
 
-	it("pairs with 6-digit code and stores token in sessionStorage by default (not localStorage) [H3]", async () => {
+	it("pairs with 6-digit code and stores token in localStorage by default (persist opt-out moves it) [H3]", async () => {
 		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			expect(String(input)).toBe("http://127.0.0.1:3940/v1/pair/exchange");
 			expect(init?.method).toBe("POST");
 			return jsonResponse({
-				token: "session-secret-token-123",
+				token: "persisted-secret-token-123",
 				tokenId: "tok-1",
 				expiresAt: Date.now() + 86_400_000,
 			});
@@ -99,11 +99,11 @@ describe("LocalBridgeSettingsSection", () => {
 
 		render(<LocalBridgeSettingsSection fetchImpl={fetchMock as unknown as typeof fetch} />);
 
-		// Default persistToken checkbox must be unchecked [H3]
+		// Default persistToken checkbox must be checked (localStorage default)
 		const persistCheckbox = screen.getByTestId(
 			"local-bridge-persist-token",
 		) as HTMLInputElement;
-		expect(persistCheckbox.checked).toBe(false);
+		expect(persistCheckbox.checked).toBe(true);
 
 		fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
 			target: { value: "654321" },
@@ -111,11 +111,27 @@ describe("LocalBridgeSettingsSection", () => {
 		fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
 
 		await waitFor(() => {
-			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
-				"session-secret-token-123",
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"persisted-secret-token-123",
 			);
 		});
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+		// Opting out migrates the live token to sessionStorage without clearing it
+		fireEvent.click(persistCheckbox);
+		expect(persistCheckbox.checked).toBe(false);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"persisted-secret-token-123",
+		);
 		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+		// Opting back in migrates it back to localStorage
+		fireEvent.click(persistCheckbox);
+		expect(persistCheckbox.checked).toBe(true);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"persisted-secret-token-123",
+		);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 	});
 
 	it("separates execution mode (local vs remote-ssh) from AI engines and restores last AI engine on mode toggle", () => {
@@ -311,7 +327,7 @@ describe("LocalBridgeSettingsSection", () => {
 		});
 		fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
 		await waitFor(() => {
-			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
 				"active-token-xyz",
 			);
 		});

@@ -439,7 +439,7 @@ export async function autoStartAndPairDesktopBridge(
 
 	if (snapshot.pairingCode) {
 		const pairRes = await pairLocalBridge(baseUrl, snapshot.pairingCode, {
-			persistToken: deps?.persistToken ?? false,
+			persistToken: deps?.persistToken ?? loadLocalBridgeConfig().persistToken,
 			fetchImpl: deps?.fetchImpl,
 			transportMode: "http",
 		});

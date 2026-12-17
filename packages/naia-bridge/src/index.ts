@@ -110,6 +110,11 @@ export {
 	runLocalExec,
 } from "./exec-runner.js";
 export {
+	buildBridgeConnectUrl,
+	openUrlInBrowser,
+	validateHttpUrl,
+} from "./open-browser.js";
+export {
 	discoverLocalLlmProviders,
 	LocalLlmError,
 	type LocalLlmOptions,
@@ -121,6 +126,7 @@ export {
 } from "./local-llm.js";
 export {
 	DEFAULT_PAIRING_HASH_ALG,
+	DEFAULT_TOKEN_TTL_MS,
 	type ExchangeErrorCode,
 	type ExchangeResult,
 	isSupportedPairingHashAlg,

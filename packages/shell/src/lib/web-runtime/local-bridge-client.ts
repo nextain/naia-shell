@@ -304,6 +304,8 @@ export interface LocalBridgeHealth {
 	adapters?: LocalBridgeAdapterInfo[];
 	pairedCount?: number;
 	requiresPairing?: boolean;
+	workspaceSource?: "explicit" | "default";
+	adkAutoSeedEligible?: boolean;
 	error?: string;
 }
 
@@ -337,7 +339,7 @@ export function onLocalBridgeTokenSet(listener: () => void): () => void {
 const DEFAULT_CONFIG: LocalBridgeConfig = {
 	baseUrl: "http://127.0.0.1:3940",
 	adapter: "agy",
-	persistToken: false,
+	persistToken: true,
 };
 
 function normalizeBaseUrl(raw: string): string {
@@ -365,7 +367,7 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 		const adapter: LocalBridgeAdapter = isValidLocalBridgeAdapterId(parsed.adapter)
 			? parsed.adapter.trim()
 			: DEFAULT_CONFIG.adapter;
-		const persistToken = parsed.persistToken === true;
+		const persistToken = parsed.persistToken !== false;
 		return {
 			baseUrl,
 			adapter,
@@ -433,7 +435,42 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 }
 
 /**
- * [H3] Bearer token storage: sessionStorage by default, localStorage only on opt-in.
+ * Moves the active Bearer token between sessionStorage and localStorage when
+ * the user toggles "keep connected". The source storage is only cleared after
+ * the destination write succeeds (quota/private-mode safe), and
+ * `tokenClearedListeners` are never fired here.
+ */
+export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
+	const token = getLocalBridgeToken();
+	if (!token) return false;
+	try {
+		if (persistToken) {
+			if (typeof localStorage === "undefined") return false;
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+		} else {
+			if (typeof sessionStorage === "undefined") return false;
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+		}
+	} catch {
+		return false;
+	}
+	try {
+		if (persistToken) {
+			if (typeof sessionStorage !== "undefined") {
+				sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			}
+		} else if (typeof localStorage !== "undefined") {
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+		}
+	} catch {
+		// Destination already holds the token; ignore source cleanup failure.
+	}
+	return true;
+}
+
+/**
+ * Bearer token storage: localStorage by default, sessionStorage only on
+ * explicit opt-out (`persistToken: false`).
  */
 export function getLocalBridgeToken(): string | null {
 	try {
@@ -455,7 +492,7 @@ export function getLocalBridgeToken(): string | null {
 	return null;
 }
 
-export function setLocalBridgeToken(token: string, persistToken = false): void {
+export function setLocalBridgeToken(token: string, persistToken = true): void {
 	clearLocalBridgeToken();
 	try {
 		if (persistToken) {
@@ -700,6 +737,8 @@ export async function probeLocalBridge(
 		relayUrl?: string;
 		bridgeId?: string;
 		webSocketFactory?: (url: string) => WebSocket;
+		signal?: AbortSignal;
+		timeoutMs?: number;
 	},
 ): Promise<LocalBridgeHealth> {
 	const root = normalizeBaseUrl(baseUrl);
@@ -714,8 +753,17 @@ export async function probeLocalBridge(
 		config: effectiveCfg,
 		webSocketFactory: options?.webSocketFactory,
 	});
+	let timeoutController: AbortController | null = null;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	let signal = options?.signal;
+	if (!signal && typeof options?.timeoutMs === "number" && options.timeoutMs > 0) {
+		timeoutController = new AbortController();
+		signal = timeoutController.signal;
+		const timeoutMs = options.timeoutMs;
+		timer = setTimeout(() => timeoutController?.abort(), timeoutMs);
+	}
 	try {
-		const res = await effectiveFetch(`${root}/health`, { method: "GET" });
+		const res = await effectiveFetch(`${root}/health`, { method: "GET", signal });
 		if (!res.ok) {
 			return { ok: false, error: `HTTP ${res.status}` };
 		}
@@ -726,6 +774,8 @@ export async function probeLocalBridge(
 			ok: false,
 			error: formatLocalBridgeFetchError(err, root),
 		};
+	} finally {
+		if (timer !== null) clearTimeout(timer);
 	}
 }
 
@@ -2245,97 +2295,13 @@ export async function synthesizeViaLocalBridgeVoice(
 	return await res.blob();
 }
 
-export interface LocalBridgeHashDiscovery {
-	relayUrl?: string;
-	bridgeId?: string;
-	pairingCode?: string;
-}
-
-let pendingHashDiscovery: LocalBridgeHashDiscovery | null = null;
-
-function parseAndScrubLocalBridgeHash(
-	win?: Window,
-): LocalBridgeHashDiscovery | null {
-	const targetWin = win ?? (typeof window !== "undefined" ? window : undefined);
-	if (!targetWin?.location) return null;
-	const rawHash = targetWin.location.hash ?? "";
-	if (!rawHash || rawHash === "#") return null;
-
-	let paramString = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
-	if (!paramString) return null;
-
-	const qIdx = paramString.indexOf("?");
-	if (qIdx >= 0) {
-		paramString = paramString.slice(qIdx + 1);
-	}
-	if (!paramString || !paramString.includes("=")) return null;
-
-	const params = new URLSearchParams(paramString);
-	const rawRelay = params.get("relay")?.trim();
-	const rawBridge = params.get("bridge")?.trim();
-	const rawCode = params.get("code")?.trim();
-
-	const relayUrl =
-		rawRelay && /^wss?:\/\//i.test(rawRelay) ? rawRelay : undefined;
-	const bridgeId = rawBridge && rawBridge.length > 0 ? rawBridge : undefined;
-	const pairingCode = rawCode && rawCode.length > 0 ? rawCode : undefined;
-
-	if (!relayUrl && !bridgeId && !pairingCode) {
-		return null;
-	}
-
-	try {
-		targetWin.history?.replaceState?.(
-			null,
-			"",
-			`${targetWin.location.pathname ?? ""}${targetWin.location.search ?? ""}`,
-		);
-	} catch {
-		// ignore restricted history environments
-	}
-
-	return {
-		...(relayUrl ? { relayUrl } : {}),
-		...(bridgeId ? { bridgeId } : {}),
-		...(pairingCode ? { pairingCode } : {}),
-	};
-}
-
-/**
- * [R19-M1 / R18-M2] 앱 부트스트랩 최상단(네트워크 요청·워커 기동 이전)에 호출하여
- * `#relay`/`#bridge`/`#code=` 해시를 즉시 `history.replaceState`로 제거하고
- * 인메모리 슬롯에만 임시 보관한다.
- */
-export function bootstrapLocalBridgeHashDiscovery(
-	win?: Window,
-): LocalBridgeHashDiscovery | null {
-	const discovered = parseAndScrubLocalBridgeHash(win);
-	if (discovered) {
-		pendingHashDiscovery = discovered;
-	}
-	return discovered;
-}
-
-/**
- * [R19-M1 / R18-M2] 부트 시 캡처된 인메모리 해시 디스커버리를 꺼내고 슬롯을 비운다.
- */
-export function takePendingLocalBridgeHashDiscovery(): LocalBridgeHashDiscovery | null {
-	const cached = pendingHashDiscovery;
-	pendingHashDiscovery = null;
-	return cached;
-}
-
-/**
- * [R17-M3][R19-M1] URL `#fragment` 딥링크(`#relay=...&bridge=...&code=...` 또는 `#naia-bridge?relay=...`)를
- * 파싱·스크럽하며, 라이브 해시가 이미 부트 시 스크럽된 경우 인메모리 대기 슬롯에서 회수한다.
- */
-export function consumeLocalBridgeHashDiscovery(
-	win?: Window,
-): LocalBridgeHashDiscovery | null {
-	const live = parseAndScrubLocalBridgeHash(win);
-	if (live) {
-		pendingHashDiscovery = null;
-		return live;
-	}
-	return takePendingLocalBridgeHashDiscovery();
-}
+export type { LocalBridgeHashDiscovery } from "./local-bridge-hash";
+export {
+	bootstrapLocalBridgeHashDiscovery,
+	consumeLocalBridgeHashDiscovery,
+	hasPendingLocalBridgeHashDiscovery,
+	parseLoopbackBridgeBaseUrl,
+	peekPendingLocalBridgeHashDiscovery,
+	resetPendingLocalBridgeHashDiscoveryForTests,
+	takePendingLocalBridgeHashDiscovery,
+} from "./local-bridge-hash";

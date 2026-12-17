@@ -316,7 +316,7 @@ describe("B-P0-2 shell client contract regressions", () => {
 			expect(getWebChatEngine()).toBe("local-bridge");
 
 			localBridgeClient.setLocalBridgeToken("tok-mobile-1", false);
-			const restoreLocalBridge = vi.fn(async () => {});
+			const restoreLocalBridge = vi.fn(async () => true);
 			const storedStatus = await syncWebChatEngineWithStoredChoice({
 				isMobile: () => true,
 				restoreLocalBridge,

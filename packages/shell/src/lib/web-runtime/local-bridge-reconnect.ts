@@ -1,0 +1,98 @@
+import { isKioskDemo } from "../kiosk-demo/flag";
+import { emitWebEvent } from "./event-bus";
+import {
+	clearLocalBridgeToken,
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+	probeLocalBridge,
+} from "./local-bridge-client";
+import {
+	hydrateLocalBridgeRuntime,
+	isLocalBridgeExplicitlyDeactivated,
+} from "./agent-bridge";
+import { getLocalBridgeAgent } from "./web-engine-select";
+import { isLocalBridgeWebFsActive } from "./web-fs";
+
+export interface ReconnectPersistedLocalBridgeOptions {
+	fetchImpl?: typeof fetch;
+	/** Local HTTP probe timeout (default 1500ms). */
+	timeoutMs?: number;
+}
+
+const BOOT_RECONNECT_TIMEOUT_MS = 1_500;
+
+let reconnectPromise: Promise<boolean> | null = null;
+
+/**
+ * Offline-safe boot reconnection for a persisted local bridge token.
+ * - No token / kiosk / explicitly deactivated → `false` with zero network calls.
+ * - Local HTTP mode: `/health` + authenticated `GET /v1/fs/list?path=` probe
+ *   behind a 1500ms timeout. `401` clears the dead token; network errors,
+ *   timeouts and 5xx keep the token and OPFS so Cloud/WebLLM boot is unaffected.
+ * - Relay mode keeps the previous behavior (never force-offline).
+ */
+export function reconnectPersistedLocalBridgeOnBoot(
+	opts: ReconnectPersistedLocalBridgeOptions = {},
+): Promise<boolean> {
+	if (reconnectPromise) return reconnectPromise;
+	reconnectPromise = (async (): Promise<boolean> => {
+		try {
+			return await reconnectPersistedLocalBridgeOnce(opts);
+		} finally {
+			reconnectPromise = null;
+		}
+	})();
+	return reconnectPromise;
+}
+
+async function reconnectPersistedLocalBridgeOnce(
+	opts: ReconnectPersistedLocalBridgeOptions,
+): Promise<boolean> {
+	if (isKioskDemo()) return false;
+	if (isLocalBridgeExplicitlyDeactivated()) return false;
+	const token = getLocalBridgeToken();
+	if (!token) return false;
+	if (isLocalBridgeWebFsActive() && getLocalBridgeAgent()) return true;
+
+	const cfg = loadLocalBridgeConfig();
+	if (cfg.transportMode === "relay") {
+		hydrateLocalBridgeRuntime(emitWebEvent);
+		return true;
+	}
+
+	const fetchImpl = opts.fetchImpl ?? fetch;
+	const timeoutMs = opts.timeoutMs ?? BOOT_RECONNECT_TIMEOUT_MS;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const health = await probeLocalBridge(cfg.baseUrl, fetchImpl, {
+			signal: controller.signal,
+		});
+		if (health?.ok !== true) return false;
+		const root = cfg.baseUrl.trim().replace(/\/+$/, "");
+		const res = await fetchImpl(`${root}/v1/fs/list?path=`, {
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json",
+			},
+			signal: controller.signal,
+		});
+		if (res.status === 401) {
+			clearLocalBridgeToken();
+			return false;
+		}
+		if (!res.ok) return false;
+		hydrateLocalBridgeRuntime(emitWebEvent);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** 단위 시험이 single-flight 잠금을 버릴 때만 쓴다. */
+export function resetLocalBridgeReconnectForTests(): void {
+	reconnectPromise = null;
+}

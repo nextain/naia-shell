@@ -424,6 +424,10 @@ export function setLocalBridgeExplicitlyDeactivated(deactivated: boolean): void 
 	localBridgeExplicitlyDeactivated = deactivated;
 }
 
+export function isLocalBridgeExplicitlyDeactivated(): boolean {
+	return localBridgeExplicitlyDeactivated;
+}
+
 /**
  * 페어링된 로컬 브릿지 `{ baseUrl, token, transportMode?, relayUrl?, bridgeId? }` 설정을 활성 웹 에이전트 워커로 안전하게 전달한다.
  * 토큰 평문은 로그에 기록하지 않으며, 미페어링(`null`) 전달 시 워커의 브릿지 도구를 즉시 비활성화한다.

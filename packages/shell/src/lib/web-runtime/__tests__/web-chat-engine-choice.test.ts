@@ -308,12 +308,54 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 			resolveEngine: () => "direct",
 			isMobile: () => false,
 			hasLocalBridgeToken: () => true,
-			restoreLocalBridge,
+			restoreLocalBridge: async () => {
+				await restoreLocalBridge();
+				return true;
+			},
 		});
 
 		expect(status).toBe("ready");
 		expect(getWebChatEngine()).toBe("local-bridge");
 		expect(restoreLocalBridge).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
+	});
+
+	it("falls back to direct when the persisted bridge is offline (restore false)", async () => {
+		const mod = await import("../web-chat-engine-choice");
+		setWebChatEngine("local-bridge");
+		const restoreLocalBridge = vi.fn(async () => false);
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+
+		const status = await mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			hasLocalBridgeToken: () => true,
+			restoreLocalBridge,
+		});
+
+		expect(status).toBe("direct");
+		expect(getWebChatEngine()).toBe("direct");
+		expect(restoreLocalBridge).toHaveBeenCalledTimes(1);
+		expect(install).not.toHaveBeenCalled();
+	});
+
+	it("falls back to direct when no token is stored (no probe)", async () => {
+		const mod = await import("../web-chat-engine-choice");
+		setWebChatEngine("local-bridge");
+		const restoreLocalBridge = vi.fn(async () => true);
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+
+		const status = await mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			hasLocalBridgeToken: () => false,
+			restoreLocalBridge,
+		});
+
+		expect(status).toBe("direct");
+		expect(restoreLocalBridge).not.toHaveBeenCalled();
 		expect(install).not.toHaveBeenCalled();
 	});
 });

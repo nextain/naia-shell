@@ -17,8 +17,9 @@ import {
 	setWebAdkStatus,
 	type WebAdkStatus,
 } from "./web-adk-status";
-import type { WebFs } from "./web-fs";
+import { getWebFs, type WebFs } from "./web-fs";
 import { isLocalBridgeWebFsActive } from "./web-fs";
+import type { LocalBridgeHealth } from "./local-bridge-client";
 
 export function decodeBase64ToBytes(base64: string): Uint8Array {
 	const binary = atob(base64);
@@ -202,14 +203,32 @@ export interface CheckWebAdkStartupDeps {
 		json(): Promise<unknown>;
 	}>;
 	baseUrl?: string;
+	probeBridgeHealth?: () => Promise<LocalBridgeHealth | null>;
 }
+
+const inFlightStartup = new WeakMap<WebFs, Promise<WebAdkStatus>>();
 
 export async function checkWebAdkStartup(
 	deps: CheckWebAdkStartupDeps = {},
 ): Promise<WebAdkStatus> {
+	const fs = deps.fs ?? getWebFs();
+	const inFlight = inFlightStartup.get(fs);
+	if (inFlight) return inFlight;
+	const promise = checkWebAdkStartupOnce(deps, fs);
+	inFlightStartup.set(fs, promise);
+	try {
+		return await promise;
+	} finally {
+		inFlightStartup.delete(fs);
+	}
+}
+
+async function checkWebAdkStartupOnce(
+	deps: CheckWebAdkStartupDeps,
+	fs: WebFs,
+): Promise<WebAdkStatus> {
 	setWebAdkStatus({ phase: "checking" });
 
-	const fs = deps.fs ?? (await import("./web-fs")).getWebFs();
 	const markerPath = webAdkOpfsPath("naia-settings/.web-adk-source.json");
 
 	let marker: Record<string, unknown> | null = null;
@@ -269,7 +288,48 @@ export async function checkWebAdkStartup(
 		return getWebAdkStatus();
 	}
 
-	// Case 3: neither marker nor AGENTS.md -> needs-setup (even if config.json exists)
+	// Case 3: neither marker nor AGENTS.md -> needs-setup, unless the active
+	// bridge serves an empty default workspace (Documents/Naia) eligible for
+	// conditional auto-seed. Explicit workspaces and ineligible defaults stay
+	// at needs-setup with zero writes.
+	if (isLocalBridgeWebFsActive()) {
+		let health: LocalBridgeHealth | null = null;
+		try {
+			if (deps.probeBridgeHealth) {
+				health = await deps.probeBridgeHealth();
+			} else {
+				const { loadLocalBridgeConfig, probeLocalBridge } = await import(
+					"./local-bridge-client"
+				);
+				health = await probeLocalBridge(loadLocalBridgeConfig().baseUrl);
+			}
+		} catch {
+			health = null;
+		}
+		if (
+			health?.ok === true &&
+			health.workspaceSource === "default" &&
+			health.adkAutoSeedEligible === true
+		) {
+			setWebAdkStatus({ phase: "installing", done: 0, total: 0 });
+			const result = await provisionWebAdk({
+				fs,
+				fetch: deps.fetch,
+				baseUrl: deps.baseUrl,
+				force: false,
+				onProgress: (done, total) => {
+					setWebAdkStatus({ phase: "installing", done, total });
+				},
+			});
+			if (result.ok) {
+				setWebAdkStatus({ phase: "ready" });
+			} else {
+				const reason = result.failed[0]?.reason ?? "provision_failed";
+				setWebAdkStatus({ phase: "error", reason });
+			}
+			return getWebAdkStatus();
+		}
+	}
 	setWebAdkStatus({ phase: "needs-setup" });
 	return getWebAdkStatus();
 }

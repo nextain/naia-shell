@@ -20,6 +20,7 @@ import {
 	fetchLocalBridgeModels,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
+	migrateLocalBridgeTokenStorage,
 	pairLocalBridge,
 	probeLocalBridge,
 	revokeLocalBridge,
@@ -178,7 +179,17 @@ export function LocalBridgeSettingsSection({
 	useEffect(() => {
 		const discovered = consumeLocalBridgeHashDiscovery();
 		if (!discovered) return;
-		if (discovered.relayUrl || discovered.bridgeId) {
+		if (discovered.baseUrl) {
+			setConfig((prev) => {
+				const next: LocalBridgeConfig = {
+					...prev,
+					transportMode: "http",
+					baseUrl: discovered.baseUrl as string,
+				};
+				saveLocalBridgeConfig(next);
+				return next;
+			});
+		} else if (discovered.relayUrl || discovered.bridgeId) {
 			setConfig((prev) => {
 				const next: LocalBridgeConfig = {
 					...prev,
@@ -1038,7 +1049,10 @@ export function LocalBridgeSettingsSection({
 						type="checkbox"
 						data-testid="local-bridge-persist-token"
 						checked={config.persistToken}
-						onChange={(e) => updateConfig({ persistToken: e.target.checked })}
+						onChange={(e) => {
+							updateConfig({ persistToken: e.target.checked });
+							migrateLocalBridgeTokenStorage(e.target.checked);
+						}}
 					/>
 				</div>
 			</div>

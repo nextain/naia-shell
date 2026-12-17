@@ -6,12 +6,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	BRIDGE_VERSION,
+	buildBridgeConnectUrl,
 	createBridgeServer,
 	createFileMemoryStore,
 	createRelayBridgeClient,
 	createTurnMemoryHooks,
 	hashPairingCode,
+	openUrlInBrowser,
 	resolveEffectiveWorkspaceAllow,
+	validateHttpUrl,
 	LeaseManager,
 	loadOrCreateBridgeIdentity,
 } from "../dist/index.js";
@@ -46,6 +49,9 @@ export function formatHelpText() {
 		"  --allow-browser-loopback-ports <csv> Allowed loopback ports for browser tool",
 		"  --browser-cdp-url <url>              Chrome/Chromium CDP endpoint URL",
 		"  --print-ready-json                   Print ready JSON line to stdout (sidecar mode)",
+		"  --app-url <url>                      Web app base URL for the Connect URL (default: https://www.naia.land/app)",
+		"  --open                               Open the Connect URL in the browser",
+		"  --no-open                            Never open the browser automatically",
 		"  --relay-url <url>                    Outbound relay WebSocket URL",
 		"  --bridge-id <id>                     Explicit bridge ID for relay mode",
 		"  --adapters-config <path>             Path to declarative CLI adapters JSON",
@@ -76,6 +82,8 @@ export function parseArgs(argv, env = process.env) {
 		allowBrowserLoopbackPorts: [],
 		browserCdpUrl: "",
 		printReadyJson: false,
+		appUrl: "https://www.naia.land/app",
+		open: undefined,
 		relayUrl: "",
 		bridgeId: "",
 		adaptersConfig: "",
@@ -177,6 +185,18 @@ export function parseArgs(argv, env = process.env) {
 			case "--print-ready-json":
 				opts.printReadyJson = true;
 				break;
+			case "--app-url":
+				if (next !== undefined) {
+					opts.appUrl = validateHttpUrl(next);
+					i += 1;
+				}
+				break;
+			case "--open":
+				opts.open = true;
+				break;
+			case "--no-open":
+				opts.open = false;
+				break;
 			case "--relay-url":
 				if (next !== undefined) {
 					opts.relayUrl = next;
@@ -231,6 +251,7 @@ async function main() {
 		port: opts.port,
 		stateDir: opts.stateDir,
 		workspaceDir: effectiveWorkspace,
+		workspaceSource: ws.source,
 		mcpStateDir: effectiveWorkspace,
 		workspaceAllow: opts.workspaceAllow,
 		sshAllow: opts.sshAllow,
@@ -276,6 +297,21 @@ async function main() {
 		}
 	}
 
+	const connectUrl = buildBridgeConnectUrl(
+		opts.relayUrl
+			? {
+					appUrl: opts.appUrl,
+					relayUrl: opts.relayUrl,
+					bridgeId: relayClient ? relayClient.bridgeId : opts.bridgeId,
+					pairingCode: handle.pairingCode,
+				}
+			: {
+					appUrl: opts.appUrl,
+					baseUrl,
+					pairingCode: handle.pairingCode,
+				},
+	);
+
 	if (opts.printReadyJson) {
 		process.stdout.write(
 			`${JSON.stringify({
@@ -284,6 +320,7 @@ async function main() {
 				host: handle.host,
 				port: handle.port,
 				pairingCode: handle.pairingCode,
+				connectUrl,
 				workspace: {
 					count: opts.workspaceAllow.length,
 					first: opts.workspaceAllow[0] ?? null,
@@ -297,7 +334,22 @@ async function main() {
 			`naia-bridge v${BRIDGE_VERSION} listening on ${baseUrl}\n`,
 		);
 		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
+		process.stderr.write(`Connect URL: ${connectUrl}\n`);
 		process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
+	}
+
+	const shouldAutoOpen =
+		opts.open === true ||
+		(opts.open !== false &&
+			!opts.printReadyJson &&
+			Boolean(process.stderr.isTTY || process.stdout.isTTY) &&
+			!process.env.CI);
+	if (shouldAutoOpen) {
+		try {
+			openUrlInBrowser(connectUrl);
+		} catch {
+			// Best-effort: never crash the daemon when no browser is available.
+		}
 	}
 
 	let shuttingDown = false;

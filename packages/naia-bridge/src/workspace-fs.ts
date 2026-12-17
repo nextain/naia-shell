@@ -246,6 +246,63 @@ export function workspaceWriteBytes(rootDir: string, relPath: string, data: Buff
 	}
 }
 
+/**
+ * Atomic create-only write for default-workspace ADK bootstrap exemption.
+ * Uses `O_CREAT | O_EXCL` so an existing file (or dangling symlink) is never
+ * overwritten: the kernel returns `EEXIST` and the caller falls back to the
+ * normal `checkFsApproval` path. Mirrors the `lstatSync` symlink rejection of
+ * `workspaceWriteBytes` (Windows `O_NOFOLLOW === 0` 대응).
+ */
+export function workspaceWriteBytesExclusive(
+	rootDir: string,
+	relPath: string,
+	data: Buffer,
+): void {
+	const target = resolveSafeWorkspacePath(rootDir, relPath);
+	fs.mkdirSync(path.dirname(target), { recursive: true });
+	// Re-verify parent realpath after mkdir
+	const realRoot = ensureRootDir(rootDir);
+	const realParent = fs.realpathSync(path.dirname(target));
+	if (!isWithinRoot(realParent, realRoot)) {
+		throw new WorkspaceFsError(403, "symlink_escape_forbidden", "Parent escapes workspace root");
+	}
+	// Reject writing through any symlink (including dangling symlinks)
+	try {
+		const lst = fs.lstatSync(target);
+		if (lst.isSymbolicLink()) {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Writing through symlinks is forbidden",
+			);
+		}
+	} catch (err: unknown) {
+		if (err instanceof WorkspaceFsError) throw err;
+		if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+	}
+	const noFollowFlag = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+	const flags =
+		fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollowFlag;
+	let fd: number;
+	try {
+		fd = fs.openSync(target, flags, 0o666);
+	} catch (err: unknown) {
+		if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Writing through symlinks is forbidden",
+			);
+		}
+		throw err;
+	}
+	try {
+		fs.writeFileSync(fd, data);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
 export function workspaceExists(rootDir: string, relPath: string): boolean {
 	const target = resolveSafeWorkspacePath(rootDir, relPath, { allowRoot: true });
 	return fs.existsSync(target);

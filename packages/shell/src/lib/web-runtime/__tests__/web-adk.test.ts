@@ -602,4 +602,94 @@ describe("web-adk provisioning and startup checks", () => {
 		expect(await fs.exists(webAdkOpfsPath("work/docs"))).toBe(true);
 		expect(await fs.exists(webAdkOpfsPath("work/vibe"))).toBe(true);
 	});
+
+	it("startup check: bridge default+eligible auto-seeds an empty workspace", async () => {
+		const { setLocalBridgeWebFs } = await import("../web-fs");
+		const fs = createMemoryWebFs();
+		setLocalBridgeWebFs(createMemoryWebFs());
+		try {
+			const bundle = makeBundle([{ path: "AGENTS.md", content: "# Agents\n" }]);
+			let bundleFetches = 0;
+			const status = await checkWebAdkStartup({
+				fs,
+				fetch: async () => {
+					bundleFetches++;
+					return { ok: true, status: 200, json: async () => bundle };
+				},
+				probeBridgeHealth: async () => ({
+					ok: true,
+					workspaceSource: "default",
+					adkAutoSeedEligible: true,
+				}),
+			});
+			expect(bundleFetches).toBe(1);
+			expect(status.phase).toBe("ready");
+			expect(await fs.readText(webAdkOpfsPath("AGENTS.md"))).toBe("# Agents\n");
+			expect(
+				await fs.exists(webAdkOpfsPath("naia-settings/.web-adk-source.json")),
+			).toBe(true);
+		} finally {
+			setLocalBridgeWebFs(null);
+		}
+	});
+
+	it("startup check: bridge explicit/ineligible/probe-failure stays needs-setup with zero writes", async () => {
+		const { setLocalBridgeWebFs } = await import("../web-fs");
+		for (const probe of [
+			async () => ({ ok: true, workspaceSource: "explicit" as const, adkAutoSeedEligible: false }),
+			async () => ({ ok: true, workspaceSource: "default" as const, adkAutoSeedEligible: false }),
+			async () => null,
+			async () => {
+				throw new Error("offline");
+			},
+		]) {
+			const fs = createMemoryWebFs();
+			setLocalBridgeWebFs(createMemoryWebFs());
+			try {
+				let bundleFetches = 0;
+				const status = await checkWebAdkStartup({
+					fs,
+					fetch: async () => {
+						bundleFetches++;
+						return { ok: true, status: 200, json: async () => ({}) };
+					},
+					probeBridgeHealth: probe,
+				});
+				expect(status.phase).toBe("needs-setup");
+				expect(bundleFetches).toBe(0);
+				expect(await fs.exists(webAdkOpfsPath("AGENTS.md"))).toBe(false);
+			} finally {
+				setLocalBridgeWebFs(null);
+			}
+		}
+	});
+
+	it("startup check: concurrent calls share one in-flight provisioning (no checking overwrite)", async () => {
+		const { setLocalBridgeWebFs } = await import("../web-fs");
+		const fs = createMemoryWebFs();
+		setLocalBridgeWebFs(createMemoryWebFs());
+		try {
+			const bundle = makeBundle([{ path: "AGENTS.md", content: "# Agents\n" }]);
+			let bundleFetches = 0;
+			const deps = {
+				fs,
+				fetch: async () => {
+					bundleFetches++;
+					await new Promise((resolve) => setTimeout(resolve, 10));
+					return { ok: true, status: 200, json: async () => bundle };
+				},
+				probeBridgeHealth: async () => ({
+					ok: true,
+					workspaceSource: "default" as const,
+					adkAutoSeedEligible: true,
+				}),
+			};
+			const [a, b] = await Promise.all([checkWebAdkStartup(deps), checkWebAdkStartup(deps)]);
+			expect(a.phase).toBe("ready");
+			expect(b.phase).toBe("ready");
+			expect(bundleFetches).toBe(1);
+		} finally {
+			setLocalBridgeWebFs(null);
+		}
+	});
 });

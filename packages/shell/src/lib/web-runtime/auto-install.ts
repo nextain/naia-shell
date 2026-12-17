@@ -50,6 +50,33 @@ export async function readWebBootSelection(fs: Pick<WebFs, "readText">): Promise
 export async function bootWebRuntimeAndModel(
 	deps?: BootWebRuntimeDeps,
 ): Promise<{ startedImmediately: boolean }> {
+	// Bridge-first boot: a loopback deep-link auto-pairs before any stale
+	// bridge probe, otherwise a persisted token reconnects offline-safely.
+	// Runs before checkAdk()/readWebBootSelection().
+	try {
+		const { hasPendingLocalBridgeHashDiscovery } = await import(
+			"./local-bridge-hash"
+		);
+		if (hasPendingLocalBridgeHashDiscovery()) {
+			const { runPendingLocalBridgeAutoPair } = await import(
+				"./local-bridge-autopair"
+			);
+			const paired = await runPendingLocalBridgeAutoPair();
+			if (!paired) {
+				const { reconnectPersistedLocalBridgeOnBoot } = await import(
+					"./local-bridge-reconnect"
+				);
+				await reconnectPersistedLocalBridgeOnBoot();
+			}
+		} else {
+			const { reconnectPersistedLocalBridgeOnBoot } = await import(
+				"./local-bridge-reconnect"
+			);
+			await reconnectPersistedLocalBridgeOnBoot();
+		}
+	} catch {
+		// Boot must never fail because the optional bridge path failed.
+	}
 	const install = deps?.installRuntime ?? installWebRuntime;
 	const consumeCallback =
 		deps?.consumeAuthCallback ?? (() => consumeWebAuthCallbackFromLocation());

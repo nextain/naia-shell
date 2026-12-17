@@ -4,7 +4,6 @@ import {
 	installVivariCodexEngineFromBuild,
 } from "./vivari-codex-assets";
 import {
-	getLocalBridgeAgent,
 	getVivariCodexBridge,
 	getWebChatEngine,
 	isMobileBrowserRuntime,
@@ -82,7 +81,7 @@ function invalidateAndDispose(): void {
 
 export interface LocalBridgeHydrateDeps {
 	hasLocalBridgeToken?: () => boolean;
-	restoreLocalBridge?: () => Promise<void>;
+	restoreLocalBridge?: () => Promise<boolean>;
 	canAutoStartDesktopBridge?: () => boolean;
 	probeLocalBridgeHealth?: () => Promise<{ ok: boolean; baseUrl?: string }>;
 	autoStartDesktopBridge?: () => Promise<{ ok: boolean; baseUrl?: string }>;
@@ -123,13 +122,28 @@ async function hydrateStoredLocalBridge(
 		deps?.canAutoStartDesktopBridge ??
 		(() => !isWebMode() && !isMasWebCore() && isDesktopBridgeIpcAvailable())
 	)();
-	if (hasTok && !canAutoStart) {
-		if (!getLocalBridgeAgent()) {
-			await activateHydratedLocalBridge(deps);
-		}
-		return "ready";
-	}
 	if (!canAutoStart) {
+		// Web/MAS: never activate without an offline-safe probe. The injected
+		// (or default) restore only resolves "ready" after /health + Bearer
+		// auth verification; offline bridges fall back without touching WebFS.
+		if (!hasTok) {
+			return "fallback";
+		}
+		const restoreLocalBridge =
+			deps?.restoreLocalBridge ??
+			(() =>
+				import("./local-bridge-reconnect").then((mod) =>
+					mod.reconnectPersistedLocalBridgeOnBoot(),
+				));
+		let restored = false;
+		try {
+			restored = (await restoreLocalBridge()) === true;
+		} catch {
+			restored = false;
+		}
+		if (restored && readStored() === "local-bridge") {
+			return "ready";
+		}
 		return "fallback";
 	}
 	if (

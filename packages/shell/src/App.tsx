@@ -715,12 +715,6 @@ export function App() {
 				configHydratedRef.current = false;
 				beginNaiaConfigHydration();
 				setFsGeneration(fsGenerationRef.current);
-				// Lazy: the refresh helper (and web-adk behind it) stays out of
-				// the boot entry chunk.
-				void import("./lib/web-runtime/local-bridge-fs-refresh").then(
-					({ refreshAdkSpaceOnFsSwitch }) =>
-						refreshAdkSpaceOnFsSwitch().catch(() => {}),
-				);
 			}),
 		[],
 	);

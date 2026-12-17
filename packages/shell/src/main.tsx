@@ -15,7 +15,7 @@ import {
 	isWebMode,
 	syncWebModeRootAttribute,
 } from "./lib/web-runtime/web-assets";
-import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-client";
+import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-hash";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
 import "./styles/web-mode.css";

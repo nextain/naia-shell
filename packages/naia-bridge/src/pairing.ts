@@ -77,7 +77,7 @@ interface PersistedPairingFile {
 }
 
 const DEFAULT_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const DEFAULT_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const DEFAULT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const DEFAULT_MAX_FAILED_ATTEMPTS = 5;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_RATE_LIMIT_MAX_PER_IP = 5;

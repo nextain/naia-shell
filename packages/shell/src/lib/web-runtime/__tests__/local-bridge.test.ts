@@ -68,10 +68,10 @@ describe("local-bridge-client & web-engine-select integration [H2, H3, M9, L10]"
 		const cfg = loadLocalBridgeConfig();
 		expect(cfg.baseUrl).toBe("http://127.0.0.1:3940");
 		expect(cfg.adapter).toBe("agy");
-		expect(cfg.persistToken).toBe(false);
+		expect(cfg.persistToken).toBe(true);
 	});
 
-	it("stores bearer token in sessionStorage by default and clears both storages on revoke/logout [H3]", async () => {
+	it("stores bearer token in sessionStorage on explicit opt-out and clears both storages on revoke/logout [H3]", async () => {
 		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url.endsWith("/health")) {

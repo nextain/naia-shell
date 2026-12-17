@@ -86,9 +86,10 @@ import {
 	workspaceRemoveDir,
 	workspaceRemoveFile,
 	workspaceWriteBytes,
+	workspaceWriteBytesExclusive,
 } from "./workspace-fs.js";
 
-export const BRIDGE_VERSION = "0.1.2";
+export const BRIDGE_VERSION = "0.1.3";
 export const BRIDGE_CAPABILITIES = [
 	"web_search",
 	"web_fetch",
@@ -118,7 +119,21 @@ const noFollowFlag =
  */
 function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
 	if (isAgentFs) return false;
-	const norm = rel.trim().replace(/^\/+/, "");
+	if (typeof rel !== "string") return false;
+	const trimmed = rel.trim();
+	// Hardened: absolute paths, backslashes, null bytes, empty segments and
+	// parent traversal are never internal-state writes (checked before prefix match).
+	if (
+		trimmed.length === 0 ||
+		trimmed.startsWith("/") ||
+		trimmed.startsWith("\\") ||
+		trimmed.includes("\0") ||
+		trimmed.includes("//") ||
+		trimmed.split("/").some((seg) => seg === "..")
+	) {
+		return false;
+	}
+	const norm = trimmed.replace(/^\/+/, "");
 	return (
 		norm.startsWith("naia-settings/") ||
 		norm.startsWith("naia-adk/naia-settings/") ||
@@ -127,6 +142,53 @@ function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
 		norm.startsWith(".ax/") ||
 		norm.startsWith("naia-adk/.ax/")
 	);
+}
+
+// Web-ADK bundle whitelist for the default-workspace bootstrap exemption.
+// Exact files at the workspace root (or under an optional `naia-adk/` prefix),
+// plus these directory prefixes (relative to the same roots).
+const BOOTSTRAP_EXACT_FILES = new Set(["AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md", "adk.json"]);
+const BOOTSTRAP_DIR_PREFIXES = [".agents/", "projects/", "work/", "naia-settings/"];
+
+/**
+ * Atomic whitelist gate for default-workspace `naia-adk` bootstrap.
+ * JSON `POST /v1/fs/write` only (raw octet-stream is never exempt).
+ * `isShellInternalStateWrite` must be evaluated FIRST; this is only consulted
+ * when that returns false so `naia-settings/*` keeps its normal overwrite path.
+ */
+export function isDefaultAdkBootstrapWrite(
+	rel: unknown,
+	opts: {
+		isAgentFs: boolean;
+		workspaceSource: "explicit" | "default";
+		dataByteLength: number;
+		markerExists: (relPath: string) => boolean;
+	},
+): boolean {
+	if (opts.isAgentFs) return false;
+	if (opts.workspaceSource !== "default") return false;
+	if (typeof rel !== "string") return false;
+	if (opts.dataByteLength > MAX_JSON_BODY_BYTES) return false;
+	const trimmed = rel.trim();
+	if (
+		trimmed.length === 0 ||
+		trimmed.startsWith("/") ||
+		trimmed.startsWith("\\") ||
+		trimmed.includes("\0") ||
+		trimmed.includes("//") ||
+		trimmed.includes("\\") ||
+		trimmed.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+	) {
+		return false;
+	}
+	// Bootstrap completes the moment the marker is written — close the exemption window.
+	if (opts.markerExists("naia-settings/.web-adk-source.json")) return false;
+	if (opts.markerExists(".git")) return false;
+	let norm = trimmed;
+	if (norm.startsWith("naia-adk/")) norm = norm.slice("naia-adk/".length);
+	if (norm.length === 0) return false;
+	if (BOOTSTRAP_EXACT_FILES.has(norm)) return true;
+	return BOOTSTRAP_DIR_PREFIXES.some((prefix) => norm.startsWith(prefix));
 }
 
 /** Discards the remaining request body so a keep-alive socket stays reusable. */
@@ -211,6 +273,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	allowNonLoopbackBind?: boolean;
 	stateDir: string;
 	workspaceDir?: string;
+	/** `"explicit"` when `--workspace-allow` was given, `"default"` for Documents/Naia. */
+	workspaceSource?: "explicit" | "default";
 	extraAllowedOrigins?: string[];
 	now?: () => number;
 	leaseManager?: LeaseManager;
@@ -343,6 +407,8 @@ export async function createBridgeServer(
 		options.workspaceDir?.trim() ||
 		workspaceAllow.find((d) => d.trim().length > 0)?.trim() ||
 		resolveDefaultWorkspaceDir(options.stateDir);
+	const workspaceSource: "explicit" | "default" =
+		options.workspaceSource === "default" ? "default" : "explicit";
 
 	const pairingStore = await PairingStore.create({
 		stateDir: options.stateDir,
@@ -493,6 +559,17 @@ export async function createBridgeServer(
 				sshAllow,
 			});
 			const workspaceReady = workspaceAllow.length > 0;
+			let adkAutoSeedEligible = false;
+			if (workspaceSource === "default") {
+				try {
+					adkAutoSeedEligible =
+						!nodeFs.existsSync(path.join(effectiveWorkspaceDir, "naia-settings/.web-adk-source.json")) &&
+						!nodeFs.existsSync(path.join(effectiveWorkspaceDir, "AGENTS.md")) &&
+						!nodeFs.existsSync(path.join(effectiveWorkspaceDir, ".git"));
+				} catch {
+					adkAutoSeedEligible = false;
+				}
+			}
 			sendJson(res, 200, {
 				ok: true,
 				version: BRIDGE_VERSION,
@@ -503,6 +580,8 @@ export async function createBridgeServer(
 					(c) => workspaceReady || c !== "workspace_fs",
 				),
 				workspaceAllow: { count: workspaceAllow.length, first: workspaceAllow[0] ?? null },
+				workspaceSource,
+				adkAutoSeedEligible,
 				ready: workspaceReady,
 				...(workspaceReady ? {} : { reasons: ["workspace_not_configured"] }),
 			});
@@ -1524,15 +1603,52 @@ export async function createBridgeServer(
 						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
 						return;
 					}
-					if (
-						!isShellInternalStateWrite(rel, isAgentFs) &&
-						!(await checkFsApproval(
-							isAgentFs ? "agent_fs_write" : "fs_write",
-							`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
-							{ path: rel, bytes: dataBuf.byteLength },
-						))
-					) {
-						return;
+					// Pre-validate containment before any approval or I/O: escapes are
+					// always 403, even when requireApproval would otherwise 202.
+					resolveSafeWorkspacePath(workspaceRoot, rel);
+					// isShellInternalStateWrite first — naia-settings/* keeps its
+					// normal overwrite path via workspaceWriteBytes.
+					if (!isShellInternalStateWrite(rel, isAgentFs)) {
+						const bootstrapExempt = isDefaultAdkBootstrapWrite(rel, {
+							isAgentFs,
+							workspaceSource,
+							dataByteLength: dataBuf.byteLength,
+							markerExists: (relPath: string) => {
+								try {
+									return nodeFs.existsSync(path.join(effectiveWorkspaceDir, relPath));
+								} catch {
+									return false;
+								}
+							},
+						});
+						if (bootstrapExempt) {
+							try {
+								workspaceWriteBytesExclusive(workspaceRoot, rel, dataBuf);
+								recordAudit({
+									event: isAgentFs ? "agent_fs_write" : "fs_write",
+									method,
+									path: pathname,
+									status: 200,
+									requestId: reqId,
+									detail: { path: rel, bytes: dataBuf.byteLength, bootstrap: true },
+								});
+								sendJson(res, 200, { ok: true });
+								return;
+							} catch (err: unknown) {
+								if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+								// Target already exists: fall through to the normal
+								// approval path (overwrite when allowed, 202 when gated).
+							}
+						}
+						if (
+							!(await checkFsApproval(
+								isAgentFs ? "agent_fs_write" : "fs_write",
+								`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
+								{ path: rel, bytes: dataBuf.byteLength },
+							))
+						) {
+							return;
+						}
 					}
 					workspaceWriteBytes(workspaceRoot, rel, dataBuf);
 					recordAudit({

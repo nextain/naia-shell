@@ -1,0 +1,216 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+	buildBridgeConnectUrl,
+	openUrlInBrowser,
+	validateHttpUrl,
+} from "../src/open-browser.js";
+import { parseArgs } from "../bin/naia-bridge.mjs";
+
+describe("open-browser pure module", () => {
+	it("validates http(s) URLs and strips fragments", () => {
+		expect(validateHttpUrl("https://www.naia.land/app")).toBe("https://www.naia.land/app");
+		expect(validateHttpUrl("http://127.0.0.1:3940/")).toBe("http://127.0.0.1:3940/");
+		expect(validateHttpUrl("https://example.com/a#frag")).toBe("https://example.com/a");
+		expect(() => validateHttpUrl("javascript:alert(1)")).toThrow();
+		expect(() => validateHttpUrl("file:///etc/passwd")).toThrow();
+		expect(() => validateHttpUrl("https://example.com/a b")).toThrow();
+	});
+
+	it("builds local connect URLs and normalizes wildcard bind hosts", () => {
+		expect(
+			buildBridgeConnectUrl({
+				appUrl: "https://www.naia.land/app",
+				baseUrl: "http://127.0.0.1:3940",
+				pairingCode: "123456",
+			}),
+		).toBe("https://www.naia.land/app#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940%2F&code=123456");
+		expect(
+			buildBridgeConnectUrl({
+				appUrl: "https://www.naia.land/app",
+				baseUrl: "http://0.0.0.0:3940",
+				pairingCode: "123456",
+			}),
+		).toContain("url=http%3A%2F%2F127.0.0.1%3A3940");
+		expect(
+			buildBridgeConnectUrl({
+				appUrl: "https://www.naia.land/app",
+				baseUrl: "http://[::]:3940",
+				pairingCode: "123456",
+			}),
+		).toContain("url=http%3A%2F%2F%5B%3A%3A1%5D%3A3940");
+		expect(() =>
+			buildBridgeConnectUrl({
+				appUrl: "https://www.naia.land/app",
+				baseUrl: "http://127.0.0.1:3940",
+				pairingCode: "12",
+			}),
+		).toThrow();
+	});
+
+	it("builds relay connect URLs", () => {
+		const url = buildBridgeConnectUrl({
+			appUrl: "https://www.naia.land/app",
+			relayUrl: "wss://relay.example/r",
+			bridgeId: "b-1",
+			pairingCode: "654321",
+		});
+		expect(url).toContain("#naia-bridge?relay=");
+		expect(url).toContain("bridge=b-1");
+		expect(url).toContain("code=654321");
+		expect(() =>
+			buildBridgeConnectUrl({
+				appUrl: "https://www.naia.land/app",
+				relayUrl: "wss://relay.example/r",
+				bridgeId: "",
+				pairingCode: "654321",
+			}),
+		).toThrow();
+	});
+
+	it("spawns the platform opener with argv arrays and rejects non-http(s)", () => {
+		const calls: Array<{ command: string; args: string[] }> = [];
+		const fakeSpawn = (command: string, args: string[]) => {
+			calls.push({ command, args });
+			return { on: () => {}, unref: () => {} };
+		};
+		openUrlInBrowser("http://127.0.0.1:3940/", { platform: "darwin", spawnImpl: fakeSpawn });
+		expect(calls[0]).toEqual({ command: "open", args: ["http://127.0.0.1:3940/"] });
+		calls.length = 0;
+		openUrlInBrowser("http://127.0.0.1:3940/", { platform: "win32", spawnImpl: fakeSpawn });
+		expect(calls[0]).toEqual({
+			command: "rundll32.exe",
+			args: ["url.dll,FileProtocolHandler", "http://127.0.0.1:3940/"],
+		});
+		calls.length = 0;
+		openUrlInBrowser("http://127.0.0.1:3940/", { platform: "linux", spawnImpl: fakeSpawn });
+		expect(calls[0]).toEqual({ command: "xdg-open", args: ["http://127.0.0.1:3940/"] });
+		expect(() =>
+			openUrlInBrowser("javascript:alert(1)", { platform: "linux", spawnImpl: fakeSpawn }),
+		).toThrow();
+	});
+
+	it("never throws when the opener spawn fails (headless)", () => {
+		const failing = () => {
+			throw new Error("spawn ENOENT");
+		};
+		expect(() =>
+			openUrlInBrowser("http://127.0.0.1:3940/", { platform: "linux", spawnImpl: failing }),
+		).not.toThrow();
+	});
+});
+
+describe("naia-bridge CLI connect URL options", () => {
+	it("parses --app-url/--open/--no-open with safe defaults", () => {
+		const defaults = parseArgs([], {});
+		expect(defaults.appUrl).toBe("https://www.naia.land/app");
+		expect(defaults.open).toBeUndefined();
+		expect(parseArgs(["--open"], {}).open).toBe(true);
+		expect(parseArgs(["--no-open", "--open"], {}).open).toBe(true);
+		expect(parseArgs(["--open", "--no-open"], {}).open).toBe(false);
+		expect(parseArgs(["--app-url", "https://app.example/w"], {}).appUrl).toBe(
+			"https://app.example/w",
+		);
+		expect(() => parseArgs(["--app-url", "notaurl"], {})).toThrow();
+	});
+
+	it("emits Connect URL immediately before the Pairing code line", async () => {
+		const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "naia-bridge-conn-"));
+		const binPath = path.resolve(import.meta.dirname, "../bin/naia-bridge.mjs");
+		try {
+			const stderrText = await new Promise<string>((resolve, reject) => {
+				const child = spawn(
+					process.execPath,
+					[
+						binPath,
+						"--port",
+						"0",
+						"--state-dir",
+						stateDir,
+						"--workspace-allow",
+						stateDir,
+						"--no-open",
+					],
+					{ stdio: ["pipe", "pipe", "pipe"] },
+				);
+				let stderr = "";
+				const timer = setTimeout(() => {
+					child.kill("SIGKILL");
+					reject(new Error(`Timed out waiting for startup log. stderr=${stderr}`));
+				}, 10000);
+				child.stderr.setEncoding("utf8");
+				child.stderr.on("data", (chunk: string) => {
+					stderr += chunk;
+					if (stderr.includes("Pairing code")) {
+						clearTimeout(timer);
+						child.stdin.end();
+						child.on("close", () => resolve(stderr));
+					}
+				});
+				child.on("error", (err) => {
+					clearTimeout(timer);
+					reject(err);
+				});
+			});
+			expect(stderrText).toContain("Connect URL: ");
+			expect(stderrText).toContain("#naia-bridge?url=");
+			const connectIdx = stderrText.indexOf("Connect URL: ");
+			const pairingIdx = stderrText.indexOf("Pairing code");
+			expect(connectIdx).toBeGreaterThanOrEqual(0);
+			expect(pairingIdx).toBeGreaterThanOrEqual(0);
+			expect(connectIdx).toBeLessThan(pairingIdx);
+		} finally {
+			fs.rmSync(stateDir, { recursive: true, force: true });
+		}
+	});
+
+	it("includes connectUrl in --print-ready-json", async () => {
+		const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "naia-bridge-ready-"));
+		const binPath = path.resolve(import.meta.dirname, "../bin/naia-bridge.mjs");
+		try {
+			const stdoutText = await new Promise<string>((resolve, reject) => {
+				const child = spawn(
+					process.execPath,
+					[
+						binPath,
+						"--port",
+						"0",
+						"--state-dir",
+						stateDir,
+						"--workspace-allow",
+						stateDir,
+						"--print-ready-json",
+					],
+					{ stdio: ["pipe", "pipe", "pipe"] },
+				);
+				let stdout = "";
+				const timer = setTimeout(() => {
+					child.kill("SIGKILL");
+					reject(new Error(`Timed out waiting for ready JSON. stdout=${stdout}`));
+				}, 10000);
+				child.stdout.setEncoding("utf8");
+				child.stdout.on("data", (chunk: string) => {
+					stdout += chunk;
+					if (stdout.includes("\n")) {
+						clearTimeout(timer);
+						child.stdin.end();
+						child.on("close", () => resolve(stdout));
+					}
+				});
+				child.on("error", (err) => {
+					clearTimeout(timer);
+					reject(err);
+				});
+			});
+			const ready = JSON.parse(stdoutText.trim()) as { connectUrl?: string; version?: string };
+			expect(ready.version).toBe("0.1.3");
+			expect(typeof ready.connectUrl).toBe("string");
+			expect(ready.connectUrl).toContain("#naia-bridge?url=");
+		} finally {
+			fs.rmSync(stateDir, { recursive: true, force: true });
+		}
+	});
+});

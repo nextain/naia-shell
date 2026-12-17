@@ -45,7 +45,7 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 	});
 
-	it("auto-starts sidecar, pairs with 6-digit code, switches engine to local-bridge, stores token in sessionStorage only, and never logs pairingCode [H3, M8]", async () => {
+	it("auto-starts sidecar, pairs with 6-digit code, switches engine to local-bridge, stores token in localStorage by default, and never logs pairingCode [H3, M8]", async () => {
 		const rawPairingCode = "847291";
 		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
 			if (cmd === "naia_bridge_sidecar_status") {
@@ -152,11 +152,11 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		const urlInput = screen.getByTestId("local-bridge-url") as HTMLInputElement;
 		expect(urlInput.value).toBe("http://127.0.0.1:43123");
 
-		// [H3] Token stored in sessionStorage only, not localStorage
-		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+		// Token stored in localStorage by default (persistToken default true)
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
 			"desktop-session-token-abc",
 		);
-		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 
 		// Raw pairingCode must never be written to storage or console logs
 		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "").not.toContain(
