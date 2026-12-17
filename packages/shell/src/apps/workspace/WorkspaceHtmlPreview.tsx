@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { getWebFs } from "../../lib/web-runtime/web-fs";
+import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { getWebWorkspaceFile } from "../../lib/web-runtime/web-workspace-files";
 import { AxVibePreviewPanel } from "../ax-dashboard/AxVibePreviewPanel";
 import "../ax-dashboard/ax-dashboard.css";
@@ -7,7 +9,6 @@ import {
 	type AxDocEntry,
 	deleteAxDoc,
 	readAxDoc,
-	writeAxDoc,
 } from "../ax-dashboard/ax-store";
 import { emitAxPromptRequest } from "../ax-dashboard/embed-adapter";
 import { toWebWorkspaceRelPath } from "./WebWorkspace";
@@ -17,26 +18,8 @@ export function isWebHtmlDocument(path: string): boolean {
 }
 
 async function writeOpfsTextByRelPath(relPath: string, text: string): Promise<void> {
-	const parts = relPath.split("/").filter(Boolean);
-	if (parts.length === 0) return;
-	const fileName = parts.pop()!;
-	if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
-		try {
-			const opfsRoot = await navigator.storage.getDirectory();
-			let dir = await opfsRoot.getDirectoryHandle("naia-adk", { create: true });
-			for (const segment of parts) {
-				dir = await dir.getDirectoryHandle(segment, { create: true });
-			}
-			const handle = await dir.getFileHandle(fileName, { create: true });
-			const writable = await handle.createWritable();
-			await writable.write(text);
-			await writable.close();
-			return;
-		} catch {
-			// Fallback to ax-store WebFs write below
-		}
-	}
-	await writeAxDoc(relPath, text);
+	if (!relPath.split("/").filter(Boolean).length) return;
+	await getWebFs().writeBytes(webAdkOpfsPath(relPath), text);
 }
 
 export function WorkspaceHtmlPreview({

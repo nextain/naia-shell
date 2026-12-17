@@ -7,7 +7,8 @@
  * 사용자가 고른 음악 파일을 거기에 복사한다. 파일은 서버로 가지 않는다.
  */
 import { isKioskDemo } from "../kiosk-demo/flag";
-import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
+import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
+import { getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 
 const BGM_PARTS = ["naia-settings", "bgm-musics"] as const;
 export const WEB_BGM_MUSIC_DIR = `${WEB_ADK_PATH}/${BGM_PARTS.join("/")}`;
@@ -61,10 +62,11 @@ export function webBgmAudioMime(name: string): string {
 }
 
 export function isWebBgmImportSupported(): boolean {
+	if (isKioskDemo()) return false;
 	return (
-		typeof navigator !== "undefined" &&
-		typeof navigator.storage?.getDirectory === "function" &&
-		!isKioskDemo()
+		isLocalBridgeWebFsActive() ||
+		(typeof navigator !== "undefined" &&
+			typeof navigator.storage?.getDirectory === "function")
 	);
 }
 
@@ -75,13 +77,8 @@ function safeName(name: string): string {
 	return cleaned;
 }
 
-async function bgmDirectory(create: boolean): Promise<FileSystemDirectoryHandle> {
-	const root = await navigator.storage.getDirectory();
-	let dir = await root.getDirectoryHandle(WEB_ADK_OPFS_DIR, { create });
-	for (const part of BGM_PARTS) {
-		dir = await dir.getDirectoryHandle(part, { create });
-	}
-	return dir;
+function bgmRelDir(): string {
+	return webAdkOpfsPath(BGM_PARTS.join("/"));
 }
 
 function isNotFound(error: unknown): boolean {
@@ -103,41 +100,29 @@ export function webBgmFileName(path: string): string | null {
 /** 브라우저에 올린 음악 파일 경로 목록(이름순). 폴더가 없으면 빈 목록. */
 export async function listWebBgmMusicPaths(): Promise<string[]> {
 	if (!isWebBgmImportSupported()) return [];
-	let dir: FileSystemDirectoryHandle;
+	const fs = getWebFs();
+	const relDir = bgmRelDir();
 	try {
-		dir = await bgmDirectory(false);
+		const items = await fs.listItems?.(relDir);
+		const names = (items ?? [])
+			.filter((item) => item.kind === "file" && isWebBgmAudioFile({ name: item.name }))
+			.map((item) => item.name)
+			.sort((a, b) => a.localeCompare(b));
+		return names.map((name) => `${WEB_BGM_MUSIC_DIR}/${name}`);
 	} catch (error) {
 		if (isNotFound(error)) return [];
 		throw error;
 	}
-	const names: string[] = [];
-	const iterable = dir as FileSystemDirectoryHandle & {
-		values(): AsyncIterable<FileSystemHandle>;
-	};
-	for await (const entry of iterable.values()) {
-		if (entry.kind === "file" && isWebBgmAudioFile({ name: entry.name })) {
-			names.push(entry.name);
-		}
-	}
-	names.sort((a, b) => a.localeCompare(b));
-	return names.map((name) => `${WEB_BGM_MUSIC_DIR}/${name}`);
 }
 
-async function availableName(
-	dir: FileSystemDirectoryHandle,
-	name: string,
-): Promise<string> {
+async function availableName(relDir: string, name: string): Promise<string> {
+	const fs = getWebFs();
 	const dot = name.lastIndexOf(".");
 	const stem = dot > 0 ? name.slice(0, dot) : name;
 	const suffix = dot > 0 ? name.slice(dot) : "";
 	for (let i = 1; ; i += 1) {
 		const candidate = i === 1 ? name : `${stem} (${i})${suffix}`;
-		try {
-			await dir.getFileHandle(candidate);
-		} catch (error) {
-			if (isNotFound(error)) return candidate;
-			throw error;
-		}
+		if (!(await fs.exists(`${relDir}/${candidate}`))) return candidate;
 	}
 }
 
@@ -146,17 +131,15 @@ export async function importWebBgmMusic(file: File): Promise<string> {
 	if (!isWebBgmImportSupported()) throw new WebBgmImportError("unsupported");
 	if (!isWebBgmAudioFile(file)) throw new WebBgmImportError("not_audio");
 	if (file.size > WEB_BGM_MAX_BYTES) throw new WebBgmImportError("too_large");
-	const dir = await bgmDirectory(true);
-	const name = await availableName(dir, safeName(file.name));
-	const handle = await dir.getFileHandle(name, { create: true });
-	let writer: FileSystemWritableFileStream | null = null;
+	const fs = getWebFs();
+	const relDir = bgmRelDir();
+	await fs.ensureDir(relDir);
+	const name = await availableName(relDir, safeName(file.name));
+	const relPath = `${relDir}/${name}`;
 	try {
-		writer = await handle.createWritable();
-		await writer.write(file);
-		await writer.close();
+		await fs.writeBytes(relPath, new Uint8Array(await file.arrayBuffer()));
 	} catch (error) {
-		await writer?.abort().catch(() => {});
-		await dir.removeEntry(name).catch(() => {});
+		await fs.removeFile?.(relPath).catch(() => {});
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
 			throw new WebBgmImportError("quota");
 		}
@@ -174,21 +157,18 @@ export async function importWebBgmMusic(file: File): Promise<string> {
 export async function readWebBgmMusicBlob(path: string): Promise<Blob> {
 	const name = webBgmFileName(path);
 	if (!name) throw new Error("web_bgm_invalid_path");
-	const dir = await bgmDirectory(false);
-	const file = await (await dir.getFileHandle(name)).getFile();
-	const type = file.type || webBgmAudioMime(name);
-	return type && type !== file.type ? new Blob([file], { type }) : file;
+	const bytes = await getWebFs().readBytes?.(`${bgmRelDir()}/${name}`);
+	if (!bytes) throw new DOMException("File not found", "NotFoundError");
+	const type = webBgmAudioMime(name);
+	const buffer = new ArrayBuffer(bytes.byteLength);
+	new Uint8Array(buffer).set(bytes);
+	return new Blob([buffer], type ? { type } : undefined);
 }
 
 /** 올린 음악 파일 하나를 지운다. 이미 없으면 무시. */
 export async function removeWebBgmMusic(path: string): Promise<void> {
 	const name = webBgmFileName(path);
 	if (!name) throw new Error("web_bgm_invalid_path");
-	try {
-		const dir = await bgmDirectory(false);
-		await dir.removeEntry(name);
-	} catch (error) {
-		if (!isNotFound(error)) throw error;
-	}
+	await getWebFs().removeFile?.(`${bgmRelDir()}/${name}`);
 	globalThis.window?.dispatchEvent(new Event(WEB_BGM_MUSIC_CHANGED_EVENT));
 }

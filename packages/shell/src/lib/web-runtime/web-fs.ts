@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Logger } from "../logger";
+import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
 
 export type WebFsMutationKind = "write" | "remove_file" | "remove_dir";
 export type WebFsMutationListener = (
@@ -111,6 +112,7 @@ export interface WebFsDirectoryHandle {
 	removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
 	keys?(): AsyncIterable<string>;
 	entries?(): AsyncIterable<[string, unknown]>;
+	values?(): AsyncIterable<unknown>;
 	[Symbol.asyncIterator]?(): AsyncIterableIterator<[string, unknown]>;
 }
 
@@ -347,6 +349,80 @@ export function createOpfsWebFs(
 			return names.sort();
 		},
 
+		async listItems(
+			path: string,
+		): Promise<Array<{ name: string; kind: "file" | "directory" }>> {
+			const segs = path === "" ? [] : validateAndSplitPath(path);
+			let currentDir: WebFsDirectoryHandle;
+			try {
+				currentDir = await getRoot();
+			} catch (e) {
+				if (isNotFoundError(e)) return [];
+				throw e;
+			}
+			for (let i = 0; i < segs.length; i++) {
+				try {
+					currentDir = await currentDir.getDirectoryHandle(segs[i], {
+						create: false,
+					});
+				} catch (e) {
+					if (isNotFoundError(e)) return [];
+					throw e;
+				}
+			}
+			const resolveKind = async (name: string): Promise<"file" | "directory"> => {
+				try {
+					await currentDir.getDirectoryHandle(name, { create: false });
+					return "directory";
+				} catch (e) {
+					if (!isNotFoundError(e)) throw e;
+					return "file";
+				}
+			};
+			const items: Array<{ name: string; kind: "file" | "directory" }> = [];
+			if (typeof currentDir.entries === "function") {
+				for await (const [name, handle] of currentDir.entries()) {
+					const kind =
+						(handle as { kind?: unknown } | null)?.kind === "directory"
+							? ("directory" as const)
+							: (handle as { kind?: unknown } | null)?.kind === "file"
+								? ("file" as const)
+								: await resolveKind(name);
+					items.push({ name, kind });
+				}
+			} else if (typeof currentDir[Symbol.asyncIterator] === "function") {
+				for await (const [name, handle] of currentDir as AsyncIterable<
+					[string, unknown]
+				>) {
+					const kind =
+						(handle as { kind?: unknown } | null)?.kind === "directory"
+							? ("directory" as const)
+							: (handle as { kind?: unknown } | null)?.kind === "file"
+								? ("file" as const)
+								: await resolveKind(name);
+					items.push({ name, kind });
+				}
+			} else if (typeof currentDir.keys === "function") {
+				for await (const name of currentDir.keys()) {
+					items.push({ name, kind: await resolveKind(name) });
+				}
+			} else if (typeof currentDir.values === "function") {
+				for await (const entry of currentDir.values()) {
+					const record = (entry ?? {}) as { kind?: unknown; name?: unknown };
+					const name = typeof record.name === "string" ? record.name : null;
+					if (!name) continue;
+					const kind =
+						record.kind === "directory"
+							? ("directory" as const)
+							: record.kind === "file"
+								? ("file" as const)
+								: await resolveKind(name);
+					items.push({ name, kind });
+				}
+			}
+			return items.sort((a, b) => a.name.localeCompare(b.name));
+		},
+
 		async removeFile(path: string): Promise<void> {
 			const segs = validateAndSplitPath(path);
 			let currentDir: WebFsDirectoryHandle;
@@ -537,6 +613,30 @@ export function createMemoryWebFs(): WebFs & {
 			return [...entries];
 		},
 
+		async listItems(
+			path: string,
+		): Promise<Array<{ name: string; kind: "file" | "directory" }>> {
+			const norm = path === "" ? "" : validateAndSplitPath(path).join("/");
+			const prefix = norm === "" ? "" : `${norm}/`;
+			const kinds = new Map<string, "file" | "directory">();
+			const collect = (itemPath: string, kind: "file" | "directory"): void => {
+				if (!itemPath.startsWith(prefix)) return;
+				const rest = itemPath.slice(prefix.length);
+				const firstSeg = rest.split("/")[0];
+				if (!firstSeg) return;
+				if (kind === "directory") {
+					kinds.set(firstSeg, "directory");
+				} else if (!kinds.has(firstSeg)) {
+					kinds.set(firstSeg, "file");
+				}
+			};
+			for (const filePath of files.keys()) collect(filePath, "file");
+			for (const dirPath of dirs) collect(dirPath, "directory");
+			return [...kinds.entries()]
+				.map(([name, kind]) => ({ name, kind }))
+				.sort((a, b) => a.name.localeCompare(b.name));
+		},
+
 		async removeFile(path: string): Promise<void> {
 			const segs = validateAndSplitPath(path);
 			const norm = segs.join("/");
@@ -608,6 +708,9 @@ function readFallbackAdkPath(): string | null {
 }
 
 function toMasAdkRelPath(path: string): string {
+	if (path === "" || path === WEB_ADK_PATH || path === WEB_ADK_OPFS_DIR) {
+		return "";
+	}
 	const segs = validateAndSplitPath(path);
 	if (segs[0] === "naia-adk") {
 		return segs.slice(1).join("/");
@@ -765,6 +868,51 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 			} catch {
 				return [];
 			}
+		},
+
+		async listItems(
+			path: string,
+		): Promise<Array<{ name: string; kind: "file" | "directory" }>> {
+			const relPath = toMasAdkRelPath(path);
+			const adkPath = resolveAdkPath();
+			let entries: unknown;
+			try {
+				entries = await invokeCmd<unknown>("adk_list_dir", {
+					adkPath,
+					...(relPath ? { relPath } : {}),
+				});
+			} catch {
+				return [];
+			}
+			if (!Array.isArray(entries)) return [];
+			const probeChildKind = async (name: string): Promise<"file" | "directory"> => {
+				const childRel = relPath ? `${relPath}/${name}` : name;
+				try {
+					await invokeCmd<unknown>("adk_list_dir", { adkPath, relPath: childRel });
+					return "directory";
+				} catch {
+					return "file";
+				}
+			};
+			const items = await Promise.all(
+				entries.map(async (entry): Promise<{ name: string; kind: "file" | "directory" }> => {
+					if (typeof entry === "string") {
+						// Legacy names-only contract: probe the child to classify it.
+						return { name: entry, kind: await probeChildKind(entry) };
+					}
+					if (entry && typeof entry === "object") {
+						const record = entry as { name?: unknown; kind?: unknown };
+						if (typeof record.name === "string") {
+							return {
+								name: record.name,
+								kind: record.kind === "directory" ? "directory" : "file",
+							};
+						}
+					}
+					return { name: String(entry), kind: "file" as const };
+				}),
+			);
+			return items.sort((a, b) => a.name.localeCompare(b.name));
 		},
 
 		async removeFile(path: string): Promise<void> {

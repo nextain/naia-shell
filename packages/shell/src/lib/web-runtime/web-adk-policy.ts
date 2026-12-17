@@ -1,5 +1,6 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { WEB_ADK_PATH } from "./web-adk-path";
+import { isLocalBridgeWebFsActive } from "./web-fs";
 
 /**
  * 시연판 ADK 작업 공간의 열람·편집 허용 경로.
@@ -107,6 +108,9 @@ export function isBenignWebSettingsListError(error: unknown): boolean {
 	) {
 		return true;
 	}
+	// Bridge mode surfaces real HTTP/network failures — never swallow them as
+	// benign missing-storage errors.
+	if (isLocalBridgeWebFsActive()) return false;
 	return (
 		typeof navigator === "undefined" ||
 		typeof navigator.storage?.getDirectory !== "function"

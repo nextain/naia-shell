@@ -1,0 +1,95 @@
+name: publish-bridge-npm
+# @nextain/naia-mcp -> @nextain/naia-bridge 순서로 npm 배포한다.
+# 기본은 dry-run(타르볼 검사까지만). 실제 publish 는
+# workflow_dispatch(dry_run=false) 또는 bridge-v* 태그에서만 수행된다.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true면 publish 없이 pack 검사까지만 수행"
+        required: false
+        default: "true"
+      dist_tag:
+        description: "npm dist-tag (실배포 시)"
+        required: false
+        default: "latest"
+  push:
+    tags:
+      - "bridge-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - run: pnpm install --frozen-lockfile
+      - name: Build and test bridge packages
+        run: |
+          pnpm --filter @nextain/naia-mcp build
+          pnpm --filter @nextain/naia-mcp test
+          pnpm --filter @nextain/naia-bridge build
+          pnpm --filter @nextain/naia-bridge test
+      - name: Pack and verify tarballs
+        run: |
+          mkdir -p /tmp/packs
+          for pkg in packages/naia-mcp packages/naia-bridge; do
+            (cd "$pkg" && pnpm pack --pack-destination /tmp/packs)
+          done
+          ls /tmp/packs
+          node -e "
+            const { execSync } = require('node:child_process');
+            const fs = require('node:fs');
+            for (const tgz of fs.readdirSync('/tmp/packs')) {
+              const pkg = JSON.parse(execSync('tar -xOzf /tmp/packs/' + tgz + ' package/package.json').toString());
+              if (JSON.stringify(pkg).includes('\"workspace:')) {
+                throw new Error('workspace: protocol leaked into ' + tgz);
+              }
+              console.log(tgz, '->', pkg.name + '@' + pkg.version, 'clean');
+            }
+          "
+      - name: Decide publish
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish @nextain/naia-mcp (only when npm has no such version)
+        if: steps.decide.outputs.publish == 'true'
+        run: |
+          PKG=$(node -p "require('./packages/naia-mcp/package.json').version")
+          VIEW_OUT=$(npm view "@nextain/naia-mcp@$PKG" version 2>&1) && {
+            echo "@nextain/naia-mcp@$PKG already published, skipping"
+          } || {
+            case "$VIEW_OUT" in
+              *E404*|*"404 Not Found"*) echo "@nextain/naia-mcp@$PKG not on npm, publishing";;
+              *) echo "$VIEW_OUT"; echo "npm view failed (not a 404)"; exit 1;;
+            esac
+            (cd packages/naia-mcp && npm publish --tag "${{ inputs.dist_tag || 'latest' }}" --access public)
+          }
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish @nextain/naia-bridge (only when npm has no such version)
+        if: steps.decide.outputs.publish == 'true'
+        run: |
+          PKG=$(node -p "require('./packages/naia-bridge/package.json').version")
+          VIEW_OUT=$(npm view "@nextain/naia-bridge@$PKG" version 2>&1) && {
+            echo "@nextain/naia-bridge@$PKG already published, skipping"
+          } || {
+            case "$VIEW_OUT" in
+              *E404*|*"404 Not Found"*) echo "@nextain/naia-bridge@$PKG not on npm, publishing";;
+              *) echo "$VIEW_OUT"; echo "npm view failed (not a 404)"; exit 1;;
+            esac
+            (cd packages/naia-bridge && npm publish --tag "${{ inputs.dist_tag || 'latest' }}" --access public)
+          }
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

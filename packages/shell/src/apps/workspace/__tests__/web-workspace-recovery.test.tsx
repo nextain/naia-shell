@@ -29,27 +29,34 @@ describe("web workspace recovery affordance", () => {
 	it("offers retry when directory listing fails and recovers on retry", async () => {
 		await setLocale("ko");
 		let failListing = true;
-		const dir = {
-			kind: "directory",
-			name: "work",
-			async *values() {
-				if (failListing) throw new DOMException("No access", "NotAllowedError");
-				yield { kind: "file", name: "a.txt" };
-			},
-		} as unknown as FileSystemDirectoryHandle;
-		render(
-			<Directory
-				dir={dir}
-				path="opfs://naia-adk/work"
-				onOpen={() => {}}
-				treeRevision={0}
-			/>,
+		const { createMemoryWebFs, setWebFsForTests } = await import(
+			"../../../lib/web-runtime/web-fs"
 		);
-		expect(await screen.findByRole("alert")).toBeInTheDocument();
-		const retry = await screen.findByRole("button", { name: "다시 시도" });
-		failListing = false;
-		fireEvent.click(retry);
-		expect(await screen.findByRole("button", { name: /a\.txt/ })).toBeVisible();
+		const fs = createMemoryWebFs();
+		setWebFsForTests({
+			...fs,
+			listItems: async (path: string) => {
+				if (failListing) throw new DOMException("No access", "NotAllowedError");
+				return fs.listItems!(path);
+			},
+		});
+		await fs.writeBytes("naia-adk/work/a.txt", "a");
+		try {
+			render(
+				<Directory
+					path="opfs://naia-adk/work"
+					onOpen={() => {}}
+					treeRevision={0}
+				/>,
+			);
+			expect(await screen.findByRole("alert")).toBeInTheDocument();
+			const retry = await screen.findByRole("button", { name: "다시 시도" });
+			failListing = false;
+			fireEvent.click(retry);
+			expect(await screen.findByRole("button", { name: /a\.txt/ })).toBeVisible();
+		} finally {
+			setWebFsForTests(null);
+		}
 	});
 
 	it("offers retry when preview audio fails and recovers on retry", async () => {

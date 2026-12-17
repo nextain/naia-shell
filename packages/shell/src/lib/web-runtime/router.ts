@@ -14,7 +14,7 @@ import {
 	handleEventListen,
 	handleEventUnlisten,
 } from "./event-bus";
-import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
+import { getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 import {
 	WEB_ADK_OPFS_DIR,
 	WEB_ADK_PATH,
@@ -417,7 +417,7 @@ export async function routeCommand(
 			cmd === "read_conversation" ||
 			cmd === "delete_conversation"
 		) {
-			const convFs = isLocalBridgeWebFsActive() ? getOpfsWebFs() : getWebFs();
+			const convFs = getWebFs();
 			return handleWebWorkspaceCommand(cmd, args, convFs);
 		}
 		if (

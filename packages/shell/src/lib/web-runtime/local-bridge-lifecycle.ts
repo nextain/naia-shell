@@ -21,6 +21,7 @@ import {
 	type WebChatEngine,
 } from "./web-engine-select";
 import { setLocalBridgeWebFs } from "./web-fs";
+import { refreshAdkSpaceOnFsSwitch } from "./local-bridge-fs-refresh";
 
 export interface ActivateLocalBridgeOptions {
 	baseUrl?: string;
@@ -49,6 +50,7 @@ export function activateLocalBridgeEngine(
 		}),
 	);
 	setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl: opts.fetchImpl }));
+	void refreshAdkSpaceOnFsSwitch("bridge").catch(() => {});
 	setWebChatEngine("local-bridge");
 	setLocalBridgeExplicitlyDeactivated(false);
 	syncAgentWorkerBridgeConfig();
@@ -64,6 +66,7 @@ export function deactivateLocalBridgeEngine(
 ): void {
 	setLocalBridgeAgent(null);
 	setLocalBridgeWebFs(null);
+	void refreshAdkSpaceOnFsSwitch("opfs").catch(() => {});
 	setWebChatEngine(fallbackEngine);
 	setLocalBridgeExplicitlyDeactivated(true);
 	syncAgentWorkerBridgeConfig(null);

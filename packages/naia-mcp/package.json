@@ -9,7 +9,8 @@
   },
   "files": [
     "bin",
-    "dist"
+    "dist",
+    "README.md"
   ],
   "engines": {
     "node": ">=22"
@@ -33,5 +34,11 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nextain/naia-shell.git",
+    "directory": "packages/naia-mcp"
   }
 }

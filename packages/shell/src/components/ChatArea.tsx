@@ -85,7 +85,7 @@ import {
 } from "../lib/web-runtime/web-model-status";
 import { getWebAdkStatus } from "../lib/web-runtime/web-adk-status";
 import { installDefaultWebAdk } from "../lib/web-runtime/web-adk";
-import { getWebFs } from "../lib/web-runtime/web-fs";
+import { getWebFs, isLocalBridgeWebFsActive } from "../lib/web-runtime/web-fs";
 
 import {
 	formatAiInterferencePrompt,
@@ -1125,6 +1125,7 @@ export function ChatArea({
 			autoInstallWebAdkStartedRef.current ||
 			!isWebMode() ||
 			isKioskDemo() ||
+			isLocalBridgeWebFsActive() ||
 			!webAuthenticated ||
 			webAdkStatus.phase !== "needs-setup"
 		) {

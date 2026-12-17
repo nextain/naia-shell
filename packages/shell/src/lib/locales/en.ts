@@ -9,11 +9,11 @@ import { KIOSK_AGENTS_MD_SOURCE } from "./kiosk-agents-md";
 // 각각 아흔 몇 줄이 조용히 지워졌다(#559). 실제 작업 흐름은 오래전부터 이
 // 파일을 직접 고치는 쪽이었으므로, 정본을 여기로 옮기고 생성기를 없앴다.
 //
-// `TranslationKey` 에는 번들 크기 때문에 분리한 `ollama-en.ts` 도 포함된다.
-// i18n 사용자 문구 시험은 영어 보조 표를 합쳐 열네 로케일의 키 집합을 견준다.
-// 키를 더할 때는 열네 파일에 모두 더한다. 하나라도 빠지면 `TranslationKey`
-// (= `keyof typeof en`) 로 tsc 가 걸고, `src/lib/__tests__/i18n-user-facing.test.ts`
-// 가 각 로케일 모듈을 따로 읽어 키 집합과 빈 값을 견준다.
+// `TranslationKey` 에는 번들 크기 때문에 분리한 `ollama-en.ts`·`parity-en.ts` 도
+// 포함된다. i18n 사용자 문구 시험은 영어 보조 표를 합쳐 열네 로케일의 키 집합을
+// 견준다. 키를 더할 때는 열네 파일에 모두 더한다. 하나라도 빠지면 `TranslationKey`
+// 로 tsc 가 걸고, `src/lib/__tests__/i18n-user-facing.test.ts` 가 각 로케일 모듈을
+// 따로 읽어 키 집합과 빈 값을 견준다.
 //
 // 웹 모드 전용 문구(`webModel.*`, `webWorkspace.*`)는 데스크톱 첫 번들 예산 절약을
 // 위해 데스크톱 운영 빌드(MODE === "production")에서 번들 대상에서 제외된다.
@@ -1728,9 +1728,9 @@ const englishCore = {
 	"slugGuard.bodyLoginRequired": "Please sign in as the owner of this address to access this workspace, or go to My Naia (/app) to open your own workspace.",
 	"slugGuard.titleForbidden": "You are not the owner of /{slug}",
 	"slugGuard.bodyForbidden": "You are signed in with a different account. Sign in as the address owner or open your own workspace at /app.",
-	"slugGuard.titleNotFound": 'Address "{slug}" was not found',
+	"slugGuard.titleNotFound": "Unregistered Naia address ({slug})",
 	"slugGuard.bodyNotFound": "Check the address spelling or start right away at /app.",
-	"slugGuard.titleInvalid": 'Invalid Naia address "{slug}"',
+	"slugGuard.titleInvalid": "Invalid Naia address ({slug})",
 	"slugGuard.bodyInvalid": "Naia addresses use 3–30 lowercase letters, digits, and hyphens.",
 	"slugGuard.loginAsOwner": "Sign in as Owner",
 	"slugGuard.tryFree": "Go to My Naia (/app)",
@@ -2077,6 +2077,9 @@ const englishCore = {
 	"localBridge.desktopAllowExec": "Allow local command execution (--allow-exec)",
 	"localBridge.desktopAllowBrowser": "Allow local browser control (--allow-browser)",
 	"localBridge.manualApprovalNote": "Coding/browsing needs write/browser approval. Add --allow-exec for local command execution and --allow-browser for local browser control to the bridge start command. (e.g. npx @nextain/naia-bridge --allow-exec --allow-browser) Approval prompts appear as a card in the chat.",
+	"localBridge.syncButton": "Sync",
+	"localBridge.syncComingSoon": "Coming soon",
+	"localBridge.syncComingSoonDesc": "PC folder sync after bridge pairing is coming soon. For now, upload or download directly in the file explorer.",
 	"chat.approval.sessionAutoAllowed": "All execution approvals in this session will be allowed automatically.",
 } as const;
 

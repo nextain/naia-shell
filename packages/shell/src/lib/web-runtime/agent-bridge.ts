@@ -61,6 +61,7 @@ import {
 	setLocalBridgeAgent,
 } from "./web-engine-select";
 import { setLocalBridgeWebFs } from "./web-fs";
+import { refreshAdkSpaceOnFsSwitch } from "./local-bridge-fs-refresh";
 import {
 	getVivariSessionSnapshot,
 	recordVivariSessionEvent,
@@ -462,6 +463,8 @@ export function getPendingWorkerBridgeConfigForTests(): WorkerLocalBridgeConfig 
 
 onLocalBridgeTokenCleared(() => {
 	syncAgentWorkerBridgeConfig(null);
+	setLocalBridgeWebFs(null);
+	void refreshAdkSpaceOnFsSwitch("opfs").catch(() => {});
 });
 
 onLocalBridgeTokenSet(() => {
@@ -1752,6 +1755,7 @@ export function hydrateLocalBridgeRuntime(
 				getToken: getLocalBridgeToken,
 			}),
 		);
+		void refreshAdkSpaceOnFsSwitch("bridge").catch(() => {});
 	}
 	const cfg = loadLocalBridgeConfig();
 	const llmGpuIndex =

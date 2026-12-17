@@ -12,8 +12,9 @@ import {
 	getWebWorkspaceFile,
 	importWebWorkspaceFile,
 } from "../web-workspace-files";
+import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { setWebFsForTests(null); vi.unstubAllGlobals(); });
 
 const ROOT = "opfs://naia-adk";
 const SETTINGS = `${ROOT}/naia-settings`;
@@ -95,7 +96,7 @@ describe("R32 web naia-settings catalog", () => {
 		vi.stubGlobal("navigator", { locks: { request } });
 		await expect(
 			importWebWorkspaceFile(
-				{ path: `${SETTINGS}/background`, directory: null },
+				{ path: `${SETTINGS}/background` },
 				new File(["test"], "avatar.vrm"),
 			),
 		).rejects.toMatchObject({ name: "DataError" });
@@ -103,30 +104,19 @@ describe("R32 web naia-settings catalog", () => {
 	});
 
 	it("R32 opens the stored file when its name shadows a bundled default", async () => {
-		const file = new File(["custom"], "03-OL_Woman.vrm");
-		const dir = {
-			getFileHandle: vi.fn().mockResolvedValue({ getFile: async () => file }),
-			getDirectoryHandle: vi.fn(),
-		};
-		dir.getDirectoryHandle.mockResolvedValue(dir);
-		vi.stubGlobal("navigator", { storage: { getDirectory: async () => dir } });
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes("naia-adk/naia-settings/vrm-files/03-OL_Woman.vrm", "custom");
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
-		await expect(
-			getWebWorkspaceFile(`${SETTINGS}/vrm-files/03-OL_Woman.vrm`),
-		).resolves.toBe(file);
+		const file = await getWebWorkspaceFile(`${SETTINGS}/vrm-files/03-OL_Woman.vrm`);
+		expect(file.name).toBe("03-OL_Woman.vrm");
+		expect(await file.text()).toBe("custom");
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it("R32 reads a bundled default through HTTP when OPFS has no copy", async () => {
-		const missing = {
-			getDirectoryHandle: vi
-				.fn()
-				.mockRejectedValue(new DOMException("x", "NotFoundError")),
-		};
-		const adk = { getDirectoryHandle: vi.fn().mockResolvedValue(missing) };
-		const root = { getDirectoryHandle: vi.fn().mockResolvedValue(adk) };
-		vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
+		setWebFsForTests(createMemoryWebFs());
 		const fetchMock = vi.fn().mockResolvedValue({
 			ok: true,
 			status: 200,

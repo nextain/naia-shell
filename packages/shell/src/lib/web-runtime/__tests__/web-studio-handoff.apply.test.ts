@@ -75,9 +75,17 @@ describe("Studio -> Web Shell handoff apply fixes (1A/1B/1C)", () => {
 			const idx = match.index ?? -1;
 			expect(idx).toBeGreaterThan(0);
 			const beforeWindow = appSource.slice(Math.max(0, idx - 600), idx);
-			const afterWindow = appSource.slice(idx, idx + 220);
+			const afterWindow = appSource.slice(idx, idx + 260);
 			expect(beforeWindow).not.toContain("setConfigHydrated(true);");
 			expect(afterWindow).toContain("setConfigHydrated(true);");
+			// Single-ADK-root (§2.3): a stale FS-generation guard must sit
+			// between hydration and setConfigHydrated so an older OPFS
+			// microtask cannot mark a newer bridge state hydrated.
+			const gap = afterWindow.slice(
+				0,
+				afterWindow.indexOf("setConfigHydrated(true);"),
+			);
+			expect(gap).toContain("fsGenerationRef.current !== genAtRead");
 		}
 	});
 

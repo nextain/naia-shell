@@ -2,4 +2,5 @@
 export type TranslationKey =
 	| keyof typeof import("./en").default
 	| keyof typeof import("./ollama-en").default
-	| keyof typeof import("./g1d-en").default;
+	| keyof typeof import("./g1d-en").default
+	| keyof typeof import("./parity-en").default;

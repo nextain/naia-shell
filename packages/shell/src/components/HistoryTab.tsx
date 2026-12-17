@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 import {
 	type ConversationSession,
 	deleteConversation,
@@ -35,6 +36,10 @@ export function HistoryTab({ onLoadSession }: { onLoadSession: () => void }) {
 
 	useEffect(() => {
 		loadSessions();
+		// The conversation store follows the active fs: reload on switch.
+		return subscribeLocalBridgeWebFs(() => {
+			void loadSessions();
+		});
 	}, []);
 
 	async function loadSessions() {

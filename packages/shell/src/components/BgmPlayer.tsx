@@ -24,6 +24,7 @@ import {
 	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import { subscribeWebEvent } from "../lib/web-runtime/local-bridge-lifecycle";
+import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 import { computeBgmVoiceAction } from "../lib/voice-bgm-coordinator";
 import {
 	attachMediaElementToSharedContext,
@@ -462,6 +463,12 @@ export function BgmPlayer({ naia }: Props) {
 	// R10: 웹판 로컬 탭은 브라우저 저장소에 올린 파일을 보여 준다. 올리거나
 	// 지우면 이 값을 올려 목록을 다시 읽는다.
 	const [localReload, setLocalReload] = useState(0);
+	useEffect(
+		() =>
+			// FS 전환(브릿지 연결·해제)에도 같은 저장소 목록을 다시 읽는다.
+			subscribeLocalBridgeWebFs(() => setLocalReload((n) => n + 1)),
+		[],
+	);
 	const [localImportBusy, setLocalImportBusy] = useState(false);
 	const [localImportMessage, setLocalImportMessage] = useState<{
 		text: string;

@@ -58,6 +58,7 @@ import {
 	resolveShellAvatarSelection,
 } from "./lib/config-seed";
 import { isKioskDemo } from "./lib/kiosk-demo/flag";
+import { subscribeLocalBridgeWebFs } from "./lib/web-runtime/web-fs";
 import {
 	WEB_DEFAULT_BACKGROUND,
 	WEB_DEFAULT_VRM,
@@ -703,6 +704,26 @@ export function App() {
 	// until localStorage has been hydrated FROM naia-settings files, so the stale
 	// pre-hydration cache can never be written back into config.json.
 	const configHydratedRef = useRef(false);
+	// Monotonic filesystem-switch generation: every bridge connect/disconnect
+	// re-runs config hydration against the newly active fs (single ADK root).
+	const fsGenerationRef = useRef(0);
+	const [fsGeneration, setFsGeneration] = useState(0);
+	useEffect(
+		() =>
+			subscribeLocalBridgeWebFs(() => {
+				fsGenerationRef.current += 1;
+				configHydratedRef.current = false;
+				beginNaiaConfigHydration();
+				setFsGeneration(fsGenerationRef.current);
+				// Lazy: the refresh helper (and web-adk behind it) stays out of
+				// the boot entry chunk.
+				void import("./lib/web-runtime/local-bridge-fs-refresh").then(
+					({ refreshAdkSpaceOnFsSwitch }) =>
+						refreshAdkSpaceOnFsSwitch().catch(() => {}),
+				);
+			}),
+		[],
+	);
 	const startupUpdateCheckRef = useRef<ReturnType<
 		typeof checkForUpdate
 	> | null>(null);
@@ -1013,6 +1034,7 @@ export function App() {
 	}, [
 		configHydrated,
 		showAdkSetup,
+		fsGeneration,
 		setBackgroundMediaType,
 		setBackgroundVideoUrl,
 		showGlobalToast,
@@ -1049,12 +1071,17 @@ export function App() {
 			});
 		let cancelled = false;
 		const adkPathAtRead = getAdkPath();
+		const genAtRead = fsGenerationRef.current;
 		Promise.all([
 			readNaiaConfig(adkPathAtRead),
 			readNaiaUiConfig(adkPathAtRead),
 		])
 			.then(async ([fileConfig, uiConfig]) => {
-				if (cancelled || getAdkPath() !== adkPathAtRead) return;
+				if (
+					cancelled ||
+					getAdkPath() !== adkPathAtRead ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 				const adkPath = adkPathAtRead;
 				// A selected ADK with no config files is a clean first run. Discard
 				// the old render cache so it cannot silently become this ADK's
@@ -1088,7 +1115,11 @@ export function App() {
 							adkPath,
 							canPersist: false,
 						});
-						if (cancelled || getAdkPath() !== adkPath) return;
+						if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 						configHydratedRef.current = true;
 						completeNaiaConfigHydration();
 						// Preserve the locale detected from the OS/browser as the new
@@ -1115,11 +1146,19 @@ export function App() {
 							adkPath,
 							canPersist: true,
 						});
-						if (cancelled || getAdkPath() !== adkPath) return;
+						if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 						setConfigHydrated(true);
 						setShowOnboarding(shouldOnboardCleanBoot);
 					}
-					if (cancelled || getAdkPath() !== adkPath) return;
+					if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 					setLocaleHydrated(true);
 					return;
 				}
@@ -1129,7 +1168,11 @@ export function App() {
 					adkPath,
 					canPersist: false,
 				});
-				if (cancelled || getAdkPath() !== adkPath) return;
+				if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 				const localBeforeMerge = loadConfig() as unknown as Record<
 					string,
 					unknown
@@ -1183,7 +1226,11 @@ export function App() {
 						>;
 					}
 					if (reconciled.locale) await setLocale(reconciled.locale);
-					if (cancelled || getAdkPath() !== adkPath) return;
+					if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 					saveConfig(reconciled);
 					// Run legacy value migrations after the ADK file has been merged.
 					// The mount-time migration can only see the pre-hydration render cache.
@@ -1217,7 +1264,11 @@ export function App() {
 					adkPath,
 					canPersist: true,
 				});
-				if (cancelled || getAdkPath() !== adkPath) return;
+				if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 				setConfigHydrated(true);
 				setLocaleHydrated(true);
 				// Re-run the gateway-mode sync now that the file value is in cache
@@ -1225,7 +1276,11 @@ export function App() {
 				window.dispatchEvent(new CustomEvent("naia-config-changed"));
 			})
 			.catch((error: unknown) => {
-				if (cancelled || getAdkPath() !== adkPathAtRead) return;
+				if (
+					cancelled ||
+					getAdkPath() !== adkPathAtRead ||
+					fsGenerationRef.current !== genAtRead
+				) return;
 				// Keep the writeback gate closed when workspace hydration fails. The
 				// provider/model are intentionally omitted from the log; this is a
 				// seam diagnostic, not configuration telemetry.
@@ -1253,7 +1308,7 @@ export function App() {
 		return () => {
 			cancelled = true;
 		};
-	}, [showAdkSetup, showGlobalToast]);
+	}, [showAdkSetup, fsGeneration, showGlobalToast]);
 
 	// Auto-allow built-in skills that are always available (no per-session approval needed).
 	// Same pattern as BrowserCenterArea auto-allowing browser tools on mount.

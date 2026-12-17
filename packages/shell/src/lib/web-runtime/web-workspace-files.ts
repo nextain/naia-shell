@@ -1,43 +1,46 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
-import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
+import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { isKioskReadableParts, splitWebAdkPath } from "./web-adk-policy";
 import {
 	webBundledSettingsFileUrl,
 	webSettingsImportExtensions,
 } from "./web-settings-catalog";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-nva-archive";
-import { isLocalBridgeWebFsActive } from "./web-fs";
+import { resolveWorkspaceMimeType } from "./web-mime";
+import { getWebFs, isLocalBridgeWebFsActive, type WebFs } from "./web-fs";
 
 export const WEB_WORKSPACE_IMPORT_ROOT = `${WEB_ADK_PATH}/work`;
-const STAGING_DIRECTORY = "naia-workspace-import-staging";
 const IMPORT_LOCK = "naia-web-workspace-file-import";
-const TEMP_NAME = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 export interface WebWorkspaceImportTarget {
 	path: string;
-	/** A bundled settings directory gets a handle on the first import. */
-	directory: FileSystemDirectoryHandle | null;
 }
 
-async function workspaceDirectory(
-	parts: readonly string[],
-	create = false,
-): Promise<FileSystemDirectoryHandle> {
-	const root = await navigator.storage.getDirectory();
-	let directory = await root.getDirectoryHandle(WEB_ADK_OPFS_DIR);
-	for (const part of parts) {
-		directory = create
-			? await directory.getDirectoryHandle(part, { create: true })
-			: await directory.getDirectoryHandle(part);
+/** In-process fallback chain when Web Locks is unavailable (bridge/jsdom/old WebView). */
+let importQueue: Promise<unknown> = Promise.resolve();
+
+function withImportLock<T>(task: () => Promise<T>): Promise<T> {
+	const run = (): Promise<T> => {
+		const result = importQueue.then(task, task);
+		importQueue = result.catch(() => {});
+		return result;
+	};
+	try {
+		const locks = globalThis.navigator?.locks;
+		if (typeof locks?.request === "function") {
+			return locks.request(IMPORT_LOCK, task).then((result) => result as T);
+		}
+	} catch {
+		// Fall through to the in-process queue.
 	}
-	return directory;
+	return run();
 }
 
 /**
  * Resolve only files inside this browser's ADK directory. R32: naia-settings 의
- * 앱 기본 파일은 OPFS 에 복사하지 않고 정적 자산을 그대로 읽는다.
- * `allowBundledFallback: false` 면 OPFS 실파일만 읽는다. 사용자 자산 복원
+ * 앱 기본 파일은 WebFs 에 복사하지 않고 정적 자산을 그대로 읽는다.
+ * `allowBundledFallback: false` 면 WebFs 실파일만 읽는다. 사용자 자산 복원
  * (소실 판정)은 번들 대체를 허용하지 않는다.
  */
 export async function getWebWorkspaceFile(
@@ -47,7 +50,21 @@ export async function getWebWorkspaceFile(
 	if (isLocalBridgeWebFsActive()) {
 		// Bridge readers live outside the boot entry chunk: load them lazily.
 		const { readBridgeWorkspaceFile } = await import("./local-bridge-fs");
-		return readBridgeWorkspaceFile(path);
+		try {
+			return await readBridgeWorkspaceFile(path);
+		} catch (error) {
+			if (options?.allowBundledFallback === false || isKioskDemo()) throw error;
+			const url = webBundledSettingsFileUrl(path);
+			if (!url || !(error instanceof DOMException) || error.name !== "NotFoundError") {
+				throw error;
+			}
+			Logger.debug("WebWorkspace", "Reading bundled settings asset", { url });
+			const response = await fetch(url);
+			if (!response.ok) throw new Error(`web_workspace_bundled_${response.status}`);
+			const blob = await response.blob();
+			const leaf = path.split("/").filter(Boolean).pop() ?? path;
+			return new File([blob], leaf, { type: blob.type });
+		}
 	}
 	if (!path.startsWith(`${WEB_ADK_PATH}/`))
 		throw new Error("web_workspace_invalid_path");
@@ -55,9 +72,16 @@ export async function getWebWorkspaceFile(
 	if (!parts || (isKioskDemo() && !isKioskReadableParts(parts))) {
 		throw new Error("web_workspace_invalid_path");
 	}
+	const relPath = webAdkOpfsPath(parts.join("/"));
 	try {
-		const dir = await workspaceDirectory(parts.slice(0, -1));
-		return await (await dir.getFileHandle(parts[parts.length - 1])).getFile();
+		const bytes = await getWebFs().readBytes?.(relPath);
+		if (!bytes) throw new DOMException("Missing file", "NotFoundError");
+		const leaf = parts[parts.length - 1];
+		const buffer = new ArrayBuffer(bytes.byteLength);
+		new Uint8Array(buffer).set(bytes);
+		return new File([buffer], leaf, {
+			type: resolveWorkspaceMimeType(leaf),
+		});
 	} catch (error) {
 		const url =
 			options?.allowBundledFallback === false || isKioskDemo()
@@ -82,43 +106,22 @@ export function isWebWorkspaceImportDirectory(path: string): boolean {
 	);
 }
 
-export async function openWebWorkspaceImportRoot(): Promise<
-	WebWorkspaceImportTarget & { directory: FileSystemDirectoryHandle }
-> {
-	if (isKioskDemo() || !navigator.locks?.request) {
+export async function openWebWorkspaceImportRoot(): Promise<WebWorkspaceImportTarget> {
+	if (isKioskDemo()) {
 		throw new DOMException("Workspace import unavailable", "NotSupportedError");
 	}
-	const workspace = await workspaceDirectory([]);
-	return {
-		path: WEB_WORKSPACE_IMPORT_ROOT,
-		directory: await workspace.getDirectoryHandle("work", { create: true }),
-	};
+	await getWebFs().ensureDir(webAdkOpfsPath("work"));
+	return { path: WEB_WORKSPACE_IMPORT_ROOT };
 }
 
-async function availableName(directory: FileSystemDirectoryHandle, name: string) {
+async function availableFsName(fs: WebFs, relDir: string, name: string): Promise<string> {
 	const dot = name.lastIndexOf(".");
 	const stem = dot > 0 ? name.slice(0, dot) : name;
 	const suffix = dot > 0 ? name.slice(dot) : "";
 	for (let i = 1; ; i += 1) {
 		const candidate = i === 1 ? name : `${stem} (${i})${suffix}`;
-		try {
-			await directory.getFileHandle(candidate);
-		} catch (error) {
-			if (!(error instanceof DOMException)) throw error;
-			if (error.name === "NotFoundError") return candidate;
-			if (error.name !== "TypeMismatchError") throw error;
-		}
-	}
-}
-
-async function removeAbandonedImports(directory: FileSystemDirectoryHandle) {
-	const entries = directory as FileSystemDirectoryHandle & {
-		values(): AsyncIterable<FileSystemHandle>;
-	};
-	for await (const entry of entries.values()) {
-		if (entry.kind === "file" && TEMP_NAME.test(entry.name)) {
-			await directory.removeEntry(entry.name);
-		}
+		const candidateRel = relDir ? `${relDir}/${candidate}` : candidate;
+		if (!(await fs.exists(candidateRel))) return candidate;
 	}
 }
 
@@ -126,7 +129,7 @@ export async function importWebWorkspaceFile(
 	target: WebWorkspaceImportTarget,
 	file: File,
 ): Promise<string> {
-	if (isKioskDemo() || !navigator.locks?.request) {
+	if (isKioskDemo()) {
 		throw new DOMException("Workspace import unavailable", "NotSupportedError");
 	}
 	const parts = splitWebAdkPath(target.path);
@@ -135,7 +138,6 @@ export async function importWebWorkspaceFile(
 	if (
 		!parts ||
 		!isWebWorkspaceImportDirectory(target.path) ||
-		(!target.directory && !extensions) ||
 		!name ||
 		name === "." ||
 		name === ".." ||
@@ -149,85 +151,34 @@ export async function importWebWorkspaceFile(
 		extensions &&
 		!extensions.some((extension) => name.toLowerCase().endsWith(extension))
 	) {
-		Logger.debug("WebWorkspace", "Rejected settings import file type", {
+		Logger.debug("WebWorkspace", "Rejected settings file type", {
 			folder: parts[1],
 		});
 		throw new DOMException("Unsupported settings file type", "DataError");
 	}
 
-	return navigator.locks.request(IMPORT_LOCK, async () => {
-		const directory = await workspaceDirectory(parts, !target.directory);
-		if (target.directory && !(await directory.isSameEntry(target.directory))) {
-			throw new DOMException("Workspace import directory changed", "NotFoundError");
-		}
-		const originRoot = await navigator.storage.getDirectory();
-		const staging = await originRoot.getDirectoryHandle(STAGING_DIRECTORY, {
-			create: true,
-		});
-		await removeAbandonedImports(staging);
-		const temporaryName = crypto.randomUUID();
-		const temporaryFile = (await staging.getFileHandle(temporaryName, {
-			create: true,
-		})) as FileSystemFileHandle & {
-			move?: (destination: FileSystemDirectoryHandle, name: string) => Promise<void>;
-		};
-
+	return withImportLock(async () => {
+		const fs = getWebFs();
+		const relDir = webAdkOpfsPath(parts.join("/"));
+		await fs.ensureDir(relDir);
+		const destination = await availableFsName(fs, relDir, name);
+		const destRel = `${relDir}/${destination}`;
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		const existed = await fs.exists(destRel);
 		try {
-			if (typeof temporaryFile.move === "function") {
-				const writer = await temporaryFile.createWritable();
-				try {
-					await writer.write(file);
-					await writer.close();
-				} catch (error) {
-					await writer.abort().catch(() => {});
-					throw error;
-				}
-				const current = await workspaceDirectory(parts);
-				if (!(await current.isSameEntry(directory))) {
-					throw new DOMException("Workspace import directory changed", "NotFoundError");
-				}
-				const destination = await availableName(directory, name);
-				await temporaryFile.move(directory, destination);
-				if (extensions) {
-					Logger.debug("WebWorkspace", "Saved settings asset", { folder: parts[1] });
-					globalThis.window?.dispatchEvent(
-						new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT),
-					);
-				}
-				return `${target.path}/${destination}`;
-			}
-			await staging.removeEntry(temporaryName).catch(() => {});
-			const current = await workspaceDirectory(parts);
-			if (!(await current.isSameEntry(directory))) {
-				throw new DOMException("Workspace import directory changed", "NotFoundError");
-			}
-			const destination = await availableName(directory, name);
-			const destinationHandle = await directory.getFileHandle(destination, {
-				create: true,
-			});
-			if (typeof destinationHandle.createWritable !== "function") {
-				await directory.removeEntry(destination).catch(() => {});
-				throw new DOMException("Workspace import unavailable", "NotSupportedError");
-			}
-			const writer = await destinationHandle.createWritable();
-			try {
-				await writer.write(file);
-				await writer.close();
-			} catch (error) {
-				await writer.abort().catch(() => {});
-				await directory.removeEntry(destination).catch(() => {});
-				throw error;
-			}
-			if (extensions) {
-				Logger.debug("WebWorkspace", "Saved settings asset", { folder: parts[1] });
-				globalThis.window?.dispatchEvent(
-					new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT),
-				);
-			}
-			return `${target.path}/${destination}`;
+			await fs.writeBytes(destRel, bytes);
 		} catch (error) {
-			await staging.removeEntry(temporaryName).catch(() => {});
+			if (!existed) {
+				await fs.removeFile?.(destRel).catch(() => {});
+			}
 			throw error;
 		}
+		if (extensions) {
+			Logger.debug("WebWorkspace", "Saved settings asset", { folder: parts[1] });
+			globalThis.window?.dispatchEvent(
+				new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT),
+			);
+		}
+		return `${target.path}/${destination}`;
 	});
 }

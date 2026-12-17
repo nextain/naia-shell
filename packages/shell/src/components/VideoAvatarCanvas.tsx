@@ -56,6 +56,8 @@ import {
 	loadWebUploadedNvaArchive,
 } from "../lib/web-runtime/web-nva-archive";
 import { hasParentDirectorySegment } from "../lib/web-runtime/web-adk-policy";
+import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
+import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
 import { useAvatarStore } from "../stores/avatar";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
 
@@ -157,6 +159,17 @@ function base64ToBlobUrl(base64: string, mimeType: string): string {
 
 /** GPU 없는 pre-baked NVA player. retired server-side avatar/cascade를 시작하지 않는다. */
 export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
+	// FS 전환·에셋 변경에도 같은 모델명을 다시 읽는다(단일 ADK 루트).
+	const [fsReload, setFsReload] = useState(0);
+	useEffect(() => {
+		const bump = (): void => setFsReload((n) => n + 1);
+		const unsubscribe = subscribeLocalBridgeWebFs(bump);
+		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, bump);
+		return () => {
+			unsubscribe();
+			window.removeEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, bump);
+		};
+	}, []);
 	const setLoaded = useAvatarStore((state) => state.setLoaded);
 	const [mode, setMode] = useState<Mode>("loading");
 	const [error, setError] = useState("");
@@ -456,7 +469,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		return () => {
 			disposed = true;
 		};
-	}, [nvaModel, setLoaded]);
+	}, [nvaModel, fsReload, setLoaded]);
 
 	// Broadcast / BGM ambient idle (keyboard-idle, singing-keyboard) when the bundle has it.
 	const broadcastActive = isBroadcastActive(useBroadcastBridge().state);

@@ -520,17 +520,11 @@ export async function writeVoiceRefToOpfs(
 	filename: string,
 	bytes: Uint8Array,
 ): Promise<string> {
-	const root = await navigator.storage.getDirectory();
-	let dir = await root.getDirectoryHandle("naia-adk", { create: true });
-	dir = await dir.getDirectoryHandle("naia-settings", { create: true });
-	dir = await dir.getDirectoryHandle("voice-ref", { create: true });
-	const handle = await dir.getFileHandle(filename, { create: true });
-	const writable = await handle.createWritable();
-	try {
-		await writable.write(bytes as unknown as BufferSource);
-	} finally {
-		await writable.close();
-	}
+	const { getWebFs } = await import("./web-fs");
+	const { webAdkOpfsPath } = await import("./web-adk-path");
+	const fs = getWebFs();
+	await fs.ensureDir(webAdkOpfsPath("naia-settings/voice-ref"));
+	await fs.writeBytes(webAdkOpfsPath(`naia-settings/voice-ref/${filename}`), bytes);
 	return `${WEB_ADK_PATH}/naia-settings/voice-ref/${filename}`;
 }
 

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import nodeFs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -76,6 +77,7 @@ import {
 } from "./web-tools.js";
 import {
 	resolveDefaultWorkspaceDir,
+	resolveSafeWorkspacePath,
 	WorkspaceFsError,
 	workspaceEnsureDir,
 	workspaceExists,
@@ -86,7 +88,7 @@ import {
 	workspaceWriteBytes,
 } from "./workspace-fs.js";
 
-export const BRIDGE_VERSION = "0.1.1";
+export const BRIDGE_VERSION = "0.1.2";
 export const BRIDGE_CAPABILITIES = [
 	"web_search",
 	"web_fetch",
@@ -105,6 +107,49 @@ const BUILTIN_NON_CLI_ADAPTERS = new Set<string>(["local-openai", "ssh"]);
 
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
 const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
+const MAX_RAW_FS_WRITE_BYTES = 220 * 1024 * 1024; // 220MB cap for raw octet-stream writes
+const RAW_FS_DRAIN_BYTES = 32 * 1024 * 1024; // <=32MiB drained before 202; larger uses Connection: close
+const noFollowFlag =
+	typeof nodeFs.constants.O_NOFOLLOW === "number" ? nodeFs.constants.O_NOFOLLOW : 0;
+
+/**
+ * Shell internal state paths that bypass fs_write approval (JSON and raw
+ * binary writes alike). Agent-fs traffic is never exempt.
+ */
+function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
+	if (isAgentFs) return false;
+	const norm = rel.trim().replace(/^\/+/, "");
+	return (
+		norm.startsWith("naia-settings/") ||
+		norm.startsWith("naia-adk/naia-settings/") ||
+		norm.startsWith("conversations/") ||
+		norm.startsWith("naia-adk/conversations/") ||
+		norm.startsWith(".ax/") ||
+		norm.startsWith("naia-adk/.ax/")
+	);
+}
+
+/** Discards the remaining request body so a keep-alive socket stays reusable. */
+function drainRequestBody(req: IncomingMessage): Promise<void> {
+	return new Promise((resolve) => {
+		req.on("data", () => {});
+		const done = (): void => resolve();
+		req.on("end", done);
+		req.on("error", done);
+		req.resume();
+	});
+}
+
+/** Best-effort background discard for oversized/rejected uploads (socket will close). */
+function discardRequestBodyInBackground(req: IncomingMessage): void {
+	try {
+		req.on("data", () => {});
+		req.on("error", () => {});
+		req.resume();
+	} catch {
+		// ignore — socket teardown path
+	}
+}
 
 function isLoopbackRemoteAddress(addr: string | undefined): boolean {
 	if (!addr) return false;
@@ -292,6 +337,12 @@ export async function createBridgeServer(
 	const sshAllow = options.sshAllow ?? [];
 	const workspaceAllow = options.workspaceAllow ?? [];
 	const extraAllowedOrigins = options.extraAllowedOrigins ?? [];
+	// Single effective workspace root: explicit workspaceDir wins, then the
+	// first non-empty workspaceAllow entry, then the default workspace dir.
+	const effectiveWorkspaceDir =
+		options.workspaceDir?.trim() ||
+		workspaceAllow.find((d) => d.trim().length > 0)?.trim() ||
+		resolveDefaultWorkspaceDir(options.stateDir);
 
 	const pairingStore = await PairingStore.create({
 		stateDir: options.stateDir,
@@ -1107,12 +1158,13 @@ export async function createBridgeServer(
 			const fsPath = isAgentFs ? `/v1${pathname.slice("/v1/agent".length)}` : pathname;
 			const workspaceRoot = isAgentFs
 				? (options.agentWorkspaceDir ?? path.join(options.stateDir, "agent-workspace"))
-				: (options.workspaceDir ?? resolveDefaultWorkspaceDir(options.stateDir));
+				: effectiveWorkspaceDir;
 			const checkFsApproval = async (
 				action: string,
 				summary: string,
 				bodyForDigest: Record<string, unknown>,
 				riskTier: "standard" | "destructive" = "standard",
+				beforeSend202?: () => Promise<void>,
 			): Promise<boolean> => {
 				if (options.requireApproval !== true) return true;
 				const digest = computeApprovalDigest({
@@ -1153,6 +1205,7 @@ export async function createBridgeServer(
 					requestId: reqId,
 					detail: { approvalId: pending.approvalId, action },
 				});
+				await beforeSend202?.();
 				sendJson(res, 202, {
 					approvalId: pending.approvalId,
 					challengeId: pending.challengeId,
@@ -1169,6 +1222,64 @@ export async function createBridgeServer(
 			try {
 				if (method === "GET" && fsPath === "/v1/fs/read") {
 					const rel = url.searchParams.get("path") ?? "";
+					const format = (url.searchParams.get("format") ?? "").toLowerCase();
+					const wantsRaw =
+						format === "raw" ||
+						String(req.headers.accept ?? "").includes("application/octet-stream");
+					if (wantsRaw) {
+						const target = resolveSafeWorkspacePath(workspaceRoot, rel);
+						let fd: number;
+						try {
+							fd = nodeFs.openSync(target, nodeFs.constants.O_RDONLY | noFollowFlag);
+						} catch (err: unknown) {
+							const code = (err as NodeJS.ErrnoException)?.code;
+							if (code === "ELOOP") {
+								throw new WorkspaceFsError(
+									403,
+									"symlink_escape_forbidden",
+									"Reading through symlinks is forbidden",
+								);
+							}
+							if (code === "ENOENT" || code === "EISDIR") {
+								sendJson(res, 404, { error: "file_not_found", message: "File not found" });
+								return;
+							}
+							throw err;
+						}
+						let st: nodeFs.Stats;
+						try {
+							st = nodeFs.fstatSync(fd);
+						} catch (err: unknown) {
+							try {
+								nodeFs.closeSync(fd);
+							} catch {
+								// ignore close failure — surfacing the original error
+							}
+							throw err;
+						}
+						if (!st.isFile()) {
+							nodeFs.closeSync(fd);
+							sendJson(res, 404, { error: "file_not_found", message: "File not found" });
+							return;
+						}
+						res.writeHead(200, {
+							"Content-Type": "application/octet-stream",
+							"Content-Length": st.size,
+						});
+						const readStream = nodeFs.createReadStream("", { fd, autoClose: true });
+						res.on("close", () => readStream.destroy());
+						readStream.on("error", () => {
+							if (!res.writableEnded) {
+								try {
+									res.destroy();
+								} catch {
+									// ignore — socket teardown path
+								}
+							}
+						});
+						readStream.pipe(res);
+						return;
+					}
 					const buf = workspaceReadBytes(workspaceRoot, rel);
 					if (buf === null) {
 						sendJson(res, 200, { ok: true, found: false });
@@ -1200,6 +1311,202 @@ export async function createBridgeServer(
 					return;
 				}
 				if (method === "POST" && fsPath === "/v1/fs/write") {
+					const contentType = String(req.headers["content-type"] ?? "")
+						.split(";")[0]
+						.trim()
+						.toLowerCase();
+					if (contentType === "application/octet-stream") {
+						const rel = url.searchParams.get("path") ?? "";
+						const lengthHeader = req.headers["content-length"];
+						const lengthText = Array.isArray(lengthHeader) ? lengthHeader[0] : lengthHeader;
+						if (typeof lengthText !== "string" || !/^\d+$/.test(lengthText)) {
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
+							sendJson(res, 411, {
+								error: "length_required",
+								message: "Content-Length header is required for raw writes",
+							});
+							return;
+						}
+						const contentLength = Number(lengthText);
+						if (contentLength > MAX_RAW_FS_WRITE_BYTES) {
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
+							sendJson(res, 413, {
+								error: "payload_too_large",
+								message: "Raw write exceeds the 220 MiB limit",
+							});
+							return;
+						}
+						// Pre-validate containment before any approval or I/O.
+						const target = resolveSafeWorkspacePath(workspaceRoot, rel);
+						const writeAction = isAgentFs ? "agent_fs_write" : "fs_write";
+						const exempt = isShellInternalStateWrite(rel, isAgentFs);
+						if (
+							!exempt &&
+							!(await checkFsApproval(
+								writeAction,
+								`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
+								{ path: rel, bytes: contentLength },
+								"standard",
+								async () => {
+									if (contentLength <= RAW_FS_DRAIN_BYTES) {
+										await drainRequestBody(req);
+									} else {
+										res.setHeader("Connection", "close");
+										discardRequestBodyInBackground(req);
+									}
+								},
+							))
+						) {
+							return;
+						}
+						nodeFs.mkdirSync(path.dirname(target), { recursive: true });
+						const realRoot = nodeFs.realpathSync(workspaceRoot);
+						const realParent = nodeFs.realpathSync(path.dirname(target));
+						if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${path.sep}`)) {
+							sendJson(res, 403, {
+								error: "symlink_escape_forbidden",
+								message: "Parent escapes workspace root",
+							});
+							return;
+						}
+						const tmpPath = path.join(path.dirname(target), `.naia-tmp-${crypto.randomUUID()}`);
+						let fd: number;
+						try {
+							fd = nodeFs.openSync(
+								tmpPath,
+								nodeFs.constants.O_WRONLY |
+									nodeFs.constants.O_CREAT |
+									nodeFs.constants.O_EXCL |
+									noFollowFlag,
+								0o600,
+							);
+						} catch (err: unknown) {
+							if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
+								throw new WorkspaceFsError(
+									403,
+									"symlink_escape_forbidden",
+									"Writing through symlinks is forbidden",
+								);
+							}
+							throw err;
+						}
+						const writeChunk = (chunk: Buffer): void => {
+							let offset = 0;
+							while (offset < chunk.length) {
+								offset += nodeFs.writeSync(fd, chunk, offset, chunk.length - offset);
+							}
+						};
+						const cleanupTmp = (): void => {
+							try {
+								nodeFs.unlinkSync(tmpPath);
+							} catch {
+								// ignore cleanup failure — an error response is already on its way
+							}
+						};
+						let writtenBytes = 0;
+						const uploadState: {
+							failed: { status: number; error: string; message: string } | null;
+						} = { failed: null };
+						try {
+							await new Promise<void>((resolve, reject) => {
+								let ended = false;
+								req.on("data", (chunk: Buffer) => {
+									if (uploadState.failed) return;
+									writtenBytes += chunk.length;
+									if (writtenBytes > contentLength || writtenBytes > MAX_RAW_FS_WRITE_BYTES) {
+										uploadState.failed = {
+											status: 413,
+											error: "payload_too_large",
+											message: "Upload body exceeded the declared Content-Length",
+										};
+										return;
+									}
+									try {
+										writeChunk(chunk);
+									} catch (err: unknown) {
+										reject(err instanceof Error ? err : new Error(String(err)));
+									}
+								});
+								req.on("end", () => {
+									ended = true;
+									try {
+										nodeFs.closeSync(fd);
+									} catch (err: unknown) {
+										reject(err instanceof Error ? err : new Error(String(err)));
+										return;
+									}
+									resolve();
+								});
+								req.on("error", (err: Error) => reject(err));
+								req.on("close", () => {
+									if (!ended) {
+										const premature = new Error("request_closed_prematurely");
+										(premature as NodeJS.ErrnoException).code = "PREMATURE_CLOSE";
+										reject(premature);
+									}
+								});
+							});
+						} catch (err: unknown) {
+							try {
+								nodeFs.closeSync(fd);
+							} catch {
+								// already closed — proceeding to temp cleanup
+							}
+							cleanupTmp();
+							if ((err as NodeJS.ErrnoException)?.code === "PREMATURE_CLOSE") {
+								throw new WorkspaceFsError(
+									400,
+									"incomplete_body",
+									"Uploaded bytes do not match Content-Length",
+								);
+							}
+							throw new WorkspaceFsError(500, "workspace_fs_error", "Raw upload failed");
+						}
+						if (uploadState.failed !== null) {
+							const failure = uploadState.failed;
+							cleanupTmp();
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
+							sendJson(res, failure.status, { error: failure.error, message: failure.message });
+							return;
+						}
+						if (writtenBytes !== contentLength) {
+							cleanupTmp();
+							sendJson(res, 400, {
+								error: "incomplete_body",
+								message: "Uploaded bytes do not match Content-Length",
+							});
+							return;
+						}
+						try {
+							const tmpStat = nodeFs.lstatSync(tmpPath);
+							if (tmpStat.isSymbolicLink()) {
+								cleanupTmp();
+								throw new WorkspaceFsError(
+									403,
+									"symlink_escape_forbidden",
+									"Writing through symlinks is forbidden",
+								);
+							}
+						} catch (err: unknown) {
+							if (err instanceof WorkspaceFsError) throw err;
+							cleanupTmp();
+							throw err;
+						}
+						nodeFs.renameSync(tmpPath, target);
+						recordAudit({
+							event: writeAction,
+							method,
+							path: pathname,
+							status: 200,
+							requestId: reqId,
+							detail: { path: rel, bytes: writtenBytes },
+						});
+						sendJson(res, 200, { ok: true });
+						return;
+					}
 					let body: Record<string, unknown>;
 					try {
 						body = await readJsonBody(req, MAX_FS_WRITE_BODY_BYTES);
@@ -1217,16 +1524,8 @@ export async function createBridgeServer(
 						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
 						return;
 					}
-					const normalizedRel = rel.replace(/\\/g, "/").replace(/^\.\/+/, "");
-					const isShellInternalStateWrite =
-						!isAgentFs &&
-						!normalizedRel.includes("..") &&
-						(normalizedRel.startsWith("naia-adk/.ax/") ||
-							normalizedRel.startsWith("naia-adk/conversations/") ||
-							normalizedRel.startsWith("naia-adk/naia-settings/") ||
-							normalizedRel.startsWith("naia-settings/"));
 					if (
-						!isShellInternalStateWrite &&
+						!isShellInternalStateWrite(rel, isAgentFs) &&
 						!(await checkFsApproval(
 							isAgentFs ? "agent_fs_write" : "fs_write",
 							`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
@@ -1833,7 +2132,7 @@ export async function createBridgeServer(
 					{
 						allowExec: options.allowExec,
 						workspaceAllow,
-						workspaceDir: options.workspaceDir,
+						workspaceDir: effectiveWorkspaceDir,
 						auditLogPath: options.auditLogPath,
 						env: options.env,
 						spawnImpl: options.spawnImpl,

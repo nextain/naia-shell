@@ -17,7 +17,8 @@ import {
 	parseNvaManifest,
 	resolveNvaAssetPath,
 } from "../nva";
-import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
+import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
+import { getWebFs } from "./web-fs";
 import {
 	hasParentDirectorySegment,
 	isBenignWebSettingsListError,
@@ -74,22 +75,18 @@ function normalizeArchiveEntryPath(rawName: string): string | null {
 	return parts.join("/");
 }
 
-async function openOpfsDirectory(
-	parts: readonly string[],
-): Promise<FileSystemDirectoryHandle | null> {
-	if (
-		typeof navigator === "undefined" ||
-		typeof navigator.storage?.getDirectory !== "function"
-	) {
-		return null;
-	}
+async function openAdkRelDir(parts: readonly string[]): Promise<string | null> {
+	const rel = webAdkOpfsPath(parts.join("/"));
+	const fs = getWebFs();
 	try {
-		const originRoot = await navigator.storage.getDirectory();
-		let dir = await originRoot.getDirectoryHandle(WEB_ADK_OPFS_DIR);
-		for (const part of parts) {
-			dir = await dir.getDirectoryHandle(part);
+		if (typeof fs.listItems === "function") {
+			// Probe via listing: missing and empty directories both yield no
+			// entries, and both mean "nothing to list" for every caller.
+			await fs.listItems(rel);
+		} else if (!(await fs.exists(rel))) {
+			return null;
 		}
-		return dir;
+		return rel;
 	} catch (error) {
 		// 폴더가 없을 때만 null. 권한·용량 오류는 호출자가 목록·선택을
 		// 보존하고 원인을 표시할 수 있도록 그대로 던진다.
@@ -112,26 +109,23 @@ async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
  */
 export async function listWebUploadedNvaModels(): Promise<string[]> {
 	if (isKioskDemo()) return [];
-	const dir = await openOpfsDirectory(["naia-settings", "nva-files"]);
-	if (!dir) return [];
-	const found: string[] = [];
+	const relDir = await openAdkRelDir(["naia-settings", "nva-files"]);
+	if (!relDir) return [];
+	let items: Array<{ name: string; kind: "file" | "directory" }>;
 	try {
-		const iterable = dir as FileSystemDirectoryHandle & {
-			values(): AsyncIterable<FileSystemHandle>;
-		};
-		for await (const entry of iterable.values()) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.kind === "file" && /\.nva$/i.test(entry.name)) {
-				found.push(entry.name);
-			} else if (entry.kind === "directory") {
-				found.push(entry.name);
-			}
-		}
+		items = (await getWebFs().listItems?.(relDir)) ?? [];
 	} catch (error) {
 		if (isBenignWebSettingsListError(error)) return [];
 		throw error;
 	}
-	found.sort((a, b) => a.localeCompare(b));
+	const found = items
+		.filter((entry) => {
+			if (entry.name.startsWith(".")) return false;
+			if (entry.kind === "file") return /\.nva$/i.test(entry.name);
+			return entry.kind === "directory";
+		})
+		.map((entry) => entry.name)
+		.sort((a, b) => a.localeCompare(b));
 	return found;
 }
 
@@ -376,39 +370,44 @@ async function findUploadedNvaFile(
 	const trimmed = nvaModel.trim();
 	if (!trimmed || hasParentDirectorySegment(trimmed)) return null;
 
-	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
-		const parts = splitWebAdkPath(trimmed);
-		if (!parts || parts.length < 2) return null;
-		const dir = await openOpfsDirectory(parts.slice(0, -1));
-		if (!dir) return null;
+	const readNvaBytes = async (relPath: string): Promise<Uint8Array | null> => {
 		try {
-			const handle = await dir.getFileHandle(parts[parts.length - 1]);
-			return { file: await handle.getFile(), bundleDir: trimmed };
+			return (await getWebFs().readBytes?.(relPath)) ?? null;
 		} catch (error) {
 			if (isNotFoundError(error)) return null;
 			throw error;
 		}
+	};
+	const toNvaFile = (bytes: Uint8Array, leaf: string): File => {
+		const buffer = new ArrayBuffer(bytes.byteLength);
+		new Uint8Array(buffer).set(bytes);
+		return new File([buffer], leaf, { type: "application/zip" });
+	};
+
+	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
+		const parts = splitWebAdkPath(trimmed);
+		if (!parts || parts.length < 2) return null;
+		const bytes = await readNvaBytes(parts.join("/"));
+		if (!bytes) return null;
+		return { file: toNvaFile(bytes, parts[parts.length - 1]), bundleDir: trimmed };
 	}
 
 	const segments = trimmed.split(/[/\\]/).filter(Boolean);
 	const leaf = segments.at(-1) ?? "";
 	if (!leaf || leaf === "." || leaf === "..") return null;
 
-	const nvaDir = await openOpfsDirectory(["naia-settings", "nva-files"]);
-	if (!nvaDir) return null;
+	const nvaRelDir = await openAdkRelDir(["naia-settings", "nva-files"]);
+	if (!nvaRelDir) return null;
 
 	const candidates = /\.nva$/i.test(leaf) ? [leaf] : [leaf, `${leaf}.nva`];
 	for (const candidate of candidates) {
 		if (!/\.nva$/i.test(candidate)) continue;
-		try {
-			const handle = await nvaDir.getFileHandle(candidate);
-			return {
-				file: await handle.getFile(),
-				bundleDir: `${WEB_NVA_FILES_DIR}/${candidate}`,
-			};
-		} catch (error) {
-			if (!isNotFoundError(error)) throw error;
-		}
+		const bytes = await readNvaBytes(`${nvaRelDir}/${candidate}`);
+		if (!bytes) continue;
+		return {
+			file: toNvaFile(bytes, candidate),
+			bundleDir: `${WEB_NVA_FILES_DIR}/${candidate}`,
+		};
 	}
 	return null;
 }

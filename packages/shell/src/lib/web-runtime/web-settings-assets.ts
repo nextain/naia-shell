@@ -11,7 +11,8 @@
 
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
-import { WEB_ADK_PATH } from "./web-adk-path";
+import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
+import { getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 import {
 	hasParentDirectorySegment,
 	isBenignWebSettingsListError,
@@ -105,10 +106,11 @@ export function webSettingsAssetDir(kind: WebSettingsAssetKind): string {
 
 /** 이 브라우저에서 설정 자산 가져오기를 쓸 수 있는가. */
 export function isWebSettingsAssetImportSupported(): boolean {
+	if (isKioskDemo()) return false;
 	return (
-		typeof navigator !== "undefined" &&
-		typeof navigator.storage?.getDirectory === "function" &&
-		!isKioskDemo()
+		isLocalBridgeWebFsActive() ||
+		(typeof navigator !== "undefined" &&
+			typeof navigator.storage?.getDirectory === "function")
 	);
 }
 
@@ -186,13 +188,8 @@ export function canDeleteWebSettingsAsset(
 	return resolveWebNvaSelection(storedIdentifier, uploadedNvas) !== null;
 }
 
-async function backgroundDirectory(
-	create: boolean,
-): Promise<FileSystemDirectoryHandle> {
-	const root = await navigator.storage.getDirectory();
-	let directory = await root.getDirectoryHandle("naia-adk", { create });
-	directory = await directory.getDirectoryHandle("naia-settings", { create });
-	return directory.getDirectoryHandle("background", { create });
+function backgroundRelDir(): string {
+	return webAdkOpfsPath("naia-settings/background");
 }
 
 /**
@@ -201,36 +198,31 @@ async function backgroundDirectory(
  */
 export async function listWebBackgroundPaths(): Promise<string[]> {
 	if (isKioskDemo()) return [];
-	let directory: FileSystemDirectoryHandle;
+	const allowed =
+		webSettingsImportExtensions(WEB_SETTINGS_BACKGROUND_DIR) ?? [];
+	let items: Array<{ name: string; kind: "file" | "directory" }>;
 	try {
-		directory = await backgroundDirectory(false);
+		items = (await getWebFs().listItems?.(backgroundRelDir())) ?? [];
 	} catch (error) {
 		if (isBenignWebSettingsListError(error)) return [];
 		throw error;
 	}
-	const allowed =
-		webSettingsImportExtensions(WEB_SETTINGS_BACKGROUND_DIR) ?? [];
-	const names: string[] = [];
-	const iterable = directory as FileSystemDirectoryHandle & {
-		values(): AsyncIterable<FileSystemHandle>;
-	};
-	for await (const entry of iterable.values()) {
-		if (entry.kind !== "file" || entry.name.startsWith(".")) continue;
-		const lower = entry.name.toLowerCase();
-		if (!allowed.some((extension) => lower.endsWith(extension))) continue;
-		names.push(entry.name);
-	}
-	names.sort((a, b) => a.localeCompare(b));
+	const names = items
+		.filter((entry) => {
+			if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
+			return allowed.some((extension) => entry.name.toLowerCase().endsWith(extension));
+		})
+		.map((entry) => entry.name)
+		.sort((a, b) => a.localeCompare(b));
 	return names.map((name) => `${WEB_SETTINGS_BACKGROUND_DIR}/${name}`);
 }
 
-async function vrmDirectory(
-	create: boolean,
-): Promise<FileSystemDirectoryHandle> {
-	const root = await navigator.storage.getDirectory();
-	let directory = await root.getDirectoryHandle("naia-adk", { create });
-	directory = await directory.getDirectoryHandle("naia-settings", { create });
-	return directory.getDirectoryHandle("vrm-files", { create });
+function vrmRelDir(): string {
+	return webAdkOpfsPath("naia-settings/vrm-files");
+}
+
+function nvaRelDir(): string {
+	return webAdkOpfsPath("naia-settings/nva-files");
 }
 
 /**
@@ -239,25 +231,21 @@ async function vrmDirectory(
  */
 export async function listWebVrmPaths(): Promise<string[]> {
 	if (isKioskDemo()) return [];
-	let directory: FileSystemDirectoryHandle;
+	const allowed = webSettingsImportExtensions(WEB_SETTINGS_VRM_DIR) ?? [];
+	let items: Array<{ name: string; kind: "file" | "directory" }>;
 	try {
-		directory = await vrmDirectory(false);
+		items = (await getWebFs().listItems?.(vrmRelDir())) ?? [];
 	} catch (error) {
 		if (isBenignWebSettingsListError(error)) return [];
 		throw error;
 	}
-	const allowed = webSettingsImportExtensions(WEB_SETTINGS_VRM_DIR) ?? [];
-	const names: string[] = [];
-	const iterable = directory as FileSystemDirectoryHandle & {
-		values(): AsyncIterable<FileSystemHandle>;
-	};
-	for await (const entry of iterable.values()) {
-		if (entry.kind !== "file" || entry.name.startsWith(".")) continue;
-		const lower = entry.name.toLowerCase();
-		if (!allowed.some((extension) => lower.endsWith(extension))) continue;
-		names.push(entry.name);
-	}
-	names.sort((a, b) => a.localeCompare(b));
+	const names = items
+		.filter((entry) => {
+			if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
+			return allowed.some((extension) => entry.name.toLowerCase().endsWith(extension));
+		})
+		.map((entry) => entry.name)
+		.sort((a, b) => a.localeCompare(b));
 	return names.map((name) => `${WEB_SETTINGS_VRM_DIR}/${name}`);
 }
 
@@ -498,13 +486,8 @@ export async function importWebSettingsAsset(
 		}
 	}
 	try {
-		// 탐색기 함수는 OPFS 최상위 폴더가 이미 있다고 본다. 설정 첫 올리기가
-		// 빈 브라우저에서도 되도록 부모 폴더를 여기서 만든다.
-		const root = await navigator.storage.getDirectory();
-		let parent = await root.getDirectoryHandle("naia-adk", { create: true });
-		parent = await parent.getDirectoryHandle("naia-settings", { create: true });
-		await parent.getDirectoryHandle(kind, { create: true });
-		return await importWebWorkspaceFile({ path: directory, directory: null }, file);
+		// 탐색기 함수가 부모 폴더까지 만든다. 설정 첫 올리기가 빈 저장소에서도 된다.
+		return await importWebWorkspaceFile({ path: directory }, file);
 	} catch (error) {
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
 			throw new WebSettingsAssetImportError("quota");
@@ -575,15 +558,10 @@ export async function removeWebSettingsAsset(path: string): Promise<void> {
 	) {
 		throw new WebSettingsAssetImportError("unsupported", `Invalid asset name: ${name}`);
 	}
-	const parts =
-		directory === WEB_SETTINGS_BACKGROUND_DIR
-			? (["naia-adk", "naia-settings", "background"] as const)
-			: (["naia-adk", "naia-settings", "nva-files"] as const);
+	const relDir =
+		directory === WEB_SETTINGS_BACKGROUND_DIR ? backgroundRelDir() : nvaRelDir();
 	try {
-		const root = await navigator.storage.getDirectory();
-		let dir = await root.getDirectoryHandle(parts[0]);
-		for (const part of parts.slice(1)) dir = await dir.getDirectoryHandle(part);
-		await dir.removeEntry(name);
+		await getWebFs().removeFile?.(`${relDir}/${name}`);
 	} catch (error) {
 		if (isNotFoundError(error)) return;
 		throw error;

@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+	isLocalBridgeWebFsActive,
+	subscribeLocalBridgeWebFs,
+} from "../lib/web-runtime/web-fs";
 import { getAdkPath } from "../lib/adk-store";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
 import { t } from "../lib/i18n";
@@ -136,6 +140,11 @@ export function LocalBridgeSettingsSection({
 		LocalBridgeAdapterInfo[]
 	>([]);
 	const [pairCode, setPairCode] = useState("");
+	const bridgeActive = useSyncExternalStore(
+		subscribeLocalBridgeWebFs,
+		isLocalBridgeWebFsActive,
+		isLocalBridgeWebFsActive,
+	);
 	const [paired, setPaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
 	);
@@ -964,6 +973,22 @@ export function LocalBridgeSettingsSection({
 						{paired ? "페어링됨" : "미연결"}
 						{statusMessage ? ` · ${statusMessage}` : ""}
 					</div>
+					{(viewMode === "full" || viewMode === "connection-only") &&
+						paired &&
+						bridgeActive && (
+							<div className="settings-field">
+								<button
+									type="button"
+									className="btn-secondary"
+									data-testid="local-bridge-sync-coming-soon"
+									data-track-id="settings.local-bridge.sync-coming-soon"
+									disabled
+									title={t("localBridge.syncComingSoonDesc")}
+								>
+									{t("localBridge.syncButton")} · {t("localBridge.syncComingSoon")}
+								</button>
+							</div>
+						)}
 					{paired &&
 						capabilities &&
 						(capabilities.exec ||

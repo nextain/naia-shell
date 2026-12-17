@@ -15,6 +15,10 @@ import {
 	importWebWorkspaceFile,
 	openWebWorkspaceImportRoot,
 } from "../../../lib/web-runtime/web-workspace-files";
+import {
+	createMemoryWebFs,
+	setWebFsForTests,
+} from "../../../lib/web-runtime/web-fs";
 import WebWorkspace, {
 	isVisibleWebWorkspaceEntry,
 	sortWebWorkspaceEntries,
@@ -29,80 +33,40 @@ describe("web workspace path", () => {
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
 		resetWebAdkStatusForTests();
+		setWebFsForTests(null);
 	});
 
-	function installImportStorage(
-		files: Map<string, File>,
-		temporary = new Map<string, File>(),
-	) {
-		let failWrite = false;
-		function mockDirectory(directoryName: string, contents: Map<string, File>) {
-			const directory = {
-				kind: "directory",
-				name: directoryName,
-				async *values() {
-					for (const name of contents.keys()) yield { kind: "file", name };
-				},
-				isSameEntry: async (candidate: unknown) => candidate === directory,
-				async getFileHandle(name: string, options?: { create?: boolean }) {
-					if (!contents.has(name) && !options?.create)
-						throw new DOMException("Missing file", "NotFoundError");
-					return {
-						getFile: async () => contents.get(name),
-						createWritable: async () => ({
-							write: async (file: File) => {
-								contents.set(name, file);
-								if (failWrite)
-									throw new DOMException("Storage full", "QuotaExceededError");
-							},
-							close: async () => {},
-							abort: async () => {},
-						}),
-						move: async (destination: unknown, nextName: string) => {
-							expect(destination).toBe(work);
-							files.set(nextName, contents.get(name)!);
-							contents.delete(name);
-						},
-					};
-				},
-				removeEntry: async (name: string) => {
-					contents.delete(name);
-				},
-			};
-			return directory;
-		}
-		const work = mockDirectory("work", files);
-		const projects = mockDirectory("projects", new Map());
-		const staging = mockDirectory("naia-workspace-import-staging", temporary);
-		const workspace = {
-			getDirectoryHandle: async (name: string) =>
-				name === "projects" ? projects : work,
-			async *values() {
-				yield work;
+	async function installImportStorage(files: Record<string, string>) {
+		let failWrite: Error | null = null;
+		const memory = createMemoryWebFs();
+		const wrapped = {
+			...memory,
+			async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
+				if (failWrite) throw failWrite;
+				return memory.writeBytes(path, data);
 			},
 		};
+		setWebFsForTests(wrapped);
+		// The explorer readiness probe only needs storage to exist; all
+		// file I/O goes through the memory WebFs above.
 		vi.stubGlobal("navigator", {
-			storage: {
-				getDirectory: async () => ({
-					getDirectoryHandle: async (name: string) =>
-						name === staging.name ? staging : workspace,
-				}),
-			},
-			locks: { request: async (_name: string, task: () => unknown) => task() },
+			storage: { getDirectory: async () => ({}) },
 		});
+		for (const [path, text] of Object.entries(files)) {
+			await memory.writeBytes(`naia-adk/work/${path}`, text);
+		}
 		setWebAdkStatus({ phase: "ready" });
 		return {
-			failWrite: () => { failWrite = true; },
-			allowWrite: () => { failWrite = false; },
+			failWrite: () => { failWrite = new DOMException("Storage full", "QuotaExceededError"); },
+			allowWrite: () => { failWrite = null; },
+			snapshot: () => memory.snapshot(),
 		};
 	}
 
 	it("auto-selects work/ as the default import root, uses 업로드/Upload label, removes standalone choose-folder/write-note buttons, and preserves a same-name file", async () => {
 		await setLocale("ko");
-		const original = new File(["original"], "회의.txt");
 		const incoming = new File(["new"], "회의.txt");
-		const files = new Map([["회의.txt", original]]);
-		installImportStorage(files);
+		await installImportStorage({ "회의.txt": "original" });
 		const { container } = render(<WebWorkspace />);
 
 		expect(screen.queryByRole("button", { name: "작업 폴더 선택" })).toBeNull();
@@ -117,8 +81,8 @@ describe("web workspace path", () => {
 			target: { files: [incoming] },
 		});
 		expect(await screen.findByRole("button", { name: /회의 \(2\)\.txt/ })).toBeVisible();
-		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의.txt")).toBe(original);
-		expect(await getWebWorkspaceFile("opfs://naia-adk/work/회의 (2).txt")).toBe(incoming);
+		expect(await (await getWebWorkspaceFile("opfs://naia-adk/work/회의.txt")).text()).toBe("original");
+		expect(await (await getWebWorkspaceFile("opfs://naia-adk/work/회의 (2).txt")).text()).toBe("new");
 
 		await setLocale("en");
 		expect(t("webExplorer.importFile")).toBe("Upload");
@@ -135,77 +99,57 @@ describe("web workspace path", () => {
 	});
 
 	it("keeps existing data after a failed work-folder write and blocks other destinations", async () => {
-		const original = new File(["original"], "memo.txt");
 		const leftover = "12a34b56-2080-4000-8000-123456789000";
-		const userFile = new File(["old"], `.naia-workspace-import-${leftover}`);
-		const files = new Map([
-			["memo.txt", original],
-			[userFile.name, userFile],
-			[leftover, new File(["also a user file"], leftover)],
-		]);
-		const before = [...files.entries()];
-		const stagedFiles = new Map([[leftover, new File(["partial"], leftover)]]);
-		const storage = installImportStorage(files, stagedFiles);
+		const userFileName = `.naia-workspace-import-${leftover}`;
+		const storage = await installImportStorage({
+			"memo.txt": "original",
+			[userFileName]: "old",
+			[leftover]: "also a user file",
+		});
+		const before = storage.snapshot();
 		const target = await openWebWorkspaceImportRoot();
 		const incoming = new File(["new"], "memo.txt");
-		expect(isVisibleWebWorkspaceEntry(userFile.name, "opfs://naia-adk/work")).toBe(true);
-		expect(await getWebWorkspaceFile(`opfs://naia-adk/work/${userFile.name}`)).toBe(userFile);
+		expect(isVisibleWebWorkspaceEntry(userFileName, "opfs://naia-adk/work")).toBe(true);
+		expect(await (await getWebWorkspaceFile(`opfs://naia-adk/work/${userFileName}`)).text()).toBe("old");
 		await expect(
 			importWebWorkspaceFile({ ...target, path: "opfs://naia-adk/naia-settings" }, incoming),
 		).rejects.toMatchObject({ name: "InvalidCharacterError" });
-		await expect(
-			importWebWorkspaceFile({ ...target, directory: { ...target.directory } }, incoming),
-		).rejects.toMatchObject({ name: "NotFoundError" });
 		storage.failWrite();
 		await expect(importWebWorkspaceFile(target, incoming)).rejects.toMatchObject({
 			name: "QuotaExceededError",
 		});
-		expect([...files.entries()]).toEqual(before);
-		expect(stagedFiles.size).toBe(0);
+		expect(storage.snapshot()).toEqual(before);
 	});
 
 	it("R34 refreshes an open bgm-musics folder when music is added and removed", async () => {
 		await setLocale("ko");
-		let songPresent = false;
-		const music = {
-			name: "bgm-musics",
-			kind: "directory",
-			async *values() {
-				if (songPresent) yield { name: "새 노래.wav", kind: "file" };
-			},
-		};
-		const settings = {
-			name: "naia-settings",
-			kind: "directory",
-			async *values() {
-				if (songPresent) yield music;
-			},
-			async getDirectoryHandle() {
-				if (!songPresent) throw new DOMException("Missing directory", "NotFoundError");
-				return music;
-			},
-		};
-		const workspace = {
-			getDirectoryHandle: async () => settings,
-			async *values() { yield settings; },
-		};
-		vi.stubGlobal("navigator", {
-			storage: {
-				getDirectory: async () => ({ getDirectoryHandle: async () => workspace }),
-			},
-		});
-		setWebAdkStatus({ phase: "ready" });
+		await installImportStorage({});
+		const { getWebFs } = await import("../../../lib/web-runtime/web-fs");
 		render(<WebWorkspace />);
 		fireEvent.click(await screen.findByText("📁 naia-settings"));
 		fireEvent.click(await screen.findByText("📁 bgm-musics"));
 		expect(await screen.findByText(/아직 음악이 없습니다/)).toBeVisible();
 
-		songPresent = true;
+		await getWebFs().writeBytes("naia-adk/naia-settings/bgm-musics/새 노래.wav", "audio");
 		act(() => { window.dispatchEvent(new Event(WEB_BGM_MUSIC_CHANGED_EVENT)); });
 		expect(await screen.findByRole("button", { name: /새 노래\.wav/ })).toBeVisible();
-		songPresent = false;
+		await getWebFs().removeFile?.("naia-adk/naia-settings/bgm-musics/새 노래.wav");
 		act(() => { window.dispatchEvent(new Event(WEB_BGM_MUSIC_CHANGED_EVENT)); });
 		expect(await screen.findByText(/아직 음악이 없습니다/)).toBeVisible();
+	});
+
+	it("surfaces a stale import target as a NotFoundError", async () => {
+		await installImportStorage({});
+		const memory = createMemoryWebFs();
+		setWebFsForTests({
+			...memory,
+			ensureDir: async () => {
+				throw new DOMException("import target gone", "NotFoundError");
+			},
+		});
+		await expect(
+			importWebWorkspaceFile({ path: "opfs://naia-adk/work" }, new File(["x"], "a.txt")),
+		).rejects.toMatchObject({ name: "NotFoundError" });
 	});
 
 	it("shows the configured browser workspace path", () => {
@@ -397,62 +341,9 @@ describe("web workspace path", () => {
 		expect(localStorage.getItem("naia:railCollapsed")).toBe("true");
 	});
 
-	it("R17 imports an .nva file into work/ even without FileSystemFileHandle.move and shows binary preview instead of text editor", async () => {
+	it("R17 imports an .nva file into work/ through the path-based WebFs and shows binary preview instead of text editor", async () => {
 		await setLocale("ko");
-		const files = new Map<string, File>();
-		const stagingFiles = new Map<string, File>();
-		function mockDirWithoutMove(
-			directoryName: string,
-			contents: Map<string, File>,
-		) {
-			const directory = {
-				kind: "directory",
-				name: directoryName,
-				async *values() {
-					for (const name of contents.keys()) yield { kind: "file", name };
-				},
-				isSameEntry: async (candidate: unknown) => candidate === directory,
-				async getFileHandle(name: string, options?: { create?: boolean }) {
-					if (!contents.has(name) && !options?.create)
-						throw new DOMException("Missing file", "NotFoundError");
-					return {
-						getFile: async () => contents.get(name),
-						createWritable: async () => ({
-							write: async (file: File) => {
-								contents.set(name, file);
-							},
-							close: async () => {},
-							abort: async () => {},
-						}),
-					};
-				},
-				removeEntry: async (name: string) => {
-					contents.delete(name);
-				},
-			};
-			return directory;
-		}
-		const work = mockDirWithoutMove("work", files);
-		const staging = mockDirWithoutMove(
-			"naia-workspace-import-staging",
-			stagingFiles,
-		);
-		const workspace = {
-			getDirectoryHandle: async () => work,
-			async *values() {
-				yield work;
-			},
-		};
-		vi.stubGlobal("navigator", {
-			storage: {
-				getDirectory: async () => ({
-					getDirectoryHandle: async (name: string) =>
-						name === staging.name ? staging : workspace,
-				}),
-			},
-			locks: { request: async (_name: string, task: () => unknown) => task() },
-		});
-		setWebAdkStatus({ phase: "ready" });
+		await installImportStorage({});
 
 		const nvaIncoming = new File(["PK\x03\x04binary-nva"], "내 아바타.nva", {
 			type: "application/zip",
@@ -472,10 +363,9 @@ describe("web workspace path", () => {
 			name: /내 아바타\.nva/,
 		});
 		expect(uploadedRow).toBeVisible();
-		expect(stagingFiles.size).toBe(0);
-		expect(await getWebWorkspaceFile("opfs://naia-adk/work/내 아바타.nva")).toBe(
-			nvaIncoming,
-		);
+		const stored = await getWebWorkspaceFile("opfs://naia-adk/work/내 아바타.nva");
+		expect(stored.name).toBe("내 아바타.nva");
+		expect(await stored.text()).toBe("PK\x03\x04binary-nva");
 
 		fireEvent.click(uploadedRow);
 		expect(await screen.findByText(/미리 볼 수 없습니다/)).toBeVisible();

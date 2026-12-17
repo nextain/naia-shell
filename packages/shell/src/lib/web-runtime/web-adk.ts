@@ -18,6 +18,7 @@ import {
 	type WebAdkStatus,
 } from "./web-adk-status";
 import type { WebFs } from "./web-fs";
+import { isLocalBridgeWebFsActive } from "./web-fs";
 
 export function decodeBase64ToBytes(base64: string): Uint8Array {
 	const binary = atob(base64);
@@ -242,6 +243,13 @@ export async function checkWebAdkStartup(
 		(!marker && agentsMdExists);
 
 	if (isExistingWorkspace) {
+		// Bridge mode never auto-provisions into the user's PC workspace:
+		// treat the existing space as ready with zero writes. Explicit user
+		// action (installDefaultWebAdk) still provisions on demand.
+		if (isLocalBridgeWebFsActive()) {
+			setWebAdkStatus({ phase: "ready" });
+			return getWebAdkStatus();
+		}
 		setWebAdkStatus({ phase: "installing", done: 0, total: 0 });
 		const result = await provisionWebAdk({
 			fs,

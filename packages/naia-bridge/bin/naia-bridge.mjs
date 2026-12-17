@@ -219,16 +219,19 @@ async function main() {
 		stateDir: opts.stateDir,
 		fileName: "lease.json",
 	});
-	const turnHooks = createTurnMemoryHooks({
-		memoryStore: createFileMemoryStore({ stateDir: opts.stateDir }),
-	});
 	// R14: without --workspace-allow, use (and create) the default Documents/Naia folder.
 	const ws = resolveEffectiveWorkspaceAllow(opts.workspaceAllow);
 	opts.workspaceAllow = ws.workspaceAllow;
+	const effectiveWorkspace = opts.workspaceAllow[0];
+	const turnHooks = createTurnMemoryHooks({
+		memoryStore: createFileMemoryStore({ stateDir: effectiveWorkspace }),
+	});
 	const handle = await createBridgeServer({
 		host: opts.host,
 		port: opts.port,
 		stateDir: opts.stateDir,
+		workspaceDir: effectiveWorkspace,
+		mcpStateDir: effectiveWorkspace,
 		workspaceAllow: opts.workspaceAllow,
 		sshAllow: opts.sshAllow,
 		extraAllowedOrigins: opts.originAllow,

@@ -1,6 +1,6 @@
 {
   "name": "@nextain/naia-bridge",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": false,
   "type": "module",
   "description": "Local bridge daemon for naia-shell (subscription CLI, local-openai, SSH)",
@@ -9,7 +9,8 @@
   },
   "files": [
     "bin",
-    "dist"
+    "dist",
+    "README.md"
   ],
   "engines": {
     "node": ">=22"
@@ -36,5 +37,11 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nextain/naia-shell.git",
+    "directory": "packages/naia-bridge"
   }
 }

@@ -12,11 +12,15 @@ describe("browser workspace file access", () => {
 		const adk = { getDirectoryHandle: vi.fn().mockResolvedValue(nested) };
 		const root = { getDirectoryHandle: vi.fn().mockResolvedValue(adk) };
 		vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
-		expect(await getWebWorkspaceFile("opfs://naia-adk/docs/test.txt")).toBe(
-			file,
-		);
-		expect(root.getDirectoryHandle).toHaveBeenCalledWith("naia-adk");
-		expect(adk.getDirectoryHandle).toHaveBeenCalledWith("docs");
+		const loaded = await getWebWorkspaceFile("opfs://naia-adk/docs/test.txt");
+		expect(loaded.name).toBe("test.txt");
+		expect(await loaded.text()).toBe("hello");
+		expect(root.getDirectoryHandle).toHaveBeenCalledWith("naia-adk", {
+			create: false,
+		});
+		expect(adk.getDirectoryHandle).toHaveBeenCalledWith("docs", {
+			create: false,
+		});
 	});
 
 	it.each([

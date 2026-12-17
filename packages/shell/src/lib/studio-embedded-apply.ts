@@ -5,7 +5,8 @@ import {
 	type StudioNvaApplyRequest,
 	isStudioNvaApplyRequest,
 } from "./studio-nva-apply-request";
-import { WEB_ADK_OPFS_DIR, webAdkOpfsPath } from "./web-runtime/web-adk-path";
+import { webAdkOpfsPath } from "./web-runtime/web-adk-path";
+import { getWebFs } from "./web-runtime/web-fs";
 import { isWebMode } from "./web-runtime/web-assets";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-runtime/web-nva-archive";
 
@@ -381,25 +382,9 @@ async function defaultWriteOpfsNva(
 	fileName: string,
 	bytes: Uint8Array,
 ): Promise<void> {
-	if (
-		typeof navigator === "undefined" ||
-		typeof navigator.storage?.getDirectory !== "function"
-	) {
-		throw new Error("opfs_unavailable");
-	}
-	const originRoot = await navigator.storage.getDirectory();
-	let dir = await originRoot.getDirectoryHandle(WEB_ADK_OPFS_DIR, {
-		create: true,
-	});
-	dir = await dir.getDirectoryHandle("naia-settings", { create: true });
-	dir = await dir.getDirectoryHandle("nva-files", { create: true });
-	const fileHandle = await dir.getFileHandle(fileName, { create: true });
-	const writable = await fileHandle.createWritable();
-	try {
-		await writable.write(bytes as BufferSource);
-	} finally {
-		await writable.close();
-	}
+	const fs = getWebFs();
+	await fs.ensureDir(webAdkOpfsPath("naia-settings/nva-files"));
+	await fs.writeBytes(webAdkOpfsPath(`naia-settings/nva-files/${fileName}`), bytes);
 }
 
 async function defaultBindWebAvatar(modelName: string): Promise<void> {
@@ -669,31 +654,11 @@ async function defaultWriteOpfsBackground(
 	fileName: string,
 	bytes: Uint8Array,
 ): Promise<void> {
-	if (
-		typeof navigator === "undefined" ||
-		typeof navigator.storage?.getDirectory !== "function"
-	) {
-		throw new Error("opfs_unavailable");
-	}
-	const root = await navigator.storage.getDirectory();
-	const adkDir = await root.getDirectoryHandle("naia-adk", { create: true });
-	const settingsDir = await adkDir.getDirectoryHandle("naia-settings", {
-		create: true,
-	});
-	const bgDir = await settingsDir.getDirectoryHandle("background", {
-		create: true,
-	});
-	const fileHandle = await bgDir.getFileHandle(fileName, { create: true });
-	const writable = await fileHandle.createWritable();
+	const fs = getWebFs();
+	await fs.ensureDir(webAdkOpfsPath("naia-settings/background"));
 	const copy = new Uint8Array(bytes.byteLength);
 	copy.set(bytes);
-	try {
-		await writable.write(copy);
-		await writable.close();
-	} catch (error) {
-		await writable.abort?.().catch(() => {});
-		throw error;
-	}
+	await fs.writeBytes(webAdkOpfsPath(`naia-settings/background/${fileName}`), copy);
 }
 
 /**

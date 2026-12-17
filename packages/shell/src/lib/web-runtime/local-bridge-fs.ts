@@ -7,6 +7,7 @@ import {
 	resolveBridgeFetch,
 } from "./local-bridge-client";
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
+import { resolveWorkspaceMimeType } from "./web-mime";
 import type { WebFs } from "./web-fs";
 import { getWebFs } from "./web-fs";
 
@@ -108,6 +109,31 @@ function normBridgeDirPath(path: string): string {
 	return norm;
 }
 
+const RELAY_MAX_RAW_BYTES = 16 * 1024 * 1024;
+const RAW_THRESHOLD_BYTES = 1 * 1024 * 1024;
+
+function resolveTransportMode(): "http" | "relay" {
+	try {
+		return loadLocalBridgeConfig().transportMode === "relay" ? "relay" : "http";
+	} catch {
+		return "http";
+	}
+}
+
+/** Copy-on-alias: fetch/relay bodies must not reference a pooled ArrayBuffer. */
+function toCleanUint8Array(view: Uint8Array): Uint8Array<ArrayBuffer> {
+	if (
+		view.byteOffset === 0 &&
+		view.buffer instanceof ArrayBuffer &&
+		view.buffer.byteLength === view.byteLength
+	) {
+		return view as Uint8Array<ArrayBuffer>;
+	}
+	const copy = new Uint8Array(new ArrayBuffer(view.byteLength));
+	copy.set(view);
+	return copy;
+}
+
 /**
  * WebFs implementation backed by a paired local `naia-bridge` server (`/v1/fs/*`).
  * Replaces the 10GB browser OPFS sandbox with the user's local PC workspace folder.
@@ -180,17 +206,70 @@ export function createLocalBridgeWebFs(
 
 		async readBytes(path: string): Promise<Uint8Array | null> {
 			const norm = normBridgeFilePath(path);
-			const res = await callBridge<{ found: boolean; dataBase64?: string }>(
-				`/v1/fs/read?path=${encodeURIComponent(norm)}`,
+			const token = getToken();
+			if (!token) {
+				throw new Error("local_bridge_unpaired");
+			}
+			const rawRes = await resolveBridgeFetch(fetchFn, { token })(
+				`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw`,
+				{ headers: { Authorization: `Bearer ${token}` } },
 			);
-			if (!res.found || typeof res.dataBase64 !== "string") return null;
-			return base64ToBytes(res.dataBase64);
+			if (rawRes.status === 404) return null;
+			if (rawRes.ok) {
+				const contentType = rawRes.headers.get("content-type") ?? "";
+				if (contentType.includes("application/octet-stream")) {
+					return new Uint8Array(await rawRes.arrayBuffer());
+				}
+				const json = (await rawRes.json()) as { found: boolean; dataBase64?: string };
+				if (!json.found || typeof json.dataBase64 !== "string") return null;
+				return base64ToBytes(json.dataBase64);
+			}
+			throw new Error(`local_bridge_fs_http_${rawRes.status}`);
 		},
 
 		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
 			const norm = normBridgeFilePath(path);
-			const bytes =
-				typeof data === "string" ? new TextEncoder().encode(data) : data;
+			const bytes = toCleanUint8Array(
+				typeof data === "string" ? new TextEncoder().encode(data) : data,
+			);
+			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_MAX_RAW_BYTES) {
+				throw new Error("local_bridge_relay_file_too_large");
+			}
+			if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
+				const token = getToken();
+				if (!token) {
+					throw new Error("local_bridge_unpaired");
+				}
+				const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
+				const res = await fetchWithLocalBridgeApproval(
+					`${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}`,
+					{
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${token}`,
+							"Content-Type": "application/octet-stream",
+						},
+						body: bytes,
+					},
+					{
+						fetchImpl: effectiveFetch,
+						onApprovalRequired:
+							opts.onApprovalRequired ??
+							createDefaultBridgeApprovalHandler({
+								baseUrl: getBaseUrl(),
+								token,
+								fetchImpl: effectiveFetch,
+							}),
+					},
+				);
+				if (res.status === 202) {
+					throw new Error("local_bridge_fs_approval_required");
+				}
+				if (!res.ok) {
+					throw new Error(`local_bridge_fs_http_${res.status}`);
+				}
+				return;
+			}
 			await callBridge<{ ok: boolean }>("/v1/fs/write", {
 				method: "POST",
 				body: { path: norm, dataBase64: bytesToBase64(bytes) },
@@ -261,9 +340,12 @@ export async function readBridgeWorkspaceFile(path: string): Promise<File> {
 		throw new Error("web_workspace_invalid_path");
 	}
 	const parts = relative.split("/");
+	const fileName = parts[parts.length - 1];
 	const bytes = await getWebFs().readBytes?.(relative);
 	if (!bytes) throw new DOMException("File not found", "NotFoundError");
 	const buffer = new ArrayBuffer(bytes.byteLength);
 	new Uint8Array(buffer).set(bytes);
-	return new File([buffer], parts[parts.length - 1]);
+	return new File([buffer], fileName, { type: resolveWorkspaceMimeType(fileName) });
 }
+
+export { resolveWorkspaceMimeType };

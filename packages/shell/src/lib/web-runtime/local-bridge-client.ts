@@ -20,12 +20,7 @@ import {
 	setVivariSessionState,
 } from "./vivari-session-monitor";
 import { isMasWebCore, isWebMode } from "./web-assets";
-import {
-	type WebFs,
-	getOpfsWebFs,
-	getWebFs,
-	isLocalBridgeWebFsActive,
-} from "./web-fs";
+import { type WebFs, getWebFs } from "./web-fs";
 import {
 	appendWebConversationMessages,
 	resolveWebConversationsDir,
@@ -1369,11 +1364,7 @@ export function createLocalBridgeAgent(
 	const getToken = deps.getToken ?? getLocalBridgeToken;
 	const fetchImpl = deps.fetchImpl ?? fetch;
 	const resolveConversationFs = () =>
-		deps.getFs
-			? deps.getFs()
-			: isLocalBridgeWebFsActive()
-				? getOpfsWebFs()
-				: getWebFs();
+		deps.getFs ? deps.getFs() : getWebFs();
 	const resolveConversationsDirFn =
 		deps.resolveConversationsDir ?? resolveWebConversationsDir;
 	const activeControllers = new Map<string, AbortController>();

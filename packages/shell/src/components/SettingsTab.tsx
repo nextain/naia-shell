@@ -358,6 +358,7 @@ import {
 } from "../lib/tts/webgpu-voxcpm2";
 import { useWebModelStatus } from "./WebModelStatusBar";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
+import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 import { WEB_ADK_PATH } from "../lib/web-runtime/web-adk-path";
 import { isNotFoundError } from "../lib/web-runtime/web-adk-policy";
 import {
@@ -4572,12 +4573,21 @@ export function SettingsTab() {
 		next?.focus();
 	}
 
-	// Load VRM list from naia-settings
+	// Load VRM list from naia-settings (and refresh on asset/FS switches)
 	useEffect(() => {
-		listNaiaAssets("vrm-files").then((paths) => {
-			const vrms = paths.filter((p) => p.toLowerCase().endsWith(".vrm"));
-			setNaiaVrms(vrms);
-		});
+		const refreshVrfs = () => {
+			listNaiaAssets("vrm-files").then((paths) => {
+				const vrms = paths.filter((p) => p.toLowerCase().endsWith(".vrm"));
+				setNaiaVrms(vrms);
+			});
+		};
+		refreshVrfs();
+		const unsubscribeFs = subscribeLocalBridgeWebFs(refreshVrfs);
+		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, refreshVrfs);
+		return () => {
+			unsubscribeFs();
+			window.removeEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, refreshVrfs);
+		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
@@ -4612,8 +4622,10 @@ export function SettingsTab() {
 		};
 		refreshBgs();
 		if (!isWebMode() || typeof window === "undefined") return;
+		const unsubscribeFs = subscribeLocalBridgeWebFs(refreshBgs);
 		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, refreshBgs);
 		return () => {
+			unsubscribeFs();
 			window.removeEventListener(
 				WEB_SETTINGS_ASSETS_CHANGED_EVENT,
 				refreshBgs,
@@ -4650,8 +4662,10 @@ export function SettingsTab() {
 		};
 		refreshNvas();
 		if (!isWebMode() || typeof window === "undefined") return;
+		const unsubscribeFs = subscribeLocalBridgeWebFs(refreshNvas);
 		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, refreshNvas);
 		return () => {
+			unsubscribeFs();
 			window.removeEventListener(
 				WEB_SETTINGS_ASSETS_CHANGED_EVENT,
 				refreshNvas,

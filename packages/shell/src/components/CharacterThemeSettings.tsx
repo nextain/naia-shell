@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
+import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
 import { useChatStore } from "../stores/chat";
 import {
 	MAX_CARD_FILE_BYTES,
@@ -184,6 +186,23 @@ export function CharacterThemeSettings({
 	// 기본 페르소나 → 캐릭터 카드(접힘) → 테마(접힘) 순서. 첫 사용자는 펼치지 않는다.
 	const [cardOpen, setCardOpen] = useState(false);
 	const [themeOpen, setThemeOpen] = useState(false);
+	// FS 전환·설정 에셋 변경·config 재하이드레이션에 테마·카드 목록을 다시 읽는다.
+	useEffect(() => {
+		const resyncFromConfig = (): void => {
+			const latest = loadConfig();
+			setLibrary(readCharacterLibrary(latest?.uiPreferences?.b2cCardLibrary));
+			setThemes(readCharacterThemes(latest?.uiPreferences?.b2cNvaThemes));
+		};
+		const unsubscribe = subscribeLocalBridgeWebFs(resyncFromConfig);
+		window.addEventListener("naia-config-changed", resyncFromConfig);
+		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, resyncFromConfig);
+		return () => {
+			unsubscribe();
+			window.removeEventListener("naia-config-changed", resyncFromConfig);
+			window.removeEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, resyncFromConfig);
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
 	const themeFileInputRef = useRef<HTMLInputElement>(null);
 	const themeSectionRef = useRef<HTMLDetailsElement>(null);
 
