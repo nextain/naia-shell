@@ -84,8 +84,8 @@ through the local bridge, with memory and knowledge tools served over MCP:
 
 ```bash
 # live from npm (verified 0.1.2 / 0.1.0) — no clone needed
-npx -y @nextain/naia-bridge --workspace-allow ./naia-workspace --allow-exec
-# pnpm path: pnpm dlx @nextain/naia-bridge@0.1.2 --workspace-allow ./naia-workspace --allow-exec
+npx -y @nextain/naia-bridge --allow-exec
+# pnpm path: pnpm dlx @nextain/naia-bridge --allow-exec
 
 npx -y @nextain/naia-mcp
 ```
@@ -95,7 +95,7 @@ npx -y @nextain/naia-mcp
 - Claude Code: runs through Bridge approval cards (PreToolUse) for each action, with no extra OS sandbox. Host Bash actions run after user approval once `--allow-exec` is set.
 - Codex: runs inside the `-s workspace-write` OS sandbox by default. OS process control outside the workspace (for example closing the browser) stays blocked by default.
 - AGY: uses non-interactive `stream-json` execution. External permissions apply only when the user passes `--allow-auto-approve` explicitly.
-- Run mode: a bare `npx @nextain/naia-bridge` run starts in safe read-only mode. Add `--workspace-allow ./naia-workspace --allow-exec` for workspace plus CLI execution.
+- Run mode: a bare `npx @nextain/naia-bridge` run starts in safe read-only mode. Add `--allow-exec` for CLI execution. The workspace defaults to `Documents/Naia` in 0.1.2; pass `--workspace-allow <dir>` only for a custom folder.
 - Roadmap (`0.1.3`): empty-folder auto-seed, pairing deep link with browser auto-open (`--no-open` opts out), default-on `persistToken` reconnect, and mobile-PC sync in preparation.
 
 `naia-bridge` connects subscription CLIs, local OpenAI-compatible endpoints,
