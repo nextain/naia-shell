@@ -62,18 +62,17 @@ export interface LocalBridgeSettingsSectionProps {
 type LocalBridgeExecutionMode = "local" | "remote-ssh";
 type LocalAiEngineAdapter = LocalBridgeAdapter;
 
-export const MANUAL_BRIDGE_RUN_CMD = "npx @nextain/naia-bridge";
+export const MANUAL_BRIDGE_RUN_CMD = "npx -y @nextain/naia-bridge --allow-exec";
 
-const MAS_SANDBOX_NOTICE =
-	"macOS App Store 샌드박스 환경에서는 터미널에서 naia-bridge를 직접 실행한 뒤 아래 6자리 코드로 연결하세요.";
-
-const EXECUTION_MODE_OPTIONS: Array<{
+function getExecutionModeOptions(): Array<{
 	id: LocalBridgeExecutionMode;
 	label: string;
-}> = [
-	{ id: "local", label: "로컬 PC (이 컴퓨터)" },
-	{ id: "remote-ssh", label: "원격 서버 (SSH)" },
-];
+}> {
+	return [
+		{ id: "local", label: t("localBridge.executionModeLocal") },
+		{ id: "remote-ssh", label: t("localBridge.executionModeRemote") },
+	];
+}
 
 function getDefaultAiEngineOptions(): Array<{ id: string; label: string }> {
 	return [
@@ -410,7 +409,7 @@ export function LocalBridgeSettingsSection({
 				onStatus: setStatusMessage,
 			});
 			onBridgeActivated?.();
-			setStatusMessage("내장 브리지 시작 및 페어링 완료");
+			setStatusMessage(t("localBridge.statusDesktopStartComplete"));
 		} finally {
 			setBusy(false);
 		}
@@ -443,7 +442,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			deactivateLocalBridgeEngine();
 			onBridgeDeactivated?.();
-			setStatusMessage("내장 브리지 중지됨");
+			setStatusMessage(t("localBridge.statusDesktopStopped"));
 		} finally {
 			setBusy(false);
 		}
@@ -463,7 +462,7 @@ export function LocalBridgeSettingsSection({
 				setDynamicAdapters(res.adapters);
 			}
 			if (!res.ok) {
-				setStatusMessage(res.error ?? "연결 실패");
+				setStatusMessage(res.error ?? t("localBridge.statusProbeFailedFallback"));
 			}
 		} finally {
 			setBusy(false);
@@ -494,9 +493,9 @@ export function LocalBridgeSettingsSection({
 					onStatus: setStatusMessage,
 				});
 				onBridgeActivated?.();
-				setStatusMessage("페어링 완료 · 로컬 브릿지 두뇌 활성화됨");
+				setStatusMessage(t("localBridge.statusPairComplete"));
 			} else {
-				setStatusMessage(res.error ?? "페어링 실패");
+				setStatusMessage(res.error ?? t("localBridge.statusPairFailedFallback"));
 			}
 		} finally {
 			setBusy(false);
@@ -516,7 +515,7 @@ export function LocalBridgeSettingsSection({
 			setEnabled(false);
 			deactivateLocalBridgeEngine();
 			onBridgeDeactivated?.();
-			setStatusMessage("연결 해제됨");
+			setStatusMessage(t("localBridge.statusUnpaired"));
 		} finally {
 			setBusy(false);
 		}
@@ -543,9 +542,7 @@ export function LocalBridgeSettingsSection({
 			const clipboard =
 				typeof navigator !== "undefined" ? navigator.clipboard : undefined;
 			if (!clipboard || typeof clipboard.writeText !== "function") {
-				setStatusMessage(
-					"클립보드 복사를 지원하지 않는 환경입니다. 명령어를 직접 복사해 주세요.",
-				);
+				setStatusMessage(t("localBridge.clipboardUnsupported"));
 				return;
 			}
 			await clipboard.writeText(MANUAL_BRIDGE_RUN_CMD);
@@ -557,9 +554,7 @@ export function LocalBridgeSettingsSection({
 				setCopiedManual(false);
 			}, 2000);
 		} catch {
-			setStatusMessage(
-				"클립보드 복사에 실패했습니다. 명령어를 직접 복사해 주세요.",
-			);
+			setStatusMessage(t("localBridge.clipboardFailed"));
 		}
 	};
 
@@ -587,7 +582,7 @@ export function LocalBridgeSettingsSection({
 		>
 			{!embeddedInBrain && (
 				<div className="settings-section-divider">
-					<span>로컬 브릿지 (NAIA Bridge)</span>
+					<span>{t("localBridge.sectionTitle")}</span>
 				</div>
 			)}
 
@@ -595,7 +590,10 @@ export function LocalBridgeSettingsSection({
 				<div className="settings-field" data-testid="local-bridge-brain-status">
 					<div className="settings-row">
 						<span className="settings-hint">
-							브릿지 상태: {paired ? "연결됨 (페어링 완료)" : "미연결"}
+							{t("localBridge.brainStatusLabel")}{" "}
+							{paired
+								? t("localBridge.brainStatusConnected")
+								: t("localBridge.brainStatusUnconnected")}
 							{config.baseUrl ? ` · ${config.baseUrl}` : ""}
 						</span>
 						{onOpenConnectionSettings && (
@@ -605,7 +603,7 @@ export function LocalBridgeSettingsSection({
 								data-testid="local-bridge-open-general-btn"
 								onClick={onOpenConnectionSettings}
 							>
-								일반 탭에서 브릿지 연결·관리
+								{t("localBridge.openGeneralTab")}
 							</button>
 						)}
 					</div>
@@ -622,7 +620,7 @@ export function LocalBridgeSettingsSection({
 					className="local-bridge-step-title"
 					data-testid="local-bridge-step-1"
 				>
-					1단계 · 브리지 실행
+					{t("localBridge.step1Title")}
 				</div>
 
 				{desktopAvailable ? (
@@ -638,7 +636,7 @@ export function LocalBridgeSettingsSection({
 								disabled={busy || externalLoopbackRequired}
 								onClick={() => void handleDesktopStartAndPair()}
 							>
-								내장 브리지 시작 및 자동 페어링
+								{t("localBridge.desktopStart")}
 							</button>
 							<button
 								type="button"
@@ -647,7 +645,7 @@ export function LocalBridgeSettingsSection({
 								disabled={busy}
 								onClick={() => void handleDesktopStop()}
 							>
-								내장 브리지 중지
+								{t("localBridge.desktopStop")}
 							</button>
 						</div>
 						{!externalLoopbackRequired && (
@@ -715,7 +713,7 @@ export function LocalBridgeSettingsSection({
 								className="settings-hint"
 								data-testid="local-bridge-mas-notice"
 							>
-								{MAS_SANDBOX_NOTICE}
+								{t("localBridge.masSandboxNotice")}
 							</div>
 						)}
 						{desktopSnapshot?.running && desktopSnapshot.port && (
@@ -723,8 +721,10 @@ export function LocalBridgeSettingsSection({
 								className="settings-hint"
 								data-testid="local-bridge-desktop-status"
 							>
-								내장 브리지 실행 중 ({desktopSnapshot.host ?? "127.0.0.1"}:
-								{desktopSnapshot.port})
+								{t("localBridge.desktopRunning", {
+									host: desktopSnapshot.host ?? "127.0.0.1",
+									port: String(desktopSnapshot.port),
+								})}
 							</div>
 						)}
 					</div>
@@ -733,16 +733,15 @@ export function LocalBridgeSettingsSection({
 						className="local-bridge-desktop-card"
 						data-testid="local-bridge-desktop-download-note"
 					>
-						<strong>권장: 데스크톱 Naia 앱 내장 브리지 (자동 페어링)</strong>
+						<strong>{t("localBridge.desktopRecommendTitle")}</strong>
 						<div>
-							데스크톱 Naia 앱에는 자동 페어링 내장 브리지가 포함되어 있어 별도
-							터미널 실행 없이 바로 연결할 수 있습니다.{" "}
+							{t("localBridge.desktopRecommendBody")}{" "}
 							<a
 								href={naiaWebUrl("download", NAIA_WEB_BASE_URL)}
 								target="_blank"
 								rel="noopener noreferrer"
 							>
-								데스크톱 앱 다운로드
+								{t("localBridge.desktopDownload")}
 							</a>
 						</div>
 					</div>
@@ -757,7 +756,7 @@ export function LocalBridgeSettingsSection({
 						aria-controls="local-bridge-manual-panel"
 						onClick={() => setManualOpen((prev) => !prev)}
 					>
-						<span>터미널에서 직접 실행하기 (수동 실행 · Node 22+)</span>
+						<span>{t("localBridge.manualToggle")}</span>
 						<span aria-hidden="true">{manualOpen ? "▾" : "▸"}</span>
 					</button>
 					{manualOpen && (
@@ -767,8 +766,9 @@ export function LocalBridgeSettingsSection({
 							data-testid="local-bridge-manual-panel"
 						>
 							<div className="settings-hint">
-								아래 명령을 터미널에서 실행한 뒤 출력되는 6자리{" "}
-								<strong>Pairing code</strong>를 아래 2단계 입력란에 넣으세요.
+								{t("localBridge.manualHelpPrefix")}{" "}
+								<strong>Pairing code</strong>
+								{t("localBridge.manualHelpSuffix")}
 							</div>
 							<div className="local-bridge-code-block">
 								<div className="local-bridge-code-header">
@@ -781,7 +781,9 @@ export function LocalBridgeSettingsSection({
 										data-testid="local-bridge-copy-manual-btn"
 										onClick={() => void handleCopyManualCommand()}
 									>
-										{copiedManual ? "복사됨" : "복사"}
+										{copiedManual
+											? t("localBridge.copied")
+											: t("localBridge.copy")}
 									</button>
 								</div>
 								<pre className="local-bridge-code-pre">
@@ -794,12 +796,11 @@ export function LocalBridgeSettingsSection({
 								className="settings-hint"
 								data-testid="local-bridge-npm-permission-note"
 							>
-								macOS·Linux에서 전역 설치(npm i -g) 시 권한 오류(EACCES)가
-								나면 sudo 없이 이렇게 설치하세요:{" "}
-								<code>npm i -g --prefix ~/.local naia-bridge.tgz</code> 뒤{" "}
-								<code>export PATH=&quot;$HOME/.local/bin:$PATH&quot;</code>{" "}
-								(zsh는 ~/.zshrc에 추가). Windows는 기존 안내 그대로
-								사용하세요.
+								{t("localBridge.manualGlobalLead")}{" "}
+								<code>npm i -g @nextain/naia-bridge</code>{" "}
+								{t("localBridge.manualGlobalMid")}{" "}
+								<code>Documents/Naia</code>{" "}
+								{t("localBridge.manualGlobalSuffix")}
 							</div>
 							<div
 								className="settings-hint"
@@ -812,8 +813,7 @@ export function LocalBridgeSettingsSection({
 				</div>
 
 				<div className="settings-hint" data-testid="local-bridge-browser-notice">
-					웹 브라우저에서는 Chromium(Chrome/Edge) 또는 Firefox 환경의 로컬
-					연결(127.0.0.1)을 권장합니다.
+					{t("localBridge.browserNotice")}
 				</div>
 			</div>
 
@@ -822,7 +822,7 @@ export function LocalBridgeSettingsSection({
 					className="local-bridge-step-title"
 					data-testid="local-bridge-step-2"
 				>
-					2단계 · 연결 및 페어링
+					{t("localBridge.step2Title")}
 				</div>
 
 				<div className="settings-field">
@@ -901,7 +901,7 @@ export function LocalBridgeSettingsSection({
 				)}
 
 				<div className="settings-field">
-					<label htmlFor="local-bridge-url">브리지 주소</label>
+					<label htmlFor="local-bridge-url">{t("localBridge.bridgeUrlLabel")}</label>
 					<div className="settings-row">
 						<input
 							id="local-bridge-url"
@@ -918,7 +918,7 @@ export function LocalBridgeSettingsSection({
 							disabled={busy}
 							onClick={() => void handleProbe()}
 						>
-							연결 확인
+							{t("localBridge.probeButton")}
 						</button>
 					</div>
 					{health && (
@@ -927,8 +927,15 @@ export function LocalBridgeSettingsSection({
 							data-testid="local-bridge-health-status"
 						>
 							{health.ok
-								? `연결됨${health.version ? ` (v${health.version})` : ""}`
-								: `연결되지 않음: ${health.error ?? "응답 없음"}`}
+								? health.version
+									? t("localBridge.healthConnectedVersion", {
+											version: health.version,
+										})
+									: t("localBridge.healthConnected")
+								: t("localBridge.healthDisconnected", {
+										error:
+											health.error ?? t("localBridge.healthNoResponse"),
+									})}
 						</div>
 					)}
 					{health?.ok && health.adapters && health.adapters.length > 0 && (
@@ -938,7 +945,10 @@ export function LocalBridgeSettingsSection({
 						>
 							{health.adapters.map((item) => (
 								<li key={item.id}>
-									{item.id}: {item.available ? "사용 가능" : "미설치"}
+									{item.id}:{" "}
+									{item.available
+										? t("localBridge.adapterAvailable")
+										: t("localBridge.adapterNotInstalled")}
 								</li>
 							))}
 						</ul>
@@ -946,7 +956,7 @@ export function LocalBridgeSettingsSection({
 				</div>
 
 				<div className="settings-field">
-					<label htmlFor="local-bridge-pair-code">6자리 페어링 코드</label>
+					<label htmlFor="local-bridge-pair-code">{t("localBridge.pairCodeLabel")}</label>
 					<div className="settings-row">
 						<input
 							id="local-bridge-pair-code"
@@ -965,7 +975,7 @@ export function LocalBridgeSettingsSection({
 							disabled={busy || pairCode.trim().length === 0}
 							onClick={() => void handlePair()}
 						>
-							연결
+							{t("localBridge.pairButton")}
 						</button>
 						<button
 							type="button"
@@ -974,14 +984,16 @@ export function LocalBridgeSettingsSection({
 							disabled={busy}
 							onClick={() => void handleRevoke()}
 						>
-							연결 해제
+							{t("localBridge.revokeButton")}
 						</button>
 					</div>
 					<div className="settings-hint" data-testid="local-bridge-pair-help">
 						{t("localBridge.pairHelp")}
 					</div>
 					<div className="settings-hint" data-testid="local-bridge-pair-status">
-						{paired ? "페어링됨" : "미연결"}
+						{paired
+							? t("localBridge.pairStatusPaired")
+							: t("localBridge.brainStatusUnconnected")}
 						{statusMessage ? ` · ${statusMessage}` : ""}
 					</div>
 					{(viewMode === "full" || viewMode === "connection-only") &&
@@ -1011,29 +1023,37 @@ export function LocalBridgeSettingsSection({
 							>
 								{capabilities.exec && (
 									<li>
-										로컬 명령 실행(exec):{" "}
+										{t("localBridge.execLabel")}{" "}
 										{capabilities.exec.enabled
-											? `활성${capabilities.exec.workspaceRoot ? ` (${capabilities.exec.workspaceRoot})` : ""}`
-											: "비활성 (--allow-exec 필요)"}
+											? capabilities.exec.workspaceRoot
+												? t("localBridge.execActiveWithRoot", {
+														root: capabilities.exec.workspaceRoot,
+													})
+												: t("localBridge.execActive")
+											: t("localBridge.execInactive")}
 									</li>
 								)}
 								{capabilities.llmProviders.length > 0 && (
 									<li>
-										로컬 LLM:{" "}
+										{t("localBridge.llmLabel")}{" "}
 										{capabilities.llmProviders
 											.filter((p) => p.reachable)
 											.map((p) => `${p.name}(${p.models.length})`)
-											.join(", ") || "감지된 로컬 서버 없음"}
+											.join(", ") || t("localBridge.llmNone")}
 									</li>
 								)}
 								{capabilities.browser && (
 									<li>
-										브라우저 제어(CDP):{" "}
+										{t("localBridge.browserLabel")}{" "}
 										{!capabilities.browser.enabled
-											? "비활성 (--allow-browser 필요)"
+											? t("localBridge.browserInactive")
 											: capabilities.browser.reachable
-												? `연결됨${capabilities.browser.browser ? ` (${capabilities.browser.browser})` : ""}`
-												: "활성 (브라우저 디버그 포트 미응답)"}
+												? capabilities.browser.browser
+													? t("localBridge.browserConnectedWithName", {
+															browser: capabilities.browser.browser,
+														})
+													: t("localBridge.browserConnected")
+												: t("localBridge.browserNoResponse")}
 									</li>
 								)}
 							</ul>
@@ -1042,7 +1062,7 @@ export function LocalBridgeSettingsSection({
 
 				<div className="settings-field settings-toggle-row">
 					<label htmlFor="local-bridge-persist-token">
-						브라우저를 닫아도 연결 유지
+						{t("localBridge.persistTokenLabel")}
 					</label>
 					<input
 						id="local-bridge-persist-token"
@@ -1066,13 +1086,13 @@ export function LocalBridgeSettingsSection({
 					data-testid="local-bridge-step-3"
 				>
 					{viewMode === "brain-only"
-						? "실행 위치 및 AI 엔진 선택"
-						: "3단계 · 실행 위치 및 AI 엔진 선택"}
+						? t("localBridge.brainOnlyTitle")
+						: t("localBridge.step3Title")}
 				</div>
 
 				<div className="settings-field">
 					<label htmlFor="local-bridge-execution-mode">
-						실행 위치 / 연결 방식
+						{t("localBridge.executionModeLabel")}
 					</label>
 					<select
 						id="local-bridge-execution-mode"
@@ -1084,7 +1104,7 @@ export function LocalBridgeSettingsSection({
 							)
 						}
 					>
-						{EXECUTION_MODE_OPTIONS.map((opt) => (
+						{getExecutionModeOptions().map((opt) => (
 							<option key={opt.id} value={opt.id}>
 								{opt.label}
 							</option>
@@ -1096,7 +1116,7 @@ export function LocalBridgeSettingsSection({
 					<>
 						<div className="settings-field">
 							<label htmlFor="local-bridge-adapter">
-								AI 에이전트 / 두뇌 엔진
+								{t("localBridge.adapterLabel")}
 							</label>
 							<select
 								id="local-bridge-adapter"
@@ -1145,7 +1165,7 @@ export function LocalBridgeSettingsSection({
 						{config.adapter === "local-openai" && (
 							<div className="settings-field">
 								<label htmlFor="local-bridge-endpoint">
-									로컬 OpenAI 엔드포인트
+									{t("localBridge.endpointLabel")}
 								</label>
 								<input
 									id="local-bridge-endpoint"
@@ -1159,7 +1179,7 @@ export function LocalBridgeSettingsSection({
 						)}
 
 						<div className="settings-field">
-							<label htmlFor="local-bridge-model">모델 설정</label>
+							<label htmlFor="local-bridge-model">{t("localBridge.modelLabel")}</label>
 							{(() => {
 								const adapterKey = (
 									config.adapter === "ssh" ? "agy" : config.adapter
@@ -1169,8 +1189,8 @@ export function LocalBridgeSettingsSection({
 									value: "",
 						label:
 							adapterKey === "opencode"
-								? "OpenCode 기본 설정 이용"
-								: "기본 모델 (자동)",
+								? t("localBridge.modelDefaultOpencode")
+								: t("localBridge.modelDefaultAuto"),
 								};
 								const presets =
 									liveModels.length > 0
@@ -1212,7 +1232,9 @@ export function LocalBridgeSettingsSection({
 													{opt.label}
 												</option>
 											))}
-											<option value={CUSTOM_MODEL_SENTINEL}>직접 입력...</option>
+											<option value={CUSTOM_MODEL_SENTINEL}>
+												{t("localBridge.customModelOption")}
+											</option>
 										</select>
 										{selectVal === CUSTOM_MODEL_SENTINEL && (
 											<input
@@ -1222,7 +1244,8 @@ export function LocalBridgeSettingsSection({
 												value={config.model ?? ""}
 												onChange={(e) => updateConfig({ model: e.target.value })}
 												placeholder={
-													MODEL_PLACEHOLDERS[adapterKey] ?? "모델 이름"
+													MODEL_PLACEHOLDERS[adapterKey] ??
+													t("localBridge.modelNamePlaceholder")
 												}
 											/>
 										)}
@@ -1236,7 +1259,7 @@ export function LocalBridgeSettingsSection({
 				{executionMode === "remote-ssh" && (
 					<div className="settings-field">
 						<label htmlFor="local-bridge-ssh-target">
-							SSH 대상 (user@host)
+							{t("localBridge.sshTargetLabel")}
 						</label>
 						<input
 							id="local-bridge-ssh-target"
@@ -1254,7 +1277,7 @@ export function LocalBridgeSettingsSection({
 					data-testid="local-bridge-tts-cost-note"
 					style={{ fontSize: "12px", opacity: 0.85 }}
 				>
-					브리지 대화의 음성 읽기는 게이트웨이 TTS로 처리되어 크레딧이 차감될 수 있습니다.
+					{t("localBridge.ttsCostNote")}
 				</div>
 
 				{paired && hardware && (
@@ -1273,7 +1296,7 @@ export function LocalBridgeSettingsSection({
 						}}
 					>
 						<div style={{ fontWeight: 600, fontSize: "12px" }}>
-							호스트 GPU ({hardware.gpuCount}개 감지) · 로컬 음성 (VoxCPM2)
+							{t("localBridge.gpuHeader", { count: hardware.gpuCount })}
 						</div>
 						{hardware.gpus.length > 0 ? (
 							<ul
@@ -1287,15 +1310,18 @@ export function LocalBridgeSettingsSection({
 							>
 								{hardware.gpus.map((gpu) => (
 									<li key={gpu.index}>
-										GPU {gpu.index}: {gpu.name} (여유{" "}
-										{(gpu.memoryFreeMb / 1024).toFixed(1)} /{" "}
-										{(gpu.memoryTotalMb / 1024).toFixed(1)} GB)
+										{t("localBridge.gpuItem", {
+											index: gpu.index,
+											name: gpu.name,
+											freeGb: (gpu.memoryFreeMb / 1024).toFixed(1),
+											totalGb: (gpu.memoryTotalMb / 1024).toFixed(1),
+										})}
 									</li>
 								))}
 							</ul>
 						) : (
 							<div style={{ fontSize: "12px", opacity: 0.75 }}>
-								NVIDIA GPU 미감지 (CPU / Apple Silicon 모드)
+								{t("localBridge.noGpu")}
 							</div>
 						)}
 
@@ -1309,7 +1335,7 @@ export function LocalBridgeSettingsSection({
 								data-testid="local-bridge-multi-gpu-selects"
 							>
 								<label style={{ fontSize: "12px" }}>
-									로컬 LLM GPU
+									{t("localBridge.llmGpuLabel")}
 									<select
 										data-testid="local-bridge-llm-gpu-select"
 										value={
@@ -1350,7 +1376,7 @@ export function LocalBridgeSettingsSection({
 											}
 										}}
 									>
-										<option value="">자동</option>
+										<option value="">{t("localBridge.autoOption")}</option>
 										{hardware.gpus.map((g) => (
 											<option key={g.index} value={String(g.index)}>
 												GPU {g.index} ({g.name})
@@ -1359,7 +1385,7 @@ export function LocalBridgeSettingsSection({
 									</select>
 								</label>
 								<label style={{ fontSize: "12px" }}>
-									로컬 음성(VoxCPM2) GPU
+									{t("localBridge.voiceGpuLabel")}
 									<select
 										data-testid="local-bridge-voice-gpu-select"
 										value={
@@ -1376,7 +1402,7 @@ export function LocalBridgeSettingsSection({
 											})
 										}
 									>
-										<option value="">자동</option>
+										<option value="">{t("localBridge.autoOption")}</option>
 										{hardware.gpus.map((g) => (
 											<option key={g.index} value={String(g.index)}>
 												GPU {g.index} ({g.name})
@@ -1389,9 +1415,13 @@ export function LocalBridgeSettingsSection({
 
 						<div className="settings-toggle-row" style={{ fontSize: "12px" }}>
 							<label htmlFor="local-bridge-voice-toggle">
-								브리지 경유 로컬 음성(VoxCPM2) 사용{" "}
+								{t("localBridge.voiceToggleLabel")}{" "}
 								<span style={{ opacity: 0.75 }}>
-									({hardware.voiceEngine.ttsReady ? "실행 중" : "미실행"})
+									(
+									{hardware.voiceEngine.ttsReady
+										? t("localBridge.voiceRunning")
+										: t("localBridge.voiceStopped")}
+									)
 								</span>
 							</label>
 							<input
@@ -1410,7 +1440,7 @@ export function LocalBridgeSettingsSection({
 				{viewMode !== "brain-only" && (
 					<div className="settings-field settings-toggle-row">
 						<label htmlFor="local-bridge-enable-toggle">
-							로컬 브릿지 엔진 사용
+							{t("localBridge.enableToggleLabel")}
 						</label>
 						<input
 							id="local-bridge-enable-toggle"

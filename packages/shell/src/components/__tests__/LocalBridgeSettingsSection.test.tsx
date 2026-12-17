@@ -206,6 +206,7 @@ describe("LocalBridgeSettingsSection", () => {
 	});
 
 	it("renders verified local run guide without unpublished @naia/bridge commands, supports collapsible toggle, copy, and Korean labels", async () => {
+		await setLocale("ko");
 		const writeTextMock = vi.fn().mockResolvedValue(undefined);
 		Object.defineProperty(navigator, "clipboard", {
 			value: { writeText: writeTextMock },
@@ -244,7 +245,7 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
 		expect(screen.getByTestId("local-bridge-manual-panel")).toBeTruthy();
 
-		const expectedCmd = "npx @nextain/naia-bridge";
+		const expectedCmd = "npx -y @nextain/naia-bridge --allow-exec";
 		const codeEl = screen.getByTestId("local-bridge-manual-cmd");
 		expect(codeEl.textContent).toBe(expectedCmd);
 
@@ -273,25 +274,26 @@ describe("LocalBridgeSettingsSection", () => {
 
 		const cmdText = screen.getByTestId("local-bridge-manual-cmd").textContent ?? "";
 
-		expect(MANUAL_BRIDGE_RUN_CMD).toBe("npx @nextain/naia-bridge");
+		expect(MANUAL_BRIDGE_RUN_CMD).toBe("npx -y @nextain/naia-bridge --allow-exec");
 		expect(MANUAL_BRIDGE_RUN_CMD).not.toContain("&&");
 		expect(cmdText).not.toContain("&&");
-		expect(cmdText).toBe("npx @nextain/naia-bridge");
+		expect(cmdText).toBe("npx -y @nextain/naia-bridge --allow-exec");
 	});
 
-	it("shows sudo-less EACCES fallback for macOS/Linux and keeps Windows guidance", () => {
+	it("shows global-install fallback with default workspace and keeps Windows guidance", async () => {
+		await setLocale("ko");
 		render(<LocalBridgeSettingsSection />);
 		fireEvent.click(screen.getByTestId("local-bridge-manual-toggle"));
 
 		const note = screen.getByTestId("local-bridge-npm-permission-note");
-		expect(note.textContent).toContain("EACCES");
-		expect(note.textContent).toContain("--prefix");
-		expect(note.textContent).toContain("sudo 없이");
-		expect(note.textContent).toMatch(/Windows.*그대로/);
+		expect(note.textContent).not.toContain("naia-bridge.tgz");
+		expect(note.textContent).toContain("npm i -g @nextain/naia-bridge");
+		expect(note.textContent).toContain("Documents/Naia");
+		expect(note.textContent).toMatch(/Windows/);
 
 		// Windows path stays a single npx command without &&
 		expect(screen.getByTestId("local-bridge-manual-cmd").textContent).toBe(
-			"npx @nextain/naia-bridge",
+			"npx -y @nextain/naia-bridge --allow-exec",
 		);
 	});
 
@@ -816,6 +818,7 @@ describe("LocalBridgeSettingsSection", () => {
 	});
 
 	it("discloses bridge-turn voice-reading credit cost in the local-bridge section (2.3)", async () => {
+		await setLocale("ko");
 		render(<LocalBridgeSettingsSection />);
 		const note = screen.getByTestId("local-bridge-tts-cost-note");
 		expect(note.textContent).toMatch(/크레딧/);

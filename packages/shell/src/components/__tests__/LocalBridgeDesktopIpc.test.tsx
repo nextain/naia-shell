@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../../lib/i18n";
 import { LocalBridgeSettingsSection } from "../LocalBridgeSettingsSection";
 import {
 	LOCAL_BRIDGE_CONFIG_KEY,
@@ -30,19 +31,21 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		localStorage.clear();
 		sessionStorage.clear();
 		clearLocalBridgeToken();
 		setLocalBridgeAgent(null);
 		setWebChatEngine("direct");
 		delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+		await setLocale("ko");
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		cleanup();
 		vi.restoreAllMocks();
 		delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+		await setLocale("en");
 	});
 
 	it("auto-starts sidecar, pairs with 6-digit code, switches engine to local-bridge, stores token in localStorage by default, and never logs pairingCode [H3, M8]", async () => {
