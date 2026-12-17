@@ -1,0 +1,140 @@
+**English** | [한국어](READMES/README.ko.md)
+
+> 참고: 이 파일이 한국어 정본 미러입니다. 영어 원문은 [README.md](../README.md)입니다.
+
+<p align="center">
+  <a href="https://youtube.com/shorts/1Hjhs5X4sh4">
+    <img src="../docs/assets/naia-trailer-thumb.jpg" alt="나이아 29초 론치 트레일러" width="720" />
+  </a>
+  <br />
+  <a href="https://youtube.com/shorts/1Hjhs5X4sh4">▶ 29초 론치 트레일러 보기</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/nextain/naia-shell/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/code-Apache--2.0-blue" /></a>
+  <a href="https://github.com/nextain/naia-shell/blob/main/CONTEXT-LICENSE"><img alt=".agents: CC-BY-SA-4.0" src="https://img.shields.io/badge/.agents-CC--BY--SA--4.0-green" /></a>
+  <a href="https://www.naia.land/ko"><img alt="라이브 웹 앱" src="https://img.shields.io/badge/live%20web%20app-www.naia.land%2Fko-2563EB" /></a>
+  <a href="https://github.com/nextain/naia-video-avatar/blob/main/docs/NAIA-FORMAT-SPEC-v1.md"><img alt=".naia 스펙" src="https://img.shields.io/badge/format-.naia%20spec-38BDF8" /></a>
+  <a href="https://x.com/Naia_Nextain"><img alt="X @Naia_Nextain" src="https://img.shields.io/badge/X-%40Naia__Nextain-black" /></a>
+  <a href="https://youtube.com/shorts/1Hjhs5X4sh4"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-NAIA-red" /></a>
+  <a href="https://discord.gg/FGYJN7auty"><img alt="Discord" src="https://img.shields.io/badge/Discord-NAIA-5865F2" /></a>
+</p>
+
+# naia-shell — 오픈소스 비주얼 에이전트 셸
+
+*말하는 아바타 그 이상 — 오픈소스 비주얼 에이전트 셸이자 로컬 우선 작업 공간입니다.
+캐릭터 카드를 3D 리깅 없이 살아 움직이는 `.nva` 아바타로 만들고, 브라우저에서
+로컬 WebLLM을 돌리고, 실제 파일·슬라이드·웹페이지로 일하거나, 내 AI 에이전트
+(Claude Code, Codex, OpenCode, Antigravity, OpenClaw, Hermes, 로컬
+OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목소리를
+달아 주세요.*
+
+Tauri/Rust 네이티브 셸이 대화 UI·음성·아바타를 그리고, 뒤에서 "뇌"
+([naia-agent](https://github.com/nextain/naia-agent))를 띄워 gRPC로 대화합니다.
+앱 코어는 헥사고날 아키텍처로 재구축되었고, 이 레포는 Naia Visual Agent 스택의
+대표 공개 표면입니다.
+
+## 나이아 vs 3D VRM 컴패니언 vs 텍스트 전용 에이전트
+
+| | **나이아 (이 레포)** | 3D VRM 컴패니언 (AIRI / Animama 방식) | 텍스트 전용 에이전트 |
+|---|---|---|---|
+| 아바타 제작 | 캐릭터 카드(`.png` / `.json` / `.charx`) → `.nva` 비디오 아바타 + `.naia` 테마. VRM/Live2D/블렌더 리깅 불필요 | VRM/Live2D 모델 + 리깅 작업 | 없음 — 텍스트 전용 |
+| 립싱크 | 사전 생성 발화 아틀라스 기반 브라우저 실시간 립싱크 재생(`.nva`) | 실시간 VRM 입 모양 모프 | 없음 |
+| 실행 환경 | 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 Tauri 데스크톱 셸 | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
+| 에이전트·작업 공간 | 내장 파일 탐색기, 문서/슬라이드 도구, 정적 웹 게시(`p.naia.land`)에 더해 `naia-bridge`(구독 CLI / 로컬 OpenAI / SSH)와 `naia-mcp`(메모리·지식 MCP 서버) | 채팅 + TTS 오버레이 | 도구로 파일 처리, 얼굴·목소리 없음 |
+
+## 이 모노레포에 오늘 들어 있는 것 (`v0.2.6`)
+
+| 패키지 | 설명 |
+|---|---|
+| `packages/shell` (`naia-shell`) | 웹 + Tauri 데스크톱 비주얼 셸 — 채팅 UI, 아바타, 음성 I/O, OPFS 로컬 작업 공간 |
+| `packages/naia-bridge` (`@nextain/naia-bridge`) | 로컬 브릿지: 구독 CLI와 로컬 OpenAI 호환 엔드포인트, SSH 릴레이 — 어떤 외부 에이전트에도 얼굴과 목소리를 연결 |
+| `packages/naia-mcp` (`@nextain/naia-mcp`) | 메모리·지식 베이스 MCP 서버 (개인 네임스페이스, 브라우저 게이트 도구) |
+| `packages/character-player` (`@naia/character-player`) | 캐릭터 카드 + `.nva` 아바타용 무의존 브라우저 플레이어 |
+| `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | 환경 사이드카 (BGM) — 뇌가 죽어도 살아남음 |
+| `packages/ego-host` (`@nextain/naia-ego-host`) | 로컬 ego-host 런타임 헬퍼 |
+| `src/main` | 헥사고날 TypeScript 코어 (domain / app / ports / adapters / composition) |
+
+## 10초 만에 체험 (무설치)
+
+**https://www.naia.land/ko**(영어: **https://www.naia.land/en**)를 열거나 앱으로
+바로 **https://www.naia.land/app**에 접속하세요. 신규 가입 시 **200 Cr 무료**,
+웹 앱에서는 브라우저 안에서 로컬 WebLLM을 실행하고 파일은 로컬 OPFS에 둡니다.
+
+## 1분 만에 로컬 실행 (웹 셸)
+
+```bash
+git clone https://github.com/nextain/naia-shell.git
+cd naia-shell
+pnpm install --frozen-lockfile
+pnpm -C packages/shell run dev:web
+```
+
+출력된 로컬 URL을 브라우저에서 여세요. 순수 웹 셸이라 형제 레포가 필요 없습니다.
+`naia-agent` 뇌를 자동 빌드·연결하는 전체 Tauri 데스크톱 경로는
+[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)에 정리되어 있습니다.
+
+## 내 에이전트에 얼굴 달기 (`naia-bridge`와 `naia-mcp`)
+
+Claude Code, Codex, OpenCode, Antigravity, OpenClaw, Hermes, 로컬 OpenAI 호환
+LLM — 어떤 외부 에이전트든 로컬 브릿지로 셸의 얼굴과 목소리를 쓰고, 메모리·지식
+도구는 MCP로 받습니다.
+
+```bash
+# 소스 빌드 (npm 패키지 배포 준비 중 — 오늘의 실제 경로는 소스입니다)
+pnpm -C packages/naia-bridge run build
+node packages/naia-bridge/bin/naia-bridge.mjs --help     # Usage: naia-bridge [start] [options]
+
+pnpm -C packages/naia-mcp run build
+node packages/naia-mcp/bin/naia-mcp.mjs --help
+```
+
+`naia-bridge`는 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이를 연결하고,
+`naia-mcp`는 메모리·지식 베이스 도구를 MCP対応 에이전트에 제공합니다. 연결 UX
+자세히: [`docs/naia-shell-bridge-ux.md`](../docs/naia-shell-bridge-ux.md).
+
+## 데스크톱 Tauri 빌드와 아키텍처 (뇌 · 몸 · 환경)
+
+나이아는 세 층을 나눕니다 (SoT: [`docs/brain-body-environment.md`](../docs/brain-body-environment.md)):
+
+```text
+뇌 (naia-agent) ──gRPC──▶ 몸 (셸: 아바타 · 음성 I/O) + 환경 (사이드카: BGM · 파일 · 브라우저)
+```
+
+- **뇌** (인지): 무슨 말을 하고 어떤 도구를 쓸지 — `naia-agent`, 별도 프로세스.
+- **몸** (감각): 아바타·음성 I/O — 셸 네이티브.
+- **환경** (에이전트가 일하는 세계): 브라우저, 터미널, 작업 공간, BGM — 셸 소유 독립 사이드카.
+
+도구·BGM은 "환경" 층에 둡니다. 그래서 뇌가 죽어도 살아남고, 뇌는 의도만 보냅니다.
+뇌를 다른 런타임으로 갈아껴도 몸·환경·도메인은 그대로입니다. 전체 아키텍처
+온보딩: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). 개발 하네스 (V모델
+P01–P05, 에이전트 페어링, 서명/공증, 루트 구조 게이트):
+[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md).
+
+## 오픈소스 vs 호스티드 SaaS (명확한 경계)
+
+| | 라이선스 | 내용 |
+|---|---|---|
+| **오픈소스 (이 조직)** | `Apache-2.0` | `naia-shell` 코드 (웹·데스크톱 셸, `naia-bridge`, `naia-mcp`, `character-player`, `bgm-sidecar`), [naia-video-avatar](https://github.com/nextain/naia-video-avatar)(`.naia` v1.0 · `.nva` v0.3 공개 스펙 + 무의존 브라우저 플레이어), [naia-agent](https://github.com/nextain/naia-agent), [naia-memory](https://github.com/nextain/naia-memory), [naia-adk](https://github.com/nextain/naia-adk) |
+| AI 컨텍스트 파일 (`.agents/`, `.users/`, `AGENTS.md`) | `CC-BY-SA-4.0` ([`CONTEXT-LICENSE`](../CONTEXT-LICENSE)) | 포크의 컨텍스트 변경분도 동일 라이선스로 공유, Nextain 명시 |
+| **호스티드 SaaS (독점)** | Nextain 운영 | [www.naia.land](https://www.naia.land)의 **AI 아바타 & 테마** 생성 파이프라인, 게이트웨이, 크레딧/마켓플레이스 플랫폼 |
+
+공개 도구로 직접 `.nva` / `.naia`를 조립·재생하거나, Nextain 호스티드 **AI
+아바타 & 테마** 서비스에서 캐릭터 카드로 생성 — 파일 주인은 당신입니다.
+
+## 라이선스
+
+- **소스 코드**: Apache License 2.0 — [`LICENSE`](../LICENSE).
+- **AI 컨텍스트** (`.agents/` · `.users/` · `AGENTS.md`): CC-BY-SA 4.0 — [`CONTEXT-LICENSE`](../CONTEXT-LICENSE). 포크의 컨텍스트 변경분도 동일 라이선스로 공유하고 원작자(Nextain)를 명시해야 합니다. 오픈소스 기여 구조와 AI 협업 원칙이 모든 포크에 전파되도록 보호하기 위함입니다.
+
+기여·행동강령·보안: [`.github/`](../.github/).
+
+## 링크
+
+- **naia-agent** (뇌) — [github.com/nextain/naia-agent](https://github.com/nextain/naia-agent)
+- **naia-video-avatar** (공개 `.nva` / `.naia` 포맷 + 플레이어) — [github.com/nextain/naia-video-avatar](https://github.com/nextain/naia-video-avatar)
+- **naia-memory** (장기 기억) — [github.com/nextain/naia-memory](https://github.com/nextain/naia-memory)
+- **naia-kb-compiler** (지식 컴파일러) — [github.com/nextain/naia-kb-compiler](https://github.com/nextain/naia-kb-compiler)
+- **naia-adk** (작업 공간 스캐폴드) — [github.com/nextain/naia-adk](https://github.com/nextain/naia-adk)
+- **나이아 라이브 웹 앱** — [www.naia.land](https://www.naia.land)
+- **Nextain** — [nextain.io](https://nextain.io)
