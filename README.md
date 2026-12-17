@@ -16,6 +16,8 @@
   <a href="https://x.com/Naia_Nextain"><img alt="X @Naia_Nextain" src="https://img.shields.io/badge/X-%40Naia__Nextain-black" /></a>
   <a href="https://youtube.com/shorts/Or5rUcF_eqo"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-NAIA-red" /></a>
   <a href="https://discord.gg/FGYJN7auty"><img alt="Discord" src="https://img.shields.io/badge/Discord-NAIA-5865F2" /></a>
+  <a href="https://www.npmjs.com/package/@nextain/naia-bridge"><img alt="npm @nextain/naia-bridge" src="https://img.shields.io/npm/v/@nextain/naia-bridge" /></a>
+  <a href="https://www.npmjs.com/package/@nextain/naia-mcp"><img alt="npm @nextain/naia-mcp" src="https://img.shields.io/npm/v/@nextain/naia-mcp" /></a>
 </p>
 
 # naia-shell — Open-Source Visual Agent Shell
@@ -81,18 +83,24 @@ Hermes, or a local OpenAI-compatible LLM — can drive the shell's face and voic
 through the local bridge, with memory and knowledge tools served over MCP:
 
 ```bash
-# build from source (npm package publishing in progress — source is the real path today)
-pnpm -C packages/naia-bridge run build
-node packages/naia-bridge/bin/naia-bridge.mjs --help     # Usage: naia-bridge [start] [options]
+# live from npm (verified 0.1.2 / 0.1.0) — no clone needed
+npx -y @nextain/naia-bridge --workspace-allow ./naia-workspace --allow-exec
+# pnpm path: pnpm dlx @nextain/naia-bridge@0.1.2 --workspace-allow ./naia-workspace --allow-exec
 
-pnpm -C packages/naia-mcp run build
-node packages/naia-mcp/bin/naia-mcp.mjs --help
+npx -y @nextain/naia-mcp
 ```
 
 `naia-bridge` connects subscription CLIs, local OpenAI-compatible endpoints,
 and SSH relays; `naia-mcp` serves memory and knowledge-base tools to any
-MCP-capable agent. Pairing UX details:
-[`docs/naia-shell-bridge-ux.md`](docs/naia-shell-bridge-ux.md).
+MCP-capable agent. When connected, the web shell and your local CLI share one
+unified local `naia-adk` root on your PC (web avatar, background, BGM,
+settings, and history read and write the same folder). Try the open
+`.naia` / `.nva` files live in your browser:
+[public .naia web viewer](https://nextain.github.io/naia-video-avatar/src/main/viewer.html).
+Pairing UX details:
+[`docs/naia-shell-bridge-ux.md`](docs/naia-shell-bridge-ux.md). Building from
+source still works (`pnpm -C packages/naia-bridge run build`, then
+`node packages/naia-bridge/bin/naia-bridge.mjs --help`).
 
 ## Desktop Tauri build & architecture (Brain · Body · Environment)
 

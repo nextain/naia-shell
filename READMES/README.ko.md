@@ -18,6 +18,8 @@
   <a href="https://x.com/Naia_Nextain"><img alt="X @Naia_Nextain" src="https://img.shields.io/badge/X-%40Naia__Nextain-black" /></a>
   <a href="https://youtube.com/shorts/1Hjhs5X4sh4"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-NAIA-red" /></a>
   <a href="https://discord.gg/FGYJN7auty"><img alt="Discord" src="https://img.shields.io/badge/Discord-NAIA-5865F2" /></a>
+  <a href="https://www.npmjs.com/package/@nextain/naia-bridge"><img alt="npm @nextain/naia-bridge" src="https://img.shields.io/npm/v/@nextain/naia-bridge" /></a>
+  <a href="https://www.npmjs.com/package/@nextain/naia-mcp"><img alt="npm @nextain/naia-mcp" src="https://img.shields.io/npm/v/@nextain/naia-mcp" /></a>
 </p>
 
 # naia-shell — 오픈소스 비주얼 에이전트 셸
@@ -81,17 +83,22 @@ LLM — 어떤 외부 에이전트든 로컬 브릿지로 셸의 얼굴과 목�
 도구는 MCP로 받습니다.
 
 ```bash
-# 소스 빌드 (npm 패키지 배포 준비 중 — 오늘의 실제 경로는 소스입니다)
-pnpm -C packages/naia-bridge run build
-node packages/naia-bridge/bin/naia-bridge.mjs --help     # Usage: naia-bridge [start] [options]
+# npm 라이브 (0.1.2 / 0.1.0 실측) — 클론 없이 바로 실행
+npx -y @nextain/naia-bridge --workspace-allow ./naia-workspace --allow-exec
+# pnpm 경로: pnpm dlx @nextain/naia-bridge@0.1.2 --workspace-allow ./naia-workspace --allow-exec
 
-pnpm -C packages/naia-mcp run build
-node packages/naia-mcp/bin/naia-mcp.mjs --help
+npx -y @nextain/naia-mcp
 ```
 
 `naia-bridge`는 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이를 연결하고,
-`naia-mcp`는 메모리·지식 베이스 도구를 MCP対応 에이전트에 제공합니다. 연결 UX
-자세히: [`docs/naia-shell-bridge-ux.md`](../docs/naia-shell-bridge-ux.md).
+`naia-mcp`는 메모리·지식 베이스 도구를 MCP対応 에이전트에 제공합니다. 연결 뒤에는
+웹 셸과 로컬 CLI가 내 PC의 단일 로컬 `naia-adk` 루트를 함께 쓴다 (웹 아바타, 배경,
+BGM, 설정, 기록이 같은 폴더를 읽고 쓴다). 공개 `.naia` / `.nva` 파일은 브라우저에서
+바로 열어볼 수 있다:
+[공개 .naia 웹뷰어](https://nextain.github.io/naia-video-avatar/src/main/viewer.html).
+연결 UX 자세히: [`docs/naia-shell-bridge-ux.md`](../docs/naia-shell-bridge-ux.md).
+소스 빌드도 계속 된다 (`pnpm -C packages/naia-bridge run build` 뒤
+`node packages/naia-bridge/bin/naia-bridge.mjs --help`).
 
 ## 데스크톱 Tauri 빌드와 아키텍처 (뇌 · 몸 · 환경)
 
