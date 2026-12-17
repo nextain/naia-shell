@@ -25,7 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: 10.34.5
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -44,6 +46,10 @@ jobs:
             (cd "$pkg" && pnpm pack --pack-destination /tmp/packs)
           done
           ls /tmp/packs
+          MCP_VER=$(node -p "require('./packages/naia-mcp/package.json').version")
+          BRIDGE_VER=$(node -p "require('./packages/naia-bridge/package.json').version")
+          test -f "/tmp/packs/nextain-naia-mcp-${MCP_VER}.tgz"
+          test -f "/tmp/packs/nextain-naia-bridge-${BRIDGE_VER}.tgz"
           node -e "
             const { execSync } = require('node:child_process');
             const fs = require('node:fs');
@@ -54,6 +60,14 @@ jobs:
               }
               console.log(tgz, '->', pkg.name + '@' + pkg.version, 'clean');
             }
+            const mcpVer = require('./packages/naia-mcp/package.json').version;
+            const bridgeVer = require('./packages/naia-bridge/package.json').version;
+            const bridge = JSON.parse(execSync('tar -xOzf /tmp/packs/nextain-naia-bridge-' + bridgeVer + '.tgz package/package.json').toString());
+            const dep = bridge.dependencies && bridge.dependencies['@nextain/naia-mcp'];
+            if (dep !== mcpVer) {
+              throw new Error('expected @nextain/naia-mcp dependency ' + mcpVer + ' but got ' + dep);
+            }
+            console.log('@nextain/naia-mcp dependency pinned to', dep);
           "
       - name: Decide publish
         id: decide
@@ -74,7 +88,8 @@ jobs:
               *E404*|*"404 Not Found"*) echo "@nextain/naia-mcp@$PKG not on npm, publishing";;
               *) echo "$VIEW_OUT"; echo "npm view failed (not a 404)"; exit 1;;
             esac
-            (cd packages/naia-mcp && npm publish --tag "${{ inputs.dist_tag || 'latest' }}" --access public)
+            test -f "/tmp/packs/nextain-naia-mcp-${PKG}.tgz"
+            npm publish "/tmp/packs/nextain-naia-mcp-${PKG}.tgz" --tag "${{ inputs.dist_tag || 'latest' }}" --access public
           }
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -89,7 +104,8 @@ jobs:
               *E404*|*"404 Not Found"*) echo "@nextain/naia-bridge@$PKG not on npm, publishing";;
               *) echo "$VIEW_OUT"; echo "npm view failed (not a 404)"; exit 1;;
             esac
-            (cd packages/naia-bridge && npm publish --tag "${{ inputs.dist_tag || 'latest' }}" --access public)
+            test -f "/tmp/packs/nextain-naia-bridge-${PKG}.tgz"
+            npm publish "/tmp/packs/nextain-naia-bridge-${PKG}.tgz" --tag "${{ inputs.dist_tag || 'latest' }}" --access public
           }
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
