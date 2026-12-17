@@ -90,6 +90,14 @@ npx -y @nextain/naia-bridge --workspace-allow ./naia-workspace --allow-exec
 npx -y @nextain/naia-mcp
 ```
 
+**어댑터 권한과 샌드박스 기본값 (최소 권한 원칙):**
+
+- Claude Code: 브릿지 승인 카드(PreToolUse) 확인을 거쳐 실행하며 OS 샌드박스를 별도로 두지 않는다. 호스트 Bash 동작은 `--allow-exec` 설정 뒤 사용자 승인 뒤에 실행된다.
+- Codex: 기본값으로 `-s workspace-write` OS 샌드박스 안에서 실행된다. 작업공간 바깥 OS 프로세스 제어는 기본값에서 차단된다.
+- AGY: 비대화형 `stream-json` 실행을 사용하며, 외부 권한은 `--allow-auto-approve` 직접 전달 시에만 적용된다.
+- 실행 모드: 기본 `npx @nextain/naia-bridge` 실행은 안전한 읽기 전용 모드로 시작한다. 작업공간 연결과 CLI 실행에는 `--workspace-allow ./naia-workspace --allow-exec` 플래그를 함께 전달한다.
+- `0.1.3` 로드맵: 빈 폴더 자동 시드, 페어링 딥링크와 브라우저 자동 열기(`--no-open` 선택), `persistToken` 기본 활성화 재연결, PC-모바일 동기화 준비.
+
 `naia-bridge`는 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이를 연결하고,
 `naia-mcp`는 메모리·지식 베이스 도구를 MCP対応 에이전트에 제공합니다. 연결 뒤에는
 웹 셸과 로컬 CLI가 내 PC의 단일 로컬 `naia-adk` 루트를 함께 쓴다 (웹 아바타, 배경,
