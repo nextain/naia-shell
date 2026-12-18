@@ -419,6 +419,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		activateLocalBridgeEngine({
 			fetchImpl: vi.fn() as unknown as typeof fetch,
 		});
+		localStorage.setItem("naia-local-bridge-token", "active-token");
 		const activeAgent = getLocalBridgeAgent();
 		expect(activeAgent).not.toBeNull();
 		const status = await mod.syncWebChatEngineWithAuth({

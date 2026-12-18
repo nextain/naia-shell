@@ -403,18 +403,22 @@ export async function syncWebChatEngineWithAuth(
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs (desktop & mobile).
 	if (readStored() === "local-bridge") {
-		if (getLocalBridgeAgent() && Boolean(readLocalBridgeTokenFast())) {
+		const hasToken = () => Boolean(readLocalBridgeTokenFast());
+		if (getLocalBridgeAgent() && hasToken()) {
 			return "ready";
 		}
-		await hydrateStoredLocalBridge(readStored, deps);
-		if (getLocalBridgeAgent() && getWebChatEngine() === "local-bridge") {
+		const hydrated = await hydrateStoredLocalBridge(readStored, deps);
+		if (
+			hydrated === "ready" &&
+			(getLocalBridgeAgent() || Boolean(deps?.restoreLocalBridge))
+		) {
 			return "ready";
 		}
 		// Pairing may complete while a boot probe is in flight. Keep the live
 		// bridge authoritative even if that stale probe reports failure.
 		if (
 			getLocalBridgeAgent() &&
-			(Boolean(deps?.hasLocalBridgeToken?.() ?? readLocalBridgeTokenFast()) ||
+			(Boolean(deps?.hasLocalBridgeToken?.() ?? hasToken()) ||
 				readStored() !== "local-bridge")
 		) {
 			return "ready";

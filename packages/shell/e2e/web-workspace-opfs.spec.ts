@@ -8,7 +8,7 @@ test.skip(
 	"Web workspace OPFS test only runs when NAIA_E2E_WEB=1",
 );
 
-const FIXED_ADK_COMMIT = "c65260eb996eb6ff603690d9a0336d1af5e28336";
+const FIXED_ADK_COMMIT = "bbdf430a2e1ca660b46b7ebb5bde35cc030e5084";
 
 test("첫 실행", async ({ browser }) => {
 	const context = await browser.newContext();
