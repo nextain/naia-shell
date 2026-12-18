@@ -1,0 +1,611 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER,
+	LOCAL_BRIDGE_CONFIG_KEY,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	type LocalBridgeAdapterInfo,
+	createLocalBridgeAgent,
+	ensureAvailableLocalBridgeAdapter,
+	hasSavedLocalBridgeConfig,
+	isLocalBridgeAdapterMissingError,
+	loadLocalBridgeConfig,
+	resolveAvailableLocalBridgeAdapter,
+	saveLocalBridgeConfig,
+} from "../local-bridge-client";
+
+const BASE_URL = "http://127.0.0.1:3940";
+
+/** `/v1/adapters` rows: every listed id is registered, `available` only if named. */
+function adapterList(
+	available: string[],
+	unavailable: string[] = [],
+): LocalBridgeAdapterInfo[] {
+	return [
+		...available.map((id) => ({ id, available: true })),
+		...unavailable.map((id) => ({ id, available: false })),
+	];
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+	return new Response(JSON.stringify(payload), {
+		status,
+		headers: { "Content-Type": "application/json" },
+	});
+}
+
+function sseResponse(frames: string): Response {
+	const encoder = new TextEncoder();
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(encoder.encode(frames));
+			controller.close();
+		},
+	});
+	return new Response(stream, {
+		status: 200,
+		headers: { "Content-Type": "text/event-stream" },
+	});
+}
+
+function chatLine(requestId: string): string {
+	return JSON.stringify({
+		type: "chat_request",
+		requestId,
+		messages: [{ role: "user", content: "hello local" }],
+	});
+}
+
+beforeEach(() => {
+	localStorage.clear();
+	sessionStorage.clear();
+});
+
+afterEach(() => {
+	localStorage.clear();
+	sessionStorage.clear();
+	vi.restoreAllMocks();
+});
+
+describe("LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER", () => {
+	it("is the market-share order claude > codex > agy > grok > muse > gemini > opencode > local-openai", () => {
+		expect([...LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER]).toEqual([
+			"claude",
+			"codex",
+			"agy",
+			"grok",
+			"muse",
+			"gemini",
+			"opencode",
+			"local-openai",
+		]);
+	});
+});
+
+describe("resolveAvailableLocalBridgeAdapter", () => {
+	it("falls back to claude when agy is missing and claude + codex are installed", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter("agy", adapterList(["codex", "claude"], ["agy"])),
+		).toEqual({ adapter: "claude", changed: true, from: "agy" });
+	});
+
+	it("falls back to codex when agy and claude are missing", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["codex", "opencode"], ["agy", "claude"]),
+			),
+		).toEqual({ adapter: "codex", changed: true, from: "agy" });
+	});
+
+	it("falls back to grok when grok is the only installed CLI", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["grok"], ["agy", "claude", "codex", "opencode"]),
+			),
+		).toEqual({ adapter: "grok", changed: true, from: "agy" });
+	});
+
+	it("falls back to muse when muse is the only installed CLI", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["muse"], ["agy", "claude", "codex", "opencode"]),
+			),
+		).toEqual({ adapter: "muse", changed: true, from: "agy" });
+	});
+
+	it("prefers every fixed CLI over local-openai, whatever the server order", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["local-openai", "opencode", "gemini"], ["agy"]),
+			),
+		).toEqual({ adapter: "gemini", changed: true, from: "agy" });
+	});
+
+	it("places unknown CLIs after the fixed order and before local-openai", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["local-openai", "my-cli"], ["agy", "claude"]),
+			),
+		).toEqual({ adapter: "my-cli", changed: true, from: "agy" });
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["my-cli", "opencode"], ["agy"]),
+			),
+		).toEqual({ adapter: "opencode", changed: true, from: "agy" });
+	});
+
+	it("falls back to local-openai when no CLI is installed", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["local-openai"], ["agy", "claude", "codex", "opencode"]),
+			),
+		).toEqual({ adapter: "local-openai", changed: true, from: "agy" });
+	});
+
+	it("keeps an explicitly chosen adapter that is installed", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter("agy", adapterList(["claude", "codex", "agy"])),
+		).toEqual({ adapter: "agy", changed: false });
+		expect(
+			resolveAvailableLocalBridgeAdapter("local-openai", adapterList(["claude", "local-openai"])),
+		).toEqual({ adapter: "local-openai", changed: false });
+	});
+
+	it("uses the priority order on first pairing even though the default agy is installed", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter("agy", adapterList(["agy", "claude", "codex"]), {
+				preferPriorityOrder: true,
+			}),
+		).toEqual({ adapter: "claude", changed: true, from: "agy" });
+		expect(
+			resolveAvailableLocalBridgeAdapter("agy", adapterList(["agy", "opencode"]), {
+				preferPriorityOrder: true,
+			}),
+		).toEqual({ adapter: "agy", changed: false });
+	});
+
+	it("never overrides remote SSH execution", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter("ssh", adapterList(["claude", "codex"], ["ssh"])),
+		).toBeNull();
+		expect(
+			resolveAvailableLocalBridgeAdapter("ssh", adapterList(["claude"]), {
+				preferPriorityOrder: true,
+			}),
+		).toBeNull();
+	});
+
+	it("never picks ssh as a fallback target", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter("agy", adapterList(["ssh"], ["agy", "claude"])),
+		).toBeNull();
+	});
+
+	it("returns null for an empty list or when nothing is installed", () => {
+		expect(resolveAvailableLocalBridgeAdapter("agy", [])).toBeNull();
+		expect(
+			resolveAvailableLocalBridgeAdapter("agy", adapterList([], ["agy", "claude"])),
+		).toBeNull();
+	});
+});
+
+describe("isLocalBridgeAdapterMissingError", () => {
+	it("matches adapter-missing codes and raw spawn ENOENT only", () => {
+		expect(isLocalBridgeAdapterMissingError("adapter_unavailable")).toBe(true);
+		expect(isLocalBridgeAdapterMissingError("invalid_adapter")).toBe(true);
+		expect(isLocalBridgeAdapterMissingError("cli_error", "spawn agy ENOENT")).toBe(true);
+		expect(isLocalBridgeAdapterMissingError("cli_error", "exit code 1")).toBe(false);
+		expect(isLocalBridgeAdapterMissingError("workspace_not_configured")).toBe(false);
+		expect(isLocalBridgeAdapterMissingError("local_bridge_unauthorized")).toBe(false);
+	});
+});
+
+describe("ensureAvailableLocalBridgeAdapter", () => {
+	function adaptersFetch(payload: unknown, status = 200) {
+		return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			expect(String(input)).toBe(`${BASE_URL}/v1/adapters`);
+			expect(init?.headers).toMatchObject({ Authorization: "Bearer tok-ensure" });
+			return jsonResponse(payload, status);
+		});
+	}
+
+	beforeEach(() => {
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-ensure");
+	});
+
+	it("saves the fallback adapter and clears the stale model", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "agy",
+			model: "gemini-3-pro",
+			endpoint: "http://127.0.0.1:11434/v1",
+			persistToken: false,
+		});
+		const fetchMock = adaptersFetch({
+			adapters: adapterList(["claude", "codex"], ["agy"]),
+		});
+		const result = await ensureAvailableLocalBridgeAdapter({
+			fetchImpl: fetchMock as typeof fetch,
+		});
+		expect(result).toEqual({ adapter: "claude", changed: true, from: "agy" });
+		const saved = JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}");
+		expect(saved.adapter).toBe("claude");
+		expect(saved.model).toBeUndefined();
+		// Unrelated fields survive the switch.
+		expect(saved.endpoint).toBe("http://127.0.0.1:11434/v1");
+		expect(saved.baseUrl).toBe(BASE_URL);
+	});
+
+	it("keeps the model when the chosen adapter is installed", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "agy",
+			model: "gemini-3-pro",
+			persistToken: false,
+		});
+		const fetchMock = adaptersFetch({ adapters: adapterList(["claude", "agy"]) });
+		const result = await ensureAvailableLocalBridgeAdapter({
+			fetchImpl: fetchMock as typeof fetch,
+		});
+		expect(result).toEqual({ adapter: "agy", changed: false });
+		const cfg = loadLocalBridgeConfig();
+		expect(cfg.adapter).toBe("agy");
+		expect(cfg.model).toBe("gemini-3-pro");
+	});
+
+	it("leaves the config untouched when /v1/adapters fails", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "agy",
+			model: "gemini-3-pro",
+			persistToken: false,
+		});
+		const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+
+		const http500 = adaptersFetch({ error: "boom" }, 500);
+		expect(
+			await ensureAvailableLocalBridgeAdapter({ fetchImpl: http500 as typeof fetch }),
+		).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+
+		const offline = vi.fn(async () => {
+			throw new TypeError("Failed to fetch");
+		});
+		expect(
+			await ensureAvailableLocalBridgeAdapter({
+				fetchImpl: offline as unknown as typeof fetch,
+			}),
+		).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+	});
+
+	it("leaves the config untouched on an empty adapter list", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "agy",
+			model: "gemini-3-pro",
+			persistToken: false,
+		});
+		const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+		const fetchMock = adaptersFetch({ adapters: [] });
+		expect(
+			await ensureAvailableLocalBridgeAdapter({ fetchImpl: fetchMock as typeof fetch }),
+		).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+	});
+
+	it("does not write a config when none was saved and nothing changes", async () => {
+		const fetchMock = adaptersFetch({ adapters: adapterList(["agy", "opencode"]) });
+		expect(
+			await ensureAvailableLocalBridgeAdapter({ fetchImpl: fetchMock as typeof fetch }),
+		).toEqual({ adapter: "agy", changed: false });
+		expect(hasSavedLocalBridgeConfig()).toBe(false);
+	});
+
+	it("never overrides remote SSH execution (and does not even probe)", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "ssh",
+			target: "dev-box",
+			persistToken: false,
+		});
+		const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+		const fetchMock = vi.fn(async () =>
+			jsonResponse({ adapters: adapterList(["claude", "codex"], ["ssh"]) }),
+		);
+		expect(
+			await ensureAvailableLocalBridgeAdapter({
+				fetchImpl: fetchMock as unknown as typeof fetch,
+				preferPriorityOrder: true,
+			}),
+		).toBeNull();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+	});
+
+	it("returns null without a pairing token", async () => {
+		sessionStorage.clear();
+		const fetchMock = vi.fn(async () => jsonResponse({ adapters: adapterList(["claude"]) }));
+		expect(
+			await ensureAvailableLocalBridgeAdapter({
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			}),
+		).toBeNull();
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+});
+
+describe("chat turn adapter fallback (safety net)", () => {
+	interface StreamCall {
+		adapter?: string;
+		model?: string;
+	}
+
+	function makeAgent(fetchMock: ReturnType<typeof vi.fn>) {
+		const emitted: Array<Record<string, unknown>> = [];
+		const agent = createLocalBridgeAgent({
+			emit: (_event, payload) => {
+				emitted.push(JSON.parse(payload) as Record<string, unknown>);
+			},
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+		return { agent, emitted };
+	}
+
+	async function waitForTerminal(emitted: Array<Record<string, unknown>>) {
+		await vi.waitFor(() => {
+			expect(emitted.some((e) => e.type === "finish" || e.type === "error")).toBe(true);
+		});
+	}
+
+	beforeEach(() => {
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-turn");
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "agy",
+			model: "gemini-3-pro",
+			persistToken: false,
+		});
+	});
+
+	it("retries the turn once on the fallback adapter after HTTP 424 adapter_unavailable", async () => {
+		const streamCalls: StreamCall[] = [];
+		const urls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			urls.push(url);
+			if (url.endsWith("/v1/chat/stream")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as StreamCall;
+				streamCalls.push({ adapter: body.adapter, model: body.model });
+				if (body.adapter === "agy") {
+					return jsonResponse(
+						{
+							error: "adapter_unavailable",
+							message: "CLI adapter 'agy' is not installed on this device",
+						},
+						424,
+					);
+				}
+				return sseResponse(
+					`event: delta\ndata: ${JSON.stringify({ text: "from claude" })}\n\n` +
+						"event: done\ndata: {}\n\n",
+				);
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({
+					adapters: adapterList(["codex", "claude"], ["agy", "opencode"]),
+				});
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		agent.sendLine(chatLine("req-fb-1"));
+		await waitForTerminal(emitted);
+
+		expect(emitted).toEqual([
+			{ type: "text", requestId: "req-fb-1", text: "from claude" },
+			{ type: "finish", requestId: "req-fb-1" },
+		]);
+		expect(streamCalls).toEqual([
+			{ adapter: "agy", model: "gemini-3-pro" },
+			{ adapter: "claude", model: undefined },
+		]);
+		expect(urls.filter((u) => u.endsWith("/v1/adapters")).length).toBe(1);
+		const cfg = loadLocalBridgeConfig();
+		expect(cfg.adapter).toBe("claude");
+		expect(cfg.model).toBeUndefined();
+	});
+
+	it("falls back when the SSE stream reports the CLI binary as missing", async () => {
+		const streamCalls: StreamCall[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/chat/stream")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as StreamCall;
+				streamCalls.push({ adapter: body.adapter, model: body.model });
+				if (body.adapter === "agy") {
+					return sseResponse(
+						`event: error\ndata: ${JSON.stringify({
+							code: "adapter_unavailable",
+							message: "CLI binary 'agy' not found",
+						})}\n\n`,
+					);
+				}
+				return sseResponse(
+					`event: delta\ndata: ${JSON.stringify({ text: "from codex" })}\n\n` +
+						"event: done\ndata: {}\n\n",
+				);
+			}
+			if (url.endsWith("/v1/adapters")) {
+				// The bridge still lists agy as available: the run-time failure wins.
+				return jsonResponse({ adapters: adapterList(["agy", "codex"], ["claude"]) });
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		agent.sendLine(chatLine("req-fb-sse"));
+		await waitForTerminal(emitted);
+
+		expect(emitted).toEqual([
+			{ type: "text", requestId: "req-fb-sse", text: "from codex" },
+			{ type: "finish", requestId: "req-fb-sse" },
+		]);
+		expect(streamCalls.map((c) => c.adapter)).toEqual(["agy", "codex"]);
+		expect(loadLocalBridgeConfig().adapter).toBe("codex");
+	});
+
+	it("retries at most once: a failing fallback surfaces a single error", async () => {
+		const streamAdapters: string[] = [];
+		let adapterProbes = 0;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/chat/stream")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as StreamCall;
+				streamAdapters.push(String(body.adapter));
+				return jsonResponse(
+					{
+						error: "adapter_unavailable",
+						message: `CLI adapter '${body.adapter}' is not installed on this device`,
+					},
+					424,
+				);
+			}
+			if (url.endsWith("/v1/adapters")) {
+				adapterProbes += 1;
+				return jsonResponse({ adapters: adapterList(["claude", "codex"], ["agy"]) });
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		agent.sendLine(chatLine("req-fb-once"));
+		await waitForTerminal(emitted);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+
+		expect(streamAdapters).toEqual(["agy", "claude"]);
+		expect(adapterProbes).toBe(1);
+		const terminal = emitted.filter((e) => e.type === "error" || e.type === "finish");
+		expect(terminal.length).toBe(1);
+		expect(terminal[0]).toMatchObject({
+			type: "error",
+			requestId: "req-fb-once",
+			code: "adapter_unavailable",
+		});
+	});
+
+	it("emits the original error when no other adapter is installed", async () => {
+		const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+		const streamAdapters: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/chat/stream")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as StreamCall;
+				streamAdapters.push(String(body.adapter));
+				return jsonResponse(
+					{
+						error: "adapter_unavailable",
+						message: "CLI adapter 'agy' is not installed on this device",
+					},
+					424,
+				);
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({ adapters: adapterList([], ["agy", "claude", "codex"]) });
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		agent.sendLine(chatLine("req-fb-none"));
+		await waitForTerminal(emitted);
+
+		expect(streamAdapters).toEqual(["agy"]);
+		expect(emitted.length).toBe(1);
+		expect(emitted[0]).toMatchObject({
+			type: "error",
+			requestId: "req-fb-none",
+			code: "adapter_unavailable",
+		});
+		expect(String(emitted[0]?.message)).toContain(
+			"CLI adapter 'agy' is not installed on this device",
+		);
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+	});
+
+	it("does not probe /v1/adapters on a normal turn or on unrelated errors", async () => {
+		const urls: string[] = [];
+		let failNext = false;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			urls.push(url);
+			if (url.endsWith("/v1/chat/stream")) {
+				if (failNext) {
+					return jsonResponse(
+						{ error: "workspace_not_configured", message: "workspace_not_configured" },
+						403,
+					);
+				}
+				return sseResponse(
+					`event: delta\ndata: ${JSON.stringify({ text: "ok" })}\n\n` +
+						"event: done\ndata: {}\n\n",
+				);
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		agent.sendLine(chatLine("req-normal"));
+		await waitForTerminal(emitted);
+		expect(emitted.at(-1)).toEqual({ type: "finish", requestId: "req-normal" });
+
+		failNext = true;
+		emitted.length = 0;
+		agent.sendLine(chatLine("req-other-error"));
+		await waitForTerminal(emitted);
+		expect(emitted.at(-1)).toMatchObject({
+			type: "error",
+			code: "workspace_not_configured",
+		});
+
+		expect(urls.some((u) => u.endsWith("/v1/adapters"))).toBe(false);
+		expect(loadLocalBridgeConfig().adapter).toBe("agy");
+	});
+
+	it("never falls back away from remote SSH execution", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: BASE_URL,
+			adapter: "ssh",
+			target: "dev-box",
+			persistToken: false,
+		});
+		const urls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			urls.push(url);
+			if (url.endsWith("/v1/chat/stream")) {
+				return jsonResponse(
+					{ error: "adapter_unavailable", message: "ssh client is not installed" },
+					424,
+				);
+			}
+			return jsonResponse({ adapters: adapterList(["claude"], ["ssh"]) });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		agent.sendLine(chatLine("req-ssh"));
+		await waitForTerminal(emitted);
+
+		expect(emitted.at(-1)).toMatchObject({ type: "error", code: "adapter_unavailable" });
+		expect(urls.some((u) => u.endsWith("/v1/adapters"))).toBe(false);
+		expect(loadLocalBridgeConfig().adapter).toBe("ssh");
+	});
+});

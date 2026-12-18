@@ -84,12 +84,81 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			return jsonResponse({ ok: true, entries: [], items: [] });
 		});
 		expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(true);
-		expect(calls).toEqual([
-			"http://127.0.0.1:3940/health",
-			"http://127.0.0.1:3940/v1/fs/list?path=",
-		]);
+		// The adapter-availability probe is fire-and-forget after the runtime is up.
+		await vi.waitFor(() => {
+			expect(calls).toEqual([
+				"http://127.0.0.1:3940/health",
+				"http://127.0.0.1:3940/v1/fs/list?path=",
+				"http://127.0.0.1:3940/v1/adapters",
+			]);
+		});
 		const { getLocalBridgeAgent } = await import("../web-engine-select");
 		expect(getLocalBridgeAgent()).not.toBeNull();
+	});
+
+	it("switches away from an adapter that is no longer installed, without blocking boot", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			model: "gemini-3-pro",
+			persistToken: true,
+		});
+		setLocalBridgeToken("good-tok", true);
+		let releaseAdapters!: (res: Response) => void;
+		const adaptersGate = new Promise<Response>((resolve) => {
+			releaseAdapters = resolve;
+		});
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/health")) return jsonResponse({ ok: true, version: "0.1.3" });
+			if (url.endsWith("/v1/adapters")) return adaptersGate;
+			return jsonResponse({ ok: true, entries: [], items: [] });
+		});
+		// Boot resolves while the adapter probe is still pending.
+		expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(true);
+		expect(loadLocalBridgeConfig().adapter).toBe("agy");
+
+		releaseAdapters(
+			jsonResponse({
+				adapters: [
+					{ id: "agy", available: false },
+					{ id: "codex", available: true },
+					{ id: "claude", available: true },
+				],
+			}),
+		);
+		await vi.waitFor(() => {
+			expect(loadLocalBridgeConfig().adapter).toBe("claude");
+		});
+		expect(loadLocalBridgeConfig().model).toBeUndefined();
+	});
+
+	it("keeps the saved adapter when the boot adapter probe fails", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			model: "gemini-3-pro",
+			persistToken: true,
+		});
+		setLocalBridgeToken("good-tok", true);
+		let adapterProbes = 0;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/health")) return jsonResponse({ ok: true, version: "0.1.3" });
+			if (url.endsWith("/v1/adapters")) {
+				adapterProbes += 1;
+				throw new TypeError("Failed to fetch");
+			}
+			return jsonResponse({ ok: true, entries: [], items: [] });
+		});
+		expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(true);
+		await vi.waitFor(() => {
+			expect(adapterProbes).toBe(1);
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const cfg = loadLocalBridgeConfig();
+		expect(cfg.adapter).toBe("agy");
+		expect(cfg.model).toBe("gemini-3-pro");
 	});
 
 	it("keeps the token and OPFS on offline bridges (network error / 5xx)", async () => {

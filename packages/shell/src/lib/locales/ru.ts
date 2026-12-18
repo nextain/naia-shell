@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Встроенный мост остановлен",
 	"localBridge.statusProbeFailedFallback": "Не удалось подключиться",
 	"localBridge.statusPairComplete": "Связано · локальный мозг моста активирован",
+	"localBridge.statusAdapterAutoSwitched": "Адаптер переключён автоматически: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Не удалось связать",
 	"localBridge.statusUnpaired": "Отключено",
 	"localBridge.clipboardUnsupported": "Это окружение не копирует в буфер обмена. Скопируйте команду вручную.",

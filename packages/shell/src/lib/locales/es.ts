@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Puente integrado detenido",
 	"localBridge.statusProbeFailedFallback": "Conexión fallida",
 	"localBridge.statusPairComplete": "Emparejado · cerebro del puente local activado",
+	"localBridge.statusAdapterAutoSwitched": "Adaptador cambiado automáticamente: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Emparejamiento fallido",
 	"localBridge.statusUnpaired": "Desconectado",
 	"localBridge.clipboardUnsupported": "Este entorno no admite copiar al portapapeles. Copia el comando manualmente.",

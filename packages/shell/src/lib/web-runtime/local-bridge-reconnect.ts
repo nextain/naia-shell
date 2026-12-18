@@ -2,6 +2,7 @@ import { isKioskDemo } from "../kiosk-demo/flag";
 import { emitWebEvent } from "./event-bus";
 import {
 	clearLocalBridgeToken,
+	ensureAvailableLocalBridgeAdapter,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	probeLocalBridge,
@@ -84,6 +85,13 @@ async function reconnectPersistedLocalBridgeOnce(
 		}
 		if (!res.ok) return false;
 		hydrateLocalBridgeRuntime(emitWebEvent);
+		// Fire-and-forget: switch away from an adapter that is no longer
+		// installed on this device. Never blocks or fails boot.
+		void ensureAvailableLocalBridgeAdapter({
+			baseUrl: cfg.baseUrl,
+			token,
+			fetchImpl,
+		}).catch(() => {});
 		return true;
 	} catch {
 		return false;

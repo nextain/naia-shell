@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "تم إيقاف الجسر المدمج",
 	"localBridge.statusProbeFailedFallback": "فشل الاتصال",
 	"localBridge.statusPairComplete": "تم الإقران · تم تفعيل عقل الجسر المحلي",
+	"localBridge.statusAdapterAutoSwitched": "تم تبديل المحوّل تلقائيًا: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "فشل الإقران",
 	"localBridge.statusUnpaired": "غير متصل",
 	"localBridge.clipboardUnsupported": "هذه البيئة لا تدعم النسخ. انسخ الأمر يدويًا.",

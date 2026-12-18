@@ -19,10 +19,12 @@ import {
 	fetchLocalBridgeHardware,
 	fetchLocalBridgeModels,
 	getLocalBridgeToken,
+	hasSavedLocalBridgeConfig,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
 	pairLocalBridge,
 	probeLocalBridge,
+	resolveAvailableLocalBridgeAdapter,
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
@@ -170,6 +172,17 @@ export function LocalBridgeSettingsSection({
 		);
 	const [copiedManual, setCopiedManual] = useState(false);
 	const [manualOpen, setManualOpen] = useState(false);
+	const [adapterAutoSwitchNotice, setAdapterAutoSwitchNotice] = useState<
+		string | null
+	>(null);
+	// The market-share order may replace the adapter only while it still is the
+	// built-in default: nothing was saved when this section mounted and the
+	// user has not picked an adapter here. Captured during the first render,
+	// before the mount effects below can write the config.
+	const adapterIsUntouchedDefaultRef = useRef<boolean | null>(null);
+	if (adapterIsUntouchedDefaultRef.current === null) {
+		adapterIsUntouchedDefaultRef.current = !hasSavedLocalBridgeConfig();
+	}
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const executionMode: LocalBridgeExecutionMode =
@@ -287,6 +300,7 @@ export function LocalBridgeSettingsSection({
 			if (cancelled) return;
 			if (res.ok && res.adapters.length > 0) {
 				setDynamicAdapters(res.adapters);
+				applyAdapterFallback(res.adapters);
 			}
 		});
 		return () => {
@@ -331,6 +345,28 @@ export function LocalBridgeSettingsSection({
 		saveLocalBridgeConfig(next);
 		setConfig((prev) => ({ ...prev, ...patch }));
 		return next;
+	};
+
+	// Runs on every successful `/v1/adapters` answer (mount while paired, and
+	// right after manual / desktop pairing flips `paired`): move off an
+	// adapter that is not installed on this device.
+	const applyAdapterFallback = (adapters: LocalBridgeAdapterInfo[]) => {
+		const saved = loadLocalBridgeConfig();
+		const resolved = resolveAvailableLocalBridgeAdapter(saved.adapter, adapters, {
+			preferPriorityOrder: adapterIsUntouchedDefaultRef.current === true,
+		});
+		adapterIsUntouchedDefaultRef.current = false;
+		if (!resolved?.changed) return;
+		const nextAdapter = resolved.adapter as LocalAiEngineAdapter;
+		setLastLocalAdapter(nextAdapter);
+		setCustomModelMode(false);
+		updateConfig({ adapter: nextAdapter, model: "" });
+		const notice = t("localBridge.statusAdapterAutoSwitched", {
+			from: resolved.from ?? saved.adapter,
+			to: resolved.adapter,
+		});
+		setAdapterAutoSwitchNotice(notice);
+		setStatusMessage(notice);
 	};
 
 	const parseWorkspaceAllowList = (raw: string): string[] =>
@@ -559,6 +595,8 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleExecutionModeChange = (nextMode: LocalBridgeExecutionMode) => {
+		adapterIsUntouchedDefaultRef.current = false;
+		setAdapterAutoSwitchNotice(null);
 		if (nextMode === "remote-ssh") {
 			if (config.adapter !== "ssh") {
 				setLastLocalAdapter(config.adapter);
@@ -570,6 +608,8 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleAiEngineChange = (nextAdapter: LocalAiEngineAdapter) => {
+		adapterIsUntouchedDefaultRef.current = false;
+		setAdapterAutoSwitchNotice(null);
 		setLastLocalAdapter(nextAdapter);
 		setCustomModelMode(false);
 		updateConfig({ adapter: nextAdapter, model: "" });
@@ -1160,6 +1200,15 @@ export function LocalBridgeSettingsSection({
 									));
 								})()}
 							</select>
+							{adapterAutoSwitchNotice && (
+								<div
+									className="settings-hint"
+									role="status"
+									data-testid="local-bridge-adapter-auto-switch"
+								>
+									{adapterAutoSwitchNotice}
+								</div>
+							)}
 						</div>
 
 						{config.adapter === "local-openai" && (

@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "बिल्ट-इन ब्रिज बंद हो गया",
 	"localBridge.statusProbeFailedFallback": "कनेक्शन विफल",
 	"localBridge.statusPairComplete": "पेयरिंग पूरी · स्थानीय ब्रिज ब्रेन सक्रिय",
+	"localBridge.statusAdapterAutoSwitched": "एडेप्टर अपने आप बदला गया: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "पेयरिंग विफल",
 	"localBridge.statusUnpaired": "डिस्कनेक्ट हो गया",
 	"localBridge.clipboardUnsupported": "यह परिवेश क्लिपबोर्ड कॉपी नहीं करता। कमांड हाथ से कॉपी करें।",

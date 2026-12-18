@@ -2088,6 +2088,7 @@ const englishCore = {
 	"localBridge.statusDesktopStopped": "Built-in bridge stopped",
 	"localBridge.statusProbeFailedFallback": "Connection failed",
 	"localBridge.statusPairComplete": "Paired · Local bridge brain activated",
+	"localBridge.statusAdapterAutoSwitched": "Auto-switched adapter: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Pairing failed",
 	"localBridge.statusUnpaired": "Disconnected",
 	"localBridge.clipboardUnsupported": "This environment does not support clipboard copy. Copy the command manually.",

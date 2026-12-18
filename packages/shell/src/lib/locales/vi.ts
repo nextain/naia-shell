@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Đã dừng cầu tích hợp",
 	"localBridge.statusProbeFailedFallback": "Kết nối thất bại",
 	"localBridge.statusPairComplete": "Đã ghép nối · não cầu nội bộ đã bật",
+	"localBridge.statusAdapterAutoSwitched": "Đã tự động chuyển adapter: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Ghép nối thất bại",
 	"localBridge.statusUnpaired": "Đã ngắt kết nối",
 	"localBridge.clipboardUnsupported": "Môi trường này không sao chép được. Hãy chép lệnh thủ công.",

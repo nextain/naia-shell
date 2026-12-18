@@ -575,6 +575,238 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(saved.adapter).toBe("opencode");
 	});
 
+	describe("adapter auto-fallback (market-share order)", () => {
+		/** Paired bridge whose `/v1/adapters` lists `my-cli` as a render marker. */
+		function fallbackFetch(
+			adapters: Array<{ id: string; available: boolean }>,
+			status = 200,
+		) {
+			const urls: string[] = [];
+			const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				urls.push(url);
+				if (url.endsWith("/v1/adapters")) {
+					return jsonResponse(
+						status === 200
+							? { adapters: [...adapters, { id: "my-cli", available: true }] }
+							: { error: "boom" },
+						status,
+					);
+				}
+				if (url.endsWith("/v1/hardware")) {
+					return jsonResponse({
+						gpus: [],
+						gpuCount: 0,
+						voiceEngine: { reachable: false, ttsReady: false, url: "http://127.0.0.1:8910" },
+					});
+				}
+				return jsonResponse({ models: [], providers: [] });
+			}) as unknown as typeof fetch;
+			return { mockFetch, urls };
+		}
+
+		function savedConfig(): Record<string, unknown> {
+			return JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}") as Record<
+				string,
+				unknown
+			>;
+		}
+
+		async function waitForAdapterList() {
+			await waitFor(() => {
+				const select = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+				expect(Array.from(select.options).map((o) => o.value)).toContain("my-cli");
+			});
+		}
+
+		it("auto-switches a missing adapter to claude, clears the model and shows a status notice", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					model: "gemini-3-pro",
+					persistToken: false,
+				}),
+			);
+			const { mockFetch } = fallbackFetch([
+				{ id: "agy", available: false },
+				{ id: "codex", available: true },
+				{ id: "claude", available: true },
+			]);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-adapter-auto-switch").textContent).toContain(
+					"agy -> claude",
+				);
+			});
+			expect((screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value).toBe(
+				"claude",
+			);
+			expect(screen.getByTestId("local-bridge-pair-status").textContent).toContain(
+				"agy -> claude",
+			);
+			const saved = savedConfig();
+			expect(saved.adapter).toBe("claude");
+			expect(saved.model ?? "").toBe("");
+		});
+
+		it("falls back to codex when agy and claude are both missing", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: false,
+				}),
+			);
+			const { mockFetch } = fallbackFetch([
+				{ id: "agy", available: false },
+				{ id: "claude", available: false },
+				{ id: "muse", available: true },
+				{ id: "codex", available: true },
+			]);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-adapter-auto-switch").textContent).toContain(
+					"agy -> codex",
+				);
+			});
+			expect(savedConfig().adapter).toBe("codex");
+		});
+
+		it("applies the priority order over the untouched default agy on first use", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			const { mockFetch } = fallbackFetch([
+				{ id: "agy", available: true },
+				{ id: "claude", available: true },
+			]);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-adapter-auto-switch").textContent).toContain(
+					"agy -> claude",
+				);
+			});
+			expect(savedConfig().adapter).toBe("claude");
+		});
+
+		it("keeps an explicitly saved adapter that is installed", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					model: "gemini-3-pro",
+					persistToken: false,
+				}),
+			);
+			const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+			const { mockFetch } = fallbackFetch([
+				{ id: "agy", available: true },
+				{ id: "claude", available: true },
+				{ id: "codex", available: true },
+			]);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+			await waitForAdapterList();
+
+			expect((screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value).toBe(
+				"agy",
+			);
+			expect(screen.queryByTestId("local-bridge-adapter-auto-switch")).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+		});
+
+		it("leaves the config untouched when /v1/adapters fails", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					model: "gemini-3-pro",
+					persistToken: false,
+				}),
+			);
+			const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+			const { mockFetch, urls } = fallbackFetch([], 500);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+			await waitFor(() => {
+				expect(urls.some((url) => url.endsWith("/v1/adapters"))).toBe(true);
+			});
+			await new Promise((resolve) => setTimeout(resolve, 30));
+
+			expect((screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value).toBe(
+				"agy",
+			);
+			expect(screen.queryByTestId("local-bridge-adapter-auto-switch")).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+		});
+
+		it("never overrides remote SSH execution mode", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "ssh",
+					target: "dev-box",
+					persistToken: false,
+				}),
+			);
+			const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+			const { mockFetch, urls } = fallbackFetch([
+				{ id: "ssh", available: false },
+				{ id: "claude", available: true },
+				{ id: "codex", available: true },
+			]);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+			await waitFor(() => {
+				expect(urls.some((url) => url.endsWith("/v1/adapters"))).toBe(true);
+			});
+			await new Promise((resolve) => setTimeout(resolve, 30));
+
+			expect(
+				(screen.getByTestId("local-bridge-execution-mode") as HTMLSelectElement).value,
+			).toBe("remote-ssh");
+			expect(screen.queryByTestId("local-bridge-adapter-auto-switch")).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+		});
+
+		it("clears the notice once the user picks an adapter by hand", async () => {
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+			const { mockFetch } = fallbackFetch([
+				{ id: "agy", available: true },
+				{ id: "claude", available: true },
+			]);
+
+			render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-adapter-auto-switch").textContent).toContain(
+					"agy -> claude",
+				);
+			});
+
+			const select = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+			fireEvent.change(select, { target: { value: "agy" } });
+
+			expect(select.value).toBe("agy");
+			expect(screen.queryByTestId("local-bridge-adapter-auto-switch")).toBeNull();
+			expect(savedConfig().adapter).toBe("agy");
+		});
+	});
+
 	it("supports switching transportMode to relay and persisting relayUrl and bridgeId", () => {
 		render(<LocalBridgeSettingsSection />);
 

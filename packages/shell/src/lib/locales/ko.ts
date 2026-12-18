@@ -2346,6 +2346,7 @@ export default {
 	"localBridge.statusDesktopStopped": "내장 브리지 중지됨",
 	"localBridge.statusProbeFailedFallback": "연결 실패",
 	"localBridge.statusPairComplete": "페어링 완료 · 로컬 브릿지 두뇌 활성화됨",
+	"localBridge.statusAdapterAutoSwitched": "어댑터 자동 전환: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "페어링 실패",
 	"localBridge.statusUnpaired": "연결 해제됨",
 	"localBridge.clipboardUnsupported": "클립보드 복사를 지원하지 않는 환경입니다. 명령어를 직접 복사해 주세요.",

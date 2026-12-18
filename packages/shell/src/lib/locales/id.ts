@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Bridge bawaan dihentikan",
 	"localBridge.statusProbeFailedFallback": "Koneksi gagal",
 	"localBridge.statusPairComplete": "Terpasang · otak bridge lokal aktif",
+	"localBridge.statusAdapterAutoSwitched": "Adapter dialihkan otomatis: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Pemasangan gagal",
 	"localBridge.statusUnpaired": "Terputus",
 	"localBridge.clipboardUnsupported": "Lingkungan ini tak mendukung salin. Salin perintah secara manual.",

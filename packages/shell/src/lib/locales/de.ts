@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Integrierte Bridge gestoppt",
 	"localBridge.statusProbeFailedFallback": "Verbindung fehlgeschlagen",
 	"localBridge.statusPairComplete": "Gekoppelt · lokales Bridge-Gehirn aktiviert",
+	"localBridge.statusAdapterAutoSwitched": "Adapter automatisch gewechselt: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Koppeln fehlgeschlagen",
 	"localBridge.statusUnpaired": "Getrennt",
 	"localBridge.clipboardUnsupported": "Diese Umgebung kann nicht in die Zwischenablage kopieren. Bitte von Hand kopieren.",

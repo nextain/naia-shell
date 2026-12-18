@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Ponte integrada interrompida",
 	"localBridge.statusProbeFailedFallback": "Falha na conexão",
 	"localBridge.statusPairComplete": "Emparelhado · cérebro da ponte local ativado",
+	"localBridge.statusAdapterAutoSwitched": "Adaptador trocado automaticamente: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Falha no emparelhamento",
 	"localBridge.statusUnpaired": "Desconectado",
 	"localBridge.clipboardUnsupported": "Este ambiente não copia para a área de transferência. Copie o comando manualmente.",

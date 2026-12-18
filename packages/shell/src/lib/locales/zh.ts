@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "内置桥接已停止",
 	"localBridge.statusProbeFailedFallback": "连接失败",
 	"localBridge.statusPairComplete": "配对完成・本地桥接大脑已激活",
+	"localBridge.statusAdapterAutoSwitched": "已自动切换适配器：{from} -> {to}",
 	"localBridge.statusPairFailedFallback": "配对失败",
 	"localBridge.statusUnpaired": "已断开连接",
 	"localBridge.clipboardUnsupported": "当前环境不支持剪贴板复制，请手动复制命令。",

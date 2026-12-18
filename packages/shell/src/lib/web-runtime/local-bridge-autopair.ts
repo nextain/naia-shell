@@ -4,6 +4,8 @@ import {
 	type ActivateLocalBridgeOptions,
 } from "./local-bridge-lifecycle";
 import {
+	ensureAvailableLocalBridgeAdapter,
+	hasSavedLocalBridgeConfig,
 	loadLocalBridgeConfig,
 	pairLocalBridge,
 	saveLocalBridgeConfig,
@@ -75,12 +77,25 @@ async function runPendingLocalBridgeAutoPairOnce(
 	}
 	// Never clobber a working config with an expired/forged link.
 	if (res.ok !== true) return false;
+	// No saved config = first pairing: the adapter is still the built-in
+	// default, not a user choice, so the market-share order may replace it.
+	const hadSavedConfig = hasSavedLocalBridgeConfig();
 	saveLocalBridgeConfig({
 		...loadLocalBridgeConfig(),
 		transportMode: "http",
 		baseUrl,
 		persistToken: true,
 	});
+	try {
+		// Saves the fallback adapter itself; a failed probe never breaks pairing.
+		await ensureAvailableLocalBridgeAdapter({
+			baseUrl,
+			...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+			preferPriorityOrder: !hadSavedConfig,
+		});
+	} catch {
+		// keep the paired config as is
+	}
 	activateLocalBridgeEngine({ ...opts.activateOptions, baseUrl });
 	return true;
 }

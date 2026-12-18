@@ -980,6 +980,142 @@ export async function fetchLocalBridgeAdapters(
 	}
 }
 
+/**
+ * Fallback order used when the configured adapter is missing on the paired
+ * device: subscription CLIs by market share first, then any other available
+ * CLI the bridge reports, and the local OpenAI-compatible LLM last.
+ */
+export const LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER = [
+	"claude",
+	"codex",
+	"agy",
+	"grok",
+	"muse",
+	"gemini",
+	"opencode",
+	"local-openai",
+] as const;
+
+export interface LocalBridgeAdapterResolution {
+	adapter: string;
+	changed: boolean;
+	from?: string;
+}
+
+/** True when the user (or an earlier pairing) already persisted a bridge config. */
+export function hasSavedLocalBridgeConfig(): boolean {
+	try {
+		return (
+			typeof localStorage !== "undefined" &&
+			localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== null
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Pure adapter fallback decision against a `GET /v1/adapters` result.
+ *
+ * - Empty list -> `null` (a transient probe failure must never clobber config).
+ * - `ssh` -> `null` (explicit remote execution mode is never overridden).
+ * - `preferPriorityOrder` (fresh pairing without a saved config) -> top
+ *   candidate of the fallback order, even when the current one is available.
+ * - Otherwise the current adapter is kept while available, and replaced by
+ *   the top candidate only when it is missing/unavailable.
+ */
+export function resolveAvailableLocalBridgeAdapter(
+	currentAdapter: string,
+	adapters: LocalBridgeAdapterInfo[],
+	opts?: { preferPriorityOrder?: boolean },
+): LocalBridgeAdapterResolution | null {
+	if (adapters.length === 0) return null;
+	if (currentAdapter === "ssh") return null;
+	const availableIds: string[] = [];
+	for (const item of adapters) {
+		if (item.available && !availableIds.includes(item.id)) {
+			availableIds.push(item.id);
+		}
+	}
+	const cliOrder: readonly string[] = LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER.filter(
+		(id) => id !== "local-openai",
+	);
+	const candidates = [
+		...cliOrder.filter((id) => availableIds.includes(id)),
+		...availableIds.filter(
+			(id) => id !== "ssh" && id !== "local-openai" && !cliOrder.includes(id),
+		),
+		...(availableIds.includes("local-openai") ? ["local-openai"] : []),
+	];
+	const top = candidates[0];
+	if (opts?.preferPriorityOrder !== true && availableIds.includes(currentAdapter)) {
+		return { adapter: currentAdapter, changed: false };
+	}
+	if (top === undefined) return null;
+	if (top === currentAdapter) return { adapter: currentAdapter, changed: false };
+	return { adapter: top, changed: true, from: currentAdapter };
+}
+
+/**
+ * Probes `GET /v1/adapters` and, when the saved adapter is not usable on the
+ * paired device, persists the fallback adapter (clearing the stale model,
+ * which belongs to the previous adapter). A failed probe or an empty list
+ * leaves the saved config untouched and resolves to `null`.
+ */
+export async function ensureAvailableLocalBridgeAdapter(opts?: {
+	baseUrl?: string;
+	token?: string | null;
+	fetchImpl?: typeof fetch;
+	signal?: AbortSignal;
+	preferPriorityOrder?: boolean;
+	webSocketFactory?: (url: string) => WebSocket;
+	/** Adapter ids that just failed at run time despite being listed available. */
+	treatAsUnavailable?: readonly string[];
+}): Promise<LocalBridgeAdapterResolution | null> {
+	const cfg = loadLocalBridgeConfig();
+	if (cfg.adapter === "ssh") return null;
+	const res = await fetchLocalBridgeAdapters(opts?.baseUrl ?? cfg.baseUrl, {
+		token: opts?.token,
+		fetchImpl: opts?.fetchImpl,
+		signal: opts?.signal,
+		webSocketFactory: opts?.webSocketFactory,
+	});
+	if (!res.ok || res.adapters.length === 0) return null;
+	const blocked = opts?.treatAsUnavailable ?? [];
+	const adapters =
+		blocked.length > 0
+			? res.adapters.map((item) =>
+					blocked.includes(item.id) ? { ...item, available: false } : item,
+				)
+			: res.adapters;
+	// Re-read: the user may have picked another adapter while the probe ran.
+	const latest = loadLocalBridgeConfig();
+	const result = resolveAvailableLocalBridgeAdapter(latest.adapter, adapters, {
+		preferPriorityOrder: opts?.preferPriorityOrder,
+	});
+	if (!result) return null;
+	if (result.changed) {
+		saveLocalBridgeConfig({
+			...latest,
+			adapter: result.adapter,
+			model: undefined,
+		});
+	}
+	return result;
+}
+
+/**
+ * Error codes (plus a raw ENOENT spawn message) that mean "this adapter cannot
+ * run on the paired device", as opposed to a failure inside a running turn.
+ */
+export function isLocalBridgeAdapterMissingError(
+	code: string,
+	message?: string,
+): boolean {
+	if (code === "adapter_unavailable" || code === "invalid_adapter") return true;
+	return typeof message === "string" && /\bspawn\b.*\bENOENT\b/.test(message);
+}
+
 export interface LocalBridgeApprovalClientOptions {
 	baseUrl?: string;
 	token?: string | null;
@@ -1403,6 +1539,17 @@ export interface CreateLocalBridgeAgentDeps {
 	resolveConversationsDir?: () => string;
 }
 
+/** Upper bound for the `/v1/adapters` probe that precedes a fallback retry. */
+const ADAPTER_FALLBACK_PROBE_TIMEOUT_MS = 5_000;
+
+interface StreamAttemptOutcome {
+	/** Set when the attempt failed only because its adapter is missing. */
+	adapterFallback?: {
+		adapter: string;
+		emitOriginalError: () => void;
+	};
+}
+
 /**
  * [H2] AgentBridge implementation using fetch() + Authorization: Bearer SSE streaming
  * (never EventSource ?token=).
@@ -1425,9 +1572,17 @@ export function createLocalBridgeAgent(
 		deps.emit("agent_response", JSON.stringify(payload));
 	};
 
-	async function runStream(
+	/**
+	 * One `/v1/chat/stream` attempt. When the adapter itself is missing on the
+	 * device (and nothing was streamed yet) the terminal error is not emitted
+	 * but handed back through `outcome.adapterFallback`, so `runStream` can
+	 * probe `/v1/adapters` and retry the turn once on another adapter.
+	 */
+	async function runStreamAttempt(
 		requestId: string,
 		parsed: Record<string, unknown>,
+		outcome: StreamAttemptOutcome,
+		retryAdapter?: string,
 	): Promise<void> {
 		const cfg = getConfig();
 		const token = getToken();
@@ -1457,13 +1612,20 @@ export function createLocalBridgeAgent(
 		const controller = new AbortController();
 		activeControllers.set(requestId, controller);
 
-		const adapter = isValidLocalBridgeAdapterId(parsed.adapter)
-			? parsed.adapter.trim()
-			: cfg.adapter;
+		const adapter =
+			retryAdapter ??
+			(isValidLocalBridgeAdapterId(parsed.adapter)
+				? parsed.adapter.trim()
+				: cfg.adapter);
+		// A fallback retry never reuses the model of the adapter that failed.
 		const model =
-			typeof parsed.model === "string" && parsed.model.trim()
-				? parsed.model.trim()
-				: cfg.model;
+			retryAdapter !== undefined
+				? retryAdapter === cfg.adapter
+					? cfg.model
+					: undefined
+				: typeof parsed.model === "string" && parsed.model.trim()
+					? parsed.model.trim()
+					: cfg.model;
 		const target =
 			typeof parsed.target === "string" && parsed.target.trim()
 				? parsed.target.trim()
@@ -1528,7 +1690,7 @@ export function createLocalBridgeAgent(
 		setVivariSessionState({
 			status: "running",
 			activeRequestId: requestId,
-			turnCount: prevTurnCount + 1,
+			turnCount: retryAdapter !== undefined ? prevTurnCount : prevTurnCount + 1,
 			startedAt,
 			lastEventAt: startedAt,
 		});
@@ -1632,10 +1794,31 @@ export function createLocalBridgeAgent(
 			});
 		};
 
+		// Adapter-missing failures are deferred to `runStream` (one fallback
+		// retry per turn), unless this already is the retry, the user chose
+		// remote SSH execution, or part of a reply was streamed.
+		const deferToAdapterFallback = (
+			code: string,
+			rawMessage: string,
+			emitOriginalError: () => void,
+		): boolean => {
+			if (
+				retryAdapter !== undefined ||
+				adapter === "ssh" ||
+				totalChars > 0 ||
+				!isLocalBridgeAdapterMissingError(code, rawMessage)
+			) {
+				return false;
+			}
+			outcome.adapterFallback = { adapter, emitOriginalError };
+			return true;
+		};
+
 		try {
 			emittedTerminal = false;
 
 			const handleEvent = (eventName: string, dataStr: string) => {
+				if (outcome.adapterFallback) return;
 				let data: Record<string, unknown> = {};
 				try {
 					data = JSON.parse(dataStr) as Record<string, unknown>;
@@ -1766,24 +1949,36 @@ export function createLocalBridgeAgent(
 					// R9: localized guidance first; the raw bridge text stays as detail.
 					const guidance = localBridgeErrorGuidance(errCode, { adapter });
 					const errMessage = guidance ? `${guidance}\n(${rawErrMessage})` : rawErrMessage;
-					recordVivariSessionEvent({
-						kind: "error",
-						summary: `[${errCode}] ${errMessage}`,
-						detail: model
-							? t("localBridge.errorDetailAdapterModel", { adapter, model })
-							: t("localBridge.errorDetailAdapter", { adapter }),
-					});
-					setVivariSessionState({
-						status: "error",
-						activeRequestId: null,
-						lastEventAt: Date.now(),
-					});
-					emitResponse({
-						type: "error",
-						requestId,
-						code: errCode,
-						message: errMessage,
-					});
+					const emitStreamError = () => {
+						recordVivariSessionEvent({
+							kind: "error",
+							summary: `[${errCode}] ${errMessage}`,
+							detail: model
+								? t("localBridge.errorDetailAdapterModel", { adapter, model })
+								: t("localBridge.errorDetailAdapter", { adapter }),
+						});
+						setVivariSessionState({
+							status: "error",
+							activeRequestId: null,
+							lastEventAt: Date.now(),
+						});
+						emitResponse({
+							type: "error",
+							requestId,
+							code: errCode,
+							message: errMessage,
+						});
+					};
+					if (deferToAdapterFallback(errCode, rawErrMessage, emitStreamError)) {
+						// Stop reading the failed turn's stream; the retry opens its own.
+						try {
+							void sseReader?.cancel("adapter_fallback");
+						} catch {
+							// ignore; the stream ends on its own after an error event
+						}
+						return;
+					}
+					emitStreamError();
 				}
 			};
 
@@ -1923,17 +2118,22 @@ export function createLocalBridgeAgent(
 							? errJson.message.trim()
 							: `Local bridge returned HTTP ${rpcRes.status}`;
 					emittedTerminal = true;
-					setVivariSessionState({
-						status: "error",
-						activeRequestId: null,
-						lastEventAt: Date.now(),
-					});
-					emitResponse({
-						type: "error",
-						requestId,
-						code: serverCode,
-						message: serverMessage,
-					});
+					const emitRelayError = () => {
+						setVivariSessionState({
+							status: "error",
+							activeRequestId: null,
+							lastEventAt: Date.now(),
+						});
+						emitResponse({
+							type: "error",
+							requestId,
+							code: serverCode,
+							message: serverMessage,
+						});
+					};
+					if (!deferToAdapterFallback(serverCode, serverMessage, emitRelayError)) {
+						emitRelayError();
+					}
 					return;
 				}
 				if (!emittedTerminal) {
@@ -2023,28 +2223,34 @@ export function createLocalBridgeAgent(
 				} catch {
 					// keep default HTTP status message
 				}
-				recordVivariSessionEvent({
-					kind: "error",
-					summary: t("localBridge.httpErrorSummary", {
-						status: res.status,
+				const httpStatus = res.status;
+				const emitHttpError = () => {
+					recordVivariSessionEvent({
+						kind: "error",
+						summary: t("localBridge.httpErrorSummary", {
+							status: httpStatus,
+							code: serverCode,
+						}),
+						detail: serverMessage,
+					});
+					setVivariSessionState({
+						status: "error",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					// R9: localized guidance first; the raw bridge text stays as detail.
+					const guidance = localBridgeErrorGuidance(serverCode, { adapter });
+					const message = guidance ? `${guidance}\n(${serverMessage})` : serverMessage;
+					emitResponse({
+						type: "error",
+						requestId,
 						code: serverCode,
-					}),
-					detail: serverMessage,
-				});
-				setVivariSessionState({
-					status: "error",
-					activeRequestId: null,
-					lastEventAt: Date.now(),
-				});
-				// R9: localized guidance first; the raw bridge text stays as detail.
-				const guidance = localBridgeErrorGuidance(serverCode, { adapter });
-				const message = guidance ? `${guidance}\n(${serverMessage})` : serverMessage;
-				emitResponse({
-					type: "error",
-					requestId,
-					code: serverCode,
-					message,
-				});
+						message,
+					});
+				};
+				if (!deferToAdapterFallback(serverCode, serverMessage, emitHttpError)) {
+					emitHttpError();
+				}
 				return;
 			}
 
@@ -2116,6 +2322,9 @@ export function createLocalBridgeAgent(
 				}
 			}
 		} catch (err) {
+			// Already handed to the fallback retry; tearing down the failed
+			// stream must not surface a second error.
+			if (outcome.adapterFallback) return;
 			if (controller.signal.aborted) {
 				if (streamTimedOut) {
 					emitTurnTimeout();
@@ -2160,6 +2369,77 @@ export function createLocalBridgeAgent(
 			activeControllers.delete(requestId);
 			registerVivariCancelHandler(null);
 		}
+	}
+
+	/**
+	 * Runs a chat turn. Normal turns cost exactly one `/v1/chat/stream` request;
+	 * `/v1/adapters` is probed only after the adapter turned out to be missing,
+	 * and the turn is then retried at most once on the fallback adapter.
+	 */
+	async function runStream(
+		requestId: string,
+		parsed: Record<string, unknown>,
+	): Promise<void> {
+		const outcome: StreamAttemptOutcome = {};
+		await runStreamAttempt(requestId, parsed, outcome);
+		const failed = outcome.adapterFallback;
+		if (!failed) return;
+
+		const probeController = new AbortController();
+		let probeTimedOut = false;
+		activeControllers.set(requestId, probeController);
+		registerVivariCancelHandler(() => cancelStream(requestId));
+		const probeTimer = setTimeout(() => {
+			probeTimedOut = true;
+			probeController.abort();
+		}, ADAPTER_FALLBACK_PROBE_TIMEOUT_MS);
+		(probeTimer as unknown as { unref?: () => void }).unref?.();
+		let resolved: LocalBridgeAdapterResolution | null = null;
+		try {
+			resolved = await ensureAvailableLocalBridgeAdapter({
+				baseUrl: getConfig().baseUrl,
+				token: getToken(),
+				fetchImpl,
+				signal: probeController.signal,
+				webSocketFactory: deps.webSocketFactory,
+				treatAsUnavailable: [failed.adapter],
+			});
+		} catch {
+			resolved = null;
+		} finally {
+			clearTimeout(probeTimer);
+			if (activeControllers.get(requestId) === probeController) {
+				activeControllers.delete(requestId);
+			}
+			registerVivariCancelHandler(null);
+		}
+
+		if (probeController.signal.aborted && !probeTimedOut) {
+			// Cancelled by the user while probing: same terminal state as a
+			// cancelled stream (no error bubble).
+			recordVivariSessionEvent({
+				kind: "stderr",
+				summary: t("localBridge.requestCancelled"),
+			});
+			setVivariSessionState({
+				status: "idle",
+				activeRequestId: null,
+				lastEventAt: Date.now(),
+			});
+			return;
+		}
+		if (!resolved || resolved.adapter === failed.adapter) {
+			failed.emitOriginalError();
+			return;
+		}
+		recordVivariSessionEvent({
+			kind: "command",
+			summary: t("localBridge.statusAdapterAutoSwitched", {
+				from: failed.adapter,
+				to: resolved.adapter,
+			}),
+		});
+		await runStreamAttempt(requestId, parsed, {}, resolved.adapter);
 	}
 
 	function cancelStream(requestId: string): void {

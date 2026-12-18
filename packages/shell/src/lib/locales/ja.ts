@@ -2343,6 +2343,7 @@ export default {
 	"localBridge.statusDesktopStopped": "内蔵ブリッジを停止しました",
 	"localBridge.statusProbeFailedFallback": "接続に失敗しました",
 	"localBridge.statusPairComplete": "ペアリング完了・ローカルブリッジのブレインを有効化しました",
+	"localBridge.statusAdapterAutoSwitched": "アダプターを自動切替: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "ペアリングに失敗しました",
 	"localBridge.statusUnpaired": "接続を解除しました",
 	"localBridge.clipboardUnsupported": "この環境はクリップボードコピーに対応していません。コマンドを手動でコピーしてください。",
