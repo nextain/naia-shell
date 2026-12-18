@@ -15,13 +15,14 @@ import {
 	loadLocalBridgeConfig,
 } from "./local-bridge-client";
 import { createLocalBridgeWebFs } from "./local-bridge-fs";
+import { refreshAdkSpaceOnFsSwitch } from "./local-bridge-fs-refresh";
+import { invalidatePendingVivariInstall } from "./web-chat-engine-choice";
 import {
+	type WebChatEngine,
 	setLocalBridgeAgent,
 	setWebChatEngine,
-	type WebChatEngine,
 } from "./web-engine-select";
 import { setLocalBridgeWebFs } from "./web-fs";
-import { refreshAdkSpaceOnFsSwitch } from "./local-bridge-fs-refresh";
 
 export interface ActivateLocalBridgeOptions {
 	baseUrl?: string;
@@ -37,6 +38,7 @@ export interface ActivateLocalBridgeOptions {
 export function activateLocalBridgeEngine(
 	opts: ActivateLocalBridgeOptions = {},
 ): void {
+	invalidatePendingVivariInstall();
 	const baseUrl = opts.baseUrl ?? loadLocalBridgeConfig().baseUrl;
 	setLocalBridgeAgent(
 		createLocalBridgeAgent({

@@ -18,7 +18,7 @@
     "issue_docs_dir": "docs/progress/",
     "scripts_registry": "scripts/README.md"
   },
-  "last_updated": "2026-12-18T05:12:41Z",
+  "last_updated": "2026-12-18T05:30:00Z",
   "current_work": {
     "web_workspace_resume_d5_12": {
       "requirement_id": "D5 12",
@@ -1846,9 +1846,9 @@
         "P05": "pending"
       },
       "status": "implemented_pending_visual_review",
-      "verification": "Focused Vitest: 6 files, 342 passed, 8 skipped. packages/naia-bridge build passed. packages/shell tsc --noEmit passed. Shell Vite production output generated; bundle budget failed distBytes 200438050 / 196000000 (entry raw 424074 / 540000; gzip 135774 / 170300; deferred chunks pass). Full browser visual state matrix not run.",
+      "verification": "Round 1 Fable blockers B1–B3: requested focused Vitest suites passed (5 files, 336 passed, 8 skipped; includes web-chat-engine-choice, web-engine-select, LocalBridgeSettingsSection, SettingsTab, local-bridge-fix-8c lifecycle, ChatArea). packages/shell exec tsc --noEmit passed with 0 errors; packages/naia-bridge build passed. Added B1/B2/B3 regressions. Browser visual state matrix remains outstanding.",
       "evidence": "packages/shell/src/lib/web-runtime/__tests__/web-chat-engine-choice.test.ts; packages/shell/src/lib/web-runtime/__tests__/web-engine-select.test.ts; packages/shell/src/components/__tests__/SettingsTab.test.tsx; packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx",
-      "last_updated": "2026-12-18T05:12:41Z"
+      "last_updated": "2026-12-18T05:30:00Z"
     }
   },
   "sdlc_gates": {

@@ -1,15 +1,14 @@
 import { isDesktopBridgeIpcAvailable } from "./local-bridge-desktop-ipc";
+import { installVivariCodexEngineFromBuild } from "./vivari-codex-assets";
 import { isMasWebCore, isWebMode } from "./web-assets";
 import {
-	installVivariCodexEngineFromBuild,
-} from "./vivari-codex-assets";
-import {
+	type WebChatEngine,
+	getLocalBridgeAgent,
 	getVivariCodexBridge,
 	getWebChatEngine,
 	isMobileBrowserRuntime,
 	resolveAutoWebChatEngine,
 	setWebChatEngine,
-	type WebChatEngine,
 } from "./web-engine-select";
 
 const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
@@ -79,6 +78,11 @@ function invalidateAndDispose(): void {
 	previous?.();
 }
 
+/** Invalidates a pending automatic Vivari install when local pairing takes over. */
+export function invalidatePendingVivariInstall(): void {
+	invalidateAndDispose();
+}
+
 export interface LocalBridgeHydrateDeps {
 	hasLocalBridgeToken?: () => boolean;
 	restoreLocalBridge?: () => Promise<boolean>;
@@ -115,16 +119,13 @@ async function hydrateStoredLocalBridge(
 	readStored: () => WebChatEngine,
 	deps?: LocalBridgeHydrateDeps,
 ): Promise<"ready" | "fallback"> {
-	// Pairing activates the bridge before App's WebFS subscriber starts config
-	// hydration. Treat this live session as authoritative instead of probing it
-	// again and allowing a timeout to replace the explicit user choice.
-	const { getLocalBridgeAgent } = await import("./web-engine-select");
-	if (getLocalBridgeAgent() && readStored() === "local-bridge") {
-		return "ready";
-	}
 	const hasTok = (
 		deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
 	)();
+	// A live paired agent is authoritative only when its credential still exists.
+	if (hasTok && getLocalBridgeAgent() && readStored() === "local-bridge") {
+		return "ready";
+	}
 	const canAutoStart = (
 		deps?.canAutoStartDesktopBridge ??
 		(() => !isWebMode() && !isMasWebCore() && isDesktopBridgeIpcAvailable())
@@ -148,8 +149,11 @@ async function hydrateStoredLocalBridge(
 		} catch {
 			restored = false;
 		}
-		const { getLocalBridgeAgent } = await import("./web-engine-select");
 		if (readStored() === "local-bridge" && (restored || getLocalBridgeAgent())) {
+			if (getLocalBridgeAgent()) {
+				return "ready";
+			}
+			await activateHydratedLocalBridge(deps);
 			return "ready";
 		}
 		return "fallback";
@@ -180,8 +184,10 @@ async function hydrateStoredLocalBridge(
 				} catch {
 					probeRes = { ok: false };
 				}
-				const { getLocalBridgeAgent } = await import("./web-engine-select");
-				if (myEpoch !== installEpoch || (readStored() !== "local-bridge" && !getLocalBridgeAgent())) {
+				if (
+					myEpoch !== installEpoch ||
+					(readStored() !== "local-bridge" && !getLocalBridgeAgent())
+				) {
 					return "fallback";
 				}
 				if (probeRes.ok) {
@@ -202,7 +208,10 @@ async function hydrateStoredLocalBridge(
 					});
 				});
 			const res = await autoStart();
-			if (myEpoch !== installEpoch || (readStored() !== "local-bridge" && !getLocalBridgeAgent())) {
+			if (
+				myEpoch !== installEpoch ||
+				(readStored() !== "local-bridge" && !getLocalBridgeAgent())
+			) {
 				return "fallback";
 			}
 			if (res.ok) {
@@ -224,6 +233,7 @@ async function hydrateStoredLocalBridge(
 
 function runDedupedInstall(opts: {
 	install: InstallChatEngine;
+	onInstalled?: () => void;
 	onUnavailable: () => void;
 }): Promise<WebChatEngineSyncStatus> {
 	if (inFlightInstall && inFlightInstall.epoch === installEpoch) {
@@ -239,13 +249,18 @@ function runDedupedInstall(opts: {
 			const installed = await opts.install();
 			if (myEpoch !== installEpoch) {
 				installed.dispose();
-				return "direct";
+				return getWebChatEngine() === "local-bridge" && getLocalBridgeAgent()
+					? "ready"
+					: "direct";
 			}
 			installedDispose = installed.dispose;
+			opts.onInstalled?.();
 			return "ready";
 		} catch {
 			if (myEpoch !== installEpoch) {
-				return "direct";
+				return getWebChatEngine() === "local-bridge" && getLocalBridgeAgent()
+					? "ready"
+					: "direct";
 			}
 			// Network, WASM, worker, and timeout failures must all leave a usable
 			// selection; the known error codes are not an exhaustive failure set.
@@ -300,8 +315,9 @@ export async function selectWebChatEngine(
 	installedDispose = null;
 	previous?.();
 	try {
-		const installed = await (deps?.install ??
-			installVivariCodexEngineFromBuild)();
+		const installed = await (
+			deps?.install ?? installVivariCodexEngineFromBuild
+		)();
 		if (myEpoch !== installEpoch) {
 			installed.dispose();
 			return "ready";
@@ -338,7 +354,7 @@ export async function syncWebChatEngineWithStoredChoice(
 		if (hydrated === "ready") {
 			return "ready";
 		}
-		if (readStored() === "local-bridge") {
+		if (readStored() === "local-bridge" && !getLocalBridgeAgent()) {
 			store("direct");
 		}
 		return "direct";
@@ -352,6 +368,12 @@ export async function syncWebChatEngineWithStoredChoice(
 	if (readBridge()) return "ready";
 	return runDedupedInstall({
 		install: deps?.install ?? installVivariCodexEngineFromBuild,
+		onInstalled: () => {
+			if (readStored() === "vivari-codex") return;
+			if (readStored() !== "local-bridge" || !getLocalBridgeAgent()) {
+				store("vivari-codex");
+			}
+		},
 		onUnavailable: () => {
 			if (readStored() === "vivari-codex") store("direct");
 		},
@@ -381,18 +403,24 @@ export async function syncWebChatEngineWithAuth(
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs (desktop & mobile).
 	if (readStored() === "local-bridge") {
-		const { getLocalBridgeAgent } = await import("./web-engine-select");
 		if (getLocalBridgeAgent() && Boolean(readLocalBridgeTokenFast())) {
 			return "ready";
 		}
-		const hydrated = await hydrateStoredLocalBridge(readStored, deps);
-		if (hydrated === "ready") {
+		await hydrateStoredLocalBridge(readStored, deps);
+		if (getLocalBridgeAgent() && getWebChatEngine() === "local-bridge") {
 			return "ready";
 		}
 		// Pairing may complete while a boot probe is in flight. Keep the live
 		// bridge authoritative even if that stale probe reports failure.
-		if (getLocalBridgeAgent() && Boolean(readLocalBridgeTokenFast())) {
+		if (
+			getLocalBridgeAgent() &&
+			(Boolean(deps?.hasLocalBridgeToken?.() ?? readLocalBridgeTokenFast()) ||
+				readStored() !== "local-bridge")
+		) {
 			return "ready";
+		}
+		if (readStored() === "local-bridge") {
+			store("direct");
 		}
 	}
 	const desired = isMobile()
@@ -407,18 +435,20 @@ export async function syncWebChatEngineWithAuth(
 		store("vivari-codex");
 		return "ready";
 	}
-	const previous = installedDispose;
-	if (previous) {
-		store("vivari-codex");
-		return "ready";
-	}
 	if (inFlightInstall && inFlightInstall.epoch === installEpoch) {
 		return inFlightInstall.promise;
 	}
 	return runDedupedInstall({
 		install: deps?.install ?? installVivariCodexEngineFromBuild,
+		onInstalled: () => {
+			if (readStored() !== "local-bridge" || !getLocalBridgeAgent()) {
+				store("vivari-codex");
+			}
+		},
 		onUnavailable: () => {
-			store("direct");
+			if (readStored() !== "local-bridge" || !getLocalBridgeAgent()) {
+				store("direct");
+			}
 		},
 	});
 }
@@ -439,8 +469,7 @@ export function startWebChatEngineSync(deps?: {
 	const run = deps?.sync ?? (() => void syncWebChatEngineWithAuth());
 	run();
 	const target =
-		deps?.target ??
-		(typeof window !== "undefined" ? window : undefined);
+		deps?.target ?? (typeof window !== "undefined" ? window : undefined);
 	if (!target) return () => {};
 	const listener = () => run();
 	target.addEventListener("naia-web-auth-changed", listener);

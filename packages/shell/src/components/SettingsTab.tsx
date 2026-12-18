@@ -6,6 +6,7 @@ import { LocalBridgeSettingsSection } from "./LocalBridgeSettingsSection";
 import {
 	getLocalBridgeToken,
 	onLocalBridgeTokenCleared,
+	onLocalBridgeTokenSet,
 } from "../lib/web-runtime/local-bridge-client";
 import {
 	activateLocalBridgeEngine,
@@ -1196,9 +1197,11 @@ export function SettingsTab() {
 			setBridgePaired(Boolean(getLocalBridgeToken()));
 		};
 		const unsubCleared = onLocalBridgeTokenCleared(refreshBridgePaired);
+		const unsubSet = onLocalBridgeTokenSet(refreshBridgePaired);
 		window.addEventListener("naia-config-changed", refreshBridgePaired);
 		return () => {
 			unsubCleared();
+			unsubSet();
 			window.removeEventListener("naia-config-changed", refreshBridgePaired);
 		};
 	}, []);
@@ -1460,7 +1463,9 @@ export function SettingsTab() {
 		() => getWebChatEngine() === "local-bridge",
 	);
 	const bridgeBrainSelectedRef = useRef(bridgeBrainSelected);
-	bridgeBrainSelectedRef.current = bridgeBrainSelected;
+	useEffect(() => {
+		bridgeBrainSelectedRef.current = bridgeBrainSelected;
+	}, [bridgeBrainSelected]);
 	useEffect(() => {
 		const syncBridgeSelection = () => {
 			if (
@@ -7596,7 +7601,7 @@ export function SettingsTab() {
 									const nextVal = e.target.value;
 									if (nextVal === "local-bridge") {
 										setBridgeBrainSelected(true);
-						bridgeBrainSelectedRef.current = true;
+										setBridgePaired(Boolean(getLocalBridgeToken()));
 										if (getLocalBridgeToken()) {
 											activateLocalBridgeEngine();
 										}
@@ -7634,10 +7639,16 @@ export function SettingsTab() {
 					{bridgeBrainSelected && !isKioskDemo() && (
 						<LocalBridgeSettingsSection
 							embeddedInBrain
-							viewMode={getLocalBridgeToken() ? "brain-only" : "full"}
+							viewMode={bridgePaired ? "brain-only" : "full"}
 							onOpenConnectionSettings={() => setActiveSettingsTab("general")}
-							onBridgeActivated={() => setBridgeBrainSelected(true)}
-							onBridgeDeactivated={() => setBridgeBrainSelected(false)}
+							onBridgeActivated={() => {
+								setBridgeBrainSelected(true);
+								setBridgePaired(Boolean(getLocalBridgeToken()));
+							}}
+							onBridgeDeactivated={() => {
+								setBridgeBrainSelected(false);
+								setBridgePaired(Boolean(getLocalBridgeToken()));
+							}}
 						/>
 					)}
 

@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { getLocalBridgeAgent, setLocalBridgeAgent, setVivariCodexBridge } from "../web-engine-select";
 import {
 	forgetInstalledChatEngineForTests,
 	selectWebChatEngine,
 	startWebChatEngineSync,
+	syncWebChatEngineWithAuth,
 	syncWebChatEngineWithStoredChoice,
 } from "../web-chat-engine-choice";
+import {
+	getLocalBridgeAgent,
+	setLocalBridgeAgent,
+	setVivariCodexBridge,
+} from "../web-engine-select";
 import { getWebChatEngine, setWebChatEngine } from "../web-engine-select";
 
 function reset(): void {
@@ -22,7 +27,9 @@ describe("selectWebChatEngine", () => {
 		reset();
 		const dispose = vi.fn();
 		const install = vi.fn(async () => ({ dispose }));
-		expect(await selectWebChatEngine("vivari-codex", { install })).toBe("ready");
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"ready",
+		);
 		expect(getWebChatEngine()).toBe("vivari-codex");
 		expect(await selectWebChatEngine("direct")).toBe("ready");
 		expect(getWebChatEngine()).toBe("direct");
@@ -34,7 +41,9 @@ describe("selectWebChatEngine", () => {
 		reset();
 		const dispose = vi.fn();
 		const install = vi.fn(async () => ({ dispose }));
-		expect(await selectWebChatEngine("vivari-codex", { install })).toBe("ready");
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"ready",
+		);
 		expect(install).toHaveBeenCalledTimes(1);
 		expect(getWebChatEngine()).toBe("vivari-codex");
 		reset();
@@ -162,7 +171,6 @@ describe("web chat engine unavailable causes", () => {
 describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 	it("auto-installs vivari-codex when authenticated + cloud + isolated, and disposes on logout", async () => {
 		reset();
-		setWebChatEngine("vivari-codex");
 		const mod = await import("../web-chat-engine-choice");
 		expect(typeof mod.syncWebChatEngineWithAuth).toBe("function");
 		const dispose = vi.fn();
@@ -185,6 +193,67 @@ describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 		).toBe("direct");
 		expect(dispose).toHaveBeenCalledTimes(1);
 		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("persists Vivari after successful auto-install from direct (B1)", async () => {
+		reset();
+		setWebChatEngine("direct");
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+		expect(
+			await syncWebChatEngineWithAuth({
+				install,
+				resolveEngine: () => "vivari-codex",
+				isMobile: () => false,
+			}),
+		).toBe("ready");
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		reset();
+	});
+
+	it("replaces stale offline local-bridge with Vivari after successful auto-install (B2)", async () => {
+		reset();
+		setWebChatEngine("local-bridge");
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+		expect(
+			await syncWebChatEngineWithAuth({
+				install,
+				resolveEngine: () => "vivari-codex",
+				isMobile: () => false,
+				hasLocalBridgeToken: () => false,
+			}),
+		).toBe("ready");
+		expect(getLocalBridgeAgent()).toBeNull();
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		reset();
+	});
+
+	it("keeps a newly paired local bridge when an earlier Vivari install rejects (B3)", async () => {
+		reset();
+		let rejectInstall!: (error: Error) => void;
+		const install = vi.fn(
+			() =>
+				new Promise<{ dispose: () => void }>((_resolve, reject) => {
+					rejectInstall = reject;
+				}),
+		);
+		const pending = syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+		});
+		const { activateLocalBridgeEngine } = await import(
+			"../local-bridge-lifecycle"
+		);
+		activateLocalBridgeEngine({
+			fetchImpl: vi.fn() as unknown as typeof fetch,
+		});
+		const activeAgent = getLocalBridgeAgent();
+		expect(activeAgent).not.toBeNull();
+		rejectInstall(new Error("Failed to fetch"));
+		expect(await pending).toBe("ready");
+		expect(getWebChatEngine()).toBe("local-bridge");
+		expect(getLocalBridgeAgent()).toBe(activeAgent);
 		reset();
 	});
 
@@ -328,6 +397,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 			resolveEngine: () => "direct",
 			isMobile: () => false,
 			hasLocalBridgeToken: () => true,
+			activateLocalBridge: () => setLocalBridgeAgent({ sendLine: () => {} }),
 			restoreLocalBridge: async () => {
 				await restoreLocalBridge();
 				return true;
@@ -343,7 +413,9 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 	it("preserves a just-activated local bridge through immediate naia-config-changed sync", async () => {
 		reset();
 		const mod = await import("../web-chat-engine-choice");
-		const { activateLocalBridgeEngine } = await import("../local-bridge-lifecycle");
+		const { activateLocalBridgeEngine } = await import(
+			"../local-bridge-lifecycle"
+		);
 		activateLocalBridgeEngine({
 			fetchImpl: vi.fn() as unknown as typeof fetch,
 		});
