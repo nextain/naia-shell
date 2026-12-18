@@ -65,6 +65,27 @@ type LocalBridgeExecutionMode = "local" | "remote-ssh";
 type LocalAiEngineAdapter = LocalBridgeAdapter;
 
 export const MANUAL_BRIDGE_RUN_CMD = "npx -y @nextain/naia-bridge --allow-exec";
+const MANUAL_BRIDGE_RUN_CMD_DEV =
+	"npx -y @nextain/naia-bridge@dev --allow-exec --dev";
+
+/**
+ * Manual run command for the page the user is on: dev hosts (dev.naia.land,
+ * its subdomains, localhost) get the `@dev` build with `--dev`, so a dev
+ * bridge pairs with the dev app and keeps its state apart from production.
+ */
+export function getManualBridgeRunCmd(hostname?: string): string {
+	const host = (
+		hostname ??
+		(typeof window !== "undefined" ? window.location?.hostname : "") ??
+		""
+	).toLowerCase();
+	const isDevHost =
+		host === "dev.naia.land" ||
+		host.endsWith(".dev.naia.land") ||
+		host === "localhost" ||
+		host === "127.0.0.1";
+	return isDevHost ? MANUAL_BRIDGE_RUN_CMD_DEV : MANUAL_BRIDGE_RUN_CMD;
+}
 
 function getExecutionModeOptions(): Array<{
 	id: LocalBridgeExecutionMode;
@@ -587,7 +608,7 @@ export function LocalBridgeSettingsSection({
 				setStatusMessage(t("localBridge.clipboardUnsupported"));
 				return;
 			}
-			await clipboard.writeText(MANUAL_BRIDGE_RUN_CMD);
+			await clipboard.writeText(getManualBridgeRunCmd());
 			setCopiedManual(true);
 			if (copyTimerRef.current) {
 				clearTimeout(copyTimerRef.current);
@@ -834,7 +855,7 @@ export function LocalBridgeSettingsSection({
 								</div>
 								<pre className="local-bridge-code-pre">
 									<code data-testid="local-bridge-manual-cmd">
-										{MANUAL_BRIDGE_RUN_CMD}
+										{getManualBridgeRunCmd()}
 									</code>
 								</pre>
 							</div>

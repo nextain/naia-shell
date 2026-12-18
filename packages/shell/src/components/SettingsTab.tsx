@@ -435,6 +435,10 @@ type CodexPreflightStatus =
 	| "login-required"
 	| "error";
 
+// Browser WebGPU voice (1.5 GB download) stays hidden until its runtime is
+// finished; `webgpu-voxcpm2.ts` is kept as is and only gated off here.
+const ENABLE_WEBGPU_VOXCPM2_UI: boolean = false;
+
 const CODEX_PREFLIGHT_LABELS: Record<CodexPreflightStatus, TranslationKey> = {
 	idle: "settings.codexReadinessIdle",
 	checking: "settings.codexReadinessChecking",
@@ -5637,6 +5641,7 @@ export function SettingsTab() {
 	// (Naia Omni realtime). Ordinary web chat uses DragonHD until Azure Personal
 	// Voice (Limited Access) is approved.
 	const webGpuVoiceRefActive =
+		ENABLE_WEBGPU_VOXCPM2_UI &&
 		isWebMode() &&
 		!isKioskDemo() &&
 		webGpuVoxCpm2Enabled &&
@@ -9679,7 +9684,7 @@ export function SettingsTab() {
 					})()}
 
 					{/* Browser-native VoxCPM2 WebGPU voice engine (mutual exclusion with WebLLM) */}
-					{isWebMode() && !isKioskDemo() && (
+					{ENABLE_WEBGPU_VOXCPM2_UI && isWebMode() && !isKioskDemo() && (
 						<WebGpuVoxCpm2SettingsSection
 							activeLlmProvider={provider}
 							enabled={webGpuVoxCpm2Enabled}

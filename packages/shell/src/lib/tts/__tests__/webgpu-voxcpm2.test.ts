@@ -151,7 +151,7 @@ describe("webgpu-voxcpm2", () => {
 		expect(encoderCreateCall).toBeDefined();
 	});
 
-	it("routes web nextain TTS through WebGPU VoxCPM2 when enabled, and falls back to Cloud DragonHD on failure", async () => {
+	it("keeps web nextain TTS on Cloud DragonHD while the WebGPU VoxCPM2 path is gated off, even when a user enabled it earlier", async () => {
 		setWebAssetsModeForTests(true);
 		saveConfig({
 			provider: "nextain",
@@ -179,31 +179,17 @@ describe("webgpu-voxcpm2", () => {
 		);
 		vi.stubGlobal("fetch", globalFetch);
 
-		const ok = await synthesizeTts({
+		// 브라우저 WebGPU 음성은 완성 전까지 꺼 둔다 — 예전에 켠 사용자도
+		// 스텁 ONNX 경로를 타지 않고 Cloud DragonHD 로 간다.
+		const cloud = await synthesizeTts({
 			text: "웹지피유 테스트",
 			provider: "nextain",
 			naiaKey: "test-key",
 			gatewayUrl: "https://dev.naia.land",
 		});
-		expect(atob(ok.audioBase64).startsWith("RIFF")).toBe(true);
-		// Cloud gateway was NOT called because WebGPU VoxCPM2 succeeded
-		expect(globalFetch).not.toHaveBeenCalled();
-
-		// Now simulate WebGPU runtime failure -> should fall back to cloud DragonHD
-		const brokenRuntime = new WebGpuVoxCpm2Runtime({
-			ortLoader: async () => {
-				throw new Error("simulated webgpu init failure");
-			},
-		});
-		setWebGpuVoxCpm2RuntimeForTests(brokenRuntime);
-
-		const fallback = await synthesizeTts({
-			text: "폴백 테스트",
-			provider: "nextain",
-			naiaKey: "test-key",
-			gatewayUrl: "https://dev.naia.land",
-		});
-		expect(fallback.audioBase64.length).toBeGreaterThan(0);
+		expect(cloud.audioBase64.length).toBeGreaterThan(0);
 		expect(globalFetch).toHaveBeenCalledTimes(1);
+		expect(modelFetch).not.toHaveBeenCalled();
+		expect(mod.InferenceSession.create).not.toHaveBeenCalled();
 	});
 });

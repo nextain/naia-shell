@@ -79,6 +79,41 @@ describe("naia-bridge CLI parseArgs", () => {
 		expect(optsWithFlags.workspaceAllow).toEqual(["/tmp/demo"]);
 	});
 
+	it("--dev defaults the Connect URL to dev.naia.land and uses a separate state dir", () => {
+		const prod = parseArgs([], {});
+		expect(prod.dev).toBe(false);
+		expect(prod.appUrl).toBe("https://www.naia.land/app");
+		expect(path.basename(prod.stateDir)).toBe("naia-bridge");
+
+		const dev = parseArgs(["--dev"], {});
+		expect(dev.dev).toBe(true);
+		expect(dev.appUrl).toBe("https://dev.naia.land/app");
+		expect(path.basename(dev.stateDir)).toBe("naia-bridge-dev");
+		expect(parseArgs(["start", "--allow-exec", "--dev"], {}).appUrl).toBe(
+			"https://dev.naia.land/app",
+		);
+		expect(formatHelpText()).toContain("--dev");
+	});
+
+	it("--app-url and --state-dir override the --dev defaults in either order", () => {
+		for (const argv of [
+			["--dev", "--app-url", "http://localhost:5173/app"],
+			["--app-url", "http://localhost:5173/app", "--dev"],
+		]) {
+			const opts = parseArgs(argv, {});
+			expect(opts.appUrl).toBe("http://localhost:5173/app");
+			expect(path.basename(opts.stateDir)).toBe("naia-bridge-dev");
+		}
+		for (const argv of [
+			["--dev", "--state-dir", "/tmp/custom-state"],
+			["--state-dir", "/tmp/custom-state", "--dev"],
+		]) {
+			const opts = parseArgs(argv, {});
+			expect(opts.stateDir).toBe("/tmp/custom-state");
+			expect(opts.appUrl).toBe("https://dev.naia.land/app");
+		}
+	});
+
 	it("rejects unknown arguments including non-leading 'start'", () => {
 		expect(() => parseArgs(["--unknown-flag"])).toThrow(/Unknown argument/);
 		expect(() => parseArgs(["--port", "0", "start"])).toThrow(/Unknown argument: start/);

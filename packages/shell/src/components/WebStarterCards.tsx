@@ -6,6 +6,25 @@ import { toggleWebCharacterCard } from "./WebRuntimeHarnessBar";
 /** 채팅 입력 프리필 요청 이벤트. ChatArea가 받아 입력창에 채운다. */
 export const WEB_STARTER_PROMPT_EVENT = "naia:starter-prompt";
 
+/** 스타터 카드를 한 번 본(닫았거나 눌렀거나 앱을 연) 사용자 표시. 값은 "1". */
+export const WEB_STARTER_CARDS_DISMISSED_KEY = "naia-web-starter-cards-dismissed";
+
+export function isWebStarterCardsDismissed(): boolean {
+	try {
+		return localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY) === "1";
+	} catch {
+		return false;
+	}
+}
+
+export function persistWebStarterCardsDismissed(): void {
+	try {
+		localStorage.setItem(WEB_STARTER_CARDS_DISMISSED_KEY, "1");
+	} catch {
+		// 저장소를 못 쓰는 환경(사생활 보호 모드 등)에서는 이번 세션만 숨긴다.
+	}
+}
+
 export interface WebStarterCardsProps {
 	/** 스타터 프롬프트 전달. 없으면 WEB_STARTER_PROMPT_EVENT를 발송한다. */
 	onPrompt?: (prompt: string) => void;
@@ -19,17 +38,20 @@ export interface WebStarterCardsProps {
  * 로그인 후 빈 우측 데스크톱 스타터 카드 그리드.
  * 웹 데스크톱에서 우측이 텅 비어 있을 때만 AppMainContent가 마운트한다.
  * 앱을 열면 마운트 해제로 자동 숨고, 닫기 버튼으로 접을 수 있다.
+ * 처음 한 번만 보여준다: 닫기·카드 클릭은 해제 표시를 저장해 다음부터 뜨지 않는다.
  */
 export function WebStarterCards(props: WebStarterCardsProps) {
-	const [dismissed, setDismissed] = useState(false);
+	const [dismissed, setDismissed] = useState(isWebStarterCardsDismissed);
 	const setActiveApp = useAppStore((state) => state.setActiveApp);
 	if (dismissed) return null;
 
 	const dismiss = () => {
+		persistWebStarterCardsDismissed();
 		setDismissed(true);
 		props.onDismiss?.();
 	};
 	const sendPrompt = () => {
+		persistWebStarterCardsDismissed();
 		const prompt = t("webStarterCards.createPagePrompt");
 		if (props.onPrompt) {
 			props.onPrompt(prompt);
@@ -40,6 +62,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 		);
 	};
 	const openWorkspace = () => {
+		persistWebStarterCardsDismissed();
 		if (props.onOpenWorkspace) {
 			props.onOpenWorkspace();
 			return;
@@ -47,6 +70,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 		setActiveApp("workspace");
 	};
 	const openCharacter = () => {
+		persistWebStarterCardsDismissed();
 		if (props.onOpenCharacter) {
 			props.onOpenCharacter();
 			return;
@@ -54,6 +78,7 @@ export function WebStarterCards(props: WebStarterCardsProps) {
 		void toggleWebCharacterCard();
 	};
 	const openBridge = () => {
+		persistWebStarterCardsDismissed();
 		if (props.onOpenBridge) {
 			props.onOpenBridge();
 			return;

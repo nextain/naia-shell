@@ -59,6 +59,10 @@ import {
 	synthesizeViaWebGpuVoxCpm2,
 } from "./webgpu-voxcpm2";
 
+// The 1.5 GB browser WebGPU voice is hidden until its ONNX runtime is
+// finished: users who toggled it ON earlier must not hit the stub path.
+const ENABLE_WEBGPU_VOXCPM2_TTS: boolean = false;
+
 // Edge neural TTS runs in the bgm/media sidecar (node msedge-tts) — the in-app
 // webview can't do the MS WebSocket handshake (it can't set the required
 // headers/Origin → 400). The shell fetches the sidecar's /edge-tts (#363).
@@ -426,7 +430,7 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 					);
 				}
 			}
-			if (isWebGpuVoxCpm2Enabled()) {
+			if (ENABLE_WEBGPU_VOXCPM2_TTS && isWebGpuVoxCpm2Enabled()) {
 				const activeLlmProvider = loadConfig()?.provider ?? "";
 				const eligibility = checkWebGpuVoxCpm2Eligibility({
 					activeLlmProvider,

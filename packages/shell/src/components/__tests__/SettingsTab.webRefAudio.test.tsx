@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveConfig, type AppConfig } from "../../lib/config";
 import { setLocale } from "../../lib/i18n";
+import { WEBGPU_VOXCPM2_CONFIG_KEY } from "../../lib/tts/webgpu-voxcpm2";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { SettingsTab } from "../SettingsTab";
 
@@ -151,32 +152,16 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
 
-	it("blocks WebGPU VoxCPM2 toggle when active LLM is webllm (VRAM mutual exclusion) and shows RefAudioSection when enabled on cloud LLM", () => {
+	it("keeps the browser WebGPU voice UI hidden, even for users who turned it on earlier", () => {
 		setWebAssetsModeForTests(true);
 		Object.defineProperty(navigator, "gpu", {
 			value: { requestAdapter: vi.fn(async () => ({})) },
 			configurable: true,
 		});
-
-		// 1) Active LLM = webllm -> VRAM mutual exclusion guard active
-		saveConfig(
-			makeBaseConfig({
-				provider: "webllm",
-				model: "Qwen3-4B-q4f32_1-MLC",
-				ttsProvider: "browser",
-			}),
+		localStorage.setItem(
+			WEBGPU_VOXCPM2_CONFIG_KEY,
+			JSON.stringify({ enabled: true }),
 		);
-		const { unmount } = render(<SettingsTab />);
-		gotoVoiceTab();
-		const blockedToggle = screen.getByTestId(
-			"webgpu-voxcpm2-toggle",
-		) as HTMLInputElement;
-		expect(blockedToggle.disabled).toBe(true);
-		expect(screen.getByTestId("webgpu-voxcpm2-vram-guard")).toBeTruthy();
-		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
-		unmount();
-
-		// 2) Active LLM = openai -> toggle enabled; turning it ON activates RefAudioSection
 		saveConfig(
 			makeBaseConfig({
 				provider: "openai",
@@ -184,18 +169,14 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 				ttsProvider: "browser",
 			}),
 		);
+
 		render(<SettingsTab />);
 		gotoVoiceTab();
-		const toggle = screen.getByTestId(
-			"webgpu-voxcpm2-toggle",
-		) as HTMLInputElement;
-		expect(toggle.disabled).toBe(false);
+
+		expect(screen.queryByTestId("webgpu-voxcpm2-section")).toBeNull();
+		expect(screen.queryByTestId("webgpu-voxcpm2-toggle")).toBeNull();
+		// A stale ON flag must not open the voice reference section either.
 		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
-		fireEvent.click(toggle);
-		expect(toggle.checked).toBe(true);
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
-		const sectionText = screen.getByTestId("webgpu-voxcpm2-section").textContent ?? "";
-		expect(sectionText).not.toMatch(/VoxCPM2|WebGPU|OPFS/i);
 	});
 });

@@ -51,7 +51,11 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { KioskVoiceNotice } from "./KioskVoiceNotice";
 import { TitleBar } from "./TitleBar";
 import { toggleWebCharacterCard } from "./WebRuntimeHarnessBar";
-import { WebStarterCards } from "./WebStarterCards";
+import {
+	WebStarterCards,
+	isWebStarterCardsDismissed,
+	persistWebStarterCardsDismissed,
+} from "./WebStarterCards";
 import {
 	WebWelcomeGuide,
 	shouldShowWebWelcomeGuide,
@@ -305,6 +309,15 @@ export function AppMainContent(props: AppMainContentProps) {
 	});
 	const avatarVisible = useAvatarVisible();
 	// 로그인 후 빈 우측 데스크톱: 앱을 열면 자동 숨고 닫기로 접을 수 있다.
+	// 처음 한 번만 보여준다 — 앱을 한 번이라도 열면 해제 표시를 저장한다.
+	const [starterCardsDismissed, setStarterCardsDismissed] = useState(
+		isWebStarterCardsDismissed,
+	);
+	useEffect(() => {
+		if (activeApp === null) return;
+		persistWebStarterCardsDismissed();
+		setStarterCardsDismissed(true);
+	}, [activeApp]);
 	const showStarterCards =
 		webMode &&
 		!kioskDemo &&
@@ -312,6 +325,7 @@ export function AppMainContent(props: AppMainContentProps) {
 		!showOnboarding &&
 		!isNarrowMobile &&
 		activeApp === null &&
+		!starterCardsDismissed &&
 		!showWelcomeGuide;
 	const avatarCornerTrigger = (
 		<button

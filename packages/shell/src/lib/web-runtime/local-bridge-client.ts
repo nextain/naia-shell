@@ -985,7 +985,9 @@ export async function fetchLocalBridgeAdapters(
 /**
  * Fallback order used when the configured adapter is missing on the paired
  * device: subscription CLIs by market share first, then any other available
- * CLI the bridge reports, and the local OpenAI-compatible LLM last.
+ * CLI the bridge reports. `local-openai` stays last in the list for display
+ * order only: the bridge reports it `available: true` without probing an
+ * endpoint, so it is never picked as an automatic fallback target.
  */
 export const LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER = [
 	"claude",
@@ -1025,6 +1027,8 @@ export function hasSavedLocalBridgeConfig(): boolean {
  *   candidate of the fallback order, even when the current one is available.
  * - Otherwise the current adapter is kept while available, and replaced by
  *   the top candidate only when it is missing/unavailable.
+ * - No available CLI adapter -> `null` (never auto-switch to the unprobed
+ *   `local-openai`; the saved config and the 424 install guidance stay).
  */
 export function resolveAvailableLocalBridgeAdapter(
 	currentAdapter: string,
@@ -1047,7 +1051,6 @@ export function resolveAvailableLocalBridgeAdapter(
 		...availableIds.filter(
 			(id) => id !== "ssh" && id !== "local-openai" && !cliOrder.includes(id),
 		),
-		...(availableIds.includes("local-openai") ? ["local-openai"] : []),
 	];
 	const top = candidates[0];
 	if (opts?.preferPriorityOrder !== true && availableIds.includes(currentAdapter)) {
@@ -1107,15 +1110,22 @@ export async function ensureAvailableLocalBridgeAdapter(opts?: {
 }
 
 /**
- * Error codes (plus a raw ENOENT spawn message) that mean "this adapter cannot
- * run on the paired device", as opposed to a failure inside a running turn.
+ * Error codes that mean "this adapter cannot run on the paired device", as
+ * opposed to a failure inside a running turn. A raw `spawn ... ENOENT` message
+ * counts only with `spawn_failed` (the bridge could not start the process);
+ * the same text inside `cli_error` / `process_exited_nonzero` comes from a
+ * CLI that did start.
  */
 export function isLocalBridgeAdapterMissingError(
 	code: string,
 	message?: string,
 ): boolean {
 	if (code === "adapter_unavailable" || code === "invalid_adapter") return true;
-	return typeof message === "string" && /\bspawn\b.*\bENOENT\b/.test(message);
+	return (
+		code === "spawn_failed" &&
+		typeof message === "string" &&
+		/\bspawn\b.*\bENOENT\b/.test(message)
+	);
 }
 
 export interface LocalBridgeApprovalClientOptions {
@@ -1550,6 +1560,8 @@ interface StreamAttemptOutcome {
 		adapter: string;
 		emitOriginalError: () => void;
 	};
+	/** Set when the single fallback retry also failed as adapter-missing. */
+	retryAdapterMissing?: boolean;
 }
 
 /**
@@ -1805,11 +1817,14 @@ export function createLocalBridgeAgent(
 			emitOriginalError: () => void,
 		): boolean => {
 			if (
-				retryAdapter !== undefined ||
 				adapter === "ssh" ||
 				totalChars > 0 ||
 				!isLocalBridgeAdapterMissingError(code, rawMessage)
 			) {
+				return false;
+			}
+			if (retryAdapter !== undefined) {
+				outcome.retryAdapterMissing = true;
 				return false;
 			}
 			outcome.adapterFallback = { adapter, emitOriginalError };
@@ -2397,6 +2412,7 @@ export function createLocalBridgeAgent(
 		}, ADAPTER_FALLBACK_PROBE_TIMEOUT_MS);
 		(probeTimer as unknown as { unref?: () => void }).unref?.();
 		let resolved: LocalBridgeAdapterResolution | null = null;
+		const preSwitch = loadLocalBridgeConfig();
 		try {
 			resolved = await ensureAvailableLocalBridgeAdapter({
 				baseUrl: getConfig().baseUrl,
@@ -2441,7 +2457,21 @@ export function createLocalBridgeAgent(
 				to: resolved.adapter,
 			}),
 		});
-		await runStreamAttempt(requestId, parsed, {}, resolved.adapter);
+		const retryOutcome: StreamAttemptOutcome = {};
+		await runStreamAttempt(requestId, parsed, retryOutcome, resolved.adapter);
+		if (retryOutcome.retryAdapterMissing && resolved.changed) {
+			// The fallback is "missing" too (e.g. a spawn ENOENT from a missing
+			// workspace cwd): undo the switch so adapters do not flip-flop on
+			// every turn. Skipped when the user picked another adapter meanwhile.
+			const latest = loadLocalBridgeConfig();
+			if (latest.adapter === resolved.adapter) {
+				saveLocalBridgeConfig({
+					...latest,
+					adapter: preSwitch.adapter,
+					model: preSwitch.model,
+				});
+			}
+		}
 	}
 
 	function cancelStream(requestId: string): void {

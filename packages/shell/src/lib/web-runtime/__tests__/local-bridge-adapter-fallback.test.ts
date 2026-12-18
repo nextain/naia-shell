@@ -187,13 +187,20 @@ describe("resolveAvailableLocalBridgeAdapter", () => {
 		).toEqual({ adapter: "opencode", changed: true, from: "agy" });
 	});
 
-	it("falls back to local-openai when no CLI is installed", () => {
+	it("never auto-switches to the unprobed local-openai when no CLI is installed", () => {
 		expect(
 			resolveAvailableLocalBridgeAdapter(
 				"agy",
 				adapterList(["local-openai"], ["agy", "claude", "codex", "opencode"]),
 			),
-		).toEqual({ adapter: "local-openai", changed: true, from: "agy" });
+		).toBeNull();
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["local-openai"], ["agy", "claude"]),
+				{ preferPriorityOrder: true },
+			),
+		).toBeNull();
 	});
 
 	it("keeps an explicitly chosen adapter that is installed", () => {
@@ -244,10 +251,20 @@ describe("resolveAvailableLocalBridgeAdapter", () => {
 });
 
 describe("isLocalBridgeAdapterMissingError", () => {
-	it("matches adapter-missing codes and raw spawn ENOENT only", () => {
+	it("matches adapter-missing codes and spawn_failed ENOENT only", () => {
 		expect(isLocalBridgeAdapterMissingError("adapter_unavailable")).toBe(true);
 		expect(isLocalBridgeAdapterMissingError("invalid_adapter")).toBe(true);
-		expect(isLocalBridgeAdapterMissingError("cli_error", "spawn agy ENOENT")).toBe(true);
+		expect(
+			isLocalBridgeAdapterMissingError(
+				"spawn_failed",
+				"Failed to start process: spawn agy ENOENT",
+			),
+		).toBe(true);
+		expect(isLocalBridgeAdapterMissingError("spawn_failed", "EACCES")).toBe(false);
+		expect(isLocalBridgeAdapterMissingError("cli_error", "spawn agy ENOENT")).toBe(false);
+		expect(
+			isLocalBridgeAdapterMissingError("process_exited_nonzero", "spawn rg ENOENT"),
+		).toBe(false);
 		expect(isLocalBridgeAdapterMissingError("cli_error", "exit code 1")).toBe(false);
 		expect(isLocalBridgeAdapterMissingError("workspace_not_configured")).toBe(false);
 		expect(isLocalBridgeAdapterMissingError("local_bridge_unauthorized")).toBe(false);
@@ -547,6 +564,45 @@ describe("chat turn adapter fallback (safety net)", () => {
 			requestId: "req-fb-once",
 			code: "adapter_unavailable",
 		});
+		// The fallback was missing too: the pre-switch adapter and model return.
+		const cfg = loadLocalBridgeConfig();
+		expect(cfg.adapter).toBe("agy");
+		expect(cfg.model).toBe("gemini-3-pro");
+	});
+
+	it("does not flip-flop adapters when every spawn fails with ENOENT (missing cwd)", async () => {
+		const streamAdapters: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/chat/stream")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as StreamCall;
+				streamAdapters.push(String(body.adapter));
+				return sseResponse(
+					`event: error\ndata: ${JSON.stringify({
+						code: "spawn_failed",
+						message: `Failed to start process: spawn ${body.adapter} ENOENT`,
+					})}\n\n`,
+				);
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({ adapters: adapterList(["agy", "claude", "codex"]) });
+			}
+			return new Response("not found", { status: 404 });
+		});
+		const { agent, emitted } = makeAgent(fetchMock);
+
+		for (const requestId of ["req-cwd-1", "req-cwd-2"]) {
+			emitted.length = 0;
+			agent.sendLine(chatLine(requestId));
+			await waitForTerminal(emitted);
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			expect(emitted.filter((e) => e.type === "error").length).toBe(1);
+			const cfg = loadLocalBridgeConfig();
+			expect(cfg.adapter).toBe("agy");
+			expect(cfg.model).toBe("gemini-3-pro");
+		}
+		// Each turn starts from the saved adapter again instead of drifting.
+		expect(streamAdapters).toEqual(["agy", "claude", "agy", "claude"]);
 	});
 
 	it("emits the original error when no other adapter is installed", async () => {

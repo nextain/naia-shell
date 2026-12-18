@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../lib/i18n";
-import { WebStarterCards } from "../WebStarterCards";
+import {
+	WEB_STARTER_CARDS_DISMISSED_KEY,
+	WebStarterCards,
+} from "../WebStarterCards";
+
+beforeEach(() => {
+	localStorage.clear();
+});
 
 afterEach(() => {
 	cleanup();
+	localStorage.clear();
 });
 
 describe("WebStarterCards — 로그인 후 빈 우측 데스크톱 스타터", () => {
@@ -83,6 +91,39 @@ describe("WebStarterCards — 로그인 후 빈 우측 데스크톱 스타터", 
 		render(<WebStarterCards onDismiss={onDismiss} />);
 		fireEvent.click(screen.getByTestId("web-starter-cards-close"));
 		expect(onDismiss).toHaveBeenCalledTimes(1);
+		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
+	});
+
+	it("닫기는 해제 표시를 저장해 다시 마운트해도 뜨지 않는다", () => {
+		const first = render(<WebStarterCards />);
+		expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBeNull();
+		fireEvent.click(screen.getByTestId("web-starter-cards-close"));
+		expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBe("1");
+		first.unmount();
+
+		render(<WebStarterCards />);
+		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
+	});
+
+	it.each([
+		"web-starter-create-page",
+		"web-starter-open-workspace",
+		"web-starter-open-character",
+		"web-starter-open-bridge",
+	])("%s 카드를 누르면 해제 표시를 저장한다", (testId) => {
+		const first = render(
+			<WebStarterCards
+				onPrompt={vi.fn()}
+				onOpenWorkspace={vi.fn()}
+				onOpenCharacter={vi.fn()}
+				onOpenBridge={vi.fn()}
+			/>,
+		);
+		fireEvent.click(screen.getByTestId(testId));
+		expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBe("1");
+		first.unmount();
+
+		render(<WebStarterCards />);
 		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
 	});
 

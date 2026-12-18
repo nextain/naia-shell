@@ -50,6 +50,9 @@ export function formatHelpText() {
 		"  --browser-cdp-url <url>              Chrome/Chromium CDP endpoint URL",
 		"  --print-ready-json                   Print ready JSON line to stdout (sidecar mode)",
 		"  --app-url <url>                      Web app base URL for the Connect URL (default: https://www.naia.land/app)",
+		"  --dev                                Dev mode: Connect URL defaults to https://dev.naia.land/app and",
+		"                                       state lives in a separate naia-bridge-dev directory",
+		"                                       (--app-url / --state-dir still win when given)",
 		"  --open                               Open the Connect URL in the browser",
 		"  --no-open                            Never open the browser automatically",
 		"  --relay-url <url>                    Outbound relay WebSocket URL",
@@ -59,6 +62,9 @@ export function formatHelpText() {
 		"",
 	].join("\n");
 }
+
+const PROD_APP_URL = "https://www.naia.land/app";
+const DEV_APP_URL = "https://dev.naia.land/app";
 
 export function parseArgs(argv, env = process.env) {
 	const envAllowAutoApprove =
@@ -82,13 +88,15 @@ export function parseArgs(argv, env = process.env) {
 		allowBrowserLoopbackPorts: [],
 		browserCdpUrl: "",
 		printReadyJson: false,
-		appUrl: "https://www.naia.land/app",
+		appUrl: PROD_APP_URL,
+		dev: false,
 		open: undefined,
 		relayUrl: "",
 		bridgeId: "",
 		adaptersConfig: "",
 	};
 
+	let appUrlExplicit = false;
 	const startIndex = argv[0] === "start" ? 1 : 0;
 	for (let i = startIndex; i < argv.length; i++) {
 		const arg = argv[i];
@@ -188,8 +196,12 @@ export function parseArgs(argv, env = process.env) {
 			case "--app-url":
 				if (next !== undefined) {
 					opts.appUrl = validateHttpUrl(next);
+					appUrlExplicit = true;
 					i += 1;
 				}
+				break;
+			case "--dev":
+				opts.dev = true;
 				break;
 			case "--open":
 				opts.open = true;
@@ -220,11 +232,16 @@ export function parseArgs(argv, env = process.env) {
 		}
 	}
 
+	if (opts.dev && !appUrlExplicit) {
+		opts.appUrl = DEV_APP_URL;
+	}
 	if (!opts.stateDir) {
+		// Dev keeps its own identity/pairing state so it never mixes with prod.
+		const stateName = opts.dev ? "naia-bridge-dev" : "naia-bridge";
 		const xdgState = process.env.XDG_STATE_HOME;
 		opts.stateDir = xdgState
-			? path.join(xdgState, "naia-bridge")
-			: path.join(os.homedir(), ".local", "state", "naia-bridge");
+			? path.join(xdgState, stateName)
+			: path.join(os.homedir(), ".local", "state", stateName);
 	}
 	return opts;
 }

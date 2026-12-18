@@ -14,6 +14,7 @@ import {
 } from "../../lib/ui-preferences";
 import { useAppStore } from "../../stores/app";
 import { useChatStore } from "../../stores/chat";
+import { WEB_STARTER_CARDS_DISMISSED_KEY } from "../WebStarterCards";
 import {
 	AppMainContent,
 	type AppMainContentProps,
@@ -176,6 +177,34 @@ describe("AppMainContent wave2 — avatar visibility + starter cards", () => {
 		} finally {
 			appRegistry.unregister("wave2-probe-app");
 		}
+	});
+
+	it("앱을 한 번 열면 해제 표시를 저장해 앱을 닫아도 스타터가 다시 뜨지 않는다", () => {
+		appRegistry.register({
+			id: "wave2-probe-app",
+			name: "Probe",
+			center: () => <div data-testid="probe-center" />,
+		});
+		try {
+			const view = render(<AppMainContent {...baseProps()} />);
+			expect(screen.getByTestId("web-starter-cards")).toBeTruthy();
+			view.rerender(
+				<AppMainContent {...baseProps({ activeApp: "wave2-probe-app" })} />,
+			);
+			expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBe(
+				"1",
+			);
+			view.rerender(<AppMainContent {...baseProps()} />);
+			expect(screen.queryByTestId("web-starter-cards")).toBeNull();
+		} finally {
+			appRegistry.unregister("wave2-probe-app");
+		}
+	});
+
+	it("해제 표시가 저장돼 있으면 스타터 카드를 마운트하지 않는다", () => {
+		localStorage.setItem(WEB_STARTER_CARDS_DISMISSED_KEY, "1");
+		render(<AppMainContent {...baseProps()} />);
+		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
 	});
 
 	it("스타터 닫기를 누르면 그리드가 접힌다", () => {

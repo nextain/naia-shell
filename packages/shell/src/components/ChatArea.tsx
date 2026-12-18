@@ -109,12 +109,12 @@ import {
 import { NvaGestureRateLimiter } from "../lib/avatar/nva-gesture-rate-limiter";
 import { GestureTriggerStream } from "../lib/avatar/nva-gesture-trigger";
 import { ensureBgmSidecar } from "../lib/bgm-sidecar-url";
-import { bgmPlayback } from "../lib/bgm-playback";
 import {
 	BGM_APP_ID,
 	SKILL_YOUTUBE_BGM,
 	classifyWebBgmIntent,
 	executeBgmSkill,
+	resolveBgmToolResultTrackTitle,
 	shouldActivateRadioDj,
 } from "../lib/bgm-skill";
 import {
@@ -3471,8 +3471,9 @@ export function ChatArea({
 		}
 		useChatStore.getState().updateStreamingToolResult(toolCallId, ok, output);
 		const action = String(bgmArgs.action ?? "play");
+		// 결과가 가리키는 곡 제목을 쓴다 — 지금 재생 중인 곡 제목은 낡았을 수 있다.
 		const trackTitle =
-			bgmPlayback.current()?.selected.title || "YouTube BGM";
+			resolveBgmToolResultTrackTitle(output) || "YouTube BGM";
 		const replyText = !ok
 			? t("hardkoG1a.chat.youtubeFailed")
 			: action === "stop" || action === "pause"

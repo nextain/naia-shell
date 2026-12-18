@@ -5,7 +5,12 @@ import { setLocale } from "../../lib/i18n";
 import {
 	LocalBridgeSettingsSection,
 	MANUAL_BRIDGE_RUN_CMD,
+	getManualBridgeRunCmd,
 } from "../LocalBridgeSettingsSection";
+
+// jsdom serves these tests from http://localhost, which is a dev host.
+const DEV_MANUAL_BRIDGE_RUN_CMD =
+	"npx -y @nextain/naia-bridge@dev --allow-exec --dev";
 import {
 	getPendingWorkerBridgeConfigForTests,
 } from "../../lib/web-runtime/agent-bridge";
@@ -253,7 +258,7 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
 		expect(screen.getByTestId("local-bridge-manual-panel")).toBeTruthy();
 
-		const expectedCmd = "npx -y @nextain/naia-bridge --allow-exec";
+		const expectedCmd = DEV_MANUAL_BRIDGE_RUN_CMD;
 		const codeEl = screen.getByTestId("local-bridge-manual-cmd");
 		expect(codeEl.textContent).toBe(expectedCmd);
 
@@ -285,7 +290,31 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(MANUAL_BRIDGE_RUN_CMD).toBe("npx -y @nextain/naia-bridge --allow-exec");
 		expect(MANUAL_BRIDGE_RUN_CMD).not.toContain("&&");
 		expect(cmdText).not.toContain("&&");
-		expect(cmdText).toBe("npx -y @nextain/naia-bridge --allow-exec");
+		expect(cmdText).toBe(DEV_MANUAL_BRIDGE_RUN_CMD);
+	});
+
+	it("getManualBridgeRunCmd separates dev hosts (@dev + --dev) from production", () => {
+		for (const host of [
+			"dev.naia.land",
+			"DEV.naia.land",
+			"pr-12.dev.naia.land",
+			"localhost",
+			"127.0.0.1",
+		]) {
+			expect(getManualBridgeRunCmd(host)).toBe(DEV_MANUAL_BRIDGE_RUN_CMD);
+		}
+		for (const host of [
+			"www.naia.land",
+			"naia.land",
+			"notdev.naia.land",
+			"dev.naia.land.evil.example",
+			"",
+		]) {
+			expect(getManualBridgeRunCmd(host)).toBe(MANUAL_BRIDGE_RUN_CMD);
+		}
+		// No argument: the current page's hostname decides (jsdom = localhost).
+		expect(window.location.hostname).toBe("localhost");
+		expect(getManualBridgeRunCmd()).toBe(DEV_MANUAL_BRIDGE_RUN_CMD);
 	});
 
 	it("shows global-install fallback with default workspace and keeps Windows guidance", async () => {
@@ -301,7 +330,7 @@ describe("LocalBridgeSettingsSection", () => {
 
 		// Windows path stays a single npx command without &&
 		expect(screen.getByTestId("local-bridge-manual-cmd").textContent).toBe(
-			"npx -y @nextain/naia-bridge --allow-exec",
+			DEV_MANUAL_BRIDGE_RUN_CMD,
 		);
 	});
 

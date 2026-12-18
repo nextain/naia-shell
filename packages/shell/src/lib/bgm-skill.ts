@@ -755,8 +755,13 @@ function extractExplicitUnquotedBgmQuery(text: string): string | null {
 			/(?:음악|노래|브금|\bbgm\b|\bmusic\b|\bsongs?\b|\btracks?\b)(?:을|를|이|가|은|는|도|이나|나|좀)?/gi,
 			" ",
 		)
+		// "틀어ㅜ저" 같은 오타 어미: 낱자모와 흔한 줘 오타를 동사와 함께 걷어낸다.
 		.replace(
-			/(?:좀\s*)?(?:틀어\s*(?:줘|주세요|줄래요?|주실래요?|달라|달래요?|봐|보라|보자)?|재생\s*(?:해\s*줘|해줘|해주세요|해\s*줄래요?|해)?|플레이\s*(?:해\s*줘|해줘|해주세요|해)?|켜\s*(?:줘|주세요|줄래요?)?|들려\s*(?:줘|주세요|줄래요?)?|듣고\s*싶(?:어|어요|다|네|네요)?)/gi,
+			/(?:좀\s*)?틀어[ㄱ-ㅎㅏ-ㅣ]*(?:줘|저|죠|조|쥬|줭|줴|쥐)[ㄱ-ㅎㅏ-ㅣ]*(?=\s|$)/g,
+			" ",
+		)
+		.replace(
+			/(?:좀\s*)?(?:틀어\s*(?:줘\s*봐|줘요|줘|주세요|주라|줄래요?|주실래요?|달라|달래요?|봐|보라|보자)?|재생\s*(?:해\s*줘|해줘|해주세요|해\s*줄래요?|해)?|플레이\s*(?:해\s*줘|해줘|해주세요|해)?|켜\s*(?:줘|주세요|줄래요?)?|들려\s*(?:줘|주세요|줄래요?)?|듣고\s*싶(?:어|어요|다|네|네요)?)/gi,
 			" ",
 		)
 		.replace(/\b(?:please\s+)?play\b/gi, " ")
@@ -765,10 +770,51 @@ function extractExplicitUnquotedBgmQuery(text: string): string | null {
 			/(?:^|\s)(?:좀|제발|한\s*번|한번|지금|바로|여기|아무|아무거나|아무나|뭐|뭐라도|하나|한\s*곡|추천|추천해\s*줘|추천해줘)(?=\s|$)/gi,
 			" ",
 		)
+		// "ㅋㅋ", "ㅠㅠ" 같은 낱자모 토막은 검색어가 아니다.
+		.replace(/(?:^|\s)[ㄱ-ㅎㅏ-ㅣ]+(?=\s|$)/g, " ")
 		.replace(/^[\s,:;\-을를이가은는]+|[\s,:;\-을를이가은는]+$/g, "")
 		.replace(/\s+/g, " ")
 		.trim();
+	// 낱자모가 남은 찌꺼기("ㅜ저")는 오타다 — 검색하지 않고 기본 프리셋으로 넘긴다.
+	if (/[ㄱ-ㅎㅏ-ㅣ]/.test(cleaned)) return null;
 	return cleaned.length >= 2 ? cleaned : null;
+}
+
+/**
+ * play/next/prev 도구 결과가 실제로 가리키는 곡 제목. 대기열에 들어간 요청은
+ * 지금 재생 중인 곡이 아니라 요청한 곡 제목을 돌려준다.
+ */
+export function resolveBgmToolResultTrackTitle(
+	output: string,
+	current: BgmPlaybackSnapshot | null = bgmPlayback.current(),
+): string | null {
+	const currentTitle = current?.selected.title || null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(output);
+	} catch {
+		return currentTitle;
+	}
+	if (!parsed || typeof parsed !== "object") return currentTitle;
+	const result = parsed as {
+		selected?: { title?: unknown };
+		currentTrack?: { title?: unknown };
+		queued?: { title?: unknown; selected?: { title?: unknown } };
+		playback?: { playbackId?: unknown };
+	};
+	for (const title of [
+		result.selected?.title,
+		result.currentTrack?.title,
+		result.queued?.selected?.title,
+		result.queued?.title,
+	]) {
+		if (typeof title === "string" && title.trim()) return title;
+	}
+	const playbackId = result.playback?.playbackId;
+	if (typeof playbackId === "string") {
+		return current?.playbackId === playbackId ? currentTitle : null;
+	}
+	return currentTitle;
 }
 
 export function classifyWebBgmIntent(
@@ -833,6 +879,7 @@ export function classifyWebBgmIntent(
 		return { action: "prev" };
 	}
 
+	// 채팅으로 직접 틀어 달라는 요청은 지금 곡 뒤에 줄 세우지 않고 바로 바꾼다.
 	const hasPlayVerb =
 		/(?:틀어|재생|플레이|켜\s*줘|켜줘|들려\s*줘|들려줘|듣고\s*싶|\bplay\b)/i.test(
 			controlText,
@@ -841,12 +888,14 @@ export function classifyWebBgmIntent(
 		if (quotedQuery) {
 			return {
 				action: "play",
+				replace: true,
 				query: quotedQuery,
 			};
 		}
 		if (matched) {
 			return {
 				action: "play",
+				replace: true,
 				category: matched.category,
 				query: matched.query,
 			};
@@ -855,11 +904,13 @@ export function classifyWebBgmIntent(
 		if (explicitQuery) {
 			return {
 				action: "play",
+				replace: true,
 				query: explicitQuery,
 			};
 		}
 		return {
 			action: "play",
+			replace: true,
 			category: "lofi",
 			query: "lofi hip hop beats to study relax",
 		};
@@ -872,6 +923,7 @@ export function classifyWebBgmIntent(
 	) {
 		return {
 			action: "play",
+			replace: true,
 			category: "lofi",
 			query: "lofi hip hop beats to study relax",
 		};
