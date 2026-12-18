@@ -1,7 +1,7 @@
 # @nextain/naia-bridge
 
 Local bridge daemon for naia-shell: relays subscription CLI agents
-(`claude`, `codex`, `agy`, `gemini`), proxies local LLM runtimes
+(`claude`, `codex`, `agy`, `grok`, `muse`, `gemini`), proxies local LLM runtimes
 (Ollama, vLLM, llama.cpp, LM Studio), and exposes an opt-in local
 workspace filesystem (`/v1/fs/*`), terminal (`/v1/exec`), and browser
 CDP (`/v1/browser/*`) API to a paired naia-shell over loopback HTTP.

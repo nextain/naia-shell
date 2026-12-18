@@ -160,6 +160,8 @@ export const BUILTIN_ADAPTER_IDS = [
 	"agy",
 	"claude",
 	"codex",
+	"grok",
+	"muse",
 	"opencode",
 	"local-openai",
 	"ssh",

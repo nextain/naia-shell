@@ -56,6 +56,13 @@ export interface CliAgentAdapter {
 	readonly envAllow?: readonly string[];
 	readonly builtin?: boolean;
 	readonly capabilities?: CliAgentAdapterCapabilities;
+	/**
+	 * For CLIs with no stdin prompt mode. ExecutionManager writes the prompt to
+	 * a 0600 temp file in os.tmpdir(), appends `<flag> <path>` to argv and
+	 * deletes the file when the turn ends. The prompt text never enters argv,
+	 * so a prompt starting with `-` cannot be parsed as a CLI option.
+	 */
+	readonly promptFileFlag?: string;
 	detectBinary(options?: FindExecutableOptions): Promise<string | null>;
 	buildInvocation(
 		req: CliInvocationRequest,
@@ -142,6 +149,31 @@ function normalizeValidSessionId(candidate: string | null): string | null {
 	if (!candidate) return null;
 	const trimmed = candidate.trim();
 	return validateSessionId(trimmed) ? trimmed : null;
+}
+
+const MUSE_SESSION_UUID_RE =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `muse exec --json` records carry the session as `stream: { kind: "session", id }`. */
+export function extractMuseSessionId(line: string): string | null {
+	const trimmed = line.trim();
+	if (!trimmed.startsWith("{")) return null;
+	try {
+		const parsed = JSON.parse(trimmed) as unknown;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			const stream = (parsed as Record<string, unknown>).stream;
+			if (stream && typeof stream === "object" && !Array.isArray(stream)) {
+				const record = stream as Record<string, unknown>;
+				if (record.kind === "session" && typeof record.id === "string") {
+					const valid = normalizeValidSessionId(record.id);
+					if (valid) return valid;
+				}
+			}
+		}
+	} catch {
+		return null;
+	}
+	return defaultExtractSessionId(line);
 }
 
 export function defaultExtractSessionId(
@@ -432,7 +464,65 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		extractSessionId: (line) => defaultExtractSessionId(line),
 	};
 
-	return [agy, claude, codex, opencode];
+	// Grok Build CLI (xAI). Contract follows the published headless-mode docs:
+	// `--prompt-file` triggers headless mode (piped stdin is not read as the
+	// prompt), `--output-format streaming-json` emits JSONL events.
+	const grok: CliAgentAdapter = {
+		id: "grok",
+		label: "Grok CLI",
+		command: "grok",
+		args: ["--output-format", "streaming-json"],
+		stdinMode: "none",
+		outputFormat: "jsonl",
+		builtin: true,
+		capabilities: { streaming: true, resume: true, mcp: false },
+		promptFileFlag: "--prompt-file",
+		detectBinary: (opts) => resolveCommandBinary("grok", opts),
+		buildInvocation: (req, options = {}) => {
+			const argv = ["--output-format", "streaming-json"];
+			if (req.autoApprove && options.allowAutoApprove) {
+				argv.push("--always-approve");
+			}
+			if (req.sessionId) argv.push("--resume", req.sessionId);
+			if (req.model) argv.push("--model", req.model);
+			return argv;
+		},
+		encodeStdin: () => "",
+		extractSessionId: (line) => defaultExtractSessionId(line),
+	};
+
+	// Muse Code (verified against `muse exec --help`, 1.4.28): no stdin prompt
+	// mode and a positional prompt starting with `-` is rejected, so the prompt
+	// goes through `--prompt-file`. `--session-id <UUID>` both creates and
+	// continues a session; non-UUID ids are a usage error and are left out.
+	const muse: CliAgentAdapter = {
+		id: "muse",
+		label: "Muse CLI",
+		command: "muse",
+		args: ["exec", "--json", "--disable-request-user-input"],
+		stdinMode: "none",
+		outputFormat: "jsonl",
+		builtin: true,
+		capabilities: { streaming: true, resume: true, mcp: false },
+		promptFileFlag: "--prompt-file",
+		detectBinary: (opts) => resolveCommandBinary("muse", opts),
+		buildInvocation: (req, options = {}) => {
+			// The bridge cannot answer a request_user_input prompt mid-run.
+			const argv = ["exec", "--json", "--disable-request-user-input"];
+			if (req.autoApprove && options.allowAutoApprove) {
+				argv.push("--disable-approval");
+			}
+			if (req.sessionId && MUSE_SESSION_UUID_RE.test(req.sessionId)) {
+				argv.push("--session-id", req.sessionId);
+			}
+			if (req.model) argv.push("--model", req.model);
+			return argv;
+		},
+		encodeStdin: () => "",
+		extractSessionId: (line) => extractMuseSessionId(line),
+	};
+
+	return [agy, claude, codex, grok, muse, opencode];
 }
 
 export interface CliAdapterRegistryOptions {

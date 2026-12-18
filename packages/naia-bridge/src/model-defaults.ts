@@ -60,3 +60,16 @@ export const CODEX_FALLBACK_MODELS: readonly BridgeModelPreset[] = [
 	{ id: "gpt-6-sol", label: "GPT-6-Sol" },
 	{ id: "gpt-6-luna", label: "GPT-6-Luna" },
 ];
+
+/** Matches `muse exec --list-models` (Muse Code 1.4.28); the live list wins. */
+export const MUSE_FALLBACK_MODELS: readonly BridgeModelPreset[] = [
+	{ id: "muse-ember-1.1", label: "Muse Ember 1.1" },
+	{ id: "muse-ember-1.0", label: "Muse Ember 1.0" },
+	{ id: "muse-spark-1.3", label: "Muse Spark 1.3" },
+	{ id: "muse-spark-1.2", label: "Muse Spark 1.2" },
+];
+
+/** Grok Build CLI has no verified machine-readable model list; static only. */
+export const GROK_FALLBACK_MODELS: readonly BridgeModelPreset[] = [
+	{ id: "grok-4.6", label: "Grok 4.6" },
+];

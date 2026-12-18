@@ -15,7 +15,9 @@ import {
 	AGY_FALLBACK_MODELS,
 	CLAUDE_FALLBACK_MODELS,
 	CODEX_FALLBACK_MODELS,
+	GROK_FALLBACK_MODELS,
 	LOCAL_OPENAI_FALLBACK_MODELS,
+	MUSE_FALLBACK_MODELS,
 } from "./model-defaults.js";
 import {
 	buildClaudePermissionHelperCommand,
@@ -30,7 +32,7 @@ import {
 	validateWorkspaceCwd,
 } from "./security.js";
 
-export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "opencode";
+export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "grok" | "muse" | "opencode";
 export type CliAdapterId = BuiltinCliAdapterId | (string & {});
 export type AdapterId = CliAdapterId | "local-openai" | "ssh";
 
@@ -634,6 +636,217 @@ export function createOpencodeJsonlLineParser(
 		if (isPlainObject(frame.part) && frame.part.type === "text" && typeof frame.part.text === "string") return [frame.part.text];
 		return typeof frame.text === "string" ? [frame.text] : [];
 	});
+}
+
+/** Parse one JSONL line; reports a parse warning and returns null when unusable. */
+function parseJsonlFrame(
+	line: string,
+	callbacks: Pick<TurnCallbacks, "onStatus">,
+): Record<string, unknown> | null {
+	const trimmed = line.trim();
+	if (!trimmed) return null;
+	if (!trimmed.startsWith("{")) {
+		callbacks.onStatus?.("parse_warning", "CLI 비-JSON 출력 무시");
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed);
+	} catch {
+		callbacks.onStatus?.("parse_warning", "불완전한 CLI JSON 출력 무시");
+		return null;
+	}
+	return isPlainObject(parsed) ? parsed : null;
+}
+
+/**
+ * `muse exec --json` records: `{ payload_type, payload: { kind, text, ... } }`.
+ * Answer text streams as `run.output.delta`; the `run.terminal.completed`
+ * record repeats the whole answer, so it is emitted only when no delta was.
+ * Any other terminal state is a protocol error.
+ */
+export function createMuseJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	let emittedDelta = false;
+	let lastProtocolError: string | null = null;
+	return {
+		feedLine(line: string, _hasNewline: boolean): void {
+			const frame = parseJsonlFrame(line, callbacks);
+			if (!frame || !isPlainObject(frame.payload)) return;
+			const payload = frame.payload;
+			const payloadType = typeof frame.payload_type === "string" ? frame.payload_type : "";
+			const kind = typeof payload.kind === "string" ? payload.kind : "";
+
+			if (payloadType === "run.output.delta" || kind === "run_output_delta") {
+				if (typeof payload.text === "string" && payload.text.length > 0) {
+					emittedDelta = true;
+					callbacks.onDelta(payload.text);
+				}
+				return;
+			}
+
+			if (payloadType.startsWith("run.terminal.") || kind === "run_terminal") {
+				const terminal =
+					typeof payload.terminal === "string" && payload.terminal
+						? payload.terminal
+						: payloadType.startsWith("run.terminal.")
+							? payloadType.slice("run.terminal.".length)
+							: "";
+				if (terminal === "completed") {
+					if (!emittedDelta && typeof payload.text === "string" && payload.text.length > 0) {
+						emittedDelta = true;
+						callbacks.onDelta(payload.text);
+					}
+					return;
+				}
+				const reason =
+					typeof payload.reason === "string" ? sanitizeTelemetryText(payload.reason, 300) : "";
+				lastProtocolError =
+					reason || `Muse run ended: ${sanitizeTelemetryText(terminal || "unknown", 60)}`;
+				return;
+			}
+
+			if (payloadType === "task.lifecycle.proposed" && isPlainObject(payload.event)) {
+				const taskKind =
+					typeof payload.event.task_kind === "string" ? payload.event.task_kind : "";
+				if (taskKind.startsWith("tool.")) {
+					const name = sanitizeTelemetryText(taskKind.slice("tool.".length), 60) || "tool";
+					callbacks.onStatus?.("tool", `도구 실행: ${name}`);
+				}
+				return;
+			}
+
+			if (payloadType === "tool.result" || kind === "tool_result") {
+				const facts = isPlainObject(payload.correlation_facts) ? payload.correlation_facts : {};
+				const name =
+					typeof facts.tool_name === "string" ? sanitizeTelemetryText(facts.tool_name, 60) : "";
+				callbacks.onStatus?.("tool_done", name ? `도구 완료: ${name}` : "도구 결과");
+			}
+		},
+		getError: () => lastProtocolError,
+	};
+}
+
+const GROK_DELTA_FRAME_TYPES = new Set([
+	"text",
+	"text_delta",
+	"text-delta",
+	"delta",
+	"content",
+	"content_delta",
+]);
+
+function firstString(...values: unknown[]): string {
+	for (const value of values) {
+		if (typeof value === "string" && value.length > 0) return value;
+	}
+	return "";
+}
+
+/** Text of a `message.content` value: a plain string or `[{ type: "text", text }]` parts. */
+function extractMessageContentText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	let out = "";
+	for (const part of content) {
+		if (
+			isPlainObject(part) &&
+			(part.type === undefined || part.type === "text") &&
+			typeof part.text === "string"
+		) {
+			out += part.text;
+		}
+	}
+	return out;
+}
+
+/**
+ * Grok Build `--output-format streaming-json` events: `{ type: "text", data }`
+ * deltas, `thought`, `tool_call`, `end` and `error { message }`. Whole-message
+ * frames (`message.content`) and final `result` text are emitted only when the
+ * same text has not already streamed as deltas.
+ */
+export function createGrokJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	let sawDelta = false;
+	let emittedAny = false;
+	let emittedThinkingStatus = false;
+	let lastProtocolError: string | null = null;
+	return {
+		feedLine(line: string, _hasNewline: boolean): void {
+			const frame = parseJsonlFrame(line, callbacks);
+			if (!frame) return;
+			const type = typeof frame.type === "string" ? frame.type : "";
+
+			if (type === "error") {
+				const detail =
+					extractErrorMessage(frame.message) ||
+					extractErrorMessage(frame.error) ||
+					extractErrorMessage(frame.data);
+				lastProtocolError = sanitizeTelemetryText(detail, 300) || "Grok CLI error";
+				return;
+			}
+
+			if (type === "thought" || type === "thinking") {
+				if (!emittedThinkingStatus) {
+					emittedThinkingStatus = true;
+					callbacks.onStatus?.("thinking", "생각 중...");
+				}
+				return;
+			}
+
+			if (type === "tool_call") {
+				const name = sanitizeTelemetryText(firstString(frame.toolName, frame.title), 60) || "tool";
+				callbacks.onStatus?.("tool", `도구 실행: ${name}`);
+				return;
+			}
+
+			if (GROK_DELTA_FRAME_TYPES.has(type) || (!type && typeof frame.delta === "string")) {
+				const text = firstString(frame.data, frame.delta, frame.text, frame.content);
+				if (text) {
+					sawDelta = true;
+					emittedAny = true;
+					callbacks.onDelta(text);
+				}
+				return;
+			}
+
+			if (type === "assistant" || type === "message") {
+				if (sawDelta) return;
+				if (isPlainObject(frame.message)) {
+					const role = frame.message.role;
+					if (role !== undefined && role !== "assistant") return;
+				}
+				const text = isPlainObject(frame.message)
+					? extractMessageContentText(frame.message.content)
+					: extractMessageContentText(frame.content);
+				if (text) {
+					emittedAny = true;
+					callbacks.onDelta(text);
+				}
+				return;
+			}
+
+			if (type === "result" || type === "end") {
+				if (frame.is_error === true) {
+					const detail = extractErrorMessage(frame.error) || firstString(frame.result);
+					lastProtocolError = sanitizeTelemetryText(detail, 300) || "Grok CLI error";
+					return;
+				}
+				if (emittedAny) return;
+				const text =
+					firstString(frame.result, frame.text) ||
+					(isPlainObject(frame.message) ? extractMessageContentText(frame.message.content) : "");
+				if (text) {
+					emittedAny = true;
+					callbacks.onDelta(text);
+				}
+			}
+		},
+		getError: () => lastProtocolError,
+	};
 }
 
 export function createAgyJsonlLineParser(
@@ -1463,7 +1676,8 @@ export class ExecutionManager {
 			invocationOpts.allowBrowser = true;
 		}
 
-		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
+		// [H4] Fixed safe argv only; the user prompt goes through stdin or a 0600
+		// prompt file — the prompt text itself is never an argv element.
 		const argv = adapter.buildInvocation(req, invocationOpts);
 
 		const promptText = buildPromptText(req);
@@ -1499,15 +1713,40 @@ export class ExecutionManager {
 						? createClaudeStreamJsonLineParser(callbacks)
 						: adapter.id === "codex"
 							? createCodexJsonlLineParser(callbacks)
-							: adapter.id === "opencode"
-								? createOpencodeJsonlLineParser(callbacks)
-								: undefined;
+							: adapter.id === "grok"
+								? createGrokJsonlLineParser(callbacks)
+								: adapter.id === "muse"
+									? createMuseJsonlLineParser(callbacks)
+									: adapter.id === "opencode"
+										? createOpencodeJsonlLineParser(callbacks)
+										: undefined;
 		const claudeParser =
 			jsonlParser !== undefined && adapter.id === "claude"
 				? (jsonlParser as ClaudeJsonlLineParser)
 				: undefined;
 
+		let tmpPromptFilePath: string | null = null;
 		try {
+			if (adapter.promptFileFlag) {
+				// CLIs without a stdin prompt mode read the prompt from a private
+				// file. `wx` refuses a pre-existing path (no symlink follow).
+				const promptFilePath = path.join(
+					os.tmpdir(),
+					`naia-prompt-${process.pid}-${crypto.randomUUID()}.txt`,
+				);
+				try {
+					await fs.writeFile(promptFilePath, promptText, {
+						encoding: "utf8",
+						mode: 0o600,
+						flag: "wx",
+					});
+				} catch {
+					callbacks.onError("prompt_file_failed", "Failed to prepare the CLI prompt file");
+					return;
+				}
+				tmpPromptFilePath = promptFilePath;
+				argv.push(adapter.promptFileFlag, promptFilePath);
+			}
 			await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
 				extractSessionId: adapter.extractSessionId,
 				onJsonlLine: jsonlParser ? (line, hasNewline) => jsonlParser.feedLine(line, hasNewline) : undefined,
@@ -1522,6 +1761,9 @@ export class ExecutionManager {
 			}
 			if (tmpPermissionSettingsPath) {
 				await fs.unlink(tmpPermissionSettingsPath).catch(() => {});
+			}
+			if (tmpPromptFilePath) {
+				await fs.unlink(tmpPromptFilePath).catch(() => {});
 			}
 		}
 	}
@@ -2043,6 +2285,61 @@ export function parseAgyModelsOutput(raw: string): AdapterModelOption[] {
 	return result;
 }
 
+const MUSE_MODEL_LINE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const MAX_LISTED_CLI_MODELS = 64;
+const MAX_MODEL_LIST_OUTPUT_CHARS = 256 * 1024;
+
+function museModelLabel(id: string): string {
+	return id
+		.split("-")
+		.map((part) => (/^[a-z]/.test(part) ? part[0].toUpperCase() + part.slice(1) : part))
+		.join(" ");
+}
+
+/** `muse exec --list-models` prints one model id per stdout line. */
+export function parseMuseModelsOutput(raw: string): AdapterModelOption[] {
+	const cleaned = raw.replace(ANSI_ESCAPE_RE, "");
+	const result: AdapterModelOption[] = [];
+	const seen = new Set<string>();
+	for (const rawLine of cleaned.split(/\r?\n/)) {
+		const segments = rawLine.split("\r");
+		const id = (segments[segments.length - 1] ?? "").trim();
+		if (!MUSE_MODEL_LINE_RE.test(id) || !validateModelName(id) || seen.has(id)) continue;
+		seen.add(id);
+		result.push({ id, label: museModelLabel(id) });
+		if (result.length >= MAX_LISTED_CLI_MODELS) break;
+	}
+	return result;
+}
+
+/** Run a fixed model-list command and collect bounded stdout; never rejects. */
+function runModelListCommand(bin: string, args: string[], timeoutMs: number): Promise<string> {
+	const invocation = buildSpawnInvocation(bin, args);
+	return new Promise<string>((resolve) => {
+		let out = "";
+		const child = spawn(invocation.command, invocation.args, {
+			shell: false,
+			windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		const timer = setTimeout(() => {
+			killProcessGroup(child, 500);
+			resolve(out);
+		}, timeoutMs);
+		child.stdout?.on("data", (chunk: Buffer) => {
+			if (out.length < MAX_MODEL_LIST_OUTPUT_CHARS) out += chunk.toString("utf8");
+		});
+		child.on("error", () => {
+			clearTimeout(timer);
+			resolve(out);
+		});
+		child.on("close", () => {
+			clearTimeout(timer);
+			resolve(out);
+		});
+	});
+}
+
 export async function listAdapterModels(
 	opts: ListAdapterModelsOptions,
 ): Promise<{ models: AdapterModelOption[]; source: "live" | "fallback" }> {
@@ -2053,30 +2350,7 @@ export async function listAdapterModels(
 			: await findExecutableInPath("agy");
 		if (bin) {
 			try {
-				const invocation = buildSpawnInvocation(bin, ["models"]);
-				const stdout = await new Promise<string>((resolve) => {
-					let out = "";
-					const child = spawn(invocation.command, invocation.args, {
-						shell: false,
-						windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-						stdio: ["ignore", "pipe", "ignore"],
-					});
-					const timer = setTimeout(() => {
-						killProcessGroup(child, 500);
-						resolve(out);
-					}, timeoutMs);
-					child.stdout?.on("data", (chunk: Buffer) => {
-						out += chunk.toString("utf8");
-					});
-					child.on("error", () => {
-						clearTimeout(timer);
-						resolve(out);
-					});
-					child.on("close", () => {
-						clearTimeout(timer);
-						resolve(out);
-					});
-				});
+				const stdout = await runModelListCommand(bin, ["models"], timeoutMs);
 				const parsed = parseAgyModelsOutput(stdout);
 				if (parsed.length > 0) {
 					return { models: parsed, source: "live" };
@@ -2222,6 +2496,35 @@ export async function listAdapterModels(
 		return {
 			source: "fallback",
 			models: [...CODEX_FALLBACK_MODELS],
+		};
+	}
+
+	if (opts.adapter === "muse") {
+		const bin = opts.resolveCliBin
+			? opts.resolveCliBin("muse")
+			: await findExecutableInPath("muse");
+		if (bin) {
+			try {
+				const stdout = await runModelListCommand(bin, ["exec", "--list-models"], timeoutMs);
+				const parsed = parseMuseModelsOutput(stdout);
+				if (parsed.length > 0) {
+					return { models: parsed, source: "live" };
+				}
+			} catch {
+				// fall through to fallback
+			}
+		}
+		return {
+			source: "fallback",
+			models: [...MUSE_FALLBACK_MODELS],
+		};
+	}
+
+	if (opts.adapter === "grok") {
+		// No verified machine-readable model listing for the Grok CLI.
+		return {
+			source: "fallback",
+			models: [...GROK_FALLBACK_MODELS],
 		};
 	}
 

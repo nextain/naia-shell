@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	BUILTIN_ADAPTER_IDS,
 	LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER,
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
@@ -114,6 +115,52 @@ describe("resolveAvailableLocalBridgeAdapter", () => {
 				adapterList(["muse"], ["agy", "claude", "codex", "opencode"]),
 			),
 		).toEqual({ adapter: "muse", changed: true, from: "agy" });
+	});
+
+	it("lists grok and muse as builtin adapters, right after codex", () => {
+		expect([...BUILTIN_ADAPTER_IDS]).toEqual([
+			"agy",
+			"claude",
+			"codex",
+			"grok",
+			"muse",
+			"opencode",
+			"local-openai",
+			"ssh",
+		]);
+		expect([...LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER]).toEqual([
+			"claude",
+			"codex",
+			"agy",
+			"grok",
+			"muse",
+			"gemini",
+			"opencode",
+			"local-openai",
+		]);
+	});
+
+	it("prefers grok over muse, and both over gemini and opencode", () => {
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["opencode", "gemini", "muse", "grok"], ["agy", "claude", "codex"]),
+			),
+		).toEqual({ adapter: "grok", changed: true, from: "agy" });
+		expect(
+			resolveAvailableLocalBridgeAdapter(
+				"agy",
+				adapterList(["opencode", "gemini", "muse"], ["agy", "claude", "codex", "grok"]),
+			),
+		).toEqual({ adapter: "muse", changed: true, from: "agy" });
+	});
+
+	it("keeps a selected grok or muse adapter that is installed", () => {
+		for (const id of ["grok", "muse"]) {
+			expect(
+				resolveAvailableLocalBridgeAdapter(id, adapterList(["claude", "codex", "grok", "muse"])),
+			).toEqual({ adapter: id, changed: false });
+		}
 	});
 
 	it("prefers every fixed CLI over local-openai, whatever the server order", () => {

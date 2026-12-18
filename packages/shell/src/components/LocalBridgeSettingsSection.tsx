@@ -81,6 +81,8 @@ function getDefaultAiEngineOptions(): Array<{ id: string; label: string }> {
 		{ id: "agy", label: "Antigravity (agy)" },
 		{ id: "claude", label: "Claude Code (claude)" },
 		{ id: "codex", label: "Codex (codex)" },
+		{ id: "grok", label: "Grok (grok)" },
+		{ id: "muse", label: "Muse (muse)" },
 		{ id: "opencode", label: "OpenCode (opencode)" },
 		{ id: "local-openai", label: t("localBridge.localLlmEngine") },
 	];
@@ -94,6 +96,10 @@ function getBuiltinEngineLabel(id: string): string | undefined {
 			return "Claude Code (claude)";
 		case "codex":
 			return "Codex (codex)";
+		case "grok":
+			return "Grok (grok)";
+		case "muse":
+			return "Muse (muse)";
 		case "opencode":
 			return "OpenCode (opencode)";
 		case "local-openai":

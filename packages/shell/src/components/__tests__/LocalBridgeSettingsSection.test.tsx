@@ -147,7 +147,15 @@ describe("LocalBridgeSettingsSection", () => {
 
 		// AI engine dropdown must list ONLY LLM/CLI engines and NEVER ssh
 		const optionValues = Array.from(adapterSelect.options).map((o) => o.value);
-		expect(optionValues).toEqual(["agy", "claude", "codex", "opencode", "local-openai"]);
+		expect(optionValues).toEqual([
+			"agy",
+			"claude",
+			"codex",
+			"grok",
+			"muse",
+			"opencode",
+			"local-openai",
+		]);
 		expect(optionValues).not.toContain("ssh");
 
 		fireEvent.change(adapterSelect, { target: { value: "local-openai" } });
@@ -575,6 +583,169 @@ describe("LocalBridgeSettingsSection", () => {
 		expect(saved.adapter).toBe("opencode");
 	});
 
+	it("lists Grok and Muse as builtin engines, shows their model presets and persists the selection", () => {
+		const { unmount } = render(<LocalBridgeSettingsSection />);
+		const adapterSelect = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+		const labels = Object.fromEntries(
+			Array.from(adapterSelect.options).map((o) => [o.value, o.textContent]),
+		);
+		expect(labels.grok).toBe("Grok (grok)");
+		expect(labels.muse).toBe("Muse (muse)");
+
+		const modelValues = () =>
+			Array.from((screen.getByTestId("local-bridge-model") as HTMLSelectElement).options).map(
+				(o) => o.value,
+			);
+		const saved = () =>
+			JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}") as Record<string, unknown>;
+
+		fireEvent.change(adapterSelect, { target: { value: "grok" } });
+		expect(adapterSelect.value).toBe("grok");
+		expect(saved().adapter).toBe("grok");
+		expect(saved().model ?? "").toBe("");
+		expect(modelValues()).toEqual(["", "grok-4.6", "__custom__"]);
+		expect(screen.queryByTestId("local-bridge-endpoint")).toBeNull();
+		fireEvent.change(screen.getByTestId("local-bridge-model"), {
+			target: { value: "grok-4.6" },
+		});
+		expect(saved().model).toBe("grok-4.6");
+
+		// Switching engines drops the previous engine's model.
+		fireEvent.change(adapterSelect, { target: { value: "muse" } });
+		expect(saved().adapter).toBe("muse");
+		expect(saved().model ?? "").toBe("");
+		expect(modelValues()).toEqual([
+			"",
+			"muse-ember-1.1",
+			"muse-ember-1.0",
+			"muse-spark-1.3",
+			"muse-spark-1.2",
+			"__custom__",
+		]);
+		fireEvent.change(screen.getByTestId("local-bridge-model"), {
+			target: { value: "muse-spark-1.3" },
+		});
+		expect(saved().model).toBe("muse-spark-1.3");
+
+		// A custom model id shows the muse placeholder.
+		fireEvent.change(screen.getByTestId("local-bridge-model"), {
+			target: { value: "__custom__" },
+		});
+		expect(
+			(screen.getByTestId("local-bridge-model-custom") as HTMLInputElement).placeholder,
+		).toContain("muse-ember-1.1");
+		fireEvent.change(screen.getByTestId("local-bridge-model"), {
+			target: { value: "muse-spark-1.3" },
+		});
+
+		// The selection survives a remount.
+		unmount();
+		render(<LocalBridgeSettingsSection />);
+		expect((screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value).toBe("muse");
+		expect((screen.getByTestId("local-bridge-model") as HTMLSelectElement).value).toBe(
+			"muse-spark-1.3",
+		);
+	});
+
+	it("labels bridge-reported grok and muse adapters and loads live muse models", async () => {
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-grok-muse-ui");
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "claude",
+				persistToken: false,
+			}),
+		);
+		const modelUrls: string[] = [];
+		const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({
+					adapters: [
+						{ id: "claude", available: true, displayName: "Claude Code CLI" },
+						{ id: "grok", available: true, displayName: "Grok CLI" },
+						{ id: "muse", available: true, displayName: "Muse CLI" },
+						{ id: "ssh", available: false, displayName: "SSH" },
+					],
+				});
+			}
+			if (url.endsWith("/v1/hardware")) {
+				return jsonResponse({
+					gpus: [],
+					gpuCount: 0,
+					voiceEngine: { reachable: false, ttsReady: false, url: "http://127.0.0.1:8910" },
+				});
+			}
+			if (url.includes("/v1/models?")) {
+				modelUrls.push(url);
+				if (url.includes("adapter=muse")) {
+					return jsonResponse({
+						source: "live",
+						models: [
+							{ id: "muse-ember-2.0", label: "Muse Ember 2.0" },
+							{ id: "muse-spark-1.3", label: "Muse Spark 1.3" },
+						],
+					});
+				}
+				if (url.includes("adapter=grok")) {
+					return jsonResponse({
+						source: "fallback",
+						models: [{ id: "grok-4.6", label: "Grok 4.6" }],
+					});
+				}
+			}
+			return jsonResponse({ models: [], providers: [] });
+		}) as unknown as typeof fetch;
+
+		render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+		await waitFor(() => {
+			const select = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+			const labels = Object.fromEntries(
+				Array.from(select.options).map((o) => [o.value, o.textContent]),
+			);
+			expect(labels.grok).toBe("Grok (grok)");
+			expect(labels.muse).toBe("Muse (muse)");
+			expect(labels.ssh).toBeUndefined();
+		});
+		// claude is installed, so the saved choice is left alone.
+		expect((screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value).toBe(
+			"claude",
+		);
+
+		fireEvent.change(screen.getByTestId("local-bridge-adapter"), {
+			target: { value: "muse" },
+		});
+		await waitFor(() => {
+			const values = Array.from(
+				(screen.getByTestId("local-bridge-model") as HTMLSelectElement).options,
+			).map((o) => o.value);
+			expect(values).toEqual(["", "muse-ember-2.0", "muse-spark-1.3", "__custom__"]);
+		});
+		expect(modelUrls.some((u) => u.includes("adapter=muse"))).toBe(true);
+		fireEvent.change(screen.getByTestId("local-bridge-model"), {
+			target: { value: "muse-ember-2.0" },
+		});
+		let saved = JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}");
+		expect(saved.adapter).toBe("muse");
+		expect(saved.model).toBe("muse-ember-2.0");
+
+		fireEvent.change(screen.getByTestId("local-bridge-adapter"), {
+			target: { value: "grok" },
+		});
+		await waitFor(() => {
+			const values = Array.from(
+				(screen.getByTestId("local-bridge-model") as HTMLSelectElement).options,
+			).map((o) => o.value);
+			expect(values).toEqual(["", "grok-4.6", "__custom__"]);
+		});
+		expect(modelUrls.some((u) => u.includes("adapter=grok"))).toBe(true);
+		saved = JSON.parse(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}");
+		expect(saved.adapter).toBe("grok");
+		expect(saved.model ?? "").toBe("");
+	});
+
 	describe("adapter auto-fallback (market-share order)", () => {
 		/** Paired bridge whose `/v1/adapters` lists `my-cli` as a render marker. */
 		function fallbackFetch(
@@ -680,6 +851,95 @@ describe("LocalBridgeSettingsSection", () => {
 			});
 			expect(savedConfig().adapter).toBe("codex");
 		});
+
+		it.each([
+			["grok", [{ id: "grok", available: true }]],
+			["muse", [{ id: "muse", available: true }]],
+			[
+				"grok",
+				[
+					{ id: "opencode", available: true },
+					{ id: "muse", available: true },
+					{ id: "grok", available: true },
+				],
+			],
+			[
+				"muse",
+				[
+					{ id: "opencode", available: true },
+					{ id: "muse", available: true },
+					{ id: "grok", available: false },
+				],
+			],
+		] as Array<[string, Array<{ id: string; available: boolean }>]>)(
+			"falls back to %s when no higher-priority CLI is installed (%#)",
+			async (expected, installed) => {
+				sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+				localStorage.setItem(
+					LOCAL_BRIDGE_CONFIG_KEY,
+					JSON.stringify({
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						model: "gemini-4-neon-high",
+						persistToken: false,
+					}),
+				);
+				const { mockFetch } = fallbackFetch([
+					{ id: "agy", available: false },
+					{ id: "claude", available: false },
+					{ id: "codex", available: false },
+					...installed,
+				]);
+
+				render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-adapter-auto-switch").textContent,
+					).toContain(`agy -> ${expected}`);
+				});
+				const select = screen.getByTestId("local-bridge-adapter") as HTMLSelectElement;
+				expect(select.value).toBe(expected);
+				expect(select.selectedOptions[0]?.textContent).toBe(
+					expected === "grok" ? "Grok (grok)" : "Muse (muse)",
+				);
+				const saved = savedConfig();
+				expect(saved.adapter).toBe(expected);
+				expect(saved.model ?? "").toBe("");
+			},
+		);
+
+		it.each(["grok", "muse"])(
+			"keeps an explicitly saved %s adapter that is installed",
+			async (adapter) => {
+				sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
+				localStorage.setItem(
+					LOCAL_BRIDGE_CONFIG_KEY,
+					JSON.stringify({
+						baseUrl: "http://127.0.0.1:3940",
+						adapter,
+						model: adapter === "grok" ? "grok-4.6" : "muse-spark-1.3",
+						persistToken: false,
+					}),
+				);
+				const before = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+				const { mockFetch } = fallbackFetch([
+					{ id: "claude", available: true },
+					{ id: "codex", available: true },
+					{ id: "grok", available: true },
+					{ id: "muse", available: true },
+				]);
+
+				render(<LocalBridgeSettingsSection fetchImpl={mockFetch} />);
+				await waitForAdapterList();
+
+				expect(screen.queryByTestId("local-bridge-adapter-auto-switch")).toBeNull();
+				expect((screen.getByTestId("local-bridge-adapter") as HTMLSelectElement).value).toBe(
+					adapter,
+				);
+				expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(before);
+			},
+		);
 
 		it("applies the priority order over the untouched default agy on first use", async () => {
 			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-fallback-ui");
