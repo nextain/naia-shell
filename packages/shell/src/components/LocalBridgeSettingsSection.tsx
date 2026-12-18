@@ -117,7 +117,6 @@ export function LocalBridgeSettingsSection({
 	onBridgeActivated,
 	onBridgeDeactivated,
 }: LocalBridgeSettingsSectionProps) {
-	const showConnectionSteps = viewMode !== "brain-only";
 	const showBrainEngineSteps = viewMode !== "connection-only";
 	const desktopAvailable = isDesktopBridgeIpcAvailable(desktopIpc);
 	const [config, setConfig] = useState<LocalBridgeConfig>(() =>
@@ -148,6 +147,7 @@ export function LocalBridgeSettingsSection({
 	const [paired, setPaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
 	);
+	const showConnectionSteps = viewMode !== "brain-only" || !paired;
 	const [enabled, setEnabled] = useState<boolean>(
 		() => getWebChatEngine() === "local-bridge",
 	);

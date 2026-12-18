@@ -449,14 +449,15 @@ describe("LocalBridgeSettingsSection", () => {
 				onOpenConnectionSettings={onOpenGeneral}
 			/>,
 		);
-		expect(screen.queryByTestId("local-bridge-step-1")).toBeNull();
-		expect(screen.queryByTestId("local-bridge-pair-code")).toBeNull();
-		expect(screen.getByTestId("local-bridge-brain-status")).toBeTruthy();
+		// A brain-only view still exposes pairing until the user is paired.
+		expect(screen.getByTestId("local-bridge-step-1")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+		expect(screen.queryByTestId("local-bridge-brain-status")).toBeNull();
 		expect(screen.getByTestId("local-bridge-adapter")).toBeTruthy();
 		expect(screen.getByTestId("local-bridge-model")).toBeTruthy();
 		expect(screen.queryByTestId("local-bridge-enable-toggle")).toBeNull();
-		fireEvent.click(screen.getByTestId("local-bridge-open-general-btn"));
-		expect(onOpenGeneral).toHaveBeenCalledTimes(1);
+		expect(onOpenGeneral).not.toHaveBeenCalled();
+		expect(screen.queryByTestId("local-bridge-open-general-btn")).toBeNull();
 	});
 
 	it("renders host multi-GPU inventory, persists LLM/Voice GPU assignments and local voice toggle", async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAgentBridge, setAgentBridgeForTests } from "../agent-bridge";
 import {
 	createWebChatEngineRouter,
@@ -59,6 +59,40 @@ describe("web chat engine selection", () => {
 		expect(vivari.lines).toEqual([chatLine("r1")]);
 		expect(direct.lines).toEqual([]);
 		expect(emitted).toEqual([]);
+	});
+
+	it("routes selected local-bridge chat to the active local agent without a Vivari error", async () => {
+		const { activateLocalBridgeEngine } = await import("../local-bridge-lifecycle");
+		const { getLocalBridgeAgent } = await import("../web-engine-select");
+		const calls: string[] = [];
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			calls.push(String(input));
+			if (String(input).endsWith("/v1/chat/stream")) {
+				return new Response("data: [DONE]\n\n", { status: 200 });
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		});
+		localStorage.setItem("naia-local-bridge-token", "paired-token");
+		activateLocalBridgeEngine({ fetchImpl: fetchImpl as unknown as typeof fetch });
+		const local = getLocalBridgeAgent();
+		expect(local).not.toBeNull();
+		const direct = makeBridge();
+		const emitted: string[] = [];
+		const router = createWebChatEngineRouter({
+			direct,
+			getVivari: () => null,
+			getLocalBridge: getLocalBridgeAgent,
+			getEngine: getWebChatEngine,
+			emit: (_event, payload) => emitted.push(payload),
+		});
+		router.sendLine(chatLine("paired-turn"));
+		await vi.waitFor(() =>
+			expect(
+				calls.some((url) => url.endsWith("/v1/chat/stream")),
+			).toBe(true),
+		);
+		expect(direct.lines).toEqual([]);
+		expect(emitted.join("\n")).not.toContain("Vivari Codex engine is not available");
 	});
 
 	it("never falls back to direct chat when the vivari engine is unavailable", () => {

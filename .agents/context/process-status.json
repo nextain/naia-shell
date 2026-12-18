@@ -18,7 +18,7 @@
     "issue_docs_dir": "docs/progress/",
     "scripts_registry": "scripts/README.md"
   },
-  "last_updated": "2026-12-15T16:45:00Z",
+  "last_updated": "2026-12-18T05:12:41Z",
   "current_work": {
     "web_workspace_resume_d5_12": {
       "requirement_id": "D5 12",
@@ -1831,6 +1831,24 @@
       "verification": "Step 5 implementation: stacked compositor no longer remattes; all-browser stacked preference; unchanged WebM fallback. Vitest 23 files: 238 passed, 9 existing RED bake-stub failures, 1 skipped. New regression RED 3 failures before change; all changed suites passed after. Chromium GPU 1 passed. Shell tsc blocked by missing bgm-sidecar msedge-tts/youtubei.js types and derived TS7006 (3 errors). Additional layout acceptance blocked by missing NAIA_WEB_AGENT_DIR; stop per task instruction.",
       "evidence": "packages/shell/src/lib/avatar/__tests__/nva-stacked-alpha.test.ts; packages/shell/src/lib/avatar/__tests__/prebaked-renderer.test.ts; packages/shell/src/components/__tests__/VideoAvatarCanvas.test.tsx; packages/shell/e2e/kiosk-demo.spec.ts",
       "last_updated": "2026-11-09T00:40:44.605043+00:00"
+    },
+    "local_bridge_brain_select_20261218": {
+      "issue": null,
+      "branch": "fix/bridge-brain-select-vivari-1218",
+      "title": "로컬 브릿지 두뇌 선택·페어링 유지 및 Vivari 설치 실패 복구",
+      "scenario": "docs/user-scenarios.md UC-LOCAL-BRIDGE-BRAIN-SELECT-20261218",
+      "requirements": "docs/requirements.md FR-LOCAL-BRIDGE-BRAIN.1~3",
+      "gates": {
+        "P01": "done",
+        "P02": "done",
+        "P03": "done",
+        "P04": "in_progress",
+        "P05": "pending"
+      },
+      "status": "implemented_pending_visual_review",
+      "verification": "Focused Vitest: 6 files, 342 passed, 8 skipped. packages/naia-bridge build passed. packages/shell tsc --noEmit passed. Shell Vite production output generated; bundle budget failed distBytes 200438050 / 196000000 (entry raw 424074 / 540000; gzip 135774 / 170300; deferred chunks pass). Full browser visual state matrix not run.",
+      "evidence": "packages/shell/src/lib/web-runtime/__tests__/web-chat-engine-choice.test.ts; packages/shell/src/lib/web-runtime/__tests__/web-engine-select.test.ts; packages/shell/src/components/__tests__/SettingsTab.test.tsx; packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx",
+      "last_updated": "2026-12-18T05:12:41Z"
     }
   },
   "sdlc_gates": {

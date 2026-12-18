@@ -1459,8 +1459,17 @@ export function SettingsTab() {
 	const [bridgeBrainSelected, setBridgeBrainSelected] = useState<boolean>(
 		() => getWebChatEngine() === "local-bridge",
 	);
+	const bridgeBrainSelectedRef = useRef(bridgeBrainSelected);
+	bridgeBrainSelectedRef.current = bridgeBrainSelected;
 	useEffect(() => {
 		const syncBridgeSelection = () => {
+			if (
+				bridgeBrainSelectedRef.current &&
+				!getLocalBridgeToken() &&
+				getWebChatEngine() !== "local-bridge"
+			) {
+				return;
+			}
 			setBridgeBrainSelected(getWebChatEngine() === "local-bridge");
 		};
 		window.addEventListener("naia-web-chat-engine-changed", syncBridgeSelection);
@@ -7587,6 +7596,7 @@ export function SettingsTab() {
 									const nextVal = e.target.value;
 									if (nextVal === "local-bridge") {
 										setBridgeBrainSelected(true);
+						bridgeBrainSelectedRef.current = true;
 										if (getLocalBridgeToken()) {
 											activateLocalBridgeEngine();
 										}
@@ -7624,7 +7634,7 @@ export function SettingsTab() {
 					{bridgeBrainSelected && !isKioskDemo() && (
 						<LocalBridgeSettingsSection
 							embeddedInBrain
-							viewMode="brain-only"
+							viewMode={getLocalBridgeToken() ? "brain-only" : "full"}
 							onOpenConnectionSettings={() => setActiveSettingsTab("general")}
 							onBridgeActivated={() => setBridgeBrainSelected(true)}
 							onBridgeDeactivated={() => setBridgeBrainSelected(false)}

@@ -1,5 +1,13 @@
 # 요구사항 (P03 — FR/NFR) — 2단계 산출물
 
+## Local Bridge brain selection and chat routing (2026-12-18)
+
+| ID | 요구사항 | 시나리오 | 검증(P02) |
+|---|---|---|---|
+| FR-LOCAL-BRIDGE-BRAIN.1 | 두뇌 설정에서 로컬 브릿지를 선택하면 페어링 전에도 선택을 유지하고 같은 화면에 연결·페어링 수단을 표시한다. 페어링 토큰은 기본 설정에서 localStorage에 보존하고, 성공 시 로컬 브릿지 에이전트와 WebFS를 활성화한다. | UC-LOCAL-BRIDGE-BRAIN-SELECT-20261218 | `SettingsTab.test.tsx`, `LocalBridgeSettingsSection.test.tsx` |
+| FR-LOCAL-BRIDGE-BRAIN.2 | 인증·설정 동기화는 메모리에서 활성화된 local-bridge를 자동 엔진 선택이나 재연결 대기로 덮지 않는다. 저장된 Vivari 설치가 실패하면 오류 종류와 무관하게 `direct`로 되돌려 준비되지 않은 엔진을 선택 상태로 남기지 않는다. | UC-LOCAL-BRIDGE-BRAIN-SELECT-20261218 | `web-chat-engine-choice.test.ts` |
+| FR-LOCAL-BRIDGE-BRAIN.3 | local-bridge 선택 중 `chat_request`는 로컬 브릿지 에이전트로 전달하고 직접/Vivari 엔진 미가용 오류를 만들지 않는다. | UC-LOCAL-BRIDGE-BRAIN-SELECT-20261218 | `web-engine-select.test.ts`, `local-bridge.test.ts`, `ChatArea.test.tsx` |
+
 ## WebGPU hosted model defaults (2026-11-27)
 
 | ID | 요구사항 | 검증 |

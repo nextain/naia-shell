@@ -1,5 +1,11 @@
 # 사용자 시나리오 (P01) + 테스트 커버리지 맵 — 2단계 산출물
 
+## UC-LOCAL-BRIDGE-BRAIN-SELECT-20261218
+
+사용자는 두뇌 설정에서 `로컬 브릿지 (NAIA Bridge)`를 선택하고, 같은 화면의 연결 안내로 브릿지와 페어링한다. 연결 중 다른 엔진의 백그라운드 동기화가 선택을 지우지 않으며, 페어링 직후와 설정 파일 재수화 뒤에도 로컬 브릿지가 대화 엔진으로 남는다. 메시지는 로컬 브릿지 에이전트로 전달되어 bridge의 `/v1/chat/completions` 경로에 도달한다. Vivari 자산 설치 실패는 `direct`로 복구되어 준비되지 않은 Vivari 엔진으로 요청하지 않는다.
+
+Test Coverage Map (P02): `web-chat-engine-choice.test.ts` covers arbitrary install failure, stored-choice recovery, and immediate local-bridge config sync; `web-engine-select.test.ts` and `local-bridge.test.ts` cover `chat_request` routing to the paired local agent; `SettingsTab.test.tsx` covers unpaired selection persistence and inline pairing controls; `LocalBridgeSettingsSection.test.tsx` covers token persistence, pairing activation, and config; `ChatArea.test.tsx` remains the chat ingress regression suite. Statuses: default/unpaired, pairing in progress, paired/ready, install or reconnect failure, and narrow Brain settings layout (P04 visual review).
+
 ## UC-WEBGPU-MODEL-DEFAULTS-20261124
 
 웹 사용자가 처음 나이아 클라우드에 연결하면 이용 가능한 `gpt-6-luna`를 메인 `high`와 보조 `low`로 사용한다. 두뇌 설정에서 Luna의 `max`를 직접 선택할 수 있다. 카탈로그에 Luna가 없으면 다음 후보를 쓰고, 이전에 저장한 모델과 강도는 보존한다.

@@ -115,6 +115,13 @@ async function hydrateStoredLocalBridge(
 	readStored: () => WebChatEngine,
 	deps?: LocalBridgeHydrateDeps,
 ): Promise<"ready" | "fallback"> {
+	// Pairing activates the bridge before App's WebFS subscriber starts config
+	// hydration. Treat this live session as authoritative instead of probing it
+	// again and allowing a timeout to replace the explicit user choice.
+	const { getLocalBridgeAgent } = await import("./web-engine-select");
+	if (getLocalBridgeAgent() && readStored() === "local-bridge") {
+		return "ready";
+	}
 	const hasTok = (
 		deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
 	)();
@@ -141,7 +148,8 @@ async function hydrateStoredLocalBridge(
 		} catch {
 			restored = false;
 		}
-		if (restored && readStored() === "local-bridge") {
+		const { getLocalBridgeAgent } = await import("./web-engine-select");
+		if (readStored() === "local-bridge" && (restored || getLocalBridgeAgent())) {
 			return "ready";
 		}
 		return "fallback";
@@ -172,7 +180,8 @@ async function hydrateStoredLocalBridge(
 				} catch {
 					probeRes = { ok: false };
 				}
-				if (myEpoch !== installEpoch || readStored() !== "local-bridge") {
+				const { getLocalBridgeAgent } = await import("./web-engine-select");
+				if (myEpoch !== installEpoch || (readStored() !== "local-bridge" && !getLocalBridgeAgent())) {
 					return "fallback";
 				}
 				if (probeRes.ok) {
@@ -193,7 +202,7 @@ async function hydrateStoredLocalBridge(
 					});
 				});
 			const res = await autoStart();
-			if (myEpoch !== installEpoch || readStored() !== "local-bridge") {
+			if (myEpoch !== installEpoch || (readStored() !== "local-bridge" && !getLocalBridgeAgent())) {
 				return "fallback";
 			}
 			if (res.ok) {
@@ -234,11 +243,12 @@ function runDedupedInstall(opts: {
 			}
 			installedDispose = installed.dispose;
 			return "ready";
-		} catch (error) {
+		} catch {
 			if (myEpoch !== installEpoch) {
 				return "direct";
 			}
-			if (!isEngineUnavailable(error)) throw error;
+			// Network, WASM, worker, and timeout failures must all leave a usable
+			// selection; the known error codes are not an exhaustive failure set.
 			opts.onUnavailable();
 			return "unavailable";
 		} finally {
@@ -250,19 +260,6 @@ function runDedupedInstall(opts: {
 
 	inFlightInstall = { epoch: myEpoch, promise };
 	return promise;
-}
-
-const ENGINE_UNAVAILABLE_CODES = [
-	"vivari_codex_assets_missing",
-	"vivari_codex_isolation_required",
-	"vivari_codex_responses_unconfigured",
-];
-
-function isEngineUnavailable(error: unknown): boolean {
-	return (
-		error instanceof Error &&
-		ENGINE_UNAVAILABLE_CODES.some((code) => error.message.includes(code))
-	);
 }
 
 /**
@@ -280,7 +277,6 @@ export async function selectWebChatEngine(
 		isMobile?: () => boolean;
 	},
 ): Promise<WebChatEngineSelectStatus> {
-	const readStored = deps?.readStored ?? getWebChatEngine;
 	const store = deps?.store ?? setWebChatEngine;
 	const isMobile = deps?.isMobile ?? isMobileBrowserRuntime;
 	if (engine === "local-bridge") {
@@ -303,7 +299,6 @@ export async function selectWebChatEngine(
 	const previous = installedDispose;
 	installedDispose = null;
 	previous?.();
-	store("vivari-codex");
 	try {
 		const installed = await (deps?.install ??
 			installVivariCodexEngineFromBuild)();
@@ -312,12 +307,10 @@ export async function selectWebChatEngine(
 			return "ready";
 		}
 		installedDispose = installed.dispose;
+		store("vivari-codex");
 		return "ready";
-	} catch (error) {
-		if (!isEngineUnavailable(error)) throw error;
-		if (myEpoch === installEpoch && readStored() === "vivari-codex") {
-			store("direct");
-		}
+	} catch {
+		if (myEpoch === installEpoch) store("direct");
 		return "unavailable";
 	}
 }
@@ -388,8 +381,17 @@ export async function syncWebChatEngineWithAuth(
 	const readStored = deps?.readStored ?? getWebChatEngine;
 	// Preserve user's explicit local-bridge pairing across page navigations & auth/config syncs (desktop & mobile).
 	if (readStored() === "local-bridge") {
+		const { getLocalBridgeAgent } = await import("./web-engine-select");
+		if (getLocalBridgeAgent() && Boolean(readLocalBridgeTokenFast())) {
+			return "ready";
+		}
 		const hydrated = await hydrateStoredLocalBridge(readStored, deps);
 		if (hydrated === "ready") {
+			return "ready";
+		}
+		// Pairing may complete while a boot probe is in flight. Keep the live
+		// bridge authoritative even if that stale probe reports failure.
+		if (getLocalBridgeAgent() && Boolean(readLocalBridgeTokenFast())) {
 			return "ready";
 		}
 	}
@@ -401,8 +403,18 @@ export async function syncWebChatEngineWithAuth(
 		store("direct");
 		return "direct";
 	}
-	store("vivari-codex");
-	if (readBridge()) return "ready";
+	if (readBridge()) {
+		store("vivari-codex");
+		return "ready";
+	}
+	const previous = installedDispose;
+	if (previous) {
+		store("vivari-codex");
+		return "ready";
+	}
+	if (inFlightInstall && inFlightInstall.epoch === installEpoch) {
+		return inFlightInstall.promise;
+	}
 	return runDedupedInstall({
 		install: deps?.install ?? installVivariCodexEngineFromBuild,
 		onUnavailable: () => {

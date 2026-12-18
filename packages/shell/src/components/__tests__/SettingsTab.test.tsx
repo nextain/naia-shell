@@ -273,6 +273,23 @@ describe("web provider switch persistence", () => {
 		},
 	);
 
+	it("keeps an unpaired Brain local-bridge choice through background direct events and shows pairing inline", () => {
+		setWebAssetsModeForTests(false);
+		localStorage.removeItem("naia-local-bridge-token");
+		sessionStorage.removeItem("naia-local-bridge-token");
+		render(<SettingsTab />);
+		gotoSettingsTab("brain");
+		const select = document.getElementById("provider-select") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: "local-bridge" } });
+		expect(select).toHaveValue("local-bridge");
+		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-pair-btn")).toBeTruthy();
+		act(() => {
+			window.dispatchEvent(new CustomEvent("naia-web-chat-engine-changed", { detail: { engine: "direct" } }));
+		});
+		expect(select).toHaveValue("local-bridge");
+	});
+
 	it("R33 starts the saved local model after the workspace write", async () => {
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
 		localStorage.setItem(WEB_LLM_MODEL_PREF_KEY, WEB_LLM_FALLBACK_F32);

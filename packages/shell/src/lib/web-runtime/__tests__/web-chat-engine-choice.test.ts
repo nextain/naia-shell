@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { setVivariCodexBridge } from "../web-engine-select";
+import { getLocalBridgeAgent, setLocalBridgeAgent, setVivariCodexBridge } from "../web-engine-select";
 import {
 	forgetInstalledChatEngineForTests,
 	selectWebChatEngine,
@@ -11,7 +11,9 @@ import { getWebChatEngine, setWebChatEngine } from "../web-engine-select";
 
 function reset(): void {
 	localStorage.clear();
+	sessionStorage.clear();
 	setVivariCodexBridge(null);
+	setLocalBridgeAgent(null);
 	forgetInstalledChatEngineForTests();
 }
 
@@ -50,15 +52,15 @@ describe("selectWebChatEngine", () => {
 		reset();
 	});
 
-	it("keeps the choice and rethrows unexpected install failures", async () => {
+	it("falls back to direct on unexpected install failures", async () => {
 		reset();
 		const install = vi.fn(async () => {
 			throw new Error("boom");
 		});
-		await expect(selectWebChatEngine("vivari-codex", { install })).rejects.toThrow(
-			/boom/,
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"unavailable",
 		);
-		expect(getWebChatEngine()).toBe("vivari-codex");
+		expect(getWebChatEngine()).toBe("direct");
 		reset();
 	});
 });
@@ -160,6 +162,7 @@ describe("web chat engine unavailable causes", () => {
 describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 	it("auto-installs vivari-codex when authenticated + cloud + isolated, and disposes on logout", async () => {
 		reset();
+		setWebChatEngine("vivari-codex");
 		const mod = await import("../web-chat-engine-choice");
 		expect(typeof mod.syncWebChatEngineWithAuth).toBe("function");
 		const dispose = vi.fn();
@@ -197,6 +200,22 @@ describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 				resolveEngine: () => "vivari-codex",
 			}),
 		).toBe("unavailable");
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("falls back to direct when automatic Vivari installation throws an arbitrary fetch error", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		const install = vi.fn(async () => {
+			throw new Error("Failed to fetch vivari wasm");
+		});
+		const status = await mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+		});
+		expect(status).toBe("unavailable");
 		expect(getWebChatEngine()).toBe("direct");
 		reset();
 	});
@@ -298,6 +317,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 	});
 
 	it("preserves local-bridge across page navigation and hydrates local bridge agent when token exists", async () => {
+		reset();
 		const mod = await import("../web-chat-engine-choice");
 		setWebChatEngine("local-bridge");
 		const restoreLocalBridge = vi.fn(async () => {});
@@ -320,7 +340,28 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		expect(install).not.toHaveBeenCalled();
 	});
 
+	it("preserves a just-activated local bridge through immediate naia-config-changed sync", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		const { activateLocalBridgeEngine } = await import("../local-bridge-lifecycle");
+		activateLocalBridgeEngine({
+			fetchImpl: vi.fn() as unknown as typeof fetch,
+		});
+		const activeAgent = getLocalBridgeAgent();
+		expect(activeAgent).not.toBeNull();
+		const status = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+			hasLocalBridgeToken: () => false,
+		});
+		expect(status).toBe("ready");
+		expect(getWebChatEngine()).toBe("local-bridge");
+		expect(getLocalBridgeAgent()).toBe(activeAgent);
+	});
+
 	it("falls back to direct when the persisted bridge is offline (restore false)", async () => {
+		reset();
 		const mod = await import("../web-chat-engine-choice");
 		setWebChatEngine("local-bridge");
 		const restoreLocalBridge = vi.fn(async () => false);
@@ -341,6 +382,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 	});
 
 	it("falls back to direct when no token is stored (no probe)", async () => {
+		reset();
 		const mod = await import("../web-chat-engine-choice");
 		setWebChatEngine("local-bridge");
 		const restoreLocalBridge = vi.fn(async () => true);
