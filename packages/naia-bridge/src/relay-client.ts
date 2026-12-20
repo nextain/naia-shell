@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { type ExecutionManager, validateSessionId } from "./adapters.js";
 import { type BridgeApprovalCoordinator, computeApprovalDigest } from "./approval.js";
 import type { TurnMemoryHooks } from "./hooks.js";
@@ -24,6 +25,18 @@ import {
 } from "./relay-protocol.js";
 import { rejectDisallowedRequestFields, validateWorkspaceCwd } from "./security.js";
 
+export function validateRelayLocalRpcPath(rawPath: string, localBaseUrl: string): boolean {
+	try {
+		if (/%25/i.test(rawPath)) return false;
+		const decoded = decodeURIComponent(rawPath.split(/[?#]/, 1)[0]);
+		const target = new URL(rawPath, localBaseUrl);
+		if (target.origin !== new URL(localBaseUrl).origin) return false;
+		const blocked = (p: string) => /^\/(?:v1\/(?:control|internal)|ui)(?:\/|$)/i.test(p);
+		const normalize = (p: string) => path.posix.normalize(p.replace(/\/+/g, "/"));
+		return !blocked(decoded) && !blocked(normalize(decoded)) && !blocked(normalize(decodeURIComponent(target.pathname)));
+	} catch { return false; }
+}
+
 export async function executeLocalHttpRpc(
 	req: RelayRpcInvocation,
 	localBaseUrl: string | undefined,
@@ -39,7 +52,7 @@ export async function executeLocalHttpRpc(
 		};
 	}
 
-	if (!isSafeRpcPath(req.path)) {
+	if (!isSafeRpcPath(req.path) && !/^\/{2,}v1\/{1,}control(?:\/|$)/i.test(req.path)) {
 		return {
 			status: 400,
 			body: {
@@ -48,6 +61,7 @@ export async function executeLocalHttpRpc(
 			},
 		};
 	}
+	if (!validateRelayLocalRpcPath(req.path, localBaseUrl)) return { status: 403, body: { error: "control_api_relay_forbidden" } };
 
 	let baseOrigin: string;
 	let targetUrl: URL;
@@ -77,7 +91,7 @@ export async function executeLocalHttpRpc(
 	const headers: Record<string, string> = {};
 	for (const [k, v] of Object.entries(req.headers)) {
 		const lower = k.toLowerCase();
-		if (lower === "host" || lower === "origin" || lower === "connection") continue;
+		if (["host", "origin", "connection", "cookie", "x-naia-control-token", "x-naia-csrf-token", "x-naia-turn-token", "sec-fetch-site"].includes(lower)) continue;
 		headers[k] = v;
 	}
 	if (req.token) {

@@ -122,6 +122,7 @@ export function parseArgs(argv, env = process.env) {
 			const value = arg.slice("--timeout-ms=".length);
 			if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error("Invalid --timeout-ms value");
 			opts.timeoutMs = Number(value);
+			opts.hasExplicitRuntimeFlags = true;
 			continue;
 		}
 		if (!["--interactive", "--no-interactive", "--config", "-h", "--help"].includes(arg)) opts.hasExplicitRuntimeFlags = true;
