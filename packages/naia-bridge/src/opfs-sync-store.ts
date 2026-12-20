@@ -94,6 +94,23 @@ export class OpfsSyncStore {
   await atomicWrite(this.file(w, ".naia-sync-meta.json"), JSON.stringify(snapshot));
   this.lastSyncAt = Date.now(); return snapshot;
  }
+ /** Caller holds the write lock. Complete a previously committed journal idempotently. */
+ async recoverCommittedSnapshot(workspaceId: string, rev: number): Promise<void> {
+  const w = this.workspace(workspaceId), existing = await this.snapshot(w, rev);
+  const snapshot = existing ?? { ...(await this.scan(w, true)), workspaceRev: rev };
+  const json = JSON.stringify(snapshot);
+  if (!existing) await atomicWrite(this.file(w, ".naia-sync-manifests", `${rev}.json`), json, true);
+  const latest = await this.latest(w);
+  if (!latest || latest.workspaceRev <= rev) await atomicWrite(this.file(w, ".naia-sync-manifests", "latest.json"), json);
+  const meta = await readJson<{ workspaceRev: number }>(this.file(w, ".naia-sync-meta.json"));
+  if (!meta || meta.workspaceRev < rev) await atomicWrite(this.file(w, ".naia-sync-meta.json"), json);
+ }
+ /** Caller holds the write lock. */
+ async ensureWorkspaceRevision(workspaceId: string, rev: number): Promise<void> {
+  const file = this.file(this.workspace(workspaceId), ".naia-sync-meta.json");
+  const meta = await readJson<{ workspaceRev: number }>(file) ?? { workspaceRev: 0 };
+  if (meta.workspaceRev < rev) await atomicWrite(file, JSON.stringify({ ...meta, workspaceRev: rev }));
+ }
  private prune(now: number): void { for (const [id, lease] of this.leases) if (lease.expires <= now) this.leases.delete(id); }
  private async response(w: Workspace, snapshot: Snapshot, input: { tokenId: string; masterEpoch: number; sinceRev?: number; now?: number }): Promise<OpfsSyncManifest> {
   const now = input.now ?? Date.now(); this.prune(now);
@@ -166,7 +183,7 @@ export class OpfsSyncStore {
   for (const w of this.workspaces.values()) {
    totalBytes += (await this.latest(w))?.totalBytes ?? 0;
    let names: string[]; try { names = await readdir(this.file(w, ".naia-sync-txn")); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; throw e; }
-   for (const name of names) { const journal = await readJson<{ state: string }>(this.file(w, ".naia-sync-txn", name, "journal.json")); if (journal?.state === "needs_manual_recovery") { needsManualRecoveryWorkspaces.push(w.workspaceId); break; } }
+   for (const name of names) { try { const journal = await readJson<{ state: string }>(this.file(w, ".naia-sync-txn", name, "journal.json")); if (!journal || journal.state === "needs_manual_recovery") throw new Error("recovery_required"); } catch { needsManualRecoveryWorkspaces.push(w.workspaceId); break; } }
   }
   return { enabledWorkspaces: this.workspaces.size, activeLeases: this.leases.size, lastSyncAt: this.lastSyncAt, totalBytes, needsManualRecoveryWorkspaces };
  }

@@ -2437,3 +2437,4 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | FR-BRIDGE-P7A1 | OPFS 사전 용량 검사, 작업공간별 writer 우선 RW 락, 우회 불가능한 비밀 및 경로 필터를 제공한다. | UC-BRIDGE-P7A1 | opfs-sync-foundation.test.ts | Done |
 | FR-BRIDGE-P7A2 | 불변 스냅샷과 리비전별 리더 리스, GC 및 청크 업로드를 제공한다. | UC-BRIDGE-P7A2 | opfs-sync-store.test.ts | Done |
 | FR-BRIDGE-P7A3A | 직렬화된 저널 배치 커밋, 충돌 검출, 백업 검증 및 독자 격리를 제공한다. | UC-BRIDGE-P7A3A | opfs-sync-journal.test.ts | Done |
+| FR-BRIDGE-P7A3B | 저널 복구는 백업 실측 검증과 호스트 편집 보존 및 단일 리비전 증가를 보장한다. | UC-BRIDGE-P7A3B | opfs-sync-recovery.test.ts | Done |

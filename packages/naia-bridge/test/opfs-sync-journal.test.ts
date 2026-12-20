@@ -70,7 +70,7 @@ it("rolls back earlier installed files when an installation fails", async () => 
 it("verifies copied backups and rolls back earlier entries on mismatch", async () => {
  const { root, committer, base, upload } = await setup({ a: "old-a", b: "old-b" });
  const ops = [await upload("a", "new-a", sha("old-a")), await upload("b", "new-b", sha("old-b"))];
- await expect(committer.commitBatch({ ...base, ops, backupModeOverride: "opfs_copy", hooks: { beforeBackupVerify: async (i, backup) => { if (i === 1) await writeFile(backup, "broken"); } } })).rejects.toMatchObject({ status: 409, error: "etag_conflict" });
+ await expect(committer.commitBatch({ ...base, ops, backupModeOverride: "opfs_copy", hooks: { beforeBackupVerify: async (i, backup) => { if (i === 1) await writeFile(backup, "broken"); } } })).rejects.toMatchObject({ status: 500, error: "sync_batch_rolled_back" });
  expect(await readFile(join(root, "a"), "utf8")).toBe("old-a"); expect(await readFile(join(root, "b"), "utf8")).toBe("old-b");
 });
 it("checks the authorization guard again after acquiring the lock", async () => {

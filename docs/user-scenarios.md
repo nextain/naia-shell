@@ -4245,3 +4245,9 @@ Test Coverage Map (P02; `packages/naia-bridge/` 기준, 모두 계획된 시험)
 동시 기기 쓰기를 직렬화하고 원본 변경과 복구 필요 상태를 감지한다. 검증된 백업과 롤백으로 파일을 보호하며 독자는 완전한 스냅샷만 읽는다.
 
 테스트 매핑: `packages/naia-bridge/test/opfs-sync-journal.test.ts` (배치, 충돌, 잠금, 복구 차단 및 권한 검사).
+
+### UC-BRIDGE-P7A3B — OPFS 중단 복구
+
+배치 중단 또는 호스트 동시 편집 후 역순 복구하며 손상 백업은 보존하고 안전하지 않은 변경을 차단한다.
+
+테스트 매핑: `packages/naia-bridge/test/opfs-sync-recovery.test.ts` (네 가지 복구 상태, 재시작, 충돌, 부분 복사 및 정리).
