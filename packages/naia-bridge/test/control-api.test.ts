@@ -9,6 +9,9 @@ import { createBridgeServer, type BridgeServerHandle } from "../src/server.js";
 import { ExtensionRegistry } from "../src/extensions.js";
 import { ControlSessionManager } from "../src/control-auth.js";
 import type { BridgeConfigV1 } from "../src/config.js";
+import * as hardware from "../src/local-hardware.js";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const config = (): BridgeConfigV1 => ({ version: 1, host: "127.0.0.1", port: 0, allowNonLoopbackBind: false, workspaceAllow: [path.join(os.tmpdir(), "workspace")], sshAllow: [], originAllow: [], requireApproval: true, allowAutoApprove: false, allowExec: false, allowBrowser: false, allowBrowserLoopbackPorts: [], allowLanOpenAi: false, voiceEnabled: true, allowLanVoice: false, relayEnabled: false, appUrl: "https://www.naia.land/app", autoOpenBrowser: false, updatedAt: "2026-12-20T00:00:00Z" });
 const dirs: string[] = []; const handles: BridgeServerHandle[] = [];
@@ -30,6 +33,8 @@ describe("loopback control API", () => {
   expect((await request("/status?token=bad", { headers: token })).status).toBe(401);
   const badHost = await new Promise<number | undefined>((resolve, reject) => { http.get(`${base}/v1/control/status`, { headers: { ...token, host: "evil.example" } }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject); }); expect(badHost).toBe(403);
   const bootstrap = await (await post("/session/bootstrap")).json() as { bootstrapCode: string };
+  const bootstrap2 = await (await post("/session/bootstrap")).json() as { bootstrapCode: string };
+  expect((await post("/session", { bootstrapCode: bootstrap2.bootstrapCode }, {})).status).toBe(200);
   const exchange = await post("/session", { code: bootstrap.bootstrapCode }, {}); expect(exchange.status).toBe(200);
   const cookie = exchange.headers.get("set-cookie")!.split(";")[0]; const { csrfToken } = await exchange.json() as { csrfToken: string };
   expect((await post("/session", { code: bootstrap.bootstrapCode }, {})).status).toBe(401);
@@ -38,6 +43,12 @@ describe("loopback control API", () => {
   expect((await post("/voice/toggle", { enabled: false }, { ...token, origin: "http://evil.example" })).status).toBe(403);
   expect((await request("/status", { headers: { cookie } })).status).toBe(200);
   const initial = await request("/config", { headers: token }); const etag = initial.headers.get("etag")!;
+  for (const value of ["*", " * ", '"cfg-stale", *']) {
+   expect((await request("/config", { method: "PATCH", headers: { ...token, "if-match": value }, body: JSON.stringify({ voiceEnabled: false }) })).status).toBe(412);
+   expect((await request("/config", { headers: token })).headers.get("etag")).toBe(etag);
+  }
+  expect(await (await post("/session", [])).json()).toEqual({ error: "invalid_body" });
+  const tooLarge = await post("/session", { data: "x".repeat(65537) }); expect(tooLarge.status).toBe(413); expect(await tooLarge.json()).toEqual({ error: "body_too_large" });
   expect((await request("/config", { method: "PATCH", headers: token, body: "{}" })).status).toBe(412);
   expect((await request("/config", { method: "PATCH", headers: { ...token, "if-match": etag }, body: JSON.stringify({ token: "private" }) })).status).toBe(400);
   const patched = await request("/config", { method: "PATCH", headers: { ...token, "if-match": etag }, body: JSON.stringify({ voiceEnabled: false }) }); expect(patched.status).toBe(200); expect(patched.headers.get("etag")).not.toBe(etag);
@@ -64,6 +75,36 @@ describe("loopback control API", () => {
   expect((await post("/shutdown")).status).toBe(202); await new Promise(resolve => setImmediate(resolve)); expect(shutdown).toHaveBeenCalledOnce();
   expect((await request("/session", { method: "DELETE", headers: { cookie, "x-naia-csrf-token": csrfToken } })).status).toBe(200);
   expect((await request("/status", { headers: { cookie } })).status).toBe(401);
+ }, 20000);
+ it("hot reloads the complete model and probes the current voice settings", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-hot-")); dirs.push(dir);
+  const probe = vi.spyOn(hardware, "probeLocalVoiceEngine").mockResolvedValue({ reachable: false, ttsReady: false, url: "http://127.0.0.1:9999" });
+  try {
+   const handle = await createBridgeServer({ stateDir: dir, port: 0, controlToken: "s", voiceEnabled: true, allowLanVoice: false, allowLanOpenAi: false, controlApiOptions: { config: config(), configPath: path.join(dir, "config.json") } }); handles.push(handle);
+   const url = `http://127.0.0.1:${handle.port}/v1/control`; const headers = { "x-naia-control-token": "s" };
+   const etag = (await fetch(url + "/config", { headers })).headers.get("etag")!;
+   const model = { id: "test-model", provider: "ollama", tier: "12_16gb", custom: true, numCtx: 4096 };
+   const response = await fetch(url + "/config", { method: "PATCH", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ selectedModel: model, localVoiceBaseUrl: "http://127.0.0.1:9999", allowLanVoice: true }) });
+   expect(response.status).toBe(200);
+   const status = await (await fetch(url + "/status", { headers })).json();
+   expect(status).toMatchObject({ runningConfig: { selectedModel: model }, configDrift: { hasDrift: false } });
+   expect(probe).toHaveBeenCalledWith({ voiceBaseUrl: "http://127.0.0.1:9999", allowLanVoice: true });
+   expect((await (await fetch(url + "/config", { headers })).json()).driftFields).toEqual([]);
+  } finally { probe.mockRestore(); }
+ }, 20000);
+ it.each([["--service-mode", "service"], ["--daemon-worker", "background"]])("reports daemon runtime mode for %s", async (flag, expected) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-mode-")); dirs.push(dir);
+  const entry = fileURLToPath(new URL("../bin/naia-bridge.mjs", import.meta.url));
+  const child = spawn(process.execPath, [entry, "start", ...(flag ? [flag] : []), "--state-dir", dir, "--port", "0", "--no-open", "--no-interactive"], { stdio: "ignore", env: { ...process.env, NAIA_BRIDGE_SERVICE_MODE: "0" } });
+  const exited = new Promise(resolve => child.once("exit", resolve));
+  try {
+   let runtime: { controlBaseUrl: string; mode: string } | undefined;
+   for (let i = 0; i < 100 && !runtime; i++) { try { runtime = JSON.parse(await fs.readFile(path.join(dir, "runtime.json"), "utf8")); } catch { await new Promise(resolve => setTimeout(resolve, 100)); } }
+   expect(runtime?.mode).toBe(expected);
+   const token = (await fs.readFile(path.join(dir, "control.token"), "utf8")).trim();
+   const status = await (await fetch(runtime!.controlBaseUrl + "/v1/control/status", { headers: { "x-naia-control-token": token } })).json();
+   expect(status.mode).toBe(expected);
+  } finally { child.kill("SIGTERM"); await exited; }
  }, 20000);
  it("keeps the old listener after a bind collision and bounds log subscribers", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-api-bind-")); dirs.push(dir);
