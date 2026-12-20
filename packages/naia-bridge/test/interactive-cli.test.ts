@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -8,7 +8,38 @@ import { resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspac
 import { LOCAL_MODEL_RECOMMENDATION_CATALOG } from "../src/model-defaults.js";
 
 const base = { stdinIsTTY: true, stdoutIsTTY: true, ciEnv: false, printReadyJson: false, explicitInteractive: false, explicitNoInteractive: false, configExists: false, hasExplicitRuntimeFlags: false };
+async function consoleConfig() {
+ const result = await runSetupWizard({ configPath: "unused", stdout: new PassThrough(), ask: vi.fn().mockResolvedValueOnce("").mockResolvedValueOnce(os.tmpdir()).mockResolvedValue(""), detectGpus: async () => [], detectAdapters: async () => [], discoverProviders: async () => [], probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }), saveConfig: async () => {} });
+ return result.config!;
+}
+function tty() { const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: ReturnType<typeof vi.fn> }; input.isTTY = true; input.setRawMode = vi.fn(); return input; }
 describe("interactive CLI", () => {
+ it("uses a safe voice default when the environment URL is non-loopback", async () => {
+  const old = process.env.NAIA_LOCAL_VOICE_URL; process.env.NAIA_LOCAL_VOICE_URL = "http://192.168.1.50:8910";
+  try {
+   const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; });
+   const ask = vi.fn().mockResolvedValueOnce("").mockResolvedValueOnce(os.tmpdir()).mockResolvedValueOnce("y").mockResolvedValue("");
+   const result = await runSetupWizard({ configPath: "unused", stdout: output, ask, detectGpus: async () => [], detectAdapters: async () => [], discoverProviders: async () => [], probeVoice: async () => { throw new Error("offline"); }, saveConfig: async () => {} });
+   expect(result.saved).toBe(true); expect(result.config?.localVoiceBaseUrl).toBe("http://127.0.0.1:8910"); expect(ask).toHaveBeenCalledWith("Voice URL [http://127.0.0.1:8910]: ");
+  } finally { if (old === undefined) delete process.env.NAIA_LOCAL_VOICE_URL; else process.env.NAIA_LOCAL_VOICE_URL = old; }
+ });
+ it("does not leak a raw hotkey into an unmocked question", async () => {
+  const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; }); const rotate = vi.fn();
+  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "xterm" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", relayClient: { bridgeId: "x", getState: () => "off", reconnectNow: vi.fn(), updatePairingCode: rotate }, onQuit: vi.fn() });
+  try { input.write("p"); await vi.waitFor(() => expect(text).toContain("New pairing code")); input.write("n\n"); await vi.waitFor(() => expect(rotate).toHaveBeenCalledWith("new")); } finally { handle.dispose(); }
+ });
+ it("pauses raw mode during pull and ignores keys until it completes", async () => {
+  const input = tty(); const output = new PassThrough(); output.resume(); const quit = vi.fn(); const child = new EventEmitter() as EventEmitter & { kill: () => void }; child.kill = vi.fn();
+  const spawnImpl = vi.fn(() => { expect(input.setRawMode).toHaveBeenLastCalledWith(false); input.write("q"); return child; });
+  const pull = (tag: string, opts?: Parameters<typeof runSafeOllamaPull>[1]) => runSafeOllamaPull(tag, { ...opts, findExecutable: async () => "/ollama", spawnImpl: spawnImpl as never });
+  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "xterm" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", onQuit: quit, ask: vi.fn().mockResolvedValueOnce("1").mockResolvedValueOnce("y").mockResolvedValue(""), detectGpus: async () => [], discoverProviders: async () => [], pull });
+  try { input.write("m"); await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalled()); child.emit("close", 0); await vi.waitFor(() => expect(input.setRawMode).toHaveBeenLastCalledWith(true)); expect(quit).not.toHaveBeenCalled(); } finally { handle.dispose(); }
+ });
+ it("keeps a blank port and supports TERM=dumb line input", async () => {
+  const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; }); const update = vi.fn(); const quit = vi.fn();
+  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "dumb" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: update, pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", onQuit: quit });
+  try { input.write("c\n"); await vi.waitFor(() => expect(text).toContain("Field (Enter")); input.write("port\n"); await vi.waitFor(() => expect(text).toContain("New value:")); input.write("\n"); await vi.waitFor(() => expect(text).toContain("Save configuration?")); input.write("n\n"); await new Promise((resolve) => setTimeout(resolve, 30)); expect(update).toHaveBeenCalled(); input.write("s\n"); await vi.waitFor(() => expect(text).toContain("127.0.0.1:3940")); input.write("q\n"); await handle.done; expect(quit).toHaveBeenCalledOnce(); expect(input.setRawMode).not.toHaveBeenCalled(); } finally { handle.dispose(); }
+ });
  it("isolates legacy launches and checks TTY before overrides", () => {
   expect(resolveLaunchMode(base)).toBe("wizard");
   expect(resolveLaunchMode({ ...base, configExists: true })).toBe("console");
@@ -26,6 +57,10 @@ describe("interactive CLI", () => {
   try {
    mkdirSync(path.join(temp, "workspace")); symlinkSync(path.join(temp, "workspace"), path.join(temp, "link"));
    expect(validateInteractiveWorkspacePath("~/link", { homeDir: temp })).toEqual({ ok: true, resolved: path.join(temp, "workspace") });
+   expect(validateInteractiveWorkspacePath("  ~/link  ", { homeDir: temp }).ok).toBe(true);
+   writeFileSync(path.join(temp, "file"), "x");
+   expect(validateInteractiveWorkspacePath(path.join(temp, "file"))).toMatchObject({ ok: false, error: "Workspace is not a directory" });
+   expect(validateInteractiveWorkspacePath("C:\\").ok).toBe(false);
    expect(validateInteractiveWorkspacePath("/").ok).toBe(false);
    expect(validateInteractiveWorkspacePath("").ok).toBe(false);
    expect(validateInteractiveWorkspacePath(path.join(temp, "new"))).toMatchObject({ ok: false, missing: true });
@@ -41,6 +76,8 @@ describe("interactive CLI", () => {
   expect(await result).toEqual({ ok: false, exitCode: null, canceled: true });
   expect(spawn).toHaveBeenCalledWith("/bin/ollama", ["pull", "gemma3:4b"], expect.objectContaining({ shell: false, windowsHide: true }));
   expect(audit).toHaveBeenCalledWith(expect.objectContaining({ event: "ollama_pull", canceled: true }));
+  await runSafeOllamaPull("bad\nmodel", { onAuditEvent: audit });
+  expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({ model: "[invalid]" }));
  });
  it("shows tier caveats and declines pull by default before saving", async () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), "bridge-wizard-"));

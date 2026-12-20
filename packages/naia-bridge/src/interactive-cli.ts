@@ -36,7 +36,8 @@ export function shouldLoadAmbientConfig(mode: CliLaunchMode, explicitConfigPath?
 }
 export type WorkspacePathResult = { ok: true; resolved: string } | { ok: false; resolved: string; error: string; missing?: boolean };
 export function validateInteractiveWorkspacePath(rawPath: string, options: { homeDir?: string; allowCreate?: boolean } = {}): WorkspacePathResult {
- if (!rawPath.trim()) return { ok: false, resolved: "", error: "Workspace path is empty" };
+ rawPath = rawPath.trim();
+ if (!rawPath) return { ok: false, resolved: "", error: "Workspace path is empty" };
  const expanded = /^~(?:[\\/]|$)/.test(rawPath) ? path.join(options.homeDir ?? os.homedir(), rawPath.slice(1).replace(/^[\\/]/, "")) : rawPath;
  const resolved = path.resolve(expanded);
  if (resolved === path.parse(resolved).root || /^[a-zA-Z]:[\\/]*$/.test(rawPath)) return { ok: false, resolved, error: "Filesystem root is not allowed" };
@@ -60,8 +61,10 @@ export interface PullAuditEvent { event: "ollama_pull"; model: string; ok: boole
 export interface PullOptions { findExecutable?: typeof findExecutableInPath; spawnImpl?: typeof spawn; signal?: AbortSignal; onAuditEvent?: (event: PullAuditEvent) => void }
 export async function runSafeOllamaPull(tag: string, options: PullOptions = {}): Promise<Omit<PullAuditEvent, "event" | "model">> {
  let result = { ok: false, exitCode: null as number | null, canceled: false };
+ let auditModel = "[invalid]";
  try {
   const args = resolveSafeOllamaPullArgs(tag);
+  auditModel = tag;
   if (options.signal?.aborted) result.canceled = true;
   else {
    const executable = await (options.findExecutable ?? findExecutableInPath)("ollama");
@@ -77,7 +80,7 @@ export async function runSafeOllamaPull(tag: string, options: PullOptions = {}):
    });
   }
  } catch { /* Invalid input and spawn failures are reported as failure. */ }
- try { options.onAuditEvent?.({ event: "ollama_pull", model: tag, ...result }); } catch { /* audit must not crash the bridge */ }
+ try { options.onAuditEvent?.({ event: "ollama_pull", model: auditModel, ...result }); } catch { /* audit must not crash the bridge */ }
  return result;
 }
 
@@ -94,7 +97,13 @@ export interface WizardDeps extends InteractiveIo {
 }
 function defaultConfig(): BridgeConfigV1 { return { version: 1, host: "127.0.0.1", port: 3940, allowNonLoopbackBind: false, workspaceAllow: [], sshAllow: [], originAllow: [], requireApproval: true, allowAutoApprove: false, allowExec: false, allowBrowser: false, allowBrowserLoopbackPorts: [], allowLanOpenAi: false, voiceEnabled: false, allowLanVoice: false, relayEnabled: false, appUrl: "https://www.naia.land/app", autoOpenBrowser: false, updatedAt: new Date().toISOString() }; }
 function bounded<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
- return new Promise((resolve) => { const timer = setTimeout(() => resolve(fallback), 2500); Promise.resolve().then(fn).then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(fallback); }); });
+ return new Promise((resolve) => { const timer = setTimeout(() => resolve(fallback), 2500); timer.unref?.(); Promise.resolve().then(fn).then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(fallback); }); });
+}
+function safeVoiceBaseUrl(preferred?: string, allowLanVoice = false): string {
+ if (preferred && allowLanVoice) {
+  try { const url = new URL(preferred); if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) return url.origin; } catch { /* use fallback */ }
+ }
+ try { return resolveLocalVoiceBaseUrl(preferred); } catch { return "http://127.0.0.1:8910"; }
 }
 function yes(answer: string, defaultValue = false): boolean { const a = answer.trim().toLowerCase(); return a ? a === "y" || a === "yes" : defaultValue; }
 async function pullWithCancellation(tag: string, pull: typeof runSafeOllamaPull, onController?: (controller: AbortController | null) => void, onAuditEvent?: (event: PullAuditEvent) => void): ReturnType<typeof runSafeOllamaPull> {
@@ -133,7 +142,7 @@ export async function runSetupWizard(deps: WizardDeps): Promise<{ saved: boolean
   const [gpus, adapters, providers, voice] = await Promise.all([
    bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.detectAdapters ?? detectAdapters)(), []),
    bounded(() => (deps.discoverProviders ?? discoverLocalLlmProviders)({ probeTimeoutMs: 1200 }), []),
-   bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)(), { reachable: false, ttsReady: false, url: resolveLocalVoiceBaseUrl() }),
+   bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)(), { reachable: false, ttsReady: false, url: safeVoiceBaseUrl(deps.config?.localVoiceBaseUrl, deps.config?.allowLanVoice) }),
   ]);
   const ram = (deps.totalmem ?? os.totalmem)() / 1024 ** 3;
   output.write(`GPUs: ${gpus.map((g) => `${g.name} ${g.memoryTotalMb}/${g.memoryFreeMb} MiB`).join(", ") || "none"}; RAM: ${ram.toFixed(1)} GiB; adapters: ${adapters.length}; providers: ${providers.filter((p) => p.available).length}; voice: ${voice.ttsReady ? "ready" : "down"}\n`);
@@ -152,9 +161,11 @@ export async function runSetupWizard(deps: WizardDeps): Promise<{ saved: boolean
    }
    if (valid) { config.workspaceAllow = entries; break; }
   }
+  output.write(`Security: requireApproval=${config.requireApproval}, allowAutoApprove=${config.allowAutoApprove}, allowExec=${config.allowExec}, allowBrowser=${config.allowBrowser}, host=${config.host}, port=${config.port}\n`);
+  if (config.allowNonLoopbackBind || config.allowLanVoice || config.allowLanOpenAi) output.write("LAN access can widen exposure.\n");
   config.voiceEnabled = yes(await ask(`Enable voice? [${voice.ttsReady ? "Y/n" : "y/N"}] `), voice.ttsReady);
-  if (config.voiceEnabled) config.localVoiceBaseUrl = (await ask(`Voice URL [${config.localVoiceBaseUrl ?? resolveLocalVoiceBaseUrl()}]: `)).trim() || config.localVoiceBaseUrl || resolveLocalVoiceBaseUrl();
-  config.relayEnabled = yes(await ask("Enable relay? [y/N] "), config.relayEnabled);
+  if (config.voiceEnabled) { const voiceDefault = safeVoiceBaseUrl(config.localVoiceBaseUrl, config.allowLanVoice); config.localVoiceBaseUrl = (await ask(`Voice URL [${voiceDefault}]: `)).trim() || voiceDefault; }
+  config.relayEnabled = yes(await ask(`Enable relay? [${config.relayEnabled ? "Y/n" : "y/N"}] `), config.relayEnabled);
   if (config.relayEnabled) config.relayUrl = (await ask(`Relay URL [${config.relayUrl ?? ""}]: `)).trim() || config.relayUrl;
   await validateBridgeConfig(config);
   output.write(`Config path: ${deps.configPath}\n${JSON.stringify(config, null, 2)}\n`);
@@ -183,14 +194,29 @@ export interface LiveConsoleHandle { done: Promise<void>; dispose: () => void }
 export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  const stdin = deps.stdin ?? process.stdin; const output = deps.stdout ?? process.stdout; const env = deps.env ?? process.env;
  const raw = Boolean(stdin.isTTY && typeof stdin.setRawMode === "function" && env.TERM !== "dumb");
- const rl = createInterface({ input: stdin, output, terminal: false });
+ let rl = raw ? null : createInterface({ input: stdin, output, terminal: false });
  let config = { ...deps.config }; let pairingCode = deps.pairingCode; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
  let finish!: () => void; const done = new Promise<void>((resolve) => { finish = resolve; });
- const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl.removeListener("line", line); if (raw) stdin.setRawMode?.(false); rl.close(); finish(); };
+ const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (raw) stdin.setRawMode?.(false); rl?.close(); rl = null; finish(); };
+ const withPausedRawMode = async <T>(fn: () => Promise<T>): Promise<T> => {
+  asking = true;
+  if (raw) { stdin.removeListener("keypress", keypress); stdin.setRawMode?.(false); }
+  else rl?.removeListener("line", line);
+  try { return await fn(); } finally {
+   if (!disposed) {
+    if (raw) { stdin.setRawMode?.(true); stdin.on("keypress", keypress); }
+    else rl?.on("line", line);
+   }
+   asking = false;
+  }
+ };
  const ask = async (question: string) => {
   if (deps.ask) return deps.ask(question);
-  asking = true; if (raw) stdin.setRawMode?.(false);
-  try { return await rl.question(question); } finally { asking = false; if (raw && !disposed) stdin.setRawMode?.(true); }
+  return withPausedRawMode(async () => {
+   if (!raw) return rl!.question(question);
+   const tmpRl = createInterface({ input: stdin, output, terminal: false }); rl = tmpRl;
+   try { return await tmpRl.question(question); } finally { tmpRl.close(); if (rl === tmpRl) rl = null; }
+  });
  };
  const save = async () => { if (yes(await ask("Save configuration? [y/N] "))) await (deps.saveConfig ?? saveBridgeConfig)(deps.configPath, config); };
  const apply = async (next: BridgeConfigV1) => {
@@ -200,6 +226,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
   if (next.host !== config.host || next.port !== config.port || next.allowNonLoopbackBind !== config.allowNonLoopbackBind) {
    if (!deps.onRebindListener) throw new Error("Listener rebind is unavailable");
    await deps.onRebindListener(next);
+   config.host = next.host; config.port = next.port; config.allowNonLoopbackBind = next.allowNonLoopbackBind;
   }
   if (next.relayEnabled !== config.relayEnabled || next.relayUrl !== config.relayUrl) {
    if (!deps.onRelayConfigChange) throw new Error("Relay reconfiguration is unavailable");
@@ -215,7 +242,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
    case "s": { status(); const [gpu, voice] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: config.localVoiceBaseUrl, allowLanVoice: config.allowLanVoice }), { reachable: false, ttsReady: false, url: "" })]); output.write(`GPUs: ${gpu.map((g) => `${g.name} ${g.memoryTotalMb}/${g.memoryFreeMb} MiB`).join(", ") || "none"} | voice: ${config.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); break; }
    case "m": {
     const [gpus, providers] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.discoverProviders ?? discoverLocalLlmProviders)({ probeTimeoutMs: 1200 }), [])]);
-    const selectedModel = await chooseModel(ask, output, gpus, providers, { systemRamGb: os.totalmem() / 1024 ** 3, platform: process.platform, arch: process.arch }, (tag) => pullWithCancellation(tag, deps.pull ?? runSafeOllamaPull, (controller) => { activePull = controller; }, deps.onAuditEvent));
+    const selectedModel = await chooseModel(ask, output, gpus, providers, { systemRamGb: os.totalmem() / 1024 ** 3, platform: process.platform, arch: process.arch }, (tag) => withPausedRawMode(() => pullWithCancellation(tag, deps.pull ?? runSafeOllamaPull, (controller) => { activePull = controller; }, deps.onAuditEvent)));
     if (selectedModel) { await apply({ ...config, selectedModel, updatedAt: new Date().toISOString() }); await save(); } break;
    }
    case "c": {
@@ -227,10 +254,11 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     if (![...bools, ...strings, "workspaceAllow", "port"].includes(field)) { output.write("Unknown field.\n"); break; }
     const value = (await ask("New value: ")).trim(); let parsed: unknown = value;
     if (bools.includes(field)) { if (!["true", "false"].includes(value)) throw new Error("Expected true or false"); parsed = value === "true"; }
-    if (field === "port") parsed = Number(value);
+    if (field === "port") { if (value && !/^\d+$/.test(value)) throw new Error("Expected numeric port"); parsed = value ? Number(value) : config.port; }
     if (field === "workspaceAllow") { parsed = value.split(",").map((item) => { const result = validateInteractiveWorkspacePath(item.trim()); if (!result.ok) throw new Error(result.error); return result.resolved; }); }
     const next = { ...config, [field]: parsed, updatedAt: new Date().toISOString() };
-    if (field === "allowNonLoopbackBind" || field === "allowLanVoice" || field === "allowLanOpenAi") output.write("LAN access can widen exposure.\n");
+    await validateBridgeConfig(next);
+    if (parsed === true && ["allowNonLoopbackBind", "allowLanVoice", "allowLanOpenAi"].includes(field)) output.write("LAN access can widen exposure.\n");
     await apply(next); await save(); if (field === "adaptersConfig") output.write("Restart naia-bridge for this change to take effect.\n"); break;
    }
    case "r": if (config.relayEnabled && deps.relayClient) deps.relayClient.reconnectNow(); else output.write("Relay disabled; configure it with [c].\n"); break;
@@ -246,8 +274,8 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  const enqueue = (key: string) => { queue = queue.then(async () => { if (!disposed) await action(key.toLowerCase()); }).catch((error: unknown) => { output.write(`Action failed: ${error instanceof Error ? error.message : "unknown error"}\n`); }); };
  const keypress = (_str: string, key: { name?: string; ctrl?: boolean }) => { if (asking) return; if (key.ctrl && key.name === "c") { if (activePull) activePull.abort(); else enqueue("q"); } else if (key.name) enqueue(key.name); };
  const line = (value: string) => { if (!asking) enqueue(value.trim().slice(0, 1)); };
- rl.on("close", dispose);
- if (raw) { emitKeypressEvents(stdin); stdin.on("keypress", keypress); stdin.setRawMode?.(true); } else rl.on("line", line);
- output.write(`naia-bridge v${deps.version} | ${deps.baseUrl} | relay: ${deps.relayClient?.getState() ?? "off"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "down" : "off"} | turns: ${deps.activeTurns?.() ?? 0}\n[s] Status  [m] Model  [c] Config  [r] Relay  [v] Voice  [p] Pairing  [h] Help  [q] Quit\n`);
+ rl?.on("close", dispose);
+ if (raw) { emitKeypressEvents(stdin); stdin.on("keypress", keypress); stdin.setRawMode?.(true); } else rl!.on("line", line);
+ output.write(`naia-bridge v${deps.version} | ${deps.baseUrl} | relay: ${deps.relayClient?.getState() ?? "off"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | turns: ${deps.activeTurns?.() ?? 0}\n[s] Status  [m] Model  [c] Config  [r] Relay  [v] Voice  [p] Pairing  [h] Help  [q] Quit\n`);
  return { done, dispose };
 }
