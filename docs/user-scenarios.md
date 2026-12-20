@@ -4229,3 +4229,6 @@ Test Coverage Map (P02; `packages/naia-bridge/` 기준, 모두 계획된 시험)
 | 성공 | OS 자동 시작, 17개 제어 경로, 4탭 탐색, 리스 및 델타 동기화 완료 | `test/service.test.ts`, `test/control-api.test.ts`, `test/control-ui.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
 | 오류 | 락 충돌, 인증·CSRF·ETag 실패, 리스 만료 펜싱, 잔여 용량 부족·충돌·저널 복구 | `test/daemon.test.ts`, `test/control-api.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
 | 좁은 폭/모바일 | 단일 열 화면, 탭과 주요 동작·키보드 접근 및 오류 복구 | `test/control-ui.test.ts` |
+
+### UC-BRIDGE-P7A1 — OPFS 동기화 기반
+동기화 준비 시 사용 가능한 브라우저 용량을 확인하고, 동일 작업공간의 읽기와 쓰기를 격리하며, 비밀 파일과 안전하지 않은 경로를 제외한다. 테스트 매핑: `packages/naia-bridge/test/opfs-sync-foundation.test.ts` (용량 경계·잘못된 입력, 동시성·오류 해제, 비밀·무시 규칙·심볼릭 링크).
