@@ -199,15 +199,15 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  let finish!: () => void; const done = new Promise<void>((resolve) => { finish = resolve; });
  const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (raw) stdin.setRawMode?.(false); rl?.close(); rl = null; finish(); };
  const withPausedRawMode = async <T>(fn: () => Promise<T>): Promise<T> => {
-  asking = true;
+  const prevAsking = asking; asking = true;
   if (raw) { stdin.removeListener("keypress", keypress); stdin.setRawMode?.(false); }
   else rl?.removeListener("line", line);
   try { return await fn(); } finally {
    if (!disposed) {
-    if (raw) { stdin.setRawMode?.(true); stdin.on("keypress", keypress); }
-    else rl?.on("line", line);
+    if (raw) { stdin.setRawMode?.(true); if (!stdin.listeners("keypress").includes(keypress)) stdin.on("keypress", keypress); stdin.resume?.(); }
+    else { if (rl && !rl.listeners("line").includes(line)) rl.on("line", line); stdin.resume?.(); }
    }
-   asking = false;
+   asking = prevAsking;
   }
  };
  const ask = async (question: string) => {
@@ -242,8 +242,12 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
    case "s": { status(); const [gpu, voice] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: config.localVoiceBaseUrl, allowLanVoice: config.allowLanVoice }), { reachable: false, ttsReady: false, url: "" })]); output.write(`GPUs: ${gpu.map((g) => `${g.name} ${g.memoryTotalMb}/${g.memoryFreeMb} MiB`).join(", ") || "none"} | voice: ${config.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); break; }
    case "m": {
     const [gpus, providers] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.discoverProviders ?? discoverLocalLlmProviders)({ probeTimeoutMs: 1200 }), [])]);
-    const selectedModel = await chooseModel(ask, output, gpus, providers, { systemRamGb: os.totalmem() / 1024 ** 3, platform: process.platform, arch: process.arch }, (tag) => withPausedRawMode(() => pullWithCancellation(tag, deps.pull ?? runSafeOllamaPull, (controller) => { activePull = controller; }, deps.onAuditEvent)));
-    if (selectedModel) { await apply({ ...config, selectedModel, updatedAt: new Date().toISOString() }); await save(); } break;
+    const selectedModel = await chooseModel(ask, output, gpus, providers, { systemRamGb: os.totalmem() / 1024 ** 3, platform: process.platform, arch: process.arch }, (tag) => withPausedRawMode(async () => {
+     stdin.pause();
+     try { return await pullWithCancellation(tag, deps.pull ?? runSafeOllamaPull, (controller) => { activePull = controller; }, deps.onAuditEvent); }
+     finally { if (!stdin.destroyed && !stdin.readableEnded) { try { while (stdin.read() !== null) {} } catch { /* Input may have closed during pull. */ } } }
+    }));
+    if (selectedModel && !disposed) { await apply({ ...config, selectedModel, updatedAt: new Date().toISOString() }); if (!disposed) await save(); } break;
    }
    case "c": {
     output.write("Fields: model, voiceEnabled, localVoiceBaseUrl, relayEnabled, relayUrl, workspaceAllow, requireApproval, allowExec, allowBrowser, allowAutoApprove, allowLanOpenAi, allowLanVoice, allowNonLoopbackBind, host, port, adaptersConfig. stateDir and --dev require restart.\n");

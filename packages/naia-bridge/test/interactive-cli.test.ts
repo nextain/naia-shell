@@ -24,9 +24,22 @@ describe("interactive CLI", () => {
   } finally { if (old === undefined) delete process.env.NAIA_LOCAL_VOICE_URL; else process.env.NAIA_LOCAL_VOICE_URL = old; }
  });
  it("does not leak a raw hotkey into an unmocked question", async () => {
-  const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; }); const rotate = vi.fn();
-  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "xterm" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", relayClient: { bridgeId: "x", getState: () => "off", reconnectNow: vi.fn(), updatePairingCode: rotate }, onQuit: vi.fn() });
-  try { input.write("p"); await vi.waitFor(() => expect(text).toContain("New pairing code")); input.write("n\n"); await vi.waitFor(() => expect(rotate).toHaveBeenCalledWith("new")); } finally { handle.dispose(); }
+  const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; }); const rotate = vi.fn(); const quit = vi.fn();
+  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "xterm" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", relayClient: { bridgeId: "x", getState: () => "off", reconnectNow: vi.fn(), updatePairingCode: rotate }, onQuit: quit, detectGpus: async () => [], probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }) });
+  try { input.write("p"); await vi.waitFor(() => expect(text).toContain("New pairing code")); input.write("n\n"); await vi.waitFor(() => expect(rotate).toHaveBeenCalledWith("new")); expect(input.isPaused()).toBe(false); input.write("h"); input.write("s"); input.write("q"); await handle.done; expect(text).toContain("Keys: s status"); expect(text).toContain("host:"); expect(quit).toHaveBeenCalledOnce(); } finally { handle.dispose(); }
+ });
+ it("discards input typed during pull before the unmocked save prompt", async () => {
+  const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; });
+  const quit = vi.fn(); const save = vi.fn(); const child = new EventEmitter() as EventEmitter & { kill: () => void }; child.kill = vi.fn();
+  const spawnImpl = vi.fn(() => { input.write("y\n"); return child; });
+  const pull = (tag: string, opts?: Parameters<typeof runSafeOllamaPull>[1]) => runSafeOllamaPull(tag, { ...opts, findExecutable: async () => "/ollama", spawnImpl: spawnImpl as never });
+  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "xterm" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", onQuit: quit, saveConfig: save, detectGpus: async () => [], discoverProviders: async () => [], pull });
+  try {
+   input.write("m"); await vi.waitFor(() => expect(text).toContain("Model number")); input.write("1\n");
+   await vi.waitFor(() => expect(text).toContain("Download now?")); input.write("y\n"); await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalled()); child.emit("close", 0);
+   await vi.waitFor(() => expect(text).toContain("Save configuration?")); await new Promise((resolve) => setTimeout(resolve, 30)); expect(save).not.toHaveBeenCalled();
+   input.write("n\n"); await vi.waitFor(() => expect(input.isPaused()).toBe(false)); input.write("q"); await handle.done; expect(quit).toHaveBeenCalledOnce(); expect(save).not.toHaveBeenCalled();
+  } finally { handle.dispose(); }
  });
  it("pauses raw mode during pull and ignores keys until it completes", async () => {
   const input = tty(); const output = new PassThrough(); output.resume(); const quit = vi.fn(); const child = new EventEmitter() as EventEmitter & { kill: () => void }; child.kill = vi.fn();
