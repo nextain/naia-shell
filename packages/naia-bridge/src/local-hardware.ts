@@ -24,7 +24,7 @@ export interface LocalModelRecommendationOptions {
 export interface LocalModelRecommendationResult {
 	tier: LocalModelTierId;
 	tierLabel: string;
-	basis: "gpu_total_vram" | "gpu_free_vram_warning" | "apple_silicon_fallback" | "no_gpu_fallback";
+	basis: "gpu_total_vram" | "gpu_free_vram_warning" | "no_gpu_fallback";
 	selectedGpu: Pick<LocalGpuInfo, "index" | "name" | "memoryTotalMb" | "memoryFreeMb"> | null;
 	systemRamGb: number | null;
 	recommendedNumCtx: number;

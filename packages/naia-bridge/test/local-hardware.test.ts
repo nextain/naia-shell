@@ -9,6 +9,7 @@ import {
 	relayLocalVoiceSpeech,
 	resolveLocalVoiceBaseUrl,
 } from "../src/local-hardware.js";
+import { resolveEffectiveLocalModel } from "../src/model-defaults.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
 
 const handles: BridgeServerHandle[] = [];
@@ -33,11 +34,19 @@ describe("local-hardware (GPU detection & local voice relay)", () => {
 			name: "NVIDIA GeForce RTX 3090",
 			memoryTotalMb: 24576,
 			memoryFreeMb: 8036,
+			memoryFreeReported: true,
 			memoryUsedMb: 16540,
 			utilizationPct: 12,
 		});
 		expect(gpus[1].index).toBe(1);
 		expect(gpus[1].memoryFreeMb).toBe(2678);
+	});
+
+	it("ignores non-string local model inputs from JavaScript callers", () => {
+		const resolve = resolveEffectiveLocalModel as (request: unknown, fallback: unknown) => string;
+		expect(resolve(42, " selected ")).toBe("selected");
+		expect(resolve(" custom ", {})).toBe("custom");
+		expect(resolve({}, false)).toBe("default");
 	});
 
 	it("returns empty GPU list gracefully when nvidia-smi is unavailable", async () => {

@@ -114,7 +114,8 @@ export const LOCAL_MODEL_RECOMMENDATION_CATALOG: readonly RecommendedLocalModelE
 
 /** Explicit request (including literal "default"), then runtime default, then fallback. */
 export function resolveEffectiveLocalModel(requestModel: string | undefined, defaultModel?: string | null): string {
-	return requestModel?.trim() || defaultModel?.trim() || "default";
+	return (typeof requestModel === "string" && requestModel.trim()) ||
+		(typeof defaultModel === "string" && defaultModel.trim()) || "default";
 }
 
 /** Offline fallback catalogs for adapter model pickers (live data wins). */
