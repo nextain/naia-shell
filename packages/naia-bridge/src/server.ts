@@ -27,6 +27,7 @@ import {
 	isPathInsideWorkspaceAllow,
 } from "./claude-permission.js";
 import { AuditLogger, redactSecretString } from "./audit-log.js";
+import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
 import {
 	BrowserCdpError,
 	isBrowserEnabled,
@@ -270,6 +271,8 @@ function asTrimmedString(value: unknown, max = 500): string | null {
 }
 
 export interface BridgeServerOptions extends ExecutionManagerOptions {
+	controlToken?: string;
+	controlApiOptions?: ControlApiOptions;
 	initialSelectedModel?: string;
 	voiceEnabled?: boolean;
 	host?: string;
@@ -455,7 +458,7 @@ export async function createBridgeServer(
 		runtimeConfig = freezeSnapshot(next);
 		return runtimeConfig;
 	};
-	const bindHost = options.host ?? "127.0.0.1";
+	let bindHost = options.host ?? "127.0.0.1";
 	const env = options.env ?? process.env;
 	const allowNonLoopback =
 		options.allowNonLoopbackBind === true ||
@@ -549,8 +552,37 @@ export async function createBridgeServer(
 	const execAuditLog: ExecAuditEntry[] = [];
 
 	let actualPort = requestedPort;
+	const controlApi = options.controlToken || options.controlApiOptions ? createControlApiHandler({
+		...options.controlApiOptions,
+		controlToken: options.controlToken ?? options.controlApiOptions?.controlToken,
+		getBoundPort: () => actualPort,
+		audit: auditLogger,
+		pairingStore,
+		getRuntimeConfig: () => runtimeConfig,
+		updateRuntimeConfig,
+		activeTurns: () => executionManager.activeCount(),
+		pendingApprovals: () => approvalCoordinator.pendingCount(),
+		prepareRebind: async (host, port) => {
+			const replacement = http.createServer(requestListener);
+			await new Promise<void>((resolve, reject) => {
+				replacement.once("error", reject);
+				replacement.listen(port, host, () => { replacement.off("error", reject); resolve(); });
+			});
+			return {
+				commit: () => {
+					const old = server; server = replacement; bindHost = host;
+					const address = replacement.address(); if (address && typeof address === "object") actualPort = address.port;
+					const loopback = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+					executionManager.setLoopbackBaseUrl(`http://${loopback}:${actualPort}`);
+					old.close(); old.closeIdleConnections?.();
+				},
+				rollback: () => { replacement.close(); },
+			};
+		},
+		shutdown: options.controlApiOptions?.shutdown ?? (async () => { await drainAndClose(); }),
+	}) : undefined;
 
-	const server = http.createServer((req, res) => {
+	const requestListener = (req: IncomingMessage, res: ServerResponse) => {
 		void handleRequest(req, res).catch(() => {
 			if (!res.headersSent) {
 				sendJson(res, 500, { error: "internal_error", message: "Internal bridge error" });
@@ -558,7 +590,8 @@ export async function createBridgeServer(
 				res.end();
 			}
 		});
-	});
+	};
+	let server = http.createServer(requestListener);
 
 	const recordAudit = (entry: {
 		event: string;
@@ -577,6 +610,10 @@ export async function createBridgeServer(
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const reqId = crypto.randomUUID();
 		res.setHeader("X-Request-Id", reqId);
+		if (controlApi && /^\/v1\/control(?:\/|\?|$)/.test(req.url ?? "")) {
+			await controlApi(req, res);
+			return;
+		}
 
 		// [H1] Strict Host header check (DNS rebinding defense)
 		if (!validateHostHeader(req.headers.host, bindHost, actualPort)) {
@@ -3052,9 +3089,9 @@ export async function createBridgeServer(
 	};
 
 	return {
-		server,
-		host: bindHost,
-		port: actualPort,
+		get server() { return server; },
+		get host() { return bindHost; },
+		get port() { return actualPort; },
 		pairingStore,
 		executionManager,
 		adapterRegistry,

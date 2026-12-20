@@ -10,7 +10,7 @@ export interface ControlSession { sessionId: string; csrfToken: string; expiresA
 export class ControlSessionManager {
 	private codes = new Map<string, number>();
 	private sessions = new Map<string, ControlSession>();
-	constructor(private readonly now: () => number = Date.now, private readonly sessionTtlMs = 8 * 60 * 60 * 1000) {}
+	constructor(private readonly now: () => number = Date.now, private readonly sessionTtlMs = 12 * 60 * 60 * 1000) {}
 	mintBootstrapCode(): string {
 		for (const [code, expiry] of this.codes) if (expiry <= this.now()) this.codes.delete(code);
 		if (this.codes.size >= 16) throw Object.assign(new Error("bootstrap_limit"), { status: 429 });
@@ -22,7 +22,7 @@ export class ControlSessionManager {
 		const session = { sessionId: secret(), csrfToken: secret(), expiresAt: this.now() + this.sessionTtlMs };
 		this.sessions.set(session.sessionId, session); return { ...session };
 	}
-	buildSetCookie(session: ControlSession): string { return `naia_ctrl=${session.sessionId}; HttpOnly; SameSite=Strict; Path=/v1/control; Max-Age=43200`; }
+	buildSetCookie(session: ControlSession): string { return `naia_ctrl=${session.sessionId}; HttpOnly; SameSite=Strict; Path=/v1/control; Max-Age=${Math.max(1, Math.floor(this.sessionTtlMs / 1000))}`; }
 	validateSessionCookie(header: string | undefined): ControlSession | null {
 		const id = header?.split(";").map(v => v.trim()).find(v => v.startsWith("naia_ctrl="))?.slice(10);
 		if (!id) return null;

@@ -115,7 +115,7 @@ describe("P2a control authorization", () => {
 		expect(() => manager.mintBootstrapCode()).toThrow("bootstrap_limit");
 		now += 30_000; const code = manager.mintBootstrapCode();
 		const session = manager.exchangeBootstrapCode(code)!; expect(manager.exchangeBootstrapCode(code)).toBeNull();
-		const cookie = manager.buildSetCookie(session); expect(cookie).toContain("Max-Age=43200");
+		const cookie = manager.buildSetCookie(session); expect(cookie).toContain("Max-Age=1");
 		expect(manager.validateSessionCookie(cookie)?.sessionId).toBe(session.sessionId);
 		now += 100; expect(manager.validateSessionCookie(cookie)).toBeNull();
 		const other = manager.exchangeBootstrapCode(manager.mintBootstrapCode())!;

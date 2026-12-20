@@ -369,6 +369,12 @@ export class BridgeApprovalCoordinator {
 		this.maxRecords = options.maxRecords ?? 500;
 	}
 
+	pendingCount(): number {
+		let count = 0;
+		for (const record of this.records.values()) { this.refreshExpiration(record); if (record.status === "pending") count++; }
+		return count;
+	}
+
 	private refreshExpiration(record: ApprovalRecord): void {
 		if (record.status === "pending" && this.now() >= record.expiresAt) {
 			record.status = "expired";

@@ -268,6 +268,7 @@ export interface RelayBridgeClientHandle {
 	isConnected: () => boolean;
 	updatePairingCode: (pairingCode: string) => void;
 	getState: () => RelayClientState;
+	setLocalBaseUrl: (url: string) => void;
 	reconnectNow: () => void;
 	stopAccepting: () => void;
 	beginDrain: () => void;
@@ -365,6 +366,7 @@ function encodeInlineRpcBody(frame: RpcRequestFrame): Buffer | undefined {
 export function createRelayBridgeClient(
 	options: RelayBridgeClientOptions,
 ): RelayBridgeClientHandle {
+	let localBaseUrl = options.localBaseUrl;
 	const urlCheck = validateRelayUrl(options.relayUrl);
 	if (!urlCheck.ok) {
 		throw new Error(urlCheck.reason);
@@ -556,7 +558,7 @@ export function createRelayBridgeClient(
 	}
 
 	async function executeLocalHttpRpcForClient(req: RelayRpcInvocation): Promise<RelayRpcResult> {
-		return executeLocalHttpRpc(req, options.localBaseUrl);
+		return executeLocalHttpRpc(req, localBaseUrl);
 	}
 
 	async function dispatchRpcRequest(
@@ -1149,6 +1151,7 @@ export function createRelayBridgeClient(
 		ready,
 		isConnected: () => connected,
 		getState: () => state,
+		setLocalBaseUrl: (url) => { localBaseUrl = url; },
 		stopAccepting,
 		beginDrain: () => stopAccepting(),
 		inFlightCount: () => activeRpcAborts.size + pendingBeforeTurnCount,

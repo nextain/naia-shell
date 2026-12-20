@@ -349,6 +349,19 @@ export class PairingStore {
 		return true;
 	}
 
+	async revokeTokenId(tokenId: string): Promise<boolean> {
+		const index = this.tokens.findIndex(token => token.tokenId === tokenId);
+		if (index < 0) return false;
+		this.tokens.splice(index, 1);
+		await this.persist();
+		return true;
+	}
+
+	listDevices(): Array<{ tokenId: string; createdAt: number; expiresAt: number }> {
+		this.pruneExpiredTokens();
+		return this.tokens.map(({ tokenId, createdAt, expiresAt }) => ({ tokenId, createdAt, expiresAt }));
+	}
+
 	private async persist(): Promise<void> {
 		await fs.mkdir(this.stateDir, { recursive: true, mode: 0o700 });
 		const payload: PersistedPairingFile = {

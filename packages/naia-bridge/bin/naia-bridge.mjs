@@ -365,7 +365,13 @@ async function main() {
 	const turnHooks = createTurnMemoryHooks({
 		memoryStore: createFileMemoryStore({ stateDir: effectiveWorkspace }),
 	});
+	const controlToken = daemonLock ? await writeControlToken(opts.stateDir) : undefined;
+	let relayClient = null;
+	let controlShutdown = () => {};
+	let runtimeState;
 	const handle = await createBridgeServer({
+		controlToken,
+		...(controlToken ? { controlApiOptions: { config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
 		host: opts.host,
 		port: opts.port,
 		initialSelectedModel: effective.selectedModel?.id,
@@ -397,10 +403,9 @@ async function main() {
 	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
 	if (daemonLock) {
 		const startedAt = new Date().toISOString();
-		await writeControlToken(opts.stateDir);
-		await writeDaemonRuntimeState(opts.stateDir, { version: 1, instanceId: daemonInstance, lockId: daemonLock.lockId, pid: process.pid, processStartMarker: await getProcessStartMarker(process.pid), bridgeVersion: BRIDGE_VERSION, protocolVersion: "control-api/v1", host: handle.host, port: handle.port, controlBaseUrl: baseUrl, dashboardUrl: `${baseUrl}/ui`, controlTokenStorage: "file", controlTokenPath: path.join(opts.stateDir, "control.token"), configPath: targetConfigPath, startedAt, updatedAt: startedAt, mode: opts.serviceMode || process.env.NAIA_BRIDGE_SERVICE_MODE === "1" ? "service" : opts.daemonWorker ? "background" : "foreground", dev: opts.dev });
+		runtimeState = { version: 1, instanceId: daemonInstance, lockId: daemonLock.lockId, pid: process.pid, processStartMarker: await getProcessStartMarker(process.pid), bridgeVersion: BRIDGE_VERSION, protocolVersion: "control-api/v1", host: handle.host, port: handle.port, controlBaseUrl: baseUrl, dashboardUrl: `${baseUrl}/ui`, controlTokenStorage: "file", controlTokenPath: path.join(opts.stateDir, "control.token"), configPath: targetConfigPath, startedAt, updatedAt: startedAt, mode: opts.serviceMode || process.env.NAIA_BRIDGE_SERVICE_MODE === "1" ? "service" : opts.daemonWorker ? "background" : "foreground", dev: opts.dev };
+		await writeDaemonRuntimeState(opts.stateDir, runtimeState);
 	}
-	let relayClient = null;
 	if (effective.relayEnabled && opts.relayUrl) {
 		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
 		const bridgeId = opts.bridgeId || identity.bridgeId;
@@ -483,15 +488,17 @@ async function main() {
 
 	let shuttingDown = false;
 	let consoleHandle = null;
-	const shutdown = async () => {
+	const shutdown = async (controlOptions = {}) => {
 		if (shuttingDown) return;
 		shuttingDown = true;
 		consoleHandle?.dispose();
 		await drainAndRelease(handle, relayClient ?? undefined, async () => {
 			if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; }
-		});
+		}, controlOptions.graceMs);
+		if (controlOptions.restart) await startBackground(opts.stateDir, process.argv.slice(2).filter(arg => arg !== "--daemon-worker"), fileURLToPath(import.meta.url));
 		process.exit(0);
 	};
+	controlShutdown = shutdown;
 
 	process.on("SIGINT", () => {
 		if (shuttingDown) {
