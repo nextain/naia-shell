@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ async function setup() {
 	const relay = await createRelayServer({ host: "127.0.0.1", port: 0, nowMonoMs: () => now });
 	cleanup.push(() => relay.close());
 	let n = 0;
-	async function bridge(options: { role?: "master" | "standby"; takeover?: boolean; heartbeatIntervalMs?: number; reconnectDelayMs?: number } = {}) {
+	async function bridge(options: { role?: "master" | "standby"; takeover?: boolean; heartbeatIntervalMs?: number; reconnectDelayMs?: number; rpcHandler?: Parameters<typeof createRelayBridgeClient>[0]["rpcHandler"]; executionManager?: ExecutionManager } = {}) {
 		const store = await PairingStore.create({ stateDir: join(dir, String(n++)) });
 		const { code } = store.generateCode();
 		const client = createRelayBridgeClient({ relayUrl: relay.url, pairingStore: store, executionManager: new ExecutionManager(), pairingCode: code, accountId: "account", reconnectDelayMs: 60_000, heartbeatIntervalMs: 15, nowMonoMs: () => now, nowWallMs: () => now, rpcHandler: async () => ({ status: 200, body: { ok: true } }), ...options });
@@ -144,6 +144,42 @@ describe("master lease over loopback relay", () => {
 		advance(28000);
 		expect(await rpc(relay, a.client, a.code)).toMatchObject({ type: "rpc_response", status: 503, body: { error: "master_lease_expired", retryable: true } });
 		expect(a.client.getMasterLeaseStatus()).toMatchObject({ state: "lease_expired_fenced" });
+	});
+	it("aborts an in-flight RPC and returns 503 on local lease expiry", async () => {
+		const { bridge, relay, advance } = await setup();
+		let signal: AbortSignal | undefined;
+		const a = await bridge({ heartbeatIntervalMs: 15, rpcHandler: async req => {
+			signal = req.signal;
+			await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+			return { status: 200, body: {} };
+		} });
+		await a.client.ready;
+		const response = rpc(relay, a.client, a.code);
+		await until(() => signal !== undefined);
+		advance(28000);
+		expect(await response).toMatchObject({ type: "rpc_response", status: 503, body: { error: "master_lease_expired", retryable: true } });
+		expect(signal?.aborted).toBe(true);
+		expect(a.client.getState()).toBe("connected");
+	});
+	it("aborts in-flight work and closes the old master on server takeover", async () => {
+		const { bridge, relay, advance } = await setup();
+		let signal: AbortSignal | undefined;
+		const manager = new ExecutionManager();
+		const abortAll = vi.spyOn(manager, "abortAll");
+		const a = await bridge({ heartbeatIntervalMs: 0, executionManager: manager, rpcHandler: async req => {
+			signal = req.signal;
+			await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+			return { status: 200, body: {} };
+		} });
+		await a.client.ready;
+		// The server closes the old bridge socket, so no RPC response is guaranteed.
+		void rpc(relay, a.client, a.code).catch(() => {});
+		await until(() => signal !== undefined);
+		advance(30001);
+		const b = await bridge({ takeover: true }); await b.client.ready;
+		await until(() => signal?.aborted === true && a.client.getState() === "closed");
+		expect(abortAll).toHaveBeenCalled();
+		expect(a.client.getMasterLeaseStatus()?.state).toBe("lease_expired_fenced");
 	});
 	it("releases on close and immediately grants the next epoch", async () => {
 		const { bridge } = await setup();

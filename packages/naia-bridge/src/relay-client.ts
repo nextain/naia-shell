@@ -484,7 +484,8 @@ export function createRelayBridgeClient(
 	}
 
 	function scheduleReconnect(): void {
-		if (closed || draining || fencedFromMaster) return;
+		if (fencedFromMaster) { emitState("closed"); return; }
+		if (closed || draining) return;
 		emitState("reconnecting");
 		const delay = Math.min(
 			baseReconnectDelayMs * 2 ** reconnectAttempt,
@@ -1059,6 +1060,13 @@ export function createRelayBridgeClient(
 					if (forceAborted) {
 						sendFrame({ type: "chat_error", requestId: frame.requestId, code: "bridge_draining", message: "Bridge is shutting down", retryable: true });
 						return;
+					}
+					if (tracker) {
+						try { tracker.assertActiveMasterLease(); } catch (err) {
+							if (!(err instanceof MasterLeaseExpiredError)) throw err;
+							sendFrame({ type: "chat_error", requestId: frame.requestId, code: "master_lease_expired", message: "Master lease expired or fenced" });
+							return;
+						}
 					}
 					// Message handlers run concurrently; await the turn to track its lifetime.
 					await options.executionManager.runChatTurn(
