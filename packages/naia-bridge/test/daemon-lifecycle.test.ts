@@ -1,6 +1,6 @@
 import { it, expect, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile, access } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, appendFile, access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,17 +59,38 @@ it("never signals a recycled process", async () => {
 it("preserves diagnostics while redacting secrets in log output", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "naia-logs-"));
   try {
-    await writeFile(path.join(dir, "daemon.log"), "old line\nnaia-bridge fatal: EADDRINUSE\nbootstrapCode=abc naia_ctrl=xyz token=foo\nCookie: session=abc\nX-Naia-Control-Token: hidden\n");
-    await writeFile(path.join(dir, "audit.jsonl"), JSON.stringify({ timestamp: "2026-12-20", event: "server_start", method: "GET", path: "/health", status: 200, error: "fatal detail", token: "abc123", bootstrapCode: "boot", naia_ctrl: "ctrl", controlToken: "control", cookie: "cookie", authorization: "auth", secret: "secret", password: "password" }) + "\n");
-    const result = cli(dir, "logs", "--lines", "4");
+    await writeFile(path.join(dir, "daemon.log"), "old line\nnaia-bridge fatal: EADDRINUSE\nbootstrapCode=abc naia_ctrl=xyz token=foo\nCookie: session=abc\nSet-Cookie: session=sethidden\nX-Naia-Control-Token: hidden\n");
+    await writeFile(path.join(dir, "audit.jsonl"), JSON.stringify({ timestamp: "2026-12-20", event: "server_start", method: "GET", path: "/health", status: 200, error: "fatal detail", token: "abc123", bootstrapCode: "boot", naia_ctrl: "ctrl", controlToken: "control", cookie: "cookie", authorization: "auth", secret: "secret", password: "password", "X-Naia-Custom": "customvalue" }) + "\n");
+    const result = cli(dir, "logs", "--lines", "5");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("naia-bridge fatal: EADDRINUSE");
     expect(result.stdout).not.toContain("old line");
     const audit = JSON.parse(result.stdout.trim().split("\n").at(-1)!);
+    expect(audit["X-Naia-Custom"]).toBe("[REDACTED]");
     expect(audit).toMatchObject({ timestamp: "2026-12-20", event: "server_start", method: "GET", path: "/health", status: 200, error: "fatal detail", token: "[REDACTED]", bootstrapCode: "[REDACTED]", naia_ctrl: "[REDACTED]", controlToken: "[REDACTED]", cookie: "[REDACTED]", authorization: "[REDACTED]", secret: "[REDACTED]", password: "[REDACTED]" });
-    for (const secret of ["abc123", "session=abc", "hidden", "=foo", "=xyz", "=abc"]) expect(result.stdout).not.toContain(secret);
+    for (const secret of ["abc123", "session=abc", "sethidden", "hidden", "=foo", "=xyz", "=abc"]) expect(result.stdout).not.toContain(secret);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it("redacts secrets split across writes when following logs", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "naia-follow-"));
+  const file = path.join(dir, "daemon.log");
+  await writeFile(file, "ready\n");
+  const child = spawn(process.execPath, [entry, "logs", "--follow", "--state-dir", dir]);
+  let output = "";
+  child.stdout.on("data", chunk => { output += chunk.toString(); });
+  try {
+    for (let i = 0; i < 100 && !output.includes("ready"); i++) await delay(50);
+    expect(output).toContain("ready");
+    await appendFile(file, "bootstrapCode=split");
+    await delay(700);
+    expect(output).not.toContain("split");
+    await appendFile(file, "secret\n");
+    for (let i = 0; i < 100 && !output.includes("[REDACTED]"); i++) await delay(50);
+    expect(output).toContain("bootstrapCode=[REDACTED]");
+    expect(output).not.toContain("splitsecret");
+  } finally { child.kill(); await new Promise(resolve => child.once("exit", resolve)); await rm(dir, { recursive: true, force: true }); }
+}, 15000);
 
 it("starts and reattaches via IPv6 and restarts with stop-only flags stripped", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "naia-ipv6-"));

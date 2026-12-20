@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 const SENSITIVE_KEY_RE =
-	/authorization|token|secret|apikey|api_key|password|passwd|pairingcode|pairing_code|privatekey|private_key|cookie|credential|approvalcode|approval_code|bootstrapcode|bootstrap_code|naia_ctrl/i;
+	/authorization|token|secret|apikey|api_key|password|passwd|pairingcode|pairing_code|privatekey|private_key|cookie|credential|approvalcode|approval_code|bootstrapcode|bootstrap_code|naia_ctrl|^x-naia-/i;
 
 const SECRET_STRING_PATTERNS: Array<[RegExp, string]> = [
 	[/\b(cookie|set-cookie)\s*:\s*[^\r\n]*/gi, "$1: [REDACTED]"],

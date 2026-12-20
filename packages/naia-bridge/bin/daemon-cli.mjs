@@ -71,12 +71,13 @@ export async function startBackground(dir, argv, entry) {
 export async function logs(dir, lines, follow) {
  const files = ['daemon.log', 'audit.jsonl'].map(name => path.join(dir, name));
  const offsets = new Map();
+ const pending = new Map();
  const redact = line => {
   try {
    return JSON.stringify(redactSecrets(JSON.parse(line)));
   } catch {}
   return redactSecretString(line);
  };
- for (const file of files) { try { const content = await fs.promises.readFile(file, 'utf8'); offsets.set(file, Buffer.byteLength(content)); for (const line of content.split('\n').filter(Boolean).slice(-lines)) console.log(redact(line)); } catch (e) { if (e.code !== 'ENOENT') throw e; offsets.set(file, 0); } }
- if (follow) { for (;;) { await delay(500); for (const file of files) { try { const data = await fs.promises.readFile(file); const offset = Math.min(offsets.get(file), data.length); for (const line of data.subarray(offset).toString('utf8').split('\n').filter(Boolean)) console.log(redact(line)); offsets.set(file, data.length); } catch (e) { if (e.code !== 'ENOENT') throw e; } } } }
+ for (const file of files) { try { const data = await fs.promises.readFile(file); offsets.set(file, data.length); const end = follow ? data.lastIndexOf(10) + 1 : data.length; pending.set(file, data.subarray(end)); for (const line of data.subarray(0, end).toString('utf8').split('\n').filter(Boolean).slice(-lines)) console.log(redact(line)); } catch (e) { if (e.code !== 'ENOENT') throw e; offsets.set(file, 0); pending.set(file, Buffer.alloc(0)); } }
+ if (follow) { for (;;) { await delay(500); for (const file of files) { try { const data = await fs.promises.readFile(file); const truncated = data.length < offsets.get(file); const offset = truncated ? 0 : offsets.get(file); const chunk = Buffer.concat([truncated ? Buffer.alloc(0) : pending.get(file), data.subarray(offset)]); const end = chunk.lastIndexOf(10) + 1; for (const line of chunk.subarray(0, end).toString('utf8').split('\n').filter(Boolean)) console.log(redact(line)); pending.set(file, chunk.subarray(end)); offsets.set(file, data.length); } catch (e) { if (e.code !== 'ENOENT') throw e; offsets.set(file, 0); pending.set(file, Buffer.alloc(0)); } } } }
 }
