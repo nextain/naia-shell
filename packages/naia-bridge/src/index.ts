@@ -273,6 +273,7 @@ export {
 	type RelayRpcInvocation,
 	type RelayRpcResult,
 	validateRelayUrl,
+	validateRelayLocalRpcPath,
 } from "./relay-client.js";
 
 export { type BridgeConfigV1, loadBridgeConfig, resolveBridgeConfigPath, resolveEffectiveConfig, saveBridgeConfig, validateBridgeConfig } from "./config.js";
@@ -282,3 +283,5 @@ export { matchRecommendedModelsAgainstProviders, type ModelInstallStatus } from 
 export { type CliLaunchMode, type CliLaunchModeInput, type WorkspacePathResult, type PullAuditEvent, type PullOptions, type InteractiveIo, type WizardDeps, type ConsoleDeps, type LiveConsoleHandle, resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "./interactive-cli.js";
 
 export * from "./daemon.js";
+export * from "./control-auth.js";
+export * from "./extensions.js";

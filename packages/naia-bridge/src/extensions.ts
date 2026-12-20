@@ -17,7 +17,9 @@ export interface ExtensionModule {
 	onConfigChanged?(next: Readonly<BridgeConfigV1>): Promise<void>; dispose?(): Promise<void>;
 }
 function safePath(value: string): boolean {
-	try { const decoded = decodeURIComponent(value); return !decoded.includes("..") && !/[<>\\\x00-\x1f]/.test(decoded) && !/%[0-9a-f]{2}/i.test(decoded) && !/^(?:\/\/|[a-z]+:)/i.test(decoded); } catch { return false; }
+	if (typeof value !== "string" || !value || value !== value.trim()) return false;
+	const unsafe = (p: string) => !p || p !== p.trim() || /^[\\/]/.test(p) || /^[a-z][a-z0-9+.-]*:/i.test(p) || /[?#<>"'`\x00-\x1f\x7f\\]/.test(p) || p.split("/").some(segment => segment === "." || segment === "..");
+	try { const decoded = decodeURIComponent(value); return !unsafe(value) && !unsafe(decoded) && !/%[0-9a-f]{2}/i.test(decoded); } catch { return false; }
 }
 function validateCard(card: ExtensionDashboardCard): void {
 	if (!["overview", "models_voice", "devices_sync", "settings_logs"].includes(card.view) || !["kv", "status_badge", "progress", "action_list"].includes(card.kind) || !safePath(card.dataPath) || card.actions?.some(a => a.method !== "POST" || !safePath(a.path))) throw new Error("invalid_extension_card");
@@ -33,6 +35,6 @@ export class ExtensionRegistry {
 	async getAllStatuses(): Promise<ExtensionStatus[]> { return Promise.all([...this.modules.values()].map(async module => { try { return await module.getStatus(); } catch { return { id: module.id, displayName: module.displayName, version: module.version, state: "error" as const, summary: "Extension status unavailable" }; } })); }
 	getAllDashboardCards(): ExtensionDashboardCard[] { return [...this.modules.values()].flatMap(module => { const cards = [...(module.getDashboardCards?.() ?? [])]; cards.forEach(validateCard); return cards; }); }
 	async dispatchControlRoute(id: string, req: IncomingMessage, res: ServerResponse, subPath: string): Promise<boolean> { return await this.modules.get(id)?.handleControlRoute?.(req, res, subPath) ?? false; }
-	async notifyConfigChanged(next: Readonly<BridgeConfigV1>): Promise<void> { for (const module of this.modules.values()) await module.onConfigChanged?.(next); }
-	async disposeAll(): Promise<void> { for (const module of this.modules.values()) await module.dispose?.(); }
+	async notifyConfigChanged(next: Readonly<BridgeConfigV1>): Promise<void> { for (const module of this.modules.values()) { try { await module.onConfigChanged?.(next); } catch {} } }
+	async disposeAll(): Promise<void> { for (const module of this.modules.values()) { try { await module.dispose?.(); } catch {} } }
 }

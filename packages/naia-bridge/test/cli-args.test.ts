@@ -11,6 +11,7 @@ describe("naia-bridge CLI parseArgs", () => {
 		for (const subcommand of ["start", "stop", "status", "restart", "logs"]) expect(parseArgs([subcommand], {}).subcommand).toBe(subcommand);
 		expect(parseArgs(["restart", "--daemon-worker", "--service-mode", "--background", "--force", "--timeout-ms", "2000", "--json", "--follow", "--lines", "2"], {})).toMatchObject({ daemonWorker: true, serviceMode: true, background: true, force: true, timeoutMs: 2000, json: true, follow: true, lines: 2 });
 		expect(parseArgs(["--timeout-ms=3000"], {}).timeoutMs).toBe(3000);
+		expect(parseArgs(["--timeout-ms=2500"], {})).toMatchObject({ timeoutMs: 2500, hasExplicitRuntimeFlags: true });
 		expect(parseArgs([], {}).lines).toBe(50);
 		expect(parseArgs(["--lines", "0"], {}).lines).toBe(1);
 		expect(parseArgs(["--lines", "1001"], {}).lines).toBe(1000);

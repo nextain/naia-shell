@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { validateHostHeader } from "./security.js";
 
 const secret = () => randomBytes(32).toString("hex");
 function equal(a: string, b: string): boolean {
@@ -21,7 +22,7 @@ export class ControlSessionManager {
 		const session = { sessionId: secret(), csrfToken: secret(), expiresAt: this.now() + this.sessionTtlMs };
 		this.sessions.set(session.sessionId, session); return { ...session };
 	}
-	buildSetCookie(session: ControlSession): string { return `naia_ctrl=${session.sessionId}; Path=/v1/control; HttpOnly; SameSite=Strict`; }
+	buildSetCookie(session: ControlSession): string { return `naia_ctrl=${session.sessionId}; HttpOnly; SameSite=Strict; Path=/v1/control; Max-Age=43200`; }
 	validateSessionCookie(header: string | undefined): ControlSession | null {
 		const id = header?.split(";").map(v => v.trim()).find(v => v.startsWith("naia_ctrl="))?.slice(10);
 		if (!id) return null;
@@ -38,17 +39,20 @@ export function applyControlSecurityHeaders(res: ServerResponse, opts: { isUi?: 
 	if (!opts.isUi) res.setHeader("Cache-Control", "no-store");
 }
 export type ControlAuthorization = { ok: true; authMode: "control_token" | "cookie" | "bootstrap"; sessionId?: string } | { ok: false; status: number; error: string };
-export function authorizeControlRequest(req: IncomingMessage, opts: { controlToken: string; sessions: ControlSessionManager; allowUnauthenticatedBootstrapExchange?: boolean }): ControlAuthorization {
+export function authorizeControlRequest(req: IncomingMessage, opts: { port: number; controlToken: string; sessions: ControlSessionManager; allowUnauthenticatedBootstrapExchange?: boolean }): ControlAuthorization {
 	const fail = (status: number, error: string): ControlAuthorization => ({ ok: false, status, error });
 	if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return fail(403, "loopback_only");
-	const host = req.headers.host ?? "";
-	if (!/^(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/i.test(host) || Number(host.slice(host.lastIndexOf(":") + 1)) > 65535) return fail(403, "invalid_host");
+	const host = req.headers.host;
+	if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535 || !validateHostHeader(host, "127.0.0.1", opts.port)) return fail(403, "invalid_host");
 	let url: URL; try { url = new URL(req.url ?? "/", `http://${host}`); } catch { return fail(401, "query_token_forbidden"); }
 	if ([...url.searchParams.keys()].some(k => /^(token|code)$/i.test(k))) return fail(401, "query_token_forbidden");
-	if (req.headers.authorization) return fail(403, "wrong_auth_plane");
-	const mutating = ["POST", "PATCH", "DELETE"].includes(req.method ?? "");
-	if ((req.headers.origin && req.headers.origin !== `http://${host}`) || (mutating && req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) return fail(403, "csrf_blocked");
-	if (opts.allowUnauthenticatedBootstrapExchange && req.method === "POST" && url.pathname === "/v1/control/session") return { ok: true, authMode: "bootstrap" };
+	if (req.headers.authorization !== undefined) return fail(403, "wrong_auth_plane");
+	const method = (req.method ?? "GET").toUpperCase();
+	const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+	const origin = req.headers.origin;
+	const allowedOrigins = [`http://127.0.0.1:${opts.port}`, `http://localhost:${opts.port}`, `http://[::1]:${opts.port}`];
+	if ((origin !== undefined && !allowedOrigins.includes(origin.toLowerCase())) || (mutating && req.headers["sec-fetch-site"] !== undefined && req.headers["sec-fetch-site"] !== "same-origin")) return fail(403, "csrf_blocked");
+	if (opts.allowUnauthenticatedBootstrapExchange && method === "POST" && url.pathname === "/v1/control/session") return { ok: true, authMode: "bootstrap" };
 	const token = req.headers["x-naia-control-token"];
 	if (typeof token === "string" && opts.controlToken && equal(token, opts.controlToken)) return { ok: true, authMode: "control_token" };
 	const session = opts.sessions.validateSessionCookie(req.headers.cookie);

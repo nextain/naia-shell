@@ -27,8 +27,9 @@ import { rejectDisallowedRequestFields, validateWorkspaceCwd } from "./security.
 
 export function validateRelayLocalRpcPath(rawPath: string, localBaseUrl: string): boolean {
 	try {
-		if (/%25/i.test(rawPath)) return false;
-		const decoded = decodeURIComponent(rawPath.split(/[?#]/, 1)[0]);
+		const pathname = rawPath.split(/[?#]/, 1)[0];
+		if (/%25/i.test(pathname)) return false;
+		const decoded = decodeURIComponent(pathname);
 		const target = new URL(rawPath, localBaseUrl);
 		if (target.origin !== new URL(localBaseUrl).origin) return false;
 		const blocked = (p: string) => /^\/(?:v1\/(?:control|internal)|ui)(?:\/|$)/i.test(p);
@@ -52,7 +53,10 @@ export async function executeLocalHttpRpc(
 		};
 	}
 
-	if (!isSafeRpcPath(req.path) && !/^\/{2,}v1\/{1,}control(?:\/|$)/i.test(req.path)) {
+	const relayPathAllowed = validateRelayLocalRpcPath(req.path, localBaseUrl);
+	// Preserve malformed-path errors while treating protocol-relative protected routes as forbidden.
+	if (!relayPathAllowed && (isSafeRpcPath(req.path) || /^\/{2,}(?:ui|v1\/{1,}(?:control|internal))(?:[/?#]|$)/i.test(req.path))) return { status: 403, body: { error: "control_api_relay_forbidden" } };
+	if (!isSafeRpcPath(req.path)) {
 		return {
 			status: 400,
 			body: {
@@ -61,7 +65,6 @@ export async function executeLocalHttpRpc(
 			},
 		};
 	}
-	if (!validateRelayLocalRpcPath(req.path, localBaseUrl)) return { status: 403, body: { error: "control_api_relay_forbidden" } };
 
 	let baseOrigin: string;
 	let targetUrl: URL;
