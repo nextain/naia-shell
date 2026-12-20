@@ -396,6 +396,7 @@ export interface ChatErrorFrame {
 	requestId: string;
 	code: string;
 	message: string;
+	retryable?: boolean;
 }
 
 export interface ChatAbortFrame {
@@ -1201,7 +1202,8 @@ export function parseRelayFrame(
 			if (
 				!isNonEmptyString(obj.requestId) ||
 				!isNonEmptyString(obj.code) ||
-				typeof obj.message !== "string"
+				typeof obj.message !== "string" ||
+				(obj.retryable !== undefined && typeof obj.retryable !== "boolean")
 			) {
 				return {
 					ok: false,
@@ -1217,6 +1219,7 @@ export function parseRelayFrame(
 					requestId: obj.requestId,
 					code: obj.code,
 					message: obj.message,
+					...(obj.retryable !== undefined ? { retryable: obj.retryable } : {}),
 				},
 			};
 		}

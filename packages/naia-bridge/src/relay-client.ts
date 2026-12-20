@@ -191,6 +191,7 @@ export type RelayClientState =
 	| "connecting"
 	| "connected"
 	| "reconnecting"
+	| "draining"
 	| "closed";
 
 export type EndpointValidatorFn = (
@@ -249,7 +250,12 @@ export interface RelayBridgeClientHandle {
 	readonly ready: Promise<{ bridgeId: string; sessionId: string }>;
 	isConnected: () => boolean;
 	updatePairingCode: (pairingCode: string) => void;
-	close: () => Promise<void>;
+	getState: () => RelayClientState;
+	reconnectNow: () => void;
+	stopAccepting: () => void;
+	inFlightCount: () => number;
+	abortInFlight: () => void;
+	close: (options?: { abortActive?: boolean }) => Promise<void>;
 }
 
 const DEFAULT_RECONNECT_DELAY_MS = 1_000;
@@ -373,6 +379,10 @@ export function createRelayBridgeClient(
 
 	let ws: WebSocket | null = null;
 	let closed = false;
+	let draining = false;
+	let forceAborted = false;
+	let pendingBeforeTurnCount = 0;
+	let state: RelayClientState = "connecting";
 	let connected = false;
 	let reconnectAttempt = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -404,8 +414,9 @@ export function createRelayBridgeClient(
 		},
 	);
 
-	function emitState(state: RelayClientState): void {
-		options.onStateChange?.(state);
+	function emitState(next: RelayClientState): void {
+		state = next;
+		options.onStateChange?.(next);
 	}
 
 	function sendFrame(frame: RelayFrame): void {
@@ -432,7 +443,7 @@ export function createRelayBridgeClient(
 	}
 
 	function scheduleReconnect(): void {
-		if (closed) return;
+		if (closed || draining) return;
 		emitState("reconnecting");
 		const delay = Math.min(
 			baseReconnectDelayMs * 2 ** reconnectAttempt,
@@ -441,7 +452,7 @@ export function createRelayBridgeClient(
 		reconnectAttempt += 1;
 		reconnectTimer = setTimeout(() => {
 			reconnectTimer = null;
-			if (!closed) {
+			if (!closed && !draining) {
 				connect();
 			}
 		}, delay);
@@ -625,7 +636,7 @@ export function createRelayBridgeClient(
 			case "bridge_registered": {
 				connected = true;
 				reconnectAttempt = 0;
-				emitState("connected");
+				if (!draining) emitState("connected");
 				resolveReady({ bridgeId: frame.bridgeId, sessionId: frame.sessionId });
 				break;
 			}
@@ -668,6 +679,10 @@ export function createRelayBridgeClient(
 			}
 
 			case "rpc_request": {
+				if (draining) {
+					sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "bridge_draining", retryable: true, message: "Bridge is shutting down" }, "json");
+					return;
+				}
 				if (!isPublicRpcPath(frame.path)) {
 					const auth = options.pairingStore.verifyToken(frame.token);
 					if (!auth.valid) {
@@ -703,6 +718,12 @@ export function createRelayBridgeClient(
 			}
 
 			case "rpc_request_chunk": {
+				if (draining) {
+					pendingChunkedRpc.delete(frame.requestId);
+					rpcReassembler.abort(frame.requestId);
+					sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "bridge_draining", retryable: true, message: "Bridge is shutting down" }, "json");
+					return;
+				}
 				const pending = pendingChunkedRpc.get(frame.requestId);
 				if (!pending) {
 					rpcReassembler.abort(frame.requestId);
@@ -754,266 +775,279 @@ export function createRelayBridgeClient(
 			}
 
 			case "chat_stream_request": {
-				const auth = options.pairingStore.verifyToken(frame.bearerToken);
-				if (!auth.valid) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "invalid_token",
-						message: "Invalid or expired bearer token",
-					});
+				if (draining) {
+					sendFrame({ type: "chat_error", requestId: frame.requestId, code: "bridge_draining", message: "Bridge is shutting down", retryable: true });
 					return;
 				}
-
-				const rawObj = (() => {
-					try {
-						const parsedRaw = JSON.parse(raw);
-						return parsedRaw && typeof parsedRaw === "object" && !Array.isArray(parsedRaw)
-							? (parsedRaw as Record<string, unknown>)
-							: null;
-					} catch {
-						return null;
-					}
-				})();
-				const frameRecord = frame as unknown as Record<string, unknown>;
-				const disallowed = rejectDisallowedRequestFields(rawObj ?? frameRecord);
-				if (disallowed) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "disallowed_field",
-						message: disallowed,
-					});
-					return;
-				}
-
-				if (frame.endpoint && options.validateEndpoint) {
-					const endpointCheck = await options.validateEndpoint(frame.endpoint);
-					if (!endpointCheck.ok) {
+				pendingBeforeTurnCount++;
+				try {
+					const auth = options.pairingStore.verifyToken(frame.bearerToken);
+					if (!auth.valid) {
 						sendFrame({
 							type: "chat_error",
 							requestId: frame.requestId,
-							code: "ssrf_blocked",
-							message: endpointCheck.reason,
+							code: "invalid_token",
+							message: "Invalid or expired bearer token",
 						});
 						return;
 					}
-				}
 
-				const rawSessionId =
-					typeof frame.sessionId === "string" ? frame.sessionId.trim() : undefined;
-				const sessionId = rawSessionId && rawSessionId.length > 0 ? rawSessionId : undefined;
-				if (sessionId !== undefined && !validateSessionId(sessionId)) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "invalid_session_id",
-						message: "Invalid sessionId format",
-					});
-					return;
-				}
-				const autoApprove = frame.autoApprove === true;
-				const memoryNamespace =
-					typeof frame.memoryNamespace === "string" ? frame.memoryNamespace : undefined;
-
-				const isCliAdapter = frame.adapter !== "local-openai" && frame.adapter !== "ssh";
-				const workspaceAllow = options.workspaceAllow ?? [];
-				if (isCliAdapter && workspaceAllow.length === 0) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "workspace_not_configured",
-						message: "No workspace directories are configured (--workspace-allow is required)",
-					});
-					return;
-				}
-				if (
-					isCliAdapter &&
-					!(await options.executionManager.isCliAdapterAvailable(String(frame.adapter)))
-				) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "adapter_unavailable",
-						message: `CLI adapter '${String(frame.adapter)}' is not installed on this device`,
-					});
-					return;
-				}
-				const rawCwd =
-					frame.cwd !== undefined
-						? frame.cwd
-						: isCliAdapter
-							? workspaceAllow[0]
-							: undefined;
-				let resolvedCwd: string | undefined;
-				if (rawCwd !== undefined) {
-					const validatedCwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
-					if (!validatedCwd) {
-						sendFrame({
-							type: "chat_error",
-							requestId: frame.requestId,
-							code: "invalid_cwd",
-							message: "Workspace cwd is not in --workspace-allow",
-						});
-						return;
-					}
-					resolvedCwd = validatedCwd;
-				}
-
-				if (options.requireApproval === true && autoApprove) {
-					const tokenId = auth.tokenId ?? "relay";
-					const normalizedMessages = Array.isArray(frame.messages)
-						? frame.messages.map((m) => ({
-								role: typeof m?.role === "string" ? m.role : "",
-								content: typeof m?.content === "string" ? m.content : "",
-							}))
-						: [];
-					const digest = computeApprovalDigest({
-						tokenId,
-						method: "POST",
-						path: "/v1/chat/stream",
-						body: {
-							adapter: frame.adapter,
-							prompt: frame.prompt ?? "",
-							messages: normalizedMessages,
-							model: frame.model ?? "",
-							target: frame.target ?? "",
-							endpoint: frame.endpoint ?? "",
-							cwd: resolvedCwd ?? "",
-							autoApprove: true,
-						},
-					});
-					const approvalToken =
-						typeof frame.approvalToken === "string" ? frame.approvalToken.trim() : "";
-					const hasGrant = Boolean(
-						options.approvalCoordinator &&
-							approvalToken &&
-							options.approvalCoordinator.consumeApprovalToken(approvalToken, digest),
-					);
-					if (!hasGrant) {
-						sendFrame({
-							type: "chat_error",
-							requestId: frame.requestId,
-							code: "approval_required",
-							message:
-								"autoApprove requires an approved token when --require-approval is enabled",
-						});
-						return;
-					}
-				}
-
-				let prompt = frame.prompt;
-				let messages = frame.messages;
-				const originalUserText = (() => {
-					if (Array.isArray(messages)) {
-						for (let i = messages.length - 1; i >= 0; i--) {
-							if (messages[i]?.role === "user" && typeof messages[i]?.content === "string") {
-								return messages[i].content;
-							}
+					const rawObj = (() => {
+						try {
+							const parsedRaw = JSON.parse(raw);
+							return parsedRaw && typeof parsedRaw === "object" && !Array.isArray(parsedRaw)
+								? (parsedRaw as Record<string, unknown>)
+								: null;
+						} catch {
+							return null;
 						}
-					}
-					return prompt ?? "";
-				})();
-
-				if (options.turnHooks) {
-					try {
-						const before = await options.turnHooks.beforeTurn({
-							messages,
-							prompt,
-							namespace: memoryNamespace,
+					})();
+					const frameRecord = frame as unknown as Record<string, unknown>;
+					const disallowed = rejectDisallowedRequestFields(rawObj ?? frameRecord);
+					if (disallowed) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "disallowed_field",
+							message: disallowed,
 						});
-						if (messages !== undefined) {
-							messages = before.messages;
-						} else if (before.prompt !== undefined) {
-							prompt = before.prompt;
-						}
-					} catch (err) {
-						console.error("[naia-bridge] relay turnHook failed:", err);
+						return;
 					}
-				}
 
-				let extractedSessionId = sessionId;
-				let assistantBuffer = "";
-
-				// Run turn concurrently so multiple requests can multiplex over the relay
-				void options.executionManager.runChatTurn(
-					{
-						requestId: frame.requestId,
-						adapter: frame.adapter,
-						model: frame.model,
-						target: frame.target,
-						endpoint: frame.endpoint,
-						messages,
-						prompt,
-						cwd: resolvedCwd,
-						sessionId,
-						autoApprove,
-					},
-					{
-						onStatus: (stage, summary, detail) => {
-							sendFrame({
-								type: "rpc_chunk",
-								requestId: frame.requestId,
-								event: "status",
-								data: {
-									requestId: frame.requestId,
-									stage,
-									summary,
-									...(detail !== undefined ? { detail } : {}),
-								},
-							});
-						},
-						onStderr: (text) => {
-							sendFrame({
-								type: "rpc_chunk",
-								requestId: frame.requestId,
-								event: "stderr",
-								data: {
-									requestId: frame.requestId,
-									text,
-								},
-							});
-						},
-						onSessionId: (sid) => {
-							extractedSessionId = sid;
-						},
-						onDelta: (text) => {
-							assistantBuffer += text;
-							sendFrame({
-								type: "chat_delta",
-								requestId: frame.requestId,
-								text,
-							});
-						},
-						onDone: () => {
-							sendFrame({
-								type: "chat_done",
-								requestId: frame.requestId,
-								...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
-							});
-							if (options.turnHooks) {
-								void options.turnHooks
-									.afterTurn({
-										userText: originalUserText,
-										assistantText: assistantBuffer,
-										namespace: memoryNamespace,
-										sourcePath: resolvedCwd,
-									})
-									.catch((err) => {
-										console.error("[naia-bridge] relay turnHook failed:", err);
-									});
-							}
-						},
-						onError: (code, message) => {
+					if (frame.endpoint && options.validateEndpoint) {
+						const endpointCheck = await options.validateEndpoint(frame.endpoint);
+						if (!endpointCheck.ok) {
 							sendFrame({
 								type: "chat_error",
 								requestId: frame.requestId,
-								code,
-								message,
+								code: "ssrf_blocked",
+								message: endpointCheck.reason,
 							});
+							return;
+						}
+					}
+
+					const rawSessionId =
+						typeof frame.sessionId === "string" ? frame.sessionId.trim() : undefined;
+					const sessionId = rawSessionId && rawSessionId.length > 0 ? rawSessionId : undefined;
+					if (sessionId !== undefined && !validateSessionId(sessionId)) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "invalid_session_id",
+							message: "Invalid sessionId format",
+						});
+						return;
+					}
+					const autoApprove = frame.autoApprove === true;
+					const memoryNamespace =
+						typeof frame.memoryNamespace === "string" ? frame.memoryNamespace : undefined;
+
+					const isCliAdapter = frame.adapter !== "local-openai" && frame.adapter !== "ssh";
+					const workspaceAllow = options.workspaceAllow ?? [];
+					if (isCliAdapter && workspaceAllow.length === 0) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "workspace_not_configured",
+							message: "No workspace directories are configured (--workspace-allow is required)",
+						});
+						return;
+					}
+					if (
+						isCliAdapter &&
+						!(await options.executionManager.isCliAdapterAvailable(String(frame.adapter)))
+					) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "adapter_unavailable",
+							message: `CLI adapter '${String(frame.adapter)}' is not installed on this device`,
+						});
+						return;
+					}
+					const rawCwd =
+						frame.cwd !== undefined
+							? frame.cwd
+							: isCliAdapter
+								? workspaceAllow[0]
+								: undefined;
+					let resolvedCwd: string | undefined;
+					if (rawCwd !== undefined) {
+						const validatedCwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
+						if (!validatedCwd) {
+							sendFrame({
+								type: "chat_error",
+								requestId: frame.requestId,
+								code: "invalid_cwd",
+								message: "Workspace cwd is not in --workspace-allow",
+							});
+							return;
+						}
+						resolvedCwd = validatedCwd;
+					}
+
+					if (options.requireApproval === true && autoApprove) {
+						const tokenId = auth.tokenId ?? "relay";
+						const normalizedMessages = Array.isArray(frame.messages)
+							? frame.messages.map((m) => ({
+									role: typeof m?.role === "string" ? m.role : "",
+									content: typeof m?.content === "string" ? m.content : "",
+								}))
+							: [];
+						const digest = computeApprovalDigest({
+							tokenId,
+							method: "POST",
+							path: "/v1/chat/stream",
+							body: {
+								adapter: frame.adapter,
+								prompt: frame.prompt ?? "",
+								messages: normalizedMessages,
+								model: frame.model ?? "",
+								target: frame.target ?? "",
+								endpoint: frame.endpoint ?? "",
+								cwd: resolvedCwd ?? "",
+								autoApprove: true,
+							},
+						});
+						const approvalToken =
+							typeof frame.approvalToken === "string" ? frame.approvalToken.trim() : "";
+						const hasGrant = Boolean(
+							options.approvalCoordinator &&
+								approvalToken &&
+								options.approvalCoordinator.consumeApprovalToken(approvalToken, digest),
+						);
+						if (!hasGrant) {
+							sendFrame({
+								type: "chat_error",
+								requestId: frame.requestId,
+								code: "approval_required",
+								message:
+									"autoApprove requires an approved token when --require-approval is enabled",
+							});
+							return;
+						}
+					}
+
+					let prompt = frame.prompt;
+					let messages = frame.messages;
+					const originalUserText = (() => {
+						if (Array.isArray(messages)) {
+							for (let i = messages.length - 1; i >= 0; i--) {
+								if (messages[i]?.role === "user" && typeof messages[i]?.content === "string") {
+									return messages[i].content;
+								}
+							}
+						}
+						return prompt ?? "";
+					})();
+
+					if (options.turnHooks) {
+						try {
+							const before = await options.turnHooks.beforeTurn({
+								messages,
+								prompt,
+								namespace: memoryNamespace,
+							});
+							if (messages !== undefined) {
+								messages = before.messages;
+							} else if (before.prompt !== undefined) {
+								prompt = before.prompt;
+							}
+						} catch (err) {
+							console.error("[naia-bridge] relay turnHook failed:", err);
+						}
+					}
+
+					let extractedSessionId = sessionId;
+					let assistantBuffer = "";
+
+					if (forceAborted) {
+						sendFrame({ type: "chat_error", requestId: frame.requestId, code: "bridge_draining", message: "Bridge is shutting down", retryable: true });
+						return;
+					}
+					// Message handlers run concurrently; await the turn to track its lifetime.
+					await options.executionManager.runChatTurn(
+						{
+							requestId: frame.requestId,
+							adapter: frame.adapter,
+							model: frame.model,
+							target: frame.target,
+							endpoint: frame.endpoint,
+							messages,
+							prompt,
+							cwd: resolvedCwd,
+							sessionId,
+							autoApprove,
 						},
-					},
-				);
+						{
+							onStatus: (stage, summary, detail) => {
+								sendFrame({
+									type: "rpc_chunk",
+									requestId: frame.requestId,
+									event: "status",
+									data: {
+										requestId: frame.requestId,
+										stage,
+										summary,
+										...(detail !== undefined ? { detail } : {}),
+									},
+								});
+							},
+							onStderr: (text) => {
+								sendFrame({
+									type: "rpc_chunk",
+									requestId: frame.requestId,
+									event: "stderr",
+									data: {
+										requestId: frame.requestId,
+										text,
+									},
+								});
+							},
+							onSessionId: (sid) => {
+								extractedSessionId = sid;
+							},
+							onDelta: (text) => {
+								assistantBuffer += text;
+								sendFrame({
+									type: "chat_delta",
+									requestId: frame.requestId,
+									text,
+								});
+							},
+							onDone: () => {
+								sendFrame({
+									type: "chat_done",
+									requestId: frame.requestId,
+									...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+								});
+								if (options.turnHooks) {
+									void options.turnHooks
+										.afterTurn({
+											userText: originalUserText,
+											assistantText: assistantBuffer,
+											namespace: memoryNamespace,
+											sourcePath: resolvedCwd,
+										})
+										.catch((err) => {
+											console.error("[naia-bridge] relay turnHook failed:", err);
+										});
+								}
+							},
+							onError: (code, message) => {
+								sendFrame({
+									type: "chat_error",
+									requestId: frame.requestId,
+									code,
+									message,
+								});
+							},
+						},
+					);
+				} finally {
+					pendingBeforeTurnCount--;
+				}
 				break;
 			}
 
@@ -1039,13 +1073,13 @@ export function createRelayBridgeClient(
 	}
 
 	function connect(): void {
-		if (closed) return;
+		if (closed || draining) return;
 		emitState("connecting");
 		const socket = wsFactory(wsUrl);
 		ws = socket;
 
 		socket.addEventListener("open", () => {
-			if (closed) {
+			if (closed || ws !== socket) {
 				socket.close();
 				return;
 			}
@@ -1054,11 +1088,13 @@ export function createRelayBridgeClient(
 		});
 
 		socket.addEventListener("message", (event) => {
+			if (ws !== socket) return;
 			const raw = typeof event.data === "string" ? event.data : String(event.data);
 			void handleIncomingMessage(raw);
 		});
 
 		socket.addEventListener("close", () => {
+			if (ws !== socket) return;
 			stopHeartbeat();
 			connected = false;
 			pendingChunkedRpc.clear();
@@ -1070,7 +1106,7 @@ export function createRelayBridgeClient(
 			if (ws === socket) {
 				ws = null;
 			}
-			if (!closed) {
+			if (!closed && !draining) {
 				scheduleReconnect();
 			}
 		});
@@ -1087,6 +1123,37 @@ export function createRelayBridgeClient(
 		identity,
 		ready,
 		isConnected: () => connected,
+		getState: () => state,
+		stopAccepting: () => {
+			if (closed || draining) return;
+			draining = true;
+			if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+			reconnectTimer = null;
+			emitState("draining");
+		},
+		inFlightCount: () => activeRpcAborts.size + pendingBeforeTurnCount,
+		abortInFlight: () => {
+			forceAborted = true;
+			for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+		},
+		reconnectNow: () => {
+			if (closed || draining) return;
+			if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+			reconnectTimer = null;
+			reconnectAttempt = 0;
+			const previous = ws;
+			if (previous) {
+				ws = null;
+				connected = false;
+				stopHeartbeat();
+				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+				activeRpcAborts.clear();
+				pendingChunkedRpc.clear();
+				rpcReassembler.clear();
+				previous.close();
+			}
+			connect();
+		},
 		updatePairingCode: (nextCode: string) => {
 			pairingCodeHash = hashPairingCode(nextCode);
 			pairingCodeHashAlg = "sha512";
@@ -1098,7 +1165,7 @@ export function createRelayBridgeClient(
 				});
 			}
 		},
-		close: async () => {
+		close: async (closeOptions) => {
 			if (closed) return;
 			closed = true;
 			connected = false;
@@ -1109,9 +1176,10 @@ export function createRelayBridgeClient(
 				reconnectTimer = null;
 			}
 			stopHeartbeat();
-			options.executionManager.abortAll();
-			for (const ctrl of activeRpcAborts.values()) {
-				ctrl.abort();
+			if (closeOptions?.abortActive !== false) {
+				forceAborted = true;
+				options.executionManager.abortAll();
+				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
 			}
 			activeRpcAborts.clear();
 			pendingChunkedRpc.clear();
