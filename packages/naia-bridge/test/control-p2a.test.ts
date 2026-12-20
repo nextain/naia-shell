@@ -38,6 +38,23 @@ describe("P2a security primitives", () => {
 		const registry = new ExtensionRegistry(); const ext: ExtensionModule = { id: "test-ext", displayName: "Test", version: "1", async init() {}, async getStatus() { throw new Error("failed"); } };
 		registry.register(ext); expect(() => registry.register(ext)).toThrow(); expect((await registry.getAllStatuses())[0].state).toBe("error");
 	});
+	it("bounds the redacted audit tail and releases subscriber slots", async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), "bridge-audit-tail-"));
+		try {
+			const audit = new AuditLogger({ stateDir: dir });
+			const unsubscribe = audit.subscribe(() => { throw new Error("subscriber failure"); })!;
+			for (let i = 0; i < 200; i++) await audit.record({ event: `event-${i}`, detail: { naia_ctrl: "private", bootstrapCode: "private" } });
+			await audit.record({ event: "event-200", detail: "Authorization: Basic dXNlcjpwYXNz naia_ctrl=abc123" });
+			const recent = audit.getRecentRedacted(1000);
+			expect(recent).toHaveLength(200);
+			expect(recent[0].event).toBe("event-1");
+			expect(recent[199].event).toBe("event-200");
+			expect(JSON.stringify(recent)).not.toMatch(/private|dXNlcjpwYXNz|abc123/);
+			unsubscribe();
+			for (let i = 0; i < 8; i++) expect(audit.subscribe(() => {})).toBeTypeOf("function");
+			expect(audit.subscribe(() => {})).toBeNull();
+		} finally { await rm(dir, { recursive: true, force: true }); }
+	});
 });
 
 describe("P2a relay boundary", () => {
@@ -72,7 +89,7 @@ describe("P2a control authorization", () => {
 	});
 	it("rejects query credentials and the other authorization plane", () => {
 		for (const url of ["/?token=", "/?code=abc", "/?TOKEN=x"]) expect(authorizeControlRequest(request({}, "GET", url), opts)).toMatchObject({ status: 401, error: "query_token_forbidden" });
-		expect(authorizeControlRequest(request({ authorization: "[REDACTED]" }), opts)).toMatchObject({ status: 403, error: "wrong_auth_plane" });
+		for (const authorization of ["[REDACTED]", "Bearer paired-token"]) expect(authorizeControlRequest(request({ authorization }), opts)).toMatchObject({ status: 403, error: "wrong_auth_plane" });
 	});
 	it("checks origins and fetch metadata even when empty, for all mutating methods", () => {
 		for (const method of ["POST", "PUT", "PATCH", "DELETE", "put"]) {
@@ -125,7 +142,7 @@ describe("P2a extension registry", () => {
 		for (const view of ["overview", "models_voice", "devices_sync", "settings_logs"] as const) new ExtensionRegistry().register(module("valid-id", { getDashboardCards: () => [{ ...card, view }] }));
 	});
 	it("validates card views, kinds, methods and strictly relative decoded paths", () => {
-		const badPaths = ["  javascript:alert(1)", " //evil.example", "/v1/control/shutdown", "", "   ", "../x", "./x", "x/../y", "x/./y", "\\\\evil", "javascript:alert(1)", "a+z:x", "%6aavascript:foo", "%2fsecret", "x%2f..%2fy", "x?y", "x#y", "x%3fy", "x\"y", "x%00", "%ZZ", "%252e%252e/x"];
+		const badPaths = ["  javascript:alert(1)", " //evil.example", "//evil.example", "path ", " path", "/v1/control/shutdown", "", "   ", "../x", "./x", "x/../y", "x/./y", "\\\\evil", "javascript:alert(1)", "a+z:x", "%6aavascript:foo", "%2fsecret", "x%2f..%2fy", "x?y", "x#y", "x%3fy", "x\"y", "x%00", "%ZZ", "%252e%252e/x"];
 		const invalid: unknown[] = [{ ...card, view: "other" }, { ...card, kind: "other" }, { ...card, actions: [{ ...card.actions![0], method: "GET" }] }, ...badPaths.flatMap(p => [{ ...card, dataPath: p }, { ...card, actions: [{ ...card.actions![0], path: p }] }])];
 		for (const candidate of invalid) expect(() => new ExtensionRegistry().register(module("valid-id", { getDashboardCards: () => [candidate as ExtensionDashboardCard] }))).toThrow("invalid_extension_card");
 	});
