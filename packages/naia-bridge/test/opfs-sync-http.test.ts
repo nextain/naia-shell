@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { createBridgeServer, type BridgeServerHandle } from "../src/server.js";
 import { OPFS_CHUNK_BYTES } from "../src/opfs-sync-quota.js";
 import { OpfsSyncStore } from "../src/opfs-sync-store.js";
+import type { BridgeConfigV1 } from "../src/config.js";
 
 const dirs: string[] = [], servers: BridgeServerHandle[] = [];
 const hash = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -21,6 +22,68 @@ async function setup(extra: Parameters<typeof createBridgeServer>[0] = { stateDi
  const call = (route: string, init: RequestInit = {}, bearer = token.token) => fetch(base + route, { ...init, headers: { authorization: `Bearer ${bearer}`, ...init.headers } });
  return { dir, workspace, handle, token, pair, base, call };
 }
+it("keeps workspace listing read-only and preserves pinned readers", async () => {
+ const x = await setup();
+ const status = async () => (await (await fetch(x.base + "/v1/control/status", { headers: { "x-naia-control-token": "control" } })).json()).opfsSync;
+ for (let i = 0; i < 12; i++) {
+  const result = await (await x.call("/v1/sync/workspaces")).json();
+  expect(result.workspaces).toMatchObject([{ workspaceId: "w", totalBytes: 3, workspaceRev: 0 }]);
+ }
+ expect(await status()).toMatchObject({ activeLeases: 0, lastSyncAt: null });
+ expect(await readdir(x.workspace)).toEqual(["a.txt"]);
+ const manifest = await (await x.call("/v1/sync/w/manifest")).json();
+ const before = await status();
+ for (let i = 0; i < 12; i++) expect((await x.call("/v1/sync/workspaces")).status).toBe(200);
+ expect((await status()).activeLeases).toBe(before.activeLeases);
+ const blob = await x.call(`/v1/sync/w/blob/${hash("old")}?rev=${manifest.workspaceRev}&lease=${manifest.readerLeaseId}`);
+ expect(blob.status).toBe(200); expect(await blob.text()).toBe("old");
+ const commit = await x.call("/v1/sync/w/commit", { method: "POST", body: JSON.stringify({ baseWorkspaceRev: manifest.workspaceRev, masterEpoch: 0, ops: [{ op: "delete", relPath: "a.txt", expectedBaseEtag: hash("old") }] }) });
+ expect(commit.status).toBe(200); expect((await status()).lastSyncAt).toEqual(expect.any(Number));
+});
+it("allows browser sync preflight and exposes blob verification headers", async () => {
+ const x = await setup(), origin = "https://www.naia.land";
+ const preflight = await fetch(x.base + "/v1/sync/w/stage/up1", { method: "OPTIONS", headers: { origin, "access-control-request-method": "PUT", "access-control-request-headers": "authorization, x-chunk-sha256" } });
+ expect([200, 204]).toContain(preflight.status);
+ expect(preflight.headers.get("access-control-allow-methods")).toContain("PUT");
+ expect(preflight.headers.get("access-control-allow-headers")?.toLowerCase()).toContain("x-chunk-sha256");
+ await x.call("/v1/sync/w/manifest");
+ const blob = await x.call(`/v1/sync/w/blob/${hash("old")}`, { headers: { origin } });
+ expect(blob.status).toBe(200);
+ const exposed = blob.headers.get("access-control-expose-headers")?.toLowerCase().split(/,\s*/);
+ for (const name of ["x-chunk-sha256", "x-sync-total-size", "x-sync-eof", "x-sync-workspace-rev"]) { expect(exposed).toContain(name); expect(blob.headers.get(name)).not.toBeNull(); }
+ expect(await blob.text()).toBe("old");
+});
+it("updates advertised sync availability as workspaces change", async () => {
+ const store = new OpfsSyncStore(), x = await setup({ stateDir: "", opfsSyncStore: store });
+ const check = async (enabled: boolean) => {
+  const health = await (await fetch(x.base + "/health")).json();
+  expect(health.capabilities.includes("opfs_sync")).toBe(enabled);
+  const status = await (await fetch(x.base + "/v1/control/status", { headers: { "x-naia-control-token": "control" } })).json();
+  expect(status.opfsSync === null).toBe(!enabled);
+ };
+ await check(true); store.unregisterWorkspace("w"); await check(false);
+ await store.registerWorkspace({ workspaceId: "w", rootDir: x.workspace, displayName: "w" }); await check(true);
+});
+it("requires a master lease when saved relay configuration is enabled", async () => {
+ const config = { relayEnabled: true } as BridgeConfigV1;
+ const x = await setup({ stateDir: "", controlApiOptions: { config, configPath: "/unused" } });
+ const m = await (await x.call("/v1/sync/w/manifest")).json();
+ const result = await x.call("/v1/sync/w/commit", { method: "POST", body: JSON.stringify({ baseWorkspaceRev: m.workspaceRev, masterEpoch: 0, ops: [{ op: "delete", relPath: "a.txt", expectedBaseEtag: hash("old") }] }) });
+ expect(result.status).toBe(503); expect(await result.json()).toMatchObject({ error: "master_lease_expired" });
+ expect(await readFile(path.join(x.workspace, "a.txt"), "utf8")).toBe("old");
+});
+it("rejects oversized declared and chunked bodies before they finish uploading", async () => {
+ const x = await setup();
+ for (const declared of [true, false]) {
+  const response = await new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+   const req = http.request(x.base + "/v1/sync/w/stage/upload_05", { method: "PUT", headers: { authorization: `Bearer ${x.token.token}`, "x-chunk-sha256": hash("x"), ...(declared ? { "content-length": String(OPFS_CHUNK_BYTES + 1) } : { "transfer-encoding": "chunked" }) } }, res => {
+    let body = ""; res.setEncoding("utf8"); res.on("data", part => { body += part; }); res.on("end", () => resolve({ status: res.statusCode, body }));
+   });
+   req.on("error", reject); req.flushHeaders(); if (!declared) req.write(Buffer.alloc(OPFS_CHUNK_BYTES + 1));
+  });
+  expect(response.status).toBe(413); expect(JSON.parse(response.body)).toMatchObject({ error: "chunk_too_large" });
+ }
+});
 it("exposes scoped snapshots, stages chunks and commits without invalidating a pinned reader", async () => {
  const x = await setup();
  expect((await (await fetch(x.base + "/health")).json()).capabilities).toContain("opfs_sync");

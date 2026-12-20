@@ -550,10 +550,10 @@ export async function createBridgeServer(
 
 	const syncStore = options.opfsSyncStore ?? new OpfsSyncStore();
 	for (const ws of options.opfsSyncWorkspaces ?? []) await syncStore.registerWorkspace({ ...ws, displayName: ws.displayName ?? ws.workspaceId });
-	const syncEnabled = syncStore.listWorkspaces().length > 0;
+	const isSyncEnabled = () => syncStore.listWorkspaces().length > 0;
 	const syncCommitter = new OpfsSyncJournalCommitter(syncStore);
 	for (const ws of syncStore.listWorkspaces()) await syncCommitter.recoverWorkspaceTransactions(ws.workspaceId);
-	const syncRoutes = createOpfsSyncRoutes({ store: syncStore, committer: syncCommitter, audit: auditLogger, verify: token => pairingStore.verifyToken(token).valid, accountScoped: options.opfsAccountScoped === true || options.remoteAuthority === true || options.controlApiOptions?.runningConfig?.relayEnabled === true, master: options.opfsMasterLease ?? (() => {
+	const syncRoutes = createOpfsSyncRoutes({ store: syncStore, committer: syncCommitter, audit: auditLogger, verify: token => pairingStore.verifyToken(token).valid, accountScoped: options.opfsAccountScoped === true || options.remoteAuthority === true || options.controlApiOptions?.runningConfig?.relayEnabled === true || options.controlApiOptions?.config?.relayEnabled === true, master: options.opfsMasterLease ?? (() => {
 		const relay = options.controlApiOptions?.getRelayClient?.();
 		const status = relay?.getMasterLeaseStatus?.();
 		return status && relay?.assertActiveMasterLease ? { masterEpoch: status.masterEpoch, assertActiveMasterLease: () => relay.assertActiveMasterLease!() } : null;
@@ -597,7 +597,7 @@ export async function createBridgeServer(
 		getBoundPort: () => actualPort,
 		audit: auditLogger,
 		pairingStore,
-		getOpfsSyncSnapshot: () => syncEnabled ? syncStore.getSyncStatusSnapshot() : null,
+		getOpfsSyncSnapshot: () => isSyncEnabled() ? syncStore.getSyncStatusSnapshot() : null,
 		getRuntimeConfig: () => runtimeConfig,
 		updateRuntimeConfig,
 		activeTurns: () => executionManager.activeCount(),
@@ -744,7 +744,7 @@ export async function createBridgeServer(
 				pairedCount: pairingStore.pairedCount(),
 				requiresPairing: pairingStore.pairedCount() === 0,
 				capabilities: BRIDGE_CAPABILITIES.filter(
-					(c) => (workspaceReady || c !== "workspace_fs") && (syncEnabled || c !== "opfs_sync"),
+					(c) => (workspaceReady || c !== "workspace_fs") && (isSyncEnabled() || c !== "opfs_sync"),
 				),
 				workspaceAllow: { count: workspaceAllow.length, first: workspaceAllow[0] ?? null },
 				workspaceSource,

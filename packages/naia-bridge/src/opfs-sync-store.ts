@@ -130,6 +130,14 @@ export class OpfsSyncStore {
   }
   return { ...snapshot, files, protocolVersion: OPFS_SYNC_PROTOCOL_VERSION, workspaceId: w.workspaceId, masterEpoch: input.masterEpoch, manifestRevision: snapshot.workspaceRev, readerLeaseId: id, leaseExpiresAt: expires, generatedAt: now };
  }
+ async getWorkspaceSummary(workspaceId: string): Promise<{ workspaceId: string; displayName: string; totalBytes: number; excludedCount: number; workspaceRev: number }> {
+  const w = this.workspace(workspaceId);
+  return this.locks.withWorkspaceReadLock(workspaceId, async () => {
+   const latest = await this.latest(w);
+   const summary = latest ?? { ...(await this.scan(w, false)), workspaceRev: 0 };
+   return { workspaceId: w.workspaceId, displayName: w.displayName, totalBytes: summary.totalBytes, excludedCount: summary.excludedCount, workspaceRev: summary.workspaceRev };
+  });
+ }
  async getManifest(input: { workspaceId: string; tokenId: string; masterEpoch: number; sinceRev?: number; now?: number }): Promise<OpfsSyncManifest> {
   const w = this.workspace(input.workspaceId);
   const result = await this.locks.withWorkspaceReadLock(w.workspaceId, async () => { const latest = await this.latest(w), scanned = await this.scan(w, false); return this.differs(latest, scanned) ? undefined : this.response(w, latest!, input); });
@@ -179,8 +187,8 @@ export class OpfsSyncStore {
   return this.stagingLocks.withWorkspaceWriteLock(file, async () => { let info; try { info = await stat(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return fail(404, "staged_upload_not_found"); throw error; } if (!Number.isSafeInteger(input.expectedSize) || input.expectedSize < 0 || info.size !== input.expectedSize || await hashFile(file) !== input.expectedSha256) return fail(400, "file_sha256_mismatch"); return file; });
  }
  async discardStagedUpload(workspaceId: string, uploadId: string): Promise<void> { const file = this.stagePath(workspaceId, uploadId); await this.stagingLocks.withWorkspaceWriteLock(file, async () => { await rm(file, { force: true }); }); }
- async getSyncStatusSnapshot(): Promise<{ enabledWorkspaces: number; activeLeases: number; lastSyncAt: number | null; totalBytes: number; needsManualRecoveryWorkspaces: string[] }> {
-  this.prune(Date.now()); let totalBytes = 0; const needsManualRecoveryWorkspaces: string[] = [];
+ async getSyncStatusSnapshot(pruneLeases = true): Promise<{ enabledWorkspaces: number; activeLeases: number; lastSyncAt: number | null; totalBytes: number; needsManualRecoveryWorkspaces: string[] }> {
+  if (pruneLeases) this.prune(Date.now()); let totalBytes = 0; const needsManualRecoveryWorkspaces: string[] = [];
   for (const w of this.workspaces.values()) {
    totalBytes += (await this.latest(w))?.totalBytes ?? 0;
    let names: string[]; try { names = await readdir(this.file(w, ".naia-sync-txn")); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; throw e; }

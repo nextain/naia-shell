@@ -14,9 +14,11 @@ function integer(value: string | null, fallback?: number): number | undefined {
  return Number(value);
 }
 async function readBounded(req: IncomingMessage, limit: number, code: string): Promise<Buffer> {
+ const contentLength = req.headers["content-length"];
+ if (contentLength !== undefined && Number(contentLength) > limit) { req.pause(); throw new OpfsSyncError(413, code); }
  return new Promise((resolve, reject) => {
   const chunks: Buffer[] = []; let size = 0, done = false;
-  req.on("data", (part: Buffer) => { if (done) return; size += part.length; if (size > limit) { done = true; chunks.length = 0; reject(new OpfsSyncError(413, code)); return; } chunks.push(part); });
+  req.on("data", (part: Buffer) => { if (done) return; size += part.length; if (size > limit) { done = true; chunks.length = 0; req.pause(); reject(new OpfsSyncError(413, code)); return; } chunks.push(part); });
   req.once("end", () => { if (!done) { done = true; resolve(Buffer.concat(chunks, size)); } });
   req.once("error", error => { if (!done) { done = true; reject(error); } });
   req.once("aborted", () => { if (!done) { done = true; reject(new Error("request_aborted")); } });
@@ -35,8 +37,8 @@ export function createOpfsSyncRoutes(deps: { store: OpfsSyncStore; committer: Op
     action = parts[1] ?? "workspaces";
     const master = deps.master?.();
     if (method === "GET" && workspaceId === "workspaces" && parts.length === 1) {
-     const snapshot = await deps.store.getSyncStatusSnapshot();
-     const workspaces = await Promise.all(deps.store.listWorkspaces().map(async w => { const m = await deps.store.getManifest({ workspaceId: w.workspaceId, tokenId: auth.tokenId, masterEpoch: master?.masterEpoch ?? 0 }); return { workspaceId: w.workspaceId, displayName: w.displayName, totalBytes: m.totalBytes, excludedCount: m.excludedCount, needsManualRecovery: snapshot.needsManualRecoveryWorkspaces.includes(w.workspaceId) }; }));
+     const snapshot = await deps.store.getSyncStatusSnapshot(false);
+     const workspaces = await Promise.all(deps.store.listWorkspaces().map(async w => ({ ...await deps.store.getWorkspaceSummary(w.workspaceId), needsManualRecovery: snapshot.needsManualRecoveryWorkspaces.includes(w.workspaceId) })));
      json(res, 200, { protocolVersion: OPFS_SYNC_PROTOCOL_VERSION, workspaces }); return;
     }
     if (method === "GET" && action === "manifest" && parts.length === 2) { json(res, 200, await deps.store.getManifest({ workspaceId, tokenId: auth.tokenId, masterEpoch: master?.masterEpoch ?? 0, sinceRev: integer(url.searchParams.get("sinceRev")) })); return; }
