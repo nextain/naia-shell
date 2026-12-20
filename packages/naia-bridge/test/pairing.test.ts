@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PairingStore } from "../src/pairing.js";
+import { DEFAULT_LEGACY_PAIRING_SCOPES } from "../src/shell-tools-contract.js";
 
 describe("PairingStore [H3]", () => {
 	let stateDir: string;
@@ -127,7 +128,7 @@ describe("PairingStore [H3]", () => {
 		expect(reloaded.verifyToken(exchanged.token).valid).toBe(false);
 	});
 
-	it("stores newly issued tokens and active pairing codes with sha512 (v2) by default and preserves 0o700 dir mode", async () => {
+	it("stores newly issued tokens and active pairing codes with sha512 (v3) by default and preserves 0o700 dir mode", async () => {
 		const nestedStateDir = path.join(stateDir, "nested-state");
 		const store = await PairingStore.create({ stateDir: nestedStateDir });
 		const { code } = store.generateCode();
@@ -149,7 +150,7 @@ describe("PairingStore [H3]", () => {
 			hashAlg: string;
 			tokens: Array<{ tokenId: string; tokenHashHex: string; hashAlg?: string }>;
 		};
-		expect(persisted.version).toBe(2);
+		expect(persisted.version).toBe(3);
 		expect(persisted.hashAlg).toBe("sha512");
 		expect(persisted.tokens).toHaveLength(1);
 		expect(persisted.tokens[0].hashAlg).toBe("sha512");
@@ -162,6 +163,7 @@ describe("PairingStore [H3]", () => {
 		expect(reloaded.verifyToken(exchanged.token)).toEqual({
 			valid: true,
 			tokenId: exchanged.tokenId,
+			scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
 		});
 	});
 
@@ -193,6 +195,7 @@ describe("PairingStore [H3]", () => {
 		expect(store.verifyToken(legacyToken)).toEqual({
 			valid: true,
 			tokenId: "tok-legacy-1",
+			scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
 		});
 
 		// Issuing a new sha512 token must preserve the legacy sha256 token until expiry
@@ -206,16 +209,28 @@ describe("PairingStore [H3]", () => {
 		expect(reloaded.verifyToken(legacyToken)).toEqual({
 			valid: true,
 			tokenId: "tok-legacy-1",
+			scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
 		});
 		expect(reloaded.verifyToken(next.token)).toEqual({
 			valid: true,
 			tokenId: next.tokenId,
+			scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
 		});
 
 		// Revoking the legacy sha256 token works and leaves the sha512 token intact
 		expect(await reloaded.revokeToken(legacyToken)).toBe(true);
 		expect(reloaded.verifyToken(legacyToken).valid).toBe(false);
 		expect(reloaded.verifyToken(next.token).valid).toBe(true);
+	});
+
+	it("loads v2 sha512 tokens with legacy scopes and no invoke privilege", async () => {
+		const token = "legacy-v2-token-0123456789abcdef";
+		await fs.writeFile(path.join(stateDir, "pairings.json"), JSON.stringify({
+			version: 2, hashAlg: "sha512", tokens: [{ tokenId: "v2", tokenHashHex: crypto.createHash("sha512").update(token).digest("hex"), createdAt: 1, expiresAt: 100_000 }],
+		}));
+		const store = await PairingStore.create({ stateDir, now: () => 2 });
+		expect(store.verifyToken(token)).toEqual({ valid: true, tokenId: "v2", scopes: DEFAULT_LEGACY_PAIRING_SCOPES });
+		expect(store.verifyToken(token).scopes).not.toContain("shell_tools:invoke");
 	});
 
 	it("fails closed on disallowed hashAlg (md5, sha1, none) or hash-length mismatch when loading state file", async () => {

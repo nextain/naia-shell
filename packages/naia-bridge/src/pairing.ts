@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ALL_PAIRING_SCOPES, DEFAULT_LEGACY_PAIRING_SCOPES, type PairingTokenScope } from "./shell-tools-contract.js";
+
+export function hasPairingScope(scopes: readonly PairingTokenScope[] | undefined, requiredScope: PairingTokenScope): boolean {
+	return (scopes ?? DEFAULT_LEGACY_PAIRING_SCOPES).includes(requiredScope);
+}
 
 export interface PairingStoreOptions {
 	stateDir: string;
@@ -60,6 +65,7 @@ interface StoredTokenRecord {
 	hashAlg: PairingHashAlgorithm;
 	createdAt: number;
 	expiresAt: number;
+	scopes?: PairingTokenScope[];
 }
 
 interface PersistedTokenRecord {
@@ -68,10 +74,11 @@ interface PersistedTokenRecord {
 	hashAlg?: unknown;
 	createdAt?: unknown;
 	expiresAt?: unknown;
+	scopes?: unknown;
 }
 
 interface PersistedPairingFile {
-	version: 1 | 2;
+	version: 1 | 2 | 3;
 	hashAlg: PairingHashAlgorithm;
 	tokens: StoredTokenRecord[];
 }
@@ -134,10 +141,10 @@ export class PairingStore {
 				hashAlg?: unknown;
 				tokens?: unknown;
 			};
-			// Fail-closed: require supported schema version (1 or 2) and whitelisted file-level hashAlg
+			// Fail-closed: require supported schema version (1, 2 or 3) and whitelisted file-level hashAlg
 			if (
 				parsed &&
-				(parsed.version === 1 || parsed.version === 2) &&
+				(parsed.version === 1 || parsed.version === 2 || parsed.version === 3) &&
 				isSupportedPairingHashAlg(parsed.hashAlg) &&
 				Array.isArray(parsed.tokens)
 			) {
@@ -147,6 +154,7 @@ export class PairingStore {
 				for (const rawItem of parsed.tokens) {
 					if (typeof rawItem !== "object" || rawItem === null) continue;
 					const item = rawItem as PersistedTokenRecord;
+					if (item.scopes !== undefined && (!Array.isArray(item.scopes) || !item.scopes.every(scope => ALL_PAIRING_SCOPES.includes(scope)))) continue;
 					const recordAlg = item.hashAlg === undefined ? fileAlg : item.hashAlg;
 					if (!isSupportedPairingHashAlg(recordAlg)) continue;
 					if (
@@ -163,6 +171,7 @@ export class PairingStore {
 							hashAlg: recordAlg,
 							createdAt: item.createdAt,
 							expiresAt: item.expiresAt,
+							scopes: item.scopes === undefined ? [...DEFAULT_LEGACY_PAIRING_SCOPES] : [...item.scopes as PairingTokenScope[]],
 						});
 					}
 				}
@@ -223,7 +232,8 @@ export class PairingStore {
 		return true;
 	}
 
-	async exchangeCode(code: string, clientIp: string): Promise<ExchangeResult> {
+	async exchangeCode(code: string, clientIp: string, scopes: PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES]): Promise<ExchangeResult> {
+		if (!Array.isArray(scopes) || !scopes.every(scope => ALL_PAIRING_SCOPES.includes(scope))) throw new Error("invalid_scopes");
 		if (!this.checkAndRecordRateLimit(clientIp || "unknown")) {
 			return {
 				ok: false,
@@ -293,6 +303,7 @@ export class PairingStore {
 			hashAlg: DEFAULT_PAIRING_HASH_ALG,
 			createdAt: now,
 			expiresAt,
+			scopes: [...scopes],
 		});
 		await this.persist();
 
@@ -304,13 +315,14 @@ export class PairingStore {
 		};
 	}
 
-	verifyToken(token: string): { valid: boolean; tokenId?: string } {
+	verifyToken(token: string): { valid: boolean; tokenId?: string; scopes?: PairingTokenScope[] } {
 		if (!token || typeof token !== "string") {
 			return { valid: false };
 		}
 		this.pruneExpiredTokens();
 		const candidateHashes: Partial<Record<PairingHashAlgorithm, Buffer>> = {};
 		let matchedId: string | undefined;
+		let matchedScopes: PairingTokenScope[] | undefined;
 		for (const rec of this.tokens) {
 			if (!isSupportedPairingHashAlg(rec.hashAlg)) continue;
 			let candidateHash = candidateHashes[rec.hashAlg];
@@ -321,9 +333,10 @@ export class PairingStore {
 			const storedHash = Buffer.from(rec.tokenHashHex, "hex");
 			if (constantTimeEqualBuffers(candidateHash, storedHash)) {
 				matchedId = rec.tokenId;
+				matchedScopes = [...(rec.scopes ?? DEFAULT_LEGACY_PAIRING_SCOPES)];
 			}
 		}
-		return matchedId ? { valid: true, tokenId: matchedId } : { valid: false };
+		return matchedId ? { valid: true, tokenId: matchedId, scopes: matchedScopes } : { valid: false };
 	}
 
 	async revokeToken(token: string): Promise<boolean> {
@@ -365,7 +378,7 @@ export class PairingStore {
 	private async persist(): Promise<void> {
 		await fs.mkdir(this.stateDir, { recursive: true, mode: 0o700 });
 		const payload: PersistedPairingFile = {
-			version: 2,
+			version: 3,
 			hashAlg: DEFAULT_PAIRING_HASH_ALG,
 			tokens: this.tokens,
 		};
