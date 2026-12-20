@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveVoiceModel } from "./model-defaults.js";
+import { LOCAL_MODEL_RECOMMENDATION_CATALOG, LOCAL_MODEL_TIERS, resolveVoiceModel, type LocalModelTierId, type RecommendedLocalModelEntry } from "./model-defaults.js";
 import { validateOpenAiEndpoint } from "./security.js";
 
 const execFileAsync = promisify(execFile);
@@ -10,8 +10,64 @@ export interface LocalGpuInfo {
 	name: string;
 	memoryTotalMb: number;
 	memoryFreeMb: number;
+	memoryFreeReported?: boolean;
 	memoryUsedMb: number;
 	utilizationPct: number;
+}
+
+export interface LocalModelRecommendationOptions {
+	systemRamGb?: number;
+	platform?: NodeJS.Platform;
+	arch?: string;
+}
+
+export interface LocalModelRecommendationResult {
+	tier: LocalModelTierId;
+	tierLabel: string;
+	basis: "gpu_total_vram" | "gpu_free_vram_warning" | "apple_silicon_fallback" | "no_gpu_fallback";
+	selectedGpu: Pick<LocalGpuInfo, "index" | "name" | "memoryTotalMb" | "memoryFreeMb"> | null;
+	systemRamGb: number | null;
+	recommendedNumCtx: number;
+	models: RecommendedLocalModelEntry[];
+	warnings: string[];
+}
+
+function vramTier(mb: number): LocalModelTierId {
+	if (mb >= 22528) return "24gb_plus";
+	if (mb >= 11264) return "12_16gb";
+	return "8gb_fallback";
+}
+
+/** Select on one GPU's total VRAM; unknown free memory never implies zero. */
+export function recommendLocalModelsForGpus(gpus: readonly LocalGpuInfo[], options: LocalModelRecommendationOptions = {}): LocalModelRecommendationResult {
+	const validFree = (gpu: LocalGpuInfo) => gpu.memoryFreeReported !== false && Number.isFinite(gpu.memoryFreeMb) && gpu.memoryFreeMb >= 0;
+	const ranked = gpus.filter((gpu) => Number.isFinite(gpu.memoryTotalMb) && gpu.memoryTotalMb > 0).slice().sort((a, b) =>
+		b.memoryTotalMb - a.memoryTotalMb || (validFree(b) ? b.memoryFreeMb : -1) - (validFree(a) ? a.memoryFreeMb : -1) || a.index - b.index,
+	);
+	const gpu = ranked[0];
+	const tier = vramTier(gpu?.memoryTotalMb ?? 0);
+	const spec = LOCAL_MODEL_TIERS.find((item) => item.id === tier)!;
+	const warnings: string[] = [];
+	let basis: LocalModelRecommendationResult["basis"] = "gpu_total_vram";
+	if (!gpu) {
+		basis = "no_gpu_fallback";
+		warnings.push(options.platform === "darwin" && options.arch === "arm64"
+			? "Apple Silicon unified memory is not queried by nvidia-smi. Use the 4B–7B fallback or manually choose 12_16gb with at least 24 GB unified memory or 24gb_plus with at least 36 GB."
+			: "No NVIDIA GPU was detected via nvidia-smi. Start with a 4B–7B fallback model or choose a tier manually.");
+	} else if (validFree(gpu) && LOCAL_MODEL_TIERS.findIndex((item) => item.id === vramTier(gpu.memoryFreeMb)) < LOCAL_MODEL_TIERS.findIndex((item) => item.id === tier)) {
+		basis = "gpu_free_vram_warning";
+		warnings.push(`GPU ${gpu.index} has ${gpu.memoryFreeMb} MiB free / ${gpu.memoryTotalMb} MiB total${gpu.memoryFreeMb === 0 ? " (100% occupied)" : ""}. Close competing VRAM consumers or temporarily use a lower tier.`);
+	}
+	if (tier === "12_16gb" && options.systemRamGb !== undefined) {
+		if (options.systemRamGb < 16) warnings.push("Qwen4-35B-A3B IQ3_XXS with n-gram mmap offload expects 16–32 GB system RAM; use gemma3 or qwen3-4b if RAM-constrained.");
+		else if (options.systemRamGb < 32) warnings.push("16–32 GB system RAM supports IQ3_XXS mmap offload; SSD speed and swap matter as context grows.");
+	}
+	return {
+		tier, tierLabel: spec.label, basis,
+		selectedGpu: gpu ? { index: gpu.index, name: gpu.name, memoryTotalMb: gpu.memoryTotalMb, memoryFreeMb: gpu.memoryFreeMb } : null,
+		systemRamGb: options.systemRamGb ?? null, recommendedNumCtx: spec.defaultNumCtx,
+		models: LOCAL_MODEL_RECOMMENDATION_CATALOG.filter((model) => model.tier === tier), warnings,
+	};
 }
 
 export interface LocalVoiceEngineStatus {
@@ -97,6 +153,7 @@ export function parseNvidiaSmiCsv(output: string): LocalGpuInfo[] {
 			name,
 			memoryTotalMb: Number.isFinite(memoryTotalMb) ? memoryTotalMb : 0,
 			memoryFreeMb: Number.isFinite(memoryFreeMb) ? memoryFreeMb : 0,
+			memoryFreeReported: /^\d+$/.test(parts[3]) && Number.isInteger(Number(parts[3])),
 			memoryUsedMb: Number.isFinite(memoryUsedMb) ? memoryUsedMb : 0,
 			utilizationPct: Number.isFinite(utilizationPct) ? utilizationPct : 0,
 		});
