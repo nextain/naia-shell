@@ -207,7 +207,9 @@ export function validateShellToolCatalogSnapshot(raw: unknown, options: { allowB
 	const tools = c.tools.map((tool) => {
 		if (!tool || typeof tool !== "object" || typeof tool.name !== "string" || !SHELL_TOOL_NAME_RE.test(tool.name) || tool.name.startsWith("mcp__") || RESERVED_BRIDGE_TOOL_NAMES.has(tool.name) || seen.has(tool.name) || ![0, 1, 2].includes(tool.tier) || !["none", "standard", "destructive"].includes(tool.riskTier) || !["builtin", "app_registry", "installed_store"].includes(tool.source) || typeof tool.description !== "string" || typeof tool.appId !== "string" || !tool.parameters || tool.parameters.type !== "object" || (tool as unknown as { storeSignatureVerified?: boolean }).storeSignatureVerified === false || (!options.allowBrowser && tool.name === "browser_open")) throw new Error("invalid_tool");
 		seen.add(tool.name);
-		return { ...structuredClone(tool), riskTier: computeEffectiveShellToolRisk(tool, {}).riskTier };
+		const baselineArgs = tool.name === "skill_ax_page_publish" ? { visibility: "private" } : {};
+		const riskTier = computeEffectiveShellToolRisk(tool, baselineArgs).riskTier;
+		return { ...structuredClone(tool), riskTier: tool.name === "skill_ax_page_publish" && riskTier === "none" ? "standard" : riskTier };
 	});
 	return { protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION, revision: c.revision, clientSessionId: c.clientSessionId, generatedAt: c.generatedAt, tools: tools.slice(0, MAX_SHELL_TOOL_CATALOG_SIZE), truncatedTools: tools.slice(MAX_SHELL_TOOL_CATALOG_SIZE).map(t => t.name) };
 }

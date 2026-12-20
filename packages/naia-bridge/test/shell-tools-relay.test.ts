@@ -12,6 +12,45 @@ const catalog = (tools = [descriptor()]) => ({ protocolVersion: version, revisio
 const request = (tool = "skill_test", args: Record<string, unknown> = {}) => ({ protocolVersion: version, tool, args });
 
 describe("shell tools", () => {
+	it("preserves the publish baseline and escalates public or ambiguous visibility", () => {
+		const tool = validateShellToolCatalogSnapshot(catalog([descriptor("skill_ax_page_publish")])).tools[0];
+		expect(tool.riskTier).toBe("standard");
+		expect(computeEffectiveShellToolRisk(tool, { visibility: "private" })).toEqual({ riskTier: "standard", scope: "session_exact" });
+		for (const args of [{ visibility: "public" }, {}, { visibility: null }]) expect(computeEffectiveShellToolRisk(tool, args)).toEqual({ riskTier: "destructive", scope: "once" });
+	});
+	it("preserves an in-flight call when a catalog refresh is invalid", async () => {
+		const relay = new ShellToolRelayService(); let event!: ShellToolCallSseEvent;
+		const registration = { turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog(), emitEvent: (kind: string, payload: unknown) => { if (kind === "tool_call") event = payload as ShellToolCallSseEvent; } };
+		relay.registerTurnCatalog(registration);
+		const pending = relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request() }); await Promise.resolve(); await Promise.resolve();
+		expect(() => relay.registerTurnCatalog({ ...registration, catalog: catalog([descriptor("bad-name")]) })).toThrow();
+		expect(relay.getTurnCatalog("turn")?.tools[0].name).toBe("skill_test");
+		relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result: { protocolVersion: version, callId: event.callId, callNonce: event.callNonce, tool: event.tool, ok: true, isError: false, output: "ok", durationMs: 1 } });
+		expect(await pending).toMatchObject({ output: "ok" });
+	});
+	it("validates callback envelopes and preserves error codes while redacting payloads", async () => {
+		const relay = new ShellToolRelayService(); let event!: ShellToolCallSseEvent;
+		relay.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog(), emitEvent: (kind, payload) => { if (kind === "tool_call") event = payload as ShellToolCallSseEvent; } });
+		const pending = relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request() }); await Promise.resolve(); await Promise.resolve();
+		for (const value of [null, "bad", 3, []]) {
+			expect(() => relay.submitChunk({ ownerTokenId: "owner", callId: event.callId, chunk: value as never })).toThrowError(expect.objectContaining({ status: 400, code: "invalid_request" }));
+			expect(() => relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result: value as never })).toThrowError(expect.objectContaining({ status: 400, code: "invalid_request" }));
+		}
+		const chunk = { protocolVersion: version, callId: event.callId, callNonce: "x".repeat(event.callNonce.length), seq: 0, kind: "stdout" as const, data: "hello" };
+		const result = { protocolVersion: version, callId: event.callId, callNonce: event.callNonce, tool: event.tool, ok: false, isError: true, output: "NAIA_PERMISSION_TOKEN=outputsecret", durationMs: 1, data: { value: "NAIA_PERMISSION_TOKEN=datasecret" }, error: { code: "tool_execution_error" as const, message: "failed with Bearer bearerSecret NAIA_PERMISSION_TOKEN=permissionSecret", retryable: false, details: { token: "xyz", info: "NAIA_PERMISSION_TOKEN=detailSecret" } } };
+		expect(() => relay.submitChunk({ ownerTokenId: "owner", callId: event.callId, chunk })).toThrowError(expect.objectContaining({ status: 401, code: "unauthorized" }));
+		expect(() => relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result: { ...result, callNonce: "wrong" } })).toThrowError(expect.objectContaining({ status: 401, code: "unauthorized" }));
+		expect(() => relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result: { ...result, error: { ...result.error, code: "secret" as never } } })).toThrowError(expect.objectContaining({ status: 400, code: "invalid_request" }));
+		relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result });
+		expect(await pending).toMatchObject({ output: "NAIA_PERMISSION_TOKEN=[REDACTED]", data: { value: "NAIA_PERMISSION_TOKEN=[REDACTED]" }, error: { code: "tool_execution_error", message: "failed with Bearer [REDACTED] NAIA_PERMISSION_TOKEN=[REDACTED]", retryable: false, details: { token: "[REDACTED]", info: "NAIA_PERMISSION_TOKEN=[REDACTED]" } } });
+	});
+	it("bounds and expires approval challenge entries", async () => {
+		let now = 0; const relay = new ShellToolRelayService({ now: () => now });
+		relay.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog([descriptor("skill_ax_doc_write")]), emitEvent: () => {} });
+		for (let i = 0; i < 1001; i++) await relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_ax_doc_write", { i }) });
+		const challenges = (relay as unknown as { challenges: Map<string, unknown> }).challenges; expect(challenges.size).toBe(1000);
+		now = 300_000; await relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_ax_doc_write", { i: 1001 }) }); expect(challenges.size).toBe(1);
+	});
 	it("rejects invalid tools and deterministically caps catalogs", () => {
 		for (const tool of [{ ...descriptor(), tier: 3 }, descriptor("mcp__bad"), descriptor("skill_config"), descriptor("bad-name"), { ...descriptor(), storeSignatureVerified: false }]) expect(() => validateShellToolCatalogSnapshot(catalog([tool as ShellToolDescriptor]))).toThrow();
 		expect(() => validateShellToolCatalogSnapshot(catalog([descriptor(), descriptor()]))).toThrow();
