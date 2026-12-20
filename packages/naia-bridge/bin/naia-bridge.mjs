@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { status, publicStatus, stop, startBackground, logs } from "./daemon-cli.mjs";
+import { status, publicStatus, stop, startBackground, logs, probeHostForUrl, drainAndRelease } from "./daemon-cli.mjs";
 import { fileURLToPath } from "node:url";
 import {
 	BRIDGE_VERSION,
@@ -118,6 +118,12 @@ export function parseArgs(argv, env = process.env) {
 	for (let i = startIndex; i < argv.length; i++) {
 		const arg = argv[i];
 		const next = argv[i + 1];
+		if (arg.startsWith("--timeout-ms=")) {
+			const value = arg.slice("--timeout-ms=".length);
+			if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error("Invalid --timeout-ms value");
+			opts.timeoutMs = Number(value);
+			continue;
+		}
 		if (!["--interactive", "--no-interactive", "--config", "-h", "--help"].includes(arg)) opts.hasExplicitRuntimeFlags = true;
 		switch (arg) {
 			case "--daemon-worker": opts.daemonWorker = true; break;
@@ -307,7 +313,7 @@ async function main() {
 		const acquired = await acquireDaemonLock(opts.stateDir, { probeStatus: async runtime => {
 			const s = await status(opts.stateDir);
 			if (!s.running || s.instanceId !== runtime.instanceId) return false;
-			try { return (await fetch(`http://127.0.0.1:${runtime.port}/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
+			try { return (await fetch(`http://${probeHostForUrl(runtime.host)}:${runtime.port}/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
 		} });
 		if (acquired.status === "already_running") { const s = await status(opts.stateDir); console.log(`Already running: pid ${s.pid}, port ${s.port}, version ${s.version}${s.versionMismatch ? " (version mismatch; restart recommended)" : ""}`); return; }
 		if (acquired.status !== "acquired") throw new Error(`Daemon lock: ${acquired.status}`);
@@ -316,7 +322,7 @@ async function main() {
 	}
 	const defaultConfigPath = resolveBridgeConfigPath({ dev: opts.dev });
 	const targetConfigPath = opts.configPath ? path.resolve(opts.configPath) : defaultConfigPath;
-	const candidate = !opts.configPath && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI && !opts.printReadyJson && !opts.explicitNoInteractive && (opts.explicitInteractive || (!opts.subcommand && !opts.hasExplicitRuntimeFlags));
+	const candidate = !managed && !opts.configPath && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI && !opts.printReadyJson && !opts.explicitNoInteractive && (opts.explicitInteractive || (!opts.subcommand && !opts.hasExplicitRuntimeFlags));
 	let loaded;
 	// The loader tightens permissions, so validate first to leave invalid files intact.
 	async function readConfig() {
@@ -334,7 +340,7 @@ async function main() {
 		loaded = await readConfig();
 		if (!loaded.exists) throw new Error(`Config file not found: ${targetConfigPath}`);
 	}
-	const mode = resolveLaunchMode({ subcommand: opts.subcommand, stdinIsTTY: Boolean(process.stdin.isTTY), stdoutIsTTY: Boolean(process.stdout.isTTY), ciEnv: Boolean(process.env.CI), printReadyJson: opts.printReadyJson, explicitInteractive: opts.explicitInteractive, explicitNoInteractive: opts.explicitNoInteractive, configExists: opts.configPath ? Boolean(loaded?.exists) : Boolean(candidate && fs.existsSync(defaultConfigPath)), hasExplicitRuntimeFlags: opts.hasExplicitRuntimeFlags });
+	const mode = managed ? "non_interactive" : resolveLaunchMode({ subcommand: opts.subcommand, stdinIsTTY: Boolean(process.stdin.isTTY), stdoutIsTTY: Boolean(process.stdout.isTTY), ciEnv: Boolean(process.env.CI), printReadyJson: opts.printReadyJson, explicitInteractive: opts.explicitInteractive, explicitNoInteractive: opts.explicitNoInteractive, configExists: opts.configPath ? Boolean(loaded?.exists) : Boolean(candidate && fs.existsSync(defaultConfigPath)), hasExplicitRuntimeFlags: opts.hasExplicitRuntimeFlags });
 	if (mode !== "non_interactive" && !loaded) loaded = await readConfig();
 	let savedConfig = loaded?.config;
 	if (mode === "wizard") {
@@ -460,12 +466,12 @@ async function main() {
 		}
 	}
 
-	const shouldAutoOpen =
+	const shouldAutoOpen = !managed && (
 		opts.open === true ||
 		(opts.open !== false && mode === "non_interactive" &&
 			!opts.printReadyJson &&
 			Boolean(process.stderr.isTTY || process.stdout.isTTY) &&
-			!process.env.CI);
+			!process.env.CI));
 	if (shouldAutoOpen) {
 		try {
 			openUrlInBrowser(connectUrl);
@@ -480,9 +486,9 @@ async function main() {
 		if (shuttingDown) return;
 		shuttingDown = true;
 		consoleHandle?.dispose();
-		const deadline = setTimeout(() => process.exit(1), 7000);
-		try { await handle.drainAndClose({ relayClient: relayClient ?? undefined }); }
-		finally { if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; } clearTimeout(deadline); }
+		await drainAndRelease(handle, relayClient ?? undefined, async () => {
+			if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; }
+		});
 		process.exit(0);
 	};
 

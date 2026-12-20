@@ -60,7 +60,7 @@ describe("relay drain", () => {
 		const { client, socket, manager } = setup();
 		manager.runChatTurn.mockImplementation(async (_request: any, callbacks: any) => { await done.promise; callbacks.onDelta("hello"); callbacks.onDone(); });
 		socket.receive(chat("one"));
-		client.stopAccepting();
+		client.beginDrain();
 		expect(client.getState()).toBe("draining");
 		expect(client.inFlightCount()).toBe(1);
 		done.resolve(); await tick();

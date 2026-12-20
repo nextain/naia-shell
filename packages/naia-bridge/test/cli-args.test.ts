@@ -7,6 +7,15 @@ import { describe, expect, it } from "vitest";
 import { formatHelpText, formatHostForUrl, parseArgs } from "../bin/naia-bridge.mjs";
 
 describe("naia-bridge CLI parseArgs", () => {
+	it("parses daemon lifecycle commands and options with bounded log lines", () => {
+		for (const subcommand of ["start", "stop", "status", "restart", "logs"]) expect(parseArgs([subcommand], {}).subcommand).toBe(subcommand);
+		expect(parseArgs(["restart", "--daemon-worker", "--service-mode", "--background", "--force", "--timeout-ms", "2000", "--json", "--follow", "--lines", "2"], {})).toMatchObject({ daemonWorker: true, serviceMode: true, background: true, force: true, timeoutMs: 2000, json: true, follow: true, lines: 2 });
+		expect(parseArgs(["--timeout-ms=3000"], {}).timeoutMs).toBe(3000);
+		expect(parseArgs([], {}).lines).toBe(50);
+		expect(parseArgs(["--lines", "0"], {}).lines).toBe(1);
+		expect(parseArgs(["--lines", "1001"], {}).lines).toBe(1000);
+		expect(() => parseArgs(["--timeout-ms=bad"], {})).toThrow();
+	});
 	it("parses default options without arguments (requireApproval defaults to true [C2], allowAutoApprove to false)", () => {
 		const opts = parseArgs([], {});
 		expect(opts.host).toBe("127.0.0.1");

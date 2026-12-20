@@ -390,6 +390,20 @@ it("releases owned files before the lock and closes IPC last; tolerates missing 
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
+it("removes owned runtime and token after the lock file is unlinked", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-unlinked-"));
+  try {
+    const acquired = await acquireDaemonLock(dir);
+    if (acquired.status !== "acquired") throw new Error("missing lock");
+    await writeDaemonRuntimeState(dir, { ...validState, lockId: acquired.handle.lockId });
+    await writeControlToken(dir);
+    await fs.unlink(acquired.handle.lockPath);
+    await releaseDaemonLock(acquired.handle, { instanceId: validState.instanceId });
+    for (const file of ["runtime.json", "control.token", "daemon.lock"]) await expect(fs.stat(path.join(dir, file))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(acquired.handle.ipcServer?.listening).toBe(false);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 it("fails closed on non-address-in-use IPC errors", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-daemon-"));
   try {

@@ -253,6 +253,7 @@ export interface RelayBridgeClientHandle {
 	getState: () => RelayClientState;
 	reconnectNow: () => void;
 	stopAccepting: () => void;
+	beginDrain: () => void;
 	inFlightCount: () => number;
 	abortInFlight: () => void;
 	close: (options?: { abortActive?: boolean }) => Promise<void>;
@@ -1118,19 +1119,21 @@ export function createRelayBridgeClient(
 
 	connect();
 
+	const stopAccepting = () => {
+		if (closed || draining) return;
+		draining = true;
+		if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+		reconnectTimer = null;
+		emitState("draining");
+	};
 	return {
 		bridgeId,
 		identity,
 		ready,
 		isConnected: () => connected,
 		getState: () => state,
-		stopAccepting: () => {
-			if (closed || draining) return;
-			draining = true;
-			if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-			reconnectTimer = null;
-			emitState("draining");
-		},
+		stopAccepting,
+		beginDrain: () => stopAccepting(),
 		inFlightCount: () => activeRpcAborts.size + pendingBeforeTurnCount,
 		abortInFlight: () => {
 			forceAborted = true;

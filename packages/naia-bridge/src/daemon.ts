@@ -480,7 +480,7 @@ export async function releaseDaemonLock(
       (process.platform === "win32" || stat.dev === handle.dev) &&
       record?.lockId === handle.lockId
     );
-    if (ownsLock && (runtime?.instanceId === opts.instanceId || !runtime)) {
+    if (runtime?.instanceId === opts.instanceId || (ownsLock && !runtime)) {
       if (runtime) await (opts.unlink ?? fs.unlink)(path.join(dir, "runtime.json")).catch(() => {});
       await (opts.unlink ?? fs.unlink)(path.join(dir, "control.token")).catch(() => {});
     }

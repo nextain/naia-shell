@@ -3,6 +3,18 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { checkProcessAlive, BRIDGE_VERSION, redactSecrets, redactSecretString } from '../dist/index.js';
 
+export function probeHostForUrl(host) {
+ const value = typeof host === 'string' ? host.trim() : '';
+ if (!value || value === '0.0.0.0') return '127.0.0.1';
+ if (['::', '[::]', '::1', '[::1]'].includes(value)) return '[::1]';
+ return value.includes(':') && !value.startsWith('[') ? `[${value}]` : value;
+}
+export async function drainAndRelease(handle, relayClient, release, graceMs = 5000) {
+ const deadline = setTimeout(() => process.exit(1), graceMs + 4000);
+ deadline.unref();
+ try { await handle.drainAndClose({ graceMs, relayClient }); }
+ finally { try { await release(); } finally { clearTimeout(deadline); } }
+}
 const read = async (file) => { try { return JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch { return null; } };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function status(dir) {
@@ -38,8 +50,10 @@ export async function startBackground(dir, argv, entry) {
  let child;
  const childArgs = argv.slice();
  if (childArgs[0] === 'start' || childArgs[0] === 'restart') childArgs.shift();
- const backgroundIndex = childArgs.indexOf('--background');
- if (backgroundIndex >= 0) childArgs.splice(backgroundIndex, 1);
+ for (let i = childArgs.length - 1; i >= 0; i--) {
+  if (childArgs[i] === '--timeout-ms') childArgs.splice(i, 2);
+  else if (childArgs[i] === '--background' || childArgs[i] === '--force' || childArgs[i].startsWith('--timeout-ms=')) childArgs.splice(i, 1);
+ }
  try { child = spawn(process.execPath, [entry, 'start', ...childArgs, '--daemon-worker'], { detached: true, stdio: ['ignore', fd, fd] }); child.unref(); } finally { fs.closeSync(fd); }
  let spawnError; child.on('error', e => { spawnError = e; });
  const deadline = Date.now() + 10000;
@@ -47,7 +61,7 @@ export async function startBackground(dir, argv, entry) {
   if (spawnError) throw spawnError;
   s = await status(dir);
   if (s.running) {
-   try { const response = await fetch(`http://127.0.0.1:${s.port}/health`, { signal: AbortSignal.timeout(500) }); if (response.ok) { console.log(`Running: pid ${s.pid}, port ${s.port}, version ${s.version}`); return; } } catch {}
+   try { const response = await fetch(`http://${probeHostForUrl(s.host)}:${s.port}/health`, { signal: AbortSignal.timeout(500) }); if (response.ok) { console.log(`Running: pid ${s.pid}, port ${s.port}, version ${s.version}`); return; } } catch {}
   }
   if (child.exitCode !== null) break;
   await delay(100);
@@ -59,12 +73,9 @@ export async function logs(dir, lines, follow) {
  const offsets = new Map();
  const redact = line => {
   try {
-   const maskStrings = value => typeof value === 'string' ? '[REDACTED]' : Array.isArray(value) ? value.map(maskStrings) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, maskStrings(item)])) : value;
-   return JSON.stringify(maskStrings(redactSecrets(JSON.parse(line))));
+   return JSON.stringify(redactSecrets(JSON.parse(line)));
   } catch {}
-  // Unknown free-form output may contain arbitrary credentials: only expose known safe lifecycle lines.
-  if (/^naia-bridge v[^\s]+ listening on http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(line)) return redactSecretString(line);
-  return '[REDACTED]';
+  return redactSecretString(line);
  };
  for (const file of files) { try { const content = await fs.promises.readFile(file, 'utf8'); offsets.set(file, Buffer.byteLength(content)); for (const line of content.split('\n').filter(Boolean).slice(-lines)) console.log(redact(line)); } catch (e) { if (e.code !== 'ENOENT') throw e; offsets.set(file, 0); } }
  if (follow) { for (;;) { await delay(500); for (const file of files) { try { const data = await fs.promises.readFile(file); const offset = Math.min(offsets.get(file), data.length); for (const line of data.subarray(offset).toString('utf8').split('\n').filter(Boolean)) console.log(redact(line)); offsets.set(file, data.length); } catch (e) { if (e.code !== 'ENOENT') throw e; } } } }
