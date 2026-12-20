@@ -27,6 +27,9 @@ import {
 	isPathInsideWorkspaceAllow,
 } from "./claude-permission.js";
 import { AuditLogger, redactSecretString } from "./audit-log.js";
+import { OpfsSyncStore } from "./opfs-sync-store.js";
+import { OpfsSyncJournalCommitter } from "./opfs-sync-journal.js";
+import { createOpfsSyncRoutes } from "./opfs-sync-routes.js";
 import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
 import { createUiAssetsHandler } from "./ui-assets.js";
 import {
@@ -107,6 +110,7 @@ export const BRIDGE_CAPABILITIES = [
 	"local_browser",
 	"master_bridge",
 	"shell_tools_relay",
+	"opfs_sync",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
@@ -276,6 +280,10 @@ function asTrimmedString(value: unknown, max = 500): string | null {
 }
 
 export interface BridgeServerOptions extends ExecutionManagerOptions {
+	opfsSyncStore?: OpfsSyncStore;
+	opfsSyncWorkspaces?: Array<{ workspaceId: string; rootDir: string; displayName?: string }>;
+	opfsMasterLease?: () => { masterEpoch: number; assertActiveMasterLease(): void } | null;
+	opfsAccountScoped?: boolean;
 	controlToken?: string;
 	controlApiOptions?: ControlApiOptions;
 	initialSelectedModel?: string;
@@ -540,6 +548,17 @@ export async function createBridgeServer(
 			now: options.now,
 		});
 
+	const syncStore = options.opfsSyncStore ?? new OpfsSyncStore();
+	for (const ws of options.opfsSyncWorkspaces ?? []) await syncStore.registerWorkspace({ ...ws, displayName: ws.displayName ?? ws.workspaceId });
+	const syncEnabled = syncStore.listWorkspaces().length > 0;
+	const syncCommitter = new OpfsSyncJournalCommitter(syncStore);
+	for (const ws of syncStore.listWorkspaces()) await syncCommitter.recoverWorkspaceTransactions(ws.workspaceId);
+	const syncRoutes = createOpfsSyncRoutes({ store: syncStore, committer: syncCommitter, audit: auditLogger, verify: token => pairingStore.verifyToken(token).valid, accountScoped: options.opfsAccountScoped === true || options.remoteAuthority === true || options.controlApiOptions?.runningConfig?.relayEnabled === true, master: options.opfsMasterLease ?? (() => {
+		const relay = options.controlApiOptions?.getRelayClient?.();
+		const status = relay?.getMasterLeaseStatus?.();
+		return status && relay?.assertActiveMasterLease ? { masterEpoch: status.masterEpoch, assertActiveMasterLease: () => relay.assertActiveMasterLease!() } : null;
+	}) });
+
 	const executionManager = new ExecutionManager({
 		getDefaultModel: () => runtimeConfig.selectedModel,
 		workspaceAllow,
@@ -578,6 +597,7 @@ export async function createBridgeServer(
 		getBoundPort: () => actualPort,
 		audit: auditLogger,
 		pairingStore,
+		getOpfsSyncSnapshot: () => syncEnabled ? syncStore.getSyncStatusSnapshot() : null,
 		getRuntimeConfig: () => runtimeConfig,
 		updateRuntimeConfig,
 		activeTurns: () => executionManager.activeCount(),
@@ -724,7 +744,7 @@ export async function createBridgeServer(
 				pairedCount: pairingStore.pairedCount(),
 				requiresPairing: pairingStore.pairedCount() === 0,
 				capabilities: BRIDGE_CAPABILITIES.filter(
-					(c) => workspaceReady || c !== "workspace_fs",
+					(c) => (workspaceReady || c !== "workspace_fs") && (syncEnabled || c !== "opfs_sync"),
 				),
 				workspaceAllow: { count: workspaceAllow.length, first: workspaceAllow[0] ?? null },
 				workspaceSource,
@@ -980,6 +1000,7 @@ export async function createBridgeServer(
 		}
 		const tokenId = verifiedToken.tokenId ?? "paired";
 		const tokenScopes = verifiedToken.scopes ?? [];
+		if (pathname === "/v1/sync" || pathname.startsWith("/v1/sync/")) { await syncRoutes(req, res, url, { tokenId, scopes: tokenScopes, bearer }); return; }
 		const requireScope = (scope: PairingTokenScope): boolean => { if (tokenScopes.includes(scope)) return true; sendJson(res, 403, { error: "forbidden_scope", message: `Missing ${scope} scope` }); return false; };
 		if (method === "POST" && pathname === "/v1/shell-tools/catalog") {
 			if (!requireScope("shell_tools:register")) { auditShellError("shell_tool_catalog_refresh", new ShellToolRelayError(403, "forbidden_scope")); return; }

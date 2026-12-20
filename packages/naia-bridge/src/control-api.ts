@@ -10,6 +10,7 @@ import { discoverLocalLlmProviders, matchRecommendedModelsAgainstProviders } fro
 import { validateModelName } from "./security.js";
 import { buildBridgeConnectUrl } from "./open-browser.js";
 import type { PairingStore } from "./pairing.js";
+import type { OpfsSyncStore } from "./opfs-sync-store.js";
 
 type ServiceAction = "install" | "uninstall" | "enable" | "disable" | "start" | "stop";
 export interface ControlApiOptions {
@@ -25,11 +26,12 @@ export interface ControlApiOptions {
  extensions?: ExtensionRegistry;
  serviceManager?: { status(): unknown | Promise<unknown>; runAction(action: ServiceAction, options: { printOnly?: boolean; purge?: boolean; enable?: boolean; start?: boolean }): unknown | Promise<unknown> };
  spawnPull?: (model: string) => ChildProcess;
- getRelayClient?: () => { reconnectNow(): void; getState?(): unknown; updatePairingCode?(code: string): void } | null | undefined;
+ getRelayClient?: () => { reconnectNow(): void; getState?(): unknown; updatePairingCode?(code: string): void; getMasterLeaseStatus?(): { masterEpoch: number } | null; assertActiveMasterLease?(): void } | null | undefined;
  shutdown?: (options: { graceMs: number; restart: boolean }) => void | Promise<void>;
  onRebind?: (host: string, port: number) => void | Promise<void>;
 }
 export interface ControlApiDependencies extends ControlApiOptions {
+ getOpfsSyncSnapshot?: () => ReturnType<OpfsSyncStore["getSyncStatusSnapshot"]> | null;
  getBoundPort(): number;
  audit: AuditLogger;
  pairingStore: PairingStore;
@@ -96,7 +98,7 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
    if (route === "/v1/control/status" && method === "GET") {
     const runtime = deps.getRuntimeConfig();
     const [gpus, voice, serviceStatus, extensionStatuses] = await Promise.all([detectLocalGpus(), probeLocalVoiceEngine({ voiceBaseUrl: runtime.localVoiceBaseUrl, allowLanVoice: runtime.allowLanVoice }), service.status(), extensions.getAllStatuses()]);
-    const snapshot = redactSecrets({ instanceId, pid: process.pid, version: deps.version ?? "0.1.3", uptimeMs: Date.now() - started, mode: deps.mode ?? "foreground", runningConfig: currentRunning(), savedConfig: saved ?? null, configDrift: computeConfigDrift(currentRunning(), saved ?? {}, deps.runningOverrides), relay: deps.getRelayClient?.()?.getState?.() ?? null, hardware: { gpus, voice }, activeTurns: deps.activeTurns(), pendingApprovals: deps.pendingApprovals(), skillRelay: null, opfsSync: null, service: serviceStatus, extensions: extensionStatuses }) as Record<string, unknown>;
+    const snapshot = redactSecrets({ instanceId, pid: process.pid, version: deps.version ?? "0.1.3", uptimeMs: Date.now() - started, mode: deps.mode ?? "foreground", runningConfig: currentRunning(), savedConfig: saved ?? null, configDrift: computeConfigDrift(currentRunning(), saved ?? {}, deps.runningOverrides), relay: deps.getRelayClient?.()?.getState?.() ?? null, hardware: { gpus, voice }, activeTurns: deps.activeTurns(), pendingApprovals: deps.pendingApprovals(), skillRelay: null, opfsSync: await deps.getOpfsSyncSnapshot?.() ?? null, service: serviceStatus, extensions: extensionStatuses }) as Record<string, unknown>;
     snapshot.connectedDevices = deps.pairingStore.listDevices();
     return json(res, 200, snapshot);
    }

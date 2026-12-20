@@ -171,7 +171,7 @@ export class PairingStore {
 							hashAlg: recordAlg,
 							createdAt: item.createdAt,
 							expiresAt: item.expiresAt,
-							scopes: item.scopes === undefined ? [...DEFAULT_LEGACY_PAIRING_SCOPES] : [...item.scopes as PairingTokenScope[]],
+							scopes: parsed.version !== 3 || item.scopes === undefined ? [...DEFAULT_LEGACY_PAIRING_SCOPES] : [...item.scopes as PairingTokenScope[]],
 						});
 					}
 				}

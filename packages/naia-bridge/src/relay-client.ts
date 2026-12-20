@@ -277,6 +277,7 @@ export interface RelayBridgeClientOptions {
 }
 
 export interface RelayBridgeClientHandle {
+ assertActiveMasterLease: () => void;
 	getMasterLeaseStatus: () => ReturnType<MasterLeaseClientTracker["getStatusSnapshot"]> | null;
 	readonly bridgeId: string;
 	readonly identity: BridgeIdentity;
@@ -1235,6 +1236,7 @@ export function createRelayBridgeClient(
 		emitState("draining");
 	};
 	return {
+		assertActiveMasterLease: () => { if (!tracker) throw new MasterLeaseExpiredError(); tracker.assertActiveMasterLease(); },
 		getMasterLeaseStatus: () => tracker?.getStatusSnapshot() ?? null,
 		bridgeId,
 		identity,

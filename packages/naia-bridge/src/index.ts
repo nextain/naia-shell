@@ -299,3 +299,4 @@ export * from "./opfs-sync-lock.js";
 export * from "./opfs-sync-filter.js";
 export * from "./opfs-sync-store.js";
 export * from "./opfs-sync-journal.js";
+export * from "./opfs-sync-routes.js";

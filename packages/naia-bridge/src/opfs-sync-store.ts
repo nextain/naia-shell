@@ -104,6 +104,7 @@ export class OpfsSyncStore {
   if (!latest || latest.workspaceRev <= rev) await atomicWrite(this.file(w, ".naia-sync-manifests", "latest.json"), json);
   const meta = await readJson<{ workspaceRev: number }>(this.file(w, ".naia-sync-meta.json"));
   if (!meta || meta.workspaceRev < rev) await atomicWrite(this.file(w, ".naia-sync-meta.json"), json);
+  this.lastSyncAt = Date.now();
  }
  /** Caller holds the write lock. */
  async ensureWorkspaceRevision(workspaceId: string, rev: number): Promise<void> {

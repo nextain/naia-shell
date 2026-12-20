@@ -62,7 +62,7 @@ it("preserves corrupt copied backup without target and blocks subsequent commit"
  await expect(x.committer.commitBatch({ workspaceId: "w", deviceId: "A", masterEpoch: 1, baseWorkspaceRev: 1, assertCommitAllowed: () => {}, ops: [{ op: "write", relPath: "a", expectedBaseEtag: null, uploadId: "upload_a", newSize: 3, newSha256: sha("new") }] })).rejects.toMatchObject({ status: 503, error: "needs_manual_recovery" });
 });
 it.each(["delete", "partial install"])("restores verified copy after %s", async mode => {
- const x = await setup(); x.j.ops[0].entryState = "installing"; x.j.ops[0].backupVerified = true;
+ const x = await setup(); if (mode === "delete") x.j.ops[0].op = "delete"; x.j.ops[0].entryState = "installing"; x.j.ops[0].backupVerified = true;
  await writeFile(join(x.dir, "backup", "a"), "old"); if (mode !== "delete") await writeFile(join(x.root, "a"), "partial"); await x.save();
  expect(await x.recover()).toEqual({ needsManualRecovery: false }); expect(await x.contents("a")).toBe("old");
 });

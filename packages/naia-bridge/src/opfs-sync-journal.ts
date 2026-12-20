@@ -25,7 +25,7 @@ export type SyncBatchOperation = { relPath: string; expectedBaseEtag: string | n
  ({ op: "write"; uploadId: string; newSha256: string; newSize: number } | { op: "delete" });
 export interface SyncBatchInput {
  workspaceId: string; deviceId: string; masterEpoch: number; baseWorkspaceRev: number; ops: SyncBatchOperation[];
- conflictPolicy?: "reject" | "conflict_copy"; assertCommitAllowed: () => void | Promise<void>;
+ conflictPolicy?: "reject" | "conflict_copy"; reportResults?: boolean; assertCommitAllowed: () => void | Promise<void>;
  backupModeOverride?: BackupMode; installModeOverride?: "atomic_rename" | "copy_verify";
  hooks?: { afterEntryInstalled?: (index: number) => void | Promise<void>; beforeBackupVerify?: (index: number, backupPath: string) => void | Promise<void> };
 }
@@ -110,7 +110,7 @@ export class OpfsSyncJournalCommitter {
   } catch (error) { if (error instanceof OpfsSyncError && error.error === "needs_manual_recovery") throw error; return await manual(); }
   throw new OpfsSyncError(j.hostEditConflictDetected ? 409 : 500, j.hostEditConflictDetected ? "etag_conflict" : "sync_batch_rolled_back", false, `${j.conflictRelPath ?? j.failedRelPath ?? "unknown"}: ${j.failureReason ?? "rollback"}`);
  }
- async commitBatch(input: SyncBatchInput): Promise<{ workspaceRev: number }> {
+ async commitBatch(input: SyncBatchInput): Promise<{ workspaceRev: number; committedOps?: number; conflictCopies?: string[] }> {
   await input.assertCommitAllowed();
   const root = this.store.workspace(input.workspaceId).rootDir;
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId) || !input.ops.length) return fail(400, "invalid_batch");
@@ -167,7 +167,7 @@ export class OpfsSyncJournalCommitter {
     }
     journal.state = "committed"; await save(file, journal);
     await this.store.recoverCommittedSnapshot(input.workspaceId, journal.newWorkspaceRev); await rm(dir, { recursive: true, force: true });
-    await Promise.all(input.ops.filter((op): op is Extract<SyncBatchOperation, { op: "write" }> => op.op === "write").map(op => this.store.discardStagedUpload(input.workspaceId, op.uploadId).catch(() => {}))); return { workspaceRev: journal.newWorkspaceRev };
+    await Promise.all(input.ops.filter((op): op is Extract<SyncBatchOperation, { op: "write" }> => op.op === "write").map(op => this.store.discardStagedUpload(input.workspaceId, op.uploadId).catch(() => {}))); return { workspaceRev: journal.newWorkspaceRev, ...(input.reportResults ? { committedOps: entries.length, conflictCopies: entries.filter(e => e.op === "conflict").map(e => e.relPath) } : {}) };
    } catch (error) {
     if (journal.state === "committed") return fail(503, "needs_manual_recovery");
     if (journal.state !== "committing" && journal.state !== "rolling_back") { await rm(dir, { recursive: true, force: true }); throw error; }

@@ -18,10 +18,11 @@ export type PairingTokenScope =
 	| "approvals:decide"
 	| "shell_tools:register"
 	| "shell_tools:result"
-	| "shell_tools:invoke";
+	| "shell_tools:invoke"
+	| "workspace:sync";
 
 export const DEFAULT_LEGACY_PAIRING_SCOPES: readonly PairingTokenScope[] = ["chat:stream", "approvals:decide", "shell_tools:register", "shell_tools:result"];
-export const ALL_PAIRING_SCOPES: readonly PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES, "shell_tools:invoke"];
+export const ALL_PAIRING_SCOPES: readonly PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES, "shell_tools:invoke", "workspace:sync"];
 
 export type TurnTokenCapability =
 	| "permission_hook"
