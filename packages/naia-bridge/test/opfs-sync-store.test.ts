@@ -56,4 +56,14 @@ describe("sync store", () => {
   await expect(store.finalizeStagedUpload({ ...base, expectedSize: a.length + b.length, expectedSha256: sha(b) })).rejects.toMatchObject({ status: 400, error: "file_sha256_mismatch" });
   const file = await store.finalizeStagedUpload({ ...base, expectedSize: a.length + b.length, expectedSha256: sha(Buffer.concat([a,b])) }); expect(await readFile(file)).toEqual(Buffer.concat([a,b])); await store.discardStagedUpload("w", base.uploadId);
  });
+ it("stages an empty file and rejects a missing upload or invalid initial offset", async () => {
+  const { root, store } = await setup();
+  const empty = Buffer.alloc(0), base = { workspaceId: "w", uploadId: "empty_upload" };
+  await expect(store.finalizeStagedUpload({ ...base, expectedSize: 0, expectedSha256: sha(empty) })).rejects.toMatchObject({ status: 404, error: "staged_upload_not_found" });
+  await expect(store.stageChunk({ ...base, offset: 1, chunk: Buffer.from("x"), chunkSha256: sha("x") })).rejects.toMatchObject({ status: 400, error: "invalid_chunk_offset" });
+  await expect(readFile(join(root, ".naia-sync-staging", "empty_upload.part"))).rejects.toMatchObject({ code: "ENOENT" });
+  await store.stageChunk({ ...base, offset: 0, chunk: empty, chunkSha256: sha(empty) });
+  const file = await store.finalizeStagedUpload({ ...base, expectedSize: 0, expectedSha256: sha(empty) });
+  expect(await readFile(file)).toEqual(empty);
+ });
 });

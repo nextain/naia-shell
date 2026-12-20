@@ -4239,3 +4239,9 @@ Test Coverage Map (P02; `packages/naia-bridge/` 기준, 모두 계획된 시험)
 동기화 사용자는 호스트 변경을 델타로 확인하고 리스가 유효한 동안 이전 리비전의 파일을 읽으며 청크를 검증해 업로드한다. 만료된 리스는 재시도를 안내하고 GC는 활성 스냅샷을 보존한다.
 
 테스트 매핑: `packages/naia-bridge/test/opfs-sync-store.test.ts` — 변경·삭제, 리스 격리·만료·GC, 청크 무결성 및 크기 제한.
+
+### UC-BRIDGE-P7A3A — OPFS 저널 배치 커밋
+
+동시 기기 쓰기를 직렬화하고 원본 변경과 복구 필요 상태를 감지한다. 검증된 백업과 롤백으로 파일을 보호하며 독자는 완전한 스냅샷만 읽는다.
+
+테스트 매핑: `packages/naia-bridge/test/opfs-sync-journal.test.ts` (배치, 충돌, 잠금, 복구 차단 및 권한 검사).

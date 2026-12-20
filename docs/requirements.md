@@ -2436,3 +2436,4 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | FR-BRIDGE-V2.10 | OPFS `<= 10 GiB` 선택적 델타 동기화에 사전 잔여 용량 경고, RW 락, 백업 증명 저널 및 비밀 제외를 적용한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P7 | Planned |
 | FR-BRIDGE-P7A1 | OPFS 사전 용량 검사, 작업공간별 writer 우선 RW 락, 우회 불가능한 비밀 및 경로 필터를 제공한다. | UC-BRIDGE-P7A1 | opfs-sync-foundation.test.ts | Done |
 | FR-BRIDGE-P7A2 | 불변 스냅샷과 리비전별 리더 리스, GC 및 청크 업로드를 제공한다. | UC-BRIDGE-P7A2 | opfs-sync-store.test.ts | Done |
+| FR-BRIDGE-P7A3A | 직렬화된 저널 배치 커밋, 충돌 검출, 백업 검증 및 독자 격리를 제공한다. | UC-BRIDGE-P7A3A | opfs-sync-journal.test.ts | Done |
