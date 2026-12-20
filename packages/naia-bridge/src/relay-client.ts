@@ -94,7 +94,7 @@ export async function executeLocalHttpRpc(
 	const headers: Record<string, string> = {};
 	for (const [k, v] of Object.entries(req.headers)) {
 		const lower = k.toLowerCase();
-		if (["host", "origin", "connection", "cookie", "x-naia-control-token", "x-naia-csrf-token", "x-naia-turn-token", "sec-fetch-site"].includes(lower)) continue;
+		if (["host", "origin", "connection", "authorization", "cookie", "x-naia-control-token", "x-naia-csrf-token", "x-naia-turn-token", "sec-fetch-site"].includes(lower)) continue;
 		headers[k] = v;
 	}
 	if (req.token) {

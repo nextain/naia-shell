@@ -4,6 +4,14 @@ import path from "node:path";
 import { validateAdapterId } from "./adapter-registry.js";
 import { type AdapterId, type ChatMessage, validateSessionId } from "./adapters.js";
 
+export { DEFAULT_MASTER_LEASE_TTL_MS, MASTER_LEASE_RENEW_INTERVAL_MS, MASTER_LEASE_SAFETY_MARGIN_MS, SUSPEND_JUMP_THRESHOLD_MS } from "./master-lease.js";
+export type { AccountMasterLease, MasterHeartbeatRequest, MasterHeartbeatAck, MasterFencedFrame, MasterChangedFrame, MasterReleaseFrame, MasterReleaseAckFrame, MasterEpochStore, MasterLeaseClientState } from "./master-lease.js";
+
+interface MasterLeaseFields {
+ accountId?: string; role?: string; takeover?: boolean; takeoverProof?: string;
+ lastEpoch?: number; heartbeatSeq?: number; masterEpoch?: number; leaseTtlMs?: number; serverRemainingMs?: number;
+}
+
 /**
  * Maximum allowed relay frame size in UTF-8 bytes (1 MiB).
  */
@@ -318,7 +326,7 @@ export interface BridgeChallengeFrame {
 	ts: number;
 }
 
-export interface BridgeRegisterFrame {
+export interface BridgeRegisterFrame extends MasterLeaseFields {
 	type: "bridge_register";
 	bridgeId: string;
 	pairingCodeHash: string;
@@ -331,7 +339,7 @@ export interface BridgeRegisterFrame {
 	ts?: number;
 }
 
-export interface BridgeRegisteredFrame {
+export interface BridgeRegisteredFrame extends MasterLeaseFields {
 	type: "bridge_registered";
 	bridgeId: string;
 	sessionId: string;
@@ -407,7 +415,7 @@ export interface ChatAbortFrame {
 
 export type RpcBodyEncoding = "json" | "base64" | "chunked";
 
-export interface RpcRequestFrame {
+export interface RpcRequestFrame extends MasterLeaseFields {
 	type: "rpc_request";
 	requestId: string;
 	token: string;
@@ -419,7 +427,7 @@ export interface RpcRequestFrame {
 	stream?: boolean;
 }
 
-export interface RpcRequestChunkFrame {
+export interface RpcRequestChunkFrame extends MasterLeaseFields {
 	type: "rpc_request_chunk";
 	requestId: string;
 	request_id: string;
@@ -430,7 +438,7 @@ export interface RpcRequestChunkFrame {
 	sha256?: string;
 }
 
-export interface RpcResponseFrame {
+export interface RpcResponseFrame extends MasterLeaseFields {
 	type: "rpc_response";
 	requestId: string;
 	status: number;
@@ -439,7 +447,7 @@ export interface RpcResponseFrame {
 	bodyEncoding?: RpcBodyEncoding;
 }
 
-export interface RpcResponseChunkFrame {
+export interface RpcResponseChunkFrame extends MasterLeaseFields {
 	type: "rpc_response_chunk";
 	requestId: string;
 	request_id: string;
@@ -458,14 +466,14 @@ export type RpcStreamEventType =
 	| "done"
 	| "error";
 
-export interface RpcChunkFrame {
+export interface RpcChunkFrame extends MasterLeaseFields {
 	type: "rpc_chunk";
 	requestId: string;
 	event: RpcStreamEventType;
 	data: unknown;
 }
 
-export interface RpcAbortFrame {
+export interface RpcAbortFrame extends MasterLeaseFields {
 	type: "rpc_abort";
 	requestId: string;
 	token: string;
