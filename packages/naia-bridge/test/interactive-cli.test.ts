@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { spawnSync } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -14,6 +15,57 @@ async function consoleConfig() {
 }
 function tty() { const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: ReturnType<typeof vi.fn> }; input.isTTY = true; input.setRawMode = vi.fn(); return input; }
 describe("interactive CLI", () => {
+ it("discards partial lines during pull with TERM=dumb", async () => {
+  const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; });
+  let finishPull!: () => void; const save = vi.fn(); const quit = vi.fn();
+  const pull = vi.fn(() => new Promise<{ ok: boolean; exitCode: number | null; canceled: boolean }>((resolve) => { finishPull = () => resolve({ ok: true, exitCode: 0, canceled: false }); }));
+  const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "dumb" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", onQuit: quit, saveConfig: save, detectGpus: async () => [], discoverProviders: async () => [], pull });
+  try {
+   input.write("m\n"); await vi.waitFor(() => expect(text).toContain("Model number")); input.write("1\n");
+   await vi.waitFor(() => expect(text).toContain("Download now?")); input.write("y\n"); await vi.waitFor(() => expect(pull).toHaveBeenCalled());
+   input.write("y"); finishPull(); await vi.waitFor(() => expect(text).toContain("Save configuration?")); input.write("\n");
+   await new Promise((resolve) => setTimeout(resolve, 50)); expect(save).not.toHaveBeenCalled(); input.write("q\n"); await handle.done; expect(quit).toHaveBeenCalledOnce();
+  } finally { handle.dispose(); }
+ });
+ it("drains real Linux PTY input during pull and exits naturally", async () => {
+  if (process.platform !== "linux" || spawnSync("python3", ["--version"]).error) { console.log("Skipping real PTY test: Linux or python3 unavailable"); return; }
+  const config = await consoleConfig();
+  const js = `import { startLiveConsole } from './dist/interactive-cli.js';
+const h = startLiveConsole({ config: ${JSON.stringify(config)}, configPath:'x', stateDir:'x', baseUrl:'x', version:'1', updateRuntimeConfig:()=>{}, pairingStore:{generateCode:()=>({code:'CODE2',expiresAt:0})}, pairingCode:'CODE1', connectUrl:'x', onQuit:()=>console.log('[QUIT]'), saveConfig:async()=>console.log('[SAVE]'), detectGpus:async()=>[], discoverProviders:async()=>[], probeVoice:async()=>({reachable:false,ttsReady:false,url:''}), pull:async()=>{console.log('[PULL_STARTED]'); await new Promise(r=>setTimeout(r,500)); return {ok:true,exitCode:0,canceled:false};} });
+await h.done;`;
+  const python = `import os, pty, subprocess, select, time, sys
+master, slave = pty.openpty()
+env = dict(os.environ, TERM='xterm')
+p = subprocess.Popen(['node', '--input-type=module', '-e', sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, env=env)
+os.close(slave)
+buf = b''
+def wait_for(s):
+ global buf
+ end = time.monotonic() + 8
+ while s not in buf and time.monotonic() < end:
+  if select.select([master], [], [], 0.1)[0]:
+   try: buf += os.read(master, 65536)
+   except OSError: break
+ if s not in buf: raise AssertionError('missing '+repr(s)+' output='+repr(buf))
+ buf = buf.split(s, 1)[1]
+def send(s): os.write(master, s)
+try:
+ wait_for(b'[q] Quit'); send(b'p'); wait_for(b'New pairing code'); send(b'n\\n'); wait_for(b'CODE2')
+ send(b'h'); wait_for(b'Keys: s status'); send(b's'); wait_for(b'host:')
+ send(b'm'); wait_for(b'Model number'); send(b'1\\n'); wait_for(b'Download now?'); send(b'y\\n')
+ wait_for(b'[PULL_STARTED]'); send(b'y\\n'); wait_for(b'Save configuration? [y/N] ')
+ time.sleep(0.2)
+ if select.select([master], [], [], 0)[0]: buf += os.read(master, 65536)
+ assert b'[SAVE]' not in buf, repr(buf)
+ send(b'n\\n'); time.sleep(0.2); send(b'q'); wait_for(b'[QUIT]')
+ p.wait(timeout=4)
+ assert p.returncode == 0 and b'[SAVE]' not in buf, repr(buf)
+finally:
+ if p.poll() is None: p.kill(); p.wait()
+ os.close(master)`;
+  const result = spawnSync("python3", ["-c", python, js], { cwd: path.resolve(process.cwd()), encoding: "utf8", timeout: 20000 });
+  expect(result.error?.message ?? result.stderr).toBe(""); expect(result.status).toBe(0);
+ }, 25000);
  it("uses a safe voice default when the environment URL is non-loopback", async () => {
   const old = process.env.NAIA_LOCAL_VOICE_URL; process.env.NAIA_LOCAL_VOICE_URL = "http://192.168.1.50:8910";
   try {

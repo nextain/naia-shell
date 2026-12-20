@@ -71,7 +71,7 @@ export async function runSafeOllamaPull(tag: string, options: PullOptions = {}):
    if (options.signal?.aborted) result.canceled = true;
    else if (executable) result = await new Promise((resolve) => {
     let done = false; let canceled = false;
-    const child = (options.spawnImpl ?? spawn)(executable, args, { shell: false, windowsHide: true, stdio: "inherit" });
+    const child = (options.spawnImpl ?? spawn)(executable, args, { shell: false, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
     const finish = (exitCode: number | null) => { if (done) return; done = true; options.signal?.removeEventListener("abort", abort); resolve({ ok: !canceled && exitCode === 0, exitCode, canceled }); };
     const abort = () => { canceled = true; child.kill(); };
     child.once("error", () => finish(null)); child.once("close", (code) => finish(code));
@@ -197,7 +197,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  let rl = raw ? null : createInterface({ input: stdin, output, terminal: false });
  let config = { ...deps.config }; let pairingCode = deps.pairingCode; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
  let finish!: () => void; const done = new Promise<void>((resolve) => { finish = resolve; });
- const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (raw) stdin.setRawMode?.(false); rl?.close(); rl = null; finish(); };
+ const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (raw) stdin.setRawMode?.(false); stdin.pause?.(); rl?.close(); rl = null; finish(); };
  const withPausedRawMode = async <T>(fn: () => Promise<T>): Promise<T> => {
   const prevAsking = asking; asking = true;
   if (raw) { stdin.removeListener("keypress", keypress); stdin.setRawMode?.(false); }
@@ -243,9 +243,15 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
    case "m": {
     const [gpus, providers] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.discoverProviders ?? discoverLocalLlmProviders)({ probeTimeoutMs: 1200 }), [])]);
     const selectedModel = await chooseModel(ask, output, gpus, providers, { systemRamGb: os.totalmem() / 1024 ** 3, platform: process.platform, arch: process.arch }, (tag) => withPausedRawMode(async () => {
-     stdin.pause();
+     if (rl) { rl.removeListener("close", dispose); rl.removeListener("line", line); rl.close(); rl = null; }
+     const discard = () => {}; stdin.on("data", discard); stdin.resume?.();
      try { return await pullWithCancellation(tag, deps.pull ?? runSafeOllamaPull, (controller) => { activePull = controller; }, deps.onAuditEvent); }
-     finally { if (!stdin.destroyed && !stdin.readableEnded) { try { while (stdin.read() !== null) {} } catch { /* Input may have closed during pull. */ } } }
+     finally {
+      await new Promise<void>((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+      if (!stdin.destroyed && !stdin.readableEnded) { try { while (typeof stdin.read === "function" && stdin.read() !== null) {} } catch { /* Input may have closed during pull. */ } }
+      stdin.removeListener("data", discard);
+      if (!raw && !disposed) { rl = createInterface({ input: stdin, output, terminal: false }); rl.on("close", dispose); }
+     }
     }));
     if (selectedModel && !disposed) { await apply({ ...config, selectedModel, updatedAt: new Date().toISOString() }); if (!disposed) await save(); } break;
    }
