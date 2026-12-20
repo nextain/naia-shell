@@ -1020,7 +1020,7 @@ export async function createBridgeServer(
 			const listed = await listAdapterModels({
 				adapter: adapterParam as AdapterId,
 				endpoint: endpointParam,
-				allowLanOpenAi: options.allowLanOpenAi,
+				allowLanOpenAi: runtimeConfig.allowLanOpenAi,
 				resolveCliBin: options.resolveCliBin,
 				fetchImpl: options.fetchImpl,
 			});
@@ -3023,6 +3023,7 @@ export async function createBridgeServer(
 				}, graceMs + 2000);
 			});
 			const httpClosed = new Promise<void>((resolve) => server.close(() => resolve()));
+			server.closeIdleConnections?.();
 			relay?.stopAccepting();
 			const waitForWork = async (until: number) => {
 				while (hasWork() && Date.now() < until) {
@@ -3033,7 +3034,7 @@ export async function createBridgeServer(
 				await waitForWork(started + graceMs);
 				abortStragglers();
 				if (forcedAbort) await waitForWork(Math.min(Date.now() + 500, started + graceMs + 2000));
-				await Promise.race([relay?.close({ abortActive: false }) ?? Promise.resolve(), deadline]);
+				await Promise.race([relay?.close({ abortActive: false }).catch(() => {}) ?? Promise.resolve(), deadline]);
 				await Promise.race([httpClosed, deadline]);
 				if (options.leaseManager && options.leaseOwnerId) {
 					const status = options.leaseManager.getLeaseStatus({ selfOwnerId: options.leaseOwnerId });
@@ -3041,7 +3042,7 @@ export async function createBridgeServer(
 						await Promise.race([options.leaseManager.releaseLease({ ownerId: options.leaseOwnerId }).catch(() => {}), deadline]);
 					}
 				}
-				await Promise.race([auditLogger.flush(), deadline]);
+				await Promise.race([auditLogger.flush().catch(() => {}), deadline]);
 				return { forcedAbort };
 			} finally {
 				clearTimeout(deadlineTimer!);
