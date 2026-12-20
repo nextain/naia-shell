@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import vm from "node:vm";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,8 @@ it("serves only dashboard assets with control-plane security headers", async () 
    const r = await request(url); expect(r.status).toBe(200); expect(r.headers["content-type"]).toBe(type); expect(r.headers["content-security-policy"]).toContain("default-src 'none'"); expect(r.headers["content-security-policy"]).toContain("script-src 'self'"); expect(r.headers["x-frame-options"]).toBe("DENY"); expect(r.headers["x-content-type-options"]).toBe("nosniff"); expect(r.headers["referrer-policy"]).toBe("no-referrer"); expect(r.headers["cache-control"]).toBe("no-cache");
   }
   expect(await request("/ui", "HEAD")).toMatchObject({ status: 200, body: "" });
-  expect(await request("/favicon.ico")).toMatchObject({ status: 204, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" }, body: "" });
+  for (const method of ["GET", "HEAD"]) expect(await request("/favicon.ico", method, { host: `127.0.0.1:${server.port}` })).toMatchObject({ status: 204, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" }, body: "" });
+  expect(await request("/favicon.ico", "GET", { host: `evil.example:${server.port}` })).toMatchObject({ status: 403, body: expect.stringContaining("invalid_host") });
   expect((await request("/ui")).body).toContain('<link rel="icon" href="/ui/brand-logo.svg" type="image/svg+xml">');
   for (const url of ["/ui/../package.json", "/ui/%2e%2e/package.json", "/ui/unknown.js"]) expect((await request(url)).status).toBe(404);
   expect((await request("/ui", "POST")).status).toBe(405);
@@ -27,6 +29,21 @@ it("serves only dashboard assets with control-plane security headers", async () 
   expect(await request("/ui", "GET", { authorization: "Bearer redacted" })).toMatchObject({ status: 403, body: expect.stringContaining("wrong_auth_plane") });
   expect(await request("/ui", "GET", { host: "evil.example:3940" })).toMatchObject({ status: 403, body: expect.stringContaining("invalid_host") });
  } finally { await server.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+it("renders drift and per-model installation status as readable labels", async () => {
+ const source = await readFile(path.resolve("ui/app.js"), "utf8");
+ const overview = source.split("\n").find(line => line.startsWith("function overview()"))!;
+ const models = source.split("\n").find(line => line.startsWith("async function models()"))!;
+ const rendered: string[] = [];
+ const node = { append: () => {} };
+ const context = { status: { mode: "daemon", version: "1", configDrift: { hasDrift: true, fields: [{ field: "voiceEnabled", reason: "unsaved_runtime" }, { field: "port", reason: "restart_required" }, "legacy", {}] }, runningConfig: {} }, location: { port: "3940" }, card: (_title: string, text?: string) => { if (text) rendered.push(text); return node; }, el: (_tag: string, text: string) => { rendered.push(text); return node; }, button: () => {}, shutdown: () => {}, api: async () => ({ json: async () => ({ models: [{ id: "first" }, { id: "second" }, { id: "third" }], installStatus: [{ id: "second", installed: false }, { id: "first", installed: true }] }) }) };
+ await vm.runInNewContext(`${overview}\n${models}\noverview(); models()`, context);
+ const text = rendered.join("\n");
+ expect(text).toContain("voiceEnabled (unsaved runtime), port (restart required), legacy");
+ expect(text).not.toContain("[object Object]");
+ expect(text).toContain("first · Installed"); expect(text).toContain("second · Not installed"); expect(text).toContain("third · Status unknown");
+ expect(text).not.toContain('"installed"');
 });
 
 it("opens a live daemon dashboard with a single-use bootstrap session", async () => {

@@ -612,7 +612,15 @@ export async function createBridgeServer(
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const reqId = crypto.randomUUID();
 		res.setHeader("X-Request-Id", reqId);
-		if (controlApi && req.method === "GET" && req.url === "/favicon.ico") {
+		if (controlApi && (req.method === "GET" || req.method === "HEAD") && req.url === "/favicon.ico") {
+			if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) {
+				sendJson(res, 403, { error: "loopback_only" });
+				return;
+			}
+			if (!validateHostHeader(req.headers.host, "127.0.0.1", actualPort)) {
+				sendJson(res, 403, { error: "invalid_host" });
+				return;
+			}
 			res.writeHead(204, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
 			res.end();
 			return;
