@@ -44,7 +44,11 @@ export class FileMasterEpochStore implements MasterEpochStore {
   Object.defineProperty(data, id, { value: epoch, enumerable: true, configurable: true, writable: true });
   fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
   const tmp = `${this.filePath}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
-  try { fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: "wx" }); fs.renameSync(tmp, this.filePath); } finally { fs.rmSync(tmp, { force: true }); }
+  try {
+   const fd = fs.openSync(tmp, "wx", 0o600);
+   try { fs.writeSync(fd, JSON.stringify(data)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+   fs.renameSync(tmp, this.filePath);
+  } finally { fs.rmSync(tmp, { force: true }); }
  }
 }
 type Register = { accountId: string; bridgeId: string; role: string; takeover?: boolean; takeoverProof?: string; lastEpoch?: number; heartbeatSeq?: number };
@@ -56,12 +60,14 @@ export class AccountMasterLeaseManager {
  }
  register(req: Register) {
   const old = this.leases.get(req.accountId); const epoch = this.store.getEpoch(req.accountId); const now = this.now();
+  if (req.role === "standby") return { ok: true as const, role: "standby" as const, currentEpoch: epoch, registeredFrame: { type: "bridge_registered" as const, accountId: req.accountId, role: "standby" as const, masterEpoch: epoch, ...(req.heartbeatSeq !== undefined ? { heartbeatSeq: req.heartbeatSeq } : {}) } };
+  if (req.role !== "master") return { ok: false as const, code: "invalid_role" };
   if (req.takeover && this.verify && !this.verify(req)) return { ok: false as const, code: "invalid_takeover_proof" };
-  if (old && old.activeBridgeId !== req.bridgeId && now < old.lastHeartbeatAt + old.leaseTtlMs) return { ok: false as const, code: req.takeover ? "master_lease_unexpired" : "master_already_active" };
   if (req.lastEpoch !== undefined && req.lastEpoch < epoch && !req.takeover) return { ok: false as const, code: "higher_epoch_active", fenced: { type: "master_fenced" as const, currentEpoch: epoch, reason: "higher_epoch_active" } };
+  if (old && old.activeBridgeId !== req.bridgeId && now < old.lastHeartbeatAt + old.leaseTtlMs) return { ok: false as const, code: req.takeover ? "master_lease_unexpired" : "master_already_active" };
   const masterEpoch = epoch + 1; this.store.saveEpoch(req.accountId, masterEpoch);
   const lease: AccountMasterLease = { accountId: req.accountId, activeBridgeId: req.bridgeId, masterEpoch, lastHeartbeatAt: now, leaseTtlMs: this.ttl }; this.leases.set(req.accountId, lease);
-  return { ok: true as const, lease, previousBridgeId: old?.activeBridgeId, registeredFrame: { type: "bridge_registered" as const, masterEpoch, heartbeatSeq: req.heartbeatSeq ?? 0, leaseTtlMs: this.ttl, serverRemainingMs: this.ttl }, fencedFrame: old && old.activeBridgeId !== req.bridgeId ? { type: "master_fenced" as const, currentEpoch: masterEpoch, reason: "higher_epoch_active" } : undefined, changedFrame: { type: "master_changed" as const, accountId: req.accountId, bridgeId: req.bridgeId, masterEpoch } };
+  return { ok: true as const, lease, previousBridgeId: old?.activeBridgeId, registeredFrame: { type: "bridge_registered" as const, role: "master" as const, masterEpoch, heartbeatSeq: req.heartbeatSeq ?? 0, leaseTtlMs: this.ttl, serverRemainingMs: this.ttl }, fencedFrame: old && old.activeBridgeId !== req.bridgeId ? { type: "master_fenced" as const, currentEpoch: masterEpoch, reason: "higher_epoch_active" } : undefined, changedFrame: { type: "master_changed" as const, accountId: req.accountId, bridgeId: req.bridgeId, masterEpoch } };
  }
  heartbeat(req: MasterHeartbeatRequest) {
   const lease = this.leases.get(req.accountId); const now = this.now();
@@ -88,7 +94,8 @@ export class MasterLeaseClientTracker {
  }
  handleAck(ack: { heartbeatSeq: number; masterEpoch: number; serverRemainingMs: number; leaseTtlMs: number }) {
   const p = this.pending.get(ack.heartbeatSeq); if (!p || ack.heartbeatSeq <= this.lastAck || p.epoch !== ack.masterEpoch || ack.masterEpoch !== this.masterEpoch) return;
-  this.pending.delete(ack.heartbeatSeq); const grant = Math.max(0, Math.min(ack.leaseTtlMs, ack.serverRemainingMs) - MASTER_LEASE_SAFETY_MARGIN_MS); const mono = this.mono(); const wall = this.wall();
+  for (const seq of this.pending.keys()) if (seq <= ack.heartbeatSeq) this.pending.delete(seq);
+  const grant = Math.max(0, Math.min(ack.leaseTtlMs, ack.serverRemainingMs) - MASTER_LEASE_SAFETY_MARGIN_MS); const mono = this.mono(); const wall = this.wall();
   if (!Number.isFinite(grant) || p.mono + grant <= mono || p.wall + grant <= wall) { this.enterFenced("heartbeat_ack_expired_in_flight"); return; }
   this.monoDeadlineMs = p.mono + grant; this.wallDeadlineMs = p.wall + grant; if (this.state !== "active_master") { this.lastMono = mono; this.lastWall = wall; } this.state = "active_master"; this.fenceReason = undefined; this.lastAck = ack.heartbeatSeq;
  }
