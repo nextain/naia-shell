@@ -3,6 +3,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validateAdapterId } from "./adapter-registry.js";
 import { type AdapterId, type ChatMessage, validateSessionId } from "./adapters.js";
+import type { MasterHeartbeatAck, MasterFencedFrame, MasterChangedFrame, MasterReleaseFrame, MasterReleaseAckFrame } from "./master-lease.js";
+
+export interface MasterHeartbeatFrame {
+	type: "master_heartbeat";
+	accountId: string;
+	bridgeId: string;
+	heartbeatSeq: number;
+	masterEpoch: number;
+}
 
 export { DEFAULT_MASTER_LEASE_TTL_MS, MASTER_LEASE_RENEW_INTERVAL_MS, MASTER_LEASE_SAFETY_MARGIN_MS, SUSPEND_JUMP_THRESHOLD_MS } from "./master-lease.js";
 export type { AccountMasterLease, MasterHeartbeatRequest, MasterHeartbeatAck, MasterFencedFrame, MasterChangedFrame, MasterReleaseFrame, MasterReleaseAckFrame, MasterEpochStore, MasterLeaseClientState } from "./master-lease.js";
@@ -490,6 +499,12 @@ export interface PongFrame {
 }
 
 export type RelayFrame =
+	| MasterHeartbeatFrame
+	| MasterHeartbeatAck
+	| MasterFencedFrame
+	| MasterChangedFrame
+	| MasterReleaseFrame
+	| MasterReleaseAckFrame
 	| BridgeChallengeFrame
 	| BridgeRegisterFrame
 	| BridgeRegisteredFrame
@@ -917,8 +932,35 @@ export function parseRelayFrame(
 		};
 	}
 
+	const nonnegative = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+	const account = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 128;
+	const optional = (key: string, check: (v: unknown) => boolean) => obj[key] === undefined || check(obj[key]);
+	const leaseFields = (keys: string[]) => Object.fromEntries(keys.filter(k => obj[k] !== undefined).map(k => [k, obj[k]])) as MasterLeaseFields;
+	const validLeaseFields = (keys: string[]) => keys.every(k => optional(k, k === "accountId" ? account : k === "role" ? v => v === "master" || v === "standby" : k === "takeover" ? v => typeof v === "boolean" : k === "takeoverProof" ? v => typeof v === "string" && v.length <= 512 : nonnegative));
+	const invalidLease = () => ({ ok: false as const, code: "invalid_frame" as const, message: "Invalid master lease frame" });
+	const registerKeys = ["accountId", "role", "takeover", "takeoverProof", "lastEpoch", "heartbeatSeq"];
+	const registeredKeys = ["accountId", "role", "masterEpoch", "heartbeatSeq", "leaseTtlMs", "serverRemainingMs"];
 	const type = obj.type;
 	switch (type) {
+		case "master_heartbeat":
+		case "master_release":
+		case "master_changed": {
+			if (!account(obj.accountId) || !validateBridgeId(obj.bridgeId) || !nonnegative(obj.masterEpoch) || (type === "master_heartbeat" && !nonnegative(obj.heartbeatSeq))) return invalidLease();
+			if (type === "master_heartbeat") return { ok: true, frame: { type, accountId: obj.accountId, bridgeId: obj.bridgeId, masterEpoch: obj.masterEpoch, heartbeatSeq: obj.heartbeatSeq as number } };
+			return { ok: true, frame: { type, accountId: obj.accountId, bridgeId: obj.bridgeId, masterEpoch: obj.masterEpoch } };
+		}
+		case "heartbeat_ack": {
+			if (!nonnegative(obj.heartbeatSeq) || !nonnegative(obj.masterEpoch) || !nonnegative(obj.leaseTtlMs) || !nonnegative(obj.serverRemainingMs)) return invalidLease();
+			return { ok: true, frame: { type, heartbeatSeq: obj.heartbeatSeq, masterEpoch: obj.masterEpoch, leaseTtlMs: obj.leaseTtlMs, serverRemainingMs: obj.serverRemainingMs } };
+		}
+		case "master_fenced": {
+			if (!nonnegative(obj.currentEpoch) || !isNonEmptyString(obj.reason)) return invalidLease();
+			return { ok: true, frame: { type, currentEpoch: obj.currentEpoch, reason: obj.reason } };
+		}
+		case "master_release_ack": {
+			if (!nonnegative(obj.masterEpoch)) return invalidLease();
+			return { ok: true, frame: { type, masterEpoch: obj.masterEpoch } };
+		}
 		case "bridge_challenge": {
 			if (
 				typeof obj.nonce !== "string" ||
@@ -943,6 +985,7 @@ export function parseRelayFrame(
 		}
 
 		case "bridge_register": {
+			if (!validLeaseFields(registerKeys)) return invalidLease();
 			const hasAlg = obj.pairingCodeHashAlg !== undefined;
 			if (hasAlg && !isSupportedPairingCodeHashAlg(obj.pairingCodeHashAlg)) {
 				return {
@@ -1001,6 +1044,7 @@ export function parseRelayFrame(
 					pairingCodeHash: obj.pairingCodeHash,
 					...(declaredAlg !== undefined ? { pairingCodeHashAlg: declaredAlg } : {}),
 					protocolVersion: 1,
+					...leaseFields(registerKeys),
 					...(obj.publicKey !== undefined ? { publicKey: obj.publicKey } : {}),
 					...(obj.signature !== undefined ? { signature: obj.signature } : {}),
 					...(obj.signatureAlg !== undefined
@@ -1013,6 +1057,7 @@ export function parseRelayFrame(
 		}
 
 		case "bridge_registered": {
+			if (!validLeaseFields(registeredKeys)) return invalidLease();
 			if (!validateBridgeId(obj.bridgeId) || !isNonEmptyString(obj.sessionId)) {
 				return {
 					ok: false,
@@ -1026,6 +1071,7 @@ export function parseRelayFrame(
 					type: "bridge_registered",
 					bridgeId: obj.bridgeId,
 					sessionId: obj.sessionId,
+					...leaseFields(registeredKeys),
 				},
 			};
 		}

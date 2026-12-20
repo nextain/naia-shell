@@ -14,6 +14,7 @@ import {
 	verifyBridgeChallengeSignature,
 } from "./relay-protocol.js";
 import { validateOriginHeader } from "./security.js";
+import { AccountMasterLeaseManager, type MasterEpochStore } from "./master-lease.js";
 
 const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -34,6 +35,11 @@ const DEFAULT_PING_INTERVAL_MS = 30_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 
 export interface RelayServerOptions {
+	masterLeaseManager?: AccountMasterLeaseManager;
+	masterLeaseTtlMs?: number;
+	masterEpochStore?: MasterEpochStore;
+	verifyTakeoverProof?: (request: { accountId: string; bridgeId: string; role: string; takeover?: boolean; takeoverProof?: string; lastEpoch?: number; heartbeatSeq?: number }) => boolean;
+	nowMonoMs?: () => number;
 	host?: string;
 	port?: number;
 	extraAllowedOrigins?: string[];
@@ -351,6 +357,9 @@ class WsConnection {
 }
 
 interface BridgeEntry {
+	accountId?: string;
+	role?: string;
+	masterEpoch?: number;
 	bridgeId: string;
 	sessionId: string;
 	conn: WsConnection;
@@ -412,6 +421,7 @@ export async function createRelayServer(
 	const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
 	const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 	const nowFn = options.now ?? (() => Date.now());
+	const leaseManager = options.masterLeaseManager ?? new AccountMasterLeaseManager({ nowMonoMs: options.nowMonoMs, leaseTtlMs: options.masterLeaseTtlMs, epochStore: options.masterEpochStore, verifyTakeoverProof: options.verifyTakeoverProof });
 
 	// Ephemeral in-memory routing and security tables only (zero disk persistence)
 	const bridges = new Map<string, BridgeEntry>();
@@ -708,6 +718,18 @@ export async function createRelayServer(
 							return;
 						}
 
+						const reg = frame.accountId === undefined ? undefined : leaseManager.register({ accountId: frame.accountId, bridgeId, role: frame.role ?? "master", takeover: frame.takeover, takeoverProof: frame.takeoverProof, lastEpoch: frame.lastEpoch, heartbeatSeq: frame.heartbeatSeq });
+						if (reg && !reg.ok) {
+							if ("fenced" in reg && reg.fenced) conn.sendJson(reg.fenced);
+							else conn.sendJson({ type: "chat_error", requestId: "register", code: reg.code, message: reg.code });
+							conn.close(1008, reg.code);
+							return;
+						}
+						if (reg && "fencedFrame" in reg && reg.fencedFrame && reg.previousBridgeId) {
+							const previous = bridges.get(reg.previousBridgeId);
+							if (previous && previous.conn !== conn) { previous.conn.sendJson(reg.fencedFrame); previous.conn.close(1008, "higher_epoch_active"); }
+						}
+						if (reg) { entry.accountId = frame.accountId; entry.role = reg.registeredFrame.role; entry.masterEpoch = reg.registeredFrame.masterEpoch; }
 						// Authenticated owner verified: pin owner and register/replace safely
 						bridgeOwners.set(bridgeId, frame.publicKey);
 						const hashAlg: PairingCodeHashAlg =
@@ -733,10 +755,14 @@ export async function createRelayServer(
 						entry.registered = true;
 						bridges.set(bridgeId, entry);
 						conn.sendJson({
-							type: "bridge_registered",
 							bridgeId,
 							sessionId,
+							...(reg ? { ...reg.registeredFrame, accountId: frame.accountId } : {}),
+							type: "bridge_registered",
 						});
+						if (reg && "changedFrame" in reg && reg.changedFrame) {
+							for (const other of bridges.values()) if (other !== entry && other.accountId === entry.accountId) other.conn.sendJson(reg.changedFrame);
+						}
 						return;
 					}
 
@@ -750,6 +776,19 @@ export async function createRelayServer(
 						return;
 					}
 
+					if (frame.type === "master_heartbeat" || frame.type === "master_release") {
+						if (frame.bridgeId !== bridgeId || !entry.accountId || frame.accountId !== entry.accountId) { conn.close(1008, "lease_identity_mismatch"); return; }
+						if (frame.type === "master_heartbeat") {
+							const result = leaseManager.heartbeat(frame);
+							if (result.ok) conn.sendJson(result.ack);
+							else { conn.sendJson(result.fenced); conn.close(1008, "stale_master_epoch"); }
+						} else {
+							const result = leaseManager.release(frame);
+							if (result.ok) { entry.masterEpoch = undefined; conn.sendJson(result.ack); }
+							else conn.sendJson({ type: "chat_error", requestId: "release", code: "stale_master_epoch", message: "stale_master_epoch" });
+						}
+						return;
+					}
 					if (frame.type === "bridge_pairing_update") {
 						const hashAlg: PairingCodeHashAlg =
 							frame.pairingCodeHashAlg ??

@@ -103,6 +103,7 @@ export const BRIDGE_CAPABILITIES = [
 	"local_exec",
 	"local_llm",
 	"local_browser",
+	"master_bridge",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
