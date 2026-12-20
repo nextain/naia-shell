@@ -12,12 +12,28 @@ import type { BridgeConfigV1 } from "../src/config.js";
 import * as hardware from "../src/local-hardware.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createServiceManager } from "../src/service.js";
 
 const config = (): BridgeConfigV1 => ({ version: 1, host: "127.0.0.1", port: 0, allowNonLoopbackBind: false, workspaceAllow: [path.join(os.tmpdir(), "workspace")], sshAllow: [], originAllow: [], requireApproval: true, allowAutoApprove: false, allowExec: false, allowBrowser: false, allowBrowserLoopbackPorts: [], allowLanOpenAi: false, voiceEnabled: true, allowLanVoice: false, relayEnabled: false, appUrl: "https://www.naia.land/app", autoOpenBrowser: false, updatedAt: "2026-12-20T00:00:00Z" });
 const dirs: string[] = []; const handles: BridgeServerHandle[] = [];
 afterEach(async () => { await Promise.all(handles.splice(0).map(h => h.close())); await Promise.all(dirs.splice(0).map(d => fs.rm(d, { recursive: true, force: true }))); });
 
 describe("loopback control API", () => {
+ it("wires a real service manager and validates action options", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-service-")); dirs.push(dir);
+  const execFile = vi.fn(async () => ({ stdout: "" }));
+  const manager = createServiceManager({ platform: "linux", homeDir: dir, xdgConfigHome: path.join(dir, "xdg"), stateDir: path.join(dir, "state"), currentVersion: "1", execFile });
+  const handle = await createBridgeServer({ stateDir: dir, port: 0, controlToken: "s", controlApiOptions: { config: config(), configPath: path.join(dir, "config.json"), serviceManager: manager } }); handles.push(handle);
+  const base = `http://127.0.0.1:${handle.port}/v1/control`; const headers = { "x-naia-control-token": "s" };
+  const get = async (route: string) => (await fetch(base + route, { headers })).json();
+  const expected = { platform: "linux", backend: "systemd-user", serviceName: "naia-bridge.service", installed: false, autostartEnabled: false, running: false, daemonReachable: false, currentVersion: "1", versionMismatch: false, warnings: [] };
+  expect((await get("/status")).service).toMatchObject(expected); expect(await get("/service")).toMatchObject(expected);
+  execFile.mockClear();
+  const post = (body: unknown) => fetch(base + "/service", { method: "POST", headers, body: JSON.stringify(body) });
+  const response = await post({ action: "install", printOnly: true, enable: true, start: true }); expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ printed: true, definitionContent: expect.stringContaining("--service-mode"), commands: expect.any(Array) });
+  expect(execFile).not.toHaveBeenCalled(); await expect(fs.access(path.join(dir, "xdg"))).rejects.toThrow(); await expect(fs.access(path.join(dir, "state"))).rejects.toThrow();
+  for (const body of [{ action: "bogus" }, ...["enable", "start", "printOnly", "purge"].map(k => ({ action: "install", [k]: "yes" }))]) { const r = await post(body); expect(r.status).toBe(400); expect(await r.json()).toEqual({ error: "invalid_action" }); }
+ });
  it("enforces auth and exercises control routes over HTTP", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-api-")); dirs.push(dir);
   const child = Object.assign(new EventEmitter(), { kill: vi.fn() }) as unknown as ChildProcess;
@@ -92,7 +108,7 @@ describe("loopback control API", () => {
    expect((await (await fetch(url + "/config", { headers })).json()).driftFields).toEqual([]);
   } finally { probe.mockRestore(); }
  }, 20000);
- it.each([["--service-mode", "service"], ["--daemon-worker", "background"]])("reports daemon runtime mode for %s", async (flag, expected) => {
+ it.each([["--service-mode", "service"], ["--daemon-worker", "background"], ["", "foreground"]])("reports daemon runtime mode for %s", async (flag, expected) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-mode-")); dirs.push(dir);
   const entry = fileURLToPath(new URL("../bin/naia-bridge.mjs", import.meta.url));
   const child = spawn(process.execPath, [entry, "start", ...(flag ? [flag] : []), "--state-dir", dir, "--port", "0", "--no-open", "--no-interactive"], { stdio: "ignore", env: { ...process.env, NAIA_BRIDGE_SERVICE_MODE: "0" } });

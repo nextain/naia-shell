@@ -9,6 +9,7 @@ import {
 	BRIDGE_VERSION,
 	buildBridgeConnectUrl,
 	createBridgeServer,
+	createServiceManager,
 	createFileMemoryStore,
 	createRelayBridgeClient,
 	createTurnMemoryHooks,
@@ -34,6 +35,8 @@ export function formatHelpText() {
 	return [
 		"Usage: naia-bridge [start|stop|restart|status|logs|setup] [options]",
 		"  setup                                Run interactive setup",
+		"  service <install|uninstall|enable|disable|start|stop|status> Manage OS service",
+		"  --print / --enable / --start / --purge Service action options",
 		"  --background                         Start a detached daemon",
 		"  --service-mode / --daemon-worker     Run as a managed process",
 		"  --force / --timeout-ms <n>           Stop escalation and timeout",
@@ -83,7 +86,7 @@ export function parseArgs(argv, env = process.env) {
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
 	const opts = {
-		subcommand: ["start", "setup", "stop", "status", "restart", "logs"].includes(argv[0]) ? argv[0] : "",
+		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service"].includes(argv[0]) ? argv[0] : "",
 		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
 		hasExplicitRuntimeFlags: false, explicitFlags: {}, envOverrides: {},
 		help: false, daemonWorker: false, serviceMode: false, background: false, force: false, json: false, follow: false, noDaemonLock: false, timeoutMs: 10000, lines: 50,
@@ -113,7 +116,11 @@ export function parseArgs(argv, env = process.env) {
 
 	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
 	let appUrlExplicit = false;
-	const startIndex = opts.subcommand ? 1 : 0;
+	if (opts.subcommand === "service") {
+		opts.serviceAction = argv[1];
+		if (!["install", "uninstall", "enable", "disable", "start", "stop", "status"].includes(opts.serviceAction) && !argv.includes("--help") && !argv.includes("-h")) throw new Error("Usage: naia-bridge service <install|uninstall|enable|disable|start|stop|status>");
+	}
+	const startIndex = opts.subcommand === "service" && opts.serviceAction && !opts.serviceAction.startsWith("-") ? 2 : opts.subcommand ? 1 : 0;
 	const fields = { "--host": "host", "--port": "port", "--workspace-allow": "workspaceAllow", "--ssh-allow": "sshAllow", "--origin-allow": "originAllow", "--allow-lan-openai": "allowLanOpenAi", "--allow-lan-voice": "allowLanVoice", "--allow-non-loopback-bind": "allowNonLoopbackBind", "--require-approval": "requireApproval", "--no-require-approval": "requireApproval", "--allow-auto-approve": "allowAutoApprove", "--allow-exec": "allowExec", "--allow-browser": "allowBrowser", "--allow-browser-loopback-ports": "allowBrowserLoopbackPorts", "--browser-cdp-url": "browserCdpUrl", "--app-url": "appUrl", "--relay-url": "relayUrl", "--adapters-config": "adaptersConfig", "--open": "autoOpenBrowser", "--no-open": "autoOpenBrowser" };
 	for (let i = startIndex; i < argv.length; i++) {
 		const arg = argv[i];
@@ -127,6 +134,10 @@ export function parseArgs(argv, env = process.env) {
 		}
 		if (!["--interactive", "--no-interactive", "--config", "-h", "--help"].includes(arg)) opts.hasExplicitRuntimeFlags = true;
 		switch (arg) {
+			case "--print": opts.printOnly = true; break;
+			case "--enable": opts.enable = true; break;
+			case "--start": opts.start = true; break;
+			case "--purge": opts.purge = true; break;
 			case "--daemon-worker": opts.daemonWorker = true; break;
 			case "--service-mode": opts.serviceMode = true; break;
 			case "--background": opts.background = true; break;
@@ -299,11 +310,25 @@ export function parseArgs(argv, env = process.env) {
 
 let daemonLock;
 let daemonInstance;
+function buildServiceManager(opts) {
+	return createServiceManager({ nodeExecPath: process.execPath, bridgeEntryPath: fileURLToPath(import.meta.url), stateDir: opts.stateDir, configPath: opts.configPath ? path.resolve(opts.configPath) : undefined, dev: opts.dev, currentVersion: BRIDGE_VERSION, resolveRealPath: true, probeDaemonReachable: async () => {
+		try { const s = await status(opts.stateDir); if (!s.running) return false; if (!s.host || !s.port) return true; return (await fetch(`http://${probeHostForUrl(s.host)}:${s.port}/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
+	} });
+}
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
 	if (opts.help) {
 		process.stdout.write(formatHelpText());
 		return;
+	}
+	if (opts.subcommand === "service") {
+		const svc = buildServiceManager(opts);
+		if (opts.serviceAction === "status") { const s = await svc.status(); console.log(opts.json ? JSON.stringify(s) : JSON.stringify(s, null, 2)); return; }
+		const res = await svc.runAction(opts.serviceAction, { printOnly: opts.printOnly, enable: opts.enable, start: opts.start, purge: opts.purge });
+		if (opts.json) console.log(JSON.stringify(res));
+		else if (opts.printOnly) { if (res.definitionContent) console.log(res.definitionContent); for (const c of res.commands) console.log([c.file, ...c.args].map(x => JSON.stringify(x)).join(" ")); }
+		else console.log(JSON.stringify({ action: res.action, backend: res.backend, definitionPath: res.definitionPath, ok: res.ok, error: res.error }, null, 2));
+		if (!res.ok) { if (!opts.json) console.error(res.error); process.exitCode = 1; } return;
 	}
 	const managed = isManagedBackgroundMode(opts, process.env);
 	if (opts.subcommand === "status") { const s = await status(opts.stateDir); console.log(opts.json ? JSON.stringify(publicStatus(s)) : JSON.stringify(publicStatus(s), null, 2)); process.exitCode = s.running ? 0 : 3; return; }
@@ -372,7 +397,7 @@ async function main() {
 	const runtimeMode = opts.serviceMode || process.env.NAIA_BRIDGE_SERVICE_MODE === "1" ? "service" : opts.daemonWorker ? "background" : "foreground";
 	const handle = await createBridgeServer({
 		controlToken,
-		...(controlToken ? { controlApiOptions: { config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode: runtimeMode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
+		...(controlToken ? { controlApiOptions: { serviceManager: buildServiceManager(opts), config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode: runtimeMode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
 		host: opts.host,
 		port: opts.port,
 		initialSelectedModel: effective.selectedModel?.id,

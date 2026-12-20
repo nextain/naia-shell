@@ -51,7 +51,7 @@ describe('service actions', () => {
   const calls: string[] = [];
   const { manager } = await setup('darwin', { execFile: async (_file,args) => { calls.push(args[0]); if (args[0] === 'print') throw Error('not loaded'); return { stdout: args[0] === 'print-disabled' ? `"land.naia.bridge" => ${disabled}` : '' }; } });
   await manager.runAction('install'); await manager.runAction('start');
-  expect(calls.indexOf('bootstrap')).toBeLessThan(calls.indexOf('kickstart'));
+  expect(calls.indexOf('bootstrap')).toBeGreaterThanOrEqual(0); expect(calls.indexOf('bootstrap')).toBeLessThan(calls.indexOf('kickstart'));
   expect((await manager.status()).autostartEnabled).toBe(false);
  });
  it('isolates Windows backends and reads only the CSV status column', async () => {
@@ -62,6 +62,15 @@ describe('service actions', () => {
   expect((await manager.runAction('install',{printOnly:true})).definitionPath).toBeNull();
   expect(await manager.status()).toMatchObject({ backend:'schtasks', definitionPath:null, running:false, autostartEnabled:false });
   expect(home).toBeTruthy();
+ });
+ it('defaults both Windows backends to disabled and reports renamed paths', async () => {
+  let disabled = false;
+  const task = await setup('win32', { execFile: async (_file,args) => { if (args.includes('/DISABLE')) disabled = true; if (args.includes('/XML') && args[0] === '/Query') return { stdout: `<Enabled>${!disabled}</Enabled>` }; return { stdout: '' }; } });
+  await task.manager.runAction('install'); expect((await task.manager.status()).autostartEnabled).toBe(false);
+  const fallback = await setup('win32', { execFile: async () => { throw Error('access denied'); } });
+  const installed = await fallback.manager.runAction('install'); expect((await fallback.manager.status()).autostartEnabled).toBe(false);
+  const enabled = await fallback.manager.runAction('enable'); expect(enabled.definitionPath).toBe(installed.definitionPath!.replace(/\.disabled$/, ''));
+  const result = await fallback.manager.runAction('disable'); expect(result.definitionPath).toBe(installed.definitionPath);
  });
  it.each(['linux','darwin','win32'] as const)('prints %s without writes or calls', async platform => { const { manager, execFile, options } = await setup(platform); const result = await manager.runAction('install',{printOnly:true,enable:true,start:true}); expect(result.printed).toBe(true); expect(result.commands.length).toBeGreaterThan(0); expect(execFile).not.toHaveBeenCalled(); expect(existsSync(options.stateDir)).toBe(false); });
  it.each(['linux','darwin'] as const)('installs and reports %s using argv calls', async platform => { const { manager, execFile } = await setup(platform); const result = await manager.runAction('install'); expect(result.ok).toBe(true); expect(await readFile(result.definitionPath!, 'utf8')).toContain('--service-mode'); expect(execFile.mock.calls.every(c => c[2].shell === false)).toBe(true); const s = await manager.status(); expect(s.installed).toBe(true); expect(s.installedVersion).toBe('1.0'); expect(s.execPathMissing).toBe(true); });
