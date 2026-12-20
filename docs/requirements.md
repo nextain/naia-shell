@@ -2427,7 +2427,7 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | FR-BRIDGE-V2.2 | Ollama 설치 여부 오버레이와 `GET /v1/hardware` 추천 정보를 기존 호출에 하위 호환되도록 확장한다. | UC-BRIDGE-V2-CONSOLE-20261220 | `d6fea81f3` | Done |
 | FR-BRIDGE-V2.3 | 비비밀 설정을 원자적으로 `0o600` 권한으로 저장하고 비대화형 실행에서 주변 설정을 격리한다. | UC-BRIDGE-V2-CONSOLE-20261220 | `784ea2f2a` | Done |
 | FR-BRIDGE-V2.4 | 릴레이 드레인 중 새 요청에 재시도 가능한 응답을 제공하고 `selectedModel`을 두 추론 경로에 실시간 반영하며 `drainAndClose()`로 안전 종료한다. | UC-BRIDGE-V2-CONSOLE-20261220 | `f76eea38c` / `0c584be06` / `166ea3bc9` | Done |
-| FR-BRIDGE-V2.5 | TTY 모드를 판별하고 5단계 설정 마법사, 라이브 콘솔 `[s][m][c][r][v][p][h][q]`, 미리보기와 확인 후 `shell: false`로 실행하는 `ollama pull`을 제공한다. | UC-BRIDGE-V2-CONSOLE-20261220 | S5a/S5b | Planned |
+| FR-BRIDGE-V2.5 | TTY 모드를 판별하고 5단계 설정 마법사, 라이브 콘솔 `[s][m][c][r][v][p][h][q]`, 미리보기와 확인 후 `shell: false`로 실행하는 `ollama pull`을 제공한다. | UC-BRIDGE-V2-CONSOLE-20261220 | S5a (`51be17d6a`) / S5b (this commit) | Done |
 | FR-BRIDGE-V2.6 | 데몬에 OS별 단일 고정 락과 stdin EOF 비활성·`SIGHUP` 무시 서비스 모드 및 OS 자동 시작을 제공한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P1/P3 | Planned |
 | FR-BRIDGE-V2.7 | 루프백 `/v1/control/*` 17개 엔드포인트에 일회용 부트스트랩·쿠키·CSRF·`ETag`, 확장 레지스트리 및 비밀 마스킹을 제공한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P2 | Planned |
 | FR-BRIDGE-V2.8 | 포털 `3b77ef63a` 토큰과 정합된 오프라인 무빌드 `/ui` 4탭 대시보드를 제공하고 QR은 페어링 중에만 표시한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P4 | Planned |

@@ -17,6 +17,8 @@ import {
 	validateHttpUrl,
 	LeaseManager,
 	loadOrCreateBridgeIdentity,
+	resolveBridgeConfigPath, loadBridgeConfig, saveBridgeConfig, validateBridgeConfig,
+	resolveEffectiveConfig, resolveLaunchMode, runSetupWizard, startLiveConsole,
 } from "../dist/index.js";
 
 export function formatHostForUrl(host) {
@@ -28,9 +30,13 @@ export function formatHostForUrl(host) {
 
 export function formatHelpText() {
 	return [
-		"Usage: naia-bridge [start] [options]",
+		"Usage: naia-bridge [start|setup] [options]",
+		"  setup                                Run interactive setup",
 		"",
 		"Options:",
+		"  --interactive                        Start interactive console or setup",
+		"  --no-interactive                     Disable interactive mode",
+		"  --config <path>                      Use an explicit configuration file",
 		"  --host <host>                        Bind host (default: 127.0.0.1)",
 		"  --port <port>                        Bind port (default: 3940, 0 for ephemeral)",
 		"  --state-dir <dir>                    State directory path",
@@ -71,6 +77,9 @@ export function parseArgs(argv, env = process.env) {
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
 	const opts = {
+		subcommand: ["start", "setup"].includes(argv[0]) ? argv[0] : "",
+		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
+		hasExplicitRuntimeFlags: false, explicitFlags: {}, envOverrides: {},
 		help: false,
 		host: "127.0.0.1",
 		port: 3940,
@@ -96,12 +105,20 @@ export function parseArgs(argv, env = process.env) {
 		adaptersConfig: "",
 	};
 
+	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
 	let appUrlExplicit = false;
-	const startIndex = argv[0] === "start" ? 1 : 0;
+	const startIndex = opts.subcommand ? 1 : 0;
+	const fields = { "--host": "host", "--port": "port", "--workspace-allow": "workspaceAllow", "--ssh-allow": "sshAllow", "--origin-allow": "originAllow", "--allow-lan-openai": "allowLanOpenAi", "--allow-lan-voice": "allowLanVoice", "--allow-non-loopback-bind": "allowNonLoopbackBind", "--require-approval": "requireApproval", "--no-require-approval": "requireApproval", "--allow-auto-approve": "allowAutoApprove", "--allow-exec": "allowExec", "--allow-browser": "allowBrowser", "--allow-browser-loopback-ports": "allowBrowserLoopbackPorts", "--browser-cdp-url": "browserCdpUrl", "--app-url": "appUrl", "--relay-url": "relayUrl", "--adapters-config": "adaptersConfig", "--open": "autoOpenBrowser", "--no-open": "autoOpenBrowser" };
 	for (let i = startIndex; i < argv.length; i++) {
 		const arg = argv[i];
 		const next = argv[i + 1];
+		if (!["--interactive", "--no-interactive", "--config", "-h", "--help"].includes(arg)) opts.hasExplicitRuntimeFlags = true;
 		switch (arg) {
+			case "--interactive": opts.explicitInteractive = true; break;
+			case "--no-interactive": opts.explicitNoInteractive = true; break;
+			case "--config":
+				if (!next || next.startsWith("-")) throw new Error("Missing --config value");
+				opts.configPath = next; i += 1; break;
 			case "--host":
 				if (next !== undefined) {
 					opts.host = next;
@@ -230,6 +247,13 @@ export function parseArgs(argv, env = process.env) {
 			default:
 				throw new Error(`Unknown argument: ${arg}`);
 		}
+		const field = fields[arg];
+		if (field) {
+			const value = field === "autoOpenBrowser" ? opts.open : opts[field];
+			const valueFlags = ["--host", "--port", "--workspace-allow", "--ssh-allow", "--origin-allow", "--allow-browser-loopback-ports", "--browser-cdp-url", "--app-url", "--relay-url", "--adapters-config"];
+			if (!valueFlags.includes(arg) || next !== undefined) opts.explicitFlags[field] = value;
+			if (arg === "--relay-url" && next !== undefined) opts.explicitFlags.relayEnabled = true;
+		}
 	}
 
 	if (opts.dev && !appUrlExplicit) {
@@ -252,6 +276,39 @@ async function main() {
 		process.stdout.write(formatHelpText());
 		return;
 	}
+	const defaultConfigPath = resolveBridgeConfigPath({ dev: opts.dev });
+	const targetConfigPath = opts.configPath ? path.resolve(opts.configPath) : defaultConfigPath;
+	const candidate = !opts.configPath && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI && !opts.printReadyJson && !opts.explicitNoInteractive && (opts.explicitInteractive || (!opts.subcommand && !opts.hasExplicitRuntimeFlags));
+	let loaded;
+	// The loader tightens permissions, so validate first to leave invalid files intact.
+	async function readConfig() {
+		let raw;
+		try { raw = await fs.promises.readFile(targetConfigPath, "utf8"); }
+		catch (error) { if (error.code === "ENOENT") return { exists: false, config: null }; throw error; }
+		try { await validateBridgeConfig(JSON.parse(raw)); }
+		catch (error) { throw new Error(`Invalid config: ${error instanceof SyntaxError ? "Invalid JSON" : error.message}`); }
+		const result = await loadBridgeConfig(targetConfigPath);
+		if (result.error) throw new Error(`Invalid config: ${result.error}`);
+		if (result.warning) process.stderr.write(`${result.warning}\n`);
+		return result;
+	}
+	if (opts.configPath) {
+		loaded = await readConfig();
+		if (!loaded.exists) throw new Error(`Config file not found: ${targetConfigPath}`);
+	}
+	const mode = resolveLaunchMode({ subcommand: opts.subcommand, stdinIsTTY: Boolean(process.stdin.isTTY), stdoutIsTTY: Boolean(process.stdout.isTTY), ciEnv: Boolean(process.env.CI), printReadyJson: opts.printReadyJson, explicitInteractive: opts.explicitInteractive, explicitNoInteractive: opts.explicitNoInteractive, configExists: opts.configPath ? Boolean(loaded?.exists) : Boolean(candidate && fs.existsSync(defaultConfigPath)), hasExplicitRuntimeFlags: opts.hasExplicitRuntimeFlags });
+	if (mode !== "non_interactive" && !loaded) loaded = await readConfig();
+	let savedConfig = loaded?.config;
+	if (mode === "wizard") {
+		const result = await runSetupWizard({ configPath: targetConfigPath, config: savedConfig ?? null });
+		if (!result.saved) return;
+		savedConfig = result.config;
+	}
+	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: false, appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
+	const effective = resolveEffectiveConfig({ mode, explicitConfigPath: opts.configPath || undefined, cliOverrides: opts.explicitFlags, envOverrides: opts.envOverrides, savedConfig, defaults });
+	Object.assign(opts, effective);
+	if (opts.explicitFlags.autoOpenBrowser !== undefined) opts.open = opts.explicitFlags.autoOpenBrowser;
+	else if (savedConfig && (mode !== "non_interactive" || opts.configPath)) opts.open = effective.autoOpenBrowser;
 	const leaseManager = await LeaseManager.create({
 		stateDir: opts.stateDir,
 		fileName: "lease.json",
@@ -266,6 +323,9 @@ async function main() {
 	const handle = await createBridgeServer({
 		host: opts.host,
 		port: opts.port,
+		initialSelectedModel: effective.selectedModel?.id,
+		voiceEnabled: effective.voiceEnabled,
+		localVoiceBaseUrl: effective.localVoiceBaseUrl,
 		stateDir: opts.stateDir,
 		workspaceDir: effectiveWorkspace,
 		workspaceSource: ws.source,
@@ -291,7 +351,7 @@ async function main() {
 
 	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
 	let relayClient = null;
-	if (opts.relayUrl) {
+	if (effective.relayEnabled && opts.relayUrl) {
 		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
 		const bridgeId = opts.bridgeId || identity.bridgeId;
 		relayClient = createRelayBridgeClient({
@@ -315,7 +375,7 @@ async function main() {
 	}
 
 	const connectUrl = buildBridgeConnectUrl(
-		opts.relayUrl
+		relayClient
 			? {
 					appUrl: opts.appUrl,
 					relayUrl: opts.relayUrl,
@@ -357,7 +417,7 @@ async function main() {
 
 	const shouldAutoOpen =
 		opts.open === true ||
-		(opts.open !== false &&
+		(opts.open !== false && mode === "non_interactive" &&
 			!opts.printReadyJson &&
 			Boolean(process.stderr.isTTY || process.stdout.isTTY) &&
 			!process.env.CI);
@@ -370,18 +430,28 @@ async function main() {
 	}
 
 	let shuttingDown = false;
+	let consoleHandle = null;
 	const shutdown = async () => {
 		if (shuttingDown) return;
 		shuttingDown = true;
-		if (relayClient) {
-			await relayClient.close();
-		}
-		await handle.close();
+		consoleHandle?.dispose();
+		await handle.drainAndClose({ relayClient: relayClient ?? undefined });
 		process.exit(0);
 	};
 
-	process.on("SIGINT", () => void shutdown());
+	process.on("SIGINT", () => {
+		if (shuttingDown) {
+			handle.executionManager.abortAll();
+			relayClient?.abortInFlight();
+			consoleHandle?.dispose();
+			process.exit(130);
+		}
+		void shutdown();
+	});
 	process.on("SIGTERM", () => void shutdown());
+	if (mode !== "non_interactive") {
+		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, activeTurns: () => handle.executionManager.activeCount(), onQuit: shutdown, saveConfig: saveBridgeConfig });
+	}
 
 	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF
 	if (opts.printReadyJson || !process.stdin.isTTY) {
