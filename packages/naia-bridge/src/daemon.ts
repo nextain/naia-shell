@@ -391,6 +391,7 @@ export async function acquireDaemonLock(
       ),
       createdAt: Date.now(),
     };
+    if (!record.startMarker) throw new Error("missing start marker");
     const tmp = `${lockPath}.tmp.${lockId}`;
     let stat: Awaited<ReturnType<typeof fs.lstat>>;
     try {
@@ -471,18 +472,19 @@ export async function releaseDaemonLock(
     const runtime = await readJson<DaemonRuntimeState>(
       path.join(dir, "runtime.json"),
     );
-    if (runtime?.instanceId === opts.instanceId) {
-      await (opts.unlink ?? fs.unlink)(path.join(dir, "runtime.json")).catch(() => {});
-      await (opts.unlink ?? fs.unlink)(path.join(dir, "control.token")).catch(() => {});
-    }
     const stat = await fs.lstat(handle.lockPath).catch(() => undefined);
     const record = await readJson<DaemonLockRecord>(handle.lockPath);
-    if (
+    const ownsLock = Boolean(
       stat &&
       stat.ino === handle.ino &&
       (process.platform === "win32" || stat.dev === handle.dev) &&
       record?.lockId === handle.lockId
-    )
+    );
+    if (ownsLock && (runtime?.instanceId === opts.instanceId || !runtime)) {
+      if (runtime) await (opts.unlink ?? fs.unlink)(path.join(dir, "runtime.json")).catch(() => {});
+      await (opts.unlink ?? fs.unlink)(path.join(dir, "control.token")).catch(() => {});
+    }
+    if (ownsLock)
       await (opts.unlink ?? fs.unlink)(handle.lockPath).catch((e) => {
         if (e.code !== "ENOENT") throw e;
       });

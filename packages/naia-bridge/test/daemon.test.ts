@@ -18,6 +18,16 @@ import {
   type DaemonRuntimeState,
 } from "../src/daemon.js";
 
+it("does not write a lock when the process start marker is empty", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-empty-marker-"));
+  try {
+    const result = await acquireDaemonLock(dir, { processDeps: { marker: async () => "" } });
+    expect(result.status).toBe("lock_error");
+    if (result.status === "lock_error") expect(String(result.error)).toContain("missing start marker");
+    await expect(fs.stat(path.join(dir, "daemon.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 const validState: DaemonRuntimeState = {
   version: 1, instanceId: "new-winner", lockId: "lock", pid: process.pid,
   processStartMarker: "current", bridgeVersion: "1", protocolVersion: "control-api/v1",

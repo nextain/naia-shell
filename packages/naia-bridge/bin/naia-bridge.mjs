@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { status, publicStatus, stop, startBackground, logs } from "./daemon-cli.mjs";
 import { fileURLToPath } from "node:url";
 import {
 	BRIDGE_VERSION,
@@ -19,6 +20,7 @@ import {
 	loadOrCreateBridgeIdentity,
 	resolveBridgeConfigPath, loadBridgeConfig, saveBridgeConfig, validateBridgeConfig,
 	resolveEffectiveConfig, resolveLaunchMode, runSetupWizard, startLiveConsole,
+	acquireDaemonLock, releaseDaemonLock, writeDaemonRuntimeState, writeControlToken, getProcessStartMarker, isManagedBackgroundMode,
 } from "../dist/index.js";
 
 export function formatHostForUrl(host) {
@@ -30,8 +32,12 @@ export function formatHostForUrl(host) {
 
 export function formatHelpText() {
 	return [
-		"Usage: naia-bridge [start|setup] [options]",
+		"Usage: naia-bridge [start|stop|restart|status|logs|setup] [options]",
 		"  setup                                Run interactive setup",
+		"  --background                         Start a detached daemon",
+		"  --service-mode / --daemon-worker     Run as a managed process",
+		"  --force / --timeout-ms <n>           Stop escalation and timeout",
+		"  --json / --follow / --lines <n>      Status and log output options",
 		"",
 		"Options:",
 		"  --interactive                        Start interactive console or setup",
@@ -77,10 +83,10 @@ export function parseArgs(argv, env = process.env) {
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
 	const opts = {
-		subcommand: ["start", "setup"].includes(argv[0]) ? argv[0] : "",
+		subcommand: ["start", "setup", "stop", "status", "restart", "logs"].includes(argv[0]) ? argv[0] : "",
 		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
 		hasExplicitRuntimeFlags: false, explicitFlags: {}, envOverrides: {},
-		help: false,
+		help: false, daemonWorker: false, serviceMode: false, background: false, force: false, json: false, follow: false, noDaemonLock: false, timeoutMs: 10000, lines: 50,
 		host: "127.0.0.1",
 		port: 3940,
 		stateDir: "",
@@ -114,6 +120,20 @@ export function parseArgs(argv, env = process.env) {
 		const next = argv[i + 1];
 		if (!["--interactive", "--no-interactive", "--config", "-h", "--help"].includes(arg)) opts.hasExplicitRuntimeFlags = true;
 		switch (arg) {
+			case "--daemon-worker": opts.daemonWorker = true; break;
+			case "--service-mode": opts.serviceMode = true; break;
+			case "--background": opts.background = true; break;
+			case "--force": opts.force = true; break;
+			case "--json": opts.json = true; break;
+			case "--follow": opts.follow = true; break;
+			case "--no-daemon-lock": opts.noDaemonLock = true; break;
+			case "--timeout-ms":
+			case "--lines": {
+				if (!next || !/^\d+$/.test(next) || !Number.isSafeInteger(Number(next))) throw new Error(`Invalid ${arg} value`);
+				if (arg === "--lines") opts.lines = Math.min(1000, Math.max(1, Number(next)));
+				else opts.timeoutMs = Number(next);
+				i++; break;
+			}
 			case "--interactive": opts.explicitInteractive = true; break;
 			case "--no-interactive": opts.explicitNoInteractive = true; break;
 			case "--config":
@@ -270,11 +290,29 @@ export function parseArgs(argv, env = process.env) {
 	return opts;
 }
 
+let daemonLock;
+let daemonInstance;
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
 	if (opts.help) {
 		process.stdout.write(formatHelpText());
 		return;
+	}
+	const managed = isManagedBackgroundMode(opts, process.env);
+	if (opts.subcommand === "status") { const s = await status(opts.stateDir); console.log(opts.json ? JSON.stringify(publicStatus(s)) : JSON.stringify(publicStatus(s), null, 2)); process.exitCode = s.running ? 0 : 3; return; }
+	if (opts.subcommand === "logs") { await logs(opts.stateDir, opts.lines, opts.follow); return; }
+	if (opts.subcommand === "stop" || opts.subcommand === "restart") { await stop(opts.stateDir, opts.force, opts.timeoutMs); if (opts.subcommand === "stop") return; }
+	if (opts.background) { await startBackground(opts.stateDir, process.argv.slice(2), fileURLToPath(import.meta.url)); return; }
+	if (!opts.printReadyJson && !opts.noDaemonLock) {
+		const acquired = await acquireDaemonLock(opts.stateDir, { probeStatus: async runtime => {
+			const s = await status(opts.stateDir);
+			if (!s.running || s.instanceId !== runtime.instanceId) return false;
+			try { return (await fetch(`http://127.0.0.1:${runtime.port}/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
+		} });
+		if (acquired.status === "already_running") { const s = await status(opts.stateDir); console.log(`Already running: pid ${s.pid}, port ${s.port}, version ${s.version}${s.versionMismatch ? " (version mismatch; restart recommended)" : ""}`); return; }
+		if (acquired.status !== "acquired") throw new Error(`Daemon lock: ${acquired.status}`);
+		daemonLock = acquired.handle;
+		daemonInstance = crypto.randomUUID();
 	}
 	const defaultConfigPath = resolveBridgeConfigPath({ dev: opts.dev });
 	const targetConfigPath = opts.configPath ? path.resolve(opts.configPath) : defaultConfigPath;
@@ -301,7 +339,7 @@ async function main() {
 	let savedConfig = loaded?.config;
 	if (mode === "wizard") {
 		const result = await runSetupWizard({ configPath: targetConfigPath, config: savedConfig ?? null });
-		if (!result.saved) return;
+		if (!result.saved) { if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; } return; }
 		savedConfig = result.config;
 	}
 	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: false, appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
@@ -350,6 +388,11 @@ async function main() {
 	});
 
 	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
+	if (daemonLock) {
+		const startedAt = new Date().toISOString();
+		await writeControlToken(opts.stateDir);
+		await writeDaemonRuntimeState(opts.stateDir, { version: 1, instanceId: daemonInstance, lockId: daemonLock.lockId, pid: process.pid, processStartMarker: await getProcessStartMarker(process.pid), bridgeVersion: BRIDGE_VERSION, protocolVersion: "control-api/v1", host: handle.host, port: handle.port, controlBaseUrl: baseUrl, dashboardUrl: `${baseUrl}/ui`, controlTokenStorage: "file", controlTokenPath: path.join(opts.stateDir, "control.token"), configPath: targetConfigPath, startedAt, updatedAt: startedAt, mode: opts.serviceMode || process.env.NAIA_BRIDGE_SERVICE_MODE === "1" ? "service" : opts.daemonWorker ? "background" : "foreground", dev: opts.dev });
+	}
 	let relayClient = null;
 	if (effective.relayEnabled && opts.relayUrl) {
 		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
@@ -411,8 +454,10 @@ async function main() {
 			`naia-bridge v${BRIDGE_VERSION} listening on ${baseUrl}\n`,
 		);
 		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
-		process.stderr.write(`Connect URL: ${connectUrl}\n`);
-		process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
+		if (!managed) {
+			process.stderr.write(`Connect URL: ${connectUrl}\n`);
+			process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
+		}
 	}
 
 	const shouldAutoOpen =
@@ -435,7 +480,9 @@ async function main() {
 		if (shuttingDown) return;
 		shuttingDown = true;
 		consoleHandle?.dispose();
-		await handle.drainAndClose({ relayClient: relayClient ?? undefined });
+		const deadline = setTimeout(() => process.exit(1), 7000);
+		try { await handle.drainAndClose({ relayClient: relayClient ?? undefined }); }
+		finally { if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; } clearTimeout(deadline); }
 		process.exit(0);
 	};
 
@@ -454,7 +501,7 @@ async function main() {
 	}
 
 	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF
-	if (opts.printReadyJson || !process.stdin.isTTY) {
+	if (managed) { process.on("SIGHUP", () => {}); } else if (opts.printReadyJson || !process.stdin.isTTY) {
 		process.stdin.resume();
 		process.stdin.on("end", () => void shutdown());
 		process.stdin.on("close", () => void shutdown());
@@ -474,7 +521,8 @@ function isDirectExecution() {
 }
 
 if (isDirectExecution()) {
-	main().catch((err) => {
+	main().catch(async (err) => {
+		if (daemonLock) await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }).catch(() => {});
 		process.stderr.write(
 			`naia-bridge fatal: ${err instanceof Error ? err.message : String(err)}\n`,
 		);
