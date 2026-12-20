@@ -280,3 +280,5 @@ export { LOCAL_MODEL_RECOMMENDATION_CATALOG, LOCAL_MODEL_TIERS, type LocalModelA
 export { detectLocalGpus, type LocalGpuInfo, type LocalHardwareInfo, type LocalModelRecommendationOptions, type LocalModelRecommendationResult, type LocalVoiceEngineStatus, probeLocalVoiceEngine, recommendLocalModelsForGpus, resolveLocalVoiceBaseUrl } from "./local-hardware.js";
 export { matchRecommendedModelsAgainstProviders, type ModelInstallStatus } from "./local-llm.js";
 export { type CliLaunchMode, type CliLaunchModeInput, type WorkspacePathResult, type PullAuditEvent, type PullOptions, type InteractiveIo, type WizardDeps, type ConsoleDeps, type LiveConsoleHandle, resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "./interactive-cli.js";
+
+export * from "./daemon.js";
