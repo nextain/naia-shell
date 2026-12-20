@@ -291,3 +291,6 @@ export * from "./extensions.js";
 export * from "./control-api.js";
 
 export * from "./service.js";
+export * from "./shell-tools-contract.js";
+export * from "./shell-tools-relay.js";
+export * from "./shell-tools-cli.js";

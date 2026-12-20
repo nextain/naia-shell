@@ -12,6 +12,27 @@ const catalog = (tools = [descriptor()]) => ({ protocolVersion: version, revisio
 const request = (tool = "skill_test", args: Record<string, unknown> = {}) => ({ protocolVersion: version, tool, args });
 
 describe("shell tools", () => {
+	it("does not trust callback replay flags or non-boolean untrusted markers", async () => {
+		const relay = new ShellToolRelayService(); let event!: ShellToolCallSseEvent;
+		relay.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog(), emitEvent: (kind, payload) => { if (kind === "tool_call") event = payload as ShellToolCallSseEvent; } });
+		const pending = relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request() }); await Promise.resolve(); await Promise.resolve();
+		const result = { protocolVersion: version, callId: event.callId, callNonce: event.callNonce, tool: event.tool, ok: true, isError: false, output: "ok", durationMs: 1, replayed: true };
+		expect(() => relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result: { ...result, untrusted: "yes" as never } })).toThrow("invalid_request");
+		relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result }); expect(await pending).not.toHaveProperty("replayed");
+		expect(computeEffectiveShellToolRisk(descriptor("skill_ax_page_publish"), { visibility: "private" }).riskTier).toBe("standard");
+	});
+	it("fails closed on empty roots and accepts any configured workspace", async () => {
+		const base = await fs.mkdtemp(path.join(os.tmpdir(), "shell-roots-")); const first = path.join(base, "first"); const second = path.join(base, "second"); await fs.mkdir(first); await fs.mkdir(second);
+		try {
+			const empty = new ShellToolRelayService({ workspaceAllow: [] }); empty.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog(), emitEvent: () => {} });
+			await expect(empty.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_test", { path: "file" }) })).rejects.toMatchObject({ code: "workspace_boundary_denied" });
+			const relay = new ShellToolRelayService({ workspaceAllow: [first, second] }); let event!: ShellToolCallSseEvent;
+			relay.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog(), emitEvent: (kind, payload) => { if (kind === "tool_call") event = payload as ShellToolCallSseEvent; } });
+			const pending = relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_test", { path: path.join(second, "file") }) });
+			for (let i = 0; i < 100 && !event; i++) await new Promise(resolve => setTimeout(resolve, 5));
+			expect(event).toBeDefined(); relay.submitResult({ ownerTokenId: "owner", callId: event.callId, result: { protocolVersion: version, callId: event.callId, callNonce: event.callNonce, tool: event.tool, ok: true, isError: false, output: "ok", durationMs: 1 } }); expect(await pending).toHaveProperty("ok", true);
+		} finally { await fs.rm(base, { recursive: true, force: true }); }
+	});
 	it("preserves the publish baseline and escalates public or ambiguous visibility", () => {
 		const tool = validateShellToolCatalogSnapshot(catalog([descriptor("skill_ax_page_publish")])).tools[0];
 		expect(tool.riskTier).toBe("standard");

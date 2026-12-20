@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TurnTokenCapability } from "./shell-tools-contract.js";
 import {
 	CliAdapterRegistry,
 	type CliInvocationOptions,
@@ -71,6 +72,7 @@ export interface ChatTurnRequest {
 	cwd?: string;
 	sessionId?: string;
 	autoApprove?: boolean;
+	hasShellTools?: boolean;
 }
 
 export interface TurnCallbacks {
@@ -1295,7 +1297,7 @@ export class ExecutionManager {
 	private readonly claudePermissionHelperPath?: string;
 	private readonly permissionHookTimeoutMs: number;
 	private loopbackBaseUrl: string | null = null;
-	private readonly permissionTokens = new Map<string, { requestId: string; expiresAt: number }>();
+	private readonly permissionTokens = new Map<string, { requestId: string; capabilities: TurnTokenCapability[]; expiresAt: number }>();
 	private readonly approvalListeners = new Map<string, (payload: ClaudeApprovalEventPayload) => void>();
 	private readonly pendingPermissionApprovals = new Map<string, Set<string>>();
 
@@ -1373,26 +1375,30 @@ export class ExecutionManager {
 	}
 
 	/** Mint a per-turn permission token (loopback + single turn binding). */
-	mintPermissionToken(requestId: string): string {
+	mintTurnToken(requestId: string, capabilities: TurnTokenCapability[]): string {
 		this.prunePermissionTokens();
-		const token = crypto.randomUUID();
+		const token = crypto.randomBytes(32).toString("hex");
 		this.permissionTokens.set(token, {
 			requestId,
+			capabilities: [...capabilities],
 			expiresAt: Date.now() + this.turnTimeoutMs + this.killGraceMs,
 		});
 		return token;
 	}
 
 	/** Resolve a per-turn permission token without consuming it (multi-tool turns). */
-	resolvePermissionToken(token: string): string | null {
+	resolveTurnToken(token: string, requiredCapability?: TurnTokenCapability): { requestId: string; capabilities: TurnTokenCapability[] } | null {
 		const entry = this.permissionTokens.get(token);
 		if (!entry) return null;
 		if (Date.now() >= entry.expiresAt) {
 			this.permissionTokens.delete(token);
 			return null;
 		}
-		return entry.requestId;
+		if (requiredCapability && !entry.capabilities.includes(requiredCapability)) return null;
+		return { requestId: entry.requestId, capabilities: [...entry.capabilities] };
 	}
+	mintPermissionToken(requestId: string): string { return this.mintTurnToken(requestId, ["permission_hook"]); }
+	resolvePermissionToken(token: string): string | null { return this.resolveTurnToken(token, "permission_hook")?.requestId ?? null; }
 
 	private prunePermissionTokens(): void {
 		const now = Date.now();
@@ -1705,6 +1711,10 @@ export class ExecutionManager {
 			if (this.allowBrowser && this.browserCdpUrl) {
 				childEnv.NAIA_BRIDGE_CDP_URL = this.browserCdpUrl;
 			}
+		}
+		if (req.hasShellTools && this.loopbackBaseUrl) {
+			childEnv.NAIA_TURN_TOKEN = this.mintTurnToken(req.requestId, ["shell_tools_read", "shell_tools_invoke"]);
+			childEnv.NAIA_BRIDGE_URL = this.loopbackBaseUrl;
 		}
 		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 

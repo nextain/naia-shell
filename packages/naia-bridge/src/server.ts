@@ -63,6 +63,8 @@ import {
 	relayLocalVoiceSpeech,
 } from "./local-hardware.js";
 import { PairingStore } from "./pairing.js";
+import { SHELL_TOOLS_PROTOCOL_VERSION, MAX_SHELL_TOOL_ARGS_BYTES, MAX_SHELL_TOOL_CHUNK_BYTES, MAX_SHELL_TOOL_RESULT_BYTES, validateShellToolCatalogSnapshot, type ShellToolInvokeRequest, type ShellToolStreamChunk, type ShellToolResultEnvelope, type PairingTokenScope } from "./shell-tools-contract.js";
+import { ShellToolRelayService, ShellToolRelayError } from "./shell-tools-relay.js";
 import {
 	applyCorsPnaHeaders,
 	isLoopbackBindHost,
@@ -104,6 +106,7 @@ export const BRIDGE_CAPABILITIES = [
 	"local_llm",
 	"local_browser",
 	"master_bridge",
+	"shell_tools_relay",
 ] as const;
 
 const WEB_SEARCH_ALLOWED_FIELDS = new Set(["query", "limit"]);
@@ -329,6 +332,7 @@ export interface BridgeServerHandle {
 	executionManager: ExecutionManager;
 	adapterRegistry: CliAdapterRegistry;
 	approvalCoordinator: BridgeApprovalCoordinator;
+	shellToolsRelay: ShellToolRelayService;
 	auditLogger: AuditLogger;
 	leaseManager?: LeaseManager;
 	pairingCode: string;
@@ -375,7 +379,7 @@ function readJsonBody(
 			total += chunk.length;
 			if (total > maxBytes) {
 				reject(new Error("payload_too_large"));
-				req.destroy();
+				req.resume();
 				return;
 			}
 			chunks.push(chunk);
@@ -515,6 +519,7 @@ export async function createBridgeServer(
 	const approvalCoordinator =
 		options.approvalCoordinator ??
 		new BridgeApprovalCoordinator({ now: options.now });
+	const shellToolsRelay = new ShellToolRelayService({ workspaceAllow, approvalCoordinator });
 
 	const auditLogger =
 		options.auditLogger ??
@@ -701,6 +706,7 @@ export async function createBridgeServer(
 			sendJson(res, 200, {
 				ok: true,
 				version: BRIDGE_VERSION,
+				shellToolsProtocol: SHELL_TOOLS_PROTOCOL_VERSION,
 				adapters: adapters.map((a) => ({ id: a.id, available: a.available })),
 				pairedCount: pairingStore.pairedCount(),
 				requiresPairing: pairingStore.pairedCount() === 0,
@@ -759,6 +765,36 @@ export async function createBridgeServer(
 		// Internal: claude PreToolUse helper (loopback-only + per-turn token).
 		// Never uses the paired Bearer; a leaked helper token is single-turn
 		// and loopback-bound, and every gated tool is re-validated here.
+		const shellError = (err: unknown) => {
+			if (err instanceof ShellToolRelayError) return sendJson(res, err.status, { error: err.code, message: err.message });
+			const tooLarge = err instanceof Error && err.message === "payload_too_large";
+			sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "payload_too_large" : "invalid_request", message: tooLarge ? "Payload too large" : "Invalid request" });
+		};
+		const invokeShell = async (turnRequestId: string, ownerTokenId: string, body: Record<string, unknown>) => {
+			if (body.approvalToken === undefined && typeof req.headers["x-naia-approval-token"] === "string") body.approvalToken = req.headers["x-naia-approval-token"];
+			if (body.idempotencyKey === undefined && typeof req.headers["idempotency-key"] === "string") body.idempotencyKey = req.headers["idempotency-key"];
+			const ac = new AbortController();
+			const onReqClose = () => { if (!req.complete) ac.abort(); };
+			const onResClose = () => { if (!res.writableFinished) ac.abort(); };
+			req.on("close", onReqClose); res.on("close", onResClose);
+			try {
+				const result = await shellToolsRelay.invokeTool({ turnRequestId, ownerTokenId, request: body as unknown as ShellToolInvokeRequest, signal: ac.signal });
+				let status = 200;
+				if ("status" in result) { status = 202; executionManager.emitPermissionApprovalRequest(turnRequestId, result); }
+				else if (!result.ok) status = result.error?.code === "tool_timeout" ? 504 : result.error?.code === "shell_disconnected" ? 502 : result.error?.code === "tool_canceled" ? 499 : 200;
+				recordAudit({ event: "shell_tool_invoke", method, path: pathname, status, requestId: reqId, detail: { turnRequestId } });
+				sendJson(res, status, result);
+			} catch (err) { shellError(err); } finally { req.off("close", onReqClose); res.off("close", onResClose); }
+		};
+		if ((method === "GET" && pathname === "/v1/internal/shell-tools") || (method === "POST" && pathname === "/v1/internal/shell-tools/invoke")) {
+			if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) { sendJson(res, 403, { error: "forbidden_scope", message: "Loopback only" }); return; }
+			const token = req.headers["x-naia-turn-token"];
+			const turn = executionManager.resolveTurnToken(typeof token === "string" ? token : "", method === "GET" ? "shell_tools_read" : "shell_tools_invoke");
+			if (!turn) { sendJson(res, 401, { error: "unauthorized", message: "Invalid turn token" }); return; }
+			if (method === "GET") { const catalog = shellToolsRelay.getTurnCatalog(turn.requestId); if (!catalog) sendJson(res, 503, { error: "shell_unavailable", message: "No shell tool catalog for turn" }); else sendJson(res, 200, catalog); return; }
+			try { const body = await readJsonBody(req, MAX_SHELL_TOOL_ARGS_BYTES + 16384); const owner = shellToolsRelay.getTurnOwner(turn.requestId); if (!owner) { sendJson(res, 503, { error: "shell_unavailable", message: "No shell tool catalog for turn" }); return; } await invokeShell(turn.requestId, owner, body); } catch (err) { shellError(err); }
+			return;
+		}
 		if (
 			(method === "POST" && pathname === "/v1/internal/claude-permission/request") ||
 			(method === "GET" && pathname === "/v1/internal/claude-permission/status")
@@ -924,6 +960,21 @@ export async function createBridgeServer(
 			return;
 		}
 		const tokenId = verifiedToken.tokenId ?? "paired";
+		const tokenScopes = verifiedToken.scopes ?? [];
+		const requireScope = (scope: PairingTokenScope): boolean => { if (tokenScopes.includes(scope)) return true; sendJson(res, 403, { error: "forbidden_scope", message: `Missing ${scope} scope` }); return false; };
+		if (method === "POST" && pathname === "/v1/shell-tools/catalog") {
+			if (!requireScope("shell_tools:register")) return;
+			try { const body = await readJsonBody(req); const id = body.turnRequestId ?? body.requestId; if (typeof id !== "string") throw new Error("invalid_request"); sendJson(res, 200, shellToolsRelay.updateTurnCatalog({ turnRequestId: id, ownerTokenId: tokenId, catalog: body.catalog ?? body.shellTools, allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }) })); } catch (err) { shellError(err); } return;
+		}
+		const shellCallback = /^\/v1\/shell-tools\/(stc_[a-f0-9]{24})\/(chunk|result)$/.exec(pathname);
+		if (method === "POST" && shellCallback) {
+			if (!requireScope("shell_tools:result")) return;
+			try { const body = await readJsonBody(req, shellCallback[2] === "chunk" ? MAX_SHELL_TOOL_CHUNK_BYTES + 8192 : MAX_SHELL_TOOL_RESULT_BYTES + 16384); if (shellCallback[2] === "chunk") { const result = shellToolsRelay.submitChunk({ ownerTokenId: tokenId, callId: shellCallback[1], chunk: body as unknown as ShellToolStreamChunk }); sendJson(res, 200, { ok: true, ...result }); } else { shellToolsRelay.submitResult({ ownerTokenId: tokenId, callId: shellCallback[1], result: body as unknown as ShellToolResultEnvelope }); sendJson(res, 200, { ok: true }); } } catch (err) { shellError(err); } return;
+		}
+		if (method === "POST" && pathname === "/v1/shell-tools/invoke") {
+			if (!requireScope("shell_tools:invoke")) return;
+			try { const body = await readJsonBody(req, MAX_SHELL_TOOL_ARGS_BYTES + 16384); shellToolsRelay.checkReplay({ tokenId, timestamp: body.timestamp as number, nonce: body.nonce as string }); const target = shellToolsRelay.findActiveTurnForOwner(tokenId, typeof body.clientSessionId === "string" ? body.clientSessionId : undefined); if (!target) { sendJson(res, 503, { error: "shell_unavailable", message: "No active Shell turn attached" }); return; } await invokeShell(target, tokenId, body); } catch (err) { shellError(err); } return;
+		}
 
 		// POST /v1/pair/revoke
 		if (method === "POST" && pathname === "/v1/pair/revoke") {
@@ -968,6 +1019,7 @@ export async function createBridgeServer(
 				return;
 			}
 			if (method === "POST" && (action === "decision" || action === "resolve")) {
+				if (!requireScope("approvals:decide")) return;
 				let body: Record<string, unknown>;
 				try {
 					body = await readJsonBody(req);
@@ -2752,6 +2804,7 @@ export async function createBridgeServer(
 
 		// POST /v1/chat/stream
 		if (method === "POST" && pathname === "/v1/chat/stream") {
+			if (!requireScope("chat:stream")) return;
 			let body: Record<string, unknown>;
 			try {
 				body = await readJsonBody(req);
@@ -2760,6 +2813,7 @@ export async function createBridgeServer(
 				return;
 			}
 
+			if (body.shellTools !== undefined) { try { validateShellToolCatalogSnapshot(body.shellTools, { allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }) }); } catch { sendJson(res, 400, { error: "invalid_request", message: "Invalid shellTools catalog" }); return; } }
 			// [H4] Reject client-supplied bin or env
 			const disallowed = rejectDisallowedRequestFields(body);
 			if (disallowed) {
@@ -2937,15 +2991,18 @@ export async function createBridgeServer(
 			}
 
 			// Start SSE stream
+			if (shellToolsRelay.getTurnOwner(requestId) !== null) { sendJson(res, 409, { error: "invalid_request", message: "Turn already exists" }); return; }
 			res.writeHead(200, {
 				"Content-Type": "text/event-stream; charset=utf-8",
 				"Cache-Control": "no-cache, no-transform",
 				Connection: "keep-alive",
 			});
+			if (body.shellTools !== undefined) shellToolsRelay.registerTurnCatalog({ turnRequestId: requestId, ownerTokenId: tokenId, catalog: body.shellTools, allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }), emitEvent: (event, payload) => writeSseEvent(res, event, payload) });
 
 			const connAbort = new AbortController();
 			const onClose = () => {
 				if (!res.writableEnded && !connAbort.signal.aborted) {
+					if (body.shellTools !== undefined) shellToolsRelay.unregisterTurn(requestId, "shell_disconnected");
 					connAbort.abort("connection_closed");
 				}
 			};
@@ -2962,7 +3019,7 @@ export async function createBridgeServer(
 			let chatErrorCode: string | null = null;
 			try {
 				await executionManager.runChatTurn(
-					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd, sessionId, autoApprove },
+					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd, sessionId, autoApprove, hasShellTools: body.shellTools !== undefined },
 					{
 						onStatus: (stage, summary, detail) =>
 							writeSseEvent(res, "status", { requestId, stage, summary, detail }),
@@ -3013,6 +3070,7 @@ export async function createBridgeServer(
 					connAbort.signal,
 				);
 			} finally {
+				if (body.shellTools !== undefined) shellToolsRelay.unregisterTurn(requestId, "turn_canceled");
 				res.off("close", onClose);
 				recordAudit({
 					event: chatErrorCode ? "chat_stream_error" : "chat_stream",
@@ -3116,6 +3174,7 @@ export async function createBridgeServer(
 		executionManager,
 		adapterRegistry,
 		approvalCoordinator,
+		shellToolsRelay,
 		auditLogger,
 		leaseManager: options.leaseManager,
 		pairingCode,

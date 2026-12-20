@@ -191,7 +191,7 @@ export interface BridgeHealthCapabilitiesV2 {
 	shellToolsProtocol?: typeof SHELL_TOOLS_PROTOCOL_VERSION;
 }
 
-const STANDARD_TOOLS = new Set(["skill_ax_doc_write", "skill_ax_doc_delete", "skill_ax_hwpx_fill", "skill_ax_xlsx_write", "skill_ax_pptx_write", "skill_ax_schedule_upsert", "skill_ax_schedule_complete", "skill_ax_schedule_delete", "skill_workspace_edit_open_file", "skill_workspace_terminal_exec"]);
+const STANDARD_TOOLS = new Set(["skill_ax_page_publish", "skill_ax_doc_write", "skill_ax_doc_delete", "skill_ax_hwpx_fill", "skill_ax_xlsx_write", "skill_ax_pptx_write", "skill_ax_schedule_upsert", "skill_ax_schedule_complete", "skill_ax_schedule_delete", "skill_workspace_edit_open_file", "skill_workspace_terminal_exec"]);
 
 export function computeEffectiveShellToolRisk(tool: ShellToolDescriptor, args: Record<string, unknown>): { riskTier: ShellToolRiskTier; scope: ShellToolApprovalScope } {
 	const destructive = tool.name === "skill_appstore_install" || tool.name === "skill_appstore_uninstall" || (tool.name === "skill_ax_page_publish" && args.visibility !== "private");

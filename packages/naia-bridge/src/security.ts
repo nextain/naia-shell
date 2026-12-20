@@ -155,7 +155,7 @@ export function applyCorsPnaHeaders(
 		res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
 		res.setHeader(
 			"Access-Control-Allow-Headers",
-			"Content-Type, Authorization, X-Naia-Approval-Token",
+			"Content-Type, Authorization, X-Naia-Approval-Token, Idempotency-Key, X-Naia-Protocol-Version",
 		);
 		res.setHeader("Access-Control-Allow-Private-Network", "true");
 	}

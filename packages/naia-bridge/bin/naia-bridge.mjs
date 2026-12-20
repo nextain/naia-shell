@@ -34,6 +34,7 @@ export function formatHostForUrl(host) {
 export function formatHelpText() {
 	return [
 		"Usage: naia-bridge [start|stop|restart|status|logs|setup|service|open] [options]",
+		"  tool <list|invoke>                   Discover or invoke Shell tools for the active turn",
 		"  open [--print-url] [--dev] [--state-dir <dir>] Open the local dashboard",
 		"  setup                                Run interactive setup",
 		"  service <install|uninstall|enable|disable|start|stop|status> Manage OS service",
@@ -318,6 +319,7 @@ function buildServiceManager(opts) {
 	} });
 }
 async function main() {
+	if (process.argv[2] === "tool") { const { runShellToolCli } = await import("../dist/shell-tools-cli.js"); process.exitCode = await runShellToolCli(process.argv.slice(3)); return; }
 	const opts = parseArgs(process.argv.slice(2));
 	if (opts.help) {
 		process.stdout.write(formatHelpText());
