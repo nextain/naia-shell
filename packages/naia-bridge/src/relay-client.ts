@@ -242,6 +242,7 @@ export type RelayRpcHandler = (
 
 export interface RelayBridgeClientOptions {
 	accountId?: string;
+	lastEpoch?: number;
 	role?: "master" | "standby";
 	takeover?: boolean;
 	takeoverProof?: string;
@@ -418,13 +419,14 @@ export function createRelayBridgeClient(
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	let leaseTimer: ReturnType<typeof setInterval> | null = null;
-	let lastKnownEpoch = 0;
+	let lastKnownEpoch = options.lastEpoch ?? 0;
+	let fencedFromMaster = false;
 	let leaseSequence = 0;
 	let registrationTime: { mono: number; wall: number; seq: number } | undefined;
 	let trackerClockOverride: { mono: number; wall: number } | undefined;
 	const mono = options.nowMonoMs ?? (() => performance.now());
 	const wall = options.nowWallMs ?? Date.now;
-	const tracker = options.accountId === undefined ? null : new MasterLeaseClientTracker({ role: options.role ?? "master", accountId: options.accountId, onFenced: (reason) => { for (const ctrl of activeRpcAborts.values()) ctrl.abort(); options.onFenced?.(reason); }, nowMonoMs: () => trackerClockOverride?.mono ?? mono(), nowWallMs: () => trackerClockOverride?.wall ?? wall() });
+	const tracker = options.accountId === undefined ? null : new MasterLeaseClientTracker({ role: options.role ?? "master", accountId: options.accountId, onFenced: (reason) => { stopLeaseTimer(); for (const ctrl of activeRpcAborts.values()) ctrl.abort(); options.executionManager.abortAll(); options.onFenced?.(reason); }, nowMonoMs: () => trackerClockOverride?.mono ?? mono(), nowWallMs: () => trackerClockOverride?.wall ?? wall() });
 	function stopLeaseTimer(): void { if (leaseTimer !== null) clearInterval(leaseTimer); leaseTimer = null; }
 
 	const pendingChunkedRpc = new Map<string, RpcRequestFrame>();
@@ -482,7 +484,7 @@ export function createRelayBridgeClient(
 	}
 
 	function scheduleReconnect(): void {
-		if (closed || draining) return;
+		if (closed || draining || fencedFromMaster) return;
 		emitState("reconnecting");
 		const delay = Math.min(
 			baseReconnectDelayMs * 2 ** reconnectAttempt,
@@ -690,8 +692,7 @@ export function createRelayBridgeClient(
 					if (frame.role === "standby") { tracker.masterEpoch = frame.masterEpoch ?? 0; tracker.state = "standby"; }
 					else if (frame.role === "master" && frame.masterEpoch !== undefined && frame.leaseTtlMs !== undefined && frame.serverRemainingMs !== undefined && registrationTime && frame.heartbeatSeq === registrationTime.seq) {
 						trackerClockOverride = registrationTime;
-						tracker.beginHeartbeat(frame.masterEpoch, registrationTime.seq);
-						trackerClockOverride = undefined;
+						try { tracker.beginHeartbeat(frame.masterEpoch, registrationTime.seq); } finally { trackerClockOverride = undefined; }
 						tracker.handleAck({ heartbeatSeq: registrationTime.seq, masterEpoch: frame.masterEpoch, leaseTtlMs: frame.leaseTtlMs, serverRemainingMs: frame.serverRemainingMs });
 						const interval = options.heartbeatIntervalMs ?? MASTER_LEASE_RENEW_INTERVAL_MS;
 						if (interval > 0 && tracker.state === "active_master") {
@@ -712,12 +713,15 @@ export function createRelayBridgeClient(
 			}
 			case "heartbeat_ack": if (tracker?.state === "active_master") { try { tracker.assertActiveMasterLease(); tracker.handleAck(frame); } catch { stopLeaseTimer(); } } break;
 			case "master_fenced":
+				if (tracker && (options.role ?? "master") === "master") fencedFromMaster = true;
 				stopLeaseTimer();
 				lastKnownEpoch = Math.max(lastKnownEpoch, frame.currentEpoch);
 				tracker?.handleServerFenced(frame.currentEpoch, frame.reason);
 				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
 				break;
 			case "master_changed":
+				if (tracker && options.role === "standby" && frame.accountId === options.accountId && frame.masterEpoch > tracker.masterEpoch) { tracker.masterEpoch = frame.masterEpoch; lastKnownEpoch = Math.max(lastKnownEpoch, frame.masterEpoch); }
+				break;
 			case "master_release_ack": break;
 
 			case "ping": {
@@ -861,6 +865,10 @@ export function createRelayBridgeClient(
 			}
 
 			case "chat_stream_request": {
+				if (tracker) {
+					if ((options.role ?? "master") === "standby") { sendFrame({ type: "chat_error", requestId: frame.requestId, code: "standby_bridge_read_only", message: "Standby bridge cannot execute chat turns" }); return; }
+					try { tracker.assertActiveMasterLease(); } catch (err) { if (!(err instanceof MasterLeaseExpiredError)) throw err; sendFrame({ type: "chat_error", requestId: frame.requestId, code: "master_lease_expired", message: "Master lease expired or fenced" }); return; }
+				}
 				if (draining) {
 					sendFrame({ type: "chat_error", requestId: frame.requestId, code: "bridge_draining", message: "Bridge is shutting down", retryable: true });
 					return;

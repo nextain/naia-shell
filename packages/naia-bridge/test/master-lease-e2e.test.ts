@@ -18,7 +18,7 @@ async function setup() {
 	const relay = await createRelayServer({ host: "127.0.0.1", port: 0, nowMonoMs: () => now });
 	cleanup.push(() => relay.close());
 	let n = 0;
-	async function bridge(options: { role?: "master" | "standby"; takeover?: boolean; heartbeatIntervalMs?: number } = {}) {
+	async function bridge(options: { role?: "master" | "standby"; takeover?: boolean; heartbeatIntervalMs?: number; reconnectDelayMs?: number } = {}) {
 		const store = await PairingStore.create({ stateDir: join(dir, String(n++)) });
 		const { code } = store.generateCode();
 		const client = createRelayBridgeClient({ relayUrl: relay.url, pairingStore: store, executionManager: new ExecutionManager(), pairingCode: code, accountId: "account", reconnectDelayMs: 60_000, heartbeatIntervalMs: 15, nowMonoMs: () => now, nowWallMs: () => now, rpcHandler: async () => ({ status: 200, body: { ok: true } }), ...options });
@@ -42,6 +42,19 @@ async function rpc(relay: RelayServerHandle, bridge: RelayBridgeClientHandle, co
 	await until(() => messages.length > 0);
 	const pair = messages.shift() as { token: string };
 	ws.send(JSON.stringify({ type: "rpc_request", requestId: "test", method: "POST", path: "/v1/test", token: pair.token }));
+	await until(() => messages.length > 0);
+	return messages.shift();
+}
+async function chat(relay: RelayServerHandle, bridge: RelayBridgeClientHandle, code: string) {
+	const ws = new WebSocket(`${relay.url}/relay/client?bridgeId=${bridge.bridgeId}`);
+	cleanup.push(async () => { ws.close(); });
+	const messages: Array<Record<string, unknown>> = [];
+	ws.addEventListener("message", ev => messages.push(JSON.parse(String(ev.data))));
+	await new Promise<void>((resolve, reject) => { ws.addEventListener("open", () => resolve(), { once: true }); ws.addEventListener("error", reject, { once: true }); });
+	ws.send(JSON.stringify({ type: "client_pair", bridgeId: bridge.bridgeId, code }));
+	await until(() => messages.length > 0);
+	const token = messages.shift()!.token;
+	ws.send(JSON.stringify({ type: "chat_stream_request", requestId: "chat-test", bearerToken: token, adapter: "local-openai", prompt: "hello" }));
 	await until(() => messages.length > 0);
 	return messages.shift();
 }
@@ -78,13 +91,33 @@ describe("master lease over loopback relay", () => {
 		advance(5000);
 		await until(() => (a.client.getMasterLeaseStatus()?.leaseExpiresInMs ?? 0) === 28000);
 		expect(a.client.getMasterLeaseStatus()).toMatchObject({ state: "active_master", masterEpoch: 1 });
-		expect(await rpc(relay, a.client, a.code)).toMatchObject({ type: "rpc_response", status: 200 });
 		const standby = await bridge({ role: "standby" }); await standby.client.ready;
 		expect(standby.client.getMasterLeaseStatus()).toMatchObject({ state: "standby", masterEpoch: 1 });
 		expect(await rpc(relay, standby.client, standby.code)).toMatchObject({ type: "rpc_response", status: 409, body: { error: "standby_bridge_read_only" } });
 		const b = await bridge();
 		await until(() => b.client.getState() === "reconnecting");
 		expect(a.client.getMasterLeaseStatus()).toMatchObject({ state: "active_master", masterEpoch: 1 });
+		expect(await rpc(relay, a.client, a.code)).toMatchObject({ type: "rpc_response", status: 200 });
+	});
+	it("rejects chat on standby and on an expired master", async () => {
+		const { relay, bridge, advance } = await setup();
+		const a = await bridge({ heartbeatIntervalMs: 0, reconnectDelayMs: 20 }); await a.client.ready;
+		const standby = await bridge({ role: "standby" }); await standby.client.ready;
+		expect(await chat(relay, standby.client, standby.code)).toMatchObject({ type: "chat_error", code: "standby_bridge_read_only" });
+		advance(28000);
+		expect(await chat(relay, a.client, a.code)).toMatchObject({ type: "chat_error", code: "master_lease_expired" });
+	});
+	it("updates standby epoch on takeover and does not reconnect a fenced master", async () => {
+		const { bridge, advance } = await setup();
+		const a = await bridge({ heartbeatIntervalMs: 0, reconnectDelayMs: 20 }); await a.client.ready;
+		const standby = await bridge({ role: "standby" }); await standby.client.ready;
+		advance(30001);
+		const b = await bridge({ takeover: true }); await b.client.ready;
+		await until(() => standby.client.getMasterLeaseStatus()?.masterEpoch === 2);
+		await until(() => a.client.getMasterLeaseStatus()?.state === "lease_expired_fenced");
+		await b.client.close();
+		await new Promise(resolve => setTimeout(resolve, 150));
+		expect(a.client.getMasterLeaseStatus()).toMatchObject({ state: "lease_expired_fenced", masterEpoch: 2 });
 	});
 	it("fences an expired master on takeover", async () => {
 		const { relay, bridge, advance } = await setup();
