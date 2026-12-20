@@ -286,3 +286,5 @@ export * from "./daemon.js";
 export * from "./control-auth.js";
 export * from "./extensions.js";
 export * from "./control-api.js";
+
+export * from "./service.js";
