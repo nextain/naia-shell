@@ -15,7 +15,7 @@ async function consoleConfig() {
 }
 function tty() { const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: ReturnType<typeof vi.fn> }; input.isTTY = true; input.setRawMode = vi.fn(); return input; }
 describe("interactive CLI", () => {
- it("discards partial lines during pull with TERM=dumb", async () => {
+ it("discards partial stream input during pull with TERM=dumb", async () => {
   const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; });
   let finishPull!: () => void; const save = vi.fn(); const quit = vi.fn();
   const pull = vi.fn(() => new Promise<{ ok: boolean; exitCode: number | null; canceled: boolean }>((resolve) => { finishPull = () => resolve({ ok: true, exitCode: 0, canceled: false }); }));
@@ -66,6 +66,55 @@ finally:
   const result = spawnSync("python3", ["-c", python, js], { cwd: path.resolve(process.cwd()), encoding: "utf8", timeout: 20000 });
   expect(result.error?.message ?? result.stderr).toBe(""); expect(result.status).toBe(0);
  }, 25000);
+ it("discards partial and complete input and cancels a real child on Linux PTYs", async () => {
+  if (process.platform !== "linux" || spawnSync("python3", ["--version"]).error?.code === "ENOENT") { console.log("Skipping real PTY test: Linux or python3 unavailable"); return; }
+  const config = await consoleConfig();
+  const js = `import { spawn } from 'node:child_process';
+import { startLiveConsole, runSafeOllamaPull } from './dist/interactive-cli.js';
+const pull = async (tag, opts) => {
+ const result = await runSafeOllamaPull(tag, { ...opts, findExecutable: async () => process.execPath, spawnImpl: (exe, args, options) => spawn(exe, ['-e', "console.log('[PULL_STARTED]'); console.log('[PULL_LINE]'); setTimeout(() => {}, 500)"], options) });
+ console.log('[ABORTED='+result.canceled+']'); return result;
+};
+const h = startLiveConsole({ config: ${JSON.stringify(config)}, configPath:'x', stateDir:'x', baseUrl:'x', version:'1', updateRuntimeConfig:()=>{}, pairingStore:{generateCode:()=>({code:'CODE2',expiresAt:0})}, pairingCode:'CODE1', connectUrl:'x', onQuit:()=>console.log('[QUIT]'), saveConfig:async()=>console.log('[SAVE]'), detectGpus:async()=>[], discoverProviders:async()=>[], pull });
+await h.done;`;
+  const python = `import os, pty, subprocess, select, time, sys
+def run(term, data, canceled):
+ master, slave = pty.openpty()
+ p = subprocess.Popen(['node', '--input-type=module', '-e', sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM=term))
+ os.close(slave)
+ buf = b''
+ transcript = b''
+ def wait_for(s):
+  nonlocal buf, transcript
+  end = time.monotonic() + 8
+  while s not in buf and time.monotonic() < end:
+   if select.select([master], [], [], 0.1)[0]:
+    try: chunk = os.read(master, 65536)
+    except OSError: break
+    buf += chunk; transcript += chunk
+  if s not in buf: raise AssertionError(repr((term, data, s, transcript)))
+  buf = buf.split(s, 1)[1]
+ def send(s): os.write(master, s)
+ try:
+  wait_for(b'[q] Quit'); send(b'm' if term == 'xterm' else b'm\\n')
+  wait_for(b'Model number'); send(b'1\\n'); wait_for(b'Download now?'); send(b'y\\n')
+  wait_for(b'[PULL_STARTED]'); wait_for(b'[PULL_LINE]'); send(data)
+  wait_for(b'[ABORTED=' + (b'true' if canceled else b'false') + b']')
+  wait_for(b'Save configuration? [y/N] '); send(b'\\n')
+  time.sleep(0.15); send(b'q' if term == 'xterm' else b'q\\n'); wait_for(b'[QUIT]')
+  p.wait(timeout=4)
+  assert p.returncode == 0 and b'[SAVE]' not in transcript, repr((term, data, p.returncode, transcript))
+  assert b'[PULL_STARTED]\\r\\n[PULL_LINE]\\r\\n' in transcript, repr(transcript)
+ finally:
+  if p.poll() is None: p.kill(); p.wait()
+  os.close(master)
+for term in ('xterm', 'dumb'):
+ for data in (b'y', b'y\\n', b'q'):
+  run(term, data, False)
+ run(term, b'\\x03', True)`;
+  const result = spawnSync("python3", ["-c", python, js], { cwd: path.resolve(process.cwd()), encoding: "utf8", timeout: 30000 });
+  expect(result.error?.message ?? result.stderr).toBe(""); expect(result.status).toBe(0);
+ }, 35000);
  it("uses a safe voice default when the environment URL is non-loopback", async () => {
   const old = process.env.NAIA_LOCAL_VOICE_URL; process.env.NAIA_LOCAL_VOICE_URL = "http://192.168.1.50:8910";
   try {
@@ -95,7 +144,7 @@ finally:
  });
  it("pauses raw mode during pull and ignores keys until it completes", async () => {
   const input = tty(); const output = new PassThrough(); output.resume(); const quit = vi.fn(); const child = new EventEmitter() as EventEmitter & { kill: () => void }; child.kill = vi.fn();
-  const spawnImpl = vi.fn(() => { expect(input.setRawMode).toHaveBeenLastCalledWith(false); input.write("q"); return child; });
+  const spawnImpl = vi.fn(() => { expect(input.setRawMode).toHaveBeenLastCalledWith(true); input.write("q"); return child; });
   const pull = (tag: string, opts?: Parameters<typeof runSafeOllamaPull>[1]) => runSafeOllamaPull(tag, { ...opts, findExecutable: async () => "/ollama", spawnImpl: spawnImpl as never });
   const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "xterm" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: vi.fn(), pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", onQuit: quit, ask: vi.fn().mockResolvedValueOnce("1").mockResolvedValueOnce("y").mockResolvedValue(""), detectGpus: async () => [], discoverProviders: async () => [], pull });
   try { input.write("m"); await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalled()); child.emit("close", 0); await vi.waitFor(() => expect(input.setRawMode).toHaveBeenLastCalledWith(true)); expect(quit).not.toHaveBeenCalled(); } finally { handle.dispose(); }
@@ -103,7 +152,7 @@ finally:
  it("keeps a blank port and supports TERM=dumb line input", async () => {
   const input = tty(); const output = new PassThrough(); let text = ""; output.on("data", (v) => { text += v; }); const update = vi.fn(); const quit = vi.fn();
   const handle = startLiveConsole({ stdin: input, stdout: output, env: { TERM: "dumb" }, config: await consoleConfig(), configPath: "x", stateDir: "x", baseUrl: "x", version: "1", updateRuntimeConfig: update, pairingStore: { generateCode: () => ({ code: "new", expiresAt: 0 }) }, pairingCode: "old", connectUrl: "x", onQuit: quit });
-  try { input.write("c\n"); await vi.waitFor(() => expect(text).toContain("Field (Enter")); input.write("port\n"); await vi.waitFor(() => expect(text).toContain("New value:")); input.write("\n"); await vi.waitFor(() => expect(text).toContain("Save configuration?")); input.write("n\n"); await new Promise((resolve) => setTimeout(resolve, 30)); expect(update).toHaveBeenCalled(); input.write("s\n"); await vi.waitFor(() => expect(text).toContain("127.0.0.1:3940")); input.write("q\n"); await handle.done; expect(quit).toHaveBeenCalledOnce(); expect(input.setRawMode).not.toHaveBeenCalled(); } finally { handle.dispose(); }
+  try { input.write("c\n"); await vi.waitFor(() => expect(text).toContain("Field (Enter")); input.write("port\n"); await vi.waitFor(() => expect(text).toContain("New value:")); input.write("\n"); await vi.waitFor(() => expect(text).toContain("Save configuration?")); input.write("n\n"); await new Promise((resolve) => setTimeout(resolve, 30)); expect(update).toHaveBeenCalled(); input.write("s\n"); await vi.waitFor(() => expect(text).toContain("127.0.0.1:3940")); input.write("q\n"); await handle.done; expect(quit).toHaveBeenCalledOnce(); expect(input.setRawMode).toHaveBeenCalledOnce(); expect(input.setRawMode).toHaveBeenCalledWith(false); } finally { handle.dispose(); }
  });
  it("isolates legacy launches and checks TTY before overrides", () => {
   expect(resolveLaunchMode(base)).toBe("wizard");

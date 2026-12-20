@@ -197,7 +197,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  let rl = raw ? null : createInterface({ input: stdin, output, terminal: false });
  let config = { ...deps.config }; let pairingCode = deps.pairingCode; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
  let finish!: () => void; const done = new Promise<void>((resolve) => { finish = resolve; });
- const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (raw) stdin.setRawMode?.(false); stdin.pause?.(); rl?.close(); rl = null; finish(); };
+ const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (stdin.isTTY && typeof stdin.setRawMode === "function") stdin.setRawMode(false); stdin.pause?.(); rl?.close(); rl = null; finish(); };
  const withPausedRawMode = async <T>(fn: () => Promise<T>): Promise<T> => {
   const prevAsking = asking; asking = true;
   if (raw) { stdin.removeListener("keypress", keypress); stdin.setRawMode?.(false); }
@@ -244,12 +244,17 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     const [gpus, providers] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.discoverProviders ?? discoverLocalLlmProviders)({ probeTimeoutMs: 1200 }), [])]);
     const selectedModel = await chooseModel(ask, output, gpus, providers, { systemRamGb: os.totalmem() / 1024 ** 3, platform: process.platform, arch: process.arch }, (tag) => withPausedRawMode(async () => {
      if (rl) { rl.removeListener("close", dispose); rl.removeListener("line", line); rl.close(); rl = null; }
-     const discard = () => {}; stdin.on("data", discard); stdin.resume?.();
+     const discard = (chunk: Buffer | string) => { if ((typeof chunk === "string" ? chunk : chunk.toString("utf8")).includes("\x03")) activePull?.abort(); };
+     stdin.on("data", discard);
+     const canRawDiscard = Boolean(stdin.isTTY && typeof stdin.setRawMode === "function");
+     if (canRawDiscard) stdin.setRawMode!(true);
+     stdin.resume?.();
      try { return await pullWithCancellation(tag, deps.pull ?? runSafeOllamaPull, (controller) => { activePull = controller; }, deps.onAuditEvent); }
      finally {
       await new Promise<void>((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
       if (!stdin.destroyed && !stdin.readableEnded) { try { while (typeof stdin.read === "function" && stdin.read() !== null) {} } catch { /* Input may have closed during pull. */ } }
       stdin.removeListener("data", discard);
+      if (canRawDiscard && !raw && !disposed) stdin.setRawMode!(false);
       if (!raw && !disposed) { rl = createInterface({ input: stdin, output, terminal: false }); rl.on("close", dispose); }
      }
     }));
