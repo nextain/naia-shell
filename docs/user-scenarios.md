@@ -4231,4 +4231,11 @@ Test Coverage Map (P02; `packages/naia-bridge/` 기준, 모두 계획된 시험)
 | 좁은 폭/모바일 | 단일 열 화면, 탭과 주요 동작·키보드 접근 및 오류 복구 | `test/control-ui.test.ts` |
 
 ### UC-BRIDGE-P7A1 — OPFS 동기화 기반
+
 동기화 준비 시 사용 가능한 브라우저 용량을 확인하고, 동일 작업공간의 읽기와 쓰기를 격리하며, 비밀 파일과 안전하지 않은 경로를 제외한다. 테스트 매핑: `packages/naia-bridge/test/opfs-sync-foundation.test.ts` (용량 경계·잘못된 입력, 동시성·오류 해제, 비밀·무시 규칙·심볼릭 링크).
+
+### UC-BRIDGE-P7A2 — OPFS 스냅샷과 리더 리스
+
+동기화 사용자는 호스트 변경을 델타로 확인하고 리스가 유효한 동안 이전 리비전의 파일을 읽으며 청크를 검증해 업로드한다. 만료된 리스는 재시도를 안내하고 GC는 활성 스냅샷을 보존한다.
+
+테스트 매핑: `packages/naia-bridge/test/opfs-sync-store.test.ts` — 변경·삭제, 리스 격리·만료·GC, 청크 무결성 및 크기 제한.

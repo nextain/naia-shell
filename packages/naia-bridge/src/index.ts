@@ -297,3 +297,4 @@ export * from "./shell-tools-cli.js";
 export * from "./opfs-sync-quota.js";
 export * from "./opfs-sync-lock.js";
 export * from "./opfs-sync-filter.js";
+export * from "./opfs-sync-store.js";
