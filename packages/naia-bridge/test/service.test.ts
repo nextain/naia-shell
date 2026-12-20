@@ -26,6 +26,43 @@ describe('service definitions', () => {
  it('rejects unsafe manager paths', async () => { const { options } = await setup(); for (const key of ['nodeExecPath','bridgeEntryPath','stateDir','configPath'] as const) expect(() => createServiceManager({ ...options, [key]: 'bad\npath' })).toThrow(); });
 });
 describe('service actions', () => {
+ it('prints unquoted systemd log paths with escaped specifiers', () => {
+  const unit = renderSystemdUnit({ nodeExecPath:'/node', bridgeEntryPath:'/entry', stateDir:'/state%dir', currentVersion:'1' });
+  expect(unit).toContain('StandardOutput=append:/state%%dir/daemon.log\n');
+  expect(unit).toContain('StandardError=append:/state%%dir/daemon.log\n');
+ });
+ it('resolves missing paths using their existing ancestor', async () => {
+  const { options, home } = await setup();
+  const manager = createServiceManager({ ...options, resolveRealPath:true, configPath:path.join(home,'missing','config.json') });
+  expect((await manager.runAction('install', { printOnly:true })).ok).toBe(true);
+  expect((await manager.status()).installed).toBe(false);
+ });
+ it.each(['linux','darwin','win32'] as const)('uninstalls and purges %s after command failures', async platform => {
+  const calls: string[] = [];
+  const { manager, options } = await setup(platform, { execFile: async (_file, args) => { calls.push(args[0]); if (args.includes('disable') || args.includes('bootout') || args.includes('unload') || args.includes('/End') || args.includes('/Delete')) throw Error('not running'); return { stdout:'' }; } });
+  const installed = await manager.runAction('install'); expect(installed.ok).toBe(true);
+  await mkdir(options.stateDir,{recursive:true}); await writeFile(path.join(options.stateDir,'config.json'),'x');
+  expect((await manager.runAction('uninstall',{purge:true})).ok).toBe(true);
+  if (installed.definitionPath) expect(existsSync(installed.definitionPath)).toBe(false);
+  expect(existsSync(path.join(options.stateDir,'config.json'))).toBe(false);
+  if (platform === 'darwin') expect(calls).toContain('unload');
+ });
+ it.each(['true','disabled'])('bootstraps macOS before starting and detects %s', async disabled => {
+  const calls: string[] = [];
+  const { manager } = await setup('darwin', { execFile: async (_file,args) => { calls.push(args[0]); if (args[0] === 'print') throw Error('not loaded'); return { stdout: args[0] === 'print-disabled' ? `"land.naia.bridge" => ${disabled}` : '' }; } });
+  await manager.runAction('install'); await manager.runAction('start');
+  expect(calls.indexOf('bootstrap')).toBeLessThan(calls.indexOf('kickstart'));
+  expect((await manager.status()).autostartEnabled).toBe(false);
+ });
+ it('isolates Windows backends and reads only the CSV status column', async () => {
+  let denied = true;
+  const { manager, home } = await setup('win32', { execFile: async (_file,args) => { if (args[0] === '/Create' && denied) throw Error('access denied'); if (args.includes('/XML')) return {stdout:'<Enabled>true</Enabled>'}; if (args.includes('CSV')) return {stdout:'"Status","Scheduled Task State","Description"\r\n"Ready","Disabled","Running, elsewhere"\r\n'}; return {stdout:''}; } });
+  const fallback = await manager.runAction('install',{enable:false}); expect(fallback.definitionPath).toMatch(/\.vbs\.disabled$/); expect(existsSync(fallback.definitionPath!)).toBe(true);
+  denied = false; const installed = await manager.runAction('install'); expect(installed.definitionPath).toBeNull(); expect(existsSync(fallback.definitionPath!)).toBe(false);
+  expect((await manager.runAction('install',{printOnly:true})).definitionPath).toBeNull();
+  expect(await manager.status()).toMatchObject({ backend:'schtasks', definitionPath:null, running:false, autostartEnabled:false });
+  expect(home).toBeTruthy();
+ });
  it.each(['linux','darwin','win32'] as const)('prints %s without writes or calls', async platform => { const { manager, execFile, options } = await setup(platform); const result = await manager.runAction('install',{printOnly:true,enable:true,start:true}); expect(result.printed).toBe(true); expect(result.commands.length).toBeGreaterThan(0); expect(execFile).not.toHaveBeenCalled(); expect(existsSync(options.stateDir)).toBe(false); });
  it.each(['linux','darwin'] as const)('installs and reports %s using argv calls', async platform => { const { manager, execFile } = await setup(platform); const result = await manager.runAction('install'); expect(result.ok).toBe(true); expect(await readFile(result.definitionPath!, 'utf8')).toContain('--service-mode'); expect(execFile.mock.calls.every(c => c[2].shell === false)).toBe(true); const s = await manager.status(); expect(s.installed).toBe(true); expect(s.installedVersion).toBe('1.0'); expect(s.execPathMissing).toBe(true); });
  it.each(['yes','no'] as const)('reports Linux linger %s independently of daemon reachability', async linger => { const { manager } = await setup('linux', { probeDaemonReachable: async () => true, execFile: async (file) => ({ stdout: file === 'loginctl' ? `Linger=${linger}` : '' }) }); const status = await manager.status(); expect(status.lingerEnabled).toBe(linger === 'yes'); expect(status.warnings.length).toBe(linger === 'no' ? 1 : 0); expect(status.running).toBe(false); expect(status.daemonReachable).toBe(true); });
