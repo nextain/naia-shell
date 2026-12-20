@@ -368,6 +368,8 @@ function writeNdjsonEvent(res: ServerResponse, event: string, data: unknown): vo
 	res.write(`${JSON.stringify({ event, data })}\n`);
 }
 
+const requestResponses = new WeakMap<IncomingMessage, ServerResponse>();
+
 function readJsonBody(
 	req: IncomingMessage,
 	maxBytes = MAX_JSON_BODY_BYTES,
@@ -375,16 +377,26 @@ function readJsonBody(
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
 		let total = 0;
+		let overflow = false;
 		req.on("data", (chunk: Buffer) => {
+			if (overflow) return;
 			total += chunk.length;
 			if (total > maxBytes) {
+				overflow = true;
+				req.pause();
+				const res = requestResponses.get(req);
+				if (res && !res.headersSent) {
+					res.setHeader("Connection", "close");
+					res.once("finish", () => req.destroy());
+					sendJson(res, 413, { error: "payload_too_large", message: "Payload too large" });
+				} else req.destroy();
 				reject(new Error("payload_too_large"));
-				req.resume();
 				return;
 			}
 			chunks.push(chunk);
 		});
 		req.on("end", () => {
+			if (overflow) return;
 			const raw = Buffer.concat(chunks).toString("utf8").trim();
 			if (!raw) {
 				resolve({});
@@ -519,7 +531,7 @@ export async function createBridgeServer(
 	const approvalCoordinator =
 		options.approvalCoordinator ??
 		new BridgeApprovalCoordinator({ now: options.now });
-	const shellToolsRelay = new ShellToolRelayService({ workspaceAllow, approvalCoordinator });
+	const shellToolsRelay = new ShellToolRelayService({ workspaceAllow, approvalCoordinator, now: options.now });
 
 	const auditLogger =
 		options.auditLogger ??
@@ -591,6 +603,7 @@ export async function createBridgeServer(
 	}) : undefined;
 
 	const requestListener = (req: IncomingMessage, res: ServerResponse) => {
+		requestResponses.set(req, res);
 		void handleRequest(req, res).catch(() => {
 			if (!res.headersSent) {
 				sendJson(res, 500, { error: "internal_error", message: "Internal bridge error" });
@@ -770,6 +783,11 @@ export async function createBridgeServer(
 			const tooLarge = err instanceof Error && err.message === "payload_too_large";
 			sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "payload_too_large" : "invalid_request", message: tooLarge ? "Payload too large" : "Invalid request" });
 		};
+		const auditShellError = (event: string, err: unknown, detail: Record<string, unknown> = {}) => {
+			const error = err instanceof ShellToolRelayError ? err.code : err instanceof Error && err.message === "payload_too_large" ? "payload_too_large" : "invalid_request";
+			const status = err instanceof ShellToolRelayError ? err.status : error === "payload_too_large" ? 413 : 400;
+			recordAudit({ event, method, path: pathname, status, requestId: reqId, detail: { ...detail, error } });
+		};
 		const invokeShell = async (turnRequestId: string, ownerTokenId: string, body: Record<string, unknown>) => {
 			if (body.approvalToken === undefined && typeof req.headers["x-naia-approval-token"] === "string") body.approvalToken = req.headers["x-naia-approval-token"];
 			if (body.idempotencyKey === undefined && typeof req.headers["idempotency-key"] === "string") body.idempotencyKey = req.headers["idempotency-key"];
@@ -780,19 +798,20 @@ export async function createBridgeServer(
 			try {
 				const result = await shellToolsRelay.invokeTool({ turnRequestId, ownerTokenId, request: body as unknown as ShellToolInvokeRequest, signal: ac.signal });
 				let status = 200;
-				if ("status" in result) { status = 202; executionManager.emitPermissionApprovalRequest(turnRequestId, result); }
+				if ("status" in result) { status = 202; executionManager.trackPermissionApproval(turnRequestId, result.approvalId); executionManager.emitPermissionApprovalRequest(turnRequestId, result); }
 				else if (!result.ok) status = result.error?.code === "tool_timeout" ? 504 : result.error?.code === "shell_disconnected" ? 502 : result.error?.code === "tool_canceled" ? 499 : 200;
-				recordAudit({ event: "shell_tool_invoke", method, path: pathname, status, requestId: reqId, detail: { turnRequestId } });
+				recordAudit({ event: "shell_tool_invoke", method, path: pathname, status, requestId: reqId, detail: { turnRequestId, tool: typeof body.tool === "string" ? body.tool : undefined, error: result.error?.code } });
 				sendJson(res, status, result);
-			} catch (err) { shellError(err); } finally { req.off("close", onReqClose); res.off("close", onResClose); }
+			} catch (err) { auditShellError("shell_tool_invoke", err, { turnRequestId, tool: typeof body.tool === "string" ? body.tool : undefined }); shellError(err); } finally { req.off("close", onReqClose); res.off("close", onResClose); }
 		};
 		if ((method === "GET" && pathname === "/v1/internal/shell-tools") || (method === "POST" && pathname === "/v1/internal/shell-tools/invoke")) {
-			if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) { sendJson(res, 403, { error: "forbidden_scope", message: "Loopback only" }); return; }
+			if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) { if (method === "POST") auditShellError("shell_tool_invoke", new ShellToolRelayError(403, "forbidden_scope")); sendJson(res, 403, { error: "forbidden_scope", message: "Loopback only" }); return; }
 			const token = req.headers["x-naia-turn-token"];
 			const turn = executionManager.resolveTurnToken(typeof token === "string" ? token : "", method === "GET" ? "shell_tools_read" : "shell_tools_invoke");
-			if (!turn) { sendJson(res, 401, { error: "unauthorized", message: "Invalid turn token" }); return; }
+			if (!turn) { if (method === "POST") auditShellError("shell_tool_invoke", new ShellToolRelayError(401, "unauthorized")); sendJson(res, 401, { error: "unauthorized", message: "Invalid turn token" }); return; }
 			if (method === "GET") { const catalog = shellToolsRelay.getTurnCatalog(turn.requestId); if (!catalog) sendJson(res, 503, { error: "shell_unavailable", message: "No shell tool catalog for turn" }); else sendJson(res, 200, catalog); return; }
-			try { const body = await readJsonBody(req, MAX_SHELL_TOOL_ARGS_BYTES + 16384); const owner = shellToolsRelay.getTurnOwner(turn.requestId); if (!owner) { sendJson(res, 503, { error: "shell_unavailable", message: "No shell tool catalog for turn" }); return; } await invokeShell(turn.requestId, owner, body); } catch (err) { shellError(err); }
+			let body: Record<string, unknown> = {};
+			try { body = await readJsonBody(req, MAX_SHELL_TOOL_ARGS_BYTES + 16384); const owner = shellToolsRelay.getTurnOwner(turn.requestId); if (!owner) throw new ShellToolRelayError(503, "shell_unavailable"); await invokeShell(turn.requestId, owner, body); } catch (err) { auditShellError("shell_tool_invoke", err, { tool: typeof body.tool === "string" ? body.tool : undefined }); shellError(err); }
 			return;
 		}
 		if (
@@ -963,17 +982,19 @@ export async function createBridgeServer(
 		const tokenScopes = verifiedToken.scopes ?? [];
 		const requireScope = (scope: PairingTokenScope): boolean => { if (tokenScopes.includes(scope)) return true; sendJson(res, 403, { error: "forbidden_scope", message: `Missing ${scope} scope` }); return false; };
 		if (method === "POST" && pathname === "/v1/shell-tools/catalog") {
-			if (!requireScope("shell_tools:register")) return;
-			try { const body = await readJsonBody(req); const id = body.turnRequestId ?? body.requestId; if (typeof id !== "string") throw new Error("invalid_request"); sendJson(res, 200, shellToolsRelay.updateTurnCatalog({ turnRequestId: id, ownerTokenId: tokenId, catalog: body.catalog ?? body.shellTools, allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }) })); } catch (err) { shellError(err); } return;
+			if (!requireScope("shell_tools:register")) { auditShellError("shell_tool_catalog_refresh", new ShellToolRelayError(403, "forbidden_scope")); return; }
+			try { const body = await readJsonBody(req); const id = body.turnRequestId ?? body.requestId; if (typeof id !== "string") throw new Error("invalid_request"); const result = shellToolsRelay.updateTurnCatalog({ turnRequestId: id, ownerTokenId: tokenId, catalog: body.catalog ?? body.shellTools, allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }) }); recordAudit({ event: "shell_tool_catalog_refresh", method, path: pathname, status: 200, requestId: reqId, detail: { turnRequestId: id } }); sendJson(res, 200, result); } catch (err) { auditShellError("shell_tool_catalog_refresh", err); shellError(err); } return;
 		}
 		const shellCallback = /^\/v1\/shell-tools\/(stc_[a-f0-9]{24})\/(chunk|result)$/.exec(pathname);
 		if (method === "POST" && shellCallback) {
-			if (!requireScope("shell_tools:result")) return;
-			try { const body = await readJsonBody(req, shellCallback[2] === "chunk" ? MAX_SHELL_TOOL_CHUNK_BYTES + 8192 : MAX_SHELL_TOOL_RESULT_BYTES + 16384); if (shellCallback[2] === "chunk") { const result = shellToolsRelay.submitChunk({ ownerTokenId: tokenId, callId: shellCallback[1], chunk: body as unknown as ShellToolStreamChunk }); sendJson(res, 200, { ok: true, ...result }); } else { shellToolsRelay.submitResult({ ownerTokenId: tokenId, callId: shellCallback[1], result: body as unknown as ShellToolResultEnvelope }); sendJson(res, 200, { ok: true }); } } catch (err) { shellError(err); } return;
+			const event = shellCallback[2] === "chunk" ? "shell_tool_chunk" : "shell_tool_result"; const callId = shellCallback[1];
+			if (!requireScope("shell_tools:result")) { auditShellError(event, new ShellToolRelayError(403, "forbidden_scope"), { callId }); return; }
+			try { const body = await readJsonBody(req, shellCallback[2] === "chunk" ? MAX_SHELL_TOOL_CHUNK_BYTES + 8192 : MAX_SHELL_TOOL_RESULT_BYTES + 16384); if (shellCallback[2] === "chunk") { const result = shellToolsRelay.submitChunk({ ownerTokenId: tokenId, callId, chunk: body as unknown as ShellToolStreamChunk }); sendJson(res, 200, { ok: true, ...result }); } else { shellToolsRelay.submitResult({ ownerTokenId: tokenId, callId, result: body as unknown as ShellToolResultEnvelope }); sendJson(res, 200, { ok: true }); } recordAudit({ event, method, path: pathname, status: 200, requestId: reqId, detail: { callId } }); } catch (err) { auditShellError(event, err, { callId }); shellError(err); } return;
 		}
 		if (method === "POST" && pathname === "/v1/shell-tools/invoke") {
-			if (!requireScope("shell_tools:invoke")) return;
-			try { const body = await readJsonBody(req, MAX_SHELL_TOOL_ARGS_BYTES + 16384); shellToolsRelay.checkReplay({ tokenId, timestamp: body.timestamp as number, nonce: body.nonce as string }); const target = shellToolsRelay.findActiveTurnForOwner(tokenId, typeof body.clientSessionId === "string" ? body.clientSessionId : undefined); if (!target) { sendJson(res, 503, { error: "shell_unavailable", message: "No active Shell turn attached" }); return; } await invokeShell(target, tokenId, body); } catch (err) { shellError(err); } return;
+			if (!requireScope("shell_tools:invoke")) { auditShellError("shell_tool_invoke", new ShellToolRelayError(403, "forbidden_scope")); return; }
+			let body: Record<string, unknown> = {};
+			try { body = await readJsonBody(req, MAX_SHELL_TOOL_ARGS_BYTES + 16384); shellToolsRelay.checkReplay({ tokenId, timestamp: body.timestamp as number, nonce: body.nonce as string }); const target = shellToolsRelay.findActiveTurnForOwner(tokenId, typeof body.clientSessionId === "string" ? body.clientSessionId : undefined); if (!target) throw new ShellToolRelayError(503, "shell_unavailable"); await invokeShell(target, tokenId, body); } catch (err) { auditShellError("shell_tool_invoke", err, { tool: typeof body.tool === "string" ? body.tool : undefined }); shellError(err); } return;
 		}
 
 		// POST /v1/pair/revoke
@@ -2813,7 +2834,7 @@ export async function createBridgeServer(
 				return;
 			}
 
-			if (body.shellTools !== undefined) { try { validateShellToolCatalogSnapshot(body.shellTools, { allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }) }); } catch { sendJson(res, 400, { error: "invalid_request", message: "Invalid shellTools catalog" }); return; } }
+			if (body.shellTools !== undefined) { if (!requireScope("shell_tools:register")) return; try { validateShellToolCatalogSnapshot(body.shellTools, { allowBrowser: isBrowserEnabled({ allowBrowser: options.allowBrowser, env: options.env }) }); } catch { sendJson(res, 400, { error: "invalid_request", message: "Invalid shellTools catalog" }); return; } }
 			// [H4] Reject client-supplied bin or env
 			const disallowed = rejectDisallowedRequestFields(body);
 			if (disallowed) {

@@ -126,7 +126,7 @@ export async function executeLocalHttpRpc(
 		const reader = res.body.getReader();
 		const decoder = new TextDecoder();
 		let sseBuf = "";
-		let currentEvent: RpcStreamEventType = "delta";
+		let currentEvent: RpcStreamEventType | null = "delta";
 		let emittedTerminal = false;
 		try {
 			while (true) {
@@ -143,12 +143,17 @@ export async function executeLocalHttpRpc(
 							ev === "stderr" ||
 							ev === "delta" ||
 							ev === "tool" ||
+							ev === "tool_call" ||
+							ev === "tool_cancel" ||
+							ev === "approval_request" ||
 							ev === "done" ||
 							ev === "error"
 						) {
 							currentEvent = ev;
+						} else {
+							currentEvent = null;
 						}
-					} else if (line.startsWith("data:")) {
+					} else if (line.startsWith("data:") && currentEvent !== null) {
 						const rawData = line.slice(5).trim();
 						let parsedData: unknown = rawData;
 						try {

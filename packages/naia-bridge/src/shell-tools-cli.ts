@@ -13,7 +13,7 @@ export async function runShellToolCli(argv: string[], deps: { env?: NodeJS.Proce
 		const command = argv[0];
 		if (command !== "list" && command !== "invoke") throw new Error("Expected list or invoke");
 		const options: Record<string, string> = {};
-		for (let i = 1; i < argv.length; i += 2) { const key = argv[i]; if (!["--name", "--args", "--args-file", "--idempotency-key", "--timeout-ms", "--approval-token"].includes(key) || argv[i + 1] === undefined || options[key] !== undefined) throw new Error("Invalid arguments"); options[key] = argv[i + 1]; }
+		for (let i = 1; i < argv.length; i += 2) { const key = argv[i]; if (!["--name", "--args", "--args-file", "--idempotency-key", "--timeout-ms", "--approval-token"].includes(key) || !argv[i + 1] || argv[i + 1].startsWith("--") || options[key] !== undefined) throw new Error("Invalid arguments"); options[key] = argv[i + 1]; }
 		if (command === "list" && argv.length !== 1) throw new Error("Invalid arguments");
 		let body: Record<string, unknown> | undefined;
 		if (command === "invoke") {

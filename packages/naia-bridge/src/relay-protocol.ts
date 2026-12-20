@@ -472,6 +472,9 @@ export type RpcStreamEventType =
 	| "stderr"
 	| "delta"
 	| "tool"
+	| "tool_call"
+	| "tool_cancel"
+	| "approval_request"
 	| "done"
 	| "error";
 
@@ -623,6 +626,9 @@ function isValidRpcStreamEvent(value: unknown): value is RpcStreamEventType {
 		value === "stderr" ||
 		value === "delta" ||
 		value === "tool" ||
+		value === "tool_call" ||
+		value === "tool_cancel" ||
+		value === "approval_request" ||
 		value === "done" ||
 		value === "error"
 	);
