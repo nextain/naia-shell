@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { checkProcessAlive, BRIDGE_VERSION, redactSecrets, redactSecretString } from '../dist/index.js';
+import { checkProcessAlive, BRIDGE_VERSION, redactSecrets, redactSecretString, openUrlInBrowser } from '../dist/index.js';
 
 export function probeHostForUrl(host) {
  const value = typeof host === 'string' ? host.trim() : '';
@@ -17,6 +17,20 @@ export async function drainAndRelease(handle, relayClient, release, graceMs = 50
 }
 const read = async (file) => { try { return JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch { return null; } };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+export async function openDashboard(dir, { printUrl = false } = {}) {
+ try {
+  if (!(await status(dir)).running) throw new Error('Daemon is not running');
+  const runtime = await read(path.join(dir, 'runtime.json'));
+  const token = (await fs.promises.readFile(path.join(dir, 'control.token'), 'utf8')).trim();
+  if (!runtime?.controlBaseUrl || !token) throw new Error('Missing daemon control state');
+  const base = new URL(runtime.controlBaseUrl);
+  if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname)) throw new Error('Invalid control address');
+  const response = await fetch(new URL('/v1/control/session/bootstrap', base), { method: 'POST', headers: { 'x-naia-control-token': token }, redirect: 'error', signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error(`Dashboard bootstrap failed (${response.status})`);
+  const { dashboardUrl } = await response.json();
+  if (printUrl) process.stdout.write(`${dashboardUrl}\n`); else openUrlInBrowser(dashboardUrl);
+ } catch (error) { process.stderr.write(`Cannot open dashboard: ${error.message}\n`); process.exitCode = 1; }
+}
 export async function status(dir) {
  const [runtime, lock] = await Promise.all([read(path.join(dir, 'runtime.json')), read(path.join(dir, 'daemon.lock'))]);
  let alive = 'dead';

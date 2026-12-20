@@ -10,6 +10,7 @@
   "files": [
     "bin",
     "dist",
+    "ui",
     "README.md"
   ],
   "engines": {

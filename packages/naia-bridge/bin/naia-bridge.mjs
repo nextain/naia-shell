@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { status, publicStatus, stop, startBackground, logs, probeHostForUrl, drainAndRelease } from "./daemon-cli.mjs";
+import { status, publicStatus, stop, startBackground, logs, probeHostForUrl, drainAndRelease, openDashboard } from "./daemon-cli.mjs";
 import { fileURLToPath } from "node:url";
 import {
 	BRIDGE_VERSION,
@@ -33,7 +33,8 @@ export function formatHostForUrl(host) {
 
 export function formatHelpText() {
 	return [
-		"Usage: naia-bridge [start|stop|restart|status|logs|setup|service] [options]",
+		"Usage: naia-bridge [start|stop|restart|status|logs|setup|service|open] [options]",
+		"  open [--print-url] [--dev] [--state-dir <dir>] Open the local dashboard",
 		"  setup                                Run interactive setup",
 		"  service <install|uninstall|enable|disable|start|stop|status> Manage OS service",
 		"  --print / --enable / --start / --purge Service action options",
@@ -86,7 +87,7 @@ export function parseArgs(argv, env = process.env) {
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
 	const opts = {
-		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service"].includes(argv[0]) ? argv[0] : "",
+		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service", "open"].includes(argv[0]) ? argv[0] : "",
 		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
 		hasExplicitRuntimeFlags: false, explicitFlags: {}, envOverrides: {},
 		help: false, daemonWorker: false, serviceMode: false, background: false, force: false, json: false, follow: false, noDaemonLock: false, timeoutMs: 10000, lines: 50,
@@ -134,6 +135,7 @@ export function parseArgs(argv, env = process.env) {
 		}
 		if (!["--interactive", "--no-interactive", "--config", "-h", "--help"].includes(arg)) opts.hasExplicitRuntimeFlags = true;
 		switch (arg) {
+			case "--print-url": opts.printUrl = true; break;
 			case "--print": opts.printOnly = true; break;
 			case "--enable": opts.enable = true; break;
 			case "--start": opts.start = true; break;
@@ -331,6 +333,7 @@ async function main() {
 		if (!res.ok) { if (!opts.json) console.error(res.error); process.exitCode = 1; } return;
 	}
 	const managed = isManagedBackgroundMode(opts, process.env);
+	if (opts.subcommand === "open") { await openDashboard(opts.stateDir, { printUrl: opts.printUrl }); return; }
 	if (opts.subcommand === "status") { const s = await status(opts.stateDir); console.log(opts.json ? JSON.stringify(publicStatus(s)) : JSON.stringify(publicStatus(s), null, 2)); process.exitCode = s.running ? 0 : 3; return; }
 	if (opts.subcommand === "logs") { await logs(opts.stateDir, opts.lines, opts.follow); return; }
 	if (opts.subcommand === "stop" || opts.subcommand === "restart") { await stop(opts.stateDir, opts.force, opts.timeoutMs); if (opts.subcommand === "stop") return; }

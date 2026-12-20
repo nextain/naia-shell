@@ -28,6 +28,7 @@ import {
 } from "./claude-permission.js";
 import { AuditLogger, redactSecretString } from "./audit-log.js";
 import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
+import { createUiAssetsHandler } from "./ui-assets.js";
 import {
 	BrowserCdpError,
 	isBrowserEnabled,
@@ -552,6 +553,7 @@ export async function createBridgeServer(
 	const execAuditLog: ExecAuditEntry[] = [];
 
 	let actualPort = requestedPort;
+	const uiAssetsHandler = createUiAssetsHandler({ getBoundPort: () => actualPort });
 	const controlApi = options.controlToken || options.controlApiOptions ? createControlApiHandler({
 		...options.controlApiOptions,
 		controlToken: options.controlToken ?? options.controlApiOptions?.controlToken,
@@ -610,6 +612,10 @@ export async function createBridgeServer(
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const reqId = crypto.randomUUID();
 		res.setHeader("X-Request-Id", reqId);
+		if (controlApi && /^\/ui(?:\/|\?|$)/.test(req.url ?? "")) {
+			await uiAssetsHandler(req, res);
+			return;
+		}
 		if (controlApi && /^\/v1\/control(?:\/|\?|$)/.test(req.url ?? "")) {
 			await controlApi(req, res);
 			return;
