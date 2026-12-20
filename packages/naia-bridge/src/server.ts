@@ -612,6 +612,11 @@ export async function createBridgeServer(
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const reqId = crypto.randomUUID();
 		res.setHeader("X-Request-Id", reqId);
+		if (controlApi && req.method === "GET" && req.url === "/favicon.ico") {
+			res.writeHead(204, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+			res.end();
+			return;
+		}
 		if (controlApi && /^\/ui(?:\/|\?|$)/.test(req.url ?? "")) {
 			await uiAssetsHandler(req, res);
 			return;

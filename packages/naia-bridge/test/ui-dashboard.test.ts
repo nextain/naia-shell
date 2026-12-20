@@ -19,6 +19,8 @@ it("serves only dashboard assets with control-plane security headers", async () 
    const r = await request(url); expect(r.status).toBe(200); expect(r.headers["content-type"]).toBe(type); expect(r.headers["content-security-policy"]).toContain("default-src 'none'"); expect(r.headers["content-security-policy"]).toContain("script-src 'self'"); expect(r.headers["x-frame-options"]).toBe("DENY"); expect(r.headers["x-content-type-options"]).toBe("nosniff"); expect(r.headers["referrer-policy"]).toBe("no-referrer"); expect(r.headers["cache-control"]).toBe("no-cache");
   }
   expect(await request("/ui", "HEAD")).toMatchObject({ status: 200, body: "" });
+  expect(await request("/favicon.ico")).toMatchObject({ status: 204, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" }, body: "" });
+  expect((await request("/ui")).body).toContain('<link rel="icon" href="/ui/brand-logo.svg" type="image/svg+xml">');
   for (const url of ["/ui/../package.json", "/ui/%2e%2e/package.json", "/ui/unknown.js"]) expect((await request(url)).status).toBe(404);
   expect((await request("/ui", "POST")).status).toBe(405);
   for (const url of ["/ui?token=redacted", "/ui?code=123"]) expect(await request(url)).toMatchObject({ status: 401, body: expect.stringContaining("query_token_forbidden") });

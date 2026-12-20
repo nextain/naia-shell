@@ -2431,5 +2431,6 @@ R21-2 검증. 표적 Vitest에서 로그인 진입과 복귀, 잔액에 따른 �
 | FR-BRIDGE-V2.6 | 데몬에 OS별 단일 고정 락과 stdin EOF 비활성·`SIGHUP` 무시 서비스 모드 및 OS 자동 시작을 제공한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P1/P3 | Planned |
 | FR-BRIDGE-V2.7 | 루프백 `/v1/control/*` 17개 엔드포인트에 일회용 부트스트랩·쿠키·CSRF·`ETag`, 확장 레지스트리 및 비밀 마스킹을 제공한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P2 | Planned |
 | FR-BRIDGE-V2.8 | 포털 `3b77ef63a` 토큰과 정합된 오프라인 무빌드 `/ui` 4탭 대시보드를 제공하고 QR은 페어링 중에만 표시한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P4 | Planned |
+| FR-BRIDGE-V2.8a | 대시보드는 로컬 favicon과 인증 전 favicon 요청을 제공하고, 모바일에서 네 탭을 줄바꿈하며 런타임·동기화 상태를 읽기 쉬운 문구로 표시한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | `test/ui-dashboard.test.ts`, 인증된 Chrome 대시보드·페어링·390px 검증 | Done |
 | FR-BRIDGE-V2.9 | `shell-tools/v1` 양방향 스킬 릴레이와 계정별 단일 활성 마스터 리스의 이중 시계 펜싱을 제공한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P5/P6 | Planned |
 | FR-BRIDGE-V2.10 | OPFS `<= 10 GiB` 선택적 델타 동기화에 사전 잔여 용량 경고, RW 락, 백업 증명 저널 및 비밀 제외를 적용한다. | UC-BRIDGE-V2-CONTROL-PLANE-20261220 | P7 | Planned |
