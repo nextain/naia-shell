@@ -10,6 +10,8 @@ import {
 	resolveLocalVoiceBaseUrl,
 } from "../src/local-hardware.js";
 import { resolveEffectiveLocalModel } from "../src/model-defaults.js";
+import { LOCAL_MODEL_RECOMMENDATION_CATALOG } from "../src/model-defaults.js";
+import { matchRecommendedModelsAgainstProviders, type LocalLlmProviderStatus } from "../src/local-llm.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
 
 const handles: BridgeServerHandle[] = [];
@@ -22,6 +24,22 @@ afterEach(async () => {
 });
 
 describe("local-hardware (GPU detection & local voice relay)", () => {
+	it("matches installed models by alias and runtime priority, and previews only pullable models", () => {
+		const provider = (id: LocalLlmProviderStatus["id"], models: string[]): LocalLlmProviderStatus =>
+			({ id, name: id, endpoint: "http://localhost", available: true, latencyMs: 1, models });
+		const [gemma, , qwen, hfOnly, ollama] = LOCAL_MODEL_RECOMMENDATION_CATALOG;
+		expect(matchRecommendedModelsAgainstProviders([gemma, qwen], [
+			provider("vllm", ["gemma3", "Qwen4-35B-A3B-Heretic-Q4_K_M"]),
+			provider("ollama", ["GEMMA3:latest"]),
+		])).toEqual([
+			{ id: gemma.id, installed: true, matchedRuntime: "ollama", matchedModelId: "GEMMA3:latest" },
+			{ id: qwen.id, installed: true, matchedRuntime: "vllm", matchedModelId: "Qwen4-35B-A3B-Heretic-Q4_K_M" },
+		]);
+		const missing = matchRecommendedModelsAgainstProviders([gemma, hfOnly, ollama], []);
+		expect(missing[0].pullCommandPreview).toBe("ollama pull gemma3:4b");
+		expect(missing[1]).not.toHaveProperty("pullCommandPreview");
+		expect(missing[2].pullCommandPreview).toBe("ollama pull muse-glimmer:30b");
+	});
 	it("parses multi-GPU nvidia-smi CSV output accurately", () => {
 		const csv = [
 			"0, NVIDIA GeForce RTX 3090, 24576, 8036, 16540, 12",
@@ -68,6 +86,7 @@ describe("local-hardware (GPU detection & local voice relay)", () => {
 	it("exposes GET /v1/hardware and POST /v1/voice/speech on bridge server", async () => {
 		const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-bridge-hw-"));
 		const wavBytes = Buffer.from("RIFFmockwavdata");
+		const llmFetch = vi.fn(async () => { throw new Error("ECONNREFUSED"); });
 		const mockVoiceFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url.endsWith("/health")) {
@@ -94,6 +113,7 @@ describe("local-hardware (GPU detection & local voice relay)", () => {
 				"0, NVIDIA GeForce RTX 3090, 24576, 12000, 12576, 5\n1, NVIDIA GeForce RTX 3090, 24576, 20000, 4576, 0\n",
 			localVoiceBaseUrl: "http://127.0.0.1:8910",
 			localVoiceFetchImpl: mockVoiceFetch,
+			fetchImpl: llmFetch as unknown as typeof fetch,
 		});
 		handles.push(handle);
 
@@ -112,11 +132,23 @@ describe("local-hardware (GPU detection & local voice relay)", () => {
 			gpuCount: number;
 			gpus: Array<{ index: number; name: string }>;
 			voiceEngine: { reachable: boolean; ttsReady: boolean };
+			recommendedModels: { tier: string; installStatus?: Array<{ installed: boolean }> };
 		};
 		expect(hwJson.gpuCount).toBe(2);
 		expect(hwJson.gpus[0].name).toBe("NVIDIA GeForce RTX 3090");
 		expect(hwJson.voiceEngine.reachable).toBe(true);
 		expect(hwJson.voiceEngine.ttsReady).toBe(true);
+		expect(hwJson.recommendedModels.tier).toBe("24gb_plus");
+		expect(hwJson.recommendedModels).not.toHaveProperty("installStatus");
+		expect(llmFetch).not.toHaveBeenCalled();
+		const withLlm = await fetch(`http://127.0.0.1:${handle.port}/v1/hardware?include_llm=1`, {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		expect(withLlm.status).toBe(200);
+		const overlay = await withLlm.json() as typeof hwJson;
+		expect(overlay.recommendedModels.installStatus?.length).toBeGreaterThan(0);
+		expect(overlay.recommendedModels.installStatus?.every((status) => !status.installed)).toBe(true);
+		expect(llmFetch).toHaveBeenCalled();
 
 		const ttsRes = await fetch(`http://127.0.0.1:${handle.port}/v1/voice/speech`, {
 			method: "POST",

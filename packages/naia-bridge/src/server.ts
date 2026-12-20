@@ -46,6 +46,7 @@ import {
 } from "./exec-runner.js";
 import {
 	discoverLocalLlmProviders,
+	matchRecommendedModelsAgainstProviders,
 	type LocalLlmProviderConfig,
 	LocalLlmError,
 	proxyLocalLlmChatCompletions,
@@ -54,6 +55,7 @@ import type { TurnMemoryHooks } from "./hooks.js";
 import type { LeaseManager } from "./lease.js";
 import {
 	detectLocalGpus,
+	recommendLocalModelsForGpus,
 	type NvidiaSmiRunner,
 	probeLocalVoiceEngine,
 	relayLocalVoiceSpeech,
@@ -971,10 +973,20 @@ export async function createBridgeServer(
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
 				}),
 			]);
+			const recommendations = recommendLocalModelsForGpus(gpus, {
+				systemRamGb: Math.round(os.totalmem() / (1024 ** 3)),
+				platform: process.platform,
+				arch: process.arch,
+			});
+			const recommendedModels = url.searchParams.get("include_llm") === "1"
+				? { ...recommendations, installStatus: matchRecommendedModelsAgainstProviders(recommendations.models,
+					await discoverLocalLlmProviders({ probeTimeoutMs: 800, allowLanOpenAi: options.allowLanOpenAi, fetchImpl: options.fetchImpl })) }
+				: recommendations;
 			sendJson(res, 200, {
 				gpus,
 				gpuCount: gpus.length,
 				voiceEngine,
+				recommendedModels,
 			});
 			return;
 		}

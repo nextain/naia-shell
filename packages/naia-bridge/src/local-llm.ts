@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import type { RecommendedLocalModelEntry } from "./model-defaults.js";
 import { type DnsLookupFn, validateOpenAiEndpoint } from "./security.js";
 
 export type LocalLlmProviderId = "ollama" | "vllm" | "llama.cpp" | "lm-studio";
@@ -16,6 +17,34 @@ export interface LocalLlmProviderStatus {
 	available: boolean;
 	latencyMs: number | null;
 	models: string[];
+}
+
+export interface ModelInstallStatus {
+	id: string;
+	installed: boolean;
+	matchedRuntime?: LocalLlmProviderId;
+	matchedModelId?: string;
+	pullCommandPreview?: string;
+}
+
+export function matchRecommendedModelsAgainstProviders(
+	recommendations: readonly RecommendedLocalModelEntry[],
+	providers: readonly LocalLlmProviderStatus[],
+): ModelInstallStatus[] {
+	const priority: LocalLlmProviderId[] = ["ollama", "lm-studio", "llama.cpp", "vllm"];
+	return recommendations.map((entry) => {
+		const candidates = [entry.id, ...entry.matchAliases, ...entry.artifacts.map((artifact) => artifact.id)];
+		for (const runtime of priority) {
+			for (const provider of providers) {
+				if (provider.id !== runtime || !provider.available) continue;
+				const normalize = (id: string) => runtime === "ollama" ? id.toLowerCase().replace(/:latest$/, "") : id.toLowerCase();
+				const matchedModelId = provider.models.find((model) => candidates.some((id) => normalize(id) === normalize(model)));
+				if (matchedModelId) return { id: entry.id, installed: true, matchedRuntime: runtime, matchedModelId };
+			}
+		}
+		const pullCommandPreview = entry.artifacts.find((artifact) => artifact.source === "ollama" && artifact.pullCommand)?.pullCommand;
+		return { id: entry.id, installed: false, ...(pullCommandPreview ? { pullCommandPreview } : {}) };
+	});
 }
 
 export interface LocalLlmOptions {
