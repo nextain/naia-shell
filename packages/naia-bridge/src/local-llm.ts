@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import type { RecommendedLocalModelEntry } from "./model-defaults.js";
+import { resolveEffectiveLocalModel, type RecommendedLocalModelEntry } from "./model-defaults.js";
 import { type DnsLookupFn, validateOpenAiEndpoint } from "./security.js";
 
 export type LocalLlmProviderId = "ollama" | "vllm" | "llama.cpp" | "lm-studio";
@@ -48,6 +48,7 @@ export function matchRecommendedModelsAgainstProviders(
 }
 
 export interface LocalLlmOptions {
+	defaultModel?: string | (() => string | undefined);
 	allowLanOpenAi?: boolean;
 	dnsLookup?: DnsLookupFn;
 	fetchImpl?: typeof fetch;
@@ -268,7 +269,8 @@ export async function proxyLocalLlmChatCompletions(
 		}
 	}
 	if (typeof upstreamPayload.model !== "string" || !upstreamPayload.model.trim()) {
-		upstreamPayload.model = "default";
+		const fallback = typeof options.defaultModel === "function" ? options.defaultModel() : options.defaultModel;
+		upstreamPayload.model = resolveEffectiveLocalModel(undefined, fallback);
 	}
 
 	const isStream = upstreamPayload.stream === true;

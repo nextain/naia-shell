@@ -270,6 +270,8 @@ function asTrimmedString(value: unknown, max = 500): string | null {
 }
 
 export interface BridgeServerOptions extends ExecutionManagerOptions {
+	initialSelectedModel?: string;
+	voiceEnabled?: boolean;
 	host?: string;
 	port?: number;
 	allowNonLoopbackBind?: boolean;
@@ -280,6 +282,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	extraAllowedOrigins?: string[];
 	now?: () => number;
 	leaseManager?: LeaseManager;
+	/** Owner ID only when this bridge instance itself acquired the lease. */
+	leaseOwnerId?: string;
 	remoteAuthority?: boolean;
 	turnHooks?: TurnMemoryHooks;
 	webFetchImpl?: typeof fetch;
@@ -303,6 +307,15 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	adaptersConfigPath?: string;
 }
 
+export interface RuntimeConfigSnapshot {
+	selectedModel?: string;
+	voiceEnabled: boolean;
+	localVoiceBaseUrl?: string;
+	allowLanVoice?: boolean;
+	allowLanOpenAi?: boolean;
+	localLlmProviders?: LocalLlmProviderConfig[];
+}
+
 export interface BridgeServerHandle {
 	server: http.Server;
 	host: string;
@@ -315,6 +328,14 @@ export interface BridgeServerHandle {
 	leaseManager?: LeaseManager;
 	pairingCode: string;
 	execAuditLog: ExecAuditEntry[];
+	getRuntimeConfig(): Readonly<RuntimeConfigSnapshot>;
+	updateRuntimeConfig(patch: Partial<RuntimeConfigSnapshot>): Readonly<RuntimeConfigSnapshot>;
+	drainAndClose(options?: { graceMs?: number; relayClient?: {
+		stopAccepting(): void;
+		inFlightCount(): number;
+		abortInFlight(): void;
+		close(opts?: { abortActive?: boolean }): Promise<void>;
+	} }): Promise<{ forcedAbort: boolean }>;
 	close: () => Promise<void>;
 }
 
@@ -387,6 +408,53 @@ function extractBearerToken(req: IncomingMessage): string | null {
 export async function createBridgeServer(
 	options: BridgeServerOptions,
 ): Promise<BridgeServerHandle> {
+	if (options.initialSelectedModel !== undefined && !validateModelName(options.initialSelectedModel)) {
+		throw new Error("Invalid initial selected model");
+	}
+	const freezeSnapshot = (config: RuntimeConfigSnapshot): Readonly<RuntimeConfigSnapshot> => {
+		const providers = config.localLlmProviders?.map((provider) => Object.freeze({ ...provider }));
+		if (providers) Object.freeze(providers);
+		return Object.freeze({ ...config, localLlmProviders: providers });
+	};
+	let runtimeConfig = freezeSnapshot({
+		selectedModel: options.initialSelectedModel,
+		voiceEnabled: options.voiceEnabled ?? true,
+		localVoiceBaseUrl: options.localVoiceBaseUrl,
+		allowLanVoice: options.allowLanVoice,
+		allowLanOpenAi: options.allowLanOpenAi,
+		localLlmProviders: options.localLlmProviders,
+	});
+	const updateRuntimeConfig = (patch: Partial<RuntimeConfigSnapshot>): Readonly<RuntimeConfigSnapshot> => {
+		if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("Invalid runtime config patch");
+		const keys = new Set(["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi", "localLlmProviders"]);
+		for (const key of Object.keys(patch)) if (!keys.has(key)) throw new Error(`Unknown runtime config key: ${key}`);
+		const next = { ...runtimeConfig, ...patch };
+		if (next.selectedModel !== undefined) {
+			if (typeof next.selectedModel !== "string") throw new Error("Invalid selected model");
+			if (!next.selectedModel.trim()) next.selectedModel = undefined;
+			else if (!validateModelName(next.selectedModel)) throw new Error("Invalid selected model");
+		}
+		for (const key of ["voiceEnabled", "allowLanVoice", "allowLanOpenAi"] as const) {
+			if (next[key] !== undefined && typeof next[key] !== "boolean") throw new Error(`Invalid ${key}`);
+		}
+		if (typeof next.voiceEnabled !== "boolean") throw new Error("Invalid voiceEnabled");
+		const validateUrl = (value: unknown) => {
+			if (typeof value !== "string") throw new Error("Invalid endpoint URL");
+			let url: URL;
+			try { url = new URL(value); } catch { throw new Error("Invalid endpoint URL"); }
+			if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || !url.hostname) throw new Error("Invalid endpoint URL");
+		};
+		if (next.localVoiceBaseUrl !== undefined) validateUrl(next.localVoiceBaseUrl);
+		if (next.localLlmProviders !== undefined) {
+			if (!Array.isArray(next.localLlmProviders)) throw new Error("Invalid local LLM providers");
+			for (const provider of next.localLlmProviders) {
+				if (!provider || !["ollama", "vllm", "llama.cpp", "lm-studio"].includes(provider.id) || typeof provider.name !== "string") throw new Error("Invalid local LLM provider");
+				validateUrl(provider.endpoint);
+			}
+		}
+		runtimeConfig = freezeSnapshot(next);
+		return runtimeConfig;
+	};
 	const bindHost = options.host ?? "127.0.0.1";
 	const env = options.env ?? process.env;
 	const allowNonLoopback =
@@ -451,6 +519,7 @@ export async function createBridgeServer(
 		});
 
 	const executionManager = new ExecutionManager({
+		getDefaultModel: () => runtimeConfig.selectedModel,
 		workspaceAllow,
 		sshAllow,
 		allowLanOpenAi: options.allowLanOpenAi,
@@ -965,13 +1034,14 @@ export async function createBridgeServer(
 
 		// GET /v1/hardware — host GPU inventory + local voice engine (VoxCPM2) readiness
 		if (method === "GET" && pathname === "/v1/hardware") {
+			const config = runtimeConfig;
 			const [gpus, voiceEngine] = await Promise.all([
 				detectLocalGpus(options.nvidiaSmiRunner),
-				probeLocalVoiceEngine({
-					voiceBaseUrl: options.localVoiceBaseUrl,
-					allowLanVoice: options.allowLanVoice,
+				config.voiceEnabled ? probeLocalVoiceEngine({
+					voiceBaseUrl: config.localVoiceBaseUrl,
+					allowLanVoice: config.allowLanVoice,
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
-				}),
+				}) : Promise.resolve({ reachable: false, ttsReady: false, url: config.localVoiceBaseUrl ?? "http://127.0.0.1:8910", error: "voice_disabled" }),
 			]);
 			const recommendations = recommendLocalModelsForGpus(gpus, {
 				systemRamGb: Math.round(os.totalmem() / (1024 ** 3)),
@@ -980,7 +1050,7 @@ export async function createBridgeServer(
 			});
 			const recommendedModels = url.searchParams.get("include_llm") === "1"
 				? { ...recommendations, installStatus: matchRecommendedModelsAgainstProviders(recommendations.models,
-					await discoverLocalLlmProviders({ probeTimeoutMs: 800, allowLanOpenAi: options.allowLanOpenAi, fetchImpl: options.fetchImpl })) }
+					await discoverLocalLlmProviders({ probeTimeoutMs: 800, allowLanOpenAi: config.allowLanOpenAi, dnsLookup: options.dnsLookup, env: options.env, providers: config.localLlmProviders, fetchImpl: options.fetchImpl })) }
 				: recommendations;
 			sendJson(res, 200, {
 				gpus,
@@ -993,6 +1063,11 @@ export async function createBridgeServer(
 
 		// POST /v1/voice/speech — relay TTS synthesis to local VoxCPM2 voice engine
 		if (method === "POST" && pathname === "/v1/voice/speech") {
+			const config = runtimeConfig;
+			if (!config.voiceEnabled) {
+				sendJson(res, 503, { error: "voice_disabled" });
+				return;
+			}
 			let body: Record<string, unknown>;
 			try {
 				body = await readJsonBody(req, 16 * 1024 * 1024);
@@ -1022,8 +1097,8 @@ export async function createBridgeServer(
 						typeof body.gpu_index === "number" ? body.gpu_index : undefined,
 				},
 				{
-					voiceBaseUrl: options.localVoiceBaseUrl,
-					allowLanVoice: options.allowLanVoice,
+					voiceBaseUrl: config.localVoiceBaseUrl,
+					allowLanVoice: config.allowLanVoice,
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
 				},
 			);
@@ -2075,12 +2150,13 @@ export async function createBridgeServer(
 
 		// GET /v1/llm/providers — auto-discover Ollama / vLLM / llama.cpp / LM Studio + model lists
 		if (method === "GET" && pathname === "/v1/llm/providers") {
+			const config = runtimeConfig;
 			const providers = await discoverLocalLlmProviders({
-				allowLanOpenAi: options.allowLanOpenAi,
+				allowLanOpenAi: config.allowLanOpenAi,
 				dnsLookup: options.dnsLookup,
 				fetchImpl: options.fetchImpl,
 				env: options.env,
-				providers: options.localLlmProviders,
+				providers: config.localLlmProviders,
 			});
 			sendJson(res, 200, { ok: true, providers });
 			return;
@@ -2088,6 +2164,7 @@ export async function createBridgeServer(
 
 		// POST /v1/llm/chat/completions — OpenAI-compatible local LLM proxy (tools + stream supported)
 		if (method === "POST" && pathname === "/v1/llm/chat/completions") {
+			const config = runtimeConfig;
 			let body: Record<string, unknown>;
 			try {
 				body = await readJsonBody(req);
@@ -2104,11 +2181,12 @@ export async function createBridgeServer(
 			res.on("close", onClose);
 			try {
 				await proxyLocalLlmChatCompletions(body, res, {
-					allowLanOpenAi: options.allowLanOpenAi,
+					allowLanOpenAi: config.allowLanOpenAi,
 					dnsLookup: options.dnsLookup,
 					fetchImpl: options.fetchImpl,
 					env: options.env,
-					providers: options.localLlmProviders,
+					providers: config.localLlmProviders,
+					defaultModel: () => runtimeConfig.selectedModel,
 					signal: connAbort.signal,
 				});
 			} catch (err) {
@@ -2920,6 +2998,58 @@ export async function createBridgeServer(
 	const loopbackHost = bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost;
 	executionManager.setLoopbackBaseUrl(`http://${loopbackHost}:${actualPort}`);
 
+	let draining: Promise<{ forcedAbort: boolean }> | undefined;
+	const drainAndClose: BridgeServerHandle["drainAndClose"] = (drainOptions = {}) => {
+		if (draining) return draining;
+		draining = (async () => {
+			const graceMs = Number.isFinite(drainOptions.graceMs) ? Math.max(0, drainOptions.graceMs!) : 5000;
+			const relay = drainOptions.relayClient;
+			let forcedAbort = false;
+			const hasWork = () => executionManager.activeCount() > 0 || (relay?.inFlightCount() ?? 0) > 0;
+			const abortStragglers = () => {
+				if (!forcedAbort && hasWork()) {
+					forcedAbort = true;
+					executionManager.abortAll();
+					relay?.abortInFlight();
+				}
+			};
+			const started = Date.now();
+			let deadlineTimer: ReturnType<typeof setTimeout>;
+			const deadline = new Promise<void>((resolve) => {
+				deadlineTimer = setTimeout(() => {
+					abortStragglers();
+					server.closeAllConnections();
+					resolve();
+				}, graceMs + 2000);
+			});
+			const httpClosed = new Promise<void>((resolve) => server.close(() => resolve()));
+			relay?.stopAccepting();
+			const waitForWork = async (until: number) => {
+				while (hasWork() && Date.now() < until) {
+					await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, Math.max(0, until - Date.now()))));
+				}
+			};
+			try {
+				await waitForWork(started + graceMs);
+				abortStragglers();
+				if (forcedAbort) await waitForWork(Math.min(Date.now() + 500, started + graceMs + 2000));
+				await Promise.race([relay?.close({ abortActive: false }) ?? Promise.resolve(), deadline]);
+				await Promise.race([httpClosed, deadline]);
+				if (options.leaseManager && options.leaseOwnerId) {
+					const status = options.leaseManager.getLeaseStatus({ selfOwnerId: options.leaseOwnerId });
+					if (!status.expired && status.mode === "active") {
+						await Promise.race([options.leaseManager.releaseLease({ ownerId: options.leaseOwnerId }).catch(() => {}), deadline]);
+					}
+				}
+				await Promise.race([auditLogger.flush(), deadline]);
+				return { forcedAbort };
+			} finally {
+				clearTimeout(deadlineTimer!);
+			}
+		})();
+		return draining;
+	};
+
 	return {
 		server,
 		host: bindHost,
@@ -2932,6 +3062,9 @@ export async function createBridgeServer(
 		leaseManager: options.leaseManager,
 		pairingCode,
 		execAuditLog,
+		getRuntimeConfig: () => runtimeConfig,
+		updateRuntimeConfig,
+		drainAndClose,
 		close: async () => {
 			executionManager.abortAll();
 			await new Promise<void>((resolve) => {

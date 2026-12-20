@@ -18,6 +18,7 @@ import {
 	GROK_FALLBACK_MODELS,
 	LOCAL_OPENAI_FALLBACK_MODELS,
 	MUSE_FALLBACK_MODELS,
+	resolveEffectiveLocalModel,
 } from "./model-defaults.js";
 import {
 	buildClaudePermissionHelperCommand,
@@ -99,6 +100,7 @@ export interface SpawnInvocation {
 }
 
 export interface ExecutionManagerOptions {
+	getDefaultModel?: () => string | undefined;
 	workspaceAllow?: string[];
 	sshAllow?: string[];
 	allowLanOpenAi?: boolean;
@@ -1267,6 +1269,7 @@ function killProcessGroup(child: ChildProcess, graceMs: number): void {
 }
 
 export class ExecutionManager {
+	private readonly getDefaultModel?: () => string | undefined;
 	private readonly workspaceAllow: string[];
 	private readonly sshAllow: string[];
 	private readonly allowLanOpenAi: boolean;
@@ -1318,6 +1321,7 @@ export class ExecutionManager {
 	}
 
 	constructor(options: ExecutionManagerOptions = {}) {
+		this.getDefaultModel = options.getDefaultModel;
 		this.workspaceAllow = options.workspaceAllow ?? [];
 		this.sshAllow = options.sshAllow ?? [];
 		this.allowLanOpenAi = options.allowLanOpenAi ?? false;
@@ -2138,7 +2142,7 @@ export class ExecutionManager {
 		}
 
 		const targetUrl = new URL("/v1/chat/completions", validated.url);
-		const modelName = req.model ?? "default";
+		const modelName = resolveEffectiveLocalModel(req.model, this.getDefaultModel?.());
 		callbacks.onStatus?.(
 			"upstream_connect",
 			`로컬 OpenAI 서버 요청 (${modelName})`,
