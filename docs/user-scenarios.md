@@ -4195,3 +4195,37 @@ Test Coverage Map (P02)
 | 다운로드·HTML 미리보기 | `ax-hangul-documents.spec.ts`에서 다운로드 바이트와 샌드박스 미리보기 내용을 확인한다. |
 | 쓰기 오류·재시도 | `ax-dashboard.test.tsx`에서 쓰기 실패 후 미저장 상태와 재저장을 확인한다. |
 | 좁은 폭·키보드 | `ax-hangul-documents.spec.ts`에서 편집기와 저장 버튼 배치, 키보드 저장을 확인한다. |
+
+## UC-BRIDGE-V2-CONSOLE-20261220 — naia-bridge v2 VRAM 기반 로컬 모델 추천 · 설정 저장 · TTY 마법사/라이브 콘솔 · 2단계 안전 종료
+
+사용자는 하드웨어의 총 VRAM에 맞춰 로컬 모델을 추천받고 설치 여부를 확인한다. GPU 정보가 없거나 작은 환경은 `8gb_fallback`, 12–16 GB는 `12_16gb`, 24 GB 이상은 `24gb_plus`를 사용한다. 12–16 GB의 Qwen4-35B-A3B는 `IQ3_XXS` 저비트 양자화와 n-gram 테이블의 시스템 RAM/SSD mmap 오프로드, 16–32 GB 시스템 RAM 및 모델 태그·크기 확인을 안내한다. 24 GB 이상은 설계 카탈로그의 Apache-2.0 Muse Glimmer 30B를 추천한다. 자유 VRAM이 실제 0인 경우와 보고되지 않은 경우는 `memoryFreeReported`로 구분하며, 부족 시 등급을 유지하고 경고한다. Ollama 설치 상태 조회는 선택적으로 수행하고 기존 `GET /v1/hardware` 호출은 호환된다.
+
+비밀이 아닌 설정은 원자적으로 저장하며 파일 권한은 `0o600`이다. 기존 비대화형 실행은 주변 설정 파일을 자동으로 읽지 않으며 명시적 `--config`는 예외다. `setup`, `--interactive`, `--no-interactive`, `--config`, 인자 없는 TTY 실행과 비-TTY를 구분한다. 사용자는 5단계 설정 마법사에서 설정을 선택하고 `ollama pull` 명령을 미리 본 뒤 확인한 경우에만 `shell: false`로 실행한다. 라이브 콘솔에서는 `[s][m][c][r][v][p][h][q]`로 상태와 설정을 조작한다. `selectedModel` 변경은 로컬 LLM 프록시와 채팅 실행 두 경로에 반영된다. 종료 시 `drainAndClose()`는 새 요청을 재시도 가능한 상태로 거부하고 진행 중인 작업에 유예 시간을 준 뒤 남은 작업과 자원을 정리한다.
+
+Test Coverage Map (P02; `packages/naia-bridge/` 기준, 미구현 시험은 계획)
+
+| 상태 | 확인 내용 | 시험 |
+|---|---|---|
+| 기본·빈 목록 | GPU 부재 폴백, 빈 모델 목록, 추천 등급과 미보고 VRAM 구분 | `test/model-recommendations.test.ts`, `test/local-hardware.test.ts` |
+| 진행 | pull 미리보기와 사용자 확인, 진행 중 요청 드레인 | `test/interactive-cli.test.ts` (계획), `test/relay-drain.test.ts` |
+| 성공 | 설정 저장·복원, 두 추론 경로의 모델 변경 및 정상 종료 | `test/config.test.ts`, `test/hot-reload-shutdown.test.ts` |
+| 오류 | 잘못된 설정·모델, pull 실패, 드레인 유예 시간 초과와 재시도 가능 응답 | `test/config.test.ts`, `test/interactive-cli.test.ts` (계획), `test/relay-drain.test.ts`, `test/hot-reload-shutdown.test.ts` |
+| 좁은 폭/비-TTY | 좁은 터미널의 안내·조작과 TTY/플래그 판별, 주변 설정 격리 | `test/interactive-cli.test.ts` (계획), `test/cli-args.test.ts` (TTY 판별 추가 계획), `test/config.test.ts` |
+
+## UC-BRIDGE-V2-CONTROL-PLANE-20261220 — naia-bridge v2 데몬 · OS 자동 시작 · `/v1/control/*` · `/ui` 4탭 대시보드 · 마스터 리스 펜싱 · OPFS `<= 10 GiB` 델타 동기화
+
+사용자는 단일 데몬을 실행하고 OS별 고정 락으로 중복 실행을 방지한다(P1). 서비스 모드는 stdin EOF로 종료하지 않고 `SIGHUP`을 무시하며, Linux `systemd --user`, macOS `launchd`, Windows `schtasks` 자동 시작을 지원한다(P3). 루프백 전용 `/v1/control/*` 17개 경로는 일회용 `#bootstrap`으로 쿠키를 발급하고 CSRF 및 `ETag` 동시성 검사를 적용하며 확장 레지스트리와 비밀 마스킹을 제공한다(P2).
+
+사용자는 오프라인 무빌드 `/ui`에서 포털 `3b77ef63a`의 정확한 디자인 토큰을 따르는 `개요 / 모델·음성 / 기기·동기화 / 설정·로그` 네 탭으로 상태와 설정을 확인한다. 페어링 QR은 페어링 중에만 표시한다(P4). `shell-tools/v1` 양방향 스킬 릴레이를 이용하고(P5), 계정별 활성 마스터는 하나의 리스로 제한한다(P6). 리스 ACK마다 송신 시각 `sendMonoMs`와 `sendWallMs`에 기준한 두 만료 시각을 무조건 교체해 지연·시계 이동 시 계정 변경을 펜싱한다.
+
+사용자는 작업공간별로 선택적으로 OPFS `<= 10 GiB` 청크 델타 동기화를 켠다(P7). 전송 전에 남은 브라우저 할당량과 예비 공간을 확인해 부족하면 경고하고 중단한다. 읽기/쓰기 락과 백업 증명 저널로 충돌·중단을 복구하며 비밀 파일은 제외한다.
+
+Test Coverage Map (P02; `packages/naia-bridge/` 기준, 모두 계획된 시험)
+
+| 상태 | 확인 내용 | 시험 |
+|---|---|---|
+| 기본·빈 목록 | 단일 데몬, 미인증 화면, 빈 기기·모델 목록과 페어링 전 QR 숨김 | `test/daemon.test.ts`, `test/control-api.test.ts`, `test/control-ui.test.ts` |
+| 진행 | 서비스 설치·시작, 페어링, 리스 갱신 및 청크 동기화 진행 | `test/service.test.ts`, `test/control-ui.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
+| 성공 | OS 자동 시작, 17개 제어 경로, 4탭 탐색, 리스 및 델타 동기화 완료 | `test/service.test.ts`, `test/control-api.test.ts`, `test/control-ui.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
+| 오류 | 락 충돌, 인증·CSRF·ETag 실패, 리스 만료 펜싱, 잔여 용량 부족·충돌·저널 복구 | `test/daemon.test.ts`, `test/control-api.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
+| 좁은 폭/모바일 | 단일 열 화면, 탭과 주요 동작·키보드 접근 및 오류 복구 | `test/control-ui.test.ts` |
