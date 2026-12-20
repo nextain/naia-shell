@@ -33,7 +33,7 @@ export function formatHostForUrl(host) {
 
 export function formatHelpText() {
 	return [
-		"Usage: naia-bridge [start|stop|restart|status|logs|setup] [options]",
+		"Usage: naia-bridge [start|stop|restart|status|logs|setup|service] [options]",
 		"  setup                                Run interactive setup",
 		"  service <install|uninstall|enable|disable|start|stop|status> Manage OS service",
 		"  --print / --enable / --start / --purge Service action options",

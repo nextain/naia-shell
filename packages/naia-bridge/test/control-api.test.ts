@@ -111,7 +111,7 @@ describe("loopback control API", () => {
  it.each([["--service-mode", "service"], ["--daemon-worker", "background"], ["", "foreground"]])("reports daemon runtime mode for %s", async (flag, expected) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-mode-")); dirs.push(dir);
   const entry = fileURLToPath(new URL("../bin/naia-bridge.mjs", import.meta.url));
-  const child = spawn(process.execPath, [entry, "start", ...(flag ? [flag] : []), "--state-dir", dir, "--port", "0", "--no-open", "--no-interactive"], { stdio: "ignore", env: { ...process.env, NAIA_BRIDGE_SERVICE_MODE: "0" } });
+  const child = spawn(process.execPath, [entry, "start", ...(flag ? [flag] : []), "--state-dir", dir, "--port", "0", "--no-open", "--no-interactive"], { stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, NAIA_BRIDGE_SERVICE_MODE: "0" } });
   const exited = new Promise(resolve => child.once("exit", resolve));
   try {
    let runtime: { controlBaseUrl: string; mode: string } | undefined;
@@ -120,7 +120,7 @@ describe("loopback control API", () => {
    const token = (await fs.readFile(path.join(dir, "control.token"), "utf8")).trim();
    const status = await (await fetch(runtime!.controlBaseUrl + "/v1/control/status", { headers: { "x-naia-control-token": token } })).json();
    expect(status.mode).toBe(expected);
-  } finally { child.kill("SIGTERM"); await exited; }
+  } finally { child.kill("SIGTERM"); child.stdin?.destroy(); await exited; }
  }, 20000);
  it("keeps the old listener after a bind collision and bounds log subscribers", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-api-bind-")); dirs.push(dir);
