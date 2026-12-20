@@ -274,3 +274,9 @@ export {
 	type RelayRpcResult,
 	validateRelayUrl,
 } from "./relay-client.js";
+
+export { type BridgeConfigV1, loadBridgeConfig, resolveBridgeConfigPath, resolveEffectiveConfig, saveBridgeConfig, validateBridgeConfig } from "./config.js";
+export { LOCAL_MODEL_RECOMMENDATION_CATALOG, LOCAL_MODEL_TIERS, type LocalModelArtifactRef, type LocalModelTierId, type RecommendedLocalModelEntry, type RecommendedModelTierSpec, resolveEffectiveLocalModel } from "./model-defaults.js";
+export { detectLocalGpus, type LocalGpuInfo, type LocalHardwareInfo, type LocalModelRecommendationOptions, type LocalModelRecommendationResult, type LocalVoiceEngineStatus, probeLocalVoiceEngine, recommendLocalModelsForGpus, resolveLocalVoiceBaseUrl } from "./local-hardware.js";
+export { matchRecommendedModelsAgainstProviders, type ModelInstallStatus } from "./local-llm.js";
+export { type CliLaunchMode, type CliLaunchModeInput, type WorkspacePathResult, type PullAuditEvent, type PullOptions, type InteractiveIo, type WizardDeps, type ConsoleDeps, type LiveConsoleHandle, resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "./interactive-cli.js";
