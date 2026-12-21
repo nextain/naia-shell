@@ -249,7 +249,6 @@ describe("single adk root: effective workspace + raw binary fs", () => {
 			for (const rel of [
 				"naia-settings/ui-config.json",
 				"conversations/t.json",
-				".ax/schedule.json",
 				"naia-adk/naia-settings/config.json",
 				"naia-adk/conversations/c.json",
 				"naia-adk/.ax/work.json",
@@ -261,6 +260,14 @@ describe("single adk root: effective workspace + raw binary fs", () => {
 				});
 				expect(`${rel} -> ${res.status}`).toBe(`${rel} -> 200`);
 			}
+			// Canonical .ax/schedule.json is still exempt from fs_write approval (202),
+			// while enforcing CAS preconditions (If-None-Match: * -> 201 Created).
+			const axCreate = await fetch(`${srv.base}/v1/fs/write`, {
+				method: "PUT",
+				headers: { ...auth, "If-None-Match": "*" },
+				body: JSON.stringify({ path: ".ax/schedule.json", text: "{}" }),
+			});
+			expect(`.ax/schedule.json -> ${axCreate.status}`).toBe(".ax/schedule.json -> 201");
 			const gated = await fetch(`${srv.base}/v1/fs/write`, {
 				method: "POST",
 				headers: auth,

@@ -4,6 +4,12 @@ import nodeFs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import {
+	AxLockError,
+	isCanonicalAxJsonPath,
+	withAxFileLock,
+	writeAxFileAtomic,
+} from "@nextain/naia-mcp";
 import { CliAdapterRegistry } from "./adapter-registry.js";
 import {
 	type AdapterId,
@@ -121,9 +127,142 @@ const BUILTIN_NON_CLI_ADAPTERS = new Set<string>(["local-openai", "ssh"]);
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
 const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
 const MAX_RAW_FS_WRITE_BYTES = 220 * 1024 * 1024; // 220MB cap for raw octet-stream writes
+const MAX_RAW_FS_ETAG_BYTES = 8 * 1024 * 1024; // 8MiB cap for computing ETag on raw reads
 const RAW_FS_DRAIN_BYTES = 32 * 1024 * 1024; // <=32MiB drained before 202; larger uses Connection: close
 const noFollowFlag =
 	typeof nodeFs.constants.O_NOFOLLOW === "number" ? nodeFs.constants.O_NOFOLLOW : 0;
+
+function normalizeEtagToken(raw: string | string[] | undefined): string | null {
+	const value = Array.isArray(raw) ? raw[0] : raw;
+	if (typeof value !== "string") return null;
+	let token = value.trim();
+	if (!token) return null;
+	if (token.startsWith("W/") || token.startsWith("w/")) {
+		token = token.slice(2).trim();
+	}
+	if (token.length >= 2 && token.startsWith('"') && token.endsWith('"')) {
+		token = token.slice(1, -1).trim();
+	}
+	return token.length > 0 ? token : null;
+}
+
+function sha256Hex(buf: Buffer): string {
+	return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function readExistingNonSymlinkBytes(target: string): Buffer | null {
+	let lst: nodeFs.Stats;
+	try {
+		lst = nodeFs.lstatSync(target);
+	} catch (err: unknown) {
+		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+		throw err;
+	}
+	if (lst.isSymbolicLink()) {
+		throw new WorkspaceFsError(
+			403,
+			"symlink_escape_forbidden",
+			"Reading through symlinks is forbidden",
+		);
+	}
+	if (!lst.isFile()) {
+		throw new WorkspaceFsError(400, "invalid_path", "Target is not a regular file");
+	}
+	let fd: number;
+	try {
+		fd = nodeFs.openSync(target, nodeFs.constants.O_RDONLY | noFollowFlag);
+	} catch (err: unknown) {
+		const code = (err as NodeJS.ErrnoException)?.code;
+		if (code === "ELOOP") {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Reading through symlinks is forbidden",
+			);
+		}
+		if (code === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		return nodeFs.readFileSync(fd);
+	} finally {
+		nodeFs.closeSync(fd);
+	}
+}
+
+function mergeMonotonicLegacyImport(existingBuf: Buffer, incomingBuf: Buffer): Buffer {
+	let existingObj: Record<string, unknown>;
+	let incomingObj: Record<string, unknown>;
+	try {
+		const parsedExisting: unknown = JSON.parse(existingBuf.toString("utf8"));
+		const parsedIncoming: unknown = JSON.parse(incomingBuf.toString("utf8"));
+		if (
+			!parsedExisting ||
+			typeof parsedExisting !== "object" ||
+			Array.isArray(parsedExisting) ||
+			!parsedIncoming ||
+			typeof parsedIncoming !== "object" ||
+			Array.isArray(parsedIncoming)
+		) {
+			return incomingBuf;
+		}
+		existingObj = parsedExisting as Record<string, unknown>;
+		incomingObj = parsedIncoming as Record<string, unknown>;
+	} catch {
+		return incomingBuf;
+	}
+
+	const existingLegacy = existingObj.legacyImport;
+	if (!existingLegacy || typeof existingLegacy !== "object" || Array.isArray(existingLegacy)) {
+		return incomingBuf;
+	}
+	const existingLegacyRec = existingLegacy as Record<string, unknown>;
+	const existingIds = Array.isArray(existingLegacyRec.importedIds)
+		? existingLegacyRec.importedIds.filter((id): id is string => typeof id === "string")
+		: [];
+
+	const incomingLegacy = incomingObj.legacyImport;
+	const incomingLegacyRec =
+		incomingLegacy && typeof incomingLegacy === "object" && !Array.isArray(incomingLegacy)
+			? (incomingLegacy as Record<string, unknown>)
+			: null;
+	const incomingIds =
+		incomingLegacyRec && Array.isArray(incomingLegacyRec.importedIds)
+			? incomingLegacyRec.importedIds.filter((id): id is string => typeof id === "string")
+			: [];
+
+	const mergedIdsSet = new Set<string>(existingIds);
+	for (const id of incomingIds) mergedIdsSet.add(id);
+	const mergedIds = Array.from(mergedIdsSet);
+
+	const needsMerge =
+		incomingLegacyRec === null ||
+		existingIds.some((id) => !incomingIds.includes(id)) ||
+		Object.keys(existingLegacyRec).some(
+			(k) => k !== "importedIds" && incomingLegacyRec[k] === undefined,
+		);
+
+	if (!needsMerge) {
+		return incomingBuf;
+	}
+
+	const mergedLegacy: Record<string, unknown> = {
+		...existingLegacyRec,
+		...(incomingLegacyRec ?? {}),
+	};
+	if (
+		existingIds.length > 0 ||
+		(incomingLegacyRec && Array.isArray(incomingLegacyRec.importedIds))
+	) {
+		mergedLegacy.importedIds = mergedIds;
+	}
+
+	const mergedDoc: Record<string, unknown> = {
+		...incomingObj,
+		legacyImport: mergedLegacy,
+	};
+	return Buffer.from(`${JSON.stringify(mergedDoc, null, 2)}\n`, "utf8");
+}
 
 /**
  * Shell internal state paths that bypass fs_write approval (JSON and raw
@@ -1579,6 +1718,22 @@ export async function createBridgeServer(
 							sendJson(res, 404, { error: "file_not_found", message: "File not found" });
 							return;
 						}
+						if (st.size <= MAX_RAW_FS_ETAG_BYTES) {
+							let rawBuf: Buffer;
+							try {
+								rawBuf = nodeFs.readFileSync(fd);
+							} finally {
+								nodeFs.closeSync(fd);
+							}
+							const rawSha = sha256Hex(rawBuf);
+							res.writeHead(200, {
+								"Content-Type": "application/octet-stream",
+								"Content-Length": rawBuf.byteLength,
+								ETag: `"${rawSha}"`,
+							});
+							res.end(rawBuf);
+							return;
+						}
 						res.writeHead(200, {
 							"Content-Type": "application/octet-stream",
 							"Content-Length": st.size,
@@ -1599,12 +1754,16 @@ export async function createBridgeServer(
 					}
 					const buf = workspaceReadBytes(workspaceRoot, rel);
 					if (buf === null) {
-						sendJson(res, 200, { ok: true, found: false });
+						res.setHeader("ETag", '"absent"');
+						sendJson(res, 200, { ok: true, found: false, sha256: null });
 					} else {
+						const sha256 = sha256Hex(buf);
+						res.setHeader("ETag", `"${sha256}"`);
 						sendJson(res, 200, {
 							ok: true,
 							found: true,
 							dataBase64: buf.toString("base64"),
+							sha256,
 						});
 					}
 					return;
@@ -1627,7 +1786,7 @@ export async function createBridgeServer(
 					});
 					return;
 				}
-				if (method === "POST" && fsPath === "/v1/fs/write") {
+				if ((method === "POST" || method === "PUT") && fsPath === "/v1/fs/write") {
 					const contentType = String(req.headers["content-type"] ?? "")
 						.split(";")[0]
 						.trim()
@@ -1657,6 +1816,16 @@ export async function createBridgeServer(
 						}
 						// Pre-validate containment before any approval or I/O.
 						const target = resolveSafeWorkspacePath(workspaceRoot, rel);
+						if (!isAgentFs && isCanonicalAxJsonPath(rel).isCanonical) {
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
+							sendJson(res, 428, {
+								error: "ax_cas_required",
+								message:
+									"Canonical .ax JSON writes require JSON with If-Match or If-None-Match: *",
+							});
+							return;
+						}
 						const writeAction = isAgentFs ? "agent_fs_write" : "fs_write";
 						const exempt = isShellInternalStateWrite(rel, isAgentFs);
 						if (
@@ -1841,13 +2010,80 @@ export async function createBridgeServer(
 						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
 						return;
 					}
+					const ifNoneMatchHeader = normalizeEtagToken(req.headers["if-none-match"]);
+					const bodyIfNoneMatch =
+						typeof body.ifNoneMatch === "string"
+							? normalizeEtagToken(body.ifNoneMatch)
+							: null;
+					const wantsCreateOnly = ifNoneMatchHeader === "*" || bodyIfNoneMatch === "*";
+
+					const ifMatchHeader = normalizeEtagToken(req.headers["if-match"]);
+					const bodyExpectedSha =
+						typeof body.expectedSha256 === "string"
+							? normalizeEtagToken(body.expectedSha256)
+							: null;
+					const expectedSha = ifMatchHeader ?? bodyExpectedSha;
+
+					if (wantsCreateOnly && expectedSha !== null) {
+						sendJson(res, 400, {
+							error: "conflicting_preconditions",
+							message: "Cannot combine If-None-Match: * with If-Match/expectedSha256",
+						});
+						return;
+					}
+
 					// Pre-validate containment before any approval or I/O: escapes are
 					// always 403, even when requireApproval would otherwise 202.
-					resolveSafeWorkspacePath(workspaceRoot, rel);
-					// isShellInternalStateWrite first — naia-settings/* keeps its
-					// normal overwrite path via workspaceWriteBytes.
-					if (!isShellInternalStateWrite(rel, isAgentFs)) {
-						const bootstrapExempt = isDefaultAdkBootstrapWrite(rel, {
+					const target = resolveSafeWorkspacePath(workspaceRoot, rel);
+					const canonical = isAgentFs
+						? { isCanonical: false, fileName: null }
+						: isCanonicalAxJsonPath(rel);
+
+					if (canonical.isCanonical && !wantsCreateOnly && expectedSha === null) {
+						sendJson(res, 428, {
+							error: "ax_cas_required",
+							message: "Canonical .ax JSON writes require If-Match or If-None-Match: *",
+						});
+						return;
+					}
+
+					const resolveAxWorkspaceRoot = (): string => {
+						const realRoot = nodeFs.realpathSync(workspaceRoot);
+						const trimmed = rel.trim();
+						if (trimmed.startsWith("naia-adk/")) {
+							const subDir = path.join(realRoot, "naia-adk");
+							let st: nodeFs.Stats | null = null;
+							try {
+								st = nodeFs.lstatSync(subDir);
+							} catch (err: unknown) {
+								if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+							}
+							if (st) {
+								if (st.isSymbolicLink() || !st.isDirectory()) {
+									throw new WorkspaceFsError(
+										403,
+										"symlink_escape_forbidden",
+										"naia-adk directory must not be a symlink",
+									);
+								}
+							} else {
+								nodeFs.mkdirSync(subDir, { recursive: false });
+							}
+							const realSub = nodeFs.realpathSync(subDir);
+							if (realSub !== subDir) {
+								throw new WorkspaceFsError(
+									403,
+									"symlink_escape_forbidden",
+									"naia-adk directory escapes workspace root",
+								);
+							}
+							return realSub;
+						}
+						return realRoot;
+					};
+
+					const checkBootstrapExempt = (): boolean =>
+						isDefaultAdkBootstrapWrite(rel, {
 							isAgentFs,
 							workspaceSource,
 							dataByteLength: dataBuf.byteLength,
@@ -1859,9 +2095,285 @@ export async function createBridgeServer(
 								}
 							},
 						});
+
+					// Universal conditional-create path (If-None-Match: *) for EVERY workspace file.
+					if (wantsCreateOnly) {
+						if (!isShellInternalStateWrite(rel, isAgentFs)) {
+							const bootstrapExempt = checkBootstrapExempt();
+							if (
+								!bootstrapExempt &&
+								!(await checkFsApproval(
+									isAgentFs ? "agent_fs_write" : "fs_write",
+									`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
+									{ path: rel, bytes: dataBuf.byteLength },
+								))
+							) {
+								return;
+							}
+						}
+
+						if (canonical.isCanonical && canonical.fileName) {
+							const axRoot = resolveAxWorkspaceRoot();
+							const createResult = await withAxFileLock(
+								axRoot,
+								canonical.fileName,
+								({ axDir, targetPath }) => {
+									let fd: number;
+									try {
+										fd = nodeFs.openSync(
+											targetPath,
+											nodeFs.constants.O_WRONLY |
+												nodeFs.constants.O_CREAT |
+												nodeFs.constants.O_EXCL |
+												noFollowFlag,
+											0o600,
+										);
+									} catch (err: unknown) {
+										const code = (err as NodeJS.ErrnoException)?.code;
+										if (code === "ELOOP") {
+											throw new WorkspaceFsError(
+												403,
+												"symlink_escape_forbidden",
+												"Writing through symlinks is forbidden",
+											);
+										}
+										if (code === "EEXIST") {
+											const existingBuf = readExistingNonSymlinkBytes(targetPath);
+											return {
+												created: false as const,
+												currentSha256: existingBuf ? sha256Hex(existingBuf) : null,
+											};
+										}
+										throw err;
+									}
+									let closed = false;
+									try {
+										let offset = 0;
+										while (offset < dataBuf.length) {
+											offset += nodeFs.writeSync(
+												fd,
+												dataBuf,
+												offset,
+												dataBuf.length - offset,
+											);
+										}
+										nodeFs.fsyncSync(fd);
+										nodeFs.closeSync(fd);
+										closed = true;
+									} catch (err) {
+										if (!closed) {
+											try {
+												nodeFs.closeSync(fd);
+											} catch {
+												// ignore
+											}
+										}
+										try {
+											nodeFs.unlinkSync(targetPath);
+										} catch {
+											// ignore
+										}
+										throw err;
+									}
+									try {
+										const dirFd = nodeFs.openSync(
+											axDir,
+											nodeFs.constants.O_RDONLY | noFollowFlag,
+										);
+										try {
+											nodeFs.fsyncSync(dirFd);
+										} finally {
+											nodeFs.closeSync(dirFd);
+										}
+									} catch {
+										// best-effort dir fsync
+									}
+									return { created: true as const, sha256: sha256Hex(dataBuf) };
+								},
+							);
+
+							if (createResult.created) {
+								res.setHeader("ETag", `"${createResult.sha256}"`);
+								recordAudit({
+									event: isAgentFs ? "agent_fs_write" : "fs_write",
+									method,
+									path: pathname,
+									status: 201,
+									requestId: reqId,
+									detail: { path: rel, bytes: dataBuf.byteLength, createOnly: true },
+								});
+								sendJson(res, 201, {
+									ok: true,
+									created: true,
+									sha256: createResult.sha256,
+								});
+							} else {
+								res.setHeader(
+									"ETag",
+									createResult.currentSha256
+										? `"${createResult.currentSha256}"`
+										: '"absent"',
+								);
+								sendJson(res, 412, {
+									error: "precondition_failed",
+									currentSha256: createResult.currentSha256,
+								});
+							}
+							return;
+						}
+
+						try {
+							workspaceWriteBytesExclusive(workspaceRoot, rel, dataBuf);
+							const trimmedRel = rel.trim();
+							if (
+								!isAgentFs &&
+								(trimmedRel.startsWith(".ax/") ||
+									trimmedRel.startsWith("naia-adk/.ax/"))
+							) {
+								try {
+									nodeFs.chmodSync(target, 0o600);
+								} catch {
+									// ignore chmod errors on unsupported platforms
+								}
+							}
+							const sha256 = sha256Hex(dataBuf);
+							res.setHeader("ETag", `"${sha256}"`);
+							recordAudit({
+								event: isAgentFs ? "agent_fs_write" : "fs_write",
+								method,
+								path: pathname,
+								status: 201,
+								requestId: reqId,
+								detail: { path: rel, bytes: dataBuf.byteLength, createOnly: true },
+							});
+							sendJson(res, 201, { ok: true, created: true, sha256 });
+							return;
+						} catch (err: unknown) {
+							if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+							const existingBuf = readExistingNonSymlinkBytes(target);
+							const currentSha256 = existingBuf ? sha256Hex(existingBuf) : null;
+							res.setHeader(
+								"ETag",
+								currentSha256 ? `"${currentSha256}"` : '"absent"',
+							);
+							sendJson(res, 412, {
+								error: "precondition_failed",
+								currentSha256,
+							});
+							return;
+						}
+					}
+
+					// Optimistic update path (If-Match / expectedSha256).
+					if (expectedSha !== null) {
+						if (
+							!isShellInternalStateWrite(rel, isAgentFs) &&
+							!(await checkFsApproval(
+								isAgentFs ? "agent_fs_write" : "fs_write",
+								`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
+								{ path: rel, bytes: dataBuf.byteLength },
+							))
+						) {
+							return;
+						}
+
+						if (canonical.isCanonical && canonical.fileName) {
+							const axRoot = resolveAxWorkspaceRoot();
+							const casResult = await withAxFileLock(
+								axRoot,
+								canonical.fileName,
+								({ axDir, targetPath }) => {
+									const existingBuf = readExistingNonSymlinkBytes(targetPath);
+									if (existingBuf === null) {
+										if (expectedSha === "absent") {
+											writeAxFileAtomic(axDir, targetPath, dataBuf);
+											return {
+												ok: true as const,
+												sha256: sha256Hex(dataBuf),
+											};
+										}
+										return { ok: false as const, currentSha256: null };
+									}
+									const currentSha256 = sha256Hex(existingBuf);
+									if (currentSha256 !== expectedSha) {
+										return { ok: false as const, currentSha256 };
+									}
+									const finalBuf = mergeMonotonicLegacyImport(
+										existingBuf,
+										dataBuf,
+									);
+									writeAxFileAtomic(axDir, targetPath, finalBuf);
+									return { ok: true as const, sha256: sha256Hex(finalBuf) };
+								},
+							);
+
+							if (!casResult.ok) {
+								res.setHeader(
+									"ETag",
+									casResult.currentSha256
+										? `"${casResult.currentSha256}"`
+										: '"absent"',
+								);
+								sendJson(res, 409, {
+									error: "ax_write_conflict",
+									currentSha256: casResult.currentSha256,
+								});
+								return;
+							}
+							res.setHeader("ETag", `"${casResult.sha256}"`);
+							recordAudit({
+								event: isAgentFs ? "agent_fs_write" : "fs_write",
+								method,
+								path: pathname,
+								status: 200,
+								requestId: reqId,
+								detail: { path: rel, bytes: dataBuf.byteLength, cas: true },
+							});
+							sendJson(res, 200, { ok: true, sha256: casResult.sha256 });
+							return;
+						}
+
+						const existingBuf = readExistingNonSymlinkBytes(target);
+						const currentSha256 = existingBuf ? sha256Hex(existingBuf) : null;
+						const matched =
+							(currentSha256 === null && expectedSha === "absent") ||
+							(currentSha256 !== null && currentSha256 === expectedSha);
+						if (!matched) {
+							res.setHeader(
+								"ETag",
+								currentSha256 ? `"${currentSha256}"` : '"absent"',
+							);
+							sendJson(res, 409, {
+								error: "precondition_failed",
+								currentSha256,
+							});
+							return;
+						}
+						workspaceWriteBytes(workspaceRoot, rel, dataBuf);
+						const sha256 = sha256Hex(dataBuf);
+						res.setHeader("ETag", `"${sha256}"`);
+						recordAudit({
+							event: isAgentFs ? "agent_fs_write" : "fs_write",
+							method,
+							path: pathname,
+							status: 200,
+							requestId: reqId,
+							detail: { path: rel, bytes: dataBuf.byteLength, cas: true },
+						});
+						sendJson(res, 200, { ok: true, sha256 });
+						return;
+					}
+
+					// Normal non-canonical write without conditional headers: preserve existing behavior.
+					// isShellInternalStateWrite first — naia-settings/* keeps its
+					// normal overwrite path via workspaceWriteBytes.
+					if (!isShellInternalStateWrite(rel, isAgentFs)) {
+						const bootstrapExempt = checkBootstrapExempt();
 						if (bootstrapExempt) {
 							try {
 								workspaceWriteBytesExclusive(workspaceRoot, rel, dataBuf);
+								const sha256 = sha256Hex(dataBuf);
+								res.setHeader("ETag", `"${sha256}"`);
 								recordAudit({
 									event: isAgentFs ? "agent_fs_write" : "fs_write",
 									method,
@@ -1870,7 +2382,7 @@ export async function createBridgeServer(
 									requestId: reqId,
 									detail: { path: rel, bytes: dataBuf.byteLength, bootstrap: true },
 								});
-								sendJson(res, 200, { ok: true });
+								sendJson(res, 200, { ok: true, sha256 });
 								return;
 							} catch (err: unknown) {
 								if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
@@ -1889,6 +2401,8 @@ export async function createBridgeServer(
 						}
 					}
 					workspaceWriteBytes(workspaceRoot, rel, dataBuf);
+					const sha256 = sha256Hex(dataBuf);
+					res.setHeader("ETag", `"${sha256}"`);
 					recordAudit({
 						event: isAgentFs ? "agent_fs_write" : "fs_write",
 						method,
@@ -1897,7 +2411,7 @@ export async function createBridgeServer(
 						requestId: reqId,
 						detail: { path: rel, bytes: dataBuf.byteLength },
 					});
-					sendJson(res, 200, { ok: true });
+					sendJson(res, 200, { ok: true, sha256 });
 					return;
 				}
 				if (method === "POST" && fsPath === "/v1/fs/mkdir") {
@@ -1976,8 +2490,22 @@ export async function createBridgeServer(
 					return;
 				}
 			} catch (err) {
-				const errStatus = err instanceof WorkspaceFsError ? err.status : 500;
-				const errCode = err instanceof WorkspaceFsError ? err.code : "workspace_fs_error";
+				const errStatus =
+					err instanceof WorkspaceFsError
+						? err.status
+						: err instanceof AxLockError
+							? err.code === "symlink_escape_forbidden"
+								? 403
+								: err.code === "ax_lock_timeout"
+									? 503
+									: 400
+							: 500;
+				const errCode =
+					err instanceof WorkspaceFsError
+						? err.code
+						: err instanceof AxLockError
+							? err.code
+							: "workspace_fs_error";
 				if (
 					fsPath === "/v1/fs/write" ||
 					fsPath === "/v1/fs/remove-file" ||
@@ -1994,6 +2522,8 @@ export async function createBridgeServer(
 				}
 				if (err instanceof WorkspaceFsError) {
 					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else if (err instanceof AxLockError) {
+					sendJson(res, errStatus, { error: err.code, message: err.message });
 				} else {
 					sendJson(res, 500, { error: "workspace_fs_error", message: "Workspace filesystem operation failed" });
 				}

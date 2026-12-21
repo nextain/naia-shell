@@ -114,6 +114,48 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 		expect(String(res.headers.vary)).toContain("Access-Control-Request-Private-Network");
 	});
 
+	it("permits PUT, PATCH, DELETE, If-Match, If-None-Match and exposes ETag in CORS preflight", async () => {
+		handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
+		for (const reqMethod of ["PUT", "PATCH", "DELETE"]) {
+			const res = await rawHttpRequest({
+				port: handle.port,
+				method: "OPTIONS",
+				path: "/v1/fs/write",
+				headers: {
+					Host: `127.0.0.1:${handle.port}`,
+					Origin: "https://dev.naia.land",
+					"Access-Control-Request-Method": reqMethod,
+					"Access-Control-Request-Headers": "Content-Type, Authorization, If-Match, If-None-Match",
+				},
+			});
+			expect(res.status).toBe(204);
+			expect(res.headers["access-control-allow-origin"]).toBe("https://dev.naia.land");
+			const allowMethods = String(res.headers["access-control-allow-methods"] ?? "");
+			expect(allowMethods).toContain("PUT");
+			expect(allowMethods).toContain("PATCH");
+			expect(allowMethods).toContain("DELETE");
+			const allowHeaders = String(res.headers["access-control-allow-headers"] ?? "");
+			expect(allowHeaders).toContain("If-Match");
+			expect(allowHeaders).toContain("If-None-Match");
+			const exposeHeaders = String(res.headers["access-control-expose-headers"] ?? "");
+			expect(exposeHeaders).toContain("ETag");
+		}
+
+		const denied = await rawHttpRequest({
+			port: handle.port,
+			method: "OPTIONS",
+			path: "/v1/fs/write",
+			headers: {
+				Host: `127.0.0.1:${handle.port}`,
+				Origin: "https://evil.example.com",
+				"Access-Control-Request-Method": "PUT",
+				"Access-Control-Request-Headers": "If-None-Match",
+			},
+		});
+		expect(denied.status).toBe(403);
+		expect(JSON.parse(denied.body)).toMatchObject({ error: "forbidden_origin" });
+	});
+
 	it("rejects ?token= query-string authentication [H2]", async () => {
 		handle = await createBridgeServer({ host: "127.0.0.1", port: 0, stateDir });
 		const pairRes = await rawHttpRequest({

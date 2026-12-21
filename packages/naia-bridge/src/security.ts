@@ -152,12 +152,18 @@ export function applyCorsPnaHeaders(
 	res.setHeader("Vary", "Origin, Access-Control-Request-Private-Network");
 	if (allowedOrigin) {
 		res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
-		res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
+		res.setHeader(
+			"Access-Control-Allow-Methods",
+			"GET, POST, PUT, PATCH, DELETE, OPTIONS",
+		);
 		res.setHeader(
 			"Access-Control-Allow-Headers",
-			"Content-Type, Authorization, X-Naia-Approval-Token, Idempotency-Key, X-Naia-Protocol-Version, X-Chunk-Sha256",
+			"Content-Type, Authorization, X-Naia-Approval-Token, Idempotency-Key, X-Naia-Protocol-Version, X-Chunk-Sha256, If-Match, If-None-Match",
 		);
-		res.setHeader("Access-Control-Expose-Headers", "X-Chunk-Sha256, X-Sync-Total-Size, X-Sync-Eof, X-Sync-Workspace-Rev");
+		res.setHeader(
+			"Access-Control-Expose-Headers",
+			"ETag, X-Chunk-Sha256, X-Sync-Total-Size, X-Sync-Eof, X-Sync-Workspace-Rev",
+		);
 		res.setHeader("Access-Control-Allow-Private-Network", "true");
 	}
 }
