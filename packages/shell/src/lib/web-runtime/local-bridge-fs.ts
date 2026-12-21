@@ -8,7 +8,7 @@ import {
 } from "./local-bridge-client";
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
 import { resolveWorkspaceMimeType } from "./web-mime";
-import type { WebFs } from "./web-fs";
+import type { WebFs, WebFsWriteOptions } from "./web-fs";
 import { getWebFs } from "./web-fs";
 
 export interface LocalBridgeWebFsOptions {
@@ -168,10 +168,7 @@ export class BridgePreconditionFailedError extends Error {
 	}
 }
 
-export interface LocalBridgeWriteOptions {
-	expectedEtag?: string | null;
-	ifNoneMatch?: "*";
-}
+export type LocalBridgeWriteOptions = WebFsWriteOptions;
 
 export interface LocalBridgeWebFs extends WebFs {
 	readTextWithEtag(
@@ -242,7 +239,6 @@ export function createLocalBridgeWebFs(
 	const getToken = () =>
 		opts.getToken ? opts.getToken() : getLocalBridgeToken();
 	const fetchFn = opts.fetchImpl ?? fetch;
-	const lastReadEtag = new Map<string, { etag: string; consumed: boolean }>();
 
 	function resolveObservedEtag(
 		etag: string | null,
@@ -255,11 +251,6 @@ export function createLocalBridgeWebFs(
 		}
 		if (found === false) return "absent";
 		return null;
-	}
-
-	function recordReadEtag(norm: string, observedEtag: string | null): void {
-		if (!isCanonicalAxPath(norm) || !observedEtag) return;
-		lastReadEtag.set(norm, { etag: observedEtag, consumed: false });
 	}
 
 	async function callBridge<T>(
@@ -415,7 +406,6 @@ export function createLocalBridgeWebFs(
 				res.data.sha256,
 				res.data.found,
 			);
-			recordReadEtag(norm, observed);
 			if (!res.data.found || typeof res.data.dataBase64 !== "string") {
 				return { text: null, etag: observed };
 			}
@@ -444,14 +434,12 @@ export function createLocalBridgeWebFs(
 			const etag = normalizeEtagHeader(rawRes.headers.get("etag"));
 			if (rawRes.status === 404) {
 				const observed = resolveObservedEtag(etag, null, false);
-				recordReadEtag(norm, observed);
 				return { bytes: null, etag: observed };
 			}
 			if (rawRes.ok) {
 				const contentType = rawRes.headers.get("content-type") ?? "";
 				if (contentType.includes("application/octet-stream")) {
 					const observed = resolveObservedEtag(etag);
-					recordReadEtag(norm, observed);
 					return {
 						bytes: new Uint8Array(await rawRes.arrayBuffer()),
 						etag: observed,
@@ -463,7 +451,6 @@ export function createLocalBridgeWebFs(
 					sha256?: string | null;
 				};
 				const observed = resolveObservedEtag(etag, json.sha256, json.found);
-				recordReadEtag(norm, observed);
 				if (!json.found || typeof json.dataBase64 !== "string") {
 					return { bytes: null, etag: observed };
 				}
@@ -501,7 +488,6 @@ export function createLocalBridgeWebFs(
 				| { kind: "if-none-match" }
 				| { kind: "if-match"; etag: string }
 				| null = null;
-			let cachedEntry: { etag: string; consumed: boolean } | undefined;
 
 			if (hasExplicitIfNoneMatch) {
 				precondition = { kind: "if-none-match" };
@@ -515,14 +501,7 @@ export function createLocalBridgeWebFs(
 						? { kind: "if-none-match" }
 						: { kind: "if-match", etag: explicit };
 			} else if (isCanonicalAxPath(norm)) {
-				cachedEntry = lastReadEtag.get(norm);
-				if (!cachedEntry) {
-					throw new BridgeConflictError("ax_etag_not_loaded", null);
-				}
-				precondition =
-					cachedEntry.etag === "absent"
-						? { kind: "if-none-match" }
-						: { kind: "if-match", etag: cachedEntry.etag };
+				throw new BridgeConflictError("ax_etag_not_loaded", null);
 			}
 
 			if (precondition !== null) {
@@ -553,13 +532,6 @@ export function createLocalBridgeWebFs(
 						headers: condHeaders,
 						body: condBody,
 					});
-				}
-				// CRITICAL: Mark the cached read precondition consumed, but NEVER overwrite
-				// cachedEntry.etag with the post-write ETag — otherwise a concurrent operation
-				// sharing this LocalBridgeWebFs that read the same pre-write version would
-				// send the new ETag and silently overwrite our write.
-				if (cachedEntry) {
-					cachedEntry.consumed = true;
 				}
 				return;
 			}
@@ -671,9 +643,6 @@ export function createLocalBridgeWebFs(
 				method: "POST",
 				body: { path: norm },
 			});
-			if (isCanonicalAxPath(norm)) {
-				lastReadEtag.delete(norm);
-			}
 		},
 
 		async removeDir(path: string): Promise<void> {

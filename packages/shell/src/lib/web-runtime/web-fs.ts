@@ -34,11 +34,24 @@ function emitWebFsMutation(
 	}
 }
 
+export interface WebFsWriteOptions {
+	expectedEtag?: string | null;
+	ifNoneMatch?: "*";
+}
+
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
+	/** Read UTF-8 text together with its observed version ETag (`"absent"` when missing, if supported). */
+	readTextWithEtag?(
+		path: string,
+	): Promise<{ text: string | null; etag: string | null }>;
 	/** 바이너리 안전 읽기. 없으면 null. */
 	readBytes?(path: string): Promise<Uint8Array | null>;
-	writeBytes(path: string, data: string | Uint8Array): Promise<void>; // creates parent directories
+	writeBytes(
+		path: string,
+		data: string | Uint8Array,
+		opts?: WebFsWriteOptions,
+	): Promise<void>; // creates parent directories
 	/**
 	 * Atomically create `path` ONLY if absent. Never overwrites existing content.
 	 * Returns `{ created: true, etag }` if newly created, `{ created: false, etag }` if already present.

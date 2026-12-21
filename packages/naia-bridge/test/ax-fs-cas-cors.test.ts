@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
 	AxLockError,
 	isCanonicalAxJsonPath,
@@ -821,5 +823,227 @@ describe("WP4-1: /v1/fs/read ETag, PUT/POST /v1/fs/write CAS, and withAxFileLock
 		expect(finalDoc.ids.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5]);
 		expect(fs.existsSync(lockPath)).toBe(false);
 		expect(fs.existsSync(reclaimPath)).toBe(false);
+		expect(
+			fs
+				.readdirSync(axDir)
+				.filter((name) => name.includes(".lock") || name.includes(".reclaim")),
+		).toEqual([]);
 	});
+
+	it("withAxFileLock enforces strict multi-process mutual exclusion across real OS child processes contending on stale main lock + abandoned .reclaim.0", async () => {
+		const ws = makeTmpDir("naia-bridge-wp41-mp-reclaim-");
+		const workerDir = makeTmpDir("naia-bridge-wp41-mp-worker-");
+		const axDir = path.join(ws, ".ax");
+		fs.mkdirSync(axDir, { recursive: true });
+
+		const staleToken = "dead-stale-mp-owner";
+		const lockPath = path.join(axDir, "work-ledger.json.lock");
+		const abandonedReclaim0 = `${lockPath}.reclaim.${staleToken}.0`;
+		const staleTime = new Date(Date.now() - 60_000);
+
+		// Plant BOTH a stale main lock (dead PID, old mtime) AND an abandoned gen-0 reclaim file (dead PID, old mtime).
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: 999_999_999, token: staleToken, acquiredAt: 0 }),
+			{ mode: 0o600 },
+		);
+		fs.utimesSync(lockPath, staleTime, staleTime);
+
+		fs.writeFileSync(
+			abandonedReclaim0,
+			JSON.stringify({ pid: 999_999_998, token: "dead-reclaim-gen0", acquiredAt: 0 }),
+			{ mode: 0o600 },
+		);
+		fs.utimesSync(abandonedReclaim0, staleTime, staleTime);
+
+		const mcpDistPath = path.resolve(
+			path.dirname(fileURLToPath(import.meta.url)),
+			"../../naia-mcp/dist/index.js",
+		);
+		const mcpDistUrl = pathToFileURL(mcpDistPath).href;
+
+		const workerScriptPath = path.join(workerDir, "worker.mjs");
+		const logPath = path.join(workerDir, "events.jsonl");
+		const gatePath = path.join(workerDir, "go");
+		const WORKER_COUNT = 6;
+
+		fs.writeFileSync(
+			workerScriptPath,
+			`import fs from "node:fs";
+import path from "node:path";
+import { withAxFileLock, writeAxFileAtomic } from ${JSON.stringify(mcpDistUrl)};
+
+const [ws, logPath, gatePath, readyPath, workerIdStr] = process.argv.slice(2);
+const workerId = Number(workerIdStr);
+const lockPath = path.join(ws, ".ax", "work-ledger.json.lock");
+
+fs.writeFileSync(readyPath, String(process.pid));
+while (!fs.existsSync(gatePath)) {
+	await new Promise((r) => setTimeout(r, 5));
+}
+
+await withAxFileLock(
+	ws,
+	"work-ledger.json",
+	async ({ axDir, targetPath }) => {
+		const enterTs = Date.now();
+		const startStat = fs.lstatSync(lockPath);
+		const startMeta = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+		fs.appendFileSync(
+			logPath,
+			JSON.stringify({
+				event: "enter",
+				workerId,
+				pid: process.pid,
+				ts: enterTs,
+				ino: String(startStat.ino),
+				lockPid: startMeta.pid,
+			}) + "\\n",
+		);
+
+		const current = fs.existsSync(targetPath)
+			? JSON.parse(fs.readFileSync(targetPath, "utf8"))
+			: { count: 0, workers: [] };
+
+		await new Promise((r) => setTimeout(r, 25));
+
+		let displaced = false;
+		let endIno = "";
+		try {
+			const endStat = fs.lstatSync(lockPath);
+			endIno = String(endStat.ino);
+			const endMeta = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+			if (endStat.ino !== startStat.ino || endMeta.pid !== process.pid || endMeta.token !== startMeta.token) {
+				displaced = true;
+			}
+		} catch {
+			displaced = true;
+		}
+
+		const exitTs = Date.now();
+		current.count += 1;
+		current.workers.push({ workerId, pid: process.pid, enterTs, exitTs, displaced });
+		writeAxFileAtomic(axDir, targetPath, JSON.stringify(current, null, 2) + "\\n");
+
+		fs.appendFileSync(
+			logPath,
+			JSON.stringify({
+				event: "exit",
+				workerId,
+				pid: process.pid,
+				ts: exitTs,
+				ino: endIno,
+				displaced,
+			}) + "\\n",
+		);
+	},
+	{ staleLockMs: 120, timeoutMs: 15_000, retryBaseMs: 5 },
+);
+`,
+			"utf8",
+		);
+
+		const readyPaths = Array.from({ length: WORKER_COUNT }, (_, i) =>
+			path.join(workerDir, `ready-${i}`),
+		);
+
+		const childPromises = readyPaths.map(
+			(readyPath, idx) =>
+				new Promise<{ code: number | null; stderr: string; stdout: string }>((resolve, reject) => {
+					const child = spawn(
+						process.execPath,
+						[workerScriptPath, ws, logPath, gatePath, readyPath, String(idx)],
+						{ stdio: ["ignore", "pipe", "pipe"] },
+					);
+					let stdout = "";
+					let stderr = "";
+					child.stdout.on("data", (chunk) => {
+						stdout += String(chunk);
+					});
+					child.stderr.on("data", (chunk) => {
+						stderr += String(chunk);
+					});
+					child.on("error", reject);
+					child.on("close", (code) => resolve({ code, stdout, stderr }));
+				}),
+		);
+
+		// Wait until all child processes have booted and reached the start barrier.
+		const readyDeadline = Date.now() + 10_000;
+		while (!readyPaths.every((p) => fs.existsSync(p))) {
+			if (Date.now() > readyDeadline) {
+				throw new Error("Timed out waiting for multi-process lock workers to become ready");
+			}
+			await new Promise((r) => setTimeout(r, 10));
+		}
+
+		// Release all 6 OS processes simultaneously!
+		fs.writeFileSync(gatePath, "go");
+
+		const results = await Promise.all(childPromises);
+		for (const res of results) {
+			expect(res.stderr).toBe("");
+			expect(res.code).toBe(0);
+		}
+
+		// Verify strict mutual exclusion in the shared append log: ZERO overlapping critical sections.
+		const events = fs
+			.readFileSync(logPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as {
+				event: "enter" | "exit";
+				workerId: number;
+				pid: number;
+				ts: number;
+				ino: string;
+				lockPid?: number;
+				displaced?: boolean;
+			});
+		expect(events).toHaveLength(WORKER_COUNT * 2);
+
+		let activePid: number | null = null;
+		let activeWorkerId: number | null = null;
+		for (const ev of events) {
+			if (ev.event === "enter") {
+				expect(activePid).toBeNull();
+				expect(ev.lockPid).toBe(ev.pid);
+				activePid = ev.pid;
+				activeWorkerId = ev.workerId;
+			} else {
+				expect(ev.pid).toBe(activePid);
+				expect(ev.workerId).toBe(activeWorkerId);
+				expect(ev.displaced).toBe(false);
+				activePid = null;
+				activeWorkerId = null;
+			}
+		}
+		expect(activePid).toBeNull();
+
+		// Verify 100% worker completion, distinct OS PIDs, ZERO active-lock unlinks, and ZERO leftover lock/reclaim files.
+		const finalDoc = JSON.parse(
+			fs.readFileSync(path.join(axDir, "work-ledger.json"), "utf8"),
+		) as {
+			count: number;
+			workers: Array<{
+				workerId: number;
+				pid: number;
+				enterTs: number;
+				exitTs: number;
+				displaced: boolean;
+			}>;
+		};
+		expect(finalDoc.count).toBe(WORKER_COUNT);
+		expect(finalDoc.workers).toHaveLength(WORKER_COUNT);
+		expect(new Set(finalDoc.workers.map((w) => w.pid)).size).toBe(WORKER_COUNT);
+		expect(finalDoc.workers.map((w) => w.workerId).sort((a, b) => a - b)).toEqual([
+			0, 1, 2, 3, 4, 5,
+		]);
+		expect(finalDoc.workers.every((w) => w.displaced === false)).toBe(true);
+
+		const remainingLockArtifacts = fs
+			.readdirSync(axDir)
+			.filter((name) => name.includes(".lock") || name.includes(".reclaim"));
+		expect(remainingLockArtifacts).toEqual([]);
+	}, 20_000);
 });
