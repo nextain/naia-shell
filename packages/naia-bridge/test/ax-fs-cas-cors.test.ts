@@ -444,4 +444,313 @@ describe("WP4-1: /v1/fs/read ETag, PUT/POST /v1/fs/write CAS, and withAxFileLock
 		expect(validateAxDocPath("work/a\nb.md")).toBe(false);
 		expect(validateAxDocPath("etc/passwd")).toBe(false);
 	});
+
+	it("blocks symlink alias bypass of canonical .ax/ CAS (alias -> .ax fails closed and leaves .ax/schedule.json untouched)", async () => {
+		const ws = makeTmpDir("naia-bridge-wp41-alias-");
+		const original = `${JSON.stringify({ version: 1, items: [{ id: "keep-me", title: "Original" }] }, null, 2)}\n`;
+		fs.mkdirSync(path.join(ws, ".ax"), { recursive: true });
+		fs.writeFileSync(path.join(ws, ".ax", "schedule.json"), original, "utf8");
+		fs.symlinkSync(".ax", path.join(ws, "alias"));
+
+		const { baseUrl, token } = await startPairedBridge({ workspaceDir: ws });
+
+		// 1. Unguarded JSON POST to alias/schedule.json -> must fail closed (403), never 200.
+		const jsonPostRes = await fetch(`${baseUrl}/v1/fs/write`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ path: "alias/schedule.json", text: '{"version":1,"items":[]}\n' }),
+		});
+		expect(jsonPostRes.status).toBe(403);
+		expect(await jsonPostRes.json()).toMatchObject({ error: "symlink_escape_forbidden" });
+
+		// 2. Guarded JSON PUT with If-Match to alias/schedule.json -> still rejected (403).
+		const jsonPutRes = await fetch(`${baseUrl}/v1/fs/write`, {
+			method: "PUT",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				"If-Match": `"${sha256(original)}"`,
+			},
+			body: JSON.stringify({ path: "alias/schedule.json", text: '{"version":1,"items":[]}\n' }),
+		});
+		expect(jsonPutRes.status).toBe(403);
+		expect(await jsonPutRes.json()).toMatchObject({ error: "symlink_escape_forbidden" });
+
+		// 3. Unguarded raw octet-stream PUT to alias/schedule.json -> must fail closed (403).
+		const rawPayload = Buffer.from('{"version":1,"items":[]}\n', "utf8");
+		const rawPutRes = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent("alias/schedule.json")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": String(rawPayload.byteLength),
+				},
+				body: rawPayload,
+			},
+		);
+		expect(rawPutRes.status).toBe(403);
+		expect(await rawPutRes.json()).toMatchObject({ error: "symlink_escape_forbidden" });
+
+		// Canonical .ax/schedule.json must remain byte-for-byte untouched.
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(original);
+	});
+
+	it("enforces If-None-Match, If-Match, 428, and 400 on raw application/octet-stream writes without overwriting", async () => {
+		const ws = makeTmpDir("naia-bridge-wp41-raw-cas-");
+		const existingIndex = "# Existing User Work Index\nDo NOT overwrite.\n";
+		fs.mkdirSync(path.join(ws, "work"), { recursive: true });
+		fs.writeFileSync(path.join(ws, "work", "index.md"), existingIndex, "utf8");
+		const existingHash = sha256(existingIndex);
+
+		const { baseUrl, token } = await startPairedBridge({ workspaceDir: ws });
+
+		// 1. Raw PUT with If-None-Match: * on existing work/index.md -> 412 Precondition Failed, verbatim bytes preserved.
+		const clobberBuf = Buffer.from("# Clobbered\n", "utf8");
+		const existingRawRes = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent("work/index.md")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": String(clobberBuf.byteLength),
+					"If-None-Match": "*",
+				},
+				body: clobberBuf,
+			},
+		);
+		expect(existingRawRes.status).toBe(412);
+		expect(existingRawRes.headers.get("etag")).toBe(`"${existingHash}"`);
+		expect(await existingRawRes.json()).toEqual({
+			error: "precondition_failed",
+			currentSha256: existingHash,
+		});
+		expect(fs.readFileSync(path.join(ws, "work", "index.md"), "utf8")).toBe(existingIndex);
+
+		// 2. Raw PUT with If-None-Match: * on absent file -> 201 Created + ETag.
+		const newRawBuf = Buffer.from("brand-new-raw-content\n", "utf8");
+		const createRawRes = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent("work/new-raw.txt")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": String(newRawBuf.byteLength),
+					"If-None-Match": "*",
+				},
+				body: newRawBuf,
+			},
+		);
+		expect(createRawRes.status).toBe(201);
+		expect(createRawRes.headers.get("etag")).toBe(`"${sha256(newRawBuf)}"`);
+		expect(await createRawRes.json()).toEqual({
+			ok: true,
+			created: true,
+			sha256: sha256(newRawBuf),
+		});
+
+		// 3. Raw PUT combining If-None-Match: * + If-Match -> 400 conflicting_preconditions.
+		const conflictPrecondRes = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(".ax/schedule.json")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": "2",
+					"If-None-Match": "*",
+					"If-Match": '"deadbeef"',
+				},
+				body: Buffer.from("{}", "utf8"),
+			},
+		);
+		expect(conflictPrecondRes.status).toBe(400);
+		expect(await conflictPrecondRes.json()).toMatchObject({
+			error: "conflicting_preconditions",
+		});
+
+		// 4. Raw PUT to canonical .ax/schedule.json without preconditions -> 428 ax_cas_required.
+		const unguardedRawRes = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(".ax/schedule.json")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": "2",
+				},
+				body: Buffer.from("{}", "utf8"),
+			},
+		);
+		expect(unguardedRawRes.status).toBe(428);
+		expect(await unguardedRawRes.json()).toMatchObject({ error: "ax_cas_required" });
+
+		// 5. Raw PUT canonical .ax/schedule.json: create (201) -> stale If-Match (409) -> matching If-Match (200 + monotonic legacyImport).
+		const schedInitial = Buffer.from(
+			`${JSON.stringify(
+				{
+					version: 1,
+					items: [{ id: "r1", title: "Raw1" }],
+					legacyImport: { importedAt: "2026-12-20T00:00:00Z", importedIds: ["l1"] },
+				},
+				null,
+				2,
+			)}\n`,
+			"utf8",
+		);
+		const rawCreateAx = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(".ax/schedule.json")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": String(schedInitial.byteLength),
+					"If-None-Match": "*",
+				},
+				body: schedInitial,
+			},
+		);
+		expect(rawCreateAx.status).toBe(201);
+		const axEtag1 = rawCreateAx.headers.get("etag")!;
+
+		const rawStaleAx = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(".ax/schedule.json")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": "2",
+					"If-Match": '"0000000000000000"',
+				},
+				body: Buffer.from("{}", "utf8"),
+			},
+		);
+		expect(rawStaleAx.status).toBe(409);
+		expect(rawStaleAx.headers.get("etag")).toBe(axEtag1);
+
+		const schedNext = Buffer.from(
+			JSON.stringify({ version: 1, items: [{ id: "r1", title: "Raw1" }, { id: "r2", title: "Raw2" }] }),
+			"utf8",
+		);
+		const rawUpdateAx = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(".ax/schedule.json")}`,
+			{
+				method: "PUT",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/octet-stream",
+					"Content-Length": String(schedNext.byteLength),
+					"If-Match": axEtag1,
+				},
+				body: schedNext,
+			},
+		);
+		expect(rawUpdateAx.status).toBe(200);
+		const diskSched = JSON.parse(
+			fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8"),
+		) as { items: Array<{ id: string }>; legacyImport?: { importedIds?: string[] } };
+		expect(diskSched.items.map((i) => i.id)).toEqual(["r1", "r2"]);
+		expect(diskSched.legacyImport?.importedIds).toEqual(["l1"]);
+	});
+
+	it("withAxFileLock heartbeat protects long-running live holders, reclaims dead-PID stale locks, and never unlinks a swapped successor lock", async () => {
+		const ws = makeTmpDir("naia-bridge-wp41-lock-safe-");
+		const lockPath = path.join(ws, ".ax", "schedule.json.lock");
+
+		// (a) Live lock holder running longer than staleLockMs (120ms vs 300ms work) keeps mutual exclusion intact.
+		let activeCount = 0;
+		let maxConcurrent = 0;
+		const timeline: string[] = [];
+		let holderInoDuringWork: number | bigint = -1;
+		let holderInoAfterWork: number | bigint = -1;
+
+		const holderPromise = withAxFileLock(
+			ws,
+			"schedule.json",
+			async () => {
+				activeCount += 1;
+				maxConcurrent = Math.max(maxConcurrent, activeCount);
+				timeline.push("holder:start");
+				holderInoDuringWork = fs.lstatSync(lockPath).ino;
+				await new Promise((r) => setTimeout(r, 300));
+				holderInoAfterWork = fs.lstatSync(lockPath).ino;
+				timeline.push("holder:end");
+				activeCount -= 1;
+			},
+			{ staleLockMs: 120, timeoutMs: 2_000 },
+		);
+
+		// Start a cross-process-equivalent waiter (bypassing the in-process FIFO queue so it directly polls lockPath).
+		await new Promise((r) => setTimeout(r, 25));
+		const waiterPromise = withAxFileLock(
+			ws,
+			"schedule.json",
+			async () => {
+				activeCount += 1;
+				maxConcurrent = Math.max(maxConcurrent, activeCount);
+				timeline.push("waiter:start");
+				await new Promise((r) => setTimeout(r, 20));
+				timeline.push("waiter:end");
+				activeCount -= 1;
+			},
+			{ staleLockMs: 120, timeoutMs: 2_000, skipInProcessMutex: true },
+		);
+
+		await Promise.all([holderPromise, waiterPromise]);
+		expect(maxConcurrent).toBe(1);
+		expect(holderInoDuringWork).toBe(holderInoAfterWork);
+		expect(timeline).toEqual(["holder:start", "holder:end", "waiter:start", "waiter:end"]);
+		expect(fs.existsSync(lockPath)).toBe(false);
+
+		// (b) Dead-PID JSON stale lock IS cleanly reclaimed.
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: 999_999_999, token: "dead-owner-token", acquiredAt: 0 }),
+			{ mode: 0o600 },
+		);
+		const oldTime = new Date(Date.now() - 10_000);
+		fs.utimesSync(lockPath, oldTime, oldTime);
+
+		let reclaimedDead = false;
+		await withAxFileLock(
+			ws,
+			"schedule.json",
+			({ axDir, targetPath }) => {
+				reclaimedDead = true;
+				writeAxFileAtomic(axDir, targetPath, '{"reclaimed":true}\n');
+			},
+			{ staleLockMs: 100, timeoutMs: 1_000 },
+		);
+		expect(reclaimedDead).toBe(true);
+		expect(fs.existsSync(lockPath)).toBe(false);
+
+		// (c) External lock swap does NOT cause original holder's finally to delete the successor's lock.
+		const successorPayload = JSON.stringify({
+			pid: process.pid,
+			token: "successor-unique-token",
+			acquiredAt: Date.now(),
+		});
+		await withAxFileLock(
+			ws,
+			"schedule.json",
+			() => {
+				// Simulate external replacement of lockPath with a successor lock.
+				fs.unlinkSync(lockPath);
+				fs.writeFileSync(lockPath, successorPayload, { mode: 0o600 });
+			},
+			{ staleLockMs: 5_000 },
+		);
+		expect(fs.existsSync(lockPath)).toBe(true);
+		expect(fs.readFileSync(lockPath, "utf8")).toBe(successorPayload);
+		// Clean up test successor lock file.
+		fs.unlinkSync(lockPath);
+	});
 });

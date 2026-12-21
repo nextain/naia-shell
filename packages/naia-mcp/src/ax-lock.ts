@@ -30,9 +30,65 @@ export interface AxFileLockContext {
 
 export interface AxFileLockOptions {
 	staleMs?: number;
+	staleLockMs?: number;
 	timeoutMs?: number;
 	retryBaseMs?: number;
 	now?: () => number;
+	skipInProcessMutex?: boolean;
+}
+
+interface LockMetadata {
+	pid: number;
+	token: string;
+	acquiredAt: number;
+}
+
+function isProcessAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err: unknown) {
+		const code = (err as NodeJS.ErrnoException)?.code;
+		return code === "EPERM";
+	}
+}
+
+function readLockMetadata(lockPath: string): LockMetadata | null {
+	let fd: number;
+	try {
+		fd = fs.openSync(lockPath, fs.constants.O_RDONLY | noFollowFlag);
+	} catch {
+		return null;
+	}
+	try {
+		const raw = fs.readFileSync(fd, "utf8").trim();
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as Partial<LockMetadata> | null;
+		if (!parsed || typeof parsed !== "object") return null;
+		if (
+			typeof parsed.pid !== "number" ||
+			!Number.isInteger(parsed.pid) ||
+			parsed.pid <= 0 ||
+			typeof parsed.token !== "string" ||
+			parsed.token.length === 0
+		) {
+			return null;
+		}
+		return {
+			pid: parsed.pid,
+			token: parsed.token,
+			acquiredAt: typeof parsed.acquiredAt === "number" ? parsed.acquiredAt : 0,
+		};
+	} catch {
+		return null;
+	} finally {
+		try {
+			fs.closeSync(fd);
+		} catch {
+			// ignore
+		}
+	}
 }
 
 export interface CanonicalAxJsonMatch {
@@ -185,7 +241,8 @@ function bestEffortFsyncDir(dirPath: string): void {
 /**
  * Shared host-side serialization & symlink-hardening lock for `<workspaceRoot>/.ax/<fileName>`.
  * Combines an in-process per-lock-path FIFO Promise mutex with a cross-process
- * `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW` (`0o600`) lock file with 30s stale reclaim.
+ * `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW` (`0o600`) lock file carrying JSON ownership
+ * metadata (`pid`, `token`, `acquiredAt`), a live heartbeat, and safe atomic stale reclaim.
  */
 export async function withAxFileLock<T>(
 	workspaceRoot: string,
@@ -199,18 +256,20 @@ export async function withAxFileLock<T>(
 	assertSafeAxTargetFile(targetPath);
 
 	const lockPath = path.join(axDir, `${fileName}.lock`);
-	const staleMs = options?.staleMs ?? DEFAULT_STALE_LOCK_MS;
+	const staleMs = options?.staleLockMs ?? options?.staleMs ?? DEFAULT_STALE_LOCK_MS;
 	const timeoutMs = options?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
 	const retryBaseMs = options?.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
 	const now = options?.now ?? (() => Date.now());
 
-	return runWithInProcessMutex(lockPath, async () => {
+	const runCritical = async (): Promise<T> => {
 		// Re-verify .ax directory after waiting on in-process queue.
 		const verified = ensureSafeAxDir(realRoot);
 		const verifiedTarget = path.join(verified.axDir, fileName);
 		assertSafeAxTargetFile(verifiedTarget);
 
 		const deadline = now() + timeoutMs;
+		const myToken = crypto.randomUUID();
+		let myIno: number | bigint = -1;
 		let acquired = false;
 		let attempt = 0;
 
@@ -223,11 +282,37 @@ export async function withAxFileLock<T>(
 					0o600,
 				);
 				try {
-					const payload = Buffer.from(`${process.pid}\n${now()}\n`, "utf8");
-					fs.writeSync(fd, payload, 0, payload.length);
-				} finally {
-					fs.closeSync(fd);
+					myIno = fs.fstatSync(fd).ino;
+					const payload = Buffer.from(
+						JSON.stringify({
+							pid: process.pid,
+							token: myToken,
+							acquiredAt: now(),
+						}),
+						"utf8",
+					);
+					let offset = 0;
+					while (offset < payload.length) {
+						offset += fs.writeSync(fd, payload, offset, payload.length - offset);
+					}
+					fs.fsyncSync(fd);
+				} catch (writeErr) {
+					try {
+						fs.closeSync(fd);
+					} catch {
+						// ignore
+					}
+					try {
+						const st = fs.lstatSync(lockPath);
+						if (!st.isSymbolicLink() && st.ino === myIno) {
+							fs.unlinkSync(lockPath);
+						}
+					} catch {
+						// ignore
+					}
+					throw writeErr;
 				}
+				fs.closeSync(fd);
 				acquired = true;
 				break;
 			} catch (err: unknown) {
@@ -266,15 +351,59 @@ export async function withAxFileLock<T>(
 					);
 				}
 
-				if (now() - lockStat.mtimeMs >= staleMs) {
+				const staleIno = lockStat.ino;
+				if (now() - lockStat.mtimeMs > staleMs) {
+					const meta = readLockMetadata(lockPath);
+					let recheckStat: fs.Stats | null = null;
 					try {
-						fs.unlinkSync(lockPath);
-					} catch (unlinkErr: unknown) {
-						if ((unlinkErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
-							throw unlinkErr;
+						recheckStat = fs.lstatSync(lockPath);
+					} catch (recheckErr: unknown) {
+						if ((recheckErr as NodeJS.ErrnoException)?.code === "ENOENT") {
+							continue;
 						}
+						throw recheckErr;
 					}
-					continue;
+					if (recheckStat.isSymbolicLink() || !recheckStat.isFile() || recheckStat.nlink !== 1) {
+						throw new AxLockError(
+							"symlink_escape_forbidden",
+							"Lock file is not a regular unshared file",
+						);
+					}
+					if (recheckStat.ino !== staleIno || now() - recheckStat.mtimeMs <= staleMs) {
+						continue;
+					}
+					const ownerAlive = meta !== null && isProcessAlive(meta.pid);
+					if (!ownerAlive) {
+						const staleTmp = path.join(
+							verified.axDir,
+							`${fileName}.stale.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
+						);
+						try {
+							fs.renameSync(lockPath, staleTmp);
+						} catch (renameErr: unknown) {
+							if ((renameErr as NodeJS.ErrnoException)?.code === "ENOENT") {
+								continue;
+							}
+							throw renameErr;
+						}
+						try {
+							const movedStat = fs.lstatSync(staleTmp);
+							if (movedStat.ino === staleIno) {
+								fs.unlinkSync(staleTmp);
+							} else {
+								// A successor replaced lockPath before renameSync; restore without overwriting.
+								try {
+									fs.linkSync(staleTmp, lockPath);
+								} catch {
+									// Another holder already created lockPath.
+								}
+								fs.unlinkSync(staleTmp);
+							}
+						} catch {
+							// Best-effort cleanup of staleTmp.
+						}
+						continue;
+					}
 				}
 
 				const remaining = deadline - now();
@@ -293,6 +422,25 @@ export async function withAxFileLock<T>(
 			);
 		}
 
+		const heartbeatIntervalMs = Math.max(50, Math.floor(staleMs / 3));
+		const heartbeatTimer = setInterval(() => {
+			try {
+				const st = fs.lstatSync(lockPath);
+				if (st.isSymbolicLink() || !st.isFile() || st.ino !== myIno) {
+					return;
+				}
+				const meta = readLockMetadata(lockPath);
+				if (!meta || meta.token !== myToken) {
+					return;
+				}
+				const ts = new Date(now());
+				fs.utimesSync(lockPath, ts, ts);
+			} catch {
+				// Best-effort heartbeat; ignore transient errors during teardown.
+			}
+		}, heartbeatIntervalMs);
+		heartbeatTimer.unref?.();
+
 		try {
 			assertSafeAxTargetFile(verifiedTarget);
 			return await fn({
@@ -301,16 +449,24 @@ export async function withAxFileLock<T>(
 				targetPath: verifiedTarget,
 			});
 		} finally {
+			clearInterval(heartbeatTimer);
 			try {
 				const st = fs.lstatSync(lockPath);
-				if (!st.isSymbolicLink()) {
-					fs.unlinkSync(lockPath);
+				if (!st.isSymbolicLink() && st.isFile() && st.ino === myIno) {
+					const meta = readLockMetadata(lockPath);
+					if (meta && meta.token === myToken) {
+						fs.unlinkSync(lockPath);
+					}
 				}
 			} catch {
 				// Ignore if already unlinked or inaccessible during teardown.
 			}
 		}
-	});
+	};
+
+	return options?.skipInProcessMutex
+		? runCritical()
+		: runWithInProcessMutex(lockPath, runCritical);
 }
 
 /**

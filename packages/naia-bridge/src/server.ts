@@ -150,6 +150,113 @@ function sha256Hex(buf: Buffer): string {
 	return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
+function resolveRealParentWithinRoot(
+	targetParent: string,
+	realRoot: string,
+): {
+	realAncestor: string;
+	missingSegments: string[];
+} {
+	const missingSegments: string[] = [];
+	let probe = targetParent;
+	const maxHops = 40;
+	let hops = 0;
+
+	while (true) {
+		try {
+			const realAncestor = nodeFs.realpathSync(probe);
+			if (realAncestor !== realRoot && !realAncestor.startsWith(`${realRoot}${path.sep}`)) {
+				throw new WorkspaceFsError(
+					403,
+					"symlink_escape_forbidden",
+					"Parent escapes workspace root",
+				);
+			}
+			return { realAncestor, missingSegments: missingSegments.reverse() };
+		} catch (err: unknown) {
+			if (err instanceof WorkspaceFsError) throw err;
+			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+		}
+
+		// Resolve dangling parent symlinks (e.g. `alias -> .ax` before `.ax` exists).
+		try {
+			const lst = nodeFs.lstatSync(probe);
+			if (lst.isSymbolicLink()) {
+				hops += 1;
+				if (hops > maxHops) {
+					throw new WorkspaceFsError(
+						403,
+						"symlink_escape_forbidden",
+						"Too many symlink levels",
+					);
+				}
+				const linkTarget = nodeFs.readlinkSync(probe);
+				const parentReal = resolveRealParentWithinRoot(path.dirname(probe), realRoot);
+				const resolvedBase = path.join(
+					parentReal.realAncestor,
+					...parentReal.missingSegments,
+				);
+				const next = path.resolve(resolvedBase, linkTarget);
+				if (next !== realRoot && !next.startsWith(`${realRoot}${path.sep}`)) {
+					throw new WorkspaceFsError(
+						403,
+						"symlink_escape_forbidden",
+						"Symlink escapes workspace root",
+					);
+				}
+				probe = next;
+				continue;
+			}
+		} catch (lstErr: unknown) {
+			if (lstErr instanceof WorkspaceFsError) throw lstErr;
+			if ((lstErr as NodeJS.ErrnoException)?.code !== "ENOENT") throw lstErr;
+		}
+
+		const parent = path.dirname(probe);
+		if (parent === probe) {
+			throw new WorkspaceFsError(
+				403,
+				"symlink_escape_forbidden",
+				"Parent escapes workspace root",
+			);
+		}
+		missingSegments.push(path.basename(probe));
+		probe = parent;
+	}
+}
+
+function inspectCanonicalAxWriteTarget(
+	workspaceRoot: string,
+	rel: string,
+	target: string,
+	isAgentFs: boolean,
+): { isCanonical: boolean; fileName: "work-ledger.json" | "schedule.json" | null } {
+	if (isAgentFs) {
+		return { isCanonical: false, fileName: null };
+	}
+	const trimmedRel = rel.trim();
+	const realRoot = nodeFs.realpathSync(workspaceRoot);
+	const { realAncestor, missingSegments } = resolveRealParentWithinRoot(
+		path.dirname(target),
+		realRoot,
+	);
+	const resolvedTarget = path.join(realAncestor, ...missingSegments, path.basename(target));
+	const resolvedRel = path.relative(realRoot, resolvedTarget).split(path.sep).join("/");
+
+	const relMatch = isCanonicalAxJsonPath(trimmedRel);
+	const resolvedMatch = isCanonicalAxJsonPath(resolvedRel);
+
+	if (trimmedRel !== resolvedRel && (resolvedMatch.isCanonical || relMatch.isCanonical)) {
+		throw new WorkspaceFsError(
+			403,
+			"symlink_escape_forbidden",
+			"Writing to canonical .ax store through a symlink alias is forbidden",
+		);
+	}
+
+	return relMatch.isCanonical ? relMatch : resolvedMatch;
+}
+
 function readExistingNonSymlinkBytes(target: string): Buffer | null {
 	let lst: nodeFs.Stats;
 	try {
@@ -1787,12 +1894,59 @@ export async function createBridgeServer(
 					return;
 				}
 				if ((method === "POST" || method === "PUT") && fsPath === "/v1/fs/write") {
+					const ifNoneMatchHeader = normalizeEtagToken(req.headers["if-none-match"]);
+					const ifMatchHeader = normalizeEtagToken(req.headers["if-match"]);
+					const resolveAxWorkspaceRoot = (relPath: string): string => {
+						const realRoot = nodeFs.realpathSync(workspaceRoot);
+						const trimmed = relPath.trim();
+						if (trimmed.startsWith("naia-adk/")) {
+							const subDir = path.join(realRoot, "naia-adk");
+							let st: nodeFs.Stats | null = null;
+							try {
+								st = nodeFs.lstatSync(subDir);
+							} catch (err: unknown) {
+								if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+							}
+							if (st) {
+								if (st.isSymbolicLink() || !st.isDirectory()) {
+									throw new WorkspaceFsError(
+										403,
+										"symlink_escape_forbidden",
+										"naia-adk directory must not be a symlink",
+									);
+								}
+							} else {
+								nodeFs.mkdirSync(subDir, { recursive: false });
+							}
+							const realSub = nodeFs.realpathSync(subDir);
+							if (realSub !== subDir) {
+								throw new WorkspaceFsError(
+									403,
+									"symlink_escape_forbidden",
+									"naia-adk directory escapes workspace root",
+								);
+							}
+							return realSub;
+						}
+						return realRoot;
+					};
 					const contentType = String(req.headers["content-type"] ?? "")
 						.split(";")[0]
 						.trim()
 						.toLowerCase();
 					if (contentType === "application/octet-stream") {
 						const rel = url.searchParams.get("path") ?? "";
+						const wantsCreateOnly = ifNoneMatchHeader === "*";
+						const expectedSha = ifMatchHeader;
+						if (wantsCreateOnly && expectedSha !== null) {
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
+							sendJson(res, 400, {
+								error: "conflicting_preconditions",
+								message: "Cannot combine If-None-Match: * with If-Match",
+							});
+							return;
+						}
 						const lengthHeader = req.headers["content-length"];
 						const lengthText = Array.isArray(lengthHeader) ? lengthHeader[0] : lengthHeader;
 						if (typeof lengthText !== "string" || !/^\d+$/.test(lengthText)) {
@@ -1814,15 +1968,27 @@ export async function createBridgeServer(
 							});
 							return;
 						}
-						// Pre-validate containment before any approval or I/O.
-						const target = resolveSafeWorkspacePath(workspaceRoot, rel);
-						if (!isAgentFs && isCanonicalAxJsonPath(rel).isCanonical) {
+						// Pre-validate containment and canonical symlink aliases before any approval or I/O.
+						let target: string;
+						let canonical: {
+							isCanonical: boolean;
+							fileName: "work-ledger.json" | "schedule.json" | null;
+						};
+						try {
+							target = resolveSafeWorkspacePath(workspaceRoot, rel);
+							canonical = inspectCanonicalAxWriteTarget(workspaceRoot, rel, target, isAgentFs);
+						} catch (preErr) {
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
+							throw preErr;
+						}
+						if (canonical.isCanonical && !wantsCreateOnly && expectedSha === null) {
 							res.setHeader("Connection", "close");
 							discardRequestBodyInBackground(req);
 							sendJson(res, 428, {
 								error: "ax_cas_required",
 								message:
-									"Canonical .ax JSON writes require JSON with If-Match or If-None-Match: *",
+									"Canonical .ax JSON writes require If-Match or If-None-Match: *",
 							});
 							return;
 						}
@@ -1851,12 +2017,15 @@ export async function createBridgeServer(
 						const realRoot = nodeFs.realpathSync(workspaceRoot);
 						const realParent = nodeFs.realpathSync(path.dirname(target));
 						if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${path.sep}`)) {
+							res.setHeader("Connection", "close");
+							discardRequestBodyInBackground(req);
 							sendJson(res, 403, {
 								error: "symlink_escape_forbidden",
 								message: "Parent escapes workspace root",
 							});
 							return;
 						}
+						inspectCanonicalAxWriteTarget(workspaceRoot, rel, target, isAgentFs);
 						const tmpPath = path.join(path.dirname(target), `.naia-tmp-${crypto.randomUUID()}`);
 						let fd: number;
 						try {
@@ -1878,7 +2047,9 @@ export async function createBridgeServer(
 							}
 							throw err;
 						}
+						const uploadHasher = crypto.createHash("sha256");
 						const writeChunk = (chunk: Buffer): void => {
+							uploadHasher.update(chunk);
 							let offset = 0;
 							while (offset < chunk.length) {
 								offset += nodeFs.writeSync(fd, chunk, offset, chunk.length - offset);
@@ -1981,7 +2152,230 @@ export async function createBridgeServer(
 							cleanupTmp();
 							throw err;
 						}
+						const uploadedSha256 = uploadHasher.digest("hex");
+
+						const assertTargetNotSymlink = (targetPath: string): void => {
+							try {
+								const st = nodeFs.lstatSync(targetPath);
+								if (st.isSymbolicLink()) {
+									throw new WorkspaceFsError(
+										403,
+										"symlink_escape_forbidden",
+										"Writing through symlinks is forbidden",
+									);
+								}
+							} catch (err: unknown) {
+								if (err instanceof WorkspaceFsError) throw err;
+								if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+							}
+						};
+
+						if (wantsCreateOnly) {
+							const commitExclusive = (targetPath: string, chmodAx: boolean) => {
+								assertTargetNotSymlink(targetPath);
+								try {
+									nodeFs.linkSync(tmpPath, targetPath);
+								} catch (err: unknown) {
+									if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+										cleanupTmp();
+										const existingBuf = readExistingNonSymlinkBytes(targetPath);
+										return {
+											created: false as const,
+											currentSha256: existingBuf ? sha256Hex(existingBuf) : null,
+										};
+									}
+									cleanupTmp();
+									throw err;
+								}
+								cleanupTmp();
+								if (chmodAx) {
+									try {
+										nodeFs.chmodSync(targetPath, 0o600);
+									} catch {
+										// ignore chmod errors on unsupported platforms
+									}
+								}
+								return { created: true as const, sha256: uploadedSha256 };
+							};
+
+							let createResult:
+								| { created: true; sha256: string }
+								| { created: false; currentSha256: string | null };
+							try {
+								if (canonical.isCanonical && canonical.fileName) {
+									const axRoot = resolveAxWorkspaceRoot(rel);
+									createResult = await withAxFileLock(
+										axRoot,
+										canonical.fileName,
+										({ axDir, targetPath }) => {
+											const r = commitExclusive(targetPath, true);
+											if (r.created) {
+												try {
+													const dirFd = nodeFs.openSync(
+														axDir,
+														nodeFs.constants.O_RDONLY | noFollowFlag,
+													);
+													try {
+														nodeFs.fsyncSync(dirFd);
+													} finally {
+														nodeFs.closeSync(dirFd);
+													}
+												} catch {
+													// best-effort dir fsync
+												}
+											}
+											return r;
+										},
+									);
+								} else {
+									const trimmedRel = rel.trim();
+									const isAxPath =
+										!isAgentFs &&
+										(trimmedRel.startsWith(".ax/") ||
+											trimmedRel.startsWith("naia-adk/.ax/"));
+									createResult = commitExclusive(target, isAxPath);
+								}
+							} catch (err) {
+								cleanupTmp();
+								throw err;
+							}
+
+							if (createResult.created) {
+								res.setHeader("ETag", `"${createResult.sha256}"`);
+								recordAudit({
+									event: writeAction,
+									method,
+									path: pathname,
+									status: 201,
+									requestId: reqId,
+									detail: { path: rel, bytes: writtenBytes, createOnly: true },
+								});
+								sendJson(res, 201, {
+									ok: true,
+									created: true,
+									sha256: createResult.sha256,
+								});
+							} else {
+								res.setHeader(
+									"ETag",
+									createResult.currentSha256
+										? `"${createResult.currentSha256}"`
+										: '"absent"',
+								);
+								sendJson(res, 412, {
+									error: "precondition_failed",
+									currentSha256: createResult.currentSha256,
+								});
+							}
+							return;
+						}
+
+						if (expectedSha !== null) {
+							try {
+								if (canonical.isCanonical && canonical.fileName) {
+									const axRoot = resolveAxWorkspaceRoot(rel);
+									const casResult = await withAxFileLock(
+										axRoot,
+										canonical.fileName,
+										({ axDir, targetPath }) => {
+											const existingBuf = readExistingNonSymlinkBytes(targetPath);
+											if (existingBuf === null) {
+												if (expectedSha === "absent") {
+													const rawBuf = nodeFs.readFileSync(tmpPath);
+													cleanupTmp();
+													writeAxFileAtomic(axDir, targetPath, rawBuf);
+													return {
+														ok: true as const,
+														sha256: sha256Hex(rawBuf),
+													};
+												}
+												cleanupTmp();
+												return { ok: false as const, currentSha256: null };
+											}
+											const currentSha256 = sha256Hex(existingBuf);
+											if (currentSha256 !== expectedSha) {
+												cleanupTmp();
+												return { ok: false as const, currentSha256 };
+											}
+											const incomingBuf = nodeFs.readFileSync(tmpPath);
+											cleanupTmp();
+											const finalBuf = mergeMonotonicLegacyImport(
+												existingBuf,
+												incomingBuf,
+											);
+											writeAxFileAtomic(axDir, targetPath, finalBuf);
+											return { ok: true as const, sha256: sha256Hex(finalBuf) };
+										},
+									);
+									if (!casResult.ok) {
+										res.setHeader(
+											"ETag",
+											casResult.currentSha256
+												? `"${casResult.currentSha256}"`
+												: '"absent"',
+										);
+										sendJson(res, 409, {
+											error: "ax_write_conflict",
+											currentSha256: casResult.currentSha256,
+										});
+										return;
+									}
+									res.setHeader("ETag", `"${casResult.sha256}"`);
+									recordAudit({
+										event: writeAction,
+										method,
+										path: pathname,
+										status: 200,
+										requestId: reqId,
+										detail: { path: rel, bytes: writtenBytes, cas: true },
+									});
+									sendJson(res, 200, { ok: true, sha256: casResult.sha256 });
+									return;
+								}
+
+								const existingBuf = readExistingNonSymlinkBytes(target);
+								const currentSha256 = existingBuf ? sha256Hex(existingBuf) : null;
+								const matched =
+									(currentSha256 === null && expectedSha === "absent") ||
+									(currentSha256 !== null && currentSha256 === expectedSha);
+								if (!matched) {
+									cleanupTmp();
+									res.setHeader(
+										"ETag",
+										currentSha256 ? `"${currentSha256}"` : '"absent"',
+									);
+									sendJson(res, 409, {
+										error: "precondition_failed",
+										currentSha256,
+									});
+									return;
+								}
+								nodeFs.renameSync(tmpPath, target);
+								res.setHeader("ETag", `"${uploadedSha256}"`);
+								recordAudit({
+									event: writeAction,
+									method,
+									path: pathname,
+									status: 200,
+									requestId: reqId,
+									detail: { path: rel, bytes: writtenBytes, cas: true },
+								});
+								sendJson(res, 200, { ok: true, sha256: uploadedSha256 });
+								return;
+							} catch (err) {
+								cleanupTmp();
+								throw err;
+							}
+						}
+
+						try {
+							assertTargetNotSymlink(target);
+						} catch (err) {
+							cleanupTmp();
+							throw err;
+						}
 						nodeFs.renameSync(tmpPath, target);
+						res.setHeader("ETag", `"${uploadedSha256}"`);
 						recordAudit({
 							event: writeAction,
 							method,
@@ -1990,7 +2384,7 @@ export async function createBridgeServer(
 							requestId: reqId,
 							detail: { path: rel, bytes: writtenBytes },
 						});
-						sendJson(res, 200, { ok: true });
+						sendJson(res, 200, { ok: true, sha256: uploadedSha256 });
 						return;
 					}
 					let body: Record<string, unknown>;
@@ -2010,14 +2404,12 @@ export async function createBridgeServer(
 						sendJson(res, 400, { error: "missing_data", message: "dataBase64 or text is required" });
 						return;
 					}
-					const ifNoneMatchHeader = normalizeEtagToken(req.headers["if-none-match"]);
 					const bodyIfNoneMatch =
 						typeof body.ifNoneMatch === "string"
 							? normalizeEtagToken(body.ifNoneMatch)
 							: null;
 					const wantsCreateOnly = ifNoneMatchHeader === "*" || bodyIfNoneMatch === "*";
 
-					const ifMatchHeader = normalizeEtagToken(req.headers["if-match"]);
 					const bodyExpectedSha =
 						typeof body.expectedSha256 === "string"
 							? normalizeEtagToken(body.expectedSha256)
@@ -2032,12 +2424,10 @@ export async function createBridgeServer(
 						return;
 					}
 
-					// Pre-validate containment before any approval or I/O: escapes are
-					// always 403, even when requireApproval would otherwise 202.
+					// Pre-validate containment and canonical symlink aliases before any approval or I/O:
+					// escapes are always 403, even when requireApproval would otherwise 202.
 					const target = resolveSafeWorkspacePath(workspaceRoot, rel);
-					const canonical = isAgentFs
-						? { isCanonical: false, fileName: null }
-						: isCanonicalAxJsonPath(rel);
+					const canonical = inspectCanonicalAxWriteTarget(workspaceRoot, rel, target, isAgentFs);
 
 					if (canonical.isCanonical && !wantsCreateOnly && expectedSha === null) {
 						sendJson(res, 428, {
@@ -2046,41 +2436,6 @@ export async function createBridgeServer(
 						});
 						return;
 					}
-
-					const resolveAxWorkspaceRoot = (): string => {
-						const realRoot = nodeFs.realpathSync(workspaceRoot);
-						const trimmed = rel.trim();
-						if (trimmed.startsWith("naia-adk/")) {
-							const subDir = path.join(realRoot, "naia-adk");
-							let st: nodeFs.Stats | null = null;
-							try {
-								st = nodeFs.lstatSync(subDir);
-							} catch (err: unknown) {
-								if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-							}
-							if (st) {
-								if (st.isSymbolicLink() || !st.isDirectory()) {
-									throw new WorkspaceFsError(
-										403,
-										"symlink_escape_forbidden",
-										"naia-adk directory must not be a symlink",
-									);
-								}
-							} else {
-								nodeFs.mkdirSync(subDir, { recursive: false });
-							}
-							const realSub = nodeFs.realpathSync(subDir);
-							if (realSub !== subDir) {
-								throw new WorkspaceFsError(
-									403,
-									"symlink_escape_forbidden",
-									"naia-adk directory escapes workspace root",
-								);
-							}
-							return realSub;
-						}
-						return realRoot;
-					};
 
 					const checkBootstrapExempt = (): boolean =>
 						isDefaultAdkBootstrapWrite(rel, {
@@ -2113,7 +2468,7 @@ export async function createBridgeServer(
 						}
 
 						if (canonical.isCanonical && canonical.fileName) {
-							const axRoot = resolveAxWorkspaceRoot();
+							const axRoot = resolveAxWorkspaceRoot(rel);
 							const createResult = await withAxFileLock(
 								axRoot,
 								canonical.fileName,
@@ -2278,7 +2633,7 @@ export async function createBridgeServer(
 						}
 
 						if (canonical.isCanonical && canonical.fileName) {
-							const axRoot = resolveAxWorkspaceRoot();
+							const axRoot = resolveAxWorkspaceRoot(rel);
 							const casResult = await withAxFileLock(
 								axRoot,
 								canonical.fileName,
