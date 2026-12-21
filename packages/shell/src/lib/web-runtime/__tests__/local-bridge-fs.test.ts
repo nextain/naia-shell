@@ -1,18 +1,21 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	listWorkLedgerCards,
 	updateWorkLedgerCardStatus,
 	upsertWorkLedgerCard,
 } from "../../../apps/ax-dashboard/ax-opfs-adapter";
+import { ensureAxSeedData, readScheduleStore } from "../../../apps/ax-dashboard/ax-store";
 import {
 	BridgeConflictError,
 	BridgePreconditionFailedError,
 	createLocalBridgeWebFs,
 } from "../local-bridge-fs";
 import { WEB_ADK_PATH } from "../web-adk-path";
+import { createMemoryWebFs, createOpfsWebFs, type WebFsDirectoryHandle } from "../web-fs";
 
 interface TestBridgeServerHandle {
 	port: number;
@@ -32,8 +35,11 @@ interface TestBridgeModule {
 }
 
 async function loadBridgeServerFactory(): Promise<TestBridgeModule["createBridgeServer"]> {
-	const distUrl = new URL("../../../../../naia-bridge/dist/server.js", import.meta.url).href;
-	const mod = (await import(/* @vite-ignore */ distUrl)) as TestBridgeModule;
+	// Import bridge TypeScript source directly (zero reliance on pre-built dist/ artifacts).
+	const bridgeSourcePath = fileURLToPath(
+		new URL("../../../../../naia-bridge/src/server.ts", import.meta.url),
+	);
+	const mod = (await import(/* @vite-ignore */ bridgeSourcePath)) as TestBridgeModule;
 	return mod.createBridgeServer;
 }
 
@@ -90,12 +96,23 @@ describe("LocalBridgeWebFs CAS & writeIfAbsent E2E against real naia-bridge HTTP
 			fetchImpl: fetch,
 		});
 
-		// 1. Cold-start writeBytes on .ax/schedule.json (no prior readText) probes absent ETag and creates via If-None-Match: *
+		// 1. Unprimed writeBytes on .ax/schedule.json MUST fail closed (409 ax_etag_not_loaded) and never probe-and-overwrite
 		const sched1 = `${JSON.stringify({ version: 1, items: [{ id: "s1", title: "Kickoff" }] }, null, 2)}\n`;
+		await expect(
+			client.writeBytes(`${WEB_ADK_PATH}/.ax/schedule.json`, sched1),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof BridgeConflictError &&
+				err.status === 409 &&
+				err.code === "ax_etag_not_loaded",
+		);
+
+		// Reading absent state primes "absent", allowing conditional create via If-None-Match: *
+		expect(await client.readText(`${WEB_ADK_PATH}/.ax/schedule.json`)).toBeNull();
 		await client.writeBytes(`${WEB_ADK_PATH}/.ax/schedule.json`, sched1);
 		expect(await client.readText(`${WEB_ADK_PATH}/.ax/schedule.json`)).toBe(sched1);
 
-		// 2. Subsequent writeBytes updates via If-Match using tracked ETag (zero 428)
+		// 2. Subsequent writeBytes after readText updates via If-Match using tracked ETag (zero 428)
 		const sched2 = `${JSON.stringify(
 			{
 				version: 1,
@@ -124,7 +141,7 @@ describe("LocalBridgeWebFs CAS & writeIfAbsent E2E against real naia-bridge HTTP
 		expect(secondCreate.etag).toBe(firstCreate.etag);
 		expect(fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8")).toBe(ledger1);
 
-		// 4. After writeIfAbsent recorded current ETag on 412, writeBytes updates cleanly via If-Match
+		// 4. Using explicit expectedEtag from writeIfAbsent updates cleanly via If-Match (without polluting lastReadEtag)
 		const ledger2 = `${JSON.stringify(
 			{
 				version: 1,
@@ -136,7 +153,9 @@ describe("LocalBridgeWebFs CAS & writeIfAbsent E2E against real naia-bridge HTTP
 			null,
 			2,
 		)}\n`;
-		await client.writeBytes(".ax/work-ledger.json", ledger2);
+		await client.writeBytes(".ax/work-ledger.json", ledger2, {
+			expectedEtag: secondCreate.etag,
+		});
 		expect(fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8")).toBe(ledger2);
 
 		// 5. writeIfAbsent also works on non-canonical workspace files like work/index.md
@@ -146,6 +165,159 @@ describe("LocalBridgeWebFs CAS & writeIfAbsent E2E against real naia-bridge HTTP
 		expect(idx2.created).toBe(false);
 		expect(idx2.etag).toBe(idx1.etag);
 		expect(fs.readFileSync(path.join(ws, "work", "index.md"), "utf8")).toBe("# Initial\n");
+	});
+
+	it("prevents lost updates on a SINGLE shared LocalBridgeWebFs when two operations read version A concurrently", async () => {
+		const ws = makeTmpDir("naia-shell-bridge-fs-same-client-");
+		const { baseUrl, token } = await startBridge(ws);
+
+		const sharedClient = createLocalBridgeWebFs({
+			baseUrl: () => baseUrl,
+			getToken: () => token,
+			fetchImpl: fetch,
+		});
+
+		const payloadA = '{"version":1,"items":[{"id":"a","title":"Version A"}]}\n';
+		const payloadB = '{"version":1,"items":[{"id":"a","title":"Version A"},{"id":"b","title":"Op 1 Write B"}]}\n';
+		const payloadA2 = '{"version":1,"items":[{"id":"a","title":"Version A"},{"id":"a2","title":"Op 2 Stale A-based Write"}]}\n';
+		const payloadC = '{"version":1,"items":[{"id":"a","title":"Version A"},{"id":"b","title":"Op 1 Write B"},{"id":"c","title":"Op 3 Write C"}]}\n';
+
+		const seed = await sharedClient.writeIfAbsent(".ax/work-ledger.json", payloadA);
+		expect(seed.created).toBe(true);
+
+		// Op 1 and Op 2 BOTH read version A through the SAME shared LocalBridgeWebFs instance
+		const r1 = await sharedClient.readText(".ax/work-ledger.json");
+		const r2 = await sharedClient.readText(".ax/work-ledger.json");
+		expect(r1).toBe(payloadA);
+		expect(r2).toBe(payloadA);
+
+		// Op 1 writes B -> succeeds (200); shared cache must NOT advance to B's ETag!
+		await sharedClient.writeBytes(".ax/work-ledger.json", payloadB);
+		expect(fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8")).toBe(payloadB);
+
+		// Op 2 writes its stale A-based payload -> MUST reject with 409 BridgeConflictError, preserving payloadB!
+		await expect(
+			sharedClient.writeBytes(".ax/work-ledger.json", payloadA2),
+		).rejects.toSatisfy(
+			(err: unknown) => err instanceof BridgeConflictError && err.status === 409,
+		);
+		expect(fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8")).toBe(payloadB);
+
+		// Sequential Op 3 reads B explicitly and writes C -> succeeds (200)
+		const r3 = await sharedClient.readTextWithEtag(".ax/work-ledger.json");
+		expect(r3.text).toBe(payloadB);
+		expect(typeof r3.etag).toBe("string");
+		await sharedClient.writeBytes(".ax/work-ledger.json", payloadC);
+		expect(fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8")).toBe(payloadC);
+	});
+
+	it("preserves user schedule and work/index.md on cold-start race with ensureAxSeedData and rejects unprimed writeBytes", async () => {
+		const ws = makeTmpDir("naia-shell-bridge-fs-coldstart-");
+		const { baseUrl, token } = await startBridge(ws);
+
+		const bridgeFs = createLocalBridgeWebFs({
+			baseUrl: () => baseUrl,
+			getToken: () => token,
+			fetchImpl: fetch,
+		});
+		const concurrentWriter = createLocalBridgeWebFs({
+			baseUrl: () => baseUrl,
+			getToken: () => token,
+			fetchImpl: fetch,
+		});
+
+		const realUserSchedule = `${JSON.stringify(
+			{
+				version: 1,
+				agentId: "naia",
+				updatedAt: "2026-12-21T01:00:00.000Z",
+				items: [
+					{
+						id: "user-sched-1",
+						title: "Production Launch Review",
+						kind: "schedule",
+						status: "todo",
+						start: "2026-12-22T10:00",
+						updatedAt: "2026-12-21T01:00:00.000Z",
+					},
+				],
+			},
+			null,
+			2,
+		)}\n`;
+		const realUserIndex = "# User Sprint Plan\nKeep this untouched!\n";
+
+		// Unprimed writeBytes without prior read must fail closed with 409 ax_etag_not_loaded
+		// and NEVER probe-and-overwrite a concurrently created schedule.
+		await concurrentWriter.writeIfAbsent(".ax/schedule.json", realUserSchedule);
+		await concurrentWriter.writeIfAbsent("work/index.md", realUserIndex);
+
+		await expect(
+			bridgeFs.writeBytes(
+				`${WEB_ADK_PATH}/.ax/schedule.json`,
+				'{"version":1,"agentId":"naia","updatedAt":"2026-12-21T00:00:00.000Z","items":[]}\n',
+			),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof BridgeConflictError &&
+				err.status === 409 &&
+				err.code === "ax_etag_not_loaded",
+		);
+
+		// ensureAxSeedData uses writeIfAbsent (If-None-Match: *) and preserves existing user files
+		await ensureAxSeedData(bridgeFs);
+		const store = await readScheduleStore(bridgeFs);
+		expect(store.items.map((i) => i.id)).toEqual(["user-sched-1"]);
+		expect(store.items[0]?.title).toBe("Production Launch Review");
+		expect(fs.readFileSync(path.join(ws, "work", "index.md"), "utf8")).toBe(realUserIndex);
+		// .ax/work-ledger.json was absent, so ensureAxSeedData seeded it cleanly
+		expect(fs.existsSync(path.join(ws, ".ax", "work-ledger.json"))).toBe(true);
+
+		// Verify pure MemoryWebFs and OpfsWebFs writeIfAbsent also never clobber concurrent user writes
+		const memFs = createMemoryWebFs();
+		await memFs.writeBytes("naia-adk/work/index.md", realUserIndex);
+		const memRes = await memFs.writeIfAbsent?.("naia-adk/work/index.md", "# Default\n");
+		expect(memRes).toEqual({ created: false, etag: null });
+		expect(await memFs.readText("naia-adk/work/index.md")).toBe(realUserIndex);
+
+		const files = new Map<string, string>();
+		const fakeRoot: WebFsDirectoryHandle = {
+			async getDirectoryHandle() {
+				return fakeRoot;
+			},
+			async getFileHandle(name, opts) {
+				if (!files.has(name)) {
+					if (!opts?.create) {
+						throw new DOMException("Not found", "NotFoundError");
+					}
+					files.set(name, "");
+				}
+				return {
+					async getFile() {
+						return { text: async () => files.get(name) ?? "" };
+					},
+					async createWritable() {
+						let buf = "";
+						return {
+							async write(chunk) {
+								buf = typeof chunk === "string" ? chunk : await chunk.text();
+							},
+							async close() {
+								files.set(name, buf);
+							},
+						};
+					},
+				};
+			},
+			async removeEntry(name) {
+				files.delete(name);
+			},
+		};
+		const opfsFs = createOpfsWebFs(async () => fakeRoot);
+		await opfsFs.writeBytes("naia-adk/work/index.md", realUserIndex);
+		const opfsRes = await opfsFs.writeIfAbsent?.("naia-adk/work/index.md", "# Default\n");
+		expect(opfsRes).toEqual({ created: false, etag: null });
+		expect(await opfsFs.readText("naia-adk/work/index.md")).toBe(realUserIndex);
 	});
 
 	it("throws BridgeConflictError (409) on concurrent stale CAS write and BridgePreconditionFailedError (412) on stale absent write", async () => {
@@ -179,8 +351,9 @@ describe("LocalBridgeWebFs CAS & writeIfAbsent E2E against real naia-bridge HTTP
 		);
 		expect(fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8")).toBe(docA1);
 
-		// Client B reads latest state, then Client A updates ahead of Client B -> Client B gets 409 BridgeConflictError
+		// Client B reads latest state, Client A reads A1 and updates ahead of Client B -> Client B gets 409 BridgeConflictError
 		expect(await clientB.readText(".ax/work-ledger.json")).toBe(docA1);
+		expect(await clientA.readText(".ax/work-ledger.json")).toBe(docA1);
 		const docA2 = '{"version":1,"items":[{"id":"a1","title":"A1"},{"id":"a2","title":"A2"}]}\n';
 		await clientA.writeBytes(".ax/work-ledger.json", docA2);
 

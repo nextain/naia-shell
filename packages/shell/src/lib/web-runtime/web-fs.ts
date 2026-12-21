@@ -39,6 +39,14 @@ export interface WebFs {
 	/** 바이너리 안전 읽기. 없으면 null. */
 	readBytes?(path: string): Promise<Uint8Array | null>;
 	writeBytes(path: string, data: string | Uint8Array): Promise<void>; // creates parent directories
+	/**
+	 * Atomically create `path` ONLY if absent. Never overwrites existing content.
+	 * Returns `{ created: true, etag }` if newly created, `{ created: false, etag }` if already present.
+	 */
+	writeIfAbsent?(
+		path: string,
+		data: string | Uint8Array,
+	): Promise<{ created: boolean; etag: string | null }>;
 	exists(path: string): Promise<boolean>; // file or directory
 	ensureDir(path: string): Promise<void>;
 	/** 디렉토리 직속 항목 이름 목록. 디렉토리가 없으면 빈 배열. */
@@ -50,6 +58,77 @@ export interface WebFs {
 	removeDir?(path: string): Promise<void>;
 	/** OPFS 루트의 모든 최상위 항목을 안전하게 삭제(웹판 초기화용). */
 	clearRoot?(): Promise<void>;
+}
+
+const opfsInProcessPathLocks = new Map<string, Promise<void>>();
+
+async function runWithInProcessPathMutex<T>(
+	lockName: string,
+	fn: () => Promise<T>,
+	lockMap: Map<string, Promise<void>> = opfsInProcessPathLocks,
+): Promise<T> {
+	const prev = lockMap.get(lockName) ?? Promise.resolve();
+	let release!: () => void;
+	const next = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const tail = prev.then(
+		() => next,
+		() => next,
+	);
+	lockMap.set(lockName, tail);
+	await prev.catch(() => {});
+	try {
+		return await fn();
+	} finally {
+		release();
+		if (lockMap.get(lockName) === tail) {
+			lockMap.delete(lockName);
+		}
+	}
+}
+
+async function withOpfsPathLock<T>(
+	normPath: string,
+	fn: () => Promise<T>,
+): Promise<T> {
+	const lockName = `naia-opfs-create:${normPath}`;
+	const locks =
+		typeof navigator !== "undefined"
+			? (
+					navigator as unknown as {
+						locks?: {
+							request: <R>(
+								name: string,
+								options: { mode: "exclusive" },
+								cb: () => Promise<R>,
+							) => Promise<R>;
+						};
+					}
+				).locks
+			: undefined;
+	if (locks && typeof locks.request === "function") {
+		return locks.request(lockName, { mode: "exclusive" }, fn);
+	}
+	return runWithInProcessPathMutex(lockName, fn);
+}
+
+export async function writeWebFsIfAbsent(
+	fs: WebFs,
+	path: string,
+	data: string | Uint8Array,
+): Promise<{ created: boolean; etag: string | null }> {
+	if (typeof fs.writeIfAbsent === "function") {
+		return fs.writeIfAbsent(path, data);
+	}
+	const norm = validateAndSplitPath(path).join("/");
+	return runWithInProcessPathMutex(`fallback:${norm}`, async () => {
+		if (await fs.exists(path)) {
+			return { created: false, etag: null };
+		}
+		await fs.writeBytes(path, data);
+		return { created: true, etag: null };
+	});
 }
 
 export function validateAndSplitPath(path: string): string[] {
@@ -196,70 +275,144 @@ export function createOpfsWebFs(
 
 		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
 			const segs = validateAndSplitPath(path);
-			let currentDir = await getRoot();
+			const normPath = segs.join("/");
+			await withOpfsPathLock(normPath, async () => {
+				let currentDir = await getRoot();
 
-			for (let i = 0; i < segs.length - 1; i++) {
-				currentDir = await currentDir.getDirectoryHandle(segs[i], {
+				for (let i = 0; i < segs.length - 1; i++) {
+					currentDir = await currentDir.getDirectoryHandle(segs[i], {
+						create: true,
+					});
+				}
+
+				const fileName = segs[segs.length - 1];
+				let isNewFile = false;
+				try {
+					await currentDir.getFileHandle(fileName, { create: false });
+				} catch (e) {
+					if (isExactNotFoundError(e)) {
+						isNewFile = true;
+					} else {
+						throw e;
+					}
+				}
+
+				const fileHandle = await currentDir.getFileHandle(fileName, {
 					create: true,
 				});
-			}
 
-			const fileName = segs[segs.length - 1];
-			let isNewFile = false;
-			try {
-				await currentDir.getFileHandle(fileName, { create: false });
-			} catch (e) {
-				if (isExactNotFoundError(e)) {
-					isNewFile = true;
-				} else {
+				try {
+					const writable = await fileHandle.createWritable();
+					let writeError: unknown = null;
+					let hasWriteError = false;
+					try {
+						let chunk: string | Blob;
+						if (typeof data === "string") {
+							chunk = data;
+						} else {
+							const buf = new ArrayBuffer(data.byteLength);
+							new Uint8Array(buf).set(data);
+							chunk = new Blob([buf]);
+						}
+						await writable.write(chunk);
+					} catch (err) {
+						hasWriteError = true;
+						writeError = err;
+					}
+
+					if (hasWriteError) {
+						try {
+							await writable.close();
+						} catch {
+							// write 실패 시 close 실패는 무시하고 원래 writeError 보존
+						}
+						throw writeError;
+					}
+
+					await writable.close();
+				} catch (e) {
+					if (isNewFile) {
+						try {
+							await currentDir.removeEntry(fileName);
+						} catch {
+							// ignore cleanup error to preserve original error
+						}
+					}
 					throw e;
 				}
-			}
-
-			const fileHandle = await currentDir.getFileHandle(fileName, {
-				create: true,
+				emitWebFsMutation(normPath, "write", fs);
 			});
+		},
 
-			try {
-				const writable = await fileHandle.createWritable();
-				let writeError: unknown = null;
-				let hasWriteError = false;
+		async writeIfAbsent(
+			path: string,
+			data: string | Uint8Array,
+		): Promise<{ created: boolean; etag: string | null }> {
+			const segs = validateAndSplitPath(path);
+			const normPath = segs.join("/");
+			return withOpfsPathLock(normPath, async () => {
+				let currentDir = await getRoot();
+
+				for (let i = 0; i < segs.length - 1; i++) {
+					currentDir = await currentDir.getDirectoryHandle(segs[i], {
+						create: true,
+					});
+				}
+
+				const fileName = segs[segs.length - 1];
 				try {
-					let chunk: string | Blob;
-					if (typeof data === "string") {
-						chunk = data;
-					} else {
-						const buf = new ArrayBuffer(data.byteLength);
-						new Uint8Array(buf).set(data);
-						chunk = new Blob([buf]);
+					await currentDir.getFileHandle(fileName, { create: false });
+					return { created: false, etag: null };
+				} catch (e) {
+					if (!isExactNotFoundError(e)) {
+						throw e;
 					}
-					await writable.write(chunk);
-				} catch (err) {
-					hasWriteError = true;
-					writeError = err;
 				}
 
-				if (hasWriteError) {
+				const fileHandle = await currentDir.getFileHandle(fileName, {
+					create: true,
+				});
+
+				try {
+					const writable = await fileHandle.createWritable();
+					let writeError: unknown = null;
+					let hasWriteError = false;
 					try {
-						await writable.close();
-					} catch {
-						// write 실패 시 close 실패는 무시하고 원래 writeError 보존
+						let chunk: string | Blob;
+						if (typeof data === "string") {
+							chunk = data;
+						} else {
+							const buf = new ArrayBuffer(data.byteLength);
+							new Uint8Array(buf).set(data);
+							chunk = new Blob([buf]);
+						}
+						await writable.write(chunk);
+					} catch (err) {
+						hasWriteError = true;
+						writeError = err;
 					}
-					throw writeError;
-				}
 
-				await writable.close();
-			} catch (e) {
-				if (isNewFile) {
+					if (hasWriteError) {
+						try {
+							await writable.close();
+						} catch {
+							// preserve original writeError
+						}
+						throw writeError;
+					}
+
+					await writable.close();
+				} catch (e) {
 					try {
 						await currentDir.removeEntry(fileName);
 					} catch {
 						// ignore cleanup error to preserve original error
 					}
+					throw e;
 				}
-				throw e;
-			}
-			emitWebFsMutation(segs.join("/"), "write", fs);
+				emitWebFsMutation(normPath, "write", fs);
+				return { created: true, etag: null };
+			});
 		},
 
 		async exists(path: string): Promise<boolean> {
@@ -548,6 +701,7 @@ export function createMemoryWebFs(): WebFs & {
 } {
 	const dirs = new Set<string>();
 	const files = new Map<string, string | Uint8Array>();
+	const memoryPathLocks = new Map<string, Promise<void>>();
 
 	const fs: WebFs & {
 		snapshot(): Record<string, string | "<dir>">;
@@ -571,12 +725,41 @@ export function createMemoryWebFs(): WebFs & {
 
 		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
 			const segs = validateAndSplitPath(path);
-			for (let i = 1; i < segs.length; i++) {
-				dirs.add(segs.slice(0, i).join("/"));
-			}
 			const norm = segs.join("/");
-			files.set(norm, data);
-			emitWebFsMutation(norm, "write", fs);
+			await runWithInProcessPathMutex(
+				norm,
+				async () => {
+					for (let i = 1; i < segs.length; i++) {
+						dirs.add(segs.slice(0, i).join("/"));
+					}
+					files.set(norm, data);
+					emitWebFsMutation(norm, "write", fs);
+				},
+				memoryPathLocks,
+			);
+		},
+
+		async writeIfAbsent(
+			path: string,
+			data: string | Uint8Array,
+		): Promise<{ created: boolean; etag: string | null }> {
+			const segs = validateAndSplitPath(path);
+			const norm = segs.join("/");
+			return runWithInProcessPathMutex(
+				norm,
+				async () => {
+					if (files.has(norm) || dirs.has(norm)) {
+						return { created: false, etag: null };
+					}
+					for (let i = 1; i < segs.length; i++) {
+						dirs.add(segs.slice(0, i).join("/"));
+					}
+					files.set(norm, data);
+					emitWebFsMutation(norm, "write", fs);
+					return { created: true, etag: null };
+				},
+				memoryPathLocks,
+			);
 		},
 
 		async exists(path: string): Promise<boolean> {
@@ -777,6 +960,8 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 		return raw;
 	};
 
+	const masPathLocks = new Map<string, Promise<void>>();
+
 	const fs: WebFs = {
 		async readText(path: string): Promise<string | null> {
 			const relPath = toMasAdkRelPath(path);
@@ -808,20 +993,62 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 				throw new Error(`web_fs_invalid_path:${path}`);
 			}
 			const adkPath = resolveAdkPath();
-			if (typeof data === "string") {
-				await invokeCmd("adk_write_file", {
-					adkPath,
-					relPath,
-					content: data,
-				});
-			} else {
-				await invokeCmd("adk_write_file_base64", {
-					adkPath,
-					relPath,
-					dataBase64: bytesToBase64(data),
-				});
+			await runWithInProcessPathMutex(
+				`${adkPath}:${relPath}`,
+				async () => {
+					if (typeof data === "string") {
+						await invokeCmd("adk_write_file", {
+							adkPath,
+							relPath,
+							content: data,
+						});
+					} else {
+						await invokeCmd("adk_write_file_base64", {
+							adkPath,
+							relPath,
+							dataBase64: bytesToBase64(data),
+						});
+					}
+					emitWebFsMutation(segs.join("/"), "write", fs);
+				},
+				masPathLocks,
+			);
+		},
+
+		async writeIfAbsent(
+			path: string,
+			data: string | Uint8Array,
+		): Promise<{ created: boolean; etag: string | null }> {
+			const segs = validateAndSplitPath(path);
+			const relPath = toMasAdkRelPath(path);
+			if (!relPath) {
+				throw new Error(`web_fs_invalid_path:${path}`);
 			}
-			emitWebFsMutation(segs.join("/"), "write", fs);
+			const adkPath = resolveAdkPath();
+			return runWithInProcessPathMutex(
+				`${adkPath}:${relPath}`,
+				async () => {
+					if (await fs.exists(path)) {
+						return { created: false, etag: null };
+					}
+					if (typeof data === "string") {
+						await invokeCmd("adk_write_file", {
+							adkPath,
+							relPath,
+							content: data,
+						});
+					} else {
+						await invokeCmd("adk_write_file_base64", {
+							adkPath,
+							relPath,
+							dataBase64: bytesToBase64(data),
+						});
+					}
+					emitWebFsMutation(segs.join("/"), "write", fs);
+					return { created: true, etag: null };
+				},
+				masPathLocks,
+			);
 		},
 
 		async exists(path: string): Promise<boolean> {

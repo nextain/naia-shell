@@ -39,7 +39,7 @@ import {
 	ensureKioskAdkBundle,
 	revertKioskAdkFile,
 } from "../../lib/web-runtime/web-adk-edit";
-import { getWebFs, type WebFs } from "../../lib/web-runtime/web-fs";
+import { getWebFs, type WebFs, writeWebFsIfAbsent } from "../../lib/web-runtime/web-fs";
 import { notifyWorkspaceKbMutation } from "../../lib/web-runtime/web-kb-bridge";
 import {
 	WEB_BGM_MUSIC_CHANGED_EVENT,
@@ -153,15 +153,21 @@ async function webFsFileExists(relPath: string): Promise<boolean> {
 async function ensureDefaultWorkIndexFile(): Promise<boolean> {
 	const fs = getWebFs();
 	try {
-		if (await fs.readBytes?.("naia-adk/work/index.md")) return false;
-	} catch {
-		return false;
-	}
-	try {
 		await fs.ensureDir("naia-adk/work");
-		await fs.writeBytes("naia-adk/work/index.md", DEFAULT_WORK_INDEX_CONTENT);
-		notifyWorkspaceKbMutation("naia-adk/work/index.md");
-		return true;
+		const res = fs.writeIfAbsent
+			? await fs.writeIfAbsent(
+					"naia-adk/work/index.md",
+					DEFAULT_WORK_INDEX_CONTENT,
+				)
+			: await writeWebFsIfAbsent(
+					fs,
+					"naia-adk/work/index.md",
+					DEFAULT_WORK_INDEX_CONTENT,
+				);
+		if (res.created) {
+			notifyWorkspaceKbMutation("naia-adk/work/index.md");
+		}
+		return res.created;
 	} catch {
 		return false;
 	}

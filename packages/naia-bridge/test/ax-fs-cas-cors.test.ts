@@ -753,4 +753,73 @@ describe("WP4-1: /v1/fs/read ETag, PUT/POST /v1/fs/write CAS, and withAxFileLock
 		// Clean up test successor lock file.
 		fs.unlinkSync(lockPath);
 	});
+
+	it("withAxFileLock serializes 6 concurrent waiters racing to reclaim a single dead-PID stale lock via .reclaim mutex without displacing any live lock", async () => {
+		const ws = makeTmpDir("naia-bridge-wp41-reclaim-race-");
+		const axDir = path.join(ws, ".ax");
+		fs.mkdirSync(axDir, { recursive: true });
+		const lockPath = path.join(axDir, "work-ledger.json.lock");
+		const reclaimPath = `${lockPath}.reclaim`;
+
+		// Plant a single stale lock owned by a dead PID.
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: 999_999_999, token: "dead-stale-owner", acquiredAt: 0 }),
+			{ mode: 0o600 },
+		);
+		const staleTime = new Date(Date.now() - 60_000);
+		fs.utimesSync(lockPath, staleTime, staleTime);
+
+		let activeCount = 0;
+		let maxConcurrent = 0;
+		let displacedCount = 0;
+		const completedIds: number[] = [];
+
+		await Promise.all(
+			Array.from({ length: 6 }, (_, idx) =>
+				withAxFileLock(
+					ws,
+					"work-ledger.json",
+					async ({ axDir: lockedAxDir, targetPath }) => {
+						activeCount += 1;
+						maxConcurrent = Math.max(maxConcurrent, activeCount);
+						const startStat = fs.lstatSync(lockPath);
+						const current = fs.existsSync(targetPath)
+							? (JSON.parse(fs.readFileSync(targetPath, "utf8")) as {
+									count: number;
+									ids: number[];
+								})
+							: { count: 0, ids: [] };
+						await new Promise((r) => setTimeout(r, 15));
+						const endStat = fs.lstatSync(lockPath);
+						if (startStat.ino !== endStat.ino) {
+							displacedCount += 1;
+						}
+						current.count += 1;
+						current.ids.push(idx);
+						writeAxFileAtomic(lockedAxDir, targetPath, `${JSON.stringify(current)}\n`);
+						completedIds.push(idx);
+						activeCount -= 1;
+					},
+					{
+						staleLockMs: 120,
+						timeoutMs: 5_000,
+						retryBaseMs: 5,
+						skipInProcessMutex: true,
+					},
+				),
+			),
+		);
+
+		expect(maxConcurrent).toBe(1);
+		expect(displacedCount).toBe(0);
+		expect(completedIds).toHaveLength(6);
+		const finalDoc = JSON.parse(
+			fs.readFileSync(path.join(axDir, "work-ledger.json"), "utf8"),
+		) as { count: number; ids: number[] };
+		expect(finalDoc.count).toBe(6);
+		expect(finalDoc.ids.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5]);
+		expect(fs.existsSync(lockPath)).toBe(false);
+		expect(fs.existsSync(reclaimPath)).toBe(false);
+	});
 });

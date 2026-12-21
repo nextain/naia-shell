@@ -354,55 +354,159 @@ export async function withAxFileLock<T>(
 				const staleIno = lockStat.ino;
 				if (now() - lockStat.mtimeMs > staleMs) {
 					const meta = readLockMetadata(lockPath);
-					let recheckStat: fs.Stats | null = null;
-					try {
-						recheckStat = fs.lstatSync(lockPath);
-					} catch (recheckErr: unknown) {
-						if ((recheckErr as NodeJS.ErrnoException)?.code === "ENOENT") {
-							continue;
-						}
-						throw recheckErr;
-					}
-					if (recheckStat.isSymbolicLink() || !recheckStat.isFile() || recheckStat.nlink !== 1) {
-						throw new AxLockError(
-							"symlink_escape_forbidden",
-							"Lock file is not a regular unshared file",
-						);
-					}
-					if (recheckStat.ino !== staleIno || now() - recheckStat.mtimeMs <= staleMs) {
-						continue;
-					}
 					const ownerAlive = meta !== null && isProcessAlive(meta.pid);
 					if (!ownerAlive) {
-						const staleTmp = path.join(
-							verified.axDir,
-							`${fileName}.stale.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
-						);
+						const reclaimPath = `${lockPath}.reclaim`;
+						const reclaimToken = crypto.randomUUID();
+						const reclaimStaleMs = Math.max(staleMs * 2, 1000);
+						let reclaimIno: number | bigint = -1;
+						let reclaimAcquired = false;
+
 						try {
-							fs.renameSync(lockPath, staleTmp);
-						} catch (renameErr: unknown) {
-							if ((renameErr as NodeJS.ErrnoException)?.code === "ENOENT") {
+							const rfd = fs.openSync(
+								reclaimPath,
+								fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | noFollowFlag,
+								0o600,
+							);
+							try {
+								reclaimIno = fs.fstatSync(rfd).ino;
+								const reclaimPayload = Buffer.from(
+									JSON.stringify({
+										pid: process.pid,
+										token: reclaimToken,
+										acquiredAt: now(),
+									}),
+									"utf8",
+								);
+								let offset = 0;
+								while (offset < reclaimPayload.length) {
+									offset += fs.writeSync(
+										rfd,
+										reclaimPayload,
+										offset,
+										reclaimPayload.length - offset,
+									);
+								}
+								fs.fsyncSync(rfd);
+							} catch (reclaimWriteErr) {
+								try {
+									fs.closeSync(rfd);
+								} catch {
+									// ignore
+								}
+								try {
+									const st = fs.lstatSync(reclaimPath);
+									if (!st.isSymbolicLink() && st.isFile() && st.ino === reclaimIno) {
+										fs.unlinkSync(reclaimPath);
+									}
+								} catch {
+									// ignore
+								}
+								throw reclaimWriteErr;
+							}
+							fs.closeSync(rfd);
+							reclaimAcquired = true;
+						} catch (reclaimErr: unknown) {
+							const rCode = (reclaimErr as NodeJS.ErrnoException)?.code;
+							if (rCode === "ELOOP") {
+								throw new AxLockError(
+									"symlink_escape_forbidden",
+									"Reclaim lock file must not be a symlink",
+								);
+							}
+							if (rCode !== "EEXIST") {
+								throw reclaimErr;
+							}
+							// Another reclaimer holds .reclaim; clean it only if abandoned by a dead PID.
+							let rStat: fs.Stats | null = null;
+							try {
+								rStat = fs.lstatSync(reclaimPath);
+							} catch (rStatErr: unknown) {
+								if ((rStatErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+									throw rStatErr;
+								}
+							}
+							if (rStat) {
+								if (rStat.isSymbolicLink() || !rStat.isFile() || rStat.nlink !== 1) {
+									throw new AxLockError(
+										"symlink_escape_forbidden",
+										"Reclaim lock file is not a regular unshared file",
+									);
+								}
+								if (now() - rStat.mtimeMs > reclaimStaleMs) {
+									const rMeta = readLockMetadata(reclaimPath);
+									const rOwnerAlive = rMeta !== null && isProcessAlive(rMeta.pid);
+									if (!rOwnerAlive) {
+										try {
+											const rRecheck = fs.lstatSync(reclaimPath);
+											if (
+												!rRecheck.isSymbolicLink() &&
+												rRecheck.isFile() &&
+												rRecheck.ino === rStat.ino &&
+												now() - rRecheck.mtimeMs > reclaimStaleMs
+											) {
+												fs.unlinkSync(reclaimPath);
+											}
+										} catch {
+											// Ignore if already removed by another process.
+										}
+									}
+								}
+							}
+						}
+
+						if (reclaimAcquired) {
+							let unlinkedStale = false;
+							try {
+								let curStat: fs.Stats | null = null;
+								try {
+									curStat = fs.lstatSync(lockPath);
+								} catch (curErr: unknown) {
+									if ((curErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+										throw curErr;
+									}
+								}
+								if (curStat) {
+									if (curStat.isSymbolicLink() || !curStat.isFile() || curStat.nlink !== 1) {
+										throw new AxLockError(
+											"symlink_escape_forbidden",
+											"Lock file is not a regular unshared file",
+										);
+									}
+									const curMeta = readLockMetadata(lockPath);
+									const curOwnerAlive = curMeta !== null && isProcessAlive(curMeta.pid);
+									if (
+										curStat.ino === staleIno &&
+										now() - curStat.mtimeMs > staleMs &&
+										!curOwnerAlive
+									) {
+										try {
+											fs.unlinkSync(lockPath);
+											unlinkedStale = true;
+										} catch (unlinkErr: unknown) {
+											if ((unlinkErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+												throw unlinkErr;
+											}
+										}
+									}
+								}
+							} finally {
+								try {
+									const rSt = fs.lstatSync(reclaimPath);
+									if (!rSt.isSymbolicLink() && rSt.isFile() && rSt.ino === reclaimIno) {
+										const rMeta = readLockMetadata(reclaimPath);
+										if (rMeta && rMeta.token === reclaimToken) {
+											fs.unlinkSync(reclaimPath);
+										}
+									}
+								} catch {
+									// Ignore if already unlinked during teardown.
+								}
+							}
+							if (unlinkedStale) {
 								continue;
 							}
-							throw renameErr;
 						}
-						try {
-							const movedStat = fs.lstatSync(staleTmp);
-							if (movedStat.ino === staleIno) {
-								fs.unlinkSync(staleTmp);
-							} else {
-								// A successor replaced lockPath before renameSync; restore without overwriting.
-								try {
-									fs.linkSync(staleTmp, lockPath);
-								} catch {
-									// Another holder already created lockPath.
-								}
-								fs.unlinkSync(staleTmp);
-							}
-						} catch {
-							// Best-effort cleanup of staleTmp.
-						}
-						continue;
 					}
 				}
 

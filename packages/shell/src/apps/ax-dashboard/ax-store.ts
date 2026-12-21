@@ -6,7 +6,11 @@ import {
 	unregisterCallback,
 } from "../../lib/web-runtime/event-bus";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
-import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import {
+	type WebFs,
+	getWebFs,
+	writeWebFsIfAbsent,
+} from "../../lib/web-runtime/web-fs";
 import {
 	createHwpxFromMarkdown,
 	detectAxHwpKind,
@@ -18,6 +22,8 @@ import {
 export const AX_HIDDEN_DIR = ".ax";
 export const AX_SCHEDULE_REL_PATH = ".ax/schedule.json";
 export const LEGACY_AX_SCHEDULE_REL_PATH = "ax/schedule.json";
+const AX_WORK_LEDGER_SEED_REL_PATH = ".ax/work-ledger.json";
+const LEGACY_AX_WORK_LEDGER_SEED_REL_PATH = "ax/work-ledger.json";
 export const AX_DECISIONS_REL_PATH = ".ax/decisions.json";
 export const LEGACY_AX_DECISIONS_REL_PATH = "ax/decisions.json";
 export const AX_WORK_DIR = "work";
@@ -808,22 +814,55 @@ export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
 		await fs.ensureDir(webAdkOpfsPath(AX_DOCS_DIR));
 		await fs.ensureDir(webAdkOpfsPath(AX_VIBE_DIR));
 
-		const scheduleExists =
-			(await fs.exists(webAdkOpfsPath(AX_SCHEDULE_REL_PATH))) ||
-			(await fs.exists(webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH)));
-		if (!scheduleExists) {
-			await writeScheduleStoreUnlocked(createEmptyScheduleStore(), fs);
+		const legacyScheduleExists = await fs.exists(
+			webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH),
+		);
+		if (!legacyScheduleExists) {
+			const schedulePayload = `${JSON.stringify(createEmptyScheduleStore(), null, 2)}\n`;
+			await (fs.writeIfAbsent
+				? fs.writeIfAbsent(webAdkOpfsPath(AX_SCHEDULE_REL_PATH), schedulePayload)
+				: writeWebFsIfAbsent(
+						fs,
+						webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
+						schedulePayload,
+					));
 		}
 
-		const workIndexExists = await fs.exists(
-			webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
+		const legacyLedgerExists = await fs.exists(
+			webAdkOpfsPath(LEGACY_AX_WORK_LEDGER_SEED_REL_PATH),
 		);
-		if (!workIndexExists) {
-			await fs.writeBytes(
-				webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
-				WELCOME_DOC_CONTENT,
-			);
+		if (!legacyLedgerExists) {
+			const ledgerPayload = `${JSON.stringify(
+				{
+					version: 1,
+					updatedAt: new Date().toISOString(),
+					items: [],
+				},
+				null,
+				2,
+			)}\n`;
+			await (fs.writeIfAbsent
+				? fs.writeIfAbsent(
+						webAdkOpfsPath(AX_WORK_LEDGER_SEED_REL_PATH),
+						ledgerPayload,
+					)
+				: writeWebFsIfAbsent(
+						fs,
+						webAdkOpfsPath(AX_WORK_LEDGER_SEED_REL_PATH),
+						ledgerPayload,
+					));
 		}
+
+		await (fs.writeIfAbsent
+			? fs.writeIfAbsent(
+					webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
+					WELCOME_DOC_CONTENT,
+				)
+			: writeWebFsIfAbsent(
+					fs,
+					webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
+					WELCOME_DOC_CONTENT,
+				));
 	});
 }
 

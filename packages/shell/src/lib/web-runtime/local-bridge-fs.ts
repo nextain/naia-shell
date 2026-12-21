@@ -136,6 +136,7 @@ function toCleanUint8Array(view: Uint8Array): Uint8Array<ArrayBuffer> {
 
 export class BridgeConflictError extends Error {
 	readonly status = 409 as const;
+	readonly code: string;
 	readonly currentSha256: string | null;
 	readonly etag: string | null;
 
@@ -145,6 +146,7 @@ export class BridgeConflictError extends Error {
 	) {
 		super(message);
 		this.name = "BridgeConflictError";
+		this.code = message;
 		this.currentSha256 = currentSha256;
 		this.etag = currentSha256;
 	}
@@ -166,7 +168,23 @@ export class BridgePreconditionFailedError extends Error {
 	}
 }
 
+export interface LocalBridgeWriteOptions {
+	expectedEtag?: string | null;
+	ifNoneMatch?: "*";
+}
+
 export interface LocalBridgeWebFs extends WebFs {
+	readTextWithEtag(
+		path: string,
+	): Promise<{ text: string | null; etag: string | null }>;
+	readBytesWithEtag(
+		path: string,
+	): Promise<{ bytes: Uint8Array | null; etag: string | null }>;
+	writeBytes(
+		path: string,
+		data: string | Uint8Array,
+		opts?: LocalBridgeWriteOptions,
+	): Promise<void>;
 	writeIfAbsent(
 		path: string,
 		data: string | Uint8Array,
@@ -224,22 +242,24 @@ export function createLocalBridgeWebFs(
 	const getToken = () =>
 		opts.getToken ? opts.getToken() : getLocalBridgeToken();
 	const fetchFn = opts.fetchImpl ?? fetch;
-	const lastSeenEtag = new Map<string, string>();
+	const lastReadEtag = new Map<string, { etag: string; consumed: boolean }>();
 
-	function recordCanonicalEtag(
-		norm: string,
+	function resolveObservedEtag(
 		etag: string | null,
 		fallbackSha?: string | null,
 		found?: boolean,
-	): void {
-		if (!isCanonicalAxPath(norm)) return;
-		if (etag) {
-			lastSeenEtag.set(norm, etag);
-		} else if (typeof fallbackSha === "string" && fallbackSha.length > 0) {
-			lastSeenEtag.set(norm, fallbackSha);
-		} else if (found === false) {
-			lastSeenEtag.set(norm, "absent");
+	): string | null {
+		if (etag) return etag;
+		if (typeof fallbackSha === "string" && fallbackSha.length > 0) {
+			return fallbackSha;
 		}
+		if (found === false) return "absent";
+		return null;
+	}
+
+	function recordReadEtag(norm: string, observedEtag: string | null): void {
+		if (!isCanonicalAxPath(norm) || !observedEtag) return;
+		lastReadEtag.set(norm, { etag: observedEtag, consumed: false });
 	}
 
 	async function callBridge<T>(
@@ -380,20 +400,38 @@ export function createLocalBridgeWebFs(
 		return { status: res.status, data, etag };
 	}
 
-	return {
-		async readText(path: string): Promise<string | null> {
+	const fsImpl: LocalBridgeWebFs = {
+		async readTextWithEtag(
+			path: string,
+		): Promise<{ text: string | null; etag: string | null }> {
 			const norm = normBridgeFilePath(path);
 			const res = await callBridge<{
 				found: boolean;
 				dataBase64?: string;
 				sha256?: string | null;
 			}>(`/v1/fs/read?path=${encodeURIComponent(norm)}`);
-			recordCanonicalEtag(norm, res.etag, res.data.sha256, res.data.found);
-			if (!res.data.found || typeof res.data.dataBase64 !== "string") return null;
-			return new TextDecoder().decode(base64ToBytes(res.data.dataBase64));
+			const observed = resolveObservedEtag(
+				res.etag,
+				res.data.sha256,
+				res.data.found,
+			);
+			recordReadEtag(norm, observed);
+			if (!res.data.found || typeof res.data.dataBase64 !== "string") {
+				return { text: null, etag: observed };
+			}
+			return {
+				text: new TextDecoder().decode(base64ToBytes(res.data.dataBase64)),
+				etag: observed,
+			};
 		},
 
-		async readBytes(path: string): Promise<Uint8Array | null> {
+		async readText(path: string): Promise<string | null> {
+			return (await fsImpl.readTextWithEtag(path)).text;
+		},
+
+		async readBytesWithEtag(
+			path: string,
+		): Promise<{ bytes: Uint8Array | null; etag: string | null }> {
 			const norm = normBridgeFilePath(path);
 			const token = getToken();
 			if (!token) {
@@ -405,28 +443,44 @@ export function createLocalBridgeWebFs(
 			);
 			const etag = normalizeEtagHeader(rawRes.headers.get("etag"));
 			if (rawRes.status === 404) {
-				recordCanonicalEtag(norm, etag, null, false);
-				return null;
+				const observed = resolveObservedEtag(etag, null, false);
+				recordReadEtag(norm, observed);
+				return { bytes: null, etag: observed };
 			}
 			if (rawRes.ok) {
 				const contentType = rawRes.headers.get("content-type") ?? "";
 				if (contentType.includes("application/octet-stream")) {
-					recordCanonicalEtag(norm, etag);
-					return new Uint8Array(await rawRes.arrayBuffer());
+					const observed = resolveObservedEtag(etag);
+					recordReadEtag(norm, observed);
+					return {
+						bytes: new Uint8Array(await rawRes.arrayBuffer()),
+						etag: observed,
+					};
 				}
 				const json = (await rawRes.json()) as {
 					found: boolean;
 					dataBase64?: string;
 					sha256?: string | null;
 				};
-				recordCanonicalEtag(norm, etag, json.sha256, json.found);
-				if (!json.found || typeof json.dataBase64 !== "string") return null;
-				return base64ToBytes(json.dataBase64);
+				const observed = resolveObservedEtag(etag, json.sha256, json.found);
+				recordReadEtag(norm, observed);
+				if (!json.found || typeof json.dataBase64 !== "string") {
+					return { bytes: null, etag: observed };
+				}
+				return { bytes: base64ToBytes(json.dataBase64), etag: observed };
 			}
 			throw new Error(`local_bridge_fs_http_${rawRes.status}`);
 		},
 
-		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
+		async readBytes(path: string): Promise<Uint8Array | null> {
+			return (await fsImpl.readBytesWithEtag(path)).bytes;
+		},
+
+		async writeBytes(
+			path: string,
+			data: string | Uint8Array,
+			writeOpts?: LocalBridgeWriteOptions,
+		): Promise<void> {
 			const norm = normBridgeFilePath(path);
 			const bytes = toCleanUint8Array(
 				typeof data === "string" ? new TextEncoder().encode(data) : data,
@@ -434,36 +488,56 @@ export function createLocalBridgeWebFs(
 			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_MAX_RAW_BYTES) {
 				throw new Error("local_bridge_relay_file_too_large");
 			}
-			if (isCanonicalAxPath(norm)) {
-				let observed = lastSeenEtag.get(norm);
-				if (!observed) {
-					const probe = await callBridge<{
-						found: boolean;
-						dataBase64?: string;
-						sha256?: string | null;
-					}>(`/v1/fs/read?path=${encodeURIComponent(norm)}`);
-					recordCanonicalEtag(norm, probe.etag, probe.data.sha256, probe.data.found);
-					observed =
-						lastSeenEtag.get(norm) ??
-						(probe.data.found === false ? "absent" : undefined);
+
+			const hasExplicitIfNoneMatch = writeOpts?.ifNoneMatch === "*";
+			const hasExplicitExpected =
+				writeOpts?.expectedEtag !== undefined &&
+				writeOpts?.expectedEtag !== null;
+			if (hasExplicitIfNoneMatch && hasExplicitExpected) {
+				throw new Error("local_bridge_conflicting_preconditions");
+			}
+
+			let precondition:
+				| { kind: "if-none-match" }
+				| { kind: "if-match"; etag: string }
+				| null = null;
+			let cachedEntry: { etag: string; consumed: boolean } | undefined;
+
+			if (hasExplicitIfNoneMatch) {
+				precondition = { kind: "if-none-match" };
+			} else if (hasExplicitExpected) {
+				const explicit = normalizeEtagHeader(writeOpts?.expectedEtag);
+				if (!explicit) {
+					throw new BridgeConflictError("ax_etag_not_loaded", null);
 				}
-				if (observed) {
-					const condHeaders: Record<string, string> =
-						observed === "absent"
-							? { "If-None-Match": "*" }
-							: { "If-Match": `"${observed}"` };
-					if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
-						const rawRes = await writeRawBridge(norm, bytes, {
-							method: "PUT",
-							headers: condHeaders,
-						});
-						const nextSha =
-							typeof rawRes.data?.sha256 === "string" ? rawRes.data.sha256 : null;
-						recordCanonicalEtag(norm, rawRes.etag, nextSha, true);
-						return;
-					}
+				precondition =
+					explicit === "absent"
+						? { kind: "if-none-match" }
+						: { kind: "if-match", etag: explicit };
+			} else if (isCanonicalAxPath(norm)) {
+				cachedEntry = lastReadEtag.get(norm);
+				if (!cachedEntry) {
+					throw new BridgeConflictError("ax_etag_not_loaded", null);
+				}
+				precondition =
+					cachedEntry.etag === "absent"
+						? { kind: "if-none-match" }
+						: { kind: "if-match", etag: cachedEntry.etag };
+			}
+
+			if (precondition !== null) {
+				const condHeaders: Record<string, string> =
+					precondition.kind === "if-none-match"
+						? { "If-None-Match": "*" }
+						: { "If-Match": `"${precondition.etag}"` };
+				if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
+					await writeRawBridge(norm, bytes, {
+						method: "PUT",
+						headers: condHeaders,
+					});
+				} else {
 					const condBody: Record<string, unknown> =
-						observed === "absent"
+						precondition.kind === "if-none-match"
 							? {
 									path: norm,
 									dataBase64: bytesToBase64(bytes),
@@ -472,20 +546,24 @@ export function createLocalBridgeWebFs(
 							: {
 									path: norm,
 									dataBase64: bytesToBase64(bytes),
-									expectedSha256: observed,
+									expectedSha256: precondition.etag,
 								};
-					const writeRes = await callBridge<{ ok: boolean; sha256?: string }>(
-						"/v1/fs/write",
-						{
-							method: "PUT",
-							headers: condHeaders,
-							body: condBody,
-						},
-					);
-					recordCanonicalEtag(norm, writeRes.etag, writeRes.data.sha256, true);
-					return;
+					await callBridge<{ ok: boolean; sha256?: string }>("/v1/fs/write", {
+						method: "PUT",
+						headers: condHeaders,
+						body: condBody,
+					});
 				}
+				// CRITICAL: Mark the cached read precondition consumed, but NEVER overwrite
+				// cachedEntry.etag with the post-write ETag — otherwise a concurrent operation
+				// sharing this LocalBridgeWebFs that read the same pre-write version would
+				// send the new ETag and silently overwrite our write.
+				if (cachedEntry) {
+					cachedEntry.consumed = true;
+				}
+				return;
 			}
+
 			if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
 				await writeRawBridge(norm, bytes, { method: "POST" });
 				return;
@@ -519,13 +597,11 @@ export function createLocalBridgeWebFs(
 						(typeof rawRes.data?.currentSha256 === "string"
 							? rawRes.data.currentSha256
 							: null);
-					recordCanonicalEtag(norm, current);
 					return { created: false, etag: current };
 				}
 				const createdEtag =
 					rawRes.etag ??
 					(typeof rawRes.data?.sha256 === "string" ? rawRes.data.sha256 : null);
-				recordCanonicalEtag(norm, createdEtag);
 				return { created: true, etag: createdEtag };
 			}
 			const res = await callBridge<{
@@ -549,13 +625,11 @@ export function createLocalBridgeWebFs(
 					(typeof res.data?.currentSha256 === "string"
 						? res.data.currentSha256
 						: null);
-				recordCanonicalEtag(norm, current);
 				return { created: false, etag: current };
 			}
 			const createdEtag =
 				res.etag ??
 				(typeof res.data?.sha256 === "string" ? res.data.sha256 : null);
-			recordCanonicalEtag(norm, createdEtag);
 			return { created: true, etag: createdEtag };
 		},
 
@@ -598,7 +672,7 @@ export function createLocalBridgeWebFs(
 				body: { path: norm },
 			});
 			if (isCanonicalAxPath(norm)) {
-				lastSeenEtag.set(norm, "absent");
+				lastReadEtag.delete(norm);
 			}
 		},
 
@@ -610,6 +684,7 @@ export function createLocalBridgeWebFs(
 			});
 		},
 	};
+	return fsImpl;
 }
 
 /**
