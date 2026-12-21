@@ -4,10 +4,13 @@ import {
 	OpfsBackupError,
 	createEncryptedOpfsBackup,
 	decryptOpfsArchive,
+	encryptOpfsArchive,
+	gzipCompress,
+	packOpfsArchive,
 	restoreEncryptedOpfsBackup,
 	sha256Hex,
 } from "../opfs-cloud-backup";
-import { createMemoryWebFs } from "../web-fs";
+import { createMemoryWebFs, isCanonicalAxPath } from "../web-fs";
 
 describe("opfs-cloud-backup (Zero-Knowledge archive + WebCrypto)", () => {
 	it("round-trips OPFS workspace files (work, ax, conversations, naia-settings) with PBKDF2 + AES-256-GCM + SHA-256", async () => {
@@ -157,5 +160,60 @@ describe("opfs-cloud-backup (Zero-Knowledge archive + WebCrypto)", () => {
 			(err: unknown) =>
 				err instanceof OpfsBackupError && err.code === "EMPTY_PASSPHRASE",
 		);
+	});
+
+	it("normalizes canonical .ax/ paths consistently across prefixes, slashes, and case", () => {
+		expect(isCanonicalAxPath(".ax/schedule.json")).toBe(true);
+		expect(isCanonicalAxPath(".ax/work-ledger.json")).toBe(true);
+		expect(isCanonicalAxPath("/.ax/schedule.json")).toBe(true);
+		expect(isCanonicalAxPath("naia-adk/.ax/schedule.json")).toBe(true);
+		expect(isCanonicalAxPath("/naia-adk/.ax/work-ledger.json")).toBe(true);
+		expect(isCanonicalAxPath("opfs://naia-adk/.ax/schedule.json")).toBe(true);
+		expect(isCanonicalAxPath("OPFS://NAIA-ADK\\.AX\\WORK-LEDGER.JSON")).toBe(
+			true,
+		);
+		expect(isCanonicalAxPath("naia-adk/ax/schedule.json")).toBe(false);
+		expect(isCanonicalAxPath("work/.ax/schedule.json")).toBe(false);
+		expect(isCanonicalAxPath("naia-adk/.ax/other.json")).toBe(false);
+		expect(isCanonicalAxPath("")).toBe(false);
+	});
+
+	it("rejects malformed archives with duplicate canonical .ax/ paths before wiping existing workspace files", async () => {
+		const duplicatePacked = packOpfsArchive([
+			{
+				path: "naia-adk/.ax/schedule.json",
+				data: new TextEncoder().encode('{"version":1,"items":[{"id":"1"}]}'),
+			},
+			{
+				path: "naia-adk/.ax/schedule.json",
+				data: new TextEncoder().encode('{"version":1,"items":[{"id":"2"}]}'),
+			},
+		]);
+		const compressed = await gzipCompress(duplicatePacked);
+		const { envelope, sha256 } = await encryptOpfsArchive(
+			compressed,
+			"dup-pass",
+			{ pbkdf2Iterations: 10_000 },
+		);
+
+		const dstFs = createMemoryWebFs();
+		await dstFs.writeBytes("naia-adk/work/keep.md", "must-not-be-wiped");
+		await dstFs.writeBytes(
+			"naia-adk/.ax/schedule.json",
+			'{"version":1,"items":[{"id":"existing"}]}',
+		);
+		const before = dstFs.snapshot();
+
+		await expect(
+			restoreEncryptedOpfsBackup(envelope, "dup-pass", {
+				fs: dstFs,
+				expectedSha256: sha256,
+				clearBeforeRestore: true,
+			}),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof OpfsBackupError && err.code === "UNSUPPORTED_ARCHIVE",
+		);
+		expect(dstFs.snapshot()).toEqual(before);
 	});
 });

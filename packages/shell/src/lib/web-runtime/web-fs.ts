@@ -39,6 +39,30 @@ export interface WebFsWriteOptions {
 	ifNoneMatch?: "*";
 }
 
+const CANONICAL_AX_JSON_PATHS = new Set<string>([
+	".ax/work-ledger.json",
+	".ax/schedule.json",
+]);
+
+/**
+ * Returns true when `path` targets one of the canonical `.ax/` JSON state files
+ * (`.ax/schedule.json` or `.ax/work-ledger.json`), normalized for `opfs://naia-adk/`,
+ * `naia-adk/`, leading slashes, backslashes, and letter case.
+ */
+export function isCanonicalAxPath(path: string): boolean {
+	if (typeof path !== "string") return false;
+	let norm = path.trim().replace(/\\/g, "/").toLowerCase();
+	if (norm.startsWith(`${WEB_ADK_PATH}/`)) {
+		norm = norm.slice(WEB_ADK_PATH.length + 1);
+	}
+	norm = norm.replace(/^\/+/, "");
+	if (norm.startsWith(`${WEB_ADK_OPFS_DIR}/`)) {
+		norm = norm.slice(WEB_ADK_OPFS_DIR.length + 1);
+	}
+	norm = norm.replace(/^\/+/, "");
+	return CANONICAL_AX_JSON_PATHS.has(norm);
+}
+
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
 	/** Read UTF-8 text together with its observed version ETag (`"absent"` when missing, if supported). */

@@ -9,7 +9,7 @@ import {
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
 import { resolveWorkspaceMimeType } from "./web-mime";
 import type { WebFs, WebFsWriteOptions } from "./web-fs";
-import { getWebFs } from "./web-fs";
+import { getWebFs, isCanonicalAxPath } from "./web-fs";
 
 export interface LocalBridgeWebFsOptions {
 	baseUrl?: () => string;
@@ -188,16 +188,7 @@ export interface LocalBridgeWebFs extends WebFs {
 	): Promise<{ created: boolean; etag: string | null }>;
 }
 
-const CANONICAL_AX_JSON_PATHS = new Set<string>([
-	".ax/work-ledger.json",
-	".ax/schedule.json",
-	"naia-adk/.ax/work-ledger.json",
-	"naia-adk/.ax/schedule.json",
-]);
-
-function isCanonicalAxPath(norm: string): boolean {
-	return CANONICAL_AX_JSON_PATHS.has(norm);
-}
+export { isCanonicalAxPath };
 
 function normalizeEtagHeader(raw: string | null | undefined): string | null {
 	if (typeof raw !== "string") return null;

@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../../../lib/web-runtime/opfs-cloud-backup";
 import { webAdkOpfsPath } from "../../../lib/web-runtime/web-adk-path";
-import type { WebFs } from "../../../lib/web-runtime/web-fs";
+import type { WebFs, WebFsWriteOptions } from "../../../lib/web-runtime/web-fs";
 import {
 	DEFAULT_SYNC_ROOTS,
 	OPTIONAL_SYNC_ROOTS,
@@ -12,9 +12,11 @@ import {
 	isSensitiveSyncPath,
 	loadSyncBaseline,
 	planSync,
+	resolveSyncDownloadWriteOptions,
 	sanitizeSettingsJsonForUpload,
 	scanLocalFiles,
 	validateSyncRelativePath,
+	writeSyncedDownloadFile,
 } from "../sync-engine";
 import type { CloudDriveAdapter, RemoteFileEntry } from "../types";
 
@@ -817,5 +819,55 @@ describe("sync-engine", () => {
 		expect(await fs.readText(webAdkOpfsPath("work/note.md"))).toBe(
 			"folder-b-canonical",
 		);
+	});
+
+	it("passes explicit CAS preconditions when downloading canonical .ax/ paths and leaves regular paths unpinned", async () => {
+		const schedPath = webAdkOpfsPath(".ax/schedule.json");
+		const ledgerPath = webAdkOpfsPath(".ax/work-ledger.json");
+		const regularPath = webAdkOpfsPath("work/note.md");
+
+		expect(resolveSyncDownloadWriteOptions(schedPath, undefined)).toEqual({
+			ifNoneMatch: "*",
+		});
+		expect(resolveSyncDownloadWriteOptions(schedPath, null)).toEqual({
+			ifNoneMatch: "*",
+		});
+		expect(resolveSyncDownloadWriteOptions(ledgerPath, "abc123sha")).toEqual({
+			expectedEtag: "abc123sha",
+		});
+		expect(resolveSyncDownloadWriteOptions(regularPath, "abc123sha")).toBeUndefined();
+		expect(resolveSyncDownloadWriteOptions(regularPath, undefined)).toBeUndefined();
+
+		const calls: Array<{
+			path: string;
+			opts: WebFsWriteOptions | undefined;
+		}> = [];
+		const { fs } = createMemoryWebFs();
+		const spyWriteBytes = vi.fn(
+			async (
+				path: string,
+				data: string | Uint8Array,
+				opts?: WebFsWriteOptions,
+			) => {
+				calls.push({ path, opts });
+				await fs.writeBytes(path, data, opts);
+			},
+		);
+		const trackedFs: WebFs = {
+			...fs,
+			writeBytes: spyWriteBytes,
+		};
+
+		const payload = new TextEncoder().encode('{"version":1,"items":[]}\n');
+		await writeSyncedDownloadFile(trackedFs, schedPath, payload, undefined);
+		await writeSyncedDownloadFile(trackedFs, schedPath, payload, "etag-local-v1");
+		await writeSyncedDownloadFile(trackedFs, regularPath, payload, "etag-ignored");
+
+		expect(calls).toEqual([
+			{ path: schedPath, opts: { ifNoneMatch: "*" } },
+			{ path: schedPath, opts: { expectedEtag: "etag-local-v1" } },
+			{ path: regularPath, opts: undefined },
+		]);
+		expect(spyWriteBytes).toHaveBeenNthCalledWith(3, regularPath, payload);
 	});
 });

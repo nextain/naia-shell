@@ -15,11 +15,20 @@ import {
 	upsertScheduleItem,
 } from "../../../apps/ax-dashboard/ax-store";
 import {
+	writeSyncedDownloadFile,
+} from "../../../apps/cloud-drive-sync/sync-engine";
+import {
 	BridgeConflictError,
 	BridgePreconditionFailedError,
 	createLocalBridgeWebFs,
+	isCanonicalAxPath,
 } from "../local-bridge-fs";
-import { WEB_ADK_PATH } from "../web-adk-path";
+import {
+	createEncryptedOpfsBackup,
+	restoreEncryptedOpfsBackup,
+	sha256Hex,
+} from "../opfs-cloud-backup";
+import { WEB_ADK_PATH, webAdkOpfsPath } from "../web-adk-path";
 import { createMemoryWebFs, createOpfsWebFs, type WebFsDirectoryHandle } from "../web-fs";
 
 interface TestBridgeServerHandle {
@@ -714,5 +723,268 @@ describe("LocalBridgeWebFs CAS & writeIfAbsent E2E against real naia-bridge HTTP
 		expect(listed).toHaveLength(1);
 		expect(listed[0]?.id).toBe(created.id);
 		expect(listed[0]?.status).toBe("done");
+	});
+
+	it("restores encrypted OPFS backups containing .ax/schedule.json and .ax/work-ledger.json against real bridge server (clearBeforeRestore true & false)", async () => {
+		const ws = makeTmpDir("naia-shell-bridge-fs-backup-restore-");
+		const { baseUrl, token } = await startBridge(ws);
+
+		const client = createLocalBridgeWebFs({
+			baseUrl: () => baseUrl,
+			getToken: () => token,
+			fetchImpl: fetch,
+		});
+
+		const schedBackup1 = `${JSON.stringify(
+			{
+				version: 1,
+				agentId: "naia",
+				updatedAt: "2026-12-21T02:00:00.000Z",
+				items: [
+					{
+						id: "s-bkp-1",
+						title: "Restored Backup Schedule",
+						kind: "schedule",
+						status: "todo",
+						start: "2026-12-23T09:00",
+						updatedAt: "2026-12-21T02:00:00.000Z",
+					},
+				],
+			},
+			null,
+			2,
+		)}\n`;
+		const ledgerBackup1 = `${JSON.stringify(
+			{
+				version: 1,
+				updatedAt: "2026-12-21T02:00:00.000Z",
+				items: [
+					{
+						id: "w-bkp-1",
+						title: "Restored Backup Work Card",
+						role: "naia",
+						status: "open",
+						createdAt: "2026-12-21T02:00:00.000Z",
+					},
+				],
+			},
+			null,
+			2,
+		)}\n`;
+		const noteBackup1 = "# Restored Note v1\nHello from encrypted backup.\n";
+
+		const srcFs1 = createMemoryWebFs();
+		await srcFs1.writeBytes("naia-adk/.ax/schedule.json", schedBackup1);
+		await srcFs1.writeBytes("naia-adk/.ax/work-ledger.json", ledgerBackup1);
+		await srcFs1.writeBytes("naia-adk/work/note.md", noteBackup1);
+
+		const backup1 = await createEncryptedOpfsBackup("bridge-backup-pass", {
+			fs: srcFs1,
+			pbkdf2Iterations: 10_000,
+		});
+		expect(backup1.fileCount).toBe(3);
+
+		// Seed existing files on the real bridge workspace before clearBeforeRestore: true
+		await client.writeBytes("work/stale.md", "stale-file-to-remove");
+		await client.writeIfAbsent(
+			".ax/schedule.json",
+			'{"version":1,"agentId":"naia","updatedAt":"2026-12-20T00:00:00.000Z","items":[]}\n',
+		);
+		await client.writeIfAbsent(
+			".ax/work-ledger.json",
+			'{"version":1,"updatedAt":"2026-12-20T00:00:00.000Z","items":[]}\n',
+		);
+
+		// 1. clearBeforeRestore: true -> clears rootDirs (.ax, work, ...) and writes canonical .ax/ files with If-None-Match: *
+		const restored1 = await restoreEncryptedOpfsBackup(
+			backup1.envelope,
+			"bridge-backup-pass",
+			{
+				fs: client,
+				expectedSha256: backup1.sha256,
+				clearBeforeRestore: true,
+			},
+		);
+		expect(restored1.fileCount).toBe(3);
+		expect(fs.existsSync(path.join(ws, "work", "stale.md"))).toBe(false);
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			schedBackup1,
+		);
+		expect(
+			fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8"),
+		).toBe(ledgerBackup1);
+		expect(fs.readFileSync(path.join(ws, "work", "note.md"), "utf8")).toBe(
+			noteBackup1,
+		);
+
+		// 2. clearBeforeRestore: false -> overwrites existing .ax/schedule.json & .ax/work-ledger.json via observed ETag while keeping unrelated files
+		await client.writeBytes("work/keep.md", "keep-during-merge-restore");
+		const schedBackup2 = `${JSON.stringify(
+			{
+				version: 1,
+				agentId: "naia",
+				updatedAt: "2026-12-21T03:00:00.000Z",
+				items: [
+					{
+						id: "s-bkp-2",
+						title: "Overwritten Schedule v2",
+						kind: "schedule",
+						status: "done",
+						start: "2026-12-24T10:30",
+						updatedAt: "2026-12-21T03:00:00.000Z",
+					},
+				],
+			},
+			null,
+			2,
+		)}\n`;
+		const ledgerBackup2 = `${JSON.stringify(
+			{
+				version: 1,
+				updatedAt: "2026-12-21T03:00:00.000Z",
+				items: [
+					{
+						id: "w-bkp-2",
+						title: "Overwritten Work Card v2",
+						role: "naia",
+						status: "done",
+						createdAt: "2026-12-21T03:00:00.000Z",
+					},
+				],
+			},
+			null,
+			2,
+		)}\n`;
+		const noteBackup2 = "# Restored Note v2\nUpdated without clearing.\n";
+
+		const srcFs2 = createMemoryWebFs();
+		await srcFs2.writeBytes("naia-adk/.ax/schedule.json", schedBackup2);
+		await srcFs2.writeBytes("naia-adk/.ax/work-ledger.json", ledgerBackup2);
+		await srcFs2.writeBytes("naia-adk/work/note.md", noteBackup2);
+
+		const backup2 = await createEncryptedOpfsBackup("bridge-backup-pass", {
+			fs: srcFs2,
+			pbkdf2Iterations: 10_000,
+		});
+
+		const restored2 = await restoreEncryptedOpfsBackup(
+			backup2.envelope,
+			"bridge-backup-pass",
+			{
+				fs: client,
+				expectedSha256: backup2.sha256,
+				clearBeforeRestore: false,
+			},
+		);
+		expect(restored2.fileCount).toBe(3);
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			schedBackup2,
+		);
+		expect(
+			fs.readFileSync(path.join(ws, ".ax", "work-ledger.json"), "utf8"),
+		).toBe(ledgerBackup2);
+		expect(fs.readFileSync(path.join(ws, "work", "note.md"), "utf8")).toBe(
+			noteBackup2,
+		);
+		expect(fs.readFileSync(path.join(ws, "work", "keep.md"), "utf8")).toBe(
+			"keep-during-merge-restore",
+		);
+
+		// 3. clearBeforeRestore: false on a workspace where .ax/schedule.json is absent -> creates cleanly via If-None-Match: *
+		fs.rmSync(path.join(ws, ".ax", "schedule.json"), { force: true });
+		const restored3 = await restoreEncryptedOpfsBackup(
+			backup1.envelope,
+			"bridge-backup-pass",
+			{
+				fs: client,
+				expectedSha256: backup1.sha256,
+				clearBeforeRestore: false,
+			},
+		);
+		expect(restored3.fileCount).toBe(3);
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			schedBackup1,
+		);
+
+		// 4. Unpinned direct writeBytes on .ax/schedule.json MUST still fail closed (never weakened)
+		await expect(
+			client.writeBytes(".ax/schedule.json", schedBackup2),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof BridgeConflictError &&
+				err.status === 409 &&
+				err.code === "ax_etag_not_loaded",
+		);
+	});
+
+	it("enforces CAS preconditions for cloud sync download of .ax/schedule.json through real LocalBridgeWebFs", async () => {
+		const ws = makeTmpDir("naia-shell-bridge-fs-sync-download-");
+		const { baseUrl, token } = await startBridge(ws);
+
+		const syncClient = createLocalBridgeWebFs({
+			baseUrl: () => baseUrl,
+			getToken: () => token,
+			fetchImpl: fetch,
+		});
+		const externalClient = createLocalBridgeWebFs({
+			baseUrl: () => baseUrl,
+			getToken: () => token,
+			fetchImpl: fetch,
+		});
+
+		const schedOpfsPath = webAdkOpfsPath(".ax/schedule.json");
+		expect(isCanonicalAxPath(schedOpfsPath)).toBe(true);
+
+		const v1Text = '{"version":1,"items":[{"id":"sync-1","title":"Remote v1"}]}\n';
+		const v2Text = '{"version":1,"items":[{"id":"sync-1","title":"Remote v2"}]}\n';
+		const v3ExternalText =
+			'{"version":1,"items":[{"id":"sync-ext","title":"Concurrent Disk Write"}]}\n';
+		const v4Text = '{"version":1,"items":[{"id":"sync-4","title":"Stale Remote v4"}]}\n';
+
+		const v1Bytes = new TextEncoder().encode(v1Text);
+		const v2Bytes = new TextEncoder().encode(v2Text);
+		const v4Bytes = new TextEncoder().encode(v4Text);
+
+		// 1. Absent create -> passes If-None-Match: * and creates cleanly
+		await writeSyncedDownloadFile(syncClient, schedOpfsPath, v1Bytes, undefined);
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			v1Text,
+		);
+
+		// Absent-create attempt when file already exists MUST reject with 412
+		await expect(
+			writeSyncedDownloadFile(syncClient, schedOpfsPath, v2Bytes, undefined),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof BridgePreconditionFailedError && err.status === 412,
+		);
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			v1Text,
+		);
+
+		// 2. Update with matching local sha256 -> passes expectedEtag and succeeds cleanly
+		const v1Sha = await sha256Hex(v1Bytes);
+		await writeSyncedDownloadFile(syncClient, schedOpfsPath, v2Bytes, v1Sha);
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			v2Text,
+		);
+
+		// 3. Concurrent disk modification after scan -> passes stale v2Sha and rejects with 409 BridgeConflictError
+		const v2Sha = await sha256Hex(v2Bytes);
+		const extRead = await externalClient.readTextWithEtag(".ax/schedule.json");
+		await externalClient.writeBytes(".ax/schedule.json", v3ExternalText, {
+			expectedEtag: extRead.etag,
+		});
+
+		await expect(
+			writeSyncedDownloadFile(syncClient, schedOpfsPath, v4Bytes, v2Sha),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof BridgeConflictError && err.status === 409,
+		);
+		// Concurrent disk write is preserved intact
+		expect(fs.readFileSync(path.join(ws, ".ax", "schedule.json"), "utf8")).toBe(
+			v3ExternalText,
+		);
 	});
 });

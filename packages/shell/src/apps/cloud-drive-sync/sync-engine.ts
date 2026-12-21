@@ -2,7 +2,9 @@ import { sha256Hex } from "../../lib/web-runtime/opfs-cloud-backup";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import {
 	type WebFs,
+	type WebFsWriteOptions,
 	getWebFs,
+	isCanonicalAxPath,
 	validateAndSplitPath,
 } from "../../lib/web-runtime/web-fs";
 import type {
@@ -652,6 +654,33 @@ export function planSync(params: {
 	};
 }
 
+export function resolveSyncDownloadWriteOptions(
+	opfsPath: string,
+	localSha256?: string | null,
+): WebFsWriteOptions | undefined {
+	if (!isCanonicalAxPath(opfsPath)) {
+		return undefined;
+	}
+	if (typeof localSha256 === "string" && localSha256.trim().length > 0) {
+		return { expectedEtag: localSha256 };
+	}
+	return { ifNoneMatch: "*" };
+}
+
+export async function writeSyncedDownloadFile(
+	webFs: WebFs,
+	opfsPath: string,
+	bytes: Uint8Array,
+	localSha256?: string | null,
+): Promise<void> {
+	const writeOpts = resolveSyncDownloadWriteOptions(opfsPath, localSha256);
+	if (writeOpts) {
+		await webFs.writeBytes(opfsPath, bytes, writeOpts);
+	} else {
+		await webFs.writeBytes(opfsPath, bytes);
+	}
+}
+
 export async function executeSync(params: {
 	adapter: CloudDriveAdapter;
 	webFs?: WebFs;
@@ -809,7 +838,12 @@ export async function executeSync(params: {
 					params.signal,
 				);
 				const sha = await sha256Hex(bytes);
-				await webFs.writeBytes(opfsPath, bytes);
+				await writeSyncedDownloadFile(
+					webFs,
+					opfsPath,
+					bytes,
+					item.local?.sha256,
+				);
 				nextEntries[item.path] = {
 					path: item.path,
 					sha256: sha,

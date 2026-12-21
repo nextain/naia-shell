@@ -1,5 +1,10 @@
 import { WEB_ADK_OPFS_DIR, webAdkOpfsPath } from "./web-adk-path";
-import { type WebFs, getWebFs, validateAndSplitPath } from "./web-fs";
+import {
+	type WebFs,
+	getWebFs,
+	isCanonicalAxPath,
+	validateAndSplitPath,
+} from "./web-fs";
 
 /** Compressed/encrypted 1-slot backup hard cap: 5 GiB (PLAN-OPFS-BLOB-SYNC-20261130 §3). */
 export const OPFS_BACKUP_MAX_BYTES = 5 * 1024 * 1024 * 1024;
@@ -291,6 +296,8 @@ export function unpackOpfsArchive(
 	}
 
 	const files: OpfsBackupFileEntry[] = [];
+	const seenPaths = new Set<string>();
+	const seenCanonicalAxPaths = new Set<string>();
 	let offset = 4 + headerLen;
 	for (const item of manifest.files) {
 		if (
@@ -305,6 +312,23 @@ export function unpackOpfsArchive(
 				"UNSUPPORTED_ARCHIVE",
 				`유효하지 않은 백업 경로입니다: ${String(item?.path)}`,
 			);
+		}
+		if (seenPaths.has(item.path)) {
+			throw new OpfsBackupError(
+				"UNSUPPORTED_ARCHIVE",
+				`중복된 백업 경로입니다: ${item.path}`,
+			);
+		}
+		seenPaths.add(item.path);
+		if (isCanonicalAxPath(item.path)) {
+			const canonicalKey = item.path.trim().replace(/\\/g, "/").toLowerCase();
+			if (seenCanonicalAxPaths.has(canonicalKey)) {
+				throw new OpfsBackupError(
+					"UNSUPPORTED_ARCHIVE",
+					`중복된 .ax 백업 경로입니다: ${item.path}`,
+				);
+			}
+			seenCanonicalAxPaths.add(canonicalKey);
 		}
 		if (offset + item.size > archiveBytes.byteLength) {
 			throw new OpfsBackupError(
@@ -543,6 +567,9 @@ export async function restoreEncryptedOpfsBackup(
 	const packed = await gzipDecompress(compressed);
 	const { createdAt, files } = unpackOpfsArchive(packed, rootDirs);
 
+	const clearedAxDir = Boolean(
+		clearBeforeRestore && fs.removeDir && rootDirs.includes(".ax"),
+	);
 	if (clearBeforeRestore && fs.removeDir) {
 		for (const rootDir of rootDirs) {
 			await fs.removeDir(webAdkOpfsPath(rootDir));
@@ -551,7 +578,24 @@ export async function restoreEncryptedOpfsBackup(
 
 	let restoredBytes = 0;
 	for (const entry of files) {
-		await fs.writeBytes(entry.path, entry.data);
+		if (isCanonicalAxPath(entry.path)) {
+			if (clearedAxDir) {
+				await fs.writeBytes(entry.path, entry.data, { ifNoneMatch: "*" });
+			} else if (typeof fs.readTextWithEtag === "function") {
+				const { etag } = await fs.readTextWithEtag(entry.path);
+				await fs.writeBytes(
+					entry.path,
+					entry.data,
+					!etag || etag === "absent"
+						? { ifNoneMatch: "*" }
+						: { expectedEtag: etag },
+				);
+			} else {
+				await fs.writeBytes(entry.path, entry.data);
+			}
+		} else {
+			await fs.writeBytes(entry.path, entry.data);
+		}
 		restoredBytes += entry.data.byteLength;
 	}
 
