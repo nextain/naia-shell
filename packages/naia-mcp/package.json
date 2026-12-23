@@ -1,6 +1,6 @@
 {
   "name": "@nextain/naia-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0-dev.1",
   "private": false,
   "type": "module",
   "description": "Standard MCP server over stdio for naia-memory, naia-kb-compiler, and skill_ax_*",
