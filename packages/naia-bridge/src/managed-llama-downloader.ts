@@ -26,6 +26,7 @@ export type ManagedDownloadErrorCode =
 	| "too_many_redirects"
 	| "insufficient_disk_space"
 	| "http_error"
+	| "incomplete_download"
 	| "sha256_mismatch"
 	| "download_aborted"
 	| "archive_extract_failed";
@@ -439,6 +440,13 @@ export async function downloadFileResumable(
 			await fsp.rm(partPath, { force: true });
 		}
 		throw err;
+	}
+
+	if (totalBytes !== null && totalBytes > 0 && downloadedBytes < totalBytes) {
+		throw new ManagedDownloadError(
+			"incomplete_download",
+			`incomplete_download: expected ${totalBytes} bytes, got ${downloadedBytes}`,
+		);
 	}
 
 	if (opts.sha256) {

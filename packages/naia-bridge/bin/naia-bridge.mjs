@@ -16,6 +16,7 @@ import {
 	hashPairingCode,
 	openUrlInBrowser,
 	resolveEffectiveWorkspaceAllow,
+	validateCatalogUrl,
 	validateHttpUrl,
 	LeaseManager,
 	loadOrCreateBridgeIdentity,
@@ -291,7 +292,7 @@ export function parseArgs(argv, env = process.env) {
 				if (next === undefined) {
 					throw new Error("Missing value for --catalog-url");
 				}
-				opts.catalogUrl = validateHttpUrl(next);
+				opts.catalogUrl = validateCatalogUrl(next).toString();
 				i += 1;
 				break;
 			default:

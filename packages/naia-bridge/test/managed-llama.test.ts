@@ -1004,4 +1004,183 @@ describe("slice-2 managed-llama fixes & features", () => {
 			),
 		).rejects.toThrow("in use");
 	});
+
+	it("returns phase: 'starting' immediately on 202 start (and 'stopping'/'starting' on switch), never stale idle/error", async () => {
+		const stateDir = await makeTempDir("naia-immediate-start-");
+		const modelsDir = path.join(stateDir, "models");
+		const runtimeDir = path.join(stateDir, "runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+		const gemmaSpec = getManagedModelSpec("gemma3-4b")!;
+		const qwenSpec = getManagedModelSpec("qwen35-4b-q4km")!;
+		await fsp.writeFile(path.join(modelsDir, gemmaSpec.artifacts[0]!.filename), "gguf");
+		await fsp.writeFile(path.join(modelsDir, qwenSpec.artifacts[0]!.filename), "gguf");
+
+		let releaseDetect!: () => void;
+		const detectGate = new Promise<void>((resolve) => {
+			releaseDetect = resolve;
+		});
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => {
+				await detectGate;
+				return [];
+			},
+			spawnImpl: () => new MockChildProcess(7010, true) as unknown as ChildProcess,
+			fetchImpl: async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+			allocatePort: async () => 18094,
+		});
+
+		const controlToken = "test-control-token-immediate";
+		const server = await createBridgeServer({
+			stateDir,
+			port: 0,
+			controlToken,
+			managedLlama: manager,
+		});
+		const base = `http://127.0.0.1:${server.port}`;
+		const { token } = await server.pairingStore.exchangeCode(server.pairingCode, "test-client");
+
+		// Control endpoint returns phase: "starting" immediately while detectGpus is still pending
+		const res1 = await fetch(`${base}/v1/control/managed-llm/start`, {
+			method: "POST",
+			headers: { "x-naia-control-token": controlToken, "Content-Type": "application/json" },
+			body: JSON.stringify({ modelId: "gemma3-4b" }),
+		});
+		expect(res1.status).toBe(202);
+		const json1 = (await res1.json()) as { ok: boolean; status: { phase: string; activeModelId: string | null } };
+		expect(json1.status.phase).toBe("starting");
+		expect(json1.status.activeModelId).toBe("gemma3-4b");
+
+		releaseDetect();
+		for (let i = 0; i < 40; i++) {
+			if (manager.getStatus().phase === "ready") break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		expect(manager.getStatus().phase).toBe("ready");
+
+		// Switching model via paired endpoint returns "stopping" or "starting", never stale "idle"/"error"
+		const res2 = await fetch(`${base}/v1/local-llm/managed/start`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
+		});
+		expect(res2.status).toBe(202);
+		const json2 = (await res2.json()) as { ok: boolean; status: { phase: string } };
+		expect(["stopping", "starting"]).toContain(json2.status.phase);
+
+		for (let i = 0; i < 40; i++) {
+			if (manager.getStatus().phase === "ready" && manager.getStatus().activeModelId === "qwen35-4b-q4km") break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		expect(manager.getStatus().phase).toBe("ready");
+		expect(manager.getStatus().activeModelId).toBe("qwen35-4b-q4km");
+
+		await server.close();
+	});
+
+	it("does not split multi-shard GGUF across partial external bench dir and modelsDir", async () => {
+		const homeDir = await makeTempDir("naia-shard-coloc-");
+		const stateDir = path.join(homeDir, ".naia");
+		const modelsDir = path.join(stateDir, "models");
+		const runtimeDir = path.join(stateDir, "runtime");
+		const benchModelsDir = path.join(homeDir, "local-llm-bench-1223", "models");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.mkdir(benchModelsDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+
+		// Put only shard 1 in external benchModelsDir (missing shard 2 and 3)
+		const spec = getManagedModelSpec("qwen4-35b-a3b-iq2xs")!;
+		await fsp.writeFile(path.join(benchModelsDir, spec.artifacts[0]!.filename), "bench-shard-1");
+
+		let spawnedArgs: string[] = [];
+		const downloadedFiles: string[] = [];
+		const manager = createManagedLlamaManager({
+			homeDir,
+			stateDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => [],
+			statfsImpl: async () => ({ bavail: 100_000_000, bsize: 4096 }),
+			fetchImpl: async (input) => {
+				const u = String(input);
+				if (u.startsWith("http://127.0.0.1:")) {
+					return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+				}
+				const fname = path.basename(new URL(u).pathname);
+				downloadedFiles.push(fname);
+				const data = Buffer.from(`data-for-${fname}`);
+				return new Response(data, {
+					status: 200,
+					headers: { "content-length": String(data.length) },
+				});
+			},
+			spawnImpl: (_cmd, args) => {
+				spawnedArgs = [...args];
+				return new MockChildProcess(7011, true) as unknown as ChildProcess;
+			},
+			allocatePort: async () => 18095,
+		});
+
+		const status = await manager.startModel("qwen4-35b-a3b-iq2xs");
+		expect(status.phase).toBe("ready");
+
+		// All 3 shards must be downloaded into modelsDir so llama-server never sees split dirs
+		const modelIdx = spawnedArgs.indexOf("--model");
+		expect(modelIdx).toBeGreaterThanOrEqual(0);
+		expect(spawnedArgs[modelIdx + 1]).toBe(path.join(modelsDir, spec.artifacts[0]!.filename));
+		for (const artifact of spec.artifacts) {
+			expect(downloadedFiles).toContain(artifact.filename);
+			expect(fs.existsSync(path.join(modelsDir, artifact.filename))).toBe(true);
+		}
+		await manager.dispose();
+	});
+
+	it("rejects truncated HTTP 200 stream with incomplete_download and preserves .part file", async () => {
+		const dir = await makeTempDir("naia-eof-guard-");
+		const destPath = path.join(dir, "truncated.gguf");
+		const partPath = `${destPath}.part`;
+
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+				controller.close();
+			},
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/test/model/resolve/main/truncated.gguf",
+				destPath,
+				statfsImpl: async () => ({ bavail: 100_000_000, bsize: 4096 }),
+				fetchImpl: async () =>
+					new Response(stream, {
+						status: 200,
+						headers: { "content-length": "100" },
+					}),
+			}),
+		).rejects.toThrow(/incomplete_download: expected 100 bytes, got 4/);
+
+		expect(fs.existsSync(destPath)).toBe(false);
+		expect(fs.existsSync(partPath)).toBe(true);
+		expect(fs.readFileSync(partPath)).toEqual(Buffer.from([1, 2, 3, 4]));
+	});
+
+	it("rejects invalid or non-allowlisted --catalog-url at CLI parse time", () => {
+		expect(() => parseArgs(["--catalog-url", "http://evil.example/cat.json"])).toThrow(/invalid_catalog_url|only HTTPS/i);
+		expect(() => parseArgs(["--catalog-url", "https://evil.example/cat.json"])).toThrow(/disallowed_catalog_host/i);
+		const valid = parseArgs(["--catalog-url", "https://www.naia.land/catalog.json"]);
+		expect(valid.catalogUrl).toBe("https://www.naia.land/catalog.json");
+	});
 });

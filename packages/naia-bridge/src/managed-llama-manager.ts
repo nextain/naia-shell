@@ -514,6 +514,27 @@ export function createManagedLlamaManager(
 		return afterInstall;
 	};
 
+	const isModelArtifactPresent = (filePath: string): boolean =>
+		options.isModelFile ? options.isModelFile(filePath) : getFileSize(filePath) > 0;
+
+	const findColocatedModelGroupDir = (
+		groupArtifacts: readonly ManagedLocalModelSpec["artifacts"][number][],
+	): string | null => {
+		const benchModelsDir = path.join(homeDir, "local-llm-bench-1223", "models");
+		const candidateDirs = [modelsDir, benchModelsDir].filter(
+			(dir, idx, arr) => Boolean(dir) && arr.indexOf(dir) === idx,
+		);
+		for (const dir of candidateDirs) {
+			const allPresent = groupArtifacts.every((artifact) =>
+				isModelArtifactPresent(resolveSafeChildPath(dir, artifact.filename)),
+			);
+			if (allPresent) {
+				return dir;
+			}
+		}
+		return null;
+	};
+
 	const ensureModelArtifacts = async (
 		spec: ManagedLocalModelSpec,
 		signal: AbortSignal,
@@ -521,15 +542,58 @@ export function createManagedLlamaManager(
 		await fsp.mkdir(modelsDir, { recursive: true });
 		const resolved: Partial<ManagedLlamaServerResolvedPaths> = {};
 
-		for (const artifact of spec.artifacts) {
+		const hasShards = spec.artifacts.some((a) => a.role === "model_shard");
+		const modelGroup = hasShards
+			? spec.artifacts.filter((a) => a.role === "model" || a.role === "model_shard")
+			: [];
+		const remainingArtifacts = hasShards
+			? spec.artifacts.filter((a) => a.role !== "model" && a.role !== "model_shard")
+			: spec.artifacts;
+
+		if (hasShards && modelGroup.length > 0) {
+			const colocatedDir = findColocatedModelGroupDir(modelGroup);
+			if (colocatedDir) {
+				const primary = modelGroup.find((a) => a.role === "model");
+				if (primary) {
+					resolved.model = resolveSafeChildPath(colocatedDir, primary.filename);
+				}
+			} else {
+				for (const artifact of modelGroup) {
+					const destPath = resolveSafeChildPath(modelsDir, artifact.filename);
+					if (!isModelArtifactPresent(destPath)) {
+						status.phase = "downloading";
+						emit();
+
+						await downloadFileResumable({
+							url: artifact.url,
+							destPath,
+							expectedBytes: artifact.expectedBytes,
+							sha256: artifact.sha256,
+							signal,
+							fetchImpl,
+							statfsImpl: options.statfsImpl,
+							onProgress: (progress) => {
+								status.downloadProgress = progress;
+								emit();
+							},
+						});
+					}
+					if (artifact.role === "model") {
+						resolved.model = destPath;
+					}
+				}
+			}
+		}
+
+		for (const artifact of remainingArtifacts) {
 			const existing = discoverExistingModelFile(artifact.filename, [modelsDir], {
 				homeDir,
 				isFile: options.isModelFile,
 			});
 			if (existing) {
 				if (artifact.role !== "model_shard") {
-				resolved[artifact.role] = existing;
-			}
+					resolved[artifact.role] = existing;
+				}
 				continue;
 			}
 
@@ -625,11 +689,20 @@ export function createManagedLlamaManager(
 			await stopChildInternal();
 		}
 
-		status.lastError = null;
-		status.downloadProgress = null;
-		status.recentLogs = [];
-		status.activeModelId = spec.id;
-		status.activeAlias = spec.alias;
+		status = {
+			...status,
+			phase: "starting",
+			activeModelId: spec.id,
+			activeAlias: spec.alias,
+			endpoint: null,
+			port: null,
+			gpuIndex: null,
+			pid: null,
+			downloadProgress: null,
+			lastError: null,
+			recentLogs: [],
+		};
+		emit();
 
 		const abortController = new AbortController();
 		activeAbortController = abortController;
@@ -758,6 +831,28 @@ export function createManagedLlamaManager(
 
 	return {
 		startModel(modelId, opts) {
+			const spec = getManagedModelSpec(modelId, catalogModels);
+			if (spec && !disposed) {
+				if (status.phase === "idle" || status.phase === "error") {
+					status = {
+						...status,
+						phase: "starting",
+						activeModelId: spec.id,
+						activeAlias: spec.alias,
+						lastError: null,
+						downloadProgress: null,
+					};
+					emit();
+				} else if (activeChild || status.phase === "ready") {
+					status = {
+						...status,
+						phase: "stopping",
+						lastError: null,
+						downloadProgress: null,
+					};
+					emit();
+				}
+			}
 			return serialize(() => startModelInternal(modelId, opts));
 		},
 		stopModel() {
@@ -874,11 +969,25 @@ export function createManagedLlamaManager(
 				const resolvedPaths: Partial<Record<"model" | "mmproj" | "draft", string>> = {};
 				let totalBytesOnDisk = 0;
 
+				const hasShards = spec.artifacts.some((a) => a.role === "model_shard");
+				const modelGroup = hasShards
+					? spec.artifacts.filter((a) => a.role === "model" || a.role === "model_shard")
+					: [];
+				const colocatedDir =
+					hasShards && modelGroup.length > 0 ? findColocatedModelGroupDir(modelGroup) : null;
+
 				for (const artifact of spec.artifacts) {
-					const found = discoverExistingModelFile(artifact.filename, [modelsDir], {
-						homeDir,
-						isFile: options.isModelFile,
-					});
+					const found =
+						hasShards && (artifact.role === "model" || artifact.role === "model_shard")
+							? (() => {
+									const dir = colocatedDir ?? modelsDir;
+									const candidate = resolveSafeChildPath(dir, artifact.filename);
+									return isModelArtifactPresent(candidate) ? candidate : null;
+								})()
+							: discoverExistingModelFile(artifact.filename, [modelsDir], {
+									homeDir,
+									isFile: options.isModelFile,
+								});
 					if (found) {
 						if (artifact.role !== "model_shard") {
 							resolvedPaths[artifact.role] = found;

@@ -69,11 +69,93 @@ it("opens a live daemon dashboard with a single-use bootstrap session", async ()
  } finally { child.kill("SIGTERM"); child.stdin?.destroy(); await exited; await rm(dir, { recursive: true, force: true }); await rm(emptyDir, { recursive: true, force: true }); }
 }, 20000);
 
-it("keeps dashboard assets local, small, and uses the portal tokens", async () => {
+ it("keeps dashboard assets local, small, and uses the portal tokens", async () => {
  const dir = path.resolve("ui"); const files = await readdir(dir); const contents = await Promise.all(files.map(f => readFile(path.join(dir, f), "utf8"))); const all = contents.join("\n");
  expect(Buffer.byteLength(all)).toBeLessThan(120 * 1024); expect(all).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|<style\b|<script\b[^>]*>\s*[^<\s]/i); expect(all.replaceAll("http://www.w3.org/2000/svg", "")).not.toMatch(/https?:\/\//);
  const tokens = await readFile(path.join(dir, "tokens.css"), "utf8"); for (const value of ["210 40% 98%", "221 83% 53%", "222 47% 11%", "188 94% 43%", "16px", "17px", "18px", "44px", "48px", "52px", "14px", "28px", "3px", "90px", "30px"]) expect(tokens).toContain(value);
  expect(await readFile(path.join(dir, "app.css"), "utf8")).not.toMatch(/#[\da-f]{3,8}\b|\b(?:rgb|hsl)\(/i);
  const html = await readFile(path.join(dir, "index.html"), "utf8"); for (const value of ["/ui/tokens.css", "/ui/app.css", "/ui/app.js", "/ui/brand-logo.svg", "개요", "모델·음성", "기기·동기화", "설정·로그", "naia-bridge open"]) expect(html).toContain(value);
  expect(await readFile(path.join(dir, "app.js"), "utf8")).toContain("history.replaceState");
+});
+
+it("polls managed-llm/status only on 2s ticks and starts polling immediately on 202 start", async () => {
+ const source = await readFile(path.resolve("ui/app.js"), "utf8");
+ const modelsFn = source.split("\n").find(line => line.startsWith("async function models()"))!;
+ const apiCalls: string[] = [];
+ let currentPhase = "idle";
+ let pollCallback: (() => void) | null = null;
+ let clearedCount = 0;
+ const buttons: Array<{ label: string; onclick: () => Promise<void> }> = [];
+ const makeNode = () => ({ append: () => {}, replaceChildren: () => {}, dataset: {}, disabled: false });
+
+ const context: Record<string, unknown> = {
+  status: { runningConfig: {} },
+  card: () => makeNode(),
+  el: () => makeNode(),
+  button: (_parent: unknown, label: string, fn: () => Promise<void>) => {
+   const btn = { ...makeNode(), label, onclick: fn };
+   buttons.push(btn);
+   return btn;
+  },
+  showError: () => {},
+  render: async () => {},
+  patchConfig: async () => {},
+  setInterval: (fn: () => void) => {
+   pollCallback = fn;
+   return 42;
+  },
+  clearInterval: () => {
+   clearedCount += 1;
+   pollCallback = null;
+  },
+  api: async (route: string, method = "GET") => {
+   apiCalls.push(`${method} ${route}`);
+   if (route === "managed-llm/catalog") {
+    return {
+     status: 200,
+     json: async () => ({
+      recommendedTier: "8gb_fallback",
+      recommendedModelId: "gemma3-4b",
+      detectedGpus: [],
+      models: [{ spec: { id: "gemma3-4b", tier: "8gb_fallback", label: "Gemma 3 4B" }, installed: true, fitsGpu: true }],
+     }),
+    };
+   }
+   if (route === "managed-llm/start") {
+    currentPhase = "starting";
+    return { status: 202, json: async () => ({ ok: true, status: { phase: "starting", activeModelId: "gemma3-4b" } }) };
+   }
+   if (route === "managed-llm/status") {
+    return { status: 200, json: async () => ({ phase: currentPhase, activeModelId: "gemma3-4b" }) };
+   }
+   return { status: 200, json: async () => ({ models: [], installStatus: [] }) };
+  },
+ };
+
+ await vm.runInNewContext(`${modelsFn}\nmodels()`, context);
+ const initialCatalogCalls = apiCalls.filter(c => c === "GET managed-llm/catalog").length;
+ expect(initialCatalogCalls).toBe(1);
+ expect(pollCallback).toBeNull();
+
+ const startBtn = buttons.find(b => b.label === "Start")!;
+ await startBtn.onclick();
+ expect(pollCallback).not.toBeNull();
+
+ // 2s poll tick while starting must fetch ONLY managed-llm/status, not managed-llm/catalog
+ const beforeTickCalls = apiCalls.length;
+ pollCallback!();
+ await new Promise(r => setTimeout(r, 10));
+ const tickCalls = apiCalls.slice(beforeTickCalls);
+ expect(tickCalls).toEqual(["GET managed-llm/status"]);
+
+ // Transitioning out of starting -> ready stops polling and refreshes catalog once
+ currentPhase = "ready";
+ const beforeReadyTick = apiCalls.length;
+ pollCallback!();
+ await new Promise(r => setTimeout(r, 20));
+ const readyTickCalls = apiCalls.slice(beforeReadyTick);
+ expect(readyTickCalls).toContain("GET managed-llm/status");
+ expect(readyTickCalls).toContain("GET managed-llm/catalog");
+ expect(clearedCount).toBeGreaterThanOrEqual(1);
+ expect(pollCallback).toBeNull();
 });
