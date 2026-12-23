@@ -206,7 +206,7 @@ describe("naia-bridge CLI connect URL options", () => {
 				});
 			});
 			const ready = JSON.parse(stdoutText.trim()) as { connectUrl?: string; version?: string };
-			expect(ready.version).toBe("0.1.3");
+			expect(ready.version).toBe("2.0.0-dev.2");
 			expect(typeof ready.connectUrl).toBe("string");
 			expect(ready.connectUrl).toContain("#naia-bridge?url=");
 		} finally {
