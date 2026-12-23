@@ -116,18 +116,18 @@ it("polls managed-llm/status only on 2s ticks and starts polling immediately on 
      status: 200,
      json: async () => ({
       recommendedTier: "8gb_fallback",
-      recommendedModelId: "gemma3-4b",
+      recommendedModelId: "qwen35-4b-q4km",
       detectedGpus: [],
-      models: [{ spec: { id: "gemma3-4b", tier: "8gb_fallback", label: "Gemma 3 4B" }, installed: true, fitsGpu: true }],
+      models: [{ spec: { id: "qwen35-4b-q4km", tier: "8gb_fallback", label: "Qwen3.5 4B (Q4_K_M)" }, installed: true, fitsGpu: true }],
      }),
     };
    }
    if (route === "managed-llm/start") {
     currentPhase = "starting";
-    return { status: 202, json: async () => ({ ok: true, status: { phase: "starting", activeModelId: "gemma3-4b" } }) };
+    return { status: 202, json: async () => ({ ok: true, status: { phase: "starting", activeModelId: "qwen35-4b-q4km" } }) };
    }
    if (route === "managed-llm/status") {
-    return { status: 200, json: async () => ({ phase: currentPhase, activeModelId: "gemma3-4b" }) };
+    return { status: 200, json: async () => ({ phase: currentPhase, activeModelId: "qwen35-4b-q4km" }) };
    }
    return { status: 200, json: async () => ({ models: [], installStatus: [] }) };
   },

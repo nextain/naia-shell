@@ -636,6 +636,7 @@ export function createManagedLlamaManager(
 		port: number,
 		child: ChildProcess,
 		signal: AbortSignal,
+		vramContext?: { spec: ManagedLocalModelSpec; selectedGpu: LocalGpuInfo | null },
 	): Promise<void> => {
 		const healthUrl = `http://127.0.0.1:${port}/health`;
 		const deadline = Date.now() + healthTimeoutMs;
@@ -652,6 +653,26 @@ export function createManagedLlamaManager(
 				const premature = getPrematureExit();
 				if (premature) {
 					const tail = status.recentLogs.slice(-5).join(" | ");
+					const gpu = vramContext?.selectedGpu;
+					const modelSpec = vramContext?.spec;
+					const freeReported =
+						gpu !== null &&
+						gpu !== undefined &&
+						gpu.memoryFreeReported !== false &&
+						Number.isFinite(gpu.memoryFreeMb);
+					if (
+						gpu &&
+						modelSpec &&
+						freeReported &&
+						gpu.memoryFreeMb < modelSpec.minFreeVramMb
+					) {
+						const freeGb = (gpu.memoryFreeMb / 1024).toFixed(1);
+						const reqGb = (modelSpec.minFreeVramMb / 1024).toFixed(1);
+						throw new ManagedLlamaError(
+							"insufficient_vram",
+							`Insufficient GPU memory on GPU ${gpu.index} (${freeGb} GB free, ~${reqGb} GB required for ${modelSpec.alias})`,
+						);
+					}
 					throw new ManagedLlamaError(
 						"llama_server_exited",
 						`llama-server exited prematurely (code=${premature.code}, signal=${premature.signal})${tail ? `: ${tail}` : ""}`,
@@ -805,7 +826,7 @@ export function createManagedLlamaManager(
 				}
 			});
 
-			await waitForHealth(port, child, abortController.signal);
+			await waitForHealth(port, child, abortController.signal, { spec, selectedGpu });
 
 			status.phase = "ready";
 			emit();

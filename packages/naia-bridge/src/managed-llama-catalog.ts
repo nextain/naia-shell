@@ -20,8 +20,7 @@ export type BuiltinManagedModelId =
 	| "gemma4-26b-a4b-iq3xxs"
 	| "qwen35-9b-q4km"
 	| "gemma4-e4b-q4km"
-	| "qwen35-4b-q4km"
-	| "gemma3-4b";
+	| "qwen35-4b-q4km";
 
 export type ManagedModelId = string;
 
@@ -88,7 +87,7 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 	{
 		id: "qwen4-35b-a3b-q4km",
 		alias: "Qwen4-35B-A3B",
-		label: "Qwen4-35B-A3B (Q4_K_M)",
+		label: "Qwen4-35B-A3B (UD-Q4_K_M, 2-shard)",
 		tier: "24gb_plus",
 		llamaArgsProfile: "qwen4_ple_cpu",
 		defaultForTier: true,
@@ -104,9 +103,15 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 		artifacts: [
 			{
 				role: "model",
-				filename: "Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
-				url: "https://huggingface.co/fstory97/Qwen4-35B-A3B-Unleashed-GGUF/resolve/main/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
-				expectedBytes: 36_007_915_232,
+				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+				expectedBytes: 23_664_328_800,
+			},
+			{
+				role: "model_shard",
+				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+				expectedBytes: 11_520_258_240,
 			},
 		],
 	},
@@ -258,7 +263,7 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 		llamaArgsProfile: "standard",
 		defaultForTier: true,
 		tags: ["recommended", "8gb"],
-		minFreeVramMb: 6500,
+		minFreeVramMb: 4800,
 		minTotalVramMb: 8000,
 		minSystemRamGb: 12,
 		multimodal: false,
@@ -281,7 +286,7 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 		tier: "8gb_fallback",
 		llamaArgsProfile: "standard",
 		tags: ["gemma4", "8gb"],
-		minFreeVramMb: 5800,
+		minFreeVramMb: 4500,
 		minTotalVramMb: 8000,
 		minSystemRamGb: 8,
 		multimodal: false,
@@ -304,7 +309,7 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 		tier: "8gb_fallback",
 		llamaArgsProfile: "standard",
 		tags: ["compact", "4gb"],
-		minFreeVramMb: 3600,
+		minFreeVramMb: 3000,
 		minTotalVramMb: 4000,
 		minSystemRamGb: 8,
 		multimodal: false,
@@ -317,29 +322,6 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 				filename: "Qwen3.5-4B-Q4_K_M.gguf",
 				url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
 				expectedBytes: 2_740_000_000,
-			},
-		],
-	},
-	{
-		id: "gemma3-4b",
-		alias: "Gemma-3-4B",
-		label: "Gemma 3 4B (Q4_K_M)",
-		tier: "8gb_fallback",
-		llamaArgsProfile: "standard",
-		tags: ["compact", "4gb"],
-		minFreeVramMb: 3500,
-		minTotalVramMb: 4000,
-		minSystemRamGb: 8,
-		multimodal: false,
-		speculativeDflash: false,
-		numCtx: 8192,
-		summary: "Compact Gemma 3 4B Q4_K_M fallback for 4-8 GB GPUs or shared VRAM.",
-		artifacts: [
-			{
-				role: "model",
-				filename: "gemma-3-4b-it-Q4_K_M.gguf",
-				url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
-				expectedBytes: 2_489_757_856,
 			},
 		],
 	},
@@ -676,8 +658,8 @@ export function buildManagedLlamaServerArgs(
 		return args;
 	}
 
-	// "standard" profile (Gemma 4, Qwen3.5, Gemma 3, etc.)
-	args.push("-c", String(numCtx), "-fa", "on", "--jinja", "-ngl", "99");
+	// "standard" profile (Gemma 4, Qwen3.5, etc.)
+	args.push("-c", String(numCtx), "-fa", "on", "--jinja", "--fit", "on", "--fit-target", "512");
 	return args;
 }
 

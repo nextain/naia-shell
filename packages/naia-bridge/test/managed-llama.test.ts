@@ -30,7 +30,7 @@ import {
 	type LocalGpuInfo,
 	type SpawnLike,
 } from "../src/index.js";
-import { validateManagedCatalogDocument } from "../src/managed-llama-catalog.js";
+import { MANAGED_LOCAL_MODEL_CATALOG, validateManagedCatalogDocument } from "../src/managed-llama-catalog.js";
 import { parseArgs, startBridgeServerWithPortFallback } from "../bin/naia-bridge.mjs";
 
 const tempDirs: string[] = [];
@@ -83,17 +83,17 @@ class MockChildProcess extends EventEmitter {
 }
 
 describe("managed-llama-catalog", () => {
-	it("generates exact optimal argv for qwen4-35b-a3b-q4km, muse-glimmer-1.5-30b, and gemma3-4b", () => {
+	it("generates exact optimal argv for qwen4-35b-a3b-q4km, muse-glimmer-1.5-30b, and qwen35-4b-q4km (standard --fit on)", () => {
 		const qwen = getManagedModelSpec("qwen4-35b-a3b-q4km")!;
 		expect(qwen).toBeDefined();
 		const qwenArgs = buildManagedLlamaServerArgs(
 			qwen,
-			{ model: "/models/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf" },
+			{ model: "/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" },
 			{ port: 8080 },
 		);
 		expect(qwenArgs).toEqual([
 			"--model",
-			"/models/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
+			"/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
 			"--alias",
 			"Qwen4-35B-A3B",
 			"--host",
@@ -155,17 +155,17 @@ describe("managed-llama-catalog", () => {
 			"--jinja",
 		]);
 
-		const gemma = getManagedModelSpec("gemma3-4b")!;
-		const gemmaArgs = buildManagedLlamaServerArgs(
-			gemma,
-			{ model: "/models/gemma-3-4b-it-Q4_K_M.gguf" },
+		const qwen4b = getManagedModelSpec("qwen35-4b-q4km")!;
+		const qwen4bArgs = buildManagedLlamaServerArgs(
+			qwen4b,
+			{ model: "/models/Qwen3.5-4B-Q4_K_M.gguf" },
 			{ port: 8082, ctxOverride: 4096 },
 		);
-		expect(gemmaArgs).toEqual([
+		expect(qwen4bArgs).toEqual([
 			"--model",
-			"/models/gemma-3-4b-it-Q4_K_M.gguf",
+			"/models/Qwen3.5-4B-Q4_K_M.gguf",
 			"--alias",
-			"Gemma-3-4B",
+			"Qwen3.5-4B",
 			"--host",
 			"127.0.0.1",
 			"--port",
@@ -175,17 +175,49 @@ describe("managed-llama-catalog", () => {
 			"-fa",
 			"on",
 			"--jinja",
-			"-ngl",
-			"99",
+			"--fit",
+			"on",
+			"--fit-target",
+			"512",
 		]);
+		expect(qwen4bArgs).not.toContain("-ngl");
 
 		expect(() =>
 			buildManagedLlamaServerArgs(
-				gemma,
-				{ model: "/models/gemma-3-4b-it-Q4_K_M.gguf" },
+				qwen4b,
+				{ model: "/models/Qwen3.5-4B-Q4_K_M.gguf" },
 				{ host: "0.0.0.0", port: 8080 },
 			),
 		).toThrow(/non_loopback_bind_forbidden/);
+	});
+
+	it("curates 9 models with no gemma3-4b, zero fstory97 URLs, and official 2-shard unsloth Qwen4 Q4_K_M", () => {
+		expect(MANAGED_LOCAL_MODEL_CATALOG).toHaveLength(9);
+		expect(getManagedModelSpec("gemma3-4b")).toBeUndefined();
+		for (const spec of MANAGED_LOCAL_MODEL_CATALOG) {
+			for (const artifact of spec.artifacts) {
+				expect(artifact.url).not.toContain("fstory97");
+			}
+		}
+		const qwen4 = getManagedModelSpec("qwen4-35b-a3b-q4km")!;
+		expect(qwen4.label).toBe("Qwen4-35B-A3B (UD-Q4_K_M, 2-shard)");
+		expect(qwen4.artifacts).toEqual([
+			{
+				role: "model",
+				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+				expectedBytes: 23_664_328_800,
+			},
+			{
+				role: "model_shard",
+				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+				expectedBytes: 11_520_258_240,
+			},
+		]);
+		expect(getManagedModelSpec("qwen35-9b-q4km")?.minFreeVramMb).toBe(4800);
+		expect(getManagedModelSpec("gemma4-e4b-q4km")?.minFreeVramMb).toBe(4500);
+		expect(getManagedModelSpec("qwen35-4b-q4km")?.minFreeVramMb).toBe(3000);
 	});
 
 	it("rejects path traversal in artifact filenames and resolves llama.cpp release URLs", () => {
@@ -422,8 +454,9 @@ describe("managed-llama-manager", () => {
 
 		const binPath = path.join(runtimeDir, "llama-server");
 		await fsp.writeFile(binPath, "#!/bin/sh\n", { mode: 0o755 });
-		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
-		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"), "gguf");
 
 		const spawned: MockChildProcess[] = [];
 		const spawnEnvs: NodeJS.ProcessEnv[] = [];
@@ -488,9 +521,9 @@ describe("managed-llama-manager", () => {
 		const phases: string[] = [];
 		manager.subscribe((s) => phases.push(s.phase));
 
-		const s1 = await manager.startModel("gemma3-4b");
+		const s1 = await manager.startModel("qwen35-4b-q4km");
 		expect(s1.phase).toBe("ready");
-		expect(s1.activeModelId).toBe("gemma3-4b");
+		expect(s1.activeModelId).toBe("qwen35-4b-q4km");
 		expect(s1.endpoint).toBe("http://127.0.0.1:18080/v1");
 		expect(s1.gpuIndex).toBe(1);
 		expect(spawnEnvs[0]?.CUDA_VISIBLE_DEVICES).toBe("1");
@@ -529,16 +562,50 @@ describe("managed-llama-manager", () => {
 			fetchImpl: async () => new Response("booting", { status: 503 }),
 			allocatePort: async () => 18081,
 		});
-		await expect(crashingManager.startModel("gemma3-4b")).rejects.toMatchObject({
+		await expect(crashingManager.startModel("qwen35-4b-q4km")).rejects.toMatchObject({
 			code: "llama_server_exited",
 		});
 		expect(crashingManager.getStatus().phase).toBe("error");
 		expect(crashingManager.getStatus().recentLogs.some((l) => l.includes("CUDA out of memory"))).toBe(true);
 
+		// Test premature exit when selected GPU has memoryFreeMb < minFreeVramMb -> insufficient_vram
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-9B-Q4_K_M.gguf"), "gguf");
+		const lowVramGpu: LocalGpuInfo[] = [
+			{
+				index: 0,
+				name: "RTX 3050 4GB",
+				memoryTotalMb: 4096,
+				memoryFreeMb: 2048,
+				memoryFreeReported: true,
+				memoryUsedMb: 2048,
+				utilizationPct: 10,
+			},
+		];
+		const lowVramManager = createManagedLlamaManager({
+			homeDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			healthPollIntervalMs: 5,
+			healthTimeoutMs: 500,
+			detectGpus: async () => lowVramGpu,
+			spawnImpl: crashingSpawn,
+			fetchImpl: async () => new Response("booting", { status: 503 }),
+			allocatePort: async () => 18082,
+		});
+		await expect(lowVramManager.startModel("qwen35-9b-q4km", { gpuIndex: 0 })).rejects.toMatchObject({
+			code: "insufficient_vram",
+			message: expect.stringContaining("Insufficient GPU memory on GPU 0 (2.0 GB free, ~4.7 GB required for Qwen3.5-9B)"),
+		});
+		expect(lowVramManager.getStatus().phase).toBe("error");
+		expect(lowVramManager.getStatus().lastError?.code).toBe("insufficient_vram");
+		expect(lowVramManager.getStatus().recentLogs.some((l) => l.includes("CUDA out of memory"))).toBe(true);
+		await lowVramManager.dispose();
+
 		const catalog = await manager.getCatalogWithInstallStatus(gpus);
 		expect(catalog.recommendedTier).toBe("24gb_plus");
 		expect(catalog.recommendedModelId).toBe("qwen4-35b-a3b-q4km");
-		expect(catalog.models.find((c) => c.spec.id === "gemma3-4b")?.installed).toBe(true);
+		expect(catalog.models.find((c) => c.spec.id === "qwen35-4b-q4km")?.installed).toBe(true);
 		expect(catalog.models.find((c) => c.spec.id === "muse-glimmer-1.5-30b")?.installed).toBe(false);
 
 		await manager.dispose();
@@ -554,7 +621,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		await fsp.mkdir(modelsDir, { recursive: true });
 		await fsp.mkdir(runtimeDir, { recursive: true });
 		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
-		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), "gguf");
 
 		const manager = createManagedLlamaManager({
 			homeDir,
@@ -571,7 +638,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 			allocatePort: async () => 18090,
 		});
 
-		const startPromise = manager.startModel("gemma3-4b");
+		const startPromise = manager.startModel("qwen35-4b-q4km");
 		await new Promise((r) => setTimeout(r, 30));
 
 		const stopped = await manager.stopModel();
@@ -594,7 +661,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		const nestedBin = path.join(nestedBinDir, "llama-server");
 		await fsp.writeFile(nestedBin, "#!/bin/sh\n", { mode: 0o755 });
 		await fsp.writeFile(path.join(cudartDir, "libcudart.so.12"), "so");
-		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), "gguf");
 
 		const found = await discoverExistingLlamaServerBinary({
 			runtimeDir,
@@ -621,7 +688,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 			allocatePort: async () => 18091,
 		});
 
-		await manager.startModel("gemma3-4b");
+		await manager.startModel("qwen35-4b-q4km");
 		expect(capturedEnv?.LD_LIBRARY_PATH).toContain(nestedBinDir);
 		expect(capturedEnv?.LD_LIBRARY_PATH).toContain(runtimeDir);
 		expect(capturedEnv?.LD_LIBRARY_PATH).toContain(cudartDir);
@@ -866,7 +933,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		await fsp.mkdir(modelsDir, { recursive: true });
 		await fsp.mkdir(runtimeDir, { recursive: true });
 		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
-		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), "gguf");
 
 		const manager = createManagedLlamaManager({
 			stateDir,
@@ -890,7 +957,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 			fetchImpl: async (input) => {
 				const u = String(input);
 				if (u === "http://127.0.0.1:18093/v1/models") {
-					return new Response(JSON.stringify({ data: [{ id: "Gemma-3-4B" }] }), { status: 200 });
+					return new Response(JSON.stringify({ data: [{ id: "Qwen3.5-4B" }] }), { status: 200 });
 				}
 				return new Response("not found", { status: 404 });
 			},
@@ -905,7 +972,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		});
 		expect(catRes.status).toBe(200);
 		const catJson = (await catRes.json()) as { models: unknown[] };
-		expect(catJson.models.length).toBeGreaterThanOrEqual(10);
+		expect(catJson.models.length).toBe(9);
 
 		const badStart = await fetch(`${base}/v1/local-llm/managed/start`, {
 			method: "POST",
@@ -917,7 +984,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		const startRes = await fetch(`${base}/v1/local-llm/managed/start`, {
 			method: "POST",
 			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-			body: JSON.stringify({ modelId: "gemma3-4b" }),
+			body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
 		});
 		expect(startRes.status).toBe(202);
 
@@ -934,7 +1001,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		});
 		expect(modelsRes.status).toBe(200);
 		const modelsJson = (await modelsRes.json()) as { models: Array<{ id: string }> };
-		expect(modelsJson.models.some((m) => m.id === "Gemma-3-4B")).toBe(true);
+		expect(modelsJson.models.some((m) => m.id === "Qwen3.5-4B")).toBe(true);
 
 		const stopRes = await fetch(`${base}/v1/control/managed-llm/stop`, {
 			method: "POST",
@@ -1015,10 +1082,10 @@ describe("slice-2 managed-llama fixes & features", () => {
 		await fsp.mkdir(modelsDir, { recursive: true });
 		await fsp.mkdir(runtimeDir, { recursive: true });
 		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
-		const gemmaSpec = getManagedModelSpec("gemma3-4b")!;
-		const qwenSpec = getManagedModelSpec("qwen35-4b-q4km")!;
-		await fsp.writeFile(path.join(modelsDir, gemmaSpec.artifacts[0]!.filename), "gguf");
-		await fsp.writeFile(path.join(modelsDir, qwenSpec.artifacts[0]!.filename), "gguf");
+		const qwen4bSpec = getManagedModelSpec("qwen35-4b-q4km")!;
+		const qwen9bSpec = getManagedModelSpec("qwen35-9b-q4km")!;
+		await fsp.writeFile(path.join(modelsDir, qwen4bSpec.artifacts[0]!.filename), "gguf");
+		await fsp.writeFile(path.join(modelsDir, qwen9bSpec.artifacts[0]!.filename), "gguf");
 
 		let releaseDetect!: () => void;
 		const detectGate = new Promise<void>((resolve) => {
@@ -1055,12 +1122,12 @@ describe("slice-2 managed-llama fixes & features", () => {
 		const res1 = await fetch(`${base}/v1/control/managed-llm/start`, {
 			method: "POST",
 			headers: { "x-naia-control-token": controlToken, "Content-Type": "application/json" },
-			body: JSON.stringify({ modelId: "gemma3-4b" }),
+			body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
 		});
 		expect(res1.status).toBe(202);
 		const json1 = (await res1.json()) as { ok: boolean; status: { phase: string; activeModelId: string | null } };
 		expect(json1.status.phase).toBe("starting");
-		expect(json1.status.activeModelId).toBe("gemma3-4b");
+		expect(json1.status.activeModelId).toBe("qwen35-4b-q4km");
 
 		releaseDetect();
 		for (let i = 0; i < 40; i++) {
@@ -1073,7 +1140,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 		const res2 = await fetch(`${base}/v1/local-llm/managed/start`, {
 			method: "POST",
 			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-			body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
+			body: JSON.stringify({ modelId: "qwen35-9b-q4km" }),
 		});
 		expect(res2.status).toBe(202);
 		const json2 = (await res2.json()) as { ok: boolean; status: { phase: string } };
@@ -1084,7 +1151,7 @@ describe("slice-2 managed-llama fixes & features", () => {
 			await new Promise((r) => setTimeout(r, 10));
 		}
 		expect(manager.getStatus().phase).toBe("ready");
-		expect(manager.getStatus().activeModelId).toBe("qwen35-4b-q4km");
+		expect(manager.getStatus().activeModelId).toBe("qwen35-9b-q4km");
 
 		await server.close();
 	});
@@ -1585,14 +1652,14 @@ describe("managed-llama-downloader parallel HTTPS", () => {
 		});
 
 		try {
-			const status = await manager.startModel("gemma3-4b");
+			const status = await manager.startModel("qwen35-4b-q4km");
 			expect(status.phase).toBe("ready");
 			expect(seenMethods).toContain("HEAD");
 			expect(seenRanges.sort()).toEqual([
 				`bytes=0-${32 * 1024 * 1024 - 1}`,
 				`bytes=${32 * 1024 * 1024}-${totalBytes - 1}`,
 			]);
-			const downloadedPath = path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf");
+			const downloadedPath = path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf");
 			expect(fs.statSync(downloadedPath).size).toBe(totalBytes);
 		} finally {
 			await manager.dispose();
