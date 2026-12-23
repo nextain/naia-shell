@@ -546,7 +546,12 @@ async function main() {
 		process.stderr.write(
 			`naia-bridge v${BRIDGE_VERSION} listening on ${baseUrl}\n`,
 		);
-		process.stderr.write(`Dashboard URL: ${baseUrl}/ui\n`);
+		const startupBootstrapCode = !managed && typeof handle.mintStartupBootstrapCode === "function"
+			? handle.mintStartupBootstrapCode(10 * 60 * 1000)
+			: null;
+		process.stderr.write(
+			`Dashboard URL: ${baseUrl}/ui${startupBootstrapCode ? `#bootstrap=${startupBootstrapCode}` : ""}\n`,
+		);
 		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
 		if (!managed) {
 			process.stderr.write(`Connect URL: ${connectUrl}\n`);

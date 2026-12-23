@@ -75,6 +75,7 @@ it("opens a live daemon dashboard with a single-use bootstrap session", async ()
  const tokens = await readFile(path.join(dir, "tokens.css"), "utf8"); for (const value of ["210 40% 98%", "221 83% 53%", "222 47% 11%", "188 94% 43%", "16px", "17px", "18px", "44px", "48px", "52px", "14px", "28px", "3px", "90px", "30px"]) expect(tokens).toContain(value);
  expect(await readFile(path.join(dir, "app.css"), "utf8")).not.toMatch(/#[\da-f]{3,8}\b|\b(?:rgb|hsl)\(/i);
  const html = await readFile(path.join(dir, "index.html"), "utf8"); for (const value of ["/ui/tokens.css", "/ui/app.css", "/ui/app.js", "/ui/brand-logo.svg", "개요", "모델·음성", "기기·동기화", "설정·로그", "naia-bridge open"]) expect(html).toContain(value);
+ expect(html).toMatch(/<svg[^>]*class="brand-logo"[^>]*>[\s\S]*fill="currentColor"/);
  expect(await readFile(path.join(dir, "app.js"), "utf8")).toContain("history.replaceState");
 });
 

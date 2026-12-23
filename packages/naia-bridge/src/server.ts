@@ -37,6 +37,7 @@ import { OpfsSyncStore } from "./opfs-sync-store.js";
 import { OpfsSyncJournalCommitter } from "./opfs-sync-journal.js";
 import { createOpfsSyncRoutes } from "./opfs-sync-routes.js";
 import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
+import { ControlSessionManager } from "./control-auth.js";
 import { createUiAssetsHandler } from "./ui-assets.js";
 import {
 	BrowserCdpError,
@@ -109,7 +110,7 @@ import {
 	workspaceWriteBytesExclusive,
 } from "./workspace-fs.js";
 
-export const BRIDGE_VERSION = "2.0.0-dev.2";
+export const BRIDGE_VERSION = "2.0.0-dev.3";
 export const BRIDGE_CAPABILITIES = [
 	"web_search",
 	"web_fetch",
@@ -599,6 +600,7 @@ export interface BridgeServerHandle {
 	leaseManager?: LeaseManager;
 	pairingCode: string;
 	execAuditLog: ExecAuditEntry[];
+	mintStartupBootstrapCode?: (ttlMs?: number) => string;
 	getRuntimeConfig(): Readonly<RuntimeConfigSnapshot>;
 	updateRuntimeConfig(patch: Partial<RuntimeConfigSnapshot>): Readonly<RuntimeConfigSnapshot>;
 	drainAndClose(options?: { graceMs?: number; relayClient?: {
@@ -881,8 +883,11 @@ export async function createBridgeServer(
 
 	let actualPort = requestedPort;
 	const uiAssetsHandler = createUiAssetsHandler({ getBoundPort: () => actualPort });
-	const controlApi = options.controlToken || options.controlApiOptions ? createControlApiHandler({
+	const controlEnabled = Boolean(options.controlToken || options.controlApiOptions);
+	const controlSessions = controlEnabled ? (options.controlApiOptions?.sessions ?? new ControlSessionManager()) : undefined;
+	const controlApi = controlEnabled ? createControlApiHandler({
 		...options.controlApiOptions,
+		sessions: controlSessions,
 		managedLlama: options.controlApiOptions?.managedLlama ?? managedLlama,
 		controlToken: options.controlToken ?? options.controlApiOptions?.controlToken,
 		getBoundPort: () => actualPort,
@@ -4232,6 +4237,7 @@ export async function createBridgeServer(
 		leaseManager: options.leaseManager,
 		pairingCode,
 		execAuditLog,
+		...(controlSessions ? { mintStartupBootstrapCode: (ttlMs?: number) => controlSessions.mintBootstrapCode(ttlMs) } : {}),
 		getRuntimeConfig: () => runtimeConfig,
 		updateRuntimeConfig,
 		drainAndClose,

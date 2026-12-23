@@ -158,4 +158,21 @@ describe("loopback control API", () => {
   expect((await fetch(`http://127.0.0.1:${port}/v1/control/status`, { headers })).status).toBe(200);
  }, 20000);
  it("derives cookie lifetime from session TTL", () => { const sessions = new ControlSessionManager(() => 0, 12345); const session = sessions.exchangeBootstrapCode(sessions.mintBootstrapCode())!; expect(sessions.buildSetCookie(session)).toContain("Max-Age=12"); expect(session.expiresAt).toBe(12345); });
+ it("uses runningConfig.appUrl for /v1/control/pairing/rotate even when savedConfig is absent or prod", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-api-dev-appurl-")); dirs.push(dir);
+  const devRunning: BridgeConfigV1 = { ...config(), appUrl: "https://dev.naia.land/app" };
+  const h1 = await createBridgeServer({ stateDir: dir, port: 0, controlToken: "s", controlApiOptions: { runningConfig: devRunning } }); handles.push(h1);
+  const headers = { "x-naia-control-token": "s", "content-type": "application/json" };
+  const r1 = await fetch(`http://127.0.0.1:${h1.port}/v1/control/pairing/rotate`, { method: "POST", headers, body: JSON.stringify({ action: "rotate_code" }) });
+  expect(r1.status).toBe(200);
+  const b1 = (await r1.json()) as { connectUrl: string };
+  expect(b1.connectUrl).toMatch(/^https:\/\/dev\.naia\.land\/app#naia-bridge\?/);
+
+  const dir2 = await fs.mkdtemp(path.join(os.tmpdir(), "control-api-dev-appurl2-")); dirs.push(dir2);
+  const h2 = await createBridgeServer({ stateDir: dir2, port: 0, controlToken: "s", controlApiOptions: { config: config(), runningConfig: devRunning } }); handles.push(h2);
+  const r2 = await fetch(`http://127.0.0.1:${h2.port}/v1/control/pairing/rotate`, { method: "POST", headers, body: JSON.stringify({ action: "rotate_code" }) });
+  expect(r2.status).toBe(200);
+  const b2 = (await r2.json()) as { connectUrl: string };
+  expect(b2.connectUrl).toMatch(/^https:\/\/dev\.naia\.land\/app#naia-bridge\?/);
+ });
 });

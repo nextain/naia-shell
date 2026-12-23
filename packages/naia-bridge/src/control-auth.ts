@@ -11,10 +11,10 @@ export class ControlSessionManager {
 	private codes = new Map<string, number>();
 	private sessions = new Map<string, ControlSession>();
 	constructor(private readonly now: () => number = Date.now, private readonly sessionTtlMs = 12 * 60 * 60 * 1000) {}
-	mintBootstrapCode(): string {
+	mintBootstrapCode(ttlMs = 30_000): string {
 		for (const [code, expiry] of this.codes) if (expiry <= this.now()) this.codes.delete(code);
 		if (this.codes.size >= 16) throw Object.assign(new Error("bootstrap_limit"), { status: 429 });
-		const code = secret(); this.codes.set(code, this.now() + 30_000); return code;
+		const code = secret(); this.codes.set(code, this.now() + ttlMs); return code;
 	}
 	exchangeBootstrapCode(code: string): ControlSession | null {
 		const expiry = this.codes.get(code); this.codes.delete(code);

@@ -119,7 +119,7 @@ describe("naia-mcp real stdio process", () => {
 			clientInfo: { name: "test-client", version: "1.0.0" },
 		});
 		expect(initRes.error).toBeUndefined();
-		expect(initRes.result?.serverInfo).toEqual({ name: "naia-mcp", version: "0.2.0-dev.2" });
+		expect(initRes.result?.serverInfo).toEqual({ name: "naia-mcp", version: "0.2.0-dev.3" });
 		client1.notify("notifications/initialized");
 
 		const pingRes = await client1.request("ping");
