@@ -11,6 +11,8 @@ button { cursor: pointer; min-height: var(--naia-button-height); font-weight: 50
 button:hover:not(:disabled) { border-color: var(--naia-accent); }
 button:disabled { opacity: 0.6; cursor: not-allowed; }
 button.primary, a.connect-link { background: var(--naia-accent); border: 1px solid var(--naia-accent); color: var(--naia-accent-fg); font-weight: 600; }
+button.secondary { background: transparent; border: 1px solid var(--naia-border); color: var(--naia-muted); font-size: 13px; padding: 6px 12px; }
+button.secondary:hover:not(:disabled) { border-color: var(--naia-danger); color: var(--naia-danger); }
 a.connect-link { display: inline-flex; align-items: center; justify-content: center; min-height: var(--naia-button-height); padding: 8px 16px; border-radius: var(--naia-radius-control); text-decoration: none; margin: 4px; }
 nav button { min-height: var(--naia-tab-height); font-size: var(--naia-text-tab); white-space: nowrap; background: transparent; border-color: transparent; }
 button[aria-selected="true"] { background: var(--naia-accent); border-color: var(--naia-accent); color: var(--naia-accent-fg); font-weight: 600; }
@@ -22,6 +24,7 @@ article h3 { margin: 16px 0 8px; font-size: 15px; color: var(--naia-muted); }
 article p { white-space: pre-line; margin: 8px 0; }
 article button { margin: 4px; }
 .managed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid var(--naia-border); border-radius: var(--naia-radius-control); background: var(--naia-surface-2); margin: 8px 0; }
+.managed-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .progress-bar { width: 100%; height: 8px; border-radius: 999px; background: var(--naia-border); overflow: hidden; margin-top: 10px; }
 .progress-fill { height: 100%; width: 0%; background: var(--naia-accent); transition: width 0.2s ease; }
 #unauthenticated { padding: 20px; border-radius: var(--naia-radius-control); background: var(--naia-card); border: 1px solid var(--naia-border); box-shadow: var(--naia-shadow); }

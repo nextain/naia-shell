@@ -66,6 +66,7 @@ import {
 } from "./local-llm.js";
 import {
 	createManagedLlamaManager,
+	ManagedLlamaError,
 	type ManagedLlamaManager,
 } from "./managed-llama-manager.js";
 import type { TurnMemoryHooks } from "./hooks.js";
@@ -3306,6 +3307,40 @@ export async function createBridgeServer(
 		if (method === "POST" && pathname === "/v1/local-llm/managed/cancel") {
 			managedLlama.cancelDownload();
 			sendJson(res, 200, { ok: true, status: managedLlama.getStatus() });
+			return;
+		}
+
+		// POST /v1/local-llm/managed/delete
+		if (method === "POST" && pathname === "/v1/local-llm/managed/delete") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { ok: false, error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const modelId = typeof body.modelId === "string" ? body.modelId.trim() : "";
+			if (!modelId) {
+				sendJson(res, 400, {
+					ok: false,
+					error: "invalid_model_id",
+					message: "modelId must be a non-empty string",
+				});
+				return;
+			}
+			try {
+				const result = await managedLlama.deleteModel(modelId);
+				sendJson(res, 200, { ok: true, ...result });
+			} catch (err) {
+				if (err instanceof ManagedLlamaError) {
+					const statusCode =
+						err.status ??
+						(err.code === "unknown_model" ? 404 : err.code === "model_in_use" ? 409 : 400);
+					sendJson(res, statusCode, { ok: false, error: err.code, message: err.message });
+					return;
+				}
+				throw err;
+			}
 			return;
 		}
 

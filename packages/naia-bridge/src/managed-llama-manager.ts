@@ -89,13 +89,22 @@ export interface ManagedCatalogSnapshot {
 	models: ManagedCatalogModelStatus[];
 }
 
+export interface ManagedModelDeleteResult {
+	modelId: string;
+	deletedFiles: string[];
+	freedBytes: number;
+	status: ManagedLlamaStatus;
+}
+
 export class ManagedLlamaError extends Error {
 	readonly code: string;
+	readonly status?: number;
 
-	constructor(code: string, message: string) {
+	constructor(code: string, message: string, status?: number) {
 		super(message);
 		this.name = "ManagedLlamaError";
 		this.code = code;
+		this.status = status;
 	}
 }
 
@@ -226,6 +235,7 @@ export interface ManagedLlamaManagerOptions {
 export interface ManagedLlamaManager {
 	startModel(modelId: ManagedModelId | string, opts?: StartManagedModelOptions): Promise<ManagedLlamaStatus>;
 	stopModel(): Promise<ManagedLlamaStatus>;
+	deleteModel(modelId: string): Promise<ManagedModelDeleteResult>;
 	cancelDownload(): void;
 	getStatus(): ManagedLlamaStatus;
 	getModelSpec(modelId: string): ManagedLocalModelSpec | undefined;
@@ -888,6 +898,66 @@ export function createManagedLlamaManager(
 			return serialize(async () => {
 				await stopChildInternal();
 				return snapshot();
+			});
+		},
+		deleteModel(modelId) {
+			return serialize(async () => {
+				if (disposed) {
+					throw new ManagedLlamaError("manager_disposed", "ManagedLlamaManager has been disposed", 409);
+				}
+				const spec = getManagedModelSpec(modelId, catalogModels);
+				if (!spec) {
+					throw new ManagedLlamaError("unknown_model", `Unknown managed model: ${modelId}`, 404);
+				}
+				if (
+					status.activeModelId === modelId &&
+					(status.phase === "downloading" ||
+						status.phase === "starting" ||
+						status.phase === "ready" ||
+						status.phase === "stopping")
+				) {
+					throw new ManagedLlamaError(
+						"model_in_use",
+						"Stop the running or downloading model before deleting its files",
+						409,
+					);
+				}
+
+				const deletedFiles: string[] = [];
+				let freedBytes = 0;
+				const seen = new Set<string>();
+
+				for (const artifact of spec.artifacts) {
+					for (const candidateName of [artifact.filename, `${artifact.filename}.part`]) {
+						if (seen.has(candidateName)) continue;
+						seen.add(candidateName);
+
+						const targetPath = resolveSafeChildPath(modelsDir, candidateName);
+						let stat: fs.Stats;
+						try {
+							stat = await fsp.lstat(targetPath);
+						} catch (err) {
+							if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+							throw err;
+						}
+
+						if (stat.isSymbolicLink()) {
+							await fsp.unlink(targetPath);
+							deletedFiles.push(candidateName);
+						} else if (stat.isFile()) {
+							await fsp.unlink(targetPath);
+							freedBytes += stat.size;
+							deletedFiles.push(candidateName);
+						}
+					}
+				}
+
+				return {
+					modelId,
+					deletedFiles,
+					freedBytes,
+					status: snapshot(),
+				};
 			});
 		},
 		cancelDownload() {

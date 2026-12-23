@@ -9,7 +9,7 @@ import { detectLocalGpus, probeLocalVoiceEngine, recommendLocalModelsForGpus } f
 import { discoverLocalLlmProviders, matchRecommendedModelsAgainstProviders } from "./local-llm.js";
 import { validateModelName } from "./security.js";
 import { buildBridgeConnectUrl } from "./open-browser.js";
-import type { ManagedLlamaManager } from "./managed-llama-manager.js";
+import { ManagedLlamaError, type ManagedLlamaManager } from "./managed-llama-manager.js";
 import type { PairingStore } from "./pairing.js";
 import type { OpfsSyncStore } from "./opfs-sync-store.js";
 
@@ -166,6 +166,22 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
     if (!deps.managedLlama) return json(res, 503, { error: "managed_llm_not_configured" });
     deps.managedLlama.cancelDownload();
     return json(res, 200, { ok: true, status: deps.managedLlama.getStatus() });
+   }
+   if (route === "/v1/control/managed-llm/delete" && method === "POST") {
+    if (!deps.managedLlama) return json(res, 503, { ok: false, error: "managed_llm_not_configured" });
+    const input = await body(req);
+    const modelId = typeof input.modelId === "string" ? input.modelId.trim() : "";
+    if (!modelId) return json(res, 400, { ok: false, error: "invalid_model_id", message: "modelId must be a non-empty string" });
+    try {
+     const result = await deps.managedLlama.deleteModel(modelId);
+     return json(res, 200, { ok: true, ...result });
+    } catch (err) {
+     if (err instanceof ManagedLlamaError) {
+      const statusCode = err.status ?? (err.code === "unknown_model" ? 404 : err.code === "model_in_use" ? 409 : 400);
+      return json(res, statusCode, { ok: false, error: err.code, message: err.message });
+     }
+     throw err;
+    }
    }
    if (route === "/v1/control/models/recommended" && method === "GET") {
     if (!cache || url.searchParams.get("refresh") === "1" || Date.now() - cache.at >= 15000) { const [gpus, providers] = await Promise.all([detectLocalGpus(), discoverLocalLlmProviders()]); const recommendation = recommendLocalModelsForGpus(gpus); cache = { at: Date.now(), result: { ...recommendation, installStatus: matchRecommendedModelsAgainstProviders(recommendation.models, providers) } }; }

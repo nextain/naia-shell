@@ -87,7 +87,7 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 	{
 		id: "qwen4-35b-a3b-q4km",
 		alias: "Qwen4-35B-A3B",
-		label: "Qwen4-35B-A3B (UD-Q4_K_M, 2-shard)",
+		label: "Qwen4-35B-A3B (Q4_K_M)",
 		tier: "24gb_plus",
 		llamaArgsProfile: "qwen4_ple_cpu",
 		defaultForTier: true,
@@ -103,15 +103,9 @@ export const MANAGED_LOCAL_MODEL_CATALOG: readonly ManagedLocalModelSpec[] = [
 		artifacts: [
 			{
 				role: "model",
-				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
-				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
-				expectedBytes: 23_664_328_800,
-			},
-			{
-				role: "model_shard",
-				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
-				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
-				expectedBytes: 11_520_258_240,
+				filename: "Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
+				url: "https://huggingface.co/fstory97/Qwen4-35B-A3B-Unleashed-GGUF/resolve/main/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
+				expectedBytes: 36_007_915_232,
 			},
 		],
 	},

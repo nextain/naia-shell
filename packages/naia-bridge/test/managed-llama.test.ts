@@ -88,12 +88,12 @@ describe("managed-llama-catalog", () => {
 		expect(qwen).toBeDefined();
 		const qwenArgs = buildManagedLlamaServerArgs(
 			qwen,
-			{ model: "/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" },
+			{ model: "/models/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf" },
 			{ port: 8080 },
 		);
 		expect(qwenArgs).toEqual([
 			"--model",
-			"/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+			"/models/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
 			"--alias",
 			"Qwen4-35B-A3B",
 			"--host",
@@ -191,28 +191,17 @@ describe("managed-llama-catalog", () => {
 		).toThrow(/non_loopback_bind_forbidden/);
 	});
 
-	it("curates 9 models with no gemma3-4b, zero fstory97 URLs, and official 2-shard unsloth Qwen4 Q4_K_M", () => {
+	it("curates 9 models with no gemma3-4b and restores Korean-cleaned fstory97 Qwen4 Q4_K_M", () => {
 		expect(MANAGED_LOCAL_MODEL_CATALOG).toHaveLength(9);
 		expect(getManagedModelSpec("gemma3-4b")).toBeUndefined();
-		for (const spec of MANAGED_LOCAL_MODEL_CATALOG) {
-			for (const artifact of spec.artifacts) {
-				expect(artifact.url).not.toContain("fstory97");
-			}
-		}
 		const qwen4 = getManagedModelSpec("qwen4-35b-a3b-q4km")!;
-		expect(qwen4.label).toBe("Qwen4-35B-A3B (UD-Q4_K_M, 2-shard)");
+		expect(qwen4.label).toBe("Qwen4-35B-A3B (Q4_K_M)");
 		expect(qwen4.artifacts).toEqual([
 			{
 				role: "model",
-				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
-				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
-				expectedBytes: 23_664_328_800,
-			},
-			{
-				role: "model_shard",
-				filename: "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
-				url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
-				expectedBytes: 11_520_258_240,
+				filename: "Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
+				url: "https://huggingface.co/fstory97/Qwen4-35B-A3B-Unleashed-GGUF/resolve/main/Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf",
+				expectedBytes: 36_007_915_232,
 			},
 		]);
 		expect(getManagedModelSpec("qwen35-9b-q4km")?.minFreeVramMb).toBe(4800);
@@ -455,8 +444,7 @@ describe("managed-llama-manager", () => {
 		const binPath = path.join(runtimeDir, "llama-server");
 		await fsp.writeFile(binPath, "#!/bin/sh\n", { mode: 0o755 });
 		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), "gguf");
-		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"), "gguf");
-		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"), "gguf");
+		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf"), "gguf");
 
 		const spawned: MockChildProcess[] = [];
 		const spawnEnvs: NodeJS.ProcessEnv[] = [];
@@ -1870,5 +1858,253 @@ describe("managed-llama-downloader parallel HTTPS", () => {
 				statfsImpl: okStatfs,
 			}),
 		).rejects.toMatchObject({ code: "incomplete_download" });
+	});
+});
+
+describe("managed-llama-manager deleteModel & HTTP routes", () => {
+	it("deletes regular artifacts and .part files inside modelsDir, reports freedBytes, and updates catalog installed=false", async () => {
+		const homeDir = await makeTempDir("naia-del-basic-");
+		const stateDir = path.join(homeDir, ".naia");
+		const modelsDir = path.join(stateDir, "models");
+		await fsp.mkdir(modelsDir, { recursive: true });
+
+		const modelFile = path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf");
+		const partFile = path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf.part");
+		await fsp.writeFile(modelFile, Buffer.alloc(120, 0x11));
+		await fsp.writeFile(partFile, Buffer.alloc(35, 0x22));
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			homeDir,
+			detectGpus: async () => [],
+		});
+
+		const beforeCat = await manager.getCatalogWithInstallStatus([]);
+		expect(beforeCat.models.find((m) => m.spec.id === "qwen35-4b-q4km")?.installed).toBe(true);
+
+		const result = await manager.deleteModel("qwen35-4b-q4km");
+		expect(result.modelId).toBe("qwen35-4b-q4km");
+		expect(result.deletedFiles).toEqual(["Qwen3.5-4B-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M.gguf.part"]);
+		expect(result.freedBytes).toBe(155);
+		expect(result.status.phase).toBe("idle");
+		expect(fs.existsSync(modelFile)).toBe(false);
+		expect(fs.existsSync(partFile)).toBe(false);
+
+		const afterCat = await manager.getCatalogWithInstallStatus([]);
+		expect(afterCat.models.find((m) => m.spec.id === "qwen35-4b-q4km")?.installed).toBe(false);
+
+		await manager.dispose();
+	});
+
+	it("refuses deleteModel with 409 model_in_use when model is ready, starting, or downloading", async () => {
+		const homeDir = await makeTempDir("naia-del-inuse-");
+		const stateDir = path.join(homeDir, ".naia");
+		const modelsDir = path.join(stateDir, "models");
+		const runtimeDir = path.join(stateDir, "runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), "gguf");
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			runtimeDir,
+			homeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => [],
+			spawnImpl: () => new MockChildProcess(8010, true) as unknown as ChildProcess,
+			fetchImpl: async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+			allocatePort: async () => 18099,
+		});
+
+		await manager.startModel("qwen35-4b-q4km");
+		expect(manager.getStatus().phase).toBe("ready");
+
+		await expect(manager.deleteModel("qwen35-4b-q4km")).rejects.toMatchObject({
+			code: "model_in_use",
+			status: 409,
+		});
+		expect(fs.existsSync(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"))).toBe(true);
+
+		await manager.stopModel();
+		const deleted = await manager.deleteModel("qwen35-4b-q4km");
+		expect(deleted.deletedFiles).toEqual(["Qwen3.5-4B-Q4_K_M.gguf"]);
+
+		await manager.dispose();
+	});
+
+	it("rejects unknown_model (404) and path-traversal modelId", async () => {
+		const homeDir = await makeTempDir("naia-del-unknown-");
+		const manager = createManagedLlamaManager({
+			stateDir: path.join(homeDir, ".naia"),
+			homeDir,
+			detectGpus: async () => [],
+		});
+
+		await expect(manager.deleteModel("nonexistent-model")).rejects.toMatchObject({
+			code: "unknown_model",
+			status: 404,
+		});
+		await expect(manager.deleteModel("../../etc/passwd")).rejects.toMatchObject({
+			code: "unknown_model",
+			status: 404,
+		});
+
+		await manager.dispose();
+	});
+
+	it("unlinks symlink inside modelsDir with freedBytes=0 and leaves external target file untouched", async () => {
+		const homeDir = await makeTempDir("naia-del-symlink-");
+		const stateDir = path.join(homeDir, ".naia");
+		const modelsDir = path.join(stateDir, "models");
+		const externalDir = path.join(homeDir, "external-bench");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(externalDir, { recursive: true });
+
+		const externalTarget = path.join(externalDir, "Qwen3.5-4B-Q4_K_M.gguf");
+		const symlinkPath = path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf");
+		await fsp.writeFile(externalTarget, "keep-me-intact");
+		await fsp.symlink(externalTarget, symlinkPath);
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			homeDir,
+			detectGpus: async () => [],
+		});
+
+		const result = await manager.deleteModel("qwen35-4b-q4km");
+		expect(result.deletedFiles).toEqual(["Qwen3.5-4B-Q4_K_M.gguf"]);
+		expect(result.freedBytes).toBe(0);
+		expect(fs.existsSync(symlinkPath)).toBe(false);
+		expect(fs.existsSync(externalTarget)).toBe(true);
+		expect(fs.readFileSync(externalTarget, "utf8")).toBe("keep-me-intact");
+
+		await manager.dispose();
+	});
+
+	it("handles POST /v1/local-llm/managed/delete and POST /v1/control/managed-llm/delete (200, 400, 404, 409)", async () => {
+		const homeDir = await makeTempDir("naia-del-http-");
+		const stateDir = path.join(homeDir, ".naia");
+		const modelsDir = path.join(stateDir, "models");
+		const runtimeDir = path.join(stateDir, "runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-4B-Q4_K_M.gguf"), Buffer.alloc(64, 0xaa));
+		await fsp.writeFile(path.join(modelsDir, "Qwen3.5-9B-Q4_K_M.gguf"), Buffer.alloc(96, 0xbb));
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			runtimeDir,
+			homeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => [],
+			spawnImpl: () => new MockChildProcess(8020, true) as unknown as ChildProcess,
+			fetchImpl: async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+			allocatePort: async () => 18100,
+		});
+
+		const controlToken = "test-control-token-del";
+		const server = await createBridgeServer({
+			stateDir,
+			port: 0,
+			controlToken,
+			managedLlama: manager,
+		});
+		const base = `http://127.0.0.1:${server.port}`;
+		const { token } = await server.pairingStore.exchangeCode(server.pairingCode, "test-client");
+
+		try {
+			// 400 on invalid/empty modelId (both routes)
+			const badPaired = await fetch(`${base}/v1/local-llm/managed/delete`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "   " }),
+			});
+			expect(badPaired.status).toBe(400);
+			expect(await badPaired.json()).toMatchObject({ ok: false, error: "invalid_model_id" });
+
+			const badControl = await fetch(`${base}/v1/control/managed-llm/delete`, {
+				method: "POST",
+				headers: { "x-naia-control-token": controlToken, "Content-Type": "application/json" },
+				body: JSON.stringify({}),
+			});
+			expect(badControl.status).toBe(400);
+			expect(await badControl.json()).toMatchObject({ ok: false, error: "invalid_model_id" });
+
+			// 404 on unknown model (both routes)
+			const unkPaired = await fetch(`${base}/v1/local-llm/managed/delete`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "no-such-model" }),
+			});
+			expect(unkPaired.status).toBe(404);
+			expect(await unkPaired.json()).toMatchObject({ ok: false, error: "unknown_model" });
+
+			const unkControl = await fetch(`${base}/v1/control/managed-llm/delete`, {
+				method: "POST",
+				headers: { "x-naia-control-token": controlToken, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "../traversal" }),
+			});
+			expect(unkControl.status).toBe(404);
+			expect(await unkControl.json()).toMatchObject({ ok: false, error: "unknown_model" });
+
+			// Start qwen35-4b-q4km -> 409 model_in_use (both routes)
+			await manager.startModel("qwen35-4b-q4km");
+			const inUsePaired = await fetch(`${base}/v1/local-llm/managed/delete`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
+			});
+			expect(inUsePaired.status).toBe(409);
+			expect(await inUsePaired.json()).toMatchObject({ ok: false, error: "model_in_use" });
+
+			const inUseControl = await fetch(`${base}/v1/control/managed-llm/delete`, {
+				method: "POST",
+				headers: { "x-naia-control-token": controlToken, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
+			});
+			expect(inUseControl.status).toBe(409);
+			expect(await inUseControl.json()).toMatchObject({ ok: false, error: "model_in_use" });
+
+			// 200 delete non-active model via control route
+			const okControl = await fetch(`${base}/v1/control/managed-llm/delete`, {
+				method: "POST",
+				headers: { "x-naia-control-token": controlToken, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "qwen35-9b-q4km" }),
+			});
+			expect(okControl.status).toBe(200);
+			expect(await okControl.json()).toMatchObject({
+				ok: true,
+				modelId: "qwen35-9b-q4km",
+				deletedFiles: ["Qwen3.5-9B-Q4_K_M.gguf"],
+				freedBytes: 96,
+			});
+
+			// Stop active model, then 200 delete via paired route
+			await manager.stopModel();
+			const okPaired = await fetch(`${base}/v1/local-llm/managed/delete`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ modelId: "qwen35-4b-q4km" }),
+			});
+			expect(okPaired.status).toBe(200);
+			expect(await okPaired.json()).toMatchObject({
+				ok: true,
+				modelId: "qwen35-4b-q4km",
+				deletedFiles: ["Qwen3.5-4B-Q4_K_M.gguf"],
+				freedBytes: 64,
+			});
+		} finally {
+			await server.close();
+		}
 	});
 });

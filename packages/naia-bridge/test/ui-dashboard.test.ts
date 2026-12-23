@@ -160,3 +160,61 @@ it("polls managed-llm/status only on 2s ticks and starts polling immediately on 
  expect(clearedCount).toBeGreaterThanOrEqual(1);
  expect(pollCallback).toBeNull();
 });
+
+it("renders 삭제 button only for installed non-active models and calls managed-llm/delete on confirm", async () => {
+ const source = await readFile(path.resolve("ui/app.js"), "utf8");
+ const modelsFn = source.split("\n").find(line => line.startsWith("async function models()"))!;
+ const apiCalls: Array<{ route: string; method: string; data?: unknown }> = [];
+ const buttons: Array<{ label: string; className?: string; dataset: Record<string, string>; onclick: () => Promise<void> }> = [];
+ const makeNode = () => ({ append: () => {}, replaceChildren: () => {}, dataset: {} as Record<string, string>, disabled: false });
+
+ const context: Record<string, unknown> = {
+  status: { runningConfig: {} },
+  confirm: () => true,
+  card: () => makeNode(),
+  el: () => makeNode(),
+  button: (_parent: unknown, label: string, fn: () => Promise<void>) => {
+   const btn = { ...makeNode(), label, onclick: fn };
+   buttons.push(btn);
+   return btn;
+  },
+  showError: () => {},
+  render: async () => {},
+  patchConfig: async () => {},
+  api: async (route: string, method = "GET", data?: unknown) => {
+   apiCalls.push({ route, method, data });
+   if (route === "managed-llm/catalog") {
+    return {
+     status: 200,
+     json: async () => ({
+      recommendedTier: "8gb_fallback",
+      recommendedModelId: "qwen35-4b-q4km",
+      detectedGpus: [],
+      models: [
+       { spec: { id: "qwen35-4b-q4km", tier: "8gb_fallback", label: "Qwen3.5 4B (Q4_K_M)" }, installed: true, fitsGpu: true },
+       { spec: { id: "qwen35-9b-q4km", tier: "8gb_fallback", label: "Qwen3.5 9B (Q4_K_M)" }, installed: true, fitsGpu: true },
+       { spec: { id: "gemma4-e4b-q4km", tier: "8gb_fallback", label: "Gemma 4 E4B" }, installed: false, fitsGpu: true },
+      ],
+     }),
+    };
+   }
+   if (route === "managed-llm/status") {
+    return { status: 200, json: async () => ({ phase: "ready", activeModelId: "qwen35-4b-q4km" }) };
+   }
+   if (route === "managed-llm/delete") {
+    return { status: 200, json: async () => ({ ok: true, modelId: "qwen35-9b-q4km", deletedFiles: ["Qwen3.5-9B-Q4_K_M.gguf"], freedBytes: 123 }) };
+   }
+   return { status: 200, json: async () => ({ models: [], installStatus: [] }) };
+  },
+ };
+
+ await vm.runInNewContext(`${modelsFn}\nmodels()`, context);
+ const deleteButtons = buttons.filter(b => b.label === "삭제");
+ expect(deleteButtons).toHaveLength(1);
+ expect(deleteButtons[0].className).toBe("secondary");
+ expect(deleteButtons[0].dataset.trackId).toBe("bridge.models.managed_delete");
+
+ await deleteButtons[0].onclick();
+ expect(apiCalls.some(c => c.method === "POST" && c.route === "managed-llm/delete" && (c.data as { modelId?: string })?.modelId === "qwen35-9b-q4km")).toBe(true);
+ expect(apiCalls.filter(c => c.route === "managed-llm/catalog").length).toBeGreaterThanOrEqual(2);
+});
