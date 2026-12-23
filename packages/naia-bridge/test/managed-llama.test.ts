@@ -2107,4 +2107,83 @@ describe("managed-llama-manager deleteModel & HTTP routes", () => {
 			await server.close();
 		}
 	});
+
+	it("compensates running model VRAM in getCatalogWithInstallStatus so recommendedTier stays 24gb_plus and sibling 24GB models report fitsGpu=true while detectedGpus keeps raw memoryFreeMb", async () => {
+		const homeDir = await makeTempDir("naia-vram-comp-");
+		const stateDir = path.join(homeDir, ".naia");
+		const modelsDir = path.join(stateDir, "models");
+		const runtimeDir = path.join(stateDir, "runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+		await fsp.writeFile(path.join(modelsDir, "Qwen4-35B-A3B-Unleashed-Q4_K_M.gguf"), "gguf");
+
+		// Simulate live state: GPU 0 has 8300 MB free, GPU 1 (24576 MB total) has 2100 MB raw free while Qwen4-35B-A3B is running on GPU 1
+		let liveGpus: LocalGpuInfo[] = [
+			{
+				index: 0,
+				name: "RTX 3070",
+				memoryTotalMb: 8192,
+				memoryFreeMb: 8300,
+				memoryUsedMb: 0,
+				utilizationPct: 0,
+			},
+			{
+				index: 1,
+				name: "RTX 3090",
+				memoryTotalMb: 24576,
+				memoryFreeMb: 23500,
+				memoryUsedMb: 1076,
+				utilizationPct: 0,
+			},
+		];
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			runtimeDir,
+			homeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => liveGpus,
+			spawnImpl: () => new MockChildProcess(8020, true) as unknown as ChildProcess,
+			fetchImpl: async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+			allocatePort: async () => 18105,
+		});
+
+		await manager.startModel("qwen4-35b-a3b-q4km", { gpuIndex: 1 });
+		expect(manager.getStatus().phase).toBe("ready");
+		expect(manager.getStatus().gpuIndex).toBe(1);
+
+		// Now GPU 1 reports only 2100 MB raw free because Qwen4-35B-A3B is loaded
+		liveGpus = [
+			{
+				index: 0,
+				name: "RTX 3070",
+				memoryTotalMb: 8192,
+				memoryFreeMb: 8300,
+				memoryUsedMb: 0,
+				utilizationPct: 0,
+			},
+			{
+				index: 1,
+				name: "RTX 3090",
+				memoryTotalMb: 24576,
+				memoryFreeMb: 2100,
+				memoryUsedMb: 22476,
+				utilizationPct: 12,
+			},
+		];
+
+		const catalog = await manager.getCatalogWithInstallStatus();
+		// Raw detectedGpus must be preserved unchanged for live UI display
+		expect(catalog.detectedGpus[1]?.memoryFreeMb).toBe(2100);
+		// Compensated tier and fitsGpu must reflect that stopping the running model frees its VRAM
+		expect(catalog.recommendedTier).toBe("24gb_plus");
+		expect(catalog.models.find((m) => m.spec.id === "qwen4-35b-a3b-q4km")?.fitsGpu).toBe(true);
+		expect(catalog.models.find((m) => m.spec.id === "muse-glimmer-1.5-30b")?.fitsGpu).toBe(true);
+
+		await manager.dispose();
+	});
 });

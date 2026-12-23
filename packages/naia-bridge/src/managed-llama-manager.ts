@@ -1058,8 +1058,46 @@ export function createManagedLlamaManager(
 		},
 		async getCatalogWithInstallStatus(gpusArg) {
 			const detectedGpus = gpusArg ? [...gpusArg] : await detectGpusFn();
+			let effectiveGpus: LocalGpuInfo[] = detectedGpus;
+			if (
+				status.activeModelId &&
+				(status.phase === "ready" || status.phase === "starting" || status.phase === "stopping")
+			) {
+				const activeSpec = getManagedModelSpec(status.activeModelId, catalogModels);
+				if (activeSpec && detectedGpus.length > 0) {
+					let targetGpuIndex: number;
+					if (typeof status.gpuIndex === "number") {
+						targetGpuIndex = status.gpuIndex;
+					} else if (detectedGpus.length === 1) {
+						targetGpuIndex = detectedGpus[0]!.index;
+					} else {
+						let highestUsedGpu = detectedGpus[0]!;
+						for (const gpu of detectedGpus) {
+							if (gpu.memoryUsedMb > highestUsedGpu.memoryUsedMb) {
+								highestUsedGpu = gpu;
+							}
+						}
+						targetGpuIndex = highestUsedGpu.index;
+					}
+
+					effectiveGpus = detectedGpus.map((gpu) => {
+						if (
+							gpu.index === targetGpuIndex &&
+							gpu.memoryFreeReported !== false &&
+							Number.isFinite(gpu.memoryFreeMb)
+						) {
+							return {
+								...gpu,
+								memoryFreeMb: Math.min(gpu.memoryTotalMb, gpu.memoryFreeMb + activeSpec.minFreeVramMb),
+							};
+						}
+						return gpu;
+					});
+				}
+			}
+
 			const { recommendedTier, recommendedModelId } = recommendTierAndModelForGpus(
-				detectedGpus,
+				effectiveGpus,
 				catalogModels,
 			);
 			const models = catalogModels.map((spec) => {
@@ -1099,7 +1137,7 @@ export function createManagedLlamaManager(
 				let fitsGpu = true;
 				let gpuWarning: string | null = null;
 				try {
-					const sel = selectBestGpuForModel(detectedGpus, spec);
+					const sel = selectBestGpuForModel(effectiveGpus, spec);
 					gpuWarning = sel.warning;
 				} catch (err) {
 					fitsGpu = false;

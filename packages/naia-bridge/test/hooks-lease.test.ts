@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTurnMemoryHooks, type MemoryStoreLike } from "../src/hooks.js";
+import { createFileMemoryStore, createTurnMemoryHooks, type MemoryStoreLike } from "../src/hooks.js";
 import { LeaseManager } from "../src/lease.js";
 import { createBridgeServer } from "../src/server.js";
 
@@ -113,6 +113,67 @@ describe("TurnMemoryHooks (PRD §5.1)", () => {
 		expect(memStore.records[0].namespace).toBe("personal");
 		expect(memStore.records[0].content).not.toContain("liveFakeSecret");
 		expect(memStore.records[0].content).toContain("[REDACTED]");
+	});
+
+	it("afterTurn skips model-identity Q&A (Korean and English) while still saving explicit user preferences", async () => {
+		const memStore = createInMemoryStore();
+		const hooks = createTurnMemoryHooks({
+			memoryStore: memStore,
+			defaultNamespace: "personal",
+		});
+
+		const koSkipped = await hooks.afterTurn({
+			userText: "넌 무슨 모델이야 ?",
+			assistantText: "저는 **Qwen**입니다. 알리바바 그룹에서 개발한 대규모 언어 모델이에요.",
+		});
+		expect(koSkipped).toBeNull();
+		expect(memStore.records).toHaveLength(0);
+
+		const enSkipped = await hooks.afterTurn({
+			userText: "What model are you?",
+			assistantText: "I am Qwen, a large language model created by Alibaba.",
+		});
+		expect(enSkipped).toBeNull();
+		expect(memStore.records).toHaveLength(0);
+
+		const saved = await hooks.afterTurn({
+			userText: "앞으로 한국어로 답해줘. 선호: 간결한 답변",
+			assistantText: "네, 앞으로 간결하게 한국어로 답변하겠습니다.",
+		});
+		expect(saved).not.toBeNull();
+		expect(memStore.records).toHaveLength(1);
+		expect(memStore.records[0].content).toContain("선호: 간결한 답변");
+	});
+
+	it("beforeTurn filters out legacy poisoned auto-turn model-identity records from memory/personal.json while preserving legitimate memories", async () => {
+		const stateDir = await makeTempDir();
+		const fileStore = createFileMemoryStore({ stateDir, defaultNamespace: "personal" });
+
+		await fileStore.saveMemory({
+			namespace: "personal",
+			content: "Q: 넌 무슨 모델이야 ? / A: 저는 **Qwen**입니다. 알리바바 그룹에서 개발한 대규모 언어 모델이에요.",
+			tags: ["auto-turn"],
+		});
+		await fileStore.saveMemory({
+			namespace: "personal",
+			content: "선호: 간결한 답변",
+			tags: ["auto-turn"],
+		});
+
+		const hooks = createTurnMemoryHooks({
+			memoryStore: fileStore,
+			defaultNamespace: "personal",
+		});
+
+		const result = await hooks.beforeTurn({
+			messages: [{ role: "user", content: "넌 무슨 모델이야? 간결한 답변 부탁해" }],
+		});
+
+		expect(result.injectedBlock).not.toBeNull();
+		expect(result.injectedBlock).toContain("[naia-memory]");
+		expect(result.injectedBlock).toContain("선호: 간결한 답변");
+		expect(result.injectedBlock).not.toContain("Qwen");
+		expect(result.injectedBlock).not.toContain("알리바바");
 	});
 });
 
