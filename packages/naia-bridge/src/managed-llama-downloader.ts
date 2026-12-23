@@ -326,7 +326,12 @@ export async function downloadFileResumable(
 
 	if (totalBytes !== null) {
 		const remaining = Math.max(0, totalBytes - startOffset);
-		await checkFreeDiskSpace(destDir, remaining, statfsImpl);
+		try {
+			await checkFreeDiskSpace(destDir, remaining, statfsImpl);
+		} catch (err) {
+			await response.body?.cancel().catch(() => {});
+			throw err;
+		}
 	}
 
 	if (!response.body) {

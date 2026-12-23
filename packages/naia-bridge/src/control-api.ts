@@ -9,6 +9,7 @@ import { detectLocalGpus, probeLocalVoiceEngine, recommendLocalModelsForGpus } f
 import { discoverLocalLlmProviders, matchRecommendedModelsAgainstProviders } from "./local-llm.js";
 import { validateModelName } from "./security.js";
 import { buildBridgeConnectUrl } from "./open-browser.js";
+import type { ManagedLlamaManager } from "./managed-llama-manager.js";
 import type { PairingStore } from "./pairing.js";
 import type { OpfsSyncStore } from "./opfs-sync-store.js";
 
@@ -29,6 +30,7 @@ export interface ControlApiOptions {
  getRelayClient?: () => { reconnectNow(): void; getState?(): unknown; updatePairingCode?(code: string): void; getMasterLeaseStatus?(): { masterEpoch: number } | null; assertActiveMasterLease?(): void } | null | undefined;
  shutdown?: (options: { graceMs: number; restart: boolean }) => void | Promise<void>;
  onRebind?: (host: string, port: number) => void | Promise<void>;
+ managedLlama?: ManagedLlamaManager;
 }
 export interface ControlApiDependencies extends ControlApiOptions {
  getOpfsSyncSnapshot?: () => ReturnType<OpfsSyncStore["getSyncStatusSnapshot"]> | null;
@@ -98,7 +100,7 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
    if (route === "/v1/control/status" && method === "GET") {
     const runtime = deps.getRuntimeConfig();
     const [gpus, voice, serviceStatus, extensionStatuses] = await Promise.all([detectLocalGpus(), probeLocalVoiceEngine({ voiceBaseUrl: runtime.localVoiceBaseUrl, allowLanVoice: runtime.allowLanVoice }), service.status(), extensions.getAllStatuses()]);
-    const snapshot = redactSecrets({ instanceId, pid: process.pid, version: deps.version ?? "0.1.3", uptimeMs: Date.now() - started, mode: deps.mode ?? "foreground", runningConfig: currentRunning(), savedConfig: saved ?? null, configDrift: computeConfigDrift(currentRunning(), saved ?? {}, deps.runningOverrides), relay: deps.getRelayClient?.()?.getState?.() ?? null, hardware: { gpus, voice }, activeTurns: deps.activeTurns(), pendingApprovals: deps.pendingApprovals(), skillRelay: null, opfsSync: await deps.getOpfsSyncSnapshot?.() ?? null, service: serviceStatus, extensions: extensionStatuses }) as Record<string, unknown>;
+    const snapshot = redactSecrets({ instanceId, pid: process.pid, version: deps.version ?? "0.1.3", uptimeMs: Date.now() - started, mode: deps.mode ?? "foreground", runningConfig: currentRunning(), savedConfig: saved ?? null, configDrift: computeConfigDrift(currentRunning(), saved ?? {}, deps.runningOverrides), relay: deps.getRelayClient?.()?.getState?.() ?? null, hardware: { gpus, voice }, managedLlm: deps.managedLlama?.getStatus() ?? null, activeTurns: deps.activeTurns(), pendingApprovals: deps.pendingApprovals(), skillRelay: null, opfsSync: await deps.getOpfsSyncSnapshot?.() ?? null, service: serviceStatus, extensions: extensionStatuses }) as Record<string, unknown>;
     snapshot.connectedDevices = deps.pairingStore.listDevices();
     return json(res, 200, snapshot);
    }
@@ -129,6 +131,41 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
      const rebound = binding ? listenerFields : [];
      const newEtag = etag(); res.setHeader("ETag", newEtag); return json(res, 200, { hotReloaded: hot, reconnected: [], rebound, restartRequired: keys.filter(k => !hot.includes(k) && !rebound.includes(k)), config: redactSecrets(next), etag: newEtag });
     });
+   }
+   if (route === "/v1/control/managed-llm/status" && method === "GET") {
+    if (!deps.managedLlama) return json(res, 503, { error: "managed_llm_not_configured" });
+    return json(res, 200, deps.managedLlama.getStatus());
+   }
+   if (route === "/v1/control/managed-llm/catalog" && method === "GET") {
+    if (!deps.managedLlama) return json(res, 503, { error: "managed_llm_not_configured" });
+    if (url.searchParams.get("refresh") === "1") await deps.managedLlama.refreshCatalog();
+    return json(res, 200, await deps.managedLlama.getCatalogWithInstallStatus());
+   }
+   if (route === "/v1/control/managed-llm/start" && method === "POST") {
+    if (!deps.managedLlama) return json(res, 503, { error: "managed_llm_not_configured" });
+    const input = await body(req);
+    const modelId = typeof input.modelId === "string" ? input.modelId.trim() : "";
+    if (!modelId || !deps.managedLlama.getModelSpec(modelId)) return json(res, 400, { error: "unknown_model" });
+    const gpuIndex = input.gpuIndex;
+    if (gpuIndex !== undefined && (typeof gpuIndex !== "number" || !Number.isInteger(gpuIndex) || gpuIndex < 0)) return json(res, 400, { error: "invalid_gpu_index" });
+    const ctxOverride = input.ctxOverride;
+    if (ctxOverride !== undefined && (typeof ctxOverride !== "number" || !Number.isInteger(ctxOverride) || ctxOverride < 512)) return json(res, 400, { error: "invalid_ctx_override" });
+    const current = deps.managedLlama.getStatus();
+    if (current.phase === "ready" && current.activeModelId === modelId && (gpuIndex === undefined || current.gpuIndex === gpuIndex)) {
+     return json(res, 200, { ok: true, status: current });
+    }
+    void deps.managedLlama.startModel(modelId, { gpuIndex, ctxOverride }).catch(() => {});
+    return json(res, 202, { ok: true, status: deps.managedLlama.getStatus() });
+   }
+   if (route === "/v1/control/managed-llm/stop" && method === "POST") {
+    if (!deps.managedLlama) return json(res, 503, { error: "managed_llm_not_configured" });
+    const status = await deps.managedLlama.stopModel();
+    return json(res, 200, { ok: true, status });
+   }
+   if (route === "/v1/control/managed-llm/cancel" && method === "POST") {
+    if (!deps.managedLlama) return json(res, 503, { error: "managed_llm_not_configured" });
+    deps.managedLlama.cancelDownload();
+    return json(res, 200, { ok: true, status: deps.managedLlama.getStatus() });
    }
    if (route === "/v1/control/models/recommended" && method === "GET") {
     if (!cache || url.searchParams.get("refresh") === "1" || Date.now() - cache.at >= 15000) { const [gpus, providers] = await Promise.all([detectLocalGpus(), discoverLocalLlmProviders()]); const recommendation = recommendLocalModelsForGpus(gpus); cache = { at: Date.now(), result: { ...recommendation, installStatus: matchRecommendedModelsAgainstProviders(recommendation.models, providers) } }; }

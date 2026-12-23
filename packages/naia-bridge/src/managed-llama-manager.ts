@@ -8,6 +8,8 @@ import { redactSecretString } from "./audit-log.js";
 import { detectLocalGpus, type LocalGpuInfo } from "./local-hardware.js";
 import {
 	buildManagedLlamaServerArgs,
+	BUILTIN_CATALOG_UPDATED_AT,
+	BUILTIN_CATALOG_VERSION,
 	discoverExistingLlamaServerBinary,
 	discoverExistingModelFile,
 	getManagedModelSpec,
@@ -15,8 +17,12 @@ import {
 	type ManagedLocalModelSpec,
 	type ManagedLlamaServerResolvedPaths,
 	type ManagedModelId,
+	type ManagedModelTier,
+	recommendTierAndModelForGpus,
 	resolveLlamaCppAssetUrls,
 	resolveSafeChildPath,
+	validateCatalogUrl,
+	validateManagedCatalogDocument,
 } from "./managed-llama-catalog.js";
 import {
 	downloadFileResumable,
@@ -59,6 +65,27 @@ export interface ManagedCatalogModelStatus {
 	totalBytesOnDisk: number;
 	fitsGpu: boolean;
 	gpuWarning: string | null;
+}
+
+export type ManagedCatalogSource = "remote" | "cache" | "builtin";
+
+export interface ManagedCatalogRefreshResult {
+	source: ManagedCatalogSource;
+	catalogVersion: string;
+	updatedAt: string;
+	modelCount: number;
+	error?: string;
+}
+
+export interface ManagedCatalogSnapshot {
+	catalogVersion: string;
+	catalogSource: ManagedCatalogSource;
+	updatedAt: string;
+	catalogUrl: string | null;
+	detectedGpus: LocalGpuInfo[];
+	recommendedTier: ManagedModelTier;
+	recommendedModelId: string | null;
+	models: ManagedCatalogModelStatus[];
 }
 
 export class ManagedLlamaError extends Error {
@@ -169,6 +196,9 @@ export interface StartManagedModelOptions {
 }
 
 export interface ManagedLlamaManagerOptions {
+	stateDir?: string;
+	catalogPath?: string;
+	catalogUrl?: string;
 	modelsDir?: string;
 	runtimeDir?: string;
 	homeDir?: string;
@@ -196,7 +226,9 @@ export interface ManagedLlamaManager {
 	stopModel(): Promise<ManagedLlamaStatus>;
 	cancelDownload(): void;
 	getStatus(): ManagedLlamaStatus;
-	getCatalogWithInstallStatus(gpus?: readonly LocalGpuInfo[]): Promise<ManagedCatalogModelStatus[]>;
+	getModelSpec(modelId: string): ManagedLocalModelSpec | undefined;
+	refreshCatalog(): Promise<ManagedCatalogRefreshResult>;
+	getCatalogWithInstallStatus(gpus?: readonly LocalGpuInfo[]): Promise<ManagedCatalogSnapshot>;
 	subscribe(listener: (status: ManagedLlamaStatus) => void): () => void;
 	dispose(): Promise<void>;
 }
@@ -205,6 +237,47 @@ const DEFAULT_HEALTH_TIMEOUT_MS = 120_000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 const DEFAULT_STOP_GRACE_MS = 5_000;
 const DEFAULT_MAX_LOG_LINES = 100;
+const MAX_CATALOG_BYTES = 256 * 1024;
+const CATALOG_FETCH_TIMEOUT_MS = 10_000;
+const MAX_CATALOG_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isSharedLibFilename(name: string, platform: NodeJS.Platform): boolean {
+	const lower = name.toLowerCase();
+	if (platform === "win32") return lower.endsWith(".dll");
+	if (platform === "darwin") return lower.endsWith(".dylib");
+	return lower.endsWith(".so") || lower.includes(".so.");
+}
+
+export function collectSharedLibraryDirs(
+	binaryPath: string,
+	runtimeDir: string,
+	platform: NodeJS.Platform = process.platform,
+): string[] {
+	const resolvedBinDir = path.dirname(path.resolve(binaryPath));
+	const resolvedRuntimeDir = path.resolve(runtimeDir);
+	const dirs = new Set<string>([resolvedBinDir, resolvedRuntimeDir]);
+
+	try {
+		const entries = fs.readdirSync(resolvedRuntimeDir, { withFileTypes: true });
+		for (const entry of entries) {
+			if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+			const subDir = path.join(resolvedRuntimeDir, entry.name);
+			try {
+				const files = fs.readdirSync(subDir, { withFileTypes: true });
+				if (files.some((f) => f.isFile() && isSharedLibFilename(f.name, platform))) {
+					dirs.add(subDir);
+				}
+			} catch {
+				// ignore unreadable subdir
+			}
+		}
+	} catch {
+		// runtimeDir may not exist in mocked tests
+	}
+
+	return [...dirs];
+}
 
 function defaultGetFileSize(filePath: string): number {
 	try {
@@ -219,6 +292,9 @@ export function createManagedLlamaManager(
 	options: ManagedLlamaManagerOptions = {},
 ): ManagedLlamaManager {
 	const homeDir = options.homeDir ?? os.homedir();
+	const stateDir = options.stateDir ?? path.join(homeDir, ".naia");
+	const catalogPath = options.catalogPath ?? path.join(stateDir, "managed-llm-catalog.json");
+	const catalogUrl = (options.catalogUrl ?? options.env?.NAIA_BRIDGE_CATALOG_URL ?? "").trim() || null;
 	const modelsDir = options.modelsDir ?? path.join(homeDir, ".naia", "models");
 	const runtimeDir = options.runtimeDir ?? path.join(homeDir, ".naia", "llama-runtime");
 	const preferredPortDefault = options.preferredPort ?? 8080;
@@ -260,6 +336,29 @@ export function createManagedLlamaManager(
 	let disposed = false;
 	let transitionQueue: Promise<void> = Promise.resolve();
 	const listeners = new Set<(snapshot: ManagedLlamaStatus) => void>();
+
+	let catalogModels: readonly ManagedLocalModelSpec[] = MANAGED_LOCAL_MODEL_CATALOG;
+	let catalogVersion = BUILTIN_CATALOG_VERSION;
+	let catalogUpdatedAt = BUILTIN_CATALOG_UPDATED_AT;
+	let catalogSource: ManagedCatalogSource = "builtin";
+	let cacheLoaded = false;
+
+	const loadCachedCatalogOnce = () => {
+		if (cacheLoaded) return;
+		cacheLoaded = true;
+		try {
+			const rawText = fs.readFileSync(catalogPath, "utf8");
+			if (Buffer.byteLength(rawText, "utf8") > MAX_CATALOG_BYTES) return;
+			const parsed = validateManagedCatalogDocument(JSON.parse(rawText));
+			catalogModels = parsed.models;
+			catalogVersion = parsed.catalogVersion;
+			catalogUpdatedAt = parsed.updatedAt;
+			catalogSource = "cache";
+		} catch {
+			// Fall back to built-in catalog when cache is missing or invalid
+		}
+	};
+	loadCachedCatalogOnce();
 
 	const snapshot = (): ManagedLlamaStatus => ({
 		...status,
@@ -309,6 +408,7 @@ export function createManagedLlamaManager(
 			status.gpuIndex = null;
 			status.pid = null;
 			status.downloadProgress = null;
+			status.lastError = null;
 			emit();
 			return;
 		}
@@ -356,6 +456,7 @@ export function createManagedLlamaManager(
 		status.gpuIndex = null;
 		status.pid = null;
 		status.downloadProgress = null;
+		status.lastError = null;
 		emit();
 	};
 
@@ -426,7 +527,9 @@ export function createManagedLlamaManager(
 				isFile: options.isModelFile,
 			});
 			if (existing) {
+				if (artifact.role !== "model_shard") {
 				resolved[artifact.role] = existing;
+			}
 				continue;
 			}
 
@@ -447,7 +550,9 @@ export function createManagedLlamaManager(
 					emit();
 				},
 			});
-			resolved[artifact.role] = destPath;
+			if (artifact.role !== "model_shard") {
+				resolved[artifact.role] = destPath;
+			}
 		}
 
 		if (!resolved.model) {
@@ -511,7 +616,7 @@ export function createManagedLlamaManager(
 		if (disposed) {
 			throw new ManagedLlamaError("manager_disposed", "ManagedLlamaManager has been disposed");
 		}
-		const spec = getManagedModelSpec(modelId);
+		const spec = getManagedModelSpec(modelId, catalogModels);
 		if (!spec) {
 			throw new ManagedLlamaError("unknown_model", `Unknown managed model: ${modelId}`);
 		}
@@ -560,11 +665,19 @@ export function createManagedLlamaManager(
 			if (selectedGpu !== null) {
 				spawnEnv.CUDA_VISIBLE_DEVICES = String(selectedGpu.index);
 			}
+			const libDirs = collectSharedLibraryDirs(binaryPath, runtimeDir, platform);
 			if (platform === "linux") {
-				const binDir = path.dirname(binaryPath);
 				spawnEnv.LD_LIBRARY_PATH = spawnEnv.LD_LIBRARY_PATH
-					? `${binDir}:${spawnEnv.LD_LIBRARY_PATH}`
-					: binDir;
+					? `${libDirs.join(":")}:${spawnEnv.LD_LIBRARY_PATH}`
+					: libDirs.join(":");
+			} else if (platform === "darwin") {
+				spawnEnv.DYLD_LIBRARY_PATH = spawnEnv.DYLD_LIBRARY_PATH
+					? `${libDirs.join(":")}:${spawnEnv.DYLD_LIBRARY_PATH}`
+					: libDirs.join(":");
+			} else if (platform === "win32") {
+				spawnEnv.PATH = spawnEnv.PATH
+					? `${libDirs.join(";")};${spawnEnv.PATH}`
+					: libDirs.join(";");
 			}
 
 			const child = spawnImpl(binaryPath, args, {
@@ -648,8 +761,8 @@ export function createManagedLlamaManager(
 			return serialize(() => startModelInternal(modelId, opts));
 		},
 		stopModel() {
+			activeAbortController?.abort();
 			return serialize(async () => {
-				activeAbortController?.abort();
 				await stopChildInternal();
 				return snapshot();
 			});
@@ -660,9 +773,103 @@ export function createManagedLlamaManager(
 		getStatus() {
 			return snapshot();
 		},
+		getModelSpec(modelId) {
+			return getManagedModelSpec(modelId, catalogModels);
+		},
+		async refreshCatalog() {
+			if (!catalogUrl) {
+				return {
+					source: catalogSource,
+					catalogVersion,
+					updatedAt: catalogUpdatedAt,
+					modelCount: catalogModels.length,
+				};
+			}
+
+			try {
+				let currentUrl = validateCatalogUrl(catalogUrl).toString();
+				const timeoutSignal = AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS);
+				let response: Response | undefined;
+
+				for (let hop = 0; hop <= MAX_CATALOG_REDIRECTS; hop++) {
+					const res = await fetchImpl(currentUrl, {
+						method: "GET",
+						headers: { Accept: "application/json" },
+						redirect: "manual",
+						signal: timeoutSignal,
+					});
+					if (REDIRECT_STATUSES.has(res.status)) {
+						try {
+							await res.body?.cancel();
+						} catch {
+							// ignore
+						}
+						const loc = res.headers.get("location");
+						if (!loc) {
+							throw new Error(`Catalog redirect (${res.status}) missing Location`);
+						}
+						currentUrl = validateCatalogUrl(new URL(loc, currentUrl).toString()).toString();
+						continue;
+					}
+					response = res;
+					break;
+				}
+
+				if (!response) {
+					throw new Error("Exceeded maximum catalog redirects");
+				}
+				if (!response.ok) {
+					try {
+						await response.body?.cancel();
+					} catch {
+						// ignore
+					}
+					throw new Error(`Catalog fetch failed with HTTP ${response.status}`);
+				}
+
+				const text = await response.text();
+				if (Buffer.byteLength(text, "utf8") > MAX_CATALOG_BYTES) {
+					throw new Error(`Catalog exceeds maximum size (${MAX_CATALOG_BYTES} bytes)`);
+				}
+				const doc = validateManagedCatalogDocument(JSON.parse(text));
+
+				await fsp.mkdir(path.dirname(catalogPath), { recursive: true });
+				const tmpPath = `${catalogPath}.${process.pid}.${Date.now()}.tmp`;
+				await fsp.writeFile(tmpPath, JSON.stringify(doc, null, 2), {
+					encoding: "utf8",
+					mode: 0o600,
+				});
+				await fsp.rename(tmpPath, catalogPath);
+
+				catalogModels = doc.models;
+				catalogVersion = doc.catalogVersion;
+				catalogUpdatedAt = doc.updatedAt;
+				catalogSource = "remote";
+
+				return {
+					source: catalogSource,
+					catalogVersion,
+					updatedAt: catalogUpdatedAt,
+					modelCount: catalogModels.length,
+				};
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				return {
+					source: catalogSource,
+					catalogVersion,
+					updatedAt: catalogUpdatedAt,
+					modelCount: catalogModels.length,
+					error: redactSecretString(message),
+				};
+			}
+		},
 		async getCatalogWithInstallStatus(gpusArg) {
-			const gpus = gpusArg ?? (await detectGpusFn());
-			return MANAGED_LOCAL_MODEL_CATALOG.map((spec) => {
+			const detectedGpus = gpusArg ? [...gpusArg] : await detectGpusFn();
+			const { recommendedTier, recommendedModelId } = recommendTierAndModelForGpus(
+				detectedGpus,
+				catalogModels,
+			);
+			const models = catalogModels.map((spec) => {
 				const missingArtifacts: string[] = [];
 				const resolvedPaths: Partial<Record<"model" | "mmproj" | "draft", string>> = {};
 				let totalBytesOnDisk = 0;
@@ -673,7 +880,9 @@ export function createManagedLlamaManager(
 						isFile: options.isModelFile,
 					});
 					if (found) {
-						resolvedPaths[artifact.role] = found;
+						if (artifact.role !== "model_shard") {
+							resolvedPaths[artifact.role] = found;
+						}
 						totalBytesOnDisk += getFileSize(found);
 					} else {
 						missingArtifacts.push(artifact.filename);
@@ -683,7 +892,7 @@ export function createManagedLlamaManager(
 				let fitsGpu = true;
 				let gpuWarning: string | null = null;
 				try {
-					const sel = selectBestGpuForModel(gpus, spec);
+					const sel = selectBestGpuForModel(detectedGpus, spec);
 					gpuWarning = sel.warning;
 				} catch (err) {
 					fitsGpu = false;
@@ -700,6 +909,17 @@ export function createManagedLlamaManager(
 					gpuWarning,
 				};
 			});
+
+			return {
+				catalogVersion,
+				catalogSource,
+				updatedAt: catalogUpdatedAt,
+				catalogUrl,
+				detectedGpus,
+				recommendedTier,
+				recommendedModelId,
+				models,
+			};
 		},
 		subscribe(listener) {
 			listeners.add(listener);

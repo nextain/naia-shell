@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	assertSafeArtifactFilename,
 	buildManagedLlamaServerArgs,
+	createBridgeServer,
 	createManagedLlamaManager,
 	discoverExistingLlamaServerBinary,
 	discoverExistingModelFile,
@@ -22,9 +23,12 @@ import {
 	resolveLlamaCppAssetUrls,
 	resolveSafeChildPath,
 	selectBestGpuForModel,
+	validateOpenAiEndpoint,
 	type LocalGpuInfo,
 	type SpawnLike,
 } from "../src/index.js";
+import { validateManagedCatalogDocument } from "../src/managed-llama-catalog.js";
+import { parseArgs, startBridgeServerWithPortFallback } from "../bin/naia-bridge.mjs";
 
 const tempDirs: string[] = [];
 
@@ -529,10 +533,475 @@ describe("managed-llama-manager", () => {
 		expect(crashingManager.getStatus().recentLogs.some((l) => l.includes("CUDA out of memory"))).toBe(true);
 
 		const catalog = await manager.getCatalogWithInstallStatus(gpus);
-		expect(catalog.find((c) => c.spec.id === "gemma3-4b")?.installed).toBe(true);
-		expect(catalog.find((c) => c.spec.id === "muse-glimmer-1.5-30b")?.installed).toBe(false);
+		expect(catalog.recommendedTier).toBe("24gb_plus");
+		expect(catalog.recommendedModelId).toBe("qwen4-35b-a3b-q4km");
+		expect(catalog.models.find((c) => c.spec.id === "gemma3-4b")?.installed).toBe(true);
+		expect(catalog.models.find((c) => c.spec.id === "muse-glimmer-1.5-30b")?.installed).toBe(false);
 
 		await manager.dispose();
 		await crashingManager.dispose();
+	});
+});
+
+describe("slice-2 managed-llama fixes & features", () => {
+	it("stopModel() immediately interrupts in-flight /health polling without deadlock and clears lastError", async () => {
+		const homeDir = await makeTempDir("naia-stop-");
+		const modelsDir = path.join(homeDir, ".naia", "models");
+		const runtimeDir = path.join(homeDir, ".naia", "llama-runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
+
+		const manager = createManagedLlamaManager({
+			homeDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 50,
+			healthTimeoutMs: 30_000,
+			stopGraceMs: 20,
+			detectGpus: async () => [],
+			spawnImpl: () => new MockChildProcess(7001, true) as unknown as ChildProcess,
+			fetchImpl: async () => new Response("booting", { status: 503 }),
+			allocatePort: async () => 18090,
+		});
+
+		const startPromise = manager.startModel("gemma3-4b");
+		await new Promise((r) => setTimeout(r, 30));
+
+		const stopped = await manager.stopModel();
+		expect(stopped.phase).toBe("idle");
+		expect(stopped.lastError).toBeNull();
+		await expect(startPromise).rejects.toMatchObject({ code: "start_aborted" });
+		await manager.dispose();
+	});
+
+	it("discovers nested llama-server inside runtimeDir/llama-b13638/ and builds LD_LIBRARY_PATH with shared lib subdirs", async () => {
+		const homeDir = await makeTempDir("naia-nested-");
+		const runtimeDir = path.join(homeDir, ".naia", "llama-runtime");
+		const modelsDir = path.join(homeDir, ".naia", "models");
+		const nestedBinDir = path.join(runtimeDir, "llama-b13638");
+		const cudartDir = path.join(runtimeDir, "cudart-12.8");
+		await fsp.mkdir(nestedBinDir, { recursive: true });
+		await fsp.mkdir(cudartDir, { recursive: true });
+		await fsp.mkdir(modelsDir, { recursive: true });
+
+		const nestedBin = path.join(nestedBinDir, "llama-server");
+		await fsp.writeFile(nestedBin, "#!/bin/sh\n", { mode: 0o755 });
+		await fsp.writeFile(path.join(cudartDir, "libcudart.so.12"), "so");
+		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
+
+		const found = await discoverExistingLlamaServerBinary({
+			runtimeDir,
+			homeDir,
+			env: {},
+			platform: "linux",
+		});
+		expect(found).toBe(nestedBin);
+
+		let capturedEnv: NodeJS.ProcessEnv | undefined;
+		const manager = createManagedLlamaManager({
+			homeDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => [],
+			spawnImpl: (_cmd, _args, opts) => {
+				capturedEnv = opts.env;
+				return new MockChildProcess(7002, true) as unknown as ChildProcess;
+			},
+			fetchImpl: async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+			allocatePort: async () => 18091,
+		});
+
+		await manager.startModel("gemma3-4b");
+		expect(capturedEnv?.LD_LIBRARY_PATH).toContain(nestedBinDir);
+		expect(capturedEnv?.LD_LIBRARY_PATH).toContain(runtimeDir);
+		expect(capturedEnv?.LD_LIBRARY_PATH).toContain(cudartDir);
+		await manager.dispose();
+	});
+
+	it("cancels response.body on post-header insufficient_disk_space", async () => {
+		const dir = await makeTempDir("naia-cancel-body-");
+		let cancelled = false;
+		const bodyStream = new ReadableStream({
+			pull(controller) {
+				controller.enqueue(new Uint8Array([1, 2, 3]));
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/big.gguf",
+				destPath: path.join(dir, "big.gguf"),
+				fetchImpl: async () =>
+					new Response(bodyStream, {
+						status: 200,
+						headers: { "content-length": "5000000000" },
+					}),
+				statfsImpl: async () => ({ bavail: 100, bsize: 4096 }),
+			}),
+		).rejects.toMatchObject({ code: "insufficient_disk_space" });
+		expect(cancelled).toBe(true);
+	});
+
+	it("resolves live-verified b13638 asset URLs for Linux CUDA 12/13, macOS arm64, Windows CUDA 12/13 & CPU", () => {
+		expect(resolveLlamaCppAssetUrls("linux", "x64", true, 12)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/cudart-llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+		]);
+		expect(resolveLlamaCppAssetUrls("linux", "x64", true, 13)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-ubuntu-cuda-13.5-x64.tar.gz`,
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/cudart-llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-ubuntu-cuda-13.5-x64.tar.gz`,
+		]);
+		expect(resolveLlamaCppAssetUrls("linux", "x64", false)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-ubuntu-x64.tar.gz`,
+		]);
+		expect(resolveLlamaCppAssetUrls("darwin", "arm64", false)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-macos-arm64.tar.gz`,
+		]);
+		expect(resolveLlamaCppAssetUrls("win32", "x64", true, 12)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-win-cuda-12.4-x64.zip`,
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/cudart-llama-bin-win-cuda-12.4-x64.zip`,
+		]);
+		expect(resolveLlamaCppAssetUrls("win32", "x64", true, 13)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-win-cuda-13.5-x64.zip`,
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/cudart-llama-bin-win-cuda-13.5-x64.zip`,
+		]);
+		expect(resolveLlamaCppAssetUrls("win32", "x64", false)).toEqual([
+			`https://github.com/ggml-org/llama.cpp/releases/download/${MANAGED_LLAMA_RELEASE_TAG}/llama-${MANAGED_LLAMA_RELEASE_TAG}-bin-win-cpu-x64.zip`,
+		]);
+	});
+
+	it("downloads all shards for multi-shard GGUF qwen4-35b-a3b-iq2xs and passes shard 1 to llama-server", async () => {
+		const homeDir = await makeTempDir("naia-shard-");
+		const modelsDir = path.join(homeDir, ".naia", "models");
+		const runtimeDir = path.join(homeDir, ".naia", "llama-runtime");
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+
+		const downloadedUrls: string[] = [];
+		let spawnedArgs: readonly string[] = [];
+
+		const manager = createManagedLlamaManager({
+			homeDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => [
+				{
+					index: 0,
+					name: "RTX 4080",
+					memoryTotalMb: 16384,
+					memoryFreeMb: 15500,
+					memoryFreeReported: true,
+					memoryUsedMb: 884,
+					utilizationPct: 0,
+				},
+			],
+			statfsImpl: async () => ({ bavail: 100_000_000, bsize: 4096 }),
+			fetchImpl: async (input) => {
+				const url = String(input);
+				if (url.endsWith("/health")) {
+					return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+				}
+				downloadedUrls.push(url);
+				return new Response("shard-bytes", {
+					status: 200,
+					headers: { "content-length": "11" },
+				});
+			},
+			spawnImpl: (_cmd, args) => {
+				spawnedArgs = args;
+				return new MockChildProcess(7003, true) as unknown as ChildProcess;
+			},
+			allocatePort: async () => 18092,
+		});
+
+		const st = await manager.startModel("qwen4-35b-a3b-iq2xs");
+		expect(st.phase).toBe("ready");
+		expect(downloadedUrls).toHaveLength(2);
+		expect(downloadedUrls[0]).toContain("00001-of-00002.gguf");
+		expect(downloadedUrls[1]).toContain("00002-of-00002.gguf");
+		expect(spawnedArgs).toContain(path.join(modelsDir, "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"));
+		expect(spawnedArgs).toContain("per_layer_token_embd=CPU");
+
+		const snap = await manager.getCatalogWithInstallStatus();
+		const entry = snap.models.find((m) => m.spec.id === "qwen4-35b-a3b-iq2xs");
+		expect(entry?.installed).toBe(true);
+		expect(entry?.missingArtifacts).toEqual([]);
+		await manager.dispose();
+	});
+
+	it("validates remote catalog updates, caches to disk, and falls back cleanly on errors", async () => {
+		const stateDir = await makeTempDir("naia-cat-");
+		const validRemoteCatalog = {
+			schemaVersion: 1,
+			catalogVersion: "2026.12.24",
+			updatedAt: "2026-12-24T00:00:00.000Z",
+			models: [
+				{
+					id: "qwen4-7b-preview",
+					alias: "Qwen4-7B",
+					label: "Qwen4 7B Preview",
+					tier: "8gb_fallback",
+					llamaArgsProfile: "standard",
+					defaultForTier: true,
+					minFreeVramMb: 5000,
+					minTotalVramMb: 8000,
+					minSystemRamGb: 8,
+					multimodal: false,
+					speculativeDflash: false,
+					numCtx: 8192,
+					summary: "Remote preview model",
+					artifacts: [
+						{
+							role: "model",
+							filename: "Qwen4-7B-Q4_K_M.gguf",
+							url: "https://huggingface.co/Qwen/Qwen4-7B-GGUF/resolve/main/Qwen4-7B-Q4_K_M.gguf",
+							expectedBytes: 4_500_000_000,
+						},
+					],
+				},
+			],
+		};
+
+		expect(() =>
+			validateManagedCatalogDocument({
+				...validRemoteCatalog,
+				models: [
+					{
+						...validRemoteCatalog.models[0],
+						artifacts: [
+							{
+								role: "model",
+								filename: "../escape.gguf",
+								url: "https://huggingface.co/Qwen/a.gguf",
+								expectedBytes: 100,
+							},
+						],
+					},
+				],
+			}),
+		).toThrow(/unsafe_artifact_filename/);
+
+		expect(() =>
+			validateManagedCatalogDocument({
+				...validRemoteCatalog,
+				models: [
+					{
+						...validRemoteCatalog.models[0],
+						artifacts: [
+							{
+								role: "model",
+								filename: "a.gguf",
+								url: "https://evil.example.com/a.gguf",
+								expectedBytes: 100,
+							},
+						],
+					},
+				],
+			}),
+		).toThrow(/not in allowlist/);
+
+		expect(() =>
+			validateManagedCatalogDocument({
+				...validRemoteCatalog,
+				models: [{ ...validRemoteCatalog.models[0], llamaArgsProfile: "bad_profile" }],
+			}),
+		).toThrow(/invalid_catalog_args_profile/);
+
+		let failNetwork = false;
+		const mgr = createManagedLlamaManager({
+			stateDir,
+			catalogUrl: "https://www.naia.land/api/managed-llm-catalog.json",
+			detectGpus: async () => [],
+			fetchImpl: async () => {
+				if (failNetwork) throw new Error("network_down");
+				return new Response(JSON.stringify(validRemoteCatalog), { status: 200 });
+			},
+		});
+
+		const refreshed = await mgr.refreshCatalog();
+		expect(refreshed.source).toBe("remote");
+		expect(refreshed.catalogVersion).toBe("2026.12.24");
+		expect(mgr.getModelSpec("qwen4-7b-preview")?.alias).toBe("Qwen4-7B");
+		expect(fs.existsSync(path.join(stateDir, "managed-llm-catalog.json"))).toBe(true);
+
+		// Reloading a new manager reads from disk cache
+		failNetwork = true;
+		const mgr2 = createManagedLlamaManager({
+			stateDir,
+			catalogUrl: "https://www.naia.land/api/managed-llm-catalog.json",
+			detectGpus: async () => [],
+			fetchImpl: async () => {
+				throw new Error("network_down");
+			},
+		});
+		const fallback = await mgr2.refreshCatalog();
+		expect(fallback.source).toBe("cache");
+		expect(fallback.error).toContain("network_down");
+		expect(mgr2.getModelSpec("qwen4-7b-preview")?.alias).toBe("Qwen4-7B");
+
+		await mgr.dispose();
+		await mgr2.dispose();
+	});
+
+	it("wires /v1/control/managed-llm/*, /v1/local-llm/managed/*, and auto-routes local-openai", async () => {
+		const stateDir = await makeTempDir("naia-srv-");
+		const modelsDir = path.join(stateDir, "models");
+		const runtimeDir = path.join(stateDir, "runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\n", { mode: 0o755 });
+		await fsp.writeFile(path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf"), "gguf");
+
+		const manager = createManagedLlamaManager({
+			stateDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			detectGpus: async () => [],
+			spawnImpl: () => new MockChildProcess(7004, true) as unknown as ChildProcess,
+			fetchImpl: async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+			allocatePort: async () => 18093,
+		});
+
+		const controlToken = "test-control-token-123";
+		const server = await createBridgeServer({
+			stateDir,
+			port: 0,
+			controlToken,
+			managedLlama: manager,
+			fetchImpl: async (input) => {
+				const u = String(input);
+				if (u === "http://127.0.0.1:18093/v1/models") {
+					return new Response(JSON.stringify({ data: [{ id: "Gemma-3-4B" }] }), { status: 200 });
+				}
+				return new Response("not found", { status: 404 });
+			},
+		});
+
+		const base = `http://127.0.0.1:${server.port}`;
+		const { token } = await server.pairingStore.exchangeCode(server.pairingCode, "test-client");
+
+		// Control API catalog + start
+		const catRes = await fetch(`${base}/v1/control/managed-llm/catalog`, {
+			headers: { "x-naia-control-token": controlToken },
+		});
+		expect(catRes.status).toBe(200);
+		const catJson = (await catRes.json()) as { models: unknown[] };
+		expect(catJson.models.length).toBeGreaterThanOrEqual(10);
+
+		const badStart = await fetch(`${base}/v1/local-llm/managed/start`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ modelId: "does-not-exist" }),
+		});
+		expect(badStart.status).toBe(400);
+
+		const startRes = await fetch(`${base}/v1/local-llm/managed/start`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ modelId: "gemma3-4b" }),
+		});
+		expect(startRes.status).toBe(202);
+
+		// Wait briefly for mock health check to mark ready
+		for (let i = 0; i < 40; i++) {
+			if (manager.getStatus().phase === "ready") break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		expect(manager.getStatus().phase).toBe("ready");
+
+		// Auto-routing /v1/models?adapter=local-openai without explicit endpoint
+		const modelsRes = await fetch(`${base}/v1/models?adapter=local-openai`, {
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		expect(modelsRes.status).toBe(200);
+		const modelsJson = (await modelsRes.json()) as { models: Array<{ id: string }> };
+		expect(modelsJson.models.some((m) => m.id === "Gemma-3-4B")).toBe(true);
+
+		const stopRes = await fetch(`${base}/v1/control/managed-llm/stop`, {
+			method: "POST",
+			headers: { "x-naia-control-token": controlToken },
+		});
+		expect(stopRes.status).toBe(200);
+		expect(manager.getStatus().phase).toBe("idle");
+
+		await server.close();
+	});
+
+	it("normalizes bare loopback URLs in validateOpenAiEndpoint and rejects non-loopback bare hosts / unsafe schemes", async () => {
+		const v1 = await validateOpenAiEndpoint("127.0.0.1:11434/v1");
+		expect(v1.ok).toBe(true);
+		if (v1.ok) expect(v1.url.toString()).toBe("http://127.0.0.1:11434/v1");
+
+		const v2 = await validateOpenAiEndpoint("localhost:8080/v1", {
+			dnsLookup: async () => [{ address: "127.0.0.1", family: 4 }],
+		});
+		expect(v2.ok).toBe(true);
+		if (v2.ok) expect(v2.url.toString()).toBe("http://localhost:8080/v1");
+
+		const badRemote = await validateOpenAiEndpoint("example.com:8080/v1");
+		expect(badRemote.ok).toBe(false);
+
+		const badScheme = await validateOpenAiEndpoint("file:///etc/passwd");
+		expect(badScheme.ok).toBe(false);
+	});
+
+	it("supports --catalog-url and auto-port fallback on EADDRINUSE when --port is unset", async () => {
+		const parsed = parseArgs(["--allow-exec", "--catalog-url", "https://www.naia.land/catalog.json"]);
+		expect(parsed.catalogUrl).toBe("https://www.naia.land/catalog.json");
+
+		const attempts: number[] = [];
+		let stderrOutput = "";
+		const fallbackHandle = await startBridgeServerWithPortFallback(
+			async (opts: { port: number }) => {
+				attempts.push(opts.port);
+				if (opts.port === 3940) {
+					const err = new Error("in use") as NodeJS.ErrnoException;
+					err.code = "EADDRINUSE";
+					throw err;
+				}
+				return { host: "127.0.0.1", port: opts.port };
+			},
+			{ port: 3940 },
+			{
+				explicitPort: false,
+				stderr: {
+					write: (chunk: string) => {
+						stderrOutput += chunk;
+						return true;
+					},
+				} as NodeJS.WriteStream,
+			},
+		);
+		expect(attempts).toEqual([3940, 3941]);
+		expect(fallbackHandle.port).toBe(3941);
+		expect(stderrOutput).toContain("Port 3940 is already in use; switched to http://127.0.0.1:3941");
+
+		await expect(
+			startBridgeServerWithPortFallback(
+				async () => {
+					const err = new Error("in use") as NodeJS.ErrnoException;
+					err.code = "EADDRINUSE";
+					throw err;
+				},
+				{ port: 3940 },
+				{ explicitPort: true },
+			),
+		).rejects.toThrow("in use");
 	});
 });

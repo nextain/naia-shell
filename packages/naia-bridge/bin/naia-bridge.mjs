@@ -75,6 +75,7 @@ export function formatHelpText() {
 		"  --relay-url <url>                    Outbound relay WebSocket URL",
 		"  --bridge-id <id>                     Explicit bridge ID for relay mode",
 		"  --adapters-config <path>             Path to declarative CLI adapters JSON",
+		"  --catalog-url <url>                  Remote managed-LLM catalog JSON URL",
 		"  -h, --help                           Show this help message and exit",
 		"",
 	].join("\n");
@@ -114,6 +115,7 @@ export function parseArgs(argv, env = process.env) {
 		relayUrl: "",
 		bridgeId: "",
 		adaptersConfig: "",
+		catalogUrl: env.NAIA_BRIDGE_CATALOG_URL || "",
 	};
 
 	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
@@ -285,6 +287,13 @@ export function parseArgs(argv, env = process.env) {
 					i += 1;
 				}
 				break;
+			case "--catalog-url":
+				if (next === undefined) {
+					throw new Error("Missing value for --catalog-url");
+				}
+				opts.catalogUrl = validateHttpUrl(next);
+				i += 1;
+				break;
 			default:
 				throw new Error(`Unknown argument: ${arg}`);
 		}
@@ -318,6 +327,41 @@ function buildServiceManager(opts) {
 		try { const s = await status(opts.stateDir); if (!s.running) return false; if (!s.host || !s.port) return true; return (await fetch(`http://${probeHostForUrl(s.host)}:${s.port}/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
 	} });
 }
+export async function startBridgeServerWithPortFallback(
+	createServerFn,
+	serverOptions,
+	{ explicitPort = false, stderr = process.stderr } = {},
+) {
+	if (explicitPort) {
+		return await createServerFn(serverOptions);
+	}
+	const initialPort = serverOptions.port ?? 3940;
+	const candidates = [initialPort];
+	for (let p = initialPort + 1; p <= initialPort + 10; p += 1) {
+		candidates.push(p);
+	}
+	candidates.push(0);
+
+	for (let idx = 0; idx < candidates.length; idx += 1) {
+		const candidatePort = candidates[idx];
+		try {
+			const handle = await createServerFn({ ...serverOptions, port: candidatePort });
+			if (idx > 0) {
+				stderr.write(
+					`Port ${initialPort} is already in use; switched to http://${formatHostForUrl(handle.host)}:${handle.port}\n`,
+				);
+			}
+			return handle;
+		} catch (err) {
+			if (err && err.code === "EADDRINUSE" && idx < candidates.length - 1) {
+				continue;
+			}
+			throw err;
+		}
+	}
+	throw new Error("Failed to bind bridge server port");
+}
+
 async function main() {
 	if (process.argv[2] === "tool") { const { runShellToolCli } = await import("../dist/shell-tools-cli.js"); process.exitCode = await runShellToolCli(process.argv.slice(3)); return; }
 	const opts = parseArgs(process.argv.slice(2));
@@ -400,36 +444,41 @@ async function main() {
 	let controlShutdown = () => {};
 	let runtimeState;
 	const runtimeMode = opts.serviceMode || process.env.NAIA_BRIDGE_SERVICE_MODE === "1" ? "service" : opts.daemonWorker ? "background" : "foreground";
-	const handle = await createBridgeServer({
-		controlToken,
-		...(controlToken ? { controlApiOptions: { serviceManager: buildServiceManager(opts), config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode: runtimeMode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
-		host: opts.host,
-		port: opts.port,
-		initialSelectedModel: effective.selectedModel?.id,
-		voiceEnabled: effective.voiceEnabled,
-		localVoiceBaseUrl: effective.localVoiceBaseUrl,
-		stateDir: opts.stateDir,
-		workspaceDir: effectiveWorkspace,
-		workspaceSource: ws.source,
-		mcpStateDir: effectiveWorkspace,
-		workspaceAllow: opts.workspaceAllow,
-		sshAllow: opts.sshAllow,
-		extraAllowedOrigins: opts.originAllow,
-		allowLanOpenAi: opts.allowLanOpenAi,
-		allowLanVoice: opts.allowLanVoice,
-		allowNonLoopbackBind: opts.allowNonLoopbackBind,
-		requireApproval: opts.requireApproval,
-		allowAutoApprove: opts.allowAutoApprove,
-		allowExec: opts.allowExec,
-		allowBrowser: opts.allowBrowser,
-		...(opts.allowBrowserLoopbackPorts.length > 0
-			? { allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts }
-			: {}),
-		leaseManager,
-		turnHooks,
-		...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),
-		...(opts.adaptersConfig ? { adaptersConfigPath: opts.adaptersConfig } : {}),
-	});
+	const handle = await startBridgeServerWithPortFallback(
+		createBridgeServer,
+		{
+			controlToken,
+			...(controlToken ? { controlApiOptions: { serviceManager: buildServiceManager(opts), config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode: runtimeMode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
+			host: opts.host,
+			port: opts.port,
+			initialSelectedModel: effective.selectedModel?.id,
+			voiceEnabled: effective.voiceEnabled,
+			localVoiceBaseUrl: effective.localVoiceBaseUrl,
+			stateDir: opts.stateDir,
+			workspaceDir: effectiveWorkspace,
+			workspaceSource: ws.source,
+			mcpStateDir: effectiveWorkspace,
+			workspaceAllow: opts.workspaceAllow,
+			sshAllow: opts.sshAllow,
+			extraAllowedOrigins: opts.originAllow,
+			allowLanOpenAi: opts.allowLanOpenAi,
+			allowLanVoice: opts.allowLanVoice,
+			allowNonLoopbackBind: opts.allowNonLoopbackBind,
+			requireApproval: opts.requireApproval,
+			allowAutoApprove: opts.allowAutoApprove,
+			allowExec: opts.allowExec,
+			allowBrowser: opts.allowBrowser,
+			...(opts.allowBrowserLoopbackPorts.length > 0
+				? { allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts }
+				: {}),
+			leaseManager,
+			turnHooks,
+			...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),
+			...(opts.adaptersConfig ? { adaptersConfigPath: opts.adaptersConfig } : {}),
+			...(opts.catalogUrl ? { managedCatalogUrl: opts.catalogUrl } : {}),
+		},
+		{ explicitPort: opts.explicitFlags.port !== undefined },
+	);
 
 	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
 	if (daemonLock) {
@@ -496,6 +545,7 @@ async function main() {
 		process.stderr.write(
 			`naia-bridge v${BRIDGE_VERSION} listening on ${baseUrl}\n`,
 		);
+		process.stderr.write(`Dashboard URL: ${baseUrl}/ui\n`);
 		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
 		if (!managed) {
 			process.stderr.write(`Connect URL: ${connectUrl}\n`);

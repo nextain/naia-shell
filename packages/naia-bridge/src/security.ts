@@ -224,9 +224,20 @@ export async function validateOpenAiEndpoint(
 		return { ok: false, reason: "Missing local-openai endpoint URL" };
 	}
 
+	let candidate = rawUrl.trim();
+	if (!candidate) {
+		return { ok: false, reason: "Missing local-openai endpoint URL" };
+	}
+	if (
+		!candidate.includes("://") &&
+		/^(?:127\.\d+\.\d+\.\d+|localhost|\[::1\])(?::\d+)?(?:\/.*)?$/i.test(candidate)
+	) {
+		candidate = `http://${candidate}`;
+	}
+
 	let parsed: URL;
 	try {
-		parsed = new URL(rawUrl);
+		parsed = new URL(candidate);
 	} catch {
 		return { ok: false, reason: "Invalid URL" };
 	}

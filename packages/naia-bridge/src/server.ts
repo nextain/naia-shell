@@ -61,7 +61,12 @@ import {
 	type LocalLlmProviderConfig,
 	LocalLlmError,
 	proxyLocalLlmChatCompletions,
+	resolveLocalLlmProviders,
 } from "./local-llm.js";
+import {
+	createManagedLlamaManager,
+	type ManagedLlamaManager,
+} from "./managed-llama-manager.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { LeaseManager } from "./lease.js";
 import {
@@ -560,6 +565,8 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	auditLogPath?: string;
 	auditLogger?: AuditLogger;
 	localLlmProviders?: LocalLlmProviderConfig[];
+	managedLlama?: ManagedLlamaManager;
+	managedCatalogUrl?: string;
 	allowBrowser?: boolean;
 	allowBrowserLoopback?: boolean;
 	allowBrowserLan?: boolean;
@@ -588,6 +595,7 @@ export interface BridgeServerHandle {
 	approvalCoordinator: BridgeApprovalCoordinator;
 	shellToolsRelay: ShellToolRelayService;
 	auditLogger: AuditLogger;
+	managedLlama: ManagedLlamaManager;
 	leaseManager?: LeaseManager;
 	pairingCode: string;
 	execAuditLog: ExecAuditEntry[];
@@ -794,6 +802,42 @@ export async function createBridgeServer(
 			now: options.now,
 		});
 
+	const managedLlama =
+		options.managedLlama ??
+		createManagedLlamaManager({
+			stateDir: options.stateDir,
+			detectGpus: options.nvidiaSmiRunner ? () => detectLocalGpus(options.nvidiaSmiRunner) : undefined,
+			fetchImpl: options.fetchImpl,
+			catalogUrl:
+				options.managedCatalogUrl ??
+				options.env?.NAIA_BRIDGE_CATALOG_URL ??
+				process.env.NAIA_BRIDGE_CATALOG_URL,
+			env: options.env,
+		});
+
+	const getManagedEndpoint = (): string | undefined => {
+		const st = managedLlama.getStatus();
+		return st.phase === "ready" && st.endpoint ? st.endpoint : undefined;
+	};
+
+	const resolveProvidersWithManaged = (
+		configuredProviders?: LocalLlmProviderConfig[],
+	): LocalLlmProviderConfig[] | undefined => {
+		const managedEndpoint = getManagedEndpoint();
+		if (!managedEndpoint) return configuredProviders;
+		const normalizedManaged = managedEndpoint.replace(/\/v1\/?$/, "");
+		const baseList = resolveLocalLlmProviders(options.env, configuredProviders);
+		const filtered = baseList.filter(
+			(p) =>
+				p.endpoint.replace(/\/v1\/?$/, "") !== normalizedManaged &&
+				p.id !== "llama.cpp",
+		);
+		return [
+			{ id: "llama.cpp", name: "llama.cpp", endpoint: normalizedManaged },
+			...filtered,
+		];
+	};
+
 	const syncStore = options.opfsSyncStore ?? new OpfsSyncStore();
 	for (const ws of options.opfsSyncWorkspaces ?? []) await syncStore.registerWorkspace({ ...ws, displayName: ws.displayName ?? ws.workspaceId });
 	const isSyncEnabled = () => syncStore.listWorkspaces().length > 0;
@@ -839,6 +883,7 @@ export async function createBridgeServer(
 	const uiAssetsHandler = createUiAssetsHandler({ getBoundPort: () => actualPort });
 	const controlApi = options.controlToken || options.controlApiOptions ? createControlApiHandler({
 		...options.controlApiOptions,
+		managedLlama: options.controlApiOptions?.managedLlama ?? managedLlama,
 		controlToken: options.controlToken ?? options.controlApiOptions?.controlToken,
 		getBoundPort: () => actualPort,
 		audit: auditLogger,
@@ -1413,7 +1458,9 @@ export async function createBridgeServer(
 				});
 				return;
 			}
-			const endpointParam = url.searchParams.get("endpoint") ?? undefined;
+			const managedEndpoint =
+				adapterParam === "local-openai" ? getManagedEndpoint() : undefined;
+			const endpointParam = url.searchParams.get("endpoint")?.trim() || managedEndpoint;
 			const listed = await listAdapterModels({
 				adapter: adapterParam as AdapterId,
 				endpoint: endpointParam,
@@ -3184,6 +3231,79 @@ export async function createBridgeServer(
 			}
 		}
 
+		// GET /v1/local-llm/managed/status
+		if (method === "GET" && pathname === "/v1/local-llm/managed/status") {
+			sendJson(res, 200, managedLlama.getStatus());
+			return;
+		}
+
+		// GET /v1/local-llm/managed/catalog
+		if (method === "GET" && pathname === "/v1/local-llm/managed/catalog") {
+			if (url.searchParams.get("refresh") === "1") {
+				await managedLlama.refreshCatalog();
+			}
+			sendJson(res, 200, await managedLlama.getCatalogWithInstallStatus());
+			return;
+		}
+
+		// POST /v1/local-llm/managed/start
+		if (method === "POST" && pathname === "/v1/local-llm/managed/start") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const modelId = typeof body.modelId === "string" ? body.modelId.trim() : "";
+			if (!modelId || !managedLlama.getModelSpec(modelId)) {
+				sendJson(res, 400, { error: "unknown_model", message: "Unknown managed modelId" });
+				return;
+			}
+			const gpuIndex = body.gpuIndex;
+			if (
+				gpuIndex !== undefined &&
+				(typeof gpuIndex !== "number" || !Number.isInteger(gpuIndex) || gpuIndex < 0)
+			) {
+				sendJson(res, 400, { error: "invalid_gpu_index", message: "Invalid gpuIndex" });
+				return;
+			}
+			const ctxOverride = body.ctxOverride;
+			if (
+				ctxOverride !== undefined &&
+				(typeof ctxOverride !== "number" || !Number.isInteger(ctxOverride) || ctxOverride < 512)
+			) {
+				sendJson(res, 400, { error: "invalid_ctx_override", message: "Invalid ctxOverride" });
+				return;
+			}
+			const current = managedLlama.getStatus();
+			if (
+				current.phase === "ready" &&
+				current.activeModelId === modelId &&
+				(gpuIndex === undefined || current.gpuIndex === gpuIndex)
+			) {
+				sendJson(res, 200, { ok: true, status: current });
+				return;
+			}
+			void managedLlama.startModel(modelId, { gpuIndex, ctxOverride }).catch(() => {});
+			sendJson(res, 202, { ok: true, status: managedLlama.getStatus() });
+			return;
+		}
+
+		// POST /v1/local-llm/managed/stop
+		if (method === "POST" && pathname === "/v1/local-llm/managed/stop") {
+			const status = await managedLlama.stopModel();
+			sendJson(res, 200, { ok: true, status });
+			return;
+		}
+
+		// POST /v1/local-llm/managed/cancel
+		if (method === "POST" && pathname === "/v1/local-llm/managed/cancel") {
+			managedLlama.cancelDownload();
+			sendJson(res, 200, { ok: true, status: managedLlama.getStatus() });
+			return;
+		}
+
 		// GET /v1/llm/providers — auto-discover Ollama / vLLM / llama.cpp / LM Studio + model lists
 		if (method === "GET" && pathname === "/v1/llm/providers") {
 			const config = runtimeConfig;
@@ -3192,7 +3312,7 @@ export async function createBridgeServer(
 				dnsLookup: options.dnsLookup,
 				fetchImpl: options.fetchImpl,
 				env: options.env,
-				providers: config.localLlmProviders,
+				providers: resolveProvidersWithManaged(config.localLlmProviders),
 			});
 			sendJson(res, 200, { ok: true, providers });
 			return;
@@ -3221,7 +3341,7 @@ export async function createBridgeServer(
 					dnsLookup: options.dnsLookup,
 					fetchImpl: options.fetchImpl,
 					env: options.env,
-					providers: config.localLlmProviders,
+					providers: resolveProvidersWithManaged(config.localLlmProviders),
 					defaultModel: () => runtimeConfig.selectedModel,
 					signal: connAbort.signal,
 				});
@@ -3809,7 +3929,11 @@ export async function createBridgeServer(
 			let messages = Array.isArray(body.messages)
 				? (body.messages as Array<{ role: string; content: string }>)
 				: undefined;
-			const endpoint = typeof body.endpoint === "string" ? body.endpoint : undefined;
+			const endpoint =
+				(typeof body.endpoint === "string" && body.endpoint.trim().length > 0
+					? body.endpoint.trim()
+					: undefined) ??
+				(adapter === "local-openai" ? getManagedEndpoint() : undefined);
 			const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
 			if (sessionId !== undefined && !validateSessionId(sessionId)) {
 				sendJson(res, 400, { error: "invalid_session_id", message: "Invalid sessionId format" });
@@ -4085,6 +4209,7 @@ export async function createBridgeServer(
 					}
 				}
 				await Promise.race([auditLogger.flush().catch(() => {}), deadline]);
+				await Promise.race([managedLlama.dispose().catch(() => {}), deadline]);
 				return { forcedAbort };
 			} finally {
 				clearTimeout(deadlineTimer!);
@@ -4103,6 +4228,7 @@ export async function createBridgeServer(
 		approvalCoordinator,
 		shellToolsRelay,
 		auditLogger,
+		managedLlama,
 		leaseManager: options.leaseManager,
 		pairingCode,
 		execAuditLog,
@@ -4111,6 +4237,7 @@ export async function createBridgeServer(
 		drainAndClose,
 		close: async () => {
 			executionManager.abortAll();
+			await managedLlama.dispose();
 			await new Promise<void>((resolve) => {
 				server.close(() => resolve());
 			});
