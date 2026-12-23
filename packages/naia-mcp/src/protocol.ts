@@ -5,7 +5,7 @@ import type { KbStore } from "./kb-store.js";
 import type { MemoryStore } from "./memory-store.js";
 
 export const MCP_SERVER_NAME = "naia-mcp";
-export const MCP_SERVER_VERSION = "0.2.0-dev.5";
+export const MCP_SERVER_VERSION = "0.2.0";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26"]);
 
 export interface JsonRpcRequest {

@@ -5,15 +5,15 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { BRIDGE_VERSION, createBridgeServer } from "../src/index.js";
 
-describe("naia-bridge version 2.0.0-dev.5 & startup log", () => {
-	it("sets package.json version and BRIDGE_VERSION to 2.0.0-dev.5", () => {
+describe("naia-bridge version 2.0.0 & startup log", () => {
+	it("sets package.json version and BRIDGE_VERSION to 2.0.0", () => {
 		const pkgPath = path.resolve(import.meta.dirname, "../package.json");
 		const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
-		expect(pkg.version).toBe("2.0.0-dev.5");
-		expect(BRIDGE_VERSION).toBe("2.0.0-dev.5");
+		expect(pkg.version).toBe("2.0.0");
+		expect(BRIDGE_VERSION).toBe("2.0.0");
 	});
 
-	it("reports version 2.0.0-dev.5 in /health", async () => {
+	it("reports version 2.0.0 in /health", async () => {
 		const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "naia-bridge-ver-"));
 		const handle = await createBridgeServer({
 			host: "127.0.0.1",
@@ -26,14 +26,14 @@ describe("naia-bridge version 2.0.0-dev.5 & startup log", () => {
 			expect(res.status).toBe(200);
 			const json = (await res.json()) as { ok: boolean; version: string };
 			expect(json.ok).toBe(true);
-			expect(json.version).toBe("2.0.0-dev.5");
+			expect(json.version).toBe("2.0.0");
 		} finally {
 			await handle.close();
 			fs.rmSync(stateDir, { recursive: true, force: true });
 		}
 	});
 
-	it("prints version 2.0.0-dev.5 in naia-bridge CLI startup log", async () => {
+	it("prints version 2.0.0 in naia-bridge CLI startup log", async () => {
 		const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "naia-bridge-cli-ver-"));
 		const binPath = path.resolve(import.meta.dirname, "../bin/naia-bridge.mjs");
 		try {
@@ -63,7 +63,7 @@ describe("naia-bridge version 2.0.0-dev.5 & startup log", () => {
 				});
 			});
 
-			expect(stderrText).toContain("naia-bridge v2.0.0-dev.5 listening on");
+			expect(stderrText).toContain("naia-bridge v2.0.0 listening on");
 		} finally {
 			fs.rmSync(stateDir, { recursive: true, force: true });
 		}

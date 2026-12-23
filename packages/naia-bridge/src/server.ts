@@ -111,7 +111,7 @@ import {
 	workspaceWriteBytesExclusive,
 } from "./workspace-fs.js";
 
-export const BRIDGE_VERSION = "2.0.0-dev.5";
+export const BRIDGE_VERSION = "2.0.0";
 export const BRIDGE_CAPABILITIES = [
 	"web_search",
 	"web_fetch",
