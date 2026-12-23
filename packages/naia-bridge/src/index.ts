@@ -300,3 +300,6 @@ export * from "./opfs-sync-filter.js";
 export * from "./opfs-sync-store.js";
 export * from "./opfs-sync-journal.js";
 export * from "./opfs-sync-routes.js";
+export * from "./managed-llama-catalog.js";
+export * from "./managed-llama-downloader.js";
+export * from "./managed-llama-manager.js";
