@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import type http from "node:http";
+import type https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -24,6 +26,7 @@ import {
 	resolveSafeChildPath,
 	selectBestGpuForModel,
 	validateOpenAiEndpoint,
+	type HttpsRequestFn,
 	type LocalGpuInfo,
 	type SpawnLike,
 } from "../src/index.js";
@@ -1182,5 +1185,331 @@ describe("slice-2 managed-llama fixes & features", () => {
 		expect(() => parseArgs(["--catalog-url", "https://evil.example/cat.json"])).toThrow(/disallowed_catalog_host/i);
 		const valid = parseArgs(["--catalog-url", "https://www.naia.land/catalog.json"]);
 		expect(valid.catalogUrl).toBe("https://www.naia.land/catalog.json");
+	});
+});
+
+describe("managed-llama-downloader parallel HTTPS", () => {
+	const okStatfs = async () => ({ bavail: 100_000_000, bsize: 4096 });
+
+	function makeMockHttpsRequest(
+		handler: (
+			url: string,
+			options: https.RequestOptions,
+			res: PassThrough & { statusCode?: number; headers: http.IncomingHttpHeaders },
+			req: EventEmitter & { end: () => void; destroy: () => void; destroyed: boolean },
+		) => void,
+	): HttpsRequestFn {
+		return ((
+			url: string | URL,
+			options: https.RequestOptions,
+			callback?: (res: http.IncomingMessage) => void,
+		) => {
+			const req = new EventEmitter() as EventEmitter & {
+				end: () => void;
+				destroy: () => void;
+				destroyed: boolean;
+			};
+			req.destroyed = false;
+			const res = new PassThrough() as PassThrough & {
+				statusCode?: number;
+				headers: http.IncomingHttpHeaders;
+			};
+			res.headers = {};
+			req.destroy = () => {
+				req.destroyed = true;
+				res.destroy();
+			};
+			req.end = () => {
+				queueMicrotask(() => {
+					if (req.destroyed) return;
+					handler(url.toString(), options, res, req);
+					if (req.destroyed) return;
+					callback?.(res as unknown as http.IncomingMessage);
+				});
+			};
+			return req as unknown as http.ClientRequest;
+		}) as HttpsRequestFn;
+	}
+
+	it("downloads 4-way parallel Range chunks with family: 4, verifies SHA-256, and removes .part.meta.json", async () => {
+		const dir = await makeTempDir("naia-parallel-ok-");
+		const destPath = path.join(dir, "model.gguf");
+		const partPath = `${destPath}.part`;
+		const metaPath = `${partPath}.meta.json`;
+
+		const payload = crypto.randomBytes(1024); // 4 x 256-byte chunks
+		const expectedSha = crypto.createHash("sha256").update(payload).digest("hex");
+		const seenFamilies: Array<number | undefined> = [];
+		const seenRanges: string[] = [];
+
+		const mockHttps = makeMockHttpsRequest((_url, options, res) => {
+			seenFamilies.push(options.family);
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = {
+					"content-length": String(payload.length),
+					"accept-ranges": "bytes",
+					etag: '"v1-etag"',
+				};
+				res.end();
+				return;
+			}
+			const rangeHeader = String((options.headers as Record<string, string>)?.Range ?? "");
+			seenRanges.push(rangeHeader);
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+			expect(match).not.toBeNull();
+			const start = Number(match![1]);
+			const end = Number(match![2]);
+			res.statusCode = 206;
+			res.headers = {
+				"content-range": `bytes ${start}-${end}/${payload.length}`,
+				"content-length": String(end - start + 1),
+			};
+			res.end(payload.subarray(start, end + 1));
+		});
+
+		const progressEvents: number[] = [];
+		const result = await downloadFileResumable({
+			url: "https://huggingface.co/org/repo/resolve/main/model.gguf",
+			destPath,
+			sha256: expectedSha,
+			concurrency: 4,
+			chunkSizeBytes: 256,
+			parallelThresholdBytes: 512,
+			progressIntervalMs: 0,
+			onProgress: (p) => progressEvents.push(p.downloadedBytes),
+			httpsRequestImpl: mockHttps,
+			statfsImpl: okStatfs,
+		});
+
+		expect(result.destPath).toBe(destPath);
+		expect(result.downloadedBytes).toBe(payload.length);
+		expect(result.resumedFromBytes).toBe(0);
+		expect(fs.readFileSync(destPath)).toEqual(payload);
+		expect(fs.existsSync(partPath)).toBe(false);
+		expect(fs.existsSync(metaPath)).toBe(false);
+		expect(seenFamilies.every((f) => f === 4)).toBe(true);
+		expect(seenRanges.sort()).toEqual([
+			"bytes=0-255",
+			"bytes=256-511",
+			"bytes=512-767",
+			"bytes=768-1023",
+		]);
+		expect(progressEvents[progressEvents.length - 1]).toBe(payload.length);
+	});
+
+	it("resumes from existing .part and .part.meta.json requesting ONLY missing chunks", async () => {
+		const dir = await makeTempDir("naia-parallel-resume-");
+		const destPath = path.join(dir, "resumed.gguf");
+		const partPath = `${destPath}.part`;
+		const metaPath = `${partPath}.meta.json`;
+
+		const payload = crypto.randomBytes(1024); // 4 x 256-byte chunks
+		const partialBuf = Buffer.alloc(1024, 0);
+		// Pre-populate chunks 0 and 2
+		payload.subarray(0, 256).copy(partialBuf, 0);
+		payload.subarray(512, 768).copy(partialBuf, 512);
+		await fsp.writeFile(partPath, partialBuf);
+		await fsp.writeFile(
+			metaPath,
+			JSON.stringify({
+				version: 1,
+				url: "https://huggingface.co/org/repo/resolve/main/resumed.gguf",
+				totalBytes: 1024,
+				chunkSizeBytes: 256,
+				completedChunks: [0, 2],
+				etag: '"etag-abc"',
+			}),
+		);
+
+		const seenRanges: string[] = [];
+		const mockHttps = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = {
+					"content-length": "1024",
+					"accept-ranges": "bytes",
+					etag: '"etag-abc"',
+				};
+				res.end();
+				return;
+			}
+			const rangeHeader = String((options.headers as Record<string, string>)?.Range ?? "");
+			seenRanges.push(rangeHeader);
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+			const start = Number(match![1]);
+			const end = Number(match![2]);
+			res.statusCode = 206;
+			res.headers = {
+				"content-range": `bytes ${start}-${end}/1024`,
+				"content-length": String(end - start + 1),
+			};
+			res.end(payload.subarray(start, end + 1));
+		});
+
+		const result = await downloadFileResumable({
+			url: "https://huggingface.co/org/repo/resolve/main/resumed.gguf",
+			destPath,
+			concurrency: 4,
+			chunkSizeBytes: 256,
+			parallelThresholdBytes: 512,
+			httpsRequestImpl: mockHttps,
+			statfsImpl: okStatfs,
+		});
+
+		expect(result.resumedFromBytes).toBe(512);
+		expect(result.downloadedBytes).toBe(1024);
+		expect(seenRanges.sort()).toEqual(["bytes=256-511", "bytes=768-1023"]);
+		expect(fs.readFileSync(destPath)).toEqual(payload);
+		expect(fs.existsSync(metaPath)).toBe(false);
+	});
+
+	it("aborts mid-parallel-download cleanly and preserves or deletes .part and .part.meta.json", async () => {
+		const dir = await makeTempDir("naia-parallel-abort-");
+		const destPreserve = path.join(dir, "preserve.gguf");
+		const ac1 = new AbortController();
+
+		let chunkRequestsStarted = 0;
+		const mockHttpsAbort = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": "1024", "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			chunkRequestsStarted += 1;
+			res.statusCode = 206;
+			res.headers = { "content-range": "bytes 0-255/1024", "content-length": "256" };
+			res.write(Buffer.alloc(64, 1));
+			if (chunkRequestsStarted >= 2) {
+				setTimeout(() => ac1.abort(), 10);
+			}
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/preserve.gguf",
+				destPath: destPreserve,
+				signal: ac1.signal,
+				deletePartialOnCancel: false,
+				concurrency: 4,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttpsAbort,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "download_aborted" });
+
+		expect(fs.existsSync(destPreserve)).toBe(false);
+		expect(fs.existsSync(`${destPreserve}.part`)).toBe(true);
+		expect(fs.existsSync(`${destPreserve}.part.meta.json`)).toBe(true);
+
+		const destDelete = path.join(dir, "delete.gguf");
+		const ac2 = new AbortController();
+		chunkRequestsStarted = 0;
+		const mockHttpsDelete = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": "1024", "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			chunkRequestsStarted += 1;
+			res.statusCode = 206;
+			res.headers = { "content-range": "bytes 0-255/1024", "content-length": "256" };
+			res.write(Buffer.alloc(64, 1));
+			if (chunkRequestsStarted >= 2) {
+				setTimeout(() => ac2.abort(), 10);
+			}
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/delete.gguf",
+				destPath: destDelete,
+				signal: ac2.signal,
+				deletePartialOnCancel: true,
+				concurrency: 4,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttpsDelete,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "download_aborted" });
+
+		expect(fs.existsSync(`${destDelete}.part`)).toBe(false);
+		expect(fs.existsSync(`${destDelete}.part.meta.json`)).toBe(false);
+	});
+
+	it("rejects non-allowlisted redirect hop in parallel mode", async () => {
+		const dir = await makeTempDir("naia-parallel-ssrf-");
+		const destPath = path.join(dir, "evil.gguf");
+
+		const mockHttps = makeMockHttpsRequest((_url, _options, res) => {
+			res.statusCode = 302;
+			res.headers = { location: "https://127.0.0.1:9999/secret" };
+			res.end();
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/evil.gguf",
+				destPath,
+				concurrency: 4,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttps,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "disallowed_download_host" });
+	});
+
+	it("retries truncated chunk and fails with incomplete_download without renaming .part when retries exhaust", async () => {
+		const dir = await makeTempDir("naia-parallel-trunc-");
+		const destPath = path.join(dir, "trunc.gguf");
+		let badChunkAttempts = 0;
+
+		const mockHttps = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": "1024", "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			const rangeHeader = String((options.headers as Record<string, string>)?.Range ?? "");
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+			const start = Number(match![1]);
+			const end = Number(match![2]);
+			res.statusCode = 206;
+			res.headers = {
+				"content-range": `bytes ${start}-${end}/1024`,
+				"content-length": String(end - start + 1),
+			};
+			if (start === 512) {
+				badChunkAttempts += 1;
+				// Always truncate chunk 2
+				res.end(Buffer.alloc(10, 7));
+				return;
+			}
+			res.end(Buffer.alloc(end - start + 1, 1));
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/trunc.gguf",
+				destPath,
+				concurrency: 4,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttps,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "incomplete_download" });
+
+		// Initial attempt + 3 retries = 4 attempts
+		expect(badChunkAttempts).toBe(4);
+		expect(fs.existsSync(destPath)).toBe(false);
+		expect(fs.existsSync(`${destPath}.part`)).toBe(true);
+		expect(fs.existsSync(`${destPath}.part.meta.json`)).toBe(true);
 	});
 });
