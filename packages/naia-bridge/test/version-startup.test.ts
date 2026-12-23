@@ -87,7 +87,7 @@ describe("naia-bridge version 2.0.0-dev.3 & startup log", () => {
 				child.stderr.setEncoding("utf8");
 				child.stderr.on("data", (chunk: string) => {
 					stderr += chunk;
-					if (stderr.includes("Pairing code")) {
+					if (stderr.includes("Tip:")) {
 						clearTimeout(timer);
 						resolve(stderr);
 					}
@@ -98,6 +98,9 @@ describe("naia-bridge version 2.0.0-dev.3 & startup log", () => {
 				});
 			});
 
+			expect(stderrText).toContain(
+				"Tip: Click Connect URL above to pair in 1 click, or open Dashboard URL and click '나이아 웹셸 바로 열기 · 연결'.",
+			);
 			const match = stderrText.match(/^Dashboard URL: (http:\/\/127\.0\.0\.1:\d+\/ui)#bootstrap=([0-9a-f]{64})$/m);
 			expect(match).not.toBeNull();
 			const baseUrl = match![1].replace(/\/ui$/, "");

@@ -556,6 +556,9 @@ async function main() {
 		if (!managed) {
 			process.stderr.write(`Connect URL: ${connectUrl}\n`);
 			process.stderr.write(`Pairing code (10m TTL, single-use): ${handle.pairingCode}\n`);
+			process.stderr.write(
+				"Tip: Click Connect URL above to pair in 1 click, or open Dashboard URL and click '나이아 웹셸 바로 열기 · 연결'.\n",
+			);
 		}
 	}
 
