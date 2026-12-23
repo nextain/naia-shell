@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import type http from "node:http";
+import http from "node:http";
 import type https from "node:https";
 import os from "node:os";
 import path from "node:path";
@@ -1511,5 +1511,297 @@ describe("managed-llama-downloader parallel HTTPS", () => {
 		expect(fs.existsSync(destPath)).toBe(false);
 		expect(fs.existsSync(`${destPath}.part`)).toBe(true);
 		expect(fs.existsSync(`${destPath}.part.meta.json`)).toBe(true);
+	});
+
+	it("wires createManagedLlamaManager without fetchImpl to parallel HTTPS downloads for model artifacts", async () => {
+		const homeDir = await makeTempDir("naia-mgr-parallel-");
+		const modelsDir = path.join(homeDir, "models");
+		const runtimeDir = path.join(homeDir, "runtime");
+		await fsp.mkdir(modelsDir, { recursive: true });
+		await fsp.mkdir(runtimeDir, { recursive: true });
+		await fsp.writeFile(path.join(runtimeDir, "llama-server"), "#!/bin/sh\nexit 0\n", {
+			mode: 0o755,
+		});
+
+		const totalBytes = 32 * 1024 * 1024 + 1; // 32 MiB + 1 byte -> 2 parallel chunks
+		const chunk0 = Buffer.alloc(32 * 1024 * 1024, 0x11);
+		const chunk1 = Buffer.alloc(1, 0x22);
+		const seenMethods: string[] = [];
+		const seenRanges: string[] = [];
+
+		const mockHttps = makeMockHttpsRequest((_url, options, res) => {
+			seenMethods.push(options.method ?? "GET");
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = {
+					"content-length": String(totalBytes),
+					"accept-ranges": "bytes",
+				};
+				res.end();
+				return;
+			}
+			const rangeHeader = String((options.headers as Record<string, string>)?.Range ?? "");
+			seenRanges.push(rangeHeader);
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+			expect(match).not.toBeNull();
+			const start = Number(match![1]);
+			const end = Number(match![2]);
+			res.statusCode = 206;
+			res.headers = {
+				"content-range": `bytes ${start}-${end}/${totalBytes}`,
+				"content-length": String(end - start + 1),
+			};
+			res.end(start === 0 ? chunk0 : chunk1);
+		});
+
+		const healthServer = http.createServer((req, res) => {
+			if (req.url === "/health") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ status: "ok" }));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => healthServer.listen(0, "127.0.0.1", resolve));
+		const healthPort = (healthServer.address() as { port: number }).port;
+
+		const manager = createManagedLlamaManager({
+			homeDir,
+			modelsDir,
+			runtimeDir,
+			platform: "linux",
+			arch: "x64",
+			healthPollIntervalMs: 5,
+			healthTimeoutMs: 2000,
+			stopGraceMs: 30,
+			detectGpus: async () => [
+				{ index: 0, name: "RTX 4090", memoryTotalMb: 24576, memoryFreeMb: 20000 },
+			],
+			spawnImpl: () => new MockChildProcess(9001) as unknown as ChildProcess,
+			httpsRequestImpl: mockHttps,
+			statfsImpl: okStatfs,
+			allocatePort: async () => healthPort,
+		});
+
+		try {
+			const status = await manager.startModel("gemma3-4b");
+			expect(status.phase).toBe("ready");
+			expect(seenMethods).toContain("HEAD");
+			expect(seenRanges.sort()).toEqual([
+				`bytes=0-${32 * 1024 * 1024 - 1}`,
+				`bytes=${32 * 1024 * 1024}-${totalBytes - 1}`,
+			]);
+			const downloadedPath = path.join(modelsDir, "gemma-3-4b-it-Q4_K_M.gguf");
+			expect(fs.statSync(downloadedPath).size).toBe(totalBytes);
+		} finally {
+			await manager.dispose();
+			await new Promise<void>((resolve) => healthServer.close(() => resolve()));
+		}
+	});
+
+	it("falls back from HEAD 403 to GET Range: bytes=0-0 in parallel probe", async () => {
+		const dir = await makeTempDir("naia-parallel-head403-");
+		const destPath = path.join(dir, "presigned.gguf");
+		const payload = crypto.randomBytes(1024);
+		const seenProbeRequests: Array<{ method: string; range?: string }> = [];
+
+		const mockHttps = makeMockHttpsRequest((_url, options, res) => {
+			const range = (options.headers as Record<string, string>)?.Range;
+			if (options.method === "HEAD") {
+				seenProbeRequests.push({ method: "HEAD" });
+				res.statusCode = 403;
+				res.end();
+				return;
+			}
+			if (range === "bytes=0-0") {
+				seenProbeRequests.push({ method: "GET", range });
+				res.statusCode = 206;
+				res.headers = {
+					"content-range": `bytes 0-0/${payload.length}`,
+					"content-length": "1",
+				};
+				res.end(payload.subarray(0, 1));
+				return;
+			}
+			const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
+			expect(match).not.toBeNull();
+			const start = Number(match![1]);
+			const end = Number(match![2]);
+			res.statusCode = 206;
+			res.headers = {
+				"content-range": `bytes ${start}-${end}/${payload.length}`,
+				"content-length": String(end - start + 1),
+			};
+			res.end(payload.subarray(start, end + 1));
+		});
+
+		const result = await downloadFileResumable({
+			url: "https://huggingface.co/org/repo/resolve/main/presigned.gguf",
+			destPath,
+			concurrency: 4,
+			chunkSizeBytes: 256,
+			parallelThresholdBytes: 512,
+			httpsRequestImpl: mockHttps,
+			statfsImpl: okStatfs,
+		});
+
+		expect(seenProbeRequests).toEqual([
+			{ method: "HEAD" },
+			{ method: "GET", range: "bytes=0-0" },
+		]);
+		expect(result.downloadedBytes).toBe(payload.length);
+		expect(fs.readFileSync(destPath)).toEqual(payload);
+	});
+
+	it("follows allowlisted 302 redirects on chunk GET and rejects non-allowlisted chunk 302 redirects", async () => {
+		const dir = await makeTempDir("naia-parallel-chunk-redir-");
+		const destOk = path.join(dir, "ok.gguf");
+		const payload = crypto.randomBytes(1024);
+
+		const mockHttpsAllowlisted = makeMockHttpsRequest((url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": String(payload.length), "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			if (url.startsWith("https://huggingface.co/")) {
+				res.statusCode = 302;
+				res.headers = {
+					location: "https://cas-bridge.xethub.hf.co/chunks/ok.gguf",
+				};
+				res.end();
+				return;
+			}
+			expect(url).toBe("https://cas-bridge.xethub.hf.co/chunks/ok.gguf");
+			const rangeHeader = String((options.headers as Record<string, string>)?.Range ?? "");
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+			const start = Number(match![1]);
+			const end = Number(match![2]);
+			res.statusCode = 206;
+			res.headers = {
+				"content-range": `bytes ${start}-${end}/${payload.length}`,
+				"content-length": String(end - start + 1),
+			};
+			res.end(payload.subarray(start, end + 1));
+		});
+
+		const okResult = await downloadFileResumable({
+			url: "https://huggingface.co/org/repo/resolve/main/ok.gguf",
+			destPath: destOk,
+			concurrency: 4,
+			chunkSizeBytes: 256,
+			parallelThresholdBytes: 512,
+			httpsRequestImpl: mockHttpsAllowlisted,
+			statfsImpl: okStatfs,
+		});
+		expect(okResult.downloadedBytes).toBe(payload.length);
+		expect(fs.readFileSync(destOk)).toEqual(payload);
+
+		const destBad = path.join(dir, "bad.gguf");
+		const mockHttpsDisallowed = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": String(payload.length), "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			res.statusCode = 302;
+			res.headers = { location: "https://127.0.0.1:9999/evil-chunk" };
+			res.end();
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/bad.gguf",
+				destPath: destBad,
+				concurrency: 4,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttpsDisallowed,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "disallowed_download_host" });
+	});
+
+	it("rejects oversized 206 chunk before overflowing adjacent bytes and rejects premature close", async () => {
+		const dir = await makeTempDir("naia-parallel-overflow-close-");
+		const destOverflow = path.join(dir, "overflow.gguf");
+		const partOverflow = `${destOverflow}.part`;
+		const metaOverflow = `${partOverflow}.meta.json`;
+
+		// Pre-populate chunk 1 (bytes 256..511) with 0xaa so we can verify chunk 0 overflow never touches it
+		const initialPart = Buffer.alloc(512, 0xaa);
+		await fsp.writeFile(partOverflow, initialPart);
+		await fsp.writeFile(
+			metaOverflow,
+			JSON.stringify({
+				version: 1,
+				url: "https://huggingface.co/org/repo/resolve/main/overflow.gguf",
+				totalBytes: 512,
+				chunkSizeBytes: 256,
+				completedChunks: [1],
+			}),
+		);
+
+		const mockHttpsOverflow = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": "512", "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			res.statusCode = 206;
+			res.headers = { "content-range": "bytes 0-255/512", "content-length": "300" };
+			// Send 300 bytes of 0xbb for a 256-byte chunk
+			res.end(Buffer.alloc(300, 0xbb));
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/overflow.gguf",
+				destPath: destOverflow,
+				concurrency: 2,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttpsOverflow,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "incomplete_download" });
+
+		// Adjacent chunk 1 (bytes 256..511) must remain untouched (0xaa)
+		const afterPart = fs.readFileSync(partOverflow);
+		expect(afterPart.subarray(256, 512)).toEqual(Buffer.alloc(256, 0xaa));
+
+		// Premature close without 'end' must reject cleanly with incomplete_download
+		const destPremature = path.join(dir, "premature.gguf");
+		const mockHttpsPremature = makeMockHttpsRequest((_url, options, res) => {
+			if (options.method === "HEAD") {
+				res.statusCode = 200;
+				res.headers = { "content-length": "512", "accept-ranges": "bytes" };
+				res.end();
+				return;
+			}
+			res.statusCode = 206;
+			res.headers = { "content-range": "bytes 0-255/512", "content-length": "256" };
+			res.write(Buffer.alloc(64, 0x33));
+			setTimeout(() => {
+				// Emit close without end
+				res.emit("close");
+			}, 5);
+		});
+
+		await expect(
+			downloadFileResumable({
+				url: "https://huggingface.co/org/repo/resolve/main/premature.gguf",
+				destPath: destPremature,
+				concurrency: 2,
+				chunkSizeBytes: 256,
+				parallelThresholdBytes: 512,
+				httpsRequestImpl: mockHttpsPremature,
+				statfsImpl: okStatfs,
+			}),
+		).rejects.toMatchObject({ code: "incomplete_download" });
 	});
 });

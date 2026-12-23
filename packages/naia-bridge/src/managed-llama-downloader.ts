@@ -373,7 +373,7 @@ async function resolveParallelDownloadTarget(
 
 	let { finalUrl, res } = await followRedirects("HEAD", {});
 	let status = res.statusCode ?? 0;
-	if (status === 405 || status === 501) {
+	if (status === 403 || status === 405 || status === 501) {
 		res.resume();
 		({ finalUrl, res } = await followRedirects("GET", { Range: "bytes=0-0" }));
 		status = res.statusCode ?? 0;
@@ -636,19 +636,49 @@ async function downloadFileParallelHttps(params: {
 				totalBytes,
 			);
 			const targetUrl = currentFinalUrl;
-			const { req, res } = await httpsRequestWithIpv4Fallback(
-				targetUrl,
-				{
-					method: "GET",
-					headers: { Range: `bytes=${start}-${end}` },
-					highWaterMark: 1024 * 1024,
-				},
-				opts.signal,
-				httpsRequestImpl,
-				inFlightRequests,
-			);
+			let requestUrl = validateDownloadUrl(targetUrl).toString();
+			let req!: http.ClientRequest;
+			let res!: http.IncomingMessage;
+			let status = 0;
 
-			const status = res.statusCode ?? 0;
+			for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+				({ req, res } = await httpsRequestWithIpv4Fallback(
+					requestUrl,
+					{
+						method: "GET",
+						headers: { Range: `bytes=${start}-${end}` },
+						highWaterMark: 1024 * 1024,
+					},
+					opts.signal,
+					httpsRequestImpl,
+					inFlightRequests,
+				));
+
+				status = res.statusCode ?? 0;
+				if (REDIRECT_STATUSES.has(status)) {
+					const location = getHeaderString(res.headers, "location");
+					res.resume();
+					inFlightRequests.delete(req);
+					if (!location) {
+						throw new ManagedDownloadError(
+							"http_error",
+							`Redirect (${status}) missing Location header`,
+							status,
+						);
+					}
+					const nextUrl = new URL(location, requestUrl).toString();
+					requestUrl = validateDownloadUrl(nextUrl).toString();
+					continue;
+				}
+				break;
+			}
+
+			if (REDIRECT_STATUSES.has(status)) {
+				throw new ManagedDownloadError(
+					"too_many_redirects",
+					`Exceeded maximum redirect hops (${MAX_REDIRECT_HOPS})`,
+				);
+			}
 			if (status === 403 || status === 410) {
 				res.resume();
 				inFlightRequests.delete(req);
@@ -699,6 +729,17 @@ async function downloadFileParallelHttps(params: {
 
 				res.on("data", (buf: Buffer) => {
 					if (settled) return;
+					if (chunkBytesWritten + buf.length > expectedChunkBytes) {
+						res.destroy();
+						req.destroy();
+						finish(
+							new ManagedDownloadError(
+								"incomplete_download",
+								`Chunk ${chunkIndex} overflow: received ${chunkBytesWritten + buf.length} bytes, expected ${expectedChunkBytes}`,
+							),
+						);
+						return;
+					}
 					res.pause();
 					const writePos = start + chunkBytesWritten;
 					chunkBytesWritten += buf.length;
@@ -735,6 +776,17 @@ async function downloadFileParallelHttps(params: {
 						finish(new ManagedDownloadError("download_aborted", "Download aborted"));
 					} else {
 						finish(err instanceof Error ? err : new Error(String(err)));
+					}
+				});
+
+				res.on("close", () => {
+					if (!ended && !settled) {
+						finish(
+							new ManagedDownloadError(
+								"incomplete_download",
+								`Chunk ${chunkIndex} stream closed prematurely`,
+							),
+						);
 					}
 				});
 
@@ -786,6 +838,14 @@ async function downloadFileParallelHttps(params: {
 						(err instanceof ManagedDownloadError && err.code === "download_aborted")
 					) {
 						throw new ManagedDownloadError("download_aborted", "Download aborted");
+					}
+					if (
+						err instanceof ManagedDownloadError &&
+						(err.code === "disallowed_download_host" ||
+							err.code === "invalid_download_url" ||
+							err.code === "too_many_redirects")
+					) {
+						throw err;
 					}
 					if (attempt < MAX_CHUNK_RETRIES) {
 						const delayMs = Math.min(2000, 100 * 2 ** attempt);
@@ -929,7 +989,11 @@ export async function downloadFileResumable(
 	}
 
 	const isLegacySingleStreamPartial = existingPartBytes > 0 && !metaExists;
-	if (opts.fetchImpl === undefined && concurrency > 1 && !isLegacySingleStreamPartial) {
+	if (
+		(opts.fetchImpl === undefined || opts.fetchImpl === globalThis.fetch) &&
+		concurrency > 1 &&
+		!isLegacySingleStreamPartial
+	) {
 		let probe: ParallelProbeResult;
 		try {
 			probe = await resolveParallelDownloadTarget(opts.url, opts.signal, httpsRequestImpl);

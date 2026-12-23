@@ -28,6 +28,7 @@ import {
 	downloadFileResumable,
 	type DownloadProgress,
 	extractLlamaArchive,
+	type HttpsRequestFn,
 	type StatfsFn,
 } from "./managed-llama-downloader.js";
 
@@ -212,6 +213,7 @@ export interface ManagedLlamaManagerOptions {
 	env?: NodeJS.ProcessEnv;
 	detectGpus?: () => Promise<LocalGpuInfo[]>;
 	fetchImpl?: typeof fetch;
+	httpsRequestImpl?: HttpsRequestFn;
 	statfsImpl?: StatfsFn;
 	spawnImpl?: SpawnLike;
 	extractArchiveImpl?: (archivePath: string, destDir: string) => Promise<void>;
@@ -305,7 +307,9 @@ export function createManagedLlamaManager(
 	const platform = options.platform ?? process.platform;
 	const arch = options.arch ?? process.arch;
 	const baseEnv = options.env ?? process.env;
+	const explicitFetchImpl = options.fetchImpl;
 	const fetchImpl = options.fetchImpl ?? fetch;
+	const httpsRequestImpl = options.httpsRequestImpl;
 	const detectGpusFn = options.detectGpus ?? (() => detectLocalGpus());
 	const spawnImpl: SpawnLike =
 		options.spawnImpl ??
@@ -486,7 +490,8 @@ export function createManagedLlamaManager(
 				url,
 				destPath: archivePath,
 				signal,
-				fetchImpl,
+				fetchImpl: explicitFetchImpl,
+				httpsRequestImpl,
 				statfsImpl: options.statfsImpl,
 				onProgress: (progress) => {
 					status.downloadProgress = progress;
@@ -570,7 +575,8 @@ export function createManagedLlamaManager(
 							expectedBytes: artifact.expectedBytes,
 							sha256: artifact.sha256,
 							signal,
-							fetchImpl,
+							fetchImpl: explicitFetchImpl,
+							httpsRequestImpl,
 							statfsImpl: options.statfsImpl,
 							onProgress: (progress) => {
 								status.downloadProgress = progress;
@@ -607,7 +613,8 @@ export function createManagedLlamaManager(
 				expectedBytes: artifact.expectedBytes,
 				sha256: artifact.sha256,
 				signal,
-				fetchImpl,
+				fetchImpl: explicitFetchImpl,
+				httpsRequestImpl,
 				statfsImpl: options.statfsImpl,
 				onProgress: (progress) => {
 					status.downloadProgress = progress;
