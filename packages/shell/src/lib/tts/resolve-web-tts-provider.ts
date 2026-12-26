@@ -86,6 +86,13 @@ export function resolveEffectiveTtsProvider(
 		return config.ttsProvider || "nextain";
 	}
 
+	// Explicit `"browser"` selection (including custom OPFS/Bridge ONNX voices)
+	// must NEVER be silently overridden back to `"naia-local-bridge"`, so users can
+	// pair a Master Bridge LLM (e.g. Alpha FT Glimmer) with CPU WASM browser TTS.
+	if (config.ttsProvider === "browser") {
+		return "browser";
+	}
+
 	if (!opts?.ignoreBridge) {
 		const bridgeCfg = loadLocalBridgeConfig();
 		const hasBridgeToken = Boolean(getLocalBridgeToken());
@@ -99,9 +106,6 @@ export function resolveEffectiveTtsProvider(
 	}
 
 	if (usesWebAgentCore()) {
-		if (config.ttsProvider === "browser") {
-			return "browser";
-		}
 		const trimmedKey = resolvedNaiaKey?.trim() ?? "";
 		if (!isValidWebAuthKey(trimmedKey)) {
 			return "browser";

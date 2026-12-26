@@ -905,6 +905,16 @@ describe("PulipTTS Korean browser-default engine", () => {
 			"settings.pulipTtsStatusDownloading",
 			"settings.pulipTtsStatusReady",
 			"settings.pulipTtsStatusFallback",
+			"settings.customVoiceTitle",
+			"settings.customVoiceUpload",
+			"settings.customVoiceEmotionBadge",
+			"settings.customVoiceSpeakerLabel",
+			"settings.customVoiceEmotionNeutral",
+			"settings.customVoiceEmotionJoy",
+			"settings.customVoiceEmotionAnger",
+			"settings.customVoiceEmotionSadness",
+			"settings.customVoiceEmotionFear",
+			"settings.customVoiceErrorInvalidModel",
 		];
 
 		for (const loc of locales) {
@@ -915,11 +925,66 @@ describe("PulipTTS Korean browser-default engine", () => {
 			expect(src, `${loc}.ts missing {percent} placeholder`).toContain(
 				"{percent}",
 			);
+			expect(src, `${loc}.ts missing {index} placeholder`).toContain(
+				"{index}",
+			);
 		}
 
 		const koSrc = readFileSync(resolve(localesDir, "ko.ts"), "utf8");
 		expect(koSrc).toContain(
 			"한국어 브라우저 음성 (최초 1회 약 10MB·오프라인 동작):",
 		);
+	});
+
+	it("routes custom:<id> browser voices via PulipTTS regardless of UI locale and inspects schema via worker", async () => {
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "en-US",
+				text: "Hello custom voice",
+				voice: "custom:alpha-emotion-v1:3",
+			}),
+		).toBe(true);
+
+		const { worker, posted } = createMockWorker();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => createMockAudioContext().ctx,
+		});
+
+		const validPromise = engine.inspectModelBytes(
+			new Uint8Array([0x1f, 0x8b, 0x08, 0x00]),
+			{ fileName: "alpha-emotion-v1-int8.onnx.gz" },
+		);
+		const req1 = posted[0] as { type: string; id: number; bytes: ArrayBuffer };
+		expect(req1.type).toBe("inspect");
+		expect(req1.bytes).toBeInstanceOf(ArrayBuffer);
+		worker.emitMessage({
+			type: "inspect-result",
+			id: req1.id,
+			ok: true,
+			supportsEmotion: true,
+			voiceCount: 4,
+			defaultSpeakerIndex: 3,
+		});
+		await expect(validPromise).resolves.toMatchObject({
+			ok: true,
+			supportsEmotion: true,
+			voiceCount: 4,
+			defaultSpeakerIndex: 3,
+		});
+
+		const invalidPromise = engine.inspectModelBytes(new Uint8Array([1, 2, 3]), {
+			fileName: "bad.onnx",
+		});
+		const req2 = posted[1] as { type: string; id: number };
+		worker.emitMessage({
+			type: "inspect-result",
+			id: req2.id,
+			ok: false,
+			error: "Missing required ONNX inputs",
+		});
+		await expect(invalidPromise).resolves.toMatchObject({ ok: false });
+		expect(engine.isPermanentlyDisabled()).toBe(false);
 	});
 });

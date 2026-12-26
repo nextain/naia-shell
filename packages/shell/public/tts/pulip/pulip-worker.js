@@ -1,5 +1,6 @@
 /**
- * PulipTTS Web Worker for naia-shell Korean browser-default TTS.
+ * PulipTTS Web Worker for naia-shell Korean browser-default TTS and custom
+ * uploaded PulipTTS / TinyVocaEmotion ONNX voice models.
  *
  * Adapted from PulipTTS (`https://github.com/heavyrain39/PulipTTS`, Apache-2.0)
  * by Nextain for naia-shell:
@@ -9,6 +10,9 @@
  * - Single-threaded WASM (`numThreads = 1`) for mobile Safari / Android Chrome without COOP/COEP.
  * - Explicit `DecompressionStream("gzip")` feature detection for older iOS WebViews.
  * - Dedicated Cache API bucket (`naia-pulip-tts-v1`) and monotonic request-id cancellation.
+ * - Supports pre-save schema inspection (`inspect`), custom ONNX model switching
+ *   (`modelKey` + `modelBytes` / `load-custom` / `invalidate-custom`) with clean
+ *   session release, and optional 4-axis emotion tensor (`[1, 4]` float32) forwarding.
  */
 import * as ort from "./ort.wasm.min.mjs";
 import "./korean-g2p.js";
@@ -19,9 +23,22 @@ const CACHE_NAME = "naia-pulip-tts-v1";
 const ORT_WASM_URL =
 	"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm";
 
+const REQUIRED_INPUT_NAMES = [
+	"tokens",
+	"stress",
+	"voice",
+	"speed",
+	"pitch_shift",
+	"pitch_range",
+];
+const REQUIRED_OUTPUT_NAME = "audio";
+const BUILTIN_MODEL_KEY = "builtin";
+
 let session = null;
+let activeModelKey = null;
 let initPromise = null;
 let latestRequestId = 0;
+let ortOpChain = Promise.resolve();
 
 ort.env.wasm.numThreads = 1; // Works without COOP/COEP / SharedArrayBuffer on mobile Safari & Android Chrome
 ort.env.wasm.wasmPaths = {
@@ -33,6 +50,77 @@ function makeError(code, message) {
 	const err = new Error(message);
 	err.code = code;
 	return err;
+}
+
+function enqueueOrtOp(task) {
+	const next = ortOpChain.then(task, task);
+	ortOpChain = next.catch(() => {});
+	return next;
+}
+
+function toUint8Array(data) {
+	if (data instanceof Uint8Array) return data;
+	if (data instanceof ArrayBuffer) return new Uint8Array(data);
+	if (ArrayBuffer.isView(data)) {
+		return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+	}
+	return null;
+}
+
+function sanitizeEmotionVec(raw) {
+	if (!raw || typeof raw.length !== "number" || raw.length < 4) {
+		return [0, 0, 0, 0];
+	}
+	const out = [0, 0, 0, 0];
+	for (let i = 0; i < 4; i++) {
+		const val = Number(raw[i]);
+		out[i] = Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 0;
+	}
+	return out;
+}
+
+function validateSessionSchema(testSession) {
+	const inputNames = Array.isArray(testSession.inputNames)
+		? [...testSession.inputNames]
+		: [];
+	const outputNames = Array.isArray(testSession.outputNames)
+		? [...testSession.outputNames]
+		: [];
+	const missingInputs = REQUIRED_INPUT_NAMES.filter(
+		(name) => !inputNames.includes(name),
+	);
+	if (missingInputs.length > 0) {
+		throw makeError(
+			"INVALID_SCHEMA",
+			`Missing required ONNX inputs: ${missingInputs.join(", ")}`,
+		);
+	}
+	if (!outputNames.includes(REQUIRED_OUTPUT_NAME)) {
+		throw makeError(
+			"INVALID_SCHEMA",
+			`Missing required ONNX output: ${REQUIRED_OUTPUT_NAME}`,
+		);
+	}
+	return {
+		inputNames,
+		outputNames,
+		supportsEmotion: inputNames.includes("emotion"),
+	};
+}
+
+async function releaseActiveSession() {
+	if (!session) {
+		activeModelKey = null;
+		return;
+	}
+	const prev = session;
+	session = null;
+	activeModelKey = null;
+	try {
+		await prev.release?.();
+	} catch {
+		// best-effort WASM memory release
+	}
 }
 
 async function downloadModelBytes() {
@@ -95,26 +183,176 @@ async function maybeDecompressGzip(bytes) {
 	return bytes;
 }
 
-async function ensureSession() {
-	if (session) return session;
-	if (initPromise) return initPromise;
-	initPromise = (async () => {
-		const rawBytes = await downloadModelBytes();
-		const modelBytes = await maybeDecompressGzip(rawBytes);
-		postMessage({ type: "progress", value: 0.92 });
-		session = await ort.InferenceSession.create(modelBytes, {
+async function ensureSession(modelKey = BUILTIN_MODEL_KEY, rawCustomBytes = null) {
+	const targetKey =
+		typeof modelKey === "string" && modelKey.length > 0
+			? modelKey
+			: BUILTIN_MODEL_KEY;
+	if (session && activeModelKey === targetKey) {
+		return session;
+	}
+	if (initPromise) {
+		try {
+			await initPromise;
+		} catch {
+			// proceed with fresh init
+		}
+		if (session && activeModelKey === targetKey) {
+			return session;
+		}
+	}
+
+	initPromise = enqueueOrtOp(async () => {
+		if (session && activeModelKey === targetKey) {
+			return session;
+		}
+		await releaseActiveSession();
+
+		if (targetKey === BUILTIN_MODEL_KEY) {
+			const rawBytes = await downloadModelBytes();
+			const modelBytes = await maybeDecompressGzip(rawBytes);
+			postMessage({ type: "progress", value: 0.92 });
+			const nextSession = await ort.InferenceSession.create(modelBytes, {
+				executionProviders: ["wasm"],
+				graphOptimizationLevel: "all",
+			});
+			session = nextSession;
+			activeModelKey = BUILTIN_MODEL_KEY;
+			postMessage({ type: "ready", modelKey: BUILTIN_MODEL_KEY });
+			return session;
+		}
+
+		const customBytes = toUint8Array(rawCustomBytes);
+		if (!customBytes || customBytes.byteLength === 0) {
+			throw makeError(
+				"CUSTOM_MODEL_MISSING",
+				`Custom voice model bytes missing for ${targetKey}`,
+			);
+		}
+		const modelBytes = await maybeDecompressGzip(customBytes);
+		const nextSession = await ort.InferenceSession.create(modelBytes, {
 			executionProviders: ["wasm"],
 			graphOptimizationLevel: "all",
 		});
-		postMessage({ type: "ready" });
+		try {
+			validateSessionSchema(nextSession);
+		} catch (schemaErr) {
+			await nextSession.release?.().catch(() => {});
+			throw schemaErr;
+		}
+		session = nextSession;
+		activeModelKey = targetKey;
+		postMessage({ type: "ready", modelKey: targetKey });
 		return session;
-	})();
+	});
+
 	try {
 		return await initPromise;
-	} catch (err) {
+	} finally {
 		initPromise = null;
-		throw err;
 	}
+}
+
+async function runDummySpeakerProbe(testSession, supportsEmotion, speakerIdx) {
+	const i64 = (arr) => BigInt64Array.from(arr, BigInt);
+	const f32 = (val) => new ort.Tensor("float32", Float32Array.of(val), [1]);
+	const feeds = {
+		tokens: new ort.Tensor("int64", i64([0, 1, 0]), [1, 3]),
+		stress: new ort.Tensor("int64", i64([0, 0, 0]), [1, 3]),
+		voice: new ort.Tensor("int64", i64([speakerIdx]), [1]),
+		speed: f32(1.0),
+		pitch_shift: f32(0.0),
+		pitch_range: f32(1.0),
+	};
+	if (supportsEmotion) {
+		feeds.emotion = new ort.Tensor(
+			"float32",
+			Float32Array.from([0, 0, 0, 0]),
+			[1, 4],
+		);
+	}
+	const out = await testSession.run(feeds);
+	return Boolean(out && out.audio && out.audio.data);
+}
+
+async function probeSpeakers(testSession, supportsEmotion, fileName) {
+	const ok0 = await runDummySpeakerProbe(testSession, supportsEmotion, 0);
+	if (!ok0) {
+		throw makeError("INVALID_MODEL", "Model did not produce audio output");
+	}
+	let voiceCount = 1;
+	const trySpeaker = async (idx) => {
+		try {
+			return await runDummySpeakerProbe(testSession, supportsEmotion, idx);
+		} catch {
+			return false;
+		}
+	};
+
+	if (await trySpeaker(3)) {
+		voiceCount = 4;
+	} else if (await trySpeaker(2)) {
+		voiceCount = 3;
+	} else if (await trySpeaker(1)) {
+		voiceCount = 2;
+	}
+
+	const lowerName = String(fileName || "").toLowerCase();
+	let defaultSpeakerIndex = 0;
+	if (
+		supportsEmotion &&
+		voiceCount > 3 &&
+		(lowerName.includes("alpha") || lowerName.includes("luke"))
+	) {
+		defaultSpeakerIndex = 3;
+	} else if (supportsEmotion && voiceCount > 3) {
+		defaultSpeakerIndex = voiceCount - 1;
+	}
+
+	return { voiceCount, defaultSpeakerIndex };
+}
+
+async function handleInspect(msg) {
+	const { id, bytes, fileName = "" } = msg;
+	return enqueueOrtOp(async () => {
+		const rawBytes = toUint8Array(bytes);
+		if (!rawBytes || rawBytes.byteLength === 0) {
+			throw makeError("INVALID_MODEL", "Empty model payload");
+		}
+		const modelBytes = await maybeDecompressGzip(rawBytes);
+		let tempSession = null;
+		try {
+			tempSession = await ort.InferenceSession.create(modelBytes, {
+				executionProviders: ["wasm"],
+				graphOptimizationLevel: "all",
+				logSeverityLevel: 4,
+			});
+			const schema = validateSessionSchema(tempSession);
+			const speakers = await probeSpeakers(
+				tempSession,
+				schema.supportsEmotion,
+				fileName,
+			);
+			postMessage({
+				type: "inspect-result",
+				id,
+				ok: true,
+				supportsEmotion: schema.supportsEmotion,
+				voiceCount: speakers.voiceCount,
+				defaultSpeakerIndex: speakers.defaultSpeakerIndex,
+				inputNames: schema.inputNames,
+				outputNames: schema.outputNames,
+			});
+		} finally {
+			if (tempSession) {
+				try {
+					await tempSession.release?.();
+				} catch {
+					// ignore release failure
+				}
+			}
+		}
+	});
 }
 
 function trimSilence(samples) {
@@ -142,13 +380,20 @@ async function handleSpeak(msg) {
 		speed = 1.0,
 		pitch = 0.0,
 		range = 1.0,
+		modelKey = BUILTIN_MODEL_KEY,
+		modelBytes = null,
+		emotion = null,
 	} = msg;
-	const activeSession = await ensureSession();
+	const activeSession = await ensureSession(modelKey, modelBytes);
 	if (id !== latestRequestId) return;
 
 	const i64 = (arr) => BigInt64Array.from(arr, BigInt);
 	const f32 = (val) => new ort.Tensor("float32", Float32Array.of(val), [1]);
 	const list = Array.isArray(sentences) ? sentences : [];
+	const supportsEmotion =
+		Array.isArray(activeSession.inputNames) &&
+		activeSession.inputNames.includes("emotion");
+	const emotionVec = supportsEmotion ? sanitizeEmotionVec(emotion) : null;
 
 	for (let i = 0; i < list.length; i++) {
 		await new Promise((r) => setTimeout(r, 0));
@@ -157,14 +402,22 @@ async function handleSpeak(msg) {
 		const ph = self.PulipG2P.phonemize(text);
 		let pcm = new Float32Array(0);
 		if (ph.ids.length > 2) {
-			const out = await activeSession.run({
+			const feeds = {
 				tokens: new ort.Tensor("int64", i64(ph.ids), [1, ph.ids.length]),
 				stress: new ort.Tensor("int64", i64(ph.stress), [1, ph.ids.length]),
 				voice: new ort.Tensor("int64", i64([voice]), [1]),
 				speed: f32(speed),
 				pitch_shift: f32(pitch * 0.057762265),
 				pitch_range: f32(range),
-			});
+			};
+			if (supportsEmotion && emotionVec) {
+				feeds.emotion = new ort.Tensor(
+					"float32",
+					Float32Array.from(emotionVec),
+					[1, 4],
+				);
+			}
+			const out = await enqueueOrtOp(() => activeSession.run(feeds));
 			if (id !== latestRequestId) return;
 			pcm = trimSilence(Float32Array.from(out.audio.data));
 		}
@@ -175,6 +428,7 @@ async function handleSpeak(msg) {
 				index: i,
 				last: i === list.length - 1,
 				sampleRate: SAMPLE_RATE,
+				modelKey: activeModelKey,
 				pcm,
 			},
 			[pcm.buffer],
@@ -192,8 +446,40 @@ self.onmessage = ({ data }) => {
 		}
 		return;
 	}
+	if (data.type === "inspect") {
+		handleInspect(data).catch((err) => {
+			postMessage({
+				type: "inspect-result",
+				id: data.id,
+				ok: false,
+				supportsEmotion: false,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+				error: String(err?.message || err),
+			});
+		});
+		return;
+	}
+	if (data.type === "invalidate-custom") {
+		const targetKey = typeof data.modelKey === "string" ? data.modelKey : "";
+		if (targetKey && activeModelKey === targetKey) {
+			void enqueueOrtOp(() => releaseActiveSession());
+		}
+		return;
+	}
+	if (data.type === "load-custom") {
+		ensureSession(data.modelKey, data.modelBytes).catch((err) => {
+			postMessage({
+				type: "error",
+				id: data.id,
+				code: err?.code || "CUSTOM_LOAD_FAILED",
+				message: String(err?.message || err),
+			});
+		});
+		return;
+	}
 	if (data.type === "init") {
-		ensureSession().catch((err) => {
+		ensureSession(BUILTIN_MODEL_KEY, null).catch((err) => {
 			postMessage({
 				type: "error",
 				code: err?.code || "INIT_FAILED",

@@ -19,6 +19,7 @@ import {
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
 	onLocalBridgeTokenSet,
+	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
 import { getLocalRefAudioB64 } from "../lib/voice/ref-audio-api";
 import {
@@ -365,6 +366,21 @@ import {
 	speakWithPulipTts,
 	subscribePulipStatus,
 } from "../lib/tts/pulip-tts";
+import {
+	CUSTOM_BROWSER_VOICE_EMOTION_PRESETS,
+	type CustomBrowserVoiceEmotionPresetId,
+	CustomBrowserVoiceError,
+	type CustomBrowserVoiceMetadata,
+	type CustomBrowserVoiceStorageKind,
+	deleteCustomBrowserVoiceModel,
+	formatCustomBrowserVoiceId,
+	formatCustomVoiceSize,
+	getCustomBrowserVoiceStorageKind,
+	isCustomBrowserVoiceStorageSupported,
+	listCustomBrowserVoiceModels,
+	parseCustomBrowserVoiceId,
+	uploadCustomBrowserVoiceModel,
+} from "../lib/tts/custom-browser-voice-store";
 import { resolveEffectiveTtsProvider } from "../lib/tts/resolve-web-tts-provider";
 import { synthesizeTts } from "../lib/tts/synthesize";
 import type { TtsVoiceMeta } from "../lib/tts/types";
@@ -1315,6 +1331,55 @@ export function SettingsTab() {
 		setPulipStatus(getPulipStatus());
 		return subscribePulipStatus(setPulipStatus);
 	}, []);
+	const [customBrowserVoices, setCustomBrowserVoices] = useState<
+		CustomBrowserVoiceMetadata[]
+	>([]);
+	const [customVoiceStorageKind, setCustomVoiceStorageKind] =
+		useState<CustomBrowserVoiceStorageKind>(() =>
+			getCustomBrowserVoiceStorageKind(),
+		);
+	const [customVoiceBusy, setCustomVoiceBusy] = useState(false);
+	const [customVoiceNotice, setCustomVoiceNotice] = useState("");
+	const [customVoiceError, setCustomVoiceError] = useState("");
+	const [customVoiceSpeakers, setCustomVoiceSpeakers] = useState<
+		Record<string, number>
+	>({});
+	const [customVoiceEmotionPreset, setCustomVoiceEmotionPreset] =
+		useState<CustomBrowserVoiceEmotionPresetId>("neutral");
+	const [customVoicePreviewingId, setCustomVoicePreviewingId] = useState<
+		string | null
+	>(null);
+	const customVoiceInputRef = useRef<HTMLInputElement | null>(null);
+
+	const refreshCustomBrowserVoices = useCallback(async () => {
+		setCustomVoiceStorageKind(getCustomBrowserVoiceStorageKind());
+		try {
+			const models = await listCustomBrowserVoiceModels();
+			setCustomBrowserVoices(models);
+		} catch (err) {
+			Logger.warn("SettingsTab", "Failed to list custom browser voice models", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+	}, []);
+
+	useEffect(() => {
+		void refreshCustomBrowserVoices();
+		const onAssetsChanged = () => {
+			void refreshCustomBrowserVoices();
+		};
+		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, onAssetsChanged);
+		const unsubBridgeFs = subscribeLocalBridgeWebFs(() => {
+			void refreshCustomBrowserVoices();
+		});
+		return () => {
+			window.removeEventListener(
+				WEB_SETTINGS_ASSETS_CHANGED_EVENT,
+				onAssetsChanged,
+			);
+			unsubBridgeFs();
+		};
+	}, [refreshCustomBrowserVoices]);
 	const [webStorageState, setWebStorageState] = useState(() =>
 		getWebStoragePersistState(),
 	);
@@ -5307,10 +5372,139 @@ export function SettingsTab() {
 		});
 		debouncedLabSync();
 	}
+	function disableBridgeVoiceForBrowserSelection(): void {
+		const bridgeCfg = loadLocalBridgeConfig();
+		if (bridgeCfg.useLocalBridgeVoice) {
+			saveLocalBridgeConfig({ ...bridgeCfg, useLocalBridgeVoice: false });
+			setBridgeVoiceEnabled(false);
+		}
+	}
+
+	function mapCustomVoiceErrorMessage(err: unknown): string {
+		if (err instanceof CustomBrowserVoiceError) {
+			switch (err.code) {
+				case "unsupported":
+				case "invalid_filename":
+					return t("settings.customVoiceErrorUnsupported");
+				case "too_large":
+					return t("settings.customVoiceErrorTooLarge");
+				case "invalid_model":
+					return t("settings.customVoiceErrorInvalidModel");
+				case "quota":
+					return t("settings.customVoiceErrorQuota");
+				default:
+					return t("settings.customVoiceErrorFailed");
+			}
+		}
+		return t("settings.customVoiceErrorFailed");
+	}
+
+	async function handleCustomVoiceFileChange(
+		event: React.ChangeEvent<HTMLInputElement>,
+	): Promise<void> {
+		const file = event.target.files?.[0];
+		event.target.value = "";
+		if (!file) return;
+		setCustomVoiceError("");
+		setCustomVoiceNotice("");
+		setCustomVoiceBusy(true);
+		try {
+			const saved = await uploadCustomBrowserVoiceModel(file);
+			const storageKind = getCustomBrowserVoiceStorageKind();
+			setCustomVoiceStorageKind(storageKind);
+			await refreshCustomBrowserVoices();
+			setCustomVoiceSpeakers((prev) => ({
+				...prev,
+				[saved.id]: saved.defaultSpeakerIndex,
+			}));
+			const selector = formatCustomBrowserVoiceId(
+				saved.id,
+				saved.defaultSpeakerIndex,
+			);
+			disableBridgeVoiceForBrowserSelection();
+			setTtsProvider("browser");
+			setTtsVoice(selector);
+			const voiceMark = markUserSelectedVoiceDelta(
+				loadConfig()?.uiPreferences ?? existing?.uiPreferences,
+				"ttsVoice",
+			);
+			persistConfig({
+				ttsProvider: "browser",
+				ttsVoice: selector,
+				...(voiceMark ? { uiPreferences: voiceMark } : {}),
+			});
+			setCustomVoiceNotice(
+				storageKind === "bridge"
+					? t("settings.customVoiceSavedBridge")
+					: t("settings.customVoiceSavedOpfs"),
+			);
+		} catch (err) {
+			Logger.warn("SettingsTab", "Custom browser voice upload failed", {
+				fileName: file.name,
+				error: err instanceof Error ? err.message : String(err),
+			});
+			setCustomVoiceError(mapCustomVoiceErrorMessage(err));
+		} finally {
+			setCustomVoiceBusy(false);
+		}
+	}
+
+	async function handleCustomVoiceDelete(modelId: string): Promise<void> {
+		setCustomVoiceError("");
+		setCustomVoiceNotice("");
+		try {
+			await deleteCustomBrowserVoiceModel(modelId);
+			await refreshCustomBrowserVoices();
+			const parsed = parseCustomBrowserVoiceId(ttsVoice);
+			if (parsed?.modelId === modelId) {
+				persistTtsVoice("pulip");
+			}
+			setCustomVoiceNotice(t("settings.customVoiceDeleted"));
+		} catch (err) {
+			Logger.warn("SettingsTab", "Custom browser voice delete failed", {
+				modelId,
+				error: err instanceof Error ? err.message : String(err),
+			});
+			setCustomVoiceError(t("settings.customVoiceErrorFailed"));
+		}
+	}
+
+	async function handleCustomVoicePreview(
+		model: CustomBrowserVoiceMetadata,
+		speakerIdx: number,
+		emotionOverride?: CustomBrowserVoiceEmotionPresetId,
+	): Promise<void> {
+		setCustomVoiceError("");
+		setCustomVoicePreviewingId(model.id);
+		const selector = formatCustomBrowserVoiceId(model.id, speakerIdx);
+		const presetId = emotionOverride ?? customVoiceEmotionPreset;
+		const emotion = model.supportsEmotion
+			? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[presetId]
+			: undefined;
+		try {
+			await speakWithPulipTts({
+				text: getPreviewText(selector),
+				voice: selector,
+				...(emotion ? { emotion } : {}),
+			});
+		} catch (err) {
+			Logger.warn("SettingsTab", "Custom browser voice preview failed", {
+				modelId: model.id,
+				error: err instanceof Error ? err.message : String(err),
+			});
+			setCustomVoiceError(t("settings.customVoiceErrorInvalidModel"));
+		} finally {
+			setCustomVoicePreviewingId((prev) => (prev === model.id ? null : prev));
+		}
+	}
+
 	async function selectProfileTtsProvider(next: TtsProviderId) {
 		if (next === "naia-local-voice") {
 			await ensureLocalVoiceReady();
 			return;
+		}
+		if (next === "browser") {
+			disableBridgeVoiceForBrowserSelection();
 		}
 		setTtsProvider(next);
 		setDynamicTtsVoices([]);
@@ -5361,23 +5555,33 @@ export function SettingsTab() {
 				provider: "browser",
 				locale: getLocale(),
 				text: previewText,
+				voice: voiceId,
 			}) &&
 			isPulipRuntimeSupported()
 		) {
-			void speakWithPulipTts({ text: previewText, voice: voiceId }).catch(
-				(err) => {
-					Logger.warn(
-						"SettingsTab",
-						"PulipTTS preview unavailable; falling back to speechSynthesis",
-						{ error: err instanceof Error ? err.message : String(err) },
-					);
-					try {
-						speakBrowserSpeechSynthesisPreview(previewText, voiceId);
-					} catch {
-						// best-effort fallback
-					}
-				},
-			);
+			const parsedCustom = parseCustomBrowserVoiceId(voiceId);
+			const matchedModel = parsedCustom
+				? customBrowserVoices.find((m) => m.id === parsedCustom.modelId)
+				: undefined;
+			const emotion = matchedModel?.supportsEmotion
+				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[customVoiceEmotionPreset]
+				: undefined;
+			void speakWithPulipTts({
+				text: previewText,
+				voice: voiceId,
+				...(emotion ? { emotion } : {}),
+			}).catch((err) => {
+				Logger.warn(
+					"SettingsTab",
+					"PulipTTS preview unavailable; falling back to speechSynthesis",
+					{ error: err instanceof Error ? err.message : String(err) },
+				);
+				try {
+					speakBrowserSpeechSynthesisPreview(previewText, voiceId);
+				} catch {
+					// best-effort fallback
+				}
+			});
 			return;
 		}
 		speakBrowserSpeechSynthesisPreview(previewText, voiceId);
@@ -6725,13 +6929,18 @@ export function SettingsTab() {
 																		: rawVal === "browser"
 																			? "browser"
 																			: "nextain";
+																if (next === "browser") {
+																	disableBridgeVoiceForBrowserSelection();
+																}
 																setTtsProvider(next);
 																const nextVoice =
 																	next === "nextain"
 																		? webCloudVoice
 																		: next === "naia-local-bridge"
 																			? "default"
-																			: "";
+																			: parseCustomBrowserVoiceId(ttsVoice)
+																				? ttsVoice
+																				: "";
 																setTtsVoice(nextVoice);
 																const voiceMark = markUserSelectedVoiceDelta(
 																	loadConfig()?.uiPreferences ?? existing?.uiPreferences,
@@ -10254,13 +10463,18 @@ export function SettingsTab() {
 												: rawVal === "browser"
 													? "browser"
 													: "nextain";
+										if (next === "browser") {
+											disableBridgeVoiceForBrowserSelection();
+										}
 										setTtsProvider(next);
 										const nextVoice =
 											next === "nextain"
 												? webCloudVoice
 												: next === "naia-local-bridge"
 													? "default"
-													: "";
+													: parseCustomBrowserVoiceId(ttsVoice)
+														? ttsVoice
+														: "";
 										setTtsVoice(nextVoice);
 										persistConfig({ ttsProvider: next, ttsVoice: nextVoice });
 									}}
@@ -10300,6 +10514,9 @@ export function SettingsTab() {
 									if (next === "naia-local-voice") {
 										await selectProfileTtsProvider(next);
 										return;
+									}
+									if (next === "browser") {
+										disableBridgeVoiceForBrowserSelection();
 									}
 									setTtsProvider(next);
 									setDynamicTtsVoices([]);
@@ -10405,6 +10622,291 @@ export function SettingsTab() {
 											aria-live="polite"
 										>
 											{pulipStatusText}
+										</div>
+									)}
+									{!isKioskDemo() && (
+										<div
+											className="custom-browser-voice-card"
+											data-testid="custom-browser-voice-section"
+										>
+											<div className="custom-browser-voice-card__header">
+												<div className="custom-browser-voice-card__title-group">
+													<span className="custom-browser-voice-card__title">
+														{t("settings.customVoiceTitle")}
+													</span>
+													<span
+														className="custom-browser-voice-badge custom-browser-voice-badge--storage"
+														data-testid="custom-browser-voice-storage"
+													>
+														{customVoiceStorageKind === "bridge"
+															? t("settings.customVoiceStorageBridge")
+															: t("settings.customVoiceStorageOpfs")}
+													</span>
+												</div>
+												<div className="custom-browser-voice-card__upload">
+													<input
+														ref={customVoiceInputRef}
+														type="file"
+														accept=".onnx,.gz,.onnx.gz"
+														data-testid="custom-browser-voice-input"
+														className="custom-browser-voice-card__file-input"
+														onChange={(ev) =>
+															void handleCustomVoiceFileChange(ev)
+														}
+													/>
+													<button
+														type="button"
+														className="voice-preview-btn custom-browser-voice-card__upload-btn"
+														data-testid="custom-browser-voice-upload-btn"
+														disabled={
+															customVoiceBusy ||
+															!isCustomBrowserVoiceStorageSupported()
+														}
+														onClick={() => customVoiceInputRef.current?.click()}
+													>
+														{customVoiceBusy
+															? t("settings.customVoiceValidating")
+															: t("settings.customVoiceUpload")}
+													</button>
+												</div>
+											</div>
+											{customVoiceBusy && (
+												<div
+													className="custom-browser-voice-card__status"
+													data-testid="custom-browser-voice-status"
+													role="status"
+													aria-live="polite"
+												>
+													{t("settings.customVoiceValidating")}
+												</div>
+											)}
+											{!customVoiceBusy && customVoiceError && (
+												<div
+													className="custom-browser-voice-card__error"
+													data-testid="custom-browser-voice-error"
+													role="alert"
+												>
+													{customVoiceError}
+												</div>
+											)}
+											{!customVoiceBusy &&
+												!customVoiceError &&
+												customVoiceNotice && (
+													<div
+														className="custom-browser-voice-card__status"
+														data-testid="custom-browser-voice-status"
+														role="status"
+														aria-live="polite"
+													>
+														{customVoiceNotice}
+													</div>
+												)}
+											{customBrowserVoices.length > 0 && (() => {
+												const parsedActive = parseCustomBrowserVoiceId(ttsVoice);
+												const activeCustomModel = parsedActive
+													? customBrowserVoices.find(
+															(m) => m.id === parsedActive.modelId,
+														)
+													: undefined;
+												const emotionPresets: ReadonlyArray<{
+													id: CustomBrowserVoiceEmotionPresetId;
+													label: string;
+												}> = [
+													{
+														id: "neutral",
+														label: t("settings.customVoiceEmotionNeutral"),
+													},
+													{
+														id: "joy",
+														label: t("settings.customVoiceEmotionJoy"),
+													},
+													{
+														id: "anger",
+														label: t("settings.customVoiceEmotionAnger"),
+													},
+													{
+														id: "sadness",
+														label: t("settings.customVoiceEmotionSadness"),
+													},
+													{
+														id: "fear",
+														label: t("settings.customVoiceEmotionFear"),
+													},
+												];
+												return (
+													<>
+														<div
+															className="custom-browser-voice-list"
+															data-testid="custom-browser-voice-list"
+														>
+															{customBrowserVoices.map((model) => {
+																const isSelected =
+																	parsedActive?.modelId === model.id;
+																const speakerIdx =
+																	isSelected &&
+																	typeof parsedActive?.speakerIndex === "number"
+																		? parsedActive.speakerIndex
+																		: (customVoiceSpeakers[model.id] ??
+																			model.defaultSpeakerIndex);
+																const safeSpeakerIdx = Math.max(
+																	0,
+																	Math.min(
+																		Math.max(0, model.voiceCount - 1),
+																		speakerIdx,
+																	),
+																);
+																return (
+																	<div
+																		key={model.id}
+																		className={`custom-browser-voice-row${isSelected ? " custom-browser-voice-row--active" : ""}`}
+																		data-testid={`custom-browser-voice-item-${model.id}`}
+																		data-selected={isSelected ? "true" : "false"}
+																	>
+																		<div className="custom-browser-voice-row__meta">
+																			<span className="custom-browser-voice-row__name">
+																				{model.displayName}
+																			</span>
+																			<span className="custom-browser-voice-row__size">
+																				{formatCustomVoiceSize(model.sizeBytes)}
+																			</span>
+																			{model.supportsEmotion && (
+																				<span
+																					className="custom-browser-voice-badge custom-browser-voice-badge--emotion"
+																					data-testid={`custom-browser-voice-emotion-badge-${model.id}`}
+																				>
+																					{t("settings.customVoiceEmotionBadge")}
+																				</span>
+																			)}
+																		</div>
+																		<div className="custom-browser-voice-row__actions">
+																			{model.voiceCount > 1 && (
+																				<select
+																					className="custom-browser-voice-row__speaker"
+																					aria-label={t(
+																						"settings.customVoiceSpeakerAria",
+																					)}
+																					data-testid={`custom-browser-voice-speaker-${model.id}`}
+																					value={String(safeSpeakerIdx)}
+																					onChange={(ev) => {
+																						const nextIdx = Number.parseInt(
+																							ev.target.value,
+																							10,
+																						);
+																						if (Number.isNaN(nextIdx)) return;
+																						setCustomVoiceSpeakers((prev) => ({
+																							...prev,
+																							[model.id]: nextIdx,
+																						}));
+																						if (isSelected) {
+																							persistTtsVoice(
+																								formatCustomBrowserVoiceId(
+																									model.id,
+																									nextIdx,
+																								),
+																							);
+																						}
+																					}}
+																				>
+																					{Array.from(
+																						{ length: model.voiceCount },
+																						(_, idx) => (
+																							<option
+																								key={idx}
+																								value={String(idx)}
+																							>
+																								{t(
+																									"settings.customVoiceSpeakerLabel",
+																									{ index: idx },
+																								)}
+																							</option>
+																						),
+																					)}
+																				</select>
+																			)}
+																			<button
+																				type="button"
+																				className="voice-preview-btn custom-browser-voice-row__btn"
+																				data-testid={`custom-browser-voice-select-${model.id}`}
+																				aria-pressed={isSelected}
+																				onClick={() => {
+																					disableBridgeVoiceForBrowserSelection();
+																					const nextVoiceId =
+																						formatCustomBrowserVoiceId(
+																							model.id,
+																							safeSpeakerIdx,
+																						);
+																					setTtsProvider("browser");
+																					persistTtsVoice(nextVoiceId);
+																				}}
+																			>
+																				{isSelected
+																					? t("settings.customVoiceSelected")
+																					: t("settings.customVoiceSelect")}
+																			</button>
+																			<button
+																				type="button"
+																				className="voice-preview-btn custom-browser-voice-row__btn"
+																				data-testid={`custom-browser-voice-preview-${model.id}`}
+																				disabled={
+																					customVoicePreviewingId === model.id
+																				}
+																				onClick={() =>
+																					void handleCustomVoicePreview(
+																						model,
+																						safeSpeakerIdx,
+																					)
+																				}
+																			>
+																				{customVoicePreviewingId === model.id
+																					? t("settings.voicePreviewing")
+																					: t("settings.customVoicePreview")}
+																			</button>
+																			<button
+																				type="button"
+																				className="voice-preview-btn custom-browser-voice-row__btn custom-browser-voice-row__btn--danger"
+																				data-testid={`custom-browser-voice-delete-${model.id}`}
+																				onClick={() =>
+																					void handleCustomVoiceDelete(model.id)
+																				}
+																			>
+																				{t("settings.customVoiceDelete")}
+																			</button>
+																		</div>
+																	</div>
+																);
+															})}
+														</div>
+														{activeCustomModel?.supportsEmotion && (
+															<div
+																className="custom-browser-voice-emotions"
+																data-testid="custom-browser-voice-emotion-presets"
+															>
+																<span className="custom-browser-voice-emotions__label">
+																	{t("settings.customVoiceEmotionPresetLabel")}
+																</span>
+																<div className="custom-browser-voice-emotions__pills">
+																	{emotionPresets.map((preset) => (
+																		<button
+																			key={preset.id}
+																			type="button"
+																			className={`custom-browser-voice-emotion-pill${customVoiceEmotionPreset === preset.id ? " custom-browser-voice-emotion-pill--active" : ""}`}
+																			data-testid={`custom-voice-emotion-preset-${preset.id}`}
+																			aria-pressed={
+																				customVoiceEmotionPreset === preset.id
+																			}
+																			onClick={() =>
+																				setCustomVoiceEmotionPreset(preset.id)
+																			}
+																		>
+																			{preset.label}
+																		</button>
+																	))}
+																</div>
+															</div>
+														)}
+													</>
+												);
+											})()}
 										</div>
 									)}
 								</div>
@@ -10593,14 +11095,28 @@ export function SettingsTab() {
 
 					{/* TTS Voice picker — dynamic based on provider */}
 					{(() => {
-						if (usesWebAgentCore() && ttsProvider === "browser") {
+						const activeBrowserTtsProvider = usesWebAgentCore()
+							? resolveSettingsTabTtsProvider({
+									configured: ttsProvider,
+									webAgentCore: true,
+									kioskDemo: isKioskDemo(),
+								})
+							: ttsProvider;
+						if (activeBrowserTtsProvider === "browser") {
 							const synthSupported =
 								typeof window !== "undefined" && "speechSynthesis" in window;
+							const canSpeakBrowser =
+								synthSupported || isPulipRuntimeSupported();
 							// R25-v: 현재 언어 목소리를 맨 앞 묶음에, 나머지는 언어별 묶음에 둔다.
 							const browserVoiceGroups = groupTtsVoicesForLocale(
 								browserVoicesToTtsVoiceMetas(browserSpeechVoices),
 								locale,
 							);
+							const storageLabel =
+								customVoiceStorageKind === "bridge"
+									? t("settings.customVoiceStorageBridge")
+									: t("settings.customVoiceStorageOpfs");
+							const parsedCurrentCustom = parseCustomBrowserVoiceId(ttsVoice);
 							return (
 								<div className="settings-field">
 									<label htmlFor="tts-voice-select">
@@ -10611,10 +11127,50 @@ export function SettingsTab() {
 											id="tts-voice-select"
 											data-testid="browser-tts-voice"
 											value={ttsVoice}
-											disabled={!synthSupported}
-											onChange={(e) => persistTtsVoice(e.target.value)}
+											disabled={!canSpeakBrowser}
+											onChange={(e) => {
+												const nextVoice = e.target.value;
+												if (parseCustomBrowserVoiceId(nextVoice)) {
+													disableBridgeVoiceForBrowserSelection();
+												}
+												persistTtsVoice(nextVoice);
+											}}
 										>
 											<option value="">{t("webSpeech.defaultVoice")}</option>
+											<optgroup label={t("settings.pulipVoiceGroupBuiltin")}>
+												<option value="pulip">
+													{t("settings.pulipVoicePulip")}
+												</option>
+												<option value="seori">
+													{t("settings.pulipVoiceSeori")}
+												</option>
+												<option value="baram">
+													{t("settings.pulipVoiceBaram")}
+												</option>
+											</optgroup>
+											{customBrowserVoices.length > 0 && (
+												<optgroup label={t("settings.pulipVoiceGroupCustom")}>
+													{customBrowserVoices.map((model) => {
+														const isCurrentModel =
+															parsedCurrentCustom?.modelId === model.id;
+														const optionValue = isCurrentModel
+															? ttsVoice
+															: formatCustomBrowserVoiceId(
+																	model.id,
+																	customVoiceSpeakers[model.id] ??
+																		model.defaultSpeakerIndex,
+																);
+														const emotionTag = model.supportsEmotion
+															? ` · ${t("settings.customVoiceEmotionBadge")}`
+															: "";
+														return (
+															<option key={model.id} value={optionValue}>
+																{`[${t("settings.pulipVoiceCustomTag")}] ${model.displayName}${emotionTag} (${storageLabel})`}
+															</option>
+														);
+													})}
+												</optgroup>
+											)}
 											{browserVoiceGroups.map((group) => (
 												<optgroup
 													key={group.language || "other"}
@@ -10635,7 +11191,7 @@ export function SettingsTab() {
 											className="voice-preview-btn"
 											data-testid="browser-tts-preview-btn"
 											onClick={handleVoicePreview}
-											disabled={isPreviewing || !synthSupported}
+											disabled={isPreviewing || !canSpeakBrowser}
 										>
 											{isPreviewing
 												? t("settings.voicePreviewing")

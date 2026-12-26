@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTtsVoiceId } from "../../../components/chat-voice-utils";
 import type { AppConfig } from "../../config";
 import { clearCachedLabCredits, primeLabCredits } from "../../lab-balance";
+import {
+	clearLocalBridgeToken,
+	saveLocalBridgeConfig,
+	setLocalBridgeToken,
+} from "../../web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../web-runtime/web-assets";
 import { resolveEffectiveTtsProvider } from "../resolve-web-tts-provider";
 
@@ -67,6 +72,23 @@ describe("resolveEffectiveTtsProvider & Official Web SaaS Cloud TTS unlock", () 
 				"gw-live-authenticated-session-token",
 			),
 		).toBe("browser");
+
+		// Explicit browser TTS (e.g. custom OPFS/Bridge ONNX voice) is NEVER overridden
+		// back to naia-local-bridge even when a Master Bridge token is paired for LLM.
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			useLocalBridgeVoice: true,
+		});
+		setLocalBridgeToken("tok-bridge-llm-coexist");
+		expect(
+			resolveEffectiveTtsProvider(
+				{ ttsProvider: "browser" },
+				"gw-live-authenticated-session-token",
+			),
+		).toBe("browser");
+		clearLocalBridgeToken();
 
 		// Cached credit balance confirmed <= 0 -> graceful fallback to browser TTS
 		primeLabCredits(0);

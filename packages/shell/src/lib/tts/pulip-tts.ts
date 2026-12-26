@@ -16,6 +16,13 @@
 
 import type { AudioPlaybackClock } from "../avatar/nva-speech/speech-timing";
 import { Logger } from "../logger";
+import {
+	type CustomBrowserVoiceInspectionResult,
+	type CustomBrowserVoiceMetadata,
+	isCustomBrowserVoiceId,
+	parseCustomBrowserVoiceId,
+	readCustomBrowserVoiceModel,
+} from "./custom-browser-voice-store";
 
 const TAG = "pulip-tts";
 
@@ -23,8 +30,10 @@ export const PULIP_SAMPLE_RATE = 24_000;
 export const PULIP_CACHE_NAME = "naia-pulip-tts-v1";
 export const PULIP_DEFAULT_INIT_TIMEOUT_MS = 15_000;
 export const PULIP_DEFAULT_SYNTH_TIMEOUT_MS = 15_000;
+export const PULIP_DEFAULT_INSPECT_TIMEOUT_MS = 25_000;
 export const PULIP_DEFAULT_AUDIO_RESUME_TIMEOUT_MS = 500;
 export const PULIP_DEFAULT_MAX_INIT_FAILURES = 2;
+const BUILTIN_MODEL_KEY = "builtin";
 
 export const PULIP_VOICE_IDS = {
 	pulip: 0,
@@ -108,6 +117,8 @@ export interface PulipSpeakOptions {
 	speed?: number;
 	pitch?: number;
 	range?: number;
+	/** Optional 4-axis emotion conditioning vector `[joy, anger, sadness, fear]` in `[0, 1]`. */
+	emotion?: readonly [number, number, number, number] | null;
 	onPlaybackStart?: (playback: AudioPlaybackClock) => void;
 }
 
@@ -119,10 +130,31 @@ export interface PulipSpeakResult {
 export interface PulipEngineDeps {
 	createWorker?: () => PulipWorkerLike;
 	createAudioContext?: () => PulipAudioContextLike;
+	readCustomModel?: (
+		modelId: string,
+	) => Promise<{ meta: CustomBrowserVoiceMetadata; bytes: Uint8Array } | null>;
 	initTimeoutMs?: number;
 	synthTimeoutMs?: number;
+	inspectTimeoutMs?: number;
 	audioResumeTimeoutMs?: number;
 	maxInitFailures?: number;
+}
+
+/** Clamp a 4-axis emotion vector to finite floats in `[0, 1]`. */
+export function normalizeEmotionVector(
+	emotion?: readonly number[] | null,
+): [number, number, number, number] {
+	if (!emotion || emotion.length < 4) return [0, 0, 0, 0];
+	const clamp = (v: unknown) => {
+		const n = Number(v);
+		return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+	};
+	return [
+		clamp(emotion[0]),
+		clamp(emotion[1]),
+		clamp(emotion[2]),
+		clamp(emotion[3]),
+	];
 }
 
 /** Resolve a PulipTTS voice selector (`pulip` | `seori` | `baram` or numeric id) -> speaker index. */
@@ -151,10 +183,12 @@ export function shouldUsePulipForBrowserTts(opts: {
 	provider: string | null | undefined;
 	locale?: string | null;
 	text?: string | null;
+	voice?: string | null;
 }): boolean {
 	if (opts.provider !== "browser") return false;
 	const text = opts.text?.trim() ?? "";
 	if (!text) return false;
+	if (isCustomBrowserVoiceId(opts.voice)) return true;
 	const normLocale = opts.locale?.trim().toLowerCase() ?? "";
 	if (normLocale) {
 		return normLocale === "ko" || normLocale.startsWith("ko-");
@@ -306,6 +340,8 @@ interface QueuedPcmChunk {
 
 interface PendingSpeak {
 	id: number;
+	modelKey: string;
+	isCustom: boolean;
 	resolve: (result: PulipSpeakResult) => void;
 	reject: (error: Error) => void;
 	timer: ReturnType<typeof setTimeout> | null;
@@ -320,21 +356,34 @@ interface PendingSpeak {
 	nextStartTime: number;
 }
 
+interface PendingInspect {
+	id: number;
+	resolve: (result: CustomBrowserVoiceInspectionResult) => void;
+	timer: ReturnType<typeof setTimeout> | null;
+}
+
 export class PulipTtsEngine {
 	private worker: PulipWorkerLike | null = null;
 	private audioCtx: PulipAudioContextLike | null = null;
 	private activeSources = new Set<PulipAudioBufferSourceNodeLike>();
 	private latestRequestId = 0;
+	private nextInspectId = 1;
 	private pending: PendingSpeak | null = null;
+	private pendingInspects = new Map<number, PendingInspect>();
 	private modelReady = false;
+	private loadedModelKey: string | null = null;
 	private permanentFailure: PulipFallbackError | null = null;
 	private initFailureCount = 0;
 	private status: PulipStatus = IDLE_PULIP_STATUS;
 	private statusListeners = new Set<PulipStatusListener>();
 	private readonly createWorkerFn: () => PulipWorkerLike;
 	private readonly createAudioContextFn: () => PulipAudioContextLike;
+	private readonly readCustomModelFn: (
+		modelId: string,
+	) => Promise<{ meta: CustomBrowserVoiceMetadata; bytes: Uint8Array } | null>;
 	private readonly initTimeoutMs: number;
 	private readonly synthTimeoutMs: number;
+	private readonly inspectTimeoutMs: number;
 	private readonly audioResumeTimeoutMs: number;
 	private readonly maxInitFailures: number;
 
@@ -342,8 +391,13 @@ export class PulipTtsEngine {
 		this.createWorkerFn = deps.createWorker ?? defaultCreateWorker;
 		this.createAudioContextFn =
 			deps.createAudioContext ?? defaultCreateAudioContext;
+		this.readCustomModelFn =
+			deps.readCustomModel ??
+			((modelId) => readCustomBrowserVoiceModel(modelId));
 		this.initTimeoutMs = deps.initTimeoutMs ?? PULIP_DEFAULT_INIT_TIMEOUT_MS;
 		this.synthTimeoutMs = deps.synthTimeoutMs ?? PULIP_DEFAULT_SYNTH_TIMEOUT_MS;
+		this.inspectTimeoutMs =
+			deps.inspectTimeoutMs ?? PULIP_DEFAULT_INSPECT_TIMEOUT_MS;
 		this.audioResumeTimeoutMs =
 			deps.audioResumeTimeoutMs ?? PULIP_DEFAULT_AUDIO_RESUME_TIMEOUT_MS;
 		this.maxInitFailures =
@@ -432,10 +486,17 @@ export class PulipTtsEngine {
 		worker.onerror = (event: ErrorEvent) => {
 			const msg = event?.message || "PulipTTS worker error";
 			Logger.warn(TAG, "Worker error", { message: msg });
+			const hadPendingSpeak = this.pending !== null;
+			const wasCustomOnly =
+				(this.pending?.isCustom ?? false) ||
+				(!hadPendingSpeak && this.pendingInspects.size > 0);
+			this.failAllPendingInspects(msg);
 			const err = new PulipFallbackError("worker-error", msg);
-			this.setStatus("fallback", 0);
-			this.recordFailureForLatch(err);
-			this.failPending(err);
+			if (!wasCustomOnly) {
+				this.setStatus("fallback", 0);
+				this.recordFailureForLatch(err);
+			}
+			this.failPending(err, !wasCustomOnly);
 			this.terminateWorker();
 		};
 		this.worker = worker;
@@ -451,6 +512,21 @@ export class PulipTtsEngine {
 		}
 		this.worker = null;
 		this.modelReady = false;
+		this.loadedModelKey = null;
+	}
+
+	private failAllPendingInspects(error: string): void {
+		for (const [, pending] of this.pendingInspects) {
+			if (pending.timer !== null) clearTimeout(pending.timer);
+			pending.resolve({
+				ok: false,
+				supportsEmotion: false,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+				error,
+			});
+		}
+		this.pendingInspects.clear();
 	}
 
 	private postCancelToWorker(): void {
@@ -511,9 +587,11 @@ export class PulipTtsEngine {
 		}
 	}
 
-	private failPending(err: Error): void {
+	private failPending(err: Error, markFallbackStatus = true): void {
 		const current = this.pending;
-		this.setStatus("fallback", 0);
+		if (markFallbackStatus) {
+			this.setStatus("fallback", 0);
+		}
 		if (!current) return;
 		this.pending = null;
 		this.clearPendingTimers(current);
@@ -536,7 +614,7 @@ export class PulipTtsEngine {
 		}
 		pending.timer = setTimeout(() => {
 			if (this.pending !== pending) return;
-			const isInitTimeout = !this.modelReady;
+			const isInitTimeout = !this.modelReady && !pending.isCustom;
 			this.pending = null;
 			this.clearPendingTimers(pending);
 			pending.queuedChunks.length = 0;
@@ -546,12 +624,15 @@ export class PulipTtsEngine {
 				id: pending.id,
 				timeoutMs,
 				isInitTimeout,
+				isCustom: pending.isCustom,
 			});
 			const timeoutErr = new PulipFallbackError(
 				"timeout",
 				`PulipTTS timed out after ${timeoutMs}ms`,
 			);
-			this.setStatus("fallback", 0);
+			if (!pending.isCustom) {
+				this.setStatus("fallback", 0);
+			}
 			if (isInitTimeout) {
 				this.terminateWorker();
 				this.recordFailureForLatch(timeoutErr);
@@ -574,12 +655,51 @@ export class PulipTtsEngine {
 			pcm?: Float32Array;
 			sampleRate?: number;
 			last?: boolean;
+			modelKey?: string;
+			ok?: boolean;
+			supportsEmotion?: boolean;
+			voiceCount?: number;
+			defaultSpeakerIndex?: number;
+			inputNames?: string[];
+			outputNames?: string[];
+			error?: string;
 		};
+		if (msg.type === "inspect-result" && typeof msg.id === "number") {
+			const pendingInspect = this.pendingInspects.get(msg.id);
+			if (!pendingInspect) return;
+			this.pendingInspects.delete(msg.id);
+			if (pendingInspect.timer !== null) clearTimeout(pendingInspect.timer);
+			pendingInspect.resolve({
+				ok: msg.ok === true,
+				supportsEmotion: msg.supportsEmotion === true,
+				voiceCount:
+					typeof msg.voiceCount === "number" && msg.voiceCount >= 1
+						? msg.voiceCount
+						: 1,
+				defaultSpeakerIndex:
+					typeof msg.defaultSpeakerIndex === "number" &&
+					msg.defaultSpeakerIndex >= 0
+						? msg.defaultSpeakerIndex
+						: 0,
+				inputNames: Array.isArray(msg.inputNames) ? msg.inputNames : undefined,
+				outputNames: Array.isArray(msg.outputNames)
+					? msg.outputNames
+					: undefined,
+				error: typeof msg.error === "string" ? msg.error : undefined,
+			});
+			return;
+		}
 		if (msg.type === "ready") {
 			this.modelReady = true;
+			this.loadedModelKey =
+				typeof msg.modelKey === "string" && msg.modelKey.length > 0
+					? msg.modelKey
+					: (this.pending?.modelKey ?? BUILTIN_MODEL_KEY);
 			this.initFailureCount = 0;
 			this.setStatus("ready", 1);
-			Logger.debug(TAG, "Model ready in worker");
+			Logger.debug(TAG, "Model ready in worker", {
+				modelKey: this.loadedModelKey,
+			});
 			return;
 		}
 		if (msg.type === "progress") {
@@ -602,14 +722,17 @@ export class PulipTtsEngine {
 			) {
 				return;
 			}
+			const isCustomPending = this.pending?.isCustom === true;
 			const reason = mapWorkerErrorCode(msg.code);
 			const err = new PulipFallbackError(
 				reason,
 				msg.message || "PulipTTS synthesis failed",
 			);
-			this.setStatus("fallback", 0);
-			this.recordFailureForLatch(err);
-			this.failPending(err);
+			if (!isCustomPending) {
+				this.setStatus("fallback", 0);
+				this.recordFailureForLatch(err);
+			}
+			this.failPending(err, !isCustomPending);
 			return;
 		}
 		if (msg.type === "chunk") {
@@ -619,6 +742,10 @@ export class PulipTtsEngine {
 				return;
 			}
 			this.modelReady = true;
+			this.loadedModelKey =
+				typeof msg.modelKey === "string" && msg.modelKey.length > 0
+					? msg.modelKey
+					: current.modelKey;
 			this.initFailureCount = 0;
 			this.setStatus("ready", 1);
 
@@ -891,12 +1018,214 @@ export class PulipTtsEngine {
 		this.postCancelToWorker();
 	}
 
-	/** Synthesize and play a single Korean utterance through PulipTTS. */
+	/** Inspect uploaded `.onnx` / `.onnx.gz` bytes inside the Pulip worker before saving. */
+	inspectModelBytes(
+		bytes: Uint8Array,
+		opts?: { fileName?: string; timeoutMs?: number },
+	): Promise<CustomBrowserVoiceInspectionResult> {
+		if (
+			typeof WebAssembly !== "object" ||
+			typeof WebAssembly.instantiate !== "function"
+		) {
+			return Promise.resolve({
+				ok: false,
+				supportsEmotion: false,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+				error: "WebAssembly is unavailable",
+			});
+		}
+		let worker: PulipWorkerLike;
+		try {
+			worker = this.ensureWorker();
+		} catch (err) {
+			return Promise.resolve({
+				ok: false,
+				supportsEmotion: false,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+		const id = this.nextInspectId++;
+		const timeoutMs = opts?.timeoutMs ?? this.inspectTimeoutMs;
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+
+		return new Promise<CustomBrowserVoiceInspectionResult>((resolve) => {
+			const timer = setTimeout(() => {
+				if (!this.pendingInspects.has(id)) return;
+				this.pendingInspects.delete(id);
+				resolve({
+					ok: false,
+					supportsEmotion: false,
+					voiceCount: 1,
+					defaultSpeakerIndex: 0,
+					error: `Model inspection timed out after ${timeoutMs}ms`,
+				});
+			}, timeoutMs);
+			this.pendingInspects.set(id, { id, resolve, timer });
+			try {
+				worker.postMessage(
+					{
+						type: "inspect",
+						id,
+						bytes: copy.buffer,
+						fileName: opts?.fileName ?? "",
+					},
+					[copy.buffer],
+				);
+			} catch (err) {
+				this.pendingInspects.delete(id);
+				clearTimeout(timer);
+				resolve({
+					ok: false,
+					supportsEmotion: false,
+					voiceCount: 1,
+					defaultSpeakerIndex: 0,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		});
+	}
+
+	/** Evict a cached custom model session inside the worker (e.g., on delete/replace). */
+	invalidateCustomModel(modelId: string): void {
+		const targetKey = `custom:${modelId}`;
+		if (this.loadedModelKey === targetKey) {
+			this.loadedModelKey = null;
+			this.modelReady = false;
+		}
+		if (!this.worker) return;
+		try {
+			this.worker.postMessage({
+				type: "invalidate-custom",
+				modelKey: targetKey,
+			});
+		} catch {
+			// ignore worker post errors
+		}
+	}
+
+	/** Synthesize and play a single Korean utterance through PulipTTS (built-in or custom OPFS/Bridge model). */
 	speak(opts: PulipSpeakOptions): Promise<PulipSpeakResult> {
 		const text = opts.text.trim();
 		if (!text) return Promise.resolve({ played: false });
 
-		if (this.permanentFailure) {
+		const customTarget = parseCustomBrowserVoiceId(opts.voice);
+		if (!customTarget) {
+			return this.speakInternal({
+				...opts,
+				text,
+				modelKey: BUILTIN_MODEL_KEY,
+				voiceId: resolvePulipVoiceId(opts.voice),
+				customBytes: null,
+				isCustom: false,
+			});
+		}
+
+		// Custom browser voice path: read from OPFS/Bridge WebFs, transfer to worker,
+		// and gracefully fall back to built-in PulipTTS if missing or failing.
+		return this.speakCustomWithFallback(opts, text, customTarget);
+	}
+
+	private async speakCustomWithFallback(
+		opts: PulipSpeakOptions,
+		text: string,
+		customTarget: { modelId: string; speakerIndex?: number },
+	): Promise<PulipSpeakResult> {
+		const fallbackToBuiltin = () =>
+			this.speakInternal({
+				...opts,
+				text,
+				voice: "pulip",
+				emotion: undefined,
+				modelKey: BUILTIN_MODEL_KEY,
+				voiceId: PULIP_VOICE_IDS.pulip,
+				customBytes: null,
+				isCustom: false,
+			});
+
+		let loaded: { meta: CustomBrowserVoiceMetadata; bytes: Uint8Array } | null =
+			null;
+		try {
+			loaded = await this.readCustomModelFn(customTarget.modelId);
+		} catch (err) {
+			Logger.warn(
+				TAG,
+				"Failed reading custom browser voice model; falling back to built-in PulipTTS",
+				{
+					modelId: customTarget.modelId,
+					error: err instanceof Error ? err.message : String(err),
+				},
+			);
+			return fallbackToBuiltin();
+		}
+
+		if (!loaded || loaded.bytes.byteLength === 0) {
+			Logger.warn(
+				TAG,
+				"Custom browser voice model missing; falling back to built-in PulipTTS",
+				{ modelId: customTarget.modelId },
+			);
+			return fallbackToBuiltin();
+		}
+
+		const maxSpeaker = Math.max(0, (loaded.meta.voiceCount || 1) - 1);
+		const speakerIdx =
+			typeof customTarget.speakerIndex === "number" &&
+			customTarget.speakerIndex >= 0 &&
+			customTarget.speakerIndex <= maxSpeaker
+				? customTarget.speakerIndex
+				: Math.max(0, Math.min(maxSpeaker, loaded.meta.defaultSpeakerIndex));
+		const modelKey = `custom:${customTarget.modelId}`;
+
+		try {
+			return await this.speakInternal({
+				...opts,
+				text,
+				modelKey,
+				voiceId: speakerIdx,
+				customBytes: loaded.bytes,
+				isCustom: true,
+			});
+		} catch (err) {
+			if (
+				err instanceof PulipFallbackError &&
+				(err.code === "wasm-unsupported" ||
+					err.code === "worker-unsupported" ||
+					err.code === "audio-context-error" ||
+					err.code === "aborted")
+			) {
+				throw err;
+			}
+			Logger.warn(
+				TAG,
+				"Custom browser voice synthesis failed; falling back to built-in PulipTTS",
+				{
+					modelId: customTarget.modelId,
+					error: err instanceof Error ? err.message : String(err),
+				},
+			);
+			this.invalidateCustomModel(customTarget.modelId);
+			return fallbackToBuiltin();
+		}
+	}
+
+	private speakInternal(opts: {
+		text: string;
+		voice?: string;
+		speed?: number;
+		pitch?: number;
+		range?: number;
+		emotion?: readonly [number, number, number, number] | null;
+		onPlaybackStart?: (playback: AudioPlaybackClock) => void;
+		modelKey: string;
+		voiceId: number;
+		customBytes: Uint8Array | null;
+		isCustom: boolean;
+	}): Promise<PulipSpeakResult> {
+		if (!opts.isCustom && this.permanentFailure) {
 			this.setStatus("fallback", 0);
 			Logger.debug(TAG, "speak:latched-fallback", {
 				code: this.permanentFailure.code,
@@ -953,18 +1282,21 @@ export class PulipTtsEngine {
 							"worker-error",
 							err instanceof Error ? err.message : String(err),
 						);
-			this.setStatus("fallback", 0);
-			this.recordFailureForLatch(wrapped);
+			if (!opts.isCustom) {
+				this.setStatus("fallback", 0);
+				this.recordFailureForLatch(wrapped);
+			}
 			return Promise.reject(wrapped);
 		}
 
 		const id = ++this.latestRequestId;
-		const voiceId = resolvePulipVoiceId(opts.voice);
-		const timeoutMs = this.modelReady
-			? this.synthTimeoutMs
-			: this.initTimeoutMs;
+		const needsModelLoad = this.loadedModelKey !== opts.modelKey;
+		const timeoutMs =
+			this.modelReady && !needsModelLoad
+				? this.synthTimeoutMs
+				: this.initTimeoutMs;
 
-		if (!this.modelReady) {
+		if (!opts.isCustom && !this.modelReady) {
 			this.setStatus(
 				"downloading",
 				this.status.phase === "downloading" ? this.status.progress : 0,
@@ -973,14 +1305,17 @@ export class PulipTtsEngine {
 
 		Logger.debug(TAG, "speak:start", {
 			id,
-			voiceId,
-			textLen: text.length,
+			voiceId: opts.voiceId,
+			modelKey: opts.modelKey,
+			textLen: opts.text.length,
 			modelReady: this.modelReady,
 		});
 
 		return new Promise<PulipSpeakResult>((resolve, reject) => {
 			const pending: PendingSpeak = {
 				id,
+				modelKey: opts.modelKey,
+				isCustom: opts.isCustom,
 				resolve,
 				reject,
 				timer: null,
@@ -999,28 +1334,47 @@ export class PulipTtsEngine {
 			this.armSynthTimer(pending, timeoutMs);
 
 			try {
-				worker.postMessage({
+				const payload: Record<string, unknown> = {
 					type: "speak",
 					id,
-					sentences: [text],
-					voice: voiceId,
+					sentences: [opts.text],
+					voice: opts.voiceId,
 					speed: opts.speed ?? 1.0,
 					pitch: opts.pitch ?? 0.0,
 					range: opts.range ?? 1.0,
-				});
+					modelKey: opts.modelKey,
+				};
+				if (opts.emotion) {
+					payload.emotion = normalizeEmotionVector(opts.emotion);
+				}
+				const transfer: Transferable[] = [];
+				if (opts.isCustom && opts.customBytes && needsModelLoad) {
+					const copy = new Uint8Array(opts.customBytes.byteLength);
+					copy.set(opts.customBytes);
+					payload.modelBytes = copy.buffer;
+					transfer.push(copy.buffer);
+				}
+				if (transfer.length > 0) {
+					worker.postMessage(payload, transfer);
+				} else {
+					worker.postMessage(payload);
+				}
 			} catch (err) {
 				const wrapped = new PulipFallbackError(
 					"worker-error",
 					err instanceof Error ? err.message : String(err),
 				);
-				this.recordFailureForLatch(wrapped);
-				this.failPending(wrapped);
+				if (!opts.isCustom) {
+					this.recordFailureForLatch(wrapped);
+				}
+				this.failPending(wrapped, !opts.isCustom);
 			}
 		});
 	}
 
 	dispose(): void {
 		this.cancel();
+		this.failAllPendingInspects("PulipTTS engine disposed");
 		this.terminateWorker();
 		this.audioCtx = null;
 		this.setStatus("idle", 0);
@@ -1090,6 +1444,19 @@ export function speakWithPulipTts(
 	opts: PulipSpeakOptions,
 ): Promise<PulipSpeakResult> {
 	return getSharedPulipEngine().speak(opts);
+}
+
+/** Inspect custom `.onnx` / `.onnx.gz` bytes in the Pulip worker before saving. */
+export function inspectCustomBrowserVoiceBytes(
+	bytes: Uint8Array,
+	opts?: { fileName?: string; timeoutMs?: number },
+): Promise<CustomBrowserVoiceInspectionResult> {
+	return getSharedPulipEngine().inspectModelBytes(bytes, opts);
+}
+
+/** Evict a deleted/replaced custom browser voice model from the active worker cache. */
+export function invalidateCustomPulipModel(modelId: string): void {
+	sharedEngine?.invalidateCustomModel(modelId);
 }
 
 /** Cancel any active PulipTTS synthesis/playback without spawning a worker if unused. */

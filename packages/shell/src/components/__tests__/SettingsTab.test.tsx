@@ -8273,4 +8273,197 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 		);
 		expect(screen.queryByTestId("pulip-tts-attribution")).toBeNull();
 	});
+
+	it("uploads, lists, previews with emotion presets, and deletes custom browser voice models in SettingsTab while turning off bridge voice override", async () => {
+		const { createMemoryWebFs, setWebFsForTests } = await import(
+			"../../lib/web-runtime/web-fs"
+		);
+		const { loadLocalBridgeConfig, saveLocalBridgeConfig } = await import(
+			"../../lib/web-runtime/local-bridge-client"
+		);
+		const memFs = createMemoryWebFs();
+		setWebFsForTests(memFs);
+		const origStorage = navigator.storage;
+		Object.defineProperty(navigator, "storage", {
+			configurable: true,
+			value: { getDirectory: vi.fn() },
+		});
+
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			useLocalBridgeVoice: true,
+		});
+
+		const posted: Array<Record<string, unknown>> = [];
+		const mockAudio: PulipAudioContextLike = {
+			state: "running",
+			currentTime: 0,
+			destination: {},
+			resume: vi.fn(async () => {}),
+			createBuffer: (_c, len, sr) => ({
+				duration: len / sr,
+				getChannelData: () => new Float32Array(len),
+			}),
+			createBufferSource: () => {
+				const src = {
+					buffer: null,
+					onended: null as (() => void) | null,
+					connect: vi.fn(),
+					start: vi.fn(() => {
+						queueMicrotask(() => src.onended?.());
+					}),
+					stop: vi.fn(),
+				};
+				return src;
+			},
+		};
+		let worker: PulipWorkerLike | null = null;
+		const engine = new PulipTtsEngine({
+			createWorker: () => {
+				worker = {
+					onmessage: null,
+					onerror: null,
+					postMessage: (m: unknown) => {
+						const rec = m as Record<string, unknown>;
+						posted.push(rec);
+						if (rec.type === "inspect") {
+							const fileName = String(rec.fileName ?? "");
+							queueMicrotask(() => {
+								worker?.onmessage?.({
+									data: {
+										type: "inspect-result",
+										id: rec.id,
+										ok: !fileName.includes("bogus"),
+										supportsEmotion: true,
+										voiceCount: 4,
+										defaultSpeakerIndex: 3,
+										error: fileName.includes("bogus")
+											? "Missing required ONNX inputs"
+											: undefined,
+									},
+								} as MessageEvent);
+							});
+						} else if (rec.type === "speak") {
+							queueMicrotask(() => {
+								worker?.onmessage?.({
+									data: {
+										type: "chunk",
+										id: rec.id,
+										index: 0,
+										last: true,
+										sampleRate: 24000,
+										modelKey: rec.modelKey,
+										pcm: new Float32Array([0.1, -0.1]),
+									},
+								} as MessageEvent);
+							});
+						}
+					},
+					terminate: vi.fn(),
+				};
+				return worker;
+			},
+			createAudioContext: () => mockAudio,
+		});
+		setPulipEngineForTest(engine);
+
+		try {
+			await setLocale("ko");
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					locale: "ko",
+					ttsEnabled: true,
+					ttsProvider: "browser",
+					ttsVoice: "pulip",
+				}),
+			);
+
+			render(<SettingsTab />);
+			gotoSettingsTab("voice");
+
+			const section = await waitFor(() =>
+				screen.getByTestId("custom-browser-voice-section"),
+			);
+			expect(section).toBeTruthy();
+
+			const input = screen.getByTestId(
+				"custom-browser-voice-input",
+			) as HTMLInputElement;
+
+			// 1. Upload valid emotion model
+			const validFile = new File(
+				[new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 1, 2, 3])],
+				"alpha-emotion-v1-int8.onnx.gz",
+				{ type: "application/gzip" },
+			);
+			fireEvent.change(input, { target: { files: [validFile] } });
+
+			await waitFor(() => {
+				expect(
+					screen.getByTestId(
+						"custom-browser-voice-item-alpha-emotion-v1-int8",
+					),
+				).toBeTruthy();
+			});
+			expect(
+				screen.getByTestId(
+					"custom-browser-voice-emotion-badge-alpha-emotion-v1-int8",
+				),
+			).toHaveTextContent("감정 지원");
+			expect(
+				screen.getByTestId("custom-browser-voice-emotion-presets"),
+			).toBeTruthy();
+			// Bridge voice override disabled cleanly so Bridge LLM + Browser Custom Voice coexist
+			expect(loadLocalBridgeConfig().useLocalBridgeVoice).toBe(false);
+
+			// 2. Select joy emotion preset and click preview
+			fireEvent.click(screen.getByTestId("custom-voice-emotion-preset-joy"));
+			fireEvent.click(
+				screen.getByTestId(
+					"custom-browser-voice-preview-alpha-emotion-v1-int8",
+				),
+			);
+			await waitFor(() => {
+				const speakCall = posted.find((m) => m.type === "speak");
+				expect(speakCall).toMatchObject({
+					modelKey: "custom:alpha-emotion-v1-int8",
+					voice: 3,
+					emotion: [1, 0, 0, 0],
+				});
+			});
+
+			// 3. Reject invalid ONNX model cleanly with user error
+			const bogusFile = new File([new Uint8Array([9, 8, 7])], "bogus.onnx");
+			fireEvent.change(input, { target: { files: [bogusFile] } });
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("custom-browser-voice-error"),
+				).toHaveTextContent("유효한 PulipTTS 호환 ONNX 모델이 아닙니다.");
+			});
+
+			// 4. Delete uploaded model -> reverts voice selection back to built-in "pulip"
+			fireEvent.click(
+				screen.getByTestId(
+					"custom-browser-voice-delete-alpha-emotion-v1-int8",
+				),
+			);
+			await waitFor(() => {
+				expect(
+					screen.queryByTestId(
+						"custom-browser-voice-item-alpha-emotion-v1-int8",
+					),
+				).toBeNull();
+			});
+			expect(screen.getByTestId("browser-tts-voice")).toHaveValue("pulip");
+		} finally {
+			setWebFsForTests(null);
+			Object.defineProperty(navigator, "storage", {
+				configurable: true,
+				value: origStorage,
+			});
+		}
+	});
 });

@@ -43,10 +43,17 @@ export const WEB_SETTINGS_BACKGROUND_DIR = `${WEB_SETTINGS_ROOT}/background`;
 /** 웹판 설정에서 사용자가 올린 VRM 아바타 파일이 사는 OPFS 폴더. */
 export const WEB_SETTINGS_VRM_DIR = `${WEB_SETTINGS_ROOT}/vrm-files`;
 
+/** 웹판 설정에서 사용자가 올린 커스텀 브라우저 음성 모델(.onnx/.onnx.gz)이 사는 OPFS/브릿지 폴더. */
+export const WEB_SETTINGS_VOICE_MODELS_DIR = `${WEB_SETTINGS_ROOT}/voice-models`;
+
 /** 배경 이미지·영상 한 파일 상한. 음악(R10, 200MB)과 같은 브라우저 할당 규칙. */
 export const WEB_SETTINGS_BACKGROUND_MAX_BYTES = 200 * 1024 * 1024;
 
-export type WebSettingsAssetKind = "background" | "nva-files" | "vrm-files";
+export type WebSettingsAssetKind =
+	| "background"
+	| "nva-files"
+	| "vrm-files"
+	| "voice-models";
 
 export type WebSettingsAssetImportErrorCode =
 	| "unsupported"
@@ -98,10 +105,11 @@ export function getWebBackgroundMediaType(path: string): "image" | "video" | "" 
 	return "";
 }
 
-/** 설정 자산 폴더. 배경은 이미지·영상 폴더, VRM은 `.vrm` 폴더, NVA는 `.nva` 보관 폴더. */
+/** 설정 자산 폴더. 배경은 이미지·영상 폴더, VRM은 `.vrm` 폴더, NVA는 `.nva` 보관 폴더, 음성 모델은 `.onnx` 보관 폴더. */
 export function webSettingsAssetDir(kind: WebSettingsAssetKind): string {
 	if (kind === "background") return WEB_SETTINGS_BACKGROUND_DIR;
 	if (kind === "vrm-files") return WEB_SETTINGS_VRM_DIR;
+	if (kind === "voice-models") return WEB_SETTINGS_VOICE_MODELS_DIR;
 	return WEB_NVA_FILES_DIR;
 }
 
@@ -263,7 +271,8 @@ export async function readWebSettingsAssetBlob(path: string): Promise<Blob> {
 	if (
 		!normalized.startsWith(`${WEB_SETTINGS_BACKGROUND_DIR}/`) &&
 		!normalized.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
-		!normalized.startsWith(`${WEB_NVA_FILES_DIR}/`)
+		!normalized.startsWith(`${WEB_NVA_FILES_DIR}/`) &&
+		!normalized.startsWith(`${WEB_SETTINGS_VOICE_MODELS_DIR}/`)
 	) {
 		throw new Error("web_settings_asset_invalid_path");
 	}

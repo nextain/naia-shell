@@ -52,6 +52,10 @@ export function resolveWorkspaceMimeType(name: string): string {
 			return "application/zip";
 		case "vrm":
 			return "model/gltf-binary";
+		case "onnx":
+			return "application/octet-stream";
+		case "gz":
+			return "application/gzip";
 		default:
 			return "";
 	}

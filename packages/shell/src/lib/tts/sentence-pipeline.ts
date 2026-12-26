@@ -1797,6 +1797,7 @@ export function createSentenceTtsPipeline(
 					provider: "browser",
 					locale: activeLocale,
 					text: clean,
+					voice: voiceCfg?.voice,
 				}) &&
 				isPulipRuntimeSupported()
 			) {
