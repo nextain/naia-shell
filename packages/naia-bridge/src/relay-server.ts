@@ -696,6 +696,7 @@ export async function createRelayServer(
 				JSON.stringify({
 					ok: true,
 					service: "naia-relay",
+					accountAuthConfigured: Boolean(options.verifyAccountRequest),
 					metrics: {
 						signalingFramesForwarded: metrics.signalingFramesForwarded,
 						dataRelayBytes: metrics.dataRelayBytes,

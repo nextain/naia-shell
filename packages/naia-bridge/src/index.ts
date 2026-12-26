@@ -314,6 +314,18 @@ export {
 	type RelayServerOptions,
 	type VerifiedAccountRequest,
 } from "./relay-server.js";
+export {
+	ACCOUNT_VERIFY_TIMEOUT_MS,
+	type AccountRequestVerifierOptions,
+	createAccountRequestVerifier,
+	extractBearerToken,
+	extractVerifiedAccountId,
+	MAX_ACCOUNT_ID_LEN,
+	MAX_BEARER_TOKEN_BYTES,
+	MAX_VERIFY_RESPONSE_BYTES,
+	validateAccountVerifyUrl,
+	validatePublicRelayUrl,
+} from "./relay-account-auth.js";
 export * from "./direct-upgrade-probe.js";
 export {
 	createRelayBridgeClient,

@@ -2,9 +2,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRelayServer } from "../dist/index.js";
+import {
+	createAccountRequestVerifier,
+	createRelayServer,
+	FileMasterEpochStore,
+	validateAccountVerifyUrl,
+	validatePublicRelayUrl,
+} from "../dist/index.js";
 
-export function parseRelayArgs(argv) {
+export function parseRelayArgs(argv, env = process.env) {
 	const opts = {
 		host: "127.0.0.1",
 		port: 3941,
@@ -12,6 +18,9 @@ export function parseRelayArgs(argv) {
 		trustProxyCidrs: [],
 		maxFrameBytes: undefined,
 		maxClientsPerBridge: undefined,
+		accountVerifyUrl: undefined,
+		publicRelayUrl: undefined,
+		epochStoreFile: undefined,
 		printReadyJson: false,
 	};
 
@@ -72,6 +81,27 @@ export function parseRelayArgs(argv) {
 					i += 1;
 				}
 				break;
+			case "--account-verify-url":
+				if (next === undefined) {
+					throw new Error("Missing value for --account-verify-url");
+				}
+				opts.accountVerifyUrl = next;
+				i += 1;
+				break;
+			case "--public-relay-url":
+				if (next === undefined) {
+					throw new Error("Missing value for --public-relay-url");
+				}
+				opts.publicRelayUrl = next;
+				i += 1;
+				break;
+			case "--epoch-store-file":
+				if (next === undefined) {
+					throw new Error("Missing value for --epoch-store-file");
+				}
+				opts.epochStoreFile = next;
+				i += 1;
+				break;
 			case "--print-ready-json":
 				opts.printReadyJson = true;
 				break;
@@ -80,11 +110,54 @@ export function parseRelayArgs(argv) {
 		}
 	}
 
+	if (opts.accountVerifyUrl === undefined) {
+		const envVerifyUrl = env?.NAIA_RELAY_ACCOUNT_VERIFY_URL;
+		if (typeof envVerifyUrl === "string" && envVerifyUrl.trim().length > 0) {
+			opts.accountVerifyUrl = envVerifyUrl;
+		}
+	}
+	if (opts.publicRelayUrl === undefined) {
+		const envPublicUrl = env?.NAIA_RELAY_PUBLIC_URL;
+		if (typeof envPublicUrl === "string" && envPublicUrl.trim().length > 0) {
+			opts.publicRelayUrl = envPublicUrl;
+		}
+	}
+	if (opts.epochStoreFile === undefined) {
+		const envEpochFile = env?.NAIA_RELAY_EPOCH_STORE_FILE;
+		if (typeof envEpochFile === "string" && envEpochFile.trim().length > 0) {
+			opts.epochStoreFile = envEpochFile;
+		}
+	}
+
+	if (opts.accountVerifyUrl !== undefined) {
+		opts.accountVerifyUrl = validateAccountVerifyUrl(opts.accountVerifyUrl);
+	}
+	if (opts.publicRelayUrl !== undefined) {
+		opts.publicRelayUrl = validatePublicRelayUrl(opts.publicRelayUrl);
+	}
+	if (opts.epochStoreFile !== undefined) {
+		const trimmedPath = opts.epochStoreFile.trim();
+		if (trimmedPath.length === 0 || trimmedPath.includes("\0")) {
+			throw new Error("Invalid --epoch-store-file value");
+		}
+		opts.epochStoreFile = path.resolve(trimmedPath);
+	}
+
 	return opts;
 }
 
 async function main() {
 	const opts = parseRelayArgs(process.argv.slice(2));
+	const verifyAccountRequest = opts.accountVerifyUrl
+		? createAccountRequestVerifier(opts.accountVerifyUrl)
+		: undefined;
+	let masterEpochStore;
+	if (opts.epochStoreFile) {
+		masterEpochStore = new FileMasterEpochStore(opts.epochStoreFile);
+		// Fail closed on startup if the configured epoch store path is corrupt or unreadable.
+		masterEpochStore.getEpoch("__startup_check__");
+	}
+
 	const handle = await createRelayServer({
 		host: opts.host,
 		port: opts.port,
@@ -94,6 +167,9 @@ async function main() {
 		...(opts.maxClientsPerBridge !== undefined
 			? { maxClientsPerBridge: opts.maxClientsPerBridge }
 			: {}),
+		...(verifyAccountRequest ? { verifyAccountRequest } : {}),
+		...(opts.publicRelayUrl ? { publicRelayUrl: opts.publicRelayUrl } : {}),
+		...(masterEpochStore ? { masterEpochStore } : {}),
 	});
 
 	if (opts.printReadyJson) {
