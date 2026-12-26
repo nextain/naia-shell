@@ -241,8 +241,10 @@ export interface SynthesizeOpts {
 	 * LLM host or a cloud voice.
 	 */
 	vllmTtsHost?: string;
-	/** Persisted browser-uploaded WAV for the naia-local-voice Runtime. */
+	/** Persisted browser-uploaded WAV for the naia-local-voice / naia-local-bridge runtime. */
 	localRefAudioBase64?: string;
+	/** Optional reference audio URL (e.g. preset sampleUrl) for naia-local-bridge voice cloning. */
+	refAudioUrl?: string;
 	/** Abort signal for cancellation / interrupt. */
 	signal?: AbortSignal;
 	/**
@@ -410,10 +412,21 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 				getLocalBridgeToken()
 			) {
 				try {
+					const refAudioBase64 = opts.localRefAudioBase64?.trim() || undefined;
+					const refAudioUrl = resolveBridgeRefAudioUrl(
+						opts.refAudioUrl,
+						Boolean(refAudioBase64),
+					);
+					Logger.debug("tts-bridge", "synthNextain:bridge-shortcut", {
+						hasRefAudioBase64: Boolean(refAudioBase64),
+						hasRefAudioUrl: Boolean(refAudioUrl),
+					});
 					const wavBlob = await synthesizeViaLocalBridgeVoice({
 						input: opts.text,
 						voice: opts.voice || "default",
 						model: VOXCPM2_TTS_MODEL_ID,
+						...(refAudioBase64 ? { refAudioBase64 } : {}),
+						...(refAudioUrl ? { refAudioUrl } : {}),
 						gpuIndex: bridgeCfg.voiceGpuIndex,
 						signal: opts.signal,
 					});
@@ -1064,6 +1077,48 @@ function pcm16ToWavBase64(
 	return arrayBufferToBase64(buf);
 }
 
+/** Resolve an HTTP(S) preset/reference URL for naia-local-bridge when no uploaded base64 overrides it. */
+function resolveBridgeRefAudioUrl(
+	explicitUrl: string | undefined,
+	hasRefAudioBase64: boolean,
+): string | undefined {
+	if (hasRefAudioBase64) return undefined;
+	const candidate =
+		explicitUrl?.trim() || loadConfig()?.voiceRefUrl?.trim() || "";
+	if (!candidate) return undefined;
+	return /^https?:\/\//i.test(candidate) ? candidate : undefined;
+}
+
+/** naia-local-bridge → paired NAIA Bridge `POST /v1/voice/speech` (keyless, desktop & web). */
+async function synthNaiaLocalBridge(
+	opts: SynthesizeOpts,
+): Promise<SynthesizeResult> {
+	const bridgeCfg = loadLocalBridgeConfig();
+	const refAudioBase64 = opts.localRefAudioBase64?.trim() || undefined;
+	const refAudioUrl = resolveBridgeRefAudioUrl(
+		opts.refAudioUrl,
+		Boolean(refAudioBase64),
+	);
+	Logger.debug("tts-bridge", "synthNaiaLocalBridge:entry", {
+		hasRefAudioBase64: Boolean(refAudioBase64),
+		hasRefAudioUrl: Boolean(refAudioUrl),
+	});
+	const wavBlob = await synthesizeViaLocalBridgeVoice({
+		input: opts.text,
+		voice: opts.voice || "default",
+		model: VOXCPM2_TTS_MODEL_ID,
+		...(refAudioBase64 ? { refAudioBase64 } : {}),
+		...(refAudioUrl ? { refAudioUrl } : {}),
+		gpuIndex: bridgeCfg.voiceGpuIndex,
+		signal: opts.signal,
+	});
+	const audioBuf = await wavBlob.arrayBuffer();
+	if (audioBuf.byteLength === 0) {
+		throw new Error("Local bridge voice returned empty audio");
+	}
+	return { audioBase64: arrayBufferToBase64(audioBuf) };
+}
+
 /**
  * Synthesize one utterance shell-side and return its audio as base64.
  * Throws on any failure (network, auth, unsupported provider) — the caller
@@ -1109,25 +1164,6 @@ export async function synthesizeTts(
 		}
 		return { audioBase64: routed.audioBase64 };
 	}
-
-/** naia-local-bridge → paired NAIA Bridge `POST /v1/voice/speech` (keyless, desktop & web). */
-async function synthNaiaLocalBridge(
-	opts: SynthesizeOpts,
-): Promise<SynthesizeResult> {
-	const bridgeCfg = loadLocalBridgeConfig();
-	const wavBlob = await synthesizeViaLocalBridgeVoice({
-		input: opts.text,
-		voice: opts.voice || "default",
-		model: VOXCPM2_TTS_MODEL_ID,
-		gpuIndex: bridgeCfg.voiceGpuIndex,
-		signal: opts.signal,
-	});
-	const audioBuf = await wavBlob.arrayBuffer();
-	if (audioBuf.byteLength === 0) {
-		throw new Error("Local bridge voice returned empty audio");
-	}
-	return { audioBase64: arrayBufferToBase64(audioBuf) };
-}
 
 	switch (opts.provider) {
 		case "naia-local-bridge":

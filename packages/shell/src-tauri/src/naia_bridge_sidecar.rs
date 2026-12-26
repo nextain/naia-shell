@@ -49,7 +49,7 @@ pub struct SidecarStateSnapshot {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SidecarLaunchConfig {
     pub channel: Channel,
     pub node_bin: String,
@@ -60,6 +60,29 @@ pub struct SidecarLaunchConfig {
     pub allow_exec: Option<bool>,
     pub allow_browser: Option<bool>,
     pub relay_url: Option<String>,
+    pub local_voice_url: Option<String>,
+    pub local_voice_token: Option<String>,
+}
+
+impl std::fmt::Debug for SidecarLaunchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidecarLaunchConfig")
+            .field("channel", &self.channel)
+            .field("node_bin", &self.node_bin)
+            .field("entry_script", &self.entry_script)
+            .field("state_dir", &self.state_dir)
+            .field("ready_timeout", &self.ready_timeout)
+            .field("workspace_allow", &self.workspace_allow)
+            .field("allow_exec", &self.allow_exec)
+            .field("allow_browser", &self.allow_browser)
+            .field("relay_url", &self.relay_url)
+            .field("local_voice_url", &self.local_voice_url)
+            .field(
+                "local_voice_token",
+                &self.local_voice_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -112,12 +135,69 @@ pub fn parse_ready_json(line: &str) -> Result<SidecarReadyPayload, String> {
     Ok(payload)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+fn resolve_loopback_voice_env(
+    url: Option<&str>,
+    token: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let Some(raw_url) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return Vec::new();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Vec::new();
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Vec::new();
+    }
+    let Some(host) = parsed.host_str() else {
+        return Vec::new();
+    };
+    if !is_loopback_host(host) {
+        return Vec::new();
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return Vec::new();
+    }
+    let mut env_vars = vec![("NAIA_LOCAL_VOICE_URL", origin)];
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        env_vars.push(("NAIA_LOCAL_VOICE_TOKEN", tok.to_string()));
+    }
+    env_vars
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct EffectiveSidecarFlags {
     workspace_allow: Vec<String>,
     allow_exec: bool,
     allow_browser: bool,
     relay_url: Option<String>,
+    local_voice_env: Vec<(&'static str, String)>,
+}
+
+impl std::fmt::Debug for EffectiveSidecarFlags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_env: Vec<(&'static str, &str)> = self
+            .local_voice_env
+            .iter()
+            .map(|(k, v)| {
+                if *k == "NAIA_LOCAL_VOICE_TOKEN" {
+                    (*k, "[REDACTED]")
+                } else {
+                    (*k, v.as_str())
+                }
+            })
+            .collect();
+        f.debug_struct("EffectiveSidecarFlags")
+            .field("workspace_allow", &self.workspace_allow)
+            .field("allow_exec", &self.allow_exec)
+            .field("allow_browser", &self.allow_browser)
+            .field("relay_url", &self.relay_url)
+            .field("local_voice_env", &redacted_env)
+            .finish()
+    }
 }
 
 impl EffectiveSidecarFlags {
@@ -139,11 +219,16 @@ impl EffectiveSidecarFlags {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let local_voice_env = resolve_loopback_voice_env(
+            cfg.local_voice_url.as_deref(),
+            cfg.local_voice_token.as_deref(),
+        );
         Self {
             workspace_allow,
             allow_exec,
             allow_browser,
             relay_url,
+            local_voice_env,
         }
     }
 }
@@ -234,7 +319,15 @@ fn spawn_and_wait_for_ready(
         .args(&argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .env_remove("NAIA_LOCAL_VOICE_URL")
+        .env_remove("NAIA_LOCAL_VOICE_TOKEN");
+    for (key, value) in resolve_loopback_voice_env(
+        cfg.local_voice_url.as_deref(),
+        cfg.local_voice_token.as_deref(),
+    ) {
+        command.env(key, value);
+    }
 
     #[cfg(windows)]
     {
@@ -719,6 +812,11 @@ pub fn naia_bridge_sidecar_start(
 ) -> Result<SidecarStateSnapshot, String> {
     let channel = distribution::detect_current_channel();
     let resource_dir = app.path().resource_dir().ok();
+    let (local_voice_url, local_voice_token) =
+        match crate::active_voxcpm2_loopback_voice(&app) {
+            Some((url, token)) => (Some(url), Some(token)),
+            None => (None, None),
+        };
     let cfg = SidecarLaunchConfig {
         channel,
         node_bin: node_bin
@@ -735,6 +833,8 @@ pub fn naia_bridge_sidecar_start(
         allow_exec,
         allow_browser,
         relay_url,
+        local_voice_url,
+        local_voice_token,
     };
     NaiaBridgeSidecarManager::start_locked(global_sidecar(), cfg)
 }
@@ -900,6 +1000,8 @@ process.stdin.on("close", shutdown);
                 allow_exec: None,
                 allow_browser: None,
                 relay_url: None,
+                local_voice_url: None,
+                local_voice_token: None,
             })
             .expect_err("MAS channel must not spawn embedded sidecar");
 
@@ -931,6 +1033,8 @@ process.stdin.on("close", shutdown);
             allow_exec: None,
             allow_browser: None,
             relay_url: None,
+            local_voice_url: None,
+            local_voice_token: None,
         };
 
         let mut mgr = NaiaBridgeSidecarManager::new();
@@ -1000,6 +1104,8 @@ process.stdin.on("close", shutdown);
                     allow_exec: None,
                     allow_browser: None,
                     relay_url: None,
+                    local_voice_url: None,
+                    local_voice_token: None,
                 })
                 .expect("MSIX channel should start embedded sidecar");
             assert!(started.running);
@@ -1033,6 +1139,8 @@ process.stdin.on("close", shutdown);
                 allow_exec: None,
                 allow_browser: None,
                 relay_url: None,
+                local_voice_url: None,
+                local_voice_token: None,
             })
             .expect_err("premature exit must fail start");
         assert!(!err.is_empty());
@@ -1085,6 +1193,8 @@ process.stdin.on("close", shutdown);
             allow_exec: None,
             allow_browser: None,
             relay_url: None,
+            local_voice_url: None,
+            local_voice_token: None,
         };
 
         let start_handle = thread::spawn(move || {
@@ -1159,6 +1269,8 @@ process.stdin.on("close", shutdown);
             allow_exec: None,
             allow_browser: None,
             relay_url: None,
+            local_voice_url: None,
+            local_voice_token: None,
         };
         let default_argv = build_sidecar_argv(&default_cfg).expect("default argv should build");
         let expected_ws = state_dir.join("workspace");
@@ -1190,6 +1302,8 @@ process.stdin.on("close", shutdown);
             allow_exec: Some(true),
             allow_browser: Some(true),
             relay_url: Some(" wss://api.naia.land/relay ".to_string()),
+            local_voice_url: None,
+            local_voice_token: None,
         };
         let full_argv = build_sidecar_argv(&full_cfg).expect("full argv should build");
         let ws_pairs: Vec<&str> = full_argv
@@ -1241,6 +1355,8 @@ process.stdin.on("close", shutdown);
             allow_exec: Some(false),
             allow_browser: Some(false),
             relay_url: None,
+            local_voice_url: None,
+            local_voice_token: None,
         };
 
         let first = mgr
@@ -1276,6 +1392,264 @@ process.stdin.on("close", shutdown);
         }
 
         mgr.stop().expect("stop should cleanly terminate restarted sidecar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_loopback_voice_env_emits_url_and_token_for_loopback_and_never_in_argv() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        assert_eq!(
+            resolve_loopback_voice_env(Some("http://127.0.0.1:8910"), Some(secret)),
+            vec![
+                ("NAIA_LOCAL_VOICE_URL", "http://127.0.0.1:8910".to_string()),
+                ("NAIA_LOCAL_VOICE_TOKEN", secret.to_string()),
+            ]
+        );
+        assert_eq!(
+            resolve_loopback_voice_env(
+                Some("http://localhost:22620/v1/audio/speech"),
+                Some(secret),
+            ),
+            vec![
+                (
+                    "NAIA_LOCAL_VOICE_URL",
+                    "http://localhost:22620".to_string()
+                ),
+                ("NAIA_LOCAL_VOICE_TOKEN", secret.to_string()),
+            ]
+        );
+        assert_eq!(
+            resolve_loopback_voice_env(Some("http://[::1]:8910"), Some(secret)),
+            vec![
+                ("NAIA_LOCAL_VOICE_URL", "http://[::1]:8910".to_string()),
+                ("NAIA_LOCAL_VOICE_TOKEN", secret.to_string()),
+            ]
+        );
+        assert_eq!(
+            resolve_loopback_voice_env(Some("http://127.0.0.1:8910"), Some("   ")),
+            vec![("NAIA_LOCAL_VOICE_URL", "http://127.0.0.1:8910".to_string())]
+        );
+
+        let dir = make_temp_dir("voice-env-not-argv");
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            local_voice_url: Some("http://127.0.0.1:8910".to_string()),
+            local_voice_token: Some(secret.to_string()),
+        };
+
+        let argv = build_sidecar_argv(&cfg).expect("argv should build");
+        assert!(
+            argv.iter().all(|arg| !arg.contains(secret)),
+            "local_voice_token must never appear in sidecar argv"
+        );
+        assert!(
+            argv.iter().all(|arg| !arg.contains("127.0.0.1:8910")),
+            "local_voice_url must be passed via env, not argv"
+        );
+        let debug_repr = format!("{cfg:?}");
+        assert!(
+            !debug_repr.contains(secret),
+            "Debug formatting of SidecarLaunchConfig must redact local_voice_token"
+        );
+        assert!(debug_repr.contains("[REDACTED]"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_loopback_voice_env_rejects_non_loopback_hosts() {
+        let secret = "deadbeef-secret-token";
+        for non_loopback in [
+            "http://10.0.0.5:22620",
+            "http://192.168.1.50:8910",
+            "http://0.0.0.0:8910",
+            "https://evil.example:8910",
+            "http://127.0.0.1.evil.example:8910",
+        ] {
+            assert!(
+                resolve_loopback_voice_env(Some(non_loopback), Some(secret)).is_empty(),
+                "non-loopback URL `{non_loopback}` must emit empty env (fail-closed)"
+            );
+        }
+        assert!(
+            resolve_loopback_voice_env(None, Some(secret)).is_empty(),
+            "missing URL must never emit NAIA_LOCAL_VOICE_TOKEN"
+        );
+    }
+
+    #[test]
+    fn resolve_loopback_voice_env_rejects_invalid_schemes_and_credentials() {
+        let secret = "deadbeef-secret-token";
+        for bad_url in [
+            "file:///tmp/voice.sock",
+            "file://127.0.0.1/tmp/voice",
+            "ws://127.0.0.1:8910",
+            "javascript:alert(1)",
+            "http://user:pass@127.0.0.1:8910",
+            "not-a-url",
+        ] {
+            assert!(
+                resolve_loopback_voice_env(Some(bad_url), Some(secret)).is_empty(),
+                "invalid URL `{bad_url}` must emit empty env"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_voxcpm2_loopback_voice_ready_extracts_port_and_token() {
+        let token = "a".repeat(64);
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"service":"voxcpm2-tensorrt","port":8910,"local_access_token":"{token}"}}"#
+            )),
+            Some(("http://127.0.0.1:8910".to_string(), token.clone()))
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"facade_port":22620,"local_access_token":"{token}"}}"#
+            )),
+            Some(("http://127.0.0.1:22620".to_string(), token.clone()))
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"local_access_token":"{token}"}}"#
+            )),
+            Some(("http://127.0.0.1:8910".to_string(), token.clone()))
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(r#"{"facade_port":8910}"#),
+            None
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"facade_port":0,"local_access_token":"{token}"}}"#
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn spawn_passes_loopback_voice_env_to_child_and_redacts_non_loopback() {
+        let dir = make_temp_dir("voice-env-spawn");
+        let capture_file = dir.join("captured-env.json");
+        let script = dir.join("env-capture-bridge.mjs");
+        let code = format!(
+            r#"
+import fs from "node:fs";
+import net from "node:net";
+
+fs.writeFileSync(
+  {capture:?},
+  JSON.stringify({{
+    url: process.env.NAIA_LOCAL_VOICE_URL ?? null,
+    token: process.env.NAIA_LOCAL_VOICE_TOKEN ?? null,
+    argv: process.argv.slice(2),
+  }})
+);
+
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {{
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  process.stdout.write(JSON.stringify({{
+    type: "ready",
+    host: "127.0.0.1",
+    port,
+    pairingCode: "135790",
+  }}) + "\n");
+}});
+const shutdown = () => {{
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 100);
+}};
+process.stdin.resume();
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+"#,
+            capture = capture_file.to_string_lossy()
+        );
+        std::fs::write(&script, code).unwrap();
+
+        let secret = "f0e1d2c3b4a5968778695a4b3c2d1e0f0123456789abcdef0123456789abcdef";
+        let mut mgr = NaiaBridgeSidecarManager::new();
+        let snap = mgr
+            .start(SidecarLaunchConfig {
+                channel: Channel::Standard,
+                node_bin: "node".to_string(),
+                entry_script: script.to_string_lossy().to_string(),
+                state_dir: dir.join("state").to_string_lossy().to_string(),
+                ready_timeout: DEFAULT_READY_TIMEOUT,
+                workspace_allow: None,
+                allow_exec: None,
+                allow_browser: None,
+                relay_url: None,
+                local_voice_url: Some("http://127.0.0.1:8910".to_string()),
+                local_voice_token: Some(secret.to_string()),
+            })
+            .expect("sidecar should start with loopback voice env");
+        let snap_json = serde_json::to_string(&snap).expect("snapshot serializes");
+        assert!(
+            !snap_json.contains(secret),
+            "SidecarStateSnapshot must never expose local_voice_token"
+        );
+
+        let captured: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&capture_file).unwrap()).unwrap();
+        assert_eq!(captured["url"], "http://127.0.0.1:8910");
+        assert_eq!(captured["token"], secret);
+        assert!(
+            !captured["argv"].to_string().contains(secret),
+            "spawned child argv must never contain local_voice_token"
+        );
+
+        mgr.stop().expect("stop should succeed");
+
+        // Non-loopback URL must fail closed: child must receive neither URL nor token.
+        let _ = std::fs::remove_file(&capture_file);
+        let snap_non_loopback = mgr
+            .start(SidecarLaunchConfig {
+                channel: Channel::Standard,
+                node_bin: "node".to_string(),
+                entry_script: script.to_string_lossy().to_string(),
+                state_dir: dir.join("state").to_string_lossy().to_string(),
+                ready_timeout: DEFAULT_READY_TIMEOUT,
+                workspace_allow: None,
+                allow_exec: None,
+                allow_browser: None,
+                relay_url: None,
+                local_voice_url: Some("http://10.0.0.5:22620".to_string()),
+                local_voice_token: Some(secret.to_string()),
+            })
+            .expect("sidecar should start with non-loopback voice env stripped");
+        let snap_non_loopback_json =
+            serde_json::to_string(&snap_non_loopback).expect("snapshot serializes");
+        assert!(!snap_non_loopback_json.contains(secret));
+
+        let captured_non_loopback: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&capture_file).unwrap()).unwrap();
+        assert!(
+            captured_non_loopback["url"].is_null(),
+            "non-loopback URL must not be passed to child env"
+        );
+        assert!(
+            captured_non_loopback["token"].is_null(),
+            "local_voice_token must never be passed to child env for non-loopback URL"
+        );
+        assert!(
+            !captured_non_loopback["argv"].to_string().contains(secret),
+            "spawned child argv must never contain local_voice_token"
+        );
+
+        mgr.stop().expect("stop should succeed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

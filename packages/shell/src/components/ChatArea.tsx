@@ -2076,16 +2076,33 @@ export function ChatArea({
 					voice: pipeline.voice,
 					host: pipeline.vllmTtsHost,
 				});
+			} else if (pipeline?.ttsProvider === "naia-local-bridge") {
+				pipeline.voice = url ? naiaLocalVoiceId(url) : "default";
+				Logger.info("ChatArea", "Local bridge voice preset updated", {
+					voice: pipeline.voice,
+				});
 			}
 		};
 		const onB64 = (e: Event) => {
 			const b64 = (e as CustomEvent<string | null>).detail ?? null;
 			voiceSessionRef.current?.setRefAudio?.(b64);
 			const pipeline = pipelineVoiceConfigRef.current;
-			if (b64 && pipeline?.ttsProvider === "naia-local-voice") {
-				pipeline.voice = "naia-current";
-				Logger.info("ChatArea", "Local uploaded voice updated", {
+			if (pipeline?.ttsProvider === "naia-local-voice") {
+				if (b64) {
+					pipeline.voice = "naia-current";
+					Logger.info("ChatArea", "Local uploaded voice updated", {
+						voice: pipeline.voice,
+					});
+				}
+			} else if (pipeline?.ttsProvider === "naia-local-bridge") {
+				pipeline.voice = b64
+					? "naia-current"
+					: loadConfig()?.voiceRefUrl
+						? naiaLocalVoiceId(loadConfig()?.voiceRefUrl)
+						: "default";
+				Logger.info("ChatArea", "Local bridge uploaded voice updated", {
 					voice: pipeline.voice,
+					hasRefAudio: Boolean(b64),
 				});
 			}
 		};
@@ -2627,10 +2644,17 @@ export function ChatArea({
 			resolvedNaiaKey,
 		);
 		pipelineVoiceConfigRef.current = {
-			voice: resolveTtsVoiceId({
-				...config,
-				ttsProvider: effectiveTtsProvider,
-			}),
+			voice:
+				effectiveTtsProvider === "naia-local-bridge"
+					? getLocalRefAudioB64()
+						? "naia-current"
+						: config.voiceRefUrl
+							? naiaLocalVoiceId(config.voiceRefUrl)
+							: (config.ttsVoice || "default")
+					: resolveTtsVoiceId({
+							...config,
+							ttsProvider: effectiveTtsProvider,
+						}),
 			ttsProvider: effectiveTtsProvider,
 			// #512 관측
 			localVoiceEnabled: config.localVoiceEnabled === true,
@@ -5990,10 +6014,16 @@ export function ChatArea({
 				);
 				pipelineVoiceConfigRef.current = {
 					voice:
-						resolveTtsVoiceId({
-							...config,
-							ttsProvider: effectiveSessionTtsProvider,
-						}) ?? config.voice,
+						effectiveSessionTtsProvider === "naia-local-bridge"
+							? getLocalRefAudioB64()
+								? "naia-current"
+								: config.voiceRefUrl
+									? naiaLocalVoiceId(config.voiceRefUrl)
+									: (config.ttsVoice || "default")
+							: (resolveTtsVoiceId({
+									...config,
+									ttsProvider: effectiveSessionTtsProvider,
+								}) ?? config.voice),
 					ttsProvider: effectiveSessionTtsProvider,
 					ttsApiKey: undefined,
 					// nextain (gateway credit) + vllm (local) creds — #363.

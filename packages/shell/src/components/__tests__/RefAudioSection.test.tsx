@@ -8,8 +8,18 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
 import { RefAudioSection } from "../RefAudioSection";
+
+vi.mock("../../lib/voice/ref-audio", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../lib/voice/ref-audio")>();
+	return {
+		...actual,
+		encodeRefAudio: vi.fn(async () => btoa("RIFFbridgewavpayload000000000000000000000000")),
+	};
+});
 
 // The local (naia-local-voice) picker now browses the CLOUD catalog — the
 // engine is only involved when speaking. Stub just the two gateway calls so
@@ -56,10 +66,13 @@ const CLOUD_PRESETS = [
 
 describe("RefAudioSection", () => {
 	afterEach(() => {
+		setWebAssetsModeForTests(null);
 		cleanup();
 		localStorage.clear();
+		sessionStorage.clear();
 		useCascadeAvatarStore.getState().setLocalFacadeUrl(null);
 		vi.unstubAllGlobals();
+		vi.clearAllMocks();
 	});
 
 	it("local preset picker browses the cloud catalog and never touches the engine", async () => {
@@ -312,5 +325,93 @@ describe("RefAudioSection", () => {
 				String(url).includes("/ref/audio"),
 			),
 		).toBe(false);
+	});
+
+	it("naia-local-bridge in Web mode stores/displays/removes local ref audio with zero :8910 and zero /v1/ref-audio calls", async () => {
+		setWebAssetsModeForTests(true);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				provider: "nextain",
+				model: "gpt-6.1-terra",
+				ttsProvider: "naia-local-bridge",
+			}),
+		);
+		localStorage.setItem("naia-local-bridge-token", "tok-ref-bridge-1");
+		const existingB64 = btoa("RIFFexistingbridgewav");
+		localStorage.setItem("naia.voiceRefAudioB64", existingB64);
+
+		const fetchMock = vi.fn().mockRejectedValue(new Error("unexpected network call"));
+		vi.stubGlobal("fetch", fetchMock);
+		const ensureLocalVoiceReady = vi.fn().mockResolvedValue(true);
+
+		const receivedRefEvents: Array<string | null> = [];
+		const onRefEvent = (e: Event) => {
+			receivedRefEvents.push((e as CustomEvent<string | null>).detail ?? null);
+		};
+		window.addEventListener("naia:voice-ref-audio", onRefEvent);
+
+		try {
+			render(
+				<RefAudioSection
+					ensureLocalVoiceReady={ensureLocalVoiceReady}
+					bridgeVoiceRef
+				/>,
+			);
+
+			// Existing local ref audio is preserved on refresh (not wiped in web mode)
+			await waitFor(() =>
+				expect(screen.getByText(/uploaded voice|업로드/i)).toBeDefined(),
+			);
+			expect(localStorage.getItem("naia.voiceRefAudioB64")).toBe(existingB64);
+			expect(document.body.textContent ?? "").not.toContain("$0.01");
+			expect(screen.queryByTestId("ref-audio-engine-off")).toBeNull();
+			expect(screen.queryByTestId("ref-audio-engine-starting")).toBeNull();
+
+			// Upload a new audio file -> persists locally & dispatches naia:voice-ref-audio
+			const fileInput = screen.getByTestId(
+				"ref-audio-file-input",
+			) as HTMLInputElement;
+			const file = new File([new Uint8Array([1, 2, 3, 4])], "voice.wav", {
+				type: "audio/wav",
+			});
+			fireEvent.change(fileInput, { target: { files: [file] } });
+
+			await waitFor(() =>
+				expect(receivedRefEvents.some((v) => typeof v === "string" && v.length > 0)).toBe(
+					true,
+				),
+			);
+			expect(localStorage.getItem("naia.voiceRefAudioB64")).toBe(
+				btoa("RIFFbridgewavpayload000000000000000000000000"),
+			);
+
+			// Open Presets -> zero /v1/ref-audio/presets calls
+			const details = document.querySelector("details");
+			expect(details).not.toBeNull();
+			(details as HTMLDetailsElement).open = true;
+			fireEvent(details as HTMLDetailsElement, new Event("toggle"));
+			await waitFor(() => expect(screen.getAllByText(/Apply|적용/i).length).toBeGreaterThan(0));
+			expect(getRefAudioPresets).not.toHaveBeenCalled();
+
+			// Remove active voice -> clears localStorage, dispatches null, zero DELETE /v1/ref-audio
+			fireEvent.click(screen.getByText(/^Remove$|^제거$/));
+			const confirmBtn = document.querySelector<HTMLButtonElement>(
+				'[data-usage-event="ref-audio-section.on-remove-3.click"]',
+			);
+			expect(confirmBtn).not.toBeNull();
+			fireEvent.click(confirmBtn as HTMLButtonElement);
+			await waitFor(() =>
+				expect(localStorage.getItem("naia.voiceRefAudioB64")).toBeNull(),
+			);
+			expect(receivedRefEvents.at(-1)).toBeNull();
+
+			// Zero :8910 and zero /v1/ref-audio network requests
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(ensureLocalVoiceReady).not.toHaveBeenCalled();
+			expect(applyRefAudioPreset).not.toHaveBeenCalled();
+		} finally {
+			window.removeEventListener("naia:voice-ref-audio", onRefEvent);
+		}
 	});
 });

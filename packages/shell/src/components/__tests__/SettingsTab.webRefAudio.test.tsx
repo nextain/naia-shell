@@ -9,6 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveConfig, type AppConfig } from "../../lib/config";
 import { setLocale } from "../../lib/i18n";
 import { WEBGPU_VOXCPM2_CONFIG_KEY } from "../../lib/tts/webgpu-voxcpm2";
+import {
+	clearLocalBridgeToken,
+	saveLocalBridgeConfig,
+	setLocalBridgeToken,
+} from "../../lib/web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { SettingsTab } from "../SettingsTab";
 
@@ -85,9 +90,11 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 	});
 
 	afterEach(() => {
+		clearLocalBridgeToken();
 		setWebAssetsModeForTests(null);
 		cleanup();
 		localStorage.clear();
+		sessionStorage.clear();
 		vi.unstubAllGlobals();
 		vi.unstubAllEnvs();
 		vi.clearAllMocks();
@@ -178,5 +185,83 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		// A stale ON flag must not open the voice reference section either.
 		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
+	});
+
+	it("exposes naia-local-bridge option and mounts RefAudioSection in Web mode when bridge is paired (no $0.01, no :8910, no /v1/ref-audio)", () => {
+		setWebAssetsModeForTests(true);
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			useLocalBridgeVoice: false,
+		});
+		setLocalBridgeToken("tok-web-bridge-ui-1", true);
+		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
+
+		render(<SettingsTab />);
+		gotoVoiceTab();
+
+		const providerSelect = screen.getByTestId(
+			"gateway-tts-provider",
+		) as HTMLSelectElement;
+		const optionValues = Array.from(providerSelect.options).map((o) => o.value);
+		expect(optionValues).toContain("naia-local-bridge");
+		// Not yet selected and useLocalBridgeVoice=false -> RefAudioSection hidden
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
+
+		// Selecting naia-local-bridge mounts RefAudioSection without login prompt or paid copy
+		fireEvent.change(providerSelect, {
+			target: { value: "naia-local-bridge" },
+		});
+		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
+		expect(document.body.textContent ?? "").not.toContain("$0.01");
+
+		const forbiddenCalls = fetchSpy.mock.calls.filter(([url]) => {
+			const s = String(url);
+			return s.includes(":8910") || s.includes("/v1/ref-audio");
+		});
+		expect(forbiddenCalls).toHaveLength(0);
+	});
+
+	it("mounts RefAudioSection in Web mode when paired with useLocalBridgeVoice=true even before switching dropdown", () => {
+		setWebAssetsModeForTests(true);
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			useLocalBridgeVoice: true,
+		});
+		setLocalBridgeToken("tok-web-bridge-ui-2", true);
+		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
+
+		render(<SettingsTab />);
+		gotoVoiceTab();
+
+		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
+		expect(document.body.textContent ?? "").not.toContain("$0.01");
+
+		const forbiddenCalls = fetchSpy.mock.calls.filter(([url]) => {
+			const s = String(url);
+			return s.includes(":8910") || s.includes("/v1/ref-audio");
+		});
+		expect(forbiddenCalls).toHaveLength(0);
+	});
+
+	it("hides naia-local-bridge option and RefAudioSection in Web mode when unpaired", () => {
+		setWebAssetsModeForTests(true);
+		clearLocalBridgeToken();
+		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
+
+		render(<SettingsTab />);
+		gotoVoiceTab();
+
+		const providerSelect = screen.getByTestId(
+			"gateway-tts-provider",
+		) as HTMLSelectElement;
+		const optionValues = Array.from(providerSelect.options).map((o) => o.value);
+		expect(optionValues).not.toContain("naia-local-bridge");
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 	});
 });

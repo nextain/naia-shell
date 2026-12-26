@@ -9610,6 +9610,45 @@ async fn voxcpm2_runtime_status(state: tauri::State<'_, AppState>) -> Result<Str
     Ok(if running { "running" } else { "stopped" }.to_string())
 }
 
+pub(crate) fn parse_voxcpm2_loopback_voice_ready(ready: &str) -> Option<(String, String)> {
+    let payload: serde_json::Value = serde_json::from_str(ready).ok()?;
+    let token = payload
+        .get("local_access_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_string();
+    let port = match payload
+        .get("facade_port")
+        .filter(|value| !value.is_null())
+        .or_else(|| payload.get("port").filter(|value| !value.is_null()))
+    {
+        Some(value) => {
+            let parsed = value.as_u64()?;
+            if parsed == 0 || parsed > u16::MAX as u64 {
+                return None;
+            }
+            parsed as u16
+        }
+        None => 8910,
+    };
+    Some((format!("http://127.0.0.1:{port}"), token))
+}
+
+pub(crate) fn active_voxcpm2_loopback_voice(app: &tauri::AppHandle) -> Option<(String, String)> {
+    let state = app.try_state::<AppState>()?;
+    let mut guard = lock_or_recover(&state.voxcpm2, "voxcpm2");
+    let process = guard.as_mut()?;
+    match process.child.try_wait() {
+        Ok(None) => parse_voxcpm2_loopback_voice_ready(&process.ready),
+        Ok(Some(_)) => {
+            let _ = guard.take();
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 #[tauri::command]
 async fn start_cascade(
     app: tauri::AppHandle,

@@ -243,4 +243,139 @@ describe("B-P1-2 naia-local-bridge TTS provider, config preservation, and self-f
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		expect(queue.enqueueOrdered).toHaveBeenCalledTimes(1);
 	});
+
+	it("forwards localRefAudioBase64 and refAudioUrl from synthNaiaLocalBridge without touching :8910", async () => {
+		setWebAssetsModeForTests(true);
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			useLocalBridgeVoice: true,
+			voiceGpuIndex: 0,
+		});
+		setLocalBridgeToken("tok-bridge-ref-1");
+
+		const wavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00]);
+		const wavBlob = new Blob([wavBytes], { type: "audio/wav" });
+		const bridgeSpy = vi
+			.spyOn(localBridgeClient, "synthesizeViaLocalBridgeVoice")
+			.mockResolvedValue(wavBlob);
+		const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+		// 1. Explicit localRefAudioBase64 is forwarded (and suppresses refAudioUrl)
+		saveConfig({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			apiKey: "",
+			ttsProvider: "naia-local-bridge",
+			voiceRefUrl: "https://stnaiapub.example/ref-audio/cc0/cc0-ko-female-01.wav",
+		});
+		await synthesizeTts({
+			text: "참조 음성 전달 테스트",
+			voice: "naia-current",
+			provider: "naia-local-bridge",
+			localRefAudioBase64: "UklGRiQAAABXQVZF",
+		});
+		expect(bridgeSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				input: "참조 음성 전달 테스트",
+				voice: "naia-current",
+				refAudioBase64: "UklGRiQAAABXQVZF",
+			}),
+		);
+		expect(bridgeSpy.mock.calls.at(-1)?.[0]).not.toHaveProperty("refAudioUrl");
+
+		// 2. Empty/absent localRefAudioBase64 omits refAudioBase64 and forwards valid HTTP(S) preset refAudioUrl
+		await synthesizeTts({
+			text: "프리셋 URL 전달 테스트",
+			voice: "default",
+			provider: "naia-local-bridge",
+			localRefAudioBase64: "   ",
+		});
+		expect(bridgeSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				input: "프리셋 URL 전달 테스트",
+				refAudioUrl: "https://stnaiapub.example/ref-audio/cc0/cc0-ko-female-01.wav",
+			}),
+		);
+		expect(bridgeSpy.mock.calls.at(-1)?.[0]).not.toHaveProperty("refAudioBase64");
+
+		// 3. Zero :8910 loopback or cloud /v1/ref-audio fetches
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it("forwards localRefAudioBase64 in synthNextain inline bridge shortcut and sentence-pipeline", async () => {
+		setWebAssetsModeForTests(true);
+		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			useLocalBridgeVoice: true,
+		});
+		setLocalBridgeToken("tok-bridge-ref-2");
+
+		const wavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00]);
+		const wavBlob = new Blob([wavBytes], { type: "audio/wav" });
+		const bridgeSpy = vi
+			.spyOn(localBridgeClient, "synthesizeViaLocalBridgeVoice")
+			.mockResolvedValue(wavBlob);
+		const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+		// Direct synthNextain inline bridge shortcut
+		await synthesizeTts({
+			text: "인라인 브릿지 단축 경로",
+			provider: "nextain",
+			naiaKey: "gw-live-authenticated-session-token",
+			gatewayUrl: "https://api.naia.land",
+			localRefAudioBase64: "UklGRinlineRef==",
+		});
+		expect(bridgeSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				input: "인라인 브릿지 단축 경로",
+				refAudioBase64: "UklGRinlineRef==",
+			}),
+		);
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		// sentence-pipeline forwards getLocalRefAudioB64() for naia-local-bridge
+		let reqIdx = 0;
+		const queue = {
+			nextSeq: 0,
+			reserveSeq: vi.fn(() => queue.nextSeq++),
+			enqueueOrdered: vi.fn(),
+			skipOrdered: vi.fn(),
+		};
+		const pipeline = createSentenceTtsPipeline({
+			generateRequestId: () => `req-ref-${reqIdx++}`,
+			reserveReveal: vi.fn(() => vi.fn()),
+			getRenderer: () => null,
+			beginCascadeJob: vi.fn(() => vi.fn()),
+			setOutputStage: vi.fn(),
+			getQueue: () => queue,
+			getVoiceConfig: () => ({
+				ttsProvider: "naia-local-bridge",
+				voice: "naia-current",
+			}),
+			getScheduler: () => null,
+			getBrowserTurnGeneration: () => 0,
+			setSpeaking: vi.fn(),
+			getLocalRefAudioB64: () => "UklGRpipelineRef==",
+			addCostEntry: vi.fn(),
+			notifyLocalVoiceUnavailable: vi.fn(async () => {}),
+		});
+
+		pipeline.sendSentence("파이프라인 브릿지 클로닝 테스트.");
+		await new Promise((r) => setTimeout(r, 30));
+
+		expect(bridgeSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				input: "파이프라인 브릿지 클로닝 테스트.",
+				voice: "naia-current",
+				refAudioBase64: "UklGRpipelineRef==",
+			}),
+		);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
 });

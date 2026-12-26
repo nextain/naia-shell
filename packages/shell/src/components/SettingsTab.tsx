@@ -16,9 +16,11 @@ import { LocalBridgeSettingsSection } from "./LocalBridgeSettingsSection";
 import { VisionModelSettingsSlot } from "./VisionModelSettingsSlot";
 import {
 	getLocalBridgeToken,
+	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
 	onLocalBridgeTokenSet,
 } from "../lib/web-runtime/local-bridge-client";
+import { getLocalRefAudioB64 } from "../lib/voice/ref-audio-api";
 import {
 	activateLocalBridgeEngine,
 	deactivateLocalBridgeEngine,
@@ -1275,19 +1277,31 @@ export function SettingsTab() {
 	const [bridgePaired, setBridgePaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
 	);
+	const [bridgeVoiceEnabled, setBridgeVoiceEnabled] = useState<boolean>(() =>
+		Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
+	);
 	useEffect(() => {
-		const refreshBridgePaired = () => {
+		const refreshBridgeState = () => {
 			setBridgePaired(Boolean(getLocalBridgeToken()));
+			setBridgeVoiceEnabled(
+				Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
+			);
 		};
-		const unsubCleared = onLocalBridgeTokenCleared(refreshBridgePaired);
-		const unsubSet = onLocalBridgeTokenSet(refreshBridgePaired);
-		window.addEventListener("naia-config-changed", refreshBridgePaired);
+		const unsubCleared = onLocalBridgeTokenCleared(refreshBridgeState);
+		const unsubSet = onLocalBridgeTokenSet(refreshBridgeState);
+		window.addEventListener("naia-config-changed", refreshBridgeState);
+		window.addEventListener("storage", refreshBridgeState);
 		return () => {
 			unsubCleared();
 			unsubSet();
-			window.removeEventListener("naia-config-changed", refreshBridgePaired);
+			window.removeEventListener("naia-config-changed", refreshBridgeState);
+			window.removeEventListener("storage", refreshBridgeState);
 		};
 	}, []);
+	useEffect(() => {
+		setBridgePaired(Boolean(getLocalBridgeToken()));
+		setBridgeVoiceEnabled(Boolean(loadLocalBridgeConfig().useLocalBridgeVoice));
+	}, [activeSettingsTab]);
 	const [sttProvider, setSttProvider] = useState<SttProviderId>(
 		existing?.sttProvider ?? (usesWebAgentCore() ? "web-speech" : ""),
 	);
@@ -5426,6 +5440,12 @@ export function SettingsTab() {
 			}
 
 			try {
+				const shouldPassBridgeRef =
+					synthProvider === "naia-local-bridge" ||
+					(usesWebAgentCore() &&
+						synthProvider === "nextain" &&
+						bridgePaired &&
+						bridgeVoiceEnabled);
 				const { audioBase64 } = await synthesizeTts({
 					text: getPreviewText(synthVoice),
 					voice: synthVoice,
@@ -5433,6 +5453,9 @@ export function SettingsTab() {
 					naiaKey: effectiveNaiaKey || undefined,
 					gatewayUrl: LAB_GATEWAY_URL,
 					vllmHost: existing?.vllmHost,
+					...(shouldPassBridgeRef
+						? { localRefAudioBase64: getLocalRefAudioB64() ?? undefined }
+						: {}),
 				});
 				const audioMime = audioBase64.startsWith("UklGR") ? "wav" : "mp3";
 				const audio = new Audio(`data:audio/${audioMime};base64,${audioBase64}`);
@@ -6296,6 +6319,11 @@ export function SettingsTab() {
 	// Gate web voice reference strictly to sessions where it actually takes effect
 	// (Naia Omni realtime). Ordinary web chat uses DragonHD until Azure Personal
 	// Voice (Limited Access) is approved.
+	const bridgeVoiceRefActive =
+		!isKioskDemo() &&
+		bridgePaired &&
+		(ttsProvider === "naia-local-bridge" ||
+			(isWebMode() && bridgeVoiceEnabled));
 	const webGpuVoiceRefActive =
 		ENABLE_WEBGPU_VOXCPM2_UI &&
 		isWebMode() &&
@@ -6308,8 +6336,11 @@ export function SettingsTab() {
 		isWebMode() && !isKioskDemo() && (isOmniWebVoice || webGpuVoiceRefActive);
 	const isWebSignedIn = Boolean(naiaKey) || isWebAuthenticated();
 	const supportsRefAudio = isWebMode()
-		? webGpuVoiceRefActive || (webRefAudio && isWebSignedIn)
-		: (isSelectedOmni &&
+		? bridgeVoiceRefActive ||
+			webGpuVoiceRefActive ||
+			(webRefAudio && isWebSignedIn)
+		: bridgeVoiceRefActive ||
+			(isSelectedOmni &&
 				(modelIdLower.startsWith("naia-") || provider === "vllm")) ||
 			ttsProvider === "naia-local-voice";
 	const manualUrl = `${getNaiaWebBaseUrl()}/${locale}/manual`;
@@ -7636,8 +7667,20 @@ export function SettingsTab() {
 					{!isKioskDemo() && (
 						<LocalBridgeSettingsSection
 							viewMode="connection-only"
-							onBridgeActivated={() => setBridgeBrainSelected(true)}
-							onBridgeDeactivated={() => setBridgeBrainSelected(false)}
+							onBridgeActivated={() => {
+								setBridgeBrainSelected(true);
+								setBridgePaired(Boolean(getLocalBridgeToken()));
+								setBridgeVoiceEnabled(
+									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
+								);
+							}}
+							onBridgeDeactivated={() => {
+								setBridgeBrainSelected(false);
+								setBridgePaired(Boolean(getLocalBridgeToken()));
+								setBridgeVoiceEnabled(
+									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
+								);
+							}}
 						/>
 					)}
 					{!isWebMode() && <BroadcastSettingsSection />}
@@ -8789,10 +8832,16 @@ export function SettingsTab() {
 							onBridgeActivated={() => {
 								setBridgeBrainSelected(true);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
+								setBridgeVoiceEnabled(
+									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
+								);
 							}}
 							onBridgeDeactivated={() => {
 								setBridgeBrainSelected(false);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
+								setBridgeVoiceEnabled(
+									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
+								);
 							}}
 						/>
 					)}
@@ -10734,6 +10783,10 @@ export function SettingsTab() {
 						<RefAudioSection
 							ensureLocalVoiceReady={ensureLocalVoiceReady}
 							hideEngineStartControl
+							bridgeVoiceRef={
+								ttsProvider === "naia-local-bridge" ||
+								(bridgeVoiceRefActive && !isOmniWebVoice)
+							}
 						/>
 					)}
 

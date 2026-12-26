@@ -314,6 +314,18 @@ export {
 	type RelayServerOptions,
 	type VerifiedAccountRequest,
 } from "./relay-server.js";
+export {
+	ACCOUNT_VERIFY_TIMEOUT_MS,
+	type AccountRequestVerifierOptions,
+	createAccountRequestVerifier,
+	extractBearerToken,
+	extractVerifiedAccountId,
+	MAX_ACCOUNT_ID_LEN,
+	MAX_BEARER_TOKEN_BYTES,
+	MAX_VERIFY_RESPONSE_BYTES,
+	validateAccountVerifyUrl,
+	validatePublicRelayUrl,
+} from "./relay-account-auth.js";
 export * from "./direct-upgrade-probe.js";
 export {
 	createRelayBridgeClient,
@@ -330,7 +342,7 @@ export {
 
 export { type BridgeConfigV1, loadBridgeConfig, resolveBridgeConfigPath, resolveEffectiveConfig, saveBridgeConfig, validateBridgeConfig } from "./config.js";
 export { LOCAL_MODEL_RECOMMENDATION_CATALOG, LOCAL_MODEL_TIERS, type LocalModelArtifactRef, type LocalModelTierId, type RecommendedLocalModelEntry, type RecommendedModelTierSpec, resolveEffectiveLocalModel } from "./model-defaults.js";
-export { detectLocalGpus, type LocalGpuInfo, type LocalHardwareInfo, type LocalModelRecommendationOptions, type LocalModelRecommendationResult, type LocalVoiceEngineStatus, probeLocalVoiceEngine, recommendLocalModelsForGpus, resolveLocalVoiceBaseUrl } from "./local-hardware.js";
+export { buildLoopbackVoiceAuthHeaders, DEFAULT_LOCAL_VOICE_CANDIDATE_URLS, detectLocalGpus, isLoopbackVoiceUrl, type LocalGpuInfo, type LocalHardwareInfo, type LocalModelRecommendationOptions, type LocalModelRecommendationResult, type LocalVoiceEngineStatus, probeLocalVoiceEngine, recommendLocalModelsForGpus, resolveLocalVoiceBaseUrl, uploadLocalVoiceReference } from "./local-hardware.js";
 export { matchRecommendedModelsAgainstProviders, type ModelInstallStatus } from "./local-llm.js";
 export { type CliLaunchMode, type CliLaunchModeInput, type WorkspacePathResult, type PullAuditEvent, type PullOptions, type InteractiveIo, type WizardDeps, type ConsoleDeps, type LiveConsoleHandle, resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "./interactive-cli.js";
 

@@ -30,6 +30,7 @@ import { patchUiPreferences } from "../lib/ui-preferences";
 import { formatCreditsFromUsd, formatWebCreditsFromUsd } from "../lib/credits";
 import { paymentLinksHiddenNow, usePaymentLinksHidden } from "../lib/distribution";
 import { getLocale, t } from "../lib/i18n";
+import { isOmniModel } from "../lib/llm";
 import { Logger } from "../lib/logger";
 import { warmLocalVoice } from "../lib/tts/synthesize";
 import { fetchLocalVoiceHealth } from "../lib/voice/local-runtime";
@@ -47,12 +48,17 @@ import {
 	hydrateLocalRefAudioB64,
 	clearLocalRefAudio,
 	persistLocalRefAudioB64,
+	setLocalRefAudioB64,
 	uploadRefAudio,
 } from "../lib/voice/ref-audio-api";
 import {
 	type RefRecording,
 	startRefRecording,
 } from "../lib/voice/ref-recorder";
+import {
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+} from "../lib/web-runtime/local-bridge-client";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
 import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
@@ -273,11 +279,15 @@ interface RefAudioSectionProps {
 	 *  duplicate ("왜 시작 버튼이 두 개?"). When true, the off-state becomes an
 	 *  informational hint pointing to that single toggle instead. */
 	hideEngineStartControl?: boolean;
+	/** True when voice cloning targets a paired NAIA Local Bridge (VoxCPM2).
+	 *  Uses local browser storage without :8910 loopback calls or cloud /v1/ref-audio. */
+	bridgeVoiceRef?: boolean;
 }
 
 export function RefAudioSection({
 	ensureLocalVoiceReady,
 	hideEngineStartControl,
+	bridgeVoiceRef,
 }: RefAudioSectionProps = {}) {
 	// 로케일이 그대로면 같은 객체를 돌려준다. 예전 구현은 고정된 ko/en 표를
 	// 그대로 반환해 참조가 안정적이었는데, t() 기반으로 바꾸면서 렌더마다
@@ -285,10 +295,19 @@ export function RefAudioSection({
 	// 끝없이 되풀이된다 — 실제로 테스트가 그 자리에서 멈췄다.
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const S = useMemo(pickStrings, [getLocale(), paymentLinksHidden]);
-	// Naia Local runs on the user's own GPU — recording/uploading a reference
-	// voice is free and never touches the gateway, so hide the $0.01 hints.
+	// Naia Local / NAIA Local Bridge run on the user's own GPU — recording/uploading
+	// a reference voice is free and never touches the gateway, so hide the $0.01 hints.
 	const config = loadConfig();
-	const isLocal = config?.ttsProvider === "naia-local-voice";
+	const isDesktopLocalVoice = config?.ttsProvider === "naia-local-voice";
+	const isOmniConfig = isOmniModel(config?.provider ?? "", config?.model ?? "");
+	const isBridgeVoiceRef =
+		bridgeVoiceRef ??
+		(config?.ttsProvider === "naia-local-bridge" ||
+			(isWebMode() &&
+				!isOmniConfig &&
+				Boolean(getLocalBridgeToken()) &&
+				loadLocalBridgeConfig().useLocalBridgeVoice === true));
+	const isLocal = isDesktopLocalVoice || isBridgeVoiceRef;
 	// The persisted facade URL is available before the local runtime has finished
 	// starting. Subscribe to CASCADE_READY so a failed initial request is retried
 	// against the live facade as soon as it becomes available.
@@ -337,6 +356,57 @@ export function RefAudioSection({
 	const [genderFilter, setGenderFilter] = useState<string>("all");
 
 	const refresh = useCallback(async () => {
+		if (isBridgeVoiceRef) {
+			const existingLocalB64 = getLocalRefAudioB64();
+			if (!isWebMode()) {
+				try {
+					const hydrated = await hydrateLocalRefAudioB64();
+					if (!hydrated && existingLocalB64) {
+						setLocalRefAudioB64(existingLocalB64);
+					}
+				} catch (err) {
+					if (existingLocalB64) setLocalRefAudioB64(existingLocalB64);
+					Logger.warn(TAG, "ADK reference audio hydration failed (bridge)", {
+						error: String(err),
+					});
+				}
+			}
+			const localUploadB64 = getLocalRefAudioB64();
+			Logger.debug(TAG, "refresh:bridge", {
+				hasLocalUpload: Boolean(localUploadB64),
+				voiceRefUrl: config?.voiceRefUrl ?? null,
+			});
+			if (localUploadB64) {
+				setActive({
+					kind: "upload",
+					uploadedAt: "",
+					sizeBytes: 0,
+					durationSeconds: 0,
+				});
+			} else if (config?.voiceRefUrl) {
+				const url = canonicalRefAudioUrl(config.voiceRefUrl);
+				if (url !== config.voiceRefUrl) setConfigVoiceRefUrl(url);
+				const name =
+					url
+						.split(/[?#]/)[0]
+						.split(/[/\\]/)
+						.pop()
+						?.replace(/\.wav$/i, "") ?? "";
+				setActive({
+					kind: "preset",
+					uploadedAt: "",
+					sizeBytes: 0,
+					durationSeconds: 0,
+					presetId: name,
+					presetName: humanizeCc0Id(name, S),
+				});
+			} else {
+				setActive(null);
+			}
+			setError("");
+			setLoading(false);
+			return;
+		}
 		// The selected ADK owns the clip; hydrate the synchronous synthesis cache
 		// before deciding which voice card is active.
 		try {
@@ -348,7 +418,7 @@ export function RefAudioSection({
 		}
 		// A Naia Local recorded clip lives only in localStorage (no gateway slot) —
 		// reflect it directly so the card matches the voice actually being sent.
-		if (isLocal) {
+		if (isDesktopLocalVoice) {
 			// #429: 업로드/녹음된 로컬 레퍼런스가 있으면 그것이 활성 음성이다.
 			// 프리셋 매칭이 이를 덮으면 ① 미리듣기가 기본 프리셋을 재생하고
 			// ② setConfigVoiceRefUrl 이 업로드 선택을 프리셋으로 되돌려 쓴다.
@@ -431,7 +501,7 @@ export function RefAudioSection({
 		} finally {
 			setLoading(false);
 		}
-	}, [S, config?.voiceRefUrl, isLocal, localVoiceHost]);
+	}, [S, config?.voiceRefUrl, isBridgeVoiceRef, isDesktopLocalVoice, localVoiceHost]);
 
 	useEffect(() => {
 		void refresh();
@@ -439,6 +509,32 @@ export function RefAudioSection({
 
 	const loadPresets = useCallback(async () => {
 		if (presets !== null || presetsLoading) return;
+		if (isBridgeVoiceRef) {
+			// Bridge voice never calls cloud /v1/ref-audio/presets (avoids 401 when
+			// logged out and keeps bridge voice 100% gateway-free). Expose the public
+			// CC0 default sample for safe local preview/apply.
+			const defaultName =
+				DEFAULT_VOICE_REF_URL.split(/[?#]/)[0]
+					.split(/[/\\]/)
+					.pop()
+					?.replace(/\.wav$/i, "") ?? "cc0-ko-female-01";
+			Logger.debug(TAG, "loadPresets:bridge-static", { defaultName });
+			setPresets([
+				{
+					id: defaultName,
+					name: humanizeCc0Id(defaultName, S),
+					locale: "ko",
+					gender: "female",
+					durationSeconds: 8,
+					sampleUrl: DEFAULT_VOICE_REF_URL,
+					sampleFormat: "wav",
+					source: "cc0",
+					license: "cc0",
+				},
+			]);
+			setError("");
+			return;
+		}
 		setPresetsLoading(true);
 		try {
 			// The preset picker is ALWAYS the cloud catalog (public sampleUrl) — for
@@ -466,6 +562,7 @@ export function RefAudioSection({
 		presets,
 		presetsLoading,
 		S,
+		isBridgeVoiceRef,
 		isLocal,
 		localVoiceHost,
 		ensureLocalVoiceReady,
@@ -548,7 +645,15 @@ export function RefAudioSection({
 				// no engine, no cloud round-trip.
 				if (isLocal && config?.voiceRefUrl) {
 					setPreviewState("playing");
-					playUrl(config.voiceRefUrl, false, () => setPreviewState("idle"));
+					playUrl(
+						canonicalRefAudioUrl(config.voiceRefUrl),
+						false,
+						() => setPreviewState("idle"),
+					);
+					return;
+				}
+				if (isBridgeVoiceRef) {
+					setError(S.presetNotFound);
 					return;
 				}
 				const list = presets ?? (await getRefAudioPresets());
@@ -561,13 +666,15 @@ export function RefAudioSection({
 				setPreviewState("playing");
 				playUrl(p.sampleUrl, false, () => setPreviewState("idle"));
 			} else {
-				// Naia Local recorded/uploaded clip lives only in localStorage (no
+				// Naia Local / Bridge recorded/uploaded clip lives in localStorage (no
 				// gateway blob to GET) — play the local base64 directly.
 				const localB64 = getLocalRefAudioB64();
 				if (localB64) {
 					const url = URL.createObjectURL(b64ToWavBlob(localB64));
 					setPreviewState("playing");
 					playUrl(url, true, () => setPreviewState("idle"));
+				} else if (isBridgeVoiceRef) {
+					setError(S.err.noActiveRef);
 				} else {
 					setPreviewState("loading");
 					const blob = await getRefAudioContent();
@@ -588,6 +695,7 @@ export function RefAudioSection({
 		playUrl,
 		stopPlayback,
 		S,
+		isBridgeVoiceRef,
 		isLocal,
 		localVoiceHost,
 	]);
@@ -599,22 +707,30 @@ export function RefAudioSection({
 			setError("");
 			setNotice("");
 			try {
-				// Naia Local: the voice WS is direct to the user's own container, so
-				// the gateway upload+inject path can't reach it (and would charge
-				// $0.01 → the 402 the user hit). Keep the clip locally as base64 and
-				// send it straight to the container — no gateway, no credits.
+				// Naia Local / Bridge: the voice runs on the user's own GPU/bridge, so
+				// never touch the paid $0.01 gateway /v1/ref-audio endpoint. Keep the
+				// clip locally as base64 WAV — no gateway, no credits.
 				if (isLocal) {
-					// Store the clip locally ONLY — no engine round-trip. The synthesis
-					// path (synthNaiaLocalVoice) re-installs the stored base64 onto the
-					// runtime on every sentence, so the engine gets the voice exactly
-					// when it is needed. Gating the upload on a running, authenticated
-					// engine made "업로드 에러" whenever the engine was still loading.
 					const b64 = await encodeRefAudio(input);
 					Logger.debug(TAG, "handleUploadBlob:local-stored", {
 						sourceLabel,
+						isBridgeVoiceRef,
 						b64SizeBytes: b64.length,
 					});
-					await persistLocalRefAudioB64(b64);
+					if (isBridgeVoiceRef) {
+						setLocalRefAudioB64(b64);
+						if (!isWebMode()) {
+							try {
+								await persistLocalRefAudioB64(b64);
+							} catch (err) {
+								Logger.warn(TAG, "ADK bridge ref-audio persist skipped", {
+									error: String(err),
+								});
+							}
+						}
+					} else {
+						await persistLocalRefAudioB64(b64);
+					}
 					setConfigVoiceRefUrl(null, true); // recorded voice supersedes a preset
 					// Best-effort duration for the card (encodeRefAudio normalises to
 					// 16 kHz mono PCM16, so derive it from the WAV data length).
@@ -636,10 +752,10 @@ export function RefAudioSection({
 						new CustomEvent("naia:voice-ref-audio", { detail: b64 }),
 					);
 					setNotice(S.localRefApplied);
-					// Prepay the uploaded voice's cold synthesis cost in the background
-					// (install current.wav + one short synth) so the first real reply
-					// doesn't stall ~40s and get aborted by a follow-up message.
-					void warmLocalVoice({ voice: "current", localRefAudioBase64: b64 });
+					// Desktop loopback (:8910) warm-up ONLY — never call :8910 for bridge voice.
+					if (isDesktopLocalVoice) {
+						void warmLocalVoice({ voice: "current", localRefAudioBase64: b64 });
+					}
 					return;
 				}
 				const b64 = await encodeRefAudio(input);
@@ -665,7 +781,7 @@ export function RefAudioSection({
 				setBusy(false);
 			}
 		},
-		[S, isLocal, ensureLocalVoiceReady, localVoiceHost],
+		[S, isBridgeVoiceRef, isDesktopLocalVoice, isLocal, ensureLocalVoiceReady, localVoiceHost],
 	);
 
 	const onFileInput = useCallback(
@@ -794,6 +910,9 @@ export function RefAudioSection({
 				return;
 			setConfigVoiceRefUrl(preset.sampleUrl, true);
 			try {
+				if (isBridgeVoiceRef) {
+					setLocalRefAudioB64(null);
+				}
 				// A preset supersedes a recorded clip. Clearing the ADK copy is
 				// best-effort: without a configured ADK path (tests, pre-setup boot)
 				// the invoke rejects, and an unhandled rejection here would fail the
@@ -819,12 +938,13 @@ export function RefAudioSection({
 						presetName: displayName,
 					});
 					setNotice(S.presetApplySuccess(displayName));
-					// Prepay the per-voice cold cost NOW (background) so the first chat
-					// reply with this preset is seconds, not ~40s (which reads as
-					// "broken" and triggers the abort-retry loop). Fire-and-forget.
-					void warmLocalVoice({
-						voice: preset.sampleUrl.split("/").pop() ?? "default",
-					});
+					// Prepay the per-voice cold cost on the desktop :8910 engine ONLY —
+					// never call :8910 loopback for NAIA Local Bridge voice.
+					if (isDesktopLocalVoice) {
+						void warmLocalVoice({
+							voice: preset.sampleUrl.split("/").pop() ?? "default",
+						});
+					}
 					return;
 				}
 				const result = await applyRefAudioPreset(preset.id);
@@ -844,7 +964,7 @@ export function RefAudioSection({
 				setBusy(false);
 			}
 		},
-		[S, isLocal],
+		[S, isBridgeVoiceRef, isDesktopLocalVoice, isLocal],
 	);
 
 	// ── Remove (in-app confirm — WebKitGTK double-dialog parity with SettingsTab) ──
@@ -859,6 +979,27 @@ export function RefAudioSection({
 			// slot to DELETE) is always removed and the live session reverts.
 			const hadLocal = !!getLocalRefAudioB64();
 			setConfigVoiceRefUrl(null, true);
+			if (isBridgeVoiceRef) {
+				setLocalRefAudioB64(null);
+				if (!isWebMode()) {
+					try {
+						await clearLocalRefAudio();
+					} catch (err) {
+						Logger.warn(TAG, "clearing ADK reference audio failed (bridge)", {
+							error: String(err),
+						});
+					}
+				}
+				window.dispatchEvent(
+					new CustomEvent("naia:voice-ref-audio", { detail: null }),
+				);
+				window.dispatchEvent(
+					new CustomEvent("naia:voice-ref-url", { detail: null }),
+				);
+				setActive(null);
+				setNotice(S.removeSuccess);
+				return;
+			}
 			await clearLocalRefAudio();
 			// Don't leave the session unconditioned (weird voice) — switch a live
 			// session to the default "여성 음색 1" instead of clearing the ref.
@@ -887,7 +1028,7 @@ export function RefAudioSection({
 		} finally {
 			setBusy(false);
 		}
-	}, [stopPlayback, S]);
+	}, [stopPlayback, S, isBridgeVoiceRef]);
 
 	const visiblePresets = (presets ?? []).filter(
 		(p) => genderFilter === "all" || p.gender === genderFilter,
@@ -1202,7 +1343,7 @@ export function RefAudioSection({
 					</div>
 				)}
 				{error && <div className="settings-error">{error}</div>}
-				{isLocal && localEngine === "off" && (
+				{isDesktopLocalVoice && localEngine === "off" && (
 					<div className="settings-hint" data-testid="ref-audio-engine-off">
 						{hideEngineStartControl ? (
 							S.localEngineOffToggleHint
@@ -1229,7 +1370,7 @@ export function RefAudioSection({
 						)}
 					</div>
 				)}
-				{isLocal && localEngine === "starting" && (
+				{isDesktopLocalVoice && localEngine === "starting" && (
 					<div
 						className="settings-hint"
 						data-testid="ref-audio-engine-starting"

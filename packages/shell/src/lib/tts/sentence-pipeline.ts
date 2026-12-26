@@ -63,6 +63,10 @@ import {
 	createAudioVrmLipSync,
 	createBrowserVrmLipSync,
 } from "../vrm/lip-sync";
+import {
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+} from "../web-runtime/local-bridge-client";
 import { usesWebAgentCore } from "../web-runtime/mas-web-core";
 import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
@@ -795,6 +799,17 @@ export function createSentenceTtsPipeline(
 		return candidate?.tts_mode === "zero_shot_clone" ? candidate : undefined;
 	}
 
+	function shouldAttachLocalRefAudio(provider: string): boolean {
+		if (provider === "naia-local-voice" || provider === "naia-local-bridge") {
+			return true;
+		}
+		if (provider === "nextain") {
+			const bridgeCfg = loadLocalBridgeConfig();
+			return Boolean(bridgeCfg.useLocalBridgeVoice && getLocalBridgeToken());
+		}
+		return false;
+	}
+
 	function snapshotPrefetchConfig(
 		voiceCfg: PipelineVoiceConfig | null,
 		provider: string,
@@ -807,8 +822,9 @@ export function createSentenceTtsPipeline(
 			gatewayUrl: voiceCfg?.gatewayUrl,
 			vllmHost: voiceCfg?.vllmHost,
 			vllmTtsHost: voiceCfg?.vllmTtsHost,
-			localRefAudioBase64:
-				provider === "naia-local-voice" ? deps.getLocalRefAudioB64() : null,
+			localRefAudioBase64: shouldAttachLocalRefAudio(provider)
+				? deps.getLocalRefAudioB64()
+				: null,
 			zeroShotRefSha256: zeroShot?.ref_sha256 ?? null,
 		};
 	}
@@ -1207,10 +1223,9 @@ export function createSentenceTtsPipeline(
 					gatewayUrl: latestVoiceCfg?.gatewayUrl,
 					vllmHost: latestVoiceCfg?.vllmHost,
 					vllmTtsHost: latestVoiceCfg?.vllmTtsHost,
-					localRefAudioBase64:
-						latestProvider === "naia-local-voice"
-							? (config.localRefAudioBase64 ?? undefined)
-							: undefined,
+					localRefAudioBase64: shouldAttachLocalRefAudio(latestProvider)
+						? (config.localRefAudioBase64 ?? undefined)
+						: undefined,
 					...(zeroShotPreset ? { zeroShotPreset } : {}),
 					signal: controller.signal,
 					streamPcm: false,
@@ -1909,10 +1924,9 @@ export function createSentenceTtsPipeline(
 		markQueuePending(seq);
 		const abort = new AbortController();
 		abortControllers.set(reqId, abort);
-		const localRefAudioBase64 =
-			ttsProviderForCost === "naia-local-voice"
-				? (deps.getLocalRefAudioB64() ?? undefined)
-				: undefined;
+		const localRefAudioBase64 = shouldAttachLocalRefAudio(ttsProviderForCost)
+			? (deps.getLocalRefAudioB64() ?? undefined)
+			: undefined;
 		let synthesisStartedAt = 0;
 		const streamQueue = deps.getQueue();
 		// An aligned plan needs the whole sound before it plays (MFA aligns the

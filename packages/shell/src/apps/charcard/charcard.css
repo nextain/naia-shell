@@ -22,13 +22,14 @@
 	height: 100%;
 	min-width: 0;
 	overflow-x: hidden;
-	overflow-y: hidden;
+	overflow-y: auto;
 	color: var(--text-primary);
 	background: var(--bg-primary);
 	font-family: var(--font-family);
 }
 
 .charcard-app__header {
+	flex-shrink: 0;
 	display: flex;
 	align-items: flex-start;
 	justify-content: space-between;
@@ -163,6 +164,7 @@
 }
 
 .charcard-app__create-form {
+	flex-shrink: 0;
 	display: grid;
 	gap: 8px 14px;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -242,8 +244,8 @@
 	display: grid;
 	grid-template-columns: 290px minmax(0, 1fr);
 	gap: 16px;
-	flex: 1;
-	min-height: 0;
+	flex: 1 0 auto;
+	min-height: 260px;
 	padding: 14px 22px 18px;
 }
 
@@ -370,7 +372,7 @@
 }
 
 .charcard-app__detail {
-	min-height: 0;
+	min-height: 260px;
 	overflow-y: auto;
 	padding: 18px;
 	border: 1px solid var(--border-color);
@@ -829,6 +831,7 @@
 	border: 0;
 	padding: 0;
 	flex: 0 0 auto;
+	min-height: 0;
 }
 .charcard-app__empty {
 	text-align: center;

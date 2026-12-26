@@ -87,6 +87,7 @@ import {
 	type NvidiaSmiRunner,
 	probeLocalVoiceEngine,
 	relayLocalVoiceSpeech,
+	uploadLocalVoiceReference,
 } from "./local-hardware.js";
 import { PairingStore } from "./pairing.js";
 import {
@@ -585,6 +586,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	nvidiaSmiRunner?: NvidiaSmiRunner;
 	localVoiceBaseUrl?: string;
 	allowLanVoice?: boolean;
+	localVoiceToken?: string;
 	localVoiceFetchImpl?: typeof fetch;
 	allowExec?: boolean;
 	requireApproval?: boolean;
@@ -1655,6 +1657,7 @@ export async function createBridgeServer(
 				config.voiceEnabled ? probeLocalVoiceEngine({
 					voiceBaseUrl: config.localVoiceBaseUrl,
 					allowLanVoice: config.allowLanVoice,
+					localVoiceToken: options.localVoiceToken,
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
 				}) : Promise.resolve({ reachable: false, ttsReady: false, url: config.localVoiceBaseUrl ?? "http://127.0.0.1:8910", error: "voice_disabled" }),
 			]);
@@ -1691,6 +1694,19 @@ export async function createBridgeServer(
 				return;
 			}
 			const input = typeof body.input === "string" ? body.input : "";
+			const refAudioBase64 =
+				typeof body.ref_audio_base64 === "string" &&
+				body.ref_audio_base64.trim().length > 0
+					? body.ref_audio_base64
+					: typeof body.reference_audio_base64 === "string" &&
+						  body.reference_audio_base64.trim().length > 0
+						? body.reference_audio_base64
+						: undefined;
+			const referenceSha256 =
+				typeof body.reference_sha256 === "string" &&
+				body.reference_sha256.trim().length > 0
+					? body.reference_sha256.trim()
+					: undefined;
 			const relayed = await relayLocalVoiceSpeech(
 				{
 					input,
@@ -1700,10 +1716,8 @@ export async function createBridgeServer(
 						typeof body.response_format === "string"
 							? body.response_format
 							: undefined,
-					refAudioBase64:
-						typeof body.ref_audio_base64 === "string"
-							? body.ref_audio_base64
-							: undefined,
+					refAudioBase64,
+					referenceSha256,
 					refAudioUrl:
 						typeof body.ref_audio_url === "string"
 							? body.ref_audio_url
@@ -1714,6 +1728,7 @@ export async function createBridgeServer(
 				{
 					voiceBaseUrl: config.localVoiceBaseUrl,
 					allowLanVoice: config.allowLanVoice,
+					localVoiceToken: options.localVoiceToken,
 					fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
 				},
 			);
@@ -1732,6 +1747,57 @@ export async function createBridgeServer(
 				});
 				res.end(relayed.audioBytes);
 			}
+			return;
+		}
+
+		// PUT /v1/voice/reference — upload custom reference voice WAV to local VoxCPM2 voice engine
+		if (method === "PUT" && pathname === "/v1/voice/reference") {
+			const config = runtimeConfig;
+			if (!config.voiceEnabled) {
+				sendJson(res, 503, { error: "voice_disabled" });
+				return;
+			}
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req, 16 * 1024 * 1024);
+			} catch (err) {
+				if (err instanceof Error && err.message === "payload_too_large") {
+					return;
+				}
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const audioBase64 =
+				typeof body.audio_base64 === "string" && body.audio_base64.trim().length > 0
+					? body.audio_base64.trim()
+					: typeof body.ref_audio_base64 === "string" &&
+						  body.ref_audio_base64.trim().length > 0
+						? body.ref_audio_base64.trim()
+						: typeof body.reference_audio_base64 === "string" &&
+							  body.reference_audio_base64.trim().length > 0
+							? body.reference_audio_base64.trim()
+							: "";
+			if (!audioBase64) {
+				sendJson(res, 400, {
+					error: "empty_audio_base64",
+					message: "Expected non-empty audio_base64",
+				});
+				return;
+			}
+			const uploaded = await uploadLocalVoiceReference(audioBase64, {
+				voiceBaseUrl: config.localVoiceBaseUrl,
+				allowLanVoice: config.allowLanVoice,
+				localVoiceToken: options.localVoiceToken,
+				fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
+			});
+			if (!uploaded.ok) {
+				sendJson(res, uploaded.status, {
+					error: "local_voice_reference_failed",
+					message: uploaded.error ?? "Local voice reference upload failed",
+				});
+				return;
+			}
+			sendJson(res, 200, { ok: true, voice: "naia-current" });
 			return;
 		}
 
