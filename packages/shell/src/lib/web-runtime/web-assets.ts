@@ -367,7 +367,7 @@ export function getWebBasePath(baseOverride?: string): string {
 }
 
 /**
- * 웹 정적 번들 자산 URL(`/avatars/*`, `/backgrounds/*`, `/assets/*`, `/nva/*`, `/brand/*`, `/charcard/*`)을
+ * 웹 정적 번들 자산 URL(`/avatars/*`, `/backgrounds/*`, `/assets/*`, `/nva/*`, `/brand/*`, `/charcard/*`, `/tts/*`)을
  * 현재 Vite `BASE_URL`(`"/"` 또는 `"/app/"`)에 맞게 보정한다.
  * `BASE_URL === "/"` 인 기본/테스트 환경에서는 기존 절대 경로(`"/nva/..."` 등)를 그대로 반환한다.
  */
@@ -383,7 +383,8 @@ export function resolveWebPublicAssetUrl(
 		path.startsWith("backgrounds/") ||
 		path.startsWith("nva/") ||
 		path.startsWith("brand/") ||
-		path.startsWith("charcard/")
+		path.startsWith("charcard/") ||
+		path.startsWith("tts/")
 			? `/${path}`
 			: path;
 	const base = getWebBasePath(baseOverride);
@@ -395,7 +396,8 @@ export function resolveWebPublicAssetUrl(
 		normalized.startsWith("/assets/") ||
 		normalized.startsWith("/nva/") ||
 		normalized.startsWith("/brand/") ||
-		normalized.startsWith("/charcard/")
+		normalized.startsWith("/charcard/") ||
+		normalized.startsWith("/tts/")
 	) {
 		return `${base.slice(0, -1)}${normalized}`;
 	}

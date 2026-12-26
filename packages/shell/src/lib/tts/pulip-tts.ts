@@ -16,6 +16,7 @@
 
 import type { AudioPlaybackClock } from "../avatar/nva-speech/speech-timing";
 import { Logger } from "../logger";
+import { resolveWebPublicAssetUrl } from "../web-runtime/web-assets";
 import {
 	type CustomBrowserVoiceInspectionResult,
 	type CustomBrowserVoiceMetadata,
@@ -244,19 +245,8 @@ export async function decompressGzipModelBytes(
 	return bytes;
 }
 
-function resolvePulipWorkerUrl(): string {
-	let base = "/";
-	try {
-		const envBase = (
-			import.meta as unknown as { env?: { BASE_URL?: string } }
-		).env?.BASE_URL;
-		if (typeof envBase === "string" && envBase.length > 0) {
-			base = envBase.endsWith("/") ? envBase : `${envBase}/`;
-		}
-	} catch {
-		// fall back to root base
-	}
-	return `${base}tts/pulip/pulip-worker.js`;
+export function resolvePulipWorkerUrl(baseOverride?: string): string {
+	return resolveWebPublicAssetUrl("/tts/pulip/pulip-worker.js", baseOverride);
 }
 
 function defaultCreateWorker(): PulipWorkerLike {

@@ -6,6 +6,7 @@ import { DecompressionStream as NodeDecompressionStream } from "node:stream/web"
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
+import { resolveWebPublicAssetUrl } from "../../web-runtime/web-assets";
 import {
 	PULIP_SAMPLE_RATE,
 	PulipFallbackError,
@@ -17,6 +18,7 @@ import {
 	getPulipStatus,
 	resetPulipSessionForTest,
 	resolvePulipVoiceId,
+	resolvePulipWorkerUrl,
 	setPulipEngineForTest,
 	shouldUsePulipForBrowserTts,
 	speakWithPulipTts,
@@ -1196,5 +1198,43 @@ describe("PulipTTS Korean browser-default engine", () => {
 		});
 		expect(gzipHarness.ortMock.InferenceSession.create).toHaveBeenCalledTimes(1);
 		expect(Array.from(receivedBytes[0])).toEqual(Array.from(smallPlain));
+	});
+
+	it("resolves pulip-worker.js against /app/ and /visual-agent/ mount base paths", () => {
+		const prev = window.location.pathname;
+		try {
+			window.history.replaceState({}, "", "/");
+			expect(resolvePulipWorkerUrl()).toBe("/tts/pulip/pulip-worker.js");
+			expect(resolveWebPublicAssetUrl("tts/pulip/pulip-worker.js")).toBe(
+				"/tts/pulip/pulip-worker.js",
+			);
+
+			for (const route of [
+				"/app",
+				"/app/",
+				"/app/settings",
+				"/visual-agent/demo",
+			]) {
+				window.history.replaceState({}, "", route);
+				expect(resolvePulipWorkerUrl(), `route=${route}`).toBe(
+					"/app/tts/pulip/pulip-worker.js",
+				);
+				expect(
+					resolveWebPublicAssetUrl("tts/pulip/pulip-worker.js"),
+					`relative route=${route}`,
+				).toBe("/app/tts/pulip/pulip-worker.js");
+				expect(
+					resolveWebPublicAssetUrl("/tts/pulip/model.int8.onnx.gz"),
+					`model route=${route}`,
+				).toBe("/app/tts/pulip/model.int8.onnx.gz");
+			}
+
+			expect(resolvePulipWorkerUrl("/custom/")).toBe(
+				"/custom/tts/pulip/pulip-worker.js",
+			);
+			expect(resolvePulipWorkerUrl("/")).toBe("/tts/pulip/pulip-worker.js");
+		} finally {
+			window.history.replaceState({}, "", prev || "/");
+		}
 	});
 });
