@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { Blob as NodeBlob } from "node:buffer";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { DecompressionStream as NodeDecompressionStream } from "node:stream/web";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
 import {
@@ -986,5 +989,212 @@ describe("PulipTTS Korean browser-default engine", () => {
 		});
 		await expect(invalidPromise).resolves.toMatchObject({ ok: false });
 		expect(engine.isPermanentlyDisabled()).toBe(false);
+	});
+
+	it("hardens pulip-worker.js against mid-load invalidate-custom race and >45 MiB gzip bombs", async () => {
+		const workerPath = resolve(
+			__dirname,
+			"../../../../public/tts/pulip/pulip-worker.js",
+		);
+		const rawSrc = readFileSync(workerPath, "utf8");
+		// Strip top-level ES module imports and bind import.meta.url for direct unit execution
+		const executableSrc = rawSrc
+			.replace(/^\s*import\s+[^\n]+\n/gm, "")
+			.replaceAll("import.meta.url", '"https://naia.local/tts/pulip/pulip-worker.js"');
+
+		const createWorkerHarness = (
+			createImpl: (bytes: Uint8Array) => Promise<unknown>,
+		) => {
+			const posted: Array<Record<string, unknown>> = [];
+			const workerSelf: Record<string, unknown> = {
+				PulipG2P: {
+					phonemize: () => ({ ids: [0, 1, 0], stress: [0, 0, 0] }),
+				},
+				onmessage: null,
+			};
+			const ortMock = {
+				env: { wasm: { numThreads: 1, wasmPaths: {} } },
+				Tensor: class MockTensor {
+					constructor(
+						public type: string,
+						public data: unknown,
+						public dims: number[],
+					) {}
+				},
+				InferenceSession: {
+					create: vi.fn(createImpl),
+				},
+			};
+			const run = new Function(
+				"ort",
+				"self",
+				"postMessage",
+				"Blob",
+				"DecompressionStream",
+				executableSrc,
+			);
+			run(
+				ortMock,
+				workerSelf,
+				(msg: Record<string, unknown>) => posted.push(msg),
+				NodeBlob,
+				NodeDecompressionStream,
+			);
+			const dispatch = (data: Record<string, unknown>) => {
+				(
+					workerSelf.onmessage as (ev: { data: Record<string, unknown> }) => void
+				)({ data });
+			};
+			return { posted, ortMock, dispatch };
+		};
+
+		// 1) Mid-load invalidate-custom race: delete arrives while InferenceSession.create is still pending
+		let resolveFirstCreate!: (sess: unknown) => void;
+		let notifyCreateStarted!: () => void;
+		const createStartedPromise = new Promise<void>((r) => {
+			notifyCreateStarted = r;
+		});
+
+		const firstRelease = vi.fn().mockResolvedValue(undefined);
+		const secondRelease = vi.fn().mockResolvedValue(undefined);
+		const validSchema = {
+			inputNames: [
+				"tokens",
+				"stress",
+				"voice",
+				"speed",
+				"pitch_shift",
+				"pitch_range",
+				"emotion",
+			],
+			outputNames: ["audio"],
+			run: vi.fn().mockResolvedValue({ audio: { data: new Float32Array(16) } }),
+		};
+
+		let callIdx = 0;
+		const raceHarness = createWorkerHarness(async () => {
+			callIdx++;
+			if (callIdx === 1) {
+				notifyCreateStarted();
+				return new Promise((resolveCreate) => {
+					resolveFirstCreate = resolveCreate;
+				});
+			}
+			return { ...validSchema, release: secondRelease };
+		});
+
+		// Kick off load-custom (activeModelKey is still null while create() is pending)
+		raceHarness.dispatch({
+			type: "load-custom",
+			id: 101,
+			modelKey: "custom:alpha-deleted",
+			modelBytes: new Uint8Array([0x08, 0x07, 0x12, 0x04]),
+		});
+		await createStartedPromise;
+
+		// Delete/invalidate while mid-load!
+		raceHarness.dispatch({
+			type: "invalidate-custom",
+			modelKey: "custom:alpha-deleted",
+		});
+
+		// Now let the in-flight InferenceSession.create resolve
+		resolveFirstCreate({ ...validSchema, release: firstRelease });
+
+		await vi.waitFor(() => {
+			expect(
+				raceHarness.posted.some(
+					(m) => m.type === "error" && m.code === "CUSTOM_MODEL_INVALIDATED",
+				),
+			).toBe(true);
+		});
+		expect(firstRelease).toHaveBeenCalledTimes(1);
+		expect(
+			raceHarness.posted.some(
+				(m) => m.type === "ready" && m.modelKey === "custom:alpha-deleted",
+			),
+		).toBe(false);
+
+		// Re-uploading the same key after invalidation must succeed cleanly
+		raceHarness.dispatch({
+			type: "load-custom",
+			id: 102,
+			modelKey: "custom:alpha-deleted",
+			modelBytes: new Uint8Array([0x08, 0x07, 0x12, 0x04]),
+		});
+		await vi.waitFor(() => {
+			expect(
+				raceHarness.posted.some(
+					(m) => m.type === "ready" && m.modelKey === "custom:alpha-deleted",
+				),
+			).toBe(true);
+		});
+		expect(secondRelease).not.toHaveBeenCalled();
+
+		// 2) Gzip bomb (>45 MiB decompressed from tiny ~45 KB compressed payload) -> MODEL_TOO_LARGE
+		const receivedBytes: Uint8Array[] = [];
+		const gzipHarness = createWorkerHarness(async (bytes: Uint8Array) => {
+			receivedBytes.push(bytes);
+			return { ...validSchema, release: vi.fn().mockResolvedValue(undefined) };
+		});
+
+		const gzipBomb = new Uint8Array(gzipSync(Buffer.alloc(46 * 1024 * 1024)));
+		expect(gzipBomb.byteLength).toBeLessThan(200 * 1024); // tiny compressed bomb
+
+		gzipHarness.dispatch({
+			type: "inspect",
+			id: 201,
+			bytes: gzipBomb,
+			fileName: "bomb.onnx.gz",
+		});
+		await vi.waitFor(() => {
+			expect(
+				gzipHarness.posted.some(
+					(m) => m.type === "inspect-result" && m.id === 201,
+				),
+			).toBe(true);
+		});
+		expect(gzipHarness.posted.find((m) => m.id === 201)).toMatchObject({
+			type: "inspect-result",
+			ok: false,
+			code: "MODEL_TOO_LARGE",
+		});
+		expect(gzipHarness.ortMock.InferenceSession.create).not.toHaveBeenCalled();
+
+		gzipHarness.dispatch({
+			type: "load-custom",
+			id: 202,
+			modelKey: "custom:bomb",
+			modelBytes: gzipBomb,
+		});
+		await vi.waitFor(() => {
+			expect(
+				gzipHarness.posted.some((m) => m.type === "error" && m.id === 202),
+			).toBe(true);
+		});
+		expect(gzipHarness.posted.find((m) => m.id === 202)).toMatchObject({
+			type: "error",
+			code: "MODEL_TOO_LARGE",
+		});
+		expect(gzipHarness.ortMock.InferenceSession.create).not.toHaveBeenCalled();
+
+		// 3) Valid small gzipped payload still decompresses cleanly through streaming reader
+		const smallPlain = new Uint8Array([0x08, 0x07, 0x12, 0x04, 0x42, 0x99]);
+		const smallGzip = new Uint8Array(gzipSync(Buffer.from(smallPlain)));
+		gzipHarness.dispatch({
+			type: "load-custom",
+			id: 203,
+			modelKey: "custom:valid-small",
+			modelBytes: smallGzip,
+		});
+		await vi.waitFor(() => {
+			expect(
+				gzipHarness.posted.some(
+					(m) => m.type === "ready" && m.modelKey === "custom:valid-small",
+				),
+			).toBe(true);
+		});
+		expect(gzipHarness.ortMock.InferenceSession.create).toHaveBeenCalledTimes(1);
+		expect(Array.from(receivedBytes[0])).toEqual(Array.from(smallPlain));
 	});
 });

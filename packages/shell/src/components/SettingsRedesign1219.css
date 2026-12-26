@@ -1290,14 +1290,18 @@
 	min-width: 0;
 }
 
-.custom-browser-voice-row__speaker,
-.settings-redesign .settings-redesign__content select.custom-browser-voice-row__speaker {
+:root:not([data-naia-controls]) .settings-redesign .settings-redesign__content select.custom-browser-voice-row__speaker.custom-browser-voice-row__speaker.custom-browser-voice-row__speaker,
+:root .settings-redesign .settings-redesign__content select.custom-browser-voice-row__speaker.custom-browser-voice-row__speaker,
+.custom-browser-voice-row__speaker {
 	width: auto;
+	min-width: 108px;
+	min-height: 40px;
 	flex: 0 0 auto;
 	font-size: calc(13px * var(--ui-font-scale, 1));
-	padding: 6px 36px 6px 12px;
+	padding: 6px 42px 6px 12px;
+	padding-inline-end: 42px;
 	border-radius: 10px;
-	min-width: 104px;
+	background-position: calc(100% - 17px) 52%, calc(100% - 11px) 52%;
 	max-width: 100%;
 }
 

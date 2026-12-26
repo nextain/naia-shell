@@ -22,7 +22,7 @@ const LOCAL_ORT_WASM_PATH = resolve(
 );
 const SCREENSHOT_DIR =
 	process.env.CUSTOM_VOICE_E2E_OUT_DIR ||
-	"/data/alpha-shell-custom-browser-voice-1227/e2e-screenshots";
+	"/data/alpha-shell-custom-browser-voice-1227-artifacts/e2e-screenshots";
 
 const TAURI_MOCK = `
 (function () {
@@ -107,6 +107,28 @@ async function measureSectionOverflow(page: Page) {
 			sectionWidth: rect ? Math.round(rect.width) : 0,
 		};
 	});
+}
+
+async function measureSpeakerSelect(page: Page, testId: string) {
+	const locator = page.getByTestId(testId);
+	await expect(locator).toBeVisible();
+	const box = await locator.boundingBox();
+	const styles = await locator.evaluate((el) => {
+		const cs = window.getComputedStyle(el);
+		return {
+			paddingRight: cs.paddingRight,
+			paddingLeft: cs.paddingLeft,
+			minWidth: cs.minWidth,
+			minHeight: cs.minHeight,
+			fontSize: cs.fontSize,
+			backgroundPosition: cs.backgroundPosition,
+		};
+	});
+	return {
+		width: box ? Math.round(box.width * 100) / 100 : 0,
+		height: box ? Math.round(box.height * 100) / 100 : 0,
+		...styles,
+	};
 }
 
 test("Custom browser voice (.onnx.gz) real ONNX upload, OPFS persistence, PCM preview, invalid rejection, reload, delete, and desktop/mobile layout", async ({
@@ -208,11 +230,13 @@ test("Custom browser voice (.onnx.gz) real ONNX upload, OPFS persistence, PCM pr
 		"저장됨 (OPFS)",
 	);
 
-	// 3. Select joy emotion preset and click preview -> real ONNX WASM PCM synthesis runs!
+	// 3. Verify unified preview copy, select joy emotion preset, and click preview -> real ONNX WASM PCM synthesis runs!
+	const previewBtn = page.getByTestId(
+		"custom-browser-voice-preview-alpha-emotion-v1-int8",
+	);
+	await expect(previewBtn).toHaveText("미리 듣기");
 	await page.getByTestId("custom-voice-emotion-preset-joy").click();
-	await page
-		.getByTestId("custom-browser-voice-preview-alpha-emotion-v1-int8")
-		.click();
+	await previewBtn.click();
 
 	await expect
 		.poll(
@@ -247,16 +271,28 @@ test("Custom browser voice (.onnx.gz) real ONNX upload, OPFS persistence, PCM pr
 	expect(pcmMeta.sampleRate).toBe(24000);
 	expect(pcmMeta.length).toBeGreaterThan(1000);
 
-	// Desktop layout check + screenshot
+	// Desktop layout check + computed-style speaker select check + screenshot
 	await section.scrollIntoViewIfNeeded();
 	const desktopMetrics = await measureSectionOverflow(page);
+	const desktopSpeaker = await measureSpeakerSelect(
+		page,
+		"custom-browser-voice-speaker-alpha-emotion-v1-int8",
+	);
+	console.log("DESKTOP_SPEAKER_METRICS", JSON.stringify(desktopSpeaker));
 	expect(desktopMetrics.documentOverflow).toBe(false);
 	expect(desktopMetrics.sectionOverflow).toBe(false);
 	expect(desktopMetrics.sectionRight).toBeLessThanOrEqual(1280);
+	expect(
+		Number.parseFloat(desktopSpeaker.paddingRight),
+	).toBeGreaterThanOrEqual(36);
+	expect(Number.parseFloat(desktopSpeaker.minWidth)).toBeGreaterThanOrEqual(
+		104,
+	);
+	expect(desktopSpeaker.width).toBeGreaterThanOrEqual(104);
 	const desktopShot = join(SCREENSHOT_DIR, "custom-voice-desktop-1280x800.png");
 	await page.screenshot({ path: desktopShot });
 
-	// 4. Mobile 390x844 layout check + screenshot
+	// 4. Mobile 390x844 layout check + computed-style speaker select check + screenshot
 	const hideChatBtn = page.getByRole("button", { name: /채팅 숨기기/i });
 	if (await hideChatBtn.isVisible()) {
 		await hideChatBtn.click();
@@ -265,9 +301,19 @@ test("Custom browser voice (.onnx.gz) real ONNX upload, OPFS persistence, PCM pr
 	await section.scrollIntoViewIfNeeded();
 	await expect(itemRow).toBeVisible();
 	const mobileMetrics = await measureSectionOverflow(page);
+	const mobileSpeaker = await measureSpeakerSelect(
+		page,
+		"custom-browser-voice-speaker-alpha-emotion-v1-int8",
+	);
+	console.log("MOBILE_SPEAKER_METRICS", JSON.stringify(mobileSpeaker));
 	expect(mobileMetrics.documentOverflow).toBe(false);
 	expect(mobileMetrics.sectionOverflow).toBe(false);
 	expect(mobileMetrics.sectionRight).toBeLessThanOrEqual(390);
+	expect(
+		Number.parseFloat(mobileSpeaker.paddingRight),
+	).toBeGreaterThanOrEqual(36);
+	expect(Number.parseFloat(mobileSpeaker.minWidth)).toBeGreaterThanOrEqual(104);
+	expect(mobileSpeaker.width).toBeGreaterThanOrEqual(104);
 	const mobileShot = join(SCREENSHOT_DIR, "custom-voice-mobile-390x844.png");
 	await page.screenshot({ path: mobileShot });
 

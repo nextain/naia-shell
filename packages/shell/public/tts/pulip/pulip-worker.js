@@ -33,12 +33,21 @@ const REQUIRED_INPUT_NAMES = [
 ];
 const REQUIRED_OUTPUT_NAME = "audio";
 const BUILTIN_MODEL_KEY = "builtin";
+const MAX_DECOMPRESSED_MODEL_BYTES = 45 * 1024 * 1024; // 45 MiB strict cap against gzip bombs
 
 let session = null;
 let activeModelKey = null;
+let loadingModelKey = null;
+let modelEpoch = 0;
+const invalidatedKeyEpoch = new Map();
 let initPromise = null;
 let latestRequestId = 0;
 let ortOpChain = Promise.resolve();
+
+function isModelLoadInvalidated(modelKey, loadEpoch) {
+	const invalidatedAt = invalidatedKeyEpoch.get(modelKey) ?? 0;
+	return invalidatedAt > loadEpoch;
+}
 
 ort.env.wasm.numThreads = 1; // Works without COOP/COEP / SharedArrayBuffer on mobile Safari & Android Chrome
 ort.env.wasm.wasmPaths = {
@@ -178,7 +187,42 @@ async function maybeDecompressGzip(bytes) {
 		const stream = new Blob([bytes])
 			.stream()
 			.pipeThrough(new DecompressionStream("gzip"));
-		return new Uint8Array(await new Response(stream).arrayBuffer());
+		const reader = stream.getReader();
+		const chunks = [];
+		let totalBytes = 0;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value || value.byteLength === 0) continue;
+				const chunk =
+					value instanceof Uint8Array ? value : new Uint8Array(value);
+				totalBytes += chunk.byteLength;
+				if (totalBytes > MAX_DECOMPRESSED_MODEL_BYTES) {
+					await reader.cancel().catch(() => {});
+					throw makeError(
+						"MODEL_TOO_LARGE",
+						`Decompressed model exceeds ${MAX_DECOMPRESSED_MODEL_BYTES} bytes limit`,
+					);
+				}
+				chunks.push(chunk);
+			}
+		} finally {
+			reader.releaseLock?.();
+		}
+		const out = new Uint8Array(totalBytes);
+		let offset = 0;
+		for (const chunk of chunks) {
+			out.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return out;
+	}
+	if (bytes.byteLength > MAX_DECOMPRESSED_MODEL_BYTES) {
+		throw makeError(
+			"MODEL_TOO_LARGE",
+			`Model exceeds ${MAX_DECOMPRESSED_MODEL_BYTES} bytes limit`,
+		);
 	}
 	return bytes;
 }
@@ -188,6 +232,7 @@ async function ensureSession(modelKey = BUILTIN_MODEL_KEY, rawCustomBytes = null
 		typeof modelKey === "string" && modelKey.length > 0
 			? modelKey
 			: BUILTIN_MODEL_KEY;
+	const requestEpoch = ++modelEpoch;
 	if (session && activeModelKey === targetKey) {
 		return session;
 	}
@@ -197,53 +242,92 @@ async function ensureSession(modelKey = BUILTIN_MODEL_KEY, rawCustomBytes = null
 		} catch {
 			// proceed with fresh init
 		}
+		if (isModelLoadInvalidated(targetKey, requestEpoch)) {
+			throw makeError(
+				"CUSTOM_MODEL_INVALIDATED",
+				`Custom voice model ${targetKey} was invalidated during load`,
+			);
+		}
 		if (session && activeModelKey === targetKey) {
 			return session;
 		}
 	}
 
 	initPromise = enqueueOrtOp(async () => {
+		if (isModelLoadInvalidated(targetKey, requestEpoch)) {
+			throw makeError(
+				"CUSTOM_MODEL_INVALIDATED",
+				`Custom voice model ${targetKey} was invalidated during load`,
+			);
+		}
 		if (session && activeModelKey === targetKey) {
 			return session;
 		}
 		await releaseActiveSession();
+		loadingModelKey = targetKey;
 
-		if (targetKey === BUILTIN_MODEL_KEY) {
-			const rawBytes = await downloadModelBytes();
-			const modelBytes = await maybeDecompressGzip(rawBytes);
-			postMessage({ type: "progress", value: 0.92 });
+		try {
+			if (targetKey === BUILTIN_MODEL_KEY) {
+				const rawBytes = await downloadModelBytes();
+				const modelBytes = await maybeDecompressGzip(rawBytes);
+				postMessage({ type: "progress", value: 0.92 });
+				const nextSession = await ort.InferenceSession.create(modelBytes, {
+					executionProviders: ["wasm"],
+					graphOptimizationLevel: "all",
+				});
+				session = nextSession;
+				activeModelKey = BUILTIN_MODEL_KEY;
+				postMessage({ type: "ready", modelKey: BUILTIN_MODEL_KEY });
+				return session;
+			}
+
+			const customBytes = toUint8Array(rawCustomBytes);
+			if (!customBytes || customBytes.byteLength === 0) {
+				throw makeError(
+					"CUSTOM_MODEL_MISSING",
+					`Custom voice model bytes missing for ${targetKey}`,
+				);
+			}
+			const modelBytes = await maybeDecompressGzip(customBytes);
+			if (isModelLoadInvalidated(targetKey, requestEpoch)) {
+				throw makeError(
+					"CUSTOM_MODEL_INVALIDATED",
+					`Custom voice model ${targetKey} was invalidated during load`,
+				);
+			}
 			const nextSession = await ort.InferenceSession.create(modelBytes, {
 				executionProviders: ["wasm"],
 				graphOptimizationLevel: "all",
 			});
+			if (isModelLoadInvalidated(targetKey, requestEpoch)) {
+				await nextSession.release?.().catch(() => {});
+				throw makeError(
+					"CUSTOM_MODEL_INVALIDATED",
+					`Custom voice model ${targetKey} was invalidated during load`,
+				);
+			}
+			try {
+				validateSessionSchema(nextSession);
+			} catch (schemaErr) {
+				await nextSession.release?.().catch(() => {});
+				throw schemaErr;
+			}
+			if (isModelLoadInvalidated(targetKey, requestEpoch)) {
+				await nextSession.release?.().catch(() => {});
+				throw makeError(
+					"CUSTOM_MODEL_INVALIDATED",
+					`Custom voice model ${targetKey} was invalidated during load`,
+				);
+			}
 			session = nextSession;
-			activeModelKey = BUILTIN_MODEL_KEY;
-			postMessage({ type: "ready", modelKey: BUILTIN_MODEL_KEY });
+			activeModelKey = targetKey;
+			postMessage({ type: "ready", modelKey: targetKey });
 			return session;
+		} finally {
+			if (loadingModelKey === targetKey) {
+				loadingModelKey = null;
+			}
 		}
-
-		const customBytes = toUint8Array(rawCustomBytes);
-		if (!customBytes || customBytes.byteLength === 0) {
-			throw makeError(
-				"CUSTOM_MODEL_MISSING",
-				`Custom voice model bytes missing for ${targetKey}`,
-			);
-		}
-		const modelBytes = await maybeDecompressGzip(customBytes);
-		const nextSession = await ort.InferenceSession.create(modelBytes, {
-			executionProviders: ["wasm"],
-			graphOptimizationLevel: "all",
-		});
-		try {
-			validateSessionSchema(nextSession);
-		} catch (schemaErr) {
-			await nextSession.release?.().catch(() => {});
-			throw schemaErr;
-		}
-		session = nextSession;
-		activeModelKey = targetKey;
-		postMessage({ type: "ready", modelKey: targetKey });
-		return session;
 	});
 
 	try {
@@ -417,7 +501,15 @@ async function handleSpeak(msg) {
 					[1, 4],
 				);
 			}
-			const out = await enqueueOrtOp(() => activeSession.run(feeds));
+			const out = await enqueueOrtOp(() => {
+				if (session !== activeSession) {
+					throw makeError(
+						"CUSTOM_MODEL_INVALIDATED",
+						"Voice model session was released before synthesis",
+					);
+				}
+				return activeSession.run(feeds);
+			});
 			if (id !== latestRequestId) return;
 			pcm = trimSilence(Float32Array.from(out.audio.data));
 		}
@@ -455,6 +547,7 @@ self.onmessage = ({ data }) => {
 				supportsEmotion: false,
 				voiceCount: 1,
 				defaultSpeakerIndex: 0,
+				code: err?.code,
 				error: String(err?.message || err),
 			});
 		});
@@ -462,8 +555,16 @@ self.onmessage = ({ data }) => {
 	}
 	if (data.type === "invalidate-custom") {
 		const targetKey = typeof data.modelKey === "string" ? data.modelKey : "";
-		if (targetKey && activeModelKey === targetKey) {
-			void enqueueOrtOp(() => releaseActiveSession());
+		if (targetKey) {
+			const invalidEpoch = ++modelEpoch;
+			invalidatedKeyEpoch.set(targetKey, invalidEpoch);
+			if (activeModelKey === targetKey || loadingModelKey === targetKey) {
+				void enqueueOrtOp(async () => {
+					if (activeModelKey === targetKey) {
+						await releaseActiveSession();
+					}
+				});
+			}
 		}
 		return;
 	}

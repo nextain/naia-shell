@@ -2892,7 +2892,7 @@ export default {
 	"settings.customVoiceEmotionFear": "불안",
 	"settings.customVoiceSelect": "사용",
 	"settings.customVoiceSelected": "선택됨",
-	"settings.customVoicePreview": "미리듣기",
+	"settings.customVoicePreview": "미리 듣기",
 	"settings.customVoiceDelete": "삭제",
 	"settings.customVoiceDeleted": "커스텀 음성 모델이 삭제되었습니다.",
 	"settings.customVoiceErrorUnsupported": ".onnx 또는 .onnx.gz 파일만 업로드할 수 있습니다.",
