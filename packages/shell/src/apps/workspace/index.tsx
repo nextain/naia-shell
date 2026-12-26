@@ -206,7 +206,7 @@ function stopWorkspaceWatcher() {
 appRegistry.register({
 	id: "workspace",
 	get name() {
-		return t("appbar.workspace");
+		return t(isWebMode() ? "webExplorer.title" : "appbar.workspace");
 	},
 	icon: "💻",
 	builtIn: true,

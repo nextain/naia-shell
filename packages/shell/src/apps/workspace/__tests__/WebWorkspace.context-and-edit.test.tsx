@@ -193,7 +193,7 @@ describe("WebWorkspace context menu portal & normal-mode editing", () => {
 	it("renders context menu via document.body portal and clamps coordinates within viewport", async () => {
 		const { container } = render(<WebWorkspace />);
 
-		const agentsBtn = await screen.findByRole("button", { name: /AGENTS\.md/ });
+		const agentsBtn = await screen.findByRole("button", { name: /AGENTS\.md/ }, { timeout: 5000 });
 		fireEvent.contextMenu(agentsBtn, { clientX: 1010, clientY: 755 });
 
 		const menu = await screen.findByTestId("web-workspace-context-menu");
@@ -321,7 +321,7 @@ describe("WebWorkspace context menu portal & normal-mode editing", () => {
 
 		render(<WebWorkspace />);
 
-		const workFolderSummary = await screen.findByText(/📁\s*work/);
+		const workFolderSummary = await screen.findByText("work", { selector: "summary" });
 		expect(workFolderSummary.getAttribute("title")).toBe("work");
 
 		const agentsBtn = await screen.findByRole("button", { name: /AGENTS\.md/ });

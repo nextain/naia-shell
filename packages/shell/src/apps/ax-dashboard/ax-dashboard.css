@@ -5,7 +5,7 @@
 	min-height: 0;
 	background: var(--bg-primary, #11131a);
 	color: var(--text-primary, #f1f5f9);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	overflow: hidden;
 }
 
@@ -35,7 +35,7 @@
 	border: 1px solid transparent;
 	background: transparent;
 	color: var(--text-secondary, #94a3b8);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	font-weight: 600;
 	cursor: pointer;
 	transition: background 0.15s ease, color 0.15s ease;
@@ -60,7 +60,7 @@
 	height: 18px;
 	padding: 0 5px;
 	border-radius: 999px;
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	font-weight: 700;
 	background: #ef4444;
 	color: #fff;
@@ -82,7 +82,7 @@
 	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
 	background: var(--bg-tertiary, rgba(30, 41, 59, 0.8));
 	color: var(--text-primary, #f1f5f9);
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	font-weight: 500;
 	cursor: pointer;
 	white-space: nowrap;
@@ -110,7 +110,7 @@
 
 .ax-dashboard__notice {
 	padding: 6px 12px;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	background: rgba(56, 189, 248, 0.14);
 	border-bottom: 1px solid rgba(56, 189, 248, 0.25);
 	color: var(--text-primary, #e2e8f0);
@@ -186,7 +186,7 @@
 	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
 	background: var(--bg-primary, #0f172a);
 	color: var(--text-primary, #f1f5f9);
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	font-family: inherit;
 }
 
@@ -231,7 +231,7 @@
 }
 
 .ax-file-item__meta {
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -276,7 +276,7 @@
 	background: var(--bg-primary, #0b1120);
 	color: var(--text-primary, #f1f5f9);
 	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	line-height: 1.55;
 }
 
@@ -348,7 +348,7 @@
 }
 
 .ax-field label {
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 }
 
@@ -378,7 +378,7 @@
 
 .ax-schedule-card__title {
 	font-weight: 600;
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 }
 
 .ax-schedule-card--done .ax-schedule-card__title {
@@ -398,7 +398,7 @@
 	align-items: center;
 	padding: 2px 7px;
 	border-radius: 999px;
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	background: rgba(148, 163, 184, 0.16);
 	color: var(--text-secondary, #cbd5e1);
 }
@@ -417,7 +417,7 @@
 	border-top: 1px solid var(--border-color, rgba(148, 163, 184, 0.2));
 	background: var(--bg-secondary, rgba(15, 23, 42, 0.55));
 	padding: 8px 12px;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
 .ax-agents-drawer pre {
@@ -427,7 +427,7 @@
 	padding: 8px;
 	border-radius: 6px;
 	background: var(--surface-2, rgba(2, 6, 23, 0.65));
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	white-space: pre-wrap;
 }
 
@@ -507,7 +507,7 @@
 .ax-vibe-code-editor .cm-editor {
 	height: 100%;
 	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	line-height: 1.55;
 }
 
@@ -636,7 +636,7 @@ html[data-theme="cloud"] .ax-dashboard {
 	border-radius: 8px;
 	background: var(--ax-surface-muted);
 	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.2));
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
 .ax-frontmatter pre {
@@ -700,7 +700,7 @@ html[data-theme="cloud"] .ax-dashboard {
 }
 
 .ax-side-card__label {
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 }
 
@@ -733,7 +733,7 @@ html[data-theme="cloud"] .ax-dashboard {
 
 .ax-note-quote,
 .ax-note-item__quote {
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	padding: 4px 8px;
 	border-left: 2px solid #38bdf8;
 	background: var(--ax-surface-muted);
@@ -814,7 +814,7 @@ html[data-theme="cloud"] .ax-dashboard {
 }
 
 .ax-folder-card__meta {
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 }
 
@@ -855,7 +855,7 @@ html[data-theme="cloud"] .ax-dashboard {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 }
 
@@ -953,7 +953,7 @@ html[data-theme="cloud"] .ax-dashboard {
 .ax-work-card__note,
 .ax-decision-card__note {
 	margin: 0;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #cbd5e1);
 }
 
@@ -962,7 +962,7 @@ html[data-theme="cloud"] .ax-dashboard {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 10px;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 }
 
@@ -985,7 +985,7 @@ html[data-theme="cloud"] .ax-dashboard {
 
 .ax-decision-code {
 	font-weight: 700;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	color: var(--accent, #38bdf8);
 }
 
@@ -1009,7 +1009,7 @@ html[data-theme="cloud"] .ax-dashboard {
 
 .ax-schedule-heading {
 	padding: 0 8px;
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 }
 
 .ax-calendar {
@@ -1030,7 +1030,7 @@ html[data-theme="cloud"] .ax-dashboard {
 
 .ax-calendar__weekday {
 	text-align: center;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	font-weight: 600;
 	color: var(--text-secondary, #94a3b8);
 }
@@ -1066,7 +1066,7 @@ html[data-theme="cloud"] .ax-dashboard {
 	background: none;
 	border: 0;
 	color: inherit;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	font-weight: 600;
 	cursor: pointer;
 	padding: 0 4px;
@@ -1086,7 +1086,7 @@ html[data-theme="cloud"] .ax-dashboard {
 	border: 0;
 	background: rgba(56, 189, 248, 0.18);
 	color: inherit;
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1094,7 +1094,7 @@ html[data-theme="cloud"] .ax-dashboard {
 }
 
 .ax-calendar__more {
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 	color: var(--text-secondary, #94a3b8);
 }
 

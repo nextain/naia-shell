@@ -1278,9 +1278,8 @@ describe("ChatArea", () => {
 			}),
 		);
 		render(<ChatArea />);
-		// Send button is the last button in the input bar
-		const buttons = screen.getAllByRole("button");
-		const sendBtn = buttons.find((b) => b.textContent === "↑")!;
+		const sendBtn = screen.getByRole("button", { name: /Send message|메시지 보내기/ });
+		expect(sendBtn).toBeDisabled();
 		fireEvent.click(sendBtn);
 		// No messages should be added
 		expect(useChatStore.getState().messages).toHaveLength(0);
@@ -3409,7 +3408,8 @@ describe("ChatArea", () => {
 		render(<ChatArea />);
 		const btn = screen.getByTitle(/새 대화|New Chat/);
 		expect(btn).toBeDefined();
-		expect(btn.textContent).toBe("+");
+		expect(btn.getAttribute("title")).toMatch(/새 대화|New Chat/);
+		expect(btn.querySelector("img[data-action-art=new-chat], svg")).toBeTruthy();
 	});
 
 	it("new conversation resets messages", async () => {
@@ -4103,7 +4103,7 @@ describe("ChatArea", () => {
 		expect(input.closest(".chat-input-bar")?.parentElement).toBe(chat);
 		expect(input).toBeDisabled();
 		expect(input).toHaveAttribute("aria-describedby", alert.id);
-		expect(screen.getByRole("button", { name: "↑" })).toBeDisabled();
+		expect(screen.getByRole("button", { name: /Send message|메시지 보내기/ })).toBeDisabled();
 		expect(input).toHaveValue("준비 중 작성한 메시지");
 		fireEvent.keyDown(input, { key: "Enter" });
 		expect(sendChatMessage).not.toHaveBeenCalled();
@@ -4133,7 +4133,7 @@ describe("ChatArea", () => {
 			act(() => setWebModelStatus({ phase: "error", errorKind: "device-lost" }));
 			fireEvent.click(screen.getByTestId("web-model-retry"));
 			expect(input).toHaveValue("unsent draft");
-			expect(screen.getByRole("button", { name: "↑" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: /Send message|메시지 보내기/ })).toBeDisabled();
 			await act(async () => probe.resolve({ features: { has: () => true } }));
 			expect(restart).toHaveBeenCalledWith({ model: WEB_LLM_FALLBACK_F32 });
 			act(() => setWebModelStatus({ phase: "error", errorKind: "device-lost" }));
@@ -4168,7 +4168,7 @@ describe("ChatArea", () => {
 			act(() => setWebModelStatus({ phase: "error", errorKind: "no-shader-f16", shaderF16: false }));
 			fireEvent.click(screen.getByTestId("web-model-fallback"));
 			expect(localStorage.getItem(WEB_LLM_MODEL_PREF_KEY)).toBe(WEB_LLM_FALLBACK_F32);
-			expect(screen.getByRole("button", { name: "↑" })).toBeDisabled();
+			expect(screen.getByRole("button", { name: /Send message|메시지 보내기/ })).toBeDisabled();
 			expect(input).toHaveValue("draft through switch");
 			await act(async () => probe.resolve({ features: { has: () => true } }));
 			expect(restart).toHaveBeenCalledWith({ model: WEB_LLM_FALLBACK_F32 });
@@ -4215,7 +4215,7 @@ describe("ChatArea", () => {
 			fireEvent.click(within(details).getByTestId("web-model-back-to-default"));
 
 			const status = screen.getByTestId("web-model-status");
-			const send = screen.getByRole("button", { name: "↑" });
+			const send = screen.getByRole("button", { name: /Send message|메시지 보내기/ });
 			expect(status).toHaveAttribute("data-phase", "checking");
 			expect(send).toBeDisabled();
 			expect(input).toHaveValue(draft);
@@ -5469,7 +5469,7 @@ describe("ChatArea", () => {
 		}
 	});
 
-	it("renders Option 1 200 Cr welcome banner (without WebGPU error) for unauthenticated provider=nextain", () => {
+	it("keeps chat free of signup banners and WebGPU errors for unauthenticated provider=nextain", () => {
 		vi.stubEnv("MODE", "web");
 		setWebAssetsModeForTests(true);
 		setWebAdkStatus({ phase: "ready" });
@@ -5493,13 +5493,11 @@ describe("ChatArea", () => {
 		window.addEventListener("naia-open-web-login-prompt", onPrompt);
 		try {
 			render(<ChatArea />);
-			const banner = screen.getByTestId("web-option1-signup-cta");
-			expect(banner).toBeTruthy();
+			expect(screen.queryByTestId("web-option1-signup-cta")).toBeNull();
 			expect(screen.queryByTestId("web-model-status")).toBeNull();
 			expect(screen.queryByRole("alert")).toBeNull();
-			const btn = screen.getByTestId("web-option1-signup-btn");
-			fireEvent.click(btn);
-			expect(events).toEqual([{ reason: "cloud-llm" }]);
+			expect(screen.queryByTestId("web-option1-signup-btn")).toBeNull();
+			expect(events).toEqual([]);
 		} finally {
 			window.removeEventListener("naia-open-web-login-prompt", onPrompt);
 			if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
@@ -5510,7 +5508,7 @@ describe("ChatArea", () => {
 		}
 	});
 
-	it("suppresses duplicate workspace-setup & unauth billing-notice for guest cloud CTA and uses plain signInAndStart label", async () => {
+	it("suppresses duplicate workspace-setup, billing notices and signup promotions for cloud guests", async () => {
 		const { setLocale } = await import("../../lib/i18n");
 		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
@@ -5528,11 +5526,8 @@ describe("ChatArea", () => {
 		await setLocale("ko");
 		try {
 			render(<ChatArea />);
-			const banner = screen.getByTestId("web-option1-signup-cta");
-			expect(banner).toBeTruthy();
-			expect(screen.getByTestId("web-option1-signup-btn")).toHaveTextContent(
-				"로그인하고 시작하기 (무료 200 Cr)",
-			);
+			expect(screen.queryByTestId("web-option1-signup-cta")).toBeNull();
+			expect(screen.queryByTestId("web-option1-signup-btn")).toBeNull();
 			expect(screen.queryByTestId("web-workspace-setup")).toBeNull();
 			expect(screen.queryByTestId("web-chat-billing-notice")).toBeNull();
 		} finally {

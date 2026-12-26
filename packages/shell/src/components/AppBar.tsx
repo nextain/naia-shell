@@ -1,3 +1,6 @@
+import { ActionArt } from "./ActionArt";
+import type { Announcement } from "../lib/announcements";
+import { WidgetBar, useWidgetOptions } from "./WidgetBar";
 import { invoke } from "@tauri-apps/api/core";
 import {
 	type MouseEvent,
@@ -42,8 +45,10 @@ import { getPlatformAppStoreAdapter } from "../lib/app-store-adapter";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 import { useAppStore } from "../stores/app";
 import { AppStoreIcon } from "./AppStoreIcon";
+import { ShellIcon } from "./ShellIcon";
 import { WebCreditChip } from "./WebCreditChip";
 import { WebRuntimeHarnessBar } from "./WebRuntimeHarnessBar";
+import { openWebHomeAppsDialog } from "./WebHome";
 
 const BgmPlayer = lazy(() =>
 	import("./BgmPlayer").then((module) => ({
@@ -66,6 +71,8 @@ function extractInitial(shortcut: BrowserLink): string {
 
 interface AppBarProps {
 	onAddApp?: () => void;
+	announcements?: Announcement[];
+	homeCompact?: boolean;
 }
 
 function subscribeToLocale(onChange: () => void) {
@@ -73,7 +80,8 @@ function subscribeToLocale(onChange: () => void) {
 	return () => window.removeEventListener("naia:locale-change", onChange);
 }
 
-export function AppBar({ onAddApp }: AppBarProps) {
+export function AppBar({ onAddApp, homeCompact, announcements }: AppBarProps) {
+	const widgets = useWidgetOptions();
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const locale = useSyncExternalStore(subscribeToLocale, getLocale, getLocale);
 	const {
@@ -109,12 +117,13 @@ export function AppBar({ onAddApp }: AppBarProps) {
 	const dragSrcAppIdRef = useRef<string | null>(null);
 	// Icon editor dialog
 	const [iconEditing, setIconEditing] = useState<BrowserLink | null>(null);
+	// 웹 홈 캡슐 메뉴(탭 행을 접는다). 앱 화면에서는 쓰지 않는다.
 	const [iconInput, setIconInput] = useState("");
 	const [removeError, setRemoveError] = useState("");
 	// WO-03 / 지시서 #3: 웹판은 브라우저 탭·바로가기·설치 앱이 꺼져 있어 해당 메뉴와 진입점을 완전히 막는다.
 	const isWeb = isWebMode();
 	const musicPlayer = (
-		<Suspense fallback={null}>
+		<Suspense key="shell-music-player" fallback={null}>
 			<BgmPlayer naia={bgmBridge} />
 		</Suspense>
 	);
@@ -138,7 +147,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 				.list()
 				.filter(
 					(p) =>
-						!["avatar", "settings", "browser", "workspace"].includes(p.id) &&
+						!["avatar", "settings", "browser", "workspace", "music", "terminal", "sessions", "naia-discover"].includes(p.id) &&
 						!(isKioskDemo() && (p.id === "projects" || p.id === "ax-dashboard")),
 				),
 		// appListVersion is the reactive dependency — registry is not observable directly
@@ -238,6 +247,10 @@ export function AppBar({ onAddApp }: AppBarProps) {
 	async function openAppStore() {
 		// The web app store sells apps for credits: not reachable from the Steam build.
 		if (paymentLinksHiddenNow()) return;
+		if (isWebMode() && !isKioskDemo() && appRegistry.get("naia-discover")) {
+			useAppStore.getState().setActiveApp("naia-discover");
+			return;
+		}
 		try {
 			if (!appStoreOpening) {
 				appStoreOpening =
@@ -338,6 +351,8 @@ export function AppBar({ onAddApp }: AppBarProps) {
 		},
 		[activeApp, isWeb],
 	);
+
+
 
 	useEffect(() => {
 		if (!ctxMenu) return;
@@ -537,12 +552,143 @@ export function AppBar({ onAddApp }: AppBarProps) {
 						})}
 						onClick={(e) => handleRemoveApp(e, mode.id)}
 					>
-						✕
+						<ShellIcon name="close" size={14} />
 					</button>
 				)}
 			</div>
 		);
 	};
+
+	// 앱 탭 묶음. 기본 막대와 홈 캡슐 메뉴가 같은 진입점을 공유한다.
+	const tabItems = (
+		<>
+			<button
+				type="button"
+				className={`app-bar-tab${activeApp === null ? " app-bar-tab--active" : ""}`}
+				data-app-id="desktop"
+				data-usage-event="app-bar.set-active-app-2.click"
+				onClick={() => setActiveApp(null)}
+				aria-label={t("appbar.desktop")}
+			>
+				<span className="app-bar-tab-icon"><ShellIcon name="desktop" /></span>
+			</button>
+			{!isWeb && (
+				<button
+					type="button"
+					className={`app-bar-tab${activeApp === "browser" ? " app-bar-tab--active" : ""}`}
+					data-app-id="browser"
+					title={browserName}
+					aria-label={browserName}
+					data-usage-event="app-bar.set-active-app-3.click"
+					onClick={() => setActiveApp("browser")}
+				>
+					<span className="app-bar-tab-icon"><ShellIcon name="globe" /></span>
+				</button>
+			)}
+			{[
+				...(leadingAxMode ? [renderModeTab(leadingAxMode)] : []),
+				<button
+					key="__workspace__"
+					type="button"
+					className={`app-bar-tab${activeApp === "workspace" ? " app-bar-tab--active" : ""}`}
+					data-app-id="workspace"
+					title={workspaceName}
+					aria-label={workspaceName}
+					data-usage-event="app-bar.set-active-app-4.click"
+					onClick={() =>
+						setActiveApp(
+							isWeb && activeApp === "workspace" ? null : "workspace",
+						)
+					}
+				>
+					<span className="app-bar-tab-icon"><ShellIcon name="folder" /></span>
+				</button>,
+				/* External utility, not a switchable/removable app-registry entry. */
+				...(!paymentLinksHidden || isKioskDemo()
+					? [
+							<button
+								key="__app-store__"
+								type="button"
+								className="app-bar-tab app-bar-tab--utility"
+								aria-label={t("appbar.appStore")}
+								title={t("appbar.appStore")}
+								data-usage-event="app-bar.open-app-store-5.click"
+								onClick={() => {
+									if (isKioskDemo()) {
+										setKioskStoreNotice(true);
+										return;
+									}
+									void openAppStore();
+								}}
+							>
+								<span className="app-bar-tab-icon app-bar-tab-icon--svg">
+									<AppStoreIcon />
+								</span>
+							</button>,
+						]
+					: []),
+				...trailingModes.map(renderModeTab),
+			]}
+		</>
+	);
+
+	const settingsButton = (
+		<button
+			type="button"
+			className={`app-bar-settings${activeApp === "settings" ? " app-bar-settings--active" : ""}`}
+			data-usage-event="app-bar.set-active-app-26.click"
+			onClick={() =>
+				setActiveApp(activeApp === "settings" ? null : "settings")
+			}
+			title={settingsName}
+			aria-label={settingsName}
+		>
+			{activeApp === "settings" && <span className="web-mobile-settings-close"><ShellIcon name="close" size={16} /></span>}
+			<svg
+				viewBox="0 0 20 20"
+				fill="currentColor"
+				width="16"
+				height="16"
+				aria-hidden="true"
+			>
+				<path
+					fillRule="evenodd"
+					d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z"
+					clipRule="evenodd"
+				/>
+			</svg>
+		</button>
+	);
+
+	if (homeCompact) {
+		return (
+			<div className="app-bar app-bar--home" data-music={widgets.music} data-music-side={widgets.side}>
+				{activeApp && <button data-track-id="web.app-bar.app-return-home" type="button" className="app-bar-return" data-testid="app-return-home"
+					aria-label={t("widget.home")} onClick={() => setActiveApp(null)}>
+					<ShellIcon name="chevronLeft" />{t("widget.home")}
+				</button>}
+				{removeError && (
+					<div role="alert" className="app-bar__remove-error">
+						{removeError}
+					</div>
+				)}
+				{musicPlayer}
+				<div className="app-bar-home__capsule">
+					<WidgetBar announcements={announcements} />
+					<button
+						type="button"
+						className="app-bar-home__menu-btn"
+						data-testid="web-home-drawer-btn"
+						data-track-id="web.home.drawer"
+						aria-haspopup="dialog"
+						onClick={(event) => openWebHomeAppsDialog(event.currentTarget)}
+					>
+						<ActionArt name="app-drawer" size={32}><ShellIcon name="apps" size={22} /></ActionArt> {t("webHome.drawerTitle")}
+					</button>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div className="app-bar">
@@ -552,73 +698,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 				</div>
 			)}
 			<div className="app-bar-tabs" data-usage-event="app-bar.handle-tab-bar-context-menu-1.context" onContextMenu={handleTabBarContextMenu}>
-				<button
-					type="button"
-					className={`app-bar-tab${activeApp === null ? " app-bar-tab--active" : ""}`}
-					data-app-id="desktop"
-					data-usage-event="app-bar.set-active-app-2.click"
-					onClick={() => setActiveApp(null)}
-					aria-label={t("appbar.desktop")}
-				>
-					<span className="app-bar-tab-icon">🖥️</span>
-				</button>
-				{!isWeb && (
-					<button
-						type="button"
-						className={`app-bar-tab${activeApp === "browser" ? " app-bar-tab--active" : ""}`}
-						data-app-id="browser"
-						title={browserName}
-						aria-label={browserName}
-						data-usage-event="app-bar.set-active-app-3.click"
-						onClick={() => setActiveApp("browser")}
-					>
-						<span className="app-bar-tab-icon">🌐</span>
-					</button>
-				)}
-				{[
-					...(leadingAxMode ? [renderModeTab(leadingAxMode)] : []),
-					<button
-						key="__workspace__"
-						type="button"
-						className={`app-bar-tab${activeApp === "workspace" ? " app-bar-tab--active" : ""}`}
-						data-app-id="workspace"
-						title={workspaceName}
-						aria-label={workspaceName}
-						data-usage-event="app-bar.set-active-app-4.click"
-						onClick={() =>
-							setActiveApp(
-								isWeb && activeApp === "workspace" ? null : "workspace",
-							)
-						}
-					>
-						<span className="app-bar-tab-icon">📁</span>
-					</button>,
-					/* External utility, not a switchable/removable app-registry entry. */
-					...(!paymentLinksHidden || isKioskDemo()
-						? [
-								<button
-									key="__app-store__"
-									type="button"
-									className="app-bar-tab app-bar-tab--utility"
-									aria-label={t("appbar.appStore")}
-									title={t("appbar.appStore")}
-									data-usage-event="app-bar.open-app-store-5.click"
-									onClick={() => {
-										if (isKioskDemo()) {
-											setKioskStoreNotice(true);
-											return;
-										}
-										void openAppStore();
-									}}
-								>
-									<span className="app-bar-tab-icon app-bar-tab-icon--svg">
-										<AppStoreIcon />
-									</span>
-								</button>,
-							]
-						: []),
-					...trailingModes.map(renderModeTab),
-				]}
+				{tabItems}
 				{(!paymentLinksHidden || isKioskDemo()) &&
 					isKioskDemo() &&
 					kioskStoreNotice &&
@@ -712,7 +792,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 										.catch(() => {});
 								}}
 							>
-								✕
+								<ShellIcon name="close" size={14} />
 							</button>
 						)}
 					</div>
@@ -825,7 +905,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 									setUrlInputDialog(true);
 								}}
 							>
-								<span className="app-bar-url-dialog__section-icon">🌐</span>
+								<span className="app-bar-url-dialog__section-icon"><ShellIcon name="globe" /></span>
 								<div className="app-bar-url-dialog__section-text">
 									<strong>{t("appbar.addShortcut")}</strong>
 									<span>{t("appbar.addShortcutDesc")}</span>
@@ -840,7 +920,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 									onAddApp?.();
 								}}
 							>
-								<span className="app-bar-url-dialog__section-icon">📱</span>
+								<span className="app-bar-url-dialog__section-icon"><ShellIcon name="phone" /></span>
 								<div className="app-bar-url-dialog__section-text">
 									<strong>{t("appbar.addApp")}</strong>
 									<span>{t("appbar.addAppDesc")}</span>
@@ -855,7 +935,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 									setEditMode(true);
 								}}
 							>
-								<span className="app-bar-url-dialog__section-icon">🗂️</span>
+								<span className="app-bar-url-dialog__section-icon"><ShellIcon name="archive" /></span>
 								<div className="app-bar-url-dialog__section-text">
 									<strong>{t("appbar.manageApps")}</strong>
 									<span>{t("appbar.manageAppsDesc")}</span>
@@ -940,7 +1020,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 					onClick={() => setAddUrlDialog(true)}
 					title={t("appbar.addItem")}
 				>
-					+
+					<ShellIcon name="plus" size={18} />
 				</button>
 			)}
 			{!isWeb && (editMode || browserShortcuts.length > 0) && (
@@ -954,7 +1034,7 @@ export function AppBar({ onAddApp }: AppBarProps) {
 					}}
 					title={editMode ? t("hardkoG1a.appBar.editDone") : t("hardkoG1a.appBar.edit")}
 				>
-					{editMode ? "✓" : "✏"}
+					{editMode ? <ShellIcon name="check" size={16} /> : <ShellIcon name="edit" size={16} />}
 				</button>
 			)}
 			{iconEditing &&
@@ -1007,34 +1087,10 @@ export function AppBar({ onAddApp }: AppBarProps) {
 					</div>,
 					document.body,
 				)}
-			<WebRuntimeHarnessBar />
-			<WebCreditChip />
+			{(!isWeb || isKioskDemo()) && <WebRuntimeHarnessBar />}
+			{(!isWeb || isKioskDemo()) && <WebCreditChip />}
 			{musicPlayer}
-			<button
-				type="button"
-				className={`app-bar-settings${activeApp === "settings" ? " app-bar-settings--active" : ""}`}
-				data-usage-event="app-bar.set-active-app-26.click"
-				onClick={() =>
-					setActiveApp(activeApp === "settings" ? null : "settings")
-				}
-				title={settingsName}
-				aria-label={settingsName}
-			>
-				{activeApp === "settings" && <span className="web-mobile-settings-close">✕</span>}
-				<svg
-					viewBox="0 0 20 20"
-					fill="currentColor"
-					width="16"
-					height="16"
-					aria-hidden="true"
-				>
-					<path
-						fillRule="evenodd"
-						d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z"
-						clipRule="evenodd"
-					/>
-				</svg>
-			</button>
+			{settingsButton}
 		</div>
 	);
 }

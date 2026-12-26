@@ -16,7 +16,7 @@ import {
 	ensureWebKioskPrivateSlides,
 } from "./scripts/web-kiosk-private-slides.mjs";
 import { stampBuiltServiceWorker } from "./scripts/web-sw-version.mjs";
-import { stageWebHostedApps } from "./scripts/web-hosted-apps.mjs";
+import { assertNoStaticAtlasStaging, stageWebHostedApps } from "./scripts/web-hosted-apps.mjs";
 import {
 	EMBED_CSS_VIRTUAL_ID,
 	EMBED_FALLBACK_MODULE,
@@ -322,6 +322,9 @@ const port = readPositiveIntegerEnv("PLAYWRIGHT_PORT", 1420, { max: 65534 });
 
 export default defineConfig(async ({ mode, command }) => {
 	const isWeb = mode === "web";
+	if (isWeb && command === "build") {
+		assertNoStaticAtlasStaging();
+	}
 	const isMasWebCore =
 		process.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
 		process.env.VITE_NAIA_MAS_WEB_CORE === "true";

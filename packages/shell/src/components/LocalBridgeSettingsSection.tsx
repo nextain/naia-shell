@@ -1,12 +1,29 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { t as trUi } from "../lib/i18n";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import {
 	isLocalBridgeWebFsActive,
 	subscribeLocalBridgeWebFs,
 } from "../lib/web-runtime/web-fs";
 import { getAdkPath } from "../lib/adk-store";
+import { getStoreGatewayUrl } from "../lib/app-store-client";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
 import { t } from "../lib/i18n";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
+import {
+	AccountMasterDiscoveryClient,
+	validateLanFastPathUrl,
+} from "../lib/web-runtime/account-master-discovery";
+import {
+	getWebAuthKey,
+	isWebAuthenticated,
+} from "../lib/web-runtime/web-auth";
 import {
 	type LocalBridgeAdapter,
 	type LocalBridgeAdapterInfo,
@@ -14,19 +31,34 @@ import {
 	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
+	type ManagedLocalLlmCatalogItem,
+	type ManagedLocalLlmCatalogResponse,
+	type ManagedLocalLlmStatus,
+	type ManagedLocalLlmTier,
+	cancelManagedLocalLlmDownload,
 	consumeLocalBridgeHashDiscovery,
+	deleteManagedLocalLlmModel,
 	fetchLocalBridgeAdapters,
 	fetchLocalBridgeHardware,
 	fetchLocalBridgeModels,
+	fetchManagedLocalLlmCatalog,
+	fetchManagedLocalLlmStatus,
+	getLastLocalBridgeHealth,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	hasSavedLocalBridgeConfig,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	normalizeLoopbackEndpointInput,
 	pairLocalBridge,
 	probeLocalBridge,
 	resolveAvailableLocalBridgeAdapter,
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
+	setLastLocalBridgeHealth,
+	startManagedLocalLlm,
+	stopManagedLocalLlm,
+	subscribeLocalBridgeHealth,
 } from "../lib/web-runtime/local-bridge-client";
 import {
 	activateLocalBridgeEngine,
@@ -47,7 +79,13 @@ import {
 	stopDesktopSidecar,
 } from "../lib/web-runtime/local-bridge-desktop-ipc";
 import { syncAgentWorkerBridgeConfig } from "../lib/web-runtime/agent-bridge";
+import {
+	localizeBridgeError,
+	sanitizeBridgeErrorDetails,
+} from "../lib/web-runtime/local-bridge-error-i18n";
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
+import { scaledFontSize } from "../lib/ui-font-scale";
+import { MasterBridgeSyncPanel } from "./MasterBridgeSyncPanel";
 
 export type LocalBridgeViewMode = "full" | "connection-only" | "brain-only";
 
@@ -59,6 +97,12 @@ export interface LocalBridgeSettingsSectionProps {
 	onOpenConnectionSettings?: () => void;
 	onBridgeActivated?: () => void;
 	onBridgeDeactivated?: () => void;
+	/** Optional injected AccountMasterDiscoveryClient (for DI/tests). */
+	accountDiscoveryClient?: AccountMasterDiscoveryClient;
+	/** Optional account auth token override (for DI/tests; never rendered or logged). */
+	accountTokenOverride?: string | null;
+	/** Optional account API base URL override (defaults to getStoreGatewayUrl()). */
+	accountApiBaseUrlOverride?: string;
 }
 
 type LocalBridgeExecutionMode = "local" | "remote-ssh";
@@ -142,9 +186,12 @@ export function LocalBridgeSettingsSection({
 	desktopIpc,
 	embeddedInBrain = false,
 	viewMode = "full",
-	onOpenConnectionSettings,
+	onOpenConnectionSettings: _onOpenConnectionSettings,
 	onBridgeActivated,
 	onBridgeDeactivated,
+	accountDiscoveryClient,
+	accountTokenOverride,
+	accountApiBaseUrlOverride,
 }: LocalBridgeSettingsSectionProps) {
 	const showBrainEngineSteps = viewMode !== "connection-only";
 	const desktopAvailable = isDesktopBridgeIpcAvailable(desktopIpc);
@@ -164,6 +211,33 @@ export function LocalBridgeSettingsSection({
 		);
 	});
 	const [liveModels, setLiveModels] = useState<LocalBridgeModelOption[]>([]);
+	const [liveModelsSource, setLiveModelsSource] = useState<
+		"live" | "empty" | "loading"
+	>("empty");
+	const [modelsFetchTick, setModelsFetchTick] = useState(0);
+	const [managedSupported, setManagedSupported] = useState(false);
+	const [managedCatalog, setManagedCatalog] =
+		useState<ManagedLocalLlmCatalogResponse | null>(null);
+	const [managedStatus, setManagedStatus] =
+		useState<ManagedLocalLlmStatus | null>(null);
+	const [managedBusy, setManagedBusy] = useState(false);
+	const [managedStopping, setManagedStopping] = useState(false);
+	const [managedDeletingModelId, setManagedDeletingModelId] = useState<
+		string | null
+	>(null);
+	const [selectedTierFilter, setSelectedTierFilter] = useState<
+		ManagedLocalLlmTier | "recommended"
+	>("recommended");
+	const [brainSubMode, setBrainSubMode] = useState<"managed" | "cli">(
+		"managed",
+	);
+	const managedStartInitiatedRef = useRef(false);
+	const prevManagedPhaseRef = useRef<string | null>(null);
+	const isUnmountedRef = useRef(false);
+	const refreshSeqRef = useRef(0);
+	const stopRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+		null,
+	);
 	const [dynamicAdapters, setDynamicAdapters] = useState<
 		LocalBridgeAdapterInfo[]
 	>([]);
@@ -180,7 +254,11 @@ export function LocalBridgeSettingsSection({
 	const [enabled, setEnabled] = useState<boolean>(
 		() => getWebChatEngine() === "local-bridge",
 	);
-	const [health, setHealth] = useState<LocalBridgeHealth | null>(null);
+	const targetKey = getLocalBridgeTargetKey(config);
+	const [health, setHealth] = useState<LocalBridgeHealth | null>(() =>
+		getLastLocalBridgeHealth(targetKey),
+	);
+	const justPairedTargetRef = useRef<string | null>(null);
 	const [hardware, setHardware] = useState<LocalBridgeHardwareInfo | null>(null);
 	const [capabilities, setCapabilities] =
 		useState<LocalBridgeCapabilitiesSnapshot | null>(null);
@@ -211,6 +289,59 @@ export function LocalBridgeSettingsSection({
 		adapterIsUntouchedDefaultRef.current = !hasSavedLocalBridgeConfig();
 	}
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const userPinnedDirectUrlRef = useRef(false);
+	const resolvedAccountMasterRef = useRef<{
+		bridgeId: string;
+		relayUrl: string;
+		masterEpoch: number;
+		deviceName?: string;
+	} | null>(null);
+	const configRef = useRef(config);
+	configRef.current = config;
+	const pairedRef = useRef(paired);
+	pairedRef.current = paired;
+	const enabledRef = useRef(enabled);
+	enabledRef.current = enabled;
+
+	const [authTick, setAuthTick] = useState(0);
+	useEffect(() => {
+		if (accountTokenOverride !== undefined) return;
+		const onAuthChanged = () => setAuthTick((n) => n + 1);
+		window.addEventListener("naia-web-auth-changed", onAuthChanged);
+		return () => {
+			window.removeEventListener("naia-web-auth-changed", onAuthChanged);
+		};
+	}, [accountTokenOverride]);
+
+	const effectiveAccountToken = useMemo<string | null>(() => {
+		void authTick;
+		if (accountTokenOverride !== undefined) {
+			return accountTokenOverride?.trim() || null;
+		}
+		return isWebAuthenticated() ? (getWebAuthKey() ?? null) : null;
+	}, [accountTokenOverride, authTick]);
+
+	const effectiveAccountApiBaseUrl = useMemo<string>(() => {
+		const override = accountApiBaseUrlOverride?.trim();
+		return override || getStoreGatewayUrl();
+	}, [accountApiBaseUrlOverride]);
+
+	const discoveryClient = useMemo<AccountMasterDiscoveryClient | undefined>(() => {
+		if (accountDiscoveryClient) return accountDiscoveryClient;
+		if (!effectiveAccountToken) return undefined;
+		const boundFetch: typeof fetch = fetchImpl
+			? (input, init) => fetchImpl(input, init)
+			: (input, init) => globalThis.fetch(input, init);
+		return new AccountMasterDiscoveryClient({
+			fetchImpl: boundFetch,
+			defaultBaseUrl: effectiveAccountApiBaseUrl,
+		});
+	}, [
+		accountDiscoveryClient,
+		effectiveAccountToken,
+		fetchImpl,
+		effectiveAccountApiBaseUrl,
+	]);
 
 	const executionMode: LocalBridgeExecutionMode =
 		config.adapter === "ssh" ? "remote-ssh" : "local";
@@ -305,13 +436,57 @@ export function LocalBridgeSettingsSection({
 	}, [desktopAvailable, desktopIpc]);
 
 	useEffect(() => {
+		const syncPaired = () => {
+			const hasToken = Boolean(getLocalBridgeToken());
+			setPaired((prev) => (prev !== hasToken ? hasToken : prev));
+			setEnabled(getWebChatEngine() === "local-bridge");
+		};
+		syncPaired();
+		window.addEventListener("naia-config-changed", syncPaired);
+		return () => {
+			window.removeEventListener("naia-config-changed", syncPaired);
+		};
+	}, [bridgeActive]);
+
+	useEffect(() => {
+		setHealth(getLastLocalBridgeHealth(targetKey));
+		return subscribeLocalBridgeHealth((snapshot) => {
+			if (!snapshot) {
+				setHealth(null);
+				return;
+			}
+			if (snapshot.targetKey === targetKey) {
+				setHealth(snapshot.health);
+			}
+		});
+	}, [targetKey]);
+
+	useEffect(() => {
 		if (!paired) {
+			setHealth(null);
 			setHardware(null);
 			setCapabilities(null);
 			setDynamicAdapters([]);
 			return;
 		}
 		let cancelled = false;
+		const shouldProbe = justPairedTargetRef.current !== targetKey;
+		if (justPairedTargetRef.current === targetKey) {
+			justPairedTargetRef.current = null;
+		}
+		if (shouldProbe) {
+			void probeLocalBridge(config.baseUrl, fetchImpl, {
+				transportMode: config.transportMode,
+				relayUrl: config.relayUrl,
+				bridgeId: config.bridgeId,
+			}).then((res) => {
+				if (cancelled) return;
+				setHealth(res);
+				if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
+					setDynamicAdapters(res.adapters);
+				}
+			});
+		}
 		void fetchLocalBridgeHardware(config.baseUrl, fetchImpl).then((hw) => {
 			if (cancelled) return;
 			setHardware(hw);
@@ -333,14 +508,24 @@ export function LocalBridgeSettingsSection({
 		return () => {
 			cancelled = true;
 		};
-	}, [paired, config.baseUrl, fetchImpl]);
+	}, [
+		paired,
+		targetKey,
+		config.baseUrl,
+		config.transportMode,
+		config.relayUrl,
+		config.bridgeId,
+		fetchImpl,
+	]);
 
 	useEffect(() => {
 		if (!showBrainEngineSteps || !paired || config.adapter === "ssh") {
 			setLiveModels([]);
+			setLiveModelsSource("empty");
 			return;
 		}
 		let cancelled = false;
+		setLiveModelsSource("loading");
 		void fetchLocalBridgeModels(config.baseUrl, config.adapter, {
 			endpoint: config.endpoint,
 			fetchImpl,
@@ -348,8 +533,10 @@ export function LocalBridgeSettingsSection({
 			if (cancelled) return;
 			if (res.ok && res.models.length > 0) {
 				setLiveModels(res.models);
+				setLiveModelsSource("live");
 			} else {
 				setLiveModels([]);
+				setLiveModelsSource("empty");
 			}
 		});
 		return () => {
@@ -362,17 +549,243 @@ export function LocalBridgeSettingsSection({
 		config.adapter,
 		config.endpoint,
 		fetchImpl,
+		modelsFetchTick,
 	]);
 
-	const updateConfig = (patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
-		const next: LocalBridgeConfig = {
-			...loadLocalBridgeConfig(),
-			...patch,
+	useEffect(() => {
+		if (!paired || !showBrainEngineSteps) {
+			setManagedSupported(false);
+			setManagedCatalog(null);
+			setManagedStatus(null);
+			return;
+		}
+		let cancelled = false;
+		void Promise.all([
+			fetchManagedLocalLlmCatalog(config.baseUrl, { fetchImpl }),
+			fetchManagedLocalLlmStatus(config.baseUrl, { fetchImpl }),
+		]).then(([catRes, statusRes]) => {
+			if (cancelled) return;
+			if (!catRes.supported || !statusRes.supported) {
+				setManagedSupported(false);
+				setManagedCatalog(null);
+				setManagedStatus(null);
+				return;
+			}
+			if (catRes.ok) {
+				setManagedSupported(true);
+				setManagedCatalog(catRes.data);
+			}
+			if (statusRes.ok) {
+				setManagedSupported(true);
+				setManagedStatus(statusRes.status);
+			}
+		});
+		return () => {
+			cancelled = true;
 		};
-		saveLocalBridgeConfig(next);
-		setConfig((prev) => ({ ...prev, ...patch }));
-		return next;
-	};
+	}, [paired, showBrainEngineSteps, config.baseUrl, fetchImpl]);
+
+	useEffect(() => {
+		if (!paired || !showBrainEngineSteps || !managedSupported) return;
+		const phase = managedStatus?.phase;
+		if (
+			phase !== "downloading" &&
+			phase !== "starting" &&
+			phase !== "stopping"
+		) {
+			return;
+		}
+		let cancelled = false;
+		const timer = setInterval(() => {
+			void fetchManagedLocalLlmStatus(config.baseUrl, { fetchImpl }).then(
+				(res) => {
+					if (cancelled) return;
+					if (res.ok) {
+						setManagedStatus(res.status);
+					}
+				},
+			);
+		}, 2000);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [
+		paired,
+		showBrainEngineSteps,
+		managedSupported,
+		managedStatus?.phase,
+		config.baseUrl,
+		fetchImpl,
+	]);
+
+	const refreshManagedHardwareAndCatalog = useCallback(async () => {
+		if (!paired) return;
+		const seq = ++refreshSeqRef.current;
+		const [hw, catRes] = await Promise.all([
+			fetchLocalBridgeHardware(config.baseUrl, fetchImpl),
+			fetchManagedLocalLlmCatalog(config.baseUrl, { fetchImpl }),
+		]);
+		if (isUnmountedRef.current || seq !== refreshSeqRef.current) return;
+		setHardware(hw);
+		if (!catRes.supported) {
+			setManagedSupported(false);
+			setManagedCatalog(null);
+			return;
+		}
+		if (catRes.ok) {
+			setManagedSupported(true);
+			setManagedCatalog(catRes.data);
+		}
+	}, [paired, config.baseUrl, fetchImpl]);
+
+	useEffect(() => {
+		isUnmountedRef.current = false;
+		return () => {
+			isUnmountedRef.current = true;
+			if (stopRefreshTimerRef.current !== null) {
+				clearTimeout(stopRefreshTimerRef.current);
+				stopRefreshTimerRef.current = null;
+			}
+		};
+	}, []);
+
+	useEffect(() => {
+		const prevPhase = prevManagedPhaseRef.current;
+		const nextPhase = managedStatus?.phase ?? null;
+		prevManagedPhaseRef.current = nextPhase;
+		const transitionedFromActivePhase =
+			prevPhase === "downloading" ||
+			prevPhase === "starting" ||
+			prevPhase === "stopping";
+		if (
+			transitionedFromActivePhase &&
+			(nextPhase === "ready" || nextPhase === "idle" || nextPhase === "error")
+		) {
+			void refreshManagedHardwareAndCatalog();
+		}
+		if (nextPhase === "ready" && prevPhase !== "ready" && managedStatus) {
+			setModelsFetchTick((n) => n + 1);
+			if (config.adapter === "local-openai" || managedStartInitiatedRef.current) {
+				managedStartInitiatedRef.current = false;
+				setCustomModelMode(false);
+				const nextCfg = updateConfig({
+					adapter: "local-openai",
+					...(managedStatus.endpoint ? { endpoint: managedStatus.endpoint } : {}),
+					...(managedStatus.activeAlias
+						? { model: managedStatus.activeAlias }
+						: {}),
+				});
+				if (getWebChatEngine() !== "local-bridge") {
+					setEnabled(true);
+					activateLocalBridgeEngine({
+						baseUrl: nextCfg.baseUrl,
+						fetchImpl,
+						onStatus: setStatusMessage,
+					});
+					onBridgeActivated?.();
+				}
+			}
+			if (!transitionedFromActivePhase) {
+				void fetchManagedLocalLlmCatalog(config.baseUrl, { fetchImpl }).then(
+					(res) => {
+						if (!isUnmountedRef.current && res.ok) setManagedCatalog(res.data);
+					},
+				);
+			}
+		}
+	}, [
+		managedStatus?.phase,
+		managedStatus?.endpoint,
+		managedStatus?.activeAlias,
+		config.adapter,
+		config.baseUrl,
+		fetchImpl,
+		refreshManagedHardwareAndCatalog,
+	]);
+
+	const updateConfig = useCallback(
+		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
+			const next: LocalBridgeConfig = {
+				...loadLocalBridgeConfig(),
+				...patch,
+			};
+			saveLocalBridgeConfig(next);
+			setConfig((prev) => ({ ...prev, ...patch }));
+			return next;
+		},
+		[],
+	);
+
+	const handleApplyLanDirectUrl = useCallback(
+		(directUrl: string | null) => {
+			if (directUrl && directUrl.trim().length > 0) {
+				const trimmed = directUrl.trim();
+				userPinnedDirectUrlRef.current = true;
+				const nextCfg = updateConfig({
+					transportMode: "http",
+					baseUrl: trimmed,
+				});
+				if (pairedRef.current && enabledRef.current) {
+					activateLocalBridgeEngine({
+						baseUrl: nextCfg.baseUrl,
+						fetchImpl,
+						onStatus: setStatusMessage,
+					});
+				}
+				return;
+			}
+			userPinnedDirectUrlRef.current = false;
+			const resolved = resolvedAccountMasterRef.current;
+			if (resolved) {
+				const nextCfg = updateConfig({
+					transportMode: "relay",
+					relayUrl: resolved.relayUrl,
+					bridgeId: resolved.bridgeId,
+				});
+				if (pairedRef.current && enabledRef.current) {
+					activateLocalBridgeEngine({
+						baseUrl: nextCfg.baseUrl,
+						fetchImpl,
+						onStatus: setStatusMessage,
+					});
+				}
+			}
+		},
+		[fetchImpl, updateConfig],
+	);
+
+	const handleAccountMasterResolved = useCallback(
+		(resolved: {
+			bridgeId: string;
+			relayUrl: string;
+			masterEpoch: number;
+			deviceName?: string;
+		}) => {
+			resolvedAccountMasterRef.current = resolved;
+			if (userPinnedDirectUrlRef.current) return;
+			const current = configRef.current;
+			if (
+				current.transportMode !== "relay" ||
+				current.relayUrl !== resolved.relayUrl ||
+				current.bridgeId !== resolved.bridgeId
+			) {
+				const nextCfg = updateConfig({
+					transportMode: "relay",
+					relayUrl: resolved.relayUrl,
+					bridgeId: resolved.bridgeId,
+				});
+				if (pairedRef.current && enabledRef.current) {
+					activateLocalBridgeEngine({
+						baseUrl: nextCfg.baseUrl,
+						fetchImpl,
+						onStatus: setStatusMessage,
+					});
+				}
+			}
+		},
+		[fetchImpl, updateConfig],
+	);
 
 	// Runs on every successful `/v1/adapters` answer (mount while paired, and
 	// right after manual / desktop pairing flips `paired`): move off an
@@ -461,6 +874,10 @@ export function LocalBridgeSettingsSection({
 				baseUrl: res.baseUrl,
 				...(res.snapshot.bridgeId ? { bridgeId: res.snapshot.bridgeId } : {}),
 			};
+			const nextTargetKey = getLocalBridgeTargetKey(nextConfig);
+			justPairedTargetRef.current = nextTargetKey;
+			setLastLocalBridgeHealth({ ok: true }, nextTargetKey);
+			setHealth({ ok: true });
 			setConfig(nextConfig);
 			saveLocalBridgeConfig(nextConfig);
 			setDesktopSnapshot(res.snapshot);
@@ -524,11 +941,216 @@ export function LocalBridgeSettingsSection({
 			if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
 				setDynamicAdapters(res.adapters);
 			}
+			if (res.ok && paired) {
+				setModelsFetchTick((n) => n + 1);
+				void Promise.all([
+					fetchLocalBridgeHardware(config.baseUrl, fetchImpl),
+					probeLocalBridgeCapabilities({
+						baseUrl: config.baseUrl,
+						fetchImpl,
+					}),
+					fetchLocalBridgeAdapters(config.baseUrl, { fetchImpl }),
+					fetchManagedLocalLlmCatalog(config.baseUrl, { fetchImpl }),
+					fetchManagedLocalLlmStatus(config.baseUrl, { fetchImpl }),
+				]).then(([hw, caps, adaptersRes, catRes, statusRes]) => {
+					setHardware(hw);
+					setCapabilities(caps);
+					if (adaptersRes.ok && adaptersRes.adapters.length > 0) {
+						setDynamicAdapters(adaptersRes.adapters);
+						applyAdapterFallback(adaptersRes.adapters);
+					}
+					if (!catRes.supported || !statusRes.supported) {
+						setManagedSupported(false);
+					} else {
+						if (catRes.ok) {
+							setManagedSupported(true);
+							setManagedCatalog(catRes.data);
+						}
+						if (statusRes.ok) {
+							setManagedSupported(true);
+							setManagedStatus(statusRes.status);
+						}
+					}
+				});
+			}
 			if (!res.ok) {
-				setStatusMessage(res.error ?? t("localBridge.statusProbeFailedFallback"));
+				setStatusMessage(
+					res.error
+						? localizeBridgeError(
+								res.error,
+								t,
+								"localBridge.statusProbeFailedFallback",
+							)
+						: t("localBridge.statusProbeFailedFallback"),
+				);
 			}
 		} finally {
 			setBusy(false);
+		}
+	};
+
+	const handleRefreshManagedCatalog = async () => {
+		setManagedBusy(true);
+		try {
+			const res = await fetchManagedLocalLlmCatalog(config.baseUrl, {
+				refresh: true,
+				fetchImpl,
+			});
+			if (res.ok) {
+				setManagedSupported(true);
+				setManagedCatalog(res.data);
+			} else if (!res.supported) {
+				setManagedSupported(false);
+			} else if (res.error) {
+				setStatusMessage(localizeBridgeError(res.error, t));
+			}
+		} finally {
+			setManagedBusy(false);
+		}
+	};
+
+	const handleLlmGpuIndexChange = (nextGpuIndex: number | undefined) => {
+		const next = updateConfig({
+			llmGpuIndex: nextGpuIndex,
+		});
+		if (paired) {
+			const token = getLocalBridgeToken();
+			if (token && next.baseUrl.trim()) {
+				syncAgentWorkerBridgeConfig({
+					baseUrl: next.baseUrl,
+					token,
+					...(next.transportMode === "relay"
+						? {
+								transportMode: next.transportMode,
+								...(next.relayUrl ? { relayUrl: next.relayUrl } : {}),
+								...(next.bridgeId ? { bridgeId: next.bridgeId } : {}),
+							}
+						: {}),
+					llmGpuIndex: nextGpuIndex,
+				});
+			} else {
+				syncAgentWorkerBridgeConfig();
+			}
+		}
+	};
+
+	const handleStartManagedModel = async (modelId: string) => {
+		setManagedBusy(true);
+		managedStartInitiatedRef.current = true;
+		if (config.adapter !== "local-openai") {
+			updateConfig({ adapter: "local-openai" });
+		}
+		try {
+			const res = await startManagedLocalLlm(modelId, {
+				baseUrl: config.baseUrl,
+				gpuIndex: config.llmGpuIndex,
+				fetchImpl,
+			});
+			if (res.status) {
+				setManagedStatus(res.status);
+			} else if (res.ok) {
+				const st = await fetchManagedLocalLlmStatus(config.baseUrl, {
+					fetchImpl,
+				});
+				if (st.ok) setManagedStatus(st.status);
+			}
+			if (!res.ok && res.error) {
+				managedStartInitiatedRef.current = false;
+				setStatusMessage(localizeBridgeError(res.error, t));
+			}
+		} finally {
+			setManagedBusy(false);
+		}
+	};
+
+	const handleStopManagedModel = async () => {
+		setManagedStopping(true);
+		setManagedBusy(true);
+		if (stopRefreshTimerRef.current !== null) {
+			clearTimeout(stopRefreshTimerRef.current);
+			stopRefreshTimerRef.current = null;
+		}
+		try {
+			const res = await stopManagedLocalLlm({
+				baseUrl: config.baseUrl,
+				fetchImpl,
+			});
+			if (res.status) {
+				setManagedStatus(res.status);
+			} else if (res.ok) {
+				const st = await fetchManagedLocalLlmStatus(config.baseUrl, {
+					fetchImpl,
+				});
+				if (st.ok) setManagedStatus(st.status);
+			}
+			if (!res.ok && res.error) {
+				setStatusMessage(localizeBridgeError(res.error, t));
+			}
+		} finally {
+			setManagedStopping(false);
+			setManagedBusy(false);
+		}
+		void refreshManagedHardwareAndCatalog();
+		stopRefreshTimerRef.current = setTimeout(() => {
+			stopRefreshTimerRef.current = null;
+			void refreshManagedHardwareAndCatalog();
+		}, 1500);
+	};
+
+	const handleCancelManagedDownload = async () => {
+		setManagedBusy(true);
+		try {
+			const res = await cancelManagedLocalLlmDownload({
+				baseUrl: config.baseUrl,
+				fetchImpl,
+			});
+			if (res.status) {
+				setManagedStatus(res.status);
+			} else if (res.ok) {
+				const st = await fetchManagedLocalLlmStatus(config.baseUrl, {
+					fetchImpl,
+				});
+				if (st.ok) setManagedStatus(st.status);
+			}
+		} finally {
+			setManagedBusy(false);
+		}
+		void refreshManagedHardwareAndCatalog();
+	};
+
+	const handleDeleteManagedModel = async (m: ManagedLocalLlmCatalogItem) => {
+		const confirmed =
+			typeof window !== "undefined" && typeof window.confirm === "function"
+				? window.confirm(
+						t("localBridge.managedDeleteConfirm", { label: m.label }),
+					)
+				: true;
+		if (!confirmed) return;
+		setManagedDeletingModelId(m.id);
+		setManagedBusy(true);
+		setStatusMessage(null);
+		try {
+			const res = await deleteManagedLocalLlmModel(m.id, {
+				baseUrl: config.baseUrl,
+				fetchImpl,
+			});
+			if (res.status) {
+				setManagedStatus(res.status);
+			}
+			if (!res.supported) {
+				setStatusMessage(t("localBridge.managedDeleteUnsupported"));
+				return;
+			}
+			if (!res.ok) {
+				setStatusMessage(
+					localizeBridgeError(res.error ?? "delete_failed", t),
+				);
+				return;
+			}
+			await refreshManagedHardwareAndCatalog();
+		} finally {
+			setManagedDeletingModelId(null);
+			setManagedBusy(false);
 		}
 	};
 
@@ -546,6 +1168,8 @@ export function LocalBridgeSettingsSection({
 				bridgeId: config.bridgeId,
 			});
 			if (res.ok) {
+				justPairedTargetRef.current = targetKey;
+				setHealth({ ok: true });
 				setPaired(true);
 				setPairCode("");
 				setEnabled(true);
@@ -558,7 +1182,15 @@ export function LocalBridgeSettingsSection({
 				onBridgeActivated?.();
 				setStatusMessage(t("localBridge.statusPairComplete"));
 			} else {
-				setStatusMessage(res.error ?? t("localBridge.statusPairFailedFallback"));
+				setStatusMessage(
+					res.error
+						? localizeBridgeError(
+								res.error,
+								t,
+								"localBridge.statusPairFailedFallback",
+							)
+						: t("localBridge.statusPairFailedFallback"),
+				);
 			}
 		} finally {
 			setBusy(false);
@@ -642,6 +1274,10 @@ export function LocalBridgeSettingsSection({
 		updateConfig({ adapter: nextAdapter, model: "" });
 	};
 
+	const isLiveConnected = paired && health?.ok === true;
+	const isLiveUnreachable = paired && health !== null && !health.ok;
+	const isProbingLiveHealth = paired && health === null;
+
 	return (
 		<section
 			className="local-bridge-settings"
@@ -653,27 +1289,69 @@ export function LocalBridgeSettingsSection({
 				</div>
 			)}
 
-			{!showConnectionSteps && (
-				<div className="settings-field" data-testid="local-bridge-brain-status">
-					<div className="settings-row">
-						<span className="settings-hint">
-							{t("localBridge.brainStatusLabel")}{" "}
-							{paired
-								? t("localBridge.brainStatusConnected")
-								: t("localBridge.brainStatusUnconnected")}
-							{config.baseUrl ? ` · ${config.baseUrl}` : ""}
-						</span>
-						{onOpenConnectionSettings && (
-							<button
-								type="button"
-								className="btn-secondary"
-								data-testid="local-bridge-open-general-btn"
-								onClick={onOpenConnectionSettings}
-							>
-								{t("localBridge.openGeneralTab")}
-							</button>
-						)}
-					</div>
+			{isLiveConnected ? (
+				<div
+					className="naia-bridge-status-row"
+					data-testid={
+						!showConnectionSteps ? "local-bridge-brain-status" : undefined
+					}
+				>
+					<span
+						className="naia-bridge-status-pill naia-bridge-status-pill--connected"
+						data-testid="local-bridge-connected-pill"
+					>
+						<span className="naia-bridge-status-dot" aria-hidden="true" />
+						{t("localBridge.connectedPill")}
+					</span>
+				</div>
+			) : (
+				<div
+					className="naia-bridge-status-row"
+					data-testid={
+						!showConnectionSteps && paired
+							? "local-bridge-brain-status"
+							: undefined
+					}
+				>
+					<span
+						className="naia-bridge-status-pill naia-bridge-status-pill--disconnected"
+						data-testid="local-bridge-disconnected-pill"
+					>
+						<span className="naia-bridge-status-dot" aria-hidden="true" />
+						{isProbingLiveHealth
+							? t("localBridge.checkingPill")
+							: isLiveUnreachable
+								? t("localBridge.unreachablePill")
+								: t("localBridge.disconnectedPill")}
+					</span>
+					{!showConnectionSteps && isLiveUnreachable && (
+						<button
+							type="button"
+							className="btn-secondary"
+							data-testid="local-bridge-brain-recheck-btn"
+							disabled={busy}
+							onClick={() => void handleProbe()}
+						>
+							{t("localBridge.probeButton")}
+						</button>
+					)}
+				</div>
+			)}
+			{!showConnectionSteps && isLiveUnreachable && health && (
+				<div
+					className="settings-hint"
+					role="status"
+					data-testid="local-bridge-brain-health-error"
+				>
+					{t("localBridge.healthDisconnected", {
+						error: health.error
+							? localizeBridgeError(
+									health.error,
+									t,
+									"localBridge.healthNoResponse",
+								)
+							: t("localBridge.healthNoResponse"),
+					})}
 				</div>
 			)}
 
@@ -742,6 +1420,7 @@ export function LocalBridgeSettingsSection({
 								<label className="settings-checkbox-row">
 									<input
 										type="checkbox"
+										data-ui-control="switch"
 										data-testid="local-bridge-desktop-allow-exec"
 										checked={desktopAllowExec}
 										onChange={(e) => {
@@ -759,6 +1438,7 @@ export function LocalBridgeSettingsSection({
 								<label className="settings-checkbox-row">
 									<input
 										type="checkbox"
+										data-ui-control="switch"
 										data-testid="local-bridge-desktop-allow-browser"
 										checked={desktopAllowBrowser}
 										onChange={(e) => {
@@ -834,7 +1514,7 @@ export function LocalBridgeSettingsSection({
 						>
 							<div className="settings-hint">
 								{t("localBridge.manualHelpPrefix")}{" "}
-								<strong>Pairing code</strong>
+								<strong>{trUi("shellUi.pair")}</strong>
 								{t("localBridge.manualHelpSuffix")}
 							</div>
 							<div className="local-bridge-code-block">
@@ -1000,8 +1680,13 @@ export function LocalBridgeSettingsSection({
 										})
 									: t("localBridge.healthConnected")
 								: t("localBridge.healthDisconnected", {
-										error:
-											health.error ?? t("localBridge.healthNoResponse"),
+										error: health.error
+											? localizeBridgeError(
+													health.error,
+													t,
+													"localBridge.healthNoResponse",
+												)
+											: t("localBridge.healthNoResponse"),
 									})}
 						</div>
 					)}
@@ -1134,6 +1819,7 @@ export function LocalBridgeSettingsSection({
 					<input
 						id="local-bridge-persist-token"
 						type="checkbox"
+						data-ui-control="switch"
 						data-testid="local-bridge-persist-token"
 						checked={config.persistToken}
 						onChange={(e) => {
@@ -1142,393 +1828,1066 @@ export function LocalBridgeSettingsSection({
 						}}
 					/>
 				</div>
+
+				<MasterBridgeSyncPanel
+					bridgeConfig={config}
+					paired={paired}
+					fetchImpl={fetchImpl}
+					discoveryClient={discoveryClient}
+					accountToken={effectiveAccountToken}
+					accountApiBaseUrl={effectiveAccountApiBaseUrl}
+					localBridgeId={
+						desktopSnapshot?.bridgeId ||
+						(config.bridgeId &&
+						resolvedAccountMasterRef.current?.bridgeId !== config.bridgeId &&
+						config.transportMode !== "relay"
+							? config.bridgeId
+							: null)
+					}
+					initialLanDirectUrl={
+						config.transportMode === "http" &&
+						validateLanFastPathUrl(config.baseUrl).ok
+							? config.baseUrl
+							: ""
+					}
+					onApplyLanDirectUrl={handleApplyLanDirectUrl}
+					onMasterResolved={handleAccountMasterResolved}
+					onDeviceRevoked={() => {
+						setPaired(false);
+						setEnabled(false);
+						deactivateLocalBridgeEngine();
+						onBridgeDeactivated?.();
+					}}
+				/>
 			</div>
 				</>
 			)}
 
-			{showBrainEngineSteps && (
-			<div className="local-bridge-step-group">
-				<div
-					className="local-bridge-step-title"
-					data-testid="local-bridge-step-3"
-				>
-					{viewMode === "brain-only"
-						? t("localBridge.brainOnlyTitle")
-						: t("localBridge.step3Title")}
-				</div>
-
-				<div className="settings-field">
-					<label htmlFor="local-bridge-execution-mode">
-						{t("localBridge.executionModeLabel")}
-					</label>
-					<select
-						id="local-bridge-execution-mode"
-						data-testid="local-bridge-execution-mode"
-						value={executionMode}
-						onChange={(e) =>
-							handleExecutionModeChange(
-								e.target.value as LocalBridgeExecutionMode,
-							)
-						}
-					>
-						{getExecutionModeOptions().map((opt) => (
-							<option key={opt.id} value={opt.id}>
-								{opt.label}
-							</option>
-						))}
-					</select>
-				</div>
-
-				{executionMode === "local" && (
+			{showBrainEngineSteps && (() => {
+				const showManagedPrimary = Boolean(
+					paired && managedSupported && managedCatalog,
+				);
+				const legacyBrainControls = (
 					<>
-						<div className="settings-field">
-							<label htmlFor="local-bridge-adapter">
-								{t("localBridge.adapterLabel")}
-							</label>
-							<select
-								id="local-bridge-adapter"
-								data-testid="local-bridge-adapter"
-								value={config.adapter}
-								onChange={(e) =>
-									handleAiEngineChange(e.target.value as LocalAiEngineAdapter)
-								}
-							>
-								{(() => {
-									const baseOptions =
-										dynamicAdapters.length > 0
-											? dynamicAdapters
-													.filter((a) => a.id !== "ssh")
-													.map((a) => ({
-														id: a.id,
-														label:
-															getBuiltinEngineLabel(a.id) ??
-															(a.displayName
-																? `${a.displayName} (${a.id})`
-																: a.id),
-													}))
-											: getDefaultAiEngineOptions();
-									const options =
-										config.adapter !== "ssh" &&
-										!baseOptions.some((o) => o.id === config.adapter)
-											? [
-													...baseOptions,
-													{
-														id: config.adapter,
-														label:
-															getBuiltinEngineLabel(config.adapter) ??
-															config.adapter,
-													},
-												]
-											: baseOptions;
-									return options.map((opt) => (
-										<option key={opt.id} value={opt.id}>
-											{opt.label}
-										</option>
-									));
-								})()}
-							</select>
-							{adapterAutoSwitchNotice && (
-								<div
-									className="settings-hint"
-									role="status"
-									data-testid="local-bridge-adapter-auto-switch"
-								>
-									{adapterAutoSwitchNotice}
-								</div>
-							)}
+						<div
+							className="local-bridge-step-title"
+							data-testid="local-bridge-step-3"
+						>
+							{viewMode === "brain-only"
+								? t("localBridge.brainOnlyTitle")
+								: t("localBridge.step3Title")}
 						</div>
 
-						{config.adapter === "local-openai" && (
+						<div className="settings-field">
+							<label htmlFor="local-bridge-execution-mode">
+								{t("localBridge.executionModeLabel")}
+							</label>
+							<select
+								id="local-bridge-execution-mode"
+								data-testid="local-bridge-execution-mode"
+								value={executionMode}
+								onChange={(e) =>
+									handleExecutionModeChange(
+										e.target.value as LocalBridgeExecutionMode,
+									)
+								}
+							>
+								{getExecutionModeOptions().map((opt) => (
+									<option key={opt.id} value={opt.id}>
+										{opt.label}
+									</option>
+								))}
+							</select>
+						</div>
+
+						{executionMode === "local" && (
+							<>
+								<div className="settings-field">
+									<label htmlFor="local-bridge-adapter">
+										{t("localBridge.adapterLabel")}
+									</label>
+									<select
+										id="local-bridge-adapter"
+										data-testid="local-bridge-adapter"
+										value={config.adapter}
+										onChange={(e) =>
+											handleAiEngineChange(
+												e.target.value as LocalAiEngineAdapter,
+											)
+										}
+									>
+										{(() => {
+											const baseOptions =
+												dynamicAdapters.length > 0
+													? dynamicAdapters
+															.filter((a) => a.id !== "ssh")
+															.map((a) => ({
+																id: a.id,
+																label:
+																	getBuiltinEngineLabel(a.id) ??
+																	(a.displayName
+																		? `${a.displayName} (${a.id})`
+																		: a.id),
+															}))
+													: getDefaultAiEngineOptions();
+											const options =
+												config.adapter !== "ssh" &&
+												!baseOptions.some((o) => o.id === config.adapter)
+													? [
+															...baseOptions,
+															{
+																id: config.adapter,
+																label:
+																	getBuiltinEngineLabel(config.adapter) ??
+																	config.adapter,
+															},
+														]
+													: baseOptions;
+											return options.map((opt) => (
+												<option key={opt.id} value={opt.id}>
+													{opt.label}
+												</option>
+											));
+										})()}
+									</select>
+									{adapterAutoSwitchNotice && (
+										<div
+											className="settings-hint"
+											role="status"
+											data-testid="local-bridge-adapter-auto-switch"
+										>
+											{adapterAutoSwitchNotice}
+										</div>
+									)}
+								</div>
+
+								{config.adapter === "local-openai" && (
+									<div className="settings-field">
+										<label htmlFor="local-bridge-endpoint">
+											{t("localBridge.endpointLabel")}
+										</label>
+										<input
+											id="local-bridge-endpoint"
+											type="text"
+											data-testid="local-bridge-endpoint"
+											value={config.endpoint ?? ""}
+											onChange={(e) =>
+												updateConfig({ endpoint: e.target.value })
+											}
+											onBlur={(e) => {
+												const normalized =
+													normalizeLoopbackEndpointInput(e.target.value) ?? "";
+												if (normalized !== (config.endpoint ?? "")) {
+													updateConfig({ endpoint: normalized || undefined });
+												}
+											}}
+											placeholder={t("localBridge.endpointPlaceholder")}
+										/>
+									</div>
+								)}
+
+								<div className="settings-field">
+									<label htmlFor="local-bridge-model">
+										{t("localBridge.modelLabel")}
+									</label>
+									{(() => {
+										const adapterKey = (
+											config.adapter === "ssh" ? "agy" : config.adapter
+										) as LocalAiEngineAdapter;
+										const fallbackPresets = MODEL_PRESETS[adapterKey] ?? [];
+										const defaultOpt =
+											fallbackPresets.find((preset) => preset.value === "") ?? {
+												value: "",
+												label:
+													adapterKey === "opencode"
+														? t("localBridge.modelDefaultOpencode")
+														: t("localBridge.modelDefaultAuto"),
+											};
+										const presets =
+											liveModels.length > 0
+												? [
+														defaultOpt,
+														...liveModels.map((m) => ({
+															value: m.id,
+															label: m.label,
+														})),
+													]
+												: adapterKey === "local-openai"
+													? [defaultOpt]
+													: [
+															defaultOpt,
+															...fallbackPresets.filter(
+																(preset) => preset.value !== "",
+															),
+														];
+										const currentVal = (config.model ?? "").trim();
+										const isPreset = presets.some(
+											(p) => p.value === currentVal,
+										);
+										const selectVal =
+											customModelMode || (currentVal.length > 0 && !isPreset)
+												? CUSTOM_MODEL_SENTINEL
+												: currentVal;
+										return (
+											<>
+												<select
+													id="local-bridge-model"
+													data-testid="local-bridge-model"
+													value={selectVal}
+													onChange={(e) => {
+														const next = e.target.value;
+														if (next === CUSTOM_MODEL_SENTINEL) {
+															setCustomModelMode(true);
+														} else {
+															setCustomModelMode(false);
+															updateConfig({ model: next });
+														}
+													}}
+												>
+													{presets.map((opt) => (
+														<option
+															key={opt.value || "default"}
+															value={opt.value}
+														>
+															{opt.label}
+														</option>
+													))}
+													<option value={CUSTOM_MODEL_SENTINEL}>
+														{t("localBridge.customModelOption")}
+													</option>
+												</select>
+												{selectVal === CUSTOM_MODEL_SENTINEL && (
+													<input
+														id="local-bridge-model-custom"
+														type="text"
+														data-testid="local-bridge-model-custom"
+														value={config.model ?? ""}
+														onChange={(e) =>
+															updateConfig({ model: e.target.value })
+														}
+														placeholder={
+															MODEL_PLACEHOLDERS[adapterKey] ??
+															t("localBridge.modelNamePlaceholder")
+														}
+													/>
+												)}
+												{adapterKey === "local-openai" &&
+													liveModels.length === 0 &&
+													liveModelsSource !== "loading" && (
+														<div
+															className="settings-hint"
+															role="status"
+															data-testid="local-bridge-local-openai-empty-hint"
+														>
+															{t("localBridge.localOpenAiEmptyHint")}
+														</div>
+													)}
+											</>
+										);
+									})()}
+								</div>
+							</>
+						)}
+
+						{executionMode === "remote-ssh" && (
 							<div className="settings-field">
-								<label htmlFor="local-bridge-endpoint">
-									{t("localBridge.endpointLabel")}
+								<label htmlFor="local-bridge-ssh-target">
+									{t("localBridge.sshTargetLabel")}
 								</label>
 								<input
-									id="local-bridge-endpoint"
+									id="local-bridge-ssh-target"
 									type="text"
-									data-testid="local-bridge-endpoint"
-									value={config.endpoint ?? ""}
-									onChange={(e) => updateConfig({ endpoint: e.target.value })}
-									placeholder="http://127.0.0.1:11434/v1"
+									data-testid="local-bridge-ssh-target"
+									value={config.target ?? ""}
+									onChange={(e) => updateConfig({ target: e.target.value })}
+									placeholder="user@host"
 								/>
 							</div>
 						)}
-
-						<div className="settings-field">
-							<label htmlFor="local-bridge-model">{t("localBridge.modelLabel")}</label>
-							{(() => {
-								const adapterKey = (
-									config.adapter === "ssh" ? "agy" : config.adapter
-								) as LocalAiEngineAdapter;
-					const fallbackPresets = MODEL_PRESETS[adapterKey] ?? [];
-					const defaultOpt = fallbackPresets.find((preset) => preset.value === "") ?? {
-									value: "",
-						label:
-							adapterKey === "opencode"
-								? t("localBridge.modelDefaultOpencode")
-								: t("localBridge.modelDefaultAuto"),
-								};
-								const presets =
-									liveModels.length > 0
-										? [
-												defaultOpt,
-												...liveModels.map((m) => ({
-													value: m.id,
-													label: m.label,
-												})),
-											]
-						: [
-							defaultOpt,
-							...fallbackPresets.filter((preset) => preset.value !== ""),
-						];
-								const currentVal = (config.model ?? "").trim();
-								const isPreset = presets.some((p) => p.value === currentVal);
-								const selectVal =
-									customModelMode || (currentVal.length > 0 && !isPreset)
-										? CUSTOM_MODEL_SENTINEL
-										: currentVal;
-								return (
-									<>
-										<select
-											id="local-bridge-model"
-											data-testid="local-bridge-model"
-											value={selectVal}
-											onChange={(e) => {
-												const next = e.target.value;
-												if (next === CUSTOM_MODEL_SENTINEL) {
-													setCustomModelMode(true);
-												} else {
-													setCustomModelMode(false);
-													updateConfig({ model: next });
-												}
-											}}
-										>
-											{presets.map((opt) => (
-												<option key={opt.value || "default"} value={opt.value}>
-													{opt.label}
-												</option>
-											))}
-											<option value={CUSTOM_MODEL_SENTINEL}>
-												{t("localBridge.customModelOption")}
-											</option>
-										</select>
-										{selectVal === CUSTOM_MODEL_SENTINEL && (
-											<input
-												id="local-bridge-model-custom"
-												type="text"
-												data-testid="local-bridge-model-custom"
-												value={config.model ?? ""}
-												onChange={(e) => updateConfig({ model: e.target.value })}
-												placeholder={
-													MODEL_PLACEHOLDERS[adapterKey] ??
-													t("localBridge.modelNamePlaceholder")
-												}
-											/>
-										)}
-									</>
-								);
-							})()}
-						</div>
 					</>
-				)}
+				);
 
-				{executionMode === "remote-ssh" && (
-					<div className="settings-field">
-						<label htmlFor="local-bridge-ssh-target">
-							{t("localBridge.sshTargetLabel")}
-						</label>
-						<input
-							id="local-bridge-ssh-target"
-							type="text"
-							data-testid="local-bridge-ssh-target"
-							value={config.target ?? ""}
-							onChange={(e) => updateConfig({ target: e.target.value })}
-							placeholder="user@host"
-						/>
-					</div>
-				)}
-
-				<div
-					className="settings-field"
-					data-testid="local-bridge-tts-cost-note"
-					style={{ fontSize: "12px", opacity: 0.85 }}
-				>
-					{t("localBridge.ttsCostNote")}
-				</div>
-
-				{paired && hardware && (
-					<div
-						className="settings-field"
-						data-testid="local-bridge-hardware-panel"
-						style={{
-							marginTop: "8px",
-							padding: "10px 12px",
-							borderRadius: "8px",
-							background: "rgba(15, 23, 42, 0.35)",
-							border: "1px solid rgba(148, 163, 184, 0.2)",
-							display: "flex",
-							flexDirection: "column",
-							gap: "8px",
-						}}
-					>
-						<div style={{ fontWeight: 600, fontSize: "12px" }}>
-							{t("localBridge.gpuHeader", { count: hardware.gpuCount })}
-						</div>
-						{hardware.gpus.length > 0 ? (
-							<ul
-								style={{
-									margin: 0,
-									paddingLeft: "18px",
-									fontSize: "12px",
-									lineHeight: 1.5,
-								}}
-								data-testid="local-bridge-gpu-list"
+				return (
+					<div className="local-bridge-step-group">
+						{showManagedPrimary && (
+							<div
+								className="naia-bridge-mode-tabs"
+								role="tablist"
+								data-testid="local-bridge-mode-tabs"
 							>
-								{hardware.gpus.map((gpu) => (
-									<li key={gpu.index}>
-										{t("localBridge.gpuItem", {
-											index: gpu.index,
-											name: gpu.name,
-											freeGb: (gpu.memoryFreeMb / 1024).toFixed(1),
-											totalGb: (gpu.memoryTotalMb / 1024).toFixed(1),
-										})}
-									</li>
-								))}
-							</ul>
-						) : (
-							<div style={{ fontSize: "12px", opacity: 0.75 }}>
-								{t("localBridge.noGpu")}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={brainSubMode === "managed"}
+									className="naia-bridge-mode-tab"
+									data-testid="local-bridge-mode-managed-tab"
+									onClick={() => setBrainSubMode("managed")}
+								>
+									{t("localBridge.modeManagedTab")}
+								</button>
+								<button
+									type="button"
+									role="tab"
+									aria-selected={brainSubMode === "cli"}
+									className="naia-bridge-mode-tab"
+									data-testid="local-bridge-mode-cli-tab"
+									onClick={() => setBrainSubMode("cli")}
+								>
+									{t("localBridge.modeCliTab")}
+								</button>
 							</div>
 						)}
 
-						{hardware.gpus.length >= 2 && (
-							<div
-								style={{
-									display: "grid",
-									gridTemplateColumns: "1fr 1fr",
-									gap: "8px",
-								}}
-								data-testid="local-bridge-multi-gpu-selects"
-							>
-								<label style={{ fontSize: "12px" }}>
-									{t("localBridge.llmGpuLabel")}
-									<select
-										data-testid="local-bridge-llm-gpu-select"
-										value={
-											config.llmGpuIndex !== undefined
-												? String(config.llmGpuIndex)
-												: ""
-										}
-										onChange={(e) => {
-											const nextGpuIndex =
-												e.target.value === ""
-													? undefined
-													: Number(e.target.value);
-											const next = updateConfig({
-												llmGpuIndex: nextGpuIndex,
-											});
-											if (paired) {
-												const token = getLocalBridgeToken();
-												if (token && next.baseUrl.trim()) {
-													syncAgentWorkerBridgeConfig({
-														baseUrl: next.baseUrl,
-														token,
-														...(next.transportMode === "relay"
-															? {
-																	transportMode: next.transportMode,
-																	...(next.relayUrl
-																		? { relayUrl: next.relayUrl }
-																		: {}),
-																	...(next.bridgeId
-																		? { bridgeId: next.bridgeId }
-																		: {}),
-																}
-															: {}),
-														llmGpuIndex: nextGpuIndex,
-													});
-												} else {
-													syncAgentWorkerBridgeConfig();
+						{(!showManagedPrimary || brainSubMode === "cli") &&
+							legacyBrainControls}
+
+						{showManagedPrimary &&
+							managedCatalog &&
+							brainSubMode === "managed" && (
+								<div
+									className="naia-managed-panel"
+									data-testid="local-bridge-managed-llm-panel"
+								>
+									<div className="naia-managed-header">
+										<div className="naia-managed-title">
+											{t("localBridge.managedLlmTitle")}
+										</div>
+										{(() => {
+											const managedGpus =
+												managedCatalog.detectedGpus &&
+												managedCatalog.detectedGpus.length > 0
+													? managedCatalog.detectedGpus
+													: (hardware?.gpus ?? []);
+											if (managedGpus.length < 1) return null;
+											return (
+												<div className="naia-managed-gpu-controls">
+													<select
+														aria-label="GPU"
+														className="naia-managed-select"
+														data-testid="local-bridge-managed-gpu-select"
+														value={
+															config.llmGpuIndex !== undefined
+																? String(config.llmGpuIndex)
+																: ""
+														}
+														onChange={(e) => {
+															const nextGpuIndex =
+																e.target.value === ""
+																	? undefined
+																	: Number(e.target.value);
+															handleLlmGpuIndexChange(nextGpuIndex);
+														}}
+													>
+														<option value="">
+															{`GPU · ${t("localBridge.autoOption")}`}
+														</option>
+														{managedGpus.map((g) => {
+															const shortName = g.name.replace(
+																/^NVIDIA\s+GeForce\s+/i,
+																"",
+															);
+															const freeGb =
+																typeof g.memoryFreeMb === "number"
+																	? (g.memoryFreeMb / 1024).toFixed(1)
+																	: null;
+															const vramText = freeGb ? ` (${freeGb} GB)` : "";
+															return (
+																<option key={g.index} value={String(g.index)}>
+																	{`GPU ${g.index} · ${shortName}${vramText}`}
+																</option>
+															);
+														})}
+													</select>
+													<button
+														type="button"
+														className="settings-btn-secondary naia-managed-refresh-btn"
+														data-testid="local-bridge-managed-refresh-gpu-btn"
+														title={t("localBridge.managedRefreshGpu")}
+														aria-label={t("localBridge.managedRefreshGpu")}
+														disabled={managedBusy}
+														onClick={() =>
+															void refreshManagedHardwareAndCatalog()
+														}
+													>
+														↻
+													</button>
+												</div>
+											);
+										})()}
+									</div>
+
+									{(managedStopping ||
+										(managedStatus && managedStatus.phase !== "idle")) && (
+										<div
+											className="naia-bridge-notice"
+											data-testid="local-bridge-managed-status"
+											role={
+												!managedStopping && managedStatus?.phase === "error"
+													? "alert"
+													: "status"
+											}
+										>
+											{(managedStopping ||
+												managedStatus?.phase === "stopping") && (
+												<div>{t("localBridge.managedStopping")}</div>
+											)}
+											{!managedStopping &&
+												managedStatus?.phase === "downloading" && (
+												<>
+													<div className="naia-bridge-notice-row">
+														<span>
+															{t("localBridge.managedDownloading", {
+																artifact:
+																	managedStatus.downloadProgress?.artifact ??
+																	managedStatus.activeAlias ??
+																	"",
+															})}
+															{managedStatus.downloadProgress?.percent !==
+																null &&
+															managedStatus.downloadProgress?.percent !==
+																undefined
+																? ` (${managedStatus.downloadProgress.percent}%)`
+																: ""}
+															{managedStatus.downloadProgress?.totalBytes
+																? ` · ${(managedStatus.downloadProgress.bytesDownloaded / 1024 ** 3).toFixed(2)} / ${(managedStatus.downloadProgress.totalBytes / 1024 ** 3).toFixed(2)} GB`
+																: ""}
+															{typeof managedStatus.downloadProgress
+																?.bytesPerSec === "number" &&
+															managedStatus.downloadProgress.bytesPerSec > 0
+																? ` · ${(managedStatus.downloadProgress.bytesPerSec / 1024 ** 2).toFixed(1)} MB/s`
+																: ""}
+															{typeof managedStatus.downloadProgress?.etaSec ===
+																"number" &&
+															managedStatus.downloadProgress.etaSec >= 0
+																? ` · ETA ${managedStatus.downloadProgress.etaSec}s`
+																: ""}
+														</span>
+														<button
+															type="button"
+															className="settings-btn-secondary"
+															data-testid="local-bridge-managed-cancel-btn"
+															disabled={managedBusy}
+															onClick={() => void handleCancelManagedDownload()}
+														>
+															{t("localBridge.managedCancel")}
+														</button>
+													</div>
+													<progress
+														max={100}
+														value={managedStatus.downloadProgress?.percent ?? 0}
+														style={{ width: "100%" }}
+													/>
+												</>
+											)}
+											{!managedStopping &&
+												managedStatus?.phase === "starting" && (
+												<div className="naia-bridge-notice-row">
+													<span>{t("localBridge.managedStarting")}</span>
+													<button
+														type="button"
+														className="settings-btn-secondary"
+														data-testid="local-bridge-managed-stop-btn"
+														disabled={managedBusy || managedStopping}
+														onClick={() => void handleStopManagedModel()}
+													>
+														{t("localBridge.managedStop")}
+													</button>
+												</div>
+											)}
+											{!managedStopping &&
+												managedStatus?.phase === "ready" && (
+												<div className="naia-bridge-notice-row">
+													<span>
+														{t("localBridge.managedReady", {
+															alias:
+																managedStatus.activeAlias ??
+																managedStatus.activeModelId ??
+																"",
+														})}
+													</span>
+													<button
+														type="button"
+														className="settings-btn-secondary"
+														data-testid="local-bridge-managed-stop-btn"
+														disabled={managedBusy || managedStopping}
+														onClick={() => void handleStopManagedModel()}
+													>
+														{t("localBridge.managedStop")}
+													</button>
+												</div>
+											)}
+											{!managedStopping &&
+												managedStatus?.phase === "error" && (() => {
+												const errText = managedStatus.lastError ?? "";
+												const isOomError =
+													/failed to load|out of memory|vram|insufficient|cuda|\boom\b|vram_oom/i.test(
+														errText,
+													);
+												const safeDetails = errText
+													? sanitizeBridgeErrorDetails(errText)
+													: "";
+												return (
+													<>
+														<div className="naia-bridge-notice-row">
+															<span>
+																{localizeBridgeError(
+																	errText,
+																	t,
+																	"localBridge.managedErrorGeneric",
+																)}
+															</span>
+															{isOomError && (
+																<button
+																	type="button"
+																	className="settings-btn-secondary"
+																	data-testid="local-bridge-managed-try-16gb-btn"
+																	onClick={() =>
+																		setSelectedTierFilter("12_16gb")
+																	}
+																>
+																	{t("localBridge.managedErrorTry16Gb")}
+																</button>
+															)}
+														</div>
+														{safeDetails && (
+															<details className="naia-bridge-error-details">
+																<summary>
+																	{t("localBridge.managedErrorDetails")}
+																</summary>
+																<code>{safeDetails}</code>
+															</details>
+														)}
+													</>
+												);
+											})()}
+										</div>
+									)}
+
+									{!showConnectionSteps && statusMessage && (
+										<div
+											className="naia-bridge-notice"
+											data-testid="local-bridge-managed-notice"
+											role="status"
+										>
+											{statusMessage}
+										</div>
+									)}
+
+									{(() => {
+										const managedGpus =
+											managedCatalog.detectedGpus &&
+											managedCatalog.detectedGpus.length > 0
+												? managedCatalog.detectedGpus
+												: (hardware?.gpus ?? []);
+										const activeInFlightPhase =
+											managedStatus?.phase === "ready" ||
+											managedStatus?.phase === "starting" ||
+											managedStatus?.phase === "downloading" ||
+											managedStatus?.phase === "stopping";
+										const activeManagedModel =
+											activeInFlightPhase && managedStatus?.activeModelId
+												? managedCatalog.models.find(
+														(m) => m.id === managedStatus.activeModelId,
+													)
+												: undefined;
+										const getCompensatedFreeVramMb = (
+											g: (typeof managedGpus)[number],
+										): number | null => {
+											if (typeof g.memoryFreeMb !== "number") return null;
+											let freeMb = g.memoryFreeMb;
+											if (
+												managedStatus?.phase === "ready" &&
+												managedStatus.gpuIndex === g.index
+											) {
+												freeMb += activeManagedModel?.minFreeVramMb ?? 0;
+												if (
+													typeof g.memoryTotalMb === "number" &&
+													g.memoryTotalMb > 0
+												) {
+													freeMb = Math.min(freeMb, g.memoryTotalMb);
 												}
 											}
-										}}
-									>
-										<option value="">{t("localBridge.autoOption")}</option>
-										{hardware.gpus.map((g) => (
-											<option key={g.index} value={String(g.index)}>
-												GPU {g.index} ({g.name})
-											</option>
-										))}
-									</select>
-								</label>
-								<label style={{ fontSize: "12px" }}>
-									{t("localBridge.voiceGpuLabel")}
-									<select
-										data-testid="local-bridge-voice-gpu-select"
-										value={
-											config.voiceGpuIndex !== undefined
-												? String(config.voiceGpuIndex)
-												: ""
-										}
-										onChange={(e) =>
-											updateConfig({
-												voiceGpuIndex:
-													e.target.value === ""
-														? undefined
-														: Number(e.target.value),
-											})
-										}
-									>
-										<option value="">{t("localBridge.autoOption")}</option>
-										{hardware.gpus.map((g) => (
-											<option key={g.index} value={String(g.index)}>
-												GPU {g.index} ({g.name})
-											</option>
-										))}
-									</select>
-								</label>
+											return freeMb;
+										};
+										const targetGpu =
+											config.llmGpuIndex !== undefined
+												? managedGpus.find(
+														(g) => g.index === config.llmGpuIndex,
+													)
+												: managedGpus.reduce<
+														(typeof managedGpus)[number] | undefined
+													>((best, g) => {
+														const gFree = getCompensatedFreeVramMb(g);
+														if (gFree === null) return best;
+														const bestFree = best
+															? getCompensatedFreeVramMb(best)
+															: null;
+														return bestFree === null || gFree > bestFree
+															? g
+															: best;
+													}, undefined);
+										const effectiveFreeVramMb = targetGpu
+											? getCompensatedFreeVramMb(targetGpu)
+											: null;
+
+										const modelFitsSelectedGpu = (
+											m: ManagedLocalLlmCatalogItem,
+										): boolean => {
+											const isActive = m.id === activeManagedModel?.id;
+											if (isActive) return true;
+											if (
+												effectiveFreeVramMb !== null &&
+												typeof m.minFreeVramMb === "number" &&
+												m.minFreeVramMb > 0
+											) {
+												return effectiveFreeVramMb >= m.minFreeVramMb;
+											}
+											return m.fitsGpu !== false;
+										};
+
+										const isTierDisabled = (
+											tier: ManagedLocalLlmTier,
+										): boolean => {
+											const modelsForTier = managedCatalog.models.filter(
+												(m) => m.tier === tier,
+											);
+											if (modelsForTier.length === 0) return true;
+											return modelsForTier.every(
+												(m) => !modelFitsSelectedGpu(m),
+											);
+										};
+
+										const tierOrder: ManagedLocalLlmTier[] = [
+											"24gb_plus",
+											"12_16gb",
+											"8gb_fallback",
+										];
+										const tierLabels: Record<ManagedLocalLlmTier, string> = {
+											"24gb_plus": t("localBridge.managedTier24"),
+											"12_16gb": t("localBridge.managedTier16"),
+											"8gb_fallback": t("localBridge.managedTier8"),
+										};
+										const compensatedRecommendedTier: ManagedLocalLlmTier =
+											effectiveFreeVramMb !== null
+												? effectiveFreeVramMb >= 20_000
+													? "24gb_plus"
+													: effectiveFreeVramMb >= 11_000
+														? "12_16gb"
+														: "8gb_fallback"
+												: (managedCatalog.recommendedTier ?? "8gb_fallback");
+										const desiredTier: ManagedLocalLlmTier =
+											selectedTierFilter === "recommended"
+												? (activeManagedModel?.tier ??
+													compensatedRecommendedTier)
+												: selectedTierFilter;
+										const activeTier: ManagedLocalLlmTier = isTierDisabled(
+											desiredTier,
+										)
+											? (tierOrder.find((tier) => !isTierDisabled(tier)) ??
+												desiredTier)
+											: desiredTier;
+										const tierModels = managedCatalog.models.filter(
+											(m) => m.tier === activeTier,
+										);
+										const isBusyPhase =
+											managedStopping ||
+											managedDeletingModelId !== null ||
+											managedStatus?.phase === "downloading" ||
+											managedStatus?.phase === "starting" ||
+											managedStatus?.phase === "stopping";
+
+										return (
+											<>
+												<div className="naia-managed-tiers" role="tablist">
+													{tierOrder.map((tier) => {
+														const isSelected = activeTier === tier;
+														const isRecommended =
+															compensatedRecommendedTier === tier;
+														const tierDisabled = isTierDisabled(tier);
+														return (
+															<button
+																key={tier}
+																type="button"
+																role="tab"
+																aria-selected={isSelected}
+																aria-disabled={tierDisabled}
+																disabled={tierDisabled}
+																data-testid={`local-bridge-managed-tier-${tier}`}
+																className="naia-managed-tier-btn"
+																onClick={() => setSelectedTierFilter(tier)}
+															>
+																{tierLabels[tier]}
+																{isRecommended
+																	? ` · ${t("localBridge.managedRecommended")}`
+																	: ""}
+															</button>
+														);
+													})}
+												</div>
+
+												<div className="naia-managed-list">
+													{tierModels.map((m) => {
+														const isActiveModel =
+															managedStatus?.activeModelId === m.id &&
+															managedStatus?.phase === "ready";
+														const isDownloadingThisModel =
+															managedStatus?.phase === "downloading" &&
+															managedStatus?.activeModelId === m.id;
+														const canDeleteModel =
+															m.installed &&
+															!isActiveModel &&
+															!isDownloadingThisModel;
+														const isDeletingThisModel =
+															managedDeletingModelId === m.id;
+														const fitsSelectedGpu = modelFitsSelectedGpu(m);
+														const isRecommendedModel =
+															m.id === managedCatalog.recommendedModelId ||
+															Boolean(m.defaultForTier);
+														const sizeGb =
+															typeof m.totalBytes === "number" &&
+															m.totalBytes > 0
+																? `${(m.totalBytes / 1024 ** 3).toFixed(1)} GB`
+																: null;
+														return (
+															<div
+																key={m.id}
+																data-testid={`local-bridge-managed-model-${m.id}`}
+																title={m.summary || undefined}
+																className={`naia-managed-card${isRecommendedModel ? " naia-managed-card--recommended" : ""}${isActiveModel ? " naia-managed-card--active" : ""}`}
+															>
+																<div className="naia-managed-card-info">
+																	<span>{m.label}</span>
+																	{sizeGb && (
+																		<span className="naia-managed-card-size">
+																			{sizeGb}
+																		</span>
+																	)}
+																	{isActiveModel && (
+																		<span className="naia-managed-pill naia-managed-pill--running">
+																			{t("localBridge.managedRunning")}
+																		</span>
+																	)}
+																	{isRecommendedModel && (
+																		<span className="naia-managed-pill naia-managed-pill--recommended">
+																			{t("localBridge.managedRecommended")}
+																		</span>
+																	)}
+																	{m.installed && (
+																		<span className="naia-managed-pill naia-managed-pill--installed">
+																			{t("localBridge.managedInstalled")}
+																		</span>
+																	)}
+																	{m.multimodal && (
+																		<span className="naia-managed-pill naia-managed-pill--neutral">
+																			{t("localBridge.managedVision")}
+																		</span>
+																	)}
+																	{m.speculativeDflash && (
+																		<span className="naia-managed-pill naia-managed-pill--neutral">
+																			DFlash
+																		</span>
+																	)}
+																	{!isActiveModel && !fitsSelectedGpu && (
+																		<span
+																			data-testid={`local-bridge-managed-warning-${m.id}`}
+																			title={
+																				m.gpuWarning ||
+																				t("localBridge.managedLowVram")
+																			}
+																			className="naia-managed-pill naia-managed-pill--warn"
+																		>
+																			{t("localBridge.managedLowVram")}
+																		</span>
+																	)}
+																</div>
+
+																<div className="naia-managed-card-actions">
+																	{isActiveModel ? (
+																		<button
+																			type="button"
+																			className="settings-btn-secondary"
+																			data-testid={`local-bridge-managed-stop-${m.id}`}
+																			disabled={managedBusy || managedStopping}
+																			onClick={() =>
+																				void handleStopManagedModel()
+																			}
+																		>
+																			{managedStopping ||
+																			managedStatus?.phase === "stopping"
+																				? t("localBridge.managedStopping")
+																				: t("localBridge.managedStop")}
+																		</button>
+																	) : (
+																		<>
+																			<button
+																				type="button"
+																				className="settings-btn-primary"
+																				data-testid={`local-bridge-managed-start-${m.id}`}
+																				disabled={
+																					managedBusy ||
+																					isBusyPhase ||
+																					!fitsSelectedGpu
+																				}
+																				onClick={() =>
+																					void handleStartManagedModel(m.id)
+																				}
+																			>
+																				{m.installed
+																					? t("localBridge.managedStart")
+																					: t("localBridge.managedDownloadStart")}
+																			</button>
+																			{canDeleteModel && (
+																				<button
+																					type="button"
+																					className="settings-btn-secondary"
+																					data-testid={`local-bridge-managed-delete-${m.id}`}
+																					disabled={
+																						managedBusy ||
+																						managedStopping ||
+																						managedDeletingModelId !== null
+																					}
+																					onClick={() =>
+																						void handleDeleteManagedModel(m)
+																					}
+																				>
+																					{isDeletingThisModel
+																						? t("localBridge.managedDeleting")
+																						: t("localBridge.managedDelete")}
+																				</button>
+																			)}
+																		</>
+																	)}
+																</div>
+															</div>
+														);
+													})}
+												</div>
+											</>
+										);
+									})()}
+								</div>
+							)}
+
+						{(!paired || !hardware) && !showManagedPrimary && (
+							<div
+								className="settings-field"
+								data-testid="local-bridge-tts-cost-note"
+								style={{ fontSize: scaledFontSize(15), opacity: 0.85 }}
+							>
+								{t("localBridge.ttsCostNote")}
 							</div>
 						)}
 
-						<div className="settings-toggle-row" style={{ fontSize: "12px" }}>
-							<label htmlFor="local-bridge-voice-toggle">
-								{t("localBridge.voiceToggleLabel")}{" "}
-								<span style={{ opacity: 0.75 }}>
-									(
-									{hardware.voiceEngine.ttsReady
-										? t("localBridge.voiceRunning")
-										: t("localBridge.voiceStopped")}
-									)
-								</span>
-							</label>
-							<input
-								id="local-bridge-voice-toggle"
-								type="checkbox"
-								data-testid="local-bridge-voice-toggle"
-								checked={config.useLocalBridgeVoice === true}
-								onChange={(e) =>
-									updateConfig({ useLocalBridgeVoice: e.target.checked })
-								}
-							/>
-						</div>
-					</div>
-				)}
+						{((paired && hardware) || showManagedPrimary) && (
+							<details
+								className="naia-bridge-advanced"
+								data-testid="local-bridge-hardware-panel"
+								open={!managedSupported}
+							>
+								<summary>{t("localBridge.managedAdvancedSummary")}</summary>
+								<div
+									style={{
+										marginTop: "10px",
+										display: "flex",
+										flexDirection: "column",
+										gap: "10px",
+									}}
+								>
+									{showManagedPrimary && brainSubMode === "managed" && (
+										<>
+											{legacyBrainControls}
+											<div>
+												<button
+													type="button"
+													className="settings-btn-secondary"
+													data-testid="local-bridge-managed-refresh-btn"
+													disabled={managedBusy}
+													onClick={() => void handleRefreshManagedCatalog()}
+												>
+													{t("localBridge.managedCatalogRefresh")}
+												</button>
+											</div>
+										</>
+									)}
 
-				{viewMode !== "brain-only" && (
-					<div className="settings-field settings-toggle-row">
-						<label htmlFor="local-bridge-enable-toggle">
-							{t("localBridge.enableToggleLabel")}
-						</label>
-						<input
-							id="local-bridge-enable-toggle"
-							type="checkbox"
-							data-testid="local-bridge-enable-toggle"
-							checked={enabled}
-							onChange={(e) => handleToggleEngine(e.target.checked)}
-						/>
+									{hardware && (
+										<>
+											<div
+												style={{
+													fontWeight: 600,
+													fontSize: scaledFontSize(15),
+												}}
+											>
+												{t("localBridge.gpuHeader", {
+													count: hardware.gpuCount,
+												})}
+											</div>
+											{hardware.gpus.length > 0 ? (
+												<ul
+													style={{
+														margin: 0,
+														paddingLeft: "18px",
+														fontSize: scaledFontSize(15),
+														lineHeight: 1.5,
+													}}
+													data-testid="local-bridge-gpu-list"
+												>
+													{hardware.gpus.map((gpu) => (
+														<li key={gpu.index}>
+															{t("localBridge.gpuItem", {
+																index: gpu.index,
+																name: gpu.name,
+																freeGb: (gpu.memoryFreeMb / 1024).toFixed(1),
+																totalGb: (gpu.memoryTotalMb / 1024).toFixed(1),
+															})}
+														</li>
+													))}
+												</ul>
+											) : (
+												<div
+													style={{ fontSize: scaledFontSize(15), opacity: 0.75 }}
+												>
+													{t("localBridge.noGpu")}
+												</div>
+											)}
+
+											{hardware.gpus.length >= 2 && (
+												<div
+													style={{
+														display: "grid",
+														gridTemplateColumns: "1fr 1fr",
+														gap: "8px",
+													}}
+													data-testid="local-bridge-multi-gpu-selects"
+												>
+													<label style={{ fontSize: scaledFontSize(15) }}>
+														{t("localBridge.llmGpuLabel")}
+														<select
+															data-testid="local-bridge-llm-gpu-select"
+															value={
+																config.llmGpuIndex !== undefined
+																	? String(config.llmGpuIndex)
+																	: ""
+															}
+															onChange={(e) => {
+																const nextGpuIndex =
+																	e.target.value === ""
+																		? undefined
+																		: Number(e.target.value);
+																handleLlmGpuIndexChange(nextGpuIndex);
+															}}
+														>
+															<option value="">
+																{t("localBridge.autoOption")}
+															</option>
+															{hardware.gpus.map((g) => (
+																<option key={g.index} value={String(g.index)}>
+																	GPU {g.index} ({g.name})
+																</option>
+															))}
+														</select>
+													</label>
+													<label style={{ fontSize: scaledFontSize(15) }}>
+														{t("localBridge.voiceGpuLabel")}
+														<select
+															data-testid="local-bridge-voice-gpu-select"
+															value={
+																config.voiceGpuIndex !== undefined
+																	? String(config.voiceGpuIndex)
+																	: ""
+															}
+															onChange={(e) =>
+																updateConfig({
+																	voiceGpuIndex:
+																		e.target.value === ""
+																			? undefined
+																			: Number(e.target.value),
+																})
+															}
+														>
+															<option value="">
+																{t("localBridge.autoOption")}
+															</option>
+															{hardware.gpus.map((g) => (
+																<option key={g.index} value={String(g.index)}>
+																	GPU {g.index} ({g.name})
+																</option>
+															))}
+														</select>
+													</label>
+												</div>
+											)}
+
+											<div
+												className="settings-toggle-row"
+												style={{ fontSize: scaledFontSize(15) }}
+											>
+												<label htmlFor="local-bridge-voice-toggle">
+													{t("localBridge.voiceToggleLabel")}{" "}
+													<span style={{ opacity: 0.75 }}>
+														(
+														{hardware.voiceEngine.ttsReady
+															? t("localBridge.voiceRunning")
+															: t("localBridge.voiceStopped")}
+														)
+													</span>
+												</label>
+												<input
+													id="local-bridge-voice-toggle"
+													type="checkbox"
+													data-ui-control="switch"
+													data-testid="local-bridge-voice-toggle"
+													checked={config.useLocalBridgeVoice === true}
+													onChange={(e) =>
+														updateConfig({
+															useLocalBridgeVoice: e.target.checked,
+														})
+													}
+												/>
+											</div>
+										</>
+									)}
+									<div
+										data-testid="local-bridge-tts-cost-note"
+										style={{ fontSize: scaledFontSize(13), opacity: 0.75 }}
+									>
+										{t("localBridge.ttsCostNote")}
+									</div>
+									{paired && !showConnectionSteps && (
+										<div>
+											<button
+												type="button"
+												className="settings-btn-secondary"
+												data-testid="local-bridge-brain-revoke-btn"
+												disabled={busy}
+												onClick={() => void handleRevoke()}
+											>
+												{t("localBridge.revokeButton")}
+											</button>
+										</div>
+									)}
+								</div>
+							</details>
+						)}
+
+						{viewMode !== "brain-only" && (
+							<div className="settings-field settings-toggle-row">
+								<label htmlFor="local-bridge-enable-toggle">
+									{t("localBridge.enableToggleLabel")}
+								</label>
+								<input
+									id="local-bridge-enable-toggle"
+									type="checkbox"
+									data-ui-control="switch"
+									data-testid="local-bridge-enable-toggle"
+									checked={enabled}
+									onChange={(e) => handleToggleEngine(e.target.checked)}
+								/>
+							</div>
+						)}
 					</div>
-				)}
-			</div>
-			)}
+				);
+			})()}
 		</section>
 	);
 }

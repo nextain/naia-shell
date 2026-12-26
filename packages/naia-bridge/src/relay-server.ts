@@ -6,6 +6,8 @@ import {
 	DEFAULT_BRIDGE_SIGNATURE_ALG,
 	deriveBridgeIdFromPublicKey,
 	hashPairingCode,
+	isP2pSignalingFrame,
+	MAX_P2P_SIGNALING_BYTES,
 	MAX_RELAY_FRAME_BYTES,
 	type PairingCodeHashAlg,
 	parseRelayFrame,
@@ -13,8 +15,13 @@ import {
 	validateBridgeId,
 	verifyBridgeChallengeSignature,
 } from "./relay-protocol.js";
-import { validateOriginHeader } from "./security.js";
+import {
+	applyCorsPnaHeaders,
+	isLoopbackBindHost,
+	validateOriginHeader,
+} from "./security.js";
 import { AccountMasterLeaseManager, type MasterEpochStore } from "./master-lease.js";
+import { AccountMasterRegistry } from "./account-master-registry.js";
 
 const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -33,6 +40,14 @@ const DEFAULT_MAX_CLIENTS_PER_BRIDGE = 8;
 const DEFAULT_TRUST_PROXY_CIDRS = ["127.0.0.1/32", "::1/128"];
 const DEFAULT_PING_INTERVAL_MS = 30_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+const DEFAULT_SIGNALING_RATE_LIMIT_WINDOW_MS = 10_000;
+const DEFAULT_SIGNALING_RATE_LIMIT_MAX_FRAMES = 60;
+const MAX_ACCOUNT_API_BODY_BYTES = 16 * 1024;
+const SAFE_HOST_HEADER_RE = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?$/;
+
+export interface VerifiedAccountRequest {
+	accountId: string;
+}
 
 export interface RelayServerOptions {
 	masterLeaseManager?: AccountMasterLeaseManager;
@@ -40,6 +55,11 @@ export interface RelayServerOptions {
 	masterEpochStore?: MasterEpochStore;
 	verifyTakeoverProof?: (request: { accountId: string; bridgeId: string; role: string; takeover?: boolean; takeoverProof?: string; lastEpoch?: number; heartbeatSeq?: number }) => boolean;
 	nowMonoMs?: () => number;
+	verifyAccountRequest?: (
+		req: IncomingMessage,
+	) => Promise<VerifiedAccountRequest | null> | VerifiedAccountRequest | null;
+	publicRelayUrl?: string;
+	accountRegistry?: AccountMasterRegistry;
 	host?: string;
 	port?: number;
 	extraAllowedOrigins?: string[];
@@ -52,7 +72,16 @@ export interface RelayServerOptions {
 	trustProxyCidrs?: string[];
 	pingIntervalMs?: number;
 	idleTimeoutMs?: number;
+	signalingRateLimitWindowMs?: number;
+	signalingRateLimitMaxFrames?: number;
+	maxSignalingFrameBytes?: number;
 	now?: () => number;
+}
+
+export interface RelayServerMetrics {
+	signalingFramesForwarded: number;
+	signalingFramesRejected: number;
+	dataRelayBytes: number;
 }
 
 export interface RelayServerHandle {
@@ -60,9 +89,93 @@ export interface RelayServerHandle {
 	host: string;
 	port: number;
 	url: string;
+	accountRegistry: AccountMasterRegistry;
 	activeBridgeCount: () => number;
 	activeClientCount: () => number;
+	getMetrics: () => RelayServerMetrics;
 	close: () => Promise<void>;
+}
+
+function isLoopbackHostHeader(hostHeader: string): boolean {
+	const lower = hostHeader.trim().toLowerCase();
+	if (lower.startsWith("[::1]")) {
+		return lower === "[::1]" || lower.startsWith("[::1]:");
+	}
+	const colonIdx = lower.lastIndexOf(":");
+	const hostname = colonIdx >= 0 ? lower.slice(0, colonIdx) : lower;
+	return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+}
+
+function readBoundedJsonBody(
+	req: IncomingMessage,
+	maxBytes = MAX_ACCOUNT_API_BODY_BYTES,
+): Promise<
+	| { ok: true; body: Record<string, unknown> }
+	| { ok: false; status: 400 | 413; code: string; message: string }
+> {
+	return new Promise((resolve) => {
+		const chunks: Buffer[] = [];
+		let totalBytes = 0;
+		let settled = false;
+		const finish = (
+			result:
+				| { ok: true; body: Record<string, unknown> }
+				| { ok: false; status: 400 | 413; code: string; message: string },
+		) => {
+			if (settled) return;
+			settled = true;
+			resolve(result);
+		};
+		req.on("data", (chunk: Buffer) => {
+			if (settled) return;
+			totalBytes += chunk.byteLength;
+			if (totalBytes > maxBytes) {
+				req.resume();
+				finish({
+					ok: false,
+					status: 413,
+					code: "payload_too_large",
+					message: `Request body exceeds ${maxBytes} bytes`,
+				});
+				return;
+			}
+			chunks.push(chunk);
+		});
+		req.on("end", () => {
+			if (settled) return;
+			const raw = Buffer.concat(chunks, totalBytes).toString("utf8");
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(raw);
+			} catch {
+				finish({
+					ok: false,
+					status: 400,
+					code: "invalid_json",
+					message: "Request body must be valid JSON",
+				});
+				return;
+			}
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				finish({
+					ok: false,
+					status: 400,
+					code: "invalid_json",
+					message: "Request body must be a JSON object",
+				});
+				return;
+			}
+			finish({ ok: true, body: parsed as Record<string, unknown> });
+		});
+		req.on("error", () => {
+			finish({
+				ok: false,
+				status: 400,
+				code: "invalid_request",
+				message: "Failed to read request body",
+			});
+		});
+	});
 }
 
 function normalizeIp(raw: string | undefined): string {
@@ -378,9 +491,11 @@ interface BridgePairSecurityState {
 interface ClientEntry {
 	clientId: string;
 	bridgeId: string;
+	accountId?: string;
 	clientIp: string;
 	conn: WsConnection;
 	requestIds: Set<string>;
+	p2pSessionKeys: Set<string>;
 }
 
 interface PendingRequestRoute {
@@ -420,8 +535,83 @@ export async function createRelayServer(
 	const trustProxyCidrs = options.trustProxyCidrs ?? DEFAULT_TRUST_PROXY_CIDRS;
 	const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
 	const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+	const signalingRateLimitWindowMs =
+		options.signalingRateLimitWindowMs ?? DEFAULT_SIGNALING_RATE_LIMIT_WINDOW_MS;
+	const signalingRateLimitMaxFrames =
+		options.signalingRateLimitMaxFrames ?? DEFAULT_SIGNALING_RATE_LIMIT_MAX_FRAMES;
+	const maxSignalingFrameBytes = Math.min(
+		options.maxSignalingFrameBytes ?? MAX_P2P_SIGNALING_BYTES,
+		MAX_P2P_SIGNALING_BYTES,
+	);
 	const nowFn = options.now ?? (() => Date.now());
 	const leaseManager = options.masterLeaseManager ?? new AccountMasterLeaseManager({ nowMonoMs: options.nowMonoMs, leaseTtlMs: options.masterLeaseTtlMs, epochStore: options.masterEpochStore, verifyTakeoverProof: options.verifyTakeoverProof });
+	const accountRegistry = options.accountRegistry ?? new AccountMasterRegistry({ now: nowFn });
+	const configuredPublicRelayUrl =
+		typeof options.publicRelayUrl === "string" && options.publicRelayUrl.trim().length > 0
+			? options.publicRelayUrl.trim().replace(/\/+$/, "")
+			: undefined;
+	let actualPort = requestedPort;
+	const formattedHost = bindHost.includes(":") ? `[${bindHost}]` : bindHost;
+
+	function resolvePublicRelayUrl(req: IncomingMessage): string {
+		if (configuredPublicRelayUrl) {
+			return configuredPublicRelayUrl;
+		}
+		const rawHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+		if (rawHost && SAFE_HOST_HEADER_RE.test(rawHost)) {
+			const scheme = isLoopbackHostHeader(rawHost) ? "ws" : "wss";
+			return `${scheme}://${rawHost}`;
+		}
+		const fallbackScheme = isLoopbackBindHost(bindHost) ? "ws" : "wss";
+		return `${fallbackScheme}://${formattedHost}:${actualPort}`;
+	}
+
+	function sendJsonResponse(
+		res: http.ServerResponse,
+		statusCode: number,
+		payload: unknown,
+	): void {
+		res.writeHead(statusCode, {
+			"Content-Type": "application/json; charset=utf-8",
+			"Cache-Control": "no-store",
+		});
+		res.end(JSON.stringify(payload));
+	}
+
+	async function authenticateAccountRequest(
+		req: IncomingMessage,
+		res: http.ServerResponse,
+	): Promise<string | null> {
+		if (!options.verifyAccountRequest) {
+			sendJsonResponse(res, 401, {
+				error: "unauthorized",
+				message: "Account authentication is not configured",
+			});
+			return null;
+		}
+		try {
+			const verified = await options.verifyAccountRequest(req);
+			if (
+				!verified ||
+				typeof verified.accountId !== "string" ||
+				verified.accountId.trim().length === 0 ||
+				verified.accountId.length > 128
+			) {
+				sendJsonResponse(res, 401, {
+					error: "unauthorized",
+					message: "Unauthorized",
+				});
+				return null;
+			}
+			return verified.accountId;
+		} catch {
+			sendJsonResponse(res, 401, {
+				error: "unauthorized",
+				message: "Unauthorized",
+			});
+			return null;
+		}
+	}
 
 	// Ephemeral in-memory routing and security tables only (zero disk persistence)
 	const bridges = new Map<string, BridgeEntry>();
@@ -431,7 +621,29 @@ export async function createRelayServer(
 	const consumedNonces = new Map<string, number>(); // nonce -> expiresAt
 	const clients = new Map<string, ClientEntry>();
 	const requestToClient = new Map<string, PendingRequestRoute>();
+	const p2pSessionToClient = new Map<string, string>(); // `${bridgeId}:${sessionId}` -> clientId
 	const allConnections = new Set<WsConnection>();
+	const metrics: RelayServerMetrics = {
+		signalingFramesForwarded: 0,
+		signalingFramesRejected: 0,
+		dataRelayBytes: 0,
+	};
+
+	function checkSignalingRateLimit(
+		timestamps: number[],
+		now: number,
+	): { allowed: true } | { allowed: false; retryAfterMs: number } {
+		const cutoff = now - signalingRateLimitWindowMs;
+		while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+			timestamps.shift();
+		}
+		if (timestamps.length >= signalingRateLimitMaxFrames) {
+			const retryAfterMs = Math.max(1, timestamps[0] + signalingRateLimitWindowMs - now);
+			return { allowed: false, retryAfterMs };
+		}
+		timestamps.push(now);
+		return { allowed: true };
+	}
 
 	function pruneConsumedNonces(now: number): void {
 		for (const [nonce, exp] of consumedNonces.entries()) {
@@ -469,16 +681,189 @@ export async function createRelayServer(
 	}
 
 	const server = http.createServer((req, res) => {
-		if (req.method === "GET" && (req.url === "/health" || req.url === "/relay/health")) {
+		const rawUrl = req.url ?? "/";
+		let pathname = "/";
+		try {
+			pathname = new URL(rawUrl, "http://localhost").pathname;
+		} catch {
+			sendJsonResponse(res, 400, { error: "bad_request" });
+			return;
+		}
+
+		if (req.method === "GET" && (pathname === "/health" || pathname === "/relay/health")) {
 			res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
 			res.end(
 				JSON.stringify({
 					ok: true,
 					service: "naia-relay",
+					metrics: {
+						signalingFramesForwarded: metrics.signalingFramesForwarded,
+						dataRelayBytes: metrics.dataRelayBytes,
+					},
 				}),
 			);
 			return;
 		}
+
+		const isAccountEndpoint =
+			pathname === "/v1/account/master-bridge" ||
+			pathname === "/v1/account/bridges" ||
+			pathname === "/v1/account/master-bridge/promote";
+
+		if (isAccountEndpoint) {
+			const originCheck = validateOriginHeader(req.headers.origin, extraAllowedOrigins);
+			if (!originCheck.allowed) {
+				sendJsonResponse(res, 403, { error: "forbidden_origin" });
+				return;
+			}
+			applyCorsPnaHeaders(res, originCheck.origin);
+
+			if (req.method === "OPTIONS") {
+				res.writeHead(204);
+				res.end();
+				return;
+			}
+
+			void (async () => {
+				try {
+					if (pathname === "/v1/account/master-bridge") {
+						if (req.method !== "GET") {
+							sendJsonResponse(res, 405, { error: "method_not_allowed" });
+							return;
+						}
+						const accountId = await authenticateAccountRequest(req, res);
+						if (!accountId) return;
+						const snapshot = accountRegistry.getAccountMasterSnapshot(
+							accountId,
+							leaseManager,
+							resolvePublicRelayUrl(req),
+						);
+						sendJsonResponse(res, 200, snapshot);
+						return;
+					}
+
+					if (pathname === "/v1/account/bridges") {
+						if (req.method !== "GET") {
+							sendJsonResponse(res, 405, { error: "method_not_allowed" });
+							return;
+						}
+						const accountId = await authenticateAccountRequest(req, res);
+						if (!accountId) return;
+						const snapshot = accountRegistry.getAccountMasterSnapshot(
+							accountId,
+							leaseManager,
+							resolvePublicRelayUrl(req),
+						);
+						sendJsonResponse(res, 200, {
+							accountId: snapshot.accountId,
+							bridges: snapshot.bridges,
+						});
+						return;
+					}
+
+					if (pathname === "/v1/account/master-bridge/promote") {
+						if (req.method !== "POST") {
+							sendJsonResponse(res, 405, { error: "method_not_allowed" });
+							return;
+						}
+						const accountId = await authenticateAccountRequest(req, res);
+						if (!accountId) return;
+
+						const parsedBody = await readBoundedJsonBody(req);
+						if (!parsedBody.ok) {
+							sendJsonResponse(res, parsedBody.status, {
+								error: parsedBody.code,
+								message: parsedBody.message,
+							});
+							return;
+						}
+
+						const targetBridgeId = parsedBody.body.bridgeId;
+						if (!validateBridgeId(targetBridgeId)) {
+							sendJsonResponse(res, 400, {
+								error: "invalid_bridge_id",
+								message: "A valid bridgeId is required",
+							});
+							return;
+						}
+
+						const relayUrl = resolvePublicRelayUrl(req);
+						const promoted = accountRegistry.promoteBridge({
+							accountId,
+							bridgeId: targetBridgeId,
+							leaseManager,
+							relayUrl,
+						});
+						if (!promoted.ok) {
+							sendJsonResponse(res, promoted.status, {
+								error: promoted.code,
+								message: promoted.message,
+							});
+							return;
+						}
+
+						// 1. Immediately fence the previous master over live WS if connected.
+						if (
+							promoted.fencedFrame &&
+							promoted.previousBridgeId &&
+							promoted.previousBridgeId !== targetBridgeId
+						) {
+							const prevEntry = bridges.get(promoted.previousBridgeId);
+							if (prevEntry && prevEntry.accountId === accountId) {
+								prevEntry.role = "standby";
+								prevEntry.masterEpoch = promoted.masterEpoch;
+								if (prevEntry.conn.isOpen()) {
+									prevEntry.conn.sendJson(promoted.fencedFrame);
+								}
+							}
+						}
+
+						// 2. Deliver master registration grant to the newly promoted bridge over live WS.
+						const promotedEntry = bridges.get(targetBridgeId);
+						if (promotedEntry && promotedEntry.accountId === accountId) {
+							promotedEntry.role = "master";
+							promotedEntry.masterEpoch = promoted.masterEpoch;
+							if (promotedEntry.conn.isOpen()) {
+								promotedEntry.conn.sendJson({
+									...promoted.registeredFrame,
+									bridgeId: targetBridgeId,
+									sessionId: promotedEntry.sessionId,
+									accountId,
+									type: "bridge_registered",
+								});
+							}
+						}
+
+						// 3. Broadcast master_changed to all connected bridges and clients of this account.
+						for (const bridgeEntry of bridges.values()) {
+							if (bridgeEntry.accountId === accountId && bridgeEntry.conn.isOpen()) {
+								bridgeEntry.conn.sendJson(promoted.changedFrame);
+							}
+						}
+						for (const clientEntry of clients.values()) {
+							const clientAccount =
+								clientEntry.accountId ??
+								bridges.get(clientEntry.bridgeId)?.accountId ??
+								accountRegistry.getAccountIdForBridge(clientEntry.bridgeId);
+							if (clientAccount === accountId && clientEntry.conn.isOpen()) {
+								clientEntry.conn.sendJson(promoted.changedFrame);
+							}
+						}
+
+						sendJsonResponse(res, 200, {
+							ok: true,
+							...promoted.snapshot,
+						});
+					}
+				} catch {
+					if (!res.headersSent) {
+						sendJsonResponse(res, 500, { error: "internal_error" });
+					}
+				}
+			})();
+			return;
+		}
+
 		res.writeHead(426, { "Content-Type": "application/json; charset=utf-8" });
 		res.end(JSON.stringify({ error: "upgrade_required" }));
 	});
@@ -558,6 +943,7 @@ export async function createRelayServer(
 		const challengeNonce = crypto.randomBytes(32).toString("hex");
 		const challengeTs = nowFn();
 		let challengeUsed = false;
+		const signalingTimestamps: number[] = [];
 
 		const entry: BridgeEntry = {
 			bridgeId,
@@ -579,6 +965,9 @@ export async function createRelayServer(
 						if (parsed.code === "frame_too_large") {
 							conn.close(1009, "Message too big");
 							return;
+						}
+						if (parsed.code === "signaling_frame_too_large") {
+							metrics.signalingFramesRejected += 1;
 						}
 						conn.sendJson({
 							type: "chat_error",
@@ -718,7 +1107,62 @@ export async function createRelayServer(
 							return;
 						}
 
-						const reg = frame.accountId === undefined ? undefined : leaseManager.register({ accountId: frame.accountId, bridgeId, role: frame.role ?? "master", takeover: frame.takeover, takeoverProof: frame.takeoverProof, lastEpoch: frame.lastEpoch, heartbeatSeq: frame.heartbeatSeq });
+						let reg: ReturnType<AccountMasterLeaseManager["register"]> | undefined;
+						if (frame.accountId !== undefined) {
+							const useAutoStandby =
+								frame.role === "auto" ||
+								frame.role === undefined ||
+								frame.autoRole === true ||
+								frame.autoStandbyOnConflict === true;
+							if (frame.role === "standby") {
+								const regOutcome = accountRegistry.registerBridge({
+									accountId: frame.accountId,
+									bridgeId,
+									deviceName: frame.deviceName,
+									platform: frame.platform,
+									localUrls: frame.localUrls,
+									requestedRole: "standby",
+									heartbeatSeq: frame.heartbeatSeq,
+									leaseManager,
+								});
+								reg = regOutcome.leaseResult;
+							} else if (useAutoStandby) {
+								const regOutcome = accountRegistry.registerBridge({
+									accountId: frame.accountId,
+									bridgeId,
+									deviceName: frame.deviceName,
+									platform: frame.platform,
+									localUrls: frame.localUrls,
+									requestedRole: "auto",
+									takeover: frame.takeover,
+									takeoverProof: frame.takeoverProof,
+									lastEpoch: frame.lastEpoch,
+									heartbeatSeq: frame.heartbeatSeq,
+									leaseManager,
+								});
+								reg = regOutcome.leaseResult;
+							} else {
+								reg = leaseManager.register({
+									accountId: frame.accountId,
+									bridgeId,
+									role: frame.role ?? "master",
+									takeover: frame.takeover,
+									takeoverProof: frame.takeoverProof,
+									lastEpoch: frame.lastEpoch,
+									heartbeatSeq: frame.heartbeatSeq,
+								});
+								if (reg.ok) {
+									accountRegistry.recordRegisteredBridge({
+										accountId: frame.accountId,
+										bridgeId,
+										deviceName: frame.deviceName,
+										platform: frame.platform,
+										localUrls: frame.localUrls,
+										role: reg.registeredFrame.role,
+									});
+								}
+							}
+						}
 						if (reg && !reg.ok) {
 							if ("fenced" in reg && reg.fenced) conn.sendJson(reg.fenced);
 							else conn.sendJson({ type: "chat_error", requestId: "register", code: reg.code, message: reg.code });
@@ -780,12 +1224,23 @@ export async function createRelayServer(
 						if (frame.bridgeId !== bridgeId || !entry.accountId || frame.accountId !== entry.accountId) { conn.close(1008, "lease_identity_mismatch"); return; }
 						if (frame.type === "master_heartbeat") {
 							const result = leaseManager.heartbeat(frame);
-							if (result.ok) conn.sendJson(result.ack);
-							else { conn.sendJson(result.fenced); conn.close(1008, "stale_master_epoch"); }
+							if (result.ok) {
+								accountRegistry.touchBridge(entry.accountId, bridgeId, "master");
+								conn.sendJson(result.ack);
+							} else {
+								conn.sendJson(result.fenced);
+								conn.close(1008, "stale_master_epoch");
+							}
 						} else {
 							const result = leaseManager.release(frame);
-							if (result.ok) { entry.masterEpoch = undefined; conn.sendJson(result.ack); }
-							else conn.sendJson({ type: "chat_error", requestId: "release", code: "stale_master_epoch", message: "stale_master_epoch" });
+							if (result.ok) {
+								entry.role = "standby";
+								entry.masterEpoch = undefined;
+								accountRegistry.touchBridge(entry.accountId, bridgeId, "standby");
+								conn.sendJson(result.ack);
+							} else {
+								conn.sendJson({ type: "chat_error", requestId: "release", code: "stale_master_epoch", message: "stale_master_epoch" });
+							}
 						}
 						return;
 					}
@@ -813,6 +1268,87 @@ export async function createRelayServer(
 						return;
 					}
 
+					if (isP2pSignalingFrame(frame)) {
+						const rawBytes = Buffer.byteLength(raw, "utf8");
+						if (rawBytes > maxSignalingFrameBytes) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "signaling_frame_too_large",
+								message: `P2P signaling frame exceeds maximum size of ${maxSignalingFrameBytes} bytes`,
+							});
+							return;
+						}
+
+						const rl = checkSignalingRateLimit(signalingTimestamps, nowFn());
+						if (!rl.allowed) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "signaling_rate_limited",
+								message: `Signaling rate limit exceeded (max ${signalingRateLimitMaxFrames} frames per ${signalingRateLimitWindowMs}ms)`,
+								retryable: true,
+							});
+							return;
+						}
+
+						if (frame.bridgeId !== bridgeId) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "cross_bridge_forbidden",
+								message: "Signaling frame bridgeId does not match registered bridge",
+							});
+							return;
+						}
+
+						if (frame.type === "p2p_candidates" && frame.publicKey !== entry.publicKey) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "public_key_mismatch",
+								message: "p2p_candidates publicKey does not match authenticated bridge identity",
+							});
+							return;
+						}
+
+						const isClientEligible = (client: ClientEntry): boolean =>
+							client.bridgeId === bridgeId &&
+							client.conn.isOpen() &&
+							(entry.accountId === undefined ||
+								client.accountId === undefined ||
+								client.accountId === entry.accountId);
+
+						const sessionKey = `${bridgeId}:${frame.sessionId}`;
+						const boundClientId = p2pSessionToClient.get(sessionKey);
+						if (boundClientId) {
+							const targetClient = clients.get(boundClientId);
+							if (targetClient && isClientEligible(targetClient)) {
+								targetClient.conn.sendJson(frame);
+								metrics.signalingFramesForwarded += 1;
+							}
+							if (frame.type === "p2p_close") {
+								p2pSessionToClient.delete(sessionKey);
+								targetClient?.p2pSessionKeys.delete(sessionKey);
+							}
+							return;
+						}
+
+						if (frame.type === "p2p_candidates") {
+							for (const client of clients.values()) {
+								if (isClientEligible(client)) {
+									client.conn.sendJson(frame);
+									metrics.signalingFramesForwarded += 1;
+								}
+							}
+						}
+						return;
+					}
+
 					if (
 						frame.type === "chat_delta" ||
 						frame.type === "chat_done" ||
@@ -823,6 +1359,9 @@ export async function createRelayServer(
 						const client = clients.get(route.clientId);
 						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
 							client.conn.sendJson(frame);
+							if (frame.type !== "chat_error") {
+								metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
+							}
 						}
 						if (frame.type === "chat_done" || frame.type === "chat_error") {
 							requestToClient.delete(frame.requestId);
@@ -837,6 +1376,7 @@ export async function createRelayServer(
 						const client = clients.get(route.clientId);
 						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
 							client.conn.sendJson(frame);
+							metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
 						}
 						if (frame.bodyEncoding !== "chunked") {
 							requestToClient.delete(frame.requestId);
@@ -851,6 +1391,7 @@ export async function createRelayServer(
 						const client = clients.get(route.clientId);
 						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
 							client.conn.sendJson(frame);
+							metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
 						}
 						if (frame.eof === true || frame.chunk_index === frame.chunk_total - 1) {
 							requestToClient.delete(frame.requestId);
@@ -865,6 +1406,7 @@ export async function createRelayServer(
 						const client = clients.get(route.clientId);
 						if (client && client.bridgeId === bridgeId && client.conn.isOpen()) {
 							client.conn.sendJson(frame);
+							metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
 						}
 						if (frame.event === "done" || frame.event === "error") {
 							requestToClient.delete(frame.requestId);
@@ -877,6 +1419,9 @@ export async function createRelayServer(
 					const current = bridges.get(bridgeId);
 					if (current && current.conn === conn) {
 						bridges.delete(bridgeId);
+						if (current.accountId) {
+							accountRegistry.markOffline(current.accountId, bridgeId);
+						}
 						// Notify clients with pending requests for this bridge
 						for (const client of clients.values()) {
 							if (client.bridgeId !== bridgeId) continue;
@@ -901,6 +1446,16 @@ export async function createRelayServer(
 								}
 							}
 							client.requestIds.clear();
+							for (const sk of client.p2pSessionKeys) {
+								p2pSessionToClient.delete(sk);
+							}
+							client.p2pSessionKeys.clear();
+						}
+						const prefix = `${bridgeId}:`;
+						for (const key of p2pSessionToClient.keys()) {
+							if (key.startsWith(prefix)) {
+								p2pSessionToClient.delete(key);
+							}
 						}
 					}
 				},
@@ -927,12 +1482,14 @@ export async function createRelayServer(
 		head: Buffer,
 	): void {
 		const clientId = crypto.randomUUID();
+		const signalingTimestamps: number[] = [];
 		const entry: ClientEntry = {
 			clientId,
 			bridgeId,
 			clientIp,
 			conn: null as unknown as WsConnection,
 			requestIds: new Set<string>(),
+			p2pSessionKeys: new Set<string>(),
 		};
 
 		const conn = new WsConnection(
@@ -945,6 +1502,9 @@ export async function createRelayServer(
 						if (parsed.code === "frame_too_large") {
 							conn.close(1009, "Message too big");
 							return;
+						}
+						if (parsed.code === "signaling_frame_too_large") {
+							metrics.signalingFramesRejected += 1;
 						}
 						conn.sendJson({
 							type: "chat_error",
@@ -995,6 +1555,103 @@ export async function createRelayServer(
 								code: "bridge_offline",
 								message: "Bridge is offline",
 							});
+						} else if (isP2pSignalingFrame(frame)) {
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "bridge_offline",
+								message: "Bridge is offline",
+							});
+						}
+						return;
+					}
+
+					if (isP2pSignalingFrame(frame)) {
+						const rawBytes = Buffer.byteLength(raw, "utf8");
+						if (rawBytes > maxSignalingFrameBytes) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "signaling_frame_too_large",
+								message: `P2P signaling frame exceeds maximum size of ${maxSignalingFrameBytes} bytes`,
+							});
+							return;
+						}
+
+						const rl = checkSignalingRateLimit(signalingTimestamps, nowFn());
+						if (!rl.allowed) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "signaling_rate_limited",
+								message: `Signaling rate limit exceeded (max ${signalingRateLimitMaxFrames} frames per ${signalingRateLimitWindowMs}ms)`,
+								retryable: true,
+							});
+							return;
+						}
+
+						if (frame.bridgeId !== bridgeId) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "cross_bridge_forbidden",
+								message: "Signaling frame bridgeId does not match connected bridge",
+							});
+							return;
+						}
+
+						if (
+							entry.accountId !== undefined &&
+							bridge.accountId !== undefined &&
+							entry.accountId !== bridge.accountId
+						) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "cross_account_forbidden",
+								message: "Cross-account signaling is forbidden",
+							});
+							return;
+						}
+
+						if (frame.type === "p2p_candidates") {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "invalid_signaling_direction",
+								message: "Clients cannot advertise p2p_candidates frames",
+							});
+							return;
+						}
+
+						const sessionKey = `${bridgeId}:${frame.sessionId}`;
+						const existingOwner = p2pSessionToClient.get(sessionKey);
+						if (existingOwner && existingOwner !== clientId) {
+							metrics.signalingFramesRejected += 1;
+							conn.sendJson({
+								type: "chat_error",
+								requestId: frame.sessionId,
+								code: "signaling_session_conflict",
+								message: "Signaling sessionId is owned by another client",
+							});
+							return;
+						}
+						if (!existingOwner && frame.type !== "p2p_close") {
+							p2pSessionToClient.set(sessionKey, clientId);
+							entry.p2pSessionKeys.add(sessionKey);
+						}
+
+						bridge.conn.sendJson(frame);
+						metrics.signalingFramesForwarded += 1;
+
+						if (frame.type === "p2p_close") {
+							p2pSessionToClient.delete(sessionKey);
+							entry.p2pSessionKeys.delete(sessionKey);
 						}
 						return;
 					}
@@ -1087,6 +1744,7 @@ export async function createRelayServer(
 						requestToClient.set(frame.requestId, { clientId, kind: "chat" });
 						entry.requestIds.add(frame.requestId);
 						bridge.conn.sendJson(frame);
+						metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
 						return;
 					}
 
@@ -1099,6 +1757,7 @@ export async function createRelayServer(
 						requestToClient.set(frame.requestId, { clientId, kind: "rpc" });
 						entry.requestIds.add(frame.requestId);
 						bridge.conn.sendJson(frame);
+						metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
 						return;
 					}
 
@@ -1118,6 +1777,7 @@ export async function createRelayServer(
 							return;
 						}
 						bridge.conn.sendJson(frame);
+						metrics.dataRelayBytes += Buffer.byteLength(raw, "utf8");
 						return;
 					}
 
@@ -1135,6 +1795,12 @@ export async function createRelayServer(
 						requestToClient.delete(reqId);
 					}
 					entry.requestIds.clear();
+					for (const sk of entry.p2pSessionKeys) {
+						if (p2pSessionToClient.get(sk) === clientId) {
+							p2pSessionToClient.delete(sk);
+						}
+					}
+					entry.p2pSessionKeys.clear();
 				},
 			},
 			head,
@@ -1167,6 +1833,7 @@ export async function createRelayServer(
 			return;
 		}
 
+		entry.accountId = bridge.accountId;
 		clients.set(clientId, entry);
 	}
 
@@ -1188,8 +1855,7 @@ export async function createRelayServer(
 	if (!addr || typeof addr === "string") {
 		throw new Error("Failed to resolve relay server address");
 	}
-	const actualPort = addr.port;
-	const formattedHost = bindHost.includes(":") ? `[${bindHost}]` : bindHost;
+	actualPort = addr.port;
 
 	const heartbeatIntervalMs =
 		pingIntervalMs > 0 ? pingIntervalMs : idleTimeoutMs > 0 ? idleTimeoutMs : 0;
@@ -1219,8 +1885,10 @@ export async function createRelayServer(
 		host: bindHost,
 		port: actualPort,
 		url: `ws://${formattedHost}:${actualPort}`,
+		accountRegistry,
 		activeBridgeCount: () => bridges.size,
 		activeClientCount: () => clients.size,
+		getMetrics: () => ({ ...metrics }),
 		close: async () => {
 			if (heartbeatTimer) {
 				clearInterval(heartbeatTimer);
@@ -1237,6 +1905,7 @@ export async function createRelayServer(
 			consumedNonces.clear();
 			clients.clear();
 			requestToClient.clear();
+			p2pSessionToClient.clear();
 			await new Promise<void>((resolve) => {
 				server.close(() => resolve());
 			});

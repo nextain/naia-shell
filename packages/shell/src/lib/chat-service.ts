@@ -91,7 +91,7 @@ async function listenMasWebEvent<T = unknown>(
 async function listenAgentResponse<T = string>(
 	cb: (event: { payload: T }) => void,
 ): Promise<() => void> {
-	if (usesBridgeChatCore()) {
+	if (isWebMode() || usesBridgeChatCore()) {
 		return listenMasWebEvent<T>("agent_response", cb);
 	}
 	return listen<T>("agent_response", cb);
@@ -977,6 +977,7 @@ async function sendAppSkillsMessage(
 	awaitAck: boolean,
 	timeoutMs: number,
 ): Promise<boolean> {
+	if (isWebMode() && getWebChatEngine() === "vivari-codex") return true;
 	if (!awaitAck || usesBridgeChatCore()) return safeSendToAgent(message, opName);
 
 	const requestId = `${opName}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

@@ -5,8 +5,8 @@
  * Run:
  *   pnpm exec vitest run src/lib/__tests__/ui-font-scale.test.ts
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	DEFAULT_UI_FONT_SCALE,
@@ -15,7 +15,9 @@ import {
 	UI_FONT_SCALE_IDS,
 	applyUiFontScale,
 	normalizeUiFontScale,
+	scaledFontRem,
 	scaledFontSize,
+	terminalFontSize,
 	uiFontScaleFactor,
 } from "../ui-font-scale";
 
@@ -49,6 +51,22 @@ describe("ui font scale values", () => {
 
 	it("builds inline font sizes from the same CSS variable", () => {
 		expect(scaledFontSize(13)).toBe("calc(13px * var(--ui-font-scale, 1))");
+		expect(scaledFontSize(13.5)).toBe(
+			"calc(13.5px * var(--ui-font-scale, 1))",
+		);
+	});
+
+	it("builds inline rem font sizes from the same CSS variable", () => {
+		expect(scaledFontRem(0.9)).toBe("calc(0.9rem * var(--ui-font-scale, 1))");
+	});
+
+	it("converts canvas font sizes to numbers from the applied scale", () => {
+		const root = document.createElement("div");
+		expect(terminalFontSize(13, root)).toBe(13);
+		applyUiFontScale("large", root);
+		expect(terminalFontSize(13, root)).toBe(16);
+		applyUiFontScale("xlarge", root);
+		expect(terminalFontSize(12, root)).toBe(18);
 	});
 });
 
@@ -104,10 +122,19 @@ describe("applyUiFontScale", () => {
  * 부모를 따라 한 번만 커지므로 허용한다.
  */
 describe("stylesheet font-size contract (FR-UI-FONT-SCALE.2)", () => {
+	// Lead-owned stylesheets (SettingsRedesign1219.css, AvatarCompanionControls.css)
+	// are deliberately NOT listed here — the screen-design worktree scales those.
 	const stylesheets = [
 		"src/styles/global.css",
+		"src/styles/web-controls.css",
+		"src/styles/hosted-tarot.css",
+		"src/styles/web-mode.css",
 		"src/apps/projects/projects.css",
 		"src/apps/slides/slides.css",
+		"src/apps/charcard/charcard.css",
+		"src/apps/cloud-drive-sync/cloud-drive-sync.css",
+		"src/apps/ax-dashboard/ax-dashboard.css",
+		"src/components/KioskDemoGate.css",
 	];
 
 	it.each(stylesheets)("%s scales every px/rem font-size", (path) => {
@@ -123,12 +150,38 @@ describe("stylesheet font-size contract (FR-UI-FONT-SCALE.2)", () => {
 		expect(unscaled).toEqual([]);
 	});
 
+	it("shares the minimum hit area and scales each touch type token once", () => {
+		const css = readFileSync(resolve(__dirname, "../../styles/touch-targets.css"), "utf8");
+		expect(css).toMatch(/--ui-hit:\s*44px;/);
+		for (const token of ["body", "control", "tab"]) {
+			const value = css.split("--ui-" + token + "-type:")[1]?.split(";")[0];
+			expect(value).toBeTruthy();
+			expect(value.match(/var\(--ui-font-scale/g)).toHaveLength(1);
+		}
+	});
+
 	it("defines the default scale on :root", () => {
 		const css = readFileSync(
 			resolve(__dirname, "../../..", "src/styles/global.css"),
 			"utf-8",
 		);
 		expect(css).toMatch(/:root\s*\{\s*--ui-font-scale:\s*1;/);
+	});
+
+	/**
+	 * 같은 선언에 변수를 두 번 곱하면 아주 크게(large) 에서 글자가 겹쳐진다.
+	 * em/% 자식은 부모를 따라 한 번만 커지므로 변수와 함께 쓰면 안 된다 —
+	 * 그런 덧곱 선언이 있으면 여기서 붉어진다.
+	 */
+	it.each(stylesheets)("%s never multiplies the variable twice", (path) => {
+		const css = readFileSync(resolve(__dirname, "../../..", path), "utf-8");
+		const declarations = [...css.matchAll(/font-size\s*:\s*([^;}]+)/g)].map(
+			(m) => m[1].trim(),
+		);
+		const doubled = declarations.filter(
+			(value) => value.split("var(--ui-font-scale").length - 1 > 1,
+		);
+		expect(doubled).toEqual([]);
 	});
 
 	/**
@@ -150,5 +203,51 @@ describe("stylesheet font-size contract (FR-UI-FONT-SCALE.2)", () => {
 		expect(`${path} min-depth ${min} end-depth ${depth}`).toBe(
 			`${path} min-depth 0 end-depth 0`,
 		);
+	});
+});
+
+/**
+ * 인라인 스타일의 절대 글자 크기(px/rem 숫자, 문자열 px/rem)는 배율 변수를
+ * 타야 한다. em/%/inherit/calc(var)/scaledFontSize/scaledFontRem 은
+ * 부모를 따라 한 번만 커지거나 이미 변수와 함께 움직이므로 허용한다.
+ * 리드 담당 파일(SettingsTab.tsx, BgmPlayer.tsx, AvatarCompanionControls.*,
+ * ChatHeaderOverflow.tsx, ThemePreviewArtwork.tsx, SettingsRedesign1219.css)은
+ * 화면개편 worktree 몫이라 검사에서 뺀다.
+ */
+describe("inline fontSize contract (FR-UI-FONT-SCALE.2)", () => {
+	const OWNED_TS = resolve(__dirname, "../../..", "src");
+	const SKIP_BASENAMES = new Set([
+		"SettingsTab.tsx",
+		"BgmPlayer.tsx",
+		"AvatarCompanionControls.tsx",
+		"ChatHeaderOverflow.tsx",
+		"ThemePreviewArtwork.tsx",
+	]);
+	const ABSOLUTE = /fontSize\s*:\s*(?:"\d+(?:\.\d+)?(?:px|rem)"|\d+(?:\.\d+)?(?![\w.(]))/;
+
+	function collectTsx(dir: string, out: string[]): void {
+		for (const entry of readdirSync(dir)) {
+			const full = join(dir, entry);
+			if (statSync(full).isDirectory()) {
+				if (entry === "__tests__") continue;
+				collectTsx(full, out);
+			} else if (entry.endsWith(".tsx") && !SKIP_BASENAMES.has(entry)) {
+				out.push(full);
+			}
+		}
+	}
+
+	it("no absolute inline fontSize outside helpers", () => {
+		const files: string[] = [];
+		collectTsx(OWNED_TS, files);
+		expect(files.length).toBeGreaterThan(0);
+		const violations: string[] = [];
+		for (const file of files) {
+			const lines = readFileSync(file, "utf-8").split("\n");
+			lines.forEach((line, index) => {
+				if (ABSOLUTE.test(line)) violations.push(`${file}:${index + 1}`);
+			});
+		}
+		expect(violations).toEqual([]);
 	});
 });

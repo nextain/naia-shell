@@ -167,7 +167,13 @@ export interface VivariTurnScreenContext {
 }
 
 const SENSITIVE_CONTEXT_KEY_RE =
-	/token|secret|apikey|api_key|password|authorization|cookie|credential/i;
+	/token|secret|apikey|api_key|password|authorization|cookie|credential|session_?id/i;
+const EDUCATIONAL_CONTEXT_KEY_ALLOWLIST = new Set([
+	"tokens",
+	"tokenCount",
+	"selectedToken",
+	"contextTokensPreview",
+]);
 
 function sanitizeContextValue(value: unknown, depth = 0): unknown {
 	if (depth > 4) return undefined;
@@ -186,7 +192,12 @@ function sanitizeContextValue(value: unknown, depth = 0): unknown {
 	if (typeof value === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-			if (SENSITIVE_CONTEXT_KEY_RE.test(k)) continue;
+			if (
+				SENSITIVE_CONTEXT_KEY_RE.test(k) &&
+				!EDUCATIONAL_CONTEXT_KEY_ALLOWLIST.has(k)
+			) {
+				continue;
+			}
 			const sanitized = sanitizeContextValue(v, depth + 1);
 			if (sanitized !== undefined) out[k] = sanitized;
 		}

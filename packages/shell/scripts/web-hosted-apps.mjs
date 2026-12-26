@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	cpSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -9,6 +10,7 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -113,7 +115,24 @@ function requireBuiltFile(appDir, asset) {
 	return file;
 }
 
+const FORBIDDEN_STATIC_HOSTED_SLUGS = ["llm-atlas"];
+
+export function assertNoStaticAtlasStaging() {
+	if (process.env.NAIA_LLM_ATLAS_DIST?.trim()) {
+		throw new Error(
+			"NAIA_LLM_ATLAS_DIST static staging is disabled; land.naia.llm-atlas is served exclusively through the paid app store gateway",
+		);
+	}
+}
+
 export function verifyWebHostedApps(hostedDir) {
+	for (const slug of FORBIDDEN_STATIC_HOSTED_SLUGS) {
+		if (existsSync(join(hostedDir, slug))) {
+			throw new Error(
+				`[web-hosted-apps] ${slug}: static paid app bundle is forbidden under hosted-apps`,
+			);
+		}
+	}
 	for (const { slug, id } of apps) {
 		const appDir = join(hostedDir, slug);
 		try {
@@ -154,10 +173,23 @@ export function verifyWebHostedApps(hostedDir) {
 	}
 }
 
+// Only the temporary web build consumes this stylesheet. The pinned source
+// revision, standalone releases and the app's JS and manifest stay unchanged.
+function addHostedTarotStyles(sourceDir) {
+	const entry = join(sourceDir, "cafelua-tarot.html");
+	const html = readFileSync(entry, "utf8");
+	if (!html.includes("</head>")) throw new Error("Missing Cafe Lua HTML head");
+	for (const file of ["hosted-tarot.css", "touch-targets.css"])
+		cpSync(join(shellDir, "src/styles", file), join(sourceDir, file));
+	writeFileSync(entry, html.replace("</head>", '<link rel="stylesheet" href="./hosted-tarot.css" /></head>'));
+}
+
 export function stageWebHostedApps(outDir) {
+	assertNoStaticAtlasStaging();
 	const scratchDir = mkdtempSync(join(tmpdir(), "naia-web-hosted-apps-"));
 	try {
 		const sourceDir = extractMiniAppSources(scratchDir);
+		addHostedTarotStyles(sourceDir);
 		const staged = mkdtempSync(join(outDir, ".hosted-apps-"));
 		const vite = join(shellDir, "node_modules/vite/bin/vite.js");
 		try {

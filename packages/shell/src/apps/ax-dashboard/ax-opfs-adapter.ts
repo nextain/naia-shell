@@ -136,17 +136,33 @@ function normalizeLedgerCard(
 
 // ─── Work Ledger (`opfs://naia-adk/ax/work-ledger.json`) ─────────────────────
 
-function parseWorkLedgerStoreText(raw: string | null): AxWorkLedgerStore {
+export async function readWorkLedgerStore(
+	fsArg?: WebFs,
+	options?: { strict?: boolean },
+): Promise<AxWorkLedgerStore> {
+	const fs = fsArg ?? getWebFs();
+	const raw = await readAdapterTextWithLegacyFallback(
+		fs,
+		AX_WORK_LEDGER_REL_PATH,
+		LEGACY_AX_WORK_LEDGER_REL_PATH,
+	);
+	if (options?.strict && raw === "") throw new Error("invalid_ledger");
 	if (!raw) {
 		return { version: 1, updatedAt: new Date().toISOString(), items: [] };
 	}
 	try {
 		const parsed = JSON.parse(raw) as Partial<AxWorkLedgerStore> | LedgerCardItem[];
+		if (options?.strict && !Array.isArray(parsed) && !Array.isArray(parsed.items)) {
+			throw new Error("invalid_ledger");
+		}
 		const items = Array.isArray(parsed)
 			? parsed
 			: Array.isArray(parsed.items)
 				? parsed.items
 				: [];
+		if (options?.strict && items.some(item => !item || typeof item.title !== "string")) {
+			throw new Error("invalid_ledger_item");
+		}
 		return {
 			version: 1,
 			updatedAt:
@@ -155,70 +171,10 @@ function parseWorkLedgerStoreText(raw: string | null): AxWorkLedgerStore {
 					: new Date().toISOString(),
 			items: items.map((item) => normalizeLedgerCard(item)),
 		};
-	} catch {
+	} catch (error) {
+		if (options?.strict) throw error;
 		return { version: 1, updatedAt: new Date().toISOString(), items: [] };
 	}
-}
-
-export async function readWorkLedgerStore(
-	fsArg?: WebFs,
-): Promise<AxWorkLedgerStore> {
-	const fs = fsArg ?? getWebFs();
-	const raw = await readAdapterTextWithLegacyFallback(
-		fs,
-		AX_WORK_LEDGER_REL_PATH,
-		LEGACY_AX_WORK_LEDGER_REL_PATH,
-	);
-	return parseWorkLedgerStoreText(raw);
-}
-
-export async function readWorkLedgerStoreWithEtag(
-	fsArg?: WebFs,
-): Promise<{ store: AxWorkLedgerStore; etag: string | null }> {
-	const fs = fsArg ?? getWebFs();
-	if (typeof fs.readTextWithEtag === "function") {
-		const primary = await fs.readTextWithEtag(
-			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
-		);
-		if (primary.text !== null) {
-			return {
-				store: parseWorkLedgerStoreText(primary.text),
-				etag: primary.etag,
-			};
-		}
-		const legacy = await fs.readText(
-			webAdkOpfsPath(LEGACY_AX_WORK_LEDGER_REL_PATH),
-		);
-		return {
-			store: parseWorkLedgerStoreText(legacy),
-			etag: "absent",
-		};
-	}
-	return {
-		store: await readWorkLedgerStore(fs),
-		etag: null,
-	};
-}
-
-async function writeWorkLedgerStoreUnlocked(
-	store: AxWorkLedgerStore,
-	fs: WebFs,
-	expectedEtag?: string | null,
-): Promise<void> {
-	const payload = JSON.stringify(store, null, 2);
-	if (expectedEtag === "absent") {
-		await fs.writeBytes(webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH), payload, {
-			ifNoneMatch: "*",
-		});
-		return;
-	}
-	if (typeof expectedEtag === "string" && expectedEtag.length > 0) {
-		await fs.writeBytes(webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH), payload, {
-			expectedEtag,
-		});
-		return;
-	}
-	await fs.writeBytes(webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH), payload);
 }
 
 export async function listWorkLedgerCards(
@@ -245,7 +201,7 @@ export async function upsertWorkLedgerCard(
 				: undefined;
 
 	return withAxWriteLock(async () => {
-		const { store, etag } = await readWorkLedgerStoreWithEtag(fs);
+		const store = await readWorkLedgerStore(fs);
 		const nowIso = new Date().toISOString();
 		const existingIndex = input.id
 			? store.items.findIndex((i) => i.id === input.id)
@@ -284,7 +240,10 @@ export async function upsertWorkLedgerCard(
 			updatedAt: nowIso,
 			items: nextItems,
 		};
-		await writeWorkLedgerStoreUnlocked(nextStore, fs, etag);
+		await fs.writeBytes(
+			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
+			JSON.stringify(nextStore, null, 2),
+		);
 		notifyAxWorkspaceChanged({
 			scope: "work",
 			path: AX_WORK_LEDGER_REL_PATH,
@@ -301,7 +260,7 @@ export async function updateWorkLedgerCardStatus(
 ): Promise<LedgerCardItem | null> {
 	const fs = fsArg ?? getWebFs();
 	return withAxWriteLock(async () => {
-		const { store, etag } = await readWorkLedgerStoreWithEtag(fs);
+		const store = await readWorkLedgerStore(fs);
 		const idx = store.items.findIndex((item) => item.id === id);
 		if (idx < 0) return null;
 		const nowIso = new Date().toISOString();
@@ -312,10 +271,13 @@ export async function updateWorkLedgerCardStatus(
 		});
 		const nextItems = [...store.items];
 		nextItems[idx] = updated;
-		await writeWorkLedgerStoreUnlocked(
-			{ version: 1, updatedAt: nowIso, items: nextItems },
-			fs,
-			etag,
+		await fs.writeBytes(
+			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
+			JSON.stringify(
+				{ version: 1, updatedAt: nowIso, items: nextItems } satisfies AxWorkLedgerStore,
+				null,
+				2,
+			),
 		);
 		notifyAxWorkspaceChanged({
 			scope: "work",
@@ -332,17 +294,20 @@ export async function deleteWorkLedgerCard(
 ): Promise<boolean> {
 	const fs = fsArg ?? getWebFs();
 	return withAxWriteLock(async () => {
-		const { store, etag } = await readWorkLedgerStoreWithEtag(fs);
+		const store = await readWorkLedgerStore(fs);
 		const nextItems = store.items.filter((item) => item.id !== id);
 		if (nextItems.length === store.items.length) return false;
-		await writeWorkLedgerStoreUnlocked(
-			{
-				version: 1,
-				updatedAt: new Date().toISOString(),
-				items: nextItems,
-			},
-			fs,
-			etag,
+		await fs.writeBytes(
+			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
+			JSON.stringify(
+				{
+					version: 1,
+					updatedAt: new Date().toISOString(),
+					items: nextItems,
+				} satisfies AxWorkLedgerStore,
+				null,
+				2,
+			),
 		);
 		notifyAxWorkspaceChanged({
 			scope: "work",

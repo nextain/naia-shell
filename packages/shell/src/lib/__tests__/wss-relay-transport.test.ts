@@ -12,6 +12,7 @@ import {
 	generateBridgeIdentity,
 } from "../../../../naia-bridge/dist/index.js";
 import {
+	MAX_WSS_P2P_SIGNALING_BYTES,
 	MAX_WSS_RPC_CHUNK_BYTES,
 	validateWssRelayUrl,
 	WssRelayTransport,
@@ -407,5 +408,124 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 			),
 		).rejects.toMatchObject({ code: "timeout" });
 		expect(stalledEvents).toHaveLength(1);
+	});
+
+	it("validates and dispatches P2P signaling via sendP2pSignal/onP2pSignal without interfering with RPC", async () => {
+		const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-wss-p2p-sig-"));
+		cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+		const relayServer = await createRelayServer({ host: "127.0.0.1", port: 0 });
+		cleanups.push(() => relayServer.close());
+
+		const bridgeServer = await createBridgeServer({
+			host: "127.0.0.1",
+			port: 0,
+			stateDir: path.join(tmpDir, "bridge-state"),
+		});
+		cleanups.push(() => bridgeServer.close());
+
+		const identity = generateBridgeIdentity();
+		const bridgeId = deriveBridgeIdFromPublicKey(identity.publicKey);
+		const bridgeSignals: Array<Record<string, unknown>> = [];
+		let bridgeClientRef: ReturnType<typeof createRelayBridgeClient> | null = null;
+		const bridgeClient = createRelayBridgeClient({
+			relayUrl: relayServer.url,
+			bridgeId,
+			identity,
+			pairingStore: bridgeServer.pairingStore,
+			executionManager: bridgeServer.executionManager,
+			pairingCode: bridgeServer.pairingCode,
+			localBaseUrl: `http://${bridgeServer.host}:${bridgeServer.port}`,
+			directCandidatesProvider: () => [
+				{ kind: "lan", url: `http://192.168.1.90:${bridgeServer.port}`, priority: 100 },
+			],
+			onP2pSignal: (frame) => {
+				bridgeSignals.push(frame as unknown as Record<string, unknown>);
+				if (frame.type === "p2p_offer") {
+					bridgeClientRef?.sendP2pSignal({
+						type: "p2p_answer",
+						sessionId: frame.sessionId,
+						bridgeId,
+						sdp: "v=0\r\ns=ok-answer\r\n",
+					});
+				}
+			},
+		});
+		bridgeClientRef = bridgeClient;
+		cleanups.push(() => bridgeClient.close());
+		await bridgeClient.ready;
+
+		const transport = new WssRelayTransport({
+			relayUrl: relayServer.url,
+			bridgeId,
+			autoReconnect: false,
+			heartbeatIntervalMs: 10_000,
+		});
+		cleanups.push(() => transport.close());
+
+		// Validation errors before connect
+		expect(() => transport.sendP2pSignal({ type: "rpc_request" })).toThrowError(
+			WssRelayTransportError,
+		);
+		try {
+			transport.sendP2pSignal({ type: "not_p2p" });
+		} catch (err) {
+			expect(err).toMatchObject({ code: "protocol_error" });
+		}
+		try {
+			transport.sendP2pSignal({
+				type: "p2p_offer",
+				sessionId: "sess-huge",
+				bridgeId,
+				sdp: "a".repeat(MAX_WSS_P2P_SIGNALING_BYTES + 64),
+			});
+		} catch (err) {
+			expect(err).toMatchObject({ code: "payload_too_large" });
+		}
+		try {
+			transport.sendP2pSignal({
+				type: "p2p_close",
+				sessionId: "sess-disconnected",
+				bridgeId,
+			});
+		} catch (err) {
+			expect(err).toMatchObject({ code: "not_connected" });
+		}
+
+		await transport.connect();
+		const received: Array<Record<string, unknown>> = [];
+		const unsubThrow = transport.onP2pSignal(() => {
+			throw new Error("isolated listener failure");
+		});
+		const unsub = transport.onP2pSignal((frame) => {
+			received.push(frame);
+		});
+
+		expect(bridgeClient.publishDirectCandidates("sess-wss-cand-1")).toBe(true);
+		transport.sendP2pSignal({
+			type: "p2p_offer",
+			sessionId: "sess-wss-offer-1",
+			bridgeId,
+			sdp: "v=0\r\ns=client-offer\r\n",
+		});
+
+		// Concurrent RPC must still succeed cleanly while P2P signaling flows
+		const healthRes = await transport.request({ method: "GET", path: "/health" });
+		expect(healthRes.status).toBe(200);
+
+		for (let i = 0; i < 40 && received.length < 2; i++) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		expect(received.some((f) => f.type === "p2p_candidates")).toBe(true);
+		expect(received.some((f) => f.type === "p2p_answer")).toBe(true);
+		expect(bridgeSignals.some((f) => f.type === "p2p_offer")).toBe(true);
+
+		// Unsubscribe stops further delivery
+		unsubThrow();
+		unsub();
+		const countAfterUnsub = received.length;
+		expect(bridgeClient.publishDirectCandidates("sess-wss-cand-2")).toBe(true);
+		await new Promise((r) => setTimeout(r, 60));
+		expect(received.length).toBe(countAfterUnsub);
 	});
 });

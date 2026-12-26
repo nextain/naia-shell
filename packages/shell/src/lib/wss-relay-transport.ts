@@ -7,6 +7,28 @@
 
 export const MAX_WSS_RPC_CHUNK_BYTES = 64 * 1024;
 export const MAX_WSS_RPC_PAYLOAD_BYTES = 16 * 1024 * 1024;
+export const MAX_WSS_P2P_SIGNALING_BYTES = 32 * 1024;
+
+export type WssP2pSignalingType =
+	| "p2p_candidates"
+	| "p2p_offer"
+	| "p2p_answer"
+	| "p2p_ice_candidate"
+	| "p2p_close";
+
+const WSS_P2P_SIGNALING_TYPES = new Set<string>([
+	"p2p_candidates",
+	"p2p_offer",
+	"p2p_answer",
+	"p2p_ice_candidate",
+	"p2p_close",
+]);
+
+export function isWssP2pSignalingType(
+	value: unknown,
+): value is WssP2pSignalingType {
+	return typeof value === "string" && WSS_P2P_SIGNALING_TYPES.has(value);
+}
 
 const BRIDGE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const BASE64_STRICT_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -257,6 +279,9 @@ export class WssRelayTransport {
 	private connectPromise: Promise<void> | null = null;
 	private readonly pairWaiters: PendingPairWaiter[] = [];
 	private readonly pendingRpcs = new Map<string, PendingRpcResponse>();
+	private readonly p2pSignalListeners = new Set<
+		(frame: Record<string, unknown>) => void
+	>();
 
 	constructor(options: WssRelayTransportOptions) {
 		const urlCheck = validateWssRelayUrl(options.relayUrl);
@@ -558,6 +583,63 @@ export class WssRelayTransport {
 				);
 			}
 		});
+	}
+
+	/**
+	 * Sends a validated P2P signaling frame (`p2p_candidates | p2p_offer | p2p_answer |
+	 * p2p_ice_candidate | p2p_close`) bounded by `MAX_WSS_P2P_SIGNALING_BYTES` (32 KiB)
+	 * over the active WSS relay connection.
+	 */
+	sendP2pSignal(frame: Record<string, unknown>): void {
+		if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+			throw new WssRelayTransportError(
+				"protocol_error",
+				"P2P signaling frame must be a JSON object",
+			);
+		}
+		if (!isWssP2pSignalingType(frame.type)) {
+			throw new WssRelayTransportError(
+				"protocol_error",
+				`Unsupported P2P signaling frame type: ${String(frame.type)}`,
+			);
+		}
+		let serialized: string;
+		try {
+			serialized = JSON.stringify(frame);
+		} catch {
+			throw new WssRelayTransportError(
+				"protocol_error",
+				"P2P signaling frame is not JSON-serializable",
+			);
+		}
+		const byteLength = new TextEncoder().encode(serialized).byteLength;
+		if (byteLength > MAX_WSS_P2P_SIGNALING_BYTES) {
+			throw new WssRelayTransportError(
+				"payload_too_large",
+				`P2P signaling frame exceeds maximum size of ${MAX_WSS_P2P_SIGNALING_BYTES} bytes`,
+				413,
+			);
+		}
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+			throw new WssRelayTransportError(
+				"not_connected",
+				"WebSocket is not connected",
+			);
+		}
+		this.ws.send(serialized);
+	}
+
+	/**
+	 * Subscribes to inbound `p2p_*` signaling frames arriving on the WSS relay socket
+	 * without interfering with RPC response parsing. Returns an unsubscribe cleanup fn.
+	 */
+	onP2pSignal(
+		listener: (frame: Record<string, unknown>) => void,
+	): () => void {
+		this.p2pSignalListeners.add(listener);
+		return () => {
+			this.p2pSignalListeners.delete(listener);
+		};
 	}
 
 	/**
@@ -1001,6 +1083,21 @@ export class WssRelayTransport {
 				return;
 			}
 
+			case "p2p_candidates":
+			case "p2p_offer":
+			case "p2p_answer":
+			case "p2p_ice_candidate":
+			case "p2p_close": {
+				for (const listener of [...this.p2pSignalListeners]) {
+					try {
+						listener(parsed);
+					} catch {
+						// Isolate listener errors so WS loop and sibling listeners continue cleanly
+					}
+				}
+				return;
+			}
+
 			case "chat_error": {
 				if (parsed.requestId === "connection" && parsed.code === "bridge_offline") {
 					this.rejectAllPending(
@@ -1031,6 +1128,7 @@ export class WssRelayTransport {
 		this.rejectAllPending(
 			new WssRelayTransportError("connection_closed", "Transport closed"),
 		);
+		this.p2pSignalListeners.clear();
 
 		const socket = this.ws;
 		this.ws = null;

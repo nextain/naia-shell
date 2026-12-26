@@ -1,0 +1,296 @@
+@import "./touch-targets.css";
+
+/* Web shell controls. The root is shared by the app and body portals.
+   Kiosk, desktop, embedded documents and editor text have separate hosts. */
+:root[data-naia-controls=touch] {
+	--ui-sheet-grip: var(--ui-hit);
+	/* Keep the original 80px composer available below the larger handle. */
+	--ui-sheet-collapsed: calc(80px + var(--ui-sheet-grip) + env(safe-area-inset-bottom, 0px));
+	--ui-action-type: var(--ui-body-type);
+}
+:root[data-naia-controls=touch] :where(button,summary,[role=button],[role=tab],[role=switch],[role=menuitem]) {
+	min-height: var(--ui-hit);
+	min-width: var(--ui-hit);
+}
+:root[data-naia-controls=touch] :where(button, select, summary, label[for], [role=tab], [role=switch]) {
+	touch-action: manipulation;
+}
+:root[data-naia-controls=touch] :is(button, input, textarea, select, summary, [role=tab], a[href]):focus-visible {
+	outline: 2px solid var(--accent-color);
+	outline-offset: -2px;
+}
+:root[data-naia-controls=touch] :is(input[type=checkbox], input[type=radio]) {
+	display: inline-grid;
+	place-items: center;
+	vertical-align: middle;
+	box-sizing: border-box;
+	flex: none;
+	appearance: none;
+	width: var(--ui-hit);
+	min-width: var(--ui-hit);
+	height: var(--ui-hit);
+	min-height: var(--ui-hit);
+	margin-block: 0;
+	margin-inline-end: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--ui-field-radius);
+	background: transparent;
+	color: var(--text-secondary);
+	cursor: pointer;
+}
+:root[data-naia-controls=touch] :is(input[type=checkbox], input[type=radio])::before,
+:root[data-naia-controls=touch] :is(input[type=checkbox], input[type=radio])::after {
+	content: "";
+	grid-area: 1/1;
+	box-sizing: border-box;
+}
+:root[data-naia-controls=touch] :is(input[type=checkbox], input[type=radio])::before {
+	width: 26px;
+	height: 26px;
+	border-radius: 8px;
+	border: 2px solid currentColor;
+	background: var(--bg-primary);
+}
+:root[data-naia-controls=touch] :is(input[type=checkbox], input[type=radio]):checked::before {
+	border-color: var(--accent-color);
+	background: var(--accent-color);
+}
+:root[data-naia-controls=touch] input[type=checkbox]:not(:where([role=switch], [data-ui-control=switch])):checked::after {
+	width: 8px;
+	height: 14px;
+	border: solid var(--bg-primary);
+	border-width: 0 3px 3px 0;
+	transform: translateY(-1px) rotate(45deg);
+}
+:root[data-naia-controls=touch] input[type=radio]::before { border-radius: 50%; }
+:root[data-naia-controls=touch] input[type=radio]:checked::after {
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	background: var(--bg-primary);
+}
+:root[data-naia-controls=touch] :is(input[role=switch], input[data-ui-control=switch], .settings-switch) {
+	display: inline-grid;
+	place-items: center;
+	width: var(--ui-switch-width);
+	min-width: var(--ui-switch-width);
+	height: var(--ui-hit);
+	flex: none;
+}
+:root[data-naia-controls=touch] :is(input[role=switch], input[data-ui-control=switch], .settings-switch)::before {
+	content: "";
+	grid-area: 1/1;
+	width: var(--ui-switch-width);
+	height: var(--ui-switch-height);
+	border: 0;
+	border-radius: var(--ui-switch-height);
+	background: var(--text-secondary);
+}
+:root[data-naia-controls=touch] :is(input[role=switch], input[data-ui-control=switch], .settings-switch)::after {
+	content: "";
+	grid-area: 1/1;
+	justify-self: start;
+	margin-inline: 3px;
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	background: var(--bg-primary);
+}
+:root[data-naia-controls=touch] input:is([role=switch], [data-ui-control=switch]):checked::after,
+:root[data-naia-controls=touch] [aria-checked=true] .settings-switch::after {
+	justify-self: end;
+	border: 0;
+	transform: none;
+}
+:root[data-naia-controls=touch] [aria-checked=true] .settings-switch::before {
+	background: var(--accent-color);
+}
+:root[data-naia-controls=touch] :is(input[type=radio],input[type=checkbox]):disabled {
+	opacity: .5;
+	cursor: not-allowed;
+}
+:root[data-naia-controls=touch] label:has(> :is(input[type=checkbox],input[type=radio])),
+:root[data-naia-controls=touch] .settings-toggle-row > label {
+	display: flex;
+	align-items: center;
+	min-height: var(--ui-control-height);
+	gap: 10px;
+	font-size: var(--ui-body-type);
+	line-height: 1.45;
+	cursor: pointer;
+}
+:root[data-naia-controls=touch] .settings-toggle-row > label { flex: 1; }
+:root[data-naia-controls=touch] :is(select, .device-select-trigger, .custom-select-trigger,
+	:where(.settings-redesign__content,.onboarding-card,.projects-app,.sync-dialog-card,.charcard-app,.slides-app) input:is(:not([type]),[type=text],[type=number],[type=password],[type=url],[type=search],[type=email],[type=tel]),
+	.settings-redesign__content textarea, .onboarding-input, .bgm-yt-search-input, .bgm-playlist-create input) {
+	box-sizing: border-box;
+	min-width: 0;
+	min-height: var(--ui-control-height);
+	border: 1px solid var(--border-color);
+	border-radius: var(--ui-field-radius);
+	background-color: var(--bg-primary);
+	color: var(--text-primary);
+	padding: 10px 14px;
+	font-family: inherit;
+	font-size: var(--ui-body-type);
+	line-height: 1.4;
+}
+:root[data-naia-controls=touch] select:not([multiple]):not([size]) {
+	appearance: none;
+	padding-inline-end: 42px;
+	background-image: linear-gradient(45deg, transparent 50%,var(--text-secondary) 50%),linear-gradient(135deg,var(--text-secondary) 50%, transparent 50%);
+	background-position: calc(100% - 23px) 52%,calc(100% - 16px) 52%;
+	background-size: 7px 7px;
+	background-repeat: no-repeat;
+	cursor: pointer;
+}
+:root[data-naia-controls=touch] select:dir(rtl):not([multiple]):not([size]) {
+	background-position: 16px 52%,23px 52%;
+}
+:root[data-naia-controls=touch] select option {
+	background-color: var(--bg-primary);
+	color: var(--text-primary);
+}
+:root[data-naia-controls=touch] :is(.music-app-screen,.settings-redesign) input[type=range] {
+	min-height: var(--ui-hit);
+	accent-color: var(--accent-color);
+}
+:root[data-naia-controls=touch] :is(.chat-tab,.new-chat-btn,.chat-voice-btn,.chat-send-btn,
+	.web-workspace-import-actions button, .web-workspace-tree summary, [role=tab], .device-select-option,
+	.custom-select-option, .settings-redesign__content summary) {
+	box-sizing: border-box;
+	min-width: var(--ui-hit);
+	min-height: var(--ui-hit);
+}
+:root[data-naia-controls=touch] :is(.chat-tab,.new-chat-btn,.chat-voice-btn,.chat-send-btn) svg {
+	width: 22px;
+	height: 22px;
+}
+:root[data-naia-controls=touch] :is(.chat-tab,.new-chat-btn,[role=tab]) {
+	font-size: var(--ui-body-type);
+}
+:root[data-naia-controls=touch] .web-workspace-import-actions { flex-wrap: wrap; }
+:root[data-naia-controls=touch] .settings-redesign__content :is(button:not(.settings-category-back, .settings-branch),.character-card-sources__link) {
+	min-height: var(--ui-hit);
+	font-size: var(--ui-body-type);
+}
+:root[data-naia-controls=touch] .settings-redesign__content .character-card-sources__link {
+	display: inline-flex;
+	align-items: center;
+}
+:root[data-naia-controls=touch] [aria-labelledby=thinking-level-label][role=radiogroup] {
+	flex-wrap: wrap;
+}
+:root[data-naia-controls=touch] [aria-labelledby=thinking-level-label] > button[role=radio] {
+	flex: 1 1 5.5em;
+	min-width: 0;
+	padding: 9px 6px;
+	color: var(--text-primary);
+	border: 1px solid var(--border-color);
+	border-radius: 12px;
+	background: var(--bg-primary);
+	cursor: pointer;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+:root[data-naia-controls=touch] [aria-labelledby=thinking-level-label] > button[aria-checked=true] {
+	border-color: var(--accent-color);
+	background: color-mix(in srgb, var(--accent-color) 15%, var(--bg-primary));
+	font-weight: 600;
+}
+:root[data-naia-controls=touch] :is(.charcard-app,.slides-app,.projects-app,.web-workspace-tree,.web-vivari-panel,
+	.web-workspace-viewer-bar,.workspace-editor__header,.web-workspace-note,.sync-dialog-card,.update-prompt,.onboarding-card)
+	:is(button, summary),
+:root[data-naia-controls=touch] :is(.naia-chat-toggle,.content-app__close-btn,.settings-redesign__content summary) {
+	min-height: var(--ui-hit);
+	min-width: var(--ui-hit);
+	font-size: var(--ui-body-type);
+}
+:root[data-naia-controls=touch] :is(.charcard-app,.slides-app,.projects-app,.web-workspace-tree,.web-vivari-panel,
+	.web-workspace-viewer-bar,.workspace-editor__header,.web-workspace-note,.sync-dialog-card,.update-prompt,.onboarding-card)
+	:is(textarea, input:not([type=checkbox],[type=radio],[type=file],[type=hidden],[type=range],.xterm-helper-textarea)),
+:root[data-naia-controls=touch] .discover input:is([type=search],[readonly]),
+:root[data-naia-controls=touch] .settings-redesign__content .settings-persona-textarea {
+	min-height: var(--ui-control-height);
+	font-size: var(--ui-body-type);
+}
+:root[data-naia-controls=touch] :is(.charcard-app,.slides-app,.web-workspace-tree,.settings-redesign__content) summary {
+	align-content: center;
+}
+:root[data-naia-controls=touch] .naia-chat-toggle {
+	touch-action: none;
+	color: var(--text-primary);
+	background: var(--bg-secondary);
+}
+/* Let long names shrink before the controls. Rows wrap inside their own
+   panels so that holding a tablet upright does not hide the last command. */
+:root[data-naia-controls=touch] :is(.web-workspace-viewer-bar,.workspace-editor__header,.web-workspace-tabs) {
+	height: auto;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+:root[data-naia-controls=touch] :is(.web-workspace-viewer-bar code,.workspace-editor__filename) {
+	flex: 1 1 9em;
+	min-width: 0;
+}
+:root[data-naia-controls=touch] :is(.web-workspace-viewer-bar,.workspace-editor__header,.web-workspace-tabs) button {
+	border-radius: 10px;
+	padding: 8px 10px;
+	height: auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	line-height: 1.4;
+}
+:root[data-naia-controls=touch] .web-workspace-tabs button { flex: 1; }
+:root[data-naia-controls=touch] .charcard-app__discover-links a {
+	font-size: var(--ui-body-type);
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+:root[data-naia-controls=touch] .music-app-screen .bgm-yt-options label {
+	font-size: var(--ui-control-type);
+}
+:root[data-naia-controls=touch] .web-vivari-panel__quick {
+	overflow-x: auto;
+	scrollbar-width: thin;
+	flex-shrink: 0;
+	background: var(--bg-secondary);
+}
+:root[data-naia-controls=touch] .web-vivari-panel__quick-btn {
+	flex: none;
+	padding: 8px 12px;
+	white-space: nowrap;
+	color: var(--text-primary);
+	border: 1px solid var(--border-color);
+	border-radius: 12px;
+	background: var(--bg-primary);
+}
+:root[data-naia-controls=touch] .web-vivari-panel__quick-btn:hover {
+	background: var(--accent-bg);
+	border-color: var(--accent-color);
+}
+:root[data-naia-controls=touch] .web-vivari-panel__quick .web-vivari-panel__meta {
+	color: var(--text-secondary);
+	white-space: nowrap;
+}
+:root[data-naia-controls=touch] .slides-app__file-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: var(--ui-hit);
+	font-size: var(--ui-body-type);
+}
+@media (forced-colors: active) {
+	:root[data-naia-controls=touch] :is(input[type=checkbox],input[type=radio]) {
+		appearance: auto;
+	}
+	:root[data-naia-controls=touch] :is(input[type=checkbox],input[type=radio])::before,
+	:root[data-naia-controls=touch] :is(input[type=checkbox],input[type=radio])::after { content: none; }
+	:root[data-naia-controls=touch] select:not([size]):not([multiple]) {
+		appearance: auto;
+		background-image: none;
+	}
+}

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { isWebMode } from "../lib/web-runtime/web-assets";
+import { scaledFontRem } from "../lib/ui-font-scale";
 
 const DISMISSED_STORAGE_KEY = "naia.safariNotice.dismissed";
 
@@ -87,7 +88,7 @@ export function MacSafariNotice({
 					: "10px 44px 10px 16px",
 				background: "#eaf3ff",
 				color: "#14263e",
-				fontSize: "0.9rem",
+				fontSize: scaledFontRem(0.9),
 				lineHeight: 1.45,
 				textAlign: "center",
 			}}
@@ -106,7 +107,7 @@ export function MacSafariNotice({
 			>
 				{copy("macSafari.download")}
 			</a>
-			<button
+			<button data-track-id="web.mac-safari-notice.mac-safari-notice-dismiss"
 				type="button"
 				data-testid="mac-safari-notice-dismiss"
 				aria-label={t("webCredit.dismiss")}
@@ -119,7 +120,7 @@ export function MacSafariNotice({
 					background: "transparent",
 					border: "none",
 					color: "#14263e",
-					fontSize: "1.1rem",
+					fontSize: scaledFontRem(1.1),
 					lineHeight: 1,
 					padding: "4px 6px",
 					cursor: "pointer",

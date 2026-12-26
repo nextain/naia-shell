@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyControlSecurityHeaders } from "./control-auth.js";
-import { validateHostHeader } from "./security.js";
+import { isLoopbackRemoteAddress, validateHostHeader } from "./security.js";
 
 const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../ui");
 const assets: Record<string, [string, string]> = {
@@ -24,7 +24,7 @@ export function createUiAssetsHandler(opts: { getBoundPort(): number }) {
       res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ error }));
     };
-    if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return fail(403, "loopback_only");
+    if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) return fail(403, "loopback_only");
     if (!validateHostHeader(req.headers.host, "127.0.0.1", opts.getBoundPort())) return fail(403, "invalid_host");
     const raw = req.url ?? "";
     const query = raw.indexOf("?");

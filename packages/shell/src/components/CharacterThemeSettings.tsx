@@ -1,7 +1,13 @@
+import { ShellIcon } from "./ShellIcon";
+import { openShellStudioCreator } from "../apps/discover/creation";
 import { useEffect, useRef, useState } from "react";
 import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
+import "./SettingsRedesign1219.css";
+import { ThemePreviewArtwork } from "./ThemePreviewArtwork";
+import type { NaiaZipImportResult } from "../lib/naia-theme-import";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
 import { useChatStore } from "../stores/chat";
+import { useAppStore } from "../stores/app";
 import {
 	MAX_CARD_FILE_BYTES,
 	type NormalizedCharacterCard,
@@ -34,6 +40,8 @@ import {
 	updateNormalizedCard,
 } from "../lib/character-theme";
 import {
+	CARD_VOICE_KEY,
+	USER_AGENT_NAME_KEY,
 	syncEffectivePersona,
 	withoutPersonaOverwrite,
 } from "../lib/effective-persona";
@@ -57,6 +65,13 @@ import {
 } from "../lib/web-runtime/web-assets";
 import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
+import {
+	type IntentCommitOptions,
+	buildSelectionTargetKeys,
+	claimStudioHandoffSeq,
+	recordUserSelectionIntentSync,
+} from "../lib/web-runtime/studio-handoff-intent";
+import { scaledFontSize } from "../lib/ui-font-scale";
 
 export function buildStudioThemeCreateUrl(
 	card?: NormalizedCharacterCard | null,
@@ -88,29 +103,37 @@ export interface AppliedCardRole {
 	persona: string;
 }
 
+export type CharacterThemeSettingsMode = "all" | "cards" | "themes";
+
 interface Props {
 	config: AppConfig;
 	currentTheme: Omit<CharacterTheme, "id" | "name" | "version">;
+	mode?: CharacterThemeSettingsMode;
 	onCard: (
 		patch: Partial<AppConfig>,
 		theme?: CharacterTheme,
 		cardRole?: AppliedCardRole | null,
+		intent?: IntentCommitOptions,
 	) => Promise<void>;
 	onCardEdit?: (
 		patch: Partial<AppConfig>,
 		cardRole?: AppliedCardRole | null,
 	) => void;
 	/** 카드 해제·삭제: config.json persona·agentName 을 사용자 값으로 되돌린다. */
-	onRelease?: () => Promise<void>;
-	onTheme: (theme: CharacterTheme) => Promise<void>;
-	onSaveThemes: (themes: CharacterTheme[]) => Promise<void>;
-	onPreferences: (patch: Record<string, unknown>) => Promise<void>;
+	onRelease?: (intent?: IntentCommitOptions) => Promise<void>;
+	onTheme: (theme: CharacterTheme, extra?: Partial<AppConfig>, intent?: IntentCommitOptions) => Promise<void>;
+	onSaveThemes: (themes: CharacterTheme[], intent?: IntentCommitOptions) => Promise<void>;
+	onPreferences: (
+		patch: Record<string, unknown>,
+		intent?: IntentCommitOptions & { replaceLibrary?: boolean; replaceThemes?: boolean },
+	) => Promise<void>;
 	onOpenAvatarTab?: () => void;
 }
 
 export function CharacterThemeSettings({
 	config,
 	currentTheme,
+	mode = "all",
 	onCard,
 	onCardEdit,
 	onRelease,
@@ -121,6 +144,8 @@ export function CharacterThemeSettings({
 }: Props) {
 	const streaming = useChatStore((state) => state.isStreaming);
 	const webCards = isWebMode() && !isKioskDemo();
+	const showCards = mode !== "themes";
+	const showThemes = mode !== "cards";
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const msg = (key: Parameters<typeof charCardText>[0]) => charCardText(key, undefined, getLocale());
 
@@ -182,6 +207,20 @@ export function CharacterThemeSettings({
 		}
 		return parsed;
 	});
+	// SP-K: `.naia` ZIP 가져오기와 적용을 분리한다. 가져온 직후에는 목록에
+	// 넣지도 적용하지도 않고, 포함 범위(인물·배경·목소리·동봉 카드)만 미리
+	// 보여 준다. 명시적 확인 뒤에만 저장·적용한다.
+	interface PendingNaiaZip {
+		savedTheme?: CharacterTheme;
+		parsed: NaiaZipImportResult;
+		themeName: string;
+		nvaFilename: string;
+		backgroundCount: number;
+		hasVoiceRef: boolean;
+		cardName: string | null;
+		cardFilename: string | null;
+	}
+	const [pendingNaia, setPendingNaia] = useState<PendingNaiaZip | null>(null);
 	const [themeId, setThemeId] = useState(initialCard?.themeId ?? "");
 	// 기본 페르소나 → 캐릭터 카드(접힘) → 테마(접힘) 순서. 첫 사용자는 펼치지 않는다.
 	const [cardOpen, setCardOpen] = useState(false);
@@ -205,12 +244,50 @@ export function CharacterThemeSettings({
 	}, []);
 	const themeFileInputRef = useRef<HTMLInputElement>(null);
 	const themeSectionRef = useRef<HTMLDetailsElement>(null);
+	const themeImportButtonRef = useRef<HTMLButtonElement>(null);
+	const pendingPreviewRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		if (!pendingNaia) return;
+		const preview = pendingPreviewRef.current;
+		if (!preview) return;
+		if (typeof preview.scrollIntoView === "function") {
+			preview.scrollIntoView({ block: "start" });
+		}
+		preview.focus({ preventScroll: true });
+	}, [pendingNaia]);
+
+	useEffect(() => {
+		// 카드 앱의 '캐릭터 테마 가져오기'는 실제 가져오기 동작에 초점을 맞춘다.
+		// 허용된 호스트 딥링크에서만 오며, 닫힌 테마 묶음을 열고 가져오기 단추로
+		// 초점을 옮긴 뒤 같은 카드로 돌아갈 수 있게 복귀 앱은 남긴다.
+		let timer = 0;
+		try {
+			const state = useAppStore.getState();
+			if (state.requestedSettingsFocus !== "theme-import") return;
+			setThemeOpen(true);
+			const focusImport = () => {
+				const button = themeImportButtonRef.current;
+				button?.scrollIntoView?.({ block: "center" });
+				button?.focus({ preventScroll: true });
+			};
+			queueMicrotask(focusImport);
+			timer = window.setTimeout(focusImport, 80);
+			state.setRequestedSettingsFocus(null);
+		} catch {
+			// 설정 화면을 직접 연 경우에는 아무 것도 하지 않는다.
+		}
+		return () => {
+			if (timer) window.clearTimeout(timer);
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
 
 	function openThemeSection() {
 		setThemeOpen(true);
 		// details가 열린 뒤에 이동한다.
 		requestAnimationFrame(() => {
-			themeSectionRef.current?.scrollIntoView({
+			themeSectionRef.current?.scrollIntoView?.({
 				behavior: "smooth",
 				block: "start",
 			});
@@ -283,12 +360,21 @@ export function CharacterThemeSettings({
 		// 카드 편집 중에도 사용자 페르소나 칸은 그대로 둔다. 활성 카드의
 		// 역할만 별도 값으로 갱신한다.
 		if (cardId && cardId === activeId) {
-			const nextUiPrefs = {
-				...currentCfg?.uiPreferences,
+			if (isWebMode()) {
+				recordUserSelectionIntentSync(
+					buildSelectionTargetKeys({ cardId, themeId, name: nextCard.name }),
+					{ updateActive: true },
+				);
+			}
+			const cardEditDelta = {
 				b2cCardLibrary: nextLibrary,
 				b2cActiveCardId: cardId,
 				[CARD_PERSONA_KEY]: nextPreview.patch.persona,
 				[CARD_PERSONA_CARD_ID_KEY]: cardId,
+			};
+			const nextUiPrefs = {
+				...currentCfg?.uiPreferences,
+				...cardEditDelta,
 			};
 			// 카드 글을 고쳐도 config.json persona 는 새 카드 역할로 맞춘다.
 			const synced = syncEffectivePersona({
@@ -305,10 +391,22 @@ export function CharacterThemeSettings({
 				...currentCfg,
 				...patch,
 			});
-			onCardEdit?.(patch, {
-				id: cardId,
-				persona: nextPreview.patch.persona,
-			});
+			onCardEdit?.(
+				{
+					...patch,
+					uiPreferences: {
+						...cardEditDelta,
+						...(synced.uiPreferences?.b2cUserPersona !== undefined &&
+						currentCfg?.uiPreferences?.b2cUserPersona === undefined
+							? { b2cUserPersona: synced.uiPreferences.b2cUserPersona }
+							: {}),
+					},
+				},
+				{
+					id: cardId,
+					persona: nextPreview.patch.persona,
+				},
+			);
 		}
 		void baseOriginal;
 	}
@@ -337,7 +435,7 @@ export function CharacterThemeSettings({
 					marginLeft: 6,
 					padding: "1px 6px",
 					borderRadius: 999,
-					fontSize: 11,
+					fontSize: scaledFontSize(11),
 					fontWeight: 600,
 					background: "rgba(96, 165, 250, 0.18)",
 					color: "#93c5fd",
@@ -357,8 +455,12 @@ export function CharacterThemeSettings({
 		Logger.debug("CharacterThemeSettings", "start settings action");
 		try {
 			await action();
-		} catch {
-			setError(t("characterTheme.applyFailed"));
+		} catch (cause) {
+			if (isWebMode() && cause instanceof Error && cause.message === "nva_clip_timeout") {
+				setError(t("settings.webAssetNvaTimeout"));
+			} else {
+				setError(t("characterTheme.applyFailed"));
+			}
 		} finally {
 			busyRef.current = false;
 			setBusy(false);
@@ -434,10 +536,64 @@ export function CharacterThemeSettings({
 	}
 
 	async function importNaiaZipBundle(bytes: Uint8Array) {
-		const { parseNaiaZipImport, buildNaiaZipCharacterTheme } = await import(
+		// 1단계: 파싱만 하고 저장·적용하지 않는다. 포함 범위를 미리 보여 준다.
+		if (themes.length >= 30) {
+			setError(t("characterTheme.naiaImportEmpty"));
+			return;
+		}
+		const { parseNaiaZipImport } = await import("../lib/naia-theme-import");
+		let parsed: Awaited<ReturnType<typeof parseNaiaZipImport>>;
+		try {
+			parsed = await parseNaiaZipImport(bytes);
+		} catch {
+			setError(t("characterTheme.naiaImportInvalid"));
+			return;
+		}
+		let cardName: string | null = null;
+		const cardData = parsed.characterCardData;
+		if (cardData && typeof cardData === "object" && !Array.isArray(cardData)) {
+			const rawName = (cardData as Record<string, unknown>).name;
+			if (typeof rawName === "string" && rawName.trim()) {
+				cardName = rawName.trim().slice(0, 80);
+			} else {
+				const data = (cardData as Record<string, unknown>).data;
+				if (data && typeof data === "object" && !Array.isArray(data)) {
+					const nested = (data as Record<string, unknown>).name;
+					if (typeof nested === "string" && nested.trim()) {
+						cardName = nested.trim().slice(0, 80);
+					}
+				}
+			}
+		}
+		setPendingNaia({
+			parsed,
+			themeName: parsed.theme.name,
+			nvaFilename: parsed.nvaFilename,
+			backgroundCount: parsed.backgrounds.length,
+			hasVoiceRef: Boolean(parsed.voiceRef || parsed.theme.ttsVoice.trim()),
+			cardName,
+			cardFilename: parsed.characterCardFilename ?? null,
+		});
+		setStatus("");
+	}
+
+	async function confirmPendingNaiaBundle() {
+		const pending = pendingNaia;
+		if (!pending) return;
+
+		async function applySavedTheme(theme: CharacterTheme) {
+			await onTheme(theme);
+			setThemeId(theme.id);
+			setPendingNaia(null);
+			setStatus(t("characterTheme.naiaImportOk", { added: 1 }));
+		}
+		// If activation failed after saving, retry the saved item. Do not
+		// import a second copy of its assets, card or library entry.
+		if (pending.savedTheme) return applySavedTheme(pending.savedTheme);
+		const { buildNaiaZipCharacterTheme } = await import(
 			"../lib/naia-theme-import"
 		);
-		const parsed = await parseNaiaZipImport(bytes);
+		const { parsed } = pending;
 		if (themes.length >= 30) {
 			setError(t("characterTheme.naiaImportEmpty"));
 			return;
@@ -544,16 +700,25 @@ export function CharacterThemeSettings({
 		const merged = [...themes, theme];
 		await onSaveThemes(merged);
 		setThemes(merged);
-		// A freshly imported `.naia` is selected and applied immediately so
-		// the avatar/background/voice take effect (manual apply flow parity).
-		setThemeId(theme.id);
-		await onTheme(theme);
-		setStatus(t("characterTheme.naiaImportOk", { added: 1 }));
+		setPendingNaia({ ...pending, savedTheme: theme });
+		await applySavedTheme(theme);
+	}
+
+	function cancelPendingNaiaBundle() {
+		setError("");
+		setPendingNaia(null);
 	}
 
 	async function applyCard() {
 		if (!card || !preview) return;
 		if (useChatStore.getState().isStreaming) throw new Error("chat in progress");
+		const claimedSeq = isWebMode() ? await claimStudioHandoffSeq() : undefined;
+		const existingSaved = cardId
+			? (library.find((item) => item.id === cardId) ??
+				readCharacterLibrary(loadConfig()?.uiPreferences?.b2cCardLibrary).find(
+					(item) => item.id === cardId,
+				))
+			: undefined;
 		const appliedSource = source.sourceBase64 ? source : {
 			...source,
 			sourceBase64: encodeUtf8Base64(JSON.stringify(card.rawJson)),
@@ -566,22 +731,55 @@ export function CharacterThemeSettings({
 			greeting: preview.greeting,
 			...appliedSource,
 			...(themeId ? { themeId } : {}),
+			...(existingSaved?.assetId ? { assetId: existingSaved.assetId } : {}),
+			...(existingSaved?.assetRevision
+				? { assetRevision: existingSaved.assetRevision }
+				: {}),
+			...(existingSaved?.nvaUrl ? { nvaUrl: existingSaved.nvaUrl } : {}),
+			...(existingSaved?.showcaseId
+				? { showcaseId: existingSaved.showcaseId }
+				: {}),
+			...(existingSaved?.nvaModel ? { nvaModel: existingSaved.nvaModel } : {}),
 		};
 		const { card: saved, cards: next } = mergeCharacterCard(library, incoming);
 		if (next.length > 30 || JSON.stringify(next).length > CARD_LIBRARY_MAX_BYTES)
 			throw new Error("library limit");
 		const selectedTheme = themes.find((theme) => theme.id === saved.themeId);
+		const safeSavedNvaModel =
+			typeof saved.nvaModel === "string" &&
+			/^[a-zA-Z0-9_-]{1,96}(?:\.nva)?$/i.test(saved.nvaModel)
+				? saved.nvaModel
+				: undefined;
+		const avatarPatch =
+			!selectedTheme && safeSavedNvaModel
+				? {
+						avatarProvider: "naia-video-avatar" as const,
+						nvaModel: safeSavedNvaModel,
+					}
+				: {};
+		const targetKeys = buildSelectionTargetKeys({
+			cardId: saved.id,
+			themeId: selectedTheme?.id ?? saved.themeId,
+			assetId: saved.assetId,
+			showcaseId: saved.showcaseId,
+			nvaUrl: saved.nvaUrl,
+			name: saved.name,
+		});
 		useChatStore.setState({ characterTransitionPending: true });
 		try {
 			// 사용자 페르소나 칸은 덮어쓰지 않는다. 카드 역할은 별도 값으로만 둔다.
 			await onCard({
 				...withoutPersonaOverwrite(preview.patch),
+				...avatarPatch,
 				uiPreferences: {
-					...loadConfig()?.uiPreferences,
 					b2cCardLibrary: next,
 					b2cActiveCardId: saved.id,
 				},
-			}, selectedTheme, { id: saved.id, persona: preview.patch.persona });
+			}, selectedTheme, { id: saved.id, persona: preview.patch.persona }, {
+				claimedSeq,
+				targetKeys,
+				updateActive: true,
+			});
 			setLibrary(next);
 			setCardId(saved.id);
 			if (!source.sourceBase64) {
@@ -638,12 +836,18 @@ export function CharacterThemeSettings({
 		/>
 	);
 
+	const sectionLabel = !showThemes
+		? t("characterTheme.cardsTitle")
+		: !showCards
+			? t("characterTheme.themesTitle")
+			: t("characterTheme.sectionLabel");
 	return (
 		<section
 			className="settings-field character-theme-settings"
-			aria-label={t("characterTheme.sectionLabel")}
+			aria-label={sectionLabel}
 			style={{ minWidth: 0, gridColumn: "1 / -1", overflowWrap: "anywhere" }}
 		>
+			{showCards && (
 			<details
 				data-testid="character-card-section"
 				open={cardOpen}
@@ -651,7 +855,9 @@ export function CharacterThemeSettings({
 			>
 				<summary>
 					<h3 style={{ display: "inline" }}>
-						{t("characterTheme.cardsTitle")}
+						{webCards
+							? t("characterTheme.existingCardsTitle")
+							: t("characterTheme.cardsTitle")}
 					</h3>
 				</summary>
 			{webCards && (
@@ -688,6 +894,7 @@ export function CharacterThemeSettings({
 			<label>
 				<input
 					type="checkbox"
+					data-ui-control="switch"
 					checked={greetingAutoplay}
 					disabled={busy}
 					onChange={(event) => {
@@ -708,6 +915,7 @@ export function CharacterThemeSettings({
 			<label>
 				<input
 					type="checkbox"
+					data-ui-control="switch"
 					checked={includeScenario}
 					disabled={busy}
 					data-testid="charcard-include-scenario"
@@ -786,7 +994,7 @@ export function CharacterThemeSettings({
 									});
 							}}
 						>
-							{item.name} <span aria-hidden="true">↗</span>
+							{item.name} <span aria-hidden="true"><ShellIcon name="externalLink" size={17} /></span>
 						</a>
 					))}
 				</div>
@@ -816,20 +1024,43 @@ export function CharacterThemeSettings({
 					onClick={() =>
 						void run(async () => {
 							const next = library.filter((c) => c.id !== cardId);
+							const deletedCard = library.find((c) => c.id === cardId);
 							const deletingActive =
 								loadConfig()?.uiPreferences?.b2cActiveCardId === cardId;
-							// 삭제한 카드로 계속 말하지 않는다. 사용자 페르소나·이름으로 돌아간다.
-							if (deletingActive) await onRelease?.();
-							await onPreferences({
-								b2cCardLibrary: next,
-								...(deletingActive
-									? {
-											b2cActiveCardId: undefined,
-											[CARD_PERSONA_KEY]: undefined,
-											[CARD_PERSONA_CARD_ID_KEY]: undefined,
-										}
-									: {}),
+							const deleteTargetKeys = buildSelectionTargetKeys({
+								cardId,
+								themeId: deletedCard?.themeId,
+								assetId: deletedCard?.assetId,
+								showcaseId: deletedCard?.showcaseId,
+								nvaUrl: deletedCard?.nvaUrl,
+								name: deletedCard?.name,
 							});
+							// 삭제한 카드로 계속 말하지 않는다. 사용자 페르소나·이름으로 돌아간다.
+							if (deletingActive) {
+								await onRelease?.({
+									targetKeys: deleteTargetKeys,
+									updateActive: true,
+								});
+							}
+							await onPreferences(
+								{
+									b2cCardLibrary: next,
+									...(deletingActive
+										? {
+												b2cActiveCardId: undefined,
+												[CARD_PERSONA_KEY]: undefined,
+												[CARD_PERSONA_CARD_ID_KEY]: undefined,
+ [USER_AGENT_NAME_KEY]: undefined,
+ [CARD_VOICE_KEY]: undefined,
+											}
+										: {}),
+								},
+								{
+									targetKeys: deleteTargetKeys,
+									updateActive: deletingActive,
+									replaceLibrary: true,
+								},
+							);
 							setLibrary(next);
 							setCardId("");
 							setCard(null);
@@ -849,13 +1080,39 @@ export function CharacterThemeSettings({
 						data-testid="charcard-release-btn"
 						onClick={() =>
 							void run(async () => {
-								if (onRelease) await onRelease();
-								else
-									await onPreferences({
-										b2cActiveCardId: undefined,
-										[CARD_PERSONA_KEY]: undefined,
-										[CARD_PERSONA_CARD_ID_KEY]: undefined,
+								const activeId = loadConfig()?.uiPreferences?.b2cActiveCardId;
+								const activeCard =
+									typeof activeId === "string"
+										? library.find((c) => c.id === activeId)
+										: undefined;
+								const releaseTargetKeys = buildSelectionTargetKeys({
+									cardId: typeof activeId === "string" ? activeId : undefined,
+									themeId: activeCard?.themeId,
+									assetId: activeCard?.assetId,
+									showcaseId: activeCard?.showcaseId,
+									nvaUrl: activeCard?.nvaUrl,
+									name: activeCard?.name,
+								});
+								if (onRelease) {
+									await onRelease({
+										targetKeys: releaseTargetKeys,
+										updateActive: true,
 									});
+								} else {
+									await onPreferences(
+										{
+											b2cActiveCardId: undefined,
+											[CARD_PERSONA_KEY]: undefined,
+											[CARD_PERSONA_CARD_ID_KEY]: undefined,
+ [USER_AGENT_NAME_KEY]: undefined,
+ [CARD_VOICE_KEY]: undefined,
+										},
+										{
+											targetKeys: releaseTargetKeys,
+											updateActive: true,
+										},
+									);
+								}
 								setCardId("");
 								setCard(null);
 								setOriginalCard(null);
@@ -936,7 +1193,7 @@ export function CharacterThemeSettings({
 											marginLeft: 8,
 											padding: "2px 8px",
 											borderRadius: 999,
-											fontSize: 11,
+											fontSize: scaledFontSize(11),
 											fontWeight: 600,
 											background: "rgba(96, 165, 250, 0.22)",
 											color: "#93c5fd",
@@ -1092,7 +1349,7 @@ export function CharacterThemeSettings({
 						/>
 						<label
 							htmlFor="charcard-field-alternate_greetings"
-							style={{ fontSize: 12, marginTop: 4, display: "block" }}
+							style={{ fontSize: scaledFontSize(12), marginTop: 4, display: "block" }}
 						>
 							{t("hardkoG1a.card.alternateGreetingList")}
 						</label>
@@ -1200,6 +1457,7 @@ export function CharacterThemeSettings({
 									>
 										<input
 											type="checkbox"
+											data-ui-control="switch"
 											aria-label={t("hardkoG1a.card.enableEntry", { index: idx + 1 })}
 											data-testid={`charcard-lorebook-enabled-${idx}`}
 											checked={entry.enabled}
@@ -1372,6 +1630,7 @@ export function CharacterThemeSettings({
 			)}
 				<p className="settings-hint" data-testid="charcard-face-note">
 					{t("characterTheme.faceNote")}{" "}
+					{showThemes && (
 					<button
 						type="button"
 						className="voice-preview-btn"
@@ -1380,8 +1639,11 @@ export function CharacterThemeSettings({
 					>
 						{t("characterTheme.openThemeSection")}
 					</button>
+					)}
 				</p>
 			</details>
+			)}
+			{showThemes && (
 			<details
 				ref={themeSectionRef}
 				id="character-theme-section"
@@ -1395,6 +1657,163 @@ export function CharacterThemeSettings({
 					</h3>
 				</summary>
 			<p className="settings-hint">{t("characterTheme.themesHint")}</p>
+			<button
+				ref={themeImportButtonRef}
+				type="button"
+				className="voice-preview-btn"
+				data-testid="character-theme-naia-import-btn"
+				data-track-id="settings.character_theme.choose_naia"
+				style={{ minHeight: 44 }}
+				disabled={busy || themes.length >= 30}
+				onClick={() => themeFileInputRef.current?.click()}
+			>
+				{t("characterTheme.naiaImport")}
+			</button>
+			<input
+				ref={themeFileInputRef}
+				type="file"
+				accept=".naia,.json,application/json"
+				hidden
+				data-testid="character-theme-naia-file-input"
+				onChange={(event) => {
+					const file = event.target.files?.[0] ?? null;
+					event.target.value = "";
+					if (!file) return;
+					void importThemeFile(file);
+				}}
+			/>
+			{pendingNaia ? (
+				<div
+					ref={pendingPreviewRef}
+					data-testid="character-theme-naia-pending"
+					className="character-theme-preview"
+					role="group"
+					aria-label={t("characterTheme.naiaPendingTitle")}
+					tabIndex={-1}
+					onKeyDown={(event) => {
+						if (event.key === "Escape") cancelPendingNaiaBundle();
+					}}
+				>
+					<div
+						className="character-theme-preview__stage"
+						data-testid="character-theme-naia-artwork"
+					>
+						<ThemePreviewArtwork bundle={pendingNaia.parsed} />
+						<p className="character-theme-preview__stage-caption">
+							{pendingNaia.themeName}
+						</p>
+					</div>
+					<p className="character-theme-preview__name">
+						{t("characterTheme.naiaPendingTitle")}
+					</p>
+					<ul className="character-theme-preview__scope">
+						<li
+							data-testid="character-theme-naia-scope-nva"
+							className="character-theme-preview__scope-row"
+						>
+							<span className="character-theme-preview__scope-value">
+								{t("characterTheme.naiaScopeNva", {
+									value: pendingNaia.nvaFilename,
+								})}
+							</span>
+							<span
+								className={`character-theme-preview__chip${((currentTheme.nvaModel || "").split(/[/\\]/).pop() || "") !== pendingNaia.nvaFilename ? " character-theme-preview__chip--changed" : ""}`}
+							>
+								{((currentTheme.nvaModel || "").split(/[/\\]/).pop() || "") !==
+								pendingNaia.nvaFilename
+									? t("characterTheme.changedBadge")
+									: t("characterTheme.keptBadge")}
+							</span>
+						</li>
+						<li
+							data-testid="character-theme-naia-scope-backgrounds"
+							className="character-theme-preview__scope-row"
+						>
+							<span className="character-theme-preview__scope-value">
+								{t("characterTheme.naiaScopeBackgrounds", {
+									count: pendingNaia.backgroundCount,
+								})}
+							</span>
+							<span
+								className={`character-theme-preview__chip${pendingNaia.backgroundCount > 0 ? " character-theme-preview__chip--changed" : ""}`}
+							>
+								{pendingNaia.backgroundCount > 0
+									? t("characterTheme.changedBadge")
+									: t("characterTheme.keptBadge")}
+							</span>
+						</li>
+						<li
+							data-testid="character-theme-naia-scope-voice"
+							className="character-theme-preview__scope-row"
+						>
+							<span className="character-theme-preview__scope-value">
+								{t("characterTheme.naiaScopeVoice", {
+									value: t(
+										pendingNaia.hasVoiceRef
+											? "characterTheme.naiaIncluded"
+											: "characterTheme.naiaNotIncluded",
+									),
+								})}
+							</span>
+							<span
+								className={`character-theme-preview__chip${pendingNaia.hasVoiceRef ? " character-theme-preview__chip--changed" : ""}`}
+							>
+								{pendingNaia.hasVoiceRef
+									? t("characterTheme.changedBadge")
+									: t("characterTheme.keptBadge")}
+							</span>
+						</li>
+						<li
+							data-testid="character-theme-naia-scope-card"
+							className="character-theme-preview__scope-row"
+						>
+							<span className="character-theme-preview__scope-value">
+								{t("characterTheme.naiaScopeCard", {
+									value:
+										pendingNaia.cardName ??
+										(pendingNaia.cardFilename ??
+											t("characterTheme.naiaNotIncluded")),
+								})}
+							</span>
+							<span
+								className={`character-theme-preview__chip${pendingNaia.cardName || pendingNaia.cardFilename ? " character-theme-preview__chip--changed" : ""}`}
+							>
+								{pendingNaia.cardName || pendingNaia.cardFilename
+									? t("characterTheme.addToLibraryBadge")
+									: t("characterTheme.keptBadge")}
+							</span>
+						</li>
+					</ul>
+					<p className="settings-hint character-theme-preview__consent" style={{ margin: 0 }}>
+						{t("characterTheme.naiaPendingHint")}
+					</p>
+					{error && <p role="alert">{error}</p>}
+					<div className="character-theme-preview__actions">
+						<button
+							type="button"
+							className="settings-save-btn character-theme-preview__apply"
+							data-testid="character-theme-naia-confirm-btn"
+							data-track-id="settings.character_theme.confirm_naia_import"
+							disabled={busy}
+							style={{ minHeight: 44 }}
+							onClick={() => void run(confirmPendingNaiaBundle)}
+						>
+							{t("characterTheme.applyTheme")}
+						</button>
+						<button
+							type="button"
+							className="voice-preview-btn character-theme-preview__cancel"
+							data-testid="character-theme-naia-cancel-btn"
+							data-track-id="settings.character_theme.cancel_naia_import"
+							disabled={busy}
+							style={{ minHeight: 44 }}
+							onClick={cancelPendingNaiaBundle}
+						>
+							{t("settings.cancel")}
+						</button>
+					</div>
+				</div>
+			) : null}
 			<div
 				className="character-theme-studio-cta"
 				data-testid="character-theme-studio-cta"
@@ -1402,24 +1821,18 @@ export function CharacterThemeSettings({
 					marginBottom: 12,
 					padding: "10px 12px",
 					borderRadius: 10,
-					border: "1px solid rgba(96, 165, 250, 0.35)",
-					background: "rgba(59, 130, 246, 0.08)",
+					border: "1px solid var(--border-color)",
+					background: "var(--accent-bg)",
 					display: "flex",
 					flexDirection: "column",
 					gap: 8,
 				}}
 			>
-				<p style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
-					{getLocale() === "ko"
-						? card?.name
-							? `‘${card.name}’ 페르소나 카드를 나이아 스튜디오로 바로 넘겨 나이아 비디오 아바타(.nva)·목소리·배경이 담긴 나이아 캐릭터 테마(.naia)로 확장할 수 있어요.`
-							: "카드만 적용하는 데서 그치지 않고, 나이아 스튜디오에서 나이아 비디오 아바타(.nva)·목소리·배경을 묶은 나이아 캐릭터 테마(.naia)를 끊김 없이 제작할 수 있어요."
-						: card?.name
-							? `Send “${card.name}” straight to Naia Studio to expand it into a Naia Character Theme (.naia) with a Naia Video Avatar (.nva), voice, and stage background.`
-							: "Go beyond text persona cards—create a full Naia Character Theme (.naia) with a Naia Video Avatar (.nva), voice, and background seamlessly in Naia Studio."}
+				<p style={{ margin: 0, fontSize: scaledFontSize(12), lineHeight: 1.45 }}>
+					{t("characterTheme.studioCtaBody")}
 				</p>
 				<div>
-					<button
+					<button data-track-id="web.character-theme-settings.character-theme-open-studio-btn"
 						type="button"
 						className="settings-save-btn"
 						data-testid="character-theme-open-studio-btn"
@@ -1428,8 +1841,12 @@ export function CharacterThemeSettings({
 								openWebLoginPrompt("studio");
 								return;
 							}
+							if (isWebMode() && !isKioskDemo()) {
+								openShellStudioCreator();
+								return;
+							}
 							const url = buildStudioThemeCreateUrl(card);
-							Logger.debug("CharacterThemeSettings", "Opening Naia Studio for .naia theme", { url });
+							Logger.debug("CharacterThemeSettings", "Opening Naia Studio for .naia theme");
 							if (isWebMode()) {
 								if (typeof window !== "undefined" && typeof window.open === "function") {
 									window.open(url, "_blank", "noopener,noreferrer");
@@ -1445,13 +1862,9 @@ export function CharacterThemeSettings({
 								});
 						}}
 					>
-						{getLocale() === "ko"
-							? card?.name
-								? `‘${card.name}’ 스튜디오에서 .naia 테마 만들기 ↗`
-								: "나이아 스튜디오에서 .naia 테마 만들기 ↗"
-							: card?.name
-								? `Create .naia theme for “${card.name}” in Studio ↗`
-								: "Create .naia theme in Naia Studio ↗"}
+						{card?.name
+							? t("characterTheme.studioCreateNamed", { name: card.name })
+							: t("characterTheme.studioCreate")}
 					</button>
 				</div>
 			</div>
@@ -1492,28 +1905,6 @@ export function CharacterThemeSettings({
 			>
 				{t("characterTheme.saveTheme")}
 			</button>{" "}
-			<button
-				type="button"
-				className="voice-preview-btn"
-				data-testid="character-theme-naia-import-btn"
-				disabled={busy || themes.length >= 30}
-				onClick={() => themeFileInputRef.current?.click()}
-			>
-				{t("characterTheme.naiaImport")}
-			</button>
-			<input
-				ref={themeFileInputRef}
-				type="file"
-				accept=".naia,.json,application/json"
-				hidden
-				data-testid="character-theme-naia-file-input"
-				onChange={(event) => {
-					const file = event.target.files?.[0] ?? null;
-					event.target.value = "";
-					if (!file) return;
-					void importThemeFile(file);
-				}}
-			/>
 			{themes.length === 0 ? (
 				<p>
 					{t("characterTheme.noThemes")}{" "}
@@ -1602,10 +1993,17 @@ export function CharacterThemeSettings({
 								const cards = library.map((c) =>
 									c.themeId === themeId ? { ...c, themeId: undefined } : c,
 								);
-								await onPreferences({
-									b2cNvaThemes: next,
-									b2cCardLibrary: cards,
-								});
+								await onPreferences(
+									{
+										b2cNvaThemes: next,
+										b2cCardLibrary: cards,
+									},
+									{
+										targetKeys: buildSelectionTargetKeys({ themeId }),
+										replaceThemes: true,
+										replaceLibrary: true,
+									},
+								);
 								setThemes(next);
 								setLibrary(cards);
 								setThemeId("");
@@ -1617,14 +2015,15 @@ export function CharacterThemeSettings({
 					</button>
 				</div>
 			)}
-			{!webCards && busy && (
+			{busy && (
 				<output style={{ display: "block" }}>
 					{t("characterTheme.working")}
 				</output>
 			)}
-			{!webCards && status && <output style={{ display: "block" }}>{status}</output>}
-			{!webCards && error && <p role="alert">{error}</p>}
+			{status && <output style={{ display: "block" }}>{status}</output>}
+			{!pendingNaia && error && <p role="alert">{error}</p>}
 			</details>
+			)}
 		</section>
 	);
 }

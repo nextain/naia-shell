@@ -1,3 +1,9 @@
+import { ActionArt } from "./ActionArt";
+import { ShellIcon } from "./ShellIcon";
+import { GenreGlyph } from "../apps/music/GenreGlyph";
+import { appRegistry } from "../lib/app-registry";
+import { useMusicHost } from "../apps/music/music-host";
+import { MusicShuffleIcon, MusicRepeatIcon, MusicSearchIcon, MusicPlayIcon, MusicStopIcon, MusicPrevIcon, MusicNextIcon, MusicHeartIcon, MusicNoteIcon, MusicPlusIcon, MusicCloseIcon, MusicBackIcon, MusicTrashIcon } from "./MusicIcons";
 import { listen } from "@tauri-apps/api/event";
 import {
 	createYoutubeIframeBridgeHandshake,
@@ -133,7 +139,7 @@ async function ytSearch(query: string): Promise<YtVideo[]> {
 							item.thumbnail ??
 							`https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
 						duration: String(item.duration ?? ""),
-						channel: item.channel ?? "YouTube",
+						channel: item.channel ?? "",
 					}));
 				}
 			}
@@ -148,7 +154,7 @@ async function ytSearch(query: string): Promise<YtVideo[]> {
 			thumbnail:
 				item.thumbnail ?? `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
 			duration: String(item.duration ?? ""),
-			channel: item.channel ?? "YouTube",
+			channel: item.channel ?? "",
 		}));
 	}
 	const base = (await ensureBgmSidecar()) || bgmSidecarBaseUrl();
@@ -650,9 +656,20 @@ export function BgmPlayer({ naia }: Props) {
 	// ── Unified app state ───────────────────────────────────────────────────
 	// appExpanded: the single app is open or closed
 	// appTab: which tab is currently shown in the app (independent of what's playing)
-	const [appExpanded, setAppExpanded] = useState(false);
+	const [floatingOpen, setFloatingOpen] = useState(false);
+	const standalone = isWebMode() && Boolean(appRegistry.get("music"));
+	const musicHost = useMusicHost();
+	const musicActive = useAppStore((state) => state.activeApp === "music");
+	const appExpanded = standalone ? musicActive : floatingOpen;
+	function setAppExpanded(next: boolean | ((open: boolean) => boolean)) {
+		if (!standalone) return setFloatingOpen(next);
+		const store = useAppStore.getState();
+		const open = store.activeApp === "music";
+		if (typeof next === "function" ? next(open) : next) store.setActiveApp("music");
+		else if (open) store.setActiveApp(null);
+	}
 	useEffect(() => {
-		const handleBgmToggle = () => setAppExpanded((v) => !v);
+		const handleBgmToggle = () => setAppExpanded(standalone ? true : (v) => !v);
 		window.addEventListener("naia:bgm-toggle", handleBgmToggle);
 		return () => {
 			window.removeEventListener("naia:bgm-toggle", handleBgmToggle);
@@ -776,6 +793,7 @@ export function BgmPlayer({ naia }: Props) {
 		bgmVideoUrl,
 		effectiveYtAppHeight,
 		appPos,
+		musicHost,
 		isMobileOrPortrait,
 		youtubeNotice,
 		playing,
@@ -2997,11 +3015,45 @@ export function BgmPlayer({ naia }: Props) {
 	const announceableTitle =
 		toBgmObservedContext(playbackSnapshot).currentTrack?.title ?? "";
 
+	const repeatLabel = t(library.repeat === "one" ? "bgm.repeatOne" :
+		library.repeat === "all" ? "bgm.repeatAll" : "bgm.repeatOff");
+	const shuffleButton = (
+		<button
+			data-track-id="web.bgm-player.shuffle"
+			type="button"
+			className={library.shuffle ? "bgm-btn bgm-control--on" : "bgm-btn"}
+			data-usage-event="bgm-player.button-13.click"
+			onClick={() => updateLibrary((state) => ({ ...state, shuffle: !state.shuffle }))}
+			title={t("bgm.shuffle")}
+			aria-label={t("bgm.shuffle")}
+			aria-pressed={library.shuffle}
+		>
+			<MusicShuffleIcon />
+		</button>
+	);
+	const repeatButton = (
+		<button
+			data-track-id="web.bgm-player.repeat"
+			type="button"
+			className={library.repeat === "off" ? "bgm-btn" : "bgm-btn bgm-control--on"}
+			data-usage-event="bgm-player.button-14.click"
+			onClick={() => updateLibrary((state) => ({
+				...state,
+				repeat: state.repeat === "off" ? "all" : state.repeat === "all" ? "one" : "off",
+			}))}
+			title={repeatLabel}
+			aria-label={repeatLabel}
+			aria-pressed={library.repeat !== "off"}
+		>
+			<MusicRepeatIcon one={library.repeat === "one"} />
+		</button>
+	);
+
 	// ── Render ────────────────────────────────────────────────────────────────
 
 	return (
 		<div
-			className="bgm-player"
+			className="bgm-player" data-standalone={standalone}
 			ref={playerRef}
 			data-bgm-playback-status={playbackSnapshot?.status ?? "idle"}
 			data-bgm-local-count={localTracks.length}
@@ -3029,7 +3081,7 @@ export function BgmPlayer({ naia }: Props) {
 						aria-label={t("bgm.close")}
 						title={t("bgm.close")}
 					>
-						×
+						<MusicCloseIcon />
 					</button>
 				</div>
 			)}
@@ -3078,16 +3130,16 @@ export function BgmPlayer({ naia }: Props) {
 				}}
 			>
 				{/* Fixed BGM icon — pulses when playing */}
-				<button
+				<button data-track-id="web.bgm-player.widget"
 					type="button"
 					className={`bgm-icon${playing ? " bgm-icon--playing" : ""}`}
 					title={t("bgm.appToggleTitle")}
 					aria-label={t("bgm.appToggleTitle")}
 					aria-expanded={appExpanded}
-					data-usage-event="bgm-player.set-app-expanded-1.click"
-					onClick={() => setAppExpanded((v) => !v)}
+					data-testid="music-widget" data-usage-event="bgm-player.set-app-expanded-1.click"
+					onClick={() => setAppExpanded(standalone ? true : (v) => !v)}
 				>
-					♫
+					<MusicNoteIcon />
 				</button>
 
 				<div className="bgm-player-sep" />
@@ -3100,7 +3152,7 @@ export function BgmPlayer({ naia }: Props) {
 					title={t("bgm.prev")}
 					aria-label={t("bgm.prev")}
 				>
-					‹
+					<ActionArt name="next" size={32} mirror><MusicPrevIcon /></ActionArt>
 				</button>
 				<button
 					type="button"
@@ -3110,7 +3162,7 @@ export function BgmPlayer({ naia }: Props) {
 					title={playing ? t("bgm.stop") : t("bgm.play")}
 					aria-label={playing ? t("bgm.stop") : t("bgm.play")}
 				>
-					{playing ? "■" : "▶"}
+					{playing ? <MusicStopIcon /> : <ActionArt name="play" size={32}><MusicPlayIcon /></ActionArt>}
 				</button>
 				<button
 					type="button"
@@ -3120,7 +3172,7 @@ export function BgmPlayer({ naia }: Props) {
 					title={t("bgm.next")}
 					aria-label={t("bgm.next")}
 				>
-					›
+					<ActionArt name="next" size={32}><MusicNextIcon /></ActionArt>
 				</button>
 				<button
 					type="button"
@@ -3131,7 +3183,7 @@ export function BgmPlayer({ naia }: Props) {
 					title={currentLiked ? t("bgm.favRemove") : t("bgm.favAdd")}
 					aria-label={currentLiked ? t("bgm.favRemove") : t("bgm.favAdd")}
 				>
-					{currentLiked ? "♥" : "♡"}
+					<MusicHeartIcon filled={currentLiked} />
 				</button>
 				<button
 					type="button"
@@ -3142,18 +3194,18 @@ export function BgmPlayer({ naia }: Props) {
 					title={t("bgm.addToPlaylist")}
 					aria-label={t("bgm.addToPlaylist")}
 				>
-					＋
+					<MusicPlusIcon />
 				</button>
 
 				{/* Track name — fixed width, marquee when long, click to toggle app */}
-				<button
+				<button data-track-id="web.bgm-player.expand"
 					type="button"
 					className={`bgm-track-name bgm-track-toggle${appExpanded ? " bgm-track-name--open" : ""}`}
 					title={appExpanded ? t("bgm.close") : t("bgm.appToggleTitle")}
 					aria-label={`${t("bgm.appToggleTitle")}: ${trackLabel}`}
 					aria-expanded={appExpanded}
 					data-usage-event="bgm-player.set-app-expanded-7.click"
-					onClick={() => setAppExpanded((v) => !v)}
+					onClick={() => setAppExpanded(standalone ? true : (v) => !v)}
 				>
 					{isScrolling ? (
 						<span className="bgm-track-name__scroll">
@@ -3183,10 +3235,10 @@ export function BgmPlayer({ naia }: Props) {
 			</div>
 
 			{/* ── Unified BGM app — always in DOM when anchor ready, hidden via CSS ── */}
-			{appPos &&
+			{(standalone ? musicHost : appPos) &&
 				createPortal(
 					<>
-						{appExpanded && (
+						{!standalone && appExpanded && (
 							<div
 								className="bgm-yt-backdrop"
 								data-testid="bgm-backdrop"
@@ -3195,13 +3247,13 @@ export function BgmPlayer({ naia }: Props) {
 							/>
 						)}
 						<div
-							className={`bgm-yt-app${appExpanded ? "" : " bgm-yt-app--hidden"}`}
+							className={standalone ? "music-app-screen" : "bgm-yt-app" + (appExpanded ? "" : " bgm-yt-app--hidden")}
 							// R28: the collapsed panel is invisible (opacity 0, scaleY 0) but
 							// stays mounted; keep its ~30 controls (e.g. the captions
 							// checkbox) out of the Tab order and the accessibility tree
 							// until the user opens it.
 							{...(appExpanded ? {} : { inert: "", "aria-hidden": true })}
-							style={{
+							style={standalone || !appPos ? undefined : {
 								position: "fixed",
 								top: appPos.top,
 								left: appPos.left,
@@ -3210,19 +3262,55 @@ export function BgmPlayer({ naia }: Props) {
 								height: effectiveYtAppHeight,
 							}}
 						>
-						{/* Mode tab header */}
+						{standalone && (
+							<>
+								<header className="music-app-heading">
+									<button data-track-id="web.bgm-player.close" type="button" data-testid="music-app-back" aria-label={t("bgm.close")} onClick={() => setAppExpanded(false)}>
+										<MusicBackIcon />
+									</button>
+									<h2>{t("webHome.musicLabel")}</h2>
+								</header>
+								<section className="music-deck">
+									<div className="music-art"><MusicNoteIcon width="46" height="46" /></div>
+									<div className="music-current">
+										<strong>{currentLibraryTrack ? trackLabel : t("webHome.musicLabel")}</strong>
+										<div className="music-controls">
+											<div className="music-transport" role="group" aria-label={t("bgm.playbackControls")}>
+												{shuffleButton}
+												<button data-track-id="web.bgm-player.previous" type="button" onClick={playPrev} aria-label={t("bgm.prev")}><ActionArt name="next" size={32} mirror><MusicPrevIcon /></ActionArt></button>
+												<button data-track-id="web.bgm-player.toggle-play" type="button" onClick={togglePlay} aria-label={playing ? t("bgm.stop") : t("bgm.play")} data-testid="music-toggle">
+													{playing ? <MusicStopIcon /> : <ActionArt name="play" size={32}><MusicPlayIcon /></ActionArt>}
+												</button>
+												<button data-track-id="web.bgm-player.next" type="button" onClick={playNext} aria-label={t("bgm.next")}><ActionArt name="next" size={32}><MusicNextIcon /></ActionArt></button>
+												{repeatButton}
+											</div>
+											<div className="music-extras">
+												<button data-track-id="web.bgm-player.favourite" type="button" disabled={!currentLibraryTrack} onClick={toggleCurrentLike} aria-pressed={currentLiked}
+													aria-label={t(currentLiked ? "bgm.favRemove" : "bgm.favAdd")}><MusicHeartIcon filled={currentLiked} /></button>
+												<button data-track-id="web.bgm-player.add-current" type="button" onClick={addCurrentToPlaylist} disabled={!currentLibraryTrack} aria-label={t("bgm.addToPlaylist")}><MusicPlusIcon /></button>
+												<input type="range" min={0} max={1} step={0.05} value={volume}
+													onChange={(event) => setVolume(Number(event.target.value))} aria-label={t("bgm.volume")} />
+											</div>
+										</div>
+									</div>
+								</section>
+							</>
+						)}
+						{/* Mode tab header — discreet source switch: Y뮤직 (online) vs 내 음악 (local) */}
 						<div className="bgm-app-header">
-							<div className="bgm-app-tabs">
+							<div className="bgm-app-tabs bgm-source-switch" role="group" aria-label={t("bgm.appToggleTitle")}>
 								<button
 									type="button"
+									aria-pressed={appTab === "youtube"}
 									className={`bgm-app-tab${appTab === "youtube" ? " bgm-app-tab--active" : ""}`}
 									data-usage-event="bgm-player.set-app-tab-8.click"
 									onClick={() => setAppTab("youtube")}
 								>
-									▶ YouTube
+									{t("bgm.tabOnline")}
 								</button>
 								<button
 									type="button"
+									aria-pressed={appTab === "local"}
 									className={`bgm-app-tab${appTab === "local" ? " bgm-app-tab--active" : ""}`}
 									data-usage-event="bgm-player.set-app-tab-9.click"
 									onClick={() => setAppTab("local")}
@@ -3231,6 +3319,7 @@ export function BgmPlayer({ naia }: Props) {
 								</button>
 								<button
 									type="button"
+									aria-pressed={appTab === "playlists"}
 									className={`bgm-app-tab${appTab === "playlists" ? " bgm-app-tab--active" : ""}`}
 									data-usage-event="bgm-player.set-app-tab-10.click"
 									onClick={() => setAppTab("playlists")}
@@ -3238,7 +3327,7 @@ export function BgmPlayer({ naia }: Props) {
 									{t("bgm.tabPlaylists")}
 								</button>
 							</div>
-							<button
+							{!standalone && <button data-track-id="web.bgm-player.close-playlist"
 								type="button"
 								className="bgm-app-close"
 								data-usage-event="bgm-player.set-app-expanded-11.click"
@@ -3246,8 +3335,8 @@ export function BgmPlayer({ naia }: Props) {
 								title={t("bgm.close")}
 								aria-label={t("bgm.close")}
 							>
-								✕
-							</button>
+								<MusicCloseIcon />
+							</button>}
 						</div>
 
 						{broadcastNotice && (
@@ -3261,14 +3350,14 @@ export function BgmPlayer({ naia }: Props) {
 						)}
 						<div className="bgm-playlist-toolbar">
 							<select
+								aria-label={t("bgm.tabPlaylists")}
 								value={activePlaylist?.id ?? ""}
 								data-usage-event="bgm-player.select-12.select"
 								onChange={(event) => updateLibrary((state) => ({ ...state, activePlaylistId: event.target.value, currentIndex: -1 }))}
 							>
-								{library.playlists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
+								{library.playlists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.id === "default" && playlist.name === "My Playlist" ? t("design.myPlaylist") : playlist.name}</option>)}
 							</select>
-							<button type="button" className={`bgm-btn${library.shuffle ? " bgm-control--on" : ""}`} data-usage-event="bgm-player.button-13.click" onClick={() => updateLibrary((state) => ({ ...state, shuffle: !state.shuffle }))} title={t("bgm.shuffle")}>⤨</button>
-							<button type="button" className={`bgm-btn${library.repeat !== "off" ? " bgm-control--on" : ""}`} data-usage-event="bgm-player.button-14.click" onClick={() => updateLibrary((state) => ({ ...state, repeat: state.repeat === "off" ? "all" : state.repeat === "all" ? "one" : "off" }))} title={library.repeat === "one" ? t("bgm.repeatOne") : library.repeat === "all" ? t("bgm.repeatAll") : t("bgm.repeatOff")}>{library.repeat === "one" ? "↻1" : "↻"}</button>
+							{!standalone && <>{shuffleButton}{repeatButton}</>}
 						</div>
 
 						{/* ── YouTube tab ── */}
@@ -3278,6 +3367,7 @@ export function BgmPlayer({ naia }: Props) {
 									<label className="bgm-yt-background-option">
 										<input
 											type="checkbox"
+											data-ui-control={standalone ? "switch" : undefined}
 											checked={showYoutubeBackground}
 											data-usage-event="bgm-player.set-show-youtube-background-15.select"
 											onChange={(event) =>
@@ -3292,6 +3382,7 @@ export function BgmPlayer({ naia }: Props) {
 									>
 										<input
 											type="checkbox"
+											data-ui-control={standalone ? "switch" : undefined}
 											checked={captionsEnabled}
 											data-usage-event="bgm-player.main-merge-1.select" onChange={(event) => {
 												const next = event.target.checked;
@@ -3321,10 +3412,12 @@ export function BgmPlayer({ naia }: Props) {
 										data-testid="bgm-mobile-yt-slot"
 									/>
 								)}
-								<div className="bgm-yt-tabs">
+								<div className="bgm-yt-tabs" role="group" aria-label={t("bgm.tabOnline")}>
 									<button
 										type="button"
+										aria-pressed={ytView === "categories"}
 										className={`bgm-yt-tab${ytView === "categories" ? " bgm-yt-tab--active" : ""}`}
+										data-track-id="web.bgm-player.tab-genres"
 										data-usage-event="bgm-player.set-yt-view-16.click"
 										onClick={() => setYtView("categories")}
 									>
@@ -3332,7 +3425,9 @@ export function BgmPlayer({ naia }: Props) {
 									</button>
 									<button
 										type="button"
+										aria-pressed={ytView === "search"}
 										className={`bgm-yt-tab${ytView === "search" ? " bgm-yt-tab--active" : ""}`}
+										data-track-id="web.bgm-player.tab-search"
 										data-usage-event="bgm-player.set-yt-view-17.click"
 										onClick={() => setYtView("search")}
 									>
@@ -3340,7 +3435,9 @@ export function BgmPlayer({ naia }: Props) {
 									</button>
 									<button
 										type="button"
+										aria-pressed={ytView === "likes"}
 										className={`bgm-yt-tab${ytView === "likes" ? " bgm-yt-tab--active" : ""}`}
+										data-track-id="web.bgm-player.tab-likes"
 										data-usage-event="bgm-player.set-yt-view-18.click"
 										onClick={() => setYtView("likes")}
 									>
@@ -3359,7 +3456,7 @@ export function BgmPlayer({ naia }: Props) {
 												data-usage-event="bgm-player.button-19.click"
 												onClick={() => loadCategory(cat.query)}
 											>
-												{t(cat.labelKey)}
+												{standalone && <GenreGlyph id={cat.id} />}<span>{t(cat.labelKey)}</span>
 											</button>
 										))}
 									</div>
@@ -3378,16 +3475,17 @@ export function BgmPlayer({ naia }: Props) {
 											<input
 												type="text"
 												className="bgm-yt-search-input"
+												aria-label={t("bgm.searchPlaceholder")}
 												placeholder={t("bgm.searchPlaceholder")}
 												value={searchQuery}
 												onChange={(e) => setSearchQuery(e.target.value)}
 											/>
-											<button
+											<button data-track-id="web.bgm-player.search"
 												type="submit"
 												className="bgm-btn"
-												disabled={searching}
+												disabled={searching} aria-label={t(searching ? "bgm.searching" : "discover.search")}
 											>
-												{searching ? "…" : "🔍"}
+												<ActionArt name="search" size={28}><MusicSearchIcon /></ActionArt>
 											</button>
 										</form>
 
@@ -3459,8 +3557,8 @@ export function BgmPlayer({ naia }: Props) {
 											updateLibrary((state) => createPlaylist(state, newPlaylistName));
 											setNewPlaylistName("");
 										}}>
-											<input value={newPlaylistName} onChange={(event) => setNewPlaylistName(event.target.value)} placeholder={t("bgm.newPlaylist")} />
-											<button type="submit" className="bgm-btn">＋</button>
+											<input aria-label={t("bgm.newPlaylist")} value={newPlaylistName} onChange={(event) => setNewPlaylistName(event.target.value)} placeholder={t("bgm.newPlaylist")} />
+											<button data-track-id="web.bgm-player.add-track" type="submit" className="bgm-btn" aria-label={t("discover.create")}><MusicPlusIcon /></button>
 										</form>
 										{activePlaylist?.tracks.length === 0 && <div className="bgm-yt-status">{t("bgm.playlistEmpty")}</div>}
 										<div className="bgm-yt-list">
@@ -3480,12 +3578,12 @@ export function BgmPlayer({ naia }: Props) {
 														setDragOverTrackIndex(index);
 														setDragTrackIndex(index);
 													}}
-												>⠿</span>
+												><svg aria-hidden="true" width="17" height="20" viewBox="0 0 16 20" fill="currentColor">{[4,12].flatMap(x => [4,10,16].map(y => <circle key={x*20+y} cx={x} cy={y} r="1.6" />))}</svg></span>
 													<button type="button" className="bgm-playlist-track" data-usage-event="bgm-player.button-22.click" onClick={() => playLibraryTrack(track, index, activePlaylist.id)}>
-														<span>{track.source === "youtube" ? "▶" : "♪"}</span>
+														<span>{track.source === "youtube" ? <MusicPlayIcon /> : <MusicNoteIcon />}</span>
 														<span>{track.title}</span>
 													</button>
-													<button type="button" className="bgm-yt-fav-btn" title={t("bgm.removeFromPlaylist")} data-usage-event="bgm-player.remove-track-from-playlist-23.click" onClick={() => updateLibrary((state) => removeTrackFromPlaylist(state, activePlaylist.id, index))}>×</button>
+													<button data-track-id="web.bgm-player.remove-track" type="button" className="bgm-yt-fav-btn" title={t("bgm.removeFromPlaylist")} data-usage-event="bgm-player.remove-track-from-playlist-23.click" onClick={() => updateLibrary((state) => removeTrackFromPlaylist(state, activePlaylist.id, index))}><MusicTrashIcon /></button>
 												</div>
 											))}
 										</div>
@@ -3550,7 +3648,7 @@ export function BgmPlayer({ naia }: Props) {
 											title={localNames[idx]}
 										>
 											<div className="bgm-local-icon">
-												{isActive && playing ? "▶" : "♪"}
+												{isActive && playing ? <MusicPlayIcon /> : <MusicNoteIcon />}
 											</div>
 											<div className="bgm-yt-row-info">
 												<div className="bgm-yt-row-title">
@@ -3568,7 +3666,7 @@ export function BgmPlayer({ naia }: Props) {
 													addToActivePlaylist(localLibraryTrack(localPaths[idx], localNames[idx]));
 												}}
 											>
-												＋
+												<MusicPlusIcon />
 											</button>
 											{webLocalImport && (
 												<button
@@ -3582,7 +3680,7 @@ export function BgmPlayer({ naia }: Props) {
 														void removeLocalFile(localPaths[idx]);
 													}}
 												>
-													✕
+													<MusicCloseIcon />
 												</button>
 											)}
 										</div>
@@ -3591,7 +3689,7 @@ export function BgmPlayer({ naia }: Props) {
 							</div>
 						)}
 						{/* ── Drawer handle — inside app so it moves as one unit, no desync ── */}
-						<button
+						{!standalone && <button data-track-id="web.bgm-player.drawer"
 							type="button"
 							className="bgm-yt-drawer-handle"
 							title={t("bgm.drawerTitle")}
@@ -3632,13 +3730,13 @@ export function BgmPlayer({ naia }: Props) {
 							}}
 						>
 							<span className="bgm-yt-drawer-handle__bar" />
-							<span className="bgm-yt-drawer-handle__arrow">▲</span>
-						</button>
+							<span className="bgm-yt-drawer-handle__arrow"><ShellIcon name="chevronUp" size={18} /></span>
+						</button>}
 					</div>
 					</>,
-					document.body,
+					standalone ? musicHost! : document.body,
 				)}
-			{mobileYtDockMode === "mini" &&
+			{!standalone && mobileYtDockMode === "mini" &&
 				!appExpanded &&
 				!settingsOpen &&
 				!(nowPlayingCardKey && currentYt && nowPlayingCardShown) &&
@@ -3651,9 +3749,9 @@ export function BgmPlayer({ naia }: Props) {
 					>
 						<div
 							className="bgm-mobile-mini-bar__title"
-							title={currentYt?.title || "YouTube"}
+							title={currentYt?.title || t("bgm.tabOnline")}
 						>
-							{currentYt?.title || "YouTube"}
+							{currentYt?.title || t("bgm.tabOnline")}
 						</div>
 						<div className="bgm-mobile-mini-bar__actions">
 							<button
@@ -3667,7 +3765,7 @@ export function BgmPlayer({ naia }: Props) {
 								title={t("bgm.appToggleTitle")}
 								aria-label={t("bgm.appToggleTitle")}
 							>
-								♫
+								<MusicNoteIcon />
 							</button>
 							<button
 								type="button"
@@ -3677,13 +3775,13 @@ export function BgmPlayer({ naia }: Props) {
 								title={t("bgm.stop")}
 								aria-label={t("bgm.stop")}
 							>
-								■
+								<MusicStopIcon />
 							</button>
 						</div>
 					</div>,
 					document.body,
 				)}
-			{nowPlayingCardKey &&
+			{!standalone && nowPlayingCardKey &&
 				currentYt &&
 				nowPlayingCardShown &&
 				!settingsOpen &&
@@ -3714,7 +3812,7 @@ export function BgmPlayer({ naia }: Props) {
 									e.currentTarget.style.display = "none";
 								}}
 							/>
-							<span className="bgm-web-now-playing__badge">▶ YOUTUBE</span>
+							<span className="bgm-web-now-playing__badge"><MusicPlayIcon /> {t("webHome.musicLabel")}</span>
 						</div>
 						<div className="bgm-web-now-playing__meta">
 							<div
@@ -3725,7 +3823,7 @@ export function BgmPlayer({ naia }: Props) {
 								{currentYt.title}
 							</div>
 							<div className="bgm-web-now-playing__sub">
-								{t("hardkoG1a.bgm.youtubePlaying", { channel: currentYt.channel || "YouTube BGM" })}
+								{t("hardkoG1a.bgm.youtubePlaying", { channel: currentYt.channel || t("bgm.tabOnline") })}
 							</div>
 						</div>
 						<div className="bgm-web-now-playing__actions">
@@ -3736,7 +3834,7 @@ export function BgmPlayer({ naia }: Props) {
 								title={t("bgm.appToggleTitle")}
 								aria-label={t("bgm.appToggleTitle")}
 							>
-								♫
+								<MusicNoteIcon />
 							</button>
 							<button
 								type="button"
@@ -3746,7 +3844,7 @@ export function BgmPlayer({ naia }: Props) {
 								title={t("bgm.stop")}
 								aria-label={t("bgm.stop")}
 							>
-								■
+								<MusicStopIcon />
 							</button>
 						</div>
 					</div>,
@@ -3772,11 +3870,11 @@ function YtTrackRow({ video, loading, playing, fav, onPlay, onFav, onAdd }: RowP
 	return (
 		<div
 			className={`bgm-yt-row${playing ? " bgm-yt-row--playing" : ""}`}
-			data-usage-event="bgm-player.on-play-26.click"
+			>
+			<button data-track-id="web.bgm-player.play-result" type="button" className="music-result-play"
+				data-usage-event="bgm-player.on-play-26.click"
 			onClick={onPlay}
-			onKeyDown={(e) => e.key === "Enter" && onPlay()}
-			role="button"
-			tabIndex={0}
+			aria-label={video.title}
 			title={video.title}
 		>
 			{video.thumbnail && (
@@ -3787,19 +3885,20 @@ function YtTrackRow({ video, loading, playing, fav, onPlay, onFav, onAdd }: RowP
 					loading="lazy"
 				/>
 			)}
-			<div className="bgm-yt-row-info">
-				<div className="bgm-yt-row-title">
+			<span className="bgm-yt-row-info">
+				<span className="bgm-yt-row-title">
 					{loading
 						? t("bgm.loading")
 						: playing
-							? "▶ " + video.title
+							? <><MusicPlayIcon width="15" height="15" /> {video.title}</>
 							: video.title}
-				</div>
-				<div className="bgm-yt-row-meta">
+				</span>
+				<span className="bgm-yt-row-meta">
 					{video.channel && <span>{video.channel}</span>}
 					{video.duration && <span>{video.duration}</span>}
-				</div>
-			</div>
+				</span>
+			</span>
+			</button>
 			<button
 				type="button"
 				className="bgm-yt-fav-btn"
@@ -3811,11 +3910,12 @@ function YtTrackRow({ video, loading, playing, fav, onPlay, onFav, onAdd }: RowP
 					onAdd();
 				}}
 			>
-				＋
+				<MusicPlusIcon />
 			</button>
-			<button
+			<button data-track-id="web.bgm-player.favourite-result"
 				type="button"
 				className={`bgm-yt-fav-btn${fav ? " bgm-yt-fav-btn--on" : ""}`}
+				aria-pressed={fav} aria-label={fav ? t("bgm.favRemove") : t("bgm.favAdd")}
 				title={fav ? t("bgm.favRemove") : t("bgm.favAdd")}
 				data-usage-event="bgm-player.stop-propagation-28.click"
 				onClick={(e) => {
@@ -3823,7 +3923,7 @@ function YtTrackRow({ video, loading, playing, fav, onPlay, onFav, onAdd }: RowP
 					onFav();
 				}}
 			>
-				{fav ? "★" : "☆"}
+				<MusicHeartIcon filled={fav} />
 			</button>
 		</div>
 	);

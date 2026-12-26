@@ -13,6 +13,7 @@
  */
 
 import { emit } from "@tauri-apps/api/event";
+import { t } from "./i18n";
 import { isMasWebCore, usesWebAgentCore } from "./web-runtime/web-assets";
 import {
 	type BgmLibraryState,
@@ -661,8 +662,8 @@ export function searchWebYoutubeCatalog(query: string): BgmSearchResult[] {
 		return [
 			{
 				id: directId,
-				title: `YouTube Video (${directId})`,
-				channel: "YouTube",
+				title: `${t("bgm.tabOnline")} (${directId})`,
+				channel: "",
 				duration: "",
 				thumbnail: `https://i.ytimg.com/vi/${directId}/hqdefault.jpg`,
 			},
@@ -1020,7 +1021,7 @@ export async function searchWebYoutubeLive(
 						item.thumbnail ??
 						`https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
 					duration: String(item.duration ?? ""),
-					channel: item.channel ?? "YouTube",
+					channel: item.channel ?? "",
 				}));
 			}
 		}

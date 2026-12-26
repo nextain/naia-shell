@@ -62,7 +62,14 @@ export async function bootWebRuntimeAndModel(
 				"./local-bridge-autopair"
 			);
 			const paired = await runPendingLocalBridgeAutoPair();
-			if (!paired) {
+			if (paired) {
+				try {
+					const { useAppStore } = await import("../../stores/app");
+					useAppStore.getState().openSettingsTab("brain");
+				} catch {
+					// Never block boot if store unavailable in isolated unit tests
+				}
+			} else {
 				const { reconnectPersistedLocalBridgeOnBoot } = await import(
 					"./local-bridge-reconnect"
 				);

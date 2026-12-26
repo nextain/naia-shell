@@ -6,11 +6,7 @@ import {
 	unregisterCallback,
 } from "../../lib/web-runtime/event-bus";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
-import {
-	type WebFs,
-	getWebFs,
-	writeWebFsIfAbsent,
-} from "../../lib/web-runtime/web-fs";
+import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
 import {
 	createHwpxFromMarkdown,
 	detectAxHwpKind,
@@ -22,8 +18,6 @@ import {
 export const AX_HIDDEN_DIR = ".ax";
 export const AX_SCHEDULE_REL_PATH = ".ax/schedule.json";
 export const LEGACY_AX_SCHEDULE_REL_PATH = "ax/schedule.json";
-const AX_WORK_LEDGER_SEED_REL_PATH = ".ax/work-ledger.json";
-const LEGACY_AX_WORK_LEDGER_SEED_REL_PATH = "ax/work-ledger.json";
 export const AX_DECISIONS_REL_PATH = ".ax/decisions.json";
 export const LEGACY_AX_DECISIONS_REL_PATH = "ax/decisions.json";
 export const AX_WORK_DIR = "work";
@@ -763,16 +757,27 @@ async function readTextWithLegacyFallback(
 	return fs.readText(webAdkOpfsPath(legacyRelPath));
 }
 
-function parseScheduleStoreText(raw: string | null): AxScheduleStore {
+export async function readScheduleStore(
+	fs: WebFs = getWebFs(),
+	options?: { strict?: boolean },
+): Promise<AxScheduleStore> {
+	const raw = await readTextWithLegacyFallback(
+		fs,
+		AX_SCHEDULE_REL_PATH,
+		LEGACY_AX_SCHEDULE_REL_PATH,
+	);
+	if (options?.strict && raw === "") throw new Error("invalid_schedule");
 	if (!raw) return createEmptyScheduleStore();
 	try {
 		const parsed = JSON.parse(raw) as Record<string, unknown>;
 		if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
+			if (options?.strict) throw new Error("invalid_schedule");
 			return createEmptyScheduleStore();
 		}
 		const items: AxScheduleItem[] = [];
 		for (const entry of parsed.items) {
 			const norm = normalizeScheduleItem(entry);
+			if (options?.strict && !norm) throw new Error("invalid_schedule_item");
 			if (norm) items.push(norm);
 		}
 		return {
@@ -784,69 +789,21 @@ function parseScheduleStoreText(raw: string | null): AxScheduleStore {
 					: new Date().toISOString(),
 			items,
 		};
-	} catch {
+	} catch (error) {
+		if (options?.strict) throw error;
 		return createEmptyScheduleStore();
 	}
-}
-
-export async function readScheduleStore(
-	fs: WebFs = getWebFs(),
-): Promise<AxScheduleStore> {
-	const raw = await readTextWithLegacyFallback(
-		fs,
-		AX_SCHEDULE_REL_PATH,
-		LEGACY_AX_SCHEDULE_REL_PATH,
-	);
-	return parseScheduleStoreText(raw);
-}
-
-export async function readScheduleStoreWithEtag(
-	fs: WebFs = getWebFs(),
-): Promise<{ store: AxScheduleStore; etag: string | null }> {
-	if (typeof fs.readTextWithEtag === "function") {
-		const primary = await fs.readTextWithEtag(
-			webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
-		);
-		if (primary.text !== null) {
-			return {
-				store: parseScheduleStoreText(primary.text),
-				etag: primary.etag,
-			};
-		}
-		const legacy = await fs.readText(
-			webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH),
-		);
-		return {
-			store: parseScheduleStoreText(legacy),
-			etag: "absent",
-		};
-	}
-	return {
-		store: await readScheduleStore(fs),
-		etag: null,
-	};
 }
 
 async function writeScheduleStoreUnlocked(
 	store: AxScheduleStore,
 	fs: WebFs,
-	expectedEtag?: string | null,
 ): Promise<void> {
 	await fs.ensureDir(webAdkOpfsPath(AX_HIDDEN_DIR));
-	const payload = `${JSON.stringify(store, null, 2)}\n`;
-	if (expectedEtag === "absent") {
-		await fs.writeBytes(webAdkOpfsPath(AX_SCHEDULE_REL_PATH), payload, {
-			ifNoneMatch: "*",
-		});
-		return;
-	}
-	if (typeof expectedEtag === "string" && expectedEtag.length > 0) {
-		await fs.writeBytes(webAdkOpfsPath(AX_SCHEDULE_REL_PATH), payload, {
-			expectedEtag,
-		});
-		return;
-	}
-	await fs.writeBytes(webAdkOpfsPath(AX_SCHEDULE_REL_PATH), payload);
+	await fs.writeBytes(
+		webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
+		`${JSON.stringify(store, null, 2)}\n`,
+	);
 }
 
 export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
@@ -856,55 +813,22 @@ export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
 		await fs.ensureDir(webAdkOpfsPath(AX_DOCS_DIR));
 		await fs.ensureDir(webAdkOpfsPath(AX_VIBE_DIR));
 
-		const legacyScheduleExists = await fs.exists(
-			webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH),
-		);
-		if (!legacyScheduleExists) {
-			const schedulePayload = `${JSON.stringify(createEmptyScheduleStore(), null, 2)}\n`;
-			await (fs.writeIfAbsent
-				? fs.writeIfAbsent(webAdkOpfsPath(AX_SCHEDULE_REL_PATH), schedulePayload)
-				: writeWebFsIfAbsent(
-						fs,
-						webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
-						schedulePayload,
-					));
+		const scheduleExists =
+			(await fs.exists(webAdkOpfsPath(AX_SCHEDULE_REL_PATH))) ||
+			(await fs.exists(webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH)));
+		if (!scheduleExists) {
+			await writeScheduleStoreUnlocked(createEmptyScheduleStore(), fs);
 		}
 
-		const legacyLedgerExists = await fs.exists(
-			webAdkOpfsPath(LEGACY_AX_WORK_LEDGER_SEED_REL_PATH),
+		const workIndexExists = await fs.exists(
+			webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
 		);
-		if (!legacyLedgerExists) {
-			const ledgerPayload = `${JSON.stringify(
-				{
-					version: 1,
-					updatedAt: new Date().toISOString(),
-					items: [],
-				},
-				null,
-				2,
-			)}\n`;
-			await (fs.writeIfAbsent
-				? fs.writeIfAbsent(
-						webAdkOpfsPath(AX_WORK_LEDGER_SEED_REL_PATH),
-						ledgerPayload,
-					)
-				: writeWebFsIfAbsent(
-						fs,
-						webAdkOpfsPath(AX_WORK_LEDGER_SEED_REL_PATH),
-						ledgerPayload,
-					));
+		if (!workIndexExists) {
+			await fs.writeBytes(
+				webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
+				WELCOME_DOC_CONTENT,
+			);
 		}
-
-		await (fs.writeIfAbsent
-			? fs.writeIfAbsent(
-					webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
-					WELCOME_DOC_CONTENT,
-				)
-			: writeWebFsIfAbsent(
-					fs,
-					webAdkOpfsPath(AX_WORK_INDEX_REL_PATH),
-					WELCOME_DOC_CONTENT,
-				));
 	});
 }
 
@@ -961,7 +885,7 @@ export async function upsertScheduleItem(
 	}
 
 	const saved = await withAxWriteLock(async () => {
-		const { store, etag } = await readScheduleStoreWithEtag(fs);
+		const store = await readScheduleStore(fs);
 		const nowIso = now.toISOString();
 		const existingIdx = input.id
 			? store.items.findIndex((i) => i.id === input.id)
@@ -1041,7 +965,7 @@ export async function upsertScheduleItem(
 			store.items.push(nextItem);
 		}
 		store.updatedAt = nowIso;
-		await writeScheduleStoreUnlocked(store, fs, etag);
+		await writeScheduleStoreUnlocked(store, fs);
 		return nextItem;
 	});
 
@@ -1060,7 +984,7 @@ export async function completeScheduleItem(
 	now: Date = new Date(),
 ): Promise<AxScheduleItem> {
 	const updated = await withAxWriteLock(async () => {
-		const { store, etag } = await readScheduleStoreWithEtag(fs);
+		const store = await readScheduleStore(fs);
 		const target = store.items.find((i) => i.id === id);
 		if (!target) {
 			throw new Error(`ax_schedule_not_found: ${id}`);
@@ -1068,7 +992,7 @@ export async function completeScheduleItem(
 		target.status = status;
 		target.updatedAt = now.toISOString();
 		store.updatedAt = target.updatedAt;
-		await writeScheduleStoreUnlocked(store, fs, etag);
+		await writeScheduleStoreUnlocked(store, fs);
 		return { ...target };
 	});
 
@@ -1087,7 +1011,7 @@ export async function acknowledgeReminder(
 	now: Date = new Date(),
 ): Promise<AxScheduleItem> {
 	const updated = await withAxWriteLock(async () => {
-		const { store, etag } = await readScheduleStoreWithEtag(fs);
+		const store = await readScheduleStore(fs);
 		const target = store.items.find((i) => i.id === id);
 		if (!target) {
 			throw new Error(`ax_schedule_not_found: ${id}`);
@@ -1095,7 +1019,7 @@ export async function acknowledgeReminder(
 		target.remindedAt = occurrenceKey;
 		target.updatedAt = now.toISOString();
 		store.updatedAt = target.updatedAt;
-		await writeScheduleStoreUnlocked(store, fs, etag);
+		await writeScheduleStoreUnlocked(store, fs);
 		return { ...target };
 	});
 
@@ -1113,12 +1037,12 @@ export async function deleteScheduleItem(
 	now: Date = new Date(),
 ): Promise<boolean> {
 	const removed = await withAxWriteLock(async () => {
-		const { store, etag } = await readScheduleStoreWithEtag(fs);
+		const store = await readScheduleStore(fs);
 		const before = store.items.length;
 		store.items = store.items.filter((i) => i.id !== id);
 		if (store.items.length === before) return false;
 		store.updatedAt = now.toISOString();
-		await writeScheduleStoreUnlocked(store, fs, etag);
+		await writeScheduleStoreUnlocked(store, fs);
 		return true;
 	});
 

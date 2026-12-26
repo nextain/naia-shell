@@ -48,7 +48,7 @@ describe("StaticPagesPublishModal scope toggle 1215", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("defaults to current file and deploys the folder when toggled", async () => {
+	it("does not offer parent directory deployment from a selected file", async () => {
 		const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
 			const url = String(input);
 			if (url.endsWith("/v1/pages")) {
@@ -88,19 +88,22 @@ describe("StaticPagesPublishModal scope toggle 1215", () => {
 			/>,
 		);
 
-		expect(await screen.findByTestId("static-pages-scope-file")).toBeInTheDocument();
-		expect(screen.getByTestId("static-pages-scope-folder")).toBeInTheDocument();
-		expect(
-			(screen.getByTestId("static-pages-scope-file") as HTMLInputElement).checked,
-		).toBe(true);
+		expect(screen.queryByTestId("static-pages-scope-file")).toBeNull();
+		expect(screen.queryByTestId("static-pages-scope-folder")).toBeNull();
+		expect(screen.queryByTestId("static-pages-source-path")).toBeNull();
+		expect(screen.queryByTestId("static-pages-quota-text")).toBeNull();
 
-		fireEvent.click(screen.getByTestId("static-pages-deploy-button"));
+		const deployBtn = screen.getByTestId("static-pages-deploy-button");
+		await waitFor(() => {
+			expect((deployBtn as HTMLButtonElement).disabled).toBe(false);
+		});
+		fireEvent.click(deployBtn);
 		await waitFor(() => {
 			expect(readDeployFiles).toHaveBeenCalledWith("work/vibe/app/index.html");
 		});
 	});
 
-	it("passes the parent folder path when folder scope is selected", async () => {
+	it("keeps index.html as a single file when other files share the same folder", async () => {
 		const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
 			const url = String(input);
 			if (url.endsWith("/v1/pages")) {
@@ -140,11 +143,14 @@ describe("StaticPagesPublishModal scope toggle 1215", () => {
 			/>,
 		);
 
-		await screen.findByTestId("static-pages-scope-folder");
-		fireEvent.click(screen.getByTestId("static-pages-scope-folder"));
-		fireEvent.click(screen.getByTestId("static-pages-deploy-button"));
+		expect(screen.queryByTestId("static-pages-scope-folder")).toBeNull();
+		const deployBtn = screen.getByTestId("static-pages-deploy-button");
 		await waitFor(() => {
-			expect(readDeployFiles).toHaveBeenCalledWith("pages/my-app");
+			expect((deployBtn as HTMLButtonElement).disabled).toBe(false);
+		});
+		fireEvent.click(deployBtn);
+		await waitFor(() => {
+			expect(readDeployFiles).toHaveBeenCalledWith("pages/my-app/index.html");
 		});
 	});
 });

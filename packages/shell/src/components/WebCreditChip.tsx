@@ -1,4 +1,6 @@
+import { ActionArt } from "./ActionArt";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ShellIcon } from "./ShellIcon";
 import {
 	LAB_GATEWAY_URL,
 	NAIA_WEB_BASE_URL,
@@ -300,7 +302,7 @@ export function WebCreditChip() {
 				title={t("webCredit.title")}
 				aria-label={`${t("webCredit.title")}: ${formatWebCredits(balance)}`}
 			>
-				<span aria-hidden="true">⚡</span>
+				<ActionArt name="credit" size={26}><ShellIcon name="bolt" size={14} /></ActionArt>
 				{formatWebCredits(balance)}
 				{creditDelta !== null && creditDelta > 0 && (
 					<span

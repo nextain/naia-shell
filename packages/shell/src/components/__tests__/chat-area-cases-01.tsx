@@ -33,7 +33,7 @@ export function registerChatAreaCases01() {
 		const { unmount } = render(<CharCardApp storage={createMemoryCardStorage()} localeOverride="ko" />);
 		await waitFor(() => expect((screen.getByTestId("charcard-import-button") as HTMLButtonElement).disabled).toBe(false));
 		fireEvent.click(screen.getByTestId("charcard-item-sample:clockwork-tinker-json-v3"));
-		fireEvent.click(screen.getByTestId("charcard-start-button"));
+		fireEvent.click(screen.getByTestId("charcard-detail-start-button"));
 		expect(useAppStore.getState().activeAppContextOwnerId).toBe("land.naia.charcard");
 		render(<ChatArea />);
 		const input = screen.getByPlaceholderText(/메시지|message/i);
@@ -47,7 +47,7 @@ export function registerChatAreaCases01() {
 		act(() => useAppStore.getState().setActiveApp("land.naia.slides"));
 		expect((await buildMemoryContext()).appContexts?.some((entry) => entry.type === "charcard") ?? false).toBe(false);
 		act(() => useAppStore.getState().setActiveApp("land.naia.charcard"));
-		fireEvent.click(screen.getByTestId("charcard-start-button"));
+		fireEvent.click(screen.getByTestId("charcard-detail-start-button"));
 		expect(useAppStore.getState().activeAppContext?.type).toBe("charcard");
 		dispose();
 		expect(useAppStore.getState().activeAppContext).toBeNull();

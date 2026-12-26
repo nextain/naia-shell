@@ -11,6 +11,11 @@ on:
         options:
           - dev
           - prod
+      release_ref:
+        description: Optional pinned release tag or git ref (empty = current workflow ref)
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: build-mobile-${{ github.workflow }}-${{ github.ref }}
@@ -28,7 +33,29 @@ jobs:
       CAPACITOR_STAGE_DIR: /tmp/naia-capacitor-android
 
     steps:
+      - name: Validate optional release_ref input
+        shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_RELEASE_REF" ]; then
+            if ! [[ "$INPUT_RELEASE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+              || [[ "$INPUT_RELEASE_REF" == *".."* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *"//"* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *"@{"* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *. ]] \
+              || [[ "$INPUT_RELEASE_REF" == */ ]] \
+              || [[ "$INPUT_RELEASE_REF" == *.lock ]] \
+              || [[ "$INPUT_RELEASE_REF" == *.lock/* ]]; then
+              echo "::error::Invalid release_ref input"
+              exit 1
+            fi
+          fi
+
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.release_ref }}
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -87,6 +114,27 @@ jobs:
         run: |
           ./node_modules/.bin/vite build --mode web --outDir dist-web
           test -f dist-web/index.html
+
+      - name: Generate pinned bundle-manifest.json for dist-web
+        shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+          DEFAULT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          RESOLVED_TAG="${INPUT_RELEASE_REF:-${DEFAULT_REF_NAME:-main}}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          BUILT_AT="$(TZ=UTC git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)"
+          SHELL_VERSION=$(node -p 'require("./packages/shell/package.json").version')
+          node packages/shell/scripts/generate-bundle-manifest.mjs \
+            --out-dir packages/shell/dist-web \
+            --target mobile \
+            --release-tag "$RESOLVED_TAG" \
+            --git-sha "$COMMIT_SHA" \
+            --built-at "$BUILT_AT" \
+            --shell-version "$SHELL_VERSION" \
+            --min-bridge-version "2.0.0"
+          test -f packages/shell/dist-web/bundle-manifest.json
 
       - name: Initialize isolated Capacitor Android project and sync dist-web
         shell: bash
@@ -158,6 +206,7 @@ jobs:
           test "$APK_BYTES" -gt 100000
           unzip -l "$OUT_APK" | grep -q "AndroidManifest.xml"
           unzip -l "$OUT_APK" | grep -q "assets/public/index.html"
+          unzip -l "$OUT_APK" | grep -q "assets/public/bundle-manifest.json"
 
       - name: Upload Android debug APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

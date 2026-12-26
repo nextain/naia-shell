@@ -48,6 +48,39 @@ export const SUPPORTED_PAIRING_HASH_ALGS = ["sha512", "sha256"] as const;
 export type PairingHashAlgorithm = (typeof SUPPORTED_PAIRING_HASH_ALGS)[number];
 export const DEFAULT_PAIRING_HASH_ALG: PairingHashAlgorithm = "sha512";
 
+export type PairingDevicePlatform = "pc" | "mobile" | "web";
+
+export interface PairingDeviceMetadata {
+	deviceName?: string;
+	platform?: PairingDevicePlatform;
+}
+
+export interface PairedDeviceInfo {
+	tokenId: string;
+	createdAt: number;
+	expiresAt: number;
+	scopes?: PairingTokenScope[];
+	deviceName?: string;
+	platform?: PairingDevicePlatform;
+	lastSeenAt?: number;
+}
+
+const PAIRING_DEVICE_PLATFORMS = new Set<PairingDevicePlatform>(["pc", "mobile", "web"]);
+
+function sanitizeDeviceName(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	if (trimmed.length === 0) return undefined;
+	return trimmed.length > 128 ? trimmed.slice(0, 128) : trimmed;
+}
+
+function sanitizeDevicePlatform(value: unknown): PairingDevicePlatform | undefined {
+	if (typeof value !== "string") return undefined;
+	return PAIRING_DEVICE_PLATFORMS.has(value as PairingDevicePlatform)
+		? (value as PairingDevicePlatform)
+		: undefined;
+}
+
 const PAIRING_HASH_HEX_RE: Record<PairingHashAlgorithm, RegExp> = {
 	sha512: /^[0-9a-f]{128}$/i,
 	sha256: /^[0-9a-f]{64}$/i,
@@ -66,6 +99,9 @@ interface StoredTokenRecord {
 	createdAt: number;
 	expiresAt: number;
 	scopes?: PairingTokenScope[];
+	deviceName?: string;
+	platform?: PairingDevicePlatform;
+	lastSeenAt?: number;
 }
 
 interface PersistedTokenRecord {
@@ -75,6 +111,9 @@ interface PersistedTokenRecord {
 	createdAt?: unknown;
 	expiresAt?: unknown;
 	scopes?: unknown;
+	deviceName?: unknown;
+	platform?: unknown;
+	lastSeenAt?: unknown;
 }
 
 interface PersistedPairingFile {
@@ -116,6 +155,7 @@ export class PairingStore {
 
 	private activeCode: ActivePairingCode | null = null;
 	private tokens: StoredTokenRecord[] = [];
+	private readonly revokedTokens: Array<{ tokenHashHex: string; hashAlg: PairingHashAlgorithm }> = [];
 	private readonly ipAttempts = new Map<string, number[]>();
 
 	private constructor(options: PairingStoreOptions, initialTokens: StoredTokenRecord[]) {
@@ -165,6 +205,12 @@ export class PairingStore {
 						typeof item.expiresAt === "number" &&
 						item.expiresAt > now
 					) {
+						const deviceName = sanitizeDeviceName(item.deviceName);
+						const platform = sanitizeDevicePlatform(item.platform);
+						const lastSeenAt =
+							typeof item.lastSeenAt === "number" && Number.isFinite(item.lastSeenAt)
+								? item.lastSeenAt
+								: undefined;
 						validated.push({
 							tokenId: item.tokenId,
 							tokenHashHex: item.tokenHashHex,
@@ -172,6 +218,9 @@ export class PairingStore {
 							createdAt: item.createdAt,
 							expiresAt: item.expiresAt,
 							scopes: parsed.version !== 3 || item.scopes === undefined ? [...DEFAULT_LEGACY_PAIRING_SCOPES] : [...item.scopes as PairingTokenScope[]],
+							...(deviceName ? { deviceName } : {}),
+							...(platform ? { platform } : {}),
+							...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
 						});
 					}
 				}
@@ -232,7 +281,12 @@ export class PairingStore {
 		return true;
 	}
 
-	async exchangeCode(code: string, clientIp: string, scopes: PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES]): Promise<ExchangeResult> {
+	async exchangeCode(
+		code: string,
+		clientIp: string,
+		scopes: PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES],
+		metadata?: PairingDeviceMetadata,
+	): Promise<ExchangeResult> {
 		if (!Array.isArray(scopes) || !scopes.every(scope => ALL_PAIRING_SCOPES.includes(scope))) throw new Error("invalid_scopes");
 		if (!this.checkAndRecordRateLimit(clientIp || "unknown")) {
 			return {
@@ -296,6 +350,9 @@ export class PairingStore {
 		const tokenHashHex = hashBuffer(token, DEFAULT_PAIRING_HASH_ALG).toString("hex");
 		const expiresAt = now + this.tokenTtlMs;
 
+		const deviceName = sanitizeDeviceName(metadata?.deviceName);
+		const platform = sanitizeDevicePlatform(metadata?.platform);
+
 		this.pruneExpiredTokens();
 		this.tokens.push({
 			tokenId,
@@ -304,6 +361,9 @@ export class PairingStore {
 			createdAt: now,
 			expiresAt,
 			scopes: [...scopes],
+			...(deviceName ? { deviceName } : {}),
+			...(platform ? { platform } : {}),
+			lastSeenAt: now,
 		});
 		await this.persist();
 
@@ -334,9 +394,37 @@ export class PairingStore {
 			if (constantTimeEqualBuffers(candidateHash, storedHash)) {
 				matchedId = rec.tokenId;
 				matchedScopes = [...(rec.scopes ?? DEFAULT_LEGACY_PAIRING_SCOPES)];
+				rec.lastSeenAt = this.now();
 			}
 		}
 		return matchedId ? { valid: true, tokenId: matchedId, scopes: matchedScopes } : { valid: false };
+	}
+
+	isRevokedToken(token: string): boolean {
+		if (!token || typeof token !== "string" || this.revokedTokens.length === 0) {
+			return false;
+		}
+		const candidateHashes: Partial<Record<PairingHashAlgorithm, Buffer>> = {};
+		let matched = false;
+		for (const rec of this.revokedTokens) {
+			let candidateHash = candidateHashes[rec.hashAlg];
+			if (!candidateHash) {
+				candidateHash = hashBuffer(token, rec.hashAlg);
+				candidateHashes[rec.hashAlg] = candidateHash;
+			}
+			const storedHash = Buffer.from(rec.tokenHashHex, "hex");
+			if (constantTimeEqualBuffers(candidateHash, storedHash)) {
+				matched = true;
+			}
+		}
+		return matched;
+	}
+
+	private recordRevokedToken(rec: StoredTokenRecord): void {
+		this.revokedTokens.push({ tokenHashHex: rec.tokenHashHex, hashAlg: rec.hashAlg });
+		if (this.revokedTokens.length > 512) {
+			this.revokedTokens.splice(0, this.revokedTokens.length - 512);
+		}
 	}
 
 	async revokeToken(token: string): Promise<boolean> {
@@ -357,7 +445,8 @@ export class PairingStore {
 			}
 		}
 		if (foundIndex === -1) return false;
-		this.tokens.splice(foundIndex, 1);
+		const [removed] = this.tokens.splice(foundIndex, 1);
+		if (removed) this.recordRevokedToken(removed);
 		await this.persist();
 		return true;
 	}
@@ -365,14 +454,27 @@ export class PairingStore {
 	async revokeTokenId(tokenId: string): Promise<boolean> {
 		const index = this.tokens.findIndex(token => token.tokenId === tokenId);
 		if (index < 0) return false;
-		this.tokens.splice(index, 1);
+		const [removed] = this.tokens.splice(index, 1);
+		if (removed) this.recordRevokedToken(removed);
 		await this.persist();
 		return true;
 	}
 
-	listDevices(): Array<{ tokenId: string; createdAt: number; expiresAt: number }> {
+	async revokeDevice(tokenId: string): Promise<boolean> {
+		return this.revokeTokenId(tokenId);
+	}
+
+	listDevices(): PairedDeviceInfo[] {
 		this.pruneExpiredTokens();
-		return this.tokens.map(({ tokenId, createdAt, expiresAt }) => ({ tokenId, createdAt, expiresAt }));
+		return this.tokens.map(({ tokenId, createdAt, expiresAt, scopes, deviceName, platform, lastSeenAt }) => ({
+			tokenId,
+			createdAt,
+			expiresAt,
+			...(scopes ? { scopes: [...scopes] } : {}),
+			...(deviceName ? { deviceName } : {}),
+			...(platform ? { platform } : {}),
+			...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
+		}));
 	}
 
 	private async persist(): Promise<void> {

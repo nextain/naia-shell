@@ -1,0 +1,79 @@
+:root:where(:not([data-naia-standalone])),
+[data-theme="espresso"] {
+	color-scheme: light;
+	--espresso: #ffffff;
+	--espresso-light: #f2f6fb;
+	--espresso-dark: #eaf0f7;
+	--espresso-medium: #d6e0ec;
+	--latte: #526583;
+	--cream: #18283f;
+	--cream-dim: #475569;
+	--wood: #1954ab;
+	--sage: #0b765e;
+	--tech-blue: #136983;
+	--amber: #995404;
+	--error: #b4233c;
+	--mono: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
+	--browser-bg: #f8f9fa; /* Chrome light new-tab */
+	/* App semantic tokens */
+	--bg-base: var(--espresso-dark);
+	--bg-surface: var(--espresso);
+	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
+	--surface: var(--espresso);
+	--surface-2: var(--espresso-medium);
+	--text-primary: var(--cream);
+	--text-secondary: var(--cream-dim);
+	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
+	--accent: var(--wood);
+	--accent-color: var(--accent);
+	--accent-bg: rgba(34, 96, 190, 0.10);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
+	--hover-bg: rgba(15, 23, 42, 0.06);
+	/* Glass overlay tokens */
+	--glass-bg: rgba(246, 250, 255, 0.94);
+	--glass-border: rgba(15, 23, 42, 0.1);
+}
+
+[data-theme="midnight"] {
+	color-scheme: dark;
+	--espresso: #202124; /* Chrome dark bg */
+	--espresso-light: #2d2e30; /* Chrome app border */
+	--espresso-dark: #17181a; /* Chrome darkest */
+	--espresso-medium: #26272a; /* Chrome mid surface */
+	--latte: #c9cdd0;
+	--cream: #e8eaed; /* Google text color */
+	--cream-dim: #9aa0a6; /* Google secondary text */
+	--wood: #8ab4f8; /* Google blue */
+	--sage: #81c995; /* Google green */
+	--tech-blue: #74b9ff;
+	--amber: #fdd663;
+	--error: #f28b82;
+	--browser-bg: #202124; /* Chrome dark new-tab */
+	/* App semantic tokens */
+	--bg-base: var(--espresso-dark);
+	--bg-surface: var(--espresso);
+	--bg-surface-2: var(--espresso-medium);
+	--bg-primary: var(--bg-base);
+	--bg-secondary: var(--bg-surface);
+	--bg-tertiary: var(--bg-surface-2);
+	--surface: var(--espresso);
+	--surface-2: var(--espresso-medium);
+	--text-primary: var(--cream);
+	--text-secondary: var(--cream-dim);
+	--border-color: var(--espresso-medium);
+	--border: var(--border-color);
+	--accent: var(--wood);
+	--accent-color: var(--accent);
+	--accent-bg: rgba(138, 180, 248, 0.15);
+	--accent-subtle: var(--accent-bg);
+	--active-bg: var(--accent-bg);
+	--hover-bg: rgba(255, 255, 255, 0.06);
+	/* Glass overlay tokens */
+	--glass-bg: rgba(8, 14, 28, 0.75);
+	--glass-border: rgba(100, 160, 255, 0.16);
+}

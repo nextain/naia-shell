@@ -1509,6 +1509,11 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Build workspace naia-mcp and naia-bridge declarations
+        run: |
+          pnpm --filter @nextain/naia-mcp build
+          pnpm --filter @nextain/naia-bridge build
+
       - name: Build macOS App Store (MAS) bundle
         env:
           NAIA_BUILD_CHANNEL: mas

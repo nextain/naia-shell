@@ -266,8 +266,19 @@ describe("G9 Studio / Showcase -> Web Shell v2 handoff", () => {
 		});
 		expect(res).toMatchObject({ handled: true, ok: true, themeId: "thm-neon" });
 		expect(mockFetch).toHaveBeenCalledTimes(2);
-		expect(importSpy).toHaveBeenCalledWith("background", expect.any(File));
-		expect(importSpy).toHaveBeenCalledWith("nva-files", expect.any(File));
+		expect(importSpy).toHaveBeenCalledWith(
+			"background",
+			expect.any(File),
+			expect.objectContaining({ chooseDestination: expect.any(Function) }),
+		);
+		expect(importSpy).toHaveBeenCalledWith(
+			"nva-files",
+			expect.any(File),
+			expect.objectContaining({
+				replace: true,
+				chooseDestination: expect.any(Function),
+			}),
+		);
 
 		const cfg = loadConfig();
 		expect(cfg?.nvaModel).toBe("thm-neon.nva");

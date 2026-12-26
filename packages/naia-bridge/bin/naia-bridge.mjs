@@ -14,7 +14,9 @@ import {
 	createRelayBridgeClient,
 	createTurnMemoryHooks,
 	hashPairingCode,
+	normalizeAllowedHost,
 	openUrlInBrowser,
+	parseAllowedHostsEnv,
 	resolveEffectiveWorkspaceAllow,
 	validateCatalogUrl,
 	validateHttpUrl,
@@ -50,6 +52,8 @@ export function formatHelpText() {
 		"  --no-interactive                     Disable interactive mode",
 		"  --config <path>                      Use an explicit configuration file",
 		"  --host <host>                        Bind host (default: 127.0.0.1)",
+		"  --allow-host <host>                  Extra allowed Host header IP or hostname (repeatable;",
+		"                                       env: NAIA_BRIDGE_ALLOWED_HOSTS comma-separated)",
 		"  --port <port>                        Bind port (default: 3940, 0 for ephemeral)",
 		"  --state-dir <dir>                    State directory path",
 		"  --workspace-allow <dir>              Allowed workspace directory (repeatable; default: Documents/Naia)",
@@ -89,12 +93,14 @@ export function parseArgs(argv, env = process.env) {
 	const envAllowAutoApprove =
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
+	const envAllowedHosts = parseAllowedHostsEnv(env?.NAIA_BRIDGE_ALLOWED_HOSTS);
 	const opts = {
 		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service", "open"].includes(argv[0]) ? argv[0] : "",
 		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
 		hasExplicitRuntimeFlags: false, explicitFlags: {}, envOverrides: {},
 		help: false, daemonWorker: false, serviceMode: false, background: false, force: false, json: false, follow: false, noDaemonLock: false, timeoutMs: 10000, lines: 50,
 		host: "127.0.0.1",
+		allowedHosts: [...envAllowedHosts],
 		port: 3940,
 		stateDir: "",
 		workspaceAllow: [],
@@ -120,13 +126,14 @@ export function parseArgs(argv, env = process.env) {
 	};
 
 	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
+	if (env?.NAIA_BRIDGE_ALLOWED_HOSTS !== undefined && env.NAIA_BRIDGE_ALLOWED_HOSTS !== "") opts.envOverrides.allowedHosts = [...envAllowedHosts];
 	let appUrlExplicit = false;
 	if (opts.subcommand === "service") {
 		opts.serviceAction = argv[1];
 		if (!["install", "uninstall", "enable", "disable", "start", "stop", "status"].includes(opts.serviceAction) && !argv.includes("--help") && !argv.includes("-h")) throw new Error("Usage: naia-bridge service <install|uninstall|enable|disable|start|stop|status>");
 	}
 	const startIndex = opts.subcommand === "service" && opts.serviceAction && !opts.serviceAction.startsWith("-") ? 2 : opts.subcommand ? 1 : 0;
-	const fields = { "--host": "host", "--port": "port", "--workspace-allow": "workspaceAllow", "--ssh-allow": "sshAllow", "--origin-allow": "originAllow", "--allow-lan-openai": "allowLanOpenAi", "--allow-lan-voice": "allowLanVoice", "--allow-non-loopback-bind": "allowNonLoopbackBind", "--require-approval": "requireApproval", "--no-require-approval": "requireApproval", "--allow-auto-approve": "allowAutoApprove", "--allow-exec": "allowExec", "--allow-browser": "allowBrowser", "--allow-browser-loopback-ports": "allowBrowserLoopbackPorts", "--browser-cdp-url": "browserCdpUrl", "--app-url": "appUrl", "--relay-url": "relayUrl", "--adapters-config": "adaptersConfig", "--open": "autoOpenBrowser", "--no-open": "autoOpenBrowser" };
+	const fields = { "--host": "host", "--allow-host": "allowedHosts", "--port": "port", "--workspace-allow": "workspaceAllow", "--ssh-allow": "sshAllow", "--origin-allow": "originAllow", "--allow-lan-openai": "allowLanOpenAi", "--allow-lan-voice": "allowLanVoice", "--allow-non-loopback-bind": "allowNonLoopbackBind", "--require-approval": "requireApproval", "--no-require-approval": "requireApproval", "--allow-auto-approve": "allowAutoApprove", "--allow-exec": "allowExec", "--allow-browser": "allowBrowser", "--allow-browser-loopback-ports": "allowBrowserLoopbackPorts", "--browser-cdp-url": "browserCdpUrl", "--app-url": "appUrl", "--relay-url": "relayUrl", "--adapters-config": "adaptersConfig", "--open": "autoOpenBrowser", "--no-open": "autoOpenBrowser" };
 	for (let i = startIndex; i < argv.length; i++) {
 		const arg = argv[i];
 		const next = argv[i + 1];
@@ -169,6 +176,20 @@ export function parseArgs(argv, env = process.env) {
 					i += 1;
 				}
 				break;
+			case "--allow-host": {
+				if (next === undefined || next.startsWith("-")) {
+					throw new Error("Missing --allow-host value");
+				}
+				const normalized = normalizeAllowedHost(next);
+				if (!normalized) {
+					throw new Error(`Invalid --allow-host value: ${next}`);
+				}
+				if (!opts.allowedHosts.includes(normalized)) {
+					opts.allowedHosts.push(normalized);
+				}
+				i += 1;
+				break;
+			}
 			case "--port":
 				if (next !== undefined) {
 					const parsed = Number(next);
@@ -301,7 +322,7 @@ export function parseArgs(argv, env = process.env) {
 		const field = fields[arg];
 		if (field) {
 			const value = field === "autoOpenBrowser" ? opts.open : opts[field];
-			const valueFlags = ["--host", "--port", "--workspace-allow", "--ssh-allow", "--origin-allow", "--allow-browser-loopback-ports", "--browser-cdp-url", "--app-url", "--relay-url", "--adapters-config"];
+			const valueFlags = ["--host", "--allow-host", "--port", "--workspace-allow", "--ssh-allow", "--origin-allow", "--allow-browser-loopback-ports", "--browser-cdp-url", "--app-url", "--relay-url", "--adapters-config"];
 			if (!valueFlags.includes(arg) || next !== undefined) opts.explicitFlags[field] = value;
 			if (arg === "--relay-url" && next !== undefined) opts.explicitFlags.relayEnabled = true;
 		}
@@ -424,7 +445,7 @@ async function main() {
 		if (!result.saved) { if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; } return; }
 		savedConfig = result.config;
 	}
-	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: false, appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
+	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, ...(opts.allowedHosts.length > 0 ? { allowedHosts: opts.allowedHosts } : {}), workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: false, appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
 	const effective = resolveEffectiveConfig({ mode, explicitConfigPath: opts.configPath || undefined, cliOverrides: opts.explicitFlags, envOverrides: opts.envOverrides, savedConfig, defaults });
 	Object.assign(opts, effective);
 	if (opts.explicitFlags.autoOpenBrowser !== undefined) opts.open = opts.explicitFlags.autoOpenBrowser;
@@ -465,6 +486,7 @@ async function main() {
 			allowLanOpenAi: opts.allowLanOpenAi,
 			allowLanVoice: opts.allowLanVoice,
 			allowNonLoopbackBind: opts.allowNonLoopbackBind,
+			...(opts.allowedHosts?.length ? { allowedHosts: opts.allowedHosts } : {}),
 			requireApproval: opts.requireApproval,
 			allowAutoApprove: opts.allowAutoApprove,
 			allowExec: opts.allowExec,
@@ -482,9 +504,10 @@ async function main() {
 	);
 
 	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
+	const controlBaseUrl = `http://${probeHostForUrl(handle.host)}:${handle.port}`;
 	if (daemonLock) {
 		const startedAt = new Date().toISOString();
-		runtimeState = { version: 1, instanceId: daemonInstance, lockId: daemonLock.lockId, pid: process.pid, processStartMarker: await getProcessStartMarker(process.pid), bridgeVersion: BRIDGE_VERSION, protocolVersion: "control-api/v1", host: handle.host, port: handle.port, controlBaseUrl: baseUrl, dashboardUrl: `${baseUrl}/ui`, controlTokenStorage: "file", controlTokenPath: path.join(opts.stateDir, "control.token"), configPath: targetConfigPath, startedAt, updatedAt: startedAt, mode: runtimeMode, dev: opts.dev };
+		runtimeState = { version: 1, instanceId: daemonInstance, lockId: daemonLock.lockId, pid: process.pid, processStartMarker: await getProcessStartMarker(process.pid), bridgeVersion: BRIDGE_VERSION, protocolVersion: "control-api/v1", host: handle.host, port: handle.port, controlBaseUrl, dashboardUrl: `${controlBaseUrl}/ui`, controlTokenStorage: "file", controlTokenPath: path.join(opts.stateDir, "control.token"), configPath: targetConfigPath, startedAt, updatedAt: startedAt, mode: runtimeMode, dev: opts.dev };
 		await writeDaemonRuntimeState(opts.stateDir, runtimeState);
 	}
 	if (effective.relayEnabled && opts.relayUrl) {
@@ -550,7 +573,7 @@ async function main() {
 			? handle.mintStartupBootstrapCode(10 * 60 * 1000)
 			: null;
 		process.stderr.write(
-			`Dashboard URL: ${baseUrl}/ui${startupBootstrapCode ? `#bootstrap=${startupBootstrapCode}` : ""}\n`,
+			`Dashboard URL: ${controlBaseUrl}/ui${startupBootstrapCode ? `#bootstrap=${startupBootstrapCode}` : ""}\n`,
 		);
 		process.stderr.write(`Workspace (${ws.source}): ${opts.workspaceAllow[0]}\n`);
 		if (!managed) {

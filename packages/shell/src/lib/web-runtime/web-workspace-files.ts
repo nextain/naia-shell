@@ -17,10 +17,61 @@ export interface WebWorkspaceImportTarget {
 	path: string;
 }
 
+export interface ImportWebWorkspaceFileBeforeWriteInfo {
+	opfsPath: string;
+	relPath: string;
+	existedBefore: boolean;
+	prevBytes: Uint8Array | null;
+	nextBytes: Uint8Array;
+	fs: WebFs;
+}
+
+export interface ImportWebWorkspaceFileOptions {
+	replace?: boolean;
+	/**
+	 * Optional captured WebFs adapter reference. When supplied, every check,
+	 * backup read, write, and cleanup uses this exact adapter instead of
+	 * calling `getWebFs()`.
+	 */
+	fs?: WebFs;
+	/** Optional captured OPFS root directory name (e.g. `WEB_ADK_OPFS_DIR`). */
+	adkOpfsDir?: string;
+	/**
+	 * Choose the final destination filename inside the cross-tab IMPORT_LOCK
+	 * against a live directory existence check (`exists(name)`).
+	 */
+	chooseDestination?: (
+		exists: (name: string) => Promise<boolean>,
+	) => Promise<string>;
+	/**
+	 * Optional commit-time assertion tied to an import intent (account,
+	 * workspace, storage namespace, original identity).
+	 */
+	assertBeforeCommit?: () => void;
+	/**
+	 * Called before `writeBytes` with the captured pre-image bytes and target
+	 * bytes so the caller can persist backups and record rollback entries
+	 * before any mutation happens (covers cancellation during `close()`).
+	 */
+	onBeforeWrite?: (
+		info: ImportWebWorkspaceFileBeforeWriteInfo,
+	) => Promise<void> | void;
+	/**
+	 * Called with `{ opfsPath, relPath, existedBefore, fs }` right after a write
+	 * finishes so the caller can track committed files.
+	 */
+	onFileWritten?: (info: {
+		opfsPath: string;
+		relPath: string;
+		existedBefore: boolean;
+		fs: WebFs;
+	}) => void;
+}
+
 /** In-process fallback chain when Web Locks is unavailable (bridge/jsdom/old WebView). */
 let importQueue: Promise<unknown> = Promise.resolve();
 
-function withImportLock<T>(task: () => Promise<T>): Promise<T> {
+export function withWorkspaceImportLock<T>(task: () => Promise<T>): Promise<T> {
 	const run = (): Promise<T> => {
 		const result = importQueue.then(task, task);
 		importQueue = result.catch(() => {});
@@ -125,9 +176,19 @@ async function availableFsName(fs: WebFs, relDir: string, name: string): Promise
 	}
 }
 
+function equalBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.byteLength !== b.byteLength) return false;
+	for (let i = 0; i < a.byteLength; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
 export async function importWebWorkspaceFile(
 	target: WebWorkspaceImportTarget,
 	file: File,
+	options?: ImportWebWorkspaceFileOptions,
 ): Promise<string> {
 	if (isKioskDemo()) {
 		throw new DOMException("Workspace import unavailable", "NotSupportedError");
@@ -157,28 +218,113 @@ export async function importWebWorkspaceFile(
 		throw new DOMException("Unsupported settings file type", "DataError");
 	}
 
-	return withImportLock(async () => {
-		const fs = getWebFs();
-		const relDir = webAdkOpfsPath(parts.join("/"));
+	const bytes = new Uint8Array(await file.arrayBuffer());
+	return withWorkspaceImportLock(async () => {
+		options?.assertBeforeCommit?.();
+		const fs = options?.fs ?? getWebFs();
+		const subPath = parts.join("/");
+		const relDir = options?.adkOpfsDir
+			? `${options.adkOpfsDir}/${subPath}`
+			: webAdkOpfsPath(subPath);
 		await fs.ensureDir(relDir);
-		const destination = await availableFsName(fs, relDir, name);
+		options?.assertBeforeCommit?.();
+		let destination: string;
+		if (options?.chooseDestination) {
+			let listedNames: Set<string> | null = null;
+			try {
+				if (typeof fs.listItems === "function") {
+					const items = await fs.listItems(relDir);
+					listedNames = new Set(items.map((item) => item.name.toLowerCase()));
+				} else if (typeof fs.listEntries === "function") {
+					const entries = await fs.listEntries(relDir);
+					listedNames = new Set(entries.map((entry) => entry.toLowerCase()));
+				}
+			} catch {
+				listedNames = null;
+			}
+			const liveExists = async (candidate: string): Promise<boolean> => {
+				if (listedNames !== null) {
+					return listedNames.has(candidate.toLowerCase());
+				}
+				return fs.exists(`${relDir}/${candidate}`);
+			};
+			destination = await options.chooseDestination(liveExists);
+			if (
+				!destination ||
+				destination === "." ||
+				destination === ".." ||
+				destination.includes("/") ||
+				destination.includes("\\") ||
+				destination.includes("\0") ||
+				(extensions &&
+					!extensions.some((extension) =>
+						destination.toLowerCase().endsWith(extension),
+					))
+			) {
+				throw new DOMException(
+					"Invalid workspace import destination",
+					"InvalidCharacterError",
+				);
+			}
+		} else {
+			destination = options?.replace
+				? name
+				: await availableFsName(fs, relDir, name);
+		}
+		options?.assertBeforeCommit?.();
 		const destRel = `${relDir}/${destination}`;
-		const bytes = new Uint8Array(await file.arrayBuffer());
+		const opfsPath = `${target.path}/${destination}`;
 		const existed = await fs.exists(destRel);
+		let prevBytes: Uint8Array | null = null;
+		if (existed && options?.onBeforeWrite && typeof fs.readBytes === "function") {
+			try {
+				prevBytes = await fs.readBytes(destRel);
+			} catch (err) {
+				throw new Error(
+					`handoff_backup_failed:${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+			if (prevBytes === null) {
+				throw new Error("handoff_backup_failed:unreadable_existing_file");
+			}
+		}
+		if (options?.onBeforeWrite) {
+			await options.onBeforeWrite({
+				opfsPath,
+				relPath: destRel,
+				existedBefore: existed,
+				prevBytes,
+				nextBytes: bytes,
+				fs,
+			});
+			options?.assertBeforeCommit?.();
+		}
 		try {
-			await fs.writeBytes(destRel, bytes);
+			await fs.writeBytes(destRel, bytes, {
+				assertBeforeCommit: options?.assertBeforeCommit,
+			});
 		} catch (error) {
-			if (!existed) {
-				await fs.removeFile?.(destRel).catch(() => {});
+			if (!existed && !options?.onBeforeWrite) {
+				const currentBytes = (await fs.readBytes?.(destRel).catch(() => null)) ?? null;
+				if (currentBytes === null || equalBytes(currentBytes, bytes)) {
+					await fs.removeFile?.(destRel).catch(() => {});
+				}
 			}
 			throw error;
 		}
+		options?.onFileWritten?.({
+			opfsPath,
+			relPath: destRel,
+			existedBefore: existed,
+			fs,
+		});
+		options?.assertBeforeCommit?.();
 		if (extensions) {
 			Logger.debug("WebWorkspace", "Saved settings asset", { folder: parts[1] });
 			globalThis.window?.dispatchEvent(
 				new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT),
 			);
 		}
-		return `${target.path}/${destination}`;
+		return opfsPath;
 	});
 }

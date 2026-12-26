@@ -10,6 +10,10 @@ import {
 	type WssRpcResponse,
 } from "../wss-relay-transport";
 import {
+	getMobileBridgeTransportPolicy,
+	type MobileBridgeTransportPolicy,
+} from "../mobile/capacitor-runtime";
+import {
 	type ChatCodeApprovalManager,
 	getSharedChatCodeApprovalManager,
 } from "./chat-code-approval";
@@ -27,6 +31,75 @@ import {
 	safeSessionBase,
 } from "./web-workspace-commands";
 import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
+import { type AppConfig, loadConfig } from "../config";
+import { resolveEffectivePersonaForConfig } from "../character-theme";
+import { buildSystemPrompt } from "../persona";
+
+export function buildLocalBridgeSystemPrompt(
+	config?: Partial<AppConfig> | null,
+	extraSystemPrompt?: string,
+): string | null {
+	const cfg = config === undefined ? loadConfig() : config;
+	const extra =
+		typeof extraSystemPrompt === "string" && extraSystemPrompt.trim()
+			? extraSystemPrompt.trim()
+			: null;
+	if (cfg?.personaDisabled === true) return extra;
+	const effectiveCfg: Partial<AppConfig> = cfg ?? {};
+	const agentName = effectiveCfg.agentName?.trim() || "나이아";
+	const effective = resolveEffectivePersonaForConfig(
+		effectiveCfg,
+		effectiveCfg.userName,
+		effectiveCfg.locale,
+	);
+	if (effective.personaDisabled) return extra;
+	const basePrompt = buildSystemPrompt(
+		effective.persona,
+		{
+			agentName,
+			userName: effectiveCfg.userName?.trim() || undefined,
+			honorific: effectiveCfg.honorific?.trim() || undefined,
+			speechStyle: effectiveCfg.speechStyle?.trim() || undefined,
+			locale: effectiveCfg.locale?.trim() || undefined,
+		},
+		effective.personaDisabled,
+	);
+	const identityGuard = [
+		`You are ${agentName}, the user's personal AI assistant.`,
+		`Always respond in character as ${agentName}.`,
+		"Never introduce or identify yourself as the underlying base model (such as Qwen, Gemma, Llama, Muse, DeepSeek, or any generic LLM).",
+	].join(" ");
+	const parts = [identityGuard, basePrompt, extra].filter(
+		(part): part is string => typeof part === "string" && part.trim().length > 0,
+	);
+	return parts.length > 0 ? parts.join("\n\n") : null;
+}
+
+export function injectLocalOpenAiSystemPrompt(
+	messages: unknown[] | undefined,
+	prompt: string | undefined,
+	systemPrompt: string | null,
+): unknown[] | undefined {
+	if (!systemPrompt) return messages;
+	if (Array.isArray(messages) && messages.length > 0) {
+		const first = messages[0];
+		if (
+			first !== null &&
+			typeof first === "object" &&
+			(first as { role?: unknown }).role === "system"
+		) {
+			return messages;
+		}
+		return [{ role: "system", content: systemPrompt }, ...messages];
+	}
+	if (typeof prompt === "string" && prompt.trim().length > 0) {
+		return [
+			{ role: "system", content: systemPrompt },
+			{ role: "user", content: prompt },
+		];
+	}
+	return messages;
+}
 
 const FINISH_PERSIST_TIMEOUT_MS = 1_500;
 
@@ -349,18 +422,49 @@ function normalizeBaseUrl(raw: string): string {
 }
 
 /**
+ * Prepends `http://` when a user enters a bare loopback host/port such as
+ * `127.0.0.1:11434/v1`, `localhost:8080/v1`, or `[::1]:11434/v1`.
+ */
+export function normalizeLoopbackEndpointInput(
+	raw?: string,
+): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (
+		!trimmed.includes("://") &&
+		/^(?:127\.\d+\.\d+\.\d+|localhost|\[::1\])(?::\d+)?(?:\/.*)?$/i.test(
+			trimmed,
+		)
+	) {
+		return `http://${trimmed}`;
+	}
+	return trimmed;
+}
+
+function resolveDefaultLocalBridgeConfig(): LocalBridgeConfig {
+	const policy = getMobileBridgeTransportPolicy();
+	if (policy.requireRemoteRelay) {
+		return { ...DEFAULT_CONFIG, transportMode: "relay" };
+	}
+	return { ...DEFAULT_CONFIG };
+}
+
+/**
  * [L10] Safe JSON parsing + schema validation with default recovery.
  */
 export function loadLocalBridgeConfig(): LocalBridgeConfig {
+	const policy = getMobileBridgeTransportPolicy();
+	const defaultCfg = resolveDefaultLocalBridgeConfig();
 	try {
 		if (typeof localStorage === "undefined") {
-			return { ...DEFAULT_CONFIG };
+			return defaultCfg;
 		}
 		const raw = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
-		if (!raw) return { ...DEFAULT_CONFIG };
+		if (!raw) return defaultCfg;
 		const parsed = JSON.parse(raw) as Partial<LocalBridgeConfig> | null;
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-			return { ...DEFAULT_CONFIG };
+			return defaultCfg;
 		}
 		const baseUrl =
 			typeof parsed.baseUrl === "string" && parsed.baseUrl.trim().length > 0
@@ -370,6 +474,11 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 			? parsed.adapter.trim()
 			: DEFAULT_CONFIG.adapter;
 		const persistToken = parsed.persistToken !== false;
+		const transportMode: "http" | "relay" = policy.requireRemoteRelay
+			? "relay"
+			: parsed.transportMode === "relay"
+				? "relay"
+				: "http";
 		return {
 			baseUrl,
 			adapter,
@@ -389,7 +498,7 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 					? parsed.voiceGpuIndex
 					: undefined,
 			useLocalBridgeVoice: parsed.useLocalBridgeVoice === true,
-			transportMode: parsed.transportMode === "relay" ? "relay" : "http",
+			transportMode,
 			relayUrl:
 				typeof parsed.relayUrl === "string" && parsed.relayUrl.trim()
 					? parsed.relayUrl.trim()
@@ -400,11 +509,12 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 					: undefined,
 		};
 	} catch {
-		return { ...DEFAULT_CONFIG };
+		return defaultCfg;
 	}
 }
 
 export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
+	const policy = getMobileBridgeTransportPolicy();
 	const sanitized: LocalBridgeConfig = {
 		baseUrl: normalizeBaseUrl(config.baseUrl),
 		adapter: isValidLocalBridgeAdapterId(config.adapter)
@@ -423,7 +533,11 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 				? config.voiceGpuIndex
 				: undefined,
 		useLocalBridgeVoice: config.useLocalBridgeVoice === true,
-		transportMode: config.transportMode === "relay" ? "relay" : "http",
+		transportMode: policy.requireRemoteRelay
+			? "relay"
+			: config.transportMode === "relay"
+				? "relay"
+				: "http",
 		relayUrl: config.relayUrl?.trim() || undefined,
 		bridgeId: config.bridgeId?.trim() || undefined,
 	};
@@ -643,6 +757,37 @@ function createRelayFetchAdapter(
 	}) as typeof fetch;
 }
 
+export const MOBILE_LOOPBACK_BLOCKED_CODE = "mobile_loopback_blocked" as const;
+
+export const MOBILE_LOOPBACK_BLOCKED_GUIDANCE =
+	"Direct loopback bridge HTTP (127.0.0.1/localhost/::1) is blocked on Capacitor mobile runtimes. Connect via remote Master Bridge WSS relay pairing instead.";
+
+export class MobileLoopbackBlockedError extends Error {
+	readonly code = MOBILE_LOOPBACK_BLOCKED_CODE;
+	readonly targetUrl: string;
+	readonly guidance: string;
+
+	constructor(targetUrl: string, guidance = MOBILE_LOOPBACK_BLOCKED_GUIDANCE) {
+		super(`${MOBILE_LOOPBACK_BLOCKED_CODE}: ${guidance} (target: ${targetUrl})`);
+		this.name = "MobileLoopbackBlockedError";
+		this.targetUrl = targetUrl;
+		this.guidance = guidance;
+	}
+}
+
+export function assertMobileBridgeHttpAllowed(
+	targetUrl: string,
+	opts?: { mobilePolicy?: MobileBridgeTransportPolicy },
+): void {
+	const policy = opts?.mobilePolicy ?? getMobileBridgeTransportPolicy();
+	if (
+		(!policy.allowLocalLoopbackSidecar || policy.requireRemoteRelay) &&
+		isLoopbackTargetUrl(targetUrl)
+	) {
+		throw new MobileLoopbackBlockedError(targetUrl);
+	}
+}
+
 export function resolveBridgeFetch(
 	fetchImpl: typeof fetch,
 	opts?: {
@@ -650,6 +795,7 @@ export function resolveBridgeFetch(
 		token?: string | null;
 		timeoutMs?: number;
 		webSocketFactory?: (url: string) => WebSocket;
+		mobilePolicy?: MobileBridgeTransportPolicy;
 	},
 ): typeof fetch {
 	const cfg = opts?.config ?? loadLocalBridgeConfig();
@@ -660,11 +806,97 @@ export function resolveBridgeFetch(
 			webSocketFactory: opts?.webSocketFactory,
 		});
 	}
+	const policy = opts?.mobilePolicy ?? getMobileBridgeTransportPolicy();
+	if (!policy.allowLocalLoopbackSidecar || policy.requireRemoteRelay) {
+		return (async (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		): Promise<Response> => {
+			const rawUrl =
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.toString()
+						: input.url;
+			if (isLoopbackTargetUrl(rawUrl)) {
+				throw new MobileLoopbackBlockedError(rawUrl);
+			}
+			return fetchImpl(input, init);
+		}) as typeof fetch;
+	}
 	return fetchImpl;
+}
+
+export interface LocalBridgeLiveHealthSnapshot {
+	targetKey: string;
+	health: LocalBridgeHealth;
+	checkedAt: number;
+}
+
+let lastLocalBridgeHealth: LocalBridgeLiveHealthSnapshot | null = null;
+const localBridgeHealthListeners = new Set<
+	(snapshot: LocalBridgeLiveHealthSnapshot | null) => void
+>();
+
+export function getLocalBridgeTargetKey(cfg: {
+	baseUrl: string;
+	transportMode?: "http" | "relay";
+	relayUrl?: string;
+	bridgeId?: string;
+}): string {
+	const mode = cfg.transportMode === "relay" ? "relay" : "http";
+	if (mode === "relay") {
+		return `relay|${(cfg.relayUrl ?? "").trim()}|${(cfg.bridgeId ?? "").trim()}`;
+	}
+	return `http|${normalizeBaseUrl(cfg.baseUrl)}`;
+}
+
+export function getLastLocalBridgeHealth(
+	targetKey?: string,
+): LocalBridgeHealth | null {
+	if (!lastLocalBridgeHealth) return null;
+	if (targetKey !== undefined && lastLocalBridgeHealth.targetKey !== targetKey) {
+		return null;
+	}
+	return lastLocalBridgeHealth.health;
+}
+
+export function setLastLocalBridgeHealth(
+	health: LocalBridgeHealth | null,
+	targetKey?: string,
+): void {
+	if (health === null) {
+		lastLocalBridgeHealth = null;
+	} else {
+		const effectiveKey =
+			targetKey ?? getLocalBridgeTargetKey(loadLocalBridgeConfig());
+		lastLocalBridgeHealth = {
+			targetKey: effectiveKey,
+			health,
+			checkedAt: Date.now(),
+		};
+	}
+	for (const listener of localBridgeHealthListeners) {
+		try {
+			listener(lastLocalBridgeHealth);
+		} catch {
+			// ignore listener errors
+		}
+	}
+}
+
+export function subscribeLocalBridgeHealth(
+	listener: (snapshot: LocalBridgeLiveHealthSnapshot | null) => void,
+): () => void {
+	localBridgeHealthListeners.add(listener);
+	return () => {
+		localBridgeHealthListeners.delete(listener);
+	};
 }
 
 export function clearLocalBridgeToken(): void {
 	resetLocalBridgeRelayTransport();
+	setLastLocalBridgeHealth(null);
 	try {
 		if (typeof sessionStorage !== "undefined") {
 			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
@@ -688,7 +920,7 @@ export function clearLocalBridgeToken(): void {
 	}
 }
 
-function isLoopbackTargetUrl(targetUrl: string): boolean {
+export function isLoopbackTargetUrl(targetUrl: string): boolean {
 	try {
 		const parsed = new URL(targetUrl);
 		const host = parsed.hostname.toLowerCase();
@@ -707,6 +939,7 @@ export function isWebLocalNetworkAccessError(
 	err: unknown,
 	targetUrl: string,
 ): boolean {
+	if (err instanceof MobileLoopbackBlockedError) return false;
 	const isBrowserWeb =
 		isWebMode() ||
 		(typeof window !== "undefined" &&
@@ -747,10 +980,12 @@ export async function probeLocalBridge(
 	const cfg = loadLocalBridgeConfig();
 	const effectiveCfg: LocalBridgeConfig = {
 		...cfg,
+		baseUrl: root,
 		transportMode: options?.transportMode ?? cfg.transportMode,
 		relayUrl: options?.relayUrl ?? cfg.relayUrl,
 		bridgeId: options?.bridgeId ?? cfg.bridgeId,
 	};
+	const targetKey = getLocalBridgeTargetKey(effectiveCfg);
 	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
 		config: effectiveCfg,
 		webSocketFactory: options?.webSocketFactory,
@@ -767,15 +1002,21 @@ export async function probeLocalBridge(
 	try {
 		const res = await effectiveFetch(`${root}/health`, { method: "GET", signal });
 		if (!res.ok) {
-			return { ok: false, error: `HTTP ${res.status}` };
+			const failed: LocalBridgeHealth = { ok: false, error: `HTTP ${res.status}` };
+			setLastLocalBridgeHealth(failed, targetKey);
+			return failed;
 		}
 		const data = (await res.json()) as LocalBridgeHealth;
-		return { ...data, ok: Boolean(data?.ok) };
+		const result: LocalBridgeHealth = { ...data, ok: Boolean(data?.ok) };
+		setLastLocalBridgeHealth(result, targetKey);
+		return result;
 	} catch (err) {
-		return {
+		const failed: LocalBridgeHealth = {
 			ok: false,
 			error: formatLocalBridgeFetchError(err, root),
 		};
+		setLastLocalBridgeHealth(failed, targetKey);
+		return failed;
 	} finally {
 		if (timer !== null) clearTimeout(timer);
 	}
@@ -819,6 +1060,10 @@ export async function pairLocalBridge(
 				};
 			}
 			setLocalBridgeToken(pairRes.token, persistToken);
+			setLastLocalBridgeHealth(
+				{ ok: true },
+				getLocalBridgeTargetKey({ ...effectiveCfg, baseUrl: root }),
+			);
 			transport.setBearerToken(pairRes.token);
 			return {
 				ok: true,
@@ -833,7 +1078,11 @@ export async function pairLocalBridge(
 	}
 
 	try {
-		const res = await fetchImpl(`${root}/v1/pair/exchange`, {
+		const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+			config: effectiveCfg,
+			webSocketFactory: options?.webSocketFactory,
+		});
+		const res = await effectiveFetch(`${root}/v1/pair/exchange`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ code: code.trim() }),
@@ -852,6 +1101,10 @@ export async function pairLocalBridge(
 			};
 		}
 		setLocalBridgeToken(data.token, persistToken);
+		setLastLocalBridgeHealth(
+			{ ok: true },
+			getLocalBridgeTargetKey({ ...effectiveCfg, baseUrl: root }),
+		);
 		return {
 			ok: true,
 			tokenId: data.tokenId,
@@ -1500,8 +1753,9 @@ export async function fetchLocalBridgeModels(
 		token: activeToken,
 	});
 	const params = new URLSearchParams({ adapter });
-	if (options?.endpoint && options.endpoint.trim()) {
-		params.set("endpoint", options.endpoint.trim());
+	const normalizedEndpoint = normalizeLoopbackEndpointInput(options?.endpoint);
+	if (normalizedEndpoint) {
+		params.set("endpoint", normalizedEndpoint);
 	}
 	try {
 		const res = await fetchFn(`${root}/v1/models?${params.toString()}`, {
@@ -1644,10 +1898,11 @@ export function createLocalBridgeAgent(
 			typeof parsed.target === "string" && parsed.target.trim()
 				? parsed.target.trim()
 				: cfg.target;
-		const endpoint =
+		const endpoint = normalizeLoopbackEndpointInput(
 			typeof parsed.endpoint === "string" && parsed.endpoint.trim()
 				? parsed.endpoint.trim()
-				: cfg.endpoint;
+				: cfg.endpoint,
+		);
 
 		if (token !== lastTokenForSessions) {
 			sessionIdsByAdapter.clear();
@@ -1698,6 +1953,16 @@ export function createLocalBridgeAgent(
 					? parsed.message
 					: undefined;
 		const messages = Array.isArray(parsed.messages) ? parsed.messages : undefined;
+		const explicitSystemPrompt =
+			typeof parsed.systemPrompt === "string" ? parsed.systemPrompt : undefined;
+		const effectiveMessages =
+			adapter === "local-openai"
+				? injectLocalOpenAiSystemPrompt(
+						messages,
+						prompt,
+						buildLocalBridgeSystemPrompt(undefined, explicitSystemPrompt),
+					)
+				: messages;
 
 		const root = normalizeBaseUrl(cfg.baseUrl);
 		const prevTurnCount = getVivariSessionSnapshot().turnCount;
@@ -2028,7 +2293,7 @@ export function createLocalBridgeAgent(
 								target,
 								endpoint,
 								prompt,
-								messages,
+								messages: effectiveMessages,
 								...(sessionId ? { sessionId } : {}),
 							},
 							token,
@@ -2194,6 +2459,11 @@ export function createLocalBridgeAgent(
 			}, streamTimeoutMs);
 			(streamTimer as unknown as { unref?: () => void }).unref?.();
 
+			const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+				config: cfg,
+				token,
+				webSocketFactory: deps.webSocketFactory,
+			});
 			const res = await fetchWithLocalBridgeApproval(
 				`${root}/v1/chat/stream`,
 				{
@@ -2209,13 +2479,13 @@ export function createLocalBridgeAgent(
 						target,
 						endpoint,
 						prompt,
-						messages,
+						messages: effectiveMessages,
 						...(sessionId ? { sessionId } : {}),
 					}),
 					signal: controller.signal,
 				},
 				{
-					fetchImpl,
+					fetchImpl: effectiveFetch,
 					onApprovalRequired: deps.onApprovalRequired,
 				},
 			);
@@ -2358,12 +2628,14 @@ export function createLocalBridgeAgent(
 				});
 				return;
 			}
-			const isLnaError = isWebLocalNetworkAccessError(err, root);
+			const isMobileLoopbackBlocked = err instanceof MobileLoopbackBlockedError;
+			const isLnaError =
+				!isMobileLoopbackBlocked && isWebLocalNetworkAccessError(err, root);
 			const errMsg = formatLocalBridgeFetchError(err, root);
 			recordVivariSessionEvent({
 				kind: "error",
 				summary: t("localBridge.networkErrorSummary", { error: errMsg }),
-				detail: isLnaError
+				detail: isLnaError || isMobileLoopbackBlocked
 					? errMsg
 					: t("localBridge.networkErrorDetail", { url: root }),
 			});
@@ -2375,7 +2647,9 @@ export function createLocalBridgeAgent(
 			emitResponse({
 				type: "error",
 				requestId,
-				code: "local_bridge_network_error",
+				code: isMobileLoopbackBlocked
+					? MOBILE_LOOPBACK_BLOCKED_CODE
+					: "local_bridge_network_error",
 				message: errMsg,
 			});
 		} finally {
@@ -2605,6 +2879,541 @@ export async function synthesizeViaLocalBridgeVoice(
 		throw new Error(`local_bridge_voice_http_${res.status}`);
 	}
 	return await res.blob();
+}
+
+export type ManagedLocalLlmTier = "8gb_fallback" | "12_16gb" | "24gb_plus";
+
+export type ManagedLocalLlmPhase =
+	| "idle"
+	| "downloading"
+	| "starting"
+	| "ready"
+	| "stopping"
+	| "error";
+
+export interface ManagedLocalLlmDownloadProgress {
+	artifact: string;
+	bytesDownloaded: number;
+	totalBytes: number | null;
+	percent: number | null;
+	bytesPerSec?: number;
+	etaSec?: number | null;
+}
+
+export interface ManagedLocalLlmStatus {
+	phase: ManagedLocalLlmPhase;
+	activeModelId: string | null;
+	activeAlias: string | null;
+	endpoint: string | null;
+	port: number | null;
+	gpuIndex: number | null;
+	pid: number | null;
+	downloadProgress: ManagedLocalLlmDownloadProgress | null;
+	lastError: string | null;
+}
+
+export interface ManagedLocalLlmCatalogItem {
+	id: string;
+	alias: string;
+	label: string;
+	tier: ManagedLocalLlmTier;
+	defaultForTier?: boolean;
+	minFreeVramMb: number;
+	minTotalVramMb: number;
+	minSystemRamGb: number;
+	multimodal?: boolean;
+	speculativeDflash?: boolean;
+	numCtx: number;
+	summary: string;
+	installed: boolean;
+	totalBytes?: number;
+	fitsGpu?: boolean;
+	gpuWarning?: string | null;
+}
+
+export interface ManagedLocalLlmDetectedGpu {
+	index: number;
+	name: string;
+	memoryTotalMb?: number;
+	memoryFreeMb?: number;
+	memoryUsedMb?: number;
+}
+
+export interface ManagedLocalLlmCatalogResponse {
+	catalogVersion: string;
+	catalogSource?: string;
+	updatedAt?: string;
+	catalogUrl?: string | null;
+	recommendedTier?: ManagedLocalLlmTier | null;
+	recommendedModelId?: string | null;
+	detectedGpus?: ManagedLocalLlmDetectedGpu[];
+	models: ManagedLocalLlmCatalogItem[];
+}
+
+export function normalizeManagedCatalogItem(
+	raw: unknown,
+): ManagedLocalLlmCatalogItem {
+	const obj = (raw && typeof raw === "object" ? raw : {}) as Record<
+		string,
+		unknown
+	>;
+	const spec =
+		obj.spec && typeof obj.spec === "object"
+			? (obj.spec as Record<string, unknown>)
+			: obj;
+
+	let totalBytes: number | undefined;
+	if (typeof obj.totalBytes === "number" && Number.isFinite(obj.totalBytes)) {
+		totalBytes = obj.totalBytes;
+	} else {
+		const artifacts = Array.isArray(spec.artifacts) ? spec.artifacts : [];
+		const expectedSum = artifacts.reduce<number>((sum, art) => {
+			if (art && typeof art === "object") {
+				const eb = (art as Record<string, unknown>).expectedBytes;
+				if (typeof eb === "number" && Number.isFinite(eb) && eb > 0) {
+					return sum + eb;
+				}
+			}
+			return sum;
+		}, 0);
+		if (expectedSum > 0) {
+			totalBytes = expectedSum;
+		} else if (
+			typeof obj.totalBytesOnDisk === "number" &&
+			Number.isFinite(obj.totalBytesOnDisk) &&
+			obj.totalBytesOnDisk > 0
+		) {
+			totalBytes = obj.totalBytesOnDisk;
+		}
+	}
+
+	const fitsGpu =
+		typeof obj.fitsGpu === "boolean" ? obj.fitsGpu : undefined;
+	const gpuWarning =
+		typeof obj.gpuWarning === "string" || obj.gpuWarning === null
+			? obj.gpuWarning
+			: undefined;
+
+	return {
+		id: typeof spec.id === "string" ? spec.id : "",
+		alias: typeof spec.alias === "string" ? spec.alias : "",
+		label: typeof spec.label === "string" ? spec.label : "",
+		tier: (typeof spec.tier === "string"
+			? spec.tier
+			: "8gb_fallback") as ManagedLocalLlmTier,
+		...(typeof spec.defaultForTier === "boolean"
+			? { defaultForTier: spec.defaultForTier }
+			: {}),
+		minFreeVramMb:
+			typeof spec.minFreeVramMb === "number"
+				? spec.minFreeVramMb
+				: typeof obj.minFreeVramMb === "number"
+					? obj.minFreeVramMb
+					: 0,
+		minTotalVramMb:
+			typeof spec.minTotalVramMb === "number" ? spec.minTotalVramMb : 0,
+		minSystemRamGb:
+			typeof spec.minSystemRamGb === "number" ? spec.minSystemRamGb : 0,
+		...(typeof spec.multimodal === "boolean"
+			? { multimodal: spec.multimodal }
+			: {}),
+		...(typeof spec.speculativeDflash === "boolean"
+			? { speculativeDflash: spec.speculativeDflash }
+			: {}),
+		numCtx: typeof spec.numCtx === "number" ? spec.numCtx : 8192,
+		summary: typeof spec.summary === "string" ? spec.summary : "",
+		installed: Boolean(obj.installed),
+		...(totalBytes !== undefined ? { totalBytes } : {}),
+		...(fitsGpu !== undefined ? { fitsGpu } : {}),
+		...(gpuWarning !== undefined ? { gpuWarning } : {}),
+	};
+}
+
+function normalizeManagedErrorString(rawErr: unknown): string | null {
+	if (typeof rawErr === "string") {
+		return rawErr || null;
+	}
+	if (rawErr && typeof rawErr === "object") {
+		const errObj = rawErr as Record<string, unknown>;
+		if (typeof errObj.message === "string" && errObj.message.length > 0) {
+			return errObj.message;
+		}
+		if (typeof errObj.code === "string" && errObj.code.length > 0) {
+			return errObj.code;
+		}
+	}
+	return null;
+}
+
+export function normalizeManagedStatus(raw: unknown): ManagedLocalLlmStatus {
+	const outer = (raw && typeof raw === "object" ? raw : {}) as Record<
+		string,
+		unknown
+	>;
+	const s = (
+		outer.status && typeof outer.status === "object" ? outer.status : outer
+	) as Record<string, unknown>;
+
+	let downloadProgress: ManagedLocalLlmDownloadProgress | null = null;
+	if (s.downloadProgress && typeof s.downloadProgress === "object") {
+		const dp = s.downloadProgress as Record<string, unknown>;
+		const artifact =
+			typeof dp.artifact === "string"
+				? dp.artifact
+				: typeof dp.filename === "string"
+					? dp.filename
+					: "";
+		const bytesDownloaded =
+			typeof dp.bytesDownloaded === "number"
+				? dp.bytesDownloaded
+				: typeof dp.downloadedBytes === "number"
+					? dp.downloadedBytes
+					: 0;
+		const totalBytes = typeof dp.totalBytes === "number" ? dp.totalBytes : null;
+		const percent = typeof dp.percent === "number" ? dp.percent : null;
+		const bytesPerSec =
+			typeof dp.bytesPerSec === "number" ? dp.bytesPerSec : undefined;
+		const etaSec =
+			typeof dp.etaSec === "number" || dp.etaSec === null
+				? dp.etaSec
+				: undefined;
+		downloadProgress = {
+			artifact,
+			bytesDownloaded,
+			totalBytes,
+			percent,
+			...(bytesPerSec !== undefined ? { bytesPerSec } : {}),
+			...(etaSec !== undefined ? { etaSec } : {}),
+		};
+	}
+
+	return {
+		phase: (typeof s.phase === "string"
+			? s.phase
+			: "idle") as ManagedLocalLlmPhase,
+		activeModelId: typeof s.activeModelId === "string" ? s.activeModelId : null,
+		activeAlias: typeof s.activeAlias === "string" ? s.activeAlias : null,
+		endpoint: typeof s.endpoint === "string" ? s.endpoint : null,
+		port: typeof s.port === "number" ? s.port : null,
+		gpuIndex: typeof s.gpuIndex === "number" ? s.gpuIndex : null,
+		pid: typeof s.pid === "number" ? s.pid : null,
+		downloadProgress,
+		lastError: normalizeManagedErrorString(s.lastError),
+	};
+}
+
+export async function fetchManagedLocalLlmCatalog(
+	baseUrl?: string,
+	opts?: {
+		refresh?: boolean;
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+		signal?: AbortSignal;
+	},
+): Promise<
+	| { ok: true; supported: true; data: ManagedLocalLlmCatalogResponse }
+	| { ok: false; supported: boolean; error?: string }
+> {
+	const token = opts?.token ?? getLocalBridgeToken();
+	if (!token) {
+		return { ok: false, supported: true, error: "local_bridge_unpaired" };
+	}
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+		config: cfg,
+		token,
+	});
+	const suffix = opts?.refresh ? "?refresh=1" : "";
+	try {
+		const res = await fetchFn(
+			`${root}/v1/local-llm/managed/catalog${suffix}`,
+			{
+				method: "GET",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					Accept: "application/json",
+				},
+				signal: opts?.signal,
+			},
+		);
+		if (res.status === 404 || res.status === 501) {
+			return { ok: false, supported: false };
+		}
+		if (!res.ok) {
+			return {
+				ok: false,
+				supported: true,
+				error: `managed_catalog_http_${res.status}`,
+			};
+		}
+		const data = (await res.json()) as ManagedLocalLlmCatalogResponse;
+		return {
+			ok: true,
+			supported: true,
+			data: {
+				...data,
+				models: Array.isArray(data.models)
+					? data.models.map(normalizeManagedCatalogItem)
+					: [],
+			},
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			supported: true,
+			error: err instanceof Error ? err.message : "managed_catalog_error",
+		};
+	}
+}
+
+export async function fetchManagedLocalLlmStatus(
+	baseUrl?: string,
+	opts?: {
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+		signal?: AbortSignal;
+	},
+): Promise<
+	| { ok: true; supported: true; status: ManagedLocalLlmStatus }
+	| { ok: false; supported: boolean; error?: string }
+> {
+	const token = opts?.token ?? getLocalBridgeToken();
+	if (!token) {
+		return { ok: false, supported: true, error: "local_bridge_unpaired" };
+	}
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+		config: cfg,
+		token,
+	});
+	try {
+		const res = await fetchFn(`${root}/v1/local-llm/managed/status`, {
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json",
+			},
+			signal: opts?.signal,
+		});
+		if (res.status === 404 || res.status === 501) {
+			return { ok: false, supported: false };
+		}
+		if (!res.ok) {
+			return {
+				ok: false,
+				supported: true,
+				error: `managed_status_http_${res.status}`,
+			};
+		}
+		const raw = (await res.json()) as unknown;
+		return { ok: true, supported: true, status: normalizeManagedStatus(raw) };
+	} catch (err) {
+		return {
+			ok: false,
+			supported: true,
+			error: err instanceof Error ? err.message : "managed_status_error",
+		};
+	}
+}
+
+async function postManagedLocalLlmAction(
+	path: string,
+	body: Record<string, unknown> | undefined,
+	opts?: {
+		baseUrl?: string;
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+	},
+): Promise<{ ok: boolean; status?: ManagedLocalLlmStatus; error?: string }> {
+	const token = opts?.token ?? getLocalBridgeToken();
+	if (!token) {
+		return { ok: false, error: "local_bridge_unpaired" };
+	}
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+		config: cfg,
+		token,
+	});
+	try {
+		const res = await fetchFn(`${root}${path}`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: body ? JSON.stringify(body) : undefined,
+		});
+		const payload = (await res.json().catch(() => ({}))) as {
+			status?: unknown;
+			error?: unknown;
+			phase?: unknown;
+		};
+		const hasStatus =
+			(payload.status && typeof payload.status === "object") ||
+			typeof payload.phase === "string";
+		const status = hasStatus ? normalizeManagedStatus(payload) : undefined;
+		if (!res.ok) {
+			const errStr =
+				normalizeManagedErrorString(payload.error) ??
+				`managed_action_http_${res.status}`;
+			return {
+				ok: false,
+				status,
+				error: errStr,
+			};
+		}
+		return { ok: true, status };
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : "managed_action_error",
+		};
+	}
+}
+
+export async function startManagedLocalLlm(
+	modelId: string,
+	opts?: {
+		baseUrl?: string;
+		gpuIndex?: number;
+		ctxOverride?: number;
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+	},
+): Promise<{ ok: boolean; status?: ManagedLocalLlmStatus; error?: string }> {
+	return postManagedLocalLlmAction(
+		"/v1/local-llm/managed/start",
+		{
+			modelId,
+			...(opts?.gpuIndex !== undefined ? { gpuIndex: opts.gpuIndex } : {}),
+			...(opts?.ctxOverride !== undefined
+				? { ctxOverride: opts.ctxOverride }
+				: {}),
+		},
+		opts,
+	);
+}
+
+export async function stopManagedLocalLlm(opts?: {
+	baseUrl?: string;
+	token?: string | null;
+	fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; status?: ManagedLocalLlmStatus; error?: string }> {
+	return postManagedLocalLlmAction(
+		"/v1/local-llm/managed/stop",
+		undefined,
+		opts,
+	);
+}
+
+export async function cancelManagedLocalLlmDownload(opts?: {
+	baseUrl?: string;
+	token?: string | null;
+	fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; status?: ManagedLocalLlmStatus; error?: string }> {
+	return postManagedLocalLlmAction(
+		"/v1/local-llm/managed/cancel",
+		undefined,
+		opts,
+	);
+}
+
+export async function deleteManagedLocalLlmModel(
+	modelId: string,
+	opts?: {
+		baseUrl?: string;
+		token?: string | null;
+		fetchImpl?: typeof fetch;
+	},
+): Promise<{
+	ok: boolean;
+	supported: boolean;
+	deletedFiles?: string[];
+	freedBytes?: number;
+	status?: ManagedLocalLlmStatus;
+	error?: string;
+}> {
+	const token = opts?.token ?? getLocalBridgeToken();
+	if (!token) {
+		return { ok: false, supported: true, error: "local_bridge_unpaired" };
+	}
+	const cfg = loadLocalBridgeConfig();
+	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
+	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+		config: cfg,
+		token,
+	});
+	try {
+		const res = await fetchFn(`${root}/v1/local-llm/managed/delete`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+				Accept: "application/json",
+			},
+			body: JSON.stringify({ modelId }),
+		});
+		const rawText = await res.text().catch(() => "");
+		let payload: {
+			status?: unknown;
+			error?: unknown;
+			phase?: unknown;
+			deletedFiles?: unknown;
+			freedBytes?: unknown;
+		} = {};
+		let parsedJson = false;
+		if (rawText.trim()) {
+			try {
+				const parsed = JSON.parse(rawText) as unknown;
+				if (parsed && typeof parsed === "object") {
+					payload = parsed as typeof payload;
+					parsedJson = true;
+				}
+			} catch {
+				parsedJson = false;
+			}
+		}
+		const errStr = normalizeManagedErrorString(payload.error);
+		if (
+			res.status === 501 ||
+			(res.status === 404 &&
+				(!parsedJson || !errStr || errStr === "not_found"))
+		) {
+			return { ok: false, supported: false, error: "delete_unsupported" };
+		}
+		const hasStatus =
+			(payload.status && typeof payload.status === "object") ||
+			typeof payload.phase === "string";
+		const status = hasStatus ? normalizeManagedStatus(payload) : undefined;
+		if (!res.ok) {
+			return {
+				ok: false,
+				supported: true,
+				status,
+				error: errStr ?? `managed_action_http_${res.status}`,
+			};
+		}
+		return {
+			ok: true,
+			supported: true,
+			status,
+			deletedFiles: Array.isArray(payload.deletedFiles)
+				? payload.deletedFiles.filter((f): f is string => typeof f === "string")
+				: undefined,
+			freedBytes:
+				typeof payload.freedBytes === "number" ? payload.freedBytes : undefined,
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			supported: true,
+			error: err instanceof Error ? err.message : "managed_action_error",
+		};
+	}
 }
 
 export type { LocalBridgeHashDiscovery } from "./local-bridge-hash";

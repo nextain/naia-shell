@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -81,8 +82,10 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 		try {
 			render(<Center naia={new NoopContextBridge()} />);
 
-			expect(await screen.findByTestId("naia-studio-app")).toBeTruthy();
-			const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+			expect(await screen.findByTestId("naia-studio-app", {}, { timeout: 10000 })).toBeTruthy();
+			// The registered component is lazy. Flush its effect before the frame sends the first message.
+			await act(async () => {});
+			const iframe = screen.getByTitle("Avatars & Themes") as HTMLIFrameElement;
 			expect(iframe.src).toContain("/studio?embed=shell");
 
 			window.dispatchEvent(
@@ -199,7 +202,7 @@ describe("land.naia.studio native built-in app registration & mounting", () => {
 		const Center = descriptor!.center;
 
 		render(<Center naia={new NoopContextBridge()} />);
-		expect(await screen.findByTestId("naia-studio-app")).toBeTruthy();
+		expect(await screen.findByTestId("naia-studio-app", {}, { timeout: 10000 })).toBeTruthy();
 
 		fireEvent.click(screen.getByTestId("studio-voice-ref-toggle"));
 		expect(screen.getByTestId("studio-voice-ref-panel")).toBeTruthy();

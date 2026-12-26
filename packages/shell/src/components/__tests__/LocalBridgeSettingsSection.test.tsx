@@ -21,6 +21,7 @@ import {
 	formatLocalBridgeFetchError,
 	pairLocalBridge,
 	probeLocalBridge,
+	setLocalBridgeToken,
 } from "../../lib/web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import {
@@ -1345,5 +1346,340 @@ describe("LocalBridgeSettingsSection", () => {
 		const note = screen.getByTestId("local-bridge-tts-cost-note");
 		expect(note.textContent).toMatch(/크레딧/);
 		expect(note.textContent).toMatch(/음성|TTS/);
+	});
+
+	it("clears stale PC-connected badge in Brain tab when persisted token exists but live health probe fails (KO/EN parity)", async () => {
+		setLocalBridgeToken("stale-persisted-token", true);
+		let bridgeReachable = true;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/health")) {
+				if (!bridgeReachable) {
+					throw new TypeError("Failed to fetch");
+				}
+				return jsonResponse({ ok: true, version: "2.0.0" });
+			}
+			return jsonResponse({}, 404);
+		});
+
+		await setLocale("ko");
+		const { unmount: unmountBrain1 } = render(
+			<LocalBridgeSettingsSection
+				embeddedInBrain
+				viewMode="brain-only"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-connected-pill").textContent).toContain("PC 연결됨");
+		});
+		unmountBrain1();
+
+		// Bridge goes down -> user checks connection in General tab (connection-only)
+		bridgeReachable = false;
+		const { unmount: unmountGeneral } = render(
+			<LocalBridgeSettingsSection
+				viewMode="connection-only"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+		fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+		await waitFor(() => {
+			expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+			expect(screen.getByTestId("local-bridge-disconnected-pill").textContent).toContain("연결 안 됨");
+			expect(screen.getByTestId("local-bridge-health-status").textContent).toContain("연결 안 됨:");
+		});
+		unmountGeneral();
+
+		// Switching back to Brain tab must NOT show stale "PC 연결됨"; shows consistent KO copy
+		const { unmount: unmountBrainKo } = render(
+			<LocalBridgeSettingsSection
+				embeddedInBrain
+				viewMode="brain-only"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+		await waitFor(() => {
+			expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+			expect(screen.getByTestId("local-bridge-disconnected-pill").textContent).toContain("연결 안 됨");
+			expect(screen.getByTestId("local-bridge-brain-health-error").textContent).toContain("연결 안 됨:");
+		});
+		unmountBrainKo();
+
+		// EN parity check & live recovery on re-check
+		await setLocale("en");
+		render(
+			<LocalBridgeSettingsSection
+				embeddedInBrain
+				viewMode="brain-only"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+		await waitFor(() => {
+			expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+			expect(screen.getByTestId("local-bridge-disconnected-pill").textContent).toContain("Not connected");
+			expect(screen.getByTestId("local-bridge-brain-health-error").textContent).toContain("Not connected:");
+		});
+
+		// Bridge recovers -> clicking re-check in Brain tab restores connected pill
+		bridgeReachable = true;
+		fireEvent.click(screen.getByTestId("local-bridge-brain-recheck-btn"));
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-connected-pill").textContent).toContain("PC Connected");
+			expect(screen.queryByTestId("local-bridge-brain-health-error")).toBeNull();
+		});
+	});
+
+	describe("same-account Master Bridge auto-discovery & relay/ADK auto-attach", () => {
+		it("auto-discovers logged-in account Master Bridge, persists relay config without manual IP entry, and never leaks accountToken in DOM", async () => {
+			await setLocale("en");
+			const secretAccountToken = "gw_live_account_token_never_leak_9911";
+			setLocalBridgeToken("paired-bridge-tok-001", true);
+			setWebChatEngine("local-bridge");
+
+			const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = String(input);
+				if (url === "https://api-dev.naia.land/v1/account/master-bridge") {
+					expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+						`Bearer ${secretAccountToken}`,
+					);
+					return jsonResponse({
+						accountId: "acct_luke_01",
+						masterBridgeId: "pc-bazzite-aipc",
+						masterEpoch: 1,
+						leaseUntil: 1_796_700_000_000,
+						relayUrl: "wss://api.naia.land",
+						bridges: [
+							{
+								bridgeId: "pc-bazzite-aipc",
+								deviceName: "PC Bazzite AI",
+								platform: "linux",
+								role: "master",
+								online: true,
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			const { container } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride={secretAccountToken}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			await waitFor(() => {
+				const saved = JSON.parse(
+					localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+				) as Record<string, unknown>;
+				expect(saved.transportMode).toBe("relay");
+				expect(saved.relayUrl).toBe("wss://api.naia.land");
+				expect(saved.bridgeId).toBe("pc-bazzite-aipc");
+			});
+
+			// UI reflects discovered Master Bridge & auto-relay route with zero manual IP entry
+			expect(
+				(screen.getByTestId("local-bridge-transport-mode") as HTMLSelectElement)
+					.value,
+			).toBe("relay");
+			expect(
+				(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement).value,
+			).toBe("wss://api.naia.land");
+			expect(
+				(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement).value,
+			).toBe("pc-bazzite-aipc");
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-pc-bazzite-aipc")
+					.getAttribute("data-role"),
+			).toBe("master");
+			expect(
+				screen
+					.getByTestId("master-account-route-badge")
+					.getAttribute("data-route-mode"),
+			).toBe("relay");
+			expect(
+				(
+					screen.getByTestId(
+						"master-advanced-lan-details",
+					) as HTMLDetailsElement
+				).open,
+			).toBe(false);
+
+			// Engine remains active & re-bound (agent + worker config updated)
+			expect(getWebChatEngine()).toBe("local-bridge");
+			expect(getLocalBridgeAgent()).not.toBeNull();
+			expect(getPendingWorkerBridgeConfigForTests()?.bridgeId).toBe(
+				"pc-bazzite-aipc",
+			);
+			expect(getPendingWorkerBridgeConfigForTests()?.relayUrl).toBe(
+				"wss://api.naia.land",
+			);
+
+			// Security: accountToken must NEVER appear in DOM text, attributes, or persisted config
+			expect(container.innerHTML).not.toContain(secretAccountToken);
+			expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "").not.toContain(
+				secretAccountToken,
+			);
+		});
+
+		it("stays usable with zero unhandled rejection and preserves local config when GET /v1/account/master-bridge returns 404 or fails offline", async () => {
+			await setLocale("en");
+			const secretAccountToken = "gw_live_offline_token_8822";
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "claude",
+					persistToken: true,
+					transportMode: "http",
+				}),
+			);
+
+			// 1. 404 Not Found (e.g. dev gateway relay route not yet deployed)
+			const fetch404 = vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).endsWith("/v1/account/master-bridge")) {
+					return jsonResponse({ error: "not_found" }, 404);
+				}
+				return jsonResponse({ ok: true });
+			}) as unknown as typeof fetch;
+
+			const { unmount, container } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetch404}
+					accountTokenOverride={secretAccountToken}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("master-account-discovery-hint")).toBeTruthy();
+			});
+			const savedAfter404 = JSON.parse(
+				localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+			) as Record<string, unknown>;
+			expect(savedAfter404.transportMode).toBe("http");
+			expect(savedAfter404.baseUrl).toBe("http://127.0.0.1:3940");
+			expect(savedAfter404.adapter).toBe("claude");
+			expect(container.innerHTML).not.toContain(secretAccountToken);
+			// Existing local bridge controls remain interactive
+			expect(screen.getByTestId("local-bridge-url")).toBeTruthy();
+			expect(screen.getByTestId("local-bridge-probe-btn")).toBeTruthy();
+			unmount();
+
+			// 2. Offline network failure
+			const fetchOffline = vi.fn(async () => {
+				throw new TypeError("Failed to fetch");
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchOffline}
+					accountTokenOverride={secretAccountToken}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("master-account-discovery-hint")).toBeTruthy();
+			});
+			const savedAfterOffline = JSON.parse(
+				localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+			) as Record<string, unknown>;
+			expect(savedAfterOffline.transportMode).toBe("http");
+			expect(savedAfterOffline.baseUrl).toBe("http://127.0.0.1:3940");
+		});
+
+		it("overrides to http mode when applying Advanced LAN/Tailscale URL and reverts to auto-discovered relay mode when cleared", async () => {
+			await setLocale("en");
+			const secretAccountToken = "gw_live_lan_override_tok_5544";
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).endsWith("/v1/account/master-bridge")) {
+					return jsonResponse({
+						accountId: "acct_luke_01",
+						masterBridgeId: "pc-bazzite-aipc",
+						masterEpoch: 1,
+						leaseUntil: 1_796_700_000_000,
+						relayUrl: "wss://api.naia.land",
+						bridges: [
+							{
+								bridgeId: "pc-bazzite-aipc",
+								deviceName: "PC Bazzite AI",
+								platform: "linux",
+								role: "master",
+								online: true,
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride={secretAccountToken}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			// Wait for initial auto-discovery -> relay mode
+			await waitFor(() => {
+				expect(
+					(
+						screen.getByTestId(
+							"local-bridge-transport-mode",
+						) as HTMLSelectElement
+					).value,
+				).toBe("relay");
+			});
+
+			// Expand collapsed Advanced LAN/Tailscale section
+			const details = screen.getByTestId(
+				"master-advanced-lan-details",
+			) as HTMLDetailsElement;
+			expect(details.open).toBe(false);
+			fireEvent.click(screen.getByTestId("master-advanced-lan-toggle"));
+
+			const lanInput = screen.getByTestId(
+				"master-advanced-lan-url-input",
+			) as HTMLInputElement;
+			fireEvent.change(lanInput, {
+				target: { value: "http://100.91.187.24:3940" },
+			});
+			fireEvent.click(screen.getByTestId("master-advanced-lan-apply-btn"));
+
+			await waitFor(() => {
+				const saved = JSON.parse(
+					localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+				) as Record<string, unknown>;
+				expect(saved.transportMode).toBe("http");
+				expect(saved.baseUrl).toBe("http://100.91.187.24:3940");
+			});
+			expect(
+				screen
+					.getByTestId("master-account-route-badge")
+					.getAttribute("data-route-mode"),
+			).toBe("http_lan_fastpath");
+
+			// Clear LAN direct URL -> reverts to auto-discovered relay mode
+			fireEvent.click(screen.getByTestId("master-advanced-lan-clear-btn"));
+			await waitFor(() => {
+				const saved = JSON.parse(
+					localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
+				) as Record<string, unknown>;
+				expect(saved.transportMode).toBe("relay");
+				expect(saved.relayUrl).toBe("wss://api.naia.land");
+				expect(saved.bridgeId).toBe("pc-bazzite-aipc");
+			});
+			expect(
+				screen
+					.getByTestId("master-account-route-badge")
+					.getAttribute("data-route-mode"),
+			).toBe("relay");
+		});
 	});
 });

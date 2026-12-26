@@ -21,6 +21,7 @@ const appApiMocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn(async (cmd: string) => {
+		if (cmd === "naia_builtin_updater_allowed") return true;
 		if (cmd === "get_distribution_channel") return "standard";
 		if (cmd === "get_adk_path") return "";
 		return undefined;
@@ -73,6 +74,7 @@ describe("CEO web settings cleanup2 regression tests (Items 1-5)", () => {
 		);
 		expect(generalTab).not.toBeNull();
 		fireEvent.click(generalTab!);
+		fireEvent.click(screen.getByRole("button", { name: /정보/ }));
 
 		await waitFor(() => {
 			expect(screen.getByText(/0\.2\.5-dev \(37feeacc\)/)).toBeDefined();

@@ -175,4 +175,23 @@ describe("loopback control API", () => {
   const b2 = (await r2.json()) as { connectUrl: string };
   expect(b2.connectUrl).toMatch(/^https:\/\/dev\.naia\.land\/app#naia-bridge\?/);
  });
+ it("hot-reloads allowedHosts via control API and rejects wildcard allowedHosts", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "control-api-allowhost-")); dirs.push(dir);
+  const handle = await createBridgeServer({ stateDir: dir, port: 0, controlToken: "s", controlApiOptions: { config: config(), configPath: path.join(dir, "config.json") } }); handles.push(handle);
+  const url = `http://127.0.0.1:${handle.port}/v1/control`;
+  const headers = { "x-naia-control-token": "s", "content-type": "application/json" };
+  const etag = (await fetch(url + "/config", { headers })).headers.get("etag")!;
+
+  const badRes = await fetch(url + "/config", { method: "PATCH", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ allowedHosts: ["*"] }) });
+  expect(badRes.status).toBe(400);
+
+  const okRes = await fetch(url + "/config", { method: "PATCH", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ allowedHosts: ["100.91.187.24"] }) });
+  expect(okRes.status).toBe(200);
+  expect(await okRes.json()).toMatchObject({ hotReloaded: ["allowedHosts"] });
+
+  const healthStatus = await new Promise<number>((resolve, reject) => {
+   http.get({ host: "127.0.0.1", port: handle.port, path: "/health", headers: { Host: `100.91.187.24:${handle.port}` } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).on("error", reject);
+  });
+  expect(healthStatus).toBe(200);
+ });
 });

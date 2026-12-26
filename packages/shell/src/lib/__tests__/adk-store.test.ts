@@ -51,7 +51,10 @@ import {
 	writeAgentKeyStrict,
 	writeNaiaConfig,
 	writeNaiaConfigAtPath,
+	writeNaiaConfigJsonOnlyUnlocked,
+	writeNaiaConfigPreservingUiPreferences,
 	writeNaiaUiConfig,
+	withWebConfigLock,
 } from "../adk-store";
 import { mergeBootConfig } from "../config";
 import { buildSystemPrompt } from "../persona";
@@ -447,7 +450,7 @@ describe("web bundled assets (WO-03)", () => {
 		expect(mockInvoke).not.toHaveBeenCalled();
 	});
 
-	it("lists 5 bundled NVA names without invoke in web mode", async () => {
+	it("lists the five bundled NVA names without invoke in web mode", async () => {
 		setWebAssetsModeForTests(true);
 		const result = await listNaiaAssets("nva-files");
 		expect(result).toEqual([
@@ -1659,5 +1662,302 @@ describe("UC-B2C-026-R12 native bootstrap authority", () => {
 		mockInvoke.mockRejectedValue(new Error("denied"));
 		await expect(bootstrapAdkPath()).rejects.toThrow("denied");
 		expect(getAdkPath()).toBeNull();
+	});
+});
+
+describe("cross-tab config persistence guards (alpha-theme-concurrent-1220)", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		mockInvoke.mockReset();
+		completeNaiaConfigHydration();
+	});
+
+	it("writeNaiaConfigJsonOnlyUnlocked writes config.json without touching ui-config.json", async () => {
+		await setAdkPath(UNIX_ADK);
+		mockInvoke.mockClear();
+		mockInvoke.mockResolvedValue(undefined);
+
+		await writeNaiaConfigJsonOnlyUnlocked(
+			{
+				provider: "nextain",
+				model: "gpt-5.6-luna",
+				locale: "ko",
+				uiPreferences: { b2cCardLibrary: [] },
+			},
+			UNIX_ADK,
+		);
+
+		const commands = mockInvoke.mock.calls.map(([cmd]) => cmd);
+		expect(commands).toContain("write_naia_config");
+		expect(commands).not.toContain("write_naia_ui_config");
+	});
+
+	it("writeNaiaConfigPreservingUiPreferences keeps newer persisted Studio cards/themes", async () => {
+		await setAdkPath(UNIX_ADK);
+		const persistedUi = {
+			avatarProvider: "naia-video-avatar",
+			uiPreferences: {
+				b2cCardLibrary: [{ id: "tab1", name: "TabLunaSplit" }, { id: "tab2", name: "TabLunaBare" }],
+				b2cNvaThemes: [{ id: "luna" }, { id: "luna__v1" }],
+			},
+		};
+		const writtenUi: { value: Record<string, unknown> | null } = { value: null };
+		mockInvoke.mockImplementation(async (cmd: string, args?: { json?: string }) => {
+			if (cmd === "read_naia_ui_config") return JSON.stringify(persistedUi);
+			if (cmd === "write_naia_ui_config" && args?.json) {
+				writtenUi.value = JSON.parse(args.json) as Record<string, unknown>;
+			}
+			return undefined;
+		});
+
+		await writeNaiaConfigPreservingUiPreferences(
+			() => ({
+				provider: "nextain",
+				model: "gpt-5.6-luna",
+				bgmVolume: 0.42,
+				uiPreferences: {
+					b2cCardLibrary: [{ id: "tab1", name: "TabLunaSplit" }],
+					b2cNvaThemes: [{ id: "luna" }],
+				},
+			}),
+			UNIX_ADK,
+		);
+
+		expect(writtenUi.value).not.toBeNull();
+		expect(writtenUi.value?.bgmVolume).toBe(0.42);
+		expect(writtenUi.value?.uiPreferences).toEqual(persistedUi.uiPreferences);
+	});
+
+	it("readNaiaConfig and readNaiaUiConfig serialize through naia-web-config-write lock in web mode", async () => {
+		const { setWebAssetsModeForTests } = await import("../web-runtime/web-assets");
+		setWebAssetsModeForTests(true);
+		const requestedLocks: string[] = [];
+		const origLocks = Object.getOwnPropertyDescriptor(globalThis.navigator, "locks");
+		Object.defineProperty(globalThis.navigator, "locks", {
+			configurable: true,
+			value: {
+				request: async (name: string, fn: () => Promise<unknown>) => {
+					requestedLocks.push(name);
+					return fn();
+				},
+			},
+		});
+		try {
+			await setAdkPath(UNIX_ADK);
+			mockInvoke.mockImplementation(async (cmd: string) => {
+				if (cmd === "read_naia_config") return JSON.stringify({ onboardingComplete: true });
+				if (cmd === "read_naia_ui_config") return JSON.stringify({ uiPreferences: {} });
+				return undefined;
+			});
+			await readNaiaConfig(UNIX_ADK);
+			await readNaiaUiConfig(UNIX_ADK);
+			expect(requestedLocks).toEqual([
+				"naia-web-config-write",
+				"naia-web-config-write",
+			]);
+		} finally {
+			setWebAssetsModeForTests(null);
+			if (origLocks) {
+				Object.defineProperty(globalThis.navigator, "locks", origLocks);
+			} else {
+				delete (globalThis.navigator as { locks?: unknown }).locks;
+			}
+		}
+	});
+
+	it("merges uiPreferences deltas onto fresh on-disk state, preserving cards, themes, active selection, voice, unknown fields, and explicit deletes", async () => {
+		await setAdkPath(UNIX_ADK);
+		let diskUi: Record<string, unknown> = {
+			avatarProvider: "naia-video-avatar",
+			futureTopLevel: { ok: true },
+			uiPreferences: {
+				b2cCardLibrary: [
+					{ id: "c1", name: "TabLunaSplit" },
+					{ id: "c2", name: "TabLunaBare" },
+				],
+				b2cNvaThemes: [
+					{ id: "luna", ttsVoice: "naia-voice:tpl-jina" },
+					{ id: "luna__v1", ttsVoice: "naia-voice:cc0-ko-male-02" },
+				],
+				b2cActiveCardId: "c2",
+				unknownNested: { keep: 123 },
+				avatarCamera: { x: 1, y: 2 },
+			},
+		};
+		mockInvoke.mockImplementation(
+			async (cmd: string, args?: { json?: string }) => {
+				if (cmd === "read_naia_config") return JSON.stringify({ locale: "ko" });
+				if (cmd === "read_naia_ui_config") return JSON.stringify(diskUi);
+				if (cmd === "write_naia_ui_config" && args?.json) {
+					diskUi = JSON.parse(args.json) as Record<string, unknown>;
+				}
+				return undefined;
+			},
+		);
+
+		const [r1, r2] = await Promise.all([
+			writeNaiaUiConfig({ uiPreferences: { workspaceRailCollapsed: true } }, UNIX_ADK),
+			writeNaiaUiConfig(
+				{ uiPreferences: { chatMode: "workspace", avatarCamera: undefined } },
+				UNIX_ADK,
+			),
+		]);
+		expect(r1).toBe(true);
+		expect(r2).toBe(true);
+		expect(diskUi).toEqual({
+			avatarProvider: "naia-video-avatar",
+			futureTopLevel: { ok: true },
+			uiPreferences: {
+				b2cCardLibrary: [
+					{ id: "c1", name: "TabLunaSplit" },
+					{ id: "c2", name: "TabLunaBare" },
+				],
+				b2cNvaThemes: [
+					{ id: "luna", ttsVoice: "naia-voice:tpl-jina" },
+					{ id: "luna__v1", ttsVoice: "naia-voice:cc0-ko-male-02" },
+				],
+				b2cActiveCardId: "c2",
+				unknownNested: { keep: 123 },
+				workspaceRailCollapsed: true,
+				chatMode: "workspace",
+			},
+		});
+	});
+
+	it("fails closed when navigator.locks throws synchronously or rejects, never running unlocked writes", async () => {
+		const { setWebAssetsModeForTests } = await import("../web-runtime/web-assets");
+		setWebAssetsModeForTests(true);
+		const origLocks = Object.getOwnPropertyDescriptor(globalThis.navigator, "locks");
+		let taskRan = false;
+		let writes = 0;
+		mockInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === "write_naia_ui_config" || cmd === "write_naia_config") writes++;
+			return JSON.stringify({ uiPreferences: { b2cCardLibrary: [{ id: "c1" }] } });
+		});
+		try {
+			await setAdkPath(UNIX_ADK);
+			Object.defineProperty(globalThis.navigator, "locks", {
+				configurable: true,
+				value: {
+					request: () => {
+						throw new Error("lock sync failure");
+					},
+				},
+			});
+			await expect(
+				withWebConfigLock(async () => {
+					taskRan = true;
+				}),
+			).rejects.toThrow("lock sync failure");
+			expect(taskRan).toBe(false);
+			await expect(
+				writeNaiaUiConfig({ uiPreferences: { workspaceRailCollapsed: true } }, UNIX_ADK),
+			).resolves.toBe(false);
+			expect(writes).toBe(0);
+
+			Object.defineProperty(globalThis.navigator, "locks", {
+				configurable: true,
+				value: {
+					request: () => Promise.reject(new Error("lock async failure")),
+				},
+			});
+			await expect(
+				withWebConfigLock(async () => {
+					taskRan = true;
+				}),
+			).rejects.toThrow("lock async failure");
+			expect(taskRan).toBe(false);
+			await expect(
+				writeNaiaUiConfig({ uiPreferences: { workspaceRailCollapsed: true } }, UNIX_ADK),
+			).resolves.toBe(false);
+			expect(writes).toBe(0);
+		} finally {
+			setWebAssetsModeForTests(null);
+			if (origLocks) {
+				Object.defineProperty(globalThis.navigator, "locks", origLocks);
+			} else {
+				delete (globalThis.navigator as { locks?: unknown }).locks;
+			}
+		}
+	});
+
+	it("writeNaiaConfigPreservingUiPreferences skips writeback when ui-config.json is unreadable", async () => {
+		await setAdkPath(UNIX_ADK);
+		const writes: string[] = [];
+		mockInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === "read_naia_ui_config") throw new Error("NotReadableError");
+			if (cmd === "write_naia_config" || cmd === "write_naia_ui_config") writes.push(cmd);
+			return undefined;
+		});
+
+		await writeNaiaConfigPreservingUiPreferences(
+			() => ({ provider: "nextain", model: "gpt-5.6-luna", uiPreferences: {} }),
+			UNIX_ADK,
+		);
+		expect(writes).toEqual([]);
+	});
+});
+
+describe("web handoff write epoch guard", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		mockInvoke.mockReset();
+		setWebAssetsModeForTests(true);
+	});
+
+	afterEach(() => {
+		setWebAssetsModeForTests(null);
+	});
+
+	it("skips queued stale writeNaiaConfig and writeNaiaUiConfig after committedWriteSeq advances", async () => {
+		await setAdkPath("opfs://naia-adk");
+		localStorage.setItem(
+			"naia-web-studio-handoff-seq",
+			JSON.stringify({ nextSeq: 1, activeCommittedSeq: 1, committedWriteSeq: 1, targetCommittedSeq: {} }),
+		);
+		let releaseLock!: () => void;
+		let entered!: () => void;
+		const lockHeld = new Promise<void>((r) => {
+			releaseLock = r;
+		});
+		const lockEntered = new Promise<void>((r) => {
+			entered = r;
+		});
+		mockInvoke.mockImplementation(async (command: string) => {
+			if (command === "read_naia_ui_config") {
+				entered();
+				await lockHeld;
+				return "";
+			}
+			return undefined;
+		});
+
+		const first = writeNaiaConfig({ provider: "nextain", model: "gpt-5.6-luna", ttsVoice: "naia-voice:init" });
+		const staleCfg = writeNaiaConfig({ provider: "nextain", model: "gpt-5.6-luna", ttsVoice: "naia-voice:stale" });
+		const staleUi = writeNaiaUiConfig({ ttsVoice: "naia-voice:stale-ui" });
+
+		await lockEntered;
+		// Simulate a newer Studio handoff commit advancing committedWriteSeq while the earlier writes wait
+		localStorage.setItem(
+			"naia-web-studio-handoff-seq",
+			JSON.stringify({ nextSeq: 2, activeCommittedSeq: 2, committedWriteSeq: 2, targetCommittedSeq: {} }),
+		);
+		releaseLock();
+		await first;
+		await staleCfg;
+		const uiResult = await staleUi;
+
+		expect(uiResult).toBe(false);
+		const configWrites = mockInvoke.mock.calls.filter(([cmd]) => cmd === "write_naia_config");
+		const uiWrites = mockInvoke.mock.calls.filter(([cmd]) => cmd === "write_naia_ui_config");
+		expect(configWrites).toHaveLength(1);
+		expect(uiWrites).toHaveLength(1);
+		expect(JSON.parse((uiWrites[0]?.[1] as { json: string }).json).ttsVoice).toBe("naia-voice:init");
+
+		// A fresh write started at the new epoch succeeds normally
+		await writeNaiaConfig({ provider: "nextain", model: "gpt-5.6-luna", ttsVoice: "naia-voice:fresh" });
+		const uiWritesAfter = mockInvoke.mock.calls.filter(([cmd]) => cmd === "write_naia_ui_config");
+		expect(uiWritesAfter).toHaveLength(2);
+		expect(JSON.parse((uiWritesAfter[1]?.[1] as { json: string }).json).ttsVoice).toBe("naia-voice:fresh");
 	});
 });

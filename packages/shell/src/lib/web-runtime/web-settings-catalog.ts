@@ -28,7 +28,18 @@ interface WebBundledSettingsEntry extends WebWorkspaceEntry {
 const WEB_SETTINGS_IMPORT_EXTENSIONS = new Map<string, readonly string[]>([
 	[
 		`${WEB_SETTINGS_ROOT}/background`,
-		[".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4"],
+		[
+			".png",
+			".jpg",
+			".jpeg",
+			".webp",
+			".gif",
+			".bmp",
+			".avif",
+			".mp4",
+			".webm",
+			".mov",
+		],
 	],
 	[`${WEB_SETTINGS_ROOT}/vrm-files`, [".vrm"]],
 	[`${WEB_SETTINGS_ROOT}/nva-files`, [".nva"]],

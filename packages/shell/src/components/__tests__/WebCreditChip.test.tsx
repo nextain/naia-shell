@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../lib/web-runtime/web-assets", () => ({
 	isWebMode: () => mocks.webMode,
+	resolveWebPublicAssetUrl: (path: string) => "/" + path,
 }));
 vi.mock("../../lib/web-runtime/web-auth", () => ({
 	recoverWebAuthOn401: () => mocks.recoverWebAuthOn401(),

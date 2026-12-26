@@ -1,3 +1,5 @@
+import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { Suspense, lazy } from "react";
 import {
 	type AppCenterProps,
@@ -10,6 +12,7 @@ import { useAppStore } from "../../stores/app";
 
 export const STUDIO_APP_ID = "land.naia.studio";
 
+const Discover = lazy(() => import("../discover/Discover"));
 const LazyStudioApp = lazy(() =>
 	import("../../components/StudioApp").then((m) => ({ default: m.StudioApp })),
 );
@@ -21,7 +24,7 @@ function StudioCenterArea(_props: AppCenterProps) {
 			: "ko";
 	const fallbackVoice = loadConfig()?.voice || undefined;
 
-	return (
+	const studio = (
 		<Suspense fallback={null}>
 			<LazyStudioApp
 				locale={locale}
@@ -32,20 +35,22 @@ function StudioCenterArea(_props: AppCenterProps) {
 			/>
 		</Suspense>
 	);
+	if (!isWebMode() || isKioskDemo()) return studio;
+	return <Suspense fallback={null}><Discover>{studio}</Discover></Suspense>;
 }
 
 export const NAIA_STUDIO_DESCRIPTOR: AppDescriptor = {
 	id: STUDIO_APP_ID,
-	name: "Naia Studio",
+	name: "Avatars & Themes",
 	names: {
-		ko: "나이아 스튜디오",
-		en: "Naia Studio",
+		ko: "아바타 & 테마",
+		en: "Avatars & Themes",
 	},
 	descriptions: {
-		ko: "나이아 셸 내부에서 스튜디오를 열어 아바타(.nva)를 만들고 1클릭으로 즉시 적용합니다.",
-		en: "Open Naia Studio inside Naia Shell to create and apply .nva avatars with one click.",
+		ko: "아바타 & 테마에서 만든 아바타(.nva)를 셸에서 바로 적용합니다.",
+		en: "Apply an .nva avatar created in Avatars & Themes inside Naia Shell.",
 	},
-	icon: "🎬",
+	iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.7"><circle cx="11" cy="8" r="4"/><path d="M3 21v-2a8 6 0 0 1 16 0v2M19 2v6m-3-3h6"/></svg>',
 	source: "code",
 	keepAlive: true,
 	deferMountUntilActive: true,

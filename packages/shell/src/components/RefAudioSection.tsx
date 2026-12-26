@@ -16,6 +16,7 @@
  * Inline ko/en strings — full 14-language i18n is deferred to a follow-up.
  */
 
+import { ActionArt } from "./ActionArt";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	DEFAULT_VOICE_REF_URL,
@@ -23,6 +24,9 @@ import {
 	loadConfig,
 	saveConfig,
 } from "../lib/config";
+import { writeNaiaConfig } from "../lib/adk-store";
+import { markUserSelectedVoiceDelta } from "../lib/effective-persona";
+import { patchUiPreferences } from "../lib/ui-preferences";
 import { formatCreditsFromUsd, formatWebCreditsFromUsd } from "../lib/credits";
 import { paymentLinksHiddenNow, usePaymentLinksHidden } from "../lib/distribution";
 import { getLocale, t } from "../lib/i18n";
@@ -51,7 +55,7 @@ import {
 } from "../lib/voice/ref-recorder";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
-import { scaledFontSize } from "../lib/ui-font-scale";
+import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
 
 const TAG = "RefAudioSection";
 const MIN_DURATION_S = 5;
@@ -63,9 +67,29 @@ const MAX_DURATION_S = 30;
  * deterministic source the web demo uses. Pass null on upload/remove so an
  * uploaded voice (injected server-side from GCS) is not shadowed by a preset.
  */
-function setConfigVoiceRefUrl(url: string | null): void {
+function setConfigVoiceRefUrl(url: string | null, explicit = false): void {
 	const c = loadConfig();
-	if (c) saveConfig({ ...c, voiceRefUrl: url ?? undefined });
+	if (c) {
+		const voiceMark = explicit
+			? markUserSelectedVoiceDelta(c.uiPreferences, "voiceRefUrl")
+			: null;
+		const nextPrefs = voiceMark
+			? { ...(c.uiPreferences ?? {}), ...voiceMark }
+			: c.uiPreferences;
+		const nextCfg = {
+			...c,
+			voiceRefUrl: url ?? undefined,
+			...(voiceMark ? { uiPreferences: nextPrefs } : {}),
+		};
+		saveConfig(nextCfg);
+		if (voiceMark) {
+			void patchUiPreferences(voiceMark);
+			void writeNaiaConfig({
+				...nextCfg,
+				uiPreferences: voiceMark,
+			} as unknown as Record<string, unknown>);
+		}
+	}
 	// Notify a live voice session (ChatArea) to switch the cloned voice now,
 	// without a reconnect (web-demo parity). No-op if no session is active.
 	window.dispatchEvent(new CustomEvent("naia:voice-ref-url", { detail: url }));
@@ -591,7 +615,7 @@ export function RefAudioSection({
 						b64SizeBytes: b64.length,
 					});
 					await persistLocalRefAudioB64(b64);
-					setConfigVoiceRefUrl(null); // recorded voice supersedes a preset
+					setConfigVoiceRefUrl(null, true); // recorded voice supersedes a preset
 					// Best-effort duration for the card (encodeRefAudio normalises to
 					// 16 kHz mono PCM16, so derive it from the WAV data length).
 					let durationSeconds = 0;
@@ -622,7 +646,7 @@ export function RefAudioSection({
 				const result = await uploadRefAudio(b64);
 				// An upload supersedes any applied preset — clear the preset URL so
 				// it never shadows the uploaded voice (gateway injects uploads).
-				setConfigVoiceRefUrl(null);
+				setConfigVoiceRefUrl(null, true);
 				await persistLocalRefAudioB64(b64);
 				// kind:"upload" must be explicit — the active card + replace/remove
 				// affordances branch on it, and the gateway would only echo it on a
@@ -768,7 +792,7 @@ export function RefAudioSection({
 				!globalThis.confirm(t("voice.deleteRefAudioConfirm"))
 			)
 				return;
-			setConfigVoiceRefUrl(preset.sampleUrl);
+			setConfigVoiceRefUrl(preset.sampleUrl, true);
 			try {
 				// A preset supersedes a recorded clip. Clearing the ADK copy is
 				// best-effort: without a configured ADK path (tests, pre-setup boot)
@@ -834,7 +858,7 @@ export function RefAudioSection({
 			// Clear local-first so a local-only recorded clip (which has no gateway
 			// slot to DELETE) is always removed and the live session reverts.
 			const hadLocal = !!getLocalRefAudioB64();
-			setConfigVoiceRefUrl(null);
+			setConfigVoiceRefUrl(null, true);
 			await clearLocalRefAudio();
 			// Don't leave the session unconditioned (weird voice) — switch a live
 			// session to the default "여성 음색 1" instead of clearing the ref.
@@ -1065,7 +1089,7 @@ export function RefAudioSection({
 									className="voice-preview-btn"
 									style={{ cursor: busy ? "not-allowed" : "pointer" }}
 								>
-									{active?.kind === "upload" ? S.replaceBtn : S.uploadBtn}
+									<ActionArt name="attach" size={26}>{null}</ActionArt> {active?.kind === "upload" ? S.replaceBtn : S.uploadBtn}
 									<input
 										data-testid="ref-audio-file-input"
 										type="file"
@@ -1090,7 +1114,7 @@ export function RefAudioSection({
 						if ((e.target as HTMLDetailsElement).open) void loadPresets();
 					}}
 				>
-					<summary style={{ cursor: "pointer", fontSize: scaledFontSize(13) }}>
+					<summary style={{ cursor: "pointer", fontSize: controlFontSize(13) }}>
 						{S.presetTitle}
 					</summary>
 					<div style={{ marginTop: 8 }}>

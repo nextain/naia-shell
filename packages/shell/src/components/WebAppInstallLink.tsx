@@ -8,6 +8,7 @@ import {
 	buildWebStoreUrl,
 	getPlatformAppStoreAdapter,
 } from "../lib/app-store-adapter";
+import { isPaidStoreOnlyApp } from "../lib/app-catalog-ids";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
@@ -35,7 +36,6 @@ export function WebAppInstallLink({ ready }: { ready: boolean }) {
 	const workspace = useSyncExternalStore(subscribeWebAdkStatus, getWebAdkStatus);
 	if (
 		!ready ||
-		workspace.phase !== "ready" ||
 		!isWebMode() ||
 		isKioskDemo() ||
 		typeof window === "undefined"
@@ -44,6 +44,12 @@ export function WebAppInstallLink({ ready }: { ready: boolean }) {
 	const search = window.location.search;
 	const params = new URLSearchParams(search);
 	if (search === dismissedSearch || !params.has(WEB_APP_INSTALL_PARAM)) return null;
+	const appId = readWebAppInstallId(params);
+	// Paid store-only apps do not require workspace files. Still require
+	// authoritative gateway catalog, explicit active entitlement, and never
+	// auto-create a workspace or auto-purchase — even while workspace setup runs.
+	const standalonePaidApp = appId !== null && isPaidStoreOnlyApp(appId);
+	if (workspace.phase !== "ready" && !standalonePaidApp) return null;
 
 	const close = () => {
 		const url = new URL(window.location.href);
@@ -55,13 +61,13 @@ export function WebAppInstallLink({ ready }: { ready: boolean }) {
 	return (
 		<InstallConfirmation
 			key={search}
-			appId={readWebAppInstallId(params)}
+			appId={appId}
 			onClose={close}
 		/>
 	);
 }
 
-function InstallConfirmation({
+export function InstallConfirmation({
 	appId,
 	onClose,
 }: {

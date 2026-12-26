@@ -67,6 +67,7 @@ import {
 import { webGatewayBaseUrl } from "./gateway-url";
 import {
 	WEB_APP_TOOL_NAMES,
+	WEB_NOT_YET_TOOL_NAMES,
 	WEB_TIME_TOOL_NAME,
 	makeWebTimeExecutor,
 	withWebAppTools,
@@ -2416,6 +2417,49 @@ self.addEventListener("message", (event: MessageEvent) => {
 				return { output: msg, isError: true };
 			}
 		};
+		const registeredAppSkills = new Map<
+			string,
+			Array<{
+				name: string;
+				description: string;
+				parameters: Record<string, unknown>;
+			}>
+		>();
+		const getReservedToolNames = (): Set<string> => {
+			const reserved = new Set<string>([
+				webBgmToolSpec.name,
+				webSearchToolSpec.name,
+				...WEB_NOT_YET_TOOL_NAMES,
+			]);
+			for (const spec of baseToolExecutor.specs()) reserved.add(spec.name);
+			for (const spec of webBridgeExecutor.specs()) reserved.add(spec.name);
+			return reserved;
+		};
+		const getRegisteredAppSkillSpecs = (): Array<{
+			name: string;
+			description: string;
+			parameters: Record<string, unknown>;
+		}> => {
+			if (registeredAppSkills.size === 0) return [];
+			const reserved = getReservedToolNames();
+			const seen = new Set<string>();
+			const out: Array<{
+				name: string;
+				description: string;
+				parameters: Record<string, unknown>;
+			}> = [];
+			for (const list of registeredAppSkills.values()) {
+				for (const spec of list) {
+					if (reserved.has(spec.name) || seen.has(spec.name)) continue;
+					seen.add(spec.name);
+					out.push(spec);
+				}
+			}
+			return out;
+		};
+		const hasRegisteredAppSkill = (name: string): boolean =>
+			getRegisteredAppSkillSpecs().some((spec) => spec.name === name);
+
 		const withWebBgm = (
 			execute: typeof baseToolExecutor.execute,
 		): typeof baseToolExecutor.execute =>
@@ -2428,7 +2472,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 								opts,
 								WEB_AX_APPROVAL_TOOL_TIMEOUT_MS,
 							)
-						: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
+						: !isKioskDemo() && hasRegisteredAppSkill(call.name)
+							? executeShellDelegatedTool(call, opts, WEB_APP_TOOL_TIMEOUT_MS)
+							: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
 							? (async () => {
 									if (localBridgeConfig?.baseUrl && localBridgeConfig?.token) {
 										try {
@@ -2519,6 +2565,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 						webBgmToolSpec,
 						webSearchToolSpec,
 						...webBridgeExecutor.specs(),
+						...getRegisteredAppSkillSpecs(),
 					],
 					execute: withWebBgm(baseToolExecutor.execute),
 				};
@@ -2546,6 +2593,65 @@ self.addEventListener("message", (event: MessageEvent) => {
 							apiKey: parsed.apiKey,
 							naiaKey: parsed.naiaKey,
 						});
+					} else if (
+						parsed.type === "app_skills" &&
+						typeof parsed.appId === "string"
+					) {
+						const rawTools = Array.isArray(parsed.tools) ? parsed.tools : [];
+						const sanitized: Array<{
+							name: string;
+							description: string;
+							parameters: Record<string, unknown>;
+						}> = [];
+						for (const item of rawTools) {
+							if (!item || typeof item !== "object" || Array.isArray(item)) {
+								continue;
+							}
+							const rec = item as Record<string, unknown>;
+							const name = typeof rec.name === "string" ? rec.name.trim() : "";
+							const description =
+								typeof rec.description === "string"
+									? rec.description.trim()
+									: "";
+							if (!name || !name.startsWith("skill_") || !description) {
+								continue;
+							}
+							const parameters =
+								rec.parameters &&
+								typeof rec.parameters === "object" &&
+								!Array.isArray(rec.parameters)
+									? (rec.parameters as Record<string, unknown>)
+									: { type: "object", properties: {} };
+							sanitized.push({ name, description, parameters });
+						}
+						if (sanitized.length > 0) {
+							registeredAppSkills.set(parsed.appId, sanitized);
+						} else {
+							registeredAppSkills.delete(parsed.appId);
+						}
+						if (typeof parsed.requestId === "string") {
+							port.postMessage(
+								JSON.stringify({
+									type: "app_skills_result",
+									requestId: parsed.requestId,
+									ok: true,
+								}),
+							);
+						}
+					} else if (
+						parsed.type === "app_skills_clear" &&
+						typeof parsed.appId === "string"
+					) {
+						registeredAppSkills.delete(parsed.appId);
+						if (typeof parsed.requestId === "string") {
+							port.postMessage(
+								JSON.stringify({
+									type: "app_skills_result",
+									requestId: parsed.requestId,
+									ok: true,
+								}),
+							);
+						}
 					}
 				}
 				if (

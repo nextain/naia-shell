@@ -1,0 +1,556 @@
+/* Responsive shared styles for Wave 2 B3:
+ * - VisionModelSettingsSlot
+ * - MasterBridgeSyncPanel
+ * - MultimodalAttachmentBar
+ * Uses shell theme CSS variables, >= 44px touch targets, and zero 390px overflow. */
+
+.naia-b3-card {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 14px;
+	margin: 10px 0;
+	border-radius: 12px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.28));
+	background: var(--bg-secondary, rgba(15, 23, 42, 0.04));
+	overflow-wrap: anywhere;
+}
+
+.naia-b3-card * {
+	box-sizing: border-box;
+}
+
+.naia-b3-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.naia-b3-title {
+	margin: 0;
+	font-size: calc(0.98rem * var(--ui-font-scale, 1));
+	font-weight: 700;
+	color: var(--text-primary, inherit);
+}
+
+.naia-b3-badge-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.naia-b3-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: calc(0.78rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	line-height: 1.3;
+	border: 1px solid transparent;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+.naia-b3-badge--ok {
+	background: rgba(16, 185, 129, 0.16);
+	border-color: rgba(16, 185, 129, 0.45);
+	color: #6ee7b7;
+}
+
+.naia-b3-badge--info {
+	background: rgba(59, 130, 246, 0.16);
+	border-color: rgba(59, 130, 246, 0.45);
+	color: #93c5fd;
+}
+
+.naia-b3-badge--warn {
+	background: rgba(245, 158, 11, 0.18);
+	border-color: rgba(245, 158, 11, 0.5);
+	color: #fcd34d;
+}
+
+.naia-b3-badge--danger {
+	background: rgba(239, 68, 68, 0.18);
+	border-color: rgba(239, 68, 68, 0.48);
+	color: #fca5a5;
+}
+
+.naia-b3-badge--neutral {
+	background: rgba(148, 163, 184, 0.16);
+	border-color: rgba(148, 163, 184, 0.35);
+	color: var(--text-primary, #e2e8f0);
+}
+
+[data-theme="espresso"] .naia-b3-badge--ok {
+	color: #047857;
+}
+[data-theme="espresso"] .naia-b3-badge--info {
+	color: #1d4ed8;
+}
+[data-theme="espresso"] .naia-b3-badge--warn {
+	color: #b45309;
+}
+[data-theme="espresso"] .naia-b3-badge--danger {
+	color: #b91c1c;
+}
+[data-theme="espresso"] .naia-b3-badge--neutral {
+	color: #334155;
+}
+
+.naia-b3-helper {
+	margin: 0;
+	font-size: calc(0.86rem * var(--ui-font-scale, 1));
+	line-height: 1.45;
+	color: var(--text-secondary, #64748b);
+}
+
+.naia-b3-alert {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	font-size: calc(0.85rem * var(--ui-font-scale, 1));
+	line-height: 1.45;
+	border: 1px solid rgba(245, 158, 11, 0.45);
+	background: rgba(245, 158, 11, 0.12);
+	color: var(--text-primary, inherit);
+}
+
+.naia-b3-alert--error {
+	border-color: rgba(239, 68, 68, 0.45);
+	background: rgba(239, 68, 68, 0.12);
+}
+
+.naia-b3-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+	width: 100%;
+}
+
+.naia-b3-field {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	min-width: 0;
+}
+
+.naia-b3-field label {
+	font-size: calc(0.84rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	color: var(--text-primary, inherit);
+}
+
+.naia-b3-control {
+	width: 100%;
+	min-width: 0;
+	min-height: var(--ui-hit, 44px);
+	padding: 8px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.35));
+	background: var(--bg-primary, transparent);
+	color: var(--text-primary, inherit);
+	font-size: calc(0.9rem * var(--ui-font-scale, 1));
+}
+
+.naia-b3-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.naia-b3-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-height: var(--ui-hit, 44px);
+	min-width: var(--ui-hit, 44px);
+	padding: 8px 14px;
+	border-radius: 10px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.35));
+	background: var(--bg-primary, transparent);
+	color: var(--text-primary, inherit);
+	font-size: calc(0.88rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.naia-b3-btn:hover:not(:disabled) {
+	background: var(--accent-bg, rgba(59, 130, 246, 0.1));
+}
+
+.naia-b3-btn:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.naia-b3-btn--primary {
+	background: var(--accent-color, #2563eb);
+	border-color: transparent;
+	color: #ffffff;
+}
+
+.naia-b3-btn--primary:hover:not(:disabled) {
+	filter: brightness(1.06);
+	background: var(--accent-color, #2563eb);
+}
+
+.naia-b3-btn--danger {
+	border-color: rgba(239, 68, 68, 0.45);
+	color: #dc2626;
+}
+
+.naia-b3-meta-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+	font-size: calc(0.82rem * var(--ui-font-scale, 1));
+	color: var(--text-secondary, #64748b);
+}
+
+.naia-b3-device-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 100%;
+}
+
+.naia-b3-device-item {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.28));
+	background: var(--bg-primary, transparent);
+	width: 100%;
+}
+
+.naia-b3-device-info {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	flex: 1 1 180px;
+}
+
+.naia-b3-device-name {
+	font-weight: 600;
+	font-size: calc(0.9rem * var(--ui-font-scale, 1));
+	color: var(--text-primary, inherit);
+	overflow-wrap: anywhere;
+}
+
+.naia-b3-device-sub {
+	font-size: calc(0.78rem * var(--ui-font-scale, 1));
+	color: var(--text-secondary, #64748b);
+	overflow-wrap: anywhere;
+}
+
+/* Wave 3 R2: Account Auto-Connect, Multi-PC Master List & Collapsed Advanced LAN Option */
+.naia-b3-account-section {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px;
+	border-radius: 10px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.28));
+	background: var(--bg-primary, rgba(15, 23, 42, 0.03));
+	width: 100%;
+	max-width: 100%;
+}
+
+.naia-b3-autoconnect-banner {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.naia-b3-account-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.naia-b3-subtitle {
+	font-size: calc(0.88rem * var(--ui-font-scale, 1));
+	font-weight: 700;
+	color: var(--text-primary, inherit);
+}
+
+.naia-b3-device-item--master {
+	border-color: rgba(16, 185, 129, 0.45);
+	background: rgba(16, 185, 129, 0.06);
+}
+
+.naia-b3-bridge-name-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.naia-b3-status-dot {
+	display: inline-block;
+	width: 9px;
+	height: 9px;
+	border-radius: 999px;
+	flex-shrink: 0;
+}
+
+.naia-b3-status-dot--online {
+	background: #10b981;
+	box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+}
+
+.naia-b3-status-dot--offline {
+	background: #94a3b8;
+	box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.2);
+}
+
+/* Wave 5 D2: Live Direct-Upgrade Connection Path Badge */
+.naia-b3-direct-path-section {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.28));
+	background: var(--bg-primary, rgba(15, 23, 42, 0.03));
+	width: 100%;
+	max-width: 100%;
+}
+
+.naia-b3-direct-path-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+}
+
+.naia-b3-direct-path-label {
+	font-size: calc(0.82rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	color: var(--text-secondary, #64748b);
+}
+
+.naia-b3-direct-path-badge {
+	font-weight: 700;
+}
+
+.naia-b3-path-dot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	flex-shrink: 0;
+}
+
+.naia-b3-path-dot--direct {
+	background: #10b981;
+	box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
+}
+
+.naia-b3-path-dot--fallback {
+	background: #f59e0b;
+	box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+}
+
+.naia-b3-direct-path-meta {
+	font-size: calc(0.76rem * var(--ui-font-scale, 1));
+	color: var(--text-secondary, #64748b);
+}
+
+.naia-b3-direct-path-subtext {
+	margin: 0;
+	font-size: calc(0.78rem * var(--ui-font-scale, 1));
+	line-height: 1.4;
+	color: var(--text-secondary, #64748b);
+	overflow-wrap: anywhere;
+}
+
+.naia-b3-advanced {
+	width: 100%;
+	max-width: 100%;
+	border-radius: 10px;
+	border: 1px dashed var(--border-color, rgba(148, 163, 184, 0.35));
+	background: transparent;
+}
+
+.naia-b3-advanced-summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: var(--ui-hit, 44px);
+	padding: 8px 12px;
+	cursor: pointer;
+	font-size: calc(0.84rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	color: var(--text-secondary, #64748b);
+	user-select: none;
+	list-style: none;
+}
+
+.naia-b3-advanced-summary::-webkit-details-marker {
+	display: none;
+}
+
+.naia-b3-advanced-summary::before {
+	content: "▸";
+	font-size: 0.85em;
+	transition: transform 0.15s ease;
+}
+
+.naia-b3-advanced[open] > .naia-b3-advanced-summary::before {
+	transform: rotate(90deg);
+}
+
+.naia-b3-advanced-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 0 12px 12px;
+	width: 100%;
+	max-width: 100%;
+}
+
+/* Multimodal Attachment Bar */
+.naia-mm-bar {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.naia-mm-bar * {
+	box-sizing: border-box;
+}
+
+.naia-mm-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.naia-mm-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	width: 100%;
+	max-width: 100%;
+}
+
+.naia-mm-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	max-width: 100%;
+	padding: 6px 8px;
+	border-radius: 10px;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.32));
+	background: var(--bg-secondary, rgba(15, 23, 42, 0.05));
+}
+
+.naia-mm-thumb {
+	width: 44px;
+	height: 44px;
+	border-radius: 8px;
+	object-fit: cover;
+	flex-shrink: 0;
+	border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+}
+
+.naia-mm-kind-pill {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 3px 8px;
+	border-radius: 6px;
+	font-size: calc(0.74rem * var(--ui-font-scale, 1));
+	font-weight: 700;
+	text-transform: uppercase;
+	background: rgba(59, 130, 246, 0.14);
+	color: var(--text-primary, inherit);
+	flex-shrink: 0;
+}
+
+.naia-mm-item-meta {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	max-width: 180px;
+}
+
+.naia-mm-filename {
+	font-size: calc(0.84rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	color: var(--text-primary, inherit);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.naia-mm-filesize {
+	font-size: calc(0.75rem * var(--ui-font-scale, 1));
+	color: var(--text-secondary, #64748b);
+}
+
+.naia-mm-remove-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: var(--ui-hit, 44px);
+	min-height: var(--ui-hit, 44px);
+	padding: 0 8px;
+	border-radius: 8px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--text-secondary, #64748b);
+	font-size: 1rem;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.naia-mm-remove-btn:hover:not(:disabled) {
+	background: rgba(239, 68, 68, 0.12);
+	color: #dc2626;
+}
+
+@media (max-width: 640px) {
+	.naia-b3-grid {
+		grid-template-columns: 1fr;
+	}
+	.naia-mm-item {
+		width: 100%;
+	}
+	.naia-mm-item-meta {
+		max-width: none;
+		flex: 1 1 auto;
+	}
+}

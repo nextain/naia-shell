@@ -30,30 +30,42 @@
 
 .charcard-app__header {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	justify-content: space-between;
-	gap: 16px;
-	padding: 16px 22px 12px;
+	gap: 12px;
+	padding: 12px 22px 10px;
 	border-bottom: 1px solid var(--border-color);
 	background: var(--bg-secondary);
 }
 
+.charcard-app__header-text {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
 .charcard-app__header h1 {
 	margin: 0;
-	font-size: 20px;
+	font-size: calc(20px * var(--ui-font-scale, 1));
+	line-height: 1.25;
+	overflow-wrap: anywhere;
 }
 
 .charcard-app__header p {
 	margin: 4px 0 0;
 	color: var(--text-secondary);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
+	line-height: 1.5;
+	overflow-wrap: anywhere;
 }
 
 .charcard-app__header-actions {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: 8px;
-	flex: none;
+	flex: 0 1 auto;
+	justify-content: flex-end;
+	max-width: 100%;
 }
 
 .charcard-app__file-input {
@@ -67,14 +79,77 @@
 	background: var(--bg-secondary);
 	color: var(--text-primary);
 	font: inherit;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	font-weight: 600;
 	cursor: pointer;
+	min-height: 44px;
 }
 
 .charcard-app__header-actions .charcard-app__btn {
-	min-height: 36px;
+	min-height: 44px;
 	white-space: nowrap;
+}
+
+.charcard-app__concept,
+.charcard-app__discover,
+.charcard-app__model-scope {
+	margin-top: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--border-color);
+	border-radius: 10px;
+	background: var(--bg-secondary);
+	max-width: 72ch;
+}
+
+.charcard-app__concept h2,
+.charcard-app__discover h2,
+.charcard-app__model-scope h3 {
+	margin: 0 0 6px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
+}
+
+.charcard-app__concept p,
+.charcard-app__discover p,
+.charcard-app__model-scope p {
+	margin: 0 0 8px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	line-height: 1.55;
+}
+
+.charcard-app__discover-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.charcard-app__discover-links a {
+	min-height: 44px;
+	display: inline-flex;
+	align-items: center;
+	padding: 8px 12px;
+	border: 1px solid var(--border-color);
+	border-radius: 9px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	font-weight: 600;
+	color: var(--text-primary);
+	text-decoration: none;
+}
+
+.charcard-app__model-scope ul {
+	margin: 0;
+	padding-left: 18px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	line-height: 1.6;
+}
+
+.charcard-app__action-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.charcard-app__action-buttons .charcard-app__btn {
+	min-height: 44px;
 }
 
 .charcard-app__btn:disabled {
@@ -126,7 +201,7 @@
 	margin: 10px 22px 0;
 	padding: 10px 14px;
 	border-radius: 10px;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__notice--warn {
@@ -145,7 +220,7 @@
 	border: 1px solid #10b981;
 	border-radius: 10px;
 	background: rgb(16 185 129 / 15%);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__active-info {
@@ -194,7 +269,7 @@
 	border-radius: 10px;
 	text-align: center;
 	color: var(--text-secondary);
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	cursor: pointer;
 }
 
@@ -239,7 +314,7 @@
 	background: var(--accent-color);
 	color: #ffffff;
 	font-weight: 700;
-	font-size: 15px;
+	font-size: calc(15px * var(--ui-font-scale, 1));
 	flex-shrink: 0;
 	overflow: hidden;
 }
@@ -254,7 +329,7 @@
 	background: var(--accent-color);
 	color: #ffffff;
 	font-weight: 700;
-	font-size: 15px;
+	font-size: calc(15px * var(--ui-font-scale, 1));
 	flex-shrink: 0;
 }
 
@@ -268,7 +343,7 @@
 
 .charcard-app__card-name {
 	font-weight: 600;
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -287,7 +362,7 @@
 	border-radius: 6px;
 	background: rgb(255 255 255 / 8%);
 	color: var(--text-secondary);
-	font-size: 11px;
+	font-size: calc(11px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__badge--playing {
@@ -325,7 +400,7 @@
 	justify-content: center;
 	background: linear-gradient(135deg, #4f46e5, #ec4899);
 	color: #ffffff;
-	font-size: 36px;
+	font-size: calc(36px * var(--ui-font-scale, 1));
 	font-weight: 800;
 	flex-shrink: 0;
 	border: 1px solid var(--border-color);
@@ -354,13 +429,13 @@
 
 .charcard-app__title-row h2 {
 	margin: 0;
-	font-size: 22px;
+	font-size: calc(22px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__creator {
 	margin: 0;
 	color: var(--text-secondary);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__tags {
@@ -375,7 +450,7 @@
 	background: var(--bg-primary);
 	border: 1px solid var(--border-color);
 	color: var(--text-secondary);
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__controls-card {
@@ -395,26 +470,35 @@
 }
 
 .charcard-app__field-row label {
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	font-weight: 600;
 	color: var(--text-secondary);
 }
 
 .charcard-app__create-form label {
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 	font-weight: 600;
 	color: var(--text-secondary);
 }
 
 .charcard-app__field-row input,
-.charcard-app__field-row select {
+.charcard-app__field-row select,
+.charcard-app__field-row textarea,
+.charcard-app__create-form input,
+.charcard-app__create-form textarea {
 	padding: 8px 10px;
 	border: 1px solid var(--border-color);
 	border-radius: 8px;
 	background: var(--bg-secondary);
 	color: var(--text-primary);
 	font: inherit;
-	font-size: 13px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
+	min-height: 44px;
+	max-width: 100%;
+}
+
+.charcard-app__field-row textarea {
+	resize: vertical;
 }
 
 .charcard-app__action-buttons {
@@ -442,7 +526,7 @@
 
 .charcard-app__nct-stage-header h3 {
 	margin: 0;
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 	color: var(--text-secondary);
 }
 
@@ -457,7 +541,7 @@
 	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 	gap: 8px 12px;
 	margin: 0;
-	font-size: 12px;
+	font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__nct-stage-summary dt {
@@ -485,14 +569,14 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	cursor: pointer;
 }
 
 .charcard-app__greeting-box h3,
 .charcard-app__section h3 {
 	margin: 0 0 8px;
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 	color: var(--text-secondary);
 }
 
@@ -503,7 +587,7 @@
 	border-radius: 10px;
 	background: var(--bg-primary);
 	color: var(--text-primary);
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 	line-height: 1.6;
 	white-space: pre-wrap;
 	word-break: break-word;
@@ -519,7 +603,7 @@
 .charcard-app__Section-collapse summary {
 	cursor: pointer;
 	font-weight: 600;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__plain-text {
@@ -528,7 +612,7 @@
 	border-radius: 10px;
 	background: var(--bg-primary);
 	color: var(--text-primary);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	line-height: 1.6;
 	white-space: pre-wrap;
 	word-break: break-word;
@@ -550,7 +634,7 @@
 	padding: 10px 12px;
 	border-radius: 8px;
 	background: var(--bg-primary);
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	line-height: 1.5;
 }
 
@@ -564,13 +648,13 @@
 
 .charcard-app__error-panel h2 {
 	margin: 0 0 8px;
-	font-size: 16px;
+	font-size: calc(16px * var(--ui-font-scale, 1));
 	color: #fca5a5;
 }
 
 .charcard-app__error-panel p {
 	margin: 0 0 12px;
-	font-size: 13px;
+	font-size: calc(13px * var(--ui-font-scale, 1));
 	color: var(--text-primary);
 }
 
@@ -603,13 +687,13 @@
 
 .charcard-app__modal h2 {
 	margin: 0 0 8px;
-	font-size: 17px;
+	font-size: calc(17px * var(--ui-font-scale, 1));
 }
 
 .charcard-app__modal p {
 	margin: 0 0 16px;
 	color: var(--text-secondary);
-	font-size: 14px;
+	font-size: calc(14px * var(--ui-font-scale, 1));
 	line-height: 1.5;
 }
 
@@ -620,10 +704,64 @@
 	gap: 8px;
 }
 
+.charcard-app__sidebar-title {
+	margin: 0;
+	font-size: calc(13px * var(--ui-font-scale, 1));
+	font-weight: 700;
+	color: var(--text-secondary);
+}
+
+.charcard-app__back-btn {
+	display: none;
+	align-self: flex-start;
+}
+
+.charcard-app__help {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 0 22px 18px;
+}
+
+.charcard-app__help-details {
+	padding: 10px 12px;
+	border: 1px solid var(--border-color);
+	border-radius: 10px;
+	background: var(--bg-secondary);
+	font-size: calc(12px * var(--ui-font-scale, 1));
+	line-height: 1.55;
+	color: var(--text-primary);
+	max-width: 72ch;
+}
+
+.charcard-app__help-details summary {
+	cursor: pointer;
+	font-weight: 700;
+	font-size: calc(13px * var(--ui-font-scale, 1));
+	min-height: 44px;
+	display: flex;
+	align-items: center;
+}
+
+.charcard-app__help-details p {
+	margin: 8px 0 0;
+	color: var(--text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.charcard-app__detail-content h2:focus {
+	outline: 2px solid #afb9ff;
+	outline-offset: 2px;
+}
+
 @media (max-width: 760px) {
 	.charcard-app__header {
 		flex-wrap: wrap;
 		padding: 12px 14px;
+	}
+
+	.charcard-app__back-btn {
+		display: inline-flex;
 	}
 
 	.charcard-app__create-form {
@@ -645,7 +783,7 @@
 	}
 
 	.charcard-app__sidebar {
-		max-height: 166px;
+		max-height: 220px;
 	}
 
 	.charcard-app__dropzone {
@@ -654,5 +792,75 @@
 
 	.charcard-app__profile {
 		flex-wrap: wrap;
+	}
+
+	.charcard-app__help {
+		padding: 0 14px 16px;
+	}
+
+	.charcard-app__header-actions {
+		width: 100%;
+		justify-content: flex-start;
+	}
+
+	.charcard-app__header-actions .charcard-app__btn {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+}
+.charcard-app[data-empty="true"] .charcard-app__body {
+	display: flex;
+	flex-direction: column-reverse;
+	align-items: center;
+	justify-content: safe center;
+	overflow-y: auto;
+}
+.charcard-app[data-empty="true"] .charcard-app__sidebar {
+	width: min(100%, 28rem);
+	padding: 0;
+	border: 0;
+	background: transparent;
+}
+.charcard-app[data-empty="true"] :is(.charcard-app__sidebar-title,.charcard-app__list) {
+	display: none;
+}
+.charcard-app[data-empty="true"] .charcard-app__detail {
+	background: none;
+	border: 0;
+	padding: 0;
+	flex: 0 0 auto;
+}
+.charcard-app__empty {
+	text-align: center;
+	max-width: 26rem;
+	line-height: 1.55;
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+.charcard-app__empty svg { color: var(--accent-color); }
+.charcard-app__empty h2 { margin: .45rem 0; font-size: 1.1rem; }
+.charcard-app__empty p { margin: 0; color: var(--text-secondary); font-size: .875rem; }
+.charcard-app__header-actions .charcard-app__btn:first-child {
+	background: var(--accent-color);
+	color: var(--on-accent, white);
+}
+@media (max-width: 760px) {
+	.charcard-app { overflow-y: auto; }
+	.charcard-app__body { flex: 1 0 auto; overflow-y: visible; }
+	.charcard-app__header-actions {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 6px;
+	}
+	.charcard-app__header-actions .charcard-app__btn {
+		white-space: normal;
+		padding-inline: 6px;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+	.charcard-app__header-actions [data-track-id^="charcard.app.open_"] {
+		background: transparent;
+		border-color: transparent;
+		color: var(--text-secondary);
 	}
 }

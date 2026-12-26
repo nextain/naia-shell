@@ -1,3 +1,4 @@
+import { t as trUi } from "../../lib/i18n";
 import {
 	type CSSProperties,
 	type ChangeEvent,
@@ -5,6 +6,8 @@ import {
 	type FormEvent,
 	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
+	type ReactNode,
+	useLayoutEffect,
 	Suspense,
 	lazy,
 	useCallback,
@@ -20,8 +23,6 @@ import {
 	isLocalBridgeWebFsActive,
 	subscribeLocalBridgeWebFs,
 } from "../../lib/web-runtime/web-fs";
-import { getWebChatEngine } from "../../lib/web-runtime/web-engine-select";
-import { getLocalBridgeToken } from "../../lib/web-runtime/local-bridge-client";
 import { Logger } from "../../lib/logger";
 import { getStoredLayoutOrientation } from "../../lib/ui-preferences";
 import {
@@ -39,7 +40,7 @@ import {
 	ensureKioskAdkBundle,
 	revertKioskAdkFile,
 } from "../../lib/web-runtime/web-adk-edit";
-import { getWebFs, type WebFs, writeWebFsIfAbsent } from "../../lib/web-runtime/web-fs";
+import { getWebFs, type WebFs } from "../../lib/web-runtime/web-fs";
 import { notifyWorkspaceKbMutation } from "../../lib/web-runtime/web-kb-bridge";
 import {
 	WEB_BGM_MUSIC_CHANGED_EVENT,
@@ -79,7 +80,15 @@ import {
 	WorkspaceHtmlPreview,
 	isWebHtmlDocument,
 } from "./WorkspaceHtmlPreview";
-import { WebVivariTerminalPanel } from "./WebVivariTerminalPanel";
+import { WorkspaceSubLaunch } from "./WorkspaceSubLaunch";
+import "./WorkspaceApps.css";
+import {
+	createClipboardEntry,
+	pasteWorkspaceClipboard,
+	type WorkspaceClipboardEntry,
+	type WorkspaceClipboardScope,
+} from "./workspaceClipboard";
+import { ShellIcon } from "../../components/ShellIcon";
 import {
 	WEB_WORKSPACE_OPEN_FILE_EVENT,
 	clearPendingWebWorkspaceOpenFile,
@@ -102,11 +111,7 @@ export const NAIA_INSERT_CHAT_PATH_EVENT = "naia:insert-chat-path";
 export const WEB_WORKSPACE_SIDEBAR_WIDTH_KEY = "naia-web-workspace-sidebar-width";
 export const WEB_WORKSPACE_LAST_FILE_KEY = "naia-web-workspace-last-file";
 export const WEB_WORKSPACE_DEFAULT_FILE = `${WEB_ADK_PATH}/work/index.md`;
-const DEFAULT_WORK_INDEX_CONTENT = `# 워크스페이스 시작하기
-
-이 공간은 로컬 워크스페이스(\`work/\`)입니다.
-마크다운 문서 편집·미리보기(Mermaid 포함), HTML 미리보기, 파일/폴더 생성·이동·삭제·드래그앤드롭 업로드를 사용할 수 있습니다.
-`;
+const getInitialWorkspaceDocument = () => trUi("shellUi.workDoc");
 const WEB_WORKSPACE_SIDEBAR_MIN_WIDTH = 140;
 const WEB_WORKSPACE_SIDEBAR_MAX_WIDTH = 640;
 
@@ -153,21 +158,15 @@ async function webFsFileExists(relPath: string): Promise<boolean> {
 async function ensureDefaultWorkIndexFile(): Promise<boolean> {
 	const fs = getWebFs();
 	try {
+		if (await fs.readBytes?.("naia-adk/work/index.md")) return false;
+	} catch {
+		return false;
+	}
+	try {
 		await fs.ensureDir("naia-adk/work");
-		const res = fs.writeIfAbsent
-			? await fs.writeIfAbsent(
-					"naia-adk/work/index.md",
-					DEFAULT_WORK_INDEX_CONTENT,
-				)
-			: await writeWebFsIfAbsent(
-					fs,
-					"naia-adk/work/index.md",
-					DEFAULT_WORK_INDEX_CONTENT,
-				);
-		if (res.created) {
-			notifyWorkspaceKbMutation("naia-adk/work/index.md");
-		}
-		return res.created;
+		await fs.writeBytes("naia-adk/work/index.md", getInitialWorkspaceDocument());
+		notifyWorkspaceKbMutation("naia-adk/work/index.md");
+		return true;
 	} catch {
 		return false;
 	}
@@ -194,7 +193,7 @@ async function collectWebFsDeployDirFiles(
 	}
 }
 
-async function readWebFsDeployFiles(sourcePath: string): Promise<StaticPagesDeploySourceFile[]> {
+async function readWebFsDeployFiles(sourcePath: string, folder: boolean): Promise<StaticPagesDeploySourceFile[]> {
 	if (isLocalBridgeWebFsActive()) {
 		throw new Error("web_workspace_publish_unavailable");
 	}
@@ -202,16 +201,13 @@ async function readWebFsDeployFiles(sourcePath: string): Promise<StaticPagesDepl
 	const stripped = toWebWorkspaceRelPath(sourcePath).replace(/^\/+|\/+$/g, "");
 	const cleaned = webAdkOpfsPath(stripped);
 	const segments = stripped ? stripped.split("/").filter(Boolean) : [];
-	if (segments.length === 0) {
-		const out: StaticPagesDeploySourceFile[] = [];
-		await collectWebFsDeployDirFiles(fs, cleaned, "", out);
-		return out;
-	}
-	const leaf = segments[segments.length - 1];
-	const fileBytes = await fs.readBytes?.(cleaned).catch(() => null);
-	if (fileBytes) {
-		const deployPath = /\.html?$/i.test(leaf) ? "index.html" : leaf;
-		return [{ path: deployPath, bytes: fileBytes }];
+	if (!segments.length || segments.some((part) => part === "." || part === "..")) return [];
+	if (!folder) {
+		// A missing file must never widen the selection to a directory.
+		const bytes = await fs.readBytes?.(cleaned);
+		if (!bytes) return [];
+		if (!/\.html?$/i.test(stripped)) return [];
+		return [{ path: "index.html", bytes }];
 	}
 	const out: StaticPagesDeploySourceFile[] = [];
 	await collectWebFsDeployDirFiles(fs, cleaned, "", out);
@@ -564,7 +560,7 @@ export function Directory({
 								);
 							}}
 						>
-							📄 {entry.name}{" "}
+							<ShellIcon name="document" size={18} /> {entry.name}{" "}
 							{entry.bundled && (
 								<span className="web-workspace-bundled">
 									{t("webExplorer.bundled")}
@@ -607,6 +603,7 @@ function Folder({
 			(forceExpandTarget.path === path ||
 				forceExpandTarget.path.startsWith(`${path}/`)),
 	);
+	const summaryRef = useRef<HTMLElement>(null);
 	const [open, setOpen] = useState(shouldAutoOpen || forceExpandMatch);
 	const [isDropTarget, setIsDropTarget] = useState(false);
 	// undefined: 아직 안 읽음. null: 저장된 파일이 없는 기본 폴더.
@@ -617,7 +614,13 @@ function Folder({
 	}, [shouldAutoOpen, activeFile, importTargetPath]);
 	useEffect(() => {
 		if (forceExpandMatch) setOpen(true);
-	}, [forceExpandMatch, forceExpandTarget?.seq]);
+		if (forceExpandTarget?.path !== path) return;
+		const id = requestAnimationFrame(() => {
+			summaryRef.current?.focus();
+			summaryRef.current?.scrollIntoView?.({ block: "nearest" });
+		});
+		return () => cancelAnimationFrame(id);
+	}, [forceExpandMatch, forceExpandTarget, path]);
 	useEffect(() => {
 		if (!open) return;
 		let active = true;
@@ -672,6 +675,7 @@ function Folder({
 				onToggle={(event) => setOpen(event.currentTarget.open)}
 			>
 				<summary
+					ref={summaryRef}
 					draggable
 					title={toWebWorkspaceRelPath(path)}
 					data-drop-target={isDropTarget ? "true" : "false"}
@@ -708,7 +712,7 @@ function Folder({
 						);
 					}}
 				>
-					📁 {name}
+					<ShellIcon name="folder" size={18} /> {name}
 				</summary>
 				{error && <p role="alert">{t("webExplorer.readFailed")}</p>}
 				{!error && dir !== undefined && (
@@ -828,6 +832,44 @@ export function WorkspaceMusicPreview({
 	);
 }
 
+function WorkspaceDialog({ heading, id, close, children }: {
+	heading: string;
+	id: string;
+	close: () => void;
+	children: ReactNode;
+}) {
+	useLayoutEffect(() => {
+		const trigger = document.activeElement;
+		return () => { if (trigger instanceof HTMLElement) trigger.focus(); };
+	}, []);
+	return createPortal(
+		<div className="ws-dialog-overlay" onClick={close} onKeyDown={(event) => {
+			if (event.key === "Escape") {
+				event.stopPropagation();
+				close();
+			} else if (event.key === "Tab") {
+				const controls = event.currentTarget.querySelectorAll<HTMLElement>("input:enabled, button:enabled");
+				const first = controls[0], last = controls[controls.length - 1];
+				if (event.shiftKey && document.activeElement === first) {
+					event.preventDefault();
+					last?.focus();
+				} else if (!event.shiftKey && document.activeElement === last) {
+					event.preventDefault();
+					first?.focus();
+				}
+			}
+		}}>
+			<section className="pages-card ws-dialog" role="dialog" aria-modal="true"
+				aria-labelledby={id + "-title"} data-testid={id} data-clarity-mask="true"
+				onClick={(event) => event.stopPropagation()}>
+				<h2 id={id + "-title"}>{heading}</h2>
+				{children}
+			</section>
+		</div>,
+		document.body,
+	);
+}
+
 export default function WebWorkspace() {
 	const status = useSyncExternalStore(subscribeWebAdkStatus, getWebAdkStatus);
 	const [webFsReady, setWebFsReady] = useState(false);
@@ -880,7 +922,6 @@ export default function WebWorkspace() {
 	const [importError, setImportError] = useState<
 		ReturnType<typeof workspaceImportError> | "webExplorer.noteSaveFailed" | null
 	>(null);
-	const [importedPath, setImportedPath] = useState("");
 	const [treeRevision, setTreeRevision] = useState(0);
 	const [isDragOver, setIsDragOver] = useState(false);
 	const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
@@ -908,7 +949,36 @@ export default function WebWorkspace() {
 		relPath: string;
 		isDir: boolean;
 	} | null>(null);
+	const [clipboard, setClipboard] = useState<WorkspaceClipboardEntry | null>(null);
+	const [pasting, setPasting] = useState(false);
+	const clipboardEpoch = useRef(0);
+	const pasteInFlight = useRef(false);
+	const currentScope = useCallback((): WorkspaceClipboardScope => ({
+		backend: isLocalBridgeWebFsActive() ? "bridge" : "opfs",
+		workspaceId: WEB_ADK_PATH,
+		epoch: clipboardEpoch.current,
+	}), []);
+	useEffect(() => {
+		const clearSelection = () => {
+			clipboardEpoch.current++;
+			setClipboard(null);
+			setContextMenu(null);
+		};
+		const unsubscribe = subscribeLocalBridgeWebFs(clearSelection);
+		window.addEventListener("naia-web-auth-changed", clearSelection);
+		return () => {
+			clipboardEpoch.current++;
+			unsubscribe();
+			window.removeEventListener("naia-web-auth-changed", clearSelection);
+		};
+	}, []);
 	const contextMenuRef = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const menu = contextMenuRef.current;
+		if (!contextMenu || !menu) return;
+		menu.style.top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - (menu.offsetHeight || 44 * menu.childElementCount + 14) - 8)) + "px";
+		menu.querySelector<HTMLElement>("button:enabled")?.focus({ preventScroll: true });
+	}, [contextMenu]);
 	useEffect(() => {
 		if (!contextMenu) return;
 		const onMouseDown = (event: MouseEvent) => {
@@ -935,18 +1005,16 @@ export default function WebWorkspace() {
 		isDir: boolean,
 	) => {
 		if (!relPath) return;
-		const MENU_WIDTH = 200;
-		const MENU_HEIGHT = 240;
+		const MENU_WIDTH = 224;
 		const MARGIN = 8;
 		const vw = typeof window !== "undefined" ? window.innerWidth : 0;
-		const vh = typeof window !== "undefined" ? window.innerHeight : 0;
 		const maxX = vw > 0 ? Math.max(MARGIN, vw - MENU_WIDTH - MARGIN) : event.clientX;
-		const maxY = vh > 0 ? Math.max(MARGIN, vh - MENU_HEIGHT - MARGIN) : event.clientY;
 		const x = Math.max(MARGIN, Math.min(event.clientX, maxX));
-		const y = Math.max(MARGIN, Math.min(event.clientY, maxY));
+		const y = Math.max(MARGIN, event.clientY);
 		setContextMenu({ x, y, relPath, isDir });
 	};
 	const showImport = !isKioskDemo();
+	const [myPagesOpen, setMyPagesOpen] = useState(false);
 	const [publishOpen, setPublishOpen] = useState(false);
 	const [publishSourcePathOverride, setPublishSourcePathOverride] = useState<string | null>(null);
 	const [publishSourceIsDir, setPublishSourceIsDir] = useState(false);
@@ -962,11 +1030,13 @@ export default function WebWorkspace() {
 			seq: (prev?.seq ?? 0) + 1,
 		}));
 	}, []);
-	const selectedRelPath = file
-		? toWebWorkspaceRelPath(file)
-		: importTarget
-			? toWebWorkspaceRelPath(importTarget.path)
-			: "work";
+	const selectedRelPath = file ? toWebWorkspaceRelPath(file) : "";
+	const fileSegments = selectedRelPath.split("/").filter(Boolean);
+	const pathBar = useRef<HTMLElement>(null);
+	useEffect(() => {
+		const nav = pathBar.current;
+		if (nav && file) nav.scrollLeft = nav.scrollWidth;
+	}, [file]);
 	// Reactively follow bridge connect/disconnect so the explorer switches
 	// between the Bridge FS and OPFS without remounting.
 	const bridgeActive = useSyncExternalStore(
@@ -981,13 +1051,16 @@ export default function WebWorkspace() {
 		// restores its own last file) and forces the whole tree to reload
 		// so nested folders drop the other mode's handles.
 		prevBridgeActiveRef.current = bridgeActive;
+		setPublishOpen(false);
+		setPublishSourcePathOverride(null);
+		setPublishSourceIsDir(false);
 		hasAutoOpenedRef.current = false;
 		setTreeRevision((previous) => previous + 1);
 	}, [bridgeActive]);
 	const readWebFsDeployFilesCallback = useCallback(
 		async (sourcePath: string): Promise<StaticPagesDeploySourceFile[]> =>
-			readWebFsDeployFiles(sourcePath),
-		[],
+			readWebFsDeployFiles(sourcePath, publishSourceIsDir),
+		[publishSourceIsDir],
 	);
 	const importAvailable = bridgeActive || webFsReady;
 	const canWriteNote = showImport && importAvailable && !!importTarget && !importExtensions;
@@ -1033,14 +1106,14 @@ export default function WebWorkspace() {
 		const input = renameInputRef.current;
 		if (input) {
 			input.focus();
-			const dot = renameTargetName.lastIndexOf(".");
+			const dot = renameEntry.isDir ? -1 : input.value.lastIndexOf(".");
 			try {
-				input.setSelectionRange(0, dot > 0 ? dot : renameTargetName.length);
+				input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
 			} catch {
 				input.select();
 			}
 		}
-	}, [renameEntry, renameTargetName]);
+	}, [renameEntry]);
 	const closeWorkspaceDialogs = useCallback(() => {
 		setNewFileParent(null);
 		setNewFileName("");
@@ -1059,6 +1132,7 @@ export default function WebWorkspace() {
 			if (detail?.path) {
 				clearPendingWebWorkspaceOpenFile();
 				setFile(detail.path);
+				if ((workspaceRef.current?.clientWidth ?? 0) <= 820 || isMobileWorkspaceViewport()) setExplorerOpen(false);
 				setTreeRevision((previous) => previous + 1);
 			}
 		};
@@ -1135,7 +1209,7 @@ export default function WebWorkspace() {
 		}
 	}, [file]);
 	useEffect(() => {
-		if (isKioskDemo() || hasAutoOpenedRef.current) return;
+		if (isKioskDemo() || hasAutoOpenedRef.current || isMobileWorkspaceViewport()) return;
 		// Wait for the readiness probe: it flips `webFsReady` (synchronously
 		// in bridge mode), whose cleanup would otherwise abandon the async
 		// auto-open below before its `exists` resolves.
@@ -1289,7 +1363,6 @@ export default function WebWorkspace() {
 				lastSavedPath = await importWebWorkspaceFile(target, selected);
 				notifyWorkspaceKbMutation(lastSavedPath);
 			}
-			setImportedPath(lastSavedPath.slice(WEB_ADK_PATH.length + 1));
 			setTreeRevision((previous) => previous + 1);
 			if (opensNote && lastSavedPath) {
 				setNote(null);
@@ -1335,17 +1408,17 @@ export default function WebWorkspace() {
 		if (isKioskDemo() || (!webFsReady && !bridgeActive) || newFileParent === null) return;
 		const validName = validateNewFileName(newFileName);
 		if (!validName) {
-			setWorkspaceActionError("올바른 파일 이름을 입력해 주세요.");
+			setWorkspaceActionError(trUi("shellUi.invalidFile"));
 			return;
 		}
 		if (newFileParent === "" && PROTECTED_WORKSPACE_ROOT_FILES.has(validName)) {
-			setWorkspaceActionError("보호된 파일 이름은 사용할 수 없습니다.");
+			setWorkspaceActionError(trUi("shellUi.protectedName"));
 			return;
 		}
 		const newRelPath = newFileParent ? `${newFileParent}/${validName}` : validName;
 		try {
 			if (await webFsFileExists(newRelPath)) {
-				setWorkspaceActionError("같은 이름의 파일 또는 폴더가 이미 있습니다.");
+				setWorkspaceActionError(trUi("shellUi.exists"));
 				return;
 			}
 			await getWebFs().writeBytes(toWebFsRelPath(newRelPath), new Uint8Array());
@@ -1365,7 +1438,7 @@ export default function WebWorkspace() {
 				name: validName,
 				error: String(cause),
 			});
-			setWorkspaceActionError("파일을 생성하지 못했습니다.");
+			setWorkspaceActionError(trUi("shellUi.createError"));
 		}
 	}
 
@@ -1374,7 +1447,7 @@ export default function WebWorkspace() {
 		if (isKioskDemo() || (!webFsReady && !bridgeActive) || newFolderParent === null) return;
 		const validName = validateNewFolderName(newFolderName);
 		if (!validName) {
-			setWorkspaceActionError("올바른 폴더 이름을 입력해 주세요.");
+			setWorkspaceActionError(trUi("shellUi.invalidFolder"));
 			return;
 		}
 		try {
@@ -1393,7 +1466,54 @@ export default function WebWorkspace() {
 				name: validName,
 				error: String(cause),
 			});
-			setWorkspaceActionError("폴더를 생성하지 못했습니다.");
+			setWorkspaceActionError(trUi("shellUi.createFolderError"));
+		}
+	}
+
+	async function pasteIntoFolder(targetFolderRel: string) {
+		if (!clipboard || pasteInFlight.current || isKioskDemo() || !importAvailable) return;
+		pasteInFlight.current = true;
+		setPasting(true);
+		setWorkspaceActionError(null);
+		const fs = getWebFs();
+		try {
+			const result = await pasteWorkspaceClipboard({
+				entry: clipboard, fs, targetFolderRel, currentScope: currentScope(),
+				getCurrentScope: () => getWebFs() === fs ? currentScope() : { ...currentScope(), epoch: -1 },
+				toFsPath: webAdkOpfsPath,
+				isProtectedRootPath: (path) => PROTECTED_WORKSPACE_ROOT_FILES.has(path),
+				verifyReadback: true,
+			});
+			if (!result.ok) {
+				if (result.code === "scope_changed") setClipboard(null);
+				if (result.code === "source_delete_failed") setTreeRevision((n) => n + 1);
+				setWorkspaceActionError(trUi(
+					result.code === "dest_exists" ? "shellUi.exists"
+					: result.code === "cycle_forbidden" ? "shellUi.moveChild"
+					: result.code === "invalid_path" ? "shellUi.invalidPath"
+					: result.code === "scope_changed" ? "webExplorer.importFolderChanged"
+					: result.code === "source_delete_failed" ? "shellUi.removeFailed"
+					: "webExplorer.importFailed",
+				));
+				return;
+			}
+			if (clipboard.mode === "cut") setClipboard(null);
+			if (result.noop) return;
+			const { relPath, isDir } = clipboard;
+			if (result.sourceDeleted) {
+				notifyWorkspaceKbMutation(webAdkOpfsPath(relPath), { isDir });
+				const original = WEB_ADK_PATH + "/" + relPath;
+				setFile((active) => active === original || (isDir && active.startsWith(original + "/"))
+					? WEB_ADK_PATH + "/" + result.destRelPath + active.slice(original.length) : active);
+			}
+			notifyWorkspaceKbMutation(webAdkOpfsPath(result.destRelPath), { isDir });
+			requestExpandFolder(targetFolderRel);
+			setTreeRevision((n) => n + 1);
+		} catch {
+			setWorkspaceActionError(t("webExplorer.importFailed"));
+		} finally {
+			pasteInFlight.current = false;
+			setPasting(false);
 		}
 	}
 
@@ -1406,12 +1526,12 @@ export default function WebWorkspace() {
 		const sourceRelPath = toWebWorkspaceRelPath(rawSourceRelPath);
 		if (!sourceRelPath) return false;
 		if (PROTECTED_WORKSPACE_ROOT_FILES.has(sourceRelPath)) {
-			setWorkspaceActionError("보호된 파일은 이동할 수 없습니다.");
+			setWorkspaceActionError(trUi("shellUi.moveProtected"));
 			return false;
 		}
 		const targetFolderRel = normalizeTargetFolderRelPath(rawTargetFolderRel);
 		if (targetFolderRel === null) {
-			setWorkspaceActionError("대상 폴더 경로가 올바르지 않습니다.");
+			setWorkspaceActionError(trUi("shellUi.invalidPath"));
 			return false;
 		}
 		const sourceParts = sourceRelPath.split("/").filter(Boolean);
@@ -1431,7 +1551,7 @@ export default function WebWorkspace() {
 				const siblings = await fs.listItems?.(toWebFsRelPath(sourceParts.join("/"))) ?? [];
 				const match = siblings.find((entry) => entry.name === leafName);
 				if (!match) {
-					setWorkspaceActionError("항목을 이동하지 못했습니다.");
+					setWorkspaceActionError(trUi("shellUi.moveFailed"));
 					return false;
 				}
 				isDir = match.kind === "directory";
@@ -1442,8 +1562,12 @@ export default function WebWorkspace() {
 					targetFolderRel.startsWith(`${sourceRelPath}/`))
 			) {
 				setWorkspaceActionError(
-					"폴더를 자기 자신이나 하위 폴더로 이동할 수 없습니다.",
+					trUi("shellUi.moveChild"),
 				);
+				return false;
+			}
+			if (await webFsChildExists(targetFolderRel, leafName)) {
+				setWorkspaceActionError(trUi("shellUi.exists"));
 				return false;
 			}
 			if (targetFolderRel) {
@@ -1455,7 +1579,7 @@ export default function WebWorkspace() {
 			} else {
 				const source = await fs.readBytes?.(toWebFsRelPath(sourceRelPath));
 				if (source == null) {
-					setWorkspaceActionError("항목을 이동하지 못했습니다.");
+					setWorkspaceActionError(trUi("shellUi.moveFailed"));
 					return false;
 				}
 				await fs.writeBytes(toWebFsRelPath(destRelPath), source);
@@ -1483,7 +1607,7 @@ export default function WebWorkspace() {
 				isDir: knownIsDir,
 				error: String(cause),
 			});
-			setWorkspaceActionError("항목을 이동하지 못했습니다.");
+			setWorkspaceActionError(trUi("shellUi.moveFailed"));
 			return false;
 		}
 	}
@@ -1507,7 +1631,7 @@ export default function WebWorkspace() {
 		if (isKioskDemo() || (!webFsReady && !bridgeActive) || !renameEntry) return;
 		const { relPath: sourceRelPath, isDir } = renameEntry;
 		if (PROTECTED_WORKSPACE_ROOT_FILES.has(sourceRelPath)) {
-			setWorkspaceActionError("보호된 파일은 이름을 변경할 수 없습니다.");
+			setWorkspaceActionError(trUi("shellUi.protectedRename"));
 			return;
 		}
 		const sourceParts = sourceRelPath.split("/").filter(Boolean);
@@ -1516,7 +1640,7 @@ export default function WebWorkspace() {
 		const atRoot = sourceParts.length === 0;
 		const validName = validateRenameEntryName(renameTargetName, atRoot);
 		if (!validName) {
-			setWorkspaceActionError("올바른 파일/폴더 이름을 입력해 주세요.");
+			setWorkspaceActionError(trUi("shellUi.invalidEntry"));
 			return;
 		}
 		if (validName === oldLeaf) {
@@ -1530,7 +1654,7 @@ export default function WebWorkspace() {
 		try {
 			const fs = getWebFs();
 			if (await webFsChildExists(sourceParts.join("/"), validName)) {
-				setWorkspaceActionError("같은 이름의 파일 또는 폴더가 이미 있습니다.");
+				setWorkspaceActionError(trUi("shellUi.exists"));
 				return;
 			}
 			if (isDir) {
@@ -1539,7 +1663,7 @@ export default function WebWorkspace() {
 			} else {
 				const bytes = await fs.readBytes?.(toWebFsRelPath(sourceRelPath));
 				if (bytes == null) {
-					setWorkspaceActionError("이름을 변경하지 못했습니다.");
+					setWorkspaceActionError(trUi("shellUi.renameFailed"));
 					return;
 				}
 				await fs.writeBytes(toWebFsRelPath(destRelPath), bytes);
@@ -1565,7 +1689,7 @@ export default function WebWorkspace() {
 				isDir,
 				error: String(cause),
 			});
-			setWorkspaceActionError("이름을 변경하지 못했습니다.");
+			setWorkspaceActionError(trUi("shellUi.renameFailed"));
 		}
 	}
 
@@ -1573,7 +1697,7 @@ export default function WebWorkspace() {
 		if (isKioskDemo() || (!webFsReady && !bridgeActive) || PROTECTED_WORKSPACE_ROOT_FILES.has(relPath)) {
 			return;
 		}
-		const confirmed = window.confirm(`${relPath}을(를) 삭제하시겠습니까?`);
+		const confirmed = window.confirm(trUi("shellUi.deleteConfirm", {path: relPath}));
 		if (!confirmed) return;
 		if (!relPath.split("/").filter(Boolean).length) return;
 		try {
@@ -1629,7 +1753,7 @@ export default function WebWorkspace() {
 	}
 	const showExplorer = noteOpen || explorerOpen || !file;
 	return (
-		<div className="web-workspace-shell">
+		<div className="web-workspace-shell" data-focus={noteOpen || !showExplorer ? "editor" : "files"}>
 			<div
 				ref={workspaceRef}
 				className={`web-workspace${showExplorer ? " web-workspace--tree-open" : " web-workspace--tree-closed"}`}
@@ -1667,17 +1791,16 @@ export default function WebWorkspace() {
 						)}
 					</header>
 					<div className="web-workspace-tabs">
-						<button
-							type="button"
-							data-testid="web-workspace-tab-offline"
-							aria-pressed
-						>
-							{isLocalBridgeWebFsActive() ||
-							(getWebChatEngine() === "local-bridge" &&
-								Boolean(getLocalBridgeToken()))
-								? "로컬 브릿지 공간 (PC)"
-								: t("webExplorer.offline")}
-						</button>
+						<span data-testid="web-workspace-tab-offline">
+							<ShellIcon name={bridgeActive ? "desktop" : "folder"} size={18} />
+							{bridgeActive ? trUi("shellUi.bridgePc") : "OPFS"}
+						</span>
+						{showImport && !isKioskDemo() && (
+							<button type="button" data-testid="web-workspace-my-pages"
+								aria-haspopup="dialog" title={trUi("shellUi.myPages")} onClick={() => setMyPagesOpen(true)}>
+								<ShellIcon name="globe" size={18} />{trUi("shellUi.myPages")}
+							</button>
+						)}
 					</div>
 					{showImport && (
 						<div className="web-workspace-import">
@@ -1722,11 +1845,11 @@ export default function WebWorkspace() {
 									</svg>
 									<span className="web-sr-only">{t("webExplorer.importFile")}</span>
 								</button>
-								<button
+								<button data-track-id="web.web-workspace.web-workspace-new-file"
 									type="button"
 									data-testid="web-workspace-new-file"
-									title="새 파일"
-									aria-label="새 파일"
+									title={trUi("shellUi.newFile")}
+									aria-label={trUi("shellUi.newFile")}
 									disabled={(!webFsReady && !bridgeActive) || saving || noteOpen}
 									onClick={() => {
 										const defaultParent = importTarget
@@ -1759,13 +1882,13 @@ export default function WebWorkspace() {
 										<path d="M8 8v4" />
 										<path d="M6 10h4" />
 									</svg>
-									<span className="web-sr-only">새 파일</span>
+									<span className="web-sr-only">{trUi("shellUi.newFile")}</span>
 								</button>
-								<button
+								<button data-track-id="web.web-workspace.web-workspace-new-folder"
 									type="button"
 									data-testid="web-workspace-new-folder"
-									title="새 폴더"
-									aria-label="새 폴더"
+									title={trUi("shellUi.newFolder")}
+									aria-label={trUi("shellUi.newFolder")}
 									disabled={(!webFsReady && !bridgeActive) || saving || noteOpen}
 									onClick={() => {
 										const defaultParent = importTarget
@@ -1797,7 +1920,7 @@ export default function WebWorkspace() {
 										<path d="M8 7V11" />
 										<path d="M6 9H10" />
 									</svg>
-									<span className="web-sr-only">+ 새 폴더</span>
+									<span className="web-sr-only">{trUi("shellUi.addFolder")}</span>
 								</button>
 								{bridgeActive && (
 									<button
@@ -1812,37 +1935,6 @@ export default function WebWorkspace() {
 											{t("localBridge.syncButton")} {t("localBridge.syncComingSoon")}
 										</span>
 										<span aria-hidden="true">⇅</span>
-									</button>
-								)}
-								{!noteOpen && (
-									<button
-										type="button"
-										data-testid="web-workspace-publish-page"
-										title="페이지 게시"
-										aria-label="페이지 게시"
-										disabled={bridgeActive || !webFsReady || saving}
-										onClick={() => {
-											setPublishSourcePathOverride(null);
-											setPublishSourceIsDir(false);
-											setPublishOpen(true);
-										}}
-									>
-										<svg
-											width="16"
-											height="16"
-											viewBox="0 0 16 16"
-											fill="none"
-											stroke="currentColor"
-											strokeWidth="1.5"
-											strokeLinecap="round"
-											strokeLinejoin="round"
-											aria-hidden="true"
-										>
-											<circle cx="8" cy="8" r="5.75" />
-											<path d="M2.5 8H13.5" />
-											<path d="M8 2.25C9.6 3.9 10.5 5.85 10.5 8C10.5 10.15 9.6 12.1 8 13.75C6.4 12.1 5.5 10.15 5.5 8C5.5 5.85 6.4 3.9 8 2.25Z" />
-										</svg>
-										<span className="web-sr-only">페이지 게시</span>
 									</button>
 								)}
 							</div>
@@ -1864,13 +1956,7 @@ export default function WebWorkspace() {
 								accept={importExtensions?.join(",")}
 								onChange={handleImportFile}
 							/>
-							{!noteOpen && importStatus !== "idle" && (
-								<p role="status">
-									{importStatus === "saving"
-										? t("webExplorer.importSaving")
-										: t("webExplorer.importDone", { path: importedPath })}
-								</p>
-							)}
+							{!noteOpen && saving && <p role="status">{t("webExplorer.importSaving")}</p>}
 							{!noteOpen && importError && <p role="alert">{t(importError, importTypes)}</p>}
 						</div>
 					)}
@@ -1885,6 +1971,7 @@ export default function WebWorkspace() {
 							onOpen={(next) => {
 								setRevertNotice("");
 								setFile(next);
+								if ((workspaceRef.current?.clientWidth ?? 0) <= 820 || isMobileWorkspaceViewport()) setExplorerOpen(false);
 							}}
 							activeFile={file}
 							treeRevision={treeRevision}
@@ -1970,41 +2057,40 @@ export default function WebWorkspace() {
 								<button
 									type="button"
 									className="web-workspace-tree-toggle"
+									aria-label={t("webExplorer.title")} title={t("webExplorer.title")}
 									data-testid="web-workspace-tree-toggle"
 									aria-expanded={false}
 									aria-pressed={false}
 									onClick={() => setExplorerOpen(true)}
 								>
-									📁 {t("webExplorer.title")}
+									<ShellIcon name="chevronLeft" />
 								</button>
 							)}
-							<code
-								title={file}
-								draggable
-								onDragStart={(event) => setNaiaPathDragData(event, file)}
-							>
-								{file.split("/").filter(Boolean).pop() ?? file}
-							</code>
+							<nav className="ws-path" ref={pathBar} aria-label={t("webExplorer.title")}>
+								{fileSegments.slice(0, -1).map((name, index) => {
+									const folder = fileSegments.slice(0, index + 1).join("/");
+									return (
+										<span key={folder}>
+											<button type="button" onClick={() => {
+												setExplorerOpen(true);
+												requestExpandFolder(folder);
+											}}>{name}</button>
+											<ShellIcon name="chevronRight" size={14} />
+										</span>
+									);
+								})}
+								<code title={file} aria-current="location" draggable
+									onDragStart={(event) => setNaiaPathDragData(event, file)}>
+									{fileSegments.at(-1) ?? file}
+								</code>
+							</nav>
 							{kioskEditable && (
 								<button
 									type="button"
-									data-testid="web-workspace-revert"
+									data-testid="web-workspace-revert" aria-label={t("g1b.webwsRevert")} title={t("g1b.webwsRevert")}
 									onClick={() => void revertToOriginal()}
 								>
-									{t("g1b.webwsRevert")}
-								</button>
-							)}
-							{showImport && (
-								<button
-									type="button"
-									data-testid="web-workspace-viewer-publish-page"
-									onClick={() => {
-										setPublishSourcePathOverride(null);
-										setPublishSourceIsDir(false);
-										setPublishOpen(true);
-									}}
-								>
-									페이지 게시
+									<ShellIcon name="reset" />
 								</button>
 							)}
 							{showImport &&
@@ -2012,7 +2098,7 @@ export default function WebWorkspace() {
 								!PROTECTED_WORKSPACE_ROOT_FILES.has(toWebWorkspaceRelPath(file)) && (
 									<button
 										type="button"
-										data-testid="web-workspace-viewer-rename"
+										data-testid="web-workspace-viewer-rename" aria-label={trUi("shellUi.rename")} title={trUi("shellUi.rename")}
 										onClick={() => {
 											const rel = toWebWorkspaceRelPath(file);
 											const leaf = rel.split("/").filter(Boolean).pop() ?? "";
@@ -2027,29 +2113,26 @@ export default function WebWorkspace() {
 											setRenameTargetName(leaf);
 										}}
 									>
-										이름 변경
+										<ShellIcon name="edit" />
 									</button>
 								)}
-							<button type="button" onClick={() => void download()}>
-								{t("webExplorer.download")}
-							</button>
+							{!isHtmlDoc && (
+								<button type="button" aria-label={t("webExplorer.download")} title={t("webExplorer.download")} onClick={() => void download()}>
+									<ShellIcon name="download" />
+								</button>
+							)}
 							<button
 								type="button"
 								className="web-workspace-file-close"
 								onClick={() => setFile("")}
-								aria-label={t("webExplorer.close")}
+								title={t("webExplorer.close")} aria-label={t("webExplorer.close")}
 							>
-								✕
+								<ShellIcon name="close" size={18} />
 							</button>
 						</div>
 						{kioskEditable && (
 							<p className="web-workspace-edit-hint" role="status">
 								{revertNotice || t("g1b.webwsEditHint")}
-							</p>
-						)}
-						{!showExplorer && importStatus === "done" && importedPath === file.slice(WEB_ADK_PATH.length + 1) && (
-							<p className="web-workspace-edit-hint" role="status">
-								{t("webExplorer.importDone", { path: importedPath })}
 							</p>
 						)}
 						{isSettingsModel ? (
@@ -2061,8 +2144,9 @@ export default function WebWorkspace() {
 								key={file}
 								path={file}
 								onPublishPage={
-									showImport
+									showImport && !bridgeActive
 										? (targetPath) => {
+												setPublishSourceIsDir(false);
 												setPublishSourcePathOverride(
 													toWebWorkspaceRelPath(targetPath),
 												);
@@ -2091,16 +2175,18 @@ export default function WebWorkspace() {
 				</>
 			)}
 			</div>
-			{!isKioskDemo() && <WebVivariTerminalPanel />}
+			{!isKioskDemo() && <WorkspaceSubLaunch />}
 			{showImport && (
 				<StaticPagesPublishModal
-					open={publishOpen}
+					open={publishOpen || myPagesOpen}
+					manageOnly={myPagesOpen}
 					onClose={() => {
+						setMyPagesOpen(false);
 						setPublishOpen(false);
 						setPublishSourcePathOverride(null);
 						setPublishSourceIsDir(false);
 					}}
-					initialSourcePath={publishSourcePathOverride ?? selectedRelPath}
+					initialSourcePath={myPagesOpen ? undefined : publishSourcePathOverride ?? selectedRelPath}
 					initialSourceIsDir={publishSourceIsDir}
 					readDeployFiles={readWebFsDeployFilesCallback}
 				/>
@@ -2112,22 +2198,44 @@ export default function WebWorkspace() {
 						ref={contextMenuRef}
 						role="menu"
 						className="web-workspace-context-menu"
-						data-testid="web-workspace-context-menu"
-						style={{
-							position: "fixed",
-							left: contextMenu.x,
-							top: contextMenu.y,
-							zIndex: 1000,
-							background: "var(--bg-elevated, #1e1e2e)",
-							border: "1px solid var(--border-color, rgba(255,255,255,0.16))",
-							borderRadius: 6,
-							padding: "4px",
-							display: "flex",
-							flexDirection: "column",
-							gap: 2,
-							boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
+						onKeyDown={(event) => {
+							if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+							event.preventDefault();
+							const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+							const index = items.findIndex((item) => item === document.activeElement);
+							const step = event.key === "ArrowDown" ? 1 : -1;
+							const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + step + items.length) % items.length;
+							items[next]?.focus();
 						}}
+						data-testid="web-workspace-context-menu"
+						data-clarity-mask="true"
+						style={{ left: contextMenu.x, top: contextMenu.y }}
 					>
+						{showImport && <>
+							{(["cut", "copy"] as const).map((mode) => (
+								<button key={mode} type="button" role="menuitem"
+									data-testid={"web-workspace-context-" + mode}
+									disabled={pasting || !importAvailable || (mode === "cut" && PROTECTED_WORKSPACE_ROOT_FILES.has(contextMenu.relPath))}
+									onClick={() => {
+										setClipboard(createClipboardEntry(mode, contextMenu.relPath, contextMenu.isDir, currentScope()));
+										setWorkspaceActionError(null);
+										setContextMenu(null);
+									}}>
+									<ShellIcon name={mode === "cut" ? "cut" : "copy"} size={18} />
+									{trUi(mode === "cut" ? "shellUi.cutEntry" : "shellUi.copyEntry")}
+								</button>
+							))}
+							<button type="button" role="menuitem" data-testid="web-workspace-context-paste"
+								disabled={!clipboard || pasting || !importAvailable}
+								onClick={() => {
+									const target = contextMenu.relPath;
+									setContextMenu(null);
+									void pasteIntoFolder(contextMenu.isDir ? target : target.split("/").slice(0, -1).join("/"));
+								}}>
+								<ShellIcon name="paste" size={18} />
+								{trUi("shellUi.pasteEntry")}
+							</button>
+						</>}
 						<button
 							type="button"
 							role="menuitem"
@@ -2136,7 +2244,7 @@ export default function WebWorkspace() {
 								setContextMenu(null);
 							}}
 						>
-							상대 경로 복사
+							{trUi("shellUi.copyPath")}
 						</button>
 						<button
 							type="button"
@@ -2153,7 +2261,7 @@ export default function WebWorkspace() {
 								setContextMenu(null);
 							}}
 						>
-							대화에 넣기
+							{trUi("shellUi.insertChat")}
 						</button>
 						{!isKioskDemo() && contextMenu.isDir && (
 							<>
@@ -2175,12 +2283,13 @@ export default function WebWorkspace() {
 										setNewFileName("");
 									}}
 								>
-									새 파일
+									{trUi("shellUi.newFile")}
 								</button>
 								<button
 									type="button"
 									role="menuitem"
 									data-testid="web-workspace-context-publish-folder"
+									disabled={bridgeActive || saving || !webFsReady}
 									onClick={() => {
 										const target = contextMenu;
 										setContextMenu(null);
@@ -2189,7 +2298,7 @@ export default function WebWorkspace() {
 										setPublishOpen(true);
 									}}
 								>
-									이 폴더 페이지 게시
+									{trUi("shellUi.publishFolder")}
 								</button>
 								<button
 									type="button"
@@ -2208,7 +2317,7 @@ export default function WebWorkspace() {
 										setNewFolderName("");
 									}}
 								>
-									새 폴더
+									{trUi("shellUi.newFolder")}
 								</button>
 							</>
 						)}
@@ -2231,7 +2340,7 @@ export default function WebWorkspace() {
 										setRenameTargetName(leaf);
 									}}
 								>
-									이름 변경
+									{trUi("shellUi.rename")}
 								</button>
 							)}
 						{!isKioskDemo() &&
@@ -2255,7 +2364,7 @@ export default function WebWorkspace() {
 										setMoveDestFolder(parentRel);
 									}}
 								>
-									이동
+									{trUi("shellUi.move")}
 								</button>
 							)}
 						{!isKioskDemo() &&
@@ -2270,79 +2379,62 @@ export default function WebWorkspace() {
 										void deleteWorkspaceEntry(target.relPath, target.isDir);
 									}}
 								>
-									삭제
+									{trUi("shellUi.remove")}
 								</button>
 							)}
 					</div>,
 					document.body,
 				)}
-			{newFileParent !== null && typeof document !== "undefined" && createPortal(
-				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
-					<div role="dialog" aria-modal="true" aria-label="새 파일" data-testid="web-workspace-new-file-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
-						<h2 style={{ margin: 0, fontSize: "15px" }}>새 파일</h2>
-						<form data-testid="web-workspace-new-file-form" onSubmit={(event) => void createWorkspaceFile(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<small>{newFileParent ? `${newFileParent}/` : "/"}</small>
-							<input ref={newFileInputRef} type="text" data-testid="web-workspace-new-file-input" placeholder="파일 이름 (예: memo.md)" value={newFileName} onChange={(event) => setNewFileName(event.currentTarget.value)} />
-							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
-								<button type="submit" data-testid="web-workspace-new-file-submit">생성</button>
-							</div>
-							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
-						</form>
-					</div>
-				</div>,
-				document.body,
+			{newFileParent !== null && (
+				<WorkspaceDialog id="web-workspace-new-file-dialog" heading={trUi("shellUi.newFile")} close={closeWorkspaceDialogs}>
+					<form data-testid="web-workspace-new-file-form" onSubmit={(event) => void createWorkspaceFile(event)}>
+						<small>{newFileParent ? `${newFileParent}/` : "/"}</small>
+						<input ref={newFileInputRef} type="text" data-testid="web-workspace-new-file-input" aria-label={trUi("shellUi.fileExample")} placeholder={trUi("shellUi.fileExample")} value={newFileName} onChange={(event) => setNewFileName(event.currentTarget.value)} />
+						<div className="ws-dialog-buttons">
+							<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+							<button data-track-id="web.web-workspace.web-workspace-new-file-submit" type="submit" data-testid="web-workspace-new-file-submit">{trUi("shellUi.create")}</button>
+						</div>
+						{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+					</form>
+				</WorkspaceDialog>
 			)}
-			{newFolderParent !== null && typeof document !== "undefined" && createPortal(
-				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
-					<div role="dialog" aria-modal="true" aria-label="새 폴더" data-testid="web-workspace-new-folder-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
-						<h2 style={{ margin: 0, fontSize: "15px" }}>새 폴더</h2>
-						<form data-testid="web-workspace-new-folder-form" onSubmit={(event) => void createWorkspaceFolder(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<small>{newFolderParent ? `${newFolderParent}/` : "/"}</small>
-							<input ref={newFolderInputRef} type="text" data-testid="web-workspace-new-folder-input" placeholder="새 폴더 이름" value={newFolderName} onChange={(event) => setNewFolderName(event.currentTarget.value)} />
-							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
-								<button type="submit" data-testid="web-workspace-new-folder-submit">생성</button>
-							</div>
-							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
-						</form>
-					</div>
-				</div>,
-				document.body,
+			{newFolderParent !== null && (
+				<WorkspaceDialog id="web-workspace-new-folder-dialog" heading={trUi("shellUi.newFolder")} close={closeWorkspaceDialogs}>
+					<form data-testid="web-workspace-new-folder-form" onSubmit={(event) => void createWorkspaceFolder(event)}>
+						<small>{newFolderParent ? `${newFolderParent}/` : "/"}</small>
+						<input ref={newFolderInputRef} type="text" data-testid="web-workspace-new-folder-input" aria-label={trUi("shellUi.newFolderName")} placeholder={trUi("shellUi.newFolderName")} value={newFolderName} onChange={(event) => setNewFolderName(event.currentTarget.value)} />
+						<div className="ws-dialog-buttons">
+							<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+							<button data-track-id="web.web-workspace.web-workspace-new-folder-submit" type="submit" data-testid="web-workspace-new-folder-submit">{trUi("shellUi.create")}</button>
+						</div>
+						{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+					</form>
+				</WorkspaceDialog>
 			)}
-			{moveEntry && typeof document !== "undefined" && createPortal(
-				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
-					<div role="dialog" aria-modal="true" aria-label="이동" data-testid="web-workspace-move-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
-						<h2 style={{ margin: 0, fontSize: "15px" }}>이동</h2>
-						<form data-testid="web-workspace-move-form" onSubmit={(event) => void submitMoveWorkspaceEntry(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<small>이동: {moveEntry.relPath}</small>
-							<input ref={moveDestInputRef} type="text" data-testid="web-workspace-move-dest-input" placeholder="대상 폴더 (예: work/docs, 빈 칸=루트)" value={moveDestFolder} onChange={(event) => setMoveDestFolder(event.currentTarget.value)} />
-							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
-								<button type="submit" data-testid="web-workspace-move-submit">이동 확인</button>
-							</div>
-							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
-						</form>
-					</div>
-				</div>,
-				document.body,
+			{moveEntry && (
+				<WorkspaceDialog id="web-workspace-move-dialog" heading={trUi("shellUi.move")} close={closeWorkspaceDialogs}>
+					<form data-testid="web-workspace-move-form" onSubmit={(event) => void submitMoveWorkspaceEntry(event)}>
+						<small><ShellIcon name={moveEntry.isDir ? "folder" : "document"} size={18} /> {moveEntry.relPath.split("/").pop()}</small>
+						<input ref={moveDestInputRef} type="text" data-testid="web-workspace-move-dest-input" aria-label={trUi("shellUi.moveDest")} placeholder={trUi("shellUi.moveDest")} value={moveDestFolder} onChange={(event) => setMoveDestFolder(event.currentTarget.value)} />
+						<div className="ws-dialog-buttons">
+							<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+							<button data-track-id="web.web-workspace.web-workspace-move-submit" type="submit" data-testid="web-workspace-move-submit">{trUi("shellUi.confirmMove")}</button>
+						</div>
+						{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+					</form>
+				</WorkspaceDialog>
 			)}
-			{renameEntry && typeof document !== "undefined" && createPortal(
-				<div onClick={closeWorkspaceDialogs} onKeyDown={(event) => { if (event.key === "Escape") closeWorkspaceDialogs(); }} style={{ position: "fixed", inset: 0, background: "rgba(0, 0, 0, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: "16px" }}>
-					<div role="dialog" aria-modal="true" aria-label="이름 변경" data-testid="web-workspace-rename-dialog" onClick={(event) => event.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--bg-elevated, #1e1e2e)", border: "1px solid var(--border-color, rgba(255,255,255,0.16))", borderRadius: 12, padding: "16px", display: "flex", flexDirection: "column", gap: "10px", boxShadow: "0 8px 32px rgba(0,0,0,0.45)" }}>
-						<h2 style={{ margin: 0, fontSize: "15px" }}>이름 변경</h2>
-						<form data-testid="web-workspace-rename-form" onSubmit={(event) => void submitRenameWorkspaceEntry(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<small>이름 변경: {renameEntry.relPath}</small>
-							<input ref={renameInputRef} type="text" data-testid="web-workspace-rename-input" placeholder="새 이름" value={renameTargetName} onChange={(event) => setRenameTargetName(event.currentTarget.value)} />
-							<div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-								<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
-								<button type="submit" data-testid="web-workspace-rename-submit">변경 확인</button>
-							</div>
-							{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
-						</form>
-					</div>
-				</div>,
-				document.body,
+			{renameEntry && (
+				<WorkspaceDialog id="web-workspace-rename-dialog" heading={trUi("shellUi.rename")} close={closeWorkspaceDialogs}>
+					<form data-testid="web-workspace-rename-form" onSubmit={(event) => void submitRenameWorkspaceEntry(event)}>
+						<input ref={renameInputRef} type="text" data-testid="web-workspace-rename-input" aria-label={trUi("shellUi.newName")} placeholder={trUi("shellUi.newName")} value={renameTargetName} onChange={(event) => setRenameTargetName(event.currentTarget.value)} />
+						<div className="ws-dialog-buttons">
+							<button type="button" onClick={closeWorkspaceDialogs}>{t("settings.cancel")}</button>
+							<button data-track-id="web.web-workspace.web-workspace-rename-submit" type="submit" data-testid="web-workspace-rename-submit">{trUi("shellUi.confirmRename")}</button>
+						</div>
+						{workspaceActionError && <p role="alert">{workspaceActionError}</p>}
+					</form>
+				</WorkspaceDialog>
 			)}
 		</div>
 	);

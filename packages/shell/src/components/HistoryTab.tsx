@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ShellIcon } from "./ShellIcon";
 import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 import {
 	type ConversationSession,
@@ -149,7 +150,7 @@ export function HistoryTab({ onLoadSession }: { onLoadSession: () => void }) {
 								onClick={() => handleDeleteSession(s.key)}
 								title={t("history.delete")}
 							>
-								×
+								<ShellIcon name="close" size={14} />
 							</button>
 						</div>
 					);

@@ -4,11 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	normalizeAllowedHost,
+	parseAllowedHostsEnv,
 	validateHostHeader,
 	validateOpenAiEndpoint,
 	validateOriginHeader,
 } from "../src/security.js";
 import { type BridgeServerHandle, createBridgeServer } from "../src/server.js";
+import { createUiAssetsHandler } from "../src/ui-assets.js";
+import { authorizeControlRequest, ControlSessionManager } from "../src/control-auth.js";
 
 function rawHttpRequest(opts: {
 	port: number;
@@ -269,5 +273,191 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 		} finally {
 			await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
 		}
+	});
+
+	it("validates explicit allowedHosts (IPv4, IPv6, hostname) and rejects wrong ports, wildcards, schemes, paths, and CRLF", () => {
+		expect(validateHostHeader("100.91.187.24:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
+		expect(validateHostHeader("127.0.0.1:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
+		expect(validateHostHeader("localhost:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
+		expect(validateHostHeader("[::1]:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
+
+		// IPv6 (bare and bracketed) and valid hostnames (case-insensitive)
+		expect(validateHostHeader("[fd7a:115c:a1e0::1]:3940", "0.0.0.0", 3940, ["fd7a:115c:a1e0::1"])).toBe(true);
+		expect(validateHostHeader("[fd7a:115c:a1e0::1]:3940", "0.0.0.0", 3940, ["[FD7A:115C:A1E0::1]"])).toBe(true);
+		expect(validateHostHeader("fd7a:115c:a1e0::1:3940", "0.0.0.0", 3940, ["fd7a:115c:a1e0::1"])).toBe(false);
+		expect(validateHostHeader("pc-bazzite.tailnet.ts.net:3940", "0.0.0.0", 3940, ["pc-bazzite.tailnet.ts.net"])).toBe(true);
+		expect(validateHostHeader("PC-BAZZITE.TAILNET.TS.NET:3940", "0.0.0.0", 3940, ["pc-bazzite.tailnet.ts.net"])).toBe(true);
+
+		// Wrong or missing port rejected
+		expect(validateHostHeader("100.91.187.24:3941", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(false);
+		expect(validateHostHeader("100.91.187.24", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(false);
+
+		// Wildcards, schemes, paths, whitespace, CRLF, and unspecified addresses rejected
+		const invalidAllowed = [
+			"*",
+			"*.tailnet.ts.net",
+			"http://100.91.187.24",
+			"https://pc-bazzite.ts.net",
+			"100.91.187.24/health",
+			"100.91.187.24:3940",
+			"100.91.187.24\r\nX-Injected: 1",
+			"100.91.187.24\n",
+			" 100.91.187.24 ",
+			"0.0.0.0",
+			"::",
+			"[::]",
+			"999.999.999.999",
+		];
+		for (const bad of invalidAllowed) {
+			expect(normalizeAllowedHost(bad), `expected reject for ${JSON.stringify(bad)}`).toBeNull();
+			expect(validateHostHeader(`${bad}:3940`, "0.0.0.0", 3940, [bad])).toBe(false);
+		}
+		expect(validateHostHeader("evil.example:3940", "0.0.0.0", 3940, ["*"])).toBe(false);
+		expect(validateHostHeader("100.91.187.24:3940\r\n", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(false);
+
+		// Env CSV parsing
+		expect(parseAllowedHostsEnv("100.91.187.24, pc-bazzite.ts.net, [fd7a:115c:a1e0::1]")).toEqual([
+			"100.91.187.24",
+			"pc-bazzite.ts.net",
+			"[fd7a:115c:a1e0::1]",
+		]);
+		expect(() => parseAllowedHostsEnv("*")).toThrow();
+		expect(() => parseAllowedHostsEnv("100.91.187.24\r\nX-Bad: 1")).toThrow();
+	});
+
+	it("serves dual-host 0.0.0.0 + allowedHosts for /health while keeping /ui and /v1/control strictly loopback-only", async () => {
+		handle = await createBridgeServer({
+			host: "0.0.0.0",
+			port: 0,
+			allowNonLoopbackBind: true,
+			allowLanOpenAi: true,
+			allowedHosts: ["100.91.187.24"],
+			controlToken: "dual-host-ctrl-token",
+			stateDir,
+			env: {},
+		});
+
+		// Loopback Host: /health=200 and /ui=200
+		const localHealth = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/health",
+			headers: { Host: `127.0.0.1:${handle.port}` },
+		});
+		expect(localHealth.status).toBe(200);
+
+		const localUi = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/ui",
+			headers: { Host: `127.0.0.1:${handle.port}` },
+		});
+		expect(localUi.status).toBe(200);
+
+		// Allowed Tailscale Host: /health=200, wrong port=403, evil Host=403
+		const tailscaleHealth = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/health",
+			headers: { Host: `100.91.187.24:${handle.port}` },
+		});
+		expect(tailscaleHealth.status).toBe(200);
+
+		const wrongPort = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/health",
+			headers: { Host: `100.91.187.24:${handle.port + 1}` },
+		});
+		expect(wrongPort.status).toBe(403);
+
+		const evilHost = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/health",
+			headers: { Host: `evil.example:${handle.port}` },
+		});
+		expect(evilHost.status).toBe(403);
+
+		// /ui and /v1/control reject non-loopback Host even from loopback
+		const tailscaleUi = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/ui",
+			headers: { Host: `100.91.187.24:${handle.port}` },
+		});
+		expect(tailscaleUi.status).toBe(403);
+		expect(JSON.parse(tailscaleUi.body)).toEqual({ error: "invalid_host" });
+
+		const tailscaleControl = await rawHttpRequest({
+			port: handle.port,
+			method: "GET",
+			path: "/v1/control/status",
+			headers: {
+				Host: `100.91.187.24:${handle.port}`,
+				"x-naia-control-token": "dual-host-ctrl-token",
+			},
+		});
+		expect(tailscaleControl.status).toBe(403);
+		expect(JSON.parse(tailscaleControl.body)).toEqual({ error: "invalid_host" });
+
+		// Non-loopback remoteAddress to /ui returns 403 loopback_only
+		const uiHandler = createUiAssetsHandler({ getBoundPort: () => handle!.port });
+		let uiStatus = 0;
+		let uiBody = "";
+		await uiHandler(
+			{
+				url: "/ui",
+				method: "GET",
+				headers: { host: `127.0.0.1:${handle.port}` },
+				socket: { remoteAddress: "100.91.187.24" },
+			} as unknown as http.IncomingMessage,
+			{
+				setHeader() {},
+				writeHead(code: number) {
+					uiStatus = code;
+				},
+				end(chunk?: string | Buffer) {
+					uiBody = chunk ? String(chunk) : "";
+				},
+			} as unknown as http.ServerResponse,
+		);
+		expect(uiStatus).toBe(403);
+		expect(JSON.parse(uiBody)).toEqual({ error: "loopback_only" });
+
+		// Non-loopback remoteAddress to /v1/control returns 403 loopback_only
+		const ctrlAuth = authorizeControlRequest(
+			{
+				url: "/v1/control/status",
+				method: "GET",
+				headers: {
+					host: `127.0.0.1:${handle.port}`,
+					"x-naia-control-token": "dual-host-ctrl-token",
+				},
+				socket: { remoteAddress: "100.91.187.24" },
+			} as unknown as http.IncomingMessage,
+			{
+				port: handle.port,
+				controlToken: "dual-host-ctrl-token",
+				sessions: new ControlSessionManager(),
+			},
+		);
+		expect(ctrlAuth).toEqual({ ok: false, status: 403, error: "loopback_only" });
+
+		// Tailscale CGNAT (100.64.0.0/10) still requires --allow-lan-openai
+		expect((await validateOpenAiEndpoint("http://100.91.187.24:11434", { allowLanOpenAi: false })).ok).toBe(false);
+		expect((await validateOpenAiEndpoint("http://100.91.187.24:11434", { allowLanOpenAi: true })).ok).toBe(true);
+
+		// Startup rejects invalid allowedHosts fail-closed
+		await expect(
+			createBridgeServer({
+				host: "0.0.0.0",
+				port: 0,
+				allowNonLoopbackBind: true,
+				allowedHosts: ["*"],
+				stateDir,
+				env: {},
+			}),
+		).rejects.toThrow(/Invalid allowedHosts/);
 	});
 });

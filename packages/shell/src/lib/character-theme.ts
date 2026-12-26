@@ -21,7 +21,11 @@ import {
 	readWebSettingsAssetBlob,
 	resolveWebBackgroundSelection,
 } from "./web-runtime/web-settings-assets";
-import { WEB_ADK_PATH } from "./web-runtime/web-adk-path";
+import { WEB_DEFAULT_BACKGROUND, WEB_DEFAULT_BACKGROUND_URL } from "./web-runtime/web-assets";
+import {
+	WEB_ADK_OPFS_DIR,
+	WEB_ADK_PATH,
+} from "./web-runtime/web-adk-path";
 import { hasParentDirectorySegment } from "./web-runtime/web-adk-policy";
 
 export const KIOSK_JINA_DEFAULT_BACKGROUND =
@@ -379,6 +383,9 @@ export interface CharacterThemeBackground {
 export type CharacterThemeMode = "assistant" | "roleplay";
 
 export interface CharacterTheme {
+	/** A partial .naia bundle must leave omitted settings untouched on reapply. */
+	keepVoice?: true;
+	keepWallpaper?: true;
 	version: 1;
 	id: string;
 	name: string;
@@ -519,13 +526,38 @@ export function themePatch(theme: CharacterTheme) {
 }
 
 /**
+ * Normalize `/naia-adk/naia-settings/background/<leaf>` to
+ * `opfs://naia-adk/naia-settings/background/<leaf>` when the path has no
+ * traversal segments, so all web background helpers accept both forms uniformly.
+ */
+export function normalizeWebThemeBackgroundRef(value: string): string {
+	const trimmed = value.trim();
+	if (
+		!trimmed ||
+		hasParentDirectorySegment(trimmed) ||
+		trimmed.includes("\\") ||
+		CONTROL_CHAR_RE.test(trimmed)
+	) {
+		return trimmed;
+	}
+	const slashPrefix = `/${WEB_ADK_OPFS_DIR}/naia-settings/background/`;
+	if (trimmed.startsWith(slashPrefix)) {
+		const leaf = trimmed.slice(slashPrefix.length);
+		if (leaf && !leaf.includes("/") && !leaf.includes("..")) {
+			return `${WEB_ADK_PATH}/naia-settings/background/${leaf}`;
+		}
+	}
+	return trimmed;
+}
+
+/**
  * Resolve a theme scene file to a `loadWebThemeBackgroundUrl` input without
  * doubling the OPFS prefix. Values that already start with `opfs://` (cached
  * remote scenes) pass through untouched; bundled filenames resolve through
  * the stock background loader.
  */
 export function toSceneBackgroundLoadRef(file: string): string {
-	const trimmed = file.trim();
+	const trimmed = normalizeWebThemeBackgroundRef(file);
 	const bgPrefix = `${WEB_ADK_PATH}/naia-settings/background/`;
 	if (trimmed.startsWith(bgPrefix)) {
 		const rest = trimmed.slice(bgPrefix.length);
@@ -569,7 +601,9 @@ export function resolveWebThemeBackground(
 		requestedBackground: requestedBackground ?? null,
 	});
 	const trimmed =
-		typeof requestedBackground === "string" ? requestedBackground.trim() : "";
+		typeof requestedBackground === "string"
+			? normalizeWebThemeBackgroundRef(requestedBackground)
+			: "";
 	if (trimmed && !hasParentDirectorySegment(trimmed)) {
 		// basename 끝부분 일치가 아니라 정확한 식별자로 푼다. 사용자 파일은
 		// 전체 OPFS 식별자로만 고르고, bare 이름은 번들 카탈로그가 이긴다.
@@ -591,12 +625,12 @@ export function resolveWebThemeBackground(
 		"theme background not found in web assets; falling back to default background",
 		{
 			requestedBackground: trimmed || null,
-			fallbackBackground: KIOSK_JINA_DEFAULT_BACKGROUND,
+			fallbackBackground: WEB_DEFAULT_BACKGROUND,
 		},
 	);
 	return {
-		filename: KIOSK_JINA_DEFAULT_BACKGROUND,
-		url: `/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`,
+		filename: WEB_DEFAULT_BACKGROUND,
+		url: WEB_DEFAULT_BACKGROUND_URL,
 		fallbackUsed: true,
 	};
 }
@@ -611,18 +645,27 @@ export async function loadWebThemeBackgroundUrl(
 	extraAssetPaths: readonly string[] = [],
 ): Promise<string> {
 	const trimmed =
-		typeof requestedBackground === "string" ? requestedBackground.trim() : "";
+		typeof requestedBackground === "string"
+			? normalizeWebThemeBackgroundRef(requestedBackground)
+			: "";
 	// A cached OPFS scene ref is self-describing: allow it to resolve against
 	// itself so a bare [scene:<id>] switch loads the real blob URL instead of
 	// falling back to the default background when the caller passes no list.
-	const effectivePaths =
-		extraAssetPaths.length === 0 &&
-		trimmed.startsWith(`${WEB_ADK_PATH}/`) &&
-		!extraAssetPaths.includes(trimmed)
-			? [...extraAssetPaths, trimmed]
-			: extraAssetPaths;
+	let effectivePaths = extraAssetPaths;
+	if (effectivePaths.length === 0 && trimmed) {
+		if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
+			effectivePaths = [trimmed];
+		} else if (
+			!trimmed.includes("/") &&
+			!BUNDLED_WEB_BACKGROUND_FILENAMES.includes(trimmed) &&
+			SAFE_BARE_ASSET_RE.test(trimmed) &&
+			!trimmed.includes("..")
+		) {
+			effectivePaths = [`${WEB_ADK_PATH}/naia-settings/background/${trimmed}`];
+		}
+	}
 	const resolved = resolveWebThemeBackground(
-		requestedBackground,
+		trimmed || requestedBackground,
 		effectivePaths,
 	);
 	if (resolved.url.startsWith(`${WEB_ADK_PATH}/`)) {
@@ -632,7 +675,7 @@ export async function loadWebThemeBackgroundUrl(
 		} catch {
 			// The OPFS file was deleted after the scene was cached: fall back to
 			// the default background instead of rejecting the background switch.
-			return `/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`;
+			return WEB_DEFAULT_BACKGROUND_URL;
 		}
 	}
 	return resolved.url;
@@ -654,11 +697,12 @@ export function isSafeThemeBackgroundRef(value: string): boolean {
 	) {
 		return false;
 	}
-	if (!value.includes("/")) {
-		return SAFE_BARE_ASSET_RE.test(value) && !value.includes("..");
+	const normalized = normalizeWebThemeBackgroundRef(value);
+	if (!normalized.includes("/")) {
+		return SAFE_BARE_ASSET_RE.test(normalized) && !normalized.includes("..");
 	}
-	if (!value.startsWith(`${WEB_ADK_PATH}/`)) return false;
-	const parts = value.slice(WEB_ADK_PATH.length + 1).split("/");
+	if (!normalized.startsWith(`${WEB_ADK_PATH}/`)) return false;
+	const parts = normalized.slice(WEB_ADK_PATH.length + 1).split("/");
 	if (
 		parts.length !== 3 ||
 		parts[0] !== "naia-settings" ||
@@ -783,6 +827,7 @@ export interface SavedCharacterCard {
 	sourceBase64: string;
 	themeId?: string;
 	assetId?: string;
+	assetRevision?: string;
 	nvaUrl?: string;
 	showcaseId?: string;
 	nvaModel?: string;
@@ -796,13 +841,27 @@ export function mergeCharacterCard(
 	const existing = cards.find(
 		(card) => card.sourceBase64 === incoming.sourceBase64,
 	);
-	const card = {
+	const card: SavedCharacterCard = {
 		...incoming,
 		id: existing?.id ?? incoming.id,
-		...(incoming.id !== existing?.id &&
-		incoming.themeId === undefined &&
-		existing?.themeId
+		...(incoming.themeId === undefined && existing?.themeId !== undefined
 			? { themeId: existing.themeId }
+			: {}),
+		...(incoming.assetId === undefined && existing?.assetId !== undefined
+			? { assetId: existing.assetId }
+			: {}),
+		...(incoming.assetRevision === undefined &&
+		existing?.assetRevision !== undefined
+			? { assetRevision: existing.assetRevision }
+			: {}),
+		...(incoming.nvaUrl === undefined && existing?.nvaUrl !== undefined
+			? { nvaUrl: existing.nvaUrl }
+			: {}),
+		...(incoming.showcaseId === undefined && existing?.showcaseId !== undefined
+			? { showcaseId: existing.showcaseId }
+			: {}),
+		...(incoming.nvaModel === undefined && existing?.nvaModel !== undefined
+			? { nvaModel: existing.nvaModel }
 			: {}),
 	};
 	Logger.debug("CharacterTheme", "merge card source", {
@@ -845,6 +904,10 @@ export function readCharacterLibrary(value: unknown): SavedCharacterCard[] {
 			!/^[A-Za-z0-9+/]*={0,2}$/.test(c.sourceBase64) ||
 			(c.themeId !== undefined && typeof c.themeId !== "string") ||
 			(c.assetId !== undefined && typeof c.assetId !== "string") ||
+			(c.assetRevision !== undefined &&
+				(typeof c.assetRevision !== "string" ||
+					c.assetRevision.length === 0 ||
+					c.assetRevision.length > 128)) ||
 			(c.nvaUrl !== undefined && typeof c.nvaUrl !== "string") ||
 			(c.showcaseId !== undefined &&
 				(typeof c.showcaseId !== "string" ||

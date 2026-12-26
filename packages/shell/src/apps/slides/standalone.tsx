@@ -7,7 +7,12 @@ import {
 	startSlidesHostClientBridge,
 } from "../../lib/slides-host";
 import { SlidesCenterArea } from "./SlidesCenterArea";
+import { receiveHostedDisplay } from "../../lib/hosted-display";
 import "./standalone.css";
+import "../../styles/display-themes.css";
+import "../../styles/web-controls.css";
+
+receiveHostedDisplay();
 
 const handlers = new Map<string, ToolHandler>();
 

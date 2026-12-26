@@ -49,116 +49,13 @@ vi.mock("../../../apps/workspace/Editor", () => ({
 }));
 
 import { ChatArea } from "../../../components/ChatArea";
-import WebWorkspace from "../../../apps/workspace/WebWorkspace";
-
-interface MockFileNode {
-	kind: "file";
-	name: string;
-	content: Uint8Array;
-	getFile: () => Promise<File>;
-	createWritable: () => Promise<{
-		write: (data: BufferSource | Blob | string) => Promise<void>;
-		close: () => Promise<void>;
-	}>;
-}
-
-interface MockDirNode {
-	kind: "directory";
-	name: string;
-	children: Map<string, MockDirNode | MockFileNode>;
-	values: () => AsyncIterableIterator<MockDirNode | MockFileNode>;
-	entries: () => AsyncIterableIterator<[string, MockDirNode | MockFileNode]>;
-	isSameEntry: (other: unknown) => Promise<boolean>;
-	getDirectoryHandle: (
-		name: string,
-		opts?: { create?: boolean },
-	) => Promise<MockDirNode>;
-	getFileHandle: (
-		name: string,
-		opts?: { create?: boolean },
-	) => Promise<MockFileNode>;
-	removeEntry: (name: string) => Promise<void>;
-}
-
-function makeMockFile(name: string, text: string): MockFileNode {
-	const node: MockFileNode = {
-		kind: "file",
-		name,
-		content: new TextEncoder().encode(text),
-		async getFile() {
-			return new File([node.content as BlobPart], node.name);
-		},
-		async createWritable() {
-			return {
-				async write(data) {
-					if (typeof data === "string") {
-						node.content = new TextEncoder().encode(data);
-					} else if (data instanceof Blob) {
-						node.content = new Uint8Array(await data.arrayBuffer());
-					} else if (ArrayBuffer.isView(data)) {
-						node.content = new Uint8Array(
-							data.buffer,
-							data.byteOffset,
-							data.byteLength,
-						);
-					} else {
-						node.content = new Uint8Array(data);
-					}
-				},
-				async close() {},
-			};
-		},
-	};
-	return node;
-}
-
-function makeMockDir(name: string): MockDirNode {
-	const children = new Map<string, MockDirNode | MockFileNode>();
-	const dir: MockDirNode = {
-		kind: "directory",
-		name,
-		children,
-		async *values() {
-			for (const entry of children.values()) yield entry;
-		},
-		async *entries() {
-			for (const pair of children.entries()) yield pair;
-		},
-		async isSameEntry(other) {
-			return other === dir;
-		},
-		async getDirectoryHandle(childName, opts) {
-			const existing = children.get(childName);
-			if (existing && existing.kind === "directory") return existing;
-			if (opts?.create) {
-				const created = makeMockDir(childName);
-				children.set(childName, created);
-				return created;
-			}
-			throw new DOMException(`Not found: ${childName}`, "NotFoundError");
-		},
-		async getFileHandle(childName, opts) {
-			const existing = children.get(childName);
-			if (existing && existing.kind === "file") return existing;
-			if (opts?.create) {
-				const created = makeMockFile(childName, "");
-				children.set(childName, created);
-				return created;
-			}
-			throw new DOMException(`Not found: ${childName}`, "NotFoundError");
-		},
-		async removeEntry(childName) {
-			children.delete(childName);
-		},
-	};
-	return dir;
-}
+import WebWorkspace, { WEB_WORKSPACE_LAST_FILE_KEY } from "../../../apps/workspace/WebWorkspace";
 
 describe("Wave 4.20b: working badge -> terminal, static pages publish modal, welcome.md seed removal", () => {
 	let fs: ReturnType<typeof createMemoryWebFs>;
 
-	beforeEach(() => {
-		setLocale("ko");
+	beforeEach(async () => {
+		await setLocale("ko");
 		saveConfig({ provider: "openai", model: "gpt-4o", apiKey: "", locale: "ko" });
 		fs = createMemoryWebFs();
 		setWebFsForTests(fs);
@@ -175,6 +72,7 @@ describe("Wave 4.20b: working badge -> terminal, static pages publish modal, wel
 	afterEach(() => {
 		cleanup();
 		setWebFsForTests(null);
+		window.localStorage.removeItem(WEB_WORKSPACE_LAST_FILE_KEY);
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
@@ -223,27 +121,9 @@ describe("Wave 4.20b: working badge -> terminal, static pages publish modal, wel
 		}
 	});
 
-	it("2) clicking [페이지 게시] in WebWorkspace opens StaticPagesPublishModal", async () => {
-		const storageRoot = makeMockDir("");
-		const naiaAdk = await storageRoot.getDirectoryHandle("naia-adk", {
-			create: true,
-		});
-		const workDir = await naiaAdk.getDirectoryHandle("work", { create: true });
-		workDir.children.set(
-			"index.md",
-			makeMockFile("index.md", "# Hello Workspace"),
-		);
-		workDir.children.set(
-			"demo.html",
-			makeMockFile("demo.html", "<!doctype html><html><body>Demo</body></html>"),
-		);
-
-		vi.stubGlobal("navigator", {
-			...window.navigator,
-			storage: {
-				getDirectory: vi.fn().mockResolvedValue(storageRoot),
-			},
-		});
+	it("2) clicking [페이지 배포] in WebWorkspace opens StaticPagesPublishModal", async () => {
+		await fs.writeBytes("naia-adk/work/index.md", "# Hello Workspace");
+		await fs.writeBytes("naia-adk/work/demo.html", "<!doctype html><html><body>Demo</body></html>");
 		vi.stubGlobal(
 			"fetch",
 			vi.fn().mockResolvedValue({
@@ -261,14 +141,11 @@ describe("Wave 4.20b: working badge -> terminal, static pages publish modal, wel
 			}),
 		);
 
+		window.localStorage.setItem(WEB_WORKSPACE_LAST_FILE_KEY, "work/demo.html");
 		render(<WebWorkspace />);
-
-		const publishBtn = await waitFor(() => {
-			const btn = screen.getByTestId("web-workspace-publish-page");
-			expect(btn).not.toBeDisabled();
-			return btn;
-		});
-		expect(publishBtn.textContent).toContain("페이지 게시");
+		const publishBtn = await screen.findByTestId("ax-vibe-publish-page");
+		expect(publishBtn).not.toBeDisabled();
+		expect(publishBtn.getAttribute("aria-label")).toContain("페이지 배포");
 
 		fireEvent.click(publishBtn);
 

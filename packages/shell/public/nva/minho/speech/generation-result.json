@@ -1,0 +1,91 @@
+{
+  "version": "1",
+  "job_id": "job_18aa97aa196cac81bc16a312",
+  "assets": [
+    {
+      "role": "neutral_head",
+      "path": "speech/neutral-head.png",
+      "sha256": "dd2ba11673aaddc803992947a82a8f12e97966e2bcade32c6dc270ee8dc9230f",
+      "bytes": 244291
+    },
+    {
+      "role": "speech_atlas",
+      "path": "speech/atlas.bin",
+      "sha256": "80190de1a97a739f7cfeb84697b34cf8e69fb5ce3f4ac01669b2cb42aba839d8",
+      "bytes": 67273701
+    },
+    {
+      "role": "speech_atlas_index",
+      "path": "speech/atlas-index.json",
+      "sha256": "33c401f662bd3f48eb22e4c8720d0de773d20edf40877f5e37a81cd333e60b01",
+      "bytes": 61256
+    },
+    {
+      "role": "validation_report",
+      "path": "speech/validation-report.json",
+      "sha256": "1cbaef6d3a945fb863f3ccac41482ba67ec7a8340aa3544bc07118c2e97131b7",
+      "bytes": 133209
+    },
+    {
+      "role": "quality_report",
+      "path": "speech/quality-report.json",
+      "sha256": "4f4bafb07f947a29f9724dafce69d458b558df1fe4ea7d11a922262a324823fd",
+      "bytes": 268644
+    }
+  ],
+  "provenance": {
+    "generator": {
+      "kind": "studio-nva-canonical-set",
+      "version": "studio-nva-canonical-set-v2"
+    },
+    "input_sha256": "4f8c22d20b30fa8c007fdde7fb49b8173f4372995a238a153ea7793e44c92e7d",
+    "settings_sha256": "18aa97aa196cac81bc16a31222224c04ccd4f226d2f9b1f1d04dc843367a34d9",
+    "inventory_version": "1.0.0",
+    "inventory": [
+      "sil",
+      "closed",
+      "labiodental",
+      "dental",
+      "alveolar",
+      "postalveolar",
+      "palatal",
+      "velar",
+      "glottal",
+      "vowel-open",
+      "vowel-mid",
+      "vowel-spread",
+      "vowel-round"
+    ],
+    "representation": "whole-head-layer",
+    "region": [
+      120,
+      18,
+      512,
+      512
+    ],
+    "validation": {
+      "status": "passed",
+      "report_sha256": "1cbaef6d3a945fb863f3ccac41482ba67ec7a8340aa3544bc07118c2e97131b7"
+    }
+  },
+  "quality": {
+    "report_sha256": "4f4bafb07f947a29f9724dafce69d458b558df1fe4ea7d11a922262a324823fd",
+    "sync": {
+      "status": "not_evaluated"
+    },
+    "continuity": {
+      "status": "not_evaluated"
+    },
+    "naturalness": {
+      "status": "not_evaluated"
+    },
+    "performance": {
+      "status": "not_evaluated"
+    },
+    "bundle": {
+      "status": "not_evaluated"
+    }
+  },
+  "source_deleted_at": null,
+  "source_retention": "local-operator-file"
+}

@@ -31,12 +31,22 @@ import {
 	isAdkInitialized,
 	listNaiaAssets,
 	readNaiaConfig,
+	readNaiaConfigUnlocked,
 	readNaiaUiConfig,
+	readNaiaUiConfigUnlocked,
 	setAdkPath,
 	toLocalBlobUrl,
+	withWebConfigLock,
 	writeNaiaConfig,
 	writeNaiaConfigAtPath,
+	writeNaiaConfigJsonOnlyUnlocked,
+	writeNaiaConfigPreservingUiPreferences,
+	writeNaiaUiConfig,
 } from "./lib/adk-store";
+import {
+	buildFreshBridgeWorkspaceSeed,
+	isFreshBridgeWorkspaceSwitchBoot,
+} from "./lib/fresh-bridge-workspace-seed";
 import { emitAiInterferenceEvent } from "./lib/ai-interference";
 import {
 	type Announcement,
@@ -58,7 +68,10 @@ import {
 	resolveShellAvatarSelection,
 } from "./lib/config-seed";
 import { isKioskDemo } from "./lib/kiosk-demo/flag";
-import { subscribeLocalBridgeWebFs } from "./lib/web-runtime/web-fs";
+import {
+	isLocalBridgeWebFsActive,
+	subscribeLocalBridgeWebFs,
+} from "./lib/web-runtime/web-fs";
 import {
 	WEB_DEFAULT_BACKGROUND,
 	WEB_DEFAULT_VRM,
@@ -145,6 +158,11 @@ import {
 import "./apps/browser/index"; // register browser app
 import "./apps/ax-dashboard/index"; // register personal local AX dashboard app
 import "./apps/workspace/index"; // register workspace app
+import "./apps/terminal/index";
+import "./apps/sessions/index";
+import "./apps/clock/index";
+import "./apps/music/index";
+import "./apps/discover/index";
 import "./apps/settings/index"; // register settings app
 import "./apps/slides/index"; // register slides app in kiosk demo mode
 import "./apps/studio/index"; // register built-in Naia Studio app
@@ -801,7 +819,7 @@ export function App() {
 					import.meta.env.MODE === "web" &&
 					!isKioskDemo() &&
 					!nextAvatarModelPath &&
-					cfg?.avatarProvider !== "naia-video-avatar"
+					resolvedAvatar.avatarProvider === "vrm"
 				) {
 					nextAvatarModelPath = WEB_DEFAULT_VRM;
 					const pub = loadConfig();
@@ -1066,209 +1084,418 @@ export function App() {
 		let cancelled = false;
 		const adkPathAtRead = getAdkPath();
 		const genAtRead = fsGenerationRef.current;
-		Promise.all([
-			readNaiaConfig(adkPathAtRead),
-			readNaiaUiConfig(adkPathAtRead),
-		])
-			.then(async ([fileConfig, uiConfig]) => {
-				if (
-					cancelled ||
-					getAdkPath() !== adkPathAtRead ||
-					fsGenerationRef.current !== genAtRead
-				) return;
-				const adkPath = adkPathAtRead;
-				// A selected ADK with no config files is a clean first run. Discard
-				// the old render cache so it cannot silently become this ADK's
-				// identity, then open the normal onboarding path after the gate is
-				// complete. A real read error takes the catch path and leaves the
-				// gate closed.
-				if (!fileConfig && !uiConfig) {
-					setTtsEnabled(false);
-					if (adkPath) {
-						const preservedWebBackgroundVideo = isWebMode()
-							? (() => {
-									const cached = loadConfig() as unknown as Record<
-										string,
-										unknown
-									> | null;
-									return typeof cached?.backgroundVideo === "string"
-										? cached.backgroundVideo
-										: undefined;
-								})()
-							: undefined;
-						localStorage.removeItem("naia-config");
-						if (isWebMode() && preservedWebBackgroundVideo) {
-							localStorage.setItem(
-								"naia-config",
-								JSON.stringify({
-									backgroundVideo: preservedWebBackgroundVideo,
-								}),
-							);
-						}
-						await hydrateUiPreferences(null, {
-							adkPath,
-							canPersist: false,
-						});
-						if (
-					cancelled ||
-					getAdkPath() !== adkPath ||
-					fsGenerationRef.current !== genAtRead
-				) return;
-						configHydratedRef.current = true;
-						completeNaiaConfigHydration();
-						// Preserve the locale detected from the OS/browser as the new
-						// onboarding seed. The wizard's eventual complete config write
-						// persists it; never write a partial config snapshot here.
-						const detectedLocale = getLocale();
-						const webModeCleanBoot = isWebMode();
-						const shouldOnboardCleanBoot = shouldShowOnboardingInWebMode(
-							null,
-							webModeCleanBoot,
-							webModeCleanBoot && isWebAuthenticated(),
-							webModeCleanBoot && hasWebResetPendingOnboarding(),
-						);
-						saveConfig({
-							locale: detectedLocale,
-							...(preservedWebBackgroundVideo
-								? { backgroundVideo: preservedWebBackgroundVideo }
-								: {}),
-							...(webModeCleanBoot && !shouldOnboardCleanBoot
-								? { onboardingComplete: true }
-								: {}),
-						} as AppConfig);
-						await hydrateUiPreferences(null, {
-							adkPath,
-							canPersist: true,
-						});
-						if (
-					cancelled ||
-					getAdkPath() !== adkPath ||
-					fsGenerationRef.current !== genAtRead
-				) return;
-						setConfigHydrated(true);
-						setShowOnboarding(shouldOnboardCleanBoot);
-					}
-					if (
-					cancelled ||
-					getAdkPath() !== adkPath ||
-					fsGenerationRef.current !== genAtRead
-				) return;
-					setLocaleHydrated(true);
-					return;
-				}
-				// Publish file UI values before the full config merge, but keep
-				// persistence closed until that merge has replaced the render cache.
-				await hydrateUiPreferences(uiConfig, {
-					adkPath,
-					canPersist: false,
+		const hasPersistedUiPrefs = (
+			cfg: Record<string, unknown> | null,
+		): boolean => {
+			const prefs = cfg?.uiPreferences;
+			return Boolean(
+				prefs && typeof prefs === "object" && !Array.isArray(prefs),
+			);
+		};
+		const applyBootHydration = async (
+			fileConfig: Record<string, unknown> | null,
+			uiConfig: Record<string, unknown> | null,
+			lockHeld: boolean,
+		): Promise<
+			| { kind: "done" }
+			| {
+					kind: "defer-clean";
+					shouldOnboardCleanBoot: boolean;
+					uiConfig?: Record<string, unknown> | null;
+					freshBridgeSeed?: Record<string, unknown> | null;
+			  }
+			| { kind: "defer-normal"; uiConfig: Record<string, unknown> | null }
+		> => {
+			if (
+				cancelled ||
+				getAdkPath() !== adkPathAtRead ||
+				fsGenerationRef.current !== genAtRead
+			) {
+				return { kind: "done" };
+			}
+			const adkPath = adkPathAtRead;
+			// A selected ADK with no config files is a clean first run. Discard
+			// the old render cache so it cannot silently become this ADK's
+			// identity, then open the normal onboarding path after the gate is
+			// complete. A real read error takes the catch path and leaves the
+			// gate closed.
+			if (!fileConfig && !uiConfig) {
+				const isFreshBridgeWorkspaceSwitch = isFreshBridgeWorkspaceSwitchBoot({
+					webMode: isWebMode(),
+					fsGeneration: genAtRead,
+					bridgeFsActive: isLocalBridgeWebFsActive(),
 				});
-				if (
-					cancelled ||
-					getAdkPath() !== adkPath ||
-					fsGenerationRef.current !== genAtRead
-				) return;
-				const localBeforeMerge = loadConfig() as unknown as Record<
-					string,
-					unknown
-				> | null;
-				const merged = mergeBootConfig(
-					localBeforeMerge,
-					fileConfig ?? null,
-					uiConfig ?? null,
-				);
-				let detectedLocaleConfig: Record<string, unknown> | null = null;
-				if (merged) {
-					const mergedForBoot =
-						isWebMode() &&
-						typeof localBeforeMerge?.backgroundVideo === "string" &&
-						merged.backgroundVideo === undefined
-							? {
-									...merged,
-									backgroundVideo: localBeforeMerge.backgroundVideo,
-								}
-							: merged;
-					// `naia-adk-path` mirrors the native bootstrap pointer.
-					// Never let a stale render-cache workspaceRoot redirect the next
-					// file read/write cycle to another workspace.
-					const reconciled = reconcileExplicitLocalProfile({
-						...mergedForBoot,
-						...(adkPath ? { workspaceRoot: adkPath } : {}),
-					} as unknown as Parameters<typeof reconcileExplicitLocalProfile>[0]);
-					if (!reconciled.locale) {
-						reconciled.locale = getLocale();
-						detectedLocaleConfig = reconciled as unknown as Record<
-							string,
-							unknown
-						>;
-					}
-					const webModeHydration = isWebMode();
-					const shouldOnboardAfterHydration = shouldShowOnboardingInWebMode(
-						reconciled,
-						webModeHydration,
-						webModeHydration && isWebAuthenticated(),
-						webModeHydration && hasWebResetPendingOnboarding(),
+				if (adkPath && isFreshBridgeWorkspaceSwitch) {
+					const cachedBeforeSwitch = loadConfig() as unknown as Record<
+						string,
+						unknown
+					> | null;
+					const {
+						preservedLocale,
+						preservedTtsEnabled,
+						preservedUiSeed,
+						hasPreservedUiSeed,
+						mergedConfigSeed,
+						initialAgentConfig,
+					} = buildFreshBridgeWorkspaceSeed(
+						cachedBeforeSwitch,
+						getLocale(),
+						adkPath,
 					);
+					const seedUiConfig = hasPreservedUiSeed ? preservedUiSeed : null;
+					setTtsEnabled(preservedTtsEnabled);
+					await setLocale(preservedLocale);
+					localStorage.removeItem("naia-config");
+					if (hasPreservedUiSeed) {
+						localStorage.setItem(
+							"naia-config",
+							JSON.stringify(preservedUiSeed),
+						);
+					}
+					await hydrateUiPreferences(seedUiConfig, {
+						adkPath,
+						canPersist: false,
+					});
 					if (
-						webModeHydration &&
-						!shouldOnboardAfterHydration &&
-						reconciled.onboardingComplete !== true
+						cancelled ||
+						getAdkPath() !== adkPath ||
+						fsGenerationRef.current !== genAtRead
 					) {
-						reconciled.onboardingComplete = true;
-						detectedLocaleConfig = reconciled as unknown as Record<
-							string,
-							unknown
-						>;
+						return { kind: "done" };
 					}
-					if (reconciled.locale) await setLocale(reconciled.locale);
-					if (
-					cancelled ||
-					getAdkPath() !== adkPath ||
-					fsGenerationRef.current !== genAtRead
-				) return;
-					saveConfig(reconciled);
-					// Run legacy value migrations after the ADK file has been merged.
-					// The mount-time migration can only see the pre-hydration render cache.
-					migrateSpeechStyleValues();
-					// The file snapshot is authoritative after async hydration. Keep the
-					// quick TTS control aligned with it: an explicit false stays off,
-					// an omitted value means the default (on).
-					setTtsEnabled(reconciled.ttsEnabled ?? true);
-					// The ADK file is authoritative after hydration. In particular, this
-					// clears a stale onboarding overlay that was selected from an empty or
-					// older render cache during the initial mount.
-					setShowOnboarding(shouldOnboardAfterHydration);
-				}
-				configHydratedRef.current = true;
-				completeNaiaConfigHydration();
-				if (detectedLocaleConfig && adkPath) {
+					configHydratedRef.current = true;
+					completeNaiaConfigHydration();
+					saveConfig(mergedConfigSeed);
 					try {
-						await writeNaiaConfigAtPath(detectedLocaleConfig, adkPath);
+						if (lockHeld) {
+							await writeNaiaConfigJsonOnlyUnlocked(
+								initialAgentConfig,
+								adkPath,
+							);
+						} else {
+							await writeNaiaConfigAtPath(initialAgentConfig, adkPath);
+						}
 					} catch (error) {
-						Logger.warn("App", "Could not persist detected locale", {
-							locale: detectedLocaleConfig.locale,
-							error: error instanceof Error ? error.message : String(error),
-						});
+						Logger.warn(
+							"App",
+							"Could not persist fresh bridge workspace config seed",
+							{
+								error: error instanceof Error ? error.message : String(error),
+							},
+						);
 					}
+					if (lockHeld) {
+						return {
+							kind: "defer-clean",
+							shouldOnboardCleanBoot: false,
+							uiConfig: seedUiConfig,
+							freshBridgeSeed: seedUiConfig,
+						};
+					}
+					await hydrateUiPreferences(seedUiConfig, {
+						adkPath,
+						canPersist: true,
+					});
+					if (hasPreservedUiSeed) {
+						try {
+							await writeNaiaUiConfig(preservedUiSeed, adkPath);
+						} catch {
+							// Best-effort seed write to empty PC workspace.
+						}
+					}
+					if (
+						cancelled ||
+						getAdkPath() !== adkPath ||
+						fsGenerationRef.current !== genAtRead
+					) {
+						return { kind: "done" };
+					}
+					setConfigHydrated(true);
+					setShowOnboarding(false);
+					setLocaleHydrated(true);
+					return { kind: "done" };
 				}
-				// Run legacy migration only after the complete config snapshot is
-				// safely cached and the ADK write gate is open, and strictly before
-				// `setConfigHydrated(true)` so post-hydration consumers (such as
-				// Studio handoff) never race against `hydrateUiPreferences`.
-				await hydrateUiPreferences(uiConfig, {
-					adkPath,
-					canPersist: true,
-				});
+				setTtsEnabled(false);
+				if (adkPath) {
+					const preservedWebBackgroundVideo = isWebMode()
+						? (() => {
+								const cached = loadConfig() as unknown as Record<
+									string,
+									unknown
+								> | null;
+								return typeof cached?.backgroundVideo === "string"
+									? cached.backgroundVideo
+									: undefined;
+							})()
+						: undefined;
+					localStorage.removeItem("naia-config");
+					if (isWebMode() && preservedWebBackgroundVideo) {
+						localStorage.setItem(
+							"naia-config",
+							JSON.stringify({
+								backgroundVideo: preservedWebBackgroundVideo,
+							}),
+						);
+					}
+					await hydrateUiPreferences(null, {
+						adkPath,
+						canPersist: false,
+					});
+					if (
+						cancelled ||
+						getAdkPath() !== adkPath ||
+						fsGenerationRef.current !== genAtRead
+					) {
+						return { kind: "done" };
+					}
+					configHydratedRef.current = true;
+					completeNaiaConfigHydration();
+					// Preserve the locale detected from the OS/browser as the new
+					// onboarding seed. The wizard's eventual complete config write
+					// persists it; never write a partial config snapshot here.
+					const detectedLocale = getLocale();
+					const webModeCleanBoot = isWebMode();
+					const shouldOnboardCleanBoot = shouldShowOnboardingInWebMode(
+						null,
+						webModeCleanBoot,
+						webModeCleanBoot && isWebAuthenticated(),
+						webModeCleanBoot && hasWebResetPendingOnboarding(),
+					);
+					saveConfig({
+						locale: detectedLocale,
+						...(preservedWebBackgroundVideo
+							? { backgroundVideo: preservedWebBackgroundVideo }
+							: {}),
+						...(webModeCleanBoot && !shouldOnboardCleanBoot
+							? { onboardingComplete: true }
+							: {}),
+					} as AppConfig);
+					if (lockHeld) {
+						return { kind: "defer-clean", shouldOnboardCleanBoot };
+					}
+					await hydrateUiPreferences(null, {
+						adkPath,
+						canPersist: true,
+					});
+					if (
+						cancelled ||
+						getAdkPath() !== adkPath ||
+						fsGenerationRef.current !== genAtRead
+					) return { kind: "done" };
+					setConfigHydrated(true);
+					setShowOnboarding(shouldOnboardCleanBoot);
+				}
 				if (
 					cancelled ||
 					getAdkPath() !== adkPath ||
 					fsGenerationRef.current !== genAtRead
-				) return;
-				setConfigHydrated(true);
+				) {
+					return { kind: "done" };
+				}
 				setLocaleHydrated(true);
-				// Re-run the gateway-mode sync now that the file value is in cache
-				// (the immediate sync on mount was gated off until this point).
-				window.dispatchEvent(new CustomEvent("naia-config-changed"));
-			})
+				return { kind: "done" };
+			}
+			// Publish file UI values before the full config merge, but keep
+			// persistence closed until that merge has replaced the render cache.
+			await hydrateUiPreferences(uiConfig, {
+				adkPath,
+				canPersist: false,
+			});
+			if (
+				cancelled ||
+				getAdkPath() !== adkPath ||
+				fsGenerationRef.current !== genAtRead
+			) {
+				return { kind: "done" };
+			}
+			const localBeforeMerge = loadConfig() as unknown as Record<
+				string,
+				unknown
+			> | null;
+			const merged = mergeBootConfig(
+				localBeforeMerge,
+				fileConfig ?? null,
+				uiConfig ?? null,
+			);
+			let detectedLocaleConfig: Record<string, unknown> | null = null;
+			if (merged) {
+				const mergedForBoot =
+					isWebMode() &&
+					typeof localBeforeMerge?.backgroundVideo === "string" &&
+					merged.backgroundVideo === undefined
+						? {
+								...merged,
+								backgroundVideo: localBeforeMerge.backgroundVideo,
+							}
+						: merged;
+				// `naia-adk-path` mirrors the native bootstrap pointer.
+				// Never let a stale render-cache workspaceRoot redirect the next
+				// file read/write cycle to another workspace.
+				const reconciled = reconcileExplicitLocalProfile({
+					...mergedForBoot,
+					...(adkPath ? { workspaceRoot: adkPath } : {}),
+				} as unknown as Parameters<typeof reconcileExplicitLocalProfile>[0]);
+				if (!reconciled.locale) {
+					reconciled.locale = getLocale();
+					detectedLocaleConfig = reconciled as unknown as Record<
+						string,
+						unknown
+					>;
+				}
+				const webModeHydration = isWebMode();
+				const shouldOnboardAfterHydration = shouldShowOnboardingInWebMode(
+					reconciled,
+					webModeHydration,
+					webModeHydration && isWebAuthenticated(),
+					webModeHydration && hasWebResetPendingOnboarding(),
+				);
+				if (
+					webModeHydration &&
+					!shouldOnboardAfterHydration &&
+					reconciled.onboardingComplete !== true
+				) {
+					reconciled.onboardingComplete = true;
+					detectedLocaleConfig = reconciled as unknown as Record<
+						string,
+						unknown
+					>;
+				}
+				if (reconciled.locale) await setLocale(reconciled.locale);
+				if (
+					cancelled ||
+					getAdkPath() !== adkPath ||
+					fsGenerationRef.current !== genAtRead
+				) {
+					return { kind: "done" };
+				}
+				saveConfig(reconciled);
+				// Run legacy value migrations after the ADK file has been merged.
+				// The mount-time migration can only see the pre-hydration render cache.
+				migrateSpeechStyleValues();
+				// The file snapshot is authoritative after async hydration. Keep the
+				// quick TTS control aligned with it: an explicit false stays off,
+				// an omitted value means the default (on).
+				setTtsEnabled(reconciled.ttsEnabled ?? true);
+				// The ADK file is authoritative after hydration. In particular, this
+				// clears a stale onboarding overlay that was selected from an empty or
+				// older render cache during the initial mount.
+				setShowOnboarding(shouldOnboardAfterHydration);
+			}
+			configHydratedRef.current = true;
+			completeNaiaConfigHydration();
+			if (detectedLocaleConfig && adkPath) {
+				try {
+					if (lockHeld) {
+						// Only persist agent-owned fields (locale / onboardingComplete)
+						// so boot hydration never clobbers ui-config.json.
+						await writeNaiaConfigJsonOnlyUnlocked(
+							detectedLocaleConfig,
+							adkPath,
+						);
+					} else {
+						await writeNaiaConfigAtPath(detectedLocaleConfig, adkPath);
+					}
+				} catch (error) {
+					Logger.warn("App", "Could not persist detected locale", {
+						locale: detectedLocaleConfig.locale,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+			// Run legacy migration only after the complete config snapshot is
+			// safely cached and the ADK write gate is open, and strictly before
+			// `setConfigHydrated(true)` so post-hydration consumers (such as
+			// Studio handoff) never race against `hydrateUiPreferences`.
+			if (lockHeld && !hasPersistedUiPrefs(uiConfig)) {
+				return { kind: "defer-normal", uiConfig };
+			}
+			await hydrateUiPreferences(uiConfig, {
+				adkPath,
+				canPersist: true,
+			});
+			if (
+				cancelled ||
+				getAdkPath() !== adkPath ||
+				fsGenerationRef.current !== genAtRead
+			) return { kind: "done" };
+			setConfigHydrated(true);
+			setLocaleHydrated(true);
+			// Re-run the gateway-mode sync now that the file value is in cache
+			// (the immediate sync on mount was gated off until this point).
+			window.dispatchEvent(new CustomEvent("naia-config-changed"));
+			return { kind: "done" };
+		};
+		const bootHydrationPromise =
+			isWebMode() && adkPathAtRead
+				? withWebConfigLock(async () => {
+						if (
+							cancelled ||
+							getAdkPath() !== adkPathAtRead ||
+							fsGenerationRef.current !== genAtRead
+						) {
+							return { kind: "done" as const };
+						}
+						// Read, merge, persist agent-only locale fields, and hydrate
+						// preferences inside one cross-tab lock so OPFS reads never
+						// collide with another tab's createWritable() (NotReadableError)
+						// and stale boot snapshots never clobber concurrent commits.
+						const [freshFileConfig, freshUiConfig] = await Promise.all([
+							readNaiaConfigUnlocked(adkPathAtRead),
+							readNaiaUiConfigUnlocked(adkPathAtRead),
+						]);
+						return applyBootHydration(freshFileConfig, freshUiConfig, true);
+					}).then(async (outcome) => {
+						if (
+							cancelled ||
+							getAdkPath() !== adkPathAtRead ||
+							fsGenerationRef.current !== genAtRead
+						) return;
+						const adkPath = adkPathAtRead;
+						if (
+							outcome.kind === "defer-clean" ||
+							outcome.kind === "defer-normal"
+						) {
+							const deferredUi =
+								outcome.kind === "defer-clean"
+									? (outcome.uiConfig ?? null)
+									: outcome.uiConfig;
+							await hydrateUiPreferences(deferredUi, {
+								adkPath,
+								canPersist: true,
+							});
+							if (
+								outcome.kind === "defer-clean" &&
+								outcome.freshBridgeSeed &&
+								Object.keys(outcome.freshBridgeSeed).length > 0
+							) {
+								try {
+									await writeNaiaUiConfig(outcome.freshBridgeSeed, adkPath);
+								} catch {
+									// Best-effort seed write to empty PC workspace.
+								}
+							}
+							if (
+								cancelled ||
+								getAdkPath() !== adkPath ||
+								fsGenerationRef.current !== genAtRead
+							) return;
+							setConfigHydrated(true);
+							if (outcome.kind === "defer-clean") {
+								setShowOnboarding(outcome.shouldOnboardCleanBoot);
+								setLocaleHydrated(true);
+							} else {
+								setLocaleHydrated(true);
+								window.dispatchEvent(new CustomEvent("naia-config-changed"));
+							}
+						}
+					})
+				: Promise.all([
+						readNaiaConfig(adkPathAtRead),
+						readNaiaUiConfig(adkPathAtRead),
+					]).then(async ([fileConfig, uiConfig]) => {
+						await applyBootHydration(fileConfig, uiConfig, false);
+					});
+		bootHydrationPromise
 			.catch((error: unknown) => {
 				if (
 					cancelled ||
@@ -1499,6 +1726,24 @@ export function App() {
 				// it has been hydrated from the files. Otherwise the stale pre-boot
 				// localStorage (e.g. a leftover 알파 persona) overwrites the SoT.
 				if (!configHydratedRef.current) return;
+				if (isWebMode()) {
+					void writeNaiaConfigPreservingUiPreferences(() => {
+						if (!configHydratedRef.current) return null;
+						const current = loadConfig();
+						return current
+							? {
+									...(current as unknown as Record<string, unknown>),
+									...buildNaiaConfigEnv(current),
+								}
+							: null;
+					}).catch((error: unknown) => {
+						setConfigSaveError(t("settings.saveFailed"));
+						Logger.error("App", "workspace config save failed", {
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
+					return;
+				}
 				const cfg = loadConfig();
 				if (cfg)
 					void writeNaiaConfig({
@@ -1552,12 +1797,26 @@ export function App() {
 			// would persist the stale cache to config.json.
 			if (debounceTimer) {
 				clearTimeout(debounceTimer);
-				const cfg = loadConfig();
-				if (cfg && configHydratedRef.current)
-					void writeNaiaConfig({
-						...(cfg as unknown as Record<string, unknown>),
-						...buildNaiaConfigEnv(cfg),
-					});
+				if (configHydratedRef.current) {
+					if (isWebMode()) {
+						void writeNaiaConfigPreservingUiPreferences(() => {
+							const current = loadConfig();
+							return current
+								? {
+										...(current as unknown as Record<string, unknown>),
+										...buildNaiaConfigEnv(current),
+									}
+								: null;
+						});
+					} else {
+						const cfg = loadConfig();
+						if (cfg)
+							void writeNaiaConfig({
+								...(cfg as unknown as Record<string, unknown>),
+								...buildNaiaConfigEnv(cfg),
+							});
+					}
+				}
 			}
 		};
 	}, []);
@@ -1767,9 +2026,23 @@ export function App() {
 		if (!isWebMode() || isKioskDemo() || !configHydrated) return;
 		let cancelled = false;
 		const applyPending = async () => {
-			const res = await consumePendingStudioCharacterCard();
+			let res: Awaited<ReturnType<typeof consumePendingStudioCharacterCard>>;
+			try {
+				res = await consumePendingStudioCharacterCard();
+			} catch (err) {
+				Logger.warn("App", "studio handoff aborted", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+				return;
+			}
 			if (cancelled || !res.handled) return;
 			if (res.ok && res.characterName) {
+				if (res.nvaCacheFailed) {
+					Logger.warn("App", "studio handoff NVA cache failed", {
+						characterName: res.characterName,
+					});
+					return;
+				}
 				setShowOnboarding(false);
 				setAppTitle(res.characterName);
 				// The handoff applied a new character: switch the live avatar
@@ -1836,13 +2109,20 @@ export function App() {
 			const activeCard = cards.find(
 				(c) => c.id === cfg?.uiPreferences?.b2cActiveCardId,
 			);
-			const activeTheme =
-				themes.find((t) => t.id === activeCard?.themeId) ??
-				themes.find((t) => t.nvaModel === cfg?.nvaModel) ??
-				themes.find((t) => (t.backgrounds?.length ?? 0) > 0);
+			const activeTheme = activeCard
+				? activeCard.themeId
+					? themes.find((t) => t.id === activeCard.themeId)
+					: undefined
+				: themes.find((t) => t.nvaModel === cfg?.nvaModel);
 			const scenes = activeTheme?.backgrounds ?? [];
-			if (scenes.length === 0) return;
 			const store = useAvatarStore.getState();
+			if (scenes.length === 0) {
+				if (activeCard && store.sceneBackgrounds.length > 0) {
+					store.setSceneBackgrounds([]);
+					store.setActiveSceneId("");
+				}
+				return;
+			}
 			store.setSceneBackgrounds(scenes);
 			if (!scenes.some((s) => s.id === store.activeSceneId)) {
 				const def =

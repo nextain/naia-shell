@@ -33,10 +33,10 @@ describe("land.naia.studio Stage-1 catalog registration", () => {
 		expect(spec?.defaultPriceCredits).toBe(0);
 		expect(spec?.freeWithoutLogin).toBe(false);
 		expect(spec?.manifest.id).toBe("land.naia.studio");
-		expect(spec?.manifest.name).toBe("나이아 스튜디오");
+		expect(spec?.manifest.name).toBe("아바타 & 테마");
 		expect(spec?.manifest.names).toEqual({
-			ko: "나이아 스튜디오",
-			en: "Naia Studio",
+			ko: "아바타 & 테마",
+			en: "Avatars & Themes",
 		});
 		expect(spec?.manifest.keepAlive).toBe(true);
 	});

@@ -545,6 +545,8 @@ export interface AppDescriptor {
 	storeSignatureIssuedAtMs?: number;
 	/** Store tool names hidden after entitlement revocation, for recovery guidance. */
 	revokedStoreToolNames?: string[];
+	/** Paid store-only app rendered exclusively from verified authenticated gateway bytes. */
+	paidArtifactOnly?: boolean;
 	/** Center component ??owns the entire right area layout. */
 	center: React.ComponentType<AppCenterProps>;
 	/**
@@ -595,6 +597,22 @@ class AppRegistryImpl {
 					app.tools?.map((tool) => tool.name) ?? app.revokedStoreToolNames;
 				app.tools = [];
 			}
+		}
+	}
+
+	setVerifiedPaidAppTools(id: string, tools: NaiaTool[]): void {
+		const app = this.apps.get(id);
+		if (app?.source === "installed" && app.paidArtifactOnly === true) {
+			app.tools = [...tools];
+			app.storeSignatureVerified = true;
+		}
+	}
+
+	clearVerifiedPaidAppTools(id: string): void {
+		const app = this.apps.get(id);
+		if (app?.source === "installed" && app.paidArtifactOnly === true) {
+			app.tools = [];
+			app.storeSignatureVerified = false;
 		}
 	}
 

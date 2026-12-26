@@ -163,6 +163,7 @@ export function ProactiveSpeechSettingsSection(props: {
 						<input
 							data-testid="proactive-bgm-autoplay"
 							type="checkbox"
+							data-ui-control="switch"
 							checked={draft.bgmAutoPlay === true}
 							data-usage-event="proactive-speech-settings-section.input-3.select"
 							onChange={(event) => update({ bgmAutoPlay: event.target.checked })}
@@ -173,6 +174,7 @@ export function ProactiveSpeechSettingsSection(props: {
 						<input
 							data-testid="proactive-weather-consent"
 							type="checkbox"
+							data-ui-control="switch"
 							checked={draft.weatherConsented === true}
 							data-usage-event="proactive-speech-settings-section.input-4.select"
 							onChange={(event) =>

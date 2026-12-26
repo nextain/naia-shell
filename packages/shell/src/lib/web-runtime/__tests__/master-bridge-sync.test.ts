@@ -1,0 +1,759 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SECRET_KEYS } from "../../secure-store";
+import {
+	createLocalBridgeAgent,
+	loadLocalBridgeConfig,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	MOBILE_LOOPBACK_BLOCKED_CODE,
+	MobileLoopbackBlockedError,
+	pairLocalBridge,
+	probeLocalBridge,
+	resetLocalBridgeRelayTransport,
+	resolveBridgeFetch,
+	saveLocalBridgeConfig,
+	setLocalBridgeToken,
+} from "../local-bridge-client";
+import {
+	createLocalBridgeMasterSyncTransport,
+	isMasterSyncDeviceRevokedError,
+	MASTER_STATE_CACHE_KEY_PREFIX,
+	MasterBridgeSyncClient,
+	type MasterBridgeRpcRequest,
+	type MasterBridgeRpcResponse,
+	type MasterBridgeRpcTransport,
+	MasterStateLocalCache,
+	MasterSyncError,
+	stripSecretsForMasterSync,
+	SUPPORTED_STATE_PROTOCOL_VERSION,
+	SUPPORTED_STATE_SCHEMA_VERSION,
+} from "../master-bridge-sync";
+
+interface MockCapacitorWindow {
+	Capacitor?: {
+		isNativePlatform?: () => boolean;
+	};
+}
+
+function setCapacitorNative(enabled: boolean): void {
+	const win = window as unknown as MockCapacitorWindow;
+	if (enabled) {
+		win.Capacitor = { isNativePlatform: () => true };
+	} else {
+		delete win.Capacitor;
+	}
+}
+
+/**
+ * Minimal in-memory WebSocket mock for exercising `WssRelayTransport` RPC
+ * routing on Capacitor mobile runtimes without opening real sockets.
+ */
+function createMockRelayWebSocketFactory(
+	onRpcRequest: (frame: Record<string, unknown>) => {
+		status: number;
+		bodyJson?: unknown;
+		headers?: Record<string, string>;
+	},
+) {
+	const sentFrames: Array<Record<string, unknown>> = [];
+	const factory = vi.fn((url: string) => {
+		const listeners = new Map<string, Set<(ev: unknown) => void>>();
+		const ws = {
+			url,
+			readyState: 0, // CONNECTING
+			addEventListener(type: string, cb: (ev: unknown) => void) {
+				let set = listeners.get(type);
+				if (!set) {
+					set = new Set();
+					listeners.set(type, set);
+				}
+				set.add(cb);
+			},
+			removeEventListener(type: string, cb: (ev: unknown) => void) {
+				listeners.get(type)?.delete(cb);
+			},
+			send(raw: string) {
+				const frame = JSON.parse(raw) as Record<string, unknown>;
+				sentFrames.push(frame);
+				if (frame.type === "rpc_request") {
+					const reply = onRpcRequest(frame);
+					queueMicrotask(() => {
+						const payload = JSON.stringify({
+							type: "rpc_response",
+							requestId: frame.requestId,
+							status: reply.status,
+							headers: reply.headers ?? { "content-type": "application/json" },
+							body: reply.bodyJson ?? {},
+							bodyEncoding: "json",
+						});
+						for (const cb of listeners.get("message") ?? []) {
+							cb({ data: payload });
+						}
+					});
+				}
+			},
+			close() {
+				ws.readyState = 3;
+				for (const cb of listeners.get("close") ?? []) {
+					cb({ code: 1000, reason: "" });
+				}
+			},
+		};
+		queueMicrotask(() => {
+			ws.readyState = 1; // OPEN
+			for (const cb of listeners.get("open") ?? []) {
+				cb({});
+			}
+		});
+		return ws as unknown as WebSocket;
+	});
+	return { factory, sentFrames };
+}
+
+function createMemoryStorage() {
+	const map = new Map<string, string>();
+	return {
+		map,
+		getItem: (key: string) => map.get(key) ?? null,
+		setItem: (key: string, value: string) => {
+			map.set(key, value);
+		},
+		removeItem: (key: string) => {
+			map.delete(key);
+		},
+	};
+}
+
+function createMockTransport(
+	handler: (req: MasterBridgeRpcRequest) => Promise<MasterBridgeRpcResponse> | MasterBridgeRpcResponse,
+): {
+	transport: MasterBridgeRpcTransport;
+	requests: MasterBridgeRpcRequest[];
+} {
+	const requests: MasterBridgeRpcRequest[] = [];
+	const transport: MasterBridgeRpcTransport = {
+		async request(req) {
+			requests.push(req);
+			return await handler(req);
+		},
+	};
+	return { transport, requests };
+}
+
+describe("Mobile remote-relay-only loopback guard in local-bridge-client", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		sessionStorage.clear();
+		setCapacitorNative(false);
+		resetLocalBridgeRelayTransport();
+	});
+
+	afterEach(() => {
+		setCapacitorNative(false);
+		resetLocalBridgeRelayTransport();
+		localStorage.clear();
+		sessionStorage.clear();
+		vi.restoreAllMocks();
+	});
+
+	it.each([
+		"http://127.0.0.1:3940/health",
+		"http://localhost:3940/v1/master-state/meta",
+		"http://[::1]:3940/v1/pair/exchange",
+	])(
+		"blocks direct loopback HTTP (%s) fail-closed with mobile_loopback_blocked on Capacitor native runtime",
+		async (url) => {
+			setCapacitorNative(true);
+			const rawFetch = vi.fn();
+			const guardedFetch = resolveBridgeFetch(rawFetch as typeof fetch, {
+				config: {
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "http",
+				},
+			});
+
+			let caught: unknown;
+			try {
+				await guardedFetch(url, { method: "GET" });
+			} catch (err) {
+				caught = err;
+			}
+			expect(caught).toBeInstanceOf(MobileLoopbackBlockedError);
+			expect((caught as MobileLoopbackBlockedError).code).toBe(
+				MOBILE_LOOPBACK_BLOCKED_CODE,
+			);
+			expect((caught as MobileLoopbackBlockedError).guidance).toMatch(
+				/WSS relay/i,
+			);
+			expect(rawFetch).not.toHaveBeenCalled();
+		},
+	);
+
+	it("blocks probeLocalBridge, pairLocalBridge, and createLocalBridgeAgent loopback calls on Capacitor native runtime", async () => {
+		setCapacitorNative(true);
+		const rawFetch = vi.fn();
+
+		const probe = await probeLocalBridge(
+			"http://127.0.0.1:3940",
+			rawFetch as typeof fetch,
+		);
+		expect(probe.ok).toBe(false);
+		expect(probe.error).toContain(MOBILE_LOOPBACK_BLOCKED_CODE);
+
+		const pair = await pairLocalBridge("http://localhost:3940", "123456", {
+			fetchImpl: rawFetch as typeof fetch,
+		});
+		expect(pair.ok).toBe(false);
+		expect(pair.error).toContain(MOBILE_LOOPBACK_BLOCKED_CODE);
+
+		setLocalBridgeToken("tok-mobile", true);
+		const emitted: Array<Record<string, unknown>> = [];
+		const agent = createLocalBridgeAgent({
+			emit: (_ev, payload) => {
+				emitted.push(JSON.parse(payload) as Record<string, unknown>);
+			},
+			fetchImpl: rawFetch as typeof fetch,
+		});
+		agent.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-mobile-1",
+				messages: [{ role: "user", content: "hello" }],
+			}),
+		);
+		await vi.waitFor(() => {
+			expect(emitted.length).toBeGreaterThan(0);
+		});
+		expect(emitted[0]).toMatchObject({
+			type: "error",
+			requestId: "req-mobile-1",
+			code: MOBILE_LOOPBACK_BLOCKED_CODE,
+		});
+		expect(rawFetch).not.toHaveBeenCalled();
+	});
+
+	it("normalizes loadLocalBridgeConfig and saveLocalBridgeConfig to relay mode on Capacitor native runtime", () => {
+		setCapacitorNative(true);
+		expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			relayUrl: "wss://relay.naia.land",
+			bridgeId: "br_master_01",
+		});
+		const loaded = loadLocalBridgeConfig();
+		expect(loaded.transportMode).toBe("relay");
+		expect(loaded.relayUrl).toBe("wss://relay.naia.land");
+		expect(loaded.bridgeId).toBe("br_master_01");
+	});
+
+	it("routes requests through WssRelayTransport on Capacitor native runtime when transportMode === 'relay'", async () => {
+		setCapacitorNative(true);
+		const rawFetch = vi.fn();
+		const { factory, sentFrames } = createMockRelayWebSocketFactory((frame) => {
+			expect(frame.path).toBe("/v1/master-state/meta");
+			return {
+				status: 200,
+				bodyJson: {
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_master_01",
+					role: "master",
+					masterEpoch: 4,
+					stateRev: 9,
+					domains: {},
+					updatedAt: "2026-12-25T07:00:00.000Z",
+				},
+			};
+		});
+
+		const transport = createLocalBridgeMasterSyncTransport({
+			config: {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "relay",
+				relayUrl: "wss://relay.naia.land",
+				bridgeId: "br_master_01",
+			},
+			token: "relay-bearer-tok",
+			fetchImpl: rawFetch as typeof fetch,
+			webSocketFactory: factory,
+		});
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_master_01",
+			deviceId: "dev-android-1",
+			storage: createMemoryStorage(),
+		});
+		const compat = await client.checkCompatibility();
+		expect(compat.compatible).toBe(true);
+		expect(compat.meta.masterEpoch).toBe(4);
+		expect(rawFetch).not.toHaveBeenCalled();
+		expect(factory).toHaveBeenCalledTimes(1);
+		expect(sentFrames.some((f) => f.type === "rpc_request")).toBe(true);
+	});
+
+	it("preserves desktop/web HTTP transport without regressions", async () => {
+		setCapacitorNative(false);
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "desktop-tok");
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			expect(String(input)).toBe("http://127.0.0.1:3940/v1/master-state/meta");
+			expect((init?.headers as Record<string, string>).Authorization).toBe(
+				"Bearer desktop-tok",
+			);
+			return new Response(
+				JSON.stringify({
+					protocolVersion: 1,
+					schemaVersion: 1,
+					bridgeId: "br_desktop",
+					role: "master",
+					masterEpoch: 1,
+					stateRev: 2,
+					domains: {},
+					updatedAt: "2026-12-25T07:00:00.000Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		const transport = createLocalBridgeMasterSyncTransport({
+			config: {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			},
+			fetchImpl: fetchMock as typeof fetch,
+		});
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_desktop",
+			deviceId: "dev-pc-1",
+			storage: createMemoryStorage(),
+		});
+
+		const compat = await client.checkCompatibility();
+		expect(compat.compatible).toBe(true);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("stripSecretsForMasterSync", () => {
+	it("strips top-level SECRET_KEYS, nested secret keys, and credential-shaped values while preserving non-secret AppConfig fields", () => {
+		const original = {
+			locale: "ko",
+			agentName: "나이아",
+			userName: "대표님",
+			theme: "dark",
+			uiFontScale: 1.05,
+			maxTokens: 4096,
+			visionProvider: "vllm",
+			visionModel: "muse-glimmer-1.5-30b",
+			// Top-level SECRET_KEYS
+			apiKey: "plain-api-key",
+			naiaKey: "naia-secret-key",
+			gatewayToken: "gw-tok",
+			subLlmApiKey: "sub-key",
+			memoryLlmApiKey: "mem-key",
+			memoryEmbeddingApiKey: "emb-key",
+			qdrantApiKey: "qd-key",
+			broadcastStreamKey: "stream-key",
+			// Nested secret keys
+			nested: {
+				keepMe: "ok",
+				api_key: "snake-api-key",
+				refreshToken: "rt-123",
+				accessToken: "at-456",
+				privateKey: "priv-789",
+				clientSecret: "cs-000",
+				oauthSecret: "os-111",
+				password: "my-password",
+				authorization: "Basic abc",
+				cookie: "sid=xyz",
+				credential: "cred-1",
+			},
+			// Benign key names holding credential-shaped values
+			notes: "sk-proj-1234567890abcdef",
+			googleNote: "AIzaSyD1234567890abcdef1234567890",
+			githubNote: "ghp_1234567890abcdef1234567890",
+			pemBlob: "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----",
+			authHeader: "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+			list: [
+				"safe-entry",
+				"sk-ant-1234567890abcdef",
+				{ label: "safe-obj", token: "strip-me", value: "keep" },
+			],
+		};
+
+		const cleaned = stripSecretsForMasterSync(original) as Record<string, unknown>;
+
+		// Original input is never mutated
+		expect(original.apiKey).toBe("plain-api-key");
+
+		// Non-secret AppConfig fields preserved
+		expect(cleaned.locale).toBe("ko");
+		expect(cleaned.agentName).toBe("나이아");
+		expect(cleaned.userName).toBe("대표님");
+		expect(cleaned.theme).toBe("dark");
+		expect(cleaned.uiFontScale).toBe(1.05);
+		expect(cleaned.maxTokens).toBe(4096);
+		expect(cleaned.visionProvider).toBe("vllm");
+		expect(cleaned.visionModel).toBe("muse-glimmer-1.5-30b");
+
+		// All SECRET_KEYS stripped
+		for (const secretKey of SECRET_KEYS) {
+			expect(secretKey in cleaned).toBe(false);
+		}
+
+		// Nested secret keys stripped
+		expect(cleaned.nested).toEqual({ keepMe: "ok" });
+
+		// Credential-shaped values stripped
+		expect("notes" in cleaned).toBe(false);
+		expect("googleNote" in cleaned).toBe(false);
+		expect("githubNote" in cleaned).toBe(false);
+		expect("pemBlob" in cleaned).toBe(false);
+		expect("authHeader" in cleaned).toBe(false);
+		expect(cleaned.list).toEqual([
+			"safe-entry",
+			{ label: "safe-obj", value: "keep" },
+		]);
+	});
+});
+
+describe("MasterBridgeSyncClient", () => {
+	it("handles full pullSnapshot, sinceRev unchanged:true, and offline fallback to offline_cached without throwing", async () => {
+		const storage = createMemoryStorage();
+		let mode: "full" | "unchanged" | "offline" = "full";
+		const { transport, requests } = createMockTransport((req) => {
+			if (mode === "offline") {
+				throw new Error("network unreachable");
+			}
+			if (mode === "unchanged") {
+				expect(req.path).toContain("sinceRev=5");
+				return {
+					status: 200,
+					body: {
+						protocolVersion: 1,
+						schemaVersion: 1,
+						bridgeId: "br_1",
+						masterEpoch: 2,
+						stateRev: 5,
+						unchanged: true,
+						data: {},
+						updatedAt: "2026-12-25T07:10:00.000Z",
+					},
+				};
+			}
+			expect(req.path).toContain("sinceRev=0");
+			return {
+				status: 200,
+				body: {
+					protocolVersion: 1,
+					schemaVersion: 1,
+					bridgeId: "br_1",
+					masterEpoch: 2,
+					stateRev: 5,
+					unchanged: false,
+					data: {
+						settings: { locale: "ko", theme: "dark" },
+						apps: [{ appId: "notes", pinnedOrder: 1 }],
+					},
+					updatedAt: "2026-12-25T07:10:00.000Z",
+				},
+			};
+		});
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_1",
+			deviceId: "dev-1",
+			cache: new MasterStateLocalCache(storage),
+		});
+
+		// 1. Full pull populates cache
+		const full = await client.pullSnapshot(["settings", "apps"]);
+		expect(full.status).toBe("synced");
+		expect(full.unchanged).toBe(false);
+		expect(full.fromCache).toBe(false);
+		expect(full.stateRev).toBe(5);
+		expect(full.masterEpoch).toBe(2);
+		expect(full.domains.settings).toEqual({ locale: "ko", theme: "dark" });
+		expect(storage.map.has(`${MASTER_STATE_CACHE_KEY_PREFIX}br_1`)).toBe(true);
+
+		// 2. Unchanged pull keeps cached domains and marks synced
+		mode = "unchanged";
+		const unchanged = await client.pullSnapshot(["settings", "apps"]);
+		expect(unchanged.status).toBe("synced");
+		expect(unchanged.unchanged).toBe(true);
+		expect(unchanged.fromCache).toBe(true);
+		expect(unchanged.domains.settings).toEqual({ locale: "ko", theme: "dark" });
+
+		// 3. Offline fallback returns cached snapshot with status offline_cached without throwing
+		mode = "offline";
+		const offline = await client.pullSnapshot(["settings", "apps"]);
+		expect(offline.status).toBe("offline_cached");
+		expect(offline.fromCache).toBe(true);
+		expect(client.getStatus()).toBe("offline_cached");
+		expect(offline.domains.apps).toEqual([{ appId: "notes", pinnedOrder: 1 }]);
+		expect(requests).toHaveLength(3);
+	});
+
+	it("checkCompatibility blocks pushDomainPatch fail-closed on protocolVersion or schemaVersion mismatch", async () => {
+		const { transport, requests } = createMockTransport((req) => {
+			if (req.path === "/v1/master-state/meta") {
+				return {
+					status: 200,
+					body: {
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION + 1,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId: "br_future",
+						role: "master",
+						masterEpoch: 1,
+						stateRev: 1,
+						domains: {},
+						updatedAt: "2026-12-25T07:00:00.000Z",
+					},
+				};
+			}
+			throw new Error("should not send patch when version_mismatch");
+		});
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_future",
+			deviceId: "dev-1",
+			storage: createMemoryStorage(),
+		});
+
+		const compat = await client.checkCompatibility();
+		expect(compat.compatible).toBe(false);
+		expect(compat.reason).toContain("protocolVersion");
+		expect(client.getStatus()).toBe("version_mismatch");
+
+		await expect(
+			client.pushDomainPatch("settings", { locale: "en" }),
+		).rejects.toMatchObject({
+			code: "version_mismatch",
+		});
+		// Only the meta request was sent; patch was blocked client-side fail-closed
+		expect(requests).toHaveLength(1);
+	});
+
+	it("pushDomainPatch handles 200, 409 state_conflict, 409 stale_master_epoch, 503 master_lease_expired, and 403 device_revoked", async () => {
+		const storage = createMemoryStorage();
+		let nextResponse: MasterBridgeRpcResponse = {
+			status: 200,
+			body: {
+				bridgeId: "br_1",
+				stateRev: 1,
+				masterEpoch: 3,
+				updatedAt: "2026-12-25T07:20:00.000Z",
+			},
+		};
+		const { transport, requests } = createMockTransport((req) => {
+			if (req.path.startsWith("/v1/master-state/snapshot")) {
+				return {
+					status: 200,
+					body: {
+						protocolVersion: 1,
+						schemaVersion: 1,
+						bridgeId: "br_1",
+						masterEpoch: 4,
+						stateRev: 7,
+						unchanged: false,
+						data: { settings: { locale: "ja" } },
+						updatedAt: "2026-12-25T07:25:00.000Z",
+					},
+				};
+			}
+			return nextResponse;
+		});
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_1",
+			deviceId: "dev-mobile-1",
+			storage,
+		});
+
+		// 1. 200 OK — strips secrets before sending and updates cache
+		const okRes = await client.pushDomainPatch("settings", {
+			locale: "ko",
+			apiKey: "must-be-stripped",
+		});
+		expect(okRes).toMatchObject({
+			ok: true,
+			status: "synced",
+			domain: "settings",
+			stateRev: 1,
+			masterEpoch: 3,
+		});
+		expect(requests[0].body).toMatchObject({
+			baseRev: 0,
+			masterEpoch: 0,
+			deviceId: "dev-mobile-1",
+			domain: "settings",
+			payload: { locale: "ko" },
+			conflictPolicy: "reject",
+		});
+		expect(client.getCachedState()?.domains.settings).toEqual({ locale: "ko" });
+
+		// 2. 503 master_lease_expired -> master_fenced (retryable, cache preserved)
+		nextResponse = {
+			status: 503,
+			body: { error: "master_lease_expired", retryable: true },
+		};
+		const fencedRes = await client.pushDomainPatch("settings", {
+			locale: "en",
+		});
+		expect(fencedRes).toMatchObject({
+			ok: false,
+			status: "master_fenced",
+			errorCode: "master_lease_expired",
+			retryable: true,
+		});
+		expect(client.getStatus()).toBe("master_fenced");
+		expect(client.getCachedState()?.domains.settings).toEqual({ locale: "ko" });
+
+		// 3. 409 state_conflict -> conflict + resolveConflictByRepull with localBackup
+		nextResponse = {
+			status: 409,
+			body: {
+				error: "state_conflict",
+				currentRev: 7,
+				currentMasterEpoch: 4,
+				currentPayload: { locale: "ja" },
+			},
+		};
+		const conflictRes = await client.pushDomainPatch("settings", {
+			locale: "fr",
+		});
+		expect(conflictRes).toMatchObject({
+			ok: false,
+			status: "conflict",
+			errorCode: "state_conflict",
+			currentRev: 7,
+			currentMasterEpoch: 4,
+			currentPayload: { locale: "ja" },
+		});
+		expect(client.getStatus()).toBe("conflict");
+
+		const resolved = await client.resolveConflictByRepull({
+			domains: ["settings"],
+			preserveLocalBackup: true,
+		});
+		expect(resolved.snapshot.stateRev).toBe(7);
+		expect(resolved.snapshot.domains.settings).toEqual({ locale: "ja" });
+		expect(resolved.localBackup?.domain).toBe("settings");
+		expect(resolved.localBackup?.payload).toEqual({ locale: "fr" });
+		expect(client.getStatus()).toBe("synced");
+
+		// 4. 409 stale_master_epoch -> conflict
+		nextResponse = {
+			status: 409,
+			body: {
+				error: "stale_master_epoch",
+				currentRev: 7,
+				currentMasterEpoch: 5,
+			},
+		};
+		const staleRes = await client.pushDomainPatch("settings", {
+			locale: "de",
+		});
+		expect(staleRes).toMatchObject({
+			ok: false,
+			status: "conflict",
+			errorCode: "stale_master_epoch",
+			currentMasterEpoch: 5,
+		});
+
+		// 5. 403 device_revoked -> throws typed MasterSyncError
+		nextResponse = {
+			status: 403,
+			body: { error: "device_revoked", message: "Device was revoked by master" },
+		};
+		let revokedErr: unknown;
+		try {
+			await client.pushDomainPatch("settings", { locale: "ko" });
+		} catch (err) {
+			revokedErr = err;
+		}
+		expect(isMasterSyncDeviceRevokedError(revokedErr)).toBe(true);
+		expect((revokedErr as MasterSyncError).status).toBe(403);
+	});
+
+	it("listPairedDevices and revokePairedDevice roundtrip cleanly", async () => {
+		const { transport, requests } = createMockTransport((req) => {
+			if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+				return {
+					status: 200,
+					body: {
+						devices: [
+							{
+								tokenId: "tok-pc-1",
+								deviceName: "Workstation",
+								platform: "linux",
+								scopes: ["master:state", "workspace:sync"],
+								createdAt: "2026-12-25T06:00:00.000Z",
+								lastSeenAt: "2026-12-25T07:00:00.000Z",
+								revoked: false,
+							},
+							{
+								tokenId: "tok-mob-2",
+								deviceName: "Pixel 9",
+								platform: "android",
+								scopes: ["master:state"],
+								revoked: false,
+							},
+						],
+					},
+				};
+			}
+			if (
+				req.method === "POST" &&
+				req.path === "/v1/master-state/devices/tok-mob-2/revoke"
+			) {
+				return {
+					status: 200,
+					body: { ok: true, tokenId: "tok-mob-2", revoked: true },
+				};
+			}
+			return { status: 404, body: { error: "not_found" } };
+		});
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_1",
+			deviceId: "dev-pc-1",
+			storage: createMemoryStorage(),
+		});
+
+		const devices = await client.listPairedDevices();
+		expect(devices).toHaveLength(2);
+		expect(devices[0]).toMatchObject({
+			tokenId: "tok-pc-1",
+			deviceName: "Workstation",
+			platform: "linux",
+		});
+		expect(devices[1].tokenId).toBe("tok-mob-2");
+
+		const revokeRes = await client.revokePairedDevice("tok-mob-2");
+		expect(revokeRes).toEqual({
+			ok: true,
+			tokenId: "tok-mob-2",
+			revoked: true,
+		});
+		expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+			"GET /v1/master-state/devices",
+			"POST /v1/master-state/devices/tok-mob-2/revoke",
+		]);
+	});
+});

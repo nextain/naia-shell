@@ -9,7 +9,7 @@ import {
 	type KnowledgeGraph,
 	type KnowledgeGraphNode,
 } from "../lib/knowledge-result";
-import { scaledFontSize } from "../lib/ui-font-scale";
+import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
 
 interface Sim {
 	id: string;
@@ -232,13 +232,13 @@ export function KnowledgeGraphView({
 					})}
 					{onNodeClick ? ` · ${t("hardkoG1a.graph.nodeHint")}` : ""}
 				</span>
-				<button
+				<button data-track-id="web.knowledge-graph.set-mode"
 					type="button"
 					className="knowledge-graph-mode"
 					data-usage-event="knowledge-graph-view.set-mode-1.click"
 					onClick={() => setMode((m) => (m === "2d" ? "3d" : "2d"))}
 					style={{
-						fontSize: scaledFontSize(11),
+						fontSize: controlFontSize(11),
 						padding: "3px 10px",
 						borderRadius: 999,
 						border: "1px solid rgba(120,150,200,0.35)",

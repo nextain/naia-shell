@@ -111,6 +111,44 @@ function tinyPngBytes(): Uint8Array<ArrayBuffer> {
 	]);
 }
 
+function tinyWebmBytes(width = 720, height = 1280): Uint8Array {
+	const vint = (n: number) => new Uint8Array([0x80 | n]);
+	const el = (id: number[], body: Uint8Array) => {
+		const out = new Uint8Array(id.length + 1 + body.byteLength);
+		out.set(id, 0);
+		out.set(vint(body.byteLength), id.length);
+		out.set(body, id.length + 1);
+		return out;
+	};
+	const cat = (...parts: Uint8Array[]) => {
+		const out = new Uint8Array(parts.reduce((s, p) => s + p.byteLength, 0));
+		let off = 0;
+		for (const p of parts) { out.set(p, off); off += p.byteLength; }
+		return out;
+	};
+	const u16 = (v: number) => new Uint8Array([(v >> 8) & 0xff, v & 0xff]);
+	const keyframe = (() => {
+		const bits = [
+			1, 0, 0, 0, 0, 0, 1, 0,
+			...[0x49, 0x83, 0x42].flatMap((b) => Array.from({ length: 8 }, (_, i) => (b >> (7 - i)) & 1)),
+			0, 0, 0, 0,
+			...Array.from({ length: 16 }, (_, i) => ((width - 1) >> (15 - i)) & 1),
+			...Array.from({ length: 16 }, (_, i) => ((height - 1) >> (15 - i)) & 1),
+		];
+		const out = new Uint8Array(Math.ceil(bits.length / 8));
+		for (let i = 0; i < bits.length; i++) if (bits[i]) out[i >> 3] |= 1 << (7 - (i & 7));
+		return out;
+	})();
+	const ebml = el([0x1a, 0x45, 0xdf, 0xa3], el([0x42, 0x82], strToU8("webm")));
+	const info = el([0x15, 0x49, 0xa9, 0x66], el([0x2a, 0xd7, 0xb1], new Uint8Array([0x0f, 0x42, 0x40])));
+	const video = el([0xe0], cat(el([0xb0], u16(width)), el([0xba], u16(height))));
+	const track = el([0xae], cat(el([0xd7], new Uint8Array([1])), el([0x83], new Uint8Array([1])), el([0x86], strToU8("V_VP9")), video));
+	const tracks = el([0x16, 0x54, 0xae, 0x6b], track);
+	const block = el([0xa3], cat(new Uint8Array([0x81, 0x00, 0x00, 0x80]), keyframe));
+	const cluster = el([0x1f, 0x43, 0xb6, 0x75], cat(el([0xe7], new Uint8Array([0])), block));
+	return cat(ebml, el([0x18, 0x53, 0x80, 0x67], cat(info, tracks, cluster)));
+}
+
 function buildNvaZipBytes(
 	clipPrefix = "",
 	secondClip?: string,
@@ -126,9 +164,9 @@ function buildNvaZipBytes(
 	};
 	const entries: Record<string, Uint8Array> = {
 		"manifest.json": strToU8(JSON.stringify(manifest)),
-		[`${clipPrefix}clips/idle.webm`]: strToU8("webm-idle-bytes"),
+		[`${clipPrefix}clips/idle.webm`]: tinyWebmBytes(),
 	};
-	if (secondClip) entries["clips/talk.webm"] = strToU8(secondClip);
+	if (secondClip) entries["clips/talk.webm"] = tinyWebmBytes();
 	return new Uint8Array(zipSync(entries));
 }
 
@@ -397,13 +435,36 @@ describe("web-settings-assets review fixes (fx1)", () => {
 			// 타이머 만료 시점에 미처리 거부가 기록돼 묶음 종료 코드가 1이 된다.
 			const assertion = expect(promise).rejects.toMatchObject({
 				code: "invalid_nva",
+				message: "nva_clip_timeout",
 			});
-			await vi.advanceTimersByTimeAsync(6000);
+			await vi.advanceTimersByTimeAsync(20_001);
 			await assertion;
 		} finally {
 			vi.useRealTimers();
 			vi.unstubAllGlobals();
 			vi.restoreAllMocks();
+		}
+	});
+
+	it("accepts a delayed first frame only after the decoder succeeds", async () => {
+		stubOpfs();
+		stubVideoDecoder();
+		vi.useFakeTimers();
+		try {
+			vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(
+				function (this: HTMLMediaElement) {
+					setTimeout(() => this.dispatchEvent(new Event("loadeddata")), 6500);
+				},
+			);
+			const result = importWebSettingsAsset(
+				"nva-files",
+				new File([buildNvaZipBytes()], "slow.nva"),
+			);
+			const assertion = expect(result).resolves.toContain("slow.nva");
+			await vi.advanceTimersByTimeAsync(7000);
+			await assertion;
+		} finally {
+			vi.useRealTimers();
 		}
 	});
 
@@ -578,6 +639,26 @@ describe("web-settings-assets review fixes (fx1)", () => {
 		).rejects.toThrow();
 		expect(WebSettingsAssetImportError).toBeDefined();
 	});
+
+	it("overwrites in place only when { replace: true } is passed", async () => {
+		stubOpfs();
+		const first = await importWebSettingsAsset(
+			"background",
+			new File([tinyPngBytes()], "same.png", { type: "image/png" }),
+		);
+		const renamed = await importWebSettingsAsset(
+			"background",
+			new File([tinyPngBytes()], "same.png", { type: "image/png" }),
+		);
+		const replaced = await importWebSettingsAsset(
+			"background",
+			new File([tinyPngBytes()], "same.png", { type: "image/png" }),
+			{ replace: true },
+		);
+		expect(first).toBe(`${WEB_SETTINGS_BACKGROUND_DIR}/same.png`);
+		expect(renamed).toBe(`${WEB_SETTINGS_BACKGROUND_DIR}/same (2).png`);
+		expect(replaced).toBe(`${WEB_SETTINGS_BACKGROUND_DIR}/same.png`);
+	});
 });
 
 describe("web-settings-assets light-tier NVA import", () => {
@@ -617,7 +698,7 @@ describe("web-settings-assets light-tier NVA import", () => {
 		};
 		const entries: Record<string, Uint8Array> = {
 			"manifest.json": strToU8(JSON.stringify(manifest)),
-			"clips/idle.webm": strToU8("webm-idle-bytes"),
+			"clips/idle.webm": tinyWebmBytes(),
 		};
 		if (opts.extraClip) entries[opts.extraClip] = strToU8("mov-bytes");
 		if (withStacked) entries["clips/idle.stacked.mp4"] = strToU8("mp4-bytes");

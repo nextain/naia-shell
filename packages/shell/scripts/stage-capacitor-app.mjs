@@ -1,0 +1,539 @@
+#!/usr/bin/env node
+/**
+ * Multiplatform Capacitor staging helper for naia-shell (Android & iOS parity).
+ *
+ * Operates exclusively inside an isolated staging directory without touching
+ * `packages/shell/package.json` or `pnpm-lock.yaml`. Validates `index.html` and
+ * `bundle-manifest.json` before staging. Supports `--plan-only` dry-run mode.
+ */
+import { createHash } from "node:crypto";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+	BUNDLE_MANIFEST_FILENAME,
+	isValidSemver,
+	VALID_TARGETS,
+	validateGitSha,
+	validateReleaseTag,
+} from "./generate-bundle-manifest.mjs";
+
+export const VALID_PLATFORMS = Object.freeze(["android", "ios"]);
+export const VALID_INSTANCES = Object.freeze(["dev", "prod"]);
+export const APP_ID = "land.naia.app";
+export const APP_NAME = "Naia";
+export const OAUTH_DEEP_LINK_URL = "land.naia.app://auth/callback";
+export const ALLOW_NAVIGATION_HOSTS = Object.freeze([
+	"www.naia.land",
+	"dev.naia.land",
+	"api.naia.land",
+	"api-dev.naia.land",
+]);
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+export function validateStagedManifest(raw) {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		throw new Error("Invalid bundle-manifest.json: expected JSON object");
+	}
+	if (raw.manifestVersion !== 1) {
+		throw new Error(
+			`Invalid bundle-manifest.json: unsupported manifestVersion ${String(raw.manifestVersion)}`,
+		);
+	}
+	if (!isValidSemver(raw.shellVersion)) {
+		throw new Error("Invalid bundle-manifest.json: invalid shellVersion");
+	}
+	const releaseTag = validateReleaseTag(raw.releaseTag);
+	const gitSha = validateGitSha(raw.gitSha);
+	if (
+		typeof raw.builtAt !== "string" ||
+		raw.builtAt.trim().length === 0 ||
+		Number.isNaN(Date.parse(raw.builtAt))
+	) {
+		throw new Error("Invalid bundle-manifest.json: invalid builtAt");
+	}
+	if (!VALID_TARGETS.includes(raw.target)) {
+		throw new Error(
+			`Invalid bundle-manifest.json: invalid target ${String(raw.target)}`,
+		);
+	}
+	if (
+		typeof raw.bridgeProtocolVersion !== "number" ||
+		!Number.isInteger(raw.bridgeProtocolVersion) ||
+		raw.bridgeProtocolVersion < 1
+	) {
+		throw new Error(
+			"Invalid bundle-manifest.json: bridgeProtocolVersion must be a positive integer",
+		);
+	}
+	if (!isValidSemver(raw.minBridgeVersion)) {
+		throw new Error("Invalid bundle-manifest.json: invalid minBridgeVersion");
+	}
+	if (
+		typeof raw.stateSchemaVersion !== "number" ||
+		!Number.isInteger(raw.stateSchemaVersion) ||
+		raw.stateSchemaVersion < 1
+	) {
+		throw new Error(
+			"Invalid bundle-manifest.json: stateSchemaVersion must be a positive integer",
+		);
+	}
+	if (raw.offlineCapable !== true) {
+		throw new Error(
+			"Invalid bundle-manifest.json: offlineCapable must be true",
+		);
+	}
+	if (
+		typeof raw.indexSha256 !== "string" ||
+		!SHA256_HEX_RE.test(raw.indexSha256)
+	) {
+		throw new Error("Invalid bundle-manifest.json: invalid indexSha256");
+	}
+	if (!Number.isInteger(raw.assetCount) || raw.assetCount < 1) {
+		throw new Error("Invalid bundle-manifest.json: assetCount must be >= 1");
+	}
+	return {
+		manifestVersion: 1,
+		shellVersion: raw.shellVersion,
+		releaseTag,
+		gitSha,
+		builtAt: raw.builtAt,
+		target: raw.target,
+		bridgeProtocolVersion: raw.bridgeProtocolVersion,
+		minBridgeVersion: raw.minBridgeVersion,
+		stateSchemaVersion: raw.stateSchemaVersion,
+		offlineCapable: true,
+		indexSha256: raw.indexSha256,
+		assetCount: raw.assetCount,
+	};
+}
+
+export function buildCapacitorConfigForPlatform(platform) {
+	if (!VALID_PLATFORMS.includes(platform)) {
+		throw new Error(
+			`Invalid platform: expected one of ${VALID_PLATFORMS.join(", ")}`,
+		);
+	}
+	const base = {
+		appId: APP_ID,
+		appName: APP_NAME,
+		webDir: "dist-web",
+		server: {
+			allowNavigation: [...ALLOW_NAVIGATION_HOSTS],
+		},
+	};
+	if (platform === "android") {
+		return {
+			...base,
+			server: {
+				...base.server,
+				androidScheme: "https",
+			},
+			android: {
+				allowMixedContent: false,
+			},
+		};
+	}
+	return {
+		...base,
+		server: {
+			...base.server,
+			iosScheme: "capacitor",
+		},
+		ios: {
+			contentInset: "automatic",
+			scheme: "App",
+		},
+	};
+}
+
+export function patchAndroidManifestOAuth(xml) {
+	if (xml.includes(APP_ID)) return xml;
+	const intent = [
+		"            <intent-filter>",
+		'                <action android:name="android.intent.action.VIEW" />',
+		'                <category android:name="android.intent.category.DEFAULT" />',
+		'                <category android:name="android.intent.category.BROWSABLE" />',
+		`                <data android:scheme="${APP_ID}" android:host="auth" android:pathPrefix="/callback" />`,
+		"            </intent-filter>",
+		"        </activity>",
+	].join("\n");
+	return xml.replace("</activity>", intent);
+}
+
+function findBalancedArrayBlock(xml, searchFrom) {
+	const rest = xml.slice(searchFrom);
+	const wsMatch = /^\s*/.exec(rest);
+	const openStart = searchFrom + (wsMatch ? wsMatch[0].length : 0);
+	const afterWs = xml.slice(openStart);
+
+	const selfClosingMatch = /^<array\s*\/>/.exec(afterWs);
+	if (selfClosingMatch) {
+		const end = openStart + selfClosingMatch[0].length;
+		return {
+			selfClosing: true,
+			openStart,
+			openEnd: end,
+			closeStart: end,
+			closeEnd: end,
+		};
+	}
+
+	const openMatch = /^<array>/.exec(afterWs);
+	if (!openMatch) {
+		return null;
+	}
+
+	const openEnd = openStart + openMatch[0].length;
+	const tokenRe = /<array\s*\/>|<array>|<\/array>/g;
+	tokenRe.lastIndex = openEnd;
+	let depth = 1;
+	let token = tokenRe.exec(xml);
+	while (token !== null) {
+		const text = token[0];
+		if (text === "</array>") {
+			depth -= 1;
+			if (depth === 0) {
+				return {
+					selfClosing: false,
+					openStart,
+					openEnd,
+					closeStart: token.index,
+					closeEnd: token.index + text.length,
+				};
+			}
+		} else if (text === "<array>") {
+			depth += 1;
+		}
+		token = tokenRe.exec(xml);
+	}
+	return null;
+}
+
+function hasUrlSchemeInUrlTypes(urlTypesBody, scheme) {
+	const schemesKeyRe = /<key>\s*CFBundleURLSchemes\s*<\/key>/g;
+	let keyMatch = schemesKeyRe.exec(urlTypesBody);
+	while (keyMatch !== null) {
+		const arrayBlock = findBalancedArrayBlock(
+			urlTypesBody,
+			keyMatch.index + keyMatch[0].length,
+		);
+		if (arrayBlock && !arrayBlock.selfClosing) {
+			const schemesBody = urlTypesBody.slice(
+				arrayBlock.openEnd,
+				arrayBlock.closeStart,
+			);
+			const stringRe = /<string>([^<]*)<\/string>/g;
+			let strMatch = stringRe.exec(schemesBody);
+			while (strMatch !== null) {
+				if (strMatch[1].trim() === scheme) {
+					return true;
+				}
+				strMatch = stringRe.exec(schemesBody);
+			}
+		}
+		keyMatch = schemesKeyRe.exec(urlTypesBody);
+	}
+	return false;
+}
+
+export function patchIosInfoPlistOAuth(plistXml) {
+	const urlTypeEntry = [
+		"\t\t<dict>",
+		"\t\t\t<key>CFBundleURLName</key>",
+		`\t\t\t<string>${APP_ID}</string>`,
+		"\t\t\t<key>CFBundleURLSchemes</key>",
+		"\t\t\t<array>",
+		`\t\t\t\t<string>${APP_ID}</string>`,
+		"\t\t\t</array>",
+		"\t\t</dict>",
+	].join("\n");
+
+	const urlTypesKeyMatch = /<key>\s*CFBundleURLTypes\s*<\/key>/.exec(plistXml);
+	if (urlTypesKeyMatch) {
+		const arrayBlock = findBalancedArrayBlock(
+			plistXml,
+			urlTypesKeyMatch.index + urlTypesKeyMatch[0].length,
+		);
+		if (!arrayBlock) {
+			throw new Error(
+				"Invalid iOS Info.plist: CFBundleURLTypes must be followed by a balanced <array>",
+			);
+		}
+		if (arrayBlock.selfClosing) {
+			return (
+				plistXml.slice(0, arrayBlock.openStart) +
+				`<array>\n${urlTypeEntry}\n\t</array>` +
+				plistXml.slice(arrayBlock.closeEnd)
+			);
+		}
+		const urlTypesBody = plistXml.slice(
+			arrayBlock.openEnd,
+			arrayBlock.closeStart,
+		);
+		if (hasUrlSchemeInUrlTypes(urlTypesBody, APP_ID)) {
+			return plistXml;
+		}
+		const beforeClose = plistXml.slice(0, arrayBlock.closeStart);
+		const closeIndentMatch = /[ \t]*$/.exec(beforeClose);
+		const closeIndent = closeIndentMatch ? closeIndentMatch[0] : "";
+		const prefix = beforeClose.slice(0, beforeClose.length - closeIndent.length);
+		const leadingNewline =
+			prefix.length > 0 && !prefix.endsWith("\n") ? "\n" : "";
+		return (
+			prefix +
+			leadingNewline +
+			urlTypeEntry +
+			"\n" +
+			(closeIndent || "\t") +
+			plistXml.slice(arrayBlock.closeStart)
+		);
+	}
+
+	const urlTypesBlock = [
+		"\t<key>CFBundleURLTypes</key>",
+		"\t<array>",
+		urlTypeEntry,
+		"\t</array>",
+		"</dict>",
+	].join("\n");
+	const lastDictIndex = plistXml.lastIndexOf("</dict>");
+	if (lastDictIndex === -1) {
+		throw new Error("Invalid iOS Info.plist: missing closing </dict> tag");
+	}
+	const beforeLastDict = plistXml.slice(0, lastDictIndex);
+	const leadingNewline =
+		beforeLastDict.length > 0 && !beforeLastDict.endsWith("\n") ? "\n" : "";
+	return (
+		beforeLastDict +
+		leadingNewline +
+		urlTypesBlock +
+		plistXml.slice(lastDictIndex + "</dict>".length)
+	);
+}
+
+export function createCapacitorStagingPlan(options) {
+	const {
+		platform,
+		distDir,
+		stageDir,
+		releaseTag,
+		instance = "dev",
+	} = options ?? {};
+
+	if (!VALID_PLATFORMS.includes(platform)) {
+		throw new Error(
+			`Invalid --platform: expected one of ${VALID_PLATFORMS.join(", ")}`,
+		);
+	}
+	if (!VALID_INSTANCES.includes(instance)) {
+		throw new Error(
+			`Invalid --instance: expected one of ${VALID_INSTANCES.join(", ")}`,
+		);
+	}
+	if (typeof distDir !== "string" || distDir.trim().length === 0) {
+		throw new Error("Invalid --dist-dir: path is required");
+	}
+	if (typeof stageDir !== "string" || stageDir.trim().length === 0) {
+		throw new Error("Invalid --stage-dir: path is required");
+	}
+
+	const resolvedDistDir = resolve(distDir);
+	if (!existsSync(resolvedDistDir) || !statSync(resolvedDistDir).isDirectory()) {
+		throw new Error(`dist-dir does not exist or is not a directory: ${distDir}`);
+	}
+
+	const indexPath = join(resolvedDistDir, "index.html");
+	if (!existsSync(indexPath) || !statSync(indexPath).isFile()) {
+		throw new Error(`Missing required index.html in dist-dir`);
+	}
+
+	const manifestPath = join(resolvedDistDir, BUNDLE_MANIFEST_FILENAME);
+	if (!existsSync(manifestPath) || !statSync(manifestPath).isFile()) {
+		throw new Error(`Missing required ${BUNDLE_MANIFEST_FILENAME} in dist-dir`);
+	}
+
+	let rawManifest;
+	try {
+		rawManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+	} catch {
+		throw new Error(`Malformed JSON in ${BUNDLE_MANIFEST_FILENAME}`);
+	}
+	const manifest = validateStagedManifest(rawManifest);
+
+	const actualIndexSha256 = createHash("sha256")
+		.update(readFileSync(indexPath))
+		.digest("hex");
+	if (actualIndexSha256 !== manifest.indexSha256) {
+		throw new Error(
+			`index.html SHA-256 mismatch: expected ${manifest.indexSha256} from ${BUNDLE_MANIFEST_FILENAME}, got ${actualIndexSha256}`,
+		);
+	}
+
+	if (releaseTag !== undefined) {
+		const validatedTag = validateReleaseTag(releaseTag);
+		if (manifest.releaseTag !== validatedTag) {
+			throw new Error(
+				`Release tag mismatch: --release-tag "${validatedTag}" does not match bundle-manifest.json releaseTag "${manifest.releaseTag}"`,
+			);
+		}
+	}
+
+	const capacitorConfig = buildCapacitorConfigForPlatform(platform);
+	const resolvedStageDir = resolve(stageDir);
+
+	const platformDetails =
+		platform === "android"
+			? {
+					capacitorPackages: [
+						"@capacitor/core@6",
+						"@capacitor/cli@6",
+						"@capacitor/android@6",
+						"@capacitor/app@6",
+						"@capacitor/assets@3",
+					],
+					deepLink: {
+						scheme: APP_ID,
+						host: "auth",
+						pathPrefix: "/callback",
+						url: OAUTH_DEEP_LINK_URL,
+						manifestRelativePath: "android/app/src/main/AndroidManifest.xml",
+					},
+				}
+			: {
+					capacitorPackages: [
+						"@capacitor/core@6",
+						"@capacitor/cli@6",
+						"@capacitor/ios@6",
+						"@capacitor/app@6",
+						"@capacitor/assets@3",
+					],
+					deepLink: {
+						scheme: APP_ID,
+						url: OAUTH_DEEP_LINK_URL,
+						infoPlistRelativePath: "ios/App/App/Info.plist",
+						CFBundleURLSchemes: [APP_ID],
+					},
+				};
+
+	return {
+		platform,
+		instance,
+		releaseTag: manifest.releaseTag,
+		distDir: resolvedDistDir,
+		stageDir: resolvedStageDir,
+		manifest,
+		capacitorConfig,
+		...platformDetails,
+		preservesShellPackageJson: true,
+	};
+}
+
+export function stageCapacitorApp(options) {
+	const plan = createCapacitorStagingPlan(options);
+	if (options?.planOnly) {
+		return { applied: false, plan };
+	}
+
+	mkdirSync(plan.stageDir, { recursive: true });
+	cpSync(plan.distDir, join(plan.stageDir, "dist-web"), {
+		recursive: true,
+		force: true,
+	});
+	writeFileSync(
+		join(plan.stageDir, "capacitor.config.json"),
+		`${JSON.stringify(plan.capacitorConfig, null, 2)}\n`,
+		"utf8",
+	);
+
+	if (plan.platform === "android") {
+		const androidManifestPath = join(
+			plan.stageDir,
+			plan.deepLink.manifestRelativePath,
+		);
+		if (existsSync(androidManifestPath)) {
+			const updated = patchAndroidManifestOAuth(
+				readFileSync(androidManifestPath, "utf8"),
+			);
+			writeFileSync(androidManifestPath, updated, "utf8");
+		}
+	} else {
+		const iosPlistPath = join(
+			plan.stageDir,
+			plan.deepLink.infoPlistRelativePath,
+		);
+		if (existsSync(iosPlistPath)) {
+			const updated = patchIosInfoPlistOAuth(
+				readFileSync(iosPlistPath, "utf8"),
+			);
+			writeFileSync(iosPlistPath, updated, "utf8");
+		}
+	}
+
+	return { applied: true, plan };
+}
+
+export function parseCliArgs(argv) {
+	const parsed = { planOnly: false };
+	for (let i = 0; i < argv.length; i += 1) {
+		const arg = argv[i];
+		if (arg === "--plan-only") {
+			parsed.planOnly = true;
+			continue;
+		}
+		if (!arg.startsWith("--")) {
+			throw new Error(`Unexpected positional argument: ${arg}`);
+		}
+		const key = arg.slice(2);
+		const value = argv[i + 1];
+		if (value === undefined || value.startsWith("--")) {
+			throw new Error(`Missing value for option --${key}`);
+		}
+		i += 1;
+		switch (key) {
+			case "platform":
+				parsed.platform = value;
+				break;
+			case "dist-dir":
+				parsed.distDir = value;
+				break;
+			case "stage-dir":
+				parsed.stageDir = value;
+				break;
+			case "release-tag":
+				parsed.releaseTag = value;
+				break;
+			case "instance":
+				parsed.instance = value;
+				break;
+			default:
+				throw new Error(`Unknown option: --${key}`);
+		}
+	}
+	return parsed;
+}
+
+const isCliEntry =
+	typeof process.argv[1] === "string" &&
+	import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isCliEntry) {
+	try {
+		const options = parseCliArgs(process.argv.slice(2));
+		const result = stageCapacitorApp(options);
+		console.log(JSON.stringify(result, null, 2));
+	} catch (error) {
+		console.error(
+			`[stage-capacitor-app] ${error instanceof Error ? error.message : String(error)}`,
+		);
+		process.exit(1);
+	}
+}

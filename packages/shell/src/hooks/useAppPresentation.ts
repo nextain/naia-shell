@@ -1,3 +1,4 @@
+import { resolveDisplayTheme } from "../lib/display-theme";
 import { useEffect, useState } from "react";
 import { isNewCore } from "../lib/chat-service";
 import type { ThemeId } from "../lib/config";
@@ -24,12 +25,7 @@ export const PRESENTATION_VIDEO_EXTENSIONS = WEB_BACKGROUND_VIDEO_EXTS;
 export const PRESENTATION_IMAGE_EXTENSIONS = WEB_BACKGROUND_IMAGE_EXTS;
 
 export function applyTheme(theme: ThemeId) {
-	const resolved =
-		theme === "system"
-			? window.matchMedia("(prefers-color-scheme: dark)").matches
-				? "midnight"
-				: "espresso"
-			: theme;
+	const resolved = resolveDisplayTheme(theme);
 	document.documentElement.setAttribute("data-theme", resolved);
 }
 

@@ -5,15 +5,21 @@ import { type BridgeApprovalCoordinator, computeApprovalDigest } from "./approva
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { PairingStore } from "./pairing.js";
 import { MasterLeaseClientTracker, MasterLeaseExpiredError, MASTER_LEASE_RENEW_INTERVAL_MS } from "./master-lease.js";
+import { collectDirectUpgradeCandidates } from "./direct-upgrade-probe.js";
 import {
 	type BridgeIdentity,
+	type DirectCandidate,
 	generateBridgeIdentity,
 	hashPairingCode,
 	isSafeRpcPath,
+	MAX_P2P_SIGNALING_BYTES,
 	MAX_RELAY_FRAME_BYTES,
 	MAX_RPC_CHUNK_BYTES,
 	MAX_RPC_PAYLOAD_BYTES,
+	type P2pCandidatesFrame,
+	type P2pSignalingFrame,
 	type PairingCodeHashAlg,
+	parseP2pSignalingFrame,
 	parseRelayFrame,
 	type RelayFrame,
 	RELAY_PROTOCOL_VERSION,
@@ -23,6 +29,8 @@ import {
 	signBridgeChallenge,
 	splitIntoRpcChunks,
 	validateBridgeId,
+	validateP2pSessionId,
+	validateStunUrl,
 } from "./relay-protocol.js";
 import { rejectDisallowedRequestFields, validateWorkspaceCwd } from "./security.js";
 
@@ -248,7 +256,11 @@ export type RelayRpcHandler = (
 export interface RelayBridgeClientOptions {
 	accountId?: string;
 	lastEpoch?: number;
-	role?: "master" | "standby";
+	role?: "master" | "standby" | "auto";
+	deviceName?: string;
+	platform?: string;
+	localUrls?: string[];
+	autoStandbyOnConflict?: boolean;
 	takeover?: boolean;
 	takeoverProof?: string;
 	heartbeatIntervalMs?: number;
@@ -267,6 +279,9 @@ export interface RelayBridgeClientOptions {
 	pairingCode?: string;
 	pairingCodeHash?: string;
 	localBaseUrl?: string;
+	localPort?: number;
+	directCandidatesProvider?: () => DirectCandidate[];
+	onP2pSignal?: (frame: P2pSignalingFrame) => void | Promise<void>;
 	rpcHandler?: RelayRpcHandler;
 	maxRpcPayloadBytes?: number;
 	validateEndpoint?: EndpointValidatorFn;
@@ -284,6 +299,8 @@ export interface RelayBridgeClientHandle {
 	readonly ready: Promise<{ bridgeId: string; sessionId: string }>;
 	isConnected: () => boolean;
 	updatePairingCode: (pairingCode: string) => void;
+	sendP2pSignal: (frame: P2pSignalingFrame) => boolean;
+	publishDirectCandidates: (sessionId: string, stunUrls?: string[]) => boolean;
 	getState: () => RelayClientState;
 	setLocalBaseUrl: (url: string) => void;
 	reconnectNow: () => void;
@@ -427,12 +444,13 @@ export function createRelayBridgeClient(
 	let leaseTimer: ReturnType<typeof setInterval> | null = null;
 	let lastKnownEpoch = options.lastEpoch ?? 0;
 	let fencedFromMaster = false;
+	let currentRole: "master" | "standby" = options.role === "standby" ? "standby" : "master";
 	let leaseSequence = 0;
 	let registrationTime: { mono: number; wall: number; seq: number } | undefined;
 	let trackerClockOverride: { mono: number; wall: number } | undefined;
 	const mono = options.nowMonoMs ?? (() => performance.now());
 	const wall = options.nowWallMs ?? Date.now;
-	const tracker = options.accountId === undefined ? null : new MasterLeaseClientTracker({ role: options.role ?? "master", accountId: options.accountId, onFenced: (reason) => { stopLeaseTimer(); for (const ctrl of activeRpcAborts.values()) ctrl.abort(); options.executionManager.abortAll(); options.onFenced?.(reason); }, nowMonoMs: () => trackerClockOverride?.mono ?? mono(), nowWallMs: () => trackerClockOverride?.wall ?? wall() });
+	const tracker = options.accountId === undefined ? null : new MasterLeaseClientTracker({ role: currentRole, accountId: options.accountId, onFenced: (reason) => { stopLeaseTimer(); for (const ctrl of activeRpcAborts.values()) ctrl.abort(); options.executionManager.abortAll(); options.onFenced?.(reason); }, nowMonoMs: () => trackerClockOverride?.mono ?? mono(), nowWallMs: () => trackerClockOverride?.wall ?? wall() });
 	function stopLeaseTimer(): void { if (leaseTimer !== null) clearInterval(leaseTimer); leaseTimer = null; }
 
 	const pendingChunkedRpc = new Map<string, RpcRequestFrame>();
@@ -469,6 +487,100 @@ export function createRelayBridgeClient(
 	function sendFrame(frame: RelayFrame): void {
 		if (!ws || ws.readyState !== WebSocket.OPEN) return;
 		ws.send(JSON.stringify(frame));
+	}
+
+	function resolveDirectCandidates(): DirectCandidate[] {
+		if (options.directCandidatesProvider) {
+			return options.directCandidatesProvider();
+		}
+		if (options.localPort !== undefined) {
+			return collectDirectUpgradeCandidates({ port: options.localPort });
+		}
+		if (localBaseUrl) {
+			try {
+				const parsed = new URL(localBaseUrl);
+				const scheme = parsed.protocol === "https:" ? "https" : "http";
+				const port = parsed.port
+					? Number(parsed.port)
+					: scheme === "https"
+						? 443
+						: 80;
+				if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+					return collectDirectUpgradeCandidates({ port, scheme });
+				}
+			} catch {
+				// ignore invalid localBaseUrl
+			}
+		}
+		return [];
+	}
+
+	function sendP2pSignal(frame: P2pSignalingFrame): boolean {
+		if (closed || !connected || !ws || ws.readyState !== WebSocket.OPEN) {
+			return false;
+		}
+		if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+			return false;
+		}
+		let serialized: string;
+		try {
+			serialized = JSON.stringify(frame);
+		} catch {
+			return false;
+		}
+		if (Buffer.byteLength(serialized, "utf8") > MAX_P2P_SIGNALING_BYTES) {
+			return false;
+		}
+		const parsed = parseP2pSignalingFrame(serialized, MAX_P2P_SIGNALING_BYTES);
+		if (!parsed.ok) {
+			return false;
+		}
+		const normalizedJson = JSON.stringify(parsed.frame);
+		if (Buffer.byteLength(normalizedJson, "utf8") > MAX_P2P_SIGNALING_BYTES) {
+			return false;
+		}
+		try {
+			ws.send(normalizedJson);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	function publishDirectCandidates(
+		sessionId: string,
+		stunUrls?: string[],
+	): boolean {
+		if (closed || !connected || !ws || ws.readyState !== WebSocket.OPEN) {
+			return false;
+		}
+		if (!validateP2pSessionId(sessionId)) {
+			return false;
+		}
+		if (
+			stunUrls !== undefined &&
+			(!Array.isArray(stunUrls) || !stunUrls.every((u) => validateStunUrl(u)))
+		) {
+			return false;
+		}
+		let candidates: DirectCandidate[];
+		try {
+			candidates = resolveDirectCandidates();
+		} catch {
+			return false;
+		}
+		const masterEpoch = Math.max(0, tracker?.masterEpoch ?? lastKnownEpoch);
+		const frame: P2pCandidatesFrame = {
+			type: "p2p_candidates",
+			sessionId,
+			bridgeId,
+			publicKey: identity.publicKey,
+			alg: identity.alg,
+			masterEpoch,
+			candidates,
+			...(stunUrls !== undefined ? { stunUrls } : {}),
+		};
+		return sendP2pSignal(frame);
 	}
 
 	function stopHeartbeat(): void {
@@ -594,7 +706,7 @@ export function createRelayBridgeClient(
 		bodyBuf?: Buffer,
 	): Promise<void> {
 		if (tracker && !isPublicRpcPath(frame.path)) {
-			if ((options.role ?? "master") === "standby") { sendRpcResponsePayload(frame.requestId, 409, undefined, { error: "standby_bridge_read_only", message: "Standby bridge cannot execute mutating RPC" }, "json"); return; }
+			if (currentRole === "standby") { sendRpcResponsePayload(frame.requestId, 409, undefined, { error: "standby_bridge_read_only", message: "Standby bridge cannot execute mutating RPC" }, "json"); return; }
 			try { tracker.assertActiveMasterLease(); } catch { sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "master_lease_expired", retryable: true, message: "Master lease expired or fenced" }, "json"); return; }
 		}
 		const controller = new AbortController();
@@ -687,30 +799,99 @@ export function createRelayBridgeClient(
 					pairingCodeHash,
 					...(pairingCodeHashAlg !== undefined ? { pairingCodeHashAlg } : {}),
 					protocolVersion: RELAY_PROTOCOL_VERSION,
-					...(tracker ? { accountId: options.accountId, role: options.role ?? "master", takeover: options.takeover, takeoverProof: options.takeoverProof, heartbeatSeq: registrationTime?.seq, ...(lastKnownEpoch > 0 ? { lastEpoch: lastKnownEpoch } : {}) } : {}),
+					...(tracker
+						? {
+								accountId: options.accountId,
+								role: options.role ?? "master",
+								takeover: options.takeover,
+								takeoverProof: options.takeoverProof,
+								heartbeatSeq: registrationTime?.seq,
+								...(lastKnownEpoch > 0 ? { lastEpoch: lastKnownEpoch } : {}),
+								...(options.deviceName !== undefined ? { deviceName: options.deviceName } : {}),
+								...(options.platform !== undefined ? { platform: options.platform } : {}),
+								...(options.localUrls !== undefined ? { localUrls: options.localUrls } : {}),
+								...(options.autoStandbyOnConflict !== undefined
+									? { autoStandbyOnConflict: options.autoStandbyOnConflict }
+									: {}),
+							}
+						: {}),
 				});
 				break;
 			}
 
 			case "bridge_registered": {
+				if (frame.masterEpoch !== undefined && !tracker) {
+					lastKnownEpoch = frame.masterEpoch;
+				}
 				if (tracker) {
+					const previousEpoch = lastKnownEpoch;
 					if (frame.masterEpoch !== undefined) lastKnownEpoch = frame.masterEpoch;
 					stopLeaseTimer();
-					if (frame.role === "standby") { tracker.masterEpoch = frame.masterEpoch ?? 0; tracker.state = "standby"; }
-					else if (frame.role === "master" && frame.masterEpoch !== undefined && frame.leaseTtlMs !== undefined && frame.serverRemainingMs !== undefined && registrationTime && frame.heartbeatSeq === registrationTime.seq) {
-						trackerClockOverride = registrationTime;
-						try { tracker.beginHeartbeat(frame.masterEpoch, registrationTime.seq); } finally { trackerClockOverride = undefined; }
-						tracker.handleAck({ heartbeatSeq: registrationTime.seq, masterEpoch: frame.masterEpoch, leaseTtlMs: frame.leaseTtlMs, serverRemainingMs: frame.serverRemainingMs });
-						const interval = options.heartbeatIntervalMs ?? MASTER_LEASE_RENEW_INTERVAL_MS;
-						if (interval > 0 && tracker.state === "active_master") {
-							leaseTimer = setInterval(() => {
-								try { tracker.assertActiveMasterLease(); } catch { stopLeaseTimer(); return; }
-								const heartbeatSeq = tracker.beginHeartbeat(tracker.masterEpoch, leaseSequence++);
-								sendFrame({ type: "master_heartbeat", accountId: options.accountId!, bridgeId, heartbeatSeq, masterEpoch: tracker.masterEpoch });
-							}, interval);
-							leaseTimer.unref?.();
+					if (frame.role === "standby") {
+						currentRole = "standby";
+						tracker.setRole("standby");
+						tracker.masterEpoch = frame.masterEpoch ?? 0;
+						tracker.state = "standby";
+					} else if (
+						frame.role === "master" &&
+						frame.masterEpoch !== undefined &&
+						frame.leaseTtlMs !== undefined &&
+						frame.serverRemainingMs !== undefined
+					) {
+						const matchesInitialReg =
+							!connected &&
+							Boolean(registrationTime && frame.heartbeatSeq === registrationTime.seq);
+						const isMidSessionPromotion =
+							connected &&
+							(currentRole === "standby" || frame.masterEpoch > previousEpoch);
+						if (matchesInitialReg || isMidSessionPromotion) {
+							const initialRegTime = matchesInitialReg ? registrationTime : undefined;
+							currentRole = "master";
+							fencedFromMaster = false;
+							tracker.setRole("master");
+							const ackSeq = matchesInitialReg
+								? initialRegTime!.seq
+								: leaseSequence++;
+							if (matchesInitialReg) {
+								trackerClockOverride = initialRegTime;
+							}
+							try {
+								tracker.beginHeartbeat(frame.masterEpoch, ackSeq);
+							} finally {
+								trackerClockOverride = undefined;
+							}
+							tracker.handleAck({
+								heartbeatSeq: ackSeq,
+								masterEpoch: frame.masterEpoch,
+								leaseTtlMs: frame.leaseTtlMs,
+								serverRemainingMs: frame.serverRemainingMs,
+							});
+							const interval = options.heartbeatIntervalMs ?? MASTER_LEASE_RENEW_INTERVAL_MS;
+							if (interval > 0 && tracker.state === "active_master") {
+								leaseTimer = setInterval(() => {
+									try {
+										tracker.assertActiveMasterLease();
+									} catch {
+										stopLeaseTimer();
+										return;
+									}
+									const heartbeatSeq = tracker.beginHeartbeat(
+										tracker.masterEpoch,
+										leaseSequence++,
+									);
+									sendFrame({
+										type: "master_heartbeat",
+										accountId: options.accountId!,
+										bridgeId,
+										heartbeatSeq,
+										masterEpoch: tracker.masterEpoch,
+									});
+								}, interval);
+								leaseTimer.unref?.();
+							}
 						}
 					}
+					registrationTime = undefined;
 				}
 				connected = true;
 				reconnectAttempt = 0;
@@ -720,14 +901,14 @@ export function createRelayBridgeClient(
 			}
 			case "heartbeat_ack": if (tracker?.state === "active_master") { try { tracker.assertActiveMasterLease(); tracker.handleAck(frame); } catch { stopLeaseTimer(); } } break;
 			case "master_fenced":
-				if (tracker && (options.role ?? "master") === "master") fencedFromMaster = true;
+				if (tracker && currentRole === "master") fencedFromMaster = true;
 				stopLeaseTimer();
 				lastKnownEpoch = Math.max(lastKnownEpoch, frame.currentEpoch);
 				tracker?.handleServerFenced(frame.currentEpoch, frame.reason);
 				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
 				break;
 			case "master_changed":
-				if (tracker && options.role === "standby" && frame.accountId === options.accountId && frame.masterEpoch > tracker.masterEpoch) { tracker.masterEpoch = frame.masterEpoch; lastKnownEpoch = Math.max(lastKnownEpoch, frame.masterEpoch); }
+				if (tracker && currentRole === "standby" && frame.accountId === options.accountId && frame.masterEpoch > tracker.masterEpoch) { tracker.masterEpoch = frame.masterEpoch; lastKnownEpoch = Math.max(lastKnownEpoch, frame.masterEpoch); }
 				break;
 			case "master_release_ack": break;
 
@@ -770,7 +951,7 @@ export function createRelayBridgeClient(
 
 			case "rpc_request": {
 				if (tracker && !isPublicRpcPath(frame.path)) {
-					if ((options.role ?? "master") === "standby") { sendRpcResponsePayload(frame.requestId, 409, undefined, { error: "standby_bridge_read_only", message: "Standby bridge cannot execute mutating RPC" }, "json"); return; }
+					if (currentRole === "standby") { sendRpcResponsePayload(frame.requestId, 409, undefined, { error: "standby_bridge_read_only", message: "Standby bridge cannot execute mutating RPC" }, "json"); return; }
 					try { tracker.assertActiveMasterLease(); } catch (err) {
 						if (!(err instanceof MasterLeaseExpiredError)) throw err;
 						sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "master_lease_expired", retryable: true, message: "Master lease expired or fenced" }, "json"); return;
@@ -873,7 +1054,7 @@ export function createRelayBridgeClient(
 
 			case "chat_stream_request": {
 				if (tracker) {
-					if ((options.role ?? "master") === "standby") { sendFrame({ type: "chat_error", requestId: frame.requestId, code: "standby_bridge_read_only", message: "Standby bridge cannot execute chat turns" }); return; }
+					if (currentRole === "standby") { sendFrame({ type: "chat_error", requestId: frame.requestId, code: "standby_bridge_read_only", message: "Standby bridge cannot execute chat turns" }); return; }
 					try { tracker.assertActiveMasterLease(); } catch (err) { if (!(err instanceof MasterLeaseExpiredError)) throw err; sendFrame({ type: "chat_error", requestId: frame.requestId, code: "master_lease_expired", message: "Master lease expired or fenced" }); return; }
 				}
 				if (draining) {
@@ -1175,6 +1356,25 @@ export function createRelayBridgeClient(
 				break;
 			}
 
+			case "p2p_candidates":
+			case "p2p_offer":
+			case "p2p_answer":
+			case "p2p_ice_candidate":
+			case "p2p_close": {
+				const sigParsed = parseP2pSignalingFrame(raw, MAX_P2P_SIGNALING_BYTES);
+				if (!sigParsed.ok) {
+					return;
+				}
+				if (options.onP2pSignal) {
+					try {
+						await options.onP2pSignal(sigParsed.frame);
+					} catch {
+						// Catch sync/async errors from signaling callback so WS loop never crashes
+					}
+				}
+				break;
+			}
+
 			default:
 				break;
 		}
@@ -1207,6 +1407,7 @@ export function createRelayBridgeClient(
 			stopLeaseTimer();
 			if (tracker?.state === "active_master") tracker.handleServerFenced(tracker.masterEpoch, "relay_disconnected");
 			connected = false;
+			registrationTime = undefined;
 			pendingChunkedRpc.clear();
 			rpcReassembler.clear();
 			for (const ctrl of activeRpcAborts.values()) {
@@ -1260,6 +1461,7 @@ export function createRelayBridgeClient(
 			if (previous) {
 				ws = null;
 				connected = false;
+				registrationTime = undefined;
 				stopHeartbeat();
 				stopLeaseTimer();
 				if (tracker?.state === "active_master") tracker.handleServerFenced(tracker.masterEpoch, "relay_disconnected");
@@ -1282,6 +1484,8 @@ export function createRelayBridgeClient(
 				});
 			}
 		},
+		sendP2pSignal,
+		publishDirectCandidates,
 		close: async (closeOptions) => {
 			if (closed) return;
 			stopLeaseTimer();

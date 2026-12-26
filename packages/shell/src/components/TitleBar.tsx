@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ShellIcon } from "./ShellIcon";
 import { t } from "../lib/i18n";
 import {
 	formatPrimaryShortcut,
@@ -83,7 +84,7 @@ export function TitleBar({
 			onClick={() => appWindow.minimize()}
 			title={t("hardkoG1a.titleBar.minimize")}
 		>
-			&#8211;
+			<ShellIcon name="minus" size={14} />
 		</button>
 	);
 
@@ -106,7 +107,7 @@ export function TitleBar({
 			}}
 			title={t("hardkoG1a.titleBar.maximize")}
 		>
-			&#9633;
+			<ShellIcon name="apps" size={12} />
 		</button>
 	);
 
@@ -123,7 +124,7 @@ export function TitleBar({
 			onClick={() => appWindow.close()}
 			title={t("hardkoG1a.close")}
 		>
-			&#10005;
+			<ShellIcon name="close" size={14} />
 		</button>
 	);
 

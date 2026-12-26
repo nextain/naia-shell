@@ -1,5 +1,20 @@
 export const VALID_ID_RE = /^[a-z0-9]+(?:\.[a-z0-9-]+)+$/i;
 
+export const ATLAS_APP_ID = "land.naia.llm-atlas";
+
+/**
+ * Apps that MUST be delivered exclusively through the paid app store gateway
+ * (never staged in static `hosted-apps/`, never granted via free admin registry
+ * fallback, and never run without verified active entitlement + signed bytes).
+ */
+export const PAID_STORE_ONLY_APP_IDS: ReadonlySet<string> = new Set([
+	ATLAS_APP_ID,
+]);
+
+export function isPaidStoreOnlyApp(appId: string): boolean {
+	return PAID_STORE_ONLY_APP_IDS.has(appId);
+}
+
 export const STAGE1_SHORT_SLUG_TO_ID: ReadonlyMap<string, string> = new Map([
 	["naia-charcard", "land.naia.charcard"],
 	["naia-slides", "land.naia.slides"],

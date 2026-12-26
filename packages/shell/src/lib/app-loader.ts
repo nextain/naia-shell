@@ -3,6 +3,7 @@ import { createGenericInstalledApp } from "../apps/generic-installed/GenericInst
 import { useAppStore } from "../stores/app";
 import { appRegistry } from "./app-registry";
 import type { AppDataUseSpec, AppSkillSpec, NaiaTool } from "./app-registry";
+import { isPaidStoreOnlyApp } from "./app-catalog-ids";
 import { getPlatformAppStoreAdapter } from "./app-store-adapter";
 import { hasStoreEntitlement } from "./app-store-client";
 import { Logger } from "./logger";
@@ -49,6 +50,8 @@ export interface InstalledAppManifest {
 	store_signature_issued_at_ms?: number;
 	/** Absolute path to index.html if present */
 	htmlEntry?: string;
+	/** Paid store-only app loaded strictly from authenticated gateway artifact bytes. */
+	paidArtifactOnly?: boolean;
 	/**
 	 * Keep the app mounted across app switches (default true). An app may set
 	 * false in its manifest to be unmounted when it loses focus (e.g. a purely
@@ -151,9 +154,12 @@ async function recheckStoreEntitlement(
 	cacheTtlMs = ENTITLEMENT_CACHE_MS,
 ): Promise<boolean> {
 	if (manifest.store_signature_verified !== true) return false;
-	const cached = entitlementCache.get(manifest.id);
-	if (cached && Date.now() - cached.checkedAt < cacheTtlMs) {
-		return cached.value;
+	const paidStoreOnly = isPaidStoreOnlyApp(manifest.id);
+	if (!paidStoreOnly) {
+		const cached = entitlementCache.get(manifest.id);
+		if (cached && Date.now() - cached.checkedAt < cacheTtlMs) {
+			return cached.value;
+		}
 	}
 	let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 	try {
@@ -167,7 +173,7 @@ async function recheckStoreEntitlement(
 			hasStoreEntitlement(manifest.id),
 			timeout,
 		]);
-		if (entitled) {
+		if (entitled && !paidStoreOnly) {
 			entitlementCache.set(manifest.id, { value: true, checkedAt: Date.now() });
 		} else {
 			entitlementCache.delete(manifest.id);
@@ -179,6 +185,15 @@ async function recheckStoreEntitlement(
 		}
 		return entitled;
 	} catch (err) {
+		if (paidStoreOnly) {
+			entitlementCache.delete(manifest.id);
+			Logger.warn(
+				"AppLoader",
+				"Paid store-only entitlement unavailable; failing closed without grace",
+				{ appId: manifest.id, error: String(err) },
+			);
+			return false;
+		}
 		const lastGrantedAt = await loadLastEntitlementSuccess(manifest.id);
 		const graceStartedAt = lastGrantedAt;
 		const graceAge =
@@ -270,7 +285,26 @@ export async function loadInstalledApps(): Promise<void> {
 	// the registry after the newer request has started.
 	if (loadGeneration !== installedAppsLoadGeneration) return;
 	installedManifestSignature = JSON.stringify(manifests);
-	const listedIds = new Set(manifests.map((manifest) => manifest.id));
+	// Suppress unverified paid store-only declarations in web mode BEFORE
+	// entitlement checks, signature timestamp recording, and tool ownership passes.
+	const normalizedManifests = isWebMode()
+		? manifests.map((manifest) =>
+				manifest.paidArtifactOnly === true || isPaidStoreOnlyApp(manifest.id)
+					? {
+							...manifest,
+							paidArtifactOnly: true,
+							store_signature_verified: false,
+							tools: [],
+							skills: [],
+							host_permissions: undefined,
+							hostPermissions: undefined,
+							optional_permissions: undefined,
+							optionalPermissions: undefined,
+						}
+					: manifest,
+			)
+		: manifests;
+	const listedIds = new Set(normalizedManifests.map((manifest) => manifest.id));
 	for (const appId of entitlementCache.keys()) {
 		if (!listedIds.has(appId)) entitlementCache.delete(appId);
 	}
@@ -281,7 +315,7 @@ export async function loadInstalledApps(): Promise<void> {
 		if (!listedIds.has(appId)) executionEntitlementCheckedAt.delete(appId);
 	}
 	const entitlementResults = await Promise.all(
-		manifests.map(
+		normalizedManifests.map(
 			async (manifest) =>
 				[manifest.id, await recheckStoreEntitlement(manifest)] as const,
 		),
@@ -289,7 +323,7 @@ export async function loadInstalledApps(): Promise<void> {
 	if (loadGeneration !== installedAppsLoadGeneration) return;
 	const entitledById = new Map(entitlementResults);
 	const revokedToolsById = new Map<string, string[]>();
-	for (const manifest of manifests) {
+	for (const manifest of normalizedManifests) {
 		if (
 			manifest.store_signature_verified === true &&
 			!entitledById.get(manifest.id)
@@ -308,11 +342,11 @@ export async function loadInstalledApps(): Promise<void> {
 		}
 	}
 
-	Logger.info("AppLoader", `Found ${manifests.length} installed app(s)`);
+	Logger.info("AppLoader", `Found ${normalizedManifests.length} installed app(s)`);
 	const builtInToolNames = SHELL_RESERVED_TOOL_NAMES;
 	const legacyAppToolNames = new Set<string>(LEGACY_APP_TOOL_KEEP_LIST);
 	const declaredToolOwners = new Map<string, string[]>();
-	for (const manifest of manifests) {
+	for (const manifest of normalizedManifests) {
 		if (manifest.store_signature_verified !== true) continue;
 		for (const tool of manifest.tools ?? []) {
 			const owners = declaredToolOwners.get(tool.name) ?? [];
@@ -326,7 +360,7 @@ export async function loadInstalledApps(): Promise<void> {
 	// htmlEntry. Drop only installed descriptors whose current manifest is gone
 	// or points at a different root; built-ins and live unchanged apps remain.
 	const currentById = new Map(
-		manifests.map((manifest) => [manifest.id, manifest]),
+		normalizedManifests.map((manifest) => [manifest.id, manifest]),
 	);
 	for (const registered of appRegistry.list()) {
 		if (registered.source !== "installed") continue;
@@ -343,7 +377,9 @@ export async function loadInstalledApps(): Promise<void> {
 		}
 	}
 
-	for (const manifest of manifests) {
+	for (const manifest of normalizedManifests) {
+		const paidArtifactOnly =
+			manifest.paidArtifactOnly === true || isPaidStoreOnlyApp(manifest.id);
 		const manifestVersion =
 			manifest.manifest_version ?? manifest.manifestVersion;
 		const profile: "legacy" | "v2" =
@@ -353,8 +389,11 @@ export async function loadInstalledApps(): Promise<void> {
 		const optionalPermissions =
 			manifest.optional_permissions ?? manifest.optionalPermissions;
 		const dataUse = manifest.data_use ?? manifest.dataUse;
-		const storeSignatureVerified = manifest.store_signature_verified === true;
-		let appTools = manifest.tools;
+		const storeSignatureVerified =
+			isWebMode() && paidArtifactOnly
+				? false
+				: manifest.store_signature_verified === true;
+		let appTools = isWebMode() && paidArtifactOnly ? [] : manifest.tools;
 		if (
 			!storeSignatureVerified &&
 			appTools?.some((tool) => legacyAppToolNames.has(tool.name))
@@ -426,6 +465,7 @@ export async function loadInstalledApps(): Promise<void> {
 			Logger.debug("AppLoader", `Refreshing installed app: ${manifest.id}`);
 		}
 
+		const effectiveKeepAlive = paidArtifactOnly ? false : (manifest.keepAlive ?? true);
 		appRegistry.register({
 			id: manifest.id,
 			name: manifest.name,
@@ -434,7 +474,8 @@ export async function loadInstalledApps(): Promise<void> {
 			thumbnailUrl: manifest.thumbnailUrl,
 			icon: manifest.icon,
 			iconSvg: manifest.iconSvg,
-			htmlEntry: manifest.htmlEntry,
+			htmlEntry: paidArtifactOnly ? undefined : manifest.htmlEntry,
+			paidArtifactOnly,
 			manifestVersion,
 			profile,
 			context: manifest.context,
@@ -457,10 +498,17 @@ export async function loadInstalledApps(): Promise<void> {
 			// state: unmounting the slot destroys the iframe and loses it. Hidden
 			// keepAlive slots use opacity:0, not unmount, so the iframe survives a
 			// round-trip to another app and back. An app may opt out with
-			// keepAlive:false in its manifest.
-			keepAlive: manifest.keepAlive ?? true,
-			deferMountUntilActive: (manifest.keepAlive ?? true) ? true : undefined,
-			center: createGenericInstalledApp(manifest.htmlEntry, appTools, manifest.id, manifest.permissions ?? []),
+			// keepAlive:false in its manifest. Paid store-only apps always disable
+			// keepAlive so every open/restore re-verifies entitlement and bytes.
+			keepAlive: effectiveKeepAlive,
+			deferMountUntilActive: effectiveKeepAlive ? true : undefined,
+			center: createGenericInstalledApp(
+				paidArtifactOnly ? undefined : manifest.htmlEntry,
+				appTools,
+				manifest.id,
+				manifest.permissions ?? [],
+				{ paidArtifactOnly },
+			),
 		});
 
 		Logger.info("AppLoader", `Registered installed app: ${manifest.id}`);

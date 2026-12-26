@@ -81,13 +81,21 @@ function stagePackagePayload({ sourceDir, targetDir, repoRoot, label, skipBuild 
 		cpSync(pkgJsonPath, resolve(targetDir, "package.json"));
 	}
 
-	// Ensure bin/ and gitignored dist/ are always present in the staged payload.
+	// Ensure bin/, gitignored dist/, and optional ui/ are always present in the staged payload.
 	cpSync(resolve(sourceDir, "bin"), resolve(targetDir, "bin"), {
 		recursive: true,
 	});
 	cpSync(resolve(sourceDir, "dist"), resolve(targetDir, "dist"), {
 		recursive: true,
 	});
+	const uiSourceDir = resolve(sourceDir, "ui");
+	if (existsSync(uiSourceDir)) {
+		cpSync(uiSourceDir, resolve(targetDir, "ui"), {
+			recursive: true,
+		});
+	}
+
+	return manifest;
 }
 
 /**
@@ -102,11 +110,29 @@ export function stageNaiaBridge({
 	skipBuild = false,
 } = {}) {
 	const resolvedMcpSourceDir = mcpSourceDir ?? resolve(repoRoot, "packages/naia-mcp");
+	if (!existsSync(resolvedMcpSourceDir)) {
+		throw new Error(
+			`[stage-naia-bridge] @nextain/naia-mcp package 없음: ${resolvedMcpSourceDir}`,
+		);
+	}
+	if (!existsSync(resolve(resolvedMcpSourceDir, "package.json"))) {
+		throw new Error(
+			`[stage-naia-bridge] @nextain/naia-mcp package.json 없음: ${resolve(resolvedMcpSourceDir, "package.json")}`,
+		);
+	}
+
 	if (existsSync(stageDir)) {
 		rmSync(stageDir, { recursive: true, force: true });
 	}
 
-	stagePackagePayload({
+	// Build @nextain/naia-mcp FIRST so @nextain/naia-bridge type-checks and deploys
+	// with up-to-date declarations and dist/ output on clean CI runners.
+	if (!skipBuild) {
+		console.log("[stage-naia-bridge] ① build @nextain/naia-mcp");
+		runProjectPnpm(["run", "build"], resolvedMcpSourceDir);
+	}
+
+	const bridgeManifest = stagePackagePayload({
 		sourceDir,
 		targetDir: stageDir,
 		repoRoot,
@@ -114,13 +140,50 @@ export function stageNaiaBridge({
 		skipBuild,
 	});
 
+	if (bridgeManifest.dependencies?.["@nextain/naia-mcp"]) {
+		const stagedMcpDepDir = resolve(stageDir, "node_modules/@nextain/naia-mcp");
+		const stagedMcpDepEntry = resolve(stagedMcpDepDir, "dist/index.js");
+		if (
+			!existsSync(stagedMcpDepEntry) &&
+			existsSync(resolve(resolvedMcpSourceDir, "dist"))
+		) {
+			mkdirSync(stagedMcpDepDir, { recursive: true });
+			if (!existsSync(resolve(stagedMcpDepDir, "package.json"))) {
+				cpSync(
+					resolve(resolvedMcpSourceDir, "package.json"),
+					resolve(stagedMcpDepDir, "package.json"),
+				);
+			}
+			if (
+				!existsSync(resolve(stagedMcpDepDir, "bin")) &&
+				existsSync(resolve(resolvedMcpSourceDir, "bin"))
+			) {
+				cpSync(
+					resolve(resolvedMcpSourceDir, "bin"),
+					resolve(stagedMcpDepDir, "bin"),
+					{ recursive: true },
+				);
+			}
+			cpSync(
+				resolve(resolvedMcpSourceDir, "dist"),
+				resolve(stagedMcpDepDir, "dist"),
+				{ recursive: true },
+			);
+		}
+		if (!existsSync(stagedMcpDepEntry)) {
+			throw new Error(
+				"[stage-naia-bridge] 스테이징 검증 실패 — 누락: node_modules/@nextain/naia-mcp/dist/index.js",
+			);
+		}
+	}
+
 	const mcpStageDir = resolve(stageDir, "naia-mcp");
 	stagePackagePayload({
 		sourceDir: resolvedMcpSourceDir,
 		targetDir: mcpStageDir,
 		repoRoot,
 		label: "@nextain/naia-mcp",
-		skipBuild,
+		skipBuild: true,
 	});
 
 	for (const relPath of REQUIRED_STAGED_FILES) {
@@ -131,8 +194,37 @@ export function stageNaiaBridge({
 		}
 	}
 
+	if (
+		existsSync(resolve(sourceDir, "ui/index.html")) &&
+		!existsSync(resolve(stageDir, "ui/index.html"))
+	) {
+		throw new Error(
+			"[stage-naia-bridge] 스테이징 검증 실패 — 누락: ui/index.html",
+		);
+	}
+
 	console.log(`[stage-naia-bridge] ✅ 스테이징 완료: ${stageDir}`);
 	return { stageDir, mcpStageDir, requiredFiles: [...REQUIRED_STAGED_FILES] };
+}
+
+function parseCliArgs(argv) {
+	const opts = {};
+	for (let i = 0; i < argv.length; i += 1) {
+		const arg = argv[i];
+		if (arg === "--stage" || arg === "--stage-dir") {
+			const next = argv[i + 1];
+			if (!next) {
+				throw new Error(`[stage-naia-bridge] ${arg} requires a path`);
+			}
+			opts.stageDir = resolve(next);
+			i += 1;
+		} else if (arg === "--skip-build") {
+			opts.skipBuild = true;
+		} else {
+			throw new Error(`[stage-naia-bridge] unknown argument: ${arg}`);
+		}
+	}
+	return opts;
 }
 
 function safeRealpath(p) {
@@ -148,7 +240,7 @@ const invoked = process.argv[1]
 	: "";
 if (invoked === import.meta.url) {
 	try {
-		stageNaiaBridge();
+		stageNaiaBridge(parseCliArgs(process.argv.slice(2)));
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : error);
 		process.exit(1);

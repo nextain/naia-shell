@@ -28,7 +28,7 @@ import {
 	listWorkspaceKbSources,
 } from "../lib/web-runtime/web-kb-bridge";
 import { KnowledgeGraphOverlay } from "./KnowledgeGraphOverlay";
-import { scaledFontSize } from "../lib/ui-font-scale";
+import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
 
 function formatKbBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
@@ -553,7 +553,7 @@ export function KnowledgeSettingsTab() {
 								const active = selectedManuscript?.name === item.name;
 								return (
 									<li key={item.name} style={{ marginBottom: "4px" }}>
-										<button
+										<button data-track-id="web.knowledge-settings-tab.choose-source"
 											type="button"
 											data-testid={`kiosk-knowledge-item-${item.name}`}
 											aria-pressed={active}
@@ -571,7 +571,7 @@ export function KnowledgeSettingsTab() {
 													: "transparent",
 												color: "var(--text-primary, #eee)",
 												cursor: "pointer",
-												fontSize: "11.5px",
+												fontSize: controlFontSize(15),
 												lineHeight: 1.35,
 											}}
 										>
@@ -580,7 +580,7 @@ export function KnowledgeSettingsTab() {
 											</div>
 											<div
 												style={{
-													fontSize: "10.5px",
+													fontSize: scaledFontSize(15),
 													opacity: 0.72,
 													fontFamily: "var(--font-mono, monospace)",
 												}}
@@ -619,7 +619,7 @@ export function KnowledgeSettingsTab() {
 								>
 									<strong
 										style={{
-											fontSize: "12.5px",
+											fontSize: scaledFontSize(15),
 											whiteSpace: "nowrap",
 											overflow: "hidden",
 											textOverflow: "ellipsis",
@@ -630,7 +630,7 @@ export function KnowledgeSettingsTab() {
 									</strong>
 									<code
 										style={{
-											fontSize: "11px",
+											fontSize: scaledFontSize(15),
 											opacity: 0.75,
 											whiteSpace: "nowrap",
 											flexShrink: 0,
@@ -644,7 +644,7 @@ export function KnowledgeSettingsTab() {
 									aria-label={t("hardkoG1a.graph.markdownPreview")}
 									style={{
 										padding: "4px 2px",
-										fontSize: "13px",
+										fontSize: scaledFontSize(15),
 										lineHeight: 1.65,
 										overflowY: "visible",
 									}}
@@ -704,7 +704,7 @@ export function KnowledgeSettingsTab() {
 			{/* Mount the graph only while the workspace overlay is open. Node selection opens its source document. */}
 			{graph && graph.nodes.length > 0 && (
 				<div className="settings-field">
-					<button
+					<button data-track-id="web.knowledge-settings-tab.open-graph"
 						type="button"
 						className="knowledge-graph-open"
 						data-testid="knowledge-graph-open"
@@ -716,7 +716,7 @@ export function KnowledgeSettingsTab() {
 							borderRadius: 8,
 							color: "var(--cream, #e8e0d0)",
 							padding: "6px 12px",
-							fontSize: scaledFontSize(12),
+							fontSize: controlFontSize(15),
 							cursor: "pointer",
 						}}
 					>

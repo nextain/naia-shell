@@ -1,5 +1,5 @@
 import { Logger } from "../../logger";
-import type { NvaManifest } from "../../nva";
+import { type NvaManifest, resolveNvaStackedClip } from "../../nva";
 import {
 	isNarrowPortraitScreen,
 	resolveWebPublicAssetUrl,
@@ -22,10 +22,8 @@ export function resolveWebNvaAssetUrl(
 	resolvePath: (bundleDir: string, relativePath: string) => string,
 ): string {
 	const validatedBase = resolvePath(bundleDir, relativePath);
-	const normalizedRel = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
 	const stackedRel = useStackedAlpha
-		? (manifest.stacked_alpha?.clips?.[normalizedRel] ??
-			manifest.stacked_alpha?.clips?.[relativePath])
+		? resolveNvaStackedClip(manifest, relativePath)
 		: undefined;
 	return stackedRel ? resolvePath(bundleDir, stackedRel) : validatedBase;
 }

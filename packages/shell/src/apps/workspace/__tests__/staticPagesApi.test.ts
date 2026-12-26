@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	DEFAULT_STATIC_PAGE_QUOTA_BYTES,
 	StaticPagesApiError,
 	deleteStaticPage,
 	deployStaticPage,
 	encodeBytesToBase64,
+	formatStaticPageBytes,
+	formatStaticPageLimit,
 	listStaticPages,
+	resolveStaticPageQuotaBytes,
 	suggestPageSlug,
 	updateStaticPage,
 	type StaticPageItem,
@@ -36,7 +40,7 @@ const SAMPLE_PAGE: StaticPageItem = {
 const SAMPLE_LIST: StaticPagesListResponse = {
 	pages: [SAMPLE_PAGE],
 	used_bytes: 1024,
-	quota_bytes: 5 * 1024 * 1024,
+	quota_bytes: 20 * 1024 * 1024,
 	page_count: 1,
 	max_pages: 20,
 	user_slug: "tester",
@@ -64,6 +68,31 @@ describe("staticPagesApi helpers", () => {
 		expect(encodeBytesToBase64(utf8)).toBe("7JWI64WV");
 
 		expect(encodeBytesToBase64(new Uint8Array())).toBe("");
+	});
+
+	it("uses 20 MiB (20971520 bytes) default quota and honors valid explicit overrides", () => {
+		expect(DEFAULT_STATIC_PAGE_QUOTA_BYTES).toBe(20971520);
+		expect(resolveStaticPageQuotaBytes(undefined)).toBe(20971520);
+		expect(resolveStaticPageQuotaBytes(null)).toBe(20971520);
+		expect(resolveStaticPageQuotaBytes(Number.NaN)).toBe(20971520);
+		expect(resolveStaticPageQuotaBytes(-1)).toBe(20971520);
+		expect(resolveStaticPageQuotaBytes(10 * 1024 * 1024)).toBe(10485760);
+		expect(resolveStaticPageQuotaBytes(5 * 1024 * 1024)).toBe(5242880);
+		expect(resolveStaticPageQuotaBytes(0)).toBe(0);
+	});
+
+	it("formats storage sizes and quota limits consistently", () => {
+		expect(formatStaticPageBytes(512)).toBe("512 B");
+		expect(formatStaticPageBytes(1536)).toBe("1.5 KB");
+		expect(formatStaticPageBytes(20 * 1024 * 1024)).toBe("20.00 MB");
+		expect(formatStaticPageBytes(10 * 1024 * 1024)).toBe("10.00 MB");
+
+		expect(formatStaticPageLimit(20 * 1024 * 1024)).toBe("20MB");
+		expect(formatStaticPageLimit(10 * 1024 * 1024)).toBe("10MB");
+		expect(formatStaticPageLimit(5 * 1024 * 1024)).toBe("5MB");
+		expect(formatStaticPageLimit(1.5 * 1024 * 1024)).toBe("1.50 MB");
+		expect(formatStaticPageLimit(512 * 1024)).toBe("512.0 KB");
+		expect(formatStaticPageLimit(0)).toBe("0 B");
 	});
 });
 
@@ -168,12 +197,12 @@ describe("staticPagesApi client", () => {
 			{
 				status: 413,
 				detail: "payload too large",
-				expectedSubstring: "512KB",
+				expectedSubstring: "20MB",
 			},
 			{
 				status: 400,
 				detail: "max_pages limit 20 exceeded",
-				expectedSubstring: "20개",
+				expectedSubstring: "파일",
 			},
 			{
 				status: 401,
@@ -183,7 +212,7 @@ describe("staticPagesApi client", () => {
 			{
 				status: 422,
 				detail: "invalid slug",
-				expectedSubstring: "슬러그",
+				expectedSubstring: "페이지 주소",
 			},
 		];
 
@@ -214,5 +243,78 @@ describe("staticPagesApi client", () => {
 			expect(apiErr.status).toBe(c.status);
 			expect(apiErr.message).toContain(c.expectedSubstring);
 		}
+	});
+
+	it("uses explicit quotaBytes option and prefers server 413 quota_bytes", async () => {
+		const fetchWithCallerOption = vi.fn<typeof fetch>().mockResolvedValue(
+			makeJsonResponse(413, { detail: "quota exceeded" }),
+		);
+		await expect(
+			deployStaticPage(
+				{
+					page_slug: "demo",
+					files: [{ path: "index.html", content_base64: "PGgxPjE8L2gxPg==" }],
+				},
+				{
+					gatewayUrl: "https://gw.example.test",
+					apiKey: "gw-test-token-12345",
+					fetchImpl: fetchWithCallerOption,
+					quotaBytes: 10 * 1024 * 1024,
+				},
+			),
+		).rejects.toMatchObject({
+			status: 413,
+			quotaBytes: 10 * 1024 * 1024,
+			message: "페이지 전체 용량 한도 10MB를 초과했습니다.",
+		});
+
+		const fetchWithServerQuota = vi.fn<typeof fetch>().mockResolvedValue(
+			makeJsonResponse(413, {
+				detail: "quota exceeded",
+				quota_bytes: 12 * 1024 * 1024,
+			}),
+		);
+		await expect(
+			deployStaticPage(
+				{
+					page_slug: "demo",
+					files: [{ path: "index.html", content_base64: "PGgxPjE8L2gxPg==" }],
+				},
+				{
+					gatewayUrl: "https://gw.example.test",
+					apiKey: "gw-test-token-12345",
+					fetchImpl: fetchWithServerQuota,
+					quotaBytes: 10 * 1024 * 1024,
+				},
+			),
+		).rejects.toMatchObject({
+			status: 413,
+			quotaBytes: 12 * 1024 * 1024,
+			message: "페이지 전체 용량 한도 12MB를 초과했습니다.",
+		});
+
+		const fetchWithZeroQuota = vi.fn<typeof fetch>().mockResolvedValue(
+			makeJsonResponse(413, {
+				detail: "quota exceeded",
+				quota_bytes: 0,
+			}),
+		);
+		await expect(
+			deployStaticPage(
+				{
+					page_slug: "demo",
+					files: [{ path: "index.html", content_base64: "PGgxPjE8L2gxPg==" }],
+				},
+				{
+					gatewayUrl: "https://gw.example.test",
+					apiKey: "gw-test-token-12345",
+					fetchImpl: fetchWithZeroQuota,
+				},
+			),
+		).rejects.toMatchObject({
+			status: 413,
+			quotaBytes: 0,
+			message: "페이지 전체 용량 한도 0 B를 초과했습니다.",
+		});
 	});
 });

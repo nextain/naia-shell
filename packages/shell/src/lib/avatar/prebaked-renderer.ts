@@ -1,5 +1,12 @@
+import { ExpressiveSpeechStage } from "./nva-speech/expressive-stage";
 import { Logger } from "../logger";
-import { type NvaManifest, defaultClipOf, findPrebakedSpeech } from "../nva";
+import {
+	type NvaManifest,
+	defaultClipOf,
+	findPrebakedSpeech,
+	normalizeNvaRelativePath,
+	normalizeNvaStackedAlphaClips,
+} from "../nva";
 import {
 	MOBILE_MIN_FRAME_INTERVAL_MS,
 	avatarSmoothingQuality,
@@ -66,6 +73,18 @@ export interface ResolvedNvaClipSource {
 	resolvedPath?: string;
 }
 
+// Store opaque identifiers only, including for arbitrary manifest keys.
+function preferenceId(value: string): string {
+	let hash = 14695981039346656037n;
+	for (let i = 0; i < value.length; i++) {
+		hash = BigInt.asUintN(
+			64,
+			(hash ^ BigInt(value.charCodeAt(i))) * 1099511628211n,
+		);
+	}
+	return hash.toString(16);
+}
+
 interface Config {
 	modelId?: string;
 	manifest: NvaManifest;
@@ -84,6 +103,10 @@ interface Config {
 	onSpeaking?: (speaking: boolean) => void;
 	createStackedAlpha?: () => StackedAlphaCompositorLike;
 	onPlaybackFailure?: (reason: string) => void;
+	/** Fired once when the initial idle clip reaches viable playback (unpaused, no error, decoded frame). */
+	onInitialPlaybackReady?: () => void;
+	/** When true, start() opens and plays the initial idle clip without drawing to a visible canvas or starting idle gestures until activateDisplay() is called. */
+	deferDisplay?: boolean;
 	/** Optional interval (ms) to periodically play non-greeting gesture clips while idle. */
 	idleGestureIntervalMs?: number;
 }
@@ -149,6 +172,9 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private offscreenCtx: CanvasRenderingContext2D | null = null;
 	private disposed = false;
 	private mediaFailed = false;
+	private displayDeferred = false;
+	private initialReadyFired = false;
+	private removeInitialReadyListeners: (() => void) | null = null;
 	private generation = 0;
 	private speakingVisual = false;
 	private activeGesture = false;
@@ -161,6 +187,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private raf = 0;
 	private removeVisibilityListener: (() => void) | null = null;
 	private removePageShowListener: (() => void) | null = null;
+	private onForegroundDrawResume: (() => void) | null = null;
 	/**
 	 * Holds a clip/decoder failure that fired while the tab was hidden (mobile
 	 * browsers release the hardware decoder in the background). The failure is
@@ -188,6 +215,8 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private removeWebLoopErrorListener: (() => void) | null = null;
 	private idleGestureTimer: ReturnType<typeof setInterval> | null = null;
 	private idleGestureCursor = 0;
+	private readonly idleStorageKey?: string;
+	private idleSelection: Set<string> | null = null;
 	private zoom = 1;
 
 	setZoom(zoom: number): void {
@@ -203,6 +232,15 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			// (mobile). Hold the failure and recover on foreground return
 			// instead of ending the avatar permanently.
 			this.pendingForegroundRecovery = true;
+			if (this.displayDeferred && !this.initialReadyFired) {
+				// Prevent an autoplay staging <video> from continuing to run
+				// silently behind the live avatar while deferred to foreground.
+				try {
+					this.video?.pause();
+				} catch {
+					// Ignore pause errors (e.g. jsdom).
+				}
+			}
 			Logger.warn("PrebakedAvatarRenderer", "media fallback deferred to foreground", {
 				reason,
 				...this.mediaDiagnostics(this.video),
@@ -238,6 +276,24 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	}
 
 	constructor(private readonly config: Config) {
+		const model = config.modelId?.trim().split(/[?#]/)[0]?.replace(/\/+$/, "");
+		if (model) {
+			this.idleStorageKey = `naia:nva:idle:${preferenceId(model)}`;
+			try {
+				const raw = localStorage.getItem(this.idleStorageKey);
+				const ids: unknown = raw && JSON.parse(raw);
+				if (
+					Array.isArray(ids) &&
+					ids.every(
+						(id) => typeof id === "string" && /^[0-9a-f]{1,16}$/.test(id),
+					)
+				) {
+					this.idleSelection = new Set(ids);
+				}
+			} catch {
+				// Unavailable or malformed storage leaves the default rotation intact.
+			}
+		}
 		this.motionSpec = parseMotionSpec(config.manifest);
 		if (this.motionSpec) {
 			this.motionSpec.chest_y = resolveChestY(config.manifest, this.motionSpec);
@@ -252,25 +308,132 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		return resolveNvaSpeechTier(this.config.manifest);
 	}
 
+	getActiveVideo(): HTMLVideoElement | null {
+		return this.video;
+	}
+
 	start(video: HTMLVideoElement, canvas: HTMLCanvasElement): void {
+		this.displayDeferred = Boolean(this.config.deferDisplay);
 		this.video = video;
 		this.mountedVideo = video;
 		this.canvas = canvas;
-		this.ctx = canvas.getContext("2d", { alpha: true });
+		this.ctx = this.displayDeferred ? null : canvas.getContext("2d", { alpha: true });
 		if (this.ctx) {
 			this.ctx.imageSmoothingEnabled = true;
 			this.ctx.imageSmoothingQuality = avatarSmoothingQuality();
 		}
 		this.disposeSpareSpeechStage();
 		this.speechStage = this.createSpeechStage(video);
+		this.installForegroundListeners();
 		void this.playIdle();
-		this.startDrawLoop();
-		if (
-			typeof this.config.idleGestureIntervalMs === "number" &&
-			this.config.idleGestureIntervalMs > 0
-		) {
-			this.startIdleGestureLoop(this.config.idleGestureIntervalMs);
+		if (!this.displayDeferred) {
+			this.startDrawLoop();
+			if (
+				typeof this.config.idleGestureIntervalMs === "number" &&
+				this.config.idleGestureIntervalMs > 0
+			) {
+				this.startIdleGestureLoop(this.config.idleGestureIntervalMs);
+			}
 		}
+	}
+
+	/** Promote a deferred (staging) renderer onto the live display canvas. */
+	activateDisplay(
+		canvas: HTMLCanvasElement,
+		options?: { idleGestureIntervalMs?: number },
+	): void {
+		if (this.disposed || this.mediaFailed) return;
+		this.displayDeferred = false;
+		this.canvas = canvas;
+		this.ctx = canvas.getContext("2d", { alpha: true });
+		if (this.ctx) {
+			this.ctx.imageSmoothingEnabled = true;
+			this.ctx.imageSmoothingQuality = avatarSmoothingQuality();
+		}
+		this.startDrawLoop();
+		const intervalMs =
+			options?.idleGestureIntervalMs ?? this.config.idleGestureIntervalMs;
+		if (typeof intervalMs === "number" && intervalMs > 0) {
+			this.startIdleGestureLoop(intervalMs);
+		}
+	}
+
+	private waitForInitialPlaybackReady(video: HTMLVideoElement): void {
+		if (this.disposed || this.mediaFailed || this.initialReadyFired) return;
+		const onReady = this.config.onInitialPlaybackReady;
+		if (!onReady) {
+			this.initialReadyFired = true;
+			return;
+		}
+		this.removeInitialReadyListeners?.();
+		const isViable = () =>
+			!this.disposed &&
+			!this.mediaFailed &&
+			!video.error &&
+			!video.paused &&
+			video.readyState >= 2 &&
+			video.videoWidth > 0 &&
+			video.videoHeight > 0;
+		if (isViable()) {
+			this.initialReadyFired = true;
+			onReady();
+			return;
+		}
+		if (video.error) {
+			this.failMedia("NVA decoder error");
+			return;
+		}
+		let settled = false;
+		const cleanup = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			this.playbackTimers.delete(timer);
+			video.removeEventListener("loadeddata", check);
+			video.removeEventListener("canplay", check);
+			video.removeEventListener("playing", check);
+			video.removeEventListener("timeupdate", check);
+			video.removeEventListener("error", onError);
+			if (this.removeInitialReadyListeners === cleanup) {
+				this.removeInitialReadyListeners = null;
+			}
+		};
+		const check = () => {
+			if (settled || this.disposed || this.mediaFailed) {
+				cleanup();
+				return;
+			}
+			if (video.error) {
+				cleanup();
+				this.failMedia("NVA decoder error");
+				return;
+			}
+			if (isViable()) {
+				cleanup();
+				this.initialReadyFired = true;
+				onReady();
+			}
+		};
+		const onError = () => {
+			cleanup();
+			this.failMedia("NVA decoder error");
+		};
+		const timer = setTimeout(
+			() => {
+				cleanup();
+				if (!this.disposed && !this.mediaFailed && !this.initialReadyFired) {
+					this.failMedia("NVA playback start timeout");
+				}
+			},
+			isNarrowPortraitScreen() ? 25_000 : NVA_DECODER_START_TIMEOUT_MS,
+		);
+		this.playbackTimers.set(timer, cleanup);
+		this.removeInitialReadyListeners = cleanup;
+		video.addEventListener("loadeddata", check);
+		video.addEventListener("canplay", check);
+		video.addEventListener("playing", check);
+		video.addEventListener("timeupdate", check);
+		video.addEventListener("error", onError);
 	}
 
 	async setVoice(): Promise<boolean> {
@@ -340,8 +503,33 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	 */
 	getIdleGestureActions(): NvaGestureAction[] {
 		const all = this.getGestureActions();
-		const nonGreeting = all.filter((action) => action.key !== "greeting");
-		return nonGreeting.length > 0 ? nonGreeting : all;
+		const selected = this.idleSelection;
+		if (selected)
+			return all.filter((action) => selected.has(preferenceId(action.key)));
+		const defaults = this.modelId === "naia"
+			? all.filter((action) => action.key !== "custom-10a3fd71")
+			: all;
+		const nonGreeting = defaults.filter((action) => action.key !== "greeting");
+		return nonGreeting.length > 0 ? nonGreeting : defaults;
+	}
+
+	/** null restores the bundle default. An empty set disables periodic gestures. */
+	setIdleGestureKeys(keys: string[] | null): void {
+		this.idleSelection = keys && new Set(keys.map(preferenceId));
+		this.idleGestureCursor = 0;
+		if (!this.idleStorageKey) return;
+		try {
+			if (this.idleSelection) {
+				localStorage.setItem(
+					this.idleStorageKey,
+					JSON.stringify([...this.idleSelection]),
+				);
+			} else {
+				localStorage.removeItem(this.idleStorageKey);
+			}
+		} catch {
+			// Keep the live choice even when persistence is blocked.
+		}
 	}
 
 	/**
@@ -671,6 +859,17 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		if (this.config.createSpeechStage)
 			return this.config.createSpeechStage(host);
 		const tier = resolveNvaSpeechTier(this.config.manifest);
+		if (tier === "expressive_sprites") {
+			try {
+				return new ExpressiveSpeechStage({
+					manifest: this.config.manifest,
+					host,
+					loadAsset: (path) => this.loadAssetBlob(path),
+				});
+			} catch {
+				return null;
+			}
+		}
 		if (tier === "light") {
 			if (!hasLightSpeechTier(this.config.manifest)) return null;
 			try {
@@ -746,6 +945,19 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		this.config.onPlaybackFailure?.(message);
 	}
 
+	private lookupStackedAlternate(
+		path: string,
+	): { normalizedRel: string | null; mappedStacked: string | undefined } {
+		const normalizedRel = normalizeNvaRelativePath(path);
+		if (!shouldUseStackedAlpha() || !normalizedRel) {
+			return { normalizedRel, mappedStacked: undefined };
+		}
+		const mappedStacked = normalizeNvaStackedAlphaClips(
+			this.config.manifest.stacked_alpha,
+		).get(normalizedRel);
+		return { normalizedRel, mappedStacked };
+	}
+
 	private async resolveSourcesForClip(
 		path: string,
 	): Promise<ResolvedNvaClipSource[]> {
@@ -753,13 +965,9 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			const resolved = await this.config.resolveClipCandidates(path);
 			if (resolved.length > 0) return resolved;
 		}
-		const normalizedRel = path.replace(/\\/g, "/").replace(/^\/+/, "");
-		const mappedStacked = shouldUseStackedAlpha()
-			? (this.config.manifest.stacked_alpha?.clips?.[normalizedRel] ??
-				this.config.manifest.stacked_alpha?.clips?.[path])
-			: undefined;
+		const { normalizedRel, mappedStacked } = this.lookupStackedAlternate(path);
 
-		if (mappedStacked && mappedStacked !== path) {
+		if (mappedStacked && mappedStacked !== normalizedRel) {
 			const sources: ResolvedNvaClipSource[] = [];
 			try {
 				const stackedUrl = await this.config.resolveAssetUrl(mappedStacked);
@@ -885,16 +1093,12 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			await play();
 			return;
 		}
-		const normalizedRel = path.replace(/\\/g, "/").replace(/^\/+/, "");
-		const mappedStacked = shouldUseStackedAlpha()
-			? (this.config.manifest.stacked_alpha?.clips?.[normalizedRel] ??
-				this.config.manifest.stacked_alpha?.clips?.[path])
-			: undefined;
 		let sources: ResolvedNvaClipSource[];
 		try {
+			const { normalizedRel, mappedStacked } = this.lookupStackedAlternate(path);
 			if (
 				!this.config.resolveClipCandidates &&
-				(!mappedStacked || mappedStacked === path)
+				(!mappedStacked || mappedStacked === normalizedRel)
 			) {
 				const url = await this.config.resolveAssetUrl(path);
 				sources = [
@@ -1220,7 +1424,9 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 							this.video !== video ||
 							(expectedGeneration !== undefined &&
 								expectedGeneration !== this.generation);
-						if (isAbort || superseded) cancel();
+						if (superseded) cancel();
+						else if (isAbort && !(this.displayDeferred && !this.initialReadyFired))
+							cancel();
 						else finish("NVA playback rejected");
 					},
 				);
@@ -1442,10 +1648,22 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			undefined,
 			generation,
 			!fallbackClip,
-		).catch(() => {
-			if (generation === this.generation && !this.disposed)
-				this.failMedia("NVA idle playback failed");
-		});
+		).then(
+			() => {
+				if (
+					generation === this.generation &&
+					!this.disposed &&
+					!this.mediaFailed &&
+					this.video
+				) {
+					this.waitForInitialPlaybackReady(this.video);
+				}
+			},
+			() => {
+				if (generation === this.generation && !this.disposed)
+					this.failMedia("NVA idle playback failed");
+			},
+		);
 	}
 
 	private ensureOffscreen(
@@ -1729,57 +1947,65 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 			}
 			this.raf = requestAnimationFrame(draw);
 		};
-		if (typeof document !== "undefined") {
-			const resumeForegroundPlayback = () => {
-				if (!this.running || this.disposed) return;
-				if (
-					this.pendingForegroundRecovery ||
-					this.video?.error ||
-					this.video?.readyState === 0
-				) {
-					this.pendingForegroundRecovery = false;
-					void this.playIdle();
-				} else if (this.video && this.video.src && this.video.paused) {
-					// Mobile browsers pause the <video> in the background; resume it.
-					try {
-						void this.video.play()?.catch(() => {});
-					} catch {
-						// Synchronous play() throw: the next clip cycle resumes playback.
-					}
-				}
-			};
-			const onVisibilityChange = () => {
-				if (!this.running) return;
-				if (document.hidden) {
-					if (this.raf) {
-						cancelAnimationFrame(this.raf);
-						this.raf = 0;
-					}
-				} else {
-					resumeForegroundPlayback();
-					if (!this.raf) {
-						lastDrawAt = 0;
-						lastVideoTime = -1;
-						this.raf = requestAnimationFrame(draw);
-					}
-				}
-			};
-			const onPageShow = () => {
-				onVisibilityChange();
-			};
-			document.addEventListener("visibilitychange", onVisibilityChange);
-			this.removeVisibilityListener = () => {
-				document.removeEventListener("visibilitychange", onVisibilityChange);
-			};
-			if (typeof window !== "undefined") {
-				window.addEventListener("pageshow", onPageShow);
-				this.removePageShowListener = () => {
-					window.removeEventListener("pageshow", onPageShow);
-				};
-			}
-		}
+		this.onForegroundDrawResume = () => {
+			if (!this.running || this.raf || this.disposed) return;
+			lastDrawAt = 0;
+			lastVideoTime = -1;
+			this.raf = requestAnimationFrame(draw);
+		};
+		this.installForegroundListeners();
 		if (typeof document === "undefined" || !document.hidden) {
 			this.raf = requestAnimationFrame(draw);
+		}
+	}
+
+	private resumeForegroundPlayback(): void {
+		if (this.disposed || this.mediaFailed) return;
+		if (
+			this.pendingForegroundRecovery ||
+			this.video?.error ||
+			this.video?.readyState === 0
+		) {
+			this.pendingForegroundRecovery = false;
+			void this.playIdle();
+		} else if (this.video && this.video.src && this.video.paused) {
+			// Mobile browsers pause the <video> in the background; resume it.
+			try {
+				void this.video.play()?.catch(() => {});
+			} catch {
+				// Synchronous play() throw: the next clip cycle resumes playback.
+			}
+		}
+	}
+
+	private installForegroundListeners(): void {
+		if (typeof document === "undefined" || this.removeVisibilityListener) {
+			return;
+		}
+		const onVisibilityChange = () => {
+			if (this.disposed || this.mediaFailed) return;
+			if (document.hidden) {
+				if (this.raf) {
+					cancelAnimationFrame(this.raf);
+					this.raf = 0;
+				}
+			} else {
+				this.resumeForegroundPlayback();
+				this.onForegroundDrawResume?.();
+			}
+		};
+		const onPageShow = () => {
+			onVisibilityChange();
+		};
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		this.removeVisibilityListener = () => {
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		};
+		if (typeof window !== "undefined") {
+			window.addEventListener("pageshow", onPageShow);
+			this.removePageShowListener = () => {
+				window.removeEventListener("pageshow", onPageShow);
+			};
 		}
 	}
 
@@ -1803,9 +2029,12 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	stop(preserveMedia = false): void {
 		this.disposed = true;
+		this.removeInitialReadyListeners?.();
+		this.removeInitialReadyListeners = null;
 		this.clearPlaybackTimers();
 		this.removeWebLoopErrorListener?.();
 		this.running = false;
+		this.onForegroundDrawResume = null;
 		this.removeVisibilityListener?.();
 		this.removeVisibilityListener = null;
 		this.removePageShowListener?.();
@@ -1827,7 +2056,16 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		this.speechStage = null;
 		for (const v of this.clipVideos.values()) {
 			v.pause();
-			if (this.useWebClipBlobs) v.removeAttribute("src");
+			if (this.useWebClipBlobs) {
+				v.removeAttribute("src");
+				if (v !== this.mountedVideo) {
+					try {
+						if (typeof v.load === "function") v.load();
+					} catch {
+						// Ignore teardown load errors (e.g. jsdom).
+					}
+				}
+			}
 			if (!preserveMedia && v !== this.mountedVideo) v.remove();
 		}
 		for (const url of this.clipBlobUrls.values()) URL.revokeObjectURL(url);

@@ -143,7 +143,7 @@ describe("ChatArea mid-turn follow-up send (bridge follow-up loss)", () => {
 		// Cancel stays available ...
 		expect(screen.getByTitle("ESC")).toBeDefined();
 		// ... but the send button must NOT disappear (else the click is lost).
-		const send = screen.getByRole("button", { name: "↑" });
+		const send = screen.getByRole("button", { name: /Send message|메시지 보내기/ });
 		const input = screen.getByPlaceholderText(/메시지|message/i);
 		fireEvent.change(input, { target: { value: "두번째" } });
 		fireEvent.click(send);
@@ -152,7 +152,7 @@ describe("ChatArea mid-turn follow-up send (bridge follow-up loss)", () => {
 
 	it("sends the queued follow-up to the bridge once the first turn finishes", async () => {
 		const requestId = await startStreamingTurn();
-		const send = screen.getByRole("button", { name: "↑" });
+		const send = screen.getByRole("button", { name: /Send message|메시지 보내기/ });
 		const input = screen.getByPlaceholderText(/메시지|message/i);
 		fireEvent.change(input, { target: { value: "두번째" } });
 		fireEvent.click(send);

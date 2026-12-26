@@ -714,4 +714,335 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 		expect(onUnauthorized).toHaveBeenCalledTimes(1);
 		resetPortalSyncGuardForTests();
 	});
+
+	it("resolves ordinary hosted apps under /app/ when shell runs at /app/ with default BASE_URL /", async () => {
+		const prevPath = window.location.pathname;
+		window.history.replaceState(null, "", "/app/");
+		try {
+			const adapter = new WebHttpAppStoreAdapter({
+				stage1HostedCatalog: true,
+				fetchImpl: vi.fn(async () => jsonResponse(404, {})) as unknown as typeof fetch,
+				getGatewayUrl: () => "https://api-dev.naia.land",
+				getShellOrigin: () => window.location.origin,
+				getPortalBaseUrl: () => "",
+			});
+			const catalog = await adapter.listCatalog();
+			const slides = catalog.find((c) => c.appId === "land.naia.slides");
+			expect(slides?.hostedEntryUrl).toBe(
+				`${window.location.origin}/app/hosted-apps/naia-slides/index.html`,
+			);
+		} finally {
+			window.history.replaceState(null, "", prevPath || "/");
+		}
+	});
+
+	it("enforces fail-closed paid entitlement, signed ZIP-only artifact verification, strict catalog/grant match, granted permissions only, single 401 recovery, account-switch guard, and no double charge for land.naia.llm-atlas", async () => {
+		const { webcrypto } = await import("node:crypto");
+		const { strToU8, zipSync } = await import("fflate");
+		const toB64 = (bytes: Uint8Array) => {
+			let s = "";
+			for (const b of bytes) s += String.fromCharCode(b);
+			return btoa(s);
+		};
+		const signPayload = async (bytes: Uint8Array, privateKey: CryptoKey) => {
+			const copy = new Uint8Array(bytes.byteLength);
+			copy.set(bytes);
+			const digest = new Uint8Array(await webcrypto.subtle.digest("SHA-256", copy));
+			const sha256 = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+			const sig = new Uint8Array(await webcrypto.subtle.sign({ name: "Ed25519" }, privateKey, digest));
+			return { sha256, signature: `ed25519:${toB64(sig)}` };
+		};
+		const kp = (await webcrypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as unknown as CryptoKeyPair;
+		const pubB64 = toB64(new Uint8Array(await webcrypto.subtle.exportKey("raw", kp.publicKey)));
+		const html = '<!doctype html><html><head><title>Atlas</title></head><body><h1>LLM 아틀라스</h1></body></html>';
+		const htmlBytes = strToU8(html);
+		const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#0b96b6"/></svg>';
+		const atlasId = "land.naia.llm-atlas";
+		const manifest = {
+			id: atlasId,
+			name: "LLM Atlas",
+			version: "0.2.0",
+			manifest_version: 2,
+			entry: "index.html",
+			iconUrl: "icon.svg",
+			permissions: ["locale", "storage"],
+		};
+		const zipBytes = zipSync(
+			{
+				"app.json": strToU8(JSON.stringify(manifest)),
+				"icon.svg": strToU8(iconSvg),
+				"index.html": htmlBytes,
+			},
+			{ level: 6 },
+		);
+		const signedZip = await signPayload(zipBytes, kp.privateKey);
+		const signedRawHtml = await signPayload(htmlBytes, kp.privateKey);
+		const product = {
+			app_id: atlasId,
+			version: "0.2.0",
+			price_credits: "1500",
+			manifest,
+		};
+		const makeGrant = (signed: { sha256: string; signature: string }, size: number, m = manifest) => ({
+			app_id: atlasId,
+			status: "GRANTED",
+			version: "0.2.0",
+			download_path: `/v1/apps/entitlements/${atlasId}/artifact`,
+			verified_at: new Date().toISOString(),
+			artifact: {
+				sha256: signed.sha256,
+				signature: signed.signature,
+				size,
+				manifest: m,
+			},
+		});
+
+		let purchases = 0;
+		let artifactHits = 0;
+		let authMode:
+			| "ok"
+			| "stale-then-ok"
+			| "revoked"
+			| "corrupt"
+			| "bare-entitled"
+			| "wrong-content-type"
+			| "raw-html-signed-as-zip"
+			| "account-switch-midflight" = "ok";
+		let currentPrice: string | number = "1500";
+		let currentCatalogManifest: Record<string, unknown> = manifest;
+		resetPortalSyncGuardForTests();
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input) === PORTAL_WEB_KEY_ENDPOINT) {
+				return new Response(
+					JSON.stringify({ key: "gw-fresh-atlas-token-999", userId: "atlas-user" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({}), { status: 404 });
+		});
+
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const headers = (init?.headers ?? {}) as Record<string, string>;
+			const auth = headers["X-AnyLLM-Key"];
+			if (url.endsWith("/v1/apps/products")) {
+				return jsonResponse(200, {
+					data: [{ ...product, price_credits: currentPrice, manifest: currentCatalogManifest }],
+				});
+			}
+			if (url.endsWith("/v1/apps/purchases")) {
+				purchases += 1;
+				return jsonResponse(201, { status: "COMPLETED" });
+			}
+			if (url.endsWith(`/v1/apps/entitlements/${atlasId}/artifact`)) {
+				artifactHits += 1;
+				expect(init?.cache).toBe("no-store");
+				expect(init?.credentials).toBe("omit");
+				expect(auth).toMatch(/^Bearer gw-/);
+				if (authMode === "stale-then-ok" && auth === "Bearer gw-stale-atlas-token-001") {
+					return new Response("unauthorized", { status: 401 });
+				}
+				if (authMode === "account-switch-midflight") {
+					localStorage.setItem("naia-remote-user-id", "atlas-user-B");
+					return new Response(new Uint8Array(zipBytes), {
+						status: 200,
+						headers: { "Content-Type": "application/zip" },
+					});
+				}
+				if (authMode === "wrong-content-type") {
+					return new Response(new Uint8Array(zipBytes), {
+						status: 200,
+						headers: { "Content-Type": "text/html; charset=utf-8" },
+					});
+				}
+				if (authMode === "raw-html-signed-as-zip") {
+					return new Response(new Uint8Array(htmlBytes), {
+						status: 200,
+						headers: { "Content-Type": "application/zip" },
+					});
+				}
+				const payload =
+					authMode === "corrupt"
+						? (() => {
+								const bad = new Uint8Array(zipBytes);
+								bad[12] ^= 0xff;
+								return bad;
+							})()
+						: new Uint8Array(zipBytes);
+				return new Response(payload, { status: 200, headers: { "Content-Type": "application/zip" } });
+			}
+			if (url.endsWith(`/v1/apps/entitlements/${atlasId}`)) {
+				if (authMode === "stale-then-ok" && auth === "Bearer gw-stale-atlas-token-001") {
+					return jsonResponse(401, { detail: "expired" });
+				}
+				if (authMode === "revoked") return jsonResponse(404, { detail: "not found" });
+				if (authMode === "bare-entitled") return jsonResponse(200, { entitled: true });
+				if (authMode === "raw-html-signed-as-zip") {
+					return jsonResponse(200, makeGrant(signedRawHtml, htmlBytes.byteLength));
+				}
+				return jsonResponse(200, makeGrant(signedZip, zipBytes.byteLength));
+			}
+			return jsonResponse(404, {});
+		}) as unknown as typeof fetch;
+
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+			getShellOrigin: () => "https://dev.naia.land",
+			getAppSigningPublicKey: () => pubB64,
+		});
+
+		// 1. Logged-out: zero access, zero artifact hits
+		await expect(adapter.checkEntitlement(atlasId)).rejects.toMatchObject({ code: "auth_required" });
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({ code: "auth_required" });
+		expect(artifactHits).toBe(0);
+
+		// 2. Non-paying / revoked: fail closed, never auto-purchase
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-valid-atlas-token-123");
+		localStorage.setItem("naia-remote-user-id", "atlas-user-A");
+		authMode = "revoked";
+		await expect(adapter.installApp(atlasId)).rejects.toMatchObject({ code: "not_entitled" });
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({ code: "not_entitled" });
+		expect(purchases).toBe(0);
+		expect(artifactHits).toBe(0);
+
+		// 3. Bare { entitled: true } rejected for paid store-only app
+		authMode = "bare-entitled";
+		await expect(adapter.checkEntitlement(atlasId)).resolves.toBe(false);
+
+		// 4. Negative price rejected (fail closed), while 0 Cr free verified ZIP is allowed
+		authMode = "ok";
+		currentPrice = "-1";
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({ code: "not_entitled" });
+		currentPrice = "0";
+		const freeLoaded = await adapter.loadPaidAppArtifact(atlasId);
+		expect(freeLoaded.html).toContain("LLM 아틀라스");
+		expect(freeLoaded.tools).toEqual([]);
+		currentPrice = "1500";
+
+		// 5. Catalog permissions wider than signed grant manifest -> fail closed!
+		currentCatalogManifest = { ...manifest, permissions: ["locale", "storage", "model.ask", "speech"] };
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({
+			code: "artifact_verification_failed",
+		});
+		saveConfig({ provider: "nextain", model: "gpt-6.1-terra", apiKey: "", installedWebApps: [atlasId] });
+		await expect(adapter.listInstalledManifests()).resolves.not.toContainEqual(
+			expect.objectContaining({ id: atlasId }),
+		);
+		currentCatalogManifest = manifest;
+
+		// 6. Wrong Content-Type (text/html instead of application/zip) rejected
+		authMode = "wrong-content-type";
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({
+			code: "artifact_verification_failed",
+		});
+
+		// 7. Raw HTML bytes signed as ZIP rejected (no raw HTML fallback)
+		authMode = "raw-html-signed-as-zip";
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({
+			code: "artifact_verification_failed",
+		});
+
+		// 8. Corrupt ZIP artifact rejected (digest mismatch)
+		authMode = "corrupt";
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toThrow(/size|SHA-256|digest/i);
+
+		// 9. Account switch mid-flight rejected
+		authMode = "account-switch-midflight";
+		localStorage.setItem("naia-remote-user-id", "atlas-user-A");
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({
+			code: "unauthorized",
+		});
+
+		// 10. Valid 401 recovery + owned ZIP load returns granted permissions only
+		authMode = "stale-then-ok";
+		localStorage.setItem("naia-remote-user-id", "atlas-user");
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-stale-atlas-token-001");
+		const loaded = await adapter.loadPaidAppArtifact(atlasId);
+		expect(loaded.html).toContain("LLM 아틀라스");
+		expect(loaded.version).toBe("0.2.0");
+		expect(loaded.permissions).toEqual(["locale", "storage"]);
+		expect(loaded.html).not.toContain("gw-fresh-atlas-token-999");
+		expect(purchases).toBe(0);
+
+		// 11. listInstalledManifests marks paidArtifactOnly with granted permissions only, no static URL, no pre-ZIP signature trust, and no catalog tools
+		authMode = "ok";
+		currentCatalogManifest = {
+			...manifest,
+			tools: [{ name: "skill_catalog_only", description: "must never be trusted" }],
+		};
+		saveConfig({ provider: "nextain", model: "gpt-6.1-terra", apiKey: "", installedWebApps: [atlasId] });
+		await expect(adapter.loadPaidAppArtifact(atlasId)).rejects.toMatchObject({
+			code: "artifact_verification_failed",
+		});
+		const rejectedWithCatalogTools = await adapter.listInstalledManifests();
+		expect(rejectedWithCatalogTools.find((m) => m.id === atlasId)).toBeUndefined();
+
+		currentCatalogManifest = manifest;
+		const installed = await adapter.listInstalledManifests();
+		const atlasManifest = installed.find((m) => m.id === atlasId);
+		expect(atlasManifest).toBeDefined();
+		expect(atlasManifest?.htmlEntry).toBeUndefined();
+		expect(atlasManifest?.paidArtifactOnly).toBe(true);
+		expect(atlasManifest?.keepAlive).toBe(false);
+		expect(atlasManifest?.permissions).toEqual(["locale", "storage"]);
+		expect(atlasManifest?.store_signature_verified).toBe(false);
+		expect(atlasManifest?.tools ?? []).toEqual([]);
+		resetPortalSyncGuardForTests();
+	});
+
+	it("never marks a paid app store_signature_verified or exposes tools in listInstalledManifests even when catalog and grant manifest both declare tools (ZIP not yet verified)", async () => {
+		const atlasId = "land.naia.llm-atlas";
+		const tools = [{ name: "skill_atlas_unverified", description: "unverified before ZIP check" }];
+		const manifestWithTools = {
+			id: atlasId,
+			name: "LLM Atlas",
+			version: "0.2.0",
+			manifest_version: 2,
+			entry: "index.html",
+			iconUrl: "icon.svg",
+			permissions: ["locale", "storage"],
+			tools,
+		};
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-valid-atlas-token-123");
+		localStorage.setItem("naia-remote-user-id", "atlas-user-A");
+		saveConfig({ provider: "nextain", model: "gpt-6.1-terra", apiKey: "", installedWebApps: [atlasId] });
+
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/apps/products")) {
+					return jsonResponse(200, {
+						data: [{ app_id: atlasId, version: "0.2.0", price_credits: "1500", manifest: manifestWithTools }],
+					});
+				}
+				if (url.endsWith(`/v1/apps/entitlements/${atlasId}`)) {
+					return jsonResponse(200, {
+						app_id: atlasId,
+						status: "GRANTED",
+						version: "0.2.0",
+						download_path: `/v1/apps/entitlements/${atlasId}/artifact`,
+						verified_at: new Date().toISOString(),
+						artifact: {
+							sha256: "a".repeat(64),
+							signature: `ed25519:${"A".repeat(86)}==`,
+							size: 1234,
+							manifest: manifestWithTools,
+						},
+					});
+				}
+				return jsonResponse(404, {});
+			}) as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+			getShellOrigin: () => "https://dev.naia.land",
+		});
+
+		const installed = await adapter.listInstalledManifests();
+		const atlasManifest = installed.find((m) => m.id === atlasId);
+		expect(atlasManifest).toBeDefined();
+		expect(atlasManifest?.store_signature_verified).toBe(false);
+		expect(atlasManifest?.tools ?? []).toEqual([]);
+	});
 });

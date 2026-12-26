@@ -13,14 +13,23 @@
  */
 
 import {
+	ATLAS_APP_ID,
+	PAID_STORE_ONLY_APP_IDS,
 	VALID_ID_RE,
+	isPaidStoreOnlyApp,
 	isValidStoreAppId,
 	normalizeCanonicalWebAppId,
 } from "./app-catalog-ids";
 import type { InstalledAppManifest } from "./app-loader";
 import { formatWebCredits } from "./credits";
 
-export { isValidStoreAppId, normalizeCanonicalWebAppId };
+export {
+	ATLAS_APP_ID,
+	PAID_STORE_ONLY_APP_IDS,
+	isPaidStoreOnlyApp,
+	isValidStoreAppId,
+	normalizeCanonicalWebAppId,
+};
 
 const SHORT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
 const LOCALE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
@@ -198,13 +207,13 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 		nativeBuiltIn: true,
 		manifest: {
 			id: "land.naia.studio",
-			name: "나이아 스튜디오",
-			names: { ko: "나이아 스튜디오", en: "Naia Studio" },
+			name: "아바타 & 테마",
+			names: { ko: "아바타 & 테마", en: "Avatars & Themes" },
 			icon: "🎬",
-			description: "나이아 아바타 제작·편집 및 원클릭 즉시 적용 내장 스튜디오",
+			description: "아바타 & 테마 작품 둘러보기·만들기로 연결하는 내장 진입점",
 			descriptions: {
-				ko: "나이아 셸 안에서 스튜디오를 열고 생성한 .nva 아바타를 1클릭으로 즉시 적용합니다.",
-				en: "Open Naia Studio inside the shell and apply generated .nva avatars in one click.",
+				ko: "아바타 & 테마에서 만든 .nva 아바타를 셸에서 바로 적용합니다.",
+				en: "Open Avatars & Themes works and apply a created .nva avatar in the shell.",
 			},
 			version: "1.0.0",
 			manifest_version: 2,
@@ -229,20 +238,120 @@ export function parsePriceCredits(value: unknown): number | undefined {
 	return undefined;
 }
 
+const WHOLE_DECIMAL_RE = /^\d+(?:\.0+)?$/;
+
+/**
+ * Strictly validate a non-negative whole-credit price for gateway-verified store-only apps.
+ * Accepts non-negative integer numbers (including 0 Cr free) or gateway Decimal strings like `"0"`, `"0.000000"`, `"500"`, `"500.000000"`.
+ * Rejects negative, fractional, NaN, empty, or non-numeric values.
+ */
+export function isValidPaidWholeCreditPrice(value: unknown): number | null {
+	if (typeof value === "number") {
+		return Number.isSafeInteger(value) && value >= 0 ? value : null;
+	}
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (!WHOLE_DECIMAL_RE.test(trimmed)) return null;
+		const parsed = Number(trimmed);
+		return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+	}
+	return null;
+}
+
+export function hasAuthoritativePaidProduct(
+	product: StoreProductSummary | undefined,
+): boolean {
+	if (!product) return false;
+	if (!isValidStoreAppId(product.appId)) return false;
+	if (!product.version || !product.version.trim()) return false;
+	if (isValidPaidWholeCreditPrice(product.priceCredits) === null) return false;
+	if (product.manifest.id !== product.appId) return false;
+	if (product.manifest.version !== product.version) return false;
+	if (product.appId === ATLAS_APP_ID && !Array.isArray(product.manifest.permissions)) {
+		return false;
+	}
+	return true;
+}
+
 export function normalizeGatewayStoreProduct(
 	raw: RawStoreProduct,
 ): StoreProductSummary | null {
-	const appId = normalizeCanonicalWebAppId(
-		raw.app_id ?? raw.appId ?? raw.manifest?.id ?? "",
-	);
+	const rawCandidateId =
+		typeof raw.app_id === "string"
+			? raw.app_id
+			: typeof raw.appId === "string"
+				? raw.appId
+				: "";
+	const appId = normalizeCanonicalWebAppId(rawCandidateId || (raw.manifest?.id ?? ""));
 	if (!isValidStoreAppId(appId)) return null;
 	const manifest = raw.manifest ?? {};
-	const version =
-		(raw.version ?? manifest.version ?? "1.0.0").trim() || "1.0.0";
-	const priceCredits =
-		parsePriceCredits(raw.price_credits) ??
-		parsePriceCredits(raw.priceCredits) ??
-		0;
+	const rawPrice = raw.price_credits ?? raw.priceCredits;
+	if (isPaidStoreOnlyApp(appId)) {
+		// Require complete, exact original IDs, versions, and permissions from both
+		// the gateway product envelope and its manifest — never synthesize or trim.
+		const envelopeId = raw.app_id !== undefined ? raw.app_id : raw.appId;
+		if (
+			typeof envelopeId !== "string" ||
+			envelopeId !== appId ||
+			(raw.app_id !== undefined && raw.app_id !== appId) ||
+			(raw.appId !== undefined && raw.appId !== appId)
+		) {
+			return null;
+		}
+		if (typeof manifest.id !== "string" || manifest.id !== appId) return null;
+		const envelopeVersion = raw.version;
+		if (
+			typeof envelopeVersion !== "string" ||
+			!envelopeVersion.trim() ||
+			envelopeVersion !== envelopeVersion.trim()
+		) {
+			return null;
+		}
+		if (typeof manifest.version !== "string" || manifest.version !== envelopeVersion) {
+			return null;
+		}
+		const paidPrice = isValidPaidWholeCreditPrice(rawPrice);
+		if (paidPrice === null) return null;
+		if (appId === ATLAS_APP_ID && !Array.isArray(manifest.permissions)) {
+			return null;
+		}
+		if (manifest.permissions !== undefined) {
+			if (
+				!Array.isArray(manifest.permissions) ||
+				!manifest.permissions.every((p) => typeof p === "string") ||
+				new Set(manifest.permissions).size !== manifest.permissions.length
+			) {
+				return null;
+			}
+			if (
+				appId === ATLAS_APP_ID &&
+				manifest.permissions.some(
+					(p) => !["locale", "model.ask", "speech", "storage"].includes(p),
+				)
+			) {
+				return null;
+			}
+		}
+		const {
+			htmlEntry: _ignoredHtml,
+			store_signature_verified: _ignoredVerified,
+			store_signature_issued_at_ms: _ignoredIssuedAt,
+			...restManifest
+		} = manifest;
+		return {
+			appId,
+			version: envelopeVersion,
+			priceCredits: paidPrice,
+			manifest: {
+				...restManifest,
+				id: manifest.id,
+				name: restManifest.name || appId,
+				version: manifest.version,
+			},
+		};
+	}
+	const version = (raw.version ?? manifest.version ?? "1.0.0").trim() || "1.0.0";
+	const priceCredits = parsePriceCredits(rawPrice) ?? 0;
 	const hostedEntryUrl = (raw.hosted_entry_url ?? raw.hostedEntryUrl)?.trim();
 	const {
 		htmlEntry: _ignoredHtml,
@@ -599,7 +708,12 @@ export function buildUnifiedAppCatalog(
 		) {
 			continue;
 		}
-		byId.set(item.appId, item);
+		if (isPaidStoreOnlyApp(item.appId) && !hasAuthoritativePaidProduct(item)) {
+			continue;
+		}
+		byId.set(item.appId, isPaidStoreOnlyApp(item.appId)
+			? { ...item, hostedEntryUrl: undefined }
+			: item);
 	}
 
 	for (const spec of STAGE1_HOSTED_MINI_APPS) {
@@ -652,6 +766,7 @@ export function buildUnifiedAppCatalog(
 	const hostedAppsPrefix = options.hostedAppsPrefix ?? "/hosted-apps/";
 	for (const entry of portalItems) {
 		if (known.has(entry.appId)) continue;
+		if (isPaidStoreOnlyApp(entry.appId)) continue;
 		if (STAGE1_EXCLUDED_WEB_APP_IDS.has(entry.appId)) continue;
 		if (!isOfferedInLocale(entry, locale)) continue;
 		const rawEntryUrl = entry.hostedEntryUrl

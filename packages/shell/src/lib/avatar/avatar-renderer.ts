@@ -27,6 +27,8 @@ export interface AvatarPlaybackOptions {
 export interface AvatarSpeechRenderer {
 	/** Installed bundle identity, used to fence speech during theme changes. */
 	readonly modelId?: string;
+	getIdleGestureActions?(): { key: string }[];
+	setIdleGestureKeys?(keys: string[] | null): void;
 	/** True if an authored clip (own recorded voice) exists for this exact phrase. */
 	hasAuthoredClip(text: string): boolean;
 	/** Play that authored clip. Only call after hasAuthoredClip returned true. */

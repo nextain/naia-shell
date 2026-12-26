@@ -8,8 +8,8 @@ import {
 } from "./local-bridge-client";
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
 import { resolveWorkspaceMimeType } from "./web-mime";
-import type { WebFs, WebFsWriteOptions } from "./web-fs";
-import { getWebFs, isCanonicalAxPath } from "./web-fs";
+import type { WebFs } from "./web-fs";
+import { getWebFs } from "./web-fs";
 
 export interface LocalBridgeWebFsOptions {
 	baseUrl?: () => string;
@@ -134,94 +134,13 @@ function toCleanUint8Array(view: Uint8Array): Uint8Array<ArrayBuffer> {
 	return copy;
 }
 
-export class BridgeConflictError extends Error {
-	readonly status = 409 as const;
-	readonly code: string;
-	readonly currentSha256: string | null;
-	readonly etag: string | null;
-
-	constructor(
-		message = "local_bridge_fs_http_409",
-		currentSha256: string | null = null,
-	) {
-		super(message);
-		this.name = "BridgeConflictError";
-		this.code = message;
-		this.currentSha256 = currentSha256;
-		this.etag = currentSha256;
-	}
-}
-
-export class BridgePreconditionFailedError extends Error {
-	readonly status = 412 as const;
-	readonly currentSha256: string | null;
-	readonly etag: string | null;
-
-	constructor(
-		message = "local_bridge_fs_http_412",
-		currentSha256: string | null = null,
-	) {
-		super(message);
-		this.name = "BridgePreconditionFailedError";
-		this.currentSha256 = currentSha256;
-		this.etag = currentSha256;
-	}
-}
-
-export type LocalBridgeWriteOptions = WebFsWriteOptions;
-
-export interface LocalBridgeWebFs extends WebFs {
-	readTextWithEtag(
-		path: string,
-	): Promise<{ text: string | null; etag: string | null }>;
-	readBytesWithEtag(
-		path: string,
-	): Promise<{ bytes: Uint8Array | null; etag: string | null }>;
-	writeBytes(
-		path: string,
-		data: string | Uint8Array,
-		opts?: LocalBridgeWriteOptions,
-	): Promise<void>;
-	writeIfAbsent(
-		path: string,
-		data: string | Uint8Array,
-	): Promise<{ created: boolean; etag: string | null }>;
-}
-
-export { isCanonicalAxPath };
-
-function normalizeEtagHeader(raw: string | null | undefined): string | null {
-	if (typeof raw !== "string") return null;
-	let token = raw.trim();
-	if (!token) return null;
-	if (token.startsWith("W/") || token.startsWith("w/")) {
-		token = token.slice(2).trim();
-	}
-	if (token.length >= 2 && token.startsWith('"') && token.endsWith('"')) {
-		token = token.slice(1, -1).trim();
-	}
-	return token.length > 0 ? token : null;
-}
-
-async function parseOptionalJson(res: Response): Promise<Record<string, unknown> | null> {
-	try {
-		const parsed: unknown = await res.json();
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
-		}
-		return null;
-	} catch {
-		return null;
-	}
-}
-
 /**
  * WebFs implementation backed by a paired local `naia-bridge` server (`/v1/fs/*`).
  * Replaces the 10GB browser OPFS sandbox with the user's local PC workspace folder.
  */
 export function createLocalBridgeWebFs(
 	opts: LocalBridgeWebFsOptions = {},
-): LocalBridgeWebFs {
+): WebFs {
 	const getBaseUrl = () =>
 		(opts.baseUrl ? opts.baseUrl() : loadLocalBridgeConfig().baseUrl).replace(
 			/\/+$/,
@@ -231,28 +150,10 @@ export function createLocalBridgeWebFs(
 		opts.getToken ? opts.getToken() : getLocalBridgeToken();
 	const fetchFn = opts.fetchImpl ?? fetch;
 
-	function resolveObservedEtag(
-		etag: string | null,
-		fallbackSha?: string | null,
-		found?: boolean,
-	): string | null {
-		if (etag) return etag;
-		if (typeof fallbackSha === "string" && fallbackSha.length > 0) {
-			return fallbackSha;
-		}
-		if (found === false) return "absent";
-		return null;
-	}
-
 	async function callBridge<T>(
 		pathname: string,
-		init?: {
-			method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-			headers?: Record<string, string>;
-			body?: Record<string, unknown>;
-			allowStatuses?: number[];
-		},
-	): Promise<{ status: number; data: T; etag: string | null }> {
+		init?: { method?: "GET" | "POST"; body?: Record<string, unknown> },
+	): Promise<T> {
 		const token = getToken();
 		if (!token) {
 			throw new Error("local_bridge_unpaired");
@@ -260,9 +161,8 @@ export function createLocalBridgeWebFs(
 		const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
 		const headers: Record<string, string> = {
 			Authorization: `Bearer ${token}`,
-			...(init?.headers ?? {}),
 		};
-		if (init?.body && !headers["Content-Type"]) {
+		if (init?.body) {
 			headers["Content-Type"] = "application/json";
 		}
 		const method = init?.method ?? "GET";
@@ -273,7 +173,7 @@ export function createLocalBridgeWebFs(
 			body: init?.body ? JSON.stringify(init.body) : undefined,
 		};
 		const res =
-			method !== "GET"
+			method === "POST"
 				? await fetchWithLocalBridgeApproval(url, reqInit, {
 						fetchImpl: effectiveFetch,
 						onApprovalRequired:
@@ -285,134 +185,26 @@ export function createLocalBridgeWebFs(
 							}),
 					})
 				: await effectiveFetch(url, reqInit);
-		const etag = normalizeEtagHeader(res.headers.get("etag"));
 		if (res.status === 202) {
 			throw new Error("local_bridge_fs_approval_required");
-		}
-		if (init?.allowStatuses?.includes(res.status)) {
-			const data = ((await parseOptionalJson(res)) ?? {}) as T;
-			return { status: res.status, data, etag };
-		}
-		if (res.status === 409) {
-			const errJson = await parseOptionalJson(res);
-			const current =
-				(typeof errJson?.currentSha256 === "string" ? errJson.currentSha256 : null) ??
-				(etag && etag !== "absent" ? etag : null);
-			throw new BridgeConflictError("local_bridge_fs_http_409", current);
-		}
-		if (res.status === 412) {
-			const errJson = await parseOptionalJson(res);
-			const current =
-				(typeof errJson?.currentSha256 === "string" ? errJson.currentSha256 : null) ??
-				(etag && etag !== "absent" ? etag : null);
-			throw new BridgePreconditionFailedError("local_bridge_fs_http_412", current);
 		}
 		if (!res.ok) {
 			throw new Error(`local_bridge_fs_http_${res.status}`);
 		}
-		return {
-			status: res.status,
-			data: (await res.json()) as T,
-			etag,
-		};
+		return (await res.json()) as T;
 	}
 
-	async function writeRawBridge(
-		norm: string,
-		bytes: Uint8Array<ArrayBuffer>,
-		options?: {
-			method?: "POST" | "PUT";
-			headers?: Record<string, string>;
-			allowStatuses?: number[];
-		},
-	): Promise<{ status: number; data: Record<string, unknown> | null; etag: string | null }> {
-		const token = getToken();
-		if (!token) {
-			throw new Error("local_bridge_unpaired");
-		}
-		const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
-		const res = await fetchWithLocalBridgeApproval(
-			`${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}`,
-			{
-				method: options?.method ?? "POST",
-				headers: {
-					Authorization: `Bearer ${token}`,
-					"Content-Type": "application/octet-stream",
-					...(options?.headers ?? {}),
-				},
-				body: bytes,
-			},
-			{
-				fetchImpl: effectiveFetch,
-				onApprovalRequired:
-					opts.onApprovalRequired ??
-					createDefaultBridgeApprovalHandler({
-						baseUrl: getBaseUrl(),
-						token,
-						fetchImpl: effectiveFetch,
-					}),
-			},
-		);
-		const etag = normalizeEtagHeader(res.headers.get("etag"));
-		if (res.status === 202) {
-			throw new Error("local_bridge_fs_approval_required");
-		}
-		if (options?.allowStatuses?.includes(res.status)) {
-			const data = await parseOptionalJson(res);
-			return { status: res.status, data, etag };
-		}
-		if (res.status === 409) {
-			const errJson = await parseOptionalJson(res);
-			const current =
-				(typeof errJson?.currentSha256 === "string" ? errJson.currentSha256 : null) ??
-				(etag && etag !== "absent" ? etag : null);
-			throw new BridgeConflictError("local_bridge_fs_http_409", current);
-		}
-		if (res.status === 412) {
-			const errJson = await parseOptionalJson(res);
-			const current =
-				(typeof errJson?.currentSha256 === "string" ? errJson.currentSha256 : null) ??
-				(etag && etag !== "absent" ? etag : null);
-			throw new BridgePreconditionFailedError("local_bridge_fs_http_412", current);
-		}
-		if (!res.ok) {
-			throw new Error(`local_bridge_fs_http_${res.status}`);
-		}
-		const data = await parseOptionalJson(res);
-		return { status: res.status, data, etag };
-	}
-
-	const fsImpl: LocalBridgeWebFs = {
-		async readTextWithEtag(
-			path: string,
-		): Promise<{ text: string | null; etag: string | null }> {
-			const norm = normBridgeFilePath(path);
-			const res = await callBridge<{
-				found: boolean;
-				dataBase64?: string;
-				sha256?: string | null;
-			}>(`/v1/fs/read?path=${encodeURIComponent(norm)}`);
-			const observed = resolveObservedEtag(
-				res.etag,
-				res.data.sha256,
-				res.data.found,
-			);
-			if (!res.data.found || typeof res.data.dataBase64 !== "string") {
-				return { text: null, etag: observed };
-			}
-			return {
-				text: new TextDecoder().decode(base64ToBytes(res.data.dataBase64)),
-				etag: observed,
-			};
-		},
-
+	return {
 		async readText(path: string): Promise<string | null> {
-			return (await fsImpl.readTextWithEtag(path)).text;
+			const norm = normBridgeFilePath(path);
+			const res = await callBridge<{ found: boolean; dataBase64?: string }>(
+				`/v1/fs/read?path=${encodeURIComponent(norm)}`,
+			);
+			if (!res.found || typeof res.dataBase64 !== "string") return null;
+			return new TextDecoder().decode(base64ToBytes(res.dataBase64));
 		},
 
-		async readBytesWithEtag(
-			path: string,
-		): Promise<{ bytes: Uint8Array | null; etag: string | null }> {
+		async readBytes(path: string): Promise<Uint8Array | null> {
 			const norm = normBridgeFilePath(path);
 			const token = getToken();
 			if (!token) {
@@ -422,43 +214,20 @@ export function createLocalBridgeWebFs(
 				`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw`,
 				{ headers: { Authorization: `Bearer ${token}` } },
 			);
-			const etag = normalizeEtagHeader(rawRes.headers.get("etag"));
-			if (rawRes.status === 404) {
-				const observed = resolveObservedEtag(etag, null, false);
-				return { bytes: null, etag: observed };
-			}
+			if (rawRes.status === 404) return null;
 			if (rawRes.ok) {
 				const contentType = rawRes.headers.get("content-type") ?? "";
 				if (contentType.includes("application/octet-stream")) {
-					const observed = resolveObservedEtag(etag);
-					return {
-						bytes: new Uint8Array(await rawRes.arrayBuffer()),
-						etag: observed,
-					};
+					return new Uint8Array(await rawRes.arrayBuffer());
 				}
-				const json = (await rawRes.json()) as {
-					found: boolean;
-					dataBase64?: string;
-					sha256?: string | null;
-				};
-				const observed = resolveObservedEtag(etag, json.sha256, json.found);
-				if (!json.found || typeof json.dataBase64 !== "string") {
-					return { bytes: null, etag: observed };
-				}
-				return { bytes: base64ToBytes(json.dataBase64), etag: observed };
+				const json = (await rawRes.json()) as { found: boolean; dataBase64?: string };
+				if (!json.found || typeof json.dataBase64 !== "string") return null;
+				return base64ToBytes(json.dataBase64);
 			}
 			throw new Error(`local_bridge_fs_http_${rawRes.status}`);
 		},
 
-		async readBytes(path: string): Promise<Uint8Array | null> {
-			return (await fsImpl.readBytesWithEtag(path)).bytes;
-		},
-
-		async writeBytes(
-			path: string,
-			data: string | Uint8Array,
-			writeOpts?: LocalBridgeWriteOptions,
-		): Promise<void> {
+		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
 			const norm = normBridgeFilePath(path);
 			const bytes = toCleanUint8Array(
 				typeof data === "string" ? new TextEncoder().encode(data) : data,
@@ -466,69 +235,39 @@ export function createLocalBridgeWebFs(
 			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_MAX_RAW_BYTES) {
 				throw new Error("local_bridge_relay_file_too_large");
 			}
-
-			const hasExplicitIfNoneMatch = writeOpts?.ifNoneMatch === "*";
-			const hasExplicitExpected =
-				writeOpts?.expectedEtag !== undefined &&
-				writeOpts?.expectedEtag !== null;
-			if (hasExplicitIfNoneMatch && hasExplicitExpected) {
-				throw new Error("local_bridge_conflicting_preconditions");
-			}
-
-			let precondition:
-				| { kind: "if-none-match" }
-				| { kind: "if-match"; etag: string }
-				| null = null;
-
-			if (hasExplicitIfNoneMatch) {
-				precondition = { kind: "if-none-match" };
-			} else if (hasExplicitExpected) {
-				const explicit = normalizeEtagHeader(writeOpts?.expectedEtag);
-				if (!explicit) {
-					throw new BridgeConflictError("ax_etag_not_loaded", null);
-				}
-				precondition =
-					explicit === "absent"
-						? { kind: "if-none-match" }
-						: { kind: "if-match", etag: explicit };
-			} else if (isCanonicalAxPath(norm)) {
-				throw new BridgeConflictError("ax_etag_not_loaded", null);
-			}
-
-			if (precondition !== null) {
-				const condHeaders: Record<string, string> =
-					precondition.kind === "if-none-match"
-						? { "If-None-Match": "*" }
-						: { "If-Match": `"${precondition.etag}"` };
-				if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
-					await writeRawBridge(norm, bytes, {
-						method: "PUT",
-						headers: condHeaders,
-					});
-				} else {
-					const condBody: Record<string, unknown> =
-						precondition.kind === "if-none-match"
-							? {
-									path: norm,
-									dataBase64: bytesToBase64(bytes),
-									ifNoneMatch: "*",
-								}
-							: {
-									path: norm,
-									dataBase64: bytesToBase64(bytes),
-									expectedSha256: precondition.etag,
-								};
-					await callBridge<{ ok: boolean; sha256?: string }>("/v1/fs/write", {
-						method: "PUT",
-						headers: condHeaders,
-						body: condBody,
-					});
-				}
-				return;
-			}
-
 			if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
-				await writeRawBridge(norm, bytes, { method: "POST" });
+				const token = getToken();
+				if (!token) {
+					throw new Error("local_bridge_unpaired");
+				}
+				const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
+				const res = await fetchWithLocalBridgeApproval(
+					`${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}`,
+					{
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${token}`,
+							"Content-Type": "application/octet-stream",
+						},
+						body: bytes,
+					},
+					{
+						fetchImpl: effectiveFetch,
+						onApprovalRequired:
+							opts.onApprovalRequired ??
+							createDefaultBridgeApprovalHandler({
+								baseUrl: getBaseUrl(),
+								token,
+								fetchImpl: effectiveFetch,
+							}),
+					},
+				);
+				if (res.status === 202) {
+					throw new Error("local_bridge_fs_approval_required");
+				}
+				if (!res.ok) {
+					throw new Error(`local_bridge_fs_http_${res.status}`);
+				}
 				return;
 			}
 			await callBridge<{ ok: boolean }>("/v1/fs/write", {
@@ -537,71 +276,12 @@ export function createLocalBridgeWebFs(
 			});
 		},
 
-		async writeIfAbsent(
-			path: string,
-			data: string | Uint8Array,
-		): Promise<{ created: boolean; etag: string | null }> {
-			const norm = normBridgeFilePath(path);
-			const bytes = toCleanUint8Array(
-				typeof data === "string" ? new TextEncoder().encode(data) : data,
-			);
-			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_MAX_RAW_BYTES) {
-				throw new Error("local_bridge_relay_file_too_large");
-			}
-			if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
-				const rawRes = await writeRawBridge(norm, bytes, {
-					method: "PUT",
-					headers: { "If-None-Match": "*" },
-					allowStatuses: [412],
-				});
-				if (rawRes.status === 412) {
-					const current =
-						rawRes.etag ??
-						(typeof rawRes.data?.currentSha256 === "string"
-							? rawRes.data.currentSha256
-							: null);
-					return { created: false, etag: current };
-				}
-				const createdEtag =
-					rawRes.etag ??
-					(typeof rawRes.data?.sha256 === "string" ? rawRes.data.sha256 : null);
-				return { created: true, etag: createdEtag };
-			}
-			const res = await callBridge<{
-				ok?: boolean;
-				created?: boolean;
-				sha256?: string | null;
-				currentSha256?: string | null;
-			}>("/v1/fs/write", {
-				method: "PUT",
-				headers: { "If-None-Match": "*" },
-				body: {
-					path: norm,
-					dataBase64: bytesToBase64(bytes),
-					ifNoneMatch: "*",
-				},
-				allowStatuses: [412],
-			});
-			if (res.status === 412) {
-				const current =
-					res.etag ??
-					(typeof res.data?.currentSha256 === "string"
-						? res.data.currentSha256
-						: null);
-				return { created: false, etag: current };
-			}
-			const createdEtag =
-				res.etag ??
-				(typeof res.data?.sha256 === "string" ? res.data.sha256 : null);
-			return { created: true, etag: createdEtag };
-		},
-
 		async exists(path: string): Promise<boolean> {
 			const norm = normBridgeDirPath(path);
 			const res = await callBridge<{ exists: boolean }>(
 				`/v1/fs/exists?path=${encodeURIComponent(norm)}`,
 			);
-			return res.data.exists === true;
+			return res.exists === true;
 		},
 
 		async ensureDir(path: string): Promise<void> {
@@ -617,7 +297,7 @@ export function createLocalBridgeWebFs(
 			const res = await callBridge<{ entries?: string[]; items?: Array<{ name: string; kind: "file" | "directory" }> }>(
 				`/v1/fs/list?path=${encodeURIComponent(norm)}`,
 			);
-			return Array.isArray(res.data.entries) ? res.data.entries : [];
+			return Array.isArray(res.entries) ? res.entries : [];
 		},
 
 		async listItems(path: string): Promise<Array<{ name: string; kind: "file" | "directory" }>> {
@@ -625,7 +305,7 @@ export function createLocalBridgeWebFs(
 			const res = await callBridge<{ items?: Array<{ name: string; kind: "file" | "directory" }> }>(
 				`/v1/fs/list?path=${encodeURIComponent(norm)}`,
 			);
-			return Array.isArray(res.data.items) ? res.data.items : [];
+			return Array.isArray(res.items) ? res.items : [];
 		},
 
 		async removeFile(path: string): Promise<void> {
@@ -644,7 +324,6 @@ export function createLocalBridgeWebFs(
 			});
 		},
 	};
-	return fsImpl;
 }
 
 /**

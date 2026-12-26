@@ -180,6 +180,11 @@
 | `markdown-code-block.set-copied-1.click` | markdown-code-block | button / set-copied / onClick | packages/shell/src/components/MarkdownCodeBlock.tsx:47 |
 | `markdown-code-block.set-error-2.click` | markdown-code-block | button / set-error / onClick | packages/shell/src/components/MarkdownCodeBlock.tsx:98 |
 | `markdown-code-block.on-open-workspace-3.click` | markdown-code-block | button / on-open-workspace / onClick | packages/shell/src/components/MarkdownCodeBlock.tsx:141 |
+| `nva-gesture-actions.idle.click` | nva-gesture-actions | button / idle / onClick | packages/shell/src/components/NvaGestureActions.tsx:73 |
+| `nva-gesture-actions.toggle.change` | nva-gesture-actions | checkbox / toggle / onChange | packages/shell/src/components/NvaGestureActions.tsx:88 |
+| `nva-gesture-actions.only.click` | nva-gesture-actions | button / only / onClick | packages/shell/src/components/NvaGestureActions.tsx:106 |
+| `nva-gesture-actions.reset.click` | nva-gesture-actions | button / reset / onClick | packages/shell/src/components/NvaGestureActions.tsx:114 |
+| `nva-gesture-actions.close.click` | nva-gesture-actions | button / close / onClick | packages/shell/src/components/NvaGestureActions.tsx:122 |
 | `nva-gesture-actions.on-manual-action-1.click` | nva-gesture-actions | button / on-manual-action / onClick | packages/shell/src/components/NvaGestureActions.tsx:27 |
 | `onboarding-wizard.open-url-1.click` | onboarding-wizard | button / open-url / onClick | packages/shell/src/components/OnboardingWizard.tsx:1348 |
 | `onboarding-wizard.open-url-2.click` | onboarding-wizard | button / open-url / onClick | packages/shell/src/components/OnboardingWizard.tsx:1359 |

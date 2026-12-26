@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { getAdkPath, writeNaiaUiConfig } from "./adk-store";
+import {
+	type UiConfigRollbackInfo,
+	getAdkPath,
+	writeNaiaUiConfig,
+} from "./adk-store";
+import type { WebFs } from "./web-runtime/web-fs";
 import { loadConfig, saveConfig } from "./config";
 
 /** Stable names used inside AppConfig.uiPreferences. */
@@ -182,10 +187,58 @@ let snapshot: UiPreferences = Object.freeze({});
 let hydrated = false;
 let writesEnabled = false;
 let activeAdkPath: string | null = null;
+let hydrationEpoch = 0;
+let patchSeq = 0;
+const latestKeySeq = new Map<string, number>();
 
 function publish(next: UiPreferences): void {
 	snapshot = Object.freeze({ ...next });
 	for (const listener of listeners) listener();
+}
+
+function applyPreferenceDelta(
+	base: UiPreferences,
+	delta: Record<string, unknown | undefined>,
+): UiPreferences {
+	const next = { ...base };
+	for (const [key, value] of Object.entries(delta)) {
+		if (value === undefined) delete next[key];
+		else next[key] = value;
+	}
+	return next;
+}
+
+function normalizePreferenceDelta(
+	patch: Record<string, unknown | undefined>,
+): Record<string, unknown | undefined> {
+	const delta: Record<string, unknown | undefined> = {};
+	for (const [key, value] of Object.entries(patch)) {
+		if (key === "__proto__" || key === "constructor" || key === "prototype") {
+			continue;
+		}
+		if (value === undefined) delta[key] = undefined;
+		else if (key === UI_PREFERENCE_KEYS.nvaZoom)
+			delta[key] = normalizeNvaZoom(value);
+		else delta[key] = value;
+	}
+	return delta;
+}
+
+function recordPatchKeys(delta: Record<string, unknown | undefined>): number {
+	const seq = ++patchSeq;
+	for (const key of Object.keys(delta)) latestKeySeq.set(key, seq);
+	return seq;
+}
+
+function filterCurrentKeys(
+	delta: Record<string, unknown | undefined>,
+	seq: number,
+): Record<string, unknown | undefined> {
+	const active: Record<string, unknown | undefined> = {};
+	for (const [key, value] of Object.entries(delta)) {
+		if (latestKeySeq.get(key) === seq) active[key] = value;
+	}
+	return active;
 }
 
 function persistRenderCache(next: UiPreferences): void {
@@ -198,14 +251,57 @@ function persistRenderCache(next: UiPreferences): void {
 	}
 }
 
-function enqueueWrite(path: string, next: UiPreferences): Promise<boolean> {
+function persistRenderCacheDelta(
+	path: string | null,
+	delta: Record<string, unknown | undefined>,
+	fallbackBase: UiPreferences,
+): UiPreferences | null {
+	const current = loadConfig();
+	if (!current) return null;
+	if (path !== null && normalizeAdkPath(getAdkPath()) !== path) return null;
+	const base = isRecord(current.uiPreferences)
+		? current.uiPreferences
+		: fallbackBase;
+	const next = applyPreferenceDelta(base, delta);
+	try {
+		saveConfig({ ...current, uiPreferences: next });
+	} catch {
+		/* The ADK file remains the persistence authority. */
+	}
+	return next;
+}
+
+function enqueueWrite(
+	path: string,
+	delta: Record<string, unknown | undefined>,
+	options?: {
+		assertBeforeCommit?: () => void;
+		onRollbackInfo?: (info: UiConfigRollbackInfo) => void;
+		fs?: WebFs;
+		adkOpfsDir?: string;
+	},
+): Promise<boolean> {
 	// Bind approval and target path at request time. The ADK store owns the shared
-	// write queue, so a second local queue would let a workspace switch invalidate
-	// an already-approved request before it reaches the native writer.
+	// write queue and merges this delta against fresh on-disk state inside the
+	// cross-tab lock, so a second local queue or full snapshot cannot clobber
+	// concurrent imports or preference edits.
 	const approved = writesEnabled && activeAdkPath === path;
-	return approved
-		? writeNaiaUiConfig({ uiPreferences: next }, path)
-		: Promise.resolve(false);
+	if (!approved) return Promise.resolve(false);
+	return options?.assertBeforeCommit ||
+		options?.onRollbackInfo ||
+		options?.fs ||
+		options?.adkOpfsDir
+		? writeNaiaUiConfig({ uiPreferences: delta }, path, {
+				...(options.assertBeforeCommit
+					? { assertBeforeCommit: options.assertBeforeCommit }
+					: {}),
+				...(options.onRollbackInfo
+					? { onUiRollbackInfo: options.onRollbackInfo }
+					: {}),
+				...(options.fs ? { fs: options.fs } : {}),
+				...(options.adkOpfsDir ? { adkOpfsDir: options.adkOpfsDir } : {}),
+			})
+		: writeNaiaUiConfig({ uiPreferences: delta }, path);
 }
 
 export interface HydrateUiPreferencesOptions {
@@ -266,6 +362,8 @@ export async function hydrateUiPreferences(
 	activeAdkPath = path;
 	writesEnabled = canPersist;
 	hydrated = true;
+	hydrationEpoch++;
+	latestKeySeq.clear();
 	publish(next);
 	persistRenderCache(next);
 
@@ -310,22 +408,97 @@ export function useUiPreference<T>(key: string, fallback: T): T {
 		: fallback;
 }
 
-/** Merge and persist a preference patch when the ADK write gate is open. */
+export interface PatchUiPreferencesOptions {
+	assertBeforeCommit?: () => void;
+	/** Skip optimistic localStorage / snapshot updates (caller commits after full transaction). */
+	skipLocalCache?: boolean;
+	onRollbackInfo?: (info: UiConfigRollbackInfo) => void;
+	/** Optional captured WebFs adapter reference for atomic import transactions. */
+	fs?: WebFs;
+	/** Optional captured OPFS root directory name for atomic import transactions. */
+	adkOpfsDir?: string;
+}
+
+/**
+ * Apply an already-committed delta to the in-memory snapshot and localStorage
+ * render cache without enqueueing another OPFS write.
+ */
+export function applyCommittedUiPreferencesDelta(
+	patch: Record<string, unknown | undefined>,
+): void {
+	const delta = normalizePreferenceDelta(patch);
+	recordPatchKeys(delta);
+	const targetPath = activeAdkPath;
+	const currentCfg = loadConfig();
+	const localPrefs =
+		hydrated &&
+		(!targetPath || normalizeAdkPath(getAdkPath()) === targetPath) &&
+		isRecord(currentCfg?.uiPreferences)
+			? currentCfg.uiPreferences
+			: null;
+	const next = applyPreferenceDelta(localPrefs ?? snapshot, delta);
+	publish(next);
+	persistRenderCacheDelta(targetPath, delta, snapshot);
+}
+
+/** Merge and persist only the requested preference delta when the ADK write gate is open. */
 export function patchUiPreferences(
 	patch: Record<string, unknown | undefined>,
+	options?: PatchUiPreferencesOptions,
 ): Promise<boolean> {
-	const next = { ...snapshot };
-	for (const [key, value] of Object.entries(patch)) {
-		if (value === undefined) delete next[key];
-		else if (key === UI_PREFERENCE_KEYS.nvaZoom)
-			next[key] = normalizeNvaZoom(value);
-		else next[key] = value;
+	const delta = normalizePreferenceDelta(patch);
+	const epoch = hydrationEpoch;
+	const targetPath = activeAdkPath;
+	const canWrite = hydrated && writesEnabled && Boolean(targetPath);
+	if (options?.skipLocalCache) {
+		if (!canWrite || !targetPath) return Promise.resolve(false);
+		return enqueueWrite(targetPath, delta, {
+			assertBeforeCommit: options.assertBeforeCommit,
+			onRollbackInfo: options.onRollbackInfo,
+			fs: options.fs,
+			adkOpfsDir: options.adkOpfsDir,
+		});
 	}
-	publish(next);
-	persistRenderCache(next);
-	if (!hydrated || !writesEnabled || !activeAdkPath)
-		return Promise.resolve(false);
-	return enqueueWrite(activeAdkPath, next);
+	const seq = recordPatchKeys(delta);
+	const currentCfg = loadConfig();
+	const localPrefs =
+		hydrated &&
+		targetPath &&
+		normalizeAdkPath(getAdkPath()) === targetPath &&
+		isRecord(currentCfg?.uiPreferences)
+			? currentCfg.uiPreferences
+			: null;
+	const base = localPrefs ?? snapshot;
+	const optimisticNext = applyPreferenceDelta(base, delta);
+	publish(optimisticNext);
+	persistRenderCacheDelta(targetPath, delta, snapshot);
+	if (!canWrite || !targetPath) return Promise.resolve(false);
+	return enqueueWrite(targetPath, delta, {
+		assertBeforeCommit: options?.assertBeforeCommit,
+		onRollbackInfo: options?.onRollbackInfo,
+		fs: options?.fs,
+		adkOpfsDir: options?.adkOpfsDir,
+	}).then((persisted) => {
+		if (
+			persisted &&
+			hydrationEpoch === epoch &&
+			activeAdkPath === targetPath
+		) {
+			// Re-apply only still-current delta keys onto the latest localStorage
+			// cache so sibling localStorage writes (for example, Studio imports)
+			// and newer edits to the same key are never undone.
+			const activeDelta = filterCurrentKeys(delta, seq);
+			if (Object.keys(activeDelta).length > 0) {
+				const latestCache = persistRenderCacheDelta(
+					targetPath,
+					activeDelta,
+					snapshot,
+				);
+				if (latestCache) publish(latestCache);
+			}
+		}
+		return persisted;
+	});
 }
 
 /** Test-only reset; it also prevents one browser profile leaking into another test. */
@@ -334,6 +507,8 @@ export function resetUiPreferencesForTests(): void {
 	hydrated = false;
 	writesEnabled = false;
 	activeAdkPath = null;
+	hydrationEpoch++;
+	latestKeySeq.clear();
 	listeners.clear();
 	removeStorage(LAYOUT_ORIENTATION_STORAGE_KEY);
 	removeStorage(CHAT_HEIGHT_RATIO_STORAGE_KEY);

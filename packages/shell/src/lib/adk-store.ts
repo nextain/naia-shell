@@ -18,6 +18,7 @@ import {
 	WEB_VRM_ASSETS,
 	isMasWebCore,
 	isWebMode,
+	normalizeRetiredWebBackgroundInRecord,
 	resolveWebPublicAssetUrl,
 } from "./web-runtime/web-assets";
 import { isBenignWebSettingsListError } from "./web-runtime/web-adk-policy";
@@ -28,12 +29,26 @@ import {
 } from "./web-runtime/web-bgm-music";
 import { listWebNvaAssets } from "./web-runtime/web-nva-archive";
 import { resetWebAppData } from "./web-runtime/web-reset";
-import { WEB_ADK_PATH } from "./web-runtime/web-adk-path";
+import { readHandoffWriteEpoch } from "./web-runtime/studio-handoff-intent";
+import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-runtime/web-adk-path";
+import {
+	type WebFs,
+	getWebFs,
+	runWithScopedWriteCommitGuard,
+} from "./web-runtime/web-fs";
 import {
 	listWebBackgroundPaths,
 	listWebVrmPaths,
 	readWebSettingsAssetBlob,
 } from "./web-runtime/web-settings-assets";
+import {
+	isRemoteBridgeAdkActive,
+	normalizeRemoteBridgeAssetPath,
+	readRemoteBridgeJsonFile,
+	stripRemoteBridgeSecretKeys,
+	useWebOrRemoteBridgeAdkFs,
+	writeRemoteBridgeJsonFile,
+} from "./web-runtime/remote-adk-bridge";
 import {
 	type SlotsManifest,
 	buildSlotsManifest,
@@ -80,6 +95,11 @@ export function isNaiaConfigHydrationPending(): boolean {
 let adkBindingRevision = 0;
 let configRestoreRevision = 0;
 
+/** Monotonic counter incremented on every ADK binding change (detects ABA). */
+export function getAdkBindingRevision(): number {
+	return adkBindingRevision;
+}
+
 /** Native adk-path is the bootstrap authority; never migrate a WebView pointer. */
 export async function bootstrapAdkPath(): Promise<void> {
 	Logger.debug("adk-store", "bootstrap native workspace");
@@ -97,8 +117,12 @@ export async function bootstrapAdkPath(): Promise<void> {
 }
 
 export function getAdkPath(): string | null {
-	if (typeof localStorage === "undefined") return null;
-	return localStorage.getItem(ADK_PATH_KEY);
+	try {
+		if (typeof localStorage === "undefined") return null;
+		return localStorage.getItem(ADK_PATH_KEY);
+	} catch {
+		return null;
+	}
 }
 
 export async function setAdkPath(path: string): Promise<void> {
@@ -190,7 +214,7 @@ export type NaiaAssetSubdir =
 export async function listNaiaAssets(
 	subdir: NaiaAssetSubdir,
 ): Promise<string[]> {
-	if (isWebMode()) {
+	if (useWebOrRemoteBridgeAdkFs()) {
 		if (subdir === "vrm-files") {
 			const bundled = WEB_VRM_ASSETS.map((asset) => asset.url);
 			let uploaded: string[];
@@ -293,6 +317,34 @@ export async function readLocalBlob(
 ): Promise<Blob> {
 	const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
 	const mimeType = LOCAL_MIME_TYPES[ext] ?? EXTRA_BLOB_MIME_TYPES[ext] ?? "";
+	if (isRemoteBridgeAdkActive()) {
+		const remoteAssetPath = normalizeRemoteBridgeAssetPath(filePath);
+		if (remoteAssetPath) {
+			if (webBgmFileName(remoteAssetPath)) {
+				return readWebBgmMusicBlob(remoteAssetPath);
+			}
+			if (
+				remoteAssetPath.startsWith(
+					`${WEB_ADK_PATH}/naia-settings/background/`,
+				) ||
+				remoteAssetPath.startsWith(
+					`${WEB_ADK_PATH}/naia-settings/vrm-files/`,
+				) ||
+				remoteAssetPath.startsWith(`${WEB_ADK_PATH}/naia-settings/nva-files/`)
+			) {
+				return readWebSettingsAssetBlob(remoteAssetPath);
+			}
+			const bytes = await getWebFs().readBytes?.(
+				webAdkOpfsPath(remoteAssetPath),
+			);
+			if (!bytes) {
+				throw new DOMException("File not found", "NotFoundError");
+			}
+			const copy = new Uint8Array(bytes.byteLength);
+			copy.set(bytes);
+			return new Blob([copy], { type: mimeType });
+		}
+	}
 	// Rust returns base64 to avoid JSON number-array OOM (14 MB file → ~200 MB JS heap).
 	const b64 = await invoke<string>("read_local_binary", {
 		path: filePath,
@@ -312,26 +364,40 @@ export async function readLocalBlob(
  * Caller is responsible for revoking the returned URL when done.
  */
 export async function toLocalBlobUrl(filePath: string): Promise<string> {
-	// 웹판: dist 번들 자산·원격·blob/data URL은 fetch 가능한 그대로 둔다.
+	const useRemoteOrWeb = useWebOrRemoteBridgeAdkFs();
+	const effectivePath = isRemoteBridgeAdkActive()
+		? (normalizeRemoteBridgeAssetPath(filePath) ?? filePath)
+		: filePath;
+	// 웹판 및 원격 Master Bridge ADK: dist 번들 자산·원격·blob/data URL은 fetch 가능한 그대로 둔다.
 	// (웹 convertFileSrc는 identity라 아래 fallback과 결과가 같지만, 실패한
 	//  read_local_binary 왕복 전에 바로 반환해 desktop_only 경고를 남기지 않는다.)
 	if (
-		isWebMode() &&
+		useRemoteOrWeb &&
 		/^(https?:|blob:|data:|\/|avatars\/|assets\/|backgrounds\/|nva\/)/.test(
-			filePath,
+			effectivePath,
 		)
 	) {
-		return resolveWebPublicAssetUrl(filePath);
+		return resolveWebPublicAssetUrl(effectivePath);
 	}
-	// R10: 웹판에 올린 음악은 OPFS 에서 읽어 blob: URL 로 재생한다.
-	if (isWebMode() && webBgmFileName(filePath)) {
-		return createLocalMediaUrl(await readWebBgmMusicBlob(filePath));
+	// R10: 웹판·원격 브릿지 ADK에 올린 음악은 WebFs 에서 읽어 blob: URL 로 재생한다.
+	if (useRemoteOrWeb && webBgmFileName(effectivePath)) {
+		return createLocalMediaUrl(await readWebBgmMusicBlob(effectivePath));
 	}
-	// 설정에서 올린 배경·NVA 사용자 파일은 브라우저 저장소에서 읽어 그때마다
+	// 설정에서 올린 배경·VRM·NVA 사용자 파일은 WebFs(OPFS 또는 원격 LocalBridgeWebFs)에서 읽어
 	// 임시 Blob URL을 만든다(새로고침 뒤에도 같은 식별자로 다시 만든다).
 	// 파일이 사라지면 호출자가 기본 배경으로 복구하도록 실패를 그대로 둔다.
-	if (isWebMode() && filePath.startsWith(`${WEB_ADK_PATH}/`)) {
-		return createLocalMediaUrl(await readWebSettingsAssetBlob(filePath));
+	if (useRemoteOrWeb && effectivePath.startsWith(`${WEB_ADK_PATH}/`)) {
+		if (
+			effectivePath.startsWith(`${WEB_ADK_PATH}/naia-settings/background/`) ||
+			effectivePath.startsWith(`${WEB_ADK_PATH}/naia-settings/vrm-files/`) ||
+			effectivePath.startsWith(`${WEB_ADK_PATH}/naia-settings/nva-files/`)
+		) {
+			return createLocalMediaUrl(await readWebSettingsAssetBlob(effectivePath));
+		}
+		if (isRemoteBridgeAdkActive()) {
+			return createLocalMediaUrl(await readLocalBlob(effectivePath));
+		}
+		return createLocalMediaUrl(await readWebSettingsAssetBlob(effectivePath));
 	}
 	const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
 	if (!BLOB_URL_EXTS.has(ext)) {
@@ -693,8 +759,13 @@ export async function agentKeyExists(
  * first-run creation, so callers must treat this as a partial configuration and
  * provide their own required-field defaults before using it as an AppConfig.
  */
+function isDesktopRemoteBridgeAdk(): boolean {
+	return !isWebMode() && isRemoteBridgeAdkActive();
+}
+
 function resolveAdkPath(adkPathOverride?: string | null): string | null {
-	return adkPathOverride === undefined ? getAdkPath() : adkPathOverride;
+	if (adkPathOverride !== undefined) return adkPathOverride;
+	return getAdkPath() ?? (isDesktopRemoteBridgeAdk() ? WEB_ADK_PATH : null);
 }
 
 function parsePersistedConfig<T extends object>(
@@ -712,13 +783,50 @@ function parsePersistedConfig<T extends object>(
 	return parsed as T;
 }
 
-export async function readNaiaConfig(
+export interface ReadNaiaConfigOptions {
+	/** Optional captured WebFs adapter so reads stay bound to the original storage. */
+	fs?: WebFs;
+	/** Optional captured OPFS root directory name (e.g. `WEB_ADK_OPFS_DIR`). */
+	adkOpfsDir?: string;
+}
+
+function resolveOpfsRelPath(rel: string, adkOpfsDir?: string): string {
+	const cleanDir = adkOpfsDir?.trim().replace(/^\/+|\/+$/g, "");
+	return cleanDir ? `${cleanDir}/${rel}` : webAdkOpfsPath(rel);
+}
+
+export async function readNaiaConfigUnlocked(
 	adkPathOverride?: string | null,
+	options?: ReadNaiaConfigOptions,
 ): Promise<Partial<AppConfig> | null> {
 	const adkPath = resolveAdkPath(adkPathOverride);
 	if (!adkPath) return null;
+	if (isDesktopRemoteBridgeAdk()) {
+		return readRemoteBridgeJsonFile<Partial<AppConfig>>(
+			"naia-settings/config.json",
+			options?.fs,
+		);
+	}
+	if (options?.fs && isWebMode() && adkPath === WEB_ADK_PATH) {
+		const content = await options.fs.readText(
+			resolveOpfsRelPath("naia-settings/config.json", options.adkOpfsDir),
+		);
+		return parsePersistedConfig<Partial<AppConfig>>(
+			"read_naia_config",
+			content ?? "",
+		);
+	}
 	const json = await invoke<unknown>("read_naia_config", { adkPath });
 	return parsePersistedConfig<Partial<AppConfig>>("read_naia_config", json);
+}
+
+export async function readNaiaConfig(
+	adkPathOverride?: string | null,
+	options?: ReadNaiaConfigOptions,
+): Promise<Partial<AppConfig> | null> {
+	return withWebConfigLock(() =>
+		readNaiaConfigUnlocked(adkPathOverride, options),
+	);
 }
 
 /**
@@ -781,7 +889,7 @@ const UI_SESSION_ONLY_KEYS = new Set<string>([
 ]);
 
 /** ui-config.json 에 저장할 UI 키 = UI_ONLY 전체 − 세션/휘발 상태. */
-const UI_PERSIST_KEYS: readonly string[] = [...UI_ONLY_CONFIG_KEYS].filter(
+export const UI_PERSIST_KEYS: readonly string[] = [...UI_ONLY_CONFIG_KEYS].filter(
 	(k) => !UI_SESSION_ONLY_KEYS.has(k),
 );
 
@@ -795,6 +903,35 @@ const UI_PERSIST_KEYS: readonly string[] = [...UI_ONLY_CONFIG_KEYS].filter(
  * `undefined` remains an explicit delete, so Settings can still clear a
  * persisted choice deliberately.
  */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Merge a `uiPreferences` delta onto freshly read on-disk preferences so a
+ * delayed preference write never replaces unrelated themes, cards, active
+ * selection, voices, or unknown fields.
+ */
+function mergeUiPreferencesPatch(
+	persisted: unknown,
+	patch: Record<string, unknown>,
+): Record<string, unknown> {
+	const next: Record<string, unknown> = isPlainRecord(persisted)
+		? { ...persisted }
+		: {};
+	for (const [key, value] of Object.entries(patch)) {
+		if (key === "__proto__" || key === "constructor" || key === "prototype") {
+			continue;
+		}
+		if (value === undefined) {
+			delete next[key];
+		} else {
+			next[key] = value;
+		}
+	}
+	return next;
+}
+
 function mergeUiConfigPatch(
 	persisted: Record<string, unknown> | null,
 	patch: Record<string, unknown>,
@@ -802,6 +939,17 @@ function mergeUiConfigPatch(
 	const next = { ...(persisted ?? {}) };
 	for (const key of UI_PERSIST_KEYS) {
 		if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+		if (key === "uiPreferences") {
+			if (patch[key] === undefined) {
+				delete next[key];
+			} else if (isPlainRecord(patch[key])) {
+				next[key] = mergeUiPreferencesPatch(
+					persisted?.uiPreferences,
+					patch[key],
+				);
+			}
+			continue;
+		}
 		if (patch[key] === undefined) {
 			delete next[key];
 		} else {
@@ -811,58 +959,624 @@ function mergeUiConfigPatch(
 	return next;
 }
 
+export interface PriorFieldState {
+	present: boolean;
+	value: unknown;
+}
+
+export interface UiConfigRollbackInfo {
+	adkPath: string;
+	/** Captured original WebFs adapter reference for rollback isolation. */
+	fs?: WebFs;
+	/** Captured OPFS path for `ui-config.json`. */
+	uiOpfsPath?: string;
+	priorUiText: string | null;
+	writtenUiText: string;
+	/** Exact prior and written states for top-level UI_PERSIST_KEYS touched by this commit. */
+	priorUiKeys?: Record<string, PriorFieldState>;
+	writtenUiKeys?: Record<string, PriorFieldState>;
+	/** Delta keys written by this commit for surgical rollback when ui-config changed concurrently. */
+	uiPreferencesDelta?: Record<string, unknown>;
+	/** Exact prior values for keys in `uiPreferencesDelta` (absent = did not exist). */
+	priorUiPreferences?: Record<string, PriorFieldState>;
+	/** Exact written values for keys in `uiPreferencesDelta` (only revert if still unchanged). */
+	writtenUiPreferences?: Record<string, PriorFieldState>;
+	/** Internal idempotency guard so layered catch blocks never double-revert. */
+	rolledBack?: boolean;
+}
+
+export interface ConfigJsonRollbackInfo {
+	adkPath: string;
+	fs?: WebFs;
+	configOpfsPath?: string;
+	priorConfigText: string | null;
+	writtenConfigText: string;
+	priorConfigKeys?: Record<string, PriorFieldState>;
+	writtenConfigKeys?: Record<string, PriorFieldState>;
+	rolledBack?: boolean;
+}
+
+export interface WriteNaiaConfigOptions {
+	/**
+	 * Optional commit-time guard invoked under `withWebConfigLock` before and
+	 * during OPFS `writeBytes` commits. When it throws, no commit completes and
+	 * any earlier file written in the same transaction is rolled back.
+	 */
+	assertBeforeCommit?: () => void;
+	/** Optional captured WebFs adapter so writes and rollbacks stay bound to one storage. */
+	fs?: WebFs;
+	/** Optional captured OPFS root directory name (e.g. `WEB_ADK_OPFS_DIR`). */
+	adkOpfsDir?: string;
+	/** Optional callback populated with rollback info after `ui-config.json` commits. */
+	onUiRollbackInfo?: (info: UiConfigRollbackInfo) => void;
+	/** Optional callback populated with rollback info after `config.json` commits. */
+	onConfigRollbackInfo?: (info: ConfigJsonRollbackInfo) => void;
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (typeof a !== typeof b || a === null || b === null) return false;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+			return false;
+		}
+		for (let i = 0; i < a.length; i++) {
+			if (!jsonValuesEqual(a[i], b[i])) return false;
+		}
+		return true;
+	}
+	if (typeof a === "object" && typeof b === "object") {
+		const recA = a as Record<string, unknown>;
+		const recB = b as Record<string, unknown>;
+		const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined);
+		const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined);
+		if (keysA.length !== keysB.length) return false;
+		for (const key of keysA) {
+			if (
+				!Object.prototype.hasOwnProperty.call(recB, key) ||
+				!jsonValuesEqual(recA[key], recB[key])
+			) {
+				return false;
+			}
+		}
+		return true;
+	}
+	return false;
+}
+
+function fieldStatesMatchCurrent(
+	record: Record<string, unknown>,
+	key: string,
+	written: PriorFieldState | undefined,
+): boolean {
+	if (!written) return true;
+	const hasCurrent = Object.prototype.hasOwnProperty.call(record, key);
+	if (!written.present) return !hasCurrent;
+	return hasCurrent && jsonValuesEqual(record[key], written.value);
+}
+
+function captureFieldStates(
+	record: Record<string, unknown> | null,
+	keys: Iterable<string>,
+): Record<string, PriorFieldState> {
+	const out: Record<string, PriorFieldState> = {};
+	const base = record ?? {};
+	for (const key of keys) {
+		if (key === "__proto__" || key === "constructor" || key === "prototype") {
+			continue;
+		}
+		if (
+			Object.prototype.hasOwnProperty.call(base, key) &&
+			base[key] !== undefined
+		) {
+			out[key] = { present: true, value: snapshotConfig(base[key]) };
+		} else {
+			out[key] = { present: false, value: undefined };
+		}
+	}
+	return out;
+}
+
+function capturePriorUiPreferences(
+	persisted: Record<string, unknown> | null,
+	patch: Record<string, unknown>,
+): Record<string, PriorFieldState> | undefined {
+	if (!isPlainRecord(patch.uiPreferences)) return undefined;
+	const prior = isPlainRecord(persisted?.uiPreferences)
+		? persisted.uiPreferences
+		: {};
+	return captureFieldStates(prior, Object.keys(patch.uiPreferences));
+}
+
+function normalizeJsonTextForWebWrite(jsonVal: string): string {
+	try {
+		const parsed = JSON.parse(jsonVal) as unknown;
+		if (isPlainRecord(parsed) && normalizeRetiredWebBackgroundInRecord(parsed)) {
+			return JSON.stringify(parsed, null, 2);
+		}
+	} catch {
+		// Caller already validated JSON.
+	}
+	return jsonVal;
+}
+
+async function rollbackUiConfigUnlocked(
+	info: UiConfigRollbackInfo | null | undefined,
+): Promise<void> {
+	if (!info || info.rolledBack || !isWebMode() || info.adkPath !== WEB_ADK_PATH) {
+		return;
+	}
+	info.rolledBack = true;
+	const uiOpfsPath = info.uiOpfsPath ?? webAdkOpfsPath("naia-settings/ui-config.json");
+	const fs = info.fs ?? getWebFs();
+	const currentText = await fs.readText(uiOpfsPath).catch(() => null);
+	if (currentText === info.writtenUiText) {
+		if (info.priorUiText === null) {
+			await fs.removeFile?.(uiOpfsPath).catch(() => {});
+		} else {
+			await fs.writeBytes(uiOpfsPath, info.priorUiText).catch(() => {});
+		}
+		return;
+	}
+	if (!currentText) return;
+	if (!info.priorUiPreferences && !info.priorUiKeys) return;
+	try {
+		const current = JSON.parse(currentText) as Record<string, unknown>;
+		if (!isPlainRecord(current)) return;
+		let changed = false;
+		if (info.priorUiKeys) {
+			for (const [key, prior] of Object.entries(info.priorUiKeys)) {
+				const written = info.writtenUiKeys?.[key];
+				if (!fieldStatesMatchCurrent(current, key, written)) continue;
+				if (prior.present) current[key] = snapshotConfig(prior.value);
+				else delete current[key];
+				changed = true;
+			}
+		}
+		if (info.priorUiPreferences) {
+			const prefs = isPlainRecord(current.uiPreferences)
+				? { ...current.uiPreferences }
+				: {};
+			let prefsChanged = false;
+			for (const [key, prior] of Object.entries(info.priorUiPreferences)) {
+				const written = info.writtenUiPreferences?.[key];
+				if (!fieldStatesMatchCurrent(prefs, key, written)) continue;
+				if (prior.present) prefs[key] = snapshotConfig(prior.value);
+				else delete prefs[key];
+				prefsChanged = true;
+			}
+			if (prefsChanged) {
+				current.uiPreferences = prefs;
+				changed = true;
+			}
+		}
+		if (changed) {
+			await fs.writeBytes(uiOpfsPath, JSON.stringify(current, null, 2));
+		}
+	} catch {
+		// Best-effort surgical rollback.
+	}
+}
+
+async function rollbackConfigUnlocked(
+	info: ConfigJsonRollbackInfo | null | undefined,
+): Promise<void> {
+	if (!info || info.rolledBack || !isWebMode() || info.adkPath !== WEB_ADK_PATH) {
+		return;
+	}
+	info.rolledBack = true;
+	const configOpfsPath =
+		info.configOpfsPath ?? webAdkOpfsPath("naia-settings/config.json");
+	const fs = info.fs ?? getWebFs();
+	const currentText = await fs.readText(configOpfsPath).catch(() => null);
+	if (currentText === info.writtenConfigText) {
+		if (info.priorConfigText === null) {
+			await fs.removeFile?.(configOpfsPath).catch(() => {});
+		} else {
+			await fs.writeBytes(configOpfsPath, info.priorConfigText).catch(() => {});
+		}
+		return;
+	}
+	if (!currentText || !info.priorConfigKeys) return;
+	try {
+		const current = JSON.parse(currentText) as Record<string, unknown>;
+		if (!isPlainRecord(current)) return;
+		let changed = false;
+		for (const [key, prior] of Object.entries(info.priorConfigKeys)) {
+			const written = info.writtenConfigKeys?.[key];
+			if (!fieldStatesMatchCurrent(current, key, written)) continue;
+			if (prior.present) current[key] = snapshotConfig(prior.value);
+			else delete current[key];
+			changed = true;
+		}
+		if (changed) {
+			await fs.writeBytes(configOpfsPath, JSON.stringify(current, null, 2));
+		}
+	} catch {
+		// Best-effort surgical rollback.
+	}
+}
+
+/**
+ * Roll back a previously committed guarded `ui-config.json` write inside
+ * `withWebConfigLock`, using the captured original storage adapter when present.
+ * Restores exact prior bytes when untouched, or reverts only keys still equal
+ * to what this commit wrote (both top-level UI_PERSIST_KEYS and uiPreferences).
+ */
+export async function rollbackUiConfigIfNeeded(
+	info: UiConfigRollbackInfo | null | undefined,
+): Promise<void> {
+	if (!info || info.rolledBack || !isWebMode() || info.adkPath !== WEB_ADK_PATH) {
+		return;
+	}
+	await withWebConfigLock(() => rollbackUiConfigUnlocked(info)).catch(() => {});
+}
+
+/**
+ * Roll back a previously committed guarded `config.json` write inside
+ * `withWebConfigLock`, using the captured original storage adapter when present.
+ */
+export async function rollbackConfigIfNeeded(
+	info: ConfigJsonRollbackInfo | null | undefined,
+): Promise<void> {
+	if (!info || info.rolledBack || !isWebMode() || info.adkPath !== WEB_ADK_PATH) {
+		return;
+	}
+	await withWebConfigLock(() => rollbackConfigUnlocked(info)).catch(() => {});
+}
+
+/**
+ * Execute a config read-modify-write inside `withWebConfigLock` (and the
+ * serialized `naiaConfigWriteTail`) so checks against fresh on-disk state
+ * (e.g. selective card voice clearing) cannot race with another tab.
+ */
+export function runConfigMutationUnderLock<T>(
+	adkPathOverride: string | null | undefined,
+	task: (ctx: {
+		adkPath: string;
+		agentConfig: Record<string, unknown> | null;
+		uiConfig: Record<string, unknown> | null;
+	}) => Promise<{ result: T; patch?: Record<string, unknown> | null }>,
+): Promise<T> {
+	const adkPath = resolveAdkPath(adkPathOverride);
+	if (!adkPath) return Promise.reject(new Error("workspace required"));
+	let capturedResult!: T;
+	const operation = naiaConfigWriteTail.then(async () => {
+		capturedResult = await withWebConfigLock(async () => {
+			let agentConfig: Record<string, unknown> | null = null;
+			let uiConfig: Record<string, unknown> | null = null;
+			try {
+				agentConfig = (await readNaiaConfigUnlocked(adkPath)) as Record<string, unknown> | null;
+			} catch {
+				agentConfig = null;
+			}
+			try {
+				uiConfig = await readNaiaUiConfigUnlocked(adkPath);
+			} catch {
+				uiConfig = null;
+			}
+			const { result, patch } = await task({ adkPath, agentConfig, uiConfig });
+			if (patch) {
+				await writeNaiaConfigUnlocked(patch, adkPath);
+			}
+			return result;
+		});
+		await reloadAgentSettings().catch(() => {});
+	});
+	naiaConfigWriteTail = operation.then(
+		() => undefined,
+		() => undefined,
+	);
+	return operation.then(() => capturedResult);
+}
+
 /** UI 정체성 키만 `{adkPath}/naia-settings/ui-config.json` 에 저장(FR-WS.2). */
 async function writeNaiaUiConfigNow(
 	config: Record<string, unknown>,
 	adkPathOverride?: string | null,
 	agentConfigHasLocale = false,
+	options?: WriteNaiaConfigOptions,
 ): Promise<boolean> {
 	const adkPath = resolveAdkPath(adkPathOverride);
 	if (!adkPath) return false;
+	const guard = options?.assertBeforeCommit;
+	let guardFailed = false;
+	let guardError: unknown = null;
+	const trackedGuard = guard
+		? () => {
+				try {
+					guard();
+				} catch (err) {
+					guardFailed = true;
+					guardError = err;
+					throw err;
+				}
+			}
+		: undefined;
+	const useScopedWebGuard = Boolean(
+		trackedGuard && isWebMode() && adkPath === WEB_ADK_PATH,
+	);
+	const capturedFs = options?.fs;
+	const readOpts: ReadNaiaConfigOptions | undefined =
+		capturedFs || options?.adkOpfsDir
+			? {
+					...(capturedFs ? { fs: capturedFs } : {}),
+					...(options?.adkOpfsDir ? { adkOpfsDir: options.adkOpfsDir } : {}),
+				}
+			: undefined;
+	const uiOpfsPath = resolveOpfsRelPath(
+		"naia-settings/ui-config.json",
+		options?.adkOpfsDir,
+	);
+	let localRollbackInfo: UiConfigRollbackInfo | null = null;
 	try {
+		trackedGuard?.();
 		// Preserve existing selections when a caller supplies only the UI fields it
 		// owns. An empty file is a valid first-run state; I/O and malformed data
 		// return false here so the enclosing config transaction can reject it.
-		const uiConfig = mergeUiConfigPatch(
-			await readNaiaUiConfig(adkPath),
-			config,
-		);
+		const persistedUi = await readNaiaUiConfigUnlocked(adkPath, readOpts);
+		trackedGuard?.();
+		const touchedTopKeys = new Set<string>();
+		for (const key of UI_PERSIST_KEYS) {
+			if (key === "uiPreferences") continue;
+			if (Object.prototype.hasOwnProperty.call(config, key)) {
+				touchedTopKeys.add(key);
+			}
+		}
+		if (agentConfigHasLocale) {
+			touchedTopKeys.add("locale");
+		}
+		const fsForRollback =
+			useScopedWebGuard || (capturedFs && isWebMode() && adkPath === WEB_ADK_PATH)
+				? (capturedFs ?? getWebFs())
+				: undefined;
+		const priorUiText =
+			fsForRollback && (guard || options?.onUiRollbackInfo)
+				? await fsForRollback.readText(uiOpfsPath).catch(() => null)
+				: null;
+		const priorUiPrefsSnapshot =
+			guard || options?.onUiRollbackInfo
+				? capturePriorUiPreferences(persistedUi, config)
+				: undefined;
+		const priorUiKeys =
+			guard || options?.onUiRollbackInfo
+				? captureFieldStates(persistedUi, touchedTopKeys)
+				: undefined;
+		const uiConfig = mergeUiConfigPatch(persistedUi, config);
 		// Older Shell versions incorrectly stored locale in ui-config.json.
 		// Keep that only copy until the agent config actually has its replacement.
 		if (agentConfigHasLocale) uiConfig.locale = undefined;
-		const json = JSON.stringify(uiConfig, null, 2);
-		await invoke("write_naia_ui_config", {
-			adkPath,
-			json,
-		});
+		const rawJson = JSON.stringify(uiConfig, null, 2);
+		const writtenUiPrefsSnapshot =
+			guard || options?.onUiRollbackInfo
+				? capturePriorUiPreferences(uiConfig, config)
+				: undefined;
+		const writtenUiKeys =
+			guard || options?.onUiRollbackInfo
+				? captureFieldStates(uiConfig, touchedTopKeys)
+				: undefined;
+		trackedGuard?.();
+		if (capturedFs && isWebMode() && adkPath === WEB_ADK_PATH) {
+			const toWrite = normalizeJsonTextForWebWrite(rawJson);
+			let writeErr: unknown = null;
+			let hadWriteErr = false;
+			try {
+				await capturedFs.writeBytes(uiOpfsPath, toWrite, {
+					...(trackedGuard ? { assertBeforeCommit: trackedGuard } : {}),
+				});
+			} catch (err) {
+				hadWriteErr = true;
+				writeErr = err;
+			}
+			const afterText =
+				hadWriteErr && (guard || options?.onUiRollbackInfo)
+					? await capturedFs.readText(uiOpfsPath).catch(() => null)
+					: toWrite;
+			if (guard || options?.onUiRollbackInfo) {
+				localRollbackInfo = {
+					adkPath,
+					fs: capturedFs,
+					uiOpfsPath,
+					priorUiText,
+					writtenUiText: toWrite,
+					...(priorUiKeys ? { priorUiKeys } : {}),
+					...(writtenUiKeys ? { writtenUiKeys } : {}),
+					...(isPlainRecord(config.uiPreferences)
+						? { uiPreferencesDelta: config.uiPreferences }
+						: {}),
+					...(priorUiPrefsSnapshot
+						? { priorUiPreferences: priorUiPrefsSnapshot }
+						: {}),
+					...(writtenUiPrefsSnapshot
+						? { writtenUiPreferences: writtenUiPrefsSnapshot }
+						: {}),
+				};
+				if (!hadWriteErr || afterText !== priorUiText) {
+					options?.onUiRollbackInfo?.(localRollbackInfo);
+				}
+			}
+			if (hadWriteErr) {
+				if (guardFailed) {
+					if (localRollbackInfo && afterText !== priorUiText) {
+						await rollbackUiConfigUnlocked(localRollbackInfo);
+					}
+					throw guardError;
+				}
+				throw writeErr;
+			}
+		} else if (useScopedWebGuard && trackedGuard) {
+			const toWrite = normalizeJsonTextForWebWrite(rawJson);
+			let writeErr: unknown = null;
+			let hadWriteErr = false;
+			try {
+				await runWithScopedWriteCommitGuard(uiOpfsPath, trackedGuard, () =>
+					invoke("write_naia_ui_config", {
+						adkPath,
+						json: rawJson,
+					}),
+				);
+			} catch (err) {
+				hadWriteErr = true;
+				writeErr = err;
+			}
+			const afterText =
+				hadWriteErr && fsForRollback && (guard || options?.onUiRollbackInfo)
+					? await fsForRollback.readText(uiOpfsPath).catch(() => null)
+					: toWrite;
+			if (fsForRollback && (guard || options?.onUiRollbackInfo)) {
+				localRollbackInfo = {
+					adkPath,
+					fs: fsForRollback,
+					uiOpfsPath,
+					priorUiText,
+					writtenUiText: toWrite,
+					...(priorUiKeys ? { priorUiKeys } : {}),
+					...(writtenUiKeys ? { writtenUiKeys } : {}),
+					...(isPlainRecord(config.uiPreferences)
+						? { uiPreferencesDelta: config.uiPreferences }
+						: {}),
+					...(priorUiPrefsSnapshot
+						? { priorUiPreferences: priorUiPrefsSnapshot }
+						: {}),
+					...(writtenUiPrefsSnapshot
+						? { writtenUiPreferences: writtenUiPrefsSnapshot }
+						: {}),
+				};
+				if (!hadWriteErr || afterText !== priorUiText) {
+					options?.onUiRollbackInfo?.(localRollbackInfo);
+				}
+			}
+			if (hadWriteErr) {
+				if (guardFailed) {
+					if (localRollbackInfo && afterText !== priorUiText) {
+						await rollbackUiConfigUnlocked(localRollbackInfo);
+					}
+					throw guardError;
+				}
+				throw writeErr;
+			}
+		} else if (isDesktopRemoteBridgeAdk()) {
+			const safeRemoteUi = stripRemoteBridgeSecretKeys(uiConfig);
+			await writeRemoteBridgeJsonFile(
+				"naia-settings/ui-config.json",
+				safeRemoteUi,
+				capturedFs,
+			);
+		} else {
+			await invoke("write_naia_ui_config", {
+				adkPath,
+				json: rawJson,
+			});
+		}
+		if (trackedGuard) {
+			try {
+				trackedGuard();
+			} catch (err) {
+				await rollbackUiConfigUnlocked(localRollbackInfo);
+				throw err;
+			}
+		}
 		return true;
 	} catch {
+		if (guardFailed) {
+			await rollbackUiConfigUnlocked(localRollbackInfo);
+			throw guardError;
+		}
 		return false;
 	}
+}
+
+const WEB_CONFIG_WRITE_LOCK = "naia-web-config-write";
+
+function readWebHandoffWriteEpoch(): number {
+ return isWebMode() ? readHandoffWriteEpoch() : 0;
+}
+
+export function withWebConfigLock<T>(task: () => Promise<T>): Promise<T> {
+	if (!isWebMode()) return task();
+	let locks: LockManager | undefined;
+	try {
+		locks = globalThis.navigator?.locks;
+	} catch (error) {
+		return Promise.reject(error);
+	}
+	if (typeof locks?.request === "function") {
+		try {
+			return locks
+				.request(WEB_CONFIG_WRITE_LOCK, task)
+				.then((result) => result as T);
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	return task();
 }
 
 /** Serialize standalone UI patches with full config writes. */
 export function writeNaiaUiConfig(
 	config: Record<string, unknown>,
 	adkPathOverride?: string | null,
+	options?: WriteNaiaConfigOptions,
 ): Promise<boolean> {
 	if (configHydrationPending) return Promise.resolve(false);
 	const configSnapshot = snapshotConfig(config);
 	const adkPath = resolveAdkPath(adkPathOverride);
+	let guardFailed = false;
+	let guardError: unknown = null;
+	const wrappedOptions: WriteNaiaConfigOptions | undefined =
+		options?.assertBeforeCommit || options?.fs || options?.adkOpfsDir
+			? {
+					...options,
+					...(options.assertBeforeCommit
+						? {
+								assertBeforeCommit: () => {
+									try {
+										options.assertBeforeCommit?.();
+									} catch (err) {
+										guardFailed = true;
+										guardError = err;
+										throw err;
+									}
+								},
+							}
+						: {}),
+				}
+			: options;
+	const capturedEpoch = readWebHandoffWriteEpoch();
+	const readOpts: ReadNaiaConfigOptions | undefined =
+		options?.fs || options?.adkOpfsDir
+			? {
+					...(options.fs ? { fs: options.fs } : {}),
+					...(options.adkOpfsDir ? { adkOpfsDir: options.adkOpfsDir } : {}),
+				}
+			: undefined;
 	const operation = naiaConfigWriteTail.then(() =>
-		(async () => {
+		withWebConfigLock(async () => {
+			if (capturedEpoch < readWebHandoffWriteEpoch()) return false;
+ wrappedOptions?.assertBeforeCommit?.();
 			let agentConfigHasLocale = false;
 			try {
-				agentConfigHasLocale = !!(await readNaiaConfig(adkPath))?.locale;
+				agentConfigHasLocale = !!(await readNaiaConfigUnlocked(
+					adkPath,
+					readOpts,
+				))?.locale;
 			} catch {
 				// Preserve a legacy UI-only locale if the agent config is unreadable.
 			}
+			wrappedOptions?.assertBeforeCommit?.();
 			return writeNaiaUiConfigNow(
 				configSnapshot,
 				adkPath,
 				agentConfigHasLocale,
+				wrappedOptions,
 			);
-		})(),
+		}).catch((error) => {
+			if (guardFailed) throw guardError;
+			Logger.warn("adk-store", "ui-config lock failed", {
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return false;
+		}),
 	);
 	naiaConfigWriteTail = operation.then(
 		() => undefined,
@@ -871,16 +1585,42 @@ export function writeNaiaUiConfig(
 	return operation;
 }
 
-/** ui-config.json 읽기(워크스페이스 전환 복원용). 없으면 null. */
-export async function readNaiaUiConfig(
+/** ui-config.json 읽기(워크스페이스 전환 복원용). 없으면 null. 호출자가 이미 `withWebConfigLock` 보유 시 사용. */
+export async function readNaiaUiConfigUnlocked(
 	adkPathOverride?: string | null,
+	options?: ReadNaiaConfigOptions,
 ): Promise<Record<string, unknown> | null> {
 	const adkPath = resolveAdkPath(adkPathOverride);
 	if (!adkPath) return null;
+	if (isDesktopRemoteBridgeAdk()) {
+		return readRemoteBridgeJsonFile<Record<string, unknown>>(
+			"naia-settings/ui-config.json",
+			options?.fs,
+		);
+	}
+	if (options?.fs && isWebMode() && adkPath === WEB_ADK_PATH) {
+		const content = await options.fs.readText(
+			resolveOpfsRelPath("naia-settings/ui-config.json", options.adkOpfsDir),
+		);
+		return parsePersistedConfig<Record<string, unknown>>(
+			"read_naia_ui_config",
+			content ?? "",
+		);
+	}
 	const json = await invoke<unknown>("read_naia_ui_config", { adkPath });
 	return parsePersistedConfig<Record<string, unknown>>(
 		"read_naia_ui_config",
 		json,
+	);
+}
+
+/** ui-config.json 읽기(워크스페이스 전환 복원용). 없으면 null. */
+export async function readNaiaUiConfig(
+	adkPathOverride?: string | null,
+	options?: ReadNaiaConfigOptions,
+): Promise<Record<string, unknown> | null> {
+	return withWebConfigLock(() =>
+		readNaiaUiConfigUnlocked(adkPathOverride, options),
 	);
 }
 
@@ -891,12 +1631,19 @@ export async function readNaiaUiConfig(
  * 누락 키는 자연히 빠져 호출측(avatar store 등)의 번들 기본값 폴백으로 떨어진다(FR-WS.3).
  */
 export async function applyWorkspaceConfigToLocal(): Promise<void> {
-	const adkPath = getAdkPath();
+	const initialLocalAdkPath = getAdkPath();
+	const remoteDesktop = isDesktopRemoteBridgeAdk();
+	const adkPath = remoteDesktop
+		? (initialLocalAdkPath ?? WEB_ADK_PATH)
+		: initialLocalAdkPath;
 	if (!adkPath) return;
 	const bindingRevision = adkBindingRevision;
 	const restoreRevision = ++configRestoreRevision;
-	const fileConfig = (await readNaiaConfig(adkPath)) ?? {};
-	const uiConfig = (await readNaiaUiConfig(adkPath)) ?? {};
+	const [fileConfig, uiConfig] = await withWebConfigLock(async () => {
+		const fc = (await readNaiaConfigUnlocked(adkPath)) ?? {};
+		const uc = (await readNaiaUiConfigUnlocked(adkPath)) ?? {};
+		return [fc, uc] as const;
+	});
 	const merged = {
 		...(mergeBootConfig(null, fileConfig, uiConfig) ?? {}),
 		onboardingComplete: true,
@@ -905,7 +1652,8 @@ export async function applyWorkspaceConfigToLocal(): Promise<void> {
 	if (
 		bindingRevision !== adkBindingRevision ||
 		restoreRevision !== configRestoreRevision ||
-		getAdkPath() !== adkPath
+		getAdkPath() !== initialLocalAdkPath ||
+		isDesktopRemoteBridgeAdk() !== remoteDesktop
 	) {
 		Logger.debug("AdkStore", "discard superseded config restore", {});
 		return;
@@ -928,11 +1676,12 @@ async function writeSlotsManifestNow(
 	if (isWebMode()) return null;
 	const adkPath = resolveAdkPath(adkPathOverride);
 	if (!adkPath) return null;
+	const remoteDesktop = isDesktopRemoteBridgeAdk();
 	// ★tier 해석(buildSlotsManifest 가 "auto" → 해석된 id 로)에 VRAM 이 필요.
 	// 호출처가 vram 을 안 넘기면 자체 감지(detect_gpu_vram IPC) — 모든 write 경로가
 	// Record the resolved voice-only loader tier in the manifest.
 	let vram = detectedVramGb;
-	if (vram === undefined) {
+	if (vram === undefined && !remoteDesktop) {
 		try {
 			const { detectGpuVramGb } = await import("./capabilities/gpu");
 			vram = (await detectGpuVramGb()) ?? undefined;
@@ -944,6 +1693,13 @@ async function writeSlotsManifestNow(
 		detectedVramGb: vram,
 		now: () => new Date().toISOString(),
 	});
+	if (remoteDesktop) {
+		await writeRemoteBridgeJsonFile(
+			"naia-settings/slots-manifest.json",
+			JSON.parse(serializeSlotsManifest(manifest)),
+		);
+		return manifest;
+	}
 	await invoke("write_slots_manifest", {
 		adkPath,
 		json: serializeSlotsManifest(manifest),
@@ -986,11 +1742,18 @@ function snapshotConfig<T>(config: T): T {
 	return config;
 }
 
-async function writeNaiaConfigNow(
+/**
+ * Write only `naia-settings/config.json` without modifying `ui-config.json`.
+ * Caller must already hold `withWebConfigLock` when in web mode.
+ */
+export async function writeNaiaConfigJsonOnlyUnlocked(
 	config: Record<string, unknown>,
 	adkPath: string | null,
-): Promise<void> {
-	if (!adkPath) return;
+	fs?: WebFs,
+): Promise<Record<string, unknown> | null> {
+	const remoteDesktop = isDesktopRemoteBridgeAdk();
+	const effectiveAdkPath = adkPath ?? (remoteDesktop ? WEB_ADK_PATH : null);
+	if (!effectiveAdkPath) return null;
 	const publicAgentConfig = stripForAgent(
 		applyKioskDemoMainModel(config as Partial<AppConfig>) as Record<
 			string,
@@ -1003,30 +1766,339 @@ async function writeNaiaConfigNow(
 			publicAgentConfig as Parameters<typeof buildNaiaConfigEnv>[0],
 		),
 	};
-	const normalizedAgentConfigJson = JSON.stringify(
-		normalizedAgentConfig,
-		null,
-		2,
-	);
+	if (remoteDesktop) {
+		const safeRemoteConfig = stripRemoteBridgeSecretKeys(normalizedAgentConfig);
+		await writeRemoteBridgeJsonFile(
+			"naia-settings/config.json",
+			safeRemoteConfig,
+			fs,
+		);
+		return safeRemoteConfig;
+	}
 	await invoke("write_naia_config", {
-		adkPath,
-		json: normalizedAgentConfigJson,
+		adkPath: effectiveAdkPath,
+		json: JSON.stringify(normalizedAgentConfig, null, 2),
 	});
+	return normalizedAgentConfig;
+}
+
+async function writeNaiaConfigUnlocked(
+	config: Record<string, unknown>,
+	adkPath: string | null,
+	options?: WriteNaiaConfigOptions,
+): Promise<void> {
+	if (!adkPath) return;
+	const guard = options?.assertBeforeCommit;
+	let guardFailed = false;
+	let guardError: unknown = null;
+	const trackedGuard = guard
+		? () => {
+				try {
+					guard();
+				} catch (err) {
+					guardFailed = true;
+					guardError = err;
+					throw err;
+				}
+			}
+		: undefined;
+	const useScopedWebGuard = Boolean(
+		trackedGuard && isWebMode() && adkPath === WEB_ADK_PATH,
+	);
+	const capturedFs = options?.fs;
+	const configOpfsPath = resolveOpfsRelPath(
+		"naia-settings/config.json",
+		options?.adkOpfsDir,
+	);
+	const fsForRollback =
+		useScopedWebGuard || (capturedFs && isWebMode() && adkPath === WEB_ADK_PATH)
+			? (capturedFs ?? getWebFs())
+			: undefined;
+	const prevConfigText =
+		fsForRollback && (guard || options?.onConfigRollbackInfo)
+			? await fsForRollback.readText(configOpfsPath).catch(() => null)
+			: null;
+	let parsedPrevConfig: Record<string, unknown> | null = null;
+	if (prevConfigText) {
+		try {
+			const parsed = JSON.parse(prevConfigText) as unknown;
+			if (isPlainRecord(parsed)) parsedPrevConfig = parsed;
+		} catch {
+			parsedPrevConfig = null;
+		}
+	}
+	const publicAgentConfig = stripForAgent(
+		applyKioskDemoMainModel(config as Partial<AppConfig>) as Record<
+			string,
+			unknown
+		>,
+	);
+	const normalizedAgentConfigPreview = {
+		...publicAgentConfig,
+		...buildNaiaConfigEnv(
+			publicAgentConfig as Parameters<typeof buildNaiaConfigEnv>[0],
+		),
+	};
+	const configKeys = new Set<string>([
+		...Object.keys(normalizedAgentConfigPreview),
+		...Object.keys(parsedPrevConfig ?? {}),
+	]);
+	const priorConfigKeys =
+		guard || options?.onConfigRollbackInfo
+			? captureFieldStates(parsedPrevConfig, configKeys)
+			: undefined;
+	const writtenConfigKeys =
+		guard || options?.onConfigRollbackInfo
+			? captureFieldStates(normalizedAgentConfigPreview, configKeys)
+			: undefined;
+
+	let configRollbackInfo: ConfigJsonRollbackInfo | null = null;
+	let localUiRollbackInfo: UiConfigRollbackInfo | null = null;
+
+	trackedGuard?.();
+	let normalizedAgentConfig: Record<string, unknown> | null;
+	try {
+		if (capturedFs && isWebMode() && adkPath === WEB_ADK_PATH) {
+			const rawJson = JSON.stringify(normalizedAgentConfigPreview, null, 2);
+			const toWrite = normalizeJsonTextForWebWrite(rawJson);
+			let writeErr: unknown = null;
+			let hadWriteErr = false;
+			try {
+				await capturedFs.writeBytes(configOpfsPath, toWrite, {
+					...(trackedGuard ? { assertBeforeCommit: trackedGuard } : {}),
+				});
+			} catch (err) {
+				hadWriteErr = true;
+				writeErr = err;
+			}
+			const afterText =
+				hadWriteErr && (guard || options?.onConfigRollbackInfo)
+					? await capturedFs.readText(configOpfsPath).catch(() => null)
+					: toWrite;
+			if (guard || options?.onConfigRollbackInfo) {
+				configRollbackInfo = {
+					adkPath,
+					fs: capturedFs,
+					configOpfsPath,
+					priorConfigText: prevConfigText,
+					writtenConfigText: toWrite,
+					...(priorConfigKeys ? { priorConfigKeys } : {}),
+					...(writtenConfigKeys ? { writtenConfigKeys } : {}),
+				};
+				if (!hadWriteErr || afterText !== prevConfigText) {
+					options?.onConfigRollbackInfo?.(configRollbackInfo);
+				}
+			}
+			if (hadWriteErr) {
+				if (configRollbackInfo && afterText !== prevConfigText) {
+					await rollbackConfigUnlocked(configRollbackInfo);
+				}
+				if (guardFailed) throw guardError;
+				throw writeErr;
+			}
+			normalizedAgentConfig = normalizedAgentConfigPreview;
+		} else if (useScopedWebGuard && trackedGuard) {
+			const toWrite = normalizeJsonTextForWebWrite(
+				JSON.stringify(normalizedAgentConfigPreview, null, 2),
+			);
+			let writeErr: unknown = null;
+			let hadWriteErr = false;
+			let written: Record<string, unknown> | null = null;
+			try {
+				written = await runWithScopedWriteCommitGuard(
+					configOpfsPath,
+					trackedGuard,
+					() => writeNaiaConfigJsonOnlyUnlocked(config, adkPath),
+				);
+			} catch (err) {
+				hadWriteErr = true;
+				writeErr = err;
+			}
+			const afterText =
+				hadWriteErr && fsForRollback && (guard || options?.onConfigRollbackInfo)
+					? await fsForRollback.readText(configOpfsPath).catch(() => null)
+					: toWrite;
+			if (fsForRollback && (guard || options?.onConfigRollbackInfo)) {
+				configRollbackInfo = {
+					adkPath,
+					fs: fsForRollback,
+					configOpfsPath,
+					priorConfigText: prevConfigText,
+					writtenConfigText: toWrite,
+					...(priorConfigKeys ? { priorConfigKeys } : {}),
+					...(writtenConfigKeys ? { writtenConfigKeys } : {}),
+				};
+				if (!hadWriteErr || afterText !== prevConfigText) {
+					options?.onConfigRollbackInfo?.(configRollbackInfo);
+				}
+			}
+			if (hadWriteErr) {
+				if (configRollbackInfo && afterText !== prevConfigText) {
+					await rollbackConfigUnlocked(configRollbackInfo);
+				}
+				if (guardFailed) throw guardError;
+				throw writeErr;
+			}
+			normalizedAgentConfig = written;
+		} else {
+			normalizedAgentConfig = await writeNaiaConfigJsonOnlyUnlocked(
+				config,
+				adkPath,
+				capturedFs,
+			);
+		}
+	} catch (err) {
+		if (guardFailed) throw guardError;
+		throw err;
+	}
+	if (!normalizedAgentConfig || !adkPath) return;
+	try {
+		trackedGuard?.();
+	} catch (err) {
+		await rollbackConfigUnlocked(configRollbackInfo);
+		throw err;
+	}
 	// UI 정체성(VRM/배경/BGM)은 agent 가 안 읽으므로 별도 ui-config.json 에 — 워크스페이스 전환 복원용(FR-WS.2).
-	if (
-		!(await writeNaiaUiConfigNow(
+	const wrappedOptions: WriteNaiaConfigOptions | undefined =
+		trackedGuard || options?.onUiRollbackInfo || options?.fs || options?.adkOpfsDir
+			? {
+					...options,
+					...(trackedGuard ? { assertBeforeCommit: trackedGuard } : {}),
+					onUiRollbackInfo: (info) => {
+						localUiRollbackInfo = info;
+						options?.onUiRollbackInfo?.(info);
+					},
+				}
+			: options;
+	let uiOk: boolean;
+	try {
+		uiOk = await writeNaiaUiConfigNow(
 			config,
 			adkPath,
 			typeof normalizedAgentConfig.locale === "string" &&
 				normalizedAgentConfig.locale.length > 0,
-		))
-	) {
+			wrappedOptions,
+		);
+	} catch (err) {
+		await rollbackUiConfigUnlocked(localUiRollbackInfo);
+		await rollbackConfigUnlocked(configRollbackInfo);
+		if (guardFailed) throw guardError;
+		throw err;
+	}
+	if (!uiOk) {
+		if (guardFailed) {
+			await rollbackUiConfigUnlocked(localUiRollbackInfo);
+			await rollbackConfigUnlocked(configRollbackInfo);
+			throw guardError;
+		}
 		// config.json is the locale source of truth. A secondary UI preference
 		// write must not make callers roll back a locale already committed there.
 		Logger.warn("adk-store", "ui-config write failed after config commit", {
 			adkPath,
 		});
 	}
+}
+
+async function writeNaiaConfigNow(
+ config: Record<string, unknown>,
+ adkPath: string | null,
+ capturedEpoch: number,
+	options?: WriteNaiaConfigOptions,
+): Promise<void> {
+	if (!adkPath) return;
+	let configRollbackInfo: ConfigJsonRollbackInfo | null = null;
+	let uiRollbackInfo: UiConfigRollbackInfo | null = null;
+	const wrappedOptions: WriteNaiaConfigOptions | undefined =
+		options?.assertBeforeCommit
+			? {
+					...options,
+					onConfigRollbackInfo: (info) => {
+						configRollbackInfo = info;
+						options.onConfigRollbackInfo?.(info);
+					},
+					onUiRollbackInfo: (info) => {
+						uiRollbackInfo = info;
+						options.onUiRollbackInfo?.(info);
+					},
+				}
+			: options;
+	const written = await withWebConfigLock(async () => {
+		if (capturedEpoch < readWebHandoffWriteEpoch()) return false;
+		await writeNaiaConfigUnlocked(config, adkPath, wrappedOptions);
+		return true;
+	});
+	if (!written) return;
+	if (options?.assertBeforeCommit) {
+		try {
+			options.assertBeforeCommit();
+		} catch (err) {
+			await withWebConfigLock(async () => {
+				await rollbackUiConfigUnlocked(uiRollbackInfo);
+				await rollbackConfigUnlocked(configRollbackInfo);
+			}).catch(() => {});
+			throw err;
+		}
+	}
+	await finishNaiaConfigWrite(config, adkPath);
+}
+
+/**
+ * Background debounced writeback helper for web mode: evaluates `getConfig()`
+ * inside `withWebConfigLock` and preserves `uiPreferences` already committed to
+ * OPFS `ui-config.json` so a delayed sync timer from one tab can never roll
+ * back another tab's newer Studio card/theme or UI preference mutation.
+ */
+export function writeNaiaConfigPreservingUiPreferences(
+	getConfig: () => Record<string, unknown> | null,
+	adkPathOverride?: string | null,
+): Promise<void> {
+	if (configHydrationPending) return Promise.resolve();
+	const pathSnapshot = resolveAdkPath(adkPathOverride);
+	const operation = naiaConfigWriteTail.then(async () => {
+		if (!pathSnapshot) return;
+		const effectiveConfig = await withWebConfigLock(async () => {
+			if (configHydrationPending) return null;
+			const raw = getConfig();
+			if (!raw) return null;
+			const configSnapshot = snapshotConfig(raw);
+			let persistedUi: Record<string, unknown> | null;
+			try {
+				persistedUi = await readNaiaUiConfigUnlocked(pathSnapshot);
+			} catch (error) {
+				Logger.warn(
+					"adk-store",
+					"skipped config writeback; ui-config unreadable",
+					{
+						adkPath: pathSnapshot,
+						error: error instanceof Error ? error.message : String(error),
+					},
+				);
+				return null;
+			}
+			const persistedPrefs = isPlainRecord(persistedUi?.uiPreferences)
+				? persistedUi.uiPreferences
+				: null;
+			const mergedConfig = persistedPrefs
+				? { ...configSnapshot, uiPreferences: persistedPrefs }
+				: configSnapshot;
+			await writeNaiaConfigUnlocked(mergedConfig, pathSnapshot);
+			return mergedConfig;
+		});
+		if (effectiveConfig) {
+			await finishNaiaConfigWrite(effectiveConfig, pathSnapshot);
+		}
+	});
+	naiaConfigWriteTail = operation.then(
+		() => undefined,
+		() => undefined,
+	);
+	return operation;
+}
+
+async function finishNaiaConfigWrite(
+	config: Record<string, unknown>,
+	adkPath: string,
+): Promise<void> {
 	// R2.2a: 로컬 cascade 구동 결정용 slots-manifest.json 동기화(windows-manager loader 가 read).
 	// 비밀 0(buildSlotsManifest 가 provider/model 만 직렬화). 항상 config 와 동기.
 	// 실패는 config 저장을 막지 않되(부가 산출물) 영구 stale 추적 위해 로깅.
@@ -1040,7 +2112,7 @@ async function writeNaiaConfigNow(
 	// selected ADK's credential into the old workspace's manifest. Login/setup
 	// passes its freshly persisted key in `config`, so it remains safe even
 	// while hydration is still pending.
-	if (!manifestConfig.naiaKey && adkPath === getAdkPath()) {
+	if (!manifestConfig.naiaKey && !isDesktopRemoteBridgeAdk() && adkPath === getAdkPath()) {
 		try {
 			const naiaKey = await getSecretKey("naiaKey");
 			if (naiaKey) manifestConfig = { ...manifestConfig, naiaKey };
@@ -1093,6 +2165,9 @@ export async function reloadAgentSettings(): Promise<void> {
 		}
 		return;
 	}
+	if (isDesktopRemoteBridgeAdk()) {
+		return;
+	}
 	try {
 		const result = await invoke<{ available?: boolean }>(
 			"reload_agent_settings",
@@ -1118,11 +2193,13 @@ export async function reloadAgentSettings(): Promise<void> {
 export function writeNaiaConfigAtPath(
 	config: Record<string, unknown>,
 	adkPath: string | null,
+	options?: WriteNaiaConfigOptions,
 ): Promise<void> {
 	const configSnapshot = snapshotConfig(config);
 	const pathSnapshot = adkPath ? adkPath.replace(/[/\\]+$/, "") : null;
-	const operation = naiaConfigWriteTail.then(() =>
-		writeNaiaConfigNow(configSnapshot, pathSnapshot),
+	const capturedEpoch = readWebHandoffWriteEpoch();
+ const operation = naiaConfigWriteTail.then(() =>
+  writeNaiaConfigNow(configSnapshot, pathSnapshot, capturedEpoch, options),
 	);
 	naiaConfigWriteTail = operation.then(
 		() => undefined,
@@ -1135,7 +2212,10 @@ export function writeNaiaConfigAtPath(
  * transaction. In particular, logout must remain after any pending restore. */
 export function writeNaiaConfig(
 	config: Record<string, unknown>,
+	options?: WriteNaiaConfigOptions,
 ): Promise<void> {
 	if (configHydrationPending) return Promise.resolve();
-	return writeNaiaConfigAtPath(config, getAdkPath());
+	const adkPath =
+		getAdkPath() ?? (isDesktopRemoteBridgeAdk() ? WEB_ADK_PATH : null);
+	return writeNaiaConfigAtPath(config, adkPath, options);
 }

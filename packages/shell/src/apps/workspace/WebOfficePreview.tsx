@@ -1,3 +1,4 @@
+import { t as trUi } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
@@ -14,6 +15,7 @@ import {
 	parseXlsxToMarkdown,
 } from "../ax-dashboard/ax-office";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { controlFontSize } from "../../lib/ui-font-scale";
 
 export interface PendingSlidesPptxPayload {
 	path: string;
@@ -180,7 +182,7 @@ export function WorkspaceOfficePreview({ path }: { path: string }) {
 					{t("webExplorer.officePreviewBadge")}
 				</p>
 				{isPptx && (
-					<button
+					<button data-track-id="web.web-office-preview.web-office-open-in-slides"
 						type="button"
 						data-testid="web-office-open-in-slides"
 						disabled={openingSlides}
@@ -188,12 +190,12 @@ export function WorkspaceOfficePreview({ path }: { path: string }) {
 						style={{
 							padding: "4px 10px",
 							borderRadius: 6,
-							fontSize: 12,
+							fontSize: controlFontSize(12),
 							fontWeight: 600,
 							cursor: openingSlides ? "wait" : "pointer",
 						}}
 					>
-						슬라이드 앱으로 열기
+						{trUi("shellUi.openSlides")}
 					</button>
 				)}
 			</div>
@@ -203,7 +205,7 @@ export function WorkspaceOfficePreview({ path }: { path: string }) {
 					data-testid="web-office-slides-missing"
 					role="alert"
 				>
-					슬라이드 앱을 앱스토어에서 먼저 설치해 주세요.
+					{trUi("shellUi.installSlides")}
 				</p>
 			)}
 			{failed ? (

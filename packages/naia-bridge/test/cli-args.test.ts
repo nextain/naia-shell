@@ -127,6 +127,48 @@ describe("naia-bridge CLI parseArgs", () => {
 		}
 	});
 
+	it("supports repeatable --allow-host and NAIA_BRIDGE_ALLOWED_HOSTS and rejects wildcards/CRLF/schemes", () => {
+		const repeatable = parseArgs(
+			[
+				"--host",
+				"0.0.0.0",
+				"--allow-non-loopback-bind",
+				"--allow-host",
+				"100.91.187.24",
+				"--allow-host",
+				"pc-bazzite.tailnet.ts.net",
+				"--allow-host",
+				"fd7a:115c:a1e0::1",
+			],
+			{},
+		);
+		expect(repeatable.allowedHosts).toEqual([
+			"100.91.187.24",
+			"pc-bazzite.tailnet.ts.net",
+			"[fd7a:115c:a1e0::1]",
+		]);
+		expect(repeatable.explicitFlags.allowedHosts).toEqual([
+			"100.91.187.24",
+			"pc-bazzite.tailnet.ts.net",
+			"[fd7a:115c:a1e0::1]",
+		]);
+
+		const fromEnv = parseArgs([], {
+			NAIA_BRIDGE_ALLOWED_HOSTS: "100.91.187.24, pc-bazzite.ts.net",
+		});
+		expect(fromEnv.allowedHosts).toEqual(["100.91.187.24", "pc-bazzite.ts.net"]);
+		expect(fromEnv.envOverrides.allowedHosts).toEqual(["100.91.187.24", "pc-bazzite.ts.net"]);
+
+		for (const bad of ["*", "*.ts.net", "http://100.91.187.24", "100.91.187.24/health", "100.91.187.24\r\nX: 1", " 100.91.187.24"]) {
+			expect(() => parseArgs(["--allow-host", bad], {})).toThrow(/Invalid --allow-host/);
+		}
+		expect(() => parseArgs(["--allow-host"], {})).toThrow(/Missing --allow-host/);
+		expect(() => parseArgs([], { NAIA_BRIDGE_ALLOWED_HOSTS: "*" })).toThrow();
+		expect(() => parseArgs([], { NAIA_BRIDGE_ALLOWED_HOSTS: "100.91.187.24\r\n" })).toThrow();
+		expect(formatHelpText()).toContain("--allow-host <host>");
+		expect(formatHelpText()).toContain("NAIA_BRIDGE_ALLOWED_HOSTS");
+	});
+
 	it("rejects unknown arguments including non-leading 'start'", () => {
 		expect(() => parseArgs(["--unknown-flag"])).toThrow(/Unknown argument/);
 		expect(() => parseArgs(["--port", "0", "start"])).toThrow(/Unknown argument: start/);

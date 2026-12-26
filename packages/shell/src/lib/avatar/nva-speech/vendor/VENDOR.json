@@ -34,8 +34,9 @@
       "size": 4568
     },
     "speech-player.js": {
-      "sha256": "50393cbd540b8ff50014f00fcbf868d05fe9eb63297b913edc5a58d3cb2494dc",
-      "size": 19546
+      "sha256": "a33f2f219cb4b2d9ed0b573b25eb0c0419bc4a6f270243c905f8fa437d8c2dd6",
+      "size": 22503,
+      "local_patch": "Freeze bodyVideo at manifest anchor frame (#anchorBodyTime() = speech_motion.anchor_frame_index / fps) during speech instead of looping; pre-seek bodyVideo on load (awaiting seeked with 1500ms timeout and abort cleanup); guard #draw() bodyVideo.currentTime corrections with !bodyVideo.seeking; clear the whole-head-layer head band above shoulder_row_px - 16 before compositing neutralHead."
     },
     "speech-runtime.js": {
       "sha256": "8ae992574432194ce8ed354ae8a2cfe5a8e13971d1a091edd6bae46a9a98baa0",

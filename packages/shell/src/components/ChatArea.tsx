@@ -1,3 +1,9 @@
+import { ActionArt } from "./ActionArt";
+import {
+	MultimodalAttachmentBar,
+	type PendingMultimodalAttachment,
+} from "./MultimodalAttachmentBar";
+import { getMobileBridgeTransportPolicy } from "../lib/mobile/capacitor-runtime";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { getAdkPath } from "../lib/adk-store";
 import {
@@ -36,6 +42,7 @@ import {
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import { shouldAutoApproveWebAxWrite } from "../apps/ax-dashboard/ax-store";
 import { ChatApprovalCard } from "./ChatApprovalCard";
+import { ShellIcon, type ShellIconName } from "./ShellIcon";
 import { startWebModel } from "../lib/web-runtime/model-start";
 import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, getSafeLocalStorage, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
 import {
@@ -508,7 +515,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 				<details className="thinking-inline">
 					<summary className="thinking-inline-summary">
 						<span className="thinking-inline-label">
-							💭 {t("chat.thinking") || "Thinking..."}
+							<ShellIcon name="spark" size={14} /> {t("chat.thinking") || "Thinking..."}
 						</span>
 						<span className="thinking-inline-preview">
 							{msg.thinking.trim()}
@@ -650,7 +657,7 @@ export const StreamingAssistantMessage = memo(function StreamingAssistantMessage
 				<details className="thinking-inline">
 					<summary className="thinking-inline-summary">
 						<span className="thinking-inline-label">
-							💭 {t("chat.thinking") || "Thinking..."}
+							<ShellIcon name="spark" size={14} /> {t("chat.thinking") || "Thinking..."}
 						</span>
 						<span className="thinking-inline-preview thinking-inline-preview-live">
 							<span>{streamingThinking.trim()}</span>
@@ -828,14 +835,9 @@ type TabId =
 	| "settings"
 	| "history";
 
-const TAB_ICONS: Record<TabId, string> = {
-	chat: "💬",
-	history: "🕘",
-	progress: "📊",
-	skills: "🧩",
-	agents: "🤖",
-	diagnostics: "🩺",
-	settings: "⚙️",
+const TAB_ICONS: Record<"chat" | "history", ShellIconName> = {
+	chat: "chat",
+	history: "history",
 };
 
 // #428: the chunker's minimum-length split decision must measure what will be
@@ -1396,6 +1398,9 @@ export function ChatArea({
 	const [atMentionOpen, setAtMentionOpen] = useState(false);
 	const [atMentionQuery, setAtMentionQuery] = useState("");
 	const [chatDropActive, setChatDropActive] = useState(false);
+	const [pendingAttachments, setPendingAttachments] = useState<
+		PendingMultimodalAttachment[]
+	>([]);
 	/** Character index where @ was typed (to replace @query on selection) */
 	const atMentionStartRef = useRef(-1);
 	const atMentionRef = useRef<AtMentionHandle>(null);
@@ -3473,7 +3478,7 @@ export function ChatArea({
 		const action = String(bgmArgs.action ?? "play");
 		// 결과가 가리키는 곡 제목을 쓴다 — 지금 재생 중인 곡 제목은 낡았을 수 있다.
 		const trackTitle =
-			resolveBgmToolResultTrackTitle(output) || "YouTube BGM";
+			resolveBgmToolResultTrackTitle(output) || t("bgm.defaultYouTubeTrack");
 		const replyText = !ok
 			? t("hardkoG1a.chat.youtubeFailed")
 			: action === "stop" || action === "pause"
@@ -7147,7 +7152,7 @@ export function ChatArea({
 							data-tooltip={t("progress.tabChat")}
 						>
 							<span className="chat-tab-icon" aria-hidden="true">
-								{TAB_ICONS.chat}
+								<ShellIcon name={TAB_ICONS.chat} />
 							</span>
 						</button>
 						{/* Item 4: Show persistent OPFS conversation history in web mode. */}
@@ -7162,11 +7167,11 @@ export function ChatArea({
 							data-tooltip={t("history.tabHistory")}
 						>
 							<span className="chat-tab-icon" aria-hidden="true">
-								{TAB_ICONS.history}
+								<ShellIcon name={TAB_ICONS.history} />
 							</span>
 						</button>
 					</div>
-					{headerControls}
+					{(!isWebMode() || isKioskDemo()) && headerControls}
 					<div className="chat-header-right">
 						{totalSessionCost > 0 &&
 							!isKioskDemo() &&
@@ -7196,7 +7201,7 @@ export function ChatArea({
 							title={t("chat.newConversation")}
 							disabled={isStreaming}
 						>
-							+
+							<ActionArt name="new-chat" size={32}><ShellIcon name="plus" size={18} /></ActionArt>
 						</button>
 					</div>
 				</div>
@@ -7369,7 +7374,7 @@ export function ChatArea({
 						data-testid="compaction-notice"
 					>
 						<span>
-							🗜 {t("chat.summarized")}
+							<ShellIcon name="compress" size={14} /> {t("chat.summarized")}
 							{compactionNotice > 0 ? ` (${compactionNotice})` : ""}
 						</span>
 						<button
@@ -7378,7 +7383,7 @@ export function ChatArea({
 							data-usage-event="chat-area.set-compaction-notice-6.click"
 							onClick={() => setCompactionNotice(null)}
 						>
-							×
+							<ShellIcon name="close" size={14} />
 						</button>
 					</div>
 				)}
@@ -7578,32 +7583,28 @@ export function ChatArea({
 				)}
 
 				{(() => {
-					const showOption1SignupCta =
+					const isCloudGuest =
 						isWebMode() &&
 						!isKioskDemo() &&
 						activeTab === "chat" &&
 						!webAuthenticated &&
 						webProvider === "nextain";
 					const suppressCompactWorkspaceSetup =
-						showOption1SignupCta && webAdkStatus.phase === "needs-setup";
+						isCloudGuest && (webAdkStatus.phase === "needs-setup" ||
+							(typeof window !== "undefined" && window.isSecureContext === false));
 					return (
 						<>
 							{activeTab === "chat" &&
-								(webWorkspacePending ? (
-									!suppressCompactWorkspaceSetup && (
-										<WebWorkspaceSetup compact status={webAdkStatus} />
-									)
-								) : (
-									<NvaGestureActions
-										onManualAction={recordManualNvaGestureAction}
-									/>
-								))}
+								webWorkspacePending &&
+								!suppressCompactWorkspaceSetup && (
+									<WebWorkspaceSetup compact status={webAdkStatus} />
+								)}
 
 							{(usesWebAgentCore() || isKioskDemo()) &&
 								activeTab === "chat" &&
 								(kioskLocalAnswer ||
 									webProvider === "webllm" ||
-									webCloudRecovery) && (
+									(webCloudRecovery && !isCloudGuest)) && (
 									<WebModelStatusBar
 										scrollDuringSetup={webWorkspacePending}
 										offerCloudRecovery={isWebMode() && !isKioskDemo()}
@@ -7615,29 +7616,6 @@ export function ChatArea({
 									/>
 								)}
 
-							{showOption1SignupCta && (
-								<div
-									className="web-option1-signup-cta"
-									data-testid="web-option1-signup-cta"
-									data-clarity-unmask="true"
-									role="status"
-								>
-									<div className="web-option1-signup-cta__copy">
-										<strong>{t("loginPrompt.title")}</strong>
-										<span>{t("webCredit.signupHint")}</span>
-									</div>
-									<button
-										type="button"
-										className="web-option1-signup-cta__btn"
-										data-testid="web-option1-signup-btn"
-										data-track-id="web_app.onboarding.signup_cta"
-										onClick={() => openWebLoginPrompt("cloud-llm")}
-									>
-										{t("webLogin.signInAndStart")}
-									</button>
-								</div>
-							)}
-
 							{(characterTransitionPending || greetingPreparing) && (
 								<output role="status">{t("chat.cardPreparing")}</output>
 							)}
@@ -7647,7 +7625,7 @@ export function ChatArea({
 								(() => {
 									const activeWebProvider = installedAppProvider || "webllm";
 									if (activeWebProvider === "nextain") {
-										if (showOption1SignupCta && webCreditBalance === null) {
+										if (isCloudGuest && webCreditBalance === null) {
 											return null;
 										}
 										const hasCloudTurn = messages.some(
@@ -7744,6 +7722,31 @@ export function ChatArea({
 						</div>
 					</div>
 				)}
+				{/* Multimodal attachment preview & picker (chat tab only) */}
+				{activeTab === "chat" && !isKioskDemo() && (
+					<div
+						className="chat-multimodal-bar-wrap"
+						style={{ padding: "0 12px 6px" }}
+					>
+						<MultimodalAttachmentBar
+							attachments={pendingAttachments}
+							transportMode={
+								getMobileBridgeTransportPolicy().requireRemoteRelay
+									? "relay"
+									: "http"
+							}
+							disabled={voiceMode === "connecting" || webChatBlocked}
+							onAddAttachments={(added) =>
+								setPendingAttachments((prev) => [...prev, ...added])
+							}
+							onRemoveAttachment={(id) =>
+								setPendingAttachments((prev) =>
+									prev.filter((item) => item.id !== id),
+								)
+							}
+						/>
+					</div>
+				)}
 				{/* Input (chat tab only) */}
 				<div
 					className={`chat-input-bar${chatDropActive ? " chat-input-bar--drop-active" : ""}`}
@@ -7802,10 +7805,16 @@ export function ChatArea({
 											: t("chat.voiceEnd")
 						}
 					>
-						<span className="voice-bar" />
-						<span className="voice-bar" />
-						<span className="voice-bar" />
-						<span className="voice-bar" />
+						{voiceMode === "off" && !sttPartial && !ttsPlaying && sttState !== "initializing" && isWebMode() ? (
+							<ActionArt name="voice-mic"><ShellIcon name="mic" size={20} /></ActionArt>
+						) : (
+							<>
+								<span className="voice-bar" />
+								<span className="voice-bar" />
+								<span className="voice-bar" />
+								<span className="voice-bar" />
+							</>
+						)}
 					</button>
 					{pipelineActiveRef.current && sttPartial && (
 						<div className="stt-partial">{sttPartial}</div>
@@ -7852,6 +7861,11 @@ export function ChatArea({
 							{messageQueue.length} {t("chat.queued")}
 						</span>
 					)}
+					{!webWorkspacePending && (
+						<NvaGestureActions
+							onManualAction={recordManualNvaGestureAction}
+						/>
+					)}
 					{(isStreaming || outputStage !== null || ttsPlaying) &&
 					!(
 						(usesWebAgentCore() ||
@@ -7866,10 +7880,11 @@ export function ChatArea({
 							onPointerDown={(e) => e.preventDefault()}
 							onMouseDown={(e) => e.preventDefault()}
 							onClick={handleCancelStreaming}
+							aria-label={t("shellUi.stop")}
 							className="chat-send-btn chat-cancel-btn"
 							title="ESC"
 						>
-							■
+							<ShellIcon name="stop" size={16} />
 						</button>
 					)}
 				{/* Mid-turn follow-ups queue via handleSend (messageQueue) instead of
@@ -7886,9 +7901,10 @@ export function ChatArea({
 						!input.trim() || webSendBlocked || characterTransitionPending
 					}
 					aria-describedby={webSendBlocked ? "web-model-status" : undefined}
+					aria-label={t("chat.sendMessage")}
 					className="chat-send-btn"
 				>
-					↑
+					<ActionArt name="send" size={32}><ShellIcon name="send" size={18} /></ActionArt>
 				</button>
 				</div>
 			</div>

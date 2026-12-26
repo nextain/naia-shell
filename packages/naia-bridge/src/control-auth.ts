@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { validateHostHeader } from "./security.js";
+import { isLoopbackRemoteAddress, validateHostHeader } from "./security.js";
 
 const secret = () => randomBytes(32).toString("hex");
 function equal(a: string, b: string): boolean {
@@ -41,7 +41,7 @@ export function applyControlSecurityHeaders(res: ServerResponse, opts: { isUi?: 
 export type ControlAuthorization = { ok: true; authMode: "control_token" | "cookie" | "bootstrap"; sessionId?: string } | { ok: false; status: number; error: string };
 export function authorizeControlRequest(req: IncomingMessage, opts: { port: number; controlToken: string; sessions: ControlSessionManager; allowUnauthenticatedBootstrapExchange?: boolean }): ControlAuthorization {
 	const fail = (status: number, error: string): ControlAuthorization => ({ ok: false, status, error });
-	if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return fail(403, "loopback_only");
+	if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) return fail(403, "loopback_only");
 	const host = req.headers.host;
 	if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535 || !validateHostHeader(host, "127.0.0.1", opts.port)) return fail(403, "invalid_host");
 	let url: URL; try { url = new URL(req.url ?? "/", `http://${host}`); } catch { return fail(401, "query_token_forbidden"); }

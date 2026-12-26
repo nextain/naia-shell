@@ -27,7 +27,7 @@ export interface ControlApiOptions {
  extensions?: ExtensionRegistry;
  serviceManager?: { status(): unknown | Promise<unknown>; runAction(action: ServiceAction, options: { printOnly?: boolean; purge?: boolean; enable?: boolean; start?: boolean }): unknown | Promise<unknown> };
  spawnPull?: (model: string) => ChildProcess;
- getRelayClient?: () => { reconnectNow(): void; getState?(): unknown; updatePairingCode?(code: string): void; getMasterLeaseStatus?(): { masterEpoch: number } | null; assertActiveMasterLease?(): void } | null | undefined;
+ getRelayClient?: () => { bridgeId?: string; reconnectNow(): void; getState?(): unknown; updatePairingCode?(code: string): void; getMasterLeaseStatus?(): { masterEpoch: number; role?: string } | null; assertActiveMasterLease?(): void } | null | undefined;
  shutdown?: (options: { graceMs: number; restart: boolean }) => void | Promise<void>;
  onRebind?: (host: string, port: number) => void | Promise<void>;
  managedLlama?: ManagedLlamaManager;
@@ -37,15 +37,15 @@ export interface ControlApiDependencies extends ControlApiOptions {
  getBoundPort(): number;
  audit: AuditLogger;
  pairingStore: PairingStore;
- getRuntimeConfig(): { selectedModel?: string; voiceEnabled: boolean; localVoiceBaseUrl?: string; allowLanVoice?: boolean; allowLanOpenAi?: boolean };
- updateRuntimeConfig(patch: { selectedModel?: string; voiceEnabled?: boolean; localVoiceBaseUrl?: string; allowLanVoice?: boolean; allowLanOpenAi?: boolean }): unknown;
+ getRuntimeConfig(): { selectedModel?: string; voiceEnabled: boolean; localVoiceBaseUrl?: string; allowLanVoice?: boolean; allowLanOpenAi?: boolean; allowedHosts?: readonly string[] };
+ updateRuntimeConfig(patch: { selectedModel?: string; voiceEnabled?: boolean; localVoiceBaseUrl?: string; allowLanVoice?: boolean; allowLanOpenAi?: boolean; allowedHosts?: string[] }): unknown;
  activeTurns(): number;
  pendingApprovals(): number;
  prepareRebind?(host: string, port: number): Promise<{ commit(): void; rollback(): void }>;
 }
 
 export function computeConfigDrift(running: Partial<BridgeConfigV1>, saved: Partial<BridgeConfigV1>, overrides: ControlApiOptions["runningOverrides"] = {}) {
- const fields = [...new Set([...Object.keys(running), ...Object.keys(saved)])].filter(field => field !== "updatedAt" && JSON.stringify(running[field as keyof BridgeConfigV1]) !== JSON.stringify(saved[field as keyof BridgeConfigV1])).map(field => ({ field, reason: Object.hasOwn(overrides?.cli ?? {}, field) ? "cli_override" : Object.hasOwn(overrides?.env ?? {}, field) ? "env_override" : ["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi"].includes(field) || !Object.hasOwn(saved, field) ? "unsaved_runtime" : "pending_restart", runningSummary: redactSecrets(running[field as keyof BridgeConfigV1]), savedSummary: redactSecrets(saved[field as keyof BridgeConfigV1]) }));
+ const fields = [...new Set([...Object.keys(running), ...Object.keys(saved)])].filter(field => field !== "updatedAt" && JSON.stringify(running[field as keyof BridgeConfigV1]) !== JSON.stringify(saved[field as keyof BridgeConfigV1])).map(field => ({ field, reason: Object.hasOwn(overrides?.cli ?? {}, field) ? "cli_override" : Object.hasOwn(overrides?.env ?? {}, field) ? "env_override" : ["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi", "allowedHosts"].includes(field) || !Object.hasOwn(saved, field) ? "unsaved_runtime" : "pending_restart", runningSummary: redactSecrets(running[field as keyof BridgeConfigV1]), savedSummary: redactSecrets(saved[field as keyof BridgeConfigV1]) }));
  return { hasDrift: fields.length > 0, fields };
 }
 
@@ -74,9 +74,9 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
  const currentRunning = () => {
   if (!running) return {};
   const runtime = deps.getRuntimeConfig();
-  return { ...running, voiceEnabled: runtime.voiceEnabled, localVoiceBaseUrl: runtime.localVoiceBaseUrl, allowLanVoice: runtime.allowLanVoice, allowLanOpenAi: runtime.allowLanOpenAi, selectedModel: runtime.selectedModel ? { ...(running.selectedModel ?? {}), id: runtime.selectedModel } : undefined };
+  return { ...running, voiceEnabled: runtime.voiceEnabled, localVoiceBaseUrl: runtime.localVoiceBaseUrl, allowLanVoice: runtime.allowLanVoice, allowLanOpenAi: runtime.allowLanOpenAi, ...(runtime.allowedHosts !== undefined ? { allowedHosts: [...runtime.allowedHosts] } : {}), selectedModel: runtime.selectedModel ? { ...(running.selectedModel ?? {}), id: runtime.selectedModel } : undefined };
  };
- const configView = () => ({ config: redactSecrets(saved ?? null), runningOverrides: redactSecrets(deps.runningOverrides ?? {}), driftFields: computeConfigDrift(currentRunning(), saved ?? {}, deps.runningOverrides).fields, fieldPolicy: { hotReload: ["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi"], restart: ["host", "port"] }, configPath: deps.configPath ?? null });
+ const configView = () => ({ config: redactSecrets(saved ?? null), runningOverrides: redactSecrets(deps.runningOverrides ?? {}), driftFields: computeConfigDrift(currentRunning(), saved ?? {}, deps.runningOverrides).fields, fieldPolicy: { hotReload: ["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi", "allowedHosts"], restart: ["host", "port"] }, configPath: deps.configPath ?? null });
  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
   applyControlSecurityHeaders(res, { isUi: false });
   const auth = authorizeControlRequest(req, { port: deps.getBoundPort(), controlToken: deps.controlToken ?? "", sessions, allowUnauthenticatedBootstrapExchange: true });
@@ -113,7 +113,7 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
      if (!saved || !deps.configPath) return json(res, 503, { error: "config_not_configured" });
      let next: BridgeConfigV1; try { next = await validateBridgeConfig({ ...saved, ...patch, updatedAt: new Date().toISOString() }); } catch { return json(res, 400, { error: "invalid_config" }); }
      const keys = Object.keys(patch); const overridden = (k: string) => Object.hasOwn(deps.runningOverrides?.cli ?? {}, k) || Object.hasOwn(deps.runningOverrides?.env ?? {}, k);
-     const hot = keys.filter(k => ["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi"].includes(k) && !overridden(k));
+     const hot = keys.filter(k => ["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi", "allowedHosts"].includes(k) && !overridden(k));
      const listenerFields = keys.filter(k => (k === "host" || k === "port") && !overridden(k) && next[k] !== saved![k]);
      let binding: Awaited<ReturnType<NonNullable<ControlApiDependencies["prepareRebind"]>>> | undefined;
      if (listenerFields.length && deps.prepareRebind) { try { binding = await deps.prepareRebind(next.host, next.port); } catch (error) { if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") return json(res, 409, { error: "bind_failed" }); throw error; } }
@@ -127,6 +127,7 @@ export function createControlApiHandler(deps: ControlApiDependencies) {
      if (hot.includes("localVoiceBaseUrl")) runtimePatch.localVoiceBaseUrl = next.localVoiceBaseUrl;
      if (hot.includes("allowLanVoice")) runtimePatch.allowLanVoice = next.allowLanVoice;
      if (hot.includes("allowLanOpenAi")) runtimePatch.allowLanOpenAi = next.allowLanOpenAi;
+     if (hot.includes("allowedHosts")) { runtimePatch.allowedHosts = next.allowedHosts ?? []; if (running) running.allowedHosts = next.allowedHosts; }
      deps.updateRuntimeConfig(runtimePatch); await extensions.notifyConfigChanged(next);
      const rebound = binding ? listenerFields : [];
      const newEtag = etag(); res.setHeader("ETag", newEtag); return json(res, 200, { hotReloaded: hot, reconnected: [], rebound, restartRequired: keys.filter(k => !hot.includes(k) && !rebound.includes(k)), config: redactSecrets(next), etag: newEtag });

@@ -12,6 +12,7 @@ import {
 } from "./adapter-registry.js";
 import type { BridgeApprovalCoordinator } from "./approval.js";
 import { redactSecretString } from "./audit-log.js";
+import { isLlamaCppEndpoint } from "./local-llm.js";
 import {
 	AGY_FALLBACK_MODELS,
 	CLAUDE_FALLBACK_MODELS,
@@ -21,6 +22,10 @@ import {
 	MUSE_FALLBACK_MODELS,
 	resolveEffectiveLocalModel,
 } from "./model-defaults.js";
+import {
+	ReasoningStreamState,
+	stripReasoningFromCompletionPayload,
+} from "./reasoning-strip.js";
 import {
 	buildClaudePermissionHelperCommand,
 	buildClaudePermissionSettings,
@@ -69,6 +74,8 @@ export interface ChatTurnRequest {
 	model?: string;
 	target?: string;
 	endpoint?: string;
+	provider?: string;
+	reasoning_effort?: string;
 	cwd?: string;
 	sessionId?: string;
 	autoApprove?: boolean;
@@ -2163,16 +2170,26 @@ export class ExecutionManager {
 				? req.messages
 				: [{ role: "user", content: buildPromptText(req) }];
 
+		const requestPayload: Record<string, unknown> = {
+			model: modelName,
+			messages,
+			stream: true,
+		};
+		if (typeof req.reasoning_effort === "string" && req.reasoning_effort.trim().length > 0) {
+			requestPayload.reasoning_effort = req.reasoning_effort.trim();
+		} else if (
+			req.provider === "llama.cpp" ||
+			isLlamaCppEndpoint(rawEndpoint, this.env)
+		) {
+			requestPayload.reasoning_effort = "low";
+		}
+
 		let res: Response;
 		try {
 			res = await this.fetchImpl(targetUrl.toString(), {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					model: modelName,
-					messages,
-					stream: true,
-				}),
+				body: JSON.stringify(requestPayload),
 				redirect: "manual",
 				signal,
 			});
@@ -2211,8 +2228,41 @@ export class ExecutionManager {
 
 		const reader = res.body.getReader();
 		const decoder = new TextDecoder();
+		const streamState = new ReasoningStreamState();
 		let buffer = "";
 		let totalBytes = 0;
+
+		const flushRemaining = (): void => {
+			for (const item of streamState.flushAll()) {
+				if (item.content.length > 0) {
+					callbacks.onDelta(item.content);
+				}
+			}
+		};
+
+		const handleSseLine = (line: string): boolean => {
+			const trimmed = line.trim();
+			if (!trimmed.startsWith("data:")) return false;
+			const dataStr = trimmed.slice(5).trim();
+			if (dataStr === "[DONE]") {
+				flushRemaining();
+				callbacks.onDone();
+				return true;
+			}
+			try {
+				const parsed = JSON.parse(dataStr) as unknown;
+				const cleaned = stripReasoningFromCompletionPayload(parsed, streamState) as {
+					choices?: Array<{ delta?: { content?: unknown } }>;
+				};
+				const content = cleaned.choices?.[0]?.delta?.content;
+				if (typeof content === "string" && content.length > 0) {
+					callbacks.onDelta(content);
+				}
+			} catch {
+				// fail closed: ignore non-JSON / malformed SSE lines
+			}
+			return false;
+		};
 
 		try {
 			while (true) {
@@ -2232,26 +2282,14 @@ export class ExecutionManager {
 				buffer = lines.pop() ?? "";
 
 				for (const line of lines) {
-					const trimmed = line.trim();
-					if (!trimmed.startsWith("data:")) continue;
-					const dataStr = trimmed.slice(5).trim();
-					if (dataStr === "[DONE]") {
-						callbacks.onDone();
-						return;
-					}
-					try {
-						const parsed = JSON.parse(dataStr) as {
-							choices?: Array<{ delta?: { content?: unknown } }>;
-						};
-						const content = parsed.choices?.[0]?.delta?.content;
-						if (typeof content === "string" && content.length > 0) {
-							callbacks.onDelta(content);
-						}
-					} catch {
-						// ignore non-JSON SSE comments/heartbeats
-					}
+					if (handleSseLine(line)) return;
 				}
 			}
+			buffer += decoder.decode();
+			if (buffer.length > 0) {
+				if (handleSseLine(buffer)) return;
+			}
+			flushRemaining();
 			callbacks.onDone();
 		} catch (err) {
 			if (signal.aborted) {

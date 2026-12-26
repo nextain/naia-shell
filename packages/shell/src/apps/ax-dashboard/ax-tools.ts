@@ -227,9 +227,7 @@ export interface AxPagePublishDeps {
 	) => Promise<StaticPageItem>;
 }
 
-const AX_PAGE_PUBLISH_MAX_FILE_BYTES = 512 * 1024;
 const AX_PAGE_PUBLISH_MAX_TOTAL_BYTES = 5 * 1024 * 1024;
-const AX_PAGE_PUBLISH_MAX_FILES = 200;
 
 /**
  * Workspace roots a static page may be published from. `vibe/` and `docs/`
@@ -399,29 +397,16 @@ export async function previewAxPagePublish(
 			`ax_publish_empty: no deployable files under ${safeSource}`,
 		);
 	}
-	if (collected.length > AX_PAGE_PUBLISH_MAX_FILES) {
-		throw new Error(
-			`ax_publish_too_many_files: ${collected.length} files exceed the ${AX_PAGE_PUBLISH_MAX_FILES} file limit`,
-		);
+	const totalBytes = collected.reduce((sum, file) => sum + file.bytes.byteLength, 0);
+	if (totalBytes > AX_PAGE_PUBLISH_MAX_TOTAL_BYTES) {
+		throw new Error("ax_publish_total_too_large: total size exceeds the 5MB deploy limit");
 	}
-	let totalBytes = 0;
 	const files: StaticPageDeployFile[] = [];
 	for (const file of collected) {
-		if (file.bytes.byteLength > AX_PAGE_PUBLISH_MAX_FILE_BYTES) {
-			throw new Error(
-				`ax_publish_file_too_large: ${file.path} exceeds the 512KB single-file limit`,
-			);
-		}
-		totalBytes += file.bytes.byteLength;
 		files.push({
 			path: file.path,
 			content_base64: encodeBytesToBase64(file.bytes),
 		});
-	}
-	if (totalBytes > AX_PAGE_PUBLISH_MAX_TOTAL_BYTES) {
-		throw new Error(
-			"ax_publish_total_too_large: total size exceeds the 5MB deploy limit",
-		);
 	}
 	return { safeSource, pageSlug, title, visibility, files, totalBytes };
 }

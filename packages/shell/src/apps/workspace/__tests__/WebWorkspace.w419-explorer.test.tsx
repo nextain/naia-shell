@@ -321,7 +321,7 @@ describe("Wave 4.19: WebWorkspace default open, HTML viewer, folder create & mov
 		});
 
 		// Attempt self-descendant folder move: work -> work/archive must be blocked
-		const workSummary = await screen.findByText(/📁 work/);
+		const workSummary = await screen.findByText("work", { selector: "summary" });
 		fireEvent.contextMenu(workSummary, { clientX: 60, clientY: 80 });
 		const moveFolderItem = await screen.findByRole("menuitem", { name: "이동" });
 		fireEvent.click(moveFolderItem);

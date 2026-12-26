@@ -19,6 +19,8 @@ import {
 	createMemoryCardStorage,
 } from "../card-store";
 
+import { getBundledSampleCardRecords } from "../sample-cards";
+
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
@@ -53,15 +55,27 @@ describe("CharCardApp UI", () => {
 		expect(screen.queryByTestId("charcard-avatar-img")).not.toBeInTheDocument();
 	});
 
-	it("loads 4 bundled sample cards, imports JSON card, starts/stops roleplay, handles naia-app:context-cleared from parent, and moves focus after deletion", async () => {
+	it("opens an empty library without preloading examples", async () => {
+		render(<CharCardApp storage={createMemoryCardStorage()} localeOverride="ko" />);
+		await waitFor(() => expect(screen.getByTestId("charcard-import-button")).toBeEnabled());
+		expect(screen.queryByTestId("charcard-detail-name")).toBeNull();
+		expect(screen.queryByText("온새미")).toBeNull();
+		expect(screen.getByTestId("charcard-list")).toBeEmptyDOMElement();
+		expect(screen.getByTestId("charcard-empty")).toHaveTextContent("대화");
+	});
+
+	it("restores saved cards, imports JSON card, starts/stops roleplay, handles naia-app:context-cleared from parent, and moves focus after deletion", async () => {
 		const postMessageSpy = vi.spyOn(window.parent, "postMessage");
 		const storage = createMemoryCardStorage();
+		for (const record of getBundledSampleCardRecords()) await storage.saveCard(record);
 
 		render(<CharCardApp storage={storage} localeOverride="ko" />);
 
 		await waitFor(() => {
 			expect(screen.getByTestId("charcard-import-button")).not.toBeDisabled();
 		});
+
+		await screen.findByText("한도윤");
 
 		// Bundled sample PNG card (온새미) is selected initially and parsed as PNG with an <img> avatar
 		expect(screen.getByTestId("charcard-detail-name")).toHaveTextContent(
@@ -144,7 +158,7 @@ describe("CharCardApp UI", () => {
 		);
 
 		// Start roleplay -> posts naia-app:context to window.parent
-		fireEvent.click(screen.getByTestId("charcard-start-button"));
+		fireEvent.click(screen.getByTestId("charcard-detail-start-button"));
 		expect(postMessageSpy).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "naia-app:context",
@@ -189,7 +203,7 @@ describe("CharCardApp UI", () => {
 		expect(screen.queryByTestId("charcard-active-banner")).toBeNull();
 
 		// Start roleplay again, then stop manually -> posts context: null
-		fireEvent.click(screen.getByTestId("charcard-start-button"));
+		fireEvent.click(screen.getByTestId("charcard-detail-start-button"));
 		expect(screen.getByTestId("charcard-active-banner")).toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("charcard-stop-button"));
 		expect(postMessageSpy).toHaveBeenCalledWith(
@@ -343,7 +357,7 @@ describe("CharCardApp UI", () => {
 	});
 
 	it.each([
-		["ko", "이번 실행 동안만 보관됩니다 (이 환경에서 IndexedDB를 쓸 수 없습니다)"],
+		["ko", "브라우저에 저장할 수 없어 창을 닫으면 카드가 사라집니다."],
 		["en", "Stored for this session only (IndexedDB is unavailable in this environment)"],
 	])(
 		"R11 describes temporary cards in %s when storage falls back to memory",
@@ -428,6 +442,7 @@ describe("CharCardApp UI", () => {
 
 	it("R40 creates and selects a card with an avatar while guarding concurrent writes", async () => {
 		const storage = createMemoryCardStorage();
+		for (const record of getBundledSampleCardRecords()) await storage.saveCard(record);
 		let releaseSave!: () => void;
 		const writing = new Promise<void>((resolve) => {
 			releaseSave = resolve;
@@ -452,7 +467,9 @@ describe("CharCardApp UI", () => {
 		fireEvent.click(save);
 		expect(screen.getByText("Adding card…")).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Import file" })).toBeDisabled();
-		expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+		expect(
+			screen.getByRole("button", { name: "Start roleplay" }),
+		).toBeDisabled();
 		fireEvent.click(save);
 		expect(saveCard).toHaveBeenCalledTimes(1);
 		await act(async () => releaseSave());
@@ -466,7 +483,9 @@ describe("CharCardApp UI", () => {
 			"/avatars/03-OL_Woman.webp",
 		);
 		expect(screen.getByTestId("charcard-avatar-letter")).toHaveTextContent("M");
-		expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+		expect(
+			screen.getByRole("button", { name: "Start roleplay" }),
+		).toBeEnabled();
 	});
 
 	it("handles storage save/delete failures without mutating card list until retry succeeds", async () => {

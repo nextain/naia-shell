@@ -512,15 +512,13 @@ describe("BgmPlayer YouTube playback state machine", () => {
 			"bgm-icon--playing",
 		);
 		const stop = screen.getByRole("button", { name: /Stop|정지/ });
-		expect(stop).toHaveTextContent("■");
+		expect(stop.querySelector("svg rect")).not.toBeNull();
 		fireEvent.click(stop);
 		expect(postMessage).toHaveBeenCalledWith(
 			JSON.stringify({ event: "command", func: "stopVideo", args: [] }),
 			"*",
 		);
-		expect(
-			screen.getByRole("button", { name: /^(Play|재생)$/ }),
-		).toHaveTextContent("▶");
+		expect(screen.getByRole("button", { name: /^(Play|재생)$/ }).querySelector("svg polygon")).not.toBeNull();
 		expect(container.querySelector(".bgm-icon")).not.toHaveClass(
 			"bgm-icon--playing",
 		);
@@ -544,9 +542,7 @@ describe("BgmPlayer YouTube playback state machine", () => {
 			JSON.stringify({ event: "command", func: "stopVideo", args: [] }),
 			"*",
 		);
-		expect(screen.getByRole("button", { name: /^(Play|재생)$/ })).toHaveTextContent(
-			"▶",
-		);
+		expect(screen.getByRole("button", { name: /^(Play|재생)$/ }).querySelector("svg polygon")).not.toBeNull();
 		expect(container.querySelector(".bgm-player")).toHaveAttribute(
 			"data-bgm-playback-status",
 			"paused",
@@ -563,9 +559,7 @@ describe("BgmPlayer YouTube playback state machine", () => {
 
 		// User stops playback via the button.
 		fireEvent.click(screen.getByRole("button", { name: /^(Stop|정지)$/ }));
-		expect(
-			screen.getByRole("button", { name: /^(Play|재생)$/ }),
-		).toHaveTextContent("▶");
+		expect(screen.getByRole("button", { name: /^(Play|재생)$/ }).querySelector("svg polygon")).not.toBeNull();
 
 		// User presses Play again — a deliberate, fresh resume.
 		fireEvent.click(screen.getByRole("button", { name: /^(Play|재생)$/ }));
@@ -580,9 +574,7 @@ describe("BgmPlayer YouTube playback state machine", () => {
 			JSON.stringify({ event: "command", func: "stopVideo", args: [] }),
 			"*",
 		);
-		expect(
-			screen.getByRole("button", { name: /^(Stop|정지)$/ }),
-		).toHaveTextContent("■");
+		expect(screen.getByRole("button", { name: /^(Stop|정지)$/ }).querySelector("svg rect")).not.toBeNull();
 		expect(container.querySelector(".bgm-player")).toHaveAttribute(
 			"data-bgm-playback-status",
 			"playing",
@@ -597,9 +589,7 @@ describe("BgmPlayer YouTube playback state machine", () => {
 		// UI follows the user's accepted autoplay intent immediately, while the
 		// playback fact boundary remains requested until iframe evidence arrives.
 		expect(bgmPlayback.current()?.status).toBe("requested");
-		expect(
-			screen.getByRole("button", { name: /Stop|정지/ }),
-		).toHaveTextContent("■");
+		expect(screen.getByRole("button", { name: /Stop|정지/ }).querySelector("svg rect")).not.toBeNull();
 		expect(document.documentElement).toHaveAttribute(
 			"data-bgm-youtube-live",
 			"true",
@@ -2610,14 +2600,14 @@ describe("BgmPlayer local folder playlist loop", () => {
 	});
 	it("wraps a manually selected last track back to first", async () => {
 		const { audio } = await setup();
-		fireEvent.click(screen.getByText(/Local/, { selector: ".bgm-app-tab" }));
+		fireEvent.click(screen.getByText("My Music", { selector: ".bgm-app-tab" }));
 		await act(async () => { fireEvent.click(screen.getByTitle("c")); });
 		expect(audio.src).toBe("blob:/music/c.mp3");
 		await end(audio, "a");
 	});
 	it("allows manual playback of an excluded track then resumes eligible tracks", async () => {
 		const { audio } = await setup(["b.mp3"]);
-		fireEvent.click(screen.getByText(/Local/, { selector: ".bgm-app-tab" }));
+		fireEvent.click(screen.getByText("My Music", { selector: ".bgm-app-tab" }));
 		await act(async () => { fireEvent.click(screen.getByTitle("b")); });
 		expect(audio.src).toBe("blob:/music/b.mp3");
 		await end(audio, "c");
@@ -2880,11 +2870,11 @@ describe("BgmPlayer mobile web YouTube inline playback, TTS auto-resume, and mob
 		expect(mobileBlock).toMatch(/\.bgm-player\s*\{[^}]*min-width:\s*152px/);
 		expect(mobileBlock).toMatch(/\.bgm-player\s*\{[^}]*min-height:\s*40px/);
 		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*display:\s*inline-flex/);
-		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*font-size:\s*14px/);
+		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*font-size:\s*calc\(14px \* var\(--ui-font-scale, 1\)\)/);
 		expect(mobileBlock).toMatch(/\.bgm-track-toggle\s*\{[^}]*min-height:\s*36px/);
 		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*min-width:\s*36px/);
 		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*min-height:\s*36px/);
-		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*font-size:\s*16px/);
+		expect(mobileBlock).toMatch(/\.bgm-btn\s*\{[^}]*font-size:\s*calc\(16px \* var\(--ui-font-scale, 1\)\)/);
 		expect(mobileBlock).toMatch(/\.bgm-yt-app\s*\{[^}]*max-width:\s*440px/);
 		expect(mobileBlock).toMatch(/\.bgm-yt-row\s*\{[^}]*min-height:\s*44px/);
 

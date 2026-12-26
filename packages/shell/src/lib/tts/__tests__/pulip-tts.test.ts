@@ -1,0 +1,925 @@
+// @vitest-environment jsdom
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../../i18n";
+import {
+	PULIP_SAMPLE_RATE,
+	PulipFallbackError,
+	type PulipStatus,
+	PulipTtsEngine,
+	type PulipAudioContextLike,
+	type PulipWorkerLike,
+	decompressGzipModelBytes,
+	getPulipStatus,
+	resetPulipSessionForTest,
+	resolvePulipVoiceId,
+	setPulipEngineForTest,
+	shouldUsePulipForBrowserTts,
+	speakWithPulipTts,
+	subscribePulipStatus,
+} from "../pulip-tts";
+import {
+	type OrderedTtsQueue,
+	type SentenceTtsPipelineDeps,
+	createSentenceTtsPipeline,
+} from "../sentence-pipeline";
+import { synthesizeTts } from "../synthesize";
+
+vi.mock("../synthesize", () => ({
+	synthesizeTts: vi.fn(),
+	LocalVoiceTimeoutError: class LocalVoiceTimeoutError extends Error {
+		constructor(ms: number) {
+			super(`timeout ${ms}`);
+			this.name = "LocalVoiceTimeoutError";
+		}
+	},
+}));
+
+class MockSpeechSynthesisUtterance {
+	text: string;
+	lang = "";
+	voice: SpeechSynthesisVoice | null = null;
+	onstart: (() => void) | null = null;
+	onend: (() => void) | null = null;
+	onerror: (() => void) | null = null;
+	onboundary: ((e: { charIndex: number; elapsedTime: number }) => void) | null =
+		null;
+	constructor(text: string) {
+		this.text = text;
+	}
+}
+
+function createMockAudioContext(opts?: {
+	initialState?: string;
+	resumeImpl?: (ctx: PulipAudioContextLike) => Promise<void>;
+}) {
+	const createBufferCalls: Array<[number, number, number]> = [];
+	const sources: Array<{
+		started: boolean;
+		stopped: boolean;
+		onended: (() => void) | null;
+		triggerEnd: () => void;
+	}> = [];
+	const resume = vi.fn(() => {
+		if (opts?.resumeImpl) {
+			return opts.resumeImpl(ctx);
+		}
+		ctx.state = "running";
+		return Promise.resolve();
+	});
+	const ctx: PulipAudioContextLike = {
+		state: opts?.initialState ?? "suspended",
+		currentTime: 0,
+		destination: { kind: "dest" },
+		resume,
+		createBuffer(channels: number, length: number, sampleRate: number) {
+			createBufferCalls.push([channels, length, sampleRate]);
+			const data = new Float32Array(length);
+			return {
+				duration: length / sampleRate,
+				getChannelData: () => data,
+			};
+		},
+		createBufferSource() {
+			const src = {
+				buffer: null,
+				onended: null as (() => void) | null,
+				started: false,
+				stopped: false,
+				connect: vi.fn(),
+				start: vi.fn(() => {
+					src.started = true;
+				}),
+				stop: vi.fn(() => {
+					src.stopped = true;
+				}),
+				triggerEnd: () => {
+					src.onended?.();
+				},
+			};
+			sources.push(src);
+			return src;
+		},
+	};
+	return { ctx, createBufferCalls, sources, resume };
+}
+
+function createMockWorker() {
+	const posted: unknown[] = [];
+	const worker: PulipWorkerLike & {
+		emitMessage: (data: unknown) => void;
+		emitError: (message: string) => void;
+		terminated: boolean;
+	} = {
+		onmessage: null,
+		onerror: null,
+		terminated: false,
+		postMessage(msg: unknown) {
+			posted.push(msg);
+		},
+		terminate() {
+			this.terminated = true;
+		},
+		emitMessage(data: unknown) {
+			this.onmessage?.({ data } as MessageEvent);
+		},
+		emitError(message: string) {
+			this.onerror?.({ message } as ErrorEvent);
+		},
+	};
+	return { worker, posted };
+}
+
+function createMockQueue(): OrderedTtsQueue {
+	let seq = 0;
+	return {
+		reserveSeq: () => seq++,
+		enqueueOrdered: vi.fn(),
+		skipOrdered: vi.fn(),
+	};
+}
+
+function makePipelineDeps(
+	overrides: Partial<SentenceTtsPipelineDeps> = {},
+): SentenceTtsPipelineDeps {
+	let req = 0;
+	const queue = createMockQueue();
+	return {
+		getVoiceConfig: () => ({ ttsProvider: "browser" }),
+		getRenderer: () => ({
+			hasAuthoredClip: () => false,
+			playAuthoredClip: vi.fn().mockResolvedValue(undefined),
+			setSpeakingVisual: vi.fn(),
+		}),
+		getQueue: () => queue,
+		getScheduler: () => null,
+		generateRequestId: () => `req-${req++}`,
+		reserveReveal: () => vi.fn(),
+		beginCascadeJob: () => vi.fn(),
+		setOutputStage: vi.fn(),
+		getBrowserTurnGeneration: () => 1,
+		setSpeaking: vi.fn(),
+		getLocalRefAudioB64: () => null,
+		addCostEntry: vi.fn(),
+		notifyLocalVoiceUnavailable: vi.fn().mockResolvedValue(undefined),
+		...overrides,
+	};
+}
+
+describe("PulipTTS Korean browser-default engine", () => {
+	beforeEach(async () => {
+		await setLocale("ko");
+		vi.stubGlobal("SpeechSynthesisUtterance", MockSpeechSynthesisUtterance);
+		vi.mocked(synthesizeTts).mockReset();
+	});
+
+	afterEach(async () => {
+		resetPulipSessionForTest();
+		vi.unstubAllGlobals();
+		await setLocale("ko");
+	});
+
+	it("routes Korean browser TTS to PulipTTS and excludes non-Korean & non-browser providers", () => {
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "ko",
+				text: "안녕하세요",
+			}),
+		).toBe(true);
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "ko-KR",
+				text: "반가워요",
+			}),
+		).toBe(true);
+		// Non-Korean locales must never trigger PulipTTS
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "en",
+				text: "Hello world",
+			}),
+		).toBe(false);
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "ja",
+				text: "こんにちは",
+			}),
+		).toBe(false);
+		// Cloud / bridge / local-voice / edge / vllm must never trigger PulipTTS
+		for (const provider of [
+			"nextain",
+			"naia-local-bridge",
+			"naia-local-voice",
+			"edge",
+			"vllm",
+		]) {
+			expect(
+				shouldUsePulipForBrowserTts({
+					provider,
+					locale: "ko",
+					text: "안녕하세요",
+				}),
+			).toBe(false);
+		}
+	});
+
+	it("resolves PulipTTS voice ids (pulip=0, seori=1, baram=2, default=pulip)", () => {
+		expect(resolvePulipVoiceId(undefined)).toBe(0);
+		expect(resolvePulipVoiceId("pulip")).toBe(0);
+		expect(resolvePulipVoiceId("seori")).toBe(1);
+		expect(resolvePulipVoiceId("baram")).toBe(2);
+		expect(resolvePulipVoiceId("unknown-voice")).toBe(0);
+	});
+
+	it("throws typed PulipFallbackError when gzip bytes arrive without DecompressionStream", async () => {
+		const gzipped = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
+		await expect(decompressGzipModelBytes(gzipped, null)).rejects.toThrow(
+			PulipFallbackError,
+		);
+		await expect(
+			decompressGzipModelBytes(gzipped, null),
+		).rejects.toMatchObject({
+			code: "decompression-unsupported",
+		});
+
+		// Already-decompressed bytes pass through untouched even without DecompressionStream
+		const plain = new Uint8Array([0x08, 0x07, 0x12, 0x04]);
+		const out = await decompressGzipModelBytes(plain, null);
+		expect(out).toBe(plain);
+	});
+
+	it("constructs AudioContext with default device sample rate (no { sampleRate: 24000 }) and feeds 24kHz PCM via createBuffer", async () => {
+		const ctorArgs: unknown[][] = [];
+		const mockAudio = createMockAudioContext();
+		class SpyAudioContext {
+			constructor(...args: unknown[]) {
+				ctorArgs.push(args);
+				return mockAudio.ctx as unknown as SpyAudioContext;
+			}
+		}
+		vi.stubGlobal("AudioContext", SpyAudioContext);
+		vi.stubGlobal("Worker", class FakeWorker {});
+
+		const { worker, posted } = createMockWorker();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+		});
+
+		const onStart = vi.fn();
+		const speakPromise = engine.speak({
+			text: "안녕하세요",
+			voice: "seori",
+			onPlaybackStart: onStart,
+		});
+
+		// Constructor must be called with NO options (never forcing sampleRate: 24000)
+		expect(ctorArgs).toHaveLength(1);
+		expect(ctorArgs[0]).toEqual([]);
+		expect(mockAudio.resume).toHaveBeenCalledTimes(1);
+
+		const req = posted[0] as { type: string; id: number; voice: number };
+		expect(req.type).toBe("speak");
+		expect(req.voice).toBe(1);
+
+		// Emit a 24kHz PCM chunk
+		const pcm = new Float32Array([0.1, -0.2, 0.3, -0.1]);
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm,
+		});
+
+		expect(mockAudio.createBufferCalls).toEqual([
+			[1, pcm.length, PULIP_SAMPLE_RATE],
+		]);
+		expect(onStart).toHaveBeenCalledTimes(1);
+		expect(mockAudio.sources).toHaveLength(1);
+
+		mockAudio.sources[0].triggerEnd();
+		await expect(speakPromise).resolves.toEqual({ played: true });
+		engine.dispose();
+	});
+
+	it("drops stale chunks after cancel()", async () => {
+		const mockAudio = createMockAudioContext();
+		const { worker, posted } = createMockWorker();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => mockAudio.ctx,
+		});
+
+		const first = engine.speak({ text: "첫 번째 문장" });
+		const firstId = (posted[0] as { id: number }).id;
+
+		engine.cancel();
+		await expect(first).resolves.toMatchObject({ cancelled: true });
+
+		// Late chunk for cancelled request must be ignored
+		worker.emitMessage({
+			type: "chunk",
+			id: firstId,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array([0.2, 0.2]),
+		});
+		expect(mockAudio.createBufferCalls).toHaveLength(0);
+		engine.dispose();
+	});
+
+	it("routes Korean browser TTS through PulipTTS in sentence-pipeline and falls back to speechSynthesis on error", async () => {
+		const mockAudio = createMockAudioContext();
+		vi.stubGlobal("AudioContext", function FakeAudioContext() {
+			return mockAudio.ctx;
+		});
+		vi.stubGlobal("Worker", class FakeWorker {});
+		const speakSpy = vi.fn((utter: MockSpeechSynthesisUtterance) => {
+			utter.onstart?.();
+			utter.onend?.();
+		});
+		vi.stubGlobal("speechSynthesis", {
+			speak: speakSpy,
+			cancel: vi.fn(),
+			getVoices: () => [],
+		});
+
+		const { worker, posted } = createMockWorker();
+		const workerFactory = vi.fn(() => worker);
+		setPulipEngineForTest(
+			new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => mockAudio.ctx,
+			}),
+		);
+
+		const settled = vi.fn();
+		const pipeline = createSentenceTtsPipeline(makePipelineDeps());
+
+		// 1) Korean browser TTS uses PulipTTS (not speechSynthesis)
+		pipeline.sendSentence("안녕하세요.", { onSentenceSettled: settled });
+		expect(workerFactory).toHaveBeenCalledTimes(1);
+		expect(speakSpy).not.toHaveBeenCalled();
+
+		const req1 = posted[0] as { id: number };
+		worker.emitMessage({
+			type: "chunk",
+			id: req1.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array([0.1, 0.2]),
+		});
+		mockAudio.sources[0].triggerEnd();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(settled).toHaveBeenCalledWith("played");
+
+		// 2) Worker download/synthesis error falls back cleanly to window.speechSynthesis
+		const settledFallback = vi.fn();
+		pipeline.sendSentence("두 번째 문장입니다.", {
+			onSentenceSettled: settledFallback,
+		});
+		const req2 = posted[1] as { id: number };
+		worker.emitMessage({
+			type: "error",
+			id: req2.id,
+			code: "DOWNLOAD_FAILED",
+			message: "HTTP 503",
+		});
+
+		await vi.waitFor(() => {
+			expect(speakSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(settledFallback).toHaveBeenCalledWith("played");
+	});
+
+	it("uses speechSynthesis with 0 PulipTTS worker/model fetches for non-Korean locales (en / ja)", async () => {
+		const mockAudio = createMockAudioContext();
+		vi.stubGlobal("AudioContext", function FakeAudioContext() {
+			return mockAudio.ctx;
+		});
+		vi.stubGlobal("Worker", class FakeWorker {});
+		const speakSpy = vi.fn((utter: MockSpeechSynthesisUtterance) => {
+			utter.onstart?.();
+			utter.onend?.();
+		});
+		vi.stubGlobal("speechSynthesis", {
+			speak: speakSpy,
+			cancel: vi.fn(),
+			getVoices: () => [],
+		});
+
+		const workerFactory = vi.fn(() => createMockWorker().worker);
+		setPulipEngineForTest(
+			new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => mockAudio.ctx,
+			}),
+		);
+
+		const pipeline = createSentenceTtsPipeline(makePipelineDeps());
+
+		await setLocale("en");
+		pipeline.sendSentence("Hello from English locale.");
+		await setLocale("ja");
+		pipeline.sendSentence("こんにちは。");
+
+		expect(workerFactory).not.toHaveBeenCalled();
+		expect(speakSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("causes 0 PulipTTS worker/model fetches for cloud (nextain) and bridge (naia-local-bridge) providers", async () => {
+		const mockAudio = createMockAudioContext();
+		vi.stubGlobal("AudioContext", function FakeAudioContext() {
+			return mockAudio.ctx;
+		});
+		vi.stubGlobal("Worker", class FakeWorker {});
+		const workerFactory = vi.fn(() => createMockWorker().worker);
+		setPulipEngineForTest(
+			new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => mockAudio.ctx,
+			}),
+		);
+		vi.mocked(synthesizeTts).mockResolvedValue({
+			audioBase64: "SUQzBAAAAAA=",
+		});
+
+		for (const provider of ["nextain", "naia-local-bridge"] as const) {
+			const pipeline = createSentenceTtsPipeline(
+				makePipelineDeps({
+					getVoiceConfig: () => ({
+						ttsProvider: provider,
+						naiaKey: "test-key",
+						gatewayUrl: "https://api.naia.land",
+					}),
+				}),
+			);
+			pipeline.sendSentence("클라우드 및 브릿지 음성 테스트입니다.");
+		}
+
+		await Promise.resolve();
+		expect(workerFactory).not.toHaveBeenCalled();
+		expect(synthesizeTts).toHaveBeenCalledTimes(2);
+	});
+
+	it("ships zero PulipTTS character art files and includes complete Apache-2.0 THIRD_PARTY_NOTICES.md", () => {
+		const shellRoot = resolve(__dirname, "../../../..");
+		const pulipDir = resolve(shellRoot, "public/tts/pulip");
+		expect(existsSync(pulipDir)).toBe(true);
+
+		const files = readdirSync(pulipDir, { recursive: true }).map(String);
+		expect(files).toContain("model.int8.onnx.gz");
+		expect(files).toContain("korean-g2p.js");
+		expect(files).toContain("pulip-worker.js");
+
+		// Strict CHARACTER_ART.md compliance: zero .webp, og.png, or media/ art assets
+		const forbidden = files.filter(
+			(f) =>
+				f.toLowerCase().endsWith(".webp") ||
+				f.toLowerCase().endsWith("og.png") ||
+				f.toLowerCase().includes("media/"),
+		);
+		expect(forbidden).toEqual([]);
+
+		const noticesPath = resolve(shellRoot, "THIRD_PARTY_NOTICES.md");
+		expect(existsSync(noticesPath)).toBe(true);
+		const notices = readFileSync(noticesPath, "utf8");
+		expect(notices).toContain("Apache License");
+		expect(notices).toContain("Version 2.0, January 2004");
+		expect(notices).toContain("https://github.com/heavyrain39/PulipTTS");
+		expect(notices).toContain("https://github.com/n4ze3m/tiny-voca");
+		expect(notices).toContain("https://github.com/QwenLM/Qwen3-TTS");
+		expect(notices).toContain("ONNX Runtime Web");
+		expect(notices).toContain("NOT");
+		expect(notices).toContain("impersonation");
+	});
+
+	it("falls back promptly instead of hanging when AudioContext stays suspended (never-resolving resume)", async () => {
+		const mockAudio = createMockAudioContext({
+			initialState: "suspended",
+			resumeImpl: () => new Promise<void>(() => {}),
+		});
+		vi.stubGlobal("AudioContext", function FakeAudioContext() {
+			return mockAudio.ctx;
+		});
+		vi.stubGlobal("Worker", class FakeWorker {});
+		const speakSpy = vi.fn((utter: MockSpeechSynthesisUtterance) => {
+			utter.onstart?.();
+			utter.onend?.();
+		});
+		vi.stubGlobal("speechSynthesis", {
+			speak: speakSpy,
+			cancel: vi.fn(),
+			getVoices: () => [],
+		});
+
+		const { worker, posted } = createMockWorker();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => mockAudio.ctx,
+			audioResumeTimeoutMs: 40,
+		});
+		setPulipEngineForTest(engine);
+
+		const settled = vi.fn();
+		const pipeline = createSentenceTtsPipeline(makePipelineDeps());
+		pipeline.sendSentence("잠긴 오디오 컨텍스트 테스트입니다.", {
+			onSentenceSettled: settled,
+		});
+
+		const req = posted[0] as { id: number };
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array([0.1, -0.1, 0.2]),
+		});
+
+		await vi.waitFor(
+			() => {
+				expect(speakSpy).toHaveBeenCalledTimes(1);
+			},
+			{ timeout: 1000 },
+		);
+		expect(settled).toHaveBeenCalledWith("played");
+		// Never started a broken suspended Web Audio source node
+		expect(mockAudio.sources).toHaveLength(0);
+		// Worker received a clean cancel message
+		expect(
+			posted.some((m) => (m as { type?: string }).type === "cancel"),
+		).toBe(true);
+	});
+
+	it("falls back immediately when AudioContext resume() resolves while still suspended or rejects", async () => {
+		// Case 1: resume() resolves without leaving suspended state
+		const stuckAudio = createMockAudioContext({
+			initialState: "suspended",
+			resumeImpl: () => Promise.resolve(),
+		});
+		const worker1 = createMockWorker();
+		const engine1 = new PulipTtsEngine({
+			createWorker: () => worker1.worker,
+			createAudioContext: () => stuckAudio.ctx,
+			audioResumeTimeoutMs: 50,
+		});
+		const onStart1 = vi.fn();
+		const p1 = engine1.speak({ text: "테스트 하나", onPlaybackStart: onStart1 });
+		const req1 = worker1.posted[0] as { id: number };
+		worker1.worker.emitMessage({
+			type: "chunk",
+			id: req1.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array([0.1, 0.2]),
+		});
+		await expect(p1).rejects.toMatchObject({ code: "audio-context-error" });
+		expect(onStart1).not.toHaveBeenCalled();
+		expect(stuckAudio.sources).toHaveLength(0);
+		engine1.dispose();
+
+		// Case 2: resume() rejects (autoplay policy NotAllowedError)
+		const rejectedAudio = createMockAudioContext({
+			initialState: "suspended",
+			resumeImpl: () => Promise.reject(new Error("NotAllowedError")),
+		});
+		const worker2 = createMockWorker();
+		const engine2 = new PulipTtsEngine({
+			createWorker: () => worker2.worker,
+			createAudioContext: () => rejectedAudio.ctx,
+			audioResumeTimeoutMs: 50,
+		});
+		const p2 = engine2.speak({ text: "테스트 둘" });
+		const req2 = worker2.posted[0] as { id: number };
+		worker2.worker.emitMessage({
+			type: "chunk",
+			id: req2.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array([0.1, 0.2]),
+		});
+		await expect(p2).rejects.toMatchObject({ code: "audio-context-error" });
+		expect(rejectedAudio.sources).toHaveLength(0);
+		engine2.dispose();
+	});
+
+	it("latches permanent init failures (decompression-unsupported & HTTP 404) so 2nd utterance falls back with 0 retries", async () => {
+		const speakSpy = vi.fn((utter: MockSpeechSynthesisUtterance) => {
+			utter.onstart?.();
+			utter.onend?.();
+		});
+		vi.stubGlobal("speechSynthesis", {
+			speak: speakSpy,
+			cancel: vi.fn(),
+			getVoices: () => [],
+		});
+		vi.stubGlobal("Worker", class FakeWorker {});
+
+		for (const failure of [
+			{
+				code: "DECOMPRESSION_UNSUPPORTED",
+				message: "DecompressionStream('gzip') is not supported",
+				expectedCode: "decompression-unsupported",
+			},
+			{
+				code: "DOWNLOAD_FAILED",
+				message: "HTTP 404",
+				expectedCode: "download-failed",
+			},
+		]) {
+			speakSpy.mockClear();
+			const mockAudio = createMockAudioContext();
+			vi.stubGlobal("AudioContext", function FakeAudioContext() {
+				return mockAudio.ctx;
+			});
+
+			const createdWorkers: ReturnType<typeof createMockWorker>[] = [];
+			const workerFactory = vi.fn(() => {
+				const created = createMockWorker();
+				createdWorkers.push(created);
+				return created.worker;
+			});
+			const engine = new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => mockAudio.ctx,
+			});
+			setPulipEngineForTest(engine);
+
+			const pipeline = createSentenceTtsPipeline(makePipelineDeps());
+
+			// Utterance 1 fails permanently -> terminates worker & falls back to speechSynthesis
+			const settled1 = vi.fn();
+			pipeline.sendSentence("첫 번째 한국어 문장입니다.", {
+				onSentenceSettled: settled1,
+			});
+			expect(workerFactory).toHaveBeenCalledTimes(1);
+			const req1 = createdWorkers[0].posted[0] as { id: number };
+			createdWorkers[0].worker.emitMessage({
+				type: "error",
+				id: req1.id,
+				code: failure.code,
+				message: failure.message,
+			});
+
+			await vi.waitFor(() => {
+				expect(speakSpy).toHaveBeenCalledTimes(1);
+			});
+			expect(settled1).toHaveBeenCalledWith("played");
+			expect(createdWorkers[0].worker.terminated).toBe(true);
+			expect(engine.isPermanentlyDisabled()).toBe(true);
+			expect(engine.getPermanentFailure()?.code).toBe(failure.expectedCode);
+
+			// Utterance 2 falls back immediately with 0 extra worker creations or postMessage calls
+			const settled2 = vi.fn();
+			pipeline.sendSentence("두 번째 한국어 문장입니다.", {
+				onSentenceSettled: settled2,
+			});
+			await vi.waitFor(() => {
+				expect(speakSpy).toHaveBeenCalledTimes(2);
+			});
+			expect(settled2).toHaveBeenCalledWith("played");
+			expect(workerFactory).toHaveBeenCalledTimes(1);
+			expect(createdWorkers[0].posted).toHaveLength(1);
+
+			// Direct engine.speak() also rejects immediately without spawning another worker
+			await expect(engine.speak({ text: "세 번째 문장" })).rejects.toMatchObject(
+				{ code: failure.expectedCode },
+			);
+			expect(workerFactory).toHaveBeenCalledTimes(1);
+
+			resetPulipSessionForTest();
+		}
+	});
+
+	it("terminates the background worker on init timeout and falls back cleanly", async () => {
+		const mockAudio = createMockAudioContext();
+		vi.stubGlobal("AudioContext", function FakeAudioContext() {
+			return mockAudio.ctx;
+		});
+		vi.stubGlobal("Worker", class FakeWorker {});
+		const speakSpy = vi.fn((utter: MockSpeechSynthesisUtterance) => {
+			utter.onstart?.();
+			utter.onend?.();
+		});
+		vi.stubGlobal("speechSynthesis", {
+			speak: speakSpy,
+			cancel: vi.fn(),
+			getVoices: () => [],
+		});
+
+		const { worker } = createMockWorker();
+		const workerFactory = vi.fn(() => worker);
+		setPulipEngineForTest(
+			new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => mockAudio.ctx,
+				initTimeoutMs: 40,
+			}),
+		);
+
+		const settled = vi.fn();
+		const pipeline = createSentenceTtsPipeline(makePipelineDeps());
+		pipeline.sendSentence("초기화 시간 초과 테스트입니다.", {
+			onSentenceSettled: settled,
+		});
+		expect(workerFactory).toHaveBeenCalledTimes(1);
+		expect(worker.terminated).toBe(false);
+
+		await vi.waitFor(
+			() => {
+				expect(speakSpy).toHaveBeenCalledTimes(1);
+			},
+			{ timeout: 1000 },
+		);
+		expect(worker.terminated).toBe(true);
+		expect(settled).toHaveBeenCalledWith("played");
+	});
+
+	it("latches blocked CDN / WASM init errors and repeated worker init failures for the session", async () => {
+		const mockAudio = createMockAudioContext();
+
+		// 1) Blocked jsDelivr CDN / WASM failure latches immediately
+		const cdnWorker = createMockWorker();
+		const cdnWorkerFactory = vi.fn(() => cdnWorker.worker);
+		const cdnEngine = new PulipTtsEngine({
+			createWorker: cdnWorkerFactory,
+			createAudioContext: () => mockAudio.ctx,
+		});
+		const pCdn1 = cdnEngine.speak({ text: "차단된 CDN 테스트" });
+		const reqCdn1 = cdnWorker.posted[0] as { id: number };
+		cdnWorker.worker.emitMessage({
+			type: "error",
+			id: reqCdn1.id,
+			code: "SYNTH_FAILED",
+			message:
+				"Failed to fetch https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm",
+		});
+		await expect(pCdn1).rejects.toMatchObject({ code: "worker-error" });
+		expect(cdnWorker.worker.terminated).toBe(true);
+		expect(cdnEngine.isPermanentlyDisabled()).toBe(true);
+
+		await expect(cdnEngine.speak({ text: "두 번째 호출" })).rejects.toMatchObject(
+			{ code: "worker-error" },
+		);
+		expect(cdnWorkerFactory).toHaveBeenCalledTimes(1);
+		cdnEngine.dispose();
+
+		// 2) Repeated generic worker init failures latch after maxInitFailures (2)
+		const workers: ReturnType<typeof createMockWorker>[] = [];
+		const repeatFactory = vi.fn(() => {
+			const w = createMockWorker();
+			workers.push(w);
+			return w.worker;
+		});
+		const repeatEngine = new PulipTtsEngine({
+			createWorker: repeatFactory,
+			createAudioContext: () => mockAudio.ctx,
+			maxInitFailures: 2,
+		});
+
+		const pRep1 = repeatEngine.speak({ text: "첫 번째 실패" });
+		workers[0].worker.emitError("unexpected worker crash");
+		await expect(pRep1).rejects.toMatchObject({ code: "worker-error" });
+		expect(repeatEngine.isPermanentlyDisabled()).toBe(false);
+
+		const pRep2 = repeatEngine.speak({ text: "두 번째 실패" });
+		workers[1].worker.emitError("unexpected worker crash");
+		await expect(pRep2).rejects.toMatchObject({ code: "worker-error" });
+		expect(repeatEngine.isPermanentlyDisabled()).toBe(true);
+
+		// 3rd utterance falls back immediately with 0 extra worker creations
+		await expect(
+			repeatEngine.speak({ text: "세 번째 호출" }),
+		).rejects.toMatchObject({ code: "worker-error" });
+		expect(repeatFactory).toHaveBeenCalledTimes(2);
+		repeatEngine.dispose();
+	});
+
+	it("exposes read-only getPulipStatus / subscribePulipStatus lifecycle without spawning a worker eagerly", async () => {
+		resetPulipSessionForTest();
+		expect(getPulipStatus()).toEqual({ phase: "idle", progress: 0 });
+
+		const observed: PulipStatus[] = [];
+		const unsub = subscribePulipStatus((status) => {
+			observed.push({ ...status });
+		});
+
+		const mockAudio = createMockAudioContext();
+		const { worker, posted } = createMockWorker();
+		const workerFactory = vi.fn(() => worker);
+		const engine = new PulipTtsEngine({
+			createWorker: workerFactory,
+			createAudioContext: () => mockAudio.ctx,
+		});
+		setPulipEngineForTest(engine);
+
+		// Subscribing and reading status must never eagerly spawn a worker
+		expect(workerFactory).toHaveBeenCalledTimes(0);
+		expect(getPulipStatus()).toEqual({ phase: "idle", progress: 0 });
+
+		const speakPromise = speakWithPulipTts({ text: "진행 상태 테스트" });
+		expect(workerFactory).toHaveBeenCalledTimes(1);
+		expect(getPulipStatus()).toEqual({ phase: "downloading", progress: 0 });
+
+		worker.emitMessage({ type: "progress", value: 0.45 });
+		expect(getPulipStatus()).toEqual({ phase: "downloading", progress: 0.45 });
+
+		worker.emitMessage({ type: "progress", value: 1.5 });
+		expect(getPulipStatus()).toEqual({ phase: "downloading", progress: 1 });
+
+		worker.emitMessage({ type: "ready" });
+		expect(getPulipStatus()).toEqual({ phase: "ready", progress: 1 });
+
+		const req = posted[0] as { id: number };
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array(240),
+		});
+		mockAudio.sources[0].triggerEnd();
+		await expect(speakPromise).resolves.toEqual({ played: true });
+
+		// Worker error transitions status cleanly to fallback
+		const pErr = speakWithPulipTts({ text: "오류 폴백 테스트" });
+		const req2 = posted[1] as { id: number };
+		worker.emitMessage({
+			type: "error",
+			id: req2.id,
+			code: "SYNTH_FAILED",
+			message: "boom",
+		});
+		await expect(pErr).rejects.toMatchObject({ code: "worker-error" });
+		expect(getPulipStatus()).toEqual({ phase: "fallback", progress: 0 });
+
+		expect(observed).toEqual([
+			{ phase: "downloading", progress: 0 },
+			{ phase: "downloading", progress: 0.45 },
+			{ phase: "downloading", progress: 1 },
+			{ phase: "ready", progress: 1 },
+			{ phase: "fallback", progress: 0 },
+		]);
+
+		// Unsubscribe stops further callbacks
+		const countBeforeUnsub = observed.length;
+		unsub();
+		resetPulipSessionForTest();
+		expect(getPulipStatus()).toEqual({ phase: "idle", progress: 0 });
+		expect(observed.length).toBe(countBeforeUnsub);
+	});
+
+	it("keeps all 4 PulipTTS UI & status i18n keys in parity across all 14 locale files", () => {
+		const localesDir = resolve(__dirname, "../../locales");
+		const locales = [
+			"ko",
+			"en",
+			"ja",
+			"zh",
+			"fr",
+			"de",
+			"ru",
+			"es",
+			"ar",
+			"hi",
+			"bn",
+			"pt",
+			"id",
+			"vi",
+		];
+		const requiredKeys = [
+			"settings.pulipTtsAttributionPrefix",
+			"settings.pulipTtsStatusDownloading",
+			"settings.pulipTtsStatusReady",
+			"settings.pulipTtsStatusFallback",
+		];
+
+		for (const loc of locales) {
+			const src = readFileSync(resolve(localesDir, `${loc}.ts`), "utf8");
+			for (const key of requiredKeys) {
+				expect(src, `${loc}.ts missing ${key}`).toContain(`"${key}"`);
+			}
+			expect(src, `${loc}.ts missing {percent} placeholder`).toContain(
+				"{percent}",
+			);
+		}
+
+		const koSrc = readFileSync(resolve(localesDir, "ko.ts"), "utf8");
+		expect(koSrc).toContain(
+			"한국어 브라우저 음성 (최초 1회 약 10MB·오프라인 동작):",
+		);
+	});
+});

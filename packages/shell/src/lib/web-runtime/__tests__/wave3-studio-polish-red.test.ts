@@ -84,7 +84,7 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 		});
 		expect(mockFetch).toHaveBeenCalledWith(
 			"https://www.naia.land/api/studio/avatars/av_42/download?inline=1",
-			{ credentials: "include" },
+			{ credentials: "include", cache: "no-store" },
 		);
 	});
 
@@ -123,7 +123,7 @@ describe("Wave3 RED: studio handoff cure + tts default + cloud fallback + scene 
 			},
 		});
 		expect(imported).toHaveLength(1);
-		expect(imported[0]?.name).toMatch(/^studio-[0-9a-f]{8}\.nva$/);
+		expect(imported[0]?.name).toMatch(/^studio-[0-9a-f]{16}\.nva$/);
 	});
 
 	it("W3-1b: re-applying same studio themeId in add_slot updates in place (no slot pile-up)", async () => {

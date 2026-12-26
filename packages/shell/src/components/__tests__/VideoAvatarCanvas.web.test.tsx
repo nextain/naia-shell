@@ -23,6 +23,9 @@ import {
 	getDefaultNvaZoom,
 	VideoAvatarCanvas,
 } from "../VideoAvatarCanvas";
+import * as webNvaArchive from "../../lib/web-runtime/web-nva-archive";
+import { parseNvaManifest } from "../../lib/nva";
+import type { PrebakedAvatarRenderer } from "../../lib/avatar/prebaked-renderer";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
 const mockGetAdkPath = vi.hoisted(() => vi.fn(() => "D:\\alpha-adk"));
@@ -381,7 +384,9 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				"/nva/naia/clips/idle.stacked.mp4",
 			);
 		});
-		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json");
+		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+			signal: expect.any(AbortSignal),
+		});
 		expect(mockInvoke).not.toHaveBeenCalled();
 		expect(mockGetAdkPath).not.toHaveBeenCalled();
 	});
@@ -407,7 +412,9 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			const video = container.querySelector("video");
 			expect(video?.dataset.naiaClipUrl).toBe("/nva/naia/clips/idle.webm");
 		});
-		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json");
+		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+			signal: expect.any(AbortSignal),
+		});
 		expect(mockInvoke).not.toHaveBeenCalled();
 		expect(mockGetAdkPath).not.toHaveBeenCalled();
 	});
@@ -433,7 +440,9 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				"/nva/naia/clips/idle.stacked.mp4",
 			);
 		});
-		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json");
+		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+			signal: expect.any(AbortSignal),
+		});
 		expect(mockInvoke).not.toHaveBeenCalled();
 	});
 
@@ -454,12 +463,57 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				.spyOn(globalThis, "fetch")
 				.mockRejectedValue(new Error("unexpected_http_fetch"));
 
+			const tinyWebm = (() => {
+				const vint = (n: number) => new Uint8Array([0x80 | n]);
+				const el = (id: number[], body: Uint8Array) => {
+					const out = new Uint8Array(id.length + 1 + body.byteLength);
+					out.set(id, 0);
+					out.set(vint(body.byteLength), id.length);
+					out.set(body, id.length + 1);
+					return out;
+				};
+				const cat = (...parts: Uint8Array[]) => {
+					const out = new Uint8Array(parts.reduce((s, p) => s + p.byteLength, 0));
+					let off = 0;
+					for (const p of parts) { out.set(p, off); off += p.byteLength; }
+					return out;
+				};
+				const u16 = (v: number) => new Uint8Array([(v >> 8) & 0xff, v & 0xff]);
+				const keyframe = (() => {
+					const bits = [
+						1, 0, 0, 0, 0, 0, 1, 0,
+						...[0x49, 0x83, 0x42].flatMap((b) => Array.from({ length: 8 }, (_, i) => (b >> (7 - i)) & 1)),
+						0, 0, 0, 0,
+						...Array.from({ length: 16 }, (_, i) => (719 >> (15 - i)) & 1),
+						...Array.from({ length: 16 }, (_, i) => (1279 >> (15 - i)) & 1),
+					];
+					const out = new Uint8Array(Math.ceil(bits.length / 8));
+					for (let i = 0; i < bits.length; i++) if (bits[i]) out[i >> 3] |= 1 << (7 - (i & 7));
+					return out;
+				})();
+				const ebml = el([0x1a, 0x45, 0xdf, 0xa3], el([0x42, 0x82], strToU8("webm")));
+				const info = el([0x15, 0x49, 0xa9, 0x66], el([0x2a, 0xd7, 0xb1], new Uint8Array([0x0f, 0x42, 0x40])));
+				const video = el([0xe0], cat(el([0xb0], u16(720)), el([0xba], u16(1280))));
+				const track = el([0xae], cat(el([0xd7], new Uint8Array([1])), el([0x83], new Uint8Array([1])), el([0x86], strToU8("V_VP9")), video));
+				const tracks = el([0x16, 0x54, 0xae, 0x6b], track);
+				const block = el([0xa3], cat(new Uint8Array([0x81, 0x00, 0x00, 0x80]), keyframe));
+				const cluster = el([0x1f, 0x43, 0xb6, 0x75], cat(el([0xe7], new Uint8Array([0])), block));
+				return cat(ebml, el([0x18, 0x53, 0x80, 0x67], cat(info, tracks, cluster)));
+			})();
+			const minimalMp4 = new Uint8Array([
+				0x00, 0x00, 0x00, 0x18,
+				0x66, 0x74, 0x79, 0x70, // ftyp
+				0x69, 0x73, 0x6f, 0x6d, // isom
+				0x00, 0x00, 0x02, 0x00,
+				0x69, 0x73, 0x6f, 0x6d,
+				0x6d, 0x70, 0x34, 0x31,
+			]);
 			const validZip = zipSync({
 				"manifest.json": strToU8(webManifestJson),
-				"clips/idle.webm": strToU8("idle-webm"),
-				"clips/idle.stacked.mp4": strToU8("idle-stacked-mp4"),
-				"clips/talking-ko.webm": strToU8("talk-webm"),
-				"clips/talking-ko.stacked.mp4": strToU8("talk-stacked-mp4"),
+				"clips/idle.webm": tinyWebm,
+				"clips/idle.stacked.mp4": minimalMp4,
+				"clips/talking-ko.webm": tinyWebm,
+				"clips/talking-ko.stacked.mp4": minimalMp4,
 			});
 			const validFile = new File([validZip as BlobPart], "내 아바타.nva", {
 				type: "application/zip",
@@ -501,6 +555,44 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				},
 			});
 
+			const origUrl = URL;
+			const probeMimeByUrl = new Map<string, string>();
+			let probeSeq = 0;
+			vi.stubGlobal(
+				"URL",
+				class extends origUrl {
+					static override createObjectURL = vi.fn((blob: Blob) => {
+						const url = `blob:r17-probe-${++probeSeq}`;
+						probeMimeByUrl.set(url, blob.type);
+						return url;
+					});
+					static override revokeObjectURL = vi.fn();
+				},
+			);
+			const canPlaySpy = vi
+				.spyOn(HTMLMediaElement.prototype, "canPlayType")
+				.mockReturnValue("probably");
+			const srcSpy = vi
+				.spyOn(HTMLMediaElement.prototype, "src", "set")
+				.mockImplementation(function (this: HTMLMediaElement, val: string) {
+					if (val.startsWith("blob:r17-probe-")) {
+						const isMp4 = probeMimeByUrl.get(val) === "video/mp4";
+						Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+						Object.defineProperty(this, "videoWidth", { configurable: true, value: 720 });
+						Object.defineProperty(this, "videoHeight", {
+							configurable: true,
+							value: isMp4 ? 2560 : 1280,
+						});
+						Object.defineProperty(this, "duration", { configurable: true, value: 0.042 });
+						Object.defineProperty(this, "currentTime", { configurable: true, value: 0.042 });
+						queueMicrotask(() => {
+							this.dispatchEvent(new Event("loadeddata"));
+							queueMicrotask(() => this.dispatchEvent(new Event("ended")));
+						});
+						return;
+					}
+					queueMicrotask(() => this.dispatchEvent(new Event("loadeddata")));
+				});
 			try {
 				const { container, rerender } = render(
 					<VideoAvatarCanvas nvaModel="내 아바타.nva" />,
@@ -520,17 +612,22 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				expect(fetchSpy).not.toHaveBeenCalled();
 				expect(mockInvoke).not.toHaveBeenCalled();
 
+				const activeRenderer = useCascadeAvatarStore.getState().renderer;
 				rerender(<VideoAvatarCanvas nvaModel="깨진.nva" />);
 				await vi.waitFor(() =>
-					expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
-						"data-video-avatar-mode",
-						"error",
+					expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
+						"nva_invalid_zip",
 					),
 				);
-				expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
-					"nva_invalid_zip",
+				expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+					"data-video-avatar-mode",
+					"prebaked",
 				);
+				expect(useCascadeAvatarStore.getState().renderer).toBe(activeRenderer);
 			} finally {
+				canPlaySpy.mockRestore();
+				srcSpy.mockRestore();
+				vi.stubGlobal("URL", origUrl);
 				Object.defineProperty(window.navigator, "storage", {
 					configurable: true,
 					value: origStorage,
@@ -544,10 +641,14 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		const idleUrl = "/app/nva/naia/clips/idle.webm";
 		const manifestUrl = "/app/nva/naia/manifest.json";
 		const atlasUrl = "/app/nva/naia/speech/atlas.bin";
+		const atlasIndexUrl = "/app/nva/naia/speech/atlas-index.json";
 		const speechManifest = JSON.stringify({
 			...JSON.parse(webManifestJson),
 			stacked_alpha: undefined,
-			speech_motion: { atlas: "speech/atlas.bin" },
+			speech_motion: {
+				atlas: "speech/atlas.bin",
+				atlas_index: "speech/atlas-index.json",
+			},
 		});
 		let viewport: [number, number];
 		let locale: ReturnType<typeof getLocale>;
@@ -571,11 +672,13 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		});
 
 		it("loads the first idle clip once and plays it before the speech atlas completes", async () => {
-			let finishAtlas!: (response: Response) => void;
-			const atlas = new Promise<Response>((resolve) => { finishAtlas = resolve; });
+			let finishAtlasIndex!: (response: Response) => void;
+			const atlasIndex = new Promise<Response>((resolve) => {
+				finishAtlasIndex = resolve;
+			});
 			const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
 				if (url === manifestUrl) return new Response(speechManifest);
-				if (url === atlasUrl) return atlas;
+				if (url === atlasIndexUrl) return atlasIndex;
 				return new Response("clip bytes");
 			});
 			let warmAssets: Promise<void> | undefined;
@@ -590,16 +693,19 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 					expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
 				});
 				expect(fetchSpy.mock.calls[1]?.[0]).toBe(idleUrl);
-				if (width > 600) expect(fetchSpy).toHaveBeenCalledWith(atlasUrl);
-				else expect(fetchSpy).not.toHaveBeenCalledWith(atlasUrl);
+				// Web static bundles use HTTP 206 Range slicing for atlas.bin (P0-4),
+				// so warmSpeechAssets() fetches atlas-index.json instead of the full atlas.bin.
+				expect(fetchSpy).not.toHaveBeenCalledWith(atlasUrl);
+				if (width > 600) expect(fetchSpy).toHaveBeenCalledWith(atlasIndexUrl);
+				else expect(fetchSpy).not.toHaveBeenCalledWith(atlasIndexUrl);
 				expect(container.querySelector("[data-video-avatar]")).toHaveAttribute("data-video-avatar-mode", "prebaked");
-				finishAtlas(new Response("atlas bytes"));
+				finishAtlasIndex(new Response("index bytes"));
 				await warmAssets;
 				expect(fetchSpy.mock.calls.filter(([url]) => url === idleUrl)).toHaveLength(1);
 				expect(mockInvoke).not.toHaveBeenCalled();
 			} finally {
 				unsubscribe();
-				finishAtlas(new Response("atlas bytes"));
+				finishAtlasIndex(new Response("index bytes"));
 			}
 		});
 
@@ -672,7 +778,9 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				"error",
 			),
 		);
-		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json");
+		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+			signal: expect.any(AbortSignal),
+		});
 		expect(mockInvoke).not.toHaveBeenCalled();
 		expect(
 			container.querySelector("output[data-video-avatar-status='error']"),
@@ -1078,5 +1186,511 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			});
 		});
 		expect(area).toHaveAttribute("data-video-avatar-pan", "20,7");
+	});
+
+	it("preserves the active avatar renderer on failed switch and invalid model, allows valid replacement, and ignores stale concurrent results", async () => {
+		setWebAssetsModeForTests(true);
+		vi.mocked(HTMLMediaElement.prototype.play).mockImplementation(function (
+			this: HTMLMediaElement,
+		) {
+			Object.defineProperty(this, "paused", { configurable: true, value: false });
+			Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+			Object.defineProperty(this, "videoWidth", { configurable: true, value: 720 });
+			Object.defineProperty(this, "videoHeight", { configurable: true, value: 1280 });
+			queueMicrotask(() => {
+				this.dispatchEvent(new Event("loadeddata"));
+				this.dispatchEvent(new Event("playing"));
+			});
+			return Promise.resolve();
+		});
+		const makeArchive = (name: string, width: number, height: number): webNvaArchive.LoadedWebNvaArchive => ({
+			bundleDir: `opfs://naia-adk/naia-settings/nva-files/${name}`,
+			manifest: {
+				nva_version: "0.2",
+				canvas: { width, height },
+				animations: {
+					idle: { clip: "clips/idle.webm", loop: true, can_talk: false },
+				},
+			},
+			files: new Map(),
+			resolveAssetUrl: async () => `blob:${name}`,
+			loadAssetBlob: async () => new Blob(["ok"], { type: "video/webm" }),
+		});
+
+		const lightArchive = makeArchive("light.nva", 720, 960);
+		const nextArchive = makeArchive("next.nva", 720, 1280);
+		let resolveSlowValid!: (v: webNvaArchive.LoadedWebNvaArchive) => void;
+		let rejectSlowStale!: (e: Error) => void;
+
+		let slowValidSignal: AbortSignal | undefined;
+		vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive").mockImplementation((model, options) => {
+			if (model === "light.nva") return Promise.resolve(lightArchive);
+			if (model === "next.nva") return Promise.resolve(nextArchive);
+			if (model === "stale.nva") {
+				return Promise.reject(new Error("nva_clip_hash_mismatch:clips/greeting.webm"));
+			}
+			if (model === "slow-valid.nva") {
+				slowValidSignal = options?.signal;
+				return new Promise((resolve) => {
+					resolveSlowValid = resolve;
+				});
+			}
+			if (model === "slow-stale.nva") {
+				return new Promise((_, reject) => {
+					rejectSlowStale = reject;
+				});
+			}
+			return Promise.resolve(null);
+		});
+
+		const { container, rerender } = render(<VideoAvatarCanvas nvaModel="light.nva" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-mode",
+				"prebaked",
+			),
+		);
+		const initialRenderer = useCascadeAvatarStore.getState().renderer;
+		expect(initialRenderer).toBeTruthy();
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-nva-model",
+			"light.nva",
+		);
+
+		// Failed switch to stale-digest OPFS archive preserves active renderer & visibility
+		rerender(<VideoAvatarCanvas nvaModel="stale.nva" />);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
+				"nva_clip_hash_mismatch:clips/greeting.webm",
+			),
+		);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-video-avatar-mode",
+			"prebaked",
+		);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-video-avatar-loaded",
+			"true",
+		);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-nva-model",
+			"light.nva",
+		);
+		expect(
+			(container.querySelector("[data-video-avatar-prebaked]") as HTMLCanvasElement).style
+				.visibility,
+		).toBe("visible");
+		expect(useCascadeAvatarStore.getState().renderer).toBe(initialRenderer);
+
+		// Invalid model name also preserves active renderer
+		rerender(<VideoAvatarCanvas nvaModel="../bad" />);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toBe("invalid-nva-model"),
+		);
+		expect(useCascadeAvatarStore.getState().renderer).toBe(initialRenderer);
+
+		// Concurrent: slow valid superseded by fast stale -> aborts slow valid, keeps initialRenderer & stale error
+		rerender(<VideoAvatarCanvas nvaModel="slow-valid.nva" />);
+		rerender(<VideoAvatarCanvas nvaModel="stale.nva" />);
+		expect(slowValidSignal?.aborted).toBe(true);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
+				"nva_clip_hash_mismatch:clips/greeting.webm",
+			),
+		);
+		await act(async () => {
+			resolveSlowValid(nextArchive);
+			await Promise.resolve();
+		});
+		expect(useCascadeAvatarStore.getState().renderer).toBe(initialRenderer);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-nva-model",
+			"light.nva",
+		);
+
+		// Concurrent: slow stale superseded by fast valid -> swaps to next.nva & clears error
+		rerender(<VideoAvatarCanvas nvaModel="slow-stale.nva" />);
+		rerender(<VideoAvatarCanvas nvaModel="next.nva" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-nva-model",
+				"next.nva",
+			),
+		);
+		const replacedRenderer = useCascadeAvatarStore.getState().renderer;
+		expect(replacedRenderer).toBeTruthy();
+		expect(replacedRenderer).not.toBe(initialRenderer);
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+
+		await act(async () => {
+			rejectSlowStale(new Error("nva_clip_hash_mismatch:clips/late.webm"));
+			await Promise.resolve();
+		});
+		expect(useCascadeAvatarStore.getState().renderer).toBe(replacedRenderer);
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-video-avatar-mode",
+			"prebaked",
+		);
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+	});
+
+	it("preserves live avatar, renderer, and audio on autoplay-blocked or paused replacement, handles speech reload, races, and teardown without duplicates", async () => {
+		setWebAssetsModeForTests(true);
+		const makeArchive = (
+			name: string,
+			width: number,
+			height: number,
+		): webNvaArchive.LoadedWebNvaArchive => ({
+			bundleDir: `opfs://naia-adk/naia-settings/nva-files/${name}`,
+			manifest: {
+				nva_version: "0.2",
+				canvas: { width, height },
+				animations: {
+					idle: { clip: "clips/idle.webm", loop: true, can_talk: false },
+				},
+			},
+			files: new Map(),
+			resolveAssetUrl: async () => `blob:${name}`,
+			loadAssetBlob: async () => new Blob([name], { type: "video/webm" }),
+		});
+
+		const archiveB = makeArchive("b.nva", 720, 1280);
+		let blockNewPlay = false;
+		let holdPendingPlay = false;
+		let pauseAfterPlay = false;
+		let resolveHeldPlay: (() => void) | null = null;
+		let speechReloadMode: "fail" | "ok" = "ok";
+
+		vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive").mockImplementation((model) => {
+			if (model === "a.nva") {
+				if (speechReloadMode === "fail") {
+					return Promise.reject(new Error("nva_clip_unplayable:clips/idle.webm"));
+				}
+				return Promise.resolve(makeArchive("a.nva", 720, 960));
+			}
+			if (model === "b.nva") return Promise.resolve(archiveB);
+			if (model === "c.nva") {
+				if (speechReloadMode === "fail") {
+					return Promise.reject(new Error("nva_clip_unplayable:clips/idle.webm"));
+				}
+				return Promise.resolve(makeArchive("c.nva", 720, 1280));
+			}
+			if (model === "bad-preflight.nva") {
+				return Promise.reject(new Error("nva_clip_unplayable:clips/idle.stacked.mp4"));
+			}
+			return Promise.resolve(null);
+		});
+
+		vi.mocked(HTMLMediaElement.prototype.play).mockImplementation(function (
+			this: HTMLMediaElement,
+		) {
+			if (blockNewPlay && this.dataset.videoAvatarStaging === "true") {
+				return Promise.reject(new DOMException("autoplay blocked", "NotAllowedError"));
+			}
+			if (holdPendingPlay && this.dataset.videoAvatarStaging === "true") {
+				return new Promise<void>((resolve) => {
+					resolveHeldPlay = () => {
+						Object.defineProperty(this, "paused", { configurable: true, value: false });
+						Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+						Object.defineProperty(this, "videoWidth", { configurable: true, value: 720 });
+						Object.defineProperty(this, "videoHeight", { configurable: true, value: 1280 });
+						this.dispatchEvent(new Event("loadeddata"));
+						this.dispatchEvent(new Event("playing"));
+						resolve();
+					};
+				});
+			}
+			if (pauseAfterPlay && this.dataset.videoAvatarStaging === "true") {
+				Object.defineProperty(this, "paused", { configurable: true, value: true });
+				Object.defineProperty(this, "readyState", { configurable: true, value: 0 });
+				return Promise.resolve();
+			}
+			Object.defineProperty(this, "paused", { configurable: true, value: false });
+			Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+			Object.defineProperty(this, "videoWidth", { configurable: true, value: 720 });
+			Object.defineProperty(this, "videoHeight", { configurable: true, value: 1280 });
+			queueMicrotask(() => {
+				this.dispatchEvent(new Event("loadeddata"));
+				this.dispatchEvent(new Event("playing"));
+			});
+			return Promise.resolve();
+		});
+
+		// 1. Mount healthy avatar A
+		const { container, rerender, unmount } = render(
+			<VideoAvatarCanvas nvaModel="a.nva" />,
+		);
+		await vi.waitFor(() => {
+			const el = container.querySelector("[data-video-avatar]");
+			expect(el).toHaveAttribute("data-video-avatar-mode", "prebaked");
+			expect(el).toHaveAttribute("data-nva-model", "a.nva");
+			expect(useCascadeAvatarStore.getState().renderer).toBeTruthy();
+		});
+		const rendererA = useCascadeAvatarStore.getState().renderer;
+		expect(rendererA).toBeTruthy();
+		const stopSpyA = vi.spyOn(rendererA!, "stop");
+		const videoA = container.querySelector("video")!;
+		expect(videoA.paused).toBe(false);
+
+		// 2. Denied autoplay on replacement B keeps A live, visible, playing, and removes staging duplicate
+		blockNewPlay = true;
+		rerender(<VideoAvatarCanvas nvaModel="b.nva" />);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toBe(
+				"NVA idle playback failed",
+			),
+		);
+		expect(stopSpyA).not.toHaveBeenCalled();
+		expect(useCascadeAvatarStore.getState().renderer).toBe(rendererA);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-video-avatar-mode",
+			"prebaked",
+		);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-nva-model",
+			"a.nva",
+		);
+		expect(
+			(container.querySelector("[data-video-avatar-prebaked]") as HTMLCanvasElement)
+				.style.visibility,
+		).toBe("visible");
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+		blockNewPlay = false;
+
+		// 3. Race: slow staging C is cancelled immediately when next switch fails preflight
+		holdPendingPlay = true;
+		rerender(<VideoAvatarCanvas nvaModel="c.nva" />);
+		await vi.waitFor(() =>
+			expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(1),
+		);
+		rerender(<VideoAvatarCanvas nvaModel="bad-preflight.nva" />);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
+				"nva_clip_unplayable:clips/idle.stacked.mp4",
+			),
+		);
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+		await act(async () => {
+			resolveHeldPlay?.();
+			await Promise.resolve();
+		});
+		expect(stopSpyA).not.toHaveBeenCalled();
+		expect(useCascadeAvatarStore.getState().renderer).toBe(rendererA);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-nva-model",
+			"a.nva",
+		);
+		holdPendingPlay = false;
+
+		// 4. Paused/unviable replacement (play resolves but paused=true, readyState=0) does NOT promote
+		vi.useFakeTimers();
+		pauseAfterPlay = true;
+		rerender(<VideoAvatarCanvas nvaModel="c.nva" />);
+		await act(async () => {
+			await Promise.resolve();
+			await vi.advanceTimersByTimeAsync(1_000);
+		});
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(1);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(9_000);
+		});
+		expect(stopSpyA).not.toHaveBeenCalled();
+		expect(useCascadeAvatarStore.getState().renderer).toBe(rendererA);
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBe(
+			"NVA playback start timeout",
+		);
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+		pauseAfterPlay = false;
+		vi.useRealTimers();
+
+		// 5. Speech reload failure (same nvaModel "c.nva", assets changed event) preserves A
+		speechReloadMode = "fail";
+		act(() => {
+			window.dispatchEvent(
+				new Event(webNvaArchive.WEB_SETTINGS_ASSETS_CHANGED_EVENT),
+			);
+		});
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
+				"nva_clip_unplayable:clips/idle.webm",
+			),
+		);
+		expect(stopSpyA).not.toHaveBeenCalled();
+		expect(useCascadeAvatarStore.getState().renderer).toBe(rendererA);
+		// Speech reload success (same nvaModel "c.nva", assets changed event) swaps cleanly without duplicate
+		speechReloadMode = "ok";
+		act(() => {
+			window.dispatchEvent(
+				new Event(webNvaArchive.WEB_SETTINGS_ASSETS_CHANGED_EVENT),
+			);
+		});
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-nva-model",
+				"c.nva",
+			),
+		);
+		const rendererC = useCascadeAvatarStore.getState().renderer;
+		expect(rendererC).toBeTruthy();
+		expect(rendererC).not.toBe(rendererA);
+		expect(stopSpyA).toHaveBeenCalledTimes(1);
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+		const stopSpyC = vi.spyOn(rendererC!, "stop");
+
+		// 6. Normal replacement B promotes atomically, disposes C, and leaves zero staging duplicates
+		rerender(<VideoAvatarCanvas nvaModel="b.nva" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-nva-model",
+				"b.nva",
+			),
+		);
+		const rendererB = useCascadeAvatarStore.getState().renderer;
+		expect(rendererB).toBeTruthy();
+		expect(rendererB).not.toBe(rendererC);
+		expect(stopSpyC).toHaveBeenCalledTimes(1);
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+		expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+
+		// 7. Unmount while staging C disposes BOTH active B and staging C
+		const stopSpyB = vi.spyOn(rendererB!, "stop");
+		holdPendingPlay = true;
+		rerender(<VideoAvatarCanvas nvaModel="c.nva" />);
+		await vi.waitFor(() =>
+			expect(container.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(1),
+		);
+		unmount();
+		expect(stopSpyB).toHaveBeenCalledTimes(1);
+		expect(useCascadeAvatarStore.getState().renderer).toBeNull();
+		expect(document.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
+	});
+
+	it("recovers only the last committed renderer after a canceled replacement and preflight failure", async () => {
+		setWebAssetsModeForTests(true);
+		const makeArchive = (id: string) => ({
+			bundleDir: `opfs://naia-adk/naia-settings/nva-files/${id}`,
+			manifest: parseNvaManifest(
+				JSON.stringify({
+					nva_version: "0.2",
+					canvas: { width: 144, height: 192, fps: 24 },
+					animations: {
+						idle: { clip: "clips/idle.mp4", loop: true, can_talk: false },
+					},
+				}),
+			),
+			files: new Map<string, Uint8Array>([
+				["clips/idle.mp4", new Uint8Array([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109])],
+			]),
+			resolveAssetUrl: async (rel: string) =>
+				`opfs://naia-adk/naia-settings/nva-files/${id}/${rel}`,
+			loadAssetBlob: async () => new Blob([new Uint8Array([0])], { type: "video/mp4" }),
+		});
+
+		vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive").mockImplementation(
+			async (model?: string | null) => {
+				if (model === "c.nva") {
+					throw new Error("nva_clip_unplayable:clips/idle.stacked.mp4");
+				}
+				return makeArchive(model ?? "a.nva");
+			},
+		);
+		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+		let holdStagingPlay = false;
+		let rejectActivePlay = false;
+		vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+			this: HTMLMediaElement,
+		) {
+			if (holdStagingPlay && this.dataset.videoAvatarStaging === "true") {
+				return new Promise<void>(() => {});
+			}
+			if (rejectActivePlay && this.dataset.videoAvatarStaging !== "true") {
+				return Promise.reject(new DOMException("decode error", "NotSupportedError"));
+			}
+			Object.defineProperty(this, "paused", { configurable: true, value: false });
+			Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+			Object.defineProperty(this, "videoWidth", { configurable: true, value: 144 });
+			Object.defineProperty(this, "videoHeight", { configurable: true, value: 192 });
+			queueMicrotask(() => this.dispatchEvent(new Event("playing")));
+			return Promise.resolve();
+		});
+
+		const { container, rerender, unmount } = render(
+			<VideoAvatarCanvas nvaModel="a.nva" />,
+		);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().renderer?.modelId).toBe("a.nva"),
+		);
+		const rendererA = useCascadeAvatarStore.getState().renderer;
+		expect(rendererA?.modelId).toBe("a.nva");
+
+		// Start slow staging candidate B (never promotes)
+		holdStagingPlay = true;
+		rerender(<VideoAvatarCanvas nvaModel="b.nva" />);
+		await vi.waitFor(() =>
+			expect(
+				container.querySelectorAll('video[data-video-avatar-staging="true"]'),
+			).toHaveLength(1),
+		);
+
+		// Cancel B by switching to C, which fails preflight
+		rerender(<VideoAvatarCanvas nvaModel="c.nva" />);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
+				"nva_clip_unplayable:clips/idle.stacked.mp4",
+			),
+		);
+		expect(
+			container.querySelectorAll('video[data-video-avatar-staging="true"]'),
+		).toHaveLength(0);
+		expect(useCascadeAvatarStore.getState().renderer).toBe(rendererA);
+
+		// Live A experiences a decoder error
+		holdStagingPlay = false;
+		rejectActivePlay = true;
+		const activeVideo = (rendererA as PrebakedAvatarRenderer | null)?.getActiveVideo();
+		expect(activeVideo).toBeTruthy();
+		act(() => {
+			Object.defineProperty(activeVideo!, "error", {
+				configurable: true,
+				value: { code: 3, message: "decode error" },
+			});
+			activeVideo!.dispatchEvent(new Event("error"));
+		});
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-mode",
+				"error",
+			),
+		);
+		expect(useCascadeAvatarStore.getState().renderer).toBeNull();
+
+		// Recovery gesture MUST recover last committed A, never canceled B or failed C
+		rejectActivePlay = false;
+		act(() => {
+			document.dispatchEvent(new Event("pointerdown"));
+		});
+		await vi.waitFor(() => {
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-mode",
+				"prebaked",
+			);
+			expect(useCascadeAvatarStore.getState().renderer?.modelId).toBe("a.nva");
+		});
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-nva-model",
+			"a.nva",
+		);
+		expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+			"data-video-avatar-error",
+			"",
+		);
+		expect(
+			container.querySelectorAll('video[data-video-avatar-staging="true"]'),
+		).toHaveLength(0);
+
+		unmount();
 	});
 });

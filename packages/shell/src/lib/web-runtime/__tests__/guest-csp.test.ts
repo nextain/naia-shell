@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	PAID_APP_FRAME_CSP,
 	WEB_CSP,
 	WEB_GUEST_CSP,
 	cspForWebPath,
@@ -83,5 +84,41 @@ describe("guest engine CSP scope", () => {
 		);
 		expect(config).toContain("createGuestCspMiddleware(server.config.base)");
 		expect(config).toContain("webGuestCspPlugin()");
+	});
+
+	it("scopes PAID_APP_FRAME_CSP strictly to paid-app-frame.html without weakening WEB_CSP", () => {
+		expect(scriptSrcTokens(WEB_CSP)).not.toContain("'unsafe-inline'");
+		expect(PAID_APP_FRAME_CSP).toContain("connect-src 'none'");
+		expect(PAID_APP_FRAME_CSP).toContain("frame-src 'none'");
+		expect(PAID_APP_FRAME_CSP).toContain("base-uri 'none'");
+		expect(PAID_APP_FRAME_CSP).toContain("frame-ancestors 'self'");
+		expect(cspForWebPath("/app/paid-app-frame.html", "/app/")).toBe(
+			PAID_APP_FRAME_CSP,
+		);
+		expect(cspForWebPath("/paid-app-frame.html", "/")).toBe(
+			PAID_APP_FRAME_CSP,
+		);
+		expect(cspForWebPath("/paid-app-frame.html", "/app/")).toBe(WEB_CSP);
+		expect(cspForWebPath("/app/paid-app-frame.html.bak", "/app/")).toBe(WEB_CSP);
+		const frameHtml = readFileSync(
+			resolve(__dirname, "../../../../public/paid-app-frame.html"),
+			"utf8",
+		);
+		expect(frameHtml).not.toContain('postMessage(payload, "*")');
+		expect(frameHtml).not.toContain("'*'");
+		expect(frameHtml).not.toContain('\"*\"');
+		expect(frameHtml).not.toContain("frame-ancestors");
+	});
+
+	it("allows stnaiapub83b29893 blob origin in WEB_CSP img-src while keeping PAID_APP_FRAME_CSP default-src none", () => {
+		const imgSrc = WEB_CSP.split(";")
+			.map((part) => part.trim())
+			.find((part) => part.startsWith("img-src "));
+		expect(imgSrc).toBeDefined();
+		expect(imgSrc?.split(/\s+/).slice(1)).toContain(
+			"https://stnaiapub83b29893.blob.core.windows.net",
+		);
+		expect(PAID_APP_FRAME_CSP).toContain("default-src 'none'");
+		expect(PAID_APP_FRAME_CSP).not.toContain("stnaiapub83b29893");
 	});
 });

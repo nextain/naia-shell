@@ -16,13 +16,93 @@ import {
 } from "./local-bridge-client";
 import { createLocalBridgeWebFs } from "./local-bridge-fs";
 import { refreshAdkSpaceOnFsSwitch } from "./local-bridge-fs-refresh";
+import {
+	isRemoteBridgeAdkActive,
+	setActiveRemoteBridgeTargetHint,
+} from "./remote-adk-bridge";
+import { isWebMode } from "./web-assets";
+import { WEB_BGM_MUSIC_CHANGED_EVENT } from "./web-bgm-music";
 import { invalidatePendingVivariInstall } from "./web-chat-engine-choice";
 import {
 	type WebChatEngine,
 	setLocalBridgeAgent,
 	setWebChatEngine,
 } from "./web-engine-select";
-import { setLocalBridgeWebFs } from "./web-fs";
+import { isLocalBridgeWebFsActive, setLocalBridgeWebFs } from "./web-fs";
+import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-nva-archive";
+
+export const REMOTE_ADK_SWITCHED_EVENT = "naia-remote-adk-switched";
+
+export type ActiveBridgeAdkMode =
+	| "web-bridge"
+	| "web-opfs"
+	| "desktop-remote-bridge"
+	| "desktop-local-adk";
+
+/**
+ * Report which ADK storage authority is currently active so callers can
+ * cleanly distinguish local Desktop ADK from remote Master Bridge ADK.
+ */
+export function getActiveBridgeAdkMode(): ActiveBridgeAdkMode {
+	if (isWebMode()) {
+		return isLocalBridgeWebFsActive() ? "web-bridge" : "web-opfs";
+	}
+	return isRemoteBridgeAdkActive()
+		? "desktop-remote-bridge"
+		: "desktop-local-adk";
+}
+
+function dispatchDesktopAdkAssetRefreshEvents(
+	mode: "bridge" | "local",
+	remoteAdkActive: boolean,
+): void {
+	if (typeof window === "undefined") return;
+	window.dispatchEvent(new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT));
+	window.dispatchEvent(new Event(WEB_BGM_MUSIC_CHANGED_EVENT));
+	window.dispatchEvent(
+		new CustomEvent(REMOTE_ADK_SWITCHED_EVENT, {
+			detail: { mode, remoteAdkActive },
+		}),
+	);
+}
+
+/**
+ * Refresh ADK startup state, local workspace config cache, and asset pickers
+ * cleanly when switching between local Desktop ADK and a remote Master Bridge
+ * ADK so stale local character/theme/asset state never bleeds across modes.
+ */
+export async function refreshDesktopAdkOnBridgeSwitch(
+	target: "bridge" | "local",
+): Promise<number> {
+	const seq = await refreshAdkSpaceOnFsSwitch(
+		target === "bridge" ? "bridge" : "opfs",
+	);
+	if (!isWebMode()) {
+		const remoteAdkActive = isRemoteBridgeAdkActive();
+		if (target === "bridge" && remoteAdkActive) {
+			try {
+				const { applyWorkspaceConfigToLocal } = await import("../adk-store");
+				await applyWorkspaceConfigToLocal();
+			} catch {
+				// Best-effort: bridge may still be pairing or unreachable.
+			}
+			dispatchDesktopAdkAssetRefreshEvents("bridge", true);
+		} else if (target === "local") {
+			try {
+				const { applyWorkspaceConfigToLocal, getAdkPath } = await import(
+					"../adk-store"
+				);
+				if (getAdkPath()) {
+					await applyWorkspaceConfigToLocal();
+				}
+			} catch {
+				// Best-effort: local ADK may not be initialized yet.
+			}
+			dispatchDesktopAdkAssetRefreshEvents("local", false);
+		}
+	}
+	return seq;
+}
 
 export interface ActivateLocalBridgeOptions {
 	baseUrl?: string;
@@ -39,7 +119,11 @@ export function activateLocalBridgeEngine(
 	opts: ActivateLocalBridgeOptions = {},
 ): void {
 	invalidatePendingVivariInstall();
-	const baseUrl = opts.baseUrl ?? loadLocalBridgeConfig().baseUrl;
+	const storedConfig = loadLocalBridgeConfig();
+	const baseUrl = opts.baseUrl ?? storedConfig.baseUrl;
+	setActiveRemoteBridgeTargetHint(
+		opts.baseUrl ? { baseUrl: opts.baseUrl } : null,
+	);
 	setLocalBridgeAgent(
 		createLocalBridgeAgent({
 			emit: emitWebEvent,
@@ -51,8 +135,18 @@ export function activateLocalBridgeEngine(
 			}),
 		}),
 	);
-	setLocalBridgeWebFs(createLocalBridgeWebFs({ fetchImpl: opts.fetchImpl }));
-	void refreshAdkSpaceOnFsSwitch("bridge").catch(() => {});
+	setLocalBridgeWebFs(
+		createLocalBridgeWebFs({
+			...(opts.baseUrl ? { baseUrl: () => baseUrl } : {}),
+			fetchImpl: opts.fetchImpl,
+		}),
+	);
+	const remoteDesktopAdkActive = !isWebMode() && isRemoteBridgeAdkActive();
+	if (remoteDesktopAdkActive) {
+		void refreshDesktopAdkOnBridgeSwitch("bridge").catch(() => {});
+	} else {
+		void refreshAdkSpaceOnFsSwitch("bridge").catch(() => {});
+	}
 	setWebChatEngine("local-bridge");
 	setLocalBridgeExplicitlyDeactivated(false);
 	syncAgentWorkerBridgeConfig();
@@ -66,9 +160,15 @@ export function activateLocalBridgeEngine(
 export function deactivateLocalBridgeEngine(
 	fallbackEngine: Exclude<WebChatEngine, "local-bridge"> = "direct",
 ): void {
+	const wasRemoteDesktopAdkActive = !isWebMode() && isRemoteBridgeAdkActive();
+	setActiveRemoteBridgeTargetHint(null);
 	setLocalBridgeAgent(null);
 	setLocalBridgeWebFs(null);
-	void refreshAdkSpaceOnFsSwitch("opfs").catch(() => {});
+	if (wasRemoteDesktopAdkActive) {
+		void refreshDesktopAdkOnBridgeSwitch("local").catch(() => {});
+	} else {
+		void refreshAdkSpaceOnFsSwitch("opfs").catch(() => {});
+	}
 	setWebChatEngine(fallbackEngine);
 	setLocalBridgeExplicitlyDeactivated(true);
 	syncAgentWorkerBridgeConfig(null);

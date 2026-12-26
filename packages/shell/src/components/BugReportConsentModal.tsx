@@ -7,6 +7,7 @@ import {
 	type BugReportConsentRequest,
 	onBugReportConsentRequest,
 } from "../lib/diagnostics/bug-report-bus";
+import { scaledFontSize } from "../lib/ui-font-scale";
 
 export interface BugReportConsentModalProps {
 	open: boolean;
@@ -44,14 +45,14 @@ const DIALOG_STYLE: CSSProperties = {
 
 const HEADER_STYLE: CSSProperties = {
 	margin: "0 0 8px 0",
-	fontSize: "18px",
+	fontSize: scaledFontSize(18),
 	fontWeight: 700,
 	color: "#f8fafc",
 };
 
 const SUBTITLE_STYLE: CSSProperties = {
 	margin: "0 0 14px 0",
-	fontSize: "13px",
+	fontSize: scaledFontSize(13),
 	lineHeight: 1.5,
 	color: "#cbd5e1",
 };
@@ -71,13 +72,13 @@ const CHECKBOX_ROW_STYLE: CSSProperties = {
 	display: "flex",
 	alignItems: "center",
 	gap: "8px",
-	fontSize: "13px",
+	fontSize: scaledFontSize(13),
 	color: "#e2e8f0",
 	cursor: "pointer",
 };
 
 const PREVIEW_LABEL_STYLE: CSSProperties = {
-	fontSize: "12px",
+	fontSize: scaledFontSize(12),
 	fontWeight: 600,
 	color: "#94a3b8",
 	marginBottom: "6px",
@@ -92,7 +93,7 @@ const PREVIEW_PRE_STYLE: CSSProperties = {
 	color: "#e2e8f0",
 	border: "1px solid #334155",
 	borderRadius: "8px",
-	fontSize: "12px",
+	fontSize: scaledFontSize(12),
 	lineHeight: 1.45,
 	whiteSpace: "pre-wrap",
 	wordBreak: "break-word",
@@ -105,7 +106,7 @@ const ERROR_STYLE: CSSProperties = {
 	backgroundColor: "rgba(239, 68, 68, 0.16)",
 	border: "1px solid #ef4444",
 	color: "#fecaca",
-	fontSize: "12px",
+	fontSize: scaledFontSize(12),
 };
 
 const ACTIONS_STYLE: CSSProperties = {
@@ -120,7 +121,7 @@ const CANCEL_BUTTON_STYLE: CSSProperties = {
 	border: "1px solid #475569",
 	backgroundColor: "#1e293b",
 	color: "#e2e8f0",
-	fontSize: "13px",
+	fontSize: scaledFontSize(13),
 	fontWeight: 600,
 	cursor: "pointer",
 };
@@ -131,7 +132,7 @@ const APPROVE_BUTTON_STYLE: CSSProperties = {
 	border: "none",
 	backgroundColor: "#2563eb",
 	color: "#ffffff",
-	fontSize: "13px",
+	fontSize: scaledFontSize(13),
 	fontWeight: 600,
 	cursor: "pointer",
 };

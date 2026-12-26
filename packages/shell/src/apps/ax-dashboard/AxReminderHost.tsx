@@ -8,6 +8,7 @@ import {
 	type AxReminderAlert,
 	subscribeAxWorkspaceChanges,
 } from "./ax-store";
+import { controlFontSize, scaledFontSize } from "../../lib/ui-font-scale";
 
 function alertKey(alert: AxReminderAlert): string {
 	return `${alert.item.id}:${alert.occurrenceKey}`;
@@ -139,33 +140,33 @@ export function AxReminderHost() {
 						gap: 12,
 					}}
 				>
-					<span style={{ fontSize: 13, fontWeight: 600 }}>
+					<span style={{ fontSize: scaledFontSize(13), fontWeight: 600 }}>
 						일정 알림: {alert.item.title} ({formatReminderLocalTime(alert.occurrenceKey)})
 					</span>
 					<div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
 						{notifPermission === "default" && (
-							<button
+							<button data-track-id="web.ax-reminder-host.allow-notifications"
 								type="button"
 								data-testid="ax-reminder-enable-browser-notif"
 								onClick={() => void requestBrowserPermission()}
 								style={{
 									padding: "3px 8px",
 									borderRadius: 6,
-									fontSize: 11,
+									fontSize: controlFontSize(11),
 									cursor: "pointer",
 								}}
 							>
 								브라우저 알림 허용
 							</button>
 						)}
-						<button
+						<button data-track-id="web.ax-reminder-host.dismiss"
 							type="button"
 							data-testid={`ax-reminder-ack-${alert.item.id}`}
 							onClick={() => dismissReminder(alert)}
 							style={{
 								padding: "3px 10px",
 								borderRadius: 6,
-								fontSize: 12,
+								fontSize: controlFontSize(12),
 								cursor: "pointer",
 							}}
 						>

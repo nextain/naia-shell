@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ShellIcon } from "./ShellIcon";
 import { writeNaiaUiConfig } from "../lib/adk-store";
 import { getCameraActions } from "../lib/avatar/camera-actions";
 import {
@@ -154,7 +155,7 @@ export function AiControlBar({
 					camera.save();
 				}}
 			>
-				<span className="bgm-ai-toggle__dot" />+
+				<span className="bgm-ai-toggle__dot" /><ShellIcon name="plus" size={16} />
 			</button>
 
 			<button
@@ -169,7 +170,7 @@ export function AiControlBar({
 					camera.save();
 				}}
 			>
-				<span className="bgm-ai-toggle__dot" />−
+				<span className="bgm-ai-toggle__dot" /><ShellIcon name="minus" size={16} />
 			</button>
 		</>
 	);
@@ -426,7 +427,7 @@ export function AiControlBar({
 					})
 				}
 			>
-				⚙
+				<ShellIcon name="gear" size={18} />
 			</button>
 			{controlsExpanded && (
 				<div
@@ -466,7 +467,7 @@ export function AiControlBar({
 								setJoystickActive(false);
 							}}
 						>
-							<span className="bgm-ai-toggle__dot" />⊕
+							<span className="bgm-ai-toggle__dot" /><ShellIcon name="rotate" size={16} />
 						</button>
 					)}
 					<button
@@ -499,7 +500,7 @@ export function AiControlBar({
 							setPanActive(false);
 						}}
 					>
-						<span className="bgm-ai-toggle__dot" />✥
+						<span className="bgm-ai-toggle__dot" /><ShellIcon name="move" size={16} />
 					</button>
 
 					{!isNva && zoomControls}
@@ -511,7 +512,7 @@ export function AiControlBar({
 						title={t("ai.avatarReset")}
 						onClick={() => getCameraActions().reset()}
 					>
-						<span className="bgm-ai-toggle__dot" />⌂
+						<span className="bgm-ai-toggle__dot" /><ShellIcon name="reset" size={16} />
 					</button>
 					</div>
 					)}

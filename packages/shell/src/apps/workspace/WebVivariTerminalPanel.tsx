@@ -1,3 +1,5 @@
+import { ShellIcon } from "../../components/ShellIcon";
+import { t as trUi } from "../../lib/i18n";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -34,6 +36,7 @@ import {
 	subscribeVivariSession,
 } from "../../lib/web-runtime/vivari-session-monitor";
 import { type WebFs, getWebFs } from "../../lib/web-runtime/web-fs";
+import { scaledFontSize, terminalFontSize } from "../../lib/ui-font-scale";
 
 type PanelTab = "terminal" | "agent";
 
@@ -47,6 +50,19 @@ export interface WebVivariTerminalPanelProps {
 	fs?: WebFs;
 	guest?: VivariGuestLike | null;
 	defaultExpanded?: boolean;
+	/** Tab shown first when the panel mounts. Defaults to "agent". */
+	defaultTab?: PanelTab;
+	/**
+	 * When set, the panel shows only this tab and hides tab switching.
+	 * Used by the standalone Terminal / Sessions apps so each owns one
+	 * surface while sharing the same runtime singleton.
+	 */
+	lockedTab?: PanelTab;
+	/**
+	 * Standalone-app chrome: always expanded, fills the app height, and
+	 * hides the collapse toggle and height resizer.
+	 */
+	appMode?: boolean;
 }
 
 const QUICK_COMMANDS = [
@@ -125,33 +141,23 @@ function formatClock(timestamp: number): string {
 function formatEventKindLabel(kind: string): string {
 	switch (kind) {
 		case "reasoning":
-			return "생각";
+			return trUi("shellUi.reasoning");
 		case "tool_call":
-			return "도구";
+			return trUi("shellUi.tools");
 		case "tool_result":
-			return "완료";
+			return trUi("shellUi.done");
 		case "file_change":
-			return "파일";
+			return trUi("shellUi.file");
 		case "command":
-			return "명령";
+			return trUi("shellUi.command");
 		default:
 			return kind;
 	}
 }
 
 function formatSessionBadge(status: VivariSessionStatus): string {
-	switch (status) {
-		case "running":
-			return "● RUNNING";
-		case "waiting_approval":
-			return "▲ APPROVAL";
-		case "exited":
-			return "✕ EXITED";
-		case "error":
-			return "✕ ERROR";
-		default:
-			return "○ IDLE";
-	}
+	return t(status === "running" ? "design.running" : status === "waiting_approval" ? "design.waiting" :
+		status === "exited" ? "design.exited" : status === "error" ? "design.error" : "design.idle");
 }
 
 function writeAnsiLine(term: XTerminal, line: TerminalLine): void {
@@ -191,7 +197,11 @@ export function WebVivariTerminalPanel({
 	fs,
 	guest,
 	defaultExpanded,
+	defaultTab,
+	lockedTab,
+	appMode,
 }: WebVivariTerminalPanelProps) {
+	const initialTab: PanelTab = lockedTab ?? defaultTab ?? "agent";
 	const effectiveFs = fs ?? getWebFs();
 	const effectiveGuest: VivariGuestLike | null =
 		guest !== undefined
@@ -204,11 +214,11 @@ export function WebVivariTerminalPanel({
 	const [collapsed, setCollapsed] = useState(
 		() => !(defaultExpanded ?? isDesktopTerminalViewport()),
 	);
-	const expanded = !collapsed;
+	const expanded = appMode ? true : !collapsed;
 	const [panelHeight, setPanelHeight] = useState<number>(() =>
 		readStoredPanelHeight(),
 	);
-	const [activeTab, setActiveTab] = useState<PanelTab>("agent");
+	const [activeTab, setActiveTab] = useState<PanelTab>(initialTab);
 	const [cwd, setCwd] = useState("/workspace");
 	const [input, setInput] = useState("");
 	const [runningCmd, setRunningCmd] = useState(false);
@@ -255,7 +265,7 @@ export function WebVivariTerminalPanel({
 		if (typeof window === "undefined") return;
 		const onOpenVivariTerminal = () => {
 			setCollapsed(false);
-			setActiveTab("agent");
+			if (!lockedTab) setActiveTab("agent");
 		};
 		window.addEventListener("naia:open-vivari-terminal", onOpenVivariTerminal);
 		return () => {
@@ -467,7 +477,7 @@ export function WebVivariTerminalPanel({
 				cursorBlink: true,
 				fontFamily:
 					'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-				fontSize: 12,
+				fontSize: terminalFontSize(12),
 				lineHeight: 1.35,
 				scrollback: 2000,
 				theme: {
@@ -644,13 +654,13 @@ export function WebVivariTerminalPanel({
 
 	return (
 		<section
-			className={`web-vivari-panel${expanded ? " web-vivari-panel--open" : " web-vivari-panel--collapsed"}`}
+			className={`web-vivari-panel${expanded ? " web-vivari-panel--open" : " web-vivari-panel--collapsed"}${appMode ? " web-vivari-panel--app" : ""}`}
 			data-testid="web-vivari-panel"
-			data-panel-collapsed={collapsed ? "true" : "false"}
+			data-panel-collapsed={appMode ? "false" : collapsed ? "true" : "false"}
 			data-panel-height={panelHeight}
-			style={expanded ? { height: `${panelHeight}px` } : undefined}
+			style={expanded && !appMode ? { height: `${panelHeight}px` } : undefined}
 		>
-			{expanded && (
+			{expanded && !appMode && (
 				<div
 					role="separator"
 					aria-orientation="horizontal"
@@ -664,54 +674,58 @@ export function WebVivariTerminalPanel({
 					onPointerDown={handleResizerPointerDown}
 				/>
 			)}
-			<div className="web-vivari-panel__header" role="tablist">
+			{!lockedTab && <div className="web-vivari-panel__header" role="tablist">
 				<div className="web-vivari-panel__tabs">
-					<button
+											<>
+							<button data-track-id="web.web-vivari-terminal-panel.web-vivari-agent-tab"
+								type="button"
+								role="tab"
+								aria-selected={activeTab === "agent"}
+								data-testid="web-vivari-agent-tab"
+								className={`web-vivari-panel__tab${activeTab === "agent" ? " is-active" : ""}`}
+								onClick={() => {
+									setActiveTab("agent");
+									setCollapsed(false);
+								}}
+							>
+								<span
+									className={`web-vivari-panel__dot web-vivari-panel__dot--${session.status}`}
+									aria-hidden="true"
+								/>
+								{AGENT_RUNTIME_NAME}
+								{session.sessions.length > 1 && (
+									<span className="web-vivari-panel__tab-count">
+										{session.sessions.length}
+									</span>
+								)}
+							</button>
+							<button data-track-id="web.web-vivari-terminal-panel.web-vivari-terminal-tab"
+								type="button"
+								role="tab"
+								aria-selected={activeTab === "terminal"}
+								data-testid="web-vivari-terminal-tab"
+								className={`web-vivari-panel__tab${activeTab === "terminal" ? " is-active" : ""}`}
+								onClick={() => {
+									setActiveTab("terminal");
+									setCollapsed(false);
+								}}
+							>
+								{t("webWorkspace.terminalTab")}
+							</button>
+						</>
+					</div>
+				{!appMode && (
+					<button data-track-id="web.web-vivari-terminal-panel.web-vivari-panel-toggle"
 						type="button"
-						role="tab"
-						aria-selected={activeTab === "agent"}
-						data-testid="web-vivari-agent-tab"
-						className={`web-vivari-panel__tab${activeTab === "agent" ? " is-active" : ""}`}
-						onClick={() => {
-							setActiveTab("agent");
-							setCollapsed(false);
-						}}
+						className="web-vivari-panel__toggle"
+						data-testid="web-vivari-panel-toggle"
+						aria-expanded={!collapsed}
+						onClick={() => setCollapsed((prev) => !prev)}
 					>
-						<span
-							className={`web-vivari-panel__dot web-vivari-panel__dot--${session.status}`}
-							aria-hidden="true"
-						/>
-						{AGENT_RUNTIME_NAME}
-						{session.sessions.length > 1 && (
-							<span className="web-vivari-panel__tab-count">
-								{session.sessions.length}
-							</span>
-						)}
+						<ShellIcon name={expanded ? "chevronDown" : "chevronUp"} />
 					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === "terminal"}
-						data-testid="web-vivari-terminal-tab"
-						className={`web-vivari-panel__tab${activeTab === "terminal" ? " is-active" : ""}`}
-						onClick={() => {
-							setActiveTab("terminal");
-							setCollapsed(false);
-						}}
-					>
-						{t("webWorkspace.terminalTab")}
-					</button>
-				</div>
-				<button
-					type="button"
-					className="web-vivari-panel__toggle"
-					data-testid="web-vivari-panel-toggle"
-					aria-expanded={!collapsed}
-					onClick={() => setCollapsed((prev) => !prev)}
-				>
-					{expanded ? "▾" : "▴"}
-				</button>
-			</div>
+				)}
+			</div>}
 
 			{expanded && activeTab === "terminal" && (
 				<div className="web-vivari-panel__body">
@@ -731,7 +745,7 @@ export function WebVivariTerminalPanel({
 							<span
 								className="web-vivari-panel__meta"
 								data-testid="web-vivari-runtime-badge"
-								style={{ marginLeft: "auto", fontSize: 11 }}
+								style={{ marginLeft: "auto", fontSize: scaledFontSize(11) }}
 							>
 								VM: {effectiveGuest.getStatus()}
 							</span>
@@ -747,7 +761,7 @@ export function WebVivariTerminalPanel({
 									setPreviewKey((k) => k + 1);
 								}}
 							>
-								🌐 :{p.port}
+								<ShellIcon name="globe" size={16} /> :{p.port}
 							</button>
 						))}
 					</div>
@@ -768,7 +782,7 @@ export function WebVivariTerminalPanel({
 									alignItems: "center",
 									gap: 6,
 									padding: "2px 8px",
-									fontSize: 11,
+									fontSize: scaledFontSize(11),
 									background: "rgba(15,23,42,0.85)",
 									color: "#cbd5e1",
 								}}
@@ -789,20 +803,20 @@ export function WebVivariTerminalPanel({
 									rel="noopener noreferrer"
 									className="web-vivari-panel__quick-btn"
 								>
-									↗
+									<ShellIcon name="arrowRight" size={18} />
 								</a>
 								<button
 									type="button"
 									className="web-vivari-panel__quick-btn"
 									onClick={() => setPreviewUrl(null)}
 								>
-									✕
+									<ShellIcon name="close" size={18} />
 								</button>
 							</div>
 							<iframe
 								key={previewKey}
 								src={previewUrl}
-								title="Vivari localhost preview"
+								title={trUi("shellUi.vivariPreview")}
 								style={{ border: 0, width: "100%", flex: 1, background: "#fff" }}
 							/>
 						</div>
@@ -845,7 +859,7 @@ export function WebVivariTerminalPanel({
 
 			{expanded && activeTab === "agent" && (
 				<div className="web-vivari-panel__body web-vivari-panel__agent-layout">
-					<aside
+					{(!appMode || session.sessions.length > 1) && <aside
 						className="web-vivari-panel__session-rail"
 						data-testid="web-vivari-session-list"
 						aria-label={t("webWorkspace.sessionsTitle")}
@@ -876,7 +890,7 @@ export function WebVivariTerminalPanel({
 								</button>
 							);
 						})}
-					</aside>
+					</aside>}
 					<div className="web-vivari-panel__session-main">
 						<div className="web-vivari-panel__agent-bar">
 							<span className="web-vivari-panel__session-heading">
@@ -886,13 +900,10 @@ export function WebVivariTerminalPanel({
 								className={`web-vivari-panel__status web-vivari-panel__status--${selectedSession.status}`}
 								data-testid="web-vivari-agent-status"
 							>
-								{selectedSession.status}
+								{appMode ? formatSessionBadge(selectedSession.status) : selectedSession.status}
 							</span>
 							<span className="web-vivari-panel__meta">
-								turns: {selectedSession.turnCount}
-								{selectedSession.activeRequestId
-									? ` · req: ${selectedSession.activeRequestId}`
-									: ""}
+								{t("design.turns", { n: String(selectedSession.turnCount) })}
 							</span>
 							<button
 								type="button"
@@ -903,7 +914,7 @@ export function WebVivariTerminalPanel({
 									cancelActiveVivariTurn();
 								}}
 							>
-								중단
+								{trUi("shellUi.stop")}
 							</button>
 						</div>
 						<div

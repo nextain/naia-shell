@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Naia Paid App</title>
+</head>
+<body>
+<script>
+(() => {
+	const NONCE_RE = /^[a-z0-9-]{16,128}$/i;
+	const isOpaqueSandbox = () => {
+		if (window.parent === window || window.top !== window.parent) return false;
+		if (window.origin !== "null") return false;
+		try {
+			void window.parent.document;
+			return false;
+		} catch {
+			// Expected when sandbox omits allow-same-origin.
+		}
+		try {
+			void window.localStorage.length;
+			return false;
+		} catch {
+			return true;
+		}
+	};
+	const resolveExpectedParentOrigin = () => {
+		try {
+			const origin = new URL(window.location.href).origin;
+			return origin && origin !== "null" ? origin : null;
+		} catch {
+			return null;
+		}
+	};
+	const expectedParentOrigin = resolveExpectedParentOrigin();
+	const hasTrustedAncestor = () => {
+		if (!expectedParentOrigin) return false;
+		const ancestors = window.location.ancestorOrigins;
+		if (!ancestors) return true;
+		return ancestors.length === 1 && ancestors[0] === expectedParentOrigin;
+	};
+	if (!expectedParentOrigin || !isOpaqueSandbox() || !hasTrustedAncestor()) {
+		return;
+	}
+	let rendered = false;
+	let expectedNonce = null;
+	const notifyReady = (nonce) => {
+		const payload =
+			typeof nonce === "string" && NONCE_RE.test(nonce)
+				? { type: "naia-paid-app:ready", nonce }
+				: { type: "naia-paid-app:ready" };
+		window.parent.postMessage(payload, expectedParentOrigin);
+	};
+	const onMessage = (event) => {
+		if (rendered || event.source !== window.parent || event.origin !== expectedParentOrigin) {
+			return;
+		}
+		if (!isOpaqueSandbox() || !hasTrustedAncestor()) return;
+		const msg = event.data;
+		if (!msg || typeof msg !== "object") return;
+		if (msg.type === "naia-paid-app:ping") {
+			if (
+				expectedNonce === null &&
+				typeof msg.nonce === "string" &&
+				NONCE_RE.test(msg.nonce)
+			) {
+				expectedNonce = msg.nonce;
+			}
+			notifyReady(expectedNonce);
+			return;
+		}
+		if (msg.type !== "naia-paid-app:render" || typeof msg.html !== "string") return;
+		if (expectedNonce === null || msg.nonce !== expectedNonce) return;
+		rendered = true;
+		window.removeEventListener("message", onMessage);
+		document.open();
+		document.write(msg.html);
+		document.close();
+	};
+	window.addEventListener("message", onMessage);
+	notifyReady(null);
+})();
+</script>
+</body>
+</html>

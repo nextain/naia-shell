@@ -71,6 +71,7 @@ import {
 	defaultClipOf,
 	parseNvaManifest,
 	resolveNvaAssetPath,
+	resolveNvaStackedClip,
 } from "../lib/nva";
 import { OAUTH_CALLBACK_URL } from "../lib/oauth-callback-url";
 import {
@@ -304,12 +305,7 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 					),
 				);
 				const defaultIdleClip = defaultClipOf(manifest).video;
-				const normalizedIdle = defaultIdleClip
-					.replace(/\\/g, "/")
-					.replace(/^\/+/, "");
-				const stackedRel =
-					manifest.stacked_alpha?.clips?.[normalizedIdle] ??
-					manifest.stacked_alpha?.clips?.[defaultIdleClip];
+				const stackedRel = resolveNvaStackedClip(manifest, defaultIdleClip);
 				// On WebKit/WKWebView where VP9+Alpha .webm fails to decode, prefer static
 				// poster image (`idle.webp` / `speech/neutral-head.png`) or stacked MP4.
 				const isAppleWebKit =

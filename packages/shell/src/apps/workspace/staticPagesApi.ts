@@ -1,7 +1,11 @@
 import { LAB_GATEWAY_URL } from "../../lib/config";
 import { getWebAuthKey } from "../../lib/web-runtime/web-auth";
 import {
+	DEFAULT_STATIC_PAGE_QUOTA_BYTES,
 	encodeBytesToBase64,
+	formatStaticPageBytes,
+	formatStaticPageLimit,
+	resolveStaticPageQuotaBytes,
 	suggestPageSlug,
 	type StaticPageDeployInput,
 	type StaticPageItem,
@@ -16,14 +20,21 @@ export type {
 	StaticPageVisibility,
 	StaticPagesApiOptions,
 } from "./staticPagesUtils";
-export { encodeBytesToBase64, suggestPageSlug };
+export {
+	DEFAULT_STATIC_PAGE_QUOTA_BYTES,
+	encodeBytesToBase64,
+	formatStaticPageBytes,
+	formatStaticPageLimit,
+	resolveStaticPageQuotaBytes,
+	suggestPageSlug,
+};
 
 export interface StaticPagesListResponse {
 	pages: StaticPageItem[];
 	used_bytes: number;
 	quota_bytes: number;
 	page_count: number;
-	max_pages: number;
+	max_pages?: number | null;
 	user_slug: string | null;
 	base_url: string;
 }
@@ -37,12 +48,19 @@ export interface StaticPageUpdateInput {
 export class StaticPagesApiError extends Error {
 	readonly status: number;
 	readonly detail?: string;
+	readonly quotaBytes?: number;
 
-	constructor(status: number, message: string, detail?: string) {
+	constructor(
+		status: number,
+		message: string,
+		detail?: string,
+		quotaBytes?: number,
+	) {
 		super(message);
 		this.name = "StaticPagesApiError";
 		this.status = status;
 		this.detail = detail;
+		this.quotaBytes = quotaBytes;
 	}
 }
 
@@ -70,54 +88,67 @@ function resolveFetch(options?: StaticPagesApiOptions): typeof fetch {
 	return fn;
 }
 
-function mapStatusToKoreanMessage(status: number, detail?: string): string {
+function mapStatusToKoreanMessage(
+	status: number,
+	detail?: string,
+	quotaBytes?: number,
+): string {
 	switch (status) {
 		case 401:
 			return "로그인이 필요합니다. 다시 로그인한 뒤 시도해 주세요.";
-		case 413:
-			return "용량 한도를 초과했습니다. 단일 파일 최대 512KB, 전체 합계 최대 5MB까지 배포할 수 있습니다.";
-		case 400: {
-			const lower = (detail ?? "").toLowerCase();
-			if (
-				!lower ||
-				lower.includes("20") ||
-				lower.includes("max_pages") ||
-				lower.includes("page_count") ||
-				lower.includes("limit") ||
-				lower.includes("quota")
-			) {
-				return "페이지 수 한도(최대 20개)를 초과했습니다. 기존 페이지를 삭제한 뒤 다시 시도해 주세요.";
-			}
-			return `요청을 처리할 수 없습니다: ${detail}`;
+		case 413: {
+			const limit = formatStaticPageLimit(
+				resolveStaticPageQuotaBytes(quotaBytes),
+			);
+			return `페이지 전체 용량 한도 ${limit}를 초과했습니다.`;
 		}
+		case 400:
+			return "페이지를 배포하지 못했습니다. 주소와 게시할 파일을 확인해 주세요.";
 		case 422:
-			return "잘못된 파일 구성 또는 페이지 주소(슬러그)입니다. 영문 소문자·숫자·하이픈(-)만 사용하고 HTML 파일을 포함해 주세요.";
+			return "잘못된 파일 구성 또는 페이지 주소입니다. 영문 소문자·숫자·하이픈(-)만 사용하고 HTML 파일을 포함해 주세요.";
 		default:
 			return detail
-				? `정적 페이지 요청에 실패했습니다 (${status}): ${detail}`
-				: `정적 페이지 요청에 실패했습니다 (${status}).`;
+				? `페이지 요청에 실패했습니다 (${status}): ${detail}`
+				: `페이지 요청에 실패했습니다 (${status}).`;
 	}
 }
 
-async function readErrorDetail(response: Response): Promise<string | undefined> {
+function parseFiniteNonNegativeQuota(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0
+		? value
+		: undefined;
+}
+
+async function readErrorInfo(
+	response: Response,
+): Promise<{ detail?: string; quotaBytes?: number }> {
 	try {
 		const text = await response.text();
-		if (!text.trim()) return undefined;
+		if (!text.trim()) return {};
 		try {
 			const parsed = JSON.parse(text) as {
 				detail?: unknown;
 				message?: unknown;
 				error?: unknown;
+				quota_bytes?: unknown;
 			};
-			if (typeof parsed.detail === "string") return parsed.detail;
-			if (typeof parsed.message === "string") return parsed.message;
-			if (typeof parsed.error === "string") return parsed.error;
+			const quotaBytes = parseFiniteNonNegativeQuota(parsed.quota_bytes);
+			if (typeof parsed.detail === "string") {
+				return { detail: parsed.detail, quotaBytes };
+			}
+			if (typeof parsed.message === "string") {
+				return { detail: parsed.message, quotaBytes };
+			}
+			if (typeof parsed.error === "string") {
+				return { detail: parsed.error, quotaBytes };
+			}
+			return { quotaBytes };
 		} catch {
 			// plain text response
 		}
-		return text.trim();
+		return { detail: text.trim() };
 	} catch {
-		return undefined;
+		return {};
 	}
 }
 
@@ -146,11 +177,14 @@ async function requestJson<T>(
 	});
 
 	if (!response.ok) {
-		const detail = await readErrorDetail(response);
+		const { detail, quotaBytes: responseQuota } = await readErrorInfo(response);
+		const quotaBytes =
+			responseQuota ?? parseFiniteNonNegativeQuota(options?.quotaBytes);
 		throw new StaticPagesApiError(
 			response.status,
-			mapStatusToKoreanMessage(response.status, detail),
+			mapStatusToKoreanMessage(response.status, detail, quotaBytes),
 			detail,
+			quotaBytes,
 		);
 	}
 

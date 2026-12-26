@@ -1,0 +1,1122 @@
+// @vitest-environment jsdom
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppConfig } from "../../lib/config";
+import { type Locale, setLocale } from "../../lib/i18n";
+import {
+	MasterBridgeSyncClient,
+	type MasterBridgeRpcRequest,
+	type MasterBridgeRpcResponse,
+	type MasterBridgeRpcTransport,
+	MasterStateLocalCache,
+} from "../../lib/web-runtime/master-bridge-sync";
+import type { DirectUpgradeTelemetry } from "../../lib/direct-upgrade-transport";
+import type { AccountMasterSnapshot } from "../../lib/web-runtime/account-master-discovery";
+import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
+import {
+	MultimodalAttachmentBar,
+	type PendingMultimodalAttachment,
+	formatAttachmentSize,
+} from "../MultimodalAttachmentBar";
+import { VisionModelSettingsSlot } from "../VisionModelSettingsSlot";
+
+function createMemoryStorage() {
+	const map = new Map<string, string>();
+	return {
+		getItem: (key: string) => map.get(key) ?? null,
+		setItem: (key: string, value: string) => {
+			map.set(key, value);
+		},
+		removeItem: (key: string) => {
+			map.delete(key);
+		},
+	};
+}
+
+function makeFileWithSize(
+	name: string,
+	content: Uint8Array | string,
+	type: string,
+	overrideSize?: number,
+): File {
+	const file = new File([content as BlobPart], name, { type });
+	if (typeof overrideSize === "number") {
+		Object.defineProperty(file, "size", {
+			value: overrideSize,
+			configurable: true,
+		});
+	}
+	return file;
+}
+
+describe("Wave 2 B3 UI Components", () => {
+	beforeEach(async () => {
+		await setLocale("en");
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+		delete (window as unknown as { Capacitor?: unknown }).Capacitor;
+	});
+
+	describe("VisionModelSettingsSlot", () => {
+		it("shows auto-linked badge with main model when main model supports omni/vision", () => {
+			const onChange = vi.fn();
+			render(
+				<VisionModelSettingsSlot
+					config={{
+						provider: "nextain",
+						model: "gemini-2.5-flash",
+					}}
+					locale="en"
+					onChangeVisionModel={onChange}
+				/>,
+			);
+
+			const root = screen.getByTestId("vision-model-settings-slot");
+			expect(root.getAttribute("data-vision-mode")).toBe("auto_main");
+			expect(screen.getByTestId("vision-slot-status-badge").textContent).toMatch(
+				/Auto-linked/i,
+			);
+			expect(screen.getByTestId("vision-slot-autolink-model").textContent).toContain(
+				"gemini-2.5-flash",
+			);
+			expect(screen.queryByTestId("vision-provider-select")).toBeNull();
+			expect(
+				screen.queryByTestId("vision-slot-unconfigured-warning"),
+			).toBeNull();
+		});
+
+		it("shows fail-safe warning when main model is text-only and unset, and persists visionProvider/visionModel", () => {
+			const onChange = vi.fn();
+			const { rerender } = render(
+				<VisionModelSettingsSlot
+					config={{
+						provider: "ollama",
+						model: "llama3.2",
+					}}
+					locale="en"
+					onChangeVisionModel={onChange}
+				/>,
+			);
+
+			const root = screen.getByTestId("vision-model-settings-slot");
+			expect(root.getAttribute("data-vision-mode")).toBe("unconfigured");
+			const warning = screen.getByTestId("vision-slot-unconfigured-warning");
+			expect(warning.getAttribute("role")).toBe("alert");
+			expect(warning.textContent).toMatch(/text-only/i);
+
+			// Pick a provider (e.g. nextain)
+			const providerSelect = screen.getByTestId(
+				"vision-provider-select",
+			) as HTMLSelectElement;
+			fireEvent.change(providerSelect, { target: { value: "nextain" } });
+			expect(onChange).toHaveBeenCalledTimes(1);
+			const firstCall = onChange.mock.calls[0]?.[0] as {
+				visionProvider?: AppConfig["visionProvider"];
+				visionModel?: string;
+			};
+			expect(firstCall.visionProvider).toBe("nextain");
+			expect(typeof firstCall.visionModel).toBe("string");
+			expect((firstCall.visionModel ?? "").length).toBeGreaterThan(0);
+
+			// Re-render with persisted non-secret config fields
+			rerender(
+				<VisionModelSettingsSlot
+					config={{
+						provider: "ollama",
+						model: "llama3.2",
+						visionProvider: firstCall.visionProvider,
+						visionModel: firstCall.visionModel,
+					}}
+					locale="en"
+					onChangeVisionModel={onChange}
+				/>,
+			);
+
+			expect(
+				screen
+					.getByTestId("vision-model-settings-slot")
+					.getAttribute("data-vision-mode"),
+			).toBe("delegated_vision");
+			expect(
+				screen.queryByTestId("vision-slot-unconfigured-warning"),
+			).toBeNull();
+
+			// Clearing resets both visionProvider and visionModel
+			fireEvent.click(screen.getByTestId("vision-slot-clear-btn"));
+			expect(onChange).toHaveBeenLastCalledWith({
+				visionProvider: undefined,
+				visionModel: undefined,
+			});
+		});
+	});
+
+	describe("MasterBridgeSyncPanel", () => {
+		it("renders sync status, paired devices, executes Sync Now and Revoke without leaking tokens", async () => {
+			const requests: MasterBridgeRpcRequest[] = [];
+			let devicesList = [
+				{
+					tokenId: "tok-mobile-1",
+					deviceName: "Jun Galaxy S25",
+					platform: "android",
+					lastSeenAt: "2026-12-25T09:00:00.000Z",
+					revoked: false,
+				},
+				{
+					tokenId: "tok-desktop-2",
+					deviceName: "Bearer super-secret-should-hide",
+					platform: "linux",
+					lastSeenAt: "2026-12-25T08:00:00.000Z",
+					revoked: false,
+				},
+			];
+
+			const transport: MasterBridgeRpcTransport = {
+				async request(
+					req: MasterBridgeRpcRequest,
+				): Promise<MasterBridgeRpcResponse> {
+					requests.push(req);
+					if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+						return { status: 200, body: { devices: devicesList } };
+					}
+					if (
+						req.method === "GET" &&
+						req.path.startsWith("/v1/master-state/snapshot")
+					) {
+						return {
+							status: 200,
+							body: {
+								protocolVersion: 1,
+								schemaVersion: 1,
+								bridgeId: "br_master_1",
+								masterEpoch: 4,
+								stateRev: 17,
+								unchanged: false,
+								data: { settings: { locale: "ko" } },
+								updatedAt: "2026-12-25T09:30:00.000Z",
+							},
+						};
+					}
+					if (
+						req.method === "POST" &&
+						req.path === "/v1/master-state/devices/tok-mobile-1/revoke"
+					) {
+						devicesList = devicesList.map((d) =>
+							d.tokenId === "tok-mobile-1" ? { ...d, revoked: true } : d,
+						);
+						return {
+							status: 200,
+							body: { ok: true, tokenId: "tok-mobile-1", revoked: true },
+						};
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			};
+
+			const client = new MasterBridgeSyncClient({
+				transport,
+				bridgeId: "br_master_1",
+				deviceId: "dev-pc-1",
+				cache: new MasterStateLocalCache(createMemoryStorage()),
+			});
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					syncClient={client}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+				/>,
+			);
+
+			expect(
+				screen.getByTestId("master-sync-connection-mode").textContent,
+			).toContain("PC Local HTTP");
+
+			// Wait for initial device list load
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("master-sync-device-tok-mobile-1"),
+				).toBeTruthy();
+			});
+			expect(
+				screen.getByTestId("master-sync-device-tok-mobile-1").textContent,
+			).toContain("Jun Galaxy S25");
+			// Secret-looking string must never be rendered raw
+			expect(
+				screen.getByTestId("master-bridge-sync-panel").textContent,
+			).not.toContain("Bearer super-secret-should-hide");
+
+			// Trigger Sync Now -> calls pullSnapshot()
+			fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+			await waitFor(() => {
+				expect(
+					screen
+						.getByTestId("master-sync-status-badge")
+						.getAttribute("data-sync-status"),
+				).toBe("synced");
+			});
+			expect(screen.getByTestId("master-sync-state-rev").textContent).toContain(
+				"17",
+			);
+
+			// Revoke paired mobile device
+			fireEvent.click(screen.getByTestId("master-sync-revoke-tok-mobile-1"));
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("master-sync-revoked-tok-mobile-1"),
+				).toBeTruthy();
+			});
+			expect(
+				requests.some(
+					(r) => r.path === "/v1/master-state/devices/tok-mobile-1/revoke",
+				),
+			).toBe(true);
+		});
+
+		it("displays Mobile Remote WSS Relay badge in Capacitor native mode without showing 127.0.0.1", () => {
+			(window as unknown as { Capacitor?: unknown }).Capacitor = {
+				isNativePlatform: () => true,
+				getPlatform: () => "android",
+			};
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+				/>,
+			);
+
+			const panel = screen.getByTestId("master-bridge-sync-panel");
+			expect(panel.getAttribute("data-transport-mode")).toBe("remote_wss");
+			expect(
+				screen.getByTestId("master-sync-connection-mode").textContent,
+			).toContain("Mobile Remote WSS Relay");
+			expect(panel.textContent).not.toContain("127.0.0.1");
+			expect(screen.getByTestId("master-sync-unpaired-notice")).toBeTruthy();
+			// Mobile zero-config badge is visible and LAN/Tailscale input is hidden inside collapsed details
+			expect(
+				screen.getByTestId("master-sync-mobile-autoconnect-badge").textContent,
+			).toMatch(/Account Auto-Connect/i);
+			const details = screen.getByTestId(
+				"master-advanced-lan-details",
+			) as HTMLDetailsElement;
+			expect(details.open).toBe(false);
+			expect(screen.queryByTestId("master-advanced-lan-url-input")).toBeNull();
+		});
+
+		it("renders multi-PC Master/Standby list, triggers 1-click PC Master promotion, and updates badge + masterEpoch", async () => {
+			await setLocale("ko");
+			const initialSnapshot: AccountMasterSnapshot = {
+				accountId: "acct_ceo_01",
+				masterBridgeId: "br_pc_home",
+				masterEpoch: 3,
+				leaseUntil: 1_796_600_000_000,
+				relayUrl: "wss://api.naia.land",
+				bridges: [
+					{
+						bridgeId: "br_pc_home",
+						deviceName: "집 데스크톱 PC",
+						platform: "linux",
+						role: "master",
+						online: true,
+						lastSeenAt: "2026-12-25T11:00:00.000Z",
+					},
+					{
+						bridgeId: "br_pc_office",
+						deviceName: "사무실 노트북",
+						platform: "win32",
+						role: "standby",
+						online: true,
+						lastSeenAt: "2026-12-25T11:05:00.000Z",
+					},
+				],
+			};
+
+			const onPromote = vi.fn(async (bridgeId: string) => ({
+				...initialSnapshot,
+				masterBridgeId: bridgeId,
+				masterEpoch: 4,
+				bridges: initialSnapshot.bridges.map((b) => ({
+					...b,
+					role: (b.bridgeId === bridgeId ? "master" : "standby") as
+						| "master"
+						| "standby",
+				})),
+			}));
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					accountSnapshot={initialSnapshot}
+					localBridgeId="br_pc_office"
+					onPromoteThisPc={onPromote}
+				/>,
+			);
+
+			// Initial Master vs Standby badges & Epoch #3
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-br_pc_home")
+					.getAttribute("data-role"),
+			).toBe("master");
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-br_pc_office")
+					.getAttribute("data-role"),
+			).toBe("standby");
+			expect(screen.getByTestId("master-account-epoch").textContent).toContain(
+				"#3",
+			);
+
+			// Advanced LAN/Tailscale input is collapsed by default
+			const advancedDetails = screen.getByTestId(
+				"master-advanced-lan-details",
+			) as HTMLDetailsElement;
+			expect(advancedDetails.open).toBe(false);
+			expect(screen.queryByTestId("master-advanced-lan-url-input")).toBeNull();
+
+			// Prominent 1-click Korean CTA: "이 PC를 마스터로 지정"
+			const promoteBtn = screen.getByTestId("master-promote-this-pc-btn");
+			expect(promoteBtn.textContent).toContain("이 PC를 마스터로 지정");
+			expect(promoteBtn.getAttribute("data-track-id")).toBe(
+				"web.master-bridge-sync.promote-this-pc",
+			);
+
+			fireEvent.click(promoteBtn);
+
+			await waitFor(() => {
+				expect(onPromote).toHaveBeenCalledWith("br_pc_office");
+				expect(
+					screen
+						.getByTestId("master-account-bridge-role-br_pc_office")
+						.getAttribute("data-role"),
+				).toBe("master");
+			});
+
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-br_pc_home")
+					.getAttribute("data-role"),
+			).toBe("standby");
+			expect(screen.getByTestId("master-account-epoch").textContent).toContain(
+				"#4",
+			);
+			expect(screen.getByTestId("master-this-pc-active-badge")).toBeTruthy();
+			expect(screen.queryByTestId("master-promote-this-pc-btn")).toBeNull();
+		});
+
+		it("shows inline error alert without leaking secrets if PC Master promotion fails", async () => {
+			await setLocale("en");
+			const snapshot: AccountMasterSnapshot = {
+				accountId: "acct_err_01",
+				masterBridgeId: "br_pc_home",
+				masterEpoch: 7,
+				leaseUntil: 1_796_600_000_000,
+				relayUrl: "wss://api.naia.land",
+				bridges: [
+					{
+						bridgeId: "br_pc_home",
+						deviceName: "Home PC",
+						platform: "linux",
+						role: "master",
+						online: true,
+					},
+					{
+						bridgeId: "br_pc_office",
+						deviceName: "Office PC",
+						platform: "win32",
+						role: "standby",
+						online: true,
+					},
+				],
+			};
+
+			const onPromoteFail = vi.fn(async () => {
+				throw new Error("Bearer secret_promote_tok_should_never_render");
+			});
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					accountSnapshot={snapshot}
+					localBridgeId="br_pc_office"
+					onPromoteThisPc={onPromoteFail}
+				/>,
+			);
+
+			fireEvent.click(screen.getByTestId("master-promote-this-pc-btn"));
+			await waitFor(() => {
+				expect(screen.getByTestId("master-promote-error")).toBeTruthy();
+			});
+			const errEl = screen.getByTestId("master-promote-error");
+			expect(errEl.getAttribute("role")).toBe("alert");
+			expect(errEl.textContent).not.toContain("secret_promote_tok_should_never_render");
+			// Master badge and epoch must remain unchanged after failed promotion
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-br_pc_home")
+					.getAttribute("data-role"),
+			).toBe("master");
+			expect(screen.getByTestId("master-account-epoch").textContent).toContain(
+				"#7",
+			);
+		});
+
+		it("hides LAN/Tailscale input by default on mobile and validates manual LAN URL when expanded on PC", async () => {
+			await setLocale("ko");
+			const snapshot: AccountMasterSnapshot = {
+				accountId: "acct_ceo_01",
+				masterBridgeId: "br_pc_home",
+				masterEpoch: 2,
+				leaseUntil: 1_796_600_000_000,
+				relayUrl: "wss://api.naia.land",
+				bridges: [
+					{
+						bridgeId: "br_pc_home",
+						deviceName: "Home PC",
+						platform: "linux",
+						role: "master",
+						online: true,
+					},
+				],
+			};
+
+			// 1. Mobile view: shows Korean Account Auto-Connect badge, hides LAN input by default
+			const { unmount } = render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					isMobileNative={true}
+					accountSnapshot={snapshot}
+				/>,
+			);
+
+			expect(
+				screen.getByTestId("master-sync-mobile-autoconnect-badge").textContent,
+			).toContain("계정 자동 연결 (공용 WSS 릴레이)");
+			expect(screen.queryByTestId("master-promote-this-pc-btn")).toBeNull();
+			expect(screen.queryByTestId("master-advanced-lan-url-input")).toBeNull();
+			unmount();
+
+			// 2. PC standby view: expanding Advanced LAN/Tailscale toggle allows validated LAN URL
+			const onApplyLan = vi.fn();
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					isMobileNative={false}
+					accountSnapshot={snapshot}
+					localBridgeId="br_pc_laptop"
+					onApplyLanDirectUrl={onApplyLan}
+				/>,
+			);
+
+			expect(screen.queryByTestId("master-advanced-lan-url-input")).toBeNull();
+			fireEvent.click(screen.getByTestId("master-advanced-lan-toggle"));
+
+			const lanInput = screen.getByTestId(
+				"master-advanced-lan-url-input",
+			) as HTMLInputElement;
+			// Loopback rejected inline
+			fireEvent.change(lanInput, {
+				target: { value: "http://127.0.0.1:3940" },
+			});
+			fireEvent.click(screen.getByTestId("master-advanced-lan-apply-btn"));
+			expect(screen.getByTestId("master-advanced-lan-error")).toBeTruthy();
+			expect(onApplyLan).not.toHaveBeenCalled();
+
+			// Valid Tailscale URL accepted
+			fireEvent.change(lanInput, {
+				target: { value: "https://home-pc.tail1234.ts.net" },
+			});
+			fireEvent.click(screen.getByTestId("master-advanced-lan-apply-btn"));
+			expect(screen.queryByTestId("master-advanced-lan-error")).toBeNull();
+			expect(onApplyLan).toHaveBeenCalledWith(
+				"https://home-pc.tail1234.ts.net",
+			);
+			expect(
+				screen
+					.getByTestId("master-account-route-badge")
+					.getAttribute("data-route-mode"),
+			).toBe("http_lan_fastpath");
+		});
+
+		it("renders all 4 Connection Path Badges (lan_direct, webrtc_p2p, tailscale_direct, wss_relay_fallback) in ko and en with fallback subtext", async () => {
+			const cases: Array<{
+				telemetry: DirectUpgradeTelemetry;
+				koText: string;
+				enText: string;
+				toneClass: string;
+			}> = [
+				{
+					telemetry: {
+						activePath: "lan_direct",
+						directUpgraded: true,
+						upgradedAt: 1_796_700_000_000,
+						lastProbeMs: 18,
+						relayBytesSaved: 24_576,
+						directRequests: 12,
+						relayFallbackRequests: 1,
+					},
+					koText: "LAN 직결 (릴레이 0)",
+					enText: "LAN Direct (0 Relay)",
+					toneClass: "naia-b3-badge--ok",
+				},
+				{
+					telemetry: {
+						activePath: "webrtc_p2p",
+						directUpgraded: true,
+						upgradedAt: 1_796_700_000_100,
+						lastProbeMs: 140,
+						relayBytesSaved: 1_572_864,
+						directRequests: 8,
+						relayFallbackRequests: 1,
+					},
+					koText: "P2P 직결 (WebRTC · 릴레이 0)",
+					enText: "P2P Direct (WebRTC · 0 Relay)",
+					toneClass: "naia-b3-badge--ok",
+				},
+				{
+					telemetry: {
+						activePath: "tailscale_direct",
+						directUpgraded: true,
+						upgradedAt: 1_796_700_000_200,
+						lastProbeMs: 65,
+						relayBytesSaved: 4_096,
+						directRequests: 3,
+						relayFallbackRequests: 1,
+					},
+					koText: "Tailscale 직결 (릴레이 0)",
+					enText: "Tailscale Direct (0 Relay)",
+					toneClass: "naia-b3-badge--ok",
+				},
+				{
+					telemetry: {
+						activePath: "wss_relay_fallback",
+						directUpgraded: false,
+						lastProbeMs: 3_000,
+						fallbackReason: "symmetric_nat_timeout",
+						relayBytesSaved: 0,
+						directRequests: 0,
+						relayFallbackRequests: 5,
+					},
+					koText: "WSS 릴레이 폴백",
+					enText: "WSS Relay Fallback",
+					toneClass: "naia-b3-badge--warn",
+				},
+			];
+
+			for (const entry of cases) {
+				await setLocale("ko");
+				const { unmount } = render(
+					<MasterBridgeSyncPanel
+						paired={false}
+						directUpgradeTelemetry={entry.telemetry}
+					/>,
+				);
+				const badgeKo = screen.getByTestId("master-sync-direct-path-badge");
+				expect(badgeKo.getAttribute("data-direct-path")).toBe(
+					entry.telemetry.activePath,
+				);
+				expect(badgeKo.className).toContain(entry.toneClass);
+				expect(badgeKo.textContent).toContain(entry.koText);
+
+				// Manual LAN/Tailscale URL input stays collapsed by default (0-step UX)
+				const details = screen.getByTestId(
+					"master-advanced-lan-details",
+				) as HTMLDetailsElement;
+				expect(details.open).toBe(false);
+				expect(screen.queryByTestId("master-advanced-lan-url-input")).toBeNull();
+
+				if (entry.telemetry.activePath === "wss_relay_fallback") {
+					const reasonEl = screen.getByTestId(
+						"master-sync-direct-fallback-reason",
+					);
+					expect(reasonEl.textContent).toContain("symmetric_nat_timeout");
+					expect(badgeKo.getAttribute("title")).toContain(
+						"symmetric_nat_timeout",
+					);
+				} else {
+					expect(
+						screen.queryByTestId("master-sync-direct-fallback-reason"),
+					).toBeNull();
+					expect(
+						screen.getByTestId("master-sync-direct-relay-saved"),
+					).toBeTruthy();
+				}
+				unmount();
+
+				await setLocale("en");
+				const { unmount: unmountEn } = render(
+					<MasterBridgeSyncPanel
+						paired={false}
+						directUpgradeTelemetry={entry.telemetry}
+					/>,
+				);
+				const badgeEn = screen.getByTestId("master-sync-direct-path-badge");
+				expect(badgeEn.textContent).toContain(entry.enText);
+				unmountEn();
+			}
+
+			// Secret-looking fallbackReason must be stripped before rendering
+			await setLocale("en");
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					directUpgradeTelemetry={{
+						activePath: "wss_relay_fallback",
+						directUpgraded: false,
+						fallbackReason: "Bearer super_secret_token_xyz",
+						relayBytesSaved: 0,
+						directRequests: 0,
+						relayFallbackRequests: 1,
+					}}
+				/>,
+			);
+			expect(
+				screen.getByTestId("master-bridge-sync-panel").textContent,
+			).not.toContain("super_secret_token_xyz");
+		});
+
+		it("auto-discovers Master Bridge on mount, deduplicates onMasterResolved, supports manual refresh, promotes with callback, and never leaks accountToken", async () => {
+			await setLocale("en");
+			const secretToken = "gw_secret_acct_tok_9876543210";
+			let epoch = 1;
+			const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = String(input);
+				expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+					`Bearer ${secretToken}`,
+				);
+				if (url.endsWith("/v1/account/master-bridge") && init?.method === "GET") {
+					return new Response(
+						JSON.stringify({
+							accountId: "acct_auto_01",
+							masterBridgeId: "pc-bazzite-aipc",
+							masterEpoch: epoch,
+							leaseUntil: 1_796_700_000_000,
+							relayUrl: "wss://api.naia.land",
+							bridges: [
+								{
+									bridgeId: "pc-bazzite-aipc",
+									deviceName: "PC Bazzite AI",
+									platform: "linux",
+									role: "master",
+									online: true,
+								},
+								{
+									bridgeId: "leegom-2070",
+									deviceName: "Leegom RTX 2070",
+									platform: "win32",
+									role: "standby",
+									online: true,
+								},
+							],
+						}),
+						{ status: 200, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				if (
+					url.endsWith("/v1/account/master-bridge/promote") &&
+					init?.method === "POST"
+				) {
+					epoch += 1;
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							accountId: "acct_auto_01",
+							masterBridgeId: "leegom-2070",
+							masterEpoch: epoch,
+							leaseUntil: 1_796_700_060_000,
+							relayUrl: "wss://api.naia.land",
+							bridges: [
+								{
+									bridgeId: "pc-bazzite-aipc",
+									deviceName: "PC Bazzite AI",
+									platform: "linux",
+									role: "standby",
+									online: true,
+								},
+								{
+									bridgeId: "leegom-2070",
+									deviceName: "Leegom RTX 2070",
+									platform: "win32",
+									role: "master",
+									online: true,
+								},
+							],
+						}),
+						{ status: 200, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ error: "not_found" }), {
+					status: 404,
+				});
+			}) as unknown as typeof fetch;
+
+			const { AccountMasterDiscoveryClient } = await import(
+				"../../lib/web-runtime/account-master-discovery"
+			);
+			const discoveryClient = new AccountMasterDiscoveryClient({
+				fetchImpl: fetchMock,
+				defaultBaseUrl: "https://api-dev.naia.land",
+			});
+			const onMasterResolved = vi.fn();
+
+			const { container } = render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					discoveryClient={discoveryClient}
+					accountToken={secretToken}
+					accountApiBaseUrl="https://api-dev.naia.land"
+					localBridgeId="leegom-2070"
+					onMasterResolved={onMasterResolved}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(
+					screen
+						.getByTestId("master-account-bridge-role-pc-bazzite-aipc")
+						.getAttribute("data-role"),
+				).toBe("master");
+			});
+			expect(onMasterResolved).toHaveBeenCalledTimes(1);
+			expect(onMasterResolved).toHaveBeenCalledWith({
+				bridgeId: "pc-bazzite-aipc",
+				relayUrl: "wss://api.naia.land",
+				masterEpoch: 1,
+				deviceName: "PC Bazzite AI",
+			});
+
+			// Manual refresh returning identical epoch must be deduplicated
+			fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+			await waitFor(() => {
+				expect(fetchMock).toHaveBeenCalledTimes(2);
+			});
+			expect(onMasterResolved).toHaveBeenCalledTimes(1);
+
+			// 1-click promotion returning updated AccountMasterSnapshot invokes onMasterResolved again
+			fireEvent.click(screen.getByTestId("master-promote-this-pc-btn"));
+			await waitFor(() => {
+				expect(onMasterResolved).toHaveBeenCalledTimes(2);
+			});
+			expect(onMasterResolved).toHaveBeenLastCalledWith({
+				bridgeId: "leegom-2070",
+				relayUrl: "wss://api.naia.land",
+				masterEpoch: 2,
+				deviceName: "Leegom RTX 2070",
+			});
+
+			// Token must NEVER appear anywhere in rendered DOM HTML/attributes/text
+			expect(container.innerHTML).not.toContain(secretToken);
+		});
+
+		it("handles 404 and offline failures during auto-discovery gracefully without retry spam", async () => {
+			await setLocale("en");
+			const secretToken = "gw_secret_offline_tok_123456";
+			const fetchMock = vi.fn(async () => {
+				return new Response(JSON.stringify({ error: "not_found" }), {
+					status: 404,
+					headers: { "Content-Type": "application/json" },
+				});
+			}) as unknown as typeof fetch;
+
+			const { AccountMasterDiscoveryClient } = await import(
+				"../../lib/web-runtime/account-master-discovery"
+			);
+			const discoveryClient = new AccountMasterDiscoveryClient({
+				fetchImpl: fetchMock,
+				defaultBaseUrl: "https://api-dev.naia.land",
+			});
+			const onMasterResolved = vi.fn();
+
+			const { container } = render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					discoveryClient={discoveryClient}
+					accountToken={secretToken}
+					accountApiBaseUrl="https://api-dev.naia.land"
+					onMasterResolved={onMasterResolved}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("master-account-discovery-hint")).toBeTruthy();
+			});
+			await new Promise((resolve) => setTimeout(resolve, 40));
+
+			// Only 1 discovery attempt (no infinite retry loop)
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(onMasterResolved).not.toHaveBeenCalled();
+			expect(container.innerHTML).not.toContain(secretToken);
+			// Advanced LAN toggle remains usable and collapsed by default
+			const details = screen.getByTestId(
+				"master-advanced-lan-details",
+			) as HTMLDetailsElement;
+			expect(details.open).toBe(false);
+		});
+	});
+
+	describe("MultimodalAttachmentBar", () => {
+		it("renders image thumbnail, video chip, and document chip with formatted sizes and remove action", async () => {
+			const createUrlSpy = vi.fn(() => "blob:mock-image-preview");
+			const revokeUrlSpy = vi.fn();
+			Object.defineProperty(URL, "createObjectURL", {
+				value: createUrlSpy,
+				configurable: true,
+				writable: true,
+			});
+			Object.defineProperty(URL, "revokeObjectURL", {
+				value: revokeUrlSpy,
+				configurable: true,
+				writable: true,
+			});
+
+			let current: PendingMultimodalAttachment[] = [];
+			const onAdd = vi.fn((added: PendingMultimodalAttachment[]) => {
+				current = [...current, ...added];
+			});
+			const onRemove = vi.fn((id: string) => {
+				current = current.filter((item) => item.id !== id);
+			});
+
+			const { rerender } = render(
+				<MultimodalAttachmentBar
+					attachments={current}
+					onAddAttachments={onAdd}
+					onRemoveAttachment={onRemove}
+				/>,
+			);
+
+			const input = screen.getByTestId(
+				"multimodal-attachment-input",
+			) as HTMLInputElement;
+			const imgFile = makeFileWithSize(
+				"photo.png",
+				new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+				"image/png",
+			);
+			const videoFile = makeFileWithSize(
+				"demo.mp4",
+				new Uint8Array(2048),
+				"video/mp4",
+			);
+			const docFile = makeFileWithSize(
+				"notes.pdf",
+				new Uint8Array(4096),
+				"application/pdf",
+			);
+
+			fireEvent.change(input, {
+				target: { files: [imgFile, videoFile, docFile] },
+			});
+
+			await waitFor(() => {
+				expect(onAdd).toHaveBeenCalledTimes(1);
+			});
+			expect(current).toHaveLength(3);
+
+			rerender(
+				<MultimodalAttachmentBar
+					attachments={current}
+					onAddAttachments={onAdd}
+					onRemoveAttachment={onRemove}
+				/>,
+			);
+
+			const imgItem = current.find((a) => a.kind === "image")!;
+			const videoItem = current.find((a) => a.kind === "video")!;
+			const docItem = current.find((a) => a.kind === "file")!;
+
+			expect(
+				(screen.getByTestId(`multimodal-thumb-${imgItem.id}`) as HTMLImageElement)
+					.src,
+			).toBe("blob:mock-image-preview");
+			expect(
+				screen
+					.getByTestId(`multimodal-chip-${videoItem.id}`)
+					.getAttribute("data-attachment-kind"),
+			).toBe("video");
+			expect(
+				screen.getByTestId(`multimodal-chip-${docItem.id}`).textContent,
+			).toContain("notes.pdf");
+			expect(
+				screen.getByTestId(`multimodal-chip-${docItem.id}`).textContent,
+			).toContain(formatAttachmentSize(4096));
+
+			// Remove image item
+			fireEvent.click(screen.getByTestId(`multimodal-remove-${imgItem.id}`));
+			expect(onRemove).toHaveBeenCalledWith(imgItem.id);
+			expect(revokeUrlSpy).toHaveBeenCalledWith("blob:mock-image-preview");
+		});
+
+		it("blocks dangerous double-extension (.exe.png) and oversized payloads with inline alert", async () => {
+			const onAdd = vi.fn();
+			const onRemove = vi.fn();
+
+			render(
+				<MultimodalAttachmentBar
+					attachments={[]}
+					transportMode="relay"
+					onAddAttachments={onAdd}
+					onRemoveAttachment={onRemove}
+				/>,
+			);
+
+			const input = screen.getByTestId(
+				"multimodal-attachment-input",
+			) as HTMLInputElement;
+
+			// 1. Disallowed double extension
+			const dangerousFile = makeFileWithSize(
+				"payload.exe.png",
+				new Uint8Array([1, 2, 3]),
+				"image/png",
+			);
+			fireEvent.change(input, { target: { files: [dangerousFile] } });
+
+			await waitFor(() => {
+				expect(screen.getByTestId("multimodal-attachment-error")).toBeTruthy();
+			});
+			expect(onAdd).not.toHaveBeenCalled();
+			expect(
+				screen.getByTestId("multimodal-attachment-error").getAttribute("role"),
+			).toBe("alert");
+			expect(
+				screen.getByTestId("multimodal-attachment-error").textContent,
+			).toContain("payload.exe.png");
+
+			// Dismiss error
+			fireEvent.click(screen.getByTestId("multimodal-error-dismiss-btn"));
+			expect(screen.queryByTestId("multimodal-attachment-error")).toBeNull();
+
+			// 2. Oversized file exceeding 16MB WSS relay limit
+			const hugeFile = makeFileWithSize(
+				"large-video.mp4",
+				new Uint8Array([1, 2, 3]),
+				"video/mp4",
+				20 * 1024 * 1024,
+			);
+			fireEvent.change(input, { target: { files: [hugeFile] } });
+
+			await waitFor(() => {
+				expect(screen.getByTestId("multimodal-attachment-error")).toBeTruthy();
+			});
+			expect(onAdd).not.toHaveBeenCalled();
+			expect(
+				screen.getByTestId("multimodal-attachment-error").textContent,
+			).toContain("large-video.mp4");
+		});
+	});
+
+	describe("Locale Parity (14 locales)", () => {
+		const LOCALES: readonly Locale[] = [
+			"ko",
+			"en",
+			"ja",
+			"zh",
+			"fr",
+			"de",
+			"ru",
+			"es",
+			"ar",
+			"hi",
+			"bn",
+			"pt",
+			"id",
+			"vi",
+		];
+		const B3_KEYS = [
+			"settings.vision.unconfiguredGuidance",
+			"settings.visionSlot.title",
+			"settings.visionSlot.autoLinkedModel",
+			"settings.visionSlot.providerLabel",
+			"settings.visionSlot.modelLabel",
+			"settings.visionSlot.clear",
+			"masterBridgeSync.title",
+			"masterBridgeSync.modeLocalHttp",
+			"masterBridgeSync.modeRemoteWss",
+			"masterBridgeSync.statusSynced",
+			"masterBridgeSync.statusOfflineCached",
+			"masterBridgeSync.statusMasterFenced",
+			"masterBridgeSync.statusVersionMismatch",
+			"masterBridgeSync.statusConflict",
+			"masterBridgeSync.syncNow",
+			"masterBridgeSync.revoke",
+			"masterBridgeSync.accountBridgesTitle",
+			"masterBridgeSync.accountBridgesEmpty",
+			"masterBridgeSync.roleMaster",
+			"masterBridgeSync.roleStandby",
+			"masterBridgeSync.statusOnline",
+			"masterBridgeSync.statusOffline",
+			"masterBridgeSync.thisPcTag",
+			"masterBridgeSync.promoteThisPc",
+			"masterBridgeSync.promotingThisPc",
+			"masterBridgeSync.promoteBridge",
+			"masterBridgeSync.promoteFailed",
+			"masterBridgeSync.thisPcIsMaster",
+			"masterBridgeSync.masterEpochLabel",
+			"masterBridgeSync.mobileAutoConnectBadge",
+			"masterBridgeSync.mobileAutoConnectDesc",
+			"masterBridgeSync.routePcLocal",
+			"masterBridgeSync.routeAutoRelay",
+			"masterBridgeSync.routeLanFastPath",
+			"masterBridgeSync.routeNoMaster",
+			"masterBridgeSync.advancedLanToggle",
+			"masterBridgeSync.advancedLanHint",
+			"masterBridgeSync.advancedLanMobileNote",
+			"masterBridgeSync.advancedLanUrlLabel",
+			"masterBridgeSync.advancedLanApply",
+			"masterBridgeSync.advancedLanClear",
+			"masterBridgeSync.advancedLanInvalidUrl",
+			"masterBridgeSync.directPathLabel",
+			"masterBridgeSync.directPathLan",
+			"masterBridgeSync.directPathWebRtc",
+			"masterBridgeSync.directPathTailscale",
+			"masterBridgeSync.directPathWssFallback",
+			"masterBridgeSync.directPathFallbackReason",
+			"masterBridgeSync.directPathRelaySaved",
+			"multimodalAttachment.attachButton",
+			"multimodalAttachment.errorTooLarge",
+			"multimodalAttachment.errorBlockedExt",
+		] as const;
+
+		it("every new B3 key exists and is non-empty across all 14 locales", async () => {
+			for (const locale of LOCALES) {
+				const mod = (await import(`../../lib/locales/${locale}.ts`)) as {
+					default: Record<string, string | undefined>;
+				};
+				const table =
+					locale === "en"
+						? {
+								...mod.default,
+								...(
+									(await import("../../lib/locales/parity-en")) as {
+										default: Record<string, string | undefined>;
+									}
+								).default,
+							}
+						: mod.default;
+				for (const key of B3_KEYS) {
+					expect(table[key], `${locale} missing ${key}`).toBeTruthy();
+				}
+			}
+		});
+	});
+});

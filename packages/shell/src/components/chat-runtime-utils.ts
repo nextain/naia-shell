@@ -1,3 +1,4 @@
+import { appRegistry } from "../lib/app-registry";
 import { attachMediaElementToSharedContext } from "../lib/broadcast-audio-bridge";
 import { activeCharacterCard } from "../lib/character-greeting";
 import { buildThemeScenePromptContext } from "../lib/character-theme";
@@ -157,6 +158,45 @@ export function buildEnvironmentSegments(
 				type,
 				data,
 			})),
+		});
+	}
+	const installedApps = appRegistry
+		.list()
+		.filter((app) => app.source === "installed")
+		.slice(0, 20);
+	if (installedApps.length > 0) {
+		const activeAppId = useAppStore.getState().activeApp ?? null;
+		const locale = (memoryContext.locale || getLocale() || "en").trim();
+		const baseLocale = locale.split("-")[0];
+		segments.push({
+			kind: "app",
+			entries: [
+				{
+					type: "Installed apps",
+					data: {
+						activeAppId,
+						apps: installedApps.map((app) => {
+							const active = app.id === activeAppId;
+							const localizedName =
+								app.names?.[locale] || app.names?.[baseLocale] || app.name;
+							const localizedDescription = (
+								app.descriptions?.[locale] ||
+								app.descriptions?.[baseLocale] ||
+								""
+							).slice(0, 280);
+							return {
+								id: app.id,
+								name: localizedName,
+								description: localizedDescription,
+								active,
+								...(active && app.context
+									? { guide: app.context.slice(0, 1500) }
+									: {}),
+							};
+						}),
+					},
+				},
+			],
 		});
 	}
 	if (memoryContext.avatarGestures?.length) {

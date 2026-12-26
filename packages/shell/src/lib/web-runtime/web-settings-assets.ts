@@ -23,6 +23,7 @@ import {
 	webSettingsImportExtensions,
 } from "./web-settings-catalog";
 import {
+	type ImportWebWorkspaceFileOptions,
 	getWebWorkspaceFile,
 	importWebWorkspaceFile,
 } from "./web-workspace-files";
@@ -33,7 +34,7 @@ import {
 	WEB_NVA_FILES_DIR,
 	WEB_SETTINGS_ASSETS_CHANGED_EVENT,
 	parseWebNvaZipBytes,
-	probeWebNvaArchiveDecodable,
+	preflightWebNvaArchive,
 } from "./web-nva-archive";
 
 /** 웹판 설정에서 사용자가 올린 배경 파일이 사는 OPFS 폴더. */
@@ -255,14 +256,18 @@ export async function listWebVrmPaths(): Promise<string[]> {
  * 소실된 사용자 파일이 동명 번들로 위장되면 복구 흐름이 타지 않기 때문이다.
  */
 export async function readWebSettingsAssetBlob(path: string): Promise<Blob> {
+	const normalized =
+		isLocalBridgeWebFsActive() && path.startsWith("naia-settings/")
+			? `${WEB_ADK_PATH}/${path}`
+			: path;
 	if (
-		!path.startsWith(`${WEB_SETTINGS_BACKGROUND_DIR}/`) &&
-		!path.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
-		!path.startsWith(`${WEB_NVA_FILES_DIR}/`)
+		!normalized.startsWith(`${WEB_SETTINGS_BACKGROUND_DIR}/`) &&
+		!normalized.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
+		!normalized.startsWith(`${WEB_NVA_FILES_DIR}/`)
 	) {
 		throw new Error("web_settings_asset_invalid_path");
 	}
-	return getWebWorkspaceFile(path, { allowBundledFallback: false });
+	return getWebWorkspaceFile(normalized, { allowBundledFallback: false });
 }
 
 function asciiBytes(value: string): number[] {
@@ -398,10 +403,13 @@ export async function probeWebBackgroundPlayable(file: File): Promise<boolean> {
 		}
 		return new Promise((resolve) => {
 			const done = (ok: boolean) => {
+				video.onloadeddata = null;
+				video.onerror = null;
+				video.removeAttribute("src");
 				URL.revokeObjectURL(objectUrl);
 				resolve(ok);
 			};
-			const timer = setTimeout(() => done(false), 5000);
+			const timer = setTimeout(() => done(false), 10000);
 			video.onloadeddata = () => {
 				clearTimeout(timer);
 				done(true);
@@ -410,8 +418,13 @@ export async function probeWebBackgroundPlayable(file: File): Promise<boolean> {
 				clearTimeout(timer);
 				done(false);
 			};
-			video.preload = "metadata";
+			video.muted = true;
+			video.playsInline = true;
+			video.preload = "auto";
 			video.src = objectUrl;
+			if (typeof video.load === "function") {
+				video.load();
+			}
 		});
 	}
 	return true;
@@ -425,6 +438,7 @@ export async function probeWebBackgroundPlayable(file: File): Promise<boolean> {
 export async function importWebSettingsAsset(
 	kind: WebSettingsAssetKind,
 	file: File,
+	options?: ImportWebWorkspaceFileOptions & { signal?: AbortSignal },
 ): Promise<string> {
 	if (!isWebSettingsAssetImportSupported()) {
 		throw new WebSettingsAssetImportError("unsupported_browser");
@@ -455,9 +469,7 @@ export async function importWebSettingsAsset(
 		// 손상·누락 클립은 저장·선택 전에 여기서 실패하고 이전 선택을 유지한다.
 		try {
 			const archive = parseWebNvaZipBytes(bytes, `${directory}/${name}`);
-			if (!(await probeWebNvaArchiveDecodable(archive))) {
-				throw new Error("nva_clip_unplayable");
-			}
+			await preflightWebNvaArchive(archive, { signal: options?.signal });
 		} catch (error) {
 			throw new WebSettingsAssetImportError(
 				"invalid_nva",
@@ -485,10 +497,52 @@ export async function importWebSettingsAsset(
 			);
 		}
 	}
+	const orphanRef: {
+		current: {
+			relPath: string;
+			existedBefore: boolean;
+			nextBytes: Uint8Array;
+			fs: ReturnType<typeof getWebFs>;
+		} | null;
+	} = { current: null };
+	const importOptions: ImportWebWorkspaceFileOptions | undefined =
+		options?.onBeforeWrite || options?.replace
+			? options
+			: {
+					...options,
+					onBeforeWrite(info) {
+						orphanRef.current = {
+							relPath: info.relPath,
+							existedBefore: info.existedBefore,
+							nextBytes: info.nextBytes,
+							fs: info.fs,
+						};
+					},
+				};
 	try {
 		// 탐색기 함수가 부모 폴더까지 만든다. 설정 첫 올리기가 빈 저장소에서도 된다.
-		return await importWebWorkspaceFile({ path: directory }, file);
+		return await importWebWorkspaceFile(
+			{ path: directory },
+			file,
+			importOptions,
+		);
 	} catch (error) {
+		const orphan = orphanRef.current;
+		if (orphan && !orphan.existedBefore) {
+			const { relPath, nextBytes, fs } = orphan;
+			const currentBytes =
+				(await fs.readBytes?.(relPath).catch(() => null)) ?? null;
+			const isEmptyOrSamePayload =
+				currentBytes === null ||
+				currentBytes.byteLength === 0 ||
+				(currentBytes.byteLength === nextBytes.byteLength &&
+					currentBytes.every(
+						(byte: number, index: number) => byte === nextBytes[index],
+					));
+			if (isEmptyOrSamePayload) {
+				await fs.removeFile?.(relPath).catch(() => {});
+			}
+		}
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
 			throw new WebSettingsAssetImportError("quota");
 		}
@@ -522,6 +576,8 @@ export function webNvaImportErrorInfo(error: unknown): {
 				? error.message
 				: String(error ?? "");
 	switch (nvaFailureReason(message)) {
+		case "timeout":
+			return { key: "settings.webAssetNvaTimeout" };
 		case "not_zip":
 			return { key: "settings.webAssetNvaNotZip" };
 		case "missing_manifest":

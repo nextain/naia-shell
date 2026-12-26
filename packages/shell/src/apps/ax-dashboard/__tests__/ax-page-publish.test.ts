@@ -7,7 +7,7 @@ import type {
 	StaticPageItem,
 } from "../../workspace/staticPagesApi";
 import { AX_DASHBOARD_TOOLS } from "../ax-tool-specs";
-import { AX_TOOL_NAMES, executeAxTool } from "../ax-tools";
+import { AX_TOOL_NAMES, executeAxTool, previewAxPagePublish } from "../ax-tools";
 
 function makeDeployed(overrides: Partial<StaticPageItem> = {}): StaticPageItem {
 	return {
@@ -42,6 +42,19 @@ async function makeFs() {
 }
 
 describe("skill_ax_page_publish", () => {
+	it("applies the total byte limit without per-file or file-count caps", async () => {
+		const fs = createMemoryWebFs();
+		for (let i = 0; i < 201; i++) {
+			await fs.writeBytes("naia-adk/work/demo/" + i + ".css", "x");
+		}
+		const source = { source_path: "work/demo" };
+		await fs.writeBytes("naia-adk/work/demo/index.html", new Uint8Array(5 * 1024 * 1024 - 201));
+		const preview = await previewAxPagePublish(source, fs);
+		expect(preview.files).toHaveLength(202);
+		expect(preview.totalBytes).toBe(5 * 1024 * 1024);
+		await fs.writeBytes("naia-adk/work/demo/extra.css", "x");
+		await expect(previewAxPagePublish(source, fs)).rejects.toThrow("ax_publish_total_too_large");
+	});
 	it("is registered in tool names and specs with source_path required", () => {
 		expect(AX_TOOL_NAMES).toContain("skill_ax_page_publish");
 		const spec = AX_DASHBOARD_TOOLS.find(

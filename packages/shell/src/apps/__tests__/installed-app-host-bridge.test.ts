@@ -10,6 +10,7 @@ import {
 } from "../generic-installed/installed-app-host-bridge";
 import {
 	createMemoryAppStorage,
+	resolveInstalledAppStorageScope,
 	setInstalledAppStorageForTests,
 } from "../generic-installed/installed-app-storage";
 vi.mock("../../lib/logger", () => ({ Logger: { debug: vi.fn(), warn: vi.fn() } }));
@@ -467,6 +468,231 @@ describe("installed app host bridge", () => {
 			expect(results(a.post)).toEqual([
 				{ type: "naia-app:storage-result", id: "u1", ok: false, error: "unavailable" },
 			]);
+		});
+
+		it("isolates saved paid app lesson data per account and fails closed without account or after account switch", async () => {
+			const storage = createMemoryAppStorage();
+			setInstalledAppStorageForTests(storage);
+			const atlasId = "land.naia.llm-atlas";
+			const userKey = "naia-remote-user-id";
+			localStorage.removeItem(userKey);
+			try {
+				// Direct storage calls for paid app fail closed without accountId
+				await expect(storage.set(atlasId, "lesson:state", { temp: 1.5 })).rejects.toThrow(/account/i);
+				await expect(storage.get(atlasId, "lesson:state")).rejects.toThrow(/account/i);
+				await expect(storage.keys(atlasId)).rejects.toThrow(/account/i);
+
+				// Bridge without authenticated account refuses storage ops for paid app
+				const unauth = frame(atlasId, ["storage"]);
+				message(unauth.target, { type: "naia-app:storage", appId: atlasId, id: "no-acct-1", op: "get", key: "lesson:state" });
+				await flush();
+				expect(results(unauth.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "no-acct-1",
+					ok: false,
+					error: "auth_required",
+				});
+
+				// Account A saves lesson state
+				localStorage.setItem(userKey, "acct-alpha");
+				const frameA = frame(atlasId, ["storage"]);
+				message(frameA.target, {
+					type: "naia-app:storage",
+					appId: atlasId,
+					id: "a-set",
+					op: "set",
+					key: "lesson:state",
+					value: { prompt: "user-A secret note", temp: 1.5 },
+				});
+				await flush();
+				expect(results(frameA.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "a-set",
+					ok: true,
+				});
+
+				// Account switches to B: stale frame A must be rejected immediately
+				localStorage.setItem(userKey, "acct-beta");
+				message(frameA.target, {
+					type: "naia-app:storage",
+					appId: atlasId,
+					id: "a-stale",
+					op: "get",
+					key: "lesson:state",
+				});
+				await flush();
+				expect(results(frameA.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "a-stale",
+					ok: false,
+					error: "unauthorized",
+				});
+
+				// Fresh frame B sees empty storage (never Account A's lesson)
+				const frameB = frame(atlasId, ["storage"]);
+				message(frameB.target, { type: "naia-app:storage", appId: atlasId, id: "b-keys", op: "keys" });
+				message(frameB.target, { type: "naia-app:storage", appId: atlasId, id: "b-get", op: "get", key: "lesson:state" });
+				message(frameB.target, {
+					type: "naia-app:storage",
+					appId: atlasId,
+					id: "b-set",
+					op: "set",
+					key: "lesson:state",
+					value: { prompt: "user-B note", temp: 0.2 },
+				});
+				await flush();
+				expect(results(frameB.post)).toEqual([
+					{ type: "naia-app:storage-result", id: "b-keys", ok: true, keys: [] },
+					{ type: "naia-app:storage-result", id: "b-get", ok: true, value: null },
+					{ type: "naia-app:storage-result", id: "b-set", ok: true },
+				]);
+
+				// Switching back to Account A restores Account A's own lesson untouched
+				localStorage.setItem(userKey, "acct-alpha");
+				const frameA2 = frame(atlasId, ["storage"]);
+				message(frameA2.target, { type: "naia-app:storage", appId: atlasId, id: "a2-get", op: "get", key: "lesson:state" });
+				await flush();
+				expect(results(frameA2.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "a2-get",
+					ok: true,
+					value: { prompt: "user-A secret note", temp: 1.5 },
+				});
+
+				// Old stale handle frameA MUST remain permanently rejected even after switching back to acct-alpha
+				message(frameA.target, { type: "naia-app:storage", appId: atlasId, id: "a-stale-reuse", op: "get", key: "lesson:state" });
+				await flush();
+				expect(results(frameA.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "a-stale-reuse",
+					ok: false,
+					error: "unauthorized",
+				});
+
+				// Auth change event (e.g. logout/re-login as same account) invalidates frameA2 too
+				window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+				message(frameA2.target, { type: "naia-app:storage", appId: atlasId, id: "a2-after-auth-event", op: "set", key: "lesson:state", value: { temp: 0 } });
+				await flush();
+				expect(results(frameA2.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "a2-after-auth-event",
+					ok: false,
+					error: "unauthorized",
+				});
+			} finally {
+				localStorage.removeItem(userKey);
+			}
+		});
+
+		it("rejects an in-flight paid app storage read if the active account switches before completion", async () => {
+			const storage = createMemoryAppStorage();
+			let resolveGet!: (val: unknown) => void;
+			const baseGet = storage.get.bind(storage);
+			storage.get = (appId, key, accountId) =>
+				key === "lesson:slow"
+					? new Promise((resolve) => {
+							resolveGet = resolve;
+						})
+					: baseGet(appId, key, accountId);
+			setInstalledAppStorageForTests(storage);
+			const atlasId = "land.naia.llm-atlas";
+			const userKey = "naia-remote-user-id";
+			localStorage.setItem(userKey, "acct-alpha");
+			try {
+				const frameA = frame(atlasId, ["storage"]);
+				message(frameA.target, {
+					type: "naia-app:storage",
+					appId: atlasId,
+					id: "slow-read",
+					op: "get",
+					key: "lesson:slow",
+				});
+				localStorage.setItem(userKey, "acct-beta");
+				resolveGet({ secret: "alpha-only" });
+				await flush();
+				expect(results(frameA.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "slow-read",
+					ok: false,
+					error: "unauthorized",
+				});
+			} finally {
+				localStorage.removeItem(userKey);
+			}
+		});
+
+		it("keeps free apps like Character Cards on the legacy app-scoped storage contract across login, switch, logout, and remount", async () => {
+			const storage = createMemoryAppStorage();
+			setInstalledAppStorageForTests(storage);
+			const charCardId = "land.naia.charcard";
+			const userKey = "naia-remote-user-id";
+			localStorage.removeItem(userKey);
+			try {
+				expect(resolveInstalledAppStorageScope(charCardId)).toBe(charCardId);
+				expect(resolveInstalledAppStorageScope(charCardId, "acct-alpha")).toBe(charCardId);
+				expect(resolveInstalledAppStorageScope(charCardId, "acct-beta")).toBe(charCardId);
+				expect(resolveInstalledAppStorageScope("land.naia.llm-atlas")).toBeNull();
+				expect(resolveInstalledAppStorageScope("land.naia.llm-atlas", "acct-alpha")).toBe(
+					"account:acct-alpha:land.naia.llm-atlas",
+				);
+
+				// Seed legacy card:one before login
+				await storage.set(charCardId, "card:one", { id: "card:one", name: "Legacy Mina" });
+
+				// Guest reads legacy card:one
+				const guestFrame = frame(charCardId, ["storage"]);
+				message(guestFrame.target, { type: "naia-app:storage", appId: charCardId, id: "g-get", op: "get", key: "card:one" });
+				await flush();
+				expect(results(guestFrame.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "g-get",
+					ok: true,
+					value: { id: "card:one", name: "Legacy Mina" },
+				});
+
+				// Login as acct-alpha: same frame AND fresh frame both read/write card:one without unauthorized
+				localStorage.setItem(userKey, "acct-alpha");
+				const alphaFrame = frame(charCardId, ["storage"]);
+				message(alphaFrame.target, { type: "naia-app:storage", appId: charCardId, id: "a-get", op: "get", key: "card:one" });
+				message(alphaFrame.target, { type: "naia-app:storage", appId: charCardId, id: "a-set", op: "set", key: "card:one", value: { id: "card:one", name: "Updated by Alpha" } });
+				await flush();
+				expect(results(alphaFrame.post)).toEqual([
+					{ type: "naia-app:storage-result", id: "a-get", ok: true, value: { id: "card:one", name: "Legacy Mina" } },
+					{ type: "naia-app:storage-result", id: "a-set", ok: true },
+				]);
+
+				// Switch to acct-beta: old frame and fresh frame still read/write legacy contract cleanly
+				localStorage.setItem(userKey, "acct-beta");
+				message(alphaFrame.target, { type: "naia-app:storage", appId: charCardId, id: "a-after-switch", op: "set", key: "card:one", value: { id: "card:one", name: "Updated During Beta" } });
+				await flush();
+				expect(results(alphaFrame.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "a-after-switch",
+					ok: true,
+				});
+				const betaFrame = frame(charCardId, ["storage"]);
+				message(betaFrame.target, { type: "naia-app:storage", appId: charCardId, id: "b-get", op: "get", key: "card:one" });
+				await flush();
+				expect(results(betaFrame.post).at(-1)).toEqual({
+					type: "naia-app:storage-result",
+					id: "b-get",
+					ok: true,
+					value: { id: "card:one", name: "Updated During Beta" },
+				});
+
+				// Logout back to guest: still sees the same legacy record
+				localStorage.removeItem(userKey);
+				const guestAfter = frame(charCardId, ["storage"]);
+				message(guestAfter.target, { type: "naia-app:storage", appId: charCardId, id: "g2-keys", op: "keys" });
+				message(guestAfter.target, { type: "naia-app:storage", appId: charCardId, id: "g2-get", op: "get", key: "card:one" });
+				await flush();
+				expect(results(guestAfter.post)).toEqual([
+					{ type: "naia-app:storage-result", id: "g2-keys", ok: true, keys: ["card:one"] },
+					{ type: "naia-app:storage-result", id: "g2-get", ok: true, value: { id: "card:one", name: "Updated During Beta" } },
+				]);
+			} finally {
+				localStorage.removeItem(userKey);
+			}
 		});
 	});
 });

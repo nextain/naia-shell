@@ -92,6 +92,44 @@ describe("vivari-codex live screen/app context injection", () => {
 		expect(input).not.toContain("sk-never-leak");
 	});
 
+	it("preserves allowlisted educational NLP token keys while redacting sensitive token and session keys", () => {
+		const input = buildVivariCodexTurnInput("현재 토큰 설명해줘", {
+			activeApp: "land.naia.llm-atlas",
+			appContexts: [
+				{
+					type: "llm-atlas",
+					data: {
+						step: 2,
+						tokens: ["어제", "는", "눈이"],
+						tokenCount: 3,
+						selectedToken: "눈이",
+						contextTokensPreview: ["어제", "는", "눈이", "내렸다"],
+						userToken: "user-tok-secret-001",
+						token_value: "tok-val-secret-002",
+						sessionId: "sess-id-secret-003",
+						session_id: "sess-snake-secret-004",
+						accessToken: "acc-secret-123",
+						auth_token: "auth-secret-456",
+						token: "raw-token-secret-789",
+					},
+				},
+			],
+		});
+
+		expect(input).toContain("어제");
+		expect(input).toContain("tokenCount");
+		expect(input).toContain("selectedToken");
+		expect(input).toContain("contextTokensPreview");
+		expect(input).toContain("내렸다");
+		expect(input).not.toContain("user-tok-secret-001");
+		expect(input).not.toContain("tok-val-secret-002");
+		expect(input).not.toContain("sess-id-secret-003");
+		expect(input).not.toContain("sess-snake-secret-004");
+		expect(input).not.toContain("acc-secret-123");
+		expect(input).not.toContain("auth-secret-456");
+		expect(input).not.toContain("raw-token-secret-789");
+	});
+
 	it("passes live appContexts to turn/start while keeping persisted user chat content clean", async () => {
 		const { server, requests, emit } = makeServer();
 		const persisted: Array<{ role: string; content: string }> = [];

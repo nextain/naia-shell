@@ -15,6 +15,7 @@ import {
 	hasBroadcastAudioTap,
 } from "../broadcast-audio-bridge";
 import { Logger } from "../logger";
+import { unlockPulipAudioContext } from "../tts/pulip-tts";
 
 export interface AudioQueueCallbacks {
 	onPlaybackStart?: () => void;
@@ -605,6 +606,7 @@ export function unlockAudioContext(): void {
 	} catch {
 		// best-effort audio context creation/resume
 	}
+	unlockPulipAudioContext();
 	if ("speechSynthesis" in window && window.speechSynthesis) {
 		try {
 			window.speechSynthesis.cancel?.();

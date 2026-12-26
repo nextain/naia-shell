@@ -68,6 +68,12 @@ import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
 import { runKioskVoiceSlot } from "./kiosk-voice-gate";
 import type { LocalVoiceScheduler } from "./local-voice-scheduler";
+import {
+	cancelPulipTts,
+	isPulipRuntimeSupported,
+	shouldUsePulipForBrowserTts,
+	speakWithPulipTts,
+} from "./pulip-tts";
 import { resolveEffectiveTtsProvider } from "./resolve-web-tts-provider";
 import { type TtsVisemeEvent, synthesizeTts } from "./synthesize";
 import { ttsTextFilter } from "./text-filter";
@@ -1608,7 +1614,7 @@ export function createSentenceTtsPipeline(
 		}
 
 		// Helper: speak text via browser's built-in speechSynthesis (free, no key).
-		const speakViaBrowser = () => {
+		const speakViaSpeechSynthesis = () => {
 			if (
 				typeof window !== "undefined" &&
 				"speechSynthesis" in window &&
@@ -1761,6 +1767,105 @@ export function createSentenceTtsPipeline(
 				settleSentence("unavailable");
 				markSpeechSequenceStarted(seq);
 			}
+		};
+
+		// Korean browser-default TTS routes through PulipTTS (Apache-2.0 ONNX WASM)
+		// with instant fallback to window.speechSynthesis on unsupported runtimes,
+		// download/network failure, timeout, or worker errors.
+		const speakViaBrowser = () => {
+			const activeLocale =
+				getLocale() ||
+				(typeof document !== "undefined" ? document.documentElement.lang : "") ||
+				"";
+			if (
+				shouldUsePulipForBrowserTts({
+					provider: "browser",
+					locale: activeLocale,
+					text: clean,
+				}) &&
+				isPulipRuntimeSupported()
+			) {
+				const browserGeneration = deps.getBrowserTurnGeneration();
+				const isCurrentBrowserTurn = () =>
+					browserGeneration === deps.getBrowserTurnGeneration();
+				const epoch = speechEpoch;
+				const endBrowserSpeech = beginBrowserSpeech();
+				let started = false;
+				void speakWithPulipTts({
+					text: clean,
+					voice: voiceCfg?.voice,
+					onPlaybackStart: (playback) => {
+						if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
+						started = true;
+						revealText();
+						deps.onPlaybackStart?.();
+						markSpeechSequenceStarted(seq);
+						options.onPlaybackStarted?.();
+						deps.setSpeaking(true);
+						trackVrmAudio(
+							clean,
+							activeLocale || "ko-KR",
+							skipSpeechPlan ? undefined : playback,
+						);
+						(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(true);
+					},
+				})
+					.then((result) => {
+						endBrowserSpeech();
+						if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
+						if (result.cancelled) {
+							activeRequests.delete(reqId);
+							settleSentence("cancelled");
+							deps.setSpeaking(false);
+							(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+							return;
+						}
+						if (!result.played && !started) {
+							Logger.warn(
+								TAG,
+								"PulipTTS produced no audio; falling back to speechSynthesis",
+								{ seq },
+							);
+							speakViaSpeechSynthesis();
+							return;
+						}
+						activeRequests.delete(reqId);
+						settleSentence("played");
+						deps.setSpeaking(false);
+						(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+					})
+					.catch((err) => {
+						endBrowserSpeech();
+						if (
+							epoch !== speechEpoch ||
+							!isCurrentBrowserTurn() ||
+							!activeRequests.has(reqId)
+						) {
+							return;
+						}
+						Logger.warn(
+							TAG,
+							"PulipTTS unavailable; falling back to speechSynthesis",
+							{
+								seq,
+								error: err instanceof Error ? err.message : String(err),
+							},
+						);
+						if (!started) {
+							speakViaSpeechSynthesis();
+							return;
+						}
+						activeRequests.delete(reqId);
+						deps.onPlaybackFailure?.();
+						revealText();
+						settleSentence("failed");
+						markSpeechSequenceStarted(seq);
+						deps.setSpeaking(false);
+						(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+					});
+				return;
+			}
+			speakViaSpeechSynthesis();
 		};
 
 		// Browser speech honours the caller hold too; a browser-timed plan cuts
@@ -2222,6 +2327,7 @@ export function createSentenceTtsPipeline(
 		speechEpoch++;
 		clearRequests();
 		clearPrefetchesExcept(options.preservePrefetchId);
+		cancelPulipTts();
 		// The pipeline created any live browser utterance (speakViaBrowser), so
 		// cancelling it on barge-in is its lifecycle too — AudioQueue.clear()
 		// cannot stop client-side speech (FR-VOICE.16 Phase 3).
@@ -2247,6 +2353,7 @@ export function createSentenceTtsPipeline(
 		dispose(): void {
 			clearRequests();
 			clearPrefetchesExcept();
+			cancelPulipTts();
 			recentTexts.length = 0;
 		},
 		rearmLocalVoiceNotice(): void {

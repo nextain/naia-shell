@@ -4,8 +4,23 @@ import path from "node:path";
 import readline from "node:readline";
 import { AxStore, KbStore, McpProtocolServer, MemoryStore } from "../dist/index.js";
 
+function formatHelpText() {
+	return [
+		"Usage: naia-mcp [options]",
+		"",
+		"Options:",
+		"  --state-dir <dir>            State directory path",
+		"  --workspace-allow <dir>      Allowed workspace directory (repeatable)",
+		"  --default-namespace <name>   Default memory namespace (default: personal)",
+		"  --allow-browser              Enable browser tools",
+		"  -h, --help                   Show this help message and exit",
+		"",
+	].join("\n");
+}
+
 function parseArgs(argv) {
 	const opts = {
+		help: false,
 		stateDir: "",
 		workspaceAllow: [],
 		defaultNamespace: "personal",
@@ -16,6 +31,10 @@ function parseArgs(argv) {
 		const arg = argv[i];
 		const next = argv[i + 1];
 		switch (arg) {
+			case "-h":
+			case "--help":
+				opts.help = true;
+				break;
 			case "--state-dir":
 				if (next === undefined) throw new Error("--state-dir requires a value");
 				opts.stateDir = next;
@@ -50,6 +69,10 @@ function parseArgs(argv) {
 
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
+	if (opts.help) {
+		process.stdout.write(formatHelpText());
+		return;
+	}
 	const memoryStore = await MemoryStore.create({
 		stateDir: opts.stateDir,
 		defaultNamespace: opts.defaultNamespace,

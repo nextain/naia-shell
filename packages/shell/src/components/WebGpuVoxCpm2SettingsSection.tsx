@@ -109,6 +109,7 @@ export function WebGpuVoxCpm2SettingsSection({
 			>
 				<input
 					type="checkbox"
+					data-ui-control="switch"
 					data-testid="webgpu-voxcpm2-toggle"
 					checked={enabled && eligibility.allowed}
 					disabled={!eligibility.allowed || busy}

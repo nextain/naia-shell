@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appRegistry } from "../../lib/app-registry";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import {
 	resetWebAdkStatusForTests,
@@ -19,6 +25,7 @@ import {
 	AppMainContent,
 	type AppMainContentProps,
 } from "../AppMainContent";
+import { openWebHomeHelp } from "../WebHome";
 
 const mockGetCurrentWindow = vi.hoisted(() =>
 	vi.fn(() => ({
@@ -149,67 +156,96 @@ describe("AppMainContent wave2 — avatar visibility + starter cards", () => {
 		expect(await screen.findByTestId("mock-avatar-canvas")).toBeTruthy();
 	});
 
-	it("빈 우측 데스크톱에 스타터 카드 그리드를 보여준다", () => {
+	it("첫 화면에 시작 가림막을 두지 않고 홈 조작을 바로 둔다", () => {
 		render(<AppMainContent {...baseProps()} />);
-		expect(screen.getByTestId("web-starter-cards")).toBeTruthy();
+		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
+		expect(screen.queryByTestId("web-starter-cards-overlay")).toBeNull();
+		expect(screen.queryByTestId("web-starter-quick")).toBeNull();
+		// 상단·홈 진입점이 중간 클릭 없이 그대로 있다.
+		expect(screen.getByTestId("mock-app-bar")).toBeTruthy();
+		expect(screen.queryByTestId("web-home-help-btn")).toBeNull();
+		expect(screen.getByTestId("web-home-all-apps-btn")).toBeTruthy();
+		expect(screen.getByTestId("web-home-tile-workspace")).toBeTruthy();
+		expect(screen.getByTestId("mock-chat-area")).toBeTruthy();
+	});
+
+	it("도움말에서 빠른 시작 네 동작을 주문형으로 제공한다", async () => {
+		render(<AppMainContent {...baseProps()} />);
+		act(() => openWebHomeHelp());
+		expect(screen.getByTestId("web-starter-quick")).toBeTruthy();
 		expect(screen.getByTestId("web-starter-create-page")).toBeTruthy();
+		expect(screen.getByTestId("web-starter-open-workspace")).toBeTruthy();
 		expect(
-			screen.getByTestId("web-starter-open-workspace"),
+			screen.getByTestId("web-starter-open-character"),
 		).toBeTruthy();
+		expect(screen.getByTestId("web-starter-open-bridge")).toBeTruthy();
+		expect(
+			screen
+				.getByTestId("web-starter-open-workspace")
+				.getAttribute("data-track-id"),
+		).toBe("web.desktop.starter-open-workspace");
+
+		fireEvent.click(screen.getByTestId("web-starter-open-workspace"));
+		expect(useAppStore.getState().activeApp).toBe("workspace");
+		await waitFor(() =>
+			expect(screen.queryByTestId("web-home-help-dialog")).toBeNull(),
+		);
+		// 빠른 시작을 고르면 해제 표시를 저장해 표시가 사라진다.
+		expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBe(
+			"1",
+		);
+		expect(screen.queryByTestId("web-home-help-dot")).toBeNull();
 	});
 
-	it("앱을 열면 스타터 카드가 자동으로 숨는다", () => {
-		appRegistry.register({
-			id: "wave2-probe-app",
-			name: "Probe",
-			center: () => <div data-testid="probe-center" />,
-		});
-		try {
-			const view = render(<AppMainContent {...baseProps()} />);
-			expect(screen.getByTestId("web-starter-cards")).toBeTruthy();
-			act(() => {
-				useAppStore.getState().setActiveApp("wave2-probe-app");
-			});
-			view.rerender(
-				<AppMainContent {...baseProps({ activeApp: "wave2-probe-app" })} />,
-			);
-			expect(screen.queryByTestId("web-starter-cards")).toBeNull();
-		} finally {
-			appRegistry.unregister("wave2-probe-app");
-		}
+	it("앱을 한 번 열면 해제 표시를 저장해 표시가 다시 뜨지 않는다", () => {
+		const view = render(<AppMainContent {...baseProps()} />);
+		expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBeNull();
+		view.rerender(
+			<AppMainContent {...baseProps({ activeApp: "workspace" })} />,
+		);
+		expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBe(
+			"1",
+		);
+		view.rerender(<AppMainContent {...baseProps()} />);
+		expect(screen.queryByTestId("web-starter-cards-overlay")).toBeNull();
+		expect(screen.queryByTestId("web-home-help-dot")).toBeNull();
 	});
 
-	it("앱을 한 번 열면 해제 표시를 저장해 앱을 닫아도 스타터가 다시 뜨지 않는다", () => {
-		appRegistry.register({
-			id: "wave2-probe-app",
-			name: "Probe",
-			center: () => <div data-testid="probe-center" />,
-		});
-		try {
-			const view = render(<AppMainContent {...baseProps()} />);
-			expect(screen.getByTestId("web-starter-cards")).toBeTruthy();
-			view.rerender(
-				<AppMainContent {...baseProps({ activeApp: "wave2-probe-app" })} />,
-			);
-			expect(localStorage.getItem(WEB_STARTER_CARDS_DISMISSED_KEY)).toBe(
-				"1",
-			);
-			view.rerender(<AppMainContent {...baseProps()} />);
-			expect(screen.queryByTestId("web-starter-cards")).toBeNull();
-		} finally {
-			appRegistry.unregister("wave2-probe-app");
-		}
-	});
-
-	it("해제 표시가 저장돼 있으면 스타터 카드를 마운트하지 않는다", () => {
+	it("해제 표시가 저장돼 있으면 미확인 표시를 두지 않는다", () => {
 		localStorage.setItem(WEB_STARTER_CARDS_DISMISSED_KEY, "1");
 		render(<AppMainContent {...baseProps()} />);
-		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
+		expect(screen.queryByTestId("web-home-help-dot")).toBeNull();
+		expect(screen.queryByTestId("web-starter-cards-overlay")).toBeNull();
 	});
 
-	it("스타터 닫기를 누르면 그리드가 접힌다", () => {
+	it("닫힌 도움말은 Escape를 가로채지 않고 열린 도움말은 닫는다", async () => {
 		render(<AppMainContent {...baseProps()} />);
-		fireEvent.click(screen.getByTestId("web-starter-cards-close"));
-		expect(screen.queryByTestId("web-starter-cards")).toBeNull();
+		fireEvent.keyDown(window, { key: "Escape" });
+		expect(screen.queryByTestId("web-home-help-dialog")).toBeNull();
+
+		const allAppsBtn = screen.getByTestId("web-home-all-apps-btn");
+		allAppsBtn.focus();
+		act(() => openWebHomeHelp(allAppsBtn));
+		expect(screen.getByTestId("web-home-help-dialog")).toBeTruthy();
+		fireEvent.keyDown(window, { key: "Escape" });
+		await waitFor(() =>
+			expect(screen.queryByTestId("web-home-help-dialog")).toBeNull(),
+		);
+		expect(document.activeElement).toBe(allAppsBtn);
+	});
+
+	it("좁은 화면 앱 단추가 같은 모든 앱 서랍을 열고 초점을 되돌린다", async () => {
+		render(<AppMainContent {...baseProps()} />);
+		const narrowAppsBtn = screen.getByTestId("web-home-narrow-apps-btn");
+		expect(narrowAppsBtn.getAttribute("data-track-id")).toBe(
+			"web.home.narrow-apps",
+		);
+		fireEvent.click(narrowAppsBtn);
+		expect(screen.getByTestId("web-home-apps-dialog")).toBeTruthy();
+		fireEvent.keyDown(window, { key: "Escape" });
+		await waitFor(() =>
+			expect(screen.queryByTestId("web-home-apps-dialog")).toBeNull(),
+		);
+		expect(document.activeElement).toBe(narrowAppsBtn);
 	});
 });

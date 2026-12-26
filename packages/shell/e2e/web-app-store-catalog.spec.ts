@@ -263,7 +263,7 @@ for (const installed of [true, false]) {
 		entitlementPaths.length = 0;
 		await accept.click();
 		await expect(storefront.getByTestId("web-app-install-error")).toHaveCount(0);
-		await expect(iframe.contentFrame().getByTestId("charcard-start-button")).toBeVisible();
+		await expect(iframe.contentFrame().getByTestId("charcard-detail-start-button")).toBeVisible();
 		await expect(iframe).toHaveAttribute(
 			"sandbox",
 			"allow-scripts allow-forms allow-downloads allow-popups",

@@ -1,19 +1,35 @@
+import { bindHostedDisplay } from "../../lib/hosted-display";
 import { installInstalledAppContextBridge } from "./installed-app-context-bridge";
 import { installInstalledAppHostBridge } from "./installed-app-host-bridge";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { t } from "../../lib/i18n";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getLocale, t } from "../../lib/i18n";
 import {
+	appRegistry,
 	resolveAppToolTargetOrigin,
 	validateAppToolParameters,
 } from "../../lib/app-registry";
 import type { AppCenterProps, NaiaTool } from "../../lib/app-registry";
-import { getPlatformAppStoreAdapter } from "../../lib/app-store-adapter";
+import {
+	AppStoreHttpError,
+	buildWebStoreUrl,
+	getPlatformAppStoreAdapter,
+} from "../../lib/app-store-adapter";
 import { normalizeTauriAssetUrl } from "../../lib/asset-url";
+import { sendAppSkills, sendAppSkillsClear } from "../../lib/chat-service";
+import { NAIA_WEB_BASE_URL } from "../../lib/config";
+import { Logger } from "../../lib/logger";
+import { PAID_APP_FRAME_FILENAME } from "../../lib/paid-app-artifact";
 import { installSlidesFilesBridge } from "../../lib/slides-files-bridge";
 import { isTrustedSlidesEntry } from "../../lib/slides-host";
 import { installSlidesHostBridge } from "../../lib/slides-host-bridge";
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { getWebBasePath, isWebMode } from "../../lib/web-runtime/web-assets";
+import {
+	getWebAuthenticatedUserId,
+	WEB_REMOTE_KEY_STORAGE_KEY,
+	WEB_REMOTE_USER_ID_STORAGE_KEY,
+} from "../../lib/web-runtime/web-auth";
+import { openWebLoginPrompt } from "../../lib/web-runtime/web-login-prompt";
 
 /**
  * Tool-call protocol between the Shell and an installed iframe app.
@@ -29,16 +45,6 @@ import { isWebMode } from "../../lib/web-runtime/web-assets";
 const TOOL_CALL = "naia-tool-call";
 const TOOL_RESULT = "naia-tool-result";
 const TOOL_TIMEOUT_MS = 15_000;
-
-/**
- * Factory: creates a center component for an installed app.
- *
- * If the app directory contains index.html, the component renders it via the
- * Tauri asset protocol (`convertFileSrc` — manual URL building breaks on
- * Windows drive letters). Any `tools` declared in app.json are registered
- * with the app's Naia bridge and routed to the iframe via postMessage, so an
- * installed app can expose AI tools the same way a built-in app does.
- */
 
 /**
  * Linux(WebKitGTK)에서 `convertFileSrc` 는 `asset://localhost/…` 를 돌려주는데,
@@ -73,43 +79,274 @@ export function resolveInstalledAppSandboxAttr(
 		: "allow-scripts allow-same-origin";
 }
 
+function generatePaidFrameNonce(): string {
+	if (
+		typeof globalThis.crypto?.randomUUID === "function"
+	) {
+		return globalThis.crypto.randomUUID();
+	}
+	const bytes = new Uint8Array(16);
+	globalThis.crypto.getRandomValues(bytes);
+	return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+type PaidLoadState =
+	| { status: "loading" }
+	| {
+			status: "ready";
+			html: string;
+			version: string;
+			permissions: readonly string[];
+			tools: readonly NaiaTool[];
+			generation: number;
+			accountId?: string;
+	  }
+	| {
+			status: "error";
+			kind: "signIn" | "reauth" | "notOwned" | "failed";
+	  };
+
+function resolvePaidAppFrameSrc(): string {
+	const origin =
+		typeof window !== "undefined" ? window.location.origin : "http://localhost";
+	return `${origin}${getWebBasePath()}${PAID_APP_FRAME_FILENAME}`;
+}
+
 export function createGenericInstalledApp(
 	htmlEntry?: string,
 	tools: NaiaTool[] = [],
 	appId = "",
 	permissions: string[] = [],
+	options?: { paidArtifactOnly?: boolean },
 ) {
+	const paidArtifactOnly = options?.paidArtifactOnly === true;
+
 	return function GenericInstalledApp({ naia }: AppCenterProps) {
 		const iframeRef = useRef<HTMLIFrameElement>(null);
-		const frameSrc = htmlEntry ? installedAppFrameSrc(htmlEntry) : "";
-		const trustedSlides = htmlEntry ? isTrustedSlidesEntry(htmlEntry) : false;
-		const sandboxAttr = frameSrc
-			? resolveInstalledAppSandboxAttr(frameSrc, trustedSlides)
-			: "allow-scripts";
+		const paidGenerationRef = useRef(0);
+		const [paidState, setPaidState] = useState<PaidLoadState>({ status: "loading" });
+		const [paidAttempt, setPaidAttempt] = useState(0);
+		const effectivePermissions = paidArtifactOnly
+			? paidState.status === "ready"
+				? paidState.permissions
+				: []
+			: permissions;
+		const effectiveTools = useMemo(
+			() =>
+				paidArtifactOnly
+					? paidState.status === "ready"
+						? [...paidState.tools]
+						: []
+					: tools,
+			[paidArtifactOnly, paidState, tools],
+		);
+		const frameSrc = paidArtifactOnly
+			? paidState.status === "ready"
+				? resolvePaidAppFrameSrc()
+				: ""
+			: htmlEntry
+				? installedAppFrameSrc(htmlEntry)
+				: "";
+		const trustedSlides = !paidArtifactOnly && htmlEntry ? isTrustedSlidesEntry(htmlEntry) : false;
+		const sandboxAttr = paidArtifactOnly
+			? "allow-scripts allow-forms allow-downloads allow-popups"
+			: frameSrc
+				? resolveInstalledAppSandboxAttr(frameSrc, trustedSlides)
+				: "allow-scripts";
 		const isOpaqueSandbox = !/\ballow-same-origin\b/i.test(sandboxAttr);
 
-		useLayoutEffect(() => {
-			if (!iframeRef.current || !htmlEntry || !frameSrc) return;
-			const frame = iframeRef.current;
-			const disposeContextBridge = installInstalledAppContextBridge(frame, appId, htmlEntry);
-			const disposeAppBridge = installInstalledAppHostBridge(frame, frameSrc, appId, permissions);
-			const disposeFilesBridge = installSlidesFilesBridge(frame, htmlEntry);
-			const disposeHostBridge = installSlidesHostBridge(frame, htmlEntry, {
-				expectedFrameSrc: frameSrc,
-			});
+		useEffect(() => {
+			if (!paidArtifactOnly) return;
+			let active = true;
+			const adapter = getPlatformAppStoreAdapter();
+			setPaidState({ status: "loading" });
+			if (typeof adapter.loadPaidAppArtifact !== "function") {
+				setPaidState({ status: "error", kind: "failed" });
+				return;
+			}
+			const startedAccountId = getWebAuthenticatedUserId();
+			void adapter.loadPaidAppArtifact(appId).then(
+				(loaded) => {
+					if (!active) return;
+					if (getWebAuthenticatedUserId() !== startedAccountId) {
+						setPaidState({ status: "loading" });
+						setPaidAttempt((n) => n + 1);
+						return;
+					}
+					paidGenerationRef.current += 1;
+					setPaidState({
+						status: "ready",
+						html: loaded.html,
+						version: loaded.version,
+						permissions: [...loaded.permissions],
+						tools: [...(loaded.tools ?? [])],
+						generation: paidGenerationRef.current,
+						accountId: startedAccountId,
+					});
+				},
+				(err: unknown) => {
+					if (!active) return;
+					Logger.warn("GenericInstalledApp", "Paid artifact verification failed", {
+						appId,
+						error: err instanceof Error ? err.message : String(err),
+					});
+					if (err instanceof AppStoreHttpError) {
+						if (err.code === "auth_required") {
+							setPaidState({ status: "error", kind: "signIn" });
+							openWebLoginPrompt("app-store");
+							return;
+						}
+						if (err.code === "unauthorized") {
+							setPaidState({ status: "error", kind: "reauth" });
+							openWebLoginPrompt("app-store", { reauthenticate: true });
+							return;
+						}
+						if (err.code === "not_entitled") {
+							setPaidState({ status: "error", kind: "notOwned" });
+							return;
+						}
+					}
+					setPaidState({ status: "error", kind: "failed" });
+				},
+			);
+			const invalidateForAuthChange = () => {
+				if (!active) return;
+				// Immediately kill stale paid iframe on logout or account switch and re-verify.
+				setPaidState({ status: "loading" });
+				setPaidAttempt((n) => n + 1);
+			};
+			const onStorage = (event: StorageEvent) => {
+				if (
+					event.key === null ||
+					event.key === WEB_REMOTE_KEY_STORAGE_KEY ||
+					event.key === WEB_REMOTE_USER_ID_STORAGE_KEY
+				) {
+					invalidateForAuthChange();
+				}
+			};
+			window.addEventListener("naia-web-auth-changed", invalidateForAuthChange);
+			window.addEventListener("storage", onStorage);
 			return () => {
+				active = false;
+				window.removeEventListener("naia-web-auth-changed", invalidateForAuthChange);
+				window.removeEventListener("storage", onStorage);
+			};
+		}, [paidArtifactOnly, appId, paidAttempt]);
+
+		useLayoutEffect(() => {
+			if (
+				!iframeRef.current ||
+				!frameSrc ||
+				(!htmlEntry && !paidArtifactOnly) ||
+				(paidArtifactOnly && paidState.status !== "ready")
+			) {
+				return;
+			}
+			const frame = iframeRef.current;
+			const disposeDisplay = isWebMode() ? bindHostedDisplay(frame, appId) : undefined;
+			const disposeContextBridge = installInstalledAppContextBridge(frame, appId, htmlEntry);
+			const disposeAppBridge = installInstalledAppHostBridge(
+				frame,
+				frameSrc,
+				appId,
+				effectivePermissions,
+				paidArtifactOnly && paidState.status === "ready"
+					? { accountId: paidState.accountId }
+					: undefined,
+			);
+			const disposeFilesBridge = htmlEntry ? installSlidesFilesBridge(frame, htmlEntry) : undefined;
+			const disposeHostBridge = htmlEntry
+				? installSlidesHostBridge(frame, htmlEntry, {
+						expectedFrameSrc: frameSrc,
+					})
+				: undefined;
+			return () => {
+				disposeDisplay?.();
 				disposeContextBridge();
 				disposeAppBridge();
-				disposeHostBridge();
-				disposeFilesBridge();
+				disposeHostBridge?.();
+				disposeFilesBridge?.();
 			};
-		}, [htmlEntry, frameSrc, appId, permissions]);
+		}, [htmlEntry, paidArtifactOnly, paidState, frameSrc, appId, effectivePermissions]);
+
+		useEffect(() => {
+			if (!paidArtifactOnly || paidState.status !== "ready" || !iframeRef.current) return;
+			const frame = iframeRef.current;
+			const htmlToRender = paidState.html;
+			const grantedPermissions = paidState.permissions;
+			const nonce = generatePaidFrameNonce();
+			let delivered = false;
+			let disposed = false;
+			let localeTimer: ReturnType<typeof setTimeout> | undefined;
+			const ping = () => {
+				if (delivered || disposed) return;
+				frame.contentWindow?.postMessage({ type: "naia-paid-app:ping", nonce }, "*");
+			};
+			const onReady = (event: MessageEvent) => {
+				if (delivered || disposed) return;
+				const contentWindow = frame.contentWindow;
+				if (!contentWindow || event.source !== contentWindow || event.origin !== "null") return;
+				const data = event.data;
+				if (
+					!data ||
+					typeof data !== "object" ||
+					data.type !== "naia-paid-app:ready" ||
+					data.nonce !== nonce
+				) {
+					return;
+				}
+				delivered = true;
+				contentWindow.postMessage(
+					{ type: "naia-paid-app:render", html: htmlToRender, nonce },
+					"*",
+				);
+				if (grantedPermissions.includes("locale")) {
+					localeTimer = setTimeout(() => {
+						if (disposed || frame.contentWindow !== contentWindow) return;
+						contentWindow.postMessage(
+							{ type: "naia-app:locale", locale: getLocale() },
+							"*",
+						);
+					}, 0);
+				}
+			};
+			frame.addEventListener("load", ping);
+			window.addEventListener("message", onReady);
+			ping();
+			return () => {
+				disposed = true;
+				if (localeTimer !== undefined) clearTimeout(localeTimer);
+				frame.removeEventListener("load", ping);
+				window.removeEventListener("message", onReady);
+			};
+		}, [paidArtifactOnly, paidState]);
+
+		useEffect(() => {
+			if (!paidArtifactOnly || !appId) return;
+			if (paidState.status === "ready") {
+				const verifiedTools = [...paidState.tools];
+				appRegistry.setVerifiedPaidAppTools(appId, verifiedTools);
+				void sendAppSkills(appId, verifiedTools);
+				return () => {
+					appRegistry.clearVerifiedPaidAppTools(appId);
+					void sendAppSkillsClear(appId);
+				};
+			}
+			appRegistry.clearVerifiedPaidAppTools(appId);
+			void sendAppSkillsClear(appId);
+		}, [paidArtifactOnly, appId, paidState]);
 
 		// Register a postMessage bridge for each declared tool.
 		useEffect(() => {
-			if (!htmlEntry || tools.length === 0) return;
+			if (
+				(!htmlEntry && !paidArtifactOnly) ||
+				effectiveTools.length === 0 ||
+				(paidArtifactOnly && paidState.status !== "ready")
+			) {
+				return;
+			}
 
-			const unsubs = tools.map((tool) =>
+			const unsubs = effectiveTools.map((tool) =>
 				naia.onToolCall(tool.name, async (args) => {
 					const invalidArgs = validateAppToolParameters(tool, args);
 					if (invalidArgs) throw new Error(invalidArgs);
@@ -131,6 +368,7 @@ export function createGenericInstalledApp(
 							const d = e.data;
 							if (
 								e.source !== target ||
+								(isOpaqueSandbox && e.origin !== "null") ||
 								!d ||
 								typeof d !== "object" ||
 								d.type !== TOOL_RESULT ||
@@ -169,7 +407,81 @@ export function createGenericInstalledApp(
 			return () => {
 				for (const u of unsubs) u();
 			};
-		}, [naia, htmlEntry, tools]);
+		}, [naia, htmlEntry, paidArtifactOnly, paidState, effectiveTools, isOpaqueSandbox]);
+
+		if (paidArtifactOnly) {
+			if (paidState.status === "ready") {
+				return (
+					<iframe
+						key={paidState.generation}
+						ref={iframeRef}
+						className="generic-installed-app__iframe"
+						src={frameSrc}
+						title="App"
+						allow={
+							effectivePermissions.includes("clipboard.write")
+								? "clipboard-write"
+								: undefined
+						}
+						sandbox={sandboxAttr}
+						allowFullScreen={isWebMode()}
+					/>
+				);
+			}
+			if (paidState.status === "loading") {
+				return (
+					<div className="generic-installed-app" role="status" data-testid="paid-app-loading">
+						<p className="generic-installed-app__msg">{t("webAppInstall.checking")}</p>
+					</div>
+				);
+			}
+			const locale = getLocale();
+			const shopUrl = buildWebStoreUrl(`${NAIA_WEB_BASE_URL.replace(/\/$/u, "")}/${locale}/apps`);
+			const errorKey =
+				paidState.kind === "signIn" || paidState.kind === "reauth"
+					? "webAppInstall.signIn"
+					: paidState.kind === "notOwned"
+						? "webAppInstall.notOwned"
+						: "webAppInstall.failed";
+			return (
+				<div className="generic-installed-app" role="alert" data-testid="paid-app-error">
+					<p className="generic-installed-app__msg">{t(errorKey)}</p>
+					<div className="sync-dialog-actions">
+						{(paidState.kind === "signIn" || paidState.kind === "reauth") && (
+							<button
+								type="button"
+								data-track-id="web.paid-app.sign-in"
+								className="app-install-confirm-btn"
+								onClick={() =>
+									openWebLoginPrompt("app-store", {
+										reauthenticate: paidState.kind === "reauth",
+									})
+								}
+							>
+								{t("webAppInstall.signIn")}
+							</button>
+						)}
+						{paidState.kind === "notOwned" && (
+							<a
+								href={shopUrl}
+								data-testid="paid-app-shop"
+								data-track-id="web.paid-app.shop"
+							>
+								{t("webAppInstall.shop")}
+							</a>
+						)}
+						<button
+							type="button"
+							data-track-id="web.paid-app.retry"
+							className="app-install-cancel-btn"
+							onClick={() => setPaidAttempt((n) => n + 1)}
+						>
+							{t("common.retry")}
+						</button>
+					</div>
+				</div>
+			);
+		}
 
 		if (htmlEntry) {
 			return (

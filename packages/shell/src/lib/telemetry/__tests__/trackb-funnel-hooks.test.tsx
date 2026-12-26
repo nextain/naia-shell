@@ -342,6 +342,9 @@ describe("Track B — preview + publish funnel", () => {
 		);
 		const deploy = await screen.findByTestId("static-pages-deploy-button");
 		expect(deploy.getAttribute("data-track-id")).toBe("web_app.publish.deploy");
+		await waitFor(() => {
+			expect(deploy).not.toBeDisabled();
+		});
 		fireEvent.click(deploy);
 		await waitFor(() => {
 			expect(funnelMocks.track).toHaveBeenCalledWith(
@@ -379,6 +382,9 @@ describe("Track B — preview + publish funnel", () => {
 			/>,
 		);
 		const deploy = await screen.findByTestId("static-pages-deploy-button");
+		await waitFor(() => {
+			expect(deploy).not.toBeDisabled();
+		});
 		fireEvent.click(deploy);
 		await waitFor(() => {
 			expect(funnelMocks.track).toHaveBeenCalledWith(

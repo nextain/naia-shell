@@ -1,3 +1,4 @@
+import { ShellIcon } from "../../components/ShellIcon";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { css } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
@@ -848,7 +849,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 						onClick={() => void navigator.clipboard.writeText(filePath)}
 						title={t("g1b.editorCopyPath")}
 					>
-						📋
+						<ShellIcon name="copy" size={18} />
 					</button>
 				</div>
 				<div className="workspace-editor__load-error">
@@ -886,7 +887,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 					onClick={() => void navigator.clipboard.writeText(filePath)}
 					title={t("g1b.editorCopyPath")}
 				>
-					📋
+					<ShellIcon name="copy" size={18} />
 				</button>
 				{badge && <span className="workspace-editor__badge">{badge}</span>}
 				<button
@@ -992,7 +993,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 					}}
 					title={t("g1b.editorPrint")}
 				>
-					🖨
+					<ShellIcon name="print" size={18} />
 				</button>
 			</div>
 
@@ -1205,7 +1206,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 						<pre className="workspace-editor__hwp-content">{hwpSidecar}</pre>
 					) : (
 						<div className="workspace-editor__hwp-placeholder">
-							<div className="workspace-editor__hwp-placeholder-icon">📄</div>
+							<div className="workspace-editor__hwp-placeholder-icon"><ShellIcon name="document" size={18} /></div>
 							<div className="workspace-editor__hwp-placeholder-text">
 								{t("g1b.editorHwpUnavailable")}
 							</div>
@@ -1245,7 +1246,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 												}}
 											>
 												{header}
-												{sortCol === i ? (sortAsc ? " ▲" : " ▼") : ""}
+												{sortCol === i && <ShellIcon name={sortAsc ? "chevronUp" : "chevronDown"} size={18} />}
 											</th>
 										);
 									})}

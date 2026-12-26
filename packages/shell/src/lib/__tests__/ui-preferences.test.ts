@@ -206,11 +206,170 @@ describe("ui preferences persistence", () => {
 		expect(mocks.writeNaiaUiConfig).toHaveBeenCalledWith(
 			{
 				uiPreferences: {
-					[UI_PREFERENCE_KEYS.chatMode]: "app",
 					[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: true,
 				},
 			},
 			ADK_ONE,
 		);
+	});
+
+	it("sends only the requested delta and preserves newer Studio cards, themes, voice, and unknown fields", async () => {
+		await hydrateUiPreferences(
+			{
+				uiPreferences: {
+					[UI_PREFERENCE_KEYS.chatMode]: "app",
+					b2cCardLibrary: [{ id: "tab1", name: "TabLunaSplit" }],
+					b2cNvaThemes: [{ id: "luna", ttsVoice: "naia-voice:tpl-jina" }],
+				},
+			},
+			{ adkPath: ADK_ONE, canPersist: true },
+		);
+		const freshCards = [
+			{ id: "tab1", name: "TabLunaSplit" },
+			{ id: "tab2", name: "TabLunaBare" },
+		];
+		const freshThemes = [
+			{ id: "luna", ttsVoice: "naia-voice:tpl-jina" },
+			{ id: "luna__v1", ttsVoice: "naia-voice:cc0-ko-male-02" },
+		];
+		let localConfig: Record<string, unknown> = {
+			provider: "nextain",
+			uiPreferences: {
+				[UI_PREFERENCE_KEYS.chatMode]: "app",
+				b2cCardLibrary: freshCards,
+				b2cNvaThemes: freshThemes,
+				b2cActiveCardId: "tab2",
+				unknownField: { nested: true },
+			},
+		};
+		mocks.loadConfig.mockImplementation(() => localConfig);
+		mocks.saveConfig.mockImplementation((cfg) => {
+			localConfig = cfg;
+		});
+		mocks.writeNaiaUiConfig.mockClear();
+
+		await expect(
+			patchUiPreferences({ [UI_PREFERENCE_KEYS.workspaceRailCollapsed]: true }),
+		).resolves.toBe(true);
+
+		expect(mocks.writeNaiaUiConfig).toHaveBeenCalledWith(
+			{
+				uiPreferences: {
+					[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: true,
+				},
+			},
+			ADK_ONE,
+		);
+		expect(localConfig.uiPreferences).toEqual({
+			[UI_PREFERENCE_KEYS.chatMode]: "app",
+			[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: true,
+			b2cCardLibrary: freshCards,
+			b2cNvaThemes: freshThemes,
+			b2cActiveCardId: "tab2",
+			unknownField: { nested: true },
+		});
+	});
+
+	it("preserves sibling localStorage writes and prevents older queued patches from rolling back newer same-key edits", async () => {
+		let localConfig: Record<string, unknown> = {
+			provider: "nextain",
+			uiPreferences: {
+				[UI_PREFERENCE_KEYS.chatMode]: "app",
+				b2cCardLibrary: [{ id: "tab1", name: "TabLunaSplit" }],
+			},
+		};
+		mocks.loadConfig.mockImplementation(() => localConfig);
+		mocks.saveConfig.mockImplementation((cfg) => {
+			localConfig = cfg;
+		});
+		await hydrateUiPreferences(
+			{
+				uiPreferences: {
+					[UI_PREFERENCE_KEYS.chatMode]: "app",
+					b2cCardLibrary: [{ id: "tab1", name: "TabLunaSplit" }],
+				},
+			},
+			{ adkPath: ADK_ONE, canPersist: true },
+		);
+
+		const resolvers: Array<(ok: boolean) => void> = [];
+		mocks.writeNaiaUiConfig.mockImplementation(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolvers.push(resolve);
+				}),
+		);
+
+		const p1 = patchUiPreferences({
+			[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: true,
+		});
+		const p2 = patchUiPreferences({
+			[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: false,
+		});
+
+		// Simulate a sibling localStorage write while both preference writes await the lock.
+		localConfig = {
+			provider: "nextain",
+			uiPreferences: {
+				[UI_PREFERENCE_KEYS.chatMode]: "app",
+				b2cCardLibrary: [
+					{ id: "tab1", name: "TabLunaSplit" },
+					{ id: "tab2", name: "TabLunaBare" },
+				],
+				siblingFlag: "keep-me",
+			},
+		};
+
+		resolvers[0](true);
+		await expect(p1).resolves.toBe(true);
+		expect(localConfig.uiPreferences).toEqual({
+			[UI_PREFERENCE_KEYS.chatMode]: "app",
+			b2cCardLibrary: [
+				{ id: "tab1", name: "TabLunaSplit" },
+				{ id: "tab2", name: "TabLunaBare" },
+			],
+			siblingFlag: "keep-me",
+		});
+
+		resolvers[1](true);
+		await expect(p2).resolves.toBe(true);
+		expect(localConfig.uiPreferences).toEqual({
+			[UI_PREFERENCE_KEYS.chatMode]: "app",
+			b2cCardLibrary: [
+				{ id: "tab1", name: "TabLunaSplit" },
+				{ id: "tab2", name: "TabLunaBare" },
+			],
+			siblingFlag: "keep-me",
+			[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: false,
+		});
+		expect(getUiPreferencesSnapshot()).toMatchObject({
+			[UI_PREFERENCE_KEYS.workspaceRailCollapsed]: false,
+			siblingFlag: "keep-me",
+		});
+	});
+
+	it("forwards explicit undefined deletions as delta keys and preserves legacy keys on failed migration", async () => {
+		await hydrateUiPreferences(
+			{ uiPreferences: { [UI_PREFERENCE_KEYS.avatarCamera]: { x: 1 }, b2cActiveCardId: "tab1" } },
+			{ adkPath: ADK_ONE, canPersist: true },
+		);
+		mocks.writeNaiaUiConfig.mockClear();
+
+		await patchUiPreferences({ [UI_PREFERENCE_KEYS.avatarCamera]: undefined });
+		expect(mocks.writeNaiaUiConfig).toHaveBeenCalledWith(
+			{ uiPreferences: { [UI_PREFERENCE_KEYS.avatarCamera]: undefined } },
+			ADK_ONE,
+		);
+		expect(getUiPreferencesSnapshot()).toEqual({ b2cActiveCardId: "tab1" });
+
+		resetUiPreferencesForTests();
+		localStorage.setItem("naia-chat-mode-v1", "workspace");
+		mocks.writeNaiaUiConfig.mockResolvedValueOnce(false);
+		const migrated = await hydrateUiPreferences(null, {
+			adkPath: ADK_ONE,
+			canPersist: true,
+		});
+		expect(migrated).toEqual({ migrated: true, persisted: false });
+		expect(localStorage.getItem("naia-chat-mode-v1")).toBe("workspace");
 	});
 });

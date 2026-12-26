@@ -16,8 +16,11 @@ describe("SettingsTab web polish guards (Items 1 & 2)", () => {
 		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
 		const idx = src.indexOf('data-testid="memory-transfer-export"');
 		expect(idx).toBeGreaterThan(-1);
-		const preceding = src.slice(Math.max(0, idx - 320), idx);
-		expect(preceding).toContain('gridColumn: "1 / -1"');
+		const containingField = src.lastIndexOf('<div className="settings-field"', idx);
+		expect(containingField).toBeGreaterThan(-1);
+		expect(src.slice(containingField, src.indexOf(">", containingField))).toContain(
+			'gridColumn: "1 / -1"',
+		);
 	});
 
 	it("renders web coupon input and submit button in SettingsTab profile/credits area", () => {

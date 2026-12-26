@@ -150,8 +150,8 @@ function buildMinimalDocxBytes(heading: string, body: string): Uint8Array {
 describe("WebWorkspace binary office document preview", () => {
 	const originalStorage = navigator.storage;
 
-	beforeEach(() => {
-		setLocale("ko");
+	beforeEach(async () => {
+		await setLocale("ko");
 		setWebAssetsModeForTests(true);
 		binaryFilesByPath.clear();
 	});
@@ -194,7 +194,7 @@ describe("WebWorkspace binary office document preview", () => {
 	}
 
 	async function expandWorkFolder() {
-		const workSummary = await screen.findByText(/📁 work/);
+		const workSummary = await screen.findByText("work", { selector: "summary" });
 		const workDetails = workSummary.closest("details")!;
 		workDetails.open = true;
 		fireEvent(workDetails, new Event("toggle"));
@@ -321,6 +321,9 @@ describe("WebWorkspace binary office document preview", () => {
 		expect(viewer.textContent).not.toContain("[Content_Types].xml");
 		expect(viewer.textContent).not.toContain("\uFFFD");
 
+		// Narrow screens make the preview the active view. Return to the file list first.
+		fireEvent.click(screen.getByTestId("web-workspace-tree-toggle"));
+		await expandWorkFolder();
 		fireEvent.click(
 			await screen.findByRole("button", { name: /roadmap\.pptx/ }),
 		);

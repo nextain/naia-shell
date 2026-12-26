@@ -1,3 +1,4 @@
+import { t as trUi } from "../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { getWebFs } from "../../lib/web-runtime/web-fs";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
@@ -56,7 +57,7 @@ export function WorkspaceHtmlPreview({
 		if (next === null) {
 			setContent("");
 			setStatus("missing");
-			setError("파일을 찾을 수 없거나 삭제되었습니다.");
+			setError(trUi("shellUi.notFound"));
 			return;
 		}
 		if (next !== contentRef.current) {
@@ -89,7 +90,7 @@ export function WorkspaceHtmlPreview({
 				if (text === null) {
 					setContent("");
 					setStatus("missing");
-					setError("파일을 찾을 수 없거나 삭제되었습니다.");
+					setError(trUi("shellUi.notFound"));
 					return;
 				}
 				setContent(text);
@@ -183,7 +184,7 @@ export function WorkspaceHtmlPreview({
 					await deleteAxDoc(p);
 				}}
 				onRequestEditWithNaia={(p) =>
-					emitAxPromptRequest(`\`${p}\` 파일을 읽고 더 깔끔하고 사용하기 쉽게 수정해 주세요.`)
+					emitAxPromptRequest(trUi("shellUi.editPrompt", {path: JSON.stringify(p)}))
 				}
 				onPublishPage={onPublishPage}
 			/>

@@ -26,8 +26,11 @@ describe("strict validation", () => {
  it.each([{ port: -1 }, { port: 65536 }, { port: 1.5 }, { host: "0.0.0.0" }, { selectedModel: { id: " " } }, { workspaceAllow: [path.parse(process.cwd()).root] }, { relayUrl: "ws://example.com" }, { appUrl: "https://example.com/?token=hidden" }])("rejects invalid fields %o", async (change) => {
   await expect(validateBridgeConfig({ ...config(), ...change })).rejects.toThrow();
  });
- it("accepts explicit non-loopback bind and valid local voice and relay", async () => {
-  await expect(validateBridgeConfig({ ...config(), host: "0.0.0.0", allowNonLoopbackBind: true, localVoiceBaseUrl: "http://127.0.0.1:8080", relayUrl: "wss://example.com" })).resolves.toBeDefined();
+ it("accepts explicit non-loopback bind, allowedHosts, and valid local voice and relay", async () => {
+  await expect(validateBridgeConfig({ ...config(), host: "0.0.0.0", allowNonLoopbackBind: true, allowedHosts: ["100.91.187.24", "pc-bazzite.ts.net"], localVoiceBaseUrl: "http://127.0.0.1:8080", relayUrl: "wss://example.com" })).resolves.toBeDefined();
+  await expect(validateBridgeConfig({ ...config(), allowedHosts: ["*"] })).rejects.toThrow(/Invalid allowedHosts/);
+  await expect(validateBridgeConfig({ ...config(), allowedHosts: ["http://100.91.187.24"] })).rejects.toThrow(/Invalid allowedHosts/);
+  await expect(validateBridgeConfig({ ...config(), allowedHosts: ["100.91.187.24\r\n"] })).rejects.toThrow(/Invalid allowedHosts/);
  });
 });
 describe("persistence", () => {

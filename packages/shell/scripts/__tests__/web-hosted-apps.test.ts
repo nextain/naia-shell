@@ -6,12 +6,14 @@ import { STAGE1_HOSTED_MINI_APPS } from "../../src/lib/app-store-adapter";
 import { verifyWebHostedApps } from "../web-hosted-apps.mjs";
 
 describe("R35 hosted web build artifacts", () => {
+	// Native shell panels have no directory under hosted-apps.
+	const hosted = STAGE1_HOSTED_MINI_APPS.filter((app) => !app.nativeBuiltIn);
 	let root: string;
 	const entry = '<html><script defer src="./assets/app.js"></script></html>';
 
 	beforeEach(() => {
 		root = mkdtempSync(join(tmpdir(), "web-hosted-apps-test-"));
-		for (const { appId, hostedSlug } of STAGE1_HOSTED_MINI_APPS) {
+		for (const { appId, hostedSlug } of hosted) {
 			const app = join(root, hostedSlug);
 			mkdirSync(join(app, "assets"), { recursive: true });
 			writeFileSync(
@@ -29,9 +31,28 @@ describe("R35 hosted web build artifacts", () => {
 
 	afterEach(() => rmSync(root, { force: true, recursive: true }));
 
+	it("rejects any stale static llm-atlas bundle under hosted-apps and refuses NAIA_LLM_ATLAS_DIST", async () => {
+		const stale = join(root, "llm-atlas");
+		mkdirSync(stale, { recursive: true });
+		writeFileSync(join(stale, "index.html"), "<!doctype html><html><body>stale</body></html>");
+		expect(() => verifyWebHostedApps(root)).toThrow(/llm-atlas/);
+		rmSync(stale, { force: true, recursive: true });
+		expect(() => verifyWebHostedApps(root)).not.toThrow();
+
+		const { stageWebHostedApps } = await import("../web-hosted-apps.mjs");
+		const prev = process.env.NAIA_LLM_ATLAS_DIST;
+		process.env.NAIA_LLM_ATLAS_DIST = "/tmp/does-not-matter";
+		try {
+			expect(() => stageWebHostedApps(root)).toThrow(/paid app store|NAIA_LLM_ATLAS_DIST/i);
+		} finally {
+			if (prev === undefined) delete process.env.NAIA_LLM_ATLAS_DIST;
+			else process.env.NAIA_LLM_ATLAS_DIST = prev;
+		}
+	});
+
 	it("requires a valid bundle for every built-in store app", () => {
 		expect(() => verifyWebHostedApps(root)).not.toThrow();
-		for (const { hostedSlug } of STAGE1_HOSTED_MINI_APPS) {
+		for (const { hostedSlug } of hosted) {
 			const html = join(root, hostedSlug, "index.html");
 			rmSync(html);
 			expect(() => verifyWebHostedApps(root)).toThrow(

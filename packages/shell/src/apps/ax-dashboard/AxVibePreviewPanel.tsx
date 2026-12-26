@@ -1,4 +1,6 @@
+import { ShellIcon } from "../../components/ShellIcon";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { t } from "../../lib/i18n";
 import { getWebBasePath, isWebMode } from "../../lib/web-runtime/web-assets";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { AxVibeCodeEditor } from "./AxVibeCodeEditor";
@@ -621,7 +623,7 @@ export function AxVibePreviewPanel({
 								{readOnly && <span className="ax-pill">읽기 전용</span>}
 							</div>
 
-							<div className="ax-dashboard__actions">
+							<div className="ax-dashboard__actions ax-vibe-tools">
 								{!hideSidebar && (
 								<button
 									type="button"
@@ -629,8 +631,10 @@ export function AxVibePreviewPanel({
 									data-testid="ax-vibe-sidebar-toggle"
 									aria-expanded={!sidebarCollapsed}
 									onClick={() => setSidebarCollapsed((v) => !v)}
+									aria-label={t(sidebarCollapsed ? "shellUi.expandSide" : "shellUi.collapseSide")}
+									title={t(sidebarCollapsed ? "shellUi.expandSide" : "shellUi.collapseSide")}
 								>
-									{sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"}
+									<ShellIcon name="panelLeft" />
 								</button>
 								)}
 								{!readOnly && (
@@ -639,47 +643,61 @@ export function AxVibePreviewPanel({
 										type="button"
 										className={`ax-btn${mode === "preview" ? " ax-btn--primary" : ""}`}
 										onClick={() => setMode("preview")}
+										aria-label={t("g1b.editorPreview")}
+										title={t("g1b.editorPreview")}
+										aria-pressed={mode === "preview"}
 									>
-										미리보기
+										<ShellIcon name="preview" />
 									</button>
 									<button
 										type="button"
 										className={`ax-btn${mode === "code" ? " ax-btn--primary" : ""}`}
 										onClick={() => setMode("code")}
+										aria-label={t("shellUi.codeEdit")}
+										title={t("shellUi.codeEdit")}
+										aria-pressed={mode === "code"}
 									>
-										코드 편집
+										<ShellIcon name="code" />
 									</button>
 									<button
 										type="button"
 										className={`ax-btn${mode === "split" ? " ax-btn--primary" : ""}`}
 										onClick={() => setMode("split")}
+										aria-label={t("shellUi.splitView")}
+										title={t("shellUi.splitView")}
+										aria-pressed={mode === "split"}
 									>
-										분할
+										<ShellIcon name="split" />
 									</button>
 									<button
 										type="button"
 										className="ax-btn"
 										data-testid="ax-vibe-format-btn"
-										title="코드 자동 정렬 (Shift+Alt+F)"
+										title={t("shellUi.formatCode") + " (Shift+Alt+F)"}
 										disabled={!canFormat}
 										onClick={handleFormatCode}
+										aria-label={t("shellUi.formatCode")}
 									>
-										코드 정렬
+										<ShellIcon name="format" />
 									</button>
 									<button
 										type="button"
 										className="ax-btn ax-btn--primary"
 										disabled={!canSave}
 										onClick={() => void onSave()}
+										aria-label={canSave ? t("clock.save") + " *" : t("shellUi.savedFile")}
+										title={canSave ? t("clock.save") + " *" : t("shellUi.savedFile")}
 									>
-										{canSave ? "저장 *" : "저장됨"}
+										<ShellIcon name={canSave ? "save" : "check"} />
 									</button>
 									<button
 										type="button"
 										className="ax-btn"
 										onClick={() => onRequestEditWithNaia(selectedPath, content)}
+										aria-label={t("shellUi.editRequest")}
+										title={t("shellUi.editRequest")}
 									>
-										이 파일 수정 요청
+										<ShellIcon name="chat" />
 									</button>
 									{onPublishPage && (
 										<button
@@ -687,8 +705,10 @@ export function AxVibePreviewPanel({
 											className="ax-btn"
 											data-testid="ax-vibe-publish-page"
 											onClick={() => onPublishPage(selectedPath)}
+											aria-label={t("shellUi.publishPage")}
+											title={t("shellUi.publishPage")}
 										>
-											페이지 게시
+											<ShellIcon name="globe" />
 										</button>
 									)}
 									</>
@@ -698,15 +718,19 @@ export function AxVibePreviewPanel({
 									className="ax-btn"
 									data-testid="ax-vibe-download-btn"
 									onClick={() => void onDownloadFile(selectedPath)}
+									aria-label={t("webExplorer.download")}
+									title={t("webExplorer.download")}
 								>
-									⬇ 다운로드
+									<ShellIcon name="download" />
 								</button>
 								<button
 									type="button"
 									className="ax-btn ax-btn--danger"
 									onClick={() => void onDeleteFile(selectedPath)}
+									aria-label={t("shellUi.remove")}
+									title={t("shellUi.remove")}
 								>
-									삭제
+									<ShellIcon name="trash" />
 								</button>
 								{onReload && (
 								<button
@@ -714,8 +738,10 @@ export function AxVibePreviewPanel({
 									className="ax-btn"
 									data-testid="ax-vibe-reload-btn"
 									onClick={() => void onReload()}
+									aria-label={t("progress.refresh")}
+									title={t("progress.refresh")}
 								>
-									새로고침
+									<ShellIcon name="rotate" />
 								</button>
 								)}
 								<button
@@ -726,8 +752,10 @@ export function AxVibePreviewPanel({
 									onClick={() =>
 										setViewportMode((v) => (v === "mobile" ? "pc" : "mobile"))
 									}
+									aria-label={viewportMode === "mobile" ? t("shellUi.pcView") : t("shellUi.mobileView") + " (390px)"}
+									title={viewportMode === "mobile" ? t("shellUi.pcView") : t("shellUi.mobileView") + " (390px)"}
 								>
-									{viewportMode === "mobile" ? "PC 보기" : "모바일 (390px)"}
+									<ShellIcon name={viewportMode === "mobile" ? "desktop" : "phone"} />
 								</button>
 								<button
 									type="button"
@@ -735,8 +763,10 @@ export function AxVibePreviewPanel({
 									data-testid="ax-vibe-fullscreen-toggle"
 									aria-pressed={isFullscreen}
 									onClick={() => setIsFullscreen((v) => !v)}
+									aria-label={isFullscreen ? t("shellUi.exitScreen") + " (Esc)" : t("slides.fullscreen")}
+									title={isFullscreen ? t("shellUi.exitScreen") + " (Esc)" : t("slides.fullscreen")}
 								>
-									{isFullscreen ? "원래 화면 (ESC)" : "전체 화면"}
+									<ShellIcon name={isFullscreen ? "compress" : "expand"} />
 								</button>
 							</div>
 						</div>

@@ -5,6 +5,7 @@ import {
 	exportOpfsWorkspaceZip,
 	triggerZipDownload,
 } from "../lib/web-runtime/web-opfs-zip-backup";
+import { scaledFontSize } from "../lib/ui-font-scale";
 
 export interface WebLogoutBackupModalProps {
 	open: boolean;
@@ -109,14 +110,14 @@ export function WebLogoutBackupModal({
 			>
 				<h3
 					id="web-logout-backup-modal-title"
-					style={{ margin: "0 0 10px", fontSize: 16, fontWeight: 600 }}
+					style={{ margin: "0 0 10px", fontSize: scaledFontSize(16), fontWeight: 600 }}
 				>
 					{t("webLogoutBackup.title")}
 				</h3>
 				<p
 					style={{
 						margin: "0 0 16px",
-						fontSize: 13,
+						fontSize: scaledFontSize(13),
 						lineHeight: 1.5,
 						opacity: 0.9,
 					}}
@@ -133,7 +134,7 @@ export function WebLogoutBackupModal({
 							borderRadius: 6,
 							background: "rgba(229, 83, 75, 0.14)",
 							color: "var(--danger, #ff6b6b)",
-							fontSize: 12,
+							fontSize: scaledFontSize(12),
 						}}
 					>
 						{errorMsg}

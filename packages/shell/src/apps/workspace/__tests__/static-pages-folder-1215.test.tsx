@@ -86,11 +86,16 @@ describe("StaticPagesPublishModal folder source 1215", () => {
 		const folderOnly = await screen.findByTestId(
 			"static-pages-scope-folder-only",
 		);
-		expect(folderOnly.textContent).toContain("work/vibe/app");
+		expect(folderOnly.textContent).toContain("app");
+		expect(folderOnly.textContent).not.toContain("work/vibe/");
 		// The single-file radio is hidden for folder sources.
 		expect(screen.queryByTestId("static-pages-scope-file")).toBeNull();
 
-		fireEvent.click(screen.getByTestId("static-pages-deploy-button"));
+		const deployBtn = screen.getByTestId("static-pages-deploy-button");
+		await waitFor(() => {
+			expect((deployBtn as HTMLButtonElement).disabled).toBe(false);
+		});
+		fireEvent.click(deployBtn);
 		await waitFor(() => {
 			expect(readDeployFiles).toHaveBeenCalledWith("work/vibe/app");
 		});

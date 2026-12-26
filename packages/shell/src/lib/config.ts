@@ -329,6 +329,10 @@ export interface AppConfig {
 	subLlmProvider?: ProviderId;
 	subLlmModel?: string;
 	subLlmBaseUrl?: string;
+	/** Dedicated vision provider used when the main model is text-only (Slice M2). Non-secret, eligible for Master Bridge settings sync. */
+	visionProvider?: ProviderId;
+	/** Dedicated vision model ID used when the main model is text-only (Slice M2). Non-secret, eligible for Master Bridge settings sync. */
+	visionModel?: string;
 	/** API key for an explicit sub-brain provider. Stored only in the secure store. */
 	subLlmApiKey?: string;
 	subLlmCredentialRef?: string;
@@ -708,6 +712,16 @@ function normalizeLocalRuntimeConfig(config: AppConfig): AppConfig {
 		delete normalized.localVoiceMigrationNotice;
 	}
 	if (normalized.nvaModel === "naia-anime") normalized.nvaModel = "naia";
+	// Normalize official realistic Minho aliases to canonical "minho".
+	// Preserve "minho-anime", user paths, and desktop packages.
+	if (
+		isWebMode() &&
+		/^(?:av-(?:def|default)-)?minho(?:-original)?$/.test(
+			normalized.nvaModel ?? "",
+		)
+	) {
+		normalized.nvaModel = "minho";
+	}
 	return normalized;
 }
 

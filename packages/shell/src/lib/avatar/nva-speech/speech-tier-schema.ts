@@ -6,9 +6,9 @@
  *   임계값(minOpennessDelta) 이상이고 모든 자산 경로가 안전한 상대 경로여야 통과한다.
  */
 
-export type NvaSpeechTier = "full" | "light";
+export type NvaSpeechTier = "full" | "light" | "expressive_sprites";
 
-export const NVA_SPEECH_TIERS = ["full", "light"] as const;
+export const NVA_SPEECH_TIERS = ["full", "light", "expressive_sprites"] as const;
 
 export const LIGHT_SPEECH_VOWEL_KEYS = ["a", "i", "u", "e", "o"] as const;
 export type LightSpeechVowelKey = (typeof LIGHT_SPEECH_VOWEL_KEYS)[number];
@@ -73,7 +73,7 @@ function isFinitePositive(value: unknown): value is number {
 }
 
 export function isNvaSpeechTier(value: unknown): value is NvaSpeechTier {
-	return value === "full" || value === "light";
+	return value === "full" || value === "light" || value === "expressive_sprites";
 }
 
 /**
@@ -87,11 +87,12 @@ export function resolveNvaSpeechTier(
 	if (manifest == null || manifest.speech_tier === undefined) {
 		return "full";
 	}
+	if ((manifest.speech_tier === "expressive_sprites" || manifest.speech_tier === "light") && "speech_motion" in manifest && manifest.speech_motion != null) return "full";
 	if (isNvaSpeechTier(manifest.speech_tier)) {
 		return manifest.speech_tier;
 	}
 	throw new Error(
-		`Invalid NVA speech_tier: ${String(manifest.speech_tier)}. Expected "full" or "light".`,
+		`Invalid NVA speech_tier: ${String(manifest.speech_tier)}. Expected "full", "light" or "expressive_sprites".`,
 	);
 }
 
@@ -303,13 +304,14 @@ export function getSpeechTierBadgeLabel(
 ): string | null {
 	if (!isNvaSpeechTier(tier)) {
 		throw new Error(
-			`Invalid NVA speech_tier: ${String(tier)}. Expected "full" or "light".`,
+			`Invalid NVA speech_tier: ${String(tier)}. Expected "full", "light" or "expressive_sprites".`,
 		);
 	}
 	if (tier === "full") {
 		return null;
 	}
 	const normalizedLocale = locale.trim().toLowerCase();
+	if (tier === "expressive_sprites") return normalizedLocale.startsWith("ko") ? "입 모양 11종" : "11 mouth shapes";
 	return normalizedLocale.startsWith("ko")
 		? "축약 발화 (Light)"
 		: "Light Speech";

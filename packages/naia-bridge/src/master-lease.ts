@@ -17,6 +17,23 @@ export class StaleMasterEpochError extends Error {
 }
 export type MasterLeaseClientState = "disconnected" | "standby" | "active_master" | "lease_expired_fenced";
 export interface AccountMasterLease { accountId: string; activeBridgeId: string; masterEpoch: number; lastHeartbeatAt: number; leaseTtlMs: number }
+export interface AccountMasterLeaseSummary { activeBridgeId: string; masterEpoch: number; remainingMs: number; leaseTtlMs: number }
+export interface MasterPromoteRequest { accountId: string; bridgeId: string; heartbeatSeq?: number }
+export interface MasterPromoteResult {
+ ok: true;
+ lease: AccountMasterLease;
+ previousBridgeId: string | undefined;
+ fencedFrame?: MasterFencedFrame;
+ changedFrame: MasterChangedFrame;
+ registeredFrame: {
+  type: "bridge_registered";
+  role: "master";
+  masterEpoch: number;
+  heartbeatSeq: number;
+  leaseTtlMs: number;
+  serverRemainingMs: number;
+ };
+}
 export interface MasterHeartbeatRequest { accountId: string; bridgeId: string; heartbeatSeq: number; masterEpoch: number }
 export interface MasterHeartbeatAck { type: "heartbeat_ack"; heartbeatSeq: number; masterEpoch: number; serverRemainingMs: number; leaseTtlMs: number }
 export interface MasterFencedFrame { type: "master_fenced"; currentEpoch: number; reason: string }
@@ -78,6 +95,59 @@ export class AccountMasterLeaseManager {
   try { this.assertMutationEpoch(req.accountId, req.bridgeId, req.masterEpoch); } catch { return { ok: false as const }; }
   this.leases.delete(req.accountId); return { ok: true as const, ack: { type: "master_release_ack" as const, masterEpoch: req.masterEpoch } };
  }
+ promote(req: MasterPromoteRequest): MasterPromoteResult {
+  const old = this.leases.get(req.accountId);
+  const now = this.now();
+  const masterEpoch = this.store.getEpoch(req.accountId) + 1;
+  this.store.saveEpoch(req.accountId, masterEpoch);
+  const lease: AccountMasterLease = {
+   accountId: req.accountId,
+   activeBridgeId: req.bridgeId,
+   masterEpoch,
+   lastHeartbeatAt: now,
+   leaseTtlMs: this.ttl,
+  };
+  this.leases.set(req.accountId, lease);
+  const previousBridgeId = old?.activeBridgeId;
+  return {
+   ok: true as const,
+   lease,
+   previousBridgeId,
+   fencedFrame:
+    previousBridgeId && previousBridgeId !== req.bridgeId
+     ? { type: "master_fenced" as const, currentEpoch: masterEpoch, reason: "promoted_other_master" }
+     : undefined,
+   changedFrame: {
+    type: "master_changed" as const,
+    accountId: req.accountId,
+    bridgeId: req.bridgeId,
+    masterEpoch,
+   },
+   registeredFrame: {
+    type: "bridge_registered" as const,
+    role: "master" as const,
+    masterEpoch,
+    heartbeatSeq: req.heartbeatSeq ?? 0,
+    leaseTtlMs: this.ttl,
+    serverRemainingMs: this.ttl,
+   },
+  };
+ }
+ getLease(accountId: string): AccountMasterLeaseSummary | null {
+  const lease = this.leases.get(accountId);
+  if (!lease) return null;
+  const remainingMs = lease.lastHeartbeatAt + lease.leaseTtlMs - this.now();
+  if (remainingMs <= 0) return null;
+  return {
+   activeBridgeId: lease.activeBridgeId,
+   masterEpoch: lease.masterEpoch,
+   remainingMs,
+   leaseTtlMs: lease.leaseTtlMs,
+  };
+ }
+ getEpoch(accountId: string): number {
+  return this.store.getEpoch(accountId);
+ }
  assertMutationEpoch(accountId: string, bridgeId: string, masterEpoch: number) { const l = this.leases.get(accountId); if (!l || l.activeBridgeId !== bridgeId || l.masterEpoch !== masterEpoch || this.now() >= l.lastHeartbeatAt + l.leaseTtlMs) throw new StaleMasterEpochError(); }
 }
 
@@ -104,6 +174,7 @@ export class MasterLeaseClientTracker {
   if (dw - dm > SUSPEND_JUMP_THRESHOLD_MS) this.enterFenced("system_suspend_detected"); else if (dw < -SUSPEND_JUMP_THRESHOLD_MS) this.enterFenced("wall_clock_backward_jump_detected"); else if (mono >= this.monoDeadlineMs || wall >= this.wallDeadlineMs) this.enterFenced("master_lease_expired");
  }
  assertActiveMasterLease() { this.checkLeaseClockAndDeadline(); if (this.state !== "active_master") throw new MasterLeaseExpiredError(); }
+ setRole(role: string) { this.role = role; }
  handleServerFenced(currentEpoch: number, reason: string) { this.masterEpoch = currentEpoch; this.enterFenced(reason); }
  getStatusSnapshot() { return { state: this.state, role: this.role, accountId: this.accountId, masterEpoch: this.masterEpoch, leaseExpiresInMs: this.state === "active_master" ? Math.max(0, Math.min(this.monoDeadlineMs - this.mono(), this.wallDeadlineMs - this.wall())) : 0, fenceReason: this.fenceReason }; }
 }

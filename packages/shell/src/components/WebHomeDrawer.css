@@ -1,0 +1,77 @@
+/* The title belongs to the launch button. Adjacent pin controls stay separate. */
+[data-naia-web="true"] .web-home-dialog-open:has(.web-home-tile-icon) {
+	box-sizing: border-box;
+	block-size: auto;
+	min-inline-size: 0;
+	min-block-size: var(--ui-hit, 44px);
+	max-inline-size: 100%;
+	gap: clamp(.5rem, 1.3vmin, .875rem);
+	padding-block: .625rem;
+	scroll-margin-block: 1.25rem;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: normal;
+	text-overflow: clip;
+	line-height: 1.35;
+	color: var(--text-primary);
+	font-size: calc(1rem * var(--ui-font-scale, 1));
+}
+[data-naia-web="true"] .web-home-dialog-open > :is(span, div):not(.web-home-tile-icon):not(:has(.web-home-tile-icon)) {
+	block-size: auto;
+	max-block-size: none;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow-wrap: anywhere;
+	white-space: normal;
+	text-overflow: clip;
+	-webkit-line-clamp: unset;
+	font-size: inherit;
+	line-height: inherit;
+}
+[data-naia-web="true"] .web-home-dialog-open .web-home-tile-icon {
+	flex-shrink: 0;
+	max-inline-size: 100%;
+}
+[data-naia-web="true"] .web-home-dialog-open .web-home-tile-icon img {
+	max-inline-size: 100%;
+	object-fit: contain;
+}
+[data-naia-web="true"] .web-home-dialog-open:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+@media (max-width: 540px) {
+	[data-naia-web="true"] .web-home-dialog-open:has(.web-home-tile-icon) {
+		gap: 5px;
+		padding-block: 5px;
+	}
+	.web-home-dialog-list {
+		grid-auto-rows: max-content;
+		scroll-padding-block: 6px;
+	}
+}
+.web-home-dialog-tools {
+	flex: none;
+	display: flex;
+	gap: .5rem;
+}
+.web-home-dialog-tools button {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+	flex: 1;
+	gap: .4rem;
+	min-inline-size: 0;
+	min-block-size: var(--ui-hit, 44px);
+	background: var(--bg-secondary);
+	color: var(--text-primary);
+	border: 1px solid var(--border-color);
+	border-radius: .75rem;
+	font: inherit;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+.web-home-dialog-tools button:hover,
+.web-home-dialog-tools button:focus-visible {
+	border-color: var(--accent);
+}

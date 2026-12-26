@@ -1,3 +1,10 @@
+import { WEB_HOME_ACTION_MUSIC } from "../lib/web-home-pins";
+import { AppArt } from "./IconPack";
+import { ActionArt } from "./ActionArt";
+import { GalleryButton } from "../apps/discover/GalleryButton";
+import { CardGuestGallery } from "../apps/discover/CardGuestGallery";
+import { t as trUi } from "../lib/i18n";
+import { WidgetBar, useWidgetOptions } from "./WidgetBar";
 import type {
 	Dispatch,
 	MutableRefObject,
@@ -5,6 +12,7 @@ import type {
 	SetStateAction,
 } from "react";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import slidesIconSvg from "../apps/slides/package-public/icon.svg?raw";
 import { getBridgeForApp } from "../lib/active-bridge";
 import type { Announcement } from "../lib/announcements";
@@ -38,28 +46,30 @@ import {
 	syncWebModeRootAttribute,
 } from "../lib/web-runtime/web-assets";
 import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
-import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
 import { getWebAdkStatus, subscribeWebAdkStatus } from "../lib/web-runtime/web-adk-status";
 import { useAppStore } from "../stores/app";
 import { useChatStore } from "../stores/chat";
 import { AppBar } from "./AppBar";
+import { ShellIcon } from "./ShellIcon";
 import { AxReminderHost } from "../apps/ax-dashboard/AxReminderHost";
+import { ClockAlarmHost } from "../apps/clock/ClockAlarmHost";
 import { DeferredAdkSetupScreen } from "./DeferredAdkSetupScreen";
 import { DeferredChatArea } from "./DeferredChatArea";
 import { DeferredOnboardingWizard } from "./DeferredOnboardingWizard";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { KioskVoiceNotice } from "./KioskVoiceNotice";
 import { TitleBar } from "./TitleBar";
-import { toggleWebCharacterCard } from "./WebRuntimeHarnessBar";
 import {
-	WebStarterCards,
-	isWebStarterCardsDismissed,
-	persistWebStarterCardsDismissed,
-} from "./WebStarterCards";
-import {
-	WebWelcomeGuide,
-	shouldShowWebWelcomeGuide,
-} from "./WebWelcomeGuide";
+	WebHome,
+	WebHomeAppsDialogHost,
+	WEB_HOME_SHOW_CARD_LIBRARY,
+	openWebHomeAppsDialog,
+	openWebHomeHelp,
+	openWebHomeStore,
+} from "./WebHome";
+import { persistWebStarterCardsDismissed } from "./WebStarterCards";
+import { WebAddAppDialog } from "./WebQuickDialog";
+import { WebHomeHelpHost } from "./WebWelcomeGuide";
 
 const AiControlBar = lazy(() =>
 	import("./AiControlBar").then((module) => ({
@@ -240,7 +250,9 @@ export function AppMainContent(props: AppMainContentProps) {
 	}, [closedApps, activeApp]);
 	const webMode = isWebMode();
 	const webHostedAppOpen =
-		webMode && showAppTitlebar && Boolean(activeAppDescriptor?.htmlEntry);
+		webMode &&
+		showAppTitlebar &&
+		Boolean(activeAppDescriptor?.htmlEntry || activeAppDescriptor?.paidArtifactOnly);
 	const hasMessages = useChatStore((state) => state.messages.length > 0);
 	const [mobileSheet, setMobileSheet] = useState<
 		"collapsed" | "half" | "expanded"
@@ -256,6 +268,12 @@ export function AppMainContent(props: AppMainContentProps) {
 	const charcardContext = useAppStore(getWebCharcardContext);
 	const charcardStageAvatar = getCharcardStageImageAvatar(charcardContext);
 	const [cardViewContext, setCardViewContext] = useState<typeof charcardContext>(null);
+	useEffect(() => {
+		if (!charcardContext) return;
+		const showLibrary = () => setCardViewContext(charcardContext);
+		window.addEventListener(WEB_HOME_SHOW_CARD_LIBRARY, showLibrary);
+		return () => window.removeEventListener(WEB_HOME_SHOW_CARD_LIBRARY, showLibrary);
+	}, [charcardContext]);
 	const mobileCharcardChat = layoutOrientation === "portrait" &&
 		webHostedAppOpen && activeApp === CHARCARD_APP_ID &&
 		charcardContext !== null && charcardContext !== cardViewContext;
@@ -265,7 +283,31 @@ export function AppMainContent(props: AppMainContentProps) {
 		getWebChatAuthenticated,
 		() => false,
 	);
-	const [welcomeGuideDismissed, setWelcomeGuideDismissed] = useState(false);
+	// 시작 안내는 홈 본문에 펼치지 않고 도움말 대화상자로만 연다.
+	// 1회성 표시는 도움말 호스트가 해제 저장소에 직접 기록한다.
+	// SP-H: 홈 복귀 때 홈 제목으로 초점을 옮기기 위한 신호.
+	const [homeFocusSignal, setHomeFocusSignal] = useState(0);
+	const prevActiveAppRef = useRef<string | null>(null);
+	useEffect(() => {
+		const prev = prevActiveAppRef.current;
+		prevActiveAppRef.current = activeApp;
+		if (prev === activeApp) return undefined;
+		if (prev === null && activeApp !== null) {
+			// 홈에서 앱을 열었다: 초점을 앱으로 옮긴다.
+			const frame = requestAnimationFrame(() => {
+				const close =
+					document.querySelector<HTMLElement>('[data-testid="active-app-close-btn"]');
+				const slot =
+					document.querySelector<HTMLElement>('[data-testid="active-app-slot"]');
+				(close ?? slot)?.focus({ preventScroll: true });
+			});
+			return () => cancelAnimationFrame(frame);
+		}
+		if (prev !== null && activeApp === null && isWebMode()) {
+			setHomeFocusSignal((n) => n + 1);
+		}
+		return undefined;
+	}, [activeApp]);
 	useEffect(() => {
 		if (hasMessages !== previousHasMessages.current) {
 			setMobileSheet((current) => {
@@ -290,43 +332,33 @@ export function AppMainContent(props: AppMainContentProps) {
 			setMobileSheet((current) => current === "collapsed" ? "half" : current);
 		}
 	}, [mobileCharcardChat]);
+	const widgets = useWidgetOptions();
 	const showNarrowMobileChrome = webMode || layoutOrientation === "portrait";
-	const isNarrowMobile =
-		layoutOrientation === "portrait" || isNarrowPortraitScreen();
-	const [mobileMenu, setMobileMenu] = useState(false);
-	const [avatarCornerOpen, setAvatarCornerOpen] = useState(false);
+	// Full-screen apps own the top row. The floating launcher must not
+	// intercept settings tabs or the hosted app's close button on phones.
+	const hasMonitorHeader = webMode && (activeApp === "projects" || activeApp === "schedule" || activeApp === "clock");
+	const hasNarrowClose = hasMonitorHeader || activeApp === "workspace" || activeApp === "music" || activeApp === "sessions" || activeApp === "terminal" || activeApp === "naia-discover" || activeApp === "land.naia.studio" ||
+		activeApp === "ax-dashboard" ||
+		activeApp === "settings" ||
+		(activeApp === "land.naia.slides" && !webHostedAppOpen);
+	const showNarrowMenu = showNarrowMobileChrome && !showOnboarding &&
+		!(webMode && (hasNarrowClose || (webHostedAppOpen && !mobileCharcardChat)));
 	const kioskDemo = isKioskDemo();
-	const showWelcomeGuide = shouldShowWebWelcomeGuide({
-		webMode,
-		kioskDemo,
-		showSplash,
-		showOnboarding,
-		activeApp,
-		welcomeGuideDismissed,
-		isNarrowMobile,
-		webAuthenticated,
-		webWorkspacePhase,
-	});
+	const showOverflowMenu = showNarrowMenu && (!webMode || kioskDemo);
+	const [mobileMenu, setMobileMenu] = useState(false);
+	useEffect(() => {
+		if (!showOverflowMenu) setMobileMenu(false);
+	}, [showOverflowMenu]);
+	const [avatarCornerOpen, setAvatarCornerOpen] = useState(false);
+	// SP-H: 시작 안내는 홈 오른쪽을 차지하지 않는다. 홈의 [시작 안내]
+	// 단추나 좁은 화면 메뉴가 도움말 대화상자로 연다.
 	const avatarVisible = useAvatarVisible();
-	// 로그인 후 빈 우측 데스크톱: 앱을 열면 자동 숨고 닫기로 접을 수 있다.
-	// 처음 한 번만 보여준다 — 앱을 한 번이라도 열면 해제 표시를 저장한다.
-	const [starterCardsDismissed, setStarterCardsDismissed] = useState(
-		isWebStarterCardsDismissed,
-	);
+	// 스타터 1회성 표시: 앱을 한 번이라도 열면 해제 표시를 저장한다.
+	// 첫 화면 가림막은 두지 않고 시작 안내(도움말)에서 주문형으로 제공한다.
 	useEffect(() => {
 		if (activeApp === null) return;
 		persistWebStarterCardsDismissed();
-		setStarterCardsDismissed(true);
 	}, [activeApp]);
-	const showStarterCards =
-		webMode &&
-		!kioskDemo &&
-		!showSplash &&
-		!showOnboarding &&
-		!isNarrowMobile &&
-		activeApp === null &&
-		!starterCardsDismissed &&
-		!showWelcomeGuide;
 	const avatarCornerTrigger = (
 		<button
 			type="button"
@@ -449,7 +481,7 @@ export function AppMainContent(props: AppMainContentProps) {
 					/>
 				</Suspense>
 			)}
-			{isWebMode() && !showOnboarding && !showSplash && <AxReminderHost />}
+			{isWebMode() && !showOnboarding && !showSplash && <><AxReminderHost /><ClockAlarmHost /></>}
 			{naiaVisible && !showOnboarding && (
 				<div
 					className="naia-work-rail"
@@ -462,54 +494,54 @@ export function AppMainContent(props: AppMainContentProps) {
 			)}
 			{naiaVisible && (
 				<>
-					{showNarrowMobileChrome &&
-						(activeApp === "workspace" ||
-							activeApp === "ax-dashboard" ||
-							activeApp === "settings" ||
-							(activeApp === "land.naia.slides" && !webHostedAppOpen)) && (
+					{showNarrowMobileChrome && hasNarrowClose && !hasMonitorHeader && activeApp !== "settings" && activeApp !== "music" && activeApp !== "naia-discover" && activeApp !== "land.naia.studio" && (
 							<button
 								type="button"
 								className="web-mobile-workspace-close"
-								aria-label="Close"
+								aria-label={t("appbar.closeApp")}
 								onClick={() => setActiveApp(null)}
 							>
-								✕
+								<ShellIcon name="close" size={18} />
 							</button>
 						)}
-					{showNarrowMobileChrome && !showOnboarding && (
+					{showNarrowMenu && (
 						<div className="web-mobile-menu">
+							{webMode && !kioskDemo && layoutOrientation === "portrait" && <>
+								<WidgetBar announcements={announcements} />
+								{widgets.music !== "hidden" && <button data-track-id="web.app-main-content.open-music" className="mobile-music-widget"
+									type="button" data-testid="mobile-music-widget" data-size={widgets.music}
+									data-side={widgets.side} aria-label={t("bgm.appToggleTitle")}
+									onClick={() => setActiveApp("music")}>
+									<AppArt id={WEB_HOME_ACTION_MUSIC} size={32} className="naia-action-art"><ShellIcon name="music" size={20} /></AppArt>
+								</button>}
+							</>}
 							<button
 								type="button"
+								className="web-mobile-menu-apps"
+								data-testid="web-home-narrow-apps-btn"
+								data-track-id="web.home.narrow-apps"
+								aria-label={t("webHome.drawerTitle")}
+								title={t("webHome.drawerTitle")}
+								onClick={(event) => openWebHomeAppsDialog(event.currentTarget)}
+							>
+								<ActionArt name="app-drawer" size={32}><ShellIcon name="apps" size={18} /></ActionArt>
+								<span>{t("webHome.drawerTitle")}</span>
+							</button>
+							{showOverflowMenu && <button data-track-id="web.app-main-content.toggle-tools"
+								type="button"
 								className="web-mobile-menu-trigger"
-								aria-label="Menu"
+								data-testid="web-mobile-menu-trigger"
+								aria-label={t("webHome.menuLabel")}
 								aria-expanded={mobileMenu}
 								onClick={() => setMobileMenu(!mobileMenu)}
 							>
-								☰
-							</button>
-							{mobileMenu && (
+								<ShellIcon name="overflow" size={20} />
+							</button>}
+							{showOverflowMenu && mobileMenu && (
 								<div className="web-mobile-menu-list">
-									{webMode && !kioskDemo && !isWebAuthenticated() && (
-										<div className="web-mobile-menu-login">
-											<button
-												type="button"
-												data-testid="web-mobile-login-btn"
-												onClick={() => {
-													setMobileMenu(false);
-													openWebLoginPrompt("account");
-												}}
-											>
-												⚡{" "}
-												{t("webLogin.signInFreeCredit")}
-											</button>
-											<div
-												className="web-mobile-menu-login__hint"
-												data-testid="web-mobile-login-credit-hint"
-											>
-												{t("webCredit.signupHint")}
-											</div>
-										</div>
-									)}
+									{/* Web companion: avatar and conversation controls live under Settings › Avatar. */}
+									{!(webMode && !kioskDemo) && (
+										<>
 									<button
 										type="button"
 										onClick={() => {
@@ -571,7 +603,7 @@ export function AppMainContent(props: AppMainContentProps) {
 											setMobileMenu(false);
 										}}
 									>
-										{t(avatarVisible ? "ai.avatarHide" : "ai.avatarShow")}
+										<ActionArt name="avatar-toggle" size={28}>{null}</ActionArt> {t(avatarVisible ? "ai.avatarHide" : "ai.avatarShow")}
 									</button>
 
 									{(["ai.avatarZoomIn", "ai.avatarZoomOut"] as const).map(
@@ -590,6 +622,8 @@ export function AppMainContent(props: AppMainContentProps) {
 											</button>
 										),
 									)}
+										</>
+									)}
 									<button
 										type="button"
 										onClick={() => {
@@ -602,18 +636,6 @@ export function AppMainContent(props: AppMainContentProps) {
 									>
 										{t("chat.newConversation")}
 									</button>
-									{webMode && !kioskDemo && (
-										<button
-											type="button"
-											data-testid="web-ax-dashboard-mobile-btn"
-											onClick={() => {
-												setActiveApp("ax-dashboard");
-												setMobileMenu(false);
-											}}
-										>
-											📋 {t("appbar.axDashboard")}
-										</button>
-									)}
 									<button
 										type="button"
 										onClick={() => {
@@ -621,29 +643,14 @@ export function AppMainContent(props: AppMainContentProps) {
 											setMobileMenu(false);
 										}}
 									>
-										📁 {t("appbar.workspace")}
+										<ShellIcon name="folder" size={16} /> {t(webMode ? "webExplorer.title" : "appbar.workspace")}
 									</button>
-									{webMode && !kioskDemo && (
-										<button
-											type="button"
-											data-testid="web-character-card-mobile-btn"
-											onClick={() => {
-												setMobileMenu(false);
-												if (mobileCharcardChat) {
-													setCardViewContext(charcardContext);
-													return;
-												}
-												void toggleWebCharacterCard();
-											}}
-										>
-											🃏 {t("characterTheme.cardsTitle")}
-										</button>
-									)}
 									{(!paymentLinksHidden || kioskDemo) && (
-										<button
+										<button data-track-id="web.app-main-content.open-store"
 											type="button"
 											onClick={() => {
-												document
+												if (webMode && !kioskDemo) openWebHomeStore();
+												else document
 													.querySelector<HTMLButtonElement>(
 														".app-bar-tab--utility",
 													)
@@ -651,7 +658,7 @@ export function AppMainContent(props: AppMainContentProps) {
 												setMobileMenu(false);
 											}}
 										>
-											🛍 {t("appbar.appStore")}
+											<ShellIcon name="store" size={16} /> {t("appbar.appStore")}
 										</button>
 									)}
 									{isKioskDemo() && (
@@ -671,15 +678,16 @@ export function AppMainContent(props: AppMainContentProps) {
 											{t("slides.title")}
 										</button>
 									)}
-									<button
+									<button data-track-id="web.app-main-content.open-music-menu"
 										type="button"
 										data-testid="web-mobile-bgm-btn"
 										onClick={() => {
 											setMobileMenu(false);
-											window.dispatchEvent(new CustomEvent("naia:bgm-toggle"));
+											if (appRegistry.get("music")) setActiveApp("music");
+											else window.dispatchEvent(new CustomEvent("naia:bgm-toggle"));
 										}}
 									>
-										♫ {t("bgm.appToggleTitle")}
+										<ShellIcon name="music" size={16} /> {t("bgm.appToggleTitle")}
 									</button>
 									<button
 										type="button"
@@ -688,7 +696,37 @@ export function AppMainContent(props: AppMainContentProps) {
 											setMobileMenu(false);
 										}}
 									>
-										⚙ {t("settings.title")}
+										<ShellIcon name="gear" size={16} /> {t("settings.title")}
+									</button>
+									<button
+										type="button"
+										data-testid="web-mobile-all-apps-btn"
+										data-track-id="web.home.narrow-apps"
+										onClick={(event) => {
+											setMobileMenu(false);
+											openWebHomeAppsDialog(
+												event.currentTarget.closest(".web-mobile-menu")?.querySelector(
+													'[data-testid="web-mobile-menu-trigger"]',
+												) ?? undefined,
+											);
+										}}
+									>
+										<ActionArt name="app-drawer" size={28}><ShellIcon name="apps" size={16} /></ActionArt> {t("webHome.allApps")}
+									</button>
+									<button
+										type="button"
+										data-testid="web-mobile-help-btn"
+										data-track-id="web.home.narrow-help"
+										onClick={(event) => {
+											setMobileMenu(false);
+											openWebHomeHelp(
+												event.currentTarget.closest(".web-mobile-menu")?.querySelector(
+													'[data-testid="web-mobile-menu-trigger"]',
+												) ?? undefined,
+											);
+										}}
+									>
+										? {t("webHome.homeHelp")}
 									</button>
 								</div>
 							)}
@@ -741,10 +779,10 @@ export function AppMainContent(props: AppMainContentProps) {
 							data-mobile-sheet={mobileSheet}
 							data-avatar-visible={avatarVisible ? "true" : "false"}
 						>
-							<button
+							<button data-track-id="web.app-main-content.resize-chat"
 								type="button"
 								className="web-mobile-sheet-handle"
-								aria-label="Resize conversation"
+								aria-label={trUi("shellUi.resize")}
 								onClick={(event) => {
 									// Pointer gestures are handled on pointerup; detail=0 is a keyboard or assistive activation.
 									if (event.detail !== 0) return;
@@ -863,7 +901,7 @@ export function AppMainContent(props: AppMainContentProps) {
 									setStoredChatHeightRatio(chatHeight / vh);
 								}}
 							>
-								{chatVisible ? "▼" : "▲"}
+								{chatVisible ? <ShellIcon name="chevronDown" size={16} /> : <ShellIcon name="chevronUp" size={16} />}
 							</button>
 							<div
 								className={`naia-chat-modes${avatarCornerOpen ? " naia-chat-modes--open" : ""}`}
@@ -871,7 +909,7 @@ export function AppMainContent(props: AppMainContentProps) {
 								role="group"
 								aria-label={t("hardkoG1a.layout.resizeAvatarChat")}
 							>
-								{avatarCornerOpen && (
+								{avatarCornerOpen && (!webMode || kioskDemo) && (
 									<div
 										className="naia-avatar-corner-panel"
 										data-testid="avatar-controls-panel"
@@ -888,7 +926,7 @@ export function AppMainContent(props: AppMainContentProps) {
 												camera.save();
 											}}
 										>
-											+
+											<ShellIcon name="plus" size={16} />
 										</button>
 										<button
 											type="button"
@@ -902,7 +940,7 @@ export function AppMainContent(props: AppMainContentProps) {
 												camera.save();
 											}}
 										>
-											−
+											<ShellIcon name="minus" size={16} />
 										</button>
 										<button
 											type="button"
@@ -950,7 +988,7 @@ export function AppMainContent(props: AppMainContentProps) {
 												camera.save();
 											}}
 										>
-											✥
+											<ShellIcon name="move" size={16} />
 										</button>
 										<button
 											type="button"
@@ -983,7 +1021,7 @@ export function AppMainContent(props: AppMainContentProps) {
 												setAvatarRotateActive(false);
 											}}
 										>
-											⊕
+											<ShellIcon name="rotate" size={16} />
 										</button>
 										<button
 											type="button"
@@ -993,7 +1031,7 @@ export function AppMainContent(props: AppMainContentProps) {
 											title={t("ai.avatarReset")}
 											onClick={() => getCameraActions().reset()}
 										>
-											⌂
+											<ShellIcon name="reset" size={16} />
 										</button>
 									<button
 										type="button"
@@ -1003,7 +1041,7 @@ export function AppMainContent(props: AppMainContentProps) {
 										data-usage-event="app-main-content.set-chat-mode-1.click"
 										onClick={() => setChatMode("app")}
 									>
-										▖
+										<ShellIcon name="panelLeft" size={16} />
 									</button>
 									<button
 										type="button"
@@ -1013,11 +1051,11 @@ export function AppMainContent(props: AppMainContentProps) {
 										data-usage-event="app-main-content.set-chat-mode-2.click"
 										onClick={() => setChatMode("workspace")}
 									>
-										▌
+										<ShellIcon name="panelFill" size={16} />
 									</button>
 									</div>
 								)}
-								{!kioskDemo && avatarCornerTrigger}
+								{!kioskDemo && !webMode && avatarCornerTrigger}
 							</div>
 							{kioskDemo && <KioskVoiceNotice />}
 							<div
@@ -1030,15 +1068,39 @@ export function AppMainContent(props: AppMainContentProps) {
 										: undefined
 								}
 							>
+								{charcardContext && !kioskDemo && (
+									<div className="web-home-role" data-testid="web-chat-role">
+										<span role="status">
+											{t("settings.activeRoleNow", {
+												name: String(charcardContext.data.character || t("characterTheme.cardsTitle")),
+											})}
+										</span>
+										<button
+											type="button"
+											data-testid="web-chat-end-role"
+											data-track-id="web.chat.end-role"
+											onClick={() => {
+												const state = useAppStore.getState();
+												if (getWebCharcardContext(state) !== charcardContext) return;
+												state.setActiveAppContext(null);
+												if (mobileCharcardChat) state.setActiveApp(null);
+											}}
+										>
+											{t("settings.endRoleplay")}
+										</button>
+									</div>
+								)}
 								<DeferredChatArea
 									variant={chatVariant}
 									headerControls={
-										<>
-											<Suspense fallback={null}>
-											<AiControlBar showCameraControls={false} isNva={avatarProvider === "naia-video-avatar"} />
-										</Suspense>
-										{kioskDemo && avatarCornerTrigger}
-										</>
+										webMode && !kioskDemo ? undefined : (
+											<>
+												<Suspense fallback={null}>
+												<AiControlBar showCameraControls={false} isNva={avatarProvider === "naia-video-avatar"} />
+											</Suspense>
+											{kioskDemo && avatarCornerTrigger}
+											</>
+										)
 									}
 								/>
 							</div>
@@ -1059,7 +1121,7 @@ export function AppMainContent(props: AppMainContentProps) {
 							: t("hardkoG1a.layout.collapseRail")
 					}
 				>
-					{railCollapsed ? "💬" : "‹"}
+					{railCollapsed ? <ShellIcon name="chat" size={18} /> : <ShellIcon name="chevronLeft" size={18} />}
 				</button>
 			)}
 			<div
@@ -1079,8 +1141,12 @@ export function AppMainContent(props: AppMainContentProps) {
 				<div className="right-area">
 					{!showSplash && !showOnboarding && (
 						<>
-							<AppBar onAddApp={() => setShowAppInstall(true)} />
-							{(appInstallRequest || showAppInstall) && (
+							<AppBar
+								onAddApp={() => setShowAppInstall(true)}
+								homeCompact={webMode && !kioskDemo}
+								announcements={announcements}
+							/>
+							{(appInstallRequest || (!webMode && showAppInstall)) && (
 								<ErrorBoundary scope="AppInstallDialog">
 									<Suspense
 										fallback={
@@ -1108,13 +1174,26 @@ export function AppMainContent(props: AppMainContentProps) {
 							<DeferredOnboardingWizard onComplete={onOnboardingComplete} />
 						) : (
 							<>
-								{showWelcomeGuide && (
-									<WebWelcomeGuide
-										webAuthenticated={webAuthenticated}
-										onDismiss={() => setWelcomeGuideDismissed(true)}
-									/>
+								{webMode && !kioskDemo && activeApp === null && (
+									<WebHome homeFocusSignal={homeFocusSignal} />
 								)}
-								{showStarterCards && <WebStarterCards />}
+								{/* Portrait mode hides the right pane. Shell dialogs must stay outside it. */}
+								{webMode && !showOnboarding && createPortal(
+									<>
+										{!kioskDemo && <CardGuestGallery />}
+										{showAppInstall && !appInstallRequest && !kioskDemo && (
+											<WebAddAppDialog onClose={() => setShowAppInstall(false)} onStore={openWebHomeStore} />
+										)}
+										<WebHomeAppsDialogHost
+											onOpenInstall={() => setShowAppInstall(true)}
+										/>
+										<WebHomeHelpHost
+											webAuthenticated={webAuthenticated}
+											onDismissGuide={() => {}}
+										/>
+									</>,
+									document.body,
+								)}
 								<div
 									className={`content-app${!activeApp ? " content-app--hidden" : ""}${showAppTitlebar ? " content-app--with-titlebar" : ""}`}
 								>
@@ -1142,6 +1221,9 @@ export function AppMainContent(props: AppMainContentProps) {
 											key={`${app.id}:${epoch}`}
 											{...(activeApp !== app.id ? { inert: "" } : {})}
 											aria-hidden={activeApp !== app.id}
+											{...(activeApp === app.id
+												? { "data-testid": "active-app-slot", tabIndex: -1 }
+												: {})}
 											className={`content-app__slot${activeApp === app.id ? " content-app__slot--active" : ""}`}
 										>
 											<ErrorBoundary scope={`App(${app.id})`}>
@@ -1157,6 +1239,8 @@ export function AppMainContent(props: AppMainContentProps) {
 										<div
 											key={`${activeApp}:${appInstanceEpoch[activeApp] ?? 0}`}
 											className="content-app__slot content-app__slot--active"
+											data-testid="active-app-slot"
+											tabIndex={-1}
 										>
 											<ErrorBoundary scope={`App(${activeApp})`}>
 												{CenterComponent ? (
@@ -1178,15 +1262,24 @@ export function AppMainContent(props: AppMainContentProps) {
 											{activeAppDescriptor.names?.[getLocale()] ??
 												activeAppDescriptor.name}
 										</span>
+										{webMode && !kioskDemo && activeApp === CHARCARD_APP_ID && <>
+											<GalleryButton kind="avatar" />
+											<GalleryButton kind="theme" />
+										</>}
 										<button
 											type="button"
 											className="content-app__close-btn"
 											aria-label={t("appbar.closeApp")}
 											title={t("appbar.closeApp")}
 											data-testid="active-app-close-btn"
-											onClick={() => closeRunningApp(activeApp)}
+											onClick={() => {
+												// Closing the library is separate from ending the conversation.
+												if (activeApp === CHARCARD_APP_ID && charcardContext) {
+													setActiveApp(null);
+												} else closeRunningApp(activeApp);
+											}}
 										>
-											✕
+											<ShellIcon name="close" size={18} />
 										</button>
 									</div>
 								)}

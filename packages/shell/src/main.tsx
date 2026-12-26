@@ -19,8 +19,13 @@ import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridg
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
 import "./styles/web-mode.css";
+import "./styles/web-controls.css";
 
 syncWebModeRootAttribute();
+// Apply the same controls to the shell and dialogs portaled to document.body.
+if (isWebMode() && !isKioskDemo()) {
+	document.documentElement.dataset.naiaControls = "touch";
+}
 // [R19-M1 / R18-M2] Scrub #relay/#bridge/#code= from location.hash before any network requests or worker boot.
 bootstrapLocalBridgeHashDiscovery();
 
@@ -160,6 +165,15 @@ async function bootstrap() {
 		},
 		afterRender: () => {
 			void import("./studio-nva-apply-root");
+			void import("./lib/mobile/embedded-boot")
+				.then(({ initOfflineFirstBoot }) => initOfflineFirstBoot())
+				.catch((error: unknown) => {
+					Logger.warn(
+						"EmbeddedBoot",
+						"Offline-first embedded boot plan failed",
+						{ error: String(error) },
+					);
+				});
 			// UI를 먼저 그린 뒤 부팅 진단을 실행해 capability probe가 첫 화면을 막지 않게 한다.
 			requestAnimationFrame(() => {
 				void import("./lib/avatar/nva-capability")

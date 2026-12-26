@@ -226,10 +226,11 @@ self.addEventListener("install", (event) => {
     await self.skipWaiting();
   })());
 });
+const PRESERVED_CACHES = new Set(["naia-pulip-tts-v1"]);
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    const staleKeys = keys.filter((key) => key !== CACHE);
+    const staleKeys = keys.filter((key) => key !== CACHE && !PRESERVED_CACHES.has(key));
     const deleted = await Promise.all(staleKeys.map((key) => caches.delete(key)));
     await self.clients.claim();
     if (deleted.some(Boolean)) {

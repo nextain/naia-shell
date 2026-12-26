@@ -270,6 +270,60 @@ describe("UC-B2C-026-R8 library identity", () => {
 				.cards,
 		).toHaveLength(2);
 	});
+	it("preserves Studio metadata when re-applying the same card id or source without those fields", () => {
+		const existing = {
+			version: 1 as const,
+			id: "studio-jina-1",
+			name: "Jina",
+			rawJson: { name: "Jina" },
+			greeting: "Hi",
+			sourceName: "jina.json",
+			sourceBase64: btoa("jina-source"),
+			themeId: "thm-jina",
+			assetId: "av-jina",
+			assetRevision: "rev-001",
+			nvaUrl: "https://www.naia.land/api/studio/avatars/av-jina/download?inline=1",
+			showcaseId: "showcase-jina",
+			nvaModel: "thm-jina__rev-001.nva",
+		};
+		const sameId = mergeCharacterCard([existing], {
+			version: 1,
+			id: "studio-jina-1",
+			name: "Jina",
+			rawJson: { name: "Jina" },
+			greeting: "Hi",
+			sourceName: "jina.json",
+			sourceBase64: existing.sourceBase64,
+		});
+		expect(sameId.card).toMatchObject({
+			id: "studio-jina-1",
+			themeId: "thm-jina",
+			assetId: "av-jina",
+			assetRevision: "rev-001",
+			nvaUrl: existing.nvaUrl,
+			showcaseId: "showcase-jina",
+			nvaModel: "thm-jina__rev-001.nva",
+		});
+
+		const newId = mergeCharacterCard([existing], {
+			version: 1,
+			id: "new-id",
+			name: "Jina",
+			rawJson: { name: "Jina" },
+			greeting: "Hi",
+			sourceName: "jina-copy.json",
+			sourceBase64: existing.sourceBase64,
+		});
+		expect(newId.card).toMatchObject({
+			id: "studio-jina-1",
+			themeId: "thm-jina",
+			assetId: "av-jina",
+			assetRevision: "rev-001",
+			nvaUrl: existing.nvaUrl,
+			showcaseId: "showcase-jina",
+			nvaModel: "thm-jina__rev-001.nva",
+		});
+	});
 });
 
 describe("FR-WEB-KIOSK-FIX7B.6 Jina card, NVA theme binding, field editing, and security boundaries", () => {
@@ -437,7 +491,7 @@ describe("FR-WEB-KIOSK-FIX7B.6 Jina card, NVA theme binding, field editing, and 
 	});
 
 	it("uses the bundled web office background for KIOSK_JINA_THEME and falls back to WEB_DEFAULT_BACKGROUND with a console warning when a theme background is missing from web assets", () => {
-		expect(KIOSK_JINA_THEME.backgroundVideo).toBe(WEB_DEFAULT_BACKGROUND);
+		expect(KIOSK_JINA_THEME.backgroundVideo).toBe("naia-autumn-office-live.mp4");
 		expect(
 			WEB_BACKGROUND_ASSETS.some(
 				(a) => a.filename === KIOSK_JINA_THEME.backgroundVideo,
@@ -450,8 +504,8 @@ describe("FR-WEB-KIOSK-FIX7B.6 Jina card, NVA theme binding, field editing, and 
 				KIOSK_JINA_THEME.backgroundVideo,
 			);
 			expect(jinaResolved).toEqual({
-				filename: WEB_DEFAULT_BACKGROUND,
-				url: WEB_DEFAULT_BACKGROUND_URL,
+				filename: "naia-autumn-office-live.mp4",
+				url: "/backgrounds/naia-autumn-office-live.mp4",
 				fallbackUsed: false,
 			});
 			expect(warnSpy).not.toHaveBeenCalled();
@@ -560,5 +614,48 @@ describe("loadWebThemeBackgroundUrl (fx1 review fix 8)", () => {
 				"/backgrounds/naia-dawn-city-uhd.webp",
 			]),
 		).resolves.toBe("/backgrounds/naia-dawn-city-uhd.webp");
+	});
+
+	it("handles opfs://, /naia-adk/, and bare OPFS motion backdrop refs while rejecting traversal", async () => {
+		const mod = await import("../character-theme");
+		stubOpfsWithUserFile("thm_2508f201fc87__bg-forest.mp4", "mp4-bytes");
+
+		const opfsRef =
+			"opfs://naia-adk/naia-settings/background/thm_2508f201fc87__bg-forest.mp4";
+		const slashRef =
+			"/naia-adk/naia-settings/background/thm_2508f201fc87__bg-forest.mp4";
+		const bareRef = "thm_2508f201fc87__bg-forest.mp4";
+		const traversalRef = "/naia-adk/naia-settings/background/../secret.mp4";
+
+		expect(mod.isSafeThemeBackgroundRef(opfsRef)).toBe(true);
+		expect(mod.isSafeThemeBackgroundRef(slashRef)).toBe(true);
+		expect(mod.isSafeThemeBackgroundRef(bareRef)).toBe(true);
+		expect(mod.isSafeThemeBackgroundRef(traversalRef)).toBe(false);
+
+		expect(mod.resolveWebThemeBackground(opfsRef, [opfsRef])).toEqual({
+			filename: "thm_2508f201fc87__bg-forest.mp4",
+			url: opfsRef,
+			fallbackUsed: false,
+		});
+		expect(mod.resolveWebThemeBackground(slashRef, [opfsRef])).toEqual({
+			filename: "thm_2508f201fc87__bg-forest.mp4",
+			url: opfsRef,
+			fallbackUsed: false,
+		});
+		expect(mod.resolveWebThemeBackground(bareRef, [opfsRef])).toEqual({
+			filename: "thm_2508f201fc87__bg-forest.mp4",
+			url: opfsRef,
+			fallbackUsed: false,
+		});
+
+		await expect(mod.loadWebThemeBackgroundUrl(opfsRef, [])).resolves.toBe(
+			"blob:theme-user-bg",
+		);
+		await expect(mod.loadWebThemeBackgroundUrl(slashRef, [])).resolves.toBe(
+			"blob:theme-user-bg",
+		);
+		await expect(mod.loadWebThemeBackgroundUrl(bareRef, [])).resolves.toBe(
+			"blob:theme-user-bg",
+		);
 	});
 });

@@ -149,7 +149,7 @@ export function getMediaFormatBadge(pathOrFilename: string): string {
 
 /**
  * 웹판 배경 카탈로그 — dist /backgrounds/* (반복 재생 영상 4종 + 정식 배경 그림 5종).
- * 기본값인 `naia-autumn-office-live.mp4`를 목록 최상단에 배치한다.
+ * 처음 시작할 때는 오로라 별빛 호수를 사용한다. 저장한 선택은 유지한다.
  */
 export const WEB_BACKGROUND_ASSETS: readonly WebBackgroundAsset[] = [
 	{
@@ -249,7 +249,7 @@ export const WEB_NVA_THUMBNAILS: Readonly<Record<string, string>> = {
 	naia: "/nva/naia/speech/neutral-head.png",
 	jina: "/nva/jina/speech/neutral-head.png",
 	"jina-anime": "/nva/jina-anime/speech/neutral-head.png",
-	minho: "/nva/minho/idle.webp",
+	minho: "/nva/minho/speech/neutral-head.png",
 	"minho-anime": "/nva/minho-anime/idle.webp",
 };
 
@@ -282,7 +282,7 @@ export function isLegacyWebNaiaSelection(
 /** 웹판 아바타 기본값 (config vrmModel이 비었을 때). */
 export const WEB_DEFAULT_VRM = WEB_VRM_ASSETS[0].url;
 /** 웹판 배경 기본값 (config backgroundVideo가 비었을 때, bare 파일명). */
-export const WEB_DEFAULT_BACKGROUND = "naia-autumn-office-live.mp4";
+export const WEB_DEFAULT_BACKGROUND = "naia-starlight-lake-live.mp4";
 /** 웹판 배경 기본값 URL. */
 export const WEB_DEFAULT_BACKGROUND_URL = `/backgrounds/${WEB_DEFAULT_BACKGROUND}`;
 

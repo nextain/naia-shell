@@ -2,14 +2,14 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { isLoopbackBindHost, validateModelName, validateOpenAiEndpoint } from "./security.js";
+import { isLoopbackBindHost, normalizeAllowedHost, validateModelName, validateOpenAiEndpoint } from "./security.js";
 import { validateRelayUrl } from "./relay-client.js";
 import { validateHttpUrl } from "./open-browser.js";
 import type { LocalLlmProviderId } from "./local-llm.js";
 import type { LocalModelTierId } from "./model-defaults.js";
 
 export interface BridgeConfigV1 {
- version: 1; host: string; port: number; allowNonLoopbackBind: boolean;
+ version: 1; host: string; port: number; allowNonLoopbackBind: boolean; allowedHosts?: string[];
  workspaceAllow: string[]; sshAllow: string[]; originAllow: string[];
  requireApproval: boolean; allowAutoApprove: boolean; allowExec: boolean; allowBrowser: boolean;
  allowBrowserLoopbackPorts: number[]; browserCdpUrl?: string;
@@ -28,7 +28,7 @@ export function resolveBridgeConfigPath(options: { dev?: boolean; platform?: Nod
  return p.join(base, options.dev ? "naia-bridge-dev" : "naia-bridge", "config.json");
 }
 
-const fields = new Set(["version", "host", "port", "allowNonLoopbackBind", "workspaceAllow", "sshAllow", "originAllow", "requireApproval", "allowAutoApprove", "allowExec", "allowBrowser", "allowBrowserLoopbackPorts", "browserCdpUrl", "selectedModel", "allowLanOpenAi", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "relayEnabled", "relayUrl", "adaptersConfig", "appUrl", "autoOpenBrowser", "updatedAt"]);
+const fields = new Set(["version", "host", "port", "allowNonLoopbackBind", "allowedHosts", "workspaceAllow", "sshAllow", "originAllow", "requireApproval", "allowAutoApprove", "allowExec", "allowBrowser", "allowBrowserLoopbackPorts", "browserCdpUrl", "selectedModel", "allowLanOpenAi", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "relayEnabled", "relayUrl", "adaptersConfig", "appUrl", "autoOpenBrowser", "updatedAt"]);
 const modelFields = new Set(["id", "provider", "tier", "custom", "numCtx"]);
 const boolFields = ["allowNonLoopbackBind", "requireApproval", "allowAutoApprove", "allowExec", "allowBrowser", "allowLanOpenAi", "voiceEnabled", "allowLanVoice", "relayEnabled", "autoOpenBrowser"] as const;
 function object(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
@@ -48,6 +48,7 @@ export async function validateBridgeConfig(raw: unknown): Promise<BridgeConfigV1
  if (raw.version !== 1) throw new Error("Invalid version");
  for (const key of boolFields) if (typeof raw[key] !== "boolean") throw new Error(`Invalid ${key}`);
  if (typeof raw.host !== "string" || !raw.host.trim() || /[\s\x00-\x1f\x7f]/.test(raw.host) || (raw.allowNonLoopbackBind !== true && !isLoopbackBindHost(raw.host))) throw new Error("Invalid host");
+ if (raw.allowedHosts !== undefined && (!Array.isArray(raw.allowedHosts) || !(raw.allowedHosts as unknown[]).every((v) => typeof v === "string" && normalizeAllowedHost(v) !== null))) throw new Error("Invalid allowedHosts");
  if (!Number.isInteger(raw.port) || (raw.port as number) < 0 || (raw.port as number) > 65535) throw new Error("Invalid port");
  for (const key of ["workspaceAllow", "sshAllow", "originAllow"] as const) if (!Array.isArray(raw[key]) || !(raw[key] as unknown[]).every((v) => typeof v === "string" && v.trim().length > 0)) throw new Error(`Invalid ${key}`);
  for (const item of raw.workspaceAllow as string[]) {

@@ -30,6 +30,81 @@ export function isLoopbackBindHost(bindHost: string): boolean {
 	);
 }
 
+export function isLoopbackRemoteAddress(addr: string | undefined): boolean {
+	if (!addr) return false;
+	const normalized = addr.trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "::ffff:127.0.0.1"
+	);
+}
+
+const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/**
+ * Validates and canonicalizes a single `--allow-host` / `NAIA_BRIDGE_ALLOWED_HOSTS` entry.
+ * Accepts IPv4, IPv6 (bare or bracketed), or valid DNS hostname.
+ * Rejects wildcards (`*`), schemes, paths, ports, whitespace/CRLF, control chars,
+ * and unspecified wildcard bind addresses (`0.0.0.0`, `::`).
+ */
+export function normalizeAllowedHost(raw: string): string | null {
+	if (typeof raw !== "string" || raw.length === 0) return null;
+	if (/[\s\x00-\x1f\x7f*\/?#\\@]/.test(raw)) return null;
+
+	if (raw.startsWith("[") || raw.endsWith("]")) {
+		if (!raw.startsWith("[") || !raw.endsWith("]")) return null;
+		const inner = raw.slice(1, -1);
+		if (!inner || net.isIP(inner) !== 6) return null;
+		const lower = inner.toLowerCase();
+		if (lower === "::" || lower === "0:0:0:0:0:0:0:0") return null;
+		return `[${lower}]`;
+	}
+
+	if (raw.includes(":")) {
+		if (net.isIP(raw) !== 6) return null;
+		const lower = raw.toLowerCase();
+		if (lower === "::" || lower === "0:0:0:0:0:0:0:0") return null;
+		return `[${lower}]`;
+	}
+
+	if (net.isIP(raw) === 4) {
+		if (raw === "0.0.0.0") return null;
+		return raw;
+	}
+
+	if (raw.length > 253 || raw.startsWith(".") || raw.endsWith(".")) return null;
+	const labels = raw.split(".");
+	if (labels.some((label) => !HOSTNAME_LABEL_RE.test(label))) return null;
+	if (/^\d+$/.test(labels[labels.length - 1])) return null;
+	return raw.toLowerCase();
+}
+
+export function parseAllowedHostsEnv(raw: string | undefined): string[] {
+	if (raw === undefined || raw === "") return [];
+	if (typeof raw !== "string") {
+		throw new Error("Invalid NAIA_BRIDGE_ALLOWED_HOSTS value");
+	}
+	if (/[\r\n\t\x00-\x1f\x7f]/.test(raw)) {
+		throw new Error("Invalid NAIA_BRIDGE_ALLOWED_HOSTS value: control characters are forbidden");
+	}
+	const result: string[] = [];
+	const seen = new Set<string>();
+	for (const part of raw.split(",")) {
+		const candidate = part.replace(/^ +| +$/g, "");
+		if (!candidate) continue;
+		const normalized = normalizeAllowedHost(candidate);
+		if (!normalized) {
+			throw new Error(`Invalid NAIA_BRIDGE_ALLOWED_HOSTS entry: ${candidate}`);
+		}
+		if (!seen.has(normalized)) {
+			seen.add(normalized);
+			result.push(normalized);
+		}
+	}
+	return result;
+}
+
 /**
  * [H1] Strict Host header check to defeat DNS rebinding.
  */
@@ -37,8 +112,11 @@ export function validateHostHeader(
 	hostHeader: string | undefined,
 	bindHost: string,
 	actualPort: number,
+	allowedHosts: readonly string[] = [],
 ): boolean {
 	if (!hostHeader || typeof hostHeader !== "string") return false;
+	if (/[\s\x00-\x1f\x7f]/.test(hostHeader)) return false;
+	if (!Number.isInteger(actualPort) || actualPort < 1 || actualPort > 65535) return false;
 	const portStr = String(actualPort);
 	const loopbackRe = new RegExp(
 		`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${escapeRegex(portStr)}$`,
@@ -46,12 +124,23 @@ export function validateHostHeader(
 	);
 	if (loopbackRe.test(hostHeader)) return true;
 
+	const normalizedHostHeader = hostHeader.toLowerCase();
+
 	if (!isLoopbackBindHost(bindHost)) {
-		const hostPattern = bindHost.includes(":") && !bindHost.startsWith("[")
-			? `\\[${escapeRegex(bindHost)}\\]`
-			: escapeRegex(bindHost);
-		const explicitRe = new RegExp(`^${hostPattern}:${escapeRegex(portStr)}$`, "i");
-		return explicitRe.test(hostHeader);
+		const canonicalBind = normalizeAllowedHost(bindHost.trim());
+		if (canonicalBind && normalizedHostHeader === `${canonicalBind}:${portStr}`) {
+			return true;
+		}
+	}
+
+	if (Array.isArray(allowedHosts) && allowedHosts.length > 0) {
+		for (const rawAllowed of allowedHosts) {
+			const canonical = normalizeAllowedHost(rawAllowed);
+			if (!canonical) continue;
+			if (normalizedHostHeader === `${canonical}:${portStr}`) {
+				return true;
+			}
+		}
 	}
 	return false;
 }
@@ -158,11 +247,11 @@ export function applyCorsPnaHeaders(
 		);
 		res.setHeader(
 			"Access-Control-Allow-Headers",
-			"Content-Type, Authorization, X-Naia-Approval-Token, Idempotency-Key, X-Naia-Protocol-Version, X-Chunk-Sha256, If-Match, If-None-Match",
+			"Content-Type, Authorization, X-Naia-Approval-Token, Idempotency-Key, X-Naia-Protocol-Version, X-Chunk-Sha256, If-Match, If-None-Match, X-Attachment-Filename, X-Master-Epoch, X-Device-Id, Range",
 		);
 		res.setHeader(
 			"Access-Control-Expose-Headers",
-			"ETag, X-Chunk-Sha256, X-Sync-Total-Size, X-Sync-Eof, X-Sync-Workspace-Rev",
+			"ETag, X-Chunk-Sha256, X-Sync-Total-Size, X-Sync-Eof, X-Sync-Workspace-Rev, Content-Disposition, Content-Range, Accept-Ranges",
 		);
 		res.setHeader("Access-Control-Allow-Private-Network", "true");
 	}

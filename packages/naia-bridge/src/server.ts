@@ -36,6 +36,14 @@ import { AuditLogger, redactSecretString } from "./audit-log.js";
 import { OpfsSyncStore } from "./opfs-sync-store.js";
 import { OpfsSyncJournalCommitter } from "./opfs-sync-journal.js";
 import { createOpfsSyncRoutes } from "./opfs-sync-routes.js";
+import {
+	BRIDGE_STATE_PROTOCOL_VERSION,
+	BRIDGE_STATE_SCHEMA_VERSION,
+} from "./master-state-contract.js";
+import { MasterStateStore } from "./master-state-store.js";
+import { createMasterStateRoutes } from "./master-state-routes.js";
+import { MasterAttachmentsStore } from "./master-attachments-store.js";
+import { createMasterAttachmentsRoutes } from "./master-attachments-routes.js";
 import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
 import { ControlSessionManager } from "./control-auth.js";
 import { createUiAssetsHandler } from "./ui-assets.js";
@@ -58,9 +66,11 @@ import {
 } from "./exec-runner.js";
 import {
 	discoverLocalLlmProviders,
+	isLlamaCppEndpoint,
 	matchRecommendedModelsAgainstProviders,
 	type LocalLlmProviderConfig,
 	LocalLlmError,
+	normalizeLocalLlmEndpointKey,
 	proxyLocalLlmChatCompletions,
 	resolveLocalLlmProviders,
 } from "./local-llm.js";
@@ -79,11 +89,23 @@ import {
 	relayLocalVoiceSpeech,
 } from "./local-hardware.js";
 import { PairingStore } from "./pairing.js";
+import {
+	type BridgeIdentity,
+	loadOrCreateBridgeIdentity,
+} from "./relay-protocol.js";
+import {
+	createDirectChallengeResponse,
+	DirectChallengeError,
+	isValidDirectChallengeNonce,
+} from "./direct-upgrade-probe.js";
 import { SHELL_TOOLS_PROTOCOL_VERSION, MAX_SHELL_TOOL_ARGS_BYTES, MAX_SHELL_TOOL_CHUNK_BYTES, MAX_SHELL_TOOL_RESULT_BYTES, validateShellToolCatalogSnapshot, type ShellToolInvokeRequest, type ShellToolStreamChunk, type ShellToolResultEnvelope, type PairingTokenScope } from "./shell-tools-contract.js";
 import { ShellToolRelayService, ShellToolRelayError } from "./shell-tools-relay.js";
 import {
 	applyCorsPnaHeaders,
 	isLoopbackBindHost,
+	isLoopbackRemoteAddress,
+	normalizeAllowedHost,
+	parseAllowedHostsEnv,
 	rejectDisallowedRequestFields,
 	validateHostHeader,
 	validateModelName,
@@ -478,14 +500,11 @@ function discardRequestBodyInBackground(req: IncomingMessage): void {
 	}
 }
 
-function isLoopbackRemoteAddress(addr: string | undefined): boolean {
-	if (!addr) return false;
-	const normalized = addr.trim().toLowerCase();
-	return (
-		normalized === "127.0.0.1" ||
-		normalized === "::1" ||
-		normalized === "::ffff:127.0.0.1"
-	);
+function toLoopbackProbeHost(host: string): string {
+	const trimmed = host.trim();
+	if (!trimmed || trimmed === "0.0.0.0") return "127.0.0.1";
+	if (trimmed === "::" || trimmed === "[::]" || trimmed === "::1" || trimmed === "[::1]") return "[::1]";
+	return trimmed.includes(":") && !trimmed.startsWith("[") ? `[${trimmed}]` : trimmed;
 }
 
 /**
@@ -535,8 +554,13 @@ function asTrimmedString(value: unknown, max = 500): string | null {
 export interface BridgeServerOptions extends ExecutionManagerOptions {
 	opfsSyncStore?: OpfsSyncStore;
 	opfsSyncWorkspaces?: Array<{ workspaceId: string; rootDir: string; displayName?: string }>;
-	opfsMasterLease?: () => { masterEpoch: number; assertActiveMasterLease(): void } | null;
+	opfsMasterLease?: () => { masterEpoch: number; role?: string; assertActiveMasterLease(): void } | null;
 	opfsAccountScoped?: boolean;
+	masterStateStore?: MasterStateStore;
+	masterAttachmentsStore?: MasterAttachmentsStore;
+	masterAttachmentsQuotaBytes?: number;
+	bridgeId?: string;
+	identity?: BridgeIdentity;
 	controlToken?: string;
 	controlApiOptions?: ControlApiOptions;
 	initialSelectedModel?: string;
@@ -544,6 +568,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	host?: string;
 	port?: number;
 	allowNonLoopbackBind?: boolean;
+	allowedHosts?: string[];
 	stateDir: string;
 	workspaceDir?: string;
 	/** `"explicit"` when `--workspace-allow` was given, `"default"` for Documents/Naia. */
@@ -584,6 +609,7 @@ export interface RuntimeConfigSnapshot {
 	localVoiceBaseUrl?: string;
 	allowLanVoice?: boolean;
 	allowLanOpenAi?: boolean;
+	allowedHosts?: readonly string[];
 	localLlmProviders?: LocalLlmProviderConfig[];
 }
 
@@ -591,7 +617,10 @@ export interface BridgeServerHandle {
 	server: http.Server;
 	host: string;
 	port: number;
+	identity: BridgeIdentity;
 	pairingStore: PairingStore;
+	masterStateStore: MasterStateStore;
+	masterAttachmentsStore: MasterAttachmentsStore;
 	executionManager: ExecutionManager;
 	adapterRegistry: CliAdapterRegistry;
 	approvalCoordinator: BridgeApprovalCoordinator;
@@ -697,10 +726,37 @@ export async function createBridgeServer(
 	if (options.initialSelectedModel !== undefined && !validateModelName(options.initialSelectedModel)) {
 		throw new Error("Invalid initial selected model");
 	}
+	const env = options.env ?? process.env;
+	const normalizeAllowedHostList = (entries: readonly unknown[], source: string): string[] => {
+		const normalizedList: string[] = [];
+		const seen = new Set<string>();
+		for (const raw of entries) {
+			if (typeof raw !== "string") {
+				throw new Error(`Invalid ${source} entry`);
+			}
+			const normalized = normalizeAllowedHost(raw);
+			if (!normalized) {
+				throw new Error(`Invalid ${source} entry: ${raw}`);
+			}
+			if (!seen.has(normalized)) {
+				seen.add(normalized);
+				normalizedList.push(normalized);
+			}
+		}
+		return normalizedList;
+	};
+	const initialAllowedHosts = normalizeAllowedHostList(
+		[
+			...parseAllowedHostsEnv(env.NAIA_BRIDGE_ALLOWED_HOSTS),
+			...(options.allowedHosts ?? []),
+		],
+		"allowedHosts",
+	);
 	const freezeSnapshot = (config: RuntimeConfigSnapshot): Readonly<RuntimeConfigSnapshot> => {
 		const providers = config.localLlmProviders?.map((provider) => Object.freeze({ ...provider }));
 		if (providers) Object.freeze(providers);
-		return Object.freeze({ ...config, localLlmProviders: providers });
+		const allowedHosts = config.allowedHosts !== undefined ? Object.freeze([...config.allowedHosts]) : undefined;
+		return Object.freeze({ ...config, allowedHosts, localLlmProviders: providers });
 	};
 	let runtimeConfig = freezeSnapshot({
 		selectedModel: options.initialSelectedModel,
@@ -708,11 +764,12 @@ export async function createBridgeServer(
 		localVoiceBaseUrl: options.localVoiceBaseUrl,
 		allowLanVoice: options.allowLanVoice,
 		allowLanOpenAi: options.allowLanOpenAi,
+		...(initialAllowedHosts.length > 0 ? { allowedHosts: initialAllowedHosts } : {}),
 		localLlmProviders: options.localLlmProviders,
 	});
 	const updateRuntimeConfig = (patch: Partial<RuntimeConfigSnapshot>): Readonly<RuntimeConfigSnapshot> => {
 		if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("Invalid runtime config patch");
-		const keys = new Set(["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi", "localLlmProviders"]);
+		const keys = new Set(["selectedModel", "voiceEnabled", "localVoiceBaseUrl", "allowLanVoice", "allowLanOpenAi", "allowedHosts", "localLlmProviders"]);
 		for (const key of Object.keys(patch)) if (!keys.has(key)) throw new Error(`Unknown runtime config key: ${key}`);
 		const next = { ...runtimeConfig, ...patch };
 		if (next.selectedModel !== undefined) {
@@ -731,6 +788,10 @@ export async function createBridgeServer(
 			if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || !url.hostname) throw new Error("Invalid endpoint URL");
 		};
 		if (next.localVoiceBaseUrl !== undefined) validateUrl(next.localVoiceBaseUrl);
+		if (patch.allowedHosts !== undefined) {
+			if (!Array.isArray(patch.allowedHosts)) throw new Error("Invalid allowedHosts");
+			next.allowedHosts = normalizeAllowedHostList(patch.allowedHosts, "allowedHosts");
+		}
 		if (next.localLlmProviders !== undefined) {
 			if (!Array.isArray(next.localLlmProviders)) throw new Error("Invalid local LLM providers");
 			for (const provider of next.localLlmProviders) {
@@ -742,7 +803,6 @@ export async function createBridgeServer(
 		return runtimeConfig;
 	};
 	let bindHost = options.host ?? "127.0.0.1";
-	const env = options.env ?? process.env;
 	const allowNonLoopback =
 		options.allowNonLoopbackBind === true ||
 		env.NAIA_BRIDGE_ALLOW_NON_LOOPBACK_BIND === "1" ||
@@ -771,6 +831,7 @@ export async function createBridgeServer(
 		now: options.now,
 	});
 	const { code: pairingCode } = pairingStore.generateCode();
+	const bridgeIdentity = options.identity ?? (await loadOrCreateBridgeIdentity(options.stateDir));
 
 	const adapterRegistry = options.adapterRegistry ?? new CliAdapterRegistry();
 	const explicitAdaptersConfig = options.adaptersConfigPath?.trim();
@@ -846,11 +907,34 @@ export async function createBridgeServer(
 	const isSyncEnabled = () => syncStore.listWorkspaces().length > 0;
 	const syncCommitter = new OpfsSyncJournalCommitter(syncStore);
 	for (const ws of syncStore.listWorkspaces()) await syncCommitter.recoverWorkspaceTransactions(ws.workspaceId);
-	const syncRoutes = createOpfsSyncRoutes({ store: syncStore, committer: syncCommitter, audit: auditLogger, verify: token => pairingStore.verifyToken(token).valid, accountScoped: options.opfsAccountScoped === true || options.remoteAuthority === true || options.controlApiOptions?.runningConfig?.relayEnabled === true || options.controlApiOptions?.config?.relayEnabled === true, master: options.opfsMasterLease ?? (() => {
+	const accountScoped = options.opfsAccountScoped === true || options.remoteAuthority === true || options.controlApiOptions?.runningConfig?.relayEnabled === true || options.controlApiOptions?.config?.relayEnabled === true;
+	const resolveMasterLease = options.opfsMasterLease ?? (() => {
 		const relay = options.controlApiOptions?.getRelayClient?.();
 		const status = relay?.getMasterLeaseStatus?.();
-		return status && relay?.assertActiveMasterLease ? { masterEpoch: status.masterEpoch, assertActiveMasterLease: () => relay.assertActiveMasterLease!() } : null;
-	}) });
+		return status && relay?.assertActiveMasterLease ? { masterEpoch: status.masterEpoch, role: status.role, assertActiveMasterLease: () => relay.assertActiveMasterLease!() } : null;
+	});
+	const syncRoutes = createOpfsSyncRoutes({ store: syncStore, committer: syncCommitter, audit: auditLogger, verify: token => pairingStore.verifyToken(token).valid, accountScoped, master: resolveMasterLease });
+	const masterStateStore = options.masterStateStore ?? new MasterStateStore({ stateDir: options.stateDir, now: options.now });
+	const masterStateRoutes = createMasterStateRoutes({
+		store: masterStateStore,
+		pairingStore,
+		audit: auditLogger,
+		getBridgeId: () => options.bridgeId ?? options.controlApiOptions?.getRelayClient?.()?.bridgeId ?? "local",
+		accountScoped,
+		master: resolveMasterLease,
+	});
+	const masterAttachmentsStore = options.masterAttachmentsStore ?? new MasterAttachmentsStore({
+		stateDir: options.stateDir,
+		quotaBytes: options.masterAttachmentsQuotaBytes,
+		now: options.now,
+	});
+	const masterAttachmentsRoutes = createMasterAttachmentsRoutes({
+		store: masterAttachmentsStore,
+		pairingStore,
+		audit: auditLogger,
+		accountScoped,
+		master: resolveMasterLease,
+	});
 
 	const executionManager = new ExecutionManager({
 		getDefaultModel: () => runtimeConfig.selectedModel,
@@ -909,7 +993,7 @@ export async function createBridgeServer(
 				commit: () => {
 					const old = server; server = replacement; bindHost = host;
 					const address = replacement.address(); if (address && typeof address === "object") actualPort = address.port;
-					const loopback = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+					const loopback = toLoopbackProbeHost(host);
 					executionManager.setLoopbackBaseUrl(`http://${loopback}:${actualPort}`);
 					old.close(); old.closeIdleConnections?.();
 				},
@@ -949,7 +1033,7 @@ export async function createBridgeServer(
 		const reqId = crypto.randomUUID();
 		res.setHeader("X-Request-Id", reqId);
 		if (controlApi && (req.method === "GET" || req.method === "HEAD") && req.url === "/favicon.ico") {
-			if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) {
+			if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) {
 				sendJson(res, 403, { error: "loopback_only" });
 				return;
 			}
@@ -971,7 +1055,7 @@ export async function createBridgeServer(
 		}
 
 		// [H1] Strict Host header check (DNS rebinding defense)
-		if (!validateHostHeader(req.headers.host, bindHost, actualPort)) {
+		if (!validateHostHeader(req.headers.host, bindHost, actualPort, runtimeConfig.allowedHosts ?? [])) {
 			sendJson(res, 403, { error: "forbidden_host", message: "Invalid Host header" });
 			return;
 		}
@@ -1037,6 +1121,8 @@ export async function createBridgeServer(
 				ok: true,
 				version: BRIDGE_VERSION,
 				shellToolsProtocol: SHELL_TOOLS_PROTOCOL_VERSION,
+				stateProtocolVersion: BRIDGE_STATE_PROTOCOL_VERSION,
+				stateSchemaVersion: BRIDGE_STATE_SCHEMA_VERSION,
 				adapters: adapters.map((a) => ({ id: a.id, available: a.available })),
 				pairedCount: pairingStore.pairedCount(),
 				requiresPairing: pairingStore.pairedCount() === 0,
@@ -1063,7 +1149,17 @@ export async function createBridgeServer(
 			}
 			const code = typeof body.code === "string" ? body.code : "";
 			const clientIp = req.socket.remoteAddress ?? "unknown";
-			const result = await pairingStore.exchangeCode(code, clientIp);
+			const deviceName = typeof body.deviceName === "string" ? body.deviceName : undefined;
+			const platform =
+				body.platform === "pc" || body.platform === "mobile" || body.platform === "web"
+					? body.platform
+					: undefined;
+			const result = await pairingStore.exchangeCode(
+				code,
+				clientIp,
+				undefined,
+				deviceName || platform ? { deviceName, platform } : undefined,
+			);
 			if (!result.ok) {
 				await auditLogger.record({
 					event: "pair_exchange_failed",
@@ -1291,13 +1387,82 @@ export async function createBridgeServer(
 		// All remaining endpoints require Authorization: Bearer [H1, H2, H3]
 		const bearer = extractBearerToken(req);
 		const verifiedToken = bearer ? pairingStore.verifyToken(bearer) : { valid: false };
+		const isMasterStateRoute = pathname === "/v1/master-state" || pathname.startsWith("/v1/master-state/");
+		const isAttachmentsRoute = pathname === "/v1/attachments" || pathname.startsWith("/v1/attachments/");
+		const isDirectChallengeRoute = pathname === "/v1/direct/challenge";
 		if (!bearer || !verifiedToken.valid) {
+			if ((isMasterStateRoute || isAttachmentsRoute || isDirectChallengeRoute) && bearer && pairingStore.isRevokedToken(bearer)) {
+				sendJson(res, 403, { error: "device_revoked", message: "Device token has been revoked" });
+				return;
+			}
 			sendJson(res, 401, { error: "unauthorized", message: "Valid Bearer token required" });
 			return;
 		}
 		const tokenId = verifiedToken.tokenId ?? "paired";
 		const tokenScopes = verifiedToken.scopes ?? [];
+		if (method === "POST" && isDirectChallengeRoute) {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req, 4096);
+			} catch (err) {
+				if (err instanceof Error && err.message === "payload_too_large") {
+					if (!res.headersSent) {
+						sendJson(res, 413, { error: "payload_too_large", message: "Payload too large" });
+					}
+					return;
+				}
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const unknownFields = Object.keys(body).filter((key) => key !== "nonce");
+			if (unknownFields.length > 0) {
+				sendJson(res, 400, {
+					error: "invalid_request",
+					message: `Unknown field(s): ${unknownFields.join(", ")}`,
+				});
+				return;
+			}
+			let nonce: string;
+			if (body.nonce !== undefined) {
+				if (!isValidDirectChallengeNonce(body.nonce)) {
+					sendJson(res, 400, {
+						error: "invalid_nonce",
+						message: "nonce must be 32..128 hexadecimal characters",
+					});
+					return;
+				}
+				nonce = body.nonce;
+			} else {
+				nonce = crypto.randomBytes(32).toString("hex");
+			}
+			const ts = options.now ? options.now() : Date.now();
+			const masterEpoch = resolveMasterLease()?.masterEpoch ?? 0;
+			try {
+				const challenge = createDirectChallengeResponse({
+					identity: bridgeIdentity,
+					nonce,
+					ts,
+					masterEpoch,
+				});
+				recordAudit({
+					event: "direct_challenge",
+					method,
+					path: pathname,
+					status: 200,
+					requestId: reqId,
+					detail: { tokenId, bridgeId: challenge.bridgeId, masterEpoch: challenge.masterEpoch },
+				});
+				sendJson(res, 200, challenge);
+			} catch (err) {
+				const code = err instanceof DirectChallengeError ? err.code : "invalid_request";
+				const message = err instanceof Error ? err.message : "Failed to sign direct challenge";
+				sendJson(res, 400, { error: code, message });
+			}
+			return;
+		}
 		if (pathname === "/v1/sync" || pathname.startsWith("/v1/sync/")) { await syncRoutes(req, res, url, { tokenId, scopes: tokenScopes, bearer }); return; }
+		if (isMasterStateRoute) { await masterStateRoutes(req, res, url, { tokenId, scopes: tokenScopes, bearer }); return; }
+		if (isAttachmentsRoute) { await masterAttachmentsRoutes(req, res, url, { tokenId, scopes: tokenScopes, bearer }); return; }
 		const requireScope = (scope: PairingTokenScope): boolean => { if (tokenScopes.includes(scope)) return true; sendJson(res, 403, { error: "forbidden_scope", message: `Missing ${scope} scope` }); return false; };
 		if (method === "POST" && pathname === "/v1/shell-tools/catalog") {
 			if (!requireScope("shell_tools:register")) { auditShellError("shell_tool_catalog_refresh", new ShellToolRelayError(403, "forbidden_scope")); return; }
@@ -3969,11 +4134,32 @@ export async function createBridgeServer(
 			let messages = Array.isArray(body.messages)
 				? (body.messages as Array<{ role: string; content: string }>)
 				: undefined;
+			const managedEndpoint = adapter === "local-openai" ? getManagedEndpoint() : undefined;
 			const endpoint =
 				(typeof body.endpoint === "string" && body.endpoint.trim().length > 0
 					? body.endpoint.trim()
 					: undefined) ??
-				(adapter === "local-openai" ? getManagedEndpoint() : undefined);
+				managedEndpoint;
+			const reasoningEffort =
+				typeof body.reasoning_effort === "string" && body.reasoning_effort.trim().length > 0
+					? body.reasoning_effort.trim()
+					: undefined;
+			const provider =
+				adapter === "local-openai"
+					? typeof body.provider === "string" && body.provider.trim().length > 0
+						? body.provider.trim()
+						: endpoint !== undefined &&
+								((managedEndpoint !== undefined &&
+									normalizeLocalLlmEndpointKey(endpoint) ===
+										normalizeLocalLlmEndpointKey(managedEndpoint)) ||
+									isLlamaCppEndpoint(
+										endpoint,
+										options.env,
+										resolveProvidersWithManaged(runtimeConfig.localLlmProviders),
+									))
+							? "llama.cpp"
+							: undefined
+					: undefined;
 			const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
 			if (sessionId !== undefined && !validateSessionId(sessionId)) {
 				sendJson(res, 400, { error: "invalid_session_id", message: "Invalid sessionId format" });
@@ -4110,7 +4296,21 @@ export async function createBridgeServer(
 			let chatErrorCode: string | null = null;
 			try {
 				await executionManager.runChatTurn(
-					{ requestId, adapter, prompt, messages, model, target, endpoint, cwd, sessionId, autoApprove, hasShellTools: body.shellTools !== undefined },
+					{
+						requestId,
+						adapter,
+						prompt,
+						messages,
+						model,
+						target,
+						endpoint,
+						provider,
+						reasoning_effort: reasoningEffort,
+						cwd,
+						sessionId,
+						autoApprove,
+						hasShellTools: body.shellTools !== undefined,
+					},
 					{
 						onStatus: (stage, summary, detail) =>
 							writeSseEvent(res, "status", { requestId, stage, summary, detail }),
@@ -4201,7 +4401,7 @@ export async function createBridgeServer(
 	});
 
 	// Claude permission-prompt bridge: the helper reaches the bridge over loopback.
-	const loopbackHost = bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost;
+	const loopbackHost = toLoopbackProbeHost(bindHost);
 	executionManager.setLoopbackBaseUrl(`http://${loopbackHost}:${actualPort}`);
 
 	let draining: Promise<{ forcedAbort: boolean }> | undefined;
@@ -4262,7 +4462,10 @@ export async function createBridgeServer(
 		get server() { return server; },
 		get host() { return bindHost; },
 		get port() { return actualPort; },
+		identity: bridgeIdentity,
 		pairingStore,
+		masterStateStore,
+		masterAttachmentsStore,
 		executionManager,
 		adapterRegistry,
 		approvalCoordinator,

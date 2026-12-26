@@ -1,0 +1,22 @@
+:root {
+	--ui-hit: 44px;
+	--ui-control-height: 48px;
+	--ui-large-field-height: 56px;
+	--ui-tab-height: 52px;
+	--ui-body-type: calc(16px * var(--ui-font-scale, 1));
+	--ui-control-type: calc(17px * var(--ui-font-scale, 1));
+	--ui-tab-type: calc(18px * var(--ui-font-scale, 1));
+	--ui-switch-width: 48px;
+	--ui-switch-height: 28px;
+	--ui-field-radius: 14px;
+	/* Decorative tiles only. Text and selected states follow the active theme. */
+	--icon-ink: #fff;
+	--icon-ocean: linear-gradient(155deg, #4286e6, #224fc1);
+	--icon-cyan: linear-gradient(155deg, #0b96b6, #086492);
+	--icon-mint: linear-gradient(155deg, #0d9b84, #07645f);
+	--icon-violet: linear-gradient(155deg, #9673eb, #5734be);
+	--icon-rose: linear-gradient(155deg, #d95392, #ac2d66);
+	--icon-coral: linear-gradient(155deg, #e95d57, #ba3240);
+	--icon-amber: linear-gradient(155deg, #ce811b, #a24c0d);
+	--icon-slate: linear-gradient(155deg, #77899e, #45566e);
+}

@@ -2492,6 +2492,25 @@ Test Coverage Map (P02) — `UC-CHARCARD-ROLEPLAY`
 |---|---|---|---|
 | UC-CHARCARD-ROLEPLAY | `packages/shell/src/apps/charcard/__tests__/card-parser.test.ts`, `packages/shell/src/apps/charcard/__tests__/prompt-builder.test.ts`, `packages/shell/src/apps/charcard/__tests__/CharCardApp.test.tsx`, `packages/shell/src/apps/generic-installed/__tests__/GenericInstalledApp.context.test.tsx` | `packages/shell/e2e/charcard-app.spec.ts` | 기본(예시 4종 PNG/JSON 카드 목록)·진행/성공(보관함 준비 전 대기·합침, 대화 시작·연기 끝내기·앱 전환 시 연기 해제·PNG/JSON/CHARX 카드 불러오기·확인 후 지우기 및 다음 카드 초점 이동)·오류(잘못된 파일·CRC/폭탄 거부·그림 크기 초과 또는 크기 미확인 시 카드 저장과 경고·저장 실패 재시도)·키보드/ARIA(`role="alertdialog"`, Esc)·좁은 폭(390px 가로 넘침 없음) |
 
+### 2026-12-19 SP-K 기본 캐릭터 카드 앱과 설정·역할놀이 분리 (AX 나이아 디자인개편, `minho-astra-character-1219`)
+
+| Scenario | User-observable outcome | Coverage |
+|---|---|---|
+| **UC-CHARCARD-SPK** | 사용자는 '평소 성격과 말투'(설정, 저장된 평소값)와 '캐릭터 카드'(역할놀이), '아바타'(인물 `.nva`·목소리·모션), '배경화면'(장면만), '화면 테마'(UI 색), '캐릭터 테마'(인물·배경·목소리 묶음 `.naia`)가 바꾸는 범위를 앱과 설정의 안내 문구로 구분한다. 캐릭터 카드 앱(`land.naia.charcard`)은 작은 머리말(제목·보관 안내·가져오기/만들기 도구모음)과 보관함 목록을 먼저 보이고, 도움말·작품 탐색·용어 풀이는 접힌 부가 정보로 둔다. 예시·저장 카드를 고르고 미리보기(첫 인사·설명·성격·상황·로어북 수)와 시작 전에 모델에 전달되는 범위(포함 항목·잘림 여부)를 확인한 뒤 '역할놀이 시작' 한 가지 주요 동작으로 대화를 시작하고, '역할놀이 끝내기'로 평소 대화에 돌아간다. 폰에서는 목록→상세/돌아가기 흐름으로 한 번에 하나씩 보고 가로 넘침 없이 조작하며, 모든 조작점은 44CSSpx·이름 있는 초점을 둔다. '아바타 바꾸기'·'캐릭터 테마 가져오기'는 카드가 없어도 보이며 실제 관리 화면의 가져오기 동작에 초점을 맞추고 같은 카드로 돌아온다. 설정 › 페르소나는 '평소 성격과 말투' 폼을 유지하고, 위에 현재 역할 상태와 '캐릭터 카드 열기' 바로가기를 두어 기존 저장 카드 보기와 카드 편집 기능을 잃지 않는다. `.naia` ZIP 가져오기는 목록 추가와 적용을 분리해 포함 항목(인물·배경·목소리·동봉 카드)을 미리 보여 주고 명시적 확인 뒤에만 적용하며, 취소·손상·저장 실패 때는 활성 설정을 바꾸지 않고 동봉 카드는 역할 자동 시작 없이 보관만 한다. 포털 '아바타 & 테마'는 작품 둘러보기·만들기로만 이어지고 방문·다운로드만으로 개인 설정이 바뀌지 않는다. `.nva`·`.naia`를 표준 카드 파일로 표기하지 않고, iframe에서 온 검증되지 않은 데이터는 받지 않으며, 호스트 없는 단독 실행에서는 죽은 연결 단추를 보이지 않는다. 역할은 화면 이동·홈 복귀와 별개로 하나만 유지하고, 명시적 끝내기·삭제·세션 초기화 때만 풀며, 평소값은 보존 키로 되돌린다. | `packages/shell/src/apps/charcard/__tests__/CharCardApp.test.tsx`, `packages/shell/src/apps/charcard/__tests__/charcard-spk-distinction.test.tsx`, `packages/shell/src/apps/charcard/__tests__/charcard-spk-mobile.test.tsx`, `packages/shell/src/components/__tests__/SettingsTab.test.tsx (SP-K block)`, `packages/shell/src/components/__tests__/SettingsTab.spk-language.test.tsx`, `packages/shell/src/components/__tests__/CharacterThemeSettings.modes.test.tsx`, `packages/shell/src/components/__tests__/CharacterThemeSettings.naia-zip-apply.test.tsx`, `packages/shell/src/apps/__tests__/installed-app-open-settings-tab.test.ts`, `packages/shell/src/stores/__tests__/app-charcard-role.test.ts`, `packages/shell/src/lib/__tests__/effective-persona.test.ts`, `packages/shell/src/apps/generic-installed/__tests__/GenericInstalledApp.context.test.tsx` |
+
+Test Coverage Map (P02) — `UC-CHARCARD-SPK`
+
+- 캐릭터 테마에 기본 배경과 다른 장면이 있으면 선택된 배경과 동봉 인물의 대기 장면을 미리 본다. 장면이 없거나 읽히지 않으면 임의의 작품을 대신 보여 주지 않는다. 취소·변경·닫기 때 임시 미디어 주소가 해제되는지 ThemePreviewArtwork에서 확인한다.
+
+- 카드 앱에서 역할놀이를 시작하고 보관함을 닫는다. 대화에서 현재 역할과 끝내기 단추를 확인한다. 보관함을 다시 열어 같은 역할이 표시되는지 확인한다. 대화에서 끝낸 뒤에는 다시 열어도 역할이 남지 않는다.
+- 처음 받은 캐릭터 테마를 확인하고 한 번은 취소한다. 다시 열어 적용하면 동봉된 인물과 배경만 바뀌고 화면 테마와 평소 말투, 동봉되지 않은 목소리는 그대로 남는다. 보관함에 들어온 카드의 역할은 시작하지 않는다. 일시적인 실패 후 재시도해도 같은 테마가 늘어나지 않는다.
+- 검증 경로는 아래 표와 SettingsTab.spk-language, CharacterThemeSettings.naia-zip-apply, AppMainContent.web-home-no-block, installed-app-open-settings-tab, web-settings-assets 단위 시험이다.
+
+
+| UC | 단위·계약 | 실 UI Playwright | 비고 |
+|---|---|---|---|
+| UC-CHARCARD-SPK | `packages/shell/src/apps/charcard/__tests__/CharCardApp.test.tsx`, `packages/shell/src/apps/charcard/__tests__/charcard-spk-distinction.test.tsx`, `packages/shell/src/apps/charcard/__tests__/charcard-spk-mobile.test.tsx`, `packages/shell/src/components/__tests__/SettingsTab.test.tsx (SP-K block)`, `packages/shell/src/components/__tests__/SettingsTab.spk-language.test.tsx`, `packages/shell/src/apps/__tests__/installed-app-open-settings-tab.test.ts`, `packages/shell/src/stores/__tests__/app-charcard-role.test.ts`, `packages/shell/src/lib/__tests__/effective-persona.test.ts` | `dev:web` 실 브라우저 확인(1366×840·820×1180·390×844, 라이트·다크, 가로 넘침·가림 검사) | 기본(작은 머리말·보관함 우선·접힌 도움말·카드 선택·미리보기·모델 전달 범위 공개)·진행/성공(역할놀이 시작·끝내기·아바타/테마 가져오기 초점 연결과 카드 복귀·설정 바로가기·`.naia` ZIP 확인 후 적용)·오류(취소·손상·지원 불가·저장 실패 시 기존 설정 유지·동봉 카드 자동 시작 없음)·키보드/ARIA(명명 단추·포커스 이동·44CSSpx 터치·목록↔상세)·좁은 폭(390px 가로 넘침·가림 없음) |
+
 ## UC-NVA-ACTION-HOTKEYS-20261025 — 채팅 입력 근처에서 NVA 동작 실행
 
 사용자는 활성 NVA 동작을 채팅 입력창 근처의 단추나 Alt+1~Alt+9로 실행한다. 단축키는 목록의 순서와 현재 아바타 동작 수에 맞춰 동작하며, 입력창에 포커스가 있어도 입력 문자를 소비한다. AI는 동작의 뜻과 대화 분위기가 맞을 때만 `[[gesture:key]]`를 응답 앞에 한 번 내보낸다. Shell은 반복을 제한하고, 음성이 켜진 응답의 AI 동작은 응답 말하기가 모두 끝난 뒤 재생한다. 이 시나리오는 UC-NVA-CAMERA-GESTURE-1022의 확대·이동·저장 및 NVA 재생 계약을 보존하면서 입력 위치·단축키·AI 사용 시점을 구체화한다.
@@ -3337,6 +3356,34 @@ Verification: `packages/shell/e2e/web-runtime-boot.spec.ts` exercises a clean we
 | 데스크톱 | 웹 전용 요소가 없을 때 음악 → 설정 순서 유지 | `AppBar.test.tsx` 기존 시험 |
 | 좁은 세로 화면 | 390×844에서는 ☰ 메뉴의 음악 다음에 설정이 표시됨. Tab으로 음악에서 설정으로 이동해 Enter로 열거나 설정을 클릭해 열 수 있음 | `e2e/web-gpu-a-ui.spec.ts` R8 (390) |
 
+## UC-WEB-HOME-1219 — SP-H 홈 첫 화면 가림 복구와 휴대폰 앱 열기
+
+가로 화면에서 홈을 열고 설정으로 이동한다. 음악과 메뉴는 같은 자리에 있고 다른 앱과 개발 도구는 메뉴를 열었을 때 찾을 수 있다. 세로 화면에서는 설정 닫기와 다른 분류로 이동할 수 있어야 한다. P02에서 AppMainContent.web-home-no-block과 AppBar의 화면 전환 및 재생기 유지 시험으로 대조한다.
+
+사용자는 대화 초안을 쓴 뒤 앱을 검색하여 고정하거나 해제한다. 선택한 앱이 움직여도 검색어와 키보드 초점이 남는다. 앱 서랍을 닫으면 홈이 즉시 바뀐다. 고정을 전부 해제한 상태에서 새로고침해도 빈 홈을 유지한다. 앱 서랍에서 설정 하나를 고정하면 다시 표시된다. 설정에 들어가 밝은 화면을 고른 뒤 돌아오면 대화 초안과 기존 음악 재생기가 유지된다. 휴대폰에서는 상단 메뉴에 가리지 않고 설정의 일반 탭을 누를 수 있다.
+
+
+웹판 사용자가 깨끗한 첫 실행에서 상단 막대·채팅·홈 타일을 바로 누른다. 가림막 없이 시작 안내(도움말) 단추 하나에 1회성 표시가 있고, 안내 안에서 기존 설명과 네 가지 빠른 시작(페이지 만들기·작업공간·캐릭터·브리지)을 고른다. 휴대폰 세로 화면에서는 햄버거 메뉴 옆 "앱" 단추로 같은 앱 서랍을 열어 고정 앱을 먼저 보고 나머지를 검색한다. `ax-dashboard`·`ieumoffice`·`blackjack`·`nts-edu-helper`는 새 추천에 올리지 않으며 기존 설치·고정·활성 경로는 그대로 둔다.
+
+| 상태 | 사용자 기대 |
+|---|---|
+| 기본 | 첫 실행에 전면 가림막이 없고, 상단 막대·채팅 입력·홈 타일·도움말 단추를 중간 클릭 없이 바로 누른다. 도움말 단추에는 미확인 표시가 있다. |
+| 빈 목록 | 고정이 하나도 없으면 빈 안내가 보이고 모든 앱 서랍에서 다시 고른다. 검색 결과가 없으면 지우기·스토어 안내가 보인다. |
+| 진행 | 도움말 대화상자 안에서 빠른 시작 네 가지가 보이고, 서랍에서는 검색어 입력에 따라 목록이 좁혀진다. |
+| 성공 | 빠른 시작을 누르면 해당 동작(프롬프트 채우기·작업공간·캐릭터·브리지 설정)이 실행되고 표시가 사라진다. 앱을 열어도 표시가 저장된다. 휴대폰 "앱" 단추는 같은 서랍을 열고 고정 앱이 먼저 보인다. |
+| 오류 | 저장이 막힌 환경에서도 이번 세션은 닫힌 채 유지된다. 서랍을 닫으면 호출 자리로 초점이 돌아오고, 설정에서 돌아오면 홈으로 복귀한다. |
+| 좁은 폭 | 390×844에서 메뉴와 "앱" 단추가 겹치지 않고 둘 다 44px 이상이다. 긴 앱 이름은 말줄임으로 맞추고 시계·날짜 균형을 유지한다. 축소 모션에서는 전환을 끈다. |
+
+Test Coverage Map (P02)
+
+| UC 상태·행동 | Vitest·계약 시험 | 실 UI |
+|---|---|---|
+| 첫 실행 무차단·도움말 표시·빠른 시작 동작·영속 | `AppMainContent.web-home-no-block.test.tsx`, `WebStarterCards.wave2.test.tsx` | 실 Chromium 1366·820 첫 실행 클릭 가능·가림막 없음 |
+| 도움말 단일 호스트·ESC·초점 복귀·인증 노출 없음 | `WebHome.test.tsx` 도움말 시험, `WebWelcomeGuide.test.tsx` | 실 Chromium 도움말 열기·닫기·복귀 |
+| 모바일 "앱" 실행기·같은 서랍·고정 우선·검색 | `WebHome.test.tsx` 서랍 시험 | 실 Chromium 390 실행기·서랍·설정 복귀 |
+| 제외 앱(`ax-dashboard` 등) 미노출·기존 경로 유지 | `web-home-pins.test.ts`, `WebHome.test.tsx` 제외 시험 | 실 Chromium 홈·서랍 목록 대조 |
+| 긴 이름·시계 균형·44px·메뉴 겹침·축소 모션 | `AppMainContent.web-home-no-block.test.tsx` | 실 Chromium 3폭 배치·충돌 확인 |
+
 ## UC-WEB-A-R1. 웹판 두뇌 공급자 목록에 브라우저에서 되는 것만 보이기
 
 웹판 사용자가 설정의 두뇌 탭에서 공급자를 고릅니다. 목록에는 브라우저에서 동작하는 나이아 서버(nextain)와 내 기기 WebGPU(webllm)만 보입니다. 작은 모델에 데스크톱 공급자가 저장돼 있으면 웹 선택기는 [메인 모델 사용]을 표시하고 지원하는 선택지만 제공합니다. 저장돼 있던 값은 웹에서 새로 선택할 때까지 보존합니다. 데스크톱 앱 목록은 그대로입니다.
@@ -4137,6 +4184,7 @@ Test Coverage Map (P02)
 | UC-WEB-CHAT-START | 첫 메시지 보내기 소개 단추 | `ChatArea.test.tsx`, `i18n-user-facing.test.ts`, `NvaGestureActions.test.tsx` |
 | UC-WEB-CREDIT-CONTEXT | 무료 크레딧 차감 확인 | `web-stage1-features.test.tsx`, `ChatArea.test.tsx`, `credits.test.ts` |
 | UC-WEB-CREDIT-FORMAT | 잔액 요금 짧게 읽기 | `credits.test.ts`, `WebCreditChip.test.tsx`, `e2e/web-credits-r42.spec.ts`, `e2e/web-credit-chip-usage.spec.ts` |
+| UC-WEB-HOME-1219 | 대화와 고정 앱, 앱 열기와 복귀, 모바일·테마, 첫 화면 무차단·도움말 빠른 시작·모바일 앱 실행기 | `WebHome.test.tsx`: 홈 타일 열기·서랍·고정·초점·추적 id·제외 앱, `web-home-pins.test.ts`: 기본 고정·제외·저장, `AppMainContent.web-home-no-block.test.tsx`: 첫 실행 무차단·44px·겹침, `WebStarterCards.wave2.test.tsx`: 스타터 동작·영속 |
 | UC-WEB-HOSTED-APPS | 내장 미니앱 4개 실행 | `e2e/web-hosted-apps-r35.spec.ts`, `e2e/web-app-store-catalog.spec.ts`, `scripts/__tests__/web-hosted-apps.test.ts` |
 | UC-WEB-KIOSK-ADK-LOCAL | 시연판 투명성 내 PC 답변 | `kiosk-demo.test.ts`, `web-workspace-path.test.tsx`, `ChatArea.test.tsx` |
 | UC-WEB-KIOSK-APP-STORE | 시연판 앱스토어 안내 개폐 | `AppMainContent.kiosk-store.test.tsx` |
@@ -4196,68 +4244,148 @@ Test Coverage Map (P02)
 | 쓰기 오류·재시도 | `ax-dashboard.test.tsx`에서 쓰기 실패 후 미저장 상태와 재저장을 확인한다. |
 | 좁은 폭·키보드 | `ax-hangul-documents.spec.ts`에서 편집기와 저장 버튼 배치, 키보드 저장을 확인한다. |
 
-## UC-BRIDGE-V2-CONSOLE-20261220 — naia-bridge v2 VRAM 기반 로컬 모델 추천 · 설정 저장 · TTY 마법사/라이브 콘솔 · 2단계 안전 종료
+## 12월 19일 오전 화면 대조
 
-사용자는 하드웨어의 총 VRAM에 맞춰 로컬 모델을 추천받고 설치 여부를 확인한다. GPU 정보가 없거나 작은 환경은 `8gb_fallback`, 12–16 GB는 `12_16gb`, 24 GB 이상은 `24gb_plus`를 사용한다. 12–16 GB의 Qwen4-35B-A3B는 `IQ3_XXS` 저비트 양자화와 n-gram 테이블의 시스템 RAM/SSD mmap 오프로드, 16–32 GB 시스템 RAM 및 모델 태그·크기 확인을 안내한다. 24 GB 이상은 설계 카탈로그의 Apache-2.0 Muse Glimmer 30B를 추천한다. 자유 VRAM이 실제 0인 경우와 보고되지 않은 경우는 `memoryFreeReported`로 구분하며, 부족 시 등급을 유지하고 경고한다. Ollama 설치 상태 조회는 선택적으로 수행하고 기존 `GET /v1/hardware` 호출은 호환된다.
+### UC-WEB-COMPANION-1219
 
-비밀이 아닌 설정은 원자적으로 저장하며 파일 권한은 `0o600`이다. 기존 비대화형 실행은 주변 설정 파일을 자동으로 읽지 않으며 명시적 `--config`는 예외다. `setup`, `--interactive`, `--no-interactive`, `--config`, 인자 없는 TTY 실행과 비-TTY를 구분한다. 사용자는 5단계 설정 마법사에서 설정을 선택하고 `ollama pull` 명령을 미리 본 뒤 확인한 경우에만 `shell: false`로 실행한다. 라이브 콘솔에서는 `[s][m][c][r][v][p][h][q]`로 상태와 설정을 조작한다. `selectedModel` 변경은 로컬 LLM 프록시와 채팅 실행 두 경로에 반영된다. 종료 시 `drainAndClose()`는 새 요청을 재시도 가능한 상태로 거부하고 진행 중인 작업에 유예 시간을 준 뒤 남은 작업과 자원을 정리한다.
+메시지를 작성하다가 더보기를 열어 대화창 크기를 바꾸고 원래 크기로 돌린다. 설정에서 아바타를 숨기고, 같은 위치에서 다시 보이게 한다. 구도를 바꾸고 초기화한다. 말하기를 켜거나 끈 뒤 다시 돌아와도 초안은 남아야 한다. 기기와 제공자에 따른 기존 제한, 키오스크와 설치판의 전용 기능을 보존한다.
 
-Test Coverage Map (P02; `packages/naia-bridge/` 기준, 미구현 시험은 계획)
+영상 아바타에는 이동과 크기 조절을 제공한다. 회전은 3D 아바타에서만 보인다. 키오스크에서는 기존 아바타 조작 창을 열 수 있다.
 
-| 상태 | 확인 내용 | 시험 |
+### UC-WEB-SETTINGS-REDESIGN-1219
+
+설정에서 분류를 바꾸고 현재 위치를 확인한다. 아바타에서 영상 인물 파일을 관리하고 캐릭터 테마를 가져온다. 동봉 파일과 기본 배경을 확인한 뒤 한 번은 취소하고, 다시 열어 적용한다. 파일이 빠져 있으면 기존 항목을 유지한다. 카드로 돌아가도 동봉된 캐릭터가 자동으로 연기를 시작하지 않는다.
+
+### UC-SOUND-1219
+
+홈에서 음악을 열어 ‘Y뮤직’과 ‘내 음악’을 오가며 검색과 기기 파일 선택을 구분한다. 재생목록을 보고 음악을 닫는다. 앱 목록에 고정한 ‘아바타 & 테마’를 열거나 캐릭터 카드에서 작품 찾기와 만들기로 이동한다. 사용자에게 보이는 이름이 바뀌어도 이전 고정 항목, 권한과 목적지는 유지한다.
+
+### Test Coverage Map (P02)
+
+| 시나리오 | 처음·진행·완료·오류·복귀 | 자동화와 브라우저 확인 |
 |---|---|---|
-| 기본·빈 목록 | GPU 부재 폴백, 빈 모델 목록, 추천 등급과 미보고 VRAM 구분 | `test/model-recommendations.test.ts`, `test/local-hardware.test.ts` |
-| 진행 | pull 미리보기와 사용자 확인, 진행 중 요청 드레인 | `test/interactive-cli.test.ts` (계획), `test/relay-drain.test.ts` |
-| 성공 | 설정 저장·복원, 두 추론 경로의 모델 변경 및 정상 종료 | `test/config.test.ts`, `test/hot-reload-shutdown.test.ts` |
-| 오류 | 잘못된 설정·모델, pull 실패, 드레인 유예 시간 초과와 재시도 가능 응답 | `test/config.test.ts`, `test/interactive-cli.test.ts` (계획), `test/relay-drain.test.ts`, `test/hot-reload-shutdown.test.ts` |
-| 좁은 폭/비-TTY | 좁은 터미널의 안내·조작과 TTY/플래그 판별, 주변 설정 격리 | `test/interactive-cli.test.ts` (계획), `test/cli-args.test.ts` (TTY 판별 추가 계획), `test/config.test.ts` |
+| UC-WEB-COMPANION-1219 | 더보기와 Escape, 대화창 크기, 상태 반전·복구, 인물 숨김, 동의 없는 발화, 키오스크·웹 차이 | AppMainContent.companion, ChatArea.companion, ChatHeaderOverflow, AvatarCompanionControls, 실제 대화와 설정 왕복 |
+| UC-WEB-SETTINGS-REDESIGN-1219 | 기본·선택·빈 보관함, 파일 거부, 미리보기·취소·저장·복귀 | SettingsRedesign1219, CharacterThemePreview1219, ThemePreviewArtwork, CharacterThemeSettings.naia-zip-apply, SettingsTab.nva-open-url, 실제 .naia 묶음 |
+| UC-SOUND-1219 | 첫 열기·선택 표시, 빈 목록과 가져오기, 메뉴 이름·고정 항목, 비로그인 제작 관문 | BgmSourceSwitch.sound-1219, BgmPlayer, charcard-avatar-theme-1219, StudioApp, studio-registration, 실제 음악 출처와 앱 서랍 |
 
-## UC-BRIDGE-V2-CONTROL-PLANE-20261220 — naia-bridge v2 데몬 · OS 자동 시작 · `/v1/control/*` · `/ui` 4탭 대시보드 · 마스터 리스 펜싱 · OPFS `<= 10 GiB` 델타 동기화
+공통 대조 폭은 390·820·1366px다. PC에서는 키보드로, 터치 화면에서는 실제 누를 수 있는 위치에서 확인한다. 로컬 검증과 개발 서버 로그인 검증은 구분한다.
 
-사용자는 단일 데몬을 실행하고 OS별 고정 락으로 중복 실행을 방지한다(P1). 서비스 모드는 stdin EOF로 종료하지 않고 `SIGHUP`을 무시하며, Linux `systemd --user`, macOS `launchd`, Windows `schtasks` 자동 시작을 지원한다(P3). 루프백 전용 `/v1/control/*` 17개 경로는 일회용 `#bootstrap`으로 쿠키를 발급하고 CSRF 및 `ETag` 동시성 검사를 적용하며 확장 레지스트리와 비밀 마스킹을 제공한다(P2).
+## UC-WEB-PRESENTATION-1219 설정 구조와 홈
 
-사용자는 오프라인 무빌드 `/ui`에서 포털 `3b77ef63a`의 정확한 디자인 토큰을 따르는 `개요 / 모델·음성 / 기기·동기화 / 설정·로그` 네 탭으로 상태와 설정을 확인한다. 페어링 QR은 페어링 중에만 표시한다(P4). `shell-tools/v1` 양방향 스킬 릴레이를 이용하고(P5), 계정별 활성 마스터는 하나의 리스로 제한한다(P6). 리스 ACK마다 송신 시각 `sendMonoMs`와 `sendWallMs`에 기준한 두 만료 시각을 무조건 교체해 지연·시계 이동 시 계정 변경을 펜싱한다.
+새 홈에서 우측 상단 앱 서랍을 한 번 눌러 앱을 연다. 시스템 정보와 보조 도구는 서랍의 보조 동작으로 남긴다. 설정의 요약에서 현재 상태를 읽고 계정, 두뇌 또는 음성을 연다. 두뇌·기억·지식을 한 그룹에서 찾고, 음성·청각·시각을 별도 그룹에서 찾는다. 시각은 개발 예정만 안내한다. 화면에서 다크·라이트와 글자 크기, 배경을 바꾼다. 저장·백업에서 데이터를 관리한다. 파일을 가져오기 전 실제 인물의 얼굴과 장면을 본다.
 
-사용자는 작업공간별로 선택적으로 OPFS `<= 10 GiB` 청크 델타 동기화를 켠다(P7). 전송 전에 남은 브라우저 할당량과 예비 공간을 확인해 부족하면 경고하고 중단한다. 읽기/쓰기 락과 백업 증명 저널로 충돌·중단을 복구하며 비밀 파일은 제외한다.
+### Test Coverage Map (P02)
 
-Test Coverage Map (P02; `packages/naia-bridge/` 기준, 모두 계획된 시험)
-
-| 상태 | 확인 내용 | 시험 |
+| 시나리오 | 전환 | 검사 |
 |---|---|---|
-| 기본·빈 목록 | 단일 데몬, 미인증 화면, 빈 기기·모델 목록과 페어링 전 QR 숨김 | `test/daemon.test.ts`, `test/control-api.test.ts`, `test/control-ui.test.ts` |
-| 진행 | 서비스 설치·시작, 페어링, 리스 갱신 및 청크 동기화 진행 | `test/service.test.ts`, `test/control-ui.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
-| 성공 | OS 자동 시작, 17개 제어 경로, 4탭 탐색, 리스 및 델타 동기화 완료 | `test/service.test.ts`, `test/control-api.test.ts`, `test/control-ui.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
-| 오류 | 락 충돌, 인증·CSRF·ETag 실패, 리스 만료 펜싱, 잔여 용량 부족·충돌·저널 복구 | `test/daemon.test.ts`, `test/control-api.test.ts`, `test/master-lease-fencing.test.ts`, `test/opfs-sync.test.ts` |
-| 좁은 폭/모바일 | 단일 열 화면, 탭과 주요 동작·키보드 접근 및 오류 복구 | `test/control-ui.test.ts` |
+| UC-WEB-PRESENTATION-1219 | 홈 → 앱 서랍 → 앱 → 홈 | AppBar, WebHome과 실브라우저 |
+| UC-WEB-PRESENTATION-1219 | 설정 요약 → 그룹과 세부 화면 → 목록, 비로그인과 빈 상태 | SettingsRedesign1219, SettingsTab 및 390·820·1366px |
+| UC-WEB-PRESENTATION-1219 | 과거 설정 불러오기 → 화면 → 다크와 라이트, 배율 | display-theme, 글자 크기 실측 |
+| UC-WEB-PRESENTATION-1219 | 캐릭터 테마 가져오기 → 미리보기와 취소 | CharacterThemePreview1219, 실제 파일과 브라우저 |
+| UC-WEB-PRESENTATION-1219 | 화면 → 위젯 → 작게·오른쪽·숨기기 → 앱 서랍으로 음악 열기 → Y뮤직 검색 | 크기·위치·표시 설정, 검색 결과의 글자와 독립 동작, 오디오 요소 한 개 |
+| UC-WEB-PRESENTATION-1219 | 작업공간 → 터미널 또는 세션 → 복귀 → 다른 도구 | 작업공간 런타임 유지, 단일 세션 선택부 생략, 키오스크 제외 |
+| UC-WEB-PRESENTATION-1219 | 공개 카탈로그 → 상세 → 공유 → 뒤로 | 공개 주소만 복사, 창 수와 목록 위치 유지, 로그인이 필요한 동작은 기존 관문 통과 |
+| UC-WEB-PRESENTATION-1219 | 캐릭터 카드 → 아바타 또는 테마 → 상세 → 목록 → 닫기 | 카드 앱을 유지하고 열었던 버튼으로 포커스 복원, 적용과 역할놀이 변경 없음 |
+| UC-WEB-PRESENTATION-1219 | 화면 → 모션 배경 더보기 → 검색 → 상세 → 재생 → 적용 | 재생 전 저장 없음, 영상 로드 실패 시 적용 차단, 현재 선택 유지 |
+| UC-WEB-PRESENTATION-1219 | 원격 HTTP에서 캐릭터 카드 열기 → 공개 아바타·테마 살펴보기 → 닫기 | 새 창 없이 공개 자료만 표시, 개인 보관함과 역할놀이에는 HTTPS 필요 안내, 신뢰할 수 있는 출처의 기존 카드 앱 유지 |
 
-### UC-BRIDGE-P7A1 — OPFS 동기화 기반
+## UC-WEB-CONTROLS-1219 음악과 공통 입력
 
-동기화 준비 시 사용 가능한 브라우저 용량을 확인하고, 동일 작업공간의 읽기와 쓰기를 격리하며, 비밀 파일과 안전하지 않은 경로를 제외한다. 테스트 매핑: `packages/naia-bridge/test/opfs-sync-foundation.test.ts` (용량 경계·잘못된 입력, 동시성·오류 해제, 비밀·무시 규칙·심볼릭 링크).
+1. 음악에서 셔플을 켠 뒤 이전·재생·다음 양옆의 조작 위치가 유지되는지 확인한다. 반복은 해제 → 전체 → 한 곡 → 해제로 순환한다. 음원과 목록을 바꿔도 지금 상태가 보인다.
+2. Y뮤직의 배경 영상과 자막은 명칭 또는 스위치를 눌러 바꾸고 스페이스 키로 원복한다. 재생목록과 검색 등 두 단계의 탭은 선택 상태와 초점을 구별한다.
+3. 390·820·1366px에서 홈·서랍·설정 하위 메뉴와 앱들을 연다. 글자 확대와 두 테마에서 크기·색상·줄바꿈을 확인한다. 동의·삭제는 체크 표시, 켜기·끄기는 스위치, 하나만 고르는 항목은 라디오로 구분한다. 별도 문서의 내장 앱은 따로 기록한다.
 
-### UC-BRIDGE-P7A2 — OPFS 스냅샷과 리더 리스
+### UC-WEB-CONTROLS-1219 검증과 복귀
 
-동기화 사용자는 호스트 변경을 델타로 확인하고 리스가 유효한 동안 이전 리비전의 파일을 읽으며 청크를 검증해 업로드한다. 만료된 리스는 재시도를 안내하고 GC는 활성 스냅샷을 보존한다.
+| 대상 | 확인 방법 | 기대 결과 |
+|---|---|---|
+| 재생 순서와 탭 | BgmSourceSwitch.sound-1219.test.tsx, e2e/web-touch-controls.spec.ts | 재생 다섯 버튼의 순서 유지, 각 모드 원복, 150% 확대와 키보드 동작 |
+| 별도 문서 | hosted-display.test.ts, ui-font-scale.test.ts | 셸의 테마와 글자 배율만 지원하는 두 뷰어에 전달, 다른 출처와 앱은 제외 |
+| 휴대폰 대화 | e2e/web-touch-controls.spec.ts | 펼치고 접은 뒤 입력란과 음성·전송 버튼이 화면 안에 모두 표시됨 |
+| 하위 화면 | 앱서랍 → 작업공간 → 파일 → 인쇄·복사·새로고침, 터미널, 프로젝트, 카드, 슬라이드, 타로의 책 | 조작 영역 44×44px 이상, 파일명이 길면 도구 줄바꿈, 기기 선택창과 편집기 본문 보존 |
 
-테스트 매핑: `packages/naia-bridge/test/opfs-sync-store.test.ts` — 변경·삭제, 리스 격리·만료·GC, 청크 무결성 및 크기 제한.
+## UC-WEB-PLAYLIST-1219 재생목록 선택과 만들기
 
-### UC-BRIDGE-P7A3A — OPFS 저널 배치 커밋
+| 동작 | 기대 결과 | 검증 |
+|---|---|---|
+| 음악을 열고 검색, 내 음악, 재생목록으로 이동한다. | 선택한 목록의 글자와 화살표가 겹치지 않는다. 목록 선택, 새 이름과 검색창은 같은 높이와 기준선을 유지한다. | e2e/web-touch-controls.spec.ts |
+| 긴 이름으로 재생목록을 만들고 원래 목록으로 돌아온다. | 목록 전환과 키보드 입력이 동작한다. 150%에서 입력과 동작 버튼이 잘리지 않는다. | e2e/web-touch-controls.spec.ts |
+| 캐릭터 카드, 슬라이드, 터미널, 탐색, 설정 입력란을 연다. | 기본 글자 크기에서 한 줄 입력의 높이는 48px 이상이다. | 390·820·1366px 실측 |
 
-동시 기기 쓰기를 직렬화하고 원본 변경과 복구 필요 상태를 감지한다. 검증된 백업과 롤백으로 파일을 보호하며 독자는 완전한 스냅샷만 읽는다.
+## UC-WEB-COLOR-1219 앱과 주요 버튼의 컬러 그림
 
-테스트 매핑: `packages/naia-bridge/test/opfs-sync-journal.test.ts` (배치, 충돌, 잠금, 복구 차단 및 권한 검사).
+| 동작 | 기대 결과 | 검증 |
+|---|---|---|
+| 홈과 앱서랍에서 같은 앱을 찾고 설정을 연다 | 고정과 서랍에서 같은 그림을 사용한다. 각 항목은 그림과 언어별 이름을 갖고 등록되지 않은 앱은 제작자 아이콘을 유지한다. | WebHome.test.tsx, web-touch-controls.spec.ts |
+| 라이트와 다크에서 설정 항목과 전송을 찾는다 | 그림에 색을 쓰고 선택 상태는 버튼 전체와 읽기 속성으로 알린다. 전송에는 번역된 이름이 있고 그림 로드에 실패해도 조작할 수 있다. | ActionArt.test.tsx, ChatArea.web.test.tsx, web-touch-controls.spec.ts |
+| 같은 앱과 버튼을 다른 그림 묶음으로 미리 본다 | 화면 모드와 독립적으로 앱·조작 ID만 그림을 선택한다. 비어 있거나 잘못된 경로, 불러오는 중, 실패, 묶음 전환과 작은 화면에서도 이름·동작과 자리는 유지한다. 빠진 그림은 기본 컬러, 기본도 실패하면 원래 기호로 표시한다. | IconPack.test.tsx, web-touch-controls.spec.ts (UC-WEB-COLOR-1219) |
 
-### UC-BRIDGE-P7A3B — OPFS 중단 복구
+## UC-WEB-LAKE-1219 배경 재생과 모바일 조작 언어
 
-배치 중단 또는 호스트 동시 편집 후 역순 복구하며 손상 백업은 보존하고 안전하지 않은 변경을 차단한다.
+| 동작 | 기대 결과 | 검증 |
+|---|---|---|
+| 저장값 없는 홈에 들어가고 다른 화면에서 돌아온다 | 오로라 별빛 호수 동영상이 음소거로 반복 재생된다. 첫 프레임 표시만으로 통과시키지 않는다. 사용자 사진은 바뀌지 않는다. | web-home-motion.spec.ts, web-assets.test.ts |
+| 좁은 화면에서 작업 앱과 대화창을 조절한다 | 닫기와 대화 크기 조절 기능에 현재 언어의 읽기 이름이 있다. | web-home-motion.spec.ts |
+| 영상이 로드되지 않는다 | 재생 오류 시 대체 이미지를 쓰고 사용자 설정은 변경하지 않는다. 탭 복귀와 재연결은 따로 확인한다. | 수동 검증 대기 |
+| 같은 장면의 사진과 모션을 전환한다 | 내장 배경에 두 형식이 있는 경우에만 전환 버튼이 보인다. 파일을 선택할 때 쓰는 저장 경로를 공유한다. 저장 실패 또는 취소 시 기존 상태를 유지한다. | background-variants.test.ts, BackgroundVariants.test.tsx |
+| 같은 이름으로 올린 개인 파일을 고른다 | 개인 파일의 경로를 유지하고 내장 영상으로 임의 전환하지 않는다. 빈 선택과 한 형식만 있는 항목도 전환 버튼을 숨긴다. | background-variants.test.ts |
 
-테스트 매핑: `packages/naia-bridge/test/opfs-sync-recovery.test.ts` (네 가지 복구 상태, 재시작, 충돌, 부분 복사 및 정리).
+## UC-WEB-DRAWER-1219 앱서랍과 설정의 좁은 화면
 
-### UC-BRIDGE-P7B — 선택한 작업공간의 동기화 HTTP 연결
+| 동작 | 기대 결과 | 검증 |
+|---|---|---|
+| 검색 결과와 전체 앱 사이를 오간다 | 이름이 긴 앱도 다른 항목과 겹치지 않는다. 마지막 행과 고정 조작에 닿을 수 있다. | web-drawer-fit.spec.ts |
+| 음성 장치 선택과 설정 분류를 누른다 | 큰 글자와 두 모드에서 읽기 이름, 선택·비활성 구분과 조작 영역이 남는다. | web-drawer-fit.spec.ts |
+| 음악 위젯을 작게 바꾸고 오른쪽으로 옮긴 뒤 다시 들어간다 | 390·820·1366px에서 44px 이상의 조작으로 음악을 연다. | web-drawer-fit.spec.ts |
 
-사용자는 권한을 부여한 기기에서 작업공간 목록과 스냅샷을 읽고 청크를 업로드하여 변경을 커밋한다. 비밀 파일과 만료된 권한은 거부되며 복구가 필요한 작업공간은 상태 화면에 표시된다. 기본·빈 목록·진행·성공·오류·좁은 폭 상태를 확인한다.
+## UC-WEB-WORK-1219 에이전트 작업보드와 일정
 
-| 시나리오 | 기본·빈 목록 | 진행·성공 | 오류·복구 | 좁은 폭·접근성 |
-| --- | --- | --- | --- | --- |
-| UC-BRIDGE-P7B | 등록된 작업공간과 미설정 상태 | 스냅샷, 청크 및 커밋 | 권한, 충돌, 리스와 수동 복구 | 상태 카드와 경고의 텍스트 및 alert |
+앱 서랍에서 작업보드를 열어 하네스에 등록된 작업을 확인한다. 나이아팀 오른쪽 작업 창처럼 담당자와 진행 상태, 마감과 최근 기록을 본다. 작업공간은 기존 파일 편집 용도로 유지한다.
 
-P04 증거: 브리지 UI를 실제 Chrome/Playwright로 열어 390px·1200px에서 동기화 수치와 수동 복구 alert 표시 및 가로 오버플로 부재를 확인했다. 미설정·수치·경고·비밀 제외 문구는 DOM 테스트로 확인한다.
+| 동작 | 기대 결과 | 검증 |
+|---|---|---|
+| 서랍의 작업 아이콘에서 작업보드를 연다 | 최초 로딩·빈 장부·읽기 실패를 구분하고 다시 읽을 수 있다. 프로젝트 폴더 선택을 요구하지 않는다. | web-work-board.spec.ts |
+| 에이전트가 작업을 등록하고 상태를 바꾼다 | 작업 장부와 일정 중 작업만 집계한다. 진행·대기·완료 등을 거르고 변경 알림 후 다시 표시한다. | work-board.test.ts, web-work-board.spec.ts |
+| 일정을 열고 월과 날짜를 바꾼다 | 선택일의 일정·반복 일정·작업 마감을 함께 표시한다. 오늘로 돌아온다. | work-board.test.ts, web-work-board.spec.ts |
+| 좁은 창과 큰 글자에서 키보드로 이동한다 | 선택 상태와 날짜 이름을 읽을 수 있고 닫기와 앱 전환을 가리지 않는다. | web-work-board.spec.ts |
+
+## UC-WEB-LAUNCH-1219 — 시작 화면에서 앱 열기
+
+| 사용자 흐름 | 기대 결과 | 검증 |
+|---|---|---|
+| 웹앱을 시작하고 서랍에서 파일 탐색기를 연다 | 심벌과 이름이 함께 보인다. 앱 안팎의 제목이 같고 기존 고정이 유지된다. | SplashScreen, WebHome, web-work-board |
+| 서랍에서 앱 추가를 누른다 | 웹용 설치 경로와 닫기를 선택할 수 있다. | web-launch |
+| 상단 시간을 누른 뒤 시계를 닫는다 | 기기 시각과 날짜가 갱신된다. 일정 앱은 별도로 남는다. | web-launch |
+| 알림과 날씨를 누르고 Esc 또는 바깥을 누른다 | 화면 안에서 읽고 닫을 수 있다. 위치 요청은 명시적 동작에만 발생한다. | WidgetBar, web-launch |
+
+### UC-CLOCK-WORLD-ALARM-20261220 — 세계 시계와 독립 알람 (계획)
+
+사용자는 현지 시각과 기존 스톱워치를 유지하면서 IANA 시간대를 검색해 세계 시계를 추가·삭제하고 재실행 후에도 확인한다. 시계에서 기기 현지 시각의 1회 또는 요일 반복 알람을 만들고 편집·활성화·삭제한다. 알람은 시계 화면을 닫아도 열린 셸에서 한 번 표시되고 끄거나 5분 뒤 다시 알릴 수 있다. 일정 알림은 기존 일정에서 소유하며 시계 알람으로 복사하지 않는다. 다음 알림의 출처를 표시하고 일정 항목은 원본으로 이동한다.
+
+| 상태 | P02 검증 계획 |
+| --- | --- |
+| 기본·빈 목록 | Playwright에서 현지 시계, 빈 세계 시계·알람, 생성 동선과 기존 스톱워치 확인 |
+| 진행·성공 | 테스트 시계로 시간대 추가·중복 방지·저장/재시작, 일회·반복 알람의 발화, 닫기·5분 다시 알림 및 화면 밖 동작 확인 |
+| 오류 | 저장 실패와 소리 재생 실패 시 화면 안내 및 복구, 중복 발화 방지 확인 |
+| 좁은 폭·접근성 | 320/390/430px 및 PC에서 스크롤, 44px 조작, 이름·키보드·ARIA 확인 |
+| 경계·회귀 | Vitest로 DST·자정·요일·경과·재시작·중복·정리 확인, 기존 일정 감시자 및 스톱워치 회귀 확인 |
+
+P04 증거 예정: 시계 도메인 Vitest와 `packages/shell/e2e/` Playwright 테스트, DOM과 위치 측정 기반 `verify-visual-ux` 검토. 일정 원본 및 서버는 변경하지 않는다.
+
+P04 부분 증거 (2026-12-20): 시계 및 기존 일정 배너 Vitest 5건, Chrome fixture Playwright 5건. 320/390/430/1366px에서 시계·알람 호스트 실 컴포넌트의 시간대 추가·새로고침, 시계 닫은 뒤 발화·5분 다시 알림·끄기, 가로 넘침과 저장 버튼 높이를 검사했다. 저장 실패·재시도와 키보드 Enter도 검사했다. fixture는 전체 셸과 외부 에이전트 의존성을 대체하므로 전체 셸 경로, 일정 항목 직접 선택, 다중 탭 동시성 및 모든 UX 상태는 미검증이다. 따라서 `verify-visual-ux` 전체 판정과 P05는 보류한다.
+
+## UC-STUDIO-SLOTS-1220
+
+웹 스튜디오에서 같은 아바타로 만든 이름이 같은 두 테마와 아바타 단독 카드를 차례로 적용한다. 첫 테마의 배경을 바꾼 뒤 다시 적용하고 셸을 다시 연다.
+
+### Test Coverage Map
+
+- 자동 검사 대상은 web-studio-handoff-dedup-1215, web-studio-handoff.apply, web-studio-handoff-g9, character-theme, web-nva-archive이다.
+- 통합 검사에서 같은 이름으로 두 테마와 한 카드를 저장하고 같은 항목만 다시 적용한다. 배경·목소리·활성 카드 ID와 OPFS의 새 아바타 파일을 확인한다.
+- 실제 DEV 연동과 독립 리뷰 결과는 로컬 검사와 구분해 남긴다.
+
+### UC-LLM-ATLAS-CATALOG — Qwen4 체험 수업 열기 (유료 스토어 전용)
+
+웹에서 `land.naia.llm-atlas`는 유료 앱스토어 전용 앱으로만 제공한다. 비결제·미로그인 사용자는 앱 목록(리스팅)만 열람할 수 있으며, 실행·복원·링크(`/app/?installApp=land.naia.llm-atlas`)·설치 시마다 권한 있는 유료 상품(`price_credits > 0` 정수)과 로그인된 활성 소유 권한(`GRANTED`)을 검증하고, 인증된 게이트웨이 스트림(`/v1/apps/entitlements/land.naia.llm-atlas/artifact`)에서 단일 HTML 바이트를 받아 크기·SHA-256·Ed25519 서명·독립 HTML 여부를 검증한 뒤 기존 불투명 샌드박스(`allow-scripts allow-forms allow-downloads allow-popups`, `paid-app-frame.html`) 안에서만 실행한다. 정적 `hosted-apps/llm-atlas` 배포와 관리자 무료 레지스트리 폴백은 금지하며, 만료·환불·해지·위변조·버전/ID 불일치·자격 누락·오프라인 시 모두 fail-closed 한다. 일반 무료 앱 동작은 보존한다.
+
+**Test Coverage Map (P02)** — `scripts/__tests__/web-hosted-apps.test.ts`는 stale `hosted-apps/llm-atlas` 및 `NAIA_LLM_ATLAS_DIST` 정적 스테이징 거부를 검사한다. `src/lib/__tests__/app-catalog.test.ts`는 무료 기본 등록/짧은 슬러그 제거, 양의 정수 크레딧 검증, 관리자 무료 레지스트리 폴백 거부를 검사한다. `src/lib/__tests__/paid-app-artifact.test.ts`는 실제 `Naia-Atlas.html` 픽스처의 ID/버전/크기/SHA-256/Ed25519 서명/독립 HTML 검증 및 변조·외부 리소스 거부를 검사한다. `src/lib/__tests__/app-store-adapter.test.ts`, `src/lib/__tests__/app-loader.test.ts`, `src/apps/generic-installed/__tests__/GenericInstalledApp.paid.test.tsx`, `src/components/__tests__/WebAppInstallLink.test.tsx`는 로그아웃 차단, 미소유 차단(이중 결제 없음), 401 단회 복구, 오프라인 유예 금지(`keepAlive: false`), `/app/` base path 회귀, 불투명 샌드박스 실행과 fail-closed 상태를 검사한다. 브라우저 E2E(데스크톱·모바일 Chromium)에서 실제 `Naia-Atlas.html` 픽스처를 루프백 모의 게이트웨이로 검증한다.

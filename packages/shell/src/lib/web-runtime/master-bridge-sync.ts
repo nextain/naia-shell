@@ -1,0 +1,1139 @@
+/**
+ * Master Bridge State Sync Client (Slice B2).
+ *
+ * Transport-agnostic client speaking the `/v1/master-state/*` contract over
+ * PC HTTP fetch or Mobile `WssRelayTransport`. Enforces fail-closed secret
+ * stripping, offline-first local caching, protocol/schema compatibility checks,
+ * master-lease fencing (`503 master_lease_expired`), optimistic concurrency
+ * conflict handling (`409`), and revoked-device detection (`403`).
+ */
+
+import type { MobileBridgeTransportPolicy } from "../mobile/capacitor-runtime";
+import {
+	isSecretKey,
+	RETIRED_VOICE_SECRET_KEYS,
+} from "../secure-store";
+import {
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+	type LocalBridgeConfig,
+	MobileLoopbackBlockedError,
+	resolveBridgeFetch,
+} from "./local-bridge-client";
+
+export const SUPPORTED_STATE_PROTOCOL_VERSION = 1 as const;
+export const SUPPORTED_STATE_SCHEMA_VERSION = 1 as const;
+
+export const MASTER_STATE_DOMAINS = [
+	"settings",
+	"memory",
+	"conversations",
+	"apps",
+] as const;
+
+export type MasterStateDomain = (typeof MASTER_STATE_DOMAINS)[number];
+
+export type MasterSyncStatus =
+	| "idle"
+	| "synced"
+	| "offline_cached"
+	| "master_fenced"
+	| "version_mismatch"
+	| "conflict";
+
+export type MasterConflictPolicy = "reject" | "conflict_copy";
+
+export type MasterSyncErrorCode =
+	| "version_mismatch"
+	| "master_lease_expired"
+	| "stale_master_epoch"
+	| "state_conflict"
+	| "device_revoked"
+	| "secret_field_forbidden"
+	| "mobile_loopback_blocked"
+	| "unpaired"
+	| "transport_error"
+	| "http_error";
+
+export class MasterSyncError extends Error {
+	readonly code: MasterSyncErrorCode;
+	readonly status?: number;
+	readonly retryable: boolean;
+	readonly details?: Record<string, unknown>;
+
+	constructor(
+		code: MasterSyncErrorCode,
+		message: string,
+		opts?: {
+			status?: number;
+			retryable?: boolean;
+			details?: Record<string, unknown>;
+			cause?: unknown;
+		},
+	) {
+		super(message);
+		this.name = "MasterSyncError";
+		this.code = code;
+		this.status = opts?.status;
+		this.retryable = opts?.retryable === true;
+		this.details = opts?.details;
+		if (opts?.cause !== undefined) {
+			(this as { cause?: unknown }).cause = opts.cause;
+		}
+	}
+}
+
+export function isMasterSyncDeviceRevokedError(
+	err: unknown,
+): err is MasterSyncError {
+	return err instanceof MasterSyncError && err.code === "device_revoked";
+}
+
+export interface MasterBridgeRpcRequest {
+	method: "GET" | "POST" | "DELETE";
+	path: string;
+	headers?: Record<string, string>;
+	body?: unknown;
+	signal?: AbortSignal;
+}
+
+export interface MasterBridgeRpcResponse {
+	status: number;
+	body?: unknown;
+}
+
+export interface MasterBridgeRpcTransport {
+	request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse>;
+}
+
+export interface MasterStateDomainMeta {
+	rev: number;
+	updatedAt: string;
+}
+
+export interface MasterStateMeta {
+	protocolVersion: number;
+	schemaVersion: number;
+	bridgeId: string;
+	role: string;
+	masterEpoch: number;
+	stateRev: number;
+	domains: Partial<Record<MasterStateDomain, MasterStateDomainMeta>>;
+	updatedAt: string;
+}
+
+export interface MasterStateCompatibilityResult {
+	compatible: boolean;
+	protocolVersion: number;
+	schemaVersion: number;
+	expectedProtocolVersion: number;
+	expectedSchemaVersion: number;
+	reason?: string;
+	meta: MasterStateMeta;
+}
+
+export interface MasterStateCacheRecord {
+	bridgeId: string;
+	masterEpoch: number;
+	stateRev: number;
+	domains: Partial<Record<MasterStateDomain, unknown>>;
+	updatedAt: string;
+	cachedAt: string;
+}
+
+export interface MasterStateSnapshotResult {
+	status: "synced" | "offline_cached";
+	unchanged: boolean;
+	fromCache: boolean;
+	bridgeId: string;
+	masterEpoch: number;
+	stateRev: number;
+	domains: Partial<Record<MasterStateDomain, unknown>>;
+	updatedAt: string;
+	cachedAt?: string;
+}
+
+export interface MasterConflictInfo {
+	domain: MasterStateDomain;
+	errorCode: "state_conflict" | "stale_master_epoch";
+	localPayload: unknown;
+	currentRev?: number;
+	currentMasterEpoch?: number;
+	currentPayload?: unknown;
+	detectedAt: string;
+}
+
+export interface MasterStatePatchResult {
+	ok: boolean;
+	status: MasterSyncStatus;
+	domain: MasterStateDomain;
+	stateRev?: number;
+	masterEpoch?: number;
+	updatedAt?: string;
+	conflictBackupPath?: string;
+	currentRev?: number;
+	currentMasterEpoch?: number;
+	currentPayload?: unknown;
+	errorCode?: MasterSyncErrorCode;
+	retryable?: boolean;
+}
+
+export interface PairedDeviceInfo {
+	tokenId: string;
+	deviceName?: string;
+	platform?: string;
+	scopes?: string[];
+	createdAt?: string | number;
+	lastSeenAt?: string | number;
+	revoked?: boolean;
+}
+
+export interface RevokePairedDeviceResult {
+	ok: boolean;
+	tokenId: string;
+	revoked: boolean;
+}
+
+export interface KeyValueStorage {
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+	removeItem(key: string): void;
+}
+
+// ---------------------------------------------------------------------------
+// Fail-Closed Client Secret Stripper
+// ---------------------------------------------------------------------------
+
+const RETIRED_VOICE_KEY_SET = new Set<string>(RETIRED_VOICE_SECRET_KEYS);
+
+const EXACT_SECRET_KEY_NORMALIZED = new Set<string>([
+	"apikey",
+	"secret",
+	"token",
+	"password",
+	"passwd",
+	"privatekey",
+	"refreshtoken",
+	"accesstoken",
+	"clientsecret",
+	"authorization",
+	"cookie",
+	"cookies",
+	"credential",
+	"credentials",
+	"oauthsecret",
+	"idtoken",
+	"sessiontoken",
+	"bearertoken",
+	"gatewaytoken",
+	"streamkey",
+]);
+
+const SECRET_KEY_SUFFIXES_NORMALIZED = [
+	"apikey",
+	"secret",
+	"privatekey",
+	"password",
+	"passwd",
+	"token",
+	"authorization",
+	"cookie",
+	"cookies",
+	"credential",
+	"credentials",
+] as const;
+
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+	/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}/,
+	/\bAIza[0-9A-Za-z_-]{16,}/,
+	/\bgh[pousr]_[A-Za-z0-9]{16,}/,
+	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
+	/^\s*Bearer\s+\S+/i,
+];
+
+function normalizeKeyForSecretCheck(key: string): string {
+	return key.trim().toLowerCase().replace(/[-_\s]+/g, "");
+}
+
+/**
+ * Returns true if a property key name represents a secret/credential that must
+ * never leave the device in Master Bridge sync payloads.
+ */
+export function isMasterSyncSecretKey(key: string): boolean {
+	if (!key || typeof key !== "string") return false;
+	if (isSecretKey(key) || RETIRED_VOICE_KEY_SET.has(key)) {
+		return true;
+	}
+	const normalized = normalizeKeyForSecretCheck(key);
+	if (!normalized) return false;
+	if (EXACT_SECRET_KEY_NORMALIZED.has(normalized)) {
+		return true;
+	}
+	for (const suffix of SECRET_KEY_SUFFIXES_NORMALIZED) {
+		if (normalized.endsWith(suffix)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Returns true if a string value looks like a raw credential (API key, OAuth
+ * token, PEM private key, Bearer header, etc.).
+ */
+export function isMasterSyncSecretValue(value: unknown): boolean {
+	if (typeof value !== "string") return false;
+	for (const pattern of SECRET_VALUE_PATTERNS) {
+		if (pattern.test(value)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function stripSecretsInternal(
+	value: unknown,
+	seen: WeakSet<object>,
+): unknown {
+	if (value === null || value === undefined) {
+		return value;
+	}
+	if (typeof value === "string") {
+		return isMasterSyncSecretValue(value) ? undefined : value;
+	}
+	if (typeof value !== "object") {
+		return value;
+	}
+	if (seen.has(value)) {
+		return undefined;
+	}
+	seen.add(value);
+	try {
+		if (Array.isArray(value)) {
+			const out: unknown[] = [];
+			for (const item of value) {
+				if (isMasterSyncSecretValue(item)) continue;
+				const cleaned = stripSecretsInternal(item, seen);
+				if (cleaned !== undefined) {
+					out.push(cleaned);
+				}
+			}
+			return out;
+		}
+		const out: Record<string, unknown> = {};
+		for (const [key, entry] of Object.entries(
+			value as Record<string, unknown>,
+		)) {
+			if (isMasterSyncSecretKey(key)) continue;
+			if (isMasterSyncSecretValue(entry)) continue;
+			const cleaned = stripSecretsInternal(entry, seen);
+			if (cleaned !== undefined) {
+				out[key] = cleaned;
+			}
+		}
+		return out;
+	} finally {
+		seen.delete(value);
+	}
+}
+
+/**
+ * Fail-closed deep secret stripper for Master Bridge sync payloads.
+ * Removes all `SECRET_KEYS`, nested secret-named fields, and credential-shaped
+ * string values without mutating the input.
+ */
+export function stripSecretsForMasterSync<T>(payload: T): T {
+	return stripSecretsInternal(payload, new WeakSet<object>()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Offline-First Local Cache
+// ---------------------------------------------------------------------------
+
+export const MASTER_STATE_CACHE_KEY_PREFIX = "naia-master-state-cache-v1:";
+
+function defaultStorage(): KeyValueStorage | null {
+	try {
+		if (typeof localStorage !== "undefined") {
+			return localStorage;
+		}
+	} catch {
+		// ignore privacy/storage restriction
+	}
+	return null;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export class MasterStateLocalCache {
+	private readonly storage: KeyValueStorage | null;
+
+	constructor(storage?: KeyValueStorage | null) {
+		this.storage = storage === undefined ? defaultStorage() : storage;
+	}
+
+	keyFor(bridgeId: string): string {
+		const id = bridgeId.trim() || "default";
+		return `${MASTER_STATE_CACHE_KEY_PREFIX}${id}`;
+	}
+
+	read(bridgeId: string): MasterStateCacheRecord | null {
+		if (!this.storage) return null;
+		try {
+			const raw = this.storage.getItem(this.keyFor(bridgeId));
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as unknown;
+			if (!isPlainObject(parsed)) return null;
+			const resolvedBridgeId =
+				typeof parsed.bridgeId === "string" && parsed.bridgeId.trim()
+					? parsed.bridgeId.trim()
+					: bridgeId.trim() || "default";
+			const masterEpoch =
+				typeof parsed.masterEpoch === "number" &&
+				Number.isFinite(parsed.masterEpoch)
+					? parsed.masterEpoch
+					: 0;
+			const stateRev =
+				typeof parsed.stateRev === "number" && Number.isFinite(parsed.stateRev)
+					? parsed.stateRev
+					: 0;
+			const domains: Partial<Record<MasterStateDomain, unknown>> = {};
+			if (isPlainObject(parsed.domains)) {
+				for (const d of MASTER_STATE_DOMAINS) {
+					if (d in parsed.domains) {
+						domains[d] = parsed.domains[d];
+					}
+				}
+			}
+			return {
+				bridgeId: resolvedBridgeId,
+				masterEpoch,
+				stateRev,
+				domains,
+				updatedAt:
+					typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+				cachedAt: typeof parsed.cachedAt === "string" ? parsed.cachedAt : "",
+			};
+		} catch {
+			return null;
+		}
+	}
+
+	write(record: MasterStateCacheRecord): void {
+		if (!this.storage) return;
+		try {
+			this.storage.setItem(
+				this.keyFor(record.bridgeId),
+				JSON.stringify(record),
+			);
+		} catch {
+			// ignore storage quota/privacy errors
+		}
+	}
+
+	clear(bridgeId: string): void {
+		if (!this.storage) return;
+		try {
+			this.storage.removeItem(this.keyFor(bridgeId));
+		} catch {
+			// ignore
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Response Helpers
+// ---------------------------------------------------------------------------
+
+function extractErrorField(body: unknown): {
+	error?: string;
+	message?: string;
+} {
+	if (!isPlainObject(body)) return {};
+	return {
+		error: typeof body.error === "string" ? body.error : undefined,
+		message: typeof body.message === "string" ? body.message : undefined,
+	};
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function asString(value: unknown, fallback = ""): string {
+	return typeof value === "string" ? value : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// MasterBridgeSyncClient
+// ---------------------------------------------------------------------------
+
+export interface MasterBridgeSyncClientOptions {
+	transport: MasterBridgeRpcTransport;
+	bridgeId: string;
+	deviceId: string;
+	cache?: MasterStateLocalCache;
+	storage?: KeyValueStorage | null;
+	now?: () => Date;
+}
+
+export class MasterBridgeSyncClient {
+	readonly bridgeId: string;
+	readonly deviceId: string;
+	private readonly transport: MasterBridgeRpcTransport;
+	private readonly cache: MasterStateLocalCache;
+	private readonly now: () => Date;
+
+	private status: MasterSyncStatus = "idle";
+	private lastCompatibility: MasterStateCompatibilityResult | null = null;
+	private lastConflict: MasterConflictInfo | null = null;
+
+	constructor(options: MasterBridgeSyncClientOptions) {
+		this.transport = options.transport;
+		this.bridgeId = options.bridgeId.trim() || "default";
+		this.deviceId = options.deviceId.trim() || "unknown-device";
+		this.cache =
+			options.cache ?? new MasterStateLocalCache(options.storage);
+		this.now = options.now ?? (() => new Date());
+	}
+
+	getStatus(): MasterSyncStatus {
+		return this.status;
+	}
+
+	getCachedState(): MasterStateCacheRecord | null {
+		return this.cache.read(this.bridgeId);
+	}
+
+	getLastCompatibility(): MasterStateCompatibilityResult | null {
+		return this.lastCompatibility;
+	}
+
+	getLastConflict(): MasterConflictInfo | null {
+		return this.lastConflict;
+	}
+
+	/**
+	 * Queries `GET /v1/master-state/meta` and verifies that the Master Bridge
+	 * protocol and schema versions match this shell build.
+	 * On mismatch, transitions status to `"version_mismatch"` and blocks
+	 * mutating pushes fail-closed.
+	 */
+	async checkCompatibility(opts?: {
+		signal?: AbortSignal;
+	}): Promise<MasterStateCompatibilityResult> {
+		const res = await this.executeRequest({
+			method: "GET",
+			path: "/v1/master-state/meta",
+			signal: opts?.signal,
+		});
+		this.throwOnCommonAuthOrLeaseErrors(res);
+		if (res.status < 200 || res.status >= 300) {
+			const { error, message } = extractErrorField(res.body);
+			throw new MasterSyncError(
+				"http_error",
+				message ?? error ?? `Master state meta failed with HTTP ${res.status}`,
+				{ status: res.status },
+			);
+		}
+		const raw = isPlainObject(res.body) ? res.body : {};
+		const protocolVersion = asNumber(raw.protocolVersion, -1);
+		const schemaVersion = asNumber(raw.schemaVersion, -1);
+		const domains: Partial<Record<MasterStateDomain, MasterStateDomainMeta>> =
+			{};
+		if (isPlainObject(raw.domains)) {
+			for (const d of MASTER_STATE_DOMAINS) {
+				const entry = raw.domains[d];
+				if (isPlainObject(entry)) {
+					domains[d] = {
+						rev: asNumber(entry.rev, 0),
+						updatedAt: asString(entry.updatedAt),
+					};
+				}
+			}
+		}
+		const meta: MasterStateMeta = {
+			protocolVersion,
+			schemaVersion,
+			bridgeId: asString(raw.bridgeId, this.bridgeId),
+			role: asString(raw.role, "master"),
+			masterEpoch: asNumber(raw.masterEpoch, 0),
+			stateRev: asNumber(raw.stateRev, 0),
+			domains,
+			updatedAt: asString(raw.updatedAt),
+		};
+
+		const protocolMatch =
+			protocolVersion === SUPPORTED_STATE_PROTOCOL_VERSION;
+		const schemaMatch = schemaVersion === SUPPORTED_STATE_SCHEMA_VERSION;
+		const compatible = protocolMatch && schemaMatch;
+
+		const reasons: string[] = [];
+		if (!protocolMatch) {
+			reasons.push(
+				`protocolVersion mismatch (bridge=${protocolVersion}, shell=${SUPPORTED_STATE_PROTOCOL_VERSION})`,
+			);
+		}
+		if (!schemaMatch) {
+			reasons.push(
+				`schemaVersion mismatch (bridge=${schemaVersion}, shell=${SUPPORTED_STATE_SCHEMA_VERSION})`,
+			);
+		}
+
+		const result: MasterStateCompatibilityResult = {
+			compatible,
+			protocolVersion,
+			schemaVersion,
+			expectedProtocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+			expectedSchemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+			...(reasons.length > 0 ? { reason: reasons.join("; ") } : {}),
+			meta,
+		};
+		this.lastCompatibility = result;
+
+		if (!compatible) {
+			this.status = "version_mismatch";
+		} else if (this.status === "version_mismatch") {
+			this.status = "idle";
+		}
+		return result;
+	}
+
+	/**
+	 * Pulls Master Bridge state snapshot (`GET /v1/master-state/snapshot`) using
+	 * `sinceRev` from local cache. Falls back cleanly to `"offline_cached"` when
+	 * the bridge is unreachable and a local cache exists.
+	 */
+	async pullSnapshot(
+		domains?: readonly MasterStateDomain[],
+		opts?: { signal?: AbortSignal; forceFull?: boolean },
+	): Promise<MasterStateSnapshotResult> {
+		const cached = this.cache.read(this.bridgeId);
+		const requestedDomains =
+			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
+		const sinceRev = opts?.forceFull ? 0 : (cached?.stateRev ?? 0);
+		const query = new URLSearchParams({
+			domains: requestedDomains.join(","),
+			sinceRev: String(sinceRev),
+		});
+
+		let res: MasterBridgeRpcResponse;
+		try {
+			res = await this.executeRequest({
+				method: "GET",
+				path: `/v1/master-state/snapshot?${query.toString()}`,
+				signal: opts?.signal,
+			});
+		} catch (err) {
+			if (err instanceof MobileLoopbackBlockedError) {
+				throw err;
+			}
+			if (cached) {
+				this.status = "offline_cached";
+				return {
+					status: "offline_cached",
+					unchanged: true,
+					fromCache: true,
+					bridgeId: cached.bridgeId,
+					masterEpoch: cached.masterEpoch,
+					stateRev: cached.stateRev,
+					domains: { ...cached.domains },
+					updatedAt: cached.updatedAt,
+					cachedAt: cached.cachedAt,
+				};
+			}
+			throw err;
+		}
+
+		this.throwOnCommonAuthOrLeaseErrors(res);
+		if (res.status < 200 || res.status >= 300) {
+			const { error, message } = extractErrorField(res.body);
+			throw new MasterSyncError(
+				"http_error",
+				message ??
+					error ??
+					`Master state snapshot failed with HTTP ${res.status}`,
+				{ status: res.status },
+			);
+		}
+
+		const raw = isPlainObject(res.body) ? res.body : {};
+		if (
+			(typeof raw.protocolVersion === "number" &&
+				raw.protocolVersion !== SUPPORTED_STATE_PROTOCOL_VERSION) ||
+			(typeof raw.schemaVersion === "number" &&
+				raw.schemaVersion !== SUPPORTED_STATE_SCHEMA_VERSION)
+		) {
+			this.status = "version_mismatch";
+			throw new MasterSyncError(
+				"version_mismatch",
+				`Incompatible master-state snapshot version (protocol=${String(raw.protocolVersion)}, schema=${String(raw.schemaVersion)})`,
+			);
+		}
+
+		const nowIso = this.now().toISOString();
+		const bridgeId = asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId);
+		const masterEpoch = asNumber(raw.masterEpoch, cached?.masterEpoch ?? 0);
+		const stateRev = asNumber(raw.stateRev, cached?.stateRev ?? 0);
+		const updatedAt = asString(raw.updatedAt, cached?.updatedAt ?? nowIso);
+		const unchanged = raw.unchanged === true;
+
+		if (unchanged && cached) {
+			const refreshed: MasterStateCacheRecord = {
+				bridgeId,
+				masterEpoch,
+				stateRev,
+				domains: { ...cached.domains },
+				updatedAt,
+				cachedAt: nowIso,
+			};
+			this.cache.write(refreshed);
+			this.status = "synced";
+			return {
+				status: "synced",
+				unchanged: true,
+				fromCache: true,
+				bridgeId: refreshed.bridgeId,
+				masterEpoch: refreshed.masterEpoch,
+				stateRev: refreshed.stateRev,
+				domains: { ...refreshed.domains },
+				updatedAt: refreshed.updatedAt,
+				cachedAt: refreshed.cachedAt,
+			};
+		}
+
+		const mergedDomains: Partial<Record<MasterStateDomain, unknown>> = {
+			...(cached?.domains ?? {}),
+		};
+		if (isPlainObject(raw.data)) {
+			for (const d of MASTER_STATE_DOMAINS) {
+				if (d in raw.data) {
+					mergedDomains[d] = raw.data[d];
+				}
+			}
+		}
+
+		const nextRecord: MasterStateCacheRecord = {
+			bridgeId,
+			masterEpoch,
+			stateRev,
+			domains: mergedDomains,
+			updatedAt,
+			cachedAt: nowIso,
+		};
+		this.cache.write(nextRecord);
+		this.status = "synced";
+		this.lastConflict = null;
+
+		return {
+			status: "synced",
+			unchanged: false,
+			fromCache: false,
+			bridgeId: nextRecord.bridgeId,
+			masterEpoch: nextRecord.masterEpoch,
+			stateRev: nextRecord.stateRev,
+			domains: { ...nextRecord.domains },
+			updatedAt: nextRecord.updatedAt,
+			cachedAt: nextRecord.cachedAt,
+		};
+	}
+
+	/**
+	 * Pushes a secret-stripped domain patch to `POST /v1/master-state/patch`.
+	 */
+	async pushDomainPatch(
+		domain: MasterStateDomain,
+		payload: unknown,
+		options?: {
+			conflictPolicy?: MasterConflictPolicy;
+			baseRev?: number;
+			masterEpoch?: number;
+			signal?: AbortSignal;
+		},
+	): Promise<MasterStatePatchResult> {
+		if (
+			this.status === "version_mismatch" ||
+			(this.lastCompatibility !== null && !this.lastCompatibility.compatible)
+		) {
+			throw new MasterSyncError(
+				"version_mismatch",
+				this.lastCompatibility?.reason ??
+					"Cannot push Master Bridge patch while protocol/schema version is incompatible",
+			);
+		}
+
+		const sanitizedPayload = stripSecretsForMasterSync(payload);
+		const cached = this.cache.read(this.bridgeId);
+		const baseRev = options?.baseRev ?? cached?.stateRev ?? 0;
+		const masterEpoch = options?.masterEpoch ?? cached?.masterEpoch ?? 0;
+		const conflictPolicy: MasterConflictPolicy =
+			options?.conflictPolicy ?? "reject";
+
+		const res = await this.executeRequest({
+			method: "POST",
+			path: "/v1/master-state/patch",
+			body: {
+				baseRev,
+				masterEpoch,
+				deviceId: this.deviceId,
+				domain,
+				payload: sanitizedPayload,
+				conflictPolicy,
+			},
+			signal: options?.signal,
+		});
+
+		const raw = isPlainObject(res.body) ? res.body : {};
+		const { error, message } = extractErrorField(raw);
+
+		if (res.status === 403 || error === "device_revoked") {
+			throw new MasterSyncError(
+				"device_revoked",
+				message ?? "This device pairing has been revoked. Please re-pair.",
+				{ status: 403, retryable: false, details: raw },
+			);
+		}
+
+		if (res.status === 503 || error === "master_lease_expired") {
+			this.status = "master_fenced";
+			return {
+				ok: false,
+				status: "master_fenced",
+				domain,
+				errorCode: "master_lease_expired",
+				retryable: true,
+			};
+		}
+
+		if (
+			res.status === 409 ||
+			error === "state_conflict" ||
+			error === "stale_master_epoch"
+		) {
+			const errorCode: "state_conflict" | "stale_master_epoch" =
+				error === "stale_master_epoch"
+					? "stale_master_epoch"
+					: "state_conflict";
+			const currentRev =
+				typeof raw.currentRev === "number" ? raw.currentRev : undefined;
+			const currentMasterEpoch =
+				typeof raw.currentMasterEpoch === "number"
+					? raw.currentMasterEpoch
+					: undefined;
+			const currentPayload =
+				"currentPayload" in raw ? raw.currentPayload : undefined;
+			this.status = "conflict";
+			this.lastConflict = {
+				domain,
+				errorCode,
+				localPayload: sanitizedPayload,
+				currentRev,
+				currentMasterEpoch,
+				currentPayload,
+				detectedAt: this.now().toISOString(),
+			};
+			return {
+				ok: false,
+				status: "conflict",
+				domain,
+				errorCode,
+				currentRev,
+				currentMasterEpoch,
+				currentPayload,
+				retryable: false,
+			};
+		}
+
+		if (res.status === 400 && error === "secret_field_forbidden") {
+			throw new MasterSyncError(
+				"secret_field_forbidden",
+				message ?? "Master Bridge rejected payload containing forbidden secret field",
+				{ status: 400, retryable: false, details: raw },
+			);
+		}
+
+		if (res.status < 200 || res.status >= 300) {
+			throw new MasterSyncError(
+				"http_error",
+				message ?? error ?? `Master state patch failed with HTTP ${res.status}`,
+				{ status: res.status, details: raw },
+			);
+		}
+
+		const nowIso = this.now().toISOString();
+		const nextRev = asNumber(raw.stateRev, baseRev + 1);
+		const nextEpoch = asNumber(raw.masterEpoch, masterEpoch);
+		const updatedAt = asString(raw.updatedAt, nowIso);
+		const conflictBackupPath =
+			typeof raw.conflictBackupPath === "string"
+				? raw.conflictBackupPath
+				: undefined;
+
+		const nextRecord: MasterStateCacheRecord = {
+			bridgeId: asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId),
+			masterEpoch: nextEpoch,
+			stateRev: nextRev,
+			domains: {
+				...(cached?.domains ?? {}),
+				[domain]: sanitizedPayload,
+			},
+			updatedAt,
+			cachedAt: nowIso,
+		};
+		this.cache.write(nextRecord);
+		this.status = "synced";
+		this.lastConflict = null;
+
+		return {
+			ok: true,
+			status: "synced",
+			domain,
+			stateRev: nextRev,
+			masterEpoch: nextEpoch,
+			updatedAt,
+			...(conflictBackupPath ? { conflictBackupPath } : {}),
+		};
+	}
+
+	/**
+	 * Resolves a pending `409` conflict by pulling the latest snapshot from the
+	 * Master Bridge and optionally returning the conflicting local payload as a
+	 * backup copy.
+	 */
+	async resolveConflictByRepull(options?: {
+		domains?: readonly MasterStateDomain[];
+		preserveLocalBackup?: boolean;
+		signal?: AbortSignal;
+	}): Promise<{
+		snapshot: MasterStateSnapshotResult;
+		localBackup?: {
+			domain: MasterStateDomain;
+			payload: unknown;
+			detectedAt: string;
+		};
+	}> {
+		const conflict = this.lastConflict;
+		const snapshot = await this.pullSnapshot(options?.domains, {
+			forceFull: true,
+			signal: options?.signal,
+		});
+		const localBackup =
+			options?.preserveLocalBackup && conflict
+				? {
+						domain: conflict.domain,
+						payload: conflict.localPayload,
+						detectedAt: conflict.detectedAt,
+					}
+				: undefined;
+		return {
+			snapshot,
+			...(localBackup ? { localBackup } : {}),
+		};
+	}
+
+	/**
+	 * Lists all paired devices known to the Master Bridge (`GET /v1/master-state/devices`).
+	 */
+	async listPairedDevices(opts?: {
+		signal?: AbortSignal;
+	}): Promise<PairedDeviceInfo[]> {
+		const res = await this.executeRequest({
+			method: "GET",
+			path: "/v1/master-state/devices",
+			signal: opts?.signal,
+		});
+		this.throwOnCommonAuthOrLeaseErrors(res);
+		if (res.status < 200 || res.status >= 300) {
+			const { error, message } = extractErrorField(res.body);
+			throw new MasterSyncError(
+				"http_error",
+				message ??
+					error ??
+					`Failed to list paired devices (HTTP ${res.status})`,
+				{ status: res.status },
+			);
+		}
+		const raw = isPlainObject(res.body) ? res.body : {};
+		const list = Array.isArray(raw.devices) ? raw.devices : [];
+		return list
+			.filter((item): item is Record<string, unknown> => isPlainObject(item))
+			.filter((item) => typeof item.tokenId === "string" && item.tokenId.trim().length > 0)
+			.map((item) => ({
+				tokenId: (item.tokenId as string).trim(),
+				...(typeof item.deviceName === "string"
+					? { deviceName: item.deviceName }
+					: {}),
+				...(typeof item.platform === "string"
+					? { platform: item.platform }
+					: {}),
+				...(Array.isArray(item.scopes)
+					? {
+							scopes: item.scopes.filter(
+								(s): s is string => typeof s === "string",
+							),
+						}
+					: {}),
+				...(typeof item.createdAt === "string" ||
+				typeof item.createdAt === "number"
+					? { createdAt: item.createdAt }
+					: {}),
+				...(typeof item.lastSeenAt === "string" ||
+				typeof item.lastSeenAt === "number"
+					? { lastSeenAt: item.lastSeenAt }
+					: {}),
+				...(typeof item.revoked === "boolean" ? { revoked: item.revoked } : {}),
+			}));
+	}
+
+	/**
+	 * Remotely revokes a paired device token (`POST /v1/master-state/devices/:tokenId/revoke`).
+	 */
+	async revokePairedDevice(
+		tokenId: string,
+		opts?: { signal?: AbortSignal },
+	): Promise<RevokePairedDeviceResult> {
+		const trimmed = tokenId.trim();
+		if (!trimmed) {
+			throw new MasterSyncError("http_error", "tokenId is required", {
+				status: 400,
+			});
+		}
+		const res = await this.executeRequest({
+			method: "POST",
+			path: `/v1/master-state/devices/${encodeURIComponent(trimmed)}/revoke`,
+			signal: opts?.signal,
+		});
+		this.throwOnCommonAuthOrLeaseErrors(res);
+		if (res.status < 200 || res.status >= 300) {
+			const { error, message } = extractErrorField(res.body);
+			throw new MasterSyncError(
+				"http_error",
+				message ??
+					error ??
+					`Failed to revoke paired device ${trimmed} (HTTP ${res.status})`,
+				{ status: res.status },
+			);
+		}
+		const raw = isPlainObject(res.body) ? res.body : {};
+		return {
+			ok: raw.ok !== false,
+			tokenId: asString(raw.tokenId, trimmed),
+			revoked: raw.revoked !== false,
+		};
+	}
+
+	private async executeRequest(
+		req: MasterBridgeRpcRequest,
+	): Promise<MasterBridgeRpcResponse> {
+		try {
+			return await this.transport.request(req);
+		} catch (err) {
+			if (
+				err instanceof MasterSyncError ||
+				err instanceof MobileLoopbackBlockedError
+			) {
+				throw err;
+			}
+			throw new MasterSyncError(
+				"transport_error",
+				err instanceof Error ? err.message : String(err),
+				{ retryable: true, cause: err },
+			);
+		}
+	}
+
+	private throwOnCommonAuthOrLeaseErrors(res: MasterBridgeRpcResponse): void {
+		const raw = isPlainObject(res.body) ? res.body : {};
+		const { error, message } = extractErrorField(raw);
+		if (res.status === 403 || error === "device_revoked") {
+			throw new MasterSyncError(
+				"device_revoked",
+				message ?? "This device pairing has been revoked. Please re-pair.",
+				{ status: 403, retryable: false, details: raw },
+			);
+		}
+		if (res.status === 503 || error === "master_lease_expired") {
+			this.status = "master_fenced";
+			throw new MasterSyncError(
+				"master_lease_expired",
+				message ?? "Master Bridge lease expired (fenced); retry once re-elected.",
+				{ status: 503, retryable: true, details: raw },
+			);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Local Bridge Transport Factory (HTTP on Desktop/Web, WSS Relay on Mobile)
+// ---------------------------------------------------------------------------
+
+export interface CreateLocalBridgeMasterSyncTransportOptions {
+	config?: LocalBridgeConfig;
+	token?: string | null;
+	fetchImpl?: typeof fetch;
+	timeoutMs?: number;
+	webSocketFactory?: (url: string) => WebSocket;
+	mobilePolicy?: MobileBridgeTransportPolicy;
+}
+
+/**
+ * Wires `local-bridge-client` (HTTP on desktop/web, `WssRelayTransport` on
+ * relay/mobile) into `MasterBridgeRpcTransport` while strictly enforcing
+ * `getMobileBridgeTransportPolicy()`.
+ */
+export function createLocalBridgeMasterSyncTransport(
+	options?: CreateLocalBridgeMasterSyncTransportOptions,
+): MasterBridgeRpcTransport {
+	return {
+		async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
+			const cfg = options?.config ?? loadLocalBridgeConfig();
+			const token =
+				options?.token !== undefined ? options.token : getLocalBridgeToken();
+			const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
+				config: cfg,
+				token,
+				timeoutMs: options?.timeoutMs,
+				webSocketFactory: options?.webSocketFactory,
+				mobilePolicy: options?.mobilePolicy,
+			});
+			const baseUrl = cfg.baseUrl.trim().replace(/\/+$/, "") || "http://127.0.0.1:3940";
+			const path = req.path.startsWith("/") ? req.path : `/${req.path}`;
+			const headers: Record<string, string> = {
+				Accept: "application/json",
+				...(req.headers ?? {}),
+			};
+			if (token) {
+				headers.Authorization = `Bearer ${token}`;
+			}
+			let body: BodyInit | undefined;
+			if (req.body !== undefined) {
+				if (req.body instanceof Uint8Array) {
+					if (!headers["Content-Type"] && !headers["content-type"]) {
+						headers["Content-Type"] = "application/octet-stream";
+					}
+					body = req.body as unknown as BodyInit;
+				} else if (typeof req.body === "string") {
+					body = req.body;
+				} else {
+					if (!headers["Content-Type"] && !headers["content-type"]) {
+						headers["Content-Type"] = "application/json";
+					}
+					body = JSON.stringify(req.body);
+				}
+			}
+			const res = await fetchFn(`${baseUrl}${path}`, {
+				method: req.method,
+				headers,
+				body,
+				signal: req.signal,
+			});
+			const parsedBody = await res.json().catch(() => undefined);
+			return {
+				status: res.status,
+				body: parsedBody,
+			};
+		},
+	};
+}

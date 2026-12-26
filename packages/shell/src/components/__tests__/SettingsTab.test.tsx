@@ -170,8 +170,17 @@ vi.mock("../../lib/web-runtime/agent-bridge", () => ({
 
 import { resetDistributionChannelForTests } from "../../lib/distribution";
 import { usage } from "../../lib/usage-runtime";
+import {
+	PulipTtsEngine,
+	type PulipAudioContextLike,
+	type PulipWorkerLike,
+	resetPulipSessionForTest,
+	setPulipEngineForTest,
+	speakWithPulipTts,
+} from "../../lib/tts/pulip-tts";
 import { setLocale, t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
+import { clearCameraActions, registerCameraActions } from "../../lib/avatar/camera-actions";
 import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
 import { registerWebLlmProvider } from "../../lib/web-runtime/llm-provider";
 import { COMMAND_TABLE } from "../../lib/web-runtime/router";
@@ -191,12 +200,16 @@ import {
 } from "../../lib/web-runtime/webllm-model";
 import { SettingsTab } from "../SettingsTab";
 import { WebModelStatusBar } from "../WebModelStatusBar";
+import { appRegistry } from "../../lib/app-registry";
+import { CHARCARD_APP_ID } from "../../lib/charcard-chat-start";
 
 // SettingsTab order:
 // profile | brain | voice | avatar | persona | memory | knowledge | skills | connections | general
 // engine→profile, ai→brain, models→memory(병합), info→general(흡수).
 // voice/avatar/persona/knowledge = 신규(Phase1 placeholder). Tests navigate via this helper.
 const SETTINGS_TAB_INDEX = {
+	display: 10,
+	storage: 11,
 	profile: 0,
 	brain: 1,
 	voice: 2,
@@ -214,6 +227,10 @@ function gotoSettingsTab(name: keyof typeof SETTINGS_TAB_INDEX) {
 	) as HTMLButtonElement | null;
 	expect(btn).toBeTruthy();
 	fireEvent.click(btn!);
+	if (name === "avatar") {
+		const types = document.querySelector('[data-avatar-page="type"]');
+		if (types) fireEvent.click(types);
+	}
 }
 
 /**
@@ -349,7 +366,9 @@ describe("web provider switch persistence", () => {
 		const root = document.documentElement;
 		const previousTheme = root.getAttribute("data-theme");
 		const stylesheet = document.createElement("style");
-		const css = readFileSync(resolve(__dirname, "../../styles/global.css"), "utf8");
+		const css = ["display-themes.css", "global.css"]
+			.map((name) => readFileSync(resolve(__dirname, "../../styles", name), "utf8"))
+			.join("\n");
 		// Restrict jsdom to the theme and button rules under test.
 		stylesheet.textContent = css.match(
 			/^(?:.*\.settings-save-btn,\n)?(?:\[data-theme="(?:espresso|sakura)"\](?: \.settings-save-btn)?|\.settings-save-btn)\s*\{[^}]*\}/gm,
@@ -902,6 +921,35 @@ describe("SettingsTab", () => {
 		expect(screen.getByTestId("profile-login-naia")).toBeEnabled();
 	});
 
+	it("shows the desktop idle editor only for live NVA actions, without manual controls", async () => {
+		await setLocale("en");
+		mockInvoke.mockResolvedValue([]);
+		const store = useCascadeAvatarStore.getState();
+		store.setRenderer({
+			getIdleGestureActions: () => [],
+			setIdleGestureKeys: vi.fn(),
+		} as never);
+		try {
+			const { rerender, container } = render(<SettingsTab />);
+			gotoSettingsTab("avatar");
+			const editor = () => screen.queryByRole("button", { name: /Idle gestures/ });
+			expect(editor()).toBeNull();
+			registerCameraActions({
+				getGestureActions: () => [{ key: "wave", label: "Wave" }],
+			});
+			rerender(<SettingsTab />);
+			expect(editor()).toBeVisible();
+			expect(container.querySelector("[data-nva-gesture-key]")).toBeNull();
+			fireEvent.change(document.querySelector("#avatar-provider")!, {
+				target: { value: "vrm" },
+			});
+			expect(editor()).toBeNull();
+		} finally {
+			clearCameraActions();
+			act(() => store.setRenderer(null));
+		}
+	});
+
 	it("opens the localized NVA creator from the Avatar tab", async () => {
 		await setLocale("en");
 		mockInvoke.mockResolvedValue([]);
@@ -913,7 +961,7 @@ describe("SettingsTab", () => {
 		});
 		expect(createAvatar).toHaveAttribute("title", "Create NVA avatar");
 		expect(
-			screen.getByText("Make a personal video avatar in Naia Video Studio."),
+			screen.getByText("Make a personal video avatar in Avatars & Themes."),
 		).toBeInTheDocument();
 		fireEvent.click(createAvatar);
 
@@ -3018,8 +3066,8 @@ describe("SettingsTab", () => {
 		mockInvoke.mockResolvedValue([]);
 		render(<SettingsTab />);
 		gotoSettingsTab("general");
-		expect(screen.getByTitle("Light")).toBeDefined();
-		expect(screen.getByTitle("Dark")).toBeDefined();
+		expect(screen.getByTestId("appearance-espresso")).toBeDefined();
+		expect(screen.getByTestId("appearance-midnight")).toBeDefined();
 	});
 
 	it("shows error for empty API key", () => {
@@ -3111,6 +3159,7 @@ describe("SettingsTab", () => {
 		try {
 			render(<SettingsTab />);
 			gotoSettingsTab("general");
+			fireEvent.click(document.querySelector('[data-general-page="reset"]')!);
 			fireEvent.click(
 				document.querySelector(".settings-danger-zone .settings-reset-btn")!,
 			);
@@ -3324,12 +3373,12 @@ describe("SettingsTab — memory tab (#298)", () => {
 		mockInvoke.mockResolvedValue([]);
 		render(<SettingsTab />);
 		gotoSettingsTab("skills");
-		const radioDjCard = await screen.findByTestId("youtube-bgm-skill-settings");
+		const radioDjCard = await screen.findByTestId("youtube-bgm-skill-settings", {}, { timeout: 10000 });
 		expect(radioDjCard).toBeDefined();
-		expect(screen.getByText("Youtube Radio DJ")).toBeDefined();
+		expect(screen.getByText("Y Music Radio DJ")).toBeDefined();
 		expect(screen.queryByText("skill_youtube_bgm")).toBeNull();
 		expect(screen.queryByTestId("proactive-speech-profile")).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: /Youtube Radio DJ/ }));
+		fireEvent.click(screen.getByRole("button", { name: /Y Music Radio DJ/ }));
 		expect(screen.getByText("skill_youtube_bgm")).toBeDefined();
 		const skillProfile = screen.getByTestId(
 			"proactive-speech-profile",
@@ -5109,10 +5158,10 @@ describe("SettingsTab — memory tab (#298)", () => {
 			render(<SettingsTab />);
 			expect(document.querySelector('[data-settings-tab="memory"]')).not.toBeNull();
 			expect(document.querySelector('[data-settings-tab="knowledge"]')).not.toBeNull();
-			expect(document.querySelector('[data-settings-tab="profile"]')).toHaveClass("settings-tab-btn--active");
+			expect(document.querySelector('[data-settings-tab="overview"]')).toHaveClass("settings-tab-btn--active");
 			expect(transferMocks.moduleLoaded).not.toHaveBeenCalled();
 			expect(transferMocks.loadTransfer).not.toHaveBeenCalled();
-			gotoSettingsTab("general");
+			gotoSettingsTab("storage");
 			fireEvent.click(screen.getByTestId("memory-transfer-export"));
 			await waitFor(() => expect(transferMocks.moduleLoaded).toHaveBeenCalledOnce());
 			await waitFor(() => expect(transferMocks.loadTransfer).toHaveBeenCalledOnce());
@@ -6611,6 +6660,7 @@ describe("web mode account login error (r6)", () => {
 
 		expect(screen.queryByTestId("web-account-section")).toBeNull();
 		expect(screen.queryByTestId("web-login-btn")).toBeNull();
+		gotoSettingsTab("storage");
 		expect(screen.getByTestId("web-storage-persist-section")).toBeTruthy();
 	});
 });
@@ -6638,7 +6688,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 
 		render(<SettingsTab />);
-		gotoSettingsTab("general");
+		gotoSettingsTab("display");
 
 		const bgSelect = (await screen.findByTestId(
 			"settings-bg-select",
@@ -6651,11 +6701,11 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			.map((opt) => opt.textContent);
 		expect(labels).toEqual([
 			"가을 사무실 [MP4]",
-			"별빛 호수 [MP4]",
+			"오로라 별빛 호수 [MP4]",
 			"비 오는 작업실 [MP4]",
 			"하늘 정원 [MP4]",
 			"가을 사무실 [WEBP]",
-			"별빛 호수 [WEBP]",
+			"오로라 별빛 호수 [WEBP]",
 			"비 오는 작업실 [WEBP]",
 			"강변 해돋이 [WEBP]",
 			"하늘 정원 [WEBP]",
@@ -6676,7 +6726,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		expect(saved.backgroundVideo).toBe("naia-starlight-lake-live.mp4");
 	});
 
-	it("exposes naia-video-avatar option and 6 NVA bundles in web mode without calling desktop-only invoke commands", async () => {
+	it("exposes naia-video-avatar option and four NVA bundles in web mode without calling desktop-only invoke commands", async () => {
 		mockInvoke.mockResolvedValue([]);
 		setWebAssetsModeForTests(true);
 		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
@@ -6704,17 +6754,17 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			target: { value: "naia-video-avatar" },
 		});
 
-		for (const bundle of [
-			"naia",
-			"jina",
-			"jina-anime",
-			"minho",
-			"minho-anime",
+		for (const label of [
+			t("nva.preset.naia"),
+			t("nva.preset.jina"),
+			t("nva.preset.jinaAnime"),
+			t("nva.preset.minho"),
+			t("nva.preset.minhoAnime"),
 		]) {
-			expect(await screen.findByRole("button", { name: bundle })).toBeTruthy();
+			expect(await screen.findByRole("button", { name: label })).toBeTruthy();
 		}
 
-		fireEvent.click(screen.getByRole("button", { name: "jina-anime" }));
+		fireEvent.click(screen.getByRole("button", { name: t("nva.preset.jinaAnime") }));
 
 		await waitFor(() => {
 			const saved = JSON.parse(localStorage.getItem("naia-config") ?? "{}");
@@ -6876,6 +6926,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 
 		render(<SettingsTab />);
+		gotoSettingsTab("brain");
 		const profileTtsSelect = screen.getByTestId(
 			"profile-tts-provider",
 		) as HTMLSelectElement;
@@ -7036,8 +7087,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		render(<SettingsTab />);
-		gotoSettingsTab("general");
+		gotoSettingsTab("storage");
 		const exportBtn = screen.getByTestId("memory-transfer-export");
+		expect(exportBtn.closest(".settings-field")).toHaveStyle({ gridColumn: "1 / -1" });
 		expect(exportBtn).toHaveClass("voice-preview-btn");
 
 		vi.unstubAllEnvs();
@@ -7472,12 +7524,12 @@ describe("web mode backgrounds and NVA (r7)", () => {
 				expect.anything(),
 			);
 
-			// R8''': Memory tab shows ONLY "나이아 메모리(naia-memory) 향후 통합 예정" banner (choices & save/apply buttons hidden, zero memory_* IPC)
+			// R8''': Memory tab shows ONLY "나이아 메모리 연동 예정" banner (choices & save/apply buttons hidden, zero memory_* IPC)
 			gotoSettingsTab("memory");
 			const memoryBanner = screen.getByTestId("memory-web-notice");
 			expect(memoryBanner).toHaveClass("settings-coming-soon-banner");
 			expect(memoryBanner.textContent).toBe(
-				"나이아 메모리(naia-memory) 향후 통합 예정",
+				"나이아 메모리 연동 예정",
 			);
 			expect(
 				document.querySelector('input[name="memory-embedding"]'),
@@ -7559,7 +7611,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-bar\s*\{[^}]*margin-right:\s*44px;[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/s,
 			);
 			expect(webModeCss).toMatch(
-				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-btn\s*\{[^}]*padding:\s*8px 6px;[^}]*font-size:\s*12px;/s,
+				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-btn\s*\{[^}]*padding:\s*8px 6px;[^}]*font-size:\s*calc\(12px \* var\(--ui-font-scale, 1\)\);/s,
 			);
 		} finally {
 			fetchSpy.mockRestore();
@@ -7576,7 +7628,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 		try {
 			render(<SettingsTab />);
-			gotoSettingsTab("general");
+			gotoSettingsTab("display");
 			expect(
 				await screen.findByTestId("settings-bg-web-upload"),
 			).toBeInTheDocument();
@@ -7595,7 +7647,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 		try {
 			render(<SettingsTab />);
-			gotoSettingsTab("general");
+			gotoSettingsTab("display");
 			const select = (await screen.findByTestId(
 				"settings-bg-select",
 			)) as HTMLSelectElement;
@@ -7753,7 +7805,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		stubOpfs(root);
 		stubObjectUrls();
 		render(<SettingsTab />);
-		gotoSettingsTab("general");
+		gotoSettingsTab("display");
 		const select = (await screen.findByTestId(
 			"settings-bg-select",
 		)) as HTMLSelectElement;
@@ -7762,6 +7814,19 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		});
 		return { root, bg, select };
 	}
+
+	it("previews a bundled background on remote HTTP without changing the stored selection", async () => {
+		vi.stubGlobal("isSecureContext", false);
+		const { select } = await bgSelectWithUserFiles([]);
+		const { useAvatarStore } = await import("../../stores/avatar");
+		const before = JSON.parse(localStorage.getItem("naia-config") ?? "{}").backgroundVideo;
+		const url = "/backgrounds/naia-starlight-lake-live.mp4";
+		expect(screen.getByText(t("design.temporaryBackground"))).toBeVisible();
+		fireEvent.change(select, { target: { value: url } });
+		await waitFor(() => expect(useAvatarStore.getState().backgroundVideoUrl).toContain("naia-starlight-lake-live.mp4"));
+		expect(select.value).toBe(url);
+		expect(JSON.parse(localStorage.getItem("naia-config") ?? "{}").backgroundVideo).toBe(before);
+	});
 
 	it("keeps the latest background when an earlier selection resolves late", async () => {
 		const { bg, select } = await bgSelectWithUserFiles(["slow-a.png", "fast-b.png"]);
@@ -7903,7 +7968,9 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			expect(container.querySelectorAll(".settings-save-btn").length).toBe(0);
 		}
 
-		// AboutSection is rendered inside the general tab
+		// General → About keeps reset actions out of this screen.
+		fireEvent.click(document.querySelector('[data-general-page="info"]')!);
+		expect(document.querySelector(".settings-danger-zone")).toBeNull();
 		const ossDetails = screen.getByTestId("settings-about-oss-credits");
 		expect(ossDetails.tagName.toLowerCase()).toBe("details");
 		expect(ossDetails.textContent).toContain("Vivari");
@@ -7937,5 +8004,273 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			String(url).includes("/v1/opfs-backup"),
 		);
 		expect(opfsBackupCalls).toHaveLength(0);
+	});
+});
+
+describe("SP-K persona shortcut to the character card app (FR-CHARCARD-SPK.2)", () => {
+	const CARD_ID = "spk-card-1";
+	function cardConfig() {
+		return {
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			locale: "ko",
+			persona: "역할 문구",
+			agentName: "카드 이름",
+			uiPreferences: {
+				b2cUserPersona: "평소 말투",
+				b2cUserAgentName: "평소 이름",
+				b2cCardPersona: "역할 문구",
+				b2cCardPersonaCardId: CARD_ID,
+				b2cActiveCardId: CARD_ID,
+				b2cCardLibrary: [
+					{
+						version: 1,
+						id: CARD_ID,
+						name: "별탐정",
+						rawJson: { name: "별탐정" },
+						greeting: "안녕하세요, 탐정입니다.",
+						sourceName: "star.json",
+						sourceBase64: "",
+					},
+				],
+			},
+		};
+	}
+
+	beforeEach(async () => {
+		await setLocale("ko");
+		setWebAssetsModeForTests(true);
+		setWebFsForTests(createMemoryWebFs());
+		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+		useAppStore.setState({ activeApp: "settings", requestedSettingsTab: null });
+		mockInvoke.mockReset().mockResolvedValue([]);
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+	});
+
+	afterEach(() => {
+		cleanup();
+		localStorage.clear();
+		setWebAssetsModeForTests(null);
+		setWebFsForTests(null);
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("shows no active role and opens the card app through the shortcut", async () => {
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra", locale: "ko" }),
+		);
+		const getSpy = vi
+			.spyOn(appRegistry, "get")
+			.mockReturnValue({ id: CHARCARD_APP_ID } as never);
+		try {
+			render(<SettingsTab />);
+			gotoSettingsTab("persona");
+
+			expect(screen.getByTestId("persona-card-shortcut")).toBeTruthy();
+			expect(screen.getByTestId("persona-active-role")).toHaveTextContent(
+				"지금 연기 중인 역할이 없습니다.",
+			);
+			expect(screen.queryByTestId("persona-end-roleplay-btn")).toBeNull();
+			expect(screen.queryByTestId("persona-roleplay-notice")).toBeNull();
+
+			fireEvent.click(screen.getByTestId("persona-open-charcard-btn"));
+			await waitFor(() =>
+				expect(useAppStore.getState().activeApp).toBe(CHARCARD_APP_ID),
+			);
+		} finally {
+			getSpy.mockRestore();
+		}
+	});
+
+	it("shows the active role and ending it restores the saved user values", async () => {
+		localStorage.setItem("naia-config", JSON.stringify(cardConfig()));
+		render(<SettingsTab />);
+		gotoSettingsTab("persona");
+
+		await waitFor(() =>
+			expect(screen.getByTestId("persona-active-role")).toHaveTextContent(
+				"지금 연기 중: 별탐정",
+			),
+		);
+		expect(screen.getByTestId("persona-roleplay-notice")).toHaveTextContent(
+			"역할놀이를 끝내면 적용됩니다",
+		);
+
+		fireEvent.click(screen.getByTestId("persona-end-roleplay-btn"));
+
+		await waitFor(() =>
+			expect(screen.getByTestId("persona-active-role")).toHaveTextContent(
+				"지금 연기 중인 역할이 없습니다.",
+			),
+		);
+		const saved = JSON.parse(localStorage.getItem("naia-config") ?? "{}");
+		expect(saved.persona).toBe("평소 말투");
+		expect(saved.agentName).toBe("평소 이름");
+		expect(saved.uiPreferences?.b2cActiveCardId).toBeUndefined();
+	});
+});
+
+describe("SettingsTab — PulipTTS open-source attribution & live status UX", () => {
+	afterEach(() => {
+		cleanup();
+		localStorage.clear();
+		setWebAssetsModeForTests(null);
+		secureStoreMock.get.mockReset().mockResolvedValue(null);
+		resetPulipSessionForTest();
+	});
+
+	it("renders PulipTTS attribution, size hint, and live status when ttsProvider is browser and hides it for non-browser providers", async () => {
+		await setLocale("ko");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				locale: "ko",
+				ttsEnabled: true,
+				ttsProvider: "browser",
+			}),
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("voice");
+
+		const attribution = await waitFor(() =>
+			screen.getByTestId("pulip-tts-attribution"),
+		);
+		expect(attribution).toHaveTextContent(
+			"한국어 브라우저 음성 (최초 1회 약 10MB·오프라인 동작):",
+		);
+		expect(attribution).toHaveTextContent("PulipTTS (Apache-2.0)");
+		expect(attribution).toHaveTextContent("tiny-voca");
+		expect(attribution).toHaveTextContent("Qwen3-TTS");
+		expect(attribution).toHaveTextContent("ONNX Runtime Web (MIT)");
+		expect(screen.queryByTestId("pulip-tts-status")).toBeNull();
+
+		const link = attribution.querySelector("a");
+		expect(link).not.toBeNull();
+		expect(link?.getAttribute("href")).toBe(
+			"https://github.com/heavyrain39/PulipTTS",
+		);
+		expect(link?.getAttribute("rel")).toContain("noopener");
+		expect(link?.getAttribute("rel")).toContain("noreferrer");
+
+		// Drive downloading -> ready -> fallback status transitions
+		let worker: PulipWorkerLike | null = null;
+		const posted: unknown[] = [];
+		const mockAudio: PulipAudioContextLike = {
+			state: "running",
+			currentTime: 0,
+			destination: {},
+			resume: vi.fn(async () => {}),
+			createBuffer: (_c, len, sr) => ({
+				duration: len / sr,
+				getChannelData: () => new Float32Array(len),
+			}),
+			createBufferSource: () => ({
+				buffer: null,
+				onended: null,
+				connect: vi.fn(),
+				start: vi.fn(),
+				stop: vi.fn(),
+			}),
+		};
+		const engine = new PulipTtsEngine({
+			createWorker: () => {
+				worker = {
+					onmessage: null,
+					onerror: null,
+					postMessage: (m) => posted.push(m),
+					terminate: vi.fn(),
+				};
+				return worker;
+			},
+			createAudioContext: () => mockAudio,
+		});
+		setPulipEngineForTest(engine);
+
+		let pendingSpeak: Promise<unknown> | null = null;
+		await act(async () => {
+			pendingSpeak = speakWithPulipTts({ text: "상태 표시 테스트" }).catch(
+				() => undefined,
+			);
+		});
+
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"한국어 음성 모델 다운로드 중… 0%",
+			),
+		);
+
+		await act(async () => {
+			worker?.onmessage?.({
+				data: { type: "progress", value: 0.45 },
+			} as MessageEvent);
+		});
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"한국어 음성 모델 다운로드 중… 45%",
+			),
+		);
+
+		await act(async () => {
+			worker?.onmessage?.({ data: { type: "ready" } } as MessageEvent);
+		});
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"한국어 음성 준비 완료 (오프라인 사용 가능)",
+			),
+		);
+
+		await act(async () => {
+			const req = posted[0] as { id: number };
+			worker?.onmessage?.({
+				data: {
+					type: "error",
+					id: req.id,
+					code: "DOWNLOAD_FAILED",
+					message: "offline",
+				},
+			} as MessageEvent);
+			await pendingSpeak;
+		});
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"기기 기본 브라우저 음성으로 자동 전환됨",
+			),
+		);
+
+		// Switching to a non-browser provider (edge / nextain) hides PulipTTS clutter
+		const providerSelect = screen.getByTestId(
+			"gateway-tts-provider",
+		) as HTMLSelectElement;
+		fireEvent.change(providerSelect, { target: { value: "edge" } });
+		await waitFor(() => {
+			expect(screen.queryByTestId("pulip-tts-attribution")).toBeNull();
+		});
+	});
+
+	it("does not render PulipTTS attribution when ttsProvider is nextain", async () => {
+		await setLocale("ko");
+		secureStoreMock.get.mockImplementation((key: string) =>
+			Promise.resolve(key === "naiaKey" ? "test-naia-key" : null),
+		);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				locale: "ko",
+				ttsEnabled: true,
+				ttsProvider: "nextain",
+				naiaKey: "test-naia-key",
+			}),
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("voice");
+
+		await waitFor(() =>
+			expect(screen.getByTestId("gateway-tts-provider")).toHaveValue("nextain"),
+		);
+		expect(screen.queryByTestId("pulip-tts-attribution")).toBeNull();
 	});
 });

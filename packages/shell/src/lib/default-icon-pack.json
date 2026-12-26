@@ -1,0 +1,32 @@
+{
+	"apps": {
+		"workspace": "app-workspace.webp",
+		"land.naia.studio": "app-avatar-studio.webp",
+		"terminal": "app-terminal.webp",
+		"files": "app-files.webp",
+		"sessions": "app-ai-llm.webp",
+		"projects": "app-projects.svg",
+		"schedule": "app-schedule.svg",
+		"clock": "app-clock.svg",
+		"land.naia.slides": "app-slides.svg",
+		"land.naia.cafelua-tarot": "app-tarot.svg",
+		"land.naia.charcard": "app-charcard.webp",
+		"settings": "app-settings.webp",
+		"web-home-action:store": "app-store.webp",
+		"web-home-action:music": "app-music.webp"
+	},
+	"actions": {
+		"app-drawer": "btn-app-drawer.webp",
+		"attach": "btn-attach.webp",
+		"avatar-toggle": "btn-avatar-toggle.webp",
+		"credit": "btn-credit.webp",
+		"new-chat": "btn-new-chat.webp",
+		"next": "btn-next.webp",
+		"pause": "btn-pause.webp",
+		"play": "btn-play.webp",
+		"remove": "btn-remove.webp",
+		"search": "btn-search.webp",
+		"send": "btn-send.webp",
+		"voice-mic": "btn-voice-mic.webp"
+	}
+}
