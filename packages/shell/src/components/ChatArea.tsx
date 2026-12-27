@@ -1,8 +1,16 @@
 import { ActionArt } from "./ActionArt";
 import {
+	MULTIMODAL_ACCEPT_ATTR,
 	MultimodalAttachmentBar,
 	type PendingMultimodalAttachment,
+	formatAttachmentSize,
 } from "./MultimodalAttachmentBar";
+import {
+	extractClipboardImageFiles,
+	preparePendingAttachmentsForTurn,
+	safeRevokeObjectUrl,
+	validateAndBuildPendingAttachments,
+} from "../lib/multimodal-attachment-prep";
 import { getMobileBridgeTransportPolicy } from "../lib/mobile/capacitor-runtime";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { getAdkPath } from "../lib/adk-store";
@@ -31,7 +39,11 @@ import {
 } from "../lib/config-seed";
 import { KIOSK_DEMO_GREETING, KIOSK_DEMO_GREETING_EN } from "../lib/persona";
 import { isWebAuthenticated, verifyKioskDemoWebAuth } from "../lib/web-runtime/web-auth";
-import { getStartableAgentBridge } from "../lib/web-runtime/agent-bridge";
+import {
+	clearTurnAttachments,
+	getStartableAgentBridge,
+	stageTurnAttachments,
+} from "../lib/web-runtime/agent-bridge";
 import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace-rpc";
 import {
 	APPROVAL_CODE_REGEX,
@@ -543,7 +555,37 @@ const ChatMessageItem = memo(function ChatMessageItem({
 						// #571 — 음성 상태와 무관하게 본문을 그대로 그린다.
 						<DeferredChatMarkdown>{renderedAssistantText}</DeferredChatMarkdown>
 					) : (
-						msg.content
+						<>
+							{msg.content}
+							{msg.attachments && msg.attachments.length > 0 && (
+								<div
+									className="chat-message-attachments"
+									data-testid="chat-message-attachments"
+								>
+									{msg.attachments.map((att) => (
+										<span
+											key={att.id}
+											className="chat-message-attachment-badge"
+											data-attachment-kind={att.kind}
+											title={`${att.name} (${formatAttachmentSize(att.size)})`}
+										>
+											<span className="chat-message-attachment-badge__kind">
+												{att.kind === "image"
+													? t("multimodalAttachment.kindImage")
+													: att.kind === "video"
+														? t("multimodalAttachment.kindVideo")
+														: att.kind === "audio"
+															? t("multimodalAttachment.kindAudio")
+															: t("multimodalAttachment.kindFile")}
+											</span>
+											<span className="chat-message-attachment-badge__name">
+												{att.name}
+											</span>
+										</span>
+									))}
+								</div>
+							)}
+						</>
 					)}
 				</div>
 			)}
@@ -1401,6 +1443,47 @@ export function ChatArea({
 	const [pendingAttachments, setPendingAttachments] = useState<
 		PendingMultimodalAttachment[]
 	>([]);
+	const [attachmentError, setAttachmentError] = useState<string | null>(null);
+	const pendingAttachmentsRef = useRef<PendingMultimodalAttachment[]>([]);
+	pendingAttachmentsRef.current = pendingAttachments;
+	const chatAttachInputRef = useRef<HTMLInputElement | null>(null);
+
+	useEffect(() => {
+		return () => {
+			for (const item of pendingAttachmentsRef.current) {
+				safeRevokeObjectUrl(item.previewUrl);
+			}
+		};
+	}, []);
+
+	const addComposerFiles = useCallback(async (files: readonly File[] | FileList) => {
+		if (isKioskDemo()) return;
+		const transportMode = getMobileBridgeTransportPolicy().requireRemoteRelay
+			? "relay"
+			: "http";
+		const { accepted, errors } = await validateAndBuildPendingAttachments(files, {
+			transportMode,
+		});
+		if (errors.length > 0) {
+			setAttachmentError(errors[0]);
+		} else {
+			setAttachmentError(null);
+		}
+		if (accepted.length > 0) {
+			setPendingAttachments((prev) => [...prev, ...accepted]);
+		}
+	}, []);
+
+	const handleComposerPaste = useCallback(
+		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+			if (isKioskDemo()) return;
+			const imageFiles = extractClipboardImageFiles(e.clipboardData);
+			if (imageFiles.length === 0) return;
+			e.preventDefault();
+			void addComposerFiles(imageFiles);
+		},
+		[addComposerFiles],
+	);
 	/** Character index where @ was typed (to replace @query on selection) */
 	const atMentionStartRef = useRef(-1);
 	const atMentionRef = useRef<AtMentionHandle>(null);
@@ -1935,6 +2018,7 @@ export function ChatArea({
 		const reqId = currentRequestId.current;
 		let cancellation: Promise<void> | undefined;
 		if (reqId) {
+			clearTurnAttachments(reqId);
 			cancellation = cancelChat(reqId).catch((err) => {
 				Logger.warn("ChatArea", "Failed to cancel stream", {
 					error: String(err),
@@ -3538,7 +3622,11 @@ export function ChatArea({
 		const fromInput = overrideText === undefined;
 		const rawInput = fromInput ? (inputRef.current?.value ?? input) : overrideText;
 		const text = rawInput.trim();
-		if (!text) return;
+		const attachedSnapshot =
+			fromInput && !installedAppTurn && !isKioskAutoRetry && !fromQueue
+				? [...pendingAttachmentsRef.current]
+				: [];
+		if (!text && attachedSnapshot.length === 0) return;
 		if (
 			isWebMode() &&
 			!isKioskDemo() &&
@@ -3648,7 +3736,7 @@ export function ChatArea({
 			}
 			return;
 		}
-		if (!fromQueue && isDuplicateSend(text)) {
+		if (!fromQueue && attachedSnapshot.length === 0 && isDuplicateSend(text)) {
 			Logger.debug("ChatArea", "drop duplicate send", { len: text.length });
 			if (installedAppTurn) {
 				installedAppTurnRef.current = true;
@@ -3692,13 +3780,26 @@ export function ChatArea({
 		}
 		sendingRef.current = true;
 		sendingTextRef.current = text;
-		// 첫 await 전에 입력칸을 비워, 기다리는 동안 같은 글이 다시 보내지지 않게 한다.
+		// 첫 await 전에 입력칸과 첨부 목록을 비워, 기다리는 동안 중복 전송되지 않게 한다.
 		clearInput();
+		if (attachedSnapshot.length > 0) {
+			for (const item of attachedSnapshot) {
+				safeRevokeObjectUrl(item.previewUrl);
+			}
+			setPendingAttachments([]);
+			setAttachmentError(null);
+		}
 		const restoreInput = () => {
 			if (fromInput) setInput((cur) => (cur.trim() ? cur : text));
 		};
 		try {
-			await runSendTurn(text, installedAppTurn, false, restoreInput);
+			await runSendTurn(
+				text,
+				installedAppTurn,
+				false,
+				restoreInput,
+				attachedSnapshot,
+			);
 		} catch (err) {
 			restoreInput();
 			const errMessage = err instanceof Error ? err.message : String(err);
@@ -3723,6 +3824,7 @@ export function ChatArea({
 		installedAppTurn: boolean,
 		isKioskAutoRetry: boolean,
 		restoreInput: () => void = () => {},
+		attachedItems: readonly PendingMultimodalAttachment[] = [],
 	) {
 		if (useChatStore.getState().characterTransitionPending) {
 			Logger.debug("ChatArea", "retain input while card commit is pending");
@@ -3815,15 +3917,32 @@ export function ChatArea({
 				? appRegistry.get(installedAppRequestRef.current.appId)?.name ||
 					installedAppRequestRef.current.appId
 				: undefined;
+		const preparedAttachments =
+			attachedItems.length > 0
+				? await preparePendingAttachmentsForTurn(attachedItems)
+				: null;
+		const displayAttachments =
+			preparedAttachments && preparedAttachments.badges.length > 0
+				? [...preparedAttachments.badges]
+				: undefined;
+		const llmTurnMessage =
+			preparedAttachments && preparedAttachments.contextText
+				? text
+					? `${text}\n\n${preparedAttachments.contextText}`
+					: preparedAttachments.contextText
+				: text || (preparedAttachments && preparedAttachments.inlineImages.length > 0 ? "[첨부 이미지]" : "");
 		let userMessageAdded = false;
 		if (!isKioskAutoRetry) {
 			kioskAutoRetriedRef.current = false;
 			setKioskLocalNotice(null);
 			setInput("");
 			setActiveTab("chat");
-			useChatStore
-				.getState()
-				.addMessage({ role: "user", content: text, appName });
+			useChatStore.getState().addMessage({
+				role: "user",
+				content: text,
+				appName,
+				...(displayAttachments ? { attachments: displayAttachments } : {}),
+			});
 			userMessageAdded = true;
 		}
 
@@ -4201,9 +4320,23 @@ export function ChatArea({
 				markWebCloudCreditNoticeDismissed();
 				setCloudCreditNoticeDismissed(true);
 			}
+			if (preparedAttachments && preparedAttachments.inlineImages.length > 0) {
+				stageTurnAttachments(
+					requestId,
+					preparedAttachments.inlineImages.map((img) => ({
+						localRef: img.localRef,
+						mimeType: img.mimeType,
+						dataBase64: img.dataBase64,
+						name: img.name,
+					})),
+				);
+			}
 			await sendChatMessage({
 				...(appName !== undefined ? { appName } : {}),
-				message: text,
+				message: llmTurnMessage,
+				...(preparedAttachments && preparedAttachments.attachmentRefs.length > 0
+					? { attachments: [...preparedAttachments.attachmentRefs] }
+					: {}),
 				provider: {
 					provider: activeProvider,
 					model: resolvedModel,
@@ -4285,6 +4418,7 @@ export function ChatArea({
 				// app startup / settings save (#260). Not transmitted per-chat.
 			});
 		} catch (err) {
+			clearTurnAttachments(requestId);
 			const errStr = String(err);
 			settleInstalledAppReply("", errStr);
 			const isWebNaiaAuthErr =
@@ -7752,31 +7886,37 @@ export function ChatArea({
 						</div>
 					</div>
 				)}
-				{/* Multimodal attachment preview & picker (chat tab only) */}
-				{activeTab === "chat" && !isKioskDemo() && (
-					<div
-						className="chat-multimodal-bar-wrap"
-						style={{ padding: "0 12px 6px" }}
-					>
-						<MultimodalAttachmentBar
-							attachments={pendingAttachments}
-							transportMode={
-								getMobileBridgeTransportPolicy().requireRemoteRelay
-									? "relay"
-									: "http"
-							}
-							disabled={voiceMode === "connecting" || webChatBlocked}
-							onAddAttachments={(added) =>
-								setPendingAttachments((prev) => [...prev, ...added])
-							}
-							onRemoveAttachment={(id) =>
-								setPendingAttachments((prev) =>
-									prev.filter((item) => item.id !== id),
-								)
-							}
-						/>
-					</div>
-				)}
+				{/* Multimodal attachment preview dock (only when attachments or error exist) */}
+				{activeTab === "chat" &&
+					!isKioskDemo() &&
+					(pendingAttachments.length > 0 || attachmentError !== null) && (
+						<div className="chat-multimodal-dock">
+							<MultimodalAttachmentBar
+								attachments={pendingAttachments}
+								hideAttachButton
+								errorMessage={attachmentError}
+								onDismissError={() => setAttachmentError(null)}
+								transportMode={
+									getMobileBridgeTransportPolicy().requireRemoteRelay
+										? "relay"
+										: "http"
+								}
+								disabled={voiceMode === "connecting" || webChatBlocked}
+								onAddAttachments={(added) =>
+									setPendingAttachments((prev) => [...prev, ...added])
+								}
+								onRemoveAttachment={(id) =>
+									setPendingAttachments((prev) => {
+										const removed = prev.find((item) => item.id === id);
+										if (removed?.previewUrl) {
+											safeRevokeObjectUrl(removed.previewUrl);
+										}
+										return prev.filter((item) => item.id !== id);
+									})
+								}
+							/>
+						</div>
+					)}
 				{/* Input (chat tab only) */}
 				<div
 					className={`chat-input-bar${chatDropActive ? " chat-input-bar--drop-active" : ""}`}
@@ -7786,7 +7926,8 @@ export function ChatArea({
 						const types = Array.from(e.dataTransfer?.types ?? []);
 						if (
 							types.includes("application/x-naia-path") ||
-							types.includes("text/plain")
+							types.includes("text/plain") ||
+							(!isKioskDemo() && types.includes("Files"))
 						) {
 							e.preventDefault();
 							if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -7803,11 +7944,54 @@ export function ChatArea({
 							naiaPath?.trim() ||
 							(plain?.trim().startsWith("@") ? plain.trim() : "");
 						setChatDropActive(false);
-						if (!dropped) return;
-						e.preventDefault();
-						insertChatPath(dropped);
+						if (dropped) {
+							e.preventDefault();
+							insertChatPath(dropped);
+							return;
+						}
+						if (
+							!isKioskDemo() &&
+							e.dataTransfer?.files &&
+							e.dataTransfer.files.length > 0
+						) {
+							e.preventDefault();
+							void addComposerFiles(e.dataTransfer.files);
+						}
 					}}
 				>
+					{!isKioskDemo() && (
+						<>
+							<input
+								ref={chatAttachInputRef}
+								type="file"
+								multiple
+								accept={MULTIMODAL_ACCEPT_ATTR}
+								disabled={voiceMode === "connecting" || webChatBlocked}
+								aria-label={t("multimodalAttachment.attachButton")}
+								data-testid="chat-attach-input"
+								style={{ display: "none" }}
+								onChange={(e) => {
+									const selected = Array.from(e.target.files ?? []);
+									e.target.value = "";
+									if (selected.length > 0) {
+										void addComposerFiles(selected);
+									}
+								}}
+							/>
+							<button
+								type="button"
+								className="chat-attach-btn"
+								data-testid="chat-attach-btn"
+								data-track-id="web.chat.attach-file"
+								disabled={voiceMode === "connecting" || webChatBlocked}
+								aria-label={t("multimodalAttachment.attachButton")}
+								title={t("multimodalAttachment.attachButton")}
+								onClick={() => chatAttachInputRef.current?.click()}
+							>
+								<ShellIcon name="plus" size={18} />
+							</button>
+						</>
+					)}
 					<button
 						type="button"
 						className={`chat-voice-btn${voiceMode === "connecting" ? " connecting" : voiceMode === "active" ? " active" : ""}${sttPartial ? " hearing" : ""}${ttsPlaying ? " speaking" : ""}${sttState === "initializing" && !ttsPlaying ? " preparing" : ""}`}
@@ -7864,6 +8048,7 @@ export function ChatArea({
 						value={input}
 						onChange={handleInputChange}
 						onKeyDown={handleKeyDown}
+						onPaste={handleComposerPaste}
 						placeholder={
 							webLocalModelError
 								? t("webModel.inputPaused")
@@ -7928,7 +8113,9 @@ export function ChatArea({
 					onMouseDown={(e) => e.preventDefault()}
 					onClick={() => handleSend()}
 					disabled={
-						!input.trim() || webSendBlocked || characterTransitionPending
+						(!input.trim() && pendingAttachments.length === 0) ||
+						webSendBlocked ||
+						characterTransitionPending
 					}
 					aria-describedby={webSendBlocked ? "web-model-status" : undefined}
 					aria-label={t("chat.sendMessage")}

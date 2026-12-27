@@ -43,6 +43,10 @@ export interface MultimodalAttachmentBarProps {
 	disabled?: boolean;
 	/** Hide the attach trigger button when the parent provides its own trigger. */
 	hideAttachButton?: boolean;
+	/** Optional external validation error message (e.g. from composer paste/drop/picker). */
+	errorMessage?: string | null;
+	/** Called when the user dismisses the external validation error. */
+	onDismissError?: () => void;
 }
 
 export function formatAttachmentSize(bytes: number): string {
@@ -141,10 +145,13 @@ export function MultimodalAttachmentBar({
 	maxBytes,
 	disabled = false,
 	hideAttachButton = false,
+	errorMessage = null,
+	onDismissError,
 }: MultimodalAttachmentBarProps) {
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 	const createdUrlsRef = useRef<Set<string>>(new Set());
 	const [validationError, setValidationError] = useState<string | null>(null);
+	const activeError = errorMessage || validationError;
 
 	useEffect(() => {
 		const urls = createdUrlsRef.current;
@@ -311,20 +318,23 @@ export function MultimodalAttachmentBar({
 				onChange={(e) => void handleFileChange(e)}
 			/>
 
-			{validationError && (
+			{activeError && (
 				<div
 					className="naia-b3-alert naia-b3-alert--error"
 					role="alert"
 					data-testid="multimodal-attachment-error"
 				>
-					<span>{validationError}</span>
+					<span>{activeError}</span>
 					<button
 						type="button"
 						className="naia-mm-remove-btn"
 						data-testid="multimodal-error-dismiss-btn"
 						data-track-id="web.chat.dismiss-attachment-error"
 						aria-label={t("multimodalAttachment.dismissError")}
-						onClick={() => setValidationError(null)}
+						onClick={() => {
+							setValidationError(null);
+							onDismissError?.();
+						}}
 					>
 						×
 					</button>
