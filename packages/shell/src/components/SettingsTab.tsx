@@ -375,9 +375,12 @@ import {
 	isPulipRuntimeSupported,
 	isPulipVoiceSelector,
 	shouldUsePulipForBrowserTts,
-	speakWithPulipTts,
 	subscribePulipStatus,
 } from "../lib/tts/pulip-tts";
+import {
+	cancelPulipPreviewLipSync,
+	speakPulipPreviewWithLipSync,
+} from "../lib/tts/pulip-preview-lipsync";
 import {
 	CUSTOM_BROWSER_VOICE_EMOTION_PRESETS,
 	type CustomBrowserVoiceEmotionPresetId,
@@ -1089,6 +1092,7 @@ export function SettingsTab() {
 	useEffect(() => {
 		usage.record("settings.tab.open", activeSettingsTab);
 	}, [activeSettingsTab]);
+	useEffect(() => () => cancelPulipPreviewLipSync(), []);
 	// 통합 "AI 모델" 탭의 backend 축(main/small/embedding 공통): naia 계정 / 외부 API / 로컬(embedding=임베드).
 	// 기존 provider·memoryLlm·memoryEmbedding state 에서 파생 표시 + 변경 시 해당 state 갱신(재사용, 중복 state 없음).
 	const [agentHealthStatus, setAgentHealthStatus] = useState<
@@ -5579,9 +5583,11 @@ export function SettingsTab() {
 			? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[presetId]
 			: undefined;
 		try {
-			await speakWithPulipTts({
+			await speakPulipPreviewWithLipSync({
 				text: getPreviewText(selector),
 				voice: selector,
+				locale: getLocale(),
+				...(model.supportsEmotion ? { emotionPreset: presetId } : {}),
 				...(emotion ? { emotion } : {}),
 			});
 		} catch (err) {
@@ -5682,9 +5688,13 @@ export function SettingsTab() {
 			const emotion = matchedModel?.supportsEmotion
 				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[clampedPreset]
 				: undefined;
-			void speakWithPulipTts({
+			void speakPulipPreviewWithLipSync({
 				text: previewText,
 				voice: voiceId,
+				locale: getLocale(),
+				...(matchedModel?.supportsEmotion
+					? { emotionPreset: clampedPreset }
+					: {}),
 				...(emotion ? { emotion } : {}),
 			}).catch((err) => {
 				Logger.warn(
