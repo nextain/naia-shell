@@ -193,10 +193,12 @@ export function buildDevBreakwaterAppSpec(
 			? { ...overrides.names }
 			: envNames ?? { ko: name, en: name };
 	const play = version === "0.2.0" && name === DEFAULT_DEV_BREAKWATER_NAME;
+	const briefing = version === "0.2.2" && name === DEFAULT_DEV_BREAKWATER_NAME;
 	const sortie = version === "0.2.1" && name === DEFAULT_DEV_BREAKWATER_NAME;
 	const description =
 		overrides?.description?.trim() ||
 		import.meta.env?.VITE_DEV_BREAKWATER_DESCRIPTION?.trim() ||
+		(briefing && "격납고에서 무장을 고르고 나이아의 작전 제안을 검토하세요. 내 무전 문구를 저장한 뒤 보급이나 은폐 지원을 요청해 수송선을 호위합니다.") ||
 		(sortie && "격납고에서 무장과 작전을 정한 뒤 제7부두로 출격하세요. 보급을 받아 방패를 뚫거나 은폐 지원을 받아 옆으로 돌아갑니다.") ||
 		(play ? "제7부두에서 호위기로 수송선의 길을 열고 현무로 수문을 방어하는 1인용 3D 전투입니다." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_KO);
 
@@ -215,13 +217,13 @@ export function buildDevBreakwaterAppSpec(
 			description,
 			descriptions: {
 				ko: description,
-				en: sortie
+				en: briefing ? "Review Naia’s tactical briefing in the hangar, edit your radio call and escort the transport with a supply drop or a cloak." : sortie
 					? "Choose a loadout and a plan in the hangar. Call in a railgun to break the shield or cloak the transport and flank the defender at Pier Seven."
 					: play ? "Play a solo 3D battle at Pier Seven. Escort the transport or defend the gate as ONYX." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN,
 			},
 			version,
 			manifest_version: 2,
-			permissions: play || sortie ? [] : ["model.ask", "speech", "locale", "storage"],
+			permissions: play || sortie || briefing ? [] : ["model.ask", "speech", "locale", "storage"],
 			keepAlive: true,
 		},
 	};

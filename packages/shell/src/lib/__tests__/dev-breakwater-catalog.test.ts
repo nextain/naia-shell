@@ -14,13 +14,17 @@ import { STAGE1_SHORT_SLUG_TO_ID } from "../app-catalog-ids";
 import { WebHttpAppStoreAdapter } from "../app-store-adapter";
 
 describe("DEV-only Breakwater (Callsign N) Stage-1 catalog gating", () => {
-	it.each(["0.2.0", "0.2.1"])("keeps the local %s game permission-free", (version) => {
+	it.each(["0.2.0", "0.2.1", "0.2.2"])("keeps the local %s game permission-free", (version) => {
 		const spec = buildDevBreakwaterAppSpec({ name: "Callsign N", version });
 		expect(spec.appId).toBe("land.naia.breakwater");
 		expect(spec.hostedSlug).toBe("naia-breakwater");
 		expect(spec.manifest.permissions).toEqual([]);
 		expect(spec.manifest.version).toBe(version);
 		expect(spec.forceVersion).toBe(true);
+		if (version === "0.2.2") {
+			expect(spec.manifest.descriptions?.ko).toContain("작전 제안");
+			expect(spec.manifest.descriptions?.en).toContain("briefing");
+		}
 		if (version === "0.2.1") {
 			expect(spec.manifest.descriptions?.en).toContain("hangar");
 		}
