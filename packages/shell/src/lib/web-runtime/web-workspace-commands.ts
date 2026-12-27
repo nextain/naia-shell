@@ -3,7 +3,7 @@ import { isKioskDemo } from "../kiosk-demo/flag";
 import { getDefaultLlmModel } from "../llm/registry";
 import { fallbackNaiaMainModel } from "../llm/small-model";
 import { Logger } from "../logger";
-import { DEFAULT_PULIP_VOICE } from "../tts/pulip-tts";
+import { DEFAULT_PULIP_VOICE } from "../tts/pulip-voice-constants";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import {
 	WEB_DEFAULT_BACKGROUND,

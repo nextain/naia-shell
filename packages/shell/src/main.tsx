@@ -1,5 +1,4 @@
-import { KioskDemoGate } from "./components/KioskDemoGate";
-import { StrictMode } from "react";
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { setCodingWorkersAdapterFactory } from "./apps/workspace/coding-workers-adapter";
 import { tauriCodingWorkersAdapter } from "./apps/workspace/coding-workers-tauri";
@@ -20,6 +19,12 @@ import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-
 import "./styles/global.css";
 import "./styles/web-mode.css";
 import "./styles/web-controls.css";
+
+const LazyKioskDemoGate = lazy(() =>
+	import("./components/KioskDemoGate").then((m) => ({
+		default: m.KioskDemoGate,
+	})),
+);
 
 syncWebModeRootAttribute();
 // Apply the same controls to the shell and dialogs portaled to document.body.
@@ -156,9 +161,15 @@ async function bootstrap() {
 			createRoot(document.getElementById("root")!).render(
 				<StrictMode>
 					<UsageConsentGate>
-						<KioskDemoGate>
+						{isKioskDemo() ? (
+							<Suspense fallback={null}>
+								<LazyKioskDemoGate>
+									<App />
+								</LazyKioskDemoGate>
+							</Suspense>
+						) : (
 							<App />
-						</KioskDemoGate>
+						)}
 					</UsageConsentGate>
 				</StrictMode>,
 			);

@@ -26,7 +26,7 @@ import { fetchNaiaChatModels } from "../llm/small-model";
 import { Logger } from "../logger";
 import { makeOnboardingSession } from "../onboarding-core";
 import { applyNaiaCloudModelDefaults, effectiveMainRole } from "../slots/model";
-import { DEFAULT_PULIP_VOICE } from "../tts/pulip-tts";
+import { DEFAULT_PULIP_VOICE } from "../tts/pulip-voice-constants";
 import { emitWebEvent } from "./event-bus";
 import {
 	dispatchOpfsAccountSessionLock,

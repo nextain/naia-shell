@@ -18,6 +18,11 @@ import type { AudioPlaybackClock } from "../avatar/nva-speech/speech-timing";
 import { Logger } from "../logger";
 import { resolveWebPublicAssetUrl } from "../web-runtime/web-assets";
 import {
+	DEFAULT_PULIP_VOICE,
+	PULIP_VOICE_IDS,
+	type PulipVoiceName,
+} from "./pulip-voice-constants";
+import {
 	type CustomBrowserVoiceEmotionPresetId,
 	type CustomBrowserVoiceInspectionResult,
 	type CustomBrowserVoiceMetadata,
@@ -38,15 +43,7 @@ export const PULIP_DEFAULT_AUDIO_RESUME_TIMEOUT_MS = 500;
 export const PULIP_DEFAULT_MAX_INIT_FAILURES = 2;
 const BUILTIN_MODEL_KEY = "builtin";
 
-export const PULIP_VOICE_IDS = {
-	pulip: 0,
-	seori: 1,
-	baram: 2,
-} as const;
-
-export type PulipVoiceName = keyof typeof PULIP_VOICE_IDS;
-
-export const DEFAULT_PULIP_VOICE: PulipVoiceName = "baram";
+export { DEFAULT_PULIP_VOICE, PULIP_VOICE_IDS, type PulipVoiceName };
 
 export function isPulipVoiceSelector(voice: string | undefined): boolean {
 	const normalized = voice?.trim().toLowerCase() ?? "";

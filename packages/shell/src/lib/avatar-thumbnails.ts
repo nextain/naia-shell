@@ -7,6 +7,7 @@
 
 import { unzipSync } from "fflate";
 import { normalizeNvaRelativePath } from "./nva";
+import { isValidVrmGlbHeader } from "./vrm-glb-header";
 import {
 	MAX_WEB_NVA_ARCHIVE_BYTES,
 	WEB_NVA_FILES_DIR,
@@ -26,7 +27,8 @@ export interface ExtractedAvatarThumbnail {
 	readonly mimeType: ExtractedThumbnailMimeType;
 }
 
-const GLB_MAGIC = 0x46546c67; // "glTF" little-endian
+export { isValidVrmGlbHeader };
+
 const GLB_CHUNK_JSON = 0x4e4f534a; // "JSON"
 const GLB_CHUNK_BIN = 0x004e4942; // "BIN\0"
 const MAX_GLB_JSON_BYTES = 32 * 1024 * 1024;
@@ -118,18 +120,6 @@ export function sniffAvatarImageMime(
 		}
 	}
 	return null;
-}
-
-/**
- * Validates the 12-byte GLB header used by VRM 0.x and VRM 1.0 files.
- */
-export function isValidVrmGlbHeader(bytes: Uint8Array): boolean {
-	if (bytes.byteLength < 12) return false;
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const magic = view.getUint32(0, true);
-	const version = view.getUint32(4, true);
-	const totalLength = view.getUint32(8, true);
-	return magic === GLB_MAGIC && version === 2 && totalLength >= 20;
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array | null {
@@ -262,7 +252,7 @@ export function extractVrmThumbnailFromBytes(
 		if (
 			byteLength <= 0 ||
 			byteLength > MAX_VRM_IMAGE_BYTES ||
-			byteOffset + byteLength > binChunk.byteLength
+			byteOffset > binChunk.byteLength - byteLength
 		) {
 			return null;
 		}

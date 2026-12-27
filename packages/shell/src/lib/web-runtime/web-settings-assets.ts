@@ -9,7 +9,7 @@
  * 재사용하므로, 설정에서 고르거나 탐색기에서 넣어도 열린 목록이 함께 바뀐다.
  */
 
-import { isValidVrmGlbHeader } from "../avatar-thumbnails";
+import { isValidVrmGlbHeader } from "../vrm-glb-header";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
