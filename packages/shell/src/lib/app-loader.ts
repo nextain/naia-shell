@@ -4,6 +4,7 @@ import { useAppStore } from "../stores/app";
 import { appRegistry } from "./app-registry";
 import type { AppDataUseSpec, AppSkillSpec, NaiaTool } from "./app-registry";
 import { isPaidStoreOnlyApp } from "./app-catalog-ids";
+import { normalizeLegacyAppDisplayName } from "./app-catalog";
 import { getPlatformAppStoreAdapter } from "./app-store-adapter";
 import { hasStoreEntitlement } from "./app-store-client";
 import { Logger } from "./logger";
@@ -287,23 +288,64 @@ export async function loadInstalledApps(): Promise<void> {
 	installedManifestSignature = JSON.stringify(manifests);
 	// Suppress unverified paid store-only declarations in web mode BEFORE
 	// entitlement checks, signature timestamp recording, and tool ownership passes.
-	const normalizedManifests = isWebMode()
-		? manifests.map((manifest) =>
-				manifest.paidArtifactOnly === true || isPaidStoreOnlyApp(manifest.id)
-					? {
-							...manifest,
-							paidArtifactOnly: true,
-							store_signature_verified: false,
-							tools: [],
-							skills: [],
-							host_permissions: undefined,
-							hostPermissions: undefined,
-							optional_permissions: undefined,
-							optionalPermissions: undefined,
-						}
-					: manifest,
-			)
-		: manifests;
+	const normalizeInstalledDisplayNames = (
+		manifest: InstalledAppManifest,
+	): InstalledAppManifest => {
+		const rawNames = manifest.names;
+		let normalizedNames: Record<string, string> | undefined;
+		if (rawNames) {
+			normalizedNames = {};
+			for (const [loc, val] of Object.entries(rawNames)) {
+				normalizedNames[loc] = normalizeLegacyAppDisplayName(
+					manifest.id,
+					loc,
+					val,
+				);
+			}
+		}
+		return {
+			...manifest,
+			name: normalizeLegacyAppDisplayName(manifest.id, "", manifest.name),
+			...(manifest.nameKo
+				? {
+						nameKo: normalizeLegacyAppDisplayName(
+							manifest.id,
+							"ko",
+							manifest.nameKo,
+						),
+					}
+				: {}),
+			...(manifest.nameEn
+				? {
+						nameEn: normalizeLegacyAppDisplayName(
+							manifest.id,
+							"en",
+							manifest.nameEn,
+						),
+					}
+				: {}),
+			...(normalizedNames ? { names: normalizedNames } : {}),
+		};
+	};
+	const normalizedManifests = (
+		isWebMode()
+			? manifests.map((manifest) =>
+					manifest.paidArtifactOnly === true || isPaidStoreOnlyApp(manifest.id)
+						? {
+								...manifest,
+								paidArtifactOnly: true,
+								store_signature_verified: false,
+								tools: [],
+								skills: [],
+								host_permissions: undefined,
+								hostPermissions: undefined,
+								optional_permissions: undefined,
+								optionalPermissions: undefined,
+							}
+						: manifest,
+				)
+			: manifests
+	).map(normalizeInstalledDisplayNames);
 	const listedIds = new Set(normalizedManifests.map((manifest) => manifest.id));
 	for (const appId of entitlementCache.keys()) {
 		if (!listedIds.has(appId)) entitlementCache.delete(appId);

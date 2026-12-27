@@ -45,6 +45,58 @@ const SHOWN_VISIBILITY = new Set(["public", "listed", "published", "active"]);
 const PORTAL_STOREFRONT_PATH_RE =
 	/^(?:\/[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)?\/apps\/[^/]+\/?$/i;
 
+const LEGACY_OFFICE_RHWP_APP_ID = "land.naia.office-rhwp";
+const LEGACY_OFFICE_NAME_RE =
+	/나이아\s*오피스|naia\s*office|naia\s*オフィス|naia\s*办公|نايا\s*أوفيس|नाइया\s*ऑफिस|নাইয়া\s*অফিস/i;
+
+function inferLegacyNameLocale(rawName: string): string {
+	if (/[\uAC00-\uD7A3]/.test(rawName)) return "ko";
+	if (/[\u3040-\u30FF]/.test(rawName)) return "ja";
+	if (/[\u4E00-\u9FFF]/.test(rawName)) return "zh";
+	if (/[\u0900-\u097F]/.test(rawName)) return "hi";
+	if (/[\u0980-\u09FF]/.test(rawName)) return "bn";
+	return "en";
+}
+
+export function normalizeLegacyAppDisplayName(
+	appId: string,
+	locale: string,
+	rawName: string,
+): string {
+	if (appId !== LEGACY_OFFICE_RHWP_APP_ID || !rawName) return rawName;
+	if (!LEGACY_OFFICE_NAME_RE.test(rawName)) return rawName;
+	const base = (locale || inferLegacyNameLocale(rawName))
+		.split("-")[0]
+		?.toLowerCase();
+	switch (base) {
+		case "ko":
+			return "나이아 워드";
+		case "ja":
+			return "Naia ワード";
+		case "zh":
+			return "Naia Word 文档";
+		case "hi":
+			return "Naia वर्ड";
+		case "bn":
+			return "Naia ওয়ার্ড";
+		default:
+			return "Naia Word";
+	}
+}
+
+function normalizeLegacyNamesMap(
+	appId: string,
+	names: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+	if (!names) return undefined;
+	if (appId !== LEGACY_OFFICE_RHWP_APP_ID) return names;
+	const out: Record<string, string> = {};
+	for (const [loc, value] of Object.entries(names)) {
+		out[loc] = normalizeLegacyAppDisplayName(appId, loc, value);
+	}
+	return out;
+}
+
 export interface StoreProductSummary {
 	appId: string;
 	version: string;
@@ -141,9 +193,11 @@ export function buildDevBreakwaterAppSpec(
 			? { ...overrides.names }
 			: envNames ?? { ko: name, en: name };
 	const play = version === "0.2.0" && name === DEFAULT_DEV_BREAKWATER_NAME;
+	const sortie = version === "0.2.1" && name === DEFAULT_DEV_BREAKWATER_NAME;
 	const description =
 		overrides?.description?.trim() ||
 		import.meta.env?.VITE_DEV_BREAKWATER_DESCRIPTION?.trim() ||
+		(sortie && "격납고에서 무장과 작전을 정한 뒤 제7부두로 출격하세요. 보급을 받아 방패를 뚫거나 은폐 지원을 받아 옆으로 돌아갑니다.") ||
 		(play ? "제7부두에서 호위기로 수송선의 길을 열고 현무로 수문을 방어하는 1인용 3D 전투입니다." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_KO);
 
 	return {
@@ -161,11 +215,13 @@ export function buildDevBreakwaterAppSpec(
 			description,
 			descriptions: {
 				ko: description,
-				en: play ? "Play a solo 3D battle at Pier Seven. Escort the transport or defend the gate as ONYX." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN,
+				en: sortie
+					? "Choose a loadout and a plan in the hangar. Call in a railgun to break the shield or cloak the transport and flank the defender at Pier Seven."
+					: play ? "Play a solo 3D battle at Pier Seven. Escort the transport or defend the gate as ONYX." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN,
 			},
 			version,
 			manifest_version: 2,
-			permissions: play ? [] : ["model.ask", "speech", "locale", "storage"],
+			permissions: play || sortie ? [] : ["model.ask", "speech", "locale", "storage"],
 			keepAlive: true,
 		},
 	};
@@ -464,6 +520,12 @@ export function normalizeGatewayStoreProduct(
 		store_signature_issued_at_ms: _ignoredIssuedAt,
 		...restManifest
 	} = manifest;
+	const normalizedNames = normalizeLegacyNamesMap(appId, restManifest.names);
+	const normalizedName = normalizeLegacyAppDisplayName(
+		appId,
+		inferLegacyNameLocale(restManifest.name || appId),
+		restManifest.name || appId,
+	);
 	return {
 		appId,
 		version,
@@ -471,8 +533,27 @@ export function normalizeGatewayStoreProduct(
 		...(hostedEntryUrl ? { hostedEntryUrl } : {}),
 		manifest: {
 			...restManifest,
+			...(normalizedNames ? { names: normalizedNames } : {}),
+			...(restManifest.nameKo
+				? {
+						nameKo: normalizeLegacyAppDisplayName(
+							appId,
+							"ko",
+							restManifest.nameKo,
+						),
+					}
+				: {}),
+			...(restManifest.nameEn
+				? {
+						nameEn: normalizeLegacyAppDisplayName(
+							appId,
+							"en",
+							restManifest.nameEn,
+						),
+					}
+				: {}),
 			id: appId,
-			name: restManifest.name || appId,
+			name: normalizedName,
 			version,
 		},
 	};
@@ -600,12 +681,20 @@ export function normalizePortalCatalogApp(
 	const legacyEn = text(item.nameEn);
 	if (legacyKo && !names.ko) names.ko = legacyKo;
 	if (legacyEn && !names.en) names.en = legacyEn;
+	for (const loc of Object.keys(names)) {
+		names[loc] = normalizeLegacyAppDisplayName(appId, loc, names[loc]);
+	}
 	const legacyDescKo = text(item.descriptionKo);
 	const legacyDescEn = text(item.descriptionEn);
 	if (legacyDescKo && !descriptions.ko) descriptions.ko = legacyDescKo;
 	if (legacyDescEn && !descriptions.en) descriptions.en = legacyDescEn;
 
-	const name = text(item.name) ?? names.en ?? names.ko ?? appId;
+	const rawName = text(item.name) ?? names.en ?? names.ko ?? appId;
+	const name = normalizeLegacyAppDisplayName(
+		appId,
+		inferLegacyNameLocale(rawName),
+		rawName,
+	);
 	const version = text(item.version, 64) ?? "1.0.0";
 	const rawUrl = text(item.url, 2048);
 	// Portal `source: "store"` records carry `url: "/apps/<slug>"` (storefront detail page),
@@ -934,12 +1023,13 @@ export function localizeStoreProduct(
 	const [preferredFallbackLocale, secondaryFallbackLocale] =
 		getOwnLocaleValue(STORE_FALLBACK_ORDER, base) ?? (["en", "ko"] as const);
 
-	const title =
+	const rawTitle =
 		getOwnLocaleValue(names, locale) ??
 		getOwnLocaleValue(names, base) ??
 		getOwnLocaleValue(names, preferredFallbackLocale) ??
 		getOwnLocaleValue(names, secondaryFallbackLocale) ??
 		(item.manifest.name || item.appId);
+	const title = normalizeLegacyAppDisplayName(item.appId, locale, rawTitle);
 
 	const description =
 		getOwnLocaleValue(descriptions, locale) ??

@@ -1106,8 +1106,8 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					data-video-avatar-speech-tier-badge={speechTier}
 					style={{
 						position: "absolute",
-						top: webMode ? "calc(12px + env(safe-area-inset-top, 0px))" : 10,
-						right: webMode ? "calc(66px + env(safe-area-inset-right, 0px))" : 10,
+						top: webMode ? "calc(62px + env(safe-area-inset-top, 0px))" : 10,
+						right: webMode ? "calc(14px + env(safe-area-inset-right, 0px))" : 10,
 						zIndex: 2,
 						padding: "3px 8px",
 						borderRadius: 999,

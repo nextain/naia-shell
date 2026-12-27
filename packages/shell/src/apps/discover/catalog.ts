@@ -40,6 +40,7 @@ const KNOWN_STORE_CATEGORIES: Readonly<Record<string, AppStoreCategory>> = {
 	"land.naia.ieumoffice": "tool",
 	"land.naia.cloud-drive-sync": "tool",
 	"land.naia.office-rhwp": "tool",
+	"land.naia.word": "tool",
 	"land.naia.cafelua-tarot": "ent",
 	"land.naia.charcard": "ent",
 	"lab.ludex.yeoul-madi-studio": "ent",

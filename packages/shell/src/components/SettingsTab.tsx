@@ -374,6 +374,7 @@ import {
 	getPulipStatus,
 	isPulipRuntimeSupported,
 	isPulipVoiceSelector,
+	probeCachedPulipBuiltinCapabilities,
 	shouldUsePulipForBrowserTts,
 	subscribePulipStatus,
 } from "../lib/tts/pulip-tts";
@@ -1363,6 +1364,17 @@ export function SettingsTab() {
 		setPulipStatus(getPulipStatus());
 		return subscribePulipStatus(setPulipStatus);
 	}, []);
+	useEffect(() => {
+		if (
+			!isSettingsActive ||
+			activeSettingsTab !== "voice" ||
+			ttsProvider !== "pulip" ||
+			parseCustomBrowserVoiceId(ttsVoice)
+		) {
+			return;
+		}
+		void probeCachedPulipBuiltinCapabilities();
+	}, [isSettingsActive, activeSettingsTab, ttsProvider, ttsVoice]);
 	const [customBrowserVoices, setCustomBrowserVoices] = useState<
 		CustomBrowserVoiceMetadata[]
 	>([]);
@@ -11283,6 +11295,15 @@ export function SettingsTab() {
 												: t("settings.voicePreview")}
 										</button>
 									</div>
+									{!parsedCurrentCustom &&
+										pulipStatus.builtinSupportsEmotion !== true && (
+											<p
+												className="settings-hint"
+												data-testid="builtin-pulip-emotion-hint"
+											>
+												{t("settings.pulipBuiltinEmotionHint")}
+											</p>
+										)}
 									{!parsedCurrentCustom &&
 										pulipStatus.builtinSupportsEmotion === true && (
 											<div

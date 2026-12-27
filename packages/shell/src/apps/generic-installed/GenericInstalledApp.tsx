@@ -1,6 +1,7 @@
 import { bindHostedDisplay } from "../../lib/hosted-display";
 import { installInstalledAppContextBridge } from "./installed-app-context-bridge";
 import { installInstalledAppHostBridge } from "./installed-app-host-bridge";
+import { installRhwpHostBridge } from "./rhwp-host-bridge";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getLocale, t } from "../../lib/i18n";
@@ -126,6 +127,7 @@ export function createGenericInstalledApp(
 		const paidGenerationRef = useRef(0);
 		const [paidState, setPaidState] = useState<PaidLoadState>({ status: "loading" });
 		const [paidAttempt, setPaidAttempt] = useState(0);
+		const [rhwpBridgeError, setRhwpBridgeError] = useState<string | null>(null);
 		const effectivePermissions = paidArtifactOnly
 			? paidState.status === "ready"
 				? paidState.permissions
@@ -260,12 +262,16 @@ export function createGenericInstalledApp(
 						expectedFrameSrc: frameSrc,
 					})
 				: undefined;
+			const disposeRhwpBridge = installRhwpHostBridge(frame, appId, {
+				onError: (msg) => setRhwpBridgeError(msg),
+			});
 			return () => {
 				disposeDisplay?.();
 				disposeContextBridge();
 				disposeAppBridge();
 				disposeHostBridge?.();
 				disposeFilesBridge?.();
+				disposeRhwpBridge();
 			};
 		}, [htmlEntry, paidArtifactOnly, paidState, frameSrc, appId, effectivePermissions]);
 
@@ -485,15 +491,53 @@ export function createGenericInstalledApp(
 
 		if (htmlEntry) {
 			return (
-				<iframe
-					ref={iframeRef}
-					className="generic-installed-app__iframe"
-					src={frameSrc}
-					title="App"
-					allow={permissions.includes("clipboard.write") ? "clipboard-write" : undefined}
-					sandbox={sandboxAttr}
-					allowFullScreen={trustedSlides || isWebMode()}
-				/>
+				<>
+					{rhwpBridgeError && (
+						<div
+							role="alert"
+							data-testid="rhwp-bridge-error"
+							style={{
+								display: "flex",
+								alignItems: "center",
+								justifyContent: "space-between",
+								gap: 8,
+								padding: "8px 12px",
+								background: "rgba(220, 38, 38, 0.14)",
+								color: "var(--text-primary, #f8fafc)",
+								fontSize: 13,
+								borderBottom: "1px solid rgba(220, 38, 38, 0.35)",
+							}}
+						>
+							<span>{rhwpBridgeError}</span>
+							<button
+								type="button"
+								data-track-id="web.rhwp-bridge.dismiss-error"
+								data-testid="rhwp-bridge-error-dismiss"
+								aria-label={t("webExplorer.close")}
+								onClick={() => setRhwpBridgeError(null)}
+								style={{
+									background: "transparent",
+									border: "none",
+									color: "inherit",
+									cursor: "pointer",
+									fontSize: 14,
+									padding: "2px 6px",
+								}}
+							>
+								✕
+							</button>
+						</div>
+					)}
+					<iframe
+						ref={iframeRef}
+						className="generic-installed-app__iframe"
+						src={frameSrc}
+						title="App"
+						allow={permissions.includes("clipboard.write") ? "clipboard-write" : undefined}
+						sandbox={sandboxAttr}
+						allowFullScreen={trustedSlides || isWebMode()}
+					/>
+				</>
 			);
 		}
 

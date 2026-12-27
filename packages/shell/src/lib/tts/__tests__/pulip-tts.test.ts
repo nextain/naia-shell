@@ -1012,6 +1012,7 @@ describe("PulipTTS Korean browser-default engine", () => {
 		];
 		const requiredKeys = [
 			"settings.pulipTtsProviderName",
+			"settings.pulipBuiltinEmotionHint",
 			"settings.pulipTtsAttributionPrefix",
 			"settings.pulipTtsStatusDownloading",
 			"settings.pulipTtsStatusReady",
@@ -1637,5 +1638,72 @@ describe("PulipTTS Korean browser-default engine", () => {
 				.get("https://naia.local/tts/pulip/model.int8.onnx.gz")
 				?.headers.get("etag"),
 		).toBe('"v2"');
+	});
+
+	it("probeCachedBuiltinCapabilities skips worker spawn when naia-pulip-tts-v2 cache is empty", async () => {
+		const origCaches = (globalThis as { caches?: unknown }).caches;
+		(globalThis as { caches?: unknown }).caches = {
+			open: vi.fn(async () => ({
+				keys: vi.fn(async () => []),
+			})),
+		};
+		try {
+			const workerFactory = vi.fn(() => createMockWorker().worker);
+			const engine = new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => createMockAudioContext().ctx,
+			});
+
+			await expect(engine.probeCachedBuiltinCapabilities()).resolves.toBe(
+				false,
+			);
+			expect(workerFactory).not.toHaveBeenCalled();
+			expect(engine.getStatus()).toEqual({ phase: "idle", progress: 0 });
+			engine.dispose();
+		} finally {
+			(globalThis as { caches?: unknown }).caches = origCaches;
+		}
+	});
+
+	it("probeCachedBuiltinCapabilities posts init and sets builtinSupportsEmotion when model.int8.onnx.gz is cached", async () => {
+		const origCaches = (globalThis as { caches?: unknown }).caches;
+		(globalThis as { caches?: unknown }).caches = {
+			open: vi.fn(async (name: string) => ({
+				keys: vi.fn(async () =>
+					name === "naia-pulip-tts-v2"
+						? [{ url: "https://dev.naia.land/app/tts/pulip/model.int8.onnx.gz" }]
+						: [],
+				),
+			})),
+		};
+		try {
+			const { worker, posted } = createMockWorker();
+			const workerFactory = vi.fn(() => worker);
+			const engine = new PulipTtsEngine({
+				createWorker: workerFactory,
+				createAudioContext: () => createMockAudioContext().ctx,
+			});
+
+			await engine.probeCachedBuiltinCapabilities();
+			// Deduplicated on second call
+			await engine.probeCachedBuiltinCapabilities();
+			expect(workerFactory).toHaveBeenCalledTimes(1);
+			expect(posted).toEqual([{ type: "init" }]);
+
+			worker.emitMessage({
+				type: "ready",
+				modelKey: "builtin",
+				supportsEmotion: true,
+			});
+			expect(engine.getBuiltinSupportsEmotion()).toBe(true);
+			expect(engine.getStatus()).toEqual({
+				phase: "ready",
+				progress: 1,
+				builtinSupportsEmotion: true,
+			});
+			engine.dispose();
+		} finally {
+			(globalThis as { caches?: unknown }).caches = origCaches;
+		}
 	});
 });

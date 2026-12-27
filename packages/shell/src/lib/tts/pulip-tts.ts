@@ -442,6 +442,7 @@ export class PulipTtsEngine {
 	private modelReady = false;
 	private loadedModelKey: string | null = null;
 	private builtinSupportsEmotion = false;
+	private builtinProbeTriggered = false;
 	private permanentFailure: PulipFallbackError | null = null;
 	private initFailureCount = 0;
 	private status: PulipStatus = IDLE_PULIP_STATUS;
@@ -533,7 +534,69 @@ export class PulipTtsEngine {
 		this.permanentFailure = null;
 		this.initFailureCount = 0;
 		this.builtinSupportsEmotion = false;
+		this.builtinProbeTriggered = false;
 		this.setStatus("idle", 0);
+	}
+
+	/**
+	 * Probe built-in model capabilities ONLY when the model is already present in
+	 * CacheStorage (`naia-pulip-tts-v2`). Never triggers a cold network download.
+	 */
+	async probeCachedBuiltinCapabilities(): Promise<boolean> {
+		if (this.builtinSupportsEmotion) return true;
+		if (this.permanentFailure) return false;
+		if (this.modelReady && this.loadedModelKey === BUILTIN_MODEL_KEY) {
+			return this.builtinSupportsEmotion;
+		}
+		if (this.builtinProbeTriggered) {
+			return this.builtinSupportsEmotion;
+		}
+		if (
+			typeof WebAssembly !== "object" ||
+			typeof WebAssembly.instantiate !== "function"
+		) {
+			return false;
+		}
+		let hasCachedModel = false;
+		try {
+			if (
+				typeof caches === "undefined" ||
+				typeof caches.open !== "function"
+			) {
+				return false;
+			}
+			const cache = await caches.open(PULIP_CACHE_NAME);
+			const keys = await cache.keys();
+			hasCachedModel = keys.some((req) => {
+				const url = typeof req === "string" ? req : req?.url ?? "";
+				return url.includes("model.int8.onnx");
+			});
+		} catch {
+			return false;
+		}
+		if (!hasCachedModel) {
+			return false;
+		}
+		if (
+			this.builtinSupportsEmotion ||
+			this.permanentFailure ||
+			this.builtinProbeTriggered ||
+			(this.modelReady && this.loadedModelKey === BUILTIN_MODEL_KEY)
+		) {
+			return this.builtinSupportsEmotion;
+		}
+		this.builtinProbeTriggered = true;
+		try {
+			const worker = this.ensureWorker();
+			worker.postMessage({ type: "init" });
+		} catch (err) {
+			this.builtinProbeTriggered = false;
+			Logger.debug(TAG, "Cached built-in capability probe skipped", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+			return false;
+		}
+		return this.builtinSupportsEmotion;
 	}
 
 	/** Lazily create and unlock the AudioContext with default device sample rate. */
@@ -572,10 +635,17 @@ export class PulipTtsEngine {
 			const msg = event?.message || "PulipTTS worker error";
 			Logger.warn(TAG, "Worker error", { message: msg });
 			const hadPendingSpeak = this.pending !== null;
+			const isBackgroundProbe =
+				!hadPendingSpeak && this.pendingInspects.size === 0;
 			const wasCustomOnly =
 				(this.pending?.isCustom ?? false) ||
 				(!hadPendingSpeak && this.pendingInspects.size > 0);
 			this.failAllPendingInspects(msg);
+			if (isBackgroundProbe) {
+				this.builtinProbeTriggered = false;
+				this.terminateWorker();
+				return;
+			}
 			const err = new PulipFallbackError("worker-error", msg);
 			if (!wasCustomOnly) {
 				this.setStatus("fallback", 0);
@@ -823,7 +893,15 @@ export class PulipTtsEngine {
 			) {
 				return;
 			}
-			const isCustomPending = this.pending?.isCustom === true;
+			if (!this.pending) {
+				this.builtinProbeTriggered = false;
+				Logger.debug(TAG, "Background PulipTTS worker probe error ignored", {
+					code: msg.code,
+					message: msg.message,
+				});
+				return;
+			}
+			const isCustomPending = this.pending.isCustom === true;
 			const reason = mapWorkerErrorCode(msg.code);
 			const err = new PulipFallbackError(
 				reason,
@@ -1510,6 +1588,7 @@ export class PulipTtsEngine {
 		this.terminateWorker();
 		this.audioCtx = null;
 		this.builtinSupportsEmotion = false;
+		this.builtinProbeTriggered = false;
 		this.setStatus("idle", 0);
 	}
 }
@@ -1579,6 +1658,11 @@ export function speakWithPulipTts(
 	opts: PulipSpeakOptions,
 ): Promise<PulipSpeakResult> {
 	return getSharedPulipEngine().speak(opts);
+}
+
+/** Probe cached built-in PulipTTS model capabilities without triggering a cold network download. */
+export function probeCachedPulipBuiltinCapabilities(): Promise<boolean> {
+	return getSharedPulipEngine().probeCachedBuiltinCapabilities();
 }
 
 /** Inspect custom `.onnx` / `.onnx.gz` bytes in the Pulip worker before saving. */
