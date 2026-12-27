@@ -21,7 +21,6 @@ import {
 	onLocalBridgeTokenSet,
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
-import { getLocalRefAudioB64 } from "../lib/voice/ref-audio-api";
 import {
 	activateLocalBridgeEngine,
 	deactivateLocalBridgeEngine,
@@ -152,11 +151,8 @@ import {
 	slotRecommendation,
 } from "../lib/capabilities/tier-slots";
 import {
-	VRAM_TIERS,
-	type VramTierId,
 	resolveActiveTier,
 	resolveLocalCapabilities,
-	tierProvidedCapabilities,
 } from "../lib/capabilities/vram-tiers";
 import {
 	activateNaiaLlm,
@@ -456,10 +452,6 @@ const SkillsTab = lazy(() =>
 	import("./SkillsTab").then(({ SkillsTab }) => ({ default: SkillsTab })),
 );
 
-
-function vramTierLabelKey(_id: VramTierId) {
-	return "settings.vramTier.windows-voice-6g" as const;
-}
 
 function normalizeOllamaModelPullError(
 	value: unknown,
@@ -1319,15 +1311,9 @@ export function SettingsTab() {
 	const [bridgePaired, setBridgePaired] = useState<boolean>(() =>
 		Boolean(getLocalBridgeToken()),
 	);
-	const [bridgeVoiceEnabled, setBridgeVoiceEnabled] = useState<boolean>(() =>
-		Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
-	);
 	useEffect(() => {
 		const refreshBridgeState = () => {
 			setBridgePaired(Boolean(getLocalBridgeToken()));
-			setBridgeVoiceEnabled(
-				Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
-			);
 		};
 		const unsubCleared = onLocalBridgeTokenCleared(refreshBridgeState);
 		const unsubSet = onLocalBridgeTokenSet(refreshBridgeState);
@@ -1342,7 +1328,6 @@ export function SettingsTab() {
 	}, []);
 	useEffect(() => {
 		setBridgePaired(Boolean(getLocalBridgeToken()));
-		setBridgeVoiceEnabled(Boolean(loadLocalBridgeConfig().useLocalBridgeVoice));
 	}, [activeSettingsTab]);
 	const [sttProvider, setSttProvider] = useState<SttProviderId>(
 		existing?.sttProvider ?? (usesWebAgentCore() ? "web-speech" : ""),
@@ -1949,7 +1934,7 @@ export function SettingsTab() {
 	// download and each install step, so the user sees the download is actually
 	// happening (select -> download -> verify -> install -> engine build -> ready)
 	// instead of a frozen "Installing..." message.
-	const [voxcpm2Progress, setVoxcpm2Progress] = useState<{
+	const [, setVoxcpm2Progress] = useState<{
 		phase: string;
 		downloaded?: number;
 		total?: number;
@@ -1962,7 +1947,7 @@ export function SettingsTab() {
 	// error shown inside that section. Keep the reason in a provider-independent
 	// banner so the user can actually read why it failed (e.g. disk space) and
 	// retry, instead of the dialog "just closing".
-	const [voxcpm2InstallError, setVoxcpm2InstallError] = useState<string | null>(
+	const [, setVoxcpm2InstallError] = useState<string | null>(
 		null,
 	);
 	useEffect(() => {
@@ -2456,36 +2441,8 @@ export function SettingsTab() {
 		}
 	};
 
-	// R4/R5: 로컬 프로파일(GPU 티어/포커스) 선택 → 관련 슬롯을 로컬로 스테이징 + 백엔드 warm(대기).
-	// 스테이징이라 config 는 "적용"(handleSave) 전까지 안 바뀐다(앱 그대로). warm 은 스테이징
-	// config 로 slots-manifest 를 써서 백엔드를 미리 띄운다 → 적용 시 즉시 아바타 연결.
-	const localVoiceRestoreAttemptedRef = useRef(false);
-	useEffect(() => {
-		const persisted = loadConfig();
-		if (
-			localVoiceRestoreAttemptedRef.current ||
-			localVoiceTransactionRef.current ||
-			detectedVramGb == null ||
-			detectedVramGb < 6 ||
-			cascadeRunning ||
-			ttsProvider !== "naia-local-voice" ||
-			persisted?.localVoiceEnabled !== true ||
-			persisted.ttsEnabled !== true ||
-			voxcpm2Installation?.canStart !== true
-		) {
-			return;
-		}
-		localVoiceRestoreAttemptedRef.current = true;
-		Logger.info("Settings", "Restoring enabled local voice runtime", {
-			detectedVramGb,
-			loaderProfile: "windows_trt_6g",
-		});
-		void ensureLocalVoiceReady(true);
-	}, [detectedVramGb, cascadeRunning, ttsProvider, voxcpm2Installation]);
-
-	const warmedProfileRef = useRef<string>("");
-
-	// R5: 티어 capability 로 로컬 슬롯을 스테이징(setState). 반환 = warm manifest 에 쓸 값.
+	// R5: 티어 capability 로 로컬 슬롯을 스테이징(setState).
+	// VoxCPM2 로컬/브릿지 음성은 서비스 퇴역 → 로컬 TTS 슬롯은 무료 PulipTTS("pulip")로 설정.
 	const stageLocalSlots = (
 		tier: typeof localGpuTier,
 	): {
@@ -2501,7 +2458,7 @@ export function SettingsTab() {
 		const nextAvatar = avatarProvider;
 		const nextNva = nvaModel;
 		let nextTts = ttsProvider;
-		let nextTtsHost = vllmTtsHost;
+		const nextTtsHost = vllmTtsHost;
 		let nextMainProvider = provider;
 		let nextMainModel = model;
 		// 프로파일 = 자동 설정(2026-07-15 루크): llm capability 티어를 고르면 두뇌도 로컬로
@@ -2514,19 +2471,9 @@ export function SettingsTab() {
 		}
 		// GPU profiles configure compute services only; avatar selection is independent.
 		if (caps.includes("tts")) {
-			nextTts = "naia-local-voice";
-			setTtsProvider("naia-local-voice");
+			nextTts = "pulip";
+			setTtsProvider("pulip");
 			setTtsEnabled(true);
-			// 프로파일 = 자동 설정하되 **원격 호스트는 보존**(2026-07-15 리뷰): 로컬 프로파일이
-			// 원격 GPU(Tailscale, 예: http://pc-*.ts.net:8910)로 음성을 쓰는 문서화된 워크플로를
-			// 프로파일 클릭이 로컬로 초기화하면 안 된다. 교체 대상 = 빈 값 + **localhost/127.0.0.1
-			// 변형만**(잘못된 :8892 잔재를 잡으면서 원격은 살림). 앞의 "무조건 덮어쓰기"는 원격
-			// 사용자의 호스트를 매 프로파일 조작마다 지웠다.
-			const isLocalHostUrl = /^(https?:\/\/)?(localhost|127\.0\.0\.1)([:/]|$)/i;
-			if (!vllmTtsHost || isLocalHostUrl.test(vllmTtsHost)) {
-				nextTtsHost = DEFAULT_LOCAL_VOICE_HOST;
-				setVllmTtsHost(DEFAULT_LOCAL_VOICE_HOST);
-			}
 		}
 		return {
 			avatar: nextAvatar,
@@ -2536,126 +2483,6 @@ export function SettingsTab() {
 			mainProvider: nextMainProvider,
 			mainModel: nextMainModel,
 		};
-	};
-
-	// R4: 스테이징 config 로 백엔드 warm(기동·대기). 티어/포커스 변경 시 재기동(manifest 반영).
-	const warmLocalProfile = async (
-		tier: typeof localGpuTier,
-		staged: {
-			avatar: "vrm" | "naia-video-avatar";
-			nva: string;
-			tts: TtsProviderId;
-			mainProvider: ProviderId;
-			mainModel: string;
-		},
-	) => {
-		const resolvedTier = resolveActiveTier(tier, detectedVramGb);
-		if (!naiaKey || tier === "off" || !resolvedTier) {
-			// 로컬 해제 → 백엔드 정지
-			if (cascadeRunning) {
-				try {
-					clearLocalVoiceAccessToken();
-					await invoke("stop_voxcpm2");
-				} catch {
-					/* 정지 실패 비치명 */
-				}
-				setCascadeRunning(false);
-				useCascadeAvatarStore.getState().setLocalFacadeUrl(null);
-			}
-			warmedProfileRef.current = "";
-			setCascadeMsg("");
-			return;
-		}
-		const key = tier;
-		if (warmedProfileRef.current === key && cascadeRunning) return; // 이미 이 프로파일로 warm됨
-		setCascadeBusy(true);
-		setCascadeMsg(t("settings.cascadeBusy"));
-		try {
-			if (cascadeRunning) {
-				// 프로파일 바뀜 → manifest 반영 위해 재기동
-				try {
-					clearLocalVoiceAccessToken();
-					await invoke("stop_voxcpm2");
-				} catch {
-					/* 무시 */
-				}
-			}
-			const cfg = {
-				...(loadConfig() ?? {}),
-				// The persisted config intentionally excludes secrets. Include the
-				// restored credential only in this in-memory manifest build so the
-				// member gate is regenerated correctly after an app restart.
-				naiaKey,
-				localGpuTier: tier,
-				avatarProvider: staged.avatar,
-				nvaModel: staged.nva || undefined,
-				ttsProvider: staged.tts,
-				provider: staged.mainProvider,
-				model: staged.mainModel,
-			} as AppConfig;
-			const manifest = await writeSlotsManifest(cfg);
-			if (
-				!manifest?.gate.naiaAccount ||
-				manifest.gpu.loaderProfile !== resolvedTier.loaderProfile
-			) {
-				throw new Error("cascade_profile_manifest_not_ready");
-			}
-			const start = await startCascadeAndConfirm(resolvedTier.loaderProfile);
-			if (!start.ready) {
-				setCascadeRunning(false);
-				setCascadeMsg(start.message ?? t("settings.cascadeError"));
-				return;
-			}
-			// A pre-reload WebView can finish an older manifest write while the
-			// model is loading. Re-assert the authenticated profile after readiness
-			// so subsequent cached-ready checks remain fail-closed and startable.
-			await writeSlotsManifest(cfg, detectedVramGb ?? undefined);
-			useCascadeAvatarStore
-				.getState()
-				.setLocalFacadeUrl(localVoiceFacadeUrlFromReady(start.ready));
-			setCascadeRunning(true);
-			warmedProfileRef.current = key;
-			setCascadeMsg(t("settings.cascadeStarted"));
-		} catch (e) {
-			setCascadeMsg(
-				String(e).includes("cascade_naia_member_required")
-					? t("settings.localProfileLoginRequired")
-					: `${t("settings.cascadeError")}: ${String(e)}`,
-			);
-		} finally {
-			setCascadeBusy(false);
-		}
-	};
-
-	const handleSelectLocalTier = (tier: typeof localGpuTier) => {
-		if (!naiaKey) return;
-		const staged =
-			tier === "off"
-				? {
-						avatar: avatarProvider,
-						nva: nvaModel,
-						tts: ttsProvider,
-						ttsHost: vllmTtsHost,
-						mainProvider: provider,
-						mainModel: model,
-					}
-				: stageLocalSlots(tier);
-		void warmLocalProfile(tier, staged);
-		// #auto-apply: GPU 프로파일 선택도 적용 버튼 없이 즉시 config 반영. staged 슬롯까지 영속해야
-		// 앱 재시작·cascade 재기동 시 slots-manifest 가 로컬 음성/아바타를 담는다(focus 즉시적용과 동형).
-		persistConfig({
-			localGpuTier: tier !== "off" ? tier : undefined,
-			// Legacy focus is not persisted; the profile configures voice services only.
-			avatarProvider: staged.avatar,
-			nvaModel: staged.nva || undefined,
-			ttsProvider: staged.tts,
-			// 로컬 음성 티어면 host 도 교정된 값을 영속(localhost raw /tts 잔재만 :8910 으로 보정).
-			vllmTtsHost: staged.ttsHost || undefined,
-			// 프로파일 = 자동 설정: 두뇌(main)도 스테이징 값으로 영속 (2026-07-15 루크).
-			provider: staged.mainProvider,
-			model: staged.mainModel,
-			...(staged.tts === "naia-local-voice" ? { ttsEnabled: true } : {}),
-		});
 	};
 
 	const [vllmSttModels, setVllmSttModels] = useState<
@@ -2790,7 +2617,6 @@ export function SettingsTab() {
 		restoredLocalProfileRef.current = key;
 
 		const staged = stageLocalSlots(localGpuTier);
-		void warmLocalProfile(localGpuTier, staged);
 		persistConfig({
 			localGpuTier,
 			avatarProvider: staged.avatar,
@@ -2799,7 +2625,7 @@ export function SettingsTab() {
 			vllmTtsHost: staged.ttsHost || undefined,
 			provider: staged.mainProvider,
 			model: staged.mainModel,
-			...(staged.tts === "naia-local-voice" ? { ttsEnabled: true } : {}),
+			...(staged.tts === "pulip" ? { ttsEnabled: true } : {}),
 		});
 	}, [naiaKey, secureNaiaCredentialReady, localGpuTier]);
 
@@ -5385,7 +5211,6 @@ export function SettingsTab() {
 		const bridgeCfg = loadLocalBridgeConfig();
 		if (bridgeCfg.useLocalBridgeVoice) {
 			saveLocalBridgeConfig({ ...bridgeCfg, useLocalBridgeVoice: false });
-			setBridgeVoiceEnabled(false);
 		}
 	}
 
@@ -5675,12 +5500,6 @@ export function SettingsTab() {
 			}
 
 			try {
-				const shouldPassBridgeRef =
-					synthProvider === "naia-local-bridge" ||
-					(usesWebAgentCore() &&
-						synthProvider === "nextain" &&
-						bridgePaired &&
-						bridgeVoiceEnabled);
 				const { audioBase64 } = await synthesizeTts({
 					text: getPreviewText(synthVoice),
 					voice: synthVoice,
@@ -5688,9 +5507,6 @@ export function SettingsTab() {
 					naiaKey: effectiveNaiaKey || undefined,
 					gatewayUrl: LAB_GATEWAY_URL,
 					vllmHost: existing?.vllmHost,
-					...(shouldPassBridgeRef
-						? { localRefAudioBase64: getLocalRefAudioB64() ?? undefined }
-						: {}),
 				});
 				const audioMime = audioBase64.startsWith("UklGR") ? "wav" : "mp3";
 				const audio = new Audio(`data:audio/${audioMime};base64,${audioBase64}`);
@@ -7036,9 +6852,7 @@ export function SettingsTab() {
 													</button>
 													{/* #507: 프로필 탭엔 실패/진행 표면이 없어 revert 가 무언이었다.
 													    선택 트랜잭션의 진행·실패·되돌림 사유를 셀렉터 옆에서 보여준다. */}
-													{(cascadeBusy ||
-														voxcpm2InstallError ||
-														cascadeMsg) && (
+													{(cascadeBusy || cascadeMsg) && (
 														<div
 															className="settings-hint"
 															data-testid="profile-voice-status"
@@ -7049,7 +6863,7 @@ export function SettingsTab() {
 														>
 															{cascadeBusy
 																? t("settings.cascadeBusy")
-																: voxcpm2InstallError || cascadeMsg}
+																: cascadeMsg}
 														</div>
 													)}
 												</>
@@ -7074,108 +6888,6 @@ export function SettingsTab() {
 
 					{/* engine-core-summary 제거(2026-06-30): slot-groups 두뇌 그룹과 100% 중복
 					    (동일 Main/Sub/Embedding + 동일 brain/memory 편집 네비). 중복 카드 정리. */}
-
-					{/* FR-1(2026-07-01): GPU 프로파일 편집을 두뇌 → 프로파일 탭으로 이관.
-					    "이 기기가 어떻게 서빙하나(로컬 GPU / 원격 cascade)"는 프로파일 개념. */}
-					{false && (
-						<div className="settings-field">
-							<label htmlFor="local-gpu-tier">
-								{t("settings.localGpuProfile")}
-							</label>
-							<select
-								id="local-gpu-tier"
-								value={localGpuTier}
-								disabled={!naiaKey}
-								data-usage-event="settings-tab.handle-select-local-tier-49.select"
-								onChange={(e) => {
-									// R3/R4/R5: 선택 = 스테이징(즉시 persist 안 함) + 로컬 슬롯 스테이징 +
-									// 백엔드 warm(대기). "적용"(저장)에서 실제 앱에 커밋.
-									handleSelectLocalTier(e.target.value as typeof localGpuTier);
-								}}
-							>
-								<option value="off">{t("settings.engineLocalOff")}</option>
-								{/* "자동" 옵션 제거(2026-07-15 루크 "자동 없애던지"): auto 가 숨긴 미검증
-							    티어(NVA 아바타 포함)를 골라 프로파일 의도를 배반했다. 명시 선택만 제공.
-							    저장된 구 "auto" 값은 하위호환 해석(resolveActiveTier)만 유지. */}
-								{VRAM_TIERS.filter((tier) => !tier.hidden).map((tier) => (
-									// hidden = 실기 미검증 티어 비노출 (2026-07-15 루크 — 잘못 골라 무음/포화 방지).
-									// 저장된 hidden 티어 id 는 로직·하위호환 유지(선택지만 안 보임).
-									<option
-										key={tier.id}
-										value={tier.id}
-										disabled={
-											detectedVramGb == null || detectedVramGb < tier.minVramGb
-										}
-									>
-										{t(vramTierLabelKey(tier.id))}
-									</option>
-								))}
-							</select>
-							<div className="settings-hint" data-testid="local-profile-hint">
-								{!naiaKey
-									? t("settings.localProfileLoginRequired")
-									: activeLocalTier
-										? t("settings.localGpuActiveHint").replace(
-												"{capabilities}",
-												tierProvidedCapabilities(activeLocalTier!).join(", "),
-											)
-										: t("settings.localGpuHint")}
-							</div>
-							{/* R4: 로컬 프로파일 선택 시 백엔드 warm(대기) 상태. */}
-							{naiaKey &&
-								localGpuTier !== "off" &&
-								(cascadeBusy || cascadeMsg) && (
-									<div
-										className="settings-hint"
-										data-testid="local-warm-status"
-									>
-										{cascadeBusy
-											? `⏳ ${t("settings.cascadeBusy")}`
-											: cascadeRunning
-												? `✓ ${t("settings.cascadeStarted")}`
-												: cascadeMsg}
-										{voxcpm2Progress &&
-											!cascadeRunning &&
-											((progress: NonNullable<typeof voxcpm2Progress>) => {
-												const total = progress.total ?? 0;
-												const isDownload =
-													progress.phase === "download" && total > 0;
-												const pct = isDownload
-													? Math.min(
-															100,
-															Math.round(
-																((progress.downloaded ?? 0) / total) * 100,
-															),
-														)
-													: Math.max(
-															0,
-															Math.min(100, Math.round(progress.percent ?? 0)),
-														); // 진행 문구는 로케일이 정한다. 예전에는 여기서 한국어인지만 보고
-												// 골랐고, 나머지 열두 언어 사용자는 영어를 봤다.
-												const label = isDownload
-													? `${t("voice.install.downloading")} ${Math.round(
-															(progress.downloaded ?? 0) / 1048576,
-														)} / ${Math.round(total / 1048576)} MiB`
-													: (progress.label ??
-														progress.step ??
-														t("voice.install.installing"));
-												return (
-													<div
-														className="voxcpm2-install-progress"
-														data-testid="voxcpm2-install-progress"
-														data-percent={pct}
-													>
-														<div className="voxcpm2-install-progress-label">
-															{label} — {pct}%
-														</div>
-														<progress value={pct} max={100} />
-													</div>
-												);
-											})(voxcpm2Progress!)}
-									</div>
-								)}
-						</div>
-					)}
 
 					{/* 배타 티어(8G: 로컬 LLM · 아바타 · 둘다) 로컬 집중 택1. 음성=클라우드. FR-3: 로그인 필요. */}
 					{/* 슬롯 커버리지 요약 — 개발자용 내부 정보 (2026-08-18 루크). DEV 전용. */}
@@ -7883,16 +7595,10 @@ export function SettingsTab() {
 							onBridgeActivated={() => {
 								setBridgeBrainSelected(true);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
-								setBridgeVoiceEnabled(
-									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
-								);
 							}}
 							onBridgeDeactivated={() => {
 								setBridgeBrainSelected(false);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
-								setBridgeVoiceEnabled(
-									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
-								);
 							}}
 						/>
 					)}
@@ -9045,16 +8751,10 @@ export function SettingsTab() {
 							onBridgeActivated={() => {
 								setBridgeBrainSelected(true);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
-								setBridgeVoiceEnabled(
-									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
-								);
 							}}
 							onBridgeDeactivated={() => {
 								setBridgeBrainSelected(false);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
-								setBridgeVoiceEnabled(
-									Boolean(loadLocalBridgeConfig().useLocalBridgeVoice),
-								);
 							}}
 						/>
 					)}

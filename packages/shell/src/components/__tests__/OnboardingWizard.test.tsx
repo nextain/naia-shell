@@ -649,35 +649,11 @@ describe("OnboardingWizard", () => {
 		expect(JSON.stringify(config)).not.toContain('"gemini');
 	});
 
-	it("actually starts VoxCPM2 from the voice step instead of only saving a preference", async () => {
+	it("configures free PulipTTS without invoking install_voxcpm2_runtime or start_voxcpm2 during desktop onboarding", async () => {
 		localStorage.setItem("naia-adk-path", "/adk-voxcpm2");
 		const { invoke } = await import("@tauri-apps/api/core");
-		let installed = false;
-		let cascadeStarted = false;
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
 			if (cmd === "detect_gpu_vram") return Promise.resolve(16);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: cascadeStarted ? "ready" : "ready-to-start",
-					ready: cascadeStarted,
-					canStart: installed,
-					summary: "ok",
-					steps: installed ? [] : [{ actionAvailable: true }],
-				});
-			}
-			if (cmd === "install_voxcpm2_runtime") {
-				installed = true;
-				return Promise.resolve(true);
-			}
-			if (cmd === "start_voxcpm2") {
-				cascadeStarted = true;
-				return Promise.resolve(
-					JSON.stringify({
-						facade_port: 8910,
-						services: [{ kind: "tts" }],
-					}),
-				);
-			}
 			return defaultInvoke(cmd);
 		});
 
@@ -711,15 +687,14 @@ describe("OnboardingWizard", () => {
 		await act(async () => {
 			await Promise.resolve();
 			await Promise.resolve();
-			await Promise.resolve();
 		});
 
-		expect(invoke).toHaveBeenCalledWith("start_voxcpm2", {
-			expectedLoaderProfile: "windows_trt_6g",
-			// 고르지 않은 기본 상태 — 런타임이 여유로 고른다 (#537).
-			gpuIndex: null,
-		});
-		expect(invoke).toHaveBeenCalledWith("install_voxcpm2_runtime");
+		expect(invoke).not.toHaveBeenCalledWith(
+			"start_voxcpm2",
+			expect.anything(),
+		);
+		expect(invoke).not.toHaveBeenCalledWith("start_voxcpm2");
+		expect(invoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 		expect(screen.getByRole("button", { name: /Host voice on/ })).toBeDefined();
 
 		clickNextByClass();
@@ -731,32 +706,17 @@ describe("OnboardingWizard", () => {
 		});
 
 		const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
-		expect(config.ttsProvider).toBe("naia-local-voice");
-		expect(config.localVoiceEnabled).toBe(true);
+		expect(config.ttsProvider).toBe("pulip");
+		expect(config.ttsProvider).not.toBe("naia-local-voice");
+		expect(config.localVoiceEnabled).toBe(false);
 		expect(config.ttsEnabled).toBe(true);
 	});
 
-	it("keeps the logged-in gateway credential when VoxCPM2 entitlement is rejected", async () => {
+	it("keeps the logged-in gateway credential intact when toggling local voice in onboarding", async () => {
 		localStorage.setItem("naia-adk-path", "/adk-voxcpm2");
 		const { invoke } = await import("@tauri-apps/api/core");
-		let installed = false;
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
 			if (cmd === "detect_gpu_vram") return Promise.resolve(16);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: installed,
-					summary: "ok",
-					steps: installed ? [] : [{ actionAvailable: true }],
-				});
-			}
-			if (cmd === "install_voxcpm2_runtime") {
-				installed = true;
-				return Promise.resolve(true);
-			}
-			if (cmd === "start_voxcpm2")
-				return Promise.reject(new Error("voxcpm2_entitlement_rejected"));
 			return defaultInvoke(cmd);
 		});
 
@@ -785,18 +745,10 @@ describe("OnboardingWizard", () => {
 		await act(async () => {
 			await Promise.resolve();
 			await Promise.resolve();
-			await Promise.resolve();
 		});
 
-		await vi.waitFor(() => {
-			expect(invoke).toHaveBeenCalledWith("start_voxcpm2", {
-				expectedLoaderProfile: "windows_trt_6g",
-				gpuIndex: null,
-			});
-			expect(
-				screen.getByText(/installation failed|설치에 실패했습니다/i),
-			).toBeDefined();
-		});
+		expect(invoke).not.toHaveBeenCalledWith("start_voxcpm2", expect.anything());
+		expect(invoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 		expect(localStorage.getItem("naia-remote-key")).toBe("gw-member");
 		expect(localStorage.getItem("naia-remote-user-id")).toBe("member-1");
 		expect(invoke).not.toHaveBeenCalledWith(
@@ -804,7 +756,7 @@ describe("OnboardingWizard", () => {
 			expect.objectContaining({ name: "naiaKey" }),
 		);
 		expect(
-			screen.getByRole("button", { name: /Turn on host voice/ }),
+			screen.getByRole("button", { name: /Host voice on/ }),
 		).toBeDefined();
 	});
 

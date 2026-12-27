@@ -97,6 +97,17 @@ export function normalizeRetiredVoiceConfig(config: AppConfig): {
 		raw.ttsProvider = "edge";
 		remove("ttsVoice");
 		changed = true;
+	} else if (
+		ttsProvider === "naia-local-voice" ||
+		ttsProvider === "naia-local-bridge"
+	) {
+		// VoxCPM2 local/bridge TTS is retired from service routing;
+		// migrate persisted configs cleanly to free PulipTTS ("pulip").
+		raw.ttsProvider = "pulip";
+		if (raw.localVoiceEnabled === true) {
+			raw.localVoiceEnabled = false;
+		}
+		changed = true;
 	}
 	if (
 		typeof raw.sttProvider === "string" &&
@@ -774,16 +785,15 @@ export function loadConfig(): AppConfig | null {
 				config.sttProvider = "web-speech";
 			}
 			// Web keeps PulipTTS ("pulip", default), OS speechSynthesis ("browser"),
-			// Naia Cloud ("nextain"), or paired NAIA Local Bridge voice ("naia-local-bridge").
-			// Anything else needs a desktop host.
+			// or Naia Cloud ("nextain"). Retired VoxCPM2 providers ("naia-local-bridge",
+			// "naia-local-voice") and any desktop-only provider normalize cleanly to "pulip".
 			if (!config.ttsProvider) {
 				config.ttsProvider = isKioskDemo() ? "nextain" : "pulip";
 			} else if (
 				!isKioskDemo() &&
 				config.ttsProvider !== "pulip" &&
 				config.ttsProvider !== "browser" &&
-				config.ttsProvider !== "nextain" &&
-				config.ttsProvider !== "naia-local-bridge"
+				config.ttsProvider !== "nextain"
 			) {
 				config.ttsProvider = "pulip";
 			} else if (!isKioskDemo() && config.ttsProvider === "browser") {

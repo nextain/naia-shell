@@ -65,10 +65,6 @@ import {
 	createAudioVrmLipSync,
 	createBrowserVrmLipSync,
 } from "../vrm/lip-sync";
-import {
-	getLocalBridgeToken,
-	loadLocalBridgeConfig,
-} from "../web-runtime/local-bridge-client";
 import { usesWebAgentCore } from "../web-runtime/mas-web-core";
 import { estimateTtsCost } from "./cost";
 import { getTtsProviderMeta } from "./index";
@@ -848,13 +844,9 @@ export function createSentenceTtsPipeline(
 	}
 
 	function shouldAttachLocalRefAudio(provider: string): boolean {
-		if (provider === "naia-local-voice" || provider === "naia-local-bridge") {
-			return true;
-		}
-		if (provider === "nextain") {
-			const bridgeCfg = loadLocalBridgeConfig();
-			return Boolean(bridgeCfg.useLocalBridgeVoice && getLocalBridgeToken());
-		}
+		// VoxCPM2 local/bridge TTS is retired from service routing.
+		// Never attach local VoxCPM2 ref audio for "nextain" (or retired local providers).
+		void provider;
 		return false;
 	}
 

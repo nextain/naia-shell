@@ -36,11 +36,6 @@ import { primeLabCredits, requestWebCreditRefresh } from "../lab-balance";
 import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
 import { Logger } from "../logger";
 import {
-	getLocalBridgeToken,
-	loadLocalBridgeConfig,
-	synthesizeViaLocalBridgeVoice,
-} from "../web-runtime/local-bridge-client";
-import {
 	isOwnLocalVoiceUrl,
 	localVoiceAuthHeaders,
 	recoverLocalVoiceToken,
@@ -405,44 +400,6 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 	}
 	if (!isKioskDemo()) {
 		if (usesWebAgentCore()) {
-			const bridgeCfg = loadLocalBridgeConfig();
-			if (
-				!opts.skipBridgeVoice &&
-				bridgeCfg.useLocalBridgeVoice &&
-				getLocalBridgeToken()
-			) {
-				try {
-					const refAudioBase64 = opts.localRefAudioBase64?.trim() || undefined;
-					const refAudioUrl = resolveBridgeRefAudioUrl(
-						opts.refAudioUrl,
-						Boolean(refAudioBase64),
-					);
-					Logger.debug("tts-bridge", "synthNextain:bridge-shortcut", {
-						hasRefAudioBase64: Boolean(refAudioBase64),
-						hasRefAudioUrl: Boolean(refAudioUrl),
-					});
-					const wavBlob = await synthesizeViaLocalBridgeVoice({
-						input: opts.text,
-						voice: opts.voice || "default",
-						model: VOXCPM2_TTS_MODEL_ID,
-						...(refAudioBase64 ? { refAudioBase64 } : {}),
-						...(refAudioUrl ? { refAudioUrl } : {}),
-						gpuIndex: bridgeCfg.voiceGpuIndex,
-						signal: opts.signal,
-					});
-					const audioBuf = await wavBlob.arrayBuffer();
-					if (audioBuf.byteLength > 0) {
-						return { audioBase64: arrayBufferToBase64(audioBuf) };
-					}
-				} catch (err) {
-					if (opts.signal?.aborted || isAbortError(err)) throw err;
-					Logger.warn(
-						"tts",
-						"Local bridge VoxCPM2 voice relay failed; falling back to cloud DragonHD",
-						{ error: err instanceof Error ? err.message : String(err) },
-					);
-				}
-			}
 			if (ENABLE_WEBGPU_VOXCPM2_TTS && isWebGpuVoxCpm2Enabled()) {
 				const activeLlmProvider = loadConfig()?.provider ?? "";
 				const eligibility = checkWebGpuVoxCpm2Eligibility({
@@ -1077,47 +1034,8 @@ function pcm16ToWavBase64(
 	return arrayBufferToBase64(buf);
 }
 
-/** Resolve an HTTP(S) preset/reference URL for naia-local-bridge when no uploaded base64 overrides it. */
-function resolveBridgeRefAudioUrl(
-	explicitUrl: string | undefined,
-	hasRefAudioBase64: boolean,
-): string | undefined {
-	if (hasRefAudioBase64) return undefined;
-	const candidate =
-		explicitUrl?.trim() || loadConfig()?.voiceRefUrl?.trim() || "";
-	if (!candidate) return undefined;
-	return /^https?:\/\//i.test(candidate) ? candidate : undefined;
-}
-
-/** naia-local-bridge → paired NAIA Bridge `POST /v1/voice/speech` (keyless, desktop & web). */
-async function synthNaiaLocalBridge(
-	opts: SynthesizeOpts,
-): Promise<SynthesizeResult> {
-	const bridgeCfg = loadLocalBridgeConfig();
-	const refAudioBase64 = opts.localRefAudioBase64?.trim() || undefined;
-	const refAudioUrl = resolveBridgeRefAudioUrl(
-		opts.refAudioUrl,
-		Boolean(refAudioBase64),
-	);
-	Logger.debug("tts-bridge", "synthNaiaLocalBridge:entry", {
-		hasRefAudioBase64: Boolean(refAudioBase64),
-		hasRefAudioUrl: Boolean(refAudioUrl),
-	});
-	const wavBlob = await synthesizeViaLocalBridgeVoice({
-		input: opts.text,
-		voice: opts.voice || "default",
-		model: VOXCPM2_TTS_MODEL_ID,
-		...(refAudioBase64 ? { refAudioBase64 } : {}),
-		...(refAudioUrl ? { refAudioUrl } : {}),
-		gpuIndex: bridgeCfg.voiceGpuIndex,
-		signal: opts.signal,
-	});
-	const audioBuf = await wavBlob.arrayBuffer();
-	if (audioBuf.byteLength === 0) {
-		throw new Error("Local bridge voice returned empty audio");
-	}
-	return { audioBase64: arrayBufferToBase64(audioBuf) };
-}
+// Retired from service routing; keep symbol referenced only to avoid unused-local churn.
+void synthNaiaLocalVoice;
 
 /**
  * Synthesize one utterance shell-side and return its audio as base64.
@@ -1167,13 +1085,14 @@ export async function synthesizeTts(
 
 	switch (opts.provider) {
 		case "naia-local-bridge":
-			return synthNaiaLocalBridge(opts);
+		case "naia-local-voice":
+			throw new Error(
+				`퇴역된 TTS provider입니다(${opts.provider}). 무료 PulipTTS("pulip")를 사용하세요.`,
+			);
 		case "nextain":
 			return synthNextain(opts);
 		case "vllm":
 			return synthVllm(opts);
-		case "naia-local-voice":
-			return synthNaiaLocalVoice(opts);
 		case "edge":
 			return synthEdge(opts);
 		default:

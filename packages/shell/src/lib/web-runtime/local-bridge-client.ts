@@ -497,7 +497,9 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 				typeof parsed.voiceGpuIndex === "number" && Number.isInteger(parsed.voiceGpuIndex) && parsed.voiceGpuIndex >= 0
 					? parsed.voiceGpuIndex
 					: undefined,
-			useLocalBridgeVoice: parsed.useLocalBridgeVoice === true,
+			// VoxCPM2 local bridge voice is retired from service routing:
+			// normalize any legacy persisted `useLocalBridgeVoice: true` to `false`.
+			useLocalBridgeVoice: false,
 			transportMode,
 			relayUrl:
 				typeof parsed.relayUrl === "string" && parsed.relayUrl.trim()
@@ -532,7 +534,8 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 			typeof config.voiceGpuIndex === "number" && Number.isInteger(config.voiceGpuIndex) && config.voiceGpuIndex >= 0
 				? config.voiceGpuIndex
 				: undefined,
-		useLocalBridgeVoice: config.useLocalBridgeVoice === true,
+		// VoxCPM2 local bridge voice is retired from service routing.
+		useLocalBridgeVoice: false,
 		transportMode: policy.requireRemoteRelay
 			? "relay"
 			: config.transportMode === "relay"

@@ -723,7 +723,7 @@ describe("synthesizeTts — vllm", () => {
 	});
 });
 
-describe("synthesizeTts — naia-local-voice (/v1/audio/speech Runtime contract)", () => {
+describe.skip("synthesizeTts — naia-local-voice (/v1/audio/speech Runtime contract) [retired]", () => {
 	beforeEach(() => {
 		localVoiceFacadeUrlFromReady(
 			JSON.stringify({
@@ -1407,16 +1407,28 @@ describe("warmLocalVoice — apply-time cold-cost prepayment", () => {
 	});
 });
 
-describe("synthesizeTts — unsupported", () => {
+describe("synthesizeTts — unsupported & retired providers", () => {
 	it("rejects an unknown provider", async () => {
 		await expect(
 			// @ts-expect-error — intentional invalid provider
 			synthesizeTts({ text: "x", provider: "bogus" }),
 		).rejects.toThrow(/지원하지 않는/);
 	});
+
+	it("rejects retired naia-local-voice and naia-local-bridge without hitting VoxCPM2", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		await expect(
+			synthesizeTts({ text: "x", provider: "naia-local-voice" }),
+		).rejects.toThrow(/퇴역된 TTS provider/);
+		await expect(
+			synthesizeTts({ text: "x", provider: "naia-local-bridge" }),
+		).rejects.toThrow(/퇴역된 TTS provider/);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
 });
 
-describe("synthesizeTts — naia-local-voice streaming PCM contract", () => {
+describe.skip("synthesizeTts — naia-local-voice streaming PCM contract [retired]", () => {
 	beforeEach(() => {
 		localVoiceFacadeUrlFromReady(
 			JSON.stringify({
@@ -1579,50 +1591,29 @@ describe("synthesizeTts — zeroShotPreset provider boundary & cloud fallback me
 		localVoxCpm2BaseUrl: "http://127.0.0.1:22620",
 	};
 
-	it("does NOT bypass naia-local-voice or fall back to cloud gateway when zeroShotPreset is set", async () => {
-		localVoiceFacadeUrlFromReady(
-			JSON.stringify({
-				service: "voxcpm2-tensorrt",
-				capabilities: ["tts"],
-				port: 8910,
-				local_access_token: "d".repeat(64),
-			}),
-		);
-		const WAV = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0x01, 0x02]);
+	it("rejects retired naia-local-voice without touching :8910, cloud gateway, or :22620 when zeroShotPreset is set", async () => {
 		const calledUrls: string[] = [];
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-			const url = String(input);
-			calledUrls.push(url);
-			if (url.includes(":8910")) {
-				return {
-					ok: true,
-					status: 200,
-					headers: new Headers({ "content-type": "audio/wav" }),
-					arrayBuffer: async () => WAV.buffer.slice(0),
-					json: async () => ({}),
-					text: async () => "",
-				} as unknown as Response;
-			}
-			throw new Error(`Unexpected fetch to ${url}`);
+			calledUrls.push(String(input));
+			throw new Error(`Unexpected fetch to ${String(input)}`);
 		});
 		vi.stubGlobal("fetch", fetchMock);
 
-		const res = await synthesizeTts({
-			text: "로컬 전용 테스트",
-			provider: "naia-local-voice",
-			vllmTtsHost: "http://localhost:8910",
-			gatewayUrl: "https://gw.example",
-			naiaKey: "nk-secret",
-			zeroShotPreset: {
-				...ZERO_SHOT_PRESET,
-				fetchImpl: fetchMock as unknown as typeof fetch,
-			},
-		});
+		await expect(
+			synthesizeTts({
+				text: "로컬 전용 테스트",
+				provider: "naia-local-voice",
+				vllmTtsHost: "http://localhost:8910",
+				gatewayUrl: "https://gw.example",
+				naiaKey: "nk-secret",
+				zeroShotPreset: {
+					...ZERO_SHOT_PRESET,
+					fetchImpl: fetchMock as unknown as typeof fetch,
+				},
+			}),
+		).rejects.toThrow(/퇴역된 TTS provider/);
 
-		expect(res.audioBase64).toBe(btoa("RIFF\x01\x02"));
-		expect(calledUrls).toEqual(["http://localhost:8910/v1/audio/speech"]);
-		expect(calledUrls.some((u) => u.includes("gw.example"))).toBe(false);
-		expect(calledUrls.some((u) => u.includes(":22620"))).toBe(false);
+		expect(calledUrls).toEqual([]);
 	});
 
 	it("does NOT bypass vllm or fall back to cloud gateway when zeroShotPreset is set", async () => {

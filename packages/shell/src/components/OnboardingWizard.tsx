@@ -10,9 +10,7 @@ import {
 	toAssetUrl,
 	toLocalBlobUrl,
 	writeAgentKeyStrictAtPath,
-	writeNaiaConfig,
 	writeNaiaConfigAtPath,
-	writeSlotsManifest,
 } from "../lib/adk-store";
 import {
 	DEFAULT_NVA_MODEL,
@@ -39,13 +37,11 @@ import {
 } from "../lib/chat-service";
 import {
 	type AppConfig,
-	DEFAULT_LOCAL_VOICE_HOST,
 	LAB_GATEWAY_URL,
 	NAIA_WEB_BASE_URL,
 	getNaiaKey,
 	hasNaiaKeySecure,
 	loadConfig,
-	saveConfig,
 	saveConfigSecure,
 } from "../lib/config";
 import {
@@ -85,7 +81,6 @@ import {
 	makeOnboardingSession,
 } from "../lib/onboarding-core";
 import {
-	deleteSecretKey,
 	getSecureStorePath,
 	saveSecretKeyAtPath,
 } from "../lib/secure-store";
@@ -95,11 +90,6 @@ import {
 	effectiveMainRole,
 } from "../lib/slots/model";
 import { beginUsageLogin, finishUsageLogin, usage } from "../lib/usage-runtime";
-import { voiceHostProfile } from "../lib/voice/host-profile";
-import {
-	clearLocalVoiceAccessToken,
-	localVoiceFacadeUrlFromReady,
-} from "../lib/voice/local-runtime";
 import {
 	WEB_BACKGROUND_ASSETS,
 	WEB_DEFAULT_BACKGROUND,
@@ -117,7 +107,6 @@ import {
 import { checkWebGpu, readNavigatorGpu } from "../lib/web-runtime/webgpu-check";
 import { useAppStore } from "../stores/app";
 import { useAvatarStore } from "../stores/avatar";
-import { useCascadeAvatarStore } from "../stores/cascade-avatar";
 import { useChatStore } from "../stores/chat";
 
 type Step =
@@ -465,16 +454,8 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const [webVoices, setWebVoices] = useState<SpeechSynthesisVoice[]>([]);
 	const [voicePreviewing, setVoicePreviewing] = useState(false);
 	const [localVoiceEnabled, setLocalVoiceEnabled] = useState(false);
-	const [localVoiceBusy, setLocalVoiceBusy] = useState(false);
+	const [localVoiceBusy] = useState(false);
 	const [localVoiceMsg, setLocalVoiceMsg] = useState("");
-	const [localVoiceInstallation, setLocalVoiceInstallation] = useState<{
-		phase: string;
-		canStart: boolean;
-		ready: boolean;
-		summary: string;
-		steps: Array<{ actionAvailable: boolean }>;
-	} | null>(null);
-	const localVoiceInstallationRequestRef = useRef(0);
 	// Auth payload from OAuth — held until wizard completes
 	const [naiaAuthPayload, setNaiaAuthPayload] =
 		useState<NaiaAuthPayload | null>(null);
@@ -661,152 +642,15 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		}
 	}
 
-	async function refreshVoxCpm2InstallationForOnboarding(): Promise<{
-		phase: string;
-		canStart: boolean;
-		ready: boolean;
-		summary: string;
-		steps: Array<{ actionAvailable: boolean }>;
-	} | null> {
-		const generation = ++localVoiceInstallationRequestRef.current;
-		try {
-			const status = await invoke<unknown>("voxcpm2_installation_status");
-			if (generation !== localVoiceInstallationRequestRef.current) return null;
-			if (
-				!status ||
-				typeof status !== "object" ||
-				typeof (status as { phase?: unknown }).phase !== "string" ||
-				typeof (status as { canStart?: unknown }).canStart !== "boolean" ||
-				typeof (status as { ready?: unknown }).ready !== "boolean" ||
-				typeof (status as { summary?: unknown }).summary !== "string" ||
-				!Array.isArray((status as { steps?: unknown }).steps)
-			) {
-				return null;
-			}
-			const installation = status as {
-				phase: string;
-				canStart: boolean;
-				ready: boolean;
-				summary: string;
-				steps: Array<{ actionAvailable: boolean }>;
-			};
-			setLocalVoiceInstallation(installation);
-			return installation;
-		} catch {
-			if (generation !== localVoiceInstallationRequestRef.current) return null;
-			setLocalVoiceInstallation(null);
-			return null;
-		}
-	}
-
-	useEffect(() => {
-		if (detectedVramGb != null && detectedVramGb >= 6) {
-			void refreshVoxCpm2InstallationForOnboarding();
-		}
-	}, [detectedVramGb]);
-
 	/**
-	 * Actually starts/stops the local VoxCPM2 runtime (same start_voxcpm2 /
-	 * stop_voxcpm2 lifecycle SettingsTab's Voice toggle uses) instead of only
-	 * saving a preference flag — a saved-but-never-started flag would be a
-	 * false "ready" state (WNV-06).
+	 * VoxCPM2 local GPU voice is retired from service onboarding.
+	 * Selecting local voice configures free browser-native PulipTTS ("pulip")
+	 * with zero GPU runtime installation or start_voxcpm2 calls.
 	 */
 	async function toggleLocalVoice() {
 		if (localVoiceBusy) return;
 		setLocalVoiceMsg("");
-		if (localVoiceEnabled) {
-			setLocalVoiceBusy(true);
-			try {
-				clearLocalVoiceAccessToken();
-				await invoke("stop_voxcpm2");
-			} catch {
-				/* best-effort teardown — onboarding never blocks on this */
-			} finally {
-				useCascadeAvatarStore.getState().setLocalFacadeUrl(null);
-				setLocalVoiceEnabled(false);
-				setLocalVoiceBusy(false);
-			}
-			return;
-		}
-		if (detectedVramGb == null || detectedVramGb < 6) return;
-		if (!naiaLoginDone) {
-			setLocalVoiceMsg(t("settings.ttsNaiaRequired"));
-			return;
-		}
-		setLocalVoiceBusy(true);
-		try {
-			let installation = await refreshVoxCpm2InstallationForOnboarding();
-			if (!installation?.canStart) {
-				setLocalVoiceMsg(t("voice.hostEngineInstalling"));
-				await invoke("install_voxcpm2_runtime");
-				installation = await refreshVoxCpm2InstallationForOnboarding();
-				if (!installation?.canStart)
-					throw new Error("voxcpm2_installation_verification_failed");
-			}
-			// Mirror SettingsTab's selection transaction (config → naia config →
-			// slots manifest → start). Onboarding used to call start_voxcpm2 with
-			// NO manifest, so Rust's profile gate failed with
-			// voxcpm2_profile_manifest_not_ready, and the voice choice never
-			// reached the persisted config (TTS stayed off after onboarding) —
-			// #455. During onboarding the config file may not exist yet, so build
-			// on a minimal base; the final completeWith snapshot merges over it.
-			const naiaKeyForVoice =
-				loadConfig()?.naiaKey ??
-				localStorage.getItem("naia-remote-key") ??
-				undefined;
-			const voiceConfig = {
-				...(loadConfig() ?? ({} as AppConfig)),
-				localVoiceEnabled: true,
-				ttsProvider: "naia-local-voice" as const,
-				ttsEnabled: true,
-				vllmTtsHost: DEFAULT_LOCAL_VOICE_HOST,
-			} as AppConfig;
-			saveConfig(voiceConfig);
-			await writeNaiaConfig({
-				...voiceConfig,
-				...(naiaKeyForVoice ? { naiaKey: naiaKeyForVoice } : {}),
-			} as unknown as Record<string, unknown>);
-			await writeSlotsManifest(
-				{
-					...voiceConfig,
-					...(naiaKeyForVoice ? { naiaKey: naiaKeyForVoice } : {}),
-				},
-				detectedVramGb ?? undefined,
-			);
-			// A resolved CASCADE_READY payload only proves ports were bound — Rust
-			// checks the facade too, so re-confirm readiness the same way
-			// SettingsTab's startCascadeAndConfirm does before trusting "ready".
-			const host = await voiceHostProfile();
-			const ready = await invoke<string>("start_voxcpm2", {
-				expectedLoaderProfile: host.profile,
-				// 온보딩 시점에는 고른 카드가 없다. 세 호출부의 인자를 같게 둬야
-				// 나중에 한 곳만 다르게 동작하지 않는다 (#537).
-				gpuIndex: null,
-			});
-			const afterStart = await refreshVoxCpm2InstallationForOnboarding();
-			if (!afterStart?.ready) {
-				setLocalVoiceMsg(t("settings.localVoiceInstallFailed"));
-				return;
-			}
-			useCascadeAvatarStore
-				.getState()
-				.setLocalFacadeUrl(localVoiceFacadeUrlFromReady(ready));
-			setLocalVoiceEnabled(true);
-		} catch (error) {
-			const errorCode =
-				error instanceof Error ? error.message.trim() : String(error).trim();
-			if (errorCode === "voxcpm2_naia_member_login_required") {
-				await deleteSecretKey("naiaKey");
-				localStorage.removeItem("naia-remote-key");
-				setNaiaLoginDone(false);
-				setLocalVoiceEnabled(false);
-				setLocalVoiceMsg(t("settings.ttsNaiaRequired"));
-			} else {
-				setLocalVoiceMsg(t("settings.localVoiceInstallFailed"));
-			}
-		} finally {
-			setLocalVoiceBusy(false);
-		}
+		setLocalVoiceEnabled((prev) => !prev);
 	}
 
 	// UC12 step-flow graft(step2): isNewCore 일 때 assets/단계 전이/auth 를 core 컨트롤러 경유(mirror).
@@ -1464,9 +1308,11 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			...(snapshot.localVoiceEnabled
 				? {
 						ttsEnabled: true,
-						ttsProvider: "naia-local-voice" as const,
-						localVoiceEnabled: true,
-						vllmTtsHost: DEFAULT_LOCAL_VOICE_HOST,
+						ttsProvider: "pulip" as const,
+						ttsVoice: isPulipVoiceSelector(base.ttsVoice)
+							? base.ttsVoice
+							: DEFAULT_PULIP_VOICE,
+						localVoiceEnabled: false,
 					}
 				: snapshot.ttsEnabled && snapshot.cloudVoice && snapshot.naiaLoginDone
 					? {
@@ -2315,11 +2161,6 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 							{t("onboard.complete.greeting", {
 								name: userName.trim() || t("hardkoG1a.onboarding.guest"),
 							})}
-							{localVoiceInstallation?.canStart === false && !localVoiceMsg && (
-								<p className="onboarding-step__hint onboarding-step__hint--warn">
-									{t("settings.localVoiceInstallRequired")}
-								</p>
-							)}
 						</h2>
 						<p className="onboarding-step__hint">
 							{t("onboard.complete.ready").replace(
