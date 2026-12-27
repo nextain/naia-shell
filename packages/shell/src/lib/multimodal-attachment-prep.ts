@@ -669,7 +669,7 @@ export async function preparePendingAttachmentsForTurn(
 						? `, ${extracted.width}×${extracted.height}`
 						: "";
 				textNotes.push(
-					`[첨부 동영상: ${item.name} (${formatBytesShort(item.size)}${durationPart}${dimPart}) — 대표 프레임 ${extracted.frames.length}장]`,
+					`[첨부 동영상: ${item.name} (${formatBytesShort(item.size)}${durationPart}${dimPart}) — 대표 프레임 ${extracted.frames.length}장, 오디오 트랙 미전사]`,
 				);
 				extracted.frames.forEach((frame, idx) => {
 					const frameId = `${item.id}-f${idx + 1}`;

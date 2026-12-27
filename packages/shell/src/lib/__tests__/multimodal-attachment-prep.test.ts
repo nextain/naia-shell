@@ -125,7 +125,7 @@ describe("multimodal-attachment-prep", () => {
 		expect(prepared.inlineImages[0].name).toBe("minho-all.mp4#frame1.jpg");
 		expect(prepared.contextText).toContain("[첨부 동영상: minho-all.mp4");
 		expect(prepared.contextText).toContain("3.0초, 1280×720");
-		expect(prepared.contextText).toContain("대표 프레임 3장");
+		expect(prepared.contextText).toContain("대표 프레임 3장, 오디오 트랙 미전사");
 	});
 
 	it("falls back cleanly to metadata note when video decoding fails or times out", async () => {

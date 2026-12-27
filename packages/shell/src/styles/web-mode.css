@@ -2018,6 +2018,13 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	flex-shrink: 1;
 }
 
+/* Let the message viewport shrink when multimodal attachments are docked so .chat-input-bar never clips. */
+.chat-app:not(.chat-app--workspace-pending):has(> .chat-multimodal-dock) > .chat-messages,
+[data-naia-web="true"] .chat-app:not(.chat-app--workspace-pending):has(> .chat-multimodal-dock) > .chat-messages {
+	min-height: 0;
+	flex-shrink: 1;
+}
+
 [data-naia-web="true"] .chat-app > #web-model-status[data-phase="error"][data-cloud-recovery] {
 	max-height: 132px;
 	padding-block: 8px;

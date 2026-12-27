@@ -1459,13 +1459,15 @@ export function ChatArea({
 	);
 
 	const enqueueWithAttachments = useCallback(
-		(text: string, attachments: readonly PendingMultimodalAttachment[]) => {
+		(text: string, attachments: readonly PendingMultimodalAttachment[]): boolean => {
 			const store = useChatStore.getState();
 			const prevLen = store.messageQueue.length;
 			store.enqueueMessage(text, attachments.length > 0);
 			if (useChatStore.getState().messageQueue.length > prevLen) {
 				queuedAttachmentsRef.current.push([...attachments]);
+				return true;
 			}
+			return false;
 		},
 		[],
 	);
@@ -1480,33 +1482,39 @@ export function ChatArea({
 		};
 	}, [revokeAttachments]);
 
-	const addComposerFiles = useCallback(async (files: readonly File[] | FileList) => {
-		if (isKioskDemo()) return;
-		const transportMode = getMobileBridgeTransportPolicy().requireRemoteRelay
-			? "relay"
-			: "http";
-		const { accepted, errors } = await validateAndBuildPendingAttachments(files, {
-			transportMode,
-		});
-		if (errors.length > 0) {
-			setAttachmentError(errors[0]);
-		} else {
-			setAttachmentError(null);
-		}
-		if (accepted.length > 0) {
-			setPendingAttachments((prev) => [...prev, ...accepted]);
-		}
-	}, []);
+	const addComposerFiles = useCallback(
+		async (files: readonly File[] | FileList) => {
+			if (isKioskDemo() || voiceMode === "connecting" || webChatBlocked) return;
+			const transportMode = getMobileBridgeTransportPolicy().requireRemoteRelay
+				? "relay"
+				: "http";
+			const { accepted, errors } = await validateAndBuildPendingAttachments(
+				files,
+				{
+					transportMode,
+				},
+			);
+			if (errors.length > 0) {
+				setAttachmentError(errors[0]);
+			} else {
+				setAttachmentError(null);
+			}
+			if (accepted.length > 0) {
+				setPendingAttachments((prev) => [...prev, ...accepted]);
+			}
+		},
+		[voiceMode, webChatBlocked],
+	);
 
 	const handleComposerPaste = useCallback(
 		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-			if (isKioskDemo()) return;
+			if (isKioskDemo() || voiceMode === "connecting" || webChatBlocked) return;
 			const imageFiles = extractClipboardImageFiles(e.clipboardData);
 			if (imageFiles.length === 0) return;
 			e.preventDefault();
 			void addComposerFiles(imageFiles);
 		},
-		[addComposerFiles],
+		[addComposerFiles, voiceMode, webChatBlocked],
 	);
 	/** Character index where @ was typed (to replace @query on selection) */
 	const atMentionStartRef = useRef(-1);
@@ -3876,6 +3884,9 @@ export function ChatArea({
 		restoreInput: () => void = () => {},
 		attachedItems: readonly PendingMultimodalAttachment[] = [],
 	) {
+		let attachmentsOwnershipTransferred = false;
+		let escapedWithError = false;
+		try {
 		if (useChatStore.getState().characterTransitionPending) {
 			Logger.debug("ChatArea", "retain input while card commit is pending");
 			if (installedAppTurn) {
@@ -3926,6 +3937,7 @@ export function ChatArea({
 				installedAppTurnRef.current = true;
 				settleInstalledAppReply("", t("apps.requestBusy"));
 			}
+			attachmentsOwnershipTransferred = true;
 			restoreInput();
 			return;
 		}
@@ -3957,7 +3969,9 @@ export function ChatArea({
 				settleInstalledAppReply("", "Naia is busy with another reply. Please retry.");
 				return;
 			}
-			enqueueWithAttachments(text, attachedItems);
+			if (enqueueWithAttachments(text, attachedItems)) {
+				attachmentsOwnershipTransferred = true;
+			}
 			return;
 		}
 		if (installedAppTurn) installedAppTurnRef.current = true;
@@ -4467,12 +4481,10 @@ export function ChatArea({
 				// Webhook URLs + Discord defaults are pushed via sendNotifyConfig at
 				// app startup / settings save (#260). Not transmitted per-chat.
 			});
-			if (attachedItems.length > 0) {
-				revokeAttachments(attachedItems);
-			}
 		} catch (err) {
 			clearTurnAttachments(requestId);
 			if (attachedItems.length > 0) {
+				attachmentsOwnershipTransferred = true;
 				restoreInput();
 			}
 			const errStr = String(err);
@@ -4530,6 +4542,18 @@ export function ChatArea({
 				finishStreamingWithVoiceTail();
 				finishLocalVoicePrebuffer();
 				completeCurrentRequest(requestId);
+			}
+		}
+		} catch (err) {
+			escapedWithError = true;
+			throw err;
+		} finally {
+			if (
+				!escapedWithError &&
+				!attachmentsOwnershipTransferred &&
+				attachedItems.length > 0
+			) {
+				revokeAttachments(attachedItems);
 			}
 		}
 	}
