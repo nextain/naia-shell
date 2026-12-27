@@ -44,6 +44,8 @@ export const PULIP_VOICE_IDS = {
 
 export type PulipVoiceName = keyof typeof PULIP_VOICE_IDS;
 
+export const DEFAULT_PULIP_VOICE: PulipVoiceName = "baram";
+
 export type PulipStatusPhase = "idle" | "downloading" | "ready" | "fallback";
 
 export interface PulipStatus {
@@ -121,6 +123,55 @@ export interface PulipSpeakOptions {
 	/** Optional 4-axis emotion conditioning vector `[joy, anger, sadness, fear]` in `[0, 1]`. */
 	emotion?: readonly [number, number, number, number] | null;
 	onPlaybackStart?: (playback: AudioPlaybackClock) => void;
+	onDurationChange?: (durationSeconds: number) => void;
+}
+
+export interface ScheduledPcmChunk {
+	/** Offset in seconds from the utterance origin (`originAt`). */
+	readonly startAt: number;
+	/** Duration of this chunk in seconds. */
+	readonly duration: number;
+	readonly pcm: Float32Array;
+	readonly sampleRate: number;
+}
+
+/**
+ * Pure helper: compute centered ~25ms speech energy level in `[0, 1]` from actual
+ * scheduled `Float32Array` PCM samples at `currentTimeSeconds` (relative to utterance origin).
+ * Returns `0` outside active chunks or during silence.
+ */
+export function measureScheduledPcmSpeechLevel(
+	chunks: readonly ScheduledPcmChunk[],
+	currentTimeSeconds: number,
+): number {
+	if (!Number.isFinite(currentTimeSeconds) || currentTimeSeconds < 0) {
+		return 0;
+	}
+	for (const chunk of chunks) {
+		if (
+			currentTimeSeconds >= chunk.startAt &&
+			currentTimeSeconds < chunk.startAt + chunk.duration
+		) {
+			const { pcm, sampleRate } = chunk;
+			if (pcm.length === 0 || sampleRate <= 0) return 0;
+			const localSec = currentTimeSeconds - chunk.startAt;
+			const centerIdx = Math.floor(localSec * sampleRate);
+			const halfWindow = Math.max(1, Math.floor((sampleRate * 0.025) / 2));
+			const startIdx = Math.max(0, centerIdx - halfWindow);
+			const endIdx = Math.min(pcm.length, centerIdx + halfWindow);
+			const count = endIdx - startIdx;
+			if (count <= 0) return 0;
+			let sumSq = 0;
+			for (let i = startIdx; i < endIdx; i++) {
+				const s = pcm[i] ?? 0;
+				sumSq += s * s;
+			}
+			const energy = Math.sqrt(sumSq / count);
+			if (!Number.isFinite(energy) || energy < 0.004) return 0;
+			return Math.min(1, energy * 3.2);
+		}
+	}
+	return 0;
 }
 
 export interface PulipSpeakResult {
@@ -158,7 +209,7 @@ export function normalizeEmotionVector(
 	];
 }
 
-/** Resolve a PulipTTS voice selector (`pulip` | `seori` | `baram` or numeric id) -> speaker index. */
+/** Resolve a PulipTTS voice selector (`pulip` | `seori` | `baram` or numeric id) -> speaker index (default: `baram` = 2). */
 export function resolvePulipVoiceId(voice?: string | number | null): number {
 	if (typeof voice === "number" && (voice === 0 || voice === 1 || voice === 2)) {
 		return voice;
@@ -166,19 +217,21 @@ export function resolvePulipVoiceId(voice?: string | number | null): number {
 	const normalized = String(voice ?? "")
 		.trim()
 		.toLowerCase();
+	if (normalized === "pulip" || normalized === "0") return PULIP_VOICE_IDS.pulip;
 	if (normalized === "seori" || normalized === "1") return PULIP_VOICE_IDS.seori;
-	if (normalized === "baram" || normalized === "2") return PULIP_VOICE_IDS.baram;
-	return PULIP_VOICE_IDS.pulip;
+	return PULIP_VOICE_IDS.baram;
 }
 
 /**
- * Deterministic routing contract for Korean browser-default TTS:
- * - Only `"browser"` provider is eligible (never `"nextain"`, `"naia-local-bridge"`,
- *   `"naia-local-voice"`, `"edge"`, `"vllm"`).
- * - Non-Korean locales (`en`, `ja`, `zh`, ...) return `false` so zero model bytes
- *   are ever fetched for non-Korean sessions.
- * - Korean locales (`ko`, `ko-KR`, ...) return `true` for non-empty text.
- * - When locale is absent, falls back to Hangul syllable detection.
+ * Deterministic routing contract for PulipTTS vs OS `speechSynthesis`:
+ * - `"pulip"` provider: returns `true` for non-empty text if a custom voice model
+ *   is selected, OR locale is Korean (`ko`/`ko-*`), OR text contains Hangul syllables
+ *   (so non-Korean text without a custom model falls back cleanly to `speechSynthesis`).
+ * - `"browser"` provider: returns `true` ONLY for legacy explicit PulipTTS
+ *   (`pulip` | `seori` | `baram`) or `custom:*` voice IDs; regular OS voices
+ *   return `false` so `window.speechSynthesis` works cleanly.
+ * - All other providers (`nextain`, `naia-local-bridge`, `naia-local-voice`,
+ *   `edge`, `vllm`) return `false`.
  */
 export function shouldUsePulipForBrowserTts(opts: {
 	provider: string | null | undefined;
@@ -186,15 +239,26 @@ export function shouldUsePulipForBrowserTts(opts: {
 	text?: string | null;
 	voice?: string | null;
 }): boolean {
-	if (opts.provider !== "browser") return false;
 	const text = opts.text?.trim() ?? "";
 	if (!text) return false;
-	if (isCustomBrowserVoiceId(opts.voice)) return true;
-	const normLocale = opts.locale?.trim().toLowerCase() ?? "";
-	if (normLocale) {
-		return normLocale === "ko" || normLocale.startsWith("ko-");
+	if (opts.provider === "pulip") {
+		if (isCustomBrowserVoiceId(opts.voice)) return true;
+		const normLocale = opts.locale?.trim().toLowerCase() ?? "";
+		if (normLocale === "ko" || normLocale.startsWith("ko-")) {
+			return true;
+		}
+		return /[\uAC00-\uD7A3]/.test(text);
 	}
-	return /[\uAC00-\uD7A3]/.test(text);
+	if (opts.provider === "browser") {
+		if (isCustomBrowserVoiceId(opts.voice)) return true;
+		const normVoice = opts.voice?.trim().toLowerCase() ?? "";
+		return (
+			normVoice === "pulip" ||
+			normVoice === "seori" ||
+			normVoice === "baram"
+		);
+	}
+	return false;
 }
 
 /** Check whether the host browser exposes WebAssembly, Web Workers, and Web Audio (and has no latched permanent failure). */
@@ -340,10 +404,14 @@ interface PendingSpeak {
 	resumingAudio: boolean;
 	queuedChunks: QueuedPcmChunk[];
 	onPlaybackStart?: (playback: AudioPlaybackClock) => void;
+	onDurationChange?: (durationSeconds: number) => void;
 	playbackStarted: boolean;
 	chunksEnded: boolean;
 	pendingNodes: number;
 	nextStartTime: number;
+	originAt: number | null;
+	totalDuration: number;
+	scheduledChunks: ScheduledPcmChunk[];
 }
 
 interface PendingInspect {
@@ -956,17 +1024,43 @@ export class PulipTtsEngine {
 
 			const now = ctx.currentTime;
 			const startAt = Math.max(now + 0.01, current.nextStartTime);
+			const chunkDuration =
+				Number.isFinite(buffer.duration) && buffer.duration > 0
+					? buffer.duration
+					: pcm.length / sampleRate;
 			source.start(startAt);
-			current.nextStartTime = startAt + buffer.duration;
+			current.nextStartTime = startAt + chunkDuration;
 			current.pendingNodes++;
 			this.activeSources.add(source);
 
+			if (current.originAt === null) {
+				current.originAt = startAt;
+			}
+			const originAt = current.originAt;
+			current.scheduledChunks.push({
+				startAt: Math.max(0, startAt - originAt),
+				duration: chunkDuration,
+				pcm,
+				sampleRate,
+			});
+			current.totalDuration = Math.max(
+				current.totalDuration,
+				startAt + chunkDuration - originAt,
+			);
+
 			if (!current.playbackStarted) {
 				current.playbackStarted = true;
-				const originAt = startAt;
+				const clock = () => Math.max(0, ctx.currentTime - originAt);
+				const duration = () => current.totalDuration;
+				const readSpeechLevel = () =>
+					measureScheduledPcmSpeechLevel(current.scheduledChunks, clock());
 				current.onPlaybackStart?.({
-					clock: () => Math.max(0, ctx.currentTime - originAt),
+					clock,
+					duration,
+					readSpeechLevel,
 				});
+			} else {
+				current.onDurationChange?.(current.totalDuration);
 			}
 
 			source.onended = () => {
@@ -1128,10 +1222,10 @@ export class PulipTtsEngine {
 			this.speakInternal({
 				...opts,
 				text,
-				voice: "pulip",
+				voice: DEFAULT_PULIP_VOICE,
 				emotion: undefined,
 				modelKey: BUILTIN_MODEL_KEY,
-				voiceId: PULIP_VOICE_IDS.pulip,
+				voiceId: PULIP_VOICE_IDS[DEFAULT_PULIP_VOICE],
 				customBytes: null,
 				isCustom: false,
 			});
@@ -1210,6 +1304,7 @@ export class PulipTtsEngine {
 		range?: number;
 		emotion?: readonly [number, number, number, number] | null;
 		onPlaybackStart?: (playback: AudioPlaybackClock) => void;
+		onDurationChange?: (durationSeconds: number) => void;
 		modelKey: string;
 		voiceId: number;
 		customBytes: Uint8Array | null;
@@ -1314,10 +1409,14 @@ export class PulipTtsEngine {
 				resumingAudio: false,
 				queuedChunks: [],
 				onPlaybackStart: opts.onPlaybackStart,
+				onDurationChange: opts.onDurationChange,
 				playbackStarted: false,
 				chunksEnded: false,
 				pendingNodes: 0,
 				nextStartTime: 0,
+				originAt: null,
+				totalDuration: 0,
+				scheduledChunks: [],
 			};
 
 			this.pending = pending;

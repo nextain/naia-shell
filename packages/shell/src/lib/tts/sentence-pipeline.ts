@@ -28,8 +28,10 @@
  * SentenceTtsPipelineDeps and calls the public interface only.
  */
 import {
+	buildAudioTimedSpeechPlanFromWords,
 	createAudioTimedBrowserSpeechPlan,
 	createGatewayBrowserTimedSpeech,
+	synthesizePronunciationWordsFromText,
 } from "../avatar/nva-speech/browser-speech-plan";
 import { createGatewayAlignedPlanSource } from "../avatar/nva-speech/gateway-aligned-plan";
 import {
@@ -1784,17 +1786,19 @@ export function createSentenceTtsPipeline(
 			}
 		};
 
-		// Korean browser-default TTS routes through PulipTTS (Apache-2.0 ONNX WASM)
-		// with instant fallback to window.speechSynthesis on unsupported runtimes,
-		// download/network failure, timeout, or worker errors.
+		// PulipTTS (Apache-2.0 ONNX WASM) + custom uploaded browser voice models
+		// route through speakWithPulipTts with 0-RTT NVA/VRM lip-sync and instant
+		// fallback to window.speechSynthesis on unsupported runtimes, non-Korean
+		// text without a custom model, download/network failure, timeout, or worker errors.
 		const speakViaBrowser = () => {
 			const activeLocale =
 				getLocale() ||
 				(typeof document !== "undefined" ? document.documentElement.lang : "") ||
 				"";
+			const activeProvider = voiceCfg?.ttsProvider ?? "browser";
 			if (
 				shouldUsePulipForBrowserTts({
-					provider: "browser",
+					provider: activeProvider,
 					locale: activeLocale,
 					text: clean,
 					voice: voiceCfg?.voice,
@@ -1806,34 +1810,146 @@ export function createSentenceTtsPipeline(
 					browserGeneration === deps.getBrowserTurnGeneration();
 				const epoch = speechEpoch;
 				const endBrowserSpeech = beginBrowserSpeech();
+				const speechLocale = activeLocale || "ko-KR";
+				const localWords = synthesizePronunciationWordsFromText(clean);
 				let started = false;
+				let finished = false;
+				let playedInitialPlan = false;
+				let lastDurationSec = 0;
+
+				const clearSpeakingState = () => {
+					trackVrmAudio(clean, speechLocale, undefined);
+					deps.setSpeaking(false);
+					(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+				};
+
 				void speakWithPulipTts({
 					text: clean,
 					voice: voiceCfg?.voice,
 					onPlaybackStart: (playback) => {
-						if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
+						if (finished || epoch !== speechEpoch || !isCurrentBrowserTurn()) {
+							return;
+						}
 						started = true;
 						revealText();
 						deps.onPlaybackStart?.();
 						markSpeechSequenceStarted(seq);
 						options.onPlaybackStarted?.();
 						deps.setSpeaking(true);
+
+						const activeRenderer = deps.getRenderer() ?? cascadeAvatar;
+						const initialDuration = playback.duration?.();
+						if (
+							typeof initialDuration === "number" &&
+							Number.isFinite(initialDuration) &&
+							initialDuration > 0
+						) {
+							lastDurationSec = initialDuration;
+						}
+
+						if (!skipSpeechPlan && activeRenderer?.playSpeechTiming) {
+							const initialPlan =
+								localWords.length > 0
+									? buildAudioTimedSpeechPlanFromWords({
+											text: clean,
+											locale: speechLocale,
+											words: localWords,
+											durationSeconds:
+												lastDurationSec > 0 ? lastDurationSec : undefined,
+										})
+									: null;
+							if (initialPlan && isBrowserTimedPlan(initialPlan)) {
+								playedInitialPlan = true;
+								void activeRenderer.playSpeechTiming({
+									plan: initialPlan,
+									clock: playback.clock,
+								});
+							}
+							if (browserSource()) {
+								const cfg = deps.getVoiceConfig();
+								void createAudioTimedBrowserSpeechPlan(
+									{
+										text: clean,
+										locale: speechLocale,
+										durationSeconds:
+											lastDurationSec > 0 ? lastDurationSec : undefined,
+									},
+									{
+										getConfig: () => ({
+											gatewayUrl: cfg?.gatewayUrl,
+											locale: speechLocale,
+										}),
+										getNaiaKey: async () => cfg?.naiaKey,
+									},
+								)
+									.then((refinedPlan) => {
+										if (
+											finished ||
+											epoch !== speechEpoch ||
+											!isCurrentBrowserTurn() ||
+											!refinedPlan ||
+											!isBrowserTimedPlan(refinedPlan)
+										) {
+											return;
+										}
+										const rendererNow = deps.getRenderer() ?? cascadeAvatar;
+										if (playedInitialPlan) {
+											rendererNow?.updateSpeechPlan?.(refinedPlan);
+										} else if (rendererNow?.playSpeechTiming) {
+											playedInitialPlan = true;
+											void rendererNow.playSpeechTiming({
+												plan: refinedPlan,
+												clock: playback.clock,
+											});
+										}
+									})
+									.catch(() => {});
+							}
+						}
+
 						trackVrmAudio(
 							clean,
-							activeLocale || "ko-KR",
+							speechLocale,
 							skipSpeechPlan ? undefined : playback,
 						);
-						(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(true);
+						activeRenderer?.setSpeakingVisual(true);
+					},
+					onDurationChange: (nextDuration) => {
+						if (
+							finished ||
+							epoch !== speechEpoch ||
+							!isCurrentBrowserTurn() ||
+							skipSpeechPlan
+						) {
+							return;
+						}
+						if (!Number.isFinite(nextDuration) || nextDuration <= 0) return;
+						lastDurationSec = nextDuration;
+						if (localWords.length === 0) return;
+						const updatedPlan = buildAudioTimedSpeechPlanFromWords({
+							text: clean,
+							locale: speechLocale,
+							words: localWords,
+							durationSeconds: nextDuration,
+						});
+						if (updatedPlan && isBrowserTimedPlan(updatedPlan)) {
+							(deps.getRenderer() ?? cascadeAvatar)?.updateSpeechPlan?.(
+								updatedPlan,
+							);
+						}
 					},
 				})
 					.then((result) => {
+						finished = true;
 						endBrowserSpeech();
-						if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
+						if (epoch !== speechEpoch || !isCurrentBrowserTurn()) {
+							trackVrmAudio(clean, speechLocale, undefined);
+							return;
+						}
 						if (result.cancelled) {
 							activeRequests.delete(reqId);
 							settleSentence("cancelled");
-							deps.setSpeaking(false);
-							(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+							clearSpeakingState();
 							return;
 						}
 						if (!result.played && !started) {
@@ -1847,16 +1963,17 @@ export function createSentenceTtsPipeline(
 						}
 						activeRequests.delete(reqId);
 						settleSentence("played");
-						deps.setSpeaking(false);
-						(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+						clearSpeakingState();
 					})
 					.catch((err) => {
+						finished = true;
 						endBrowserSpeech();
 						if (
 							epoch !== speechEpoch ||
 							!isCurrentBrowserTurn() ||
 							!activeRequests.has(reqId)
 						) {
+							trackVrmAudio(clean, speechLocale, undefined);
 							return;
 						}
 						Logger.warn(
@@ -1876,8 +1993,7 @@ export function createSentenceTtsPipeline(
 						revealText();
 						settleSentence("failed");
 						markSpeechSequenceStarted(seq);
-						deps.setSpeaking(false);
-						(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(false);
+						clearSpeakingState();
 					});
 				return;
 			}
@@ -1897,9 +2013,20 @@ export function createSentenceTtsPipeline(
 				return;
 			}
 			const epoch = speechEpoch;
+			const activeLocale =
+				getLocale() ||
+				(typeof document !== "undefined" ? document.documentElement.lang : "") ||
+				"";
+			const willUsePulip =
+				shouldUsePulipForBrowserTts({
+					provider: voiceCfg?.ttsProvider ?? "browser",
+					locale: activeLocale,
+					text: clean,
+					voice: voiceCfg?.voice,
+				}) && isPulipRuntimeSupported();
 			const planned = Boolean(
 				!skipSpeechPlan &&
-					browserSource() &&
+					(willUsePulip || browserSource()) &&
 					(deps.getRenderer() ?? cascadeAvatar)?.playSpeechTiming,
 			);
 			const hold = options.beforePlayback

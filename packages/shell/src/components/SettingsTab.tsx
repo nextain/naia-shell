@@ -359,6 +359,7 @@ import {
 	listTtsProviderMetas,
 } from "../lib/tts/registry";
 import {
+	DEFAULT_PULIP_VOICE,
 	type PulipStatus,
 	getPulipStatus,
 	isPulipRuntimeSupported,
@@ -973,7 +974,7 @@ export function getWebSettingsTtsProviderOptions(params: {
 	bridgePaired: boolean;
 	currentProvider?: TtsProviderId;
 }): TtsProviderId[] {
-	const options: TtsProviderId[] = ["nextain", "browser"];
+	const options: TtsProviderId[] = ["pulip", "browser", "nextain"];
 	if (params.bridgePaired || params.currentProvider === "naia-local-bridge") {
 		options.push("naia-local-bridge");
 	}
@@ -987,19 +988,33 @@ export function resolveSettingsTabTtsProvider(params: {
 	fallback?: TtsProviderId;
 }): TtsProviderId {
 	if (params.kioskDemo) {
-		return params.configured === "browser" ? "browser" : "nextain";
+		if (params.configured === "pulip" || params.configured === "browser") {
+			return params.configured;
+		}
+		return "nextain";
 	}
 	if (params.webAgentCore) {
 		if (
+			params.configured === "pulip" ||
+			params.configured === "browser" ||
 			params.configured === "nextain" ||
-			params.configured === "naia-local-bridge" ||
-			params.configured === "browser"
+			params.configured === "naia-local-bridge"
 		) {
 			return params.configured;
 		}
-		return "browser";
+		return "pulip";
 	}
 	return params.configured ?? params.fallback ?? "edge";
+}
+
+function isPulipVoiceSelector(voice: string | undefined): boolean {
+	const normalized = voice?.trim().toLowerCase() ?? "";
+	return (
+		normalized === "pulip" ||
+		normalized === "seori" ||
+		normalized === "baram" ||
+		Boolean(parseCustomBrowserVoiceId(voice))
+	);
 }
 
 type PersonaSaveOverrides = {
@@ -1263,16 +1278,29 @@ export function SettingsTab() {
 	const [backgroundImage] = useState(
 		normalizeLocalPath(existing?.backgroundImage ?? ""),
 	);
+	const initialResolvedTtsProvider = resolveSettingsTabTtsProvider({
+		configured: existing?.ttsProvider,
+		webAgentCore: usesWebAgentCore(),
+		kioskDemo: isKioskDemo(),
+		fallback: effectiveTtsProvider((existing ?? {}) as AppConfig),
+	});
 	const defaultVoiceForProvider = getDefaultTtsVoiceForAvatar(
-		existing?.ttsProvider ?? (usesWebAgentCore() ? "browser" : "edge"),
+		existing?.ttsProvider ?? (usesWebAgentCore() ? "pulip" : "edge"),
 		existing?.vrmModel,
 	);
 	const [ttsVoice, setTtsVoice] = useState(
 		isKioskDemo()
-			? existing?.ttsProvider === "browser"
-				? (existing?.ttsVoice ?? "")
-				: KIOSK_DEMO_TTS_VOICE
-			: existing?.ttsVoice ?? (usesWebAgentCore() ? "" : defaultVoiceForProvider),
+			? existing?.ttsProvider === "pulip"
+				? (existing?.ttsVoice || DEFAULT_PULIP_VOICE)
+				: existing?.ttsProvider === "browser"
+					? (existing?.ttsVoice ?? "")
+					: KIOSK_DEMO_TTS_VOICE
+			: existing?.ttsVoice ??
+				(initialResolvedTtsProvider === "pulip"
+					? DEFAULT_PULIP_VOICE
+					: usesWebAgentCore()
+						? ""
+						: defaultVoiceForProvider),
 	);
 	// 웹판 Naia Cloud 기본 목소리: 키오스크는 지나, 일반 웹판은 드래곤 HD 첫 목소리(온보딩과 같음).
 	const webCloudVoice = isKioskDemo()
@@ -1466,14 +1494,16 @@ export function SettingsTab() {
 				setBackgroundVideoFilename(cfg.backgroundVideo);
 			}
 			if (cfg && usesWebAgentCore() && !isKioskDemo()) {
-				setTtsProvider(
-					resolveSettingsTabTtsProvider({
-						configured: cfg.ttsProvider,
-						webAgentCore: true,
-						kioskDemo: false,
-					}),
+				const nextProv = resolveSettingsTabTtsProvider({
+					configured: cfg.ttsProvider,
+					webAgentCore: true,
+					kioskDemo: false,
+				});
+				setTtsProvider(nextProv);
+				setTtsVoice(
+					cfg.ttsVoice ??
+						(nextProv === "pulip" ? DEFAULT_PULIP_VOICE : ""),
 				);
-				setTtsVoice(cfg.ttsVoice ?? "");
 			}
 		};
 		window.addEventListener("naia-config-changed", syncAvatarFromConfig);
@@ -5422,14 +5452,14 @@ export function SettingsTab() {
 				saved.defaultSpeakerIndex,
 			);
 			disableBridgeVoiceForBrowserSelection();
-			setTtsProvider("browser");
+			setTtsProvider("pulip");
 			setTtsVoice(selector);
 			const voiceMark = markUserSelectedVoiceDelta(
 				loadConfig()?.uiPreferences ?? existing?.uiPreferences,
 				"ttsVoice",
 			);
 			persistConfig({
-				ttsProvider: "browser",
+				ttsProvider: "pulip",
 				ttsVoice: selector,
 				...(voiceMark ? { uiPreferences: voiceMark } : {}),
 			});
@@ -5457,7 +5487,7 @@ export function SettingsTab() {
 			await refreshCustomBrowserVoices();
 			const parsed = parseCustomBrowserVoiceId(ttsVoice);
 			if (parsed?.modelId === modelId) {
-				persistTtsVoice("pulip");
+				persistTtsVoice(DEFAULT_PULIP_VOICE);
 			}
 			setCustomVoiceNotice(t("settings.customVoiceDeleted"));
 		} catch (err) {
@@ -5503,7 +5533,7 @@ export function SettingsTab() {
 			await ensureLocalVoiceReady();
 			return;
 		}
-		if (next === "browser") {
+		if (next === "pulip" || next === "browser") {
 			disableBridgeVoiceForBrowserSelection();
 		}
 		setTtsProvider(next);
@@ -5516,6 +5546,16 @@ export function SettingsTab() {
 			ttsProvider: next,
 			...(voiceMark ? { uiPreferences: voiceMark } : {}),
 		};
+		if (next === "pulip") {
+			const nextVoice = isPulipVoiceSelector(ttsVoice)
+				? ttsVoice
+				: DEFAULT_PULIP_VOICE;
+			setTtsVoice(nextVoice);
+			updates.ttsVoice = nextVoice;
+		} else if (next === "browser" && isPulipVoiceSelector(ttsVoice)) {
+			setTtsVoice("");
+			updates.ttsVoice = "";
+		}
 		persistConfig(updates);
 	}
 	function getPreviewText(_voice?: string): string {
@@ -5549,10 +5589,15 @@ export function SettingsTab() {
 		window.speechSynthesis.speak(utter);
 	}
 
-	function speakBrowserPreview(previewText: string, voiceId?: string): void {
+	function speakBrowserPreview(
+		previewText: string,
+		voiceId?: string,
+		providerOverride?: TtsProviderId,
+	): void {
+		const activeProvider = providerOverride ?? ttsProvider;
 		if (
 			shouldUsePulipForBrowserTts({
-				provider: "browser",
+				provider: activeProvider,
 				locale: getLocale(),
 				text: previewText,
 				voice: voiceId,
@@ -5633,8 +5678,8 @@ export function SettingsTab() {
 						: ttsVoice;
 			}
 
-			if (synthProvider === "browser") {
-				speakBrowserPreview(getPreviewText(synthVoice), synthVoice);
+			if (synthProvider === "pulip" || synthProvider === "browser") {
+				speakBrowserPreview(getPreviewText(synthVoice), synthVoice, synthProvider);
 				return;
 			}
 
@@ -5671,8 +5716,12 @@ export function SettingsTab() {
 						effectiveNaiaKey || undefined,
 						{ ignoreBridge: true },
 					);
-					if (fallbackProvider === "browser") {
-						speakBrowserPreview(getPreviewText(synthVoice), synthVoice);
+					if (fallbackProvider === "pulip" || fallbackProvider === "browser") {
+						speakBrowserPreview(
+							getPreviewText(synthVoice),
+							synthVoice,
+							fallbackProvider,
+						);
 						return;
 					}
 					if (
@@ -5702,7 +5751,7 @@ export function SettingsTab() {
 					"speechSynthesis" in window &&
 					typeof SpeechSynthesisUtterance !== "undefined"
 				) {
-					speakBrowserPreview(getPreviewText(synthVoice), synthVoice);
+					speakBrowserPreview(getPreviewText(synthVoice), synthVoice, "browser");
 					return;
 				}
 				throw synthErr;
@@ -6417,6 +6466,9 @@ export function SettingsTab() {
 					: t("settings.slot.notSet");
 			case "tts":
 				if (usesWebAgentCore()) {
+					if (ttsProvider === "pulip") {
+						return t("settings.pulipTtsProviderName");
+					}
 					if (ttsProvider === "browser") {
 						return t("webSpeech.synthesisProvider");
 					}
@@ -6928,8 +6980,10 @@ export function SettingsTab() {
 																		? "naia-local-bridge"
 																		: rawVal === "browser"
 																			? "browser"
-																			: "nextain";
-																if (next === "browser") {
+																			: rawVal === "nextain"
+																				? "nextain"
+																				: "pulip";
+																if (next === "pulip" || next === "browser") {
 																	disableBridgeVoiceForBrowserSelection();
 																}
 																setTtsProvider(next);
@@ -6938,9 +6992,13 @@ export function SettingsTab() {
 																		? webCloudVoice
 																		: next === "naia-local-bridge"
 																			? "default"
-																			: parseCustomBrowserVoiceId(ttsVoice)
-																				? ttsVoice
-																				: "";
+																			: next === "pulip"
+																				? isPulipVoiceSelector(ttsVoice)
+																					? ttsVoice
+																					: DEFAULT_PULIP_VOICE
+																				: isPulipVoiceSelector(ttsVoice)
+																					? ""
+																					: ttsVoice;
 																setTtsVoice(nextVoice);
 																const voiceMark = markUserSelectedVoiceDelta(
 																	loadConfig()?.uiPreferences ?? existing?.uiPreferences,
@@ -6953,10 +7011,13 @@ export function SettingsTab() {
 																});
 															}}
 														>
-															<option value="nextain">Naia Cloud TTS</option>
+															<option value="pulip">
+																{t("settings.pulipTtsProviderName")}
+															</option>
 															<option value="browser">
 																{t("webSpeech.synthesisProvider")}
 															</option>
+															<option value="nextain">Naia Cloud TTS</option>
 															{getWebSettingsTtsProviderOptions({
 																bridgePaired,
 																currentProvider: ttsProvider,
@@ -10462,8 +10523,10 @@ export function SettingsTab() {
 												? "naia-local-bridge"
 												: rawVal === "browser"
 													? "browser"
-													: "nextain";
-										if (next === "browser") {
+													: rawVal === "nextain"
+														? "nextain"
+														: "pulip";
+										if (next === "pulip" || next === "browser") {
 											disableBridgeVoiceForBrowserSelection();
 										}
 										setTtsProvider(next);
@@ -10472,17 +10535,24 @@ export function SettingsTab() {
 												? webCloudVoice
 												: next === "naia-local-bridge"
 													? "default"
-													: parseCustomBrowserVoiceId(ttsVoice)
-														? ttsVoice
-														: "";
+													: next === "pulip"
+														? isPulipVoiceSelector(ttsVoice)
+															? ttsVoice
+															: DEFAULT_PULIP_VOICE
+														: isPulipVoiceSelector(ttsVoice)
+															? ""
+															: ttsVoice;
 										setTtsVoice(nextVoice);
 										persistConfig({ ttsProvider: next, ttsVoice: nextVoice });
 									}}
 								>
-									<option value="nextain">Naia Cloud TTS</option>
+									<option value="pulip">
+										{t("settings.pulipTtsProviderName")}
+									</option>
 									<option value="browser">
 										{t("webSpeech.synthesisProvider")}
 									</option>
+									<option value="nextain">Naia Cloud TTS</option>
 									{getWebSettingsTtsProviderOptions({
 										bridgePaired,
 										currentProvider: ttsProvider,
@@ -10515,7 +10585,7 @@ export function SettingsTab() {
 										await selectProfileTtsProvider(next);
 										return;
 									}
-									if (next === "browser") {
+									if (next === "pulip" || next === "browser") {
 										disableBridgeVoiceForBrowserSelection();
 									}
 									setTtsProvider(next);
@@ -10528,7 +10598,17 @@ export function SettingsTab() {
 									const meta = listTtsProviderMetas().find(
 										(p) => p.id === next,
 									);
-									if (meta?.voices?.[0]) {
+									if (next === "pulip") {
+										persistTtsVoice(
+											isPulipVoiceSelector(ttsVoice)
+												? ttsVoice
+												: DEFAULT_PULIP_VOICE,
+										);
+									} else if (next === "browser") {
+										if (isPulipVoiceSelector(ttsVoice)) {
+											persistTtsVoice("");
+										}
+									} else if (meta?.voices?.[0]) {
 										persistTtsVoice(meta.voices[0].id);
 									} else if (next === "edge") {
 										// Edge voice will be selected from gateway/hardcoded list
@@ -10576,7 +10656,7 @@ export function SettingsTab() {
 										kioskDemo: isKioskDemo(),
 									})
 								: ttsProvider;
-							if (activeTtsProvider !== "browser") return null;
+							if (activeTtsProvider !== "pulip") return null;
 							const pulipPercent = Math.max(
 								0,
 								Math.min(100, Math.round(pulipStatus.progress * 100)),
@@ -10835,8 +10915,21 @@ export function SettingsTab() {
 																							model.id,
 																							safeSpeakerIdx,
 																						);
-																					setTtsProvider("browser");
-																					persistTtsVoice(nextVoiceId);
+																					setTtsProvider("pulip");
+																					setTtsVoice(nextVoiceId);
+																					const voiceMark =
+																						markUserSelectedVoiceDelta(
+																							loadConfig()?.uiPreferences ??
+																								existing?.uiPreferences,
+																							"ttsVoice",
+																						);
+																					persistConfig({
+																						ttsProvider: "pulip",
+																						ttsVoice: nextVoiceId,
+																						...(voiceMark
+																							? { uiPreferences: voiceMark }
+																							: {}),
+																					});
 																				}}
 																			>
 																				{isSelected
@@ -11102,21 +11195,19 @@ export function SettingsTab() {
 									kioskDemo: isKioskDemo(),
 								})
 							: ttsProvider;
-						if (activeBrowserTtsProvider === "browser") {
+						if (activeBrowserTtsProvider === "pulip") {
 							const synthSupported =
 								typeof window !== "undefined" && "speechSynthesis" in window;
-							const canSpeakBrowser =
-								synthSupported || isPulipRuntimeSupported();
-							// R25-v: 현재 언어 목소리를 맨 앞 묶음에, 나머지는 언어별 묶음에 둔다.
-							const browserVoiceGroups = groupTtsVoicesForLocale(
-								browserVoicesToTtsVoiceMetas(browserSpeechVoices),
-								locale,
-							);
+							const canSpeakPulip =
+								isPulipRuntimeSupported() || synthSupported;
 							const storageLabel =
 								customVoiceStorageKind === "bridge"
 									? t("settings.customVoiceStorageBridge")
 									: t("settings.customVoiceStorageOpfs");
 							const parsedCurrentCustom = parseCustomBrowserVoiceId(ttsVoice);
+							const selectedPulipVoice = isPulipVoiceSelector(ttsVoice)
+								? ttsVoice
+								: DEFAULT_PULIP_VOICE;
 							return (
 								<div className="settings-field">
 									<label htmlFor="tts-voice-select">
@@ -11126,26 +11217,23 @@ export function SettingsTab() {
 										<select
 											id="tts-voice-select"
 											data-testid="browser-tts-voice"
-											value={ttsVoice}
-											disabled={!canSpeakBrowser}
+											value={selectedPulipVoice}
+											disabled={!canSpeakPulip}
 											onChange={(e) => {
 												const nextVoice = e.target.value;
-												if (parseCustomBrowserVoiceId(nextVoice)) {
-													disableBridgeVoiceForBrowserSelection();
-												}
+												disableBridgeVoiceForBrowserSelection();
 												persistTtsVoice(nextVoice);
 											}}
 										>
-											<option value="">{t("webSpeech.defaultVoice")}</option>
 											<optgroup label={t("settings.pulipVoiceGroupBuiltin")}>
-												<option value="pulip">
-													{t("settings.pulipVoicePulip")}
+												<option value="baram">
+													{t("settings.pulipVoiceBaram")}
 												</option>
 												<option value="seori">
 													{t("settings.pulipVoiceSeori")}
 												</option>
-												<option value="baram">
-													{t("settings.pulipVoiceBaram")}
+												<option value="pulip">
+													{t("settings.pulipVoicePulip")}
 												</option>
 											</optgroup>
 											{customBrowserVoices.length > 0 && (
@@ -11171,6 +11259,50 @@ export function SettingsTab() {
 													})}
 												</optgroup>
 											)}
+										</select>
+										<button
+											type="button"
+											className="voice-preview-btn"
+											data-testid="browser-tts-preview-btn"
+											data-track-id="web.settings-tab.pulip-tts-preview"
+											onClick={handleVoicePreview}
+											disabled={isPreviewing || !canSpeakPulip}
+										>
+											{isPreviewing
+												? t("settings.voicePreviewing")
+												: t("settings.voicePreview")}
+										</button>
+									</div>
+								</div>
+							);
+						}
+						if (activeBrowserTtsProvider === "browser") {
+							const synthSupported =
+								typeof window !== "undefined" && "speechSynthesis" in window;
+							// R25-v: 현재 언어 목소리를 맨 앞 묶음에, 나머지는 언어별 묶음에 둔다.
+							const browserVoiceGroups = groupTtsVoicesForLocale(
+								browserVoicesToTtsVoiceMetas(browserSpeechVoices),
+								locale,
+							);
+							const selectedOsVoice = isPulipVoiceSelector(ttsVoice)
+								? ""
+								: ttsVoice;
+							return (
+								<div className="settings-field">
+									<label htmlFor="tts-voice-select">
+										{t("settings.ttsVoice")}
+									</label>
+									<div className="voice-picker">
+										<select
+											id="tts-voice-select"
+											data-testid="browser-tts-voice"
+											value={selectedOsVoice}
+											disabled={!synthSupported}
+											onChange={(e) => {
+												persistTtsVoice(e.target.value);
+											}}
+										>
+											<option value="">{t("webSpeech.defaultVoice")}</option>
 											{browserVoiceGroups.map((group) => (
 												<optgroup
 													key={group.language || "other"}
@@ -11190,8 +11322,9 @@ export function SettingsTab() {
 											type="button"
 											className="voice-preview-btn"
 											data-testid="browser-tts-preview-btn"
+											data-track-id="web.settings-tab.browser-tts-preview"
 											onClick={handleVoicePreview}
-											disabled={isPreviewing || !canSpeakBrowser}
+											disabled={isPreviewing || !synthSupported}
 										>
 											{isPreviewing
 												? t("settings.voicePreviewing")

@@ -6931,8 +6931,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"profile-tts-provider",
 		) as HTMLSelectElement;
 		expect(Array.from(profileTtsSelect.options).map((o) => o.value)).toEqual([
-			"nextain",
+			"pulip",
 			"browser",
+			"nextain",
 		]);
 		expect(profileTtsSelect.value).toBe("nextain");
 
@@ -7026,8 +7027,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"profile-tts-provider",
 		) as HTMLSelectElement;
 		expect(Array.from(profileTtsSelect.options).map((o) => o.value)).toEqual([
-			"nextain",
+			"pulip",
 			"browser",
+			"nextain",
 		]);
 		expect(profileTtsSelect.value).toBe("nextain");
 
@@ -7046,8 +7048,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"tts-provider-select",
 		) as HTMLSelectElement;
 		expect(Array.from(voiceTtsSelect.options).map((o) => o.value)).toEqual([
-			"nextain",
+			"pulip",
 			"browser",
+			"nextain",
 		]);
 		expect(voiceTtsSelect.value).toBe("nextain");
 		const nextainVoiceSelect = document.getElementById(
@@ -8121,14 +8124,14 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 		resetPulipSessionForTest();
 	});
 
-	it("renders PulipTTS attribution, size hint, and live status when ttsProvider is browser and hides it for non-browser providers", async () => {
+	it("renders PulipTTS attribution, size hint, and live status when ttsProvider is pulip and hides it for browser/non-pulip providers", async () => {
 		await setLocale("ko");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
 				locale: "ko",
 				ttsEnabled: true,
-				ttsProvider: "browser",
+				ttsProvider: "pulip",
 			}),
 		);
 
@@ -8240,13 +8243,14 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 			),
 		);
 
-		// Switching to a non-browser provider (edge / nextain) hides PulipTTS clutter
+		// Switching to OS browser provider hides PulipTTS attribution & custom voice card
 		const providerSelect = screen.getByTestId(
 			"gateway-tts-provider",
 		) as HTMLSelectElement;
-		fireEvent.change(providerSelect, { target: { value: "edge" } });
+		fireEvent.change(providerSelect, { target: { value: "browser" } });
 		await waitFor(() => {
 			expect(screen.queryByTestId("pulip-tts-attribution")).toBeNull();
+			expect(screen.queryByTestId("custom-browser-voice-section")).toBeNull();
 		});
 	});
 
@@ -8376,8 +8380,8 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 				JSON.stringify({
 					locale: "ko",
 					ttsEnabled: true,
-					ttsProvider: "browser",
-					ttsVoice: "pulip",
+					ttsProvider: "pulip",
+					ttsVoice: "baram",
 				}),
 			);
 
@@ -8388,6 +8392,16 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 				screen.getByTestId("custom-browser-voice-section"),
 			);
 			expect(section).toBeTruthy();
+
+			// Built-in PulipTTS voices list baram (default) first, then seori, then pulip
+			const voiceSelect = screen.getByTestId(
+				"browser-tts-voice",
+			) as HTMLSelectElement;
+			const builtinOptions = Array.from(voiceSelect.options).map(
+				(o) => o.value,
+			);
+			expect(builtinOptions.slice(0, 3)).toEqual(["baram", "seori", "pulip"]);
+			expect(voiceSelect.value).toBe("baram");
 
 			const input = screen.getByTestId(
 				"custom-browser-voice-input",
@@ -8444,7 +8458,7 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 				).toHaveTextContent("유효한 PulipTTS 호환 ONNX 모델이 아닙니다.");
 			});
 
-			// 4. Delete uploaded model -> reverts voice selection back to built-in "pulip"
+			// 4. Delete uploaded model -> reverts voice selection back to built-in default "baram"
 			fireEvent.click(
 				screen.getByTestId(
 					"custom-browser-voice-delete-alpha-emotion-v1-int8",
@@ -8457,7 +8471,7 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 					),
 				).toBeNull();
 			});
-			expect(screen.getByTestId("browser-tts-voice")).toHaveValue("pulip");
+			expect(screen.getByTestId("browser-tts-voice")).toHaveValue("baram");
 		} finally {
 			setWebFsForTests(null);
 			Object.defineProperty(navigator, "storage", {

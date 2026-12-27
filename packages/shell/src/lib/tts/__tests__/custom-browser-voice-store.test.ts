@@ -449,7 +449,7 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 			voice: 1,
 		});
 
-		// 4. Missing custom model falls back gracefully to built-in PulipTTS (voice 0)
+		// 4. Missing custom model falls back gracefully to built-in PulipTTS default (baram = voice 2)
 		const res4 = await engine.speak({
 			text: "삭제된 커스텀 음성 폴백",
 			voice: "custom:deleted-model:3",
@@ -458,7 +458,7 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 		expect(posted[3]).toMatchObject({
 			type: "speak",
 			modelKey: "builtin",
-			voice: 0,
+			voice: 2,
 		});
 
 		// 5. Failing custom model falls back to built-in PulipTTS without latching permanent failure
@@ -474,7 +474,7 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 			.find((m) => m.type === "speak");
 		expect(lastSpeak).toMatchObject({
 			modelKey: "builtin",
-			voice: 0,
+			voice: 2,
 		});
 	});
 

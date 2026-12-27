@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
 import { resolveWebPublicAssetUrl } from "../../web-runtime/web-assets";
 import {
+	DEFAULT_PULIP_VOICE,
 	PULIP_SAMPLE_RATE,
 	PulipFallbackError,
 	type PulipStatus,
@@ -16,6 +17,7 @@ import {
 	type PulipWorkerLike,
 	decompressGzipModelBytes,
 	getPulipStatus,
+	measureScheduledPcmSpeechLevel,
 	resetPulipSessionForTest,
 	resolvePulipVoiceId,
 	resolvePulipWorkerUrl,
@@ -151,7 +153,7 @@ function makePipelineDeps(
 	let req = 0;
 	const queue = createMockQueue();
 	return {
-		getVoiceConfig: () => ({ ttsProvider: "browser" }),
+		getVoiceConfig: () => ({ ttsProvider: "pulip" }),
 		getRenderer: () => ({
 			hasAuthoredClip: () => false,
 			playAuthoredClip: vi.fn().mockResolvedValue(undefined),
@@ -185,36 +187,70 @@ describe("PulipTTS Korean browser-default engine", () => {
 		await setLocale("ko");
 	});
 
-	it("routes Korean browser TTS to PulipTTS and excludes non-Korean & non-browser providers", () => {
+	it("routes pulip provider for Korean/Hangul/custom voices, keeps OS browser provider separate, and excludes non-client providers", () => {
 		expect(
 			shouldUsePulipForBrowserTts({
-				provider: "browser",
+				provider: "pulip",
 				locale: "ko",
 				text: "안녕하세요",
 			}),
 		).toBe(true);
 		expect(
 			shouldUsePulipForBrowserTts({
-				provider: "browser",
+				provider: "pulip",
 				locale: "ko-KR",
 				text: "반가워요",
 			}),
 		).toBe(true);
-		// Non-Korean locales must never trigger PulipTTS
+		// Hangul text under pulip provider even when UI locale is en
 		expect(
 			shouldUsePulipForBrowserTts({
-				provider: "browser",
+				provider: "pulip",
+				locale: "en",
+				text: "안녕하세요",
+			}),
+		).toBe(true);
+		// Non-Korean text without a custom model falls back cleanly to speechSynthesis
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "pulip",
 				locale: "en",
 				text: "Hello world",
 			}),
 		).toBe(false);
 		expect(
 			shouldUsePulipForBrowserTts({
-				provider: "browser",
+				provider: "pulip",
 				locale: "ja",
 				text: "こんにちは",
 			}),
 		).toBe(false);
+		// OS "browser" provider with default/OS voice must NOT hijack into PulipTTS
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "ko",
+				text: "안녕하세요",
+				voice: "",
+			}),
+		).toBe(false);
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "ko",
+				text: "안녕하세요",
+				voice: "Google 한국의",
+			}),
+		).toBe(false);
+		// Legacy explicit PulipTTS or custom voice under "browser" still routes to PulipTTS
+		expect(
+			shouldUsePulipForBrowserTts({
+				provider: "browser",
+				locale: "ko",
+				text: "안녕하세요",
+				voice: "baram",
+			}),
+		).toBe(true);
 		// Cloud / bridge / local-voice / edge / vllm must never trigger PulipTTS
 		for (const provider of [
 			"nextain",
@@ -233,12 +269,80 @@ describe("PulipTTS Korean browser-default engine", () => {
 		}
 	});
 
-	it("resolves PulipTTS voice ids (pulip=0, seori=1, baram=2, default=pulip)", () => {
-		expect(resolvePulipVoiceId(undefined)).toBe(0);
+	it("resolves PulipTTS voice ids (pulip=0, seori=1, baram=2, default=baram)", () => {
+		expect(DEFAULT_PULIP_VOICE).toBe("baram");
+		expect(resolvePulipVoiceId(undefined)).toBe(2);
+		expect(resolvePulipVoiceId("")).toBe(2);
 		expect(resolvePulipVoiceId("pulip")).toBe(0);
+		expect(resolvePulipVoiceId("0")).toBe(0);
+		expect(resolvePulipVoiceId(0)).toBe(0);
 		expect(resolvePulipVoiceId("seori")).toBe(1);
+		expect(resolvePulipVoiceId("1")).toBe(1);
 		expect(resolvePulipVoiceId("baram")).toBe(2);
-		expect(resolvePulipVoiceId("unknown-voice")).toBe(0);
+		expect(resolvePulipVoiceId("2")).toBe(2);
+		expect(resolvePulipVoiceId("unknown-voice")).toBe(2);
+	});
+
+	it("measures centered PCM RMS level accurately and emits duration/readSpeechLevel/onDurationChange", async () => {
+		const silent = new Float32Array(2400);
+		const loud = new Float32Array(2400).fill(0.25);
+		const chunks = [
+			{ startAt: 0, duration: 0.1, pcm: silent, sampleRate: PULIP_SAMPLE_RATE },
+			{ startAt: 0.1, duration: 0.1, pcm: loud, sampleRate: PULIP_SAMPLE_RATE },
+		];
+		expect(measureScheduledPcmSpeechLevel(chunks, -0.05)).toBe(0);
+		expect(measureScheduledPcmSpeechLevel(chunks, 0.05)).toBe(0);
+		expect(measureScheduledPcmSpeechLevel(chunks, 0.15)).toBeGreaterThan(0.5);
+		expect(measureScheduledPcmSpeechLevel(chunks, 0.25)).toBe(0);
+
+		const mockAudio = createMockAudioContext();
+		const { worker, posted } = createMockWorker();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => mockAudio.ctx,
+		});
+
+		const onStart = vi.fn();
+		const onDurationChange = vi.fn();
+		const speakPromise = engine.speak({
+			text: "첫 번째 문장입니다. 두 번째 문장입니다.",
+			onPlaybackStart: onStart,
+			onDurationChange,
+		});
+
+		const req = posted[0] as { id: number; voice: number };
+		expect(req.voice).toBe(2); // default baram
+
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 0,
+			last: false,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array(PULIP_SAMPLE_RATE).fill(0.2),
+		});
+
+		expect(onStart).toHaveBeenCalledTimes(1);
+		const playback = onStart.mock.calls[0]![0];
+		expect(playback.duration?.()).toBeCloseTo(1.0, 2);
+		mockAudio.ctx.currentTime = 0.5;
+		expect(playback.readSpeechLevel?.()).toBeGreaterThan(0.3);
+
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 1,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array(PULIP_SAMPLE_RATE / 2).fill(0.2),
+		});
+
+		expect(onDurationChange).toHaveBeenCalledTimes(1);
+		expect(onDurationChange.mock.calls[0]![0]).toBeCloseTo(1.5, 2);
+		expect(playback.duration?.()).toBeCloseTo(1.5, 2);
+
+		for (const src of mockAudio.sources) src.onended?.();
+		await expect(speakPromise).resolves.toEqual({ played: true });
 	});
 
 	it("throws typed PulipFallbackError when gzip bytes arrive without DecompressionStream", async () => {
@@ -906,6 +1010,7 @@ describe("PulipTTS Korean browser-default engine", () => {
 			"vi",
 		];
 		const requiredKeys = [
+			"settings.pulipTtsProviderName",
 			"settings.pulipTtsAttributionPrefix",
 			"settings.pulipTtsStatusDownloading",
 			"settings.pulipTtsStatusReady",

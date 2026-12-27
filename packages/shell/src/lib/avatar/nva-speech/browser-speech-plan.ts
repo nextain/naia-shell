@@ -853,6 +853,92 @@ export function estimateAudioDurationSecondsFromBase64(
 }
 
 /**
+ * Pure synchronous builder for a `quality_mode: "browser-timed"` `SpeechPlan`
+ * anchored across `durationSeconds` from precomputed pronunciation `words`.
+ */
+export function buildAudioTimedSpeechPlanFromWords(input: {
+	text: string;
+	locale: string;
+	words: SpeechPlanUnitsWord[];
+	durationSeconds?: number;
+}): SpeechPlan | null {
+	const trimmed = input.text.trim();
+	if (!trimmed || input.words.length === 0) return null;
+	const duration =
+		typeof input.durationSeconds === "number" && input.durationSeconds > 0.2
+			? input.durationSeconds
+			: defaultDurationSeconds(trimmed, input.words);
+	try {
+		const initial = buildBrowserTimedSpeechPlan({
+			text: trimmed,
+			locale: input.locale,
+			words: input.words,
+			durationSeconds: duration,
+		});
+		if (input.words.length >= 2) {
+			const boundaries = new Map<number, number>();
+			const leadHold = Math.min(0.05, duration * 0.06);
+			const tailHold = Math.min(0.08, duration * 0.08);
+			const usableSpan = Math.max(0.18, duration - leadHold - tailHold);
+			const wordWeights = input.words.map((w) =>
+				Math.max(
+					1,
+					(w.weights ?? []).reduce((s, x) => s + x, 0) || w.units.length,
+				),
+			);
+			const totalWeight =
+				wordWeights.reduce((s, x) => s + x, 0) || input.words.length;
+			let accWeight = 0;
+			for (let idx = 0; idx < input.words.length; idx += 1) {
+				const startSec = leadHold + (usableSpan * accWeight) / totalWeight;
+				boundaries.set(idx, startSec);
+				accWeight += wordWeights[idx] ?? 1;
+			}
+			const lastWord = input.words[input.words.length - 1]!;
+			const lastStart =
+				boundaries.get(input.words.length - 1) ??
+				Math.max(0.08, duration * 0.65);
+			const anchored = updateBrowserTimedSpeechPlanForWordBoundary({
+				text: trimmed,
+				locale: input.locale,
+				words: input.words,
+				charIndex: lastWord.char_start,
+				elapsedSeconds: lastStart,
+				previousBoundaries: boundaries,
+			});
+			if (anchored) return anchored;
+		}
+		return initial;
+	} catch (err) {
+		Logger.warn(LOG_NS, "Failed to build audio-timed browser speech plan", {
+			error: String(err),
+		});
+		return null;
+	}
+}
+
+/**
+ * Pure synchronous 0-RTT `browser-timed` `SpeechPlan` using deterministic local
+ * Hangul/Latin G2P decomposition (`synthesizePronunciationWordsFromText`).
+ */
+export function createLocalAudioTimedBrowserSpeechPlan(input: {
+	text: string;
+	locale?: string;
+	durationSeconds?: number;
+}): SpeechPlan | null {
+	const trimmed = input.text.trim();
+	if (!trimmed) return null;
+	const words = synthesizePronunciationWordsFromText(trimmed);
+	if (words.length === 0) return null;
+	return buildAudioTimedSpeechPlanFromWords({
+		text: trimmed,
+		locale: input.locale || "ko-KR",
+		words,
+		durationSeconds: input.durationSeconds,
+	});
+}
+
+/**
  * Build a `quality_mode: "browser-timed"` `SpeechPlan` anchored across `durationSeconds`
  * for `AudioQueue` / `CanonicalSpeechStage.playExternal(clock)`.
  * Note: `validateSpeechPlan` requires at least one word-boundary re-anchor when
@@ -883,52 +969,12 @@ export async function createAudioTimedBrowserSpeechPlan(
 					words,
 				);
 
-	try {
-		const initial = buildBrowserTimedSpeechPlan({
-			text: trimmed,
-			locale,
-			words,
-			durationSeconds: duration,
-		});
-		if (words.length >= 2) {
-			const boundaries = new Map<number, number>();
-			const leadHold = Math.min(0.05, duration * 0.06);
-			const tailHold = Math.min(0.08, duration * 0.08);
-			const usableSpan = Math.max(0.18, duration - leadHold - tailHold);
-			const wordWeights = words.map((w) =>
-				Math.max(
-					1,
-					(w.weights ?? []).reduce((s, x) => s + x, 0) || w.units.length,
-				),
-			);
-			const totalWeight =
-				wordWeights.reduce((s, x) => s + x, 0) || words.length;
-			let accWeight = 0;
-			for (let idx = 0; idx < words.length; idx += 1) {
-				const startSec = leadHold + (usableSpan * accWeight) / totalWeight;
-				boundaries.set(idx, startSec);
-				accWeight += wordWeights[idx] ?? 1;
-			}
-			const lastWord = words[words.length - 1]!;
-			const lastStart =
-				boundaries.get(words.length - 1) ?? Math.max(0.08, duration * 0.65);
-			const anchored = updateBrowserTimedSpeechPlanForWordBoundary({
-				text: trimmed,
-				locale,
-				words,
-				charIndex: lastWord.char_start,
-				elapsedSeconds: lastStart,
-				previousBoundaries: boundaries,
-			});
-			if (anchored) return anchored;
-		}
-		return initial;
-	} catch (err) {
-		Logger.warn(LOG_NS, "Failed to build audio-timed browser speech plan", {
-			error: String(err),
-		});
-		return null;
-	}
+	return buildAudioTimedSpeechPlanFromWords({
+		text: trimmed,
+		locale,
+		words,
+		durationSeconds: duration,
+	});
 }
 
 /**

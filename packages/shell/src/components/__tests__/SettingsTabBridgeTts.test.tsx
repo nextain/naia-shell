@@ -13,17 +13,20 @@ describe("B-FIX-1 SettingsTab TTS dropdown naia-local-bridge exposure & web/MAS 
 	it("exposes naia-local-bridge option when bridge is paired and hides it when unpaired & unselected", () => {
 		const unpairedOptions = getWebSettingsTtsProviderOptions({
 			bridgePaired: false,
-			currentProvider: "browser",
+			currentProvider: "pulip",
 		});
-		expect(unpairedOptions).toEqual(["nextain", "browser"]);
+		expect(unpairedOptions).toEqual(["pulip", "browser", "nextain"]);
 
 		const pairedOptions = getWebSettingsTtsProviderOptions({
 			bridgePaired: true,
-			currentProvider: "browser",
+			currentProvider: "pulip",
 		});
-		expect(pairedOptions).toContain("naia-local-bridge");
-		expect(pairedOptions).toContain("nextain");
-		expect(pairedOptions).toContain("browser");
+		expect(pairedOptions).toEqual([
+			"pulip",
+			"browser",
+			"nextain",
+			"naia-local-bridge",
+		]);
 	});
 
 	it("preserves naia-local-bridge in web and MAS modes instead of resetting to edge or browser", () => {
@@ -38,6 +41,22 @@ describe("B-FIX-1 SettingsTab TTS dropdown naia-local-bridge exposure & web/MAS 
 		expect(
 			resolveSettingsTabTtsProvider({
 				configured: "edge",
+				webAgentCore: true,
+				kioskDemo: false,
+			}),
+		).toBe("pulip");
+
+		expect(
+			resolveSettingsTabTtsProvider({
+				configured: "pulip",
+				webAgentCore: true,
+				kioskDemo: false,
+			}),
+		).toBe("pulip");
+
+		expect(
+			resolveSettingsTabTtsProvider({
+				configured: "browser",
 				webAgentCore: true,
 				kioskDemo: false,
 			}),

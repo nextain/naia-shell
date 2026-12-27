@@ -244,6 +244,7 @@ export function localeToSttLanguage(locale: string): string {
 }
 
 export type TtsProviderId =
+	| "pulip"
 	| "browser"
 	| "edge"
 	| "nextain"
@@ -772,17 +773,31 @@ export function loadConfig(): AppConfig | null {
 			) {
 				config.sttProvider = "web-speech";
 			}
-			// Web keeps browser speechSynthesis, Naia Cloud ("nextain"), or paired
-			// NAIA Local Bridge voice ("naia-local-bridge"). Anything else needs a desktop host.
+			// Web keeps PulipTTS ("pulip", default), OS speechSynthesis ("browser"),
+			// Naia Cloud ("nextain"), or paired NAIA Local Bridge voice ("naia-local-bridge").
+			// Anything else needs a desktop host.
 			if (!config.ttsProvider) {
-				config.ttsProvider = isKioskDemo() ? "nextain" : "browser";
+				config.ttsProvider = isKioskDemo() ? "nextain" : "pulip";
 			} else if (
 				!isKioskDemo() &&
+				config.ttsProvider !== "pulip" &&
 				config.ttsProvider !== "browser" &&
 				config.ttsProvider !== "nextain" &&
 				config.ttsProvider !== "naia-local-bridge"
 			) {
-				config.ttsProvider = "browser";
+				config.ttsProvider = "pulip";
+			} else if (!isKioskDemo() && config.ttsProvider === "browser") {
+				// Backward-compatible migration: legacy saved `"browser"` with a PulipTTS
+				// built-in voice or custom ONNX voice migrates cleanly to `"pulip"`.
+				const savedVoice = config.ttsVoice?.trim().toLowerCase() ?? "";
+				if (
+					savedVoice === "pulip" ||
+					savedVoice === "seori" ||
+					savedVoice === "baram" ||
+					savedVoice.startsWith("custom:")
+				) {
+					config.ttsProvider = "pulip";
+				}
 			}
 		} else if (!config.sttProvider) {
 			const isLinux = navigator.userAgent.includes("Linux");

@@ -460,7 +460,7 @@ async function handleSpeak(msg) {
 	const {
 		id,
 		sentences,
-		voice = 0,
+		voice = 2,
 		speed = 1.0,
 		pitch = 0.0,
 		range = 1.0,

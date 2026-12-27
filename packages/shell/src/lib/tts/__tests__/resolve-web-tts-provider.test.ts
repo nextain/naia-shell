@@ -23,49 +23,63 @@ describe("resolveEffectiveTtsProvider & Official Web SaaS Cloud TTS unlock", () 
 		vi.unstubAllEnvs();
 	});
 
-	it("unlocks gateway cloud TTS (nextain) in Official Web SaaS mode when authenticated with a valid Naia key", () => {
+	it("defaults to pulip in Official Web SaaS mode (even when logged in) and unlocks nextain only when explicitly selected with valid key and credits", () => {
 		setWebAssetsModeForTests(true);
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 
+		// Unset provider in Web mode defaults to free PulipTTS even when authenticated
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: undefined },
 				"gw-live-authenticated-session-token",
 			),
-		).toBe("nextain");
+		).toBe("pulip");
 
-		// Synced desktop configs with desktop-only providers ("edge", "naia-local-voice", "vllm")
-		// also upgrade cleanly to "nextain" in authenticated web mode instead of failing on localhost.
+		// Desktop-only providers ("edge", "naia-local-voice", "vllm") also resolve to "pulip" in Web mode
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: "edge" },
 				"gw-live-authenticated-session-token",
 			),
-		).toBe("nextain");
+		).toBe("pulip");
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: "naia-local-voice" },
 				"gw-live-authenticated-session-token",
 			),
+		).toBe("pulip");
+
+		// Explicit "nextain" uses gateway cloud TTS when authenticated with valid key
+		expect(
+			resolveEffectiveTtsProvider(
+				{ ttsProvider: "nextain" },
+				"gw-live-authenticated-session-token",
+			),
 		).toBe("nextain");
 	});
 
-	it("falls back to browser speechSynthesis in Official Web SaaS mode when unauthenticated, explicitly set to browser, or credits are exhausted", () => {
+	it("falls back to pulip when nextain is unauthenticated or credits are exhausted, and honors explicit pulip/browser without bridge override", () => {
 		setWebAssetsModeForTests(true);
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 
-		// Unauthenticated or malformed key -> browser TTS
+		// Unauthenticated or malformed key -> pulip TTS
 		expect(
 			resolveEffectiveTtsProvider({ ttsProvider: undefined }, undefined),
-		).toBe("browser");
+		).toBe("pulip");
 		expect(resolveEffectiveTtsProvider({ ttsProvider: "nextain" }, "")).toBe(
-			"browser",
+			"pulip",
 		);
 		expect(
 			resolveEffectiveTtsProvider({ ttsProvider: "nextain" }, "short"),
-		).toBe("browser");
+		).toBe("pulip");
 
-		// Explicit user preference for free browser TTS is respected even when logged in
+		// Explicit user preference for free PulipTTS or OS browser TTS is respected even when logged in
+		expect(
+			resolveEffectiveTtsProvider(
+				{ ttsProvider: "pulip" },
+				"gw-live-authenticated-session-token",
+			),
+		).toBe("pulip");
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: "browser" },
@@ -73,8 +87,8 @@ describe("resolveEffectiveTtsProvider & Official Web SaaS Cloud TTS unlock", () 
 			),
 		).toBe("browser");
 
-		// Explicit browser TTS (e.g. custom OPFS/Bridge ONNX voice) is NEVER overridden
-		// back to naia-local-bridge even when a Master Bridge token is paired for LLM.
+		// Explicit pulip or browser TTS is NEVER overridden back to naia-local-bridge
+		// even when a Master Bridge token is paired for LLM.
 		saveLocalBridgeConfig({
 			baseUrl: "http://127.0.0.1:3940",
 			adapter: "agy",
@@ -84,29 +98,41 @@ describe("resolveEffectiveTtsProvider & Official Web SaaS Cloud TTS unlock", () 
 		setLocalBridgeToken("tok-bridge-llm-coexist");
 		expect(
 			resolveEffectiveTtsProvider(
+				{ ttsProvider: "pulip" },
+				"gw-live-authenticated-session-token",
+			),
+		).toBe("pulip");
+		expect(
+			resolveEffectiveTtsProvider(
 				{ ttsProvider: "browser" },
 				"gw-live-authenticated-session-token",
 			),
 		).toBe("browser");
 		clearLocalBridgeToken();
 
-		// Cached credit balance confirmed <= 0 -> graceful fallback to browser TTS
+		// Cached credit balance confirmed <= 0 -> graceful fallback to pulip TTS
 		primeLabCredits(0);
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: "nextain" },
 				"gw-live-authenticated-session-token",
 			),
-		).toBe("browser");
+		).toBe("pulip");
 
-		// Positive credit balance -> cloud TTS unlocked
+		// Positive credit balance -> explicit nextain cloud TTS unlocked, unset stays pulip
 		primeLabCredits(2.5);
+		expect(
+			resolveEffectiveTtsProvider(
+				{ ttsProvider: "nextain" },
+				"gw-live-authenticated-session-token",
+			),
+		).toBe("nextain");
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: undefined },
 				"gw-live-authenticated-session-token",
 			),
-		).toBe("nextain");
+		).toBe("pulip");
 	});
 
 	it("preserves Kiosk Demo default (nextain) and Desktop default (edge) unchanged", () => {

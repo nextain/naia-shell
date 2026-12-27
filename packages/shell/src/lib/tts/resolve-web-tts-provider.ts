@@ -86,11 +86,11 @@ export function resolveEffectiveTtsProvider(
 		return config.ttsProvider || "nextain";
 	}
 
-	// Explicit `"browser"` selection (including custom OPFS/Bridge ONNX voices)
-	// must NEVER be silently overridden back to `"naia-local-bridge"`, so users can
-	// pair a Master Bridge LLM (e.g. Alpha FT Glimmer) with CPU WASM browser TTS.
-	if (config.ttsProvider === "browser") {
-		return "browser";
+	// Explicit `"pulip"` or `"browser"` selection (including custom OPFS/Bridge ONNX voices)
+	// must NEVER be silently overridden back to `"naia-local-bridge"` or `"nextain"`, so users
+	// can pair a Master Bridge LLM (e.g. Alpha FT Glimmer) with CPU WASM browser TTS.
+	if (config.ttsProvider === "pulip" || config.ttsProvider === "browser") {
+		return config.ttsProvider;
 	}
 
 	if (!opts?.ignoreBridge) {
@@ -106,18 +106,21 @@ export function resolveEffectiveTtsProvider(
 	}
 
 	if (usesWebAgentCore()) {
-		const trimmedKey = resolvedNaiaKey?.trim() ?? "";
-		if (!isValidWebAuthKey(trimmedKey)) {
-			return "browser";
+		if (config.ttsProvider === "nextain") {
+			const trimmedKey = resolvedNaiaKey?.trim() ?? "";
+			if (!isValidWebAuthKey(trimmedKey)) {
+				return "pulip";
+			}
+			const credits =
+				opts?.knownCredits !== undefined
+					? opts.knownCredits
+					: (readCachedLabCredits(Number.POSITIVE_INFINITY)?.value ?? null);
+			if (credits !== null && credits <= 0) {
+				return "pulip";
+			}
+			return "nextain";
 		}
-		const credits =
-			opts?.knownCredits !== undefined
-				? opts.knownCredits
-				: (readCachedLabCredits(Number.POSITIVE_INFINITY)?.value ?? null);
-		if (credits !== null && credits <= 0) {
-			return "browser";
-		}
-		return "nextain";
+		return "pulip";
 	}
 
 	if (config.ttsProvider === "naia-local-bridge") {
