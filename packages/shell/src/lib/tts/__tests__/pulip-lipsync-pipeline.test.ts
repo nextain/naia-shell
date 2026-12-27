@@ -151,6 +151,7 @@ describe("PulipTTS NVA + VRM lip-sync pipeline", () => {
 						supportsEmotion: true,
 						voiceCount: 4,
 						defaultSpeakerIndex: 3,
+						sha256Prefix: "deadbeef0000",
 						createdAt: 1,
 					},
 					bytes: new Uint8Array([1, 2, 3, 4]),
@@ -243,7 +244,9 @@ describe("PulipTTS NVA + VRM lip-sync pipeline", () => {
 			expect(maxWeight).toBeGreaterThan(0.05);
 
 			// End playback -> clears VRM sink and speaking visual
-			for (const src of mockAudio.sources) src.onended?.();
+			for (const src of mockAudio.sources) {
+				(src.onended as (() => void) | null)?.();
+			}
 			await expect(settled).resolves.toBe("played");
 			expect(vrmSources[vrmSources.length - 1]).toBeNull();
 			expect(setSpeaking).toHaveBeenLastCalledWith(false);
