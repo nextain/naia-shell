@@ -154,7 +154,7 @@ describe("resolveEffectiveTtsProvider & Official Web SaaS Cloud TTS unlock", () 
 				{ ttsProvider: "naia-local-voice" },
 				undefined,
 			),
-		).toBe("naia-local-voice");
+		).toBe("pulip");
 	});
 
 	it("resolves unified Dragon default voice across all 14 supported locales on Official Web SaaS cloud TTS configs", () => {

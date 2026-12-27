@@ -58,7 +58,7 @@ describe("tier-slots — VRAM tier → 슬롯 로컬 추천 (FR-VRAM.4)", () => 
 			expect.objectContaining({
 				slot: "tts",
 				capability: "tts",
-				localValue: "naia-local-voice",
+				localValue: "pulip",
 			}),
 		]);
 		expect(isRecommendedLocalValue(tier, "main", "ollama")).toBe(false);
@@ -77,7 +77,10 @@ describe("tier-slots — VRAM tier → 슬롯 로컬 추천 (FR-VRAM.4)", () => 
 		expect(isRecommendedLocalValue(tier, "avatar", "naia-video-avatar")).toBe(
 			true,
 		);
-		expect(isRecommendedLocalValue(tier, "tts", "naia-local-voice")).toBe(true);
+		expect(isRecommendedLocalValue(tier, "tts", "pulip")).toBe(true);
+		expect(isRecommendedLocalValue(tier, "tts", "naia-local-voice")).toBe(
+			false,
+		);
 	});
 
 	it("24GB(full-realtime-24g) → main(llm) + tts + avatar 모두 로컬 추천", () => {

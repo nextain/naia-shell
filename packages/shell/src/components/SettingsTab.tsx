@@ -397,7 +397,7 @@ import {
 } from "../lib/ui-font-scale";
 import { type UpdateInfo, checkForUpdate } from "../lib/updater";
 import { beginUsageLogin, finishUsageLogin, usage } from "../lib/usage-runtime";
-import { type VoiceHostGpu, voiceHostProfile } from "../lib/voice/host-profile";
+import { voiceHostProfile } from "../lib/voice/host-profile";
 import {
 	clearLocalVoiceAccessToken,
 	localVoiceFacadeUrlFromReady,
@@ -972,15 +972,11 @@ async function openNvaAvatarCreator(): Promise<void> {
 	}
 }
 
-export function getWebSettingsTtsProviderOptions(params: {
+export function getWebSettingsTtsProviderOptions(_params: {
 	bridgePaired: boolean;
 	currentProvider?: TtsProviderId;
 }): TtsProviderId[] {
-	const options: TtsProviderId[] = ["pulip", "browser", "nextain"];
-	if (params.bridgePaired || params.currentProvider === "naia-local-bridge") {
-		options.push("naia-local-bridge");
-	}
-	return options;
+	return ["pulip", "browser", "nextain"];
 }
 
 export function resolveSettingsTabTtsProvider(params: {
@@ -995,18 +991,28 @@ export function resolveSettingsTabTtsProvider(params: {
 		}
 		return "nextain";
 	}
+	if (
+		params.configured === "naia-local-voice" ||
+		params.configured === "naia-local-bridge"
+	) {
+		return "pulip";
+	}
 	if (params.webAgentCore) {
 		if (
 			params.configured === "pulip" ||
 			params.configured === "browser" ||
-			params.configured === "nextain" ||
-			params.configured === "naia-local-bridge"
+			params.configured === "nextain"
 		) {
 			return params.configured;
 		}
 		return "pulip";
 	}
-	return params.configured ?? params.fallback ?? "edge";
+	const normalizedFallback =
+		params.fallback === "naia-local-voice" ||
+		params.fallback === "naia-local-bridge"
+			? "pulip"
+			: params.fallback;
+	return params.configured ?? normalizedFallback ?? "edge";
 }
 
 type PersonaSaveOverrides = {
@@ -1980,21 +1986,6 @@ export function SettingsTab() {
 			void unlisten.then((fn) => fn());
 		};
 	}, []);
-	// FR-VOICE.13 (#419): 마이그레이션이 로컬 음성을 껐다면 사유를 표기하고 복구 액션 제공.
-	const [voiceMigrationNotice, setVoiceMigrationNotice] = useState(
-		existing?.localVoiceMigrationNotice != null,
-	);
-	useEffect(() => {
-		const syncVoiceMigrationNotice = () => {
-			setVoiceMigrationNotice(loadConfig()?.localVoiceMigrationNotice != null);
-		};
-		window.addEventListener("naia-config-changed", syncVoiceMigrationNotice);
-		return () =>
-			window.removeEventListener(
-				"naia-config-changed",
-				syncVoiceMigrationNotice,
-			);
-	}, []);
 	const [voxcpm2Installation, setVoxCpm2Installation] =
 		useState<VoxCpm2InstallationStatus | null>(null);
 	const voxcpm2InstallationRequestRef = useRef(0);
@@ -2099,22 +2090,6 @@ export function SettingsTab() {
 	// A loader's CASCADE_READY payload only proves its ports were bound.  Rust
 	// checks the facade too; repeat that public check here so an IPC stub or an
 	// older loader cannot make the Shell show a false ready state.
-	// #537 — 카드가 두 장 이상일 때만 고를 수 있게 한다. 한 장뿐인 기계에서
-	// 고르라고 물으면 답이 하나뿐인 질문이 된다.
-	const [voiceGpus, setVoiceGpus] = useState<VoiceHostGpu[]>([]);
-	const [voiceGpuChoiceMeaningful, setVoiceGpuChoiceMeaningful] =
-		useState(false);
-	useEffect(() => {
-		let alive = true;
-		void voiceHostProfile().then((host) => {
-			if (!alive) return;
-			setVoiceGpus(host.gpus);
-			setVoiceGpuChoiceMeaningful(host.gpuChoiceIsMeaningful);
-		});
-		return () => {
-			alive = false;
-		};
-	}, []);
 
 	const startCascadeAndConfirm = async (
 		expectedLoaderProfile?: string,
@@ -2478,28 +2453,6 @@ export function SettingsTab() {
 			localVoiceTransactionRef.current = false;
 			setCascadeBusy(false);
 			setVoxcpm2Progress(null);
-		}
-	};
-	const handleToggleCascade = async () => {
-		if (!cascadeRunning) {
-			await ensureLocalVoiceReady();
-			return;
-		}
-		setCascadeBusy(true);
-		setCascadeMsg("");
-		try {
-			clearLocalVoiceAccessToken();
-			await invoke("stop_voxcpm2");
-			setCascadeRunning(false);
-			useCascadeAvatarStore.getState().setLocalFacadeUrl(null);
-			const cfg = loadConfig();
-			if (cfg) persistConfig({ localVoiceEnabled: false, ttsEnabled: false });
-			setTtsEnabled(false);
-			setCascadeMsg(t("settings.cascadeStopped"));
-		} catch (e) {
-			setCascadeMsg(`${t("settings.cascadeError")}: ${String(e)}`);
-		} finally {
-			setCascadeBusy(false);
 		}
 	};
 
@@ -6612,19 +6565,10 @@ export function SettingsTab() {
 			? t("settings.engineVisionCovered")
 			: t("settings.engineVisionExternal"),
 	];
-	// Ref-audio (voice clone) applies to naia-omni sessions (naia-* omni
-	// models or a local vllm-omni server) OR when naia-local-voice TTS is
-	// selected (VoxCPM2 GPU voice cloning). Gemini Live is omni too but has no
-	// voice-clone surface, so mounting RefAudioSection there just 404s on
-	// GET /v1/ref-audio. Gate the section on this.
-	// Gate web voice reference strictly to sessions where it actually takes effect
-	// (Naia Omni realtime). Ordinary web chat uses DragonHD until Azure Personal
-	// Voice (Limited Access) is approved.
-	const bridgeVoiceRefActive =
-		!isKioskDemo() &&
-		bridgePaired &&
-		(ttsProvider === "naia-local-bridge" ||
-			(isWebMode() && bridgeVoiceEnabled));
+	// Ref-audio (voice clone) applies ONLY to naia-omni sessions (naia-* omni
+	// models or a local vllm-omni server). VoxCPM2 local/bridge voice cloning is
+	// retired from service UI. Gemini Live is omni too but has no voice-clone
+	// surface, so mounting RefAudioSection there just 404s on GET /v1/ref-audio.
 	const webGpuVoiceRefActive =
 		ENABLE_WEBGPU_VOXCPM2_UI &&
 		isWebMode() &&
@@ -6637,13 +6581,9 @@ export function SettingsTab() {
 		isWebMode() && !isKioskDemo() && (isOmniWebVoice || webGpuVoiceRefActive);
 	const isWebSignedIn = Boolean(naiaKey) || isWebAuthenticated();
 	const supportsRefAudio = isWebMode()
-		? bridgeVoiceRefActive ||
-			webGpuVoiceRefActive ||
-			(webRefAudio && isWebSignedIn)
-		: bridgeVoiceRefActive ||
-			(isSelectedOmni &&
-				(modelIdLower.startsWith("naia-") || provider === "vllm")) ||
-			ttsProvider === "naia-local-voice";
+		? webGpuVoiceRefActive || (webRefAudio && isWebSignedIn)
+		: isSelectedOmni &&
+			(modelIdLower.startsWith("naia-") || provider === "vllm");
 	const manualUrl = `${getNaiaWebBaseUrl()}/${locale}/manual`;
 
 	const proactiveSpeechSettings: ProactiveSpeechSettings = {
@@ -7021,13 +6961,11 @@ export function SettingsTab() {
 															onChange={(event) => {
 																const rawVal = event.target.value;
 																const next: TtsProviderId =
-																	rawVal === "naia-local-bridge"
-																		? "naia-local-bridge"
-																		: rawVal === "browser"
-																			? "browser"
-																			: rawVal === "nextain"
-																				? "nextain"
-																				: "pulip";
+																	rawVal === "browser"
+																		? "browser"
+																		: rawVal === "nextain"
+																			? "nextain"
+																			: "pulip";
 																if (next === "pulip" || next === "browser") {
 																	disableBridgeVoiceForBrowserSelection();
 																}
@@ -7035,15 +6973,13 @@ export function SettingsTab() {
 																const nextVoice =
 																	next === "nextain"
 																		? webCloudVoice
-																		: next === "naia-local-bridge"
-																			? "default"
-																			: next === "pulip"
-																				? isPulipVoiceSelector(ttsVoice)
-																					? ttsVoice
-																					: DEFAULT_PULIP_VOICE
-																				: isPulipVoiceSelector(ttsVoice)
-																					? ""
-																					: ttsVoice;
+																		: next === "pulip"
+																			? isPulipVoiceSelector(ttsVoice)
+																				? ttsVoice
+																				: DEFAULT_PULIP_VOICE
+																			: isPulipVoiceSelector(ttsVoice)
+																				? ""
+																				: ttsVoice;
 																setTtsVoice(nextVoice);
 																const voiceMark = markUserSelectedVoiceDelta(
 																	loadConfig()?.uiPreferences ?? existing?.uiPreferences,
@@ -7063,69 +6999,31 @@ export function SettingsTab() {
 																{t("webSpeech.synthesisProvider")}
 															</option>
 															<option value="nextain">Naia Cloud TTS</option>
-															{getWebSettingsTtsProviderOptions({
-																bridgePaired,
-																currentProvider: ttsProvider,
-															}).includes("naia-local-bridge") && (
-																<option value="naia-local-bridge">
-																	{getTtsProviderMeta("naia-local-bridge")
-																		?.name ?? "Naia Local Bridge Voice"}
-																</option>
-															)}
 														</select>
 													) : (
-														<>
-															<select
-																data-testid="profile-tts-provider"
-																aria-label={t("settings.ttsProvider")}
-																value={ttsProvider}
-																data-usage-event="settings-tab.select-profile-tts-provider-45.select"
-																onChange={(event) =>
-																	void selectProfileTtsProvider(
-																		event.target.value as TtsProviderId,
-																	)
-																}
-															>
-																{listTtsProviderMetas().map((providerMeta) => (
-																	<option
-																		key={providerMeta.id}
-																		value={providerMeta.id}
-																		disabled={
-																			(providerMeta.requiresNaiaKey &&
-																				!naiaKey) ||
-																			(providerMeta.id === "naia-local-voice" &&
-																				(detectedVramGb == null ||
-																					detectedVramGb < 6))
-																		}
-																	>
-																		{providerMeta.name}
-																	</option>
-																))}
-															</select>
-															{ttsProvider === "naia-local-voice" && (
-																<button data-track-id="web.settings-tab.toggle-local-voice"
-																	type="button"
-																	className="voice-preview-btn"
-																	data-testid="profile-local-voice-toggle"
-																	data-usage-event="settings-tab.handle-toggle-cascade-46.click"
-																	onClick={handleToggleCascade}
+														<select
+															data-testid="profile-tts-provider"
+															aria-label={t("settings.ttsProvider")}
+															value={ttsProvider}
+															data-usage-event="settings-tab.select-profile-tts-provider-45.select"
+															onChange={(event) =>
+																void selectProfileTtsProvider(
+																	event.target.value as TtsProviderId,
+																)
+															}
+														>
+															{listTtsProviderMetas().map((providerMeta) => (
+																<option
+																	key={providerMeta.id}
+																	value={providerMeta.id}
 																	disabled={
-																		cascadeBusy ||
-																		!naiaKey ||
-																		detectedVramGb == null ||
-																		detectedVramGb < 6
+																		providerMeta.requiresNaiaKey && !naiaKey
 																	}
-																	aria-pressed={cascadeRunning}
 																>
-																	{cascadeBusy
-																		? t("settings.cascadeBusy")
-																		: cascadeRunning
-																			? t("settings.cascadeStop")
-																			: t("settings.cascadeStart")}
-																</button>
-															)}
-														</>
-
+																	{providerMeta.name}
+																</option>
+															))}
+														</select>
 													)}
 													<button data-track-id="web.settings-tab.brain-details"
 														type="button"
@@ -10564,13 +10462,11 @@ export function SettingsTab() {
 									onChange={(e) => {
 										const rawVal = e.target.value;
 										const next: TtsProviderId =
-											rawVal === "naia-local-bridge"
-												? "naia-local-bridge"
-												: rawVal === "browser"
-													? "browser"
-													: rawVal === "nextain"
-														? "nextain"
-														: "pulip";
+											rawVal === "browser"
+												? "browser"
+												: rawVal === "nextain"
+													? "nextain"
+													: "pulip";
 										if (next === "pulip" || next === "browser") {
 											disableBridgeVoiceForBrowserSelection();
 										}
@@ -10578,15 +10474,13 @@ export function SettingsTab() {
 										const nextVoice =
 											next === "nextain"
 												? webCloudVoice
-												: next === "naia-local-bridge"
-													? "default"
-													: next === "pulip"
-														? isPulipVoiceSelector(ttsVoice)
-															? ttsVoice
-															: DEFAULT_PULIP_VOICE
-														: isPulipVoiceSelector(ttsVoice)
-															? ""
-															: ttsVoice;
+												: next === "pulip"
+													? isPulipVoiceSelector(ttsVoice)
+														? ttsVoice
+														: DEFAULT_PULIP_VOICE
+													: isPulipVoiceSelector(ttsVoice)
+														? ""
+														: ttsVoice;
 										setTtsVoice(nextVoice);
 										persistConfig({ ttsProvider: next, ttsVoice: nextVoice });
 									}}
@@ -10598,15 +10492,6 @@ export function SettingsTab() {
 										{t("webSpeech.synthesisProvider")}
 									</option>
 									<option value="nextain">Naia Cloud TTS</option>
-									{getWebSettingsTtsProviderOptions({
-										bridgePaired,
-										currentProvider: ttsProvider,
-									}).includes("naia-local-bridge") && (
-										<option value="naia-local-bridge">
-											{getTtsProviderMeta("naia-local-bridge")?.name ??
-												"Naia Local Bridge Voice"}
-										</option>
-									)}
 								</select>
 								{ttsProvider === "browser" &&
 									(typeof window === "undefined" ||
@@ -10689,7 +10574,8 @@ export function SettingsTab() {
 						)}
 						{!isWebMode() && slotRecommendation(activeLocalTier, "tts") && (
 							<div className="settings-hint" data-testid="tts-tier-hint">
-								{t("settings.tierRecommendSummary")}: naia-local-voice (
+								{t("settings.tierRecommendSummary")}:{" "}
+								{t("settings.pulipTtsProviderName")} (
 								{t("settings.tierRecommendLocalTag")})
 							</div>
 						)}
@@ -11074,161 +10960,10 @@ export function SettingsTab() {
 							);
 						})()}
 					</div>
-					{voxcpm2InstallError && (
-						<div
-							className="settings-field voxcpm2-install-error"
-							data-testid="voxcpm2-install-error"
-							role="alert"
-						>
-							<span className="settings-hint"><ShellIcon name="warning" size={18} /> {voxcpm2InstallError}</span>
-						</div>
-					)}
-					{ttsProvider === "naia-local-voice" && (
-						<div className="settings-field" data-testid="local-voice-toggle">
-							<label>{t("settings.localVoiceControl")}</label>
-							<button
-								type="button"
-								className="voice-preview-btn"
-								data-usage-event="settings-tab.handle-toggle-cascade-76.click"
-								onClick={handleToggleCascade}
-								disabled={
-									cascadeBusy ||
-									!naiaKey ||
-									detectedVramGb == null ||
-									detectedVramGb < 6
-								}
-								aria-pressed={cascadeRunning}
-							>
-								{cascadeBusy
-									? t("settings.cascadeBusy")
-									: cascadeRunning
-										? t("settings.cascadeStop")
-										: t("settings.cascadeStart")}
-							</button>
-							{cascadeMsg && (
-								<div className="settings-hint" data-testid="cascade-msg">
-									{cascadeMsg}
-								</div>
-							)}
-							{voxcpm2Progress &&
-								!cascadeRunning &&
-								((progress: NonNullable<typeof voxcpm2Progress>) => {
-									const total = progress.total ?? 0;
-									const isDownload = progress.phase === "download" && total > 0;
-									const pct = isDownload
-										? Math.min(
-												100,
-												Math.round(((progress.downloaded ?? 0) / total) * 100),
-											)
-										: Math.max(
-												0,
-												Math.min(100, Math.round(progress.percent ?? 0)),
-											); // 진행 문구는 로케일이 정한다. 예전에는 여기서 한국어인지만 보고
-									// 골랐고, 나머지 열두 언어 사용자는 영어를 봤다.
-									const label = isDownload
-										? `${t("voice.install.downloading")} ${Math.round(
-												(progress.downloaded ?? 0) / 1048576,
-											)} / ${Math.round(total / 1048576)} MiB`
-										: (progress.label ??
-											progress.step ??
-											t("voice.install.installing"));
-									return (
-										<div
-											className="voxcpm2-install-progress"
-											data-testid="voxcpm2-install-progress"
-											data-percent={pct}
-										>
-											<div className="voxcpm2-install-progress-label">
-												{label} — {pct}%
-											</div>
-											<progress value={pct} max={100} />
-										</div>
-									);
-								})(voxcpm2Progress!)}
-							{voxcpm2Installation && !voxcpm2Installation.canStart && (
-								<div
-									className="settings-hint"
-									data-testid="local-voice-installation-status"
-								>
-									{t("settings.localVoiceInstallRequired")}
-								</div>
-							)}
-							{voiceMigrationNotice && (
-								<div
-									className="settings-hint"
-									data-testid="local-voice-migration-notice"
-								>
-									{t("settings.localVoiceMigrationNotice")}
-									<button
-										type="button"
-										className="voice-preview-btn"
-										data-testid="local-voice-migration-restore"
-										data-usage-event="settings-tab.set-voice-migration-notice-77.click"
-										onClick={async () => {
-											if (await ensureLocalVoiceReady()) {
-												setVoiceMigrationNotice(false);
-											}
-										}}
-										disabled={
-											cascadeBusy ||
-											detectedVramGb == null ||
-											detectedVramGb < 6
-										}
-									>
-										{t("settings.localVoiceMigrationRestore")}
-									</button>
-								</div>
-							)}
-							<div className="settings-hint">
-								{detectedVramGb != null && detectedVramGb >= 6
-									? t("settings.localVoiceEngineHint")
-									: t("settings.localVoiceVramRequired")}
-							</div>
-							{voiceGpuChoiceMeaningful && (
-								<div className="settings-field">
-									<label htmlFor="local-voice-gpu">
-										{t("settings.localVoiceGpu")}
-									</label>
-									<select
-										id="local-voice-gpu"
-										value={
-											existing?.localVoiceGpuIndex == null
-												? ""
-												: String(existing.localVoiceGpuIndex)
-										}
-										data-usage-event="settings-tab.save-config-78.select"
-										onChange={(event) => {
-											if (!existing) return;
-											const raw = event.target.value;
-											const next = { ...existing };
-											if (raw === "") delete next.localVoiceGpuIndex;
-											else next.localVoiceGpuIndex = Number(raw);
-											saveConfig(next);
-										}}
-									>
-										<option value="">{t("settings.localVoiceGpuAuto")}</option>
-										{voiceGpus.map((gpu) => (
-											<option key={gpu.index} value={String(gpu.index)}>
-												{`GPU ${gpu.index} — ${Math.round(gpu.freeMib / 1024)}GB / ${Math.round(gpu.totalMib / 1024)}GB`}
-											</option>
-										))}
-									</select>
-									<div className="settings-hint">
-										{t("settings.localVoiceGpuHint")}
-									</div>
-								</div>
-							)}
-						</div>
-					)}
-
 					{/* vLLM TTS: host URL input */}
-					{(ttsProvider === "vllm" || ttsProvider === "naia-local-voice") && (
+					{ttsProvider === "vllm" && (
 						<div className="settings-field">
-							<label>
-								{ttsProvider === "naia-local-voice"
-									? "Voice Host"
-									: "vLLM TTS Host"}
-							</label>
+							<label>vLLM TTS Host</label>
 							<input
 								type="text"
 								value={vllmTtsHost}
@@ -11240,16 +10975,10 @@ export function SettingsTab() {
 											vllmTtsHost: e.target.value,
 										});
 								}}
-								placeholder={
-									ttsProvider === "naia-local-voice"
-										? DEFAULT_LOCAL_VOICE_HOST
-										: DEFAULT_VLLM_HOST
-								}
+								placeholder={DEFAULT_VLLM_HOST}
 							/>
 							<div className="settings-hint">
-								{ttsProvider === "naia-local-voice"
-									? t("settings.localVoiceEngineHint")
-									: "Free (local) — e.g. Kokoro"}
+								Free (local) — e.g. Kokoro
 							</div>
 						</div>
 					)}
@@ -11556,10 +11285,7 @@ export function SettingsTab() {
 						<RefAudioSection
 							ensureLocalVoiceReady={ensureLocalVoiceReady}
 							hideEngineStartControl
-							bridgeVoiceRef={
-								ttsProvider === "naia-local-bridge" ||
-								(bridgeVoiceRefActive && !isOmniWebVoice)
-							}
+							bridgeVoiceRef={false}
 						/>
 					)}
 

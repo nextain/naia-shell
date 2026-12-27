@@ -554,17 +554,14 @@ describe("LocalBridgeSettingsSection", () => {
 		});
 		// [R18-M1] Worker bridge config must reflect new llmGpuIndex synchronously without stale React 18 batching reads
 		expect(getPendingWorkerBridgeConfigForTests()?.llmGpuIndex).toBe(1);
-		fireEvent.change(screen.getByTestId("local-bridge-voice-gpu-select"), {
-			target: { value: "0" },
-		});
-		fireEvent.click(screen.getByTestId("local-bridge-voice-toggle"));
+		// VoxCPM2 local bridge voice controls are retired from user-facing UI
+		expect(screen.queryByTestId("local-bridge-voice-gpu-select")).toBeNull();
+		expect(screen.queryByTestId("local-bridge-voice-toggle")).toBeNull();
 
 		const saved = JSON.parse(
 			localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
 		);
 		expect(saved.llmGpuIndex).toBe(1);
-		expect(saved.voiceGpuIndex).toBe(0);
-		expect(saved.useLocalBridgeVoice).toBe(true);
 
 		// Resetting back to auto ("") immediately clears llmGpuIndex in pending worker config
 		fireEvent.change(screen.getByTestId("local-bridge-llm-gpu-select"), {

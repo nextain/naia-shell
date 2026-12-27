@@ -27,8 +27,10 @@ describe("#603 third-party cloud voice absent", () => {
 		expect(ids).not.toContain("google");
 		expect(ids).not.toContain("openai");
 		expect(ids).not.toContain("elevenlabs");
+		expect(ids).not.toContain("naia-local-voice");
+		expect(ids).not.toContain("naia-local-bridge");
 		expect(ids).toEqual(
-			expect.arrayContaining(["browser", "edge", "nextain", "naia-local-voice"]),
+			expect.arrayContaining(["pulip", "browser", "edge", "nextain"]),
 		);
 	});
 

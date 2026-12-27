@@ -3063,7 +3063,7 @@ export function LocalBridgeSettingsSection({
 												<div
 													style={{
 														display: "grid",
-														gridTemplateColumns: "1fr 1fr",
+														gridTemplateColumns: "1fr",
 														gap: "8px",
 													}}
 													data-testid="local-bridge-multi-gpu-selects"
@@ -3095,64 +3095,8 @@ export function LocalBridgeSettingsSection({
 															))}
 														</select>
 													</label>
-													<label style={{ fontSize: scaledFontSize(15) }}>
-														{t("localBridge.voiceGpuLabel")}
-														<select
-															data-testid="local-bridge-voice-gpu-select"
-															value={
-																config.voiceGpuIndex !== undefined
-																	? String(config.voiceGpuIndex)
-																	: ""
-															}
-															onChange={(e) =>
-																updateConfig({
-																	voiceGpuIndex:
-																		e.target.value === ""
-																			? undefined
-																			: Number(e.target.value),
-																})
-															}
-														>
-															<option value="">
-																{t("localBridge.autoOption")}
-															</option>
-															{hardware.gpus.map((g) => (
-																<option key={g.index} value={String(g.index)}>
-																	GPU {g.index} ({g.name})
-																</option>
-															))}
-														</select>
-													</label>
 												</div>
 											)}
-
-											<div
-												className="settings-toggle-row"
-												style={{ fontSize: scaledFontSize(15) }}
-											>
-												<label htmlFor="local-bridge-voice-toggle">
-													{t("localBridge.voiceToggleLabel")}{" "}
-													<span style={{ opacity: 0.75 }}>
-														(
-														{hardware.voiceEngine.ttsReady
-															? t("localBridge.voiceRunning")
-															: t("localBridge.voiceStopped")}
-														)
-													</span>
-												</label>
-												<input
-													id="local-bridge-voice-toggle"
-													type="checkbox"
-													data-ui-control="switch"
-													data-testid="local-bridge-voice-toggle"
-													checked={config.useLocalBridgeVoice === true}
-													onChange={(e) =>
-														updateConfig({
-															useLocalBridgeVoice: e.target.checked,
-														})
-													}
-												/>
-											</div>
 										</>
 									)}
 									<div

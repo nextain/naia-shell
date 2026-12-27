@@ -7,17 +7,20 @@ import {
 } from "../registry";
 
 describe("TTS provider presentation order", () => {
-	it("orders free Edge, local GPU, then Naia Azure HD", () => {
+	it("orders free PulipTTS, Edge, then Naia Azure HD and excludes retired VoxCPM2 providers", () => {
 		const providers = listTtsProviderMetas();
 		expect(providers.slice(0, 3).map((provider) => provider.id)).toEqual([
+			"pulip",
 			"edge",
-			"naia-local-voice",
 			"nextain",
 		]);
 		expect(
-			providers.find((provider) => provider.id === "naia-local-voice")
-				?.requiresNaiaKey,
-		).toBe(true);
+			providers.some(
+				(provider) =>
+					provider.id === "naia-local-voice" ||
+					provider.id === "naia-local-bridge",
+			),
+		).toBe(false);
 		expect(
 			providers.find((provider) => provider.id === "nextain")?.voices?.[0]?.id,
 		).toBe("ko-KR-SunHi:DragonHDLatestNeural");

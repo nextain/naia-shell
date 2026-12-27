@@ -9,8 +9,8 @@ import {
 
 const SETTINGS_TAB_PATH = resolve(__dirname, "../SettingsTab.tsx");
 
-describe("B-FIX-1 SettingsTab TTS dropdown naia-local-bridge exposure & web/MAS preservation", () => {
-	it("exposes naia-local-bridge option when bridge is paired and hides it when unpaired & unselected", () => {
+describe("SettingsTab TTS dropdown retires naia-local-bridge / naia-local-voice and falls back to pulip", () => {
+	it("excludes naia-local-bridge and naia-local-voice even when bridge is paired or previously selected", () => {
 		const unpairedOptions = getWebSettingsTtsProviderOptions({
 			bridgePaired: false,
 			currentProvider: "pulip",
@@ -19,24 +19,27 @@ describe("B-FIX-1 SettingsTab TTS dropdown naia-local-bridge exposure & web/MAS 
 
 		const pairedOptions = getWebSettingsTtsProviderOptions({
 			bridgePaired: true,
-			currentProvider: "pulip",
+			currentProvider: "naia-local-bridge",
 		});
-		expect(pairedOptions).toEqual([
-			"pulip",
-			"browser",
-			"nextain",
-			"naia-local-bridge",
-		]);
+		expect(pairedOptions).toEqual(["pulip", "browser", "nextain"]);
 	});
 
-	it("preserves naia-local-bridge in web and MAS modes instead of resetting to edge or browser", () => {
+	it("normalizes retired naia-local-bridge and naia-local-voice to pulip while preserving pulip/browser/nextain", () => {
 		expect(
 			resolveSettingsTabTtsProvider({
 				configured: "naia-local-bridge",
 				webAgentCore: true,
 				kioskDemo: false,
 			}),
-		).toBe("naia-local-bridge");
+		).toBe("pulip");
+
+		expect(
+			resolveSettingsTabTtsProvider({
+				configured: "naia-local-voice",
+				webAgentCore: false,
+				kioskDemo: false,
+			}),
+		).toBe("pulip");
 
 		expect(
 			resolveSettingsTabTtsProvider({
@@ -71,9 +74,9 @@ describe("B-FIX-1 SettingsTab TTS dropdown naia-local-bridge exposure & web/MAS 
 		).toBe("nextain");
 	});
 
-	it("wires naia-local-bridge option into both SettingsTab web/MAS TTS dropdowns without resetting to edge", () => {
+	it("omits naia-local-bridge option from SettingsTab web/MAS TTS dropdowns", () => {
 		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
-		expect(src).toContain('value="naia-local-bridge"');
+		expect(src).not.toContain('<option value="naia-local-bridge">');
 		expect(src).toContain("resolveSettingsTabTtsProvider");
 		expect(src).toContain("getWebSettingsTtsProviderOptions");
 	});

@@ -34,14 +34,14 @@ export interface SlotRecommendation {
 /**
  * tier capability → (슬롯, 추천 로컬 wire 값).
  * - llm  → main 슬롯, 로컬 LLM = ollama (크로스플랫폼 로컬 기본; 24G+ tier 에서만 등장).
- * - tts  → tts 슬롯, 로컬 음성 = naia-local-voice.
+ * - tts  → tts 슬롯, 로컬 음성 = pulip (PulipTTS).
  * - avatar → avatar 슬롯, 로컬 아바타 = naia-video-avatar.
  */
 const CAP_TO_SLOT: Partial<
 	Record<ModelCapability, { slot: SlotId; localValue: string }>
 > = {
 	llm: { slot: "main", localValue: "ollama" },
-	tts: { slot: "tts", localValue: "naia-local-voice" },
+	tts: { slot: "tts", localValue: "pulip" },
 	avatar: { slot: "avatar", localValue: "naia-video-avatar" },
 };
 

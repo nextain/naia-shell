@@ -2,10 +2,6 @@ import type { AppConfig, TtsProviderId } from "../config";
 import { getLocale } from "../i18n";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { readCachedLabCredits } from "../lab-balance";
-import {
-	getLocalBridgeToken,
-	loadLocalBridgeConfig,
-} from "../web-runtime/local-bridge-client";
 import { usesWebAgentCore } from "../web-runtime/mas-web-core";
 import { isValidWebAuthKey } from "../web-runtime/web-auth";
 import { getDefaultDragonVoiceForLocale } from "./dragon-voice-defaults";
@@ -85,26 +81,28 @@ export function resolveEffectiveTtsProvider(
 	opts?: ResolveEffectiveTtsProviderOptions,
 ): TtsProviderId {
 	if (isKioskDemo()) {
+		if (
+			config.ttsProvider === "naia-local-voice" ||
+			config.ttsProvider === "naia-local-bridge"
+		) {
+			return "nextain";
+		}
 		return config.ttsProvider || "nextain";
 	}
 
-	// Explicit `"pulip"` or `"browser"` selection (including custom OPFS/Bridge ONNX voices)
-	// must NEVER be silently overridden back to `"naia-local-bridge"` or `"nextain"`, so users
-	// can pair a Master Bridge LLM (e.g. Alpha FT Glimmer) with CPU WASM browser TTS.
-	if (config.ttsProvider === "pulip" || config.ttsProvider === "browser") {
-		return config.ttsProvider;
+	// VoxCPM2 local / bridge TTS providers are research-only and retired from
+	// service routing; persisted legacy selections fall back cleanly to PulipTTS.
+	if (
+		config.ttsProvider === "naia-local-voice" ||
+		config.ttsProvider === "naia-local-bridge"
+	) {
+		return "pulip";
 	}
 
-	if (!opts?.ignoreBridge) {
-		const bridgeCfg = loadLocalBridgeConfig();
-		const hasBridgeToken = Boolean(getLocalBridgeToken());
-		if (
-			hasBridgeToken &&
-			(bridgeCfg.useLocalBridgeVoice ||
-				config.ttsProvider === "naia-local-bridge")
-		) {
-			return "naia-local-bridge";
-		}
+	// Explicit `"pulip"` or `"browser"` selection (including custom OPFS/Bridge ONNX voices)
+	// must NEVER be silently overridden back to `"nextain"`.
+	if (config.ttsProvider === "pulip" || config.ttsProvider === "browser") {
+		return config.ttsProvider;
 	}
 
 	if (usesWebAgentCore()) {
@@ -123,10 +121,6 @@ export function resolveEffectiveTtsProvider(
 			return "nextain";
 		}
 		return "pulip";
-	}
-
-	if (config.ttsProvider === "naia-local-bridge") {
-		return "edge";
 	}
 
 	return config.ttsProvider || "edge";

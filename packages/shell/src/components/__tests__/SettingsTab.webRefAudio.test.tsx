@@ -129,7 +129,7 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
 
-	it("preserves desktop supportsRefAudio gating (shown for naia-local-voice / naia-omni, hidden otherwise)", () => {
+	it("gates desktop RefAudioSection strictly to naia-omni sessions (hidden for retired naia-local-voice and ordinary chat)", () => {
 		setWebAssetsModeForTests(false);
 		saveConfig(
 			makeBaseConfig({
@@ -154,7 +154,7 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		);
 		render(<SettingsTab />);
 		gotoVoiceTab();
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
@@ -187,7 +187,7 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
 
-	it("exposes naia-local-bridge option and mounts RefAudioSection in Web mode when bridge is paired (no $0.01, no :8910, no /v1/ref-audio)", () => {
+	it("hides naia-local-bridge option and RefAudioSection in Web mode even when bridge is paired", () => {
 		setWebAssetsModeForTests(true);
 		saveLocalBridgeConfig({
 			baseUrl: "http://127.0.0.1:3940",
@@ -205,17 +205,10 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 			"gateway-tts-provider",
 		) as HTMLSelectElement;
 		const optionValues = Array.from(providerSelect.options).map((o) => o.value);
-		expect(optionValues).toContain("naia-local-bridge");
-		// Not yet selected and useLocalBridgeVoice=false -> RefAudioSection hidden
+		expect(optionValues).not.toContain("naia-local-bridge");
+		expect(optionValues).not.toContain("naia-local-voice");
 		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
-
-		// Selecting naia-local-bridge mounts RefAudioSection without login prompt or paid copy
-		fireEvent.change(providerSelect, {
-			target: { value: "naia-local-bridge" },
-		});
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
 		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
-		expect(document.body.textContent ?? "").not.toContain("$0.01");
 
 		const forbiddenCalls = fetchSpy.mock.calls.filter(([url]) => {
 			const s = String(url);
@@ -224,7 +217,7 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		expect(forbiddenCalls).toHaveLength(0);
 	});
 
-	it("mounts RefAudioSection in Web mode when paired with useLocalBridgeVoice=true even before switching dropdown", () => {
+	it("keeps RefAudioSection hidden in Web mode even when paired with legacy useLocalBridgeVoice=true", () => {
 		setWebAssetsModeForTests(true);
 		saveLocalBridgeConfig({
 			baseUrl: "http://127.0.0.1:3940",
@@ -238,9 +231,8 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		render(<SettingsTab />);
 		gotoVoiceTab();
 
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
-		expect(document.body.textContent ?? "").not.toContain("$0.01");
 
 		const forbiddenCalls = fetchSpy.mock.calls.filter(([url]) => {
 			const s = String(url);
