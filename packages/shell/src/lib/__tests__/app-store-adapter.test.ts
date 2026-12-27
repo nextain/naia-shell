@@ -1045,4 +1045,224 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 		expect(atlasManifest?.store_signature_verified).toBe(false);
 		expect(atlasManifest?.tools ?? []).toEqual([]);
 	});
+
+	it("sends a valid Idempotency-Key header (>= 8 chars) on POST /v1/apps/purchases", async () => {
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-idempotency-key-token-123");
+		let capturedKey: string | undefined;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input).endsWith("/v1/apps/purchases") && init?.method === "POST") {
+				const headers = (init.headers ?? {}) as Record<string, string>;
+				capturedKey = headers["Idempotency-Key"];
+				return jsonResponse(201, { ok: true });
+			}
+			return jsonResponse(404, {});
+		});
+		const adapter = new WebHttpAppStoreAdapter({
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+		});
+
+		await adapter.purchaseApp("lab.ludex.yeoul-madi-studio");
+		expect(typeof capturedKey).toBe("string");
+		expect((capturedKey ?? "").length).toBeGreaterThanOrEqual(8);
+	});
+
+	it("claims a 0 Cr free store app via allowFreeClaim with Idempotency-Key and re-verifies entitlement before saving", async () => {
+		const appId = "lab.ludex.yeoul-madi-studio";
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-free-claim-token-123");
+		let entitled = false;
+		const purchaseKeys: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			if (url === "https://api-dev.naia.land/v1/apps/products") {
+				return jsonResponse(200, {
+					data: [
+						{
+							app_id: appId,
+							version: "0.1.0",
+							price_credits: "0.000000",
+							manifest: { id: appId, name: "Yeoul Madi 3D Studio", version: "0.1.0" },
+						},
+					],
+				});
+			}
+			if (url === `https://api-dev.naia.land/v1/apps/entitlements/${appId}`) {
+				if (!entitled) return jsonResponse(404, { detail: "Entitlement not found" });
+				return jsonResponse(200, {
+					app_id: appId,
+					status: "GRANTED",
+					version: "0.1.0",
+					download_path: `/v1/apps/entitlements/${appId}/artifact`,
+					verified_at: "2026-12-27T00:00:00.000Z",
+					artifact: {
+						sha256: "b".repeat(64),
+						signature: `ed25519:${"B".repeat(86)}==`,
+						size: 4096,
+						manifest: { id: appId, version: "0.1.0" },
+					},
+				});
+			}
+			if (url === "https://api-dev.naia.land/v1/apps/purchases" && method === "POST") {
+				const headers = (init?.headers ?? {}) as Record<string, string>;
+				const key = headers["Idempotency-Key"];
+				if (!key || key.length < 8) {
+					return jsonResponse(422, { detail: "Missing Idempotency-Key" });
+				}
+				purchaseKeys.push(key);
+				entitled = true;
+				return jsonResponse(201, { status: "COMPLETED", credits_paid: "0.000000" });
+			}
+			return jsonResponse(404, {});
+		});
+
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+			getShellOrigin: () => "https://dev.naia.land",
+		});
+
+		await adapter.installApp(appId, { purchaseIfNeeded: false, allowFreeClaim: true });
+		expect(purchaseKeys).toHaveLength(1);
+		expect(purchaseKeys[0].length).toBeGreaterThanOrEqual(8);
+		expect(loadConfig()?.installedWebApps).toContain(appId);
+	});
+
+	it("claims land.naia.llm-atlas when authoritative gateway price is 0.000000 and rejects without purchasing when price > 0", async () => {
+		const atlasId = "land.naia.llm-atlas";
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-atlas-claim-token-123");
+		const manifest = {
+			id: atlasId,
+			name: "LLM Atlas",
+			version: "0.2.0",
+			manifest_version: 2,
+			entry: "index.html",
+			iconUrl: "icon.svg",
+			permissions: ["locale", "storage"],
+		};
+
+		// Case 1: authoritative gateway price is 0.000000 -> claims and saves
+		let atlasEntitled = false;
+		let freePurchaseCount = 0;
+		const freeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/apps/products")) {
+				return jsonResponse(200, {
+					data: [{ app_id: atlasId, version: "0.2.0", price_credits: "0.000000", manifest }],
+				});
+			}
+			if (url.endsWith(`/v1/apps/entitlements/${atlasId}`)) {
+				if (!atlasEntitled) return jsonResponse(404, { detail: "Not entitled" });
+				return jsonResponse(200, {
+					app_id: atlasId,
+					status: "GRANTED",
+					version: "0.2.0",
+					download_path: `/v1/apps/entitlements/${atlasId}/artifact`,
+					verified_at: "2026-12-27T00:00:00.000Z",
+					artifact: {
+						sha256: "c".repeat(64),
+						signature: `ed25519:${"C".repeat(86)}==`,
+						size: 2048,
+						manifest,
+					},
+				});
+			}
+			if (url.endsWith("/v1/apps/purchases") && init?.method === "POST") {
+				freePurchaseCount += 1;
+				atlasEntitled = true;
+				return jsonResponse(201, { status: "COMPLETED" });
+			}
+			return jsonResponse(404, {});
+		});
+
+		const freeAdapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: freeFetch as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+		});
+		await freeAdapter.installApp(atlasId, { purchaseIfNeeded: false, allowFreeClaim: true });
+		expect(freePurchaseCount).toBe(1);
+		expect(loadConfig()?.installedWebApps).toContain(atlasId);
+
+		// Case 2: authoritative gateway price is 2000 -> rejects with ZERO purchase calls
+		localStorage.clear();
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-atlas-paid-token-123");
+		let paidPurchaseCount = 0;
+		const paidFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/apps/products")) {
+				return jsonResponse(200, {
+					data: [{ app_id: atlasId, version: "0.2.0", price_credits: "2000", manifest }],
+				});
+			}
+			if (url.endsWith(`/v1/apps/entitlements/${atlasId}`)) {
+				return jsonResponse(404, { detail: "Not entitled" });
+			}
+			if (url.endsWith("/v1/apps/purchases") && init?.method === "POST") {
+				paidPurchaseCount += 1;
+				return jsonResponse(201, { status: "COMPLETED" });
+			}
+			return jsonResponse(404, {});
+		});
+		const paidAdapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: paidFetch as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+		});
+		await expect(
+			paidAdapter.installApp(atlasId, { purchaseIfNeeded: false, allowFreeClaim: true }),
+		).rejects.toMatchObject({ code: "not_entitled" });
+		expect(paidPurchaseCount).toBe(0);
+		expect(loadConfig()).toBeNull();
+	});
+
+	it("never auto-purchases a paid general store app even when allowFreeClaim is true, and stays fail-closed when allowFreeClaim is omitted", async () => {
+		const paidId = "land.naia.paid";
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-paid-guard-token-123");
+		let purchaseCalls = 0;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/apps/products")) {
+				return jsonResponse(200, {
+					data: [
+						{
+							app_id: paidId,
+							version: "1.0.0",
+							price_credits: "1000",
+							manifest: { id: paidId, name: "Paid App", version: "1.0.0" },
+						},
+					],
+				});
+			}
+			if (url.endsWith(`/v1/apps/entitlements/${paidId}`)) {
+				return jsonResponse(404, { detail: "Not entitled" });
+			}
+			if (url.endsWith("/v1/apps/purchases") && init?.method === "POST") {
+				purchaseCalls += 1;
+				return jsonResponse(201, { status: "COMPLETED" });
+			}
+			return jsonResponse(404, {});
+		});
+
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+		});
+
+		await expect(
+			adapter.installApp(paidId, { purchaseIfNeeded: false, allowFreeClaim: true }),
+		).rejects.toMatchObject({ code: "not_entitled" });
+		expect(purchaseCalls).toBe(0);
+
+		// Without allowFreeClaim, fails closed immediately with only entitlement check (zero product/purchase calls)
+		fetchMock.mockClear();
+		await expect(
+			adapter.installApp("lab.ludex.yeoul-madi-studio", { purchaseIfNeeded: false }),
+		).rejects.toMatchObject({ code: "not_entitled" });
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(String(fetchMock.mock.calls[0][0])).toContain("/v1/apps/entitlements/");
+		expect(purchaseCalls).toBe(0);
+	});
 });

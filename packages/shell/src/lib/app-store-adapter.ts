@@ -10,6 +10,7 @@ import {
 	fetchPortalCatalog,
 	hasAuthoritativePaidProduct,
 	isPaidStoreOnlyApp,
+	isValidPaidWholeCreditPrice,
 	isValidStoreAppId,
 	normalizeCanonicalWebAppId,
 	normalizeGatewayStoreProduct,
@@ -116,7 +117,10 @@ export interface StoreEntitlementSummary {
 	grantedAtMs?: number;
 }
 
-export type AppInstallOptions = { purchaseIfNeeded?: boolean };
+export type AppInstallOptions = {
+	purchaseIfNeeded?: boolean;
+	allowFreeClaim?: boolean;
+};
 export type AppEntitlementOptions = { requireExplicit?: boolean };
 
 export interface PlatformAppStoreAdapter {
@@ -439,9 +443,9 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		return this.fetchImpl(url, { ...extraInit, headers: retryHeaders });
 	}
 
-	private async fetchAuthoritativeGatewayProduct(
-		appId: string,
-	): Promise<StoreProductSummary | null> {
+	private async fetchAuthoritativeGatewayProductEntry(
+		validId: string,
+	): Promise<{ product: StoreProductSummary; exactZeroPrice: boolean } | null> {
 		const base = this.getGatewayUrl().replace(/\/+$/, "");
 		const res = await this.fetchImpl(`${base}/v1/apps/products`, {
 			cache: "no-store",
@@ -455,10 +459,38 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 			);
 		}
 		const body = (await res.json()) as { data?: RawStoreProduct[] };
-		const match = (body.data ?? [])
-			.map(normalizeGatewayStoreProduct)
-			.find((item): item is StoreProductSummary => item !== null && item.appId === appId);
-		return match && hasAuthoritativePaidProduct(match) ? match : null;
+		for (const row of body.data ?? []) {
+			if ((row.app_id ?? row.appId) !== validId) continue;
+			const manifestStatus = (
+				row.manifest as
+					| (Partial<InstalledAppManifest> & { status?: string })
+					| undefined
+			)?.status;
+			if (
+				manifestStatus === "coming_soon" &&
+				!STAGE1_HOSTED_BY_ID.has(validId)
+			) {
+				continue;
+			}
+			const product = normalizeGatewayStoreProduct(row);
+			if (!product || product.appId !== validId) continue;
+			if (isPaidStoreOnlyApp(validId) && !hasAuthoritativePaidProduct(product)) {
+				continue;
+			}
+			const exactZeroPrice =
+				isValidPaidWholeCreditPrice(row.price_credits ?? row.priceCredits) === 0;
+			return { product, exactZeroPrice };
+		}
+		return null;
+	}
+
+	private async fetchAuthoritativeGatewayProduct(
+		appId: string,
+	): Promise<StoreProductSummary | null> {
+		const entry = await this.fetchAuthoritativeGatewayProductEntry(appId);
+		return entry && hasAuthoritativePaidProduct(entry.product)
+			? entry.product
+			: null;
 	}
 
 	private assertAppId(appId: string): string {
@@ -727,9 +759,14 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 
 	async purchaseApp(appId: string): Promise<void> {
 		const validId = this.assertAppId(appId);
+		const idempotencyKey =
+			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+				? crypto.randomUUID()
+				: `naia-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 		const headers = {
 			...this.requireAuthHeaders(),
 			"Content-Type": "application/json",
+			"Idempotency-Key": idempotencyKey,
 		};
 		const base = this.getGatewayUrl().replace(/\/+$/, "");
 		const res = await this.fetchImpl(`${base}/v1/apps/purchases`, {
@@ -776,14 +813,21 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 			);
 		}
 		if (isPaidStoreOnlyApp(validId)) {
-			// Paid store-only apps require signed-in active entitlement and never auto-purchase.
+			// Paid store-only apps require signed-in active entitlement and never auto-purchase paid credits.
 			this.requireAuthHeaders();
-			const product = await this.fetchAuthoritativeGatewayProduct(validId);
-			if (!product) {
+			const entry = await this.fetchAuthoritativeGatewayProductEntry(validId);
+			if (!entry || !hasAuthoritativePaidProduct(entry.product)) {
 				throw new AppStoreHttpError("not_entitled", `Paid app ${validId} has no valid store product`);
 			}
 			if (!(await this.checkEntitlement(validId, { requireExplicit: true }))) {
-				throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+				if (options?.allowFreeClaim === true && entry.exactZeroPrice) {
+					await this.purchaseApp(validId);
+					if (!(await this.checkEntitlement(validId, { requireExplicit: true }))) {
+						throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+					}
+				} else {
+					throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+				}
 			}
 		} else {
 			const stage1Spec = this.stage1HostedCatalog
@@ -792,7 +836,20 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 			const isStage1FreeBundledApp = Boolean(stage1Spec?.freeWithoutLogin);
 			if (options?.purchaseIfNeeded === false) {
 				if (!(await this.checkEntitlement(validId, { requireExplicit: true }))) {
-					throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+					if (options?.allowFreeClaim === true) {
+						this.requireAuthHeaders();
+						const entry = await this.fetchAuthoritativeGatewayProductEntry(validId);
+						if (entry?.exactZeroPrice === true) {
+							await this.purchaseApp(validId);
+							if (!(await this.checkEntitlement(validId, { requireExplicit: true }))) {
+								throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+							}
+						} else {
+							throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+						}
+					} else {
+						throw new AppStoreHttpError("not_entitled", `App ${validId} is not owned`);
+					}
 				}
 			} else if (isStage1FreeBundledApp) {
 				// Best-effort entitlement sync when logged in; never fail Stage-1 hosted launch

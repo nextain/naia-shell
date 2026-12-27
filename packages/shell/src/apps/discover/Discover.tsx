@@ -550,19 +550,25 @@ export default function Discover({
 		(installedDescriptor?.builtIn === true ||
 			STAGE1_HOSTED_BY_ID.get(selected.id)?.nativeBuiltIn === true);
 	const triggerInstallOrUpdate = (item: PublicItem) => {
-		if (!isWebAuthenticated() && (!ready || (item.price ?? 0) > 0)) {
-			openWebLoginPrompt("app-store");
-		} else if (!ready) {
-			setStatus(
-				t(
-					window.isSecureContext
-						? "webWorkspace.configReadFailed"
-						: "webWorkspace.secureStorageNeeded",
-				),
-			);
-		} else {
-			setConfirm(true);
+		if (!isWebAuthenticated()) {
+			if (
+				!ready ||
+				(item.price ?? 0) > 0 ||
+				!STAGE1_HOSTED_BY_ID.get(item.id)?.freeWithoutLogin
+			) {
+				openWebLoginPrompt("app-store");
+				return;
+			}
 		}
+		if (window.isSecureContext === false) {
+			setStatus(t("webWorkspace.secureStorageNeeded"));
+			return;
+		}
+		if (workspace.phase === "error") {
+			setStatus(t("webWorkspace.configReadFailed"));
+			return;
+		}
+		setConfirm(true);
 	};
 	const effectiveTrailer =
 		selected?.kind === "app"
@@ -1024,6 +1030,7 @@ export default function Discover({
 					{confirm && (
 						<InstallConfirmation
 							appId={selected.id}
+							allowFreeClaim
 							onClose={() => setConfirm(false)}
 						/>
 					)}
@@ -1064,17 +1071,7 @@ export default function Discover({
 								disabled={busy}
 								onClick={() => {
 									if (installed) setActiveApp(selected.id);
-									else if (!isWebAuthenticated() && (!ready || (selected.price ?? 0) > 0))
-										openWebLoginPrompt("app-store");
-									else if (!ready)
-										setStatus(
-											t(
-												window.isSecureContext
-													? "webWorkspace.configReadFailed"
-													: "webWorkspace.secureStorageNeeded",
-											),
-										);
-									else setConfirm(true);
+									else triggerInstallOrUpdate(selected);
 								}}
 							>
 								{t(installed ? "webAppStore.open" : "webAppInstall.accept")}
@@ -1172,6 +1169,7 @@ export default function Discover({
 					{confirm && (
 						<InstallConfirmation
 							appId={selected.id}
+							allowFreeClaim
 							onClose={() => setConfirm(false)}
 						/>
 					)}

@@ -69,9 +69,11 @@ export function WebAppInstallLink({ ready }: { ready: boolean }) {
 
 export function InstallConfirmation({
 	appId,
+	allowFreeClaim = false,
 	onClose,
 }: {
 	appId: string | null;
+	allowFreeClaim?: boolean;
 	onClose: () => void;
 }) {
 	const [catalog, setCatalog] = useState<CatalogState>({
@@ -131,7 +133,12 @@ export function InstallConfirmation({
 					return;
 				}
 			} else {
-				await adapter.installApp(appId, { purchaseIfNeeded: false });
+				await adapter.installApp(
+					appId,
+					allowFreeClaim
+						? { purchaseIfNeeded: false, allowFreeClaim: true }
+						: { purchaseIfNeeded: false },
+				);
 				await loadInstalledApps();
 				if (!appRegistry.get(appId)) {
 					setIssue("failed");

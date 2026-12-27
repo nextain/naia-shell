@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+	clearAppStoreHelpCacheForTests,
+	fetchAppStoreHelp,
+} from "../app-store-help";
 import {
 	compareSemver,
 	publicLink,
@@ -333,5 +337,83 @@ describe("App Store storefront parity sanitizers, metadata & semver", () => {
 		expect(compareSemver("2.0.0", "1.9.9")).toBeLessThan(0);
 		expect(compareSemver(undefined, "1.0.0")).toBe(0);
 		expect(compareSemver("bad", "1.0.0")).toBe(0);
+	});
+
+	it("accepts hosted-apps preview thumbnails, rejects %2e%2e traversal, and deduplicates tags case-insensitively", () => {
+		const previewUrl =
+			"https://dev.naia.land/app/hosted-apps/lab.ludex.yeoul-madi-studio/preview.png";
+		expect(
+			sanitizeStoreAssetImageUrl(previewUrl, "lab.ludex.yeoul-madi-studio"),
+		).toBe(previewUrl);
+		expect(
+			sanitizeStoreAssetImageUrl(
+				"/app/hosted-apps/lab.ludex.yeoul-madi-studio/preview.webp",
+				"lab.ludex.yeoul-madi-studio",
+			),
+		).toBe("/app/hosted-apps/lab.ludex.yeoul-madi-studio/preview.webp");
+		expect(
+			sanitizeStoreAssetImageUrl(previewUrl, "land.naia.other-app"),
+		).toBeUndefined();
+		expect(
+			sanitizeStoreAssetImageUrl(
+				"https://dev.naia.land/app/hosted-apps/lab.ludex.yeoul-madi-studio/%2e%2e/secret.png",
+				"lab.ludex.yeoul-madi-studio",
+			),
+		).toBeUndefined();
+		expect(
+			sanitizeStoreManualUrl("https://dev.naia.land/ko/manual/%2e%2e/secret"),
+		).toBeUndefined();
+
+		const items = readCatalog(
+			{
+				apps: [
+					{
+						slug: "lab.ludex.yeoul-madi-studio",
+						visibility: "public",
+						version: "0.1.0",
+						names: { ko: "여울 마디 3D 스튜디오" },
+						thumbnailUrl: previewUrl,
+						tags: ["3D", "avatar", "Avatar", "3d"],
+					},
+				],
+			},
+			true,
+			"ko",
+		);
+		expect(items).toHaveLength(1);
+		expect(items[0].thumbnail).toBe(previewUrl);
+		expect(items[0].tags).toEqual(["3D", "avatar"]);
+	});
+
+	it("does not negative-cache transient 5xx or 429 responses in fetchAppStoreHelp", async () => {
+		clearAppStoreHelpCacheForTests();
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(new Response("Service Unavailable", { status: 503 }))
+			.mockResolvedValueOnce(new Response("Too Many Requests", { status: 429 }))
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						appId: "lab.ludex.yeoul-madi-studio",
+						tags: ["3D"],
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			expect(
+				await fetchAppStoreHelp("lab.ludex.yeoul-madi-studio", "ko"),
+			).toBeNull();
+			expect(
+				await fetchAppStoreHelp("lab.ludex.yeoul-madi-studio", "ko"),
+			).toBeNull();
+			const ok = await fetchAppStoreHelp("lab.ludex.yeoul-madi-studio", "ko");
+			expect(ok?.appId).toBe("lab.ludex.yeoul-madi-studio");
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+		} finally {
+			clearAppStoreHelpCacheForTests();
+			vi.unstubAllGlobals();
+		}
 	});
 });

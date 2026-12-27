@@ -22,6 +22,7 @@ export interface AppStoreHelpData {
 
 const HELP_CACHE_MAX = 40;
 const HELP_TIMEOUT_MS = 8000;
+const DEFINITIVE_NEGATIVE_STATUSES = new Set([400, 404, 410, 422]);
 const helpCache = new Map<string, AppStoreHelpData | null>();
 
 export function clearAppStoreHelpCacheForTests(): void {
@@ -94,7 +95,11 @@ export async function fetchAppStoreHelp(
 			},
 		);
 		if (!res.ok) {
-			if (!signal?.aborted && !controller.signal.aborted) {
+			if (
+				!signal?.aborted &&
+				!controller.signal.aborted &&
+				DEFINITIVE_NEGATIVE_STATUSES.has(res.status)
+			) {
 				setCached(cacheKey, null);
 			}
 			return null;
@@ -113,7 +118,7 @@ export async function fetchAppStoreHelp(
 			? [
 					...new Set(
 						rec.screenshots
-							.map((entry) => sanitizeStoreAssetImageUrl(entry))
+							.map((entry) => sanitizeStoreAssetImageUrl(entry, appId))
 							.filter((u): u is string => Boolean(u)),
 					),
 				].slice(0, 12)

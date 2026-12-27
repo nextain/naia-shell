@@ -11,6 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as distributionModule from "../../../lib/distribution";
 import { setLocale } from "../../../lib/i18n";
 import { appRegistry } from "../../../lib/app-registry";
+import * as appLoaderModule from "../../../lib/app-loader";
+import {
+	type PlatformAppStoreAdapter,
+	setPlatformAppStoreAdapterForTests,
+} from "../../../lib/app-store-adapter";
+import { useAppStore } from "../../../stores/app";
+import { setWebAssetsModeForTests } from "../../../lib/web-runtime/web-assets";
 import {
 	resetWebAdkStatusForTests,
 	setWebAdkStatus,
@@ -85,6 +92,10 @@ afterEach(async () => {
 	clearAppStoreHelpCacheForTests();
 	appRegistry.unregister("land.naia.llm-atlas");
 	appRegistry.unregister("land.naia.cloud-drive-sync");
+	appRegistry.unregister("lab.ludex.yeoul-madi-studio");
+	setPlatformAppStoreAdapterForTests(null);
+	setWebAssetsModeForTests(null);
+	useAppStore.getState().setActiveApp(null);
 	localStorage.clear();
 	resetWebAdkStatusForTests();
 	await setLocale("ko");
@@ -257,5 +268,93 @@ describe("Discover App Store storefront parity", () => {
 		expect(screen.getByTestId("discover-remove-app")).toHaveTextContent(
 			"앱 제거",
 		);
+	});
+
+	it("opens InstallConfirmation with allowFreeClaim for a signed-in user even while workspace.phase is installing and installs cleanly", async () => {
+		const appId = "lab.ludex.yeoul-madi-studio";
+		setWebAssetsModeForTests(true);
+		vi.stubGlobal("isSecureContext", true);
+		setWebAdkStatus({ phase: "installing", done: 44, total: 82 });
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia_test_key_1234567890");
+
+		const installApp = vi.fn(async () => {});
+		const adapter: PlatformAppStoreAdapter = {
+			kind: "web-http",
+			listCatalog: vi.fn(async () => [
+				{
+					appId,
+					version: "0.1.0",
+					priceCredits: 0,
+					manifest: { id: appId, name: "여울 마디 3D 스튜디오", version: "0.1.0" },
+				},
+			]),
+			listEntitlements: vi.fn(async () => []),
+			listInstalledManifests: vi.fn(async () => []),
+			checkEntitlement: vi.fn(async () => true),
+			verifyAppTrust: vi.fn(async () => true),
+			purchaseApp: vi.fn(async () => {}),
+			installApp,
+			uninstallApp: vi.fn(async () => {}),
+			openStoreSurface: vi.fn(async () => {}),
+			resolveFrameSrc: (url) => url,
+		};
+		setPlatformAppStoreAdapterForTests(adapter);
+		vi.spyOn(appLoaderModule, "loadInstalledApps").mockImplementation(async () => {
+			appRegistry.register({
+				id: appId,
+				name: "여울 마디 3D 스튜디오",
+				version: "0.1.0",
+				source: "installed",
+				center: () => null,
+			});
+		});
+
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.startsWith("/api/apps?lang=")) {
+					return new Response(
+						JSON.stringify({
+							apps: [
+								{
+									slug: appId,
+									visibility: "public",
+									version: "0.1.0",
+									category: "ent",
+									names: { ko: "여울 마디 3D 스튜디오" },
+									descriptions: { ko: "3D 스튜디오" },
+									thumbnailUrl:
+										"https://dev.naia.land/app/hosted-apps/lab.ludex.yeoul-madi-studio/preview.png",
+									creditPrice: 0,
+								},
+							],
+						}),
+						{ headers: { "content-type": "application/json" } },
+					);
+				}
+				return new Response("Not Found", { status: 404 });
+			}),
+		);
+
+		render(<Discover store />);
+		const tile = await screen.findByRole("button", { name: /여울 마디 3D 스튜디오/ });
+		fireEvent.click(tile);
+
+		const installBtn = await screen.findByRole("button", { name: "설치하고 열기" });
+		fireEvent.click(installBtn);
+
+		const confirmDialog = await screen.findByTestId("web-app-install-confirm");
+		const acceptBtn = await within(confirmDialog).findByTestId(
+			"web-app-install-accept",
+		);
+		fireEvent.click(acceptBtn);
+
+		await waitFor(() => expect(useAppStore.getState().activeApp).toBe(appId));
+		expect(installApp).toHaveBeenCalledExactlyOnceWith(appId, {
+			purchaseIfNeeded: false,
+			allowFreeClaim: true,
+		});
+		expect(screen.queryByTestId("web-app-install-confirm")).toBeNull();
 	});
 });

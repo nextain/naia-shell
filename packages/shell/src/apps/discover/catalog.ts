@@ -55,6 +55,8 @@ const SAFE_RELATIVE_IMAGE_RE =
 	/^\/(?:assets\/apps|branding)\/[a-zA-Z0-9_./-]+$/;
 const SAFE_BLOB_IMAGE_RE =
 	/^https:\/\/stnaiapub83b29893\.blob\.core\.windows\.net\/releases\/apps\/[a-zA-Z0-9_./-]+\.(?:png|webp|jpg|jpeg)$/i;
+const SAFE_HOSTED_APP_IMAGE_RE =
+	/^(?:https:\/\/(?:www|dev)\.naia\.land)?\/app\/hosted-apps\/([a-zA-Z0-9._-]+)\/[a-zA-Z0-9_./-]+\.(?:png|webp|jpg|jpeg)$/i;
 const SAFE_RELATIVE_MANUAL_RE = /^\/[a-z]{2}\/manual\/[a-zA-Z0-9._/-]+$/;
 
 export function sanitizeStoreTrailerUrl(
@@ -143,7 +145,10 @@ export function resolveStoreTrailerUrl(
 	return undefined;
 }
 
-export function sanitizeStoreAssetImageUrl(raw: unknown): string | undefined {
+export function sanitizeStoreAssetImageUrl(
+	raw: unknown,
+	appId?: string,
+): string | undefined {
 	if (typeof raw !== "string") return undefined;
 	const s = raw.trim();
 	if (
@@ -152,6 +157,7 @@ export function sanitizeStoreAssetImageUrl(raw: unknown): string | undefined {
 		s.includes("#") ||
 		s.includes("?") ||
 		s.includes("..") ||
+		/%2e%2e/i.test(s) ||
 		/[\s\\]/.test(s)
 	) {
 		return undefined;
@@ -165,13 +171,28 @@ export function sanitizeStoreAssetImageUrl(raw: unknown): string | undefined {
 	) {
 		return s;
 	}
+	const hostedMatch = SAFE_HOSTED_APP_IMAGE_RE.exec(s);
+	if (hostedMatch) {
+		const pathPart = s.startsWith("https://")
+			? s.slice("https://".length)
+			: s;
+		if (pathPart.includes("//")) return undefined;
+		if (appId !== undefined && hostedMatch[1] !== appId) return undefined;
+		return s;
+	}
 	return undefined;
 }
 
 export function sanitizeStoreManualUrl(raw: unknown): string | undefined {
 	if (typeof raw !== "string") return undefined;
 	const s = raw.trim();
-	if (!s || s.length > 512 || s.includes("..") || /[\s\\]/.test(s)) {
+	if (
+		!s ||
+		s.length > 512 ||
+		s.includes("..") ||
+		/%2e%2e/i.test(s) ||
+		/[\s\\]/.test(s)
+	) {
 		return undefined;
 	}
 	if (SAFE_RELATIVE_MANUAL_RE.test(s) && !s.includes("//")) {
@@ -188,7 +209,8 @@ export function sanitizeStoreManualUrl(raw: unknown): string | undefined {
 				(parsed.host === "www.naia.land" || parsed.host === "dev.naia.land") &&
 				!parsed.username &&
 				!parsed.password &&
-				!parsed.pathname.includes("..")
+				!parsed.pathname.includes("..") &&
+				!/%2e%2e/i.test(parsed.pathname)
 			) {
 				return parsed.toString();
 			}
@@ -312,11 +334,14 @@ export function readCatalog(
 			: (/^\/(assets|branding|studio\/backdrops)\/[a-zA-Z0-9_./-]+$/.test(
 						image,
 					) &&
-						!image.includes("..")) ||
+						!image.includes("..") &&
+						!/%2e%2e/i.test(image)) ||
 					(/^https:\/\/stnaiapub83b29893\.blob\.core\.windows\.net\/releases\/apps\/[a-z0-9_.-]+\/[0-9a-z.-]+\/thumbnail\.(png|webp)$/i.test(
 						image,
 					) &&
-						!image.includes("..")) ||
+						!image.includes("..") &&
+						!/%2e%2e/i.test(image)) ||
+					(store && sanitizeStoreAssetImageUrl(image, id) === image) ||
 					image === "/api/showcase/" + id + "/avatar/thumbnail" ||
 					image === "/api/showcase/" + id + "/backdrop/thumbnail"
 				? image
@@ -342,19 +367,26 @@ export function readCatalog(
 			const trailerUrl = resolveStoreTrailerUrl(rawRec, id, locale);
 			const naiaDoes = text(rawRec.naiaDoes).slice(0, 600) || undefined;
 			const tags = Array.isArray(rawRec.tags)
-				? [
-						...new Set(
-							rawRec.tags
-								.map((entry) => text(entry).slice(0, 64))
-								.filter(Boolean),
-						),
-					].slice(0, 12)
+				? (() => {
+						const out: string[] = [];
+						const seenTags = new Set<string>();
+						for (const entry of rawRec.tags) {
+							const tag = text(entry).slice(0, 64);
+							if (!tag) continue;
+							const lower = tag.toLowerCase();
+							if (seenTags.has(lower)) continue;
+							seenTags.add(lower);
+							out.push(tag);
+							if (out.length >= 12) break;
+						}
+						return out;
+					})()
 				: undefined;
 			const screenshots = Array.isArray(rawRec.screenshots)
 				? [
 						...new Set(
 							rawRec.screenshots
-								.map((entry) => sanitizeStoreAssetImageUrl(entry))
+								.map((entry) => sanitizeStoreAssetImageUrl(entry, id))
 								.filter((u): u is string => Boolean(u)),
 						),
 					].slice(0, 12)
