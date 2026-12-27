@@ -5140,6 +5140,7 @@ export function SettingsTab() {
 		// Auto-save theme immediately — no need to hit the save button
 		const current = loadConfig();
 		if (current) saveConfig({ ...current, theme: id });
+		void writeNaiaUiConfig({ theme: id });
 	}
 
 	function handleUiFontScaleChange(id: UiFontScaleId) {
@@ -5148,6 +5149,7 @@ export function SettingsTab() {
 		applyUiFontScale(id);
 		const current = loadConfig();
 		if (current) saveConfig({ ...current, uiFontScale: id });
+		void writeNaiaUiConfig({ uiFontScale: id });
 	}
 
 	function handleUiFontScaleKeyDown(

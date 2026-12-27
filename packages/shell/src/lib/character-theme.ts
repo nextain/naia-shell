@@ -773,9 +773,14 @@ export function readCharacterThemes(value: unknown): CharacterTheme[] {
 				t.name.length <= 80 &&
 				typeof t.nvaModel === "string" &&
 				SAFE_NVA_MODEL_RE.test(t.nvaModel) &&
-				["edge", "nextain", "naia-local-voice", "browser", "vllm"].includes(
-					t.ttsProvider,
-				) &&
+				[
+					"edge",
+					"nextain",
+					"naia-local-voice",
+					"browser",
+					"vllm",
+					"pulip",
+				].includes(t.ttsProvider) &&
 				typeof t.ttsVoice === "string" &&
 				t.ttsVoice.length <= 300 &&
 				(t.mode === undefined ||

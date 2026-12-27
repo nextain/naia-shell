@@ -227,9 +227,14 @@ export function parseNctArchive(zipBytes: Uint8Array): ParsedNctArchive {
 	const nvaModelStem = resolvedNvaModel.replace(/\.nva$/i, "");
 	const ttsProvider =
 		typeof t.ttsProvider === "string" &&
-		["edge", "nextain", "naia-local-voice", "browser", "vllm"].includes(
-			t.ttsProvider,
-		)
+		[
+			"edge",
+			"nextain",
+			"naia-local-voice",
+			"browser",
+			"vllm",
+			"pulip",
+		].includes(t.ttsProvider)
 			? (t.ttsProvider as CharacterTheme["ttsProvider"])
 			: "nextain";
 	const ttsVoice =

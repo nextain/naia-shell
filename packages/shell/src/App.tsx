@@ -1369,6 +1369,8 @@ export function App() {
 					return { kind: "done" };
 				}
 				saveConfig(reconciled);
+				applyTheme(reconciled.theme ?? "midnight");
+				applyUiFontScale(reconciled.uiFontScale);
 				// Run legacy value migrations after the ADK file has been merged.
 				// The mount-time migration can only see the pre-hydration render cache.
 				migrateSpeechStyleValues();
