@@ -1,4 +1,5 @@
 import { ExpressiveSpeechStage } from "./nva-speech/expressive-stage";
+import type { EmotionName } from "../vrm/expression";
 import { Logger } from "../logger";
 import {
 	type NvaManifest,
@@ -38,10 +39,12 @@ import {
 	type NvaSpeechTier,
 	resolveNvaSpeechTier,
 } from "./nva-speech/speech-tier-schema";
-import type {
-	AvatarSpeechTiming,
-	PreparedSpeech,
-	SpeechPlan,
+import {
+	type AvatarSpeechTiming,
+	type PreparedSpeech,
+	type SpeechEmotionOptions,
+	type SpeechPlan,
+	normalizeSpeechEmotion,
 } from "./nva-speech/speech-timing";
 import { takePrewarmedSpeechAsset } from "./nva-speech/speech-asset-prewarm";
 import {
@@ -198,6 +201,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	private running = false;
 	private playbackTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
 	private speechStage: SpeechStageLike | null = null;
+	private nextExpression: SpeechEmotionOptions = {};
 	private prefetchedSpeechStage: SpeechStageLike | null = null;
 	/** Owner of the current prefetch; a superseded prefetch must not cancel a newer one on a reused stage. */
 	private prefetchTicket: object | null = null;
@@ -697,6 +701,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	 * (canonical player); without a plan the idle clip keeps playing.
 	 */
 	setSpeakingVisual(active: boolean): void {
+		if (!active) this.nextExpression = {};
 		if (!this.video || this.disposed) return;
 		this.speakingVisual = active;
 		this.config.onSpeaking?.(active);
@@ -724,6 +729,26 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		}
 	}
 
+	/** Existing playback and already prepared sentences keep their own selection. */
+	setEmotion(emotion: EmotionName, intensity?: number): void {
+		this.nextExpression = { emotion, intensity };
+	}
+
+	private selectSpeechExpression(input?: SpeechEmotionOptions) {
+		// A new explicit emotion never inherits the previous utterance's strength.
+		return normalizeSpeechEmotion(input?.emotion !== undefined ? input : {
+			emotion: this.nextExpression.emotion,
+			intensity: input?.intensity ?? this.nextExpression.intensity,
+		});
+	}
+
+	private prepareStage(stage: SpeechStageLike, plan: SpeechPlan, expression?: SpeechEmotionOptions) {
+		if (stage instanceof ExpressiveSpeechStage) {
+			return stage.prepare(plan, this.selectSpeechExpression(expression));
+		}
+		return stage.prepare(plan);
+	}
+
 	/** Play one aligned or browser-timed plan through the canonical player. */
 	async playSpeechTiming(timing: AvatarSpeechTiming): Promise<boolean> {
 		if (isNarrowPortraitScreen()) return false;
@@ -739,7 +764,9 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		this.speechKeyColor = this.keyColorFor(
 			this.config.manifest.animations.talking?.clip ?? "",
 		);
-		return stage.start(timing);
+		return stage instanceof ExpressiveSpeechStage
+			? stage.start({ ...timing, ...this.selectSpeechExpression(timing) })
+			: stage.start(timing);
 	}
 
 	/** True when this avatar carries the canonical speech set. */
@@ -755,14 +782,14 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	}
 
 	/** Load a plan ahead of its sound; play(clock) once the sound starts. */
-	async prepareSpeechTiming(plan: SpeechPlan): Promise<PreparedSpeech | null> {
+	async prepareSpeechTiming(plan: SpeechPlan, expression?: SpeechEmotionOptions): Promise<PreparedSpeech | null> {
 		if (isNarrowPortraitScreen()) return null;
 		const stage = this.speechStage;
 		if (!stage || this.disposed) return null;
 		this.speechKeyColor = this.keyColorFor(
 			this.config.manifest.animations.talking?.clip ?? "",
 		);
-		return stage.prepare(plan);
+		return this.prepareStage(stage, plan, expression);
 	}
 
 	/**
@@ -770,7 +797,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	 * into the active stage stops its current plan, so the standby stage remains
 	 * invisible until the matching audio starts and its PreparedSpeech is used.
 	 */
-	async prefetchSpeechTiming(plan: SpeechPlan): Promise<PreparedSpeech | null> {
+	async prefetchSpeechTiming(plan: SpeechPlan, expression?: SpeechEmotionOptions): Promise<PreparedSpeech | null> {
 		if (isNarrowPortraitScreen()) return null;
 		const host = this.mountedVideo;
 		if (!this.speechStage || !host || this.disposed) return null;
@@ -783,7 +810,7 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		this.speechKeyColor = this.keyColorFor(
 			this.config.manifest.animations.talking?.clip ?? "",
 		);
-		const ready = await stage.prepare(plan);
+		const ready = await this.prepareStage(stage, plan, expression);
 		if (!ready || this.prefetchTicket !== ticket || this.disposed) {
 			// A superseded prefetch already gave its stage back (or to a newer prefetch).
 			if (this.prefetchTicket === ticket) this.cancelPrefetchedSpeechTiming();
@@ -1865,6 +1892,11 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 								);
 								drew = true;
 							}
+						} else if (stage instanceof ExpressiveSpeechStage) {
+							// Validated RGBA sprites already contain the final matte. WebM
+							// keying or alpha repair here can fill transparent arm gaps.
+							drawTarget.drawImage(source, rect.dx, rect.dy, rect.dw, rect.dh);
+							drew = true;
 						} else if (keyColor && !this.keyerFailed) {
 							try {
 								if (!this.keyer)

@@ -1,6 +1,6 @@
 import type { NvaManifest } from "../../nva";
 import type { SpeechStageLike } from "./light-speech-stage";
-import type { AvatarSpeechTiming, PreparedSpeech, SpeechPlan } from "./speech-timing";
+import type { AvatarSpeechTiming, PreparedSpeech, SpeechEmotionOptions, SpeechPlan } from "./speech-timing";
 import { validateSpeechPlan } from "./vendor/speech-plan.js";
 import { expressiveSpec, expressiveUnitAt, loadExpressiveFrames, type ExpressiveSpec } from "./expressive-core";
 
@@ -51,15 +51,16 @@ export class ExpressiveSpeechStage implements SpeechStageLike {
 
 	async start(timing: AvatarSpeechTiming): Promise<boolean> {
 		if (typeof timing.clock !== "function") return false;
-		const ready = await this.prepare(timing.plan);
+		const ready = await this.prepare(timing.plan, timing);
 		return ready ? ready.play(timing.clock) : false;
 	}
 
-	async prepare(plan: SpeechPlan): Promise<PreparedSpeech | null> {
+	async prepare(plan: SpeechPlan, expression: SpeechEmotionOptions = {}): Promise<PreparedSpeech | null> {
 		if (this.abort.signal.aborted || !plan ||
 			(plan.quality_mode !== "aligned" && plan.quality_mode !== "browser-timed") ||
 			!validateSpeechPlan(plan).ok) return null;
 		this.stop();
+		const pinned = { emotion: expression.emotion, intensity: expression.intensity };
 		const token = this.generation;
 		try { await this.warmAssets(); } catch { return null; }
 		if (!this.frames || this.generation !== token) return null;
@@ -74,7 +75,7 @@ export class ExpressiveSpeechStage implements SpeechStageLike {
 					try {
 						const t = clock();
 						if (this.generation !== token || !this.plan || !this.frames) return;
-						this.frames.paint(this.ctx, expressiveUnitAt(this.plan.events, t));
+						this.frames.paint(this.ctx, expressiveUnitAt(this.plan.events, t), false, pinned);
 						this.raf = requestAnimationFrame(tick);
 					} catch {
 						if (token === this.generation) this.stop();

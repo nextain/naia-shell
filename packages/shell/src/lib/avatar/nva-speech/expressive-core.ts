@@ -18,6 +18,7 @@ type Asset = {
 export interface ExpressiveSpec {
   width: number;
   height: number;
+  base: Rect;
   mouth: Rect;
   feather: number;
   files: readonly Asset[];
@@ -92,7 +93,25 @@ export function expressiveSpec(input: unknown): ExpressiveSpec | null {
     add("base", entry.base, hashes.base, emotion);
     for (const key of EXPRESSIVE_UNITS) add(key, shapes[key], hashes[key], emotion);
   }
-  return { width, height, mouth, feather: spec.feather_px, files };
+  return { width, height, base, mouth, feather: spec.feather_px, files };
+}
+
+export interface SpeechExpression {
+  emotion?: string;
+  intensity?: number;
+}
+
+const expressionSets = [
+  ["neutral"], ["happy", "joy"], ["angry", "anger"],
+  ["sad", "sadness"], ["surprised", "surprise"],
+];
+
+export function selectExpression(available: ReadonlySet<string>, input: SpeechExpression = {}) {
+  const strength = input.intensity ?? 1;
+  const group = expressionSets.find(keys => keys.includes(input.emotion ?? ""));
+  const key = Number.isFinite(strength) && strength > 0
+    ? group?.find(name => available.has(name)) ?? "neutral" : "neutral";
+  return { key, intensity: key === "neutral" ? 1 : Math.min(strength, 1) };
 }
 
 type Events = readonly { unit: string; start_us: number; end_us: number }[];
@@ -165,15 +184,19 @@ export function validateExpressiveAlpha(
 export async function loadExpressiveFrames(
   spec: ExpressiveSpec, read: (path: string) => Promise<Blob>, signal: AbortSignal,
 ) {
-  const images = new Map<Asset["role"], ImageBitmap>();
+  const images = new Map<string, ImageBitmap>();
+  const available = new Set(spec.files.filter(f => f.role === "base").map(f => f.emotion));
+  const keep = new Set(expressionSets.map(([emotion]) => selectExpression(available, { emotion }).key));
   const probe = document.createElement("canvas");
   const ctx = probe.getContext("2d", { willReadFrequently: true });
   check(ctx, "canvas unavailable");
   let remaining = 160 * 1024 * 1024;
-  let last: Unit | undefined;
+  let last = "";
+  let decodedBytes = 0;
   let disposed = false;
   const dispose = () => {
     disposed = true;
+    probe.width = probe.height = 0;
     signal.removeEventListener("abort", dispose);
     for (const bitmap of images.values()) bitmap.close();
     images.clear();
@@ -198,10 +221,12 @@ export async function loadExpressiveFrames(
         const rgba = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
         validateExpressiveAlpha(rgba, file.width, file.height,
           file.role !== "anchor" && file.role !== "base", spec.feather);
-        // v1 neutral player paints only a full still and the localized mouth.
-        // A base face image is authenticated but never overlaid on a moving body.
-        if (file.role === "anchor" || (file.emotion === "neutral" && file.role !== "base")) {
-          images.set(file.role, bitmap);
+        // Validate every declared file, but only retain playable expressions.
+        if (file.role === "anchor" || (keep.has(file.emotion) &&
+          !(file.emotion === "neutral" && file.role === "base"))) {
+          decodedBytes += bitmap.width * bitmap.height * 4;
+          check(decodedBytes <= 160 * 1024 * 1024, "decoded asset size");
+          images.set(file.emotion + "/" + file.role, bitmap);
           retained = true;
         }
       } finally {
@@ -217,19 +242,46 @@ export async function loadExpressiveFrames(
   }
   return {
     dispose,
-    paint(target: CanvasRenderingContext2D, unit: Unit, force = false) {
-      if (disposed || (last === unit && !force)) return;
-      const anchor = images.get("anchor");
-      const patch = images.get(unit);
-      check(anchor && patch, "missing neutral asset");
+    paint(target: CanvasRenderingContext2D, unit: Unit, force = false, expression?: SpeechExpression) {
+      const { key, intensity } = selectExpression(available, expression);
+      const frame = key + "/" + intensity + "/" + unit;
+      if (disposed || (last === frame && !force)) return;
+      const anchor = images.get("/anchor");
+      const patch = images.get(key + "/" + unit);
+      const base = images.get(key + "/base");
+      check(anchor && patch && (key === "neutral" || base), "missing expression asset");
       const { width, height } = target.canvas;
       target.save();
       try {
         target.setTransform(width / spec.width, 0, 0, height / spec.height, 0, 0);
         target.clearRect(0, 0, spec.width, spec.height);
-        target.drawImage(anchor, 0, 0);
-        target.drawImage(patch, ...spec.mouth);
-        last = unit;
+        const full = base && base.width === spec.width && base.height === spec.height;
+        const draw = (layer: CanvasRenderingContext2D) => {
+          if (!full) layer.drawImage(anchor, 0, 0);
+          if (base) layer.drawImage(base, ...spec.base);
+          layer.drawImage(patch, ...spec.mouth);
+        };
+        if (intensity < 1) {
+          // Blend two complete poses in premultiplied space. Fading the mouth
+          // and the base separately would duplicate the outline and lip edges.
+          const neutral = images.get("neutral/" + unit);
+          check(neutral, "missing neutral patch");
+          if (probe.width !== spec.width) probe.width = spec.width;
+          if (probe.height !== spec.height) probe.height = spec.height;
+          ctx.clearRect(0, 0, spec.width, spec.height);
+          ctx.drawImage(anchor, 0, 0);
+          ctx.drawImage(neutral, ...spec.mouth);
+          target.globalAlpha = 1 - intensity;
+          target.drawImage(probe, 0, 0);
+          ctx.clearRect(0, 0, spec.width, spec.height);
+          draw(ctx);
+          target.globalCompositeOperation = "lighter";
+          target.globalAlpha = intensity;
+          target.drawImage(probe, 0, 0);
+        } else {
+          draw(target);
+        }
+        last = frame;
       } finally {
         target.restore();
       }
