@@ -10,6 +10,10 @@ import {
 	hashPairingCode,
 	signBridgeChallenge,
 } from "../src/index.js";
+import {
+	createAccountRequestVerifier,
+	extractVerifiedAccountId,
+} from "../src/relay-account-auth.js";
 // @ts-expect-error ESM bin script without .d.ts
 import { parseRelayArgs } from "../bin/naia-relay.mjs";
 
@@ -708,6 +712,183 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 			const p2Body = (await promote2.json()) as { masterEpoch: number; masterBridgeId: string };
 			expect(p2Body.masterEpoch).toBe(3);
 			expect(p2Body.masterBridgeId).toBe(bridgeC.bridgeId);
+		}, 15_000);
+	});
+
+	describe("extractVerifiedAccountId envelope unwrapping and fail-closed guards", () => {
+		it("unwraps Gateway { success: true, data: { id } } and nested data/user envelopes while preserving top-level precedence", () => {
+			expect(
+				extractVerifiedAccountId({
+					success: true,
+					data: {
+						id: "uuid-live-dev-123",
+						email: "user@example.com",
+						displayName: "Dev User",
+					},
+				}),
+			).toBe("uuid-live-dev-123");
+
+			expect(extractVerifiedAccountId({ data: { user_id: "acct-data-uid" } })).toBe(
+				"acct-data-uid",
+			);
+			expect(extractVerifiedAccountId({ data: { accountId: "acct-data-aid" } })).toBe(
+				"acct-data-aid",
+			);
+			expect(extractVerifiedAccountId({ user: { id: "acct-user-id" } })).toBe("acct-user-id");
+			expect(extractVerifiedAccountId({ user: { user_id: "acct-user-uid" } })).toBe(
+				"acct-user-uid",
+			);
+			expect(extractVerifiedAccountId({ user: { accountId: "acct-user-aid" } })).toBe(
+				"acct-user-aid",
+			);
+
+			// Top-level precedence preserved over nested data/user
+			expect(
+				extractVerifiedAccountId({
+					id: "top-level-id",
+					data: { id: "nested-data-id" },
+					user: { id: "nested-user-id" },
+				}),
+			).toBe("top-level-id");
+
+			// data takes precedence over user when top-level has no account ID
+			expect(
+				extractVerifiedAccountId({
+					data: { id: "nested-data-id" },
+					user: { id: "nested-user-id" },
+				}),
+			).toBe("nested-data-id");
+		});
+
+		it("fails closed on success=false, malformed nested shapes, invalid IDs, and inherited prototype properties", () => {
+			expect(
+				extractVerifiedAccountId({ success: false, data: { id: "should-reject" } }),
+			).toBeNull();
+			expect(extractVerifiedAccountId({ success: false, id: "should-reject" })).toBeNull();
+			expect(extractVerifiedAccountId({ data: [] })).toBeNull();
+			expect(extractVerifiedAccountId({ data: null })).toBeNull();
+			expect(extractVerifiedAccountId({ data: "string" })).toBeNull();
+			expect(extractVerifiedAccountId({ data: { id: 123 } })).toBeNull();
+			expect(extractVerifiedAccountId({ data: { id: "   " } })).toBeNull();
+			expect(extractVerifiedAccountId({ data: { id: "bad\nid" } })).toBeNull();
+			expect(extractVerifiedAccountId({ user: { id: "bad id" } })).toBeNull();
+
+			// Prototype-pollution / inherited property rejections
+			const inheritedEnvelope = Object.create({ data: { id: "proto-id" } });
+			expect(extractVerifiedAccountId(inheritedEnvelope)).toBeNull();
+			const inheritedUser = Object.create({ user: { id: "proto-user-id" } });
+			expect(extractVerifiedAccountId(inheritedUser)).toBeNull();
+			const nestedProto = { data: Object.create({ id: "proto-nested-id" }) };
+			expect(extractVerifiedAccountId(nestedProto)).toBeNull();
+		});
+
+		it("verifies wrapped Gateway /v1/auth/me envelopes in createAccountRequestVerifier and loopback naia-relay (GET + bridge_register) while rejecting success=false", async () => {
+			const verifyDirect = createAccountRequestVerifier("https://api-dev.naia.land/v1/auth/me", {
+				fetchImpl: async (_input, init) => {
+					const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+					if (auth === "Bearer tok-gw-ok") {
+						return new Response(
+							JSON.stringify({
+								success: true,
+								data: { id: "uuid-live-dev-123", email: "user@example.com" },
+							}),
+							{ status: 200, headers: { "Content-Type": "application/json" } },
+						);
+					}
+					if (auth === "Bearer tok-gw-fail") {
+						return new Response(
+							JSON.stringify({
+								success: false,
+								data: { id: "should-reject" },
+							}),
+							{ status: 200, headers: { "Content-Type": "application/json" } },
+						);
+					}
+					return new Response(null, { status: 401 });
+				},
+			});
+
+			expect(
+				await verifyDirect({
+					headers: { authorization: "Bearer tok-gw-ok" },
+				} as http.IncomingMessage),
+			).toEqual({ accountId: "uuid-live-dev-123" });
+			expect(
+				await verifyDirect({
+					headers: { authorization: "Bearer tok-gw-fail" },
+				} as http.IncomingMessage),
+			).toBeNull();
+
+			const mockVerifier = http.createServer((req, res) => {
+				if (req.url !== "/v1/auth/me") {
+					res.writeHead(404);
+					res.end();
+					return;
+				}
+				const auth = req.headers.authorization ?? "";
+				if (auth === "Bearer tok-gw-ok") {
+					res.writeHead(200, { "Content-Type": "application/json" });
+					res.end(
+						JSON.stringify({
+							success: true,
+							data: { id: "uuid-live-dev-123", email: "user@example.com" },
+						}),
+					);
+					return;
+				}
+				if (auth === "Bearer tok-gw-fail") {
+					res.writeHead(200, { "Content-Type": "application/json" });
+					res.end(
+						JSON.stringify({
+							success: false,
+							data: { id: "should-reject" },
+						}),
+					);
+					return;
+				}
+				res.writeHead(401);
+				res.end();
+			});
+
+			await new Promise<void>((resolve) => mockVerifier.listen(0, "127.0.0.1", resolve));
+			cleanups.push(() => new Promise<void>((resolve) => mockVerifier.close(() => resolve())));
+			const addr = mockVerifier.address();
+			if (!addr || typeof addr === "string") throw new Error("Failed to bind mock verifier");
+			const verifyUrl = `http://127.0.0.1:${addr.port}/v1/auth/me`;
+
+			const relay = await spawnRelay([
+				"--account-verify-url",
+				verifyUrl,
+				"--public-relay-url",
+				"wss://relay-dev.naia.land",
+			]);
+
+			// 1. bridge_register with accountToken verified via wrapped Gateway envelope
+			const registered = await registerBridgeOverWs({
+				relayWsUrl: relay.url,
+				accountToken: "tok-gw-ok",
+				role: "master",
+			});
+			expect(registered.registeredFrame.accountId).toBe("uuid-live-dev-123");
+			expect(registered.registeredFrame.role).toBe("master");
+
+			// 2. GET /v1/account/master-bridge returns 200 with unwrapped accountId and registered master
+			const masterRes = await fetch(`${relay.httpBaseUrl}/v1/account/master-bridge`, {
+				headers: { Authorization: "Bearer tok-gw-ok" },
+			});
+			expect(masterRes.status).toBe(200);
+			const masterBody = (await masterRes.json()) as {
+				accountId: string;
+				masterBridgeId: string | null;
+			};
+			expect(masterBody.accountId).toBe("uuid-live-dev-123");
+			expect(masterBody.masterBridgeId).toBe(registered.bridgeId);
+
+			// 3. success=false envelope fails closed with 401 on relay
+			const failRes = await fetch(`${relay.httpBaseUrl}/v1/account/master-bridge`, {
+				headers: { Authorization: "Bearer tok-gw-fail" },
+			});
+			expect(failRes.status).toBe(401);
 		}, 15_000);
 	});
 });

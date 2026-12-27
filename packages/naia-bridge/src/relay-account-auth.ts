@@ -126,23 +126,53 @@ export function extractBearerToken(req: IncomingMessage): string | null {
 	return token;
 }
 
+function pickOwnAccountIdField(obj: Record<string, unknown>): unknown {
+	if (Object.hasOwn(obj, "id") && obj.id !== undefined) {
+		return obj.id;
+	}
+	if (Object.hasOwn(obj, "user_id") && obj.user_id !== undefined) {
+		return obj.user_id;
+	}
+	if (Object.hasOwn(obj, "accountId") && obj.accountId !== undefined) {
+		return obj.accountId;
+	}
+	return undefined;
+}
+
 /**
  * Extract a validated account ID from an upstream JSON verification response.
- * Accepts top-level string fields in priority order: id, user_id, accountId.
+ * Supports top-level fields (`id`, `user_id`, `accountId`) as well as wrapped
+ * `{ data: { id | user_id | accountId } }` and `{ user: { id | user_id | accountId } }`
+ * envelopes (e.g. Gateway `/v1/auth/me` `{ success: true, data: { id } }`).
+ * Fails closed (`null`) if `success === false`.
  */
 export function extractVerifiedAccountId(payload: unknown): string | null {
 	if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
 		return null;
 	}
 	const obj = payload as Record<string, unknown>;
-	const raw =
-		Object.hasOwn(obj, "id") && obj.id !== undefined
-			? obj.id
-			: Object.hasOwn(obj, "user_id") && obj.user_id !== undefined
-				? obj.user_id
-				: Object.hasOwn(obj, "accountId") && obj.accountId !== undefined
-					? obj.accountId
-					: undefined;
+	if (Object.hasOwn(obj, "success") && obj.success === false) {
+		return null;
+	}
+	let raw = pickOwnAccountIdField(obj);
+	if (
+		raw === undefined &&
+		Object.hasOwn(obj, "data") &&
+		obj.data &&
+		typeof obj.data === "object" &&
+		!Array.isArray(obj.data)
+	) {
+		raw = pickOwnAccountIdField(obj.data as Record<string, unknown>);
+	}
+	if (
+		raw === undefined &&
+		Object.hasOwn(obj, "user") &&
+		obj.user &&
+		typeof obj.user === "object" &&
+		!Array.isArray(obj.user)
+	) {
+		raw = pickOwnAccountIdField(obj.user as Record<string, unknown>);
+	}
 	if (typeof raw !== "string") {
 		return null;
 	}
