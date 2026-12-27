@@ -32,6 +32,7 @@ vi.mock("@tauri-apps/plugin-store", () => ({
 
 import { setLocale } from "../../lib/i18n";
 import { CUSTOM_BROWSER_VOICE_EMOTION_PRESETS } from "../../lib/tts/custom-browser-voice-store";
+import * as pulipPreviewLipSync from "../../lib/tts/pulip-preview-lipsync";
 import * as pulipTts from "../../lib/tts/pulip-tts";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
@@ -252,6 +253,77 @@ describe("SettingsTab custom browser voice pack metadata UX", () => {
 			expect.objectContaining({
 				voice: "custom:solo-pack:0",
 				emotion: CUSTOM_BROWSER_VOICE_EMOTION_PRESETS.neutral,
+			}),
+		);
+	});
+
+	it("renders built-in 5-emotion preview pills only when builtinSupportsEmotion is true and forwards speaker + emotion to preview", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		vi.spyOn(pulipTts, "isPulipRuntimeSupported").mockReturnValue(true);
+		const previewSpy = vi
+			.spyOn(pulipPreviewLipSync, "speakPulipPreviewWithLipSync")
+			.mockResolvedValue({ played: true });
+
+		// Case 1: builtinSupportsEmotion is false/undefined -> built-in emotion pills are hidden
+		vi.spyOn(pulipTts, "getPulipStatus").mockReturnValue({
+			phase: "ready",
+			progress: 1,
+		});
+		vi.spyOn(pulipTts, "subscribePulipStatus").mockReturnValue(() => {});
+
+		const firstRender = render(<SettingsTab />);
+		fireEvent.click(
+			document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+		);
+		await waitFor(() => {
+			expect(screen.getByTestId("browser-tts-voice")).toBeDefined();
+		});
+		expect(screen.queryByTestId("builtin-pulip-emotion-presets")).toBeNull();
+		firstRender.unmount();
+
+		// Case 2: builtinSupportsEmotion === true -> 5 emotion pills appear, speaker choice preserved
+		vi.spyOn(pulipTts, "getPulipStatus").mockReturnValue({
+			phase: "ready",
+			progress: 1,
+			builtinSupportsEmotion: true,
+		});
+
+		render(<SettingsTab />);
+		fireEvent.click(
+			document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("builtin-pulip-emotion-presets")).toBeDefined();
+		});
+		for (const id of ["neutral", "joy", "anger", "sadness", "fear"]) {
+			expect(
+				screen.getByTestId(`builtin-voice-emotion-preset-${id}`),
+			).toBeDefined();
+		}
+
+		// Choose built-in speaker "seori" and emotion "joy"
+		const voiceSelect = screen.getByTestId(
+			"browser-tts-voice",
+		) as HTMLSelectElement;
+		fireEvent.change(voiceSelect, { target: { value: "seori" } });
+		expect(voiceSelect.value).toBe("seori");
+
+		const joyPill = screen.getByTestId("builtin-voice-emotion-preset-joy");
+		fireEvent.click(joyPill);
+		expect(joyPill.getAttribute("aria-pressed")).toBe("true");
+
+		// Click "미리 듣기" -> forwards speaker "seori", emotionPreset "joy", and joy vector [1,0,0,0]
+		fireEvent.click(screen.getByTestId("browser-tts-preview-btn"));
+		await waitFor(() => {
+			expect(previewSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(previewSpy).toHaveBeenCalledWith(
+			expect.objectContaining({
+				voice: "seori",
+				emotionPreset: "joy",
+				emotion: CUSTOM_BROWSER_VOICE_EMOTION_PRESETS.joy,
 			}),
 		);
 	});

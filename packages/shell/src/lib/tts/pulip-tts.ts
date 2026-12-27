@@ -35,7 +35,7 @@ import {
 const TAG = "pulip-tts";
 
 export const PULIP_SAMPLE_RATE = 24_000;
-export const PULIP_CACHE_NAME = "naia-pulip-tts-v1";
+export const PULIP_CACHE_NAME = "naia-pulip-tts-v2";
 export const PULIP_DEFAULT_INIT_TIMEOUT_MS = 15_000;
 export const PULIP_DEFAULT_SYNTH_TIMEOUT_MS = 15_000;
 export const PULIP_DEFAULT_INSPECT_TIMEOUT_MS = 25_000;
@@ -61,6 +61,8 @@ export interface PulipStatus {
 	readonly phase: PulipStatusPhase;
 	/** Normalized download/init progress in `[0, 1]`. */
 	readonly progress: number;
+	/** Whether the loaded built-in PulipTTS model exposes the 4-axis `emotion` input tensor. */
+	readonly builtinSupportsEmotion?: boolean;
 }
 
 export type PulipStatusListener = (status: PulipStatus) => void;
@@ -439,6 +441,7 @@ export class PulipTtsEngine {
 	private pendingInspects = new Map<number, PendingInspect>();
 	private modelReady = false;
 	private loadedModelKey: string | null = null;
+	private builtinSupportsEmotion = false;
 	private permanentFailure: PulipFallbackError | null = null;
 	private initFailureCount = 0;
 	private status: PulipStatus = IDLE_PULIP_STATUS;
@@ -486,6 +489,11 @@ export class PulipTtsEngine {
 		return this.status;
 	}
 
+	/** Whether the loaded built-in PulipTTS ONNX model supports 4-axis emotion conditioning. */
+	getBuiltinSupportsEmotion(): boolean {
+		return this.builtinSupportsEmotion;
+	}
+
 	/** Subscribe to lifecycle status changes (`idle` | `downloading` | `ready` | `fallback`). */
 	subscribeStatus(listener: PulipStatusListener): () => void {
 		this.statusListeners.add(listener);
@@ -498,10 +506,19 @@ export class PulipTtsEngine {
 		const clamped = Number.isFinite(progress)
 			? Math.max(0, Math.min(1, progress))
 			: 0;
-		if (this.status.phase === phase && this.status.progress === clamped) {
+		const supportsEmotion = this.builtinSupportsEmotion;
+		if (
+			this.status.phase === phase &&
+			this.status.progress === clamped &&
+			Boolean(this.status.builtinSupportsEmotion) === supportsEmotion
+		) {
 			return;
 		}
-		this.status = Object.freeze({ phase, progress: clamped });
+		this.status = Object.freeze(
+			supportsEmotion
+				? { phase, progress: clamped, builtinSupportsEmotion: true }
+				: { phase, progress: clamped },
+		);
 		for (const listener of this.statusListeners) {
 			try {
 				listener(this.status);
@@ -515,6 +532,7 @@ export class PulipTtsEngine {
 	resetSessionState(): void {
 		this.permanentFailure = null;
 		this.initFailureCount = 0;
+		this.builtinSupportsEmotion = false;
 		this.setStatus("idle", 0);
 	}
 
@@ -774,10 +792,14 @@ export class PulipTtsEngine {
 				typeof msg.modelKey === "string" && msg.modelKey.length > 0
 					? msg.modelKey
 					: (this.pending?.modelKey ?? BUILTIN_MODEL_KEY);
+			if (this.loadedModelKey === BUILTIN_MODEL_KEY) {
+				this.builtinSupportsEmotion = msg.supportsEmotion === true;
+			}
 			this.initFailureCount = 0;
 			this.setStatus("ready", 1);
 			Logger.debug(TAG, "Model ready in worker", {
 				modelKey: this.loadedModelKey,
+				builtinSupportsEmotion: this.builtinSupportsEmotion,
 			});
 			return;
 		}
@@ -1487,6 +1509,7 @@ export class PulipTtsEngine {
 		this.failAllPendingInspects("PulipTTS engine disposed");
 		this.terminateWorker();
 		this.audioCtx = null;
+		this.builtinSupportsEmotion = false;
 		this.setStatus("idle", 0);
 	}
 }
@@ -1499,7 +1522,9 @@ const sharedStatusListeners = new Set<PulipStatusListener>();
 function emitSharedStatus(next: PulipStatus): void {
 	if (
 		sharedStatusSnapshot.phase === next.phase &&
-		sharedStatusSnapshot.progress === next.progress
+		sharedStatusSnapshot.progress === next.progress &&
+		Boolean(sharedStatusSnapshot.builtinSupportsEmotion) ===
+			Boolean(next.builtinSupportsEmotion)
 	) {
 		return;
 	}

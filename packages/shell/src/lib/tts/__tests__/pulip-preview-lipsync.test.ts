@@ -208,14 +208,17 @@ describe("pulip-preview-lipsync", () => {
 			return { played: true };
 		});
 
+		const onDurationChangeSpy = vi.fn();
 		const previewPromise = speakPulipPreviewWithLipSync({
 			text: "안녕하세요 테스트 문장입니다.",
 			voice: "pulip",
 			locale: "ko",
+			onDurationChange: onDurationChangeSpy,
 		});
 
 		// Should not call updateSpeechPlan yet because playSpeechTiming is still pending
 		expect(renderer.updateSpeechPlan).not.toHaveBeenCalled();
+		expect(onDurationChangeSpy).not.toHaveBeenCalled();
 
 		// Resolve playSpeechTiming -> queued 1.6s update flushes immediately
 		resolveTiming(true);
@@ -225,6 +228,8 @@ describe("pulip-preview-lipsync", () => {
 		expect(
 			renderer.updateSpeechPlan.mock.calls[0]![0].audio.duration_us,
 		).toBeGreaterThanOrEqual(1_550_000);
+		expect(onDurationChangeSpy).toHaveBeenCalledTimes(1);
+		expect(onDurationChangeSpy).toHaveBeenLastCalledWith(1.6);
 
 		// Subsequent duration change after playSpeechTiming is ready updates immediately
 		capturedOnDurationChange?.(2.4);
@@ -232,6 +237,8 @@ describe("pulip-preview-lipsync", () => {
 		expect(
 			renderer.updateSpeechPlan.mock.calls[1]![0].audio.duration_us,
 		).toBeGreaterThanOrEqual(2_350_000);
+		expect(onDurationChangeSpy).toHaveBeenCalledTimes(2);
+		expect(onDurationChangeSpy).toHaveBeenLastCalledWith(2.4);
 
 		finishSpeak();
 		await previewPromise;
@@ -335,6 +342,7 @@ describe("pulip-preview-lipsync", () => {
 		});
 
 		expect(useAvatarStore.getState().currentEmotion).toBe("sad");
+		renderer.setSpeakingVisual.mockClear();
 
 		// Finish first (stale) preview -> MUST NOT clear speaking visual or restore emotion
 		resolveFirst();
@@ -350,6 +358,112 @@ describe("pulip-preview-lipsync", () => {
 
 		expect(renderer.setSpeakingVisual).toHaveBeenLastCalledWith(false);
 		expect(useAvatarStore.getState().isSpeaking).toBe(false);
+		expect(useAvatarStore.getState().currentEmotion).toBe("neutral");
+	});
+
+	it("restores baseline emotion immediately when an emotion preview (joy) is superseded by a neutral/built-in preview", async () => {
+		const renderer = createMockRenderer();
+		useCascadeAvatarStore.getState().setRenderer(renderer);
+		const { playback: pb1 } = createMockPlayback(1.0);
+		const { playback: pb2 } = createMockPlayback(1.1);
+
+		let resolveFirst!: () => void;
+		let resolveSecond!: () => void;
+
+		vi.spyOn(pulipTts, "speakWithPulipTts")
+			.mockImplementationOnce(async (opts) => {
+				opts.onPlaybackStart?.(pb1);
+				await new Promise<void>((r) => {
+					resolveFirst = r;
+				});
+				return { played: true };
+			})
+			.mockImplementationOnce(async (opts) => {
+				opts.onPlaybackStart?.(pb2);
+				await new Promise<void>((r) => {
+					resolveSecond = r;
+				});
+				return { played: true };
+			});
+
+		const p1 = speakPulipPreviewWithLipSync({
+			text: "기쁨 미리듣기",
+			voice: "custom:b1:0",
+			emotionPreset: "joy",
+		});
+		expect(useAvatarStore.getState().currentEmotion).toBe("happy");
+		expect(useAvatarStore.getState().isSpeaking).toBe(true);
+
+		// Supersede with neutral / built-in preview -> must immediately restore "neutral" (never stay stuck on "happy")
+		const p2 = speakPulipPreviewWithLipSync({
+			text: "기본 중립 미리듣기",
+			voice: "baram",
+			emotionPreset: "neutral",
+		});
+		expect(useAvatarStore.getState().currentEmotion).toBe("neutral");
+		expect(useAvatarStore.getState().isSpeaking).toBe(true);
+
+		resolveFirst();
+		await p1;
+		expect(useAvatarStore.getState().currentEmotion).toBe("neutral");
+		expect(useAvatarStore.getState().isSpeaking).toBe(true);
+
+		resolveSecond();
+		await p2;
+		expect(useAvatarStore.getState().currentEmotion).toBe("neutral");
+		expect(useAvatarStore.getState().isSpeaking).toBe(false);
+		expect(renderer.setSpeakingVisual).toHaveBeenLastCalledWith(false);
+	});
+
+	it("cleans up speaking visual, VRM lipSyncSource, and emotion when superseding preview rejects before onPlaybackStart", async () => {
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ avatarProvider: "vrm", vrmModel: "/models/custom.vrm" }),
+		);
+		const renderer = createMockRenderer();
+		useCascadeAvatarStore.getState().setRenderer(renderer);
+		const { playback: pb1 } = createMockPlayback(1.2);
+
+		let resolveFirst!: () => void;
+
+		vi.spyOn(pulipTts, "speakWithPulipTts")
+			.mockImplementationOnce(async (opts) => {
+				opts.onPlaybackStart?.(pb1);
+				await new Promise<void>((r) => {
+					resolveFirst = r;
+				});
+				return { played: true };
+			})
+			.mockImplementationOnce(async () => {
+				throw new Error("superseding preview failed before playback start");
+			});
+
+		const p1 = speakPulipPreviewWithLipSync({
+			text: "첫 번째 활성 미리듣기",
+			voice: "custom:b1:0",
+			emotionPreset: "joy",
+		});
+		expect(useAvatarStore.getState().isSpeaking).toBe(true);
+		expect(useAvatarStore.getState().currentEmotion).toBe("happy");
+		expect(typeof useAvatarStore.getState().lipSyncSource).toBe("function");
+
+		// Superseding preview fails before onPlaybackStart -> previous preview visuals MUST already be cleaned up
+		await expect(
+			speakPulipPreviewWithLipSync({
+				text: "실패하는 두 번째 미리듣기",
+				voice: "pulip",
+			}),
+		).rejects.toThrow("superseding preview failed before playback start");
+
+		expect(useAvatarStore.getState().isSpeaking).toBe(false);
+		expect(useAvatarStore.getState().lipSyncSource).toBeNull();
+		expect(useAvatarStore.getState().currentEmotion).toBe("neutral");
+		expect(renderer.setSpeakingVisual).toHaveBeenLastCalledWith(false);
+
+		resolveFirst();
+		await p1;
+		expect(useAvatarStore.getState().isSpeaking).toBe(false);
+		expect(useAvatarStore.getState().lipSyncSource).toBeNull();
 		expect(useAvatarStore.getState().currentEmotion).toBe("neutral");
 	});
 

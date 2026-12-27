@@ -383,6 +383,7 @@ import {
 } from "../lib/tts/pulip-preview-lipsync";
 import {
 	CUSTOM_BROWSER_VOICE_EMOTION_PRESETS,
+	DEFAULT_CUSTOM_BROWSER_VOICE_EMOTIONS,
 	type CustomBrowserVoiceEmotionPresetId,
 	CustomBrowserVoiceError,
 	type CustomBrowserVoiceMetadata,
@@ -1376,6 +1377,8 @@ export function SettingsTab() {
 		Record<string, number>
 	>({});
 	const [customVoiceEmotionPreset, setCustomVoiceEmotionPreset] =
+		useState<CustomBrowserVoiceEmotionPresetId>("neutral");
+	const [builtinPulipEmotionPreset, setBuiltinPulipEmotionPreset] =
 		useState<CustomBrowserVoiceEmotionPresetId>("neutral");
 	const [customVoicePreviewingId, setCustomVoicePreviewingId] = useState<
 		string | null
@@ -5681,20 +5684,27 @@ export function SettingsTab() {
 			const matchedModel = parsedCustom
 				? customBrowserVoices.find((m) => m.id === parsedCustom.modelId)
 				: undefined;
-			const clampedPreset = resolveSupportedCustomVoiceEmotionPreset(
-				matchedModel,
-				customVoiceEmotionPreset,
-			);
-			const emotion = matchedModel?.supportsEmotion
-				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[clampedPreset]
+			const useCustomEmotion = Boolean(matchedModel?.supportsEmotion);
+			const useBuiltinEmotion =
+				!parsedCustom &&
+				activeProvider === "pulip" &&
+				pulipStatus.builtinSupportsEmotion === true;
+			const activeEmotionPreset = useCustomEmotion
+				? resolveSupportedCustomVoiceEmotionPreset(
+						matchedModel,
+						customVoiceEmotionPreset,
+					)
+				: useBuiltinEmotion
+					? builtinPulipEmotionPreset
+					: undefined;
+			const emotion = activeEmotionPreset
+				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[activeEmotionPreset]
 				: undefined;
 			void speakPulipPreviewWithLipSync({
 				text: previewText,
 				voice: voiceId,
 				locale: getLocale(),
-				...(matchedModel?.supportsEmotion
-					? { emotionPreset: clampedPreset }
-					: {}),
+				...(activeEmotionPreset ? { emotionPreset: activeEmotionPreset } : {}),
 				...(emotion ? { emotion } : {}),
 			}).catch((err) => {
 				Logger.warn(
@@ -11273,6 +11283,50 @@ export function SettingsTab() {
 												: t("settings.voicePreview")}
 										</button>
 									</div>
+									{!parsedCurrentCustom &&
+										pulipStatus.builtinSupportsEmotion === true && (
+											<div
+												className="custom-browser-voice-emotions"
+												data-testid="builtin-pulip-emotion-presets"
+											>
+												<span className="custom-browser-voice-emotions__label">
+													{t("settings.customVoiceEmotionPresetLabel")}
+												</span>
+												<div className="custom-browser-voice-emotions__pills">
+													{DEFAULT_CUSTOM_BROWSER_VOICE_EMOTIONS.map(
+														(presetId) => {
+															const labelKey =
+																presetId === "joy"
+																	? "settings.customVoiceEmotionJoy"
+																	: presetId === "anger"
+																		? "settings.customVoiceEmotionAnger"
+																		: presetId === "sadness"
+																			? "settings.customVoiceEmotionSadness"
+																			: presetId === "fear"
+																				? "settings.customVoiceEmotionFear"
+																				: "settings.customVoiceEmotionNeutral";
+															return (
+																<button
+																	key={presetId}
+																	type="button"
+																	className={`custom-browser-voice-emotion-pill${builtinPulipEmotionPreset === presetId ? " custom-browser-voice-emotion-pill--active" : ""}`}
+																	data-testid={`builtin-voice-emotion-preset-${presetId}`}
+																	data-track-id={`web.settings-tab.builtin-pulip-emotion-${presetId}`}
+																	aria-pressed={
+																		builtinPulipEmotionPreset === presetId
+																	}
+																	onClick={() =>
+																		setBuiltinPulipEmotionPreset(presetId)
+																	}
+																>
+																	{t(labelKey)}
+																</button>
+															);
+														},
+													)}
+												</div>
+											</div>
+										)}
 								</div>
 							);
 						}

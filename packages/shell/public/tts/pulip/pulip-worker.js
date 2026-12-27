@@ -9,7 +9,9 @@
  *   while fetching only the `.wasm` binary lazily from pinned jsDelivr `@1.31.1`.
  * - Single-threaded WASM (`numThreads = 1`) for mobile Safari / Android Chrome without COOP/COEP.
  * - Explicit `DecompressionStream("gzip")` feature detection for older iOS WebViews.
- * - Dedicated Cache API bucket (`naia-pulip-tts-v1`) and monotonic request-id cancellation.
+ * - Dedicated Cache API bucket (`naia-pulip-tts-v2`) with legacy bucket eviction,
+ *   best-effort `HEAD` header revalidation (`ETag` / `Content-Length` / `Last-Modified`),
+ *   and monotonic request-id cancellation.
  * - Supports pre-save schema inspection (`inspect`), custom ONNX model switching
  *   (`modelKey` + `modelBytes` / `load-custom` / `invalidate-custom`) with clean
  *   session release, and optional 4-axis emotion tensor (`[1, 4]` float32) forwarding.
@@ -23,7 +25,9 @@ import {
 
 const SAMPLE_RATE = 24000;
 const MODEL_URL = new URL("./model.int8.onnx.gz", import.meta.url).href;
-const CACHE_NAME = "naia-pulip-tts-v1";
+const CACHE_PREFIX = "naia-pulip-tts-";
+const CACHE_NAME = "naia-pulip-tts-v2";
+const HEAD_REVALIDATE_TIMEOUT_MS = 3000;
 const ORT_WASM_URL =
 	"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm";
 
@@ -136,18 +140,100 @@ async function releaseActiveSession() {
 	}
 }
 
+async function evictLegacyModelCaches() {
+	if (typeof caches === "undefined" || typeof caches.keys !== "function") {
+		return;
+	}
+	try {
+		const keys = await caches.keys();
+		await Promise.all(
+			keys
+				.filter(
+					(k) =>
+						typeof k === "string" &&
+						k.startsWith(CACHE_PREFIX) &&
+						k !== CACHE_NAME,
+				)
+				.map((k) => caches.delete(k).catch(() => false)),
+		);
+	} catch {
+		// best-effort legacy cache eviction
+	}
+}
+
+function buildCacheHeaders(sourceHeaders) {
+	const headers = new Headers();
+	if (sourceHeaders && typeof sourceHeaders.get === "function") {
+		for (const key of ["etag", "content-length", "last-modified"]) {
+			const val = sourceHeaders.get(key);
+			if (val) headers.set(key, val);
+		}
+	}
+	return headers;
+}
+
+function hasServerValidatorChanged(cachedHeaders, headHeaders) {
+	const headEtag = headHeaders?.get("etag") || "";
+	const headLen = headHeaders?.get("content-length") || "";
+	const headMod = headHeaders?.get("last-modified") || "";
+	const cachedEtag = cachedHeaders?.get("etag") || "";
+	const cachedLen = cachedHeaders?.get("content-length") || "";
+	const cachedMod = cachedHeaders?.get("last-modified") || "";
+
+	if (headEtag) {
+		return !cachedEtag || cachedEtag !== headEtag;
+	}
+	if (headLen || headMod) {
+		if (headLen && (!cachedLen || cachedLen !== headLen)) return true;
+		if (headMod && (!cachedMod || cachedMod !== headMod)) return true;
+		return false;
+	}
+	return false;
+}
+
 async function downloadModelBytes() {
+	await evictLegacyModelCaches();
 	const cache =
 		typeof caches !== "undefined"
 			? await caches.open(CACHE_NAME).catch(() => null)
 			: null;
 	const hit = await cache?.match(MODEL_URL);
 	if (hit) {
-		return new Uint8Array(await hit.arrayBuffer());
+		let stale = false;
+		let timer = null;
+		try {
+			const ctrl =
+				typeof AbortController === "function" ? new AbortController() : null;
+			if (ctrl) {
+				timer = setTimeout(() => ctrl.abort(), HEAD_REVALIDATE_TIMEOUT_MS);
+			}
+			const headRes = await fetch(MODEL_URL, {
+				method: "HEAD",
+				cache: "no-cache",
+				...(ctrl ? { signal: ctrl.signal } : {}),
+			});
+			if (
+				headRes &&
+				headRes.ok &&
+				hasServerValidatorChanged(hit.headers, headRes.headers)
+			) {
+				stale = true;
+			}
+		} catch {
+			// Offline or HEAD timeout/error: serve cached model bytes cleanly
+		} finally {
+			if (timer !== null) clearTimeout(timer);
+		}
+		if (!stale) {
+			return new Uint8Array(await hit.arrayBuffer());
+		}
 	}
 
-	const res = await fetch(MODEL_URL);
+	const res = await fetch(MODEL_URL, { cache: "no-cache" });
 	if (!res.ok) {
+		if (hit) {
+			return new Uint8Array(await hit.arrayBuffer());
+		}
 		throw makeError("DOWNLOAD_FAILED", `HTTP ${res.status}`);
 	}
 
@@ -173,8 +259,9 @@ async function downloadModelBytes() {
 	}
 
 	if (cache) {
+		const cacheHeaders = buildCacheHeaders(res.headers);
 		await cache
-			.put(MODEL_URL, new Response(bytes.slice()))
+			.put(MODEL_URL, new Response(bytes.slice(), { headers: cacheHeaders }))
 			.catch(() => {});
 	}
 	return bytes;
@@ -279,9 +366,16 @@ async function ensureSession(modelKey = BUILTIN_MODEL_KEY, rawCustomBytes = null
 					executionProviders: ["wasm"],
 					graphOptimizationLevel: "all",
 				});
+				const supportsEmotion =
+					Array.isArray(nextSession.inputNames) &&
+					nextSession.inputNames.includes("emotion");
 				session = nextSession;
 				activeModelKey = BUILTIN_MODEL_KEY;
-				postMessage({ type: "ready", modelKey: BUILTIN_MODEL_KEY });
+				postMessage({
+					type: "ready",
+					modelKey: BUILTIN_MODEL_KEY,
+					supportsEmotion,
+				});
 				return session;
 			}
 
@@ -310,8 +404,9 @@ async function ensureSession(modelKey = BUILTIN_MODEL_KEY, rawCustomBytes = null
 					`Custom voice model ${targetKey} was invalidated during load`,
 				);
 			}
+			let schema;
 			try {
-				validateSessionSchema(nextSession);
+				schema = validateSessionSchema(nextSession);
 			} catch (schemaErr) {
 				await nextSession.release?.().catch(() => {});
 				throw schemaErr;
@@ -325,7 +420,11 @@ async function ensureSession(modelKey = BUILTIN_MODEL_KEY, rawCustomBytes = null
 			}
 			session = nextSession;
 			activeModelKey = targetKey;
-			postMessage({ type: "ready", modelKey: targetKey });
+			postMessage({
+				type: "ready",
+				modelKey: targetKey,
+				supportsEmotion: schema.supportsEmotion,
+			});
 			return session;
 		} finally {
 			if (loadingModelKey === targetKey) {

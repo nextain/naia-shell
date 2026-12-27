@@ -139,16 +139,18 @@ export function cancelPulipPreviewLipSync(): void {
 export async function speakPulipPreviewWithLipSync(
 	options: SpeakPulipPreviewOptions,
 ): Promise<{ played: boolean }> {
+	const prev = activePreview;
+	if (prev) {
+		clearPreviewVisuals(prev);
+	}
 	const myGen = ++previewGeneration;
-	const inheritedPriorEmotion = activePreview?.hadOverriddenEmotion
-		? activePreview.priorEmotion
-		: useAvatarStore.getState().currentEmotion;
+	const priorEmotion = useAvatarStore.getState().currentEmotion;
 
 	const previewState: ActivePreviewState = {
 		generation: myGen,
 		started: false,
 		hadOverriddenEmotion: false,
-		priorEmotion: inheritedPriorEmotion,
+		priorEmotion,
 		renderer: null,
 		vrmSink: null,
 	};
@@ -183,18 +185,20 @@ export async function speakPulipPreviewWithLipSync(
 		pendingDurationSec = null;
 		if (nextDuration === null || nextDuration <= lastDurationSec) return;
 		lastDurationSec = nextDuration;
-		if (words.length === 0) return;
-		const updatedPlan = buildAudioTimedSpeechPlanFromWords({
-			text: options.text,
-			locale: speechLocale,
-			words,
-			durationSeconds: lastDurationSec,
-		});
-		if (updatedPlan && isBrowserTimedPlan(updatedPlan)) {
-			(resolveActiveNvaRenderer() ?? previewState.renderer)?.updateSpeechPlan?.(
-				updatedPlan,
-			);
+		if (words.length > 0) {
+			const updatedPlan = buildAudioTimedSpeechPlanFromWords({
+				text: options.text,
+				locale: speechLocale,
+				words,
+				durationSeconds: lastDurationSec,
+			});
+			if (updatedPlan && isBrowserTimedPlan(updatedPlan)) {
+				(
+					resolveActiveNvaRenderer() ?? previewState.renderer
+				)?.updateSpeechPlan?.(updatedPlan);
+			}
 		}
+		options.onDurationChange?.(lastDurationSec);
 	};
 
 	try {

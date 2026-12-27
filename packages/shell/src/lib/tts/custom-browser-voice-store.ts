@@ -54,6 +54,9 @@ export const CUSTOM_BROWSER_VOICE_EMOTION_PRESETS: Readonly<
 	fear: [0, 0, 0, 1] as const,
 });
 
+export const DEFAULT_CUSTOM_BROWSER_VOICE_EMOTIONS: readonly CustomBrowserVoiceEmotionPresetId[] =
+	Object.freeze(["neutral", "joy", "anger", "sadness", "fear"] as const);
+
 export type CustomBrowserVoiceStorageKind = "opfs" | "bridge";
 
 export interface CustomBrowserVoiceSpeaker {

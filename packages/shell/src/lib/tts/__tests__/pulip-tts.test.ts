@@ -9,6 +9,7 @@ import { setLocale } from "../../i18n";
 import { resolveWebPublicAssetUrl } from "../../web-runtime/web-assets";
 import {
 	DEFAULT_PULIP_VOICE,
+	PULIP_CACHE_NAME,
 	PULIP_SAMPLE_RATE,
 	PulipFallbackError,
 	type PulipStatus,
@@ -1104,9 +1105,9 @@ describe("PulipTTS Korean browser-default engine", () => {
 			"../../../../public/tts/pulip/pulip-worker.js",
 		);
 		const rawSrc = readFileSync(workerPath, "utf8");
-		// Strip top-level ES module imports and bind import.meta.url for direct unit execution
+		// Strip top-level ES module imports (single- and multi-line) and bind import.meta.url for direct unit execution
 		const executableSrc = rawSrc
-			.replace(/^\s*import\s+[^\n]+\n/gm, "")
+			.replace(/^\s*import[\s\S]*?;\s*$/gm, "")
 			.replaceAll("import.meta.url", '"https://naia.local/tts/pulip/pulip-worker.js"');
 
 		const createWorkerHarness = (
@@ -1138,6 +1139,8 @@ describe("PulipTTS Korean browser-default engine", () => {
 				"postMessage",
 				"Blob",
 				"DecompressionStream",
+				"parseOnnxVoicePackMetadata",
+				"resolveVoicePackAgainstProbedCount",
 				executableSrc,
 			);
 			run(
@@ -1146,6 +1149,11 @@ describe("PulipTTS Korean browser-default engine", () => {
 				(msg: Record<string, unknown>) => posted.push(msg),
 				NodeBlob,
 				NodeDecompressionStream,
+				() => null,
+				(_pack: unknown, count: number) => ({
+					voiceCount: count,
+					defaultSpeakerIndex: 0,
+				}),
 			);
 			const dispatch = (data: Record<string, unknown>) => {
 				(
@@ -1341,5 +1349,293 @@ describe("PulipTTS Korean browser-default engine", () => {
 		} finally {
 			window.history.replaceState({}, "", prev || "/");
 		}
+	});
+
+	it("syncs PULIP_CACHE_NAME ('naia-pulip-tts-v2') with sw.js PRESERVED_CACHES and propagates builtinSupportsEmotion on ready", async () => {
+		expect(PULIP_CACHE_NAME).toBe("naia-pulip-tts-v2");
+
+		const swSrc = readFileSync(
+			resolve(__dirname, "../../../../public/sw.js"),
+			"utf8",
+		);
+		expect(swSrc).toContain('PRESERVED_CACHES = new Set(["naia-pulip-tts-v2"])');
+		expect(swSrc).not.toContain("naia-pulip-tts-v1");
+
+		const mockAudio = createMockAudioContext();
+		const { worker, posted } = createMockWorker();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => mockAudio.ctx,
+		});
+		setPulipEngineForTest(engine);
+
+		expect(engine.getBuiltinSupportsEmotion()).toBe(false);
+		expect(getPulipStatus().builtinSupportsEmotion).toBeUndefined();
+
+		const p = speakWithPulipTts({ text: "감정 지원 프로브" });
+		worker.emitMessage({
+			type: "ready",
+			modelKey: "builtin",
+			supportsEmotion: true,
+		});
+		expect(engine.getBuiltinSupportsEmotion()).toBe(true);
+		expect(getPulipStatus()).toEqual({
+			phase: "ready",
+			progress: 1,
+			builtinSupportsEmotion: true,
+		});
+
+		// Custom model ready without emotion must NOT clobber builtinSupportsEmotion
+		worker.emitMessage({
+			type: "ready",
+			modelKey: "custom:other",
+			supportsEmotion: false,
+		});
+		expect(engine.getBuiltinSupportsEmotion()).toBe(true);
+		expect(getPulipStatus().builtinSupportsEmotion).toBe(true);
+
+		const req = posted[0] as { id: number };
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 0,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array(240),
+		});
+		mockAudio.sources[0].triggerEnd();
+		await expect(p).resolves.toEqual({ played: true });
+	});
+
+	it("evicts naia-pulip-tts-v1, revalidates naia-pulip-tts-v2 via HEAD headers, falls back offline, and sends [0,0,0,0] emotion default in pulip-worker.js", async () => {
+		const workerPath = resolve(
+			__dirname,
+			"../../../../public/tts/pulip/pulip-worker.js",
+		);
+		const rawSrc = readFileSync(workerPath, "utf8");
+		const executableSrc = rawSrc
+			.replace(/^\s*import[\s\S]*?;\s*$/gm, "")
+			.replaceAll(
+				"import.meta.url",
+				'"https://naia.local/tts/pulip/pulip-worker.js"',
+			);
+
+		// In-memory CacheStorage mock pre-seeded with stale v1 bucket
+		const buckets = new Map<string, Map<string, Response>>();
+		buckets.set(
+			"naia-pulip-tts-v1",
+			new Map([["https://naia.local/tts/pulip/model.int8.onnx.gz", new Response(new Uint8Array([9, 9]))]]),
+		);
+		const deletedBuckets: string[] = [];
+		const mockCaches = {
+			keys: vi.fn(async () => Array.from(buckets.keys())),
+			delete: vi.fn(async (name: string) => {
+				deletedBuckets.push(name);
+				return buckets.delete(name);
+			}),
+			open: vi.fn(async (name: string) => {
+				if (!buckets.has(name)) buckets.set(name, new Map());
+				const store = buckets.get(name)!;
+				return {
+					match: async (url: string) => {
+						const found = store.get(url);
+						return found ? found.clone() : undefined;
+					},
+					put: async (url: string, resp: Response) => {
+						store.set(url, resp.clone());
+					},
+				};
+			}),
+		};
+
+		let serverVersion = 1;
+		let offlineHead = false;
+		const fetchCalls: Array<{ method: string; url: string }> = [];
+		const payloadV1 = new Uint8Array([0x08, 0x07, 0x01, 0x01]);
+		const payloadV2 = new Uint8Array([0x08, 0x07, 0x02, 0x02, 0x02]);
+		const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+			const method = (init?.method ?? "GET").toUpperCase();
+			fetchCalls.push({ method, url });
+			const bytes = serverVersion === 1 ? payloadV1 : payloadV2;
+			const headers = new Headers({
+				etag: `"v${serverVersion}"`,
+				"content-length": String(bytes.byteLength),
+				"last-modified":
+					serverVersion === 1
+						? "Sat, 26 Dec 2026 00:00:00 GMT"
+						: "Sun, 27 Dec 2026 00:00:00 GMT",
+			});
+			if (method === "HEAD") {
+				if (offlineHead) {
+					throw new TypeError("NetworkError: offline");
+				}
+				return new Response(null, { status: 200, headers });
+			}
+			return new Response(bytes.slice(), { status: 200, headers });
+		});
+
+		const runFeeds: Array<Record<string, { data: unknown; dims: number[] }>> = [];
+		const createdModelBytes: Uint8Array[] = [];
+
+		const spawnWorker = () => {
+			const posted: Array<Record<string, unknown>> = [];
+			const workerSelf: Record<string, unknown> = {
+				PulipG2P: {
+					phonemize: () => ({ ids: [0, 1, 2, 0], stress: [0, 0, 0, 0] }),
+				},
+				onmessage: null,
+			};
+			const ortMock = {
+				env: { wasm: { numThreads: 1, wasmPaths: {} } },
+				Tensor: class MockTensor {
+					constructor(
+						public type: string,
+						public data: unknown,
+						public dims: number[],
+					) {}
+				},
+				InferenceSession: {
+					create: vi.fn(async (bytes: Uint8Array) => {
+						createdModelBytes.push(bytes);
+						return {
+							inputNames: [
+								"tokens",
+								"stress",
+								"voice",
+								"speed",
+								"pitch_shift",
+								"pitch_range",
+								"emotion",
+							],
+							outputNames: ["audio"],
+							run: vi.fn(
+								async (
+									feeds: Record<string, { data: unknown; dims: number[] }>,
+								) => {
+									runFeeds.push(feeds);
+									return { audio: { data: new Float32Array(240).fill(0.1) } };
+								},
+							),
+							release: vi.fn().mockResolvedValue(undefined),
+						};
+					}),
+				},
+			};
+			const run = new Function(
+				"ort",
+				"self",
+				"postMessage",
+				"Blob",
+				"DecompressionStream",
+				"caches",
+				"fetch",
+				"Response",
+				"Headers",
+				"parseOnnxVoicePackMetadata",
+				"resolveVoicePackAgainstProbedCount",
+				executableSrc,
+			);
+			run(
+				ortMock,
+				workerSelf,
+				(msg: Record<string, unknown>) => posted.push(msg),
+				NodeBlob,
+				NodeDecompressionStream,
+				mockCaches,
+				mockFetch,
+				Response,
+				Headers,
+				() => null,
+				(_pack: unknown, count: number) => ({
+					voiceCount: count,
+					defaultSpeakerIndex: 0,
+				}),
+			);
+			const dispatch = (data: Record<string, unknown>) => {
+				(
+					workerSelf.onmessage as (ev: { data: Record<string, unknown> }) => void
+				)({ data });
+			};
+			return { posted, dispatch };
+		};
+
+		// 1) Initial load: evicts v1, downloads v1 payload into v2 with preserved headers, reports supportsEmotion: true, and sends [0,0,0,0] when emotion omitted
+		const w1 = spawnWorker();
+		w1.dispatch({
+			type: "speak",
+			id: 1,
+			sentences: ["안녕"],
+			voice: 2,
+			emotion: null,
+		});
+		await vi.waitFor(() => {
+			expect(w1.posted.some((m) => m.type === "chunk" && m.id === 1)).toBe(true);
+		});
+		expect(deletedBuckets).toContain("naia-pulip-tts-v1");
+		expect(buckets.has("naia-pulip-tts-v1")).toBe(false);
+		expect(buckets.has("naia-pulip-tts-v2")).toBe(true);
+		const cachedResp = buckets
+			.get("naia-pulip-tts-v2")!
+			.get("https://naia.local/tts/pulip/model.int8.onnx.gz");
+		expect(cachedResp?.headers.get("etag")).toBe('"v1"');
+		expect(cachedResp?.headers.get("content-length")).toBe(
+			String(payloadV1.byteLength),
+		);
+		expect(
+			w1.posted.find((m) => m.type === "ready" && m.modelKey === "builtin"),
+		).toMatchObject({
+			type: "ready",
+			modelKey: "builtin",
+			supportsEmotion: true,
+		});
+		expect(runFeeds[0]?.emotion?.dims).toEqual([1, 4]);
+		expect(Array.from(runFeeds[0]?.emotion?.data as Float32Array)).toEqual([
+			0, 0, 0, 0,
+		]);
+
+		// 2) Reload with matching HEAD etag -> 0 redundant GET downloads
+		fetchCalls.length = 0;
+		const w2 = spawnWorker();
+		w2.dispatch({ type: "init" });
+		await vi.waitFor(() => {
+			expect(w2.posted.some((m) => m.type === "ready")).toBe(true);
+		});
+		expect(fetchCalls.map((c) => c.method)).toEqual(["HEAD"]);
+		expect(Array.from(createdModelBytes.at(-1)!)).toEqual(
+			Array.from(payloadV1),
+		);
+
+		// 3) Offline HEAD failure -> seamlessly serves cached v1 bytes
+		fetchCalls.length = 0;
+		offlineHead = true;
+		const w3 = spawnWorker();
+		w3.dispatch({ type: "init" });
+		await vi.waitFor(() => {
+			expect(w3.posted.some((m) => m.type === "ready")).toBe(true);
+		});
+		expect(fetchCalls.map((c) => c.method)).toEqual(["HEAD"]);
+		expect(Array.from(createdModelBytes.at(-1)!)).toEqual(
+			Array.from(payloadV1),
+		);
+
+		// 4) Server updates model (ETag changes to "v2") -> HEAD triggers fresh GET and updates cache!
+		fetchCalls.length = 0;
+		offlineHead = false;
+		serverVersion = 2;
+		const w4 = spawnWorker();
+		w4.dispatch({ type: "init" });
+		await vi.waitFor(() => {
+			expect(w4.posted.some((m) => m.type === "ready")).toBe(true);
+		});
+		expect(fetchCalls.map((c) => c.method)).toEqual(["HEAD", "GET"]);
+		expect(Array.from(createdModelBytes.at(-1)!)).toEqual(
+			Array.from(payloadV2),
+		);
+		expect(
+			buckets
+				.get("naia-pulip-tts-v2")!
+				.get("https://naia.local/tts/pulip/model.int8.onnx.gz")
+				?.headers.get("etag"),
+		).toBe('"v2"');
 	});
 });

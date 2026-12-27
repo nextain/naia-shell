@@ -226,7 +226,7 @@ self.addEventListener("install", (event) => {
     await self.skipWaiting();
   })());
 });
-const PRESERVED_CACHES = new Set(["naia-pulip-tts-v1"]);
+const PRESERVED_CACHES = new Set(["naia-pulip-tts-v2"]);
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
