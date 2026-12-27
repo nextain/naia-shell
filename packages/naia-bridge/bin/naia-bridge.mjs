@@ -310,6 +310,8 @@ export function parseArgs(argv, env = process.env) {
 				if (next !== undefined) {
 					opts.relayUrl = next;
 					opts.relayEnabled = true;
+					opts.explicitFlags.relayUrl = next;
+					opts.explicitFlags.relayEnabled = true;
 					relayUrlExplicit = true;
 					i += 1;
 				}

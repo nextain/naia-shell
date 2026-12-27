@@ -1544,6 +1544,10 @@ export function createRelayBridgeClient(
 			currentAccountToken = binding.accountToken;
 			if (binding.deviceName !== undefined) currentDeviceName = binding.deviceName;
 			if (binding.platform !== undefined) currentPlatform = binding.platform;
+			verifiedAccountId = null;
+			stopLeaseTimer();
+			tracker = null;
+			currentRole = "standby";
 			currentRequestedRole = "auto";
 			fencedFromMaster = false;
 			reconnectNow();

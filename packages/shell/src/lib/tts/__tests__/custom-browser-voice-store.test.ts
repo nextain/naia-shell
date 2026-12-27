@@ -6,6 +6,7 @@ import {
 	setLocalBridgeToken,
 } from "../../web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../web-runtime/web-assets";
+import { webAdkOpfsPath } from "../../web-runtime/web-adk-path";
 import {
 	createMemoryWebFs,
 	setLocalBridgeWebFs,
@@ -18,6 +19,7 @@ import {
 	CustomBrowserVoiceError,
 	deleteCustomBrowserVoiceModel,
 	formatCustomBrowserVoiceId,
+	getCustomBrowserVoiceSpeakerName,
 	getCustomBrowserVoiceStorageKind,
 	listCustomBrowserVoiceModels,
 	parseCustomBrowserVoiceId,
@@ -582,6 +584,113 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 			type: "speak",
 			modelKey: `custom:${saved.id}`,
 			voice: 3,
+		});
+	});
+
+	it("persists packName -> displayName, speakers, emotions from inspection and remains backward-compatible with legacy .meta.json", async () => {
+		const fs = createMemoryWebFs();
+		const payload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x99]);
+
+		const saved = await uploadCustomBrowserVoiceModel(
+			makeFile("raw-file-stem.onnx.gz", payload),
+			{
+				fs,
+				inspectBytes: async () => ({
+					ok: true,
+					supportsEmotion: true,
+					voiceCount: 2,
+					defaultSpeakerIndex: 1,
+					packName: "Studio Duo Pack",
+					speakers: [
+						{ id: 0, name: "맑은톤" },
+						{ id: 1, name: "차분톤" },
+					],
+					emotions: ["neutral", "joy"],
+				}),
+			},
+		);
+
+		expect(saved.displayName).toBe("Studio Duo Pack");
+		expect(saved.packName).toBe("Studio Duo Pack");
+		expect(saved.speakers).toEqual([
+			{ id: 0, name: "맑은톤" },
+			{ id: 1, name: "차분톤" },
+		]);
+		expect(saved.emotions).toEqual(["neutral", "joy"]);
+		expect(getCustomBrowserVoiceSpeakerName(saved, 0)).toBe("맑은톤");
+		expect(getCustomBrowserVoiceSpeakerName(saved, 1)).toBe("차분톤");
+		expect(getCustomBrowserVoiceSpeakerName(saved, 2)).toBeNull();
+
+		// Legacy .meta.json without packName / speakers / emotions loads cleanly
+		const relDir = webAdkOpfsPath("naia-settings/voice-models");
+		await fs.ensureDir(relDir);
+		await fs.writeBytes(`${relDir}/legacy-voice.onnx`, new Uint8Array([1, 2, 3]));
+		await fs.writeBytes(
+			`${relDir}/legacy-voice.meta.json`,
+			JSON.stringify({
+				id: "legacy-voice",
+				displayName: "Legacy Voice",
+				fileName: "legacy-voice.onnx",
+				sizeBytes: 3,
+				supportsEmotion: true,
+				voiceCount: 2,
+				defaultSpeakerIndex: 0,
+				sha256Prefix: "abcdef012345",
+				createdAt: 1000,
+			}),
+		);
+
+		const listed = await listCustomBrowserVoiceModels({ fs });
+		const legacy = listed.find((m) => m.id === "legacy-voice");
+		expect(legacy).toBeDefined();
+		expect(legacy!.displayName).toBe("Legacy Voice");
+		expect(legacy!.packName).toBeUndefined();
+		expect(legacy!.speakers).toBeUndefined();
+		expect(legacy!.emotions).toBeUndefined();
+		expect(getCustomBrowserVoiceSpeakerName(legacy!, 0)).toBeNull();
+
+		// PulipTtsEngine forwards packName, speakers, emotions from worker inspect-result
+		const worker: PulipWorkerLike = {
+			onmessage: null,
+			onerror: null,
+			postMessage(msg: unknown) {
+				const rec = msg as Record<string, unknown>;
+				if (rec.type === "inspect") {
+					queueMicrotask(() => {
+						worker.onmessage?.({
+							data: {
+								type: "inspect-result",
+								id: rec.id,
+								ok: true,
+								supportsEmotion: true,
+								voiceCount: 2,
+								defaultSpeakerIndex: 1,
+								packName: "Worker Pack",
+								speakers: [
+									{ id: 0, name: "A" },
+									{ id: 1, name: "B" },
+								],
+								emotions: ["neutral", "sadness"],
+							},
+						} as MessageEvent);
+					});
+				}
+			},
+			terminate: vi.fn(),
+		};
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => createMockAudioContext(),
+		});
+		const inspected = await engine.inspectModelBytes(payload);
+		expect(inspected).toMatchObject({
+			ok: true,
+			packName: "Worker Pack",
+			speakers: [
+				{ id: 0, name: "A" },
+				{ id: 1, name: "B" },
+			],
+			emotions: ["neutral", "sadness"],
 		});
 	});
 });

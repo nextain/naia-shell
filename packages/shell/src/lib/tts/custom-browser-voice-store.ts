@@ -56,6 +56,11 @@ export const CUSTOM_BROWSER_VOICE_EMOTION_PRESETS: Readonly<
 
 export type CustomBrowserVoiceStorageKind = "opfs" | "bridge";
 
+export interface CustomBrowserVoiceSpeaker {
+	id: number;
+	name: string;
+}
+
 export interface CustomBrowserVoiceMetadata {
 	id: string;
 	displayName: string;
@@ -64,6 +69,9 @@ export interface CustomBrowserVoiceMetadata {
 	supportsEmotion: boolean;
 	voiceCount: number;
 	defaultSpeakerIndex: number;
+	packName?: string;
+	speakers?: CustomBrowserVoiceSpeaker[];
+	emotions?: CustomBrowserVoiceEmotionPresetId[];
 	sha256Prefix: string;
 	createdAt: number;
 }
@@ -73,6 +81,9 @@ export interface CustomBrowserVoiceInspectionResult {
 	supportsEmotion: boolean;
 	voiceCount: number;
 	defaultSpeakerIndex: number;
+	packName?: string;
+	speakers?: CustomBrowserVoiceSpeaker[];
+	emotions?: CustomBrowserVoiceEmotionPresetId[];
 	inputNames?: string[];
 	outputNames?: string[];
 	error?: string;
@@ -115,7 +126,79 @@ export interface CustomBrowserVoiceStoreDeps {
 const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const UNSAFE_FILENAME_CHAR_RE =
 	/[\\/\x00-\x1f\x7f\u200e-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+const UNSAFE_LABEL_CHARS_RE =
+	/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+const VALID_EMOTION_PRESET_SET = new Set<CustomBrowserVoiceEmotionPresetId>([
+	"neutral",
+	"joy",
+	"anger",
+	"sadness",
+	"fear",
+]);
+
+function sanitizeMetadataLabel(raw: unknown, maxLen: number): string {
+	if (typeof raw !== "string") return "";
+	return raw.replace(UNSAFE_LABEL_CHARS_RE, "").trim().slice(0, maxLen);
+}
+
+function normalizeMetadataSpeakers(
+	raw: unknown,
+	voiceCount: number,
+): CustomBrowserVoiceSpeaker[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const seen = new Map<number, CustomBrowserVoiceSpeaker>();
+	for (const entry of raw) {
+		if (!entry || typeof entry !== "object") continue;
+		const id = (entry as { id?: unknown }).id;
+		if (
+			typeof id !== "number" ||
+			!Number.isInteger(id) ||
+			id < 0 ||
+			id >= voiceCount ||
+			id >= 64
+		) {
+			continue;
+		}
+		if (seen.has(id)) continue;
+		const name = sanitizeMetadataLabel((entry as { name?: unknown }).name, 64);
+		if (!name) continue;
+		seen.set(id, { id, name });
+	}
+	if (seen.size === 0) return undefined;
+	return Array.from(seen.values()).sort((a, b) => a.id - b.id);
+}
+
+function normalizeMetadataEmotions(
+	raw: unknown,
+): CustomBrowserVoiceEmotionPresetId[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const seen = new Set<CustomBrowserVoiceEmotionPresetId>();
+	const out: CustomBrowserVoiceEmotionPresetId[] = [];
+	for (const item of raw) {
+		if (
+			typeof item === "string" &&
+			VALID_EMOTION_PRESET_SET.has(item as CustomBrowserVoiceEmotionPresetId) &&
+			!seen.has(item as CustomBrowserVoiceEmotionPresetId)
+		) {
+			const emotionId = item as CustomBrowserVoiceEmotionPresetId;
+			seen.add(emotionId);
+			out.push(emotionId);
+		}
+	}
+	return out.length > 0 ? out : undefined;
+}
+
+/** Look up a speaker's display name from `naia.voice_pack` metadata, or `null` if unavailable. */
+export function getCustomBrowserVoiceSpeakerName(
+	model: Pick<CustomBrowserVoiceMetadata, "speakers"> | null | undefined,
+	speakerIdx: number,
+): string | null {
+	if (!model || !Array.isArray(model.speakers)) return null;
+	const found = model.speakers.find((s) => s.id === speakerIdx);
+	const name = found?.name?.trim();
+	return name ? name : null;
+}
 
 function voiceModelsRelDir(): string {
 	return webAdkOpfsPath(CUSTOM_BROWSER_VOICE_SUBDIR);
@@ -396,6 +479,11 @@ function normalizeMetadata(
 		typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt)
 			? rec.createdAt
 			: 0;
+	const packName = sanitizeMetadataLabel(rec.packName, 80);
+	const speakers = normalizeMetadataSpeakers(rec.speakers, voiceCount);
+	const emotions = supportsEmotion
+		? normalizeMetadataEmotions(rec.emotions)
+		: undefined;
 	return {
 		id,
 		displayName,
@@ -404,6 +492,9 @@ function normalizeMetadata(
 		supportsEmotion,
 		voiceCount,
 		defaultSpeakerIndex,
+		...(packName ? { packName } : {}),
+		...(speakers ? { speakers } : {}),
+		...(emotions ? { emotions } : {}),
 		sha256Prefix,
 		createdAt,
 	};
@@ -610,15 +701,24 @@ export async function uploadCustomBrowserVoiceModel(
 		0,
 		Math.min(voiceCount - 1, Math.floor(inspection.defaultSpeakerIndex || 0)),
 	);
+	const packName = sanitizeMetadataLabel(inspection.packName, 80);
+	const speakers = normalizeMetadataSpeakers(inspection.speakers, voiceCount);
+	const emotions =
+		inspection.supportsEmotion === true
+			? normalizeMetadataEmotions(inspection.emotions)
+			: undefined;
 
 	const meta: CustomBrowserVoiceMetadata = {
 		id,
-		displayName,
+		displayName: packName || displayName,
 		fileName,
 		sizeBytes: bytes.byteLength,
 		supportsEmotion: inspection.supportsEmotion === true,
 		voiceCount,
 		defaultSpeakerIndex,
+		...(packName ? { packName } : {}),
+		...(speakers ? { speakers } : {}),
+		...(emotions ? { emotions } : {}),
 		sha256Prefix,
 		createdAt: Date.now(),
 	};

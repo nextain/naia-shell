@@ -1637,7 +1637,7 @@ export function LocalBridgeSettingsSection({
 					<div className="settings-row">
 						<button
 							type="button"
-							className="btn-primary"
+							className="settings-btn-primary"
 							data-testid="account-bridge-connect-btn"
 							data-track-id="web.local-bridge.account-quick-connect"
 							disabled={accountBridgeBusy || busy}
@@ -1680,7 +1680,7 @@ export function LocalBridgeSettingsSection({
 						<div className="settings-row">
 							<button
 								type="button"
-								className="btn-primary"
+								className="settings-btn-primary"
 								data-testid="local-bridge-desktop-start-btn"
 								disabled={busy || externalLoopbackRequired}
 								onClick={() => void handleDesktopStartAndPair()}

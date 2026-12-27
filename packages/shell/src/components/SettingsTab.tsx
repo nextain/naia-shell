@@ -377,6 +377,7 @@ import {
 	deleteCustomBrowserVoiceModel,
 	formatCustomBrowserVoiceId,
 	formatCustomVoiceSize,
+	getCustomBrowserVoiceSpeakerName,
 	getCustomBrowserVoiceStorageKind,
 	isCustomBrowserVoiceStorageSupported,
 	listCustomBrowserVoiceModels,
@@ -10791,7 +10792,7 @@ export function SettingsTab() {
 															(m) => m.id === parsedActive.modelId,
 														)
 													: undefined;
-												const emotionPresets: ReadonlyArray<{
+												const allEmotionPresets: ReadonlyArray<{
 													id: CustomBrowserVoiceEmotionPresetId;
 													label: string;
 												}> = [
@@ -10816,6 +10817,20 @@ export function SettingsTab() {
 														label: t("settings.customVoiceEmotionFear"),
 													},
 												];
+												const supportedEmotions =
+													activeCustomModel?.emotions &&
+													activeCustomModel.emotions.length > 0
+														? new Set(activeCustomModel.emotions)
+														: null;
+												const filteredEmotionPresets = supportedEmotions
+													? allEmotionPresets.filter((p) =>
+															supportedEmotions.has(p.id),
+														)
+													: allEmotionPresets;
+												const emotionPresets =
+													filteredEmotionPresets.length > 0
+														? filteredEmotionPresets
+														: allEmotionPresets;
 												return (
 													<>
 														<div
@@ -10897,10 +10912,14 @@ export function SettingsTab() {
 																								key={idx}
 																								value={String(idx)}
 																							>
-																								{t(
-																									"settings.customVoiceSpeakerLabel",
-																									{ index: idx },
-																								)}
+																								{getCustomBrowserVoiceSpeakerName(
+																									model,
+																									idx,
+																								) ??
+																									t(
+																										"settings.customVoiceSpeakerLabel",
+																										{ index: idx },
+																									)}
 																							</option>
 																						),
 																					)}
@@ -11244,19 +11263,35 @@ export function SettingsTab() {
 													{customBrowserVoices.map((model) => {
 														const isCurrentModel =
 															parsedCurrentCustom?.modelId === model.id;
+														const activeSpeakerIdx =
+															isCurrentModel &&
+															typeof parsedCurrentCustom?.speakerIndex ===
+																"number"
+																? parsedCurrentCustom.speakerIndex
+																: (customVoiceSpeakers[model.id] ??
+																	model.defaultSpeakerIndex);
 														const optionValue = isCurrentModel
 															? ttsVoice
 															: formatCustomBrowserVoiceId(
 																	model.id,
-																	customVoiceSpeakers[model.id] ??
-																		model.defaultSpeakerIndex,
+																	activeSpeakerIdx,
 																);
+														const speakerName =
+															model.voiceCount > 1
+																? getCustomBrowserVoiceSpeakerName(
+																		model,
+																		activeSpeakerIdx,
+																	)
+																: null;
+														const displayLabel = speakerName
+															? `${model.displayName} · ${speakerName}`
+															: model.displayName;
 														const emotionTag = model.supportsEmotion
 															? ` · ${t("settings.customVoiceEmotionBadge")}`
 															: "";
 														return (
 															<option key={model.id} value={optionValue}>
-																{`[${t("settings.pulipVoiceCustomTag")}] ${model.displayName}${emotionTag} (${storageLabel})`}
+																{`[${t("settings.pulipVoiceCustomTag")}] ${displayLabel}${emotionTag} (${storageLabel})`}
 															</option>
 														);
 													})}

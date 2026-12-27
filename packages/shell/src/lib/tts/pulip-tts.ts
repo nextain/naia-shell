@@ -18,8 +18,10 @@ import type { AudioPlaybackClock } from "../avatar/nva-speech/speech-timing";
 import { Logger } from "../logger";
 import { resolveWebPublicAssetUrl } from "../web-runtime/web-assets";
 import {
+	type CustomBrowserVoiceEmotionPresetId,
 	type CustomBrowserVoiceInspectionResult,
 	type CustomBrowserVoiceMetadata,
+	type CustomBrowserVoiceSpeaker,
 	isCustomBrowserVoiceId,
 	parseCustomBrowserVoiceId,
 	readCustomBrowserVoiceModel,
@@ -728,6 +730,9 @@ export class PulipTtsEngine {
 			supportsEmotion?: boolean;
 			voiceCount?: number;
 			defaultSpeakerIndex?: number;
+			packName?: string;
+			speakers?: CustomBrowserVoiceSpeaker[];
+			emotions?: CustomBrowserVoiceEmotionPresetId[];
 			inputNames?: string[];
 			outputNames?: string[];
 			error?: string;
@@ -749,6 +754,15 @@ export class PulipTtsEngine {
 					msg.defaultSpeakerIndex >= 0
 						? msg.defaultSpeakerIndex
 						: 0,
+				...(typeof msg.packName === "string" && msg.packName.trim()
+					? { packName: msg.packName.trim() }
+					: {}),
+				...(Array.isArray(msg.speakers) && msg.speakers.length > 0
+					? { speakers: msg.speakers }
+					: {}),
+				...(Array.isArray(msg.emotions) && msg.emotions.length > 0
+					? { emotions: msg.emotions }
+					: {}),
 				inputNames: Array.isArray(msg.inputNames) ? msg.inputNames : undefined,
 				outputNames: Array.isArray(msg.outputNames)
 					? msg.outputNames

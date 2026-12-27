@@ -16,6 +16,10 @@
  */
 import * as ort from "./ort.wasm.min.mjs";
 import "./korean-g2p.js";
+import {
+	parseOnnxVoicePackMetadata,
+	resolveVoicePackAgainstProbedCount,
+} from "./voice-pack-meta.js";
 
 const SAMPLE_RATE = 24000;
 const MODEL_URL = new URL("./model.int8.onnx.gz", import.meta.url).href;
@@ -359,51 +363,38 @@ async function runDummySpeakerProbe(testSession, supportsEmotion, speakerIdx) {
 	return Boolean(out && out.audio && out.audio.data);
 }
 
-async function probeSpeakers(testSession, supportsEmotion, fileName) {
+async function probeSpeakers(testSession, supportsEmotion, hintSpeakerCount = 0) {
 	const ok0 = await runDummySpeakerProbe(testSession, supportsEmotion, 0);
 	if (!ok0) {
 		throw makeError("INVALID_MODEL", "Model did not produce audio output");
 	}
+	const maxProbe = Math.min(
+		16,
+		Math.max(4, Number.isInteger(hintSpeakerCount) ? hintSpeakerCount : 0),
+	);
 	let voiceCount = 1;
-	const trySpeaker = async (idx) => {
+	for (let idx = 1; idx < maxProbe; idx++) {
+		let ok = false;
 		try {
-			return await runDummySpeakerProbe(testSession, supportsEmotion, idx);
+			ok = await runDummySpeakerProbe(testSession, supportsEmotion, idx);
 		} catch {
-			return false;
+			ok = false;
 		}
-	};
-
-	if (await trySpeaker(3)) {
-		voiceCount = 4;
-	} else if (await trySpeaker(2)) {
-		voiceCount = 3;
-	} else if (await trySpeaker(1)) {
-		voiceCount = 2;
+		if (!ok) break;
+		voiceCount = idx + 1;
 	}
-
-	const lowerName = String(fileName || "").toLowerCase();
-	let defaultSpeakerIndex = 0;
-	if (
-		supportsEmotion &&
-		voiceCount > 3 &&
-		(lowerName.includes("alpha") || lowerName.includes("luke"))
-	) {
-		defaultSpeakerIndex = 3;
-	} else if (supportsEmotion && voiceCount > 3) {
-		defaultSpeakerIndex = voiceCount - 1;
-	}
-
-	return { voiceCount, defaultSpeakerIndex };
+	return voiceCount;
 }
 
 async function handleInspect(msg) {
-	const { id, bytes, fileName = "" } = msg;
+	const { id, bytes } = msg;
 	return enqueueOrtOp(async () => {
 		const rawBytes = toUint8Array(bytes);
 		if (!rawBytes || rawBytes.byteLength === 0) {
 			throw makeError("INVALID_MODEL", "Empty model payload");
 		}
 		const modelBytes = await maybeDecompressGzip(rawBytes);
+		const voicePack = parseOnnxVoicePackMetadata(modelBytes);
 		let tempSession = null;
 		try {
 			tempSession = await ort.InferenceSession.create(modelBytes, {
@@ -412,18 +403,27 @@ async function handleInspect(msg) {
 				logSeverityLevel: 4,
 			});
 			const schema = validateSessionSchema(tempSession);
-			const speakers = await probeSpeakers(
+			const hintSpeakerCount = voicePack?.speakers?.length ?? 0;
+			const probedVoiceCount = await probeSpeakers(
 				tempSession,
 				schema.supportsEmotion,
-				fileName,
+				hintSpeakerCount,
+			);
+			const resolved = resolveVoicePackAgainstProbedCount(
+				voicePack,
+				probedVoiceCount,
+				schema.supportsEmotion,
 			);
 			postMessage({
 				type: "inspect-result",
 				id,
 				ok: true,
 				supportsEmotion: schema.supportsEmotion,
-				voiceCount: speakers.voiceCount,
-				defaultSpeakerIndex: speakers.defaultSpeakerIndex,
+				voiceCount: resolved.voiceCount,
+				defaultSpeakerIndex: resolved.defaultSpeakerIndex,
+				...(resolved.packName ? { packName: resolved.packName } : {}),
+				...(resolved.speakers ? { speakers: resolved.speakers } : {}),
+				...(resolved.emotions ? { emotions: resolved.emotions } : {}),
 				inputNames: schema.inputNames,
 				outputNames: schema.outputNames,
 			});
