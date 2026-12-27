@@ -15,14 +15,40 @@ export function isPaidStoreOnlyApp(appId: string): boolean {
 	return PAID_STORE_ONLY_APP_IDS.has(appId);
 }
 
-export const STAGE1_SHORT_SLUG_TO_ID: ReadonlyMap<string, string> = new Map([
+export const DEV_BREAKWATER_APP_ID = "land.naia.breakwater";
+export const DEV_BREAKWATER_SLUG = "naia-breakwater";
+
+export function isDevBreakwaterEnabled(
+	flag: string | undefined = import.meta.env?.VITE_ENABLE_DEV_BREAKWATER,
+): boolean {
+	const normalized = typeof flag === "string" ? flag.trim().toLowerCase() : "";
+	return normalized === "1" || normalized === "true";
+}
+
+const BASE_STAGE1_SHORT_SLUG_ENTRIES: readonly (readonly [string, string])[] = [
 	["naia-charcard", "land.naia.charcard"],
 	["naia-slides", "land.naia.slides"],
 	["ieumoffice", "land.naia.ieumoffice"],
 	["cafelua-tarot", "land.naia.cafelua-tarot"],
 	["cloud-drive-sync", "land.naia.cloud-drive-sync"],
 	["naia-studio", "land.naia.studio"],
-]);
+];
+
+export function buildStage1ShortSlugToId(
+	enableDevBreakwater = isDevBreakwaterEnabled(),
+): ReadonlyMap<string, string> {
+	return new Map(
+		enableDevBreakwater
+			? [
+					...BASE_STAGE1_SHORT_SLUG_ENTRIES,
+					[DEV_BREAKWATER_SLUG, DEV_BREAKWATER_APP_ID],
+				]
+			: BASE_STAGE1_SHORT_SLUG_ENTRIES,
+	);
+}
+
+export const STAGE1_SHORT_SLUG_TO_ID: ReadonlyMap<string, string> =
+	buildStage1ShortSlugToId();
 
 export function isValidStoreAppId(appId: string): boolean {
 	return (
