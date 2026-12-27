@@ -81,6 +81,24 @@ describe("multimodal-attachment-prep", () => {
 		expect(prepared.attachmentRefs[0].mimeType).toBe("image/png");
 	});
 
+	it("does NOT mislabel raw GIF bytes as image/png when canvas transcoding returns null", async () => {
+		const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+		const gifFile = new File([gifBytes], "anim.gif", {
+			type: "image/gif",
+		});
+		const prepared = await preparePendingAttachmentsForTurn(
+			[makePending({ id: "gif-fallback", file: gifFile, kind: "image" })],
+			{
+				resizeImage: async () => null,
+			},
+		);
+
+		expect(prepared.inlineImages).toHaveLength(0);
+		expect(prepared.attachmentRefs).toHaveLength(0);
+		expect(prepared.contextText).toContain("[첨부 이미지: anim.gif (image/gif");
+		expect(prepared.contextText).toContain("메타데이터만 전달됨");
+	});
+
 	it("extracts video keyframes into inlineImages and emits structured metadata note", async () => {
 		const mp4File = new File([new Uint8Array(407 * 1024)], "minho-all.mp4", {
 			type: "video/mp4",

@@ -553,10 +553,34 @@
 	flex-shrink: 0;
 }
 
+/* Tighten composer spacing when attach button is present so Korean placeholder stays single-line */
+.chat-input-bar:has(.chat-attach-btn) {
+	padding: 8px 6px;
+	gap: 4px;
+}
+
+.chat-input-bar:has(.chat-attach-btn) .chat-input {
+	padding: 8px 6px;
+}
+
+.chat-input-bar:has(.chat-attach-btn) .chat-input::placeholder {
+	font-size: calc(13px * var(--ui-font-scale, 1));
+}
+
+.chat-input-bar:has(.chat-attach-btn) .chat-voice-btn,
+.chat-input-bar:has(.chat-attach-btn) .chat-send-btn {
+	width: 28px;
+	height: 28px;
+	min-width: 28px;
+	min-height: 28px;
+}
+
 /* Compact attach icon button inside .chat-input-bar */
 .chat-attach-btn {
-	width: 32px;
-	height: 32px;
+	width: 28px;
+	height: 28px;
+	min-width: 28px;
+	min-height: 28px;
 	border-radius: 6px;
 	border: none;
 	background: transparent;

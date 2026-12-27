@@ -117,7 +117,7 @@ interface ChatState {
 	clearPendingApproval: () => void;
 	dismissTurnApprovals: (turnRequestId: string) => void;
 	newConversation: (greeting?: string | null) => void;
-	enqueueMessage: (text: string) => void;
+	enqueueMessage: (text: string, allowDuplicate?: boolean) => void;
 	dequeueMessage: () => string | undefined;
 }
 
@@ -201,9 +201,19 @@ export function toSendHistory(
 		.filter((m, i) => {
 			if (m.role !== "user" && m.role !== "assistant") return false;
 			if (m.failure || m.appName || failedTurnRows.has(i)) return false;
-			return m.content.trim() !== "";
+			return m.content.trim() !== "" || (m.attachments?.length ?? 0) > 0;
 		})
-		.map((m) => ({ role: m.role, content: m.content }));
+		.map((m) => {
+			if (!m.attachments || m.attachments.length === 0) {
+				return { role: m.role, content: m.content };
+			}
+			const summary = m.attachments
+				.map((a) => `${a.name} (${a.kind}, ${a.mime || "unknown"})`)
+				.join(", ");
+			const note = `[첨부 파일: ${summary}]`;
+			const content = m.content.trim() ? `${m.content}\n\n${note}` : note;
+			return { role: m.role, content };
+		});
 }
 
 export const useChatStore = create<ChatState>()((set, get) => ({
@@ -623,10 +633,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 		});
 	},
 
-	enqueueMessage: (text) =>
+	enqueueMessage: (text, allowDuplicate = false) =>
 		set((s) =>
-			// 직전에 쌓인 글과 같으면 연타로 보고 버린다.
-			s.messageQueue[s.messageQueue.length - 1] === text
+			// 직전에 쌓인 글과 같으면 연타로 보고 버린다 (첨부 포함 메시지는 allowDuplicate=true).
+			!allowDuplicate && s.messageQueue[s.messageQueue.length - 1] === text
 				? s
 				: { messageQueue: [...s.messageQueue, text] },
 		),

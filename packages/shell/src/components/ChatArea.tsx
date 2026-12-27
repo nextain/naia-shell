@@ -1446,15 +1446,39 @@ export function ChatArea({
 	const [attachmentError, setAttachmentError] = useState<string | null>(null);
 	const pendingAttachmentsRef = useRef<PendingMultimodalAttachment[]>([]);
 	pendingAttachmentsRef.current = pendingAttachments;
+	const queuedAttachmentsRef = useRef<PendingMultimodalAttachment[][]>([]);
 	const chatAttachInputRef = useRef<HTMLInputElement | null>(null);
+
+	const revokeAttachments = useCallback(
+		(items: readonly PendingMultimodalAttachment[]) => {
+			for (const item of items) {
+				safeRevokeObjectUrl(item.previewUrl);
+			}
+		},
+		[],
+	);
+
+	const enqueueWithAttachments = useCallback(
+		(text: string, attachments: readonly PendingMultimodalAttachment[]) => {
+			const store = useChatStore.getState();
+			const prevLen = store.messageQueue.length;
+			store.enqueueMessage(text, attachments.length > 0);
+			if (useChatStore.getState().messageQueue.length > prevLen) {
+				queuedAttachmentsRef.current.push([...attachments]);
+			}
+		},
+		[],
+	);
 
 	useEffect(() => {
 		return () => {
-			for (const item of pendingAttachmentsRef.current) {
-				safeRevokeObjectUrl(item.previewUrl);
+			revokeAttachments(pendingAttachmentsRef.current);
+			for (const batch of queuedAttachmentsRef.current) {
+				revokeAttachments(batch);
 			}
+			queuedAttachmentsRef.current = [];
 		};
-	}, []);
+	}, [revokeAttachments]);
 
 	const addComposerFiles = useCallback(async (files: readonly File[] | FileList) => {
 		if (isKioskDemo()) return;
@@ -1946,11 +1970,13 @@ export function ChatArea({
 			return;
 
 		const next = useChatStore.getState().dequeueMessage();
-		if (!next) return;
+		if (next === undefined) return;
+		const nextAttachments = queuedAttachmentsRef.current.shift() ?? [];
+		if (!next && nextAttachments.length === 0) return;
 
 		queuedSendTimerRef.current = setTimeout(() => {
 			queuedSendTimerRef.current = null;
-			handleSend(next, false, false, true);
+			handleSend(next, false, false, true, nextAttachments);
 		}, 0);
 	}
 
@@ -2218,10 +2244,16 @@ export function ChatArea({
 
 	// Auto-send queued messages when streaming ends
 	useEffect(() => {
+		if (messageQueue.length === 0 && queuedAttachmentsRef.current.length > 0) {
+			for (const batch of queuedAttachmentsRef.current) {
+				revokeAttachments(batch);
+			}
+			queuedAttachmentsRef.current = [];
+		}
 		if (!isChatRequestActive() && messageQueue.length > 0) {
 			scheduleNextQueuedMessage();
 		}
-	}, [isStreaming, messageQueue.length]);
+	}, [isStreaming, messageQueue.length, revokeAttachments]);
 
 	/**
 	 * Stop any in-flight TTS so a new turn does not keep reading the previous
@@ -3618,14 +3650,17 @@ export function ChatArea({
 		installedAppTurn = false,
 		isKioskAutoRetry = false,
 		fromQueue = false,
+		queuedAttachments?: readonly PendingMultimodalAttachment[],
 	) {
 		const fromInput = overrideText === undefined;
 		const rawInput = fromInput ? (inputRef.current?.value ?? input) : overrideText;
 		const text = rawInput.trim();
 		const attachedSnapshot =
-			fromInput && !installedAppTurn && !isKioskAutoRetry && !fromQueue
-				? [...pendingAttachmentsRef.current]
-				: [];
+			fromQueue && queuedAttachments
+				? [...queuedAttachments]
+				: fromInput && !installedAppTurn && !isKioskAutoRetry && !fromQueue
+					? [...pendingAttachmentsRef.current]
+					: [];
 		if (!text && attachedSnapshot.length === 0) return;
 		if (
 			isWebMode() &&
@@ -3696,8 +3731,12 @@ export function ChatArea({
 				// not an approval attempt: keep it in the queue (stepC R41)
 				// instead of dropping it. It is sent after the turn settles.
 				if (!res.handled) {
-					useChatStore.getState().enqueueMessage(text);
+					enqueueWithAttachments(text, attachedSnapshot);
 					clearInput();
+					if (attachedSnapshot.length > 0) {
+						setPendingAttachments([]);
+						setAttachmentError(null);
+					}
 					return;
 				}
 				clearInput();
@@ -3752,8 +3791,12 @@ export function ChatArea({
 				settleInstalledAppReply("", t("apps.requestBusy"));
 				return;
 			}
-			useChatStore.getState().enqueueMessage(text);
+			enqueueWithAttachments(text, attachedSnapshot);
 			clearInput();
+			if (attachedSnapshot.length > 0) {
+				setPendingAttachments([]);
+				setAttachmentError(null);
+			}
 			return;
 		}
 		if (useChatStore.getState().characterTransitionPending) {
@@ -3781,16 +3824,23 @@ export function ChatArea({
 		sendingRef.current = true;
 		sendingTextRef.current = text;
 		// 첫 await 전에 입력칸과 첨부 목록을 비워, 기다리는 동안 중복 전송되지 않게 한다.
+		// previewUrl 해제는 전송 성공 후로 미뤄, 대기열/실패 복구 시 썸네일이 유지되도록 한다.
 		clearInput();
-		if (attachedSnapshot.length > 0) {
-			for (const item of attachedSnapshot) {
-				safeRevokeObjectUrl(item.previewUrl);
-			}
+		if (fromInput && attachedSnapshot.length > 0) {
 			setPendingAttachments([]);
 			setAttachmentError(null);
 		}
 		const restoreInput = () => {
 			if (fromInput) setInput((cur) => (cur.trim() ? cur : text));
+			if (attachedSnapshot.length > 0) {
+				setPendingAttachments((cur) => {
+					const existingIds = new Set(cur.map((a) => a.id));
+					const toRestore = attachedSnapshot.filter(
+						(a) => !existingIds.has(a.id),
+					);
+					return toRestore.length > 0 ? [...toRestore, ...cur] : cur;
+				});
+			}
 		};
 		try {
 			await runSendTurn(
@@ -3907,7 +3957,7 @@ export function ChatArea({
 				settleInstalledAppReply("", "Naia is busy with another reply. Please retry.");
 				return;
 			}
-			useChatStore.getState().enqueueMessage(text);
+			enqueueWithAttachments(text, attachedItems);
 			return;
 		}
 		if (installedAppTurn) installedAppTurnRef.current = true;
@@ -4417,8 +4467,14 @@ export function ChatArea({
 				// Webhook URLs + Discord defaults are pushed via sendNotifyConfig at
 				// app startup / settings save (#260). Not transmitted per-chat.
 			});
+			if (attachedItems.length > 0) {
+				revokeAttachments(attachedItems);
+			}
 		} catch (err) {
 			clearTurnAttachments(requestId);
+			if (attachedItems.length > 0) {
+				restoreInput();
+			}
 			const errStr = String(err);
 			settleInstalledAppReply("", errStr);
 			const isWebNaiaAuthErr =
