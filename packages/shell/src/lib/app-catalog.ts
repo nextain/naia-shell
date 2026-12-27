@@ -14,8 +14,12 @@
 
 import {
 	ATLAS_APP_ID,
+	DEV_BREAKWATER_APP_ID,
+	DEV_BREAKWATER_SLUG,
 	PAID_STORE_ONLY_APP_IDS,
 	VALID_ID_RE,
+	buildStage1ShortSlugToId,
+	isDevBreakwaterEnabled,
 	isPaidStoreOnlyApp,
 	isValidStoreAppId,
 	normalizeCanonicalWebAppId,
@@ -25,7 +29,11 @@ import { formatWebCredits } from "./credits";
 
 export {
 	ATLAS_APP_ID,
+	DEV_BREAKWATER_APP_ID,
+	DEV_BREAKWATER_SLUG,
 	PAID_STORE_ONLY_APP_IDS,
+	buildStage1ShortSlugToId,
+	isDevBreakwaterEnabled,
 	isPaidStoreOnlyApp,
 	isValidStoreAppId,
 	normalizeCanonicalWebAppId,
@@ -83,7 +91,87 @@ export interface Stage1HostedAppSpec {
 	readonly manifest: StoreProductSummary["manifest"];
 }
 
-export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
+const DEFAULT_DEV_BREAKWATER_VERSION = "0.1.3";
+const DEFAULT_DEV_BREAKWATER_NAME = "Callsign N";
+const DEFAULT_DEV_BREAKWATER_DESCRIPTION_KO =
+	"제7부두 호위전의 화면 6종과 두 가지 구성을 비교하고 나이아 셸의 무전 연동을 시험합니다.";
+const DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN =
+	"Compare 6 Pier Seven escort screens in A/B layouts and test Naia Shell radio integration.";
+
+export interface DevBreakwaterAppOverrides {
+	version?: string;
+	name?: string;
+	names?: Record<string, string>;
+	description?: string;
+}
+
+function parseEnvNamesMap(raw: string | undefined): Record<string, string> | undefined {
+	if (typeof raw !== "string" || !raw.trim()) return undefined;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return undefined;
+		}
+		const out: Record<string, string> = {};
+		for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+			if (typeof v === "string" && v.trim()) {
+				out[k] = v.trim();
+			}
+		}
+		return Object.keys(out).length > 0 ? out : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function buildDevBreakwaterAppSpec(
+	overrides?: DevBreakwaterAppOverrides,
+): Stage1HostedAppSpec {
+	const version =
+		overrides?.version?.trim() ||
+		import.meta.env?.VITE_DEV_BREAKWATER_VERSION?.trim() ||
+		DEFAULT_DEV_BREAKWATER_VERSION;
+	const name =
+		overrides?.name?.trim() ||
+		import.meta.env?.VITE_DEV_BREAKWATER_NAME?.trim() ||
+		DEFAULT_DEV_BREAKWATER_NAME;
+	const envNames = parseEnvNamesMap(import.meta.env?.VITE_DEV_BREAKWATER_NAMES);
+	const names: Record<string, string> =
+		overrides?.names && Object.keys(overrides.names).length > 0
+			? { ...overrides.names }
+			: envNames ?? { ko: name, en: name };
+	const play = version === "0.2.0" && name === DEFAULT_DEV_BREAKWATER_NAME;
+	const description =
+		overrides?.description?.trim() ||
+		import.meta.env?.VITE_DEV_BREAKWATER_DESCRIPTION?.trim() ||
+		(play ? "제7부두에서 호위기로 수송선의 길을 열고 현무로 수문을 방어하는 1인용 3D 전투입니다." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_KO);
+
+	return {
+		appId: DEV_BREAKWATER_APP_ID,
+		hostedSlug: DEV_BREAKWATER_SLUG,
+		version,
+		defaultPriceCredits: 0,
+		freeWithoutLogin: true,
+		forceVersion: true,
+		manifest: {
+			id: DEV_BREAKWATER_APP_ID,
+			name,
+			names,
+			icon: "⚓",
+			description,
+			descriptions: {
+				ko: description,
+				en: play ? "Play a solo 3D battle at Pier Seven. Escort the transport or defend the gate as ONYX." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN,
+			},
+			version,
+			manifest_version: 2,
+			permissions: play ? [] : ["model.ask", "speech", "locale", "storage"],
+			keepAlive: true,
+		},
+	};
+}
+
+const BASE_STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 	{
 		appId: "land.naia.charcard",
 		hostedSlug: "naia-charcard",
@@ -222,6 +310,23 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 		},
 	},
 ];
+
+export function buildStage1HostedMiniApps(options?: {
+	enableDevBreakwater?: boolean;
+	devBreakwaterOverrides?: DevBreakwaterAppOverrides;
+}): readonly Stage1HostedAppSpec[] {
+	const enabled = options?.enableDevBreakwater ?? isDevBreakwaterEnabled();
+	if (!enabled) {
+		return BASE_STAGE1_HOSTED_MINI_APPS;
+	}
+	return [
+		...BASE_STAGE1_HOSTED_MINI_APPS,
+		buildDevBreakwaterAppSpec(options?.devBreakwaterOverrides),
+	];
+}
+
+export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] =
+	buildStage1HostedMiniApps();
 
 export const STAGE1_HOSTED_BY_ID = new Map(
 	STAGE1_HOSTED_MINI_APPS.map((spec) => [spec.appId, spec]),

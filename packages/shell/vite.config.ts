@@ -1,4 +1,4 @@
-import { cpSync, existsSync, realpathSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import packageJson from "./package.json";
 import { shouldIncludeDesktopPublicAsset } from "./src/lib/avatar/desktop-public-assets";
 
@@ -16,7 +16,11 @@ import {
 	ensureWebKioskPrivateSlides,
 } from "./scripts/web-kiosk-private-slides.mjs";
 import { stampBuiltServiceWorker } from "./scripts/web-sw-version.mjs";
-import { assertNoStaticAtlasStaging, stageWebHostedApps } from "./scripts/web-hosted-apps.mjs";
+import {
+	assertNoStaticAtlasStaging,
+	resolveDevBreakwaterBundle,
+	stageWebHostedApps,
+} from "./scripts/web-hosted-apps.mjs";
 import {
 	EMBED_CSS_VIRTUAL_ID,
 	EMBED_FALLBACK_MODULE,
@@ -228,17 +232,94 @@ function webServiceWorkerPlugin(revision: string): Plugin {
 	};
 }
 
-function webHostedAppsPlugin(): Plugin {
+const BREAKWATER_MIME_TYPES: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "application/javascript; charset=utf-8",
+	".mjs": "application/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".json": "application/json; charset=utf-8",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".ico": "image/x-icon",
+};
+
+function resolveSafeStaticFile(rootDir: string, relPath: string): string | null {
+	if (!relPath || relPath.includes("\0") || relPath.includes("\\") || relPath.startsWith("/")) {
+		return null;
+	}
+	const segments = relPath.split("/").filter(Boolean);
+	if (segments.length === 0 || segments.some((seg) => seg === "." || seg === "..")) {
+		return null;
+	}
+	const rootResolved = path.resolve(rootDir);
+	let current = rootResolved;
+	const rootStat = lstatSync(rootResolved, { throwIfNoEntry: false });
+	if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+		return null;
+	}
+	for (const seg of segments) {
+		current = path.join(current, seg);
+		if (!current.startsWith(`${rootResolved}${path.sep}`)) {
+			return null;
+		}
+		const st = lstatSync(current, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink()) {
+			return null;
+		}
+	}
+	const finalStat = lstatSync(current, { throwIfNoEntry: false });
+	if (!finalStat || finalStat.isSymbolicLink() || !finalStat.isFile()) {
+		return null;
+	}
+	return current;
+}
+
+function webHostedAppsPlugin(
+	devBreakwater: { sourceDir: string } | null = null,
+): Plugin {
 	let outputDirectory = "";
 	return {
 		name: "web-hosted-apps",
 		configureServer(server) {
 			const base = server.config.base;
-			const prefix = `${base}hosted-apps/naia-charcard/`;
-			server.middlewares.use((req, _res, next) => {
+			const charcardPrefix = `${base}hosted-apps/naia-charcard/`;
+			const breakwaterPrefix = `${base}hosted-apps/naia-breakwater/`;
+			server.middlewares.use((req, res, next) => {
 				const url = new URL(req.url ?? "/", "http://localhost");
-				if (url.pathname === `${prefix}index.html`) {
+				if (url.pathname === `${charcardPrefix}index.html`) {
 					req.url = `${base}charcard.html${url.search}`;
+					next();
+					return;
+				}
+				if (devBreakwater && url.pathname.startsWith(breakwaterPrefix)) {
+					let rel: string;
+					try {
+						rel = decodeURIComponent(url.pathname.slice(breakwaterPrefix.length));
+					} catch {
+						res.statusCode = 400;
+						res.end("Bad Request");
+						return;
+					}
+					if (!rel) rel = "index.html";
+					const filePath = resolveSafeStaticFile(devBreakwater.sourceDir, rel);
+					if (!filePath) {
+						res.statusCode = 404;
+						res.end("Not Found");
+						return;
+					}
+					const ext = path.extname(filePath).toLowerCase();
+					res.setHeader(
+						"Content-Type",
+						BREAKWATER_MIME_TYPES[ext] ?? "application/octet-stream",
+					);
+					res.setHeader("Access-Control-Allow-Origin", "*");
+					res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+					res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+					res.end(readFileSync(filePath));
+					return;
 				}
 				next();
 			});
@@ -325,6 +406,7 @@ export default defineConfig(async ({ mode, command }) => {
 	if (isWeb && command === "build") {
 		assertNoStaticAtlasStaging();
 	}
+	const devBreakwater = isWeb ? resolveDevBreakwaterBundle(process.env) : null;
 	const isMasWebCore =
 		process.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
 		process.env.VITE_NAIA_MAS_WEB_CORE === "true";
@@ -374,7 +456,7 @@ export default defineConfig(async ({ mode, command }) => {
 				webAdkPlugin(),
 				kioskSlidesAssetsPlugin(),
 				webServiceWorkerPlugin(revision),
-				webHostedAppsPlugin(),
+				webHostedAppsPlugin(devBreakwater),
 			] : []),
 		],
 		build: {
@@ -404,6 +486,28 @@ export default defineConfig(async ({ mode, command }) => {
 			__BUILD_ID__: JSON.stringify(
 				new Date().toISOString().replace(/[-:]/g, "").slice(0, 15),
 			),
+			...(!process.env.VITEST
+				? {
+						"import.meta.env.VITE_ENABLE_DEV_BREAKWATER": JSON.stringify(
+							isWeb && devBreakwater ? "1" : "",
+						),
+						...(isWeb && devBreakwater
+							? {
+									"import.meta.env.VITE_DEV_BREAKWATER_VERSION": JSON.stringify(
+										devBreakwater.version,
+									),
+									"import.meta.env.VITE_DEV_BREAKWATER_NAME": JSON.stringify(
+										devBreakwater.name,
+									),
+									"import.meta.env.VITE_DEV_BREAKWATER_NAMES": JSON.stringify(
+										JSON.stringify(devBreakwater.names ?? {}),
+									),
+									"import.meta.env.VITE_DEV_BREAKWATER_DESCRIPTION":
+										JSON.stringify(devBreakwater.description ?? ""),
+								}
+							: {}),
+					}
+				: {}),
 		},
 		test: {
 			exclude: [
