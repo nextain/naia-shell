@@ -133,6 +133,7 @@ describe("naia-bridge CLI connect URL options", () => {
 						"--workspace-allow",
 						stateDir,
 						"--no-open",
+						"--no-relay",
 					],
 					{ stdio: ["pipe", "pipe", "pipe"] },
 				);
@@ -183,6 +184,7 @@ describe("naia-bridge CLI connect URL options", () => {
 						"--workspace-allow",
 						stateDir,
 						"--print-ready-json",
+						"--no-relay",
 					],
 					{ stdio: ["pipe", "pipe", "pipe"] },
 				);

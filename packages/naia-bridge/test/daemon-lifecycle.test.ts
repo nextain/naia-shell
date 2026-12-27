@@ -18,7 +18,7 @@ function cli(dir: string, ...args: string[]) { return spawnSync(process.execPath
 
 it.each([["--service-mode"], ["--daemon-worker"], []])("managed mode %j survives EOF and SIGHUP and cleans up", async (...flags) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "naia-service-"));
-  const child = spawn(process.execPath, [entry, "start", ...flags, "--state-dir", dir, "--port", "0", "--no-open"], { stdio: ["ignore", "ignore", "ignore"], env: { ...process.env, NAIA_BRIDGE_SERVICE_MODE: flags.length ? "0" : "1" } });
+  const child = spawn(process.execPath, [entry, "start", ...flags, "--state-dir", dir, "--port", "0", "--no-open", "--no-relay"], { stdio: ["ignore", "ignore", "ignore"], env: { ...process.env, NAIA_BRIDGE_SERVICE_MODE: flags.length ? "0" : "1" } });
   const exited = new Promise<number | null>(resolve => child.once("exit", resolve));
   try {
     await waitRuntime(dir);
@@ -95,7 +95,7 @@ it("redacts secrets split across writes when following logs", async () => {
 it("starts and reattaches via IPv6 and restarts with stop-only flags stripped", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "naia-ipv6-"));
   try {
-    const args = ["--host", "::1", "--port", "0", "--no-open"];
+    const args = ["--host", "::1", "--port", "0", "--no-open", "--no-relay"];
     let result = cli(dir, "start", "--background", ...args); expect(result.status, result.stderr).toBe(0);
     const first = await waitRuntime(dir);
     expect(JSON.parse(cli(dir, "status", "--json").stdout)).toMatchObject({ running: true, host: "::1", pid: first.pid });

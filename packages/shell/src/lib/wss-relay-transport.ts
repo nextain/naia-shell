@@ -586,6 +586,80 @@ export class WssRelayTransport {
 	}
 
 	/**
+	 * Performs zero-code same-account pairing handshake over WSS relay using a verified
+	 * Naia account token, and stores the issued revocable bridge bearer token.
+	 */
+	async pairWithAccountToken(params: {
+		accountToken: string;
+		deviceName?: string;
+		platform?: "pc" | "mobile" | "web";
+		signal?: AbortSignal;
+		timeoutMs?: number;
+	}): Promise<WssRelayPairResult> {
+		if (params.signal?.aborted) {
+			throw new WssRelayTransportError("aborted", "Account pairing aborted");
+		}
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+			await this.connect();
+		}
+
+		const timeoutMs = params.timeoutMs ?? 15_000;
+		return new Promise<WssRelayPairResult>((resolve, reject) => {
+			const waiter: PendingPairWaiter = {
+				resolve: (res) => {
+					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
+					if (res.ok) {
+						this.bearerToken = res.token;
+					}
+					resolve(res);
+				},
+				reject: (err) => {
+					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
+					reject(err);
+				},
+				timer: setTimeout(() => {
+					const idx = this.pairWaiters.indexOf(waiter);
+					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					waiter.cleanupAbort?.();
+					reject(new WssRelayTransportError("timeout", "Account pairing timed out"));
+				}, timeoutMs),
+			};
+
+			if (params.signal) {
+				const onAbort = () => {
+					const idx = this.pairWaiters.indexOf(waiter);
+					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					clearTimeout(waiter.timer);
+					reject(new WssRelayTransportError("aborted", "Account pairing aborted"));
+				};
+				params.signal.addEventListener("abort", onAbort, { once: true });
+				waiter.cleanupAbort = () =>
+					params.signal?.removeEventListener("abort", onAbort);
+			}
+
+			this.pairWaiters.push(waiter);
+			try {
+				this.sendRawJson({
+					type: "client_pair",
+					bridgeId: this.bridgeId,
+					code: "",
+					accountToken: params.accountToken.trim(),
+					...(params.deviceName ? { deviceName: params.deviceName } : {}),
+					...(params.platform ? { platform: params.platform } : {}),
+				});
+			} catch (err) {
+				const idx = this.pairWaiters.indexOf(waiter);
+				if (idx !== -1) this.pairWaiters.splice(idx, 1);
+				waiter.reject(
+					err instanceof Error ? err : new WssRelayTransportError("not_connected", String(err)),
+				);
+			}
+		});
+	}
+
+	/**
 	 * Sends a validated P2P signaling frame (`p2p_candidates | p2p_offer | p2p_answer |
 	 * p2p_ice_candidate | p2p_close`) bounded by `MAX_WSS_P2P_SIGNALING_BYTES` (32 KiB)
 	 * over the active WSS relay connection.

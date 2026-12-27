@@ -501,6 +501,7 @@ export interface BridgeRegisterFrame extends MasterLeaseFields {
 	signatureAlg?: BridgeSignatureAlg;
 	nonce?: string;
 	ts?: number;
+	accountToken?: string;
 	deviceName?: string;
 	platform?: string;
 	localUrls?: string[];
@@ -524,6 +525,11 @@ export interface ClientPairFrame {
 	type: "client_pair";
 	bridgeId: string;
 	code: string;
+	accountToken?: string;
+	deviceName?: string;
+	platform?: "pc" | "mobile" | "web";
+	authMode?: "code" | "account_verified";
+	verifiedAccountId?: string;
 	clientId?: string;
 	clientIp?: string;
 }
@@ -1216,6 +1222,15 @@ export function parseRelayFrame(
 
 		case "bridge_register": {
 			if (!validLeaseFields(registerKeys, true)) return invalidLease();
+			if (
+				obj.accountToken !== undefined &&
+				(typeof obj.accountToken !== "string" ||
+					obj.accountToken.length === 0 ||
+					obj.accountToken.length > 4096 ||
+					!/^[\x21-\x7e]+$/.test(obj.accountToken))
+			) {
+				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register accountToken" };
+			}
 			if (obj.deviceName !== undefined && (typeof obj.deviceName !== "string" || obj.deviceName.length > 128)) {
 				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register deviceName" };
 			}
@@ -1309,6 +1324,7 @@ export function parseRelayFrame(
 						: {}),
 					...(obj.nonce !== undefined ? { nonce: obj.nonce } : {}),
 					...(obj.ts !== undefined ? { ts: obj.ts } : {}),
+					...(obj.accountToken !== undefined ? { accountToken: obj.accountToken } : {}),
 					...(obj.deviceName !== undefined ? { deviceName: obj.deviceName } : {}),
 					...(obj.platform !== undefined ? { platform: obj.platform } : {}),
 					...(obj.localUrls !== undefined ? { localUrls: obj.localUrls as string[] } : {}),
@@ -1377,7 +1393,22 @@ export function parseRelayFrame(
 				!validateBridgeId(obj.bridgeId) ||
 				typeof obj.code !== "string" ||
 				!isOptionalString(obj.clientId) ||
-				!isOptionalString(obj.clientIp)
+				!isOptionalString(obj.clientIp) ||
+				(obj.accountToken !== undefined &&
+					(typeof obj.accountToken !== "string" ||
+						obj.accountToken.length === 0 ||
+						obj.accountToken.length > 4096 ||
+						!/^[\x21-\x7e]+$/.test(obj.accountToken))) ||
+				(obj.deviceName !== undefined &&
+					(typeof obj.deviceName !== "string" || obj.deviceName.length > 128)) ||
+				(obj.platform !== undefined &&
+					obj.platform !== "pc" &&
+					obj.platform !== "mobile" &&
+					obj.platform !== "web") ||
+				(obj.authMode !== undefined &&
+					obj.authMode !== "code" &&
+					obj.authMode !== "account_verified") ||
+				(obj.verifiedAccountId !== undefined && !account(obj.verifiedAccountId))
 			) {
 				return {
 					ok: false,
@@ -1391,6 +1422,11 @@ export function parseRelayFrame(
 					type: "client_pair",
 					bridgeId: obj.bridgeId,
 					code: obj.code,
+					...(obj.accountToken !== undefined ? { accountToken: obj.accountToken } : {}),
+					...(obj.deviceName !== undefined ? { deviceName: obj.deviceName } : {}),
+					...(obj.platform !== undefined ? { platform: obj.platform as "pc" | "mobile" | "web" } : {}),
+					...(obj.authMode !== undefined ? { authMode: obj.authMode as "code" | "account_verified" } : {}),
+					...(obj.verifiedAccountId !== undefined ? { verifiedAccountId: obj.verifiedAccountId } : {}),
 					...(obj.clientId !== undefined ? { clientId: obj.clientId } : {}),
 					...(obj.clientIp !== undefined ? { clientIp: obj.clientIp } : {}),
 				},

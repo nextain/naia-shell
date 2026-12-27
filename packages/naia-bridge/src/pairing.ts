@@ -375,6 +375,44 @@ export class PairingStore {
 		};
 	}
 
+	async issueAccountDeviceToken(
+		metadata?: PairingDeviceMetadata & { accountId?: string },
+		scopes: PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES],
+	): Promise<{ ok: true; token: string; tokenId: string; expiresAt: number }> {
+		if (!Array.isArray(scopes) || !scopes.every((scope) => ALL_PAIRING_SCOPES.includes(scope))) {
+			throw new Error("invalid_scopes");
+		}
+		const now = this.now();
+		const token = crypto.randomBytes(32).toString("hex");
+		const tokenId = crypto.randomUUID();
+		const tokenHashHex = hashBuffer(token, DEFAULT_PAIRING_HASH_ALG).toString("hex");
+		const expiresAt = now + this.tokenTtlMs;
+
+		const deviceName = sanitizeDeviceName(metadata?.deviceName) ?? "Account Device";
+		const platform = sanitizeDevicePlatform(metadata?.platform);
+
+		this.pruneExpiredTokens();
+		this.tokens.push({
+			tokenId,
+			tokenHashHex,
+			hashAlg: DEFAULT_PAIRING_HASH_ALG,
+			createdAt: now,
+			expiresAt,
+			scopes: [...scopes],
+			deviceName,
+			...(platform ? { platform } : {}),
+			lastSeenAt: now,
+		});
+		await this.persist();
+
+		return {
+			ok: true,
+			token,
+			tokenId,
+			expiresAt,
+		};
+	}
+
 	verifyToken(token: string): { valid: boolean; tokenId?: string; scopes?: PairingTokenScope[] } {
 		if (!token || typeof token !== "string") {
 			return { valid: false };

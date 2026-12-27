@@ -1,6 +1,19 @@
 export { MasterLeaseExpiredError, StaleMasterEpochError, InMemoryMasterEpochStore, FileMasterEpochStore, AccountMasterLeaseManager, MasterLeaseClientTracker, DEFAULT_MASTER_LEASE_TTL_MS, MASTER_LEASE_RENEW_INTERVAL_MS, MASTER_LEASE_SAFETY_MARGIN_MS, SUSPEND_JUMP_THRESHOLD_MS } from "./master-lease.js";
 export type { AccountMasterLease, AccountMasterLeaseSummary, MasterPromoteRequest, MasterPromoteResult, MasterHeartbeatRequest, MasterHeartbeatAck, MasterFencedFrame, MasterChangedFrame, MasterReleaseFrame, MasterReleaseAckFrame, MasterEpochStore, MasterLeaseClientState } from "./master-lease.js";
 export {
+	ACCOUNT_BINDING_FILE_NAME,
+	type AccountBindingPlatform,
+	type AccountBindingRecord,
+	deleteAccountBinding,
+	loadAccountBinding,
+	MAX_ACCOUNT_TOKEN_BYTES,
+	resolveAccountBindingPath,
+	sanitizeAccountDeviceName,
+	sanitizeAccountPlatform,
+	saveAccountBinding,
+	validateAccountToken,
+} from "./account-binding.js";
+export {
 	AccountMasterRegistry,
 	type AccountBridgePlatform,
 	type AccountBridgeRecord,

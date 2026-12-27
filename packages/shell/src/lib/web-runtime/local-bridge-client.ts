@@ -1118,6 +1118,165 @@ export async function pairLocalBridge(
 	}
 }
 
+export interface BindLocalBridgeAccountResult {
+	ok: boolean;
+	bound?: boolean;
+	bridgeId?: string;
+	deviceName?: string;
+	relayActive?: boolean;
+	error?: string;
+}
+
+/**
+ * Binds an already-paired local bridge to the logged-in Naia account so it
+ * persists `account-binding.json` and auto-registers as the account's Master Bridge.
+ */
+export async function bindLocalBridgeAccount(options: {
+	baseUrl?: string;
+	transportMode?: "http" | "relay";
+	relayUrl?: string;
+	bridgeId?: string;
+	accountToken: string;
+	deviceName?: string;
+	platform?: "pc" | "mobile" | "web";
+	token?: string;
+	fetchImpl?: typeof fetch;
+	webSocketFactory?: (url: string) => WebSocket;
+}): Promise<BindLocalBridgeAccountResult> {
+	const accountToken = options.accountToken.trim();
+	if (!accountToken) {
+		return { ok: false, error: "missing_account_token" };
+	}
+	const activeToken = options.token ?? getLocalBridgeToken();
+	if (!activeToken) {
+		return { ok: false, error: "not_paired" };
+	}
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg: LocalBridgeConfig = {
+		...cfg,
+		...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
+		...(options.transportMode ? { transportMode: options.transportMode } : {}),
+		...(options.relayUrl !== undefined ? { relayUrl: options.relayUrl } : {}),
+		...(options.bridgeId !== undefined ? { bridgeId: options.bridgeId } : {}),
+	};
+	const root = normalizeBaseUrl(effectiveCfg.baseUrl);
+	const fetchImpl = options.fetchImpl ?? fetch;
+	try {
+		const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+			token: activeToken,
+			config: effectiveCfg,
+			webSocketFactory: options.webSocketFactory,
+		});
+		const res = await effectiveFetch(`${root}/v1/account/bind`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${activeToken}`,
+			},
+			body: JSON.stringify({
+				accountToken,
+				...(options.deviceName ? { deviceName: options.deviceName } : {}),
+				...(options.platform ? { platform: options.platform } : {}),
+			}),
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			bound?: boolean;
+			bridgeId?: string;
+			deviceName?: string;
+			relayActive?: boolean;
+			error?: string;
+			message?: string;
+		};
+		if (!res.ok || data.ok !== true) {
+			return {
+				ok: false,
+				error: data.error ?? data.message ?? `HTTP ${res.status}`,
+			};
+		}
+		return {
+			ok: true,
+			bound: data.bound === true,
+			bridgeId: data.bridgeId,
+			deviceName: data.deviceName,
+			relayActive: data.relayActive,
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
+export interface ConnectToAccountBridgeResult extends PairResult {
+	config?: LocalBridgeConfig;
+}
+
+/**
+ * Zero-code same-account 1-click connection to a registered Account Master Bridge
+ * over WSS relay. Exchanges the verified Naia account token for a revocable bridge
+ * device token, saves relay config + token, and marks the bridge healthy.
+ */
+export async function connectToAccountBridge(options: {
+	relayUrl: string;
+	bridgeId: string;
+	accountToken: string;
+	deviceName?: string;
+	platform?: "pc" | "mobile" | "web";
+	persistToken?: boolean;
+	fetchImpl?: typeof fetch;
+	webSocketFactory?: (url: string) => WebSocket;
+}): Promise<ConnectToAccountBridgeResult> {
+	const relayUrl = options.relayUrl.trim();
+	const bridgeId = options.bridgeId.trim();
+	const accountToken = options.accountToken.trim();
+	if (!relayUrl || !bridgeId || !accountToken) {
+		return { ok: false, error: "invalid_account_bridge_params" };
+	}
+	const cfg = loadLocalBridgeConfig();
+	const persistToken = options.persistToken ?? cfg.persistToken;
+	const nextCfg: LocalBridgeConfig = {
+		...cfg,
+		transportMode: "relay",
+		relayUrl,
+		bridgeId,
+	};
+	try {
+		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
+			webSocketFactory: options.webSocketFactory,
+		});
+		const pairRes = await transport.pairWithAccountToken({
+			accountToken,
+			deviceName: options.deviceName,
+			platform: options.platform ?? "web",
+		});
+		if (!pairRes.ok || !pairRes.token) {
+			return {
+				ok: false,
+				error: pairRes.ok ? "empty_token" : pairRes.errorCode,
+			};
+		}
+		saveLocalBridgeConfig(nextCfg);
+		setLocalBridgeToken(pairRes.token, persistToken);
+		transport.setBearerToken(pairRes.token);
+		setLastLocalBridgeHealth(
+			{ ok: true },
+			getLocalBridgeTargetKey(nextCfg),
+		);
+		return {
+			ok: true,
+			expiresAt: pairRes.expiresAt,
+			config: nextCfg,
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
 export async function revokeLocalBridge(
 	baseUrl: string,
 	token?: string,

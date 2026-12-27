@@ -255,6 +255,7 @@ export type RelayRpcHandler = (
 
 export interface RelayBridgeClientOptions {
 	accountId?: string;
+	accountToken?: string;
 	lastEpoch?: number;
 	role?: "master" | "standby" | "auto";
 	deviceName?: string;
@@ -303,6 +304,10 @@ export interface RelayBridgeClientHandle {
 	publishDirectCandidates: (sessionId: string, stunUrls?: string[]) => boolean;
 	getState: () => RelayClientState;
 	setLocalBaseUrl: (url: string) => void;
+	bindAccount: (binding: { accountToken: string; deviceName?: string; platform?: string }) => void;
+	unbindAccount: () => void;
+	isAccountBound: () => boolean;
+	getVerifiedAccountId: () => string | null;
 	reconnectNow: () => void;
 	stopAccepting: () => void;
 	beginDrain: () => void;
@@ -444,13 +449,34 @@ export function createRelayBridgeClient(
 	let leaseTimer: ReturnType<typeof setInterval> | null = null;
 	let lastKnownEpoch = options.lastEpoch ?? 0;
 	let fencedFromMaster = false;
+	let currentAccountToken: string | undefined = options.accountToken;
+	let currentDeviceName: string | undefined = options.deviceName;
+	let currentPlatform: string | undefined = options.platform;
+	let currentRequestedRole: "master" | "standby" | "auto" | undefined =
+		options.role ?? (options.accountToken ? "auto" : undefined);
+	let verifiedAccountId: string | null = options.accountId ?? null;
 	let currentRole: "master" | "standby" = options.role === "standby" ? "standby" : "master";
 	let leaseSequence = 0;
 	let registrationTime: { mono: number; wall: number; seq: number } | undefined;
 	let trackerClockOverride: { mono: number; wall: number } | undefined;
 	const mono = options.nowMonoMs ?? (() => performance.now());
 	const wall = options.nowWallMs ?? Date.now;
-	const tracker = options.accountId === undefined ? null : new MasterLeaseClientTracker({ role: currentRole, accountId: options.accountId, onFenced: (reason) => { stopLeaseTimer(); for (const ctrl of activeRpcAborts.values()) ctrl.abort(); options.executionManager.abortAll(); options.onFenced?.(reason); }, nowMonoMs: () => trackerClockOverride?.mono ?? mono(), nowWallMs: () => trackerClockOverride?.wall ?? wall() });
+	function createTracker(accountId: string, role: "master" | "standby"): MasterLeaseClientTracker {
+		return new MasterLeaseClientTracker({
+			role,
+			accountId,
+			onFenced: (reason) => {
+				stopLeaseTimer();
+				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+				options.executionManager.abortAll();
+				options.onFenced?.(reason);
+			},
+			nowMonoMs: () => trackerClockOverride?.mono ?? mono(),
+			nowWallMs: () => trackerClockOverride?.wall ?? wall(),
+		});
+	}
+	let tracker: MasterLeaseClientTracker | null =
+		options.accountId === undefined ? null : createTracker(options.accountId, currentRole);
 	function stopLeaseTimer(): void { if (leaseTimer !== null) clearInterval(leaseTimer); leaseTimer = null; }
 
 	const pendingChunkedRpc = new Map<string, RpcRequestFrame>();
@@ -787,7 +813,10 @@ export function createRelayBridgeClient(
 					frame.nonce,
 					frame.ts,
 				);
-				if (tracker) registrationTime = { mono: mono(), wall: wall(), seq: leaseSequence++ };
+				if (tracker || currentAccountToken) {
+					registrationTime = { mono: mono(), wall: wall(), seq: leaseSequence++ };
+				}
+				const hasAccountBinding = Boolean(currentAccountToken || tracker);
 				sendFrame({
 					type: "bridge_register",
 					bridgeId,
@@ -799,16 +828,18 @@ export function createRelayBridgeClient(
 					pairingCodeHash,
 					...(pairingCodeHashAlg !== undefined ? { pairingCodeHashAlg } : {}),
 					protocolVersion: RELAY_PROTOCOL_VERSION,
-					...(tracker
+					...(hasAccountBinding
 						? {
-								accountId: options.accountId,
-								role: options.role ?? "master",
+								...(currentAccountToken
+									? { accountToken: currentAccountToken }
+									: { accountId: options.accountId }),
+								role: currentRequestedRole ?? (currentAccountToken ? "auto" : "master"),
 								takeover: options.takeover,
 								takeoverProof: options.takeoverProof,
 								heartbeatSeq: registrationTime?.seq,
 								...(lastKnownEpoch > 0 ? { lastEpoch: lastKnownEpoch } : {}),
-								...(options.deviceName !== undefined ? { deviceName: options.deviceName } : {}),
-								...(options.platform !== undefined ? { platform: options.platform } : {}),
+								...(currentDeviceName !== undefined ? { deviceName: currentDeviceName } : {}),
+								...(currentPlatform !== undefined ? { platform: currentPlatform } : {}),
 								...(options.localUrls !== undefined ? { localUrls: options.localUrls } : {}),
 								...(options.autoStandbyOnConflict !== undefined
 									? { autoStandbyOnConflict: options.autoStandbyOnConflict }
@@ -820,6 +851,14 @@ export function createRelayBridgeClient(
 			}
 
 			case "bridge_registered": {
+				if (frame.accountId !== undefined) {
+					verifiedAccountId = frame.accountId;
+					if (!tracker) {
+						const initialRole = frame.role === "standby" ? "standby" : "master";
+						currentRole = initialRole;
+						tracker = createTracker(frame.accountId, initialRole);
+					}
+				}
 				if (frame.masterEpoch !== undefined && !tracker) {
 					lastKnownEpoch = frame.masterEpoch;
 				}
@@ -866,9 +905,14 @@ export function createRelayBridgeClient(
 								leaseTtlMs: frame.leaseTtlMs,
 								serverRemainingMs: frame.serverRemainingMs,
 							});
+							const activeAccountId = verifiedAccountId ?? options.accountId;
 							const interval = options.heartbeatIntervalMs ?? MASTER_LEASE_RENEW_INTERVAL_MS;
-							if (interval > 0 && tracker.state === "active_master") {
+							if (interval > 0 && tracker.state === "active_master" && activeAccountId) {
 								leaseTimer = setInterval(() => {
+									if (!tracker) {
+										stopLeaseTimer();
+										return;
+									}
 									try {
 										tracker.assertActiveMasterLease();
 									} catch {
@@ -881,7 +925,7 @@ export function createRelayBridgeClient(
 									);
 									sendFrame({
 										type: "master_heartbeat",
-										accountId: options.accountId!,
+										accountId: activeAccountId,
 										bridgeId,
 										heartbeatSeq,
 										masterEpoch: tracker.masterEpoch,
@@ -908,7 +952,7 @@ export function createRelayBridgeClient(
 				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
 				break;
 			case "master_changed":
-				if (tracker && currentRole === "standby" && frame.accountId === options.accountId && frame.masterEpoch > tracker.masterEpoch) { tracker.masterEpoch = frame.masterEpoch; lastKnownEpoch = Math.max(lastKnownEpoch, frame.masterEpoch); }
+				if (tracker && currentRole === "standby" && frame.accountId === (verifiedAccountId ?? options.accountId) && frame.masterEpoch > tracker.masterEpoch) { tracker.masterEpoch = frame.masterEpoch; lastKnownEpoch = Math.max(lastKnownEpoch, frame.masterEpoch); }
 				break;
 			case "master_release_ack": break;
 
@@ -922,12 +966,42 @@ export function createRelayBridgeClient(
 			}
 
 			case "client_pair": {
+				if (frame.authMode === "account_verified") {
+					if (!verifiedAccountId || frame.verifiedAccountId !== verifiedAccountId) {
+						sendFrame({
+							type: "client_pair_result",
+							ok: false,
+							errorCode: "cross_account_forbidden",
+							status: 403,
+							...(frame.clientId !== undefined ? { clientId: frame.clientId } : {}),
+						});
+						break;
+					}
+					const issued = await options.pairingStore.issueAccountDeviceToken({
+						deviceName: frame.deviceName,
+						platform: frame.platform,
+						accountId: verifiedAccountId,
+					});
+					sendFrame({
+						type: "client_pair_result",
+						ok: true,
+						token: issued.token,
+						expiresAt: issued.expiresAt,
+						...(frame.clientId !== undefined ? { clientId: frame.clientId } : {}),
+					});
+					break;
+				}
+
 				const clientIpKey = frame.clientIp
 					? `relay-ip:${frame.clientIp}`
 					: `relay:${frame.clientId ?? "client"}`;
 				const result = await options.pairingStore.exchangeCode(
 					frame.code,
 					clientIpKey,
+					undefined,
+					frame.deviceName || frame.platform
+						? { deviceName: frame.deviceName, platform: frame.platform }
+						: undefined,
 				);
 				if (result.ok) {
 					sendFrame({
@@ -1436,6 +1510,27 @@ export function createRelayBridgeClient(
 		reconnectTimer = null;
 		emitState("draining");
 	};
+	const reconnectNow = () => {
+		if (closed || draining) return;
+		if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+		reconnectTimer = null;
+		reconnectAttempt = 0;
+		const previous = ws;
+		if (previous) {
+			ws = null;
+			connected = false;
+			registrationTime = undefined;
+			stopHeartbeat();
+			stopLeaseTimer();
+			if (tracker?.state === "active_master") tracker.handleServerFenced(tracker.masterEpoch, "relay_disconnected");
+			for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+			activeRpcAborts.clear();
+			pendingChunkedRpc.clear();
+			rpcReassembler.clear();
+			previous.close();
+		}
+		connect();
+	};
 	return {
 		assertActiveMasterLease: () => { if (!tracker) throw new MasterLeaseExpiredError(); tracker.assertActiveMasterLease(); },
 		getMasterLeaseStatus: () => tracker?.getStatusSnapshot() ?? null,
@@ -1445,6 +1540,26 @@ export function createRelayBridgeClient(
 		isConnected: () => connected,
 		getState: () => state,
 		setLocalBaseUrl: (url) => { localBaseUrl = url; },
+		bindAccount: (binding) => {
+			currentAccountToken = binding.accountToken;
+			if (binding.deviceName !== undefined) currentDeviceName = binding.deviceName;
+			if (binding.platform !== undefined) currentPlatform = binding.platform;
+			currentRequestedRole = "auto";
+			fencedFromMaster = false;
+			reconnectNow();
+		},
+		unbindAccount: () => {
+			currentAccountToken = undefined;
+			verifiedAccountId = null;
+			currentRequestedRole = undefined;
+			stopLeaseTimer();
+			tracker = null;
+			currentRole = "master";
+			fencedFromMaster = false;
+			reconnectNow();
+		},
+		isAccountBound: () => Boolean(currentAccountToken || verifiedAccountId),
+		getVerifiedAccountId: () => verifiedAccountId,
 		stopAccepting,
 		beginDrain: () => stopAccepting(),
 		inFlightCount: () => activeRpcAborts.size + pendingBeforeTurnCount,
@@ -1452,27 +1567,7 @@ export function createRelayBridgeClient(
 			forceAborted = true;
 			for (const ctrl of activeRpcAborts.values()) ctrl.abort();
 		},
-		reconnectNow: () => {
-			if (closed || draining) return;
-			if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-			reconnectTimer = null;
-			reconnectAttempt = 0;
-			const previous = ws;
-			if (previous) {
-				ws = null;
-				connected = false;
-				registrationTime = undefined;
-				stopHeartbeat();
-				stopLeaseTimer();
-				if (tracker?.state === "active_master") tracker.handleServerFenced(tracker.masterEpoch, "relay_disconnected");
-				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
-				activeRpcAborts.clear();
-				pendingChunkedRpc.clear();
-				rpcReassembler.clear();
-				previous.close();
-			}
-			connect();
-		},
+		reconnectNow,
 		updatePairingCode: (nextCode: string) => {
 			pairingCodeHash = hashPairingCode(nextCode);
 			pairingCodeHashAlg = "sha512";
@@ -1489,8 +1584,9 @@ export function createRelayBridgeClient(
 		close: async (closeOptions) => {
 			if (closed) return;
 			stopLeaseTimer();
-			if (tracker?.state === "active_master" && options.accountId) {
-				try { tracker.assertActiveMasterLease(); sendFrame({ type: "master_release", accountId: options.accountId, bridgeId, masterEpoch: tracker.masterEpoch }); } catch { /* An expired lease must not be released. */ }
+			const activeAccountId = verifiedAccountId ?? options.accountId;
+			if (tracker?.state === "active_master" && activeAccountId) {
+				try { tracker.assertActiveMasterLease(); sendFrame({ type: "master_release", accountId: activeAccountId, bridgeId, masterEpoch: tracker.masterEpoch }); } catch { /* An expired lease must not be released. */ }
 			}
 			closed = true;
 			connected = false;

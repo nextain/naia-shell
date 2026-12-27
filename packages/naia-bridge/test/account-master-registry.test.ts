@@ -39,7 +39,8 @@ async function until(fn: () => boolean, timeoutMs = 3_000): Promise<void> {
 
 async function openRawBridgeWs(params: {
 	relayUrl: string;
-	accountId: string;
+	accountId?: string;
+	accountToken?: string;
 	role?: "master" | "standby" | "auto";
 	autoStandbyOnConflict?: boolean;
 	deviceName?: string;
@@ -85,7 +86,9 @@ async function openRawBridgeWs(params: {
 				challenge.nonce,
 				challenge.ts,
 			),
-			accountId: params.accountId,
+			...(params.accountToken !== undefined
+				? { accountToken: params.accountToken }
+				: { accountId: params.accountId }),
 			...(params.role !== undefined ? { role: params.role } : {}),
 			...(params.autoStandbyOnConflict !== undefined
 				? { autoStandbyOnConflict: params.autoStandbyOnConflict }
@@ -351,7 +354,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store1,
 			executionManager: new ExecutionManager(),
 			pairingCode: code1,
-			accountId: "acct-a",
+			accountToken: "acct-a-token",
 			role: "auto",
 			deviceName: "Home Desktop",
 			platform: "windows",
@@ -373,7 +376,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store2,
 			executionManager: new ExecutionManager(),
 			pairingCode: code2,
-			accountId: "acct-a",
+			accountToken: "acct-a-token",
 			role: "master",
 			autoStandbyOnConflict: true,
 			deviceName: "Office MacBook",
@@ -404,7 +407,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 		// Also verify raw WS omitted-role auto registration becomes standby cleanly
 		const pc3 = await openRawBridgeWs({
 			relayUrl: relay.url,
-			accountId: "acct-a",
+			accountToken: "acct-a-token",
 			deviceName: "Linux Workstation",
 			platform: "linux",
 		});
@@ -466,14 +469,14 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 
 		const pcA = await openRawBridgeWs({
 			relayUrl: relay.url,
-			accountId: "account-a",
+			accountToken: "token-a",
 			role: "auto",
 			deviceName: "Alice PC",
 			platform: "macos",
 		});
 		const pcB = await openRawBridgeWs({
 			relayUrl: relay.url,
-			accountId: "account-b",
+			accountToken: "token-b",
 			role: "auto",
 			deviceName: "Bob PC",
 			platform: "windows",
@@ -616,7 +619,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 		// PC #1 connects via raw WS so we can assert exact wire frames & stale heartbeat rejection
 		const pc1 = await openRawBridgeWs({
 			relayUrl: relay.url,
-			accountId: "acct-promo",
+			accountToken: "user-jwt",
 			role: "auto",
 			deviceName: "Old Master PC",
 			platform: "windows",
@@ -634,7 +637,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store2,
 			executionManager: new ExecutionManager(),
 			pairingCode: code2,
-			accountId: "acct-promo",
+			accountToken: "user-jwt",
 			role: "auto",
 			deviceName: "New Master Laptop",
 			platform: "macos",
@@ -792,13 +795,13 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 
 		const pc1 = await openRawBridgeWs({
 			relayUrl: relay1.url,
-			accountId: "acct-persist",
+			accountToken: "persist-jwt",
 			role: "auto",
 			deviceName: "PC-1",
 		});
 		const pc2 = await openRawBridgeWs({
 			relayUrl: relay1.url,
-			accountId: "acct-persist",
+			accountToken: "persist-jwt",
 			role: "auto",
 			deviceName: "PC-2",
 		});
@@ -848,7 +851,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 		// Reconnecting a bridge after restart monotonically advances epoch 2 -> 3
 		const pcReconnected = await openRawBridgeWs({
 			relayUrl: relay2.url,
-			accountId: "acct-persist",
+			accountToken: "persist-jwt",
 			role: "auto",
 			deviceName: "PC-2",
 		});
@@ -886,7 +889,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 		const syntheticSk = ["sk", "live", "secretkey1234567890"].join("-");
 		const pc = await openRawBridgeWs({
 			relayUrl: relay.url,
-			accountId: "acct-sec",
+			accountToken,
 			role: "auto",
 			pairingCode,
 			deviceName: `PC ${syntheticSk} Bearer leakme-token-xyz`,
@@ -899,7 +902,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 		});
 		const pcPathName = await openRawBridgeWs({
 			relayUrl: relay.url,
-			accountId: "acct-sec",
+			accountToken,
 			role: "auto",
 			deviceName: "/home/alice/.ssh/id_ed25519",
 			platform: "linux",
@@ -980,7 +983,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store1,
 			executionManager: new ExecutionManager(),
 			pairingCode: code1,
-			accountId: "acct-delay",
+			accountToken: "delay-jwt",
 			role: "auto",
 			deviceName: "Primary PC",
 			platform: "windows",
@@ -1004,7 +1007,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store2,
 			executionManager: new ExecutionManager(),
 			pairingCode: code2,
-			accountId: "acct-delay",
+			accountToken: "delay-jwt",
 			role: "auto",
 			deviceName: "Standby PC",
 			platform: "macos",
@@ -1124,7 +1127,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store1,
 			executionManager: new ExecutionManager(),
 			pairingCode: code1,
-			accountId: "acct-repromo",
+			accountToken: "repromo-jwt",
 			role: "auto",
 			deviceName: "PC-1",
 			platform: "linux",
@@ -1143,7 +1146,7 @@ describe("RelayServer /v1/account/* discovery, auto-master/standby, promotion fe
 			pairingStore: store2,
 			executionManager: new ExecutionManager(),
 			pairingCode: code2,
-			accountId: "acct-repromo",
+			accountToken: "repromo-jwt",
 			role: "auto",
 			deviceName: "PC-2",
 			platform: "macos",

@@ -21,6 +21,7 @@ import {
 	validateCatalogUrl,
 	validateHttpUrl,
 	LeaseManager,
+	loadAccountBinding,
 	loadOrCreateBridgeIdentity,
 	resolveBridgeConfigPath, loadBridgeConfig, saveBridgeConfig, validateBridgeConfig,
 	resolveEffectiveConfig, resolveLaunchMode, runSetupWizard, startLiveConsole,
@@ -77,7 +78,11 @@ export function formatHelpText() {
 		"                                       (--app-url / --state-dir still win when given)",
 		"  --open                               Open the Connect URL in the browser",
 		"  --no-open                            Never open the browser automatically",
-		"  --relay-url <url>                    Outbound relay WebSocket URL",
+		"  --relay-url <url>                    Outbound relay WebSocket URL (default: wss://api.naia.land; --dev: wss://api-dev.naia.land)",
+		"  --no-relay                           Disable default outbound WSS relay (local-only mode; env: NAIA_BRIDGE_NO_RELAY=1)",
+		"  --account-token <token>              Naia account Bearer token for automatic Account Master registration",
+		"                                       (env: NAIA_BRIDGE_ACCOUNT_TOKEN)",
+		"  --device-name <name>                 Friendly device name for this bridge (default: hostname)",
 		"  --bridge-id <id>                     Explicit bridge ID for relay mode",
 		"  --adapters-config <path>             Path to declarative CLI adapters JSON",
 		"  --catalog-url <url>                  Remote managed-LLM catalog JSON URL",
@@ -88,11 +93,16 @@ export function formatHelpText() {
 
 const PROD_APP_URL = "https://www.naia.land/app";
 const DEV_APP_URL = "https://dev.naia.land/app";
+const DEFAULT_PROD_RELAY_URL = "wss://api.naia.land";
+const DEFAULT_DEV_RELAY_URL = "wss://api-dev.naia.land";
 
 export function parseArgs(argv, env = process.env) {
 	const envAllowAutoApprove =
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "1" ||
 		env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE === "true";
+	const envNoRelay =
+		env?.NAIA_BRIDGE_NO_RELAY === "1" ||
+		env?.NAIA_BRIDGE_NO_RELAY === "true";
 	const envAllowedHosts = parseAllowedHostsEnv(env?.NAIA_BRIDGE_ALLOWED_HOSTS);
 	const opts = {
 		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service", "open"].includes(argv[0]) ? argv[0] : "",
@@ -119,15 +129,20 @@ export function parseArgs(argv, env = process.env) {
 		appUrl: PROD_APP_URL,
 		dev: false,
 		open: undefined,
+		relayEnabled: !envNoRelay,
 		relayUrl: "",
+		accountToken: env?.NAIA_BRIDGE_ACCOUNT_TOKEN || "",
+		deviceName: "",
 		bridgeId: "",
 		adaptersConfig: "",
 		catalogUrl: env.NAIA_BRIDGE_CATALOG_URL || "",
 	};
 
 	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
+	if (["1", "true"].includes(env?.NAIA_BRIDGE_NO_RELAY)) opts.envOverrides.relayEnabled = false;
 	if (env?.NAIA_BRIDGE_ALLOWED_HOSTS !== undefined && env.NAIA_BRIDGE_ALLOWED_HOSTS !== "") opts.envOverrides.allowedHosts = [...envAllowedHosts];
 	let appUrlExplicit = false;
+	let relayUrlExplicit = false;
 	if (opts.subcommand === "service") {
 		opts.serviceAction = argv[1];
 		if (!["install", "uninstall", "enable", "disable", "start", "stop", "status"].includes(opts.serviceAction) && !argv.includes("--help") && !argv.includes("-h")) throw new Error("Usage: naia-bridge service <install|uninstall|enable|disable|start|stop|status>");
@@ -294,8 +309,29 @@ export function parseArgs(argv, env = process.env) {
 			case "--relay-url":
 				if (next !== undefined) {
 					opts.relayUrl = next;
+					opts.relayEnabled = true;
+					relayUrlExplicit = true;
 					i += 1;
 				}
+				break;
+			case "--no-relay":
+				opts.relayEnabled = false;
+				opts.relayUrl = "";
+				opts.explicitFlags.relayEnabled = false;
+				break;
+			case "--account-token":
+				if (!next || next.startsWith("-")) {
+					throw new Error("Missing --account-token value");
+				}
+				opts.accountToken = next;
+				i += 1;
+				break;
+			case "--device-name":
+				if (!next || next.startsWith("-")) {
+					throw new Error("Missing --device-name value");
+				}
+				opts.deviceName = next;
+				i += 1;
 				break;
 			case "--bridge-id":
 				if (next !== undefined) {
@@ -330,6 +366,9 @@ export function parseArgs(argv, env = process.env) {
 
 	if (opts.dev && !appUrlExplicit) {
 		opts.appUrl = DEV_APP_URL;
+	}
+	if (opts.relayEnabled && !relayUrlExplicit) {
+		opts.relayUrl = opts.dev ? DEFAULT_DEV_RELAY_URL : DEFAULT_PROD_RELAY_URL;
 	}
 	if (!opts.stateDir) {
 		// Dev keeps its own identity/pairing state so it never mixes with prod.
@@ -445,7 +484,7 @@ async function main() {
 		if (!result.saved) { if (daemonLock) { await releaseDaemonLock(daemonLock, { instanceId: daemonInstance }); daemonLock = null; } return; }
 		savedConfig = result.config;
 	}
-	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, ...(opts.allowedHosts.length > 0 ? { allowedHosts: opts.allowedHosts } : {}), workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: false, appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
+	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, ...(opts.allowedHosts.length > 0 ? { allowedHosts: opts.allowedHosts } : {}), workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: opts.relayEnabled, ...(opts.relayUrl ? { relayUrl: opts.relayUrl } : {}), appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
 	const effective = resolveEffectiveConfig({ mode, explicitConfigPath: opts.configPath || undefined, cliOverrides: opts.explicitFlags, envOverrides: opts.envOverrides, savedConfig, defaults });
 	Object.assign(opts, effective);
 	if (opts.explicitFlags.autoOpenBrowser !== undefined) opts.open = opts.explicitFlags.autoOpenBrowser;
@@ -469,6 +508,7 @@ async function main() {
 	const handle = await startBridgeServerWithPortFallback(
 		createBridgeServer,
 		{
+			getRelayClient: () => relayClient,
 			controlToken,
 			...(controlToken ? { controlApiOptions: { serviceManager: buildServiceManager(opts), config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode: runtimeMode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
 			host: opts.host,
@@ -513,10 +553,17 @@ async function main() {
 	if (effective.relayEnabled && opts.relayUrl) {
 		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
 		const bridgeId = opts.bridgeId || identity.bridgeId;
+		const savedBinding = await loadAccountBinding(opts.stateDir);
+		const effectiveAccountToken = opts.accountToken || savedBinding?.accountToken || undefined;
+		const effectiveDeviceName = opts.deviceName || savedBinding?.deviceName || os.hostname();
+		const effectivePlatform = savedBinding?.platform || "pc";
 		relayClient = createRelayBridgeClient({
 			relayUrl: opts.relayUrl,
 			bridgeId,
 			identity,
+			...(effectiveAccountToken ? { accountToken: effectiveAccountToken, role: "auto" } : {}),
+			deviceName: effectiveDeviceName,
+			platform: effectivePlatform,
 			pairingStore: handle.pairingStore,
 			executionManager: handle.executionManager,
 			turnHooks,
@@ -526,9 +573,10 @@ async function main() {
 			pairingCodeHash: hashPairingCode(handle.pairingCode),
 			localBaseUrl: baseUrl,
 		});
+		relayClient.ready.catch(() => {});
 		if (!opts.printReadyJson) {
 			process.stderr.write(
-				`naia-bridge outbound relay connecting to ${opts.relayUrl} (bridgeId=${bridgeId})\n`,
+				`naia-bridge outbound relay connecting to ${opts.relayUrl} (bridgeId=${bridgeId}${effectiveAccountToken ? ", account=bound" : ""})\n`,
 			);
 		}
 	}

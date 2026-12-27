@@ -32,6 +32,14 @@ import {
 	defaultClaudePermissionHelperPath,
 	isPathInsideWorkspaceAllow,
 } from "./claude-permission.js";
+import {
+	deleteAccountBinding,
+	loadAccountBinding,
+	sanitizeAccountDeviceName,
+	sanitizeAccountPlatform,
+	saveAccountBinding,
+	validateAccountToken,
+} from "./account-binding.js";
 import { AuditLogger, redactSecretString } from "./audit-log.js";
 import { OpfsSyncStore } from "./opfs-sync-store.js";
 import { OpfsSyncJournalCommitter } from "./opfs-sync-journal.js";
@@ -562,6 +570,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	masterAttachmentsQuotaBytes?: number;
 	bridgeId?: string;
 	identity?: BridgeIdentity;
+	getRelayClient?: ControlApiOptions["getRelayClient"];
 	controlToken?: string;
 	controlApiOptions?: ControlApiOptions;
 	initialSelectedModel?: string;
@@ -910,8 +919,11 @@ export async function createBridgeServer(
 	const syncCommitter = new OpfsSyncJournalCommitter(syncStore);
 	for (const ws of syncStore.listWorkspaces()) await syncCommitter.recoverWorkspaceTransactions(ws.workspaceId);
 	const accountScoped = options.opfsAccountScoped === true || options.remoteAuthority === true || options.controlApiOptions?.runningConfig?.relayEnabled === true || options.controlApiOptions?.config?.relayEnabled === true;
+	const getActiveRelayClient = () =>
+		options.getRelayClient?.() ?? options.controlApiOptions?.getRelayClient?.() ?? null;
+	let hasPersistedAccountBinding = Boolean(await loadAccountBinding(options.stateDir));
 	const resolveMasterLease = options.opfsMasterLease ?? (() => {
-		const relay = options.controlApiOptions?.getRelayClient?.();
+		const relay = getActiveRelayClient();
 		const status = relay?.getMasterLeaseStatus?.();
 		return status && relay?.assertActiveMasterLease ? { masterEpoch: status.masterEpoch, role: status.role, assertActiveMasterLease: () => relay.assertActiveMasterLease!() } : null;
 	});
@@ -1119,9 +1131,12 @@ export async function createBridgeServer(
 					adkAutoSeedEligible = false;
 				}
 			}
+			const activeRelay = getActiveRelayClient();
 			sendJson(res, 200, {
 				ok: true,
 				version: BRIDGE_VERSION,
+				bridgeId: activeRelay?.bridgeId ?? options.bridgeId ?? bridgeIdentity.bridgeId,
+				accountBound: Boolean(activeRelay?.isAccountBound?.() || hasPersistedAccountBinding),
 				shellToolsProtocol: SHELL_TOOLS_PROTOCOL_VERSION,
 				stateProtocolVersion: BRIDGE_STATE_PROTOCOL_VERSION,
 				stateSchemaVersion: BRIDGE_STATE_SCHEMA_VERSION,
@@ -1494,6 +1509,84 @@ export async function createBridgeServer(
 				detail: { tokenId },
 			});
 			sendJson(res, 200, { ok: true });
+			return;
+		}
+
+		// POST /v1/account/bind — bind bridge to a Naia account and register as auto-master on relay
+		if (method === "POST" && pathname === "/v1/account/bind") {
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req);
+			} catch {
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const accountToken = validateAccountToken(body.accountToken);
+			if (!accountToken) {
+				recordAudit({
+					event: "account_bind_failed",
+					method,
+					path: pathname,
+					status: 400,
+					requestId: reqId,
+					detail: { tokenId, error: "invalid_account_token" },
+				});
+				sendJson(res, 400, {
+					error: "invalid_account_token",
+					message: "A valid printable ASCII accountToken (<= 4096 bytes) is required",
+				});
+				return;
+			}
+			const deviceName = sanitizeAccountDeviceName(body.deviceName);
+			const platform = sanitizeAccountPlatform(body.platform);
+			await saveAccountBinding(options.stateDir, {
+				accountToken,
+				deviceName,
+				platform,
+			});
+			hasPersistedAccountBinding = true;
+			const activeRelay = getActiveRelayClient();
+			activeRelay?.bindAccount?.({ accountToken, deviceName, platform });
+			const resolvedBridgeId = activeRelay?.bridgeId ?? options.bridgeId ?? bridgeIdentity.bridgeId;
+			recordAudit({
+				event: "account_bind",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: { tokenId, bridgeId: resolvedBridgeId, deviceName, platform, relayActive: Boolean(activeRelay) },
+			});
+			sendJson(res, 200, {
+				ok: true,
+				bound: true,
+				bridgeId: resolvedBridgeId,
+				deviceName,
+				platform,
+				relayActive: Boolean(activeRelay),
+			});
+			return;
+		}
+
+		// POST /v1/account/unbind — remove persisted account binding and clear relay account registration
+		if (method === "POST" && pathname === "/v1/account/unbind") {
+			await deleteAccountBinding(options.stateDir);
+			hasPersistedAccountBinding = false;
+			const activeRelay = getActiveRelayClient();
+			activeRelay?.unbindAccount?.();
+			const resolvedBridgeId = activeRelay?.bridgeId ?? options.bridgeId ?? bridgeIdentity.bridgeId;
+			recordAudit({
+				event: "account_unbind",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: { tokenId, bridgeId: resolvedBridgeId },
+			});
+			sendJson(res, 200, {
+				ok: true,
+				bound: false,
+				bridgeId: resolvedBridgeId,
+			});
 			return;
 		}
 

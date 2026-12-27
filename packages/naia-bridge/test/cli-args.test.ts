@@ -96,16 +96,28 @@ describe("naia-bridge CLI parseArgs", () => {
 		const prod = parseArgs([], {});
 		expect(prod.dev).toBe(false);
 		expect(prod.appUrl).toBe("https://www.naia.land/app");
+		expect(prod.relayEnabled).toBe(true);
+		expect(prod.relayUrl).toBe("wss://api.naia.land");
 		expect(path.basename(prod.stateDir)).toBe("naia-bridge");
 
 		const dev = parseArgs(["--dev"], {});
 		expect(dev.dev).toBe(true);
 		expect(dev.appUrl).toBe("https://dev.naia.land/app");
+		expect(dev.relayEnabled).toBe(true);
+		expect(dev.relayUrl).toBe("wss://api-dev.naia.land");
 		expect(path.basename(dev.stateDir)).toBe("naia-bridge-dev");
 		expect(parseArgs(["start", "--allow-exec", "--dev"], {}).appUrl).toBe(
 			"https://dev.naia.land/app",
 		);
+		expect(parseArgs(["--no-relay"], {})).toMatchObject({ relayEnabled: false, relayUrl: "" });
+		expect(parseArgs([], { NAIA_BRIDGE_NO_RELAY: "1" })).toMatchObject({ relayEnabled: false, relayUrl: "" });
+		expect(parseArgs(["--account-token", "tok-123", "--device-name", "AI-PC"], {})).toMatchObject({
+			accountToken: "tok-123",
+			deviceName: "AI-PC",
+		});
+		expect(parseArgs([], { NAIA_BRIDGE_ACCOUNT_TOKEN: "env-tok" }).accountToken).toBe("env-tok");
 		expect(formatHelpText()).toContain("--dev");
+		expect(formatHelpText()).toContain("--no-relay");
 	});
 
 	it("--app-url and --state-dir override the --dev defaults in either order", () => {
@@ -211,7 +223,7 @@ describe("interactive launcher and isolated configuration", () => {
 		try {
 			const file = path.join(root, "naia-bridge", "config.json");
 			fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "{broken", { mode: 0o644 }); fs.chmodSync(file, 0o644);
-			for (const args of [["--print-ready-json", "--port", "0"], ["--no-interactive", "--port", "0"], ["--port", "0"]]) {
+			for (const args of [["--print-ready-json", "--port", "0", "--no-relay"], ["--no-interactive", "--port", "0", "--no-relay"], ["--port", "0", "--no-relay"]]) {
 				const result = await run(args, root, true);
 				expect(result.code).toBe(0); expect(result.stderr).not.toMatch(/config|permission|invalid json/i);
 				expect(result.stdout + result.stderr).toMatch(/"type":"ready"|listening on/);

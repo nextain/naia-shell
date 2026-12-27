@@ -18,6 +18,7 @@ import { t } from "../lib/i18n";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
 import {
 	AccountMasterDiscoveryClient,
+	type AccountMasterSnapshot,
 	validateLanFastPathUrl,
 } from "../lib/web-runtime/account-master-discovery";
 import {
@@ -35,7 +36,9 @@ import {
 	type ManagedLocalLlmCatalogResponse,
 	type ManagedLocalLlmStatus,
 	type ManagedLocalLlmTier,
+	bindLocalBridgeAccount,
 	cancelManagedLocalLlmDownload,
+	connectToAccountBridge,
 	consumeLocalBridgeHashDiscovery,
 	deleteManagedLocalLlmModel,
 	fetchLocalBridgeAdapters,
@@ -342,6 +345,149 @@ export function LocalBridgeSettingsSection({
 		fetchImpl,
 		effectiveAccountApiBaseUrl,
 	]);
+
+	const [accountSnapshot, setAccountSnapshot] =
+		useState<AccountMasterSnapshot | null>(null);
+	const [selectedAccountBridgeId, setSelectedAccountBridgeId] =
+		useState<string>("");
+	const [accountBridgeLoading, setAccountBridgeLoading] = useState(false);
+	const [accountBridgeBusy, setAccountBridgeBusy] = useState(false);
+	const [accountBridgeError, setAccountBridgeError] = useState<string | null>(
+		null,
+	);
+
+	const refreshAccountBridges = useCallback(async () => {
+		if (!discoveryClient || !effectiveAccountToken) {
+			setAccountSnapshot(null);
+			return;
+		}
+		setAccountBridgeLoading(true);
+		setAccountBridgeError(null);
+		try {
+			const snap = await discoveryClient.fetchAccountMaster({
+				accountToken: effectiveAccountToken,
+				baseUrl: effectiveAccountApiBaseUrl,
+			});
+			if (isUnmountedRef.current) return;
+			setAccountSnapshot(snap);
+			setSelectedAccountBridgeId((prev) => {
+				if (prev && snap.bridges.some((b) => b.bridgeId === prev)) {
+					return prev;
+				}
+				return (
+					snap.masterBridgeId ??
+					snap.bridges.find((b) => b.online)?.bridgeId ??
+					snap.bridges[0]?.bridgeId ??
+					""
+				);
+			});
+		} catch {
+			if (!isUnmountedRef.current) {
+				setAccountSnapshot(null);
+			}
+		} finally {
+			if (!isUnmountedRef.current) {
+				setAccountBridgeLoading(false);
+			}
+		}
+	}, [discoveryClient, effectiveAccountToken, effectiveAccountApiBaseUrl]);
+
+	useEffect(() => {
+		if (!discoveryClient || !effectiveAccountToken) {
+			setAccountSnapshot(null);
+			return;
+		}
+		void refreshAccountBridges();
+	}, [discoveryClient, effectiveAccountToken, refreshAccountBridges]);
+
+	const handleAccountQuickConnect = async () => {
+		if (!accountSnapshot || !effectiveAccountToken) return;
+		const targetBridge =
+			accountSnapshot.bridges.find(
+				(b) => b.bridgeId === selectedAccountBridgeId,
+			) ??
+			accountSnapshot.bridges.find(
+				(b) => b.bridgeId === accountSnapshot.masterBridgeId,
+			) ??
+			accountSnapshot.bridges[0];
+		if (!targetBridge) return;
+
+		setAccountBridgeBusy(true);
+		setAccountBridgeError(null);
+		setStatusMessage(null);
+		try {
+			let activeSnapshot = accountSnapshot;
+			if (
+				discoveryClient &&
+				activeSnapshot.masterBridgeId !== targetBridge.bridgeId
+			) {
+				try {
+					activeSnapshot = await discoveryClient.promotePcAsMaster({
+						accountToken: effectiveAccountToken,
+						baseUrl: effectiveAccountApiBaseUrl,
+						bridgeId: targetBridge.bridgeId,
+					});
+					if (!isUnmountedRef.current) {
+						setAccountSnapshot(activeSnapshot);
+					}
+				} catch (promoteErr) {
+					if (!isUnmountedRef.current) {
+						setAccountBridgeError(
+							promoteErr instanceof Error
+								? sanitizeBridgeErrorDetails(promoteErr.message)
+								: t("localBridge.accountQuickConnectFailed"),
+						);
+					}
+					return;
+				}
+			}
+
+			const deviceLabel =
+				typeof navigator !== "undefined" && navigator.platform
+					? navigator.platform
+					: "Web Browser";
+			const res = await connectToAccountBridge({
+				relayUrl: activeSnapshot.relayUrl,
+				bridgeId: targetBridge.bridgeId,
+				accountToken: effectiveAccountToken,
+				deviceName: deviceLabel,
+				platform: desktopAvailable ? "pc" : "web",
+				persistToken: config.persistToken,
+				fetchImpl,
+			});
+			if (isUnmountedRef.current) return;
+			if (res.ok && res.config) {
+				const nextCfg = res.config;
+				justPairedTargetRef.current = getLocalBridgeTargetKey(nextCfg);
+				setConfig(nextCfg);
+				setHealth({ ok: true });
+				setPaired(true);
+				setEnabled(true);
+				setModelsFetchTick((n) => n + 1);
+				activateLocalBridgeEngine({
+					baseUrl: nextCfg.baseUrl,
+					fetchImpl,
+					onStatus: setStatusMessage,
+				});
+				onBridgeActivated?.();
+				setStatusMessage(t("localBridge.accountQuickConnectSuccess"));
+			} else {
+				setAccountBridgeError(
+					res.error
+						? localizeBridgeError(
+								res.error,
+								t,
+								"localBridge.accountQuickConnectFailed",
+							)
+						: t("localBridge.accountQuickConnectFailed"),
+				);
+			}
+		} finally {
+			if (!isUnmountedRef.current) {
+				setAccountBridgeBusy(false);
+			}
+		}
+	};
 
 	const executionMode: LocalBridgeExecutionMode =
 		config.adapter === "ssh" ? "remote-ssh" : "local";
@@ -888,6 +1034,23 @@ export function LocalBridgeSettingsSection({
 				fetchImpl,
 				onStatus: setStatusMessage,
 			});
+			if (effectiveAccountToken) {
+				void bindLocalBridgeAccount({
+					baseUrl: nextConfig.baseUrl,
+					transportMode: nextConfig.transportMode,
+					relayUrl: nextConfig.relayUrl,
+					bridgeId: nextConfig.bridgeId,
+					accountToken: effectiveAccountToken,
+					platform: "pc",
+					fetchImpl,
+				})
+					.then((bindRes) => {
+						if (bindRes.ok && !isUnmountedRef.current) {
+							void refreshAccountBridges();
+						}
+					})
+					.catch(() => {});
+			}
 			onBridgeActivated?.();
 			setStatusMessage(t("localBridge.statusDesktopStartComplete"));
 		} finally {
@@ -1179,6 +1342,23 @@ export function LocalBridgeSettingsSection({
 					fetchImpl,
 					onStatus: setStatusMessage,
 				});
+				if (effectiveAccountToken) {
+					void bindLocalBridgeAccount({
+						baseUrl: config.baseUrl,
+						transportMode: config.transportMode,
+						relayUrl: config.relayUrl,
+						bridgeId: config.bridgeId,
+						accountToken: effectiveAccountToken,
+						platform: desktopAvailable ? "pc" : "web",
+						fetchImpl,
+					})
+						.then((bindRes) => {
+							if (bindRes.ok && !isUnmountedRef.current) {
+								void refreshAccountBridges();
+							}
+						})
+						.catch(() => {});
+				}
 				onBridgeActivated?.();
 				setStatusMessage(t("localBridge.statusPairComplete"));
 			} else {
@@ -1357,6 +1537,130 @@ export function LocalBridgeSettingsSection({
 
 			{showConnectionSteps && (
 				<>
+			{accountSnapshot && accountSnapshot.bridges.length > 0 && (
+				<div
+					className="local-bridge-desktop-card"
+					data-testid="account-bridge-quick-connect"
+					style={{ marginBottom: 16 }}
+				>
+					<div
+						style={{
+							display: "flex",
+							alignItems: "center",
+							justifyContent: "space-between",
+							gap: 8,
+							marginBottom: 6,
+						}}
+					>
+						<strong>{t("localBridge.accountBridgeCardTitle")}</strong>
+						<button
+							type="button"
+							className="btn-secondary"
+							data-testid="account-bridge-refresh-btn"
+							data-track-id="web.local-bridge.account-refresh"
+							disabled={accountBridgeLoading || accountBridgeBusy}
+							onClick={() => void refreshAccountBridges()}
+						>
+							{t("localBridge.accountBridgeRefresh")}
+						</button>
+					</div>
+					<div className="settings-hint" style={{ marginBottom: 10 }}>
+						{t("localBridge.accountBridgeCardSubtitle")}
+					</div>
+					<div
+						role="radiogroup"
+						aria-label={t("localBridge.accountBridgeCardTitle")}
+						style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 12 }}
+					>
+						{accountSnapshot.bridges.map((bridge) => {
+							const isSelected =
+								(selectedAccountBridgeId || accountSnapshot.masterBridgeId) ===
+								bridge.bridgeId;
+							const isMaster =
+								bridge.bridgeId === accountSnapshot.masterBridgeId ||
+								bridge.role === "master";
+							return (
+								<button
+									key={bridge.bridgeId}
+									type="button"
+									role="radio"
+									aria-checked={isSelected}
+									data-testid={`account-bridge-item-${bridge.bridgeId}`}
+									data-track-id="web.local-bridge.account-select-device"
+									onClick={() => setSelectedAccountBridgeId(bridge.bridgeId)}
+									style={{
+										display: "flex",
+										alignItems: "center",
+										justifyContent: "space-between",
+										flexWrap: "wrap",
+										gap: 8,
+										padding: "8px 10px",
+										borderRadius: 8,
+										border: isSelected
+											? "2px solid var(--accent-color, #6366f1)"
+											: "1px solid var(--border-color, rgba(255,255,255,0.14))",
+										background: isSelected
+											? "rgba(99, 102, 241, 0.12)"
+											: "transparent",
+										color: "inherit",
+										textAlign: "left",
+										cursor: "pointer",
+									}}
+								>
+									<span style={{ fontWeight: 600 }}>
+										{bridge.deviceName || bridge.bridgeId}
+									</span>
+									<span
+										style={{
+											display: "inline-flex",
+											alignItems: "center",
+											gap: 6,
+											fontSize: scaledFontSize(12),
+										}}
+									>
+										<span>
+											{bridge.online
+												? t("localBridge.accountBridgeOnline")
+												: t("localBridge.accountBridgeOffline")}
+										</span>
+										<span>·</span>
+										<span>
+											{isMaster
+												? t("localBridge.accountBridgeMasterBadge")
+												: t("localBridge.accountBridgeStandbyBadge")}
+										</span>
+									</span>
+								</button>
+							);
+						})}
+					</div>
+					<div className="settings-row">
+						<button
+							type="button"
+							className="btn-primary"
+							data-testid="account-bridge-connect-btn"
+							data-track-id="web.local-bridge.account-quick-connect"
+							disabled={accountBridgeBusy || busy}
+							onClick={() => void handleAccountQuickConnect()}
+						>
+							{accountBridgeBusy
+								? t("localBridge.accountQuickConnecting")
+								: t("localBridge.accountQuickConnectButton")}
+						</button>
+					</div>
+					{accountBridgeError && (
+						<div
+							className="settings-hint"
+							role="alert"
+							data-testid="account-bridge-connect-error"
+							style={{ marginTop: 8 }}
+						>
+							{accountBridgeError}
+						</div>
+					)}
+				</div>
+			)}
+
 			<div
 				className="settings-field local-bridge-install-guide"
 				data-testid="local-bridge-install-guide"
@@ -1648,16 +1952,20 @@ export function LocalBridgeSettingsSection({
 				)}
 
 				<div className="settings-field">
-					<label htmlFor="local-bridge-url">{t("localBridge.bridgeUrlLabel")}</label>
+					{config.transportMode !== "relay" && (
+						<label htmlFor="local-bridge-url">{t("localBridge.bridgeUrlLabel")}</label>
+					)}
 					<div className="settings-row">
-						<input
-							id="local-bridge-url"
-							type="text"
-							data-testid="local-bridge-url"
-							value={config.baseUrl}
-							onChange={(e) => updateConfig({ baseUrl: e.target.value })}
-							placeholder="http://127.0.0.1:3940"
-						/>
+						{config.transportMode !== "relay" && (
+							<input
+								id="local-bridge-url"
+								type="text"
+								data-testid="local-bridge-url"
+								value={config.baseUrl}
+								onChange={(e) => updateConfig({ baseUrl: e.target.value })}
+								placeholder="http://127.0.0.1:3940"
+							/>
+						)}
 						<button
 							type="button"
 							className="btn-secondary"

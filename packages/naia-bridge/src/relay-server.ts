@@ -578,6 +578,37 @@ export async function createRelayServer(
 		res.end(JSON.stringify(payload));
 	}
 
+	async function verifyAccountToken(token: string): Promise<string | null> {
+		if (!options.verifyAccountRequest) return null;
+		if (
+			typeof token !== "string" ||
+			token.length === 0 ||
+			token.length > 4096 ||
+			!/^[\x21-\x7e]+$/.test(token)
+		) {
+			return null;
+		}
+		try {
+			const syntheticReq = {
+				headers: {
+					authorization: `Bearer ${token}`,
+				},
+			} as IncomingMessage;
+			const verified = await options.verifyAccountRequest(syntheticReq);
+			if (
+				!verified ||
+				typeof verified.accountId !== "string" ||
+				verified.accountId.trim().length === 0 ||
+				verified.accountId.length > 128
+			) {
+				return null;
+			}
+			return verified.accountId.trim();
+		} catch {
+			return null;
+		}
+	}
+
 	async function authenticateAccountRequest(
 		req: IncomingMessage,
 		res: http.ServerResponse,
@@ -1108,106 +1139,150 @@ export async function createRelayServer(
 							return;
 						}
 
-						let reg: ReturnType<AccountMasterLeaseManager["register"]> | undefined;
-						if (frame.accountId !== undefined) {
-							const useAutoStandby =
-								frame.role === "auto" ||
-								frame.role === undefined ||
-								frame.autoRole === true ||
-								frame.autoStandbyOnConflict === true;
-							if (frame.role === "standby") {
-								const regOutcome = accountRegistry.registerBridge({
-									accountId: frame.accountId,
-									bridgeId,
-									deviceName: frame.deviceName,
-									platform: frame.platform,
-									localUrls: frame.localUrls,
-									requestedRole: "standby",
-									heartbeatSeq: frame.heartbeatSeq,
-									leaseManager,
-								});
-								reg = regOutcome.leaseResult;
-							} else if (useAutoStandby) {
-								const regOutcome = accountRegistry.registerBridge({
-									accountId: frame.accountId,
-									bridgeId,
-									deviceName: frame.deviceName,
-									platform: frame.platform,
-									localUrls: frame.localUrls,
-									requestedRole: "auto",
-									takeover: frame.takeover,
-									takeoverProof: frame.takeoverProof,
-									lastEpoch: frame.lastEpoch,
-									heartbeatSeq: frame.heartbeatSeq,
-									leaseManager,
-								});
-								reg = regOutcome.leaseResult;
+						void (async () => {
+							let effectiveAccountId: string | undefined;
+							if (options.verifyAccountRequest) {
+								if (frame.accountToken !== undefined) {
+									const verifiedAccountId = await verifyAccountToken(frame.accountToken);
+									if (!verifiedAccountId) {
+										conn.sendJson({
+											type: "chat_error",
+											requestId: "register",
+											code: "account_auth_failed",
+											message: "Account token verification failed",
+										});
+										conn.close(1008, "account_auth_failed");
+										return;
+									}
+									effectiveAccountId = verifiedAccountId;
+								} else if (frame.accountId !== undefined) {
+									// Fail-closed: NEVER trust unverified self-claimed accountId when verifyAccountRequest is configured
+									conn.sendJson({
+										type: "chat_error",
+										requestId: "register",
+										code: "account_auth_failed",
+										message: "Unverified accountId is rejected; supply accountToken",
+									});
+									conn.close(1008, "account_auth_failed");
+									return;
+								}
 							} else {
-								reg = leaseManager.register({
-									accountId: frame.accountId,
-									bridgeId,
-									role: frame.role ?? "master",
-									takeover: frame.takeover,
-									takeoverProof: frame.takeoverProof,
-									lastEpoch: frame.lastEpoch,
-									heartbeatSeq: frame.heartbeatSeq,
-								});
-								if (reg.ok) {
-									accountRegistry.recordRegisteredBridge({
-										accountId: frame.accountId,
+								if (frame.accountToken !== undefined) {
+									conn.sendJson({
+										type: "chat_error",
+										requestId: "register",
+										code: "account_auth_failed",
+										message: "Account verification is not configured on this relay",
+									});
+									conn.close(1008, "account_auth_failed");
+									return;
+								}
+								effectiveAccountId = frame.accountId;
+							}
+
+							if (!conn.isOpen()) return;
+
+							let reg: ReturnType<AccountMasterLeaseManager["register"]> | undefined;
+							if (effectiveAccountId !== undefined) {
+								const useAutoStandby =
+									frame.role === "auto" ||
+									frame.role === undefined ||
+									frame.autoRole === true ||
+									frame.autoStandbyOnConflict === true;
+								if (frame.role === "standby") {
+									const regOutcome = accountRegistry.registerBridge({
+										accountId: effectiveAccountId,
 										bridgeId,
 										deviceName: frame.deviceName,
 										platform: frame.platform,
 										localUrls: frame.localUrls,
-										role: reg.registeredFrame.role,
+										requestedRole: "standby",
+										heartbeatSeq: frame.heartbeatSeq,
+										leaseManager,
 									});
+									reg = regOutcome.leaseResult;
+								} else if (useAutoStandby) {
+									const regOutcome = accountRegistry.registerBridge({
+										accountId: effectiveAccountId,
+										bridgeId,
+										deviceName: frame.deviceName,
+										platform: frame.platform,
+										localUrls: frame.localUrls,
+										requestedRole: "auto",
+										takeover: frame.takeover,
+										takeoverProof: frame.takeoverProof,
+										lastEpoch: frame.lastEpoch,
+										heartbeatSeq: frame.heartbeatSeq,
+										leaseManager,
+									});
+									reg = regOutcome.leaseResult;
+								} else {
+									reg = leaseManager.register({
+										accountId: effectiveAccountId,
+										bridgeId,
+										role: frame.role ?? "master",
+										takeover: frame.takeover,
+										takeoverProof: frame.takeoverProof,
+										lastEpoch: frame.lastEpoch,
+										heartbeatSeq: frame.heartbeatSeq,
+									});
+									if (reg.ok) {
+										accountRegistry.recordRegisteredBridge({
+											accountId: effectiveAccountId,
+											bridgeId,
+											deviceName: frame.deviceName,
+											platform: frame.platform,
+											localUrls: frame.localUrls,
+											role: reg.registeredFrame.role,
+										});
+									}
 								}
 							}
-						}
-						if (reg && !reg.ok) {
-							if ("fenced" in reg && reg.fenced) conn.sendJson(reg.fenced);
-							else conn.sendJson({ type: "chat_error", requestId: "register", code: reg.code, message: reg.code });
-							conn.close(1008, reg.code);
-							return;
-						}
-						if (reg && "fencedFrame" in reg && reg.fencedFrame && reg.previousBridgeId) {
-							const previous = bridges.get(reg.previousBridgeId);
-							if (previous && previous.conn !== conn) { previous.conn.sendJson(reg.fencedFrame); previous.conn.close(1008, "higher_epoch_active"); }
-						}
-						if (reg) { entry.accountId = frame.accountId; entry.role = reg.registeredFrame.role; entry.masterEpoch = reg.registeredFrame.masterEpoch; }
-						// Authenticated owner verified: pin owner and register/replace safely
-						bridgeOwners.set(bridgeId, frame.publicKey);
-						const hashAlg: PairingCodeHashAlg =
-							frame.pairingCodeHashAlg ??
-							(frame.pairingCodeHash.length === 128 ? "sha512" : "sha256");
+							if (reg && !reg.ok) {
+								if ("fenced" in reg && reg.fenced) conn.sendJson(reg.fenced);
+								else conn.sendJson({ type: "chat_error", requestId: "register", code: reg.code, message: reg.code });
+								conn.close(1008, reg.code);
+								return;
+							}
+							if (reg && "fencedFrame" in reg && reg.fencedFrame && reg.previousBridgeId) {
+								const previous = bridges.get(reg.previousBridgeId);
+								if (previous && previous.conn !== conn) { previous.conn.sendJson(reg.fencedFrame); previous.conn.close(1008, "higher_epoch_active"); }
+							}
+							if (reg) { entry.accountId = effectiveAccountId; entry.role = reg.registeredFrame.role; entry.masterEpoch = reg.registeredFrame.masterEpoch; }
+							// Authenticated owner verified: pin owner and register/replace safely
+							bridgeOwners.set(bridgeId, frame.publicKey!);
+							const hashAlg: PairingCodeHashAlg =
+								frame.pairingCodeHashAlg ??
+								(frame.pairingCodeHash.length === 128 ? "sha512" : "sha256");
 
-						const prevPairState = bridgePairStates.get(bridgeId);
-						if (!prevPairState || prevPairState.pairingCodeHash !== frame.pairingCodeHash) {
-							bridgePairStates.set(bridgeId, {
-								pairingCodeHash: frame.pairingCodeHash,
-								consecutiveFailures: 0,
-								lockedOut: false,
+							const prevPairState = bridgePairStates.get(bridgeId);
+							if (!prevPairState || prevPairState.pairingCodeHash !== frame.pairingCodeHash) {
+								bridgePairStates.set(bridgeId, {
+									pairingCodeHash: frame.pairingCodeHash,
+									consecutiveFailures: 0,
+									lockedOut: false,
+								});
+							}
+
+							const prev = bridges.get(bridgeId);
+							if (prev && prev.conn !== conn) {
+								prev.conn.close(1000, "Replaced by authenticated bridge connection");
+							}
+							entry.publicKey = frame.publicKey!;
+							entry.pairingCodeHash = frame.pairingCodeHash;
+							entry.pairingCodeHashAlg = hashAlg;
+							entry.registered = true;
+							bridges.set(bridgeId, entry);
+							conn.sendJson({
+								bridgeId,
+								sessionId,
+								...(reg ? { ...reg.registeredFrame, accountId: effectiveAccountId } : {}),
+								type: "bridge_registered",
 							});
-						}
-
-						const prev = bridges.get(bridgeId);
-						if (prev && prev.conn !== conn) {
-							prev.conn.close(1000, "Replaced by authenticated bridge connection");
-						}
-						entry.publicKey = frame.publicKey;
-						entry.pairingCodeHash = frame.pairingCodeHash;
-						entry.pairingCodeHashAlg = hashAlg;
-						entry.registered = true;
-						bridges.set(bridgeId, entry);
-						conn.sendJson({
-							bridgeId,
-							sessionId,
-							...(reg ? { ...reg.registeredFrame, accountId: frame.accountId } : {}),
-							type: "bridge_registered",
-						});
-						if (reg && "changedFrame" in reg && reg.changedFrame) {
-							for (const other of bridges.values()) if (other !== entry && other.accountId === entry.accountId) other.conn.sendJson(reg.changedFrame);
-						}
+							if (reg && "changedFrame" in reg && reg.changedFrame) {
+								for (const other of bridges.values()) if (other !== entry && other.accountId === entry.accountId) other.conn.sendJson(reg.changedFrame);
+							}
+						})();
 						return;
 					}
 
@@ -1658,6 +1733,15 @@ export async function createRelayServer(
 					}
 
 					if (frame.type === "client_pair") {
+						// CRITICAL SECURITY: ALWAYS strip/ignore client-supplied authMode and verifiedAccountId!
+						const {
+							authMode: _strippedAuthMode,
+							verifiedAccountId: _strippedVerifiedAccountId,
+							accountToken: clientAccountToken,
+							deviceName: clientDeviceName,
+							platform: clientPlatform,
+						} = frame;
+
 						if (frame.bridgeId !== bridgeId) {
 							conn.sendJson({
 								type: "client_pair_result",
@@ -1679,6 +1763,63 @@ export async function createRelayServer(
 								retryAfterMs: rl.retryAfterMs,
 							});
 							conn.close(4429, "rate_limited");
+							return;
+						}
+
+						if (clientAccountToken !== undefined) {
+							void (async () => {
+								if (!options.verifyAccountRequest) {
+									conn.sendJson({
+										type: "client_pair_result",
+										ok: false,
+										errorCode: "account_auth_required",
+										status: 401,
+									});
+									return;
+								}
+								const verifiedClientAccountId = await verifyAccountToken(clientAccountToken);
+								if (!verifiedClientAccountId) {
+									conn.sendJson({
+										type: "client_pair_result",
+										ok: false,
+										errorCode: "invalid_account_token",
+										status: 401,
+									});
+									return;
+								}
+								const currentBridge = bridges.get(bridgeId);
+								if (!currentBridge || !currentBridge.registered || !currentBridge.conn.isOpen()) {
+									conn.sendJson({
+										type: "client_pair_result",
+										ok: false,
+										errorCode: "bridge_offline",
+										status: 503,
+									});
+									return;
+								}
+								if (!currentBridge.accountId || currentBridge.accountId !== verifiedClientAccountId) {
+									conn.sendJson({
+										type: "client_pair_result",
+										ok: false,
+										errorCode: "cross_account_forbidden",
+										status: 403,
+									});
+									return;
+								}
+								entry.accountId = verifiedClientAccountId;
+								// Strip accountToken; forward relay-attested account_verified frame to the bridge
+								currentBridge.conn.sendJson({
+									type: "client_pair",
+									bridgeId: currentBridge.bridgeId,
+									code: "",
+									authMode: "account_verified",
+									verifiedAccountId: verifiedClientAccountId,
+									...(clientDeviceName !== undefined ? { deviceName: clientDeviceName } : {}),
+									...(clientPlatform !== undefined ? { platform: clientPlatform } : {}),
+									clientId,
+									clientIp,
+								});
+							})();
 							return;
 						}
 
@@ -1734,7 +1875,12 @@ export async function createRelayServer(
 
 						pairState.consecutiveFailures = 0;
 						bridge.conn.sendJson({
-							...frame,
+							type: "client_pair",
+							bridgeId: frame.bridgeId,
+							code: frame.code,
+							authMode: "code",
+							...(clientDeviceName !== undefined ? { deviceName: clientDeviceName } : {}),
+							...(clientPlatform !== undefined ? { platform: clientPlatform } : {}),
 							clientId,
 							clientIp,
 						});

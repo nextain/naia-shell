@@ -186,7 +186,8 @@ async function until(fn: () => boolean, timeoutMs = 4_000): Promise<void> {
 
 async function registerBridgeOverWs(params: {
 	relayWsUrl: string;
-	accountId: string;
+	accountId?: string;
+	accountToken?: string;
 	role: "master" | "standby";
 }): Promise<{
 	ws: WebSocket;
@@ -225,7 +226,9 @@ async function registerBridgeOverWs(params: {
 				challenge.nonce,
 				challenge.ts,
 			),
-			accountId: params.accountId,
+			...(params.accountToken !== undefined
+				? { accountToken: params.accountToken }
+				: { accountId: params.accountId }),
 			role: params.role,
 			deviceName: `test-${params.role}`,
 			platform: "linux",
@@ -635,14 +638,14 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 
 			const bridgeA = await registerBridgeOverWs({
 				relayWsUrl: relay1.url,
-				accountId: "acc-durable-1",
+				accountToken: "durable-tok",
 				role: "master",
 			});
 			expect(bridgeA.registeredFrame.masterEpoch).toBe(1);
 
 			const bridgeB = await registerBridgeOverWs({
 				relayWsUrl: relay1.url,
-				accountId: "acc-durable-1",
+				accountToken: "durable-tok",
 				role: "standby",
 			});
 
@@ -690,7 +693,7 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 			// Register standby bridge C and promote -> must advance monotonically to epoch 3
 			const bridgeC = await registerBridgeOverWs({
 				relayWsUrl: relay2.url,
-				accountId: "acc-durable-1",
+				accountToken: "durable-tok",
 				role: "standby",
 			});
 			const promote2 = await fetch(`${relay2.httpBaseUrl}/v1/account/master-bridge/promote`, {
