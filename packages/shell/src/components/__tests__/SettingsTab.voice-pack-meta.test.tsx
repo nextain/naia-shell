@@ -31,6 +31,8 @@ vi.mock("@tauri-apps/plugin-store", () => ({
 }));
 
 import { setLocale } from "../../lib/i18n";
+import { CUSTOM_BROWSER_VOICE_EMOTION_PRESETS } from "../../lib/tts/custom-browser-voice-store";
+import * as pulipTts from "../../lib/tts/pulip-tts";
 import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import {
@@ -154,5 +156,103 @@ describe("SettingsTab custom browser voice pack metadata UX", () => {
 			expect(screen.getByTestId("custom-voice-emotion-preset-sadness")).toBeDefined();
 			expect(screen.getByTestId("custom-voice-emotion-preset-fear")).toBeDefined();
 		});
+	});
+
+	it("clamps selected customVoiceEmotionPreset to first supported emotion when switching from a 5-emotion model to a restricted model", async () => {
+		const fs = createMemoryWebFs();
+		const relDir = webAdkOpfsPath("naia-settings/voice-models");
+		await fs.ensureDir(relDir);
+
+		await fs.writeBytes(`${relDir}/solo-pack.onnx.gz`, new Uint8Array([0x1f, 0x8b, 1]));
+		await fs.writeBytes(
+			`${relDir}/solo-pack.meta.json`,
+			JSON.stringify({
+				id: "solo-pack",
+				displayName: "솔로 보이스",
+				packName: "솔로 보이스",
+				fileName: "solo-pack.onnx.gz",
+				sizeBytes: 1024 * 1024,
+				supportsEmotion: true,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+				speakers: [{ id: 0, name: "솔로 화자" }],
+				emotions: ["neutral", "joy"],
+				sha256Prefix: "111111111111",
+				createdAt: 2000,
+			}),
+		);
+
+		await fs.writeBytes(`${relDir}/duo-pack.onnx.gz`, new Uint8Array([0x1f, 0x8b, 2]));
+		await fs.writeBytes(
+			`${relDir}/duo-pack.meta.json`,
+			JSON.stringify({
+				id: "duo-pack",
+				displayName: "듀오 보이스팩",
+				packName: "듀오 보이스팩",
+				fileName: "duo-pack.onnx.gz",
+				sizeBytes: 2 * 1024 * 1024,
+				supportsEmotion: true,
+				voiceCount: 2,
+				defaultSpeakerIndex: 0,
+				speakers: [
+					{ id: 0, name: "맑은톤" },
+					{ id: 1, name: "차분톤" },
+				],
+				sha256Prefix: "222222222222",
+				createdAt: 1000,
+			}),
+		);
+
+		setWebFsForTests(fs);
+		const speakSpy = vi
+			.spyOn(pulipTts, "speakWithPulipTts")
+			.mockResolvedValue({ played: true });
+
+		render(<SettingsTab />);
+
+		const voiceTab = document.querySelector<HTMLButtonElement>(
+			'[data-settings-tab="voice"]',
+		);
+		expect(voiceTab).not.toBeNull();
+		fireEvent.click(voiceTab!);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("custom-browser-voice-item-duo-pack")).toBeDefined();
+			expect(screen.getByTestId("custom-browser-voice-item-solo-pack")).toBeDefined();
+		});
+
+		// Select 5-emotion model and choose "anger"
+		fireEvent.click(screen.getByTestId("custom-browser-voice-select-duo-pack"));
+		const angerBtn = await screen.findByTestId("custom-voice-emotion-preset-anger");
+		fireEvent.click(angerBtn);
+		expect(angerBtn.getAttribute("aria-pressed")).toBe("true");
+
+		// Switch to restricted ["neutral", "joy"] model -> must clamp to "neutral"
+		fireEvent.click(screen.getByTestId("custom-browser-voice-select-solo-pack"));
+		await waitFor(() => {
+			expect(screen.queryByTestId("custom-voice-emotion-preset-anger")).toBeNull();
+			expect(
+				screen
+					.getByTestId("custom-voice-emotion-preset-neutral")
+					.getAttribute("aria-pressed"),
+			).toBe("true");
+			expect(
+				screen
+					.getByTestId("custom-voice-emotion-preset-joy")
+					.getAttribute("aria-pressed"),
+			).toBe("false");
+		});
+
+		// Preview playback must send the clamped "neutral" emotion vector, never "anger"
+		fireEvent.click(screen.getByTestId("custom-browser-voice-preview-solo-pack"));
+		await waitFor(() => {
+			expect(speakSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(speakSpy).toHaveBeenCalledWith(
+			expect.objectContaining({
+				voice: "custom:solo-pack:0",
+				emotion: CUSTOM_BROWSER_VOICE_EMOTION_PRESETS.neutral,
+			}),
+		);
 	});
 });

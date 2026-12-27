@@ -1371,6 +1371,25 @@ export function SettingsTab() {
 	>(null);
 	const customVoiceInputRef = useRef<HTMLInputElement | null>(null);
 
+	function resolveSupportedCustomVoiceEmotionPreset(
+		model: CustomBrowserVoiceMetadata | undefined,
+		presetId: CustomBrowserVoiceEmotionPresetId,
+	): CustomBrowserVoiceEmotionPresetId {
+		const allIds: readonly CustomBrowserVoiceEmotionPresetId[] = [
+			"neutral",
+			"joy",
+			"anger",
+			"sadness",
+			"fear",
+		];
+		const supported =
+			model?.emotions && model.emotions.length > 0
+				? allIds.filter((id) => model.emotions?.includes(id))
+				: allIds;
+		const allowed = supported.length > 0 ? supported : allIds;
+		return allowed.includes(presetId) ? presetId : allowed[0];
+	}
+
 	const refreshCustomBrowserVoices = useCallback(async () => {
 		setCustomVoiceStorageKind(getCustomBrowserVoiceStorageKind());
 		try {
@@ -1400,6 +1419,21 @@ export function SettingsTab() {
 			unsubBridgeFs();
 		};
 	}, [refreshCustomBrowserVoices]);
+
+	useEffect(() => {
+		const parsedActive = parseCustomBrowserVoiceId(ttsVoice);
+		const activeModel = parsedActive
+			? customBrowserVoices.find((m) => m.id === parsedActive.modelId)
+			: undefined;
+		if (!activeModel?.supportsEmotion) return;
+		const clamped = resolveSupportedCustomVoiceEmotionPreset(
+			activeModel,
+			customVoiceEmotionPreset,
+		);
+		if (clamped !== customVoiceEmotionPreset) {
+			setCustomVoiceEmotionPreset(clamped);
+		}
+	}, [ttsVoice, customBrowserVoices, customVoiceEmotionPreset]);
 	const [webStorageState, setWebStorageState] = useState(() =>
 		getWebStoragePersistState(),
 	);
@@ -5499,7 +5533,10 @@ export function SettingsTab() {
 		setCustomVoiceError("");
 		setCustomVoicePreviewingId(model.id);
 		const selector = formatCustomBrowserVoiceId(model.id, speakerIdx);
-		const presetId = emotionOverride ?? customVoiceEmotionPreset;
+		const presetId = resolveSupportedCustomVoiceEmotionPreset(
+			model,
+			emotionOverride ?? customVoiceEmotionPreset,
+		);
 		const emotion = model.supportsEmotion
 			? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[presetId]
 			: undefined;
@@ -5600,8 +5637,12 @@ export function SettingsTab() {
 			const matchedModel = parsedCustom
 				? customBrowserVoices.find((m) => m.id === parsedCustom.modelId)
 				: undefined;
+			const clampedPreset = resolveSupportedCustomVoiceEmotionPreset(
+				matchedModel,
+				customVoiceEmotionPreset,
+			);
 			const emotion = matchedModel?.supportsEmotion
-				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[customVoiceEmotionPreset]
+				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[clampedPreset]
 				: undefined;
 			void speakWithPulipTts({
 				text: previewText,
@@ -10831,6 +10872,11 @@ export function SettingsTab() {
 													filteredEmotionPresets.length > 0
 														? filteredEmotionPresets
 														: allEmotionPresets;
+												const effectiveEmotionPreset = emotionPresets.some(
+													(p) => p.id === customVoiceEmotionPreset,
+												)
+													? customVoiceEmotionPreset
+													: emotionPresets[0].id;
 												return (
 													<>
 														<div
@@ -11004,10 +11050,10 @@ export function SettingsTab() {
 																		<button
 																			key={preset.id}
 																			type="button"
-																			className={`custom-browser-voice-emotion-pill${customVoiceEmotionPreset === preset.id ? " custom-browser-voice-emotion-pill--active" : ""}`}
+																			className={`custom-browser-voice-emotion-pill${effectiveEmotionPreset === preset.id ? " custom-browser-voice-emotion-pill--active" : ""}`}
 																			data-testid={`custom-voice-emotion-preset-${preset.id}`}
 																			aria-pressed={
-																				customVoiceEmotionPreset === preset.id
+																				effectiveEmotionPreset === preset.id
 																			}
 																			onClick={() =>
 																				setCustomVoiceEmotionPreset(preset.id)
