@@ -24,6 +24,32 @@ function stage() {
   });
 }
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();vi.clearAllMocks()});
+it("settles prewarm and pending preparation when switching characters during load", async () => {
+  const s = stage();
+  load.mockImplementationOnce(async (_spec, _read, signal: AbortSignal) => {
+    await Promise.resolve();
+    signal.throwIfAborted();
+    return { paint };
+  });
+  const warming = s.warmAssets();
+  const queued = s.prepare(plan, { emotion: "happy" });
+  s.dispose();
+  await expect(warming).resolves.toBeUndefined();
+  expect(await queued).toBeNull();
+  expect(s.assetsLoaded).toBe(false);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(paint).not.toHaveBeenCalled();
+});
+it("still rejects an error from a live loader and allows a new load", async () => {
+  const s = stage();
+  const error = new Error("asset hash mismatch");
+  load.mockRejectedValueOnce(error);
+  await expect(s.warmAssets()).rejects.toBe(error);
+  expect(s.assetsLoaded).toBe(false);
+  await s.warmAssets();
+  expect(s.assetsLoaded).toBe(true);
+  s.dispose();
+});
 it("pins a prepared expression before asynchronous loading and plays it once",async()=>{
   const s=stage();
   const options={emotion:"sad",intensity:0.55} as const;

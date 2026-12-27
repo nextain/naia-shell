@@ -44,6 +44,10 @@ export class ExpressiveSpeechStage implements SpeechStageLike {
 		try {
 			const frames = await pending;
 			if (!signal.aborted) this.frames = frames;
+		} catch (error) {
+			// The shell prewarms without awaiting. A switch disposes this stage
+			// while a sprite is loading. Only consume this stage's own abort.
+			if (!signal.aborted || error !== signal.reason) throw error;
 		} finally {
 			if (this.loading === pending) this.loading = null;
 		}
