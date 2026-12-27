@@ -94,6 +94,10 @@ import { makeAccountOpfsSessionManager } from "../src/lib/web-runtime/opfs-sessi
 import { WssRelayTransport } from "../src/lib/wss-relay-transport";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
 import {
+	type StagedTurnAttachmentItem,
+	createStagedTurnAttachmentStore,
+} from "./staged-turn-attachments";
+import {
 	COMPACTION_STATE_DIR,
 	COMPACTION_STATE_FILE,
 	type OpfsCompactionStateStore,
@@ -315,6 +319,8 @@ let localBridgeConfig: WebBridgeConfig | null = null;
 let pushedSnapshot: AdkSnapshot | null = null;
 let masNativeAdk = false;
 let onPushedSnapshotChanged: ((next: AdkSnapshot | null) => void) | null = null;
+const stagedTurnAttachments = createStagedTurnAttachmentStore();
+let activeChatRequestId: string | null = null;
 
 type MasAdkRpcMethod =
 	| "memory_save_fact"
@@ -693,6 +699,32 @@ self.addEventListener("message", (event: MessageEvent) => {
 	if (
 		data &&
 		typeof data === "object" &&
+		data.kind === "stage_turn_attachments"
+	) {
+		if (typeof data.requestId === "string" && Array.isArray(data.items)) {
+			stagedTurnAttachments.stage(
+				data.requestId,
+				data.items as readonly StagedTurnAttachmentItem[],
+			);
+		}
+		return;
+	}
+	if (
+		data &&
+		typeof data === "object" &&
+		data.kind === "clear_turn_attachments"
+	) {
+		if (typeof data.requestId === "string") {
+			stagedTurnAttachments.clear(data.requestId);
+			if (activeChatRequestId === data.requestId) {
+				activeChatRequestId = null;
+			}
+		}
+		return;
+	}
+	if (
+		data &&
+		typeof data === "object" &&
 		data.kind === "naia-agent-adk-snapshot"
 	) {
 		if (typeof data.masNativeAdk === "boolean") {
@@ -874,6 +906,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const refresh = async (rawLine: string) => {
 			try {
 				const parsed = JSON.parse(rawLine) as {
+					requestId?: unknown;
 					provider?: {
 						baseUrl?: unknown;
 						labGatewayUrl?: unknown;
@@ -881,6 +914,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 						naiaKey?: unknown;
 					};
 				};
+				if (typeof parsed?.requestId === "string" && parsed.requestId.trim()) {
+					activeChatRequestId = parsed.requestId.trim();
+				}
 				if (parsed?.provider && typeof parsed.provider === "object") {
 					updateWebSearchConfig(parsed.provider);
 				}
@@ -1302,7 +1338,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 						supportsTools: true,
 						...(localFetch ? { fetch: localFetch } : {}),
 					});
-					return localOpenAi.chat(config, messages, opts);
+					const hydratedMessages = stagedTurnAttachments.hydrateMessages(
+						messages,
+						activeChatRequestId,
+					);
+					return localOpenAi.chat(config, hydratedMessages, opts);
 				}
 				if (config.provider !== "nextain")
 					throw new Error(`Unsupported web provider: ${config.provider}`);
@@ -1330,7 +1370,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 						}),
 					};
 				}
-				return cachedNextainProvider.provider.chat(config, messages, opts);
+				const hydratedMessages = stagedTurnAttachments.hydrateMessages(
+					messages,
+					activeChatRequestId,
+				);
+				return cachedNextainProvider.provider.chat(config, hydratedMessages, opts);
 			},
 		};
 
@@ -2576,6 +2620,14 @@ self.addEventListener("message", (event: MessageEvent) => {
 				const parsed = JSON.parse(event.data);
 				if (parsed && typeof parsed === "object") {
 					if (
+						parsed.type === "cancel_stream" &&
+						typeof parsed.requestId === "string"
+					) {
+						stagedTurnAttachments.clear(parsed.requestId);
+						if (activeChatRequestId === parsed.requestId) {
+							activeChatRequestId = null;
+						}
+					} else if (
 						parsed.type === "creds_update" &&
 						(parsed.provider === "nextain" || !parsed.provider)
 					) {
@@ -2681,6 +2733,25 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const relayOuterPort = {
 			postMessage(data: unknown) {
 				if (typeof data === "string") {
+					if (data.includes('"finish"') || data.includes('"error"')) {
+						try {
+							const parsed = JSON.parse(data) as {
+								type?: unknown;
+								requestId?: unknown;
+							};
+							if (
+								(parsed?.type === "finish" || parsed?.type === "error") &&
+								typeof parsed.requestId === "string"
+							) {
+								stagedTurnAttachments.clear(parsed.requestId);
+								if (activeChatRequestId === parsed.requestId) {
+									activeChatRequestId = null;
+								}
+							}
+						} catch {
+							// ignore
+						}
+					}
 					port.postMessage(patchAuthErrorWireCode(data));
 					return;
 				}

@@ -80,6 +80,7 @@ interface ChatState {
 					| "toolCalls"
 					| "evidenceFiles"
 					| "localAnswer"
+					| "attachments"
 				>
 			>,
 	) => void;

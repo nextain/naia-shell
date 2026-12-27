@@ -87,6 +87,14 @@ export interface ToolCall {
 	output?: string;
 }
 
+export interface ChatMessageAttachmentBadge {
+	id: string;
+	name: string;
+	kind: "image" | "video" | "audio" | "file";
+	size: number;
+	mime: string;
+}
+
 export interface ChatMessage {
 	/** Installed app that initiated this visible turn. */
 	appName?: string;
@@ -99,6 +107,8 @@ export interface ChatMessage {
 	toolCalls?: ToolCall[];
 	evidenceFiles?: string[];
 	localAnswer?: boolean;
+	/** Compact attachment badges for user turns sent with multimodal files. */
+	attachments?: ChatMessageAttachmentBadge[];
 	/**
 	 * #572 — 이 턴은 답을 만들지 못했다. 원시 오류 문자열(`provider error:
 	 * invalid tool_call index`)을 답변 자리에 흘리는 대신, 이 표시를 단 메시지는

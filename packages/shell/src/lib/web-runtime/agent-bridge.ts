@@ -191,6 +191,13 @@ function isUnauthorizedErrorChunk(chunk: {
 	return false;
 }
 
+export interface WorkerStagedTurnAttachmentItem {
+	readonly localRef: string;
+	readonly mimeType: "image/png" | "image/jpeg" | "image/webp";
+	readonly dataBase64: string;
+	readonly name?: string;
+}
+
 export interface WorkerLike {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
 	terminate?(): void;
@@ -209,6 +216,11 @@ export interface WorkerLike {
 	setLocalBridgeConfig?(
 		config: WorkerLocalBridgeConfig | null,
 	): void;
+	stageTurnAttachments?(
+		requestId: string,
+		items: readonly WorkerStagedTurnAttachmentItem[],
+	): void;
+	clearTurnAttachments?(requestId: string): void;
 }
 
 export interface WorkerLocalBridgeConfig {
@@ -236,6 +248,85 @@ let pendingAccountSession: { accountId: string; secret: string } | null = null;
 let pendingBridgeConfig: WorkerLocalBridgeConfig | null | undefined =
 	undefined;
 let pendingAdkSnapshot: SerializedAdkSnapshot | null | undefined = undefined;
+const pendingStagedTurnAttachments = new Map<
+	string,
+	readonly WorkerStagedTurnAttachmentItem[]
+>();
+const MAX_PENDING_STAGED_TURNS = 8;
+
+function pushStagedTurnAttachmentsToWorker(
+	targetWorker: WorkerLike,
+	requestId: string,
+	items: readonly WorkerStagedTurnAttachmentItem[],
+): void {
+	try {
+		if (typeof targetWorker.stageTurnAttachments === "function") {
+			targetWorker.stageTurnAttachments(requestId, items);
+		} else {
+			targetWorker.postMessage({
+				kind: "stage_turn_attachments",
+				requestId,
+				items,
+			});
+		}
+	} catch {
+		// best-effort
+	}
+}
+
+function clearStagedTurnAttachmentsOnWorker(
+	targetWorker: WorkerLike,
+	requestId: string,
+): void {
+	try {
+		if (typeof targetWorker.clearTurnAttachments === "function") {
+			targetWorker.clearTurnAttachments(requestId);
+		} else {
+			targetWorker.postMessage({
+				kind: "clear_turn_attachments",
+				requestId,
+			});
+		}
+	} catch {
+		// best-effort
+	}
+}
+
+/**
+ * Stage prepared inline images out-of-band on the active agent worker so
+ * `chat_request` JSON remains free of raw base64 while vision models still
+ * receive full `image_url` data parts.
+ */
+export function stageTurnAttachments(
+	requestId: string,
+	items: readonly WorkerStagedTurnAttachmentItem[],
+): void {
+	const normalizedId = typeof requestId === "string" ? requestId.trim() : "";
+	if (!normalizedId || !Array.isArray(items) || items.length === 0) return;
+	if (activeAccountSessionWorkers.size === 0) {
+		pendingStagedTurnAttachments.delete(normalizedId);
+		pendingStagedTurnAttachments.set(normalizedId, items);
+		while (pendingStagedTurnAttachments.size > MAX_PENDING_STAGED_TURNS) {
+			const oldest = pendingStagedTurnAttachments.keys().next().value;
+			if (oldest === undefined) break;
+			pendingStagedTurnAttachments.delete(oldest);
+		}
+		return;
+	}
+	for (const targetWorker of activeAccountSessionWorkers) {
+		pushStagedTurnAttachmentsToWorker(targetWorker, normalizedId, items);
+	}
+}
+
+/** Clear staged inline images for a cancelled or failed turn. */
+export function clearTurnAttachments(requestId: string): void {
+	const normalizedId = typeof requestId === "string" ? requestId.trim() : "";
+	if (!normalizedId) return;
+	pendingStagedTurnAttachments.delete(normalizedId);
+	for (const targetWorker of activeAccountSessionWorkers) {
+		clearStagedTurnAttachmentsOnWorker(targetWorker, normalizedId);
+	}
+}
 
 const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
 	"memory_save_fact",
@@ -629,6 +720,7 @@ export function resetAgentWorkerAccountSessionForTests(): void {
 	activeAccountSessionWorkers.clear();
 	pendingAccountSession = null;
 	pendingBridgeConfig = undefined;
+	pendingStagedTurnAttachments.clear();
 }
 
 registerOpfsAccountSessionHandler({
@@ -1658,6 +1750,13 @@ export function createAgentBridge(deps: {
 			for (const credsLine of pendingCredsByProvider.values()) {
 				channelPort.postMessage(credsLine);
 			}
+		}
+
+		if (pendingStagedTurnAttachments.size > 0) {
+			for (const [reqId, items] of pendingStagedTurnAttachments.entries()) {
+				pushStagedTurnAttachmentsToWorker(currentWorker, reqId, items);
+			}
+			pendingStagedTurnAttachments.clear();
 		}
 
 		while (pendingLines.length > 0) {
