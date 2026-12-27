@@ -447,6 +447,7 @@ export async function loadInstalledApps(): Promise<void> {
 				JSON.stringify(previous.tools ?? []) ===
 					JSON.stringify(appTools ?? []) &&
 				previous.name === manifest.name &&
+				previous.version === manifest.version &&
 				JSON.stringify(previous.names ?? {}) ===
 					JSON.stringify(manifest.names ?? {}) &&
 				JSON.stringify(previous.descriptions ?? {}) ===
@@ -469,6 +470,7 @@ export async function loadInstalledApps(): Promise<void> {
 		appRegistry.register({
 			id: manifest.id,
 			name: manifest.name,
+			...(manifest.version ? { version: manifest.version } : {}),
 			names: { ...(manifest.nameKo ? { ko: manifest.nameKo } : {}), ...(manifest.nameEn ? { en: manifest.nameEn } : {}), ...manifest.names },
 			descriptions: { ...(manifest.descriptionKo ? { ko: manifest.descriptionKo } : {}), ...(manifest.descriptionEn ? { en: manifest.descriptionEn } : {}), ...manifest.descriptions },
 			thumbnailUrl: manifest.thumbnailUrl,

@@ -483,6 +483,8 @@ export interface AppDescriptor {
 	id: string;
 	/** Human-readable name shown in AppBar */
 	name: string;
+	/** Semantic version declared by the app manifest (e.g. "0.2.0") */
+	version?: string;
 	/** Localized names (locale ??label). Falls back to `name` if locale not found. */
 	names?: Record<string, string>;
 	/** Optional icon ??emoji string (e.g. "?뱷") */

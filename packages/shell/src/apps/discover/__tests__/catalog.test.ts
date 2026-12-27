@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { publicLink, readCatalog } from "../catalog";
+import {
+	compareSemver,
+	publicLink,
+	readCatalog,
+	resolveStoreCategory,
+	resolveStoreTrailerUrl,
+	sanitizeStoreAssetImageUrl,
+	sanitizeStoreManualUrl,
+	sanitizeStoreTrailerUrl,
+} from "../catalog";
 
 describe("Discover", () => {
 	it("shows listed, released, localized apps only once, preserving price", () => {
@@ -155,5 +164,174 @@ it("maps all 5 official avatars including realistic Jina and Minho and attaches 
 		id: "official-sunset-terrace-backdrop",
 		localFile: "naia-sky-garden-live.mp4",
 		motion: "/backgrounds/naia-sky-garden-live.mp4",
+	});
+});
+
+describe("App Store storefront parity sanitizers, metadata & semver", () => {
+	it("resolves single, KO/EN split, and trailerUrls map trailers and rejects unsafe URLs", () => {
+		const appId = "land.naia.llm-atlas";
+		expect(
+			resolveStoreTrailerUrl(
+				{
+					trailerUrl: `/api/apps/${appId}/trailer?version=v1.2.0&lang=ko`,
+				},
+				appId,
+				"ko",
+			),
+		).toBe(`/api/apps/${appId}/trailer?version=v1.2.0&lang=ko`);
+
+		expect(
+			resolveStoreTrailerUrl(
+				{
+					trailerUrlKo: "/films/atlas-ko.mp4",
+					trailerUrlEn: "/films/atlas-en.webm",
+				},
+				appId,
+				"ko-KR",
+			),
+		).toBe("/films/atlas-ko.mp4");
+		expect(
+			resolveStoreTrailerUrl(
+				{
+					trailerUrlKo: "/films/atlas-ko.mp4",
+					trailerUrlEn: "/films/atlas-en.webm",
+				},
+				appId,
+				"en",
+			),
+		).toBe("/films/atlas-en.webm");
+
+		expect(
+			resolveStoreTrailerUrl(
+				{
+					trailerUrls: {
+						ja: "/assets/apps/llm-atlas/trailer-ja.mp4",
+						en: "https://stnaiapub83b29893.blob.core.windows.net/releases/apps/llm-atlas/trailer.mp4",
+					},
+				},
+				appId,
+				"ja",
+			),
+		).toBe("/assets/apps/llm-atlas/trailer-ja.mp4");
+
+		for (const bad of [
+			"javascript:alert(1)",
+			"data:video/mp4;base64,AAAA",
+			"blob:https://www.naia.land/abc",
+			"http://www.naia.land/films/a.mp4",
+			"https://evil.example/trailer.mp4",
+			`/api/apps/land.naia.other/trailer`,
+			`/api/apps/${appId}/trailer?token=secret`,
+			`/api/apps/${appId}/trailer?version=1.0#frag`,
+			"/films/../secret.mp4",
+			"/assets/apps/atlas/trailer.mp4?x=1",
+			"https://stnaiapub83b29893.blob.core.windows.net/releases/apps/../a.mp4",
+		]) {
+			expect(sanitizeStoreTrailerUrl(bad, appId)).toBeUndefined();
+		}
+	});
+
+	it("sanitizes store screenshots and manual URLs fail-closed", () => {
+		expect(sanitizeStoreAssetImageUrl("/assets/apps/llm-atlas/shot1.webp")).toBe(
+			"/assets/apps/llm-atlas/shot1.webp",
+		);
+		expect(sanitizeStoreAssetImageUrl("/branding/hero.png")).toBe(
+			"/branding/hero.png",
+		);
+		expect(
+			sanitizeStoreAssetImageUrl(
+				"https://stnaiapub83b29893.blob.core.windows.net/releases/apps/llm-atlas/1.0/s1.webp",
+			),
+		).toBe(
+			"https://stnaiapub83b29893.blob.core.windows.net/releases/apps/llm-atlas/1.0/s1.webp",
+		);
+		for (const badImg of [
+			"javascript:alert(1)",
+			"https://evil.example/a.png",
+			"/assets/apps/../secret.png",
+			"/assets/apps/a.png?token=1",
+			"https://stnaiapub83b29893.blob.core.windows.net/releases/apps/a.svg",
+		]) {
+			expect(sanitizeStoreAssetImageUrl(badImg)).toBeUndefined();
+		}
+
+		expect(
+			sanitizeStoreManualUrl("https://www.naia.land/ko/manual/cloud-drive-sync"),
+		).toBe("https://www.naia.land/ko/manual/cloud-drive-sync");
+		expect(
+			sanitizeStoreManualUrl("https://dev.naia.land/en/manual/llm-atlas"),
+		).toBe("https://dev.naia.land/en/manual/llm-atlas");
+		expect(sanitizeStoreManualUrl("/ko/manual/cloud-drive-sync")).toBe(
+			"/ko/manual/cloud-drive-sync",
+		);
+		for (const badManual of [
+			"javascript:alert(1)",
+			"https://evil.example/ko/manual/a",
+			"http://www.naia.land/ko/manual/a",
+			"/ko/manual/../secret",
+			"https://www.naia.land/ko/manual/../../etc",
+		]) {
+			expect(sanitizeStoreManualUrl(badManual)).toBeUndefined();
+		}
+	});
+
+	it("extracts store metadata and resolves fallback categories in readCatalog", () => {
+		expect(resolveStoreCategory("tool", "land.naia.llm-atlas")).toBe("tool");
+		expect(resolveStoreCategory(undefined, "land.naia.llm-atlas")).toBe("edu");
+		expect(resolveStoreCategory("invalid", "land.naia.cloud-drive-sync")).toBe(
+			"tool",
+		);
+		expect(resolveStoreCategory(undefined, "land.naia.cafelua-tarot")).toBe(
+			"ent",
+		);
+		expect(resolveStoreCategory(undefined, "land.naia.unknown")).toBeUndefined();
+
+		const items = readCatalog(
+			{
+				apps: [
+					{
+						slug: "land.naia.llm-atlas",
+						visibility: "public",
+						version: "1.2.3",
+						updatedAt: "2026-12-27T00:00:00Z",
+						names: { ko: "LLM 아틀라스" },
+						descriptions: { ko: "LLM 구조 학습 앱" },
+						naiaDoes: "나이아가 개념을 쉽게 풀어줍니다.",
+						tags: ["LLM", "AI", "LLM"],
+						trailerUrl: "/api/apps/land.naia.llm-atlas/trailer?version=1.2.3",
+						screenshots: [
+							"/assets/apps/llm-atlas/1.webp",
+							"/assets/apps/llm-atlas/1.webp",
+							"https://evil.example/x.png",
+						],
+						manualUrl: "https://www.naia.land/ko/manual/llm-atlas",
+					},
+				],
+			},
+			true,
+			"ko",
+		);
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			id: "land.naia.llm-atlas",
+			version: "1.2.3",
+			updatedAt: "2026-12-27T00:00:00Z",
+			category: "edu",
+			trailerUrl: "/api/apps/land.naia.llm-atlas/trailer?version=1.2.3",
+			naiaDoes: "나이아가 개념을 쉽게 풀어줍니다.",
+			tags: ["LLM", "AI"],
+			screenshots: ["/assets/apps/llm-atlas/1.webp"],
+			manualUrl: "https://www.naia.land/ko/manual/llm-atlas",
+		});
+	});
+
+	it("compares semver strings cleanly", () => {
+		expect(compareSemver("1.0.0", "1.0.1")).toBeGreaterThan(0);
+		expect(compareSemver("v0.9.5", "1.0.0")).toBeGreaterThan(0);
+		expect(compareSemver("1.2.0", "1.2.0")).toBe(0);
+		expect(compareSemver("1.2.0-beta.1", "1.2.0")).toBe(0);
+		expect(compareSemver("2.0.0", "1.9.9")).toBeLessThan(0);
+		expect(compareSemver(undefined, "1.0.0")).toBe(0);
+		expect(compareSemver("bad", "1.0.0")).toBe(0);
 	});
 });

@@ -9,6 +9,7 @@ import {
 } from "../../lib/app-catalog";
 
 export type Kind = "app" | "avatar" | "theme" | "backdrop";
+export type AppStoreCategory = "edu" | "tool" | "ent";
 export interface PublicItem {
 	id: string;
 	kind: Kind;
@@ -21,6 +22,222 @@ export interface PublicItem {
 	price?: number;
 	download?: boolean;
 	bundle?: "naia" | "jina" | "jina-anime" | "minho" | "minho-anime";
+	version?: string;
+	updatedAt?: string;
+	category?: AppStoreCategory;
+	trailerUrl?: string;
+	naiaDoes?: string;
+	tags?: string[];
+	screenshots?: string[];
+	manualUrl?: string;
+}
+
+const KNOWN_STORE_CATEGORIES: Readonly<Record<string, AppStoreCategory>> = {
+	"land.naia.llm-atlas": "edu",
+	"land.naia.blackjack": "edu",
+	"land.naia.nts-edu-helper": "edu",
+	"land.naia.slides": "tool",
+	"land.naia.ieumoffice": "tool",
+	"land.naia.cloud-drive-sync": "tool",
+	"land.naia.office-rhwp": "tool",
+	"land.naia.cafelua-tarot": "ent",
+	"land.naia.charcard": "ent",
+	"lab.ludex.yeoul-madi-studio": "ent",
+};
+
+const SAFE_TRAILER_VERSION_RE = /^[0-9a-zA-Z._-]{1,128}$/;
+const SAFE_TRAILER_LANG_RE = /^[a-z]{2}$/;
+const SAFE_RELATIVE_TRAILER_RE =
+	/^\/(?:films|assets\/apps)\/[a-zA-Z0-9_./-]+\.(?:mp4|webm)$/i;
+const SAFE_BLOB_TRAILER_RE =
+	/^https:\/\/stnaiapub83b29893\.blob\.core\.windows\.net\/releases\/apps\/[a-zA-Z0-9_./-]+\.(?:mp4|webm)$/i;
+const SAFE_RELATIVE_IMAGE_RE =
+	/^\/(?:assets\/apps|branding)\/[a-zA-Z0-9_./-]+$/;
+const SAFE_BLOB_IMAGE_RE =
+	/^https:\/\/stnaiapub83b29893\.blob\.core\.windows\.net\/releases\/apps\/[a-zA-Z0-9_./-]+\.(?:png|webp|jpg|jpeg)$/i;
+const SAFE_RELATIVE_MANUAL_RE = /^\/[a-z]{2}\/manual\/[a-zA-Z0-9._/-]+$/;
+
+export function sanitizeStoreTrailerUrl(
+	raw: unknown,
+	appId: string,
+): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const s = raw.trim();
+	if (
+		!s ||
+		s.length > 512 ||
+		s.includes("#") ||
+		s.includes("..") ||
+		/[\s\\]/.test(s)
+	) {
+		return undefined;
+	}
+	if (s.startsWith("/api/apps/")) {
+		if (!publicId.test(appId)) return undefined;
+		const qIdx = s.indexOf("?");
+		const pathname = qIdx === -1 ? s : s.slice(0, qIdx);
+		const expectedRaw = `/api/apps/${appId}/trailer`;
+		const expectedEncoded = `/api/apps/${encodeURIComponent(appId)}/trailer`;
+		if (pathname !== expectedRaw && pathname !== expectedEncoded) {
+			return undefined;
+		}
+		if (qIdx === -1) return pathname;
+		const query = s.slice(qIdx + 1);
+		if (!query) return undefined;
+		const seenKeys = new Set<string>();
+		for (const part of query.split("&")) {
+			const eq = part.indexOf("=");
+			if (eq <= 0) return undefined;
+			const key = part.slice(0, eq);
+			const val = part.slice(eq + 1);
+			if (seenKeys.has(key)) return undefined;
+			seenKeys.add(key);
+			if (key === "version") {
+				if (!SAFE_TRAILER_VERSION_RE.test(val)) return undefined;
+			} else if (key === "lang") {
+				if (!SAFE_TRAILER_LANG_RE.test(val)) return undefined;
+			} else {
+				return undefined;
+			}
+		}
+		return s;
+	}
+	if (SAFE_RELATIVE_TRAILER_RE.test(s) && !s.includes("//")) {
+		return s;
+	}
+	if (
+		SAFE_BLOB_TRAILER_RE.test(s) &&
+		!s.slice("https://".length).includes("//")
+	) {
+		return s;
+	}
+	return undefined;
+}
+
+export function resolveStoreTrailerUrl(
+	raw: Record<string, unknown>,
+	appId: string,
+	locale: string,
+): string | undefined {
+	const baseLang = (locale.split("-")[0] ?? "en").toLowerCase();
+	const candidates: unknown[] = [];
+	const trailerUrls = raw.trailerUrls;
+	if (
+		trailerUrls &&
+		typeof trailerUrls === "object" &&
+		!Array.isArray(trailerUrls)
+	) {
+		const map = trailerUrls as Record<string, unknown>;
+		if (locale in map) candidates.push(map[locale]);
+		if (baseLang !== locale && baseLang in map) candidates.push(map[baseLang]);
+	}
+	if (baseLang === "ko") {
+		candidates.push(raw.trailerUrlKo, raw.trailerUrl, raw.trailerUrlEn);
+	} else {
+		candidates.push(raw.trailerUrlEn, raw.trailerUrl, raw.trailerUrlKo);
+	}
+	for (const candidate of candidates) {
+		const sanitized = sanitizeStoreTrailerUrl(candidate, appId);
+		if (sanitized) return sanitized;
+	}
+	return undefined;
+}
+
+export function sanitizeStoreAssetImageUrl(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const s = raw.trim();
+	if (
+		!s ||
+		s.length > 512 ||
+		s.includes("#") ||
+		s.includes("?") ||
+		s.includes("..") ||
+		/[\s\\]/.test(s)
+	) {
+		return undefined;
+	}
+	if (SAFE_RELATIVE_IMAGE_RE.test(s) && !s.includes("//")) {
+		return s;
+	}
+	if (
+		SAFE_BLOB_IMAGE_RE.test(s) &&
+		!s.slice("https://".length).includes("//")
+	) {
+		return s;
+	}
+	return undefined;
+}
+
+export function sanitizeStoreManualUrl(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const s = raw.trim();
+	if (!s || s.length > 512 || s.includes("..") || /[\s\\]/.test(s)) {
+		return undefined;
+	}
+	if (SAFE_RELATIVE_MANUAL_RE.test(s) && !s.includes("//")) {
+		return s;
+	}
+	if (
+		s.startsWith("https://www.naia.land/") ||
+		s.startsWith("https://dev.naia.land/")
+	) {
+		try {
+			const parsed = new URL(s);
+			if (
+				parsed.protocol === "https:" &&
+				(parsed.host === "www.naia.land" || parsed.host === "dev.naia.land") &&
+				!parsed.username &&
+				!parsed.password &&
+				!parsed.pathname.includes("..")
+			) {
+				return parsed.toString();
+			}
+		} catch {
+			return undefined;
+		}
+	}
+	return undefined;
+}
+
+export function resolveStoreCategory(
+	rawCategory: unknown,
+	appId: string,
+): AppStoreCategory | undefined {
+	if (rawCategory === "edu" || rawCategory === "tool" || rawCategory === "ent") {
+		return rawCategory;
+	}
+	return KNOWN_STORE_CATEGORIES[appId];
+}
+
+function parseSemverParts(raw: string | undefined): [number, number, number] | null {
+	if (typeof raw !== "string") return null;
+	const cleaned = raw.trim().replace(/^[vV]/, "").split(/[-+]/)[0] ?? "";
+	if (!cleaned) return null;
+	const parts = cleaned.split(".");
+	if (parts.length < 1 || parts.length > 3) return null;
+	const nums: [number, number, number] = [0, 0, 0];
+	for (let i = 0; i < parts.length; i++) {
+		if (!/^\d+$/.test(parts[i])) return null;
+		nums[i] = Number.parseInt(parts[i], 10);
+	}
+	return nums;
+}
+
+/**
+ * Compare installed vs latest semver strings.
+ * Returns > 0 when latest > installed, 0 when equal or unparseable, < 0 when installed > latest.
+ */
+export function compareSemver(
+	installed: string | undefined,
+	latest: string | undefined,
+): number {
+	const a = parseSemverParts(installed);
+	const b = parseSemverParts(latest);
+	if (!a || !b) return 0;
+	for (let i = 0; i < 3; i++) {
+		if (b[i] !== a[i]) return b[i] > a[i] ? 1 : -1;
+	}
+	return 0;
 }
 const OFFICIAL_AVATAR_BUNDLES: Readonly<
 	Record<string, NonNullable<PublicItem["bundle"]>>
@@ -118,12 +335,45 @@ export function readCatalog(
 				(app.offeredLocales && !app.offeredLocales.includes(locale))
 			)
 				continue;
+			const rawRec = raw as Record<string, unknown>;
+			const version = text(rawRec.version).slice(0, 64) || undefined;
+			const updatedAt = text(rawRec.updatedAt).slice(0, 64) || undefined;
+			const category = resolveStoreCategory(rawRec.category, id);
+			const trailerUrl = resolveStoreTrailerUrl(rawRec, id, locale);
+			const naiaDoes = text(rawRec.naiaDoes).slice(0, 600) || undefined;
+			const tags = Array.isArray(rawRec.tags)
+				? [
+						...new Set(
+							rawRec.tags
+								.map((entry) => text(entry).slice(0, 64))
+								.filter(Boolean),
+						),
+					].slice(0, 12)
+				: undefined;
+			const screenshots = Array.isArray(rawRec.screenshots)
+				? [
+						...new Set(
+							rawRec.screenshots
+								.map((entry) => sanitizeStoreAssetImageUrl(entry))
+								.filter((u): u is string => Boolean(u)),
+						),
+					].slice(0, 12)
+				: undefined;
+			const manualUrl = sanitizeStoreManualUrl(rawRec.manualUrl);
 			items.push({
 				kind: "app",
 				id,
 				thumbnail,
 				price: app.priceCredits ?? 0,
 				...localizeStoreProduct(app, locale),
+				...(version ? { version } : {}),
+				...(updatedAt ? { updatedAt } : {}),
+				...(category ? { category } : {}),
+				...(trailerUrl ? { trailerUrl } : {}),
+				...(naiaDoes ? { naiaDoes } : {}),
+				...(tags && tags.length > 0 ? { tags } : {}),
+				...(screenshots && screenshots.length > 0 ? { screenshots } : {}),
+				...(manualUrl ? { manualUrl } : {}),
 			});
 		} else if (
 			["avatar", "theme", "backdrop"].includes(kind) &&

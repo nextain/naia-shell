@@ -367,3 +367,419 @@
 	outline: 2px solid var(--accent-color);
 	outline-offset: 2px;
 }
+
+/* ── App Store (store=true) storefront parity ─────────────────────────── */
+
+.discover-store-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 12px;
+}
+.discover .discover-store-filters button {
+	min-height: 44px;
+	padding: 6px 14px;
+	border-radius: 999px;
+	font-size: calc(0.88rem * var(--ui-font-scale, 1));
+	font-weight: 500;
+}
+.discover .discover-store-filters button[aria-pressed="true"] {
+	background: var(--accent-color);
+	border-color: var(--accent-color);
+	color: var(--bg-secondary, #ffffff);
+	font-weight: 600;
+}
+.discover-empty-state {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 10px;
+	margin-top: 12px;
+}
+.discover-tiles--store {
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+	gap: 16px;
+}
+.discover .discover-tiles--store button {
+	padding: 12px;
+	gap: 10px;
+	min-width: 0;
+}
+.discover-picture--store {
+	position: relative;
+	aspect-ratio: 16 / 9;
+	background: #0d1320;
+	width: 100%;
+}
+.discover-trailer-badge {
+	position: absolute;
+	left: 8px;
+	bottom: 8px;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	background: rgb(9 14 22 / 82%);
+	color: #ffffff;
+	font-size: calc(0.76rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	line-height: 1.3;
+	backdrop-filter: blur(4px);
+}
+.discover-store-card-meta,
+.discover-store-detail-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.discover-store-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--accent-bg);
+	color: var(--accent-color);
+	font-size: calc(0.76rem * var(--ui-font-scale, 1));
+	font-weight: 600;
+	line-height: 1.4;
+}
+.discover-store-pill--installed {
+	background: color-mix(in srgb, #10b981 14%, var(--bg-secondary));
+	color: color-mix(in srgb, #059669 80%, var(--text-primary));
+}
+.discover-store-pill--update {
+	background: color-mix(in srgb, #f59e0b 18%, var(--bg-secondary));
+	color: color-mix(in srgb, #d97706 85%, var(--text-primary));
+}
+.discover-store-ver {
+	color: var(--text-secondary);
+	font-size: calc(0.78rem * var(--ui-font-scale, 1));
+	font-variant-numeric: tabular-nums;
+}
+.discover-store-card-summary {
+	color: var(--text-secondary);
+	font-size: calc(0.86rem * var(--ui-font-scale, 1));
+	line-height: 1.45;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+.discover-store-card-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-top: auto;
+	padding-top: 6px;
+	border-top: 1px solid var(--border-color);
+	font-size: calc(0.85rem * var(--ui-font-scale, 1));
+}
+.discover-store-card-price {
+	font-weight: 600;
+	color: var(--text-primary);
+}
+.discover-store-card-cta {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	color: var(--accent-color);
+	font-weight: 500;
+}
+
+.discover-store-detail-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 22px;
+	min-width: 0;
+}
+@container (min-width: 780px) {
+	.discover-store-detail-grid {
+		grid-template-columns: minmax(0, 1.6fr) minmax(240px, 1fr);
+		align-items: start;
+	}
+	.discover-store-sidebar {
+		position: sticky;
+		top: 0;
+	}
+}
+@container (max-width: 510px) {
+	.discover-tiles--store {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+.discover-store-main,
+.discover-store-sidebar {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.discover-store-main h3 {
+	margin: 2px 0 4px;
+}
+.discover-store-gallery {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.discover-store-stage {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	background: #090e16;
+	border-radius: 16px;
+	overflow: hidden;
+	display: grid;
+	place-items: center;
+	border: 1px solid var(--border-color);
+}
+.discover-store-stage--empty {
+	background: var(--bg-tertiary);
+	color: var(--accent-color);
+}
+.discover-store-stage video,
+.discover-store-stage > img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	display: block;
+	background: #090e16;
+}
+.discover-store-video-fallback {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: grid;
+	place-items: center;
+}
+.discover-store-video-fallback img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	opacity: 0.32;
+}
+.discover-store-video-fallback-overlay {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	padding: 16px;
+	text-align: center;
+	color: #ffffff;
+}
+.discover-store-video-fallback-overlay p {
+	margin: 0;
+	font-size: calc(0.92rem * var(--ui-font-scale, 1));
+}
+.discover-store-strip {
+	display: flex;
+	gap: 8px;
+	overflow-x: auto;
+	max-width: 100%;
+	padding-bottom: 4px;
+	scrollbar-width: thin;
+}
+.discover article button.discover-store-thumb {
+	position: relative;
+	flex: 0 0 auto;
+	width: 82px;
+	height: 48px;
+	min-width: 82px;
+	min-height: 48px;
+	padding: 0;
+	border-radius: 10px;
+	overflow: hidden;
+	background: #0d1320;
+	border: 2px solid var(--border-color);
+}
+.discover article button.discover-store-thumb[aria-pressed="true"] {
+	border-color: var(--accent-color);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 28%, transparent);
+}
+.discover-store-thumb img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+}
+.discover-store-thumb-play {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	background: rgb(9 14 22 / 44%);
+	color: #ffffff;
+}
+.discover-store-naia-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 12px 14px;
+	border-radius: 14px;
+	background: var(--accent-bg);
+	border: 1px solid color-mix(in srgb, var(--accent-color) 28%, var(--border-color));
+	color: var(--text-primary);
+}
+.discover-store-naia-note .shell-icon {
+	flex: 0 0 auto;
+	margin-top: 2px;
+	color: var(--accent-color);
+}
+.discover-store-naia-note p {
+	margin: 0;
+	font-size: calc(0.93rem * var(--ui-font-scale, 1));
+}
+.discover-store-tags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.discover article button.discover-store-tag {
+	min-height: 36px;
+	min-width: 36px;
+	padding: 4px 11px;
+	border-radius: 999px;
+	font-size: calc(0.83rem * var(--ui-font-scale, 1));
+	color: var(--text-secondary);
+}
+.discover-store-desc {
+	margin: 0;
+	font-size: calc(0.96rem * var(--ui-font-scale, 1));
+	color: var(--text-primary);
+}
+.discover-store-features {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+	gap: 10px;
+}
+.discover-store-features li {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: var(--bg-secondary);
+	border: 1px solid var(--border-color);
+	font-size: calc(0.9rem * var(--ui-font-scale, 1));
+}
+.discover-store-features .shell-icon {
+	flex: 0 0 auto;
+	margin-top: 2px;
+	color: var(--accent-color);
+}
+.discover-store-section h4,
+.discover-store-tips h4 {
+	margin: 0 0 8px;
+	font-size: calc(1rem * var(--ui-font-scale, 1));
+}
+.discover-store-steps {
+	margin: 0;
+	padding-left: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: calc(0.92rem * var(--ui-font-scale, 1));
+}
+.discover-store-tips {
+	padding: 12px 14px;
+	border-radius: 14px;
+	background: color-mix(in srgb, #f59e0b 10%, var(--bg-secondary));
+	border: 1px solid color-mix(in srgb, #f59e0b 35%, var(--border-color));
+}
+.discover-store-tips-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-bottom: 6px;
+	color: color-mix(in srgb, #d97706 80%, var(--text-primary));
+}
+.discover-store-tips-head h4 {
+	margin: 0;
+}
+.discover-store-tips ul {
+	margin: 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: calc(0.89rem * var(--ui-font-scale, 1));
+}
+.discover-store-sidebar {
+	padding: 16px;
+	border-radius: 18px;
+	background: var(--bg-secondary);
+	border: 1px solid var(--border-color);
+}
+.discover-store-price-block {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.discover-store-label {
+	color: var(--text-secondary);
+	font-size: calc(0.82rem * var(--ui-font-scale, 1));
+}
+.discover-store-price-val {
+	font-size: calc(1.35rem * var(--ui-font-scale, 1));
+	font-weight: 700;
+}
+.discover-store-meta-list {
+	margin: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 0;
+	border-top: 1px solid var(--border-color);
+	border-bottom: 1px solid var(--border-color);
+	font-size: calc(0.88rem * var(--ui-font-scale, 1));
+}
+.discover-store-meta-list > div {
+	display: flex;
+	justify-content: space-between;
+	gap: 10px;
+}
+.discover-store-meta-list dt {
+	color: var(--text-secondary);
+}
+.discover-store-meta-list dd {
+	margin: 0;
+	font-weight: 500;
+	text-align: end;
+}
+.discover-store-sidebar-actions {
+	padding: 0;
+	flex-direction: column;
+	align-items: stretch;
+}
+.discover-store-sidebar-actions > button {
+	width: 100%;
+}
+.discover-manual-link {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 8px 14px;
+	border-radius: 14px;
+	border: 1px solid var(--border-color);
+	background: var(--bg-primary);
+	color: var(--accent-color);
+	text-decoration: none;
+	font-weight: 600;
+	font-size: calc(0.9rem * var(--ui-font-scale, 1));
+}
+.discover-manual-link:hover {
+	background: var(--accent-bg);
+}

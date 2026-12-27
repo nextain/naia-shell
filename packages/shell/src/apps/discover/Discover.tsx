@@ -54,7 +54,15 @@ import {
 	type NormalizedCharacterCard,
 	parseCharacterCardJsonText,
 } from "../charcard/card-parser";
-import { type PublicItem, readCatalog, publicLink } from "./catalog";
+import {
+	type AppStoreCategory,
+	type PublicItem,
+	compareSemver,
+	publicLink,
+	readCatalog,
+} from "./catalog";
+import { type AppStoreHelpData, fetchAppStoreHelp } from "./app-store-help";
+import { AppStoreGallery } from "./AppStoreGallery";
 import { galleryTitle, type GalleryIntent } from "./GalleryButton";
 import {
 	fetchPublicBackdropFile,
@@ -154,7 +162,10 @@ export default function Discover({
 	const [attempt, retry] = useState(0);
 	const [error, setError] = useState(false);
 	const [query, setQuery] = useState("");
+	const [selectedCategory, setSelectedCategory] =
+		useState<AppStoreCategory | null>(null);
 	const [selected, select] = useState<PublicItem>();
+	const [help, setHelp] = useState<AppStoreHelpData | null>(null);
 	const [confirm, setConfirm] = useState(false);
 	const [status, setStatus] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -192,11 +203,16 @@ export default function Discover({
 		let active = true;
 		setError(false);
 		setItems(undefined);
-		fetch(store ? "/api/apps" : "/api/showcase?limit=50", {
-			credentials: "omit",
-			signal: controller.signal,
-			redirect: "error",
-		})
+		fetch(
+			store
+				? `/api/apps?lang=${encodeURIComponent(locale)}`
+				: "/api/showcase?limit=50",
+			{
+				credentials: "omit",
+				signal: controller.signal,
+				redirect: "error",
+			},
+		)
 			.then(async (response) => {
 				if (!response.ok) throw new Error("catalog_unavailable");
 				const rows = readCatalog(await response.json(), store, locale);
@@ -218,7 +234,33 @@ export default function Discover({
 			detailRef.current?.focus();
 		}
 	}, [selected]);
+	useEffect(() => {
+		if (!store || !selected || selected.kind !== "app") {
+			setHelp(null);
+			return;
+		}
+		const controller = new AbortController();
+		let active = true;
+		setHelp(null);
+		void fetchAppStoreHelp(selected.id, locale, controller.signal).then(
+			(data) => {
+				if (active) setHelp(data);
+			},
+		);
+		return () => {
+			active = false;
+			controller.abort();
+		};
+	}, [store, selected?.id, locale]);
 	if (blocked) return null;
+	const categoryLabel = (cat: AppStoreCategory) =>
+		t(
+			cat === "edu"
+				? "discover.storeCategoryEdu"
+				: cat === "tool"
+					? "discover.storeCategoryTool"
+					: "discover.storeCategoryEnt",
+		);
 	const available =
 		intent?.kind === "backdrop"
 			? [
@@ -231,11 +273,42 @@ export default function Discover({
 					),
 				]
 			: items?.filter((item) => !intent || item.kind === intent.kind);
-	const filtered = available?.filter((item) =>
-		item.title
-			.toLocaleLowerCase(locale)
-			.includes(query.trim().toLocaleLowerCase(locale)),
-	);
+	const trimmedQuery = query.trim();
+	const lowerQuery = trimmedQuery.toLocaleLowerCase(locale);
+	const searchMatched = available?.filter((item) => {
+		if (!trimmedQuery) return true;
+		if (store) {
+			if (trimmedQuery.startsWith("#")) {
+				const tagQuery = trimmedQuery.slice(1).trim().toLocaleLowerCase(locale);
+				if (!tagQuery) return Boolean(item.tags?.length);
+				return (
+					item.tags?.some((tag) =>
+						tag.toLocaleLowerCase(locale).includes(tagQuery),
+					) ?? false
+				);
+			}
+			return (
+				item.title.toLocaleLowerCase(locale).includes(lowerQuery) ||
+				item.description.toLocaleLowerCase(locale).includes(lowerQuery) ||
+				(item.naiaDoes?.toLocaleLowerCase(locale).includes(lowerQuery) ??
+					false) ||
+				(item.tags?.some((tag) =>
+					tag.toLocaleLowerCase(locale).includes(lowerQuery),
+				) ??
+					false)
+			);
+		}
+		return item.title.toLocaleLowerCase(locale).includes(lowerQuery);
+	});
+	const presentCategories: AppStoreCategory[] = store
+		? (["edu", "tool", "ent"] as const).filter((cat) =>
+				available?.some((item) => item.category === cat),
+			)
+		: [];
+	const filtered =
+		store && selectedCategory
+			? searchMatched?.filter((item) => item.category === selectedCategory)
+			: searchMatched;
 	const ready = workspace.phase === "ready";
 	const back = () => {
 		if (create) {
@@ -462,14 +535,65 @@ export default function Discover({
 	}
 	const closeGallery = !store && !selected && !create && !onReturn;
 	const link = selected && publicLink(selected, locale, window.location.origin);
-	const installed =
+	const installedDescriptor =
+		selected?.kind === "app" && appListVersion >= 0
+			? appRegistry.get(selected.id)
+			: undefined;
+	const installed = !!installedDescriptor;
+	const installedVersion = installedDescriptor?.version;
+	const hasUpdate =
 		selected?.kind === "app" &&
-		appListVersion >= 0 &&
-		!!appRegistry.get(selected.id);
+		installed &&
+		compareSemver(installedVersion, selected.version) > 0;
 	const isBuiltInApp =
 		selected?.kind === "app" &&
-		(appRegistry.get(selected.id)?.builtIn === true ||
+		(installedDescriptor?.builtIn === true ||
 			STAGE1_HOSTED_BY_ID.get(selected.id)?.nativeBuiltIn === true);
+	const triggerInstallOrUpdate = (item: PublicItem) => {
+		if (!isWebAuthenticated() && (!ready || (item.price ?? 0) > 0)) {
+			openWebLoginPrompt("app-store");
+		} else if (!ready) {
+			setStatus(
+				t(
+					window.isSecureContext
+						? "webWorkspace.configReadFailed"
+						: "webWorkspace.secureStorageNeeded",
+				),
+			);
+		} else {
+			setConfirm(true);
+		}
+	};
+	const effectiveTrailer =
+		selected?.kind === "app"
+			? selected.trailerUrl || help?.trailerUrl
+			: undefined;
+	const effectiveCategory =
+		selected?.kind === "app" ? (help?.category ?? selected.category) : undefined;
+	const effectiveDescription =
+		selected?.kind === "app"
+			? help?.description || selected.description
+			: (selected?.description ?? "");
+	const effectiveNaiaDoes =
+		selected?.kind === "app"
+			? help?.naiaDoes || selected.naiaDoes
+			: undefined;
+	const effectiveTags =
+		selected?.kind === "app"
+			? help?.tags.length
+				? help.tags
+				: (selected.tags ?? [])
+			: [];
+	const effectiveScreenshots =
+		selected?.kind === "app"
+			? help?.screenshots.length
+				? help.screenshots
+				: (selected.screenshots ?? [])
+			: [];
+	const effectiveManualUrl =
+		selected?.kind === "app"
+			? help?.manualUrl || selected.manualUrl
+			: undefined;
 	async function handleRemoveApp(item: PublicItem) {
 		if (busy) return;
 		setBusy(true);
@@ -514,44 +638,398 @@ export default function Discover({
 			<div className="discover-list" hidden={!!selected || create}>
 				<input
 					type="search"
-					aria-label={t("discover.search")}
-					placeholder={t("discover.search")}
+					aria-label={t(
+						store ? "discover.storeSearchPlaceholder" : "discover.search",
+					)}
+					placeholder={t(
+						store ? "discover.storeSearchPlaceholder" : "discover.search",
+					)}
 					value={query}
 					onChange={(e) => setQuery(e.target.value)}
 				/>
+				{store && available && available.length > 0 && (
+					<div
+						className="discover-store-filters"
+						role="group"
+						aria-label={title}
+						data-testid="app-store-filters"
+					>
+						<button
+							type="button"
+							data-track-id="web.discover.filter-category"
+							aria-pressed={selectedCategory === null}
+							onClick={() => setSelectedCategory(null)}
+						>
+							{t("discover.storeCategoryAll")} ({searchMatched?.length ?? 0})
+						</button>
+						{presentCategories.map((cat) => {
+							const count =
+								searchMatched?.filter((item) => item.category === cat).length ??
+								0;
+							return (
+								<button
+									key={cat}
+									type="button"
+									data-track-id="web.discover.filter-category"
+									aria-pressed={selectedCategory === cat}
+									onClick={() => setSelectedCategory(cat)}
+								>
+									{categoryLabel(cat)} ({count})
+								</button>
+							);
+						})}
+					</div>
+				)}
 				{error && !available?.length ? (
 					<p role="alert">
 						{t("discover.error")}{" "}
-						<button data-track-id="web.discover.retry" type="button" onClick={() => retry((n) => n + 1)}>
+						<button
+							data-track-id="web.discover.retry"
+							type="button"
+							onClick={() => retry((n) => n + 1)}
+						>
 							{t("common.retry")}
 						</button>
 					</p>
 				) : !available ? (
 					<p role="status">{t("webAppInstall.loading")}</p>
 				) : (
-					!filtered?.length && <p role="status">{t("discover.empty")}</p>
+					!filtered?.length && (
+						<div className="discover-empty-state">
+							<p role="status">{t("discover.empty")}</p>
+							{store && (query.trim() || selectedCategory) && (
+								<button
+									type="button"
+									data-testid="app-store-reset"
+									data-track-id="web.discover.reset-filters"
+									onClick={() => {
+										setQuery("");
+										setSelectedCategory(null);
+									}}
+								>
+									{t("discover.storeShowAll")}
+								</button>
+							)}
+						</div>
+					)
 				)}
-				<div className="discover-tiles">
-					{filtered?.map((item) => (
-						<button data-track-id="web.discover.view-detail"
-							key={item.kind + item.id}
-							type="button"
-							data-item={item.id}
-							onClick={(event) => {
-								opener.current = event.currentTarget;
-								select(item);
-							}}
-						>
-							<span className="discover-picture">
-								<Picture item={item} />
-							</span>
-							<strong>{item.title}</strong>
-							<span>{caption(item)}</span>
-						</button>
-					))}
+				<div
+					className={
+						store ? "discover-tiles discover-tiles--store" : "discover-tiles"
+					}
+				>
+					{filtered?.map((item) => {
+						if (!store) {
+							return (
+								<button
+									data-track-id="web.discover.view-detail"
+									key={item.kind + item.id}
+									type="button"
+									data-item={item.id}
+									onClick={(event) => {
+										opener.current = event.currentTarget;
+										select(item);
+									}}
+								>
+									<span className="discover-picture">
+										<Picture item={item} />
+									</span>
+									<strong>{item.title}</strong>
+									<span>{caption(item)}</span>
+								</button>
+							);
+						}
+						const cardInstalledDesc =
+							appListVersion >= 0 ? appRegistry.get(item.id) : undefined;
+						const cardInstalled = !!cardInstalledDesc;
+						const cardHasUpdate =
+							cardInstalled &&
+							compareSemver(cardInstalledDesc?.version, item.version) > 0;
+						const summary = item.naiaDoes || item.description;
+						return (
+							<button
+								data-track-id="web.discover.view-detail"
+								key={item.kind + item.id}
+								type="button"
+								data-item={item.id}
+								onClick={(event) => {
+									opener.current = event.currentTarget;
+									select(item);
+								}}
+							>
+								<span className="discover-picture discover-picture--store">
+									<Picture item={item} />
+									{item.trailerUrl && (
+										<span className="discover-trailer-badge">
+											<svg
+												viewBox="0 0 24 24"
+												width={12}
+												height={12}
+												fill="currentColor"
+												aria-hidden="true"
+											>
+												<path d="M8 5v14l11-7z" />
+											</svg>
+											{t("discover.storeTrailer")}
+										</span>
+									)}
+								</span>
+								<span className="discover-store-card-meta">
+									{item.category && (
+										<span className="discover-store-pill">
+											{categoryLabel(item.category)}
+										</span>
+									)}
+									{item.version && (
+										<span className="discover-store-ver">v{item.version}</span>
+									)}
+									{cardHasUpdate ? (
+										<span className="discover-store-pill discover-store-pill--update">
+											{t("discover.storeUpdateAvailable")}
+										</span>
+									) : cardInstalled ? (
+										<span className="discover-store-pill discover-store-pill--installed">
+											{t("discover.storeInstalled")}
+										</span>
+									) : null}
+								</span>
+								<strong>{item.title}</strong>
+								{summary && (
+									<span className="discover-store-card-summary">{summary}</span>
+								)}
+								<span className="discover-store-card-footer">
+									<span className="discover-store-card-price">
+										{caption(item)}
+									</span>
+									<span className="discover-store-card-cta">
+										{t("discover.storeViewDetails")}
+										<ShellIcon name="chevronRight" size={14} />
+									</span>
+								</span>
+							</button>
+						);
+					})}
 				</div>
 			</div>
-			{!create && selected && (
+			{!create && selected && store && selected.kind === "app" && (
+				<article
+					tabIndex={-1}
+					ref={detailRef}
+					data-testid="discover-detail"
+					className="discover-store-detail"
+				>
+					<div className="discover-store-detail-grid">
+						<div className="discover-store-main">
+							<div className="discover-store-detail-meta">
+								{effectiveCategory && (
+									<span className="discover-store-pill">
+										{categoryLabel(effectiveCategory)}
+									</span>
+								)}
+								{selected.version && (
+									<span className="discover-store-ver">
+										v{selected.version}
+									</span>
+								)}
+								{hasUpdate ? (
+									<span
+										className="discover-store-pill discover-store-pill--update"
+										data-testid="discover-update-badge"
+									>
+										{t("discover.storeUpdateAvailable")}
+										{installedVersion && selected.version
+											? ` · v${installedVersion} → v${selected.version}`
+											: ""}
+									</span>
+								) : installed ? (
+									<span className="discover-store-pill discover-store-pill--installed">
+										{t("discover.storeInstalled")}
+									</span>
+								) : null}
+							</div>
+							<h3>{selected.title}</h3>
+							<AppStoreGallery
+								appId={selected.id}
+								title={selected.title}
+								trailerUrl={effectiveTrailer}
+								poster={selected.thumbnail}
+								screenshots={effectiveScreenshots}
+							/>
+							{effectiveNaiaDoes && (
+								<div className="discover-store-naia-note">
+									<ShellIcon name="spark" size={18} />
+									<p>
+										<strong>{t("discover.storeNaiaDoes")}</strong> ·{" "}
+										{effectiveNaiaDoes}
+									</p>
+								</div>
+							)}
+							{effectiveTags.length > 0 && (
+								<div className="discover-store-tags">
+									{effectiveTags.map((tag) => (
+										<button
+											key={tag}
+											type="button"
+											className="discover-store-tag"
+											data-track-id="web.discover.filter-tag"
+											onClick={() => {
+												select(undefined);
+												setStatus("");
+												setConfirm(false);
+												setSelectedCategory(null);
+												setQuery(`#${tag}`);
+											}}
+										>
+											#{tag}
+										</button>
+									))}
+								</div>
+							)}
+							{effectiveDescription && (
+								<p className="discover-store-desc">{effectiveDescription}</p>
+							)}
+							{help && help.features.length > 0 && (
+								<ul className="discover-store-features">
+									{help.features.map((feat, idx) => (
+										<li key={`${idx}-${feat.slice(0, 16)}`}>
+											<ShellIcon name="check" size={16} />
+											<span>{feat}</span>
+										</li>
+									))}
+								</ul>
+							)}
+							{help && help.usageSteps.length > 0 && (
+								<section className="discover-store-section">
+									<h4>{t("discover.storeHowToUse")}</h4>
+									<ol className="discover-store-steps">
+										{help.usageSteps.map((step, idx) => (
+											<li key={`${idx}-${step.slice(0, 16)}`}>{step}</li>
+										))}
+									</ol>
+								</section>
+							)}
+							{help && help.tips.length > 0 && (
+								<section className="discover-store-tips">
+									<div className="discover-store-tips-head">
+										<ShellIcon name="info" size={16} />
+										<h4>{t("discover.storeTips")}</h4>
+									</div>
+									<ul>
+										{help.tips.map((tip, idx) => (
+											<li key={`${idx}-${tip.slice(0, 16)}`}>{tip}</li>
+										))}
+									</ul>
+								</section>
+							)}
+						</div>
+
+						<aside className="discover-store-sidebar">
+							<div className="discover-store-price-block">
+								<span className="discover-store-label">
+									{t("discover.storePrice")}
+								</span>
+								<strong className="discover-store-price-val">
+									{caption(selected)}
+								</strong>
+							</div>
+							<dl className="discover-store-meta-list">
+								<div>
+									<dt>{t("discover.storeVersion")}</dt>
+									<dd>{selected.version ? `v${selected.version}` : "—"}</dd>
+								</div>
+								<div>
+									<dt>{t("discover.storeInstalled")}</dt>
+									<dd>
+										{hasUpdate
+											? `${t("discover.storeUpdateAvailable")}${
+													installedVersion && selected.version
+														? ` (v${installedVersion} → v${selected.version})`
+														: ""
+												}`
+											: installed
+												? `${t("discover.storeInstalled")}${
+														installedVersion ? ` v${installedVersion}` : ""
+													}`
+												: "—"}
+									</dd>
+								</div>
+							</dl>
+							<div className="discover-actions discover-store-sidebar-actions">
+								<button
+									data-track-id="web.discover.install-or-open"
+									className="discover-primary-btn"
+									type="button"
+									disabled={busy}
+									onClick={() => {
+										if (installed) setActiveApp(selected.id);
+										else triggerInstallOrUpdate(selected);
+									}}
+								>
+									{t(installed ? "webAppStore.open" : "webAppInstall.accept")}
+								</button>
+								{hasUpdate && (
+									<button
+										data-track-id="web.discover.update-app"
+										data-testid="discover-update-app"
+										className="discover-secondary-btn"
+										type="button"
+										disabled={busy}
+										onClick={() => triggerInstallOrUpdate(selected)}
+									>
+										{t("discover.storeUpdateAction")}
+									</button>
+								)}
+								{installed && !isBuiltInApp && (
+									<button
+										data-track-id="web.discover.remove-app"
+										data-testid="discover-remove-app"
+										className="discover-secondary-btn discover-danger-btn"
+										type="button"
+										disabled={busy}
+										onClick={() => {
+											void handleRemoveApp(selected);
+										}}
+									>
+										{t("appbar.removeApp")}
+									</button>
+								)}
+								{link && (
+									<SocialShare
+										url={link}
+										title={selected.title}
+										description={effectiveDescription}
+										thumbnail={selected.thumbnail}
+										categoryLabel={caption(selected)}
+										fallbackIcon="apps"
+										onCopy={() => setStatus(t("webVisualAgent.copied"))}
+									/>
+								)}
+							</div>
+							{effectiveManualUrl && (
+								<a
+									className="discover-manual-link"
+									data-testid="discover-manual-link"
+									data-track-id="web.discover.read-manual"
+									href={effectiveManualUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									<ShellIcon name="externalLink" size={16} />
+									<span>{t("discover.storeReadManual")}</span>
+								</a>
+							)}
+							{status && <p role="status">{status}</p>}
+						</aside>
+					</div>
+					{confirm && (
+						<InstallConfirmation
+							appId={selected.id}
+							onClose={() => setConfirm(false)}
+						/>
+					)}
+				</article>
+			)}
+			{!create && selected && !(store && selected.kind === "app") && (
 				<article tabIndex={-1} ref={detailRef} data-testid="discover-detail">
 					{(intent?.kind === "backdrop" ||
 						(!intent && selected.kind === "backdrop")) &&
