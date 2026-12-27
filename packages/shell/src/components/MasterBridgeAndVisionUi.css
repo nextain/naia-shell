@@ -568,7 +568,12 @@
 }
 
 .chat-input-bar:has(.chat-attach-btn) .chat-voice-btn,
-.chat-input-bar:has(.chat-attach-btn) .chat-send-btn {
+.chat-input-bar:has(.chat-attach-btn) .chat-send-btn,
+.chat-input-bar:has(.chat-attach-btn) .nva-gesture-actions__toggle,
+:root[data-naia-controls="touch"]:not([data-naia-mobile="true"]) .chat-input-bar:has(.chat-attach-btn) .chat-attach-btn,
+:root[data-naia-controls="touch"]:not([data-naia-mobile="true"]) .chat-input-bar:has(.chat-attach-btn) .chat-voice-btn,
+:root[data-naia-controls="touch"]:not([data-naia-mobile="true"]) .chat-input-bar:has(.chat-attach-btn) .chat-send-btn,
+:root[data-naia-controls="touch"]:not([data-naia-mobile="true"]) .chat-input-bar:has(.chat-attach-btn) .nva-gesture-actions__toggle {
 	width: 28px;
 	height: 28px;
 	min-width: 28px;
