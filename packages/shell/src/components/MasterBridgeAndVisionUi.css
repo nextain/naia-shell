@@ -547,14 +547,79 @@
 	box-sizing: border-box;
 	width: 100%;
 	max-width: 100%;
-	padding: 8px 12px 6px;
+	max-height: 76px;
+	overflow-y: auto;
+	padding: 4px 8px;
 	border-top: 1px solid var(--espresso-light, rgba(148, 163, 184, 0.25));
 	background: var(--bg-secondary, transparent);
 	flex-shrink: 0;
 }
 
+.chat-multimodal-dock .naia-mm-bar {
+	gap: 4px;
+}
+
+.chat-multimodal-dock .naia-mm-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.chat-multimodal-dock .naia-mm-item {
+	min-height: 30px;
+	padding: 3px 6px;
+	gap: 6px;
+	border-radius: 8px;
+	flex: 0 1 auto;
+	max-width: 100%;
+}
+
+.chat-multimodal-dock .naia-mm-thumb {
+	width: 24px;
+	height: 24px;
+	border-radius: 5px;
+}
+
+.chat-multimodal-dock .naia-mm-kind-pill {
+	padding: 2px 5px;
+	font-size: calc(0.68rem * var(--ui-font-scale, 1));
+}
+
+.chat-multimodal-dock .naia-mm-item-meta {
+	max-width: 120px;
+	line-height: 1.15;
+}
+
+.chat-multimodal-dock .naia-mm-filename {
+	font-size: calc(0.75rem * var(--ui-font-scale, 1));
+}
+
+.chat-multimodal-dock .naia-mm-filesize {
+	font-size: calc(0.68rem * var(--ui-font-scale, 1));
+}
+
+.chat-multimodal-dock .naia-mm-remove-btn {
+	min-width: 24px;
+	min-height: 24px;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	font-size: 0.85rem;
+}
+
+@media (max-width: 768px) {
+	.chat-multimodal-dock .naia-mm-remove-btn {
+		min-width: var(--ui-hit, 44px);
+		min-height: var(--ui-hit, 44px);
+		width: auto;
+		height: auto;
+		padding: 0 8px;
+	}
+}
+
 /* Tighten composer spacing when attach button is present so Korean placeholder stays single-line */
 .chat-input-bar:has(.chat-attach-btn) {
+	flex-shrink: 0;
 	padding: 8px 6px;
 	gap: 4px;
 }

@@ -45,9 +45,12 @@ vi.mock("../../lib/web-runtime/agent-bridge", async (importOriginal) => {
 	};
 });
 
-vi.mock("../../lib/config", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../../lib/config")>();
-	const cfg = {
+const {
+	DEFAULT_MOCK_CONFIG,
+	IDLE_WEB_MODEL_STATUS,
+	mockState,
+} = vi.hoisted(() => {
+	const defaultCfg = {
 		provider: "nextain",
 		model: "gpt-5.6-luna",
 		apiKey: "test-key",
@@ -58,10 +61,26 @@ vi.mock("../../lib/config", async (importOriginal) => {
 			main: { provider: "nextain", model: "gpt-5.6-luna", inherit: false },
 		},
 	};
+	const idleStatus = { phase: "idle" } as const;
+	return {
+		DEFAULT_MOCK_CONFIG: defaultCfg,
+		IDLE_WEB_MODEL_STATUS: idleStatus,
+		mockState: {
+			config: {
+				...defaultCfg,
+				llmRoles: { main: { ...defaultCfg.llmRoles.main } },
+			},
+			webModelStatus: idleStatus as { phase: string; message?: string },
+		},
+	};
+});
+
+vi.mock("../../lib/config", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../lib/config")>();
 	return {
 		...actual,
-		loadConfig: () => cfg,
-		loadConfigWithSecrets: async () => cfg,
+		loadConfig: () => mockState.config,
+		loadConfigWithSecrets: async () => mockState.config,
 	};
 });
 
@@ -95,8 +114,6 @@ vi.mock("../WebWorkspaceSetup", async (importOriginal) => {
 	};
 });
 
-const IDLE_WEB_MODEL_STATUS = { phase: "idle" } as const;
-
 vi.mock("../../lib/web-runtime/web-model-status", async (importOriginal) => {
 	const actual =
 		await importOriginal<
@@ -104,8 +121,8 @@ vi.mock("../../lib/web-runtime/web-model-status", async (importOriginal) => {
 		>();
 	return {
 		...actual,
-		isWebSendBlocked: () => false,
-		getWebModelStatus: () => IDLE_WEB_MODEL_STATUS,
+		isWebSendBlocked: () => mockState.webModelStatus.phase === "error",
+		getWebModelStatus: () => mockState.webModelStatus,
 		subscribeWebModelStatus: () => () => {},
 	};
 });
@@ -114,6 +131,11 @@ import { ChatArea } from "../ChatArea";
 
 describe("ChatArea multimodal attachments & composer placement", () => {
 	beforeEach(() => {
+		mockState.config = {
+			...DEFAULT_MOCK_CONFIG,
+			llmRoles: { main: { ...DEFAULT_MOCK_CONFIG.llmRoles.main } },
+		};
+		mockState.webModelStatus = IDLE_WEB_MODEL_STATUS;
 		sendChatMessageMock.mockReset();
 		sendChatMessageMock.mockImplementation(
 			async (opts: { onChunk: (c: Record<string, unknown>) => void }) => {
@@ -448,5 +470,112 @@ describe("ChatArea multimodal attachments & composer placement", () => {
 		const priorUserTurn = turn2Call.history.find((m) => m.role === "user");
 		expect(priorUserTurn?.content).toContain("이거 봐줘");
 		expect(priorUserTurn?.content).toContain("[첨부 파일: diagram.png (image, image/png)]");
+	});
+
+	it("blocks clipboard image paste and file drop when webChatBlocked is true", async () => {
+		mockState.config = {
+			...DEFAULT_MOCK_CONFIG,
+			provider: "webllm",
+			model: "local-qwen",
+			llmRoles: {
+				main: { provider: "webllm", model: "local-qwen", inherit: false },
+			},
+		};
+		mockState.webModelStatus = { phase: "error", message: "WebGPU unavailable" };
+
+		const { container } = render(<ChatArea />);
+		const textarea = container.querySelector(
+			"textarea.chat-input",
+		) as HTMLTextAreaElement;
+		const inputBar = container.querySelector(".chat-input-bar") as HTMLElement;
+		const attachBtn = screen.getByTestId(
+			"chat-attach-btn",
+		) as HTMLButtonElement;
+		expect(attachBtn.disabled).toBe(true);
+
+		const pngFile = new File(
+			[new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+			"blocked.png",
+			{ type: "image/png" },
+		);
+
+		// Clipboard image paste must be ignored when webChatBlocked is true
+		const imgPasteEvent = new Event("paste", {
+			bubbles: true,
+			cancelable: true,
+		});
+		Object.defineProperty(imgPasteEvent, "clipboardData", {
+			value: {
+				items: [
+					{
+						kind: "file",
+						type: "image/png",
+						getAsFile: () => pngFile,
+					},
+				],
+				files: [pngFile],
+			},
+		});
+		textarea.dispatchEvent(imgPasteEvent);
+		expect(imgPasteEvent.defaultPrevented).toBe(false);
+
+		// Drag-and-drop file must also be ignored when webChatBlocked is true
+		fireEvent.drop(inputBar, {
+			dataTransfer: {
+				getData: () => "",
+				files: [pngFile],
+				types: ["Files"],
+			},
+		});
+
+		await new Promise((r) => setTimeout(r, 30));
+		expect(screen.queryByTestId("multimodal-attachment-preview-list")).toBeNull();
+	});
+
+	it("revokes attachment previewUrl on early return in runSendTurn (e.g. missing naiaKey)", async () => {
+		const revokeSpy = vi
+			.spyOn(URL, "revokeObjectURL")
+			.mockImplementation(() => {});
+		const createSpy = vi
+			.spyOn(URL, "createObjectURL")
+			.mockReturnValue("blob:early-return-preview-1");
+
+		mockState.config = {
+			...DEFAULT_MOCK_CONFIG,
+			naiaKey: "",
+		};
+
+		try {
+			const { container } = render(<ChatArea />);
+			const sendBtn = container.querySelector(
+				"button.chat-send-btn",
+			) as HTMLButtonElement;
+			const attachInput = screen.getByTestId(
+				"chat-attach-input",
+			) as HTMLInputElement;
+
+			const pngFile = new File(
+				[new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+				"early-return.png",
+				{ type: "image/png" },
+			);
+			fireEvent.change(attachInput, { target: { files: [pngFile] } });
+
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("multimodal-attachment-preview-list"),
+				).toBeTruthy();
+			});
+
+			fireEvent.click(sendBtn);
+
+			await waitFor(() => {
+				expect(revokeSpy).toHaveBeenCalledWith("blob:early-return-preview-1");
+			});
+			expect(sendChatMessageMock).not.toHaveBeenCalled();
+		} finally {
+			revokeSpy.mockRestore();
+			createSpy.mockRestore();
+		}
 	});
 });
