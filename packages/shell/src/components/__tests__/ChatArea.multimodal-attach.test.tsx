@@ -243,4 +243,210 @@ describe("ChatArea multimodal attachments & composer placement", () => {
 			expect(screen.getByTestId("chat-message-attachments")).toBeTruthy();
 		});
 	});
+
+	it("preserves attachments across mid-stream queued attachment-only sends and defers previewUrl revocation until success", async () => {
+		const revokeSpy = vi
+			.spyOn(URL, "revokeObjectURL")
+			.mockImplementation(() => {});
+		const createSpy = vi
+			.spyOn(URL, "createObjectURL")
+			.mockReturnValue("blob:queued-preview-1");
+
+		const finishTurn1Ref: { current: (() => void) | null } = { current: null };
+		sendChatMessageMock.mockImplementationOnce(
+			(opts: { onChunk: (c: Record<string, unknown>) => void }) =>
+				new Promise<void>((resolve) => {
+					opts.onChunk({ type: "text", text: "첫 번째 응답 중..." });
+					finishTurn1Ref.current = () => {
+						opts.onChunk({ type: "finish" });
+						resolve();
+					};
+				}),
+		);
+
+		try {
+			const { container } = render(<ChatArea />);
+			const textarea = container.querySelector(
+				"textarea.chat-input",
+			) as HTMLTextAreaElement;
+			const sendBtn = container.querySelector(
+				"button.chat-send-btn",
+			) as HTMLButtonElement;
+
+			// Start Turn 1 (keeps stream active)
+			fireEvent.change(textarea, { target: { value: "첫 번째 질문" } });
+			fireEvent.click(sendBtn);
+
+			await waitFor(() => {
+				expect(sendChatMessageMock).toHaveBeenCalledTimes(1);
+			});
+
+			// Paste an image while Turn 1 is still streaming, with EMPTY text
+			const pngFile = new File(
+				[new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+				"queued.png",
+				{ type: "image/png" },
+			);
+			const imgPasteEvent = new Event("paste", {
+				bubbles: true,
+				cancelable: true,
+			});
+			Object.defineProperty(imgPasteEvent, "clipboardData", {
+				value: {
+					items: [
+						{
+							kind: "file",
+							type: "image/png",
+							getAsFile: () => pngFile,
+						},
+					],
+					files: [pngFile],
+				},
+			});
+			textarea.dispatchEvent(imgPasteEvent);
+
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("multimodal-attachment-preview-list"),
+				).toBeTruthy();
+			});
+
+			// Send attachment-only message mid-stream -> queued, NOT revoked yet
+			fireEvent.click(sendBtn);
+			await waitFor(() => {
+				expect(
+					screen.queryByTestId("multimodal-attachment-preview-list"),
+				).toBeNull();
+			});
+			expect(revokeSpy).not.toHaveBeenCalledWith("blob:queued-preview-1");
+			expect(sendChatMessageMock).toHaveBeenCalledTimes(1);
+
+			// Finish Turn 1 -> Turn 2 drains from queue with the exact attachment intact
+			finishTurn1Ref.current?.();
+
+			await waitFor(() => {
+				expect(sendChatMessageMock).toHaveBeenCalledTimes(2);
+			});
+			expect(stageTurnAttachmentsMock).toHaveBeenCalledTimes(1);
+			const turn2Call = sendChatMessageMock.mock.calls[1][0] as {
+				attachments?: Array<{ name?: string; mimeType: string }>;
+			};
+			expect(turn2Call.attachments).toHaveLength(1);
+			expect(turn2Call.attachments?.[0]).toMatchObject({
+				name: "queued.png",
+				mimeType: "image/png",
+			});
+
+			// previewUrl is revoked only AFTER Turn 2 succeeds
+			await waitFor(() => {
+				expect(revokeSpy).toHaveBeenCalledWith("blob:queued-preview-1");
+			});
+		} finally {
+			revokeSpy.mockRestore();
+			createSpy.mockRestore();
+		}
+	});
+
+	it("restores pendingAttachments and input without revoking previewUrl when sendChatMessage fails", async () => {
+		const revokeSpy = vi
+			.spyOn(URL, "revokeObjectURL")
+			.mockImplementation(() => {});
+		const createSpy = vi
+			.spyOn(URL, "createObjectURL")
+			.mockReturnValue("blob:restore-preview-1");
+
+		sendChatMessageMock.mockRejectedValueOnce(new Error("network_down"));
+
+		try {
+			const { container } = render(<ChatArea />);
+			const textarea = container.querySelector(
+				"textarea.chat-input",
+			) as HTMLTextAreaElement;
+			const sendBtn = container.querySelector(
+				"button.chat-send-btn",
+			) as HTMLButtonElement;
+
+			const pngFile = new File(
+				[new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+				"retry-me.png",
+				{ type: "image/png" },
+			);
+			const attachInput = screen.getByTestId(
+				"chat-attach-input",
+			) as HTMLInputElement;
+			fireEvent.change(attachInput, { target: { files: [pngFile] } });
+
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("multimodal-attachment-preview-list"),
+				).toBeTruthy();
+			});
+
+			fireEvent.change(textarea, { target: { value: "재시도 테스트" } });
+			fireEvent.click(sendBtn);
+
+			await waitFor(() => {
+				expect(clearTurnAttachmentsMock).toHaveBeenCalledTimes(1);
+			});
+
+			// Both attachment chip and input text are restored cleanly without revoking previewUrl
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("multimodal-attachment-preview-list"),
+				).toBeTruthy();
+				expect(textarea.value).toBe("재시도 테스트");
+			});
+			expect(revokeSpy).not.toHaveBeenCalledWith("blob:restore-preview-1");
+		} finally {
+			revokeSpy.mockRestore();
+			createSpy.mockRestore();
+		}
+	});
+
+	it("preserves attachment metadata in multi-turn history for follow-up questions", async () => {
+		const { container } = render(<ChatArea />);
+		const textarea = container.querySelector(
+			"textarea.chat-input",
+		) as HTMLTextAreaElement;
+		const sendBtn = container.querySelector(
+			"button.chat-send-btn",
+		) as HTMLButtonElement;
+
+		const pngFile = new File(
+			[new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+			"diagram.png",
+			{ type: "image/png" },
+		);
+		const attachInput = screen.getByTestId(
+			"chat-attach-input",
+		) as HTMLInputElement;
+		fireEvent.change(attachInput, { target: { files: [pngFile] } });
+
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("multimodal-attachment-preview-list"),
+			).toBeTruthy();
+		});
+
+		// Turn 1: send with attachment
+		fireEvent.change(textarea, { target: { value: "이거 봐줘" } });
+		fireEvent.click(sendBtn);
+		await waitFor(() => {
+			expect(sendChatMessageMock).toHaveBeenCalledTimes(1);
+		});
+
+		// Turn 2: follow-up question referencing the prior attachment
+		fireEvent.change(textarea, { target: { value: "방금 보낸 파일 이름이 뭐였지?" } });
+		fireEvent.click(sendBtn);
+		await waitFor(() => {
+			expect(sendChatMessageMock).toHaveBeenCalledTimes(2);
+		});
+
+		const turn2Call = sendChatMessageMock.mock.calls[1][0] as {
+			history: Array<{ role: string; content: string }>;
+		};
+		const priorUserTurn = turn2Call.history.find((m) => m.role === "user");
+		expect(priorUserTurn?.content).toContain("이거 봐줘");
+		expect(priorUserTurn?.content).toContain("[첨부 파일: diagram.png (image, image/png)]");
+	});
 });

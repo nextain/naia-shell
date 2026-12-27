@@ -602,6 +602,12 @@ export async function preparePendingAttachmentsForTurn(
 				mimeType = prepared.mimeType;
 				dataBase64 = prepared.dataBase64;
 				sizeBytes = prepared.sizeBytes;
+			} else if (item.mime.toLowerCase() === "image/gif") {
+				// Do NOT mislabel raw GIF bytes as image/png when canvas transcoding is unavailable.
+				textNotes.push(
+					`[첨부 이미지: ${item.name} (image/gif, ${formatBytesShort(item.size)}) — 브라우저에서 PNG로 변환할 수 없어 메타데이터만 전달됨]`,
+				);
+				continue;
 			} else {
 				const bytes = await readFileBytes(item.file);
 				mimeType = normalizeWireImageMime(item.mime);
