@@ -21,6 +21,10 @@ import {
 import { selectOnboardingBackground } from "../lib/background-selection";
 import { detectGpuVramGb } from "../lib/capabilities/gpu";
 import {
+	DEFAULT_PULIP_VOICE,
+	isPulipVoiceSelector,
+} from "../lib/tts/pulip-tts";
+import {
 	getDefaultDragonVoiceForLocale,
 	getRecommendedDragonVoicesForLocale,
 	getTtsProviderMeta,
@@ -53,6 +57,7 @@ import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
 	buildDesktopOAuthLoginParams,
 	isMasWebCore,
+	usesWebAgentCore,
 } from "../lib/web-runtime/mas-web-core";
 import {
 	fetchLabBalancePayload,
@@ -624,8 +629,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		recommendedCloudVoices.length > 0 ? recommendedCloudVoices : allCloudVoices;
 
 	// 로그인하면 기본 목소리를 현재 UI 언어의 드래곤 대표 목소리로 둔다(브라우저 목소리를 직접 고르면 그쪽이 이김).
+	// 웹 모드에서는 무료 풀잎TTS(바람) 기본값을 유지하므로 유료 드래곤 음성을 자동 선택하지 않는다.
 	useEffect(() => {
-		if (naiaLoginDone && !cloudVoice && !webVoiceURI) {
+		if (!usesWebAgentCore() && naiaLoginDone && !cloudVoice && !webVoiceURI) {
 			const localeDefault = getDefaultDragonVoiceForLocale(currentUiLocale);
 			setCloudVoice(localeDefault || cloudVoices[0]?.id || "");
 		}
@@ -1468,17 +1474,31 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 							ttsProvider: "nextain" as const,
 							ttsVoice: snapshot.cloudVoice,
 						}
-					: {
-						ttsEnabled: snapshot.ttsEnabled,
-						ttsProvider: snapshot.ttsEnabled
-							? !snapshot.webVoiceURI && base.ttsProvider === "nextain"
-								? ("nextain" as const)
-								: ("browser" as const)
-							: base.ttsProvider,
-						...(snapshot.ttsEnabled && snapshot.webVoiceURI
-							? { ttsVoice: snapshot.webVoiceURI }
-							: {}),
-					}),
+					: snapshot.ttsEnabled && snapshot.webVoiceURI
+						? {
+								ttsEnabled: true,
+								ttsProvider: "browser" as const,
+								ttsVoice: snapshot.webVoiceURI,
+							}
+						: snapshot.ttsEnabled && base.ttsProvider === "nextain"
+							? {
+									ttsEnabled: true,
+									ttsProvider: "nextain" as const,
+								}
+							: snapshot.ttsEnabled && usesWebAgentCore()
+								? {
+										ttsEnabled: true,
+										ttsProvider: "pulip" as const,
+										ttsVoice: isPulipVoiceSelector(base.ttsVoice)
+											? base.ttsVoice
+											: DEFAULT_PULIP_VOICE,
+									}
+								: {
+										ttsEnabled: snapshot.ttsEnabled,
+										ttsProvider: snapshot.ttsEnabled
+											? ("browser" as const)
+											: base.ttsProvider,
+									}),
 			...(!auth && snapshot.memoryEmbeddingProvider !== "none"
 				? { memoryEmbeddingProvider: snapshot.memoryEmbeddingProvider }
 				: {}),

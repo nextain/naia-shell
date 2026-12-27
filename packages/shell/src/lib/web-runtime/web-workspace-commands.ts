@@ -3,6 +3,7 @@ import { isKioskDemo } from "../kiosk-demo/flag";
 import { getDefaultLlmModel } from "../llm/registry";
 import { fallbackNaiaMainModel } from "../llm/small-model";
 import { Logger } from "../logger";
+import { DEFAULT_PULIP_VOICE } from "../tts/pulip-tts";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import {
 	WEB_DEFAULT_BACKGROUND,
@@ -29,6 +30,9 @@ export const INITIAL_WEB_WORKSPACE_CONFIG = {
 	agentName: "Naia",
 	speechStyle: "casual",
 	persona: "You are Naia, an AI companion. Speak casually and warmly.",
+	ttsEnabled: true,
+	ttsProvider: "pulip" as const,
+	ttsVoice: DEFAULT_PULIP_VOICE,
 	onboardingComplete: true,
 	// WO-03: 웹판 첫 부팅부터 아바타·배경이 보이도록 번들 기본값.
 	// NVA is loaded from the static catalog on demand, like desktop's naia preset.

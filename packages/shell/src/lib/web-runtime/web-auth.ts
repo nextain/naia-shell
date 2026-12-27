@@ -26,7 +26,7 @@ import { fetchNaiaChatModels } from "../llm/small-model";
 import { Logger } from "../logger";
 import { makeOnboardingSession } from "../onboarding-core";
 import { applyNaiaCloudModelDefaults, effectiveMainRole } from "../slots/model";
-import { getDefaultDragonVoiceForLocale } from "../tts/dragon-voice-defaults";
+import { DEFAULT_PULIP_VOICE } from "../tts/pulip-tts";
 import { emitWebEvent } from "./event-bus";
 import {
 	dispatchOpfsAccountSessionLock,
@@ -459,23 +459,17 @@ export async function completeWebNaiaLogin(
 			});
 	const useCloudDefault = !kiosk && usesCloudDefault(existing);
 	const existingMain = existing ? effectiveMainRole(existing) : undefined;
-	const shouldUpgradeToDragonVoice =
-		!kiosk &&
-		!existing?.ttsVoice &&
-		(!existing?.ttsProvider || existing.ttsProvider === "browser");
-	const dragonDefaultVoice = getDefaultDragonVoiceForLocale(
-		existing?.locale || getLocale(),
-	);
+	const shouldSeedPulipVoice = !kiosk && !existing?.ttsProvider;
 	let next: AppConfig = {
 		...(existing ?? {}),
 		provider: existingMain?.provider || existing?.provider || "nextain",
 		model: existingMain?.model || existing?.model || getDefaultLlmModel("nextain"),
 		apiKey: existing?.apiKey ?? "",
-		...(shouldUpgradeToDragonVoice
+		...(shouldSeedPulipVoice
 			? {
 					ttsEnabled: existing?.ttsEnabled ?? true,
-					ttsProvider: "nextain" as const,
-					ttsVoice: dragonDefaultVoice,
+					ttsProvider: "pulip" as const,
+					ttsVoice: existing?.ttsVoice || DEFAULT_PULIP_VOICE,
 				}
 			: {}),
 		naiaUserId: nextUserId,

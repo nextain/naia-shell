@@ -13,6 +13,10 @@ import { usePaymentLinksHidden } from "../lib/distribution";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
+	DEFAULT_PULIP_VOICE,
+	isPulipVoiceSelector,
+} from "../lib/tts/pulip-tts";
+import {
 	fetchLabBalancePayload,
 	isLabBalanceUnauthorized,
 	markNaiaKeyUnauthorized,
@@ -262,7 +266,10 @@ export function WebCreditChip() {
 					...(existing ?? { apiKey: "" }),
 					provider: "webllm",
 					model: WEB_LLM_MODEL_ID,
-					ttsProvider: "browser",
+					ttsProvider: "pulip",
+					ttsVoice: isPulipVoiceSelector(existing?.ttsVoice)
+						? existing?.ttsVoice
+						: DEFAULT_PULIP_VOICE,
 					ttsEnabled: existing?.ttsEnabled ?? true,
 					llmRoles: {
 						...(existing?.llmRoles ?? {}),

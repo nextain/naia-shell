@@ -1182,4 +1182,33 @@ describe("OnboardingWizard", () => {
 		);
 		window.removeEventListener("naia-avatar-preview", onPreview);
 	});
+
+	it("persists ttsProvider='pulip' and ttsVoice='baram' when web onboarding completes without cloud or OS voice", async () => {
+		setWebAssetsModeForTests(true);
+		try {
+			renderAtAgentName();
+			await act(async () => {
+				await Promise.resolve();
+			});
+			advanceFromAgentNameToProvider();
+			// Skip provider login -> Step voice
+			fireEvent.click(screen.getByText(/Set up later/));
+			flush();
+			// Advance from voice without picking cloud/OS voice -> complete
+			clickNextByClass();
+			fireEvent.click(
+				screen.getByRole("button", { name: /시작하기|Get Started/ }),
+			);
+			await act(async () => {
+				for (let i = 0; i < 10; i++) await Promise.resolve();
+			});
+
+			const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
+			expect(config.ttsEnabled).toBe(true);
+			expect(config.ttsProvider).toBe("pulip");
+			expect(config.ttsVoice).toBe("baram");
+		} finally {
+			setWebAssetsModeForTests(null);
+		}
+	});
 });

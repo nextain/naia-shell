@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AvatarSpeechTiming } from "../../avatar/nva-speech/speech-timing";
 import { validateSpeechPlan } from "../../avatar/nva-speech/vendor/speech-plan.js";
 import { setLocale } from "../../i18n";
 import type { VrmLipSyncSource } from "../../vrm/lip-sync";
@@ -307,6 +308,7 @@ describe("PulipTTS NVA + VRM lip-sync pipeline", () => {
 		expect(playSpeechTiming).toHaveBeenCalledTimes(1);
 		const firstDurationUs =
 			playSpeechTiming.mock.calls[0]![0].plan.audio.duration_us;
+		await Promise.resolve();
 
 		// Chunk 1 (+0.7s -> 1.3s total)
 		worker.emitMessage({
@@ -377,5 +379,196 @@ describe("PulipTTS NVA + VRM lip-sync pipeline", () => {
 		await expect(settled).resolves.toBe("played");
 		expect(posted).toHaveLength(0);
 		expect(speechSpeakSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("flushes pending onDurationChange once async playSpeechTiming resolves", async () => {
+		const { worker, posted } = createMockWorker();
+		const mockAudio = createMockAudioContext();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => mockAudio.ctx,
+		});
+		setPulipEngineForTest(engine);
+
+		const deferred: { resolve: ((ok: boolean) => void) | null } = {
+			resolve: null,
+		};
+		const playSpeechTiming = vi.fn(
+			(_timing: AvatarSpeechTiming) =>
+				new Promise<boolean>((resolve) => {
+					deferred.resolve = resolve;
+				}),
+		);
+		const updateSpeechPlan = vi.fn().mockReturnValue(true);
+		const renderer: CascadeSpeechRenderer = {
+			hasAuthoredClip: () => false,
+			playAuthoredClip: vi.fn().mockResolvedValue(undefined),
+			setSpeakingVisual: vi.fn(),
+			playSpeechTiming,
+			updateSpeechPlan,
+		};
+
+		const pipeline = createSentenceTtsPipeline({
+			getVoiceConfig: () => ({ ttsProvider: "pulip", voice: "baram" }),
+			getRenderer: () => renderer,
+			getQueue: () => createMockQueue(),
+			getScheduler: () => null,
+			generateRequestId: () => "req-pending-dur",
+			reserveReveal: () => vi.fn(),
+			beginCascadeJob: () => vi.fn(),
+			setOutputStage: vi.fn(),
+			getBrowserTurnGeneration: () => 1,
+			setSpeaking: vi.fn(),
+			getLocalRefAudioB64: () => null,
+			addCostEntry: vi.fn(),
+			notifyLocalVoiceUnavailable: vi.fn().mockResolvedValue(undefined),
+			getBrowserSpeechPlanSource: () => null,
+		});
+
+		pipeline.sendSentence("안녕하세요 반갑습니다.");
+		const req = posted[0] as { id: number };
+
+		// Chunk 0 (0.5s) starts playSpeechTiming, which has NOT resolved yet
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 0,
+			last: false,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array(Math.floor(PULIP_SAMPLE_RATE * 0.5)).fill(0.2),
+		});
+		expect(playSpeechTiming).toHaveBeenCalledTimes(1);
+		const firstDurationUs =
+			playSpeechTiming.mock.calls[0]![0].plan.audio.duration_us;
+
+		// Chunk 1 (+0.9s -> 1.4s total) arrives BEFORE playSpeechTiming resolves
+		worker.emitMessage({
+			type: "chunk",
+			id: req.id,
+			index: 1,
+			last: true,
+			sampleRate: PULIP_SAMPLE_RATE,
+			pcm: new Float32Array(Math.floor(PULIP_SAMPLE_RATE * 0.9)).fill(0.2),
+		});
+		expect(updateSpeechPlan).toHaveBeenCalledTimes(0);
+
+		// Once playSpeechTiming resolves, pending duration flushes immediately
+		deferred.resolve?.(true);
+		await vi.waitFor(() => {
+			expect(updateSpeechPlan).toHaveBeenCalledTimes(1);
+		});
+		const flushedPlan = updateSpeechPlan.mock.calls[0]![0];
+		expect(validateSpeechPlan(flushedPlan).ok).toBe(true);
+		expect(flushedPlan.audio.duration_us).toBeGreaterThan(firstDurationUs);
+		expect(flushedPlan.audio.duration_us).toBeGreaterThanOrEqual(1_300_000);
+	});
+
+	it("preserves gateway-refined speech plan units across subsequent onDurationChange updates", async () => {
+		const { worker, posted } = createMockWorker();
+		const mockAudio = createMockAudioContext();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => mockAudio.ctx,
+		});
+		setPulipEngineForTest(engine);
+
+		const originalFetch = globalThis.fetch;
+		const fetchMock = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					words: [
+						{
+							word: "바람",
+							char_start: 0,
+							char_end: 2,
+							// Distinctive labiodental unit never emitted by Korean Hangul local G2P
+							units: ["labiodental", "vowel-round"],
+							weights: [1, 2],
+						},
+					],
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+
+		try {
+			const playSpeechTiming = vi.fn().mockResolvedValue(true);
+			const updateSpeechPlan = vi.fn().mockReturnValue(true);
+			const renderer: CascadeSpeechRenderer = {
+				hasAuthoredClip: () => false,
+				playAuthoredClip: vi.fn().mockResolvedValue(undefined),
+				setSpeakingVisual: vi.fn(),
+				playSpeechTiming,
+				updateSpeechPlan,
+			};
+
+			const pipeline = createSentenceTtsPipeline({
+				getVoiceConfig: () => ({
+					ttsProvider: "pulip",
+					voice: "baram",
+					gatewayUrl: "https://api-dev.naia.land",
+					naiaKey: "gw-test-key",
+				}),
+				getRenderer: () => renderer,
+				getQueue: () => createMockQueue(),
+				getScheduler: () => null,
+				generateRequestId: () => "req-refined",
+				reserveReveal: () => vi.fn(),
+				beginCascadeJob: () => vi.fn(),
+				setOutputStage: vi.fn(),
+				getBrowserTurnGeneration: () => 1,
+				setSpeaking: vi.fn(),
+				getLocalRefAudioB64: () => null,
+				addCostEntry: vi.fn(),
+				notifyLocalVoiceUnavailable: vi.fn().mockResolvedValue(undefined),
+				getBrowserSpeechPlanSource: () => () => null,
+			});
+
+			pipeline.sendSentence("바람");
+			const req = posted[0] as { id: number };
+
+			// Chunk 0 (0.6s) triggers playSpeechTiming + gateway refinement
+			worker.emitMessage({
+				type: "chunk",
+				id: req.id,
+				index: 0,
+				last: false,
+				sampleRate: PULIP_SAMPLE_RATE,
+				pcm: new Float32Array(Math.floor(PULIP_SAMPLE_RATE * 0.6)).fill(0.2),
+			});
+
+			await vi.waitFor(() => {
+				expect(updateSpeechPlan).toHaveBeenCalledTimes(1);
+			});
+			const refinedApplied = updateSpeechPlan.mock.calls[0]![0];
+			expect(
+				refinedApplied.events.some(
+					(e: { unit: string }) => e.unit === "labiodental",
+				),
+			).toBe(true);
+
+			// Chunk 1 (+1.0s -> 1.6s total) must scale the refined plan, NOT overwrite with raw localWords
+			worker.emitMessage({
+				type: "chunk",
+				id: req.id,
+				index: 1,
+				last: true,
+				sampleRate: PULIP_SAMPLE_RATE,
+				pcm: new Float32Array(Math.floor(PULIP_SAMPLE_RATE * 1.0)).fill(0.2),
+			});
+
+			expect(updateSpeechPlan).toHaveBeenCalledTimes(2);
+			const scaledPlan = updateSpeechPlan.mock.calls[1]![0];
+			expect(validateSpeechPlan(scaledPlan).ok).toBe(true);
+			expect(scaledPlan.audio.duration_us).toBeGreaterThanOrEqual(1_550_000);
+			expect(
+				scaledPlan.events.some(
+					(e: { unit: string }) => e.unit === "labiodental",
+				),
+			).toBe(true);
+		} finally {
+			vi.stubGlobal("fetch", originalFetch);
+		}
 	});
 });

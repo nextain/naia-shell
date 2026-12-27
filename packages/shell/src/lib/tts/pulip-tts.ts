@@ -46,6 +46,16 @@ export type PulipVoiceName = keyof typeof PULIP_VOICE_IDS;
 
 export const DEFAULT_PULIP_VOICE: PulipVoiceName = "baram";
 
+export function isPulipVoiceSelector(voice: string | undefined): boolean {
+	const normalized = voice?.trim().toLowerCase() ?? "";
+	return (
+		normalized === "pulip" ||
+		normalized === "seori" ||
+		normalized === "baram" ||
+		Boolean(parseCustomBrowserVoiceId(voice))
+	);
+}
+
 export type PulipStatusPhase = "idle" | "downloading" | "ready" | "fallback";
 
 export interface PulipStatus {

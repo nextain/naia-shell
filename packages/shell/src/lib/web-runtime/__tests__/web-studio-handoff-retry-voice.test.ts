@@ -283,8 +283,8 @@ describe("Studio handoff failed avatar retry voice consistency", () => {
 		let theme = readCharacterThemes(cfg?.uiPreferences?.b2cNvaThemes)[0];
 		expect(theme?.ttsProvider).toBe("edge");
 		expect(theme?.ttsVoice).toBe("ko-KR-SunHiNeural");
-		// loadConfig() intentionally normalizes non-web TTS providers (e.g. "edge") to "browser" in web mode.
-		expect(cfg?.ttsProvider).toBe("browser");
+		// loadConfig() intentionally normalizes non-web TTS providers (e.g. "edge") to "pulip" in web mode.
+		expect(cfg?.ttsProvider).toBe("pulip");
 		expect(cfg?.ttsVoice).toBe("ko-KR-SunHiNeural");
 		expect(nvaFiles.get("owned-voice.nva")).toEqual(bytesA);
 

@@ -120,23 +120,31 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 			resolveEffectiveTtsProvider({ ttsProvider: "edge" }, undefined),
 		).toBe("naia-local-bridge");
 
-		// 2. With ignoreBridge=true and valid naiaKey + credits -> nextain (never edge)
+		// 2. With ignoreBridge=true and valid naiaKey + credits:
+		//    explicit nextain stays nextain; non-nextain falls back to free pulip (never edge)
 		primeLabCredits(10);
+		expect(
+			resolveEffectiveTtsProvider(
+				{ ttsProvider: "nextain" },
+				"gw-live-authenticated-session-token",
+				{ ignoreBridge: true },
+			),
+		).toBe("nextain");
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: "naia-local-bridge" },
 				"gw-live-authenticated-session-token",
 				{ ignoreBridge: true },
 			),
-		).toBe("nextain");
+		).toBe("pulip");
 
-		// 3. Logged out or credits <= 0 -> browser (never edge)
+		// 3. Logged out or credits <= 0 -> pulip (never edge)
 		clearLocalBridgeToken();
 		expect(
 			resolveEffectiveTtsProvider({ ttsProvider: undefined }, undefined),
-		).toBe("browser");
+		).toBe("pulip");
 		expect(resolveEffectiveTtsProvider({ ttsProvider: "edge" }, undefined)).toBe(
-			"browser",
+			"pulip",
 		);
 		primeLabCredits(0);
 		expect(
@@ -144,9 +152,9 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 				{ ttsProvider: "nextain" },
 				"gw-live-authenticated-session-token",
 			),
-		).toBe("browser");
+		).toBe("pulip");
 
-		// 4. loadConfig() in MAS normalizes desktop-only 'edge' to 'browser' and preserves 'naia-local-bridge'
+		// 4. loadConfig() in MAS normalizes desktop-only 'edge' to 'pulip' and preserves 'naia-local-bridge'
 		const edgeCfg: AppConfig = {
 			provider: "nextain",
 			model: "gpt-6.1-terra",
@@ -154,7 +162,7 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 			ttsProvider: "edge",
 		};
 		saveConfig(edgeCfg);
-		expect(loadConfig()?.ttsProvider).toBe("browser");
+		expect(loadConfig()?.ttsProvider).toBe("pulip");
 
 		saveConfig({ ...edgeCfg, ttsProvider: "naia-local-bridge" });
 		expect(loadConfig()?.ttsProvider).toBe("naia-local-bridge");

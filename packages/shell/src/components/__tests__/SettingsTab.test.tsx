@@ -8480,4 +8480,32 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 			});
 		}
 	});
+
+	it("preserves free PulipTTS (baram) when Apply Naia Defaults is clicked in web mode", async () => {
+		setWebAssetsModeForTests(true);
+		try {
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					apiKey: "",
+					naiaKey: "gw-test-apply-defaults-key",
+					ttsEnabled: true,
+					ttsProvider: "pulip",
+					ttsVoice: "baram",
+				}),
+			);
+			mockInvoke.mockResolvedValue([]);
+			render(<SettingsTab />);
+			gotoSettingsTab("profile");
+			fireEvent.click(screen.getByTestId("slot-apply-defaults"));
+
+			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
+			expect(saved.ttsProvider).toBe("pulip");
+			expect(saved.ttsVoice).toBe("baram");
+		} finally {
+			setWebAssetsModeForTests(null);
+		}
+	});
 });

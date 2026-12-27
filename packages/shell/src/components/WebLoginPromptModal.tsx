@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { loadConfig, saveConfig } from "../lib/config";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
+import {
+	DEFAULT_PULIP_VOICE,
+	isPulipVoiceSelector,
+} from "../lib/tts/pulip-tts";
 import { getStartableAgentBridge } from "../lib/web-runtime/agent-bridge";
 import { startWebModel } from "../lib/web-runtime/model-start";
 import { isWebMode } from "../lib/web-runtime/web-assets";
@@ -112,7 +116,10 @@ export function WebLoginPromptModal() {
 				...(existing ?? { apiKey: "" }),
 				provider: "webllm",
 				model: WEB_LLM_MODEL_ID,
-				ttsProvider: "browser",
+				ttsProvider: "pulip",
+				ttsVoice: isPulipVoiceSelector(existing?.ttsVoice)
+					? existing?.ttsVoice
+					: DEFAULT_PULIP_VOICE,
 				ttsEnabled: existing?.ttsEnabled ?? true,
 				llmRoles: {
 					...(existing?.llmRoles ?? {}),

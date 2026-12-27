@@ -87,6 +87,52 @@ import { isVoiceWarmingHold } from "./warming-hold";
 
 const TAG = "tts-pipeline";
 
+function scaleSpeechPlanDuration(
+	plan: SpeechPlan,
+	durationSeconds: number,
+): SpeechPlan {
+	if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+		return plan;
+	}
+	const targetUs = Math.max(100_000, Math.round(durationSeconds * 1_000_000));
+	const sourceUs = plan.audio?.duration_us ?? 0;
+	if (sourceUs <= 0 || Math.abs(targetUs - sourceUs) < 10_000) {
+		return plan;
+	}
+	const scale = targetUs / sourceUs;
+	const events = plan.events.map((event, index) => {
+		const isFirst = index === 0 && event.start_us === 0;
+		const isLast = index === plan.events.length - 1;
+		const scaledStart = isFirst ? 0 : Math.round(event.start_us * scale);
+		const scaledEnd = isLast
+			? targetUs
+			: Math.max(scaledStart + 1, Math.round(event.end_us * scale));
+		return {
+			...event,
+			start_us: scaledStart,
+			end_us: scaledEnd,
+		};
+	});
+	for (let i = 1; i < events.length; i += 1) {
+		const prev = events[i - 1]!;
+		const curr = events[i]!;
+		if (curr.start_us < prev.end_us) {
+			curr.start_us = prev.end_us;
+		}
+		if (curr.end_us <= curr.start_us) {
+			curr.end_us = Math.min(targetUs, curr.start_us + 1);
+		}
+	}
+	return {
+		...plan,
+		audio: {
+			...plan.audio,
+			duration_us: targetUs,
+		},
+		events,
+	};
+}
+
 /**
  * Longest a sentence's sound waits for its aligned plan to load before it
  * plays anyway (idle mouth, never a late or guessed start). Later
@@ -1815,7 +1861,50 @@ export function createSentenceTtsPipeline(
 				let started = false;
 				let finished = false;
 				let playedInitialPlan = false;
+				let playTimingReady = false;
+				let pendingDurationSec: number | null = null;
+				let gatewayRefined = false;
+				let gatewayRefinedPlan: SpeechPlan | null = null;
 				let lastDurationSec = 0;
+
+				const flushPendingPlanUpdate = () => {
+					if (
+						finished ||
+						epoch !== speechEpoch ||
+						!isCurrentBrowserTurn() ||
+						skipSpeechPlan
+					) {
+						return;
+					}
+					const nextDuration = pendingDurationSec;
+					pendingDurationSec = null;
+					const hasNewDuration =
+						nextDuration !== null && nextDuration > lastDurationSec;
+					if (hasNewDuration) {
+						lastDurationSec = nextDuration;
+					}
+					const rendererNow = deps.getRenderer() ?? cascadeAvatar;
+					if (gatewayRefined && gatewayRefinedPlan) {
+						const planToApply =
+							lastDurationSec > 0
+								? scaleSpeechPlanDuration(gatewayRefinedPlan, lastDurationSec)
+								: gatewayRefinedPlan;
+						if (isBrowserTimedPlan(planToApply)) {
+							rendererNow?.updateSpeechPlan?.(planToApply);
+						}
+						return;
+					}
+					if (!hasNewDuration || localWords.length === 0) return;
+					const updatedPlan = buildAudioTimedSpeechPlanFromWords({
+						text: clean,
+						locale: speechLocale,
+						words: localWords,
+						durationSeconds: lastDurationSec,
+					});
+					if (updatedPlan && isBrowserTimedPlan(updatedPlan)) {
+						rendererNow?.updateSpeechPlan?.(updatedPlan);
+					}
+				};
 
 				const clearSpeakingState = () => {
 					trackVrmAudio(clean, speechLocale, undefined);
@@ -1860,9 +1949,14 @@ export function createSentenceTtsPipeline(
 									: null;
 							if (initialPlan && isBrowserTimedPlan(initialPlan)) {
 								playedInitialPlan = true;
-								void activeRenderer.playSpeechTiming({
-									plan: initialPlan,
-									clock: playback.clock,
+								void Promise.resolve(
+									activeRenderer.playSpeechTiming({
+										plan: initialPlan,
+										clock: playback.clock,
+									}),
+								).then(() => {
+									playTimingReady = true;
+									flushPendingPlanUpdate();
 								});
 							}
 							if (browserSource()) {
@@ -1892,14 +1986,36 @@ export function createSentenceTtsPipeline(
 										) {
 											return;
 										}
+										gatewayRefined = true;
+										gatewayRefinedPlan = refinedPlan;
+										const targetDuration =
+											pendingDurationSec !== null &&
+											pendingDurationSec > lastDurationSec
+												? pendingDurationSec
+												: lastDurationSec;
+										const planToApply =
+											targetDuration > 0
+												? scaleSpeechPlanDuration(refinedPlan, targetDuration)
+												: refinedPlan;
 										const rendererNow = deps.getRenderer() ?? cascadeAvatar;
 										if (playedInitialPlan) {
-											rendererNow?.updateSpeechPlan?.(refinedPlan);
+											if (playTimingReady) {
+												if (targetDuration > lastDurationSec) {
+													lastDurationSec = targetDuration;
+													pendingDurationSec = null;
+												}
+												rendererNow?.updateSpeechPlan?.(planToApply);
+											}
 										} else if (rendererNow?.playSpeechTiming) {
 											playedInitialPlan = true;
-											void rendererNow.playSpeechTiming({
-												plan: refinedPlan,
-												clock: playback.clock,
+											void Promise.resolve(
+												rendererNow.playSpeechTiming({
+													plan: planToApply,
+													clock: playback.clock,
+												}),
+											).then(() => {
+												playTimingReady = true;
+												flushPendingPlanUpdate();
 											});
 										}
 									})
@@ -1924,7 +2040,30 @@ export function createSentenceTtsPipeline(
 							return;
 						}
 						if (!Number.isFinite(nextDuration) || nextDuration <= 0) return;
+						if (!playTimingReady) {
+							if (
+								pendingDurationSec === null ||
+								nextDuration > pendingDurationSec
+							) {
+								pendingDurationSec = nextDuration;
+							}
+							return;
+						}
+						if (nextDuration <= lastDurationSec) return;
 						lastDurationSec = nextDuration;
+						const rendererNow = deps.getRenderer() ?? cascadeAvatar;
+						if (gatewayRefined) {
+							if (gatewayRefinedPlan) {
+								const scaledPlan = scaleSpeechPlanDuration(
+									gatewayRefinedPlan,
+									nextDuration,
+								);
+								if (isBrowserTimedPlan(scaledPlan)) {
+									rendererNow?.updateSpeechPlan?.(scaledPlan);
+								}
+							}
+							return;
+						}
 						if (localWords.length === 0) return;
 						const updatedPlan = buildAudioTimedSpeechPlanFromWords({
 							text: clean,
@@ -1933,9 +2072,7 @@ export function createSentenceTtsPipeline(
 							durationSeconds: nextDuration,
 						});
 						if (updatedPlan && isBrowserTimedPlan(updatedPlan)) {
-							(deps.getRenderer() ?? cascadeAvatar)?.updateSpeechPlan?.(
-								updatedPlan,
-							);
+							rendererNow?.updateSpeechPlan?.(updatedPlan);
 						}
 					},
 				})

@@ -56,7 +56,7 @@ export interface ResolveEffectiveTtsProviderOptions {
 	/**
 	 * Explicit credit balance override (in normalized credits).
 	 * When omitted, consults `readCachedLabCredits(Infinity)`: if known `<= 0`,
-	 * falls back to `"browser"` so zero-credit web sessions still speak without HTTP 402 errors.
+	 * falls back to `"pulip"` so zero-credit web sessions still speak without HTTP 402 errors.
 	 */
 	knownCredits?: number | null;
 	/**
@@ -69,13 +69,15 @@ export interface ResolveEffectiveTtsProviderOptions {
  * Resolve the effective pipeline TTS provider across Desktop, Kiosk Demo, and Official Web SaaS modes.
  *
  * - Kiosk Demo (`isKioskDemo()`): honors `config.ttsProvider` or defaults to `"nextain"`.
- * - Official Web SaaS (`isWebMode() && !isKioskDemo()`):
- *   - Honors explicit `"browser"` selection.
- *   - Uses gateway cloud TTS (`"nextain"`, `/v1/audio/speech` + NVA mouth sync) whenever a valid
- *     authenticated `naiaKey` is present and cached credits are not known to be exhausted (`<= 0`),
- *     even if a synced workspace config carried a desktop-only provider (`"edge"`, `"naia-local-voice"`, `"vllm"`).
- *   - Falls back to `"browser"` (`speechSynthesis`) when logged out or out of credits.
- * - Desktop (`!isWebMode()`): honors `config.ttsProvider` or defaults to `"edge"`.
+ * - Official Web SaaS (`usesWebAgentCore() && !isKioskDemo()`):
+ *   - Honors explicit `"pulip"` (PulipTTS free browser ONNX) or `"browser"` (OS SpeechSynthesis) selection.
+ *   - Defaults to `"pulip"` when `config.ttsProvider` is unset or a desktop-only provider
+ *     (`"edge"`, `"naia-local-voice"`, `"vllm"`).
+ *   - Uses gateway cloud TTS (`"nextain"`, `/v1/audio/speech` + NVA mouth sync) only when
+ *     explicitly selected (`config.ttsProvider === "nextain"`), a valid authenticated `naiaKey`
+ *     is present, and cached credits are not known to be exhausted (`<= 0`); otherwise falls
+ *     back to `"pulip"`.
+ * - Desktop (`!usesWebAgentCore()`): honors `config.ttsProvider` or defaults to `"edge"`.
  */
 export function resolveEffectiveTtsProvider(
 	config: Pick<AppConfig, "ttsProvider">,

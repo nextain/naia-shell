@@ -385,8 +385,7 @@ describe("web-auth (item 5)", () => {
 		expect(replaceSlug).toHaveBeenCalledWith("/visual-agent/demo-user");
 		expect(loadConfig()).toMatchObject({
 			provider: "nextain",
-			ttsProvider: "nextain",
-			ttsVoice: "ko-KR-SunHi:DragonHDLatestNeural",
+			ttsProvider: "browser",
 			onboardingComplete: true,
 		});
 
@@ -408,6 +407,34 @@ describe("web-auth (item 5)", () => {
 			naiaUserId: "usr_portal_8",
 		});
 		expect(replaceApp).toHaveBeenCalledWith("/app");
+	});
+
+	it("keeps brand-new web logins on free PulipTTS (baram) instead of silently upgrading to paid nextain TTS", async () => {
+		localStorage.clear();
+		startWebLoginRedirect({
+			origin: "https://dev.naia.land",
+			pathname: "/app",
+			lang: "ko",
+			state: "fresh-pulip-login-state",
+			navigate: () => {},
+		});
+		const replaceFresh = vi.fn();
+		const res = await consumeWebAuthCallbackFromLocation(
+			{
+				pathname: "/app/auth/callback",
+				search: "",
+				hash: "#key=gw-fresh-pulip-user-123&user_id=usr_fresh_pulip&state=fresh-pulip-login-state",
+			},
+			replaceFresh,
+		);
+		expect(res.ok).toBe(true);
+		expect(loadConfig()).toMatchObject({
+			provider: "nextain",
+			ttsEnabled: true,
+			ttsProvider: "pulip",
+			ttsVoice: "baram",
+		});
+		expect(loadConfig()?.ttsProvider).not.toBe("nextain");
 	});
 
 	it("consumes key, state, and user_id from URL hash (#) on /auth/callback and cleans URL to '/'", async () => {

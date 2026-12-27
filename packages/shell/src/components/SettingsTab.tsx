@@ -363,6 +363,7 @@ import {
 	type PulipStatus,
 	getPulipStatus,
 	isPulipRuntimeSupported,
+	isPulipVoiceSelector,
 	shouldUsePulipForBrowserTts,
 	speakWithPulipTts,
 	subscribePulipStatus,
@@ -1005,16 +1006,6 @@ export function resolveSettingsTabTtsProvider(params: {
 		return "pulip";
 	}
 	return params.configured ?? params.fallback ?? "edge";
-}
-
-function isPulipVoiceSelector(voice: string | undefined): boolean {
-	const normalized = voice?.trim().toLowerCase() ?? "";
-	return (
-		normalized === "pulip" ||
-		normalized === "seori" ||
-		normalized === "baram" ||
-		Boolean(parseCustomBrowserVoiceId(voice))
-	);
 }
 
 type PersonaSaveOverrides = {
@@ -2151,14 +2142,14 @@ export function SettingsTab() {
 			ttsEnabled: shouldNormalizeBlockedLocal ? false : cfg.ttsEnabled,
 			ttsProvider: shouldNormalizeBlockedLocal
 				? usesWebAgentCore()
-					? "browser"
+					? "pulip"
 					: "edge"
 				: cfg.ttsProvider,
 			...restoreMigrationNotice,
 		};
 		saveConfig(fallbackConfig);
 		setTtsProvider(
-			fallbackConfig.ttsProvider ?? (usesWebAgentCore() ? "browser" : "edge"),
+			fallbackConfig.ttsProvider ?? (usesWebAgentCore() ? "pulip" : "edge"),
 		);
 		setTtsEnabled(fallbackConfig.ttsEnabled === true);
 		setVllmTtsHost(fallbackConfig.vllmTtsHost ?? DEFAULT_LOCAL_VOICE_HOST);
@@ -2292,7 +2283,7 @@ export function SettingsTab() {
 				// Restore the in-memory and persisted selection before reporting failure.
 				saveConfig(cfg);
 				setTtsProvider(
-					cfg.ttsProvider ?? (usesWebAgentCore() ? "browser" : "edge"),
+					cfg.ttsProvider ?? (usesWebAgentCore() ? "pulip" : "edge"),
 				);
 				setTtsEnabled(cfg.ttsEnabled === true);
 				setVllmTtsHost(cfg.vllmTtsHost ?? DEFAULT_LOCAL_VOICE_HOST);
@@ -6523,6 +6514,19 @@ export function SettingsTab() {
 		const current = loadConfig();
 		if (!current) return;
 		const rawNext = applyNaiaSlotDefaults(current, catalogModels.current);
+		const resolvedWebTtsProvider =
+			current.ttsProvider === "naia-local-bridge" ||
+			current.ttsProvider === "pulip" ||
+			current.ttsProvider === "browser" ||
+			current.ttsProvider === "nextain"
+				? current.ttsProvider
+				: ("pulip" as const);
+		const resolvedWebTtsVoice =
+			resolvedWebTtsProvider === "pulip"
+				? isPulipVoiceSelector(current.ttsVoice)
+					? current.ttsVoice
+					: DEFAULT_PULIP_VOICE
+				: rawNext.ttsVoice;
 		const next = isKioskDemo()
 			? {
 					...rawNext,
@@ -6532,10 +6536,10 @@ export function SettingsTab() {
 			: usesWebAgentCore()
 				? {
 						...rawNext,
-						ttsProvider:
-							current.ttsProvider === "naia-local-bridge"
-								? ("naia-local-bridge" as const)
-								: ("browser" as const),
+						ttsProvider: resolvedWebTtsProvider,
+						...(resolvedWebTtsProvider === "pulip"
+							? { ttsVoice: resolvedWebTtsVoice }
+							: {}),
 					}
 				: rawNext;
 		saveConfig(next);
@@ -6546,11 +6550,10 @@ export function SettingsTab() {
 			setTtsProvider("nextain");
 			setTtsVoice(KIOSK_DEMO_TTS_VOICE);
 		} else if (usesWebAgentCore()) {
-			setTtsProvider(
-				next.ttsProvider === "naia-local-bridge"
-					? "naia-local-bridge"
-					: "browser",
-			);
+			setTtsProvider(resolvedWebTtsProvider);
+			if (resolvedWebTtsProvider === "pulip" && resolvedWebTtsVoice) {
+				setTtsVoice(resolvedWebTtsVoice);
+			}
 		}
 		// 보조·기억 역할 편집기는 제거됨(에픽 #589) — main 슬롯만 스테이징에 반영한다.
 		if (next.memoryEmbeddingProvider)
