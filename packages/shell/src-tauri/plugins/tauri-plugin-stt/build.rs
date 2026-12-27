@@ -189,7 +189,16 @@ fn setup_vosk() {
 
     // Set rpath so the binary can find libvosk at runtime
     #[cfg(target_os = "linux")]
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/Naia");
+    {
+        println!("cargo:rerun-if-env-changed=NAIA_INSTALLER_INSTANCE");
+        let is_dev = std::env::var("NAIA_INSTALLER_INSTANCE").as_deref() == Ok("dev");
+        let rpath = if is_dev {
+            "$ORIGIN:$ORIGIN/../lib/Naia-dev:$ORIGIN/../lib/Naia"
+        } else {
+            "$ORIGIN:$ORIGIN/../lib/Naia:$ORIGIN/../lib/Naia-dev"
+        };
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
+    }
     #[cfg(target_os = "macos")]
     println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
 
