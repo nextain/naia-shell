@@ -263,6 +263,66 @@ export function getWebNvaThumbnailUrl(
 	return raw ? resolveWebPublicAssetUrl(raw, baseOverride) : null;
 }
 
+/**
+ * 기본 NVA 번들의 썸네일 후보 URL 목록 (우선순위순, 중복 제거, `BASE_URL` 반영).
+ * 내장 번들이 아니면 빈 배열을 돌려준다.
+ */
+export function getWebNvaThumbnailCandidates(
+	bundleName: string,
+	baseOverride?: string,
+): string[] {
+	const key = bundleName.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase() ?? "";
+	if (!WEB_NVA_ASSETS.includes(key)) return [];
+	const rawCandidates = [
+		`/nva/${key}/thumbnail.png`,
+		`/nva/${key}/speech/neutral-head.png`,
+		WEB_NVA_THUMBNAILS[key],
+		`/nva/${key}/assets/reference.png`,
+	].filter((item): item is string => Boolean(item));
+	const seen = new Set<string>();
+	const resolved: string[] = [];
+	for (const raw of rawCandidates) {
+		const url = resolveWebPublicAssetUrl(raw, baseOverride);
+		if (!seen.has(url)) {
+			seen.add(url);
+			resolved.push(url);
+		}
+	}
+	return resolved;
+}
+
+/**
+ * 번들 VRM(`/avatars/*.vrm` 또는 `WEB_VRM_ASSETS` 항목)의 정적 `.webp` 썸네일 URL.
+ * OPFS(`opfs://`)나 사용자 지정 로컬 경로는 null을 돌려주어 404 요청을 막는다.
+ */
+export function getBundledVrmThumbnailUrl(
+	pathOrFilename: string,
+	baseOverride?: string,
+): string | null {
+	const trimmed = pathOrFilename.trim();
+	if (!trimmed || trimmed.startsWith("opfs://") || trimmed.includes("..")) {
+		return null;
+	}
+	const matchedAsset = WEB_VRM_ASSETS.find(
+		(asset) => asset.url === trimmed || asset.filename === trimmed,
+	);
+	let filename: string | null = matchedAsset?.filename ?? null;
+	if (!filename) {
+		const normalized = trimmed.startsWith("avatars/") ? `/${trimmed}` : trimmed;
+		if (
+			normalized.startsWith("/avatars/") &&
+			!normalized.slice("/avatars/".length).includes("/") &&
+			/\.vrm$/i.test(normalized)
+		) {
+			filename = normalized.slice("/avatars/".length);
+		}
+	}
+	if (!filename) return null;
+	const stem = filename.replace(/\.vrm$/i, "");
+	if (!stem) return null;
+	return resolveWebPublicAssetUrl(`/avatars/${stem}.webp`, baseOverride);
+}
+
 /** Older web Naia VRM selections resolve to the clothed Naia video avatar. */
 export function isLegacyWebNaiaSelection(
 	config:

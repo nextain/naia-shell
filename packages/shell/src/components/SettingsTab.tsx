@@ -80,14 +80,28 @@ import {
 	usesWebAgentCore,
 } from "../lib/web-runtime/mas-web-core";
 import {
+	getBundledVrmThumbnailUrl,
 	getMediaFormatBadge,
+	getWebNvaThumbnailCandidates,
 	isRetiredWebBackground,
 	isWebMode,
+	resolveWebPublicAssetUrl,
 	WEB_BACKGROUND_ASSETS,
 	WEB_DEFAULT_BACKGROUND,
 	WEB_DEFAULT_VRM,
 	WEB_NVA_ASSETS,
 } from "../lib/web-runtime/web-assets";
+import {
+	extractAvatarThumbnailUrlFromFile,
+	extractVrmThumbnailFromBytes,
+	getCachedAvatarThumbnail,
+	primeAvatarThumbnail,
+	pruneAvatarThumbnails,
+	readWebNvaThumbnailUrl,
+	readWebVrmThumbnailUrl,
+	revokeAvatarThumbnail,
+} from "../lib/avatar-thumbnails";
+import { AvatarThumb } from "./AvatarThumb";
 import {
 	clearWebAgentLogs,
 	formatLogBytes,
@@ -438,6 +452,7 @@ import {
 	canDeleteWebSettingsAsset,
 	getWebBackgroundMediaType,
 	importWebSettingsAsset,
+	listWebVrmPaths,
 	removeWebSettingsAsset,
 	resolveWebBackgroundSelection,
 	resolveWebNvaSelection,
@@ -2592,10 +2607,24 @@ export function SettingsTab() {
 	// 웹판 설정 자산 가져오기: 파일 선택→검사→브라우저 저장→목록 갱신→선택 적용.
 	const bgFileInputRef = useRef<HTMLInputElement>(null);
 	const nvaFileInputRef = useRef<HTMLInputElement>(null);
+	const vrmFileInputRef = useRef<HTMLInputElement>(null);
 	const [webAssetBusy, setWebAssetBusy] = useState<
-		"background" | "nva-files" | null
+		"background" | "nva-files" | "vrm-files" | null
 	>(null);
 	const [webUploadedNvas, setWebUploadedNvas] = useState<string[]>([]);
+	const [webUploadedVrms, setWebUploadedVrms] = useState<string[]>([]);
+	const [vrmThumbsByPath, setVrmThumbsByPath] = useState<
+		Record<string, string | null>
+	>({});
+	const [nvaThumbsByKey, setNvaThumbsByKey] = useState<
+		Record<string, string | null>
+	>({});
+	const [avatarImportPreview, setAvatarImportPreview] = useState<{
+		kind: "vrm-files" | "nva-files";
+		label: string;
+		thumbUrl: string | null;
+		status: "loading" | "ready";
+	} | null>(null);
 
 	// A profile can have been saved before its automatic slot wiring was
 	// available (or while the app was being restarted). Reconcile it once after
@@ -3852,6 +3881,7 @@ export function SettingsTab() {
 	// serialized by adk-store, so the last successful write determines the UI.
 	const bgSelectRevision = useRef(0);
 	const nvaSelectRevision = useRef(0);
+	const vrmSelectRevision = useRef(0);
 	const temporaryBackground = isWebMode() && typeof window !== "undefined" &&
 		window.location.protocol === "http:" && window.isSecureContext === false;
 
@@ -4042,36 +4072,98 @@ export function SettingsTab() {
 	// 적용→다시 열기. 저장이 끝나기 전에는 적용 성공을 표시하지 않는다. 파일
 	// 대화상자를 취소하면(file == null) 기존 선택을 그대로 둔다.
 	async function handleWebImportAsset(
-		kind: "background" | "nva-files",
+		kind: "background" | "nva-files" | "vrm-files",
 		file: File | null,
 	) {
 		if (!file || webAssetBusy) return;
-		const revision = kind === "background"
-			? ++bgSelectRevision.current
-			: ++nvaSelectRevision.current;
+		const revision =
+			kind === "background"
+				? ++bgSelectRevision.current
+				: kind === "vrm-files"
+					? ++vrmSelectRevision.current
+					: ++nvaSelectRevision.current;
 		if (kind === "background") setPendingBgPath(null);
 		setError("");
 		setWebAssetBusy(kind);
+		let previewThumbUrl: string | null = null;
+		const importLabel =
+			file.name.replace(/\.(vrm|nva)$/i, "").trim() || file.name;
+		if (kind === "vrm-files" || kind === "nva-files") {
+			previewThumbUrl = await extractAvatarThumbnailUrlFromFile(kind, file);
+			setAvatarImportPreview({
+				kind,
+				label: importLabel,
+				thumbUrl: previewThumbUrl,
+				status: "loading",
+			});
+		}
 		try {
 			const storedPath = await importWebSettingsAsset(kind, file);
 			if (kind === "background") {
 				const paths = await listNaiaAssets("background");
 				setNaiaBgs(paths);
 				return await handleNaiaBgSelect(storedPath, revision);
+			} else if (kind === "vrm-files") {
+				if (previewThumbUrl) {
+					primeAvatarThumbnail(storedPath, previewThumbUrl);
+					setVrmThumbsByPath((prev) => ({
+						...prev,
+						[storedPath]: previewThumbUrl,
+					}));
+				}
+				const [paths, uploaded] = await Promise.all([
+					listNaiaAssets("vrm-files"),
+					listWebVrmPaths(),
+				]);
+				setNaiaVrms(paths.filter((p) => p.toLowerCase().endsWith(".vrm")));
+				setWebUploadedVrms(uploaded);
+				if (revision === vrmSelectRevision.current) {
+					handleVrmSelect(storedPath);
+				}
+				setAvatarImportPreview({
+					kind: "vrm-files",
+					label: importLabel,
+					thumbUrl: previewThumbUrl,
+					status: "ready",
+				});
 			} else {
 				const [paths, uploaded] = await Promise.all([
 					listNaiaAssets("nva-files"),
 					listWebUploadedNvaModels(),
 				]);
-				setNaiaNvas(paths);
-				setWebUploadedNvas(uploaded);
 				const entry =
 					resolveWebNvaSelection(storedPath, paths) ??
 					storedPath.split(/[/\\]/).filter(Boolean).pop() ??
 					storedPath;
+				if (previewThumbUrl) {
+					primeAvatarThumbnail(storedPath, previewThumbUrl);
+					primeAvatarThumbnail(entry, previewThumbUrl);
+					setNvaThumbsByKey((prev) => ({
+						...prev,
+						[entry]: previewThumbUrl,
+					}));
+				}
+				setNaiaNvas(paths);
+				setWebUploadedNvas(uploaded);
 				await persistVideoAvatarSelection(entry, revision);
+				setAvatarImportPreview({
+					kind: "nva-files",
+					label: importLabel,
+					thumbUrl: previewThumbUrl,
+					status: "ready",
+				});
 			}
 		} catch (error) {
+			if (kind === "vrm-files" || kind === "nva-files") {
+				setAvatarImportPreview(null);
+				if (previewThumbUrl?.startsWith("blob:")) {
+					try {
+						URL.revokeObjectURL(previewThumbUrl);
+					} catch {
+						// Ignore
+					}
+				}
+			}
 			const code =
 				error instanceof WebSettingsAssetImportError ? error.code : "write_failed";
 			Logger.warn("SettingsTab", "[web-import-asset] failed", {
@@ -4094,24 +4186,29 @@ export function SettingsTab() {
 
 	// 웹판 사용자 자산 삭제. 번들은 목록에 남아 있으므로 지우지 않는다.
 	async function handleWebDeleteAsset(
-		kind: "background" | "nva-files",
+		kind: "background" | "nva-files" | "vrm-files",
 		storedIdentifier: string,
 	) {
 		if (!storedIdentifier) return;
 		if (!globalThis.confirm(t("settings.deleteAssetConfirm"))) return;
-		// 번들은 지우지 않는다: 배경은 사용자 식별자만, NVA는 업로드 목록에만
+		// 번들은 지우지 않는다: 배경·VRM은 사용자 식별자만, NVA는 업로드 목록에만
 		// 있는 항목만 대상으로 한다.
-		if (!canDeleteWebSettingsAsset(kind, storedIdentifier, webUploadedNvas)) {
+		const uploadedList =
+			kind === "vrm-files" ? webUploadedVrms : webUploadedNvas;
+		if (!canDeleteWebSettingsAsset(kind, storedIdentifier, uploadedList)) {
 			setError(t("settings.webAssetFailed"));
 			return;
 		}
-		const revision = kind === "background"
-			? ++bgSelectRevision.current
-			: ++nvaSelectRevision.current;
+		const revision =
+			kind === "background"
+				? ++bgSelectRevision.current
+				: kind === "vrm-files"
+					? ++vrmSelectRevision.current
+					: ++nvaSelectRevision.current;
 		if (kind === "background") setPendingBgPath(null);
 		try {
 			const target =
-				kind === "background"
+				kind === "background" || kind === "vrm-files"
 					? storedIdentifier
 					: `${WEB_ADK_PATH}/naia-settings/nva-files/${
 							resolveWebNvaSelection(storedIdentifier, naiaNvas) ??
@@ -4123,7 +4220,43 @@ export function SettingsTab() {
 				const paths = await listNaiaAssets("background");
 				setNaiaBgs(paths);
 				if (activeBgPath === storedIdentifier) await handleClearNaiaBg(revision);
+			} else if (kind === "vrm-files") {
+				revokeAvatarThumbnail(storedIdentifier);
+				setVrmThumbsByPath((prev) => {
+					const next = { ...prev };
+					delete next[storedIdentifier];
+					return next;
+				});
+				setAvatarImportPreview((prev) =>
+					prev?.kind === "vrm-files" ? null : prev,
+				);
+				const [paths, uploaded] = await Promise.all([
+					listNaiaAssets("vrm-files"),
+					listWebVrmPaths(),
+				]);
+				const vrms = paths.filter((p) => p.toLowerCase().endsWith(".vrm"));
+				setNaiaVrms(vrms);
+				setWebUploadedVrms(uploaded);
+				if (revision === vrmSelectRevision.current && vrmModel === storedIdentifier) {
+					handleVrmSelect(vrms[0] ?? WEB_DEFAULT_VRM);
+				}
 			} else {
+				const leaf =
+					resolveWebNvaSelection(storedIdentifier, naiaNvas) ??
+					storedIdentifier.split(/[/\\]/).filter(Boolean).pop() ??
+					storedIdentifier;
+				revokeAvatarThumbnail(target);
+				revokeAvatarThumbnail(leaf);
+				revokeAvatarThumbnail(storedIdentifier);
+				setNvaThumbsByKey((prev) => {
+					const next = { ...prev };
+					delete next[leaf];
+					delete next[storedIdentifier];
+					return next;
+				});
+				setAvatarImportPreview((prev) =>
+					prev?.kind === "nva-files" ? null : prev,
+				);
 				const [paths, uploaded] = await Promise.all([
 					listNaiaAssets("nva-files"),
 					listWebUploadedNvaModels(),
@@ -5048,10 +5181,23 @@ export function SettingsTab() {
 	// Load VRM list from naia-settings (and refresh on asset/FS switches)
 	useEffect(() => {
 		const refreshVrfs = () => {
-			listNaiaAssets("vrm-files").then((paths) => {
-				const vrms = paths.filter((p) => p.toLowerCase().endsWith(".vrm"));
-				setNaiaVrms(vrms);
-			});
+			void listNaiaAssets("vrm-files")
+				.then((paths) => {
+					const vrms = paths.filter((p) => p.toLowerCase().endsWith(".vrm"));
+					setNaiaVrms(vrms);
+				})
+				.catch((listError: unknown) => {
+					Logger.warn("SettingsTab", "[vrm] list failed", {
+						error: String(listError),
+					});
+				});
+			if (isWebMode()) {
+				void listWebVrmPaths()
+					.then((uploaded) => {
+						setWebUploadedVrms(uploaded);
+					})
+					.catch(() => {});
+			}
 		};
 		refreshVrfs();
 		const unsubscribeFs = subscribeLocalBridgeWebFs(refreshVrfs);
@@ -5062,6 +5208,94 @@ export function SettingsTab() {
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
+
+	// Hydrate embedded GLB thumbnails for uploaded OPFS VRMs and desktop custom VRMs.
+	useEffect(() => {
+		let cancelled = false;
+		const webTargets = isWebMode()
+			? Array.from(
+					new Set([
+						...webUploadedVrms,
+						...naiaVrms.filter((p) => !getBundledVrmThumbnailUrl(p)),
+					]),
+				)
+			: [];
+		const desktopTargets = !isWebMode()
+			? Array.from(
+					new Set(
+						[...naiaVrms, ...customVrms].filter(
+							(p) => !getBundledVrmThumbnailUrl(p),
+						),
+					),
+				)
+			: [];
+
+		if (webTargets.length === 0 && desktopTargets.length === 0) return;
+
+		void (async () => {
+			const updates: Record<string, string | null> = {};
+			for (const path of webTargets) {
+				if (cancelled) return;
+				const url = await readWebVrmThumbnailUrl(path);
+				if (cancelled) return;
+				updates[path] = url;
+			}
+			const adkPath = !isWebMode() ? getAdkPath() : "";
+			for (const path of desktopTargets) {
+				if (cancelled) return;
+				const cached = getCachedAvatarThumbnail(path);
+				if (cached !== undefined) {
+					updates[path] = cached;
+					continue;
+				}
+				if (!adkPath) continue;
+				try {
+					const base64 = await invoke<string>("read_local_binary", {
+						path,
+						allowedBase: adkPath,
+					});
+					if (cancelled) return;
+					// Cap desktop VRM read at 80 MiB decoded (~107M base64 chars)
+					if (!base64 || base64.length > 112 * 1024 * 1024) {
+						primeAvatarThumbnail(path, null);
+						updates[path] = null;
+						continue;
+					}
+					const raw = atob(base64);
+					if (raw.length > 80 * 1024 * 1024) {
+						primeAvatarThumbnail(path, null);
+						updates[path] = null;
+						continue;
+					}
+					const bytes = new Uint8Array(raw.length);
+					for (let i = 0; i < raw.length; i++) {
+						bytes[i] = raw.charCodeAt(i);
+					}
+					const extracted = extractVrmThumbnailFromBytes(bytes);
+					let url: string | null = null;
+					if (extracted && typeof URL.createObjectURL === "function") {
+						const copy = new Uint8Array(extracted.bytes.byteLength);
+						copy.set(extracted.bytes);
+						url = URL.createObjectURL(
+							new Blob([copy], { type: extracted.mimeType }),
+						);
+					}
+					primeAvatarThumbnail(path, url);
+					updates[path] = url;
+				} catch {
+					primeAvatarThumbnail(path, null);
+					updates[path] = null;
+				}
+			}
+			if (!cancelled && Object.keys(updates).length > 0) {
+				setVrmThumbsByPath((prev) => ({ ...prev, ...updates }));
+			}
+		})();
+
+		return () => {
+			cancelled = true;
+		};
+	}, [naiaVrms, customVrms, webUploadedVrms]);
 
 	// Load background list from naia-settings (and refresh when web OPFS assets change)
 	useEffect(() => {
@@ -5153,30 +5387,50 @@ export function SettingsTab() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
-	// Hydrate cached manifest display names for OPFS-uploaded `.nva` archives in web mode.
+	// Hydrate cached manifest display names and extracted thumbnails for OPFS-uploaded `.nva` archives in web mode.
 	useEffect(() => {
 		if (!isWebMode() || webUploadedNvas.length === 0) return;
 		let cancelled = false;
 		void (async () => {
 			const updates: Record<string, NvaManifestDisplayMeta | null> = {};
+			const thumbUpdates: Record<string, string | null> = {};
 			const currentMeta = nvaManifestMetaRef.current;
 			for (const name of webUploadedNvas) {
 				if (cancelled) return;
-				if (Object.prototype.hasOwnProperty.call(currentMeta, name)) {
-					continue;
+				if (!Object.prototype.hasOwnProperty.call(currentMeta, name)) {
+					const meta = await readWebUploadedNvaManifestMeta(name);
+					if (cancelled) return;
+					updates[name] = meta;
 				}
-				const meta = await readWebUploadedNvaManifestMeta(name);
+				const thumbUrl = await readWebNvaThumbnailUrl(name);
 				if (cancelled) return;
-				updates[name] = meta;
+				thumbUpdates[name] = thumbUrl;
 			}
 			if (!cancelled && Object.keys(updates).length > 0) {
 				setNvaManifestMetaByName((prev) => ({ ...prev, ...updates }));
+			}
+			if (!cancelled && Object.keys(thumbUpdates).length > 0) {
+				setNvaThumbsByKey((prev) => ({ ...prev, ...thumbUpdates }));
 			}
 		})();
 		return () => {
 			cancelled = true;
 		};
 	}, [webUploadedNvas, nvaMetaEpoch]);
+
+	// Prune stale avatar thumbnail object URLs when uploaded lists shrink.
+	useEffect(() => {
+		if (webAssetBusy !== null) return;
+		const activeKeys: string[] = [
+			...webUploadedVrms,
+			...webUploadedNvas,
+			...webUploadedNvas.map(
+				(name) => `${WEB_ADK_PATH}/naia-settings/nva-files/${name}`,
+			),
+			...(!isWebMode() ? [...naiaVrms, ...customVrms] : []),
+		];
+		pruneAvatarThumbnails(activeKeys);
+	}, [webUploadedVrms, webUploadedNvas, naiaVrms, customVrms, webAssetBusy]);
 
 	function debouncedLabSync() {
 		if (labSyncTimerRef.current) clearTimeout(labSyncTimerRef.current);
@@ -7745,7 +7999,12 @@ export function SettingsTab() {
 								{naiaVrms.map((path) => {
 									const filename = path.split(/[/\\]/).pop() ?? path;
 									const label = filename.replace(/\.vrm$/i, "");
-									const thumb = `/avatars/${filename.replace(/\.vrm$/i, ".webp")}`;
+									const bundledThumb = getBundledVrmThumbnailUrl(path);
+									const extractedThumb = vrmThumbsByPath[path] ?? null;
+									const thumbCandidates = [
+										extractedThumb,
+										bundledThumb,
+									].filter((u): u is string => Boolean(u));
 									return (
 										<button data-track-id="web.settings-tab.select-avatar"
 											key={path}
@@ -7754,16 +8013,12 @@ export function SettingsTab() {
 											data-usage-event="settings-tab.handle-vrm-select-25.click"
 											onClick={() => handleVrmSelect(path)}
 										>
-											<img
-												src={thumb}
-												className="vrm-list-item__thumb"
-												alt={label}
-												onError={(e) => {
-													(e.currentTarget as HTMLImageElement).style.display =
-														"none";
-												}}
+											<AvatarThumb
+												candidates={thumbCandidates}
+												alt=""
+												imgTestId="settings-vrm-thumb"
 											/>
-											{label}
+											<span>{label}</span>
 										</button>
 									);
 								})}
@@ -7772,6 +8027,8 @@ export function SettingsTab() {
 										/\.vrm$/i,
 										"",
 									);
+									const extractedThumb = vrmThumbsByPath[path] ?? null;
+									const thumbCandidates = extractedThumb ? [extractedThumb] : [];
 									return (
 										<button data-track-id="web.settings-tab.select-custom-avatar"
 											key={path}
@@ -7780,13 +8037,44 @@ export function SettingsTab() {
 											data-usage-event="settings-tab.handle-vrm-select-26.click"
 											onClick={() => handleVrmSelect(path)}
 										>
-											{label}
+											<AvatarThumb
+												candidates={thumbCandidates}
+												alt=""
+												imgTestId="settings-vrm-thumb"
+											/>
+											<span>{label}</span>
 										</button>
 									);
 								})}
 							</div>
-							{/* #12/#13: File add/delete (WO-03: web mode uses the bundled catalog). */}
-							{import.meta.env.MODE !== "web" && (
+							{avatarImportPreview?.kind === "vrm-files" && (
+								<div
+									className="settings-avatar-import-preview"
+									data-testid="settings-avatar-import-preview"
+									role="status"
+								>
+									<AvatarThumb
+										candidates={
+											avatarImportPreview.thumbUrl
+												? [avatarImportPreview.thumbUrl]
+												: []
+										}
+										alt={avatarImportPreview.label}
+										imgTestId="settings-avatar-import-preview-img"
+									/>
+									<span className="settings-avatar-import-preview__label">
+										{avatarImportPreview.label}
+									</span>
+									{avatarImportPreview.status === "loading" && (
+										<span className="settings-applying-badge">
+											<span className="discover-spinner" aria-hidden="true" />
+											{t("studioNvaApply.applying")}
+										</span>
+									)}
+								</div>
+							)}
+							{/* #12/#13: File add/delete — desktop uses native dialog + IPC, web uses file picker + OPFS. */}
+							{!isWebMode() ? (
 								<div style={{ display: "flex", gap: 8, marginTop: 8 }}>
 									<button data-track-id="web.settings-tab.import-model"
 										type="button"
@@ -7812,6 +8100,57 @@ export function SettingsTab() {
 											) : null;
 										})()}
 								</div>
+							) : (
+								!isKioskDemo() && (
+									<div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+										<input
+											ref={vrmFileInputRef}
+											type="file"
+											accept=".vrm"
+											hidden
+											data-testid="settings-vrm-web-file-input"
+											onChange={(event) => {
+												const input = event.currentTarget;
+												const picked = input.files?.[0] ?? null;
+												input.value = "";
+												void handleWebImportAsset("vrm-files", picked);
+											}}
+										/>
+										<button
+											type="button"
+											className="voice-preview-btn"
+											data-testid="settings-vrm-web-upload"
+											data-track-id="settings.avatar.choose_vrm"
+											style={{ minHeight: 44 }}
+											disabled={webAssetBusy !== null}
+											onClick={() => vrmFileInputRef.current?.click()}
+										>
+											{t("settings.assetImport")}
+										</button>
+										{canDeleteWebSettingsAsset(
+											"vrm-files",
+											vrmModel,
+											webUploadedVrms,
+										) && (
+											<button
+												type="button"
+												className="voice-preview-btn"
+												data-testid="settings-vrm-web-delete"
+												data-track-id="settings.avatar.delete_vrm"
+												style={{
+													minHeight: 44,
+													color: "var(--error-color, #f44)",
+												}}
+												disabled={webAssetBusy !== null}
+												onClick={() =>
+													void handleWebDeleteAsset("vrm-files", vrmModel)
+												}
+											>
+												{t("settings.assetDelete")}
+											</button>
+										)}
+									</div>
+								)
 							)}
 
 						</div>
@@ -7836,16 +8175,18 @@ export function SettingsTab() {
 							<div className="vrm-list" data-testid="settings-nva-list">
 								{(() => {
 									const cfgForNva = loadConfig() ?? existing;
+									const characterThemes = readCharacterThemes(
+										cfgForNva?.uiPreferences?.b2cNvaThemes,
+									);
+									const characterCards = readCharacterLibrary(
+										cfgForNva?.uiPreferences?.b2cCardLibrary,
+									);
 									const nvaEntries = resolveNvaDisplayEntries(naiaNvas, {
 										selectedNvaModel: nvaModel,
 										locale,
 										manifests: nvaManifestMetaByName,
-										characterThemes: readCharacterThemes(
-											cfgForNva?.uiPreferences?.b2cNvaThemes,
-										),
-										characterCards: readCharacterLibrary(
-											cfgForNva?.uiPreferences?.b2cCardLibrary,
-										),
+										characterThemes,
+										characterCards,
 									});
 									if (nvaEntries.length === 0) {
 										return (
@@ -7854,27 +8195,120 @@ export function SettingsTab() {
 											</span>
 										);
 									}
-									return nvaEntries.map((entry) => (
-										<button
-											data-track-id="web.settings-tab.reset-model"
-											data-nva-id={entry.value}
-											key={entry.baseKey}
-											type="button"
-											title={entry.tooltip}
-											disabled={pendingNvaApply}
-											aria-busy={pendingNvaApply || undefined}
-											className={`vrm-list-item${entry.isSelected ? " vrm-list-item--active" : ""}`}
-											data-usage-event="settings-tab.button-29.click"
-											onClick={() => {
-												void persistVideoAvatarSelection(entry.value);
-												// #auto-apply: 즉시 반영. bare 이름 저장(절대경로 금지 — 뷰어가 경로 결합).
-											}}
-										>
-											{entry.label}
-										</button>
-									));
+									return nvaEntries.map((entry) => {
+										const bundledCandidates = getWebNvaThumbnailCandidates(
+											entry.value,
+										);
+										const leaf =
+											entry.value.split(/[/\\]/).filter(Boolean).pop() ??
+											entry.value;
+										const extractedThumb =
+											nvaThumbsByKey[entry.value] ??
+											nvaThumbsByKey[leaf] ??
+											null;
+										const matchedTheme = characterThemes.find(
+											(theme) =>
+												theme.nvaModel === entry.value ||
+												theme.nvaModel === entry.baseKey ||
+												theme.nvaModel === leaf,
+										);
+										const matchedCard = characterCards.find(
+											(card) =>
+												card.nvaModel === entry.value ||
+												card.nvaModel === entry.baseKey ||
+												card.nvaModel === leaf ||
+												(matchedTheme && card.themeId === matchedTheme.id),
+										);
+										const cardRawData =
+											matchedCard?.rawJson &&
+											typeof matchedCard.rawJson.data === "object" &&
+											matchedCard.rawJson.data !== null
+												? (matchedCard.rawJson.data as Record<string, unknown>)
+												: null;
+										const cardExt =
+											cardRawData?.extensions &&
+											typeof cardRawData.extensions === "object" &&
+											cardRawData.extensions !== null
+												? (cardRawData.extensions as Record<string, unknown>)
+												: null;
+										const themeRecord = matchedTheme as
+											| (Record<string, unknown> & { nvaModel: string })
+											| undefined;
+										const cardRecord = matchedCard as
+											| (Record<string, unknown> & { id: string })
+											| undefined;
+										const rawFallbackUrl =
+											(typeof themeRecord?.thumbnailUrl === "string"
+												? themeRecord.thumbnailUrl
+												: "") ||
+											(typeof cardRecord?.avatarUrl === "string"
+												? cardRecord.avatarUrl
+												: "") ||
+											(typeof cardExt?.avatarImageUrl === "string"
+												? cardExt.avatarImageUrl
+												: "");
+										const fallbackUrl = rawFallbackUrl
+											? resolveWebPublicAssetUrl(rawFallbackUrl)
+											: null;
+										const thumbCandidates =
+											bundledCandidates.length > 0
+												? bundledCandidates
+												: [extractedThumb, fallbackUrl].filter(
+														(u): u is string => Boolean(u),
+													);
+										return (
+											<button
+												data-track-id="web.settings-tab.reset-model"
+												data-nva-id={entry.value}
+												key={entry.baseKey}
+												type="button"
+												title={entry.tooltip}
+												disabled={pendingNvaApply}
+												aria-busy={pendingNvaApply || undefined}
+												className={`vrm-list-item${entry.isSelected ? " vrm-list-item--active" : ""}`}
+												data-usage-event="settings-tab.button-29.click"
+												onClick={() => {
+													void persistVideoAvatarSelection(entry.value);
+													// #auto-apply: 즉시 반영. bare 이름 저장(절대경로 금지 — 뷰어가 경로 결합).
+												}}
+											>
+												<AvatarThumb
+													candidates={thumbCandidates}
+													alt=""
+													imgTestId="settings-nva-thumb"
+												/>
+												<span>{entry.label}</span>
+											</button>
+										);
+									});
 								})()}
 							</div>
+							{avatarImportPreview?.kind === "nva-files" && (
+								<div
+									className="settings-avatar-import-preview"
+									data-testid="settings-avatar-import-preview"
+									role="status"
+								>
+									<AvatarThumb
+										candidates={
+											avatarImportPreview.thumbUrl
+												? [avatarImportPreview.thumbUrl]
+												: []
+										}
+										alt={avatarImportPreview.label}
+										imgTestId="settings-avatar-import-preview-img"
+									/>
+									<span className="settings-avatar-import-preview__label">
+										{avatarImportPreview.label}
+									</span>
+									{avatarImportPreview.status === "loading" && (
+										<span className="settings-applying-badge">
+											<span className="discover-spinner" aria-hidden="true" />
+											{t("studioNvaApply.applying")}
+										</span>
+									)}
+								</div>
+							)}
 							{/* WO-03: 데스크톱은 네이티브 대화상자+IPC, 웹은 파일 선택+브라우저 저장. */}
 							{!isWebMode() ? (
 								<div style={{ display: "flex", gap: 8, marginTop: 8 }}>

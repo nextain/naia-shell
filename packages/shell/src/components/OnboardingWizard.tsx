@@ -93,11 +93,19 @@ import { beginUsageLogin, finishUsageLogin, usage } from "../lib/usage-runtime";
 import {
 	WEB_BACKGROUND_ASSETS,
 	WEB_DEFAULT_BACKGROUND,
+	getBundledVrmThumbnailUrl,
 	getMediaFormatBadge,
+	getWebNvaThumbnailCandidates,
 	getWebNvaThumbnailUrl,
 	isWebMode,
-	resolveWebPublicAssetUrl,
 } from "../lib/web-runtime/web-assets";
+import {
+	extractAvatarThumbnailUrlFromFile,
+	primeAvatarThumbnail,
+	readWebNvaThumbnailUrl,
+	readWebVrmThumbnailUrl,
+} from "../lib/avatar-thumbnails";
+import { AvatarThumb } from "./AvatarThumb";
 import { getWebAuthenticatedUserId, startWebLoginRedirect } from "../lib/web-runtime/web-auth";
 import { clearWebResetPendingOnboarding } from "../lib/web-runtime/web-reset";
 import {
@@ -270,15 +278,36 @@ function BackgroundThumbnail({
 
 function NvaThumbnail({ path, label }: { path: string; label: string }) {
 	const [preview, setPreview] = useState<BgOption | null>(null);
+	const [uploadedThumbUrl, setUploadedThumbUrl] = useState<string | null>(null);
 	const bundleName = path.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase();
 	const isLiveActionNaia =
 		bundleName === "naia" || label.trim().toLowerCase() === "naia";
-	const webThumbUrl = isWebMode()
-		? getWebNvaThumbnailUrl(bundleName ?? "")
-		: null;
+	const webCandidates = isWebMode()
+		? Array.from(
+				new Set([
+					...(getWebNvaThumbnailUrl(bundleName ?? "")
+						? [getWebNvaThumbnailUrl(bundleName ?? "")!]
+						: []),
+					...getWebNvaThumbnailCandidates(bundleName ?? ""),
+				]),
+			)
+		: [];
 
 	useEffect(() => {
-		if (webThumbUrl) return;
+		if (!isWebMode() || webCandidates.length > 0) return;
+		let disposed = false;
+		void readWebNvaThumbnailUrl(path)
+			.then((url) => {
+				if (!disposed) setUploadedThumbUrl(url);
+			})
+			.catch(() => {});
+		return () => {
+			disposed = true;
+		};
+	}, [path, webCandidates.length]);
+
+	useEffect(() => {
+		if (isWebMode()) return;
 		let disposed = false;
 		const adkPath = getAdkPath();
 		if (!adkPath) return;
@@ -347,12 +376,18 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 		return () => {
 			disposed = true;
 		};
-	}, [label, path, webThumbUrl]);
+	}, [label, path]);
 
-	if (webThumbUrl) {
+	if (isWebMode()) {
+		const candidates =
+			webCandidates.length > 0
+				? webCandidates
+				: uploadedThumbUrl
+					? [uploadedThumbUrl]
+					: [];
 		return (
-			<img
-				src={webThumbUrl}
+			<AvatarThumb
+				candidates={candidates}
 				alt={label}
 				className="onboarding-step__avatar-img"
 			/>
@@ -1111,6 +1146,32 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		publishAvatarChoice("naia-video-avatar", path.split(/[/\\]/).pop() ?? path);
 	}
 
+	const [vrmThumbsByPath, setVrmThumbsByPath] = useState<
+		Record<string, string | null>
+	>({});
+
+	useEffect(() => {
+		if (!isWebMode() || naiaVrms.length === 0) return;
+		const customTargets = naiaVrms.filter((p) => !getBundledVrmThumbnailUrl(p));
+		if (customTargets.length === 0) return;
+		let disposed = false;
+		void (async () => {
+			const updates: Record<string, string | null> = {};
+			for (const path of customTargets) {
+				if (disposed) return;
+				const url = await readWebVrmThumbnailUrl(path);
+				if (disposed) return;
+				updates[path] = url;
+			}
+			if (!disposed && Object.keys(updates).length > 0) {
+				setVrmThumbsByPath((prev) => ({ ...prev, ...updates }));
+			}
+		})();
+		return () => {
+			disposed = true;
+		};
+	}, [naiaVrms]);
+
 	async function handleWebAvatarUpload(file: File | undefined) {
 		if (!file || avatarUploading) return;
 		const lower = file.name.toLowerCase();
@@ -1125,9 +1186,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		}
 		setAvatarUploadError("");
 		setAvatarUploading(true);
+		let previewThumbUrl: string | null = null;
 		try {
+			previewThumbUrl = await extractAvatarThumbnailUrlFromFile(kind, file);
 			const storedPath = await importWebSettingsAsset(kind, file);
 			if (kind === "vrm-files") {
+				if (previewThumbUrl) {
+					primeAvatarThumbnail(storedPath, previewThumbUrl);
+					setVrmThumbsByPath((prev) => ({
+						...prev,
+						[storedPath]: previewThumbUrl,
+					}));
+				}
 				setNaiaVrms((prev) =>
 					prev.includes(storedPath) ? prev : [...prev, storedPath],
 				);
@@ -1135,10 +1205,21 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			} else {
 				const entry =
 					storedPath.split(/[/\\]/).filter(Boolean).pop() ?? storedPath;
+				if (previewThumbUrl) {
+					primeAvatarThumbnail(storedPath, previewThumbUrl);
+					primeAvatarThumbnail(entry, previewThumbUrl);
+				}
 				setNaiaNvas((prev) => (prev.includes(entry) ? prev : [...prev, entry]));
 				handleNvaSelect(entry);
 			}
 		} catch {
+			if (previewThumbUrl?.startsWith("blob:")) {
+				try {
+					URL.revokeObjectURL(previewThumbUrl);
+				} catch {
+					// Ignore
+				}
+			}
 			setAvatarUploadError(t("onboard.character.uploadFailed"));
 		} finally {
 			setAvatarUploading(false);
@@ -1750,9 +1831,12 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 									{naiaVrms.map((path) => {
 										const filename = path.split(/[/\\]/).pop() ?? path;
 										const label = filename.replace(/\.vrm$/i, "");
-										const thumb = resolveWebPublicAssetUrl(
-											`/avatars/${filename.replace(/\.vrm$/i, ".webp")}`,
-										);
+										const bundledThumb = getBundledVrmThumbnailUrl(path);
+										const extractedThumb = vrmThumbsByPath[path] ?? null;
+										const thumbCandidates = [
+											extractedThumb,
+											bundledThumb,
+										].filter((u): u is string => Boolean(u));
 										const isLoading = loadingAvatarId === path;
 										return (
 											<button
@@ -1767,15 +1851,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 												data-usage-event="onboarding-wizard.handle-vrm-select-5.click"
 												onClick={() => handleVrmSelect(path)}
 											>
-												<img
-													src={thumb}
-													className="onboarding-step__avatar-img"
+												<AvatarThumb
+													candidates={thumbCandidates}
 													alt={label}
-													onError={(e) => {
-														(
-															e.currentTarget as HTMLImageElement
-														).style.display = "none";
-													}}
+													className="onboarding-step__avatar-img"
 												/>
 												<span className="onboarding-step__avatar-badge">
 													VRM

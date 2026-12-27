@@ -9,6 +9,7 @@
  * 재사용하므로, 설정에서 고르거나 탐색기에서 넣어도 열린 목록이 함께 바뀐다.
  */
 
+import { isValidVrmGlbHeader } from "../avatar-thumbnails";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
@@ -188,13 +189,19 @@ export function resolveWebNvaSelection(
 export function canDeleteWebSettingsAsset(
 	kind: WebSettingsAssetKind,
 	storedIdentifier: string,
-	uploadedNvas: readonly string[],
+	uploadedAssets: readonly string[],
 ): boolean {
 	if (!storedIdentifier) return false;
 	if (kind === "background") {
 		return storedIdentifier.startsWith(`${WEB_ADK_PATH}/`);
 	}
-	return resolveWebNvaSelection(storedIdentifier, uploadedNvas) !== null;
+	if (kind === "vrm-files") {
+		return (
+			storedIdentifier.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
+			uploadedAssets.includes(storedIdentifier)
+		);
+	}
+	return resolveWebNvaSelection(storedIdentifier, uploadedAssets) !== null;
 }
 
 function backgroundRelDir(): string {
@@ -492,6 +499,25 @@ export async function importWebSettingsAsset(
 				`VRM file exceeds ${WEB_SETTINGS_BACKGROUND_MAX_BYTES} bytes`,
 			);
 		}
+		let header: Uint8Array;
+		try {
+			const buf =
+				typeof file.slice === "function"
+					? await file.slice(0, 20).arrayBuffer()
+					: await file.arrayBuffer();
+			header = new Uint8Array(buf);
+		} catch {
+			throw new WebSettingsAssetImportError(
+				"unsupported",
+				"Invalid VRM GLB header",
+			);
+		}
+		if (!isValidVrmGlbHeader(header)) {
+			throw new WebSettingsAssetImportError(
+				"unsupported",
+				"Invalid VRM GLB header",
+			);
+		}
 	} else {
 		if (file.size > WEB_SETTINGS_BACKGROUND_MAX_BYTES) {
 			throw new WebSettingsAssetImportError(
@@ -609,7 +635,9 @@ export async function removeWebSettingsAsset(path: string): Promise<void> {
 		? WEB_SETTINGS_BACKGROUND_DIR
 		: path.startsWith(`${WEB_NVA_FILES_DIR}/`)
 			? WEB_NVA_FILES_DIR
-			: null;
+			: path.startsWith(`${WEB_SETTINGS_VRM_DIR}/`)
+				? WEB_SETTINGS_VRM_DIR
+				: null;
 	if (!directory) {
 		throw new WebSettingsAssetImportError("unsupported", `Not a user asset: ${path}`);
 	}
@@ -624,7 +652,11 @@ export async function removeWebSettingsAsset(path: string): Promise<void> {
 		throw new WebSettingsAssetImportError("unsupported", `Invalid asset name: ${name}`);
 	}
 	const relDir =
-		directory === WEB_SETTINGS_BACKGROUND_DIR ? backgroundRelDir() : nvaRelDir();
+		directory === WEB_SETTINGS_BACKGROUND_DIR
+			? backgroundRelDir()
+			: directory === WEB_SETTINGS_VRM_DIR
+				? vrmRelDir()
+				: nvaRelDir();
 	try {
 		await getWebFs().removeFile?.(`${relDir}/${name}`);
 	} catch (error) {

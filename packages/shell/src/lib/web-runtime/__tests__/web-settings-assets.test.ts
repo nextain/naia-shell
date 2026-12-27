@@ -10,9 +10,12 @@ import { WEB_SETTINGS_ROOT } from "../web-settings-catalog";
 import {
 	WEB_SETTINGS_BACKGROUND_DIR,
 	WEB_SETTINGS_BACKGROUND_MAX_BYTES,
+	WEB_SETTINGS_VRM_DIR,
 	WebSettingsAssetImportError,
+	canDeleteWebSettingsAsset,
 	importWebSettingsAsset,
 	listWebBackgroundPaths,
+	listWebVrmPaths,
 	readWebSettingsAssetBlob,
 	removeWebSettingsAsset,
 	resolveWebBackgroundSelection,
@@ -794,5 +797,58 @@ describe("web-settings-assets light-tier NVA import", () => {
 			code: "invalid_nva",
 			message: expect.stringContaining("nva_missing_clip:speech_light/o.png"),
 		});
+	});
+});
+
+describe("web-settings-assets VRM import, validation, and delete", () => {
+	function makeMinimalValidGlb(): Uint8Array<ArrayBuffer> {
+		const json = new TextEncoder().encode('{"asset":{"version":"2.0"}} ');
+		const total = 12 + 8 + json.byteLength;
+		const out = new Uint8Array(total);
+		const view = new DataView(out.buffer);
+		view.setUint32(0, 0x46546c67, true);
+		view.setUint32(4, 2, true);
+		view.setUint32(8, total, true);
+		view.setUint32(12, json.byteLength, true);
+		view.setUint32(16, 0x4e4f534a, true);
+		out.set(json, 20);
+		return out;
+	}
+
+	it("accepts a valid GLB VRM, lists it, allows deleting it, and rejects invalid GLB headers", async () => {
+		stubOpfs();
+		const events: string[] = [];
+		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, () =>
+			events.push("changed"),
+		);
+
+		await expect(
+			importWebSettingsAsset(
+				"vrm-files",
+				new File([new Uint8Array([1, 2, 3, 4, 5])], "corrupt.vrm"),
+			),
+		).rejects.toMatchObject({ code: "unsupported" });
+		expect(await listWebVrmPaths()).toEqual([]);
+
+		const stored = await importWebSettingsAsset(
+			"vrm-files",
+			new File([makeMinimalValidGlb()], "hero.vrm", {
+				type: "model/gltf-binary",
+			}),
+		);
+		expect(stored).toBe(`${WEB_SETTINGS_VRM_DIR}/hero.vrm`);
+		const uploaded = await listWebVrmPaths();
+		expect(uploaded).toEqual([stored]);
+
+		// Bundled VRM is never deletable; uploaded VRM is deletable
+		expect(
+			canDeleteWebSettingsAsset("vrm-files", "/avatars/03-OL_Woman.vrm", uploaded),
+		).toBe(false);
+		expect(canDeleteWebSettingsAsset("vrm-files", stored, uploaded)).toBe(true);
+		expect(canDeleteWebSettingsAsset("vrm-files", stored, [])).toBe(false);
+
+		await removeWebSettingsAsset(stored);
+		expect(await listWebVrmPaths()).toEqual([]);
+		expect(events).toEqual(["changed", "changed"]);
 	});
 });
