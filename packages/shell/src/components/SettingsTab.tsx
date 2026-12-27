@@ -1254,6 +1254,7 @@ export function SettingsTab() {
 			(usesWebAgentCore() ? "vrm" : "naia-video-avatar"),
 	);
 	const [nvaModel, setNvaModel] = useState(existing?.nvaModel ?? "");
+	const [pendingNvaApply, setPendingNvaApply] = useState(false);
 	const [activeBgPath, setActiveBgPath] = useState<string>("");
 	const [pendingBgPath, setPendingBgPath] = useState<string | null>(null);
 	const [backgroundVideoFilename, setBackgroundVideoFilename] = useState<
@@ -4604,6 +4605,7 @@ export function SettingsTab() {
 				{ updateActive: true },
 			);
 		}
+		setPendingNvaApply(true);
 		try {
 			const workspace = getAdkPath();
 			const committed = await persistAssetSelection({
@@ -4632,6 +4634,8 @@ export function SettingsTab() {
 		} catch (error) {
 			Logger.warn("SettingsTab", "[nva] selection write failed", { error: String(error) });
 			if (revision === nvaSelectRevision.current) setError(t("settings.saveFailed"));
+		} finally {
+			if (revision === nvaSelectRevision.current) setPendingNvaApply(false);
 		}
 	}
 
@@ -7339,6 +7343,7 @@ export function SettingsTab() {
 						<div style={{ display: "flex", gap: 8, alignItems: "center" }}>
 							<select
 								aria-describedby={temporaryBackground ? "temporary-background-hint" : undefined}
+								aria-busy={pendingBgPath !== null || undefined}
 								data-testid="settings-bg-select"
 								value={pendingBgPath ?? activeBgPath ?? ""}
 								data-usage-event="settings-tab.handle-clear-naia-bg-18.select"
@@ -7349,7 +7354,7 @@ export function SettingsTab() {
 									else void handleNaiaBgSelect(v);
 								}}
 								style={{ flex: 1 }}
-								disabled={webAssetBusy !== null}
+								disabled={pendingBgPath !== null || webAssetBusy !== null}
 							>
 								<option value="">{t("settings.bgNone")}</option>
 								{naiaBgs.map((path) => {
@@ -7380,6 +7385,16 @@ export function SettingsTab() {
 									);
 								})}
 							</select>
+							{pendingBgPath !== null && (
+								<span
+									role="status"
+									className="settings-applying-badge"
+									data-testid="settings-bg-applying"
+								>
+									<span className="discover-spinner" aria-hidden="true" />
+									{t("studioNvaApply.applying")}
+								</span>
+							)}
 							{/* WO-03: 데스크톱은 네이티브 대화상자+IPC, 웹은 파일 선택+브라우저 저장. */}
 							{!isWebMode() ? (
 								<>
@@ -7631,6 +7646,8 @@ export function SettingsTab() {
 						<select
 							id="avatar-provider"
 							value={effectiveAvatarProvider}
+							aria-busy={pendingNvaApply || undefined}
+							disabled={pendingNvaApply}
 							data-usage-event="settings-tab.set-avatar-provider-23.select"
 							onChange={(e) => {
 								const next = e.target.value as "vrm" | "naia-video-avatar";
@@ -7667,6 +7684,16 @@ export function SettingsTab() {
 							</option>
 							<option value="vrm">{t("settings.avatarProviderVrm")}</option>
 						</select>
+						{pendingNvaApply && effectiveAvatarProvider !== "naia-video-avatar" && (
+							<span
+								role="status"
+								className="settings-applying-badge"
+								data-testid="settings-avatar-applying"
+							>
+								<span className="discover-spinner" aria-hidden="true" />
+								{t("studioNvaApply.applying")}
+							</span>
+						)}
 						{effectiveAvatarProvider === "vrm" ? (
 							<a data-track-id="web.settings-tab.vroid-hub"
 								className="voice-preview-btn settings-vroid-hub"
@@ -7793,7 +7820,19 @@ export function SettingsTab() {
 					{/* .nva picker — shown when avatarProvider === "naia-video-avatar" */}
 					{effectiveAvatarProvider === "naia-video-avatar" && (
 						<div className="settings-field">
-							<label>{t("settings.avatarProviderVideo")}</label>
+							<div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+								<label style={{ margin: 0 }}>{t("settings.avatarProviderVideo")}</label>
+								{pendingNvaApply && (
+									<span
+										role="status"
+										className="settings-applying-badge"
+										data-testid="settings-avatar-applying"
+									>
+										<span className="discover-spinner" aria-hidden="true" />
+										{t("studioNvaApply.applying")}
+									</span>
+								)}
+							</div>
 							<div className="vrm-list" data-testid="settings-nva-list">
 								{(() => {
 									const cfgForNva = loadConfig() ?? existing;
@@ -7822,6 +7861,8 @@ export function SettingsTab() {
 											key={entry.baseKey}
 											type="button"
 											title={entry.tooltip}
+											disabled={pendingNvaApply}
+											aria-busy={pendingNvaApply || undefined}
 											className={`vrm-list-item${entry.isSelected ? " vrm-list-item--active" : ""}`}
 											data-usage-event="settings-tab.button-29.click"
 											onClick={() => {

@@ -178,6 +178,16 @@ export function MotionPreview({
 				}
 				onError={() => setState("error")}
 			/>
+			{state === "saving" && (
+				<p
+					role="status"
+					className="discover-status-applying"
+					data-testid="motion-applying-status"
+				>
+					<span className="discover-spinner" aria-hidden="true" />
+					{t("studioNvaApply.applying")}
+				</p>
+			)}
 			{state === "saveError" && <p role="alert">{t("settings.saveFailed")}</p>}
 			{state === "error" ? (
 				<p role="alert">{t("design.motionUnavailable")}</p>
@@ -188,13 +198,22 @@ export function MotionPreview({
 					data-track-id="web.motion-preview.motion-apply"
 					className="discover-primary-btn"
 					type="button"
+					aria-busy={state === "saving" ? "true" : undefined}
 					disabled={state !== "ready" && state !== "saveError"}
 					onClick={apply}
 					data-testid="motion-apply"
 				>
-					{window.location.protocol === "http:" && window.isSecureContext === false
-						? t("design.tryWallpaper")
-						: t("design.useWallpaper")}
+					{state === "saving" ? (
+						<>
+							<span className="discover-spinner" aria-hidden="true" />
+							{t("studioNvaApply.applying")}
+						</>
+					) : window.location.protocol === "http:" &&
+					window.isSecureContext === false ? (
+						t("design.tryWallpaper")
+					) : (
+						t("design.useWallpaper")
+					)}
 				</button>
 			) : null}
 		</div>

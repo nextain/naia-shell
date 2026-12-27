@@ -2,7 +2,7 @@ import {
 	creationRequested,
 	onCreationRequest,
 	setCreationRequested,
-	openShellStudioCreator,
+	openStudioCreatorInNewWindow,
 } from "./creation";
 import {
 	type ReactNode,
@@ -330,7 +330,7 @@ export default function Discover({
 			openWebLoginPrompt("studio");
 			return;
 		}
-		openShellStudioCreator();
+		openStudioCreatorInNewWindow(locale, window.location.origin);
 	};
 	async function applyAvatar(item: PublicItem) {
 		if (
@@ -345,7 +345,7 @@ export default function Discover({
 			return;
 		}
 		setBusy(true);
-		setStatus("");
+		setStatus(t("studioNvaApply.applying"));
 		try {
 			if (item.bundle) {
 				await applyOfficialShowcaseAvatar(item.bundle);
@@ -388,7 +388,7 @@ export default function Discover({
 			return;
 		}
 		setBusy(true);
-		setStatus("");
+		setStatus(t("studioNvaApply.applying"));
 		try {
 			const res = await fetch(
 				`${location.origin}/api/showcase/${encodeURIComponent(item.id)}/handoff`,
@@ -442,7 +442,7 @@ export default function Discover({
 			return;
 		}
 		setBusy(true);
-		setStatus("");
+		setStatus(t("studioNvaApply.applying"));
 		try {
 			if (item.localFile) {
 				await applyBundledBackdrop(item.localFile);
@@ -634,7 +634,7 @@ export default function Discover({
 					<ShellIcon name={closeGallery ? "close" : "chevronLeft"} />
 				</button>
 				<h2>{title}</h2>
-				{children && !create && (
+				{!store && !intent && !create && (
 					<button data-track-id="web.discover.create" type="button" onClick={openCreation}>
 						<ShellIcon name="plus" />
 						{t("discover.create")}
@@ -1097,6 +1097,7 @@ export default function Discover({
 								className="discover-primary-btn"
 								type="button"
 								data-testid="discover-apply-avatar"
+								aria-busy={busy || undefined}
 								disabled={busy}
 								onClick={() => {
 									if (!isWebAuthenticated()) openWebLoginPrompt("studio");
@@ -1111,7 +1112,14 @@ export default function Discover({
 										);
 								}}
 							>
-								{t("discover.applyAvatar")}
+								{busy ? (
+									<>
+										<span className="discover-spinner" aria-hidden="true" />
+										{t("studioNvaApply.applying")}
+									</>
+								) : (
+									t("discover.applyAvatar")
+								)}
 							</button>
 						)}
 						{(!intent || intent.kind === "theme") &&
@@ -1120,12 +1128,20 @@ export default function Discover({
 								className="discover-primary-btn"
 								type="button"
 								data-testid="discover-apply-theme"
+								aria-busy={busy || undefined}
 								disabled={busy}
 								onClick={() => {
 									void applyTheme(selected);
 								}}
 							>
-								{t("discover.apply")}
+								{busy ? (
+									<>
+										<span className="discover-spinner" aria-hidden="true" />
+										{t("studioNvaApply.applying")}
+									</>
+								) : (
+									t("discover.apply")
+								)}
 							</button>
 						)}
 						{!intent && selected.kind === "backdrop" && (
@@ -1135,6 +1151,7 @@ export default function Discover({
 								data-testid={
 									selected.motion ? "motion-apply" : "discover-apply-backdrop"
 								}
+								aria-busy={busy || undefined}
 								disabled={
 									busy ||
 									(!!selected.motion &&
@@ -1146,11 +1163,18 @@ export default function Discover({
 									void applyBackdrop(selected);
 								}}
 							>
-								{window.location.protocol === "http:" &&
+								{busy ? (
+									<>
+										<span className="discover-spinner" aria-hidden="true" />
+										{t("studioNvaApply.applying")}
+									</>
+								) : window.location.protocol === "http:" &&
 								window.isSecureContext === false &&
-								selected.localFile
-									? t("design.tryWallpaper")
-									: t("design.useWallpaper")}
+								selected.localFile ? (
+									t("design.tryWallpaper")
+								) : (
+									t("design.useWallpaper")
+								)}
 							</button>
 						)}
 						{link && (
@@ -1165,7 +1189,16 @@ export default function Discover({
 							/>
 						)}
 					</div>
-					{status && <p role="status">{status}</p>}
+					{status && (
+						<p
+							role="status"
+							className={busy ? "discover-status-applying" : undefined}
+							data-testid={busy ? "discover-applying-status" : undefined}
+						>
+							{busy && <span className="discover-spinner" aria-hidden="true" />}
+							{status}
+						</p>
+					)}
 					{confirm && (
 						<InstallConfirmation
 							appId={selected.id}

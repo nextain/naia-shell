@@ -79,7 +79,7 @@ export function AppStoreGallery({
 		if (p && typeof p.catch === "function") {
 			p.catch(() => {});
 		}
-	}, [activeSlide, videoFailed, retryTick]);
+	}, [activeSlide?.kind, activeSlide?.src, videoFailed, retryTick]);
 
 	if (slides.length === 0) {
 		return (
@@ -132,7 +132,7 @@ export function AppStoreGallery({
 							loop
 							playsInline
 							controls
-							preload="metadata"
+							preload="auto"
 							aria-label={`${title} · ${activeSlide.label}`}
 							onError={() => setVideoFailed(true)}
 						/>
