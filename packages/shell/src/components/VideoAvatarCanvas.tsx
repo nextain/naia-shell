@@ -61,6 +61,7 @@ import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
 import { useAvatarStore } from "../stores/avatar";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
+import type { EmotionName } from "../lib/vrm/expression";
 import { scaledFontSize } from "../lib/ui-font-scale";
 
 interface VideoAvatarCanvasProps {
@@ -594,6 +595,18 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	// Broadcast / BGM ambient idle (keyboard-idle, singing-keyboard) when the bundle has it.
 	const broadcastActive = isBroadcastActive(useBroadcastBridge().state);
 	const bgmPlaying = useAvatarStore((s) => s.bgmPlaying);
+	const currentEmotion = useAvatarStore((s) => s.currentEmotion);
+	const isSpeaking = useAvatarStore((s) => s.isSpeaking);
+	const applyEmotionToRenderer = (
+		target: PrebakedAvatarRenderer | null,
+		emotion: EmotionName,
+	) => {
+		(
+			target as {
+				setEmotion?: (emotion: EmotionName, intensity?: number) => void;
+			} | null
+		)?.setEmotion?.(emotion, emotion === "neutral" ? 0 : 1);
+	};
 	const ambientIdle = manifest
 		? selectAmbientIdle({ broadcastActive, bgmPlaying }, manifest)
 		: null;
@@ -602,6 +615,10 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	useEffect(() => {
 		rendererRef.current?.setIdleOverride(ambientIdle);
 	}, [ambientIdle]);
+	useEffect(() => {
+		if (isSpeaking) return;
+		applyEmotionToRenderer(rendererRef.current, currentEmotion);
+	}, [currentEmotion, isSpeaking]);
 
 	useEffect(() => {
 		rendererRef.current?.setZoom(zoom);
@@ -895,6 +912,12 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 						syncAvatarCanvasBufferSize(canvas, nextManifest, zoomRef.current);
 						renderer.setIdleOverride(ambientIdleRef.current);
 						renderer.setZoom(zoomRef.current);
+						if (!useAvatarStore.getState().isSpeaking) {
+							applyEmotionToRenderer(
+								renderer,
+								useAvatarStore.getState().currentEmotion,
+							);
+						}
 						renderer.activateDisplay(canvas, { idleGestureIntervalMs });
 						setError("");
 						setActiveSource(pendingSource);
@@ -930,6 +953,12 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		session.renderer = renderer;
 		renderer.setIdleOverride(ambientIdleRef.current);
 		renderer.setZoom(zoomRef.current);
+		if (!isStaging && !useAvatarStore.getState().isSpeaking) {
+			applyEmotionToRenderer(
+				renderer,
+				useAvatarStore.getState().currentEmotion,
+			);
+		}
 		renderer.start(sessionVideo, sessionCanvas);
 		if (isStaging) {
 			stagingSessionRef.current = session;

@@ -21,6 +21,7 @@
  * clip while speaking (no approximation, no mouth loop).
  */
 import type { PcmStreamSource } from "../../voice/audio-queue";
+import type { EmotionName } from "../../vrm/expression";
 import type { SpeechPlan } from "./vendor/speech-plan.js";
 
 export type { SpeechPlan } from "./vendor/speech-plan.js";
@@ -43,9 +44,39 @@ export interface PreparedSpeech {
 	play(clock: SpeechClock): Promise<boolean>;
 }
 
-export interface AvatarSpeechTiming {
+export interface SpeechEmotionOptions {
+	emotion?: EmotionName;
+	/** Expression intensity in [0, 1]; omitted defaults to 1, 0 resolves to neutral. */
+	intensity?: number;
+}
+
+export interface AvatarSpeechTiming extends SpeechEmotionOptions {
 	plan: SpeechPlan;
 	clock: SpeechClock;
+}
+
+/**
+ * Normalize optional speech emotion/intensity to a canonical pair.
+ * Clamps intensity to [0, 1] (non-finite / omitted defaults to 1);
+ * intensity <= 0 or missing/neutral emotion resolves to { emotion: "neutral", intensity: 0 }.
+ */
+export function normalizeSpeechEmotion(options?: SpeechEmotionOptions): {
+	emotion: EmotionName;
+	intensity: number;
+} {
+	const emotion = options?.emotion;
+	if (!emotion || emotion === "neutral") {
+		return { emotion: "neutral", intensity: 0 };
+	}
+	const rawIntensity = options.intensity;
+	const intensity =
+		typeof rawIntensity === "number" && Number.isFinite(rawIntensity)
+			? Math.min(1, Math.max(0, rawIntensity))
+			: 1;
+	if (intensity <= 0) {
+		return { emotion: "neutral", intensity: 0 };
+	}
+	return { emotion, intensity };
 }
 
 /** What an aligned plan source receives for one Shell TTS sentence. */

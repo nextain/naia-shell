@@ -1213,6 +1213,8 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		expect(renderer.playSpeechTiming).toHaveBeenCalledWith({
 			plan: expect.objectContaining({ quality_mode: "aligned" }),
 			clock,
+			emotion: "neutral",
+			intensity: 0,
 		});
 	});
 
@@ -1304,6 +1306,7 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		// Loaded before the sound: nothing left to wait for at the first sound.
 		expect(renderer.prepareSpeechTiming).toHaveBeenCalledWith(
 			expect.objectContaining({ quality_mode: "aligned" }),
+			{ emotion: "neutral", intensity: 0 },
 		);
 		expect(play).not.toHaveBeenCalled();
 		const clock = () => 0;
@@ -1427,6 +1430,8 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		expect(renderer.playSpeechTiming).toHaveBeenCalledWith({
 			plan: expect.objectContaining({ quality_mode: "browser-timed" }),
 			clock: expect.any(Function),
+			emotion: "neutral",
+			intensity: 0,
 		});
 		utter.onboundary?.({ charIndex: 6 });
 		expect(session.boundary).toHaveBeenCalledWith(6, expect.any(Number));

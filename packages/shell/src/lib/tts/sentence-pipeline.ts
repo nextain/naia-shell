@@ -40,6 +40,7 @@ import {
 	type AvatarSpeechTiming,
 	type BrowserSpeechPlanSource,
 	type PreparedSpeech,
+	type SpeechEmotionOptions,
 	type SpeechPlan,
 	getAlignedSpeechPlanSource,
 	getBrowserSpeechPlanSource,
@@ -60,6 +61,7 @@ import {
 	type ZeroShotTtsRoutePreset,
 	getActiveStudioVoiceRefPreset,
 } from "../voice/zero-shot-clone-router";
+import type { EmotionName } from "../vrm/expression";
 import {
 	type VrmLipSyncSource,
 	createAudioVrmLipSync,
@@ -77,6 +79,7 @@ import {
 	speakWithPulipTts,
 } from "./pulip-tts";
 import { resolveEffectiveTtsProvider } from "./resolve-web-tts-provider";
+import { resolveUtteranceSpeechEmotion } from "./speech-emotion";
 import { type TtsVisemeEvent, synthesizeTts } from "./synthesize";
 import { ttsTextFilter } from "./text-filter";
 import { isVoiceWarmingHold } from "./warming-hold";
@@ -170,13 +173,21 @@ export interface CascadeSpeechRenderer {
 	/** Canonical NVA player entry (optional: non-NVA renderers omit it). */
 	playSpeechTiming?(timing: AvatarSpeechTiming): Promise<boolean>;
 	/** Load an aligned plan before its sound starts (sound waits for it). */
-	prepareSpeechTiming?(plan: SpeechPlan): Promise<PreparedSpeech | null>;
-	prefetchSpeechTiming?(plan: SpeechPlan): Promise<PreparedSpeech | null>;
+	prepareSpeechTiming?(
+		plan: SpeechPlan,
+		options?: SpeechEmotionOptions,
+	): Promise<PreparedSpeech | null>;
+	prefetchSpeechTiming?(
+		plan: SpeechPlan,
+		options?: SpeechEmotionOptions,
+	): Promise<PreparedSpeech | null>;
 	cancelPrefetchedSpeechTiming?(): void;
 	/** True when the loaded avatar carries the canonical speech set. */
 	canPlaySpeechPlans?(): boolean;
 	updateSpeechPlan?(plan: SpeechPlan): boolean;
 	warmSpeechAssets?(): Promise<void>;
+	/** Optional emotion expression setter (no-op on legacy renderers). */
+	setEmotion?(emotion: EmotionName, intensity?: number): void;
 }
 
 export interface OrderedTtsQueue {
@@ -232,6 +243,10 @@ export interface SentenceTtsPipelineDeps {
 	setOutputStage(stage: "tts" | "render"): void;
 	/** Current turn generation; browser utterance callbacks ignore stale turns. */
 	getBrowserTurnGeneration(): number;
+	/** Current global avatar emotion (fallback when a sentence has no inline tag). */
+	getCurrentEmotion?(): EmotionName;
+	/** Update/reset global avatar emotion when an active utterance settles. */
+	setCurrentEmotion?(emotion: EmotionName): void;
 	/** Composite speaking state (playing ref + React state + avatar store). */
 	setSpeaking(on: boolean): void;
 	/** Called when one real speech source begins playback. */
@@ -267,6 +282,8 @@ export interface SentenceTtsPipeline {
 			prefetchId?: string;
 			reservedSeq?: number;
 			skipSpeechPlan?: boolean;
+			emotion?: EmotionName;
+			intensity?: number;
 			/**
 			 * Held with the ready sound just before it plays (one-shot visuals that
 			 * must precede the mouth). `speechPlanReady` tells whether a mouth plan
@@ -286,6 +303,8 @@ export interface SentenceTtsPipeline {
 			prefetchId: string;
 			prefetchGroupId?: string;
 			prepareAvatar?: boolean;
+			emotion?: EmotionName;
+			intensity?: number;
 		},
 	): Promise<void>;
 	/** Prepare a prefetched sentence's standby avatar stage after its predecessor starts. */
@@ -340,6 +359,7 @@ interface PrefetchedSpeech {
 	planResult: Promise<AlignedPlanResolution | null> | null;
 	prepared: Promise<PreparedSpeech | null> | null;
 	renderer: CascadeSpeechRenderer | null | undefined;
+	speechEmotion: SpeechEmotionOptions;
 }
 
 interface PrefetchEntry {
@@ -357,6 +377,7 @@ interface AlignedStageCandidate {
 	renderer: CascadeSpeechRenderer;
 	planResult: Promise<AlignedPlanResolution | null>;
 	prepared: Promise<PreparedSpeech | null> | null;
+	speechEmotion?: SpeechEmotionOptions;
 	started: boolean;
 	cancelled: boolean;
 }
@@ -479,6 +500,39 @@ export function createSentenceTtsPipeline(
 	/** Bumped by interrupt(): late plans from a superseded turn never start. */
 	let speechEpoch = 0;
 	let lastStartedSpeechSeq: number | null = null;
+	let nextUtteranceId = 0;
+	let activePlaybackUtteranceId: number | null = null;
+
+	function activateUtteranceEmotion(
+		utteranceId: number,
+		speechEmotion: SpeechEmotionOptions,
+		renderer?: CascadeSpeechRenderer | null,
+	): void {
+		activePlaybackUtteranceId = utteranceId;
+		const targetRenderer = renderer ?? deps.getRenderer();
+		targetRenderer?.setEmotion?.(
+			speechEmotion.emotion ?? "neutral",
+			speechEmotion.intensity ?? 0,
+		);
+	}
+
+	function releaseUtteranceEmotion(
+		utteranceId: number,
+		renderer?: CascadeSpeechRenderer | null,
+	): void {
+		if (activePlaybackUtteranceId !== utteranceId) return;
+		activePlaybackUtteranceId = null;
+		const targetRenderer = renderer ?? deps.getRenderer();
+		targetRenderer?.setEmotion?.("neutral", 0);
+		deps.setCurrentEmotion?.("neutral");
+	}
+
+	function resetActiveUtteranceEmotion(): void {
+		if (activePlaybackUtteranceId === null) return;
+		activePlaybackUtteranceId = null;
+		deps.getRenderer()?.setEmotion?.("neutral", 0);
+		deps.setCurrentEmotion?.("neutral");
+	}
 
 	function createSentenceSettler(
 		onSettled?: (outcome: SentenceTtsOutcome) => void,
@@ -521,8 +575,10 @@ export function createSentenceTtsPipeline(
 			prefetchedStageOwner = owner;
 			try {
 				const prepared =
-					(await candidate.renderer.prefetchSpeechTiming?.(resolution.plan)) ??
-					null;
+					(await candidate.renderer.prefetchSpeechTiming?.(
+						resolution.plan,
+						candidate.speechEmotion,
+					)) ?? null;
 				if (candidate.cancelled || prefetchedStageOwner !== owner) return null;
 				if (!prepared) prefetchedStageOwner = null;
 				Logger.debug(TAG, "aligned speech standby prepare end", {
@@ -551,6 +607,7 @@ export function createSentenceTtsPipeline(
 		planResult: Promise<AlignedPlanResolution | null>,
 		stageOwnerId?: string,
 		seededPrepared?: Promise<PreparedSpeech | null> | null,
+		speechEmotion?: SpeechEmotionOptions,
 	): AlignedStageCandidate | null {
 		if (
 			typeof seq !== "number" ||
@@ -565,6 +622,7 @@ export function createSentenceTtsPipeline(
 			renderer,
 			planResult,
 			prepared: seededPrepared ?? null,
+			speechEmotion,
 			started: Boolean(seededPrepared),
 			cancelled: false,
 		};
@@ -951,6 +1009,7 @@ export function createSentenceTtsPipeline(
 		prefetchedPlan?: Promise<AlignedPlanResolution | null> | null,
 		prefetchedPrepared?: Promise<PreparedSpeech | null> | null,
 		stageOwnerId?: string,
+		speechEmotion?: SpeechEmotionOptions,
 	): {
 		beforePlayback?: () => Promise<unknown>;
 		start: (playback?: AudioPlaybackClock, onPromoted?: () => void) => void;
@@ -980,6 +1039,7 @@ export function createSentenceTtsPipeline(
 				planResult,
 				stageOwnerId,
 				prefetchedPrepared,
+				speechEmotion,
 			);
 			let prepared: Promise<PreparedSpeech | null> | null = null;
 			let timedOut = false;
@@ -1003,7 +1063,8 @@ export function createSentenceTtsPipeline(
 								(await prefetchedPrepared) ??
 								null;
 							if (epoch !== speechEpoch || timedOut) return null;
-							if (!result) result = await prepareSpeech(resolved);
+							if (!result)
+								result = await prepareSpeech(resolved, speechEmotion);
 						} catch (error) {
 							Logger.warn(TAG, "aligned speech prepare failed", {
 								seq,
@@ -1132,6 +1193,7 @@ export function createSentenceTtsPipeline(
 					const playing = renderer.playSpeechTiming?.({
 						plan: resolved,
 						clock: playback.clock,
+						...speechEmotion,
 					});
 					finishStart();
 					void playing?.catch((error) =>
@@ -1177,7 +1239,10 @@ export function createSentenceTtsPipeline(
 				prefetchedStageOwner = owner;
 				try {
 					const prepared =
-						(await renderer.prefetchSpeechTiming?.(resolution.plan)) ?? null;
+						(await renderer.prefetchSpeechTiming?.(
+							resolution.plan,
+							cached.speechEmotion,
+						)) ?? null;
 					if (prefetchedStageOwner !== owner) return null;
 					if (!prepared) prefetchedStageOwner = null;
 					return prepared;
@@ -1200,11 +1265,22 @@ export function createSentenceTtsPipeline(
 			prefetchId: string;
 			prefetchGroupId?: string;
 			prepareAvatar?: boolean;
+			emotion?: EmotionName;
+			intensity?: number;
 		},
 	): Promise<void> {
 		const id = options.prefetchId.trim();
 		const groupId = options.prefetchGroupId ?? id.split("/")[0] ?? id;
 		if (!id || !groupId) return Promise.resolve();
+		const lockedPrefetchEmotion = resolveUtteranceSpeechEmotion(
+			sentence,
+			options.emotion ?? deps.getCurrentEmotion?.(),
+			options.intensity,
+		);
+		const prefetchSpeechEmotion: SpeechEmotionOptions = {
+			emotion: lockedPrefetchEmotion.emotion,
+			intensity: lockedPrefetchEmotion.intensity,
+		};
 		const voiceCfg = deps.getVoiceConfig();
 		const clean = ttsTextFilter.filter(
 			sentence,
@@ -1357,6 +1433,7 @@ export function createSentenceTtsPipeline(
 					planResult,
 					prepared: null,
 					renderer: speechRenderer,
+					speechEmotion: prefetchSpeechEmotion,
 				} satisfies PrefetchedSpeech;
 			},
 		);
@@ -1388,6 +1465,8 @@ export function createSentenceTtsPipeline(
 		entry: PrefetchEntry,
 		seq: number,
 		reqId: string,
+		utteranceId: number,
+		speechEmotion: SpeechEmotionOptions,
 		reserved: () => void,
 		revealText: () => void,
 		settleSentence: (outcome: SentenceTtsOutcome) => void,
@@ -1424,6 +1503,8 @@ export function createSentenceTtsPipeline(
 					{
 						reservedSeq: seq,
 						reservedReveal: reserved,
+						emotion: speechEmotion.emotion,
+						intensity: speechEmotion.intensity,
 						onPlaybackStarted,
 					},
 					settleSentence,
@@ -1458,6 +1539,9 @@ export function createSentenceTtsPipeline(
 				return;
 			}
 			const renderer = deps.getRenderer();
+			const sameEmotion =
+				prepared.speechEmotion.emotion === speechEmotion.emotion &&
+				prepared.speechEmotion.intensity === speechEmotion.intensity;
 			const alignedPlan = requestAlignedPlan(
 				renderer,
 				{
@@ -1474,13 +1558,17 @@ export function createSentenceTtsPipeline(
 				},
 				seq,
 				prepared.planResult,
-				prepared.renderer === renderer ? prepared.prepared : null,
+				prepared.renderer === renderer && sameEmotion
+					? prepared.prepared
+					: null,
 				prefetchId,
+				speechEmotion,
 			);
 			const prefetchEpoch = speechEpoch;
 			queue.enqueueOrdered(seq, prepared.audioBase64, {
 				onPlaybackStart: (playback) => {
 					markQueuePlaybackStarted(seq);
+					activateUtteranceEmotion(utteranceId, speechEmotion, renderer);
 					trackVrmAudio(clean, getLocale(), playback);
 					revealText();
 					deps.onPlaybackStart?.();
@@ -1493,16 +1581,19 @@ export function createSentenceTtsPipeline(
 				},
 				onPlaybackUnavailable: () => {
 					markQueuePlaybackFinished(seq);
+					releaseUtteranceEmotion(utteranceId, renderer);
 					revealText();
 					markSpeechSequenceStarted(seq);
 					settleSentence("unavailable");
 				},
 				onPlaybackFailure: () => {
 					markQueuePlaybackFinished(seq);
+					releaseUtteranceEmotion(utteranceId, renderer);
 					settleSentence("failed");
 				},
 				onPlaybackEnd: () => {
 					markQueuePlaybackFinished(seq);
+					releaseUtteranceEmotion(utteranceId, renderer);
 					settleSentence("played");
 				},
 				beforePlayback: async () => {
@@ -1523,6 +1614,8 @@ export function createSentenceTtsPipeline(
 			reservedSeq?: number;
 			reservedReveal?: () => void;
 			skipSpeechPlan?: boolean;
+			emotion?: EmotionName;
+			intensity?: number;
 			beforePlayback?: (info: {
 				speechPlanReady: Promise<boolean>;
 			}) => Promise<unknown>;
@@ -1545,6 +1638,16 @@ export function createSentenceTtsPipeline(
 			(inheritedSettlement ?? options.onSentenceSettled)?.("unavailable");
 			return;
 		}
+		const lockedEmotion = resolveUtteranceSpeechEmotion(
+			sentence,
+			options.emotion ?? deps.getCurrentEmotion?.(),
+			options.intensity,
+		);
+		const speechEmotion: SpeechEmotionOptions = {
+			emotion: lockedEmotion.emotion,
+			intensity: lockedEmotion.intensity,
+		};
+		const utteranceId = ++nextUtteranceId;
 		const reqId = deps.generateRequestId();
 		const settleSentence =
 			inheritedSettlement ?? createSentenceSettler(options.onSentenceSettled);
@@ -1590,19 +1693,27 @@ export function createSentenceTtsPipeline(
 			void cascadeAvatar
 				.playAuthoredClip(clean, {
 					onPlaybackReady: () => {
+						activateUtteranceEmotion(utteranceId, speechEmotion, cascadeAvatar);
 						revealText();
 						deps.onPlaybackStart?.();
 						options.onPlaybackStarted?.();
 					},
 					onPlaybackFailure: () => {
+						releaseUtteranceEmotion(utteranceId, cascadeAvatar);
 						revealText();
 						deps.onPlaybackFailure?.();
 						settleSentence("unavailable");
 					},
 				})
 				.then(
-					() => settleSentence("played"),
-					() => settleSentence("failed"),
+					() => {
+						releaseUtteranceEmotion(utteranceId, cascadeAvatar);
+						settleSentence("played");
+					},
+					() => {
+						releaseUtteranceEmotion(utteranceId, cascadeAvatar);
+						settleSentence("failed");
+					},
 				)
 				.finally(endCascadeJob);
 			return;
@@ -1623,6 +1734,8 @@ export function createSentenceTtsPipeline(
 					entry,
 					seq,
 					reqId,
+					utteranceId,
+					speechEmotion,
 					reserved,
 					revealText,
 					settleSentence,
@@ -1735,6 +1848,11 @@ export function createSentenceTtsPipeline(
 				utter.onstart = () => {
 					if (!isCurrentBrowserTurn()) return;
 					startedAt = performance.now();
+					activateUtteranceEmotion(
+						utteranceId,
+						speechEmotion,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					revealText();
 					deps.onPlaybackStart?.();
 					markSpeechSequenceStarted(seq);
@@ -1749,6 +1867,7 @@ export function createSentenceTtsPipeline(
 							void (deps.getRenderer() ?? cascadeAvatar)?.playSpeechTiming?.({
 								plan,
 								clock: elapsedSeconds,
+								...speechEmotion,
 							});
 						})
 						.catch(() => {});
@@ -1768,6 +1887,10 @@ export function createSentenceTtsPipeline(
 				const endBrowserSpeech = beginBrowserSpeech();
 				utter.onend = () => {
 					endBrowserSpeech();
+					releaseUtteranceEmotion(
+						utteranceId,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					if (!isCurrentBrowserTurn()) return;
 					if (session)
 						revise(session.end(Math.round(elapsedSeconds() * 1_000_000)));
@@ -1780,6 +1903,10 @@ export function createSentenceTtsPipeline(
 				};
 				utter.onerror = () => {
 					endBrowserSpeech();
+					releaseUtteranceEmotion(
+						utteranceId,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					if (!isCurrentBrowserTurn()) return;
 					activeRequests.delete(reqId);
 					deps.onPlaybackFailure?.();
@@ -1803,6 +1930,10 @@ export function createSentenceTtsPipeline(
 					window.speechSynthesis.speak(utter);
 				} catch (error) {
 					endBrowserSpeech();
+					releaseUtteranceEmotion(
+						utteranceId,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					activeRequests.delete(reqId);
 					revealText();
 					settleSentence("failed");
@@ -1907,18 +2038,24 @@ export function createSentenceTtsPipeline(
 				void speakWithPulipTts({
 					text: clean,
 					voice: voiceCfg?.voice,
+					emotion: lockedEmotion.pulipVector,
 					onPlaybackStart: (playback) => {
 						if (finished || epoch !== speechEpoch || !isCurrentBrowserTurn()) {
 							return;
 						}
 						started = true;
+						const activeRenderer = deps.getRenderer() ?? cascadeAvatar;
+						activateUtteranceEmotion(
+							utteranceId,
+							speechEmotion,
+							activeRenderer,
+						);
 						revealText();
 						deps.onPlaybackStart?.();
 						markSpeechSequenceStarted(seq);
 						options.onPlaybackStarted?.();
 						deps.setSpeaking(true);
 
-						const activeRenderer = deps.getRenderer() ?? cascadeAvatar;
 						const initialDuration = playback.duration?.();
 						if (
 							typeof initialDuration === "number" &&
@@ -1945,6 +2082,7 @@ export function createSentenceTtsPipeline(
 									activeRenderer.playSpeechTiming({
 										plan: initialPlan,
 										clock: playback.clock,
+										...speechEmotion,
 									}),
 								).then(() => {
 									playTimingReady = true;
@@ -2004,6 +2142,7 @@ export function createSentenceTtsPipeline(
 												rendererNow.playSpeechTiming({
 													plan: planToApply,
 													clock: playback.clock,
+													...speechEmotion,
 												}),
 											).then(() => {
 												playTimingReady = true;
@@ -2072,10 +2211,18 @@ export function createSentenceTtsPipeline(
 						finished = true;
 						endBrowserSpeech();
 						if (epoch !== speechEpoch || !isCurrentBrowserTurn()) {
+							releaseUtteranceEmotion(
+								utteranceId,
+								deps.getRenderer() ?? cascadeAvatar,
+							);
 							trackVrmAudio(clean, speechLocale, undefined);
 							return;
 						}
 						if (result.cancelled) {
+							releaseUtteranceEmotion(
+								utteranceId,
+								deps.getRenderer() ?? cascadeAvatar,
+							);
 							activeRequests.delete(reqId);
 							settleSentence("cancelled");
 							clearSpeakingState();
@@ -2090,6 +2237,10 @@ export function createSentenceTtsPipeline(
 							speakViaSpeechSynthesis();
 							return;
 						}
+						releaseUtteranceEmotion(
+							utteranceId,
+							deps.getRenderer() ?? cascadeAvatar,
+						);
 						activeRequests.delete(reqId);
 						settleSentence("played");
 						clearSpeakingState();
@@ -2102,6 +2253,10 @@ export function createSentenceTtsPipeline(
 							!isCurrentBrowserTurn() ||
 							!activeRequests.has(reqId)
 						) {
+							releaseUtteranceEmotion(
+								utteranceId,
+								deps.getRenderer() ?? cascadeAvatar,
+							);
 							trackVrmAudio(clean, speechLocale, undefined);
 							return;
 						}
@@ -2117,6 +2272,10 @@ export function createSentenceTtsPipeline(
 							speakViaSpeechSynthesis();
 							return;
 						}
+						releaseUtteranceEmotion(
+							utteranceId,
+							deps.getRenderer() ?? cascadeAvatar,
+						);
 						activeRequests.delete(reqId);
 						deps.onPlaybackFailure?.();
 						revealText();
@@ -2215,10 +2374,19 @@ export function createSentenceTtsPipeline(
 							signal: abort.signal,
 						},
 						seq,
+						undefined,
+						undefined,
+						undefined,
+						speechEmotion,
 					);
 			streamQueue.enqueueOrderedStream(seq, pcmStream, {
 				onPlaybackStart: (playback) => {
 					markQueuePlaybackStarted(seq);
+					activateUtteranceEmotion(
+						utteranceId,
+						speechEmotion,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					trackVrmAudio(
 						clean,
 						speechLang,
@@ -2235,6 +2403,10 @@ export function createSentenceTtsPipeline(
 				},
 				onPlaybackUnavailable: () => {
 					markQueuePlaybackFinished(seq);
+					releaseUtteranceEmotion(
+						utteranceId,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					revealText();
 					markSpeechSequenceStarted(seq);
 					deps.onPlaybackFailure?.();
@@ -2242,11 +2414,19 @@ export function createSentenceTtsPipeline(
 				},
 				onPlaybackFailure: () => {
 					markQueuePlaybackFinished(seq);
+					releaseUtteranceEmotion(
+						utteranceId,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					deps.onPlaybackFailure?.();
 					settleSentence("failed");
 				},
 				onPlaybackEnd: () => {
 					markQueuePlaybackFinished(seq);
+					releaseUtteranceEmotion(
+						utteranceId,
+						deps.getRenderer() ?? cascadeAvatar,
+					);
 					settleSentence("played");
 				},
 			});
@@ -2469,10 +2649,18 @@ export function createSentenceTtsPipeline(
 											arrivedAt: new Date().toISOString(),
 										})
 									: undefined,
+								undefined,
+								undefined,
+								speechEmotion,
 							);
 					queue.enqueueOrdered(seq, audioBase64, {
 						onPlaybackStart: (playback) => {
 							markQueuePlaybackStarted(seq);
+							activateUtteranceEmotion(
+								utteranceId,
+								speechEmotion,
+								activeRenderer,
+							);
 							trackVrmAudio(
 								clean,
 								speechLang,
@@ -2489,6 +2677,7 @@ export function createSentenceTtsPipeline(
 						},
 						onPlaybackUnavailable: () => {
 							markQueuePlaybackFinished(seq);
+							releaseUtteranceEmotion(utteranceId, activeRenderer);
 							revealText();
 							markSpeechSequenceStarted(seq);
 							deps.onPlaybackFailure?.();
@@ -2496,11 +2685,13 @@ export function createSentenceTtsPipeline(
 						},
 						onPlaybackFailure: () => {
 							markQueuePlaybackFinished(seq);
+							releaseUtteranceEmotion(utteranceId, activeRenderer);
 							deps.onPlaybackFailure?.();
 							settleSentence("failed");
 						},
 						onPlaybackEnd: () => {
 							markQueuePlaybackFinished(seq);
+							releaseUtteranceEmotion(utteranceId, activeRenderer);
 							settleSentence("played");
 						},
 						beforePlayback: playbackGate(alignedPlan?.beforePlayback),
@@ -2591,6 +2782,7 @@ export function createSentenceTtsPipeline(
 		for (const settle of [...activeSentenceSettlements]) settle("cancelled");
 		alignedStageCandidates.clear();
 		lastStartedSpeechSeq = null;
+		resetActiveUtteranceEmotion();
 		releaseAllAudioEngineGates();
 	}
 

@@ -1626,6 +1626,9 @@ export function ChatArea({
 			getVoiceConfig: () => pipelineVoiceConfigRef.current,
 			getScheduler: () => localVoiceSchedulerRef.current,
 			getBrowserTurnGeneration: () => ttsTextSyncRef.current.generation,
+			getCurrentEmotion: () => useAvatarStore.getState().currentEmotion,
+			setCurrentEmotion: (emotion) =>
+				useAvatarStore.getState().setEmotion(emotion),
 			setSpeaking: (on) => {
 				ttsPlayingRef.current = on;
 				setTtsPlaying(on);
