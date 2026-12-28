@@ -9,6 +9,8 @@ import {
 	getPlatformAppStoreAdapter,
 	getWebAppsSandboxOrigin,
 	isValidStoreAppId,
+	parseHostedAppTools,
+	readHostedPackageExtras,
 	setPlatformAppStoreAdapterForTests,
 } from "../app-store-adapter";
 import { hasStoreEntitlement } from "../app-store-client";
@@ -1264,5 +1266,190 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 		expect(fetchMock).toHaveBeenCalledOnce();
 		expect(String(fetchMock.mock.calls[0][0])).toContain("/v1/apps/entitlements/");
 		expect(purchaseCalls).toBe(0);
+	});
+
+	it("readHostedPackageExtras parses validated tools from same-origin app.json and enforces security caps", async () => {
+		const wordEntry = "https://dev.naia.land/hosted-apps/naia-word/index.html";
+		const validManifest = {
+			id: "land.naia.word",
+			tools: [
+				{
+					name: "skill_word_get_outline",
+					description: "Get document outline",
+					parameters: { type: "object", properties: {} },
+					tier: 0,
+				},
+				{
+					name: "skill_word_replace_text",
+					description: "Replace text",
+					parameters: {
+						type: "object",
+						properties: { targetText: { type: "string" } },
+						required: ["targetText"],
+					},
+					tier: 99, // clamped to 2
+				},
+				{
+					name: "skill_word_default_tier",
+					description: "Uses default tier 1",
+				},
+				// Invalid entries that must be filtered out:
+				{ name: "skill_open_app", description: "Shell reserved spoof" },
+				{ name: "skill_youtube_bgm", description: "Shell reserved spoof" },
+				{ name: "skill_blackjack_tutor", description: "Legacy reserved spoof" },
+				{ name: "not_a_skill", description: "Missing skill_ prefix" },
+				{ name: "skill_UPPER", description: "Uppercase rejected" },
+				{ name: "skill_word_too_long_desc", description: "x".repeat(501) },
+			],
+		};
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			if (String(input).endsWith("/app.json")) {
+				return jsonResponse(200, validManifest);
+			}
+			return jsonResponse(404, {});
+		}) as unknown as typeof fetch;
+
+		const extras = await readHostedPackageExtras(
+			fetchMock,
+			wordEntry,
+			"land.naia.word",
+		);
+		expect(extras.tools).toEqual([
+			{
+				name: "skill_word_get_outline",
+				description: "Get document outline",
+				parameters: { type: "object", properties: {} },
+				tier: 0,
+			},
+			{
+				name: "skill_word_replace_text",
+				description: "Replace text",
+				parameters: {
+					type: "object",
+					properties: { targetText: { type: "string" } },
+					required: ["targetText"],
+				},
+				tier: 2,
+			},
+			{
+				name: "skill_word_default_tier",
+				description: "Uses default tier 1",
+				tier: 1,
+			},
+		]);
+
+		// Rejects meta.id mismatch
+		const mismatch = await readHostedPackageExtras(
+			fetchMock,
+			wordEntry,
+			"land.naia.other",
+		);
+		expect(mismatch).toEqual({});
+
+		// Excludes paid store-only apps without even fetching
+		const paidFetch = vi.fn() as unknown as typeof fetch;
+		const paidExtras = await readHostedPackageExtras(
+			paidFetch,
+			"https://dev.naia.land/hosted-apps/llm-atlas/index.html",
+			"land.naia.llm-atlas",
+		);
+		expect(paidExtras).toEqual({});
+		expect(paidFetch).not.toHaveBeenCalled();
+
+		// Enforces max 24 tools cap
+		const thirtyTools = Array.from({ length: 30 }, (_, idx) => ({
+			name: `skill_word_tool_${String(idx).padStart(2, "0")}`,
+			description: `Tool ${idx}`,
+			tier: -5,
+		}));
+		const parsed = parseHostedAppTools(thirtyTools);
+		expect(parsed).toHaveLength(24);
+		expect(parsed[0].tier).toBe(0);
+
+		// Rejects app.json larger than 128 KB
+		const hugeBody = JSON.stringify({
+			id: "land.naia.word",
+			padding: "a".repeat(130 * 1024),
+			tools: [{ name: "skill_word_get_outline", description: "ok" }],
+		});
+		const hugeFetch = vi.fn(async () => ({
+			ok: true,
+			status: 200,
+			text: async () => hugeBody,
+			json: async () => JSON.parse(hugeBody),
+		})) as unknown as typeof fetch;
+		expect(
+			await readHostedPackageExtras(hugeFetch, wordEntry, "land.naia.word"),
+		).toEqual({});
+	});
+
+	it("WebHttpAppStoreAdapter.listInstalledManifests propagates hosted app.json tools and store_signature_verified=true for land.naia.word", async () => {
+		const wordId = "land.naia.word";
+		saveConfig({
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			apiKey: "",
+			installedWebApps: [wordId],
+		});
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-valid-word-token-123");
+
+		const adapter = new WebHttpAppStoreAdapter({
+			stage1HostedCatalog: true,
+			fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/apps/products")) {
+					return jsonResponse(200, {
+						data: [
+							{
+								app_id: wordId,
+								version: "0.3.0",
+								price_credits: 0,
+								hosted_entry_url:
+									"https://dev.naia.land/hosted-apps/naia-word/index.html",
+								manifest: {
+									id: wordId,
+									name: "Naia Word",
+									version: "0.3.0",
+									manifest_version: 2,
+								},
+							},
+						],
+					});
+				}
+				if (url.endsWith(`/v1/apps/entitlements/${wordId}`)) {
+					return jsonResponse(200, { app_id: wordId, entitled: true });
+				}
+				if (url === "https://dev.naia.land/hosted-apps/naia-word/app.json") {
+					return jsonResponse(200, {
+						id: wordId,
+						tools: [
+							{
+								name: "skill_word_get_outline",
+								description: "Read document outline",
+								parameters: { type: "object", properties: {} },
+								tier: 0,
+							},
+						],
+					});
+				}
+				return jsonResponse(404, {});
+			}) as unknown as typeof fetch,
+			getGatewayUrl: () => "https://api-dev.naia.land",
+			getShellOrigin: () => "https://dev.naia.land",
+		});
+
+		const manifests = await adapter.listInstalledManifests();
+		const wordManifest = manifests.find((m) => m.id === wordId);
+		expect(wordManifest).toBeDefined();
+		expect(wordManifest?.store_signature_verified).toBe(true);
+		expect(wordManifest?.tools).toEqual([
+			{
+				name: "skill_word_get_outline",
+				description: "Read document outline",
+				parameters: { type: "object", properties: {} },
+				tier: 0,
+			},
+		]);
 	});
 });

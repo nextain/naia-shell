@@ -117,6 +117,10 @@ import {
 	validateAppToolParameters,
 	waitForActiveAppBridge,
 } from "../lib/app-registry";
+import {
+	SKILL_OPEN_APP,
+	executeOpenAppSkill,
+} from "../lib/app-launcher-skill";
 import { writeAppSandboxFile } from "../lib/app-sandbox";
 import { type AudioPlayer, createAudioPlayer } from "../lib/audio-player";
 import { getDefaultVoiceForAvatar } from "../lib/avatar-presets";
@@ -4959,6 +4963,55 @@ export function ChatArea({
 				})
 				.catch((err) => {
 					Logger.warn("ChatArea", "submit_bug_report error", {
+						error: String(err),
+					});
+					if (!req.activityId) {
+						useChatStore
+							.getState()
+							.updateStreamingToolResult(req.toolCallId, false, String(err));
+					}
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						String(err),
+						false,
+						req.activityId,
+					);
+				});
+			return;
+		}
+		if (req.toolName === SKILL_OPEN_APP.name) {
+			if (!req.activityId) {
+				useChatStore
+					.getState()
+					.addStreamingToolUse(req.toolCallId, req.toolName, req.args ?? {});
+			}
+			executeOpenAppSkill(req.args ?? {})
+				.then((result) => {
+					Logger.info("ChatArea", "app launcher skill result", { result });
+					let ok = true;
+					try {
+						if ((JSON.parse(result) as { ok?: unknown }).ok === false) {
+							ok = false;
+						}
+					} catch {
+						// Plain-text results stay ok=true.
+					}
+					if (!req.activityId) {
+						useChatStore
+							.getState()
+							.updateStreamingToolResult(req.toolCallId, ok, result);
+					}
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						result,
+						ok,
+						req.activityId,
+					);
+				})
+				.catch((err) => {
+					Logger.warn("ChatArea", "app launcher skill error", {
 						error: String(err),
 					});
 					if (!req.activityId) {

@@ -61,6 +61,10 @@ import {
 import { appRegistry } from "./lib/app-registry";
 import type { AppInstallRequest } from "./lib/app-store-client";
 
+import {
+	APP_LAUNCHER_APP_ID,
+	SKILL_OPEN_APP,
+} from "./lib/app-launcher-skill";
 import { BGM_APP_ID, SKILL_YOUTUBE_BGM } from "./lib/bgm-skill-spec";
 import { detectGpuVramGb } from "./lib/capabilities/gpu";
 import {
@@ -992,6 +996,17 @@ export function App() {
 			)
 			.catch((err) =>
 				Logger.warn("App", "startup bgm skill failed", {
+					error: String(err),
+				}),
+			);
+		sendAppSkills(APP_LAUNCHER_APP_ID, [SKILL_OPEN_APP])
+			.then(() =>
+				Logger.info("App", "startup app launcher skill registered", {
+					tool: SKILL_OPEN_APP.name,
+				}),
+			)
+			.catch((err) =>
+				Logger.warn("App", "startup app launcher skill failed", {
 					error: String(err),
 				}),
 			);

@@ -17,7 +17,12 @@ import {
 	normalizeGatewayStoreProduct,
 } from "./app-catalog";
 import type { InstalledAppManifest } from "./app-loader";
+import type { NaiaTool } from "./app-registry";
 import { getStoreGatewayUrl } from "./app-store-client";
+import {
+	LEGACY_APP_TOOL_KEEP_LIST,
+	SHELL_RESERVED_TOOL_NAMES,
+} from "./model-facing-tools";
 import {
 	type AppConfig,
 	NAIA_WEB_BASE_URL,
@@ -179,26 +184,110 @@ export function buildWebStoreUrl(storeUrl: string): string {
 }
 
 const PACKAGE_ICON_MAX_CHARS = 512 * 1024;
+const HOSTED_APP_JSON_MAX_BYTES = 128 * 1024;
+const MAX_HOSTED_APP_TOOLS = 24;
+const HOSTED_APP_TOOL_MAX_DESC_CHARS = 500;
+const HOSTED_APP_TOOL_NAME_RE = /^skill_[a-z0-9_]{3,60}$/;
+const LEGACY_APP_TOOL_KEEP_SET = new Set<string>(LEGACY_APP_TOOL_KEEP_LIST);
 const SVG_DOCUMENT_START =
 	/^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i;
 
+export interface HostedPackageExtras {
+	iconSvg?: string;
+	tools?: NaiaTool[];
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) {
+		return undefined;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) {
+		return undefined;
+	}
+	return value as Record<string, unknown>;
+}
+
 /**
- * R6: desktop inlines the package `app.json` `iconUrl` SVG (Rust
- * `app_list_installed`). A hosted bundle is the same package, so read the same
- * files next to its entry. Returns undefined on any mismatch so the manifest
- * emoji stays as the fallback.
+ * Strictly validate and normalize `tools` declared in a same-origin hosted
+ * `app.json`. Enforces:
+ * - max 24 tools
+ * - `name` matching `/^skill_[a-z0-9_]{3,60}$/`
+ * - rejects `SHELL_RESERVED_TOOL_NAMES` and `LEGACY_APP_TOOL_KEEP_LIST`
+ * - `description` string `<= 500` chars
+ * - optional JSON-schema object `parameters`
+ * - `tier` clamped to `[0, 2]` (default `1`)
  */
-export async function readPackageIconSvg(
+export function parseHostedAppTools(rawTools: unknown): NaiaTool[] {
+	if (!Array.isArray(rawTools)) return [];
+	const out: NaiaTool[] = [];
+	const seen = new Set<string>();
+	for (const entry of rawTools.slice(0, MAX_HOSTED_APP_TOOLS)) {
+		const rec = asPlainObject(entry);
+		if (!rec) continue;
+		const name = typeof rec.name === "string" ? rec.name.trim() : "";
+		if (
+			!HOSTED_APP_TOOL_NAME_RE.test(name) ||
+			SHELL_RESERVED_TOOL_NAMES.has(name) ||
+			LEGACY_APP_TOOL_KEEP_SET.has(name) ||
+			seen.has(name)
+		) {
+			continue;
+		}
+		const description =
+			typeof rec.description === "string" ? rec.description.trim() : "";
+		if (!description || description.length > HOSTED_APP_TOOL_MAX_DESC_CHARS) {
+			continue;
+		}
+
+		let parameters: NaiaTool["parameters"];
+		if (rec.parameters !== undefined) {
+			const paramsRec = asPlainObject(rec.parameters);
+			if (!paramsRec) continue;
+			if (paramsRec.type !== undefined && paramsRec.type !== "object") continue;
+			const props =
+				paramsRec.properties !== undefined
+					? asPlainObject(paramsRec.properties)
+					: undefined;
+			if (paramsRec.properties !== undefined && !props) continue;
+			const req = paramsRec.required;
+			if (
+				req !== undefined &&
+				(!Array.isArray(req) || !req.every((r) => typeof r === "string"))
+			) {
+				continue;
+			}
+			parameters = {
+				type: "object",
+				...(props ? { properties: { ...props } } : {}),
+				...(Array.isArray(req) ? { required: [...req] } : {}),
+			};
+		}
+
+		const rawTier = rec.tier;
+		const tier =
+			typeof rawTier === "number" && Number.isFinite(rawTier)
+				? Math.min(2, Math.max(0, Math.trunc(rawTier)))
+				: 1;
+
+		seen.add(name);
+		out.push({
+			name,
+			description,
+			...(parameters !== undefined ? { parameters } : {}),
+			tier,
+			...(typeof rec.exported === "boolean" ? { exported: rec.exported } : {}),
+		});
+	}
+	return out;
+}
+
+async function readHostedSvgIcon(
 	fetchImpl: typeof fetch,
-	entryUrl: string,
+	base: URL,
+	rawIconUrl: unknown,
 ): Promise<string | undefined> {
-	const base = new URL("./", entryUrl);
-	const res = await fetchImpl(new URL("app.json", base).toString(), {
-		credentials: "omit",
-	});
-	if (!res.ok) return undefined;
-	const meta = (await res.json()) as { iconUrl?: unknown } | null;
-	const iconPath = typeof meta?.iconUrl === "string" ? meta.iconUrl.trim() : "";
+	const iconPath = typeof rawIconUrl === "string" ? rawIconUrl.trim() : "";
 	if (!iconPath || iconPath.includes("..") || !/\.svg$/i.test(iconPath)) {
 		return undefined;
 	}
@@ -216,6 +305,94 @@ export async function readPackageIconSvg(
 		return undefined;
 	}
 	return svg;
+}
+
+/**
+ * Read package icon SVG and validated `tools` from a verified same-origin
+ * hosted `app.json`.
+ *
+ * Security invariants:
+ * - Never runs for `isPaidStoreOnlyApp(appId)` (paid apps remain strictly
+ *   signed-ZIP verified).
+ * - Fetches `app.json` with `credentials: "omit"` and enforces a 128 KB cap.
+ * - Rejects the manifest if `meta.id` is present and differs from `appId`.
+ * - Requires exact `meta.id === appId` before accepting `meta.tools`.
+ */
+export async function readHostedPackageExtras(
+	fetchImpl: typeof fetch,
+	verifiedFrameSrc: string,
+	appId?: string,
+): Promise<HostedPackageExtras> {
+	if (appId && isPaidStoreOnlyApp(appId)) {
+		return {};
+	}
+	const base = new URL("./", verifiedFrameSrc);
+	const res = await fetchImpl(new URL("app.json", base).toString(), {
+		credentials: "omit",
+	});
+	if (!res.ok) return {};
+
+	const contentLength = res.headers?.get?.("content-length");
+	if (contentLength) {
+		const parsedLength = Number(contentLength);
+		if (
+			Number.isFinite(parsedLength) &&
+			parsedLength > HOSTED_APP_JSON_MAX_BYTES
+		) {
+			return {};
+		}
+	}
+
+	let rawText: string;
+	if (typeof res.text === "function") {
+		rawText = await res.text();
+	} else {
+		rawText = JSON.stringify(await res.json());
+	}
+	if (
+		new TextEncoder().encode(rawText).byteLength > HOSTED_APP_JSON_MAX_BYTES
+	) {
+		return {};
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(rawText);
+	} catch {
+		return {};
+	}
+	const meta = asPlainObject(parsed);
+	if (!meta) return {};
+
+	const metaId = typeof meta.id === "string" ? meta.id.trim() : undefined;
+	if (appId && metaId !== undefined && metaId !== appId) {
+		return {};
+	}
+
+	const iconSvg = await readHostedSvgIcon(fetchImpl, base, meta.iconUrl);
+	const tools =
+		appId && metaId === appId && Array.isArray(meta.tools)
+			? parseHostedAppTools(meta.tools)
+			: undefined;
+
+	return {
+		...(iconSvg ? { iconSvg } : {}),
+		...(tools && tools.length > 0 ? { tools } : {}),
+	};
+}
+
+/**
+ * R6: desktop inlines the package `app.json` `iconUrl` SVG (Rust
+ * `app_list_installed`). A hosted bundle is the same package, so read the same
+ * files next to its entry. Returns undefined on any mismatch so the manifest
+ * emoji stays as the fallback.
+ */
+export async function readPackageIconSvg(
+	fetchImpl: typeof fetch,
+	entryUrl: string,
+): Promise<string | undefined> {
+	const extras = await readHostedPackageExtras(fetchImpl, entryUrl);
+	return extras.iconSvg;
 }
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -373,7 +550,10 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 	private readonly getShellBasePath: () => string;
 	private readonly onUnauthorized: () => void;
 	private readonly stage1HostedCatalog: boolean;
-	private readonly packageIconCache = new Map<string, Promise<string | undefined>>();
+	private readonly hostedPackageExtrasCache = new Map<
+		string,
+		Promise<HostedPackageExtras>
+	>();
 	private readonly getPortalBaseUrl: () => string;
 	private readonly getLocale: () => string;
 	private readonly getAppSigningPublicKey: (() => string) | undefined;
@@ -1002,12 +1182,15 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 					product.hostedEntryUrl ??
 					this.resolveDefaultHostedEntryUrl(appId, product.version);
 				const verifiedFrameSrc = this.resolveFrameSrc(candidateEntry);
-				const iconSvg = product.manifest.iconSvg
-					? undefined
-					: await this.loadPackageIconSvg(verifiedFrameSrc);
+				const extras = await this.loadHostedPackageExtras(
+					verifiedFrameSrc,
+					appId,
+				);
+				const iconSvg = product.manifest.iconSvg ? undefined : extras.iconSvg;
 				return {
 					...product.manifest,
 					...(iconSvg ? { iconSvg } : {}),
+					...(extras.tools?.length ? { tools: extras.tools } : {}),
 					id: appId,
 					version: product.version,
 					htmlEntry: verifiedFrameSrc,
@@ -1134,13 +1317,19 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		}
 	}
 
-	private loadPackageIconSvg(entryUrl: string): Promise<string | undefined> {
-		const cached = this.packageIconCache.get(entryUrl);
+	private loadHostedPackageExtras(
+		entryUrl: string,
+		appId: string,
+	): Promise<HostedPackageExtras> {
+		const cacheKey = `${appId}\0${entryUrl}`;
+		const cached = this.hostedPackageExtrasCache.get(cacheKey);
 		if (cached) return cached;
-		const pending = readPackageIconSvg(this.fetchImpl, entryUrl).catch(
-			() => undefined,
-		);
-		this.packageIconCache.set(entryUrl, pending);
+		const pending = readHostedPackageExtras(
+			this.fetchImpl,
+			entryUrl,
+			appId,
+		).catch(() => ({}));
+		this.hostedPackageExtrasCache.set(cacheKey, pending);
 		return pending;
 	}
 
