@@ -448,6 +448,7 @@ import {
 } from "../lib/tts/webgpu-voxcpm2";
 import { useWebModelStatus } from "./WebModelStatusBar";
 import {
+	WEB_NVA_RETRY_EVENT,
 	WEB_SETTINGS_ASSETS_CHANGED_EVENT,
 	clearWebUploadedNvaManifestMetaCache,
 	listWebUploadedNvaModels,
@@ -4840,6 +4841,9 @@ export function SettingsTab() {
 	) {
 		if (revision !== nvaSelectRevision.current) return;
 		const selectedNva = nextNva || nvaModel || DEFAULT_NVA_MODEL;
+		const retryFailedModel =
+			isWebMode() && selectedNva === nvaModel &&
+			!!useCascadeAvatarStore.getState().nvaLoadError;
 		if (isWebMode()) {
 			recordUserSelectionIntentSync(
 				buildSelectionTargetKeys({ name: selectedNva }),
@@ -4856,6 +4860,9 @@ export function SettingsTab() {
 			if (revision !== nvaSelectRevision.current) return;
 			setAvatarProvider("naia-video-avatar");
 			setNvaModel(selectedNva);
+			if (retryFailedModel) {
+				window.dispatchEvent(new CustomEvent(WEB_NVA_RETRY_EVENT, { detail: selectedNva }));
+			}
 			if (workspace && committed) {
 				if (!isWebMode()) {
 					void writeSlotsManifest(
@@ -8314,6 +8321,16 @@ export function SettingsTab() {
 						<div className="settings-field">
 							<div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
 								<label style={{ margin: 0 }}>{t("settings.avatarProviderVideo")}</label>
+								{isWebMode() && nvaLoadError && !pendingNvaApply && (
+									<span role="alert" data-testid="settings-nva-retry">
+										{nvaLoadError.includes("nva_bridge_read_failed")
+											? t("webExplorer.importFailed")
+											: t("avatar.videoFailed")}{" "}
+										<button type="button" onClick={() => void persistVideoAvatarSelection(nvaModel)}>
+											{t("common.retry")}
+										</button>
+									</span>
+								)}
 								{pendingNvaApply && (
 									<span
 										role="status"

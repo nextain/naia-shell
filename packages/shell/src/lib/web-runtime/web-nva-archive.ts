@@ -38,6 +38,7 @@ import {
 import { WEB_NVA_ASSETS } from "./web-assets";
 
 export const WEB_NVA_FILES_DIR = `${WEB_ADK_PATH}/naia-settings/nva-files`;
+export const WEB_NVA_RETRY_EVENT = "naia-web-nva-retry";
 export const WEB_SETTINGS_ASSETS_CHANGED_EVENT =
 	"naia-web-settings-assets-changed";
 
@@ -2591,7 +2592,10 @@ async function findUploadedNvaFile(
 					relPath,
 					error: error instanceof Error ? error.message : String(error),
 				});
-				return null;
+				// A failed transfer is not a missing asset. Returning null here
+				// would label the built-in fallback as the user's custom avatar.
+				if (isNotFoundError(error)) return null;
+				throw new Error("nva_bridge_read_failed");
 			}
 			if (bridgeBytes && bridgeBytes.byteLength > 0 && opfs !== getWebFs()) {
 				const lastSlash = relPath.lastIndexOf("/");

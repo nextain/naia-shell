@@ -1600,6 +1600,26 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		expect(document.querySelectorAll('video[data-video-avatar-staging="true"]')).toHaveLength(0);
 	});
 
+	it("retries an interrupted bridge read only for the selected NVA", async () => {
+		setWebAssetsModeForTests(true);
+		const read = vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive")
+			.mockRejectedValue(new Error("nva_bridge_read_failed"));
+		const retry = (detail: string) => window.dispatchEvent(
+			new CustomEvent(webNvaArchive.WEB_NVA_RETRY_EVENT, { detail }),
+		);
+		const { unmount } = render(<VideoAvatarCanvas nvaModel="알파.nva" />);
+		await vi.waitFor(() =>
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toContain("nva_bridge_read_failed"),
+		);
+		act(() => { retry("other.nva"); });
+		expect(read).toHaveBeenCalledTimes(1);
+		act(() => { retry("알파.nva"); });
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+		unmount();
+		act(() => { retry("알파.nva"); });
+		expect(read).toHaveBeenCalledTimes(2);
+	});
+
 	it("recovers only the last committed renderer after a canceled replacement and preflight failure", async () => {
 		setWebAssetsModeForTests(true);
 		const makeArchive = (id: string) => ({

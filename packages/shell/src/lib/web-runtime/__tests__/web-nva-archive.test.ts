@@ -6,6 +6,7 @@ import { strToU8, zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listNaiaAssets } from "../../adk-store";
 import { setWebAssetsModeForTests } from "../web-assets";
+import { createMemoryWebFs, setLocalBridgeWebFs } from "../web-fs";
 import {
 	MAX_WEB_NVA_GOP_PROBES,
 	isCandidateWebUploadedNvaModel,
@@ -283,6 +284,22 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 	afterEach(() => {
 		setWebAssetsModeForTests(null);
 		vi.unstubAllGlobals();
+	});
+
+	it("distinguishes a bridge transfer error from a missing custom NVA", async () => {
+		setWebAssetsModeForTests(true);
+		const fs = createMemoryWebFs();
+		const read = vi.fn()
+			.mockRejectedValueOnce(new Error("local_bridge_fs_http_503"))
+			.mockResolvedValueOnce(null);
+		setLocalBridgeWebFs({ ...fs, readBytes: read });
+		try {
+			await expect(loadWebUploadedNvaArchive("알파.nva")).rejects.toThrow("nva_bridge_read_failed");
+			await expect(loadWebUploadedNvaArchive("알파.nva")).resolves.toBeNull();
+			expect(read).toHaveBeenCalledTimes(2);
+		} finally {
+			setLocalBridgeWebFs(null);
+		}
 	});
 
 	it("parses flat and single-folder .nva ZIP archives, resolves stacked/webm clips, and rejects traversal", async () => {

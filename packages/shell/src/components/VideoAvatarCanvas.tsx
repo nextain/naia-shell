@@ -57,6 +57,7 @@ import {
 } from "../lib/web-runtime/web-assets";
 import {
 	type LoadedWebNvaArchive,
+	WEB_NVA_RETRY_EVENT,
 	extractShowcaseNvaId,
 	hydrateShowcaseWebNvaArchive,
 	isAbortError,
@@ -186,6 +187,18 @@ function base64ToBlobUrl(base64: string, mimeType: string): string {
 export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	// FS 전환·에셋 변경에도 같은 모델명을 다시 읽는다(단일 ADK 루트).
 	const [fsReload, setFsReload] = useState(0);
+	useEffect(() => {
+		if (!usesWebAgentCore()) return;
+		const retry = (event: Event) => {
+			if ((event as CustomEvent<string>).detail !== nvaModel) return;
+			const store = useCascadeAvatarStore.getState();
+			if (!store.nvaLoadError) return;
+			store.setNvaLoadError(null);
+			setFsReload((n) => n + 1);
+		};
+		window.addEventListener(WEB_NVA_RETRY_EVENT, retry);
+		return () => window.removeEventListener(WEB_NVA_RETRY_EVENT, retry);
+	}, [nvaModel]);
 	useEffect(() => {
 		const bump = (): void => setFsReload((n) => n + 1);
 		const unsubscribe = subscribeLocalBridgeWebFs(bump);
