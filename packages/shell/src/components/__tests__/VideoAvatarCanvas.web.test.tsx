@@ -5,7 +5,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
+import {
+	setDesktopWebCoreForTests,
+	setWebAssetsModeForTests,
+} from "../../lib/web-runtime/web-assets";
 import { getLocale, setLocale, t } from "../../lib/i18n";
 import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
 import {
@@ -127,6 +130,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 	afterEach(() => {
 		cleanup();
 		setWebAssetsModeForTests(null);
+		setDesktopWebCoreForTests(null);
 		clearCameraActions();
 		resetUiPreferencesForTests();
 		vi.useRealTimers();
@@ -1774,6 +1778,34 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		expect(
 			container.querySelector("output[data-video-avatar-status='error']"),
 		).toBeNull();
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+	});
+
+	it("#11 Desktop WebCore loads bundled /nva/naia/manifest.json + .stacked.mp4 without read_local_binary", async () => {
+		setWebAssetsModeForTests(false);
+		setDesktopWebCoreForTests(true);
+		mockGetAdkPath.mockReturnValue("");
+		vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive").mockResolvedValue(null);
+		const fetchSpy = mockWebAvatarAssets();
+
+		const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-mode",
+				"prebaked",
+			),
+		);
+		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+			signal: expect.any(AbortSignal),
+		});
+		expect(mockInvoke).not.toHaveBeenCalledWith(
+			"read_local_binary",
+			expect.anything(),
+		);
+		const videoEl = container.querySelector("video") as HTMLVideoElement;
+		expect(videoEl.getAttribute("src") ?? videoEl.src).toContain(
+			"/nva/naia/clips/idle.stacked.mp4",
+		);
 		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
 	});
 });

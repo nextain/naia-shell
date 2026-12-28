@@ -220,11 +220,12 @@ export async function restoreStartupBackground(options: {
 	const seq = ++startupBackgroundRestoreSeq;
 	const isStale = () =>
 		(options.isCancelled?.() ?? false) || seq !== startupBackgroundRestoreSeq;
-	// WO-03: 웹판 저장값이 없으면 번들 배경 기본값을 쓴다.
+	// WO-03: 웹판·Desktop WebCore 저장값이 없으면 번들 배경 기본값을 쓴다.
+	const useWebBg = usesWebAgentCore();
 	const config = loadConfig();
 	const saved =
 		(config?.backgroundVideo as string | undefined) ??
-		(isWebMode() ? WEB_DEFAULT_BACKGROUND : DEFAULT_BG_VIDEO);
+		(useWebBg ? WEB_DEFAULT_BACKGROUND : DEFAULT_BG_VIDEO);
 	let paths: string[];
 	try {
 		paths = await listNaiaAssets("background");
@@ -244,13 +245,16 @@ export async function restoreStartupBackground(options: {
 	// 파일명 끝부분 일치(endsWith)로는 `xmy-photo.webp` 가 `my-photo.webp` 로
 	// 잘못 골라진다. 양쪽 모두 정확한 식별자로만 푼다.
 	let match: string | undefined;
-	if (isWebMode()) {
-		match = resolveWebBackgroundSelection(saved, paths) ?? undefined;
+	if (useWebBg) {
+		match =
+			resolveWebBackgroundSelection(saved, paths) ??
+			resolveDesktopBackgroundSelection(saved, paths) ??
+			undefined;
 	} else {
 		match = resolveDesktopBackgroundSelection(saved, paths) ?? undefined;
 	}
 	if (!match) {
-		if (isStale() || !isWebMode()) return;
+		if (isStale() || !useWebBg) return;
 		Logger.warn(
 			"App",
 			"saved background not found in web assets; falling back to default background",
@@ -275,7 +279,7 @@ export async function restoreStartupBackground(options: {
 		blobUrl = await toLocalBlobUrl(match);
 	} catch (error) {
 		// 데스크톱은 기존 동작(호출자 책임)을 유지한다.
-		if (!isWebMode()) throw error;
+		if (!useWebBg) throw error;
 		if (isStale()) return;
 		const reason = error instanceof Error ? error.message : String(error);
 		Logger.warn(

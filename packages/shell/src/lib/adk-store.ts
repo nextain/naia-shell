@@ -262,17 +262,28 @@ export async function listNaiaAssets(
 		return [];
 	}
 	const adkPath = getAdkPath();
-	if (!adkPath) return [];
+	if (!adkPath) {
+		return isDesktopWebCore() && subdir === "background"
+			? WEB_BACKGROUND_ASSETS.map((asset) => asset.url)
+			: [];
+	}
 	try {
 		const filenames = await invoke<string[]>("list_naia_assets", {
 			adkPath,
 			subdir,
 		});
 		const sep = adkPath.includes("\\") ? "\\" : "/";
-		return filenames.map(
+		const resolved = filenames.map(
 			(name) => `${adkPath}${sep}naia-settings${sep}${subdir}${sep}${name}`,
 		);
+		if (resolved.length === 0 && isDesktopWebCore() && subdir === "background") {
+			return WEB_BACKGROUND_ASSETS.map((asset) => asset.url);
+		}
+		return resolved;
 	} catch {
+		if (isDesktopWebCore() && subdir === "background") {
+			return WEB_BACKGROUND_ASSETS.map((asset) => asset.url);
+		}
 		return [];
 	}
 }
@@ -372,7 +383,7 @@ export async function toLocalBlobUrl(filePath: string): Promise<string> {
 	// (웹 convertFileSrc는 identity라 아래 fallback과 결과가 같지만, 실패한
 	//  read_local_binary 왕복 전에 바로 반환해 desktop_only 경고를 남기지 않는다.)
 	if (
-		useRemoteOrWeb &&
+		(useRemoteOrWeb || isDesktopWebCore()) &&
 		/^(https?:|blob:|data:|\/|avatars\/|assets\/|backgrounds\/|nva\/)/.test(
 			effectivePath,
 		)

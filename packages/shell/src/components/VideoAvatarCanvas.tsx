@@ -49,9 +49,11 @@ import {
 	useUiPreference,
 } from "../lib/ui-preferences";
 import {
+	isDesktopWebCore,
 	isNarrowPortraitScreen,
 	isWebMode,
 	resolveWebPublicAssetUrl,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import {
 	type LoadedWebNvaArchive,
@@ -96,18 +98,18 @@ const DEFAULT_NVA_PAN: NvaPan = { x: 0, y: 0 };
 const WEB_DEFAULT_NVA_ZOOM = 0.78;
 const WEB_DEFAULT_NVA_PAN: NvaPan = { x: 0, y: -8 };
 
-export function getDefaultNvaZoom(webMode = isWebMode()): number {
+export function getDefaultNvaZoom(webMode = usesWebAgentCore()): number {
 	return webMode ? WEB_DEFAULT_NVA_ZOOM : 1;
 }
 
-export function getDefaultNvaPan(webMode = isWebMode()): NvaPan {
+export function getDefaultNvaPan(webMode = usesWebAgentCore()): NvaPan {
 	return webMode ? { ...WEB_DEFAULT_NVA_PAN } : { ...DEFAULT_NVA_PAN };
 }
 
 function videoTransform(pan: NvaPan, zoom = 1): string {
 	const base = `translate(calc(var(--nva-center-offset, var(--naia-width, 320px) / 2 - calc(var(--naia-vw, 1vw) * 50)) + ${pan.x}px), ${pan.y}px)`;
 	// Web renders zoom via canvas buffer sizing instead of CSS scale.
-	return isWebMode() ? base : `${base} scale(${zoom})`;
+	return usesWebAgentCore() ? base : `${base} scale(${zoom})`;
 }
 const MIN_NVA_ZOOM = 0.5;
 const MAX_NVA_ZOOM = 3;
@@ -255,7 +257,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			disposeSession(active);
 		};
 	}, []);
-	const webMode = isWebMode();
+	const webMode = usesWebAgentCore();
 	const defaultZoom = getDefaultNvaZoom(webMode);
 	const defaultPan = useMemo(() => getDefaultNvaPan(webMode), [webMode]);
 	const persistedPan = useUiPreference<NvaPan>(
@@ -425,7 +427,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		setMountAttempt(null);
 		const preserveActive =
 			activeSessionRef.current !== null ||
-			(isWebMode() && lastCommittedSourceRef.current !== null);
+			(usesWebAgentCore() && lastCommittedSourceRef.current !== null);
 		if (!preserveActive) {
 			lastCommittedSourceRef.current = null;
 			setMode("loading");
@@ -434,7 +436,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			setLoaded(false);
 			useCascadeAvatarStore.getState().setNvaLoadError(null);
 		}
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			const abortController = new AbortController();
 			const trimmedModel = nvaModel?.trim() ?? "";
 			const isTrustedStudioRemoteDir =
@@ -763,21 +765,39 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			syncAvatarCanvasBufferSize(canvas, nextManifest, zoomRef.current);
 		}
 		const urls = new Map<string, string>();
-		// Web mode serves bundled /nva/... and OPFS archives over fetch/blob URLs:
+		// Web mode and Desktop WebCore serve bundled /nva/... and OPFS archives over fetch/blob URLs:
 		// never touch the desktop ADK path (or its Tauri invoke) on that path.
-		const adkPath = isWebMode() ? "" : (getAdkPath() ?? "");
+		const unifiedWebCore = usesWebAgentCore();
+		const desktopBundledOnly =
+			isDesktopWebCore() && !isWebMode() && !webArchive;
+		const adkPath = unifiedWebCore ? "" : (getAdkPath() ?? "");
 		const bundleName =
 			bundleDir.split(/[/\\]/).filter(Boolean).pop() ??
 			activeModelId?.split(/[/\\]/).filter(Boolean).pop() ??
 			"";
-		const preferStacked = shouldUseStackedAlpha();
-		const webmUnsupported = isWebKitWithoutVp9Alpha();
+		const preferStacked = desktopBundledOnly ? true : shouldUseStackedAlpha();
+		const webmUnsupported = desktopBundledOnly
+			? true
+			: isWebKitWithoutVp9Alpha();
 
 		const resolveDirectLocalUrl = async (
 			relativePath: string,
 		): Promise<string> => {
 			const cached = urls.get(relativePath);
 			if (cached) return cached;
+			if (unifiedWebCore && webArchive) {
+				const url = await webArchive.resolveAssetUrl(
+					relativePath,
+					preferStacked,
+				);
+				urls.set(relativePath, url);
+				return url;
+			}
+			if (unifiedWebCore) {
+				const url = resolveNvaAssetPath(bundleDir, relativePath);
+				urls.set(relativePath, url);
+				return url;
+			}
 			const url = await toLocalBlobUrl(
 				resolveNvaAssetPath(bundleDir, relativePath),
 			);
@@ -865,20 +885,20 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			resolveAssetUrl: async (relativePath) => {
 				const cached = urls.get(relativePath);
 				if (cached) return cached;
-				if (isWebMode() && webArchive) {
+				if (unifiedWebCore && webArchive) {
 					const url = await webArchive.resolveAssetUrl(
 						relativePath,
-						shouldUseStackedAlpha(),
+						preferStacked,
 					);
 					urls.set(relativePath, url);
 					return url;
 				}
-				if (isWebMode()) {
+				if (unifiedWebCore) {
 					const url = resolveWebNvaAssetUrl(
 						bundleDir,
 						nextManifest,
 						relativePath,
-						shouldUseStackedAlpha(),
+						preferStacked,
 						resolveNvaAssetPath,
 					);
 					urls.set(relativePath, url);
@@ -900,6 +920,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 				const resolved: ResolvedNvaClipSource[] = [];
 				for (const candidate of candidates) {
 					if (candidate.inferredFallback) {
+						if (desktopBundledOnly && resolved.length > 0) continue;
 						// Only probe inferred `.stacked.mp4` / `.mp4` eagerly when VP9+Alpha WebM
 						// is unsupported (macOS WKWebView / Safari) or after primary failure.
 						if (!webmUnsupported) continue;
@@ -913,6 +934,13 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 								resolvedPath: candidate.path,
 							});
 						}
+						continue;
+					}
+					if (
+						desktopBundledOnly &&
+						/\.webm$/i.test(candidate.path) &&
+						resolved.length > 0
+					) {
 						continue;
 					}
 					// Declared in `manifest.stacked_alpha.clips` or primary clip path.
@@ -948,10 +976,10 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			},
 			// Read bytes directly: a Linux webm URL is MediaSource-backed and not fetch()able;
 			// OPFS-uploaded web `.nva` archives also supply clip and speech blobs from memory.
-			loadAssetBlob: isWebMode()
+			loadAssetBlob: unifiedWebCore
 				? webArchive
 					? (relativePath) =>
-							webArchive.loadAssetBlob(relativePath, shouldUseStackedAlpha())
+							webArchive.loadAssetBlob(relativePath, preferStacked)
 					: undefined
 				: loadAssetBlob,
 			onSpeaking: (speaking) => {

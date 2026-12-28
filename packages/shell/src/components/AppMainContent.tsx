@@ -44,6 +44,7 @@ import {
 	isWebMode,
 	resolveWebPublicAssetUrl,
 	syncWebModeRootAttribute,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
 import { getWebAdkStatus, subscribeWebAdkStatus } from "../lib/web-runtime/web-adk-status";
@@ -249,6 +250,7 @@ export function AppMainContent(props: AppMainContentProps) {
 		return next;
 	}, [closedApps, activeApp]);
 	const webMode = isWebMode();
+	const unifiedHome = usesWebAgentCore();
 	const webHostedAppOpen =
 		webMode &&
 		showAppTitlebar &&
@@ -303,7 +305,7 @@ export function AppMainContent(props: AppMainContentProps) {
 			});
 			return () => cancelAnimationFrame(frame);
 		}
-		if (prev !== null && activeApp === null && isWebMode()) {
+		if (prev !== null && activeApp === null && unifiedHome) {
 			setHomeFocusSignal((n) => n + 1);
 		}
 		return undefined;
@@ -1093,7 +1095,7 @@ export function AppMainContent(props: AppMainContentProps) {
 								<DeferredChatArea
 									variant={chatVariant}
 									headerControls={
-										webMode && !kioskDemo ? undefined : (
+										unifiedHome && !kioskDemo ? undefined : (
 											<>
 												<Suspense fallback={null}>
 												<AiControlBar showCameraControls={false} isNva={avatarProvider === "naia-video-avatar"} />
@@ -1143,10 +1145,10 @@ export function AppMainContent(props: AppMainContentProps) {
 						<>
 							<AppBar
 								onAddApp={() => setShowAppInstall(true)}
-								homeCompact={webMode && !kioskDemo}
+								homeCompact={unifiedHome && !kioskDemo}
 								announcements={announcements}
 							/>
-							{(appInstallRequest || (!webMode && showAppInstall)) && (
+							{(appInstallRequest || (!unifiedHome && showAppInstall)) && (
 								<ErrorBoundary scope="AppInstallDialog">
 									<Suspense
 										fallback={
@@ -1174,11 +1176,11 @@ export function AppMainContent(props: AppMainContentProps) {
 							<DeferredOnboardingWizard onComplete={onOnboardingComplete} />
 						) : (
 							<>
-								{webMode && !kioskDemo && activeApp === null && (
+								{unifiedHome && !kioskDemo && activeApp === null && (
 									<WebHome homeFocusSignal={homeFocusSignal} />
 								)}
 								{/* Portrait mode hides the right pane. Shell dialogs must stay outside it. */}
-								{webMode && !showOnboarding && createPortal(
+								{unifiedHome && !showOnboarding && createPortal(
 									<>
 										{!kioskDemo && <CardGuestGallery />}
 										{showAppInstall && !appInstallRequest && !kioskDemo && (

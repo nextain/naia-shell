@@ -369,7 +369,9 @@ function readPositiveIntegerEnv(
 	return value;
 }
 
-export function desktopPublicAssetsPlugin(): Plugin {
+export function desktopPublicAssetsPlugin(
+	includeWebBackgrounds = false,
+): Plugin {
 	let outputDirectory = "";
 	const publicDirectory = path.resolve(__dirname, "public");
 	return {
@@ -391,7 +393,9 @@ export function desktopPublicAssetsPlugin(): Plugin {
 					} catch {
 						isDir = false;
 					}
-					return shouldIncludeDesktopPublicAsset(rel, isDir);
+					return shouldIncludeDesktopPublicAsset(rel, isDir, {
+						includeWebBackgrounds,
+					});
 				},
 			});
 		},
@@ -445,7 +449,9 @@ export default defineConfig(async ({ mode, command }) => {
 		publicDir: command === "build" && !isWeb ? false : "public",
 		plugins: [
 			react(),
-			...(command === "build" && !isWeb ? [desktopPublicAssetsPlugin()] : []),
+			...(command === "build" && !isWeb
+				? [desktopPublicAssetsPlugin(useWebAgentCore)]
+				: []),
 			virtualAgentWorkerPlugin(useWebAgentCore),
 			axEmbedCssPlugin(
 				embedPaths,
