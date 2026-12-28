@@ -204,8 +204,8 @@ export async function handleWebWorkspaceCommand(
 	const uiConfigPath = webAdkOpfsPath("naia-settings/ui-config.json");
 
 	if (cmd === "reset_naia_config_files") {
-		await fs.removeFile?.(configPath);
-		await fs.removeFile?.(uiConfigPath);
+		await fs.removeFile?.(configPath, { userInitiated: true });
+		await fs.removeFile?.(uiConfigPath, { userInitiated: true });
 		return null;
 	}
 
@@ -411,7 +411,7 @@ export async function handleWebWorkspaceCommand(
 		}
 		const convDir = resolveWebConversationsDir();
 		const filePath = `${convDir}/${safeSessionBase(parsed.sessionId)}.jsonl`;
-		await fs.removeFile?.(filePath);
+		await fs.removeFile?.(filePath, { userInitiated: true });
 		return null;
 	}
 
@@ -435,7 +435,7 @@ export async function clearWebConversations(
 		const entries = (await fs.listEntries?.(dir)) ?? [];
 		for (const entry of entries) {
 			if (!entry.endsWith(".jsonl")) continue;
-			await fs.removeFile?.(`${dir}/${entry}`);
+			await fs.removeFile?.(`${dir}/${entry}`, { userInitiated: true });
 		}
 	}
 }

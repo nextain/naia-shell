@@ -8,6 +8,8 @@
 import { unzipSync } from "fflate";
 import { normalizeNvaRelativePath } from "./nva";
 import { isValidVrmGlbHeader } from "./vrm-glb-header";
+import { webAdkOpfsPath } from "./web-runtime/web-adk-path";
+import { getOpfsWebFs, isLocalBridgeWebFsActive } from "./web-runtime/web-fs";
 import {
 	MAX_WEB_NVA_ARCHIVE_BYTES,
 	WEB_NVA_FILES_DIR,
@@ -831,6 +833,24 @@ export async function readWebNvaThumbnailUrl(
 	const fullPath = trimmed.startsWith(`${WEB_NVA_FILES_DIR}/`)
 		? trimmed
 		: `${WEB_NVA_FILES_DIR}/${leaf}`;
+
+	if (isLocalBridgeWebFsActive()) {
+		try {
+			const relPath = webAdkOpfsPath(`naia-settings/nva-files/${leaf}`);
+			const bytes = (await getOpfsWebFs().readBytes?.(relPath)) ?? null;
+			if (!bytes || bytes.byteLength === 0) {
+				return null;
+			}
+			const staticThumb = extractNvaThumbnailFromBytes(bytes);
+			const url = staticThumb
+				? createBlobUrlFromExtracted(staticThumb)
+				: await extractNvaVideoFirstFrameBlobUrl(bytes);
+			setCachedEntry(trimmed, url);
+			return url;
+		} catch {
+			return null;
+		}
+	}
 
 	try {
 		const blob = await readWebSettingsAssetBlob(fullPath);

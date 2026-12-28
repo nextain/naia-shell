@@ -499,6 +499,7 @@ export async function importWebSettingsAsset(
 			`Unsupported settings file type: ${name}`,
 		);
 	}
+	let nvaBytes: Uint8Array | null = null;
 	if (kind === "nva-files") {
 		if (file.size > MAX_WEB_NVA_ARCHIVE_BYTES) {
 			throw new WebSettingsAssetImportError(
@@ -506,11 +507,11 @@ export async function importWebSettingsAsset(
 				`NVA archive exceeds ${MAX_WEB_NVA_ARCHIVE_BYTES} bytes`,
 			);
 		}
-		const bytes = new Uint8Array(await file.arrayBuffer());
+		nvaBytes = new Uint8Array(await file.arrayBuffer());
 		// 검사 순서: ZIP·매니페스트 문법→필수 클립 존재→브라우저 디코드.
 		// 손상·누락 클립은 저장·선택 전에 여기서 실패하고 이전 선택을 유지한다.
 		try {
-			const archive = parseWebNvaZipBytes(bytes, `${directory}/${name}`);
+			const archive = parseWebNvaZipBytes(nvaBytes, `${directory}/${name}`);
 			await preflightWebNvaArchive(archive, { signal: options?.signal });
 		} catch (error) {
 			throw new WebSettingsAssetImportError(
@@ -587,11 +588,37 @@ export async function importWebSettingsAsset(
 	};
 	try {
 		// 탐색기 함수가 부모 폴더까지 만든다. 설정 첫 올리기가 빈 저장소에서도 된다.
-		return await importWebWorkspaceFile(
+		const savedPath = await importWebWorkspaceFile(
 			{ path: directory },
 			file,
 			baseImportOptions,
 		);
+		if (kind === "nva-files" && nvaBytes && canUseOpfsFallback()) {
+			const savedLeaf = leafName(savedPath);
+			if (savedLeaf) {
+				const opfs = getOpfsWebFs();
+				const relDir = nvaRelDir();
+				const relPath = `${relDir}/${savedLeaf}`;
+				try {
+					await opfs.ensureDir(relDir);
+					await opfs.writeBytes(relPath, nvaBytes);
+				} catch (mirrorError) {
+					Logger.warn(
+						"WebSettingsAssets",
+						"Best-effort local OPFS mirror of imported NVA failed",
+						{
+							relPath,
+							bytes: nvaBytes.byteLength,
+							error:
+								mirrorError instanceof Error
+									? mirrorError.message
+									: String(mirrorError),
+						},
+					);
+				}
+			}
+		}
+		return savedPath;
 	} catch (error) {
 		const errMsg = error instanceof Error ? error.message : String(error);
 		const isRelaySizeLimit =

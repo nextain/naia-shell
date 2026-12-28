@@ -139,7 +139,7 @@ export async function importWebBgmMusic(file: File): Promise<string> {
 	try {
 		await fs.writeBytes(relPath, new Uint8Array(await file.arrayBuffer()));
 	} catch (error) {
-		await fs.removeFile?.(relPath).catch(() => {});
+		await fs.removeFile?.(relPath, { userInitiated: true }).catch(() => {});
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
 			throw new WebBgmImportError("quota");
 		}
@@ -169,6 +169,8 @@ export async function readWebBgmMusicBlob(path: string): Promise<Blob> {
 export async function removeWebBgmMusic(path: string): Promise<void> {
 	const name = webBgmFileName(path);
 	if (!name) throw new Error("web_bgm_invalid_path");
-	await getWebFs().removeFile?.(`${bgmRelDir()}/${name}`);
+	await getWebFs().removeFile?.(`${bgmRelDir()}/${name}`, {
+		userInitiated: true,
+	});
 	globalThis.window?.dispatchEvent(new Event(WEB_BGM_MUSIC_CHANGED_EVENT));
 }

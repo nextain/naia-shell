@@ -552,7 +552,10 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 						return;
 					}
 					if (!/^[a-z0-9-]+$/.test(bundleName)) {
-						if (/^[A-Za-z0-9._-]+$/.test(bundleName)) {
+						if (
+							/^[\p{L}\p{N}._\- ]+$/u.test(bundleName) &&
+							!bundleName.includes("..")
+						) {
 							Logger.warn(
 								"VideoAvatarCanvas",
 								"Non-stock custom NVA identifier unavailable; falling back to built-in naia",

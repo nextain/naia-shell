@@ -976,6 +976,7 @@ export class WssRelayTransport {
 				if (bodyEncoding === "chunked") {
 					pending.chunkedStatus = status;
 					pending.chunkedHeaders = headers;
+					pending.resetTimer?.();
 					return;
 				}
 
@@ -1109,6 +1110,11 @@ export class WssRelayTransport {
 							400,
 						),
 					);
+					return;
+				}
+
+				if (pending.receivedCount < pending.chunkTotal) {
+					pending.resetTimer?.();
 					return;
 				}
 

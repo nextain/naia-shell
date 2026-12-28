@@ -457,6 +457,37 @@ function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
 	);
 }
 
+/**
+ * Strictly internal shell housekeeping remove targets that bypass fs_remove
+ * approval on non-agent `/v1/fs/remove-file` and `/v1/fs/remove-dir`.
+ * Agent-fs traffic (`/v1/agent/fs/*`) is NEVER exempt.
+ */
+export function isShellInternalStateRemove(rel: string, isAgentFs: boolean): boolean {
+	if (isAgentFs) return false;
+	if (typeof rel !== "string") return false;
+	const trimmed = rel.trim();
+	if (
+		trimmed.length === 0 ||
+		trimmed.startsWith("/") ||
+		trimmed.startsWith("\\") ||
+		trimmed.includes("\0") ||
+		trimmed.includes("//") ||
+		trimmed.includes("\\") ||
+		trimmed.split("/").some((seg) => seg === "." || seg === "..")
+	) {
+		return false;
+	}
+	const norm = trimmed.replace(/\/+$/, "");
+	return (
+		norm === "naia-settings/.handoff-tx" ||
+		norm.startsWith("naia-settings/.handoff-tx/") ||
+		norm === "naia-adk/naia-settings/.handoff-tx" ||
+		norm.startsWith("naia-adk/naia-settings/.handoff-tx/") ||
+		norm.startsWith("naia-settings/logs/") ||
+		norm.startsWith("naia-adk/naia-settings/logs/")
+	);
+}
+
 // Web-ADK bundle whitelist for the default-workspace bootstrap exemption.
 // Exact files at the workspace root (or under an optional `naia-adk/` prefix),
 // plus these directory prefixes (relative to the same roots).
@@ -3700,7 +3731,9 @@ export async function createBridgeServer(
 						return;
 					}
 					const rel = typeof body.path === "string" ? body.path : "";
+					resolveSafeWorkspacePath(workspaceRoot, rel);
 					if (
+						!isShellInternalStateRemove(rel, isAgentFs) &&
 						!(await checkFsApproval(
 							isAgentFs ? "agent_fs_remove_file" : "fs_remove_file",
 							`Remove ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
@@ -3731,7 +3764,9 @@ export async function createBridgeServer(
 						return;
 					}
 					const rel = typeof body.path === "string" ? body.path : "";
+					resolveSafeWorkspacePath(workspaceRoot, rel);
 					if (
+						!isShellInternalStateRemove(rel, isAgentFs) &&
 						!(await checkFsApproval(
 							isAgentFs ? "agent_fs_remove_dir" : "fs_remove_dir",
 							`Remove ${isAgentFs ? "agent " : ""}directory ${rel.slice(0, 120)}`,

@@ -45,8 +45,21 @@ export const MAX_WEB_NVA_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_WEB_NVA_ENTRIES = 512;
 const MAX_WEB_NVA_UNZIPPED_BYTES = 512 * 1024 * 1024;
 const SHOWCASE_NVA_NAME_RE = /^showcase-([A-Za-z0-9_-]+)(?:\.nva)?$/i;
-const SAFE_CUSTOM_NVA_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.nva$/i;
+const SAFE_CUSTOM_NVA_FILENAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._\- ]{0,127}\.nva$/iu;
 const SHOWCASE_HYDRATE_TIMEOUT_MS = 20_000;
+
+function isSafeCustomNvaLeaf(leaf: string): boolean {
+	if (!leaf || leaf.length > 128 || leaf !== leaf.trim()) return false;
+	if (
+		leaf.includes("..") ||
+		leaf.includes("/") ||
+		leaf.includes("\\") ||
+		leaf.includes("\0")
+	) {
+		return false;
+	}
+	return SAFE_CUSTOM_NVA_FILENAME_RE.test(leaf);
+}
 
 /**
  * Extract the public showcase ID from an NVA model identifier such as
@@ -69,9 +82,7 @@ export function isCustomUploadedNvaFileName(nvaModel: string): boolean {
 	if (!trimmed || hasParentDirectorySegment(trimmed)) return false;
 	const leaf = trimmed.split(/[/\\]/).filter(Boolean).pop() ?? "";
 	if (!leaf || leaf === "." || leaf === "..") return false;
-	return (
-		SHOWCASE_NVA_NAME_RE.test(leaf) || SAFE_CUSTOM_NVA_FILENAME_RE.test(leaf)
-	);
+	return SHOWCASE_NVA_NAME_RE.test(leaf) || isSafeCustomNvaLeaf(leaf);
 }
 
 /**
@@ -88,7 +99,7 @@ export async function saveWebUploadedNvaArchive(
 	if (
 		!leaf ||
 		hasParentDirectorySegment(trimmed) ||
-		!SAFE_CUSTOM_NVA_FILENAME_RE.test(leaf)
+		!isSafeCustomNvaLeaf(leaf)
 	) {
 		throw new Error("nva_invalid_filename");
 	}
@@ -2539,6 +2550,7 @@ async function probeNvaClip(
 
 async function findUploadedNvaFile(
 	nvaModel: string,
+	options?: { localCacheOnly?: boolean },
 ): Promise<{ file: File; bundleDir: string } | null> {
 	const trimmed = nvaModel.trim();
 	if (!trimmed || hasParentDirectorySegment(trimmed)) return null;
@@ -2565,11 +2577,44 @@ async function findUploadedNvaFile(
 		const isBridge = isLocalBridgeWebFsActive();
 		if (isBridge) {
 			// Local-first: always check fast browser OPFS cache before touching remote bridge.
-			const localBytes = await readNvaBytesFromFs(getOpfsWebFs(), relPath, true);
+			const opfs = getOpfsWebFs();
+			const localBytes = await readNvaBytesFromFs(opfs, relPath, true);
 			if (localBytes && localBytes.byteLength > 0) return localBytes;
+			if (options?.localCacheOnly === true) return null;
 			// Showcase archives are hydrated over same-origin HTTP rather than pulled over WSS relay.
 			if (extractShowcaseNvaId(trimmed)) return null;
-			return readNvaBytesFromFs(getWebFs(), relPath, true);
+			let bridgeBytes: Uint8Array | null = null;
+			try {
+				bridgeBytes = (await getWebFs().readBytes?.(relPath)) ?? null;
+			} catch (error) {
+				Logger.warn("WebNvaArchive", "Bridge NVA archive read failed", {
+					relPath,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return null;
+			}
+			if (bridgeBytes && bridgeBytes.byteLength > 0 && opfs !== getWebFs()) {
+				const lastSlash = relPath.lastIndexOf("/");
+				const parentDir = lastSlash > 0 ? relPath.slice(0, lastSlash) : "";
+				try {
+					if (parentDir) await opfs.ensureDir(parentDir);
+					await opfs.writeBytes(relPath, bridgeBytes);
+				} catch (mirrorError) {
+					Logger.warn(
+						"WebNvaArchive",
+						"Failed to mirror bridge NVA archive to local OPFS",
+						{
+							relPath,
+							bytes: bridgeBytes.byteLength,
+							error:
+								mirrorError instanceof Error
+									? mirrorError.message
+									: String(mirrorError),
+						},
+					);
+				}
+			}
+			return bridgeBytes;
 		}
 		return readNvaBytesFromFs(getWebFs(), relPath, false);
 	};
@@ -2750,9 +2795,19 @@ export async function readWebUploadedNvaManifestMeta(
 	if (uploadedNvaManifestMetaCache.has(leaf)) {
 		return uploadedNvaManifestMetaCache.get(leaf) ?? null;
 	}
+	const bridgeActive = isLocalBridgeWebFsActive();
 	try {
-		const located = await findUploadedNvaFile(nvaModel);
-		if (!located || located.file.size === 0 || located.file.size > MAX_WEB_NVA_ARCHIVE_BYTES) {
+		const located = await findUploadedNvaFile(
+			nvaModel,
+			bridgeActive ? { localCacheOnly: true } : undefined,
+		);
+		if (!located) {
+			if (!bridgeActive) {
+				uploadedNvaManifestMetaCache.set(leaf, null);
+			}
+			return null;
+		}
+		if (located.file.size === 0 || located.file.size > MAX_WEB_NVA_ARCHIVE_BYTES) {
 			uploadedNvaManifestMetaCache.set(leaf, null);
 			return null;
 		}

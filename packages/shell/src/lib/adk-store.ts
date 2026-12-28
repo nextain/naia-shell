@@ -1123,9 +1123,11 @@ async function rollbackUiConfigUnlocked(
 	const currentText = await fs.readText(uiOpfsPath).catch(() => null);
 	if (currentText === info.writtenUiText) {
 		if (info.priorUiText === null) {
-			await fs.removeFile?.(uiOpfsPath).catch(() => {});
+			await fs.removeFile?.(uiOpfsPath, { userInitiated: true }).catch(() => {});
 		} else {
-			await fs.writeBytes(uiOpfsPath, info.priorUiText).catch(() => {});
+			await fs
+				.writeBytes(uiOpfsPath, info.priorUiText, { userInitiated: true })
+				.catch(() => {});
 		}
 		return;
 	}
@@ -1182,9 +1184,13 @@ async function rollbackConfigUnlocked(
 	const currentText = await fs.readText(configOpfsPath).catch(() => null);
 	if (currentText === info.writtenConfigText) {
 		if (info.priorConfigText === null) {
-			await fs.removeFile?.(configOpfsPath).catch(() => {});
+			await fs
+				.removeFile?.(configOpfsPath, { userInitiated: true })
+				.catch(() => {});
 		} else {
-			await fs.writeBytes(configOpfsPath, info.priorConfigText).catch(() => {});
+			await fs
+				.writeBytes(configOpfsPath, info.priorConfigText, { userInitiated: true })
+				.catch(() => {});
 		}
 		return;
 	}

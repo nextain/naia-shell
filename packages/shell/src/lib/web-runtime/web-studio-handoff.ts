@@ -1942,7 +1942,7 @@ export async function writeVoiceRefToOpfs(
 			if (writeCommitted && !existed && !options?.onBeforeWrite) {
 				const currentBytes = await fs.readBytes?.(destRel).catch(() => null);
 				if (currentBytes !== null && equalByteArrays(currentBytes, bytes)) {
-					await fs.removeFile?.(destRel).catch(() => {});
+					await fs.removeFile?.(destRel, { userInitiated: true }).catch(() => {});
 				}
 			}
 			throw error;
@@ -2680,7 +2680,9 @@ export async function applyNormalizedCharacterCardToWebShell(
 							// Only remove a newly created file that THIS transaction actually
 							// committed and that still holds the bytes we wrote.
 							if (currentBytes !== null && equalByteArrays(currentBytes, entry.nextBytes)) {
-								await fs.removeFile?.(entry.relPath).catch(() => {});
+								await fs
+									.removeFile?.(entry.relPath, { userInitiated: true })
+									.catch(() => {});
 							}
 							continue;
 						}
@@ -2692,7 +2694,9 @@ export async function applyNormalizedCharacterCardToWebShell(
 							continue;
 						}
 						if (currentBytes !== null && equalByteArrays(currentBytes, entry.nextBytes)) {
-							await fs.writeBytes(entry.relPath, entry.prevBytes).catch(() => {});
+							await fs
+								.writeBytes(entry.relPath, entry.prevBytes, { userInitiated: true })
+								.catch(() => {});
 						}
 					} catch {
 						// Best-effort rollback on captured original adapter.
@@ -2711,17 +2715,45 @@ export async function applyNormalizedCharacterCardToWebShell(
 		};
 		const cleanupBackupDir = async () => {
 			if (!originFs || backupPaths.length === 0) return;
-			for (const bp of backupPaths.splice(0)) {
-				await originFs.removeFile?.(bp).catch(() => {});
-			}
-			await originFs.removeDir?.(backupDir).catch(() => {});
-			const txRoot = resolveHandoffOpfsPath(
-				"naia-settings/.handoff-tx",
-				originAdkOpfsDir,
-			);
-			const remaining = await originFs.listEntries?.(txRoot).catch(() => null);
-			if (remaining && remaining.length === 0) {
-				await originFs.removeDir?.(txRoot).catch(() => {});
+			try {
+				for (const bp of backupPaths.splice(0)) {
+					await originFs
+						.removeFile?.(bp, { userInitiated: true })
+						.catch((err) => {
+							Logger.warn("WebStudioHandoff", "Failed to remove handoff backup file", {
+								path: bp,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						});
+				}
+				await originFs
+					.removeDir?.(backupDir, { userInitiated: true })
+					.catch((err) => {
+						Logger.warn("WebStudioHandoff", "Failed to remove handoff backup dir", {
+							backupDir,
+							error: err instanceof Error ? err.message : String(err),
+						});
+					});
+				const txRoot = resolveHandoffOpfsPath(
+					"naia-settings/.handoff-tx",
+					originAdkOpfsDir,
+				);
+				const remaining = await originFs.listEntries?.(txRoot).catch(() => null);
+				if (remaining && remaining.length === 0) {
+					await originFs
+						.removeDir?.(txRoot, { userInitiated: true })
+						.catch((err) => {
+							Logger.warn("WebStudioHandoff", "Failed to remove empty handoff tx root", {
+								txRoot,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						});
+				}
+			} catch (err) {
+				Logger.warn("WebStudioHandoff", "Handoff backup cleanup failed", {
+					backupDir,
+					error: err instanceof Error ? err.message : String(err),
+				});
 			}
 		};
 		try {
