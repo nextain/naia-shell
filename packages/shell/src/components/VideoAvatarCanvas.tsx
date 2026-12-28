@@ -543,17 +543,27 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 				} else {
 					const segments = trimmedModel.split(/[/\\]/).filter(Boolean);
 					const bundleName = segments.at(-1) ?? "";
-					if (
-						!bundleName ||
-						segments.includes("..") ||
-						!/^[a-z0-9-]+$/.test(bundleName)
-					) {
+					if (!bundleName || segments.includes("..")) {
 						reportWebLoadError(
 							!bundleName ? "missing-nva-model" : "invalid-nva-model",
 						);
 						return;
 					}
-					directory = resolveWebPublicAssetUrl(`/nva/${bundleName}`);
+					if (!/^[a-z0-9-]+$/.test(bundleName)) {
+						if (/^[A-Za-z0-9._-]+$/.test(bundleName)) {
+							Logger.warn(
+								"VideoAvatarCanvas",
+								"Non-stock custom NVA identifier unavailable; falling back to built-in naia",
+								{ nvaModel: trimmedModel },
+							);
+							directory = resolveWebPublicAssetUrl(`/nva/${DEFAULT_NVA_MODEL}`);
+						} else {
+							reportWebLoadError("invalid-nva-model");
+							return;
+						}
+					} else {
+						directory = resolveWebPublicAssetUrl(`/nva/${bundleName}`);
+					}
 				}
 				const res = await fetch(`${directory}/manifest.json`, {
 					signal: abortController.signal,

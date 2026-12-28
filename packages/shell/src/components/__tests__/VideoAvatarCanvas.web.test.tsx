@@ -731,14 +731,14 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		});
 	});
 
-	it("rejects invalid bundle names in web mode without calling fetch or invoke", async () => {
+	it("rejects empty, traversal, or unsafe bundle names in web mode without calling fetch or invoke", async () => {
 		setWebAssetsModeForTests(true);
 		mockGetAdkPath.mockReturnValue(null as unknown as string);
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
 			.mockResolvedValue(new Response(webManifestJson, { status: 200 }));
 
-		for (const badModel of ["", "Naia", "../etc", "naia/Bad_Name", "naia$"]) {
+		for (const badModel of ["", "../etc", "naia$"]) {
 			cleanup();
 			useCascadeAvatarStore.getState().setRenderer(null);
 			useCascadeAvatarStore.getState().setNvaLoadError(null);
@@ -761,6 +761,35 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			);
 		}
 		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(mockInvoke).not.toHaveBeenCalled();
+	});
+
+	it("falls back to built-in /nva/naia for non-traversal custom identifiers failing stock slug pattern (e.g. my_avatar)", async () => {
+		setWebAssetsModeForTests(true);
+		mockGetAdkPath.mockReturnValue(null as unknown as string);
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(
+				async () => new Response(webManifestJson, { status: 200 }),
+			);
+
+		for (const customModel of ["my_avatar", "Naia", "naia/Custom_Avatar"]) {
+			cleanup();
+			fetchSpy.mockClear();
+			useCascadeAvatarStore.getState().setRenderer(null);
+			useCascadeAvatarStore.getState().setNvaLoadError(null);
+			const { container } = render(<VideoAvatarCanvas nvaModel={customModel} />);
+			await vi.waitFor(() =>
+				expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+					"data-video-avatar-mode",
+					"prebaked",
+				),
+			);
+			expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+				signal: expect.any(AbortSignal),
+			});
+			expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+		}
 		expect(mockInvoke).not.toHaveBeenCalled();
 	});
 

@@ -564,14 +564,22 @@ describe("#9 regression: Remote bridge local-first NVA apply & accurate error re
 	});
 
 	it("writes downloaded showcase NVA directly to local OPFS without pushing binary bytes over active LocalBridgeWebFs", async () => {
+		const webFsModule = await import("../../../lib/web-runtime/web-fs");
 		const { createMemoryWebFs, setLocalBridgeWebFs, setWebFsForTests } =
-			await import("../../../lib/web-runtime/web-fs");
+			webFsModule;
 		const bridgeFs = createMemoryWebFs();
 		const bridgeWriteSpy = vi.spyOn(bridgeFs, "writeBytes");
 		const opfsMemFs = createMemoryWebFs();
 		const opfsWriteSpy = vi.spyOn(opfsMemFs, "writeBytes");
+
+		// Ensure testFs is null so getWebFs() resolves to active bridgeFs (no shadowing!).
+		setWebFsForTests(null);
 		setLocalBridgeWebFs(bridgeFs);
-		setWebFsForTests(opfsMemFs);
+		const getOpfsSpy = vi
+			.spyOn(webFsModule, "getOpfsWebFs")
+			.mockReturnValue(opfsMemFs);
+
+		expect(webFsModule.getWebFs()).toBe(bridgeFs);
 
 		const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
 		const res = await studioEmbedModule.dispatchStudioEmbeddedApply(
@@ -591,9 +599,11 @@ describe("#9 regression: Remote bridge local-first NVA apply & accurate error re
 
 		try {
 			expect(res.ok).toBe(true);
+			expect(getOpfsSpy).toHaveBeenCalled();
 			expect(opfsWriteSpy).toHaveBeenCalledTimes(1);
 			expect(bridgeWriteSpy).not.toHaveBeenCalled();
 		} finally {
+			getOpfsSpy.mockRestore();
 			setLocalBridgeWebFs(null);
 			setWebFsForTests(null);
 		}
