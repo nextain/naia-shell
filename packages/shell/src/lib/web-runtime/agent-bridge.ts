@@ -18,6 +18,7 @@ import {
 	appendWebConversationMessages,
 	resolveWebConversationsDir,
 } from "./web-workspace-commands";
+import "./local-bridge-shell-tools";
 import {
 	type WebRadioDj,
 	createWebRadioDj,
@@ -844,7 +845,14 @@ export function createAgentBridge(deps: {
 					(isNarrowPortraitScreen() && useAvatarStore.getState().isSpeaking),
 			}));
 	function ackSpeechProfileLine(line: string): boolean {
-		let parsed: { type?: unknown; requestId?: unknown; profile?: unknown };
+		let parsed: {
+			type?: unknown;
+			requestId?: unknown;
+			profile?: unknown;
+			idleMs?: unknown;
+			djIntervalMs?: unknown;
+			intervalMs?: unknown;
+		};
 		try {
 			parsed = JSON.parse(line);
 		} catch {
@@ -869,7 +877,29 @@ export function createAgentBridge(deps: {
 					: undefined;
 		if (profileKind === "personal_radio_dj") {
 			radioDj ??= makeRadioDj();
-			radioDj.start({ subscriptionEpoch });
+			const profileObj =
+				profile && typeof profile === "object"
+					? (profile as {
+							idleMs?: unknown;
+							djIntervalMs?: unknown;
+							intervalMs?: unknown;
+						})
+					: null;
+			const rawIdleMs = profileObj?.idleMs ?? parsed.idleMs;
+			const rawIntervalMs =
+				profileObj?.djIntervalMs ??
+				profileObj?.intervalMs ??
+				parsed.djIntervalMs ??
+				parsed.intervalMs;
+			const idleMs =
+				typeof rawIdleMs === "number" && Number.isFinite(rawIdleMs)
+					? rawIdleMs
+					: undefined;
+			const intervalMs =
+				typeof rawIntervalMs === "number" && Number.isFinite(rawIntervalMs)
+					? rawIntervalMs
+					: undefined;
+			radioDj.start({ subscriptionEpoch, idleMs, intervalMs });
 		} else {
 			radioDj?.stop();
 		}

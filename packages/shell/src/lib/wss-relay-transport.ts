@@ -109,6 +109,9 @@ export type WssRpcStreamEventType =
 	| "stderr"
 	| "delta"
 	| "tool"
+	| "tool_call"
+	| "tool_cancel"
+	| "approval_request"
 	| "done"
 	| "error";
 

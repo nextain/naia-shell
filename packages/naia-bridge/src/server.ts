@@ -5029,6 +5029,143 @@ export async function createBridgeServer(
 			});
 			let extractedSessionId = sessionId;
 			let chatErrorCode: string | null = null;
+			const waitAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
+				new Promise((resolve) => {
+					if (signal.aborted) {
+						resolve();
+						return;
+					}
+					const timer = setTimeout(() => {
+						signal.removeEventListener("abort", onAbort);
+						resolve();
+					}, ms);
+					const onAbort = () => {
+						clearTimeout(timer);
+						resolve();
+					};
+					signal.addEventListener("abort", onAbort, { once: true });
+				});
+			const shellToolBridge =
+				body.shellTools !== undefined
+					? {
+							getCatalog: () => shellToolsRelay.getTurnCatalog(requestId),
+							invoke: async (
+								toolReq: ShellToolInvokeRequest,
+								signal: AbortSignal,
+							): Promise<ShellToolResultEnvelope> => {
+								try {
+									const first = await shellToolsRelay.invokeTool({
+										turnRequestId: requestId,
+										ownerTokenId: tokenId,
+										request: toolReq,
+										signal,
+									});
+									if (!("status" in first)) {
+										return first;
+									}
+									executionManager.trackPermissionApproval(
+										requestId,
+										first.approvalId,
+									);
+									writeSseEvent(res, "approval_request", {
+										requestId,
+										approvalId: first.approvalId,
+										challengeId: first.challengeId,
+										approvalCode: first.approvalCode,
+										tool: first.tool,
+										summary: first.summary,
+										riskTier: first.riskTier,
+										expiresAt: first.expiresAt,
+									});
+									while (!signal.aborted) {
+										const rec = approvalCoordinator.get(first.approvalId);
+										if (!rec || rec.status !== "pending") break;
+										await waitAbortable(150, signal);
+									}
+									if (signal.aborted) {
+										approvalCoordinator.cancel(first.approvalId);
+										return {
+											protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+											callId: first.approvalId,
+											tool: toolReq.tool,
+											ok: false,
+											isError: true,
+											output: "User denied or did not approve tool execution.",
+											durationMs: 0,
+											error: {
+												code: "approval_denied",
+												message: "Tool approval aborted",
+												retryable: false,
+											},
+										};
+									}
+									const resolved = approvalCoordinator.get(first.approvalId);
+									if (resolved?.status === "approved") {
+										const approvalToken = approvalCoordinator.getApprovedToken(
+											first.approvalId,
+										);
+										if (approvalToken) {
+											const second = await shellToolsRelay.invokeTool({
+												turnRequestId: requestId,
+												ownerTokenId: tokenId,
+												request: { ...toolReq, approvalToken },
+												signal,
+											});
+											if (!("status" in second)) {
+												return second;
+											}
+										}
+									}
+									return {
+										protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+										callId: first.approvalId,
+										tool: toolReq.tool,
+										ok: false,
+										isError: true,
+										output: "User denied or did not approve tool execution.",
+										durationMs: 0,
+										error: {
+											code: "approval_denied",
+											message: `Approval ${resolved?.status ?? "denied"}`,
+											retryable: false,
+										},
+									};
+								} catch (err) {
+									if (err instanceof ShellToolRelayError) {
+										return {
+											protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+											callId: toolReq.idempotencyKey ?? "err",
+											tool: toolReq.tool,
+											ok: false,
+											isError: true,
+											output: `Tool error (${err.code}): ${err.message}`,
+											durationMs: 0,
+											error: {
+												code: err.code,
+												message: err.message,
+												retryable: false,
+											},
+										};
+									}
+									const msg = err instanceof Error ? err.message : String(err);
+									return {
+										protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+										callId: toolReq.idempotencyKey ?? "err",
+										tool: toolReq.tool,
+										ok: false,
+										isError: true,
+										output: `Tool execution error: ${msg}`,
+										durationMs: 0,
+										error: {
+											code: "tool_execution_error",
+											message: msg,
+											retryable: false,
+										},
+									};
+								}
+							},
+						}
+					: undefined;
 			try {
 				await executionManager.runChatTurn(
 					{
@@ -5045,6 +5182,7 @@ export async function createBridgeServer(
 						sessionId,
 						autoApprove,
 						hasShellTools: body.shellTools !== undefined,
+						shellToolBridge,
 					},
 					{
 						onStatus: (stage, summary, detail) =>

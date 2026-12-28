@@ -4,7 +4,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TurnTokenCapability } from "./shell-tools-contract.js";
+import {
+	SHELL_TOOLS_PROTOCOL_VERSION,
+	type ShellToolDiscoveryResponse,
+	type ShellToolInvokeRequest,
+	type ShellToolResultEnvelope,
+	type TurnTokenCapability,
+} from "./shell-tools-contract.js";
 import {
 	CliAdapterRegistry,
 	type CliInvocationOptions,
@@ -73,6 +79,14 @@ export interface ChatMessage {
 	content: string;
 }
 
+export interface ShellToolBridge {
+	getCatalog: () => ShellToolDiscoveryResponse | null;
+	invoke: (
+		req: ShellToolInvokeRequest,
+		signal: AbortSignal,
+	) => Promise<ShellToolResultEnvelope>;
+}
+
 export interface ChatTurnRequest {
 	requestId: string;
 	adapter: AdapterId;
@@ -87,6 +101,7 @@ export interface ChatTurnRequest {
 	sessionId?: string;
 	autoApprove?: boolean;
 	hasShellTools?: boolean;
+	shellToolBridge?: ShellToolBridge;
 }
 
 export interface TurnCallbacks {
@@ -2202,6 +2217,8 @@ export class ExecutionManager {
 		callbacks: TurnCallbacks,
 		signal: AbortSignal,
 	): Promise<void> {
+		const MAX_LOCAL_OPENAI_TOOL_ROUNDS = 6;
+		const MAX_TOOL_OUTPUT_CHARS_FOR_LLM = 24 * 1024;
 		const rawEndpoint = req.endpoint ?? "http://127.0.0.1:11434";
 		const validated = await validateOpenAiEndpoint(rawEndpoint, {
 			allowLanOpenAi: this.allowLanOpenAi,
@@ -2223,140 +2240,375 @@ export class ExecutionManager {
 			Array.isArray(req.messages) && req.messages.length > 0
 				? req.messages.map((m) => ({ role: m.role, content: m.content }))
 				: [{ role: "user", content: buildPromptText(req) }];
-		const messages = injectLocalOpenAiModelIdentity(baseMessages, modelName);
+		const workingMessages: Array<Record<string, unknown>> =
+			injectLocalOpenAiModelIdentity(baseMessages, modelName).map((m) => ({
+				role: m.role,
+				content: m.content,
+			}));
 
-		const requestPayload: Record<string, unknown> = {
-			model: modelName,
-			messages,
-			stream: true,
-		};
+		const catalogTools = req.shellToolBridge?.getCatalog()?.tools ?? [];
+		const openAiTools = catalogTools.map((t) => ({
+			type: "function" as const,
+			function: {
+				name: t.name,
+				description: t.description,
+				parameters: t.parameters,
+			},
+		}));
+
 		const normalizedEffort = normalizeReasoningEffort(req.reasoning_effort);
-		if (normalizedEffort) {
-			requestPayload.reasoning_effort = normalizedEffort;
-		} else if (
-			req.provider === "llama.cpp" ||
-			isLlamaCppEndpoint(rawEndpoint, this.env)
-		) {
-			requestPayload.reasoning_effort = "low";
-		}
+		const effectiveEffort =
+			normalizedEffort ??
+			(req.provider === "llama.cpp" || isLlamaCppEndpoint(rawEndpoint, this.env)
+				? "low"
+				: undefined);
 
-		let res: Response;
-		try {
-			res = await this.fetchImpl(targetUrl.toString(), {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(requestPayload),
-				redirect: "manual",
-				signal,
-			});
-		} catch (err) {
-			if (signal.aborted) {
-				callbacks.onError("aborted", "Turn aborted");
-				return;
-			}
-			callbacks.onError(
-				"upstream_error",
-				err instanceof Error ? err.message : String(err),
-			);
-			return;
-		}
-
-		// [H5] Explicitly block HTTP redirects to prevent SSRF bypass
-		if (res.status >= 300 && res.status < 400) {
-			callbacks.onError("redirect_blocked", "HTTP redirects are blocked for local-openai");
-			return;
-		}
-
-		if (!res.ok) {
-			callbacks.onError("upstream_http_error", `Upstream returned HTTP ${res.status}`);
-			return;
-		}
-
-		callbacks.onStatus?.(
-			"upstream_connected",
-			`로컬 LLM 스트림 시작 (HTTP ${res.status})`,
-		);
-
-		if (!res.body) {
-			callbacks.onDone();
-			return;
-		}
-
-		const reader = res.body.getReader();
-		const decoder = new TextDecoder();
-		const streamState = new ReasoningStreamState();
-		let buffer = "";
+		let round = 0;
+		let toolsDisabledForTurn = false;
 		let totalBytes = 0;
 
-		const flushRemaining = (): void => {
-			for (const item of streamState.flushAll()) {
-				if (item.content.length > 0) {
-					callbacks.onDelta(item.content);
-				}
-			}
-		};
+		while (round < MAX_LOCAL_OPENAI_TOOL_ROUNDS) {
+			const isFinalRound = round === MAX_LOCAL_OPENAI_TOOL_ROUNDS - 1;
+			const attachTools =
+				!toolsDisabledForTurn && !isFinalRound && openAiTools.length > 0;
 
-		const handleSseLine = (line: string): boolean => {
-			const trimmed = line.trim();
-			if (!trimmed.startsWith("data:")) return false;
-			const dataStr = trimmed.slice(5).trim();
-			if (dataStr === "[DONE]") {
-				flushRemaining();
-				callbacks.onDone();
-				return true;
+			const requestPayload: Record<string, unknown> = {
+				model: modelName,
+				messages: workingMessages,
+				stream: true,
+			};
+			if (attachTools) {
+				requestPayload.tools = openAiTools;
+				requestPayload.tool_choice = "auto";
 			}
+			if (effectiveEffort) {
+				requestPayload.reasoning_effort = effectiveEffort;
+			}
+
+			let res: Response;
 			try {
-				const parsed = JSON.parse(dataStr) as unknown;
-				const cleaned = stripReasoningFromCompletionPayload(parsed, streamState) as {
-					choices?: Array<{ delta?: { content?: unknown } }>;
-				};
-				const content = cleaned.choices?.[0]?.delta?.content;
-				if (typeof content === "string" && content.length > 0) {
-					callbacks.onDelta(content);
-				}
-			} catch {
-				// fail closed: ignore non-JSON / malformed SSE lines
-			}
-			return false;
-		};
-
-		try {
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				totalBytes += value.byteLength;
-				if (totalBytes > this.maxOutputBytes) {
-					await reader.cancel();
-					callbacks.onError(
-						"output_limit_exceeded",
-						`Turn output exceeded ${this.maxOutputBytes} byte limit`,
-					);
+				res = await this.fetchImpl(targetUrl.toString(), {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(requestPayload),
+					redirect: "manual",
+					signal,
+				});
+			} catch (err) {
+				if (signal.aborted) {
+					callbacks.onError("aborted", "Turn aborted");
 					return;
 				}
-				buffer += decoder.decode(value, { stream: true });
-				const lines = buffer.split(/\r?\n/);
-				buffer = lines.pop() ?? "";
-
-				for (const line of lines) {
-					if (handleSseLine(line)) return;
-				}
-			}
-			buffer += decoder.decode();
-			if (buffer.length > 0) {
-				if (handleSseLine(buffer)) return;
-			}
-			flushRemaining();
-			callbacks.onDone();
-		} catch (err) {
-			if (signal.aborted) {
-				callbacks.onError("aborted", "Turn aborted");
+				callbacks.onError(
+					"upstream_error",
+					err instanceof Error ? err.message : String(err),
+				);
 				return;
 			}
-			callbacks.onError(
-				"stream_read_error",
-				err instanceof Error ? err.message : String(err),
-			);
+
+			// [H5] Explicitly block HTTP redirects to prevent SSRF bypass
+			if (res.status >= 300 && res.status < 400) {
+				callbacks.onError(
+					"redirect_blocked",
+					"HTTP redirects are blocked for local-openai",
+				);
+				return;
+			}
+
+			// Fallback once without `tools` if upstream server lacks `--jinja`/tool template support.
+			if (
+				round === 0 &&
+				attachTools &&
+				(res.status === 400 || res.status === 422)
+			) {
+				try {
+					await res.body?.cancel();
+				} catch {
+					// ignore
+				}
+				toolsDisabledForTurn = true;
+				callbacks.onStatus?.(
+					"tool_fallback",
+					`로컬 LLM 서버가 도구 호출(HTTP ${res.status})을 지원하지 않아 일반 모드로 재시도합니다`,
+				);
+				continue;
+			}
+
+			if (!res.ok) {
+				callbacks.onError(
+					"upstream_http_error",
+					`Upstream returned HTTP ${res.status}`,
+				);
+				return;
+			}
+
+			if (round === 0) {
+				callbacks.onStatus?.(
+					"upstream_connected",
+					`로컬 LLM 스트림 시작 (HTTP ${res.status})`,
+				);
+			}
+
+			if (!res.body) {
+				callbacks.onDone();
+				return;
+			}
+
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			const streamState = new ReasoningStreamState();
+			let buffer = "";
+			let roundAssistantText = "";
+			const toolCallsByIndex = new Map<
+				number,
+				{
+					id: string;
+					type: "function";
+					function: { name: string; arguments: string };
+				}
+			>();
+
+			const flushRemaining = (): void => {
+				for (const item of streamState.flushAll()) {
+					if (item.content.length > 0) {
+						roundAssistantText += item.content;
+						callbacks.onDelta(item.content);
+					}
+				}
+			};
+
+			const handleSseLine = (line: string): boolean => {
+				const trimmed = line.trim();
+				if (!trimmed.startsWith("data:")) return false;
+				const dataStr = trimmed.slice(5).trim();
+				if (dataStr === "[DONE]") {
+					flushRemaining();
+					return true;
+				}
+				try {
+					const parsed = JSON.parse(dataStr) as {
+						choices?: Array<{
+							delta?: {
+								content?: unknown;
+								tool_calls?: Array<{
+									index?: unknown;
+									id?: unknown;
+									type?: unknown;
+									function?: { name?: unknown; arguments?: unknown };
+								}>;
+							};
+						}>;
+					};
+					const rawDelta = parsed.choices?.[0]?.delta;
+					if (Array.isArray(rawDelta?.tool_calls)) {
+						for (const tc of rawDelta.tool_calls) {
+							if (!tc || typeof tc !== "object") continue;
+							const idx =
+								typeof tc.index === "number" && Number.isInteger(tc.index) && tc.index >= 0
+									? tc.index
+									: toolCallsByIndex.size;
+							let entry = toolCallsByIndex.get(idx);
+							if (!entry) {
+								entry = {
+									id: typeof tc.id === "string" && tc.id.trim() ? tc.id.trim() : "",
+									type: "function",
+									function: { name: "", arguments: "" },
+								};
+								toolCallsByIndex.set(idx, entry);
+							}
+							if (typeof tc.id === "string" && tc.id.trim()) {
+								entry.id = tc.id.trim();
+							}
+							if (tc.function && typeof tc.function === "object") {
+								if (typeof tc.function.name === "string" && tc.function.name.length > 0) {
+									entry.function.name += tc.function.name;
+								}
+								if (typeof tc.function.arguments === "string" && tc.function.arguments.length > 0) {
+									entry.function.arguments += tc.function.arguments;
+								}
+							}
+						}
+					}
+					const cleaned = stripReasoningFromCompletionPayload(parsed, streamState) as {
+						choices?: Array<{ delta?: { content?: unknown } }>;
+					};
+					const content = cleaned.choices?.[0]?.delta?.content;
+					if (typeof content === "string" && content.length > 0) {
+						roundAssistantText += content;
+						callbacks.onDelta(content);
+					}
+				} catch {
+					// fail closed: ignore non-JSON / malformed SSE lines
+				}
+				return false;
+			};
+
+			try {
+				let sawDone = false;
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					totalBytes += value.byteLength;
+					if (totalBytes > this.maxOutputBytes) {
+						await reader.cancel();
+						callbacks.onError(
+							"output_limit_exceeded",
+							`Turn output exceeded ${this.maxOutputBytes} byte limit`,
+						);
+						return;
+					}
+					buffer += decoder.decode(value, { stream: true });
+					const lines = buffer.split(/\r?\n/);
+					buffer = lines.pop() ?? "";
+
+					for (const line of lines) {
+						if (handleSseLine(line)) {
+							sawDone = true;
+							break;
+						}
+					}
+					if (sawDone) break;
+				}
+				if (!sawDone) {
+					buffer += decoder.decode();
+					if (buffer.length > 0) {
+						sawDone = handleSseLine(buffer);
+					}
+					if (!sawDone) {
+						flushRemaining();
+					}
+				}
+			} catch (err) {
+				if (signal.aborted) {
+					callbacks.onError("aborted", "Turn aborted");
+					return;
+				}
+				callbacks.onError(
+					"stream_read_error",
+					err instanceof Error ? err.message : String(err),
+				);
+				return;
+			}
+
+			const accumulatedToolCalls = [...toolCallsByIndex.entries()]
+				.sort(([a], [b]) => a - b)
+				.map(([, tc], order) => ({
+					id: tc.id || `call_${round}_${order}`,
+					type: "function" as const,
+					function: {
+						name: tc.function.name.trim(),
+						arguments: tc.function.arguments,
+					},
+				}))
+				.filter((tc) => tc.function.name.length > 0);
+
+			if (
+				accumulatedToolCalls.length === 0 ||
+				!req.shellToolBridge ||
+				isFinalRound
+			) {
+				callbacks.onDone();
+				return;
+			}
+
+			workingMessages.push({
+				role: "assistant",
+				content: roundAssistantText.length > 0 ? roundAssistantText : null,
+				tool_calls: accumulatedToolCalls,
+			});
+
+			for (const tc of accumulatedToolCalls) {
+				if (signal.aborted) {
+					callbacks.onError("aborted", "Turn aborted");
+					return;
+				}
+				const toolName = tc.function.name;
+				callbacks.onStatus?.("tool_call", `도구 실행: ${toolName}`, toolName);
+
+				let parsedArgs: Record<string, unknown> | null = null;
+				const rawArgs = tc.function.arguments.trim();
+				if (!rawArgs) {
+					parsedArgs = {};
+				} else {
+					try {
+						const candidate = JSON.parse(rawArgs) as unknown;
+						if (isPlainObject(candidate)) {
+							parsedArgs = candidate;
+						}
+					} catch {
+						parsedArgs = null;
+					}
+				}
+
+				let toolContent: string;
+				let isError = false;
+				if (!parsedArgs) {
+					isError = true;
+					toolContent = JSON.stringify({
+						ok: false,
+						error: {
+							code: "invalid_request",
+							message: "Tool arguments must be a valid JSON object.",
+							retryable: false,
+						},
+					});
+				} else {
+					const envelope = await req.shellToolBridge.invoke(
+						{
+							protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+							tool: toolName,
+							args: parsedArgs,
+							idempotencyKey: tc.id,
+						},
+						signal,
+					);
+					if (signal.aborted) {
+						callbacks.onError("aborted", "Turn aborted");
+						return;
+					}
+					isError = !envelope.ok || envelope.isError;
+					if (!isError) {
+						toolContent =
+							envelope.output.length > 0
+								? envelope.output
+								: envelope.data !== undefined
+									? JSON.stringify(envelope.data)
+									: "ok";
+					} else {
+						toolContent =
+							envelope.output.length > 0
+								? envelope.output
+								: JSON.stringify({
+										ok: false,
+										error: envelope.error ?? {
+											code: "tool_execution_error",
+											message: "Tool execution failed",
+											retryable: false,
+										},
+									});
+					}
+				}
+
+				if (toolContent.length > MAX_TOOL_OUTPUT_CHARS_FOR_LLM) {
+					toolContent = `${toolContent.slice(0, MAX_TOOL_OUTPUT_CHARS_FOR_LLM)}\n...[truncated]`;
+				}
+				callbacks.onStatus?.(
+					"tool_result",
+					`도구 완료: ${toolName}`,
+					isError ? "error" : "ok",
+				);
+				workingMessages.push({
+					role: "tool",
+					tool_call_id: tc.id,
+					name: toolName,
+					content: toolContent,
+				});
+			}
+
+			round += 1;
 		}
+
+		callbacks.onDone();
 	}
 }
 

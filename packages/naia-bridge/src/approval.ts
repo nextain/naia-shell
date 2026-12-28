@@ -435,6 +435,22 @@ export class BridgeApprovalCoordinator {
 		return { ...record };
 	}
 
+	getApprovedToken(approvalId: string): string | null {
+		const record = this.records.get(approvalId);
+		if (!record) return null;
+		this.refreshExpiration(record);
+		if (record.status !== "approved") return null;
+		const token = this.tokenByApprovalId.get(approvalId);
+		if (!token) return null;
+		const entry = this.approvalTokens.get(token);
+		if (!entry || entry.used || this.now() >= entry.expiresAt) {
+			if (entry) this.approvalTokens.delete(token);
+			this.tokenByApprovalId.delete(approvalId);
+			return null;
+		}
+		return token;
+	}
+
 	decide(approvalId: string, input: ApprovalDecisionInput): ApprovalDecisionResult {
 		const record = this.records.get(approvalId);
 		if (!record) {

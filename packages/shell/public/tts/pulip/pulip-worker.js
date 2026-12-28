@@ -25,6 +25,7 @@ import {
 
 const SAMPLE_RATE = 24000;
 const MODEL_URL = new URL("./model.int8.onnx.gz", import.meta.url).href;
+const MODEL_FALLBACK_URL = new URL("./model.int8.onnx", import.meta.url).href;
 const CACHE_PREFIX = "naia-pulip-tts-";
 const CACHE_NAME = "naia-pulip-tts-v2";
 const HEAD_REVALIDATE_TIMEOUT_MS = 3000;
@@ -229,7 +230,15 @@ async function downloadModelBytes() {
 		}
 	}
 
-	const res = await fetch(MODEL_URL, { cache: "no-cache" });
+	let res = await fetch(MODEL_URL, { cache: "no-cache" });
+	if (!res.ok) {
+		const fallbackRes = await fetch(MODEL_FALLBACK_URL, {
+			cache: "no-cache",
+		}).catch(() => null);
+		if (fallbackRes && fallbackRes.ok) {
+			res = fallbackRes;
+		}
+	}
 	if (!res.ok) {
 		if (hit) {
 			return new Uint8Array(await hit.arrayBuffer());

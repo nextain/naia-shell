@@ -30,7 +30,32 @@ import {
 	resolveWebConversationsDir,
 	safeSessionBase,
 } from "./web-workspace-commands";
+import type {
+	ShellToolCallSseEvent,
+	ShellToolCatalogSnapshot,
+	ShellToolResultEnvelope,
+} from "./local-bridge-shell-tools";
 import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
+
+export interface LocalBridgeShellToolsProvider {
+	buildCatalog: (options: {
+		clientSessionId: string;
+		revision?: number;
+		allowBrowser?: boolean;
+	}) => ShellToolCatalogSnapshot;
+	executeCall: (
+		call: ShellToolCallSseEvent,
+		deps?: { fs?: WebFs; signal?: AbortSignal },
+	) => Promise<ShellToolResultEnvelope>;
+}
+
+let registeredShellToolsProvider: LocalBridgeShellToolsProvider | null = null;
+
+export function registerLocalBridgeShellToolsProvider(
+	provider: LocalBridgeShellToolsProvider,
+): void {
+	registeredShellToolsProvider = provider;
+}
 import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { resolveEffectivePersonaForConfig } from "../character-theme";
 import { buildSystemPrompt } from "../persona";
@@ -38,6 +63,7 @@ import { buildSystemPrompt } from "../persona";
 export function buildLocalBridgeSystemPrompt(
 	config?: Partial<AppConfig> | null,
 	extraSystemPrompt?: string,
+	options?: { includeToolGuidance?: boolean },
 ): string | null {
 	const cfg = config === undefined ? loadConfig() : config;
 	const extra =
@@ -68,8 +94,13 @@ export function buildLocalBridgeSystemPrompt(
 		`You are ${agentName}, the user's personal AI assistant.`,
 		`Always respond in character as ${agentName}.`,
 		"Never introduce or identify yourself as the underlying base model (such as Qwen, Gemma, Llama, Muse, DeepSeek, or any generic LLM).",
+		"However, if the user explicitly asks what model or engine you are running on, answer factually using the model name in [Runtime Info].",
 	].join(" ");
-	const parts = [identityGuard, basePrompt, extra].filter(
+	const toolGuidance =
+		options?.includeToolGuidance !== false
+			? "Built-in Naia apps (일정/캘린더, 작업, 문서/메모, 기억, BGM, 앱스토어) are connected via the provided function tools. Always invoke them to look up or modify app data rather than saying you cannot access them."
+			: null;
+	const parts = [identityGuard, toolGuidance, basePrompt, extra].filter(
 		(part): part is string => typeof part === "string" && part.trim().length > 0,
 	);
 	return parts.length > 0 ? parts.join("\n\n") : null;
@@ -2437,6 +2468,10 @@ export function createLocalBridgeAgent(
 				: getStoredLocalSessionId() ||
 					useChatStore.getState().localSessionId ||
 					"default";
+		const isEphemeral =
+			parsed.ephemeral === true ||
+			shellSessionId === "__radio_dj_ephemeral__" ||
+			requestId.startsWith("web-dj-llm-");
 		const sessionScopeKey = `${adapter}::${shellSessionId}`;
 		const resettingSession =
 			parsed.newConversation === true || parsed.resetSession === true;
@@ -2452,7 +2487,7 @@ export function createLocalBridgeAgent(
 		const conversationsDir = resolveConversationsDirFn();
 		const userContent = extractLocalBridgeUserContent(parsed);
 		const userTimestamp = startedAt;
-		if (!sessionId && !resettingSession && shellSessionId !== "default") {
+		if (!isEphemeral && !sessionId && !resettingSession && shellSessionId !== "default") {
 			const restoredSessionId = await readPersistedBridgeSessionId(
 				shellSessionId,
 				adapter,
@@ -2464,6 +2499,15 @@ export function createLocalBridgeAgent(
 				sessionIdsByAdapter.set(sessionScopeKey, restoredSessionId);
 			}
 		}
+
+		const shouldAttachShellTools = parsed.enableTools !== false && !isEphemeral;
+		const shellToolsCatalog =
+			shouldAttachShellTools && registeredShellToolsProvider
+				? registeredShellToolsProvider.buildCatalog({
+						clientSessionId: shellSessionId,
+						revision: 1,
+					})
+				: undefined;
 
 		const prompt =
 			typeof parsed.prompt === "string"
@@ -2479,7 +2523,9 @@ export function createLocalBridgeAgent(
 				? injectLocalOpenAiSystemPrompt(
 						messages,
 						prompt,
-						buildLocalBridgeSystemPrompt(undefined, explicitSystemPrompt),
+						buildLocalBridgeSystemPrompt(undefined, explicitSystemPrompt, {
+							includeToolGuidance: shouldAttachShellTools,
+						}),
 						{ replaceExistingSystem: masterPersonaUpdated },
 					)
 				: messages;
@@ -2515,6 +2561,7 @@ export function createLocalBridgeAgent(
 			if (emittedTerminal) return;
 			emittedTerminal = true;
 			const shouldPersist =
+				!isEphemeral &&
 				!persistedTurn &&
 				userContent.trim().length > 0 &&
 				assistantReply.trim().length > 0;
@@ -2616,6 +2663,23 @@ export function createLocalBridgeAgent(
 			return true;
 		};
 
+		const activeToolCalls = new Map<string, AbortController>();
+		const abortAllToolCalls = () => {
+			for (const ac of activeToolCalls.values()) {
+				try {
+					ac.abort();
+				} catch {
+					// ignore
+				}
+			}
+			activeToolCalls.clear();
+		};
+		controller.signal.addEventListener("abort", abortAllToolCalls, { once: true });
+
+		let postShellToolResult:
+			| ((callId: string, envelope: ShellToolResultEnvelope) => Promise<void>)
+			| null = null;
+
 		try {
 			emittedTerminal = false;
 
@@ -2627,7 +2691,99 @@ export function createLocalBridgeAgent(
 				} catch {
 					data = { text: dataStr };
 				}
-				if (eventName === "status") {
+				if (eventName === "tool_call") {
+					const callId = typeof data.callId === "string" ? data.callId.trim() : "";
+					const callNonce =
+						typeof data.callNonce === "string" ? data.callNonce : "";
+					const tool = typeof data.tool === "string" ? data.tool.trim() : "";
+					if (!callId || !tool) return;
+					const callEvent: ShellToolCallSseEvent = {
+						protocolVersion: "shell-tools/v1",
+						requestId:
+							typeof data.requestId === "string" ? data.requestId : requestId,
+						callId,
+						callNonce,
+						tool,
+						appId: typeof data.appId === "string" ? data.appId : "",
+						args:
+							data.args &&
+							typeof data.args === "object" &&
+							!Array.isArray(data.args)
+								? (data.args as Record<string, unknown>)
+								: {},
+						deadlineMs:
+							typeof data.deadlineMs === "number"
+								? data.deadlineMs
+								: Date.now() + 20_000,
+						stream: data.stream === true,
+						...(typeof data.idempotencyKey === "string"
+							? { idempotencyKey: data.idempotencyKey }
+							: {}),
+					};
+					const toolAbort = new AbortController();
+					activeToolCalls.set(callId, toolAbort);
+					recordVivariSessionEvent({
+						kind: "command",
+						summary: `도구 실행: ${tool}`,
+						detail: callEvent.appId || undefined,
+					});
+					void (async () => {
+						try {
+							const result: ShellToolResultEnvelope =
+								registeredShellToolsProvider
+									? await registeredShellToolsProvider.executeCall(callEvent, {
+											fs: resolveConversationFs(),
+											signal: toolAbort.signal,
+										})
+									: {
+											protocolVersion: "shell-tools/v1",
+											callId,
+											callNonce,
+											tool,
+											ok: false,
+											isError: true,
+											output: "Shell tool executor is not registered.",
+											durationMs: 0,
+											error: {
+												code: "shell_unavailable",
+												message: "Shell tool executor is not registered.",
+												retryable: false,
+											},
+										};
+							recordVivariSessionEvent({
+								kind: result.isError ? "error" : "command",
+								summary: `도구 완료: ${tool}`,
+								detail: result.isError
+									? result.error?.message || "error"
+									: "ok",
+							});
+							if (postShellToolResult) {
+								await postShellToolResult(callId, result);
+							}
+						} catch (err) {
+							Logger.warn("LocalBridge", "shell tool execution/callback failed", {
+								callId,
+								tool,
+								error: String(err),
+							});
+						} finally {
+							activeToolCalls.delete(callId);
+						}
+					})();
+				} else if (eventName === "tool_cancel") {
+					const callId = typeof data.callId === "string" ? data.callId.trim() : "";
+					if (callId) {
+						const ac = activeToolCalls.get(callId);
+						if (ac) {
+							try {
+								ac.abort();
+							} catch {
+								// ignore
+							}
+							activeToolCalls.delete(callId);
+						}
+					}
+				} else if (eventName === "status") {
 					const summary =
 						typeof data.summary === "string" && data.summary.trim()
 							? data.summary.trim()
@@ -2790,6 +2946,18 @@ export function createLocalBridgeAgent(
 					cfg.bridgeId,
 					{ token, webSocketFactory: deps.webSocketFactory },
 				);
+				postShellToolResult = async (callId, envelope) => {
+					await transport.request(
+						{
+							method: "POST",
+							path: `/v1/shell-tools/${encodeURIComponent(callId)}/result`,
+							headers: { "Content-Type": "application/json" },
+							body: envelope as unknown as Record<string, unknown>,
+							token,
+						},
+						{ signal: controller.signal, timeoutMs: 15_000 },
+					);
+				};
 				recordVivariSessionEvent({
 					kind: "gateway_request",
 					summary: t("localBridge.relayStreamConnected", {
@@ -2797,7 +2965,10 @@ export function createLocalBridgeAgent(
 					}),
 					detail: `${adapter}${model ? ` / ${model}` : ""}`,
 				});
-				const runRelayStream = (approvalToken?: string) =>
+				const runRelayStream = (
+					approvalToken?: string,
+					includeTools = Boolean(shellToolsCatalog && shellToolsCatalog.tools.length > 0),
+				) =>
 					transport.requestStream(
 						{
 							method: "POST",
@@ -2818,6 +2989,9 @@ export function createLocalBridgeAgent(
 								prompt,
 								messages: effectiveMessages,
 								...(sessionId ? { sessionId } : {}),
+								...(includeTools && shellToolsCatalog
+									? { shellTools: shellToolsCatalog }
+									: {}),
 							},
 							token,
 							stream: true,
@@ -2834,6 +3008,20 @@ export function createLocalBridgeAgent(
 						{ signal: controller.signal, timeoutMs: 300_000 },
 					);
 				let rpcRes = await runRelayStream();
+				if (
+					rpcRes.status === 400 &&
+					shellToolsCatalog &&
+					shellToolsCatalog.tools.length > 0 &&
+					!emittedTerminal
+				) {
+					const errBody =
+						rpcRes.bodyJson && typeof rpcRes.bodyJson === "object"
+							? JSON.stringify(rpcRes.bodyJson)
+							: "";
+					if (/shellTools|invalid_catalog|invalid_tool/i.test(errBody)) {
+						rpcRes = await runRelayStream(undefined, false);
+					}
+				}
 				if (rpcRes.status === 202 && !emittedTerminal) {
 					const rawApproval =
 						rpcRes.bodyJson && typeof rpcRes.bodyJson === "object"
@@ -2987,7 +3175,41 @@ export function createLocalBridgeAgent(
 				token,
 				webSocketFactory: deps.webSocketFactory,
 			});
-			const res = await fetchWithLocalBridgeApproval(
+			postShellToolResult = async (callId, envelope) => {
+				await effectiveFetch(
+					`${root}/v1/shell-tools/${encodeURIComponent(callId)}/result`,
+					{
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${token}`,
+							"Content-Type": "application/json",
+						},
+						body: JSON.stringify(envelope),
+						signal: controller.signal,
+					},
+				);
+			};
+			const makeDirectStreamBody = (includeTools: boolean) =>
+				JSON.stringify({
+					requestId,
+					adapter,
+					model,
+					...(reasoningEffort
+						? { reasoning_effort: reasoningEffort }
+						: {}),
+					target,
+					endpoint,
+					prompt,
+					messages: effectiveMessages,
+					...(sessionId ? { sessionId } : {}),
+					...(includeTools && shellToolsCatalog
+						? { shellTools: shellToolsCatalog }
+						: {}),
+				});
+			const hasCatalog = Boolean(
+				shellToolsCatalog && shellToolsCatalog.tools.length > 0,
+			);
+			let res = await fetchWithLocalBridgeApproval(
 				`${root}/v1/chat/stream`,
 				{
 					method: "POST",
@@ -2995,19 +3217,7 @@ export function createLocalBridgeAgent(
 						Authorization: `Bearer ${token}`,
 						"Content-Type": "application/json",
 					},
-					body: JSON.stringify({
-						requestId,
-						adapter,
-						model,
-						...(reasoningEffort
-							? { reasoning_effort: reasoningEffort }
-							: {}),
-						target,
-						endpoint,
-						prompt,
-						messages: effectiveMessages,
-						...(sessionId ? { sessionId } : {}),
-					}),
+					body: makeDirectStreamBody(hasCatalog),
 					signal: controller.signal,
 				},
 				{
@@ -3015,6 +3225,32 @@ export function createLocalBridgeAgent(
 					onApprovalRequired: deps.onApprovalRequired,
 				},
 			);
+			if (res.status === 400 && hasCatalog) {
+				let errText = "";
+				try {
+					errText = await res.clone().text();
+				} catch {
+					errText = "";
+				}
+				if (/shellTools|invalid_catalog|invalid_tool/i.test(errText)) {
+					res = await fetchWithLocalBridgeApproval(
+						`${root}/v1/chat/stream`,
+						{
+							method: "POST",
+							headers: {
+								Authorization: `Bearer ${token}`,
+								"Content-Type": "application/json",
+							},
+							body: makeDirectStreamBody(false),
+							signal: controller.signal,
+						},
+						{
+							fetchImpl: effectiveFetch,
+							onApprovalRequired: deps.onApprovalRequired,
+						},
+					);
+				}
+			}
 
 			if (!res.ok) {
 				let serverMessage = `Local bridge returned HTTP ${res.status}`;
@@ -3179,6 +3415,7 @@ export function createLocalBridgeAgent(
 				message: errMsg,
 			});
 		} finally {
+			abortAllToolCalls();
 			if (streamTimer) {
 				clearTimeout(streamTimer);
 				streamTimer = null;

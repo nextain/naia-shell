@@ -211,13 +211,20 @@ jobs:
             "AndroidManifest.xml" \
             "assets/public/index.html" \
             "assets/public/bundle-manifest.json" \
-            "assets/public/tts/pulip/model.int8.onnx.gz" \
             "assets/public/nva/naia/manifest.json"; do
             if ! grep -qxF "$entry" "$ENTRIES_FILE"; then
               echo "::error::Missing required APK entry: $entry"
               exit 1
             fi
           done
+          if grep -qxF "assets/public/tts/pulip/model.int8.onnx.gz" "$ENTRIES_FILE"; then
+            echo "Verified PulipTTS model entry: assets/public/tts/pulip/model.int8.onnx.gz"
+          elif grep -qxF "assets/public/tts/pulip/model.int8.onnx" "$ENTRIES_FILE"; then
+            echo "Verified PulipTTS model entry (aapt2 stripped .gz): assets/public/tts/pulip/model.int8.onnx"
+          else
+            echo "::error::Missing PulipTTS model entry (expected assets/public/tts/pulip/model.int8.onnx.gz or assets/public/tts/pulip/model.int8.onnx)"
+            exit 1
+          fi
           unzip -p "$OUT_APK" assets/public/bundle-manifest.json | node -e '
             const fs = require("node:fs");
             const raw = fs.readFileSync(0, "utf8");
