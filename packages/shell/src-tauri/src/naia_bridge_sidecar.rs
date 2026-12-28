@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,10 +21,31 @@ use tauri::Manager;
 
 use crate::distribution::{self, Channel};
 
-pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(windows)]
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+#[cfg(not(windows))]
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_GRACE_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_READY_LINE_BYTES: u64 = 8192;
+const MAX_STARTUP_STDERR_BYTES: usize = 4096;
+const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(150);
+
+fn strip_win_verbatim_prefix(raw: String) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw
+    }
+}
+
+fn normalize_host_path(path: PathBuf) -> String {
+    let resolved = dunce::canonicalize(&path)
+        .unwrap_or_else(|_| dunce::simplified(&path).to_path_buf());
+    strip_win_verbatim_prefix(resolved.to_string_lossy().to_string())
+}
 
 /// Returns `true` when compiled for the DEV instance (`Naia-dev` / DEV gateway).
 pub fn is_dev_instance() -> bool {
@@ -295,7 +316,11 @@ fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> 
                 "failed to create default naia-bridge workspace directory: {err}"
             )
         })?;
-        workspaces.push(default_workspace.to_string_lossy().to_string());
+        workspaces.push(strip_win_verbatim_prefix(
+            dunce::simplified(&default_workspace)
+                .to_string_lossy()
+                .to_string(),
+        ));
     }
 
     for dir in workspaces {
@@ -328,6 +353,124 @@ fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> 
     Ok(argv)
 }
 
+fn redact_after_marker(text: &str, marker: &str, case_insensitive: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let marker_lower = marker.to_ascii_lowercase();
+    while !rest.is_empty() {
+        let found = if case_insensitive {
+            rest.to_ascii_lowercase().find(&marker_lower)
+        } else {
+            rest.find(marker)
+        };
+        let Some(idx) = found else {
+            out.push_str(rest);
+            break;
+        };
+        let after_idx = idx + marker.len();
+        out.push_str(&rest[..after_idx]);
+        let tail = &rest[after_idx..];
+        let sep_len = tail
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b':' | b'=' | b'"' | b'\''))
+            .count();
+        out.push_str(&tail[..sep_len]);
+        let val_tail = &tail[sep_len..];
+        let val_len = val_tail
+            .bytes()
+            .take_while(|b| {
+                !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\'' | b',' | b'}' | b')' | b';')
+            })
+            .count();
+        if val_len > 0 {
+            out.push_str("[REDACTED]");
+            rest = &val_tail[val_len..];
+        } else {
+            rest = val_tail;
+        }
+    }
+    out
+}
+
+fn sanitize_stderr_excerpt(raw: &[u8]) -> Option<String> {
+    let lossy = String::from_utf8_lossy(raw);
+    let trimmed = lossy.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let redacted = redact_after_marker(trimmed, "Bearer ", true);
+    let redacted = redact_after_marker(&redacted, "pairingCode", true);
+    let redacted = redact_after_marker(&redacted, "pairing_code", true);
+    let redacted = redact_after_marker(&redacted, "local_access_token", true);
+    let redacted = redact_after_marker(&redacted, "NAIA_LOCAL_VOICE_TOKEN", false);
+    Some(redacted)
+}
+
+struct StderrCollector {
+    state: Arc<(Mutex<(Vec<u8>, bool)>, Condvar)>,
+}
+
+impl StderrCollector {
+    fn spawn(stderr: std::process::ChildStderr) -> Self {
+        let state = Arc::new((Mutex::new((Vec::new(), false)), Condvar::new()));
+        let state_bg = Arc::clone(&state);
+        thread::spawn(move || {
+            let mut reader = stderr;
+            let mut chunk = [0u8; 1024];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let (lock, _) = &*state_bg;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        if guard.0.len() < MAX_STARTUP_STDERR_BYTES {
+                            let remaining = MAX_STARTUP_STDERR_BYTES - guard.0.len();
+                            let to_copy = n.min(remaining);
+                            guard.0.extend_from_slice(&chunk[..to_copy]);
+                        }
+                        // Continue draining and discarding excess so child never blocks on stderr.
+                    }
+                }
+            }
+            let (lock, cvar) = &*state_bg;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.1 = true;
+            cvar.notify_all();
+        });
+        Self { state }
+    }
+
+    fn take_excerpt(&self) -> Option<String> {
+        let (lock, cvar) = &*self.state;
+        let guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let guard = if guard.1 {
+            guard
+        } else {
+            match cvar.wait_timeout_while(guard, STDERR_DRAIN_WAIT, |s| !s.1) {
+                Ok((g, _)) => g,
+                Err(poisoned) => poisoned.into_inner().0,
+            }
+        };
+        sanitize_stderr_excerpt(&guard.0)
+    }
+}
+
+fn append_stderr_excerpt(base_err: String, stderr: Option<&StderrCollector>) -> String {
+    match stderr.and_then(StderrCollector::take_excerpt) {
+        Some(excerpt) if !excerpt.is_empty() => format!("{base_err}; stderr: {excerpt}"),
+        _ => base_err,
+    }
+}
+
 fn spawn_and_wait_for_ready(
     cfg: &SidecarLaunchConfig,
 ) -> Result<(RunningSidecar, SidecarReadyPayload), String> {
@@ -338,7 +481,7 @@ fn spawn_and_wait_for_ready(
         .args(&argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env_remove("NAIA_LOCAL_VOICE_URL")
         .env_remove("NAIA_LOCAL_VOICE_TOKEN");
     for (key, value) in resolve_loopback_voice_env(
@@ -359,6 +502,7 @@ fn spawn_and_wait_for_ready(
         .spawn()
         .map_err(|err| format!("failed to spawn naia-bridge sidecar: {err}"))?;
 
+    let stderr_collector = child.stderr.take().map(StderrCollector::spawn);
     let stdin = child.stdin.take();
     let stdout = match child.stdout.take() {
         Some(out) => out,
@@ -366,7 +510,10 @@ fn spawn_and_wait_for_ready(
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err("failed to capture naia-bridge sidecar stdout".to_string());
+            return Err(append_stderr_excerpt(
+                "failed to capture naia-bridge sidecar stdout".to_string(),
+                stderr_collector.as_ref(),
+            ));
         }
     };
 
@@ -394,15 +541,18 @@ fn spawn_and_wait_for_ready(
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(err);
+            return Err(append_stderr_excerpt(err, stderr_collector.as_ref()));
         }
         Err(_) => {
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "timed out waiting for naia-bridge ready JSON after {}ms",
-                timeout.as_millis()
+            return Err(append_stderr_excerpt(
+                format!(
+                    "timed out waiting for naia-bridge ready JSON after {}ms",
+                    timeout.as_millis()
+                ),
+                stderr_collector.as_ref(),
             ));
         }
     };
@@ -413,7 +563,7 @@ fn spawn_and_wait_for_ready(
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(err);
+            return Err(append_stderr_excerpt(err, stderr_collector.as_ref()));
         }
     };
 
@@ -510,8 +660,8 @@ impl NaiaBridgeSidecarManager {
     }
 
     /// Starts the sidecar while releasing `mutex` across process spawn and the
-    /// up-to-8s ready-JSON wait so concurrent `status()`/`stop()` IPC calls are
-    /// never blocked.
+    /// ready-JSON wait (`DEFAULT_READY_TIMEOUT`: 45s on Windows, 20s elsewhere)
+    /// so concurrent `status()`/`stop()` IPC calls are never blocked.
     pub fn start_locked(
         mutex: &Mutex<NaiaBridgeSidecarManager>,
         cfg: SidecarLaunchConfig,
@@ -719,23 +869,13 @@ fn default_state_dir_for_instance(is_dev: bool) -> String {
     };
     if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
         if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg)
-                .join(dir_name)
-                .to_string_lossy()
-                .to_string();
+            return normalize_host_path(PathBuf::from(xdg).join(dir_name));
         }
     }
     if let Some(local) = dirs::data_local_dir() {
-        return local
-            .join("naia-shell")
-            .join(dir_name)
-            .to_string_lossy()
-            .to_string();
+        return normalize_host_path(local.join("naia-shell").join(dir_name));
     }
-    std::env::temp_dir()
-        .join(dir_name)
-        .to_string_lossy()
-        .to_string()
+    normalize_host_path(std::env::temp_dir().join(dir_name))
 }
 
 fn default_state_dir() -> String {
@@ -747,17 +887,17 @@ const BUNDLED_NODE_FILENAME: &str = if cfg!(windows) { "node.exe" } else { "node
 fn resolve_default_node_bin_in_dir(dir: &std::path::Path) -> Option<String> {
     let direct = dir.join(BUNDLED_NODE_FILENAME);
     if direct.is_file() {
-        return Some(direct.to_string_lossy().to_string());
+        return Some(normalize_host_path(direct));
     }
     let nested = dir.join("resources").join(BUNDLED_NODE_FILENAME);
     if nested.is_file() {
-        return Some(nested.to_string_lossy().to_string());
+        return Some(normalize_host_path(nested));
     }
     #[cfg(target_os = "macos")]
     {
         let resources = dir.join("../Resources").join(BUNDLED_NODE_FILENAME);
         if resources.is_file() {
-            return Some(resources.to_string_lossy().to_string());
+            return Some(normalize_host_path(resources));
         }
     }
     None
@@ -782,7 +922,7 @@ fn default_node_bin(resource_dir: Option<&std::path::Path>) -> String {
 fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> {
     let direct = dir.join("naia-bridge").join("bin").join("naia-bridge.mjs");
     if direct.is_file() {
-        return Some(direct.to_string_lossy().to_string());
+        return Some(normalize_host_path(direct));
     }
     let nested = dir
         .join("resources")
@@ -790,7 +930,7 @@ fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> 
         .join("bin")
         .join("naia-bridge.mjs");
     if nested.is_file() {
-        return Some(nested.to_string_lossy().to_string());
+        return Some(normalize_host_path(nested));
     }
     #[cfg(target_os = "macos")]
     {
@@ -800,7 +940,7 @@ fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> 
             .join("bin")
             .join("naia-bridge.mjs");
         if resources.is_file() {
-            return Some(resources.to_string_lossy().to_string());
+            return Some(normalize_host_path(resources));
         }
     }
     None
@@ -1784,6 +1924,74 @@ process.stdin.on("close", shutdown);
             Some("naia-bridge-dev")
         );
         assert_ne!(prod_state, dev_state);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_host_path_strips_windows_verbatim_prefix_and_preserves_normal_paths() {
+        assert_eq!(
+            normalize_host_path(PathBuf::from(r"\\?\C:\Program Files\Naia\node.exe")),
+            r"C:\Program Files\Naia\node.exe"
+        );
+        assert_eq!(
+            normalize_host_path(PathBuf::from(r"\\?\UNC\server\share\naia-bridge.mjs")),
+            r"\\server\share\naia-bridge.mjs"
+        );
+        assert_eq!(
+            normalize_host_path(PathBuf::from("/opt/naia/resources/node")),
+            "/opt/naia/resources/node"
+        );
+    }
+
+    #[test]
+    fn spawn_and_wait_for_ready_surfaces_bounded_redacted_stderr_on_early_exit() {
+        let dir = make_temp_dir("stderr-capture");
+        let bad_script = dir.join("fail-with-stderr.mjs");
+        std::fs::write(
+            &bad_script,
+            r#"
+process.stderr.write("ERR_MODULE_NOT_FOUND: cannot load naia-bridge.mjs pairingCode=123456 Bearer secret-token-xyz\n");
+process.stderr.write("x".repeat(8192) + "\n");
+process.exit(1);
+"#,
+        )
+        .unwrap();
+
+        let err = spawn_and_wait_for_ready(&SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: bad_script.to_string_lossy().to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: Duration::from_secs(5),
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        })
+        .err()
+        .expect("stub sidecar exiting non-zero must fail");
+
+        assert!(
+            err.contains("ERR_MODULE_NOT_FOUND: cannot load naia-bridge.mjs"),
+            "error must include stderr excerpt: {err}"
+        );
+        assert!(
+            !err.contains("123456"),
+            "stderr excerpt must redact pairingCode: {err}"
+        );
+        assert!(
+            !err.contains("secret-token-xyz"),
+            "stderr excerpt must redact Bearer token: {err}"
+        );
+        assert!(
+            err.len() <= MAX_STARTUP_STDERR_BYTES + 256,
+            "stderr excerpt must remain bounded, got {} bytes",
+            err.len()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

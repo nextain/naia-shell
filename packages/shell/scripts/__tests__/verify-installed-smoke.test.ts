@@ -1,6 +1,12 @@
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { inspectInstalledSession } from "../verify-installed-smoke.mjs";
+import {
+	formatLogTail,
+	inspectInstalledSession,
+	stripWinVerbatim,
+} from "../verify-installed-smoke.mjs";
 
 const RESOURCE_DIR = resolve("installed", "naia");
 const BUNDLED_NODE = resolve(RESOURCE_DIR, "node");
@@ -118,5 +124,40 @@ describe("installed smoke session predicate (FR-INSTALL.4·5)", () => {
 		);
 		expect(noBridge.ok).toBe(false);
 		expect(noBridge.reason).toMatch(/naia-bridge sidecar readiness/);
+	});
+
+	it("stripWinVerbatim removes Windows \\\\?\\ prefix and isBundledNode accepts it", () => {
+		expect(stripWinVerbatim("\\\\?\\C:\\Program Files\\Naia\\node.exe")).toBe(
+			"C:\\Program Files\\Naia\\node.exe",
+		);
+		expect(stripWinVerbatim("/opt/naia/node")).toBe("/opt/naia/node");
+
+		const log = session([
+			"[102] [Naia] Desktop Web+Bridge core active",
+			`[103] [Naia] node = \\\\?\\${BUNDLED_NODE}`,
+			"[104] [Naia] naia-bridge sidecar ready @http://127.0.0.1:41234",
+		]);
+		expect(
+			inspectInstalledSession(log, RESOURCE_DIR, 0, { mode: "web-core" }).ok,
+		).toBe(true);
+	});
+
+	it("formatLogTail returns last N lines and handles missing log", () => {
+		const dir = mkdtempSync(join(tmpdir(), "naia-smoke-tail-"));
+		try {
+			const missing = join(dir, "missing.log");
+			expect(formatLogTail(missing)).toMatch(/없음/);
+
+			const logFile = join(dir, "naia.log");
+			const lines = Array.from({ length: 40 }, (_, i) => `line-${i + 1}`);
+			writeFileSync(logFile, `${lines.join("\n")}\n`, "utf8");
+			const tail = formatLogTail(logFile, 25);
+			const tailLines = tail.split("\n");
+			expect(tailLines).toHaveLength(25);
+			expect(tailLines[0]).toBe("line-16");
+			expect(tailLines[24]).toBe("line-40");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
