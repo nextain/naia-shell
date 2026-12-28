@@ -86,7 +86,7 @@ export async function pasteWorkspaceClipboard(input: PasteInput): Promise<PasteR
 			for (const rel of [...paths].reverse()) {
 				try {
 					if (!remove) throw new Error("Removal method unavailable");
-					await remove.call(fs, path(rel));
+					await remove.call(fs, path(rel), { userInitiated: true });
 				} catch (error) { errors.push(`${rel}: ${String(error)}`); }
 			}
 		}
@@ -138,10 +138,12 @@ export async function pasteWorkspaceClipboard(input: PasteInput): Promise<PasteR
 			// Record before mutation: a throwing adapter may have partially created it.
 			if (item.bytes === undefined) {
 				dirs.push(failedPath);
-				await fs.ensureDir(path(failedPath));
+				await fs.ensureDir(path(failedPath), { userInitiated: true });
 			} else {
 				files.push(failedPath);
-				await fs.writeBytes(path(failedPath), item.bytes);
+				await fs.writeBytes(path(failedPath), item.bytes, {
+					userInitiated: true,
+				});
 				if (input.verifyReadback) {
 					const written = await fs.readBytes?.(path(failedPath));
 					if (!written || written.length !== item.bytes.length || written.some((value, i) => value !== item.bytes![i])) throw new Error("Write verification failed");
@@ -159,7 +161,7 @@ export async function pasteWorkspaceClipboard(input: PasteInput): Promise<PasteR
 			try {
 				if (!remove) throw new Error("Source removal unavailable");
 				checkScope();
-				await remove.call(fs, path(source));
+				await remove.call(fs, path(source), { userInitiated: true });
 			} catch (error) {
 				if (error instanceof PasteError) throw error;
 				return { ok: false, code: "source_delete_failed", destRelPath, sourceStillPresent: true, message: String(error) };

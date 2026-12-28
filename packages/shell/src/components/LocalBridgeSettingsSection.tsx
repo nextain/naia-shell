@@ -32,6 +32,7 @@ import {
 	type LocalBridgeHardwareInfo,
 	type LocalBridgeHealth,
 	type LocalBridgeModelOption,
+	type LocalBridgeReasoningEffort,
 	type ManagedLocalLlmCatalogItem,
 	type ManagedLocalLlmCatalogResponse,
 	type ManagedLocalLlmStatus,
@@ -52,6 +53,7 @@ import {
 	hasSavedLocalBridgeConfig,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	normalizeLocalBridgeReasoningEffort,
 	normalizeLoopbackEndpointInput,
 	pairLocalBridge,
 	probeLocalBridge,
@@ -88,6 +90,10 @@ import {
 } from "../lib/web-runtime/local-bridge-error-i18n";
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import { scaledFontSize } from "../lib/ui-font-scale";
+import {
+	pullAndApplyMasterBrainRouting,
+	pushMasterBrainRouting,
+} from "../lib/web-runtime/master-bridge-sync";
 import { MasterBridgeSyncPanel } from "./MasterBridgeSyncPanel";
 
 export type LocalBridgeViewMode = "full" | "connection-only" | "brain-only";
@@ -651,6 +657,30 @@ export function LocalBridgeSettingsSection({
 				applyAdapterFallback(res.adapters);
 			}
 		});
+		void pullAndApplyMasterBrainRouting({
+			config: configRef.current,
+			fetchImpl,
+		}).then((synced) => {
+			if (cancelled || !synced) return;
+			adapterIsUntouchedDefaultRef.current = false;
+			setConfig((prev) => {
+				if (
+					prev.adapter === synced.adapter &&
+					prev.model === synced.model &&
+					prev.reasoningEffort === synced.reasoningEffort &&
+					prev.endpoint === synced.endpoint
+				) {
+					return prev;
+				}
+				return {
+					...prev,
+					adapter: synced.adapter,
+					model: synced.model,
+					reasoningEffort: synced.reasoningEffort,
+					...(synced.endpoint ? { endpoint: synced.endpoint } : {}),
+				};
+			});
+		});
 		return () => {
 			cancelled = true;
 		};
@@ -822,6 +852,9 @@ export function LocalBridgeSettingsSection({
 						? { model: managedStatus.activeAlias }
 						: {}),
 				});
+				if (pairedRef.current) {
+					void pushMasterBrainRouting(nextCfg, { fetchImpl });
+				}
 				if (getWebChatEngine() !== "local-bridge") {
 					setEnabled(true);
 					activateLocalBridgeEngine({
@@ -861,6 +894,17 @@ export function LocalBridgeSettingsSection({
 			return next;
 		},
 		[],
+	);
+
+	const updateBrainRoutingConfig = useCallback(
+		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
+			const next = updateConfig(patch);
+			if (pairedRef.current) {
+				void pushMasterBrainRouting(next, { fetchImpl });
+			}
+			return next;
+		},
+		[updateConfig, fetchImpl],
 	);
 
 	const handleApplyLanDirectUrl = useCallback(
@@ -1451,7 +1495,7 @@ export function LocalBridgeSettingsSection({
 		setAdapterAutoSwitchNotice(null);
 		setLastLocalAdapter(nextAdapter);
 		setCustomModelMode(false);
-		updateConfig({ adapter: nextAdapter, model: "" });
+		updateBrainRoutingConfig({ adapter: nextAdapter, model: "" });
 	};
 
 	const isLiveConnected = paired && health?.ok === true;
@@ -1982,11 +2026,17 @@ export function LocalBridgeSettingsSection({
 							data-testid="local-bridge-health-status"
 						>
 							{health.ok
-								? health.version
-									? t("localBridge.healthConnectedVersion", {
-											version: health.version,
-										})
-									: t("localBridge.healthConnected")
+								? paired
+									? health.version
+										? t("localBridge.healthConnectedVersion", {
+												version: health.version,
+											})
+										: t("localBridge.healthConnected")
+									: health.version
+										? t("localBridge.healthReachableUnpairedVersion", {
+												version: health.version,
+											})
+										: t("localBridge.healthReachableUnpaired")
 								: t("localBridge.healthDisconnected", {
 										error: health.error
 											? localizeBridgeError(
@@ -2015,7 +2065,10 @@ export function LocalBridgeSettingsSection({
 					)}
 				</div>
 
-				<div className="settings-field">
+				<div
+					className="settings-field"
+					data-highlight-pairing={health?.ok && !paired ? "true" : undefined}
+				>
 					<label htmlFor="local-bridge-pair-code">{t("localBridge.pairCodeLabel")}</label>
 					<div className="settings-row">
 						<input
@@ -2027,10 +2080,18 @@ export function LocalBridgeSettingsSection({
 							value={pairCode}
 							onChange={(e) => setPairCode(e.target.value)}
 							placeholder="123456"
+							style={
+								health?.ok && !paired
+									? {
+											outline: "2px solid var(--accent-primary, #6366f1)",
+											outlineOffset: "1px",
+										}
+									: undefined
+							}
 						/>
 						<button
 							type="button"
-							className="btn-secondary"
+							className={health?.ok && !paired ? "settings-btn-primary" : "btn-secondary"}
 							data-testid="local-bridge-pair-btn"
 							disabled={busy || pairCode.trim().length === 0}
 							onClick={() => void handlePair()}
@@ -2286,7 +2347,9 @@ export function LocalBridgeSettingsSection({
 												const normalized =
 													normalizeLoopbackEndpointInput(e.target.value) ?? "";
 												if (normalized !== (config.endpoint ?? "")) {
-													updateConfig({ endpoint: normalized || undefined });
+													updateBrainRoutingConfig({
+														endpoint: normalized || undefined,
+													});
 												}
 											}}
 											placeholder={t("localBridge.endpointPlaceholder")}
@@ -2302,15 +2365,38 @@ export function LocalBridgeSettingsSection({
 										const adapterKey = (
 											config.adapter === "ssh" ? "agy" : config.adapter
 										) as LocalAiEngineAdapter;
+										const activeAdapterInfo =
+											dynamicAdapters.find((a) => a.id === adapterKey) ??
+											health?.adapters?.find((a) => a.id === adapterKey);
 										const fallbackPresets = MODEL_PRESETS[adapterKey] ?? [];
-										const defaultOpt =
-											fallbackPresets.find((preset) => preset.value === "") ?? {
-												value: "",
-												label:
-													adapterKey === "opencode"
+										const concreteDefaultModel =
+											activeAdapterInfo?.defaultModel ||
+											liveModels[0]?.id ||
+											fallbackPresets.find((preset) => preset.value !== "")
+												?.value ||
+											undefined;
+										const defaultOpt = {
+											value: "",
+											label: concreteDefaultModel
+												? t("localBridge.modelDefaultWithModel", {
+														model: concreteDefaultModel,
+													})
+												: fallbackPresets.find((preset) => preset.value === "")
+														?.label ??
+													(adapterKey === "opencode"
 														? t("localBridge.modelDefaultOpencode")
-														: t("localBridge.modelDefaultAuto"),
-											};
+														: t("localBridge.modelDefaultAuto")),
+										};
+										const adapterDescriptorModels =
+											activeAdapterInfo?.models &&
+											activeAdapterInfo.models.length > 0
+												? activeAdapterInfo.models.map((id) => ({
+														value: id,
+														label:
+															fallbackPresets.find((p) => p.value === id)
+																?.label ?? id,
+													}))
+												: [];
 										const presets =
 											liveModels.length > 0
 												? [
@@ -2320,14 +2406,16 @@ export function LocalBridgeSettingsSection({
 															label: m.label,
 														})),
 													]
-												: adapterKey === "local-openai"
-													? [defaultOpt]
-													: [
-															defaultOpt,
-															...fallbackPresets.filter(
-																(preset) => preset.value !== "",
-															),
-														];
+												: adapterDescriptorModels.length > 0
+													? [defaultOpt, ...adapterDescriptorModels]
+													: adapterKey === "local-openai"
+														? [defaultOpt]
+														: [
+																defaultOpt,
+																...fallbackPresets.filter(
+																	(preset) => preset.value !== "",
+																),
+															];
 										const currentVal = (config.model ?? "").trim();
 										const isPreset = presets.some(
 											(p) => p.value === currentVal,
@@ -2336,6 +2424,29 @@ export function LocalBridgeSettingsSection({
 											customModelMode || (currentVal.length > 0 && !isPreset)
 												? CUSTOM_MODEL_SENTINEL
 												: currentVal;
+										const supportedEfforts: LocalBridgeReasoningEffort[] =
+											activeAdapterInfo?.supportedEfforts !== undefined
+												? activeAdapterInfo.supportedEfforts
+												: adapterKey === "agy" || adapterKey === "codex"
+													? ["low", "medium", "high", "xhigh"]
+													: adapterKey === "claude" ||
+															adapterKey === "local-openai"
+														? ["low", "medium", "high"]
+														: [];
+										const effortLabel = (
+											level: LocalBridgeReasoningEffort,
+										): string => {
+											switch (level) {
+												case "low":
+													return t("localBridge.reasoningEffortLow");
+												case "medium":
+													return t("localBridge.reasoningEffortMedium");
+												case "high":
+													return t("localBridge.reasoningEffortHigh");
+												case "xhigh":
+													return t("localBridge.reasoningEffortXhigh");
+											}
+										};
 										return (
 											<>
 												<select
@@ -2348,7 +2459,7 @@ export function LocalBridgeSettingsSection({
 															setCustomModelMode(true);
 														} else {
 															setCustomModelMode(false);
-															updateConfig({ model: next });
+															updateBrainRoutingConfig({ model: next });
 														}
 													}}
 												>
@@ -2371,13 +2482,48 @@ export function LocalBridgeSettingsSection({
 														data-testid="local-bridge-model-custom"
 														value={config.model ?? ""}
 														onChange={(e) =>
-															updateConfig({ model: e.target.value })
+															updateBrainRoutingConfig({
+																model: e.target.value,
+															})
 														}
 														placeholder={
 															MODEL_PLACEHOLDERS[adapterKey] ??
 															t("localBridge.modelNamePlaceholder")
 														}
 													/>
+												)}
+												{supportedEfforts.length > 0 && (
+													<div
+														className="settings-field"
+														style={{ marginTop: "8px" }}
+													>
+														<label htmlFor="local-bridge-reasoning-effort">
+															{t("localBridge.reasoningEffortLabel")}
+														</label>
+														<select
+															id="local-bridge-reasoning-effort"
+															data-testid="local-bridge-reasoning-effort"
+															value={config.reasoningEffort ?? ""}
+															onChange={(e) => {
+																const nextEffort =
+																	normalizeLocalBridgeReasoningEffort(
+																		e.target.value,
+																	);
+																updateBrainRoutingConfig({
+																	reasoningEffort: nextEffort,
+																});
+															}}
+														>
+															<option value="">
+																{t("localBridge.reasoningEffortAuto")}
+															</option>
+															{supportedEfforts.map((effort) => (
+																<option key={effort} value={effort}>
+																	{effortLabel(effort)}
+																</option>
+															))}
+														</select>
+													</div>
 												)}
 												{adapterKey === "local-openai" &&
 													liveModels.length === 0 &&

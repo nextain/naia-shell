@@ -47,6 +47,8 @@ import { createOpfsSyncRoutes } from "./opfs-sync-routes.js";
 import {
 	BRIDGE_STATE_PROTOCOL_VERSION,
 	BRIDGE_STATE_SCHEMA_VERSION,
+	extractMasterBrainRouting,
+	normalizeReasoningEffort,
 } from "./master-state-contract.js";
 import { MasterStateStore } from "./master-state-store.js";
 import { createMasterStateRoutes } from "./master-state-routes.js";
@@ -2088,6 +2090,13 @@ export async function createBridgeServer(
 		// Local workspace filesystem endpoints (/v1/fs/*) & isolated agent filesystem (/v1/agent/fs/*) — Bearer auth + root jail enforced
 		if (pathname.startsWith("/v1/fs/") || pathname.startsWith("/v1/agent/fs/")) {
 			const isAgentFs = pathname.startsWith("/v1/agent/fs/");
+			// Direct human-initiated Explorer actions (authenticated paired Bearer token +
+			// workspace jail + traversal checks still enforced) bypass agent approval ONLY
+			// on non-agent /v1/fs/* endpoints. /v1/agent/fs/* ALWAYS requires approval.
+			const isDirectUserFsAction =
+				!isAgentFs &&
+				typeof req.headers["x-naia-user-action"] === "string" &&
+				req.headers["x-naia-user-action"].trim() === "1";
 			if (isAgentFs && workspaceAllow.length === 0) {
 				sendJson(res, 403, {
 					error: "workspace_not_configured",
@@ -2107,6 +2116,7 @@ export async function createBridgeServer(
 				beforeSend202?: () => Promise<void>,
 			): Promise<boolean> => {
 				if (options.requireApproval !== true) return true;
+				if (isDirectUserFsAction) return true;
 				const digest = computeApprovalDigest({
 					tokenId,
 					method,
@@ -4232,7 +4242,25 @@ export async function createBridgeServer(
 				return;
 			}
 
-			const adapter = typeof body.adapter === "string" ? (body.adapter as AdapterId) : null;
+			const rawBodyAdapter =
+				typeof body.adapter === "string" && body.adapter.trim().length > 0
+					? body.adapter.trim()
+					: undefined;
+			let masterRouting: ReturnType<typeof extractMasterBrainRouting> = null;
+			try {
+				const snap = await masterStateStore.getSnapshot({
+					bridgeId: bridgeIdentity.bridgeId,
+					masterEpoch: 0,
+					domains: ["settings"],
+					sinceRev: 0,
+				});
+				masterRouting = extractMasterBrainRouting(snap.data.settings);
+			} catch {
+				masterRouting = null;
+			}
+
+			const resolvedAdapterStr = rawBodyAdapter ?? masterRouting?.bridgeAdapter ?? null;
+			const adapter = resolvedAdapterStr ? (resolvedAdapterStr as AdapterId) : null;
 			if (!adapter || !isKnownAdapter(adapter)) {
 				sendJson(res, 400, { error: "invalid_adapter", message: "Unsupported adapter" });
 				return;
@@ -4250,11 +4278,38 @@ export async function createBridgeServer(
 				return;
 			}
 
-			const model = typeof body.model === "string" ? body.model : undefined;
+			const masterMatchesAdapter =
+				masterRouting !== null &&
+				(!masterRouting.bridgeAdapter || masterRouting.bridgeAdapter === adapter);
+			const fallbackMasterModel =
+				masterMatchesAdapter && masterRouting
+					? (adapter === "local-openai"
+							? masterRouting.bridgeLocalOpenAiModel ?? masterRouting.bridgeModel
+							: masterRouting.bridgeModel)
+					: undefined;
+			const model =
+				typeof body.model === "string"
+					? body.model
+					: fallbackMasterModel;
 			if (model !== undefined && !validateModelName(model)) {
 				sendJson(res, 400, { error: "invalid_model", message: "Invalid model name" });
 				return;
 			}
+
+			const rawReasoningEffort =
+				typeof body.reasoning_effort === "string" && body.reasoning_effort.trim().length > 0
+					? body.reasoning_effort.trim()
+					: undefined;
+			if (rawReasoningEffort !== undefined && !normalizeReasoningEffort(rawReasoningEffort)) {
+				sendJson(res, 400, {
+					error: "invalid_reasoning_effort",
+					message: "Unsupported reasoning_effort",
+				});
+				return;
+			}
+			const reasoningEffortFromRequestOrMaster =
+				normalizeReasoningEffort(rawReasoningEffort) ??
+				(masterMatchesAdapter ? masterRouting?.bridgeReasoningEffort : undefined);
 
 			const isCliAdapter = adapter !== "local-openai" && adapter !== "ssh";
 			const rawCwd =
@@ -4298,11 +4353,9 @@ export async function createBridgeServer(
 				(typeof body.endpoint === "string" && body.endpoint.trim().length > 0
 					? body.endpoint.trim()
 					: undefined) ??
+				(masterMatchesAdapter ? masterRouting?.bridgeEndpoint : undefined) ??
 				managedEndpoint;
-			const reasoningEffort =
-				typeof body.reasoning_effort === "string" && body.reasoning_effort.trim().length > 0
-					? body.reasoning_effort.trim()
-					: undefined;
+			const reasoningEffort = reasoningEffortFromRequestOrMaster;
 			const provider =
 				adapter === "local-openai"
 					? typeof body.provider === "string" && body.provider.trim().length > 0

@@ -84,7 +84,7 @@ describe("LocalBridgeSettingsSection", () => {
 
 		await waitFor(() => {
 			expect(screen.getByTestId("local-bridge-health-status").textContent).toMatch(
-				/connected|연결/i,
+				/reachable|감지됨/i,
 			);
 		});
 		const adapterList = screen.getByTestId("local-bridge-adapters-list");

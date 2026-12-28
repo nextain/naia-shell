@@ -14,12 +14,17 @@ import {
 	RETIRED_VOICE_SECRET_KEYS,
 } from "../secure-store";
 import {
+	extractMasterBrainRouting,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	type LocalBridgeConfig,
+	type MasterBrainRouting,
 	MobileLoopbackBlockedError,
 	resolveBridgeFetch,
+	saveLocalBridgeConfig,
 } from "./local-bridge-client";
+
+export { extractMasterBrainRouting, type MasterBrainRouting };
 
 export const SUPPORTED_STATE_PROTOCOL_VERSION = 1 as const;
 export const SUPPORTED_STATE_SCHEMA_VERSION = 1 as const;
@@ -1136,4 +1141,191 @@ export function createLocalBridgeMasterSyncTransport(
 			};
 		},
 	};
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Device Active Brain Routing Sync (#4)
+// ---------------------------------------------------------------------------
+
+function resolveSyncDeviceId(): string {
+	try {
+		if (typeof localStorage !== "undefined") {
+			const key = "naia-master-sync-device-id";
+			const existing = localStorage.getItem(key)?.trim();
+			if (existing && /^[A-Za-z0-9._-]{1,128}$/.test(existing)) {
+				return existing;
+			}
+			const generated =
+				typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+					? `web-${crypto.randomUUID().slice(0, 12)}`
+					: `web-${Date.now().toString(36)}`;
+			localStorage.setItem(key, generated);
+			return generated;
+		}
+	} catch {
+		// ignore storage errors
+	}
+	return "web-client";
+}
+
+function buildBrainRoutingPayload(cfg: LocalBridgeConfig): MasterBrainRouting {
+	return {
+		bridgeAdapter: cfg.adapter,
+		...(cfg.model?.trim() ? { bridgeModel: cfg.model.trim() } : {}),
+		...(cfg.reasoningEffort
+			? { bridgeReasoningEffort: cfg.reasoningEffort }
+			: {}),
+		...(cfg.adapter === "local-openai" && cfg.model?.trim()
+			? { bridgeLocalOpenAiModel: cfg.model.trim() }
+			: {}),
+		...(cfg.adapter === "local-openai" && cfg.endpoint?.trim()
+			? { bridgeEndpoint: cfg.endpoint.trim() }
+			: {}),
+		bridgeRoutingUpdatedAt: Date.now(),
+	};
+}
+
+let brainRoutingPushQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Pushes the active non-secret brain routing tuple (`bridgeAdapter`,
+ * `bridgeModel`, `bridgeReasoningEffort`, `bridgeLocalOpenAiModel`) to the
+ * Master Bridge `settings` domain so all paired devices converge immediately.
+ * Serialized via a module-level queue so rapid UI changes (e.g. adapter ->
+ * model -> reasoningEffort) never race on `baseRev` with 409 conflicts.
+ */
+export function pushMasterBrainRouting(
+	cfg: LocalBridgeConfig,
+	opts?: {
+		fetchImpl?: typeof fetch;
+		token?: string | null;
+		deviceId?: string;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): Promise<boolean> {
+	const run = (): Promise<boolean> => pushMasterBrainRoutingOnce(cfg, opts);
+	const next = brainRoutingPushQueue.then(run, run);
+	brainRoutingPushQueue = next.catch(() => false);
+	return next;
+}
+
+async function pushMasterBrainRoutingOnce(
+	cfg: LocalBridgeConfig,
+	opts?: {
+		fetchImpl?: typeof fetch;
+		token?: string | null;
+		deviceId?: string;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): Promise<boolean> {
+	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	if (!token) return false;
+	const bridgeId = cfg.bridgeId?.trim() || "default";
+	const transport = createLocalBridgeMasterSyncTransport({
+		config: cfg,
+		token,
+		fetchImpl: opts?.fetchImpl,
+		timeoutMs: 5000,
+		webSocketFactory: opts?.webSocketFactory,
+	});
+	const client = new MasterBridgeSyncClient({
+		transport,
+		bridgeId,
+		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+	});
+
+	const routingPatch = buildBrainRoutingPayload(cfg);
+	const applyMergedSettings = (existing: unknown): Record<string, unknown> => {
+		const base = isPlainObject(existing) ? { ...existing } : {};
+		delete base.bridgeModel;
+		delete base.bridgeReasoningEffort;
+		delete base.bridgeEndpoint;
+		if (cfg.adapter === "local-openai") {
+			delete base.bridgeLocalOpenAiModel;
+		}
+		return {
+			...base,
+			...routingPatch,
+		};
+	};
+
+	try {
+		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (snap.status !== "synced") return false;
+		const payload = applyMergedSettings(snap.domains.settings);
+		const first = await client.pushDomainPatch("settings", payload, {
+			baseRev: snap.stateRev,
+			masterEpoch: snap.masterEpoch,
+		});
+		if (first.ok) return true;
+		if (
+			first.errorCode === "state_conflict" ||
+			first.errorCode === "stale_master_epoch"
+		) {
+			const retrySnap = await client.pullSnapshot(["settings"], {
+				forceFull: true,
+			});
+			if (retrySnap.status !== "synced") return false;
+			const retryPayload = applyMergedSettings(retrySnap.domains.settings);
+			const retry = await client.pushDomainPatch("settings", retryPayload, {
+				baseRev: retrySnap.stateRev,
+				masterEpoch: retrySnap.masterEpoch,
+			});
+			return retry.ok;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Pulls the latest Master Bridge `settings` brain routing and merges it into
+ * local `LocalBridgeConfig` (persisting to `localStorage`) so remote devices
+ * stay in sync with the Master's active adapter, model, and reasoning effort.
+ */
+export async function pullAndApplyMasterBrainRouting(opts?: {
+	config?: LocalBridgeConfig;
+	fetchImpl?: typeof fetch;
+	token?: string | null;
+	deviceId?: string;
+	webSocketFactory?: (url: string) => WebSocket;
+}): Promise<LocalBridgeConfig | null> {
+	const cfg = opts?.config ?? loadLocalBridgeConfig();
+	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	if (!token) return null;
+	const bridgeId = cfg.bridgeId?.trim() || "default";
+	const transport = createLocalBridgeMasterSyncTransport({
+		config: cfg,
+		token,
+		fetchImpl: opts?.fetchImpl,
+		timeoutMs: 4000,
+		webSocketFactory: opts?.webSocketFactory,
+	});
+	const client = new MasterBridgeSyncClient({
+		transport,
+		bridgeId,
+		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+	});
+	try {
+		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (snap.status !== "synced") return null;
+		const routing = extractMasterBrainRouting(snap.domains.settings);
+		if (!routing?.bridgeAdapter) return null;
+		const nextModel =
+			routing.bridgeAdapter === "local-openai"
+				? routing.bridgeLocalOpenAiModel ?? routing.bridgeModel
+				: routing.bridgeModel;
+		const nextCfg: LocalBridgeConfig = {
+			...cfg,
+			adapter: routing.bridgeAdapter,
+			model: nextModel,
+			reasoningEffort: routing.bridgeReasoningEffort,
+			...(routing.bridgeEndpoint ? { endpoint: routing.bridgeEndpoint } : {}),
+		};
+		saveLocalBridgeConfig(nextCfg);
+		return nextCfg;
+	} catch {
+		return null;
+	}
 }

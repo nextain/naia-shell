@@ -10,6 +10,10 @@ import {
 	type CliInvocationOptions,
 	createBuiltinCliPresets,
 } from "./adapter-registry.js";
+import {
+	normalizeReasoningEffort,
+	type ReasoningEffort,
+} from "./master-state-contract.js";
 import type { BridgeApprovalCoordinator } from "./approval.js";
 import { redactSecretString } from "./audit-log.js";
 import { isLlamaCppEndpoint } from "./local-llm.js";
@@ -58,6 +62,9 @@ export interface AdapterDescriptor {
 	stdinMode?: string;
 	outputFormat?: string;
 	builtin?: boolean;
+	defaultModel?: string;
+	models?: string[];
+	supportedEfforts?: ReasoningEffort[];
 	candidates?: LocalOpenAiCandidate[];
 }
 
@@ -205,7 +212,9 @@ function getBuiltinPresetMap() {
 
 export function buildCliArgv(
 	adapter: CliAdapterId,
-	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove">,
+	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove" | "reasoning_effort"> & {
+		reasoningEffort?: ReasoningEffort;
+	},
 	options: CliInvocationOptions = {},
 ): string[] {
 	const preset = getBuiltinPresetMap().get(adapter);
@@ -413,7 +422,16 @@ export async function detectAdapters(options?: {
 
 	return [
 		...cliDescriptors,
-		{ id: "local-openai", label: "Local OpenAI", kind: "openai", available: true, candidates },
+		{
+			id: "local-openai",
+			label: "Local OpenAI",
+			kind: "openai",
+			available: true,
+			defaultModel: LOCAL_OPENAI_FALLBACK_MODELS[0]?.id,
+			models: LOCAL_OPENAI_FALLBACK_MODELS.map((m) => m.id),
+			supportedEfforts: ["low", "medium", "high"],
+			candidates,
+		},
 		{
 			id: "ssh",
 			label: "SSH",
@@ -421,6 +439,42 @@ export async function detectAdapters(options?: {
 			available: hasSsh && (options?.sshAllow?.length ?? 0) > 0,
 		},
 	];
+}
+
+/**
+ * Injects a concise, factual runtime model identity note into local-openai
+ * system messages (without exposing filesystem paths or secrets) so local
+ * models accurately identify themselves when asked "what model are you?".
+ */
+export function injectLocalOpenAiModelIdentity(
+	messages: ChatMessage[],
+	modelName: string,
+): ChatMessage[] {
+	const trimmed = modelName.trim();
+	if (!trimmed || trimmed === "default") return messages;
+	const safeModel = sanitizeTelemetryText(trimmed, 128);
+	if (!safeModel) return messages;
+	const runtimeNote = `[Runtime Info] You are currently running as local model "${safeModel}" via local-openai.`;
+	const alreadyPresent = messages.some(
+		(m) =>
+			m.role === "system" &&
+			typeof m.content === "string" &&
+			(m.content.includes("[Runtime Info]") ||
+				m.content.includes(`"${safeModel}" via local-openai`)),
+	);
+	if (alreadyPresent) return messages;
+	if (messages.length > 0 && messages[0].role === "system") {
+		let insertAt = 1;
+		while (insertAt < messages.length && messages[insertAt].role === "system") {
+			insertAt += 1;
+		}
+		return [
+			...messages.slice(0, insertAt),
+			{ role: "system", content: runtimeNote },
+			...messages.slice(insertAt),
+		];
+	}
+	return [{ role: "system", content: runtimeNote }, ...messages];
 }
 
 function buildPromptText(req: ChatTurnRequest): string {
@@ -2165,18 +2219,20 @@ export class ExecutionManager {
 			`로컬 OpenAI 서버 요청 (${modelName})`,
 			targetUrl.toString(),
 		);
-		const messages =
+		const baseMessages: ChatMessage[] =
 			Array.isArray(req.messages) && req.messages.length > 0
-				? req.messages
+				? req.messages.map((m) => ({ role: m.role, content: m.content }))
 				: [{ role: "user", content: buildPromptText(req) }];
+		const messages = injectLocalOpenAiModelIdentity(baseMessages, modelName);
 
 		const requestPayload: Record<string, unknown> = {
 			model: modelName,
 			messages,
 			stream: true,
 		};
-		if (typeof req.reasoning_effort === "string" && req.reasoning_effort.trim().length > 0) {
-			requestPayload.reasoning_effort = req.reasoning_effort.trim();
+		const normalizedEffort = normalizeReasoningEffort(req.reasoning_effort);
+		if (normalizedEffort) {
+			requestPayload.reasoning_effort = normalizedEffort;
 		} else if (
 			req.provider === "llama.cpp" ||
 			isLlamaCppEndpoint(rawEndpoint, this.env)

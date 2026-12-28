@@ -221,14 +221,14 @@ async function copyWebFsDirectoryRecursive(
 ): Promise<void> {
 	const fsSrc = webAdkOpfsPath(srcRel);
 	const fsDest = webAdkOpfsPath(destRel);
-	await fs.ensureDir(fsDest);
+	await fs.ensureDir(fsDest, { userInitiated: true });
 	const items = (await fs.listItems?.(fsSrc)) ?? [];
 	for (const item of items) {
 		const src = `${fsSrc}/${item.name}`;
 		const dest = `${fsDest}/${item.name}`;
 		if (item.kind === "file") {
 			const bytes = await fs.readBytes?.(src);
-			if (bytes) await fs.writeBytes(dest, bytes);
+			if (bytes) await fs.writeBytes(dest, bytes, { userInitiated: true });
 		} else if (item.kind === "directory") {
 			await copyWebFsDirectoryRecursive(fs, src, dest);
 		}
@@ -1421,7 +1421,9 @@ export default function WebWorkspace() {
 				setWorkspaceActionError(trUi("shellUi.exists"));
 				return;
 			}
-			await getWebFs().writeBytes(toWebFsRelPath(newRelPath), new Uint8Array());
+			await getWebFs().writeBytes(toWebFsRelPath(newRelPath), new Uint8Array(), {
+				userInitiated: true,
+			});
 			notifyWorkspaceKbMutation(`naia-adk/${newRelPath}`);
 			const createdParentRel = newFileParent;
 			setNewFileParent(null);
@@ -1451,7 +1453,10 @@ export default function WebWorkspace() {
 			return;
 		}
 		try {
-			await getWebFs().ensureDir(toWebFsRelPath([newFolderParent, validName].filter(Boolean).join("/")));
+			await getWebFs().ensureDir(
+				toWebFsRelPath([newFolderParent, validName].filter(Boolean).join("/")),
+				{ userInitiated: true },
+			);
 			const createdParentRel = newFolderParent;
 			setNewFolderParent(null);
 			setNewFolderName("");
@@ -1571,19 +1576,23 @@ export default function WebWorkspace() {
 				return false;
 			}
 			if (targetFolderRel) {
-				await fs.ensureDir(toWebFsRelPath(targetFolderRel));
+				await fs.ensureDir(toWebFsRelPath(targetFolderRel), { userInitiated: true });
 			}
 			if (isDir) {
 				await copyWebFsDirectoryRecursive(fs, sourceRelPath, destRelPath);
-				await fs.removeDir?.(toWebFsRelPath(sourceRelPath));
+				await fs.removeDir?.(toWebFsRelPath(sourceRelPath), { userInitiated: true });
 			} else {
 				const source = await fs.readBytes?.(toWebFsRelPath(sourceRelPath));
 				if (source == null) {
 					setWorkspaceActionError(trUi("shellUi.moveFailed"));
 					return false;
 				}
-				await fs.writeBytes(toWebFsRelPath(destRelPath), source);
-				await fs.removeFile?.(toWebFsRelPath(sourceRelPath));
+				await fs.writeBytes(toWebFsRelPath(destRelPath), source, {
+					userInitiated: true,
+				});
+				await fs.removeFile?.(toWebFsRelPath(sourceRelPath), {
+					userInitiated: true,
+				});
 			}
 			notifyWorkspaceKbMutation(`naia-adk/${sourceRelPath}`, { isDir });
 			notifyWorkspaceKbMutation(`naia-adk/${destRelPath}`, { isDir });
@@ -1659,15 +1668,19 @@ export default function WebWorkspace() {
 			}
 			if (isDir) {
 				await copyWebFsDirectoryRecursive(fs, sourceRelPath, destRelPath);
-				await fs.removeDir?.(toWebFsRelPath(sourceRelPath));
+				await fs.removeDir?.(toWebFsRelPath(sourceRelPath), { userInitiated: true });
 			} else {
 				const bytes = await fs.readBytes?.(toWebFsRelPath(sourceRelPath));
 				if (bytes == null) {
 					setWorkspaceActionError(trUi("shellUi.renameFailed"));
 					return;
 				}
-				await fs.writeBytes(toWebFsRelPath(destRelPath), bytes);
-				await fs.removeFile?.(toWebFsRelPath(sourceRelPath));
+				await fs.writeBytes(toWebFsRelPath(destRelPath), bytes, {
+					userInitiated: true,
+				});
+				await fs.removeFile?.(toWebFsRelPath(sourceRelPath), {
+					userInitiated: true,
+				});
 			}
 			notifyWorkspaceKbMutation(`naia-adk/${sourceRelPath}`, { isDir });
 			notifyWorkspaceKbMutation(`naia-adk/${destRelPath}`, { isDir });
@@ -1701,8 +1714,8 @@ export default function WebWorkspace() {
 		if (!confirmed) return;
 		if (!relPath.split("/").filter(Boolean).length) return;
 		try {
-			if (isDir) await getWebFs().removeDir?.(toWebFsRelPath(relPath));
-			else await getWebFs().removeFile?.(toWebFsRelPath(relPath));
+			if (isDir) await getWebFs().removeDir?.(toWebFsRelPath(relPath), { userInitiated: true });
+			else await getWebFs().removeFile?.(toWebFsRelPath(relPath), { userInitiated: true });
 			notifyWorkspaceKbMutation(`naia-adk/${relPath}`, { isDir });
 			const fullPath = `${WEB_ADK_PATH}/${relPath}`;
 			if (file === fullPath || (isDir && file.startsWith(`${fullPath}/`))) {

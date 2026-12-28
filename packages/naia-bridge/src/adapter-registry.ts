@@ -5,6 +5,17 @@ import {
 	findExecutableInPath,
 	validateSessionId,
 } from "./adapters.js";
+import {
+	normalizeReasoningEffort,
+	type ReasoningEffort,
+} from "./master-state-contract.js";
+import {
+	AGY_FALLBACK_MODELS,
+	CLAUDE_FALLBACK_MODELS,
+	CODEX_FALLBACK_MODELS,
+	GROK_FALLBACK_MODELS,
+	MUSE_FALLBACK_MODELS,
+} from "./model-defaults.js";
 
 export const ADAPTER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -16,6 +27,8 @@ export interface CliInvocationRequest {
 	model?: string;
 	sessionId?: string;
 	autoApprove?: boolean;
+	reasoning_effort?: string;
+	reasoningEffort?: ReasoningEffort;
 }
 
 export interface CliInvocationOptions {
@@ -55,6 +68,9 @@ export interface CliAgentAdapter {
 	readonly outputFormat: CliOutputFormat;
 	readonly envAllow?: readonly string[];
 	readonly builtin?: boolean;
+	readonly defaultModel?: string;
+	readonly models?: readonly string[];
+	readonly supportedEfforts?: readonly ReasoningEffort[];
 	readonly capabilities?: CliAgentAdapterCapabilities;
 	/**
 	 * For CLIs with no stdin prompt mode. ExecutionManager writes the prompt to
@@ -100,6 +116,9 @@ export interface DetectedCliAdapterDescriptor {
 	stdinMode: CliStdinMode;
 	outputFormat: CliOutputFormat;
 	builtin: boolean;
+	defaultModel?: string;
+	models?: string[];
+	supportedEfforts?: ReasoningEffort[];
 }
 
 export function validateAdapterId(id: string): boolean {
@@ -338,6 +357,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "ndjson",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: AGY_FALLBACK_MODELS[0]?.id ?? "gemini-4-neon-high",
+		models: AGY_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: ["low", "medium", "high", "xhigh"],
 		capabilities: { streaming: true, resume: true, mcp: false },
 		detectBinary: (opts) => resolveCommandBinary("agy", opts),
 		buildInvocation: (req, options = {}) => {
@@ -347,6 +369,8 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
+			const effort = normalizeReasoningEffort(req.reasoningEffort ?? req.reasoning_effort);
+			if (effort) argv.push("--effort", effort);
 			return argv;
 		},
 		encodeStdin: (prompt) => encodePromptForMode(prompt, "ndjson"),
@@ -361,6 +385,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "text",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: CLAUDE_FALLBACK_MODELS[0]?.id ?? "claude-opus-5-5",
+		models: CLAUDE_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: ["low", "medium", "high"],
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("claude", opts),
 		buildInvocation: (req, options = {}) => {
@@ -387,6 +414,8 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
+			const effort = normalizeReasoningEffort(req.reasoningEffort ?? req.reasoning_effort);
+			if (effort && effort !== "xhigh") argv.push("--effort", effort);
 			return argv;
 		},
 		encodeStdin: (prompt) => prompt,
@@ -401,10 +430,14 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "text",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: CODEX_FALLBACK_MODELS[0]?.id ?? "gpt-6.2-sol",
+		models: CODEX_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: ["low", "medium", "high", "xhigh"],
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("codex", opts),
 		buildInvocation: (req, options = {}) => {
 			const approveAllowed = Boolean(req.autoApprove && options.allowAutoApprove);
+			const effort = normalizeReasoningEffort(req.reasoningEffort ?? req.reasoning_effort);
 			const pushMcpArgs = (argv: string[]) => {
 				if (options.mcpServerCommand) {
 					argv.push(
@@ -425,6 +458,7 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 					argv.push("-c", 'approval_policy="never"');
 				}
 				pushMcpArgs(argv);
+				if (effort) argv.push("-c", `model_reasoning_effort=${effort}`);
 				if (req.model) argv.push("-m", req.model);
 				argv.push(req.sessionId, "-");
 				return argv;
@@ -436,6 +470,7 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 				argv.push("-s", "workspace-write");
 			}
 			pushMcpArgs(argv);
+			if (effort) argv.push("-c", `model_reasoning_effort=${effort}`);
 			if (req.model) argv.push("-m", req.model);
 			argv.push("-");
 			return argv;
@@ -452,6 +487,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "text",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: "opencode-default",
+		models: [],
+		supportedEfforts: [],
 		capabilities: { streaming: true, resume: true, mcp: false },
 		detectBinary: (opts) => resolveCommandBinary("opencode", opts),
 		buildInvocation: (req) => {
@@ -475,6 +513,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "none",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: GROK_FALLBACK_MODELS[0]?.id ?? "grok-4.6",
+		models: GROK_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: [],
 		capabilities: { streaming: true, resume: true, mcp: false },
 		promptFileFlag: "--prompt-file",
 		detectBinary: (opts) => resolveCommandBinary("grok", opts),
@@ -503,6 +544,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "none",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: MUSE_FALLBACK_MODELS[0]?.id ?? "muse-ember-1.1",
+		models: MUSE_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: [],
 		capabilities: { streaming: true, resume: true, mcp: false },
 		promptFileFlag: "--prompt-file",
 		detectBinary: (opts) => resolveCommandBinary("muse", opts),
@@ -641,6 +685,11 @@ export class CliAdapterRegistry {
 					stdinMode: adapter.stdinMode,
 					outputFormat: adapter.outputFormat,
 					builtin: adapter.builtin === true,
+					...(adapter.defaultModel ? { defaultModel: adapter.defaultModel } : {}),
+					...(adapter.models ? { models: [...adapter.models] } : {}),
+					...(adapter.supportedEfforts
+						? { supportedEfforts: [...adapter.supportedEfforts] }
+						: {}),
 				};
 			}),
 		);

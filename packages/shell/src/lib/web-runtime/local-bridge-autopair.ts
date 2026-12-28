@@ -1,9 +1,11 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
+import { getWebAuthKey, isWebAuthenticated } from "./web-auth";
 import {
 	activateLocalBridgeEngine,
 	type ActivateLocalBridgeOptions,
 } from "./local-bridge-lifecycle";
 import {
+	bindLocalBridgeAccount,
 	ensureAvailableLocalBridgeAdapter,
 	hasSavedLocalBridgeConfig,
 	loadLocalBridgeConfig,
@@ -12,21 +14,25 @@ import {
 } from "./local-bridge-client";
 import {
 	consumeLocalBridgeHashDiscovery,
+	isTrustedAutoPairRelayUrl,
 	peekPendingLocalBridgeHashDiscovery,
 } from "./local-bridge-hash";
 
 export interface PendingLocalBridgeAutoPairOptions {
 	fetchImpl?: typeof fetch;
 	activateOptions?: Omit<ActivateLocalBridgeOptions, "baseUrl">;
+	/** Optional account token override for tests (never logged). */
+	accountTokenOverride?: string | null;
 }
 
 let autoPairPromise: Promise<boolean> | null = null;
 
 /**
- * Boot-time loopback-HTTP deep-link auto pairing (`#naia-bridge?url=...&code=...`).
+ * Boot-time deep-link auto pairing for loopback-HTTP (`#naia-bridge?url=...&code=...`)
+ * AND trusted official Naia relay deep-links (`#naia-bridge?relay=wss://api.naia.land...&bridge=...&code=...`).
  * Module-level single-flight: React 18 `<StrictMode>` double-invocation consumes
- * the one-shot pairing code exactly once. Relay deep-links are never consumed
- * here (settings-screen prefill only) to block remote-bridge hijacking.
+ * the one-shot pairing code exactly once. Untrusted third-party relay deep-links
+ * are NEVER consumed here (settings-screen prefill only) to block remote-bridge hijacking.
  */
 export function runPendingLocalBridgeAutoPair(
 	opts: PendingLocalBridgeAutoPairOptions = {},
@@ -47,24 +53,82 @@ async function runPendingLocalBridgeAutoPairOnce(
 ): Promise<boolean> {
 	if (isKioskDemo()) return false;
 	const peeked = peekPendingLocalBridgeHashDiscovery();
-	if (
-		!peeked?.baseUrl ||
-		!peeked.pairingCode ||
-		!/^\d{6}$/.test(peeked.pairingCode) ||
-		peeked.relayUrl
-	) {
+	if (!peeked?.pairingCode || !/^\d{6}$/.test(peeked.pairingCode)) {
 		return false;
 	}
+
+	const isTrustedRelayCandidate = Boolean(
+		peeked.relayUrl &&
+			isTrustedAutoPairRelayUrl(peeked.relayUrl) &&
+			peeked.bridgeId &&
+			peeked.bridgeId.trim().length > 0,
+	);
+	const isLoopbackHttpCandidate = Boolean(peeked.baseUrl && !peeked.relayUrl);
+
+	if (!isTrustedRelayCandidate && !isLoopbackHttpCandidate) {
+		return false;
+	}
+
 	const discovered = consumeLocalBridgeHashDiscovery();
-	if (
-		!discovered?.baseUrl ||
-		!discovered.pairingCode ||
-		!/^\d{6}$/.test(discovered.pairingCode) ||
-		discovered.relayUrl
-	) {
+	if (!discovered?.pairingCode || !/^\d{6}$/.test(discovered.pairingCode)) {
 		return false;
 	}
-	const { baseUrl, pairingCode } = discovered;
+
+	const pairingCode = discovered.pairingCode;
+	const existingCfg = loadLocalBridgeConfig();
+	const hadSavedConfig = hasSavedLocalBridgeConfig();
+
+	if (isTrustedRelayCandidate) {
+		const relayUrl = discovered.relayUrl?.trim();
+		const bridgeId = discovered.bridgeId?.trim();
+		if (!relayUrl || !isTrustedAutoPairRelayUrl(relayUrl) || !bridgeId) {
+			return false;
+		}
+		const baseUrl = existingCfg.baseUrl;
+		let res: Awaited<ReturnType<typeof pairLocalBridge>>;
+		try {
+			res = await pairLocalBridge(baseUrl, pairingCode, {
+				persistToken: true,
+				transportMode: "relay",
+				relayUrl,
+				bridgeId,
+				...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+			});
+		} catch {
+			return false;
+		}
+		if (res.ok !== true) return false;
+		saveLocalBridgeConfig({
+			...loadLocalBridgeConfig(),
+			transportMode: "relay",
+			relayUrl,
+			bridgeId,
+			persistToken: true,
+		});
+		await bestEffortBindAuthenticatedAccount({
+			baseUrl,
+			transportMode: "relay",
+			relayUrl,
+			bridgeId,
+			opts,
+		});
+		try {
+			await ensureAvailableLocalBridgeAdapter({
+				baseUrl,
+				...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+				preferPriorityOrder: !hadSavedConfig,
+			});
+		} catch {
+			// keep the paired config as is
+		}
+		activateLocalBridgeEngine({ ...opts.activateOptions, baseUrl });
+		return true;
+	}
+
+	if (!discovered.baseUrl || discovered.relayUrl) {
+		return false;
+	}
+	const baseUrl = discovered.baseUrl;
 	let res: Awaited<ReturnType<typeof pairLocalBridge>>;
 	try {
 		res = await pairLocalBridge(baseUrl, pairingCode, {
@@ -79,12 +143,16 @@ async function runPendingLocalBridgeAutoPairOnce(
 	if (res.ok !== true) return false;
 	// No saved config = first pairing: the adapter is still the built-in
 	// default, not a user choice, so the market-share order may replace it.
-	const hadSavedConfig = hasSavedLocalBridgeConfig();
 	saveLocalBridgeConfig({
 		...loadLocalBridgeConfig(),
 		transportMode: "http",
 		baseUrl,
 		persistToken: true,
+	});
+	await bestEffortBindAuthenticatedAccount({
+		baseUrl,
+		transportMode: "http",
+		opts,
 	});
 	try {
 		// Saves the fallback adapter itself; a failed probe never breaks pairing.
@@ -98,6 +166,40 @@ async function runPendingLocalBridgeAutoPairOnce(
 	}
 	activateLocalBridgeEngine({ ...opts.activateOptions, baseUrl });
 	return true;
+}
+
+async function bestEffortBindAuthenticatedAccount(params: {
+	baseUrl: string;
+	transportMode: "http" | "relay";
+	relayUrl?: string;
+	bridgeId?: string;
+	opts: PendingLocalBridgeAutoPairOptions;
+}): Promise<void> {
+	const accountToken =
+		params.opts.accountTokenOverride !== undefined
+			? params.opts.accountTokenOverride?.trim() || null
+			: isWebAuthenticated()
+				? (getWebAuthKey()?.trim() ?? null)
+				: null;
+	if (!accountToken) return;
+	const deviceName =
+		typeof navigator !== "undefined" && navigator.platform
+			? navigator.platform
+			: "Web Browser";
+	try {
+		await bindLocalBridgeAccount({
+			baseUrl: params.baseUrl,
+			transportMode: params.transportMode,
+			...(params.relayUrl ? { relayUrl: params.relayUrl } : {}),
+			...(params.bridgeId ? { bridgeId: params.bridgeId } : {}),
+			accountToken,
+			deviceName,
+			platform: "web",
+			...(params.opts.fetchImpl ? { fetchImpl: params.opts.fetchImpl } : {}),
+		});
+	} catch {
+		// Best-effort account binding must never break pairing.
+	}
 }
 
 /** 단위 시험이 single-flight 잠금을 버릴 때만 쓴다. */

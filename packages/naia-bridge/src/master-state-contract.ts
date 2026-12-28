@@ -11,6 +11,80 @@ export const MASTER_STATE_DOMAINS = [
 export type MasterStateDomain = (typeof MASTER_STATE_DOMAINS)[number];
 export type MasterStateConflictPolicy = "reject" | "conflict_copy";
 
+export const VALID_REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type ReasoningEffort = (typeof VALID_REASONING_EFFORTS)[number];
+
+export function normalizeReasoningEffort(raw: unknown): ReasoningEffort | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	return (VALID_REASONING_EFFORTS as readonly string[]).includes(trimmed)
+		? (trimmed as ReasoningEffort)
+		: undefined;
+}
+
+/**
+ * Non-secret shared brain routing tuple stored in the Master Bridge `settings` domain
+ * so all paired devices (PC / mobile / web) converge on the active adapter, model,
+ * and reasoning effort.
+ */
+export interface MasterBrainRouting {
+	bridgeAdapter?: string;
+	bridgeModel?: string;
+	bridgeReasoningEffort?: ReasoningEffort;
+	bridgeLocalOpenAiModel?: string;
+	bridgeEndpoint?: string;
+	bridgeRoutingUpdatedAt?: number;
+}
+
+export function extractMasterBrainRouting(settingsPayload: unknown): MasterBrainRouting | null {
+	if (!settingsPayload || typeof settingsPayload !== "object" || Array.isArray(settingsPayload)) {
+		return null;
+	}
+	const rec = settingsPayload as Record<string, unknown>;
+	const bridgeAdapter =
+		typeof rec.bridgeAdapter === "string" && rec.bridgeAdapter.trim().length > 0
+			? rec.bridgeAdapter.trim()
+			: undefined;
+	const bridgeModel =
+		typeof rec.bridgeModel === "string" && rec.bridgeModel.trim().length > 0
+			? rec.bridgeModel.trim()
+			: undefined;
+	const bridgeReasoningEffort = normalizeReasoningEffort(rec.bridgeReasoningEffort);
+	const bridgeLocalOpenAiModel =
+		typeof rec.bridgeLocalOpenAiModel === "string" && rec.bridgeLocalOpenAiModel.trim().length > 0
+			? rec.bridgeLocalOpenAiModel.trim()
+			: undefined;
+	const bridgeEndpoint =
+		typeof rec.bridgeEndpoint === "string" && rec.bridgeEndpoint.trim().length > 0
+			? rec.bridgeEndpoint.trim()
+			: undefined;
+	const bridgeRoutingUpdatedAt =
+		typeof rec.bridgeRoutingUpdatedAt === "number" &&
+		Number.isFinite(rec.bridgeRoutingUpdatedAt) &&
+		rec.bridgeRoutingUpdatedAt > 0
+			? rec.bridgeRoutingUpdatedAt
+			: undefined;
+
+	if (
+		!bridgeAdapter &&
+		!bridgeModel &&
+		!bridgeReasoningEffort &&
+		!bridgeLocalOpenAiModel &&
+		!bridgeEndpoint &&
+		bridgeRoutingUpdatedAt === undefined
+	) {
+		return null;
+	}
+	return {
+		...(bridgeAdapter ? { bridgeAdapter } : {}),
+		...(bridgeModel ? { bridgeModel } : {}),
+		...(bridgeReasoningEffort ? { bridgeReasoningEffort } : {}),
+		...(bridgeLocalOpenAiModel ? { bridgeLocalOpenAiModel } : {}),
+		...(bridgeEndpoint ? { bridgeEndpoint } : {}),
+		...(bridgeRoutingUpdatedAt !== undefined ? { bridgeRoutingUpdatedAt } : {}),
+	};
+}
+
 export const MAX_MASTER_STATE_PATCH_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const MASTER_STATE_DEVICE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 

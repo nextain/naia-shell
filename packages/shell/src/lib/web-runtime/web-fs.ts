@@ -49,6 +49,20 @@ export interface WebFsWriteOptions {
 	 * before any post-commit `assertBeforeCommit()` check throws).
 	 */
 	onCommitted?: () => void;
+	/**
+	 * Marks a direct human-initiated File Explorer UI action (New File, Save,
+	 * Rename, etc.) so `naia-bridge` `/v1/fs/*` can bypass agent approval.
+	 * NEVER set from AI agent tool execution paths.
+	 */
+	userInitiated?: boolean;
+}
+
+export interface WebFsActionOptions {
+	/**
+	 * Marks a direct human-initiated File Explorer UI action (New Folder, Delete,
+	 * Rename). NEVER set from AI agent tool execution paths.
+	 */
+	userInitiated?: boolean;
 }
 
 const ATOMIC_WRITE_TEMP_ROOT = ".naia-write-tmp";
@@ -127,14 +141,14 @@ export interface WebFs {
 		options?: WebFsWriteOptions,
 	): Promise<void>; // creates parent directories
 	exists(path: string): Promise<boolean>; // file or directory
-	ensureDir(path: string): Promise<void>;
+	ensureDir(path: string, options?: WebFsActionOptions): Promise<void>;
 	/** 디렉토리 직속 항목 이름 목록. 디렉토리가 없으면 빈 배열. */
 	listEntries?(path: string): Promise<string[]>;
 	listItems?(path: string): Promise<Array<{ name: string; kind: "file" | "directory" }>>;
 	/** 파일 삭제. 이미 없으면 무시. */
-	removeFile?(path: string): Promise<void>;
+	removeFile?(path: string, options?: WebFsActionOptions): Promise<void>;
 	/** 디렉토리를 안의 것까지 삭제. 이미 없으면 무시. */
-	removeDir?(path: string): Promise<void>;
+	removeDir?(path: string, options?: WebFsActionOptions): Promise<void>;
 	/** OPFS 루트의 모든 최상위 항목을 안전하게 삭제(웹판 초기화용). */
 	clearRoot?(): Promise<void>;
 }

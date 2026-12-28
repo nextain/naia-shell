@@ -8,7 +8,7 @@ import {
 } from "./local-bridge-client";
 import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "./web-adk-path";
 import { resolveWorkspaceMimeType } from "./web-mime";
-import type { WebFs } from "./web-fs";
+import type { WebFs, WebFsActionOptions, WebFsWriteOptions } from "./web-fs";
 import { getWebFs } from "./web-fs";
 
 export interface LocalBridgeWebFsOptions {
@@ -152,7 +152,11 @@ export function createLocalBridgeWebFs(
 
 	async function callBridge<T>(
 		pathname: string,
-		init?: { method?: "GET" | "POST"; body?: Record<string, unknown> },
+		init?: {
+			method?: "GET" | "POST";
+			body?: Record<string, unknown>;
+			userInitiated?: boolean;
+		},
 	): Promise<T> {
 		const token = getToken();
 		if (!token) {
@@ -164,6 +168,9 @@ export function createLocalBridgeWebFs(
 		};
 		if (init?.body) {
 			headers["Content-Type"] = "application/json";
+		}
+		if (init?.userInitiated === true) {
+			headers["X-Naia-User-Action"] = "1";
 		}
 		const method = init?.method ?? "GET";
 		const url = `${getBaseUrl()}${pathname}`;
@@ -227,8 +234,13 @@ export function createLocalBridgeWebFs(
 			throw new Error(`local_bridge_fs_http_${rawRes.status}`);
 		},
 
-		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
+		async writeBytes(
+			path: string,
+			data: string | Uint8Array,
+			options?: WebFsWriteOptions,
+		): Promise<void> {
 			const norm = normBridgeFilePath(path);
+			const userInitiated = options?.userInitiated === true;
 			const bytes = toCleanUint8Array(
 				typeof data === "string" ? new TextEncoder().encode(data) : data,
 			);
@@ -248,6 +260,7 @@ export function createLocalBridgeWebFs(
 						headers: {
 							Authorization: `Bearer ${token}`,
 							"Content-Type": "application/octet-stream",
+							...(userInitiated ? { "X-Naia-User-Action": "1" } : {}),
 						},
 						body: bytes,
 					},
@@ -273,6 +286,7 @@ export function createLocalBridgeWebFs(
 			await callBridge<{ ok: boolean }>("/v1/fs/write", {
 				method: "POST",
 				body: { path: norm, dataBase64: bytesToBase64(bytes) },
+				userInitiated,
 			});
 		},
 
@@ -284,11 +298,12 @@ export function createLocalBridgeWebFs(
 			return res.exists === true;
 		},
 
-		async ensureDir(path: string): Promise<void> {
+		async ensureDir(path: string, options?: WebFsActionOptions): Promise<void> {
 			const norm = normBridgeDirPath(path);
 			await callBridge<{ ok: boolean }>("/v1/fs/mkdir", {
 				method: "POST",
 				body: { path: norm },
+				userInitiated: options?.userInitiated === true,
 			});
 		},
 
@@ -308,19 +323,21 @@ export function createLocalBridgeWebFs(
 			return Array.isArray(res.items) ? res.items : [];
 		},
 
-		async removeFile(path: string): Promise<void> {
+		async removeFile(path: string, options?: WebFsActionOptions): Promise<void> {
 			const norm = normBridgeFilePath(path);
 			await callBridge<{ ok: boolean }>("/v1/fs/remove-file", {
 				method: "POST",
 				body: { path: norm },
+				userInitiated: options?.userInitiated === true,
 			});
 		},
 
-		async removeDir(path: string): Promise<void> {
+		async removeDir(path: string, options?: WebFsActionOptions): Promise<void> {
 			const norm = normBridgeFilePath(path);
 			await callBridge<{ ok: boolean }>("/v1/fs/remove-dir", {
 				method: "POST",
 				body: { path: norm },
+				userInitiated: options?.userInitiated === true,
 			});
 		},
 	};

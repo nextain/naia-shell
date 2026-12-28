@@ -247,7 +247,7 @@ export function applyCorsPnaHeaders(
 		);
 		res.setHeader(
 			"Access-Control-Allow-Headers",
-			"Content-Type, Authorization, X-Naia-Approval-Token, Idempotency-Key, X-Naia-Protocol-Version, X-Chunk-Sha256, If-Match, If-None-Match, X-Attachment-Filename, X-Master-Epoch, X-Device-Id, Range",
+			"Content-Type, Authorization, X-Naia-Approval-Token, X-Naia-User-Action, Idempotency-Key, X-Naia-Protocol-Version, X-Chunk-Sha256, If-Match, If-None-Match, X-Attachment-Filename, X-Master-Epoch, X-Device-Id, Range",
 		);
 		res.setHeader(
 			"Access-Control-Expose-Headers",

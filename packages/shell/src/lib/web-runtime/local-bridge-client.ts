@@ -246,6 +246,93 @@ export function isValidLocalBridgeAdapterId(id: unknown): id is string {
 	return typeof id === "string" && ADAPTER_ID_PATTERN.test(id.trim());
 }
 
+export type LocalBridgeReasoningEffort = "low" | "medium" | "high" | "xhigh";
+
+export const VALID_LOCAL_BRIDGE_REASONING_EFFORTS: readonly LocalBridgeReasoningEffort[] =
+	["low", "medium", "high", "xhigh"] as const;
+
+export function normalizeLocalBridgeReasoningEffort(
+	raw: unknown,
+): LocalBridgeReasoningEffort | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	return (VALID_LOCAL_BRIDGE_REASONING_EFFORTS as readonly string[]).includes(
+		trimmed,
+	)
+		? (trimmed as LocalBridgeReasoningEffort)
+		: undefined;
+}
+
+export interface MasterBrainRouting {
+	bridgeAdapter?: string;
+	bridgeModel?: string;
+	bridgeReasoningEffort?: LocalBridgeReasoningEffort;
+	bridgeLocalOpenAiModel?: string;
+	bridgeEndpoint?: string;
+	bridgeRoutingUpdatedAt?: number;
+}
+
+export function extractMasterBrainRouting(
+	settingsPayload: unknown,
+): MasterBrainRouting | null {
+	if (
+		!settingsPayload ||
+		typeof settingsPayload !== "object" ||
+		Array.isArray(settingsPayload)
+	) {
+		return null;
+	}
+	const rec = settingsPayload as Record<string, unknown>;
+	const bridgeAdapter =
+		typeof rec.bridgeAdapter === "string" &&
+		isValidLocalBridgeAdapterId(rec.bridgeAdapter)
+			? rec.bridgeAdapter.trim()
+			: undefined;
+	const bridgeModel =
+		typeof rec.bridgeModel === "string" && rec.bridgeModel.trim().length > 0
+			? rec.bridgeModel.trim()
+			: undefined;
+	const bridgeReasoningEffort = normalizeLocalBridgeReasoningEffort(
+		rec.bridgeReasoningEffort,
+	);
+	const bridgeLocalOpenAiModel =
+		typeof rec.bridgeLocalOpenAiModel === "string" &&
+		rec.bridgeLocalOpenAiModel.trim().length > 0
+			? rec.bridgeLocalOpenAiModel.trim()
+			: undefined;
+	const bridgeEndpoint =
+		typeof rec.bridgeEndpoint === "string" &&
+		rec.bridgeEndpoint.trim().length > 0
+			? rec.bridgeEndpoint.trim()
+			: undefined;
+	const bridgeRoutingUpdatedAt =
+		typeof rec.bridgeRoutingUpdatedAt === "number" &&
+		Number.isFinite(rec.bridgeRoutingUpdatedAt) &&
+		rec.bridgeRoutingUpdatedAt > 0
+			? rec.bridgeRoutingUpdatedAt
+			: undefined;
+	if (
+		!bridgeAdapter &&
+		!bridgeModel &&
+		!bridgeReasoningEffort &&
+		!bridgeLocalOpenAiModel &&
+		!bridgeEndpoint &&
+		bridgeRoutingUpdatedAt === undefined
+	) {
+		return null;
+	}
+	return {
+		...(bridgeAdapter ? { bridgeAdapter } : {}),
+		...(bridgeModel ? { bridgeModel } : {}),
+		...(bridgeReasoningEffort ? { bridgeReasoningEffort } : {}),
+		...(bridgeLocalOpenAiModel ? { bridgeLocalOpenAiModel } : {}),
+		...(bridgeEndpoint ? { bridgeEndpoint } : {}),
+		...(bridgeRoutingUpdatedAt !== undefined
+			? { bridgeRoutingUpdatedAt }
+			: {}),
+	};
+}
+
 export interface LocalBridgeAdapterInfo {
 	id: string;
 	available: boolean;
@@ -253,6 +340,9 @@ export interface LocalBridgeAdapterInfo {
 	source?: string;
 	kind?: string;
 	binary?: string;
+	defaultModel?: string;
+	models?: string[];
+	supportedEfforts?: LocalBridgeReasoningEffort[];
 }
 
 export type LocalBridgeApprovalStatus =
@@ -340,6 +430,7 @@ export interface LocalBridgeConfig {
 	baseUrl: string;
 	adapter: LocalBridgeAdapter;
 	model?: string;
+	reasoningEffort?: LocalBridgeReasoningEffort;
 	target?: string;
 	endpoint?: string;
 	persistToken: boolean;
@@ -483,6 +574,7 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 			baseUrl,
 			adapter,
 			model: typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : undefined,
+			reasoningEffort: normalizeLocalBridgeReasoningEffort(parsed.reasoningEffort),
 			target: typeof parsed.target === "string" && parsed.target.trim() ? parsed.target.trim() : undefined,
 			endpoint:
 				typeof parsed.endpoint === "string" && parsed.endpoint.trim()
@@ -523,6 +615,7 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 			? config.adapter.trim()
 			: DEFAULT_CONFIG.adapter,
 		model: config.model?.trim() || undefined,
+		reasoningEffort: normalizeLocalBridgeReasoningEffort(config.reasoningEffort),
 		target: config.target?.trim() || undefined,
 		endpoint: config.endpoint?.trim() || undefined,
 		persistToken: config.persistToken === true,
@@ -1387,6 +1480,20 @@ export async function fetchLocalBridgeAdapters(
 					typeof item.binary === "string" && item.binary.trim()
 						? item.binary.trim()
 						: undefined,
+				defaultModel:
+					typeof item.defaultModel === "string" && item.defaultModel.trim()
+						? item.defaultModel.trim()
+						: undefined,
+				models: Array.isArray(item.models)
+					? item.models
+							.filter((m): m is string => typeof m === "string" && m.trim().length > 0)
+							.map((m) => m.trim())
+					: undefined,
+				supportedEfforts: Array.isArray(item.supportedEfforts)
+					? item.supportedEfforts
+							.map((e) => normalizeLocalBridgeReasoningEffort(e))
+							.filter((e): e is LocalBridgeReasoningEffort => Boolean(e))
+					: undefined,
 			}));
 		const sshTargets = Array.isArray(data.sshTargets)
 			? data.sshTargets.filter((t): t is string => typeof t === "string")
@@ -2014,7 +2121,7 @@ export function createLocalBridgeAgent(
 		outcome: StreamAttemptOutcome,
 		retryAdapter?: string,
 	): Promise<void> {
-		const cfg = getConfig();
+		let cfg = getConfig();
 		const token = getToken();
 		const startedAt = Date.now();
 		if (!token) {
@@ -2039,6 +2146,57 @@ export function createLocalBridgeAgent(
 			return;
 		}
 
+		// Multi-device Master Brain Routing sync (#4): before dispatching a turn,
+		// best-effort pull the Master Bridge's authoritative settings routing so
+		// remote devices never stay stuck on stale browser localStorage.
+		if (!retryAdapter && !isValidLocalBridgeAdapterId(parsed.adapter)) {
+			try {
+				const syncRoot = normalizeBaseUrl(cfg.baseUrl);
+				const syncFetch = resolveBridgeFetch(fetchImpl, {
+					config: cfg,
+					token,
+					timeoutMs: 2500,
+					webSocketFactory: deps.webSocketFactory,
+				});
+				const snapRes = await syncFetch(
+					`${syncRoot}/v1/master-state/snapshot?domains=settings&sinceRev=0`,
+					{
+						method: "GET",
+						headers: {
+							Accept: "application/json",
+							Authorization: `Bearer ${token}`,
+						},
+					},
+				);
+				const snapContentType = snapRes.headers.get("content-type") ?? "";
+				if (snapRes.ok && snapContentType.includes("application/json")) {
+					const snapJson = (await snapRes.json().catch(() => null)) as {
+						data?: { settings?: unknown };
+					} | null;
+					const routing = extractMasterBrainRouting(snapJson?.data?.settings);
+					if (routing?.bridgeAdapter) {
+						const nextModel =
+							routing.bridgeAdapter === "local-openai"
+								? routing.bridgeLocalOpenAiModel ?? routing.bridgeModel
+								: routing.bridgeModel;
+						const mergedCfg: LocalBridgeConfig = {
+							...cfg,
+							adapter: routing.bridgeAdapter,
+							model: nextModel,
+							reasoningEffort: routing.bridgeReasoningEffort,
+							...(routing.bridgeEndpoint
+								? { endpoint: routing.bridgeEndpoint }
+								: {}),
+						};
+						cfg = mergedCfg;
+						saveLocalBridgeConfig(mergedCfg);
+					}
+				}
+			} catch {
+				// Best-effort sync: offline/legacy bridges fall back to local cfg.
+			}
+		}
+
 		const controller = new AbortController();
 		activeControllers.set(requestId, controller);
 
@@ -2056,6 +2214,16 @@ export function createLocalBridgeAgent(
 				: typeof parsed.model === "string" && parsed.model.trim()
 					? parsed.model.trim()
 					: cfg.model;
+		const reasoningEffort =
+			retryAdapter !== undefined
+				? retryAdapter === cfg.adapter
+					? cfg.reasoningEffort
+					: undefined
+				: normalizeLocalBridgeReasoningEffort(
+						parsed.reasoning_effort ??
+							parsed.reasoningEffort ??
+							cfg.reasoningEffort,
+					);
 		const target =
 			typeof parsed.target === "string" && parsed.target.trim()
 				? parsed.target.trim()
@@ -2452,6 +2620,9 @@ export function createLocalBridgeAgent(
 								requestId,
 								adapter,
 								model,
+								...(reasoningEffort
+									? { reasoning_effort: reasoningEffort }
+									: {}),
 								target,
 								endpoint,
 								prompt,
@@ -2638,6 +2809,9 @@ export function createLocalBridgeAgent(
 						requestId,
 						adapter,
 						model,
+						...(reasoningEffort
+							? { reasoning_effort: reasoningEffort }
+							: {}),
 						target,
 						endpoint,
 						prompt,

@@ -511,7 +511,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 			setSaveError("");
 			try {
 				if (isLocalBridgeWebFsActive()) {
-					await getWebFs().writeBytes(filePath.replace(/^opfs:\/\/naia-adk\//, ""), text);
+					await getWebFs().writeBytes(
+						filePath.replace(/^opfs:\/\/naia-adk\//, ""),
+						text,
+						{ userInitiated: true },
+					);
 				} else {
 					await invoke("workspace_write_file", { path: filePath, content: text });
 				}
