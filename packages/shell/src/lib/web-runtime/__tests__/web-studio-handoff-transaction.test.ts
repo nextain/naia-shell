@@ -16,6 +16,7 @@ import * as webSettingsAssets from "../web-settings-assets";
 import {
 	STUDIO_PENDING_CHARACTER_STORAGE_KEY,
 	consumePendingStudioCharacterCard,
+	readBoundedResponseBytes,
 	writeVoiceRefToOpfs,
 } from "../web-studio-handoff";
 
@@ -848,5 +849,65 @@ describe("Studio handoff unified import transaction", () => {
 			writeVoiceRefToOpfs("luna__voice-ref.wav", voiceBytes, undefined, { fs: abortFs }),
 		).rejects.toThrow("aborted_before_commit");
 		expect(await rawFs.readBytes?.(voiceRel)).toEqual(voiceBytes);
+	});
+
+	it("readBoundedResponseBytes cancels mid-stream when decoded chunks exceed maxBytes despite small gzip Content-Length", async () => {
+		const maxBytes = 5 * 1024 * 1024;
+		const chunkSize = 2 * 1024 * 1024;
+		let pulledCount = 0;
+		let cancelled = false;
+
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulledCount += 1;
+				if (pulledCount <= 20) {
+					controller.enqueue(new Uint8Array(chunkSize).fill(pulledCount));
+				} else {
+					controller.close();
+				}
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+
+		const res = new Response(stream, {
+			status: 200,
+			headers: {
+				"content-length": "6145",
+				"content-encoding": "gzip",
+			},
+		});
+
+		const result = await readBoundedResponseBytes(res, maxBytes);
+		expect(result).toBeNull();
+		expect(cancelled).toBe(true);
+		// 3rd chunk crosses 5 MiB (2+2+2 = 6 MiB > 5 MiB); at most 1 queued chunk may be pre-pulled,
+		// and remaining chunks (5..20) must NOT be read.
+		expect(pulledCount).toBeLessThanOrEqual(4);
+	});
+
+	it("readBoundedResponseBytes concatenates a normal stream within maxBytes cleanly", async () => {
+		const chunk1 = new Uint8Array([10, 20, 30]);
+		const chunk2 = new Uint8Array([40, 50]);
+		const chunk3 = new Uint8Array([60, 70, 80, 90]);
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(chunk1);
+				controller.enqueue(chunk2);
+				controller.enqueue(chunk3);
+				controller.close();
+			},
+		});
+		const res = new Response(stream, {
+			status: 200,
+			headers: {
+				"content-length": "9",
+				"content-encoding": "gzip",
+			},
+		});
+
+		const result = await readBoundedResponseBytes(res, 1024);
+		expect(result).toEqual(new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90]));
 	});
 });

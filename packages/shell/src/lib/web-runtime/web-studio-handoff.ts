@@ -170,7 +170,7 @@ function isTrustedCharacterHandoffUrl(
 
 const MAX_REMOTE_CARD_BYTES = 5 * 1024 * 1024;
 
-async function readBoundedResponseBytes(
+export async function readBoundedResponseBytes(
 	res: Response,
 	maxBytes: number,
 ): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -178,15 +178,42 @@ async function readBoundedResponseBytes(
 	if (rawLen) {
 		const declared = Number(rawLen);
 		if (Number.isFinite(declared) && declared > maxBytes) {
+			await res.body?.cancel?.().catch(() => {});
 			return null;
 		}
-		if (
-			Number.isFinite(declared) &&
-			declared >= 0 &&
-			typeof res.arrayBuffer === "function"
-		) {
-			const bytes = new Uint8Array(await res.arrayBuffer());
-			return bytes.byteLength <= maxBytes ? bytes : null;
+	}
+	if (
+		res.body &&
+		typeof res.body.pipeThrough === "function" &&
+		typeof TransformStream === "function" &&
+		typeof Response === "function"
+	) {
+		let total = 0;
+		let exceeded = false;
+		const limiter = new TransformStream<Uint8Array, Uint8Array>(
+			{
+				transform(chunk, controller) {
+					if (!chunk || chunk.byteLength === 0) return;
+					total += chunk.byteLength;
+					if (total > maxBytes) {
+						exceeded = true;
+						controller.error(new Error("response_size_limit_exceeded"));
+						return;
+					}
+					controller.enqueue(chunk);
+				},
+			},
+			undefined,
+			{ highWaterMark: 0 },
+		);
+		try {
+			const bounded = res.body.pipeThrough(limiter);
+			const buf = await new Response(bounded).arrayBuffer();
+			if (exceeded || buf.byteLength > maxBytes) return null;
+			return new Uint8Array(buf);
+		} catch {
+			if (exceeded) return null;
+			return null;
 		}
 	}
 	if (res.body && typeof res.body.getReader === "function") {
