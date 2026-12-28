@@ -160,7 +160,7 @@ describe("Shell 1-Account Master Bridge Zero-Code Connect E2E", () => {
 			identity,
 			accountToken: ACCOUNT_TOKEN,
 			role: "auto",
-			deviceName: "AI-PC-Bazzite",
+			deviceName: "Workstation-PC",
 			platform: "pc",
 			pairingStore: bridge.pairingStore,
 			executionManager: bridge.executionManager,
@@ -183,7 +183,7 @@ describe("Shell 1-Account Master Bridge Zero-Code Connect E2E", () => {
 		expect(snap.bridges).toHaveLength(1);
 		expect(snap.bridges[0]).toMatchObject({
 			bridgeId: identity.bridgeId,
-			deviceName: "AI-PC-Bazzite",
+			deviceName: "Workstation-PC",
 			role: "master",
 			online: true,
 		});

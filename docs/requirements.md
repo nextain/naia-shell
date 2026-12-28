@@ -1518,7 +1518,7 @@ P04(2026-09-23): Vitest 전체 통과(신규 실패 0), Playwright e2e/memory-se
 
 ## FR-USAGE-EVENTS — 0.2.6 셸 사용 통계 (Done — 구현, 출시 관문 별도)
 
-- 정본 https://ax.nextain.io/d/eae97c 및 docs/progress/usage-events/event-inventory.md. 다운로드 연결 없음, 첫 실행 선택, Application Insights 단일 수신, Steam 동일 이름표.
+- 정본 `docs/progress/usage-events/event-inventory.md`. 다운로드 연결 없음, 첫 실행 선택, Application Insights 단일 수신, Steam 동일 이름표.
 - 동의 전 번호 생성·메모리 수집·요청 0. 설정 끄기는 모든 창 수집·예약 전송 중지 및 메모리 삭제. 저장 오류는 닫힌 상태로 처리한다.
 - 설치 난수(ADK/음성 ID와 분리), 불변 event_id, 원자적 지속 순번/발생 시각, 고정 이름·화면·판·플랫폼·채널·필요한 로그인 시도 난수만. 사용자 입력/계정/기기 지문/URL/경로 없음. 허용 목록 밖 이름·화면·추가 칸 거절, 사건 2KB 이하.
 - 통계 연결·BroadcastChannel·Web Locks 중 하나라도 없으면 동의 화면과 설정 선택을 표시하지 않고 수집하지 않는다. 기존 선택은 보존한다.

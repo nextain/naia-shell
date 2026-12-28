@@ -406,7 +406,7 @@ describe("unified d29af6610 Windows installer staging & Remote-ADK readiness con
 				true,
 			);
 			expect(
-				remoteAdkBridge.isLoopbackBridgeUrl("http://100.91.187.24:3940"),
+				remoteAdkBridge.isLoopbackBridgeUrl("http://100.64.0.10:3940"),
 			).toBe(false);
 			expect(
 				remoteAdkBridge.normalizeRemoteBridgeAssetPath(

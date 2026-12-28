@@ -180,7 +180,7 @@ test("1-Account 1-Bridge one-click connect, relay mode hides local HTTP URL, and
 		identity,
 		accountToken: TOKEN_A,
 		role: "auto",
-		deviceName: "AI-PC-Bazzite",
+		deviceName: "Workstation-PC",
 		platform: "pc",
 		pairingStore: bridge.pairingStore,
 		executionManager: bridge.executionManager,
@@ -317,11 +317,11 @@ test("1-Account 1-Bridge one-click connect, relay mode hides local HTTP URL, and
 
 		const quickCard = page.locator('[data-testid="account-bridge-quick-connect"]');
 		await expect(quickCard).toBeVisible({ timeout: 15_000 });
-		await expect(quickCard).toContainText("AI-PC-Bazzite");
+		await expect(quickCard).toContainText("Workstation-PC");
 		await expect(quickCard).toContainText("온라인");
 		await expect(quickCard).toContainText("활성 마스터");
 		await expect(quickCard).toContainText("이 디바이스 환경으로 바로 연결");
-		log("Verified account-bridge-quick-connect card with AI-PC-Bazzite (Online, Active Master)");
+		log("Verified account-bridge-quick-connect card with Workstation-PC (Online, Active Master)");
 
 		const shotBefore = path.join(OUT_DIR, "desktop-1440-before-connect.png");
 		await page.screenshot({ path: shotBefore, fullPage: true });
@@ -390,7 +390,7 @@ test("1-Account 1-Bridge one-click connect, relay mode hides local HTTP URL, and
 			failedNetworkAssets,
 			assertions: {
 				accountBridgeCardVisible: true,
-				deviceNameRendered: "AI-PC-Bazzite",
+				deviceNameRendered: "Workstation-PC",
 				oneClickZeroCodeConnectSucceeded: true,
 				localUrlHiddenInRelayMode: localUrlCount === 0,
 				healthText,

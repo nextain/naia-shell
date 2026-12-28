@@ -1,6 +1,6 @@
 # 셸 사용 통계 이름표 대조 (2026-11-04)
 
-정본: https://ax.nextain.io/d/eae97c . 기준 main 702b2c70, 0.2.6 작업.
+정본: `docs/progress/usage-events/event-inventory.md` (기준 main 702b2c70, 0.2.6 작업).
 
 결정: 다운로드→실행은 총량만(설치 연결 없음), 첫 실행 동의와 설정 끄기, Application Insights 한 곳(Google 전달 보류), Steam도 같은 이름표.
 

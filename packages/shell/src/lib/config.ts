@@ -361,7 +361,7 @@ export interface AppConfig {
 	/**
 	 * NVA 토킹 아바타용 cascade 런타임(output_cascade façade) URL.
 	 * 비면 정적 idle 루프만(입 안 움직임). 설정 시 발화를 이 런타임에 보내 립싱크 스트림을 받는다.
-	 * 예: http://127.0.0.1:8910(로컬 임베드) 또는 http://100.91.187.24:8910(원격 GPU PC).
+	 * 예: http://127.0.0.1:8910(로컬 임베드) 또는 http://100.64.0.10:8910(원격 GPU PC).
 	 * SoT: .agents/progress/naia-os-cascade-talking-avatar-2026-07-01.md
 	 */
 	cascadeRuntimeUrl?: string;

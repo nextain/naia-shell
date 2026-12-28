@@ -707,13 +707,13 @@ describe("Wave 2 B3 UI Components", () => {
 					return new Response(
 						JSON.stringify({
 							accountId: "acct_auto_01",
-							masterBridgeId: "pc-bazzite-aipc",
+							masterBridgeId: "pc-master-home",
 							masterEpoch: epoch,
 							leaseUntil: 1_796_700_000_000,
 							relayUrl: "wss://api.naia.land",
 							bridges: [
 								{
-									bridgeId: "pc-bazzite-aipc",
+									bridgeId: "pc-master-home",
 									deviceName: "PC Bazzite AI",
 									platform: "linux",
 									role: "master",
@@ -746,7 +746,7 @@ describe("Wave 2 B3 UI Components", () => {
 							relayUrl: "wss://api.naia.land",
 							bridges: [
 								{
-									bridgeId: "pc-bazzite-aipc",
+									bridgeId: "pc-master-home",
 									deviceName: "PC Bazzite AI",
 									platform: "linux",
 									role: "standby",
@@ -792,13 +792,13 @@ describe("Wave 2 B3 UI Components", () => {
 			await waitFor(() => {
 				expect(
 					screen
-						.getByTestId("master-account-bridge-role-pc-bazzite-aipc")
+						.getByTestId("master-account-bridge-role-pc-master-home")
 						.getAttribute("data-role"),
 				).toBe("master");
 			});
 			expect(onMasterResolved).toHaveBeenCalledTimes(1);
 			expect(onMasterResolved).toHaveBeenCalledWith({
-				bridgeId: "pc-bazzite-aipc",
+				bridgeId: "pc-master-home",
 				relayUrl: "wss://api.naia.land",
 				masterEpoch: 1,
 				deviceName: "PC Bazzite AI",

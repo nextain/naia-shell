@@ -91,7 +91,7 @@ process.stdin.on("end", () => {
 			host: "127.0.0.1",
 			port: 0,
 			stateDir,
-			sshAllow: ["nextain@pc-bazzite"],
+			sshAllow: ["dev@my-workstation"],
 		});
 		const token = await pairAndGetToken(handle.port, handle.pairingCode);
 

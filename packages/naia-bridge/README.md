@@ -1,18 +1,28 @@
-# @nextain/naia-bridge
+# @nextain/naia-bridge (`2.0.0`)
 
-Local bridge daemon for naia-shell: relays subscription CLI agents
-(`claude`, `codex`, `agy`, `grok`, `muse`, `gemini`), proxies local LLM runtimes
-(Ollama, vLLM, llama.cpp, LM Studio), and exposes an opt-in local
-workspace filesystem (`/v1/fs/*`), terminal (`/v1/exec`), and browser
-CDP (`/v1/browser/*`) API to a paired naia-shell over loopback HTTP.
+Local bridge daemon for `naia-shell` — **embedded locally in the Naia Native
+Desktop App** (Windows / macOS / Linux, 100% offline out of the box with zero
+separate Node.js or cloud login required) and also available as a standalone
+CLI package. Relays subscription CLI agents (`claude`, `codex`, `agy`, `grok`,
+`muse`, `gemini`), proxies local LLM runtimes (Ollama, vLLM, llama.cpp,
+LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
++ explicit Master promotion with `masterEpoch` fencing and outbound encrypted
+`wss://` relay), and exposes opt-in local workspace filesystem (`/v1/fs/*`),
+terminal (`/v1/exec`), and browser CDP (`/v1/browser/*`) APIs to a paired
+`naia-shell` over loopback HTTP or relay.
 
-## Install
+## Install (Standalone CLI)
+
+The Naia Native Desktop App bundles `naia-bridge` automatically. To run
+standalone on a headless PC or server:
 
 ```sh
 npm install -g @nextain/naia-bridge
+# or run directly without installing:
+npx -y @nextain/naia-bridge --allow-exec
 ```
 
-Requires Node.js >= 22.
+Requires Node.js >= 22 for standalone CLI usage.
 
 ## Run
 
@@ -20,9 +30,15 @@ Requires Node.js >= 22.
 naia-bridge --port 3940 --workspace-allow ~/Naia
 ```
 
-On first start the daemon prints a 6-digit pairing code. Enter it in
-naia-shell (Settings > Local bridge) to pair. Pairing tokens are stored
-in the OS keychain when available, otherwise in the state directory.
+On first start the daemon prints a 6-digit pairing code. Connect via the
+built-in **`Naia Bridge`** app or standalone top-level **Settings > `Local Connection`**
+in `naia-shell` (Web App or Native Desktop App). Pairing tokens are stored in
+the OS keychain when available, otherwise in the state directory.
+
+For multi-PC setups on the same Naia account, additional PCs join in `standby`
+mode automatically and can be promoted explicitly (**"Set this PC as Master"**)
+with `masterEpoch` fencing over the outbound encrypted `wss://` relay — no
+manual IP configuration or port forwarding needed.
 
 Useful flags:
 

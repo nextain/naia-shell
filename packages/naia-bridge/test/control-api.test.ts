@@ -185,12 +185,12 @@ describe("loopback control API", () => {
   const badRes = await fetch(url + "/config", { method: "PATCH", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ allowedHosts: ["*"] }) });
   expect(badRes.status).toBe(400);
 
-  const okRes = await fetch(url + "/config", { method: "PATCH", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ allowedHosts: ["100.91.187.24"] }) });
+  const okRes = await fetch(url + "/config", { method: "PATCH", headers: { ...headers, "if-match": etag }, body: JSON.stringify({ allowedHosts: ["100.64.0.10"] }) });
   expect(okRes.status).toBe(200);
   expect(await okRes.json()).toMatchObject({ hotReloaded: ["allowedHosts"] });
 
   const healthStatus = await new Promise<number>((resolve, reject) => {
-   http.get({ host: "127.0.0.1", port: handle.port, path: "/health", headers: { Host: `100.91.187.24:${handle.port}` } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).on("error", reject);
+   http.get({ host: "127.0.0.1", port: handle.port, path: "/health", headers: { Host: `100.64.0.10:${handle.port}` } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).on("error", reject);
   });
   expect(healthStatus).toBe(200);
  });

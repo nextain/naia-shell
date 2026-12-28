@@ -31,10 +31,13 @@
 OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목소리를
 달아 주세요.*
 
-Tauri/Rust 네이티브 셸이 대화 UI·음성·아바타를 그리고, 뒤에서 "뇌"
-([naia-agent](https://github.com/nextain/naia-agent))를 띄워 gRPC로 대화합니다.
-앱 코어는 헥사고날 아키텍처로 재구축되었고, 이 레포는 Naia Visual Agent 스택의
-대표 공개 표면입니다.
+**웹 앱(`www.naia.land/app`)과 네이티브 데스크톱 앱(Windows / macOS / Linux)이
+단일 `naia-shell` 프론트엔드(1:1 단일 소스)를 공유합니다.** 네이티브 데스크톱 앱은
+`naia-bridge`를 로컬에 내장해 별도 Node.js 설치나 클라우드 로그인 없이도
+**100% 오프라인**으로 바로 실행됩니다. Tauri/Rust 데스크톱 런타임은 대화 UI·음성·
+아바타를 그리고 [naia-agent](https://github.com/nextain/naia-agent) gRPC 연동도
+지원합니다. 앱 코어는 헥사고날 아키텍처로 구축되었고, 이 레포는 Naia Visual Agent
+스택의 대표 공개 표면입니다.
 
 ## 나이아 vs 3D VRM 컴패니언 vs 텍스트 전용 에이전트
 
@@ -42,16 +45,16 @@ Tauri/Rust 네이티브 셸이 대화 UI·음성·아바타를 그리고, 뒤에
 |---|---|---|---|
 | 아바타 제작 | 캐릭터 카드(`.png` / `.json` / `.charx`) → `.nva` 비디오 아바타 + `.naia` 테마. VRM/Live2D/블렌더 리깅 불필요 | VRM/Live2D 모델 + 리깅 작업 | 없음 — 텍스트 전용 |
 | 립싱크 | 사전 생성 발화 아틀라스 기반 브라우저 실시간 립싱크 재생(`.nva`) | 실시간 VRM 입 모양 모프 | 없음 |
-| 실행 환경 | 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 Tauri 데스크톱 셸 | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
+| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 `naia-bridge` 내장 네이티브 데스크톱 앱 (Windows / macOS / Linux, 설치 즉시 100% 오프라인 동작) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
 | 에이전트·작업 공간 | 내장 파일 탐색기, 문서/슬라이드 도구, 정적 웹 게시(`p.naia.land`)에 더해 `naia-bridge`(구독 CLI / 로컬 OpenAI / SSH)와 `naia-mcp`(메모리·지식 MCP 서버) | 채팅 + TTS 오버레이 | 도구로 파일 처리, 얼굴·목소리 없음 |
 
 ## 이 모노레포에 오늘 들어 있는 것 (`v0.2.6`)
 
 | 패키지 | 설명 |
 |---|---|
-| `packages/shell` (`naia-shell`) | 웹 + Tauri 데스크톱 비주얼 셸 — 채팅 UI, 아바타, 음성 I/O, OPFS 로컬 작업 공간 |
-| `packages/naia-bridge` (`@nextain/naia-bridge`) | 로컬 브릿지: 구독 CLI와 로컬 OpenAI 호환 엔드포인트, SSH 릴레이 — 어떤 외부 에이전트에도 얼굴과 목소리를 연결 |
-| `packages/naia-mcp` (`@nextain/naia-mcp`) | 메모리·지식 베이스 MCP 서버 (개인 네임스페이스, 브라우저 게이트 도구) |
+| `packages/shell` (`naia-shell`) | 단일 소스 웹 + 네이티브 데스크톱 비주얼 셸 — 채팅 UI, 아바타, 음성 I/O, OPFS 로컬 작업 공간, 내장 `나이아 브릿지` 앱 및 최상위 `설정 > 로컬 연결` |
+| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | 로컬 브릿지 (네이티브 데스크톱 앱 내장 및 npm 단독 실행 지원): 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이, 계정 기반 1-마스터 PC 자동 발견(`standby` + `masterEpoch` 펜싱) 및 아웃바운드 암호화 `wss://` 릴레이 |
+| `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | 메모리·지식 베이스 MCP 서버 (개인 네임스페이스, 브라우저 게이트 도구) |
 | `packages/character-player` (`@naia/character-player`) | 캐릭터 카드 + `.nva` 아바타용 무의존 브라우저 플레이어 |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | 환경 사이드카 (BGM) — 뇌가 죽어도 살아남음 |
 | `packages/ego-host` (`@nextain/naia-ego-host`) | 로컬 ego-host 런타임 헬퍼 |
@@ -63,43 +66,57 @@ Tauri/Rust 네이티브 셸이 대화 UI·음성·아바타를 그리고, 뒤에
 바로 **https://www.naia.land/app**에 접속하세요. 신규 가입 시 **200 Cr 무료**,
 웹 앱에서는 브라우저 안에서 로컬 WebLLM을 실행하고 파일은 로컬 OPFS에 둡니다.
 
-## 1분 만에 로컬 실행 (웹 셸)
+## 1분 만에 로컬 실행 (기여자 퀵스타트)
 
 ```bash
 git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
+
+# 단일 소스 웹 셸 로컬 실행
 pnpm -C packages/shell run dev:web
+
+# 단위 테스트 실행
+pnpm -C packages/naia-bridge test
+pnpm -C packages/shell test
+
+# 네이티브 데스크톱 앱용 단일 소스 코어 번들 빌드
+VITE_NAIA_DESKTOP_WEB_CORE=1 pnpm -C packages/shell build
 ```
 
-출력된 로컬 URL을 브라우저에서 여세요. 순수 웹 셸이라 형제 레포가 필요 없습니다.
-`naia-agent` 뇌를 자동 빌드·연결하는 전체 Tauri 데스크톱 경로는
+출력된 로컬 URL을 브라우저에서 여세요. 단일 소스 셸이라 웹 개발과 `naia-bridge`
+실행에 형제 레포가 필요 없습니다. 전체 Tauri 데스크톱 패키징 경로는
 [`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)에 정리되어 있습니다.
 
 ## 내 에이전트에 얼굴 달기 (`naia-bridge`와 `naia-mcp`)
 
-Claude Code, Codex, OpenCode, Antigravity, OpenClaw, Hermes, 로컬 OpenAI 호환
-LLM — 어떤 외부 에이전트든 로컬 브릿지로 셸의 얼굴과 목소리를 쓰고, 메모리·지식
-도구는 MCP로 받습니다.
+네이티브 데스크톱 앱은 `naia-bridge`를 기본 내장해 Node.js 없이도 오프라인으로
+즉시 동작합니다. 별도 PC나 서버에서 단독 실행해 Claude Code, Codex, OpenCode,
+Antigravity, OpenClaw, Hermes, 로컬 OpenAI 호환 LLM 등 어떤 외부 에이전트든
+셸의 얼굴과 목소리를 쓰고, 메모리·지식 도구를 MCP로 받을 수도 있습니다.
 
 ```bash
-# npm 라이브 (0.1.2 / 0.1.0 실측) — 클론 없이 바로 실행
+# npm 라이브 (@nextain/naia-bridge 2.0.0 / @nextain/naia-mcp 0.2.0) — 클론 없이 바로 실행
 npx -y @nextain/naia-bridge --allow-exec
 # pnpm 경로: pnpm dlx @nextain/naia-bridge --allow-exec
 
 npx -y @nextain/naia-mcp
 ```
 
+**통합 브릿지 UI와 계정 기반 1-마스터 PC 자동 발견:**
+
+- 내장 **`나이아 브릿지`** 앱 아이콘 또는 최상위 **설정 > `로컬 연결`**에서 웹과 데스크톱이 동일한 단일 브릿지 관리 UI를 제공합니다.
+- 같은 나이아 계정으로 여러 PC를 로그인하면 **1-마스터 PC 자동 발견**이 동작합니다. 추가 PC는 안전하게 `standby` 모드로 합류하며, 필요 시 **"이 PC를 마스터로 지정"**으로 명시적 승격(`masterEpoch` 펜싱)하고 수동 IP·포트 포워딩 없이 아웃바운드 암호화 `wss://` 릴레이로 연결됩니다.
+
 **어댑터 권한과 샌드박스 기본값 (최소 권한 원칙):**
 
 - Claude Code: 브릿지 승인 카드(PreToolUse) 확인을 거쳐 실행하며 OS 샌드박스를 별도로 두지 않는다. 호스트 Bash 동작은 `--allow-exec` 설정 뒤 사용자 승인 뒤에 실행된다.
 - Codex: 기본값으로 `-s workspace-write` OS 샌드박스 안에서 실행된다. 작업공간 바깥 OS 프로세스 제어는 기본값에서 차단된다.
 - AGY: 비대화형 `stream-json` 실행을 사용하며, 외부 권한은 `--allow-auto-approve` 직접 전달 시에만 적용된다.
-- 실행 모드: 기본 `npx @nextain/naia-bridge` 실행은 안전한 읽기 전용 모드로 시작한다. CLI 실행에는 `--allow-exec` 플래그를 함께 전달한다. 작업공간은 0.1.2 기본값으로 `Documents/Naia`를 사용하며, 다른 폴더를 쓸 때만 `--workspace-allow <폴더>`를 전달한다.
-- `0.1.3` 로드맵: 빈 폴더 자동 시드, 페어링 딥링크와 브라우저 자동 열기(`--no-open` 선택), `persistToken` 기본 활성화 재연결, PC-모바일 동기화 준비.
+- 실행 모드: 기본 `npx @nextain/naia-bridge` 실행은 안전한 읽기 전용 모드로 시작한다. CLI 실행에는 `--allow-exec` 플래그를 함께 전달한다. 작업공간은 기본값으로 `Documents/Naia`를 사용하며, 다른 폴더를 쓸 때만 `--workspace-allow <폴더>`를 전달한다.
 
 `naia-bridge`는 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이를 연결하고,
-`naia-mcp`는 메모리·지식 베이스 도구를 MCP対応 에이전트에 제공합니다. 연결 뒤에는
+`naia-mcp`는 메모리·지식 베이스 도구를 MCP 호환 에이전트에 제공합니다. 연결 뒤에는
 웹 셸과 로컬 CLI가 내 PC의 단일 로컬 `naia-adk` 루트를 함께 쓴다 (웹 아바타, 배경,
 BGM, 설정, 기록이 같은 폴더를 읽고 쓴다). 공개 `.naia` / `.nva` 파일은 브라우저에서
 바로 열어볼 수 있다:

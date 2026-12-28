@@ -189,7 +189,7 @@ describe("1-Account 1-Bridge Auto-Relay & Zero-Code Same-Account Pairing E2E", (
 			relayUrl: relay.url,
 			bridgeId: identity1.bridgeId,
 			identity: identity1,
-			deviceName: "AI-PC-Bazzite",
+			deviceName: "Workstation-PC",
 			platform: "pc",
 			pairingStore: bridge1.pairingStore,
 			executionManager: bridge1.executionManager,
@@ -217,7 +217,7 @@ describe("1-Account 1-Bridge Auto-Relay & Zero-Code Same-Account Pairing E2E", (
 			},
 			body: JSON.stringify({
 				accountToken: TOKEN_A,
-				deviceName: "AI-PC-Bazzite",
+				deviceName: "Workstation-PC",
 				platform: "pc",
 			}),
 		});
@@ -226,7 +226,7 @@ describe("1-Account 1-Bridge Auto-Relay & Zero-Code Same-Account Pairing E2E", (
 			ok: true,
 			bound: true,
 			bridgeId: identity1.bridgeId,
-			deviceName: "AI-PC-Bazzite",
+			deviceName: "Workstation-PC",
 			relayActive: true,
 		});
 
@@ -339,7 +339,7 @@ describe("1-Account 1-Bridge Auto-Relay & Zero-Code Same-Account Pairing E2E", (
 		expect(aliceSnap.masterEpoch).toBe(1);
 		expect(aliceSnap.bridges[0]).toMatchObject({
 			bridgeId: identity1.bridgeId,
-			deviceName: "AI-PC-Bazzite",
+			deviceName: "Workstation-PC",
 			role: "master",
 			online: true,
 		});

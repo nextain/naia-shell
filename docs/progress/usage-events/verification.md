@@ -1,6 +1,6 @@
 # 사용 통계 검증 기록 — 2026-11-04
 
-기준: main `702b2c70`, 별도 `feat/usage-events` worktree. 정본 https://ax.nextain.io/d/eae97c . 배포·병합·Azure 자원 생성 없음. 상세 이름표: [event-inventory.md](event-inventory.md).
+기준: main `702b2c70`, 별도 `feat/usage-events` worktree. 배포·병합·Azure 자원 생성 없음. 정본 및 상세 이름표: [event-inventory.md](event-inventory.md).
 
 ## 구현 경계
 

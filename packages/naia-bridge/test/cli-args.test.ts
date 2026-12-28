@@ -146,37 +146,37 @@ describe("naia-bridge CLI parseArgs", () => {
 				"0.0.0.0",
 				"--allow-non-loopback-bind",
 				"--allow-host",
-				"100.91.187.24",
+				"100.64.0.10",
 				"--allow-host",
-				"pc-bazzite.tailnet.ts.net",
+				"my-pc.tailnet.ts.net",
 				"--allow-host",
 				"fd7a:115c:a1e0::1",
 			],
 			{},
 		);
 		expect(repeatable.allowedHosts).toEqual([
-			"100.91.187.24",
-			"pc-bazzite.tailnet.ts.net",
+			"100.64.0.10",
+			"my-pc.tailnet.ts.net",
 			"[fd7a:115c:a1e0::1]",
 		]);
 		expect(repeatable.explicitFlags.allowedHosts).toEqual([
-			"100.91.187.24",
-			"pc-bazzite.tailnet.ts.net",
+			"100.64.0.10",
+			"my-pc.tailnet.ts.net",
 			"[fd7a:115c:a1e0::1]",
 		]);
 
 		const fromEnv = parseArgs([], {
-			NAIA_BRIDGE_ALLOWED_HOSTS: "100.91.187.24, pc-bazzite.ts.net",
+			NAIA_BRIDGE_ALLOWED_HOSTS: "100.64.0.10, my-pc.example.ts.net",
 		});
-		expect(fromEnv.allowedHosts).toEqual(["100.91.187.24", "pc-bazzite.ts.net"]);
-		expect(fromEnv.envOverrides.allowedHosts).toEqual(["100.91.187.24", "pc-bazzite.ts.net"]);
+		expect(fromEnv.allowedHosts).toEqual(["100.64.0.10", "my-pc.example.ts.net"]);
+		expect(fromEnv.envOverrides.allowedHosts).toEqual(["100.64.0.10", "my-pc.example.ts.net"]);
 
-		for (const bad of ["*", "*.ts.net", "http://100.91.187.24", "100.91.187.24/health", "100.91.187.24\r\nX: 1", " 100.91.187.24"]) {
+		for (const bad of ["*", "*.ts.net", "http://100.64.0.10", "100.64.0.10/health", "100.64.0.10\r\nX: 1", " 100.64.0.10"]) {
 			expect(() => parseArgs(["--allow-host", bad], {})).toThrow(/Invalid --allow-host/);
 		}
 		expect(() => parseArgs(["--allow-host"], {})).toThrow(/Missing --allow-host/);
 		expect(() => parseArgs([], { NAIA_BRIDGE_ALLOWED_HOSTS: "*" })).toThrow();
-		expect(() => parseArgs([], { NAIA_BRIDGE_ALLOWED_HOSTS: "100.91.187.24\r\n" })).toThrow();
+		expect(() => parseArgs([], { NAIA_BRIDGE_ALLOWED_HOSTS: "100.64.0.10\r\n" })).toThrow();
 		expect(formatHelpText()).toContain("--allow-host <host>");
 		expect(formatHelpText()).toContain("NAIA_BRIDGE_ALLOWED_HOSTS");
 	});

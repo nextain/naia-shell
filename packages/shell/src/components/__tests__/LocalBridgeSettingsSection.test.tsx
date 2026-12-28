@@ -1442,13 +1442,13 @@ describe("LocalBridgeSettingsSection", () => {
 					);
 					return jsonResponse({
 						accountId: "acct_luke_01",
-						masterBridgeId: "pc-bazzite-aipc",
+						masterBridgeId: "pc-master-home",
 						masterEpoch: 1,
 						leaseUntil: 1_796_700_000_000,
 						relayUrl: "wss://api.naia.land",
 						bridges: [
 							{
-								bridgeId: "pc-bazzite-aipc",
+								bridgeId: "pc-master-home",
 								deviceName: "PC Bazzite AI",
 								platform: "linux",
 								role: "master",
@@ -1474,7 +1474,7 @@ describe("LocalBridgeSettingsSection", () => {
 				) as Record<string, unknown>;
 				expect(saved.transportMode).toBe("relay");
 				expect(saved.relayUrl).toBe("wss://api.naia.land");
-				expect(saved.bridgeId).toBe("pc-bazzite-aipc");
+				expect(saved.bridgeId).toBe("pc-master-home");
 			});
 
 			// UI reflects discovered Master Bridge & auto-relay route with zero manual IP entry
@@ -1487,10 +1487,10 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("wss://api.naia.land");
 			expect(
 				(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement).value,
-			).toBe("pc-bazzite-aipc");
+			).toBe("pc-master-home");
 			expect(
 				screen
-					.getByTestId("master-account-bridge-role-pc-bazzite-aipc")
+					.getByTestId("master-account-bridge-role-pc-master-home")
 					.getAttribute("data-role"),
 			).toBe("master");
 			expect(
@@ -1510,7 +1510,7 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(getWebChatEngine()).toBe("local-bridge");
 			expect(getLocalBridgeAgent()).not.toBeNull();
 			expect(getPendingWorkerBridgeConfigForTests()?.bridgeId).toBe(
-				"pc-bazzite-aipc",
+				"pc-master-home",
 			);
 			expect(getPendingWorkerBridgeConfigForTests()?.relayUrl).toBe(
 				"wss://api.naia.land",
@@ -1597,13 +1597,13 @@ describe("LocalBridgeSettingsSection", () => {
 				if (String(input).endsWith("/v1/account/master-bridge")) {
 					return jsonResponse({
 						accountId: "acct_luke_01",
-						masterBridgeId: "pc-bazzite-aipc",
+						masterBridgeId: "pc-master-home",
 						masterEpoch: 1,
 						leaseUntil: 1_796_700_000_000,
 						relayUrl: "wss://api.naia.land",
 						bridges: [
 							{
-								bridgeId: "pc-bazzite-aipc",
+								bridgeId: "pc-master-home",
 								deviceName: "PC Bazzite AI",
 								platform: "linux",
 								role: "master",
@@ -1645,7 +1645,7 @@ describe("LocalBridgeSettingsSection", () => {
 				"master-advanced-lan-url-input",
 			) as HTMLInputElement;
 			fireEvent.change(lanInput, {
-				target: { value: "http://100.91.187.24:3940" },
+				target: { value: "http://100.64.0.10:3940" },
 			});
 			fireEvent.click(screen.getByTestId("master-advanced-lan-apply-btn"));
 
@@ -1654,7 +1654,7 @@ describe("LocalBridgeSettingsSection", () => {
 					localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "{}",
 				) as Record<string, unknown>;
 				expect(saved.transportMode).toBe("http");
-				expect(saved.baseUrl).toBe("http://100.91.187.24:3940");
+				expect(saved.baseUrl).toBe("http://100.64.0.10:3940");
 			});
 			expect(
 				screen
@@ -1670,7 +1670,7 @@ describe("LocalBridgeSettingsSection", () => {
 				) as Record<string, unknown>;
 				expect(saved.transportMode).toBe("relay");
 				expect(saved.relayUrl).toBe("wss://api.naia.land");
-				expect(saved.bridgeId).toBe("pc-bazzite-aipc");
+				expect(saved.bridgeId).toBe("pc-master-home");
 			});
 			expect(
 				screen

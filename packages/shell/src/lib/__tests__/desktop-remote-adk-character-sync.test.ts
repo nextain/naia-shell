@@ -322,7 +322,7 @@ function createMockMasterWebFs(
 }
 
 const LOCAL_WIN_ADK = "C:\\Users\\2070\\naia-adk";
-const REMOTE_MASTER_URL = "http://100.91.187.24:3940";
+const REMOTE_MASTER_URL = "http://100.64.0.10:3940";
 
 describe("Desktop Remote Master Bridge ADK routing & character/avatar/theme/NVA sync", () => {
 	beforeEach(() => {
@@ -470,7 +470,7 @@ describe("Desktop Remote Master Bridge ADK routing & character/avatar/theme/NVA 
 					persistToken: true,
 					transportMode: "relay" as const,
 					relayUrl: "wss://relay.naia.land/ws",
-					bridgeId: "pc-bazzite",
+					bridgeId: "pc-master-home",
 				},
 			},
 		])(

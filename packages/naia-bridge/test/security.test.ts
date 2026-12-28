@@ -276,33 +276,33 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 	});
 
 	it("validates explicit allowedHosts (IPv4, IPv6, hostname) and rejects wrong ports, wildcards, schemes, paths, and CRLF", () => {
-		expect(validateHostHeader("100.91.187.24:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
-		expect(validateHostHeader("127.0.0.1:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
-		expect(validateHostHeader("localhost:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
-		expect(validateHostHeader("[::1]:3940", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(true);
+		expect(validateHostHeader("100.64.0.10:3940", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(true);
+		expect(validateHostHeader("127.0.0.1:3940", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(true);
+		expect(validateHostHeader("localhost:3940", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(true);
+		expect(validateHostHeader("[::1]:3940", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(true);
 
 		// IPv6 (bare and bracketed) and valid hostnames (case-insensitive)
 		expect(validateHostHeader("[fd7a:115c:a1e0::1]:3940", "0.0.0.0", 3940, ["fd7a:115c:a1e0::1"])).toBe(true);
 		expect(validateHostHeader("[fd7a:115c:a1e0::1]:3940", "0.0.0.0", 3940, ["[FD7A:115C:A1E0::1]"])).toBe(true);
 		expect(validateHostHeader("fd7a:115c:a1e0::1:3940", "0.0.0.0", 3940, ["fd7a:115c:a1e0::1"])).toBe(false);
-		expect(validateHostHeader("pc-bazzite.tailnet.ts.net:3940", "0.0.0.0", 3940, ["pc-bazzite.tailnet.ts.net"])).toBe(true);
-		expect(validateHostHeader("PC-BAZZITE.TAILNET.TS.NET:3940", "0.0.0.0", 3940, ["pc-bazzite.tailnet.ts.net"])).toBe(true);
+		expect(validateHostHeader("my-pc.tailnet.ts.net:3940", "0.0.0.0", 3940, ["my-pc.tailnet.ts.net"])).toBe(true);
+		expect(validateHostHeader("MY-PC.TAILNET.TS.NET:3940", "0.0.0.0", 3940, ["my-pc.tailnet.ts.net"])).toBe(true);
 
 		// Wrong or missing port rejected
-		expect(validateHostHeader("100.91.187.24:3941", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(false);
-		expect(validateHostHeader("100.91.187.24", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(false);
+		expect(validateHostHeader("100.64.0.10:3941", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(false);
+		expect(validateHostHeader("100.64.0.10", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(false);
 
 		// Wildcards, schemes, paths, whitespace, CRLF, and unspecified addresses rejected
 		const invalidAllowed = [
 			"*",
 			"*.tailnet.ts.net",
-			"http://100.91.187.24",
-			"https://pc-bazzite.ts.net",
-			"100.91.187.24/health",
-			"100.91.187.24:3940",
-			"100.91.187.24\r\nX-Injected: 1",
-			"100.91.187.24\n",
-			" 100.91.187.24 ",
+			"http://100.64.0.10",
+			"https://my-pc.example.ts.net",
+			"100.64.0.10/health",
+			"100.64.0.10:3940",
+			"100.64.0.10\r\nX-Injected: 1",
+			"100.64.0.10\n",
+			" 100.64.0.10 ",
 			"0.0.0.0",
 			"::",
 			"[::]",
@@ -313,16 +313,16 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 			expect(validateHostHeader(`${bad}:3940`, "0.0.0.0", 3940, [bad])).toBe(false);
 		}
 		expect(validateHostHeader("evil.example:3940", "0.0.0.0", 3940, ["*"])).toBe(false);
-		expect(validateHostHeader("100.91.187.24:3940\r\n", "0.0.0.0", 3940, ["100.91.187.24"])).toBe(false);
+		expect(validateHostHeader("100.64.0.10:3940\r\n", "0.0.0.0", 3940, ["100.64.0.10"])).toBe(false);
 
 		// Env CSV parsing
-		expect(parseAllowedHostsEnv("100.91.187.24, pc-bazzite.ts.net, [fd7a:115c:a1e0::1]")).toEqual([
-			"100.91.187.24",
-			"pc-bazzite.ts.net",
+		expect(parseAllowedHostsEnv("100.64.0.10, my-pc.example.ts.net, [fd7a:115c:a1e0::1]")).toEqual([
+			"100.64.0.10",
+			"my-pc.example.ts.net",
 			"[fd7a:115c:a1e0::1]",
 		]);
 		expect(() => parseAllowedHostsEnv("*")).toThrow();
-		expect(() => parseAllowedHostsEnv("100.91.187.24\r\nX-Bad: 1")).toThrow();
+		expect(() => parseAllowedHostsEnv("100.64.0.10\r\nX-Bad: 1")).toThrow();
 	});
 
 	it("serves dual-host 0.0.0.0 + allowedHosts for /health while keeping /ui and /v1/control strictly loopback-only", async () => {
@@ -331,7 +331,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 			port: 0,
 			allowNonLoopbackBind: true,
 			allowLanOpenAi: true,
-			allowedHosts: ["100.91.187.24"],
+			allowedHosts: ["100.64.0.10"],
 			controlToken: "dual-host-ctrl-token",
 			stateDir,
 			env: {},
@@ -359,7 +359,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 			port: handle.port,
 			method: "GET",
 			path: "/health",
-			headers: { Host: `100.91.187.24:${handle.port}` },
+			headers: { Host: `100.64.0.10:${handle.port}` },
 		});
 		expect(tailscaleHealth.status).toBe(200);
 
@@ -367,7 +367,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 			port: handle.port,
 			method: "GET",
 			path: "/health",
-			headers: { Host: `100.91.187.24:${handle.port + 1}` },
+			headers: { Host: `100.64.0.10:${handle.port + 1}` },
 		});
 		expect(wrongPort.status).toBe(403);
 
@@ -384,7 +384,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 			port: handle.port,
 			method: "GET",
 			path: "/ui",
-			headers: { Host: `100.91.187.24:${handle.port}` },
+			headers: { Host: `100.64.0.10:${handle.port}` },
 		});
 		expect(tailscaleUi.status).toBe(403);
 		expect(JSON.parse(tailscaleUi.body)).toEqual({ error: "invalid_host" });
@@ -394,7 +394,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 			method: "GET",
 			path: "/v1/control/status",
 			headers: {
-				Host: `100.91.187.24:${handle.port}`,
+				Host: `100.64.0.10:${handle.port}`,
 				"x-naia-control-token": "dual-host-ctrl-token",
 			},
 		});
@@ -410,7 +410,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 				url: "/ui",
 				method: "GET",
 				headers: { host: `127.0.0.1:${handle.port}` },
-				socket: { remoteAddress: "100.91.187.24" },
+				socket: { remoteAddress: "100.64.0.10" },
 			} as unknown as http.IncomingMessage,
 			{
 				setHeader() {},
@@ -434,7 +434,7 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 					host: `127.0.0.1:${handle.port}`,
 					"x-naia-control-token": "dual-host-ctrl-token",
 				},
-				socket: { remoteAddress: "100.91.187.24" },
+				socket: { remoteAddress: "100.64.0.10" },
 			} as unknown as http.IncomingMessage,
 			{
 				port: handle.port,
@@ -445,8 +445,8 @@ describe("Network Security & SSRF Guards [H1, H2, H5]", () => {
 		expect(ctrlAuth).toEqual({ ok: false, status: 403, error: "loopback_only" });
 
 		// Tailscale CGNAT (100.64.0.0/10) still requires --allow-lan-openai
-		expect((await validateOpenAiEndpoint("http://100.91.187.24:11434", { allowLanOpenAi: false })).ok).toBe(false);
-		expect((await validateOpenAiEndpoint("http://100.91.187.24:11434", { allowLanOpenAi: true })).ok).toBe(true);
+		expect((await validateOpenAiEndpoint("http://100.64.0.10:11434", { allowLanOpenAi: false })).ok).toBe(false);
+		expect((await validateOpenAiEndpoint("http://100.64.0.10:11434", { allowLanOpenAi: true })).ok).toBe(true);
 
 		// Startup rejects invalid allowedHosts fail-closed
 		await expect(
