@@ -344,7 +344,7 @@ export function createLocalBridgeWebFs(
 					const isFinal = end >= bytes.byteLength;
 					const chunk = toCleanUint8Array(bytes.subarray(offset, end));
 					const res = await fetchWithLocalBridgeApproval(
-						`${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}&uploadId=${encodeURIComponent(uploadId)}&offset=${offset}&final=${isFinal ? "1" : "0"}`,
+						`${getBaseUrl()}/v1/fs/write-chunk?path=${encodeURIComponent(norm)}&uploadId=${encodeURIComponent(uploadId)}&offset=${offset}&final=${isFinal ? "1" : "0"}`,
 						{
 							method: "POST",
 							headers: {
@@ -362,11 +362,43 @@ export function createLocalBridgeWebFs(
 					if (res.status === 202) {
 						throw new Error("local_bridge_fs_approval_required");
 					}
-					if (res.status === 400 || res.status === 404 || res.status === 413) {
+					if (
+						offset === 0 &&
+						(res.status === 404 || res.status === 405 || res.status === 413)
+					) {
 						throw new Error("local_bridge_relay_file_too_large");
 					}
 					if (!res.ok) {
 						throw new Error(`local_bridge_fs_http_${res.status}`);
+					}
+					let ack: Record<string, unknown> | null = null;
+					try {
+						const parsed = await res.json();
+						if (parsed && typeof parsed === "object") {
+							ack = parsed as Record<string, unknown>;
+						}
+					} catch {
+						ack = null;
+					}
+					if (!isFinal) {
+						if (
+							!ack ||
+							ack.ok !== true ||
+							ack.uploadId !== uploadId ||
+							ack.offset !== offset + chunk.byteLength
+						) {
+							throw new Error(
+								offset === 0
+									? "local_bridge_relay_file_too_large"
+									: "local_bridge_fs_chunk_ack_invalid",
+							);
+						}
+					} else if (
+						!ack ||
+						ack.ok !== true ||
+						ack.bytes !== bytes.byteLength
+					) {
+						throw new Error("local_bridge_fs_chunk_ack_invalid");
 					}
 				}
 				return;

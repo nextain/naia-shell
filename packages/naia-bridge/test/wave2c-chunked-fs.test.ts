@@ -144,7 +144,7 @@ describe("Wave 2C: Bridge FS chunked raw read & chunked raw write", () => {
 		expect(symRes.status).toBe(403);
 	});
 
-	it("assembles multi-chunk raw writes atomically, honors X-Naia-User-Action on /v1/fs/*, and enforces approval on /v1/agent/fs/*", async () => {
+	it("assembles multi-chunk raw writes atomically on /v1/fs/write-chunk, rejects uploadId on /v1/fs/write, honors X-Naia-User-Action on /v1/fs/*, and enforces approval on /v1/agent/fs/*", async () => {
 		const { baseUrl, token, workspaceDir, srv } = await startPairedServer({
 			requireApproval: true,
 		});
@@ -155,9 +155,31 @@ describe("Wave 2C: Bridge FS chunked raw read & chunked raw write", () => {
 		const uploadId = "upload_wave2c_test_001";
 		const chunkSize = 64 * 1024;
 
-		// 1. Without X-Naia-User-Action on /v1/fs/write when requireApproval=true -> 202
+		// 0. Passing uploadId to /v1/fs/write must reject 400 without touching existing file
+		const existingRel = "work/uploads/existing.nva";
+		const existingAbs = path.join(workspaceDir, existingRel);
+		fs.mkdirSync(path.dirname(existingAbs), { recursive: true });
+		fs.writeFileSync(existingAbs, Buffer.from("original-intact-bytes"));
+		const legacyRouteRes = await fetch(
+			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(existingRel)}&uploadId=legacy_001&offset=0&final=0`,
+			{
+				method: "POST",
+				headers: {
+					...auth,
+					"Content-Type": "application/octet-stream",
+					"X-Naia-User-Action": "1",
+				},
+				body: Buffer.from("should-not-overwrite"),
+			},
+		);
+		expect(legacyRouteRes.status).toBe(400);
+		const legacyErr = (await legacyRouteRes.json()) as { error?: string };
+		expect(legacyErr.error).toBe("chunked_upload_requires_write_chunk");
+		expect(fs.readFileSync(existingAbs, "utf8")).toBe("original-intact-bytes");
+
+		// 1. Without X-Naia-User-Action on /v1/fs/write-chunk when requireApproval=true -> 202
 		const blockedRes = await fetch(
-			`${baseUrl}/v1/fs/write?path=${encodeURIComponent(relPath)}&uploadId=blocked_upload_001&offset=0&final=1`,
+			`${baseUrl}/v1/fs/write-chunk?path=${encodeURIComponent(relPath)}&uploadId=blocked_upload_001&offset=0&final=1`,
 			{
 				method: "POST",
 				headers: {
@@ -169,13 +191,13 @@ describe("Wave 2C: Bridge FS chunked raw read & chunked raw write", () => {
 		);
 		expect(blockedRes.status).toBe(202);
 
-		// 2. With X-Naia-User-Action: 1 on /v1/fs/write -> multi-chunk atomic assembly succeeds
+		// 2. With X-Naia-User-Action: 1 on /v1/fs/write-chunk -> multi-chunk atomic assembly succeeds
 		let finalJson: { ok?: boolean; path?: string; bytes?: number; sha256?: string } | null = null;
 		for (let offset = 0; offset < payload.byteLength; offset += chunkSize) {
 			const end = Math.min(offset + chunkSize, payload.byteLength);
 			const isFinal = end >= payload.byteLength;
 			const res = await fetch(
-				`${baseUrl}/v1/fs/write?path=${encodeURIComponent(relPath)}&uploadId=${uploadId}&offset=${offset}&final=${isFinal ? "1" : "0"}`,
+				`${baseUrl}/v1/fs/write-chunk?path=${encodeURIComponent(relPath)}&uploadId=${uploadId}&offset=${offset}&final=${isFinal ? "1" : "0"}`,
 				{
 					method: "POST",
 					headers: {
@@ -213,9 +235,9 @@ describe("Wave 2C: Bridge FS chunked raw read & chunked raw write", () => {
 		);
 		expect(nvaDirFiles.filter((f) => f.startsWith(".naia-chunk-tmp-"))).toEqual([]);
 
-		// 3. STRICT approval enforcement on /v1/agent/fs/write EVEN WITH X-Naia-User-Action: 1
+		// 3. STRICT approval enforcement on /v1/agent/fs/write-chunk EVEN WITH X-Naia-User-Action: 1
 		const agentRes = await fetch(
-			`${baseUrl}/v1/agent/fs/write?path=agent-out.bin&uploadId=agent_upload_001&offset=0&final=1`,
+			`${baseUrl}/v1/agent/fs/write-chunk?path=agent-out.bin&uploadId=agent_upload_001&offset=0&final=1`,
 			{
 				method: "POST",
 				headers: {
@@ -233,7 +255,7 @@ describe("Wave 2C: Bridge FS chunked raw read & chunked raw write", () => {
 		// 4. Orphan chunk temp file is cleaned up on server close
 		const orphanId = "orphan_upload_001";
 		const orphanRes = await fetch(
-			`${baseUrl}/v1/fs/write?path=orphan.bin&uploadId=${orphanId}&offset=0&final=0`,
+			`${baseUrl}/v1/fs/write-chunk?path=orphan.bin&uploadId=${orphanId}&offset=0&final=0`,
 			{
 				method: "POST",
 				headers: {
