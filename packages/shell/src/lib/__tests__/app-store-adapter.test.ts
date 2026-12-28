@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validateAppToolParameters } from "../app-registry";
 import {
 	AppStoreHttpError,
 	DEFAULT_WEB_APPS_SANDBOX_ORIGIN,
@@ -1451,5 +1452,68 @@ describe("PlatformAppStoreAdapter & WebHttpAppStoreAdapter", () => {
 				tier: 0,
 			},
 		]);
+	});
+
+	it("preserves additionalProperties: false through readHostedPackageExtras for validateAppToolParameters and rejects non-boolean additionalProperties", async () => {
+		const wordEntry = "https://dev.naia.land/hosted-apps/naia-word/index.html";
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			if (String(input).endsWith("/app.json")) {
+				return jsonResponse(200, {
+					id: "land.naia.word",
+					tools: [
+						{
+							name: "skill_word_strict_args",
+							description: "Strict schema tool",
+							parameters: {
+								type: "object",
+								additionalProperties: false,
+								required: ["query"],
+								properties: {
+									query: { type: "string", minLength: 1 },
+								},
+							},
+							tier: 0,
+						},
+						{
+							name: "skill_word_bad_additional_props_str",
+							description: "Invalid additionalProperties string",
+							parameters: {
+								type: "object",
+								additionalProperties: "false",
+								properties: {},
+							},
+						},
+						{
+							name: "skill_word_bad_additional_props_obj",
+							description: "Invalid additionalProperties object",
+							parameters: {
+								type: "object",
+								additionalProperties: { type: "string" },
+								properties: {},
+							},
+						},
+					],
+				});
+			}
+			return jsonResponse(404, {});
+		}) as unknown as typeof fetch;
+
+		const extras = await readHostedPackageExtras(
+			fetchMock,
+			wordEntry,
+			"land.naia.word",
+		);
+		expect(extras.tools).toHaveLength(1);
+		const strictTool = extras.tools![0];
+		expect(strictTool.name).toBe("skill_word_strict_args");
+		expect(strictTool.parameters?.additionalProperties).toBe(false);
+
+		expect(validateAppToolParameters(strictTool, { query: "ok" })).toBeNull();
+		expect(
+			validateAppToolParameters(strictTool, {
+				query: "ok",
+				unexpected: 123,
+			}),
+		).toContain("Unknown tool argument: unexpected");
 	});
 });

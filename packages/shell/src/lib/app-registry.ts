@@ -242,6 +242,9 @@ function validateJsonSchemaNode(
 	}
 
 	if (typeof value === "number") {
+		if (!Number.isFinite(value)) {
+			return `Invalid number for tool argument: ${label}`;
+		}
 		if (
 			typeof schema.minimum === "number" &&
 			Number.isFinite(schema.minimum) &&
@@ -307,6 +310,9 @@ function validateJsonSchemaNode(
 
 		if (props) {
 			for (const [key, propValue] of Object.entries(record)) {
+				if (!Object.prototype.hasOwnProperty.call(props, key)) {
+					continue;
+				}
 				const propSchema = props[key];
 				if (
 					!propSchema ||

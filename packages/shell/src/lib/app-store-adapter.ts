@@ -257,10 +257,20 @@ export function parseHostedAppTools(rawTools: unknown): NaiaTool[] {
 			) {
 				continue;
 			}
+			const additionalProperties = paramsRec.additionalProperties;
+			if (
+				additionalProperties !== undefined &&
+				typeof additionalProperties !== "boolean"
+			) {
+				continue;
+			}
 			parameters = {
 				type: "object",
 				...(props ? { properties: { ...props } } : {}),
 				...(Array.isArray(req) ? { required: [...req] } : {}),
+				...(typeof additionalProperties === "boolean"
+					? { additionalProperties }
+					: {}),
 			};
 		}
 

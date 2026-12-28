@@ -115,4 +115,129 @@ describe("validateAppToolParameters schema constraints", () => {
 			validateAppToolParameters(openTool, { limit: 11, extra: "ok" }),
 		).toContain("<= 10");
 	});
+
+	it("validates array items recursively", () => {
+		const arrayTool: NaiaTool = {
+			name: "skill_word_batch_rows",
+			description: "Batch update rows",
+			parameters: {
+				type: "object",
+				properties: {
+					rows: {
+						type: "array",
+						items: {
+							type: "object",
+							additionalProperties: false,
+							required: ["index"],
+							properties: {
+								index: { type: "integer", minimum: 0 },
+							},
+						},
+					},
+				},
+			},
+		};
+
+		expect(
+			validateAppToolParameters(arrayTool, {
+				rows: [{ index: 0 }, { index: 2 }],
+			}),
+		).toBeNull();
+		expect(
+			validateAppToolParameters(arrayTool, {
+				rows: [{ index: 0 }, { index: -1 }],
+			}),
+		).toContain("rows[1].index must be >= 0");
+		expect(
+			validateAppToolParameters(arrayTool, {
+				rows: [{ index: 0, extra: true }],
+			}),
+		).toContain("Unknown tool argument: rows[0].extra");
+	});
+
+	it("enforces maximum nesting depth (> 16)", () => {
+		let nestedSchema: Record<string, unknown> = { type: "string" };
+		let nestedValue: unknown = "leaf";
+		for (let i = 0; i < 18; i++) {
+			nestedSchema = { type: "object", properties: { next: nestedSchema } };
+			nestedValue = { next: nestedValue };
+		}
+		const deepTool: NaiaTool = {
+			name: "skill_deep_nest",
+			description: "Deeply nested schema",
+			parameters: {
+				type: "object",
+				properties: {
+					root: nestedSchema,
+				},
+			},
+		};
+		expect(
+			validateAppToolParameters(deepTool, { root: nestedValue }),
+		).toContain("exceeds maximum nesting depth");
+	});
+
+	it("rejects NaN and Infinity even when schema.type is omitted, while accepting -0", () => {
+		const typelessRangeTool: NaiaTool = {
+			name: "skill_typeless_range",
+			description: "Numeric range without explicit type",
+			parameters: {
+				type: "object",
+				properties: {
+					value: { minimum: 0, maximum: 10 },
+				},
+			},
+		};
+
+		expect(
+			validateAppToolParameters(typelessRangeTool, { value: Number.NaN }),
+		).toContain("Invalid number for tool argument: value");
+		expect(
+			validateAppToolParameters(typelessRangeTool, {
+				value: Number.POSITIVE_INFINITY,
+			}),
+		).toContain("Invalid number for tool argument: value");
+		expect(
+			validateAppToolParameters(typelessRangeTool, {
+				value: Number.NEGATIVE_INFINITY,
+			}),
+		).toContain("Invalid number for tool argument: value");
+		expect(validateAppToolParameters(typelessRangeTool, { value: -0 })).toBeNull();
+		expect(
+			validateAppToolParameters(boundedTool, {
+				mode: "preview",
+				options: { offset: -0 },
+			}),
+		).toBeNull();
+	});
+
+	it("safely handles __proto__ and constructor keys on open and strict schemas", () => {
+		const openTool: NaiaTool = {
+			name: "skill_open_proto",
+			description: "Open schema",
+			parameters: {
+				type: "object",
+				properties: {
+					limit: { type: "integer", minimum: 1 },
+				},
+			},
+		};
+		const openArgs = JSON.parse(
+			'{"__proto__":{"polluted":1},"constructor":"evil","limit":2}',
+		) as Record<string, unknown>;
+		expect(validateAppToolParameters(openTool, openArgs)).toBeNull();
+
+		const strictProtoArgs = JSON.parse(
+			'{"__proto__":{"polluted":1},"mode":"preview"}',
+		) as Record<string, unknown>;
+		expect(validateAppToolParameters(boundedTool, strictProtoArgs)).toContain(
+			"Unknown tool argument: __proto__",
+		);
+		expect(
+			validateAppToolParameters(boundedTool, {
+				mode: "preview",
+				constructor: "evil",
+			}),
+		).toContain("Unknown tool argument: constructor");
+	});
 });
