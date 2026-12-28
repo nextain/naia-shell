@@ -1,4 +1,4 @@
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import { Suspense, lazy } from "react";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
@@ -18,7 +18,8 @@ function SessionsCenter() {
 	);
 }
 
-if (isWebMode() && !isKioskDemo()) {
+export function registerSessionsApp(): void {
+	if (!usesWebAgentCore() || isKioskDemo() || appRegistry.get("sessions")) return;
 	appRegistry.register({
 		id: "sessions",
 		get name() {
@@ -34,3 +35,5 @@ if (isWebMode() && !isKioskDemo()) {
 	});
 	useAppStore.getState().bumpAppListVersion();
 }
+
+registerSessionsApp();

@@ -89,6 +89,7 @@ import {
 	getWebNvaThumbnailCandidates,
 	getWebNvaThumbnailUrl,
 	isRetiredWebBackground,
+	isTauriDesktopHost,
 	isWebMode,
 	resolveWebPublicAssetUrl,
 	WEB_BACKGROUND_ASSETS,
@@ -601,7 +602,7 @@ function writeMainModelSelection(config: AppConfig, role: LlmRoleConfig, previou
 	const key = role.provider && role.model ? modelThinkingKey(role.provider, role.model) : "";
 	const storedOrPrior = (key && levels[key]) || (prior?.provider === role.provider && prior?.model === role.model ? prior?.thinkingLevel : undefined);
 	// 웹 모드 nextain 선택: 저장된 개별 override가 없으면 모델별 기본 추론 강도 적용.
-	const webDefault = role.provider === "nextain" && role.model && isWebMode() && !isKioskDemo() ? defaultThinkingLevel(role.model) : undefined;
+	const webDefault = role.provider === "nextain" && role.model && usesWebAgentCore() && !isKioskDemo() ? defaultThinkingLevel(role.model) : undefined;
 	const level = storedOrPrior ?? webDefault;
 	const selection = { ...role };
 	delete selection.thinkingLevel;
@@ -961,7 +962,7 @@ function DeviceSelect({
 /** Localized provider price tag; the Naia credit tag follows the UI language. */
 function ttsPricingLabel(p: { id: string; pricing?: string }): string {
 	if (p.id !== "nextain") return p.pricing ?? "";
-	return isWebMode() ? "Naia Cr" : t("tts.pricingNaiaCredits");
+	return usesWebAgentCore() ? "Naia Cr" : t("tts.pricingNaiaCredits");
 }
 
 async function openNvaAvatarCreator(): Promise<void> {
@@ -969,13 +970,13 @@ async function openNvaAvatarCreator(): Promise<void> {
 		openWebLoginPrompt("studio");
 		return;
 	}
-	if (isWebMode() && !isKioskDemo()) {
+	if (usesWebAgentCore() && !isKioskDemo()) {
 		openShellStudioCreator();
 		return;
 	}
 	const url = naiaWebUrl(`${getLocale()}/studio/nva/create`, NAIA_WEB_BASE_URL);
 	Logger.debug("SettingsTab", "Opening NVA avatar creator", { url });
-	if (isWebMode()) {
+	if (!isTauriDesktopHost()) {
 		if (typeof window !== "undefined" && typeof window.open === "function") {
 			window.open(url, "_blank", "noopener,noreferrer");
 		}
@@ -1111,9 +1112,9 @@ export function SettingsTab() {
 	const paymentLinksHidden = usePaymentLinksHidden();
 	const requestedSettingsTab = useAppStore((s) => s.requestedSettingsTab);
 	const setRequestedSettingsTab = useAppStore((s) => s.setRequestedSettingsTab);
-	const webPreferences = isWebMode() && !isKioskDemo();
+	const webPreferences = usesWebAgentCore() && !isKioskDemo();
 	type SettingsTabId =
-		| "overview" | "display" | "storage" | "hearing" | "vision"
+		| "overview" | "display" | "storage" | "local" | "hearing" | "vision"
 		| "profile"
 		| "brain"
 		| "voice"
@@ -1537,7 +1538,7 @@ export function SettingsTab() {
 	const [showWebLogoutBackupModal, setShowWebLogoutBackupModal] =
 		useState(false);
 	useEffect(() => {
-		if (!isWebMode()) return;
+		if (!usesWebAgentCore()) return;
 		const unsubStorage = subscribeWebStoragePersistState(() => {
 			setWebStorageState(getWebStoragePersistState());
 		});
@@ -1547,7 +1548,7 @@ export function SettingsTab() {
 		};
 	}, []);
 	useEffect(() => {
-		if (!isWebMode() || activeSettingsTab !== "general") return;
+		if (!usesWebAgentCore() || activeSettingsTab !== "general") return;
 		let cancelled = false;
 		void getWebAgentLogsStats()
 			.then((stats) => {
@@ -1762,7 +1763,7 @@ export function SettingsTab() {
 	}
 
 	async function releaseActiveCard(intent?: IntentCommitOptions) {
-  if (!isWebMode()) return releaseActiveCardLocked();
+  if (!usesWebAgentCore()) return releaseActiveCardLocked();
   const activeId = loadConfig()?.uiPreferences?.b2cActiveCardId;
   await commitUserSelectionIntent({
    claimedSeq: intent?.claimedSeq,
@@ -1771,7 +1772,7 @@ export function SettingsTab() {
   }, () => releaseActiveCardLocked());
  }
  async function releaseActiveCardLocked() {
-		const path = getAdkPath() || (isWebMode() ? "opfs://naia-adk" : null);
+		const path = getAdkPath() || (usesWebAgentCore() ? "opfs://naia-adk" : null);
 		const localCfg = (loadConfig() ?? existing) as AppConfig | null;
 		if (!path || !localCfg) {
 			const fallbackReleased = releaseCardFromConfig({
@@ -1790,7 +1791,7 @@ export function SettingsTab() {
 			setPersona(readUserPersona(fallbackReleased) ?? DEFAULT_PERSONA);
 			return;
 		}
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			// Inspect fresh on-disk config inside `withWebConfigLock` so a stale
 			// release never clears a voice that another tab just explicitly re-selected.
 			const outcome = await runConfigMutationUnderLock(
@@ -2697,7 +2698,7 @@ export function SettingsTab() {
 	const [adkRestartRequired, setAdkRestartRequired] = useState(false);
 	const [naiaKey, setNaiaKeyState] = useState(
 		existing?.naiaKey ||
-			(isWebMode() && typeof localStorage !== "undefined"
+			(usesWebAgentCore() && typeof localStorage !== "undefined"
 				? localStorage.getItem("naia-remote-key")?.trim() ?? ""
 				: ""),
 	);
@@ -3671,7 +3672,7 @@ export function SettingsTab() {
 	>(() => readWebLlmProfilePreference(getSafeLocalStorage()));
 
 	useEffect(() => {
-		if (!isWebMode()) return;
+		if (!usesWebAgentCore()) return;
 		if (webModelStatus.phase === "ready" && webModelStatus.model) {
 			writeCachedWebLlmModel(
 				typeof localStorage !== "undefined" ? localStorage : null,
@@ -4023,7 +4024,7 @@ export function SettingsTab() {
 					url = await toLocalBlobUrl(path);
 				} catch (error) {
 					if (!isLatest()) return;
-					if (!isWebMode() || !isNotFoundError(error)) throw error;
+					if (!usesWebAgentCore() || !isNotFoundError(error)) throw error;
 					missing = true;
 					const paths = await listNaiaAssets("background");
 					if (!isLatest()) return;
@@ -4489,10 +4490,10 @@ export function SettingsTab() {
 			replaceThemes?: boolean;
 		},
 	): Promise<boolean> {
-		const path = getAdkPath() || (isWebMode() ? "opfs://naia-adk" : null);
+		const path = getAdkPath() || (usesWebAgentCore() ? "opfs://naia-adk" : null);
 		const cfg = loadConfig() ?? existing;
 		if (!path || !cfg) throw new Error("workspace required");
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			const result = await commitUserSelectionIntent(
 				{
 					claimedSeq: intentOptions?.claimedSeq,
@@ -4599,7 +4600,7 @@ export function SettingsTab() {
 	): Promise<boolean> {
 		const claimedSeq =
 			intentOptions?.claimedSeq ??
-			(isWebMode() ? await claimStudioHandoffSeq() : undefined);
+			(usesWebAgentCore() ? await claimStudioHandoffSeq() : undefined);
 		const targetKeys =
 			intentOptions?.targetKeys ??
 			buildSelectionTargetKeys({ themeId: selected.id, name: selected.name });
@@ -4639,7 +4640,7 @@ export function SettingsTab() {
 		const isCurrent = () =>
 			bgRevision === bgSelectRevision.current && nvaRevision === nvaSelectRevision.current;
 		setPendingBgPath(null);
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			// A ZIP import writes the model and scene in the same click. The
 			// callback still sees the previous render's lists, even after the
 			// change event. Resolve both against the just-written assets.
@@ -4843,9 +4844,9 @@ export function SettingsTab() {
 		if (revision !== nvaSelectRevision.current) return;
 		const selectedNva = nextNva || nvaModel || DEFAULT_NVA_MODEL;
 		const retryFailedModel =
-			isWebMode() && selectedNva === nvaModel &&
+			usesWebAgentCore() && selectedNva === nvaModel &&
 			!!useCascadeAvatarStore.getState().nvaLoadError;
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			recordUserSelectionIntentSync(
 				buildSelectionTargetKeys({ name: selectedNva }),
 				{ updateActive: true },
@@ -5309,7 +5310,7 @@ export function SettingsTab() {
 						error: String(listError),
 					});
 				});
-			if (isWebMode()) {
+			if (usesWebAgentCore()) {
 				void listWebVrmPaths()
 					.then((uploaded) => {
 						setWebUploadedVrms(uploaded);
@@ -5330,7 +5331,7 @@ export function SettingsTab() {
 	// Hydrate embedded GLB thumbnails for uploaded OPFS VRMs and desktop custom VRMs.
 	useEffect(() => {
 		let cancelled = false;
-		const webTargets = isWebMode()
+		const webTargets = usesWebAgentCore()
 			? Array.from(
 					new Set([
 						...webUploadedVrms,
@@ -5338,7 +5339,7 @@ export function SettingsTab() {
 					]),
 				)
 			: [];
-		const desktopTargets = !isWebMode()
+		const desktopTargets = !usesWebAgentCore()
 			? Array.from(
 					new Set(
 						[...naiaVrms, ...customVrms].filter(
@@ -5358,7 +5359,7 @@ export function SettingsTab() {
 				if (cancelled) return;
 				updates[path] = url;
 			}
-			const adkPath = !isWebMode() ? getAdkPath() : "";
+			const adkPath = !usesWebAgentCore() ? getAdkPath() : "";
 			for (const path of desktopTargets) {
 				if (cancelled) return;
 				const cached = getCachedAvatarThumbnail(path);
@@ -5419,10 +5420,10 @@ export function SettingsTab() {
 	useEffect(() => {
 		const rawSavedFilename = existing?.backgroundVideo as string | undefined;
 		const savedFilename =
-			isWebMode() && isRetiredWebBackground(rawSavedFilename)
+			usesWebAgentCore() && isRetiredWebBackground(rawSavedFilename)
 				? WEB_DEFAULT_BACKGROUND
 				: (rawSavedFilename ??
-					(isWebMode() ? WEB_DEFAULT_BACKGROUND : undefined));
+					(usesWebAgentCore() ? WEB_DEFAULT_BACKGROUND : undefined));
 		const refreshBgs = () => {
 			// 목록 조회가 실패하면 기존 목록·선택을 보존한다.
 			void listNaiaAssets("background")
@@ -5432,7 +5433,7 @@ export function SettingsTab() {
 						// 끝부분 일치(endsWith)로는 동명 파일을 잘못 고른다.
 						const match =
 							resolveWebBackgroundSelection(savedFilename, paths) ??
-							(isWebMode()
+							(usesWebAgentCore()
 								? resolveWebBackgroundSelection(WEB_DEFAULT_BACKGROUND, paths)
 								: undefined);
 						if (match) setActiveBgPath(match);
@@ -5445,7 +5446,7 @@ export function SettingsTab() {
 				});
 		};
 		refreshBgs();
-		if (!isWebMode() || typeof window === "undefined") return;
+		if (!usesWebAgentCore() || typeof window === "undefined") return;
 		const unsubscribeFs = subscribeLocalBridgeWebFs(refreshBgs);
 		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, refreshBgs);
 		return () => {
@@ -5482,7 +5483,7 @@ export function SettingsTab() {
 						error: String(listError),
 					});
 				});
-			if (isWebMode()) {
+			if (usesWebAgentCore()) {
 				void listWebUploadedNvaModels()
 					.then((uploaded) => {
 						setWebUploadedNvas(uploaded);
@@ -5491,7 +5492,7 @@ export function SettingsTab() {
 			}
 		};
 		refreshNvas(false);
-		if (!isWebMode() || typeof window === "undefined") return;
+		if (!usesWebAgentCore() || typeof window === "undefined") return;
 		const onAssetsChanged = () => refreshNvas(true);
 		const unsubscribeFs = subscribeLocalBridgeWebFs(onAssetsChanged);
 		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, onAssetsChanged);
@@ -5507,7 +5508,7 @@ export function SettingsTab() {
 
 	// Hydrate cached manifest display names and extracted thumbnails for OPFS-uploaded `.nva` archives in web mode.
 	useEffect(() => {
-		if (!isWebMode() || webUploadedNvas.length === 0) return;
+		if (!usesWebAgentCore() || webUploadedNvas.length === 0) return;
 		let cancelled = false;
 		void (async () => {
 			const updates: Record<string, NvaManifestDisplayMeta | null> = {};
@@ -5545,7 +5546,7 @@ export function SettingsTab() {
 			...webUploadedNvas.map(
 				(name) => `${WEB_ADK_PATH}/naia-settings/nva-files/${name}`,
 			),
-			...(!isWebMode() ? [...naiaVrms, ...customVrms] : []),
+			...(!usesWebAgentCore() ? [...naiaVrms, ...customVrms] : []),
 		];
 		pruneAvatarThumbnails(activeKeys);
 	}, [webUploadedVrms, webUploadedNvas, naiaVrms, customVrms, webAssetBusy]);
@@ -5566,7 +5567,7 @@ export function SettingsTab() {
 			isKioskDemo() && ttsProvider === "nextain"
 				? KIOSK_DEMO_TTS_VOICE
 				: voice;
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			recordUserSelectionIntentSync([], { updateActive: true });
 		}
 		setTtsVoice(nextVoice);
@@ -5973,7 +5974,7 @@ export function SettingsTab() {
 		}
 		clearSavedCamera();
 		await invoke("reset_window_state").catch(() => {});
-		if (resetClearHistory || isWebMode()) {
+		if (resetClearHistory || usesWebAgentCore()) {
 			useChatStore.getState().newConversation();
 			resetGatewaySession().catch(() => {}); // agent skill_sessions(실 도구) — gateway 아님, 유지
 			// (reset_gateway_data 제거됨 2026-06-12 — 죽은 gateway 데이터)
@@ -6558,7 +6559,7 @@ export function SettingsTab() {
 	);
 	const renderModelPrice = (usd: number) => {
 		const amount = formatModelPrice(usd, t);
-		return isWebMode() ? <span className="credit-amount">{amount}</span> : amount;
+		return usesWebAgentCore() ? <span className="credit-amount">{amount}</span> : amount;
 	};
 	const hasSelectedModel = Boolean(selectedModelMeta);
 	const selectedOllamaPullCandidate = ollamaModelPolicy?.candidates.find(
@@ -6646,7 +6647,7 @@ export function SettingsTab() {
 		id: SlotId,
 	): "running" | "starting" | "blocked" | "error" | null {
 		if (id === "tts") {
-			if (isKioskDemo() || isWebMode()) return null;
+			if (isKioskDemo() || usesWebAgentCore()) return null;
 			if (slotSnapshot.tts.provider !== "naia-local-voice") return null;
 			if (voxcpm2Installation?.canStart === false) return "blocked";
 			return cascadeHealth?.tts_enabled && cascadeHealth.tts
@@ -6665,7 +6666,7 @@ export function SettingsTab() {
 		switch (id) {
 			case "main": {
 				const effectiveMainModel =
-					isWebMode() &&
+					usesWebAgentCore() &&
 					(slotSnapshot.main.provider === "webllm" || provider === "webllm") &&
 					webModelStatus.model
 						? webModelStatus.model
@@ -6806,16 +6807,16 @@ export function SettingsTab() {
 	// surface, so mounting RefAudioSection there just 404s on GET /v1/ref-audio.
 	const webGpuVoiceRefActive =
 		ENABLE_WEBGPU_VOXCPM2_UI &&
-		isWebMode() &&
+		usesWebAgentCore() &&
 		!isKioskDemo() &&
 		webGpuVoxCpm2Enabled &&
 		checkWebGpuVoxCpm2Eligibility({ activeLlmProvider: provider }).allowed;
 	const isOmniWebVoice =
 		isSelectedOmni || isOmniModel(provider, activeBrainModel ?? "");
 	const webRefAudio =
-		isWebMode() && !isKioskDemo() && (isOmniWebVoice || webGpuVoiceRefActive);
+		usesWebAgentCore() && !isKioskDemo() && (isOmniWebVoice || webGpuVoiceRefActive);
 	const isWebSignedIn = Boolean(naiaKey) || isWebAuthenticated();
-	const supportsRefAudio = isWebMode()
+	const supportsRefAudio = usesWebAgentCore()
 		? webGpuVoiceRefActive || (webRefAudio && isWebSignedIn)
 		: isSelectedOmni &&
 			(modelIdLower.startsWith("naia-") || provider === "vllm");
@@ -7445,14 +7446,14 @@ export function SettingsTab() {
 		brain: t("settings.tabBrain"), memory: t("settings.tabMemory"), knowledge: t("settings.tabKnowledge"),
 		voice: t("settings.tabVoice"), hearing: t("settings.hearing"), vision: t("settings.vision"),
 		avatar: t("settings.tabAvatar"), persona: t("settings.tabPersona"), skills: t("settings.tabSkills"),
-		display: t("settings.display"), storage: t("settings.storage"), general: t("settings.tabGeneral"),
+		display: t("settings.display"), storage: t("settings.storage"), local: t("general.local"), general: t("settings.tabGeneral"),
 	};
 	const groups: [string, SettingsTabId[]][] = webPreferences ? [
 		[t("settings.navGroupMe"), ["overview", "profile"]],
 		[t("settings.cognition"), ["brain", "memory", "knowledge"]],
 		[t("settings.senses"), ["voice", "hearing", "vision"]],
 		[t("settings.navGroupAvatar"), ["avatar", "persona"]],
-		[t("settings.navGroupGeneral"), ["display", "storage", "general"]],
+		[t("settings.navGroupGeneral"), ["display", "storage", "local", "general"]],
 	] : [
 		[t("settings.navGroupMe"), ["profile"]],
 		[t("settings.navGroupBrain"), ["brain", "voice"]],
@@ -7478,7 +7479,7 @@ export function SettingsTab() {
 	const child = webPreferences && activeSettingsTab === "avatar" ? avatarPage : null;
 	const generalRows = [
 		["notifications", t("widget.notifications")], ["language", t("settings.language")],
-		["local", t("general.local")], ["monitor", t("general.monitor")], ["tools", t("general.tools")],
+		["monitor", t("general.monitor")], ["tools", t("general.tools")],
 		["logs", t("general.logs")], ["info", t("settings.tabInfo")], ["reset", t("general.reset")],
 	] as const;
 	const generalTitle = activeSettingsTab === "general" && webPreferences ? generalRows.find(row => row[0] === generalPage)?.[1] : undefined;
@@ -7734,12 +7735,12 @@ export function SettingsTab() {
 					<div className="settings-field">
 						<div className="settings-wallpaper-heading">
 							<label>{t("settings.background")}</label>
-						{isWebMode() && (
+						{usesWebAgentCore() && (
 							<BackgroundVariants active={activeBgPath} paths={naiaBgs}
 								busy={pendingBgPath !== null || webAssetBusy !== null}
 								onSelect={(path) => void handleNaiaBgSelect(path)} />
 						)}
-							{isWebMode() && !isKioskDemo() && <GalleryButton kind="backdrop"
+							{usesWebAgentCore() && !isKioskDemo() && <GalleryButton kind="backdrop"
 								onBundled={async filename => {
 									const match = WEB_BACKGROUND_ASSETS.find(entry => entry.filename === filename)?.url;
 									if (!match) throw new Error("missing_background");
@@ -7775,9 +7776,9 @@ export function SettingsTab() {
 								{naiaBgs.map((path) => {
 									const filename = path.split(/[/\\]/).pop() ?? path;
 									const isUserFile =
-										isWebMode() && path.startsWith(`${WEB_ADK_PATH}/`);
+										usesWebAgentCore() && path.startsWith(`${WEB_ADK_PATH}/`);
 									const webLabel =
-										isWebMode() && !isUserFile
+										usesWebAgentCore() && !isUserFile
 											? WEB_BACKGROUND_ASSETS.find(
 													(asset) =>
 														asset.url === path ||
@@ -7811,7 +7812,7 @@ export function SettingsTab() {
 								</span>
 							)}
 							{/* WO-03: 데스크톱은 네이티브 대화상자+IPC, 웹은 파일 선택+브라우저 저장. */}
-							{!isWebMode() ? (
+							{isTauriDesktopHost() ? (
 								<>
 									<button data-track-id="web.settings-tab.import-background"
 										type="button"
@@ -7953,7 +7954,7 @@ export function SettingsTab() {
 						<div className="settings-hint">{t("settings.adkResetHint")}</div>
 					</div>
 
-					{isWebMode() && (
+					{usesWebAgentCore() && (
 						<div
 							data-testid="settings-data-backup-section"
 							style={{ display: "contents" }}
@@ -8016,24 +8017,22 @@ export function SettingsTab() {
 					)}
 				</>
 			)}
+			{activeSettingsTab === "local" && !isKioskDemo() && (
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					onBridgeActivated={() => {
+						setBridgeBrainSelected(true);
+						setBridgePaired(Boolean(getLocalBridgeToken()));
+					}}
+					onBridgeDeactivated={() => {
+						setBridgeBrainSelected(false);
+						setBridgePaired(Boolean(getLocalBridgeToken()));
+					}}
+				/>
+			)}
 			{activeSettingsTab === "general" && (
 				<>
-					{(!webPreferences || generalPage === "local") && <>
-					{!isKioskDemo() && (
-						<LocalBridgeSettingsSection
-							viewMode="connection-only"
-							onBridgeActivated={() => {
-								setBridgeBrainSelected(true);
-								setBridgePaired(Boolean(getLocalBridgeToken()));
-							}}
-							onBridgeDeactivated={() => {
-								setBridgeBrainSelected(false);
-								setBridgePaired(Boolean(getLocalBridgeToken()));
-							}}
-						/>
-					)}
-					{!isWebMode() && <BroadcastSettingsSection />}
-					</>}
+					{!webPreferences && !isWebMode() && <BroadcastSettingsSection />}
 				</>
 			)}
 			{activeSettingsTab === "avatar" && (
@@ -8080,7 +8079,7 @@ export function SettingsTab() {
 									setAvatarProvider(next);
 									const nextVrm =
 										vrmModel ||
-										(isWebMode() ? WEB_DEFAULT_VRM : (naiaVrms[0] ?? ""));
+										(usesWebAgentCore() ? WEB_DEFAULT_VRM : (naiaVrms[0] ?? ""));
 									if (!vrmModel && nextVrm) {
 										setVrmModel(nextVrm);
 										setAvatarModelPath(nextVrm);
@@ -8235,7 +8234,7 @@ export function SettingsTab() {
 								</div>
 							)}
 							{/* #12/#13: File add/delete — desktop uses native dialog + IPC, web uses file picker + OPFS. */}
-							{!isWebMode() ? (
+							{isTauriDesktopHost() ? (
 								<div style={{ display: "flex", gap: 8, marginTop: 8 }}>
 									<button data-track-id="web.settings-tab.import-model"
 										type="button"
@@ -8322,7 +8321,7 @@ export function SettingsTab() {
 						<div className="settings-field">
 							<div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
 								<label style={{ margin: 0 }}>{t("settings.avatarProviderVideo")}</label>
-								{isWebMode() && nvaLoadError && !pendingNvaApply && (
+								{usesWebAgentCore() && nvaLoadError && !pendingNvaApply && (
 									<span role="alert" data-testid="settings-nva-retry">
 										{nvaLoadError.includes("nva_bridge_read_failed")
 											? t("webExplorer.importFailed")
@@ -8491,7 +8490,7 @@ export function SettingsTab() {
 								</div>
 							)}
 							{/* WO-03: 데스크톱은 네이티브 대화상자+IPC, 웹은 파일 선택+브라우저 저장. */}
-							{!isWebMode() ? (
+							{isTauriDesktopHost() ? (
 								<div style={{ display: "flex", gap: 8, marginTop: 8 }}>
 									<button data-track-id="web.settings-tab.import-nva"
 										type="button"
@@ -8911,12 +8910,12 @@ export function SettingsTab() {
 						)}
 					</div>
 
-					{renderCharacterSettings(isWebMode() && !isKioskDemo() ? "cards" : "all")}
+					{renderCharacterSettings(usesWebAgentCore() && !isKioskDemo() ? "cards" : "all")}
 				</>
 			)}
 			{activeSettingsTab === "profile" && (
 				<>
-					{isWebMode() && !isKioskDemo() && isSettingsActive && (
+					{usesWebAgentCore() && !isKioskDemo() && isSettingsActive && (
 						<Suspense fallback={null}>
 							<WebVisualAgentSlugSettings />
 						</Suspense>
@@ -9002,12 +9001,12 @@ export function SettingsTab() {
 								)}
 								<div className="lab-balance-row">
 									<span className="lab-balance-label">
-										{t(isWebMode() ? "cost.labBalance" : "settings.labBalance")}
+										{t(usesWebAgentCore() ? "cost.labBalance" : "settings.labBalance")}
 									</span>
 									<span
 										className="lab-balance-value"
 										title={
-											!isWebMode() && labBalance !== null && labBalance >= 1000
+											!usesWebAgentCore() && labBalance !== null && labBalance >= 1000
 												? formatCreditBalance(labBalance, true)
 												: undefined
 										}
@@ -9293,7 +9292,7 @@ export function SettingsTab() {
 						</div>
 					)}
 
-					{isWebMode() && !isKioskDemo() && (
+					{usesWebAgentCore() && !isKioskDemo() && (
 						<div className="settings-field" data-testid="web-coupon-section">
 							<label htmlFor="web-coupon-input">
 								{t("settings.couponTitle")}
@@ -9402,8 +9401,8 @@ export function SettingsTab() {
 					{bridgeBrainSelected && !isKioskDemo() && (
 						<LocalBridgeSettingsSection
 							embeddedInBrain
-							viewMode={bridgePaired ? "brain-only" : "full"}
-							onOpenConnectionSettings={() => chooseCategory("general")}
+							viewMode="brain-only"
+							onOpenConnectionSettings={() => chooseCategory("local")}
 							onBridgeActivated={() => {
 								setBridgeBrainSelected(true);
 								setBridgePaired(Boolean(getLocalBridgeToken()));
@@ -9503,7 +9502,7 @@ export function SettingsTab() {
 										setError("");
 									}}
 									onBlur={(e) => {
-										if (isWebMode() && e.target.value.trim()) {
+										if (usesWebAgentCore() && e.target.value.trim()) {
 											persistConfig({ apiKey: e.target.value.trim() });
 										}
 									}}
@@ -11684,7 +11683,7 @@ export function SettingsTab() {
 					})()}
 
 					{/* Browser-native VoxCPM2 WebGPU voice engine (mutual exclusion with WebLLM) */}
-					{ENABLE_WEBGPU_VOXCPM2_UI && isWebMode() && !isKioskDemo() && (
+					{ENABLE_WEBGPU_VOXCPM2_UI && usesWebAgentCore() && !isKioskDemo() && (
 						<WebGpuVoxCpm2SettingsSection
 							activeLlmProvider={provider}
 							enabled={webGpuVoxCpm2Enabled}
@@ -12399,6 +12398,7 @@ export function SettingsTab() {
 					</>}
 
 					{(!webPreferences || generalPage === "tools") && <>
+					{webPreferences && !isWebMode() && <BroadcastSettingsSection />}
 					{allowedTools.length > 0 && (
 						<div className="settings-field" data-testid="allowed-tools-section">
 							<label>
@@ -12468,7 +12468,7 @@ export function SettingsTab() {
 					{/* Log viewer (#297) — NAIA 계정은 profile 탭으로 이동 (#1 통합) */}
 					<div className="settings-field" data-testid="log-viewer-section">
 						<label>{t("settings.logViewer")}</label>
-						{isWebMode() ? (
+						{usesWebAgentCore() ? (
 							<>
 								<div
 									className="lab-actions-row"

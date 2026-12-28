@@ -1,12 +1,13 @@
 import { Suspense, lazy } from "react";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import { useAppStore } from "../../stores/app";
 
 const Clock = lazy(() => import("./Clock"));
 
-if (isWebMode()) {
+export function registerClockApp(): void {
+	if (!usesWebAgentCore() || appRegistry.get("clock")) return;
 	appRegistry.register({
 		id: "clock",
 		builtIn: true,
@@ -25,3 +26,5 @@ if (isWebMode()) {
 	});
 	useAppStore.getState().bumpAppListVersion();
 }
+
+registerClockApp();

@@ -35,6 +35,7 @@ describe("web-home-pins", () => {
 			"schedule",
 			"projects",
 			"workspace",
+			"local-bridge",
 			"settings",
 			WEB_HOME_ACTION_STORE,
 			WEB_HOME_ACTION_MUSIC,
@@ -58,7 +59,7 @@ describe("web-home-pins", () => {
 
 	it("저장값이 없으면 기본 고정을 쓴다", () => {
 		expect(
-			resolveWebHomePins(null, new Set(["schedule", "projects", "workspace", "land.naia.charcard", "settings"])),
+			resolveWebHomePins(null, new Set(["schedule", "projects", "workspace", "local-bridge", "land.naia.charcard", "settings"])),
 		).toEqual([...WEB_HOME_DEFAULT_PINS]);
 	});
 

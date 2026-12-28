@@ -42,7 +42,7 @@ import { getBridgeForApp } from "../lib/active-bridge";
 import { removeInstalledApp } from "../lib/app-loader";
 import { appRegistry } from "../lib/app-registry";
 import { getPlatformAppStoreAdapter } from "../lib/app-store-adapter";
-import { isWebMode } from "../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../lib/web-runtime/web-assets";
 import { useAppStore } from "../stores/app";
 import { AppStoreIcon } from "./AppStoreIcon";
 import { ShellIcon } from "./ShellIcon";
@@ -120,8 +120,8 @@ export function AppBar({ onAddApp, homeCompact, announcements }: AppBarProps) {
 	// 웹 홈 캡슐 메뉴(탭 행을 접는다). 앱 화면에서는 쓰지 않는다.
 	const [iconInput, setIconInput] = useState("");
 	const [removeError, setRemoveError] = useState("");
-	// WO-03 / 지시서 #3: 웹판은 브라우저 탭·바로가기·설치 앱이 꺼져 있어 해당 메뉴와 진입점을 완전히 막는다.
-	const isWeb = isWebMode();
+	// WO-03 / 지시서 #3: 통합 웹 코어는 브라우저 탭·바로가기·설치 앱이 꺼져 있어 해당 메뉴와 진입점을 완전히 막는다.
+	const isWeb = usesWebAgentCore();
 	const musicPlayer = (
 		<Suspense key="shell-music-player" fallback={null}>
 			<BgmPlayer naia={bgmBridge} />
@@ -148,7 +148,7 @@ export function AppBar({ onAddApp, homeCompact, announcements }: AppBarProps) {
 				.filter(
 					(p) =>
 						!["avatar", "settings", "browser", "workspace", "music", "terminal", "sessions", "naia-discover"].includes(p.id) &&
-						!(isKioskDemo() && (p.id === "projects" || p.id === "ax-dashboard")),
+						!(isKioskDemo() && (p.id === "projects" || p.id === "ax-dashboard" || p.id === "local-bridge")),
 				),
 		// appListVersion is the reactive dependency — registry is not observable directly
 		[appListVersion],
@@ -231,7 +231,7 @@ export function AppBar({ onAddApp, homeCompact, announcements }: AppBarProps) {
 	}
 
 	function openBrowserShortcut(url: string) {
-		if (isWebMode()) return;
+		if (usesWebAgentCore()) return;
 		setActiveApp("browser");
 		const navigate = () => {
 			appRegistry
@@ -247,14 +247,14 @@ export function AppBar({ onAddApp, homeCompact, announcements }: AppBarProps) {
 	async function openAppStore() {
 		// The web app store sells apps for credits: not reachable from the Steam build.
 		if (paymentLinksHiddenNow()) return;
-		if (isWebMode() && !isKioskDemo() && appRegistry.get("naia-discover")) {
+		if (usesWebAgentCore() && !isKioskDemo() && appRegistry.get("naia-discover")) {
 			useAppStore.getState().setActiveApp("naia-discover");
 			return;
 		}
 		try {
 			if (!appStoreOpening) {
 				appStoreOpening =
-					isWebMode() && !isKioskDemo()
+					usesWebAgentCore() && !isKioskDemo()
 						? getPlatformAppStoreAdapter().openStoreSurface(storeUrl)
 						: invoke("focus_or_create_app_store_window", { url: storeUrl });
 			}

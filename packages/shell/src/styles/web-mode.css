@@ -6,7 +6,7 @@
 }
 
 [data-kiosk-demo="true"] [data-app-id="projects"],
-[data-naia-web="true"] [data-app-id="projects"] {
+:is([data-naia-web="true"], [data-naia-unified="true"]) [data-app-id="projects"] {
 	display: none !important;
 }
 
@@ -1155,17 +1155,17 @@
 /* Keep the real camera mounted while the avatar editor or gallery occupies the lower pane.
    Match only the active slot, since Settings also lives in the hidden app cache. */
 @media screen and (max-width: 700px) {
-	[data-naia-web="true"]:not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) {
 		--avatar-editor-height: min(56dvh, 30rem);
 	}
-	[data-naia-web="true"]:not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active [data-avatar-sheet="position"]) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active [data-avatar-sheet="position"]) {
 		--avatar-editor-height: clamp(16rem, 38dvh, 24rem);
 	}
-	[data-naia-web="true"]:not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) .avatar-canvas-layer {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) .avatar-canvas-layer {
 		bottom: var(--avatar-editor-height) !important;
 		height: calc(100% - var(--avatar-editor-height)) !important;
 	}
-	[data-naia-web="true"]:not([data-layout-orientation="landscape"]) .app-layout:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="landscape"]) .app-layout:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) {
 		top: auto !important;
 		bottom: 0;
 		height: var(--avatar-editor-height) !important;
@@ -1177,7 +1177,7 @@
 		box-sizing: border-box;
 		overflow: hidden;
 	}
-	[data-naia-web="true"]:not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) :is(.naia-chat-area,.web-mobile-menu) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="landscape"]) .app-root:has(.content-app__slot--active :is([data-avatar-sheet], [data-testid="public-gallery"])) :is(.naia-chat-area,.web-mobile-menu) {
 		visibility: hidden;
 		pointer-events: none;
 	}
@@ -1753,49 +1753,49 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 }
 
 /* Web chat follows the body font; code remains monospaced. */
-[data-naia-web="true"] .chat-message .message-content {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-message .message-content {
  font-family: "Pretendard", "Inter", "KoreanUI", "NanumBarunGothic", "나눔바른고딕", "NanumGothic", "나눔고딕", "Noto Sans CJK KR", "Noto Sans CJK JP", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
  font-size: calc(16px * var(--ui-font-scale, 1));
 }
-[data-naia-web="true"] .chat-message .message-content code,
-[data-naia-web="true"] .chat-message .message-content pre { font-family: var(--mono); }
-[data-naia-web="true"] .app-root[data-kiosk-demo="true"] .lab-balance-row,
-[data-naia-web="true"] .app-root[data-kiosk-demo="true"] [data-testid="slot-main"] .settings-summary-value,
-[data-naia-web="true"] .app-root[data-kiosk-demo="true"] [data-testid="slot-sub"] .settings-summary-value,
-[data-naia-web="true"] .app-root[data-kiosk-demo="true"] [data-testid="slot-embedding"] .settings-summary-value { display: none; }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-message .message-content code,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-message .message-content pre { font-family: var(--mono); }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root[data-kiosk-demo="true"] .lab-balance-row,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root[data-kiosk-demo="true"] [data-testid="slot-main"] .settings-summary-value,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root[data-kiosk-demo="true"] [data-testid="slot-sub"] .settings-summary-value,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root[data-kiosk-demo="true"] [data-testid="slot-embedding"] .settings-summary-value { display: none; }
 [data-naia-mobile="true"] .settings-tab-bar { min-width: 0; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 [data-naia-mobile="true"] .settings-tab-btn { flex: 0 0 auto; white-space: nowrap; }
 
 [data-naia-mobile="true"] .settings-tab,
 [data-naia-mobile="true"] .settings-model-roles { grid-template-columns: minmax(0, 1fr); }
-[data-naia-web="true"] .web-chat-starters,
-[data-naia-web="true"] .web-chat-mic-notice,
-[data-naia-web="true"] .nva-gesture-actions__caption,
-[data-naia-web="true"] .nva-gesture-actions__button,
-[data-naia-web="true"] .chat-output-stage,
-[data-naia-web="true"] .kiosk-local-answer-hint,
-[data-naia-web="true"] .chat-input { font-family: "Pretendard", "Inter", "KoreanUI", "NanumBarunGothic", "나눔바른고딕", "NanumGothic", "나눔고딕", "Noto Sans CJK KR", "Noto Sans CJK JP", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif; }
-[data-naia-web="true"] .app-root .nva-gesture-actions__button { font-size: calc(12.5px * var(--ui-font-scale, 1)); }
-[data-naia-web="true"] .kiosk-local-answer-hint { font-size: calc(14px * var(--ui-font-scale, 1)) !important; }
-[data-naia-web="true"] .chat-input { font-size: calc(16px * var(--ui-font-scale, 1)) !important; }
-[data-naia-web="true"] .nva-gesture-actions__shortcut { font-family: var(--mono); }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-starters,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-mic-notice,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .nva-gesture-actions__caption,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .nva-gesture-actions__button,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-output-stage,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .kiosk-local-answer-hint,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-input { font-family: "Pretendard", "Inter", "KoreanUI", "NanumBarunGothic", "나눔바른고딕", "NanumGothic", "나눔고딕", "Noto Sans CJK KR", "Noto Sans CJK JP", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif; }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root .nva-gesture-actions__button { font-size: calc(12.5px * var(--ui-font-scale, 1)); }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .kiosk-local-answer-hint { font-size: calc(14px * var(--ui-font-scale, 1)) !important; }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-input { font-size: calc(16px * var(--ui-font-scale, 1)) !important; }
+:is([data-naia-web="true"], [data-naia-unified="true"]) .nva-gesture-actions__shortcut { font-family: var(--mono); }
 
-[data-naia-web="true"] .web-chat-starters {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-starters {
 	display: grid;
 	gap: 6px;
 	line-height: 1.4;
 	overflow-wrap: anywhere;
 }
-[data-naia-web="true"] .web-chat-starters p {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-starters p {
 	margin: 0;
 	font-size: calc(14px * var(--ui-font-scale, 1));
 }
-[data-naia-web="true"] .web-chat-actions {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-actions {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 6px;
 }
-[data-naia-web="true"] .web-chat-actions button {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-actions button {
 	min-width: 0;
 	max-width: 100%;
 	min-height: 36px;
@@ -1808,30 +1808,30 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	overflow-wrap: anywhere;
 	cursor: pointer;
 }
-[data-naia-web="true"] .web-chat-actions .web-chat-actions__secondary {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-actions .web-chat-actions__secondary {
 	border-color: var(--latte);
 	background: var(--espresso-dark);
 }
-[data-naia-web="true"] .web-chat-actions button:hover:not(:disabled) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-actions button:hover:not(:disabled) {
 	background: color-mix(in srgb, var(--accent) 24%, var(--espresso-dark));
 }
-[data-naia-web="true"] .web-chat-actions button:focus-visible {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-actions button:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
-[data-naia-web="true"] .web-chat-actions button:disabled {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-actions button:disabled {
 	opacity: 0.6;
 	cursor: default;
 }
-[data-naia-web="true"] .nva-gesture-actions__caption {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .nva-gesture-actions__caption {
 	color: var(--latte);
 	font-size: calc(12px * var(--ui-font-scale, 1));
 	overflow-wrap: anywhere;
 }
-[data-naia-web="true"] .nva-gesture-actions:has(.nva-gesture-actions__caption) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .nva-gesture-actions:has(.nva-gesture-actions__caption) {
 	flex-wrap: wrap !important;
 }
-[data-naia-web="true"] .web-chat-mic-notice {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-mic-notice {
 	display: grid;
 	flex-shrink: 0;
 	gap: 6px;
@@ -1841,33 +1841,33 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	line-height: 1.4;
 	overflow-wrap: anywhere;
 }
-[data-naia-web="true"] .web-chat-mic-notice p {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-mic-notice p {
 	margin: 0;
 }
 
 @media (min-width: 601px) and (orientation: landscape) {
-	[data-naia-web="true"] .nva-gesture-actions__caption {
+	:is([data-naia-web="true"], [data-naia-unified="true"]) .nva-gesture-actions__caption {
 		flex-basis: 100%;
 	}
 	/* Keep first messages and microphone recovery visible above the composer. */
-	[data-naia-web="true"]:not([data-layout-orientation="portrait"]) .app-root:not([data-ui-mode="workspace"]) .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):not([data-chat-user-sized="true"]):has(.web-chat-starters, .web-chat-mic-notice) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="portrait"]) .app-root:not([data-ui-mode="workspace"]) .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):not([data-chat-user-sized="true"]):has(.web-chat-starters, .web-chat-mic-notice) {
 		min-height: min(var(--web-chat-min-height, 23rem), calc(100dvh - 48px));
 	}
-	[data-naia-web="true"] .naia-chat-wrapper:has(.web-chat-mic-notice) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]) .naia-chat-wrapper:has(.web-chat-mic-notice) {
 		--web-chat-min-height: 28rem;
 	}
-	[data-naia-web="true"] .web-chat-mic-notice + .chat-input-bar .chat-input {
+	:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-mic-notice + .chat-input-bar .chat-input {
 		max-height: 4rem;
 	}
 }
 
-[data-naia-web="true"][data-layout-orientation="portrait"] .app-root .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(.web-chat-mic-notice) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] .app-root .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(.web-chat-mic-notice) {
 	min-height: min(var(--web-chat-min-height, 24rem), calc(var(--naia-vh, 1dvh) * 60 - 24px)) !important;
 }
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:has(.web-chat-mic-notice) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:has(.web-chat-mic-notice) {
 	--web-chat-min-height: 14rem;
 }
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .chat-app:has(.web-chat-mic-notice) > .chat-messages {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .chat-app:has(.web-chat-mic-notice) > .chat-messages {
 	display: none !important;
 }
 
@@ -1928,7 +1928,7 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 }
 
 /* Web layout follows the viewport; the native shell keeps its manual control. */
-[data-naia-web="true"] [data-testid="layout-orientation-toggle"] { display: none; }
+:is([data-naia-web="true"], [data-naia-unified="true"]) [data-testid="layout-orientation-toggle"] { display: none; }
 
 .web-workspace-edit-hint {
 	margin: 0;
@@ -1951,13 +1951,13 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 
 /* While setup occupies the gesture row, keep the composer reachable. The full
    model details remain scrollable, including by keyboard, until setup completes. */
-[data-naia-web="true"] .chat-app--workspace-pending {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app--workspace-pending {
 	overflow-y: auto;
 }
-[data-naia-web="true"] .chat-app--workspace-pending .chat-messages {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app--workspace-pending .chat-messages {
 	min-height: 0;
 }
-[data-naia-web="true"] .chat-app--workspace-pending #web-model-status {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app--workspace-pending #web-model-status {
 	min-height: 24px;
 	max-height: 56px;
 	overflow-y: auto;
@@ -1965,67 +1965,67 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 }
 
 /* Kiosk's compact layout normally hides overflow; setup still needs scrolling. */
-[data-naia-web="true"] .app-root[data-kiosk-demo="true"]:not([data-layout-orientation="portrait"]) .chat-app--workspace-pending {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root[data-kiosk-demo="true"]:not([data-layout-orientation="portrait"]) .chat-app--workspace-pending {
 	overflow-y: auto;
 }
 
 /* Keep model details and long errors from consuming the entire conversation.
    The status itself and, if necessary, the whole chat can be scrolled by
    keyboard; the message viewport remains available after setup completes. */
-[data-naia-web="true"] .chat-app:not(.chat-app--workspace-pending) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app:not(.chat-app--workspace-pending) {
 	overflow-y: auto;
 }
-[data-naia-web="true"] .chat-app:not(.chat-app--workspace-pending) .chat-messages {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app:not(.chat-app--workspace-pending) .chat-messages {
 	min-height: 4rem;
 	flex-shrink: 0;
 }
-[data-naia-web="true"] .chat-app:not(.chat-app--workspace-pending) #web-model-status {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app:not(.chat-app--workspace-pending) #web-model-status {
 	max-height: 56px;
 	overflow-y: auto;
 	overflow-wrap: anywhere;
 	flex-shrink: 0;
 }
 
-[data-naia-web="true"] #web-model-status .web-model-details {
+:is([data-naia-web="true"], [data-naia-unified="true"]) #web-model-status .web-model-details {
 	padding-inline: 8px;
 }
 
-[data-naia-web="true"] #web-model-status .web-model-details__summary {
+:is([data-naia-web="true"], [data-naia-unified="true"]) #web-model-status .web-model-details__summary {
 	font-size: calc(12px * var(--ui-font-scale, 1));
 	line-height: 20px;
 	font-family: system-ui, sans-serif;
 	cursor: pointer;
 }
 
-[data-naia-web="true"] #web-model-status[data-phase="ready"] .web-model-details__summary {
+:is([data-naia-web="true"], [data-naia-unified="true"]) #web-model-status[data-phase="ready"] .web-model-details__summary {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-[data-naia-web="true"] #web-model-status .web-model-details__summary:focus-visible {
+:is([data-naia-web="true"], [data-naia-unified="true"]) #web-model-status .web-model-details__summary:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
 }
-[data-naia-web="true"] .app-root[data-kiosk-demo="true"]:not([data-layout-orientation="portrait"]) .chat-app:not(.chat-app--workspace-pending) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .app-root[data-kiosk-demo="true"]:not([data-layout-orientation="portrait"]) .chat-app:not(.chat-app--workspace-pending) {
 	overflow-y: auto;
 }
 
 /* Let the message viewport shrink when model information needs more room. */
-[data-naia-web="true"] .chat-app:has(> #web-model-status[data-phase="error"], > #web-model-status > .web-model-details[open]) > .chat-messages,
-[data-naia-web="true"] .chat-app > #web-model-status[data-phase="error"] {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app:has(> #web-model-status[data-phase="error"], > #web-model-status > .web-model-details[open]) > .chat-messages,
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app > #web-model-status[data-phase="error"] {
 	min-height: 0;
 	flex-shrink: 1;
 }
 
 /* Let the message viewport shrink when multimodal attachments are docked so .chat-input-bar never clips. */
 .chat-app:not(.chat-app--workspace-pending):has(> .chat-multimodal-dock) > .chat-messages,
-[data-naia-web="true"] .chat-app:not(.chat-app--workspace-pending):has(> .chat-multimodal-dock) > .chat-messages {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app:not(.chat-app--workspace-pending):has(> .chat-multimodal-dock) > .chat-messages {
 	min-height: 0;
 	flex-shrink: 1;
 }
 
-[data-naia-web="true"] .chat-app > #web-model-status[data-phase="error"][data-cloud-recovery] {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app > #web-model-status[data-phase="error"][data-cloud-recovery] {
 	max-height: 132px;
 	padding-block: 8px;
 }
@@ -2056,43 +2056,43 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	cursor: wait;
 }
 
-[data-naia-web="true"] #web-model-status[data-phase="error"] .update-banner-actions {
+:is([data-naia-web="true"], [data-naia-unified="true"]) #web-model-status[data-phase="error"] .update-banner-actions {
 	flex-wrap: wrap;
 }
 
-[data-naia-web="true"] .chat-app:has(> #web-model-status[data-cloud-recovery]) .chat-input:disabled {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .chat-app:has(> #web-model-status[data-cloud-recovery]) .chat-input:disabled {
 	opacity: 0.65;
 	cursor: not-allowed;
 }
 
 /* Keep the composer inside the chat while the viewport changes during an error. */
-[data-naia-web="true"] .naia-chat-wrapper:has(> .chat-app > #web-model-status[data-phase="error"]) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .naia-chat-wrapper:has(> .chat-app > #web-model-status[data-phase="error"]) {
 	transition: opacity 0.2s ease;
 }
 
 /* The compact portrait sheet also needs room for the error above its composer. */
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app > #web-model-status[data-phase="error"]) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app > #web-model-status[data-phase="error"]) {
 	min-height: 148px !important;
 }
 
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app > #web-model-status[data-cloud-recovery]) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app > #web-model-status[data-cloud-recovery]) {
 	min-height: 224px !important;
 }
 
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] #web-model-status[data-cloud-recovery] {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] #web-model-status[data-cloud-recovery] {
 	margin-top: auto;
 }
 
 /* Reserve the collapsed sheet's extra row only while model information is visible. */
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app:not(.chat-app--workspace-pending) > #web-model-status:not([hidden]) > .web-model-details) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app:not(.chat-app--workspace-pending) > #web-model-status:not([hidden]) > .web-model-details) {
 	min-height: 104px !important;
 }
 
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app:not(.chat-app--workspace-pending) > #web-model-status:not([hidden]) > .web-model-details[open]) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app:not(.chat-app--workspace-pending) > #web-model-status:not([hidden]) > .web-model-details[open]) {
 	min-height: 136px !important;
 }
 
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .chat-app:not(.chat-app--workspace-pending) > #web-model-status:has(> .web-model-details) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .chat-app:not(.chat-app--workspace-pending) > #web-model-status:has(> .web-model-details) {
 	margin-top: auto;
 	flex-shrink: 1;
 }
@@ -2101,7 +2101,7 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
    message, controls and composer together. Respect a user-resized or hidden
    chat, and leave the independently managed workspace and kiosk layouts alone. */
 @media (min-width: 601px) and (max-height: 600px) and (orientation: landscape) {
-	[data-naia-web="true"]:not([data-layout-orientation="portrait"]) .app-root:not([data-kiosk-demo="true"]):not([data-ui-mode="workspace"]) .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):not([data-chat-user-sized="true"]) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]):not([data-layout-orientation="portrait"]) .app-root:not([data-kiosk-demo="true"]):not([data-ui-mode="workspace"]) .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):not([data-chat-user-sized="true"]) {
 		min-height: min(360px, calc(100dvh - 48px));
 	}
 }
@@ -2152,7 +2152,7 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	overflow-wrap: anywhere;
 }
 
-[data-naia-web="true"] .web-chat-billing-notice {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-billing-notice {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -2166,12 +2166,12 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	flex-shrink: 0;
 }
 
-[data-naia-web="true"] .web-chat-billing-notice > span {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-billing-notice > span {
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
 
-[data-naia-web="true"] .web-chat-billing-notice__dismiss {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-chat-billing-notice__dismiss {
 	flex-shrink: 0;
 	min-width: 24px;
 	min-height: 24px;
@@ -2185,7 +2185,7 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 	cursor: pointer;
 }
 
-[data-naia-web="true"][data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app > .web-chat-billing-notice) {
+:is([data-naia-web="true"], [data-naia-unified="true"])[data-layout-orientation="portrait"] [data-mobile-sheet="collapsed"] .naia-chat-wrapper:not(.naia-chat-wrapper--hidden):has(> .chat-app > .web-chat-billing-notice) {
 	height: auto !important;
 	min-height: calc(var(--mobile-sheet-drag-height, var(--ui-sheet-collapsed, 104px)) - var(--ui-sheet-grip, 24px));
 }
@@ -3919,7 +3919,7 @@ html[data-bgm-mobile-yt-docked="mini"]:has([data-mobile-sheet="half"], [data-mob
 
 /* The right-hand app drawer is the only launcher on the desktop home surface. */
 @media (min-width: 701px) and (orientation: landscape) {
-	html[data-naia-web="true"] body:has(.app-bar--home) .web-home-all-apps { display: none; }
+	html:is([data-naia-web="true"], [data-naia-unified="true"]) body:has(.app-bar--home) .web-home-all-apps { display: none; }
 }
 .app-bar-home__capsule .app-bar-home__menu-btn {
 	background: transparent;

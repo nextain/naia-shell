@@ -589,7 +589,7 @@ export function unlockAudioContext(): void {
 	try {
 		if (typeof window.AudioContext === "function") {
 			const ctx = getSharedAudioContext();
-			if (ctx.state === "suspended") {
+			if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
 				void ctx.resume?.()?.catch?.(() => {});
 			}
 		} else {
@@ -598,7 +598,7 @@ export function unlockAudioContext(): void {
 			).webkitAudioContext;
 			if (WebkitCtor) {
 				const ctx = new WebkitCtor();
-				if (ctx.state === "suspended") {
+				if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
 					void ctx.resume?.()?.catch?.(() => {});
 				}
 			}

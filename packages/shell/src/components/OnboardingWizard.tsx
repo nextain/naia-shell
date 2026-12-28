@@ -96,6 +96,7 @@ import {
 	getWebNvaThumbnailCandidates,
 	getWebNvaThumbnailUrl,
 	isWebMode,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import {
 	extractAvatarThumbnailUrlFromFile,
@@ -280,7 +281,7 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 	const bundleName = path.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase();
 	const isLiveActionNaia =
 		bundleName === "naia" || label.trim().toLowerCase() === "naia";
-	const webCandidates = isWebMode()
+	const webCandidates = usesWebAgentCore()
 		? Array.from(
 				new Set([
 					...(getWebNvaThumbnailUrl(bundleName ?? "")
@@ -292,7 +293,7 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 		: [];
 
 	useEffect(() => {
-		if (!isWebMode() || webCandidates.length > 0) return;
+		if (!usesWebAgentCore() || webCandidates.length > 0) return;
 		let disposed = false;
 		void readWebNvaThumbnailUrl(path)
 			.then((url) => {
@@ -305,7 +306,7 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 	}, [path, webCandidates.length]);
 
 	useEffect(() => {
-		if (isWebMode()) return;
+		if (usesWebAgentCore()) return;
 		let disposed = false;
 		const adkPath = getAdkPath();
 		if (!adkPath) return;
@@ -376,7 +377,7 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 		};
 	}, [label, path]);
 
-	if (isWebMode()) {
+	if (usesWebAgentCore()) {
 		const candidates =
 			webCandidates.length > 0
 				? webCandidates
@@ -506,7 +507,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const naiaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const loginAdkPathRef = useRef<string | null>(null);
 	const latestRef = useRef<OnboardingSnapshot | null>(null);
-	const webMode = isWebMode();
+	const webMode = usesWebAgentCore();
 	const onboardingGpuSummary = webMode
 		? webGpuSupported === true
 			? t("onboard.connect.webGpuSupported")
@@ -526,7 +527,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			: t("onboard.connect.vramCloud");
 
 	useEffect(() => {
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			let active = true;
 			const gpu = readNavigatorGpu();
 			if (!gpu) {
@@ -779,7 +780,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 
 	// Load VRM list from naia-settings (newCore: core 가 LISTING 소유 → path 만 사용; 웹판은 listNaiaAssets 카탈로그 사용)
 	useEffect(() => {
-		const c = isWebMode() ? null : core();
+		const c = usesWebAgentCore() ? null : core();
 		const load = c
 			? c.assets("vrm-files").then((refs) => refs.map((r) => r.path))
 			: listNaiaAssets("vrm-files");
@@ -869,7 +870,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 
 	// Load backgrounds from naia-settings (newCore: core LISTING → path; 웹판은 listNaiaAssets 정적+OPFS 목록 사용)
 	useEffect(() => {
-		const web = isWebMode();
+		const web = usesWebAgentCore();
 		const c = web ? null : core();
 		const load = c
 			? c.assets("background").then((refs) => refs.map((r) => r.path))
@@ -1143,7 +1144,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	>({});
 
 	useEffect(() => {
-		if (!isWebMode() || naiaVrms.length === 0) return;
+		if (!usesWebAgentCore() || naiaVrms.length === 0) return;
 		const customTargets = naiaVrms.filter((p) => !getBundledVrmThumbnailUrl(p));
 		if (customTargets.length === 0) return;
 		let disposed = false;
@@ -1321,7 +1322,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			provider: "",
 			model: "",
 		};
-		const web = isWebMode() && !isKioskDemo();
+		const web = usesWebAgentCore() && !isKioskDemo();
 		const catalog = auth && !web ? await fetchGatewayModelCatalog(LAB_GATEWAY_URL) : null;
 		const catalogModels = auth && web
 			? (await fetchNaiaChatModels(LAB_GATEWAY_URL)) ?? []
@@ -1457,7 +1458,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			// persisted writes; a late ADK switch must never redirect them to the new
 			// workspace.
 			const sourceAdkPath = getAdkPath();
-			const web = isWebMode();
+			const web = usesWebAgentCore();
 			const webKey = web ? getNaiaKey() : undefined;
 			const assertCurrentAdk = () => {
 				if (sourceAdkPath && getAdkPath() !== sourceAdkPath)

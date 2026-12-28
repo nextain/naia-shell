@@ -195,7 +195,7 @@ export function LocalBridgeSettingsSection({
 	desktopIpc,
 	embeddedInBrain = false,
 	viewMode = "full",
-	onOpenConnectionSettings: _onOpenConnectionSettings,
+	onOpenConnectionSettings,
 	onBridgeActivated,
 	onBridgeDeactivated,
 	accountDiscoveryClient,
@@ -2269,6 +2269,19 @@ export function LocalBridgeSettingsSection({
 								? t("localBridge.brainOnlyTitle")
 								: t("localBridge.step3Title")}
 						</div>
+						{viewMode === "brain-only" && onOpenConnectionSettings && (
+							<div style={{ marginBottom: 8 }}>
+								<button
+									type="button"
+									className="btn-secondary"
+									data-testid="local-bridge-open-connection-settings"
+									data-track-id="local-bridge.open-connection-settings"
+									onClick={() => onOpenConnectionSettings()}
+								>
+									{t("general.local")}
+								</button>
+							</div>
+						)}
 
 						<div className="settings-field">
 							<label htmlFor="local-bridge-execution-mode">

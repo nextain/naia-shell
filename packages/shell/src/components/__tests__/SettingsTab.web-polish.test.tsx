@@ -9,7 +9,7 @@ describe("SettingsTab web polish guards (Items 1 & 2)", () => {
 	it("enables Voice Reference gating in Web mode instead of hardcoding false", () => {
 		const src = readFileSync(SETTINGS_TAB_PATH, "utf8");
 		expect(src).not.toMatch(/const\s+webRefAudio\s*=\s*false\s*;/);
-		expect(src).toMatch(/const\s+webRefAudio\s*=\s*isWebMode\(\)/);
+		expect(src).toMatch(/const\s+webRefAudio\s*=\s*(?:isWebMode|usesWebAgentCore)\(\)/);
 	});
 
 	it("spans memory-transfer-export full width to eliminate vertical blank gap", () => {

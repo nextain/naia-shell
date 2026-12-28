@@ -75,6 +75,7 @@ import {
 import {
 	WEB_DEFAULT_BACKGROUND,
 	WEB_DEFAULT_VRM,
+	isDesktopWebCore,
 	isMasWebCore,
 	isWebMode,
 	usesWebAgentCore,
@@ -160,6 +161,7 @@ import "./apps/ax-dashboard/index"; // register personal local AX dashboard app
 import "./apps/workspace/index"; // register workspace app
 import "./apps/terminal/index";
 import "./apps/sessions/index";
+import "./apps/local-bridge/index";
 import "./apps/clock/index";
 import "./apps/music/index";
 import "./apps/discover/index";
@@ -325,7 +327,8 @@ function applyPersistedPresentationConfig(
 	if (typeof config?.appSize === "number" && Number.isFinite(config.appSize)) {
 		// appSize is stored as a percentage (15–80) and rendered as fixed pixels.
 		const px = Math.round((config.appSize / 100) * 1200);
-		setWidth(Math.max(NAIA_WIDTH_MIN, Math.min(NAIA_WIDTH_MAX, px)));
+		const maxWidth = isDesktopWebCore() ? 480 : NAIA_WIDTH_MAX;
+		setWidth(Math.max(NAIA_WIDTH_MIN, Math.min(maxWidth, px)));
 	}
 }
 
@@ -655,11 +658,13 @@ export function App() {
 	}, [e2eAdkPath]);
 	useAgentAuthSync(showAdkSetup, showOnboarding, configHydrated);
 	const [naiaVisible, setNaiaVisible] = useState(true);
-	const [naiaWidth, setNaiaWidth] = useState(
-		() =>
-			resolveInitialShellChatLayout(window.innerHeight, window.innerWidth)
-				.naiaWidth,
-	);
+	const [naiaWidth, setNaiaWidth] = useState(() => {
+		const initial = resolveInitialShellChatLayout(
+			window.innerHeight,
+			window.innerWidth,
+		).naiaWidth;
+		return isDesktopWebCore() ? Math.min(480, initial) : initial;
+	});
 	const [appTitle, setAppTitle] = useState(
 		() => loadConfig()?.agentName?.trim() || "Naia",
 	);
@@ -688,14 +693,15 @@ export function App() {
 		"app",
 	);
 	const [chatModeOverride, setChatModeOverride] = useState<"workspace" | "app">(
-		persistedChatMode,
+		() => (usesWebAgentCore() ? "app" : persistedChatMode),
 	);
 	useEffect(() => {
-		setChatModeOverride(persistedChatMode);
+		setChatModeOverride(usesWebAgentCore() ? "app" : persistedChatMode);
 	}, [persistedChatMode]);
 	const setChatMode = (m: "workspace" | "app") => {
-		setChatModeOverride((cur) => (cur === m ? cur : m));
-		void patchUiPreferences({ [UI_PREFERENCE_KEYS.chatMode]: m });
+		const normalized = usesWebAgentCore() ? "app" : m;
+		setChatModeOverride((cur) => (cur === normalized ? cur : normalized));
+		void patchUiPreferences({ [UI_PREFERENCE_KEYS.chatMode]: normalized });
 	};
 	// Workspace conversation-rail collapse (reclaims horizontal space for the
 	// work area). Collapse hides the rail via CSS width:0 — ChatArea stays
@@ -2231,7 +2237,9 @@ export function App() {
 		? "onboarding"
 		: showAdkSetup
 			? "setup"
-			: chatModeOverride;
+			: usesWebAgentCore()
+				? "app"
+				: chatModeOverride;
 	if (slugGuardDecision === "checking") {
 		return (
 			<main

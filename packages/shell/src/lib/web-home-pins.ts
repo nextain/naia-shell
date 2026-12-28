@@ -36,6 +36,7 @@ export const WEB_HOME_DEFAULT_PINS: readonly string[] = [
 	"schedule",
 	"projects",
 	"workspace",
+	"local-bridge",
 	"settings",
 	WEB_HOME_ACTION_STORE,
 	WEB_HOME_ACTION_MUSIC,

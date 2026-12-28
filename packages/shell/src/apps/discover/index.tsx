@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 
 const Discover = lazy(() => import("./Discover"));
 function Store() {
@@ -12,7 +12,10 @@ function Store() {
 		</Suspense>
 	);
 }
-if (isWebMode() && !isKioskDemo()) {
+export function registerDiscoverApp(): void {
+	if (!usesWebAgentCore() || isKioskDemo() || appRegistry.get("naia-discover")) {
+		return;
+	}
 	appRegistry.register({
 		id: "naia-discover",
 		builtIn: true,
@@ -24,3 +27,5 @@ if (isWebMode() && !isKioskDemo()) {
 		center: Store,
 	});
 }
+
+registerDiscoverApp();

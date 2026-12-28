@@ -129,7 +129,7 @@ export function useWebHomeEntries(activeApp: string | null): WebHomeEntry[] {
 				)
 			)
 				continue;
-			if (kiosk && (app.id === "projects" || app.id === "ax-dashboard")) continue;
+			if (kiosk && (app.id === "projects" || app.id === "ax-dashboard" || app.id === "local-bridge")) continue;
 			entries.push({
 				id: app.id,
 				label: app.names?.[getLocale()] ?? app.name,

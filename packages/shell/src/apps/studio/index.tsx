@@ -1,4 +1,4 @@
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { Suspense, lazy } from "react";
 import {
@@ -35,7 +35,7 @@ function StudioCenterArea(_props: AppCenterProps) {
 			/>
 		</Suspense>
 	);
-	if (!isWebMode() || isKioskDemo()) return studio;
+	if (!usesWebAgentCore() || isKioskDemo()) return studio;
 	return <Suspense fallback={null}><Discover>{studio}</Discover></Suspense>;
 }
 

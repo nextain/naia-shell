@@ -125,7 +125,7 @@ function mobileZoom(): number {
 }
 
 function subscribeWebChatConfig(onChange: () => void) {
-	if (!isWebMode()) return () => {};
+	if (!usesWebAgentCore()) return () => {};
 	window.addEventListener("naia-config-changed", onChange);
 	window.addEventListener("naia-web-auth-changed", onChange);
 	return () => {
@@ -135,7 +135,7 @@ function subscribeWebChatConfig(onChange: () => void) {
 }
 
 function getWebChatAuthenticated(): boolean {
-	if (!isWebMode()) return false;
+	if (!usesWebAgentCore()) return false;
 	return isWebAuthenticated();
 }
 
@@ -483,7 +483,7 @@ export function AppMainContent(props: AppMainContentProps) {
 					/>
 				</Suspense>
 			)}
-			{isWebMode() && !showOnboarding && !showSplash && <><AxReminderHost /><ClockAlarmHost /></>}
+			{unifiedHome && !showOnboarding && !showSplash && <><AxReminderHost /><ClockAlarmHost /></>}
 			{naiaVisible && !showOnboarding && (
 				<div
 					className="naia-work-rail"
@@ -911,7 +911,7 @@ export function AppMainContent(props: AppMainContentProps) {
 								role="group"
 								aria-label={t("hardkoG1a.layout.resizeAvatarChat")}
 							>
-								{avatarCornerOpen && (!webMode || kioskDemo) && (
+								{avatarCornerOpen && (!unifiedHome || kioskDemo) && (
 									<div
 										className="naia-avatar-corner-panel"
 										data-testid="avatar-controls-panel"
@@ -1057,7 +1057,7 @@ export function AppMainContent(props: AppMainContentProps) {
 									</button>
 									</div>
 								)}
-								{!kioskDemo && !webMode && avatarCornerTrigger}
+								{!kioskDemo && !unifiedHome && avatarCornerTrigger}
 							</div>
 							{kioskDemo && <KioskVoiceNotice />}
 							<div
@@ -1110,7 +1110,7 @@ export function AppMainContent(props: AppMainContentProps) {
 					</div>
 				</>
 			)}
-			{uiMode === "workspace" && naiaVisible && !showOnboarding && (
+			{!unifiedHome && uiMode === "workspace" && naiaVisible && !showOnboarding && (
 				<button
 					type="button"
 					className={`ws-rail-toggle${railCollapsed ? " ws-rail-toggle--collapsed" : ""}`}
@@ -1200,9 +1200,9 @@ export function AppMainContent(props: AppMainContentProps) {
 									className={`content-app${!activeApp ? " content-app--hidden" : ""}${showAppTitlebar ? " content-app--with-titlebar" : ""}`}
 								>
 								{keepAliveApps.map((app) => {
-									// WO-03 / 지시서 #3: 웹판은 브라우저 탭이 꺼져 있어 마운트 자체를 막는다 (browser_wv_create 오류 방지).
+									// WO-03 / 지시서 #3: 통합 웹 코어는 브라우저 탭이 꺼져 있어 마운트 자체를 막는다 (browser_wv_create 오류 방지).
 									if (
-										(isWebMode() && app.id === "browser") ||
+										(unifiedHome && app.id === "browser") ||
 										(isKioskDemo() && app.id === "projects")
 									) {
 										return null;
@@ -1235,7 +1235,7 @@ export function AppMainContent(props: AppMainContentProps) {
 									);
 								})}
 								{activeApp &&
-									!(isWebMode() && activeApp === "browser") &&
+									!(unifiedHome && activeApp === "browser") &&
 									!(isKioskDemo() && activeApp === "projects") &&
 									!keepAliveApps.some((app) => app.id === activeApp) && (
 										<div

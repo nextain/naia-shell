@@ -1102,7 +1102,7 @@ function getWebChatProvider() {
 }
 
 function getWebChatAuthenticated() {
-	if (!isWebMode()) return false;
+	if (!usesWebAgentCore()) return false;
 	return isWebAuthenticated();
 }
 
@@ -7362,7 +7362,7 @@ export function ChatArea({
 		[messages],
 	);
 	const canShowStarters =
-		isWebMode() && !isKioskDemo() && activeTab === "chat" &&
+		usesWebAgentCore() && !isKioskDemo() && activeTab === "chat" &&
 		!webWorkspacePending && !isStreaming && visibleMessages.length <= 1;
 	const savedCard = canShowStarters
 		? activeCharacterCard(installedAppConfig)
@@ -7418,7 +7418,7 @@ export function ChatArea({
 							</span>
 						</button>
 					</div>
-					{(!isWebMode() || isKioskDemo()) && headerControls}
+					{(!usesWebAgentCore() || isKioskDemo()) && headerControls}
 					<div className="chat-header-right">
 						{totalSessionCost > 0 &&
 							!isKioskDemo() &&
@@ -7427,7 +7427,7 @@ export function ChatArea({
 								<button
 									type="button"
 									className={
-										isWebMode() && totalSessionCostNaia === totalSessionCost
+										usesWebAgentCore() && totalSessionCostNaia === totalSessionCost
 											? "cost-badge session-cost cost-badge-clickable credit-amount"
 											: "cost-badge session-cost cost-badge-clickable"
 									}
@@ -7866,7 +7866,7 @@ export function ChatArea({
 							{(characterTransitionPending || greetingPreparing) && (
 								<output role="status">{t("chat.cardPreparing")}</output>
 							)}
-							{isWebMode() &&
+							{usesWebAgentCore() &&
 								!isKioskDemo() &&
 								activeTab === "chat" &&
 								(() => {
@@ -8102,7 +8102,7 @@ export function ChatArea({
 											: t("chat.voiceEnd")
 						}
 					>
-						{voiceMode === "off" && !sttPartial && !ttsPlaying && sttState !== "initializing" && isWebMode() ? (
+						{voiceMode === "off" && !sttPartial && !ttsPlaying && sttState !== "initializing" && usesWebAgentCore() ? (
 							<ActionArt name="voice-mic"><ShellIcon name="mic" size={20} /></ActionArt>
 						) : (
 							<>

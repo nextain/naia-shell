@@ -1,4 +1,4 @@
-import { isWebMode } from "./web-assets";
+import { isWebMode, syncWebModeRootAttribute } from "./web-assets";
 
 /**
  * Mac App Store (MAS) Web+Bridge 런타임 격리 헬퍼 (설계서 v3.0 §2.9).
@@ -41,11 +41,13 @@ export function usesWebAgentCore(): boolean {
 /** 단위 시험용 MAS Web+Bridge 모드 오버라이드. `null`이면 빌드 환경으로 복귀. */
 export function setMasWebCoreForTests(value: boolean | null): void {
 	masWebCoreOverride = value;
+	syncWebModeRootAttribute();
 }
 
 /** 단위 시험용 Desktop Web+Bridge 모드 오버라이드. `null`이면 빌드 환경으로 복귀. */
 export function setDesktopWebCoreForTests(value: boolean | null): void {
 	desktopWebCoreOverride = value;
+	syncWebModeRootAttribute();
 }
 
 export interface DesktopOAuthLoginParamsOptions {

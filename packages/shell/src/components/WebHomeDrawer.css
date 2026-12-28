@@ -1,5 +1,5 @@
 /* The title belongs to the launch button. Adjacent pin controls stay separate. */
-[data-naia-web="true"] .web-home-dialog-open:has(.web-home-tile-icon) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-home-dialog-open:has(.web-home-tile-icon) {
 	box-sizing: border-box;
 	block-size: auto;
 	min-inline-size: 0;
@@ -16,7 +16,7 @@
 	color: var(--text-primary);
 	font-size: calc(1rem * var(--ui-font-scale, 1));
 }
-[data-naia-web="true"] .web-home-dialog-open > :is(span, div):not(.web-home-tile-icon):not(:has(.web-home-tile-icon)) {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-home-dialog-open > :is(span, div):not(.web-home-tile-icon):not(:has(.web-home-tile-icon)) {
 	block-size: auto;
 	max-block-size: none;
 	min-inline-size: 0;
@@ -28,20 +28,20 @@
 	font-size: inherit;
 	line-height: inherit;
 }
-[data-naia-web="true"] .web-home-dialog-open .web-home-tile-icon {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-home-dialog-open .web-home-tile-icon {
 	flex-shrink: 0;
 	max-inline-size: 100%;
 }
-[data-naia-web="true"] .web-home-dialog-open .web-home-tile-icon img {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-home-dialog-open .web-home-tile-icon img {
 	max-inline-size: 100%;
 	object-fit: contain;
 }
-[data-naia-web="true"] .web-home-dialog-open:focus-visible {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .web-home-dialog-open:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
 }
 @media (max-width: 540px) {
-	[data-naia-web="true"] .web-home-dialog-open:has(.web-home-tile-icon) {
+	:is([data-naia-web="true"], [data-naia-unified="true"]) .web-home-dialog-open:has(.web-home-tile-icon) {
 		gap: 5px;
 		padding-block: 5px;
 	}

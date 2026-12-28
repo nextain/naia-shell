@@ -751,7 +751,6 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	/** Play one aligned or browser-timed plan through the canonical player. */
 	async playSpeechTiming(timing: AvatarSpeechTiming): Promise<boolean> {
-		if (isNarrowPortraitScreen()) return false;
 		const stage = this.speechStage;
 		if (!stage || this.disposed) return false;
 		if (this.activeGesture) {
@@ -771,7 +770,6 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	/** True when this avatar carries the canonical speech set. */
 	canPlaySpeechPlans(): boolean {
-		if (isNarrowPortraitScreen()) return false;
 		return Boolean(this.speechStage) && !this.disposed;
 	}
 
@@ -783,7 +781,6 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 
 	/** Load a plan ahead of its sound; play(clock) once the sound starts. */
 	async prepareSpeechTiming(plan: SpeechPlan, expression?: SpeechEmotionOptions): Promise<PreparedSpeech | null> {
-		if (isNarrowPortraitScreen()) return null;
 		const stage = this.speechStage;
 		if (!stage || this.disposed) return null;
 		this.speechKeyColor = this.keyColorFor(

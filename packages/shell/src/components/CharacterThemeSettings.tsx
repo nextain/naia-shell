@@ -60,8 +60,10 @@ import { naiaWebUrl } from "../lib/naia-instance-urls";
 import {
 	WEB_DEFAULT_VRM,
 	WEB_VRM_ASSETS,
+	isTauriDesktopHost,
 	isWebMode,
 	resolveWebPublicAssetUrl,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import { isWebAuthenticated } from "../lib/web-runtime/web-auth";
 import { openWebLoginPrompt } from "../lib/web-runtime/web-login-prompt";
@@ -143,7 +145,7 @@ export function CharacterThemeSettings({
 	onOpenAvatarTab,
 }: Props) {
 	const streaming = useChatStore((state) => state.isStreaming);
-	const webCards = isWebMode() && !isKioskDemo();
+	const webCards = usesWebAgentCore() && !isKioskDemo();
 	const showCards = mode !== "themes";
 	const showThemes = mode !== "cards";
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -360,7 +362,7 @@ export function CharacterThemeSettings({
 		// 카드 편집 중에도 사용자 페르소나 칸은 그대로 둔다. 활성 카드의
 		// 역할만 별도 값으로 갱신한다.
 		if (cardId && cardId === activeId) {
-			if (isWebMode()) {
+			if (usesWebAgentCore()) {
 				recordUserSelectionIntentSync(
 					buildSelectionTargetKeys({ cardId, themeId, name: nextCard.name }),
 					{ updateActive: true },
@@ -456,7 +458,7 @@ export function CharacterThemeSettings({
 		try {
 			await action();
 		} catch (cause) {
-			if (isWebMode() && cause instanceof Error && cause.message === "nva_clip_timeout") {
+			if (usesWebAgentCore() && cause instanceof Error && cause.message === "nva_clip_timeout") {
 				setError(t("settings.webAssetNvaTimeout"));
 			} else {
 				setError(t("characterTheme.applyFailed"));
@@ -607,7 +609,7 @@ export function CharacterThemeSettings({
 			backgroundFiles: string[];
 			voiceRef?: string;
 		};
-		if (!isWebMode()) {
+		if (isTauriDesktopHost()) {
 			const { importNaiaZipAssetsViaTauri } = await import(
 				"../lib/naia-theme-import"
 			);
@@ -712,7 +714,7 @@ export function CharacterThemeSettings({
 	async function applyCard() {
 		if (!card || !preview) return;
 		if (useChatStore.getState().isStreaming) throw new Error("chat in progress");
-		const claimedSeq = isWebMode() ? await claimStudioHandoffSeq() : undefined;
+		const claimedSeq = usesWebAgentCore() ? await claimStudioHandoffSeq() : undefined;
 		const existingSaved = cardId
 			? (library.find((item) => item.id === cardId) ??
 				readCharacterLibrary(loadConfig()?.uiPreferences?.b2cCardLibrary).find(
@@ -985,7 +987,7 @@ export function CharacterThemeSettings({
 							target="_blank"
 							rel="noopener noreferrer"
 							onClick={(event) => {
-								if (isWebMode()) return;
+								if (!isTauriDesktopHost()) return;
 								event.preventDefault();
 								void import("@tauri-apps/plugin-opener")
 									.then(({ openUrl }) => openUrl(item.href))
@@ -1841,13 +1843,13 @@ export function CharacterThemeSettings({
 								openWebLoginPrompt("studio");
 								return;
 							}
-							if (isWebMode() && !isKioskDemo()) {
+							if (usesWebAgentCore() && !isKioskDemo()) {
 								openShellStudioCreator();
 								return;
 							}
 							const url = buildStudioThemeCreateUrl(card);
 							Logger.debug("CharacterThemeSettings", "Opening Naia Studio for .naia theme");
-							if (isWebMode()) {
+							if (!isTauriDesktopHost()) {
 								if (typeof window !== "undefined" && typeof window.open === "function") {
 									window.open(url, "_blank", "noopener,noreferrer");
 								}

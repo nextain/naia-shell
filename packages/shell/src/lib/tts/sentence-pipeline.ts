@@ -1835,6 +1835,10 @@ export function createSentenceTtsPipeline(
 					activeRenderer?.playSpeechTiming && planSource
 						? planSource({ text: clean, lang: utter.lang })
 						: null;
+				const localWords = !skipSpeechPlan
+					? synthesizePronunciationWordsFromText(clean)
+					: [];
+				let playedImmediatePlan = false;
 				const epoch = speechEpoch;
 				let startedAt = 0;
 				// browser-timed only: speechSynthesis exposes no readable sound,
@@ -1848,10 +1852,11 @@ export function createSentenceTtsPipeline(
 				utter.onstart = () => {
 					if (!isCurrentBrowserTurn()) return;
 					startedAt = performance.now();
+					const rendererNow = deps.getRenderer() ?? cascadeAvatar;
 					activateUtteranceEmotion(
 						utteranceId,
 						speechEmotion,
-						deps.getRenderer() ?? cascadeAvatar,
+						rendererNow,
 					);
 					revealText();
 					deps.onPlaybackStart?.();
@@ -1859,18 +1864,58 @@ export function createSentenceTtsPipeline(
 					options.onPlaybackStarted?.();
 					deps.setSpeaking(true);
 					if (vrmTiming) deps.getVrmLipSyncSink?.()?.(vrmTiming.start());
-					(deps.getRenderer() ?? cascadeAvatar)?.setSpeakingVisual(true);
-					void session?.ready
-						.then((plan) => {
-							if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
-							if (!plan || !isBrowserTimedPlan(plan)) return;
-							void (deps.getRenderer() ?? cascadeAvatar)?.playSpeechTiming?.({
-								plan,
+					rendererNow?.setSpeakingVisual(true);
+					const playLocalFallbackPlan = () => {
+						if (
+							skipSpeechPlan ||
+							playedImmediatePlan ||
+							localWords.length === 0
+						) {
+							return;
+						}
+						const targetRenderer = deps.getRenderer() ?? cascadeAvatar;
+						if (!targetRenderer?.playSpeechTiming) return;
+						const immediatePlan = buildAudioTimedSpeechPlanFromWords({
+							text: clean,
+							locale: utter.lang,
+							words: localWords,
+						});
+						if (immediatePlan && isBrowserTimedPlan(immediatePlan)) {
+							playedImmediatePlan = true;
+							void targetRenderer.playSpeechTiming({
+								plan: immediatePlan,
 								clock: elapsedSeconds,
 								...speechEmotion,
 							});
-						})
-						.catch(() => {});
+						}
+					};
+					if (!session) {
+						playLocalFallbackPlan();
+					} else {
+						void session.ready
+							.then((plan) => {
+								if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
+								if (!plan) {
+									playLocalFallbackPlan();
+									return;
+								}
+								if (!isBrowserTimedPlan(plan)) return;
+								const targetRenderer = deps.getRenderer() ?? cascadeAvatar;
+								if (playedImmediatePlan && targetRenderer?.updateSpeechPlan) {
+									targetRenderer.updateSpeechPlan(plan);
+								} else {
+									void targetRenderer?.playSpeechTiming?.({
+										plan,
+										clock: elapsedSeconds,
+										...speechEmotion,
+									});
+								}
+							})
+							.catch(() => {
+								if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
+								playLocalFallbackPlan();
+							});
+					}
 				};
 				utter.onboundary = (event) => {
 					if (!isCurrentBrowserTurn()) return;

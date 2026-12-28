@@ -2066,7 +2066,7 @@ body.resizing-row {
 	color: var(--sage);
 }
 
-[data-naia-web="true"] .credit-amount {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .credit-amount {
 	white-space: nowrap;
 }
 
@@ -4422,7 +4422,7 @@ body.resizing-row {
 	cursor: pointer;
 }
 
-[data-naia-web="true"] .settings-toggle-row > label[for] {
+:is([data-naia-web="true"], [data-naia-unified="true"]) .settings-toggle-row > label[for] {
 	display: flex;
 	flex: 1 1 auto;
 	align-items: center;

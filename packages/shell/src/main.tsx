@@ -13,6 +13,7 @@ import {
 	isDesktopWebCore,
 	isWebMode,
 	syncWebModeRootAttribute,
+	usesWebAgentCore,
 } from "./lib/web-runtime/web-assets";
 import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-hash";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
@@ -28,7 +29,7 @@ const LazyKioskDemoGate = lazy(() =>
 
 syncWebModeRootAttribute();
 // Apply the same controls to the shell and dialogs portaled to document.body.
-if (isWebMode() && !isKioskDemo()) {
+if (usesWebAgentCore() && !isKioskDemo()) {
 	document.documentElement.dataset.naiaControls = "touch";
 }
 // [R19-M1 / R18-M2] Scrub #relay/#bridge/#code= from location.hash before any network requests or worker boot.

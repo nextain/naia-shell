@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import { isLegacyBundledVrmModel } from "../avatar-presets";
+import { usesWebAgentCore } from "./mas-web-core";
 
 // 웹판 번들 자산 카탈로그 — 기본 작업공간 묶음(naia-settings/vrm-files·background)의
 // 웹판 대응물. 데스크톱은 워크스페이스 naia-settings/에서 invoke 경유로 읽지만,
@@ -14,6 +15,20 @@ let webModeOverride: boolean | null = null;
 export function isWebMode(): boolean {
 	if (webModeOverride !== null) return webModeOverride;
 	return import.meta.env.MODE === "web";
+}
+
+/** 통합 웹 UI(웹·모바일·PC 단일 코어 `VITE_NAIA_DESKTOP_WEB_CORE=1`)를 사용하는가. */
+export function isUnifiedWebUi(): boolean {
+	return usesWebAgentCore();
+}
+
+/** 실제 Tauri 데스크톱 호스트 창 안에서 실행 중인가 (웹/브라우저 제외). */
+export function isTauriDesktopHost(): boolean {
+	return (
+		!isWebMode() &&
+		typeof window !== "undefined" &&
+		"__TAURI_INTERNALS__" in window
+	);
 }
 
 /** 좁은 세로 화면(휴대폰 `data-naia-mobile="true"` 또는 폭 ≤ 600px 세로 뷰포트)인가. 웹·모바일 앱 공통 화면 규칙에 쓴다. */
@@ -63,11 +78,16 @@ function syncMobileWebLayout(): void {
  }
 }
 
-/** 최상위 documentElement에 웹판 여부와 휴대폰 레이아웃을 동기화한다. */
+/** 최상위 documentElement에 웹판/통합 UI 여부와 휴대폰 레이아웃을 동기화한다. */
 export function syncWebModeRootAttribute(): void {
  if (typeof document === "undefined" || !document.documentElement) return;
  if (isWebMode()) document.documentElement.setAttribute("data-naia-web", "true");
  else document.documentElement.removeAttribute("data-naia-web");
+ if (usesWebAgentCore()) {
+  document.documentElement.setAttribute("data-naia-unified", "true");
+ } else {
+  document.documentElement.removeAttribute("data-naia-unified");
+ }
  if (typeof window !== "undefined" && !mobileListenersInstalled) {
   window.addEventListener("resize", syncMobileWebLayout);
   window.addEventListener("orientationchange", syncMobileWebLayout);

@@ -1,4 +1,4 @@
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import { Suspense, lazy } from "react";
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
@@ -23,15 +23,19 @@ function TerminalCenter() {
  * workspace via `naia:open-vivari-terminal`. The terminal now lives in
  * this app, so route that event here without touching the chat surface.
  */
+let terminalEventRouted = false;
+
 function routeOpenTerminalEventToApp(): void {
-	if (typeof window === "undefined") return;
+	if (typeof window === "undefined" || terminalEventRouted) return;
+	terminalEventRouted = true;
 	window.addEventListener("naia:open-vivari-terminal", () => {
 		if (!appRegistry.get("terminal")) return;
 		useAppStore.getState().setActiveApp("terminal");
 	});
 }
 
-if (isWebMode() && !isKioskDemo()) {
+export function registerTerminalApp(): void {
+	if (!usesWebAgentCore() || isKioskDemo() || appRegistry.get("terminal")) return;
 	appRegistry.register({
 		id: "terminal",
 		get name() {
@@ -48,3 +52,5 @@ if (isWebMode() && !isKioskDemo()) {
 	useAppStore.getState().bumpAppListVersion();
 	routeOpenTerminalEventToApp();
 }
+
+registerTerminalApp();

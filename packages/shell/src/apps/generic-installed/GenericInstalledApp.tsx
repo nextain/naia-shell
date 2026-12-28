@@ -24,7 +24,7 @@ import { PAID_APP_FRAME_FILENAME } from "../../lib/paid-app-artifact";
 import { installSlidesFilesBridge } from "../../lib/slides-files-bridge";
 import { isTrustedSlidesEntry } from "../../lib/slides-host";
 import { installSlidesHostBridge } from "../../lib/slides-host-bridge";
-import { getWebBasePath, isWebMode } from "../../lib/web-runtime/web-assets";
+import { getWebBasePath, isWebMode, usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import {
 	getWebAuthenticatedUserId,
 	WEB_REMOTE_KEY_STORAGE_KEY,
@@ -245,7 +245,7 @@ export function createGenericInstalledApp(
 				return;
 			}
 			const frame = iframeRef.current;
-			const disposeDisplay = isWebMode() ? bindHostedDisplay(frame, appId) : undefined;
+			const disposeDisplay = usesWebAgentCore() ? bindHostedDisplay(frame, appId) : undefined;
 			const disposeContextBridge = installInstalledAppContextBridge(frame, appId, htmlEntry);
 			const disposeAppBridge = installInstalledAppHostBridge(
 				frame,
@@ -430,7 +430,7 @@ export function createGenericInstalledApp(
 								: undefined
 						}
 						sandbox={sandboxAttr}
-						allowFullScreen={isWebMode()}
+						allowFullScreen={usesWebAgentCore()}
 					/>
 				);
 			}
@@ -535,7 +535,7 @@ export function createGenericInstalledApp(
 						title="App"
 						allow={permissions.includes("clipboard.write") ? "clipboard-write" : undefined}
 						sandbox={sandboxAttr}
-						allowFullScreen={trustedSlides || isWebMode()}
+						allowFullScreen={trustedSlides || usesWebAgentCore()}
 					/>
 				</>
 			);

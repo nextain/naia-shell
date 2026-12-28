@@ -1,7 +1,7 @@
 import { appRegistry } from "../../lib/app-registry";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import { setMusicHost } from "./music-host";
 import "./music.css";
 
@@ -18,7 +18,8 @@ export function MusicWorkspace() {
 	);
 }
 
-if (isWebMode() && !isKioskDemo()) {
+export function registerMusicApp(): void {
+	if (!usesWebAgentCore() || isKioskDemo() || appRegistry.get("music")) return;
 	appRegistry.register({
 		id: "music",
 		builtIn: true,
@@ -33,3 +34,5 @@ if (isWebMode() && !isKioskDemo()) {
 		deferMountUntilActive: true,
 	});
 }
+
+registerMusicApp();

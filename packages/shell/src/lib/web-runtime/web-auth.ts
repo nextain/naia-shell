@@ -34,7 +34,7 @@ import {
 } from "./opfs-account-session-bus";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { readWebAppInstallId, WEB_APP_INSTALL_PARAM } from "./web-app-install-link";
-import { getWebBasePath, isWebMode } from "./web-assets";
+import { getWebBasePath, isDesktopWebCore, isWebMode } from "./web-assets";
 import { getWebFs } from "./web-fs";
 import { hasWebResetPendingOnboarding } from "./web-reset";
 import { INITIAL_WEB_WORKSPACE_CONFIG } from "./web-workspace-commands";
@@ -167,6 +167,7 @@ export function isWebLoginGateDisabled(envOverride?: string): boolean {
  * 즉시 체험할 수 있도록 기본값은 끔(`false`)이며, `VITE_NAIA_WEB_LOGIN_REQUIRED=1` 일 때만 강제한다.
  */
 export function isWebLoginRequired(envOverride?: string): boolean {
+	if (isDesktopWebCore()) return false;
 	if (webLoginRequiredOverride !== null) return webLoginRequiredOverride;
 	if (!isWebMode()) return false;
 	const raw =

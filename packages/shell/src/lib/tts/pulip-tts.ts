@@ -36,10 +36,10 @@ const TAG = "pulip-tts";
 
 export const PULIP_SAMPLE_RATE = 24_000;
 export const PULIP_CACHE_NAME = "naia-pulip-tts-v2";
-export const PULIP_DEFAULT_INIT_TIMEOUT_MS = 15_000;
-export const PULIP_DEFAULT_SYNTH_TIMEOUT_MS = 15_000;
+export const PULIP_DEFAULT_INIT_TIMEOUT_MS = 30_000;
+export const PULIP_DEFAULT_SYNTH_TIMEOUT_MS = 30_000;
 export const PULIP_DEFAULT_INSPECT_TIMEOUT_MS = 25_000;
-export const PULIP_DEFAULT_AUDIO_RESUME_TIMEOUT_MS = 500;
+export const PULIP_DEFAULT_AUDIO_RESUME_TIMEOUT_MS = 2_500;
 export const PULIP_DEFAULT_MAX_INIT_FAILURES = 2;
 const BUILTIN_MODEL_KEY = "builtin";
 
@@ -604,7 +604,7 @@ export class PulipTtsEngine {
 		try {
 			const ctx = this.ensureAudioContext();
 			if (
-				(ctx.state === "suspended" || ctx.state === "interrupted") &&
+				(ctx.state === "suspended" || (ctx.state as string) === "interrupted") &&
 				typeof ctx.resume === "function"
 			) {
 				void ctx.resume().catch(() => {});
@@ -612,6 +612,18 @@ export class PulipTtsEngine {
 			return ctx;
 		} catch {
 			return null;
+		}
+	}
+
+	/** Re-unlock an already-created AudioContext if iOS/mobile suspended or interrupted it. Never spawns a worker. */
+	reunlockAudioContextIfSuspended(): void {
+		const ctx = this.audioCtx;
+		if (!ctx) return;
+		if (
+			(ctx.state === "suspended" || (ctx.state as string) === "interrupted") &&
+			typeof ctx.resume === "function"
+		) {
+			void ctx.resume().catch(() => {});
 		}
 	}
 
@@ -1631,10 +1643,29 @@ function attachSharedEngine(engine: PulipTtsEngine | null): void {
 	}
 }
 
+let sharedGestureUnlockInstalled = false;
+
+function ensurePulipGestureReunlockListener(): void {
+	if (
+		sharedGestureUnlockInstalled ||
+		typeof window === "undefined" ||
+		typeof window.addEventListener !== "function"
+	) {
+		return;
+	}
+	sharedGestureUnlockInstalled = true;
+	const onGesture = () => {
+		sharedEngine?.reunlockAudioContextIfSuspended();
+	};
+	window.addEventListener("pointerdown", onGesture, { passive: true });
+	window.addEventListener("touchend", onGesture, { passive: true });
+}
+
 function getSharedPulipEngine(): PulipTtsEngine {
 	if (!sharedEngine) {
 		attachSharedEngine(new PulipTtsEngine());
 	}
+	ensurePulipGestureReunlockListener();
 	return sharedEngine!;
 }
 
@@ -1685,9 +1716,7 @@ export function cancelPulipTts(): void {
 
 /** Unlock PulipTTS AudioContext inside a user gesture handler (no worker spawned). */
 export function unlockPulipAudioContext(): void {
-	if (sharedEngine) {
-		sharedEngine.unlockAudioContext();
-	}
+	getSharedPulipEngine().unlockAudioContext();
 }
 
 /** Dispose the singleton engine (releases worker & AudioContext). */
