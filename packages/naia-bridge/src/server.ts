@@ -2317,6 +2317,7 @@ export async function createBridgeServer(
 				});
 				await beforeSend202?.();
 				sendJson(res, 202, {
+					error: isAgentFs ? "agent_fs_approval_required" : "fs_approval_required",
 					approvalId: pending.approvalId,
 					challengeId: pending.challengeId,
 					approvalCode: pending.approvalCode,

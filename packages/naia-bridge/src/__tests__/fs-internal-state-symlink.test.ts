@@ -86,10 +86,12 @@ describe("Bridge internal-state symlink approval-bypass prevention", () => {
 		});
 		expect(rFile.status).toBe(202);
 		const bodyFile = (await rFile.json()) as {
+			error?: string;
 			approvalId?: string;
 			status?: string;
 			tool?: string;
 		};
+		expect(bodyFile.error).toBe("fs_approval_required");
 		expect(bodyFile.status).toBe("pending");
 		expect(bodyFile.tool).toBe("fs_remove_file");
 		expect(typeof bodyFile.approvalId).toBe("string");
@@ -104,10 +106,12 @@ describe("Bridge internal-state symlink approval-bypass prevention", () => {
 		});
 		expect(rDir.status).toBe(202);
 		const bodyDir = (await rDir.json()) as {
+			error?: string;
 			approvalId?: string;
 			status?: string;
 			tool?: string;
 		};
+		expect(bodyDir.error).toBe("fs_approval_required");
 		expect(bodyDir.status).toBe("pending");
 		expect(bodyDir.tool).toBe("fs_remove_dir");
 		expect(typeof bodyDir.approvalId).toBe("string");
@@ -143,7 +147,12 @@ describe("Bridge internal-state symlink approval-bypass prevention", () => {
 			body: JSON.stringify({ path: "naia-settings/logs/keep.txt" }),
 		});
 		expect(rRemove.status).toBe(202);
-		const bodyRemove = (await rRemove.json()) as { status?: string; tool?: string };
+		const bodyRemove = (await rRemove.json()) as {
+			error?: string;
+			status?: string;
+			tool?: string;
+		};
+		expect(bodyRemove.error).toBe("fs_approval_required");
 		expect(bodyRemove.status).toBe("pending");
 		expect(bodyRemove.tool).toBe("fs_remove_file");
 		expect(fs.existsSync(path.join(workspaceDir, "work/keep.txt"))).toBe(true);
@@ -157,7 +166,12 @@ describe("Bridge internal-state symlink approval-bypass prevention", () => {
 			}),
 		});
 		expect(rWrite.status).toBe(202);
-		const bodyWrite = (await rWrite.json()) as { status?: string; tool?: string };
+		const bodyWrite = (await rWrite.json()) as {
+			error?: string;
+			status?: string;
+			tool?: string;
+		};
+		expect(bodyWrite.error).toBe("fs_approval_required");
 		expect(bodyWrite.status).toBe("pending");
 		expect(bodyWrite.tool).toBe("fs_write");
 		expect(fs.existsSync(path.join(workspaceDir, "work/overwrite.txt"))).toBe(false);
@@ -220,7 +234,12 @@ describe("Bridge internal-state symlink approval-bypass prevention", () => {
 			body: JSON.stringify({ path: "naia-settings/.handoff-tx/tx-1/asset-0.bak" }),
 		});
 		expect(rAgentFile.status).toBe(202);
-		const bodyAgent = (await rAgentFile.json()) as { status?: string; tool?: string };
+		const bodyAgent = (await rAgentFile.json()) as {
+			error?: string;
+			status?: string;
+			tool?: string;
+		};
+		expect(bodyAgent.error).toBe("agent_fs_approval_required");
 		expect(bodyAgent.status).toBe("pending");
 		expect(bodyAgent.tool).toBe("agent_fs_remove_file");
 		expect(fs.existsSync(path.join(txDir, "asset-0.bak"))).toBe(true);

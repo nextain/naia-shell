@@ -87,6 +87,7 @@ import {
 	getBundledVrmThumbnailUrl,
 	getMediaFormatBadge,
 	getWebNvaThumbnailCandidates,
+	getWebNvaThumbnailUrl,
 	isRetiredWebBackground,
 	isWebMode,
 	resolveWebPublicAssetUrl,
@@ -8370,9 +8371,15 @@ export function SettingsTab() {
 										);
 									}
 									return nvaEntries.map((entry) => {
-										const bundledCandidates = getWebNvaThumbnailCandidates(
+										const primaryBundledThumb = getWebNvaThumbnailUrl(
 											entry.value,
 										);
+										const bundledCandidates = [
+											...(primaryBundledThumb ? [primaryBundledThumb] : []),
+											...getWebNvaThumbnailCandidates(entry.value).filter(
+												(u) => u !== primaryBundledThumb,
+											),
+										];
 										const leaf =
 											entry.value.split(/[/\\]/).filter(Boolean).pop() ??
 											entry.value;

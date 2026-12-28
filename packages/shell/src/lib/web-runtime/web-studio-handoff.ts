@@ -180,6 +180,14 @@ async function readBoundedResponseBytes(
 		if (Number.isFinite(declared) && declared > maxBytes) {
 			return null;
 		}
+		if (
+			Number.isFinite(declared) &&
+			declared >= 0 &&
+			typeof res.arrayBuffer === "function"
+		) {
+			const bytes = new Uint8Array(await res.arrayBuffer());
+			return bytes.byteLength <= maxBytes ? bytes : null;
+		}
 	}
 	if (res.body && typeof res.body.getReader === "function") {
 		const reader = res.body.getReader();
