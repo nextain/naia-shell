@@ -211,9 +211,9 @@ export async function readBoundedResponseBytes(
 			const buf = await new Response(bounded).arrayBuffer();
 			if (exceeded || buf.byteLength > maxBytes) return null;
 			return new Uint8Array(buf);
-		} catch {
+		} catch (err) {
 			if (exceeded) return null;
-			return null;
+			throw err;
 		}
 	}
 	if (res.body && typeof res.body.getReader === "function") {

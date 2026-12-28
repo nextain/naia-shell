@@ -910,4 +910,26 @@ describe("Studio handoff unified import transaction", () => {
 		const result = await readBoundedResponseBytes(res, 1024);
 		expect(result).toEqual(new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90]));
 	});
+
+	it("readBoundedResponseBytes rethrows genuine mid-stream read errors instead of returning null", async () => {
+		let pulled = 0;
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulled += 1;
+				if (pulled === 1) {
+					controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+				} else {
+					controller.error(new TypeError("network_stream_reset"));
+				}
+			},
+		});
+		const res = new Response(stream, {
+			status: 200,
+			headers: { "content-length": "4096" },
+		});
+
+		await expect(readBoundedResponseBytes(res, 1024 * 1024)).rejects.toThrow(
+			"network_stream_reset",
+		);
+	});
 });
