@@ -192,7 +192,7 @@ describe("single adk root: effective workspace + raw binary fs", () => {
 			expect(leftovers).toEqual([]);
 
 			const oversized = await rawRequest(srv.base, srv.token, "work/huge.bin", {
-				contentLength: String(221 * 1024 * 1024),
+				contentLength: String(261 * 1024 * 1024),
 			});
 			expect(oversized.status).toBe(413);
 		} finally {

@@ -2582,7 +2582,7 @@ async function findUploadedNvaFile(
 	if (trimmed.startsWith(`${WEB_ADK_PATH}/`)) {
 		const parts = splitWebAdkPath(trimmed);
 		if (!parts || parts.length < 2) return null;
-		const bytes = await readNvaBytes(parts.join("/"));
+		const bytes = await readNvaBytes(webAdkOpfsPath(parts.join("/")));
 		if (!bytes) return null;
 		return { file: toNvaFile(bytes, parts[parts.length - 1]), bundleDir: trimmed };
 	}

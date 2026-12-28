@@ -31,7 +31,7 @@ import {
 	safeSessionBase,
 } from "./web-workspace-commands";
 import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
-import { type AppConfig, loadConfig } from "../config";
+import { type AppConfig, loadConfig, saveConfig } from "../config";
 import { resolveEffectivePersonaForConfig } from "../character-theme";
 import { buildSystemPrompt } from "../persona";
 
@@ -79,6 +79,7 @@ export function injectLocalOpenAiSystemPrompt(
 	messages: unknown[] | undefined,
 	prompt: string | undefined,
 	systemPrompt: string | null,
+	options?: { replaceExistingSystem?: boolean },
 ): unknown[] | undefined {
 	if (!systemPrompt) return messages;
 	if (Array.isArray(messages) && messages.length > 0) {
@@ -88,6 +89,9 @@ export function injectLocalOpenAiSystemPrompt(
 			typeof first === "object" &&
 			(first as { role?: unknown }).role === "system"
 		) {
+			if (options?.replaceExistingSystem) {
+				return [{ role: "system", content: systemPrompt }, ...messages.slice(1)];
+			}
 			return messages;
 		}
 		return [{ role: "system", content: systemPrompt }, ...messages];
@@ -331,6 +335,181 @@ export function extractMasterBrainRouting(
 			? { bridgeRoutingUpdatedAt }
 			: {}),
 	};
+}
+
+export interface MasterPersonaFields {
+	personality: string;
+	tone: string;
+	rules: string;
+	greeting: string;
+	direct: string;
+}
+
+export interface MasterPersonaSettings {
+	agentName?: string;
+	userName?: string;
+	honorific?: string;
+	speechStyle?: string;
+	persona?: string;
+	personaDisabled?: boolean;
+	personaFields?: MasterPersonaFields;
+	userPersona?: string;
+	activeCardId?: string | null;
+	personaUpdatedAt: number;
+}
+
+export function extractMasterPersonaSettings(
+	settingsPayload: unknown,
+): MasterPersonaSettings | null {
+	if (
+		!settingsPayload ||
+		typeof settingsPayload !== "object" ||
+		Array.isArray(settingsPayload)
+	) {
+		return null;
+	}
+	const root = settingsPayload as Record<string, unknown>;
+	const raw =
+		root.personaSync &&
+		typeof root.personaSync === "object" &&
+		!Array.isArray(root.personaSync)
+			? (root.personaSync as Record<string, unknown>)
+			: root;
+
+	const personaUpdatedAt =
+		typeof raw.personaUpdatedAt === "number" &&
+		Number.isFinite(raw.personaUpdatedAt) &&
+		raw.personaUpdatedAt > 0
+			? raw.personaUpdatedAt
+			: undefined;
+	if (personaUpdatedAt === undefined) {
+		return null;
+	}
+
+	const out: MasterPersonaSettings = { personaUpdatedAt };
+	if (typeof raw.agentName === "string") {
+		out.agentName = raw.agentName.trim();
+	}
+	if (typeof raw.userName === "string") {
+		out.userName = raw.userName.trim();
+	}
+	if (typeof raw.honorific === "string") {
+		out.honorific = raw.honorific.trim();
+	}
+	if (typeof raw.speechStyle === "string" && raw.speechStyle.trim().length > 0) {
+		out.speechStyle = raw.speechStyle.trim();
+	}
+	if (typeof raw.persona === "string") {
+		out.persona = raw.persona;
+	}
+	if (typeof raw.personaDisabled === "boolean") {
+		out.personaDisabled = raw.personaDisabled;
+	}
+	if (
+		raw.personaFields &&
+		typeof raw.personaFields === "object" &&
+		!Array.isArray(raw.personaFields)
+	) {
+		const f = raw.personaFields as Record<string, unknown>;
+		out.personaFields = {
+			personality: typeof f.personality === "string" ? f.personality : "",
+			tone: typeof f.tone === "string" ? f.tone : "",
+			rules: typeof f.rules === "string" ? f.rules : "",
+			greeting: typeof f.greeting === "string" ? f.greeting : "",
+			direct: typeof f.direct === "string" ? f.direct : "",
+		};
+	}
+	if (typeof raw.userPersona === "string") {
+		out.userPersona = raw.userPersona;
+	}
+	if (raw.activeCardId === null) {
+		out.activeCardId = null;
+	} else if (
+		typeof raw.activeCardId === "string" &&
+		raw.activeCardId.trim().length > 0
+	) {
+		out.activeCardId = raw.activeCardId.trim();
+	}
+	return out;
+}
+
+export function applyMasterPersonaToConfig(
+	current: AppConfig,
+	synced: MasterPersonaSettings,
+	opts?: { force?: boolean },
+): { next: AppConfig; changed: boolean } {
+	const currentPrefs =
+		current.uiPreferences &&
+		typeof current.uiPreferences === "object" &&
+		!Array.isArray(current.uiPreferences)
+			? (current.uiPreferences as Record<string, unknown>)
+			: {};
+	const localUpdatedAt =
+		typeof currentPrefs.b2cPersonaUpdatedAt === "number" &&
+		Number.isFinite(currentPrefs.b2cPersonaUpdatedAt)
+			? currentPrefs.b2cPersonaUpdatedAt
+			: 0;
+	if (!opts?.force && synced.personaUpdatedAt <= localUpdatedAt) {
+		return { next: current, changed: false };
+	}
+
+	const nextPrefs: Record<string, unknown> = {
+		...currentPrefs,
+		b2cPersonaUpdatedAt: synced.personaUpdatedAt,
+	};
+	if (synced.personaFields !== undefined) {
+		nextPrefs.b2cPersonaFields = {
+			personality: synced.personaFields.personality,
+			tone: synced.personaFields.tone,
+			rules: synced.personaFields.rules,
+			greeting: synced.personaFields.greeting,
+			direct: synced.personaFields.direct,
+		};
+	}
+	if (synced.userPersona !== undefined) {
+		nextPrefs.b2cUserPersona = synced.userPersona;
+	}
+	if (synced.activeCardId === null) {
+		delete nextPrefs.b2cActiveCardId;
+	} else if (synced.activeCardId !== undefined) {
+		nextPrefs.b2cActiveCardId = synced.activeCardId;
+	}
+
+	const next: AppConfig = {
+		...current,
+		...("agentName" in synced
+			? { agentName: synced.agentName?.trim() || undefined }
+			: {}),
+		...("userName" in synced
+			? { userName: synced.userName?.trim() || undefined }
+			: {}),
+		...("honorific" in synced
+			? { honorific: synced.honorific?.trim() || undefined }
+			: {}),
+		...("speechStyle" in synced && synced.speechStyle
+			? { speechStyle: synced.speechStyle }
+			: {}),
+		...("persona" in synced
+			? { persona: synced.persona?.trim() || undefined }
+			: {}),
+		...("personaDisabled" in synced
+			? { personaDisabled: synced.personaDisabled }
+			: {}),
+		uiPreferences: nextPrefs,
+	};
+	return { next, changed: true };
+}
+
+export function applyMasterPersonaToLocalConfig(
+	synced: MasterPersonaSettings,
+	opts?: { force?: boolean },
+): { applied: boolean; config: AppConfig | null } {
+	const current = loadConfig();
+	if (!current) return { applied: false, config: null };
+	const { next, changed } = applyMasterPersonaToConfig(current, synced, opts);
+	if (!changed) return { applied: false, config: current };
+	saveConfig(next);
+	return { applied: true, config: next };
 }
 
 export interface LocalBridgeAdapterInfo {
@@ -2146,9 +2325,10 @@ export function createLocalBridgeAgent(
 			return;
 		}
 
-		// Multi-device Master Brain Routing sync (#4): before dispatching a turn,
-		// best-effort pull the Master Bridge's authoritative settings routing so
-		// remote devices never stay stuck on stale browser localStorage.
+		// Multi-device Master Brain Routing + Persona sync: before dispatching a turn,
+		// best-effort pull the Master Bridge's authoritative settings so remote
+		// devices never stay stuck on stale browser localStorage.
+		let masterPersonaUpdated = false;
 		if (!retryAdapter && !isValidLocalBridgeAdapterId(parsed.adapter)) {
 			try {
 				const syncRoot = normalizeBaseUrl(cfg.baseUrl);
@@ -2190,6 +2370,15 @@ export function createLocalBridgeAgent(
 						};
 						cfg = mergedCfg;
 						saveLocalBridgeConfig(mergedCfg);
+					}
+					const masterPersona = extractMasterPersonaSettings(
+						snapJson?.data?.settings,
+					);
+					if (masterPersona) {
+						const personaApplied = applyMasterPersonaToLocalConfig(masterPersona);
+						if (personaApplied.applied) {
+							masterPersonaUpdated = true;
+						}
 					}
 				}
 			} catch {
@@ -2291,6 +2480,7 @@ export function createLocalBridgeAgent(
 						messages,
 						prompt,
 						buildLocalBridgeSystemPrompt(undefined, explicitSystemPrompt),
+						{ replaceExistingSystem: masterPersonaUpdated },
 					)
 				: messages;
 

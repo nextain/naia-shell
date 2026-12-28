@@ -239,6 +239,7 @@ export {
 	type BridgeServerHandle,
 	type BridgeServerOptions,
 	createBridgeServer,
+	MAX_RAW_FS_WRITE_BYTES,
 } from "./server.js";
 export {
 	type LocalWebFetchOptions,

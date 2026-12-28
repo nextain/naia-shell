@@ -13,7 +13,7 @@ import { isValidVrmGlbHeader } from "../vrm-glb-header";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
-import { getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
+import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 import {
 	hasParentDirectorySegment,
 	isBenignWebSettingsListError,
@@ -216,21 +216,34 @@ export async function listWebBackgroundPaths(): Promise<string[]> {
 	if (isKioskDemo()) return [];
 	const allowed =
 		webSettingsImportExtensions(WEB_SETTINGS_BACKGROUND_DIR) ?? [];
-	let items: Array<{ name: string; kind: "file" | "directory" }>;
-	try {
-		items = (await getWebFs().listItems?.(backgroundRelDir())) ?? [];
-	} catch (error) {
-		if (isBenignWebSettingsListError(error)) return [];
-		throw error;
+	const collectNames = async (
+		fs: ReturnType<typeof getWebFs>,
+		ignoreAllErrors: boolean,
+	): Promise<string[]> => {
+		try {
+			const items = (await fs.listItems?.(backgroundRelDir())) ?? [];
+			return items
+				.filter((entry) => {
+					if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
+					return allowed.some((extension) =>
+						entry.name.toLowerCase().endsWith(extension),
+					);
+				})
+				.map((entry) => entry.name);
+		} catch (error) {
+			if (ignoreAllErrors || isBenignWebSettingsListError(error)) return [];
+			throw error;
+		}
+	};
+	const found = new Set<string>(await collectNames(getWebFs(), false));
+	if (isLocalBridgeWebFsActive()) {
+		for (const name of await collectNames(getOpfsWebFs(), true)) {
+			found.add(name);
+		}
 	}
-	const names = items
-		.filter((entry) => {
-			if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
-			return allowed.some((extension) => entry.name.toLowerCase().endsWith(extension));
-		})
-		.map((entry) => entry.name)
-		.sort((a, b) => a.localeCompare(b));
-	return names.map((name) => `${WEB_SETTINGS_BACKGROUND_DIR}/${name}`);
+	return Array.from(found)
+		.sort((a, b) => a.localeCompare(b))
+		.map((name) => `${WEB_SETTINGS_BACKGROUND_DIR}/${name}`);
 }
 
 function vrmRelDir(): string {
@@ -248,21 +261,34 @@ function nvaRelDir(): string {
 export async function listWebVrmPaths(): Promise<string[]> {
 	if (isKioskDemo()) return [];
 	const allowed = webSettingsImportExtensions(WEB_SETTINGS_VRM_DIR) ?? [];
-	let items: Array<{ name: string; kind: "file" | "directory" }>;
-	try {
-		items = (await getWebFs().listItems?.(vrmRelDir())) ?? [];
-	} catch (error) {
-		if (isBenignWebSettingsListError(error)) return [];
-		throw error;
+	const collectNames = async (
+		fs: ReturnType<typeof getWebFs>,
+		ignoreAllErrors: boolean,
+	): Promise<string[]> => {
+		try {
+			const items = (await fs.listItems?.(vrmRelDir())) ?? [];
+			return items
+				.filter((entry) => {
+					if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
+					return allowed.some((extension) =>
+						entry.name.toLowerCase().endsWith(extension),
+					);
+				})
+				.map((entry) => entry.name);
+		} catch (error) {
+			if (ignoreAllErrors || isBenignWebSettingsListError(error)) return [];
+			throw error;
+		}
+	};
+	const found = new Set<string>(await collectNames(getWebFs(), false));
+	if (isLocalBridgeWebFsActive()) {
+		for (const name of await collectNames(getOpfsWebFs(), true)) {
+			found.add(name);
+		}
 	}
-	const names = items
-		.filter((entry) => {
-			if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
-			return allowed.some((extension) => entry.name.toLowerCase().endsWith(extension));
-		})
-		.map((entry) => entry.name)
-		.sort((a, b) => a.localeCompare(b));
-	return names.map((name) => `${WEB_SETTINGS_VRM_DIR}/${name}`);
+	return Array.from(found)
+		.sort((a, b) => a.localeCompare(b))
+		.map((name) => `${WEB_SETTINGS_VRM_DIR}/${name}`);
 }
 
 /**
@@ -540,7 +566,7 @@ export async function importWebSettingsAsset(
 			fs: ReturnType<typeof getWebFs>;
 		} | null;
 	} = { current: null };
-	const importOptions: ImportWebWorkspaceFileOptions | undefined =
+	const baseImportOptions: ImportWebWorkspaceFileOptions | undefined =
 		options?.onBeforeWrite || options?.replace
 			? options
 			: {
@@ -554,6 +580,31 @@ export async function importWebSettingsAsset(
 						};
 					},
 				};
+	const canUseOpfsFallback = (): boolean => {
+		if (!isLocalBridgeWebFsActive() || options?.fs) return false;
+		return getOpfsWebFs() !== getWebFs();
+	};
+	let preferOpfs = false;
+	if (isLocalBridgeWebFsActive() && !options?.fs) {
+		try {
+			const { RELAY_MAX_RAW_BYTES, isLocalBridgeRelayTransport } = await import(
+				"./local-bridge-fs"
+			);
+			if (
+				isLocalBridgeRelayTransport() &&
+				file.size > RELAY_MAX_RAW_BYTES &&
+				typeof navigator !== "undefined" &&
+				typeof navigator.storage?.getDirectory === "function"
+			) {
+				preferOpfs = true;
+			}
+		} catch {
+			// Ignore dynamic import errors and proceed with default WebFs.
+		}
+	}
+	const importOptions: ImportWebWorkspaceFileOptions | undefined = preferOpfs
+		? { ...baseImportOptions, fs: getOpfsWebFs() }
+		: baseImportOptions;
 	try {
 		// 탐색기 함수가 부모 폴더까지 만든다. 설정 첫 올리기가 빈 저장소에서도 된다.
 		return await importWebWorkspaceFile(
@@ -562,6 +613,42 @@ export async function importWebSettingsAsset(
 			importOptions,
 		);
 	} catch (error) {
+		const errMsg = error instanceof Error ? error.message : String(error);
+		const isRelaySizeLimit =
+			errMsg.includes("local_bridge_relay_file_too_large") ||
+			errMsg.includes("local_bridge_fs_http_413");
+		if (!preferOpfs && isRelaySizeLimit && canUseOpfsFallback()) {
+			orphanRef.current = null;
+			try {
+				Logger.info(
+					"WebSettingsAssets",
+					"Bridge relay size limit hit; falling back to local OPFS",
+					{ kind, name, size: file.size, reason: errMsg },
+				);
+				return await importWebWorkspaceFile(
+					{ path: directory },
+					file,
+					{ ...baseImportOptions, fs: getOpfsWebFs() },
+				);
+			} catch (opfsError) {
+				if (
+					opfsError instanceof DOMException &&
+					opfsError.name === "QuotaExceededError"
+				) {
+					throw new WebSettingsAssetImportError("quota");
+				}
+				Logger.warn("WebSettingsAssets", "OPFS fallback settings asset import failed", {
+					kind,
+					name,
+					error:
+						opfsError instanceof Error ? opfsError.message : String(opfsError),
+				});
+				throw new WebSettingsAssetImportError(
+					"write_failed",
+					opfsError instanceof Error ? opfsError.message : String(opfsError),
+				);
+			}
+		}
 		const orphan = orphanRef.current;
 		if (orphan && !orphan.existedBefore) {
 			const { relPath, nextBytes, fs } = orphan;
@@ -575,7 +662,7 @@ export async function importWebSettingsAsset(
 						(byte: number, index: number) => byte === nextBytes[index],
 					));
 			if (isEmptyOrSamePayload) {
-				await fs.removeFile?.(relPath).catch(() => {});
+				await fs.removeFile?.(relPath, { userInitiated: true }).catch(() => {});
 			}
 		}
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
@@ -584,12 +671,9 @@ export async function importWebSettingsAsset(
 		Logger.warn("WebSettingsAssets", "web settings asset import failed", {
 			kind,
 			name,
-			error: error instanceof Error ? error.message : String(error),
+			error: errMsg,
 		});
-		throw new WebSettingsAssetImportError(
-			"write_failed",
-			error instanceof Error ? error.message : String(error),
-		);
+		throw new WebSettingsAssetImportError("write_failed", errMsg);
 	}
 }
 
@@ -657,12 +741,29 @@ export async function removeWebSettingsAsset(path: string): Promise<void> {
 			: directory === WEB_SETTINGS_VRM_DIR
 				? vrmRelDir()
 				: nvaRelDir();
+	const targetRel = `${relDir}/${name}`;
+	let removedAny = false;
 	try {
-		await getWebFs().removeFile?.(`${relDir}/${name}`);
+		await getWebFs().removeFile?.(targetRel, { userInitiated: true });
+		removedAny = true;
 	} catch (error) {
-		if (isNotFoundError(error)) return;
-		throw error;
+		if (!isNotFoundError(error) && !isBenignWebSettingsListError(error)) {
+			if (!isLocalBridgeWebFsActive()) throw error;
+			// On Bridge FS, the asset may only exist in local OPFS (e.g. >16MB relay upload).
+		}
 	}
+	if (isLocalBridgeWebFsActive()) {
+		try {
+			await getOpfsWebFs().removeFile?.(targetRel, { userInitiated: true });
+			removedAny = true;
+		} catch (error) {
+			if (!isNotFoundError(error) && !isBenignWebSettingsListError(error)) {
+				// Ignore local OPFS unavailability when bridge already handled it.
+				if (!removedAny) throw error;
+			}
+		}
+	}
+	if (!removedAny) return;
 	globalThis.window?.dispatchEvent(
 		new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT),
 	);

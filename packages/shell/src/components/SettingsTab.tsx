@@ -22,6 +22,10 @@ import {
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
 import {
+	pullAndApplyMasterPersonaSettings,
+	pushMasterPersonaSettings,
+} from "../lib/web-runtime/master-bridge-sync";
+import {
 	activateLocalBridgeEngine,
 	deactivateLocalBridgeEngine,
 } from "../lib/web-runtime/local-bridge-lifecycle";
@@ -1624,6 +1628,35 @@ export function SettingsTab() {
 	const [speechStyle, setSpeechStyle] = useState(
 		existing?.speechStyle ?? "casual",
 	);
+	// Pull authoritative Master Bridge persona on Settings mount / Persona tab open
+	// when paired, refreshing React form state if Master has a newer update.
+	useEffect(() => {
+		if (!getLocalBridgeToken()) return;
+		let cancelled = false;
+		void pullAndApplyMasterPersonaSettings()
+			.then(({ applied, config }) => {
+				if (cancelled || !applied || !config) return;
+				const syncedFields = readPersonaFields(config);
+				setAgentName(config.agentName ?? "");
+				setUserName(config.userName ?? "");
+				setHonorific(config.honorific ?? "");
+				if (config.speechStyle) setSpeechStyle(config.speechStyle);
+				setPersonaDisabled(config.personaDisabled === true);
+				if (syncedFields) {
+					setPersonaPersonality(syncedFields.personality);
+					setPersonaTone(syncedFields.tone);
+					setPersonaRules(syncedFields.rules);
+					setPersonaGreeting(syncedFields.greeting);
+					setPersona(syncedFields.direct);
+				} else {
+					setPersona(readUserPersona(config) ?? config.persona ?? "");
+				}
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [activeSettingsTab, bridgePaired]);
 	// SP-K: 설정에는 현재 역할 상태와 카드 앱 바로가기를 둔다. 카드 편집
 	// 기능은 기존 저장 카드 보기와 카드 앱으로 유지한다(기능 손실 없음).
 	// 저장 역할과 호스트 역할 중 하나만 세되, 화면에는 둘 중 켜진 쪽을 보여 준다.
@@ -5999,10 +6032,17 @@ export function SettingsTab() {
 		if (disabled) {
 			const backed = backupPersonaForDisable({ ...draft, personaDisabled: false });
 			// 사용자 글은 보존 키에도 남긴다(config.json persona 는 비운다).
-			const updated = syncEffectivePersona(
+			const syncedDisabled = syncEffectivePersona(
 				{ ...cfg, ...backed },
 				{ userPersona: draft.persona ?? "" },
 			);
+			const updated = {
+				...syncedDisabled,
+				uiPreferences: {
+					...(syncedDisabled.uiPreferences ?? {}),
+					b2cPersonaUpdatedAt: Date.now(),
+				},
+			};
 			saveConfig(updated);
 			writeNaiaConfig({
 				...updated,
@@ -6011,6 +6051,9 @@ export function SettingsTab() {
 					updated.uiPreferences,
 				),
 			} as unknown as Record<string, unknown>).catch(failAsync);
+			if (getLocalBridgeToken()) {
+				void pushMasterPersonaSettings(updated);
+			}
 			// 화면 값도 비운다. 저장 버튼이 낡은 값으로 되살리지 않게 한다.
 			setUserName("");
 			setHonorific("");
@@ -6039,10 +6082,17 @@ export function SettingsTab() {
 		}
 		// config.json persona 는 "지금 쓰는 값"(카드가 켜져 있으면 카드 역할),
 		// 입력 칸 값(항목별 값 + 조립 글)은 보존 키에 둔다.
-		const updated = withPersonaFields(
+		const withFields = withPersonaFields(
 			{ ...cfg, ...restored },
 			{ ...fieldValues, agentName: restored.agentName ?? "" },
 		);
+		const updated = {
+			...withFields,
+			uiPreferences: {
+				...(withFields.uiPreferences ?? {}),
+				b2cPersonaUpdatedAt: Date.now(),
+			},
+		};
 		saveConfig(updated);
 		writeNaiaConfig({
 			...updated,
@@ -6052,6 +6102,9 @@ export function SettingsTab() {
 				["b2cPersonaBackup"],
 			),
 		} as unknown as Record<string, unknown>).catch(failAsync);
+		if (getLocalBridgeToken()) {
+			void pushMasterPersonaSettings(updated);
+		}
 		// 백업에서 돌아온 값이면 화면에도 반영한다.
 		setAgentName(restored.agentName ?? "");
 		setUserName(restored.userName ?? "");
@@ -6230,6 +6283,10 @@ export function SettingsTab() {
 				b2cUserPersona: kept,
 			};
 		}
+		newConfig.uiPreferences = {
+			...(newConfig.uiPreferences ?? {}),
+			b2cPersonaUpdatedAt: Date.now(),
+		};
 		if (ttsVoice !== (existing?.ttsVoice ?? "")) {
 			const voiceMark = markUserSelectedVoiceDelta(
 				newConfig.uiPreferences,
@@ -6325,6 +6382,9 @@ export function SettingsTab() {
 				newConfig as unknown as Record<string, unknown>,
 				applyAdkPath,
 			);
+			if (getLocalBridgeToken()) {
+				void pushMasterPersonaSettings(newConfig);
+			}
 		} catch (saveError) {
 			setError(
 				`${t("settings.saveFailed")}: ${saveError instanceof Error ? saveError.message : String(saveError)}`,

@@ -8,7 +8,7 @@ import {
 } from "./web-settings-catalog";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-nva-archive";
 import { resolveWorkspaceMimeType } from "./web-mime";
-import { getWebFs, isLocalBridgeWebFsActive, type WebFs } from "./web-fs";
+import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive, type WebFs } from "./web-fs";
 
 export const WEB_WORKSPACE_IMPORT_ROOT = `${WEB_ADK_PATH}/work`;
 const IMPORT_LOCK = "naia-web-workspace-file-import";
@@ -104,6 +104,27 @@ export async function getWebWorkspaceFile(
 		try {
 			return await readBridgeWorkspaceFile(path);
 		} catch (error) {
+			// Fallback to local browser OPFS for large settings assets (e.g. >16MB
+			// .nva/.vrm/background uploaded over WSS relay).
+			if (path.startsWith(`${WEB_ADK_PATH}/`)) {
+				const opfsParts = splitWebAdkPath(path);
+				if (opfsParts && (!isKioskDemo() || isKioskReadableParts(opfsParts))) {
+					try {
+						const opfsRel = webAdkOpfsPath(opfsParts.join("/"));
+						const opfsBytes = await getOpfsWebFs().readBytes?.(opfsRel);
+						if (opfsBytes) {
+							const leaf = opfsParts[opfsParts.length - 1];
+							const buffer = new ArrayBuffer(opfsBytes.byteLength);
+							new Uint8Array(buffer).set(opfsBytes);
+							return new File([buffer], leaf, {
+								type: resolveWorkspaceMimeType(leaf),
+							});
+						}
+					} catch {
+						// Local OPFS missing/unavailable; fall through to bundled fallback or original error.
+					}
+				}
+			}
 			if (options?.allowBundledFallback === false || isKioskDemo()) throw error;
 			const url = webBundledSettingsFileUrl(path);
 			if (!url || !(error instanceof DOMException) || error.name !== "NotFoundError") {
@@ -226,7 +247,7 @@ export async function importWebWorkspaceFile(
 		const relDir = options?.adkOpfsDir
 			? `${options.adkOpfsDir}/${subPath}`
 			: webAdkOpfsPath(subPath);
-		await fs.ensureDir(relDir);
+		await fs.ensureDir(relDir, { userInitiated: true });
 		options?.assertBeforeCommit?.();
 		let destination: string;
 		if (options?.chooseDestination) {
@@ -302,12 +323,13 @@ export async function importWebWorkspaceFile(
 		try {
 			await fs.writeBytes(destRel, bytes, {
 				assertBeforeCommit: options?.assertBeforeCommit,
+				userInitiated: true,
 			});
 		} catch (error) {
 			if (!existed && !options?.onBeforeWrite) {
 				const currentBytes = (await fs.readBytes?.(destRel).catch(() => null)) ?? null;
 				if (currentBytes === null || equalBytes(currentBytes, bytes)) {
-					await fs.removeFile?.(destRel).catch(() => {});
+					await fs.removeFile?.(destRel, { userInitiated: true }).catch(() => {});
 				}
 			}
 			throw error;

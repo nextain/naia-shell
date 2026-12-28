@@ -8,23 +8,39 @@
  * conflict handling (`409`), and revoked-device detection (`403`).
  */
 
+import { writeNaiaConfigPreservingUiPreferences } from "../adk-store";
+import { type AppConfig, loadConfig, saveConfig } from "../config";
 import type { MobileBridgeTransportPolicy } from "../mobile/capacitor-runtime";
 import {
 	isSecretKey,
 	RETIRED_VOICE_SECRET_KEYS,
 } from "../secure-store";
 import {
+	applyMasterPersonaToConfig,
+	applyMasterPersonaToLocalConfig,
 	extractMasterBrainRouting,
+	extractMasterPersonaSettings,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	type LocalBridgeConfig,
 	type MasterBrainRouting,
+	type MasterPersonaFields,
+	type MasterPersonaSettings,
 	MobileLoopbackBlockedError,
 	resolveBridgeFetch,
 	saveLocalBridgeConfig,
 } from "./local-bridge-client";
+import { isWebMode } from "./web-assets";
 
-export { extractMasterBrainRouting, type MasterBrainRouting };
+export {
+	applyMasterPersonaToConfig,
+	applyMasterPersonaToLocalConfig,
+	extractMasterBrainRouting,
+	extractMasterPersonaSettings,
+	type MasterBrainRouting,
+	type MasterPersonaFields,
+	type MasterPersonaSettings,
+};
 
 export const SUPPORTED_STATE_PROTOCOL_VERSION = 1 as const;
 export const SUPPORTED_STATE_SCHEMA_VERSION = 1 as const;
@@ -1185,14 +1201,14 @@ function buildBrainRoutingPayload(cfg: LocalBridgeConfig): MasterBrainRouting {
 	};
 }
 
-let brainRoutingPushQueue: Promise<unknown> = Promise.resolve();
+let settingsPushQueue: Promise<unknown> = Promise.resolve();
 
 /**
  * Pushes the active non-secret brain routing tuple (`bridgeAdapter`,
  * `bridgeModel`, `bridgeReasoningEffort`, `bridgeLocalOpenAiModel`) to the
  * Master Bridge `settings` domain so all paired devices converge immediately.
- * Serialized via a module-level queue so rapid UI changes (e.g. adapter ->
- * model -> reasoningEffort) never race on `baseRev` with 409 conflicts.
+ * Serialized via a module-level queue shared with `pushMasterPersonaSettings`
+ * so rapid UI changes never race on `baseRev` with 409 conflicts.
  */
 export function pushMasterBrainRouting(
 	cfg: LocalBridgeConfig,
@@ -1204,8 +1220,8 @@ export function pushMasterBrainRouting(
 	},
 ): Promise<boolean> {
 	const run = (): Promise<boolean> => pushMasterBrainRoutingOnce(cfg, opts);
-	const next = brainRoutingPushQueue.then(run, run);
-	brainRoutingPushQueue = next.catch(() => false);
+	const next = settingsPushQueue.then(run, run);
+	settingsPushQueue = next.catch(() => false);
 	return next;
 }
 
@@ -1327,5 +1343,197 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 		return nextCfg;
 	} catch {
 		return null;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Device Master Persona Sync
+// ---------------------------------------------------------------------------
+
+function buildPersonaSyncPayload(cfg: AppConfig): MasterPersonaSettings {
+	const prefs = isPlainObject(cfg.uiPreferences) ? cfg.uiPreferences : {};
+	const rawFields = isPlainObject(prefs.b2cPersonaFields)
+		? prefs.b2cPersonaFields
+		: null;
+	const personaFields: MasterPersonaFields | undefined = rawFields
+		? {
+				personality:
+					typeof rawFields.personality === "string"
+						? rawFields.personality
+						: "",
+				tone: typeof rawFields.tone === "string" ? rawFields.tone : "",
+				rules: typeof rawFields.rules === "string" ? rawFields.rules : "",
+				greeting:
+					typeof rawFields.greeting === "string" ? rawFields.greeting : "",
+				direct: typeof rawFields.direct === "string" ? rawFields.direct : "",
+			}
+		: undefined;
+	const updatedAt =
+		typeof prefs.b2cPersonaUpdatedAt === "number" &&
+		Number.isFinite(prefs.b2cPersonaUpdatedAt) &&
+		prefs.b2cPersonaUpdatedAt > 0
+			? prefs.b2cPersonaUpdatedAt
+			: Date.now();
+	const activeCardId =
+		typeof prefs.b2cActiveCardId === "string" &&
+		prefs.b2cActiveCardId.trim().length > 0
+			? prefs.b2cActiveCardId.trim()
+			: null;
+
+	return {
+		agentName: cfg.agentName?.trim() ?? "",
+		userName: cfg.userName?.trim() ?? "",
+		honorific: cfg.honorific?.trim() ?? "",
+		...(cfg.speechStyle?.trim()
+			? { speechStyle: cfg.speechStyle.trim() }
+			: {}),
+		persona: cfg.persona ?? "",
+		personaDisabled: cfg.personaDisabled === true,
+		...(personaFields ? { personaFields } : {}),
+		...(typeof prefs.b2cUserPersona === "string"
+			? { userPersona: prefs.b2cUserPersona }
+			: {}),
+		activeCardId,
+		personaUpdatedAt: updatedAt,
+	};
+}
+
+/**
+ * Pushes non-secret persona settings under `personaSync` in the Master Bridge
+ * `settings` domain, serialized on the same queue as `pushMasterBrainRouting`
+ * while preserving existing brain routing keys.
+ */
+export function pushMasterPersonaSettings(
+	cfg: AppConfig,
+	opts?: {
+		bridgeConfig?: LocalBridgeConfig;
+		fetchImpl?: typeof fetch;
+		token?: string | null;
+		deviceId?: string;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): Promise<boolean> {
+	const run = (): Promise<boolean> => pushMasterPersonaSettingsOnce(cfg, opts);
+	const next = settingsPushQueue.then(run, run);
+	settingsPushQueue = next.catch(() => false);
+	return next;
+}
+
+async function pushMasterPersonaSettingsOnce(
+	cfg: AppConfig,
+	opts?: {
+		bridgeConfig?: LocalBridgeConfig;
+		fetchImpl?: typeof fetch;
+		token?: string | null;
+		deviceId?: string;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): Promise<boolean> {
+	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	if (!token) return false;
+	const bridgeCfg = opts?.bridgeConfig ?? loadLocalBridgeConfig();
+	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
+	const transport = createLocalBridgeMasterSyncTransport({
+		config: bridgeCfg,
+		token,
+		fetchImpl: opts?.fetchImpl,
+		timeoutMs: 5000,
+		webSocketFactory: opts?.webSocketFactory,
+	});
+	const client = new MasterBridgeSyncClient({
+		transport,
+		bridgeId,
+		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+	});
+
+	const personaSync = stripSecretsForMasterSync(buildPersonaSyncPayload(cfg));
+	const applyMergedSettings = (existing: unknown): Record<string, unknown> => {
+		const base = isPlainObject(existing) ? { ...existing } : {};
+		return {
+			...base,
+			personaSync,
+		};
+	};
+
+	try {
+		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (snap.status !== "synced") return false;
+		const payload = applyMergedSettings(snap.domains.settings);
+		const first = await client.pushDomainPatch("settings", payload, {
+			baseRev: snap.stateRev,
+			masterEpoch: snap.masterEpoch,
+		});
+		if (first.ok) return true;
+		if (
+			first.errorCode === "state_conflict" ||
+			first.errorCode === "stale_master_epoch"
+		) {
+			const retrySnap = await client.pullSnapshot(["settings"], {
+				forceFull: true,
+			});
+			if (retrySnap.status !== "synced") return false;
+			const retryPayload = applyMergedSettings(retrySnap.domains.settings);
+			const retry = await client.pushDomainPatch("settings", retryPayload, {
+				baseRev: retrySnap.stateRev,
+				masterEpoch: retrySnap.masterEpoch,
+			});
+			return retry.ok;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Pulls the latest Master Bridge `settings` persona and merges it into local
+ * `AppConfig` when Master is newer (or `force: true`). Persists via
+ * `saveConfig(next)` and best-effort `writeNaiaConfigPreservingUiPreferences`
+ * in web mode when hydrated.
+ */
+export async function pullAndApplyMasterPersonaSettings(opts?: {
+	config?: LocalBridgeConfig;
+	fetchImpl?: typeof fetch;
+	token?: string | null;
+	deviceId?: string;
+	webSocketFactory?: (url: string) => WebSocket;
+	force?: boolean;
+}): Promise<{ applied: boolean; config: AppConfig | null }> {
+	const bridgeCfg = opts?.config ?? loadLocalBridgeConfig();
+	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	if (!token) return { applied: false, config: null };
+	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
+	const transport = createLocalBridgeMasterSyncTransport({
+		config: bridgeCfg,
+		token,
+		fetchImpl: opts?.fetchImpl,
+		timeoutMs: 4000,
+		webSocketFactory: opts?.webSocketFactory,
+	});
+	const client = new MasterBridgeSyncClient({
+		transport,
+		bridgeId,
+		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+	});
+	try {
+		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (snap.status !== "synced") return { applied: false, config: null };
+		const synced = extractMasterPersonaSettings(snap.domains.settings);
+		if (!synced) return { applied: false, config: null };
+		const current = loadConfig();
+		if (!current) return { applied: false, config: null };
+		const { next, changed } = applyMasterPersonaToConfig(current, synced, {
+			force: opts?.force,
+		});
+		if (!changed) return { applied: false, config: current };
+		saveConfig(next);
+		if (isWebMode()) {
+			void writeNaiaConfigPreservingUiPreferences(
+				() => next as unknown as Record<string, unknown>,
+			).catch(() => {});
+		}
+		return { applied: true, config: next };
+	} catch {
+		return { applied: false, config: null };
 	}
 }

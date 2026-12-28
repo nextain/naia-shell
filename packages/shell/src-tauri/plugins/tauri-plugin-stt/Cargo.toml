@@ -99,7 +99,8 @@ features = ["blocking"]
 version = "0.3"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies.whisper-rs]
-git = "https://codeberg.org/tazz4843/whisper-rs.git"
+git = "https://github.com/tazz4843/whisper-rs.git"
+rev = "129b9826dc8c385f6a28198bdc4f8a275385fe85"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies.zip]

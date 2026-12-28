@@ -166,7 +166,7 @@ const BUILTIN_NON_CLI_ADAPTERS = new Set<string>(["local-openai", "ssh"]);
 
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
 const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
-const MAX_RAW_FS_WRITE_BYTES = 220 * 1024 * 1024; // 220MB cap for raw octet-stream writes
+export const MAX_RAW_FS_WRITE_BYTES = 260 * 1024 * 1024; // 260MB cap for raw octet-stream writes (aligns with 256MB NVA max)
 const MAX_RAW_FS_ETAG_BYTES = 8 * 1024 * 1024; // 8MiB cap for computing ETag on raw reads
 const RAW_FS_DRAIN_BYTES = 32 * 1024 * 1024; // <=32MiB drained before 202; larger uses Connection: close
 const noFollowFlag =

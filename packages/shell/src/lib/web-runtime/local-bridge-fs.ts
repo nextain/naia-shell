@@ -109,7 +109,7 @@ function normBridgeDirPath(path: string): string {
 	return norm;
 }
 
-const RELAY_MAX_RAW_BYTES = 16 * 1024 * 1024;
+export const RELAY_MAX_RAW_BYTES = 16 * 1024 * 1024;
 const RAW_THRESHOLD_BYTES = 1 * 1024 * 1024;
 
 function resolveTransportMode(): "http" | "relay" {
@@ -118,6 +118,10 @@ function resolveTransportMode(): "http" | "relay" {
 	} catch {
 		return "http";
 	}
+}
+
+export function isLocalBridgeRelayTransport(): boolean {
+	return resolveTransportMode() === "relay";
 }
 
 /** Copy-on-alias: fetch/relay bodies must not reference a pooled ArrayBuffer. */

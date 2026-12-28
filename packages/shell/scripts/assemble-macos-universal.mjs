@@ -70,7 +70,7 @@ export function classifyFile(path, exec = execFileSync) {
 const scopedArch = (path) => {
 	const normalized = path.toLowerCase();
 	const nodeModulePayload =
-		/^contents\/resources\/(agent|bgm-sidecar)\/node_modules\//;
+		/^contents\/resources\/(agent|bgm-sidecar|naia-bridge)\/node_modules\//;
 	if (!nodeModulePayload.test(normalized)) return null;
 	const architecturePackage =
 		/\/node_modules\/(?:@[^/]+\/)?(?:[^/]+[_.-])?(darwin|macos)[_.-](x64|x86_64|arm64|aarch64)(?:\/|$)/;

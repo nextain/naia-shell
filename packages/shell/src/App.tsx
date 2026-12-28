@@ -740,6 +740,24 @@ export function App() {
 			}),
 		[],
 	);
+	// Best-effort Master Bridge brain routing + persona convergence on boot
+	// and whenever bridge pairing/filesystem activates (after hydration).
+	useEffect(() => {
+		if (!configHydrated) return;
+		let cancelled = false;
+		void import("./lib/web-runtime/master-bridge-sync")
+			.then(async (sync) => {
+				if (cancelled) return;
+				await Promise.allSettled([
+					sync.pullAndApplyMasterBrainRouting(),
+					sync.pullAndApplyMasterPersonaSettings(),
+				]);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [configHydrated, fsGeneration]);
 	const startupUpdateCheckRef = useRef<ReturnType<
 		typeof checkForUpdate
 	> | null>(null);
