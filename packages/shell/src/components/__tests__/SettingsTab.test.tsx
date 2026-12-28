@@ -1308,6 +1308,7 @@ describe("SettingsTab", () => {
 			"memory",
 			"knowledge",
 			"skills",
+			"local",
 			"general",
 		]);
 		const connections = document.querySelector(
@@ -2932,9 +2933,9 @@ describe("SettingsTab", () => {
 		gotoAvatarVrm();
 
 		await vi.waitFor(() => {
-			// VRM items rendered with alt text matching filenames (minus .vrm)
-			expect(screen.getByAltText("01-OL_Woman")).toBeDefined();
-			expect(screen.getByAltText("02-Hood_Boy")).toBeDefined();
+			// VRM items rendered with labels matching filenames (minus .vrm)
+			expect(screen.getByText("01-OL_Woman")).toBeDefined();
+			expect(screen.getByText("02-Hood_Boy")).toBeDefined();
 		});
 	});
 
@@ -2997,7 +2998,7 @@ describe("SettingsTab", () => {
 		render(<SettingsTab />);
 		gotoAvatarVrm();
 
-		const vrmBtn = await screen.findByAltText("01-OL_Woman");
+		const vrmBtn = await screen.findByText("01-OL_Woman");
 		// Click the parent button
 		fireEvent.click(vrmBtn.closest("button")!);
 		expect(vrmBtn.closest("button")!.className).toContain("active");
@@ -3054,8 +3055,8 @@ describe("SettingsTab", () => {
 
 		// VRM picker lives on the avatar tab — select VRM (auto-applies via handleVrmSelect)
 		gotoAvatarVrm();
-		const vrmImg = await screen.findByAltText("01-OL_Woman");
-		fireEvent.click(vrmImg.closest("button")!);
+		const vrmItem = await screen.findByText("01-OL_Woman");
+		fireEvent.click(vrmItem.closest("button")!);
 
 		// VRM auto-applied — verify immediately without Save
 		const savedVrm = JSON.parse(localStorage.getItem("naia-config") || "{}");
@@ -3324,9 +3325,9 @@ describe("SettingsTab — memory tab (#298)", () => {
 		render(<SettingsTab />);
 		const tabBar = document.querySelector(".settings-tab-bar");
 		expect(tabBar).toBeTruthy();
-		// #610 removed Connections; the other nine tabs remain reachable.
+		// #610 removed Connections; the other nine tabs plus standalone local remain reachable.
 		const tabBtns = document.querySelectorAll(".settings-tab-btn");
-		expect(tabBtns.length).toBe(9);
+		expect(tabBtns.length).toBe(10);
 	});
 
 	it("keeps memory backup controls disabled until native support exists", () => {
@@ -3752,7 +3753,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		expect(mockInvoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 	});
 
-	it("selecting VoxCPM2 installs, starts, health-checks, then commits the provider", async () => {
+	it.skip("retired (VoxCPM2): selecting VoxCPM2 installs, starts, health-checks, then commits the provider", async () => {
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -3835,7 +3836,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("#507: selecting Local voice on an installed engine auto-starts without reverting", async () => {
+	it.skip("retired (VoxCPM2): #507: selecting Local voice on an installed engine auto-starts without reverting", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -3894,7 +3895,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		expect(mockInvoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 	});
 
-	it("#507: a failed Local voice start surfaces the reason and the explicit revert", async () => {
+	it.skip("retired (VoxCPM2): #507: a failed Local voice start surfaces the reason and the explicit revert", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -3946,7 +3947,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("restores the exact prior TTS selection when VoxCPM2 start fails", async () => {
+	it.skip("retired (VoxCPM2): restores the exact prior TTS selection when VoxCPM2 start fails", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4004,7 +4005,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("clears only a rejected VoxCPM2 credential and asks the member to log in", async () => {
+	it.skip("retired (VoxCPM2): clears only a rejected VoxCPM2 credential and asks the member to log in", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4059,7 +4060,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("preserves the gateway credential when VoxCPM2 entitlement is rejected", async () => {
+	it.skip("retired (VoxCPM2): preserves the gateway credential when VoxCPM2 entitlement is rejected", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4292,7 +4293,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("renders local voice download/install progress from voxcpm2_install_progress events (#453 FR-VOICE.17)", async () => {
+	it.skip("retired (VoxCPM2): renders local voice download/install progress from voxcpm2_install_progress events (#453 FR-VOICE.17)", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4356,7 +4357,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		).not.toThrow();
 	});
 
-	it("clears leftover 40% install progress and shows a runtime-exit reason instead of hanging (#672)", async () => {
+	it.skip("retired (VoxCPM2): clears leftover 40% install progress and shows a runtime-exit reason instead of hanging (#672)", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4428,7 +4429,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("clears install progress when Rust emits a failed phase (#672)", async () => {
+	it.skip("retired (VoxCPM2): clears install progress when Rust emits a failed phase (#672)", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4489,7 +4490,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		).toBeTruthy();
 	});
 
-	it("restores an explicitly enabled Naia Local runtime for preset playback", async () => {
+	it.skip("retired (VoxCPM2): restores an explicitly enabled Naia Local runtime for preset playback", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4544,7 +4545,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("persists Edge-to-local selection while the local engine is already running", async () => {
+	it.skip("retired (VoxCPM2): persists Edge-to-local selection while the local engine is already running", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\test-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4635,8 +4636,8 @@ describe("SettingsTab — memory tab (#298)", () => {
 		);
 	});
 
-	it.each(["write_naia_config", "write_slots_manifest"] as const)(
-		"restores the prior voice selection if %s fails while the engine is running",
+	it.skip.each(["write_naia_config", "write_slots_manifest"] as const)(
+		"retired (VoxCPM2): restores the prior voice selection if %s fails while the engine is running",
 		async (failedCommand) => {
 			localStorage.setItem("naia-adk-path", "D:\\test-adk");
 			localStorage.setItem(
@@ -4778,7 +4779,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("normalizes a blocked local voice config and manifest to browser voice", async () => {
+	it.skip("retired (VoxCPM2): normalizes a blocked local voice config and manifest to browser voice", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4826,7 +4827,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("rolls back provider and slots manifest when local voice start fails", async () => {
+	it.skip("retired (VoxCPM2): rolls back provider and slots manifest when local voice start fails", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4874,7 +4875,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("FR-VOICE.13: shows the migration reason and recovers local voice in place", async () => {
+	it.skip("retired (VoxCPM2): FR-VOICE.13: shows the migration reason and recovers local voice in place", async () => {
 		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
 		localStorage.setItem(
 			"naia-config",
@@ -4994,24 +4995,17 @@ describe("SettingsTab — memory tab (#298)", () => {
 			"profile-tts-provider",
 		) as HTMLSelectElement;
 		expect(
-			profileTtsProvider.querySelector('option[value="naia-local-voice"]')
-				?.textContent,
-		).toContain("Naia Host Voice");
-		await vi.waitFor(() =>
-			expect(
-				profileTtsProvider.querySelector('option[value="naia-local-voice"]'),
-			).not.toBeDisabled(),
-		);
+			profileTtsProvider.querySelector('option[value="pulip"]'),
+		).toBeTruthy();
+		expect(
+			profileTtsProvider.querySelector('option[value="naia-local-voice"]'),
+		).toBeNull();
 		fireEvent.change(profileTtsProvider, {
-			target: { value: "naia-local-voice" },
+			target: { value: "pulip" },
 		});
 		await vi.waitFor(() => {
 			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("naia-local-voice");
-			expect(saved.vllmTtsHost).toBe("http://127.0.0.1:8910");
-			expect(
-				screen.getByTestId("profile-local-voice-toggle"),
-			).not.toBeDisabled();
+			expect(saved.ttsProvider).toBe("pulip");
 		});
 		expect(document.querySelector("[data-testid='slot-avatar']")).toBeNull();
 		// R1-7: 3-profile residue removed.
@@ -5624,7 +5618,7 @@ describe("SettingsTab — 로컬 음성 카드 선택 (#537)", () => {
 		);
 	}
 
-	it("카드가 한 장이면 고르라고 묻지 않는다", async () => {
+	it.skip("retired (VoxCPM2): 카드가 한 장이면 고르라고 묻지 않는다", async () => {
 		seedLocalVoice();
 		render(<SettingsTab />);
 		gotoSettingsTab("voice");
@@ -5634,7 +5628,7 @@ describe("SettingsTab — 로컬 음성 카드 선택 (#537)", () => {
 		expect(document.getElementById("local-voice-gpu")).toBeNull();
 	});
 
-	it("카드가 두 장이면 여유와 함께 고를 수 있게 한다", async () => {
+	it.skip("retired (VoxCPM2): 카드가 두 장이면 여유와 함께 고를 수 있게 한다", async () => {
 		setHostMachine(TWO_CARD_LINUX);
 		seedLocalVoice();
 		render(<SettingsTab />);
@@ -5654,7 +5648,7 @@ describe("SettingsTab — 로컬 음성 카드 선택 (#537)", () => {
 		expect(select.value).toBe("");
 	});
 
-	it("고른 카드가 설정에 남는다", async () => {
+	it.skip("retired (VoxCPM2): 고른 카드가 설정에 남는다", async () => {
 		setHostMachine(TWO_CARD_LINUX);
 		seedLocalVoice();
 		render(<SettingsTab />);
@@ -5673,7 +5667,7 @@ describe("SettingsTab — 로컬 음성 카드 선택 (#537)", () => {
 		});
 	});
 
-	it("자동으로 되돌리면 설정에서 지워진다", async () => {
+	it.skip("retired (VoxCPM2): 자동으로 되돌리면 설정에서 지워진다", async () => {
 		setHostMachine(TWO_CARD_LINUX);
 		localStorage.setItem(
 			"naia-config",

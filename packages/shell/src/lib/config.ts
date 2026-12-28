@@ -102,8 +102,9 @@ export function normalizeRetiredVoiceConfig(config: AppConfig): {
 		ttsProvider === "naia-local-bridge"
 	) {
 		// VoxCPM2 local/bridge TTS is retired from service routing;
-		// migrate persisted configs cleanly to free PulipTTS ("pulip").
-		raw.ttsProvider = "pulip";
+		// migrate persisted configs cleanly to free PulipTTS ("pulip"),
+		// or Naia Cloud ("nextain") in kiosk demo mode (FR-WEB-KIOSK-R3.2).
+		raw.ttsProvider = isKioskDemo() ? "nextain" : "pulip";
 		if (raw.localVoiceEnabled === true) {
 			raw.localVoiceEnabled = false;
 		}

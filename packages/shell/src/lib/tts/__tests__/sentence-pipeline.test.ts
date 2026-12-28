@@ -1435,7 +1435,8 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		});
 		utter.onboundary?.({ charIndex: 6 });
 		expect(session.boundary).toHaveBeenCalledWith(6, expect.any(Number));
-		expect(renderer.updateSpeechPlan).toHaveBeenCalledTimes(1);
+		// Once when session.ready refines the 0-RTT local G2P plan, plus once on boundary.
+		expect(renderer.updateSpeechPlan).toHaveBeenCalledTimes(2);
 		utter.onend?.();
 		expect(session.end).toHaveBeenCalled();
 		expect(renderer.setSpeakingVisual).toHaveBeenLastCalledWith(false);
@@ -1470,7 +1471,12 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		createSentenceTtsPipeline(deps).sendSentence("문장.");
 		utterances[0].onstart?.();
 		await flush();
-		expect(renderer.playSpeechTiming).not.toHaveBeenCalled();
+		// 0-RTT local browser-timed plan may start immediately, but the refused "aligned" plan
+		// from the browser port must never be played or applied via updateSpeechPlan.
+		for (const call of renderer.playSpeechTiming.mock.calls as unknown as Array<[{ plan?: { quality_mode?: string } }]>) {
+			expect(call[0]?.plan?.quality_mode).not.toBe("aligned");
+		}
+		expect(renderer.updateSpeechPlan).not.toHaveBeenCalled();
 	});
 });
 

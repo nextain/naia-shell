@@ -397,10 +397,10 @@ describe("OnboardingWizard Web Polish Regressions", () => {
 		await advanceToStep("background");
 
 		const bgCards = screen.getAllByTestId("onboarding-bg-card");
-		expect(bgCards).toHaveLength(8);
+		expect(bgCards).toHaveLength(9);
 
-		// First card is selected by default (naia-autumn-office-live.mp4)
-		expect(bgCards[0].className).toContain("onboarding-step__bg-card--selected");
+		// Default background (WEB_DEFAULT_BACKGROUND = naia-starlight-lake-live.mp4) is selected by default
+		expect(bgCards[1].className).toContain("onboarding-step__bg-card--selected");
 		expect(
 			bgCards[0].querySelector(".onboarding-step__bg-label")?.textContent,
 		).toBe("가을 사무실");

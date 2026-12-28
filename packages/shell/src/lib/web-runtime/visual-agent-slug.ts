@@ -25,6 +25,8 @@ export function readVisualAgentSlugFromSearch(search: string): string | null {
 	return isVisualAgentSlug(slug) ? slug : null;
 }
 
+const RESERVED_APP_SUBPATHS = new Set(["settings", "local-bridge"]);
+
 export function readVisualAgentSlugFromPath(pathname: string): string | null {
 	if (typeof pathname !== "string") return null;
 	const match = /^\/(?:app|visual-agent)\/([^/]+)\/?$/.exec(pathname.trim());
@@ -35,6 +37,7 @@ export function readVisualAgentSlugFromPath(pathname: string): string | null {
 	} catch {
 		return null;
 	}
+	if (RESERVED_APP_SUBPATHS.has(decoded)) return null;
 	return isVisualAgentSlug(decoded) ? decoded : null;
 }
 

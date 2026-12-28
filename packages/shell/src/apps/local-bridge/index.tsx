@@ -1,7 +1,6 @@
 import { Suspense, lazy } from "react";
 import { appRegistry } from "../../lib/app-registry";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
-import { usesWebAgentCore } from "../../lib/web-runtime/web-assets";
 import { useAppStore } from "../../stores/app";
 
 export const LOCAL_BRIDGE_APP_ID = "local-bridge";
@@ -22,7 +21,7 @@ function LocalBridgeCenter() {
 }
 
 export function registerLocalBridgeApp(): void {
-	if (!usesWebAgentCore() || isKioskDemo() || appRegistry.get(LOCAL_BRIDGE_APP_ID)) {
+	if (isKioskDemo() || appRegistry.get(LOCAL_BRIDGE_APP_ID)) {
 		return;
 	}
 	appRegistry.register({

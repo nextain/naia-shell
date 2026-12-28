@@ -60,7 +60,6 @@ import { naiaWebUrl } from "../lib/naia-instance-urls";
 import {
 	WEB_DEFAULT_VRM,
 	WEB_VRM_ASSETS,
-	isTauriDesktopHost,
 	isWebMode,
 	resolveWebPublicAssetUrl,
 	usesWebAgentCore,
@@ -609,7 +608,7 @@ export function CharacterThemeSettings({
 			backgroundFiles: string[];
 			voiceRef?: string;
 		};
-		if (isTauriDesktopHost()) {
+		if (!isWebMode()) {
 			const { importNaiaZipAssetsViaTauri } = await import(
 				"../lib/naia-theme-import"
 			);
@@ -987,7 +986,7 @@ export function CharacterThemeSettings({
 							target="_blank"
 							rel="noopener noreferrer"
 							onClick={(event) => {
-								if (!isTauriDesktopHost()) return;
+								if (isWebMode()) return;
 								event.preventDefault();
 								void import("@tauri-apps/plugin-opener")
 									.then(({ openUrl }) => openUrl(item.href))
@@ -1849,7 +1848,7 @@ export function CharacterThemeSettings({
 							}
 							const url = buildStudioThemeCreateUrl(card);
 							Logger.debug("CharacterThemeSettings", "Opening Naia Studio for .naia theme");
-							if (!isTauriDesktopHost()) {
+							if (isWebMode()) {
 								if (typeof window !== "undefined" && typeof window.open === "function") {
 									window.open(url, "_blank", "noopener,noreferrer");
 								}

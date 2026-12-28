@@ -136,9 +136,10 @@ describe("AppMainContent companion header (UC-WEB-COMPANION-1219)", () => {
 		).not.toBeInTheDocument();
 		expect(screen.queryByText(t("ai.avatarZoomIn"))).not.toBeInTheDocument();
 		expect(screen.queryByText(t("ai.avatarZoomOut"))).not.toBeInTheDocument();
+		expect(screen.getByTestId("web-home-apps-dialog")).toBeInTheDocument();
 		expect(
-			screen.queryAllByText(t("chat.newConversation")).length,
-		).toBeGreaterThan(0);
+			screen.getByTestId("web-home-dialog-open-settings"),
+		).toBeInTheDocument();
 	});
 
 	it("non-web: keeps the corner avatar popover trigger and header AI strip", async () => {

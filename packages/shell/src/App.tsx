@@ -953,6 +953,27 @@ export function App() {
 	}, [activeApp]);
 
 	useEffect(() => {
+		if (!usesWebAgentCore() || typeof window === "undefined") return;
+		if (typeof window.history?.replaceState !== "function") return;
+		const currentPath = window.location.pathname;
+		const managedPaths = new Set(["/app", "/app/", "/app/settings", "/app/local-bridge"]);
+		if (!managedPaths.has(currentPath)) return;
+		const nextPath =
+			activeApp === "settings"
+				? "/app/settings"
+				: activeApp === "local-bridge"
+					? "/app/local-bridge"
+					: "/app";
+		if (currentPath !== nextPath) {
+			window.history.replaceState(
+				null,
+				"",
+				`${nextPath}${window.location.search}${window.location.hash}`,
+			);
+		}
+	}, [activeApp]);
+
+	useEffect(() => {
 		if (!activeApp) return;
 		emitAiInterferenceEvent({
 			source: "app",

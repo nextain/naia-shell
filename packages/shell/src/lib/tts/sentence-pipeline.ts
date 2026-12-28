@@ -1889,21 +1889,18 @@ export function createSentenceTtsPipeline(
 							});
 						}
 					};
-					if (!session) {
-						playLocalFallbackPlan();
-					} else {
+					// 0-RTT lip-sync: start local G2P SpeechPlan immediately on utter.onstart
+					// so a slow or unresolved gateway session.ready never delays mouth movement.
+					playLocalFallbackPlan();
+					if (session) {
 						void session.ready
 							.then((plan) => {
 								if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
-								if (!plan) {
-									playLocalFallbackPlan();
-									return;
-								}
-								if (!isBrowserTimedPlan(plan)) return;
+								if (!plan || !isBrowserTimedPlan(plan)) return;
 								const targetRenderer = deps.getRenderer() ?? cascadeAvatar;
 								if (playedImmediatePlan && targetRenderer?.updateSpeechPlan) {
 									targetRenderer.updateSpeechPlan(plan);
-								} else {
+								} else if (!playedImmediatePlan) {
 									void targetRenderer?.playSpeechTiming?.({
 										plan,
 										clock: elapsedSeconds,
@@ -1912,8 +1909,7 @@ export function createSentenceTtsPipeline(
 								}
 							})
 							.catch(() => {
-								if (epoch !== speechEpoch || !isCurrentBrowserTurn()) return;
-								playLocalFallbackPlan();
+								// 0-RTT local plan is already running; ignore gateway refinement failures.
 							});
 					}
 				};

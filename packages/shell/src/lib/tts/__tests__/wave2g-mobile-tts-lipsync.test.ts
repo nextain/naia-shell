@@ -245,4 +245,88 @@ describe("Wave 2G: Mobile PulipTTS & NVA Lip-Sync Stability", () => {
 		const callArg = playSpeechTiming.mock.calls[0]?.[0];
 		expect(callArg?.plan).toBeTruthy();
 	});
+
+	it("speakViaSpeechSynthesis() fires 0-RTT playSpeechTiming() immediately on utter.onstart even when session.ready never resolves", async () => {
+		const playSpeechTiming = vi.fn().mockResolvedValue(true);
+		const updateSpeechPlan = vi.fn();
+		const setSpeakingVisual = vi.fn();
+
+		class MockUtterance {
+			text: string;
+			lang = "ko-KR";
+			onstart?: () => void;
+			onend?: () => void;
+			onerror?: () => void;
+			onboundary?: (e: unknown) => void;
+			constructor(text: string) {
+				this.text = text;
+			}
+		}
+
+		Object.defineProperty(globalThis, "SpeechSynthesisUtterance", {
+			configurable: true,
+			writable: true,
+			value: MockUtterance,
+		});
+		Object.defineProperty(window, "speechSynthesis", {
+			configurable: true,
+			writable: true,
+			value: {
+				speak: vi.fn((u: MockUtterance) => {
+					u.onstart?.();
+				}),
+				cancel: vi.fn(),
+				resume: vi.fn(),
+				getVoices: vi.fn(() => []),
+			},
+		});
+
+		const neverResolvingReady = new Promise<null>(() => {
+			// Intentionally pending forever to simulate a slow/stalled gateway
+		});
+		let nextSeq = 0;
+		const pipeline = createSentenceTtsPipeline({
+			generateRequestId: () => "req-slow-gw",
+			reserveReveal: vi.fn(() => vi.fn()),
+			getRenderer: () =>
+				({
+					hasAuthoredClip: () => false,
+					playSpeechTiming,
+					setSpeakingVisual,
+					updateSpeechPlan,
+					canPlaySpeechPlans: () => true,
+				}) as never,
+			beginCascadeJob: vi.fn(() => vi.fn()),
+			setOutputStage: vi.fn(),
+			getQueue: () => ({
+				reserveSeq: vi.fn(() => nextSeq++),
+				enqueueOrdered: vi.fn(),
+				skipOrdered: vi.fn(),
+			}),
+			getVoiceConfig: () => ({
+				ttsProvider: "browser",
+				voice: "ko-KR",
+			}),
+			getScheduler: () => null,
+			getBrowserTurnGeneration: () => 1,
+			setSpeaking: vi.fn(),
+			getLocalRefAudioB64: () => null,
+			addCostEntry: vi.fn(),
+			notifyLocalVoiceUnavailable: vi.fn(async () => {}),
+			getBrowserSpeechPlanSource: () => () => ({
+				ready: neverResolvingReady,
+				boundary: () => null,
+				end: () => null,
+			}),
+		});
+
+		pipeline.sendSentence("게이트웨이가 느려도 립싱크는 즉시 시작합니다");
+		await new Promise((r) => setTimeout(r, 10));
+
+		expect(playSpeechTiming).toHaveBeenCalledTimes(1);
+		expect(playSpeechTiming.mock.calls[0]?.[0]?.plan?.quality_mode).toBe(
+			"browser-timed",
+		);
+		expect(updateSpeechPlan).not.toHaveBeenCalled();
+	});
 });

@@ -89,7 +89,6 @@ import {
 	getWebNvaThumbnailCandidates,
 	getWebNvaThumbnailUrl,
 	isRetiredWebBackground,
-	isTauriDesktopHost,
 	isWebMode,
 	resolveWebPublicAssetUrl,
 	WEB_BACKGROUND_ASSETS,
@@ -976,7 +975,7 @@ async function openNvaAvatarCreator(): Promise<void> {
 	}
 	const url = naiaWebUrl(`${getLocale()}/studio/nva/create`, NAIA_WEB_BASE_URL);
 	Logger.debug("SettingsTab", "Opening NVA avatar creator", { url });
-	if (!isTauriDesktopHost()) {
+	if (isWebMode()) {
 		if (typeof window !== "undefined" && typeof window.open === "function") {
 			window.open(url, "_blank", "noopener,noreferrer");
 		}
@@ -7459,7 +7458,7 @@ export function SettingsTab() {
 		[t("settings.navGroupBrain"), ["brain", "voice"]],
 		[t("settings.navGroupAvatar"), ["avatar", "persona"]],
 		[t("settings.navGroupLibrary"), ["memory", "knowledge", "skills"]],
-		[t("settings.navGroupGeneral"), ["general"]],
+		[t("settings.navGroupGeneral"), ["local", "general"]],
 	];
 	const accountConnected = Boolean(naiaKey && !naiaKeyUnauthorized);
 	const summaryRows: [SettingsTabId, string, string][] = [
@@ -7812,7 +7811,7 @@ export function SettingsTab() {
 								</span>
 							)}
 							{/* WO-03: 데스크톱은 네이티브 대화상자+IPC, 웹은 파일 선택+브라우저 저장. */}
-							{isTauriDesktopHost() ? (
+							{!isWebMode() ? (
 								<>
 									<button data-track-id="web.settings-tab.import-background"
 										type="button"
@@ -8175,7 +8174,7 @@ export function SettingsTab() {
 										>
 											<AvatarThumb
 												candidates={thumbCandidates}
-												alt=""
+												alt={label}
 												imgTestId="settings-vrm-thumb"
 											/>
 											<span>{label}</span>
@@ -8199,7 +8198,7 @@ export function SettingsTab() {
 										>
 											<AvatarThumb
 												candidates={thumbCandidates}
-												alt=""
+												alt={label}
 												imgTestId="settings-vrm-thumb"
 											/>
 											<span>{label}</span>
@@ -8234,7 +8233,7 @@ export function SettingsTab() {
 								</div>
 							)}
 							{/* #12/#13: File add/delete — desktop uses native dialog + IPC, web uses file picker + OPFS. */}
-							{isTauriDesktopHost() ? (
+							{!isWebMode() ? (
 								<div style={{ display: "flex", gap: 8, marginTop: 8 }}>
 									<button data-track-id="web.settings-tab.import-model"
 										type="button"
@@ -8490,7 +8489,7 @@ export function SettingsTab() {
 								</div>
 							)}
 							{/* WO-03: 데스크톱은 네이티브 대화상자+IPC, 웹은 파일 선택+브라우저 저장. */}
-							{isTauriDesktopHost() ? (
+							{!isWebMode() ? (
 								<div style={{ display: "flex", gap: 8, marginTop: 8 }}>
 									<button data-track-id="web.settings-tab.import-nva"
 										type="button"

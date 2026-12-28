@@ -5,7 +5,6 @@ import { getAdkPath } from "../../lib/adk-store";
 import { t } from "../../lib/i18n";
 import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
 import {
-	isTauriDesktopHost,
 	isWebMode,
 	usesWebAgentCore,
 } from "../../lib/web-runtime/web-assets";
@@ -19,7 +18,7 @@ const WebWorkspace = lazy(() => import("./WebWorkspace"));
 export function DeferredHerdrWorkspaceCenterArea(props: AppCenterProps) {
 	if (usesWebAgentCore()) {
 		const path = getAdkPath();
-		if (path === WEB_ADK_PATH || !isTauriDesktopHost()) {
+		if (path === WEB_ADK_PATH || isWebMode()) {
 			return (
 				<Suspense fallback={<code data-testid="web-workspace-path">{path}</code>}>
 					<WebWorkspace />
@@ -202,12 +201,12 @@ export const WORKSPACE_TOOLS: NaiaTool[] = [
 ];
 
 function startWorkspaceWatcher() {
-	if (!isTauriDesktopHost()) return;
+	if (isWebMode()) return;
 	invoke("workspace_start_watch").catch(() => {});
 }
 
 function stopWorkspaceWatcher() {
-	if (!isTauriDesktopHost()) return;
+	if (isWebMode()) return;
 	invoke("workspace_stop_watch").catch(() => {});
 }
 
