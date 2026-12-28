@@ -17,6 +17,7 @@ import {
 	isNotFoundError,
 } from "../web-runtime/web-adk-policy";
 import {
+	getOpfsWebFs,
 	getWebFs,
 	isLocalBridgeWebFsActive,
 	type WebFs,
@@ -582,9 +583,87 @@ export async function listCustomBrowserVoiceModels(
 	);
 }
 
+const BRIDGE_VOICE_READ_TIMEOUT_MS = 5_000;
+
+async function readCustomVoiceFromFs(
+	fs: WebFs,
+	modelId: string,
+	relDir: string,
+	timeoutMs?: number,
+): Promise<{ meta: CustomBrowserVoiceMetadata; bytes: Uint8Array } | null> {
+	const doRead = async (): Promise<{
+		meta: CustomBrowserVoiceMetadata;
+		bytes: Uint8Array;
+	} | null> => {
+		let parsedMeta: CustomBrowserVoiceMetadata | null = null;
+		const metaText = await fs
+			.readText(`${relDir}/${modelId}.meta.json`)
+			.catch(() => null);
+		if (metaText) {
+			try {
+				const parsed = JSON.parse(metaText);
+				const candidateFile =
+					parsed &&
+					typeof parsed === "object" &&
+					typeof (parsed as { fileName?: unknown }).fileName === "string"
+						? (parsed as { fileName: string }).fileName
+						: `${modelId}.onnx.gz`;
+				parsedMeta = normalizeMetadata(parsed, modelId, candidateFile);
+			} catch {
+				parsedMeta = null;
+			}
+		}
+
+		const candidateFiles = parsedMeta
+			? [parsedMeta.fileName]
+			: [`${modelId}.onnx.gz`, `${modelId}.onnx`];
+
+		for (const fileName of candidateFiles) {
+			const bytes = await fs
+				.readBytes?.(`${relDir}/${fileName}`)
+				.catch(() => null);
+			if (bytes && bytes.byteLength > 0) {
+				const meta: CustomBrowserVoiceMetadata = parsedMeta ?? {
+					id: modelId,
+					displayName: modelId,
+					fileName,
+					sizeBytes: bytes.byteLength,
+					supportsEmotion: false,
+					voiceCount: 1,
+					defaultSpeakerIndex: 0,
+					sha256Prefix: "",
+					createdAt: 0,
+				};
+				if (meta.sizeBytes <= 0) {
+					meta.sizeBytes = bytes.byteLength;
+				}
+				return { meta, bytes };
+			}
+		}
+		return null;
+	};
+
+	if (!timeoutMs || timeoutMs <= 0) {
+		return doRead().catch(() => null);
+	}
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	try {
+		return await Promise.race([
+			doRead().catch(() => null),
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer !== null) clearTimeout(timer);
+	}
+}
+
 /**
  * Read binary model bytes and metadata for an uploaded custom browser voice model.
- * Returns `null` if the model does not exist.
+ * Checks local OPFS first when a remote bridge is active, then falls back to the
+ * bridged workspace with a bounded timeout. Returns `null` if unavailable so callers
+ * can cleanly fall back to built-in PulipTTS (`seori`).
  */
 export async function readCustomBrowserVoiceModel(
 	modelId: string,
@@ -592,53 +671,21 @@ export async function readCustomBrowserVoiceModel(
 ): Promise<{ meta: CustomBrowserVoiceMetadata; bytes: Uint8Array } | null> {
 	if (!SAFE_MODEL_ID_RE.test(modelId)) return null;
 	if (isKioskDemo() && !deps?.fs) return null;
-	const fs = deps?.fs ?? getWebFs();
 	const relDir = voiceModelsRelDir();
-
-	let parsedMeta: CustomBrowserVoiceMetadata | null = null;
-	const metaText = await fs
-		.readText(`${relDir}/${modelId}.meta.json`)
-		.catch(() => null);
-	if (metaText) {
-		try {
-			const parsed = JSON.parse(metaText);
-			const candidateFile =
-				parsed &&
-				typeof parsed === "object" &&
-				typeof (parsed as { fileName?: unknown }).fileName === "string"
-					? (parsed as { fileName: string }).fileName
-					: `${modelId}.onnx.gz`;
-			parsedMeta = normalizeMetadata(parsed, modelId, candidateFile);
-		} catch {
-			parsedMeta = null;
-		}
+	if (deps?.fs) {
+		return readCustomVoiceFromFs(deps.fs, modelId, relDir);
 	}
-
-	const candidateFiles = parsedMeta
-		? [parsedMeta.fileName]
-		: [`${modelId}.onnx.gz`, `${modelId}.onnx`];
-
-	for (const fileName of candidateFiles) {
-		const bytes = await fs.readBytes?.(`${relDir}/${fileName}`).catch(() => null);
-		if (bytes && bytes.byteLength > 0) {
-			const meta: CustomBrowserVoiceMetadata = parsedMeta ?? {
-				id: modelId,
-				displayName: modelId,
-				fileName,
-				sizeBytes: bytes.byteLength,
-				supportsEmotion: false,
-				voiceCount: 1,
-				defaultSpeakerIndex: 0,
-				sha256Prefix: "",
-				createdAt: 0,
-			};
-			if (meta.sizeBytes <= 0) {
-				meta.sizeBytes = bytes.byteLength;
-			}
-			return { meta, bytes };
-		}
+	if (isLocalBridgeWebFsActive()) {
+		const local = await readCustomVoiceFromFs(getOpfsWebFs(), modelId, relDir);
+		if (local) return local;
+		return readCustomVoiceFromFs(
+			getWebFs(),
+			modelId,
+			relDir,
+			BRIDGE_VOICE_READ_TIMEOUT_MS,
+		);
 	}
-	return null;
+	return readCustomVoiceFromFs(getWebFs(), modelId, relDir);
 }
 
 /**

@@ -220,7 +220,7 @@ export function normalizeEmotionVector(
 	];
 }
 
-/** Resolve a PulipTTS voice selector (`pulip` | `seori` | `baram` or numeric id) -> speaker index (default: `baram` = 2). */
+/** Resolve a PulipTTS voice selector (`pulip` | `seori` | `baram` or numeric id) -> speaker index (default: `seori` = 1). */
 export function resolvePulipVoiceId(voice?: string | number | null): number {
 	if (typeof voice === "number" && (voice === 0 || voice === 1 || voice === 2)) {
 		return voice;
@@ -229,8 +229,8 @@ export function resolvePulipVoiceId(voice?: string | number | null): number {
 		.trim()
 		.toLowerCase();
 	if (normalized === "pulip" || normalized === "0") return PULIP_VOICE_IDS.pulip;
-	if (normalized === "seori" || normalized === "1") return PULIP_VOICE_IDS.seori;
-	return PULIP_VOICE_IDS.baram;
+	if (normalized === "baram" || normalized === "2") return PULIP_VOICE_IDS.baram;
+	return PULIP_VOICE_IDS.seori;
 }
 
 /**

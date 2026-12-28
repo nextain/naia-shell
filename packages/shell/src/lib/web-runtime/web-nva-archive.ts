@@ -28,7 +28,7 @@ import {
 } from "../nva";
 import type { NvaManifestDisplayMeta } from "../nva-display";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
-import { getWebFs } from "./web-fs";
+import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive, type WebFs } from "./web-fs";
 import {
 	hasParentDirectorySegment,
 	isBenignWebSettingsListError,
@@ -44,6 +44,61 @@ export const WEB_SETTINGS_ASSETS_CHANGED_EVENT =
 export const MAX_WEB_NVA_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_WEB_NVA_ENTRIES = 512;
 const MAX_WEB_NVA_UNZIPPED_BYTES = 512 * 1024 * 1024;
+const SHOWCASE_NVA_NAME_RE = /^showcase-([A-Za-z0-9_-]+)(?:\.nva)?$/i;
+const SAFE_CUSTOM_NVA_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.nva$/i;
+const SHOWCASE_HYDRATE_TIMEOUT_MS = 20_000;
+
+/**
+ * Extract the public showcase ID from an NVA model identifier such as
+ * `"showcase-shw_b5fcde11dd20.nva"` or `"showcase-shw_b5fcde11dd20"`.
+ */
+export function extractShowcaseNvaId(nvaModel: string): string | null {
+	const trimmed = nvaModel.trim();
+	if (!trimmed || hasParentDirectorySegment(trimmed)) return null;
+	const leaf = trimmed.split(/[/\\]/).filter(Boolean).pop() ?? "";
+	const match = SHOWCASE_NVA_NAME_RE.exec(leaf);
+	return match?.[1] ?? null;
+}
+
+/**
+ * Returns true when `nvaModel` is a safe custom `.nva` filename or showcase
+ * archive identifier (not a path traversal or malformed string).
+ */
+export function isCustomUploadedNvaFileName(nvaModel: string): boolean {
+	const trimmed = nvaModel.trim();
+	if (!trimmed || hasParentDirectorySegment(trimmed)) return false;
+	const leaf = trimmed.split(/[/\\]/).filter(Boolean).pop() ?? "";
+	if (!leaf || leaf === "." || leaf === "..") return false;
+	return (
+		SHOWCASE_NVA_NAME_RE.test(leaf) || SAFE_CUSTOM_NVA_FILENAME_RE.test(leaf)
+	);
+}
+
+/**
+ * Save a downloaded or uploaded `.nva` binary archive directly into local
+ * browser OPFS (`naia-adk/naia-settings/nva-files/<fileName>`), bypassing any
+ * active remote Master Bridge WSS relay.
+ */
+export async function saveWebUploadedNvaArchive(
+	fileName: string,
+	bytes: Uint8Array,
+): Promise<string> {
+	const trimmed = fileName.trim();
+	const leaf = trimmed.split(/[/\\]/).filter(Boolean).pop() ?? "";
+	if (
+		!leaf ||
+		hasParentDirectorySegment(trimmed) ||
+		!SAFE_CUSTOM_NVA_FILENAME_RE.test(leaf)
+	) {
+		throw new Error("nva_invalid_filename");
+	}
+	const opfs = getOpfsWebFs();
+	const relDir = webAdkOpfsPath("naia-settings/nva-files");
+	const relPath = `${relDir}/${leaf}`;
+	await opfs.ensureDir(relDir);
+	await opfs.writeBytes(relPath, bytes);
+	return relPath;
+}
 
 export interface LoadedWebNvaArchive {
 	readonly bundleDir: string;
@@ -75,31 +130,33 @@ function normalizeArchiveEntryPath(rawName: string): string | null {
 	return normalizeNvaRelativePath(rawName);
 }
 
-async function openAdkRelDir(parts: readonly string[]): Promise<string | null> {
-	const rel = webAdkOpfsPath(parts.join("/"));
-	const fs = getWebFs();
-	try {
-		if (typeof fs.listItems === "function") {
-			// Probe via listing: missing and empty directories both yield no
-			// entries, and both mean "nothing to list" for every caller.
-			await fs.listItems(rel);
-		} else if (!(await fs.exists(rel))) {
-			return null;
-		}
-		return rel;
-	} catch (error) {
-		// 폴더가 없을 때만 null. 권한·용량 오류는 호출자가 목록·선택을
-		// 보존하고 원인을 표시할 수 있도록 그대로 던진다.
-		if (isBenignWebSettingsListError(error)) return null;
-		throw error;
-	}
-}
-
 async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
 	if (typeof blob.arrayBuffer === "function") {
 		return new Uint8Array(await blob.arrayBuffer());
 	}
 	return new Uint8Array(await new Response(blob).arrayBuffer());
+}
+
+async function listNvaDirNamesFromFs(fs: WebFs): Promise<string[]> {
+	const rel = webAdkOpfsPath("naia-settings/nva-files");
+	try {
+		if (typeof fs.listItems === "function") {
+			const items = await fs.listItems(rel);
+			return items
+				.filter((entry) => {
+					if (entry.name.startsWith(".")) return false;
+					if (entry.kind === "file") return /\.nva$/i.test(entry.name);
+					return entry.kind === "directory";
+				})
+				.map((entry) => entry.name);
+		}
+		if (!(await fs.exists(rel))) return [];
+		const entries = (await fs.listEntries?.(rel)) ?? [];
+		return entries.filter((name) => !name.startsWith("."));
+	} catch (error) {
+		if (isBenignWebSettingsListError(error)) return [];
+		throw error;
+	}
 }
 
 /**
@@ -109,24 +166,18 @@ async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
  */
 export async function listWebUploadedNvaModels(): Promise<string[]> {
 	if (isKioskDemo()) return [];
-	const relDir = await openAdkRelDir(["naia-settings", "nva-files"]);
-	if (!relDir) return [];
-	let items: Array<{ name: string; kind: "file" | "directory" }>;
-	try {
-		items = (await getWebFs().listItems?.(relDir)) ?? [];
-	} catch (error) {
-		if (isBenignWebSettingsListError(error)) return [];
-		throw error;
+	const found = new Set<string>();
+	const primaryNames = await listNvaDirNamesFromFs(getWebFs());
+	for (const name of primaryNames) found.add(name);
+	if (isLocalBridgeWebFsActive()) {
+		try {
+			const localNames = await listNvaDirNamesFromFs(getOpfsWebFs());
+			for (const name of localNames) found.add(name);
+		} catch {
+			// Local OPFS unavailable; keep bridge listing.
+		}
 	}
-	const found = items
-		.filter((entry) => {
-			if (entry.name.startsWith(".")) return false;
-			if (entry.kind === "file") return /\.nva$/i.test(entry.name);
-			return entry.kind === "directory";
-		})
-		.map((entry) => entry.name)
-		.sort((a, b) => a.localeCompare(b));
-	return found;
+	return Array.from(found).sort((a, b) => a.localeCompare(b));
 }
 
 /**
@@ -2492,13 +2543,35 @@ async function findUploadedNvaFile(
 	const trimmed = nvaModel.trim();
 	if (!trimmed || hasParentDirectorySegment(trimmed)) return null;
 
-	const readNvaBytes = async (relPath: string): Promise<Uint8Array | null> => {
+	const readNvaBytesFromFs = async (
+		fs: WebFs,
+		relPath: string,
+		ignoreAllErrors: boolean,
+	): Promise<Uint8Array | null> => {
 		try {
-			return (await getWebFs().readBytes?.(relPath)) ?? null;
+			return (await fs.readBytes?.(relPath)) ?? null;
 		} catch (error) {
-			if (isNotFoundError(error)) return null;
+			if (
+				ignoreAllErrors ||
+				isNotFoundError(error) ||
+				isBenignWebSettingsListError(error)
+			) {
+				return null;
+			}
 			throw error;
 		}
+	};
+	const readNvaBytes = async (relPath: string): Promise<Uint8Array | null> => {
+		const isBridge = isLocalBridgeWebFsActive();
+		if (isBridge) {
+			// Local-first: always check fast browser OPFS cache before touching remote bridge.
+			const localBytes = await readNvaBytesFromFs(getOpfsWebFs(), relPath, true);
+			if (localBytes && localBytes.byteLength > 0) return localBytes;
+			// Showcase archives are hydrated over same-origin HTTP rather than pulled over WSS relay.
+			if (extractShowcaseNvaId(trimmed)) return null;
+			return readNvaBytesFromFs(getWebFs(), relPath, true);
+		}
+		return readNvaBytesFromFs(getWebFs(), relPath, false);
 	};
 	const toNvaFile = (bytes: Uint8Array, leaf: string): File => {
 		const buffer = new ArrayBuffer(bytes.byteLength);
@@ -2518,8 +2591,7 @@ async function findUploadedNvaFile(
 	const leaf = segments.at(-1) ?? "";
 	if (!leaf || leaf === "." || leaf === "..") return null;
 
-	const nvaRelDir = await openAdkRelDir(["naia-settings", "nva-files"]);
-	if (!nvaRelDir) return null;
+	const nvaRelDir = webAdkOpfsPath("naia-settings/nva-files");
 
 	const candidates = /\.nva$/i.test(leaf) ? [leaf] : [leaf, `${leaf}.nva`];
 	for (const candidate of candidates) {
@@ -2532,6 +2604,101 @@ async function findUploadedNvaFile(
 		};
 	}
 	return null;
+}
+
+/**
+ * Auto-hydrate a public showcase NVA archive (`showcase-<id>.nva`) from
+ * same-origin `/api/showcase/<id>/avatar/download`, cache it into local
+ * browser OPFS, and return the validated playable archive.
+ * Returns `null` if `nvaModel` is not a showcase archive or download fails.
+ */
+export async function hydrateShowcaseWebNvaArchive(
+	nvaModel: string,
+	options?: WebNvaPreflightOptions & {
+		fetchImpl?: typeof fetch;
+		origin?: string;
+		timeoutMs?: number;
+	},
+): Promise<LoadedWebNvaArchive | null> {
+	throwIfAborted(options?.signal);
+	const showcaseId = extractShowcaseNvaId(nvaModel);
+	if (!showcaseId) return null;
+	const origin =
+		options?.origin ??
+		(typeof window !== "undefined" ? window.location.origin : "");
+	if (!origin || origin === "null") return null;
+
+	const downloadUrl = `${origin.replace(/\/+$/, "")}/api/showcase/${encodeURIComponent(showcaseId)}/avatar/download`;
+	const fetchFn = options?.fetchImpl ?? fetch;
+	const timeoutMs = options?.timeoutMs ?? SHOWCASE_HYDRATE_TIMEOUT_MS;
+	const timeoutController = new AbortController();
+	const onParentAbort = () => timeoutController.abort(options?.signal?.reason);
+	options?.signal?.addEventListener("abort", onParentAbort, { once: true });
+	const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+
+	let bytes: Uint8Array;
+	try {
+		const res = await fetchFn(downloadUrl, {
+			credentials: "omit",
+			signal: timeoutController.signal,
+		});
+		if (!res.ok) {
+			Logger.warn("WebNvaArchive", "Showcase NVA auto-hydrate HTTP error", {
+				nvaModel,
+				showcaseId,
+				status: res.status,
+			});
+			return null;
+		}
+		bytes = new Uint8Array(await res.arrayBuffer());
+	} catch (error) {
+		if (options?.signal?.aborted) {
+			throw createAbortError(options.signal);
+		}
+		Logger.warn("WebNvaArchive", "Showcase NVA auto-hydrate failed", {
+			nvaModel,
+			showcaseId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return null;
+	} finally {
+		clearTimeout(timer);
+		options?.signal?.removeEventListener("abort", onParentAbort);
+	}
+
+	throwIfAborted(options?.signal);
+	if (
+		bytes.byteLength < 4 ||
+		bytes.byteLength > MAX_WEB_NVA_ARCHIVE_BYTES ||
+		bytes[0] !== 0x50 ||
+		bytes[1] !== 0x4b ||
+		bytes[2] !== 0x03 ||
+		bytes[3] !== 0x04
+	) {
+		Logger.warn("WebNvaArchive", "Showcase NVA auto-hydrate returned invalid ZIP", {
+			nvaModel,
+			showcaseId,
+			byteLength: bytes.byteLength,
+		});
+		return null;
+	}
+
+	const fileName = `showcase-${showcaseId}.nva`;
+	const bundleDir = `${WEB_NVA_FILES_DIR}/${fileName}`;
+	const archive = parseWebNvaZipBytes(bytes, bundleDir);
+	await preflightWebNvaArchive(archive, options);
+	throwIfAborted(options?.signal);
+
+	// Best-effort cache into local browser OPFS so subsequent loads are instant.
+	try {
+		await saveWebUploadedNvaArchive(fileName, bytes);
+	} catch (error) {
+		Logger.warn("WebNvaArchive", "Failed to cache hydrated showcase NVA in OPFS", {
+			fileName,
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	return archive;
 }
 
 /**

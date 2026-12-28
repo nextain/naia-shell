@@ -363,10 +363,14 @@ export default function Discover({
 			setStatus(
 				result.ok
 					? t("studioNvaApply.applied", { name: item.title })
-					: t("characterTheme.applyFailed"),
+					: t("studioNvaApply.applyFailed", { reason: result.error }),
 			);
-		} catch {
-			setStatus(t("characterTheme.applyFailed"));
+		} catch (err) {
+			setStatus(
+				t("studioNvaApply.applyFailed", {
+					reason: err instanceof Error ? err.message : String(err),
+				}),
+			);
 		} finally {
 			setBusy(false);
 		}

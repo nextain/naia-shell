@@ -270,10 +270,10 @@ describe("PulipTTS Korean browser-default engine", () => {
 		}
 	});
 
-	it("resolves PulipTTS voice ids (pulip=0, seori=1, baram=2, default=baram)", () => {
-		expect(DEFAULT_PULIP_VOICE).toBe("baram");
-		expect(resolvePulipVoiceId(undefined)).toBe(2);
-		expect(resolvePulipVoiceId("")).toBe(2);
+	it("resolves PulipTTS voice ids (pulip=0, seori=1, baram=2, default=seori)", () => {
+		expect(DEFAULT_PULIP_VOICE).toBe("seori");
+		expect(resolvePulipVoiceId(undefined)).toBe(1);
+		expect(resolvePulipVoiceId("")).toBe(1);
 		expect(resolvePulipVoiceId("pulip")).toBe(0);
 		expect(resolvePulipVoiceId("0")).toBe(0);
 		expect(resolvePulipVoiceId(0)).toBe(0);
@@ -281,7 +281,7 @@ describe("PulipTTS Korean browser-default engine", () => {
 		expect(resolvePulipVoiceId("1")).toBe(1);
 		expect(resolvePulipVoiceId("baram")).toBe(2);
 		expect(resolvePulipVoiceId("2")).toBe(2);
-		expect(resolvePulipVoiceId("unknown-voice")).toBe(2);
+		expect(resolvePulipVoiceId("unknown-voice")).toBe(1);
 	});
 
 	it("measures centered PCM RMS level accurately and emits duration/readSpeechLevel/onDurationChange", async () => {
@@ -312,7 +312,7 @@ describe("PulipTTS Korean browser-default engine", () => {
 		});
 
 		const req = posted[0] as { id: number; voice: number };
-		expect(req.voice).toBe(2); // default baram
+		expect(req.voice).toBe(1); // default seori
 
 		worker.emitMessage({
 			type: "chunk",

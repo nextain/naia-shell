@@ -1693,4 +1693,58 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 
 		unmount();
 	});
+
+	it("#3 regression: auto-hydrates missing showcase-shw_b5fcde11dd20.nva from /api/showcase/<id>/avatar/download", async () => {
+		setWebAssetsModeForTests(true);
+		vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive").mockResolvedValue(null);
+		const hydratedArchive: webNvaArchive.LoadedWebNvaArchive = {
+			bundleDir: "opfs://naia-adk/naia-settings/nva-files/showcase-shw_b5fcde11dd20.nva",
+			manifest: parseNvaManifest(webManifestJson),
+			files: new Map(),
+			resolveAssetUrl: vi.fn(async (rel) => `blob:hydrated/${rel}`),
+			loadAssetBlob: vi.fn(async () => new Blob(["clip"], { type: "video/webm" })),
+		};
+		const hydrateSpy = vi
+			.spyOn(webNvaArchive, "hydrateShowcaseWebNvaArchive")
+			.mockResolvedValue(hydratedArchive);
+
+		const { container } = render(
+			<VideoAvatarCanvas nvaModel="showcase-shw_b5fcde11dd20.nva" />,
+		);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-mode",
+				"prebaked",
+			),
+		);
+		expect(hydrateSpy).toHaveBeenCalledWith(
+			"showcase-shw_b5fcde11dd20.nva",
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
+		);
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+	});
+
+	it("#3 regression: missing/404 showcase NVA gracefully falls back to built-in naia without error screen", async () => {
+		setWebAssetsModeForTests(true);
+		vi.spyOn(webNvaArchive, "loadWebUploadedNvaArchive").mockResolvedValue(null);
+		vi.spyOn(webNvaArchive, "hydrateShowcaseWebNvaArchive").mockResolvedValue(null);
+		const fetchSpy = mockWebAvatarAssets();
+
+		const { container } = render(
+			<VideoAvatarCanvas nvaModel="showcase-missing_test.nva" />,
+		);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-mode",
+				"prebaked",
+			),
+		);
+		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
+			signal: expect.any(AbortSignal),
+		});
+		expect(
+			container.querySelector("output[data-video-avatar-status='error']"),
+		).toBeNull();
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBeNull();
+	});
 });

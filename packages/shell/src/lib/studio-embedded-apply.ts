@@ -6,7 +6,7 @@ import {
 	isStudioNvaApplyRequest,
 } from "./studio-nva-apply-request";
 import { webAdkOpfsPath } from "./web-runtime/web-adk-path";
-import { getWebFs } from "./web-runtime/web-fs";
+import { getOpfsWebFs, getWebFs } from "./web-runtime/web-fs";
 import { isWebMode } from "./web-runtime/web-assets";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-runtime/web-nva-archive";
 import {
@@ -386,7 +386,9 @@ async function defaultWriteOpfsNva(
 	fileName: string,
 	bytes: Uint8Array,
 ): Promise<void> {
-	const fs = getWebFs();
+	// Store downloaded `.nva` archives directly in fast local browser OPFS so
+	// remote Master Bridge sessions never hang pushing multi-MB ZIPs over WSS relay.
+	const fs = getOpfsWebFs();
 	await fs.ensureDir(webAdkOpfsPath("naia-settings/nva-files"));
 	await fs.writeBytes(webAdkOpfsPath(`naia-settings/nva-files/${fileName}`), bytes);
 }

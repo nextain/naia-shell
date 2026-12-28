@@ -6,4 +6,4 @@ export const PULIP_VOICE_IDS = {
 
 export type PulipVoiceName = keyof typeof PULIP_VOICE_IDS;
 
-export const DEFAULT_PULIP_VOICE: PulipVoiceName = "baram";
+export const DEFAULT_PULIP_VOICE: PulipVoiceName = "seori";

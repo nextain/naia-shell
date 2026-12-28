@@ -451,7 +451,7 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 			voice: 1,
 		});
 
-		// 4. Missing custom model falls back gracefully to built-in PulipTTS default (baram = voice 2)
+		// 4. Missing custom model falls back gracefully to built-in PulipTTS default (seori = voice 1)
 		const res4 = await engine.speak({
 			text: "삭제된 커스텀 음성 폴백",
 			voice: "custom:deleted-model:3",
@@ -460,7 +460,7 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 		expect(posted[3]).toMatchObject({
 			type: "speak",
 			modelKey: "builtin",
-			voice: 2,
+			voice: 1,
 		});
 
 		// 5. Failing custom model falls back to built-in PulipTTS without latching permanent failure
@@ -476,7 +476,65 @@ describe("custom-browser-voice-store (OPFS + Master Bridge persistence & validat
 			.find((m) => m.type === "speak");
 		expect(lastSpeak).toMatchObject({
 			modelKey: "builtin",
-			voice: 2,
+			voice: 1,
+		});
+	});
+
+	it("#8 regression: missing custom:alpha-emotion-v1-int8:3 with empty OPFS falls back audibly to built-in seori (speaker 1) with lip-sync", async () => {
+		const emptyOpfs = createMemoryWebFs();
+		setWebFsForTests(emptyOpfs);
+
+		const posted: Array<Record<string, unknown>> = [];
+		const worker: PulipWorkerLike = {
+			onmessage: null,
+			onerror: null,
+			postMessage(msg: unknown) {
+				const rec = msg as Record<string, unknown>;
+				posted.push(rec);
+				if (rec.type === "speak") {
+					const id = rec.id as number;
+					const modelKey = rec.modelKey as string;
+					queueMicrotask(() => {
+						worker.onmessage?.({
+							data: { type: "ready", modelKey },
+						} as MessageEvent);
+						worker.onmessage?.({
+							data: {
+								type: "chunk",
+								id,
+								index: 0,
+								last: true,
+								sampleRate: 24000,
+								pcm: new Float32Array(2400).fill(0.2),
+							},
+						} as MessageEvent);
+					});
+				}
+			},
+			terminate: vi.fn(),
+		};
+
+		const onPlaybackStart = vi.fn();
+		const engine = new PulipTtsEngine({
+			createWorker: () => worker,
+			createAudioContext: () => createMockAudioContext(),
+			readCustomModel: (modelId) =>
+				readCustomBrowserVoiceModel(modelId, { fs: emptyOpfs }),
+		});
+
+		const result = await engine.speak({
+			text: "원격 PC에서도 서리 목소리로 바로 말합니다.",
+			voice: "custom:alpha-emotion-v1-int8:3",
+			onPlaybackStart,
+		});
+
+		expect(result.played).toBe(true);
+		expect(onPlaybackStart).toHaveBeenCalledTimes(1);
+		expect(posted).toHaveLength(1);
+		expect(posted[0]).toMatchObject({
+			type: "speak",
+			modelKey: "builtin",
+			voice: 1,
 		});
 	});
 

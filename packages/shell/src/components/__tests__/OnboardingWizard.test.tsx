@@ -112,10 +112,11 @@ vi.mock("../../lib/onboarding-core", () => ({
 	})),
 }));
 
-// Mock getLocale to return "ko" so Korean strings are used
+const mockedLocale = vi.hoisted(() => ({ current: "ko" as string }));
+// Mock getLocale to return mockedLocale.current (default "ko")
 vi.mock("../../lib/i18n", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../lib/i18n")>();
-	return { ...actual, getLocale: () => "ko" as any };
+	return { ...actual, getLocale: () => mockedLocale.current as any };
 });
 
 import { useAppStore } from "../../stores/app";
@@ -241,6 +242,7 @@ describe("OnboardingWizard", () => {
 	});
 
 	afterEach(() => {
+		mockedLocale.current = "ko";
 		coreOnboarding.enabled = false;
 		coreOnboarding.completeWith.mockClear();
 		setWebAssetsModeForTests(null);
@@ -1135,32 +1137,46 @@ describe("OnboardingWizard", () => {
 		window.removeEventListener("naia-avatar-preview", onPreview);
 	});
 
-	it("persists ttsProvider='pulip' and ttsVoice='baram' when web onboarding completes without cloud or OS voice", async () => {
-		setWebAssetsModeForTests(true);
-		try {
-			renderAtAgentName();
-			await act(async () => {
-				await Promise.resolve();
-			});
-			advanceFromAgentNameToProvider();
-			// Skip provider login -> Step voice
-			fireEvent.click(screen.getByText(/Set up later/));
-			flush();
-			// Advance from voice without picking cloud/OS voice -> complete
-			clickNextByClass();
-			fireEvent.click(
-				screen.getByRole("button", { name: /시작하기|Get Started/ }),
+	it.each(["ko", "en"] as const)(
+		"#1 regression: persists ttsProvider='pulip' and ttsVoice='seori' across %s onboarding even if base had nextain/browser",
+		async (locale) => {
+			mockedLocale.current = locale;
+			setWebAssetsModeForTests(true);
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6-luna",
+					ttsProvider: "nextain",
+					ttsVoice: "ko-KR-SunHiNeural",
+					onboardingComplete: false,
+				}),
 			);
-			await act(async () => {
-				for (let i = 0; i < 10; i++) await Promise.resolve();
-			});
+			try {
+				renderAtAgentName();
+				await act(async () => {
+					await Promise.resolve();
+				});
+				advanceFromAgentNameToProvider();
+				// Skip provider login -> Step voice
+				fireEvent.click(screen.getByTestId("onboarding-provider-later"));
+				flush();
+				// Advance from voice without picking cloud/OS voice -> complete
+				clickNextByClass();
+				fireEvent.click(
+					screen.getByRole("button", { name: /시작하기|Get Started/ }),
+				);
+				await act(async () => {
+					for (let i = 0; i < 10; i++) await Promise.resolve();
+				});
 
-			const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(config.ttsEnabled).toBe(true);
-			expect(config.ttsProvider).toBe("pulip");
-			expect(config.ttsVoice).toBe("baram");
-		} finally {
-			setWebAssetsModeForTests(null);
-		}
-	});
+				const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
+				expect(config.ttsEnabled).toBe(true);
+				expect(config.ttsProvider).toBe("pulip");
+				expect(config.ttsVoice).toBe("seori");
+			} finally {
+				setWebAssetsModeForTests(null);
+			}
+		},
+	);
 });

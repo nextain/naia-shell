@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getAdkPath, readLocalBlob, toLocalBlobUrl } from "../lib/adk-store";
+import { DEFAULT_NVA_MODEL } from "../lib/avatar-presets";
 import { selectAmbientIdle } from "../lib/avatar/ambient-idle";
 import {
 	avatarSmoothingQuality,
@@ -34,6 +35,7 @@ import {
 } from "../lib/broadcast-audio-bridge";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
+import { Logger } from "../lib/logger";
 import {
 	type NvaManifest,
 	collectNvaManifestClipPaths,
@@ -53,7 +55,10 @@ import {
 } from "../lib/web-runtime/web-assets";
 import {
 	type LoadedWebNvaArchive,
+	extractShowcaseNvaId,
+	hydrateShowcaseWebNvaArchive,
 	isAbortError,
+	isCustomUploadedNvaFileName,
 	loadWebUploadedNvaArchive,
 } from "../lib/web-runtime/web-nva-archive";
 import { hasParentDirectorySegment } from "../lib/web-runtime/web-adk-policy";
@@ -448,6 +453,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 				}
 			};
 			void (async () => {
+				let fellBackToDefaultStock = false;
 				if (!isTrustedStudioRemoteDir) {
 					const uploaded = await loadWebUploadedNvaArchive(trimmedModel, {
 						signal: abortController.signal,
@@ -469,9 +475,68 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 						});
 						return;
 					}
+					if (extractShowcaseNvaId(trimmedModel)) {
+						try {
+							const hydrated = await hydrateShowcaseWebNvaArchive(
+								trimmedModel,
+								{ signal: abortController.signal },
+							);
+							if (disposed || abortController.signal.aborted) return;
+							if (hydrated) {
+								if (!preserveActive) {
+									setError("");
+									useCascadeAvatarStore.getState().setNvaLoadError(null);
+								}
+								setMountAttempt({
+									source: {
+										modelId: nvaModel,
+										manifest: hydrated.manifest,
+										bundleDir: hydrated.bundleDir,
+										webArchive: hydrated,
+									},
+									recoveryTick: 0,
+								});
+								return;
+							}
+						} catch (hydrateErr) {
+							if (
+								disposed ||
+								abortController.signal.aborted ||
+								isAbortError(hydrateErr)
+							) {
+								return;
+							}
+							Logger.warn(
+								"VideoAvatarCanvas",
+								"Showcase NVA auto-hydrate failed; falling back to built-in naia",
+								{
+									nvaModel: trimmedModel,
+									error:
+										hydrateErr instanceof Error
+											? hydrateErr.message
+											: String(hydrateErr),
+								},
+							);
+						}
+						Logger.warn(
+							"VideoAvatarCanvas",
+							"Showcase NVA unavailable; falling back to built-in naia",
+							{ nvaModel: trimmedModel },
+						);
+						fellBackToDefaultStock = true;
+					} else if (isCustomUploadedNvaFileName(trimmedModel)) {
+						Logger.warn(
+							"VideoAvatarCanvas",
+							"Custom NVA archive missing locally; falling back to built-in naia",
+							{ nvaModel: trimmedModel },
+						);
+						fellBackToDefaultStock = true;
+					}
 				}
 				let directory: string;
-				if (isTrustedStudioRemoteDir) {
+				if (fellBackToDefaultStock) {
+					directory = resolveWebPublicAssetUrl(`/nva/${DEFAULT_NVA_MODEL}`);
+				} else if (isTrustedStudioRemoteDir) {
 					directory = trimmedModel
 						.replace(/\/manifest\.json$/i, "")
 						.replace(/\/+$/, "");

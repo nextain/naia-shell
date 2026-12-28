@@ -520,3 +520,82 @@ describe("AppStoreGallery preload='auto' and stable autoplay", () => {
 		expect(playSpy).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("#9 regression: Remote bridge local-first NVA apply & accurate error reporting", () => {
+	it("shows studioNvaApply.applyFailed (never characterTheme.applyFailed) when applyAvatar fails", async () => {
+		vi.stubGlobal("isSecureContext", true);
+		setWebAdkStatus({ phase: "ready" });
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia_test_key_1234567890");
+
+		vi.spyOn(studioEmbedModule, "dispatchStudioEmbeddedApply").mockResolvedValue({
+			ok: false,
+			runtime: "web",
+			error: "download_http_502",
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(
+				new Response(
+					JSON.stringify({
+						items: [
+							{
+								kind: "avatar",
+								id: "av_fail_1",
+								avatarId: "av_fail_1",
+								title: "실패 아바타",
+								downloadUrl: "/api/showcase/av_fail_1/avatar/download",
+								visibility: "public",
+							},
+						],
+					}),
+					{ headers: { "content-type": "application/json" } },
+				),
+			),
+		);
+
+		render(<Discover />);
+		fireEvent.click(await screen.findByRole("button", { name: /실패 아바타/ }));
+		fireEvent.click(screen.getByTestId("discover-apply-avatar"));
+
+		const statusEl = await screen.findByRole("status");
+		expect(statusEl).toHaveTextContent("아바타 적용에 실패했습니다: download_http_502");
+		expect(statusEl.textContent).not.toContain("테마 영상 재생");
+		expect(statusEl.textContent).not.toContain("라이브러리 용량");
+	});
+
+	it("writes downloaded showcase NVA directly to local OPFS without pushing binary bytes over active LocalBridgeWebFs", async () => {
+		const { createMemoryWebFs, setLocalBridgeWebFs, setWebFsForTests } =
+			await import("../../../lib/web-runtime/web-fs");
+		const bridgeFs = createMemoryWebFs();
+		const bridgeWriteSpy = vi.spyOn(bridgeFs, "writeBytes");
+		const opfsMemFs = createMemoryWebFs();
+		const opfsWriteSpy = vi.spyOn(opfsMemFs, "writeBytes");
+		setLocalBridgeWebFs(bridgeFs);
+		setWebFsForTests(opfsMemFs);
+
+		const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+		const res = await studioEmbedModule.dispatchStudioEmbeddedApply(
+			{
+				type: studioEmbedModule.STUDIO_EMBEDDED_APPLY_NVA_EVENT,
+				avatarId: "showcase-shw_bridge_local",
+				requestId: "req-bridge-1",
+				environment: "development",
+				downloadUrl:
+					"https://dev.naia.land/api/showcase/shw_bridge_local/avatar/download",
+			},
+			{
+				isWeb: true,
+				fetchImpl: vi.fn(async () => new Response(zipBytes, { status: 200 })),
+			},
+		);
+
+		try {
+			expect(res.ok).toBe(true);
+			expect(opfsWriteSpy).toHaveBeenCalledTimes(1);
+			expect(bridgeWriteSpy).not.toHaveBeenCalled();
+		} finally {
+			setLocalBridgeWebFs(null);
+			setWebFsForTests(null);
+		}
+	});
+});
