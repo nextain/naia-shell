@@ -1706,4 +1706,118 @@ describe("PulipTTS Korean browser-default engine", () => {
 			(globalThis as { caches?: unknown }).caches = origCaches;
 		}
 	});
+
+	it("pulip-worker treats 200 text/html SPA fallback for model.int8.onnx.gz as a miss and loads ./model.int8.onnx", async () => {
+		const workerSrc = readFileSync(
+			resolve(__dirname, "../../../../public/tts/pulip/pulip-worker.js"),
+			"utf8",
+		);
+		const executableSrc = workerSrc
+			.replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
+			.replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
+			.replaceAll("import.meta.url", '"https://naia.local/tts/pulip/pulip-worker.js"');
+
+		const rawOnnxBytes = new Uint8Array([0x08, 0x07, 0x12, 0x04, 0x6f, 0x6e, 0x6e, 0x78]);
+		const fetchedUrls: string[] = [];
+		const createdModelBytes: Uint8Array[] = [];
+
+		const mockFetch = vi.fn(async (url: string) => {
+			fetchedUrls.push(String(url));
+			if (String(url).endsWith("model.int8.onnx.gz")) {
+				return new Response("<!doctype html><html><body>SPA</body></html>", {
+					status: 200,
+					headers: new Headers({ "content-type": "text/html; charset=utf-8" }),
+				});
+			}
+			if (String(url).endsWith("model.int8.onnx")) {
+				return new Response(rawOnnxBytes.slice(), {
+					status: 200,
+					headers: new Headers({
+						"content-type": "application/octet-stream",
+						"content-length": String(rawOnnxBytes.byteLength),
+					}),
+				});
+			}
+			return new Response("Not Found", { status: 404 });
+		});
+
+		const posted: Array<Record<string, unknown>> = [];
+		const workerSelf: Record<string, unknown> = {
+			PulipG2P: {
+				phonemize: () => ({ ids: [0, 1, 2, 0], stress: [0, 0, 0, 0] }),
+			},
+			onmessage: null,
+		};
+		const ortMock = {
+			env: { wasm: { numThreads: 1, wasmPaths: {} } },
+			Tensor: class MockTensor {
+				constructor(
+					public type: string,
+					public data: unknown,
+					public dims: number[],
+				) {}
+			},
+			InferenceSession: {
+				create: vi.fn(async (bytes: Uint8Array) => {
+					createdModelBytes.push(bytes);
+					return {
+						inputNames: [
+							"tokens",
+							"stress",
+							"voice",
+							"speed",
+							"pitch_shift",
+							"pitch_range",
+						],
+						outputNames: ["audio"],
+						run: vi.fn(),
+						release: vi.fn().mockResolvedValue(undefined),
+					};
+				}),
+			},
+		};
+		const run = new Function(
+			"ort",
+			"self",
+			"postMessage",
+			"Blob",
+			"DecompressionStream",
+			"caches",
+			"fetch",
+			"Response",
+			"Headers",
+			"parseOnnxVoicePackMetadata",
+			"resolveVoicePackAgainstProbedCount",
+			executableSrc,
+		);
+		run(
+			ortMock,
+			workerSelf,
+			(msg: Record<string, unknown>) => posted.push(msg),
+			NodeBlob,
+			NodeDecompressionStream,
+			undefined,
+			mockFetch,
+			Response,
+			Headers,
+			() => null,
+			(_pack: unknown, count: number) => ({
+				voiceCount: count,
+				defaultSpeakerIndex: 0,
+			}),
+		);
+
+		(workerSelf.onmessage as (ev: { data: Record<string, unknown> }) => void)({
+			data: { type: "init" },
+		});
+
+		await vi.waitFor(() => {
+			expect(posted.some((m) => m.type === "ready")).toBe(true);
+		});
+		expect(fetchedUrls).toEqual([
+			"https://naia.local/tts/pulip/model.int8.onnx.gz",
+			"https://naia.local/tts/pulip/model.int8.onnx",
+		]);
+		expect(Array.from(createdModelBytes[0]!)).toEqual(Array.from(rawOnnxBytes));
+	});
 });

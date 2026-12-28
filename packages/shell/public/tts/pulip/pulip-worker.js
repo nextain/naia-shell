@@ -192,6 +192,16 @@ function hasServerValidatorChanged(cachedHeaders, headHeaders) {
 	return false;
 }
 
+function isHtmlResponse(response) {
+	return (
+		Boolean(response) &&
+		response.ok &&
+		(response.headers?.get?.("content-type") || "")
+			.toLowerCase()
+			.includes("text/html")
+	);
+}
+
 async function downloadModelBytes() {
 	await evictLegacyModelCaches();
 	const cache =
@@ -216,6 +226,7 @@ async function downloadModelBytes() {
 			if (
 				headRes &&
 				headRes.ok &&
+				!isHtmlResponse(headRes) &&
 				hasServerValidatorChanged(hit.headers, headRes.headers)
 			) {
 				stale = true;
@@ -231,19 +242,22 @@ async function downloadModelBytes() {
 	}
 
 	let res = await fetch(MODEL_URL, { cache: "no-cache" });
-	if (!res.ok) {
+	if (!res.ok || isHtmlResponse(res)) {
 		const fallbackRes = await fetch(MODEL_FALLBACK_URL, {
 			cache: "no-cache",
 		}).catch(() => null);
-		if (fallbackRes && fallbackRes.ok) {
+		if (fallbackRes && fallbackRes.ok && !isHtmlResponse(fallbackRes)) {
 			res = fallbackRes;
 		}
 	}
-	if (!res.ok) {
+	if (!res.ok || isHtmlResponse(res)) {
 		if (hit) {
 			return new Uint8Array(await hit.arrayBuffer());
 		}
-		throw makeError("DOWNLOAD_FAILED", `HTTP ${res.status}`);
+		throw makeError(
+			"DOWNLOAD_FAILED",
+			isHtmlResponse(res) ? "Unexpected HTML response" : `HTTP ${res.status}`,
+		);
 	}
 
 	const total = Number(res.headers.get("content-length")) || 6641374;
