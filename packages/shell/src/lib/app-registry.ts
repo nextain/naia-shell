@@ -42,6 +42,7 @@ export interface NaiaTool {
 		type: "object";
 		properties?: Record<string, unknown>;
 		required?: string[];
+		additionalProperties?: boolean;
 	};
 	/** Permission tier (0=auto, 1=notify, 2=confirm, 3=block). Default 1. */
 	tier?: number;
@@ -186,24 +187,34 @@ export function validateAppToolArgs(args: unknown): string | null {
 	return null;
 }
 
-export function validateAppToolParameters(
-	tool: NaiaTool | undefined,
-	args: Record<string, unknown>,
+interface JsonSchemaNode {
+	type?: unknown;
+	properties?: Record<string, unknown>;
+	required?: unknown;
+	additionalProperties?: unknown;
+	minimum?: unknown;
+	maximum?: unknown;
+	minLength?: unknown;
+	maxLength?: unknown;
+	enum?: unknown;
+	items?: unknown;
+}
+
+const MAX_SCHEMA_VALIDATION_DEPTH = 16;
+
+function validateJsonSchemaNode(
+	value: unknown,
+	schema: JsonSchemaNode,
+	pathLabel: string,
+	depth = 0,
 ): string | null {
-	const argsError = validateAppToolArgs(args);
-	if (argsError) return argsError;
-	const schema = tool?.parameters;
-	if (!schema) return null;
-	for (const key of schema.required ?? []) {
-		if (!Object.prototype.hasOwnProperty.call(args, key)) {
-			return `Missing required tool argument: ${key}`;
-		}
+	if (depth > MAX_SCHEMA_VALIDATION_DEPTH) {
+		return `Tool argument ${pathLabel || "root"} exceeds maximum nesting depth`;
 	}
-	for (const [key, value] of Object.entries(args)) {
-		const property = schema.properties?.[key];
-		if (!property || typeof property !== "object" || property === null)
-			continue;
-		const type = (property as { type?: unknown }).type;
+
+	const type = schema.type;
+	const label = pathLabel || "root";
+	if (typeof type === "string") {
 		const matches =
 			type === "string"
 				? typeof value === "string"
@@ -220,9 +231,131 @@ export function validateAppToolParameters(
 										typeof value === "object" &&
 										!Array.isArray(value)
 									: true;
-		if (!matches) return `Invalid type for tool argument: ${key}`;
+		if (!matches) return `Invalid type for tool argument: ${label}`;
 	}
+
+	if (Array.isArray(schema.enum)) {
+		const allowed = schema.enum.some((entry) => entry === value);
+		if (!allowed) {
+			return `Invalid enum value for tool argument: ${label}`;
+		}
+	}
+
+	if (typeof value === "number") {
+		if (
+			typeof schema.minimum === "number" &&
+			Number.isFinite(schema.minimum) &&
+			value < schema.minimum
+		) {
+			return `Tool argument ${label} must be >= ${schema.minimum}`;
+		}
+		if (
+			typeof schema.maximum === "number" &&
+			Number.isFinite(schema.maximum) &&
+			value > schema.maximum
+		) {
+			return `Tool argument ${label} must be <= ${schema.maximum}`;
+		}
+	}
+
+	if (typeof value === "string") {
+		if (
+			typeof schema.minLength === "number" &&
+			Number.isFinite(schema.minLength) &&
+			value.length < schema.minLength
+		) {
+			return `Tool argument ${label} must have length >= ${schema.minLength}`;
+		}
+		if (
+			typeof schema.maxLength === "number" &&
+			Number.isFinite(schema.maxLength) &&
+			value.length > schema.maxLength
+		) {
+			return `Tool argument ${label} must have length <= ${schema.maxLength}`;
+		}
+	}
+
+	if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+		const record = value as Record<string, unknown>;
+		const props =
+			schema.properties &&
+			typeof schema.properties === "object" &&
+			!Array.isArray(schema.properties)
+				? (schema.properties as Record<string, unknown>)
+				: undefined;
+
+		if (Array.isArray(schema.required)) {
+			for (const reqKey of schema.required) {
+				if (
+					typeof reqKey === "string" &&
+					!Object.prototype.hasOwnProperty.call(record, reqKey)
+				) {
+					const fullKey = pathLabel ? `${pathLabel}.${reqKey}` : reqKey;
+					return `Missing required tool argument: ${fullKey}`;
+				}
+			}
+		}
+
+		if (schema.additionalProperties === false) {
+			for (const key of Object.keys(record)) {
+				if (!props || !Object.prototype.hasOwnProperty.call(props, key)) {
+					const fullKey = pathLabel ? `${pathLabel}.${key}` : key;
+					return `Unknown tool argument: ${fullKey}`;
+				}
+			}
+		}
+
+		if (props) {
+			for (const [key, propValue] of Object.entries(record)) {
+				const propSchema = props[key];
+				if (
+					!propSchema ||
+					typeof propSchema !== "object" ||
+					Array.isArray(propSchema)
+				) {
+					continue;
+				}
+				const fullKey = pathLabel ? `${pathLabel}.${key}` : key;
+				const err = validateJsonSchemaNode(
+					propValue,
+					propSchema as JsonSchemaNode,
+					fullKey,
+					depth + 1,
+				);
+				if (err) return err;
+			}
+		}
+	}
+
+	if (
+		Array.isArray(value) &&
+		schema.items &&
+		typeof schema.items === "object" &&
+		!Array.isArray(schema.items)
+	) {
+		for (let i = 0; i < value.length; i++) {
+			const err = validateJsonSchemaNode(
+				value[i],
+				schema.items as JsonSchemaNode,
+				`${label}[${i}]`,
+				depth + 1,
+			);
+			if (err) return err;
+		}
+	}
+
 	return null;
+}
+
+export function validateAppToolParameters(
+	tool: NaiaTool | undefined,
+	args: Record<string, unknown>,
+): string | null {
+	const argsError = validateAppToolArgs(args);
+	if (argsError) return argsError;
+	const schema = tool?.parameters;
+	if (!schema) return null;
+	return validateJsonSchemaNode(args, schema, "", 0);
 }
 
 export function resolveAppToolTargetOrigin(src: string): string | null {

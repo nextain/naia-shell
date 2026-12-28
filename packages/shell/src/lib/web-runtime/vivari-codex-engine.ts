@@ -1,5 +1,6 @@
 import { AX_TOOL_NAMES } from "../../apps/ax-dashboard/ax-tool-specs";
 import { requestAxVibeOpen } from "../../apps/ax-dashboard/ax-vibe-open";
+import { SKILL_OPEN_APP } from "../app-launcher-skill";
 import { type AppDescriptor, appRegistry } from "../app-registry";
 import { BGM_ACTIONS, SKILL_YOUTUBE_BGM } from "../bgm-skill-spec";
 import { requestWebCreditRefresh } from "../lab-balance";
@@ -407,6 +408,7 @@ const RESERVED_SPECIALIZED_TOOLS = new Set<string>([
 	...AX_TOOL_NAMES,
 	...APPSTORE_TOOL_NAMES,
 	SKILL_YOUTUBE_BGM.name,
+	SKILL_OPEN_APP.name,
 ]);
 const MAX_APP_TOOLS_SECTION_CHARS = 3200;
 const MAX_TOOL_DESCRIPTION_CHARS = 280;
@@ -511,6 +513,7 @@ export function buildVivariAppAndBgmInstructions(
 ): string {
 	const lines = [
 		`- YouTube BGM (${SKILL_YOUTUBE_BGM.name}): {"operation":"app_tool","tool":"${SKILL_YOUTUBE_BGM.name}","args":{"action":"${BGM_ACTIONS.slice(0, 6).join("|")}|status|volume|...","query":"..."}} (or "ax_tool"). To switch/change songs immediately, pass "replace": true (e.g., {"action":"play","query":"...","replace":true}). ALWAYS call ${SKILL_YOUTUBE_BGM.name} for YouTube BGM/music requests.`,
+		`- App Launcher (${SKILL_OPEN_APP.name}): {"operation":"app_tool","tool":"${SKILL_OPEN_APP.name}","args":{"appId":"land.naia.word","filePath":"docs/sample.hwpx"}} (or "ax_tool"). Open an allowlisted installed or built-in Naia app (such as 'land.naia.word' with an optional workspace-relative .docx/.hwpx/.hwp filePath) so its tools and live context become active.`,
 		'- Installed / Active App Tools: {"operation":"app_tool","tool":"<tool_name>","args":{...}} (also accepted via operation "ax_tool"). When an app is open or installed and provides a tool matching the user request (e.g., tarot draw, character card, slides, office), ALWAYS call the app tool rather than answering in plain text alone.',
 	];
 	const appToolsSummary = formatRegisteredAppToolsForInstructions(registry);

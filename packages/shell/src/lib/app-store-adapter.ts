@@ -318,6 +318,59 @@ async function readHostedSvgIcon(
  * - Rejects the manifest if `meta.id` is present and differs from `appId`.
  * - Requires exact `meta.id === appId` before accepting `meta.tools`.
  */
+async function readResponseTextWithByteCap(
+	res: Response,
+	maxBytes: number,
+): Promise<string | null> {
+	const contentLength = res.headers?.get?.("content-length");
+	if (contentLength) {
+		const parsedLength = Number(contentLength);
+		if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+			await res.body?.cancel?.().catch(() => {});
+			return null;
+		}
+	}
+
+	if (res.body && typeof res.body.getReader === "function") {
+		const reader = res.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value) continue;
+				const chunk =
+					value instanceof Uint8Array ? value : new Uint8Array(value);
+				totalBytes += chunk.byteLength;
+				if (totalBytes > maxBytes) {
+					await reader.cancel().catch(() => {});
+					return null;
+				}
+				chunks.push(chunk);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		const merged = new Uint8Array(totalBytes);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return new TextDecoder().decode(merged);
+	}
+
+	const rawText =
+		typeof res.text === "function"
+			? await res.text()
+			: JSON.stringify(await res.json());
+	if (new TextEncoder().encode(rawText).byteLength > maxBytes) {
+		return null;
+	}
+	return rawText;
+}
+
 export async function readHostedPackageExtras(
 	fetchImpl: typeof fetch,
 	verifiedFrameSrc: string,
@@ -332,28 +385,11 @@ export async function readHostedPackageExtras(
 	});
 	if (!res.ok) return {};
 
-	const contentLength = res.headers?.get?.("content-length");
-	if (contentLength) {
-		const parsedLength = Number(contentLength);
-		if (
-			Number.isFinite(parsedLength) &&
-			parsedLength > HOSTED_APP_JSON_MAX_BYTES
-		) {
-			return {};
-		}
-	}
-
-	let rawText: string;
-	if (typeof res.text === "function") {
-		rawText = await res.text();
-	} else {
-		rawText = JSON.stringify(await res.json());
-	}
-	if (
-		new TextEncoder().encode(rawText).byteLength > HOSTED_APP_JSON_MAX_BYTES
-	) {
-		return {};
-	}
+	const rawText = await readResponseTextWithByteCap(
+		res,
+		HOSTED_APP_JSON_MAX_BYTES,
+	);
+	if (rawText === null) return {};
 
 	let parsed: unknown;
 	try {

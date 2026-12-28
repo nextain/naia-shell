@@ -28,9 +28,11 @@ import {
 } from "./app-registry";
 import { sendAppSkills } from "./chat-service";
 import { Logger } from "./logger";
+import { WEB_ADK_PATH } from "./web-runtime/web-adk-path";
 import { getWebWorkspaceFile } from "./web-runtime/web-workspace-files";
 
 export const APP_LAUNCHER_APP_ID = "app-launcher";
+const WEB_ADK_PREFIX = `${WEB_ADK_PATH}/`;
 
 export const SAFE_BUILTIN_LAUNCH_IDS: ReadonlySet<string> = new Set([
 	"workspace",
@@ -92,19 +94,59 @@ export function isLaunchableAppDescriptor(
 	return SAFE_BUILTIN_LAUNCH_IDS.has(descriptor.id);
 }
 
-export function validateWorkspaceRelativePath(rawPath: string): string | null {
+export interface NormalizedWorkspaceFilePath {
+	relativePath: string;
+	opfsPath: string;
+}
+
+export function normalizeWorkspaceFilePath(
+	rawPath: string,
+): { ok: true; value: NormalizedWorkspaceFilePath } | { ok: false; error: string } {
 	const trimmed = rawPath.trim();
-	if (!trimmed) return "filePath must be a non-empty relative path";
-	if (trimmed.includes("\0")) return "filePath must not contain null bytes";
-	if (trimmed.includes("\\")) return "filePath must not contain backslashes";
-	if (trimmed.startsWith("/") || /^[a-zA-Z]:/.test(trimmed)) {
-		return "filePath must be a workspace-relative path";
+	if (!trimmed) {
+		return { ok: false, error: "filePath must be a non-empty relative path" };
 	}
-	const segments = trimmed.split("/");
+	if (trimmed.includes("\0")) {
+		return { ok: false, error: "filePath must not contain null bytes" };
+	}
+	if (trimmed.includes("\\")) {
+		return { ok: false, error: "filePath must not contain backslashes" };
+	}
+
+	const candidate = trimmed.startsWith(WEB_ADK_PREFIX)
+		? trimmed.slice(WEB_ADK_PREFIX.length)
+		: trimmed;
+
+	if (!candidate) {
+		return { ok: false, error: "filePath must be a non-empty relative path" };
+	}
+	if (
+		candidate.startsWith("/") ||
+		/^[a-zA-Z]:/.test(candidate) ||
+		/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate) ||
+		candidate.includes("://")
+	) {
+		return { ok: false, error: "filePath must be a workspace-relative path" };
+	}
+	const segments = candidate.split("/");
 	if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
-		return "filePath must not contain path traversal or empty segments";
+		return {
+			ok: false,
+			error: "filePath must not contain path traversal or empty segments",
+		};
 	}
-	return null;
+	return {
+		ok: true,
+		value: {
+			relativePath: candidate,
+			opfsPath: `${WEB_ADK_PREFIX}${candidate}`,
+		},
+	};
+}
+
+export function validateWorkspaceRelativePath(rawPath: string): string | null {
+	const normalized = normalizeWorkspaceFilePath(rawPath);
+	return normalized.ok ? null : normalized.error;
 }
 
 function resolveWordMime(fileName: string, blobType?: string): string {
@@ -196,25 +238,25 @@ export async function executeOpenAppSkill(
 				error: "Invalid filePath: expected a string",
 			});
 		}
-		const trimmedPath = rawFilePath.trim();
-		const pathError = validateWorkspaceRelativePath(trimmedPath);
-		if (pathError) {
+		const normalized = normalizeWorkspaceFilePath(rawFilePath);
+		if (!normalized.ok) {
 			Logger.warn("AppLauncherSkill", "Rejected invalid filePath", {
 				appId: descriptor.id,
-				error: pathError,
+				error: normalized.error,
 			});
 			return JSON.stringify({
 				ok: false,
-				error: pathError,
+				error: normalized.error,
 			});
 		}
+		const { relativePath, opfsPath } = normalized.value;
 		if (descriptor.id !== NAIA_WORD_APP_ID) {
 			return JSON.stringify({
 				ok: false,
 				error: `filePath handoff is only supported for '${NAIA_WORD_APP_ID}'`,
 			});
 		}
-		if (!WORD_FILE_EXT_RE.test(trimmedPath)) {
+		if (!WORD_FILE_EXT_RE.test(relativePath)) {
 			return JSON.stringify({
 				ok: false,
 				error:
@@ -226,45 +268,45 @@ export async function executeOpenAppSkill(
 		let bytes: Uint8Array;
 		let blobType = "";
 		try {
-			const blob = await readWorkspaceFile(trimmedPath);
+			const blob = await readWorkspaceFile(opfsPath);
 			blobType = blob.type ?? "";
 			bytes = await readBlobToUint8Array(blob);
 		} catch (cause) {
 			const detail = cause instanceof Error ? cause.message : String(cause);
 			Logger.warn("AppLauncherSkill", "Failed to read workspace file", {
 				appId: descriptor.id,
-				filePath: trimmedPath,
+				filePath: relativePath,
 				error: detail,
 			});
 			return JSON.stringify({
 				ok: false,
-				error: `Could not read workspace file '${trimmedPath}': ${detail}`,
+				error: `Could not read workspace file '${relativePath}': ${detail}`,
 			});
 		}
 
 		if (bytes.byteLength === 0) {
 			return JSON.stringify({
 				ok: false,
-				error: `Workspace file '${trimmedPath}' is empty`,
+				error: `Workspace file '${relativePath}' is empty`,
 			});
 		}
 		if (bytes.byteLength > RHWP_MAX_FILE_BYTES) {
 			return JSON.stringify({
 				ok: false,
-				error: `Workspace file '${trimmedPath}' exceeds the 25 MiB limit`,
+				error: `Workspace file '${relativePath}' exceeds the 25 MiB limit`,
 			});
 		}
 
-		const fileName = trimmedPath.split("/").pop() || "document.hwpx";
+		const fileName = relativePath.split("/").pop() || "document.hwpx";
 		const payload: PendingRhwpFilePayload = {
-			path: trimmedPath,
+			path: relativePath,
 			name: fileName,
 			mime: resolveWordMime(fileName, blobType),
 			bytes,
 			targetAppId: NAIA_WORD_APP_ID,
 		};
 		queueWordHostFile(payload);
-		fileQueued = trimmedPath;
+		fileQueued = relativePath;
 	}
 
 	const setActiveApp =
@@ -279,19 +321,42 @@ export async function executeOpenAppSkill(
 			awaitAck: true,
 			timeoutMs: SEND_SKILLS_TIMEOUT_MS,
 		});
-		if (acked) {
-			toolsRegistered = tools.map((tool) => tool.name);
-		} else {
+		if (!acked) {
 			Logger.warn("AppLauncherSkill", "sendAppSkills ack timed out or failed", {
 				appId: descriptor.id,
 				toolCount: tools.length,
 			});
+			return JSON.stringify({
+				ok: false,
+				appId: descriptor.id,
+				active: true,
+				toolsRegistered,
+				bridgeReady: false,
+				error: `Failed to register tools for '${descriptor.id}' (ack timed out or failed)`,
+				...(fileQueued ? { fileQueued } : {}),
+			});
 		}
+		toolsRegistered = tools.map((tool) => tool.name);
 
 		if (descriptor.htmlEntry) {
 			const waitBridge = deps.waitForBridge ?? waitForActiveAppBridge;
 			const timeoutMs = deps.bridgeTimeoutMs ?? DEFAULT_APP_BRIDGE_WAIT_MS;
-			await waitBridge(descriptor.id, timeoutMs);
+			const bridge = await waitBridge(descriptor.id, timeoutMs);
+			if (bridge === null || bridge === undefined) {
+				Logger.warn("AppLauncherSkill", "App tool bridge did not become ready", {
+					appId: descriptor.id,
+					timeoutMs,
+				});
+				return JSON.stringify({
+					ok: false,
+					appId: descriptor.id,
+					active: true,
+					toolsRegistered,
+					bridgeReady: false,
+					error: `App tool bridge for '${descriptor.id}' did not become ready within ${timeoutMs}ms`,
+					...(fileQueued ? { fileQueued } : {}),
+				});
+			}
 		}
 	}
 

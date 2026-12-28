@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getBridgeForApp } from "../../active-bridge";
+import { SKILL_OPEN_APP } from "../../app-launcher-skill";
 import { ActiveAppBridge, appRegistry } from "../../app-registry";
 import { SKILL_YOUTUBE_BGM } from "../../bgm-skill";
 import { buildVivariCodexDeveloperInstructions } from "../vivari-adk-skills";
@@ -465,6 +466,130 @@ describe("Vivari Codex skills bridge (BGM + appRegistry tools)", () => {
 		expect(instructions).toContain(
 			'{"action":"play","query":"...","replace":true}',
 		);
+		expect(instructions).toContain(SKILL_OPEN_APP.name);
+		expect(instructions).toContain("land.naia.word");
+	});
+
+	it("dispatches skill_open_app via app_tool and ax_tool and forwards active land.naia.word tools", async () => {
+		const fs = createMemoryWebFs();
+		const authorizeWrite = vi.fn(async () => false);
+		const executeOpenApp = vi.fn(async (args: Record<string, unknown>) => {
+			if (args.appId === "land.naia.word") {
+				return JSON.stringify({
+					ok: true,
+					appId: "land.naia.word",
+					active: true,
+					toolsRegistered: ["skill_word_get_outline"],
+				});
+			}
+			return JSON.stringify({ ok: false, error: "Unknown app" });
+		});
+
+		const dispatch = createVivariWorkspaceDispatcher({
+			fs,
+			authorizeWrite,
+			executeOpenApp,
+		});
+
+		const openRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-10",
+				request: {
+					operation: "app_tool",
+					tool: SKILL_OPEN_APP.name,
+					args: { appId: "land.naia.word", filePath: "docs/sample.hwpx" },
+				},
+			},
+		});
+		expect(openRes).toEqual({
+			method: "guest/workspaceResult",
+			params: {
+				id: "workspace-10",
+				result: {
+					output: JSON.stringify({
+						ok: true,
+						appId: "land.naia.word",
+						active: true,
+						toolsRegistered: ["skill_word_get_outline"],
+					}),
+					isError: false,
+				},
+			},
+		});
+		expect(executeOpenApp).toHaveBeenCalledWith({
+			appId: "land.naia.word",
+			filePath: "docs/sample.hwpx",
+		});
+		expect(authorizeWrite).not.toHaveBeenCalled();
+
+		const failOpenRes = await dispatch({
+			method: "guest/workspace",
+			params: {
+				id: "workspace-11",
+				request: {
+					operation: "ax_tool",
+					tool: SKILL_OPEN_APP.name,
+					args: { appId: "settings" },
+				},
+			},
+		});
+		expect(failOpenRes).toEqual({
+			method: "guest/workspaceResult",
+			params: {
+				id: "workspace-11",
+				result: {
+					output: JSON.stringify({ ok: false, error: "Unknown app" }),
+					isError: true,
+				},
+			},
+		});
+
+		// Verify active land.naia.word tools are advertised and dispatched once registered
+		const wordOutlineHandler = vi.fn(async () =>
+			JSON.stringify({ ok: true, headings: ["1. Intro"] }),
+		);
+		appRegistry.register({
+			id: "land.naia.word",
+			name: "Naia Word",
+			source: "installed",
+			storeSignatureVerified: true,
+			center: DummyCenter,
+			tools: [
+				{
+					name: "skill_word_get_outline",
+					description: "Read document outline",
+					parameters: { type: "object", properties: {} },
+					tier: 0,
+				},
+			],
+		});
+		const unsub = getBridgeForApp("land.naia.word").onToolCall(
+			"skill_word_get_outline",
+			wordOutlineHandler,
+		);
+		try {
+			const instructions = buildVivariAppAndBgmInstructions(appRegistry);
+			expect(instructions).toContain("skill_word_get_outline");
+			const handle = createVivariWorkspaceHandler({
+				fs,
+				authorizeWrite,
+				getActiveApp: () => "land.naia.word",
+			});
+			const wordRes = await handle({
+				operation: "app_tool",
+				tool: "skill_word_get_outline",
+				args: {},
+			});
+			expect(wordRes).toEqual({
+				output: JSON.stringify({ ok: true, headings: ["1. Intro"] }),
+				isError: false,
+			});
+			expect(wordOutlineHandler).toHaveBeenCalledWith({});
+		} finally {
+			unsub();
+			appRegistry.unregister("land.naia.word");
+		}
 	});
 
 	it("preserves parameter enum values, short parameter descriptions, and tool descriptions up to 280 chars", () => {

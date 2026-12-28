@@ -13,9 +13,11 @@ import {
 	SKILL_OPEN_APP,
 	executeOpenAppSkill,
 	isLaunchableAppDescriptor,
+	normalizeWorkspaceFilePath,
 	validateWorkspaceRelativePath,
 } from "../app-launcher-skill";
 import type { AppDescriptor, NaiaTool } from "../app-registry";
+import { createMemoryWebFs, setWebFsForTests } from "../web-runtime/web-fs";
 
 const DummyCenter = () => null;
 
@@ -58,6 +60,7 @@ describe("app-launcher-skill (skill_open_app)", () => {
 	afterEach(() => {
 		useAppStore.getState().setActiveApp(null);
 		delete window.__NAIA_PENDING_RHWP_FILE__;
+		setWebFsForTests(null);
 		vi.restoreAllMocks();
 	});
 
@@ -338,5 +341,153 @@ describe("app-launcher-skill (skill_open_app)", () => {
 		) as { ok: boolean; error: string };
 		expect(bigRes.ok).toBe(false);
 		expect(bigRes.error).toContain("25 MiB");
+	});
+
+	it("real OPFS contract: prefixes relative path with opfs://naia-adk/ for getWebWorkspaceFile and rejects spoofed/traversal paths", async () => {
+		const fs = createMemoryWebFs();
+		const hwpxBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xaa]);
+		await fs.writeBytes("naia-adk/docs/sample.hwpx", hwpxBytes);
+		setWebFsForTests(fs);
+
+		const wordApp = makeApp({
+			id: NAIA_WORD_APP_ID,
+			source: "installed",
+			storeSignatureVerified: true,
+			tools: WORD_TOOLS,
+		});
+
+		// Relative path -> prefixed to opfs://naia-adk/docs/sample.hwpx and read via REAL getWebWorkspaceFile
+		const relRes = JSON.parse(
+			await executeOpenAppSkill(
+				{ appId: NAIA_WORD_APP_ID, filePath: "docs/sample.hwpx" },
+				{
+					listApps: () => [wordApp],
+					sendAppSkills: async () => true,
+				},
+			),
+		) as { ok: boolean; fileQueued?: string; error?: string };
+		expect(relRes.ok).toBe(true);
+		expect(relRes.fileQueued).toBe("docs/sample.hwpx");
+		expect(Array.from(window.__NAIA_PENDING_RHWP_FILE__?.bytes ?? [])).toEqual(
+			Array.from(hwpxBytes),
+		);
+
+		// Exact opfs://naia-adk/ prefix -> safely stripped, re-validated, and read via REAL getWebWorkspaceFile
+		delete window.__NAIA_PENDING_RHWP_FILE__;
+		const prefixedRes = JSON.parse(
+			await executeOpenAppSkill(
+				{
+					appId: NAIA_WORD_APP_ID,
+					filePath: "opfs://naia-adk/docs/sample.hwpx",
+				},
+				{
+					listApps: () => [wordApp],
+					sendAppSkills: async () => true,
+				},
+			),
+		) as { ok: boolean; fileQueued?: string };
+		expect(prefixedRes.ok).toBe(true);
+		expect(prefixedRes.fileQueued).toBe("docs/sample.hwpx");
+
+		// Reject other schemes, traversal, and bypass attempts after stripping prefix
+		for (const bad of [
+			"opfs://evil/a.hwpx",
+			"../secret.hwpx",
+			"opfs://naia-adk/../secret.hwpx",
+			"opfs://naia-adk/http://evil/a.hwpx",
+			"opfs://naia-adk//docs/sample.hwpx",
+			"opfs://naia-adk/",
+			"http://evil.example/a.hwpx",
+			"file:///etc/passwd.hwpx",
+		]) {
+			expect(normalizeWorkspaceFilePath(bad).ok).toBe(false);
+			const rejected = JSON.parse(
+				await executeOpenAppSkill(
+					{ appId: NAIA_WORD_APP_ID, filePath: bad },
+					{
+						listApps: () => [wordApp],
+						sendAppSkills: async () => true,
+					},
+				),
+			) as { ok: boolean; error?: string };
+			expect(rejected.ok).toBe(false);
+			expect(rejected.error).toBeTruthy();
+		}
+	});
+
+	it("returns ok: false with bridgeReady: false when sendAppSkills fails or times out", async () => {
+		const wordApp = makeApp({
+			id: NAIA_WORD_APP_ID,
+			source: "installed",
+			storeSignatureVerified: true,
+			htmlEntry: "https://dev.naia.land/hosted-apps/naia-word/index.html",
+			tools: WORD_TOOLS,
+		});
+		const waitForBridge = vi.fn(async () => ({}));
+
+		const res = JSON.parse(
+			await executeOpenAppSkill(
+				{ appId: NAIA_WORD_APP_ID },
+				{
+					listApps: () => [wordApp],
+					sendAppSkills: async () => false,
+					waitForBridge,
+				},
+			),
+		) as {
+			ok: boolean;
+			appId: string;
+			active: boolean;
+			toolsRegistered: string[];
+			bridgeReady: boolean;
+			error?: string;
+		};
+
+		expect(res.ok).toBe(false);
+		expect(res.appId).toBe(NAIA_WORD_APP_ID);
+		expect(res.active).toBe(true);
+		expect(res.toolsRegistered).toEqual([]);
+		expect(res.bridgeReady).toBe(false);
+		expect(res.error).toContain("Failed to register tools");
+		expect(waitForBridge).not.toHaveBeenCalled();
+	});
+
+	it("returns ok: false with bridgeReady: false when iframe waitForBridge returns null", async () => {
+		const wordApp = makeApp({
+			id: NAIA_WORD_APP_ID,
+			source: "installed",
+			storeSignatureVerified: true,
+			htmlEntry: "https://dev.naia.land/hosted-apps/naia-word/index.html",
+			tools: WORD_TOOLS,
+		});
+
+		const res = JSON.parse(
+			await executeOpenAppSkill(
+				{ appId: NAIA_WORD_APP_ID },
+				{
+					listApps: () => [wordApp],
+					sendAppSkills: async () => true,
+					waitForBridge: async () => null,
+					bridgeTimeoutMs: 120,
+				},
+			),
+		) as {
+			ok: boolean;
+			appId: string;
+			active: boolean;
+			toolsRegistered: string[];
+			bridgeReady: boolean;
+			error?: string;
+		};
+
+		expect(res.ok).toBe(false);
+		expect(res.appId).toBe(NAIA_WORD_APP_ID);
+		expect(res.active).toBe(true);
+		expect(res.toolsRegistered).toEqual([
+			"skill_word_get_outline",
+			"skill_word_replace_text",
+		]);
+		expect(res.bridgeReady).toBe(false);
+		expect(res.error).toContain("120ms");
 	});
 });
