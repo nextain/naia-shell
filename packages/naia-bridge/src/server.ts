@@ -427,10 +427,86 @@ function mergeMonotonicLegacyImport(existingBuf: Buffer, incomingBuf: Buffer): B
 }
 
 /**
+ * Fail-closed check verifying that no existing path segment in `rel` under
+ * `workspaceRoot` is a symbolic link and that the deepest existing prefix
+ * resolves identically via `realpathSync`.
+ */
+export function hasNoSymlinkSegmentsInWorkspace(
+	workspaceRoot: string,
+	rel: string,
+): boolean {
+	if (typeof workspaceRoot !== "string" || workspaceRoot.trim().length === 0) {
+		return false;
+	}
+	if (typeof rel !== "string") return false;
+	const trimmed = rel.trim();
+	if (
+		trimmed.length === 0 ||
+		trimmed.startsWith("/") ||
+		trimmed.startsWith("\\") ||
+		trimmed.includes("\0") ||
+		trimmed.includes("\\") ||
+		trimmed.includes("//")
+	) {
+		return false;
+	}
+	const norm = trimmed.replace(/\/+$/, "");
+	if (norm.length === 0) return false;
+	const segs = norm.split("/");
+	if (segs.some((seg) => seg.length === 0 || seg === "." || seg === "..")) {
+		return false;
+	}
+
+	let realRoot: string;
+	try {
+		realRoot = nodeFs.realpathSync(workspaceRoot);
+	} catch {
+		return false;
+	}
+
+	let current = realRoot;
+	let deepestExisting = realRoot;
+	const existingSegs: string[] = [];
+
+	for (const seg of segs) {
+		current = path.join(current, seg);
+		try {
+			const st = nodeFs.lstatSync(current);
+			if (st.isSymbolicLink()) {
+				return false;
+			}
+			deepestExisting = current;
+			existingSegs.push(seg);
+		} catch (err: unknown) {
+			if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+				break;
+			}
+			return false;
+		}
+	}
+
+	try {
+		const realDeepest = nodeFs.realpathSync(deepestExisting);
+		const expectedDeepest = path.resolve(realRoot, ...existingSegs);
+		if (realDeepest !== expectedDeepest) {
+			return false;
+		}
+	} catch {
+		return false;
+	}
+
+	return true;
+}
+
+/**
  * Shell internal state paths that bypass fs_write approval (JSON and raw
  * binary writes alike). Agent-fs traffic is never exempt.
  */
-function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
+export function isShellInternalStateWrite(
+	rel: string,
+	isAgentFs: boolean,
+	workspaceRoot?: string,
+): boolean {
 	if (isAgentFs) return false;
 	if (typeof rel !== "string") return false;
 	const trimmed = rel.trim();
@@ -447,14 +523,18 @@ function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
 		return false;
 	}
 	const norm = trimmed.replace(/^\/+/, "");
-	return (
+	const matches =
 		norm.startsWith("naia-settings/") ||
 		norm.startsWith("naia-adk/naia-settings/") ||
 		norm.startsWith("conversations/") ||
 		norm.startsWith("naia-adk/conversations/") ||
 		norm.startsWith(".ax/") ||
-		norm.startsWith("naia-adk/.ax/")
-	);
+		norm.startsWith("naia-adk/.ax/");
+	if (!matches) return false;
+	if (workspaceRoot !== undefined) {
+		return hasNoSymlinkSegmentsInWorkspace(workspaceRoot, rel);
+	}
+	return true;
 }
 
 /**
@@ -462,7 +542,11 @@ function isShellInternalStateWrite(rel: string, isAgentFs: boolean): boolean {
  * approval on non-agent `/v1/fs/remove-file` and `/v1/fs/remove-dir`.
  * Agent-fs traffic (`/v1/agent/fs/*`) is NEVER exempt.
  */
-export function isShellInternalStateRemove(rel: string, isAgentFs: boolean): boolean {
+export function isShellInternalStateRemove(
+	rel: string,
+	isAgentFs: boolean,
+	workspaceRoot?: string,
+): boolean {
 	if (isAgentFs) return false;
 	if (typeof rel !== "string") return false;
 	const trimmed = rel.trim();
@@ -478,14 +562,18 @@ export function isShellInternalStateRemove(rel: string, isAgentFs: boolean): boo
 		return false;
 	}
 	const norm = trimmed.replace(/\/+$/, "");
-	return (
+	const matches =
 		norm === "naia-settings/.handoff-tx" ||
 		norm.startsWith("naia-settings/.handoff-tx/") ||
 		norm === "naia-adk/naia-settings/.handoff-tx" ||
 		norm.startsWith("naia-adk/naia-settings/.handoff-tx/") ||
 		norm.startsWith("naia-settings/logs/") ||
-		norm.startsWith("naia-adk/naia-settings/logs/")
-	);
+		norm.startsWith("naia-adk/naia-settings/logs/");
+	if (!matches) return false;
+	if (workspaceRoot !== undefined) {
+		return hasNoSymlinkSegmentsInWorkspace(workspaceRoot, rel);
+	}
+	return true;
 }
 
 // Web-ADK bundle whitelist for the default-workspace bootstrap exemption.
@@ -2525,7 +2613,7 @@ export async function createBridgeServer(
 						return;
 					}
 					const writeAction = isAgentFs ? "agent_fs_write" : "fs_write";
-					const exempt = isShellInternalStateWrite(rel, isAgentFs);
+					const exempt = isShellInternalStateWrite(rel, isAgentFs, workspaceRoot);
 					if (
 						!exempt &&
 						!(await checkFsApproval(
@@ -2933,7 +3021,7 @@ export async function createBridgeServer(
 							return;
 						}
 						const writeAction = isAgentFs ? "agent_fs_write" : "fs_write";
-						const exempt = isShellInternalStateWrite(rel, isAgentFs);
+						const exempt = isShellInternalStateWrite(rel, isAgentFs, workspaceRoot);
 						if (
 							!exempt &&
 							!(await checkFsApproval(
@@ -3393,7 +3481,7 @@ export async function createBridgeServer(
 
 					// Universal conditional-create path (If-None-Match: *) for EVERY workspace file.
 					if (wantsCreateOnly) {
-						if (!isShellInternalStateWrite(rel, isAgentFs)) {
+						if (!isShellInternalStateWrite(rel, isAgentFs, workspaceRoot)) {
 							const bootstrapExempt = checkBootstrapExempt();
 							if (
 								!bootstrapExempt &&
@@ -3562,7 +3650,7 @@ export async function createBridgeServer(
 					// Optimistic update path (If-Match / expectedSha256).
 					if (expectedSha !== null) {
 						if (
-							!isShellInternalStateWrite(rel, isAgentFs) &&
+							!isShellInternalStateWrite(rel, isAgentFs, workspaceRoot) &&
 							!(await checkFsApproval(
 								isAgentFs ? "agent_fs_write" : "fs_write",
 								`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
@@ -3662,7 +3750,7 @@ export async function createBridgeServer(
 					// Normal non-canonical write without conditional headers: preserve existing behavior.
 					// isShellInternalStateWrite first — naia-settings/* keeps its
 					// normal overwrite path via workspaceWriteBytes.
-					if (!isShellInternalStateWrite(rel, isAgentFs)) {
+					if (!isShellInternalStateWrite(rel, isAgentFs, workspaceRoot)) {
 						const bootstrapExempt = checkBootstrapExempt();
 						if (bootstrapExempt) {
 							try {
@@ -3733,7 +3821,7 @@ export async function createBridgeServer(
 					const rel = typeof body.path === "string" ? body.path : "";
 					resolveSafeWorkspacePath(workspaceRoot, rel);
 					if (
-						!isShellInternalStateRemove(rel, isAgentFs) &&
+						!isShellInternalStateRemove(rel, isAgentFs, workspaceRoot) &&
 						!(await checkFsApproval(
 							isAgentFs ? "agent_fs_remove_file" : "fs_remove_file",
 							`Remove ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
@@ -3766,7 +3854,7 @@ export async function createBridgeServer(
 					const rel = typeof body.path === "string" ? body.path : "";
 					resolveSafeWorkspacePath(workspaceRoot, rel);
 					if (
-						!isShellInternalStateRemove(rel, isAgentFs) &&
+						!isShellInternalStateRemove(rel, isAgentFs, workspaceRoot) &&
 						!(await checkFsApproval(
 							isAgentFs ? "agent_fs_remove_dir" : "fs_remove_dir",
 							`Remove ${isAgentFs ? "agent " : ""}directory ${rel.slice(0, 120)}`,

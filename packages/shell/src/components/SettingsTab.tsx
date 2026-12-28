@@ -8326,7 +8326,11 @@ export function SettingsTab() {
 										{nvaLoadError.includes("nva_bridge_read_failed")
 											? t("webExplorer.importFailed")
 											: t("avatar.videoFailed")}{" "}
-										<button type="button" onClick={() => void persistVideoAvatarSelection(nvaModel)}>
+										<button
+											type="button"
+											data-track-id="web.settings-tab.nva-retry"
+											onClick={() => void persistVideoAvatarSelection(nvaModel)}
+										>
 											{t("common.retry")}
 										</button>
 									</span>

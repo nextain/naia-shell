@@ -97,6 +97,24 @@ async function listenAgentResponse<T = string>(
 	return listen<T>("agent_response", cb);
 }
 
+const NON_CHAT_COMPAT_EVENT_TYPES = new Set([
+	"app_skills_result",
+	"speech_profile_configured",
+]);
+
+function isNonChatCompatAgentEvent(payload: unknown): boolean {
+	if (typeof payload !== "string" || !payload.startsWith("{")) return false;
+	try {
+		const parsed = JSON.parse(payload) as { type?: unknown };
+		return (
+			typeof parsed.type === "string" &&
+			NON_CHAT_COMPAT_EVENT_TYPES.has(parsed.type)
+		);
+	} catch {
+		return false;
+	}
+}
+
 let _coreChat: ReturnType<typeof makeShellChatService> | null = null;
 let _coreChatBridge: boolean | null = null;
 function coreChat() {
@@ -109,10 +127,17 @@ function coreChat() {
 			// 드롭돼 스트리밍이 영원히 ▌ 에 멈춤 — UC1 E2E 가 잡은 실 버그). invoke 는 시그니처 동일이라 그대로.
 			live: {
 				invoke: useBridge ? masAgentInvoke : invoke,
-				listen: (event, cb) =>
-					useBridge
-						? listenMasWebEvent(event, (e) => cb(e.payload))
-						: listen(event, (e) => cb((e as { payload: unknown }).payload)),
+				listen: (event, cb) => {
+					const forward = (payload: unknown) => {
+						if (event === "agent_response" && isNonChatCompatAgentEvent(payload)) {
+							return;
+						}
+						cb(payload);
+					};
+					return useBridge
+						? listenMasWebEvent(event, (e) => forward(e.payload))
+						: listen(event, (e) => forward((e as { payload: unknown }).payload));
+				},
 			},
 			clientId: "shell",
 		});
