@@ -30,13 +30,18 @@ OpenClaw, Hermes, or any local OpenAI-compatible LLM) a face and voice via
 `naia-bridge` and `naia-mcp`.*
 
 **Web App (`www.naia.land/app`) and Native Desktop App (Windows / macOS / Linux)
-share one `naia-shell` frontend (1:1 single source).** The Native Desktop App
-embeds `naia-bridge` locally so it launches and runs **100% offline** out of
-the box — zero separate Node.js installation or cloud login required. When
-paired with the Tauri/Rust desktop runtime, the shell draws the chat UI, voice,
-and avatar, and also supports spawning [naia-agent](https://github.com/nextain/naia-agent)
-over gRPC. The app core is built on a hexagonal architecture, and this repo is
-the flagship public surface of the Naia Visual Agent stack.
+share one `naia-shell` frontend (1:1 single source).** **Windows (`.exe`/`.msi`),
+Direct macOS (`.dmg`), and Linux** Native Desktop App builds bundle and auto-start
+embedded `naia-bridge` locally so they launch and run **100% offline** out of the
+box — zero separate Node.js installation or cloud login required. The **Mac App
+Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
+`naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
+to macOS App Sandbox restrictions and connects to a separately user-launched
+`naia-bridge` on `127.0.0.1` (or over WSS relay). When paired with the
+Tauri/Rust desktop runtime, the shell draws the chat UI, voice, and avatar, and
+also supports spawning [naia-agent](https://github.com/nextain/naia-agent) over
+gRPC. The app core is built on a hexagonal architecture, and this repo is the
+flagship public surface of the Naia Visual Agent stack.
 
 ## Naia vs 3D VRM companions vs text-only agents
 
@@ -44,7 +49,7 @@ the flagship public surface of the Naia Visual Agent stack.
 |---|---|---|---|
 | Avatar creation | Character Card (`.png` / `.json` / `.charx`) → `.nva` video avatar + `.naia` theme. No VRM/Live2D/Blender rigging | VRM/Live2D model + rigging workflow | None — text only |
 | Lip-sync | Pre-baked speech atlas with real-time browser lip-sync playback (`.nva`) | Real-time VRM mouth morphs | None |
-| Runtime | Unified single-source `naia-shell`: zero-install browser PWA ([www.naia.land/app](https://www.naia.land/app)) with WebGPU/WebLLM + OPFS local files, or Native Desktop App (Windows / macOS / Linux) with embedded `naia-bridge` (100% offline out of the box) | App install + GPU model | Terminal / web chat |
+| Runtime | Unified single-source `naia-shell`: zero-install browser PWA ([www.naia.land/app](https://www.naia.land/app)) with WebGPU/WebLLM + OPFS local files, or Native Desktop App (Windows `.exe`/`.msi`, Direct macOS `.dmg`, and Linux bundle embedded `naia-bridge` 100% offline out of the box; Mac App Store sandbox build connects to a user-launched `naia-bridge` on `127.0.0.1` or WSS relay) | App install + GPU model | Terminal / web chat |
 | Agent & workspace | Built-in file explorer, document/slide tools, static web publishing (`p.naia.land`), plus `naia-bridge` (subscription CLI / local OpenAI / SSH) and `naia-mcp` (memory & KB MCP server) | Chat + TTS overlay | Files via tools, no face or voice |
 
 ## What ships in this monorepo today (`v0.2.6`)
@@ -68,33 +73,68 @@ with your files staying in local OPFS storage.
 
 ## Run locally in 1 minute (contributor quick-start)
 
+**No sibling repos needed** (standalone workspace tasks):
+
 ```bash
 git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
 
-# Run the unified web shell locally
-pnpm -C packages/shell run dev:web
-
-# Run unit tests
+# Build & test naia-bridge and shell unit tests
+pnpm -C packages/naia-bridge run build
 pnpm -C packages/naia-bridge test
 pnpm -C packages/shell test
 
-# Build the desktop-core bundle (single-source frontend for Native Desktop App)
-VITE_NAIA_DESKTOP_WEB_CORE=1 pnpm -C packages/shell build
+# Classic desktop UI dev server
+pnpm -C packages/shell run dev
 ```
 
-Then open the printed local URL. This is the unified single-source shell — no
-sibling repos needed for web development or `naia-bridge`. The full Tauri
-desktop packaging path is documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+**Unified Web App (`dev:web` / `build:web`) & Desktop-Core (`VITE_NAIA_DESKTOP_WEB_CORE=1`)**:
+
+The unified web app and desktop-core builds bundle the in-process browser agent
+worker from sibling [`naia-agent`](https://github.com/nextain/naia-agent), and
+`--mode web` (`dev:web` / `build:web`) also stages default workspace/character
+assets from sibling [`naia-adk`](https://github.com/nextain/naia-adk):
+
+```bash
+# Clone sibling repos alongside naia-shell
+git clone https://github.com/nextain/naia-agent.git ../naia-agent
+git clone https://github.com/nextain/naia-adk.git ../naia-adk
+
+# Run the unified web shell locally (--mode web requires both NAIA_WEB_AGENT_DIR and NAIA_WEB_ADK_REPO)
+NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
+NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
+pnpm -C packages/shell run dev:web
+
+# Production web build (also pass NAIA_WEB_NVA_ATLAS_SOURCE for pre-baked speech atlases)
+NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
+NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
+NAIA_WEB_NVA_ATLAS_SOURCE=https://www.naia.land/app/nva \
+pnpm -C packages/shell run build:web
+
+# Standalone desktop-core bundle (falls back automatically when NAIA_WEB_ADK_REPO is unset;
+# NAIA_WEB_AGENT_DIR is required for the in-process browser agent worker)
+VITE_NAIA_DESKTOP_WEB_CORE=1 \
+NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
+pnpm -C packages/shell build
+```
+
+Then open the printed local URL. The full Tauri desktop packaging path is
+documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Give your own agent a face (`naia-bridge` & `naia-mcp`)
 
-The Native Desktop App bundles `naia-bridge` automatically (100% offline, no
-Node.js required). You can also run `naia-bridge` standalone on any headless PC
-or server so any external agent — Claude Code, Codex, OpenCode, Antigravity,
-OpenClaw, Hermes, or a local OpenAI-compatible LLM — drives the shell's face
-and voice, with memory and knowledge tools served over MCP:
+**Windows (`.exe`/`.msi`), Direct macOS (`.dmg`), and Linux** Native Desktop App
+builds bundle and auto-start embedded `naia-bridge` locally (100% offline out of
+the box, no separate Node.js or cloud login required). The **Mac App Store
+(MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
+`naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
+to macOS App Sandbox restrictions and connects to a separately user-launched
+`naia-bridge` on `127.0.0.1` (or over WSS relay). You can also run `naia-bridge`
+standalone on any headless PC or server so any external agent — Claude Code,
+Codex, OpenCode, Antigravity, OpenClaw, Hermes, or a local OpenAI-compatible
+LLM — drives the shell's face and voice, with memory and knowledge tools served
+over MCP:
 
 ```bash
 # live from npm (@nextain/naia-bridge 2.0.0 / @nextain/naia-mcp 0.2.0) — no clone needed

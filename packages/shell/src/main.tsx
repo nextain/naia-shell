@@ -19,7 +19,7 @@ import {
 import {
 	getPulipAudioDebugState,
 	installPulipFirstGestureUnlock,
-} from "./lib/tts/pulip-tts";
+} from "./lib/tts/pulip-audio-bootstrap";
 import { useCascadeAvatarStore } from "./stores/cascade-avatar";
 import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-hash";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";

@@ -251,7 +251,7 @@ describe("Wave 6 P2: verify-single-source-bundle.mjs", () => {
 			string,
 			unknown
 		>;
-		leaked.buildRoot = "/home/nextain/work/naia-shell/packages/shell";
+		leaked.buildRoot = "/home/alice/work/naia-shell/packages/shell";
 		writeFileSync(manifestPath, `${JSON.stringify(leaked, null, 2)}\n`, "utf8");
 
 		const result = verifyMod.verifySingleSourceBundle({

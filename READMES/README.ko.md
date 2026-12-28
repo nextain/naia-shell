@@ -32,9 +32,14 @@ OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목�
 달아 주세요.*
 
 **웹 앱(`www.naia.land/app`)과 네이티브 데스크톱 앱(Windows / macOS / Linux)이
-단일 `naia-shell` 프론트엔드(1:1 단일 소스)를 공유합니다.** 네이티브 데스크톱 앱은
-`naia-bridge`를 로컬에 내장해 별도 Node.js 설치나 클라우드 로그인 없이도
-**100% 오프라인**으로 바로 실행됩니다. Tauri/Rust 데스크톱 런타임은 대화 UI·음성·
+단일 `naia-shell` 프론트엔드(1:1 단일 소스)를 공유합니다.** **Windows
+(`.exe`/`.msi`), Direct macOS(`.dmg`), Linux** 네이티브 데스크톱 앱 빌드는
+내장 `naia-bridge`를 함께 패키징하고 로컬에서 자동 실행해 별도 Node.js 설치나
+클라우드 로그인 없이도 **100% 오프라인**으로 바로 동작합니다. 반면 **Mac App
+Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
+`naia_bridge_sidecar.rs`)는 macOS 앱 샌드박스 제약으로 인해 내장 `naia-bridge`
+사이드카 리소스를 제외하며, 사용자가 별도로 실행한 `127.0.0.1`의 `naia-bridge`
+(또는 WSS 릴레이)에 연결합니다. Tauri/Rust 데스크톱 런타임은 대화 UI·음성·
 아바타를 그리고 [naia-agent](https://github.com/nextain/naia-agent) gRPC 연동도
 지원합니다. 앱 코어는 헥사고날 아키텍처로 구축되었고, 이 레포는 Naia Visual Agent
 스택의 대표 공개 표면입니다.
@@ -45,7 +50,7 @@ OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목�
 |---|---|---|---|
 | 아바타 제작 | 캐릭터 카드(`.png` / `.json` / `.charx`) → `.nva` 비디오 아바타 + `.naia` 테마. VRM/Live2D/블렌더 리깅 불필요 | VRM/Live2D 모델 + 리깅 작업 | 없음 — 텍스트 전용 |
 | 립싱크 | 사전 생성 발화 아틀라스 기반 브라우저 실시간 립싱크 재생(`.nva`) | 실시간 VRM 입 모양 모프 | 없음 |
-| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 `naia-bridge` 내장 네이티브 데스크톱 앱 (Windows / macOS / Linux, 설치 즉시 100% 오프라인 동작) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
+| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 네이티브 데스크톱 앱 (Windows `.exe`/`.msi`, Direct macOS `.dmg`, Linux는 내장 `naia-bridge`로 설치 즉시 100% 오프라인 동작; Mac App Store 샌드박스 빌드는 사용자가 별도 실행한 `127.0.0.1` `naia-bridge` 또는 WSS 릴레이에 연결) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
 | 에이전트·작업 공간 | 내장 파일 탐색기, 문서/슬라이드 도구, 정적 웹 게시(`p.naia.land`)에 더해 `naia-bridge`(구독 CLI / 로컬 OpenAI / SSH)와 `naia-mcp`(메모리·지식 MCP 서버) | 채팅 + TTS 오버레이 | 도구로 파일 처리, 얼굴·목소리 없음 |
 
 ## 이 모노레포에 오늘 들어 있는 것 (`v0.2.6`)
@@ -68,32 +73,67 @@ OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목�
 
 ## 1분 만에 로컬 실행 (기여자 퀵스타트)
 
+**형제 레포 불필요** (단독 워크스페이스 작업):
+
 ```bash
 git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
 
-# 단일 소스 웹 셸 로컬 실행
-pnpm -C packages/shell run dev:web
-
-# 단위 테스트 실행
+# naia-bridge 빌드·테스트 및 shell 단위 테스트
+pnpm -C packages/naia-bridge run build
 pnpm -C packages/naia-bridge test
 pnpm -C packages/shell test
 
-# 네이티브 데스크톱 앱용 단일 소스 코어 번들 빌드
-VITE_NAIA_DESKTOP_WEB_CORE=1 pnpm -C packages/shell build
+# 클래식 데스크톱 UI 개발 서버
+pnpm -C packages/shell run dev
 ```
 
-출력된 로컬 URL을 브라우저에서 여세요. 단일 소스 셸이라 웹 개발과 `naia-bridge`
-실행에 형제 레포가 필요 없습니다. 전체 Tauri 데스크톱 패키징 경로는
+**통합 웹 앱(`dev:web` / `build:web`) 및 데스크톱 코어(`VITE_NAIA_DESKTOP_WEB_CORE=1`)**:
+
+통합 웹 앱과 데스크톱 코어 빌드는 형제 레포 [`naia-agent`](https://github.com/nextain/naia-agent)의
+인프로세스 브라우저 에이전트 워커를 번들링하며, `--mode web`(`dev:web` /
+`build:web`)은 형제 레포 [`naia-adk`](https://github.com/nextain/naia-adk)의
+기본 워크스페이스·캐릭터 에셋도 함께 스테이징합니다:
+
+```bash
+# naia-shell 옆에 형제 레포 클론
+git clone https://github.com/nextain/naia-agent.git ../naia-agent
+git clone https://github.com/nextain/naia-adk.git ../naia-adk
+
+# 통합 웹 셸 로컬 실행 (--mode web은 NAIA_WEB_AGENT_DIR 및 NAIA_WEB_ADK_REPO 모두 필요)
+NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
+NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
+pnpm -C packages/shell run dev:web
+
+# 프로덕션 웹 빌드 (사전 생성 발화 아틀라스용 NAIA_WEB_NVA_ATLAS_SOURCE 함께 지정)
+NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
+NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
+NAIA_WEB_NVA_ATLAS_SOURCE=https://www.naia.land/app/nva \
+pnpm -C packages/shell run build:web
+
+# 단독 데스크톱 코어 번들 빌드 (NAIA_WEB_ADK_REPO 미지정 시 자동 폴백,
+# 인프로세스 브라우저 에이전트 워커에는 NAIA_WEB_AGENT_DIR 필요)
+VITE_NAIA_DESKTOP_WEB_CORE=1 \
+NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
+pnpm -C packages/shell build
+```
+
+출력된 로컬 URL을 브라우저에서 여세요. 전체 Tauri 데스크톱 패키징 경로는
 [`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)에 정리되어 있습니다.
 
 ## 내 에이전트에 얼굴 달기 (`naia-bridge`와 `naia-mcp`)
 
-네이티브 데스크톱 앱은 `naia-bridge`를 기본 내장해 Node.js 없이도 오프라인으로
-즉시 동작합니다. 별도 PC나 서버에서 단독 실행해 Claude Code, Codex, OpenCode,
-Antigravity, OpenClaw, Hermes, 로컬 OpenAI 호환 LLM 등 어떤 외부 에이전트든
-셸의 얼굴과 목소리를 쓰고, 메모리·지식 도구를 MCP로 받을 수도 있습니다.
+**Windows(`.exe`/`.msi`), Direct macOS(`.dmg`), Linux** 네이티브 데스크톱 앱
+빌드는 내장 `naia-bridge`를 함께 패키징·자동 실행해 별도 Node.js나 클라우드
+로그인 없이도 100% 오프라인으로 즉시 동작합니다. 반면 **Mac App Store(MAS)**
+샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
+`naia_bridge_sidecar.rs`)는 macOS 앱 샌드박스 제약으로 내장 `naia-bridge`
+사이드카 리소스를 제외하며, 사용자가 별도 실행한 `127.0.0.1`의 `naia-bridge`
+(또는 WSS 릴레이)에 연결합니다. 별도 PC나 서버에서 단독 실행해 Claude Code,
+Codex, OpenCode, Antigravity, OpenClaw, Hermes, 로컬 OpenAI 호환 LLM 등 어떤
+외부 에이전트든 셸의 얼굴과 목소리를 쓰고, 메모리·지식 도구를 MCP로 받을 수도
+있습니다.
 
 ```bash
 # npm 라이브 (@nextain/naia-bridge 2.0.0 / @nextain/naia-mcp 0.2.0) — 클론 없이 바로 실행

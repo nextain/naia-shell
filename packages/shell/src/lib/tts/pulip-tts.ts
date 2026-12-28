@@ -16,6 +16,13 @@
 
 import type { AudioPlaybackClock } from "../avatar/nva-speech/speech-timing";
 import { Logger } from "../logger";
+import {
+	consumePreUnlockedPulipAudioContext,
+	getPulipAudioDebugState,
+	installPulipFirstGestureUnlock,
+	registerPulipDebugStateProvider,
+	resetPulipPreUnlockedAudioContextForTest,
+} from "./pulip-audio-bootstrap";
 import { resolveWebPublicAssetUrl } from "../web-runtime/web-assets";
 import {
 	DEFAULT_PULIP_VOICE,
@@ -643,7 +650,13 @@ export class PulipTtsEngine {
 			this.audioCtx = null;
 		}
 		if (!this.audioCtx) {
-			this.audioCtx = this.createAudioContextFn();
+			const preUnlocked =
+				this.createAudioContextFn === defaultCreateAudioContext
+					? consumePreUnlockedPulipAudioContext()
+					: null;
+			this.audioCtx =
+				(preUnlocked as unknown as PulipAudioContextLike | null) ??
+				this.createAudioContextFn();
 		}
 		return this.audioCtx;
 	}
@@ -1725,12 +1738,7 @@ export function cancelPulipTts(): void {
 	sharedEngine?.cancel();
 }
 
-/** Read-only current PulipTTS AudioContext & Worker state. Never creates AudioContext or spawns a worker. */
-export function getPulipAudioDebugState(): {
-	hasEngine: boolean;
-	audioContextState: string | null;
-	workerSpawned: boolean;
-} {
+registerPulipDebugStateProvider(() => {
 	if (!sharedEngine) {
 		return {
 			hasEngine: false,
@@ -1744,35 +1752,13 @@ export function getPulipAudioDebugState(): {
 		audioContextState: inner.audioContextState,
 		workerSpawned: inner.workerSpawned,
 	};
-}
+});
 
-let firstGestureUnlockInstalled = false;
+export { getPulipAudioDebugState, installPulipFirstGestureUnlock };
 
-/**
- * Install an idempotent passive first-gesture AudioContext unlock listener so
- * mobile browsers unlock the application's PulipTTS AudioContext on the very
- * first user tap without spawning the ONNX Web Worker.
- */
-export function installPulipFirstGestureUnlock(): void {
-	if (
-		firstGestureUnlockInstalled ||
-		typeof window === "undefined" ||
-		typeof window.addEventListener !== "function"
-	) {
-		return;
-	}
-	firstGestureUnlockInstalled = true;
-	const onFirstGesture = () => {
-		unlockPulipAudioContext();
-	};
-	window.addEventListener("pointerdown", onFirstGesture, {
-		passive: true,
-		once: true,
-	});
-	window.addEventListener("touchend", onFirstGesture, {
-		passive: true,
-		once: true,
-	});
+/** Adopt any AudioContext pre-unlocked by `pulip-audio-bootstrap` without spawning a worker. */
+export function adoptPreUnlockedPulipAudioContext(): void {
+	getSharedPulipEngine().unlockAudioContext();
 }
 
 /** Unlock PulipTTS AudioContext inside a user gesture handler (no worker spawned). */
@@ -1785,6 +1771,7 @@ export function disposePulipTts(): void {
 	const prev = sharedEngine;
 	attachSharedEngine(null);
 	prev?.dispose();
+	resetPulipPreUnlockedAudioContextForTest();
 }
 
 /** Test-only hook to inject a mock engine or reset the singleton. */
@@ -1801,4 +1788,5 @@ export function resetPulipSessionForTest(): void {
 	const prev = sharedEngine;
 	attachSharedEngine(null);
 	prev?.dispose();
+	resetPulipPreUnlockedAudioContextForTest();
 }

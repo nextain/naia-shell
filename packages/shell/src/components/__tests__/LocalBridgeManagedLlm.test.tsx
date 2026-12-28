@@ -865,13 +865,13 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 		] as const;
 
 		const rawSamples = [
-			"llama-server failed to load model: CUDA error: out of memory at /home/luke/models/qwen.gguf\n    at Object.start (/home/luke/bridge/server.js:42:9)",
+			"llama-server failed to load model: CUDA error: out of memory at /home/alice/models/qwen.gguf\n    at Object.start (/home/alice/bridge/server.js:42:9)",
 			"ECONNREFUSED 127.0.0.1:3940 Failed to fetch",
 			"HTTP 401 unauthorized: invalid_token",
 			"invalid_code",
 			"pairing code expired",
 			"unknown_model: foo-bar",
-			"download_failed: sha256 mismatch at /home/luke/.cache/naia/x.gguf",
+			"download_failed: sha256 mismatch at /home/alice/.cache/naia/x.gguf",
 			"cancelled by user",
 			"request timeout after 30000ms",
 			"HTTP 503 service_unavailable",
@@ -895,7 +895,7 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 		}
 
 		const sanitized = sanitizeBridgeErrorDetails(rawSamples[0]);
-		expect(sanitized).not.toContain("/home/luke");
+		expect(sanitized).not.toContain("/home/alice");
 		expect(sanitized).not.toContain("at Object.start");
 	});
 

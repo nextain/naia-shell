@@ -1,9 +1,13 @@
 # @nextain/naia-bridge (`2.0.0`)
 
-Local bridge daemon for `naia-shell` — **embedded locally in the Naia Native
-Desktop App** (Windows / macOS / Linux, 100% offline out of the box with zero
-separate Node.js or cloud login required) and also available as a standalone
-CLI package. Relays subscription CLI agents (`claude`, `codex`, `agy`, `grok`,
+Local bridge daemon for `naia-shell` — **embedded and auto-started locally in
+Windows (`.exe`/`.msi`), Direct macOS (`.dmg`), and Linux Native Desktop App
+builds** (100% offline out of the box with zero separate Node.js or cloud login
+required) and also available as a standalone CLI package. Note that the **Mac
+App Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
+`naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
+to macOS App Sandbox restrictions and connects to a separately user-launched
+`naia-bridge` on `127.0.0.1` (or over WSS relay). Relays subscription CLI agents (`claude`, `codex`, `agy`, `grok`,
 `muse`, `gemini`), proxies local LLM runtimes (Ollama, vLLM, llama.cpp,
 LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
 + explicit Master promotion with `masterEpoch` fencing and outbound encrypted
@@ -13,8 +17,10 @@ terminal (`/v1/exec`), and browser CDP (`/v1/browser/*`) APIs to a paired
 
 ## Install (Standalone CLI)
 
-The Naia Native Desktop App bundles `naia-bridge` automatically. To run
-standalone on a headless PC or server:
+Windows (`.exe`/`.msi`), Direct macOS (`.dmg`), and Linux Native Desktop App
+builds bundle and auto-start `naia-bridge` automatically. For the Mac App Store
+(MAS) sandbox build (which excludes embedded sidecar resources under App Sandbox)
+or to run standalone on a headless PC or server:
 
 ```sh
 npm install -g @nextain/naia-bridge

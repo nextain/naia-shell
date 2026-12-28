@@ -444,7 +444,7 @@ test("PulipTTS adversarial UI/UX verification at desktop 1280x800 and mobile 390
 			},
 			command:
 				process.env.PULIP_UT_CMD ||
-				"PLAYWRIGHT_PORT=1439 PULIP_UT_OUT_DIR=/home/nextain/naia/tmp pnpm exec playwright test e2e/pulip-tts-ux.spec.ts",
+				"PLAYWRIGHT_PORT=1439 PULIP_UT_OUT_DIR=/tmp/naia-pulip-ut pnpm exec playwright test e2e/pulip-tts-ux.spec.ts",
 		};
 		writeFileSync(
 			join(outDir, "pulip-ux-browser-ut.json"),
