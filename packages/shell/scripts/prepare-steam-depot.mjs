@@ -57,7 +57,15 @@ export function prepareSteamDepot({
 	}
 	writeFileSync(resolve(depotDir, marker.file), `${marker.content}\n`, "utf8");
 
-	for (const required of contract.requiredFiles) {
+	const isDesktopWebCore =
+		process.env.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+		process.env.VITE_NAIA_DESKTOP_WEB_CORE === "true";
+	const requiredFiles =
+		isDesktopWebCore && Array.isArray(contract.webCoreRequiredFiles)
+			? contract.webCoreRequiredFiles
+			: contract.requiredFiles;
+
+	for (const required of requiredFiles) {
 		const path = resolve(depotDir, required);
 		if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
 			throw new Error(`Steam portable depot is missing required file: ${required}`);

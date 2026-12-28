@@ -76,4 +76,47 @@ describe("installed smoke session predicate (FR-INSTALL.4·5)", () => {
 			reason: expect.stringMatching(/BGM sidecar readiness/),
 		});
 	});
+
+	it("web-core 모드에서 Desktop Web+Bridge core active + naia-bridge sidecar ready + bundled node면 green (auto 및 명시 모드)", () => {
+		const log = session([
+			"[102] [Naia] Desktop Web+Bridge core active (skipping legacy agent-core and BGM sidecar)",
+			`[103] [Naia] node = ${BUNDLED_NODE}`,
+			"[104] [Naia] naia-bridge sidecar ready @http://127.0.0.1:41234",
+		]);
+		expect(
+			inspectInstalledSession(log, RESOURCE_DIR, 0, { mode: "web-core" }),
+		).toMatchObject({ ok: true, mode: "web-core", nodePaths: [BUNDLED_NODE] });
+		expect(inspectInstalledSession(log, RESOURCE_DIR)).toMatchObject({
+			ok: true,
+			mode: "web-core",
+			nodePaths: [BUNDLED_NODE],
+		});
+	});
+
+	it("web-core 모드에서 번들 밖 node 또는 sidecar readiness 누락은 red", () => {
+		const outside = inspectInstalledSession(
+			session([
+				"[102] [Naia] Desktop Web+Bridge core active",
+				`[103] [Naia] node = ${OUTSIDE_NODE}`,
+				"[104] [Naia] naia-bridge sidecar ready @http://127.0.0.1:41234",
+			]),
+			RESOURCE_DIR,
+			0,
+			{ mode: "web-core" },
+		);
+		expect(outside.ok).toBe(false);
+		expect(outside.reason).toMatch(/번들 밖/);
+
+		const noBridge = inspectInstalledSession(
+			session([
+				"[102] [Naia] Desktop Web+Bridge core active",
+				`[103] [Naia] node = ${BUNDLED_NODE}`,
+			]),
+			RESOURCE_DIR,
+			0,
+			{ mode: "web-core" },
+		);
+		expect(noBridge.ok).toBe(false);
+		expect(noBridge.reason).toMatch(/naia-bridge sidecar readiness/);
+	});
 });

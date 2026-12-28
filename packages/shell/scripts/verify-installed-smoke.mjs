@@ -9,6 +9,8 @@ const SESSION_MARKER = "[Naia] === Session started ===";
 const HANDSHAKE_MARKER = "[Naia] agent-core gRPC @";
 const NODE_MARKER = "[Naia] node = ";
 const BGM_READY_MARKER = "[Naia] BGM server ready @";
+const WEB_CORE_ACTIVE_MARKER = "[Naia] Desktop Web+Bridge core active";
+const BRIDGE_READY_MARKER = "[Naia] naia-bridge sidecar ready @http://127.0.0.1:";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -16,6 +18,7 @@ export function inspectInstalledSession(
 	logText,
 	resourceDir,
 	minimumPriorSessions = 0,
+	{ mode = "auto" } = {},
 ) {
 	const lines = logText.split(/\r?\n/);
 	let sessionStart = -1;
@@ -31,21 +34,65 @@ export function inspectInstalledSession(
 	}
 
 	const session = lines.slice(sessionStart + 1);
-	const handshake = session.some((line) => line.includes(HANDSHAKE_MARKER));
-	const bgmReady = session.some((line) => line.includes(BGM_READY_MARKER));
+	const webCoreActive = session.some((line) =>
+		line.includes(WEB_CORE_ACTIVE_MARKER),
+	);
+	const effectiveMode =
+		mode === "web-core" || (mode === "auto" && webCoreActive)
+			? "web-core"
+			: "legacy";
+
 	const nodePaths = session
 		.filter((line) => line.includes(NODE_MARKER))
 		.map((line) =>
 			line.slice(line.indexOf(NODE_MARKER) + NODE_MARKER.length).trim(),
 		);
 	const root = resolve(resourceDir);
+	const isBundledNode = (nodePath) => {
+		if (!isAbsolute(nodePath)) return false;
+		const rel = relative(root, resolve(nodePath));
+		return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+	};
+
+	if (effectiveMode === "web-core") {
+		const bridgeReady = session.some((line) =>
+			line.includes(BRIDGE_READY_MARKER),
+		);
+		if (!webCoreActive) {
+			return {
+				ok: false,
+				reason: "Desktop Web+Bridge core active 로그 없음",
+				nodePaths,
+			};
+		}
+		if (!bridgeReady) {
+			return {
+				ok: false,
+				reason: "naia-bridge sidecar readiness 없음",
+				nodePaths,
+			};
+		}
+		if (nodePaths.length < 1) {
+			return {
+				ok: false,
+				reason: `node 관측 줄 ${nodePaths.length}개(<1)`,
+				nodePaths,
+			};
+		}
+		if (!nodePaths.every(isBundledNode)) {
+			return {
+				ok: false,
+				reason: `번들 밖 node 사용: ${nodePaths.join(", ")}`,
+				nodePaths,
+			};
+		}
+		return { ok: true, mode: "web-core", nodePaths };
+	}
+
+	const handshake = session.some((line) => line.includes(HANDSHAKE_MARKER));
+	const bgmReady = session.some((line) => line.includes(BGM_READY_MARKER));
 	const allBundled =
-		nodePaths.length >= 2 &&
-		nodePaths.every((nodePath) => {
-			if (!isAbsolute(nodePath)) return false;
-			const rel = relative(root, resolve(nodePath));
-			return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-		});
+		nodePaths.length >= 2 && nodePaths.every(isBundledNode);
 
 	if (!handshake)
 		return { ok: false, reason: "agent-core gRPC handshake 없음" };
@@ -65,7 +112,7 @@ export function inspectInstalledSession(
 			nodePaths,
 		};
 	}
-	return { ok: true, nodePaths };
+	return { ok: true, mode: "legacy", nodePaths };
 }
 
 export async function verifyInstalledSmoke({
@@ -73,6 +120,7 @@ export async function verifyInstalledSmoke({
 	resourceDir,
 	timeoutMs = 120_000,
 	logPath = LOG_PATH,
+	mode = "auto",
 }) {
 	if (!existsSync(binary)) {
 		throw new Error(`[installed-smoke] 바이너리 없음: ${binary}`);
@@ -98,10 +146,15 @@ export async function verifyInstalledSmoke({
 					readFileSync(logPath, "utf8"),
 					resourceDir,
 					priorSessions,
+					{ mode },
 				);
 				if (result.ok) return result;
 				lastReason = result.reason;
-				if (result.nodePaths?.length >= 2 && lastReason.startsWith("번들 밖")) {
+				const minNodes = mode === "web-core" ? 1 : 2;
+				if (
+					result.nodePaths?.length >= minNodes &&
+					lastReason.startsWith("번들 밖")
+				) {
 					throw new Error(`[installed-smoke] ${lastReason}`);
 				}
 			}
@@ -138,7 +191,7 @@ function parseArgs(argv) {
 		const value = argv[index + 1];
 		if (!key || value === undefined) {
 			throw new Error(
-				"usage: node scripts/verify-installed-smoke.mjs --binary <path> --resource-dir <path> [--timeout-ms <ms>]",
+				"usage: node scripts/verify-installed-smoke.mjs --binary <path> --resource-dir <path> [--timeout-ms <ms>] [--mode <auto|legacy|web-core>]",
 			);
 		}
 		values[key] = value;
@@ -157,6 +210,7 @@ if (invoked === import.meta.url) {
 		timeoutMs: args["timeout-ms"]
 			? Number.parseInt(args["timeout-ms"], 10)
 			: undefined,
+		mode: args.mode ?? "auto",
 	})
 		.then((result) => {
 			console.log(

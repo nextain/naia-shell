@@ -8,6 +8,7 @@ import { isWebMode } from "./web-assets";
  * 인앱 Web+Bridge 런타임(`usesWebAgentCore() === true`)을 사용한다.
  */
 let masWebCoreOverride: boolean | null = null;
+let desktopWebCoreOverride: boolean | null = null;
 
 /** MAS App Sandbox Web+Bridge 빌드인가 (웹 모드와 상호 배타). */
 export function isMasWebCore(): boolean {
@@ -17,17 +18,34 @@ export function isMasWebCore(): boolean {
 }
 
 /**
+ * 데스크톱 Tauri 셸에서 인앱 Web+Bridge 에이전트 코어를 사용하는 빌드인가
+ * (MAS App Sandbox 또는 일반 PC `VITE_NAIA_DESKTOP_WEB_CORE=1|true` 단일 코어 빌드).
+ */
+export function isDesktopWebCore(): boolean {
+	if (desktopWebCoreOverride !== null) return desktopWebCoreOverride;
+	if (isWebMode()) return false;
+	if (isMasWebCore()) return true;
+	const flag = import.meta.env?.VITE_NAIA_DESKTOP_WEB_CORE;
+	return flag === "1" || flag === "true";
+}
+
+/**
  * 웹 워커/브릿지 에이전트 코어·TTS/STT/NVA 립싱크 정책을 공유하는가.
  * OAuth/키체인/네이티브 `{adkPath}` 가드는 `isWebMode()`를 유지하고,
  * 에이전트 코어·음성·립싱크 경로만 `usesWebAgentCore()`를 사용한다.
  */
 export function usesWebAgentCore(): boolean {
-	return isWebMode() || isMasWebCore();
+	return isWebMode() || isDesktopWebCore();
 }
 
 /** 단위 시험용 MAS Web+Bridge 모드 오버라이드. `null`이면 빌드 환경으로 복귀. */
 export function setMasWebCoreForTests(value: boolean | null): void {
 	masWebCoreOverride = value;
+}
+
+/** 단위 시험용 Desktop Web+Bridge 모드 오버라이드. `null`이면 빌드 환경으로 복귀. */
+export function setDesktopWebCoreForTests(value: boolean | null): void {
+	desktopWebCoreOverride = value;
 }
 
 export interface DesktopOAuthLoginParamsOptions {

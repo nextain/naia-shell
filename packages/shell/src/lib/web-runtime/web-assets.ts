@@ -84,7 +84,9 @@ export function setWebAssetsModeForTests(value: boolean | null): void {
 }
 
 export {
+	isDesktopWebCore,
 	isMasWebCore,
+	setDesktopWebCoreForTests,
 	setMasWebCoreForTests,
 	usesWebAgentCore,
 } from "./mas-web-core";

@@ -28,6 +28,7 @@ vi.mock("../web-runtime/web-assets", async (importOriginal) => {
 	return {
 		...actual,
 		isMasWebCore: () => isMasWebCoreMock(),
+		isDesktopWebCore: () => isMasWebCoreMock(),
 		usesWebAgentCore: () => isMasWebCoreMock() || actual.usesWebAgentCore(),
 	};
 });

@@ -30,6 +30,7 @@ vi.mock("../web-runtime/web-assets", async (importOriginal) => {
 	return {
 		...actual,
 		isMasWebCore: () => isMasWebCoreMock(),
+		isDesktopWebCore: () => isMasWebCoreMock(),
 		isWebMode: () => isWebModeMock(),
 		usesWebAgentCore: () => isMasWebCoreMock() || isWebModeMock(),
 	};

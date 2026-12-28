@@ -76,7 +76,7 @@ import { setBroadcastBridgeSnapshot } from "../lib/broadcast-audio-bridge";
 import { detectGpuVramGb } from "../lib/capabilities/gpu";
 import {
 	buildDesktopOAuthLoginParams,
-	isMasWebCore,
+	isDesktopWebCore,
 	usesWebAgentCore,
 } from "../lib/web-runtime/mas-web-core";
 import {
@@ -3787,7 +3787,7 @@ export function SettingsTab() {
 						capturedSecureStorePath,
 					);
 					assertCurrentAdk();
-					if (!isMasWebCore()) {
+					if (!isDesktopWebCore()) {
 						await writeAgentKeyStrictAtPath(
 							"nextain",
 							"naiaKey",
@@ -11211,9 +11211,17 @@ export function SettingsTab() {
 									? t("settings.customVoiceStorageBridge")
 									: t("settings.customVoiceStorageOpfs");
 							const parsedCurrentCustom = parseCustomBrowserVoiceId(ttsVoice);
-							const selectedPulipVoice = isPulipVoiceSelector(ttsVoice)
-								? ttsVoice
-								: DEFAULT_PULIP_VOICE;
+							const isKnownCustomVoice = Boolean(
+								parsedCurrentCustom &&
+									customBrowserVoices.some(
+										(model) => model.id === parsedCurrentCustom.modelId,
+									),
+							);
+							const selectedPulipVoice =
+								isPulipVoiceSelector(ttsVoice) &&
+								(!parsedCurrentCustom || isKnownCustomVoice)
+									? ttsVoice
+									: DEFAULT_PULIP_VOICE;
 							return (
 								<div className="settings-field">
 									<label htmlFor="tts-voice-select">
@@ -11232,11 +11240,11 @@ export function SettingsTab() {
 											}}
 										>
 											<optgroup label={t("settings.pulipVoiceGroupBuiltin")}>
-												<option value="baram">
-													{t("settings.pulipVoiceBaram")}
-												</option>
 												<option value="seori">
 													{t("settings.pulipVoiceSeori")}
+												</option>
+												<option value="baram">
+													{t("settings.pulipVoiceBaram")}
 												</option>
 												<option value="pulip">
 													{t("settings.pulipVoicePulip")}

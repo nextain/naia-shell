@@ -287,7 +287,7 @@ import {
 	isWebSpeechAvailable,
 } from "../lib/stt";
 import {
-	isMasWebCore,
+	isDesktopWebCore,
 	isNarrowPortraitScreen,
 	isWebMode,
 	usesWebAgentCore,
@@ -1117,7 +1117,7 @@ function isWebChatSendBlocked() {
 	if (!usesWebAgentCore()) return false;
 	if (!isKioskDemo() && getWebChatEngine() === "local-bridge") return false;
 	const provider = getWebChatProvider();
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		return provider === "webllm" && getWebModelStatus().phase !== "ready";
 	}
 	return needsWebCloudRecovery(provider) ||
@@ -1159,7 +1159,7 @@ export function ChatArea({
 		!isLocalBridgeEngine &&
 		usesWebAgentCore() &&
 		(webChatBlocked ||
-			(isMasWebCore()
+			(isDesktopWebCore()
 				? webProvider === "webllm" && webModelStatus.phase !== "ready"
 				: isWebSendBlocked(webModelStatus, webAdkStatus, webProvider)));
 	const [input, setInput] = useState("");
@@ -4117,7 +4117,7 @@ export function ChatArea({
 		) {
 			if (isWebMode()) {
 				openWebLoginPrompt("cloud-llm");
-			} else if (isMasWebCore()) {
+			} else if (isDesktopWebCore()) {
 				setShowNoAuthModal(true);
 			}
 			settleInstalledAppReply("", t("apps.loginRequired"));
@@ -5770,13 +5770,13 @@ export function ChatArea({
 								if (localRetryRevision.current !== authEpoch) return;
 								if (secureKey) {
 									markNaiaKeyUnauthorized();
-								} else if (isMasWebCore()) {
+								} else if (isDesktopWebCore()) {
 									setShowNoAuthModal(true);
 								}
 							})
 							.catch(() => {
 								if (localRetryRevision.current !== authEpoch) return;
-								if (isMasWebCore()) {
+								if (isDesktopWebCore()) {
 									setShowNoAuthModal(true);
 								}
 							});

@@ -1826,6 +1826,13 @@ export function App() {
 	useEffect(() => {
 		if (showOnboarding || !configHydrated) return;
 		let active = true;
+		let stopDesktopBridgeBoot: (() => void) | null = null;
+		void import("./lib/web-runtime/desktop-bridge-boot")
+			.then(({ startDesktopBridgeAutoMasterLifecycle }) => {
+				if (!active) return;
+				stopDesktopBridgeBoot = startDesktopBridgeAutoMasterLifecycle();
+			})
+			.catch(() => {});
 		if (isOnboardingComplete() && !isMasWebCore()) {
 			startupUpdateCheckRef.current ??= invoke<boolean>(
 				"naia_builtin_updater_allowed",
@@ -1850,6 +1857,7 @@ export function App() {
 		}
 		return () => {
 			active = false;
+			stopDesktopBridgeBoot?.();
 		};
 	}, [configHydrated, showOnboarding]);
 

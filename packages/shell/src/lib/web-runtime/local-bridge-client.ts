@@ -23,7 +23,7 @@ import {
 	registerVivariCancelHandler,
 	setVivariSessionState,
 } from "./vivari-session-monitor";
-import { isMasWebCore, isWebMode } from "./web-assets";
+import { isDesktopWebCore, isWebMode } from "./web-assets";
 import { type WebFs, getWebFs } from "./web-fs";
 import {
 	appendWebConversationMessages,
@@ -177,7 +177,7 @@ async function persistLocalBridgeTurn(opts: {
 			? opts.bridgeSessionId.trim()
 			: undefined;
 	const masAdkPath =
-		!opts.hasCustomPersistence && isMasWebCore()
+		!opts.hasCustomPersistence && isDesktopWebCore()
 			? getAdkPath()?.trim() ?? ""
 			: "";
 	if (masAdkPath) {

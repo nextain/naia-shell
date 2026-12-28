@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	LOCAL_BRIDGE_TOKEN_KEY,
 	loadLocalBridgeConfig,
+	resetLocalBridgeRelayTransport,
 	saveLocalBridgeConfig,
 } from "../local-bridge-client";
 import {
@@ -316,6 +317,105 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			expect(cfg.transportMode).toBe("http");
 			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe("pair-tok");
 			expect(activateMock).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it("auto-pairs trusted production relay deeplinks (wss://api.naia.land) alongside dev relay", async () => {
+		const originalWebSocket = globalThis.WebSocket;
+		class FakeRelayWebSocket {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+			readyState = FakeRelayWebSocket.CONNECTING;
+			private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+			constructor(public readonly url: string) {
+				queueMicrotask(() => {
+					this.readyState = FakeRelayWebSocket.OPEN;
+					this.dispatch("open", {});
+				});
+			}
+			addEventListener(type: string, fn: (ev: unknown) => void) {
+				const set = this.listeners.get(type) ?? new Set();
+				set.add(fn);
+				this.listeners.set(type, set);
+			}
+			removeEventListener(type: string, fn: (ev: unknown) => void) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			send(raw: string) {
+				const frame = JSON.parse(raw) as {
+					type?: string;
+					requestId?: string;
+					path?: string;
+				};
+				if (frame.type === "client_pair") {
+					queueMicrotask(() => {
+						this.dispatch("message", {
+							data: JSON.stringify({
+								type: "client_pair_result",
+								ok: true,
+								token: "relay-tok",
+								expiresAt: Date.now() + 60_000,
+							}),
+						});
+					});
+				} else if (frame.type === "rpc_request" && frame.requestId) {
+					const body = frame.path?.includes("/v1/adapters")
+						? { adapters: [{ id: "codex", available: true }] }
+						: {};
+					queueMicrotask(() => {
+						this.dispatch("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body,
+							}),
+						});
+					});
+				}
+			}
+			close() {
+				this.readyState = FakeRelayWebSocket.CLOSED;
+				this.dispatch("close", { code: 1000, reason: "closed" });
+			}
+			private dispatch(type: string, ev: unknown) {
+				for (const fn of this.listeners.get(type) ?? []) fn(ev);
+			}
+		}
+
+		try {
+			(globalThis as unknown as { WebSocket: typeof FakeRelayWebSocket }).WebSocket =
+				FakeRelayWebSocket;
+			for (const relayUrl of [
+				"wss://api.naia.land/v1/bridge/relay",
+				"wss://api-dev.naia.land/v1/bridge/relay",
+			]) {
+				localStorage.clear();
+				sessionStorage.clear();
+				resetLocalBridgeRelayTransport();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeAutoPairForTests();
+				activateMock.mockClear();
+
+				const hash = `#naia-bridge?relay=${encodeURIComponent(relayUrl)}&bridge=br-trusted-1&code=778899`;
+				bootstrapLocalBridgeHashDiscovery(fakeWindow(hash));
+
+				const ok = await runPendingLocalBridgeAutoPair();
+				expect(ok).toBe(true);
+				const cfg = loadLocalBridgeConfig();
+				expect(cfg.transportMode).toBe("relay");
+				expect(cfg.relayUrl).toBe(relayUrl);
+				expect(cfg.bridgeId).toBe("br-trusted-1");
+				expect(cfg.persistToken).toBe(true);
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe("relay-tok");
+				expect(activateMock).toHaveBeenCalledTimes(1);
+			}
+		} finally {
+			resetLocalBridgeRelayTransport();
+			globalThis.WebSocket = originalWebSocket;
 		}
 	});
 });

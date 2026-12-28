@@ -327,11 +327,23 @@ export function resolveStoreTarget(
 }
 
 /**
- * MAS WebLLM 구동을 위해 기본 `tauri.conf.json` CSP에 지시어 단위로 추가할 토큰 [R8-H1].
+ * 일반 PC(Direct / MSIX / Steam) 통합 Web+Bridge 단일 코어 빌드 여부 (#11).
+ * `store === "mas"`는 App Sandbox 전용 경로를 유지하므로 제외한다.
+ */
+export function isDesktopWebCoreBuild(env = process.env, store = null) {
+	if (store === "mas") return false;
+	const flag = env?.VITE_NAIA_DESKTOP_WEB_CORE;
+	return flag === "1" || flag === "true";
+}
+
+/**
+ * MAS / Desktop Web+Bridge 코어(WebLLM + PulipTTS ORT WASM) 구동을 위해
+ * 기본 `tauri.conf.json` CSP에 지시어 단위로 추가할 토큰 [R8-H1].
  */
 export const MAS_WEBLLM_CSP_ADDITIONS = {
 	"script-src": ["'wasm-unsafe-eval'"],
 	"connect-src": [
+		"https://cdn.jsdelivr.net",
 		"https://raw.githubusercontent.com",
 		"https://huggingface.co",
 		"https://*.huggingface.co",
@@ -429,6 +441,7 @@ export function generateConf(
 		voxcpm2RuntimePresent = false,
 		createUpdaterArtifacts,
 		store = null,
+		desktopWebCore = false,
 		baseCsp,
 	} = {},
 ) {
@@ -444,20 +457,33 @@ export function generateConf(
 			`[stage-runtime] 매트릭스에 없는 스토어 프로파일: ${store}`,
 		);
 	}
-	const resources = { ...matrix.common.resources };
+	const isSlimDesktopWebCore = desktopWebCore && store !== "mas";
+	const resources = {};
+	if (isSlimDesktopWebCore) {
+		for (const [src, dst] of Object.entries(matrix.common.resources ?? {})) {
+			if (src.startsWith("naia-bridge/")) {
+				resources[src] = dst;
+			}
+		}
+		if (storeProfile?.includeNaiaBridge && storeProfile.naiaBridgeResources) {
+			Object.assign(resources, storeProfile.naiaBridgeResources);
+		}
+	} else {
+		Object.assign(resources, matrix.common.resources);
+		if (cascadeLoaderPresent)
+			Object.assign(resources, matrix.common.cascadeLoaderResources);
+		if (voxcpm2RuntimePresent)
+			Object.assign(resources, row.voxcpm2RuntimeResources ?? {});
+		if (herdrPresent && storeProfile?.includeHerdr !== false) {
+			Object.assign(resources, matrix.common.herdrResources);
+		}
+		if (storeProfile?.includeNaiaBridge && storeProfile.naiaBridgeResources) {
+			Object.assign(resources, storeProfile.naiaBridgeResources);
+		}
+	}
 	resources[`resources/${row.nodeBinary}`] = row.nodeBinary;
 	for (const f of row.vosk?.files ?? []) resources[`resources/${f}`] = f;
 	for (const f of row.msvcRedist?.files ?? []) resources[`resources/${f}`] = f;
-	if (cascadeLoaderPresent)
-		Object.assign(resources, matrix.common.cascadeLoaderResources);
-	if (voxcpm2RuntimePresent)
-		Object.assign(resources, row.voxcpm2RuntimeResources ?? {});
-	if (herdrPresent && storeProfile?.includeHerdr !== false) {
-		Object.assign(resources, matrix.common.herdrResources);
-	}
-	if (storeProfile?.includeNaiaBridge && storeProfile.naiaBridgeResources) {
-		Object.assign(resources, storeProfile.naiaBridgeResources);
-	}
 
 	const { $comment: _omit, ...installer } = row.installer ?? {};
 	const bundle = {
@@ -471,7 +497,7 @@ export function generateConf(
 		// `merge_patches` both replace base `bundle.resources` (`../../ego-host/*`) wholesale
 		// without needing null-deletion keys [R6-C5].
 		resources: store === "mas" ? [] : resources,
-		...(store === "mas" ? { externalBin: [] } : {}),
+		...(store === "mas" || isSlimDesktopWebCore ? { externalBin: [] } : {}),
 		...installer,
 	};
 	if (storeProfile?.macOS) {
@@ -479,12 +505,23 @@ export function generateConf(
 	}
 	if (row.icon) bundle.icon = [...row.icon];
 	const generated = { bundle };
+	const needsWebCoreCsp = store === "mas" || isSlimDesktopWebCore;
+	const resolvedWebCoreCsp = needsWebCoreCsp
+		? mergeCspDirectives(
+				baseCsp ??
+					JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8"))
+						?.app?.security?.csp ??
+					"",
+				MAS_WEBLLM_CSP_ADDITIONS,
+			)
+		: null;
 	if (store === null) {
 		generated.plugins = {
 			updater: structuredClone(DIRECT_UPDATER_PLUGIN_CONFIG),
 		};
 		generated.app = {
 			security: {
+				...(resolvedWebCoreCsp ? { csp: resolvedWebCoreCsp } : {}),
 				capabilities: [
 					"default",
 					{
@@ -497,15 +534,10 @@ export function generateConf(
 				],
 			},
 		};
-	} else if (store === "mas") {
-		const resolvedBaseCsp =
-			baseCsp ??
-			JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8"))
-				?.app?.security?.csp ??
-			"";
+	} else if (resolvedWebCoreCsp) {
 		generated.app = {
 			security: {
-				csp: mergeCspDirectives(resolvedBaseCsp, MAS_WEBLLM_CSP_ADDITIONS),
+				csp: resolvedWebCoreCsp,
 			},
 		};
 	}
@@ -840,16 +872,24 @@ async function main() {
 	const platform = process.platform;
 	const arch = process.arch;
 	const store = resolveStoreTarget(process.argv.slice(2), process.env);
+	const desktopWebCore = isDesktopWebCoreBuild(process.env, store);
 	const matrix = readMatrix();
 	const storeProfile = store ? matrix.stores?.[store] : null;
 	if (store) {
 		console.log(`[stage-runtime] store target=${store}`);
 	}
+	if (desktopWebCore) {
+		console.log("[stage-runtime] desktop Web+Bridge single-core mode enabled");
+	}
 	const coreEnv = installerCoreEnv();
 	coreEnv.NAIA_BUILD_CHANNEL =
 		store === "msix" ? "msstore" : (store ?? "direct");
-	if (store === "mas") {
-		coreEnv.VITE_NAIA_MAS_WEB_CORE = "1";
+	if (store === "mas" || desktopWebCore) {
+		if (store === "mas") {
+			coreEnv.VITE_NAIA_MAS_WEB_CORE = "1";
+		} else {
+			coreEnv.VITE_NAIA_DESKTOP_WEB_CORE = "1";
+		}
 		const resolvedWebAgentDir = resolveMasWebAgentDir(process.env, REPO_ROOT);
 		if (resolvedWebAgentDir) {
 			coreEnv.NAIA_WEB_AGENT_DIR = resolvedWebAgentDir;
@@ -866,7 +906,7 @@ async function main() {
 		}
 	}
 	const pairedAgentRoot =
-		store === "mas" ? null : applyPairedAgentEnv(process.env);
+		store === "mas" || desktopWebCore ? null : applyPairedAgentEnv(process.env);
 	const unsignedUpdaterValidation =
 		process.env.NAIA_UNSIGNED_UPDATER_BUILD === "1";
 	if (unsignedUpdaterValidation && process.env.CI === "true") {
@@ -882,23 +922,24 @@ async function main() {
 	ensureEgoBrowserVendor();
 
 	if (platform === "win32") {
+		const winGateEnv = { ...coreEnv, NAIA_EMBED_TEST_MANIFEST: "1" };
 		console.log("[stage-runtime] host voice upgrade regression gate");
 		run(
 			"cargo test --manifest-path src-tauri/Cargo.toml voxcpm2_upgrade_rejects_default_only_payload_control_files --lib",
 			SHELL,
-			{ NAIA_EMBED_TEST_MANIFEST: "1" },
+			winGateEnv,
 		);
 		console.log("[stage-runtime] Ollama no-window CTRL_BREAK regression gate");
 		run(
 			"cargo test --manifest-path src-tauri/Cargo.toml ollama_no_window_child_supports_ctrl_break_shutdown --lib",
 			SHELL,
-			{ NAIA_EMBED_TEST_MANIFEST: "1" },
+			winGateEnv,
 		);
 		console.log("[stage-runtime] project agent PTY path and ConPTY input regression gate");
 		run(
 			"cargo test --manifest-path src-tauri/Cargo.toml project_agent_pty --lib",
 			SHELL,
-			{ NAIA_EMBED_TEST_MANIFEST: "1" },
+			winGateEnv,
 		);
 	}
 
@@ -979,6 +1020,12 @@ async function main() {
 			);
 			continue;
 		}
+		if (desktopWebCore && unit.key !== "naiaBridge") {
+			console.log(
+				`[stage-runtime] ③ ${unit.key} skip — desktop Web+Bridge 단일 코어 모드에서 레거시 사이드카 배제`,
+			);
+			continue;
+		}
 		if (unit.key === "herdr" && storeProfile?.includeHerdr === false) {
 			console.log(
 				`[stage-runtime] ③ herdr skip — store=${store} 프로파일에서 Herdr 배제`,
@@ -1016,9 +1063,11 @@ async function main() {
 	}
 
 	if (store !== "mas") {
-		for (const relativePath of matrix.os[platform].wrappedStaticExecutables) {
-			console.log(`[stage-runtime] ③ 정적 실행 파일 래핑: ${relativePath}`);
-			wrapStaticExecutableForBundle(SRC_TAURI, relativePath);
+		if (!desktopWebCore) {
+			for (const relativePath of matrix.os[platform].wrappedStaticExecutables) {
+				console.log(`[stage-runtime] ③ 정적 실행 파일 래핑: ${relativePath}`);
+				wrapStaticExecutableForBundle(SRC_TAURI, relativePath);
+			}
 		}
 
 		invalidateVoskBuildCache(matrix, platform);
@@ -1030,6 +1079,7 @@ async function main() {
 		voxcpm2RuntimePresent,
 		createUpdaterArtifacts: unsignedUpdaterValidation ? false : undefined,
 		store,
+		desktopWebCore,
 	});
 	const rawBaseConf = JSON.parse(readFileSync(resolve(SRC_TAURI, "tauri.conf.json"), "utf8"));
 	const baseConfForInstance = storeProfile?.disableBuiltinUpdater

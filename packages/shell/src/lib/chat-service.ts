@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NaiaTool } from "./app-registry";
 import { Logger } from "./logger";
-import { isMasWebCore, isWebMode, usesWebAgentCore } from "./web-runtime/web-assets";
+import { isDesktopWebCore, isWebMode, usesWebAgentCore } from "./web-runtime/web-assets";
 import { getWebChatEngine } from "./web-runtime/web-engine-select";
 import { filterModelFacingTools } from "./model-facing-tools";
 import type {
@@ -20,7 +20,7 @@ import type {
 
 export function usesBridgeChatCore(): boolean {
 	return (
-		isMasWebCore() || (!isWebMode() && getWebChatEngine() === "local-bridge")
+		isDesktopWebCore() || (!isWebMode() && getWebChatEngine() === "local-bridge")
 	);
 }
 
@@ -1128,7 +1128,7 @@ export async function sendAuthUpdateStrict(
 		await coreChat().sendCredsUpdate({ provider: "nextain", naiaKey, adkPath });
 		return;
 	}
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		await masSendAgentLine(
 			JSON.stringify({ type: "creds_update", provider: "nextain", naiaKey }),
 		);
@@ -1143,7 +1143,7 @@ export async function sendAuthUpdateStrict(
 
 /** Reload persisted settings in the live Agent; failures are caller-visible. */
 export async function reloadAgentSettings(): Promise<void> {
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		const { syncMasAdkSnapshotToWorker } = await import(
 			"./web-runtime/agent-bridge"
 		);
@@ -1171,7 +1171,7 @@ export async function activateNaiaLlm(
 	expectedProvider: string,
 	expectedModel: string,
 ): Promise<NaiaLlmActivation> {
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		const trimmedKey = naiaKey.trim();
 		if (!trimmedKey) {
 			const err = new Error(

@@ -51,7 +51,7 @@ import { type Locale, type TranslationKey, getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
 	buildDesktopOAuthLoginParams,
-	isMasWebCore,
+	isDesktopWebCore,
 } from "../lib/web-runtime/mas-web-core";
 import {
 	fetchLabBalancePayload,
@@ -1482,7 +1482,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			);
 			assertCurrentAdk();
 			// Write naiaKey to OS keychain so standalone naia-agent can read it.
-			if (!web && !isMasWebCore() && typeof completedFlat.naiaKey === "string")
+			if (!web && !isDesktopWebCore() && typeof completedFlat.naiaKey === "string")
 				await writeAgentKeyStrictAtPath(
 					String(completedFlat.provider || "nextain"),
 					"naiaKey",

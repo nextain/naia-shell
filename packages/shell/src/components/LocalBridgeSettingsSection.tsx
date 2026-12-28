@@ -1495,7 +1495,30 @@ export function LocalBridgeSettingsSection({
 		setAdapterAutoSwitchNotice(null);
 		setLastLocalAdapter(nextAdapter);
 		setCustomModelMode(false);
-		updateBrainRoutingConfig({ adapter: nextAdapter, model: "" });
+		const nextAdapterInfo =
+			dynamicAdapters.find((a) => a.id === nextAdapter) ??
+			health?.adapters?.find((a) => a.id === nextAdapter);
+		const nextSupportedEfforts: LocalBridgeReasoningEffort[] =
+			nextAdapterInfo?.supportedEfforts !== undefined
+				? nextAdapterInfo.supportedEfforts
+				: nextAdapter === "agy" || nextAdapter === "codex"
+					? ["low", "medium", "high", "xhigh"]
+					: nextAdapter === "claude" || nextAdapter === "local-openai"
+						? ["low", "medium", "high"]
+						: [];
+		const nextReasoningEffort =
+			config.reasoningEffort &&
+			nextSupportedEfforts.includes(config.reasoningEffort)
+				? config.reasoningEffort
+				: undefined;
+		const nextEndpoint =
+			nextAdapter === "local-openai" ? config.endpoint : undefined;
+		updateBrainRoutingConfig({
+			adapter: nextAdapter,
+			model: "",
+			reasoningEffort: nextReasoningEffort,
+			endpoint: nextEndpoint,
+		});
 	};
 
 	const isLiveConnected = paired && health?.ok === true;

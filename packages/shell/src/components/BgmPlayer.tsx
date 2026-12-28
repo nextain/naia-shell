@@ -24,7 +24,7 @@ import {
 	WebBgmImportError,
 } from "../lib/web-runtime/web-bgm-music";
 import {
-	isMasWebCore,
+	isDesktopWebCore,
 	isMobileWebRuntime,
 	isWebMode,
 	usesWebAgentCore,
@@ -120,8 +120,8 @@ async function ytSearch(query: string): Promise<YtVideo[]> {
 			? setTimeout(() => controller.abort(), WEB_YT_SEARCH_TIMEOUT_MS)
 			: undefined;
 		try {
-			const searchBase = isMasWebCore()
-				? "https://www.naia.land/api/yt/search"
+			const searchBase = isDesktopWebCore()
+				? `${(import.meta.env.VITE_NAIA_WEB_BASE_URL || "https://www.naia.land").replace(/\/+$/, "")}/api/yt/search`
 				: "/api/yt/search";
 			const res = await fetch(
 				`${searchBase}?q=${encodeURIComponent(query)}&max=12`,

@@ -8400,7 +8400,7 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 			const builtinOptions = Array.from(voiceSelect.options).map(
 				(o) => o.value,
 			);
-			expect(builtinOptions.slice(0, 3)).toEqual(["baram", "seori", "pulip"]);
+			expect(builtinOptions.slice(0, 3)).toEqual(["seori", "baram", "pulip"]);
 			expect(voiceSelect.value).toBe("baram");
 
 			const input = screen.getByTestId(
@@ -8471,7 +8471,7 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 					),
 				).toBeNull();
 			});
-			expect(screen.getByTestId("browser-tts-voice")).toHaveValue("baram");
+			expect(screen.getByTestId("browser-tts-voice")).toHaveValue("seori");
 		} finally {
 			setWebFsForTests(null);
 			Object.defineProperty(navigator, "storage", {

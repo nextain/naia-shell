@@ -228,11 +228,11 @@ export function KnowledgeSettingsTab() {
 		setCompiling(true);
 		setError("");
 		try {
-			const { isMasWebCore, usesWebAgentCore } = await import(
+			const { isDesktopWebCore, usesWebAgentCore } = await import(
 				"../lib/web-runtime/web-assets"
 			);
 			if (usesWebAgentCore()) {
-				if (isMasWebCore()) {
+				if (isDesktopWebCore()) {
 					if (!adkPath) return;
 					const [
 						{ compile },

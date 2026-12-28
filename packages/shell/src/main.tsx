@@ -10,7 +10,7 @@ import { isKioskDemo } from "./lib/kiosk-demo/flag";
 import { Logger } from "./lib/logger";
 import {
 	getWebBasePath,
-	isMasWebCore,
+	isDesktopWebCore,
 	isWebMode,
 	syncWebModeRootAttribute,
 } from "./lib/web-runtime/web-assets";
@@ -132,7 +132,7 @@ async function bootstrap() {
 					void consumeWebAuthCallbackFromUrl(url);
 				});
 				installWebRuntime();
-			} else if (isMasWebCore() && !isKioskDemo()) {
+			} else if (isDesktopWebCore() && !isKioskDemo()) {
 				const [autoInstall, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
 					await Promise.all([
 						import("./lib/web-runtime/auto-install"),
@@ -150,7 +150,7 @@ async function bootstrap() {
 				await webAutoInstall.bootWebRuntimeAndModel({
 					installRuntime: () => {},
 				});
-			} else if (isMasWebCore() && !isKioskDemo() && webAutoInstall) {
+			} else if (isDesktopWebCore() && !isKioskDemo() && webAutoInstall) {
 				await webAutoInstall.ensureMasAgentWorkerStarted();
 			}
 		},

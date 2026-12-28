@@ -1185,7 +1185,9 @@ export function isMasAdkWebFsActive(): boolean {
 	}
 	return (
 		import.meta.env?.MODE !== "web" &&
-		import.meta.env?.VITE_NAIA_MAS_WEB_CORE === "1"
+		(import.meta.env?.VITE_NAIA_MAS_WEB_CORE === "1" ||
+			import.meta.env?.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+			import.meta.env?.VITE_NAIA_DESKTOP_WEB_CORE === "true")
 	);
 }
 

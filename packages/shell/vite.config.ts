@@ -410,7 +410,10 @@ export default defineConfig(async ({ mode, command }) => {
 	const isMasWebCore =
 		process.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
 		process.env.VITE_NAIA_MAS_WEB_CORE === "true";
-	const useWebAgentCore = isWeb || isMasWebCore;
+	const isDesktopWebCore =
+		process.env.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+		process.env.VITE_NAIA_DESKTOP_WEB_CORE === "true";
+	const useWebAgentCore = isWeb || isMasWebCore || isDesktopWebCore;
 	let revision = "unknown";
 	try {
 		revision = execFileSync("git", ["rev-parse", "--short=8", "HEAD"], { cwd: __dirname, encoding: "utf8" }).trim();

@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           git init ../naia-agent
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
-          git -C ../naia-agent fetch --depth 1 origin b5adafd97024980a083e8dfc23fa8f4272dbb88e
+          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").webAgentCommit')"
           git -C ../naia-agent checkout --detach FETCH_HEAD
           git clone https://github.com/nextain/naia-adk.git ../naia-adk
           pnpm --dir ../naia-adk install --filter @naia-adk/dashboard... --no-frozen-lockfile
@@ -207,6 +207,8 @@ jobs:
           unzip -l "$OUT_APK" | grep -q "AndroidManifest.xml"
           unzip -l "$OUT_APK" | grep -q "assets/public/index.html"
           unzip -l "$OUT_APK" | grep -q "assets/public/bundle-manifest.json"
+          unzip -l "$OUT_APK" | grep -q "assets/public/tts/pulip/model.int8.onnx.gz"
+          unzip -l "$OUT_APK" | grep -q "assets/public/nva/naia/manifest.json"
 
       - name: Upload Android debug APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

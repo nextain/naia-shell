@@ -16,7 +16,7 @@ import {
 	WEB_BACKGROUND_ASSETS,
 	WEB_NVA_ASSETS,
 	WEB_VRM_ASSETS,
-	isMasWebCore,
+	isDesktopWebCore,
 	isWebMode,
 	normalizeRetiredWebBackgroundInRecord,
 	resolveWebPublicAssetUrl,
@@ -2159,7 +2159,7 @@ export function registerMasAdkSnapshotSync(
 
 /** Native returns available:false when no Agent is running; that is normal. */
 export async function reloadAgentSettings(): Promise<void> {
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		if (masAdkSnapshotSyncHandler) {
 			await masAdkSnapshotSyncHandler().catch(() => null);
 		}

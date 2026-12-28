@@ -7,7 +7,7 @@ import { Logger } from "../logger";
 import { emitModelDownloadEvent } from "../telemetry/ui-click-tracker";
 import { emitWebEvent } from "./event-bus";
 import { registerOpfsAccountSessionHandler } from "./opfs-account-session-bus";
-import { isMasWebCore, isNarrowPortraitScreen } from "./web-assets";
+import { isDesktopWebCore, isNarrowPortraitScreen } from "./web-assets";
 import { type WebFs, getWebFs, registerMasAdkWebFsRuntime } from "./web-fs";
 import {
 	errorKindFromEngineErrorName,
@@ -344,7 +344,7 @@ const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
 ]);
 
 registerMasAdkWebFsRuntime({
-	isMasWebCore,
+	isMasWebCore: isDesktopWebCore,
 	getAdkPath,
 });
 
@@ -356,7 +356,7 @@ function pushAdkSnapshotToWorker(
 		targetWorker.postMessage({
 			kind: "naia-agent-adk-snapshot",
 			snapshot,
-			masNativeAdk: isMasWebCore(),
+			masNativeAdk: isDesktopWebCore(),
 		});
 	} catch {
 		// best-effort
@@ -430,7 +430,7 @@ export async function readNativeMasAdkSnapshot(
 export async function syncMasAdkSnapshotToWorker(
 	adkPathOverride?: string | null,
 ): Promise<SerializedAdkSnapshot | null> {
-	if (!isMasWebCore()) return null;
+	if (!isDesktopWebCore()) return null;
 	const adkPath = (adkPathOverride ?? getAdkPath())?.trim() ?? "";
 	if (!adkPath) return null;
 	const snapshot = await readNativeMasAdkSnapshot(adkPath);
@@ -1544,7 +1544,7 @@ export function createAgentBridge(deps: {
 								}, persistTimeoutMs);
 								void Promise.resolve()
 									.then(async () => {
-										const masAdkPath = isMasWebCore()
+										const masAdkPath = isDesktopWebCore()
 											? getAdkPath()?.trim() ?? ""
 											: "";
 										if (masAdkPath) {
@@ -1704,7 +1704,7 @@ export function createAgentBridge(deps: {
 				...(opts.contextWindow !== undefined
 					? { contextWindow: opts.contextWindow }
 					: {}),
-				...(isMasWebCore() ? { masNativeAdk: true } : {}),
+				...(isDesktopWebCore() ? { masNativeAdk: true } : {}),
 			},
 			[channel.port2],
 		);
@@ -1739,7 +1739,7 @@ export function createAgentBridge(deps: {
 			}
 		}
 
-		if (isMasWebCore()) {
+		if (isDesktopWebCore()) {
 			if (pendingAdkSnapshot !== undefined) {
 				pushAdkSnapshotToWorker(currentWorker, pendingAdkSnapshot);
 			}

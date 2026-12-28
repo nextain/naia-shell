@@ -81,6 +81,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
     env:
+      VITE_NAIA_DESKTOP_WEB_CORE: "1"
       NAIA_UNSIGNED: ${{ inputs.internal_unsigned == true || (github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/')) }}
       MACOS_SIGNING_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE != '' }}
       MACOS_NOTARIZATION_CONFIGURED: ${{ secrets.APPLE_API_KEY_P8 != '' }}
@@ -94,18 +95,10 @@ jobs:
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
           git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
           git -C ../naia-agent checkout --detach FETCH_HEAD
-          git init ../naia-kb-compiler
-          git -C ../naia-kb-compiler remote add origin https://github.com/nextain/naia-kb-compiler.git
-          git -C ../naia-kb-compiler fetch --depth 1 origin 24f52c14ea906c250304f39d48866c7a47e1b596
-          git -C ../naia-kb-compiler checkout --detach FETCH_HEAD
-          git init ../naia-memory
-          git -C ../naia-memory remote add origin https://github.com/nextain/naia-memory.git
-          git -C ../naia-memory fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").memoryCommit')"
-          git -C ../naia-memory checkout --detach FETCH_HEAD
-          git init ../voxcpm2-tensorrt
-          git -C ../voxcpm2-tensorrt remote add origin https://github.com/nextain/voxcpm2-tensorrt.git
-          git -C ../voxcpm2-tensorrt fetch --depth 1 origin 6fdf26e018612db9910fce4161094a10af07013b || true
-          git -C ../voxcpm2-tensorrt checkout --detach FETCH_HEAD || true
+          git init ../naia-agent-web
+          git -C ../naia-agent-web remote add origin https://github.com/nextain/naia-agent.git
+          git -C ../naia-agent-web fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").webAgentCommit')"
+          git -C ../naia-agent-web checkout --detach FETCH_HEAD
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
@@ -147,68 +140,14 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Provision verified Windows VoxCPM2 release input
-        if: matrix.platform == 'win32'
-        shell: pwsh
-        run: |
-          $url = "https://stnaiapub83b29893.blob.core.windows.net/releases/windows_trt_6g/releases/0.2.2/voxcpm2-runtime-win-trt6g-r2.zip"
-          $archive = Join-Path $env:RUNNER_TEMP "voxcpm2-runtime-win-trt6g.zip"
-          $runtime = Join-Path $env:RUNNER_TEMP "voxcpm2-runtime"
-          curl.exe --location --fail --retry 4 --retry-all-errors --output $archive $url
-          if ($LASTEXITCODE -ne 0) { throw "VoxCPM2 release input download failed" }
-          $item = Get-Item -LiteralPath $archive
-          if ($item.Length -ne 2496064260) {
-            throw "VoxCPM2 release input size mismatch: $($item.Length)"
-          }
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-          if ($hash -ne "0057dcd5d440ac2bd736bc407df7822cb66b628ad031024877dd425e8ed2db33") {
-            throw "VoxCPM2 release input SHA-256 mismatch"
-          }
-          New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-          tar.exe -xf $archive -C $runtime
-          if ($LASTEXITCODE -ne 0) { throw "VoxCPM2 release input extraction failed" }
-          "NAIA_VOXCPM2_TRT_RUNTIME_DIR=$runtime" >> $env:GITHUB_ENV
-          "NAIA_VOXCPM2_TRT_ARCHIVE=$archive" >> $env:GITHUB_ENV
-          "NAIA_VOXCPM2_TRT_ARTIFACT_SHA256=5dc02662267f79489896621d39f975af1d081bba49fecf5daac2a1a78e0a4ce5" >> $env:GITHUB_ENV
-          if (Test-Path -LiteralPath "packages/shell/scripts/voxcpm2-profile-registry.json") {
-            "NAIA_VOXCPM2_PROFILE_REGISTRY=$((Resolve-Path packages/shell/scripts/voxcpm2-profile-registry.json).Path)" >> $env:GITHUB_ENV
-          }
-
-      - name: Provision verified Linux VoxCPM2 release input
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          url="https://stnaiapub83b29893.blob.core.windows.net/releases/linux_trt_6g/releases/0.2.3/voxcpm2-runtime-linux-trt6g-r1.zip"
-          archive="${RUNNER_TEMP}/voxcpm2-runtime-linux-trt6g-r1.zip"
-          runtime="${RUNNER_TEMP}/voxcpm2-runtime"
-          archive_bytes=2935215844
-          archive_sha256="e6e6a76f970a1311cc868ba38aa95bd7654a60d7f77f6c6274c9433ab62b642d"
-          manifest_sha256="43a80742df8828465f7df05f72519c412111bcdd5b727d113280e8112dc51778"
-          curl --location --fail --retry 4 --retry-all-errors --output "$archive" "$url"
-          test "$(stat -c '%s' "$archive")" = "$archive_bytes"
-          printf '%s  %s\n' "$archive_sha256" "$archive" | sha256sum --check --status
-          rm -rf "$runtime"
-          mkdir -p "$runtime"
-          bsdtar -xf "$archive" -C "$runtime"
-          test -f "$runtime/artifact-manifest.json"
-          test "$(sha256sum "$runtime/artifact-manifest.json" | cut -d' ' -f1)" = "$manifest_sha256"
-          {
-            echo "NAIA_VOXCPM2_TARGET_PLATFORM=linux"
-            echo "NAIA_SYSTEM_TAR=bsdtar"
-            echo "NAIA_VOXCPM2_TRT_RUNTIME_DIR=$runtime"
-            echo "NAIA_VOXCPM2_TRT_ARCHIVE=$archive"
-            echo "NAIA_VOXCPM2_TRT_ARTIFACT_SHA256=$manifest_sha256"
-            if [ -f packages/shell/scripts/voxcpm2-profile-registry.json ]; then
-              echo "NAIA_VOXCPM2_PROFILE_REGISTRY=$(realpath packages/shell/scripts/voxcpm2-profile-registry.json)"
-            fi
-          } >> "$GITHUB_ENV"
-
       - name: Stage naia-bridge sidecar
         run: node packages/shell/scripts/stage-naia-bridge.mjs
 
       - name: Build installer bundle from platform matrix
         env:
+          VITE_NAIA_DESKTOP_WEB_CORE: "1"
+          NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent-web
+          NAIA_AGENT_PROTO_DIR: ${{ github.workspace }}/../naia-agent/src/main/adapters/grpc
           TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.platform == 'win32' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ matrix.platform == 'win32' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           NAIA_TAURI_NO_BUNDLE: ${{ (matrix.platform == 'win32' || matrix.platform == 'darwin') && '1' || '0' }}
@@ -341,8 +280,8 @@ jobs:
             fi
           # NUL-delimited to match read -d ''; reverse lexical order signs deeper paths first.
           done < <(find "$APP/Contents" -type f -print0 | LC_ALL=C sort -rz)
-          # The app binary, node and the agent's native modules are all nested Mach-O files.
-          test "$SIGNED" -gt 2
+          # The app binary and bundled node are nested Mach-O files.
+          test "$SIGNED" -ge 2
           echo "signed nested Mach-O files: $SIGNED"
           codesign_with_timestamp_retry --force --timestamp --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
@@ -976,7 +915,7 @@ jobs:
             throw "Installed naia-bridge runtime smoke failed with exit code $LASTEXITCODE"
           }
           node packages/shell/scripts/verify-installed-smoke.mjs `
-            --binary $binary --resource-dir $resourceDir --timeout-ms 120000
+            --binary $binary --resource-dir $resourceDir --mode web-core --timeout-ms 120000
 
       - name: Verify NSIS update stops only installed processes
         if: matrix.platform == 'win32'
@@ -1071,7 +1010,7 @@ jobs:
           }
 
           node packages/shell/scripts/verify-installed-smoke.mjs `
-            --binary $binary --resource-dir $steamDepot --timeout-ms 120000
+            --binary $binary --resource-dir $steamDepot --mode web-core --timeout-ms 120000
           if ($LASTEXITCODE -ne 0) {
             throw "Steam portable smoke failed with exit code $LASTEXITCODE"
           }
@@ -1091,50 +1030,15 @@ jobs:
           RESOURCE_DIR="/usr/lib/$PRODUCT_NAME"
           test -x "$BIN"
           test -x "$RESOURCE_DIR/node"
-
-          WRAPPED_CLAUDE="$RESOURCE_DIR/agent/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"
-          WRAPPED_PAYLOAD="$WRAPPED_CLAUDE.payload.gz"
-          WRAPPER_CACHE="$RUNNER_TEMP/naia-wrapper-cache"
-          test -x "$WRAPPED_CLAUDE"
-
-          # Two simultaneous first launches must both succeed and converge on one valid cache entry.
-          XDG_CACHE_HOME="$WRAPPER_CACHE" "$WRAPPED_CLAUDE" --version &
-          WRAPPER_PID_1=$!
-          XDG_CACHE_HOME="$WRAPPER_CACHE" "$WRAPPED_CLAUDE" --version &
-          WRAPPER_PID_2=$!
-          wait "$WRAPPER_PID_1"
-          wait "$WRAPPER_PID_2"
-          RESTORED_CLAUDE="$(find "$WRAPPER_CACHE/naia/embedded-cli" -name 'claude-*' -type f -perm -u+x -print -quit)"
-          test -n "$RESTORED_CLAUDE" || {
-            echo "::error::wrapped Claude executable was not restored into the user cache"
-            exit 1
-          }
-
-          # An executable-but-corrupt cache entry must be detected and repaired.
-          printf 'corrupt cache' > "$RESTORED_CLAUDE"
-          chmod 700 "$RESTORED_CLAUDE"
-          XDG_CACHE_HOME="$WRAPPER_CACHE" "$WRAPPED_CLAUDE" --version
-
-          # A valid gzip containing the wrong executable must fail before publication.
-          cp "$WRAPPED_PAYLOAD" "$RUNNER_TEMP/claude.payload.original.gz"
-          node -e 'const fs=require("node:fs"),z=require("node:zlib");fs.writeFileSync(process.argv[1],z.gzipSync(Buffer.from("#!/bin/sh\nexit 0\n")))' "$RUNNER_TEMP/claude.payload.tampered.gz"
-          sudo cp "$RUNNER_TEMP/claude.payload.tampered.gz" "$WRAPPED_PAYLOAD"
-          rm -f "$RESTORED_CLAUDE"
-          set +e
-          XDG_CACHE_HOME="$WRAPPER_CACHE" "$WRAPPED_CLAUDE" --version
-          TAMPER_STATUS=$?
-          set -e
-          sudo cp "$RUNNER_TEMP/claude.payload.original.gz" "$WRAPPED_PAYLOAD"
-          test "$TAMPER_STATUS" -ne 0 || {
-            echo "::error::tampered wrapped payload unexpectedly executed"
-            exit 1
-          }
-          echo "wrapped payload tamper probe: expected RED confirmed"
+          BRIDGE_ENTRY="$RESOURCE_DIR/naia-bridge/bin/naia-bridge.mjs"
+          test -f "$BRIDGE_ENTRY"
+          node packages/shell/scripts/verify-naia-bridge-smoke.mjs \
+            --node "$RESOURCE_DIR/node" --entry "$BRIDGE_ENTRY" --timeout-ms 30000
 
           sudo mv "$RESOURCE_DIR/node" "$RESOURCE_DIR/node.mutation-disabled"
           set +e
           xvfb-run -a node packages/shell/scripts/verify-installed-smoke.mjs \
-            --binary "$BIN" --resource-dir "$RESOURCE_DIR" --timeout-ms 120000
+            --binary "$BIN" --resource-dir "$RESOURCE_DIR" --mode web-core --timeout-ms 120000
           MUTATION_STATUS=$?
           set -e
           sudo mv "$RESOURCE_DIR/node.mutation-disabled" "$RESOURCE_DIR/node"
@@ -1145,7 +1049,7 @@ jobs:
           echo "mutation probe: expected RED confirmed"
 
           xvfb-run -a node packages/shell/scripts/verify-installed-smoke.mjs \
-            --binary "$BIN" --resource-dir "$RESOURCE_DIR" --timeout-ms 120000
+            --binary "$BIN" --resource-dir "$RESOURCE_DIR" --mode web-core --timeout-ms 120000
 
       - name: Upload installer outputs
         if: ${{ env.NAIA_UNSIGNED != 'true' || matrix.platform != 'win32' }}
@@ -1312,8 +1216,8 @@ jobs:
             fi
           # NUL-delimited to match read -d ''; reverse lexical order signs deeper paths first.
           done < <(find "$APP/Contents" -type f -print0 | LC_ALL=C sort -rz)
-          # The app binary, node and the agent's native modules are all nested Mach-O files.
-          test "$SIGNED" -gt 2
+          # The app binary and bundled node are nested Mach-O files.
+          test "$SIGNED" -ge 2
           echo "signed nested Mach-O files: $SIGNED"
           codesign_with_timestamp_retry --force --timestamp --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
@@ -1469,6 +1373,7 @@ jobs:
           node packages/shell/scripts/verify-installed-smoke.mjs \
             --binary "$APP/Contents/MacOS/naia-shell" \
             --resource-dir "$APP/Contents/Resources" \
+            --mode web-core \
             --timeout-ms 120000
 
   mas:
@@ -1562,6 +1467,7 @@ jobs:
     env:
       NAIA_BUILD_CHANNEL: msstore
       NAIA_STORE_TARGET: msix
+      VITE_NAIA_DESKTOP_WEB_CORE: "1"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -1571,14 +1477,10 @@ jobs:
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
           git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
           git -C ../naia-agent checkout --detach FETCH_HEAD
-          git init ../naia-kb-compiler
-          git -C ../naia-kb-compiler remote add origin https://github.com/nextain/naia-kb-compiler.git
-          git -C ../naia-kb-compiler fetch --depth 1 origin 24f52c14ea906c250304f39d48866c7a47e1b596
-          git -C ../naia-kb-compiler checkout --detach FETCH_HEAD
-          git init ../naia-memory
-          git -C ../naia-memory remote add origin https://github.com/nextain/naia-memory.git
-          git -C ../naia-memory fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").memoryCommit')"
-          git -C ../naia-memory checkout --detach FETCH_HEAD
+          git init ../naia-agent-web
+          git -C ../naia-agent-web remote add origin https://github.com/nextain/naia-agent.git
+          git -C ../naia-agent-web fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").webAgentCommit')"
+          git -C ../naia-agent-web checkout --detach FETCH_HEAD
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
@@ -1602,6 +1504,9 @@ jobs:
         env:
           NAIA_BUILD_CHANNEL: msstore
           NAIA_STORE_TARGET: msix
+          VITE_NAIA_DESKTOP_WEB_CORE: "1"
+          NAIA_WEB_AGENT_DIR: ${{ github.workspace }}/../naia-agent-web
+          NAIA_AGENT_PROTO_DIR: ${{ github.workspace }}/../naia-agent/src/main/adapters/grpc
         run: node packages/shell/scripts/stage-runtime.mjs --store msix
 
       - name: Verify MSI bundle output for MSIX packaging

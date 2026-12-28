@@ -15588,105 +15588,120 @@ pub fn run() {
                 platform::kill_stale_voxcpm2();
             }
 
-            // Spawn Gateway first (Agent connects to it via WebSocket)
-            let (gateway_running, gateway_managed) = match spawn_gateway() {
-                Ok(process) => {
-                    let managed = process.we_spawned;
-                    let has_node_host = process.node_host.is_some();
-                    // Write PID files for managed processes
-                    if managed {
-                        write_pid_file("gateway", process.child.id());
-                    }
-                    if let Some(ref nh) = process.node_host {
-                        write_pid_file("node-host", nh.id());
-                    }
-                    let mut guard = lock_or_recover(&state.gateway, "state.gateway(setup)");
-                    *guard = Some(process);
-                    log_both(&format!(
-                        "[Naia] Gateway ready (managed={}, node_host={})",
-                        managed, has_node_host
-                    ));
-                    (true, managed)
-                }
-                Err(e) => {
-                    log_both(&format!("[Naia] Gateway not available: {}", e));
-                    log_both("[Naia] Running without WebSocket gateway (naia-agent handles tools directly)");
-                    (false, false)
-                }
+            const DESKTOP_WEB_CORE: bool = match option_env!("VITE_NAIA_DESKTOP_WEB_CORE") {
+                Some(v) => matches!(v.as_bytes(), b"1" | b"true"),
+                None => false,
             };
 
-            // Emit gateway status to frontend
-            let _ = app_handle.emit(
-                "gateway_status",
-                serde_json::json!({ "running": gateway_running, "managed": gateway_managed }),
-            );
-
-            // Start periodic health monitoring
-            if gateway_running {
-                let shutdown = start_gateway_health_monitor(app_handle.clone());
-                if let Ok(mut guard) = state.health_monitor_shutdown.lock() {
-                    *guard = Some(shutdown);
-                }
-            }
-
-            if distribution::detect_current_channel().allows_embedded_agent_and_bgm() {
-                // #582 S6b: 시작 조정 — 크래시가 남긴 감독자·Chromium 을 marker 로 회수한다 (계약 4.8).
-                crate::ego_host::reap_current_adk();
-                // Then spawn Agent (naia-agent replaces OpenClaw gateway ??handles all tools directly)
-                let agent_spawn = with_discord_lifecycle(&state.discord_lifecycle, || {
-                    ensure_agent_relaunch_not_pending(&state)?;
-                    let process = spawn_agent_core(
-                        &app_handle,
-                        &audit_db,
-                        &state.discord_quarantined,
-                        &state.discord_pending_reapers,
-                        false,
-                    )?;
-                    let mut guard = lock_or_recover(&state.agent, "state.agent(setup)");
-                    *guard = Some(process);
-                    Ok::<(), String>(())
-                });
-                match agent_spawn {
-                    Ok(()) => {
-                        log_both("[Naia] agent-core started");
-                        // Emit running:true ??naia-agent is the tool backend after #201
-                        let _ = app_handle.emit(
-                            "gateway_status",
-                            serde_json::json!({ "running": true, "managed": true }),
-                        );
-                    }
-                    Err(e) => {
-                        log_both(&format!("[Naia] agent-core not available: {}", e));
-                        log_both("[Naia] Running without agent (chat will be unavailable)");
-                    }
-                }
-
-                // Spawn YouTube BGM HTTP server (port 18791) ??#335.
-                // Standalone sidecar because the preferred standalone naia-agent
-                // submodule (lib.rs:912-928) lacks startYoutubeServer(), so the
-                // shell BGM player would otherwise get connection-refused on 18791.
-                // Prefer a free port over silently running without BGM (#637).
-                match spawn_youtube_bgm_server(&app_handle) {
-                    Ok(process) => {
-                        let port = process.port;
-                        let mut guard =
-                            lock_or_recover(&state.bgm_server, "state.bgm_server(setup)");
-                        *guard = Some(process);
-                        let _ = app_handle.emit(
-                            "bgm_server_status",
-                            serde_json::json!({ "ready": true, "port": port }),
-                        );
-                    }
-                    Err(e) => {
-                        log_both(&format!("[Naia] BGM server not available: {}", e));
-                        let _ = app_handle.emit(
-                            "bgm_server_status",
-                            serde_json::json!({ "ready": false, "error": e }),
-                        );
-                    }
+            if DESKTOP_WEB_CORE {
+                log_both("[Naia] Desktop Web+Bridge core active (skipping legacy agent-core and BGM sidecar)");
+                if distribution::detect_current_channel().supports_embedded_naia_bridge() {
+                    let boot_handle = app_handle.clone();
+                    std::thread::spawn(move || {
+                        crate::naia_bridge_sidecar::auto_start_sidecar_on_boot(&boot_handle);
+                    });
                 }
             } else {
-                log_both("[Naia] MAS App Sandbox: skipping embedded agent-core and BGM sidecar spawn");
+                // Spawn Gateway first (Agent connects to it via WebSocket)
+                let (gateway_running, gateway_managed) = match spawn_gateway() {
+                    Ok(process) => {
+                        let managed = process.we_spawned;
+                        let has_node_host = process.node_host.is_some();
+                        // Write PID files for managed processes
+                        if managed {
+                            write_pid_file("gateway", process.child.id());
+                        }
+                        if let Some(ref nh) = process.node_host {
+                            write_pid_file("node-host", nh.id());
+                        }
+                        let mut guard = lock_or_recover(&state.gateway, "state.gateway(setup)");
+                        *guard = Some(process);
+                        log_both(&format!(
+                            "[Naia] Gateway ready (managed={}, node_host={})",
+                            managed, has_node_host
+                        ));
+                        (true, managed)
+                    }
+                    Err(e) => {
+                        log_both(&format!("[Naia] Gateway not available: {}", e));
+                        log_both("[Naia] Running without WebSocket gateway (naia-agent handles tools directly)");
+                        (false, false)
+                    }
+                };
+
+                // Emit gateway status to frontend
+                let _ = app_handle.emit(
+                    "gateway_status",
+                    serde_json::json!({ "running": gateway_running, "managed": gateway_managed }),
+                );
+
+                // Start periodic health monitoring
+                if gateway_running {
+                    let shutdown = start_gateway_health_monitor(app_handle.clone());
+                    if let Ok(mut guard) = state.health_monitor_shutdown.lock() {
+                        *guard = Some(shutdown);
+                    }
+                }
+
+                if distribution::detect_current_channel().allows_embedded_agent_and_bgm() {
+                    // #582 S6b: 시작 조정 — 크래시가 남긴 감독자·Chromium 을 marker 로 회수한다 (계약 4.8).
+                    crate::ego_host::reap_current_adk();
+                    // Then spawn Agent (naia-agent replaces OpenClaw gateway ??handles all tools directly)
+                    let agent_spawn = with_discord_lifecycle(&state.discord_lifecycle, || {
+                        ensure_agent_relaunch_not_pending(&state)?;
+                        let process = spawn_agent_core(
+                            &app_handle,
+                            &audit_db,
+                            &state.discord_quarantined,
+                            &state.discord_pending_reapers,
+                            false,
+                        )?;
+                        let mut guard = lock_or_recover(&state.agent, "state.agent(setup)");
+                        *guard = Some(process);
+                        Ok::<(), String>(())
+                    });
+                    match agent_spawn {
+                        Ok(()) => {
+                            log_both("[Naia] agent-core started");
+                            // Emit running:true ??naia-agent is the tool backend after #201
+                            let _ = app_handle.emit(
+                                "gateway_status",
+                                serde_json::json!({ "running": true, "managed": true }),
+                            );
+                        }
+                        Err(e) => {
+                            log_both(&format!("[Naia] agent-core not available: {}", e));
+                            log_both("[Naia] Running without agent (chat will be unavailable)");
+                        }
+                    }
+
+                    // Spawn YouTube BGM HTTP server (port 18791) ??#335.
+                    // Standalone sidecar because the preferred standalone naia-agent
+                    // submodule (lib.rs:912-928) lacks startYoutubeServer(), so the
+                    // shell BGM player would otherwise get connection-refused on 18791.
+                    // Prefer a free port over silently running without BGM (#637).
+                    match spawn_youtube_bgm_server(&app_handle) {
+                        Ok(process) => {
+                            let port = process.port;
+                            let mut guard =
+                                lock_or_recover(&state.bgm_server, "state.bgm_server(setup)");
+                            *guard = Some(process);
+                            let _ = app_handle.emit(
+                                "bgm_server_status",
+                                serde_json::json!({ "ready": true, "port": port }),
+                            );
+                        }
+                        Err(e) => {
+                            log_both(&format!("[Naia] BGM server not available: {}", e));
+                            let _ = app_handle.emit(
+                                "bgm_server_status",
+                                serde_json::json!({ "ready": false, "error": e }),
+                            );
+                        }
+                    }
+                } else {
+                    log_both("[Naia] MAS App Sandbox: skipping embedded agent-core and BGM sidecar spawn");
+                }
             }
 
             Ok(())

@@ -14,7 +14,7 @@
 
 import { emit } from "@tauri-apps/api/event";
 import { t } from "./i18n";
-import { isMasWebCore, usesWebAgentCore } from "./web-runtime/web-assets";
+import { isDesktopWebCore, usesWebAgentCore } from "./web-runtime/web-assets";
 import {
 	type BgmLibraryState,
 	type BgmLibraryTrack,
@@ -1002,8 +1002,8 @@ export async function searchWebYoutubeLive(
 		? setTimeout(() => controller.abort(), timeoutMs)
 		: undefined;
 	try {
-		const searchBase = isMasWebCore()
-			? "https://www.naia.land/api/yt/search"
+		const searchBase = isDesktopWebCore()
+			? `${(import.meta.env.VITE_NAIA_WEB_BASE_URL || "https://www.naia.land").replace(/\/+$/, "")}/api/yt/search`
 			: "/api/yt/search";
 		const res = await fetchImpl(
 			`${searchBase}?q=${encodeURIComponent(trimmed)}&max=12`,
