@@ -442,10 +442,22 @@ function sendTelemetryPayload(endpoint: string, body: string): void {
 	}
 }
 
+function isBareLoopbackHost(hostname?: string | null): boolean {
+	const normalized = (hostname ?? "").trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "[::1]"
+	);
+}
+
 export function installUiClickTracker(
 	opts?: InstallUiClickTrackerOptions,
 ): () => void {
 	if (typeof document === "undefined" || typeof window === "undefined") {
+		return () => {};
+	}
+	if (!opts?.endpoint && isBareLoopbackHost(window.location?.hostname)) {
 		return () => {};
 	}
 	if (activeCleanup) {

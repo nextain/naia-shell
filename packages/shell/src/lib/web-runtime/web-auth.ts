@@ -841,6 +841,15 @@ export async function verifyKioskDemoWebAuth(opts?: {
 	return { ok: false, reason: "lookup-failed" };
 }
 
+function isBareLoopbackHost(hostname?: string | null): boolean {
+	const normalized = (hostname ?? "").trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "[::1]"
+	);
+}
+
 /**
  * 동일 출처 포털 세션 쿠키(`POST /api/gateway/web-key`)로 `/app` 로그인 키를 자동 동기화한다.
  * - 동시 호출은 단일 요청(`inFlightPortalSync`)으로 병합한다.
@@ -871,6 +880,18 @@ export async function syncWebAuthFromPortalSession(opts?: {
 				lastPortalSyncResult ?? { ok: false, status: "unauthenticated" }
 			);
 		}
+	}
+
+	// Standalone local static web builds served on bare loopback IPs (127.0.0.1 / [::1])
+	// have no co-hosted naia.land Next.js portal; skip the guaranteed-404 probe cleanly.
+	if (
+		!opts?.fetchImpl &&
+		typeof window !== "undefined" &&
+		isBareLoopbackHost(window.location?.hostname)
+	) {
+		portalSyncAttempted = true;
+		lastPortalSyncResult = { ok: false, status: "unauthenticated" };
+		return lastPortalSyncResult;
 	}
 
 	portalSyncAttempted = true;

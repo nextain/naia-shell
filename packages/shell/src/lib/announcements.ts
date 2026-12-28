@@ -83,11 +83,26 @@ function isValidAnnouncement(a: unknown): a is Announcement {
 	);
 }
 
+function isBareLoopbackHost(hostname?: string | null): boolean {
+	const normalized = (hostname ?? "").trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "[::1]"
+	);
+}
+
 /**
  * Fetch unread announcements from the Naia API.
  * Returns [] on network error — never throws.
  */
 export async function fetchUnreadAnnouncements(): Promise<Announcement[]> {
+	if (
+		typeof window !== "undefined" &&
+		isBareLoopbackHost(window.location?.hostname)
+	) {
+		return [];
+	}
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 

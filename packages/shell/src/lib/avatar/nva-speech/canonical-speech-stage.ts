@@ -28,7 +28,7 @@ import { wholeHeadCanvas } from "./whole-head-canvas";
 import { RangeSpeechPlayer, isHttpRangeAtlasUrl } from "./range-speech-player";
 import { localMediaUrlApi } from "../../local-media-url";
 import { Logger } from "../../logger";
-import { isWebMode } from "../../web-runtime/web-assets";
+import { isWebMode, usesWebAgentCore } from "../../web-runtime/web-assets";
 import { NvaStackedAlphaGL } from "../nva-stacked-alpha-gl";
 
 export interface CanonicalSpeechStageConfig {
@@ -393,7 +393,7 @@ export class CanonicalSpeechStage {
 
 	private shouldUseRangeAtlas(): boolean {
 		return Boolean(
-			isWebMode() && this.config.resolveAssetUrl && this.atlasPath(),
+			usesWebAgentCore() && this.config.resolveAssetUrl && this.atlasPath(),
 		);
 	}
 

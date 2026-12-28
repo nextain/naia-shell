@@ -8,6 +8,7 @@ import {
 	type StoreProductSummary,
 	buildUnifiedAppCatalog,
 	fetchPortalCatalog,
+	isBareLoopbackPortalUrl,
 	hasAuthoritativePaidProduct,
 	isPaidStoreOnlyApp,
 	isValidPaidWholeCreditPrice,
@@ -363,6 +364,7 @@ export class DesktopTauriAppStoreAdapter implements PlatformAppStoreAdapter {
 export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 	readonly kind = "web-http" as const;
 	private readonly fetchImpl: typeof fetch;
+	private readonly hasCustomFetch: boolean;
 	private readonly getGatewayUrl: () => string;
 	private readonly getAuthKey: () => string;
 	private readonly hasCustomSandboxOrigin: boolean;
@@ -379,6 +381,7 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 	private adminAppIds = new Set<string>();
 
 	constructor(deps: WebHttpAppStoreAdapterDeps = {}) {
+		this.hasCustomFetch = typeof deps.fetchImpl === "function";
 		this.fetchImpl = deps.fetchImpl ?? ((input, init) => fetch(input, init));
 		this.getGatewayUrl = deps.getGatewayUrl ?? getStoreGatewayUrl;
 		this.getAuthKey = () => (deps.getAuthKey ?? defaultReadWebAuthKey)() ?? "";
@@ -531,9 +534,12 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 
 	async listCatalog(): Promise<StoreProductSummary[]> {
 		const portalBase = this.stage1HostedCatalog ? this.getPortalBaseUrl() : "";
-		const portalCatalog = portalBase
-			? fetchPortalCatalog(this.fetchImpl, portalBase)
-			: Promise.resolve<AdminCatalogEntry[]>([]);
+		const skipBareLoopbackPortal =
+			!this.hasCustomFetch && isBareLoopbackPortalUrl(portalBase);
+		const portalCatalog =
+			portalBase && !skipBareLoopbackPortal
+				? fetchPortalCatalog(this.fetchImpl, portalBase)
+				: Promise.resolve<AdminCatalogEntry[]>([]);
 		const base = this.getGatewayUrl().replace(/\/+$/, "");
 		let remoteItems: StoreProductSummary[] = [];
 		try {

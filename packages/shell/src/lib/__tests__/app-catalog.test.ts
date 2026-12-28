@@ -694,4 +694,71 @@ describe("R3 unified web catalog (built-in + gateway + admin)", () => {
 		}
 		expect(normalizeCanonicalWebAppId("naia-studio")).toBe("land.naia.studio");
 	});
+
+	it("skips same-origin /api/apps portal probe on bare 127.0.0.1 while keeping *.naia.land and injected fetchImpl working", async () => {
+		const globalFetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response(JSON.stringify({ apps: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		try {
+			// 1. Default global fetch against bare 127.0.0.1 skips probe cleanly
+			const loopbackItems = await fetchPortalCatalog(
+				globalThis.fetch,
+				"http://127.0.0.1:41234",
+			);
+			expect(loopbackItems).toEqual([]);
+			expect(globalFetchSpy).not.toHaveBeenCalled();
+
+			// 2. WebHttpAppStoreAdapter without custom fetchImpl skips bare 127.0.0.1 /api/apps
+			const adapter = new WebHttpAppStoreAdapter({
+				stage1HostedCatalog: true,
+				getPortalBaseUrl: () => "http://127.0.0.1:41234",
+				getGatewayUrl: () => "https://api.naia.land",
+			});
+			globalFetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify({ data: [] }), { status: 200 }),
+			);
+			const items = await adapter.listCatalog();
+			expect(items.length).toBeGreaterThan(0);
+			const calledUrls = globalFetchSpy.mock.calls.map((c) => String(c[0]));
+			expect(calledUrls.some((u) => u.includes("/api/apps"))).toBe(false);
+
+			// 3. Explicit injected fetchImpl still fetches /api/apps even for 127.0.0.1
+			const customFetch = vi.fn().mockResolvedValue(
+				new Response(
+					JSON.stringify({
+						apps: [{ id: "land.naia.custom", name: "Custom App", visibility: "public" }],
+					}),
+					{ status: 200 },
+				),
+			);
+			const injectedItems = await fetchPortalCatalog(
+				customFetch,
+				"http://127.0.0.1:41234",
+			);
+			expect(customFetch).toHaveBeenCalledTimes(1);
+			expect(injectedItems.map((i) => i.appId)).toEqual(["land.naia.custom"]);
+
+			// 4. Hosted *.naia.land with global fetch still fetches /api/apps normally
+			globalFetchSpy.mockClear();
+			globalFetchSpy.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						apps: [{ id: "land.naia.portal-app", name: "Portal App", visibility: "public" }],
+					}),
+					{ status: 200 },
+				),
+			);
+			const hostedItems = await fetchPortalCatalog(
+				globalThis.fetch,
+				"https://dev.naia.land",
+			);
+			expect(globalFetchSpy).toHaveBeenCalledTimes(1);
+			expect(hostedItems.map((i) => i.appId)).toEqual(["land.naia.portal-app"]);
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
 });

@@ -92,6 +92,7 @@ import {
 	reconcileWebAuthWithPortalSession,
 	syncWebAuthFromPortalSession,
 } from "./lib/web-runtime/web-auth";
+import { useUnifiedAppRouteSync } from "./lib/web-runtime/unified-app-route-sync";
 import { shouldShowOnboardingInWebMode } from "./lib/web-runtime/web-onboarding-guard";
 export { shouldShowOnboardingInWebMode };
 import { hasWebResetPendingOnboarding } from "./lib/web-runtime/web-reset";
@@ -174,7 +175,7 @@ import {
 } from "./apps/cloud-drive-sync/index";
 import { CloudSyncModePrompt } from "./apps/cloud-drive-sync/CloudSyncModePrompt";
 // sample-note app removed — will be replaced by a proper memo app later
-import { resolveInitialAppFromLocation, useAppStore } from "./stores/app";
+import { useAppStore } from "./stores/app";
 import { useCharcardChatStart } from "./lib/charcard-chat-start";
 
 const NAIA_WIDTH_MIN = 120;
@@ -952,61 +953,7 @@ export function App() {
 		}
 	}, [activeApp]);
 
-	const routeInitAppliedRef = useRef(false);
-	useEffect(() => {
-		if (!usesWebAgentCore() || typeof window === "undefined") return;
-		const syncFromLocation = () => {
-			const routeApp = resolveInitialAppFromLocation(window.location.pathname);
-			if (useAppStore.getState().activeApp !== routeApp) {
-				setActiveApp(routeApp);
-			}
-		};
-		if (!routeInitAppliedRef.current) {
-			routeInitAppliedRef.current = true;
-			const initialRouteApp = resolveInitialAppFromLocation(
-				window.location.pathname,
-			);
-			if (initialRouteApp && useAppStore.getState().activeApp !== initialRouteApp) {
-				setActiveApp(initialRouteApp);
-			}
-		}
-		window.addEventListener("popstate", syncFromLocation);
-		return () => {
-			window.removeEventListener("popstate", syncFromLocation);
-		};
-	}, [setActiveApp]);
-
-	useEffect(() => {
-		if (!usesWebAgentCore() || typeof window === "undefined") return;
-		if (typeof window.history?.replaceState !== "function") return;
-		const currentPath = window.location.pathname;
-		const managedPaths = new Set([
-			"/app",
-			"/app/",
-			"/app/settings",
-			"/app/settings/",
-			"/app/local-bridge",
-			"/app/local-bridge/",
-		]);
-		if (!managedPaths.has(currentPath)) return;
-		// On initial mount before route restoration settles, do not clobber a deep-linked path.
-		if (!routeInitAppliedRef.current && resolveInitialAppFromLocation(currentPath) !== activeApp) {
-			return;
-		}
-		const nextPath =
-			activeApp === "settings"
-				? "/app/settings"
-				: activeApp === "local-bridge"
-					? "/app/local-bridge"
-					: "/app";
-		if (currentPath !== nextPath) {
-			window.history.replaceState(
-				null,
-				"",
-				`${nextPath}${window.location.search}${window.location.hash}`,
-			);
-		}
-	}, [activeApp]);
+	useUnifiedAppRouteSync(activeApp, setActiveApp);
 
 	useEffect(() => {
 		if (!activeApp) return;

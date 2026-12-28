@@ -767,6 +767,25 @@ export function portalCatalogUrl(portalBase: string, locale?: string): string {
 		: base;
 }
 
+export function isBareLoopbackHost(hostname?: string | null): boolean {
+	const normalized = (hostname ?? "").trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "[::1]"
+	);
+}
+
+export function isBareLoopbackPortalUrl(portalBase: string): boolean {
+	if (!portalBase) return false;
+	try {
+		const parsed = new URL(portalBase);
+		return isBareLoopbackHost(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Fetch portal catalog items. Never throws: a missing server, timeout, non-2xx
  * or malformed body returns `[]` so the store falls back to built-ins.
@@ -778,6 +797,13 @@ export async function fetchPortalCatalog(
 	locale?: string,
 ): Promise<AdminCatalogEntry[]> {
 	if (!portalBase) return [];
+	if (
+		typeof globalThis.fetch === "function" &&
+		fetchImpl === globalThis.fetch &&
+		isBareLoopbackPortalUrl(portalBase)
+	) {
+		return [];
+	}
 	const controller =
 		typeof AbortController !== "undefined" ? new AbortController() : null;
 	const timer = controller
