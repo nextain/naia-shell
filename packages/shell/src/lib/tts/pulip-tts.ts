@@ -615,6 +615,17 @@ export class PulipTtsEngine {
 		}
 	}
 
+	/** Read-only audio/worker diagnostic state. Never creates AudioContext or spawns Worker. */
+	getAudioDebugState(): {
+		audioContextState: string | null;
+		workerSpawned: boolean;
+	} {
+		return {
+			audioContextState: this.audioCtx ? String(this.audioCtx.state) : null,
+			workerSpawned: this.worker !== null,
+		};
+	}
+
 	/** Re-unlock an already-created AudioContext if iOS/mobile suspended or interrupted it. Never spawns a worker. */
 	reunlockAudioContextIfSuspended(): void {
 		const ctx = this.audioCtx;
@@ -1712,6 +1723,56 @@ export function invalidateCustomPulipModel(modelId: string): void {
 /** Cancel any active PulipTTS synthesis/playback without spawning a worker if unused. */
 export function cancelPulipTts(): void {
 	sharedEngine?.cancel();
+}
+
+/** Read-only current PulipTTS AudioContext & Worker state. Never creates AudioContext or spawns a worker. */
+export function getPulipAudioDebugState(): {
+	hasEngine: boolean;
+	audioContextState: string | null;
+	workerSpawned: boolean;
+} {
+	if (!sharedEngine) {
+		return {
+			hasEngine: false,
+			audioContextState: null,
+			workerSpawned: false,
+		};
+	}
+	const inner = sharedEngine.getAudioDebugState();
+	return {
+		hasEngine: true,
+		audioContextState: inner.audioContextState,
+		workerSpawned: inner.workerSpawned,
+	};
+}
+
+let firstGestureUnlockInstalled = false;
+
+/**
+ * Install an idempotent passive first-gesture AudioContext unlock listener so
+ * mobile browsers unlock the application's PulipTTS AudioContext on the very
+ * first user tap without spawning the ONNX Web Worker.
+ */
+export function installPulipFirstGestureUnlock(): void {
+	if (
+		firstGestureUnlockInstalled ||
+		typeof window === "undefined" ||
+		typeof window.addEventListener !== "function"
+	) {
+		return;
+	}
+	firstGestureUnlockInstalled = true;
+	const onFirstGesture = () => {
+		unlockPulipAudioContext();
+	};
+	window.addEventListener("pointerdown", onFirstGesture, {
+		passive: true,
+		once: true,
+	});
+	window.addEventListener("touchend", onFirstGesture, {
+		passive: true,
+		once: true,
+	});
 }
 
 /** Unlock PulipTTS AudioContext inside a user gesture handler (no worker spawned). */

@@ -773,6 +773,11 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 		return Boolean(this.speechStage) && !this.disposed;
 	}
 
+	/** Read-only probe for whether a speech stage instance is currently attached. */
+	hasSpeechStage(): boolean {
+		return Boolean(this.speechStage);
+	}
+
 	/** Pre-fetch canonical speech assets (`speech/atlas.bin`, etc.) in the background after greeting. */
 	async warmSpeechAssets(): Promise<void> {
 		if (isNarrowPortraitScreen() || !this.speechStage || this.disposed) return;

@@ -2,8 +2,30 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { AppContext } from "../lib/app-registry";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
-import { isWebMode } from "../lib/web-runtime/web-assets";
+import { isWebMode, usesWebAgentCore } from "../lib/web-runtime/web-assets";
 import { usage, usageAppScreen } from "../lib/usage-runtime";
+
+/**
+ * Resolve an initial built-in app id from a unified web/desktop-core SPA pathname.
+ * Maps `/app/settings`, `/settings` -> `"settings"`, and `/app/local-bridge`,
+ * `/local-bridge` -> `"local-bridge"`. Returns `null` for `/`, `/app`, or any other path.
+ */
+export function resolveInitialAppFromLocation(pathname?: string): string | null {
+	const raw =
+		typeof pathname === "string"
+			? pathname
+			: typeof window !== "undefined"
+				? window.location.pathname
+				: "";
+	const normalized = raw.trim().replace(/\/+$/, "") || "/";
+	if (normalized === "/app/settings" || normalized === "/settings") {
+		return "settings";
+	}
+	if (normalized === "/app/local-bridge" || normalized === "/local-bridge") {
+		return "local-bridge";
+	}
+	return null;
+}
 
 function requestBrowserVisibilitySync() {
 	window.dispatchEvent(new Event("naia-browser-visibility-sync"));
@@ -86,9 +108,13 @@ interface AppState {
 	toggleTtsEnabled: () => void;
 }
 
+const INITIAL_ACTIVE_APP = usesWebAgentCore()
+	? resolveInitialAppFromLocation()
+	: null;
+
 export const useAppStore = create<AppState>((set, get) => ({
-	activeApp: null,
-	activatedApps: [],
+	activeApp: INITIAL_ACTIVE_APP,
+	activatedApps: INITIAL_ACTIVE_APP ? [INITIAL_ACTIVE_APP] : [],
 	closedApps: [],
 	appInstanceEpoch: {},
 	requestedSettingsTab: null,

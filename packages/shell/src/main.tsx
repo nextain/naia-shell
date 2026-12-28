@@ -11,10 +11,16 @@ import { Logger } from "./lib/logger";
 import {
 	getWebBasePath,
 	isDesktopWebCore,
+	isNarrowPortraitScreen,
 	isWebMode,
 	syncWebModeRootAttribute,
 	usesWebAgentCore,
 } from "./lib/web-runtime/web-assets";
+import {
+	getPulipAudioDebugState,
+	installPulipFirstGestureUnlock,
+} from "./lib/tts/pulip-tts";
+import { useCascadeAvatarStore } from "./stores/cascade-avatar";
 import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-hash";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
@@ -31,6 +37,44 @@ syncWebModeRootAttribute();
 // Apply the same controls to the shell and dialogs portaled to document.body.
 if (usesWebAgentCore() && !isKioskDemo()) {
 	document.documentElement.dataset.naiaControls = "touch";
+}
+if (usesWebAgentCore()) {
+	installPulipFirstGestureUnlock();
+}
+if (typeof window !== "undefined") {
+	(
+		window as unknown as {
+			__NAIA_RUNTIME_DIAG__?: {
+				getPulipAudioState: () => ReturnType<typeof getPulipAudioDebugState>;
+				getAvatarRendererState: () => {
+					isNarrowPortrait: boolean;
+					canPlaySpeechPlans: boolean;
+					hasSpeechStage: boolean;
+					mode: "prebaked" | "vrm" | "none";
+				};
+			};
+		}
+	).__NAIA_RUNTIME_DIAG__ = Object.freeze({
+		getPulipAudioState: () => getPulipAudioDebugState(),
+		getAvatarRendererState: () => {
+			const renderer = useCascadeAvatarStore.getState().renderer as
+				| (NonNullable<ReturnType<typeof useCascadeAvatarStore.getState>["renderer"]> & {
+						hasSpeechStage?: () => boolean;
+				  })
+				| null;
+			const mode: "prebaked" | "vrm" | "none" = renderer
+				? "prebaked"
+				: document.querySelector(".vrm-canvas, canvas[data-vrm]")
+					? "vrm"
+					: "none";
+			return {
+				isNarrowPortrait: isNarrowPortraitScreen(),
+				canPlaySpeechPlans: Boolean(renderer?.canPlaySpeechPlans?.()),
+				hasSpeechStage: Boolean(renderer?.hasSpeechStage?.()),
+				mode,
+			};
+		},
+	});
 }
 // [R19-M1 / R18-M2] Scrub #relay/#bridge/#code= from location.hash before any network requests or worker boot.
 bootstrapLocalBridgeHashDiscovery();

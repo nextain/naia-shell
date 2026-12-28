@@ -9,6 +9,7 @@ import {
 	hasNaiaKey,
 	loadConfig,
 } from "../../config";
+import { DEFAULT_PULIP_VOICE } from "../../tts/pulip-voice-constants";
 import { bootWebRuntimeAndModel } from "../auto-install";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "../web-adk-path";
 import { setWebAssetsModeForTests } from "../web-assets";
@@ -409,7 +410,7 @@ describe("web-auth (item 5)", () => {
 		expect(replaceApp).toHaveBeenCalledWith("/app");
 	});
 
-	it("keeps brand-new web logins on free PulipTTS (baram) instead of silently upgrading to paid nextain TTS", async () => {
+	it("keeps brand-new web logins on free PulipTTS (seori) instead of silently upgrading to paid nextain TTS", async () => {
 		localStorage.clear();
 		startWebLoginRedirect({
 			origin: "https://dev.naia.land",
@@ -432,7 +433,7 @@ describe("web-auth (item 5)", () => {
 			provider: "nextain",
 			ttsEnabled: true,
 			ttsProvider: "pulip",
-			ttsVoice: "baram",
+			ttsVoice: DEFAULT_PULIP_VOICE,
 		});
 		expect(loadConfig()?.ttsProvider).not.toBe("nextain");
 	});
