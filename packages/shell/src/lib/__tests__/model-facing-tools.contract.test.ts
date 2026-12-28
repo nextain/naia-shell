@@ -72,6 +72,7 @@ describe("model-facing tool contract", () => {
 			"skill_ax_xlsx_write",
 			"skill_ax_pptx_read",
 			"skill_ax_pptx_write",
+			"skill_ax_page_publish",
 			"skill_appstore_list",
 			"skill_appstore_open",
 			"skill_appstore_install",
