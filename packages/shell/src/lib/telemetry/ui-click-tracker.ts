@@ -1,5 +1,6 @@
 import { loadConfig, resolveRuntimeGatewayUrl } from "../config";
 import { getLocale } from "../i18n";
+import { usage } from "../usage-runtime";
 import { isWebMode } from "../web-runtime/web-assets";
 import { isWebAuthenticated } from "../web-runtime/web-auth";
 
@@ -442,22 +443,19 @@ function sendTelemetryPayload(endpoint: string, body: string): void {
 	}
 }
 
-function isBareLoopbackHost(hostname?: string | null): boolean {
-	const normalized = (hostname ?? "").trim().toLowerCase();
-	return (
-		normalized === "127.0.0.1" ||
-		normalized === "::1" ||
-		normalized === "[::1]"
-	);
+function isUsageTelemetryDeclined(explicitEndpoint?: string): boolean {
+	if (explicitEndpoint) return false;
+	try {
+		return usage.choice()?.enabled === false;
+	} catch {
+		return false;
+	}
 }
 
 export function installUiClickTracker(
 	opts?: InstallUiClickTrackerOptions,
 ): () => void {
 	if (typeof document === "undefined" || typeof window === "undefined") {
-		return () => {};
-	}
-	if (!opts?.endpoint && isBareLoopbackHost(window.location?.hostname)) {
 		return () => {};
 	}
 	if (activeCleanup) {
@@ -488,6 +486,10 @@ export function installUiClickTracker(
 	const flush = () => {
 		clearFlushTimer();
 		if (queue.length === 0) return;
+		if (isUsageTelemetryDeclined(opts?.endpoint)) {
+			queue = [];
+			return;
+		}
 		const batch = queue;
 		queue = [];
 		try {
@@ -511,6 +513,7 @@ export function installUiClickTracker(
 
 	const onClick = (ev: MouseEvent) => {
 		try {
+			if (isUsageTelemetryDeclined(opts?.endpoint)) return;
 			const target = ev.target;
 			if (!(target instanceof Element)) return;
 			const trackable = target.closest(TRACKABLE_SELECTOR);
@@ -588,6 +591,7 @@ export function emitModelDownloadEvent(
 	},
 ): boolean {
 	try {
+		if (isUsageTelemetryDeclined(opts?.endpoint)) return false;
 		const modelId = input.model_id.trim();
 		if (!modelId) return false;
 		const dedupeKey = `${input.category}:${modelId}`;
