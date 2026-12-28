@@ -222,14 +222,12 @@ jobs:
             const fs = require("node:fs");
             const raw = fs.readFileSync(0, "utf8");
             const parsed = JSON.parse(raw);
-            const commit = (typeof parsed.webAgentCommit === "string" && parsed.webAgentCommit.trim())
-              || (typeof parsed.commit === "string" && parsed.commit.trim())
-              || "";
-            if (!commit) {
-              console.error("bundle-manifest.json is missing non-empty webAgentCommit/commit");
+            const gitSha = typeof parsed.gitSha === "string" ? parsed.gitSha.trim() : "";
+            if (!gitSha) {
+              console.error("bundle-manifest.json is missing non-empty gitSha");
               process.exit(1);
             }
-            console.log("Verified bundle-manifest.json commit:", commit);
+            console.log("Verified bundle-manifest.json gitSha:", gitSha);
           '
 
       - name: Upload Android debug APK artifact

@@ -251,7 +251,7 @@ export function applyCorsPnaHeaders(
 		);
 		res.setHeader(
 			"Access-Control-Expose-Headers",
-			"ETag, X-Chunk-Sha256, X-Sync-Total-Size, X-Sync-Eof, X-Sync-Workspace-Rev, Content-Disposition, Content-Range, Accept-Ranges",
+			"ETag, X-Chunk-Sha256, X-Sync-Total-Size, X-Sync-Eof, X-Sync-Workspace-Rev, Content-Disposition, Content-Range, Accept-Ranges, X-Naia-File-Size, X-Naia-Slice-Offset",
 		);
 		res.setHeader("Access-Control-Allow-Private-Network", "true");
 	}

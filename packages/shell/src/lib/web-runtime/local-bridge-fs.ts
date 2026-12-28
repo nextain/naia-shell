@@ -110,7 +110,16 @@ function normBridgeDirPath(path: string): string {
 }
 
 export const RELAY_MAX_RAW_BYTES = 16 * 1024 * 1024;
+export const RELAY_CHUNK_BYTES = 8 * 1024 * 1024;
+export const MAX_BRIDGE_RAW_BYTES = 260 * 1024 * 1024;
 const RAW_THRESHOLD_BYTES = 1 * 1024 * 1024;
+
+function generateChunkUploadId(): string {
+	if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+		return crypto.randomUUID();
+	}
+	return `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
 
 function resolveTransportMode(): "http" | "relay" {
 	try {
@@ -205,6 +214,64 @@ export function createLocalBridgeWebFs(
 		return (await res.json()) as T;
 	}
 
+	async function readBytesChunked(
+		norm: string,
+		token: string,
+		effectiveFetch: typeof fetch,
+	): Promise<Uint8Array | null> {
+		const firstRes = await effectiveFetch(
+			`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw&offset=0&length=${RELAY_CHUNK_BYTES}`,
+			{ headers: { Authorization: `Bearer ${token}` } },
+		);
+		if (firstRes.status === 404) return null;
+		if (!firstRes.ok) {
+			throw new Error(`local_bridge_fs_http_${firstRes.status}`);
+		}
+		const contentType = firstRes.headers.get("content-type") ?? "";
+		if (!contentType.includes("application/octet-stream")) {
+			const json = (await firstRes.json()) as { found: boolean; dataBase64?: string };
+			if (!json.found || typeof json.dataBase64 !== "string") return null;
+			return base64ToBytes(json.dataBase64);
+		}
+		const first = new Uint8Array(await firstRes.arrayBuffer());
+		const fileSizeHeader = firstRes.headers.get("x-naia-file-size");
+		const totalSize =
+			fileSizeHeader !== null && /^\d+$/.test(fileSizeHeader.trim())
+				? Number(fileSizeHeader.trim())
+				: Number.NaN;
+		if (!Number.isFinite(totalSize)) {
+			return first;
+		}
+		if (totalSize > MAX_BRIDGE_RAW_BYTES) {
+			throw new Error("local_bridge_file_too_large");
+		}
+		if (first.byteLength >= totalSize) {
+			return first;
+		}
+		const out = new Uint8Array(totalSize);
+		out.set(first, 0);
+		let offset = first.byteLength;
+		while (offset < totalSize) {
+			const sliceLen = Math.min(RELAY_CHUNK_BYTES, totalSize - offset);
+			const sliceRes = await effectiveFetch(
+				`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw&offset=${offset}&length=${sliceLen}`,
+				{ headers: { Authorization: `Bearer ${token}` } },
+			);
+			if (sliceRes.status === 404) return null;
+			if (!sliceRes.ok) {
+				throw new Error(`local_bridge_fs_http_${sliceRes.status}`);
+			}
+			const chunk = new Uint8Array(await sliceRes.arrayBuffer());
+			if (chunk.byteLength === 0) {
+				throw new Error("local_bridge_fs_incomplete_read");
+			}
+			const copyLen = Math.min(chunk.byteLength, totalSize - offset);
+			out.set(chunk.subarray(0, copyLen), offset);
+			offset += copyLen;
+		}
+		return out;
+	}
+
 	return {
 		async readText(path: string): Promise<string | null> {
 			const norm = normBridgeFilePath(path);
@@ -221,11 +288,18 @@ export function createLocalBridgeWebFs(
 			if (!token) {
 				throw new Error("local_bridge_unpaired");
 			}
-			const rawRes = await resolveBridgeFetch(fetchFn, { token })(
+			const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
+			if (resolveTransportMode() === "relay") {
+				return readBytesChunked(norm, token, effectiveFetch);
+			}
+			const rawRes = await effectiveFetch(
 				`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw`,
 				{ headers: { Authorization: `Bearer ${token}` } },
 			);
 			if (rawRes.status === 404) return null;
+			if (rawRes.status === 413) {
+				return readBytesChunked(norm, token, effectiveFetch);
+			}
 			if (rawRes.ok) {
 				const contentType = rawRes.headers.get("content-type") ?? "";
 				if (contentType.includes("application/octet-stream")) {
@@ -248,8 +322,54 @@ export function createLocalBridgeWebFs(
 			const bytes = toCleanUint8Array(
 				typeof data === "string" ? new TextEncoder().encode(data) : data,
 			);
-			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_MAX_RAW_BYTES) {
-				throw new Error("local_bridge_relay_file_too_large");
+			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_CHUNK_BYTES) {
+				if (bytes.byteLength > MAX_BRIDGE_RAW_BYTES) {
+					throw new Error("local_bridge_relay_file_too_large");
+				}
+				const token = getToken();
+				if (!token) {
+					throw new Error("local_bridge_unpaired");
+				}
+				const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
+				const uploadId = generateChunkUploadId();
+				const approvalHandler =
+					opts.onApprovalRequired ??
+					createDefaultBridgeApprovalHandler({
+						baseUrl: getBaseUrl(),
+						token,
+						fetchImpl: effectiveFetch,
+					});
+				for (let offset = 0; offset < bytes.byteLength; offset += RELAY_CHUNK_BYTES) {
+					const end = Math.min(offset + RELAY_CHUNK_BYTES, bytes.byteLength);
+					const isFinal = end >= bytes.byteLength;
+					const chunk = toCleanUint8Array(bytes.subarray(offset, end));
+					const res = await fetchWithLocalBridgeApproval(
+						`${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}&uploadId=${encodeURIComponent(uploadId)}&offset=${offset}&final=${isFinal ? "1" : "0"}`,
+						{
+							method: "POST",
+							headers: {
+								Authorization: `Bearer ${token}`,
+								"Content-Type": "application/octet-stream",
+								...(userInitiated ? { "X-Naia-User-Action": "1" } : {}),
+							},
+							body: chunk,
+						},
+						{
+							fetchImpl: effectiveFetch,
+							onApprovalRequired: approvalHandler,
+						},
+					);
+					if (res.status === 202) {
+						throw new Error("local_bridge_fs_approval_required");
+					}
+					if (res.status === 400 || res.status === 404 || res.status === 413) {
+						throw new Error("local_bridge_relay_file_too_large");
+					}
+					if (!res.ok) {
+						throw new Error(`local_bridge_fs_http_${res.status}`);
+					}
+				}
+				return;
 			}
 			if (bytes.byteLength > RAW_THRESHOLD_BYTES) {
 				const token = getToken();

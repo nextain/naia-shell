@@ -1044,6 +1044,62 @@ type PersonaSaveOverrides = {
 	personaDisabled?: boolean;
 };
 
+function normalizePersonaFieldsForCompare(
+	fields: Record<string, unknown> | undefined | null,
+): string {
+	if (!fields || typeof fields !== "object") return "";
+	const sorted: Record<string, unknown> = {};
+	for (const key of Object.keys(fields).sort()) {
+		const val = fields[key];
+		if (val !== undefined && val !== "") {
+			sorted[key] = val;
+		}
+	}
+	return JSON.stringify(sorted);
+}
+
+type PersonaSettingsComparable = {
+	agentName?: string;
+	userName?: string;
+	honorific?: string;
+	speechStyle?: string;
+	persona?: string;
+	personaDisabled?: boolean;
+	uiPreferences?: {
+		b2cUserPersona?: string;
+		b2cPersonaFields?: unknown;
+	};
+};
+
+export function hasPersonaSettingsChanged(
+	prev: PersonaSettingsComparable | null | undefined,
+	next: PersonaSettingsComparable,
+): boolean {
+	if ((prev?.agentName ?? "") !== (next.agentName ?? "")) return true;
+	if ((prev?.userName ?? "") !== (next.userName ?? "")) return true;
+	if ((prev?.honorific ?? "") !== (next.honorific ?? "")) return true;
+	if ((prev?.speechStyle ?? "") !== (next.speechStyle ?? "")) return true;
+	if ((prev?.persona ?? "") !== (next.persona ?? "")) return true;
+	if (Boolean(prev?.personaDisabled) !== Boolean(next.personaDisabled)) return true;
+	if (
+		(prev?.uiPreferences?.b2cUserPersona ?? "") !==
+		(next.uiPreferences?.b2cUserPersona ?? "")
+	) {
+		return true;
+	}
+	if (
+		normalizePersonaFieldsForCompare(
+			prev?.uiPreferences?.b2cPersonaFields as Record<string, unknown> | undefined,
+		) !==
+		normalizePersonaFieldsForCompare(
+			next.uiPreferences?.b2cPersonaFields as Record<string, unknown> | undefined,
+		)
+	) {
+		return true;
+	}
+	return false;
+}
+
 export function SettingsTab() {
 	const localeHydrating = useSyncExternalStore(
 		subscribeNaiaConfigHydration,
@@ -6258,12 +6314,13 @@ export function SettingsTab() {
 			qdrantApiKey:
 				memoryAdapter === "qdrant" ? qdrantApiKey || undefined : undefined,
 		};
+		const persistedConfig = loadConfig() ?? existing;
 		// 전체 저장도 카드 규칙을 지킨다: 입력 칸 값은 보존 키로, config.json
 		// persona 는 카드가 켜져 있으면 카드 역할로 쓴다.
 		const personaBase = {
 			...newConfig,
 			personaDisabled,
-			uiPreferences: (loadConfig() ?? existing)?.uiPreferences,
+			uiPreferences: persistedConfig?.uiPreferences,
 		};
 		newConfig = personaDisabled
 			? syncEffectivePersona(personaBase)
@@ -6283,10 +6340,13 @@ export function SettingsTab() {
 				b2cUserPersona: kept,
 			};
 		}
-		newConfig.uiPreferences = {
-			...(newConfig.uiPreferences ?? {}),
-			b2cPersonaUpdatedAt: Date.now(),
-		};
+		const personaChanged = hasPersonaSettingsChanged(persistedConfig, newConfig);
+		if (personaChanged) {
+			newConfig.uiPreferences = {
+				...(newConfig.uiPreferences ?? {}),
+				b2cPersonaUpdatedAt: Date.now(),
+			};
+		}
 		if (ttsVoice !== (existing?.ttsVoice ?? "")) {
 			const voiceMark = markUserSelectedVoiceDelta(
 				newConfig.uiPreferences,
@@ -6299,7 +6359,6 @@ export function SettingsTab() {
 				};
 			}
 		}
-		const persistedConfig = loadConfig() ?? existing;
 		const persistedMainRole = persistedConfig
 			? readConfiguredLlmRoles(persistedConfig).main
 			: undefined;
@@ -6382,7 +6441,7 @@ export function SettingsTab() {
 				newConfig as unknown as Record<string, unknown>,
 				applyAdkPath,
 			);
-			if (getLocalBridgeToken()) {
+			if (personaChanged && getLocalBridgeToken()) {
 				void pushMasterPersonaSettings(newConfig);
 			}
 		} catch (saveError) {

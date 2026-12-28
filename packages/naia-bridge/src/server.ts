@@ -167,10 +167,25 @@ const BUILTIN_NON_CLI_ADAPTERS = new Set<string>(["local-openai", "ssh"]);
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 1MB
 const MAX_FS_WRITE_BODY_BYTES = 64 * 1024 * 1024; // 64MB for workspace file writes
 export const MAX_RAW_FS_WRITE_BYTES = 260 * 1024 * 1024; // 260MB cap for raw octet-stream writes (aligns with 256MB NVA max)
+export const MAX_RAW_FS_CHUNK_BYTES = 12 * 1024 * 1024; // 12MiB cap per slice/chunk (< 16MiB relay RPC cap)
+const MAX_CONCURRENT_CHUNK_UPLOADS = 8;
+const CHUNK_UPLOAD_TTL_MS = 5 * 60 * 1000;
+const CHUNK_UPLOAD_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const MAX_RAW_FS_ETAG_BYTES = 8 * 1024 * 1024; // 8MiB cap for computing ETag on raw reads
 const RAW_FS_DRAIN_BYTES = 32 * 1024 * 1024; // <=32MiB drained before 202; larger uses Connection: close
 const noFollowFlag =
 	typeof nodeFs.constants.O_NOFOLLOW === "number" ? nodeFs.constants.O_NOFOLLOW : 0;
+
+interface ActiveChunkUpload {
+	tokenId: string;
+	isAgentFs: boolean;
+	rel: string;
+	target: string;
+	tmpPath: string;
+	bytesWritten: number;
+	hasher: crypto.Hash;
+	updatedAt: number;
+}
 
 function normalizeEtagToken(raw: string | string[] | undefined): string | null {
 	const value = Array.isArray(raw) ? raw[0] : raw;
@@ -871,6 +886,32 @@ export async function createBridgeServer(
 		options.approvalCoordinator ??
 		new BridgeApprovalCoordinator({ now: options.now });
 	const shellToolsRelay = new ShellToolRelayService({ workspaceAllow, approvalCoordinator, now: options.now });
+
+	const activeChunkUploads = new Map<string, ActiveChunkUpload>();
+	const nowMs = () => (options.now ? options.now() : Date.now());
+	const cleanupChunkUpload = (key: string): void => {
+		const existing = activeChunkUploads.get(key);
+		if (!existing) return;
+		activeChunkUploads.delete(key);
+		try {
+			nodeFs.unlinkSync(existing.tmpPath);
+		} catch {
+			// best-effort temp cleanup
+		}
+	};
+	const evictExpiredChunkUploads = (): void => {
+		const cutoff = nowMs() - CHUNK_UPLOAD_TTL_MS;
+		for (const [key, state] of activeChunkUploads) {
+			if (state.updatedAt < cutoff) {
+				cleanupChunkUpload(key);
+			}
+		}
+	};
+	const cleanupAllChunkUploads = (): void => {
+		for (const key of Array.from(activeChunkUploads.keys())) {
+			cleanupChunkUpload(key);
+		}
+	};
 
 	const auditLogger =
 		options.auditLogger ??
@@ -2177,6 +2218,49 @@ export async function createBridgeServer(
 						format === "raw" ||
 						String(req.headers.accept ?? "").includes("application/octet-stream");
 					if (wantsRaw) {
+						const offsetParam = url.searchParams.get("offset");
+						const lengthParam = url.searchParams.get("length");
+						const hasSliceParams = offsetParam !== null || lengthParam !== null;
+						let sliceOffset = 0;
+						let sliceLength = 0;
+						if (hasSliceParams) {
+							if (offsetParam !== null) {
+								if (!/^\d+$/.test(offsetParam)) {
+									sendJson(res, 400, {
+										error: "invalid_slice_params",
+										message: "offset must be a non-negative integer",
+									});
+									return;
+								}
+								sliceOffset = Number(offsetParam);
+								if (!Number.isSafeInteger(sliceOffset) || sliceOffset < 0) {
+									sendJson(res, 400, {
+										error: "invalid_slice_params",
+										message: "offset must be a safe non-negative integer",
+									});
+									return;
+								}
+							}
+							if (lengthParam === null || !/^\d+$/.test(lengthParam)) {
+								sendJson(res, 400, {
+									error: "invalid_slice_params",
+									message: "length must be a positive integer",
+								});
+								return;
+							}
+							sliceLength = Number(lengthParam);
+							if (
+								!Number.isSafeInteger(sliceLength) ||
+								sliceLength < 1 ||
+								sliceLength > MAX_RAW_FS_CHUNK_BYTES
+							) {
+								sendJson(res, 400, {
+									error: "invalid_slice_params",
+									message: `length must be between 1 and ${MAX_RAW_FS_CHUNK_BYTES}`,
+								});
+								return;
+							}
+						}
 						const target = resolveSafeWorkspacePath(workspaceRoot, rel);
 						let fd: number;
 						try {
@@ -2212,6 +2296,47 @@ export async function createBridgeServer(
 							sendJson(res, 404, { error: "file_not_found", message: "File not found" });
 							return;
 						}
+						if (hasSliceParams) {
+							if (sliceOffset >= st.size) {
+								nodeFs.closeSync(fd);
+								res.writeHead(200, {
+									"Content-Type": "application/octet-stream",
+									"Content-Length": 0,
+									"X-Naia-File-Size": String(st.size),
+									"X-Naia-Slice-Offset": String(sliceOffset),
+								});
+								res.end();
+								return;
+							}
+							const readLen = Math.min(sliceLength, st.size - sliceOffset);
+							const sliceBuf = Buffer.allocUnsafe(readLen);
+							let bytesRead = 0;
+							try {
+								while (bytesRead < readLen) {
+									const n = nodeFs.readSync(
+										fd,
+										sliceBuf,
+										bytesRead,
+										readLen - bytesRead,
+										sliceOffset + bytesRead,
+									);
+									if (n <= 0) break;
+									bytesRead += n;
+								}
+							} finally {
+								nodeFs.closeSync(fd);
+							}
+							const outBuf =
+								bytesRead === readLen ? sliceBuf : sliceBuf.subarray(0, bytesRead);
+							res.writeHead(200, {
+								"Content-Type": "application/octet-stream",
+								"Content-Length": outBuf.byteLength,
+								"X-Naia-File-Size": String(st.size),
+								"X-Naia-Slice-Offset": String(sliceOffset),
+							});
+							res.end(outBuf);
+							return;
+						}
 						if (st.size <= MAX_RAW_FS_ETAG_BYTES) {
 							let rawBuf: Buffer;
 							try {
@@ -2223,6 +2348,7 @@ export async function createBridgeServer(
 							res.writeHead(200, {
 								"Content-Type": "application/octet-stream",
 								"Content-Length": rawBuf.byteLength,
+								"X-Naia-File-Size": String(st.size),
 								ETag: `"${rawSha}"`,
 							});
 							res.end(rawBuf);
@@ -2231,6 +2357,7 @@ export async function createBridgeServer(
 						res.writeHead(200, {
 							"Content-Type": "application/octet-stream",
 							"Content-Length": st.size,
+							"X-Naia-File-Size": String(st.size),
 						});
 						const readStream = nodeFs.createReadStream("", { fd, autoClose: true });
 						res.on("close", () => readStream.destroy());
@@ -2346,6 +2473,365 @@ export async function createBridgeServer(
 							return;
 						}
 						const contentLength = Number(lengthText);
+						const uploadIdParam = url.searchParams.get("uploadId");
+						if (uploadIdParam !== null) {
+							const offsetParam = url.searchParams.get("offset");
+							const finalParam = url.searchParams.get("final");
+							if (
+								!CHUNK_UPLOAD_ID_RE.test(uploadIdParam) ||
+								offsetParam === null ||
+								!/^\d+$/.test(offsetParam) ||
+								(finalParam !== "0" && finalParam !== "1")
+							) {
+								res.setHeader("Connection", "close");
+								discardRequestBodyInBackground(req);
+								sendJson(res, 400, {
+									error: "invalid_chunk_params",
+									message: "Invalid uploadId, offset, or final query parameter",
+								});
+								return;
+							}
+							const chunkOffset = Number(offsetParam);
+							if (!Number.isSafeInteger(chunkOffset) || chunkOffset < 0) {
+								res.setHeader("Connection", "close");
+								discardRequestBodyInBackground(req);
+								sendJson(res, 400, {
+									error: "invalid_chunk_params",
+									message: "offset must be a safe non-negative integer",
+								});
+								return;
+							}
+							if (contentLength > MAX_RAW_FS_CHUNK_BYTES) {
+								res.setHeader("Connection", "close");
+								discardRequestBodyInBackground(req);
+								sendJson(res, 413, {
+									error: "payload_too_large",
+									message: `Chunk exceeds ${MAX_RAW_FS_CHUNK_BYTES} bytes`,
+								});
+								return;
+							}
+							let target: string;
+							let canonical: {
+								isCanonical: boolean;
+								fileName: "work-ledger.json" | "schedule.json" | null;
+							};
+							try {
+								target = resolveSafeWorkspacePath(workspaceRoot, rel);
+								canonical = inspectCanonicalAxWriteTarget(workspaceRoot, rel, target, isAgentFs);
+							} catch (preErr) {
+								res.setHeader("Connection", "close");
+								discardRequestBodyInBackground(req);
+								throw preErr;
+							}
+							if (canonical.isCanonical) {
+								res.setHeader("Connection", "close");
+								discardRequestBodyInBackground(req);
+								sendJson(res, 428, {
+									error: "ax_cas_required",
+									message: "Canonical .ax JSON writes require CAS, not chunked uploads",
+								});
+								return;
+							}
+							const writeAction = isAgentFs ? "agent_fs_write" : "fs_write";
+							const exempt = isShellInternalStateWrite(rel, isAgentFs);
+							if (
+								!exempt &&
+								!(await checkFsApproval(
+									writeAction,
+									`Write ${isAgentFs ? "agent " : ""}file ${rel.slice(0, 120)}`,
+									{ path: rel, bytes: contentLength, uploadId: uploadIdParam, offset: chunkOffset },
+									"standard",
+									async () => {
+										if (contentLength <= RAW_FS_DRAIN_BYTES) {
+											await drainRequestBody(req);
+										} else {
+											res.setHeader("Connection", "close");
+											discardRequestBodyInBackground(req);
+										}
+									},
+								))
+							) {
+								return;
+							}
+							evictExpiredChunkUploads();
+							const uploadKey = `${isAgentFs ? "agent" : "ws"}:${uploadIdParam}`;
+							let state: ActiveChunkUpload;
+							let fd: number;
+							if (chunkOffset === 0) {
+								if (activeChunkUploads.has(uploadKey)) {
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 409, {
+										error: "upload_already_exists",
+										message: "Chunked upload already initialized",
+									});
+									return;
+								}
+								if (activeChunkUploads.size >= MAX_CONCURRENT_CHUNK_UPLOADS) {
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 429, {
+										error: "too_many_uploads",
+										message: "Too many concurrent chunked uploads",
+									});
+									return;
+								}
+								nodeFs.mkdirSync(path.dirname(target), { recursive: true });
+								const realRoot = nodeFs.realpathSync(workspaceRoot);
+								const realParent = nodeFs.realpathSync(path.dirname(target));
+								if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${path.sep}`)) {
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 403, {
+										error: "symlink_escape_forbidden",
+										message: "Parent escapes workspace root",
+									});
+									return;
+								}
+								const tmpPath = path.join(path.dirname(target), `.naia-chunk-tmp-${uploadIdParam}`);
+								try {
+									fd = nodeFs.openSync(
+										tmpPath,
+										nodeFs.constants.O_WRONLY |
+											nodeFs.constants.O_CREAT |
+											nodeFs.constants.O_EXCL |
+											noFollowFlag,
+										0o600,
+									);
+								} catch (err: unknown) {
+									if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
+										throw new WorkspaceFsError(
+											403,
+											"symlink_escape_forbidden",
+											"Writing through symlinks is forbidden",
+										);
+									}
+									throw err;
+								}
+								state = {
+									tokenId,
+									isAgentFs,
+									rel,
+									target,
+									tmpPath,
+									bytesWritten: 0,
+									hasher: crypto.createHash("sha256"),
+									updatedAt: nowMs(),
+								};
+								activeChunkUploads.set(uploadKey, state);
+							} else {
+								const existingUpload = activeChunkUploads.get(uploadKey);
+								if (!existingUpload) {
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 404, {
+										error: "upload_not_found",
+										message: "Chunked upload session not found or expired",
+									});
+									return;
+								}
+								if (
+									existingUpload.tokenId !== tokenId ||
+									existingUpload.rel !== rel ||
+									existingUpload.isAgentFs !== isAgentFs
+								) {
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 403, {
+										error: "upload_mismatch",
+										message: "Chunked upload owner or path mismatch",
+									});
+									return;
+								}
+								if (chunkOffset !== existingUpload.bytesWritten) {
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 409, {
+										error: "upload_offset_mismatch",
+										message: `Expected offset ${existingUpload.bytesWritten}, got ${chunkOffset}`,
+									});
+									return;
+								}
+								if (existingUpload.bytesWritten + contentLength > MAX_RAW_FS_WRITE_BYTES) {
+									cleanupChunkUpload(uploadKey);
+									res.setHeader("Connection", "close");
+									discardRequestBodyInBackground(req);
+									sendJson(res, 413, {
+										error: "payload_too_large",
+										message: "Chunked write exceeds the 260 MiB limit",
+									});
+									return;
+								}
+								state = existingUpload;
+								try {
+									fd = nodeFs.openSync(
+										state.tmpPath,
+										nodeFs.constants.O_WRONLY | nodeFs.constants.O_APPEND | noFollowFlag,
+									);
+								} catch (err: unknown) {
+									cleanupChunkUpload(uploadKey);
+									if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
+										throw new WorkspaceFsError(
+											403,
+											"symlink_escape_forbidden",
+											"Writing through symlinks is forbidden",
+										);
+									}
+									throw err;
+								}
+							}
+							let chunkBytes = 0;
+							const chunkError: { failed: { status: number; error: string; message: string } | null } = {
+								failed: null,
+							};
+							try {
+								await new Promise<void>((resolve, reject) => {
+									let ended = false;
+									req.on("data", (chunk: Buffer) => {
+										if (chunkError.failed) return;
+										chunkBytes += chunk.length;
+										if (
+											chunkBytes > contentLength ||
+											chunkBytes > MAX_RAW_FS_CHUNK_BYTES ||
+											state.bytesWritten + chunkBytes > MAX_RAW_FS_WRITE_BYTES
+										) {
+											chunkError.failed = {
+												status: 413,
+												error: "payload_too_large",
+												message: "Chunk body exceeded allowed size",
+											};
+											return;
+										}
+										try {
+											state.hasher.update(chunk);
+											let pos = 0;
+											while (pos < chunk.length) {
+												pos += nodeFs.writeSync(fd, chunk, pos, chunk.length - pos);
+											}
+										} catch (err: unknown) {
+											reject(err instanceof Error ? err : new Error(String(err)));
+										}
+									});
+									req.on("end", () => {
+										ended = true;
+										try {
+											nodeFs.closeSync(fd);
+										} catch (err: unknown) {
+											reject(err instanceof Error ? err : new Error(String(err)));
+											return;
+										}
+										resolve();
+									});
+									req.on("error", (err: Error) => reject(err));
+									req.on("close", () => {
+										if (!ended) {
+											const premature = new Error("request_closed_prematurely");
+											(premature as NodeJS.ErrnoException).code = "PREMATURE_CLOSE";
+											reject(premature);
+										}
+									});
+								});
+							} catch (err: unknown) {
+								try {
+									nodeFs.closeSync(fd);
+								} catch {
+									// already closed
+								}
+								cleanupChunkUpload(uploadKey);
+								if ((err as NodeJS.ErrnoException)?.code === "PREMATURE_CLOSE") {
+									throw new WorkspaceFsError(
+										400,
+										"incomplete_body",
+										"Uploaded chunk bytes do not match Content-Length",
+									);
+								}
+								throw new WorkspaceFsError(500, "workspace_fs_error", "Chunked upload failed");
+							}
+							if (chunkError.failed !== null) {
+								const failure = chunkError.failed;
+								cleanupChunkUpload(uploadKey);
+								res.setHeader("Connection", "close");
+								discardRequestBodyInBackground(req);
+								sendJson(res, failure.status, { error: failure.error, message: failure.message });
+								return;
+							}
+							if (chunkBytes !== contentLength) {
+								cleanupChunkUpload(uploadKey);
+								sendJson(res, 400, {
+									error: "incomplete_body",
+									message: "Uploaded chunk bytes do not match Content-Length",
+								});
+								return;
+							}
+							state.bytesWritten += chunkBytes;
+							state.updatedAt = nowMs();
+							if (finalParam === "0") {
+								sendJson(res, 200, {
+									ok: true,
+									uploadId: uploadIdParam,
+									offset: state.bytesWritten,
+								});
+								return;
+							}
+							try {
+								const tmpStat = nodeFs.lstatSync(state.tmpPath);
+								if (tmpStat.isSymbolicLink()) {
+									cleanupChunkUpload(uploadKey);
+									throw new WorkspaceFsError(
+										403,
+										"symlink_escape_forbidden",
+										"Writing through symlinks is forbidden",
+									);
+								}
+								const realRoot = nodeFs.realpathSync(workspaceRoot);
+								const realParent = nodeFs.realpathSync(path.dirname(state.target));
+								if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${path.sep}`)) {
+									cleanupChunkUpload(uploadKey);
+									throw new WorkspaceFsError(
+										403,
+										"symlink_escape_forbidden",
+										"Parent escapes workspace root",
+									);
+								}
+								try {
+									const targetStat = nodeFs.lstatSync(state.target);
+									if (targetStat.isSymbolicLink()) {
+										cleanupChunkUpload(uploadKey);
+										throw new WorkspaceFsError(
+											403,
+											"symlink_escape_forbidden",
+											"Writing through symlinks is forbidden",
+										);
+									}
+								} catch (err: unknown) {
+									if (err instanceof WorkspaceFsError) throw err;
+									if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+								}
+								nodeFs.renameSync(state.tmpPath, state.target);
+								activeChunkUploads.delete(uploadKey);
+							} catch (err: unknown) {
+								cleanupChunkUpload(uploadKey);
+								if (err instanceof WorkspaceFsError) throw err;
+								throw err;
+							}
+							const sha256 = state.hasher.digest("hex");
+							res.setHeader("ETag", `"${sha256}"`);
+							recordAudit({
+								event: writeAction,
+								method,
+								path: pathname,
+								status: 200,
+								requestId: reqId,
+								detail: { path: rel, bytes: state.bytesWritten, chunked: true },
+							});
+							sendJson(res, 200, {
+								ok: true,
+								path: rel,
+								bytes: state.bytesWritten,
+								sha256,
+							});
+							return;
+						}
 						if (contentLength > MAX_RAW_FS_WRITE_BYTES) {
 							res.setHeader("Connection", "close");
 							discardRequestBodyInBackground(req);
@@ -4665,6 +5151,7 @@ export async function createBridgeServer(
 				return { forcedAbort };
 			} finally {
 				clearTimeout(deadlineTimer!);
+				cleanupAllChunkUploads();
 			}
 		})();
 		return draining;
@@ -4692,6 +5179,7 @@ export async function createBridgeServer(
 		updateRuntimeConfig,
 		drainAndClose,
 		close: async () => {
+			cleanupAllChunkUploads();
 			executionManager.abortAll();
 			await managedLlama.dispose();
 			await new Promise<void>((resolve) => {

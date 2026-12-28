@@ -777,13 +777,15 @@ export async function uploadCustomBrowserVoiceModel(
 	const metaRelPath = `${relDir}/${id}.meta.json`;
 
 	try {
-		await fs.ensureDir(relDir);
-		await fs.writeBytes(modelRelPath, bytes);
-		await fs.writeBytes(metaRelPath, JSON.stringify(meta, null, 2));
+		await fs.ensureDir(relDir, { userInitiated: true });
+		await fs.writeBytes(modelRelPath, bytes, { userInitiated: true });
+		await fs.writeBytes(metaRelPath, JSON.stringify(meta, null, 2), {
+			userInitiated: true,
+		});
 	} catch (error) {
 		// Roll back cleanly so zero orphan files remain on partial write failure
-		await fs.removeFile?.(metaRelPath).catch(() => {});
-		await fs.removeFile?.(modelRelPath).catch(() => {});
+		await fs.removeFile?.(metaRelPath, { userInitiated: true }).catch(() => {});
+		await fs.removeFile?.(modelRelPath, { userInitiated: true }).catch(() => {});
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
 			throw new CustomBrowserVoiceError("quota", "Browser storage quota exceeded");
 		}
@@ -825,7 +827,7 @@ export async function deleteCustomBrowserVoiceModel(
 	];
 	for (const relPath of targets) {
 		try {
-			await fs.removeFile?.(relPath);
+			await fs.removeFile?.(relPath, { userInitiated: true });
 		} catch (error) {
 			if (!isNotFoundError(error)) {
 				Logger.warn(TAG, "Failed removing custom browser voice file", {

@@ -581,43 +581,23 @@ export async function importWebSettingsAsset(
 					},
 				};
 	const canUseOpfsFallback = (): boolean => {
-		if (!isLocalBridgeWebFsActive() || options?.fs) return false;
+		if (!isLocalBridgeWebFsActive()) return false;
+		if (options?.fs && options.fs !== getWebFs()) return false;
 		return getOpfsWebFs() !== getWebFs();
 	};
-	let preferOpfs = false;
-	if (isLocalBridgeWebFsActive() && !options?.fs) {
-		try {
-			const { RELAY_MAX_RAW_BYTES, isLocalBridgeRelayTransport } = await import(
-				"./local-bridge-fs"
-			);
-			if (
-				isLocalBridgeRelayTransport() &&
-				file.size > RELAY_MAX_RAW_BYTES &&
-				typeof navigator !== "undefined" &&
-				typeof navigator.storage?.getDirectory === "function"
-			) {
-				preferOpfs = true;
-			}
-		} catch {
-			// Ignore dynamic import errors and proceed with default WebFs.
-		}
-	}
-	const importOptions: ImportWebWorkspaceFileOptions | undefined = preferOpfs
-		? { ...baseImportOptions, fs: getOpfsWebFs() }
-		: baseImportOptions;
 	try {
 		// 탐색기 함수가 부모 폴더까지 만든다. 설정 첫 올리기가 빈 저장소에서도 된다.
 		return await importWebWorkspaceFile(
 			{ path: directory },
 			file,
-			importOptions,
+			baseImportOptions,
 		);
 	} catch (error) {
 		const errMsg = error instanceof Error ? error.message : String(error);
 		const isRelaySizeLimit =
 			errMsg.includes("local_bridge_relay_file_too_large") ||
 			errMsg.includes("local_bridge_fs_http_413");
-		if (!preferOpfs && isRelaySizeLimit && canUseOpfsFallback()) {
+		if (isRelaySizeLimit && canUseOpfsFallback()) {
 			orphanRef.current = null;
 			try {
 				Logger.info(
