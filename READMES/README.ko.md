@@ -101,15 +101,19 @@ pnpm -C packages/shell run dev
 git clone https://github.com/nextain/naia-agent.git ../naia-agent
 git clone https://github.com/nextain/naia-adk.git ../naia-adk
 
-# 통합 웹 셸 로컬 실행 (--mode web은 NAIA_WEB_AGENT_DIR 및 NAIA_WEB_ADK_REPO 모두 필요)
+# 통합 웹 셸 로컬 실행 (dev:web은 NAIA_WEB_AGENT_DIR과 NAIA_WEB_ADK_REPO만 필요하며
+# NAIA_WEB_NVA_ATLAS_SOURCE 없이 실행됩니다)
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
 pnpm -C packages/shell run dev:web
 
-# 프로덕션 웹 빌드 (사전 생성 발화 아틀라스용 NAIA_WEB_NVA_ATLAS_SOURCE 함께 지정)
+# 프로덕션 웹 빌드: scripts/web-nva-atlas.mjs가 각 <avatar>/speech/atlas.bin을
+# packages/shell/public/nva/<avatar>/speech/generation-result.json에 고정된 SHA-256 및
+# 바이트 크기와 대조 검증합니다. 일치하는 고정 발화 아틀라스 번들을 담은 로컬 디렉터리
+# (또는 HTTP 미러)를 NAIA_WEB_NVA_ATLAS_SOURCE로 지정하세요.
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
-NAIA_WEB_NVA_ATLAS_SOURCE=https://www.naia.land/app/nva \
+NAIA_WEB_NVA_ATLAS_SOURCE="/abs/path/to/nva-atlas-source" \
 pnpm -C packages/shell run build:web
 
 # 단독 데스크톱 코어 번들 빌드 (NAIA_WEB_ADK_REPO 미지정 시 자동 폴백,

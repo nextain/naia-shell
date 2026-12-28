@@ -101,15 +101,20 @@ assets from sibling [`naia-adk`](https://github.com/nextain/naia-adk):
 git clone https://github.com/nextain/naia-agent.git ../naia-agent
 git clone https://github.com/nextain/naia-adk.git ../naia-adk
 
-# Run the unified web shell locally (--mode web requires both NAIA_WEB_AGENT_DIR and NAIA_WEB_ADK_REPO)
+# Run the unified web shell locally (only NAIA_WEB_AGENT_DIR and NAIA_WEB_ADK_REPO are required;
+# no NAIA_WEB_NVA_ATLAS_SOURCE is needed for dev:web)
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
 pnpm -C packages/shell run dev:web
 
-# Production web build (also pass NAIA_WEB_NVA_ATLAS_SOURCE for pre-baked speech atlases)
+# Production web build: scripts/web-nva-atlas.mjs verifies each <avatar>/speech/atlas.bin
+# against the exact SHA-256 and byte length pinned in
+# packages/shell/public/nva/<avatar>/speech/generation-result.json.
+# Point NAIA_WEB_NVA_ATLAS_SOURCE to a local directory (or HTTP mirror) hosting the matching
+# pinned speech atlas bundles.
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
-NAIA_WEB_NVA_ATLAS_SOURCE=https://www.naia.land/app/nva \
+NAIA_WEB_NVA_ATLAS_SOURCE="/abs/path/to/nva-atlas-source" \
 pnpm -C packages/shell run build:web
 
 # Standalone desktop-core bundle (falls back automatically when NAIA_WEB_ADK_REPO is unset;
