@@ -2,6 +2,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../../lib/i18n";
+import { setWebAssetsModeForTests } from "../../../lib/web-runtime/web-assets";
+import {
+	createMemoryWebFs,
+	setWebFsForTests,
+} from "../../../lib/web-runtime/web-fs";
+import { subscribeAxWorkspaceChanges } from "../../ax-dashboard/ax-store";
 import {
 	NAIA_WORD_APP_ID,
 	RHWP_APP_ID,
@@ -15,9 +21,12 @@ import {
 	NAIA_WORD_OPEN_FILE_MESSAGE_TYPE,
 	NAIA_WORD_OPEN_FILE_RESULT_MESSAGE_TYPE,
 	NAIA_WORD_READY_MESSAGE_TYPE,
+	NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+	NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
 	RHWP_OPEN_FILE_MESSAGE_TYPE,
 	RHWP_OPEN_FILE_RESULT_MESSAGE_TYPE,
 	RHWP_READY_MESSAGE_TYPE,
+	sanitizeWordSourcePath,
 } from "../rhwp-host-bridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -290,9 +299,45 @@ describe("rhwp-host-bridge — postMessage handshake for land.naia.word (naia-wo
 			expect(msg.fileName).toBe("proposal.docx");
 			expect(msg.mimeType).toBe(docxPayload.mime);
 			expect(msg.bytes).toBe(docxPayload.bytes);
+			expect(msg.sourcePath).toBe("opfs://naia-adk/work/proposal.docx");
 			expect(msg).not.toHaveProperty("name");
 			expect(msg).not.toHaveProperty("mime");
 			expect(window.__NAIA_PENDING_RHWP_FILE__).toBeUndefined();
+		} finally {
+			dispose();
+		}
+	});
+
+	it("sanitizes sourcePath in naia-word:open-file (strips NUL/control chars, bounds to 512 chars)", () => {
+		expect(sanitizeWordSourcePath("opfs://naia-adk/docs/a\u0000b\u001fc.docx")).toBe(
+			"opfs://naia-adk/docs/abc.docx",
+		);
+		expect(sanitizeWordSourcePath("\u0000\u0007\n")).toBeUndefined();
+		const longPath = `opfs://naia-adk/docs/${"a".repeat(600)}.docx`;
+		expect(sanitizeWordSourcePath(longPath)?.length).toBe(512);
+
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dirtyPathPayload: PendingRhwpFilePayload = {
+			...docxPayload,
+			path: `opfs://naia-adk/docs/\u0000notice\u0007.docx`,
+		};
+		window.__NAIA_PENDING_RHWP_FILE__ = dirtyPathPayload;
+
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		try {
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_READY_MESSAGE_TYPE,
+						appId: NAIA_WORD_APP_ID,
+					},
+				}),
+			);
+			expect(postMessage).toHaveBeenCalledTimes(1);
+			const [msg] = postMessage.mock.calls[0] as [Record<string, unknown>, string];
+			expect(msg.sourcePath).toBe("opfs://naia-adk/docs/notice.docx");
 		} finally {
 			dispose();
 		}
@@ -490,6 +535,389 @@ describe("rhwp-host-bridge — postMessage handshake for land.naia.word (naia-wo
 			expect(postMessage).not.toHaveBeenCalled();
 		} finally {
 			dispose();
+		}
+	});
+});
+
+describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
+	const zipDocxBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
+	const updatedZipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 8, 7, 6]);
+
+	beforeEach(async () => {
+		await setLocale("ko");
+		setWebAssetsModeForTests(true);
+		setWebFsForTests(createMemoryWebFs());
+	});
+
+	afterEach(() => {
+		cleanup();
+		setWebAssetsModeForTests(null);
+		setWebFsForTests(null);
+		vi.clearAllMocks();
+	});
+
+	it("saves valid .docx and .hwpx files into OPFS docs/ (and optional subDir), notifies workspace, and replies with resolved origin", async () => {
+		const memFs = createMemoryWebFs();
+		setWebFsForTests(memFs);
+		const workspaceEvents: Array<{ scope: string; path: string; action: string }> = [];
+		const unsubWorkspace = subscribeAxWorkspaceChanges((ev) => {
+			workspaceEvents.push({ scope: ev.scope, path: ev.path, action: ev.action });
+		});
+
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		try {
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "save-1",
+						fileName: "notice.docx",
+						overwrite: false,
+						mimeType:
+							"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+						bytes: zipDocxBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "save-1",
+					ok: true,
+					path: "opfs://naia-adk/docs/notice.docx",
+					fileName: "notice.docx",
+					bytesLength: zipDocxBytes.byteLength,
+					overwritten: false,
+				},
+				"*",
+			);
+			const saved = await memFs.readBytes?.("naia-adk/docs/notice.docx");
+			expect(saved).toEqual(zipDocxBytes);
+			expect(workspaceEvents).toContainEqual({
+				scope: "docs",
+				path: "opfs://naia-adk/docs/notice.docx",
+				action: "write",
+			});
+
+			// Nested subDir + .hwpx + exact origin
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "https://dev.naia.land",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "save-2",
+						fileName: "camp.hwpx",
+						subDir: "2026/summer",
+						overwrite: false,
+						mimeType: "application/vnd.hancom.hwpx",
+						bytes: zipDocxBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "save-2",
+					ok: true,
+					path: "opfs://naia-adk/docs/2026/summer/camp.hwpx",
+					fileName: "camp.hwpx",
+					bytesLength: zipDocxBytes.byteLength,
+					overwritten: false,
+				},
+				"https://dev.naia.land",
+			);
+			expect(await memFs.exists("naia-adk/docs/2026/summer/camp.hwpx")).toBe(
+				true,
+			);
+		} finally {
+			dispose();
+			unsubWorkspace();
+		}
+	});
+
+	it("returns FILE_EXISTS without modifying existing file when overwrite is false, and replaces when overwrite is true", async () => {
+		const memFs = createMemoryWebFs();
+		await memFs.writeBytes("naia-adk/docs/notice.docx", zipDocxBytes);
+		setWebFsForTests(memFs);
+
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		try {
+			// Default overwrite (omitted -> false)
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "exists-1",
+						fileName: "notice.docx",
+						mimeType:
+							"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "exists-1",
+					ok: false,
+					errorCode: "FILE_EXISTS",
+					path: "opfs://naia-adk/docs/notice.docx",
+				}),
+				"*",
+			);
+			// Original bytes untouched
+			expect(await memFs.readBytes?.("naia-adk/docs/notice.docx")).toEqual(
+				zipDocxBytes,
+			);
+
+			// Explicit overwrite: true
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "overwrite-1",
+						fileName: "notice.docx",
+						overwrite: true,
+						mimeType:
+							"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "overwrite-1",
+					ok: true,
+					path: "opfs://naia-adk/docs/notice.docx",
+					fileName: "notice.docx",
+					bytesLength: updatedZipBytes.byteLength,
+					overwritten: true,
+				},
+				"*",
+			);
+			expect(await memFs.readBytes?.("naia-adk/docs/notice.docx")).toEqual(
+				updatedZipBytes,
+			);
+		} finally {
+			dispose();
+		}
+	});
+
+	it("rejects invalid fileName, path traversal subDir, bad magic bytes, and oversized files", () => {
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		try {
+			const badNames = [
+				"",
+				"../escape.docx",
+				"sub/notice.docx",
+				"sub\\notice.docx",
+				"C:notice.docx",
+				"notice..docx",
+				"notice\u0000.docx",
+				"notice.txt",
+				"notice.hwp",
+				".docx",
+				`${"a".repeat(160)}.docx`,
+			];
+			for (const [idx, badName] of badNames.entries()) {
+				window.dispatchEvent(
+					new MessageEvent("message", {
+						source: fakeWindow,
+						origin: "null",
+						data: {
+							type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+							requestId: `bad-name-${idx}`,
+							fileName: badName,
+							bytes: zipDocxBytes,
+						},
+					}),
+				);
+				expect(postMessage).toHaveBeenLastCalledWith(
+					expect.objectContaining({
+						type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+						requestId: `bad-name-${idx}`,
+						ok: false,
+						errorCode: "INVALID_NAME",
+					}),
+					"*",
+				);
+			}
+
+			const badSubDirs = [
+				"../escape",
+				"a/../b",
+				"/leading",
+				"trailing/",
+				"a//b",
+				".",
+				"a\\b",
+				"C:drive",
+				"a\u0000b",
+				"a".repeat(161),
+			];
+			for (const [idx, badSubDir] of badSubDirs.entries()) {
+				window.dispatchEvent(
+					new MessageEvent("message", {
+						source: fakeWindow,
+						origin: "null",
+						data: {
+							type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+							requestId: `bad-subdir-${idx}`,
+							fileName: "notice.docx",
+							subDir: badSubDir,
+							bytes: zipDocxBytes,
+						},
+					}),
+				);
+				expect(postMessage).toHaveBeenLastCalledWith(
+					expect.objectContaining({
+						type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+						requestId: `bad-subdir-${idx}`,
+						ok: false,
+						errorCode: "INVALID_SUBDIR",
+					}),
+					"*",
+				);
+			}
+
+			// Invalid magic bytes
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "bad-magic",
+						fileName: "notice.docx",
+						bytes: new Uint8Array([0x00, 0x01, 0x02, 0x03]),
+					},
+				}),
+			);
+			expect(postMessage).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "bad-magic",
+					ok: false,
+					errorCode: "INVALID_FORMAT",
+				}),
+				"*",
+			);
+
+			// Oversized payload (> 25 MiB)
+			const oversized = new Uint8Array(RHWP_MAX_FILE_BYTES + 1);
+			oversized.set([0x50, 0x4b, 0x03, 0x04], 0);
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "too-large",
+						fileName: "notice.docx",
+						bytes: oversized,
+					},
+				}),
+			);
+			expect(postMessage).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "too-large",
+					ok: false,
+					errorCode: "FILE_TOO_LARGE",
+				}),
+				"*",
+			);
+		} finally {
+			dispose();
+		}
+	});
+
+	it("returns UNSUPPORTED_HOST on desktop mode without a sanctioned binary write bridge", () => {
+		setWebAssetsModeForTests(false);
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		try {
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "https://dev.naia.land",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "desktop-1",
+						fileName: "notice.docx",
+						bytes: zipDocxBytes,
+					},
+				}),
+			);
+			expect(postMessage).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "desktop-1",
+					ok: false,
+					errorCode: "UNSUPPORTED_HOST",
+				}),
+				"https://dev.naia.land",
+			);
+		} finally {
+			dispose();
+		}
+	});
+
+	it("ignores save-to-docs from wrong source, missing requestId, or non-word appId", () => {
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const otherWindow = { postMessage: vi.fn() } as unknown as Window;
+		const disposeWord = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		const disposeRhwp = installRhwpHostBridge(iframe, RHWP_APP_ID);
+		try {
+			// Spoofed source
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: otherWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "spoof-1",
+						fileName: "notice.docx",
+						bytes: zipDocxBytes,
+					},
+				}),
+			);
+			// Missing requestId
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "",
+						fileName: "notice.docx",
+						bytes: zipDocxBytes,
+					},
+				}),
+			);
+			expect(postMessage).not.toHaveBeenCalled();
+		} finally {
+			disposeWord();
+			disposeRhwp();
 		}
 	});
 });

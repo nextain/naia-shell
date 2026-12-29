@@ -125,6 +125,7 @@ export function createGenericInstalledApp(
 	return function GenericInstalledApp({ naia }: AppCenterProps) {
 		const iframeRef = useRef<HTMLIFrameElement>(null);
 		const paidGenerationRef = useRef(0);
+		const pendingToolCallCleanupsRef = useRef<Set<() => void>>(new Set());
 		const [paidState, setPaidState] = useState<PaidLoadState>({ status: "loading" });
 		const [paidAttempt, setPaidAttempt] = useState(0);
 		const [rhwpBridgeError, setRhwpBridgeError] = useState<string | null>(null);
@@ -342,6 +343,17 @@ export function createGenericInstalledApp(
 			void sendAppSkillsClear(appId);
 		}, [paidArtifactOnly, appId, paidState]);
 
+		// Clean up any in-flight tool call listeners/timers only when the app unmounts.
+		useEffect(() => {
+			const cleanups = pendingToolCallCleanupsRef.current;
+			return () => {
+				for (const cleanupPending of [...cleanups]) {
+					cleanupPending();
+				}
+				cleanups.clear();
+			};
+		}, []);
+
 		// Register a postMessage bridge for each declared tool.
 		useEffect(() => {
 			if (
@@ -369,7 +381,23 @@ export function createGenericInstalledApp(
 					}
 					const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 					const target = contentWindow;
-					return new Promise<string>((resolve) => {
+					return new Promise<string>((resolve, reject) => {
+						let settled = false;
+						const finish = (outcome: { ok: true; value: string } | { ok: false; error: unknown }) => {
+							if (settled) return;
+							settled = true;
+							window.removeEventListener("message", onResult);
+							clearTimeout(timer);
+							pendingToolCallCleanupsRef.current.delete(cancelOnUnmount);
+							if (outcome.ok) {
+								resolve(outcome.value);
+							} else {
+								reject(outcome.error);
+							}
+						};
+						const cancelOnUnmount = () => {
+							finish({ ok: true, value: `(app unmounted during tool call: ${tool.name})` });
+						};
 						const onResult = (e: MessageEvent) => {
 							const d = e.data;
 							if (
@@ -382,30 +410,42 @@ export function createGenericInstalledApp(
 							) {
 								return;
 							}
-							window.removeEventListener("message", onResult);
-							clearTimeout(timer);
 							if (d.error) {
-								resolve(String(d.error));
+								finish({ ok: true, value: String(d.error) });
 								return;
 							}
 							const r = d.result;
-							resolve(
-								typeof r === "string"
-									? r
-									: r == null
-										? "ok"
-										: JSON.stringify(r),
-							);
+							finish({
+								ok: true,
+								value:
+									typeof r === "string"
+										? r
+										: r == null
+											? "ok"
+											: JSON.stringify(r),
+							});
 						};
 						const timer = setTimeout(() => {
-							window.removeEventListener("message", onResult);
-							resolve("(app tool timeout)");
+							Logger.warn("GenericInstalledApp", "App tool call timed out", {
+								appId,
+								tool: tool.name,
+								timeoutMs: TOOL_TIMEOUT_MS,
+							});
+							finish({
+								ok: true,
+								value: `(app tool timeout after ${TOOL_TIMEOUT_MS}ms: ${tool.name})`,
+							});
 						}, TOOL_TIMEOUT_MS);
+						pendingToolCallCleanupsRef.current.add(cancelOnUnmount);
 						window.addEventListener("message", onResult);
-						contentWindow.postMessage(
-							{ type: TOOL_CALL, id, tool: tool.name, args },
-							targetOrigin,
-						);
+						try {
+							contentWindow.postMessage(
+								{ type: TOOL_CALL, id, tool: tool.name, args },
+								targetOrigin,
+							);
+						} catch (err) {
+							finish({ ok: false, error: err });
+						}
 					});
 				}),
 			);
@@ -413,7 +453,7 @@ export function createGenericInstalledApp(
 			return () => {
 				for (const u of unsubs) u();
 			};
-		}, [naia, htmlEntry, paidArtifactOnly, paidState, effectiveTools, isOpaqueSandbox]);
+		}, [appId, naia, htmlEntry, paidArtifactOnly, paidState, effectiveTools, isOpaqueSandbox]);
 
 		if (paidArtifactOnly) {
 			if (paidState.status === "ready") {
