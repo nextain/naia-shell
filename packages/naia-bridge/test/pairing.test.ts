@@ -396,6 +396,11 @@ describe("PairingStore [H3]", () => {
 			],
 			['Office cookie: sid="abc"; theme=dark', "Office cookie: [REDACTED]"],
 			['Office cookie: sid="abc, def"; theme=dark', "Office cookie: [REDACTED]"],
+			['Office cookie: sid="supersecret"; session=othersecret', "Office cookie: [REDACTED]"],
+			[
+				'Office cookie: sid="cookie-val-alpha, part2"; session=othersecret',
+				"Office cookie: [REDACTED]",
+			],
 			['Office cookie: sid="unclosed secret', "Office cookie: [REDACTED]"],
 			[
 				'Office authorization: Digest username="alice", response="supersecret"',
@@ -411,6 +416,7 @@ describe("PairingStore [H3]", () => {
 			],
 		];
 
+		const expectedByTokenId = new Map<string, string | undefined>();
 		for (let i = 0; i < vectors.length; i++) {
 			const [rawName, expected] = vectors[i];
 			const { code } = store.generateCode();
@@ -420,12 +426,27 @@ describe("PairingStore [H3]", () => {
 			});
 			expect(res.ok).toBe(true);
 			if (!res.ok) continue;
+			expectedByTokenId.set(res.tokenId, expected);
 			const listed = store.listDevices().find((d) => d.tokenId === res.tokenId);
 			expect(listed?.deviceName, `raw=${rawName}`).toBe(expected);
 		}
+		expect(expectedByTokenId.size).toBe(vectors.length);
 
-		// Verify raw pairings.json on disk contains ZERO unredacted credentials or spaced OS paths
+		// Verify raw pairings.json on disk contains exact sanitized deviceNames and ZERO unredacted credentials or spaced OS paths
 		const rawPersistedJson = await fs.readFile(path.join(stateDir, "pairings.json"), "utf8");
+		const parsedPersisted = JSON.parse(rawPersistedJson) as {
+			tokens: Array<{ tokenId: string; deviceName?: string }>;
+		};
+		expect(parsedPersisted.tokens.length).toBe(vectors.length);
+		for (const [tokenId, expected] of expectedByTokenId) {
+			const persistedToken = parsedPersisted.tokens.find((t) => t.tokenId === tokenId);
+			expect(persistedToken, `persisted tokenId=${tokenId}`).toBeDefined();
+			expect(persistedToken?.deviceName, `persisted tokenId=${tokenId}`).toBe(expected);
+		}
+		expect(rawPersistedJson).not.toContain("supersecret");
+		expect(rawPersistedJson).not.toContain("othersecret");
+		expect(rawPersistedJson).not.toContain("cookie-val-alpha");
+		expect(rawPersistedJson).not.toContain("part2");
 		expect(rawPersistedJson).not.toContain("demo-value");
 		expect(rawPersistedJson).not.toContain("123456");
 		expect(rawPersistedJson).not.toContain("sid=1");
@@ -435,25 +456,20 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("Smith");
 		expect(rawPersistedJson).not.toContain("O'Connor");
 		expect(rawPersistedJson).not.toContain("Connor");
-		expect(rawPersistedJson).not.toContain("supersecret");
 		expect(rawPersistedJson).not.toContain("unclosed secret");
 		expect(rawPersistedJson).not.toContain("theme=dark");
 		expect(rawPersistedJson).not.toContain('username="alice"');
+		const persistedDeviceNames = parsedPersisted.tokens.map((t) => t.deviceName ?? "").join("\n");
+		expect(persistedDeviceNames).not.toContain("abc");
+		expect(persistedDeviceNames).not.toContain("abc, def");
+
 		const reloadedClean = await PairingStore.create({ stateDir, now: () => now });
 		const reloadedDevices = reloadedClean.listDevices();
 		expect(reloadedDevices.length).toBe(vectors.length);
-		for (const dev of reloadedDevices) {
-			if (!dev.deviceName) continue;
-			expect(dev.deviceName).not.toContain("demo-value");
-			expect(dev.deviceName).not.toContain("sid=1");
-			expect(dev.deviceName).not.toContain("Alice");
-			expect(dev.deviceName).not.toContain("Smith");
-			expect(dev.deviceName).not.toContain("O'Connor");
-			expect(dev.deviceName).not.toContain("Connor");
-			expect(dev.deviceName).not.toContain("supersecret");
-			expect(dev.deviceName).not.toContain("unclosed secret");
-			expect(dev.deviceName).not.toContain("theme=dark");
-			expect(dev.deviceName).not.toContain('username="alice"');
+		for (const [tokenId, expected] of expectedByTokenId) {
+			const reloadedDevice = reloadedDevices.find((d) => d.tokenId === tokenId);
+			expect(reloadedDevice, `reloaded tokenId=${tokenId}`).toBeDefined();
+			expect(reloadedDevice?.deviceName, `reloaded tokenId=${tokenId}`).toBe(expected);
 		}
 
 		// Also verify persisted dirty names in pairings.json are sanitized on reload + listDevices()
