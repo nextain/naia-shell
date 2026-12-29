@@ -1265,7 +1265,7 @@ export function formatLocalBridgeFetchError(
 	targetUrl: string,
 ): string {
 	if (isWebLocalNetworkAccessError(err, targetUrl)) {
-		return t("localBridge.lnaErrorGuidance", { url: targetUrl });
+		return t("localBridge.lnaErrorGuidance");
 	}
 	return err instanceof Error ? err.message : String(err);
 }

@@ -19,8 +19,17 @@ import zhLocale from "../../lib/locales/zh";
 import {
 	LocalBridgeSettingsSection,
 	MANUAL_BRIDGE_RUN_CMD,
+	formatAccountBridgeLabel,
 	getManualBridgeRunCmd,
 } from "../LocalBridgeSettingsSection";
+import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
+import {
+	MasterBridgeSyncClient,
+	type MasterBridgeRpcRequest,
+	type MasterBridgeRpcResponse,
+	type MasterBridgeRpcTransport,
+	MasterStateLocalCache,
+} from "../../lib/web-runtime/master-bridge-sync";
 
 // jsdom serves these tests from http://localhost, which is a dev host.
 const DEV_MANUAL_BRIDGE_RUN_CMD =
@@ -1450,12 +1459,12 @@ describe("LocalBridgeSettingsSection", () => {
 
 			const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 				const url = String(input);
-				if (url === "https://api-dev.naia.land/v1/account/master-bridge") {
+				if (url === "https://api.example.test/v1/account/master-bridge") {
 					expect((init?.headers as Record<string, string>)?.Authorization).toBe(
 						`Bearer ${secretAccountToken}`,
 					);
 					return jsonResponse({
-						accountId: "acct_luke_01",
+						accountId: "acct_test_01",
 						masterBridgeId: "pc-master-home",
 						masterEpoch: 1,
 						leaseUntil: 1_796_700_000_000,
@@ -1478,7 +1487,7 @@ describe("LocalBridgeSettingsSection", () => {
 				<LocalBridgeSettingsSection
 					fetchImpl={fetchMock}
 					accountTokenOverride={secretAccountToken}
-					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					accountApiBaseUrlOverride="https://api.example.test"
 				/>,
 			);
 
@@ -1562,7 +1571,7 @@ describe("LocalBridgeSettingsSection", () => {
 				<LocalBridgeSettingsSection
 					fetchImpl={fetch404}
 					accountTokenOverride={secretAccountToken}
-					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					accountApiBaseUrlOverride="https://api.example.test"
 				/>,
 			);
 
@@ -1590,7 +1599,7 @@ describe("LocalBridgeSettingsSection", () => {
 				<LocalBridgeSettingsSection
 					fetchImpl={fetchOffline}
 					accountTokenOverride={secretAccountToken}
-					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					accountApiBaseUrlOverride="https://api.example.test"
 				/>,
 			);
 
@@ -1610,7 +1619,7 @@ describe("LocalBridgeSettingsSection", () => {
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 				if (String(input).endsWith("/v1/account/master-bridge")) {
 					return jsonResponse({
-						accountId: "acct_luke_01",
+						accountId: "acct_test_01",
 						masterBridgeId: "pc-master-home",
 						masterEpoch: 1,
 						leaseUntil: 1_796_700_000_000,
@@ -1633,7 +1642,7 @@ describe("LocalBridgeSettingsSection", () => {
 				<LocalBridgeSettingsSection
 					fetchImpl={fetchMock}
 					accountTokenOverride={secretAccountToken}
-					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					accountApiBaseUrlOverride="https://api.example.test"
 				/>,
 			);
 
@@ -1767,7 +1776,7 @@ describe("LocalBridgeSettingsSection", () => {
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 				if (String(input).endsWith("/v1/account/master-bridge")) {
 					return jsonResponse({
-						accountId: "acct_luke_01",
+						accountId: "acct_test_01",
 						masterBridgeId: "pc-master-home",
 						masterEpoch: 1,
 						leaseUntil: 1_796_700_000_000,
@@ -1790,7 +1799,7 @@ describe("LocalBridgeSettingsSection", () => {
 				<LocalBridgeSettingsSection
 					fetchImpl={fetchMock}
 					accountTokenOverride={secretAccountToken}
-					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					accountApiBaseUrlOverride="https://api.example.test"
 				/>,
 			);
 
@@ -1857,7 +1866,7 @@ describe("LocalBridgeSettingsSection", () => {
 					<LocalBridgeSettingsSection
 						fetchImpl={fetchMock}
 						accountTokenOverride="gw_live_mask_tok_1229"
-						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						accountApiBaseUrlOverride="https://api.example.test"
 					/>,
 				);
 
@@ -2006,7 +2015,226 @@ describe("LocalBridgeSettingsSection", () => {
 						).not.toContain("{port}");
 					}
 				}
+
+				// Slice 2: verify lnaErrorGuidance, endpointPlaceholder, and codingWorkersWorkspaceExample across all 14 locales
+				const lnaGuidance = table["localBridge.lnaErrorGuidance"];
+				expect(
+					typeof lnaGuidance === "string" && lnaGuidance.trim().length > 0,
+					`${localeName} missing localBridge.lnaErrorGuidance`,
+				).toBe(true);
+				expect(lnaGuidance, `${localeName}.lnaErrorGuidance must not contain {url}`).not.toContain("{url}");
+				expect(lnaGuidance, `${localeName}.lnaErrorGuidance must not contain 127.0.0.1`).not.toMatch(/127\.0\.0\.1/i);
+				expect(lnaGuidance, `${localeName}.lnaErrorGuidance must mention Chrome 142`).toContain("Chrome 142");
+
+				const endpointPlaceholder = table["localBridge.endpointPlaceholder"];
+				expect(
+					typeof endpointPlaceholder === "string" && endpointPlaceholder.trim().length > 0,
+					`${localeName} missing localBridge.endpointPlaceholder`,
+				).toBe(true);
+				expect(endpointPlaceholder, `${localeName}.endpointPlaceholder must not contain 127.0.0.1`).not.toMatch(/127\.0\.0\.1/i);
+				expect(endpointPlaceholder, `${localeName}.endpointPlaceholder must not contain {url}`).not.toContain("{url}");
+
+				const workspaceExample = table["workspace.codingWorkersWorkspaceExample"];
+				expect(
+					typeof workspaceExample === "string" && workspaceExample.trim().length > 0,
+					`${localeName} missing workspace.codingWorkersWorkspaceExample`,
+				).toBe(true);
+				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain D:\\alpha-adk`).not.toContain("D:\\alpha-adk");
+				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain 127.0.0.1`).not.toMatch(/127\.0\.0\.1/i);
+				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain {url}`).not.toContain("{url}");
+				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample should use ~/projects/naia-shell`).toContain("~/projects/naia-shell");
 			}
+		});
+
+		it("omits loopback IP and port from formatLocalBridgeFetchError in web mode while retaining Chrome 142+ LNA guidance", async () => {
+			setWebAssetsModeForTests(true);
+			await setLocale("en");
+			const errEn = formatLocalBridgeFetchError(
+				new TypeError("Failed to fetch"),
+				"http://127.0.0.1:3940",
+			);
+			expect(errEn).toContain("Chrome 142+");
+			expect(errEn).toContain("Local Network Access");
+			expect(errEn).not.toContain("127.0.0.1");
+			expect(errEn).not.toContain(":3940");
+			expect(errEn).not.toContain("{url}");
+
+			await setLocale("ko");
+			const errKo = formatLocalBridgeFetchError(
+				new TypeError("Failed to fetch"),
+				"http://127.0.0.1:3940",
+			);
+			expect(errKo).toContain("Chrome 142");
+			expect(errKo).toContain("로컬 네트워크 액세스");
+			expect(errKo).not.toContain("127.0.0.1");
+			expect(errKo).not.toContain(":3940");
+			expect(errKo).not.toContain("{url}");
+		});
+
+		it("strips embedded br_... tokens in formatAccountBridgeLabel and MasterBridgeSyncPanel", async () => {
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Studio (br_hidden_999)" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Studio [br_hidden_999]" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Studio - br_hidden_999" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "br_hidden_999" },
+					"This PC",
+				),
+			).toBe("This PC");
+
+			await setLocale("en");
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					return jsonResponse({
+						accountId: "acct_test_01",
+						masterBridgeId: "br_hidden_999",
+						masterEpoch: 2,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_hidden_999",
+								deviceName: "Studio (br_hidden_999)",
+								platform: "linux",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_hidden_888",
+								deviceName: "br_hidden_888",
+								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_embed_strip_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			const masterItem = await screen.findByTestId(
+				"account-bridge-item-br_hidden_999",
+			);
+			expect(masterItem.textContent).toContain("Studio");
+			expect(masterItem.textContent).not.toContain("br_hidden_999");
+
+			const standbyItem = await screen.findByTestId(
+				"account-bridge-item-br_hidden_888",
+			);
+			expect(standbyItem.textContent).toContain("My PC Bridge");
+			expect(standbyItem.textContent).not.toContain("br_hidden_888");
+
+			const panelMasterItem = await screen.findByTestId(
+				"master-account-bridge-br_hidden_999",
+			);
+			expect(panelMasterItem.textContent).toContain("Studio");
+			expect(panelMasterItem.textContent).not.toContain("br_hidden_999");
+
+			const panelStandbyItem = await screen.findByTestId(
+				"master-account-bridge-br_hidden_888",
+			);
+			expect(panelStandbyItem.textContent).toContain("My PC Bridge");
+			expect(panelStandbyItem.textContent).not.toContain("br_hidden_888");
+		});
+
+		it("uses localized unnamedBridgeDevice fallback instead of raw tokenId in MasterBridgeSyncPanel paired-devices list", async () => {
+			await setLocale("en");
+			const memMap = new Map<string, string>();
+			const memStorage = {
+				getItem: (key: string) => memMap.get(key) ?? null,
+				setItem: (key: string, value: string) => {
+					memMap.set(key, value);
+				},
+				removeItem: (key: string) => {
+					memMap.delete(key);
+				},
+			};
+			const transport: MasterBridgeRpcTransport = {
+				async request(
+					req: MasterBridgeRpcRequest,
+				): Promise<MasterBridgeRpcResponse> {
+					if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+						return {
+							status: 200,
+							body: {
+								devices: [
+									{
+										tokenId: "tok_secret_raw_987654",
+										deviceName: "",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_secret_raw_123456",
+										deviceName: "Bearer leak-secret-token",
+										platform: "macos",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+								],
+							},
+						};
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			};
+			const client = new MasterBridgeSyncClient({
+				transport,
+				bridgeId: "br_master_1",
+				deviceId: "dev-pc-1",
+				cache: new MasterStateLocalCache(memStorage),
+			});
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					syncClient={client}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+				/>,
+			);
+
+			const emptyNameRow = await screen.findByTestId(
+				"master-sync-device-tok_secret_raw_987654",
+			);
+			const scrubbedRow = await screen.findByTestId(
+				"master-sync-device-tok_secret_raw_123456",
+			);
+			expect(emptyNameRow.textContent).toContain("My PC Bridge");
+			expect(emptyNameRow.textContent).not.toContain("tok_secret_raw_987654");
+			expect(scrubbedRow.textContent).toContain("My PC Bridge");
+			expect(scrubbedRow.textContent).not.toContain("tok_secret_raw_123456");
+			expect(scrubbedRow.textContent).not.toContain("Bearer leak-secret-token");
 		});
 	});
 });

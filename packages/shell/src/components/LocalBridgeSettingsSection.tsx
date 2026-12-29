@@ -195,15 +195,23 @@ export function formatAccountBridgeLabel(
 	bridge: { bridgeId: string; deviceName?: string | null },
 	unnamedLabel: string,
 ): string {
-	const name = bridge.deviceName?.trim() ?? "";
-	if (
-		!name ||
-		name === bridge.bridgeId ||
-		/^br_[A-Za-z0-9_-]+$/i.test(name)
-	) {
+	const raw = bridge.deviceName?.trim() ?? "";
+	if (!raw || raw === bridge.bridgeId) {
 		return unnamedLabel;
 	}
-	return name;
+	const cleaned = raw
+		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
+		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ")
+		.replace(/\bbr_[A-Za-z0-9_-]+/gi, " ")
+		.replace(/\(\s*[-–—:|/·,\s]*\)/g, " ")
+		.replace(/\[\s*[-–—:|/·,\s]*\]/g, " ")
+		.replace(/\s+/g, " ")
+		.replace(/^[\s\-–—:|/·,]+|[\s\-–—:|/·,]+$/g, "")
+		.trim();
+	if (!cleaned || cleaned === bridge.bridgeId) {
+		return unnamedLabel;
+	}
+	return cleaned;
 }
 
 export function LocalBridgeSettingsSection({
@@ -1854,7 +1862,7 @@ export function LocalBridgeSettingsSection({
 								{t("localBridge.masSandboxNotice")}
 							</div>
 						)}
-						{desktopSnapshot?.running && desktopSnapshot.port && (
+						{desktopSnapshot?.running && (
 							<div
 								className="settings-hint"
 								data-testid="local-bridge-desktop-status"
@@ -1964,11 +1972,6 @@ export function LocalBridgeSettingsSection({
 					className="local-bridge-advanced-details"
 					data-testid="local-bridge-advanced-connection"
 					open={advancedConnectionOpen}
-					onToggle={(e) =>
-						setAdvancedConnectionOpen(
-							(e.currentTarget as HTMLDetailsElement).open,
-						)
-					}
 				>
 					<summary
 						className="local-bridge-advanced-summary"

@@ -257,14 +257,22 @@ function formatBridgeDisplayName(
 	unnamedLabel: string,
 ): string {
 	const sanitized = sanitizeDeviceDisplayText(deviceName, "");
-	if (
-		!sanitized ||
-		sanitized === bridgeId ||
-		/^br_[A-Za-z0-9_-]+$/i.test(sanitized)
-	) {
+	if (!sanitized || sanitized === bridgeId) {
 		return unnamedLabel;
 	}
-	return sanitized;
+	const cleaned = sanitized
+		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
+		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ")
+		.replace(/\bbr_[A-Za-z0-9_-]+/gi, " ")
+		.replace(/\(\s*[-–—:|/·,\s]*\)/g, " ")
+		.replace(/\[\s*[-–—:|/·,\s]*\]/g, " ")
+		.replace(/\s+/g, " ")
+		.replace(/^[\s\-–—:|/·,]+|[\s\-–—:|/·,]+$/g, "")
+		.trim();
+	if (!cleaned || cleaned === bridgeId) {
+		return unnamedLabel;
+	}
+	return cleaned;
 }
 
 function applyOptimisticPromotion(
@@ -1222,7 +1230,7 @@ export function MasterBridgeSyncPanel({
 								{devices.map((device) => {
 									const displayName = sanitizeDeviceDisplayText(
 										device.deviceName,
-										device.tokenId,
+										t("localBridge.unnamedBridgeDevice"),
 									);
 									const platformLabel = sanitizeDeviceDisplayText(
 										device.platform,
