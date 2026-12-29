@@ -242,8 +242,9 @@ for (const f of tracked) {
   let body; try { if (statSync(p).size > 2_000_000) continue; body = readFileSync(p, "utf8"); } catch { continue; }
   if (body.indexOf(NUL) !== -1) continue; // binary (nul byte)
   const lines = body.split("\n");
-  const isTestFile = TEST_FILE.test(f);
-  const rustTestSpans = !isTestFile && f.endsWith(".rs") ? collectRustCfgTestSpans(body) : null;
+  const isRustFile = f.endsWith(".rs");
+  const isTestFile = !isRustFile && TEST_FILE.test(f);
+  const rustTestSpans = isRustFile ? collectRustCfgTestSpans(body) : null;
   let lineOffset = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];

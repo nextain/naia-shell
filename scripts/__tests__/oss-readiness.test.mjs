@@ -295,6 +295,31 @@ describe("scripts/oss-readiness.mjs", () => {
         );
       });
     });
+
+    it("requires explicit #[cfg(test)] spans for .rs files even under test-named directories like src/tests/service.rs", () => {
+      const unannotatedRs = `fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }\n`;
+      const annotatedRs = [
+        "#[cfg(test)]",
+        "mod tests {",
+        `  fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }`,
+        "}",
+        "",
+      ].join("\n");
+
+      withTempGitRepo({ "src/tests/service.rs": unannotatedRs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for unannotated src/tests/service.rs, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+
+      withTempGitRepo({ "src/tests/service.rs": annotatedRs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 0, `expected exit 0 for #[cfg(test)]-wrapped src/tests/service.rs, got ${res.status}:\n${res.stdout}`);
+      });
+    });
   });
 
   describe("false-positive regressions (must PASS with exit 0)", () => {
