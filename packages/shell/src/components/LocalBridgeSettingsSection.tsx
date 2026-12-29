@@ -191,6 +191,21 @@ import {
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
+export function formatAccountBridgeLabel(
+	bridge: { bridgeId: string; deviceName?: string | null },
+	unnamedLabel: string,
+): string {
+	const name = bridge.deviceName?.trim() ?? "";
+	if (
+		!name ||
+		name === bridge.bridgeId ||
+		/^br_[A-Za-z0-9_-]+$/i.test(name)
+	) {
+		return unnamedLabel;
+	}
+	return name;
+}
+
 export function LocalBridgeSettingsSection({
 	fetchImpl,
 	desktopIpc,
@@ -1677,7 +1692,10 @@ export function LocalBridgeSettingsSection({
 									}}
 								>
 									<span style={{ fontWeight: 600 }}>
-										{bridge.deviceName || bridge.bridgeId}
+										{formatAccountBridgeLabel(
+											bridge,
+											t("localBridge.unnamedBridgeDevice"),
+										)}
 									</span>
 									<span
 										style={{

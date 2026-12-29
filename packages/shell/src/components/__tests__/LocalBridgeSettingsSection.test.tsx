@@ -2,6 +2,20 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../lib/i18n";
+import arLocale from "../../lib/locales/ar";
+import bnLocale from "../../lib/locales/bn";
+import deLocale from "../../lib/locales/de";
+import enLocale from "../../lib/locales/en";
+import esLocale from "../../lib/locales/es";
+import frLocale from "../../lib/locales/fr";
+import hiLocale from "../../lib/locales/hi";
+import idLocale from "../../lib/locales/id";
+import jaLocale from "../../lib/locales/ja";
+import koLocale from "../../lib/locales/ko";
+import ptLocale from "../../lib/locales/pt";
+import ruLocale from "../../lib/locales/ru";
+import viLocale from "../../lib/locales/vi";
+import zhLocale from "../../lib/locales/zh";
 import {
 	LocalBridgeSettingsSection,
 	MANUAL_BRIDGE_RUN_CMD,
@@ -1801,6 +1815,116 @@ describe("LocalBridgeSettingsSection", () => {
 				(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
 					.placeholder,
 			).toBe("사용자 지정 릴레이 서버 주소");
+		});
+
+		it("masks raw bridgeId with localized unnamedBridgeDevice when discovered account bridge has empty or scrubbed deviceName", async () => {
+			for (const [localeCode, expectedFallback] of [
+				["en", "My PC Bridge"],
+				["ko", "내 PC 브릿지"],
+			] as const) {
+				cleanup();
+				await setLocale(localeCode);
+				const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+					if (String(input).endsWith("/v1/account/master-bridge")) {
+						return jsonResponse({
+							accountId: "acct_mask_01",
+							masterBridgeId: "br_hidden_999",
+							masterEpoch: 2,
+							leaseUntil: 1_796_700_000_000,
+							relayUrl: "wss://api.naia.land",
+							bridges: [
+								{
+									bridgeId: "br_hidden_999",
+									deviceName: "",
+									platform: "linux",
+									role: "master",
+									online: true,
+								},
+								{
+									bridgeId: "br_hidden_888",
+									deviceName: "br_hidden_888",
+									platform: "win32",
+									role: "standby",
+									online: false,
+								},
+							],
+						});
+					}
+					return jsonResponse({ ok: true, adapters: [], models: [] });
+				}) as unknown as typeof fetch;
+
+				render(
+					<LocalBridgeSettingsSection
+						fetchImpl={fetchMock}
+						accountTokenOverride="gw_live_mask_tok_1229"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+					/>,
+				);
+
+				const masterItem = await screen.findByTestId(
+					"account-bridge-item-br_hidden_999",
+				);
+				const standbyItem = await screen.findByTestId(
+					"account-bridge-item-br_hidden_888",
+				);
+
+				expect(masterItem.textContent).toContain(expectedFallback);
+				expect(masterItem.textContent).not.toContain("br_hidden_999");
+				expect(standbyItem.textContent).toContain(expectedFallback);
+				expect(standbyItem.textContent).not.toContain("br_hidden_888");
+
+				const details = screen.getByTestId(
+					"local-bridge-advanced-connection",
+				) as HTMLDetailsElement;
+				expect(details.open).toBe(false);
+			}
+		});
+
+		it("defines all hidden-endpoint bridge UI keys across all 14 locales without 127.0.0.1 or WSS", () => {
+			const locales: Record<string, Record<string, string | undefined>> = {
+				ar: arLocale,
+				bn: bnLocale,
+				de: deLocale,
+				en: enLocale,
+				es: esLocale,
+				fr: frLocale,
+				hi: hiLocale,
+				id: idLocale,
+				ja: jaLocale,
+				ko: koLocale,
+				pt: ptLocale,
+				ru: ruLocale,
+				vi: viLocale,
+				zh: zhLocale,
+			};
+			const requiredKeys = [
+				"localBridge.advancedConnectionSummary",
+				"localBridge.relayUrlPlaceholder",
+				"localBridge.bridgeUrlPlaceholder",
+				"localBridge.unnamedBridgeDevice",
+				"localBridge.transportHttp",
+				"localBridge.transportRelay",
+				"localBridge.relayUrl",
+				"localBridge.browserNotice",
+			] as const;
+
+			for (const [localeName, table] of Object.entries(locales)) {
+				for (const key of requiredKeys) {
+					const val = table[key];
+					expect(
+						typeof val === "string" && val.trim().length > 0,
+						`${localeName} missing ${key}`,
+					).toBe(true);
+					expect(
+						val,
+						`${localeName}.${key} must not contain 127.0.0.1`,
+					).not.toMatch(/127\.0\.0\.1/i);
+					expect(
+						val,
+						`${localeName}.${key} must not contain WSS`,
+					).not.toMatch(/\bWSS\b/i);
+				}
+			}
 		});
 	});
 });
