@@ -695,11 +695,18 @@ export function createCodexJsonlLineParser(
 	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
 ): JsonlLineParser {
 	const seenItemIds = new Set<string>();
-	let lastEmittedText: string | null = null;
+	let lastIdlessEmittedText: string | null = null;
 	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
-		if (frame.type !== "item.completed" || !isPlainObject(frame.item)) return [];
+		if (
+			frame.type !== "item.completed" ||
+			!isPlainObject(frame.item) ||
+			frame.item.type !== "agent_message"
+		) {
+			lastIdlessEmittedText = null;
+			return [];
+		}
 		const item = frame.item;
-		if (item.type !== "agent_message" || typeof item.text !== "string") return [];
+		if (typeof item.text !== "string") return [];
 		const itemId =
 			typeof item.id === "string" && item.id.trim().length > 0
 				? item.id.trim()
@@ -707,16 +714,18 @@ export function createCodexJsonlLineParser(
 		if (itemId !== null) {
 			if (seenItemIds.has(itemId)) return [];
 			seenItemIds.add(itemId);
+			lastIdlessEmittedText = null;
+			return [item.text];
 		}
 		const trimmed = item.text.trim();
 		if (
-			lastEmittedText !== null &&
+			lastIdlessEmittedText !== null &&
 			trimmed.length > 0 &&
-			trimmed === lastEmittedText.trim()
+			trimmed === lastIdlessEmittedText.trim()
 		) {
 			return [];
 		}
-		lastEmittedText = item.text;
+		lastIdlessEmittedText = item.text;
 		return [item.text];
 	});
 }
@@ -735,7 +744,12 @@ export function createOpencodeJsonlLineParser(
 			}
 			return [];
 		}
-		if (type !== "text") return [];
+		if (type !== "text") {
+			streamedDeltaText = "";
+			return [];
+		}
+		const previousDeltaText = streamedDeltaText;
+		streamedDeltaText = "";
 		const text =
 			isPlainObject(frame.part) &&
 			frame.part.type === "text" &&
@@ -746,9 +760,9 @@ export function createOpencodeJsonlLineParser(
 					: null;
 		if (text === null) return [];
 		if (
-			streamedDeltaText.length > 0 &&
+			previousDeltaText.length > 0 &&
 			text.trim().length > 0 &&
-			text.trim() === streamedDeltaText.trim()
+			text.trim() === previousDeltaText.trim()
 		) {
 			return [];
 		}

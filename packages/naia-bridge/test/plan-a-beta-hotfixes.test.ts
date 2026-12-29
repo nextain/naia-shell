@@ -338,31 +338,97 @@ describe("Plan A live beta hotfixes — naia-bridge", () => {
 			expect(out2.join("")).toBe("먼저 이어서");
 		});
 
-		it("deduplicates Codex repeated item.id and consecutive identical agent_message text", () => {
-			const out: string[] = [];
-			const parser = createCodexJsonlLineParser({ onDelta: (t) => out.push(t) });
-			parser.feedLine(
+		it("resets OpenCode streamedDeltaText across multiple delta/final segments and non-text boundaries", () => {
+			const out1: string[] = [];
+			const p1 = createOpencodeJsonlLineParser({ onDelta: (t) => out1.push(t) });
+			p1.feedLine(JSON.stringify({ type: "text-delta", delta: "Hello" }), true);
+			p1.feedLine(JSON.stringify({ type: "text", text: "Hello" }), true);
+			p1.feedLine(JSON.stringify({ type: "text-delta", delta: "Goodbye" }), true);
+			p1.feedLine(JSON.stringify({ type: "text", text: "Goodbye" }), true);
+			expect(out1.join("")).toBe("HelloGoodbye");
+
+			// Non-text boundary resets streamedDeltaText so a subsequent text frame with same content is emitted
+			const out2: string[] = [];
+			const p2 = createOpencodeJsonlLineParser({ onDelta: (t) => out2.push(t) });
+			p2.feedLine(JSON.stringify({ type: "text-delta", delta: "OK" }), true);
+			p2.feedLine(JSON.stringify({ type: "tool_call", name: "read_file" }), true);
+			p2.feedLine(JSON.stringify({ type: "text", text: "OK" }), true);
+			expect(out2.join("")).toBe("OKOK");
+		});
+
+		it("deduplicates Codex repeated item.id and consecutive identical ID-less agent_message text", () => {
+			const outId: string[] = [];
+			const parserId = createCodexJsonlLineParser({ onDelta: (t) => outId.push(t) });
+			parserId.feedLine(
 				JSON.stringify({
 					type: "item.completed",
 					item: { id: "msg_1", type: "agent_message", text: "완료했습니다." },
 				}),
 				true,
 			);
-			parser.feedLine(
+			parserId.feedLine(
 				JSON.stringify({
 					type: "item.completed",
 					item: { id: "msg_1", type: "agent_message", text: "완료했습니다." },
 				}),
 				true,
 			);
-			parser.feedLine(
+			expect(outId).toEqual(["완료했습니다."]);
+
+			const outIdless: string[] = [];
+			const parserIdless = createCodexJsonlLineParser({ onDelta: (t) => outIdless.push(t) });
+			parserIdless.feedLine(
 				JSON.stringify({
 					type: "item.completed",
 					item: { type: "agent_message", text: "완료했습니다." },
 				}),
 				true,
 			);
-			expect(out).toEqual(["완료했습니다."]);
+			parserIdless.feedLine(
+				JSON.stringify({
+					type: "item.completed",
+					item: { type: "agent_message", text: "완료했습니다." },
+				}),
+				true,
+			);
+			expect(outIdless).toEqual(["완료했습니다."]);
+		});
+
+		it("preserves distinct Codex item.id messages with identical text across command boundaries while suppressing replayed ids", () => {
+			const out: string[] = [];
+			const parser = createCodexJsonlLineParser({ onDelta: (t) => out.push(t) });
+			parser.feedLine(
+				JSON.stringify({
+					type: "item.completed",
+					item: { id: "msg_1", type: "agent_message", text: "Done." },
+				}),
+				true,
+			);
+			parser.feedLine(
+				JSON.stringify({
+					type: "item.completed",
+					item: { id: "cmd_1", type: "command_execution", command: "ls" },
+				}),
+				true,
+			);
+			parser.feedLine(
+				JSON.stringify({
+					type: "item.completed",
+					item: { id: "msg_2", type: "agent_message", text: "Done." },
+				}),
+				true,
+			);
+			expect(out).toEqual(["Done.", "Done."]);
+
+			// Replaying msg_1 emits nothing further
+			parser.feedLine(
+				JSON.stringify({
+					type: "item.completed",
+					item: { id: "msg_1", type: "agent_message", text: "Done." },
+				}),
+				true,
+			);
+			expect(out).toEqual(["Done.", "Done."]);
 		});
 
 		it("deduplicates Claude repeated assistant frames sharing message.id (exact and cumulative)", () => {
