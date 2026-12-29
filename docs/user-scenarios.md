@@ -2121,7 +2121,7 @@ The workspace UI `set_root` canonical path is the Codex app-server cwd and the f
 
 | 상태 | 사용자 기대 |
 |---|---|
-| 기본 | 워크스페이스가 D:\\alpha-adk 이면 Codex가 그 트리를 읽는다. |
+| 기본 | 워크스페이스가 `<workspace-root>` 이면 Codex가 그 트리를 읽는다. |
 | 빈 목록 | 워크스페이스가 없으면 Codex는 temp+read-only로 남는다. |
 | 진행 | 터미널 허용을 켜면 다음 턴부터 그 루트에서 쓸 수 있다. |
 | 성공 | 파일 읽기·터미널이 셸이 정한 루트에서 동작한다. |

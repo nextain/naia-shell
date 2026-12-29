@@ -94,10 +94,13 @@ enforced with **documented procedures and automated checks** (the *harness*):
 # Install workspace dependencies (from repo root)
 pnpm install --frozen-lockfile
 
-# Run pure-logic unit tests (no Rust build required)
-pnpm test
-pnpm -C packages/naia-bridge test
-pnpm -C packages/shell test
+# Build & test standalone packages (build @nextain/naia-mcp before @nextain/naia-bridge; no sibling repos needed)
+pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
+pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
+node --test scripts/__tests__/oss-readiness.test.mjs
+
+# Run scoped shell unit tests (no Rust build required)
+pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
 
 # Run the classic shell dev server
 pnpm -C packages/shell run dev
@@ -105,6 +108,10 @@ pnpm -C packages/shell run dev
 # Or run the Tauri desktop app (requires Rust + OS prerequisites)
 cd packages/shell && pnpm tauri:dev
 ```
+
+> Note: Root `pnpm test` requires a sibling `naia-agent` checkout for wire-drift
+> contract tests and updates live `benchmark/.attest/` attestation files. Use
+> the standalone workspace commands above for clean-checkout contributions.
 
 For unified web builds (`dev:web` / `build:web`), Playwright E2E tests
 (`pnpm -C packages/shell test:e2e`), and full desktop packaging, see
@@ -141,7 +148,7 @@ For behavioral code changes, follow the **P01–P05** workflow:
 **PR Checklist**
 
 - [ ] P01–P03 documented (for new features / behavioral changes)
-- [ ] Scoped unit / integration tests added and passing (`pnpm test`)
+- [ ] Scoped unit / integration tests added and passing (e.g. `pnpm -C packages/naia-mcp test`, `pnpm -C packages/naia-bridge test`, `node --test scripts/__tests__/oss-readiness.test.mjs`, scoped `packages/shell` tests)
 - [ ] `node scripts/oss-readiness.mjs .` passes with 0 hard-gate findings
 - [ ] `./scripts/enforce-root-structure.sh` passes with no violations
 - [ ] No unauthorized edits to charter files

@@ -90,10 +90,13 @@ cd naia-shell
 # 의존성 설치 (저장소 루트에서)
 pnpm install --frozen-lockfile
 
-# 순수 로직 단위 테스트 (Rust 빌드 불필요)
-pnpm test
-pnpm -C packages/naia-bridge test
-pnpm -C packages/shell test
+# 단독 패키지 빌드·테스트 (@nextain/naia-mcp를 @nextain/naia-bridge보다 먼저 빌드, 형제 레포 불필요)
+pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
+pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
+node --test scripts/__tests__/oss-readiness.test.mjs
+
+# 범위 지정 shell 단위 테스트 (Rust 빌드 불필요)
+pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
 
 # 클래식 셸 개발 서버 실행
 pnpm -C packages/shell run dev
@@ -101,6 +104,10 @@ pnpm -C packages/shell run dev
 # 또는 Tauri 데스크톱 앱 실행 (Rust + OS 전제 조건 필요)
 cd packages/shell && pnpm tauri:dev
 ```
+
+> 참고: 루트 `pnpm test`는 형제 `naia-agent` 체크아웃이 필요한 와이어 드리프트
+> 계약 테스트를 포함하며 `benchmark/.attest/` 라이브 증명 파일을 갱신합니다.
+> 단독 기여 시에는 위의 워크스페이스 단위 테스트 명령을 사용하세요.
 
 통합 웹 빌드(`dev:web` / `build:web`), Playwright E2E 테스트
 (`pnpm -C packages/shell test:e2e`), 전체 데스크톱 패키징 경로는
@@ -137,7 +144,7 @@ node scripts/oss-readiness.mjs .           # 하드게이트 점검 (시크릿/�
 **PR 체크리스트**
 
 - [ ] 새 기능·동작 변경 시 P01~P03을 먼저 작성했다
-- [ ] 관련 단위·통합 테스트를 추가했고 통과한다 (`pnpm test`)
+- [ ] 관련 단위·통합 테스트를 추가했고 통과한다 (`pnpm -C packages/naia-mcp test`, `pnpm -C packages/naia-bridge test`, `node --test scripts/__tests__/oss-readiness.test.mjs`, 범위 지정 `packages/shell` 테스트 등)
 - [ ] `node scripts/oss-readiness.mjs .`가 하드게이트 0건으로 통과한다
 - [ ] `./scripts/enforce-root-structure.sh` 위반이 없다
 - [ ] 헌장 문서를 무단 수정하지 않았다

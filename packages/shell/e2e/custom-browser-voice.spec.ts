@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Page, expect, test } from "@playwright/test";
 import {
@@ -15,14 +16,14 @@ if (SYSTEM_CHROME) {
 
 const REAL_ALPHA_ONNX_PATH =
 	process.env.ALPHA_ONNX_MODEL_PATH ||
-	"/data/alpha-pulip-emotion-poc-1226/smoke_receipt/alpha-emotion-v1-int8.onnx.gz";
+	join(tmpdir(), "naia-alpha-emotion-v1-int8.onnx.gz");
 const LOCAL_ORT_WASM_PATH = resolve(
 	process.cwd(),
 	"node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",
 );
 const SCREENSHOT_DIR =
 	process.env.CUSTOM_VOICE_E2E_OUT_DIR ||
-	"/data/alpha-shell-custom-browser-voice-1227-artifacts/e2e-screenshots";
+	join(tmpdir(), "naia-custom-voice-e2e-screenshots");
 
 const TAURI_MOCK = `
 (function () {

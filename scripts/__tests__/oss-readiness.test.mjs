@@ -99,6 +99,42 @@ describe("scripts/oss-readiness.mjs", () => {
         content: `export const dir = "${["/home", "alice", "work"].join("/")}";\n`,
         expectPattern: /\[unix-home\]/,
       },
+      {
+        name: "Google API key on a line mentioning public_key (no isPubkey bypass)",
+        file: "src/app.ts",
+        content: `const k = "${["AI", "zaSyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q"].join("")}"; // public_key\n`,
+        expectPattern: /\[google-api-key\]/,
+      },
+      {
+        name: "mixed-case macOS home path",
+        file: "src/app.ts",
+        content: `export const p = "${["/Users", "Luke", "work", "secret"].join("/")}";\n`,
+        expectPattern: /\[macos-home\]/,
+      },
+      {
+        name: "forward-slash Windows home path",
+        file: "src/app.ts",
+        content: `export const p = "${["C:", "Users", "Luke", "work", "secret"].join("/")}";\n`,
+        expectPattern: /\[windows-home\]/,
+      },
+      {
+        name: "truncated Cloud Run URL with ellipsis (...run.app)",
+        file: "src/app.ts",
+        content: `export const u = "${["https://naia-gateway-dev-181404717065", "run.app"].join("...")}";\n`,
+        expectPattern: /\[cloud-run-url\]/,
+      },
+      {
+        name: "internal ax portal URL",
+        file: "src/app.ts",
+        content: `export const u = "${["https://ax", "nextain", "io/d/bc3319"].join(".")}";\n`,
+        expectPattern: /\[internal-ax-portal\]/,
+      },
+      {
+        name: "Tailscale CGNAT IP in production code",
+        file: "src/app.ts",
+        content: `export const ip = "${["100", "88", "12", "34"].join(".")}";\n`,
+        expectPattern: /\[private\/cloud-ip\]/,
+      },
     ];
 
     for (const tc of leakCases) {
@@ -335,11 +371,12 @@ describe("scripts/oss-readiness.mjs", () => {
       );
     });
 
-    it("allows canonical RFC1918 CIDR documentation notations (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)", () => {
+    it("allows canonical RFC1918 and CGNAT CIDR docs and RFC 6598 example IP (100.64.0.0/10, 100.64.0.10)", () => {
       withTempGitRepo(
         {
           "src/net.ts": [
-            "// RFC1918 ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16",
+            "// RFC1918 ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10",
+            "// Example Tailscale CGNAT doc IP: 100.64.0.10",
             "export const isLan = true;",
           ].join("\n"),
         },

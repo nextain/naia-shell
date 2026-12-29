@@ -80,14 +80,26 @@ git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
 
-# Build & test naia-bridge and shell unit tests
-pnpm -C packages/naia-bridge run build
-pnpm -C packages/naia-bridge test
-pnpm -C packages/shell test
+# Build & test standalone workspace packages (build @nextain/naia-mcp before @nextain/naia-bridge)
+pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
+pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
+node --test scripts/__tests__/oss-readiness.test.mjs
+
+# Scoped shell unit tests (no Rust build or sibling repos required)
+pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
+
+# Pre-PR structure, coverage, and OSS hygiene checks
+./scripts/enforce-root-structure.sh
+node scripts/check-assembly-coverage.mjs
+node scripts/oss-readiness.mjs .
 
 # Classic desktop UI dev server
 pnpm -C packages/shell run dev
 ```
+
+> Note: Root `pnpm test` runs sibling `naia-agent` wire-drift contract suites and
+> updates live `benchmark/.attest/` attestations; use the scoped workspace test
+> commands above for standalone contributions.
 
 **Unified Web App (`dev:web` / `build:web`) & Desktop-Core (`VITE_NAIA_DESKTOP_WEB_CORE=1`)**:
 
@@ -173,7 +185,7 @@ settings, and history read and write the same folder). Try the open
 [public .naia web viewer](https://nextain.github.io/naia-video-avatar/src/main/viewer.html).
 Pairing UX details:
 [`docs/naia-shell-bridge-ux.md`](docs/naia-shell-bridge-ux.md). Building from
-source still works (`pnpm -C packages/naia-bridge run build`, then
+source still works (`pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-bridge run build`, then
 `node packages/naia-bridge/bin/naia-bridge.mjs --help`).
 
 ## Desktop Tauri build & architecture (Brain · Body · Environment)

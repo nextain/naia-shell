@@ -1912,8 +1912,8 @@
       "delivery": "pending_authenticated_browser_ut",
       "evidence": "로컬 웹 빌드. Vitest 30개 파일 507건 통과, 8건 제외. Chromium 비로그인 390·820·1366px. 기존 8개 설정과 식별값 대조, 대화창·음악·아바타 표시·말하기·설정 복귀 확인. 390·1366px 실제 .naia 영상과 배경 미리보기, 취소, 적용, 카드 앱 복귀 확인.",
       "limits": "Authentication and dev integration deferred until the weekly reset. No production, account sync, third-party music playback, physical mobile or paid model test. Existing root guard flags tmp/ and tsconfig.build.json.",
-      "reference": "https://ax.nextain.io/d/bc3319",
-      "handoff": "https://ax.nextain.io/d/677766"
+      "reference": "internal-doc-bc3319",
+      "handoff": "internal-doc-677766"
     }
   },
   "sdlc_gates": {
@@ -2123,7 +2123,7 @@
         "https://github.com/nextain/naia-shell/issues/410"
       ],
       "status": "done",
-      "summary": "2026-08-10부터 전 커밋 레드였던 필수 CI 3종 복구 + 음성 증거 게이트(M5) 원격 배선. 원인·수리: ① hook self-tests = skills-list 드리프트 — 근본은 gen-lists frontmatter 정규식(/^---\\n/)이 Windows(autocrlf) CRLF를 빗나가 플랫폼별 다른 설명을 뽑던 것 → 읽기 시 개행 정규화(fe34a91b). ② file-anchors = discord-setup.ts 미등록 → UC-DISCORD 앵커 등록(6c91b815). ③ oss-readiness = 7/21 리뷰 기록 개인경로 5건 redact(<adk-root>) + Rust 픽스처 C:/Users/tester → C:/naia-test-home(6c91b815). ④ build-installers = 워크플로 naia-agent 핀(9b5f0d72)이 pairing SoT(agent-pairing.json=3eeb11c7)에 뒤처진 드리프트 → 핀 갱신(4f34424e). ⑤ M5 = self-trust-gates에 ci-verify-voice-evidence 배선(e3648e85 Luke + 공백 수정 4f34424e). 4f34424e 런: oss-readiness/build-installers 그린, self-trust는 워크플로 변경 자가보호(charter)로 의도된 1회성 레드.",
+      "summary": "2026-08-10부터 전 커밋 레드였던 필수 CI 3종 복구 + 음성 증거 게이트(M5) 원격 배선. 원인·수리: ① hook self-tests = skills-list 드리프트 — 근본은 gen-lists frontmatter 정규식(/^---\\n/)이 Windows(autocrlf) CRLF를 빗나가 플랫폼별 다른 설명을 뽑던 것 → 읽기 시 개행 정규화(fe34a91b). ② file-anchors = discord-setup.ts 미등록 → UC-DISCORD 앵커 등록(6c91b815). ③ oss-readiness = 7/21 리뷰 기록 개인경로 5건 redact(<adk-root>) + Rust 픽스처 <windows-user-home> → C:/naia-test-home(6c91b815). ④ build-installers = 워크플로 naia-agent 핀(9b5f0d72)이 pairing SoT(agent-pairing.json=3eeb11c7)에 뒤처진 드리프트 → 핀 갱신(4f34424e). ⑤ M5 = self-trust-gates에 ci-verify-voice-evidence 배선(e3648e85 Luke + 공백 수정 4f34424e). 4f34424e 런: oss-readiness/build-installers 그린, self-trust는 워크플로 변경 자가보호(charter)로 의도된 1회성 레드.",
       "follow_up": "이중 기록 제거 — build-installers가 agent-pairing.json을 직접 읽어 핀 드리프트 재발 차단(워크플로 수정=charter, Luke 결정)",
       "charter_fix": "self-trust gates가 process-status.json 단독 변경에도 영구 레드였던 최종 원인 규명: 이 파일이 charter_files에 있었는데 CHARTER_APPROVED는 PR 라벨 전용(push 워크플로에선 불가) — Luke 승인(#424, b993d9b5)으로 charter_files에서 제외. 이 기록 커밋으로 완전 그린 검증.",
       "last_updated": "2026-08-13T10:15:00+09:00"

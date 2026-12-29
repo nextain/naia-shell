@@ -1,7 +1,7 @@
 contract_id: REQ-SHELL-01
 title: naia-shell Mobile Music Player & Web/Mobile Performance Overhaul
-source_ref: /data/alpha-scratch/shell-mobile-overhaul/SRC-SHELL-01-thread-01M90R1B.json
-origin_ref: /data/alpha-scratch/shell-mobile-overhaul/ORIGIN.md
+source_ref: .agents/requirements/sources/SRC-SHELL-01-thread-01M90R1B.json
+origin_ref: <local-origin-doc>
 baseline_commit: 5c8b792c52c76acd1f58d8b8a8f6aaac1a9a10e6
 branch: feat/mobile-music-perf
 

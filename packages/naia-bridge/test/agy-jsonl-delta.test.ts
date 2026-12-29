@@ -17,7 +17,7 @@ const REAL_AGY_NDJSON_LINES = [
 		event: "init",
 		conversation_id: "e6c4d83d-72da-4d90-a9b2-a05c223fb52d",
 		init: {
-			cwd: "/data/tmp/naia-bridge-real-e2e/sandbox-ws",
+			cwd: "/tmp/naia-bridge-test/sandbox-ws",
 			tools: ["read_file", "edit_file", "run_command"],
 			permission_mode: "always-proceed",
 		},
@@ -52,7 +52,7 @@ const REAL_AGY_NDJSON_LINES = [
 			tool_name: "read_file",
 			tool_info: {
 				name: "read_file",
-				parameters: { Path: "/data/tmp/naia-bridge-real-e2e/sandbox-ws/math.mjs" },
+				parameters: { Path: "/tmp/naia-bridge-test/sandbox-ws/math.mjs" },
 			},
 		},
 	}),
@@ -67,7 +67,7 @@ const REAL_AGY_NDJSON_LINES = [
 			duration_seconds: 0.545331204,
 			tool_info: {
 				name: "read_file",
-				parameters: { Path: "/data/tmp/naia-bridge-real-e2e/sandbox-ws/math.mjs" },
+				parameters: { Path: "/tmp/naia-bridge-test/sandbox-ws/math.mjs" },
 				output: "7 lines, 98 bytes",
 			},
 		},
@@ -221,17 +221,17 @@ describe("agy JSONL stream-json delta & status extraction", () => {
 			{
 				stage: "init",
 				summary: "세션 초기화 (agy)",
-				detail: "/data/tmp/naia-bridge-real-e2e/sandbox-ws",
+				detail: "/tmp/naia-bridge-test/sandbox-ws",
 			},
 			{
 				stage: "tool",
 				summary: "도구 실행: read_file",
-				detail: "/data/tmp/naia-bridge-real-e2e/sandbox-ws/math.mjs",
+				detail: "/tmp/naia-bridge-test/sandbox-ws/math.mjs",
 			},
 			{
 				stage: "tool_done",
 				summary: "도구 완료: read_file (0.5s)",
-				detail: "/data/tmp/naia-bridge-real-e2e/sandbox-ws/math.mjs",
+				detail: "/tmp/naia-bridge-test/sandbox-ws/math.mjs",
 			},
 			{
 				stage: "tool",

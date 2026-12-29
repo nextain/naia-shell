@@ -12,7 +12,8 @@ import {
 	loadOrCreateBridgeIdentity,
 } from "../../naia-bridge/dist/index.js";
 
-const OUT_DIR = process.env.NAIA_BRIDGE_UT_OUT_DIR || "/data/jun-bridge-auto-master-ut-1227";
+const OUT_DIR =
+	process.env.NAIA_BRIDGE_UT_OUT_DIR || path.join(os.tmpdir(), "naia-bridge-auto-master-ut");
 const DIST_WEB = path.resolve(import.meta.dirname, "../dist-web");
 const TOKEN_A = "naia-ut-token-alice-1227";
 const MODEL_ID = "alpha-glimmer-v5";

@@ -7,7 +7,7 @@ required) and also available as a standalone CLI package. Note that the **Mac
 App Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched
-`naia-bridge` on `127.0.0.1` (or over WSS relay). Relays subscription CLI agents (`claude`, `codex`, `agy`, `grok`,
+`naia-bridge` over local-only loopback (or an encrypted outbound relay). Relays subscription CLI agents (`claude`, `codex`, `agy`, `grok`,
 `muse`, `gemini`), proxies local LLM runtimes (Ollama, vLLM, llama.cpp,
 LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
 + explicit Master promotion with `masterEpoch` fencing and outbound encrypted
@@ -52,14 +52,15 @@ Useful flags:
 - `--allow-exec`: opt in to `POST /v1/exec` (local terminal, off by default).
 - `--allow-browser`: opt in to `/v1/browser/*` (local CDP control, off by default).
 - `--state-dir <dir>`: daemon state (default: platform app-data dir).
-- `--relay`: connect through the WSS relay instead of loopback HTTP.
+- `--relay-url <url>`: custom outbound encrypted `wss://` relay endpoint (outbound encrypted relay is enabled by default).
+- `--no-relay`: disable the outbound encrypted relay and serve over local-only loopback HTTP.
 
 See `naia-bridge --help` for the full flag list.
 
 ## API
 
-- `GET /health` — `{ ok: true, version }`.
-- `GET /v1/capabilities` — adapter, LLM, exec, and browser capability snapshot.
+- `GET /health` — health, version, and capability snapshot (adapters, LLM, exec, browser).
+- `GET /v1/adapters` — detected CLI and local LLM adapters.
 - `POST /v1/chat/completions` — OpenAI-compatible chat relay.
 - `GET /v1/llm/providers`, `POST /v1/llm/chat/completions` — local LLM discovery and proxy.
 - `GET /v1/fs/read`, `POST /v1/fs/write` — workspace files (JSON or raw octet-stream).

@@ -25,8 +25,13 @@ const NUL = String.fromCharCode(0);
 const TEST_SYNTHETIC_USERS = new Set([
   "alice", "bob", "charlie", "test", "secret", "demo", "example", "dev", "user", "ubuntu", "runner",
 ]);
-const RFC1918_CIDR_DOC = /^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16)(?!\d)/;
+const ALLOWED_GENERIC_HOME_USERS = new Set(["runner", "user", "node", "ubuntu"]);
+const ALLOWED_MACOS_HOME_USERS = new Set(["runner", "shared"]);
+const PUBKEY_SKIPPABLE_RULES = new Set(["high-entropy-token(40+)", "quoted-long-hex(token)"]);
+const RFC1918_CIDR_DOC = /^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16|100\.64\.0\.0\/10)(?!\d)/;
 const RFC1918_PRIVATE_IP = /^(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$/;
+const CGNAT_PRIVATE_IP = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/;
+const CGNAT_DOC_EXAMPLES = new Set(["100.64.0.0", "100.64.0.10", "100.127.255.255"]);
 const TEST_PLACEHOLDER_TAILSCALE = /^[a-z0-9-]+\.(?:tailnet[a-z0-9]*|tail1234)\.ts\.net$/i;
 const CANONICAL_TEST_VECTORS = new Set([
   // RFC 7636 Appendix B PKCE test vectors
@@ -54,15 +59,16 @@ const SECRET_RULES = [
   ["high-entropy-token(40+)", /\b[A-Za-z0-9_-]{40,}\b/g, "entropy"],
 ];
 const PATH_RULES = [
-  ["unix-home", /\/(?:var\/)?home\/(?!runner\b|user\b|node\b|ubuntu\b)([a-z][a-z0-9_-]{1,})\//g],
-  ["macos-home", /\/Users\/(?!runner\b|shared\b)([a-z][a-z0-9_-]{1,})\//g],
-  ["windows-home", /[A-Z]:\\\\?Users\\\\?(?!Public\b|Default\b)([A-Za-z][A-Za-z0-9_ -]{1,})/g],
+  ["unix-home", /\/(?:var\/)?home\/([A-Za-z][A-Za-z0-9_-]{1,})\//g],
+  ["macos-home", /\/Users\/([A-Za-z][A-Za-z0-9_-]{1,})\//g],
+  ["windows-home", /[A-Z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)(?!Public\b|Default\b)([A-Za-z][A-Za-z0-9_ -]{1,})/g],
 ];
 const LEAK_RULES = [
-  ["cloud-run-url", /\bhttps?:\/\/[a-z0-9][a-z0-9-]*\.[a-z0-9-]+\.run\.app\b/g],
+  ["cloud-run-url", /\bhttps?:\/\/[^\s"'`<>]*\.run\.app\b/gi],
+  ["internal-ax-portal", /\bax\.nextain\.io\b/gi],
   ["gcp-project-num", /\bprojects\/\d{9,}\b/g],
   ["biz-reg-no(KR)", /\b\d{3}-\d{2}-\d{5}\b/g],
-  ["private/cloud-ip", /(?<![.\d])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|34\.\d{1,3}|35\.\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.\d)\b/g],
+  ["private/cloud-ip", /(?<![.\d])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|34\.\d{1,3}|35\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?!\.\d)\b/g],
   ["tailscale-host", /\b[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net\b/g],
   ["internal-project-slug", /\bcafelua(?:-prod|-dev|-db)?\b(?!-tarot\b)/g], // 메인테이너 내부 GCP 프로젝트 슬러그(bare — 크로스리뷰 발견; 공개 스토어 제품 슬러그 cafelua-tarot 제외)
 ];
@@ -256,8 +262,9 @@ for (const f of tracked) {
       const start = currentLineOffset + matchIndex;
       return isOffsetInSpans(rustTestSpans, start, start + matchLength);
     };
-    const isPubkey = /pub(lic)?[_-]?key/i.test(line); // 공개키 라인 = 시크릿 아님
-    if (!isPubkey) for (const [name, re, mode] of SECRET_RULES) {
+    const isPubkey = /pub(lic)?[_-]?key/i.test(line); // 공개키 라인: 엔트로피/순수hex 규칙만 면제 (결정론적 시크릿 규칙은 우회 금지)
+    for (const [name, re, mode] of SECRET_RULES) {
+      if (isPubkey && PUBKEY_SKIPPABLE_RULES.has(name)) continue;
       re.lastIndex = 0; let m;
       while ((m = re.exec(line))) {
         const val = m[1] ?? m[0];
@@ -274,6 +281,8 @@ for (const f of tracked) {
       re.lastIndex = 0; let m;
       while ((m = re.exec(line))) {
         const user = (m[1] ?? "").trim().toLowerCase();
+        if (name === "unix-home" && ALLOWED_GENERIC_HOME_USERS.has(user)) continue;
+        if (name === "macos-home" && ALLOWED_MACOS_HOME_USERS.has(user)) continue;
         if (isMatchInTest(m.index, m[0].length) && TEST_SYNTHETIC_USERS.has(user)) continue;
         findings.paths.push({ file: f, line: i + 1, rule: name, val: line.trim().slice(0, 60) });
         break;
@@ -287,7 +296,8 @@ for (const f of tracked) {
         const inTest = isMatchInTest(m.index, val.length);
         if (name === "private/cloud-ip") {
           if (RFC1918_CIDR_DOC.test(line.slice(m.index))) continue;
-          if (inTest && RFC1918_PRIVATE_IP.test(val)) continue;
+          if (CGNAT_DOC_EXAMPLES.has(val)) continue;
+          if (inTest && (RFC1918_PRIVATE_IP.test(val) || CGNAT_PRIVATE_IP.test(val))) continue;
         }
         if (name === "tailscale-host") {
           if (val.toLowerCase() === "my-pc.tailnet.ts.net") continue;

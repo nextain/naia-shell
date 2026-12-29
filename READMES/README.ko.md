@@ -80,14 +80,26 @@ git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
 
-# naia-bridge 빌드·테스트 및 shell 단위 테스트
-pnpm -C packages/naia-bridge run build
-pnpm -C packages/naia-bridge test
-pnpm -C packages/shell test
+# 단독 워크스페이스 패키지 빌드·테스트 (@nextain/naia-mcp를 @nextain/naia-bridge보다 먼저 빌드)
+pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
+pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
+node --test scripts/__tests__/oss-readiness.test.mjs
+
+# 범위 지정 shell 단위 테스트 (Rust 빌드 및 형제 레포 불필요)
+pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
+
+# PR 전 구조·커버리지·OSS 공개 준비 점검
+./scripts/enforce-root-structure.sh
+node scripts/check-assembly-coverage.mjs
+node scripts/oss-readiness.mjs .
 
 # 클래식 데스크톱 UI 개발 서버
 pnpm -C packages/shell run dev
 ```
+
+> 참고: 루트 `pnpm test`는 형제 `naia-agent` 와이어 드리프트 계약 테스트를
+> 포함하며 `benchmark/.attest/` 라이브 증명 파일을 갱신합니다. 단독 기여 시에는
+> 위의 범위 지정 워크스페이스 테스트 명령을 사용하세요.
 
 **통합 웹 앱(`dev:web` / `build:web`) 및 데스크톱 코어(`VITE_NAIA_DESKTOP_WEB_CORE=1`)**:
 
@@ -170,7 +182,7 @@ BGM, 설정, 기록이 같은 폴더를 읽고 쓴다). 공개 `.naia` / `.nva` 
 바로 열어볼 수 있다:
 [공개 .naia 웹뷰어](https://nextain.github.io/naia-video-avatar/src/main/viewer.html).
 연결 UX 자세히: [`docs/naia-shell-bridge-ux.md`](../docs/naia-shell-bridge-ux.md).
-소스 빌드도 계속 된다 (`pnpm -C packages/naia-bridge run build` 뒤
+소스 빌드도 계속 된다 (`pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-bridge run build` 뒤
 `node packages/naia-bridge/bin/naia-bridge.mjs --help`).
 
 ## 데스크톱 Tauri 빌드와 아키텍처 (뇌 · 몸 · 환경)
