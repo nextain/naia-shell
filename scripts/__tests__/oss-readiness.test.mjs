@@ -135,6 +135,18 @@ describe("scripts/oss-readiness.mjs", () => {
         content: `export const ip = "${["100", "88", "12", "34"].join(".")}";\n`,
         expectPattern: /\[private\/cloud-ip\]/,
       },
+      {
+        name: "standalone CGNAT upper bound (100.127.255.255) without CIDR range in production code",
+        file: "src/app.ts",
+        content: `export const ip = "${["100", "127", "255", "255"].join(".")}";\n`,
+        expectPattern: /\[private\/cloud-ip\]/,
+      },
+      {
+        name: "standalone CGNAT lower bound (100.64.0.0) without CIDR range in production code",
+        file: "src/app.ts",
+        content: `export const ip = "${["100", "64", "0", "0"].join(".")}";\n`,
+        expectPattern: /\[private\/cloud-ip\]/,
+      },
     ];
 
     for (const tc of leakCases) {
@@ -376,6 +388,7 @@ describe("scripts/oss-readiness.mjs", () => {
         {
           "src/net.ts": [
             "// RFC1918 ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10",
+            "// CGNAT 100.64.0.0/10 (100.64.0.0 – 100.127.255.255)",
             "// Example Tailscale CGNAT doc IP: 100.64.0.10",
             "export const isLan = true;",
           ].join("\n"),

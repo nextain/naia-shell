@@ -31,7 +31,9 @@ const PUBKEY_SKIPPABLE_RULES = new Set(["high-entropy-token(40+)", "quoted-long-
 const RFC1918_CIDR_DOC = /^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16|100\.64\.0\.0\/10)(?!\d)/;
 const RFC1918_PRIVATE_IP = /^(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$/;
 const CGNAT_PRIVATE_IP = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/;
-const CGNAT_DOC_EXAMPLES = new Set(["100.64.0.0", "100.64.0.10", "100.127.255.255"]);
+const CGNAT_DOC_EXAMPLES = new Set(["100.64.0.10"]);
+const CGNAT_RANGE_BOUNDS = new Set(["100.64.0.0", "100.127.255.255"]);
+const CGNAT_CIDR_DOC = /(?<![.\d])100\.64\.0\.0\/10(?!\d)/;
 const TEST_PLACEHOLDER_TAILSCALE = /^[a-z0-9-]+\.(?:tailnet[a-z0-9]*|tail1234)\.ts\.net$/i;
 const CANONICAL_TEST_VECTORS = new Set([
   // RFC 7636 Appendix B PKCE test vectors
@@ -297,6 +299,7 @@ for (const f of tracked) {
         if (name === "private/cloud-ip") {
           if (RFC1918_CIDR_DOC.test(line.slice(m.index))) continue;
           if (CGNAT_DOC_EXAMPLES.has(val)) continue;
+          if (CGNAT_RANGE_BOUNDS.has(val) && CGNAT_CIDR_DOC.test(line)) continue;
           if (inTest && (RFC1918_PRIVATE_IP.test(val) || CGNAT_PRIVATE_IP.test(val))) continue;
         }
         if (name === "tailscale-host") {

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,22 @@ describe("dev-setup ownership and build boundaries", () => {
 		expect(calls).toEqual([
 			{
 				command: "npx --no-install tsc -p tsconfig.build.json",
+				options: { cwd: root, stdio: "inherit" },
+			},
+		]);
+	});
+
+	it("prefers src/tsconfig.build.json when present", () => {
+		const root = fixtureProject();
+		mkdirSync(join(root, "src"), { recursive: true });
+		writeFileSync(join(root, "src", "tsconfig.build.json"), "{}\n");
+		writeFileSync(join(root, "tsconfig.build.json"), "{}\n");
+		const calls = [];
+
+		expect(tscBuild(root, "fixture", (command, options) => calls.push({ command, options }))).toBe(true);
+		expect(calls).toEqual([
+			{
+				command: "npx --no-install tsc -p src/tsconfig.build.json",
 				options: { cwd: root, stdio: "inherit" },
 			},
 		]);
