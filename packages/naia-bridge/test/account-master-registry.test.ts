@@ -398,6 +398,30 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(apostropheJsonPathToken).not.toContain("Smith");
 		expect(apostropheJsonPathToken).not.toContain("demo-value");
 		expect(
+			sanitizeDeviceName('Office cookie: sid="abc"; theme=dark', "br_fallback"),
+		).toBe("Office cookie: [REDACTED]");
+		expect(
+			sanitizeDeviceName('Office cookie: sid="abc, def"; theme=dark', "br_fallback"),
+		).toBe("Office cookie: [REDACTED]");
+		expect(
+			sanitizeDeviceName('Office cookie: sid="unclosed secret', "br_fallback"),
+		).toBe("Office cookie: [REDACTED]");
+		expect(
+			sanitizeDeviceName(
+				'Office authorization: Digest username="alice", response="supersecret"',
+				"br_fallback",
+			),
+		).toBe("Office authorization: [REDACTED]");
+		expect(
+			sanitizeDeviceName(
+				'Office authorization: Digest username="alice", accountToken="demo-value"',
+				"br_fallback",
+			),
+		).toBe("Office authorization: [REDACTED], accountToken=[REDACTED]");
+		expect(
+			sanitizeDeviceName('Office {"cookie":"sid=1","password":"my secret"}', "br_fallback"),
+		).toBe('Office {"cookie":[REDACTED],"password":[REDACTED]}');
+		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",
 				"http://user:pass@192.168.1.10:31337",

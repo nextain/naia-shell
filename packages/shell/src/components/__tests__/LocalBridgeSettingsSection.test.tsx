@@ -2774,6 +2774,48 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(apostropheJsonPathToken).not.toContain("O'Connor");
 			expect(apostropheJsonPathToken).not.toContain("Smith");
 			expect(apostropheJsonPathToken).not.toContain("demo-value");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office cookie: sid="abc"; theme=dark',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office cookie: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office cookie: sid="abc, def"; theme=dark',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office cookie: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office cookie: sid="unclosed secret',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office cookie: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office authorization: Digest username="alice", response="supersecret"',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office authorization: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office authorization: Digest username="alice", accountToken="demo-value"',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office authorization: [REDACTED], accountToken=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"cookie":"sid=1","password":"my secret"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"cookie":[REDACTED],"password":[REDACTED]}');
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -3195,6 +3237,48 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r5f2_cookie_quoted_attr",
+								deviceName: 'Office cookie: sid="abc"; theme=dark',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f2_cookie_quoted_unclosed",
+								deviceName: 'Office cookie: sid="unclosed secret',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f2_auth_digest",
+								deviceName:
+									'Office authorization: Digest username="alice", response="supersecret"',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f2_auth_digest_tok",
+								deviceName:
+									'Office authorization: Digest username="alice", accountToken="demo-value"',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f2_json_cookie_pwd",
+								deviceName: 'Office {"cookie":"sid=1","password":"my secret"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -3343,6 +3427,35 @@ describe("LocalBridgeSettingsSection", () => {
 				["br_r5f1_unix_apostrophe_uq", "Office", "Smith"],
 				["br_r5f1_win_sq_dq", "Office", "Connor"],
 				["br_r5f1_win_sq_dq", "Office", "Users"],
+				["br_r5f2_cookie_quoted_attr", "Office cookie: [REDACTED]", "theme=dark"],
+				["br_r5f2_cookie_quoted_attr", "Office cookie: [REDACTED]", "abc"],
+				[
+					"br_r5f2_cookie_quoted_unclosed",
+					"Office cookie: [REDACTED]",
+					"unclosed secret",
+				],
+				["br_r5f2_auth_digest", "Office authorization: [REDACTED]", "supersecret"],
+				["br_r5f2_auth_digest", "Office authorization: [REDACTED]", "alice"],
+				[
+					"br_r5f2_auth_digest_tok",
+					"Office authorization: [REDACTED], accountToken=[REDACTED]",
+					"alice",
+				],
+				[
+					"br_r5f2_auth_digest_tok",
+					"Office authorization: [REDACTED], accountToken=[REDACTED]",
+					"demo-value",
+				],
+				[
+					"br_r5f2_json_cookie_pwd",
+					'Office {"cookie":[REDACTED],"password":[REDACTED]}',
+					"sid=1",
+				],
+				[
+					"br_r5f2_json_cookie_pwd",
+					'Office {"cookie":[REDACTED],"password":[REDACTED]}',
+					"my secret",
+				],
 			] as const) {
 				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
 				expect(acctItem.textContent, `acct:${id}`).toContain(expected);
@@ -3734,6 +3847,43 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r5f2_cookie_quoted_attr",
+										deviceName: 'Office cookie: sid="abc"; theme=dark',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f2_cookie_quoted_unclosed",
+										deviceName: 'Office cookie: sid="unclosed secret',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f2_auth_digest",
+										deviceName:
+											'Office authorization: Digest username="alice", response="supersecret"',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f2_auth_digest_tok",
+										deviceName:
+											'Office authorization: Digest username="alice", accountToken="demo-value"',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f2_json_cookie_pwd",
+										deviceName: 'Office {"cookie":"sid=1","password":"my secret"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -3890,6 +4040,35 @@ describe("LocalBridgeSettingsSection", () => {
 				["tok_r5f1_unix_apostrophe_uq", "Office", "Smith"],
 				["tok_r5f1_win_sq_dq", "Office", "Connor"],
 				["tok_r5f1_win_sq_dq", "Office", "Users"],
+				["tok_r5f2_cookie_quoted_attr", "Office cookie: [REDACTED]", "theme=dark"],
+				["tok_r5f2_cookie_quoted_attr", "Office cookie: [REDACTED]", "abc"],
+				[
+					"tok_r5f2_cookie_quoted_unclosed",
+					"Office cookie: [REDACTED]",
+					"unclosed secret",
+				],
+				["tok_r5f2_auth_digest", "Office authorization: [REDACTED]", "supersecret"],
+				["tok_r5f2_auth_digest", "Office authorization: [REDACTED]", "alice"],
+				[
+					"tok_r5f2_auth_digest_tok",
+					"Office authorization: [REDACTED], accountToken=[REDACTED]",
+					"alice",
+				],
+				[
+					"tok_r5f2_auth_digest_tok",
+					"Office authorization: [REDACTED], accountToken=[REDACTED]",
+					"demo-value",
+				],
+				[
+					"tok_r5f2_json_cookie_pwd",
+					'Office {"cookie":[REDACTED],"password":[REDACTED]}',
+					"sid=1",
+				],
+				[
+					"tok_r5f2_json_cookie_pwd",
+					'Office {"cookie":[REDACTED],"password":[REDACTED]}',
+					"my secret",
+				],
 			] as const) {
 				const pairedRow = await screen.findByTestId(
 					`master-sync-device-${tokId}`,

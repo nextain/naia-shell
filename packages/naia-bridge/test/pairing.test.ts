@@ -394,6 +394,21 @@ describe("PairingStore [H3]", () => {
 				`Office {"path":"/home/O'Connor Smith/work","accountToken":"demo-value"}`,
 				'Office {"path": ,"accountToken":[REDACTED]}',
 			],
+			['Office cookie: sid="abc"; theme=dark', "Office cookie: [REDACTED]"],
+			['Office cookie: sid="abc, def"; theme=dark', "Office cookie: [REDACTED]"],
+			['Office cookie: sid="unclosed secret', "Office cookie: [REDACTED]"],
+			[
+				'Office authorization: Digest username="alice", response="supersecret"',
+				"Office authorization: [REDACTED]",
+			],
+			[
+				'Office authorization: Digest username="alice", accountToken="demo-value"',
+				"Office authorization: [REDACTED], accountToken=[REDACTED]",
+			],
+			[
+				'Office {"cookie":"sid=1","password":"my secret"}',
+				'Office {"cookie":[REDACTED],"password":[REDACTED]}',
+			],
 		];
 
 		for (let i = 0; i < vectors.length; i++) {
@@ -420,6 +435,10 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("Smith");
 		expect(rawPersistedJson).not.toContain("O'Connor");
 		expect(rawPersistedJson).not.toContain("Connor");
+		expect(rawPersistedJson).not.toContain("supersecret");
+		expect(rawPersistedJson).not.toContain("unclosed secret");
+		expect(rawPersistedJson).not.toContain("theme=dark");
+		expect(rawPersistedJson).not.toContain('username="alice"');
 		const reloadedClean = await PairingStore.create({ stateDir, now: () => now });
 		const reloadedDevices = reloadedClean.listDevices();
 		expect(reloadedDevices.length).toBe(vectors.length);
@@ -431,6 +450,10 @@ describe("PairingStore [H3]", () => {
 			expect(dev.deviceName).not.toContain("Smith");
 			expect(dev.deviceName).not.toContain("O'Connor");
 			expect(dev.deviceName).not.toContain("Connor");
+			expect(dev.deviceName).not.toContain("supersecret");
+			expect(dev.deviceName).not.toContain("unclosed secret");
+			expect(dev.deviceName).not.toContain("theme=dark");
+			expect(dev.deviceName).not.toContain('username="alice"');
 		}
 
 		// Also verify persisted dirty names in pairings.json are sanitized on reload + listDevices()
@@ -523,6 +546,38 @@ describe("PairingStore [H3]", () => {
 						deviceName: `Office '${["C:", "Users", 'O"Connor', "work"].join("\\")}'`,
 						platform: "pc",
 					},
+					{
+						tokenId: "tok_dirty_9",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: 'Office cookie: sid="abc"; theme=dark',
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_10",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName:
+							'Office authorization: Digest username="alice", response="supersecret"',
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_11",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName:
+							'Office authorization: Digest username="alice", accountToken="demo-value"',
+						platform: "pc",
+					},
 				],
 			}),
 			{ encoding: "utf8", mode: 0o600 },
@@ -537,6 +592,9 @@ describe("PairingStore [H3]", () => {
 			["tok_dirty_6", "Office"],
 			["tok_dirty_7", "Office"],
 			["tok_dirty_8", "Office"],
+			["tok_dirty_9", "Office cookie: [REDACTED]"],
+			["tok_dirty_10", "Office authorization: [REDACTED]"],
+			["tok_dirty_11", "Office authorization: [REDACTED], accountToken=[REDACTED]"],
 		]);
 	});
 });
