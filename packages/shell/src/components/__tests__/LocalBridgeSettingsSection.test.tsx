@@ -6205,5 +6205,265 @@ describe("LocalBridgeSettingsSection", () => {
 				"web.master-bridge-sync.revoke-device",
 			);
 		});
+
+		it("rejects stale embedded Master promotion after a newer 404 refresh clears both lists (r1 Fix1 #2)", async () => {
+			await setLocale("en");
+			let fetchCount = 0;
+			let resolvePromote: ((snap: AccountMasterSnapshot) => void) | null = null;
+
+			const makeSnapshot = (
+				masterBridgeId: "br_pc_1" | "br_pc_2",
+				masterEpoch: number,
+			): AccountMasterSnapshot => ({
+				accountId: "acct_r1_fix1_2",
+				masterBridgeId,
+				masterEpoch,
+				leaseUntil: Date.now() + 60_000,
+				relayUrl: "wss://api.naia.land/relay",
+				bridges: [
+					{
+						bridgeId: "br_pc_1",
+						deviceName: "PC One",
+						platform: "linux",
+						role: masterBridgeId === "br_pc_1" ? "master" : "standby",
+						online: true,
+					},
+					{
+						bridgeId: "br_pc_2",
+						deviceName: "PC Two",
+						platform: "win32",
+						role: masterBridgeId === "br_pc_2" ? "master" : "standby",
+						online: true,
+					},
+				],
+			});
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					fetchCount += 1;
+					if (fetchCount === 1) {
+						return makeSnapshot("br_pc_1", 2);
+					}
+					throw new AccountMasterDiscoveryError("not_found", "No bridges", { status: 404 });
+				}),
+				promotePcAsMaster: vi.fn(async () => {
+					return await new Promise<AccountMasterSnapshot>((resolve) => {
+						resolvePromote = resolve;
+					});
+				}),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			render(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_r1_fix1_2_token"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			// Initial discovery resolves at epoch 2 (br_pc_1, br_pc_2)
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("account-bridge-item-br_pc_1"),
+				).toBeDefined();
+				expect(
+					screen.getByTestId("master-account-bridge-br_pc_2"),
+				).toBeDefined();
+			});
+
+			// Click embedded Master promotion for br_pc_2 (held pending)
+			fireEvent.click(
+				await screen.findByTestId("master-promote-bridge-br_pc_2"),
+			);
+			await waitFor(() => {
+				expect(resolvePromote).not.toBeNull();
+			});
+
+			// Newer refresh runs and returns 404 not_found, clearing both lists
+			fireEvent.click(screen.getByTestId("account-bridge-refresh-btn"));
+			await waitFor(() => {
+				expect(fetchCount).toBe(2);
+				expect(screen.queryByTestId("account-bridge-item-br_pc_1")).toBeNull();
+				expect(screen.queryByTestId("account-bridge-item-br_pc_2")).toBeNull();
+				expect(
+					screen.queryByTestId("master-account-bridge-br_pc_1"),
+				).toBeNull();
+				expect(
+					screen.queryByTestId("master-account-bridge-br_pc_2"),
+				).toBeNull();
+			});
+
+			// Clear persisted config so we can strictly assert the stale promotion persists nothing
+			localStorage.removeItem("naia-local-bridge-config");
+
+			// Older promotion resolves with epoch 3 (br_pc_2)
+			resolvePromote!(makeSnapshot("br_pc_2", 3));
+			await new Promise((resolve) => setTimeout(resolve, 40));
+
+			// Assert BOTH lists remain empty and NO master route/bridgeId is persisted
+			expect(screen.queryByTestId("account-bridge-item-br_pc_1")).toBeNull();
+			expect(screen.queryByTestId("account-bridge-item-br_pc_2")).toBeNull();
+			expect(screen.queryByTestId("master-account-bridge-br_pc_1")).toBeNull();
+			expect(screen.queryByTestId("master-account-bridge-br_pc_2")).toBeNull();
+			expect(loadLocalBridgeConfig().bridgeId).toBeUndefined();
+		});
+
+		it("aborts in-flight fire-and-forget bindLocalBridgeAccount on logout/account switch and suppresses refresh (r1 Fix1 #3)", async () => {
+			await setLocale("en");
+			let bindSignal: AbortSignal | undefined;
+			let resolveBind: ((res: Response) => void) | null = null;
+			let fetchAccountCalls = 0;
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					fetchAccountCalls += 1;
+					throw new AccountMasterDiscoveryError("not_found", "No bridges", { status: 404 });
+				}),
+				promotePcAsMaster: vi.fn(),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const fetchImpl = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					if (url.endsWith("/v1/pair/exchange")) {
+						return new Response(
+							JSON.stringify({ token: "tok_pair_ok", tokenId: "tid_1" }),
+							{ status: 200, headers: { "Content-Type": "application/json" } },
+						);
+					}
+					if (url.endsWith("/v1/account/bind")) {
+						bindSignal = init?.signal ?? undefined;
+						return await new Promise<Response>((resolve) => {
+							resolveBind = resolve;
+						});
+					}
+					return new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				},
+			) as unknown as typeof fetch;
+
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchImpl}
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_bind_a"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(fetchAccountCalls).toBe(1);
+			});
+
+			// Open manual pairing section and complete pairing to trigger bindLocalBridgeAccount
+			const manualToggle = screen.queryByTestId("local-bridge-manual-toggle");
+			if (manualToggle) {
+				fireEvent.click(manualToggle);
+			}
+			const codeInput = await screen.findByTestId("local-bridge-pair-code");
+			fireEvent.change(codeInput, { target: { value: "654321" } });
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				expect(resolveBind).not.toBeNull();
+			});
+			expect(bindSignal).toBeDefined();
+			expect(bindSignal?.aborted).toBe(false);
+
+			// User logs out while /v1/account/bind is still in flight
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchImpl}
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride={null}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			expect(bindSignal?.aborted).toBe(true);
+			const callsAfterLogout = fetchAccountCalls;
+
+			// Resolving the aborted bind response later must NOT trigger refreshAccountBridges()
+			resolveBind!(
+				new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			expect(fetchAccountCalls).toBe(callsAfterLogout);
+		});
+
+		it("aborts in-flight fire-and-forget bindLocalBridgeAccount on unmount (r1 Fix1 #3)", async () => {
+			await setLocale("en");
+			let bindSignal: AbortSignal | undefined;
+			let resolveBind: ((res: Response) => void) | null = null;
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					throw new AccountMasterDiscoveryError("not_found", "No bridges", { status: 404 });
+				}),
+				promotePcAsMaster: vi.fn(),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const fetchImpl = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					if (url.endsWith("/v1/pair/exchange")) {
+						return new Response(
+							JSON.stringify({ token: "tok_pair_unmount", tokenId: "tid_2" }),
+							{ status: 200, headers: { "Content-Type": "application/json" } },
+						);
+					}
+					if (url.endsWith("/v1/account/bind")) {
+						bindSignal = init?.signal ?? undefined;
+						return await new Promise<Response>((resolve) => {
+							resolveBind = resolve;
+						});
+					}
+					return new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				},
+			) as unknown as typeof fetch;
+
+			const { unmount } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchImpl}
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_bind_unmount"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			const manualToggle = screen.queryByTestId("local-bridge-manual-toggle");
+			if (manualToggle) {
+				fireEvent.click(manualToggle);
+			}
+			const codeInput = await screen.findByTestId("local-bridge-pair-code");
+			fireEvent.change(codeInput, { target: { value: "987654" } });
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				expect(resolveBind).not.toBeNull();
+			});
+			expect(bindSignal).toBeDefined();
+			expect(bindSignal?.aborted).toBe(false);
+
+			// Unmount while /v1/account/bind is still in flight
+			unmount();
+			expect(bindSignal?.aborted).toBe(true);
+
+			resolveBind!(
+				new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
 	});
 });

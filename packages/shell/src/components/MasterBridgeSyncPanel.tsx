@@ -81,10 +81,18 @@ export interface MasterBridgeSyncPanelProps {
 		deviceName?: string;
 	}) => void;
 	/**
+	 * Optional getter returning the parent discovery owner's current generation counter
+	 * so embedded promotions/discoveries can be fenced against newer parent refreshes (e.g. 404).
+	 */
+	getDiscoveryGeneration?: () => number;
+	/**
 	 * Called whenever a fresh `AccountMasterSnapshot` is fetched (discovery or promotion refresh).
 	 * Returning `false` rejects stale snapshots before local state or master routing is updated.
 	 */
-	onDiscoverySuccess?: (snapshot: AccountMasterSnapshot) => boolean | void;
+	onDiscoverySuccess?: (
+		snapshot: AccountMasterSnapshot,
+		requestSeq?: number,
+	) => boolean | void;
 	/**
 	 * Optional controlled discovery refresh handler. When supplied, clicking the panel's
 	 * Refresh/Retry button delegates to the parent owner instead of issuing a second request.
@@ -312,6 +320,7 @@ export function MasterBridgeSyncPanel({
 	accountApiBaseUrl,
 	autoDiscoverMaster,
 	onMasterResolved,
+	getDiscoveryGeneration,
 	onDiscoverySuccess,
 	onRequestRefresh,
 	discoveryBusy: discoveryBusyProp,
@@ -452,6 +461,8 @@ export function MasterBridgeSyncPanel({
 	const lastResetEpochRef = useRef(accountEpochRef.current);
 	const onMasterResolvedRef = useRef(onMasterResolved);
 	onMasterResolvedRef.current = onMasterResolved;
+	const getDiscoveryGenerationRef = useRef(getDiscoveryGeneration);
+	getDiscoveryGenerationRef.current = getDiscoveryGeneration;
 	const onDiscoverySuccessRef = useRef(onDiscoverySuccess);
 	onDiscoverySuccessRef.current = onDiscoverySuccess;
 	const onDiscoveryClearedRef = useRef(onDiscoveryCleared);
@@ -553,6 +564,7 @@ export function MasterBridgeSyncPanel({
 		async (externalSignal?: AbortSignal) => {
 			if (!discoveryClient || !accountToken || !accountApiBaseUrl) return;
 			const startEpoch = accountEpochRef.current;
+			const parentStartGen = getDiscoveryGenerationRef.current?.();
 			activeDiscoveryAbortRef.current?.abort();
 			const controller = new AbortController();
 			activeDiscoveryAbortRef.current = controller;
@@ -587,7 +599,10 @@ export function MasterBridgeSyncPanel({
 					return;
 				}
 				if (onDiscoverySuccessRef.current) {
-					const accepted = onDiscoverySuccessRef.current(snapshot);
+					const accepted = onDiscoverySuccessRef.current(
+						snapshot,
+						parentStartGen,
+					);
 					if (accepted === false) {
 						return;
 					}
@@ -766,6 +781,7 @@ export function MasterBridgeSyncPanel({
 			if (!trimmedId) return;
 			const startEpoch = accountEpochRef.current;
 			const promoteStartSeq = discoverySeqRef.current;
+			const parentStartGen = getDiscoveryGenerationRef.current?.();
 			promoteAbortRef.current?.abort();
 			const controller = new AbortController();
 			promoteAbortRef.current = controller;
@@ -795,17 +811,21 @@ export function MasterBridgeSyncPanel({
 				}
 				if (updated && typeof updated === "object") {
 					if (onDiscoverySuccessRef.current) {
-						const accepted = onDiscoverySuccessRef.current(updated);
+						const accepted = onDiscoverySuccessRef.current(
+							updated,
+							parentStartGen,
+						);
 						if (accepted === false) {
 							return;
 						}
 					} else {
 						const currentSnap = activeSnapshotRef.current;
 						if (
-							currentSnap &&
-							(updated.masterEpoch < currentSnap.masterEpoch ||
-								(discoverySeqRef.current > promoteStartSeq &&
-									updated.masterEpoch <= currentSnap.masterEpoch))
+							(discoverySeqRef.current > promoteStartSeq &&
+								(currentSnap === null ||
+									updated.masterEpoch <= currentSnap.masterEpoch)) ||
+							(currentSnap !== null &&
+								updated.masterEpoch < currentSnap.masterEpoch)
 						) {
 							return;
 						}

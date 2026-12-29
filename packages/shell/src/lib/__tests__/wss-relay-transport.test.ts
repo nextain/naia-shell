@@ -529,7 +529,7 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 		expect(received.length).toBe(countAfterUnsub);
 	});
 
-	it("tombstones aborted pairing waiters in FIFO order so delayed failure/token frames never steal retry slots (Astra B4)", async () => {
+	it("retires WebSocket on pairing abort/timeout with socket-identity guards against out-of-order, delayed-first, and late frames (Astra B4 / r1 Fix1 #1)", async () => {
 		class FakeRelaySocket extends EventTarget {
 			static readonly CONNECTING = 0;
 			static readonly OPEN = 1;
@@ -539,6 +539,7 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 			readonly url: string;
 			readyState = FakeRelaySocket.CONNECTING;
 			sentFrames: Array<Record<string, unknown>> = [];
+			closeCalls: Array<{ code?: number; reason?: string }> = [];
 
 			constructor(url: string) {
 				super();
@@ -560,9 +561,22 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 				);
 			}
 
-			close(): void {
+			emitClose(code = 1000, reason = ""): void {
 				this.readyState = FakeRelaySocket.CLOSED;
-				this.dispatchEvent(new CloseEvent("close"));
+				this.dispatchEvent(
+					Object.assign(new Event("close"), { code, reason }),
+				);
+			}
+
+			close(code?: number, reason?: string): void {
+				this.closeCalls.push({ code, reason });
+				this.readyState = FakeRelaySocket.CLOSED;
+				this.dispatchEvent(
+					Object.assign(new Event("close"), {
+						code: code ?? 1000,
+						reason: reason ?? "",
+					}),
+				);
 			}
 		}
 
@@ -570,22 +584,27 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 		(globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeRelaySocket;
 
 		try {
-			// Case 1: Delayed failure from aborted attempt #1 must NOT be delivered to retry #2
-			let sock1: FakeRelaySocket | null = null;
+			// Case 1 (Out-of-order): Abort #1 -> retires socket1 -> retry #2 opens socket2
+			// -> #2 replies FIRST on socket2 -> #1's delayed stale token + failure + close arrive on retired socket1
+			// -> #2 stays healthy with retry_token_fresh, state === "connected", and follow-up RPC succeeds!
+			const sockets1: FakeRelaySocket[] = [];
 			const transport1 = new WssRelayTransport({
 				relayUrl: "wss://api.naia.land/relay",
-				bridgeId: "br_fifo_fail",
+				bridgeId: "br_ooo_retire",
 				autoReconnect: false,
 				heartbeatIntervalMs: 0,
 				webSocketFactory: (url) => {
-					sock1 = new FakeRelaySocket(url);
-					return sock1 as unknown as WebSocket;
+					const s = new FakeRelaySocket(url);
+					sockets1.push(s);
+					return s as unknown as WebSocket;
 				},
 			});
 			cleanups.push(() => transport1.close());
 
 			const connectP1 = transport1.connect();
-			sock1!.open();
+			expect(sockets1).toHaveLength(1);
+			const sock1 = sockets1[0];
+			sock1.open();
 			await connectP1;
 
 			const abort1 = new AbortController();
@@ -595,73 +614,190 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 			});
 			abort1.abort();
 			await expect(pair1).rejects.toMatchObject({ code: "aborted" });
+			expect(sock1.closeCalls).toHaveLength(1);
+			expect(sock1.closeCalls[0]).toMatchObject({
+				code: 4002,
+				reason: "pairing_aborted",
+			});
+			expect(transport1.getState()).toBe("disconnected");
 
+			// Retry #2 immediately on the same transport -> opens fresh socket2
 			const pair2 = transport1.pairWithAccountToken({
 				accountToken: "acct_tok_2",
 			});
+			expect(sockets1).toHaveLength(2);
+			const sock2 = sockets1[1];
+			sock2.open();
+			// Wait for pair2 to send client_pair on sock2
+			await new Promise((r) => setTimeout(r, 0));
+			expect(
+				sock2.sentFrames.some(
+					(f) => f.type === "client_pair" && f.accountToken === "acct_tok_2",
+				),
+			).toBe(true);
 
-			// Inject delayed failure for aborted #1, then actual failure for retry #2
-			sock1!.emitMessage({
+			// Deliver #2's response FIRST on socket2
+			sock2.emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "retry_token_fresh",
+			});
+
+			const res2 = await pair2;
+			expect(res2).toMatchObject({ ok: true, token: "retry_token_fresh" });
+			expect(transport1.getBearerToken()).toBe("retry_token_fresh");
+			expect(transport1.getState()).toBe("connected");
+
+			// Inject #1's delayed stale token, delayed failure, and late close event on retired socket1
+			sock1.emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "old_token_stale",
+			});
+			sock1.emitMessage({
 				type: "client_pair_result",
 				ok: false,
 				errorCode: "old_failure",
 			});
-			sock1!.emitMessage({
-				type: "client_pair_result",
-				ok: false,
-				errorCode: "retry_failure",
+			sock1.emitClose(4002, "pairing_aborted");
+
+			// State and bearerToken MUST remain intact on socket2
+			expect(transport1.getBearerToken()).toBe("retry_token_fresh");
+			expect(transport1.getState()).toBe("connected");
+
+			// Follow-up RPC on socket2 succeeds cleanly
+			const rpcPromise = transport1.request({ method: "GET", path: "/health" });
+			const rpcFrame = sock2.sentFrames.find((f) => f.type === "rpc_request");
+			expect(rpcFrame).toBeDefined();
+			expect(rpcFrame?.token).toBe("retry_token_fresh");
+			sock2.emitMessage({
+				type: "rpc_response",
+				requestId: rpcFrame!.requestId,
+				status: 200,
+				headers: {},
+				body: { ok: true },
 			});
+			const rpcRes = await rpcPromise;
+			expect(rpcRes.status).toBe(200);
+			expect(rpcRes.bodyJson).toEqual({ ok: true });
 
-			const res2 = await pair2;
-			expect(res2).toMatchObject({ ok: false, errorCode: "retry_failure" });
-
-			// Case 2: Delayed token from aborted attempt #1 must NOT be delivered to retry #2
-			let sock2: FakeRelaySocket | null = null;
+			// Case 2 (Delayed-first): Abort #1 -> retry #2 (socket2) -> inject #1's delayed frames on socket1
+			// BEFORE socket2 replies -> then deliver #2's response on socket2 -> #2 gets ONLY its own response
+			const sockets2: FakeRelaySocket[] = [];
 			const transport2 = new WssRelayTransport({
 				relayUrl: "wss://api.naia.land/relay",
-				bridgeId: "br_fifo_tok",
+				bridgeId: "br_delayed_first",
 				autoReconnect: false,
 				heartbeatIntervalMs: 0,
 				webSocketFactory: (url) => {
-					sock2 = new FakeRelaySocket(url);
-					return sock2 as unknown as WebSocket;
+					const s = new FakeRelaySocket(url);
+					sockets2.push(s);
+					return s as unknown as WebSocket;
 				},
 			});
 			cleanups.push(() => transport2.close());
 
 			const connectP2 = transport2.connect();
-			sock2!.open();
+			sockets2[0].open();
 			await connectP2;
 
 			const abort2 = new AbortController();
-			const pairTok1 = transport2.pairWithAccountToken({
+			const pairDelayed1 = transport2.pairWithAccountToken({
 				accountToken: "acct_tok_old",
 				signal: abort2.signal,
 			});
 			abort2.abort();
-			await expect(pairTok1).rejects.toMatchObject({ code: "aborted" });
-
-			const pairTok2 = transport2.pairWithAccountToken({
-				accountToken: "acct_tok_retry",
+			await expect(pairDelayed1).rejects.toMatchObject({ code: "aborted" });
+			expect(sockets2[0].closeCalls[0]).toMatchObject({
+				code: 4002,
+				reason: "pairing_aborted",
 			});
 
-			// Inject delayed old_token for aborted #1, then retry_token for #2
-			sock2!.emitMessage({
+			const pairDelayed2 = transport2.pairWithAccountToken({
+				accountToken: "acct_tok_retry",
+			});
+			expect(sockets2).toHaveLength(2);
+			sockets2[1].open();
+			await new Promise((r) => setTimeout(r, 0));
+
+			// Inject #1's delayed failure & token on retired socket1 BEFORE socket2 replies
+			sockets2[0].emitMessage({
+				type: "client_pair_result",
+				ok: false,
+				errorCode: "old_failure",
+			});
+			sockets2[0].emitMessage({
 				type: "client_pair_result",
 				ok: true,
-				token: "old_token",
+				token: "old_token_should_be_ignored",
 			});
 			expect(transport2.getBearerToken()).toBeNull();
 
-			sock2!.emitMessage({
+			// Now deliver #2's response on socket2
+			sockets2[1].emitMessage({
 				type: "client_pair_result",
 				ok: true,
-				token: "retry_token",
+				token: "retry_token_clean",
 			});
 
-			const resTok2 = await pairTok2;
-			expect(resTok2).toMatchObject({ ok: true, token: "retry_token" });
-			expect(transport2.getBearerToken()).toBe("retry_token");
+			const resDelayed2 = await pairDelayed2;
+			expect(resDelayed2).toMatchObject({ ok: true, token: "retry_token_clean" });
+			expect(transport2.getBearerToken()).toBe("retry_token_clean");
+			expect(transport2.getState()).toBe("connected");
+
+			// Case 3 (Timeout retirement): pair() times out -> retires socket1 -> retry opens socket2
+			// and succeeds cleanly despite late frames on socket1
+			const sockets3: FakeRelaySocket[] = [];
+			const transport3 = new WssRelayTransport({
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_timeout_retire",
+				autoReconnect: false,
+				heartbeatIntervalMs: 0,
+				webSocketFactory: (url) => {
+					const s = new FakeRelaySocket(url);
+					sockets3.push(s);
+					return s as unknown as WebSocket;
+				},
+			});
+			cleanups.push(() => transport3.close());
+
+			const connectP3 = transport3.connect();
+			sockets3[0].open();
+			await connectP3;
+
+			const timedOutPair = transport3.pair("111111", { timeoutMs: 25 });
+			await expect(timedOutPair).rejects.toMatchObject({ code: "timeout" });
+			expect(sockets3[0].closeCalls[0]).toMatchObject({
+				code: 4002,
+				reason: "pairing_timeout",
+			});
+			expect(transport3.getState()).toBe("disconnected");
+
+			const retryPair = transport3.pair("222222", { timeoutMs: 5_000 });
+			expect(sockets3).toHaveLength(2);
+			sockets3[1].open();
+			await new Promise((r) => setTimeout(r, 0));
+
+			// Late frame on retired socket1 must be ignored
+			sockets3[0].emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "late_timeout_token",
+			});
+			expect(transport3.getBearerToken()).toBeNull();
+
+			sockets3[1].emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "fresh_after_timeout_token",
+			});
+			const resRetry = await retryPair;
+			expect(resRetry).toMatchObject({
+				ok: true,
+				token: "fresh_after_timeout_token",
+			});
+			expect(transport3.getBearerToken()).toBe("fresh_after_timeout_token");
+			expect(transport3.getState()).toBe("connected");
 		} finally {
 			(globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
 		}

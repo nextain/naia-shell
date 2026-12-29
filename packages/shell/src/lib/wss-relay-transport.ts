@@ -363,6 +363,9 @@ export class WssRelayTransport {
 			const openTimer = setTimeout(() => {
 				if (settled) return;
 				settled = true;
+				if (this.ws === socket) {
+					this.ws = null;
+				}
 				try {
 					socket.close(4000, "connect_timeout");
 				} catch {
@@ -373,11 +376,20 @@ export class WssRelayTransport {
 
 			socket.addEventListener("open", () => {
 				clearTimeout(openTimer);
-				if (this.closed) {
-					socket.close(1000, "Transport closed");
+				if (this.closed || this.ws !== socket) {
+					try {
+						socket.close(1000, this.closed ? "Transport closed" : "Stale socket");
+					} catch {
+						// ignore
+					}
 					if (!settled) {
 						settled = true;
-						reject(new WssRelayTransportError("connection_closed", "Transport is closed"));
+						reject(
+							new WssRelayTransportError(
+								"connection_closed",
+								this.closed ? "Transport is closed" : "WebSocket superseded",
+							),
+						);
 					}
 					return;
 				}
@@ -391,11 +403,25 @@ export class WssRelayTransport {
 			});
 
 			socket.addEventListener("message", (event) => {
+				if (this.ws !== socket) return;
 				const raw = typeof event.data === "string" ? event.data : String(event.data);
 				this.handleIncomingMessage(raw);
 			});
 
 			socket.addEventListener("error", () => {
+				if (this.ws !== socket) {
+					if (!settled) {
+						clearTimeout(openTimer);
+						settled = true;
+						reject(
+							new WssRelayTransportError(
+								"connection_closed",
+								"WebSocket connection error",
+							),
+						);
+					}
+					return;
+				}
 				if (!settled) {
 					clearTimeout(openTimer);
 					settled = true;
@@ -410,14 +436,19 @@ export class WssRelayTransport {
 
 			socket.addEventListener("close", (ev) => {
 				clearTimeout(openTimer);
-				this.stopHeartbeat();
-				if (this.ws === socket) {
-					this.ws = null;
-				}
 				const closeErr = new WssRelayTransportError(
 					ev.reason === "bridge_offline" ? "bridge_offline" : "connection_closed",
 					`WebSocket closed (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ""})`,
 				);
+				if (this.ws !== socket) {
+					if (!settled) {
+						settled = true;
+						reject(closeErr);
+					}
+					return;
+				}
+				this.stopHeartbeat();
+				this.ws = null;
 				this.rejectAllPending(closeErr);
 
 				if (!settled) {
@@ -505,6 +536,26 @@ export class WssRelayTransport {
 		this.ws.send(JSON.stringify(payload));
 	}
 
+	private retireSocket(
+		socket: WebSocket | null,
+		err: Error,
+		closeReason: string,
+	): void {
+		if (!socket || this.ws !== socket) return;
+		this.ws = null;
+		this.stopHeartbeat();
+		this.clearReconnectTimer();
+		this.rejectAllPending(err);
+		if (!this.closed) {
+			this.setState("disconnected");
+		}
+		try {
+			socket.close(4002, closeReason);
+		} catch {
+			// ignore
+		}
+	}
+
 	private rejectAllPending(err: Error): void {
 		while (this.pairWaiters.length > 0) {
 			const waiter = this.pairWaiters.shift();
@@ -543,6 +594,7 @@ export class WssRelayTransport {
 
 		const timeoutMs = options?.timeoutMs ?? 15_000;
 		return new Promise<WssRelayPairResult>((resolve, reject) => {
+			const activeSocket = this.ws;
 			const waiter: PendingPairWaiter = {
 				resolve: (res) => {
 					if (waiter.settled) return;
@@ -566,6 +618,14 @@ export class WssRelayTransport {
 					waiter.settled = true;
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("timeout", "Pairing timed out"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_timeout",
+					);
 				}, timeoutMs),
 			};
 
@@ -576,6 +636,14 @@ export class WssRelayTransport {
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("aborted", "Pairing aborted"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_aborted",
+					);
 				};
 				options.signal.addEventListener("abort", onAbort, { once: true });
 				waiter.cleanupAbort = () =>
@@ -623,6 +691,7 @@ export class WssRelayTransport {
 
 		const timeoutMs = params.timeoutMs ?? 15_000;
 		return new Promise<WssRelayPairResult>((resolve, reject) => {
+			const activeSocket = this.ws;
 			const waiter: PendingPairWaiter = {
 				resolve: (res) => {
 					if (waiter.settled) return;
@@ -650,6 +719,14 @@ export class WssRelayTransport {
 					waiter.settled = true;
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("timeout", "Account pairing timed out"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_timeout",
+					);
 				}, timeoutMs),
 			};
 
@@ -660,6 +737,14 @@ export class WssRelayTransport {
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("aborted", "Account pairing aborted"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_aborted",
+					);
 				};
 				params.signal.addEventListener("abort", onAbort, { once: true });
 				waiter.cleanupAbort = () =>
