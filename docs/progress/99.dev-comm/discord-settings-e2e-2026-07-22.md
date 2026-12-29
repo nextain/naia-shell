@@ -2,7 +2,7 @@
 
 ## Scope and baseline
 
-- Shell worktree: `D:\alpha-adk\projects\naia-shell-worktrees\discord-e2e-settings`
+- Shell worktree: `<workspace-root>\projects\naia-shell-worktrees\discord-e2e-settings`
 - Shell branch/base: `feat/discord-settings-e2e` from `3e621c708f5a00495529c51f589a6096cbf72221`
 - Paired Agent observation baseline: `5c496c394e2d54bdffdce37d3730353e34832827`
 - Shared-main working tree was already dirty and is intentionally untouched.

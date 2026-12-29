@@ -20,6 +20,7 @@ import {
 } from "../lib/web-runtime/account-master-discovery";
 import {
 	type LocalBridgeConfig,
+	formatSafeBridgeDisplayName,
 	loadLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
 import {
@@ -251,56 +252,12 @@ function sanitizeDeviceDisplayText(
 	return text;
 }
 
-function escapeRegExp(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function formatBridgeDisplayName(
 	deviceName: string | undefined,
 	bridgeId: string,
 	unnamedLabel: string,
 ): string {
-	const sanitized = sanitizeDeviceDisplayText(deviceName, "");
-	const trimmedBridgeId = bridgeId.trim();
-	if (
-		!sanitized ||
-		(trimmedBridgeId &&
-			sanitized.toLowerCase() === trimmedBridgeId.toLowerCase())
-	) {
-		return unnamedLabel;
-	}
-	const escapedId = trimmedBridgeId ? escapeRegExp(trimmedBridgeId) : "";
-	let cleaned = sanitized
-		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
-		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
-	if (escapedId) {
-		cleaned = cleaned
-			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
-			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ");
-	}
-	cleaned = cleaned.replace(
-		/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi,
-		" ",
-	);
-	if (escapedId) {
-		cleaned = cleaned.replace(
-			new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
-			" ",
-		);
-	}
-	cleaned = cleaned
-		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
-		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
-		.replace(/\s{2,}/g, " ")
-		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
-		.trim();
-	if (
-		!cleaned ||
-		(trimmedBridgeId && cleaned.toLowerCase() === trimmedBridgeId.toLowerCase())
-	) {
-		return unnamedLabel;
-	}
-	return cleaned;
+	return formatSafeBridgeDisplayName(deviceName, bridgeId, unnamedLabel);
 }
 
 function applyOptimisticPromotion(
@@ -1256,8 +1213,9 @@ export function MasterBridgeSyncPanel({
 								data-testid="master-sync-devices-list"
 							>
 								{devices.map((device) => {
-									const displayName = sanitizeDeviceDisplayText(
+									const displayName = formatSafeBridgeDisplayName(
 										device.deviceName,
+										device.tokenId,
 										t("localBridge.unnamedBridgeDevice"),
 									);
 									const platformLabel = sanitizeDeviceDisplayText(

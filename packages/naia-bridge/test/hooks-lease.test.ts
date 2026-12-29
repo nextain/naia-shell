@@ -106,7 +106,7 @@ describe("TurnMemoryHooks (PRD §5.1)", () => {
 			userText: "결정: 개인 메모 정리",
 			assistantText: `약속: 토큰 ${fakeSecret} 은 저장하지 않습니다.`,
 			namespace: "org:nextain",
-			sourcePath: "/home/user/luke-adk/data-private/finance.md",
+			sourcePath: "/home/user/naia-adk/data-private/finance.md",
 		});
 
 		expect(memStore.records).toHaveLength(1);

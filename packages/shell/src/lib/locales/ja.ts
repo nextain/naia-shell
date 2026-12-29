@@ -2505,7 +2505,7 @@ export default {
 	"localBridge.streamClosed": "ローカルブリッジストリーム終了 ({chars}文字 · {sec}秒)",
 	"localBridge.requestCancelled": "ローカルブリッジ要求がキャンセルされました。",
 	"localBridge.networkErrorSummary": "ブリッジネットワークエラー: {error}",
-	"localBridge.networkErrorDetail": "ブリッジサーバー ({url}) が実行中か確認してください。",
+	"localBridge.networkErrorDetail": "ブリッジサーバーが実行中か確認してください。",
 	"localBridge.lnaErrorGuidance": "ローカルブリッジに接続できません。Chrome 142以降ではアドレスバー左側のサイト設定で「ローカルネットワークへのアクセス」権限を許可し、naia-bridgeがローカルで実行中か確認してください。",
 	"localBridge.desktopWorkspaceAllow": "許可されたワークスペースディレクトリ",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "空欄の場合は既定のワークスペースを使用（複数指定はカンマ区切り）",

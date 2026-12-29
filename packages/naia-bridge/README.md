@@ -38,8 +38,9 @@ naia-bridge --port 3940 --workspace-allow ~/Naia
 
 On first start the daemon prints a 6-digit pairing code. Connect via the
 built-in **`Naia Bridge`** app or standalone top-level **Settings > `Local Connection`**
-in `naia-shell` (Web App or Native Desktop App). Pairing tokens are stored in
-the OS keychain when available, otherwise in the state directory.
+in `naia-shell` (Web App or Native Desktop App). The daemon persists pairing
+token hashes in `pairings.json` under its state directory, while `naia-shell`
+stores the paired browser token in `localStorage`/`sessionStorage`.
 
 For multi-PC setups on the same Naia account, additional PCs join in `standby`
 mode automatically and can be promoted explicitly (**"Set this PC as Master"**)
@@ -61,8 +62,8 @@ See `naia-bridge --help` for the full flag list.
 
 - `GET /health` — health, version, and capability snapshot (adapters, LLM, exec, browser).
 - `GET /v1/adapters` — detected CLI and local LLM adapters.
-- `POST /v1/chat/completions` — OpenAI-compatible chat relay.
-- `GET /v1/llm/providers`, `POST /v1/llm/chat/completions` — local LLM discovery and proxy.
+- `POST /v1/chat/stream` — streaming CLI/agent chat relay.
+- `GET /v1/llm/providers`, `POST /v1/llm/chat/completions` — local LLM discovery and OpenAI-compatible local LLM proxy.
 - `GET /v1/fs/read`, `POST /v1/fs/write` — workspace files (JSON or raw octet-stream).
 - `POST /v1/exec`, `GET /v1/exec/status` — opt-in terminal execution.
 - `GET /v1/browser/status`, `/v1/browser/targets`, `POST /v1/browser/navigate|snapshot|screenshot` — opt-in browser control.

@@ -2505,7 +2505,7 @@ export default {
 	"localBridge.streamClosed": "Đã đóng luồng cầu nối cục bộ ({chars} ký tự · {sec}s)",
 	"localBridge.requestCancelled": "Yêu cầu cầu nối cục bộ đã bị hủy.",
 	"localBridge.networkErrorSummary": "Lỗi mạng cầu nối: {error}",
-	"localBridge.networkErrorDetail": "Kiểm tra xem máy chủ cầu nối ({url}) có đang chạy không.",
+	"localBridge.networkErrorDetail": "Kiểm tra xem máy chủ cầu nối có đang chạy không.",
 	"localBridge.lnaErrorGuidance": "Không thể kết nối đến cầu nối cục bộ. Trên Chrome 142+, hãy cho phép quyền 'Local Network Access' trong cài đặt trang web và kiểm tra xem naia-bridge đang chạy cục bộ chưa.",
 	"localBridge.desktopWorkspaceAllow": "Thư mục không gian làm việc được phép",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Để trống để dùng mặc định (phân tách nhiều đường dẫn bằng dấu phẩy)",

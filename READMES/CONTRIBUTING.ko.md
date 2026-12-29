@@ -90,6 +90,9 @@ cd naia-shell
 # 의존성 설치 (저장소 루트에서)
 pnpm install --frozen-lockfile
 
+# 루트 TypeScript 코어를 먼저 빌드 (클린 체크아웃에서 @nextain/naia-os-core/shell-compat 해석에 필요)
+pnpm run build
+
 # 단독 패키지 빌드·테스트 (@nextain/naia-mcp를 @nextain/naia-bridge보다 먼저 빌드, 형제 레포 불필요)
 pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
 pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
@@ -100,8 +103,18 @@ pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSecti
 
 # 클래식 셸 개발 서버 실행
 pnpm -C packages/shell run dev
+```
 
-# 또는 Tauri 데스크톱 앱 실행 (Rust + OS 전제 조건 필요)
+#### 네이티브 Tauri 데스크톱 앱 실행 (형제 `naia-agent` 체크아웃 필요)
+
+네이티브 Tauri 데스크톱 앱(`cd packages/shell && pnpm tauri:dev`)은 단독
+체크아웃만으로 실행되지 않으며, Rust·OS 전제 조건과 함께 `naia-shell` 옆의
+형제 [`naia-agent`](https://github.com/nextain/naia-agent) 체크아웃 및
+[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)에 정리된 의존성 준비 절차가
+필요합니다:
+
+```bash
+# docs/DEVELOPMENT.md 절차대로 형제 naia-agent 체크아웃 및 의존성 준비를 마친 뒤 실행
 cd packages/shell && pnpm tauri:dev
 ```
 

@@ -238,6 +238,10 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		);
 		expect(sanitizeDeviceName("/Users/alice/.ssh/id_ed25519", "br_fallback")).toBe("br_fallback");
 		expect(sanitizeDeviceName("C:\\Users\\alice\\secret.key", "br_fallback")).toBe("br_fallback");
+		expect(sanitizeDeviceName("Office (http://127.0.0.1:3940)", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Office wss://relay.example.test", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Studio (br_hidden_999)", "br_fallback")).toBe("Studio");
+		expect(sanitizeDeviceName("http://127.0.0.1:3940", "br_fallback")).toBe("br_fallback");
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",

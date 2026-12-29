@@ -48,6 +48,7 @@ import {
 	fetchLocalBridgeModels,
 	fetchManagedLocalLlmCatalog,
 	fetchManagedLocalLlmStatus,
+	formatSafeBridgeDisplayName,
 	getLastLocalBridgeHealth,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
@@ -191,54 +192,15 @@ import {
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
-function escapeRegExp(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function formatAccountBridgeLabel(
 	bridge: { bridgeId: string; deviceName?: string | null },
 	unnamedLabel: string,
 ): string {
-	const raw = bridge.deviceName?.trim() ?? "";
-	const trimmedBridgeId = bridge.bridgeId.trim();
-	if (
-		!raw ||
-		(trimmedBridgeId && raw.toLowerCase() === trimmedBridgeId.toLowerCase())
-	) {
-		return unnamedLabel;
-	}
-	const escapedId = trimmedBridgeId ? escapeRegExp(trimmedBridgeId) : "";
-	let cleaned = raw
-		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
-		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
-	if (escapedId) {
-		cleaned = cleaned
-			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
-			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ");
-	}
-	cleaned = cleaned.replace(
-		/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi,
-		" ",
+	return formatSafeBridgeDisplayName(
+		bridge.deviceName,
+		bridge.bridgeId,
+		unnamedLabel,
 	);
-	if (escapedId) {
-		cleaned = cleaned.replace(
-			new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
-			" ",
-		);
-	}
-	cleaned = cleaned
-		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
-		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
-		.replace(/\s{2,}/g, " ")
-		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
-		.trim();
-	if (
-		!cleaned ||
-		(trimmedBridgeId && cleaned.toLowerCase() === trimmedBridgeId.toLowerCase())
-	) {
-		return unnamedLabel;
-	}
-	return cleaned;
 }
 
 export function LocalBridgeSettingsSection({
@@ -338,6 +300,7 @@ export function LocalBridgeSettingsSection({
 	const [copiedManual, setCopiedManual] = useState(false);
 	const [manualOpen, setManualOpen] = useState(false);
 	const [advancedConnectionOpen, setAdvancedConnectionOpen] = useState(false);
+	const [endpointAdvancedOpen, setEndpointAdvancedOpen] = useState(false);
 	const [adapterAutoSwitchNotice, setAdapterAutoSwitchNotice] = useState<
 		string | null
 	>(null);
@@ -2441,30 +2404,50 @@ export function LocalBridgeSettingsSection({
 								</div>
 
 								{config.adapter === "local-openai" && (
-									<div className="settings-field">
-										<label htmlFor="local-bridge-endpoint">
-											{t("localBridge.endpointLabel")}
-										</label>
-										<input
-											id="local-bridge-endpoint"
-											type="text"
-											data-testid="local-bridge-endpoint"
-											value={config.endpoint ?? ""}
-											onChange={(e) =>
-												updateConfig({ endpoint: e.target.value })
-											}
-											onBlur={(e) => {
-												const normalized =
-													normalizeLoopbackEndpointInput(e.target.value) ?? "";
-												if (normalized !== (config.endpoint ?? "")) {
-													updateBrainRoutingConfig({
-														endpoint: normalized || undefined,
-													});
-												}
+									<details
+										className="local-bridge-advanced-details"
+										data-testid="local-bridge-endpoint-advanced"
+										open={endpointAdvancedOpen}
+									>
+										<summary
+											className="local-bridge-advanced-summary"
+											data-testid="local-bridge-endpoint-advanced-summary"
+											data-track-id="settings.local-bridge.toggle-endpoint-advanced"
+											onClick={(e) => {
+												e.preventDefault();
+												setEndpointAdvancedOpen((prev) => !prev);
 											}}
-											placeholder={t("localBridge.endpointPlaceholder")}
-										/>
-									</div>
+										>
+											{t("localBridge.endpointLabel")}
+										</summary>
+										<div className="local-bridge-advanced-body">
+											<div className="settings-field">
+												<label htmlFor="local-bridge-endpoint">
+													{t("localBridge.endpointLabel")}
+												</label>
+												<input
+													id="local-bridge-endpoint"
+													type="text"
+													data-testid="local-bridge-endpoint"
+													value={config.endpoint ?? ""}
+													onChange={(e) =>
+														updateConfig({ endpoint: e.target.value })
+													}
+													onBlur={(e) => {
+														const normalized =
+															normalizeLoopbackEndpointInput(e.target.value) ??
+															"";
+														if (normalized !== (config.endpoint ?? "")) {
+															updateBrainRoutingConfig({
+																endpoint: normalized || undefined,
+															});
+														}
+													}}
+													placeholder={t("localBridge.endpointPlaceholder")}
+												/>
+											</div>
+										</div>
+									</details>
 								)}
 
 								<div className="settings-field">

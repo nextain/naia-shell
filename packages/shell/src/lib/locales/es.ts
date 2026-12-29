@@ -2505,7 +2505,7 @@ export default {
 	"localBridge.streamClosed": "Flujo del puente local cerrado ({chars} car. · {sec}s)",
 	"localBridge.requestCancelled": "Se canceló la solicitud del puente local.",
 	"localBridge.networkErrorSummary": "Error de red del puente: {error}",
-	"localBridge.networkErrorDetail": "Comprueba que el servidor del puente ({url}) esté en ejecución.",
+	"localBridge.networkErrorDetail": "Comprueba que el servidor del puente esté en ejecución.",
 	"localBridge.lnaErrorGuidance": "No se puede conectar al puente local. En Chrome 142+, permite el permiso 'Acceso a la red local' para este sitio en la configuración del sitio y verifica que naia-bridge esté ejecutándose localmente.",
 	"localBridge.desktopWorkspaceAllow": "Directorio de espacio de trabajo permitido",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Déjalo vacío para usar el espacio predeterminado (separa varios con comas)",

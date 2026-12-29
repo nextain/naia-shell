@@ -3413,7 +3413,7 @@ export function createLocalBridgeAgent(
 				summary: t("localBridge.networkErrorSummary", { error: errMsg }),
 				detail: isLnaError || isMobileLoopbackBlocked
 					? errMsg
-					: t("localBridge.networkErrorDetail", { url: root }),
+					: t("localBridge.networkErrorDetail"),
 			});
 			setVivariSessionState({
 				status: "error",
@@ -4191,6 +4191,73 @@ export async function deleteManagedLocalLlmModel(
 			error: err instanceof Error ? err.message : "managed_action_error",
 		};
 	}
+}
+
+function escapeDisplayRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Centralized display-name sanitizer for Bridge device labels across UI lists.
+ * Strips credential-like tokens, raw endpoint URLs, loopback hosts, standalone
+ * ports, embedded `br_...` tokens, and exact bridge/token identifiers.
+ */
+export function formatSafeBridgeDisplayName(
+	deviceName: string | null | undefined,
+	identifier: string | null | undefined,
+	unnamedLabel: string,
+): string {
+	const raw = (deviceName ?? "").trim();
+	const trimmedId = (identifier ?? "").trim();
+	if (!raw) return unnamedLabel;
+	if (
+		/^\s*Bearer\s+/i.test(raw) ||
+		/\bsk-[A-Za-z0-9_-]{8,}/.test(raw) ||
+		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(raw)
+	) {
+		return unnamedLabel;
+	}
+	if (trimmedId && raw.toLowerCase() === trimmedId.toLowerCase()) {
+		return unnamedLabel;
+	}
+	const escapedId = trimmedId ? escapeDisplayRegExp(trimmedId) : "";
+	let cleaned = raw
+		.replace(/\b(?:https?|wss?):\/\/[^\s)\]]+/gi, " ")
+		.replace(
+			/(?<![A-Za-z0-9])(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?![A-Za-z0-9])/gi,
+			" ",
+		)
+		.replace(/(?<![A-Za-z0-9]):\d{4,5}(?![A-Za-z0-9])/g, " ")
+		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
+		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
+	if (escapedId) {
+		cleaned = cleaned
+			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
+			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ");
+	}
+	cleaned = cleaned.replace(
+		/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi,
+		" ",
+	);
+	if (escapedId) {
+		cleaned = cleaned.replace(
+			new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
+			" ",
+		);
+	}
+	cleaned = cleaned
+		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
+		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
+		.replace(/\s{2,}/g, " ")
+		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
+		.trim();
+	if (
+		!cleaned ||
+		(trimmedId && cleaned.toLowerCase() === trimmedId.toLowerCase())
+	) {
+		return unnamedLabel;
+	}
+	return cleaned;
 }
 
 export type { LocalBridgeHashDiscovery } from "./local-bridge-hash";

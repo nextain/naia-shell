@@ -924,7 +924,7 @@ export function CloudDriveSyncApp({
 						placeholder={
 							provider === "onedrive"
 								? "예: NaiaADK 또는 Documents/NaiaADK"
-								: "예: Naia ADK Sync 또는 Naia/luke-adk"
+								: "예: Naia ADK Sync 또는 Naia/naia-adk"
 						}
 						disabled={busy}
 					/>

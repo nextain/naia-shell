@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setLocale } from "../../lib/i18n";
+import { setLocale, t } from "../../lib/i18n";
 import arLocale from "../../lib/locales/ar";
 import bnLocale from "../../lib/locales/bn";
 import deLocale from "../../lib/locales/de";
@@ -2413,6 +2413,245 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(endpointInput.placeholder).toBeTruthy();
 			expect(endpointInput.placeholder).not.toContain("127.0.0.1");
 			expect(endpointInput.placeholder).not.toContain("11434");
+		});
+
+		it("renders populated local-openai endpoint inside collapsed advanced details and toggles on summary click", async () => {
+			await setLocale("en");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "local-openai",
+					endpoint: "http://127.0.0.1:11434/v1",
+					persistToken: true,
+					transportMode: "http",
+				}),
+			);
+			render(<LocalBridgeSettingsSection />);
+			const detailsEl = screen.getByTestId(
+				"local-bridge-endpoint-advanced",
+			) as HTMLDetailsElement;
+			const summaryEl = screen.getByTestId(
+				"local-bridge-endpoint-advanced-summary",
+			);
+			const endpointInput = screen.getByTestId(
+				"local-bridge-endpoint",
+			) as HTMLInputElement;
+			expect(detailsEl.open).toBe(false);
+			expect(endpointInput.value).toBe("http://127.0.0.1:11434/v1");
+			expect(summaryEl.textContent).not.toContain("127.0.0.1");
+			expect(summaryEl.textContent).not.toContain("11434");
+
+			fireEvent.click(summaryEl);
+			expect(detailsEl.open).toBe(true);
+
+			fireEvent.click(summaryEl);
+			expect(detailsEl.open).toBe(false);
+		});
+
+		it("sanitizes embedded URLs, loopback hosts, and br_ tokens across LocalBridgeSettingsSection and MasterBridgeSyncPanel (account + paired lists)", async () => {
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_1", deviceName: "Office (http://127.0.0.1:3940)" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_2", deviceName: "Office wss://relay.example.test" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Studio (br_hidden_999)" },
+					"My PC Bridge",
+				),
+			).toBe("Studio");
+
+			await setLocale("en");
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					return jsonResponse({
+						accountId: "acct_test_r2",
+						masterBridgeId: "br_office_1",
+						masterEpoch: 3,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_office_1",
+								deviceName: "Office (http://127.0.0.1:3940)",
+								platform: "linux",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_office_2",
+								deviceName: "Office wss://relay.example.test",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_hidden_999",
+								deviceName: "Studio (br_hidden_999)",
+								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_sanitize_r2_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			for (const [id, expected] of [
+				["br_office_1", "Office"],
+				["br_office_2", "Office"],
+				["br_hidden_999", "Studio"],
+			] as const) {
+				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
+				expect(acctItem.textContent).toContain(expected);
+				expect(acctItem.textContent).not.toContain("127.0.0.1");
+				expect(acctItem.textContent).not.toContain("3940");
+				expect(acctItem.textContent).not.toContain("wss://");
+				expect(acctItem.textContent).not.toContain("br_hidden_999");
+
+				const panelItem = await screen.findByTestId(
+					`master-account-bridge-${id}`,
+				);
+				expect(panelItem.textContent).toContain(expected);
+				expect(panelItem.textContent).not.toContain("127.0.0.1");
+				expect(panelItem.textContent).not.toContain("3940");
+				expect(panelItem.textContent).not.toContain("wss://");
+				expect(panelItem.textContent).not.toContain("br_hidden_999");
+			}
+
+			// Also verify paired-devices list in MasterBridgeSyncPanel
+			const store = new Map<string, string>();
+			const memStorage = {
+				getItem: (k: string) => store.get(k) ?? null,
+				removeItem: (k: string) => {
+					store.delete(k);
+				},
+				setItem: (k: string, v: string) => {
+					store.set(k, v);
+				},
+			};
+			const transport: MasterBridgeRpcTransport = {
+				async request(
+					req: MasterBridgeRpcRequest,
+				): Promise<MasterBridgeRpcResponse> {
+					if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+						return {
+							status: 200,
+							body: {
+								devices: [
+									{
+										tokenId: "tok_office_http",
+										deviceName: "Office (http://127.0.0.1:3940)",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_wss",
+										deviceName: "Office wss://relay.example.test",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_studio_br",
+										deviceName: "Studio (br_hidden_999)",
+										platform: "macos",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+								],
+							},
+						};
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			};
+			const client = new MasterBridgeSyncClient({
+				transport,
+				bridgeId: "br_master_r2",
+				deviceId: "dev-pc-r2",
+				cache: new MasterStateLocalCache(memStorage),
+			});
+			render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					syncClient={client}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+				/>,
+			);
+
+			const pairedHttp = await screen.findByTestId(
+				"master-sync-device-tok_office_http",
+			);
+			expect(pairedHttp.textContent).toContain("Office");
+			expect(pairedHttp.textContent).not.toContain("127.0.0.1");
+			expect(pairedHttp.textContent).not.toContain("3940");
+
+			const pairedWss = await screen.findByTestId(
+				"master-sync-device-tok_office_wss",
+			);
+			expect(pairedWss.textContent).toContain("Office");
+			expect(pairedWss.textContent).not.toContain("wss://");
+			expect(pairedWss.textContent).not.toContain("relay.example.test");
+
+			const pairedStudio = await screen.findByTestId(
+				"master-sync-device-tok_studio_br",
+			);
+			expect(pairedStudio.textContent).toContain("Studio");
+			expect(pairedStudio.textContent).not.toContain("br_hidden_999");
+		});
+
+		it("omits raw {url} placeholder from localBridge.networkErrorDetail across all 14 locales", async () => {
+			const locales = [
+				"ar",
+				"bn",
+				"de",
+				"en",
+				"es",
+				"fr",
+				"hi",
+				"id",
+				"ja",
+				"ko",
+				"pt",
+				"ru",
+				"vi",
+				"zh",
+			] as const;
+			for (const loc of locales) {
+				await setLocale(loc);
+				const detail = t("localBridge.networkErrorDetail");
+				expect(detail, `locale=${loc}`).toBeTruthy();
+				expect(detail, `locale=${loc}`).not.toContain("{url}");
+				expect(detail, `locale=${loc}`).not.toContain("127.0.0.1");
+			}
+			await setLocale("en");
 		});
 	});
 });

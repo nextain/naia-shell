@@ -80,6 +80,9 @@ git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
 
+# Build root TypeScript core first (required so @nextain/naia-os-core/shell-compat resolves in a clean checkout)
+pnpm run build
+
 # Build & test standalone workspace packages (build @nextain/naia-mcp before @nextain/naia-bridge)
 pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
 pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test

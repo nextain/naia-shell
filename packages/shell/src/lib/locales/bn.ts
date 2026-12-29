@@ -2505,7 +2505,7 @@ export default {
 	"localBridge.streamClosed": "লোকাল ব্রিজ স্ট্রিম বন্ধ ({chars} অক্ষর · {sec}সে)",
 	"localBridge.requestCancelled": "লোকাল ব্রিজ অনুরোধ বাতিল করা হয়েছে।",
 	"localBridge.networkErrorSummary": "ব্রিজ নেটওয়ার্ক ত্রুটি: {error}",
-	"localBridge.networkErrorDetail": "ব্রিজ সার্ভার ({url}) চলছে কিনা পরীক্ষা করুন।",
+	"localBridge.networkErrorDetail": "ব্রিজ সার্ভার চলছে কিনা পরীক্ষা করুন।",
 	"localBridge.lnaErrorGuidance": "লোকাল ব্রিজে সংযোগ করা যায়নি। Chrome 142+-এ সাইট সেটিংস থেকে 'Local Network Access' অনুমতি দিন এবং naia-bridge লোকালি চলছে কিনা পরীক্ষা করুন।",
 	"localBridge.desktopWorkspaceAllow": "অনুমোদিত ওয়ার্কস্পেস ডিরেক্টরি",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "ডিফল্ট ওয়ার্কস্পেস ব্যবহার করতে খালি রাখুন (একাধিক পথ কমা দিয়ে আলাদা করুন)",

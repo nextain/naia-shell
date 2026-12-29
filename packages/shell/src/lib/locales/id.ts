@@ -2505,7 +2505,7 @@ export default {
 	"localBridge.streamClosed": "Stream bridge lokal ditutup ({chars} kar · {sec}d)",
 	"localBridge.requestCancelled": "Permintaan bridge lokal dibatalkan.",
 	"localBridge.networkErrorSummary": "Kesalahan jaringan bridge: {error}",
-	"localBridge.networkErrorDetail": "Pastikan server bridge ({url}) sedang berjalan.",
+	"localBridge.networkErrorDetail": "Pastikan server bridge sedang berjalan.",
 	"localBridge.lnaErrorGuidance": "Tidak dapat terhubung ke bridge lokal. Di Chrome 142+, izinkan 'Local Network Access' di pengaturan situs bilah alamat dan pastikan naia-bridge sedang berjalan secara lokal.",
 	"localBridge.desktopWorkspaceAllow": "Direktori ruang kerja yang diizinkan",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "Biarkan kosong untuk ruang kerja default (pisahkan beberapa dengan koma)",

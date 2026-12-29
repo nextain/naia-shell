@@ -126,13 +126,13 @@ describe("scripts/oss-readiness.mjs", () => {
       {
         name: "truncated Cloud Run URL with ellipsis (...run.app)",
         file: "src/app.ts",
-        content: `export const u = "${["https://naia-gateway-dev-181404717065", "run.app"].join("...")}";\n`,
+        content: `export const u = "${["https://example-gateway-000000000000", "run.app"].join("...")}";\n`,
         expectPattern: /\[cloud-run-url\]/,
       },
       {
         name: "internal ax portal URL",
         file: "src/app.ts",
-        content: `export const u = "${["https://ax", "nextain", "io/d/bc3319"].join(".")}";\n`,
+        content: `export const u = "${["https://ax", "nextain", "io/d/000000"].join(".")}";\n`,
         expectPattern: /\[internal-ax-portal\]/,
       },
       {
@@ -153,6 +153,24 @@ describe("scripts/oss-readiness.mjs", () => {
         content: `export const ip = "${["100", "64", "0", "0"].join(".")}";\n`,
         expectPattern: /\[private\/cloud-ip\]/,
       },
+      {
+        name: "bare unix home path without trailing slash",
+        file: "src/app.ts",
+        content: `export const home = "${["/home", "luke"].join("/")}";\n`,
+        expectPattern: /\[unix-home\]/,
+      },
+      {
+        name: "bare macOS home path without trailing slash",
+        file: "src/app.ts",
+        content: `export const home = "${["/Users", "Luke"].join("/")}";\n`,
+        expectPattern: /\[macos-home\]/,
+      },
+      {
+        name: "lowercase Windows drive home path",
+        file: "src/app.ts",
+        content: `export const p = "${["c:", "Users", "Luke", "foo"].join("\\\\")}";\n`,
+        expectPattern: /\[windows-home\]/,
+      },
     ];
 
     for (const tc of leakCases) {
@@ -164,6 +182,55 @@ describe("scripts/oss-readiness.mjs", () => {
         });
       });
     }
+
+    it("fails closed on non-git directory and empty git repository", () => {
+      const nonGitDir = mkdtempSync(join(tmpdir(), "oss-readiness-nongit-"));
+      try {
+        writeFileSync(join(nonGitDir, "index.ts"), "export const ok = 1;\n", "utf8");
+        const res = runScanner(nonGitDir);
+        assert.notEqual(res.status, 0, `expected non-zero exit for non-git dir, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
+        assert.match(res.stderr, /failed to read tracked git inventory/i);
+      } finally {
+        rmSync(nonGitDir, { recursive: true, force: true });
+      }
+
+      const emptyGitDir = mkdtempSync(join(tmpdir(), "oss-readiness-emptygit-"));
+      try {
+        execFileSync("git", ["init", "-q"], { cwd: emptyGitDir });
+        const res = runScanner(emptyGitDir);
+        assert.notEqual(res.status, 0, `expected non-zero exit for empty git repo, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
+        assert.match(res.stderr, /inventory is empty/i);
+      } finally {
+        rmSync(emptyGitDir, { recursive: true, force: true });
+      }
+    });
+
+    it("scans .ts files containing literal NUL bytes instead of skipping them", () => {
+      const nul = String.fromCharCode(0);
+      const content = [
+        `export const pad = "a${nul}b";`,
+        `export const k = "${["AI", "zaSyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q"].join("")}";`,
+        `export const p = "${["/home", "luke", "secret"].join("/")}";`,
+        "",
+      ].join("\n");
+      withTempGitRepo({ "src/nul-payload.ts": content }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for NUL-containing .ts file, got ${res.status}:\n${res.stdout}`);
+        assert.match(res.stdout, /\[google-api-key\]/);
+        assert.match(res.stdout, /\[unix-home\]/);
+      });
+    });
+
+    it("reports only windows-home (0 duplicate macos-home matches) for forward-slash Windows drive path", () => {
+      const content = `export const p = "${["C:", "Users", "Luke", "work"].join("/")}";\n`;
+      withTempGitRepo({ "src/win-path.ts": content }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for forward-slash Windows home path, got ${res.status}:\n${res.stdout}`);
+        assert.match(res.stdout, /\[windows-home\]/);
+        assert.doesNotMatch(res.stdout, /\[macos-home\]/);
+        assert.match(res.stdout, /personal-path\(개인 절대경로\):\s*1건/);
+      });
+    });
 
     it("fails specifically on [private-key-block] for multiline PEM with low-entropy body (and passes without PEM header)", () => {
       const lowEntropyBody = [

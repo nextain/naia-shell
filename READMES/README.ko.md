@@ -80,6 +80,9 @@ git clone https://github.com/nextain/naia-shell.git
 cd naia-shell
 pnpm install --frozen-lockfile
 
+# 루트 TypeScript 코어를 먼저 빌드 (클린 체크아웃에서 @nextain/naia-os-core/shell-compat 해석에 필요)
+pnpm run build
+
 # 단독 워크스페이스 패키지 빌드·테스트 (@nextain/naia-mcp를 @nextain/naia-bridge보다 먼저 빌드)
 pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
 pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test

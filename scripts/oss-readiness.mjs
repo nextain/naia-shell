@@ -13,9 +13,22 @@ const repo = process.argv[2];
 if (!repo) { console.error("usage: node oss-readiness.mjs <repo-path>"); process.exit(2); }
 
 const sh = (cmd) => { try { return execSync(cmd, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
-const tracked = sh("git ls-files").split("\n").map((s) => s.trim()).filter(Boolean);
+let trackedRaw = "";
+try {
+  trackedRaw = execSync("git ls-files", { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+} catch (err) {
+  const detail = err?.stderr ? String(err.stderr).trim() : (err?.message ?? String(err));
+  console.error(`ERROR: failed to read tracked git inventory or inventory is empty (${detail})`);
+  process.exit(1);
+}
+const tracked = trackedRaw.split("\n").map((s) => s.trim()).filter(Boolean);
+if (tracked.length === 0) {
+  console.error("ERROR: failed to read tracked git inventory or inventory is empty (0 tracked files)");
+  process.exit(1);
+}
 
 const SKIP_EXT = /\.(png|jpg|jpeg|gif|webp|ico|pdf|woff2?|ttf|eot|mp[34]|wav|zip|gz|wasm|node|lock)$/i;
+const TEXT_SOURCE_EXT = /\.(?:[cm]?[jt]sx?|rs|json|md|ya?ml|sh|py|toml|css|html?|txt|env)$/i;
 const SKIP_FILE = /(pnpm-lock\.yaml|package-lock\.json|Cargo\.lock|yarn\.lock|oss-readiness\.mjs|\.gitignore)$/;
 const TEST_FILE = /(^|\/)(test|tests|__tests__|fixtures|mocks)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 const DUMMY = /(example|dummy|placeholder|sample|your[-_]|<[A-Z_]+>|x{6,}|0{6,}|redacted|changeme|test[-_]|fake|REPLACE|deadbeef)/i;
@@ -23,9 +36,9 @@ const NUL = String.fromCharCode(0);
 
 // Strictly synthetic test-only fixtures (NEVER applied to production source).
 const TEST_SYNTHETIC_USERS = new Set([
-  "alice", "bob", "charlie", "test", "secret", "demo", "example", "dev", "user", "ubuntu", "runner",
+  "alice", "bob", "charlie", "test", "secret", "demo", "example", "dev", "user", "ubuntu", "runner", "other",
 ]);
-const ALLOWED_GENERIC_HOME_USERS = new Set(["runner", "user", "node", "ubuntu"]);
+const ALLOWED_GENERIC_HOME_USERS = new Set(["runner", "user", "node", "ubuntu", "web_user", "default"]);
 const ALLOWED_MACOS_HOME_USERS = new Set(["runner", "shared"]);
 const PUBKEY_SKIPPABLE_RULES = new Set(["high-entropy-token(40+)", "quoted-long-hex(token)"]);
 const RFC1918_CIDR_DOC = /^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16|100\.64\.0\.0\/10)(?!\d)/;
@@ -61,9 +74,9 @@ const SECRET_RULES = [
   ["high-entropy-token(40+)", /\b[A-Za-z0-9_-]{40,}\b/g, "entropy"],
 ];
 const PATH_RULES = [
-  ["unix-home", /\/(?:var\/)?home\/([A-Za-z][A-Za-z0-9_-]{1,})\//g],
-  ["macos-home", /\/Users\/([A-Za-z][A-Za-z0-9_-]{1,})\//g],
-  ["windows-home", /[A-Z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)(?!Public\b|Default\b)([A-Za-z][A-Za-z0-9_ -]{1,})/g],
+  ["unix-home", /(?<![A-Za-z0-9_.-])\/(?:var\/)?home\/([A-Za-z][A-Za-z0-9_-]{1,})(?:\/|(?=["'`\s,)\]}]|$))/g],
+  ["macos-home", /(?<![A-Za-z0-9_.:-])\/Users\/([A-Za-z][A-Za-z0-9_-]{1,})(?:\/|(?=["'`\s,)\]}]|$))/g],
+  ["windows-home", /[A-Za-z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)(?!Public\b|Default\b)([A-Za-z][A-Za-z0-9_ -]{1,})/g],
 ];
 const LEAK_RULES = [
   ["cloud-run-url", /\bhttps?:\/\/[^\s"'`<>]*\.run\.app\b/gi],
@@ -248,7 +261,10 @@ for (const f of tracked) {
   if (SKIP_EXT.test(f) || SKIP_FILE.test(f)) continue;
   const p = join(repo, f);
   let body; try { if (statSync(p).size > 2_000_000) continue; body = readFileSync(p, "utf8"); } catch { continue; }
-  if (body.indexOf(NUL) !== -1) continue; // binary (nul byte)
+  if (body.indexOf(NUL) !== -1) {
+    if (!TEXT_SOURCE_EXT.test(f)) continue; // binary (nul byte)
+    body = body.replaceAll(NUL, " ");
+  }
   const lines = body.split("\n");
   const isRustFile = f.endsWith(".rs");
   const isTestFile = !isRustFile && TEST_FILE.test(f);

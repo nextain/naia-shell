@@ -123,7 +123,21 @@ export function sanitizeDeviceName(raw: string | undefined, fallback: string): s
 	) {
 		return fallback;
 	}
-	const redacted = redactSecretString(stripped).trim();
+	let redacted = redactSecretString(stripped);
+	redacted = redacted
+		.replace(/\b(?:https?|wss?):\/\/[^\s)\]]+/gi, " ")
+		.replace(
+			/(?<![A-Za-z0-9])(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?![A-Za-z0-9])/gi,
+			" ",
+		)
+		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
+		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ")
+		.replace(/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi, " ")
+		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
+		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
+		.replace(/\s{2,}/g, " ")
+		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
+		.trim();
 	if (!redacted) return fallback;
 	return redacted.slice(0, MAX_DEVICE_NAME_LEN);
 }

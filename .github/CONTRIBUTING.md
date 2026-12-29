@@ -94,6 +94,9 @@ enforced with **documented procedures and automated checks** (the *harness*):
 # Install workspace dependencies (from repo root)
 pnpm install --frozen-lockfile
 
+# Build root TypeScript core first (required so @nextain/naia-os-core/shell-compat resolves in a clean checkout)
+pnpm run build
+
 # Build & test standalone packages (build @nextain/naia-mcp before @nextain/naia-bridge; no sibling repos needed)
 pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-mcp test
 pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
@@ -104,8 +107,18 @@ pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSecti
 
 # Run the classic shell dev server
 pnpm -C packages/shell run dev
+```
 
-# Or run the Tauri desktop app (requires Rust + OS prerequisites)
+#### Native Tauri Desktop App (requires sibling `naia-agent` checkout)
+
+Running the native Tauri desktop app (`cd packages/shell && pnpm tauri:dev`) is
+not standalone: it requires Rust, OS prerequisites, a sibling
+[`naia-agent`](https://github.com/nextain/naia-agent) checkout alongside
+`naia-shell`, and the desktop dependency preparation steps documented in
+[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md):
+
+```bash
+# After completing sibling naia-agent checkout & dependency prep per docs/DEVELOPMENT.md
 cd packages/shell && pnpm tauri:dev
 ```
 

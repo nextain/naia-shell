@@ -97,7 +97,7 @@ VRAM이 8GB 미만이거나 감지되지 않으면 fail-closed로 처리한다.
 cd projects/naia-omni-windows-manager
 # 권장: --gpu를 생략하면 nvidia-smi 총 VRAM의 85%를 가용 예산으로 사용한다.
 python -m loader plan --profile windows_trt_8g --json
-python -m loader launch --profile windows_trt_8g --quality low --adk-root D:\alpha-adk --ready-timeout 240
+python -m loader launch --profile windows_trt_8g --quality low --adk-root <workspace-root> --ready-timeout 240
 
 # 수동 진단 예: 8GB 카드의 보수적 가용 예산
 python -m loader plan --gpu 7.1 --profile windows_trt_8g --json

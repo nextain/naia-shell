@@ -2693,7 +2693,7 @@ export default {
 	"localBridge.requestCancelled": "로컬 브릿지 요청이 취소되었습니다.",
 	"localBridge.turnTimeout": "브리지 응답 시간 초과로 턴을 종료했습니다.",
 	"localBridge.networkErrorSummary": "브릿지 네트워크 오류: {error}",
-	"localBridge.networkErrorDetail": "브릿지 서버({url})가 실행 중인지 확인해 주세요.",
+	"localBridge.networkErrorDetail": "브릿지 서버가 실행 중인지 확인해 주세요.",
 	"localBridge.lnaErrorGuidance": "로컬 브릿지에 연결할 수 없습니다. Chrome 142 이상에서는 주소창 왼쪽 사이트 설정에서 '로컬 네트워크 액세스' 권한을 허용해야 합니다. 또한 로컬에서 naia-bridge가 실행 중인지 확인해 주세요.",
 	"localBridge.desktopWorkspaceAllow": "허용 워크스페이스 디렉터리",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "비워 두면 기본 워크스페이스 사용 (여러 경로는 쉼표로 구분)",

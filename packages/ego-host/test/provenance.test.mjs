@@ -23,13 +23,9 @@ const MANIFEST = join(VENDOR_DIR, "MANIFEST.sha256");
 const TARGET_REL = "package/ego-browser/src/browser-runtime.ts";
 const TARGET = join(VENDOR_DIR, ...TARGET_REL.split("/"));
 
-const DEFAULT_LOCAL_CLONE =
-  "/tmp/claude-1000/-var-home-luke-alpha-adk/b45721bf-d636-4e1a-b00f-9e68dcd8c4f8/scratchpad/ego-lite";
-
 function provenanceSource() {
   const fromEnv = process.env.EGO_LITE_PROVENANCE_SOURCE;
   if (fromEnv) return fromEnv;
-  if (existsSync(DEFAULT_LOCAL_CLONE)) return DEFAULT_LOCAL_CLONE;
   return null; // 업스트림 URL 로 간다(네트워크 필요).
 }
 

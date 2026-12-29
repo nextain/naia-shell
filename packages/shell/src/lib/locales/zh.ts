@@ -2505,7 +2505,7 @@ export default {
 	"localBridge.streamClosed": "本地桥接流已关闭 ({chars}字符 · {sec}秒)",
 	"localBridge.requestCancelled": "本地桥接请求已取消。",
 	"localBridge.networkErrorSummary": "桥接网络错误: {error}",
-	"localBridge.networkErrorDetail": "请检查桥接服务器 ({url}) 是否正在运行。",
+	"localBridge.networkErrorDetail": "请检查桥接服务器是否正在运行。",
 	"localBridge.lnaErrorGuidance": "无法连接到本地桥接。在 Chrome 142+ 中，请在地址栏左侧站点设置中允许“本地网络访问”权限，并确认本地已启动 naia-bridge。",
 	"localBridge.desktopWorkspaceAllow": "允许的工作区目录",
 	"localBridge.desktopWorkspaceAllowPlaceholder": "留空则使用默认工作区（多个路径用逗号分隔）",

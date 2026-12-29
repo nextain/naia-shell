@@ -13,7 +13,7 @@ build alone is not a completed release.
 3. Windows must generate updater artifacts; Linux and macOS remain disabled
    until their signing and publishing contracts are restored.
 4. The approved local key pair is stored outside this repository at
-   `D:/alpha-adk/data-private/key/naia-tauri.key` and `.key.pub`. The private
+   `$NAIA_TAURI_SIGNING_KEY` (e.g. `<workspace-root>/data-private/key/naia-tauri.key` and `.key.pub`). The private
    key is encrypted. Local runs may set `TAURI_SIGNING_PRIVATE_KEY` to that
    absolute path only when a password source is already available; never read,
    print, copy, decrypt, or commit either secret. Normal signed releases use the
