@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "Suara",
 	"settings.voicePreview": "Pratinjau",
 	"settings.voicePreviewing": "Bermain...",
+	"settings.voicePreviewStop": "Berhenti",
 	"chat.recording": "Merekam...",
 	"chat.micError": "Mikrofon tidak tersedia.",
 	"chat.voiceStart": "Obrolan Suara",

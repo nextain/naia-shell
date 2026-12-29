@@ -503,4 +503,43 @@ describe("pulip-preview-lipsync", () => {
 		resolveSpeak();
 		await p;
 	});
+
+	it("warms NVA speech assets in parallel immediately when speakPulipPreviewWithLipSync starts (before onPlaybackStart)", async () => {
+		const callOrder: string[] = [];
+		const warmSpeechAssets = vi.fn(async () => {
+			callOrder.push("warmSpeechAssets");
+		});
+		const renderer = createMockRenderer({ warmSpeechAssets });
+		useCascadeAvatarStore.getState().setRenderer(renderer);
+		const { playback } = createMockPlayback(1.2);
+
+		let resolveSpeak!: () => void;
+		vi.spyOn(pulipTts, "speakWithPulipTts").mockImplementation(async (opts) => {
+			callOrder.push("speakWithPulipTts");
+			expect(warmSpeechAssets).toHaveBeenCalledTimes(1);
+			await new Promise<void>((r) => {
+				resolveSpeak = r;
+			});
+			callOrder.push("onPlaybackStart");
+			opts.onPlaybackStart?.(playback);
+			return { played: true };
+		});
+
+		const p = speakPulipPreviewWithLipSync({
+			text: "모바일 워밍업 테스트",
+			voice: "pulip",
+			locale: "ko",
+		});
+
+		expect(warmSpeechAssets).toHaveBeenCalledTimes(1);
+		expect(callOrder).toEqual(["warmSpeechAssets", "speakWithPulipTts"]);
+
+		resolveSpeak();
+		await p;
+		expect(callOrder).toEqual([
+			"warmSpeechAssets",
+			"speakWithPulipTts",
+			"onPlaybackStart",
+		]);
+	});
 });

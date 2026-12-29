@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "ভয়েস",
 	"settings.voicePreview": "পূর্বরূপ",
 	"settings.voicePreviewing": "বাজানো হচ্ছে...",
+	"settings.voicePreviewStop": "বন্ধ করুন",
 	"chat.recording": "রেকর্ডিং...",
 	"chat.micError": "মাইক্রোফোন উপলব্ধ নয়।",
 	"chat.voiceStart": "ভয়েস চ্যাট",

@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "आवाज",
 	"settings.voicePreview": "पूर्वावलोकन",
 	"settings.voicePreviewing": "बजाना...",
+	"settings.voicePreviewStop": "रोकें",
 	"chat.recording": "रिकॉर्डिंग...",
 	"chat.micError": "माइक्रोफ़ोन उपलब्ध नहीं है.",
 	"chat.voiceStart": "वॉयस चैट",

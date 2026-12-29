@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "Giọng nói",
 	"settings.voicePreview": "Xem trước",
 	"settings.voicePreviewing": "Đang chơi...",
+	"settings.voicePreviewStop": "Dừng",
 	"chat.recording": "Đang ghi...",
 	"chat.micError": "Không có micrô.",
 	"chat.voiceStart": "Trò chuyện thoại",

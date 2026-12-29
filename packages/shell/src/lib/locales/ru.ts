@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "Голос",
 	"settings.voicePreview": "Предварительный просмотр",
 	"settings.voicePreviewing": "Игра...",
+	"settings.voicePreviewStop": "Остановить",
 	"chat.recording": "Запись...",
 	"chat.micError": "Микрофон недоступен.",
 	"chat.voiceStart": "Голосовой чат",

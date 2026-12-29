@@ -431,6 +431,7 @@ export default {
 	"settings.naiaVoice": "대화 음성",
 	"settings.voicePreview": "미리 듣기",
 	"settings.voicePreviewing": "재생 중...",
+	"settings.voicePreviewStop": "중단",
 	"chat.recording": "녹음 중...",
 	"chat.micError": "마이크를 사용할 수 없습니다.",
 	"chat.voiceStart": "음성 대화",

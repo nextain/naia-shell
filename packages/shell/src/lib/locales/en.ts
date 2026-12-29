@@ -421,6 +421,7 @@ const englishCore = {
 	"settings.naiaVoice": "Voice",
 	"settings.voicePreview": "Preview",
 	"settings.voicePreviewing": "Playing...",
+	"settings.voicePreviewStop": "Stop",
 	"chat.recording": "Recording...",
 	"chat.micError": "Microphone is not available.",
 	"chat.voiceStart": "Voice Chat",

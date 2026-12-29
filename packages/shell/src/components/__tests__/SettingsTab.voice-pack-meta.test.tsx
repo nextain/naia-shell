@@ -327,4 +327,67 @@ describe("SettingsTab custom browser voice pack metadata UX", () => {
 			}),
 		);
 	});
+
+	it("keeps browser-tts-preview-btn enabled as a Stop button during active preview and cancels immediately on Stop click or unmount", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		vi.spyOn(pulipTts, "isPulipRuntimeSupported").mockReturnValue(true);
+		vi.spyOn(pulipTts, "getPulipStatus").mockReturnValue({
+			phase: "ready",
+			progress: 1,
+		});
+		vi.spyOn(pulipTts, "subscribePulipStatus").mockReturnValue(() => {});
+
+		let resolvePreview!: (res: { played: boolean }) => void;
+		vi.spyOn(pulipPreviewLipSync, "speakPulipPreviewWithLipSync").mockImplementation(
+			() =>
+				new Promise<{ played: boolean }>((resolve) => {
+					resolvePreview = resolve;
+				}),
+		);
+		const cancelSpy = vi
+			.spyOn(pulipPreviewLipSync, "cancelPulipPreviewLipSync")
+			.mockImplementation(() => {});
+
+		const rendered = render(<SettingsTab />);
+		fireEvent.click(
+			document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+		);
+
+		const previewBtn = (await screen.findByTestId(
+			"browser-tts-preview-btn",
+		)) as HTMLButtonElement;
+		expect(previewBtn.getAttribute("data-preview-state")).toBe("idle");
+		expect(previewBtn.disabled).toBe(false);
+
+		// Click Preview -> switches to enabled Stop button while preview is active
+		fireEvent.click(previewBtn);
+		await waitFor(() => {
+			expect(previewBtn.getAttribute("data-preview-state")).toBe("playing");
+		});
+		expect(previewBtn.disabled).toBe(false);
+		expect(previewBtn.textContent).toBe("중단");
+
+		// Clicking Stop immediately cancels Pulip preview and restores idle state
+		fireEvent.click(previewBtn);
+		expect(cancelSpy).toHaveBeenCalledTimes(1);
+		await waitFor(() => {
+			expect(previewBtn.getAttribute("data-preview-state")).toBe("idle");
+		});
+		expect(previewBtn.textContent).toBe("미리 듣기");
+
+		// Resolve first stale promise; state remains idle
+		resolvePreview({ played: false });
+
+		// Start preview again and unmount SettingsTab -> must cancel immediately
+		cancelSpy.mockClear();
+		fireEvent.click(previewBtn);
+		await waitFor(() => {
+			expect(previewBtn.getAttribute("data-preview-state")).toBe("playing");
+		});
+
+		rendered.unmount();
+		expect(cancelSpy).toHaveBeenCalledTimes(1);
+		resolvePreview({ played: false });
+	});
 });

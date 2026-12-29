@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "语音",
 	"settings.voicePreview": "预览",
 	"settings.voicePreviewing": "正在播放...",
+	"settings.voicePreviewStop": "停止",
 	"chat.recording": "录音...",
 	"chat.micError": "麦克风不可用。",
 	"chat.voiceStart": "语音聊天",

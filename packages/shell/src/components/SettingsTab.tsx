@@ -1156,7 +1156,9 @@ export function SettingsTab() {
 	useEffect(() => {
 		usage.record("settings.tab.open", activeSettingsTab);
 	}, [activeSettingsTab]);
-	useEffect(() => () => cancelPulipPreviewLipSync(), []);
+	useEffect(() => () => {
+		stopVoicePreview();
+	}, []);
 	// 통합 "AI 모델" 탭의 backend 축(main/small/embedding 공통): naia 계정 / 외부 API / 로컬(embedding=임베드).
 	// 기존 provider·memoryLlm·memoryEmbedding state 에서 파생 표시 + 변경 시 해당 state 갱신(재사용, 중복 state 없음).
 	const [agentHealthStatus, setAgentHealthStatus] = useState<
@@ -2635,6 +2637,8 @@ export function SettingsTab() {
 	const webModelSelectionRevision = useRef(0);
 	const [saved, setSaved] = useState(false);
 	const [isPreviewing, setIsPreviewing] = useState(false);
+	const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+	const previewRunIdRef = useRef(0);
 	const [dynamicTtsVoices, setDynamicTtsVoices] = useState<
 		{ id: string; label: string; gender?: string }[]
 	>([]);
@@ -5749,16 +5753,90 @@ export function SettingsTab() {
 		return t("settings.voicePreviewText");
 	}
 
+	function stopVoicePreview(): void {
+		previewRunIdRef.current += 1;
+		cancelPulipPreviewLipSync();
+		try {
+			if (typeof window !== "undefined" && "speechSynthesis" in window) {
+				window.speechSynthesis.cancel();
+			}
+		} catch {
+			// best-effort cancel
+		}
+		const audio = previewAudioRef.current;
+		if (audio) {
+			previewAudioRef.current = null;
+			try {
+				audio.onended = null;
+				audio.onerror = null;
+				audio.pause();
+				audio.src = "";
+			} catch {
+				// best-effort cleanup
+			}
+		}
+		setIsPreviewing(false);
+		setCustomVoicePreviewingId(null);
+	}
+
+	async function playPreviewAudioElement(
+		audio: HTMLAudioElement,
+		runId: number,
+	): Promise<void> {
+		if (previewRunIdRef.current !== runId) return;
+		previewAudioRef.current = audio;
+		const finished = new Promise<void>((resolve) => {
+			const done = () => {
+				audio.removeEventListener("ended", done);
+				audio.removeEventListener("error", done);
+				audio.removeEventListener("pause", onPause);
+				if (previewAudioRef.current === audio) {
+					previewAudioRef.current = null;
+				}
+				resolve();
+			};
+			const onPause = () => {
+				if (previewRunIdRef.current !== runId || audio.ended) {
+					done();
+				}
+			};
+			audio.addEventListener("ended", done, { once: true });
+			audio.addEventListener("error", done, { once: true });
+			audio.addEventListener("pause", onPause);
+		});
+		try {
+			await audio.play();
+		} catch (err) {
+			if (previewAudioRef.current === audio) {
+				previewAudioRef.current = null;
+			}
+			throw err;
+		}
+		if (previewRunIdRef.current !== runId) {
+			try {
+				audio.pause();
+			} catch {
+				// ignore
+			}
+			return;
+		}
+		await finished;
+	}
+
 	function speakBrowserSpeechSynthesisPreview(
 		previewText: string,
 		voiceId?: string,
-	): void {
+		runId?: number,
+	): Promise<void> {
 		if (
 			typeof window === "undefined" ||
 			!("speechSynthesis" in window) ||
 			typeof SpeechSynthesisUtterance === "undefined"
 		) {
 			throw new Error(t("webSpeech.synthesisUnsupported"));
+		}
+		if (runId !== undefined && previewRunIdRef.current !== runId) {
+			return Promise.resolve();
 		}
 		window.speechSynthesis.cancel();
 		const utter = new SpeechSynthesisUtterance(previewText);
@@ -5771,14 +5849,25 @@ export function SettingsTab() {
 				if (matched.lang) utter.lang = matched.lang;
 			}
 		}
-		window.speechSynthesis.speak(utter);
+		return new Promise<void>((resolve) => {
+			let settled = false;
+			const finish = () => {
+				if (settled) return;
+				settled = true;
+				resolve();
+			};
+			utter.onend = finish;
+			utter.onerror = finish;
+			window.speechSynthesis.speak(utter);
+		});
 	}
 
-	function speakBrowserPreview(
+	async function speakBrowserPreview(
 		previewText: string,
 		voiceId?: string,
 		providerOverride?: TtsProviderId,
-	): void {
+		runId?: number,
+	): Promise<void> {
 		const activeProvider = providerOverride ?? ttsProvider;
 		if (
 			shouldUsePulipForBrowserTts({
@@ -5809,31 +5898,40 @@ export function SettingsTab() {
 			const emotion = activeEmotionPreset
 				? CUSTOM_BROWSER_VOICE_EMOTION_PRESETS[activeEmotionPreset]
 				: undefined;
-			void speakPulipPreviewWithLipSync({
-				text: previewText,
-				voice: voiceId,
-				locale: getLocale(),
-				...(activeEmotionPreset ? { emotionPreset: activeEmotionPreset } : {}),
-				...(emotion ? { emotion } : {}),
-			}).catch((err) => {
+			try {
+				await speakPulipPreviewWithLipSync({
+					text: previewText,
+					voice: voiceId,
+					locale: getLocale(),
+					...(activeEmotionPreset ? { emotionPreset: activeEmotionPreset } : {}),
+					...(emotion ? { emotion } : {}),
+				});
+			} catch (err) {
+				if (runId !== undefined && previewRunIdRef.current !== runId) {
+					return;
+				}
 				Logger.warn(
 					"SettingsTab",
 					"PulipTTS preview unavailable; falling back to speechSynthesis",
 					{ error: err instanceof Error ? err.message : String(err) },
 				);
 				try {
-					speakBrowserSpeechSynthesisPreview(previewText, voiceId);
+					await speakBrowserSpeechSynthesisPreview(previewText, voiceId, runId);
 				} catch {
 					// best-effort fallback
 				}
-			});
+			}
 			return;
 		}
-		speakBrowserSpeechSynthesisPreview(previewText, voiceId);
+		await speakBrowserSpeechSynthesisPreview(previewText, voiceId, runId);
 	}
 
 	async function handleVoicePreview() {
-		if (isPreviewing) return;
+		if (isPreviewing) {
+			stopVoicePreview();
+			return;
+		}
+		const runId = ++previewRunIdRef.current;
 		setError("");
 		setIsPreviewing(true);
 		try {
@@ -5879,7 +5977,12 @@ export function SettingsTab() {
 			}
 
 			if (synthProvider === "pulip" || synthProvider === "browser") {
-				speakBrowserPreview(getPreviewText(synthVoice), synthVoice, synthProvider);
+				await speakBrowserPreview(
+					getPreviewText(synthVoice),
+					synthVoice,
+					synthProvider,
+					runId,
+				);
 				return;
 			}
 
@@ -5897,10 +6000,12 @@ export function SettingsTab() {
 					gatewayUrl: LAB_GATEWAY_URL,
 					vllmHost: existing?.vllmHost,
 				});
+				if (previewRunIdRef.current !== runId) return;
 				const audioMime = audioBase64.startsWith("UklGR") ? "wav" : "mp3";
 				const audio = new Audio(`data:audio/${audioMime};base64,${audioBase64}`);
-				await audio.play();
+				await playPreviewAudioElement(audio, runId);
 			} catch (synthErr) {
+				if (previewRunIdRef.current !== runId) return;
 				if (synthProvider === "naia-local-bridge") {
 					const fallbackProvider = resolveEffectiveTtsProvider(
 						{ ttsProvider },
@@ -5908,10 +6013,11 @@ export function SettingsTab() {
 						{ ignoreBridge: true },
 					);
 					if (fallbackProvider === "pulip" || fallbackProvider === "browser") {
-						speakBrowserPreview(
+						await speakBrowserPreview(
 							getPreviewText(synthVoice),
 							synthVoice,
 							fallbackProvider,
+							runId,
 						);
 						return;
 					}
@@ -5928,11 +6034,12 @@ export function SettingsTab() {
 							vllmHost: existing?.vllmHost,
 							skipBridgeVoice: true,
 						});
+						if (previewRunIdRef.current !== runId) return;
 						const audioMime = audioBase64.startsWith("UklGR") ? "wav" : "mp3";
 						const audio = new Audio(
 							`data:audio/${audioMime};base64,${audioBase64}`,
 						);
-						await audio.play();
+						await playPreviewAudioElement(audio, runId);
 						return;
 					}
 				}
@@ -5942,17 +6049,26 @@ export function SettingsTab() {
 					"speechSynthesis" in window &&
 					typeof SpeechSynthesisUtterance !== "undefined"
 				) {
-					speakBrowserPreview(getPreviewText(synthVoice), synthVoice, "browser");
+					await speakBrowserPreview(
+						getPreviewText(synthVoice),
+						synthVoice,
+						"browser",
+						runId,
+					);
 					return;
 				}
 				throw synthErr;
 			}
 		} catch (err) {
-			setError(
-				`${t("settings.ttsPreviewFailed")}: ${err instanceof Error ? err.message : String(err)}`,
-			);
+			if (previewRunIdRef.current === runId) {
+				setError(
+					`${t("settings.ttsPreviewFailed")}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
 		} finally {
-			setIsPreviewing(false);
+			if (previewRunIdRef.current === runId) {
+				setIsPreviewing(false);
+			}
 		}
 	}
 
@@ -10425,12 +10541,12 @@ export function SettingsTab() {
 								<button
 									type="button"
 									className="voice-preview-btn"
+									data-preview-state={isPreviewing ? "playing" : "idle"}
 									data-usage-event="settings-tab.handle-voice-preview-65.click"
-									onClick={handleVoicePreview}
-									disabled={isPreviewing}
+									onClick={isPreviewing ? stopVoicePreview : handleVoicePreview}
 								>
 									{isPreviewing
-										? t("settings.voicePreviewing")
+										? t("settings.voicePreviewStop")
 										: t("settings.voicePreview")}
 								</button>
 							</div>
@@ -11440,11 +11556,14 @@ export function SettingsTab() {
 											className="voice-preview-btn"
 											data-testid="browser-tts-preview-btn"
 											data-track-id="web.settings-tab.pulip-tts-preview"
-											onClick={handleVoicePreview}
-											disabled={isPreviewing || !canSpeakPulip}
+											data-preview-state={isPreviewing ? "playing" : "idle"}
+											onClick={
+												isPreviewing ? stopVoicePreview : handleVoicePreview
+											}
+											disabled={!isPreviewing && !canSpeakPulip}
 										>
 											{isPreviewing
-												? t("settings.voicePreviewing")
+												? t("settings.voicePreviewStop")
 												: t("settings.voicePreview")}
 										</button>
 									</div>
@@ -11551,11 +11670,14 @@ export function SettingsTab() {
 											className="voice-preview-btn"
 											data-testid="browser-tts-preview-btn"
 											data-track-id="web.settings-tab.browser-tts-preview"
-											onClick={handleVoicePreview}
-											disabled={isPreviewing || !synthSupported}
+											data-preview-state={isPreviewing ? "playing" : "idle"}
+											onClick={
+												isPreviewing ? stopVoicePreview : handleVoicePreview
+											}
+											disabled={!isPreviewing && !synthSupported}
 										>
 											{isPreviewing
-												? t("settings.voicePreviewing")
+												? t("settings.voicePreviewStop")
 												: t("settings.voicePreview")}
 										</button>
 									</div>
@@ -11590,12 +11712,14 @@ export function SettingsTab() {
 										<button
 											type="button"
 											className="voice-preview-btn"
+											data-preview-state={isPreviewing ? "playing" : "idle"}
 											data-usage-event="settings-tab.handle-voice-preview-80.click"
-											onClick={handleVoicePreview}
-											disabled={isPreviewing}
+											onClick={
+												isPreviewing ? stopVoicePreview : handleVoicePreview
+											}
 										>
 											{isPreviewing
-												? t("settings.voicePreviewing")
+												? t("settings.voicePreviewStop")
 												: t("settings.voicePreview")}
 										</button>
 									</div>
@@ -11666,12 +11790,14 @@ export function SettingsTab() {
 										<button
 											type="button"
 											className="voice-preview-btn"
+											data-preview-state={isPreviewing ? "playing" : "idle"}
 											data-usage-event="settings-tab.handle-voice-preview-82.click"
-											onClick={handleVoicePreview}
-											disabled={isPreviewing}
+											onClick={
+												isPreviewing ? stopVoicePreview : handleVoicePreview
+											}
 										>
 											{isPreviewing
-												? t("settings.voicePreviewing")
+												? t("settings.voicePreviewStop")
 												: t("settings.voicePreview")}
 										</button>
 									</div>

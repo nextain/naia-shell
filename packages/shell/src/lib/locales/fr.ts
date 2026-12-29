@@ -400,6 +400,7 @@ export default {
 	"settings.naiaVoice": "Voix",
 	"settings.voicePreview": "Aperçu",
 	"settings.voicePreviewing": "Jouer...",
+	"settings.voicePreviewStop": "Arrêter",
 	"chat.recording": "Enregistrement...",
 	"chat.micError": "Le microphone n'est pas disponible.",
 	"chat.voiceStart": "Chat vocal",
