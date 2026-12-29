@@ -28,7 +28,7 @@ function makeNvaZip(label: string, extraPad = 0): Uint8Array<ArrayBuffer> {
 	const manifest = {
 		nva_version: "0.2",
 		meta: { name: label, author: "ut", license: "test" },
-		canvas: { width: 720, height: 1280, fps: 24 },
+		canvas: { width: 720, height: 960, fps: 24 },
 		background: { type: "transparent" },
 		animations: {
 			idle: {

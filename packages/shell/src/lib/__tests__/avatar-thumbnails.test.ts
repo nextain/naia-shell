@@ -293,7 +293,6 @@ describe("avatar thumbnail LRU cache & bundled helpers", () => {
 		expect(minhoAnimeCandidates).toEqual([
 			"/nva/minho-anime/thumbnail.png",
 			"/nva/minho-anime/speech/neutral-head.png",
-			"/nva/minho-anime/idle.webp",
 			"/nva/minho-anime/assets/reference.png",
 		]);
 		expect(getWebNvaThumbnailCandidates("custom-user.nva")).toEqual([]);

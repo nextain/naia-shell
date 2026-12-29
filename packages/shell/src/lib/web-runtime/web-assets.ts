@@ -272,7 +272,7 @@ export const WEB_NVA_THUMBNAILS: Readonly<Record<string, string>> = {
 	jina: "/nva/jina/speech/neutral-head.png",
 	"jina-anime": "/nva/jina-anime/speech/neutral-head.png",
 	minho: "/nva/minho/speech/neutral-head.png",
-	"minho-anime": "/nva/minho-anime/idle.webp",
+	"minho-anime": "/nva/minho-anime/speech/neutral-head.png",
 };
 
 /** 기본 NVA 번들의 정적 썸네일 URL (`BASE_URL` 반영). 내장 번들이 아니면 null. */
